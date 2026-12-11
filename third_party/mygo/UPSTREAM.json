@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0",
+  "upstream": {
+    "repo": "https://github.com/egoist/mygo",
+    "module": "github.com/egoist/mygo",
+    "license": "MIT",
+    "tag": "v1.0.0-beta.11",
+    "commit": "391364077e27fa38b3fc1030569aca603e18cd5c",
+    "commit_date_utc": "2026-12-11T04:34:52Z",
+    "release_url": "https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.11",
+    "go_mod_version": "1.27.3"
+  },
+  "ghostty": {
+    "library_name": "libghostty-vt",
+    "repo": "https://github.com/ghostty-org/ghostty",
+    "source_url": "https://github.com/ghostty-org/ghostty/tree/befcdfd2c3a1cb24d9ec886e93c95b2b5daa7028",
+    "commit": "befcdfd2c3a1cb24d9ec886e93c95b2b5daa7028",
+    "version": "1.3.2-dev",
+    "mygo_release_tag": "libghostty-vt-befcdfd2c3a1",
+    "manifest_path": "plugins/terminal/mygo-plugin.json",
+    "artifacts": {
+      "darwin-amd64": {
+        "name": "libghostty-vt.dylib",
+        "sha256": "421e98d2683b39555209c59395655b4a217da0382e7669c92f6dff3949832664",
+        "url": "https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-darwin-amd64.dylib",
+        "size_bytes": 2071848,
+        "zig_target": "x86_64-macos"
+      },
+      "darwin-arm64": {
+        "name": "libghostty-vt.dylib",
+        "sha256": "6f385d3221f8c776ba40530db9baf8c71478907897959849896eeb0ddbf16b41",
+        "url": "https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-darwin-arm64.dylib",
+        "size_bytes": 1945136,
+        "zig_target": "aarch64-macos"
+      },
+      "linux-amd64": {
+        "name": "libghostty-vt.so",
+        "sha256": "9dcd8af0de67778a561f436cb673a9fb1738be8fa00849dad49606baed1e57d7",
+        "url": "https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-linux-amd64.so",
+        "size_bytes": 2412712,
+        "zig_target": "x86_64-linux-gnu.2.28"
+      },
+      "linux-arm64": {
+        "name": "libghostty-vt.so",
+        "sha256": "fb163f8f123206956751f1c4f0303b40899513b7dc171a8ab8d85ba7cd541bc0",
+        "url": "https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-linux-arm64.so",
+        "size_bytes": 2193016,
+        "zig_target": "aarch64-linux-gnu.2.28"
+      },
+      "windows-amd64": {
+        "name": "ghostty-vt.dll",
+        "sha256": "53e8e2dd979702e8f2c48107af19be5a76efc2e88eb7cf1097218e899665da41",
+        "url": "https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-windows-amd64.dll",
+        "size_bytes": 2173952,
+        "zig_target": "x86_64-windows-gnu"
+      },
+      "windows-arm64": {
+        "name": "ghostty-vt.dll",
+        "sha256": "de56a362f12cce8be38e883ffc8aec90a890e0574eb73aac6e833a60fda26064",
+        "url": "https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-windows-arm64.dll",
+        "size_bytes": 1836032,
+        "zig_target": "aarch64-windows-gnu"
+      }
+    }
+  },
+  "excluded_paths": [
+    ".git/",
+    ".claude/",
+    ".github/",
+    "docs/",
+    "docs-zh/",
+    "website/",
+    "examples/",
+    "benchmarks/",
+    "mygo.test",
+    "text.test",
+    "ui.test"
+  ],
+  "patches": []
+}
