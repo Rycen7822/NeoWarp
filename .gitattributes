@@ -1,10 +1,9 @@
-*.pdb filter=lfs diff=lfs merge=lfs -text
-crates/input_classifier/models/** filter=lfs diff=lfs merge=lfs -text
-crates/input_classifier/models/**/*tokenizer.json -filter -diff -merge text linguist-generated=true
+# Enforce LF for Unix shell scripts executed on Linux/WSL/macOS.
+*.sh text eol=lf
 
-# Keep Unix validation scripts runnable from Windows checkouts in WSL.
-script/check_license_config_sync text eol=lf
-script/format text eol=lf
-
-# These scripts are embedded verbatim and executed on Unix over SSH.
-crates/remote_server/src/*.sh text eol=lf
+# Mark binary assets and terminal byte-stream fixtures as non-text.
+*.dll binary
+*.exe binary
+*.ico binary
+*.png binary
+*.bin binary

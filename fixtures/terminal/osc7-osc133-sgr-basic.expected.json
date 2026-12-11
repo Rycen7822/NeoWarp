@@ -1,0 +1,21 @@
+{
+  "fixture": "osc7-osc133-sgr-basic.bin",
+  "encoding": "utf-8",
+  "viewport": { "cols": 80, "rows": 24 },
+  "expected_osc7_uri": "file://localhost/workspace/neowarp",
+  "expected_osc133_events": [
+    { "marker": "A", "kind": "prompt_start" },
+    { "marker": "B", "kind": "command_start" },
+    { "marker": "C", "kind": "command_executed" },
+    { "marker": "D", "kind": "command_finished", "exit_code": 0 }
+  ],
+  "expected_visible_lines": [
+    "user@host:~/neowarp$ echo hello",
+    "hello",
+    "user@host:~/neowarp$ "
+  ],
+  "expected_sgr_spans": [
+    { "line": 0, "text": "user@host", "fg_ansi_index": 2 },
+    { "line": 1, "text": "hello", "fg_ansi_index": 6 }
+  ]
+}
