@@ -1,21 +1,73 @@
-// Package library finds libghostty-vt for the terminal plugin: next to
-// the app, in the user's cache, or downloaded there, as mygo-plugin.json
-// names it.
+// Package library locates libghostty-vt without GUI dependencies or silent
+// network downloads: via an explicit path, $MYGO_GHOSTTY_VT, configured
+// resource directories, next to the executable, or a pre-populated cache.
 package library
 
 import (
-	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
-	"time"
-
-	"github.com/egoist/mygo"
-	fetch "github.com/egoist/mygo/internal/download"
+	"strings"
+	"sync"
 )
+
+// DefaultEnvVar is the environment variable that overrides the libghostty-vt
+// library path when no explicit path is supplied.
+const DefaultEnvVar = "MYGO_GHOSTTY_VT"
+
+// ErrNotFound is returned when libghostty-vt cannot be located locally.
+var ErrNotFound = errors.New("terminal: libghostty-vt not found")
+
+// FindOptions configures local discovery of libghostty-vt. Discovery never
+// downloads libraries over the network and never searches the current working
+// directory implicitly.
+type FindOptions struct {
+	// ExplicitPath, when non-empty, specifies the exact shared library file to
+	// use. If it does not exist, FindWithOptions returns an error wrapping
+	// ErrNotFound without falling back to other search locations.
+	ExplicitPath string
+	// EnvVar overrides DefaultEnvVar when non-empty.
+	EnvVar string
+	// ResourceDirs are additional trusted directories (such as an app bundle's
+	// Resources directory) searched before the executable's directory.
+	ResourceDirs []string
+	// SkipCache disables looking inside <UserCacheDir>/mygo/natives/<sha256>/.
+	SkipCache bool
+}
+
+var (
+	regMu          sync.RWMutex
+	registeredDirs []string
+)
+
+// RegisterResourceDirs registers trusted directories (for example, packaged
+// app resource folders) to search before the executable directory. Callers
+// outside GUI packages do not need to call this.
+func RegisterResourceDirs(dirs ...string) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for _, dir := range dirs {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || dir == "." {
+			continue
+		}
+		registeredDirs = append(registeredDirs, filepath.Clean(dir))
+	}
+}
+
+func snapshotRegisteredDirs() []string {
+	regMu.RLock()
+	defer regMu.RUnlock()
+	if len(registeredDirs) == 0 {
+		return nil
+	}
+	out := make([]string, len(registeredDirs))
+	copy(out, registeredDirs)
+	return out
+}
 
 // nativeLibraries is the format of mygo-plugin.json.
 type nativeLibraries struct {
@@ -31,9 +83,34 @@ type nativeFile struct {
 	SHA256 string `json:"sha256"`
 }
 
-// library returns the build of libghostty-vt for this platform that the
-// manifest names.
-func library(manifest []byte) (nativeFile, error) {
+// DefaultLibraryName returns the expected platform shared-library file name
+// for libghostty-vt on the given GOOS/GOARCH pair.
+func DefaultLibraryName(goos, goarch string) (string, error) {
+	if goarch != "amd64" && goarch != "arm64" {
+		return "", fmt.Errorf("terminal: libghostty-vt has no build for %s-%s", goos, goarch)
+	}
+	switch goos {
+	case "windows":
+		return "ghostty-vt.dll", nil
+	case "darwin":
+		return "libghostty-vt.dylib", nil
+	case "linux":
+		return "libghostty-vt.so", nil
+	default:
+		return "", fmt.Errorf("terminal: libghostty-vt has no build for %s-%s", goos, goarch)
+	}
+}
+
+// libraryFromManifest returns the build of libghostty-vt for this platform
+// named by manifest, or falls back to DefaultLibraryName when manifest is empty.
+func libraryFromManifest(manifest []byte) (nativeFile, error) {
+	if len(manifest) == 0 {
+		name, err := DefaultLibraryName(runtime.GOOS, runtime.GOARCH)
+		if err != nil {
+			return nativeFile{}, err
+		}
+		return nativeFile{Name: name}, nil
+	}
 	var n nativeLibraries
 	if err := json.Unmarshal(manifest, &n); err != nil {
 		return nativeFile{}, err
@@ -47,77 +124,103 @@ func library(manifest []byte) (nativeFile, error) {
 	return nativeFile{}, fmt.Errorf("terminal: libghostty-vt has no build for %s", target)
 }
 
-// Find returns the libghostty-vt that manifest names for this platform,
-// the first of:
-//
-//   - the file $MYGO_GHOSTTY_VT names;
-//   - the one among the app's resources (mygo.PathResources), where `mygo
-//     build` and `mygo dev` put it, signed with the app on macOS;
-//   - the one next to the executable;
-//   - the one in the user's cache, where the CLI downloads it
-//     (<cache>/mygo/natives/<sha256>/), which programs that are not
-//     packaged apps, as under `go run` and `go test`, download there when
-//     it is missing, checking its SHA-256.
-//
-// Packaged apps never download it: build them with the CLI.
+// Find returns the local path to the libghostty-vt binary named by manifest
+// for the current platform, respecting $MYGO_GHOSTTY_VT, registered resource
+// directories, the executable directory, and a pre-populated user cache.
+// It never downloads over the network and never searches the current working
+// directory implicitly.
 func Find(manifest []byte) (string, error) {
-	if p := os.Getenv("MYGO_GHOSTTY_VT"); p != "" {
-		return p, nil
+	return FindWithOptions(manifest, FindOptions{})
+}
+
+// FindWithOptions locates libghostty-vt locally using opts.
+//
+// Precedence:
+//  1. opts.ExplicitPath (strict: fails with ErrNotFound if missing);
+//  2. environment variable opts.EnvVar or $MYGO_GHOSTTY_VT (strict if set);
+//  3. opts.ResourceDirs and registered resource directories;
+//  4. directory containing os.Executable();
+//  5. pre-populated <UserCacheDir>/mygo/natives/<sha256>/<name> (if manifest
+//     supplies a SHA-256 and !opts.SkipCache).
+func FindWithOptions(manifest []byte, opts FindOptions) (string, error) {
+	if p := strings.TrimSpace(opts.ExplicitPath); p != "" {
+		return verifyExistingFile("explicit path", p)
 	}
-	f, err := library(manifest)
+	envName := opts.EnvVar
+	if envName == "" {
+		envName = DefaultEnvVar
+	}
+	if p := strings.TrimSpace(os.Getenv(envName)); p != "" {
+		return verifyExistingFile("$"+envName, p)
+	}
+	f, err := libraryFromManifest(manifest)
 	if err != nil {
 		return "", err
 	}
+
 	var dirs []string
-	if dir, err := mygo.App.Path(mygo.PathResources); err == nil {
-		dirs = append(dirs, dir)
+	seen := make(map[string]struct{})
+	addDir := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || dir == "." {
+			return
+		}
+		clean := filepath.Clean(dir)
+		if !filepath.IsAbs(clean) {
+			return
+		}
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		dirs = append(dirs, clean)
 	}
-	if exe, err := os.Executable(); err == nil {
-		dirs = append(dirs, filepath.Dir(exe))
+
+	for _, dir := range opts.ResourceDirs {
+		addDir(dir)
 	}
-	cached, err := cachePath(f)
-	if err == nil {
-		dirs = append(dirs, filepath.Dir(cached))
+	for _, dir := range snapshotRegisteredDirs() {
+		addDir(dir)
 	}
-	for _, dir := range dirs {
-		p := filepath.Join(dir, f.Name)
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
+	if exe, exeErr := os.Executable(); exeErr == nil && exe != "" {
+		addDir(filepath.Dir(exe))
+	}
+	if !opts.SkipCache && f.SHA256 != "" {
+		if cached, cacheErr := cachePath(f); cacheErr == nil {
+			addDir(filepath.Dir(cached))
 		}
 	}
-	if mygo.App.IsPackaged() {
-		return "", fmt.Errorf("terminal: %s is missing from the app: build it with mygo build", f.Name)
+
+	for _, dir := range dirs {
+		candidate := filepath.Join(dir, f.Name)
+		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+			return candidate, nil
+		}
 	}
-	if cached == "" {
-		return "", err
-	}
-	if err := download(f, cached); err != nil {
-		return "", err
-	}
-	return cached, nil
+
+	return "", fmt.Errorf(
+		"%w: %s not found in %v (set $%s or configure an explicit path; automatic download is disabled)",
+		ErrNotFound, f.Name, dirs, envName,
+	)
 }
 
-// cachePath returns where the CLI and this package keep a downloaded
-// library.
+func verifyExistingFile(source, path string) (string, error) {
+	clean := filepath.Clean(path)
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s %q: %w", ErrNotFound, source, clean, err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("%w: %s %q is a directory", ErrNotFound, source, clean)
+	}
+	return clean, nil
+}
+
+// cachePath returns where pre-populated native libraries are stored.
 func cachePath(f nativeFile) (string, error) {
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, "mygo", "natives", f.SHA256, f.Name), nil
-}
-
-// download downloads f to path, checking its SHA-256, once among the
-// processes that need it at the same time.
-func download(f nativeFile, path string) error {
-	if f.URL == "" || f.SHA256 == "" {
-		return fmt.Errorf("terminal: no download of %s for %s/%s", f.Name, runtime.GOOS, runtime.GOARCH)
-	}
-	log.Printf("terminal: downloading %s into %s", f.URL, filepath.Dir(path))
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err := fetch.Cached(ctx, fetch.File{URL: f.URL, SHA256: f.SHA256}, path); err != nil {
-		return fmt.Errorf("terminal: downloading %s: %w", f.Name, err)
-	}
-	return nil
 }
