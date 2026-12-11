@@ -76,5 +76,43 @@
     "text.test",
     "ui.test"
   ],
-  "patches": []
+  "patches": [
+    {
+      "id": "neowarp-p0b-terminal-core",
+      "stage": "P0b-W1",
+      "adr": ["ADR-005"],
+      "summary": "Decouple internal/library from mygo, add bundled MIT conpty.dll without HPCON hack, extract headless terminal/core.",
+      "files": [
+        "plugins/terminal/internal/library/library.go",
+        "plugins/terminal/internal/library/library_test.go",
+        "plugins/terminal/internal/pty/pty_windows.go",
+        "plugins/terminal/internal/pty/pty_windows_test.go",
+        "plugins/terminal/core/conpty_windows_test.go",
+        "plugins/terminal/core/core_test.go",
+        "plugins/terminal/core/deps_test.go",
+        "plugins/terminal/core/diag.go",
+        "plugins/terminal/core/input_queue.go",
+        "plugins/terminal/core/library.go",
+        "plugins/terminal/core/mirror.go",
+        "plugins/terminal/core/mirror_images.go",
+        "plugins/terminal/core/pty.go",
+        "plugins/terminal/core/pty_other.go",
+        "plugins/terminal/core/pty_windows.go",
+        "plugins/terminal/core/session.go",
+        "plugins/terminal/core/vt.go"
+      ]
+    },
+    {
+      "id": "neowarp-p0b-terminal-mem-lifecycle",
+      "stage": "P0b-W1",
+      "adr": ["ADR-001", "ADR-005"],
+      "summary": "Bound 1 MiB input queue with Ctrl-C priority, gate blink, event-driven Mirror, fix FFI leak, add Diagnostics.",
+      "files": [
+        "plugins/terminal/mirror.go",
+        "plugins/terminal/neowarp_patches_test.go",
+        "plugins/terminal/terminal.go",
+        "plugins/terminal/view.go"
+      ]
+    }
+  ]
 }

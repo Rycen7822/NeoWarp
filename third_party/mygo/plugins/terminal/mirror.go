@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,6 +12,19 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal/internal/vt"
 )
+
+// ErrMirrorClosed is returned by Mirror.Wait when the mirror or terminal closes.
+var ErrMirrorClosed = errors.New("terminal: mirror closed")
+
+// MirrorStats reports frame and cache counters for a single Mirror.
+type MirrorStats struct {
+	FramesEmitted uint64
+	CleanSkips    uint64
+	FullRestarts  uint64
+	BytesEmitted  uint64
+	Dirty         bool
+	Closed        bool
+}
 
 // Mirror frames what a terminal shows for another terminal to show, as a
 // server that keeps a session's terminal sends its clients: Frame returns
@@ -64,37 +78,212 @@ type Mirror struct {
 	// clipOut is what programs copied since the last frame, which each
 	// Mirror passes on.
 	clipOut []string
+
+	// Event-driven dirty wakeup, stats, and reusable native handles (t.mu).
+	notifyCh   chan struct{}
+	onDirty    func()
+	dirtyNotif bool
+	seenGen    uint64
+	rs         *vt.RenderState
+	rsEpoch    uint64
+	mouse      *vt.MouseEncoder
+	framesSent uint64
+	cleanSkips uint64
+	restarts   uint64
+	bytesSent  uint64
 }
 
 // NewMirror returns a Mirror of the terminal, whose first frame starts the
 // other terminal over. Close frees it.
 func (t *Terminal) NewMirror() (*Mirror, error) {
+	return t.NewMirrorWithCallback(nil)
+}
+
+// NewMirrorWithCallback returns an event-driven Mirror whose onDirty callback
+// fires (outside t.mu) whenever VT output, mode/size changes, Reset, or a
+// synchronized-output timeout makes a new frame ready.
+func (t *Terminal) NewMirrorWithCallback(onDirty func()) (*Mirror, error) {
 	if !vt.Loaded() {
 		return nil, errors.New("terminal: libghostty-vt is not loaded")
 	}
-	m := &Mirror{t: t}
+	m := &Mirror{
+		t:          t,
+		notifyCh:   make(chan struct{}, 1),
+		onDirty:    onDirty,
+		dirtyNotif: true,
+	}
 	t.mu.Lock()
+	if len(t.mirrors) > 0 {
+		// Multiple mirrors cannot share dirty-flag ownership; drop cached rs.
+		t.rsEpoch++
+		for _, other := range t.mirrors {
+			other.freeRenderStateLocked()
+		}
+	}
 	t.mirrors = append(t.mirrors, m)
+	m.seenGen = t.mirrorGen
+	t.rmu.Lock()
+	held := t.held
+	t.rmu.Unlock()
+	if held && t.term != nil && t.term.Mode(vt.ModeSyncOutput) {
+		t.armSyncTimerLocked()
+	} else {
+		m.signalNotify()
+	}
 	t.mu.Unlock()
 	return m, nil
 }
 
-// Close frees the mirror.
-func (m *Mirror) Close() {
+// Notify returns a coalescing wakeup channel signaled whenever a new frame is
+// ready (or the mirror/terminal closes). Consumers can select on Notify() with
+// zero polling while idle.
+func (m *Mirror) Notify() <-chan struct{} { return m.notifyCh }
+
+// SetOnDirty registers (or clears) a callback invoked outside t.mu whenever
+// the mirror transitions from clean to dirty.
+func (m *Mirror) SetOnDirty(fn func()) {
+	t := m.t
+	t.mu.Lock()
+	m.onDirty = fn
+	t.mu.Unlock()
+}
+
+// Dirty reports whether the mirror has unframed changes ready to read now.
+// While a synchronized update (mode 2026) holds frames before its timeout,
+// Dirty returns false.
+func (m *Mirror) Dirty() bool {
 	t := m.t
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.term == nil || m.closed {
+		return false
+	}
+	t.rmu.Lock()
+	held, heldSince := t.held, t.heldSince
+	t.rmu.Unlock()
+	if held && t.term.Mode(vt.ModeSyncOutput) && time.Since(heldSince) < syncHoldTimeout {
+		return false
+	}
+	return !m.started || m.seenGen != t.mirrorGen || len(m.clipOut) > 0 || len(t.clipForward) > 0
+}
+
+// Wait blocks until the mirror has unframed changes, is closed, or ctx ends.
+// Zero polling occurs while idle.
+func (m *Mirror) Wait(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		if m.isClosed() {
+			return ErrMirrorClosed
+		}
+		if m.Dirty() {
+			return nil
+		}
+		select {
+		case <-m.notifyCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (m *Mirror) isClosed() bool {
+	t := m.t
+	t.mu.Lock()
+	closed := m.closed || t.closed || t.term == nil
+	t.mu.Unlock()
+	return closed
+}
+
+// Stats returns frame, skip, restart, and byte counters for this mirror.
+func (m *Mirror) Stats() MirrorStats {
+	t := m.t
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	dirty := false
+	if t.term != nil && !m.closed {
+		t.rmu.Lock()
+		held, heldSince := t.held, t.heldSince
+		t.rmu.Unlock()
+		if !(held && t.term.Mode(vt.ModeSyncOutput) && time.Since(heldSince) < syncHoldTimeout) {
+			dirty = !m.started || m.seenGen != t.mirrorGen ||
+				len(m.clipOut) > 0 || len(t.clipForward) > 0
+		}
+	}
+	return MirrorStats{
+		FramesEmitted: m.framesSent,
+		CleanSkips:    m.cleanSkips,
+		FullRestarts:  m.restarts,
+		BytesEmitted:  m.bytesSent,
+		Dirty:         dirty,
+		Closed:        m.closed || t.closed,
+	}
+}
+
+func (m *Mirror) signalNotify() {
+	if m.notifyCh == nil {
+		return
+	}
+	select {
+	case m.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Mirror) freeRenderStateLocked() {
+	if m.rs != nil {
+		freeTrackedRenderState(m.rs)
+		m.rs = nil
+	}
+}
+
+func (m *Mirror) freeNativeLocked() {
+	m.freeRenderStateLocked()
+	if m.mouse != nil {
+		freeTrackedMouseEncoder(m.mouse)
+		m.mouse = nil
+	}
+}
+
+// Close frees the mirror and its reusable native handles.
+func (m *Mirror) Close() {
+	t := m.t
+	t.mu.Lock()
+	if m.closed {
+		t.mu.Unlock()
+		return
+	}
 	m.closed = true
 	m.clipOut = nil
+	m.freeNativeLocked()
 	t.mirrors = slices.DeleteFunc(t.mirrors, func(o *Mirror) bool { return o == m })
+	if len(t.mirrors) == 0 {
+		t.stopSyncTimerLocked()
+	}
+	m.signalNotify()
+	t.mu.Unlock()
 }
 
 // Reset has the next frame start the other terminal over, as when another
 // terminal shows the frames from now.
 func (m *Mirror) Reset() {
-	m.t.mu.Lock()
+	t := m.t
+	t.mu.Lock()
 	m.started = false
-	m.t.mu.Unlock()
+	m.freeRenderStateLocked()
+	var cb func()
+	if !m.closed && t.term != nil {
+		m.signalNotify()
+		if m.onDirty != nil && !m.dirtyNotif {
+			m.dirtyNotif = true
+			cb = m.onDirty
+		}
+	}
+	t.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 // Frame returns what brings the other terminal to what this one shows,
@@ -107,12 +296,148 @@ func (m *Mirror) Frame() (frame []byte, due bool) {
 	if t.term == nil || m.closed {
 		return nil, false
 	}
-	if t.term.Mode(vt.ModeSyncOutput) && t.held && time.Since(t.heldSince) < time.Second {
-		return nil, true
+	t.rmu.Lock()
+	held, heldSince := t.held, t.heldSince
+	t.rmu.Unlock()
+	if t.term.Mode(vt.ModeSyncOutput) && held {
+		if time.Since(heldSince) < syncHoldTimeout {
+			t.armSyncTimerLocked()
+			return nil, true
+		}
+		t.term.SetMode(vt.ModeSyncOutput, false)
+		t.rmu.Lock()
+		t.held = false
+		t.rmu.Unlock()
+		t.stopSyncTimerLocked()
+		t.mirrorGen++
+	}
+	if m.started && m.seenGen == t.mirrorGen && len(m.clipOut) == 0 && len(t.clipForward) == 0 {
+		m.dirtyNotif = false
+		m.cleanSkips++
+		t.mirrorCleanSkips++
+		return nil, false
 	}
 	var out bytes.Buffer
 	m.frame(&out)
-	return out.Bytes(), false
+	m.seenGen = t.mirrorGen
+	m.dirtyNotif = false
+	data := out.Bytes()
+	if len(data) > 0 {
+		m.framesSent++
+		m.bytesSent += uint64(len(data))
+		t.mirrorFrames++
+		t.mirrorBytes += uint64(len(data))
+	}
+	return data, false
+}
+
+// notifyMirrorsLocked bumps mirror generation and wakes subscribers when
+// attached; t.mu is held. Does zero work when no mirror is attached.
+func (t *Terminal) notifyMirrorsLocked() []func() {
+	if len(t.mirrors) == 0 {
+		return nil
+	}
+	t.mirrorGen++
+	t.rmu.Lock()
+	held := t.held
+	t.rmu.Unlock()
+	if held && t.term != nil && t.term.Mode(vt.ModeSyncOutput) {
+		t.armSyncTimerLocked()
+		return nil
+	}
+	return t.wakeMirrorsLocked()
+}
+
+func (t *Terminal) wakeMirrorsLocked() []func() {
+	var cbs []func()
+	for _, m := range t.mirrors {
+		if m.closed {
+			continue
+		}
+		m.signalNotify()
+		if m.onDirty != nil && !m.dirtyNotif {
+			m.dirtyNotif = true
+			cbs = append(cbs, m.onDirty)
+		}
+	}
+	return cbs
+}
+
+func (t *Terminal) closeMirrorsLocked() []func() {
+	var cbs []func()
+	for _, m := range t.mirrors {
+		m.closed = true
+		m.clipOut = nil
+		m.freeNativeLocked()
+		m.signalNotify()
+		if m.onDirty != nil {
+			cbs = append(cbs, m.onDirty)
+		}
+	}
+	t.mirrors = nil
+	return cbs
+}
+
+func (t *Terminal) armSyncTimerLocked() {
+	if t.syncTimer != nil || t.closed || len(t.mirrors) == 0 {
+		return
+	}
+	t.rmu.Lock()
+	elapsed := time.Since(t.heldSince)
+	t.rmu.Unlock()
+	delay := max(syncHoldTimeout-elapsed, time.Millisecond)
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() { t.onSyncHoldTimeout(timer) })
+	t.syncTimer = timer
+}
+
+func (t *Terminal) stopSyncTimerLocked() {
+	if t.syncTimer != nil {
+		t.syncTimer.Stop()
+		t.syncTimer = nil
+	}
+}
+
+func (t *Terminal) onSyncHoldTimeout(timer *time.Timer) {
+	t.mu.Lock()
+	if t.syncTimer != timer {
+		t.mu.Unlock()
+		return
+	}
+	t.syncTimer = nil
+	if t.closed || t.term == nil || len(t.mirrors) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	t.rmu.Lock()
+	held := t.held
+	elapsed := time.Since(t.heldSince)
+	if !held {
+		t.rmu.Unlock()
+		t.mu.Unlock()
+		return
+	}
+	if elapsed < syncHoldTimeout {
+		t.rmu.Unlock()
+		t.armSyncTimerLocked()
+		t.mu.Unlock()
+		return
+	}
+	t.term.SetMode(vt.ModeSyncOutput, false)
+	t.held = false
+	t.rmu.Unlock()
+	t.mirrorGen++
+	cbs := t.wakeMirrorsLocked()
+	t.mu.Unlock()
+	runMirrorCallbacks(cbs)
+}
+
+func runMirrorCallbacks(cbs []func()) {
+	for _, cb := range cbs {
+		if cb != nil {
+			cb()
+		}
+	}
 }
 
 func (m *Mirror) frame(out *bytes.Buffer) {
@@ -123,15 +448,32 @@ func (m *Mirror) frame(out *bytes.Buffer) {
 	scrollback := term.ScrollbackRows()
 	if !term.AtBottom() {
 		term.ScrollToBottom()
+		t.rsEpoch++
 	}
-	// A render state of its own, each time, copies the terminal whole: one
-	// kept would copy the rows the terminal marked changed, and the marks
-	// go to whatever render state reads them first, another Mirror's.
-	rs, err := vt.NewRenderState()
-	if err != nil {
-		return
+	// Reuse a per-Mirror RenderState only when this Mirror is the sole reader
+	// of t.term and no other update or scrollback read touched its dirty marks.
+	sole := len(t.mirrors) == 1 && t.draw.Load() == nil
+	var rs *vt.RenderState
+	keep := false
+	if sole && m.rs != nil && m.rsEpoch == t.rsEpoch {
+		rs = m.rs
+		keep = true
+	} else {
+		m.freeRenderStateLocked()
+		var err error
+		rs, err = newTrackedRenderState()
+		if err != nil {
+			return
+		}
+		t.rsEpoch++
+		if sole {
+			m.rs = rs
+			m.rsEpoch = t.rsEpoch
+			keep = true
+		} else {
+			defer freeTrackedRenderState(rs)
+		}
 	}
-	defer rs.Free()
 	rs.Update(term)
 	ids := make([]vt.RowID, 0, rows)
 	screen := make([]line, 0, rows)
@@ -139,6 +481,10 @@ func (m *Mirror) frame(out *bytes.Buffer) {
 	for y := 0; rs.NextRow(); y++ {
 		ids = append(ids, rs.RowID())
 		screen = append(screen, readLine(term, rs, y))
+	}
+	cursor := rs.Cursor()
+	if keep {
+		rs.Clean()
 	}
 	top := scrollback // the screen's first row, from the top of the scrollback
 	if alt {
@@ -191,7 +537,7 @@ func (m *Mirror) frame(out *bytes.Buffer) {
 		m.scrollback = scrollback
 	}
 	m.images(out, term, alt, top, rows)
-	m.state(out, rs.Cursor())
+	m.state(out, cursor)
 }
 
 // scrolled returns how many rows scrolled off the screen since the last
@@ -221,8 +567,10 @@ func (m *Mirror) scrolled(ids []vt.RowID, scrollback int) int {
 	// tells it too, but for one at its limit, which lets go of rows as it
 	// takes others.
 	if n := scrolledPast(m.t.term, m.ids[0], scrollback); n > 0 {
+		m.t.rsEpoch++
 		return n
 	}
+	m.t.rsEpoch++
 	if grew > 0 {
 		return grew
 	}
@@ -240,7 +588,7 @@ func scrolledPast(term *vt.Terminal, id vt.RowID, scrollback int) int {
 		y = max(y-rows, 0)
 		term.ScrollToRow(y)
 		// A render state of its own, as readLines reads.
-		rs, err := vt.NewRenderState()
+		rs, err := newTrackedRenderState()
 		if err != nil {
 			return -1
 		}
@@ -253,7 +601,7 @@ func scrolledPast(term *vt.Terminal, id vt.RowID, scrollback int) int {
 				found = scrollback - r
 			}
 		}
-		rs.Free()
+		freeTrackedRenderState(rs)
 		if found >= 0 {
 			return found
 		}
@@ -265,6 +613,8 @@ func scrolledPast(term *vt.Terminal, id vt.RowID, scrollback int) int {
 // restart starts the other terminal over: its scrollback and screen, then
 // this one's, row by row.
 func (m *Mirror) restart(out *bytes.Buffer, screen []line, alt bool, top int) {
+	m.restarts++
+	m.t.mirrorRestarts++
 	// Both screens' images go too, which frames send again: those sent by
 	// their ids, as deleting the placements that show (d=A) leaves those
 	// of the scrollback, which the other terminal keeps over its screen
@@ -294,7 +644,12 @@ func (m *Mirror) restart(out *bytes.Buffer, screen []line, alt bool, top int) {
 
 // lines reads the rows of the scrollback from up to to, counted from its
 // top.
-func (m *Mirror) lines(from, to int) []line { return readLines(m.t.term, from, to) }
+func (m *Mirror) lines(from, to int) []line {
+	if to > from {
+		m.t.rsEpoch++
+	}
+	return readLines(m.t.term, from, to)
+}
 
 // readLines reads rows from up to to, counted from the top of the
 // scrollback, a screen's worth at a time, through the viewport, which it
@@ -307,7 +662,7 @@ func readLines(term *vt.Terminal, from, to int) []line {
 	_, rows := term.Size()
 	for y := from; y < to; {
 		term.ScrollToRow(y)
-		rs, err := vt.NewRenderState()
+		rs, err := newTrackedRenderState()
 		if err != nil {
 			break
 		}
@@ -319,7 +674,7 @@ func readLines(term *vt.Terminal, from, to int) []line {
 				out = append(out, readLine(term, rs, i))
 			}
 		}
-		rs.Free()
+		freeTrackedRenderState(rs)
 		next := off + rows
 		if next <= y {
 			break
@@ -539,10 +894,12 @@ func keyPrompt(key []byte) vt.RowPrompt {
 }
 
 // readLine reads the row the render state's row iterator is on, row y of
-// the viewport.
+// the viewport. Semantic prompt and wrap metadata are read live from term
+// because OSC 133 updates do not always mark rows dirty on a reused RenderState.
 func readLine(term *vt.Terminal, rs *vt.RenderState, y int) line {
 	cells := rs.RowCells()
-	l := line{wrap: rs.RowWrapped(), prompt: rs.RowPrompt()}
+	prompt, wrap := term.Row(y)
+	l := line{wrap: wrap, prompt: prompt}
 	for x, c := range cells {
 		if c.Codepoint != 0 || c.Grapheme || c.HasBackground || c.Style != 0 || c.Wide == vt.SpacerTail {
 			l.end = x + 1
@@ -644,7 +1001,7 @@ var (
 // and not URxvt's. off is a mode to reset after, when the modes on are
 // none in effect: a reset of one picks none or X10's again, and leaves the
 // others set. A mouse encoder tells which are in effect by what it sends.
-func mouseLast(term *vt.Terminal, on []vt.Mode) (_ []vt.Mode, off vt.Mode) {
+func (m *Mirror) mouseLast(term *vt.Terminal, on []vt.Mode) (_ []vt.Mode, off vt.Mode) {
 	var events, formats int
 	for _, md := range on {
 		if slices.Contains(mouseEvents, md) {
@@ -656,11 +1013,14 @@ func mouseLast(term *vt.Terminal, on []vt.Mode) (_ []vt.Mode, off vt.Mode) {
 	if events == 0 {
 		return on, 0 // no events, of which the format is the format
 	}
-	e, err := vt.NewMouseEncoder()
-	if err != nil {
-		return on, 0
+	if m.mouse == nil {
+		e, err := newTrackedMouseEncoder()
+		if err != nil {
+			return on, 0
+		}
+		m.mouse = e
 	}
-	defer e.Free()
+	e := m.mouse
 	// Cells of 10 by 10 pixels, 300 of them across: X10's coordinates go
 	// up to 223, past which UTF-8's take two bytes.
 	sends := func(pressed bool, action vt.MouseAction, button int, x float32) []byte {
@@ -777,7 +1137,7 @@ func (m *Mirror) state(out *bytes.Buffer, c vt.Cursor) {
 			fmt.Fprintf(&modes, "\x1b[?%dl", md)
 		}
 	}
-	on, off := mouseLast(term, on)
+	on, off := m.mouseLast(term, on)
 	for _, md := range on {
 		fmt.Fprintf(&modes, "\x1b[?%dh", md)
 	}
@@ -866,6 +1226,9 @@ func (t *Terminal) History() []byte {
 	}
 	cols, rows := term.Size()
 	sb := term.ScrollbackRows()
+	if sb+rows > 0 {
+		t.rsEpoch++
+	}
 	lines := readLines(term, 0, sb+rows)
 	_, y := term.Cursor()
 	end := min(sb+y, len(lines)-1) // the last line, down to the cursor's

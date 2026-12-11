@@ -88,8 +88,26 @@ func View(t *Terminal) ui.Element {
 			v.resetPointer()
 		}
 		if t.draw.CompareAndSwap(draw, nil) {
-			v.stopTimers()
+			v.detachOnMain()
 		}
+	})
+	winActive := c.WindowActive()
+	winHidden := c.WindowHidden()
+	v.winActive = winActive.Peek()
+	v.winHidden = winHidden.Peek()
+	ui.Watch(func() [2]bool {
+		return [2]bool{winActive.Get(), winHidden.Get()}
+	}, func(st, prev [2]bool) {
+		if v.root != root {
+			return
+		}
+		v.winActive, v.winHidden = st[0], st[1]
+		if !v.winActive || v.winHidden {
+			v.cancel(&v.blinkTimer)
+		} else if st != prev {
+			v.blinkStart = v.now()
+		}
+		v.invalidate()
 	})
 	v.invalidate()
 	return root
@@ -185,25 +203,83 @@ func cursorOf(shape int) style.CursorShape {
 // viewOf returns the terminal's view state for a view made in c: the
 // last view's, its rows' caches kept, or a new one.
 func (t *Terminal) viewOf(c *ui.Context) *view {
+	t.mu.Lock()
+	t.rmu.Lock()
+	closed := t.closed || t.term == nil
 	v := t.v
 	if v == nil {
 		v = &view{t: t, painterGen: -1}
 		v.shaped.init(4096)
 		t.v = v
 	}
+	t.rsEpoch++
+	if !closed {
+		v.mounted.Store(true)
+	}
+	t.rmu.Unlock()
+	t.mu.Unlock()
+	if v.shaped.cap == 0 || v.shaped.m == nil {
+		v.shaped.init(4096)
+	}
 	v.stopTimers()
 	v.resetPointer()
-	v.c = c
-	v.posts.Store(c)
 	v.rows0 = ui.NewSignal(0)
 	v.rowEls = v.rowEls[:0]
 	v.prompting = ui.NewSignal[*clipboardRequest](nil)
 	v.blinkStart = c.Now()
 	v.box, v.pscale = ui.Rect{}, 0
 	v.lines = v.lines[:0]
+	v.syncCacheStats()
+	if closed {
+		v.c = nil
+		v.posts.Store(nil)
+		t.draw.Store(nil)
+		return v
+	}
+	v.c = c
+	v.posts.Store(c)
 	draw := v.invalidate
 	t.draw.Store(&draw)
+	t.mu.Lock()
+	closedNow := t.closed || t.term == nil
+	t.mu.Unlock()
+	if closedNow {
+		t.draw.Swap(nil)
+		v.detachOnMain()
+	}
 	return v
+}
+
+// DetachView immediately unbinds view invalidation callbacks, frees native
+// view encoders (keys, mouse, gesture), and releases retained draw caches so
+// hidden or closed views never wake windows or leak FFI handles.
+func (t *Terminal) DetachView() {
+	draw := t.draw.Swap(nil)
+	t.mu.Lock()
+	t.rmu.Lock()
+	v := t.v
+	if v == nil {
+		t.rmu.Unlock()
+		t.mu.Unlock()
+		return
+	}
+	v.release(t.term)
+	c := v.posts.Swap(nil)
+	v.queued.Store(false)
+	unmounted := draw == nil && !v.mounted.Load()
+	if unmounted {
+		v.detachClosedLocked()
+	}
+	t.rmu.Unlock()
+	t.mu.Unlock()
+	if c != nil && !unmounted {
+		c.Post(func() {
+			if t.draw.Load() != nil {
+				return
+			}
+			v.detachOnMain()
+		})
+	}
 }
 
 // rowList is the rows of the grid, by their index, for the For that
@@ -321,6 +397,9 @@ type view struct {
 	preeditCaret int
 
 	focused    bool
+	winActive  bool
+	winHidden  bool
+	mounted    atomic.Bool
 	blinkStart time.Time
 	// blinkOff tells that the blinking cursor is in its hidden half, as
 	// of the last refresh.
@@ -396,6 +475,12 @@ type view struct {
 	// built and painted count the rows made from the screen's cells and
 	// the rows painted, for the tests' budgets.
 	built, painted int
+
+	// Atomic snapshots of main-thread cache sizes for race-free Diagnostics.
+	statShaped  atomic.Int64
+	statLines   atomic.Int64
+	statSpare   atomic.Int64
+	statBitmaps atomic.Int64
 }
 
 // now is the window's time.
@@ -467,7 +552,7 @@ func (v *view) focus(in bool) {
 	t := v.t
 	t.mu.Lock()
 	if t.term != nil && t.term.Mode(vt.ModeFocusEvent) {
-		t.in.push(vt.EncodeFocus(in))
+		t.in.pushQuery(vt.EncodeFocus(in))
 	}
 	t.mu.Unlock()
 	v.invalidate()
@@ -524,6 +609,41 @@ func (v *view) grid(r ui.Rect) (ox, oy, cw, ch, base float32) {
 func (v *view) refresh() {
 	v.queued.Store(false)
 	t := v.t
+	t.mu.Lock()
+	closed := t.closed || t.term == nil
+	if closed {
+		v.release(t.term)
+	}
+	t.mu.Unlock()
+	if closed {
+		v.stopTimers()
+		v.resetPointer()
+		v.focused = false
+		v.winActive = false
+		v.winHidden = false
+		if v.prompting != nil {
+			v.prompting.Set(nil)
+		}
+		if v.c != nil && v.root.Valid() {
+			v.root.Repaint()
+			if v.rows0 != nil {
+				v.rows0.Set(0)
+			}
+		}
+		t.mu.Lock()
+		t.rmu.Lock()
+		v.release(t.term)
+		v.releaseCaches()
+		v.reads = nil
+		v.c = nil
+		v.root = ui.Element{}
+		v.overlay = ui.Element{}
+		v.posts.Store(nil)
+		v.mounted.Store(false)
+		t.rmu.Unlock()
+		t.mu.Unlock()
+		return
+	}
 	if v.c == nil || !v.root.Valid() {
 		return
 	}
@@ -546,7 +666,7 @@ func (v *view) refresh() {
 	themeChanged := v.theme != theme
 	v.theme = theme
 	if t.term == nil {
-		v.release()
+		v.release(nil)
 		v.reads = nil
 		v.prompting.Set(nil)
 	} else {
@@ -647,7 +767,7 @@ func (v *view) update(now time.Time, all bool) {
 		v.rows0.Set(0)
 		return
 	}
-	t.viewResize(gridSize{v.cols, v.rows, v.cellW, v.cellH})
+	mirrorCBs := t.viewResize(gridSize{v.cols, v.rows, v.cellW, v.cellH})
 	if v.ticking && v.gesture != nil {
 		v.autoscroll()
 	}
@@ -674,6 +794,7 @@ func (v *view) update(now time.Time, all bool) {
 	held := t.held
 	if !held {
 		t.rs.BeginUpdate(t.term)
+		t.rsEpoch++
 	}
 	v.scrollbar = t.term.Scrollbar()
 	contrast := t.opts.MinimumContrast
@@ -699,8 +820,10 @@ func (v *view) update(now time.Time, all bool) {
 	every := prev == nil || rs.Dirty() == vt.Full
 	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
 	v.updateRows(rs, prev, every, cols, rows)
+	v.syncCacheStats()
 	rs.Clean()
 	t.rmu.Unlock()
+	runMirrorCallbacks(mirrorCBs)
 
 	// The rows' elements: as many as the rows, which paint again where
 	// they changed.
@@ -729,11 +852,28 @@ func (v *view) update(now time.Time, all bool) {
 		}
 	}
 	// The cursor's rows, the old and the new, when it looks otherwise.
+	// Gate blink timers on focus, window active/visible state, and idle timeout
+	// so inactive, hidden, or steady idle windows incur zero blink repaints.
 	v.blinkOff = false
-	if v.focused && v.cursor.Blinking && v.cursor.Visible && !t.opts.NoBlink {
-		since := now.Sub(v.blinkStart)
-		v.blinkOff = since%(2*blinkPeriod) >= blinkPeriod
-		v.after(&v.blinkTimer, blinkPeriod-since%blinkPeriod)
+	blinkTimeout := t.opts.BlinkIdleTimeout
+	if blinkTimeout == 0 {
+		blinkTimeout = defaultBlinkIdleTimeout
+	}
+	canBlink := v.focused && v.winActive && !v.winHidden &&
+		v.cursor.Blinking && v.cursor.Visible && v.cursor.InView && !t.opts.NoBlink
+	if canBlink {
+		since := max(now.Sub(v.blinkStart), 0)
+		if blinkTimeout > 0 && since >= blinkTimeout {
+			v.blinkOff = false
+			v.cancel(&v.blinkTimer)
+		} else {
+			v.blinkOff = since%(2*blinkPeriod) >= blinkPeriod
+			next := blinkPeriod - since%blinkPeriod
+			if blinkTimeout > 0 && since+next > blinkTimeout {
+				next = blinkTimeout - since
+			}
+			v.after(&v.blinkTimer, next)
+		}
 	} else {
 		v.cancel(&v.blinkTimer)
 	}
@@ -1012,21 +1152,97 @@ func previewText(text string) string {
 	return one
 }
 
-// release frees what the view made of the library, once the terminal is
-// closed.
-func (v *view) release() {
+// release frees native libghostty-vt encoders held by the view; t.mu is held.
+func (v *view) release(term *vt.Terminal) {
 	if v.keys != nil {
-		v.keys.Free()
+		freeTrackedKeyEncoder(v.keys)
 		v.keys = nil
 	}
 	if v.mouse != nil {
-		v.mouse.Free()
+		freeTrackedMouseEncoder(v.mouse)
 		v.mouse = nil
 	}
 	if v.gesture != nil {
-		v.gesture.Free(nil)
+		freeTrackedGesture(v.gesture, term)
 		v.gesture = nil
 	}
+}
+
+// releaseCaches drops retained draw, glyph-shaping, row, and bitmap caches.
+func (v *view) releaseCaches() {
+	v.shaped.clear()
+	v.lines = nil
+	v.spare = nil
+	v.taken = nil
+	v.moved = nil
+	v.key = nil
+	v.keyStyles = nil
+	v.graphemes = nil
+	v.shapeKey = nil
+	v.bitmaps = nil
+	v.images = nil
+	v.virtual = nil
+	v.shownImages = nil
+	v.shownMatches = nil
+	v.matches = nil
+	v.matchBuf = nil
+	v.rowEls = nil
+	v.indices = nil
+	v.font = fontKey{}
+	v.scale = 0
+	v.pscale = 0
+	v.cellW, v.cellH, v.cols, v.rows = 0, 0, 0, 0
+	v.box = ui.Rect{}
+	v.theme = nil
+	v.applied = nil
+	v.syncCacheStats()
+}
+
+func (v *view) syncCacheStats() {
+	v.statShaped.Store(int64(len(v.shaped.m)))
+	v.statLines.Store(int64(len(v.lines)))
+	v.statSpare.Store(int64(len(v.spare)))
+	v.statBitmaps.Store(int64(len(v.bitmaps)))
+}
+
+// detachOnMain runs on the UI main thread when the view unmounts or detaches.
+// It stops UI timers first, then releases native handles, caches, and clears
+// mounted under t.mu -> t.rmu so concurrent Close/DetachView cannot race.
+func (v *view) detachOnMain() {
+	v.posts.Store(nil)
+	v.queued.Store(false)
+	v.stopTimers()
+	v.resetPointer()
+	v.focused = false
+	v.winActive = false
+	v.winHidden = false
+	t := v.t
+	t.mu.Lock()
+	t.rmu.Lock()
+	v.release(t.term)
+	if v.mounted.Load() {
+		v.releaseCaches()
+		v.reads = nil
+		v.c = nil
+		v.root = ui.Element{}
+		v.overlay = ui.Element{}
+		v.mounted.Store(false)
+	}
+	t.rmu.Unlock()
+	t.mu.Unlock()
+}
+
+// detachClosedLocked releases unmounted view state during Close/DetachView;
+// caller holds t.mu -> t.rmu and verified !v.mounted.Load().
+func (v *view) detachClosedLocked() {
+	v.posts.Store(nil)
+	v.queued.Store(false)
+	v.release(v.t.term)
+	v.releaseCaches()
+	v.reads = nil
+	v.c = nil
+	v.root = ui.Element{}
+	v.overlay = ui.Element{}
 }
 
 // caret returns where input methods compose: the cursor's cell.
@@ -1044,6 +1260,9 @@ func (v *view) caret() ui.Rect {
 // does something else (Options.RightClick), or goes to a program that
 // takes the mouse.
 func (v *view) menu(m *ui.Menu) {
+	if v.c == nil {
+		return
+	}
 	t := v.t
 	t.mu.Lock()
 	text, selected, alt := "", false, false
@@ -1147,6 +1366,9 @@ func (v *view) TextInputState() ui.TextInputState {
 // over a link Command is held over, the bar's over the scroll bar, else
 // the program's (pointerShape).
 func (v *view) PointerCursor(x, y float32) style.CursorShape {
+	if v.c == nil {
+		return 0
+	}
 	v.pointer = [2]float32{x, y}
 	t := v.t
 	mods := v.c.Modifiers()
@@ -1199,6 +1421,9 @@ func (v *view) Command(name string, run bool) bool {
 // (Command held) is the key's: it lets go of the selection, and without
 // one the key goes to the program (#3049).
 func (v *view) copyCommand(run bool) bool {
+	if v.c == nil {
+		return false
+	}
 	key := v.copyKeyPerformable() && v.c.Modifiers() == ui.Super
 	if v.selected() {
 		if run {
@@ -1217,6 +1442,9 @@ func (v *view) copyCommand(run bool) bool {
 
 // input handles the pointer over the view.
 func (v *view) input(ev ptrEvent) {
+	if v.c == nil {
+		return
+	}
 	v.pointerEvent(ev)
 	if link := v.opening; link != "" {
 		v.opening = ""
@@ -1246,6 +1474,9 @@ var goos = runtime.GOOS
 // that types text waits for its text, which the input method sends; it
 // reports that it did not take the key, so that the system types it.
 func (v *view) keyDown(ev ui.KeyEvent) bool {
+	if v.c == nil {
+		return false
+	}
 	defer v.invalidate()
 	if ev.Key == ui.KeyUnknown {
 		return false // a modifier on its own, or a key of no name
@@ -1512,7 +1743,7 @@ func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
 	} else {
 		if v.keys == nil {
 			var err error
-			if v.keys, err = vt.NewKeyEncoder(); err != nil {
+			if v.keys, err = newTrackedKeyEncoder(); err != nil {
 				return false
 			}
 		}
@@ -1525,12 +1756,32 @@ func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
 	if len(b) == 0 {
 		return false
 	}
-	t.in.push(append([]byte(nil), b...))
+	if isPriorityKeyEvent(k, b) {
+		t.in.pushPriority(b)
+	} else {
+		t.in.push(append([]byte(nil), b...))
+	}
 	if press {
 		t.term.ScrollToBottom()
 		t.term.SetSelection(nil)
 	}
 	return true
+}
+
+func isPriorityKeyEvent(k vt.KeyEvent, encoded []byte) bool {
+	if isPriorityControl(encoded) {
+		return true
+	}
+	if k.Action == vt.KeyRelease {
+		return false
+	}
+	if k.Mods == vt.ModCtrl {
+		switch k.Key {
+		case vt.KeyC, vt.KeyBackslash, vt.KeyZ, vt.KeyD:
+			return true
+		}
+	}
+	return false
 }
 
 // controlKeys are the Control keys Ghostty's legacy encoding leaves to
@@ -1587,6 +1838,9 @@ func (v *view) copyKeyPerformable() bool {
 // copy copies the selection, letting go of it with clear, and reports
 // whether there was one.
 func (v *view) copy(clear bool) bool {
+	if v.c == nil {
+		return false
+	}
 	t := v.t
 	t.mu.Lock()
 	text, ok := "", false
@@ -1623,6 +1877,9 @@ func (v *view) copied(text string, by CopySource) {
 // later, from the terminal's goroutine, where the clipboard cannot be
 // read: it reads what was read here.
 func (v *view) paste() bool {
+	if v.c == nil {
+		return false
+	}
 	t := v.t
 	held := v.c.Clipboard().Formats()
 	if len(held) == 0 {
@@ -1662,6 +1919,9 @@ func (v *view) clearSelection() {
 }
 
 func (v *view) selectAll() {
+	if v.c == nil {
+		return
+	}
 	t := v.t
 	t.mu.Lock()
 	text := ""
@@ -1747,7 +2007,7 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 		return true
 	}
 	if v.gesture == nil {
-		g, err := vt.NewGesture(uint64(500*time.Millisecond), 5*float64(v.scale))
+		g, err := newTrackedGesture(uint64(500*time.Millisecond), 5*float64(v.scale))
 		if err != nil {
 			return false
 		}
@@ -2074,7 +2334,7 @@ func (v *view) selectionScrollDirection() int {
 func (v *view) report(ev ptrEvent) bool {
 	t := v.t
 	if v.mouse == nil {
-		m, err := vt.NewMouseEncoder()
+		m, err := newTrackedMouseEncoder()
 		if err != nil {
 			return false
 		}
@@ -2195,7 +2455,7 @@ func (v *view) scroll(ev ui.ScrollEvent) bool {
 	switch {
 	case v.wheelTracked(ev.Mods):
 		if v.mouse == nil {
-			m, err := vt.NewMouseEncoder()
+			m, err := newTrackedMouseEncoder()
 			if err != nil {
 				return false
 			}
@@ -2224,7 +2484,7 @@ func (v *view) scroll(ev ui.ScrollEvent) bool {
 		// Full-screen programs scroll with the arrows (mode 1007).
 		if v.keys == nil {
 			var err error
-			if v.keys, err = vt.NewKeyEncoder(); err != nil {
+			if v.keys, err = newTrackedKeyEncoder(); err != nil {
 				return false
 			}
 		}

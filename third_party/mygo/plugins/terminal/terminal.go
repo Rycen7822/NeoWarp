@@ -26,6 +26,8 @@
 package terminal
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +45,32 @@ import (
 	"github.com/egoist/mygo/plugins/terminal/internal/vt"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+)
+
+const (
+	// DefaultInputQueueLimit is the default byte cap on normal input/paste.
+	DefaultInputQueueLimit = 1 << 20 // 1 MiB
+	// DefaultQueryQueueLimit is the default byte cap on VT protocol replies.
+	DefaultQueryQueueLimit = 64 << 10 // 64 KiB
+	// defaultPriorityQueueLimit bounds interactive control keys (e.g. Ctrl-C).
+	defaultPriorityQueueLimit = 16 << 10 // 16 KiB
+	// defaultInputChunkSize caps normal queue chunks so priority keys preempt
+	// large pastes without head-of-line blocking.
+	defaultInputChunkSize = 4 << 10 // 4 KiB
+	// defaultBlinkIdleTimeout matches ui's caret idle blink cutoff.
+	defaultBlinkIdleTimeout = 30 * time.Second
+)
+
+// syncHoldTimeout is how long a synchronized update (mode 2026) holds frames.
+var syncHoldTimeout = time.Second
+
+var (
+	// ErrTerminalClosed is returned when sending input to a closed terminal.
+	ErrTerminalClosed = errors.New("terminal: closed")
+	// ErrInputCanceled is returned when pending input is canceled.
+	ErrInputCanceled = errors.New("terminal: input canceled")
+	// ErrInputQueueFull is returned when a non-blocking write exceeds the cap.
+	ErrInputQueueFull = errors.New("terminal: input queue full")
 )
 
 // Padding is the room around a terminal's grid, in DIPs (Options.Padding).
@@ -209,6 +237,23 @@ type Options struct {
 	// when zero; a negative limit refuses images, for programs to show
 	// something else.
 	ImageLimit int64
+	// InputQueueLimit bounds bytes buffered in the normal input/paste queue:
+	// DefaultInputQueueLimit (1 MiB) when zero or negative.
+	InputQueueLimit int
+	// QueryQueueLimit bounds bytes buffered in the separate reserved queue
+	// for VT protocol query responses: DefaultQueryQueueLimit (64 KiB) when
+	// zero or negative.
+	QueryQueueLimit int
+	// OnQueryOverflow runs on a terminal goroutine when a VT protocol query
+	// response is dropped atomically because the reserved query queue is full.
+	OnQueryOverflow func(droppedBytes int)
+	// DisconnectOnQueryFlood closes the terminal's PTY/Conn on protocol query
+	// overflow rather than only rejecting the overflowing reply.
+	DisconnectOnQueryFlood bool
+	// BlinkIdleTimeout stops cursor blinking after this idle duration while
+	// the window stays active, leaving the cursor steadily visible: 30s when
+	// zero, disabled when negative.
+	BlinkIdleTimeout time.Duration
 
 	// OnTitle, OnExit, OnBell and OnNotify run on a goroutine of the
 	// terminal when a program sets the title, when the program (or Conn)
@@ -610,6 +655,191 @@ type Terminal struct {
 	// guards it. v is the view's state, on the main thread.
 	curTheme *Theme
 	v        *view
+
+	// Configured limits and Mirror event-driven / diagnostic state (t.mu).
+	scrollbackLimit  int
+	imageLimit       int64
+	mirrorGen        uint64
+	rsEpoch          uint64
+	syncTimer        *time.Timer
+	mirrorFrames     uint64
+	mirrorCleanSkips uint64
+	mirrorRestarts   uint64
+	mirrorBytes      uint64
+}
+
+// NativeHandleCounts holds process-wide live libghostty-vt FFI handle counts
+// managed by package terminal.
+type NativeHandleCounts struct {
+	Terminals     int64
+	RenderStates  int64
+	KeyEncoders   int64
+	MouseEncoders int64
+	Gestures      int64
+}
+
+// Total returns the sum of all active tracked native handles.
+func (h NativeHandleCounts) Total() int64 {
+	return h.Terminals + h.RenderStates + h.KeyEncoders + h.MouseEncoders + h.Gestures
+}
+
+var (
+	liveTerminals     atomic.Int64
+	liveRenderStates  atomic.Int64
+	liveKeyEncoders   atomic.Int64
+	liveMouseEncoders atomic.Int64
+	liveGestures      atomic.Int64
+)
+
+// NativeHandleStats returns live package-wide native libghostty-vt handle
+// reference counts for leak detection and diagnostics.
+func NativeHandleStats() NativeHandleCounts {
+	return NativeHandleCounts{
+		Terminals:     liveTerminals.Load(),
+		RenderStates:  liveRenderStates.Load(),
+		KeyEncoders:   liveKeyEncoders.Load(),
+		MouseEncoders: liveMouseEncoders.Load(),
+		Gestures:      liveGestures.Load(),
+	}
+}
+
+func newTrackedTerminal(cols, rows int, fx vt.Effects) (*vt.Terminal, error) {
+	term, err := vt.NewTerminal(cols, rows, fx)
+	if err != nil {
+		return nil, err
+	}
+	liveTerminals.Add(1)
+	return term, nil
+}
+
+func freeTrackedTerminal(term *vt.Terminal) {
+	if term != nil {
+		term.Free()
+		liveTerminals.Add(-1)
+	}
+}
+
+func newTrackedRenderState() (*vt.RenderState, error) {
+	rs, err := vt.NewRenderState()
+	if err != nil {
+		return nil, err
+	}
+	liveRenderStates.Add(1)
+	return rs, nil
+}
+
+func freeTrackedRenderState(rs *vt.RenderState) {
+	if rs != nil {
+		rs.Free()
+		liveRenderStates.Add(-1)
+	}
+}
+
+func newTrackedKeyEncoder() (*vt.KeyEncoder, error) {
+	e, err := vt.NewKeyEncoder()
+	if err != nil {
+		return nil, err
+	}
+	liveKeyEncoders.Add(1)
+	return e, nil
+}
+
+func freeTrackedKeyEncoder(e *vt.KeyEncoder) {
+	if e != nil {
+		e.Free()
+		liveKeyEncoders.Add(-1)
+	}
+}
+
+func newTrackedMouseEncoder() (*vt.MouseEncoder, error) {
+	e, err := vt.NewMouseEncoder()
+	if err != nil {
+		return nil, err
+	}
+	liveMouseEncoders.Add(1)
+	return e, nil
+}
+
+func freeTrackedMouseEncoder(e *vt.MouseEncoder) {
+	if e != nil {
+		e.Free()
+		liveMouseEncoders.Add(-1)
+	}
+}
+
+func newTrackedGesture(interval uint64, dragPx float64) (*vt.Gesture, error) {
+	g, err := vt.NewGesture(interval, dragPx)
+	if err != nil {
+		return nil, err
+	}
+	liveGestures.Add(1)
+	return g, nil
+}
+
+func freeTrackedGesture(g *vt.Gesture, term *vt.Terminal) {
+	if g != nil {
+		g.Free(term)
+		liveGestures.Add(-1)
+	}
+}
+
+// Diagnostics is a point-in-time snapshot of a Terminal's queues, scrollback,
+// Mirror subscribers, view caches, and active native FFI handle ref counts.
+type Diagnostics struct {
+	// Normal input/paste queue metrics.
+	InputQueueBytes       int
+	InputQueueItems       int
+	InputQueueLimit       int
+	InputHighWaterBytes   int
+	InputPendingBytes     int
+	InputBackpressureWait uint64
+	InputDroppedCount     uint64
+	InputDroppedBytes     uint64
+	InputCanceledBytes    uint64
+
+	// Interactive priority control-key lane metrics.
+	PriorityQueueBytes int
+	PriorityQueueItems int
+	PriorityQueueLimit int
+
+	// Reserved VT protocol query response queue metrics.
+	QueryQueueBytes     int
+	QueryQueueItems     int
+	QueryQueueLimit     int
+	QueryHighWaterBytes int
+	QueryDroppedCount   uint64
+	QueryDroppedBytes   uint64
+
+	// Scrollback and terminal dimensions.
+	ScrollbackRows  int
+	ScrollbackLimit int
+	Cols            int
+	Rows            int
+	ImageLimit      int64
+	Closed          bool
+
+	// Mirror subscriber metrics.
+	MirrorCount         int
+	MirrorFramesEmitted uint64
+	MirrorCleanSkips    uint64
+	MirrorFullRestarts  uint64
+	MirrorBytesEmitted  uint64
+
+	// View attachment and cache metrics.
+	ViewAttached      bool
+	ViewShapedEntries int
+	ViewLineCaches    int
+	ViewSpareCaches   int
+	ViewBitmapCaches  int
+
+	// Active native libghostty-vt handle counts owned by this Terminal.
+	ActiveTerminals     int
+	ActiveRenderStates  int
+	ActiveKeyEncoders   int
+	ActiveMouseEncoders int
+	ActiveGestures      int
+	ActiveSearches      int
+	ActiveNativeHandles int
 }
 
 // gridSize is the size of the screen in cells and of a cell in pixels.
@@ -618,9 +848,11 @@ type gridSize struct{ cols, rows, cellW, cellH int }
 // events are what a program did while the reader wrote its output, for
 // the callbacks, which run once the lock is released.
 type events struct {
-	title  bool
-	bells  int
-	notify [][2]string
+	title             bool
+	bells             int
+	notify            [][2]string
+	queryOverflow     bool
+	queryDroppedBytes int
 }
 
 // New makes a terminal running opts.Command, or connected to opts.Conn.
@@ -632,13 +864,17 @@ func New(opts Options) (*Terminal, error) {
 	}
 	opts.Font.Features = append([]string(nil), opts.Font.Features...)
 	t := &Terminal{opts: opts, done: make(chan struct{})}
+	t.in.configure(opts.InputQueueLimit, opts.QueryQueueLimit)
 	t.binds = keybinds(&opts)
 	t.size = gridSize{80, 24, 8, 16}
 	var err error
-	t.term, err = vt.NewTerminal(80, 24, vt.Effects{
+	t.term, err = newTrackedTerminal(80, 24, vt.Effects{
 		WritePTY: func(p []byte) {
 			if !t.replying {
-				t.in.push(append([]byte(nil), p...))
+				if !t.in.pushQuery(p) {
+					t.events.queryOverflow = true
+					t.events.queryDroppedBytes += len(p)
+				}
 				return
 			}
 			t.replying = false
@@ -671,24 +907,32 @@ func New(opts Options) (*Terminal, error) {
 	t.term.SetTerminfoName("xterm-256color")
 	switch {
 	case opts.ImageLimit == 0:
+		t.imageLimit = 320 << 20
 		t.term.SetImageLimit(320 << 20)
 	case opts.ImageLimit > 0:
+		t.imageLimit = opts.ImageLimit
 		t.term.SetImageLimit(uint64(opts.ImageLimit))
+	default:
+		t.imageLimit = opts.ImageLimit
 	}
 	// Grapheme clusters take the cells of their width, as in Ghostty:
 	// emoji with modifiers and joined emoji take two.
 	t.term.SetModeDefault(vt.ModeGraphemes, true)
 	switch {
 	case opts.Scrollback < 0:
+		t.scrollbackLimit = 0
 		t.term.SetScrollback(0)
 	case opts.Scrollback > 0:
+		t.scrollbackLimit = opts.Scrollback
 		t.term.SetScrollback(opts.Scrollback)
 	default:
+		t.scrollbackLimit = 10 << 20
 		t.term.SetScrollback(10 << 20)
 	}
 	t.term.SetDefaultCursor(vtCursor(opts.Cursor), !opts.NoBlink)
-	if t.rs, err = vt.NewRenderState(); err != nil {
-		t.term.Free()
+	if t.rs, err = newTrackedRenderState(); err != nil {
+		freeTrackedTerminal(t.term)
+		t.term = nil
 		return nil, err
 	}
 	// Programs asking the colors before a view shows the terminal, or in
@@ -705,8 +949,8 @@ func New(opts Options) (*Terminal, error) {
 	}
 	path, args, err := command(opts.Command)
 	if err != nil {
-		t.rs.Free()
-		t.term.Free()
+		freeTrackedRenderState(t.rs)
+		freeTrackedTerminal(t.term)
 		return nil, err
 	}
 	t.quoting = quotingFor(runtime.GOOS, path)
@@ -718,8 +962,8 @@ func New(opts Options) (*Terminal, error) {
 	if opts.ShellIntegration && filepath.Base(path) == "zsh" {
 		t.launch.Env, t.shellDir, err = zshEnvironment(t.launch.Env)
 		if err != nil {
-			t.rs.Free()
-			t.term.Free()
+			freeTrackedRenderState(t.rs)
+			freeTrackedTerminal(t.term)
 			return nil, err
 		}
 		t.term.Write([]byte(promptRedraw))
@@ -870,6 +1114,7 @@ func (t *Terminal) write(p []byte) {
 	t.mu.Lock()
 	var ev events
 	var title string
+	var mirrorCBs []func()
 	if t.term != nil {
 		if t.opts.ShellIntegration {
 			t.prompt.feed(p)
@@ -883,9 +1128,11 @@ func (t *Terminal) write(p []byte) {
 		if ev.title {
 			title = t.term.Title()
 		}
+		mirrorCBs = t.notifyMirrorsLocked()
 	}
 	t.mu.Unlock()
 	t.fire(ev, title)
+	runMirrorCallbacks(mirrorCBs)
 	t.redraw()
 }
 
@@ -929,6 +1176,14 @@ func (t *Terminal) fire(ev events, title string) {
 			o.OnNotify(n[0], n[1])
 		}
 	}
+	if ev.queryOverflow {
+		if o.OnQueryOverflow != nil {
+			o.OnQueryOverflow(ev.queryDroppedBytes)
+		}
+		if o.DisconnectOnQueryFlood {
+			t.closeSrc()
+		}
+	}
 }
 
 // ended marks the program ended, once its output did.
@@ -939,6 +1194,7 @@ func (t *Terminal) ended() {
 		t.code.Store(int64(code))
 	}
 	t.mu.Lock()
+	var mirrorCBs []func()
 	if t.term != nil && !t.closed && !t.opts.NoExitMessage {
 		msg := "[Process exited]"
 		if code := t.code.Load(); code != 0 {
@@ -951,8 +1207,10 @@ func (t *Terminal) ended() {
 			msg = "\r\n" + msg
 		}
 		t.term.Write([]byte("\x1b[0;2m" + msg + "\x1b[0m"))
+		mirrorCBs = t.notifyMirrorsLocked()
 	}
 	t.mu.Unlock()
+	runMirrorCallbacks(mirrorCBs)
 	t.finish()
 }
 
@@ -1067,13 +1325,16 @@ func (t *Terminal) SetMinimumContrast(ratio float32) {
 // them. A view's own theme takes over in a terminal it shows.
 func (t *Terminal) UseTheme(theme *Theme) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if theme == nil || t.term == nil {
+		t.mu.Unlock()
 		return
 	}
 	theme.apply(t.term)
 	t.schemeChanged(t.curTheme, theme)
 	t.curTheme = theme
+	mirrorCBs := t.notifyMirrorsLocked()
+	t.mu.Unlock()
+	runMirrorCallbacks(mirrorCBs)
 }
 
 // schemeChanged tells a program that asked to be told (mode 2031) that the
@@ -1087,7 +1348,7 @@ func (t *Terminal) schemeChanged(old, theme *Theme) {
 	if theme.dark() {
 		n = 1
 	}
-	t.in.push([]byte(fmt.Sprintf("\x1b[?997;%dn", n)))
+	t.in.pushQuery([]byte(fmt.Sprintf("\x1b[?997;%dn", n)))
 }
 
 // SetTheme changes the colors, as Options.Theme and DarkTheme.
@@ -1121,8 +1382,9 @@ func (t *Terminal) Text() string {
 // sets the size of the terminal it shows.
 func (t *Terminal) Resize(cols, rows int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.resize(gridSize{max(cols, 1), max(rows, 1), t.size.cellW, t.size.cellH})
+	cbs := t.resize(gridSize{max(cols, 1), max(rows, 1), t.size.cellW, t.size.cellH})
+	t.mu.Unlock()
+	runMirrorCallbacks(cbs)
 }
 
 // ResizePixels is Resize with the size of a cell in pixels, for a terminal
@@ -1132,11 +1394,12 @@ func (t *Terminal) Resize(cols, rows int) {
 // cell size keeps the one before.
 func (t *Terminal) ResizePixels(cols, rows, cellWidth, cellHeight int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if cellWidth <= 0 || cellHeight <= 0 {
 		cellWidth, cellHeight = t.size.cellW, t.size.cellH
 	}
-	t.resize(gridSize{max(cols, 1), max(rows, 1), cellWidth, cellHeight})
+	cbs := t.resize(gridSize{max(cols, 1), max(rows, 1), cellWidth, cellHeight})
+	t.mu.Unlock()
+	runMirrorCallbacks(cbs)
 }
 
 // Snapshot returns what the terminal shows as escape sequences: its
@@ -1152,11 +1415,78 @@ func (t *Terminal) Snapshot() []byte {
 	return t.term.VT()
 }
 
-// Send sends data to the program as if typed.
+// Send sends data to the program as if typed. Interactive control sequences
+// (such as Ctrl-C) route through the priority lane so they preempt pending
+// bulk pastes. Large payloads stream in bounded chunks without blocking the
+// caller.
 func (t *Terminal) Send(data []byte) {
-	if len(data) > 0 {
-		t.in.push(append([]byte(nil), data...))
+	if len(data) == 0 {
+		return
 	}
+	if isPriorityControl(data) {
+		t.in.pushPriority(data)
+		return
+	}
+	t.in.pushNormal(data)
+}
+
+// SendPriority enqueues an interactive control sequence ahead of normal and
+// bulk-paste traffic. It never blocks and returns false only if closed or if
+// the priority lane is full.
+func (t *Terminal) SendPriority(data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	return t.in.pushPriority(data)
+}
+
+// SendContext writes data in bounded chunks through the normal input queue,
+// applying cancelable backpressure when the queue reaches InputQueueLimit.
+// It never holds the VT lock while waiting and returns immediately if ctx is
+// canceled, CancelInput is called, or the terminal closes.
+func (t *Terminal) SendContext(ctx context.Context, data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if isPriorityControl(data) {
+		if !t.in.pushPriority(data) {
+			if t.in.isClosed() {
+				return ErrTerminalClosed
+			}
+			return ErrInputQueueFull
+		}
+		return nil
+	}
+	return t.in.pushContext(ctx, data)
+}
+
+// PasteContext encodes text (using bracketed paste when active) and streams
+// it through SendContext with cancelable backpressure.
+func (t *Terminal) PasteContext(ctx context.Context, text string) error {
+	if text == "" {
+		return nil
+	}
+	t.mu.Lock()
+	if t.term == nil || t.closed {
+		t.mu.Unlock()
+		return ErrTerminalClosed
+	}
+	bracketed := t.term.Mode(vt.ModeBracketedPaste)
+	t.term.ScrollToBottom()
+	t.mu.Unlock()
+	data := vt.EncodePaste(text, bracketed)
+	t.redraw()
+	return t.SendContext(ctx, data)
+}
+
+// CancelInput cancels any in-progress chunked paste and discards buffered
+// normal input queue bytes, returning the total number of bytes canceled.
+// Priority control keys and VT protocol replies are preserved.
+func (t *Terminal) CancelInput() int64 {
+	return t.in.cancelPending()
 }
 
 // Feed shows data as if the program wrote it: text and escape sequences.
@@ -1188,12 +1518,14 @@ func (t *Terminal) ClearScreen() bool {
 	// the rows deleted.
 	t.term.Write([]byte(seq))
 	proc := t.proc
+	mirrorCBs := t.notifyMirrorsLocked()
 	t.mu.Unlock()
 	if proc != nil {
 		// ConPTY's console clears its own screen too, else it draws its
 		// next frames with the prompt where it was.
 		proc.ClearScreen()
 	}
+	runMirrorCallbacks(mirrorCBs)
 	t.redraw()
 	return true
 }
@@ -1218,6 +1550,7 @@ func (t *Terminal) Close() error {
 	if t.timer != nil {
 		t.timer.Stop()
 	}
+	t.stopSyncTimerLocked()
 	t.mu.Unlock()
 	var err error
 	switch {
@@ -1239,20 +1572,128 @@ func (t *Terminal) Close() error {
 		}()
 	}
 	t.in.close()
-	// The reader may be writing to the emulator, and a frame drawing it:
-	// free it under the locks.
+	// Unbind future invalidations immediately and free native FFI handles
+	// deterministically even if the view was unmounted before Close().
+	draw := t.draw.Swap(nil)
 	t.mu.Lock()
 	t.rmu.Lock()
+	t.stopSyncTimerLocked()
 	t.endSearch()
-	t.term.Free()
+	var detachCtx *ui.Context
+	var v *view
+	if t.v != nil {
+		v = t.v
+		v.release(t.term)
+		if draw == nil && !v.mounted.Load() {
+			v.detachClosedLocked()
+		} else if draw == nil {
+			// View is still tearing down on the UI thread (e.g. DetachView
+			// called just before Close): schedule UI-thread cleanup if needed.
+			detachCtx = v.posts.Swap(nil)
+			v.queued.Store(false)
+		}
+	}
+	mirrorCBs := t.closeMirrorsLocked()
+	freeTrackedTerminal(t.term)
 	t.term = nil
-	t.rs.Free()
+	freeTrackedRenderState(t.rs)
 	t.rs = nil
 	t.rmu.Unlock()
 	t.mu.Unlock()
-	t.redraw()
+	runMirrorCallbacks(mirrorCBs)
+	if draw != nil {
+		// One final main-thread refresh clears timers, caches, and rows,
+		// then detaches v.posts/v.c so destroyed views never wake windows.
+		(*draw)()
+	} else if detachCtx != nil && v != nil {
+		detachCtx.Post(func() {
+			v.detachOnMain()
+		})
+	}
 	return err
 }
+
+// Diagnostics returns live queue occupancy, scrollback usage, Mirror metrics,
+// view cache stats, and active native FFI handle counts for this terminal.
+func (t *Terminal) Diagnostics() Diagnostics {
+	qs := t.in.snapshot()
+	d := Diagnostics{
+		InputQueueBytes:       qs.bytes,
+		InputQueueItems:       qs.items,
+		InputQueueLimit:       qs.limit,
+		InputHighWaterBytes:   qs.highWater,
+		InputPendingBytes:     qs.bulkPending,
+		InputBackpressureWait: qs.backpressureWaits,
+		InputDroppedCount:     qs.droppedCount,
+		InputDroppedBytes:     qs.droppedBytes,
+		InputCanceledBytes:    qs.canceledBytes,
+		PriorityQueueBytes:    qs.prioBytes,
+		PriorityQueueItems:    qs.prioItems,
+		PriorityQueueLimit:    qs.prioLimit,
+		QueryQueueBytes:       qs.queryBytes,
+		QueryQueueItems:       qs.queryItems,
+		QueryQueueLimit:       qs.queryLimit,
+		QueryHighWaterBytes:   qs.queryHighWater,
+		QueryDroppedCount:     qs.queryDroppedCount,
+		QueryDroppedBytes:     qs.queryDroppedBytes,
+		ViewAttached:          t.draw.Load() != nil,
+	}
+	t.mu.Lock()
+	d.ScrollbackLimit = t.scrollbackLimit
+	d.ImageLimit = t.imageLimit
+	d.Cols = t.size.cols
+	d.Rows = t.size.rows
+	d.Closed = t.closed
+	d.MirrorCount = len(t.mirrors)
+	d.MirrorFramesEmitted = t.mirrorFrames
+	d.MirrorCleanSkips = t.mirrorCleanSkips
+	d.MirrorFullRestarts = t.mirrorRestarts
+	d.MirrorBytesEmitted = t.mirrorBytes
+	if t.term != nil {
+		d.ActiveTerminals = 1
+		d.ScrollbackRows = t.term.ScrollbackRows()
+		d.Cols, d.Rows = t.term.Size()
+	}
+	if t.rs != nil {
+		d.ActiveRenderStates++
+	}
+	if t.find.s != nil {
+		d.ActiveSearches = 1
+	}
+	for _, m := range t.mirrors {
+		if m.rs != nil {
+			d.ActiveRenderStates++
+		}
+		if m.mouse != nil {
+			d.ActiveMouseEncoders++
+		}
+	}
+	v := t.v
+	if v != nil {
+		if v.keys != nil {
+			d.ActiveKeyEncoders = 1
+		}
+		if v.mouse != nil {
+			d.ActiveMouseEncoders++
+		}
+		if v.gesture != nil {
+			d.ActiveGestures = 1
+		}
+	}
+	t.mu.Unlock()
+	if v != nil {
+		d.ViewShapedEntries = int(v.statShaped.Load())
+		d.ViewLineCaches = int(v.statLines.Load())
+		d.ViewSpareCaches = int(v.statSpare.Load())
+		d.ViewBitmapCaches = int(v.statBitmaps.Load())
+	}
+	d.ActiveNativeHandles = d.ActiveTerminals + d.ActiveRenderStates +
+		d.ActiveKeyEncoders + d.ActiveMouseEncoders + d.ActiveGestures + d.ActiveSearches
+	return d
+}
+
+// Stats is an alias for Diagnostics.
+func (t *Terminal) Stats() Diagnostics { return t.Diagnostics() }
 
 // closeSrc closes the program's pseudo-terminal, or Conn, once.
 func (t *Terminal) closeSrc() error {
@@ -1334,9 +1775,10 @@ func (t *Terminal) tellConn(c any) {
 }
 
 // resize sets the size of the screen, from the view; t.mu is held.
-func (t *Terminal) resize(s gridSize) {
+// It returns Mirror callbacks to invoke after unlocking t.mu.
+func (t *Terminal) resize(s gridSize) []func() {
 	if t.term == nil {
-		return
+		return nil
 	}
 	if o := t.launch; o != nil {
 		t.launch = nil
@@ -1344,7 +1786,7 @@ func (t *Terminal) resize(s gridSize) {
 		defer func() { go t.start(o) }() // at this size
 	}
 	if s == t.size {
-		return
+		return nil
 	}
 	// zsh redraws its prompt on SIGWINCH. Clear it at the old width first:
 	// reflowing right-prompt padding would otherwise create extra prompt rows
@@ -1368,18 +1810,18 @@ func (t *Terminal) resize(s gridSize) {
 			t.resizeConn(src, s)
 		}
 	}
+	return t.notifyMirrorsLocked()
 }
 
 // viewResize gives the screen the size the view fits, s, or with
 // Options.ResizeByConn asks Conn for it, the screen keeping its size and
 // taking the cells' new metrics only; t.mu is held.
-func (t *Terminal) viewResize(s gridSize) {
+func (t *Terminal) viewResize(s gridSize) []func() {
 	if !t.opts.ResizeByConn || !sizedConn(t.src) {
-		t.resize(s)
-		return
+		return t.resize(s)
 	}
 	if t.term == nil {
-		return
+		return nil
 	}
 	if s.cellW != t.size.cellW || s.cellH != t.size.cellH {
 		t.size.cellW, t.size.cellH = s.cellW, s.cellH
@@ -1391,6 +1833,7 @@ func (t *Terminal) viewResize(s gridSize) {
 		t.asked = s
 		t.resizeConn(t.src, s)
 	}
+	return nil
 }
 
 // renderHold starts or ends a program's synchronized update, during which
@@ -1399,10 +1842,18 @@ func (t *Terminal) renderHold(held bool) {
 	t.rmu.Lock()
 	if held && t.rs != nil {
 		t.rs.Update(t.term)
+		t.rsEpoch++
 		t.heldSince = time.Now()
 	}
 	t.held = held
 	t.rmu.Unlock()
+	if held {
+		if len(t.mirrors) > 0 {
+			t.armSyncTimerLocked()
+		}
+	} else {
+		t.stopSyncTimerLocked()
+	}
 }
 
 // redraw asks the view for a frame.
@@ -1454,14 +1905,44 @@ func unhex(c byte) (byte, bool) {
 	return 0, false
 }
 
-// inputQueue writes what is typed to the program in order, from a
-// goroutine of its own: a program that does not read its input must not
-// block the reader, which answers its queries.
+// inputQueue writes what is typed to the program from a goroutine of its own:
+// a program that does not read its input must not block the reader, which
+// answers its queries. Three strictly bounded lanes prevent unbounded memory
+// growth and head-of-line blocking:
+//  1. prio: interactive control keys (Ctrl-C, Ctrl-\, Ctrl-Z, Ctrl-D)
+//  2. query: reserved VT protocol query responses (atomic, never truncated)
+//  3. queue: normal interactive input and chunked bulk pastes (default 1 MiB)
 type inputQueue struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
-	queue  []queued
+	queue  []queued // normal lane (field name preserved for package tests)
+	prio   []queued // interactive control-key priority lane
+	query  []queued // reserved VT protocol query response lane
 	closed bool
+
+	limit      int
+	queryLimit int
+	prioLimit  int
+	chunkSize  int
+
+	bytes             int
+	highWaterBytes    int
+	prioBytes         int
+	queryBytes        int
+	queryHighWater    int
+	bulkPendingBytes  int
+	bulkActive        bool
+	bulkGen           uint64
+	waiters           int
+	cancelGen         uint64
+	backpressureWaits uint64
+	droppedCount      uint64
+	droppedBytes      uint64
+	canceledBytes     uint64
+	queryDroppedCount uint64
+	queryDroppedBytes uint64
+	prioDroppedCount  uint64
+	prioDroppedBytes  uint64
 }
 
 // queued is input to write, and what to run once it is written.
@@ -1470,48 +1951,434 @@ type queued struct {
 	done func()
 }
 
+type inputQueueSnapshot struct {
+	bytes             int
+	items             int
+	limit             int
+	highWater         int
+	bulkPending       int
+	backpressureWaits uint64
+	droppedCount      uint64
+	droppedBytes      uint64
+	canceledBytes     uint64
+	prioBytes         int
+	prioItems         int
+	prioLimit         int
+	queryBytes        int
+	queryItems        int
+	queryLimit        int
+	queryHighWater    int
+	queryDroppedCount uint64
+	queryDroppedBytes uint64
+}
+
+func (q *inputQueue) configure(inputLimit, queryLimit int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if inputLimit <= 0 {
+		inputLimit = DefaultInputQueueLimit
+	}
+	if queryLimit <= 0 {
+		queryLimit = DefaultQueryQueueLimit
+	}
+	q.limit = inputLimit
+	q.queryLimit = queryLimit
+	q.prioLimit = defaultPriorityQueueLimit
+	q.chunkSize = max(min(defaultInputChunkSize, inputLimit), 1)
+}
+
 func (q *inputQueue) init() {
 	if q.cond == nil {
 		q.cond = sync.NewCond(&q.mu)
 	}
+	if q.limit <= 0 {
+		q.limit = DefaultInputQueueLimit
+	}
+	if q.queryLimit <= 0 {
+		q.queryLimit = DefaultQueryQueueLimit
+	}
+	if q.prioLimit <= 0 {
+		q.prioLimit = defaultPriorityQueueLimit
+	}
+	if q.chunkSize <= 0 {
+		q.chunkSize = max(min(defaultInputChunkSize, q.limit), 1)
+	}
 }
 
-func (q *inputQueue) push(p []byte) { q.pushDone(p, nil) }
+func (q *inputQueue) isClosed() bool {
+	q.mu.Lock()
+	closed := q.closed
+	q.mu.Unlock()
+	return closed
+}
+
+func (q *inputQueue) snapshot() inputQueueSnapshot {
+	q.mu.Lock()
+	q.init()
+	s := inputQueueSnapshot{
+		bytes:             q.bytes,
+		items:             len(q.queue),
+		limit:             q.limit,
+		highWater:         q.highWaterBytes,
+		bulkPending:       q.bulkPendingBytes,
+		backpressureWaits: q.backpressureWaits,
+		droppedCount:      q.droppedCount,
+		droppedBytes:      q.droppedBytes,
+		canceledBytes:     q.canceledBytes,
+		prioBytes:         q.prioBytes,
+		prioItems:         len(q.prio),
+		prioLimit:         q.prioLimit,
+		queryBytes:        q.queryBytes,
+		queryItems:        len(q.query),
+		queryLimit:        q.queryLimit,
+		queryHighWater:    q.queryHighWater,
+		queryDroppedCount: q.queryDroppedCount,
+		queryDroppedBytes: q.queryDroppedBytes,
+	}
+	q.mu.Unlock()
+	return s
+}
+
+// isPriorityControl reports whether p is an interactive interrupt/control key
+// that must preempt normal and bulk-paste traffic.
+func isPriorityControl(p []byte) bool {
+	if len(p) == 1 {
+		switch p[0] {
+		case 0x03, 0x04, 0x1a, 0x1c: // Ctrl-C, Ctrl-D, Ctrl-Z, Ctrl-\
+			return true
+		}
+		return false
+	}
+	return bytes.Equal(p, []byte("\x1b[99;5u")) || bytes.Equal(p, []byte("\x1b[27;5;99~"))
+}
+
+// push queues normal input or routes control keys to the priority lane.
+func (q *inputQueue) push(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if isPriorityControl(p) {
+		q.pushPriority(p)
+		return
+	}
+	q.pushNormal(p)
+}
+
+// pushPriority atomically enqueues an interactive control sequence.
+func (q *inputQueue) pushPriority(p []byte) bool {
+	if len(p) == 0 {
+		return true
+	}
+	q.mu.Lock()
+	q.init()
+	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	if len(p) > q.prioLimit || q.prioBytes+len(p) > q.prioLimit {
+		q.prioDroppedCount++
+		q.prioDroppedBytes += uint64(len(p))
+		q.mu.Unlock()
+		return false
+	}
+	cp := append([]byte(nil), p...)
+	q.prio = append(q.prio, queued{p: cp})
+	q.prioBytes += len(cp)
+	q.cond.Signal()
+	q.mu.Unlock()
+	return true
+}
+
+// pushQuery atomically enqueues a VT protocol query response into the reserved
+// query queue. If the entire response does not fit, it is rejected whole so
+// half a VT sequence is never written to the PTY.
+func (q *inputQueue) pushQuery(p []byte) bool {
+	if len(p) == 0 {
+		return true
+	}
+	q.mu.Lock()
+	q.init()
+	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	if len(p) > q.queryLimit || q.queryBytes+len(p) > q.queryLimit {
+		q.queryDroppedCount++
+		q.queryDroppedBytes += uint64(len(p))
+		q.mu.Unlock()
+		return false
+	}
+	cp := append([]byte(nil), p...)
+	q.query = append(q.query, queued{p: cp})
+	q.queryBytes += len(cp)
+	if q.queryBytes > q.queryHighWater {
+		q.queryHighWater = q.queryBytes
+	}
+	q.cond.Signal()
+	q.mu.Unlock()
+	return true
+}
+
+// enqueueChunksLocked splits p into chunkSize pieces and appends them to
+// q.queue; caller must hold q.mu and ensure q.bytes+len(p) <= q.limit.
+func (q *inputQueue) enqueueChunksLocked(p []byte, done func()) {
+	for len(p) > 0 {
+		n := min(len(p), q.chunkSize)
+		chunk := append([]byte(nil), p[:n]...)
+		p = p[n:]
+		var cb func()
+		if len(p) == 0 {
+			cb = done
+		}
+		q.queue = append(q.queue, queued{p: chunk, done: cb})
+		q.bytes += n
+	}
+	if q.bytes > q.highWaterBytes {
+		q.highWaterBytes = q.bytes
+	}
+	q.cond.Signal()
+}
+
+// pushNormal enqueues normal input without blocking the caller. If a single
+// large paste exceeds the available room in the bounded queue and no bulk
+// paste is already active, the prefix is enqueued immediately and the tail
+// streams in bounded chunks on a single cancelable background goroutine.
+func (q *inputQueue) pushNormal(p []byte) bool {
+	if len(p) == 0 {
+		return true
+	}
+	q.mu.Lock()
+	q.init()
+	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	avail := q.limit - q.bytes
+	if len(p) <= avail {
+		q.enqueueChunksLocked(p, nil)
+		q.mu.Unlock()
+		return true
+	}
+	if len(p) > q.chunkSize && !q.bulkActive && avail > 0 {
+		// Fit whole chunks up to the cap now; stream remainder with backpressure.
+		fit := min(len(p), avail)
+		q.enqueueChunksLocked(p[:fit], nil)
+		tail := append([]byte(nil), p[fit:]...)
+		q.bulkActive = true
+		q.bulkGen = q.cancelGen
+		q.bulkPendingBytes = len(tail)
+		gen := q.cancelGen
+		q.mu.Unlock()
+		go q.feedBulk(tail, gen)
+		return true
+	}
+	q.droppedCount++
+	q.droppedBytes += uint64(len(p))
+	q.mu.Unlock()
+	return false
+}
+
+// feedBulk streams a large paste tail in bounded chunks, releasing memory as
+// chunks enter the queue and stopping immediately on CancelInput or Close.
+func (q *inputQueue) feedBulk(rem []byte, gen uint64) {
+	q.mu.Lock()
+	defer func() {
+		if q.bulkGen == gen {
+			q.bulkActive = false
+			q.bulkPendingBytes = 0
+		}
+		q.mu.Unlock()
+	}()
+	for len(rem) > 0 {
+		n := min(len(rem), q.chunkSize)
+		for !q.closed && gen == q.cancelGen && q.bytes+n > q.limit {
+			q.waiters++
+			q.backpressureWaits++
+			q.cond.Wait()
+			q.waiters--
+		}
+		if q.closed || gen != q.cancelGen {
+			if q.closed && gen == q.cancelGen {
+				q.canceledBytes += uint64(len(rem))
+			}
+			return
+		}
+		chunk := append([]byte(nil), rem[:n]...)
+		rem = rem[n:]
+		q.queue = append(q.queue, queued{p: chunk})
+		q.bytes += n
+		if q.bytes > q.highWaterBytes {
+			q.highWaterBytes = q.bytes
+		}
+		q.bulkPendingBytes = len(rem)
+		q.cond.Signal()
+	}
+}
 
 // pushDone queues p, and done to run once it is written, on the queue's
-// goroutine.
+// goroutine. Never blocks callers (some hold t.mu).
 func (q *inputQueue) pushDone(p []byte, done func()) {
 	q.mu.Lock()
 	q.init()
-	if !q.closed {
-		q.queue = append(q.queue, queued{p, done})
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	if len(p) == 0 {
+		q.queue = append(q.queue, queued{done: done})
+		q.cond.Signal()
+		q.mu.Unlock()
+		return
+	}
+	if q.bytes+len(p) > q.limit {
+		q.droppedCount++
+		q.droppedBytes += uint64(len(p))
+		q.mu.Unlock()
+		return
+	}
+	q.enqueueChunksLocked(p, done)
+	q.mu.Unlock()
+}
+
+// pushContext writes p in bounded chunks, waiting for space when full and
+// returning immediately on ctx cancellation, CancelInput, or Close.
+func (q *inputQueue) pushContext(ctx context.Context, p []byte) error {
+	stop := context.AfterFunc(ctx, func() {
+		q.mu.Lock()
+		q.init()
+		q.cond.Broadcast()
+		q.mu.Unlock()
+	})
+	defer stop()
+
+	q.mu.Lock()
+	q.init()
+	gen := q.cancelGen
+	for len(p) > 0 {
+		n := min(len(p), q.chunkSize)
+		for !q.closed && ctx.Err() == nil && gen == q.cancelGen && q.bytes+n > q.limit {
+			q.waiters++
+			q.backpressureWaits++
+			q.cond.Wait()
+			q.waiters--
+		}
+		switch {
+		case q.closed:
+			q.canceledBytes += uint64(len(p))
+			q.mu.Unlock()
+			return ErrTerminalClosed
+		case ctx.Err() != nil:
+			q.canceledBytes += uint64(len(p))
+			q.mu.Unlock()
+			return ctx.Err()
+		case gen != q.cancelGen:
+			q.canceledBytes += uint64(len(p))
+			q.mu.Unlock()
+			return ErrInputCanceled
+		}
+		chunk := append([]byte(nil), p[:n]...)
+		p = p[n:]
+		q.queue = append(q.queue, queued{p: chunk})
+		q.bytes += n
+		if q.bytes > q.highWaterBytes {
+			q.highWaterBytes = q.bytes
+		}
 		q.cond.Signal()
 	}
 	q.mu.Unlock()
+	return nil
+}
+
+// cancelPending cancels any active bulk paste and discards buffered normal
+// queue bytes while keeping zero-byte completion markers intact.
+func (q *inputQueue) cancelPending() int64 {
+	q.mu.Lock()
+	q.init()
+	q.cancelGen++
+	canceled := int64(q.bytes + q.bulkPendingBytes)
+	q.canceledBytes += uint64(canceled)
+	q.bulkActive = false
+	q.bulkPendingBytes = 0
+	// Retain zero-byte completion markers so wait barriers never hang.
+	kept := q.queue[:0]
+	for _, item := range q.queue {
+		if len(item.p) == 0 && item.done != nil {
+			kept = append(kept, item)
+		}
+	}
+	for i := len(kept); i < len(q.queue); i++ {
+		q.queue[i] = queued{}
+	}
+	if len(kept) == 0 {
+		q.queue = nil
+	} else {
+		q.queue = kept
+	}
+	q.bytes = 0
+	q.cond.Broadcast()
+	q.mu.Unlock()
+	return canceled
 }
 
 func (q *inputQueue) close() {
 	q.mu.Lock()
 	q.init()
 	q.closed = true
+	q.cancelGen++
 	q.queue = nil
+	q.prio = nil
+	q.query = nil
+	q.bytes = 0
+	q.prioBytes = 0
+	q.queryBytes = 0
+	q.bulkActive = false
+	q.bulkPendingBytes = 0
 	q.cond.Broadcast()
 	q.mu.Unlock()
+}
+
+func popQueued(s *[]queued) queued {
+	q := *s
+	item := q[0]
+	q[0] = queued{}
+	q = q[1:]
+	if len(q) == 0 {
+		if cap(q) > 64 {
+			q = nil
+		} else {
+			q = q[:0]
+		}
+	}
+	*s = q
+	return item
 }
 
 func (q *inputQueue) run(w io.Writer) {
 	for {
 		q.mu.Lock()
 		q.init()
-		for len(q.queue) == 0 && !q.closed {
+		for len(q.prio) == 0 && len(q.query) == 0 && len(q.queue) == 0 && !q.closed {
 			q.cond.Wait()
 		}
 		if q.closed {
 			q.mu.Unlock()
 			return
 		}
-		item := q.queue[0]
-		q.queue = q.queue[1:]
+		var item queued
+		switch {
+		case len(q.prio) > 0:
+			item = popQueued(&q.prio)
+			q.prioBytes -= len(item.p)
+		case len(q.query) > 0:
+			item = popQueued(&q.query)
+			q.queryBytes -= len(item.p)
+		default:
+			item = popQueued(&q.queue)
+			q.bytes -= len(item.p)
+			if q.waiters > 0 {
+				q.cond.Broadcast()
+			}
+		}
 		q.mu.Unlock()
 		if len(item.p) == 0 {
 			// Only something to run, in its place among the writes.
