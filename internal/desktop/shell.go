@@ -1,9 +1,26 @@
 package desktop
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"sync"
 
+	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
+	"github.com/Rycen7822/NeoWarp/internal/diag"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
+	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+	termshell "github.com/Rycen7822/NeoWarp/internal/terminal/shell"
+	termssh "github.com/Rycen7822/NeoWarp/internal/terminal/ssh"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
@@ -13,10 +30,10 @@ import (
 
 const (
 	// DefaultTerminalScrollback caps per-terminal scrollback at 4 MiB (§4.1).
-	DefaultTerminalScrollback = 4 * 1024 * 1024
+	DefaultTerminalScrollback = termcontract.DefaultPerTerminalScrollbackBytes
 
 	// DefaultTerminalImageLimit disables Kitty graphics image storage by default (§4.1).
-	DefaultTerminalImageLimit int64 = -1
+	DefaultTerminalImageLimit int64 = termcontract.DefaultImageLimitBytes
 
 	// DefaultWindowWidth and DefaultWindowHeight set the initial shell geometry.
 	DefaultWindowWidth  = 1120
@@ -25,7 +42,7 @@ const (
 	defaultSplitPercent float32 = 55
 )
 
-// ViewMode selects the top-level layout hosted inside the P0b native shell.
+// ViewMode selects the top-level layout hosted inside the NeoWarp native shell.
 type ViewMode string
 
 const (
@@ -43,15 +60,34 @@ const (
 	PaneDiff   InspectorPane = "diff"
 )
 
-// ShellConfig configures the minimal P0b native desktop shell.
+// ShellConfig configures the P1a native desktop shell.
 type ShellConfig struct {
-	// Terminal reuses a caller-provided terminal instance when non-nil.
+	// AppVersion stamps crash reports and startup diagnostics.
+	AppVersion string
+	// DataDir overrides the isolated NeoWarp ADE local data directory.
+	DataDir string
+	// BootstrapDir overrides the staged shell-integration scripts directory.
+	BootstrapDir string
+	// Settings overrides loaded local JSON settings when non-nil.
+	Settings *config.Settings
+	// ConfigStore persists local JSON settings and window/tab layout when non-nil.
+	ConfigStore config.ConfigStore
+	// CrashReporter records sanitized Go panic and native FFI crash diagnostics.
+	CrashReporter diag.Reporter
+	// Budget overrides the global scrollback budget manager (defaults to 4 MiB / 64 MiB).
+	Budget *session.BudgetManager
+	// ShowPromptIndicator toggles the subtle 1px OSC 133 top indicator (nil -> true).
+	ShowPromptIndicator *bool
+
+	// Terminal reuses a caller-provided terminal instance when non-nil (legacy/tests).
 	Terminal *terminal.Terminal
-	// TerminalConn attaches the terminal to a custom stream (used by tests).
+	// TerminalConn attaches the first workspace session to a custom stream (tests).
 	TerminalConn io.ReadWriteCloser
-	// TerminalCommand overrides the default shell command when Terminal is nil.
+	// ConnFactory supplies custom streams for multi-tab / split tests or runners.
+	ConnFactory func(ctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error)
+	// TerminalCommand overrides the default shell command for new sessions.
 	TerminalCommand []string
-	// TerminalDir sets the working directory of the spawned shell.
+	// TerminalDir sets the working directory of newly spawned sessions.
 	TerminalDir string
 	// InitialMode sets the starting view mode (defaults to ModeSplit).
 	InitialMode ViewMode
@@ -62,27 +98,42 @@ type ShellConfig struct {
 	DiffNew string
 }
 
-// Shell owns the reactive UI state and native view composition for the P0b
-// NeoWarp desktop verification shell.
+// Shell owns the reactive UI state, multi-tab terminal workspace, design-system
+// theme/icons/kit chrome, local config/keymap/i18n state, and crash reporter.
 type Shell struct {
-	uiTheme      *ui.Theme
-	termTheme    *terminal.Theme
-	editorTheme  *editor.Theme
-	term         *terminal.Terminal
-	ownsTerminal bool
+	cfg           ShellConfig
+	store         config.ConfigStore
+	crashReporter diag.Reporter
+	bootstrapper  *termshell.Bootstrapper
 
-	editorState *editor.State
-	diffState   *editor.DiffState
+	mu            sync.RWMutex
+	settings      config.Settings
+	keymap        *config.Keymap
+	resolvedTheme *theme.ResolvedTheme
+	themeWarnings []string
+	tokens        kit.Tokens
+	uiTheme       *ui.Theme
+	termTheme     *terminal.Theme
+	editorTheme   *editor.Theme
+	tr            *i18n.Translator
+
+	workspace    *workspace.Workspace
+	legacyTerm   *terminal.Terminal
+	ownsLegacy   bool
+	editorState  *editor.State
+	diffState    *editor.DiffState
+	inspectorURI string
 
 	mode         *ui.Signal[ViewMode]
 	inspector    *ui.Signal[InspectorPane]
 	splitPercent *ui.Signal[float32]
+	tabsRev      *ui.Signal[uint64]
+	chromeRev    *ui.Signal[uint64]
 
-	findOpen   *ui.Signal[bool]
-	findQuery  *ui.Signal[string]
-	findStatus *ui.Signal[terminal.SearchStatus]
-	focusFind  func()
-	focusTerm  func()
+	findState    *kit.FindBarState
+	findStatus   *ui.Signal[terminal.SearchStatus]
+	paletteState *kit.CommandPaletteState
+	focusTerm    func()
 }
 
 // DefaultTerminalOptions returns the baseline NeoWarp terminal configuration:
@@ -92,45 +143,89 @@ func DefaultTerminalOptions(
 	onSearch func(terminal.SearchStatus),
 ) terminal.Options {
 	return terminal.Options{
-		Theme:         CampbellTerminalTheme(),
-		Scrollback:    DefaultTerminalScrollback,
-		ImageLimit:    DefaultTerminalImageLimit,
-		CopyOnSelect:  terminal.CopyOnSelectClipboard,
-		NoBlink:       true,
-		NoExitMessage: true,
-		OnKey:         onKey,
-		OnSearch:      onSearch,
+		Theme:           CampbellTerminalTheme(),
+		Scrollback:      DefaultTerminalScrollback,
+		ImageLimit:      DefaultTerminalImageLimit,
+		InputQueueLimit: termcontract.DefaultInputQueueBytes,
+		QueryQueueLimit: termcontract.DefaultQueryQueueBytes,
+		CopyOnSelect:    terminal.CopyOnSelectClipboard,
+		NoBlink:         true,
+		NoExitMessage:   true,
+		OnKey:           onKey,
+		OnSearch:        onSearch,
 	}
 }
 
-// NewShell constructs a minimal native shell hosting a Ghostty VT terminal,
-// ui/editor code editor, editor.DiffView, and native terminal FindBar.
+// NewShell constructs the P1a native desktop shell integrating theme, icons,
+// kit chrome, multi-tab/split workspace, shell/SSH launch helpers, config,
+// keymap, i18n, and crash diagnostics.
 func NewShell(cfg ShellConfig) (*Shell, error) {
-	uiTheme := CampbellUITheme()
-	termTheme := CampbellTerminalTheme()
-	editorTheme := CampbellEditorTheme(uiTheme)
+	ctx := context.Background()
+	settings := config.DefaultSettings()
+	var savedLayout config.WindowLayout
+	hasSavedLayout := false
+
+	if cfg.Settings != nil {
+		settings = *cfg.Settings
+		savedLayout = settings.Layout
+		hasSavedLayout = len(savedLayout.Tabs) > 0
+	} else if cfg.ConfigStore != nil {
+		loaded, err := cfg.ConfigStore.Load(ctx)
+		if err == nil || errors.Is(err, config.ErrCorruptFile) {
+			settings = loaded
+		}
+		savedLayout = settings.Layout
+		if ls, ok := cfg.ConfigStore.(interface {
+			LoadLayout(context.Context) (config.WindowLayout, error)
+		}); ok {
+			if layout, err := ls.LoadLayout(ctx); err == nil {
+				savedLayout = layout
+			}
+		}
+		hasSavedLayout = len(savedLayout.Tabs) > 0
+	}
+
+	km, err := config.NewKeymap(settings.Keybindings)
+	if err != nil {
+		km, _ = config.NewKeymap(nil)
+	}
+
+	resolvedTheme, warnings, _ := ResolveTheme(settings.Theme)
+	tokens := kit.TokensFromTheme(resolvedTheme, settings.UIFont, settings.TerminalFont)
+	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
+	kit.ApplyUIFontTheme(uiTheme, tokens.UIFont)
+	termTheme := theme.ToTerminalTheme(tokens.Palette)
+	editorTheme := theme.ToEditorTheme(tokens.Palette, uiTheme)
 
 	mode := cfg.InitialMode
 	if mode == "" {
 		mode = ModeSplit
 	}
-
 	editorText := cfg.EditorText
 	if editorText == "" {
 		editorText = defaultEditorSample
 	}
-	diffOld := cfg.DiffOld
-	diffNew := cfg.DiffNew
+	diffOld, diffNew := cfg.DiffOld, cfg.DiffNew
 	if diffOld == "" && diffNew == "" {
 		diffOld = defaultDiffOldSample
 		diffNew = defaultDiffNewSample
 	}
 
 	sh := &Shell{
-		uiTheme:     uiTheme,
-		termTheme:   termTheme,
-		editorTheme: editorTheme,
-		editorState: &editor.State{Buffer: editor.NewBuffer(editorText), Theme: editorTheme},
+		cfg:           cfg,
+		store:         cfg.ConfigStore,
+		crashReporter: cfg.CrashReporter,
+		bootstrapper:  termshell.NewBootstrapper(cfg.BootstrapDir),
+		settings:      settings,
+		keymap:        km,
+		resolvedTheme: resolvedTheme,
+		themeWarnings: warnings,
+		tokens:        tokens,
+		uiTheme:       uiTheme,
+		termTheme:     termTheme,
+		editorTheme:   editorTheme,
+		tr:            i18n.NewTranslator(settings.Locale),
+		editorState:   &editor.State{Buffer: editor.NewBuffer(editorText), Theme: editorTheme},
 		diffState: &editor.DiffState{
 			Old:      editor.NewBuffer(diffOld),
 			New:      editor.NewBuffer(diffNew),
@@ -138,44 +233,165 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			Editable: false,
 			Theme:    editorTheme,
 		},
+		inspectorURI: "internal/desktop/shell.go",
 		mode:         ui.NewSignal(mode),
 		inspector:    ui.NewSignal(PaneEditor),
 		splitPercent: ui.NewSignal(defaultSplitPercent),
-		findOpen:     ui.NewSignal(false),
-		findQuery:    ui.NewSignal(""),
+		tabsRev:      ui.NewSignal[uint64](0),
+		chromeRev:    ui.NewSignal[uint64](0),
+		findState:    kit.NewFindBarState(),
 		findStatus:   ui.NewSignal(terminal.SearchStatus{}),
+		paletteState: kit.NewCommandPaletteState(),
 	}
 
 	if cfg.Terminal != nil {
-		sh.term = cfg.Terminal
+		sh.legacyTerm = cfg.Terminal
 		return sh, nil
 	}
 
-	opts := DefaultTerminalOptions(sh.handleTerminalKey, sh.HandleSearchStatus)
-	opts.Theme = termTheme
-	opts.Conn = cfg.TerminalConn
-	opts.Command = cfg.TerminalCommand
-	opts.Dir = cfg.TerminalDir
-
-	term, err := terminal.New(opts)
-	if err != nil {
-		return nil, fmt.Errorf("create native terminal: %w", err)
+	connFactory := cfg.ConnFactory
+	if connFactory == nil && cfg.TerminalConn != nil {
+		var once sync.Once
+		firstConn := cfg.TerminalConn
+		connFactory = func(_ context.Context, _ termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			var c io.ReadWriteCloser
+			once.Do(func() { c = firstConn })
+			if c == nil {
+				return nil, fmt.Errorf("desktop: single TerminalConn already consumed")
+			}
+			return c, nil
+		}
 	}
-	sh.term = term
-	sh.ownsTerminal = true
+
+	sh.workspace = workspace.New(workspace.Config{
+		Theme:               resolvedTheme,
+		Budget:              cfg.Budget,
+		ShowPromptIndicator: cfg.ShowPromptIndicator,
+		ConnFactory:         connFactory,
+		OSCParserFactory: func() termcontract.OSCStreamParser {
+			return termshell.NewOSCParser()
+		},
+		OnKey: func(_ string, mods ui.Modifiers, key ui.Key) bool {
+			return sh.handleTerminalKey(mods, key)
+		},
+		OnSearch: func(_ string, status terminal.SearchStatus) {
+			sh.HandleSearchStatus(status)
+		},
+		TerminalFont: kit.ToTerminalFont(tokens.TerminalFont),
+		NoBlink:      true,
+	})
+
+	if hasSavedLayout {
+		if _, err := sh.workspace.RestoreAndActivate(ctx, savedLayout.Tabs, savedLayout.ActiveTab); err != nil {
+			_ = sh.workspace.Close()
+			return nil, fmt.Errorf("restore workspace tabs: %w", err)
+		}
+	} else {
+		spec, err := sh.PrepareLaunchSpec(ctx, sh.defaultLaunchSpec())
+		if err != nil {
+			_ = sh.workspace.Close()
+			return nil, fmt.Errorf("prepare initial launch spec: %w", err)
+		}
+		if _, err := sh.workspace.OpenTab(ctx, spec); err != nil {
+			_ = sh.workspace.Close()
+			return nil, fmt.Errorf("open initial terminal tab: %w", err)
+		}
+	}
+	sh.bumpTabs()
 	return sh, nil
 }
 
-// Close releases resources owned by the shell.
+// PrepareLaunchSpec resolves native OpenSSH argv (via internal/terminal/ssh)
+// or local/WSL shell bootstrap settings (via internal/terminal/shell) cleanly.
+func (sh *Shell) PrepareLaunchSpec(
+	ctx context.Context,
+	spec termcontract.SessionLaunchSpec,
+) (termcontract.SessionLaunchSpec, error) {
+	if spec.Budget.PerTerminalScrollbackBytes <= 0 {
+		spec.Budget = termcontract.DefaultBudgetConfig()
+	}
+	if spec.SSH != nil {
+		argv, err := termssh.BuildCommand(*spec.SSH)
+		if err != nil {
+			return termcontract.SessionLaunchSpec{}, err
+		}
+		spec.Command = argv
+		return spec, nil
+	}
+	if sh.bootstrapper == nil {
+		return spec, nil
+	}
+	return sh.bootstrapper.PrepareLaunch(ctx, spec)
+}
+
+func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
+	return termcontract.SessionLaunchSpec{
+		Host:             termcontract.HostLocal,
+		Command:          append([]string(nil), sh.cfg.TerminalCommand...),
+		CWD:              sh.cfg.TerminalDir,
+		ShellIntegration: len(sh.cfg.TerminalCommand) == 0 && sh.cfg.BootstrapDir != "",
+		Budget:           termcontract.DefaultBudgetConfig(),
+	}
+}
+
+// Close persists workspace layout (when configured) and releases all workspace
+// tabs, native FFI handles, foreground Job Objects, and scrollback budgets.
 func (sh *Shell) Close() error {
-	if sh.ownsTerminal && sh.term != nil {
-		return sh.term.Close()
+	if sh.store != nil && sh.workspace != nil {
+		sh.saveLayoutSnapshot(context.Background())
+	}
+	if sh.workspace != nil {
+		return sh.workspace.Close()
+	}
+	if sh.ownsLegacy && sh.legacyTerm != nil {
+		return sh.legacyTerm.Close()
 	}
 	return nil
 }
 
-// Terminal returns the hosted native terminal instance.
-func (sh *Shell) Terminal() *terminal.Terminal { return sh.term }
+func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
+	if sh.store == nil || sh.workspace == nil {
+		return
+	}
+	sh.mu.RLock()
+	layout := sh.settings.Layout
+	sh.mu.RUnlock()
+
+	tabs := sh.workspace.ExportLayout()
+	activeID := sh.workspace.ActiveTabID()
+	activeIdx := 0
+	for i, tab := range sh.workspace.Tabs() {
+		if tab.ID == activeID {
+			activeIdx = i
+			break
+		}
+	}
+	layout.Tabs = tabs
+	layout.ActiveTab = activeIdx
+	sh.mu.Lock()
+	sh.settings.Layout = layout
+	settingsCopy := sh.settings
+	sh.mu.Unlock()
+	if ls, ok := sh.store.(interface {
+		SaveLayout(context.Context, config.WindowLayout) error
+	}); ok {
+		_ = ls.SaveLayout(ctx, layout)
+		return
+	}
+	_ = sh.store.Save(ctx, settingsCopy)
+}
+
+// Workspace returns the multi-tab/split native terminal workspace (nil when a
+// legacy single Terminal was injected via ShellConfig.Terminal).
+func (sh *Shell) Workspace() *workspace.Workspace { return sh.workspace }
+
+// Terminal returns the active tab's focused native terminal instance.
+func (sh *Shell) Terminal() *terminal.Terminal {
+	if sh.workspace != nil {
+		return sh.workspace.ActiveTerminal()
+	}
+	return sh.legacyTerm
+}
 
 // EditorState returns the hosted ui/editor state.
 func (sh *Shell) EditorState() *editor.State { return sh.editorState }
@@ -183,11 +399,51 @@ func (sh *Shell) EditorState() *editor.State { return sh.editorState }
 // DiffState returns the hosted editor.DiffView state.
 func (sh *Shell) DiffState() *editor.DiffState { return sh.diffState }
 
+// Settings returns a snapshot of the active local Settings.
+func (sh *Shell) Settings() config.Settings {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return sh.settings
+}
+
+// Keymap returns the active cross-platform Keymap.
+func (sh *Shell) Keymap() *config.Keymap {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return sh.keymap
+}
+
+// Translator returns the active en/zh-CN i18n Translator.
+func (sh *Shell) Translator() *i18n.Translator { return sh.tr }
+
+// Tokens returns the active kit.Tokens bundle.
+func (sh *Shell) Tokens() kit.Tokens {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return sh.tokens
+}
+
+// ThemeWarnings returns any non-fatal warnings collected while importing a theme.
+func (sh *Shell) ThemeWarnings() []string {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return append([]string(nil), sh.themeWarnings...)
+}
+
+// CrashReporter returns the configured sanitized crash/minidump reporter.
+func (sh *Shell) CrashReporter() diag.Reporter { return sh.crashReporter }
+
 // Mode returns the currently active top-level view mode.
 func (sh *Shell) Mode() ViewMode { return sh.mode.Peek() }
 
-// SetMode switches the active top-level view mode.
-func (sh *Shell) SetMode(mode ViewMode) { sh.mode.Set(mode) }
+// SetMode switches the active top-level view mode, detaching terminal views
+// immediately when hidden behind a non-terminal mode.
+func (sh *Shell) SetMode(mode ViewMode) {
+	sh.mode.Set(mode)
+	if sh.workspace != nil && mode != ModeSplit && mode != ModeTerminal {
+		sh.workspace.DetachActiveTab()
+	}
+}
 
 // Inspector returns the active secondary pane in ModeSplit.
 func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
@@ -195,14 +451,174 @@ func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
 // SetInspector switches the secondary pane in ModeSplit.
 func (sh *Shell) SetInspector(pane InspectorPane) { sh.inspector.Set(pane) }
 
+// OpenCommandPalette opens the modal command palette.
+func (sh *Shell) OpenCommandPalette() { sh.paletteState.OpenPalette() }
+
+// CloseCommandPalette closes the modal command palette.
+func (sh *Shell) CloseCommandPalette() { sh.paletteState.ClosePalette() }
+
+// CommandPaletteOpen reports whether the command palette modal is open.
+func (sh *Shell) CommandPaletteOpen() bool { return sh.paletteState.IsOpen() }
+
+// SetTheme switches the active theme across UI chrome, kit tokens, workspace,
+// terminal canvases, and code/diff editors, persisting Settings when configured.
+func (sh *Shell) SetTheme(ref config.ThemeRef) error {
+	resolved, warnings, importErr := ResolveTheme(ref)
+	sh.mu.Lock()
+	sh.settings.Theme = ref
+	sh.resolvedTheme = resolved
+	sh.themeWarnings = warnings
+	sh.tokens = kit.TokensFromTheme(resolved, sh.settings.UIFont, sh.settings.TerminalFont)
+	sh.uiTheme = theme.ToUIThemeWithRuler(sh.tokens.Palette, sh.tokens.Ruler)
+	kit.ApplyUIFontTheme(sh.uiTheme, sh.tokens.UIFont)
+	sh.termTheme = theme.ToTerminalTheme(sh.tokens.Palette)
+	sh.editorTheme = theme.ToEditorTheme(sh.tokens.Palette, sh.uiTheme)
+	sh.editorState.Theme = sh.editorTheme
+	sh.diffState.Theme = sh.editorTheme
+	settingsCopy := sh.settings
+	sh.mu.Unlock()
+
+	if sh.workspace != nil {
+		sh.workspace.SetTheme(resolved)
+	} else if sh.legacyTerm != nil {
+		sh.legacyTerm.SetTheme(sh.termTheme, sh.termTheme)
+	}
+	if sh.store != nil {
+		_ = sh.store.Save(context.Background(), settingsCopy)
+	}
+	sh.bumpChrome()
+	return importErr
+}
+
+// SetLocale switches the display language (en / zh-CN) across UI chrome and
+// persists Settings when a ConfigStore is attached.
+func (sh *Shell) SetLocale(loc config.Locale) {
+	norm := i18n.NormalizeLocale(string(loc))
+	sh.tr.SetLocale(norm)
+	sh.mu.Lock()
+	sh.settings.Locale = norm
+	settingsCopy := sh.settings
+	sh.mu.Unlock()
+	if sh.store != nil {
+		_ = sh.store.Save(context.Background(), settingsCopy)
+	}
+	sh.bumpChrome()
+}
+
+// NewTab opens and activates a new terminal tab in the workspace.
+func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
+	if sh.workspace == nil {
+		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
+	}
+	spec, err := sh.PrepareLaunchSpec(ctx, sh.defaultLaunchSpec())
+	if err != nil {
+		return termcontract.TabState{}, err
+	}
+	tab, err := sh.workspace.OpenTab(ctx, spec)
+	if err != nil {
+		return termcontract.TabState{}, err
+	}
+	sh.bumpTabs()
+	return tab, nil
+}
+
+// SelectTab activates tabID (detaching previous tab's views immediately).
+func (sh *Shell) SelectTab(tabID string) error {
+	if sh.workspace == nil {
+		return fmt.Errorf("desktop: workspace unavailable")
+	}
+	if err := sh.workspace.SelectTab(tabID); err != nil {
+		return err
+	}
+	sh.bumpTabs()
+	return nil
+}
+
+// CloseTab closes tabID and pushes its snapshot onto the bounded UndoCloseStack.
+func (sh *Shell) CloseTab(tabID string) error {
+	if sh.workspace == nil {
+		return fmt.Errorf("desktop: workspace unavailable")
+	}
+	if err := sh.workspace.CloseTab(tabID); err != nil {
+		return err
+	}
+	sh.bumpTabs()
+	return nil
+}
+
+// UndoCloseTab reopens the most recently closed tab.
+func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error) {
+	if sh.workspace == nil {
+		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
+	}
+	tab, err := sh.workspace.UndoCloseTab(ctx)
+	if err != nil {
+		return termcontract.TabState{}, err
+	}
+	sh.bumpTabs()
+	return tab, nil
+}
+
+// SplitActivePane splits the active tab's focused pane horizontally or vertically.
+func (sh *Shell) SplitActivePane(
+	ctx context.Context,
+	dir termcontract.SplitDirection,
+) (termcontract.TabState, error) {
+	if sh.workspace == nil {
+		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
+	}
+	tab, ok := sh.workspace.Manager().Tab(sh.workspace.ActiveTabID())
+	if !ok {
+		return termcontract.TabState{}, session.ErrTabNotFound
+	}
+	spec, err := sh.PrepareLaunchSpec(ctx, sh.defaultLaunchSpec())
+	if err != nil {
+		return termcontract.TabState{}, err
+	}
+	updated, err := sh.workspace.SplitPane(ctx, tab.ActivePaneID, dir, spec)
+	if err != nil {
+		return termcontract.TabState{}, err
+	}
+	sh.bumpTabs()
+	return updated, nil
+}
+
+// CloseActivePane closes the active tab's focused pane (promoting its sibling).
+func (sh *Shell) CloseActivePane() error {
+	if sh.workspace == nil {
+		return fmt.Errorf("desktop: workspace unavailable")
+	}
+	tab, ok := sh.workspace.Manager().Tab(sh.workspace.ActiveTabID())
+	if !ok {
+		return session.ErrTabNotFound
+	}
+	if err := sh.workspace.ClosePane(tab.ActivePaneID); err != nil {
+		return err
+	}
+	sh.bumpTabs()
+	return nil
+}
+
+func (sh *Shell) bumpTabs() {
+	sh.tabsRev.Set(sh.tabsRev.Peek() + 1)
+}
+
+func (sh *Shell) bumpChrome() {
+	sh.chromeRev.Set(sh.chromeRev.Peek() + 1)
+}
+
 func (sh *Shell) hasTerminalVisible() bool {
 	m := sh.mode.Peek()
 	return m == ModeSplit || m == ModeTerminal
 }
 
 func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
-	if isFindShortcut(mods, key) {
+	if kit.IsFindShortcut(mods, key) {
 		sh.OpenFind()
+		return true
+	}
+	if key == ui.KeyP && mods == (ui.Cmd|ui.Shift) {
+		sh.OpenCommandPalette()
 		return true
 	}
 	return false
@@ -217,22 +633,83 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 	if sh == nil {
 		return mygo.WindowOptions{}, fmt.Errorf("neowarp: nil shell")
 	}
+	sh.mu.RLock()
+	ruler := sh.tokens.Ruler
+	layout := sh.settings.Layout
+	sh.mu.RUnlock()
+
+	w := layout.Width
+	if w <= 0 {
+		w = DefaultWindowWidth
+	}
+	h := layout.Height
+	if h <= 0 {
+		h = DefaultWindowHeight
+	}
 	return mygo.WindowOptions{
-		Title:          "NeoWarp",
-		Width:          DefaultWindowWidth,
-		Height:         DefaultWindowHeight,
+		Title:          sh.tr.T(i18n.KeyAppName),
+		Width:          w,
+		Height:         h,
 		TitleBarStyle:  mygo.TitleBarHidden,
-		TitleBarHeight: TitleBarHeight,
+		TitleBarHeight: kit.WindowTitleBarHeight(ruler),
 		Content:        NewWindowContent(sh.View),
 	}, nil
 }
 
-// Run verifies the zero-WebView startup boundary, loads libghostty-vt, builds
-// the minimal P0b native shell, and starts the MyGo desktop event loop.
+// RecoverPanic captures any active Go panic into reporter as a sanitized JSON
+// crash report before re-panicking so process exit status remains non-zero.
+func RecoverPanic(reporter diag.Reporter) {
+	recovered := recover()
+	if recovered == nil {
+		return
+	}
+	if reporter != nil {
+		_, _ = reporter.RecordPanic(context.Background(), recovered, debug.Stack())
+	}
+	panic(recovered)
+}
+
+// Run verifies the zero-WebView startup boundary, initializes isolated config
+// and sanitized crash diagnostics, stages embedded shell bootstrap scripts,
+// loads libghostty-vt, builds the P1a native shell, and runs MyGo's event loop.
 func Run(cfg ShellConfig) error {
 	if err := EnsureZeroWebView(); err != nil {
 		return err
 	}
+
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if dataDir == "" {
+		if resolved, err := config.ResolveDataDir(); err == nil {
+			dataDir = resolved
+		}
+	}
+
+	reporter := cfg.CrashReporter
+	if reporter == nil {
+		if r, err := diag.NewFileReporter(dataDir, diag.WithAppVersion(cfg.AppVersion)); err == nil {
+			reporter = r
+			cfg.CrashReporter = r
+		}
+	}
+	if reporter != nil {
+		if uninstall, err := reporter.InstallNativeHandler(); err == nil && uninstall != nil {
+			defer uninstall()
+		}
+		defer RecoverPanic(reporter)
+	}
+
+	if cfg.ConfigStore == nil && dataDir != "" {
+		if fs, err := config.NewFileStore(dataDir); err == nil {
+			cfg.ConfigStore = fs
+		}
+	}
+	if cfg.BootstrapDir == "" && dataDir != "" {
+		bootDir := filepath.Join(dataDir, "bootstrap")
+		if _, err := termshell.StageBootstrapScripts(bootDir); err == nil {
+			cfg.BootstrapDir = bootDir
+		}
+	}
+
 	if cfg.Terminal == nil {
 		if err := terminal.Load(); err != nil {
 			return fmt.Errorf("load libghostty-vt: %w", err)
@@ -261,12 +738,31 @@ func Run(cfg ShellConfig) error {
 	return nil
 }
 
-// View renders the minimal P0b native desktop shell inside a MyGo ui.View tree.
+// View renders the P1a native desktop shell inside a MyGo ui.View tree.
 func (sh *Shell) View() {
-	c := ui.Current()
-	bar := c.TitleBar()
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinWidth(0),
+		s.MinHeight(0),
+	).Children(func() {
+		ui.Dynamic(func() {
+			_ = sh.chromeRev.Get()
+			ui.Untrack(func() struct{} {
+				sh.renderShellRoot()
+				return struct{}{}
+			})
+		})
+	})
+}
 
-	ui.Themed(sh.uiTheme).Style(
+func (sh *Shell) renderShellRoot() {
+	sh.mu.RLock()
+	uiTheme := sh.uiTheme
+	tokens := sh.tokens
+	sh.mu.RUnlock()
+
+	ui.Themed(uiTheme).Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Background(s.Palette.Background),
@@ -276,8 +772,9 @@ func (sh *Shell) View() {
 				sh.OpenFind()
 			}
 		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, sh.OpenCommandPalette)
 
-		sh.renderTitleBar(bar)
+		sh.renderTitleBar(tokens)
 
 		ui.Box().Style(
 			s.Grow(1),
@@ -290,7 +787,7 @@ func (sh *Shell) View() {
 				ui.Untrack(func() struct{} {
 					switch mode {
 					case ModeTerminal:
-						sh.renderTerminalPane()
+						sh.renderTerminalPane(tokens)
 					case ModeEditor:
 						sh.renderEditorPane()
 					case ModeDiff:
@@ -298,8 +795,8 @@ func (sh *Shell) View() {
 					default:
 						ui.SplitPercent(
 							sh.splitPercent,
-							sh.renderTerminalPane,
-							sh.renderInspectorPane,
+							func() { sh.renderTerminalPane(tokens) },
+							func() { sh.renderInspectorPane(tokens) },
 						).Limits(ui.SplitLimits{
 							FirstMin:  200,
 							SecondMin: 200,
@@ -312,57 +809,99 @@ func (sh *Shell) View() {
 				})
 			})
 		})
+
+		sh.renderCommandPalette(tokens)
 	})
 }
 
-func (sh *Shell) renderTitleBar(bar ui.Reader[ui.TitleBar]) {
-	ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
-		b := bar.Get()
-		h := max(b.Height, float32(TitleBarHeight))
-		return s.Of(
-			s.Width(s.Fill),
-			s.Height(h),
-			s.NoShrink(true),
-			s.Background(s.Palette.Surface),
-			s.Padding(0, b.Right+8, 0, max(b.Left, float32(10))),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(s.Palette.Border),
-		)
-	})).Children(func() {
-		ui.Box().Style(
-			s.Width(8),
-			s.Height(8),
-			s.Radius(4),
-			s.NoShrink(true),
-			s.Background(s.Palette.Accent),
-		)
-		ui.Text("NeoWarp").Style(
-			s.FontSize(12),
-			s.TextColor(s.Palette.Text),
-			s.NoWrap(true),
-		)
-
-		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-			sh.modeTab("Split", ModeSplit)
-			sh.modeTab("Terminal", ModeTerminal)
-			sh.modeTab("Editor", ModeEditor)
-			sh.modeTab("Diff", ModeDiff)
-		})
-
-		ui.Spacer()
-
-		ui.Button("Find").Style(
-			s.Padding(2, 8),
-			s.FontSize(11),
-			s.MinHeight(24),
-		).OnClick(sh.ToggleFind)
+func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
+	iconSize := float32(tokens.Ruler.IconGlyphSize)
+	kit.TitleTabBar(kit.TitleTabBarProps{
+		Tokens:      tokens,
+		Label:       sh.tr.T(i18n.KeyAppName),
+		NewTabLabel: sh.tr.T(i18n.KeyTabsNew),
+		Tabs:        sh.titleBarTabs,
+		ActiveID: func() string {
+			_ = sh.tabsRev.Get()
+			if sh.workspace == nil {
+				return "legacy"
+			}
+			return sh.workspace.ActiveTabID()
+		},
+		Leading: func() {
+			icons.Render(icons.NeoWarp, iconSize)
+			ui.Text(sh.tr.T(i18n.KeyAppName)).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(s.Palette.Text),
+				s.NoWrap(true),
+			)
+		},
+		RenderTabIcon: func(_ kit.TabItem) {
+			icons.Render(icons.Terminal, iconSize-2)
+		},
+		RenderNewTab: func() {
+			icons.Render(icons.Plus, iconSize-2)
+		},
+		RenderCloseTab: func() {
+			icons.Render(icons.Close, iconSize-4)
+		},
+		OnSelect: func(id string) {
+			_ = sh.SelectTab(id)
+		},
+		OnClose: func(id string) {
+			_ = sh.CloseTab(id)
+		},
+		OnNewTab: func() {
+			_, _ = sh.NewTab(context.Background())
+		},
+		Trailing: func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				sh.modeTab("Split", ModeSplit)
+				sh.modeTab("Terminal", ModeTerminal)
+				sh.modeTab("Editor", ModeEditor)
+				sh.modeTab("Diff", ModeDiff)
+			})
+			ui.Button(sh.tr.T(i18n.KeyFindTitle)).Style(
+				s.Padding(2, 8),
+				s.FontSize(11),
+				s.MinHeight(24),
+			).OnClick(sh.ToggleFind)
+			ui.Button(sh.tr.T(i18n.KeyPaletteTitle)).Style(
+				s.Padding(2, 8),
+				s.FontSize(11),
+				s.MinHeight(24),
+			).OnClick(sh.OpenCommandPalette)
+		},
 	})
+}
+
+func (sh *Shell) titleBarTabs() []kit.TabItem {
+	_ = sh.tabsRev.Get()
+	if sh.workspace == nil {
+		return []kit.TabItem{{
+			ID:       "legacy",
+			Title:    sh.tr.T(i18n.KeyTabsUntitled),
+			Closable: false,
+		}}
+	}
+	raw := sh.workspace.Tabs()
+	items := make([]kit.TabItem, 0, len(raw))
+	for i, tab := range raw {
+		title := strings.TrimSpace(tab.Title)
+		if title == "" || strings.EqualFold(title, "terminal") {
+			title = fmt.Sprintf("%s %d", sh.tr.T(i18n.KeyTabsUntitled), i+1)
+		}
+		items = append(items, kit.TabItem{
+			ID:       tab.ID,
+			Title:    title,
+			Closable: len(raw) > 1,
+		})
+	}
+	return items
 }
 
 func (sh *Shell) modeTab(label string, target ViewMode) {
-	ui.Button(label).Style(s.Dynamic(func() s.Attr {
+	ui.Button(label).Label("View " + label).Style(s.Dynamic(func() s.Attr {
 		active := sh.mode.Get() == target
 		bg := s.Palette.Surface
 		border := s.Palette.Border
@@ -381,25 +920,37 @@ func (sh *Shell) modeTab(label string, target ViewMode) {
 			s.TextColor(textColor),
 		)
 	})).OnClick(func() {
-		sh.mode.Set(target)
+		sh.SetMode(target)
 	})
 }
 
-func (sh *Shell) renderTerminalPane() {
+func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
 	).Children(func() {
-		sh.renderFindBar()
-		if sh.term == nil {
-			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() {
-				ui.Text("Terminal unavailable").Style(s.TextColor(s.Palette.TextMuted))
+		sh.renderFindBar(tokens)
+		if sh.workspace != nil {
+			ui.Box().Style(
+				s.Grow(1),
+				s.Width(s.Fill),
+				s.MinHeight(0),
+			).Children(func() {
+				sh.workspace.View()
 			})
 			return
 		}
-		tv := terminal.View(sh.term).Style(
+		if sh.legacyTerm == nil {
+			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() {
+				ui.Text(sh.tr.T(i18n.KeySplitsTerminalUnavailable)).Style(
+					s.TextColor(s.Palette.TextMuted),
+				)
+			})
+			return
+		}
+		tv := terminal.View(sh.legacyTerm).Style(
 			s.Grow(1),
 			s.Width(s.Fill),
 			s.MinHeight(0),
@@ -409,26 +960,24 @@ func (sh *Shell) renderTerminalPane() {
 	})
 }
 
-func (sh *Shell) renderInspectorPane() {
+func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
+	iconSize := float32(tokens.Ruler.IconGlyphSize)
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
 	).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Height(TitleBarHeight),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(0, 10),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			sh.inspectorTab("Code", PaneEditor)
-			sh.inspectorTab("DiffView", PaneDiff)
+		kit.PanelHeader(kit.PanelHeaderProps{
+			Tokens: tokens,
+			Path:   sh.inspectorURI,
+			Leading: func() {
+				icons.Render(icons.FileCode, iconSize-2)
+			},
+			Actions: func() {
+				sh.inspectorTab("Code", PaneEditor)
+				sh.inspectorTab("DiffView", PaneDiff)
+			},
 		})
 
 		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
@@ -491,9 +1040,149 @@ func (sh *Shell) renderDiffPane() {
 	)
 }
 
+func (sh *Shell) renderCommandPalette(tokens kit.Tokens) {
+	kit.CommandPalette(kit.CommandPaletteProps{
+		Tokens:      tokens,
+		State:       sh.paletteState,
+		Label:       sh.tr.T(i18n.KeyPaletteTitle),
+		Placeholder: sh.tr.T(i18n.KeyPalettePlaceholder),
+		EmptyText:   sh.tr.T(i18n.KeyPaletteNoResults),
+		Items:       sh.commandItems,
+		OnExecute:   sh.executeCommand,
+	})
+}
+
+func (sh *Shell) shortcutFor(action string) string {
+	sh.mu.RLock()
+	km := sh.keymap
+	sh.mu.RUnlock()
+	if km == nil {
+		return ""
+	}
+	if kb, ok := km.BindingFor(action); ok {
+		return kb.Chord
+	}
+	return ""
+}
+
+func (sh *Shell) commandItems() []kit.CommandItem {
+	return []kit.CommandItem{
+		{
+			ID:       config.ActionNewTab,
+			Title:    sh.tr.T(i18n.KeyTabsNew),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTabs),
+			Shortcut: sh.shortcutFor(config.ActionNewTab),
+			Disabled: sh.workspace == nil,
+		},
+		{
+			ID:       config.ActionCloseTab,
+			Title:    sh.tr.T(i18n.KeyTabsClose),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTabs),
+			Shortcut: sh.shortcutFor(config.ActionCloseTab),
+			Disabled: sh.workspace == nil,
+		},
+		{
+			ID:       config.ActionUndoCloseTab,
+			Title:    sh.tr.T(i18n.KeyTabsUndoClose),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTabs),
+			Shortcut: sh.shortcutFor(config.ActionUndoCloseTab),
+			Disabled: sh.workspace == nil,
+		},
+		{
+			ID:       config.ActionSplitV,
+			Title:    sh.tr.T(i18n.KeySplitsVertical),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
+			Shortcut: sh.shortcutFor(config.ActionSplitV),
+			Disabled: sh.workspace == nil,
+		},
+		{
+			ID:       config.ActionSplitH,
+			Title:    sh.tr.T(i18n.KeySplitsHorizontal),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
+			Shortcut: sh.shortcutFor(config.ActionSplitH),
+			Disabled: sh.workspace == nil,
+		},
+		{
+			ID:       config.ActionClosePane,
+			Title:    sh.tr.T(i18n.KeySplitsClosePane),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
+			Shortcut: sh.shortcutFor(config.ActionClosePane),
+			Disabled: sh.workspace == nil,
+		},
+		{
+			ID:       config.ActionFindBar,
+			Title:    sh.tr.T(i18n.KeyFindTitle),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTerminal),
+			Shortcut: sh.shortcutFor(config.ActionFindBar),
+		},
+		{
+			ID:       "theme.campbell",
+			Title:    "Theme: Windows Terminal Campbell",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
+			Keywords: "theme dark campbell default",
+		},
+		{
+			ID:       "theme.dark",
+			Title:    "Theme: Dark",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
+			Keywords: "theme dark",
+		},
+		{
+			ID:       "theme.light",
+			Title:    "Theme: Light",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
+			Keywords: "theme light",
+		},
+		{
+			ID:       "locale.en",
+			Title:    "Language: English (en)",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
+			Keywords: "locale language english",
+		},
+		{
+			ID:       "locale.zh-CN",
+			Title:    "Language: 简体中文 (zh-CN)",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
+			Keywords: "locale language chinese zh",
+		},
+	}
+}
+
+func (sh *Shell) executeCommand(item kit.CommandItem) {
+	ctx := context.Background()
+	switch item.ID {
+	case config.ActionNewTab:
+		_, _ = sh.NewTab(ctx)
+	case config.ActionCloseTab:
+		if sh.workspace != nil {
+			_ = sh.CloseTab(sh.workspace.ActiveTabID())
+		}
+	case config.ActionUndoCloseTab:
+		_, _ = sh.UndoCloseTab(ctx)
+	case config.ActionSplitV:
+		_, _ = sh.SplitActivePane(ctx, termcontract.SplitVertical)
+	case config.ActionSplitH:
+		_, _ = sh.SplitActivePane(ctx, termcontract.SplitHorizontal)
+	case config.ActionClosePane:
+		_ = sh.CloseActivePane()
+	case config.ActionFindBar:
+		sh.OpenFind()
+	case "theme.campbell":
+		_ = sh.SetTheme(config.ThemeRef{ID: theme.CampbellThemeID})
+	case "theme.dark":
+		_ = sh.SetTheme(config.ThemeRef{ID: theme.DarkThemeID})
+	case "theme.light":
+		_ = sh.SetTheme(config.ThemeRef{ID: theme.LightThemeID})
+	case "locale.en":
+		sh.SetLocale(config.LocaleEN)
+	case "locale.zh-CN":
+		sh.SetLocale(config.LocaleZhCN)
+	}
+}
+
 const defaultEditorSample = `package desktop
 
-// NeoWarp ADE P0b native verification shell.
+// NeoWarp ADE P1a native desktop shell.
 const (
 	TitleBarHeight    = 34
 	TerminalScrollMiB = 4
@@ -512,7 +1201,7 @@ const (
 
 const defaultDiffNewSample = `package desktop
 
-// NeoWarp ADE P0b native verification baseline.
+// NeoWarp ADE P1a native verification baseline.
 const (
 	TitleBarHeight    = 34
 	TerminalScrollMiB = 4

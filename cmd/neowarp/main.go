@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop"
 )
 
@@ -20,6 +21,7 @@ func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfi
 	fs.SetOutput(stderr)
 	showVersion := fs.Bool("version", false, "print NeoWarp version and exit")
 	checkOnly := fs.Bool("check", false, "verify zero-WebView native shell configuration and exit")
+	dataDir := fs.String("data-dir", "", "override isolated NeoWarp ADE local data directory")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -32,19 +34,28 @@ func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfi
 		return 1
 	}
 	if *checkOnly {
+		settings := config.DefaultSettings()
+		resolved, _, _ := desktop.ResolveTheme(settings.Theme)
 		_, _ = fmt.Fprintf(
 			stdout,
-			"neowarp %s mygo=%s webview=false automation=%s titlebar=%d scrollback=%d imagelimit=%d\n",
+			"neowarp %s mygo=%s webview=false automation=%s titlebar=%d "+
+				"scrollback=%d imagelimit=%d theme=%s locale=%s\n",
 			version,
 			desktop.MyGoVersion(),
 			desktop.AutomationMode(),
 			desktop.TitleBarHeight,
 			desktop.DefaultTerminalScrollback,
 			desktop.DefaultTerminalImageLimit,
+			resolved.ID(),
+			settings.Locale,
 		)
 		return 0
 	}
-	if err := launch(desktop.ShellConfig{}); err != nil {
+	cfg := desktop.ShellConfig{
+		AppVersion: version,
+		DataDir:    *dataDir,
+	}
+	if err := launch(cfg); err != nil {
 		_, _ = fmt.Fprintf(stderr, "neowarp: %v\n", err)
 		return 1
 	}
