@@ -3,16 +3,50 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
+	"os"
+
+	"github.com/Rycen7822/NeoWarp/internal/desktop"
 )
 
 const version = "1.0.0-dev"
 
 func main() {
-	showVersion := flag.Bool("version", false, "print NeoWarp version and exit")
-	flag.Parse()
-	if *showVersion {
-		fmt.Printf("neowarp %s\n", version)
-		return
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, desktop.Run))
+}
+
+func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfig) error) int {
+	fs := flag.NewFlagSet("neowarp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	showVersion := fs.Bool("version", false, "print NeoWarp version and exit")
+	checkOnly := fs.Bool("check", false, "verify zero-WebView native shell configuration and exit")
+	if err := fs.Parse(args); err != nil {
+		return 2
 	}
-	fmt.Printf("neowarp %s (native desktop entrypoint bootstrap)\n", version)
+	if *showVersion {
+		_, _ = fmt.Fprintf(stdout, "neowarp %s\n", version)
+		return 0
+	}
+	if err := desktop.EnsureZeroWebView(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarp: %v\n", err)
+		return 1
+	}
+	if *checkOnly {
+		_, _ = fmt.Fprintf(
+			stdout,
+			"neowarp %s mygo=%s webview=false automation=%s titlebar=%d scrollback=%d imagelimit=%d\n",
+			version,
+			desktop.MyGoVersion(),
+			desktop.AutomationMode(),
+			desktop.TitleBarHeight,
+			desktop.DefaultTerminalScrollback,
+			desktop.DefaultTerminalImageLimit,
+		)
+		return 0
+	}
+	if err := launch(desktop.ShellConfig{}); err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarp: %v\n", err)
+		return 1
+	}
+	return 0
 }
