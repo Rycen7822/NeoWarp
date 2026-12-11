@@ -1,0 +1,333 @@
+// Package session implements headless multi-tab management, binary split trees,
+// global terminal scrollback budget accounting, bounded undo-close history,
+// per-pane OSC 133 prompt state tracking, and OS process-tree cleanup (Windows
+// Job Objects / Unix PGIDs). It carries zero MyGo UI imports.
+package session
+
+import (
+	"errors"
+	"sort"
+	"sync"
+
+	"github.com/Rycen7822/NeoWarp/internal/terminal"
+)
+
+var (
+	// ErrEmptySessionID is returned when reserving budget with an empty session ID.
+	ErrEmptySessionID = errors.New("session: empty session ID")
+)
+
+// OverflowPolicy controls how BudgetManager handles a scrollback reservation
+// that would exceed GlobalScrollbackBytes.
+type OverflowPolicy int
+
+const (
+	// OverflowReject returns terminal.ErrBudgetExceeded without modifying
+	// existing reservations when global headroom is insufficient.
+	OverflowReject OverflowPolicy = iota
+	// OverflowClamp grants remaining global headroom (if > 0) and returns
+	// terminal.ErrBudgetExceeded only when zero headroom remains.
+	OverflowClamp
+	// OverflowEvictLRU evicts the oldest evictable reservation(s) via the
+	// configured eviction hook until headroom fits, or returns
+	// terminal.ErrBudgetExceeded if headroom is still insufficient.
+	OverflowEvictLRU
+)
+
+// BudgetOption customizes BudgetManager construction.
+type BudgetOption func(*BudgetManager)
+
+// WithOverflowPolicy configures how BudgetManager reacts to global budget overflow.
+func WithOverflowPolicy(policy OverflowPolicy) BudgetOption {
+	return func(m *BudgetManager) {
+		m.policy = policy
+	}
+}
+
+// WithEvictionHandler registers a callback invoked when OverflowEvictLRU trims
+// an older reservation down to zero bytes to reclaim global scrollback budget.
+func WithEvictionHandler(fn func(evictedSessionID string, freedBytes int)) BudgetOption {
+	return func(m *BudgetManager) {
+		m.onEvict = fn
+	}
+}
+
+type reservation struct {
+	bytes int
+	seq   uint64
+}
+
+// BudgetManager implements terminal.BudgetTracker and enforces NeoWarp ADE §4.1
+// terminal memory and queue limits (4 MiB per-terminal scrollback, 64 MiB global
+// scrollback across foreground sessions and runner replicas, ImageLimit < 0
+// default, 1 MiB input queue, and 64 KiB reserved query queue).
+type BudgetManager struct {
+	mu           sync.Mutex
+	cfg          terminal.BudgetConfig
+	policy       OverflowPolicy
+	onEvict      func(evictedSessionID string, freedBytes int)
+	reservations map[string]reservation
+	used         int64
+	nextSeq      uint64
+}
+
+var _ terminal.BudgetTracker = (*BudgetManager)(nil)
+
+// NormalizeBudgetConfig applies ADE §4.1 defaults to any unset fields in cfg.
+// Zero ImageLimitBytes is normalized to DefaultImageLimitBytes (-1) so Kitty
+// image storage stays disabled unless explicitly enabled with a positive cap.
+func NormalizeBudgetConfig(cfg terminal.BudgetConfig) terminal.BudgetConfig {
+	def := terminal.DefaultBudgetConfig()
+	if cfg.PerTerminalScrollbackBytes <= 0 {
+		cfg.PerTerminalScrollbackBytes = def.PerTerminalScrollbackBytes
+	}
+	if cfg.GlobalScrollbackBytes <= 0 {
+		cfg.GlobalScrollbackBytes = def.GlobalScrollbackBytes
+	}
+	if int64(cfg.PerTerminalScrollbackBytes) > cfg.GlobalScrollbackBytes {
+		cfg.PerTerminalScrollbackBytes = int(cfg.GlobalScrollbackBytes)
+	}
+	if cfg.ImageLimitBytes == 0 {
+		cfg.ImageLimitBytes = def.ImageLimitBytes
+	}
+	if cfg.InputQueueBytes <= 0 {
+		cfg.InputQueueBytes = def.InputQueueBytes
+	}
+	if cfg.QueryQueueBytes <= 0 {
+		cfg.QueryQueueBytes = def.QueryQueueBytes
+	}
+	return cfg
+}
+
+// NewDefaultBudgetManager creates a BudgetManager with ADE §4.1 defaults.
+func NewDefaultBudgetManager(opts ...BudgetOption) *BudgetManager {
+	return NewBudgetManager(terminal.DefaultBudgetConfig(), opts...)
+}
+
+// NewBudgetManager creates a BudgetManager enforcing the normalized cfg limits.
+func NewBudgetManager(cfg terminal.BudgetConfig, opts ...BudgetOption) *BudgetManager {
+	m := &BudgetManager{
+		cfg:          NormalizeBudgetConfig(cfg),
+		policy:       OverflowReject,
+		reservations: make(map[string]reservation),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
+}
+
+// Config returns the normalized resource budget configuration.
+func (m *BudgetManager) Config() terminal.BudgetConfig {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg
+}
+
+// EffectiveSpecBudget returns the effective BudgetConfig for a session launch
+// spec, merging spec overrides while clamping scrollback and queue bounds to
+// the manager's configured maxima.
+func (m *BudgetManager) EffectiveSpecBudget(spec terminal.SessionLaunchSpec) terminal.BudgetConfig {
+	base := m.Config()
+	out := base
+	if spec.Budget.PerTerminalScrollbackBytes > 0 &&
+		spec.Budget.PerTerminalScrollbackBytes < out.PerTerminalScrollbackBytes {
+		out.PerTerminalScrollbackBytes = spec.Budget.PerTerminalScrollbackBytes
+	}
+	if spec.Budget.ImageLimitBytes != 0 {
+		out.ImageLimitBytes = spec.Budget.ImageLimitBytes
+	}
+	if spec.Budget.InputQueueBytes > 0 && spec.Budget.InputQueueBytes < out.InputQueueBytes {
+		out.InputQueueBytes = spec.Budget.InputQueueBytes
+	}
+	if spec.Budget.QueryQueueBytes > 0 && spec.Budget.QueryQueueBytes < out.QueryQueueBytes {
+		out.QueryQueueBytes = spec.Budget.QueryQueueBytes
+	}
+	return out
+}
+
+// Reserve allocates scrollback budget for sessionID. When requestedBytes <= 0,
+// PerTerminalScrollbackBytes is requested. Requests larger than
+// PerTerminalScrollbackBytes are clamped to PerTerminalScrollbackBytes.
+// Re-reserving an existing sessionID updates its allocation atomically.
+func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, error) {
+	if sessionID == "" {
+		return 0, ErrEmptySessionID
+	}
+
+	var evicted []struct {
+		id    string
+		bytes int
+	}
+
+	m.mu.Lock()
+	want := requestedBytes
+	if want <= 0 {
+		want = m.cfg.PerTerminalScrollbackBytes
+	}
+	if want > m.cfg.PerTerminalScrollbackBytes {
+		want = m.cfg.PerTerminalScrollbackBytes
+	}
+
+	prev, exists := m.reservations[sessionID]
+	baseUsed := m.used
+	if exists {
+		baseUsed -= int64(prev.bytes)
+	}
+	headroom := m.cfg.GlobalScrollbackBytes - baseUsed
+
+	if int64(want) > headroom {
+		switch m.policy {
+		case OverflowClamp:
+			if headroom <= 0 {
+				m.mu.Unlock()
+				return 0, terminal.ErrBudgetExceeded
+			}
+			want = int(headroom)
+		case OverflowEvictLRU:
+			needed := int64(want) - headroom
+			victims := m.selectEvictionVictimsLocked(sessionID, needed)
+			if victims == nil {
+				m.mu.Unlock()
+				return 0, terminal.ErrBudgetExceeded
+			}
+			for _, v := range victims {
+				delete(m.reservations, v.id)
+				m.used -= int64(v.bytes)
+				evicted = append(evicted, v)
+			}
+			baseUsed = m.used
+			if exists {
+				baseUsed -= int64(prev.bytes)
+			}
+		default:
+			m.mu.Unlock()
+			return 0, terminal.ErrBudgetExceeded
+		}
+	}
+
+	m.nextSeq++
+	m.reservations[sessionID] = reservation{bytes: want, seq: m.nextSeq}
+	m.used = baseUsed + int64(want)
+	onEvict := m.onEvict
+	m.mu.Unlock()
+
+	if onEvict != nil {
+		for _, v := range evicted {
+			onEvict(v.id, v.bytes)
+		}
+	}
+	return want, nil
+}
+
+// selectEvictionVictimsLocked selects oldest reservations (excluding excludeID)
+// whose combined bytes cover needed. Returns nil if total evictable bytes < needed.
+func (m *BudgetManager) selectEvictionVictimsLocked(
+	excludeID string,
+	needed int64,
+) []struct {
+	id    string
+	bytes int
+} {
+	type candidate struct {
+		id    string
+		bytes int
+		seq   uint64
+	}
+	cands := make([]candidate, 0, len(m.reservations))
+	for id, r := range m.reservations {
+		if id == excludeID || r.bytes <= 0 {
+			continue
+		}
+		cands = append(cands, candidate{id: id, bytes: r.bytes, seq: r.seq})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].seq < cands[j].seq
+	})
+	var picked []struct {
+		id    string
+		bytes int
+	}
+	var freed int64
+	for _, c := range cands {
+		picked = append(picked, struct {
+			id    string
+			bytes int
+		}{id: c.id, bytes: c.bytes})
+		freed += int64(c.bytes)
+		if freed >= needed {
+			return picked
+		}
+	}
+	return nil
+}
+
+// replicaKey forms the deterministic accounting key for a runner mirror replica.
+func replicaKey(sessionID, replicaID string) string {
+	return sessionID + "#replica:" + replicaID
+}
+
+// ReserveReplica accounts for an additional scrollback copy held by a runner or
+// attached GUI mirror against the same global 64 MiB budget (ADE §4.1).
+func (m *BudgetManager) ReserveReplica(sessionID, replicaID string, requestedBytes int) (int, error) {
+	if sessionID == "" || replicaID == "" {
+		return 0, ErrEmptySessionID
+	}
+	return m.Reserve(replicaKey(sessionID, replicaID), requestedBytes)
+}
+
+// ReleaseReplica frees a runner/GUI mirror replica's scrollback reservation.
+func (m *BudgetManager) ReleaseReplica(sessionID, replicaID string) {
+	if sessionID == "" || replicaID == "" {
+		return
+	}
+	m.Release(replicaKey(sessionID, replicaID))
+}
+
+// Release frees any scrollback reservation held by sessionID. Safe to call
+// repeatedly or for unknown IDs.
+func (m *BudgetManager) Release(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	if r, ok := m.reservations[sessionID]; ok {
+		delete(m.reservations, sessionID)
+		m.used -= int64(r.bytes)
+		if m.used < 0 {
+			m.used = 0
+		}
+	}
+	m.mu.Unlock()
+}
+
+// Snapshot returns current active session/replica count and reserved bytes.
+func (m *BudgetManager) Snapshot() terminal.BudgetSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return terminal.BudgetSnapshot{
+		ActiveSessions:        len(m.reservations),
+		ReservedScrollback:    m.used,
+		GlobalScrollbackLimit: m.cfg.GlobalScrollbackBytes,
+	}
+}
+
+// Remaining returns unallocated global scrollback bytes.
+func (m *BudgetManager) Remaining() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rem := m.cfg.GlobalScrollbackBytes - m.used
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+// ReservedFor returns the scrollback bytes currently reserved for sessionID.
+func (m *BudgetManager) ReservedFor(sessionID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reservations[sessionID].bytes
+}

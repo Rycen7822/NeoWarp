@@ -1,0 +1,245 @@
+package workspace
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo/plugins/terminal/core"
+
+	"github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+)
+
+// managedPTYConn adapts a foreground headless core.PTY + OS ProcessJob to
+// plugins/terminal's Conn interface (including ResizePixels) while optionally
+// teeing PTY output bytes into an OSCStreamParser.
+type managedPTYConn struct {
+	pty       *core.PTY
+	job       *session.ProcessJob
+	parser    terminal.OSCStreamParser
+	hooks     terminal.ShellIntegrationHooks
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *managedPTYConn) Read(p []byte) (int, error) {
+	n, err := c.pty.Read(p)
+	if n > 0 && c.parser != nil {
+		c.parser.Feed(p[:n], c.hooks)
+	}
+	return n, err
+}
+
+func (c *managedPTYConn) Write(p []byte) (int, error) {
+	return c.pty.Write(p)
+}
+
+func (c *managedPTYConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
+	return c.pty.Resize(cols, rows, cols*cellWidth, rows*cellHeight)
+}
+
+func (c *managedPTYConn) Pid() int {
+	return c.pty.Pid()
+}
+
+func (c *managedPTYConn) Close() error {
+	c.closeOnce.Do(func() {
+		ptyErr := c.pty.Close()
+		var jobErr error
+		if c.job != nil {
+			jobErr = c.job.Close()
+		}
+		if ptyErr != nil {
+			c.closeErr = ptyErr
+		} else {
+			c.closeErr = jobErr
+		}
+	})
+	return c.closeErr
+}
+
+// oscTeeConn wraps a caller-supplied io.ReadWriteCloser (such as a test pipe
+// or persistent runner transport) to feed output bytes to an OSCStreamParser
+// without owning any local OS ProcessJob.
+type oscTeeConn struct {
+	base   io.ReadWriteCloser
+	parser terminal.OSCStreamParser
+	hooks  terminal.ShellIntegrationHooks
+}
+
+func wrapConnWithOSC(
+	base io.ReadWriteCloser,
+	parser terminal.OSCStreamParser,
+	hooks terminal.ShellIntegrationHooks,
+) io.ReadWriteCloser {
+	if base == nil || parser == nil {
+		return base
+	}
+	return &oscTeeConn{base: base, parser: parser, hooks: hooks}
+}
+
+func (c *oscTeeConn) Read(p []byte) (int, error) {
+	n, err := c.base.Read(p)
+	if n > 0 && c.parser != nil {
+		c.parser.Feed(p[:n], c.hooks)
+	}
+	return n, err
+}
+
+func (c *oscTeeConn) Write(p []byte) (int, error) {
+	return c.base.Write(p)
+}
+
+func (c *oscTeeConn) Close() error {
+	return c.base.Close()
+}
+
+func (c *oscTeeConn) Resize(cols, rows int) error {
+	if r, ok := c.base.(interface{ Resize(cols, rows int) error }); ok {
+		return r.Resize(cols, rows)
+	}
+	return nil
+}
+
+func (c *oscTeeConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
+	if r, ok := c.base.(interface {
+		ResizePixels(cols, rows, cellWidth, cellHeight int) error
+	}); ok {
+		return r.ResizePixels(cols, rows, cellWidth, cellHeight)
+	}
+	if r, ok := c.base.(interface{ Resize(cols, rows int) error }); ok {
+		return r.Resize(cols, rows)
+	}
+	return nil
+}
+
+func startForegroundPTY(
+	spec terminal.SessionLaunchSpec,
+	parser terminal.OSCStreamParser,
+	hooks terminal.ShellIntegrationHooks,
+) (*managedPTYConn, *session.ProcessJob, error) {
+	path, args, err := resolveShellCommand(spec.Command)
+	if err != nil {
+		return nil, nil, err
+	}
+	dir := spec.CWD
+	if dir == "" {
+		dir, _ = os.UserHomeDir()
+	}
+	cols, rows := spec.Cols, spec.Rows
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	conptyDLL := spec.ConPTY.DLLPath
+	if spec.ConPTY.Mode == terminal.ConPTYModeSystem {
+		conptyDLL = "kernel32.dll"
+	}
+
+	ptyProc, err := core.StartPTY(core.PTYOptions{
+		Path:      path,
+		Args:      args,
+		Dir:       dir,
+		Env:       mergeTerminalEnv(spec.Env),
+		Cols:      cols,
+		Rows:      rows,
+		Width:     cols * 8,
+		Height:    rows * 16,
+		ConPTYDLL: conptyDLL,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("workspace: start foreground PTY: %w", err)
+	}
+
+	job, err := session.NewProcessJob()
+	if err != nil {
+		_ = ptyProc.Close()
+		return nil, nil, fmt.Errorf("workspace: create foreground process job: %w", err)
+	}
+	if pid := ptyProc.Pid(); pid > 0 {
+		if assignErr := job.AssignProcess(pid); assignErr != nil {
+			// If the process exited immediately before assignment, continue
+			// cleanly; otherwise abort to avoid untracked child trees.
+			select {
+			case <-ptyProc.Exited():
+				_ = job.Close()
+				job = nil
+			default:
+				_ = ptyProc.Close()
+				_ = job.Close()
+				return nil, nil, fmt.Errorf("workspace: assign PTY pid %d to job: %w", pid, assignErr)
+			}
+		}
+	}
+
+	conn := &managedPTYConn{
+		pty:    ptyProc,
+		job:    job,
+		parser: parser,
+		hooks:  hooks,
+	}
+	return conn, job, nil
+}
+
+func resolveShellCommand(cmd []string) (string, []string, error) {
+	if len(cmd) > 0 {
+		p, err := exec.LookPath(cmd[0])
+		if err != nil {
+			return "", nil, err
+		}
+		return p, append([]string(nil), cmd...), nil
+	}
+	if runtime.GOOS == "windows" {
+		for _, name := range []string{"pwsh.exe", "powershell.exe", os.Getenv("COMSPEC"), "cmd.exe"} {
+			if name == "" {
+				continue
+			}
+			if p, err := exec.LookPath(name); err == nil {
+				return p, []string{name}, nil
+			}
+		}
+		return "", nil, errors.New("workspace: no Windows shell executable found")
+	}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+		if runtime.GOOS == "darwin" {
+			shell = "/bin/zsh"
+		}
+	}
+	return shell, []string{"-" + filepath.Base(shell)}, nil
+}
+
+func mergeTerminalEnv(extra []string) []string {
+	env := os.Environ()
+	set := func(kv string) {
+		k, _, _ := strings.Cut(kv, "=")
+		prefix := k + "="
+		for i, cur := range env {
+			if strings.HasPrefix(cur, prefix) {
+				env[i] = kv
+				return
+			}
+		}
+		env = append(env, kv)
+	}
+	set("TERM=xterm-256color")
+	set("COLORTERM=truecolor")
+	if runtime.GOOS != "windows" &&
+		os.Getenv("LANG") == "" && os.Getenv("LC_ALL") == "" && os.Getenv("LC_CTYPE") == "" {
+		set("LANG=en_US.UTF-8")
+	}
+	for _, kv := range extra {
+		set(kv)
+	}
+	return env
+}
