@@ -1,0 +1,294 @@
+name: NeoWarp ADE CI
+
+on:
+  push:
+    branches:
+      - main
+      - neowarp-go
+  pull_request:
+    branches:
+      - main
+      - neowarp-go
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: >-
+    ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+
+env:
+  GO_VERSION: '1.27.5'
+  NODE_VERSION: '26.15.0'
+  PNPM_VERSION: '10.33.0'
+  GOTOOLCHAIN: local
+
+jobs:
+  lint-and-manifest:
+    name: Lint, Format & Ghostty Manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pinned Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Verify pinned Go version
+        shell: bash
+        run: |
+          set -euo pipefail
+          got_go="$(go version)"
+          echo "$got_go"
+          if [[ "$got_go" != *"go${GO_VERSION} "* ]]; then
+            echo "Expected Go ${GO_VERSION}, got: ${got_go}" >&2
+            exit 1
+          fi
+
+      - name: Check source line length (<= 150 chars)
+        shell: bash
+        run: go run ./scripts/ci/check_line_length.go
+
+      - name: Check gofmt outside third_party/mygo
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t go_files < <(git ls-files '*.go' ':!third_party/mygo/**')
+          if [[ ${#go_files[@]} -eq 0 ]]; then
+            echo "No tracked Go files found outside third_party/mygo" >&2
+            exit 1
+          fi
+          unformatted="$(gofmt -l "${go_files[@]}")"
+          if [[ -n "$unformatted" ]]; then
+            echo "Unformatted Go files (run gofmt -w):" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          echo "gofmt: PASS (${#go_files[@]} files)"
+
+      - name: Verify Ghostty VT manifest & 6-platform SHA-256 hashes
+        shell: bash
+        run: go run ./scripts/ci/check_ghostty_manifest.go
+
+      - name: Lint Unix CI shell scripts with shellcheck
+        shell: bash
+        run: shellcheck -S style scripts/ci/*.sh
+
+  verify:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            goos: windows
+            goarch: amd64
+            binary_ext: '.exe'
+          - name: macOS arm64
+            os: macos-15
+            goos: darwin
+            goarch: arm64
+            binary_ext: ''
+          - name: Linux x64
+            os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            binary_ext: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pinned Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Setup pinned pnpm (from packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup pinned Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Verify pinned toolchain versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          got_go="$(go version)"
+          got_node="$(node --version)"
+          got_pnpm="$(pnpm --version)"
+          echo "Go:   ${got_go}"
+          echo "Node: ${got_node}"
+          echo "pnpm: ${got_pnpm}"
+          [[ "$got_go" == *"go${GO_VERSION} "* ]] || {
+            echo "Go version mismatch (want ${GO_VERSION})" >&2
+            exit 1
+          }
+          [[ "$got_node" == "v${NODE_VERSION}" ]] || {
+            echo "Node version mismatch (want v${NODE_VERSION})" >&2
+            exit 1
+          }
+          [[ "$got_pnpm" == "${PNPM_VERSION}" ]] || {
+            echo "pnpm version mismatch (want ${PNPM_VERSION})" >&2
+            exit 1
+          }
+
+      - name: Install Linux GTK 4 and Vulkan dependencies (zero WebKitGTK)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-1 \
+            libgtk-4-dev \
+            libvulkan1 \
+            libvulkan-dev \
+            mesa-vulkan-drivers
+          if dpkg-query -W -f='${Package}\n' '*webkit*' 2>/dev/null | grep -iE 'webkit'; then
+            echo "WebKitGTK package must never be installed on Linux CI" >&2
+            exit 1
+          fi
+
+      - name: Cache pinned libghostty-vt native library
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/neowarp-ghostty-vt
+          key: >-
+            ghostty-vt-${{ matrix.goos }}-${{ matrix.goarch }}-${{
+              hashFiles('third_party/mygo/plugins/terminal/mygo-plugin.json')
+            }}
+
+      - name: Stage and verify pinned libghostty-vt (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          lib_path="$(go run ./scripts/ci/fetch_ghostty_vt.go \
+            -out-dir "${RUNNER_TEMP}/neowarp-ghostty-vt" \
+            -target "${{ matrix.goos }}-${{ matrix.goarch }}")"
+          echo "MYGO_GHOSTTY_VT=${lib_path}" >> "$GITHUB_ENV"
+          echo "Staged libghostty-vt: ${lib_path}"
+
+      - name: Go vet (no-WebView)
+        shell: bash
+        run: go vet -tags mygo_nowebview ./...
+
+      - name: Go architecture import-boundary tests
+        shell: bash
+        run: go test -tags mygo_nowebview -count=1 -v ./internal/archtest/...
+
+      - name: Go test suite (no-WebView)
+        shell: bash
+        run: go test -tags mygo_nowebview -count=1 ./...
+
+      - name: TypeScript install, typecheck, build, and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test
+
+      - name: Build NeoWarp binaries (Zero-WebView & no-inspector)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/neowarp-bin"
+          mkdir -p "$out_dir"
+          ext="${{ matrix.binary_ext }}"
+          go build -tags mygo_nowebview,mygo_noinspector \
+            -o "${out_dir}/neowarp${ext}" ./cmd/neowarp
+          go build -tags mygo_nowebview \
+            -o "${out_dir}/neowarpd${ext}" ./cmd/neowarpd
+          go build -tags mygo_nowebview \
+            -o "${out_dir}/neowarp-runner${ext}" ./cmd/neowarp-runner
+          go build -tags mygo_nowebview \
+            -o "${out_dir}/neowarp-pty-runner${ext}" ./cmd/neowarp-pty-runner
+          "${out_dir}/neowarp${ext}" -version
+          "${out_dir}/neowarpd${ext}" -version
+          "${out_dir}/neowarp-runner${ext}" -version
+          "${out_dir}/neowarp-pty-runner${ext}" -version
+
+      - name: Verify static Linux neowarp-runner (zero VT / zero glibc)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          set -euo pipefail
+          static_bin="${RUNNER_TEMP}/neowarp-bin/neowarp-runner-static"
+          go build -tags mygo_nowebview -o "$static_bin" ./cmd/neowarp-runner
+          "$static_bin" -version
+          bash scripts/ci/check_no_webview_unix.sh --platform linux "$static_bin"
+
+      - name: Windows Zero-WebView binary gate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & scripts/ci/check_no_webview.ps1 `
+            -BinaryPath (Join-Path $env:RUNNER_TEMP 'neowarp-bin\neowarp.exe')
+
+      - name: Unix Zero-WebView binary gate
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bash scripts/ci/check_no_webview_unix.sh \
+            "${RUNNER_TEMP}/neowarp-bin/neowarp"
+
+      - name: Windows WARP D3D11 software-renderer headless test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MYGO_SOFTWARE_RENDERER: '1'
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          Push-Location third_party/mygo
+          try {
+            go test -tags mygo_nowebview -count=1 -v `
+              -run '^TestNew$' ./internal/gpu/d3d11/device
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          go test -tags mygo_nowebview -count=1 -v ./internal/desktop/...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Linux headless plugins/terminal/core test (no display server)
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: third_party/mygo
+        env:
+          DISPLAY: ''
+          WAYLAND_DISPLAY: ''
+        run: |
+          set -euo pipefail
+          deps="$(go list -tags mygo_nowebview -deps ./plugins/terminal/core)"
+          if printf '%s\n' "$deps" | grep -E \
+            '^(github\.com/egoist/mygo$|github\.com/egoist/mygo/(ui|internal/(linux|darwin|windows))(/|$))|webkit|webview'; then
+            echo "plugins/terminal/core must remain strictly headless (zero GUI/WebKit deps)" >&2
+            exit 1
+          fi
+          go test -tags mygo_nowebview -count=1 -v ./plugins/terminal/core/...
