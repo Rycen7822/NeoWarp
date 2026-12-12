@@ -13,6 +13,15 @@ type Viewport struct {
 	Alt bool
 }
 
+// AltScreen reports whether the terminal is currently showing the alternate
+// screen buffer without acquiring the terminal mutex or crossing FFI.
+func (t *Terminal) AltScreen() bool {
+	if t == nil {
+		return false
+	}
+	return t.altScreen.Load()
+}
+
 // Viewport returns what the terminal shows; all zero once it closed.
 func (t *Terminal) Viewport() Viewport {
 	t.mu.Lock()

@@ -321,7 +321,11 @@ func TestWorkspace64MiBGlobalCapHiddenDetachAndUndoClose(t *testing.T) {
 	loadGhostty(t)
 	base := mygoterm.NativeHandleStats()
 
-	ws := New(Config{ConnFactory: pipeConnFactory})
+	bm := session.NewBudgetManager(terminal.BudgetConfig{
+		PerTerminalScrollbackBytes: 4 << 20,
+		GlobalScrollbackBytes:      64 << 20,
+	})
+	ws := New(Config{ConnFactory: pipeConnFactory, Budget: bm})
 	defer func() { _ = ws.Close() }()
 
 	tt := ui.NewTester(ws.View, 640, 360)
@@ -552,6 +556,37 @@ func TestWorkspaceClickInactiveSplitPaneAndOSCTee(t *testing.T) {
 		t.Fatalf("ws.Close: %v", err)
 	}
 	tt.Frame()
+	if after := mygoterm.NativeHandleStats(); after != base {
+		t.Fatalf("native handle leak: before=%+v after=%+v", base, after)
+	}
+}
+
+func TestWorkspaceDefault256MiBAndScrollback16MiBHonored(t *testing.T) {
+	loadGhostty(t)
+	base := mygoterm.NativeHandleStats()
+
+	ws := New(Config{ConnFactory: pipeConnFactory})
+	defer func() { _ = ws.Close() }()
+
+	if got := ws.Budget().Config().GlobalScrollbackBytes; got != 256<<20 {
+		t.Fatalf("default GlobalScrollbackBytes = %d, want 256 MiB", got)
+	}
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		Budget: terminal.BudgetConfig{
+			PerTerminalScrollbackBytes: 16 << 20,
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenTab(16 MiB): %v", err)
+	}
+	sess := ws.SessionForPane(tab.ActivePaneID)
+	if sess == nil || sess.Spec().Budget.PerTerminalScrollbackBytes != 16<<20 {
+		t.Fatalf("16 MiB scrollback setting was clamped: spec=%+v", sess.Spec().Budget)
+	}
+	if err := ws.Close(); err != nil {
+		t.Fatalf("ws.Close: %v", err)
+	}
 	if after := mygoterm.NativeHandleStats(); after != base {
 		t.Fatalf("native handle leak: before=%+v after=%+v", base, after)
 	}

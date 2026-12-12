@@ -7,8 +7,8 @@ func TestDefaultBudgetConfigInvariants(t *testing.T) {
 	if cfg.PerTerminalScrollbackBytes != 4<<20 {
 		t.Fatalf("expected 4 MiB per-terminal scrollback, got %d", cfg.PerTerminalScrollbackBytes)
 	}
-	if cfg.GlobalScrollbackBytes != 64<<20 {
-		t.Fatalf("expected 64 MiB global scrollback, got %d", cfg.GlobalScrollbackBytes)
+	if cfg.GlobalScrollbackBytes != 256<<20 {
+		t.Fatalf("expected 256 MiB global scrollback, got %d", cfg.GlobalScrollbackBytes)
 	}
 	if cfg.ImageLimitBytes != -1 {
 		t.Fatalf("expected ImageLimitBytes == -1 (disabled), got %d", cfg.ImageLimitBytes)

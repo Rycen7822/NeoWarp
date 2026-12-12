@@ -92,7 +92,10 @@ func (ff *fakeFactory) get(sessionID string) *fakeHandle {
 
 func TestTabManagerDormantZeroEagerCreationUntilActivation(t *testing.T) {
 	ff := newFakeFactory()
-	bm := NewDefaultBudgetManager()
+	bm := NewBudgetManager(terminal.BudgetConfig{
+		PerTerminalScrollbackBytes: 4 << 20,
+		GlobalScrollbackBytes:      64 << 20,
+	})
 	mgr := NewTabManager(ff.make, WithBudget(bm))
 	defer func() { _ = mgr.CloseAll() }()
 
@@ -274,7 +277,10 @@ func TestTabManagerUndoCloseBoundedAndCWDInheritance(t *testing.T) {
 
 func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 	ff := newFakeFactory()
-	bm := NewDefaultBudgetManager()
+	bm := NewBudgetManager(terminal.BudgetConfig{
+		PerTerminalScrollbackBytes: 4 << 20,
+		GlobalScrollbackBytes:      64 << 20,
+	})
 	mgr := NewTabManager(ff.make, WithBudget(bm))
 	defer func() { _ = mgr.CloseAll() }()
 

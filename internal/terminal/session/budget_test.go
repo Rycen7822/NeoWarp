@@ -8,14 +8,14 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 )
 
-func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
+func TestBudgetManagerDefaultsAndGlobal256MiBCap(t *testing.T) {
 	bm := NewDefaultBudgetManager()
 	cfg := bm.Config()
 	if cfg.PerTerminalScrollbackBytes != 4<<20 {
 		t.Fatalf("PerTerminalScrollbackBytes = %d, want 4 MiB", cfg.PerTerminalScrollbackBytes)
 	}
-	if cfg.GlobalScrollbackBytes != 64<<20 {
-		t.Fatalf("GlobalScrollbackBytes = %d, want 64 MiB", cfg.GlobalScrollbackBytes)
+	if cfg.GlobalScrollbackBytes != 256<<20 {
+		t.Fatalf("GlobalScrollbackBytes = %d, want 256 MiB", cfg.GlobalScrollbackBytes)
 	}
 	if cfg.ImageLimitBytes >= 0 {
 		t.Fatalf("ImageLimitBytes = %d, want < 0 (disabled by default)", cfg.ImageLimitBytes)
@@ -31,7 +31,7 @@ func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
 		t.Fatalf("Reserve empty ID err = %v, want ErrEmptySessionID", err)
 	}
 
-	for i := range 16 {
+	for i := range 64 {
 		id := fmt.Sprintf("sess-%d", i)
 		req := 0
 		if i == 0 {
@@ -47,7 +47,7 @@ func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
 	}
 
 	snap := bm.Snapshot()
-	if snap.ActiveSessions != 16 || snap.ReservedScrollback != 64<<20 || snap.GlobalScrollbackLimit != 64<<20 {
+	if snap.ActiveSessions != 64 || snap.ReservedScrollback != 256<<20 || snap.GlobalScrollbackLimit != 256<<20 {
 		t.Fatalf("unexpected saturated snapshot: %+v", snap)
 	}
 	if bm.Remaining() != 0 {
@@ -55,7 +55,7 @@ func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
 	}
 
 	if granted, err := bm.Reserve("sess-overflow", 0); !errors.Is(err, terminal.ErrBudgetExceeded) || granted != 0 {
-		t.Fatalf("17th Reserve = (%d, %v), want (0, ErrBudgetExceeded)", granted, err)
+		t.Fatalf("65th Reserve = (%d, %v), want (0, ErrBudgetExceeded)", granted, err)
 	}
 
 	bm.Release("sess-3")
@@ -69,11 +69,11 @@ func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
 		t.Fatalf("ReserveReplica = (%d, %v), want (4 MiB, nil)", granted, err)
 	}
 	if _, err := bm.ReserveReplica("runner-1", "gui-mirror-2", 0); !errors.Is(err, terminal.ErrBudgetExceeded) {
-		t.Fatalf("second replica beyond 64 MiB err = %v, want ErrBudgetExceeded", err)
+		t.Fatalf("second replica beyond 256 MiB err = %v, want ErrBudgetExceeded", err)
 	}
 	bm.ReleaseReplica("runner-1", "gui-mirror")
 
-	for i := range 16 {
+	for i := range 64 {
 		bm.Release(fmt.Sprintf("sess-%d", i))
 	}
 	final := bm.Snapshot()
@@ -163,6 +163,41 @@ func TestBudgetManagerReserveUpdateAndOverflowPolicies(t *testing.T) {
 		})
 		if eff.PerTerminalScrollbackBytes != 4<<20 || eff.InputQueueBytes != 1<<20 || eff.ImageLimitBytes != -1 {
 			t.Fatalf("unexpected EffectiveSpecBudget: %+v", eff)
+		}
+	})
+
+	t.Run("max_per_terminal_and_protected_lru_touch", func(t *testing.T) {
+		var evicted []string
+		bm := NewBudgetManager(terminal.BudgetConfig{
+			PerTerminalScrollbackBytes: 4 << 20,
+			GlobalScrollbackBytes:      32 << 20,
+		},
+			WithMaxPerTerminalScrollback(16<<20),
+			WithOverflowPolicy(OverflowEvictLRU),
+			WithEvictionProtection(func(id string) bool { return id == "active" }),
+			WithEvictionHandler(func(id string, _ int) { evicted = append(evicted, id) }),
+		)
+		eff := bm.EffectiveSpecBudget(terminal.SessionLaunchSpec{
+			Budget: terminal.BudgetConfig{PerTerminalScrollbackBytes: 16 << 20},
+		})
+		if eff.PerTerminalScrollbackBytes != 16<<20 {
+			t.Fatalf("EffectiveSpecBudget(16 MiB) = %d, want 16 MiB", eff.PerTerminalScrollbackBytes)
+		}
+		if _, err := bm.Reserve("active", 16<<20); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bm.Reserve("bg-old", 8<<20); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bm.Reserve("bg-mid", 8<<20); err != nil {
+			t.Fatal(err)
+		}
+		bm.Touch("bg-old")
+		if got, err := bm.Reserve("new", 8<<20); err != nil || got != 8<<20 {
+			t.Fatalf("Reserve(new) = (%d, %v), want (8 MiB, nil)", got, err)
+		}
+		if len(evicted) != 1 || evicted[0] != "bg-mid" {
+			t.Fatalf("evicted = %v, want [bg-mid] (active protected, bg-old touched)", evicted)
 		}
 	})
 }

@@ -582,13 +582,14 @@ type Terminal struct {
 	painterGen int
 
 	// mu guards the emulator, which the reader changes and frames read.
-	mu      sync.Mutex
-	term    *vt.Terminal
-	size    gridSize
-	asked   gridSize // what the view last asked Conn for, with ResizeByConn
-	events  events
-	closed  bool
-	clipOut []string // what programs copied, for the view to write
+	mu        sync.Mutex
+	term      *vt.Terminal
+	altScreen atomic.Bool
+	size      gridSize
+	asked     gridSize // what the view last asked Conn for, with ResizeByConn
+	events    events
+	closed    bool
+	clipOut   []string // what programs copied, for the view to write
 
 	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
 	// which keys are sent in while it is on (encodeWin32Key).
@@ -1127,6 +1128,7 @@ func (t *Terminal) write(p []byte) {
 			t.input.track(p)
 		}
 		t.term.Write(p)
+		t.altScreen.Store(t.term.AltScreen())
 		ev, t.events = t.events, events{}
 		if ev.title {
 			title = t.term.Title()
@@ -1554,6 +1556,7 @@ func (t *Terminal) Close() error {
 		return nil
 	}
 	t.closed = true
+	t.altScreen.Store(false)
 	t.offer = nil
 	t.clipReads = nil
 	src, proc, waiting := t.src, t.proc, t.launch != nil

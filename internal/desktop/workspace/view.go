@@ -161,7 +161,7 @@ func (w *Workspace) renderLeafPane(
 
 	paneBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if sess != nil && sess.Terminal() != nil {
-			alt := sess.Terminal().Viewport().Alt
+			alt := sess.Terminal().AltScreen()
 			if alt != inputState.altScreen.Peek() {
 				ps, hasPS := w.mgr.PanePrompt(paneID)
 				if !alt || !hasPS || ps.Phase == session.PromptPhaseRunning || ps.Phase == session.PromptPhaseUnknown {

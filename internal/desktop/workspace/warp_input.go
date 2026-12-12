@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -25,19 +26,22 @@ import (
 )
 
 const (
-	warpChipMaxRunes     = 40
-	warpMaxHistory       = 500
-	warpMaxVisibleLines  = 8
-	warpLongRunningDelay = 180 * time.Millisecond
-	warpInputChipGap     = 8
-	warpInputChipPadV    = 2
-	warpInputChipPadH    = 6
-	warpInputChipIconGap = 4
-	warpInputChipRadius  = 4
-	warpInputDockPadTop  = 8
-	warpInputDockPadSide = 12
-	warpInputDockPadBot  = 10
-	warpMenuPopoverWidth = 192
+	warpChipMaxRunes         = 40
+	warpMaxHistory           = 500
+	warpMaxHistoryBytes      = 4 << 20
+	warpMaxHistoryEntryBytes = 64 << 10
+	warpChunkedSendThreshold = 256 << 10
+	warpMaxVisibleLines      = 8
+	warpLongRunningDelay     = 180 * time.Millisecond
+	warpInputChipGap         = 8
+	warpInputChipPadV        = 2
+	warpInputChipPadH        = 6
+	warpInputChipIconGap     = 4
+	warpInputChipRadius      = 4
+	warpInputDockPadTop      = 8
+	warpInputDockPadSide     = 12
+	warpInputDockPadBot      = 10
+	warpMenuPopoverWidth     = 192
 )
 
 // PaneGitInfo holds compact Git repository summary metadata shown in a pane's
@@ -54,9 +58,14 @@ type paneInputState struct {
 
 	mu         sync.Mutex
 	history    []string
+	histHead   int
+	histCount  int
+	histBytes  int
 	histIdx    int
 	savedDraft string
 	hideTimer  *time.Timer
+	sendCancel context.CancelFunc
+	sendSeq    uint64
 	closed     bool
 
 	ed          *editor.State
@@ -200,7 +209,28 @@ func (st *paneInputState) dispose() {
 		st.hideTimer.Stop()
 		st.hideTimer = nil
 	}
+	cancel := st.sendCancel
+	st.sendCancel = nil
+	st.history = nil
+	st.histHead = 0
+	st.histCount = 0
+	st.histBytes = 0
 	st.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (st *paneInputState) cancelPendingSend() bool {
+	st.mu.Lock()
+	cancel := st.sendCancel
+	st.sendCancel = nil
+	st.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		return true
+	}
+	return false
 }
 
 func (st *paneInputState) stopHideTimer() {
@@ -212,6 +242,20 @@ func (st *paneInputState) stopHideTimer() {
 	st.mu.Unlock()
 }
 
+func (st *paneInputState) historyAtLocked(i int) string {
+	return st.history[(st.histHead+i)%warpMaxHistory]
+}
+
+func (st *paneInputState) evictOldestHistoryLocked() {
+	if st.histCount == 0 {
+		return
+	}
+	st.histBytes -= len(st.history[st.histHead])
+	st.history[st.histHead] = ""
+	st.histHead = (st.histHead + 1) % warpMaxHistory
+	st.histCount--
+}
+
 func (st *paneInputState) recordHistory(cmd string) {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
@@ -219,47 +263,67 @@ func (st *paneInputState) recordHistory(cmd string) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if n := len(st.history); n == 0 || st.history[n-1] != trimmed {
-		st.history = append(st.history, trimmed)
-		if len(st.history) > warpMaxHistory {
-			st.history = st.history[len(st.history)-warpMaxHistory:]
-		}
-	}
 	st.histIdx = -1
 	st.savedDraft = ""
+	if len(trimmed) > warpMaxHistoryEntryBytes {
+		return
+	}
+	if st.histCount > 0 && st.historyAtLocked(st.histCount-1) == trimmed {
+		return
+	}
+	if len(st.history) == 0 {
+		st.history = make([]string, warpMaxHistory)
+	}
+	if st.histCount == warpMaxHistory {
+		st.evictOldestHistoryLocked()
+	}
+	for st.histCount > 0 && st.histBytes+len(trimmed) > warpMaxHistoryBytes {
+		st.evictOldestHistoryLocked()
+	}
+	slot := (st.histHead + st.histCount) % warpMaxHistory
+	st.history[slot] = trimmed
+	st.histCount++
+	st.histBytes += len(trimmed)
 }
 
 func (st *paneInputState) historySnapshot() []string {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return append([]string(nil), st.history...)
+	if st.histCount == 0 {
+		return nil
+	}
+	out := make([]string, st.histCount)
+	for i := range st.histCount {
+		out[i] = st.historyAtLocked(i)
+	}
+	return out
 }
 
 func (st *paneInputState) navigateHistory(delta int) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if len(st.history) == 0 || st.ed == nil || st.ed.Buffer == nil {
+	if st.histCount == 0 || st.ed == nil || st.ed.Buffer == nil {
 		return false
 	}
 	if delta < 0 {
 		if st.histIdx == -1 {
 			st.savedDraft = st.ed.Buffer.String()
-			st.histIdx = len(st.history) - 1
+			st.histIdx = st.histCount - 1
 		} else if st.histIdx > 0 {
 			st.histIdx--
 		} else {
 			return true
 		}
-		st.setEditorTextLocked(st.history[st.histIdx])
+		st.setEditorTextLocked(st.historyAtLocked(st.histIdx))
 		return true
 	}
 	if delta > 0 {
 		if st.histIdx == -1 {
 			return false
 		}
-		if st.histIdx+1 < len(st.history) {
+		if st.histIdx+1 < st.histCount {
 			st.histIdx++
-			st.setEditorTextLocked(st.history[st.histIdx])
+			st.setEditorTextLocked(st.historyAtLocked(st.histIdx))
 		} else {
 			st.histIdx = -1
 			st.setEditorTextLocked(st.savedDraft)
@@ -274,7 +338,7 @@ func (st *paneInputState) setEditorTextLocked(text string) {
 	if st.ed == nil || st.ed.Buffer == nil {
 		return
 	}
-	st.ed.Buffer.Set(text)
+	st.ed.Buffer.Reset(text)
 	endOff := st.ed.Buffer.Len()
 	st.ed.Select(endOff, endOff)
 	st.syncLineCount()
@@ -335,10 +399,38 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	if w.cfg.OnCommandSubmitted != nil {
 		w.cfg.OnCommandSubmitted(paneID, cmd, w.livePaneCWD(paneID))
 	}
+	var payload []byte
 	if useWarpFrame {
-		term.Send(EncodeWarpPowerShellCommand(branch, cmd))
+		payload = EncodeWarpPowerShellCommand(branch, cmd)
 	} else {
-		term.Send([]byte(cmd + "\r"))
+		payload = []byte(cmd + "\r")
+	}
+	if len(payload) <= warpChunkedSendThreshold {
+		term.Send(payload)
+	} else {
+		st.mu.Lock()
+		if !st.closed {
+			prevCancel := st.sendCancel
+			sendCtx, cancel := context.WithCancel(context.Background())
+			st.sendSeq++
+			seq := st.sendSeq
+			st.sendCancel = cancel
+			st.mu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
+			go func() {
+				defer cancel()
+				_ = term.SendContext(sendCtx, payload)
+				st.mu.Lock()
+				if st.sendSeq == seq {
+					st.sendCancel = nil
+				}
+				st.mu.Unlock()
+			}()
+		} else {
+			st.mu.Unlock()
+		}
 	}
 	if isClear {
 		term.ClearScrollback()
@@ -399,7 +491,7 @@ func (w *Workspace) syncPaneRuntimeStates() {
 		ps, hasPS := w.mgr.PanePrompt(paneID)
 		if !hasPS {
 			sess := w.SessionForPane(paneID)
-			alt := sess != nil && sess.Terminal() != nil && sess.Terminal().Viewport().Alt
+			alt := sess != nil && sess.Terminal() != nil && sess.Terminal().AltScreen()
 			if alt != st.altScreen.Peek() {
 				st.altScreen.Set(alt)
 				if w.activePaneID() == paneID {
@@ -411,7 +503,7 @@ func (w *Workspace) syncPaneRuntimeStates() {
 		switch ps.Phase {
 		case session.PromptPhaseRunning:
 			sess := w.SessionForPane(paneID)
-			alt := sess != nil && sess.Terminal() != nil && sess.Terminal().Viewport().Alt
+			alt := sess != nil && sess.Terminal() != nil && sess.Terminal().AltScreen()
 			if alt != st.altScreen.Peek() {
 				st.altScreen.Set(alt)
 				if w.activePaneID() == paneID {
@@ -465,7 +557,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 	case ui.KeyEnter:
 		if ev.Mods == 0 {
 			cmd := st.ed.Buffer.String()
-			st.ed.Buffer.Set("")
+			st.ed.Buffer.Reset("")
 			st.ed.Select(0, 0)
 			st.syncLineCount()
 			if strings.TrimSpace(cmd) != "" {
@@ -517,14 +609,22 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 			if st.ed.SelectedText() != "" {
 				return false
 			}
+			if st.cancelPendingSend() {
+				if term := w.TerminalForPane(st.paneID); term != nil {
+					term.CancelInput()
+					term.SendPriority([]byte{0x03})
+				}
+				return true
+			}
 			if ps, ok := w.mgr.PanePrompt(st.paneID); ok && ps.Phase == session.PromptPhaseRunning {
 				if term := w.TerminalForPane(st.paneID); term != nil {
+					term.CancelInput()
 					term.SendPriority([]byte{0x03})
 				}
 				return true
 			}
 			if st.ed.Buffer.Len() > 0 {
-				st.ed.Buffer.Set("")
+				st.ed.Buffer.Reset("")
 				st.ed.Select(0, 0)
 				st.syncLineCount()
 				st.mu.Lock()
@@ -550,7 +650,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 
 	case ui.KeyU:
 		if ev.Mods == ui.Ctrl {
-			st.ed.Buffer.Set("")
+			st.ed.Buffer.Reset("")
 			st.ed.Select(0, 0)
 			st.syncLineCount()
 			return true
@@ -577,19 +677,8 @@ func (w *Workspace) paneIDForSessionOrPane(id string) string {
 	if id == "" {
 		return ""
 	}
-	for _, tab := range w.mgr.Tabs() {
-		found := ""
-		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
-			if found != "" {
-				return
-			}
-			if leaf.ID == id || leaf.SessionID == id {
-				found = leaf.ID
-			}
-		})
-		if found != "" {
-			return found
-		}
+	if paneID, ok := w.mgr.PaneIDForSession(id); ok {
+		return paneID
 	}
 	return id
 }

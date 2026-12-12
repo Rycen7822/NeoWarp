@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
@@ -189,22 +190,29 @@ type Workspace struct {
 	paneInputs   map[string]*paneInputState
 	inputMode    *ui.Signal[config.InputMode]
 
-	treeRev       *ui.Signal[uint64]
-	overlayRev    *ui.Signal[uint64]
-	treeSeq       atomic.Uint64
-	overlaySeq    atomic.Uint64
-	uiCtx         atomic.Pointer[uiCtxBinding]
-	overlayPosted atomic.Bool
+	treeRev        *ui.Signal[uint64]
+	overlayRev     *ui.Signal[uint64]
+	treeSeq        atomic.Uint64
+	overlaySeq     atomic.Uint64
+	uiCtx          atomic.Pointer[uiCtxBinding]
+	overlayPosted  atomic.Bool
+	overlayDirty   atomic.Bool
+	overlayLastRun atomic.Int64
+	overlayBurst   atomic.Int32
+	overlayTimerMu sync.Mutex
+	overlayTimer   *time.Timer
+	closed         atomic.Bool
 
 	createdCount atomic.Int64
 }
 
+const (
+	overlayCoalesceInterval = 16 * time.Millisecond
+	overlayImmediateBurst   = 2
+)
+
 // New constructs a native Workspace with zero eager terminal instances.
 func New(cfg Config) *Workspace {
-	bm := cfg.Budget
-	if bm == nil {
-		bm = session.NewDefaultBudgetManager()
-	}
 	pal, ruler := ResolvePaletteAndRuler(cfg.Theme)
 	showInd := true
 	if cfg.ShowPromptIndicator != nil {
@@ -220,7 +228,6 @@ func New(cfg Config) *Workspace {
 	}
 	w := &Workspace{
 		cfg:           cfg,
-		budget:        bm,
 		th:            cfg.Theme,
 		palette:       pal,
 		ruler:         ruler,
@@ -237,6 +244,21 @@ func New(cfg Config) *Workspace {
 		overlayRev:    ui.NewSignal[uint64](0),
 	}
 
+	bm := cfg.Budget
+	if bm == nil {
+		bm = session.NewDefaultBudgetManager(
+			session.WithMaxPerTerminalScrollback(terminal.MaxPerTerminalScrollbackBytes),
+			session.WithOverflowPolicy(session.OverflowEvictLRU),
+			session.WithEvictionProtection(func(sessionID string) bool {
+				return w.mgr != nil && w.mgr.IsSessionVisible(sessionID)
+			}),
+			session.WithEvictionHandler(func(sessionID string, _ int) {
+				w.onScrollbackEvicted(sessionID)
+			}),
+		)
+	}
+	w.budget = bm
+
 	opts := []session.ManagerOption{
 		session.WithBudget(bm),
 		session.WithChangeListener(w.onManagerChange),
@@ -246,6 +268,19 @@ func New(cfg Config) *Workspace {
 	}
 	w.mgr = session.NewTabManager(w.createSession, opts...)
 	return w
+}
+
+func (w *Workspace) onScrollbackEvicted(sessionID string) {
+	if w.mgr == nil || sessionID == "" {
+		return
+	}
+	h, ok := w.mgr.SessionHandleBySessionID(sessionID)
+	if !ok {
+		return
+	}
+	if ts, ok := h.(*TerminalSession); ok && ts != nil && ts.Terminal() != nil {
+		ts.Terminal().ClearScrollback()
+	}
 }
 
 // Manager returns the underlying headless session.TabManager.
@@ -643,6 +678,13 @@ func (w *Workspace) DetachActiveTab() {
 // Close closes every open tab/session, releases all native handles, reaps
 // foreground Job Objects, and releases all scrollback budget reservations.
 func (w *Workspace) Close() error {
+	w.closed.Store(true)
+	w.overlayTimerMu.Lock()
+	if w.overlayTimer != nil {
+		w.overlayTimer.Stop()
+		w.overlayTimer = nil
+	}
+	w.overlayTimerMu.Unlock()
 	w.disposeAllPaneInputs()
 	return w.mgr.CloseAll()
 }
@@ -839,22 +881,78 @@ func mapClipboardPolicy(p config.ClipboardPolicy) (noWrite bool, read mygoterm.C
 
 // bumpOverlayAsync marshals metadata-driven overlay repaints (OSC 7/133, title,
 // process exit) safely onto the MyGo UI thread via ui.Context.Post so terminal
-// reader goroutines never write ui.Signal concurrently.
+// reader goroutines never write ui.Signal concurrently. Bursts are coalesced to
+// at most one UI flush per frame interval so Post drain loops never starve.
 func (w *Workspace) bumpOverlayAsync() {
+	if w.closed.Load() {
+		return
+	}
 	b := w.uiCtx.Load()
 	if b == nil || b.ctx == nil {
 		return
 	}
-	if w.overlayPosted.CompareAndSwap(false, true) {
-		b.ctx.Post(func() {
-			w.overlayPosted.Store(false)
-			w.syncPaneRuntimeStates()
-			w.overlayRev.Set(w.overlaySeq.Add(1))
-			if w.cfg.OnMetadataChange != nil {
-				w.cfg.OnMetadataChange()
-			}
-		})
+	w.overlayDirty.Store(true)
+	if !w.overlayPosted.CompareAndSwap(false, true) {
+		return
 	}
+	now := time.Now().UnixNano()
+	last := w.overlayLastRun.Load()
+	if last == 0 || time.Duration(now-last) >= overlayCoalesceInterval {
+		w.overlayBurst.Store(0)
+		b.ctx.Post(w.flushOverlayUI)
+		return
+	}
+	if w.overlayBurst.Add(1) <= overlayImmediateBurst {
+		b.ctx.Post(w.flushOverlayUI)
+		return
+	}
+	w.scheduleOverlayFlush(overlayCoalesceInterval - time.Duration(now-last))
+}
+
+func (w *Workspace) scheduleOverlayFlush(delay time.Duration) {
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	w.overlayTimerMu.Lock()
+	if w.closed.Load() {
+		w.overlayTimerMu.Unlock()
+		w.overlayPosted.Store(false)
+		return
+	}
+	if w.overlayTimer != nil {
+		w.overlayTimer.Stop()
+	}
+	w.overlayTimer = time.AfterFunc(delay, func() {
+		if w.closed.Load() {
+			w.overlayPosted.Store(false)
+			return
+		}
+		if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
+			b.ctx.Post(w.flushOverlayUI)
+			return
+		}
+		w.overlayPosted.Store(false)
+	})
+	w.overlayTimerMu.Unlock()
+}
+
+func (w *Workspace) flushOverlayUI() {
+	if w.closed.Load() {
+		w.overlayPosted.Store(false)
+		return
+	}
+	w.overlayDirty.Store(false)
+	w.syncPaneRuntimeStates()
+	w.overlayRev.Set(w.overlaySeq.Add(1))
+	if w.cfg.OnMetadataChange != nil {
+		w.cfg.OnMetadataChange()
+	}
+	w.overlayLastRun.Store(time.Now().UnixNano())
+	if w.overlayDirty.Load() && !w.closed.Load() {
+		w.scheduleOverlayFlush(overlayCoalesceInterval)
+		return
+	}
+	w.overlayPosted.Store(false)
 }
 
 func (w *Workspace) postUI(fn func()) {

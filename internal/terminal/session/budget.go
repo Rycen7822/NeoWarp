@@ -52,20 +52,41 @@ func WithEvictionHandler(fn func(evictedSessionID string, freedBytes int)) Budge
 	}
 }
 
+// WithEvictionProtection registers a predicate identifying active/visible
+// sessions that OverflowEvictLRU avoids evicting while background sessions exist.
+func WithEvictionProtection(fn func(sessionID string) bool) BudgetOption {
+	return func(m *BudgetManager) {
+		m.isProtected = fn
+	}
+}
+
+// WithMaxPerTerminalScrollback raises the per-terminal reservation ceiling
+// above cfg.PerTerminalScrollbackBytes so user settings (e.g. 8/16 MiB) take
+// effect while default requests (<= 0) keep using PerTerminalScrollbackBytes.
+func WithMaxPerTerminalScrollback(maxBytes int) BudgetOption {
+	return func(m *BudgetManager) {
+		if maxBytes > 0 {
+			m.maxPerTerm = maxBytes
+		}
+	}
+}
+
 type reservation struct {
 	bytes int
 	seq   uint64
 }
 
 // BudgetManager implements terminal.BudgetTracker and enforces NeoWarp
-// terminal memory and queue limits (4 MiB per-terminal scrollback, 64 MiB global
-// scrollback across foreground sessions and runner replicas, ImageLimit < 0
-// default, 1 MiB input queue, and 64 KiB reserved query queue).
+// terminal memory and queue limits (4 MiB default per-terminal scrollback,
+// 256 MiB global scrollback across foreground sessions and runner replicas,
+// ImageLimit < 0 default, 1 MiB input queue, and 64 KiB reserved query queue).
 type BudgetManager struct {
 	mu           sync.Mutex
 	cfg          terminal.BudgetConfig
+	maxPerTerm   int
 	policy       OverflowPolicy
 	onEvict      func(evictedSessionID string, freedBytes int)
+	isProtected  func(sessionID string) bool
 	reservations map[string]reservation
 	used         int64
 	nextSeq      uint64
@@ -106,8 +127,10 @@ func NewDefaultBudgetManager(opts ...BudgetOption) *BudgetManager {
 
 // NewBudgetManager creates a BudgetManager enforcing the normalized cfg limits.
 func NewBudgetManager(cfg terminal.BudgetConfig, opts ...BudgetOption) *BudgetManager {
+	norm := NormalizeBudgetConfig(cfg)
 	m := &BudgetManager{
-		cfg:          NormalizeBudgetConfig(cfg),
+		cfg:          norm,
+		maxPerTerm:   norm.PerTerminalScrollbackBytes,
 		policy:       OverflowReject,
 		reservations: make(map[string]reservation),
 	}
@@ -115,6 +138,12 @@ func NewBudgetManager(cfg terminal.BudgetConfig, opts ...BudgetOption) *BudgetMa
 		if opt != nil {
 			opt(m)
 		}
+	}
+	if m.maxPerTerm < m.cfg.PerTerminalScrollbackBytes {
+		m.maxPerTerm = m.cfg.PerTerminalScrollbackBytes
+	}
+	if int64(m.maxPerTerm) > m.cfg.GlobalScrollbackBytes {
+		m.maxPerTerm = int(m.cfg.GlobalScrollbackBytes)
 	}
 	return m
 }
@@ -130,11 +159,13 @@ func (m *BudgetManager) Config() terminal.BudgetConfig {
 // spec, merging spec overrides while clamping scrollback and queue bounds to
 // the manager's configured maxima.
 func (m *BudgetManager) EffectiveSpecBudget(spec terminal.SessionLaunchSpec) terminal.BudgetConfig {
-	base := m.Config()
+	m.mu.Lock()
+	base := m.cfg
+	maxPer := m.maxPerTerm
+	m.mu.Unlock()
 	out := base
-	if spec.Budget.PerTerminalScrollbackBytes > 0 &&
-		spec.Budget.PerTerminalScrollbackBytes < out.PerTerminalScrollbackBytes {
-		out.PerTerminalScrollbackBytes = spec.Budget.PerTerminalScrollbackBytes
+	if spec.Budget.PerTerminalScrollbackBytes > 0 {
+		out.PerTerminalScrollbackBytes = min(spec.Budget.PerTerminalScrollbackBytes, maxPer)
 	}
 	if spec.Budget.ImageLimitBytes != 0 {
 		out.ImageLimitBytes = spec.Budget.ImageLimitBytes
@@ -146,6 +177,21 @@ func (m *BudgetManager) EffectiveSpecBudget(spec terminal.SessionLaunchSpec) ter
 		out.QueryQueueBytes = spec.Budget.QueryQueueBytes
 	}
 	return out
+}
+
+// Touch refreshes sessionID's LRU recency so recently viewed sessions are kept
+// ahead of idle background sessions during OverflowEvictLRU.
+func (m *BudgetManager) Touch(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	if r, ok := m.reservations[sessionID]; ok {
+		m.nextSeq++
+		r.seq = m.nextSeq
+		m.reservations[sessionID] = r
+	}
+	m.mu.Unlock()
 }
 
 // Reserve allocates scrollback budget for sessionID. When requestedBytes <= 0,
@@ -167,8 +213,8 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 	if want <= 0 {
 		want = m.cfg.PerTerminalScrollbackBytes
 	}
-	if want > m.cfg.PerTerminalScrollbackBytes {
-		want = m.cfg.PerTerminalScrollbackBytes
+	if want > m.maxPerTerm {
+		want = m.maxPerTerm
 	}
 
 	prev, exists := m.reservations[sessionID]
@@ -230,18 +276,23 @@ func (m *BudgetManager) selectEvictionVictimsLocked(
 	bytes int
 } {
 	type candidate struct {
-		id    string
-		bytes int
-		seq   uint64
+		id        string
+		bytes     int
+		seq       uint64
+		protected bool
 	}
 	cands := make([]candidate, 0, len(m.reservations))
 	for id, r := range m.reservations {
 		if id == excludeID || r.bytes <= 0 {
 			continue
 		}
-		cands = append(cands, candidate{id: id, bytes: r.bytes, seq: r.seq})
+		prot := m.isProtected != nil && m.isProtected(id)
+		cands = append(cands, candidate{id: id, bytes: r.bytes, seq: r.seq, protected: prot})
 	}
 	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].protected != cands[j].protected {
+			return !cands[i].protected
+		}
 		return cands[i].seq < cands[j].seq
 	})
 	var picked []struct {

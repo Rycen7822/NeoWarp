@@ -9,8 +9,10 @@ import (
 const (
 	// DefaultPerTerminalScrollbackBytes caps each terminal's scrollback at 4 MiB.
 	DefaultPerTerminalScrollbackBytes = 4 << 20
-	// DefaultGlobalScrollbackBytes caps total scrollback across all live sessions at 64 MiB.
-	DefaultGlobalScrollbackBytes int64 = 64 << 20
+	// MaxPerTerminalScrollbackBytes caps user-configured per-terminal scrollback at 16 MiB.
+	MaxPerTerminalScrollbackBytes = 16 << 20
+	// DefaultGlobalScrollbackBytes caps total scrollback across all live sessions at 256 MiB.
+	DefaultGlobalScrollbackBytes int64 = 256 << 20
 	// DefaultImageLimitBytes disables Kitty graphics storage by default.
 	DefaultImageLimitBytes int64 = -1
 	// DefaultInputQueueBytes bounds pending normal/paste input per terminal at 1 MiB.
@@ -33,7 +35,7 @@ type BudgetConfig struct {
 }
 
 // DefaultBudgetConfig returns the default budgets:
-// 4 MiB per-terminal scrollback, 64 MiB global scrollback, ImageLimit -1,
+// 4 MiB per-terminal scrollback, 256 MiB global scrollback, ImageLimit -1,
 // 1 MiB input queue, and 64 KiB reserved query queue.
 func DefaultBudgetConfig() BudgetConfig {
 	return BudgetConfig{

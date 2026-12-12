@@ -1,6 +1,9 @@
 package kit
 
 import (
+	"maps"
+	"slices"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -157,17 +160,40 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			s.Align(s.Center),
 			s.Gap(0),
 			s.MinWidth(0),
-			s.Overflow(s.ClipX),
+			s.Shrink(1),
+			s.Overflow(s.ScrollX),
 		).Children(func() {
-			firstID := func() string {
+			type tabSnapshot struct {
+				order []string
+				byID  map[string]TabItem
+			}
+			snapMemo := ui.NewMemoFunc(func() tabSnapshot {
 				list := tabsFn()
-				if len(list) == 0 {
+				order := make([]string, len(list))
+				byID := make(map[string]TabItem, len(list))
+				for i, it := range list {
+					order[i] = it.ID
+					byID[it.ID] = it
+				}
+				return tabSnapshot{order: order, byID: byID}
+			}, func(a, b tabSnapshot) bool {
+				return slices.Equal(a.order, b.order) && maps.Equal(a.byID, b.byID)
+			})
+			orderMemo := ui.NewMemoFunc(func() []string {
+				return snapMemo.Get().order
+			}, slices.Equal)
+			firstIDMemo := ui.NewMemo(func() string {
+				order := orderMemo.Get()
+				if len(order) == 0 {
 					return ""
 				}
-				return list[0].ID
-			}
-			ui.For(tabsFn, func(tab TabItem) string { return tab.ID }, func(tab TabItem) {
-				renderTab(t, props, tab, activeIDFn, firstID, tabHeight, dotSize)
+				return order[0]
+			})
+			ui.For(orderMemo.Get, func(id string) string { return id }, func(tabID string) {
+				tabMemo := ui.NewMemo(func() TabItem {
+					return snapMemo.Get().byID[tabID]
+				})
+				renderTab(t, props, tabID, tabMemo, activeIDFn, firstIDMemo.Get, tabHeight, dotSize)
 			})
 		})
 
@@ -231,7 +257,8 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 func renderTab(
 	t Tokens,
 	props TitleTabBarProps,
-	tab TabItem,
+	tabID string,
+	tabMemo *ui.Memo[TabItem],
 	activeIDFn func() string,
 	firstIDFn func() string,
 	tabHeight float32,
@@ -239,10 +266,15 @@ func renderTab(
 ) {
 	r := t.Ruler
 	p := t.Palette
-	isActive := func() bool { return activeIDFn() == tab.ID }
+	initial := ui.Untrack(func() TabItem { return tabMemo.Get() })
+	isActive := func() bool { return activeIDFn() == tabID }
 	closeSize := max(float32(r.IconGlyphSize), float32(r.IconButtonSize)-gapSmall(r))
+	padLeft, padRight := float32(12), float32(26)
+	if props.CloseButtonOnLeft {
+		padLeft, padRight = 26, 12
+	}
 
-	item := ui.Row().Role(ui.RoleTab).Label(tab.Title).AccessSelected(isActive).Style(s.Dynamic(func() s.Attr {
+	item := ui.Row().Role(ui.RoleTab).Label(initial.Title).AccessSelected(isActive).Style(s.Dynamic(func() s.Attr {
 		bg := s.Transparent
 		hoverBg := Color(p.Surface1)
 		if isActive() {
@@ -251,7 +283,7 @@ func renderTab(
 		}
 		sep := float32(r.PanelSeparatorWidth)
 		leftSep := float32(0)
-		if firstIDFn() == tab.ID {
+		if firstIDFn() == tabID {
 			leftSep = sep
 		}
 		return s.Of(
@@ -260,20 +292,20 @@ func renderTab(
 			s.Justify(s.Center),
 			s.Gap(gapSmall(r)),
 			s.Height(tabHeight),
-			s.MinWidth(184),
-			s.MaxWidth(250),
-			s.Padding(0, 28),
+			s.Width(184),
+			s.MinWidth(80),
+			s.MaxWidth(220),
+			s.Shrink(1),
+			s.Padding(0, padRight, 0, padLeft),
 			s.Radius(0),
 			s.Background(bg),
 			s.BorderWidth(0, sep, 0, leftSep),
 			s.BorderColor(Color(p.Outline)),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(hoverBg)),
-			s.NoShrink(true),
 		)
 	}))
 	if props.OnSelect != nil {
-		tabID := tab.ID
 		item.OnClick(func() { props.OnSelect(tabID) })
 	}
 
@@ -286,11 +318,11 @@ func renderTab(
 				}
 				return s.Of(s.TextColor(Color(fg)), s.NoShrink(true))
 			})).Children(func() {
-				props.RenderTabIcon(tab)
+				props.RenderTabIcon(initial)
 			})
 		}
 
-		ui.Text(tab.Title).Style(s.Dynamic(func() s.Attr {
+		ui.Text(func() string { return tabMemo.Get().Title }).Style(s.Dynamic(func() s.Attr {
 			fg := p.TextSub
 			if isActive() {
 				fg = p.TextMain
@@ -303,26 +335,25 @@ func renderTab(
 			)
 		}))
 
-		if tab.Subtitle != "" {
-			ui.Text(tab.Subtitle).Style(
+		ui.Show(func() bool { return tabMemo.Get().Subtitle != "" }, func() {
+			ui.Text(func() string { return tabMemo.Get().Subtitle }).Style(
 				ApplyUIFont(t.UIFont),
 				s.FontSize(CompactFontSize(t.UIFont)),
 				s.TextColor(Color(p.TextHint)),
 				s.NoWrap(true),
 			)
-		}
+		})
 
-		if tab.Dirty && !props.HideTabIndicators {
+		ui.Show(func() bool { return tabMemo.Get().Dirty && !props.HideTabIndicators }, func() {
 			ui.Box().Style(
 				s.Size(dotSize),
 				s.Radius(dotSize/2),
 				s.Background(Color(p.Raw.Accent)),
 				s.NoShrink(true),
 			)
-		}
+		})
 
-		if tab.Closable && props.OnClose != nil {
-			tabID := tab.ID
+		ui.Show(func() bool { return tabMemo.Get().Closable && props.OnClose != nil }, func() {
 			closeTop := max((tabHeight-closeSize)/2, 0)
 			closePos := s.Right(6)
 			if props.CloseButtonOnLeft {
@@ -330,7 +361,7 @@ func renderTab(
 			}
 			closeBtn := ui.Row().
 				Role(ui.RoleButton).
-				Label("Close "+tab.Title).
+				Label("Close "+initial.Title).
 				Style(
 					s.Position(s.Absolute),
 					closePos,
@@ -357,7 +388,7 @@ func renderTab(
 					s.NoWrap(true),
 				)
 			})
-		}
+		})
 	})
 }
 

@@ -558,6 +558,16 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 	focused.Set(true)
 	tt.Frame()
 
+	tabs.Set([]TabItem{
+		{ID: "t1", Title: "Shell 1 Updated", Closable: true},
+		{ID: "t2", Title: "Shell 2", Closable: true, Dirty: true},
+		{ID: "t3", Title: "Shell 3", Closable: true},
+	})
+	tt.Frame()
+	if !tt.HasText("Shell 1 Updated") {
+		t.Fatalf("updated tab title not reflected in place, texts=%v", tt.Texts())
+	}
+
 	assertReactiveClean(t, tt)
 }
 
