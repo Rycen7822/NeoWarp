@@ -1,0 +1,228 @@
+package shell
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/terminal"
+)
+
+func TestOSCParserOSC7NormalizationAndDecoding(t *testing.T) {
+	fixedTime := time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)
+
+	tests := []struct {
+		name       string
+		hostTarget terminal.HostTarget
+		input      string
+		wantHost   string
+		wantPath   string
+	}{
+		{
+			name:       "windows drive path with BEL and percent encoding",
+			hostTarget: terminal.HostLocal,
+			input:      "\x1b]7;file://DESKTOP-01/C:/Users/%E5%BE%90/My%20Projects/a+b%251\x07",
+			wantHost:   "DESKTOP-01",
+			wantPath:   `C:\Users\徐\My Projects\a+b%1`,
+		},
+		{
+			name:       "windows drive root with ST",
+			hostTarget: terminal.HostLocal,
+			input:      "\x1b]7;file://DESKTOP-01/e:/\x1b\\",
+			wantHost:   "DESKTOP-01",
+			wantPath:   `E:\`,
+		},
+		{
+			name:       "windows UNC path",
+			hostTarget: terminal.HostLocal,
+			input:      "\x1b]7;file:////fileserver/team%20share/docs\x07",
+			wantHost:   "",
+			wantPath:   `\\fileserver\team share\docs`,
+		},
+		{
+			name:       "wsl linux path with spaces and utf8",
+			hostTarget: terminal.HostWSL,
+			input:      "\x1b]7;file://ubuntu-host/home/dev/my%20repo/%E6%B5%8B%E8%AF%95/\x07",
+			wantHost:   "ubuntu-host",
+			wantPath:   "/home/dev/my repo/测试",
+		},
+		{
+			name:       "wsl keeps /mnt drive path as linux path",
+			hostTarget: terminal.HostWSL,
+			input:      "\x1b]7;file://ubuntu-host/mnt/d/dev/NeoWarp\x1b\\",
+			wantHost:   "ubuntu-host",
+			wantPath:   "/mnt/d/dev/NeoWarp",
+		},
+		{
+			name:       "wsl normalizes windows drive URI to /mnt path",
+			hostTarget: terminal.HostWSL,
+			input:      "\x1b]7;file://DESKTOP/D:/dev/NeoWarp\x07",
+			wantHost:   "DESKTOP",
+			wantPath:   "/mnt/d/dev/NeoWarp",
+		},
+		{
+			name:       "wsl unwraps wsl.localhost UNC path",
+			hostTarget: terminal.HostWSL,
+			input:      "\x1b]7;file:////wsl.localhost/Ubuntu/home/dev/app\x07",
+			wantHost:   "",
+			wantPath:   "/home/dev/app",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewOSCParser(
+				WithSessionID("sess-1"),
+				WithHostTarget(tc.hostTarget),
+				WithClock(func() time.Time { return fixedTime }),
+			)
+			var got []terminal.OSC7Event
+			p.Feed([]byte(tc.input), terminal.ShellIntegrationHooks{
+				OnOSC7: func(ev terminal.OSC7Event) { got = append(got, ev) },
+			})
+			if len(got) != 1 {
+				t.Fatalf("expected 1 OSC7 event, got %d", len(got))
+			}
+			if got[0].SessionID != "sess-1" {
+				t.Fatalf("session_id = %q, want sess-1", got[0].SessionID)
+			}
+			if got[0].Host != tc.wantHost {
+				t.Fatalf("host = %q, want %q", got[0].Host, tc.wantHost)
+			}
+			if got[0].Path != tc.wantPath {
+				t.Fatalf("path = %q, want %q", got[0].Path, tc.wantPath)
+			}
+			if !got[0].Timestamp.Equal(fixedTime) {
+				t.Fatalf("timestamp = %v, want %v", got[0].Timestamp, fixedTime)
+			}
+		})
+	}
+}
+
+func TestOSCParserOSC133AndTitles(t *testing.T) {
+	p := NewOSCParser(WithSessionID("s-42"))
+	var marks []terminal.OSC133Event
+	var titles []string
+
+	stream := strings.Join([]string{
+		"\x1b]0;NeoWarp - main\x07",
+		"\x1b]133;A;neowarp_init=1;k=i\x07",
+		"prompt$ ",
+		"\x1b]133;B\x1b\\",
+		"echo ok\r\n",
+		"\x1b]133;C\x07",
+		"ok\r\n",
+		"\x1b]133;D;0;aid=99\x07",
+		"\x1b]133;D;127\x1b\\",
+		"\x1b]133;D;aid=noexit\x07",
+		"\x1b]133;D\x07",
+		"\x1b]2;Done\x1b\\",
+	}, "")
+
+	p.Feed([]byte(stream), terminal.ShellIntegrationHooks{
+		OnOSC133: func(ev terminal.OSC133Event) { marks = append(marks, ev) },
+		OnTitle:  func(title string) { titles = append(titles, title) },
+	})
+
+	if !reflect.DeepEqual(titles, []string{"NeoWarp - main", "Done"}) {
+		t.Fatalf("titles = %v, want [NeoWarp - main Done]", titles)
+	}
+	if len(marks) != 7 {
+		t.Fatalf("expected 7 OSC133 events, got %d: %+v", len(marks), marks)
+	}
+
+	if marks[0].Kind != terminal.OSC133PromptStart ||
+		marks[0].Params["neowarp_init"] != "1" || marks[0].Params["k"] != "i" {
+		t.Fatalf("unexpected mark[0]: %+v", marks[0])
+	}
+	if marks[1].Kind != terminal.OSC133CommandStart || marks[1].Params != nil {
+		t.Fatalf("unexpected mark[1]: %+v", marks[1])
+	}
+	if marks[2].Kind != terminal.OSC133CommandExecuted {
+		t.Fatalf("unexpected mark[2]: %+v", marks[2])
+	}
+	if marks[3].Kind != terminal.OSC133CommandFinished || marks[3].ExitCode == nil ||
+		*marks[3].ExitCode != 0 || marks[3].Params["aid"] != "99" {
+		t.Fatalf("unexpected mark[3]: %+v", marks[3])
+	}
+	if marks[4].Kind != terminal.OSC133CommandFinished || marks[4].ExitCode == nil ||
+		*marks[4].ExitCode != 127 {
+		t.Fatalf("unexpected mark[4]: %+v", marks[4])
+	}
+	if marks[5].Kind != terminal.OSC133CommandFinished || marks[5].ExitCode != nil ||
+		marks[5].Params["aid"] != "noexit" {
+		t.Fatalf("unexpected mark[5]: %+v", marks[5])
+	}
+	if marks[6].Kind != terminal.OSC133CommandFinished || marks[6].ExitCode != nil {
+		t.Fatalf("unexpected mark[6]: %+v", marks[6])
+	}
+}
+
+func TestOSCParserStreamingByteByByteAndSplitTerminators(t *testing.T) {
+	// Include UTF-8 bytes containing 0x9D (e.g. 'ѝ' U+045D = 0xD1 0x9D) to ensure
+	// UTF-8 continuation bytes are never misparsed as 8-bit C1 OSC introducers.
+	payload := "plain \xd1\x9d output \x1b[32mgreen\x1b[0m" +
+		"\x1b]7;file://box/home/dev/proj%201\x1b\\" +
+		"\x1b]133;A\x07user@box$ \x1b]133;B\x1b\\" +
+		"\x1b]133;C\x07running...\x1b]133;D;42\x1b\\"
+
+	for _, chunkSize := range []int{1, 2, 3, 5, 7, 13} {
+		p := NewOSCParser(WithHostTarget(terminal.HostWSL))
+		var osc7 []terminal.OSC7Event
+		var osc133 []terminal.OSC133Event
+		hooks := terminal.ShellIntegrationHooks{
+			OnOSC7:   func(ev terminal.OSC7Event) { osc7 = append(osc7, ev) },
+			OnOSC133: func(ev terminal.OSC133Event) { osc133 = append(osc133, ev) },
+		}
+
+		data := []byte(payload)
+		for i := 0; i < len(data); i += chunkSize {
+			end := i + chunkSize
+			if end > len(data) {
+				end = len(data)
+			}
+			p.Feed(data[i:end], hooks)
+		}
+
+		if len(osc7) != 1 || osc7[0].Path != "/home/dev/proj 1" {
+			t.Fatalf("chunkSize=%d: osc7 = %+v, want 1 event with /home/dev/proj 1", chunkSize, osc7)
+		}
+		if len(osc133) != 4 {
+			t.Fatalf("chunkSize=%d: expected 4 OSC133 events, got %d", chunkSize, len(osc133))
+		}
+		if osc133[3].ExitCode == nil || *osc133[3].ExitCode != 42 {
+			t.Fatalf("chunkSize=%d: expected exit code 42, got %+v", chunkSize, osc133[3])
+		}
+	}
+}
+
+func TestOSCParserAbortOversizeAndResetRecovery(t *testing.T) {
+	p := NewOSCParser(WithMaxPayloadBytes(32), WithHostTarget(terminal.HostWSL))
+	var osc7 []terminal.OSC7Event
+	var osc133 []terminal.OSC133Event
+	hooks := terminal.ShellIntegrationHooks{
+		OnOSC7:   func(ev terminal.OSC7Event) { osc7 = append(osc7, ev) },
+		OnOSC133: func(ev terminal.OSC133Event) { osc133 = append(osc133, ev) },
+	}
+
+	// 1. Aborted sequence via CAN (0x18), followed by valid OSC 133;A.
+	p.Feed([]byte("\x1b]7;file://host/aborted\x18\x1b]133;A\x07"), hooks)
+	// 2. Oversized OSC 7 dropped safely, followed by valid OSC 7 within limit.
+	p.Feed([]byte("\x1b]7;file://host/"+strings.Repeat("a", 64)+"\x07\x1b]7;file://h/ok\x07"), hooks)
+	// 3. Partial sequence cleared by Reset(), followed by valid OSC 133;C.
+	p.Feed([]byte("\x1b]133;D;9"), hooks)
+	p.Reset()
+	p.Feed([]byte("\x1b]133;C\x07"), hooks)
+	// 4. Nil hooks must not panic.
+	p.Feed([]byte("\x1b]7;file://h/ok\x07\x1b]133;D;0\x07\x1b]0;title\x07"), terminal.ShellIntegrationHooks{})
+
+	if len(osc7) != 1 || osc7[0].Path != "/ok" {
+		t.Fatalf("osc7 = %+v, want single /ok event", osc7)
+	}
+	if len(osc133) != 2 ||
+		osc133[0].Kind != terminal.OSC133PromptStart ||
+		osc133[1].Kind != terminal.OSC133CommandExecuted {
+		t.Fatalf("osc133 = %+v, want [prompt_start, command_executed]", osc133)
+	}
+}

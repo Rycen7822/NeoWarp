@@ -1,0 +1,26 @@
+{
+  "id": "neowarp.agent-primary",
+  "version": "0.1.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "entry": "dist/index.js",
+  "activation": [
+    "onCommand:agent.primary.start",
+    "onTask:agent.primary"
+  ],
+  "capabilities": [
+    "workspace.read",
+    "workspace.write",
+    "runner.execute",
+    "git.read"
+  ],
+  "lifecycle": {
+    "group": "agent-primary",
+    "idleTimeoutMs": 30000,
+    "isolation": "dedicated"
+  },
+  "limits": {
+    "concurrentRequests": 4,
+    "queueBytes": 4194304
+  }
+}

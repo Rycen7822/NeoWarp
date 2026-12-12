@@ -1,0 +1,1424 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/terminal"
+)
+
+var (
+	// ErrTabNotFound is returned when a referenced tab ID does not exist.
+	ErrTabNotFound = errors.New("session: tab not found")
+	// ErrUndoStackEmpty is returned when UndoCloseTab is called with no closed tabs.
+	ErrUndoStackEmpty = errors.New("session: undo-close stack is empty")
+	// ErrNoSessionFactory is returned when materializing a session without a factory.
+	ErrNoSessionFactory = errors.New("session: session factory not configured")
+)
+
+// PromptPhase tracks the semantic OSC 133 lifecycle phase of a terminal pane.
+type PromptPhase string
+
+const (
+	PromptPhaseUnknown  PromptPhase = ""
+	PromptPhasePrompt   PromptPhase = "prompt"   // OSC 133;A
+	PromptPhaseInput    PromptPhase = "input"    // OSC 133;B
+	PromptPhaseRunning  PromptPhase = "running"  // OSC 133;C
+	PromptPhaseFinished PromptPhase = "finished" // OSC 133;D
+)
+
+// PanePromptState is a snapshot of a single pane's OSC 133 prompt boundary,
+// last command exit code, working directory, title, and dormancy status.
+type PanePromptState struct {
+	PaneID       string              `json:"pane_id"`
+	SessionID    string              `json:"session_id"`
+	Phase        PromptPhase         `json:"phase"`
+	PromptCount  int                 `json:"prompt_count"`
+	CommandCount int                 `json:"command_count"`
+	Running      bool                `json:"running"`
+	LastExitCode *int                `json:"last_exit_code,omitempty"`
+	LastMarker   terminal.OSC133Kind `json:"last_marker,omitempty"`
+	LastMarkerAt time.Time           `json:"last_marker_at,omitempty"`
+	CWD          string              `json:"cwd,omitempty"`
+	Title        string              `json:"title,omitempty"`
+	Dormant      bool                `json:"dormant"`
+}
+
+// ChangeKind categorizes TabManager state mutations for UI observers.
+type ChangeKind int
+
+const (
+	ChangeStructure ChangeKind = iota // tabs/splits added, removed, or active tab changed
+	ChangeFocus                       // active pane changed within the active tab
+	ChangeMetadata                    // OSC 7, OSC 133, title, or exit code updated
+	ChangeResize                      // split ratio changed
+)
+
+// SessionFactory constructs a concrete SessionHandle for a normalized launch
+// spec. TabManager never invokes SessionFactory while holding its internal lock.
+type SessionFactory func(ctx context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionHandle, error)
+
+// ManagerOption customizes TabManager construction.
+type ManagerOption func(*TabManager)
+
+// WithBudget attaches a custom BudgetManager (or any terminal.BudgetTracker).
+func WithBudget(b terminal.BudgetTracker) ManagerOption {
+	return func(m *TabManager) {
+		if b != nil {
+			m.budget = b
+		}
+	}
+}
+
+// WithMaxUndo configures the UndoCloseStack capacity (defaults to DefaultMaxUndo = 20).
+func WithMaxUndo(maxUndo int) ManagerOption {
+	return func(m *TabManager) {
+		m.undo = NewUndoCloseStack(maxUndo)
+	}
+}
+
+// WithClock overrides the wall clock used for timestamps (useful in tests).
+func WithClock(now func() time.Time) ManagerOption {
+	return func(m *TabManager) {
+		if now != nil {
+			m.now = now
+		}
+	}
+}
+
+// WithChangeListener registers a callback invoked after state mutations.
+func WithChangeListener(fn func(ChangeKind)) ManagerOption {
+	return func(m *TabManager) {
+		m.onChange = fn
+	}
+}
+
+type paneRecord struct {
+	id        string
+	sessionID string
+	spec      terminal.SessionLaunchSpec
+	handle    terminal.SessionHandle
+	title     string
+	cwd       string
+	prompt    PanePromptState
+}
+
+type tabRecord struct {
+	id        string
+	title     string
+	explicit  bool
+	tree      *SplitTree
+	panes     map[string]*paneRecord
+	bySession map[string]*paneRecord
+	visible   bool
+}
+
+// TabManager implements terminal.TabController with lazy/dormant session
+// materialization, global scrollback budget accounting, bounded UndoCloseStack,
+// binary SplitTree management, and per-pane OSC 133 prompt state tracking.
+type TabManager struct {
+	mu       sync.RWMutex
+	tabs     []*tabRecord
+	tabIndex map[string]*tabRecord
+	pending  map[string][]pendingSessionEvent
+	activeID string
+
+	factory  SessionFactory
+	budget   terminal.BudgetTracker
+	undo     *UndoCloseStack
+	now      func() time.Time
+	onChange func(ChangeKind)
+
+	idSeq atomic.Uint64
+}
+
+type pendingEventKind uint8
+
+const (
+	pendingEventOSC133 pendingEventKind = iota
+	pendingEventOSC7
+	pendingEventTitle
+	pendingEventExit
+
+	maxPendingSessionEvents = 128
+)
+
+type pendingSessionEvent struct {
+	kind     pendingEventKind
+	osc133   terminal.OSC133Event
+	osc7     terminal.OSC7Event
+	title    string
+	exitCode int
+}
+
+var _ terminal.TabController = (*TabManager)(nil)
+
+// NewTabManager constructs a headless TabManager backed by factory.
+func NewTabManager(factory SessionFactory, opts ...ManagerOption) *TabManager {
+	m := &TabManager{
+		tabIndex: make(map[string]*tabRecord),
+		pending:  make(map[string][]pendingSessionEvent),
+		factory:  factory,
+		budget:   NewDefaultBudgetManager(),
+		undo:     NewUndoCloseStack(DefaultMaxUndo),
+		now:      time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
+}
+
+// Budget returns the underlying terminal.BudgetTracker.
+func (m *TabManager) Budget() terminal.BudgetTracker {
+	return m.budget
+}
+
+// UndoStack returns the bounded UndoCloseStack.
+func (m *TabManager) UndoStack() *UndoCloseStack {
+	return m.undo
+}
+
+// SetChangeListener sets or replaces the change observer callback.
+func (m *TabManager) SetChangeListener(fn func(ChangeKind)) {
+	m.mu.Lock()
+	m.onChange = fn
+	m.mu.Unlock()
+}
+
+func (m *TabManager) nextID(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, m.idSeq.Add(1))
+}
+
+func (m *TabManager) notify(kind ChangeKind) {
+	m.mu.RLock()
+	fn := m.onChange
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(kind)
+	}
+}
+
+// Tabs returns ordered snapshots of all tabs.
+func (m *TabManager) Tabs() []terminal.TabState {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]terminal.TabState, len(m.tabs))
+	for i, tab := range m.tabs {
+		out[i] = snapshotTabLocked(tab)
+	}
+	return out
+}
+
+// Tab returns a snapshot of tabID if it exists.
+func (m *TabManager) Tab(tabID string) (terminal.TabState, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	tab, ok := m.tabIndex[tabID]
+	if !ok {
+		return terminal.TabState{}, false
+	}
+	return snapshotTabLocked(tab), true
+}
+
+// ActiveTabID returns the currently selected tab ID (empty if no tabs exist).
+func (m *TabManager) ActiveTabID() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.activeID
+}
+
+// IsTabDormant reports whether tabID exists and none of its panes have
+// materialized a live SessionHandle yet.
+func (m *TabManager) IsTabDormant(tabID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	tab, ok := m.tabIndex[tabID]
+	if !ok {
+		return false
+	}
+	for _, p := range tab.panes {
+		if p.handle != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// SessionHandle returns the live SessionHandle for paneID if materialized.
+func (m *TabManager) SessionHandle(paneID string) (terminal.SessionHandle, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, tab := range m.tabs {
+		if p, ok := tab.panes[paneID]; ok && p.handle != nil {
+			return p.handle, true
+		}
+	}
+	return nil, false
+}
+
+// PanePrompt returns the OSC 133 prompt and metadata snapshot for paneID.
+func (m *TabManager) PanePrompt(paneID string) (PanePromptState, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, tab := range m.tabs {
+		if p, ok := tab.panes[paneID]; ok {
+			return clonePanePromptLocked(p), true
+		}
+	}
+	return PanePromptState{}, false
+}
+
+// OpenTab creates a new foreground tab, activates it, hides any previously
+// active tab's sessions, reserves scrollback budget, and materializes its session.
+func (m *TabManager) OpenTab(ctx context.Context, spec terminal.SessionLaunchSpec) (terminal.TabState, error) {
+	return m.OpenTabWithTitle(ctx, spec, "")
+}
+
+// OpenTabWithTitle opens and activates a new tab with an explicit display title.
+func (m *TabManager) OpenTabWithTitle(
+	ctx context.Context,
+	spec terminal.SessionLaunchSpec,
+	title string,
+) (terminal.TabState, error) {
+	norm := m.normalizeSpec(spec)
+	m.beginPendingSession(norm.SessionID)
+	defer m.discardPendingSession(norm.SessionID)
+
+	handle, grantedSpec, err := m.materializeSession(ctx, norm)
+	if err != nil {
+		return terminal.TabState{}, err
+	}
+
+	tabID := m.nextID("tab")
+	paneID := m.nextID("pane")
+	tab := newTabRecord(tabID, paneID, grantedSpec, title, handle)
+	tab.visible = true
+
+	var toHide []terminal.SessionHandle
+	m.mu.Lock()
+	if prev, ok := m.tabIndex[m.activeID]; ok {
+		prev.visible = false
+		toHide = collectHandlesLocked(prev)
+	}
+	m.tabs = append(m.tabs, tab)
+	m.tabIndex[tabID] = tab
+	m.activeID = tabID
+	m.drainPendingLocked(grantedSpec.SessionID, tab, tab.panes[paneID])
+	snap := snapshotTabLocked(tab)
+	m.mu.Unlock()
+
+	hideHandles(toHide)
+	handle.SetVisible(true)
+	handle.SetFocused(true)
+	m.notify(ChangeStructure)
+	return snap, nil
+}
+
+// OpenBackgroundTab adds a dormant background tab without reserving scrollback
+// budget or calling SessionFactory. Its session is created lazily on first SelectTab.
+func (m *TabManager) OpenBackgroundTab(spec terminal.SessionLaunchSpec, title string) (terminal.TabState, error) {
+	norm := m.normalizeSpec(spec)
+	tabID := m.nextID("tab")
+	paneID := m.nextID("pane")
+	tab := newTabRecord(tabID, paneID, norm, title, nil)
+	tab.visible = false
+
+	m.mu.Lock()
+	m.tabs = append(m.tabs, tab)
+	m.tabIndex[tabID] = tab
+	snap := snapshotTabLocked(tab)
+	m.mu.Unlock()
+
+	m.notify(ChangeStructure)
+	return snap, nil
+}
+
+// RestoreTabs registers persisted config.TabLayout tabs in dormant state without
+// calling SessionFactory or reserving scrollback budget. Call SelectTab or
+// RestoreAndActivate to materialize only the active tab.
+func (m *TabManager) RestoreTabs(layouts []config.TabLayout) ([]terminal.TabState, error) {
+	if len(layouts) == 0 {
+		return nil, nil
+	}
+	out := make([]terminal.TabState, 0, len(layouts))
+	m.mu.Lock()
+	for _, layout := range layouts {
+		spec := m.normalizeSpec(SpecFromTabLayout(layout))
+		tabID := m.nextID("tab")
+		paneID := m.nextID("pane")
+		tab := newTabRecord(tabID, paneID, spec, layout.Title, nil)
+		tab.visible = false
+		m.tabs = append(m.tabs, tab)
+		m.tabIndex[tabID] = tab
+		out = append(out, snapshotTabLocked(tab))
+	}
+	m.mu.Unlock()
+	m.notify(ChangeStructure)
+	return out, nil
+}
+
+// RestoreAndActivate restores layouts as dormant tabs and activates ONLY the
+// tab at activeIdx (clamped to valid range), keeping all background tabs dormant.
+func (m *TabManager) RestoreAndActivate(
+	ctx context.Context,
+	layouts []config.TabLayout,
+	activeIdx int,
+) ([]terminal.TabState, error) {
+	restored, err := m.RestoreTabs(layouts)
+	if err != nil || len(restored) == 0 {
+		return restored, err
+	}
+	if activeIdx < 0 || activeIdx >= len(restored) {
+		activeIdx = 0
+	}
+	if err := m.SelectTabContext(ctx, restored[activeIdx].ID); err != nil {
+		return m.Tabs(), err
+	}
+	return m.Tabs(), nil
+}
+
+// ExportLayout serializes all open tabs (including dormant background tabs) into
+// config.TabLayout slices suitable for local JSON layout persistence.
+func (m *TabManager) ExportLayout() []config.TabLayout {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]config.TabLayout, 0, len(m.tabs))
+	for _, tab := range m.tabs {
+		out = append(out, tab.tree.ToTabLayout(func(paneID string) TabMetadata {
+			p := tab.panes[paneID]
+			if p == nil {
+				return TabMetadata{Title: tab.title}
+			}
+			title := tab.title
+			if title == "" {
+				title = p.title
+			}
+			cwd := p.cwd
+			if cwd == "" {
+				cwd = p.spec.CWD
+			}
+			return TabMetadata{
+				Title:     title,
+				Host:      p.spec.Host,
+				WSLDistro: p.spec.WSLDistro,
+				Shell:     p.spec.Shell,
+				CWD:       cwd,
+			}
+		}))
+	}
+	return out
+}
+
+// SelectTab switches focus to tabID using context.Background(), detaching the
+// previously active tab's sessions and lazily materializing tabID if dormant.
+func (m *TabManager) SelectTab(tabID string) error {
+	return m.SelectTabContext(context.Background(), tabID)
+}
+
+// SelectTabContext switches focus to tabID with context cancellation support.
+func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
+	type pendingPane struct {
+		paneID string
+		spec   terminal.SessionLaunchSpec
+	}
+
+	m.mu.Lock()
+	target, ok := m.tabIndex[tabID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+	}
+	prevTab := m.tabIndex[m.activeID]
+
+	var dormant []pendingPane
+	for _, leaf := range target.tree.Leaves() {
+		if p := target.panes[leaf.ID]; p != nil && p.handle == nil {
+			dormant = append(dormant, pendingPane{
+				paneID: p.id,
+				spec:   cloneLaunchSpec(p.spec),
+			})
+		}
+	}
+
+	// Fast path: already active and fully materialized.
+	if prevTab == target && len(dormant) == 0 {
+		target.visible = true
+		activePaneID := target.tree.ActivePaneID()
+		handles := collectPaneHandlesLocked(target)
+		m.mu.Unlock()
+		showHandles(handles, activePaneID)
+		return nil
+	}
+	m.mu.Unlock()
+
+	// Materialize dormant panes outside lock; roll back cleanly on any failure.
+	type createdPane struct {
+		paneID string
+		spec   terminal.SessionLaunchSpec
+		handle terminal.SessionHandle
+	}
+	created := make([]createdPane, 0, len(dormant))
+	for _, item := range dormant {
+		handle, grantedSpec, err := m.materializeSession(ctx, item.spec)
+		if err != nil {
+			for _, c := range created {
+				_ = c.handle.Close()
+				m.budget.Release(c.spec.SessionID)
+			}
+			return err
+		}
+		created = append(created, createdPane{
+			paneID: item.paneID,
+			spec:   grantedSpec,
+			handle: handle,
+		})
+	}
+
+	var toHide []terminal.SessionHandle
+	var toShow []paneHandlePair
+	var activePaneID string
+	var orphaned []createdPane
+
+	m.mu.Lock()
+	target, ok = m.tabIndex[tabID]
+	if !ok {
+		m.mu.Unlock()
+		for _, c := range created {
+			_ = c.handle.Close()
+			m.budget.Release(c.spec.SessionID)
+		}
+		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+	}
+	for _, c := range created {
+		p, exists := target.panes[c.paneID]
+		if !exists || p.handle != nil {
+			orphaned = append(orphaned, c)
+			continue
+		}
+		p.spec = c.spec
+		p.sessionID = c.spec.SessionID
+		p.handle = c.handle
+		p.prompt.SessionID = c.spec.SessionID
+		p.prompt.Dormant = false
+		target.bySession[c.spec.SessionID] = p
+	}
+	if prev := m.tabIndex[m.activeID]; prev != nil && prev != target {
+		prev.visible = false
+		toHide = collectHandlesLocked(prev)
+	}
+	m.activeID = tabID
+	target.visible = true
+	activePaneID = target.tree.ActivePaneID()
+	toShow = collectPaneHandlesLocked(target)
+	m.mu.Unlock()
+
+	for _, c := range orphaned {
+		_ = c.handle.Close()
+		m.budget.Release(c.spec.SessionID)
+	}
+	hideHandles(toHide)
+	showHandles(toShow, activePaneID)
+	m.notify(ChangeStructure)
+	return nil
+}
+
+// CloseTab closes tabID, pushes its restoration record onto UndoCloseStack,
+// closes all materialized sessions, releases scrollback budget, and selects an
+// adjacent tab if the closed tab was active.
+func (m *TabManager) CloseTab(tabID string) error {
+	var toClose []paneHandlePair
+	var nextActiveID string
+	var closedRecord terminal.ClosedTabRecord
+
+	m.mu.Lock()
+	tab, ok := m.tabIndex[tabID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+	}
+
+	idx := -1
+	for i, cur := range m.tabs {
+		if cur.id == tabID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+	}
+
+	closedRecord = buildClosedTabRecordLocked(tab, m.now())
+	toClose = collectPaneHandlesLocked(tab)
+	tab.visible = false
+
+	delete(m.tabIndex, tabID)
+	m.tabs = append(m.tabs[:idx], m.tabs[idx+1:]...)
+
+	wasActive := m.activeID == tabID
+	if wasActive {
+		if len(m.tabs) == 0 {
+			m.activeID = ""
+		} else {
+			nextIdx := idx
+			if nextIdx >= len(m.tabs) {
+				nextIdx = len(m.tabs) - 1
+			}
+			nextActiveID = m.tabs[nextIdx].id
+			m.activeID = ""
+		}
+	}
+	m.mu.Unlock()
+
+	m.undo.Push(closedRecord)
+
+	var closeErr error
+	for _, ph := range toClose {
+		ph.handle.SetFocused(false)
+		ph.handle.SetVisible(false)
+		if err := ph.handle.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		m.budget.Release(ph.sessionID)
+	}
+
+	if wasActive && nextActiveID != "" {
+		if err := m.SelectTab(nextActiveID); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		return closeErr
+	}
+
+	m.notify(ChangeStructure)
+	return closeErr
+}
+
+// UndoCloseTab pops the most recently closed tab from UndoCloseStack and
+// reopens it in its prior host and working directory. If reopening fails (e.g.
+// budget exceeded), the record is restored to the stack.
+func (m *TabManager) UndoCloseTab(ctx context.Context) (terminal.TabState, error) {
+	rec, ok := m.undo.Pop()
+	if !ok {
+		return terminal.TabState{}, ErrUndoStackEmpty
+	}
+	spec := cloneLaunchSpec(rec.Spec)
+	spec.SessionID = ""
+	tab, err := m.OpenTabWithTitle(ctx, spec, rec.Title)
+	if err != nil {
+		m.undo.Push(rec)
+		return terminal.TabState{}, err
+	}
+	return tab, nil
+}
+
+// SplitPane splits leaf paneID along dir, inheriting target pane host/distro/
+// shell/CWD defaults when unset in spec. Active tabs materialize the new pane
+// immediately; dormant tabs split lazily without calling SessionFactory.
+func (m *TabManager) SplitPane(
+	ctx context.Context,
+	paneID string,
+	dir terminal.SplitDirection,
+	spec terminal.SessionLaunchSpec,
+) (terminal.TabState, error) {
+	if !validSplitDirection(dir) {
+		return terminal.TabState{}, fmt.Errorf("%w: %q", ErrInvalidSplitDirection, dir)
+	}
+
+	m.mu.RLock()
+	tab, target := m.findPaneLocked(paneID)
+	if tab == nil || target == nil {
+		m.mu.RUnlock()
+		return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+	}
+	tabID := tab.id
+	isDormant := target.handle == nil && !tab.visible
+	inherited := inheritLaunchSpec(spec, target)
+	m.mu.RUnlock()
+
+	norm := m.normalizeSpec(inherited)
+	var handle terminal.SessionHandle
+	var grantedSpec terminal.SessionLaunchSpec
+	if isDormant {
+		grantedSpec = norm
+	} else {
+		m.beginPendingSession(norm.SessionID)
+		defer m.discardPendingSession(norm.SessionID)
+
+		var err error
+		handle, grantedSpec, err = m.materializeSession(ctx, norm)
+		if err != nil {
+			return terminal.TabState{}, err
+		}
+	}
+
+	splitID := m.nextID("split")
+	newPaneID := m.nextID("pane")
+
+	var prevFocused terminal.SessionHandle
+	var tabVisible bool
+
+	m.mu.Lock()
+	tab, target = m.findPaneLocked(paneID)
+	if tab == nil || tab.id != tabID || target == nil {
+		m.mu.Unlock()
+		if handle != nil {
+			_ = handle.Close()
+			m.budget.Release(grantedSpec.SessionID)
+		}
+		return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+	}
+	if oldActive := tab.panes[tab.tree.ActivePaneID()]; oldActive != nil && oldActive.handle != nil {
+		prevFocused = oldActive.handle
+	}
+	if err := tab.tree.Split(paneID, dir, splitID, newPaneID, grantedSpec.SessionID, DefaultSplitRatio); err != nil {
+		m.mu.Unlock()
+		if handle != nil {
+			_ = handle.Close()
+			m.budget.Release(grantedSpec.SessionID)
+		}
+		return terminal.TabState{}, err
+	}
+	newPane := newPaneRecord(newPaneID, grantedSpec, handle)
+	tab.panes[newPaneID] = newPane
+	tab.bySession[grantedSpec.SessionID] = newPane
+	if !isDormant {
+		m.drainPendingLocked(grantedSpec.SessionID, tab, newPane)
+	}
+	tabVisible = tab.visible
+	snap := snapshotTabLocked(tab)
+	m.mu.Unlock()
+
+	if prevFocused != nil {
+		prevFocused.SetFocused(false)
+	}
+	if handle != nil {
+		handle.SetVisible(tabVisible)
+		handle.SetFocused(tabVisible)
+	}
+	m.notify(ChangeStructure)
+	return snap, nil
+}
+
+// FocusPane moves focus to leaf paneID (selecting its owning tab if inactive).
+func (m *TabManager) FocusPane(paneID string) error {
+	m.mu.RLock()
+	tab, target := m.findPaneLocked(paneID)
+	if tab == nil || target == nil {
+		m.mu.RUnlock()
+		return fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+	}
+	tabID := tab.id
+	needsTabSwitch := m.activeID != tabID || m.isTabDormantLocked(tab)
+	m.mu.RUnlock()
+
+	if needsTabSwitch {
+		m.mu.Lock()
+		if t := m.tabIndex[tabID]; t != nil {
+			_ = t.tree.Focus(paneID)
+		}
+		m.mu.Unlock()
+		return m.SelectTab(tabID)
+	}
+
+	var prevHandle, nextHandle terminal.SessionHandle
+	m.mu.Lock()
+	tab = m.tabIndex[tabID]
+	if tab == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+	}
+	oldPaneID := tab.tree.ActivePaneID()
+	if oldPaneID == paneID {
+		if p := tab.panes[paneID]; p != nil && p.handle != nil {
+			nextHandle = p.handle
+		}
+		m.mu.Unlock()
+		if nextHandle != nil {
+			nextHandle.SetFocused(true)
+		}
+		return nil
+	}
+	if err := tab.tree.Focus(paneID); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if old := tab.panes[oldPaneID]; old != nil {
+		prevHandle = old.handle
+	}
+	if cur := tab.panes[paneID]; cur != nil {
+		nextHandle = cur.handle
+	}
+	m.mu.Unlock()
+
+	if prevHandle != nil {
+		prevHandle.SetFocused(false)
+	}
+	if nextHandle != nil {
+		nextHandle.SetFocused(true)
+	}
+	m.notify(ChangeFocus)
+	return nil
+}
+
+// FocusDirection moves pane focus within the active tab according to dir.
+func (m *TabManager) FocusDirection(dir FocusDirection) (string, error) {
+	m.mu.RLock()
+	tab := m.tabIndex[m.activeID]
+	if tab == nil {
+		m.mu.RUnlock()
+		return "", ErrTabNotFound
+	}
+	curPaneID := tab.tree.ActivePaneID()
+	nextPaneID, ok := tab.tree.Neighbor(curPaneID, dir)
+	m.mu.RUnlock()
+	if !ok || nextPaneID == curPaneID {
+		return curPaneID, nil
+	}
+	if err := m.FocusPane(nextPaneID); err != nil {
+		return "", err
+	}
+	return nextPaneID, nil
+}
+
+// ResizeSplit updates internal split node nodeID's ratio, clamped to [0.1, 0.9].
+func (m *TabManager) ResizeSplit(nodeID string, ratio float32) error {
+	m.mu.Lock()
+	found := false
+	for _, tab := range m.tabs {
+		if _, ok := tab.tree.FindSplit(nodeID); ok {
+			if err := tab.tree.Resize(nodeID, ratio); err != nil {
+				m.mu.Unlock()
+				return err
+			}
+			found = true
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !found {
+		return fmt.Errorf("%w: %q", ErrSplitNodeNotFound, nodeID)
+	}
+	m.notify(ChangeResize)
+	return nil
+}
+
+// ClosePane closes leaf paneID and promotes its sibling. If paneID is the last
+// pane in its tab, ClosePane delegates to CloseTab.
+func (m *TabManager) ClosePane(paneID string) error {
+	m.mu.Lock()
+	tab, target := m.findPaneLocked(paneID)
+	if tab == nil || target == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+	}
+	if tab.tree.LeafCount() <= 1 {
+		tabID := tab.id
+		m.mu.Unlock()
+		return m.CloseTab(tabID)
+	}
+
+	closedHandle := target.handle
+	closedSessionID := target.sessionID
+	if _, _, _, err := tab.tree.Close(paneID); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	delete(tab.panes, paneID)
+	delete(tab.bySession, closedSessionID)
+
+	var newActiveHandle terminal.SessionHandle
+	if tab.visible {
+		if cur := tab.panes[tab.tree.ActivePaneID()]; cur != nil {
+			newActiveHandle = cur.handle
+		}
+	}
+	m.mu.Unlock()
+
+	var closeErr error
+	if closedHandle != nil {
+		closedHandle.SetFocused(false)
+		closedHandle.SetVisible(false)
+		closeErr = closedHandle.Close()
+		m.budget.Release(closedSessionID)
+	}
+	if newActiveHandle != nil {
+		newActiveHandle.SetFocused(true)
+	}
+	m.notify(ChangeStructure)
+	return closeErr
+}
+
+// HandleOSC133 updates semantic prompt-boundary and last-exit-code state for
+// the pane matching paneOrSessionID. Returns true if a matching pane was updated
+// or buffered while the session is still materializing.
+func (m *TabManager) HandleOSC133(paneOrSessionID string, ev terminal.OSC133Event) bool {
+	if paneOrSessionID == "" {
+		paneOrSessionID = ev.SessionID
+	}
+	if paneOrSessionID == "" {
+		return false
+	}
+
+	m.mu.Lock()
+	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
+	if tab == nil || pane == nil {
+		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
+			kind:   pendingEventOSC133,
+			osc133: cloneOSC133Event(ev),
+		}) {
+			m.mu.Unlock()
+			return true
+		}
+		m.mu.Unlock()
+		return false
+	}
+	m.applyOSC133Locked(pane, ev)
+	m.mu.Unlock()
+	m.notify(ChangeMetadata)
+	return true
+}
+
+// HandleOSC7 updates the tracked working directory for paneOrSessionID so split
+// panes and undo-close inherit the latest directory.
+func (m *TabManager) HandleOSC7(paneOrSessionID string, ev terminal.OSC7Event) bool {
+	if paneOrSessionID == "" {
+		paneOrSessionID = ev.SessionID
+	}
+	if paneOrSessionID == "" || ev.Path == "" {
+		return false
+	}
+	m.mu.Lock()
+	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
+	if tab == nil || pane == nil {
+		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
+			kind: pendingEventOSC7,
+			osc7: ev,
+		}) {
+			m.mu.Unlock()
+			return true
+		}
+		m.mu.Unlock()
+		return false
+	}
+	m.applyOSC7Locked(tab, pane, ev)
+	m.mu.Unlock()
+	m.notify(ChangeMetadata)
+	return true
+}
+
+// HandleTitle updates a pane's reported OSC 0/2 title (and the owning tab's
+// title when the pane is active and no explicit override locks it).
+func (m *TabManager) HandleTitle(paneOrSessionID, title string) bool {
+	if paneOrSessionID == "" {
+		return false
+	}
+	m.mu.Lock()
+	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
+	if tab == nil || pane == nil {
+		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
+			kind:  pendingEventTitle,
+			title: title,
+		}) {
+			m.mu.Unlock()
+			return true
+		}
+		m.mu.Unlock()
+		return false
+	}
+	m.applyTitleLocked(tab, pane, title)
+	m.mu.Unlock()
+	m.notify(ChangeMetadata)
+	return true
+}
+
+// HandleProcessExit records a foreground shell exit code when a process ends.
+func (m *TabManager) HandleProcessExit(paneOrSessionID string, exitCode int) bool {
+	if paneOrSessionID == "" {
+		return false
+	}
+	m.mu.Lock()
+	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
+	if tab == nil || pane == nil {
+		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
+			kind:     pendingEventExit,
+			exitCode: exitCode,
+		}) {
+			m.mu.Unlock()
+			return true
+		}
+		m.mu.Unlock()
+		return false
+	}
+	m.applyProcessExitLocked(pane, exitCode)
+	m.mu.Unlock()
+	m.notify(ChangeMetadata)
+	return true
+}
+
+func (m *TabManager) beginPendingSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	m.pending[sessionID] = nil
+	m.mu.Unlock()
+}
+
+func (m *TabManager) discardPendingSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.pending, sessionID)
+	m.mu.Unlock()
+}
+
+func (m *TabManager) bufferPendingLocked(sessionID string, ev pendingSessionEvent) bool {
+	buf, ok := m.pending[sessionID]
+	if !ok {
+		return false
+	}
+	if len(buf) >= maxPendingSessionEvents {
+		copy(buf, buf[1:])
+		buf[len(buf)-1] = ev
+	} else {
+		buf = append(buf, ev)
+	}
+	m.pending[sessionID] = buf
+	return true
+}
+
+func (m *TabManager) drainPendingLocked(sessionID string, tab *tabRecord, pane *paneRecord) {
+	events, ok := m.pending[sessionID]
+	if !ok {
+		return
+	}
+	delete(m.pending, sessionID)
+	if tab == nil || pane == nil {
+		return
+	}
+	for _, ev := range events {
+		switch ev.kind {
+		case pendingEventOSC133:
+			m.applyOSC133Locked(pane, ev.osc133)
+		case pendingEventOSC7:
+			m.applyOSC7Locked(tab, pane, ev.osc7)
+		case pendingEventTitle:
+			m.applyTitleLocked(tab, pane, ev.title)
+		case pendingEventExit:
+			m.applyProcessExitLocked(pane, ev.exitCode)
+		}
+	}
+}
+
+func (m *TabManager) applyOSC133Locked(pane *paneRecord, ev terminal.OSC133Event) {
+	ts := ev.Timestamp
+	if ts.IsZero() {
+		ts = m.now()
+	}
+	pane.prompt.LastMarker = ev.Kind
+	pane.prompt.LastMarkerAt = ts
+	switch ev.Kind {
+	case terminal.OSC133PromptStart:
+		pane.prompt.Phase = PromptPhasePrompt
+		pane.prompt.Running = false
+		pane.prompt.PromptCount++
+	case terminal.OSC133CommandStart:
+		pane.prompt.Phase = PromptPhaseInput
+		pane.prompt.Running = false
+	case terminal.OSC133CommandExecuted:
+		pane.prompt.Phase = PromptPhaseRunning
+		pane.prompt.Running = true
+		pane.prompt.CommandCount++
+	case terminal.OSC133CommandFinished:
+		pane.prompt.Phase = PromptPhaseFinished
+		pane.prompt.Running = false
+		if ev.ExitCode != nil {
+			code := *ev.ExitCode
+			pane.prompt.LastExitCode = &code
+		}
+	}
+}
+
+func (m *TabManager) applyOSC7Locked(tab *tabRecord, pane *paneRecord, ev terminal.OSC7Event) {
+	pane.cwd = ev.Path
+	pane.spec.CWD = ev.Path
+	pane.prompt.CWD = ev.Path
+	if !tab.explicit && tab.tree.ActivePaneID() == pane.id && pane.title == "" {
+		tab.title = defaultTitleForSpec(pane.spec)
+	}
+}
+
+func (m *TabManager) applyTitleLocked(tab *tabRecord, pane *paneRecord, title string) {
+	pane.title = title
+	pane.prompt.Title = title
+	if title != "" && tab.tree.ActivePaneID() == pane.id {
+		tab.title = title
+	}
+}
+
+func (m *TabManager) applyProcessExitLocked(pane *paneRecord, exitCode int) {
+	code := exitCode
+	pane.prompt.Running = false
+	pane.prompt.LastExitCode = &code
+}
+
+func cloneOSC133Event(ev terminal.OSC133Event) terminal.OSC133Event {
+	if ev.ExitCode != nil {
+		c := *ev.ExitCode
+		ev.ExitCode = &c
+	}
+	if len(ev.Params) > 0 {
+		cp := make(map[string]string, len(ev.Params))
+		for k, v := range ev.Params {
+			cp[k] = v
+		}
+		ev.Params = cp
+	}
+	return ev
+}
+
+// DetachActiveTab marks the active tab's materialized sessions invisible and
+// unfocused (triggering DetachView in the desktop layer) without closing them.
+func (m *TabManager) DetachActiveTab() {
+	m.mu.Lock()
+	tab := m.tabIndex[m.activeID]
+	var handles []terminal.SessionHandle
+	if tab != nil {
+		tab.visible = false
+		handles = collectHandlesLocked(tab)
+	}
+	m.mu.Unlock()
+	hideHandles(handles)
+}
+
+// CloseAll closes all materialized sessions across every tab, releases all
+// scrollback budget reservations, and clears the tab list.
+func (m *TabManager) CloseAll() error {
+	m.mu.Lock()
+	var toClose []paneHandlePair
+	for _, tab := range m.tabs {
+		tab.visible = false
+		toClose = append(toClose, collectPaneHandlesLocked(tab)...)
+	}
+	m.tabs = nil
+	m.tabIndex = make(map[string]*tabRecord)
+	m.activeID = ""
+	m.mu.Unlock()
+
+	var firstErr error
+	for _, ph := range toClose {
+		ph.handle.SetFocused(false)
+		ph.handle.SetVisible(false)
+		if err := ph.handle.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		m.budget.Release(ph.sessionID)
+	}
+	m.notify(ChangeStructure)
+	return firstErr
+}
+
+func (m *TabManager) normalizeSpec(spec terminal.SessionLaunchSpec) terminal.SessionLaunchSpec {
+	out := cloneLaunchSpec(spec)
+	if out.SessionID == "" {
+		out.SessionID = m.nextID("sess")
+	}
+	if !out.Host.Valid() {
+		if out.WSLDistro != "" {
+			out.Host = terminal.HostWSL
+		} else {
+			out.Host = terminal.HostLocal
+		}
+	}
+	cfg := m.budget.Config()
+	if bm, ok := m.budget.(*BudgetManager); ok {
+		out.Budget = bm.EffectiveSpecBudget(out)
+	} else {
+		if out.Budget.PerTerminalScrollbackBytes <= 0 {
+			out.Budget.PerTerminalScrollbackBytes = cfg.PerTerminalScrollbackBytes
+		}
+		if out.Budget.GlobalScrollbackBytes <= 0 {
+			out.Budget.GlobalScrollbackBytes = cfg.GlobalScrollbackBytes
+		}
+		if out.Budget.ImageLimitBytes == 0 {
+			out.Budget.ImageLimitBytes = cfg.ImageLimitBytes
+		}
+		if out.Budget.InputQueueBytes <= 0 {
+			out.Budget.InputQueueBytes = cfg.InputQueueBytes
+		}
+		if out.Budget.QueryQueueBytes <= 0 {
+			out.Budget.QueryQueueBytes = cfg.QueryQueueBytes
+		}
+	}
+	return out
+}
+
+func (m *TabManager) materializeSession(
+	ctx context.Context,
+	spec terminal.SessionLaunchSpec,
+) (terminal.SessionHandle, terminal.SessionLaunchSpec, error) {
+	if m.factory == nil {
+		return nil, terminal.SessionLaunchSpec{}, ErrNoSessionFactory
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	granted, err := m.budget.Reserve(spec.SessionID, spec.Budget.PerTerminalScrollbackBytes)
+	if err != nil {
+		return nil, terminal.SessionLaunchSpec{}, err
+	}
+	spec.Budget.PerTerminalScrollbackBytes = granted
+	handle, err := m.factory(ctx, spec)
+	if err != nil {
+		m.budget.Release(spec.SessionID)
+		return nil, terminal.SessionLaunchSpec{}, err
+	}
+	if handle == nil {
+		m.budget.Release(spec.SessionID)
+		return nil, terminal.SessionLaunchSpec{}, errors.New("session: factory returned nil SessionHandle")
+	}
+	return handle, spec, nil
+}
+
+func newTabRecord(
+	tabID, paneID string,
+	spec terminal.SessionLaunchSpec,
+	title string,
+	handle terminal.SessionHandle,
+) *tabRecord {
+	explicit := strings.TrimSpace(title) != ""
+	if !explicit {
+		title = defaultTitleForSpec(spec)
+	}
+	pane := newPaneRecord(paneID, spec, handle)
+	return &tabRecord{
+		id:        tabID,
+		title:     title,
+		explicit:  explicit,
+		tree:      NewSplitTree(paneID, spec.SessionID),
+		panes:     map[string]*paneRecord{paneID: pane},
+		bySession: map[string]*paneRecord{spec.SessionID: pane},
+	}
+}
+
+func newPaneRecord(
+	paneID string,
+	spec terminal.SessionLaunchSpec,
+	handle terminal.SessionHandle,
+) *paneRecord {
+	return &paneRecord{
+		id:        paneID,
+		sessionID: spec.SessionID,
+		spec:      cloneLaunchSpec(spec),
+		handle:    handle,
+		cwd:       spec.CWD,
+		prompt: PanePromptState{
+			PaneID:    paneID,
+			SessionID: spec.SessionID,
+			CWD:       spec.CWD,
+			Dormant:   handle == nil,
+		},
+	}
+}
+
+func inheritLaunchSpec(
+	spec terminal.SessionLaunchSpec,
+	parent *paneRecord,
+) terminal.SessionLaunchSpec {
+	out := cloneLaunchSpec(spec)
+	if !out.Host.Valid() {
+		out.Host = parent.spec.Host
+	}
+	if out.WSLDistro == "" && out.Host == terminal.HostWSL {
+		out.WSLDistro = parent.spec.WSLDistro
+	}
+	if !out.Shell.Valid() {
+		out.Shell = parent.spec.Shell
+	}
+	if out.CWD == "" {
+		if parent.cwd != "" {
+			out.CWD = parent.cwd
+		} else {
+			out.CWD = parent.spec.CWD
+		}
+	}
+	return out
+}
+
+func defaultTitleForSpec(spec terminal.SessionLaunchSpec) string {
+	if spec.CWD != "" {
+		clean := strings.TrimRight(spec.CWD, `/\`)
+		if clean == "" {
+			return "/"
+		}
+		if spec.Host == terminal.HostWSL || strings.HasPrefix(clean, "/") {
+			if base := path.Base(clean); base != "" && base != "." {
+				return base
+			}
+		}
+		if base := filepath.Base(clean); base != "" && base != "." {
+			return base
+		}
+	}
+	if spec.SSH != nil && spec.SSH.Host != "" {
+		return spec.SSH.Host
+	}
+	if spec.WSLDistro != "" {
+		return spec.WSLDistro
+	}
+	if spec.Shell.Valid() {
+		return string(spec.Shell)
+	}
+	return "Terminal"
+}
+
+func buildClosedTabRecordLocked(tab *tabRecord, closedAt time.Time) terminal.ClosedTabRecord {
+	var spec terminal.SessionLaunchSpec
+	if p := activePaneLocked(tab); p != nil {
+		spec = cloneLaunchSpec(p.spec)
+		if p.cwd != "" {
+			spec.CWD = p.cwd
+		}
+	}
+	return terminal.ClosedTabRecord{
+		Title:    tab.title,
+		Spec:     spec,
+		ClosedAt: closedAt,
+	}
+}
+
+func activePaneLocked(tab *tabRecord) *paneRecord {
+	if tab == nil {
+		return nil
+	}
+	if p := tab.panes[tab.tree.ActivePaneID()]; p != nil {
+		return p
+	}
+	for _, leaf := range tab.tree.Leaves() {
+		if p := tab.panes[leaf.ID]; p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+func snapshotTabLocked(tab *tabRecord) terminal.TabState {
+	st := terminal.TabState{
+		ID:           tab.id,
+		Title:        tab.title,
+		ActivePaneID: tab.tree.ActivePaneID(),
+		Root:         tab.tree.Root(),
+		Visible:      tab.visible,
+	}
+	if p := activePaneLocked(tab); p != nil {
+		st.Host = p.spec.Host
+		st.WSLDistro = p.spec.WSLDistro
+		st.CWD = p.cwd
+		if st.CWD == "" {
+			st.CWD = p.spec.CWD
+		}
+		st.Running = p.prompt.Running
+		if p.prompt.LastExitCode != nil {
+			code := *p.prompt.LastExitCode
+			st.LastExitCode = &code
+		}
+	}
+	return st
+}
+
+func clonePanePromptLocked(p *paneRecord) PanePromptState {
+	st := p.prompt
+	st.Dormant = p.handle == nil
+	if p.prompt.LastExitCode != nil {
+		code := *p.prompt.LastExitCode
+		st.LastExitCode = &code
+	}
+	return st
+}
+
+func (m *TabManager) findPaneLocked(paneID string) (*tabRecord, *paneRecord) {
+	for _, tab := range m.tabs {
+		if p, ok := tab.panes[paneID]; ok {
+			return tab, p
+		}
+	}
+	return nil, nil
+}
+
+func (m *TabManager) findPaneOrSessionLocked(id string) (*tabRecord, *paneRecord) {
+	for _, tab := range m.tabs {
+		if p, ok := tab.panes[id]; ok {
+			return tab, p
+		}
+		if p, ok := tab.bySession[id]; ok {
+			return tab, p
+		}
+	}
+	return nil, nil
+}
+
+func (m *TabManager) isTabDormantLocked(tab *tabRecord) bool {
+	for _, p := range tab.panes {
+		if p.handle != nil {
+			return false
+		}
+	}
+	return true
+}
+
+type paneHandlePair struct {
+	paneID    string
+	sessionID string
+	handle    terminal.SessionHandle
+}
+
+func collectHandlesLocked(tab *tabRecord) []terminal.SessionHandle {
+	var out []terminal.SessionHandle
+	for _, leaf := range tab.tree.Leaves() {
+		if p := tab.panes[leaf.ID]; p != nil && p.handle != nil {
+			out = append(out, p.handle)
+		}
+	}
+	return out
+}
+
+func collectPaneHandlesLocked(tab *tabRecord) []paneHandlePair {
+	var out []paneHandlePair
+	for _, leaf := range tab.tree.Leaves() {
+		if p := tab.panes[leaf.ID]; p != nil && p.handle != nil {
+			out = append(out, paneHandlePair{
+				paneID:    p.id,
+				sessionID: p.sessionID,
+				handle:    p.handle,
+			})
+		}
+	}
+	return out
+}
+
+func hideHandles(handles []terminal.SessionHandle) {
+	for _, h := range handles {
+		h.SetFocused(false)
+		h.SetVisible(false)
+	}
+}
+
+func showHandles(handles []paneHandlePair, activePaneID string) {
+	for _, ph := range handles {
+		ph.handle.SetVisible(true)
+		ph.handle.SetFocused(ph.paneID == activePaneID)
+	}
+}

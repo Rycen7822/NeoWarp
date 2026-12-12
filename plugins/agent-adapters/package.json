@@ -1,0 +1,12 @@
+{
+  "name": "@neowarp/plugin-agent-adapters",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/main.ts --bundle --format=esm --platform=node --target=node26 --outfile=dist/main.js",
+    "test": "node --test src/negotiation.test.ts src/identity.test.ts src/adapters.test.ts"
+  }
+}

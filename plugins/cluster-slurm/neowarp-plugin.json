@@ -1,0 +1,28 @@
+{
+  "id": "neowarp.cluster-slurm",
+  "version": "0.1.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "entry": "dist/index.js",
+  "activation": [
+    "onCommand:cluster.slurm.submit",
+    "onCommand:cluster.slurm.status",
+    "onCommand:cluster.slurm.cancel",
+    "onCommand:cluster.slurm.reconcile",
+    "onView:cluster.slurm.jobs"
+  ],
+  "capabilities": [
+    "runner.execute",
+    "workspace.read",
+    "artifacts.write"
+  ],
+  "lifecycle": {
+    "group": "cluster",
+    "idleTimeoutMs": 30000,
+    "isolation": "dedicated"
+  },
+  "limits": {
+    "concurrentRequests": 4,
+    "queueBytes": 4194304
+  }
+}

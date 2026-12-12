@@ -1,0 +1,27 @@
+{
+  "id": "neowarp.research",
+  "version": "0.1.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "entry": "dist/index.js",
+  "activation": [
+    "onCommand:research.experiment.run",
+    "onTask:research.experiment"
+  ],
+  "capabilities": [
+    "workspace.read",
+    "runner.execute",
+    "artifacts.write",
+    "git.read",
+    "git.write"
+  ],
+  "lifecycle": {
+    "group": "research",
+    "idleTimeoutMs": 30000,
+    "isolation": "shared"
+  },
+  "limits": {
+    "concurrentRequests": 4,
+    "queueBytes": 4194304
+  }
+}

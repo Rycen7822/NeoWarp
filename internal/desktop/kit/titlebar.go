@@ -1,0 +1,457 @@
+package kit
+
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// TabItem describes one tab rendered inside TitleTabBar. It is a pure
+// comparable value type so MyGo's ui.For diffs tabs cleanly without re-mounts.
+type TabItem struct {
+	ID       string
+	Title    string
+	Subtitle string
+	Icon     string
+	Closable bool
+	Dirty    bool
+}
+
+// CustomWindowControls configures custom-drawn caption controls when the host
+// window sets mygo.WindowOptions{TitleBarStyle: TitleBarHidden,
+// HideWindowButtons: true}. The maximize button automatically calls
+// Element.MaximizeButton() so Windows 11 Snap Layouts trigger natively.
+type CustomWindowControls struct {
+	Enabled        bool
+	Maximized      func() bool
+	OnMinimize     func()
+	OnMaximize     func()
+	OnClose        func()
+	RenderMinimize func()
+	RenderMaximize func(maximized bool)
+	RenderClose    func()
+}
+
+// TitleTabBarProps configures the 34px NeoWarp title and tab bar primitive.
+type TitleTabBarProps struct {
+	Tokens Tokens
+	// Tabs returns the current ordered tab items (may read a ui.Signal).
+	Tabs func() []TabItem
+	// ActiveID returns the currently selected tab ID (may read a ui.Signal).
+	ActiveID func() string
+	// WindowFocused reports whether the host window is active; when false the
+	// bar renders DerivedPalette.UnfocusedHeaderDim over its surface.
+	WindowFocused func() bool
+
+	// Optional chrome slots and icon render callbacks.
+	Leading        func()
+	AfterNewTab    func()
+	Trailing       func()
+	RenderTabIcon  func(tab TabItem)
+	RenderNewTab   func()
+	RenderCloseTab func()
+
+	// Accessibility labels (filled with sensible defaults when empty).
+	Label       string
+	NewTabLabel string
+
+	// Tab & window drag callbacks.
+	OnSelect      func(id string)
+	OnClose       func(id string)
+	OnNewTab      func()
+	OnDoubleClick func()
+
+	// CustomControls renders Minimize / Maximize (.MaximizeButton()) / Close
+	// caption buttons on the right when Enabled is true.
+	CustomControls *CustomWindowControls
+
+	// IgnoreTitleBarInsets disables padding for ui.Context.TitleBar() system
+	// caption cutouts (useful when embedding the bar inside an inner container).
+	IgnoreTitleBarInsets bool
+}
+
+// TitleTabBar renders a fixed 34px-ruler top chrome bar containing an optional
+// leading slot, reactive tab strip, '+' new tab button, window drag region,
+// optional trailing actions, and Win11 caption/MaximizeButton integration.
+func TitleTabBar(props TitleTabBarProps) ui.Element {
+	t := ResolveTokens(props.Tokens)
+	r := t.Ruler
+	p := t.Palette
+	c := ui.Current()
+	barInsets := c.TitleBar()
+
+	barLabel := props.Label
+	if barLabel == "" {
+		barLabel = "Title tab bar"
+	}
+	newTabLabel := props.NewTabLabel
+	if newTabLabel == "" {
+		newTabLabel = "New tab"
+	}
+	tabsFn := props.Tabs
+	if tabsFn == nil {
+		tabsFn = func() []TabItem { return nil }
+	}
+	activeIDFn := props.ActiveID
+	if activeIDFn == nil {
+		activeIDFn = func() string { return "" }
+	}
+
+	customCaption := props.CustomControls != nil && props.CustomControls.Enabled
+	tabHeight := float32(r.TabBarHeight - r.PanelSeparatorWidth)
+	dotSize := max(float32(r.ControlRadius), float32(r.PanelSeparatorWidth)*2)
+
+	bar := ui.Row().DragWindow().Role(ui.RoleTabList).Label(barLabel)
+	if props.OnDoubleClick != nil {
+		bar.OnWindowDoubleClick(props.OnDoubleClick)
+	}
+	bar.Style(s.Dynamic(func() s.Attr {
+		baseH := float32(r.TabBarHeight)
+		padLeft := gapMedium(r) * 2
+		padRight := gapMedium(r)
+		if !props.IgnoreTitleBarInsets {
+			b := barInsets.Get()
+			if b.Height > baseH {
+				baseH = b.Height
+			}
+			if b.Left > padLeft {
+				padLeft = b.Left
+			}
+			if !customCaption {
+				padRight = b.Right + gapMedium(r)
+			}
+		}
+		if customCaption {
+			padRight = gapSmall(r)
+		}
+		return s.Of(
+			s.Position(s.Relative),
+			s.Width(s.Fill),
+			s.Height(baseH),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(0),
+			s.Padding(0, padRight, 0, padLeft),
+			s.Background(Color(p.Raw.Background)),
+			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+			s.BorderColor(Color(p.Outline)),
+		)
+	}))
+
+	bar.Children(func() {
+		if props.Leading != nil {
+			ui.Row().Style(
+				s.Align(s.Center),
+				s.Gap(gapSmall(r)),
+				s.Margin(0, gapMedium(r), 0, 0),
+				s.NoShrink(true),
+			).Children(props.Leading)
+		}
+
+		ui.Row().Style(
+			s.Align(s.Center),
+			s.Gap(0),
+			s.MinWidth(0),
+			s.Overflow(s.ClipX),
+		).Children(func() {
+			firstID := func() string {
+				list := tabsFn()
+				if len(list) == 0 {
+					return ""
+				}
+				return list[0].ID
+			}
+			ui.For(tabsFn, func(tab TabItem) string { return tab.ID }, func(tab TabItem) {
+				renderTab(t, props, tab, activeIDFn, firstID, tabHeight, dotSize)
+			})
+		})
+
+		if props.OnNewTab != nil || props.AfterNewTab != nil {
+			ui.Row().Style(
+				s.Align(s.Center),
+				s.Gap(0),
+				s.Margin(0, 0, 0, gapSmall(r)),
+				s.Radius(float32(r.ControlRadius)),
+				s.Hover(s.Background(Color(p.Surface1))),
+				s.NoShrink(true),
+			).Children(func() {
+				if props.OnNewTab != nil {
+					renderTitleIconButton(t, newTabLabel, props.OnNewTab, func() {
+						if props.RenderNewTab != nil {
+							props.RenderNewTab()
+							return
+						}
+						ui.Text("+").Style(
+							ApplyUIFont(t.UIFont),
+							s.TextColor(Color(p.TextMain)),
+							s.NoWrap(true),
+						)
+					})
+				}
+				if props.AfterNewTab != nil {
+					props.AfterNewTab()
+				}
+			})
+		}
+
+		ui.Spacer()
+
+		if props.Trailing != nil {
+			ui.Row().Style(
+				s.Align(s.Center),
+				s.Gap(gapSmall(r)),
+				s.NoShrink(true),
+			).Children(props.Trailing)
+		}
+
+		if customCaption {
+			renderCustomWindowControls(t, props.CustomControls)
+		}
+
+		if props.WindowFocused != nil {
+			ui.Show(func() bool { return !props.WindowFocused() }, func() {
+				ui.Box().IgnoreInput(true).Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.ZIndex(1),
+					s.Background(Color(p.UnfocusedHeaderDim)),
+				)
+			})
+		}
+	})
+
+	return bar
+}
+
+func renderTab(
+	t Tokens,
+	props TitleTabBarProps,
+	tab TabItem,
+	activeIDFn func() string,
+	firstIDFn func() string,
+	tabHeight float32,
+	dotSize float32,
+) {
+	r := t.Ruler
+	p := t.Palette
+	isActive := func() bool { return activeIDFn() == tab.ID }
+	closeSize := max(float32(r.IconGlyphSize), float32(r.IconButtonSize)-gapSmall(r))
+
+	item := ui.Row().Role(ui.RoleTab).Label(tab.Title).AccessSelected(isActive).Style(s.Dynamic(func() s.Attr {
+		bg := s.Transparent
+		hoverBg := Color(p.Surface1)
+		if isActive() {
+			bg = Color(p.Surface1)
+			hoverBg = Color(p.Surface1)
+		}
+		sep := float32(r.PanelSeparatorWidth)
+		leftSep := float32(0)
+		if firstIDFn() == tab.ID {
+			leftSep = sep
+		}
+		return s.Of(
+			s.Position(s.Relative),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Gap(gapSmall(r)),
+			s.Height(tabHeight),
+			s.MinWidth(148),
+			s.MaxWidth(200),
+			s.Padding(0, 22),
+			s.Radius(0),
+			s.Background(bg),
+			s.BorderWidth(0, sep, 0, leftSep),
+			s.BorderColor(Color(p.Outline)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(hoverBg)),
+			s.NoShrink(true),
+		)
+	}))
+	if props.OnSelect != nil {
+		tabID := tab.ID
+		item.OnClick(func() { props.OnSelect(tabID) })
+	}
+
+	item.Children(func() {
+		if props.RenderTabIcon != nil {
+			ui.Box().Style(s.Dynamic(func() s.Attr {
+				fg := p.TextHint
+				if isActive() {
+					fg = p.TextSub
+				}
+				return s.Of(s.TextColor(Color(fg)), s.NoShrink(true))
+			})).Children(func() {
+				props.RenderTabIcon(tab)
+			})
+		}
+
+		ui.Text(tab.Title).Style(s.Dynamic(func() s.Attr {
+			fg := p.TextSub
+			if isActive() {
+				fg = p.TextMain
+			}
+			return s.Of(
+				ApplyUIFont(t.UIFont),
+				s.TextColor(Color(fg)),
+				s.SingleLine(true),
+				s.MinWidth(0),
+			)
+		}))
+
+		if tab.Subtitle != "" {
+			ui.Text(tab.Subtitle).Style(
+				ApplyUIFont(t.UIFont),
+				s.FontSize(compactFontSize(t.UIFont)),
+				s.TextColor(Color(p.TextHint)),
+				s.NoWrap(true),
+			)
+		}
+
+		if tab.Dirty {
+			ui.Box().Style(
+				s.Size(dotSize),
+				s.Radius(dotSize/2),
+				s.Background(Color(p.Raw.Accent)),
+				s.NoShrink(true),
+			)
+		}
+
+		if tab.Closable && props.OnClose != nil {
+			tabID := tab.ID
+			closeTop := max((tabHeight-closeSize)/2, 0)
+			closeBtn := ui.Row().
+				Role(ui.RoleButton).
+				Label("Close "+tab.Title).
+				Style(
+					s.Position(s.Absolute),
+					s.Right(6),
+					s.Top(closeTop),
+					s.Size(closeSize),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(float32(r.ControlRadius)),
+					s.Cursor(s.CursorPointer),
+					s.TextColor(Color(p.TextHint)),
+					s.Hover(s.Background(Color(p.ButtonHover)), s.TextColor(Color(p.TextMain))),
+					s.Pressed(s.Background(Color(p.ButtonActive))),
+					s.NoShrink(true),
+				).
+				OnClick(func() { props.OnClose(tabID) })
+			closeBtn.Children(func() {
+				if props.RenderCloseTab != nil {
+					props.RenderCloseTab()
+					return
+				}
+				ui.Text("\u00d7").Style(
+					ApplyUIFont(t.UIFont),
+					s.TextColor(Color(p.TextHint)),
+					s.NoWrap(true),
+				)
+			})
+		}
+	})
+}
+
+func renderTitleIconButton(t Tokens, label string, onClick func(), content func()) ui.Element {
+	r := t.Ruler
+	p := t.Palette
+	btn := ui.Row().
+		Role(ui.RoleButton).
+		Label(label).
+		Style(
+			s.Size(float32(r.IconButtonSize)),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(float32(r.ControlRadius)),
+			s.Background(s.Transparent),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(Color(p.Surface2))),
+			s.Pressed(s.Background(Color(p.Surface3))),
+			s.NoShrink(true),
+		)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(content)
+	return btn
+}
+
+func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {
+	r := t.Ruler
+	p := t.Palette
+	btnW := float32(r.TabBarHeight + r.PanelRadius)
+	btnH := float32(r.TabBarHeight - r.PanelSeparatorWidth)
+
+	ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		minBtn := ui.Row().Role(ui.RoleButton).Label("Minimize").Style(
+			s.Width(btnW),
+			s.Height(btnH),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Hover(s.Background(Color(p.Surface2))),
+			s.Pressed(s.Background(Color(p.Surface3))),
+			s.NoShrink(true),
+		)
+		if ctl.OnMinimize != nil {
+			minBtn.OnClick(ctl.OnMinimize)
+		}
+		minBtn.Children(func() {
+			if ctl.RenderMinimize != nil {
+				ctl.RenderMinimize()
+				return
+			}
+			ui.Text("\u2212").Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
+		})
+
+		maxBtn := ui.Row().Role(ui.RoleButton).Label("Maximize").MaximizeButton().Style(
+			s.Width(btnW),
+			s.Height(btnH),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Hover(s.Background(Color(p.Surface2))),
+			s.Pressed(s.Background(Color(p.Surface3))),
+			s.NoShrink(true),
+		)
+		if ctl.OnMaximize != nil {
+			maxBtn.OnClick(ctl.OnMaximize)
+		}
+		maxBtn.Children(func() {
+			if ctl.RenderMaximize != nil {
+				if ctl.Maximized != nil {
+					ui.Dynamic(func() {
+						ctl.RenderMaximize(ctl.Maximized())
+					})
+					return
+				}
+				ctl.RenderMaximize(false)
+				return
+			}
+			glyph := func() string {
+				if ctl.Maximized != nil && ctl.Maximized() {
+					return "\u2750"
+				}
+				return "\u25a1"
+			}
+			ui.Text(glyph).Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
+		})
+
+		closeBtn := ui.Row().Role(ui.RoleButton).Label("Close window").Style(
+			s.Width(btnW),
+			s.Height(btnH),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Hover(s.Background(Color(p.StatusError))),
+			s.Pressed(s.Background(Color(p.StatusError))),
+			s.NoShrink(true),
+		)
+		if ctl.OnClose != nil {
+			closeBtn.OnClick(ctl.OnClose)
+		}
+		closeBtn.Children(func() {
+			if ctl.RenderClose != nil {
+				ctl.RenderClose()
+				return
+			}
+			ui.Text("\u00d7").Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
+		})
+	})
+}

@@ -1,0 +1,453 @@
+package config
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResolveDataDirOverrideAndIsolation(t *testing.T) {
+	customDir := filepath.Join(t.TempDir(), "custom-ade-data")
+	t.Setenv(EnvDataDir, customDir)
+
+	got, err := ResolveDataDir()
+	if err != nil {
+		t.Fatalf("ResolveDataDir with override: %v", err)
+	}
+	if got != filepath.Clean(customDir) {
+		t.Fatalf("expected override %q, got %q", customDir, got)
+	}
+
+	t.Setenv(EnvDataDir, "")
+	defaultDir, err := ResolveDataDir()
+	if err != nil {
+		t.Fatalf("ResolveDataDir default: %v", err)
+	}
+	if filepath.Base(defaultDir) != DefaultDataDirName {
+		t.Fatalf("expected default data dir basename %q, got %q", DefaultDataDirName, defaultDir)
+	}
+	slash := strings.ToLower(filepath.ToSlash(defaultDir))
+	if strings.Contains(slash, "/neowarp/neowarp") {
+		t.Fatalf("data dir %q must remain isolated from legacy Rust 0.2.x directory", defaultDir)
+	}
+}
+
+func TestFileStoreAtomicWriteReloadAndSeparation(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	ctx := context.Background()
+
+	// Fresh install returns DefaultSettings without error.
+	initial, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load fresh install: %v", err)
+	}
+	if !reflect.DeepEqual(initial, DefaultSettings()) {
+		t.Fatalf("fresh Load mismatch:\n got: %+v\nwant: %+v", initial, DefaultSettings())
+	}
+
+	// Save custom settings + layout and verify separate settings.json and layout.json.
+	want := DefaultSettings()
+	want.Locale = LocaleZhCN
+	want.Theme = ThemeRef{ID: "dark", CustomPath: "/themes/custom.json"}
+	want.UIFont = FontSpec{Family: "Segoe UI", Size: 13, Weight: 500}
+	want.TerminalFont = FontSpec{Family: "JetBrains Mono", Size: 15, Weight: 400, LineHeight: 1.3}
+	want.Keybindings = []Keybinding{
+		{Action: ActionFindBar, Chord: "Ctrl+F", When: "terminalFocus"},
+		{Action: ActionSettings, Chord: "Ctrl+,"},
+	}
+	want.Layout = WindowLayout{
+		X:            80,
+		Y:            40,
+		Width:        1440,
+		Height:       900,
+		Maximized:    true,
+		SidebarOpen:  true,
+		SidebarWidth: 360,
+		ActiveTab:    1,
+		Tabs: []TabLayout{
+			{Title: "Local", Host: "local", Shell: "pwsh", CWD: `D:\dev\NeoWarp-go`},
+			{Title: "Ubuntu", Host: "wsl", WSLDistro: "Ubuntu-24.04", Shell: "zsh", CWD: "/home/dev"},
+		},
+	}
+
+	if err := store.Save(ctx, want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	// Verify both files exist, no leftover .tmp files exist, and settings.json omits layout.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp-") {
+			t.Fatalf("unexpected leftover temp file: %s", entry.Name())
+		}
+	}
+
+	rawSettings, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	var settingsMap map[string]any
+	if err := json.Unmarshal(rawSettings, &settingsMap); err != nil {
+		t.Fatalf("unmarshal settings.json: %v", err)
+	}
+	if _, hasLayout := settingsMap["layout"]; hasLayout {
+		t.Fatal("settings.json should store settings separately from layout.json")
+	}
+
+	rawLayout, err := os.ReadFile(store.LayoutPath())
+	if err != nil {
+		t.Fatalf("read layout.json: %v", err)
+	}
+	var layoutMap map[string]any
+	if err := json.Unmarshal(rawLayout, &layoutMap); err != nil {
+		t.Fatalf("unmarshal layout.json: %v", err)
+	}
+	if layoutMap["schema_version"] != float64(SchemaVersion) {
+		t.Fatalf("expected layout.json schema_version=%d, got %v", SchemaVersion, layoutMap["schema_version"])
+	}
+
+	got, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load after Save: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("reload mismatch:\n got: %+v\nwant: %+v", got, want)
+	}
+
+	// Updating layout independently must not modify settings.json.
+	beforeSettingsBytes := append([]byte(nil), rawSettings...)
+	updatedLayout := want.Layout
+	updatedLayout.Width = 1600
+	updatedLayout.SidebarOpen = false
+	if err := store.SaveLayout(ctx, updatedLayout); err != nil {
+		t.Fatalf("SaveLayout: %v", err)
+	}
+	afterSettingsBytes, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatalf("reread settings.json: %v", err)
+	}
+	if string(afterSettingsBytes) != string(beforeSettingsBytes) {
+		t.Fatal("SaveLayout unexpectedly modified settings.json")
+	}
+	loadedLayout, err := store.LoadLayout(ctx)
+	if err != nil {
+		t.Fatalf("LoadLayout: %v", err)
+	}
+	if loadedLayout.Width != 1600 || loadedLayout.SidebarOpen {
+		t.Fatalf("unexpected updated layout: %+v", loadedLayout)
+	}
+}
+
+func TestFileStoreRejectsFutureAndInvalidSchemaVersion(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("future settings schema version preserved untouched", func(t *testing.T) {
+		dir := t.TempDir()
+		store, err := NewFileStore(dir)
+		if err != nil {
+			t.Fatalf("NewFileStore: %v", err)
+		}
+		futureJSON := []byte("{\n  \"schema_version\": 99,\n  \"locale\": \"en\"\n}\n")
+		if err := os.WriteFile(store.Path(), futureJSON, 0o600); err != nil {
+			t.Fatalf("write future settings: %v", err)
+		}
+
+		_, err = store.Load(ctx)
+		if !errors.Is(err, ErrUnsupportedSchemaVersion) {
+			t.Fatalf("expected ErrUnsupportedSchemaVersion, got %v", err)
+		}
+
+		// File must remain intact on disk (never overwritten or renamed to .corrupt).
+		stillThere, readErr := os.ReadFile(store.Path())
+		if readErr != nil {
+			t.Fatalf("future settings file was removed or moved: %v", readErr)
+		}
+		if string(stillThere) != string(futureJSON) {
+			t.Fatal("future settings file contents were modified")
+		}
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), ".corrupt.") {
+				t.Fatalf("future schema file must not be marked corrupt: %s", entry.Name())
+			}
+		}
+	})
+
+	t.Run("future layout schema version rejected cleanly", func(t *testing.T) {
+		dir := t.TempDir()
+		store, err := NewFileStore(dir)
+		if err != nil {
+			t.Fatalf("NewFileStore: %v", err)
+		}
+		if err := os.WriteFile(store.LayoutPath(), []byte(`{"schema_version": 2, "width": 1280}`), 0o600); err != nil {
+			t.Fatalf("write future layout: %v", err)
+		}
+		if _, err := store.Load(ctx); !errors.Is(err, ErrUnsupportedSchemaVersion) {
+			t.Fatalf("expected ErrUnsupportedSchemaVersion for layout, got %v", err)
+		}
+	})
+
+	t.Run("missing or zero schema version rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		store, err := NewFileStore(dir)
+		if err != nil {
+			t.Fatalf("NewFileStore: %v", err)
+		}
+		if err := os.WriteFile(store.Path(), []byte(`{"locale":"en"}`), 0o600); err != nil {
+			t.Fatalf("write missing version: %v", err)
+		}
+		if _, err := store.Load(ctx); !errors.Is(err, ErrUnsupportedSchemaVersion) {
+			t.Fatalf("expected ErrUnsupportedSchemaVersion for missing version, got %v", err)
+		}
+	})
+
+	t.Run("Save rejects unsupported future schema version and invalid locale", func(t *testing.T) {
+		store, err := NewFileStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewFileStore: %v", err)
+		}
+		badVer := DefaultSettings()
+		badVer.SchemaVersion = SchemaVersion + 1
+		if err := store.Save(ctx, badVer); !errors.Is(err, ErrUnsupportedSchemaVersion) {
+			t.Fatalf("expected ErrUnsupportedSchemaVersion on Save, got %v", err)
+		}
+
+		badLoc := DefaultSettings()
+		badLoc.Locale = Locale("fr-FR")
+		if err := store.Save(ctx, badLoc); !errors.Is(err, ErrInvalidSettings) {
+			t.Fatalf("expected ErrInvalidSettings for invalid locale on Save, got %v", err)
+		}
+	})
+}
+
+func TestFileStorePreservesCorruptFilesAsBackup(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	fixedNow := time.Date(2026, 12, 12, 5, 30, 0, 0, time.UTC)
+	store.now = func() time.Time { return fixedNow }
+
+	corruptBody := []byte(`{"schema_version": 1, "locale": "en", broken`)
+	if err := os.WriteFile(store.Path(), corruptBody, 0o600); err != nil {
+		t.Fatalf("write corrupt settings: %v", err)
+	}
+
+	got, err := store.Load(context.Background())
+	if !errors.Is(err, ErrCorruptFile) {
+		t.Fatalf("expected ErrCorruptFile, got %v", err)
+	}
+	var ce *CorruptFileError
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected *CorruptFileError, got %T", err)
+	}
+	if !strings.Contains(filepath.Base(ce.BackupPath), "settings.json.corrupt.20261212T053000Z") {
+		t.Fatalf("unexpected corrupt backup path: %s", ce.BackupPath)
+	}
+
+	// Backup file must contain the exact original corrupt payload.
+	backedUp, readErr := os.ReadFile(ce.BackupPath)
+	if readErr != nil {
+		t.Fatalf("read corrupt backup: %v", readErr)
+	}
+	if string(backedUp) != string(corruptBody) {
+		t.Fatalf("backup content mismatch: got %q, want %q", string(backedUp), string(corruptBody))
+	}
+
+	// Returned settings must still be valid defaults.
+	if got.SchemaVersion != SchemaVersion || got.Theme.ID != DefaultThemeID {
+		t.Fatalf("expected valid defaults on corrupt fallback, got %+v", got)
+	}
+
+	// Corrupt layout.json is also preserved separately without losing settings.
+	if err := store.Save(context.Background(), got); err != nil {
+		t.Fatalf("Save clean settings: %v", err)
+	}
+	corruptLayout := []byte("null")
+	if err := os.WriteFile(store.LayoutPath(), corruptLayout, 0o600); err != nil {
+		t.Fatalf("write corrupt layout: %v", err)
+	}
+	_, err = store.Load(context.Background())
+	if !errors.Is(err, ErrCorruptFile) {
+		t.Fatalf("expected ErrCorruptFile for corrupt layout.json, got %v", err)
+	}
+	var lce *CorruptFileError
+	if !errors.As(err, &lce) || !strings.Contains(filepath.Base(lce.BackupPath), "layout.json.corrupt.") {
+		t.Fatalf("unexpected layout corrupt backup error: %v", err)
+	}
+}
+
+func TestKeymapDefaultsCrossPlatformAndNoConflicts(t *testing.T) {
+	platforms := []struct {
+		goos        string
+		wantFind    string
+		wantPalette string
+		wantRich    string
+		wantSetting string
+		wantNewTab  string
+		wantClose   string
+		wantUndo    string
+		wantSplitV  string
+		wantSplitH  string
+	}{
+		{
+			goos:        "windows",
+			wantFind:    "Ctrl+F",
+			wantPalette: "Ctrl+Shift+P",
+			wantRich:    "Ctrl+G",
+			wantSetting: "Ctrl+,",
+			wantNewTab:  "Ctrl+Shift+T",
+			wantClose:   "Ctrl+Shift+W",
+			wantUndo:    "Ctrl+Alt+Shift+T",
+			wantSplitV:  "Ctrl+Shift+D",
+			wantSplitH:  "Ctrl+Shift+E",
+		},
+		{
+			goos:        "linux",
+			wantFind:    "Ctrl+F",
+			wantPalette: "Ctrl+Shift+P",
+			wantRich:    "Ctrl+G",
+			wantSetting: "Ctrl+,",
+			wantNewTab:  "Ctrl+Shift+T",
+			wantClose:   "Ctrl+Shift+W",
+			wantUndo:    "Ctrl+Alt+Shift+T",
+			wantSplitV:  "Ctrl+Shift+D",
+			wantSplitH:  "Ctrl+Shift+E",
+		},
+		{
+			goos:        "darwin",
+			wantFind:    "Cmd+F",
+			wantPalette: "Cmd+Shift+P",
+			wantRich:    "Ctrl+G",
+			wantSetting: "Cmd+,",
+			wantNewTab:  "Cmd+T",
+			wantClose:   "Cmd+W",
+			wantUndo:    "Cmd+Shift+T",
+			wantSplitV:  "Cmd+D",
+			wantSplitH:  "Cmd+Shift+D",
+		},
+	}
+
+	for _, tc := range platforms {
+		t.Run(tc.goos, func(t *testing.T) {
+			km, err := NewKeymapForOS(tc.goos, nil)
+			if err != nil {
+				t.Fatalf("NewKeymapForOS(%s): %v", tc.goos, err)
+			}
+			if conflicts := km.Conflicts(); len(conflicts) != 0 {
+				t.Fatalf("default keymap for %s has conflicts: %+v", tc.goos, conflicts)
+			}
+
+			checks := map[string]string{
+				ActionFindBar:        tc.wantFind,
+				ActionCommandPalette: tc.wantPalette,
+				ActionRichInput:      tc.wantRich,
+				ActionSettings:       tc.wantSetting,
+				ActionNewTab:         tc.wantNewTab,
+				ActionCloseTab:       tc.wantClose,
+				ActionUndoCloseTab:   tc.wantUndo,
+				ActionSplitV:         tc.wantSplitV,
+				ActionSplitH:         tc.wantSplitH,
+			}
+			for action, wantChord := range checks {
+				kb, ok := km.BindingFor(action)
+				if !ok {
+					t.Fatalf("missing default binding for %s", action)
+				}
+				if kb.Chord != wantChord {
+					t.Fatalf("%s on %s: got %q, want %q", action, tc.goos, kb.Chord, wantChord)
+				}
+				looked, ok := km.Lookup(wantChord, "")
+				if !ok || looked.Action != action {
+					t.Fatalf("Lookup(%q) on %s = (%+v, %v), want %s", wantChord, tc.goos, looked, ok, action)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeChordAndOverridesAndConflicts(t *testing.T) {
+	cases := []struct {
+		raw  string
+		goos string
+		want string
+	}{
+		{"shift+ctrl+p", "windows", "Ctrl+Shift+P"},
+		{"  Control + Option + Shift + t ", "linux", "Ctrl+Alt+Shift+T"},
+		{"command+comma", "darwin", "Cmd+,"},
+		{"Mod+f", "darwin", "Cmd+F"},
+		{"Mod+f", "windows", "Ctrl+F"},
+		{"ctrl++", "windows", "Ctrl++"},
+		{"ctrl+plus", "windows", "Ctrl++"},
+		{"shift+esc", "linux", "Shift+Escape"},
+		{"alt+f12", "windows", "Alt+F12"},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeChordForOS(tc.raw, tc.goos)
+		if err != nil {
+			t.Fatalf("NormalizeChordForOS(%q, %q) unexpected error: %v", tc.raw, tc.goos, err)
+		}
+		if got != tc.want {
+			t.Fatalf("NormalizeChordForOS(%q, %q) = %q, want %q", tc.raw, tc.goos, got, tc.want)
+		}
+	}
+
+	invalid := []string{"", "   ", "Ctrl+Shift", "Ctrl+", "Ctrl+A+B", "Ctrl+UnknownKey", "++"}
+	for _, raw := range invalid {
+		if _, err := NormalizeChordForOS(raw, "windows"); !errors.Is(err, ErrInvalidChord) {
+			t.Fatalf("NormalizeChordForOS(%q): expected ErrInvalidChord, got %v", raw, err)
+		}
+	}
+
+	// Override merge: remap, unbind, scoped override, and conflict detection.
+	overrides := []Keybinding{
+		{Action: ActionNewTab, Chord: "ctrl+f"},                        // collides with ActionFindBar
+		{Action: ActionCloseTab, Chord: "unbound"},                     // unbinds CloseTab
+		{Action: "editor.find", Chord: "ctrl+f", When: "editorFocus"},  // scoped, no collision with global
+		{Action: "custom.export", Chord: "shift+alt+ctrl+x", When: ""}, // new custom action
+	}
+	km, err := NewKeymapForOS("windows", overrides)
+	if err != nil {
+		t.Fatalf("NewKeymapForOS with overrides: %v", err)
+	}
+
+	if _, ok := km.BindingFor(ActionCloseTab); ok {
+		t.Fatal("expected ActionCloseTab to be unbound")
+	}
+	if kb, ok := km.BindingFor("custom.export"); !ok || kb.Chord != "Ctrl+Alt+Shift+X" {
+		t.Fatalf("unexpected custom.export binding: %+v (%v)", kb, ok)
+	}
+
+	// Scoped lookup prefers editorFocus over global.
+	if kb, ok := km.Lookup("CTRL+F", "editorFocus"); !ok || kb.Action != "editor.find" {
+		t.Fatalf("expected scoped Lookup to resolve editor.find, got (%+v, %v)", kb, ok)
+	}
+
+	// Conflict detection catches global Ctrl+F shared by tab.new and terminal.find.
+	conflicts := km.Conflicts()
+	if len(conflicts) != 1 {
+		t.Fatalf("expected exactly 1 conflict, got %+v", conflicts)
+	}
+	wantConflict := KeybindingConflict{
+		Chord:   "Ctrl+F",
+		When:    "",
+		Actions: []string{ActionNewTab, ActionFindBar},
+	}
+	if !reflect.DeepEqual(conflicts[0], wantConflict) {
+		t.Fatalf("conflict mismatch:\n got: %+v\nwant: %+v", conflicts[0], wantConflict)
+	}
+}

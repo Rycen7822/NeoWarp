@@ -1,0 +1,27 @@
+{
+  "id": "neowarp.notebook-cell",
+  "version": "0.1.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "entry": "dist/index.js",
+  "activation": [
+    "onFileExtension:.ipynb",
+    "onCommand:notebook.open",
+    "onCommand:notebook.executeCell"
+  ],
+  "capabilities": [
+    "workspace.read",
+    "workspace.write",
+    "runner.execute",
+    "artifacts.write"
+  ],
+  "lifecycle": {
+    "group": "sci-notebook-cell",
+    "idleTimeoutMs": 60000,
+    "isolation": "dedicated"
+  },
+  "limits": {
+    "concurrentRequests": 4,
+    "queueBytes": 4194304
+  }
+}

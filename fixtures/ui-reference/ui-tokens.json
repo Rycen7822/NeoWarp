@@ -1,0 +1,908 @@
+{
+  "schema_version": "1.0.0",
+  "baseline_version": "0.2.0",
+  "baseline_commit": "4189194008847275eca4e5f7b3f8ddc381bd2562",
+  "generated_for": "NeoWarp ADE P0a Visual Baseline & P1a internal/desktop/{theme,kit,icons}",
+  "license_boundary": "pure_data_specification_no_agpl_source_code",
+  "provenance_sources": [
+    "app/src/themes/default_themes.rs#L11-L51,L262-L320",
+    "app/src/themes/theme.rs#L424-L425,L468,L512-L519",
+    "crates/warp_core/src/ui/color/mod.rs#L11-L94",
+    "crates/warp_core/src/ui/color/blend.rs#L8-L48",
+    "crates/warp_core/src/ui/color/contrast.rs#L11-L180",
+    "crates/warp_core/src/ui/theme/mod.rs#L286-L377",
+    "crates/warp_core/src/ui/theme/color.rs#L19-L592",
+    "crates/warp_core/src/ui/builder.rs#L51-L364",
+    "crates/warp_core/src/ui/appearance.rs#L8-L14",
+    "crates/warp_core/src/ui/icons.rs#L6",
+    "app/src/ui_components/mod.rs#L19",
+    "app/src/ui_components/buttons.rs#L10-L107",
+    "app/src/ui_components/window_focus_dimming.rs#L11,L29-L49",
+    "app/src/code/editor/diff.rs#L25-L72,L277-L284",
+    "app/src/code_review/diff_size_limits.rs#L14-L38",
+    "app/src/code_review/review.rs#L51,L634-L762,L1095-L1250",
+    "app/src/settings/code.rs#L24-L38",
+    "app/src/settings/font.rs#L9-L65",
+    "app/src/settings_view/mod.rs#L79-L100",
+    "app/src/tab.rs#L56-L57",
+    "app/src/pane_group/tree.rs#L29-L40,L1371-L1402",
+    "app/src/terminal/resizable_data.rs#L8-L9",
+    "app/src/terminal/view/cli_toolbelt.rs#L421-L459,L529-L582",
+    "app/src/window_settings.rs#L67-L82",
+    "app/src/workspace/sidebar.rs#L142-L149",
+    "app/src/workspace/view.rs#L228-L264,L316-L318,L1483-L1487,L10310-L10473",
+    "app/src/workspace/view/vertical_tabs.rs#L70-L108",
+    "crates/warpui/src/windowing/mod.rs#L14,L20",
+    "crates/warpui/src/windowing/winit/window.rs#L62",
+    "crates/warpui_core/src/elements/gui/text.rs#L33"
+  ],
+  "themes": {
+    "default_dark_id": "windows_terminal_campbell",
+    "default_light_id": "light",
+    "fallback_theme_id": "windows_terminal_campbell",
+    "cursor_fallback_rule": "If cursor is null, use theme.accent",
+    "palettes": {
+      "windows_terminal_campbell": {
+        "display_name": "Windows Terminal Campbell",
+        "details": "darker",
+        "background": "#0C0C0C",
+        "foreground": "#CCCCCC",
+        "accent": "#3B78FF",
+        "cursor": "#FFFFFF",
+        "effective_cursor": "#FFFFFF",
+        "terminal_colors": {
+          "normal": {
+            "black": "#0C0C0C",
+            "red": "#C50F1F",
+            "green": "#13A10E",
+            "yellow": "#C19C00",
+            "blue": "#0037DA",
+            "magenta": "#881798",
+            "cyan": "#3A96DD",
+            "white": "#CCCCCC"
+          },
+          "bright": {
+            "black": "#767676",
+            "red": "#E74856",
+            "green": "#16C60C",
+            "yellow": "#F9F1A5",
+            "blue": "#3B78FF",
+            "magenta": "#B4009E",
+            "cyan": "#61D6D6",
+            "white": "#F2F2F2"
+          }
+        }
+      },
+      "dark": {
+        "display_name": "Dark",
+        "details": "darker",
+        "background": "#050505",
+        "foreground": "#FFFFFF",
+        "accent": "#19AAD8",
+        "cursor": null,
+        "effective_cursor": "#19AAD8",
+        "terminal_colors": {
+          "normal": {
+            "black": "#616161",
+            "red": "#FF8272",
+            "green": "#B4FA72",
+            "yellow": "#FEFDC2",
+            "blue": "#A5D5FE",
+            "magenta": "#FF8FFD",
+            "cyan": "#D0D1FE",
+            "white": "#F1F1F1"
+          },
+          "bright": {
+            "black": "#8E8E8E",
+            "red": "#FFC4BD",
+            "green": "#D6FCB9",
+            "yellow": "#FEFDD5",
+            "blue": "#C1E3FE",
+            "magenta": "#FFB1FE",
+            "cyan": "#E5E6FE",
+            "white": "#FEFFFF"
+          }
+        }
+      },
+      "light": {
+        "display_name": "Light",
+        "details": "lighter",
+        "background": "#FFFFFF",
+        "foreground": "#111111",
+        "accent": "#00C2FF",
+        "cursor": null,
+        "effective_cursor": "#00C2FF",
+        "terminal_colors": {
+          "normal": {
+            "black": "#212121",
+            "red": "#C30771",
+            "green": "#10A778",
+            "yellow": "#A89C14",
+            "blue": "#008EC4",
+            "magenta": "#523C79",
+            "cyan": "#20A5BA",
+            "white": "#E0E0E0"
+          },
+          "bright": {
+            "black": "#212121",
+            "red": "#FB007A",
+            "green": "#5FD7AF",
+            "yellow": "#F3E430",
+            "blue": "#20BBFC",
+            "magenta": "#6855DE",
+            "cyan": "#4FB8CC",
+            "white": "#F1F1F1"
+          }
+        }
+      }
+    }
+  },
+  "color_math": {
+    "precision": "IEEE-754 float32 (matching Rust f32 and Go float32)",
+    "opacity_to_alpha": {
+      "input_domain": "opacity_pct in integer 0..=100; color.a in uint8 0..=255",
+      "formula": "new_alpha = uint8(float32(color.a) * (float32(opacity_pct) / 100.0))",
+      "rounding": "truncation_toward_zero",
+      "opaque_samples": {
+        "0": { "alpha_dec": 0, "alpha_hex": "00" },
+        "5": { "alpha_dec": 12, "alpha_hex": "0C" },
+        "10": { "alpha_dec": 25, "alpha_hex": "19" },
+        "15": { "alpha_dec": 38, "alpha_hex": "26" },
+        "20": { "alpha_dec": 51, "alpha_hex": "33" },
+        "25": { "alpha_dec": 63, "alpha_hex": "3F" },
+        "30": { "alpha_dec": 76, "alpha_hex": "4C" },
+        "40": { "alpha_dec": 102, "alpha_hex": "66" },
+        "45": { "alpha_dec": 114, "alpha_hex": "72" },
+        "50": { "alpha_dec": 127, "alpha_hex": "7F" },
+        "60": { "alpha_dec": 153, "alpha_hex": "99" },
+        "65": { "alpha_dec": 165, "alpha_hex": "A5" },
+        "70": { "alpha_dec": 178, "alpha_hex": "B2" },
+        "80": { "alpha_dec": 204, "alpha_hex": "CC" },
+        "85": { "alpha_dec": 216, "alpha_hex": "D8" },
+        "90": { "alpha_dec": 229, "alpha_hex": "E5" },
+        "100": { "alpha_dec": 255, "alpha_hex": "FF" }
+      }
+    },
+    "alpha_blend": {
+      "arguments": "base (background RGBA8), overlay (foreground RGBA8 on top)",
+      "early_returns": [
+        "if base.a == 0 or overlay.a == 255: return overlay",
+        "if overlay.a == 0: return base"
+      ],
+      "output_alpha_formula": "255 if base.a == 255 else uint8((float32(base.a) + float32(overlay.a)) / 2.0)",
+      "ratio_formula": "ceil((float32(overlay.a) / 255.0) * 100.0) / 100.0",
+      "channel_formula": "uint8((float32(c_base) * (1.0 - ratio)) + (float32(c_overlay) * ratio))",
+      "channel_rounding": "truncation_toward_zero",
+      "f32_ceil_drift_audit": {
+        "scope": "Exhaustive audit across all integer opacity_pct 0..=100 applied to opaque (a=255) overlay",
+        "drifting_opacities": [60],
+        "explanation": "At opacity_pct=60, alpha=153; in IEEE-754 float32, (153.0/255.0)*100.0 = 60.000003814697266, so ceil yields 61.0 and ratio=0.61 instead of 0.60. Every other opacity 0..=100 maps to exact opacity_pct/100.0. Precomputed vectors below give exact blend.rs f32 outputs alongside ideal 0.60 references."
+      }
+    },
+    "wcag_contrast": {
+      "channel_linearization": {
+        "normalize": "s = float32(channel) / 255.0",
+        "threshold": 0.03928,
+        "below_or_equal": "s / 12.92",
+        "above": "pow((s + 0.055) / 1.055, 2.4)",
+        "note": "Uses WCAG 2.0 sRGB linear threshold 0.03928 matching crates/warp_core/src/ui/color/contrast.rs#L77"
+      },
+      "relative_luminance_weights": {
+        "r": 0.2126,
+        "g": 0.7152,
+        "b": 0.0722
+      },
+      "contrast_ratio": {
+        "luminance_offset": 0.05,
+        "formula": "(max(L1, L2) + 0.05) / (min(L1, L2) + 0.05)"
+      },
+      "minimum_allowed_contrast": {
+        "text": 4.5,
+        "non_text": 3.0
+      },
+      "predicates": {
+        "high_enough_contrast": "contrast_ratio(c1, c2) > minimum_allowed_contrast",
+        "pick_contrasting_color": "return option1 if contrast_ratio(bg, option1) > contrast_ratio(bg, option2) else option2",
+        "pick_best_foreground_color": "pick_contrasting_color(bg, theme.bg, theme.fg); if high_enough_contrast against bg then return it, else fallback to pick_contrasting_color(bg, #000000, #FFFFFF)",
+        "foreground_color_with_minimum_contrast": "Pre-blend fg over opaque bg; if high_enough_contrast return it; else pick max-contrast target (#FFFFFF or #000000) and binary search opacity 0..=100 (low=0, high=101) for lowest opacity where contrast_ratio(blend(fg, target@opacity), bg) >= minimum_allowed_contrast"
+      }
+    },
+    "fade_into_background": {
+      "light_background_luminance_threshold": 0.2,
+      "light_background_fade_opacity_pct": 85,
+      "dark_background_fade_opacity_pct": 65,
+      "formula": "blend(fill, background @ fade_opacity_pct)"
+    },
+    "shade_helpers": {
+      "darken": {
+        "shade_factor": 0.52,
+        "retained_multiplier": 0.48,
+        "formula": "uint8(ceil(float32(channel) * (1.0 - 0.52)))"
+      },
+      "lighten": {
+        "shade_factor": 0.5,
+        "formula": "channel + uint8(ceil(float32(255 - channel) * 0.5))"
+      }
+    }
+  },
+  "derivation_rules": {
+    "surfaces_and_neutrals": {
+      "formula": "blend(theme.background, theme.foreground @ opacity_pct)",
+      "steps_opacity_pct": {
+        "neutral_1": 5,
+        "neutral_2": 10,
+        "neutral_3": 15,
+        "neutral_4": 20,
+        "neutral_5": 40,
+        "neutral_6": 60,
+        "neutral_7": 90
+      },
+      "semantic_aliases": {
+        "surface_1": "neutral_1",
+        "surface_2": "neutral_2",
+        "surface_3": "neutral_3",
+        "block_banner_background": "neutral_3",
+        "subshell_background": "neutral_4",
+        "semantic_text_disabled": "neutral_5",
+        "tooltip_background": "neutral_6"
+      }
+    },
+    "foreground_overlays": {
+      "formula": "theme.foreground @ opacity_pct",
+      "steps_opacity_pct": {
+        "fg_overlay_1": 5,
+        "fg_overlay_2": 10,
+        "fg_overlay_3": 15,
+        "fg_overlay_4": 20,
+        "fg_overlay_5": 40,
+        "fg_overlay_6": 60,
+        "fg_overlay_7": 90
+      },
+      "semantic_aliases": {
+        "surface_overlay_1": "fg_overlay_1",
+        "ai_blocks_overlay": "fg_overlay_1",
+        "outline": "fg_overlay_2",
+        "surface_overlay_2": "fg_overlay_2",
+        "inactive_pane_overlay": "fg_overlay_2",
+        "restored_blocks_overlay": "fg_overlay_2",
+        "split_pane_border_color": "fg_overlay_3",
+        "surface_overlay_3": "fg_overlay_3",
+        "restored_ai_blocks_overlay": "fg_overlay_3"
+      }
+    },
+    "accent_derivations": {
+      "overlays_opacity_pct": {
+        "accent_overlay_1": 10,
+        "accent_overlay_2": 25,
+        "accent_overlay_3": 40,
+        "accent_overlay_4": 60
+      },
+      "blends": {
+        "accent_bg": { "base": "background", "overlay": "accent", "opacity_pct": 40 },
+        "accent_bg_strong": { "base": "background", "overlay": "accent", "opacity_pct": 60 },
+        "accent_fg": { "base": "foreground", "overlay": "accent", "opacity_pct": 40 },
+        "accent_fg_strong": { "base": "foreground", "overlay": "accent", "opacity_pct": 60 },
+        "accent_hover_internal": { "base": "accent", "overlay": "foreground", "opacity_pct": 40 },
+        "accent_pressed_internal": { "base": "accent", "overlay": "background", "opacity_pct": 30 }
+      },
+      "semantic_aliases": {
+        "accent_overlay": "accent_overlay_2",
+        "block_selection_color": "accent_overlay_2",
+        "find_bar_button_selection_color": "accent_overlay_2"
+      }
+    },
+    "text_opacities": {
+      "base_font_color_rule": "pick_best_foreground_color(target_bg, theme.background, theme.foreground, Text=4.5)",
+      "ade_spec_canonical_pct": {
+        "main": 90,
+        "sub": 60,
+        "hint": 40,
+        "disabled": 20
+      },
+      "rust_0_2_0_custom_details_pct": {
+        "darker_details": { "main": 90, "sub": 60, "hint": 40, "disabled": 20 },
+        "lighter_details": { "main": 90, "sub": 60, "hint": 40, "disabled": 20 }
+      },
+      "rust_0_2_0_historical_note": {
+        "discrepancy": "40% in internal_colors::text_disabled vs 20% in CustomDetails::disabled_text_opacity",
+        "details": "In crates/warp_core/src/ui/theme/color.rs, DARKER_DETAILS (#L38-L50) and LIGHTER_DETAILS (#L52-L64) both define disabled_text_opacity=20, and hint_text_color (#L167-L171) reads details.hint_text_opacity (40). However, WarpTheme::disabled_text_color (#L173-L175) delegates to internal_colors::text_disabled (#L465-L467) which hardcodes 40% opacity (identical to hint_text_color), and internal_colors::semantic_text_disabled (#L471-L476) blends bg with fg_overlay_5 (40%) with an unresolved TODO comment. NeoWarp ADE spec §3.4 explicitly adopts the intended four-step 90/60/40/20 ramp (disabled = 20%)."
+      },
+      "ui_surface_text_bindings": {
+        "active_ui_text_color": { "surface": "surface_2", "tier": "main" },
+        "nonactive_ui_text_color": { "surface": "surface_2", "tier": "sub" },
+        "disabled_ui_text_color": { "surface": "surface_2", "tier": "disabled" },
+        "active_highlighted_text_color": { "surface": "accent", "tier": "main" }
+      }
+    },
+    "buttons_and_dimming": {
+      "custom_details_opacities_pct": {
+        "foreground_button_opacity": 30,
+        "accent_button_opacity": 0,
+        "button_hover_opacity": 10,
+        "button_click_opacity": 20,
+        "keybinding_row_overlay_opacity": 40
+      },
+      "warp_theme_button_helpers": {
+        "foreground_button_color": "blend(background, foreground @ 30%)",
+        "accent_button_color": "blend(accent, foreground @ 0%)",
+        "button_hover_method": "blend(button_fill, foreground @ 10%)"
+      },
+      "uibuilder_standard_buttons": {
+        "base_geometry": {
+          "padding_px": { "top": 5, "bottom": 5, "left": 15, "right": 15 },
+          "border_width_px": 1,
+          "border_radius_px": 4
+        },
+        "accent": {
+          "default_bg": "blend(accent, foreground @ 0%)",
+          "default_border": "same as default_bg",
+          "hover_bg": "blend(accent, foreground @ 10%)",
+          "hover_border": "blend(hover_bg, foreground @ 20%)",
+          "clicked_bg": "blend(accent, #000000 @ 20%)",
+          "clicked_border": "blend(clicked_bg, #000000 @ 30%)"
+        },
+        "basic": {
+          "default_bg": "blend(background, foreground @ 30%)",
+          "default_border": "same as default_bg",
+          "hover_bg": "blend(background, foreground @ 40%)",
+          "hover_border": "blend(hover_bg, foreground @ 20%)",
+          "clicked_bg": "blend(background, #000000 @ 20%)",
+          "clicked_border": "blend(clicked_bg, #000000 @ 30%)"
+        },
+        "secondary": {
+          "default_bg": "transparent",
+          "default_border": "outline (fg @ 10%)",
+          "hover_bg": "surface_3",
+          "hover_border": "blend(surface_3, outline (fg @ 10%))",
+          "clicked_bg": "surface_3",
+          "clicked_border": "blend(surface_3, outline (fg @ 10%))"
+        },
+        "outlined": {
+          "default_bg": "transparent",
+          "default_border": "foreground @ 20%",
+          "hover_bg": "transparent",
+          "hover_border": "accent",
+          "clicked_bg": "blend(accent, foreground @ 0%)",
+          "clicked_border": "blend(clicked_bg, #000000 @ 30%)"
+        },
+        "warn": {
+          "default_bg": "#C28000",
+          "default_border": "same as default_bg",
+          "hover_bg": "#C28000 @ 80%",
+          "hover_border": "blend(hover_bg, foreground @ 20%)",
+          "clicked_bg": "#C28000",
+          "clicked_border": "blend(#C28000, #000000 @ 30%)"
+        },
+        "error": {
+          "default_bg": "#BC362A",
+          "default_border": "same as default_bg",
+          "hover_bg": "#BC362A @ 80%",
+          "hover_border": "blend(hover_bg, foreground @ 20%)",
+          "clicked_bg": "#BC362A",
+          "clicked_border": "blend(#BC362A, #000000 @ 30%)"
+        },
+        "disabled": {
+          "bg": "surface_3",
+          "border": "surface_3",
+          "text": "disabled_text_color(surface_3)"
+        }
+      },
+      "icon_buttons": {
+        "size_px": 24,
+        "padding_px": 4,
+        "border_width_px": 0,
+        "border_radius_px": 4,
+        "base": {
+          "default_bg": "transparent",
+          "hover_bg": "surface_2",
+          "hover_border": "surface_3",
+          "pressed_or_disabled_bg": "background",
+          "pressed_or_disabled_border": "surface_3",
+          "icon_color": "foreground"
+        },
+        "accent": {
+          "default_bg": "transparent",
+          "hover_bg": "surface_3",
+          "hover_border": "accent",
+          "pressed_or_disabled_bg": "background",
+          "pressed_or_disabled_border": "accent_pressed_internal",
+          "icon_color": "accent"
+        },
+        "combo_inner": {
+          "size_px": 24,
+          "padding_px": 3,
+          "hover_bg": "neutral_2",
+          "pressed_bg": "neutral_4",
+          "disabled_bg": "background"
+        }
+      },
+      "dimming_and_overlays": {
+        "inactive_pane_overlay": { "source": "fg_overlay_2", "opacity_pct": 10 },
+        "unfocused_window_header_dimming": {
+          "base": "theme.background",
+          "opacity_pct": 45,
+          "scaled_by_window_background_opacity": true
+        },
+        "panel_surface_overlay": { "base": "surface_1", "opacity_pct": 90 },
+        "dark_overlay": { "color": "#000000", "opacity_pct": 20, "hex_rgba": "#00000033" },
+        "keybinding_row_overlay": { "color": "#000000", "opacity_pct": 40, "hex_rgba": "#00000066" },
+        "blurred_background_overlay": { "color": "#000000", "opacity_pct": 70, "hex_rgba": "#000000B2" },
+        "fill_blur_backdrop": { "hex_rgba": "#000000B3", "alpha_dec": 179 },
+        "text_selection_color": { "hex_rgba": "#76A7FA66", "rgba": [118, 167, 250, 102] },
+        "settings_import_config_hover_opacity_pct": 10,
+        "block_selection_context_opacity_pct": 10
+      }
+    },
+    "ansi_blends": {
+      "ansi_bg_opacity_pct": 50,
+      "ansi_fg_opacity_pct": 50,
+      "ansi_overlay_1_opacity_pct": 10,
+      "ansi_overlay_2_opacity_pct": 50
+    }
+  },
+  "semantic_status_colors": {
+    "ui_warning": { "hex": "#C28000", "rgb": [194, 128, 0] },
+    "ui_error": { "hex": "#BC362A", "rgb": [188, 54, 42] },
+    "ui_yellow": { "hex": "#E5A01A", "rgb": [229, 160, 26] },
+    "ui_green": { "hex": "#1CA05A", "rgb": [28, 160, 90] },
+    "fill_success": { "hex": "#008E41", "rgb": [0, 142, 65] },
+    "claude_orange": { "hex": "#E8704E", "rgb": [232, 112, 78] },
+    "yellow_overlay_1": { "hex_rgba": "#E5A01A19", "rule": "ui_yellow @ 10%" },
+    "green_overlay_2": { "hex_rgba": "#1CA05A7F", "rule": "ui_green @ 50%" },
+    "green_overlay_1_rule": "ansi_fg(terminal_colors.normal.green) @ 10%",
+    "diff_status_text_mapping": {
+      "add": "terminal_colors.normal.green",
+      "remove": "terminal_colors.normal.red",
+      "replace": "terminal_colors.normal.yellow"
+    }
+  },
+  "codex_diff_palette": {
+    "luminance_threshold": 0.5,
+    "selection_rule": "relative_luminance(theme.background.into_solid()) > 0.5 -> light; else -> dark",
+    "dark": {
+      "added_line": { "hex": "#213A2B", "rgb": [33, 58, 43] },
+      "removed_line": { "hex": "#4A221D", "rgb": [74, 34, 29] },
+      "added_inline": { "hex": "#2F4B3A", "rgb": [47, 75, 58] },
+      "removed_inline": { "hex": "#5E2D28", "rgb": [94, 45, 40] }
+    },
+    "light": {
+      "added_line": { "hex": "#DAFBE1", "rgb": [218, 251, 225] },
+      "removed_line": { "hex": "#FFEBE9", "rgb": [255, 235, 233] },
+      "added_inline": { "hex": "#ACEEBB", "rgb": [172, 238, 187] },
+      "removed_inline": { "hex": "#FFCECB", "rgb": [255, 206, 203] }
+    },
+    "review_limits": {
+      "context_lines": 3,
+      "auto_collapse_lines_default": 1000,
+      "auto_collapse_lines_max": 10000,
+      "max_diff_bytes": 4375000,
+      "max_reasonable_diff_bytes": 2187500,
+      "max_characters_per_line": 5000,
+      "diff_line_render_limit": 10000,
+      "deletion_line_render_limit": 8000,
+      "max_concurrent_visible_reads": 3,
+      "expanded_card_editor_max_height_px": 1000
+    }
+  },
+  "precomputed_golden_vectors": {
+    "verification_note": "Computed using exact IEEE-754 float32 arithmetic matching blend.rs, color/mod.rs, and contrast.rs.",
+    "windows_terminal_campbell": {
+      "inputs": {
+        "background": "#0C0C0C",
+        "foreground": "#CCCCCC",
+        "accent": "#3B78FF",
+        "cursor": "#FFFFFF"
+      },
+      "surfaces_and_neutrals": {
+        "surface_1": "#151515",
+        "surface_2": "#1F1F1F",
+        "surface_3": "#282828",
+        "neutral_1": "#151515",
+        "neutral_2": "#1F1F1F",
+        "neutral_3": "#282828",
+        "neutral_4": "#323232",
+        "neutral_5": "#585858",
+        "neutral_6": "#818181",
+        "neutral_6_ideal_ratio_0_60": "#7F7F7F",
+        "neutral_7": "#B8B8B8",
+        "subshell_background": "#323232",
+        "block_banner_background": "#282828",
+        "tooltip_background": "#818181",
+        "panel_surface_1_90": "#151515E5"
+      },
+      "fg_overlays_rgba": {
+        "fg_overlay_1": "#CCCCCC0C",
+        "fg_overlay_2": "#CCCCCC19",
+        "fg_overlay_3": "#CCCCCC26",
+        "fg_overlay_4": "#CCCCCC33",
+        "fg_overlay_5": "#CCCCCC66",
+        "fg_overlay_6": "#CCCCCC99",
+        "fg_overlay_7": "#CCCCCCE5",
+        "outline": "#CCCCCC19",
+        "inactive_pane_overlay": "#CCCCCC19",
+        "split_pane_border_color": "#CCCCCC26"
+      },
+      "accent_tokens": {
+        "accent_overlay_1": "#3B78FF19",
+        "accent_overlay_2": "#3B78FF3F",
+        "accent_overlay_3": "#3B78FF66",
+        "accent_overlay_4": "#3B78FF99",
+        "accent_bg": "#1E376D",
+        "accent_bg_strong": "#284DA0",
+        "accent_bg_strong_ideal_ratio_0_60": "#284C9D",
+        "accent_fg": "#92AAE0",
+        "accent_fg_strong": "#7398EB",
+        "accent_fg_strong_ideal_ratio_0_60": "#7599EA",
+        "accent_hover_internal": "#7599EA",
+        "accent_pressed_internal": "#2C57B6",
+        "accent_faded_into_bg_65": "#1C3161"
+      },
+      "buttons_and_dimming": {
+        "foreground_button_color": "#454545",
+        "foreground_button_hover_method_10": "#525252",
+        "basic_button_hover": "#585858",
+        "basic_button_hover_border": "#6F6F6F",
+        "basic_button_click": "#090909",
+        "basic_button_click_border": "#060606",
+        "accent_button_default": "#3B78FF",
+        "accent_button_hover": "#4980F9",
+        "accent_button_hover_border": "#638FF0",
+        "accent_button_click": "#2F60CC",
+        "accent_button_click_border": "#20438E",
+        "secondary_button_hover_or_click_border": "#383838",
+        "unfocused_window_header_dimming": "#0C0C0C72",
+        "dark_overlay": "#00000033",
+        "keybinding_row_overlay": "#00000066",
+        "blurred_background_overlay": "#000000B2"
+      },
+      "wcag_luminance_and_contrast": {
+        "luminance_background": 0.003677,
+        "luminance_foreground": 0.603827,
+        "luminance_accent": 0.215827,
+        "diff_palette_mode": "dark",
+        "contrast_bg_vs_fg": 12.1809,
+        "contrast_surface_1_vs_fg": 11.3711,
+        "contrast_surface_2_vs_fg": 10.2638,
+        "contrast_surface_3_vs_fg": 9.1805,
+        "contrast_accent_vs_bg": 4.9524,
+        "contrast_accent_vs_fg": 2.4596,
+        "contrast_accent_vs_black": 5.3165,
+        "contrast_accent_vs_white": 3.9499
+      },
+      "picked_font_colors": {
+        "on_background": "#CCCCCC",
+        "on_surface_1": "#CCCCCC",
+        "on_surface_2": "#CCCCCC",
+        "on_surface_3": "#CCCCCC",
+        "on_accent": "#0C0C0C"
+      },
+      "text_rgba": {
+        "on_background": {
+          "main_90": "#CCCCCCE5",
+          "sub_60": "#CCCCCC99",
+          "hint_40": "#CCCCCC66",
+          "disabled_20_ade_spec": "#CCCCCC33",
+          "disabled_40_rust_0_2_0_impl": "#CCCCCC66"
+        },
+        "on_surface_2": {
+          "active_ui_text_main_90": "#CCCCCCE5",
+          "nonactive_ui_text_sub_60": "#CCCCCC99",
+          "hint_40": "#CCCCCC66",
+          "disabled_20_ade_spec": "#CCCCCC33",
+          "disabled_40_rust_0_2_0_impl": "#CCCCCC66"
+        },
+        "on_accent": {
+          "active_highlighted_text_main_90": "#0C0C0CE5",
+          "sub_60": "#0C0C0C99"
+        }
+      },
+      "diff_badge_colors": {
+        "add": "#13A10E",
+        "remove": "#C50F1F",
+        "replace": "#C19C00"
+      },
+      "ansi_blends_50": {
+        "bg": {
+          "black": "#0C0C0C",
+          "red": "#680D15",
+          "green": "#0F560D",
+          "yellow": "#665406",
+          "blue": "#062173",
+          "magenta": "#4A1152",
+          "cyan": "#235174",
+          "white": "#6C6C6C"
+        },
+        "fg": {
+          "black": "#6C6C6C",
+          "red": "#C86D75",
+          "green": "#6FB66D",
+          "yellow": "#C6B466",
+          "blue": "#6681D3",
+          "magenta": "#AA71B2",
+          "cyan": "#83B1D4",
+          "white": "#CCCCCC"
+        },
+        "green_overlay_1": "#6FB66D19"
+      },
+      "contrast_shift_test_cases": {
+        "fg_333333_on_0C0C0C_text_4_5": { "hex": "#7A7A7A", "opacity_step": 35, "contrast": 4.5573 },
+        "fg_333333_on_0C0C0C_nontext_3_0": { "hex": "#5F5F5F", "opacity_step": 22, "contrast": 3.0635 },
+        "fg_AAAAAA_on_FFFFFF_nontext_3_0": { "hex": "#939393", "opacity_step": 13, "contrast": 3.0722 }
+      }
+    },
+    "dark": {
+      "surfaces_and_neutrals": {
+        "surface_1": "#111111",
+        "surface_2": "#1E1E1E",
+        "surface_3": "#2A2A2A",
+        "neutral_4": "#373737",
+        "neutral_5": "#696969",
+        "neutral_6": "#9D9D9D",
+        "neutral_6_ideal_ratio_0_60": "#9B9B9B",
+        "neutral_7": "#E6E6E6"
+      },
+      "buttons": {
+        "foreground_button_color": "#505050",
+        "basic_button_hover": "#696969",
+        "basic_button_click": "#040404",
+        "accent_button_hover": "#30B2DB",
+        "accent_button_click": "#1488AC"
+      },
+      "wcag_luminance_and_contrast": {
+        "luminance_background": 0.001518,
+        "luminance_foreground": 1.0,
+        "luminance_accent": 0.33914,
+        "diff_palette_mode": "dark",
+        "contrast_bg_vs_fg": 20.3814,
+        "contrast_accent_vs_bg": 7.5535
+      },
+      "picked_font_colors": {
+        "on_background": "#FFFFFF",
+        "on_surface_2": "#FFFFFF",
+        "on_accent": "#050505"
+      }
+    },
+    "light": {
+      "surfaces_and_neutrals": {
+        "surface_1": "#F3F3F3",
+        "surface_2": "#E7E7E7",
+        "surface_3": "#DBDBDB",
+        "neutral_4": "#CFCFCF",
+        "neutral_5": "#9F9F9F",
+        "neutral_6": "#6D6D6D",
+        "neutral_6_ideal_ratio_0_60": "#707070",
+        "neutral_7": "#282828"
+      },
+      "buttons": {
+        "foreground_button_color": "#B7B7B7",
+        "basic_button_hover": "#9F9F9F",
+        "basic_button_click": "#CCCCCC",
+        "accent_button_hover": "#01B0E7",
+        "accent_button_click": "#009BCC"
+      },
+      "wcag_luminance_and_contrast": {
+        "luminance_background": 1.0,
+        "luminance_foreground": 0.005605,
+        "luminance_accent": 0.458036,
+        "diff_palette_mode": "light",
+        "contrast_bg_vs_fg": 18.8831,
+        "contrast_accent_vs_fg": 9.1364
+      },
+      "picked_font_colors": {
+        "on_background": "#111111",
+        "on_surface_2": "#111111",
+        "on_accent": "#111111"
+      }
+    }
+  },
+  "layout_ruler": {
+    "chrome_and_headers": {
+      "title_bar_height_px": 34,
+      "tab_bar_height_px": 34,
+      "panel_header_height_px": 34,
+      "tab_bar_border_height_px": 1,
+      "total_tab_bar_height_px": 35,
+      "tab_bar_padding_left_px": 4,
+      "tab_bar_padding_right_px": 8,
+      "tab_bar_icon_padding_px": 4,
+      "tab_bar_hover_reveal_height_px": 12,
+      "tab_indicator_height_px": 14,
+      "title_bar_search_bar_max_width_px": 320,
+      "title_bar_search_bar_slot_padding_px": 8,
+      "left_sidebar_header_0_2_0_height_px": 38,
+      "left_sidebar_header_note": "0.2.0 app/src/workspace/sidebar.rs#L144 uses scaled_ui_size(38.0); ADE §3.4 standardizes all top/sidebar/preview/settings panel headers to 34px."
+    },
+    "sidebars_and_panels": {
+      "ade_kit_resizable_sidebar": {
+        "default_width_px": 320,
+        "min_width_px": 240,
+        "shared_across": ["Files", "Projects"],
+        "drag_edge": "right",
+        "reference": "ADE §3.4 & vertical_tabs.rs#L91-L92"
+      },
+      "workspace_left_sidebar_0_2_0": {
+        "default_width_px": 280,
+        "min_width_px": 180,
+        "drag_edge": "right",
+        "dragbar_offset_px": 1,
+        "reference": "app/src/workspace/view.rs#L1487,L10362-L10375"
+      },
+      "vertical_tabs_panel_0_2_0": {
+        "default_width_px": 248,
+        "min_width_px": 200,
+        "max_width_ratio": 0.5,
+        "detail_sidecar_default_width_px": 320,
+        "detail_sidecar_min_width_px": 240,
+        "reference": "app/src/workspace/view/vertical_tabs.rs#L70-L72,L91-L92"
+      },
+      "right_git_review_panel_0_2_0": {
+        "default_width_px": 800,
+        "min_width_px": 320,
+        "drag_edge": "left",
+        "min_terminal_width_px": 240,
+        "reference": "app/src/workspace/view.rs#L230-L232,L1483,L10446-L10469"
+      },
+      "settings_nav_sidebar_0_2_0": {
+        "default_width_px": 200,
+        "with_footer_width_px": 248,
+        "legacy_resizable_width_px": 194,
+        "section_border_width_px": 1,
+        "reference": "app/src/settings_view/mod.rs#L79-L100"
+      },
+      "auxiliary_widths_px": {
+        "resource_center": 361,
+        "universal_search_default": 700,
+        "new_session_menu": 300,
+        "diff_selector_menu_width": 280,
+        "diff_selector_menu_height": 220
+      }
+    },
+    "dividers_and_radii": {
+      "split_divider_thickness_px": 1,
+      "split_divider_legacy_thickness_px": 2,
+      "split_divider_resize_hit_padding_px": 4,
+      "split_divider_color_token": "split_pane_border_color (fg_overlay_3, 15%)",
+      "panel_separator_width_px": 1,
+      "panel_separator_color_token": "outline (fg_overlay_2, 10%)",
+      "workspace_padding_px": 1,
+      "panel_corner_radius_px": 8,
+      "control_border_radius_px": 4
+    },
+    "window_bounds": {
+      "default_logical_width_px": 1280,
+      "default_logical_height_px": 800,
+      "min_logical_width_px": 480,
+      "min_logical_height_px": 192,
+      "custom_size_default_columns": 80,
+      "custom_size_default_rows": 40
+    },
+    "cli_toolbelt": {
+      "background_token": "surface_1 (or alt_screen inferred bg when alt screen active)",
+      "top_border_px": 1,
+      "top_border_color_token": "outline",
+      "toolbar_padding_px": { "horizontal": 16, "vertical": 4 },
+      "row_spacing_px": 8,
+      "chip_wrap_spacing_px": 4,
+      "chip_padding_px": { "horizontal": 6, "vertical": 3 },
+      "chip_border_px": 1,
+      "chip_max_width_px": 360,
+      "chip_bg_default_token": "surface_1",
+      "chip_bg_hover_token": "surface_2",
+      "icon_size_px": 16,
+      "rich_input_shortcut": "Ctrl+G",
+      "rich_input_max_height_px": 180,
+      "rich_input_padding_px": 12
+    },
+    "diff_file_row": {
+      "reference": "app/src/code_review/review.rs#L634-L762,L1095-L1250",
+      "panel_padding_px": 16,
+      "header_bottom_margin_px": 8,
+      "summary_bottom_margin_px": 12,
+      "card_border_px": 1,
+      "card_border_color_token": "outline",
+      "card_bottom_margin_px": 12,
+      "card_header_bg_token": "surface_2",
+      "card_header_padding_px": 8,
+      "header_element_order_left_to_right": [
+        "expand_collapse_chevron_button (24x24 icon_button)",
+        "file_path (flex=1, left-aligned, 13px UI font, main_text_color(surface_2), start-ellipsis)",
+        "diff_stats_badge (+N -M anchored immediately left of action buttons)",
+        "copy_path_button (24x24 icon_button)",
+        "open_external_button (24x24 icon_button)"
+      ],
+      "path_elision": {
+        "direction": "start",
+        "style": "ellipsis",
+        "unit": "pixel_width",
+        "rationale": "Preserves trailing filename and parent directory tail in narrow review panes"
+      },
+      "diff_stats_badge": {
+        "addition_format": "+{count}",
+        "deletion_format": "\u2212{count}",
+        "deletion_minus_codepoint": "U+2212",
+        "font_size_px": 12,
+        "opentype_tnum": true,
+        "gap_between_add_and_remove_px": 8,
+        "padding_px": { "vertical": 3, "horizontal": 8 },
+        "margin_right_px": 8
+      },
+      "summary_toolbar_icon_button": {
+        "width_px": 28,
+        "height_px": 28,
+        "padding_px": 7,
+        "border_width_px": 0,
+        "hover_or_active_bg_token": "surface_2",
+        "clicked_bg_token": "surface_3"
+      }
+    }
+  },
+  "typography": {
+    "independent_ui_and_terminal_fonts": true,
+    "cjk_fallback_policy": "Missing CJK glyphs fall back to system fonts for both UI and terminal text",
+    "ui_font": {
+      "settings_keys": {
+        "family": "appearance.text.ui_font_name",
+        "size": "appearance.text.ui_font_size"
+      },
+      "default_family": "",
+      "default_family_meaning": "OS system UI default (Segoe UI on Windows)",
+      "default_size_px": 12,
+      "min_size_px": 8,
+      "max_size_px": 32,
+      "scaled_type_scale_px_at_default_12": {
+        "overline": 10,
+        "tooltip": 10,
+        "body_default": 12,
+        "sidebar_and_diff_path": 13,
+        "command_palette": 14,
+        "dialog_header": 18
+      }
+    },
+    "terminal_font": {
+      "settings_keys": {
+        "family": "appearance.text.font_name",
+        "size": "appearance.text.font_size",
+        "weight": "appearance.text.font_weight",
+        "line_height_ratio": "appearance.text.line_height_ratio"
+      },
+      "default_family": "Hack",
+      "default_size_px_windows": 16.0,
+      "default_size_px_macos_linux": 13.0,
+      "interactive_min_size_px": 5.0,
+      "interactive_max_size_px": 25.0,
+      "size_increment_px": 1.0,
+      "default_weight": "Normal",
+      "default_line_height_ratio": 1.2
+    },
+    "opentype_features": {
+      "tabular_numerals": "tnum",
+      "required_surfaces": [
+        "code_and_diff_line_numbers",
+        "git_review_diff_add_remove_badges",
+        "file_and_change_counts",
+        "research_experiment_metric_tables"
+      ]
+    }
+  },
+  "icons": {
+    "ade_linear_icon_spec": {
+      "stroke_width_px": 1.5,
+      "grid_size_px": 16,
+      "license": "MIT_or_ISC",
+      "candidate_sets": ["Lucide", "Tabler"],
+      "color_and_size_binding": "Render via ui.Icon inheriting active text color and size",
+      "logo_policy": "Custom clean-room NeoWarp Logo SVG; zero copied AGPL SVG assets"
+    },
+    "sizing_tokens_px": {
+      "icon_button_outer": 24,
+      "icon_button_padding": 4,
+      "icon_button_inner_glyph": 16,
+      "review_toolbar_button_outer": 28,
+      "review_toolbar_button_padding": 7,
+      "review_toolbar_button_inner_glyph": 14,
+      "toolbelt_inline_icon": 16,
+      "compact_badge_icon": 12,
+      "vertical_tabs_status_icon": 24
+    }
+  }
+}

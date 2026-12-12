@@ -1,8 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: NeoWarp Issues
-    url: https://github.com/Rycen7822/NeoWarp/issues
-    about: Search existing NeoWarp bugs and feature requests.
-  - name: NeoWarp README
-    url: https://github.com/Rycen7822/NeoWarp/blob/main/README.md
-    about: Read the project overview and setup instructions.
