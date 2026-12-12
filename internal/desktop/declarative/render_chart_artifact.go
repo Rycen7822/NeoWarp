@@ -26,9 +26,6 @@ func renderChartView(rc RenderContext, custom ChartRendererFunc) ui.Element {
 	return renderChartFallbackCard(rc, spec)
 }
 
-// renderChartFallbackCard renders a native semantic-token summary card for
-// line/bar/scatter ChartSpec payloads until P4 research-ui registers a full
-// interactive chart renderer via Registry.RegisterChartRenderer.
 func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
@@ -54,7 +51,6 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 			s.Radius(float32(r.ControlRadius)),
 		)
 		box.Children(func() {
-			// Header row: chart title + type badge + fallback status badge.
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
@@ -83,7 +79,6 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 				})
 			})
 
-			// Axis summary row.
 			axisDesc := fmt.Sprintf(
 				"X: %s  \u00b7  Y: %s",
 				formatAxisLabel(spec.XAxis, "x"),
@@ -94,7 +89,6 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 
-			// Series summary rows with OpenType "tnum" tabular numerals.
 			if len(spec.Series) == 0 {
 				ui.Text("No data series").Style(
 					kit.ApplyUIFont(t.UIFont),
@@ -215,7 +209,6 @@ func renderArtifactView(rc RenderContext) ui.Element {
 			s.Radius(float32(r.ControlRadius)),
 		)
 		card.Children(func() {
-			// Title & kind badge row.
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
@@ -261,7 +254,6 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				}
 			})
 
-			// Metadata rows: path, size (tabular), SHA256 digest, run ID.
 			if spec.Path != "" {
 				renderArtifactMetaRow(t, "Path", kit.ElidePathStart(spec.Path, 60), false)
 			}
@@ -277,7 +269,6 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				renderArtifactMetaRow(t, "Run", spec.RunID, true)
 			}
 
-			// Visual preview placeholder/caption for image & SVG artifacts.
 			if spec.Kind == viewsv1.ArtifactImage || spec.Kind == viewsv1.ArtifactSVG {
 				previewBanner := ui.Row().Label("Artifact visual metadata").Style(
 					s.Width(s.Fill),
@@ -301,7 +292,6 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				})
 			}
 
-			// Safe open hook action row.
 			if rc.Controller != nil {
 				specCopy := spec
 				ui.Row().Style(

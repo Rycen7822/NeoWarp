@@ -76,23 +76,16 @@ func TestLocalServiceStatusDiffWorktreeRenameAndShowBlob(t *testing.T) {
 	runGitFixture(t, root, "add", ".")
 	runGitFixture(t, root, "commit", "-m", "initial")
 
-	// 1. Modify README.md (unstaged)
 	writeFixtureFile(t, root, "README.md", []byte("line 1\nline 2 edited\nline 3\nline 4\n"))
-	// 2. Rename old_name.go -> new_name.go (staged) + edit in worktree
 	runGitFixture(t, root, "mv", "old_name.go", "new_name.go")
 	writeFixtureFile(t, root, "new_name.go", []byte("package demo\n\nfunc Hello() string {\n\treturn \"hello\"\n}\n"))
-	// 3. Pure 100% rename pure_rename.txt -> moved.txt (staged)
 	runGitFixture(t, root, "mv", "pure_rename.txt", "moved.txt")
-	// 4. Delete remove_me.txt (unstaged)
 	if err := os.Remove(filepath.Join(root, "remove_me.txt")); err != nil {
 		t.Fatalf("remove remove_me.txt: %v", err)
 	}
-	// 5. Modify binary file
 	writeFixtureFile(t, root, "asset.bin", []byte{0x89, 0x50, 0x4E, 0x47, 0x00, 0x09, 0x0A, 0x0B})
-	// 6. Add staged new file
 	writeFixtureFile(t, root, "staged_new.go", []byte("package demo\n// staged\n"))
 	runGitFixture(t, root, "add", "staged_new.go")
-	// 7. Add untracked text, untracked empty, and untracked binary files
 	writeFixtureFile(t, root, "untracked/note.txt", []byte("alpha\nbeta\n"))
 	writeFixtureFile(t, root, "untracked/empty.txt", []byte{})
 	writeFixtureFile(t, root, "untracked/blob.dat", []byte{0x01, 0x00, 0x02})
@@ -172,7 +165,6 @@ func TestLocalServiceStatusDiffWorktreeRenameAndShowBlob(t *testing.T) {
 		t.Fatalf("untracked/blob.dat diff = %+v (ok=%v), want Binary=true", untrackedBin, ok)
 	}
 
-	// ShowBlob verifies HEAD object retrieval.
 	blob, err := svc.ShowBlob(ctx, root, "HEAD:README.md")
 	if err != nil {
 		t.Fatalf("ShowBlob: %v", err)
@@ -193,17 +185,14 @@ func TestLocalServiceDiffMergeBaseAndMissingBaseError(t *testing.T) {
 	runGitFixture(t, root, "commit", "-m", "base")
 	baseSHA := strings.TrimSpace(runGitFixture(t, root, "rev-parse", "HEAD"))
 
-	// Create feature branch and commit a change.
 	runGitFixture(t, root, "checkout", "-b", "feature")
 	writeFixtureFile(t, root, "app.go", []byte("base\nfeature-commit\n"))
 	runGitFixture(t, root, "commit", "-am", "feature commit")
 
-	// Advance main independently so merge-base(HEAD, main) != tip(main).
 	runGitFixture(t, root, "checkout", "main")
 	writeFixtureFile(t, root, "main_only.go", []byte("v1\nmain-only-advance\n"))
 	runGitFixture(t, root, "commit", "-am", "main advance")
 
-	// Switch back to feature and add working tree + untracked edits.
 	runGitFixture(t, root, "checkout", "feature")
 	writeFixtureFile(t, root, "app.go", []byte("base\nfeature-commit\nworktree-edit\n"))
 	writeFixtureFile(t, root, "scratch.txt", []byte("new-untracked\n"))
@@ -221,7 +210,6 @@ func TestLocalServiceDiffMergeBaseAndMissingBaseError(t *testing.T) {
 		t.Fatalf("DiffMergeBase(main): %v", err)
 	}
 
-	// main_only.go must NOT appear because merge-base excludes later commits on main.
 	if unexpected, found := findDiffByPath(diffs, "main_only.go"); found {
 		t.Fatalf("DiffMergeBase included commit only on main: %+v", unexpected)
 	}
@@ -234,12 +222,10 @@ func TestLocalServiceDiffMergeBaseAndMissingBaseError(t *testing.T) {
 		t.Fatalf("scratch.txt merge-base diff = %+v (ok=%v), want +1 -0", untracked, ok)
 	}
 
-	// Missing base branch must return an error, never an empty success.
 	if _, err := svc.DiffMergeBase(ctx, root, "does-not-exist"); err == nil {
 		t.Fatal("DiffMergeBase(does-not-exist) succeeded, want error")
 	}
 
-	// Detached HEAD status reports short SHA.
 	runGitFixture(t, root, "checkout", "--detach", "HEAD")
 	st, err := svc.Status(ctx, root)
 	if err != nil {
@@ -254,7 +240,6 @@ func TestLocalServiceUnbornHeadAndBoundedOversizedCollapse(t *testing.T) {
 	ctx := context.Background()
 	root := initTestRepo(t)
 
-	// Tight test limits to verify oversized cap & auto-collapse without slow huge files.
 	svc, err := NewService(Options{
 		Host: workspace.Host{Kind: workspace.HostLocal, ID: "local"},
 		Limits: SizeLimits{
@@ -271,7 +256,6 @@ func TestLocalServiceUnbornHeadAndBoundedOversizedCollapse(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	// Unborn repo with staged file + untracked oversized file.
 	writeFixtureFile(t, root, "small.go", []byte("package a\nfunc A() {}\n"))
 	runGitFixture(t, root, "add", "small.go")
 	writeFixtureFile(t, root, "huge.txt", bytes.Repeat([]byte("0123456789abcdef\n"), 400))
@@ -300,8 +284,6 @@ func TestLocalServiceUnbornHeadAndBoundedOversizedCollapse(t *testing.T) {
 		t.Fatalf("EvaluateCollapse(huge) = %+v, want Unrenderable + AutoCollapse", dec)
 	}
 
-	// Commit baseline, then create one oversized tracked file + one small tracked edit
-	// to confirm per-file fallback preserves normal file diffs while truncating the oversized one.
 	writeFixtureFile(t, root, "tracked_huge.txt", []byte("start\n"))
 	runGitFixture(t, root, "add", "small.go", "tracked_huge.txt")
 	runGitFixture(t, root, "commit", "-m", "base")
@@ -322,7 +304,6 @@ func TestLocalServiceUnbornHeadAndBoundedOversizedCollapse(t *testing.T) {
 		t.Fatalf("tracked_huge.txt = %+v, want Truncated=true", trackedHuge)
 	}
 
-	// ShowBlob rejects blobs exceeding MaxDiffBytes with workspace.ErrReviewTooLarge.
 	runGitFixture(t, root, "add", "tracked_huge.txt")
 	runGitFixture(t, root, "commit", "-m", "huge blob")
 	if _, err := svc.ShowBlob(ctx, root, "HEAD:tracked_huge.txt"); !errors.Is(err, workspace.ErrReviewTooLarge) {
@@ -333,7 +314,6 @@ func TestLocalServiceUnbornHeadAndBoundedOversizedCollapse(t *testing.T) {
 func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 	limits := DefaultSizeLimits()
 
-	// Normal small file does not collapse.
 	normal := workspace.FileDiff{
 		Path:      "internal/app/handler.go",
 		Patch:     "diff --git a/internal/app/handler.go b/internal/app/handler.go\n@@ -1,1 +1,2 @@\n package app\n+// ok\n",
@@ -343,7 +323,6 @@ func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 		t.Fatalf("normal diff decision = %+v, want Normal/expanded", dec)
 	}
 
-	// Lockfiles and generated filenames auto-collapse.
 	for _, p := range []string{
 		"go.sum",
 		"web/package-lock.json",
@@ -365,7 +344,6 @@ func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 		}
 	}
 
-	// Autogeneration header on first content line auto-collapses.
 	headerGen := workspace.FileDiff{
 		Path:      "internal/rpc/types.go",
 		Patch:     "@@ -1,1 +1,2 @@\n+// Code generated by protoc-gen-go. DO NOT EDIT.\n package rpc\n",
@@ -375,7 +353,6 @@ func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 		t.Fatalf("generated header decision = %+v, want AutoGenerated+AutoCollapse", dec)
 	}
 
-	// >1000 lines auto-collapses as Large.
 	manyLines := workspace.FileDiff{
 		Path:      "big.go",
 		Patch:     "@@ -1,1 +1,1005 @@\n+x\n",
@@ -385,7 +362,6 @@ func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 		t.Fatalf("manyLines decision = %+v, want Large+AutoCollapse", dec)
 	}
 
-	// >5000 chars on a single line auto-collapses with LineTooLong.
 	longLine := workspace.FileDiff{
 		Path:      "minified.json",
 		Patch:     "@@ -0,0 +1,1 @@\n+" + strings.Repeat("a", MaxCharsPerLine+10) + "\n",
@@ -395,7 +371,6 @@ func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 		t.Fatalf("longLine decision = %+v, want AutoCollapse + LineTooLong", dec)
 	}
 
-	// >8000 deletions is Unrenderable.
 	heavyDel := workspace.FileDiff{
 		Path:      "deleted.go",
 		Patch:     "@@ -1,8001 +0,0 @@\n-x\n",
@@ -406,7 +381,6 @@ func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 		t.Fatalf("heavyDel decision = %+v, want Unrenderable DiffTooLarge", dec)
 	}
 
-	// Binary file is UnrenderableBinary.
 	bin := workspace.FileDiff{Path: "logo.png", Binary: true}
 	if dec := EvaluateDiffSize(bin, limits); dec.SizeClass != DiffSizeUnrenderable ||
 		dec.Reason != UnrenderableBinary || !dec.AutoCollapse {
@@ -417,7 +391,6 @@ func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
 func TestWSLDirectScanRejectionAndRunnerDelegation(t *testing.T) {
 	ctx := context.Background()
 
-	// Creating WSL or Remote service without a RunnerExecutor must fail.
 	if _, err := NewService(Options{
 		Host: workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
 	}); !errors.Is(err, ErrRunnerRequired) {
@@ -452,8 +425,6 @@ func TestWSLDirectScanRejectionAndRunnerDelegation(t *testing.T) {
 		t.Fatalf("NewService(WSL): %v", err)
 	}
 
-	// BOTH local and WSL services must reject all \\wsl$ / \\wsl.localhost paths
-	// without ever invoking the runner or local git.
 	for _, svc := range []*Service{localSvc, wslSvc} {
 		for _, badRoot := range wslPaths {
 			if _, err := svc.Status(ctx, badRoot); !errors.Is(err, ErrWSLDirectScanForbidden) {
@@ -474,16 +445,13 @@ func TestWSLDirectScanRejectionAndRunnerDelegation(t *testing.T) {
 		t.Fatalf("runner invoked %d times for rejected WSL UNC paths, want 0", len(calls))
 	}
 
-	// Windows drive path on WSL host is foreign.
 	if _, err := wslSvc.Status(ctx, `C:\src\repo`); !errors.Is(err, workspace.ErrForeignPath) {
 		t.Fatalf("WSL Status(C:\\src\\repo) err = %v, want ErrForeignPath", err)
 	}
 
-	// Valid Linux root on WSL delegates every git operation through RunnerExecutor via argv.
 	var recorded []ExecRequest
 	delegatingRunner := RunnerExecutorFunc(func(_ context.Context, req ExecRequest) (ExecResult, error) {
 		recorded = append(recorded, req)
-		// Verify zero shell wrapping and mandatory lock-free flags.
 		if len(req.Argv) < 2 || req.Argv[0] != "git" {
 			return ExecResult{}, fmt.Errorf("unexpected argv[0]: %v", req.Argv)
 		}
@@ -591,7 +559,6 @@ func TestFlagInjectionAndPathValidationGuards(t *testing.T) {
 		}
 	}
 
-	// Cancelled context aborts local git execution cleanly.
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := svc.Status(canceledCtx, root); !errors.Is(err, context.Canceled) {

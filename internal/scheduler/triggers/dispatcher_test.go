@@ -137,7 +137,6 @@ func TestZeroStartupDaemonByDefaultAndOptInEnforcement(t *testing.T) {
 			disp.DaemonCount(), disp.ActiveWorkers())
 	}
 
-	// Registering a disabled default-policy trigger keeps zero daemons and zero workers.
 	disabled := integrationsv1.TriggerSpec{
 		TriggerID:         "trig-disabled",
 		WorkspaceID:       "ws-1",
@@ -162,7 +161,6 @@ func TestZeroStartupDaemonByDefaultAndOptInEnforcement(t *testing.T) {
 		t.Fatalf("stop failed: %v", err)
 	}
 
-	// Unconfirmed opt-in trigger MUST be rejected.
 	unconfirmed := disabled
 	unconfirmed.TriggerID = "trig-unconfirmed"
 	unconfirmed.Enabled = true
@@ -170,14 +168,12 @@ func TestZeroStartupDaemonByDefaultAndOptInEnforcement(t *testing.T) {
 		t.Fatalf("expected ErrOSWakeOptInRequired, got %v", err)
 	}
 
-	// L3 permission ceiling MUST be rejected.
 	l3 := optInScheduleSpec("trig-l3", "*/10 * * * *", integrationsv1.WakeSystemdTimer)
 	l3.PermissionCeiling = "L3"
 	if err := disp.Register(ctx, l3); !errors.Is(err, integrationsv1.ErrTriggerCeilingForbidden) {
 		t.Fatalf("expected ErrTriggerCeilingForbidden, got %v", err)
 	}
 
-	// Missing local auth MUST be rejected.
 	noAuth := optInScheduleSpec("trig-no-auth", "*/10 * * * *", integrationsv1.WakeLaunchdAgent)
 	noAuth.WakePolicy.RequireLocalAuth = false
 	if err := disp.Register(ctx, noAuth); !errors.Is(err, integrationsv1.ErrTriggerAuthRequired) {
@@ -199,7 +195,6 @@ func TestOptInLifecycleAndDeterministicTeardown(t *testing.T) {
 	if err := disp.Register(ctx, spec); err != nil {
 		t.Fatalf("register opt-in trigger failed: %v", err)
 	}
-	// Still 0 daemons/workers before explicit Start.
 	if disp.DaemonCount() != 0 || disp.ActiveWorkers() != 0 {
 		t.Fatalf("expected 0 daemons/workers before Start, got d=%d w=%d",
 			disp.DaemonCount(), disp.ActiveWorkers())
@@ -230,7 +225,6 @@ func TestOptInLifecycleAndDeterministicTeardown(t *testing.T) {
 	if len(adapter.installed) != 0 {
 		t.Fatalf("expected all OS wake registrations uninstalled, got %d", len(adapter.installed))
 	}
-	// Stop is idempotent.
 	if err := disp.Stop(stopCtx); err != nil {
 		t.Fatalf("second Stop failed: %v", err)
 	}
@@ -255,7 +249,6 @@ func TestWebhookDeliveryIdempotencyDedup(t *testing.T) {
 		t.Fatalf("register webhook trigger failed: %v", err)
 	}
 
-	// Unauthenticated delivery rejected when RequireLocalAuth is true.
 	_, err := disp.DispatchWebhook(ctx, WebhookDelivery{
 		DeliveryID:         "deliv-unauth",
 		TriggerID:          spec.TriggerID,
@@ -266,7 +259,6 @@ func TestWebhookDeliveryIdempotencyDedup(t *testing.T) {
 		t.Fatalf("expected ErrTriggerAuthRequired, got %v", err)
 	}
 
-	// Concurrent deliveries with the same DeliveryID execute handler at most once.
 	var wg sync.WaitGroup
 	wg.Add(1)
 	var firstRes WebhookResult
@@ -299,7 +291,6 @@ func TestWebhookDeliveryIdempotencyDedup(t *testing.T) {
 		t.Fatalf("first delivery should succeed non-duplicate, got res=%+v err=%v", firstRes, firstErr)
 	}
 
-	// Post-completion duplicate delivery is also suppressed.
 	postDup, err := disp.DispatchWebhook(ctx, WebhookDelivery{
 		DeliveryID:         "deliv-100",
 		TriggerID:          spec.TriggerID,
@@ -322,7 +313,7 @@ func TestMonotonicClockJumpResilience(t *testing.T) {
 
 	disp := NewDispatcher(
 		WithClock(clk),
-		WithTickResolution(time.Hour), // Drive deterministically via Tick().
+		WithTickResolution(time.Hour),
 		WithHandler(func(_ context.Context, ev TriggerEvent) error {
 			mu.Lock()
 			firedEvents = append(firedEvents, ev)
@@ -340,25 +331,21 @@ func TestMonotonicClockJumpResilience(t *testing.T) {
 	}
 	defer func() { _ = disp.Stop(ctx) }()
 
-	// Forward wall-clock jump (+6h) without monotonic advance MUST NOT trigger fire.
 	clk.JumpWallOnly(6 * time.Hour)
 	if n, err := disp.Tick(ctx); err != nil || n != 0 {
 		t.Fatalf("forward wall-clock jump must not fire schedule, got n=%d err=%v", n, err)
 	}
 
-	// Backward wall-clock jump (-10h) MUST NOT stall or corrupt schedule firing.
 	clk.JumpWallOnly(-10 * time.Hour)
 	clk.AdvanceMono(10 * time.Minute)
 	if n, err := disp.Tick(ctx); err != nil || n != 1 {
 		t.Fatalf("monotonic 10m advance after backward wall jump must fire once, got n=%d err=%v", n, err)
 	}
 
-	// Huge forward monotonic jump (+4h after OS sleep/wake) coalesces into at most ONE fire.
 	clk.AdvanceMono(4 * time.Hour)
 	if n, err := disp.Tick(ctx); err != nil || n != 1 {
 		t.Fatalf("large monotonic jump must coalesce into 1 fire, got n=%d err=%v", n, err)
 	}
-	// Immediate next tick must NOT burst-fire catch-up ticks.
 	if n, err := disp.Tick(ctx); err != nil || n != 0 {
 		t.Fatalf("no catch-up burst allowed after coalesced wake fire, got n=%d err=%v", n, err)
 	}
@@ -389,7 +376,6 @@ func TestDynamicScheduleRegistrationAfterStartAndDedupRetryEviction(t *testing.T
 		}),
 	)
 
-	// Start with zero triggers -> 0 background workers.
 	if err := disp.Start(ctx); err != nil {
 		t.Fatalf("start empty dispatcher: %v", err)
 	}
@@ -397,7 +383,6 @@ func TestDynamicScheduleRegistrationAfterStartAndDedupRetryEviction(t *testing.T
 		t.Fatalf("expected 0 workers for empty dispatcher, got %d", disp.ActiveWorkers())
 	}
 
-	// Registering an opt-in schedule after Start activates the schedule worker.
 	if err := disp.Register(ctx, optInScheduleSpec("dyn-1", "*/5 * * * *", integrationsv1.WakeNone)); err != nil {
 		t.Fatalf("register dynamic schedule: %v", err)
 	}
@@ -405,7 +390,6 @@ func TestDynamicScheduleRegistrationAfterStartAndDedupRetryEviction(t *testing.T
 		t.Fatalf("expected 1 worker after dynamic schedule registration, got %d", disp.ActiveWorkers())
 	}
 
-	// Failed delivery d1 -> retried d1 -> new d2 -> d1 must NOT be prematurely evicted by stale gen.
 	if err := disp.Register(ctx, optInWebhookSpec("wh-evict")); err != nil {
 		t.Fatalf("register webhook: %v", err)
 	}
@@ -463,7 +447,6 @@ func TestScheduleWorkerTeardownOnUnregisterDisableAndAdapterFailureConsistency(t
 			disp.ActiveWorkers(), disp.DaemonCount())
 	}
 
-	// Disabling the last schedule trigger while started MUST tear down worker & daemon to 0.
 	disabledSpec := spec
 	disabledSpec.Enabled = false
 	if err := disp.Register(ctx, disabledSpec); err != nil {
@@ -474,7 +457,6 @@ func TestScheduleWorkerTeardownOnUnregisterDisableAndAdapterFailureConsistency(t
 			disp.ActiveWorkers(), disp.DaemonCount())
 	}
 
-	// Re-enabling restarts worker and re-installs OS wake daemon.
 	if err := disp.Register(ctx, spec); err != nil {
 		t.Fatalf("re-enable sched-a: %v", err)
 	}
@@ -483,7 +465,6 @@ func TestScheduleWorkerTeardownOnUnregisterDisableAndAdapterFailureConsistency(t
 			disp.ActiveWorkers(), disp.DaemonCount())
 	}
 
-	// Uninstall error during update MUST propagate and keep previous daemon intact.
 	adapter.failUninst = errors.New("uninstall failed")
 	updated := spec
 	updated.Schedule = "*/15 * * * *"
@@ -494,7 +475,6 @@ func TestScheduleWorkerTeardownOnUnregisterDisableAndAdapterFailureConsistency(t
 		t.Fatalf("failed uninstall must preserve DaemonCount=1, got %d", disp.DaemonCount())
 	}
 
-	// Install error during update rolls back previous wake registration cleanly.
 	adapter.failInstall = errors.New("install failed")
 	if err := disp.Register(ctx, updated); err == nil {
 		t.Fatal("expected install error to propagate on Register update")
@@ -504,7 +484,6 @@ func TestScheduleWorkerTeardownOnUnregisterDisableAndAdapterFailureConsistency(t
 			disp.DaemonCount(), len(adapter.installed))
 	}
 
-	// Unregistering the last schedule trigger MUST tear down worker & daemon to 0.
 	if err := disp.Unregister(ctx, "sched-a"); err != nil {
 		t.Fatalf("unregister sched-a: %v", err)
 	}

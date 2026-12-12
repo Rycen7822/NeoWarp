@@ -106,7 +106,7 @@ type TableState struct {
 	columns       []researchv1.ComparisonColumn
 	colByKey      map[string]researchv1.ComparisonColumn
 	allRows       []researchv1.ComparisonRow
-	filteredIdx   []int // indices into allRows after filter & sort
+	filteredIdx   []int
 	baselineRunID string
 	baselineVals  map[string]float64
 	selectedRunID string
@@ -812,7 +812,6 @@ func RenderTable(state *TableState) ui.Element {
 			r := t.Ruler
 			p := t.Palette
 
-			// Table summary bar with tabular row counts.
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
@@ -837,7 +836,6 @@ func RenderTable(state *TableState) ui.Element {
 				}
 			})
 
-			// Column headers.
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Gap(float32(r.PanelRadius)),
@@ -872,7 +870,6 @@ func RenderTable(state *TableState) ui.Element {
 				)
 			})
 
-			// Render strictly the O(visible_rows) slice.
 			for _, rv := range visible {
 				rowView := rv
 				rowBg := p.Raw.Background

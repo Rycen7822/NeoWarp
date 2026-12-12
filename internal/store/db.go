@@ -18,7 +18,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
 )
 
-// Default connection pool and timeout settings (ADE §9.2).
+// Default connection pool and timeout settings.
 const (
 	DefaultBusyTimeout      = 5 * time.Second
 	DefaultReadMaxOpenConns = 4
@@ -91,7 +91,7 @@ type Store struct {
 }
 
 // Open initializes the SQLite storage engine at opts.Path with separate
-// single-writer and read-only pools, configures ADE §9.2 PRAGMAs, enforces
+// single-writer and read-only pools, configures PRAGMAs, enforces
 // forward-schema compatibility, and applies embedded migrations transactionally.
 func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	if err := ctx.Err(); err != nil {
@@ -145,7 +145,6 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, fmt.Errorf("ping writer sqlite: %w", err)
 	}
 
-	// Enforce foreign keys and busy timeout explicitly on the writer connection.
 	if _, err := writer.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d;", busyMs)); err != nil {
 		cleanupWriter()
 		return nil, fmt.Errorf("set writer busy_timeout: %w", err)
@@ -155,8 +154,6 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, fmt.Errorf("set writer foreign_keys: %w", err)
 	}
 
-	// Check schema version BEFORE mutating the database so an older binary
-	// refuses an unknown future schema without altering it.
 	hasLedger, maxApplied, err := inspectExistingSchemaVersion(ctx, writer)
 	if err != nil {
 		cleanupWriter()
@@ -177,7 +174,6 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		}
 	}
 
-	// Configure WAL mode and critical-transaction FULL durability.
 	var journalMode string
 	if err := writer.QueryRowContext(ctx, "PRAGMA journal_mode = WAL;").Scan(&journalMode); err != nil {
 		cleanupWriter()
@@ -192,7 +188,6 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, fmt.Errorf("set synchronous=FULL: %w", err)
 	}
 
-	// Apply embedded migrations transactionally.
 	appliedVer, err := migrations.Apply(writer)
 	if err != nil {
 		cleanupWriter()
@@ -204,7 +199,6 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 			ErrUnsupportedSchemaVersion, appliedVer, supportedVer)
 	}
 
-	// Open separate read-only pool with mode=ro and PRAGMA query_only=ON.
 	readerDSN := buildSQLiteURI(absPath, true, busyMs)
 	reader, err := sql.Open("sqlite", readerDSN)
 	if err != nil {
@@ -349,8 +343,6 @@ func (s *Store) checkOpen() error {
 	return nil
 }
 
-// withWriterTx runs fn inside an exclusive single-writer transaction protected
-// by writeMu and PRAGMA synchronous=FULL.
 func (s *Store) withWriterTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

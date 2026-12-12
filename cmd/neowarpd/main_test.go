@@ -94,7 +94,6 @@ func TestTaskTransitionOutcomeUnknownToCancellingOverRPC(t *testing.T) {
 	}
 	defer d.Close()
 
-	// Seed a goal + task in outcome_unknown with fence_token=1.
 	_, err = d.engine.CreateGoal(ctx, domain.Goal{
 		GoalID: "g-unk", WorkspaceID: "ws-1", Title: "Unknown Goal", State: domain.GoalActive,
 	})
@@ -128,7 +127,6 @@ func TestTaskTransitionOutcomeUnknownToCancellingOverRPC(t *testing.T) {
 	}), ipc.ClientConfig{})
 	defer cli.Close()
 
-	// Stale fence must be rejected with CodeStaleFence.
 	err = cli.Call(ctx, rpcv1.MethodTaskTransition, map[string]any{
 		"task_id":     "t-unk",
 		"to_state":    "cancelling",
@@ -139,7 +137,6 @@ func TestTaskTransitionOutcomeUnknownToCancellingOverRPC(t *testing.T) {
 		t.Fatalf("expected CodeStaleFence, got %v", err)
 	}
 
-	// Valid fence transitions outcome_unknown -> cancelling cleanly!
 	var transitioned domain.Task
 	err = cli.Call(ctx, rpcv1.MethodTaskTransition, map[string]any{
 		"task_id":     "t-unk",
@@ -199,7 +196,6 @@ func TestStdioModeEndToEndRPCAndCleanStdout(t *testing.T) {
 		t.Fatalf("unexpected daemon status: %+v", status)
 	}
 
-	// Create goal, task, cancel task, then drain.
 	var goal domain.Goal
 	if err := cli.Call(ctx, rpcv1.MethodGoalCreate, domain.Goal{
 		GoalID: "g-stdio", WorkspaceID: "ws-1", Title: "Stdio Goal", State: domain.GoalActive,
@@ -265,7 +261,6 @@ func TestLocalEndpointDaemonAndSingleInstanceRejection(t *testing.T) {
 		t.Fatalf("DefaultEndpoint: %v", err)
 	}
 
-	// Wait for daemon 1 to start listening.
 	var cli *ipc.Client
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -283,13 +278,11 @@ func TestLocalEndpointDaemonAndSingleInstanceRejection(t *testing.T) {
 	}
 	defer cli.Close()
 
-	// Starting a 2nd concurrent neowarpd on the same data-dir MUST fail cleanly!
 	err2 := runDaemon(ctx, cfg, bytes.NewReader(nil), io.Discard, &stderr2)
 	if !errors.Is(err2, ipc.ErrInstanceAlreadyRunning) {
 		t.Fatalf("expected 2nd concurrent neowarpd to fail with ErrInstanceAlreadyRunning, got %v", err2)
 	}
 
-	// Shutdown daemon 1 cleanly via RPC.
 	var resp map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodDaemonShutdown, nil, &resp); err != nil {
 		t.Fatalf("daemon.shutdown: %v", err)
@@ -411,7 +404,6 @@ func TestE2EGUIKillTaskSurvival(t *testing.T) {
 		t.Fatalf("DefaultEndpoint: %v", err)
 	}
 
-	// Client 1 connects over local IPC (Named Pipe w/ SDDL ACL on Windows, 0700 Unix socket on POSIX).
 	cli1 := dialDaemonWithRetry(t, ctx, ep, &stderr)
 	if _, err := cli1.Hello(ctx, "gui-client-1", "1.0"); err != nil {
 		t.Fatalf("Client 1 Hello: %v", err)
@@ -427,7 +419,6 @@ func TestE2EGUIKillTaskSurvival(t *testing.T) {
 		t.Fatalf("Client 1 task.create: %v", err)
 	}
 
-	// Wait for task to be claimed & dispatched into running state.
 	select {
 	case task := <-disp.dispatched:
 		if task.TaskID != "t-survive" || task.FenceToken != 1 {
@@ -437,17 +428,14 @@ func TestE2EGUIKillTaskSurvival(t *testing.T) {
 		t.Fatalf("task was not dispatched in time (stderr=%s)", stderr.String())
 	}
 
-	// Abruptly disconnect Client 1 (simulating GUI crash/kill).
 	_ = cli1.Close()
 
-	// Daemon MUST stay alive past IdleTimeout while task is still running!
 	select {
 	case err := <-done:
 		t.Fatalf("daemon exited prematurely while task was running (err=%v, stderr=%s)", err, stderr.String())
 	case <-time.After(250 * time.Millisecond):
 	}
 
-	// Allow background worker to finish and commit succeeded state into SQLite.
 	close(disp.proceed)
 	select {
 	case err := <-disp.completed:
@@ -458,7 +446,6 @@ func TestE2EGUIKillTaskSurvival(t *testing.T) {
 		t.Fatal("background task did not complete in time")
 	}
 
-	// Client 2 reconnects seamlessly and reads the completed task state!
 	cli2 := dialDaemonWithRetry(t, ctx, ep, &stderr)
 	defer cli2.Close()
 
@@ -470,7 +457,6 @@ func TestE2EGUIKillTaskSurvival(t *testing.T) {
 		t.Fatalf("expected succeeded task with ref %q, got %+v", disp.resultRef, got)
 	}
 
-	// Shut down daemon cleanly and verify durable commit directly in automation.db.
 	if err := cli2.Call(ctx, rpcv1.MethodDaemonShutdown, nil, nil); err != nil {
 		t.Fatalf("daemon.shutdown: %v", err)
 	}
@@ -554,7 +540,6 @@ func (d *crashAfterJournalDispatcher) Dispatch(
 	}
 	d.mu.Unlock()
 
-	// Return simulated dispatch error so outbox stays pending in SQLite before crash.
 	return "", errors.New("simulated daemon crash before MarkOutboxDispatched")
 }
 
@@ -585,8 +570,6 @@ func TestE2EDaemonRestartOutboxReconcile(t *testing.T) {
 		t.Fatalf("DefaultEndpoint: %v", err)
 	}
 
-	// Phase 1: Start daemon #1, claim tasks, write runner journal entries,
-	// fail dispatch so outbox stays pending, then stop daemon #1.
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()
 	var stderr1 syncBuffer
@@ -641,7 +624,6 @@ func TestE2EDaemonRestartOutboxReconcile(t *testing.T) {
 		t.Fatal("daemon 1 did not stop")
 	}
 
-	// Verify both outbox entries are durably pending in automation.db before restart.
 	dbCheck, err := store.Open(context.Background(), store.OpenOptions{
 		Path:             filepath.Join(dir, scheduler.DefaultDBFilename),
 		DisableDiskGuard: true,
@@ -657,7 +639,6 @@ func TestE2EDaemonRestartOutboxReconcile(t *testing.T) {
 		t.Fatalf("expected 2 pending outbox rows before restart, got %d err=%v", len(pendingBefore), err)
 	}
 
-	// Phase 2: Restart daemon #2 on the SAME automation.db and runner.jsonl!
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	var stderr2 syncBuffer
@@ -710,7 +691,6 @@ func TestE2EDaemonRestartOutboxReconcile(t *testing.T) {
 		t.Fatal("daemon 2 did not exit")
 	}
 
-	// Verify 0 pending outbox rows remain in SQLite.
 	dbAfter, err := store.Open(context.Background(), store.OpenOptions{
 		Path:             filepath.Join(dir, scheduler.DefaultDBFilename),
 		DisableDiskGuard: true,
@@ -765,14 +745,12 @@ func TestE2EIdleAutoExitZeroLeftoverHandles(t *testing.T) {
 		t.Fatalf("task.cancel: %v", err)
 	}
 
-	// While client is connected, daemon MUST NOT auto-exit even with 0 active tasks.
 	select {
 	case err := <-done:
 		t.Fatalf("daemon auto-exited while client was still connected: %v", err)
 	case <-time.After(240 * time.Millisecond):
 	}
 
-	// Disconnect client -> 0 active tasks and 0 clients -> daemon auto-exits cleanly!
 	_ = cli.Close()
 	select {
 	case err := <-done:
@@ -783,7 +761,6 @@ func TestE2EIdleAutoExitZeroLeftoverHandles(t *testing.T) {
 		t.Fatalf("daemon did not auto-exit after idle timeout (stderr=%s)", stderr.String())
 	}
 
-	// Prove ZERO leftover instance lock, IPC pipe/socket, or SQLite DB handles!
 	lock, err := ipc.AcquireInstanceLock(dir)
 	if err != nil {
 		t.Fatalf("stale instance lock after idle exit: %v", err)
@@ -882,7 +859,6 @@ func TestE2ESecretRedactionRawSQLiteAndLogs(t *testing.T) {
 		}
 	}
 
-	// Scan live DB + WAL sidecars BEFORE shutdown.
 	dbPath := filepath.Join(dir, scheduler.DefaultDBFilename)
 	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
 		data, rerr := os.ReadFile(p)
@@ -899,7 +875,6 @@ func TestE2ESecretRedactionRawSQLiteAndLogs(t *testing.T) {
 		}
 	}
 
-	// Shut down daemon cleanly (checkpoints WAL into automation.db).
 	if err := cli.Call(ctx, rpcv1.MethodDaemonShutdown, nil, nil); err != nil {
 		t.Fatalf("daemon.shutdown: %v", err)
 	}
@@ -913,7 +888,6 @@ func TestE2ESecretRedactionRawSQLiteAndLogs(t *testing.T) {
 		t.Fatal("daemon did not exit after shutdown")
 	}
 
-	// Scan raw automation.db bytes AFTER shutdown.
 	rawDB, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatalf("ReadFile(%s): %v", dbPath, err)
@@ -924,7 +898,6 @@ func TestE2ESecretRedactionRawSQLiteAndLogs(t *testing.T) {
 		}
 	}
 
-	// Query events rows directly via SQLite store.
 	db, err := store.Open(context.Background(), store.OpenOptions{
 		Path:             dbPath,
 		DisableDiskGuard: true,
@@ -947,7 +920,6 @@ func TestE2ESecretRedactionRawSQLiteAndLogs(t *testing.T) {
 		}
 	}
 
-	// Verify daemon stderr logs also contain ZERO plaintext secrets!
 	logs := stderr.String()
 	for _, s := range secrets {
 		if strings.Contains(logs, s) {

@@ -616,8 +616,6 @@ func (m *Manager) ExecGit(ctx context.Context, wt *Worktree, op policy.GitOpSpec
 	if len(gitArgs) == 0 {
 		gitArgs = op.RawArgs
 	}
-	// Always validate the exact argv that will be executed to prevent any mismatch
-	// between validated RawArgs and spawned git arguments.
 	op.RawArgs = append([]string(nil), gitArgs...)
 	if err := enforceSubcommandGuard(m.cfg.Guard, active.Path, &op, gitArgs); err != nil {
 		return nil, err
@@ -769,14 +767,10 @@ func (m *Manager) resolvePath(wt *Worktree, targetPath string, forWrite bool) (s
 		return "", policy.ErrPathEscapesWorktree
 	}
 
-	// Walk every path segment under realRoot and inspect with Lstat, following
-	// symlinks and Windows NTFS junctions iteratively (bounded depth) so chained
-	// or dangling links targeting .git/hooks, .git/config, or outside root are caught.
 	if err := m.walkAndValidateLinks(realRoot, candidate, forWrite, 0); err != nil {
 		return "", err
 	}
 
-	// Also resolve the deepest existing ancestor via EvalSymlinks.
 	resolvedDeep, err := evalDeepestExisting(candidate)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", policy.ErrPathEscapesWorktree, err)

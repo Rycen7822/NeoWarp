@@ -20,7 +20,7 @@ const FORBIDDEN_HTML_TAG_REGEX =
 
 /**
  * Strips or rejects raw HTML tags so research notes stay strictly plain-text
- * Markdown (zero WebView / zero embedded HTML, ADE §8.1).
+ * Markdown (zero WebView / zero embedded HTML).
  */
 export function containsForbiddenHtml(markdown: string): boolean {
   return FORBIDDEN_HTML_TAG_REGEX.test(markdown);

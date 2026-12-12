@@ -20,7 +20,7 @@ const (
 	EnvDataDir = "NEOWARP_ADE_DATA_DIR"
 
 	// DefaultDataDirName isolates Go ADE data from legacy Rust 0.2.x
-	// (%APPDATA%/neowarp/NeoWarp) so both builds coexist safely (ADE §10.2).
+	// (%APPDATA%/neowarp/NeoWarp) so both builds coexist safely.
 	DefaultDataDirName = "neowarp-ade"
 
 	// SettingsFileName is the local JSON file storing non-layout user settings.
@@ -159,7 +159,6 @@ func (s *FileStore) Load(ctx context.Context) (Settings, error) {
 	settingsRaw, err := os.ReadFile(s.Path())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		// Fresh install: keep defaults.
 	case err != nil:
 		return Settings{}, fmt.Errorf("config: read %s: %w", s.Path(), err)
 	default:
@@ -525,8 +524,6 @@ func marshalPrettyJSON(v any) ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-// atomicWriteFile writes data to a temporary file in the same directory,
-// fsyncs it to stable storage, closes it, and atomically replaces targetPath.
 func atomicWriteFile(targetPath string, data []byte, perm os.FileMode) error {
 	return pathguard.WriteFileAtomic(targetPath, data, perm)
 }

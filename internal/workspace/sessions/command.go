@@ -612,7 +612,6 @@ func isOneOf(v string, items ...string) bool {
 	return false
 }
 
-// posixWords splits simple POSIX-quoted words without performing expansions.
 func posixWords(command string) ([]string, bool) {
 	var words []string
 	var cur strings.Builder
@@ -670,7 +669,6 @@ func posixWords(command string) ([]string, bool) {
 	return words, true
 }
 
-// powershellWords is a literal PowerShell tokenizer that rejects expressions and substitutions.
 func powershellWords(command string) ([][]string, bool) {
 	var statements [][]string
 	var words []string

@@ -38,7 +38,6 @@ func TestStopWriteBackupVerifyAndSafeRestore(t *testing.T) {
 		t.Fatalf("ClaimTaskTx: %v", err)
 	}
 
-	// Stop-write consistent backup.
 	bk, err := st.Backup(ctx, backupPath)
 	if err != nil {
 		t.Fatalf("Backup: %v", err)
@@ -55,13 +54,11 @@ func TestStopWriteBackupVerifyAndSafeRestore(t *testing.T) {
 		t.Fatalf("unexpected VerifyBackup: %+v", ver)
 	}
 
-	// Mutate live DB AFTER backup (will stay in WAL / live DB until closed).
 	seedGoalAndTasks(t, st, "g-after", "t-after")
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close live before restore: %v", err)
 	}
 
-	// Restore backup onto livePath safely.
 	res, err := store.Restore(ctx, backupPath, livePath)
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
@@ -70,7 +67,6 @@ func TestStopWriteBackupVerifyAndSafeRestore(t *testing.T) {
 		t.Fatalf("unexpected RestoreResult: %+v", res)
 	}
 
-	// Re-open restored DB and confirm exact pre-backup state.
 	restored, err := store.Open(ctx, store.OpenOptions{
 		Path:             livePath,
 		DisableDiskGuard: true,
@@ -97,7 +93,6 @@ func TestVerifyAndRestoreRejectCorruptAndFutureSchemaBackups(t *testing.T) {
 	dir := t.TempDir()
 	livePath := filepath.Join(dir, "live.db")
 
-	// Create a healthy live DB to ensure failed restores never clobber it.
 	st, err := store.Open(ctx, store.OpenOptions{Path: livePath, DisableDiskGuard: true})
 	if err != nil {
 		t.Fatalf("Open live: %v", err)
@@ -107,7 +102,6 @@ func TestVerifyAndRestoreRejectCorruptAndFutureSchemaBackups(t *testing.T) {
 		t.Fatalf("Close live: %v", err)
 	}
 
-	// Case 1: Corrupt non-SQLite file.
 	corruptPath := filepath.Join(dir, "corrupt.db")
 	if err := os.WriteFile(corruptPath, []byte("not a valid sqlite database file"), 0o600); err != nil {
 		t.Fatalf("write corrupt file: %v", err)
@@ -119,7 +113,6 @@ func TestVerifyAndRestoreRejectCorruptAndFutureSchemaBackups(t *testing.T) {
 		t.Fatalf("Restore(corrupt) err = %v, want ErrRestoreVerificationFailed", err)
 	}
 
-	// Case 2: Valid SQLite file missing NeoWarp core tables.
 	incompletePath := filepath.Join(dir, "incomplete.db")
 	rawDB, err := sql.Open("sqlite", incompletePath)
 	if err != nil {
@@ -135,7 +128,6 @@ func TestVerifyAndRestoreRejectCorruptAndFutureSchemaBackups(t *testing.T) {
 		t.Fatalf("VerifyBackup(incomplete) err = %v, want ErrRestoreVerificationFailed", err)
 	}
 
-	// Case 3: Backup with unknown future schema version (999).
 	futurePath := filepath.Join(dir, "future_backup.db")
 	stFut, err := store.Open(ctx, store.OpenOptions{Path: futurePath, DisableDiskGuard: true})
 	if err != nil {
@@ -162,7 +154,6 @@ func TestVerifyAndRestoreRejectCorruptAndFutureSchemaBackups(t *testing.T) {
 		t.Fatalf("Restore(future) err = %v, want ErrRestoreVerificationFailed + ErrUnsupportedSchemaVersion", err)
 	}
 
-	// Live DB must still be intact with g-safe.
 	reopened, err := store.Open(ctx, store.OpenOptions{Path: livePath, DisableDiskGuard: true})
 	if err != nil {
 		t.Fatalf("Open live after failed restores: %v", err)
@@ -213,7 +204,6 @@ func TestMaintenanceCheckpointPruneAndIncrementalVacuum(t *testing.T) {
 	cutoff := baseTime.Add(10 * 24 * time.Hour)
 	largePad := strings.Repeat("x", 2048)
 
-	// Insert 12 expired events and 3 fresh events.
 	for i := 0; i < 15; i++ {
 		ts := baseTime.Add(time.Duration(i) * 24 * time.Hour)
 		if i >= 12 {
@@ -236,7 +226,6 @@ func TestMaintenanceCheckpointPruneAndIncrementalVacuum(t *testing.T) {
 		}
 	}
 
-	// Insert 11 expired metrics and 4 fresh metrics.
 	var metrics []store.MetricRecord
 	for i := 0; i < 15; i++ {
 		ts := baseTime.Add(time.Duration(i) * time.Hour)
@@ -258,7 +247,6 @@ func TestMaintenanceCheckpointPruneAndIncrementalVacuum(t *testing.T) {
 		t.Fatalf("RecordMetricsBatch: %v", err)
 	}
 
-	// Run batched retention pruning with BatchSize=5 + incremental vacuum.
 	pruneRes, err := st.PruneRetention(ctx, store.PruneOptions{
 		EventsBefore:  cutoff,
 		MetricsBefore: cutoff,
@@ -285,7 +273,6 @@ func TestMaintenanceCheckpointPruneAndIncrementalVacuum(t *testing.T) {
 		t.Errorf("VacuumCalls = %d, want 1", pruneRes.VacuumCalls)
 	}
 
-	// Verify fresh rows remain intact.
 	remEvents, err := st.ReadEventsSince(ctx, 0, store.EventFilter{GoalID: "g-maint"})
 	if err != nil || len(remEvents) != 3 {
 		t.Fatalf("remaining events = %d (err=%v), want 3", len(remEvents), err)
@@ -295,7 +282,6 @@ func TestMaintenanceCheckpointPruneAndIncrementalVacuum(t *testing.T) {
 		t.Fatalf("remaining metrics = %d (err=%v), want 4", len(remMetrics), err)
 	}
 
-	// Controlled WAL checkpoint truncate.
 	cp, err := st.CheckpointTruncate(ctx)
 	if err != nil {
 		t.Fatalf("CheckpointTruncate: %v", err)

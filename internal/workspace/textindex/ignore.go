@@ -21,7 +21,7 @@ var defaultSkippedDirs = map[string]struct{}{
 }
 
 type ignoreRule struct {
-	baseDir  string // slash-separated directory where the .gitignore lives ("" for root)
+	baseDir  string
 	pattern  string
 	negated  bool
 	dirOnly  bool
@@ -125,7 +125,6 @@ func matchIgnoreRule(r ignoreRule, rel string) bool {
 	return globMatch(r.pattern, rel)
 }
 
-// globMatch supports '*', '?', and '**' across slash-separated paths.
 func globMatch(pattern, name string) bool {
 	if !strings.Contains(pattern, "**") {
 		ok, err := path.Match(pattern, name)
@@ -139,7 +138,6 @@ func globMatch(pattern, name string) bool {
 func matchSegments(pat, name []string) bool {
 	for len(pat) > 0 {
 		if pat[0] == "**" {
-			// Skip consecutive ** segments.
 			for len(pat) > 1 && pat[1] == "**" {
 				pat = pat[1:]
 			}
@@ -171,8 +169,6 @@ func isDefaultSkippedDir(name string) bool {
 	return ok
 }
 
-// isBinaryData detects binary content using NUL byte and UTF-8 validity checks
-// within the initial sniff window.
 func isBinaryData(data []byte) bool {
 	sample := data
 	if len(sample) > binarySniffBytes {

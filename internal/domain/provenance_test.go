@@ -39,14 +39,12 @@ func TestProvenanceFullChainBranchingAndBidirectionalEvidence(t *testing.T) {
 		t.Fatalf("AddHypothesis h1: %v", err)
 	}
 
-	// Mutating original acceptance criteria is strictly forbidden.
 	if err := g.UpdateAcceptanceCriteria("hyp-1", []AcceptanceCriterion{
 		{ID: "ac-1", MetricKey: "val_loss", Comparator: CompareLTE, TargetValue: 0.90},
 	}); !errors.Is(err, ErrAcceptanceCriteriaImmutable) {
 		t.Fatalf("expected ErrAcceptanceCriteriaImmutable, got %v", err)
 	}
 
-	// Mutating caller's slice after AddHypothesis must not mutate frozen graph copy.
 	h1.AcceptanceCriteria[0].TargetValue = 999
 	storedH1, ok := g.Hypothesis("hyp-1")
 	if !ok || storedH1.AcceptanceCriteria[0].TargetValue != 0.80 {
@@ -66,7 +64,6 @@ func TestProvenanceFullChainBranchingAndBidirectionalEvidence(t *testing.T) {
 		t.Fatalf("AddExperimentSpec: %v", err)
 	}
 
-	// Record a failed run, a negative run, and an interrupted run — all preserved permanently.
 	failedRun := ProvenanceRun{
 		ID:               "run-fail",
 		ExperimentSpecID: "spec-1",
@@ -108,7 +105,6 @@ func TestProvenanceFullChainBranchingAndBidirectionalEvidence(t *testing.T) {
 		t.Fatalf("expected ErrRunPreservedPermanently on overwrite, got %v", err)
 	}
 
-	// New discovery opens a child Hypothesis rather than mutating hyp-1.
 	h2, err := BranchProvenanceHypothesis(
 		storedH1,
 		"hyp-2",
@@ -201,7 +197,6 @@ func TestProvenanceFullChainBranchingAndBidirectionalEvidence(t *testing.T) {
 		t.Fatalf("AddConclusion: %v", err)
 	}
 
-	// Trace full provenance lineage including parent hypothesis chain.
 	trace, err := g.TraceConclusion("conc-1")
 	if err != nil {
 		t.Fatalf("TraceConclusion: %v", err)
@@ -212,7 +207,6 @@ func TestProvenanceFullChainBranchingAndBidirectionalEvidence(t *testing.T) {
 		t.Fatalf("unexpected provenance trace: %+v", trace)
 	}
 
-	// Bidirectional literature <-> conclusion evidence links.
 	lit := LiteratureRef{
 		ID:      "lit-1",
 		Title:   "SGDR: Stochastic Gradient Descent with Warm Restarts",

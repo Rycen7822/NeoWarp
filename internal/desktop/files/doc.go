@@ -1,7 +1,7 @@
 // Package files implements the NeoWarp virtualized Files sidebar model and
 // MyGo native view.
 //
-// Features (NeoWarp ADE §3.3, §3.4, §4.4):
+// Features:
 //   - Virtualized tree windowing & MyGo ui.List rendering for 10,000+ entries.
 //   - Semantic file category mapping backed by internal/desktop/icons.Lookup
 //     and theme.DerivedPalette (zero hardcoded RGB/hex colors).

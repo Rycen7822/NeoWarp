@@ -309,7 +309,7 @@ export function validateOperationRecord(op: OperationRecord): void {
 }
 
 /**
- * Enforces idempotency and mandatory duplicate-check-before-create (ADE §7.4).
+ * Enforces idempotency and mandatory duplicate-check-before-create.
  * Only an operation in `duplicate_checked` with a clean duplicate check may create.
  */
 export function assertCanCreateOperation(op: OperationRecord): void {

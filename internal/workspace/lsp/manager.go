@@ -91,7 +91,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 // AnnotateWorkspace inspects static root marker files (such as pyproject.toml,
 // go.mod, package.json) and records capability availability for ws.ID.
 //
-// Per NeoWarp ADE §2.1 & §5.1, annotation ONLY records availability metadata
+// Annotation ONLY records availability metadata
 // and NEVER auto-starts Python or any language server.
 func (m *Manager) AnnotateWorkspace(wsID workspace.WorkspaceID, rootDir string) []LanguageCapability {
 	caps := DetectCapabilities(rootDir)
@@ -205,8 +205,6 @@ func (m *Manager) Acquire(
 			return conn, m.makeRelease(entry), nil
 		}
 
-		// Another goroutine is starting this (lang, wsID) server. Reserve a
-		// reference before waiting so the server won't stop before we inspect it.
 		entry.refs++
 		ready := entry.ready
 		m.mu.Unlock()
@@ -248,8 +246,6 @@ func (m *Manager) startAndAcquire(
 	normLang string,
 	ws workspace.Workspace,
 ) (workspace.LSPConn, func(), error) {
-	// Detach launcher context from a single caller if another caller joins,
-	// while still honoring cancellation if this caller is the sole waiter.
 	inst, err := m.launcher.Start(ctx, normLang, ws)
 
 	m.mu.Lock()

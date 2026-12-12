@@ -164,7 +164,6 @@ test("security validation rejects embedded creds, remote http, raw tokens, and u
   };
   assert.doesNotThrow(() => validateExperimentSyncSpec(validSpec));
 
-  // Loopback HTTP allowed.
   assert.doesNotThrow(() =>
     validateExperimentSyncSpec({
       ...validSpec,
@@ -172,7 +171,6 @@ test("security validation rejects embedded creds, remote http, raw tokens, and u
     }),
   );
 
-  // Remote plaintext HTTP rejected.
   assert.throws(
     () =>
       validateExperimentSyncSpec({
@@ -182,7 +180,6 @@ test("security validation rejects embedded creds, remote http, raw tokens, and u
     SyncValidationError,
   );
 
-  // Embedded credentials in URI rejected.
   assert.throws(
     () =>
       validateExperimentSyncSpec({
@@ -192,7 +189,6 @@ test("security validation rejects embedded creds, remote http, raw tokens, and u
     SyncValidationError,
   );
 
-  // read_only_dataset_guard=false rejected.
   assert.throws(
     () =>
       validateExperimentSyncSpec({
@@ -202,7 +198,6 @@ test("security validation rejects embedded creds, remote http, raw tokens, and u
     SyncValidationError,
   );
 
-  // Raw token in secret_ref rejected; CRLF header injection rejected.
   assert.throws(
     () =>
       validateAuthHeaderRef({
@@ -220,7 +215,6 @@ test("security validation rejects embedded creds, remote http, raw tokens, and u
       }),
     SyncValidationError,
   );
-  // Query-string credentials, hop-by-hop header override, and secret_ref traversal rejected.
   assert.throws(
     () =>
       validateExperimentSyncSpec({
@@ -254,7 +248,6 @@ test("MLflow bidirectional mapping is idempotent, preserves negative runs, and d
   assert.equal(payload1.idempotency_key, payload2.idempotency_key);
   assert.equal(payload1.status, "FINISHED");
 
-  // Round-trip preserves negative result status, NaN metric marker, and artifact SHA-256.
   const roundTripped = mapMLflowToNeoWarp(payload1);
   assert.equal(roundTripped.run.status, "negative");
   assert.equal(roundTripped.run.run_id, "run-neg-1");
@@ -286,19 +279,16 @@ test("MLflow bidirectional mapping is idempotent, preserves negative runs, and d
     },
   };
 
-  // First sync pushes 1 run.
   const first = await syncMLflow(spec, [bundle], store);
   assert.equal(first.result.synced_count, 1);
   assert.equal(first.result.skipped_count, 0);
   assert.equal(first.result.conflicts.length, 0);
 
-  // Second identical sync is idempotent: 0 synced, 1 skipped, 0 conflicts.
   const second = await syncMLflow(spec, [bundle], store);
   assert.equal(second.result.synced_count, 0);
   assert.equal(second.result.skipped_count, 1);
   assert.equal(second.result.conflicts.length, 0);
 
-  // Divergent local commit triggers conflict instead of silent overwrite.
   const modified = sampleBundle("run-neg-1", "cafebabe");
   const conflictRes = await syncMLflow(spec, [modified], store);
   assert.equal(conflictRes.result.synced_count, 0);
@@ -308,11 +298,9 @@ test("MLflow bidirectional mapping is idempotent, preserves negative runs, and d
 
 test("DVC .dvc and dvc.lock round-trip, order-independent manifest checksum, and idempotent sync", () => {
   const manifest = sampleDatasetManifest();
-  // Checksum order-independence matches Go's ComputeManifestSHA256.
   const reversedEntries = [...manifest.entries!].reverse();
   assert.equal(computeManifestSha256(reversedEntries), manifest.manifest_sha256);
 
-  // .dvc round-trip.
   const dvcObj = mapDatasetManifestToDvc(manifest);
   const dvcYaml = serializeDvcFile(dvcObj);
   const parsedDvc = parseDvcFile(dvcYaml);
@@ -322,7 +310,6 @@ test("DVC .dvc and dvc.lock round-trip, order-independent manifest checksum, and
   assert.equal(restored.access_mode, "read_only");
   assert.equal(restored.materialization, "zero_copy");
 
-  // dvc.lock round-trip.
   const bundle = sampleBundle("run-dvc-1");
   const lock = buildDvcLockManifest([
     {
@@ -339,7 +326,6 @@ test("DVC .dvc and dvc.lock round-trip, order-independent manifest checksum, and
   assert.equal(parsedLock.stages["train_stage"]?.deps[0]?.checksum, manifest.manifest_sha256);
   assert.equal(parsedLock.stages["train_stage"]?.outs[0]?.checksum, TEST_SHA);
 
-  // Idempotent DVC sync & conflict detection.
   const dvcSpec: ExperimentSyncSpec = {
     version: 1,
     schema_version: "research/v1",
@@ -357,7 +343,6 @@ test("DVC .dvc and dvc.lock round-trip, order-independent manifest checksum, and
   assert.equal(idempotentRes.result.skipped_count, 1);
   assert.equal(idempotentRes.result.conflicts.length, 0);
 
-  // Checksum mismatch reports conflict without copying or mutating dataset.
   const tamperedYaml = dvcYaml.replace(manifest.manifest_sha256, "f".repeat(64));
   const conflictRes = syncDvcManifests(dvcSpec, [manifest], {
     "ds-imagenet-mini.dvc": tamperedYaml,
@@ -365,7 +350,6 @@ test("DVC .dvc and dvc.lock round-trip, order-independent manifest checksum, and
   assert.equal(conflictRes.result.conflicts.length, 1);
   assert.equal(conflictRes.result.conflicts[0]?.field, "manifest_sha256");
 
-  // Prototype-pollution keys and YAML-injecting stage names are rejected.
   assert.throws(
     () =>
       parseDvcFile(
@@ -454,7 +438,6 @@ test("plugin lifecycle guarantees zero background polling when deactivated and r
     })) as { result: { synced_count: number } };
     assert.equal(syncRes.result.synced_count, 1);
 
-    // Logs contain secret_ref identifier only, never raw secret material.
     const logText = logChunks.join("");
     assert.ok(logText.includes("env:MLFLOW_TOKEN"));
 
@@ -467,7 +450,6 @@ test("plugin lifecycle guarantees zero background polling when deactivated and r
     assert.equal(deact.backgroundPollingActive, false);
     assert.equal(deact.inFlightSyncs, 0);
 
-    // Rejects sync calls while deactivated.
     await assert.rejects(() =>
       host.request(RPC_METHODS.PLUGIN_INVOKE_COMMAND, {
         command: "research.sync.dvc",
@@ -475,7 +457,6 @@ test("plugin lifecycle guarantees zero background polling when deactivated and r
       }),
     );
 
-    // Re-activate and verify malformed RPC payloads return INVALID_PARAMS (not TypeError).
     await host.request(RPC_METHODS.PLUGIN_ACTIVATE);
     await assert.rejects(
       () =>

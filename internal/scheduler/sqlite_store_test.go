@@ -63,14 +63,12 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 	})
 	mustCreateGoal(t, eng, "g-sql")
 
-	// Verify duplicate goal returns ErrAlreadyExists.
 	if _, err := eng.CreateGoal(ctx, domain.Goal{
 		GoalID: "g-sql", WorkspaceID: "ws-1", Title: "Dup", State: domain.GoalActive,
 	}); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("expected ErrAlreadyExists for dup goal, got %v", err)
 	}
 
-	// Build DAG: t1 -> t2 -> t3 (tests pre-claim fence_token==0 transitions!).
 	created, err := eng.CreateTaskBatch(ctx, "g-sql", []domain.Task{
 		{TaskID: "t1", GoalID: "g-sql", Kind: "cmd", SpecVersion: 1},
 		{TaskID: "t2", GoalID: "g-sql", Kind: "cmd", SpecVersion: 1, DependsOn: []string{"t1"}},
@@ -83,7 +81,6 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 		t.Fatalf("unexpected initial DAG states: t1=%s t2=%s", created[0].State, created[1].State)
 	}
 
-	// Claim t1 -> fence=1, attempt=1.
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce claim t1: %v", err)
 	}
@@ -92,7 +89,6 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 		t.Fatalf("expected t1 running fence=1, got %+v err=%v", t1, err)
 	}
 
-	// Stale fence=0 and fence=99 rejected via UpdateTaskWithFence.
 	if _, err := eng.ReportTaskVerifying(ctx, "t1", 0, ""); !errors.Is(err, domain.ErrStaleFenceToken) {
 		t.Fatalf("expected ErrStaleFenceToken for fence=0, got %v", err)
 	}
@@ -100,7 +96,6 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 		t.Fatalf("expected ErrStaleFenceToken for fence=99, got %v", err)
 	}
 
-	// Retry wait -> NextWakeup -> ListDueTasks -> re-claim with fence=2.
 	if _, err := eng.ReportTaskVerifying(ctx, "t1", 1, "r1"); err != nil {
 		t.Fatalf("verifying: %v", err)
 	}
@@ -126,7 +121,6 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 		t.Fatalf("expected running fence=2 attempt=2, got %+v", t1)
 	}
 
-	// Complete t1 -> unblocks t2 (pre-claim fence_token==0 blocked -> queued!).
 	if _, err := eng.ReportTaskVerifying(ctx, "t1", 2, "ok"); err != nil {
 		t.Fatalf("verifying 2: %v", err)
 	}
@@ -138,7 +132,6 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 		t.Fatalf("expected t2 queued fence=0 after t1 succeeded, got %+v", t2)
 	}
 
-	// Pre-claim cancel on t2 (fence_token==0 queued -> cancelled) cascades t3 -> skipped!
 	if _, err := eng.CancelTask(ctx, "t2"); err != nil {
 		t.Fatalf("CancelTask t2: %v", err)
 	}
@@ -147,7 +140,6 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 		t.Fatalf("expected t3 skipped after t2 cancelled, got %s", t3.State)
 	}
 
-	// Exclusive resource lease freeze blocks second task into waiting_resource.
 	gpuClaim := []domain.ResourceClaim{{ResourceID: "gpu-0", Kind: "gpu", Exclusive: true}}
 	_, err = eng.CreateTask(ctx, domain.Task{
 		TaskID: "r1", GoalID: "g-sql", Kind: "train", SpecVersion: 1, ResourceClaims: gpuClaim,
@@ -162,9 +154,9 @@ func TestSQLiteSchedulerStoreDAGFencingRetryAndCancel(t *testing.T) {
 		t.Fatalf("CancelTask r1: %v", err)
 	}
 	clk.Advance(2 * time.Second)
-	_, _, _ = eng.StepOnce(ctx) // grace -> kill
+	_, _, _ = eng.StepOnce(ctx)
 	clk.Advance(3 * time.Second)
-	_, _, _ = eng.StepOnce(ctx) // kill -> outcome_unknown + frozen lease
+	_, _, _ = eng.StepOnce(ctx)
 
 	r1, _ := eng.GetTask(ctx, "r1")
 	if r1.State != domain.TaskOutcomeUnknown {
@@ -307,7 +299,6 @@ func TestSQLiteSchedulerStoreEventRedactionRawSQLiteBytes(t *testing.T) {
 		t.Fatalf("expected >=3 redaction matches in audit, got %+v", st.Audit().Total())
 	}
 
-	// Close SQLite to flush WAL and scan raw automation.db bytes on disk!
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -334,7 +325,6 @@ func TestSQLiteSchedulerStoreReconcileAndUpgradeDrainHandoff(t *testing.T) {
 	}
 	defer fj.Close()
 
-	// Daemon 1 writes a claimed task + pending outbox + journal entry, then drains.
 	st1 := openTestSQLiteStore(t, dbPath, redact.Config{})
 	eng1 := NewEngine(st1, EngineConfig{
 		OnReleaseWriterLock: st1.ReleaseWriterLock,
@@ -371,14 +361,12 @@ func TestSQLiteSchedulerStoreReconcileAndUpgradeDrainHandoff(t *testing.T) {
 		t.Fatalf("unexpected drain report: %+v drained=%v", rep, st1.IsDrained())
 	}
 
-	// Post-handoff writes on old store MUST be rejected with ErrDraining.
 	if err := st1.CreateGoal(ctx, domain.Goal{
 		GoalID: "g-after", WorkspaceID: "ws-1", Title: "After", State: domain.GoalActive,
 	}); !errors.Is(err, ErrDraining) {
 		t.Fatalf("expected ErrDraining after ReleaseWriterLock, got %v", err)
 	}
 
-	// Daemon 2 immediately opens the same automation.db and reconciles without duplicate dispatch!
 	st2 := openTestSQLiteStore(t, dbPath, redact.Config{})
 	disp2 := &fakeDispatcher{}
 	eng2 := NewEngine(st2, EngineConfig{

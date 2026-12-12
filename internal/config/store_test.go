@@ -46,7 +46,6 @@ func TestFileStoreAtomicWriteReloadAndSeparation(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// Fresh install returns DefaultSettings without error.
 	initial, err := store.Load(ctx)
 	if err != nil {
 		t.Fatalf("Load fresh install: %v", err)
@@ -55,7 +54,6 @@ func TestFileStoreAtomicWriteReloadAndSeparation(t *testing.T) {
 		t.Fatalf("fresh Load mismatch:\n got: %+v\nwant: %+v", initial, DefaultSettings())
 	}
 
-	// Save custom settings + layout and verify separate settings.json and layout.json.
 	want := DefaultSettings()
 	want.Locale = LocaleZhCN
 	want.Theme = ThemeRef{ID: "dark", CustomPath: "/themes/custom.json"}
@@ -84,7 +82,6 @@ func TestFileStoreAtomicWriteReloadAndSeparation(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	// Verify both files exist, no leftover .tmp files exist, and settings.json omits layout.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -127,7 +124,6 @@ func TestFileStoreAtomicWriteReloadAndSeparation(t *testing.T) {
 		t.Fatalf("reload mismatch:\n got: %+v\nwant: %+v", got, want)
 	}
 
-	// Updating layout independently must not modify settings.json.
 	beforeSettingsBytes := append([]byte(nil), rawSettings...)
 	updatedLayout := want.Layout
 	updatedLayout.Width = 1600
@@ -170,7 +166,6 @@ func TestFileStoreRejectsFutureAndInvalidSchemaVersion(t *testing.T) {
 			t.Fatalf("expected ErrUnsupportedSchemaVersion, got %v", err)
 		}
 
-		// File must remain intact on disk (never overwritten or renamed to .corrupt).
 		stillThere, readErr := os.ReadFile(store.Path())
 		if readErr != nil {
 			t.Fatalf("future settings file was removed or moved: %v", readErr)
@@ -259,7 +254,6 @@ func TestFileStorePreservesCorruptFilesAsBackup(t *testing.T) {
 		t.Fatalf("unexpected corrupt backup path: %s", ce.BackupPath)
 	}
 
-	// Backup file must contain the exact original corrupt payload.
 	backedUp, readErr := os.ReadFile(ce.BackupPath)
 	if readErr != nil {
 		t.Fatalf("read corrupt backup: %v", readErr)
@@ -268,12 +262,10 @@ func TestFileStorePreservesCorruptFilesAsBackup(t *testing.T) {
 		t.Fatalf("backup content mismatch: got %q, want %q", string(backedUp), string(corruptBody))
 	}
 
-	// Returned settings must still be valid defaults.
 	if got.SchemaVersion != SchemaVersion || got.Theme.ID != DefaultThemeID {
 		t.Fatalf("expected valid defaults on corrupt fallback, got %+v", got)
 	}
 
-	// Corrupt layout.json is also preserved separately without losing settings.
 	if err := store.Save(context.Background(), got); err != nil {
 		t.Fatalf("Save clean settings: %v", err)
 	}
@@ -413,12 +405,11 @@ func TestNormalizeChordAndOverridesAndConflicts(t *testing.T) {
 		}
 	}
 
-	// Override merge: remap, unbind, scoped override, and conflict detection.
 	overrides := []Keybinding{
-		{Action: ActionNewTab, Chord: "ctrl+f"},                        // collides with ActionFindBar
-		{Action: ActionCloseTab, Chord: "unbound"},                     // unbinds CloseTab
-		{Action: "editor.find", Chord: "ctrl+f", When: "editorFocus"},  // scoped, no collision with global
-		{Action: "custom.export", Chord: "shift+alt+ctrl+x", When: ""}, // new custom action
+		{Action: ActionNewTab, Chord: "ctrl+f"},
+		{Action: ActionCloseTab, Chord: "unbound"},
+		{Action: "editor.find", Chord: "ctrl+f", When: "editorFocus"},
+		{Action: "custom.export", Chord: "shift+alt+ctrl+x", When: ""},
 	}
 	km, err := NewKeymapForOS("windows", overrides)
 	if err != nil {
@@ -432,12 +423,10 @@ func TestNormalizeChordAndOverridesAndConflicts(t *testing.T) {
 		t.Fatalf("unexpected custom.export binding: %+v (%v)", kb, ok)
 	}
 
-	// Scoped lookup prefers editorFocus over global.
 	if kb, ok := km.Lookup("CTRL+F", "editorFocus"); !ok || kb.Action != "editor.find" {
 		t.Fatalf("expected scoped Lookup to resolve editor.find, got (%+v, %v)", kb, ok)
 	}
 
-	// Conflict detection catches global Ctrl+F shared by tab.new and terminal.find.
 	conflicts := km.Conflicts()
 	if len(conflicts) != 1 {
 		t.Fatalf("expected exactly 1 conflict, got %+v", conflicts)

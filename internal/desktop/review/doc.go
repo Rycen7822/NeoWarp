@@ -1,7 +1,7 @@
 // Package review implements the native MyGo Dual-View Git Review panel.
 //
 // Design invariants:
-//   - Strict dual-view separation (NeoWarp ADE §9.1): Git working tree truth
+//   - Strict dual-view separation: Git working tree truth
 //     (ViewWorktreeTruth) and agent tool-claimed edits (ViewToolClaimedEdits)
 //     occupy independent backing stores and never overwrite or merge into each
 //     other.

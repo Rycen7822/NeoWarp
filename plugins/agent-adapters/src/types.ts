@@ -52,7 +52,7 @@ export interface NegotiatedAdapterInfo {
 
 /**
  * Exact session identity envelope preserved across new_session and resume
- * (ADE §9.1). Missing or ambiguous identity is always a hard error.
+ *. Missing or ambiguous identity is always a hard error.
  */
 export interface SessionIdentityContext {
   readonly provider: AgentProviderId;

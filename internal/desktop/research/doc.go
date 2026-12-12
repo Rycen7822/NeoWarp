@@ -1,5 +1,5 @@
 // Package research implements the native MyGo Vibe Research Workbench UI
-// (ADE §8.1, §8.2) with zero WebView dependencies and strict theme token
+// with zero WebView dependencies and strict theme token
 // derivation from internal/desktop/theme:
 //
 //   - Virtualized 10,000+ row experiment comparison table with O(visible_rows)

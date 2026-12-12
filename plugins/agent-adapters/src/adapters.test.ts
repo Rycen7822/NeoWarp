@@ -51,7 +51,6 @@ test("tool-change events are emitted separately from Git worktree truth and boun
   assert.equal(observations[0]?.additions, 1);
   assert.equal(observations[0]?.deletions, 1);
 
-  // Oversized tool diff truncates cleanly at newline boundary within 64 KiB.
   const hugeLine = `${"a".repeat(120)}\n`;
   const hugeChange = buildReplacementToolChange({
     path: "src/generated.ts",
@@ -99,7 +98,6 @@ test("ACP without declared session/load blocks ACP resume while preserving expli
     },
   });
 
-  // ACP preview without sessionLoad cannot resume via session/load.
   assert.throws(
     () =>
       hermes.resumeSession({
@@ -112,7 +110,6 @@ test("ACP without declared session/load blocks ACP resume while preserving expli
       err instanceof JsonRpcError && err.code === RPC_ERROR_CODES.UNSUPPORTED_CAPABILITY,
   );
 
-  // Explicit resumeOverride still works cleanly and preserves exact CLI override.
   const resumed = hermes.resumeSession({
     provider: "hermes",
     wslDistro: "Ubuntu",
@@ -125,7 +122,6 @@ test("ACP without declared session/load blocks ACP resume while preserving expli
   assert.deepEqual(resumed.launchCommand, ["hermes --resume h-exact-1 --model fast"]);
   assert.equal(resumed.identity.wslDistro, "Ubuntu");
 
-  // Missing identity without override is always a hard error.
   assert.throws(
     () =>
       hermes.resumeSession({
@@ -198,11 +194,9 @@ test("AgentAdaptersPlugin handles JSON-RPC lifecycle, capabilities, new/resume/c
   assert.equal(created.identity.env["MY_FLAG"], "on");
   assert.equal(created.identity.env["CLAUDE_CONFIG_DIR"], "/home/dev/.claude");
 
-  // Resume with missing identity must fail with NOT_FOUND error (never latest fallback).
   const resumeErr = byId.get(5)?.["error"] as { code: number; message: string };
   assert.equal(resumeErr.code, RPC_ERROR_CODES.NOT_FOUND);
 
-  // Cancel the created session and deactivate plugin.
   send(6, RPC_METHODS.AGENT_SESSION_CANCEL, {
     provider: "claude",
     sessionId: created.identity.sessionId,
@@ -277,7 +271,6 @@ test("AgentAdaptersPlugin rejects new/resume when stopped and falls through pref
   };
 
   send(1, RPC_METHODS.PLUGIN_ACTIVATE);
-  // Resume a Claude session whose ID starts with "codex-" so prefix guess hits codex first.
   send(2, RPC_METHODS.AGENT_SESSION_RESUME, {
     provider: "claude",
     workspaceDir: "/work/project",
@@ -287,14 +280,12 @@ test("AgentAdaptersPlugin rejects new/resume when stopped and falls through pref
   });
   await new Promise((r) => setTimeout(r, 40));
 
-  // Cancel without provider -> must fall through from codex NOT_FOUND to claude and succeed.
   send(3, RPC_METHODS.AGENT_SESSION_CANCEL, {
     sessionId: "codex-prefixed-claude-session",
   });
   send(4, RPC_METHODS.PLUGIN_DEACTIVATE);
   await new Promise((r) => setTimeout(r, 40));
 
-  // After deactivate (stopped), new and resume MUST reject with PLUGIN_DRAINING.
   send(5, RPC_METHODS.AGENT_SESSION_NEW, {
     provider: "codex",
     workspaceDir: "/work/project",

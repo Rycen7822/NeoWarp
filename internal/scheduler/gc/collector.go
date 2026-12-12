@@ -85,7 +85,7 @@ type SweepResult struct {
 	AuditRecords          []CheckpointAuditRecord
 }
 
-// RefusePurgeRunMetadata enforces ADE §8.1 permanent preservation of failed,
+// RefusePurgeRunMetadata enforces permanent preservation of failed,
 // negative, and aborted run metadata records.
 func RefusePurgeRunMetadata(run domain.ResearchRun) error {
 	switch run.Status {
@@ -165,8 +165,6 @@ func (c *Collector) Sweep(ctx context.Context, req SweepRequest) (SweepResult, e
 		return SweepResult{}, err
 	}
 
-	// Cross-check with protocol/researchv1.PlanCheckpointGC when every checkpoint
-	// is valid and retention stays within policy count/byte bounds.
 	if err := verifyProtocolConsistency(policy, evaluated, planOut); err != nil {
 		return SweepResult{}, err
 	}
@@ -184,7 +182,6 @@ func (c *Collector) Sweep(ctx context.Context, req SweepRequest) (SweepResult, e
 				reclaimedByID[id] = 0
 				continue
 			}
-			// Re-verify path containment immediately prior to deletion.
 			verifiedPath, stillExists, info, vErr := ResolveContainedPath(canonicalRoot, item.record.Path)
 			if vErr != nil {
 				return SweepResult{}, vErr
@@ -473,7 +470,6 @@ func computeBoundedPlan(
 		}
 	}
 
-	// Rank last-K by Step desc, CreatedAt desc, CheckpointID desc.
 	byRecency := append([]evaluatedCheckpoint(nil), validItems...)
 	sort.Slice(byRecency, func(i, j int) bool {
 		a, b := byRecency[i].record, byRecency[j].record
@@ -490,7 +486,6 @@ func computeBoundedPlan(
 		lastRank[byRecency[i].record.CheckpointID] = i
 	}
 
-	// Rank best-K among valid checkpoints with finite MetricValue (ignoring NaN/Inf).
 	var scored []evaluatedCheckpoint
 	for _, it := range validItems {
 		if it.sanitized.MetricValue != nil {
@@ -526,12 +521,9 @@ func computeBoundedPlan(
 		keepSet[id] = struct{}{}
 	}
 
-	// Enforce MaxCheckpoints and MaxTotalBytes for best_k_and_last without ever
-	// evicting pinned checkpoints, primary best (rank 0), or primary last (rank 0).
 	trimmedByBudget := make(map[string]bool)
 	if exceedsBounds(policy, keepSet, byID) {
 		var trimOrder []string
-		// Candidate secondary last slots (oldest first).
 		for i := len(byRecency) - 1; i >= 1; i-- {
 			if i >= policy.KeepLast {
 				continue
@@ -544,7 +536,6 @@ func computeBoundedPlan(
 				trimOrder = append(trimOrder, id)
 			}
 		}
-		// Candidate secondary best slots (worst first).
 		for i := len(scored) - 1; i >= 1; i-- {
 			if i >= policy.KeepBest {
 				continue

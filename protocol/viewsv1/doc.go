@@ -1,5 +1,5 @@
 // Package viewsv1 freezes version 1 of the NeoWarp ADE declarative native view
-// protocol mapped by Go onto MyGo native controls with zero WebView (ADE §5.3).
+// protocol mapped by Go onto MyGo native controls with zero WebView.
 //
 // # Four Protocol Rules
 //

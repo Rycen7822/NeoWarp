@@ -47,10 +47,6 @@ const (
 	PaneResearch    InspectorPane = "research"
 )
 
-// workbench owns the P1b 3-pane desktop workbench services and panel states.
-// All heavy background supervisors (LSP, WSL runner, persistent PTY runner)
-// remain strictly lazy in base terminal mode: zero child processes are spawned
-// at startup until explicitly acquired on demand.
 type workbench struct {
 	host       workspace.Host
 	mapper     workspace.PathMapper
@@ -182,8 +178,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}
 	sh.wb = wb
-	// Populate Git diff counts asynchronously on live interactive launches only
-	// (skip in mock ConnFactory/Terminal unit tests so test setup stays deterministic).
 	if repoRoot != "" && sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil {
 		sh.refreshGitAsync(repoRoot, "")
 	}
@@ -569,7 +563,6 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 				s.MinHeight(0),
 				s.Background(kit.Color(tokens.Palette.Raw.Background)),
 			).Children(func() {
-				// Single Rust 0.2.0 38px left sidebar header: FileCopy + Folder switcher + title + close.
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.Height(38),

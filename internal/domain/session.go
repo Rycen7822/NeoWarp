@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// This file freezes the P1b session catalog contracts imported read-only from
-// NeoWarp 0.2.0 project_sessions.json and consumed by Projects and Git Review.
-
 // Provider is the CLI agent provider. Wire names match the constant values.
 type Provider string
 

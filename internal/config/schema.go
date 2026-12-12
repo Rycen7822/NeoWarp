@@ -105,7 +105,7 @@ type WindowLayout struct {
 }
 
 // Settings is the root versioned local JSON configuration document for NeoWarp.
-// UIFont and TerminalFont are strictly independent per ADE §3.4.
+// UIFont and TerminalFont are strictly independent
 type Settings struct {
 	SchemaVersion        int          `json:"schema_version"`
 	Locale               Locale       `json:"locale"`

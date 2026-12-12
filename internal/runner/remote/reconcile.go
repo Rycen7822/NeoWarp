@@ -752,7 +752,6 @@ cat "$path"
 		return RemoteJournalSnapshot{}, err
 	}
 
-	// Verify live remote PID+StartTime to prevent PID reuse false positives.
 	if r.inspector != nil {
 		for i := range records {
 			if records[i].State != runner.JobRunning {
@@ -774,8 +773,6 @@ cat "$path"
 				records[i].State = runner.JobLost
 				records[i].ExitCode = nil
 			} else if !wantID.Same(liveID) {
-				// Record the observed PID start time so ReconcileJournal detects
-				// identity divergence and marks the job lost + conflicted.
 				records[i].ProcessStartTime = liveID.StartTime
 			}
 		}
@@ -813,7 +810,6 @@ func (r *RemoteJournalReconciler) Reconcile(
 		return ReconcileReport{}, err
 	}
 
-	// Populate cluster status for unfinished jobs mapped to remote scheduler IDs.
 	if r.scheduler != nil && r.remoteJobs != nil {
 		for _, rec := range unfinished {
 			if remoteJobID, ok := r.remoteJobs(rec.JobID); ok && remoteJobID != "" {
@@ -829,8 +825,6 @@ func (r *RemoteJournalReconciler) Reconcile(
 		}
 	}
 
-	// Include local terminal records for any JobIDs present in remote snapshot so
-	// ReconcileJournal enforces terminal-state non-regression.
 	localByID := make(map[string]runner.JournalRecord, len(unfinished))
 	for _, rec := range unfinished {
 		localByID[rec.JobID] = rec
@@ -853,7 +847,6 @@ func (r *RemoteJournalReconciler) Reconcile(
 		return ReconcileReport{}, err
 	}
 
-	// Guard against operation_id mismatch for the same job_id before mutating local journal.
 	for i := range report.Entries {
 		entry := &report.Entries[i]
 		if entry.LocalRecord != nil && entry.RemoteRecord != nil &&

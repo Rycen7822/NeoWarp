@@ -55,9 +55,6 @@ func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	return theme.ToDiffEditorTheme(t.Palette, uiTheme)
 }
 
-// renderDiffSeparator renders collapsed-line and multi-op separators inside
-// editor.DiffView using strictly NeoWarp semantic tokens. Single-hunk "@@"
-// headers with zero collapsed lines stay visually quiet to match Rust 0.2.0.
 func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.DiffSeparator) {
 	t := kit.ResolveTokens(tokens)
 	p := t.Palette

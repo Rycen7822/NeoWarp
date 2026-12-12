@@ -1,6 +1,6 @@
 // Package theme defines design-system color, palette, diff, and layout ruler
-// contracts aligned with fixtures/ui-reference/ui-tokens.json and NeoWarp ADE
-// §3.4, alongside MyGo UI/terminal/editor theme adapters.
+// contracts aligned with fixtures/ui-reference/ui-tokens.json alongside MyGo
+// UI/terminal/editor theme adapters.
 package theme
 
 import "fmt"
@@ -100,7 +100,7 @@ func (a Ansi16) Array() [16]RGBA {
 }
 
 // ThemeInput is the minimal theme definition from which all UI surfaces,
-// text ramps, borders, overlays, and diff palettes are derived (ADE §3.4).
+// text ramps, borders, overlays, and diff palettes are derived.
 type ThemeInput struct {
 	ID         string `json:"id,omitempty"`
 	Name       string `json:"name"`
@@ -171,7 +171,7 @@ type LayoutRuler struct {
 	WindowMinHeight        int `json:"window_min_height_px"`
 }
 
-// DefaultLayoutRuler returns the canonical NeoWarp ADE §3.4 layout ruler
+// DefaultLayoutRuler returns the canonical NeoWarp layout ruler
 // (34px chrome/headers, 320/240px resizable sidebar, 1px split divider).
 func DefaultLayoutRuler() LayoutRuler {
 	return LayoutRuler{
@@ -241,7 +241,7 @@ type DerivedPalette struct {
 	Raw ThemeInput `json:"raw"`
 }
 
-// TextTier selects one of the four ADE §3.4 text opacity levels (90/60/40/20%).
+// TextTier selects one of the four text opacity levels (90/60/40/20%).
 type TextTier uint8
 
 const (

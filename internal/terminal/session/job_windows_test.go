@@ -20,8 +20,6 @@ const (
 	processQueryLimitedInformation = 0x1000
 )
 
-// TestJobHelperProcess is a self-reexec helper invoked by TestWindowsJobObjectReapsChildTree.
-// It runs only when GO_WANT_JOB_HELPER is set in the environment.
 func TestJobHelperProcess(t *testing.T) {
 	role := os.Getenv("GO_WANT_JOB_HELPER")
 	if role == "" {
@@ -29,14 +27,11 @@ func TestJobHelperProcess(t *testing.T) {
 	}
 	switch role {
 	case "parent":
-		// Wait for the test harness to assign this parent process to the Job
-		// Object before spawning the grandchild, eliminating any startup race.
 		reader := bufio.NewReader(os.Stdin)
 		if _, err := reader.ReadString('\n'); err != nil {
 			fmt.Fprintf(os.Stderr, "wait GO signal failed: %v\n", err)
 			os.Exit(3)
 		}
-		// Spawn a grandchild helper process and report both PIDs over stdout.
 		child := exec.Command(os.Args[0], "-test.run=^TestJobHelperProcess$")
 		child.Env = append(os.Environ(), "GO_WANT_JOB_HELPER=grandchild")
 		if err := child.Start(); err != nil {
@@ -86,7 +81,6 @@ func TestWindowsJobObjectReapsChildTreeAndKeepsRunnerIndependent(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = job.Close() })
 
-	// Start foreground shell tree: parent -> grandchild.
 	parentCmd := exec.Command(os.Args[0], "-test.run=^TestJobHelperProcess$")
 	parentCmd.Env = append(os.Environ(), "GO_WANT_JOB_HELPER=parent")
 	stdin, err := parentCmd.StdinPipe()
@@ -107,8 +101,6 @@ func TestWindowsJobObjectReapsChildTreeAndKeepsRunnerIndependent(t *testing.T) {
 		_, _ = parentCmd.Process.Wait()
 	})
 
-	// Assign parent to the per-session Windows Job Object BEFORE releasing it
-	// to spawn its grandchild, guaranteeing deterministic job inheritance.
 	if err := job.AssignProcess(parentPID); err != nil {
 		t.Fatalf("AssignProcess(parent=%d): %v", parentPID, err)
 	}
@@ -116,7 +108,6 @@ func TestWindowsJobObjectReapsChildTreeAndKeepsRunnerIndependent(t *testing.T) {
 		t.Fatalf("signal parent helper: %v", err)
 	}
 
-	// Read reported parent and grandchild PIDs.
 	scanner := bufio.NewScanner(stdout)
 	var childPID int
 	readDone := make(chan error, 1)
@@ -158,7 +149,6 @@ func TestWindowsJobObjectReapsChildTreeAndKeepsRunnerIndependent(t *testing.T) {
 		}
 	})
 
-	// Confirm both foreground processes are alive and tracked inside the Job Object.
 	if !isProcessAliveWindows(parentPID) || !isProcessAliveWindows(childPID) {
 		t.Fatalf("expected parent (%d) and grandchild (%d) alive before close", parentPID, childPID)
 	}
@@ -166,7 +156,6 @@ func TestWindowsJobObjectReapsChildTreeAndKeepsRunnerIndependent(t *testing.T) {
 		t.Fatalf("ActiveProcessCount = (%d, %v), want >= 2", count, err)
 	}
 
-	// Start an independent persistent runner process NOT assigned to the tab's job.
 	runnerCmd := exec.Command(os.Args[0], "-test.run=^TestJobHelperProcess$")
 	runnerCmd.Env = append(os.Environ(), "GO_WANT_JOB_HELPER=runner")
 	runnerOut, err := runnerCmd.StdoutPipe()
@@ -186,19 +175,15 @@ func TestWindowsJobObjectReapsChildTreeAndKeepsRunnerIndependent(t *testing.T) {
 		t.Fatalf("runner helper did not signal readiness")
 	}
 
-	// Close the tab's Job Object: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE must reap
-	// BOTH parent and grandchild while leaving the independent runner untouched!
 	if err := job.Close(); err != nil {
 		t.Fatalf("job.Close: %v", err)
 	}
 	if !job.Closed() {
 		t.Fatal("job.Closed() = false after Close")
 	}
-	// Second Close is a safe no-op.
 	if err := job.Close(); err != nil {
 		t.Fatalf("second job.Close: %v", err)
 	}
-	// Assigning after Close returns ErrJobClosed.
 	if err := job.AssignProcess(runnerPID); !errors.Is(err, ErrJobClosed) {
 		t.Fatalf("AssignProcess after Close err = %v, want ErrJobClosed", err)
 	}

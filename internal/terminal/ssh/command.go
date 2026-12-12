@@ -170,7 +170,6 @@ func BuildCommandWithOptions(spec terminal.SSHSpec, opts Options) ([]string, err
 	if spec.User != "" {
 		target = spec.User + "@" + spec.Host
 	}
-	// Terminate OpenSSH option parsing before destination as defense-in-depth.
 	argv = append(argv, "--", target)
 
 	if err := appendRemoteCommand(&argv, spec.RemoteDir, opts.RemoteCommand); err != nil {

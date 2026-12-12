@@ -128,7 +128,6 @@ func Panel(props Props) ui.Element {
 		)
 
 	root.Children(func() {
-		// Fixed 34px panel header from internal/desktop/kit.
 		kit.PanelHeader(kit.PanelHeaderProps{
 			Tokens: t,
 			Title:  title,
@@ -169,7 +168,6 @@ func Panel(props Props) ui.Element {
 			},
 		})
 
-		// Transient notice banner when present.
 		ui.Show(func() bool { return state.LastNotice.Get() != "" }, func() {
 			ui.Row().
 				Role(ui.RoleStatus).
@@ -192,7 +190,6 @@ func Panel(props Props) ui.Element {
 				})
 		})
 
-		// Scrollable body: pending queue + detail preview + active grants.
 		ui.Column().
 			Style(
 				s.Width(s.Fill),
@@ -372,7 +369,6 @@ func renderSelectedDetail(
 			s.NoShrink(true),
 		).
 		Children(func() {
-			// Detail header: risk badge + action + tabular cost summary.
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
@@ -399,7 +395,6 @@ func renderSelectedDetail(
 				)
 			})
 
-			// Metadata: run, worktree path (start-elided), target branch, summary.
 			ui.Column().Style(s.Width(s.Fill), s.Gap(gapSm)).Children(func() {
 				if item.Summary != "" {
 					ui.Text(item.Summary).Style(
@@ -428,22 +423,18 @@ func renderSelectedDetail(
 				}
 			})
 
-			// Grant-invalidation warnings banner.
 			if len(item.InvalidationReasons) > 0 {
 				renderInvalidationWarnings(t, item.InvalidationReasons)
 			}
 
-			// Command preview.
 			if strings.TrimSpace(item.CommandPreview) != "" {
 				renderCommandPreview(t, item.CommandPreview)
 			}
 
-			// Diff preview with semantic Codex CLI diff palette tokens.
 			if strings.TrimSpace(item.DiffPreview) != "" {
 				renderDiffPreview(t, item.DiffPreview)
 			}
 
-			// Approve / Deny action buttons.
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),

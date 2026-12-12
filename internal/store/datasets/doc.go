@@ -1,5 +1,5 @@
 // Package datasets implements a headless, zero-copy external dataset manifest
-// registry and streaming SHA-256 verifier (ADE §8.1).
+// registry and streaming SHA-256 verifier.
 //
 // Invariants enforced by this package:
 //   - Strictly zero-copy: external dataset bytes are never copied into the

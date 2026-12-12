@@ -180,7 +180,6 @@ func renderTableView(rc RenderContext) ui.Element {
 			return
 		}
 
-		// Table card container with header + clamped visible rows.
 		card := ui.Column().Style(
 			s.Width(s.Fill),
 			s.Background(kit.Color(p.Surface1)),

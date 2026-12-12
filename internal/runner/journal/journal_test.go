@@ -132,7 +132,6 @@ func TestFileJournalCrashPartialLineRecovery(t *testing.T) {
 			t.Fatalf("Close: %v", err)
 		}
 
-		// Simulate power loss mid-write of a third JSONL line (no trailing '\n').
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			t.Fatalf("OpenFile append: %v", err)
@@ -163,7 +162,6 @@ func TestFileJournalCrashPartialLineRecovery(t *testing.T) {
 			t.Fatalf("torn record should not exist: %v", err)
 		}
 
-		// Subsequent Append after truncation must write cleanly at the repaired offset.
 		if err := recovered.Append(ctx, runner.JournalRecord{
 			JobID: "after-recovery", OperationID: "op-3", FenceToken: 1, State: runner.JobRunning, PID: 99, ProcessStartTime: 100,
 		}); err != nil {
@@ -239,38 +237,32 @@ func TestJournalMonotonicFenceAndTerminalImmutability(t *testing.T) {
 	}
 	defer func() { _ = j.Close() }()
 
-	// Owner with FenceToken=5 starts job.
 	if err := j.Append(ctx, runner.JournalRecord{
 		JobID: "j-fence", OperationID: "op-f", FenceToken: 5, State: runner.JobStarting,
 	}); err != nil {
 		t.Fatalf("starting fence=5: %v", err)
 	}
-	// Same owner (fence=5) transitions to running.
 	if err := j.Append(ctx, runner.JournalRecord{
 		JobID: "j-fence", OperationID: "op-f", FenceToken: 5, PID: 100, ProcessStartTime: 200, State: runner.JobRunning,
 	}); err != nil {
 		t.Fatalf("running fence=5: %v", err)
 	}
-	// Stale writer (fence=4) MUST be rejected.
 	if err := j.Append(ctx, runner.JournalRecord{
 		JobID: "j-fence", OperationID: "op-f", FenceToken: 4, PID: 100, ProcessStartTime: 200, State: runner.JobCancelled,
 	}); !errors.Is(err, runner.ErrStaleFence) {
 		t.Fatalf("stale fence=4 err = %v, want ErrStaleFence", err)
 	}
-	// New lease holder takes over with higher FenceToken=6.
 	if err := j.Append(ctx, runner.JournalRecord{
 		JobID: "j-fence", OperationID: "op-f", FenceToken: 6, PID: 100, ProcessStartTime: 200, State: runner.JobRunning,
 	}); err != nil {
 		t.Fatalf("takeover fence=6: %v", err)
 	}
-	// Previous owner (fence=5) is now stale and MUST be rejected.
 	if err := j.Append(ctx, runner.JournalRecord{
 		JobID: "j-fence", OperationID: "op-f", FenceToken: 5, ExitCode: intPtr(0), State: runner.JobExited,
 	}); !errors.Is(err, runner.ErrStaleFence) {
 		t.Fatalf("previous owner fence=5 after takeover err = %v, want ErrStaleFence", err)
 	}
 
-	// Verify every terminal state rejects subsequent writes (equal, higher, and lower fences).
 	terminals := []struct {
 		jobID string
 		state runner.JobState
@@ -325,13 +317,10 @@ func TestReconcileRejectsPIDReuseAndConfirmsExactIdentity(t *testing.T) {
 	fakeOS := ProcessInspectorFunc(func(_ context.Context, pid int) (runner.ProcessIdentity, bool, error) {
 		switch pid {
 		case 1001:
-			// Exact same PID + StartTime -> still running!
 			return runner.ProcessIdentity{PID: 1001, StartTime: 555000}, true, nil
 		case 2002:
-			// PID was reused by a DIFFERENT process instance (different StartTime)!
 			return runner.ProcessIdentity{PID: 2002, StartTime: 999999}, true, nil
 		case 4004:
-			// Alive in OS, but journal had unknown StartTime=0 -> must never match!
 			return runner.ProcessIdentity{PID: 4004, StartTime: 777777}, true, nil
 		default:
 			return runner.ProcessIdentity{}, false, nil
@@ -352,12 +341,10 @@ func TestReconcileRejectsPIDReuseAndConfirmsExactIdentity(t *testing.T) {
 		t.Fatalf("Lost count = %d (%+v), want 4", len(rep.Lost), rep.Lost)
 	}
 
-	// Verify PID-reused job was durably transitioned to JobLost and will NOT be claimed.
 	gotReused, err := j.Get(ctx, "pid-reused")
 	if err != nil || gotReused.State != runner.JobLost {
 		t.Fatalf("pid-reused after reconcile = (%+v, %v), want JobLost", gotReused, err)
 	}
-	// Reopen from disk to prove JobLost transitions were fsynced.
 	_ = j.Close()
 	reopened, err := Open(path)
 	if err != nil {
@@ -383,7 +370,6 @@ func TestOSProcessInspectorCurrentProcess(t *testing.T) {
 		t.Fatalf("unexpected current process identity: %+v (pid=%d)", id, os.Getpid())
 	}
 
-	// Same PID with matching StartTime matches; same PID with different StartTime MUST NOT match.
 	mem := NewMemoryJournal()
 	if err := mem.Append(ctx, runner.JournalRecord{
 		JobID: "self-real", OperationID: "op-self", FenceToken: 1,
@@ -411,7 +397,6 @@ func TestOSProcessInspectorCurrentProcess(t *testing.T) {
 }
 
 func TestParseProcStat(t *testing.T) {
-	// Field 2 comm with spaces and nested parens; field 3 = 'S', field 22 = 123456.
 	sample := []byte("4242 (my (weird) proc) S 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 123456 99999 100\n")
 	st, start, ok := parseProcStat(sample)
 	if !ok || st != 'S' || start != 123456 {
@@ -430,25 +415,21 @@ func TestParseProcStat(t *testing.T) {
 }
 
 func TestParseDarwinKinfoProc(t *testing.T) {
-	// Live runnable process (SRUN=2) with microsecond-precision P_starttime.
 	id1, alive := parseDarwinKinfoProc(3627, 3627, 2, 1_797_044_194, 532_627)
 	wantStart1 := uint64(1_797_044_194)*1_000_000_000 + uint64(532_627)*1_000
 	if !alive || id1.PID != 3627 || id1.StartTime != wantStart1 {
 		t.Fatalf("parseDarwinKinfoProc(live) = (%+v, %v), want ({PID:3627 StartTime:%d}, true)", id1, alive, wantStart1)
 	}
 
-	// Same PID reused 1 microsecond later MUST produce a distinct StartTime.
 	id2, alive := parseDarwinKinfoProc(3627, 3627, 3, 1_797_044_194, 532_628)
 	if !alive || id1.Same(id2) {
 		t.Fatalf("reused Darwin PID matched earlier identity: id1=%+v id2=%+v alive=%v", id1, id2, alive)
 	}
 
-	// Zombie process (SZOMB=5) must be treated as exited (not alive).
 	if zid, zalive := parseDarwinKinfoProc(3627, 3627, darwinProcStatZombie, 1_797_044_194, 532_627); zalive || zid.PID != 0 {
 		t.Fatalf("parseDarwinKinfoProc(zombie) = (%+v, %v), want ({}, false)", zid, zalive)
 	}
 
-	// Mismatched or invalid PIDs must be reported as not alive.
 	if mid, malive := parseDarwinKinfoProc(3627, 9999, 2, 1_797_044_194, 1); malive || mid.PID != 0 {
 		t.Fatalf("parseDarwinKinfoProc(mismatch pid) = (%+v, %v), want ({}, false)", mid, malive)
 	}
@@ -456,7 +437,6 @@ func TestParseDarwinKinfoProc(t *testing.T) {
 		t.Fatalf("parseDarwinKinfoProc(pid=0) = (%+v, %v), want ({}, false)", badID, badAlive)
 	}
 
-	// Zero or invalid P_starttime leaves StartTime=0 so ProcessIdentity.Same never matches.
 	for _, tc := range []struct {
 		name string
 		sec  int64

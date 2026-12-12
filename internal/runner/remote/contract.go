@@ -639,7 +639,6 @@ func ReconcileJournal(local []runner.JournalRecord, remote RemoteJournalSnapshot
 			}
 
 		default:
-			// hasLocal (unfinished), !hasRemote, hasCluster.
 			nextState := cStat.State.ToRunnerJobState()
 			merged := cloneJournalRecord(lRec)
 			merged.State = nextState

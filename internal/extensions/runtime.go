@@ -27,13 +27,13 @@ import (
 )
 
 const (
-	// TargetNodeVersion is the pinned Node.js LTS target version (ADE §5.1).
+	// TargetNodeVersion is the pinned Node.js LTS target version.
 	TargetNodeVersion = "26.15.0"
 
 	// MinCompatibleNodeVersion is the minimum local Node.js version accepted.
 	MinCompatibleNodeVersion = "26.13.0"
 
-	maxRuntimeArchiveExtractBytes = 512 << 20 // 512 MiB safety bound
+	maxRuntimeArchiveExtractBytes = 512 << 20
 	runtimeMetaFileName           = "runtime-meta.json"
 )
 
@@ -515,7 +515,6 @@ func (m *RuntimeManager) findManagedRuntime(
 		return ResolvedRuntime{}, false, nil
 	}
 
-	// Prefer exact TargetVersion, otherwise highest compatible managed version.
 	sort.Slice(candidates, func(i, j int) bool {
 		iTarget := candidates[i].ver.Compare(targetVer) == 0
 		jTarget := candidates[j].ver.Compare(targetVer) == 0
@@ -812,10 +811,6 @@ func locateNodeBinary(rootDir string) (string, string, error) {
 	return foundAbs, foundRel, nil
 }
 
-// allowedBaseEnvKeys defines the minimal OS variables passed through to Node
-// child processes. Everything outside this allowlist is dropped by default,
-// and forbiddenEnvKeys/Prefixes additionally block unsafe vars even if passed
-// in extra overrides.
 var allowedBaseEnvKeys = map[string]struct{}{
 	"PATH":                   {},
 	"SYSTEMROOT":             {},
@@ -907,7 +902,7 @@ func IsForbiddenNodeEnvKey(key string) bool {
 }
 
 // BuildCleanNodeEnv builds a strictly scrubbed environment for spawning Node.js
-// plugin processes (ADE §5.1). Only minimal OS variables from baseEnv survive;
+// plugin processes. Only minimal OS variables from baseEnv survive;
 // NODE_OPTIONS, NODE_PATH, NODE_EXTRA_CA_CERTS, TS_NODE_OPTIONS, preload, and
 // untrusted proxy variables are unconditionally stripped from both baseEnv and
 // extra.
@@ -933,7 +928,6 @@ func BuildCleanNodeEnv(baseEnv []string, extra map[string]string) []string {
 		canonicalKey[upper] = k
 	}
 
-	// Default controlled host markers.
 	defaults := map[string]string{
 		"NODE_ENV":            "production",
 		"NEOWARP_PLUGIN_HOST": "1",
@@ -944,7 +938,6 @@ func BuildCleanNodeEnv(baseEnv []string, extra map[string]string) []string {
 		canonicalKey[upper] = k
 	}
 
-	// Apply explicit host-controlled variables, still filtered by denylist.
 	for k, v := range extra {
 		upper := strings.ToUpper(strings.TrimSpace(k))
 		if IsForbiddenNodeEnvKey(upper) {

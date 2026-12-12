@@ -84,12 +84,10 @@ func ConvertWindowsPathToWSL(input string) string {
 		p = p[len(`\\?\`):]
 	}
 
-	// Unwrap WSL UNC prefixes (\\wsl$\<distro>\... or \\wsl.localhost\<distro>\...).
 	if linuxPath, ok := unwrapWSLUNCPath(p); ok {
 		return linuxPath
 	}
 
-	// Windows drive path: C:\foo, C:/foo, C:\, C:
 	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' &&
 		(len(p) == 2 || p[2] == '\\' || p[2] == '/') {
 		drive := strings.ToLower(p[:1])
@@ -184,7 +182,6 @@ func NormalizeOSC7Path(rawURI string, hostTarget terminal.HostTarget) (host, cle
 	if strings.HasPrefix(rest, "//") {
 		afterSlashes := rest[2:]
 		if strings.HasPrefix(afterSlashes, "//") {
-			// UNC URI form: file:////server/share/path
 			rawHost = ""
 			rawPath = afterSlashes
 		} else {
@@ -212,7 +209,6 @@ func NormalizeOSC7Path(rawURI string, hostTarget terminal.HostTarget) (host, cle
 }
 
 func normalizeDecodedOSC7Path(decoded string, hostTarget terminal.HostTarget) string {
-	// Collapse backslashes for uniform inspection before target-specific output.
 	slashPath := strings.ReplaceAll(decoded, `\`, "/")
 
 	if hostTarget == terminal.HostWSL {
@@ -228,7 +224,6 @@ func normalizeDecodedOSC7Path(decoded string, hostTarget terminal.HostTarget) st
 		return cleanPOSIXPath(slashPath)
 	}
 
-	// Windows drive path encoded in URI: /C:/Users/foo or /c:/ or /C:
 	if isURIDrivePath(slashPath) {
 		return formatWindowsDrivePath(slashPath[1:])
 	}
@@ -236,7 +231,6 @@ func normalizeDecodedOSC7Path(decoded string, hostTarget terminal.HostTarget) st
 		return formatWindowsDrivePath(slashPath)
 	}
 
-	// Windows UNC path: //server/share/dir
 	if strings.HasPrefix(slashPath, "//") && len(slashPath) > 2 && slashPath[2] != '/' {
 		trimmed := strings.TrimRight(slashPath[2:], "/")
 		parts := strings.Split(trimmed, "/")

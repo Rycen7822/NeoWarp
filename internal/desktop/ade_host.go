@@ -71,7 +71,7 @@ type ADEHostConfig struct {
 }
 
 // ADEDiagnostics reports the live overhead and activation state of all optional
-// ADE modules attached to the native desktop shell (ADE §1.3, §2.1, §12.1).
+// ADE modules attached to the native desktop shell.
 type ADEDiagnostics struct {
 	BasicModeClean     bool
 	OptionalProcesses  int
@@ -429,9 +429,6 @@ func (dh *DeclarativeHost) renderNativeChart(
 		})
 	}
 
-	// Fallback when caller mutated ViewController directly without going through
-	// DeclarativeHost.ApplyEnvelope: construct an ephemeral state in Untrack so
-	// reactive rendering stays clean.
 	var ephemeral *chart.ChartState
 	ui.Untrack(func() struct{} {
 		ephemeral = chart.NewChartState(rc.Tokens)
@@ -447,8 +444,7 @@ func (dh *DeclarativeHost) renderNativeChart(
 }
 
 // ADEHost manages all optional NeoWarp ADE modules strictly on-demand while
-// preserving the zero-overhead basic terminal startup invariant (ADE §1.3, §2.1,
-// §5, §8, §12.1).
+// preserving the zero-overhead basic terminal startup invariant.
 type ADEHost struct {
 	mu            sync.Mutex
 	cfg           ADEHostConfig
@@ -1008,8 +1004,6 @@ func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
 		}
 	}
 
-	// Safety net: if any plugin was activated directly on ExtensionHost(),
-	// drain and reset it so LiveProcessCount() and ActiveRuntimeRefs == 0.
 	if ext != nil {
 		for _, reg := range ext.Registry().List() {
 			st, err := ext.Status(reg.Manifest.ID)

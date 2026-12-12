@@ -140,7 +140,6 @@ func Panel(props Props) {
 			})
 		}
 
-		// Rust 0.2.0 "Recent projects" subheader with inline History & '+' icon buttons.
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
@@ -190,7 +189,6 @@ func Panel(props Props) {
 			})
 		})
 
-		// Error banner for unconfirmed identity / resume errors (never silently falls back).
 		ui.Show(func() bool { return state.Error.Get() != "" }, func() {
 			ui.Row().Role(ui.RoleAlert).Label("Resume error").Style(
 				s.Width(s.Fill),
@@ -380,7 +378,6 @@ func renderSessionRow(
 			s.Hover(s.Background(kit.Color(p.Surface2))),
 		)
 	})).Children(func() {
-		// Primary session click area -> exact resume action.
 		ui.Row().
 			Focusable().
 			Role(ui.RoleButton).

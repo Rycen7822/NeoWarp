@@ -183,8 +183,6 @@ func firstContentLine(content string) string {
 	return strings.TrimSuffix(line, "\r")
 }
 
-// firstPatchContentLine returns the first added or context line text inside a
-// unified diff patch so autogeneration headers on line 1 can be detected.
 func firstPatchContentLine(patch string) string {
 	inHunk := false
 	for _, raw := range strings.Split(patch, "\n") {
@@ -203,8 +201,6 @@ func firstPatchContentLine(patch string) string {
 	return ""
 }
 
-// patchLineMetrics scans patch body lines and returns the total hunk lines and
-// whether any content line exceeds maxCharsPerLine runes.
 func patchLineMetrics(patch string, maxCharsPerLine int) (hunkLines int, hasLongLine bool) {
 	inHunk := false
 	for _, raw := range strings.Split(patch, "\n") {

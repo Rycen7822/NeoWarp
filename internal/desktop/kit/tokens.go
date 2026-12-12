@@ -120,12 +120,10 @@ func TabBarHeight(ruler theme.LayoutRuler) float32 {
 	return float32(ResolveRuler(ruler).TabBarHeight)
 }
 
-// gapSmall returns the compact spacing unit derived from ControlRadius.
 func gapSmall(r theme.LayoutRuler) float32 {
 	return float32(r.ControlRadius)
 }
 
-// gapMedium returns the standard spacing unit derived from PanelRadius.
 func gapMedium(r theme.LayoutRuler) float32 {
 	return float32(r.PanelRadius)
 }

@@ -19,8 +19,6 @@ const (
 	testProcessQueryLimitedInfo = 0x1000
 )
 
-// TestPTYJobHelperProcess is a self-reexec helper used by
-// TestWindowsSessionJobSurvivesGUIDisconnectAndReapsOnCancel.
 func TestPTYJobHelperProcess(t *testing.T) {
 	role := os.Getenv("NEOWARP_PTY_JOB_HELPER")
 	if role == "" {
@@ -107,8 +105,6 @@ func TestWindowsSessionJobSurvivesGUIDisconnectAndReapsOnCancel(t *testing.T) {
 		t.Fatalf("runnerJob.AssignProcess: %v", err)
 	}
 
-	// Closing the simulated GUI Job Object reaps the GUI process while the
-	// persistent runner process in its independent Job Object MUST survive!
 	if err := guiJob.Close(); err != nil {
 		t.Fatalf("guiJob.Close: %v", err)
 	}
@@ -122,7 +118,6 @@ func TestWindowsSessionJobSurvivesGUIDisconnectAndReapsOnCancel(t *testing.T) {
 		t.Fatalf("runnerJob ActiveProcessCount = (%d, %v), want >= 1", cnt, err)
 	}
 
-	// Explicit cancellation terminates the persistent session's own Job Object cleanly.
 	if err := runnerJob.Terminate(1); err != nil {
 		t.Fatalf("runnerJob.Terminate: %v", err)
 	}

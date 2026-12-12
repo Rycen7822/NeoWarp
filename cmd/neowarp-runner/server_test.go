@@ -23,7 +23,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
 
-// TestHelperProcess serves as a portable child executable for job tests.
 func TestHelperProcess(t *testing.T) {
 	mode := os.Getenv("NEOWARP_TEST_HELPER")
 	if mode == "" {
@@ -123,14 +122,12 @@ func initTestRepo(t *testing.T) string {
 func TestRunnerHelloEnforcementAndCapabilities(t *testing.T) {
 	_, cm, _ := startTestPair(t, serverOptions{})
 
-	// Request before hello must be rejected.
 	err := cm.Call(context.Background(), runnerv1.MethodGitStatus, runnerv1.GitStatusParams{Root: "."}, nil)
 	var rpcErr *runnerv1.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != runnerv1.CodeInvalidRequest {
 		t.Fatalf("pre-hello call err = %v, want CodeInvalidRequest", err)
 	}
 
-	// Bad protocol version must fail with CodeVersion.
 	err = cm.Call(context.Background(), runnerv1.MethodHello, runnerv1.HelloParams{ProtocolVersion: 99}, nil)
 	if !errors.As(err, &rpcErr) || rpcErr.Code != runnerv1.CodeVersion {
 		t.Fatalf("bad version err = %v, want CodeVersion", err)
@@ -177,7 +174,6 @@ func TestWatchSharedRefCountCoalescingOverflowAndGitIgnore(t *testing.T) {
 		t.Fatalf("activeWatcherCount = %d, want 1 shared watcher", got)
 	}
 
-	// Write an ignored file and a tracked file.
 	if err := os.WriteFile(filepath.Join(dir, "skip.tmp"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +203,6 @@ func TestWatchSharedRefCountCoalescingOverflowAndGitIgnore(t *testing.T) {
 		}
 	}
 
-	// Git metadata change triggers GitChanged without leaking .git internals.
 	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/dev\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +217,6 @@ func TestWatchSharedRefCountCoalescingOverflowAndGitIgnore(t *testing.T) {
 		}
 	}
 
-	// Exceeding MaxCoalescedPaths (3) collapses batch into Full=true.
 	for i := range 6 {
 		name := fmt.Sprintf("burst_%d.txt", i)
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0o644); err != nil {
@@ -243,7 +237,6 @@ func TestWatchSharedRefCountCoalescingOverflowAndGitIgnore(t *testing.T) {
 		}
 	}
 
-	// Releasing first subscription keeps shared watcher active; last release stops it.
 	if err := sub1.Close(); err != nil {
 		t.Fatalf("sub1.Close: %v", err)
 	}
@@ -264,7 +257,6 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 	}
 	repo := initTestRepo(t)
 
-	// Modify tracked file, add staged file, add untracked file, add binary and oversized files.
 	if err := os.WriteFile(filepath.Join(repo, "src", "app.go"), []byte("package app\n\nvar V = 2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +277,6 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 	_, cm, cli := startTestPair(t, serverOptions{MaxReviewBytes: 1024})
 	doHello(t, cm)
 
-	// 1. fs.read with base + current over binary channel.
 	rc, err := cli.Read(context.Background(), workspace.ReviewRequest{
 		Root: repo,
 		Path: "src/app.go",
@@ -298,7 +289,6 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 		t.Fatalf("unexpected ReviewContents: %+v", rc)
 	}
 
-	// 2. Oversize and binary rejections.
 	if _, err := cli.Read(context.Background(), workspace.ReviewRequest{Root: repo, Path: "huge.txt"}); !errors.Is(err, workspace.ErrReviewTooLarge) {
 		t.Fatalf("oversize Read err = %v, want ErrReviewTooLarge", err)
 	}
@@ -306,7 +296,6 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 		t.Fatalf("binary Read err = %v, want ErrReviewBinary", err)
 	}
 
-	// 3. Traversal and git flag injection rejections.
 	if _, err := cli.Read(context.Background(), workspace.ReviewRequest{Root: repo, Path: "../secret.txt"}); err == nil {
 		t.Fatal("expected error for ../ traversal")
 	}
@@ -314,7 +303,6 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 		t.Fatal("expected error for leading-dash base spec")
 	}
 
-	// 4. git.status.
 	st, err := cli.Status(context.Background(), repo)
 	if err != nil {
 		t.Fatalf("Status: %v", err)
@@ -339,7 +327,6 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 		t.Fatalf("unexpected git status entries: %+v", st.Entries)
 	}
 
-	// 5. git.diff worktree.
 	diffs, err := cli.DiffWorktree(context.Background(), repo)
 	if err != nil {
 		t.Fatalf("DiffWorktree: %v", err)
@@ -348,7 +335,6 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 		t.Fatalf("expected >= 2 file diffs, got %d: %+v", len(diffs), diffs)
 	}
 
-	// 6. git.diff merge-base on a branch.
 	runGitCmd(t, repo, "checkout", "-b", "feature")
 	runGitCmd(t, repo, "add", "src/app.go")
 	runGitCmd(t, repo, "commit", "-m", "feature change")
@@ -372,7 +358,6 @@ func TestJobStartStdinEnvShellCancelAndIdempotency(t *testing.T) {
 	workDir := t.TempDir()
 	env := append(os.Environ(), "NEOWARP_TEST_HELPER=echo", "CUSTOM_VAR=hello-env")
 
-	// 1. Direct argv job (Shell: false) with stdin, custom env, cwd, and separate stderr.
 	h, err := cli.StartJob(context.Background(), "job-1", 1, runner.JobSpec{
 		OperationID: "op-1",
 		Argv:        []string{selfExe, "-test.run=^TestHelperProcess$"},
@@ -411,7 +396,6 @@ func TestJobStartStdinEnvShellCancelAndIdempotency(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", string(stderrBytes), "ERR:stderr-line")
 	}
 
-	// Idempotent replay with same OperationID + spec returns same PID without respawning.
 	var replay runnerv1.JobStartResult
 	err = cm.Call(context.Background(), runnerv1.MethodJobStart, runnerv1.JobStartParams{
 		JobID:       "job-1",
@@ -426,14 +410,12 @@ func TestJobStartStdinEnvShellCancelAndIdempotency(t *testing.T) {
 		t.Fatalf("idempotent replay = (%+v, %v), want pid=%d", replay, err, h.PID)
 	}
 
-	// Stale fence token must be rejected with CodeStaleFence.
 	err = cli.CancelJob(context.Background(), "job-1", 0)
 	var rpcErr *runnerv1.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != runnerv1.CodeStaleFence {
 		t.Fatalf("stale fence cancel err = %v, want CodeStaleFence", err)
 	}
 
-	// 2. Non-zero exit code.
 	hExit, err := cli.StartJob(context.Background(), "job-exit7", 1, runner.JobSpec{
 		OperationID: "op-exit7",
 		Argv:        []string{selfExe, "-test.run=^TestHelperProcess$"},
@@ -449,7 +431,6 @@ func TestJobStartStdinEnvShellCancelAndIdempotency(t *testing.T) {
 		t.Fatalf("exit7 event = %+v, want exit_code=7", evExit)
 	}
 
-	// 3. Explicit Shell: true job.
 	hShell, err := cli.StartJob(context.Background(), "job-shell", 1, runner.JobSpec{
 		OperationID: "op-shell",
 		Argv:        []string{"echo shell-ok"},
@@ -465,7 +446,6 @@ func TestJobStartStdinEnvShellCancelAndIdempotency(t *testing.T) {
 		t.Fatalf("shell job out=%q ev=%+v", string(shellOut), evShell)
 	}
 
-	// 4. Long-running job cancelled via job.cancel (process group cleanup).
 	hSleep, err := cli.StartJob(context.Background(), "job-sleep", 2, runner.JobSpec{
 		OperationID: "op-sleep",
 		Argv:        []string{selfExe, "-test.run=^TestHelperProcess$"},
@@ -512,7 +492,6 @@ func TestWatchDirectoryScopeAndDiffTruncation(t *testing.T) {
 	})
 	doHello(t, cm)
 
-	// Diff exceeding MaxReviewBytes must truncate cleanly rather than hanging or OOMing.
 	diffs, err := cli.DiffWorktree(context.Background(), repo)
 	if err != nil {
 		t.Fatalf("DiffWorktree truncated: %v", err)
@@ -521,7 +500,6 @@ func TestWatchDirectoryScopeAndDiffTruncation(t *testing.T) {
 		t.Fatalf("expected Truncated=true on oversize diff, got %+v", diffs)
 	}
 
-	// Directory scope reports direct children and ignores nested subdirectory writes.
 	dir := t.TempDir()
 	nested := filepath.Join(dir, "sub")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
@@ -597,7 +575,6 @@ func TestServeSubprocessStdioProtocolOnly(t *testing.T) {
 		t.Fatalf("subprocess git.status = (%+v, %v), want branch main", st, err)
 	}
 
-	// Closing stdin requests clean runner exit with code 0.
 	_ = cm.Close()
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("subprocess exit err = %v (stderr: %s)", err, stderr.String())
@@ -655,7 +632,6 @@ func TestFailedJobStartRetryDoesNotReturnFakeSuccess(t *testing.T) {
 		t.Fatalf("JobStatus(job-missing) = (%+v, %v), want state=failed", st, err)
 	}
 
-	// Retrying job.start with the same OperationID + JobID must NOT return fake PID=0 success.
 	var replay runnerv1.JobStartResult
 	err = cm.Call(context.Background(), runnerv1.MethodJobStart, runnerv1.JobStartParams{
 		JobID:       "job-missing",
@@ -670,7 +646,6 @@ func TestFailedJobStartRetryDoesNotReturnFakeSuccess(t *testing.T) {
 }
 
 func TestFallbackWatcherImmediateWriteAndDirectoryScope(t *testing.T) {
-	// Repeat to catch any race between watcher start returning and immediate writes.
 	for iter := range 5 {
 		dir := t.TempDir()
 		nested := filepath.Join(dir, "sub")
@@ -706,7 +681,6 @@ func TestFallbackWatcherImmediateWriteAndDirectoryScope(t *testing.T) {
 			t.Fatalf("iter %d timed out waiting for immediate top.txt write", iter)
 		}
 
-		// Nested-only writes inside sub must not trigger spurious directory events.
 		if err := os.WriteFile(filepath.Join(nested, "deep2.txt"), []byte("deep2"), 0o644); err != nil {
 			_ = w.Close()
 			t.Fatal(err)
@@ -718,7 +692,6 @@ func TestFallbackWatcherImmediateWriteAndDirectoryScope(t *testing.T) {
 		case <-time.After(60 * time.Millisecond):
 		}
 
-		// Direct child directory creation and file removal must be reported.
 		if err := os.Mkdir(filepath.Join(dir, "sub2"), 0o755); err != nil {
 			_ = w.Close()
 			t.Fatal(err)
@@ -810,7 +783,6 @@ func TestFallbackWatcherRepositoryGitRefsIgnoreOverflowAndSymlink(t *testing.T) 
 		}
 	}
 
-	// Overflow detection when file count exceeds maxDirs*4 (1*4 = 4).
 	ovDir := t.TempDir()
 	ow, err := startFallbackWatcher(ovDir, workspace.WatchRepository, nil, 1, 15*time.Millisecond)
 	if err != nil {

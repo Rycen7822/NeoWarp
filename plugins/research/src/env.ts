@@ -67,7 +67,6 @@ export async function collectEnvFingerprint(
   const envVars = options.envVars ?? process.env;
   const pythonBin = options.interpreterPath ?? "python";
 
-  // 1. Resolve exact interpreter path.
   let resolvedInterpreter = pythonBin;
   const interpRes = await exec(
     [pythonBin, "-c", "import sys; print(sys.executable)"],
@@ -77,7 +76,6 @@ export async function collectEnvFingerprint(
     resolvedInterpreter = interpRes.stdout.trim().split(/\r?\n/)[0]!.trim();
   }
 
-  // 2. Detect virtual env or conda env.
   const condaEnv = envVars["CONDA_DEFAULT_ENV"] ?? envVars["CONDA_PREFIX"];
   const virtualEnv = envVars["VIRTUAL_ENV"];
   const venvOrConda = condaEnv
@@ -86,7 +84,6 @@ export async function collectEnvFingerprint(
       ? `venv:${virtualEnv}`
       : undefined;
 
-  // 3. Collect package freeze via conda export or pip freeze hook.
   const mode = options.packageManager ?? "auto";
   let freezeOutput = "";
   const preferConda = mode === "conda" || (mode === "auto" && condaEnv !== undefined);
@@ -118,7 +115,6 @@ export async function collectEnvFingerprint(
     .join("\n");
   const packagesFreezeHash = sha256Hex(normalizedFreeze);
 
-  // 4. Probe GPU driver & CUDA via nvidia-smi.
   let driverVersion: string | undefined;
   let cudaVersion: string | undefined;
   let cudnnVersion: string | undefined;
@@ -130,7 +126,6 @@ export async function collectEnvFingerprint(
     cudaVersion = parsed.cudaVersion;
   }
 
-  // 5. Probe CUDA / cuDNN versions via Python runtime hook if available.
   const cudnnProbe = await exec(
     [
       resolvedInterpreter,
@@ -156,7 +151,6 @@ export async function collectEnvFingerprint(
         cudnnVersion = parsed.cudnn.trim();
       }
     } catch {
-      // Non-JSON output is ignored cleanly.
     }
   }
 

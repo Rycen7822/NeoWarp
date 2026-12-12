@@ -33,10 +33,6 @@ func parseProcStat(data []byte) (state byte, startTime uint64, ok bool) {
 	return rest[0][0], st, true
 }
 
-// parseDarwinKinfoProc extracts a live ProcessIdentity from the Darwin
-// kinfo_proc fields returned by kern.proc.pid. Zombie processes (SZOMB) are
-// reported as not alive; live processes with a valid P_starttime return
-// microsecond-resolution nanoseconds since the Unix epoch.
 func parseDarwinKinfoProc(
 	wantPID int,
 	procPID int32,

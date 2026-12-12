@@ -252,8 +252,6 @@ func (ms *MirrorStream) Dropped() uint64 {
 	return ms.dropped
 }
 
-// push enqueues f without blocking RPCClient.readLoop so a slow stream can
-// never stall Channel 0 JSON-RPC traffic or sibling session channels.
 func (ms *MirrorStream) push(f WireMirrorFrame) {
 	ms.mu.Lock()
 	if ms.closed {
@@ -262,11 +260,9 @@ func (ms *MirrorStream) push(f WireMirrorFrame) {
 	}
 	if len(ms.queue) >= ms.maxBuf {
 		if f.Header.Full && f.Header.Sequence == 0 {
-			// Fresh epoch Full resync supersedes all stale buffered frames.
 			ms.dropped += uint64(len(ms.queue))
 			ms.queue = []WireMirrorFrame{f}
 		} else {
-			// Evict oldest frame to remain bounded and non-blocking.
 			ms.queue[0] = WireMirrorFrame{}
 			ms.queue = append(ms.queue[1:], f)
 			ms.dropped++
@@ -362,7 +358,6 @@ func (c *RPCClient) readLoop() {
 }
 
 func (c *RPCClient) handleControl(payload []byte) {
-	// Distinguish responses (no "method") from server notifications ("method" set).
 	var probe struct {
 		Method string `json:"method"`
 	}

@@ -37,7 +37,7 @@ func (s GoalState) IsTerminal() bool {
 var ErrInvalidGoal = errors.New("domain: invalid goal")
 
 // BudgetLimits defines the four hard cost limits enforced by the resource
-// broker (ADE §7.2). Any non-zero limit that is reached suspends the goal for
+// broker. Any non-zero limit that is reached suspends the goal for
 // approval.
 type BudgetLimits struct {
 	CostUSDBudget     float64 `json:"cost_usd_budget,omitempty"`
@@ -90,7 +90,7 @@ func (b BudgetLimits) Exceeded(u BudgetUsage) (string, bool) {
 }
 
 // Goal is a durable automation or research objective persisted in neowarpd
-// (ADE §7.1, §7.4).
+// .
 type Goal struct {
 	GoalID             string       `json:"goal_id"`
 	WorkspaceID        string       `json:"workspace_id"`

@@ -89,7 +89,6 @@ func TestWSLProbeUTF16AndLocalizedFallback(t *testing.T) {
 			if err != nil || st != runner.DistroUnknown {
 				t.Fatalf("Missing = (%q, %v), want unknown", st, err)
 			}
-			// Never runs --shutdown or --terminate.
 			for _, call := range fake.calls {
 				joined := strings.Join(call, " ")
 				if strings.Contains(joined, "shutdown") || strings.Contains(joined, "terminate") {
@@ -99,7 +98,6 @@ func TestWSLProbeUTF16AndLocalizedFallback(t *testing.T) {
 		})
 	}
 
-	// Localized Windows output fallback via --list --running --quiet and --list --quiet.
 	localized := "  NAME      STATE   VERSION\r\n* Ubuntu    运行中  2\r\n  Debian    已停止  2\r\n"
 	fakeLoc := &fakeCmdRunner{
 		outputs: map[string][]byte{
@@ -209,7 +207,6 @@ func TestContentHashDeployerExt4AndCleanup(t *testing.T) {
 		t.Fatal("expected AutoCleanup to remove unreferenced old version")
 	}
 
-	// Second deploy hits fast check path without re-streaming binary.
 	callsBefore := len(fake.calls)
 	gotPath2, err := dep.Deploy(context.Background(), "Ubuntu")
 	if err != nil || gotPath2 != wantPath {
@@ -221,7 +218,6 @@ func TestContentHashDeployerExt4AndCleanup(t *testing.T) {
 		}
 	}
 
-	// Refuse /mnt/ DrvFs execution paths!
 	if err := ValidateExt4RunnerPath("/mnt/c/Users/me/.cache/neowarp/bin/"+wantTag+"/neowarp-runner", wantTag); !errors.Is(err, ErrForbiddenDrvFS) {
 		t.Fatalf("ValidateExt4RunnerPath(/mnt/...) = %v, want ErrForbiddenDrvFS", err)
 	}
@@ -251,7 +247,6 @@ func TestStageLocalCacheAtomicAndCleanup(t *testing.T) {
 	}
 	tag3, _ := v3.Tag()
 
-	// Keep tag3 and pretend p2 is currently executed by a running process; only v1 should be cleaned up.
 	removed, err := CleanupLocalCache(home, []string{tag3}, []string{p2})
 	if err != nil {
 		t.Fatalf("CleanupLocalCache: %v", err)
@@ -376,7 +371,6 @@ func TestSupervisorRefCountSharingAndLossClassification(t *testing.T) {
 	})
 	defer sup.Close()
 
-	// Two leases share one runner process and increment refcount.
 	l1, err := sup.Acquire(context.Background(), "Ubuntu")
 	if err != nil {
 		t.Fatalf("Acquire 1: %v", err)
@@ -397,7 +391,6 @@ func TestSupervisorRefCountSharingAndLossClassification(t *testing.T) {
 	firstProc := launcher.lastProc
 	launcher.mu.Unlock()
 
-	// Case 1: Runner crashes while distro is Running -> LossRunnerExited -> automatic restart!
 	firstProc.crash()
 	waitForState(t, events, StateReconnecting, 2*time.Second)
 	waitForState(t, events, StateConnected, 2*time.Second)
@@ -413,7 +406,6 @@ func TestSupervisorRefCountSharingAndLossClassification(t *testing.T) {
 		t.Fatalf("lastLoss = %v, want LossRunnerExited", cause)
 	}
 
-	// Case 2: Distro stops (vmIdleTimeout / wsl --shutdown) -> LossVMStopped -> NO retry loop!
 	probe.mu.Lock()
 	probe.state = runner.DistroStopped
 	probe.calls = 0
@@ -439,7 +431,6 @@ func TestSupervisorRefCountSharingAndLossClassification(t *testing.T) {
 		t.Fatalf("Lease.Mux while stopped = %v, want ErrVMStopped", err)
 	}
 
-	// Explicit Reconnect succeeds once distro is running again.
 	probe.mu.Lock()
 	probe.state = runner.DistroRunning
 	probe.mu.Unlock()
@@ -450,7 +441,6 @@ func TestSupervisorRefCountSharingAndLossClassification(t *testing.T) {
 		t.Fatalf("State after Reconnect = %s, want connected", st)
 	}
 
-	// Releasing first lease keeps runner alive; releasing last lease shuts down cleanly.
 	if err := l1.Release(); err != nil {
 		t.Fatalf("l1.Release: %v", err)
 	}
@@ -508,7 +498,6 @@ func TestClientJobExitedUnblocksOnMuxDisconnect(t *testing.T) {
 	}
 	defer h.Output.Close()
 
-	// Drop the runner transport abruptly without ever sending job.exited.
 	_ = serverMux.Close()
 
 	select {
@@ -523,7 +512,6 @@ func TestClientJobExitedUnblocksOnMuxDisconnect(t *testing.T) {
 		t.Fatal("<-h.Exited deadlocked after mux disconnect")
 	}
 
-	// Ensure Exited channel is closed after delivering JobLost.
 	select {
 	case _, ok := <-h.Exited:
 		if ok {
@@ -533,7 +521,6 @@ func TestClientJobExitedUnblocksOnMuxDisconnect(t *testing.T) {
 		t.Fatal("Exited channel not closed after JobLost")
 	}
 
-	// Late StartJob after disconnect must fail immediately rather than registering a leaked waiter.
 	if _, err := cli.StartJob(context.Background(), "job-late", 1, runner.JobSpec{
 		OperationID: "op-late",
 		Argv:        []string{"echo", "hi"},

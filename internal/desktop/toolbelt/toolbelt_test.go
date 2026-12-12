@@ -99,7 +99,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 	}, 900, 600)
 	tt.Frame()
 
-	// 1. Inactive by default: Toolbelt unmounted, terminal owns full 600px height.
 	if _, visible := tt.Find("CLI toolbelt"); visible {
 		t.Fatal("toolbelt must not mount when no CLI agent is active")
 	}
@@ -108,13 +107,11 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("inactive terminal rect = %+v (ok=%v), want full height 600", termRect, ok)
 	}
 
-	// Ctrl+G when no CLI agent is active must stay cleanly hidden.
 	tt.Key(ui.Ctrl, ui.KeyG)
 	if _, visible := tt.Find("CLI toolbelt"); visible {
 		t.Fatal("Ctrl+G must not mount toolbelt without an active CLI agent")
 	}
 
-	// 2. Detecting a non-agent shell command keeps toolbelt hidden.
 	if st.DetectCommand("git status", domain.ShellBash, domain.Host{}, "/repo") {
 		t.Fatal("git status must not activate CLI agent toolbelt")
 	}
@@ -123,7 +120,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatal("toolbelt activated for non-agent command")
 	}
 
-	// 3. Detecting an external CLI agent activates the 34px bottom toolbelt bar.
 	if !st.DetectCommand("codex -m o3", domain.ShellBash, domain.Host{}, "/repo") {
 		t.Fatal("codex must activate CLI agent toolbelt")
 	}
@@ -143,7 +139,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("active toolbelt should occupy bottom bar space, terminal H=%v", activeTermRect.H)
 	}
 
-	// 4. Ctrl+G opens multiline native ui/editor Rich Input drawer.
 	tt.Key(ui.Ctrl, ui.KeyG)
 	if _, drawerOpen := tt.Find("Rich Input drawer"); !drawerOpen {
 		t.Fatal("Ctrl+G did not open Rich Input drawer")
@@ -156,7 +151,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("open Rich Input drawer should shrink terminal area: %v vs %v", drawerTermRect.H, activeTermRect.H)
 	}
 
-	// 5. Draft multiline prompt and send via Send button.
 	multiline := "First line of prompt\nSecond line with details"
 	st.SetDraftText(multiline)
 	tt.Frame()
@@ -170,7 +164,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("draft not cleared after send: %q", st.DraftText())
 	}
 
-	// Empty draft must NOT invoke OnSend.
 	if err := tt.Click("Send"); err != nil {
 		t.Fatalf("click Send empty: %v", err)
 	}
@@ -178,7 +171,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("empty draft unexpectedly triggered OnSend: %q", sent)
 	}
 
-	// 6. Type in native ui/editor and send via Ctrl+Enter shortcut.
 	if err := tt.Click("Rich input draft"); err != nil {
 		t.Fatalf("click Rich input draft: %v", err)
 	}
@@ -193,7 +185,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("Ctrl+Enter sent = %q, want Line A\\nLine B", sent)
 	}
 
-	// 7. Escape closes Rich Input drawer and fires OnFocusTerminal.
 	tt.Key(0, ui.KeyEscape)
 	if _, drawerOpen := tt.Find("Rich Input drawer"); drawerOpen {
 		t.Fatal("Escape did not close Rich Input drawer")
@@ -202,7 +193,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("focusReturns = %d, want 1", focusReturns)
 	}
 
-	// 8. Deactivating CLI agent unmounts toolbelt and reclaims full 600px height!
 	st.Deactivate()
 	tt.Frame()
 	if _, visible := tt.Find("CLI toolbelt"); visible {
@@ -213,7 +203,6 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatalf("reclaimed terminal height = %v, want full 600", reclaimedRect.H)
 	}
 
-	// 9. Reactivating with another CLI provider (Pi) works cleanly with toggle/clear/close buttons.
 	if !st.DetectCommand("pi --session abc", domain.ShellZsh, domain.Host{Distro: "Ubuntu"}, "/home/me/app") {
 		t.Fatal("pi must activate CLI agent toolbelt")
 	}
@@ -269,7 +258,6 @@ func TestToolbeltGitBranchAndDirtyStatusBar(t *testing.T) {
 		t.Fatalf("expected Claude Code + main + Clean, texts=%v", tt.Texts())
 	}
 
-	// Update to dirty branch with ahead/behind counts.
 	st.SetGitStatus(workspace.RepoStatus{
 		Branch: "feat/p1b-sessions",
 		Ahead:  2,
@@ -292,7 +280,6 @@ func TestToolbeltGitBranchAndDirtyStatusBar(t *testing.T) {
 		t.Fatalf("reviewClicks = %d, want 1", reviewClicks)
 	}
 
-	// Clearing Git status hides the Git status chip cleanly.
 	st.ClearGitStatus()
 	tt.Frame()
 	if _, ok := tt.Find("Git status"); ok {

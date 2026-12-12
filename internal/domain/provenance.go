@@ -9,23 +9,6 @@ import (
 	"time"
 )
 
-// This file freezes the P4 immutable research provenance and literature/evidence
-// graph contracts linking:
-//
-//	ResearchQuestion -> Hypothesis -> ExperimentSpec -> Run -> Metrics/Artifacts -> Conclusion
-//
-// Types in this file use Provenance* record names so they compose cleanly with
-// the core Vibe Research entity types in research.go inside package domain.
-//
-// Core invariants enforced by this contract:
-//  1. Provenance nodes and links are append-only and immutable once recorded.
-//  2. New discoveries MUST open a child/new Hypothesis rather than mutating an
-//     existing Hypothesis's acceptance criteria.
-//  3. Failed, negative, and interrupted runs are preserved permanently.
-//  4. ExperimentalObservation and ModelInterpretation are strictly separated
-//     typed fields; interpretations must reference explicit observations.
-//  5. Literature and internal evidence links are indexed bidirectionally.
-
 // Provenance contract errors.
 var (
 	ErrInvalidProvenance              = errors.New("domain: invalid provenance record")
@@ -1003,7 +986,6 @@ func (g *ProvenanceGraph) TraceConclusion(conclusionID string) (ProvenanceTrace,
 	}
 	q := g.questions[c.QuestionID]
 
-	// Walk hypothesis lineage from leaf to root, then reverse.
 	var chain []ProvenanceHypothesis
 	curID := c.HypothesisID
 	for curID != "" {

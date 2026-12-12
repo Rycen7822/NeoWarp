@@ -179,7 +179,6 @@ func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 	tt := ui.NewTester(sh.View, 1280, 800)
 	tt.Frame()
 
-	// Default launch aligns with Rust 0.2.0: full-width terminal, sidebar closed, zero debug buttons.
 	if sh.Mode() != ModeTerminal {
 		t.Fatalf("initial mode = %q, want %q", sh.Mode(), ModeTerminal)
 	}
@@ -195,8 +194,6 @@ func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 		}
 	}
 
-	// Verify real terminal monospace cell metrics using registered Hack font (no double-wide ASCII stretch).
-	// On a 1280px window with 16px Hack monospace font (~9.6px cell width), cols must be >= 110 (not ~60).
 	cols, rows := sh.Terminal().Size()
 	t.Logf("terminal grid (1280x800, Hack 16px): cols=%d rows=%d estCellW=%.2fpx",
 		cols, rows, 1280.0/float64(max(cols, 1)))
@@ -205,7 +202,6 @@ func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 			cols, 1280.0/float64(max(cols, 1)))
 	}
 
-	// Sidebar toggle icon opens left sidebar with single 34px header; clicking again closes.
 	if err := tt.Click("Toggle Sidebar"); err != nil {
 		t.Fatalf("click Toggle Sidebar: %v", err)
 	}
@@ -221,7 +217,6 @@ func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 		t.Fatal("expected Close sidebar to collapse left sidebar")
 	}
 
-	// New Tab Menu chevron opens popover cleanly and closes on dismiss.
 	if err := tt.Click("New Tab Menu"); err != nil {
 		t.Fatalf("click New Tab Menu: %v", err)
 	}
@@ -234,7 +229,6 @@ func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Settings gear opens native Settings tab in tab bar and closes cleanly.
 	if err := tt.Click("Open Settings"); err != nil {
 		t.Fatalf("click Open Settings: %v", err)
 	}
@@ -253,7 +247,6 @@ func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 		t.Fatal("expected Settings tab closed")
 	}
 
-	// Programmatic mode & diff switching still works cleanly.
 	sh.SetInspector(PaneDiff)
 	sh.SetMode(ModeSplit)
 	tt.Frame()
@@ -291,7 +284,6 @@ func TestShellFindBarTerminalSearchLifecycle(t *testing.T) {
 	sh.Terminal().Feed([]byte(out.String()))
 	tt.Frame()
 
-	// Open FindBar with Cmd/Ctrl+F.
 	if err := tt.Focus("Terminal"); err != nil {
 		t.Fatalf("focus Terminal: %v", err)
 	}
@@ -301,7 +293,6 @@ func TestShellFindBarTerminalSearchLifecycle(t *testing.T) {
 		t.Fatal("FindBar did not open on Cmd/Ctrl+F")
 	}
 
-	// Type search query into focused kit.FindBar input and settle search.
 	tt.Type("needle")
 	for range 40 {
 		tt.Frame()
@@ -364,7 +355,6 @@ func TestShellFindBarTerminalSearchLifecycle(t *testing.T) {
 		t.Fatalf("after Shift+F3, Selected = %d, want 1", got)
 	}
 
-	// Non-matching query displays "0/0".
 	sh.SetFindQuery("definitely-not-present-token")
 	for range 20 {
 		tt.Frame()
@@ -440,7 +430,6 @@ func TestShellP1aTabsSplitsPaletteThemeLocaleConfigAndDiag(t *testing.T) {
 	tt := ui.NewTester(sh.View, 1280, 720)
 	tt.Frame()
 
-	// 1. Multi-tab open, split, close, and undo-close inside Shell.
 	tab2, err := sh.NewTab(ctx)
 	if err != nil {
 		t.Fatalf("NewTab: %v", err)
@@ -468,7 +457,6 @@ func TestShellP1aTabsSplitsPaletteThemeLocaleConfigAndDiag(t *testing.T) {
 		t.Fatalf("tabs after undo-close = %d, want 2", got)
 	}
 
-	// 2. CommandPalette opens and executes theme & locale switch cleanly.
 	sh.OpenCommandPalette()
 	tt.Frame()
 	if !sh.CommandPaletteOpen() {
@@ -489,7 +477,6 @@ func TestShellP1aTabsSplitsPaletteThemeLocaleConfigAndDiag(t *testing.T) {
 		t.Fatalf("locale = %q, want %q", got, config.LocaleZhCN)
 	}
 
-	// 3. PrepareLaunchSpec wires native OpenSSH and WSL bootstrap cleanly.
 	sshSpec, err := sh.PrepareLaunchSpec(ctx, termcontract.SessionLaunchSpec{
 		SSH: &termcontract.SSHSpec{Host: "prod.example.com", User: "alice", Port: 2222},
 	})
@@ -515,7 +502,6 @@ func TestShellP1aTabsSplitsPaletteThemeLocaleConfigAndDiag(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 
-	// 4. Closing shell persists layout.json + settings.json; reopening restores dormant tabs.
 	if err := sh.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -539,7 +525,6 @@ func TestShellP1aTabsSplitsPaletteThemeLocaleConfigAndDiag(t *testing.T) {
 	if got := sh2.Workspace().CreatedTerminalCount(); got != 1 {
 		t.Fatalf("CreatedTerminalCount = %d, want 1 (inactive restored tab must stay dormant)", got)
 	}
-	// Activating the dormant restored tab materializes its terminal on demand.
 	restoredTabs := sh2.Workspace().Tabs()
 	otherID := restoredTabs[0].ID
 	if otherID == sh2.Workspace().ActiveTabID() {
@@ -552,7 +537,6 @@ func TestShellP1aTabsSplitsPaletteThemeLocaleConfigAndDiag(t *testing.T) {
 		t.Fatalf("CreatedTerminalCount after activating dormant tab = %d, want 2", got)
 	}
 
-	// 5. RecoverPanic writes sanitized crash JSON report without leaking secrets.
 	secret := "sk-proj-neowarp-panic-canary-1234567890"
 	func() {
 		defer func() {
@@ -600,7 +584,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	dataDir := t.TempDir()
 	repoDir := t.TempDir()
 
-	// Initialize a tiny real git repo with one tracked modified file.
 	runGitForShellTest(t, repoDir, "init")
 	runGitForShellTest(t, repoDir, "config", "user.email", "test@neowarp.dev")
 	runGitForShellTest(t, repoDir, "config", "user.name", "NeoWarp Test")
@@ -644,7 +627,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 		t.Fatalf("NewShell: %v", err)
 	}
 
-	// 1. Base startup spawns ZERO background LSP / WSL / persistent PTY processes.
 	if got := sh.LSPManager().ActiveCount(); got != 0 {
 		t.Fatalf("startup LSP ActiveCount = %d, want 0", got)
 	}
@@ -658,7 +640,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	tt := ui.NewTester(sh.View, 1440, 800)
 	tt.Frame()
 
-	// 2. Shared left ResizableSidebar toggles Files & Projects preserving width.
 	sh.OpenLeftPane(LeftFiles)
 	sh.LeftSidebarState().Width.Set(360)
 	tt.Frame()
@@ -672,7 +653,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 			sh.LeftPane(), sh.LeftSidebarState().CurrentWidth())
 	}
 
-	// 3. 0.2.0 read-only one-way session import populates Projects without modifying source.
 	legacyDir := t.TempDir()
 	legacyPath := filepath.Join(legacyDir, "project_sessions.json")
 	legacyJSON := `{"manual_order":false,"projects":[{"id":"p1","directory":` + `"` +
@@ -700,7 +680,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	}
 	tt.Frame()
 
-	// 4. Terminal link left-click opens right Preview; Ctrl/Cmd+Click opens external app safely.
 	act, err := sh.HandleTerminalLink(ctx, "hello.go:2:1", repoDir, 0)
 	if err != nil || act != preview.ActionOpenPreview {
 		t.Fatalf("HandleTerminalLink(left) = (%v, %v), want ActionOpenPreview", act, err)
@@ -716,7 +695,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 		t.Fatalf("HandleTerminalLink(Cmd+Click) = (%v, %v, opened=%d)", actExt, err, len(externalOpened))
 	}
 
-	// 5. Dual-View Git Review refreshes WorktreeTruth and keeps ToolClaimedEdits isolated.
 	if err := sh.RefreshGitReview(ctx); err != nil {
 		t.Fatalf("RefreshGitReview: %v", err)
 	}
@@ -737,7 +715,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	sh.ReviewState().SetViewMode(review.ViewToolClaimedEdits)
 	tt.Frame()
 
-	// 6. On-demand CLI Toolbelt activates, opens Rich Input, sends draft, and reclaims height.
 	sh.ToolbeltState().Activate(toolbelt.AgentSession{
 		Provider: domain.ProviderCodex,
 		Title:    "Codex CLI",
@@ -764,7 +741,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 
-	// 7. Closing persists SidebarOpen + SidebarWidth into layout.json; reopening restores them.
 	if err := sh.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -810,7 +786,6 @@ func TestShellWarpInputModePersistenceAndThemeRemount(t *testing.T) {
 		t.Fatal("expected Warp bottom input dock on default shell launch")
 	}
 
-	// Switch theme (triggers chrome rebuild) and verify OSC 7 still updates activeCWD.
 	if err := sh.SetTheme(config.ThemeRef{ID: theme.LightThemeID}); err != nil {
 		t.Fatalf("SetTheme(light): %v", err)
 	}
@@ -822,7 +797,6 @@ func TestShellWarpInputModePersistenceAndThemeRemount(t *testing.T) {
 		t.Fatalf("ActivePaneCWD after theme remount = %q, want %q", got, newDir)
 	}
 
-	// Switch InputMode to Shell (PS1), close, reopen, and verify persistence.
 	sh.SetInputMode(config.InputModeShell)
 	tt.Frame()
 	if tt.HasText("Warp input " + paneID) {

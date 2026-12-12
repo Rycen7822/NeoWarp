@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Protocol version and bounded control-plane limits (ADE §5.1, §9.3).
+// Protocol version and bounded control-plane limits.
 const (
 	JSONRPCVersion = "2.0"
 	APIVersion     = "1"

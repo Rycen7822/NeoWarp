@@ -20,12 +20,11 @@ import (
 	"sync"
 )
 
-// Cache file binary framing constants.
 const (
 	cacheMagic     = "NWTIDX01"
 	cacheVersion   = uint32(1)
-	headerBytes    = 8 + 4 + 4 + 4 // magic + version + payloadLen + crc32
-	maxCacheBytes  = 256 << 20     // 256 MiB safety bound for cache decode
+	headerBytes    = 8 + 4 + 4 + 4
+	maxCacheBytes  = 256 << 20
 	maxPostingList = 1_000_000
 )
 
@@ -281,7 +280,6 @@ func (idx *Index) Search(
 			maxPerFile,
 		)
 		if err != nil {
-			// File may have been deleted or become binary concurrently; skip cleanly.
 			continue
 		}
 		for _, m := range fileMatches {
@@ -309,7 +307,6 @@ func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (Build
 		return BuildStats{}, err
 	}
 
-	// If not yet in memory, attempt loading from cache file first.
 	if !idx.loaded {
 		files, postings, err := readCacheFile(idx.cachePath, idx.root)
 		switch {
@@ -343,18 +340,15 @@ func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (Build
 			return idx.rebuildLocked(ctx, false)
 
 		case errors.Is(err, ErrCorruptCache):
-			// Corrupt cache file MUST be safely deleted and rebuilt on demand.
 			_ = os.Remove(idx.cachePath)
 			return idx.rebuildLocked(ctx, true)
 
 		default:
-			// Unexpected read failure: remove cache and rebuild cleanly.
 			_ = os.Remove(idx.cachePath)
 			return idx.rebuildLocked(ctx, true)
 		}
 	}
 
-	// Already loaded in memory; verify disk cache wasn't corrupted or workspace changed.
 	if _, statErr := os.Stat(idx.cachePath); errors.Is(statErr, os.ErrNotExist) {
 		return idx.rebuildLocked(ctx, false)
 	}
@@ -380,9 +374,6 @@ func (idx *Index) isManifestFreshLocked(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// Walked candidates may include binary files that were skipped during build,
-	// so compare every indexed file still existing with identical size/mtime AND
-	// ensure no new non-binary file appeared.
 	byPath := make(map[string]IndexedFile, len(idx.files))
 	for _, f := range idx.files {
 		byPath[f.RelPath] = f
@@ -399,7 +390,6 @@ func (idx *Index) isManifestFreshLocked(ctx context.Context) (bool, error) {
 			seenIndexed++
 			continue
 		}
-		// New file not in index: check if it is text (non-binary); if text, stale.
 		data, readErr := readBoundedFile(filepath.Join(idx.root, filepath.FromSlash(cand.RelPath)), binarySniffBytes)
 		if readErr == nil && !isBinaryData(data) {
 			return false, nil
@@ -517,7 +507,6 @@ func (idx *Index) collectCandidateEntries(
 			return nil
 		}
 
-		// Skip symlinks and non-regular files to avoid cycles and special devices.
 		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
 			return nil
 		}
@@ -555,7 +544,6 @@ func (idx *Index) candidateFilePathsLocked(query string) []string {
 	lower := strings.ToLower(query)
 	qBytes := []byte(lower)
 
-	// Short queries (< 3 bytes) cannot use trigrams; fall back to scanning all indexed files.
 	if len(qBytes) < 3 {
 		out := make([]string, len(idx.files))
 		for i, f := range idx.files {
@@ -582,7 +570,6 @@ func (idx *Index) candidateFilePathsLocked(query string) []string {
 		return nil
 	}
 
-	// Intersect from smallest posting list first for optimal narrowing.
 	sort.Slice(lists, func(i, j int) bool {
 		return len(lists[i]) < len(lists[j])
 	})
@@ -670,7 +657,6 @@ func scanFileMatches(
 
 	var matches []Match
 	scanner := bufio.NewScanner(bytes.NewReader(data))
-	// Allow long lines up to maxFileBytes.
 	bufSize := min(int(maxFileBytes)+1, 64*1024)
 	scanner.Buffer(make([]byte, bufSize), int(maxFileBytes)+1)
 	lineNo := 0

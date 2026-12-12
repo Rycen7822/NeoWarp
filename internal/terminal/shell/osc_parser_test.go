@@ -206,15 +206,11 @@ func TestOSCParserAbortOversizeAndResetRecovery(t *testing.T) {
 		OnOSC133: func(ev terminal.OSC133Event) { osc133 = append(osc133, ev) },
 	}
 
-	// 1. Aborted sequence via CAN (0x18), followed by valid OSC 133;A.
 	p.Feed([]byte("\x1b]7;file://host/aborted\x18\x1b]133;A\x07"), hooks)
-	// 2. Oversized OSC 7 dropped safely, followed by valid OSC 7 within limit.
 	p.Feed([]byte("\x1b]7;file://host/"+strings.Repeat("a", 64)+"\x07\x1b]7;file://h/ok\x07"), hooks)
-	// 3. Partial sequence cleared by Reset(), followed by valid OSC 133;C.
 	p.Feed([]byte("\x1b]133;D;9"), hooks)
 	p.Reset()
 	p.Feed([]byte("\x1b]133;C\x07"), hooks)
-	// 4. Nil hooks must not panic.
 	p.Feed([]byte("\x1b]7;file://h/ok\x07\x1b]133;D;0\x07\x1b]0;title\x07"), terminal.ShellIntegrationHooks{})
 
 	if len(osc7) != 1 || osc7[0].Path != "/ok" {

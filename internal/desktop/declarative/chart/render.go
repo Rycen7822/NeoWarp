@@ -414,7 +414,6 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 		paintVectorChart(p, box, layout, hover)
 	})
 
-	// Render tabular axis summaries and live hover tooltip card below plot.
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
@@ -526,7 +525,6 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 	ox, oy := box.X, box.Y
 	plot := layout.PlotRect
 
-	// 1. Grid lines along Y and X ticks.
 	gridCol := kit.Color(layout.Colors.GridLine)
 	for _, tk := range layout.YAxis.Ticks {
 		p.Line(ox+plot.X, oy+tk.Pos, ox+plot.X+plot.W, oy+tk.Pos, 1, gridCol)
@@ -535,7 +533,6 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		p.Line(ox+tk.Pos, oy+plot.Y, ox+tk.Pos, oy+plot.Y+plot.H, 1, gridCol)
 	}
 
-	// 2. Shaded baseline bands.
 	for _, band := range layout.BaselineBands {
 		p.Fill(
 			ui.Rect{X: ox + band.Rect.X, Y: oy + band.Rect.Y, W: band.Rect.W, H: band.Rect.H},
@@ -544,12 +541,10 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		)
 	}
 
-	// 3. Axes frame lines.
 	axisCol := kit.Color(layout.Colors.AxisLine)
 	p.Line(ox+plot.X, oy+plot.Y, ox+plot.X, oy+plot.Y+plot.H, 1, axisCol)
 	p.Line(ox+plot.X, oy+plot.Y+plot.H, ox+plot.X+plot.W, oy+plot.Y+plot.H, 1, axisCol)
 
-	// 4. Baseline reference lines.
 	for _, bl := range layout.BaselineLines {
 		col := kit.Color(bl.Color)
 		width := float32(1.25)
@@ -563,7 +558,6 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		}
 	}
 
-	// 5. Bar series rectangles.
 	for _, bar := range layout.Bars {
 		p.Fill(
 			ui.Rect{X: ox + bar.Rect.X, Y: oy + bar.Rect.Y, W: bar.Rect.W, H: bar.Rect.H},
@@ -572,7 +566,6 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		)
 	}
 
-	// 6. Line series polylines (with explicit gaps across non-finite segments).
 	for _, ls := range layout.Lines {
 		col := kit.Color(ls.Color)
 		for _, seg := range ls.Segments {
@@ -590,7 +583,6 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		}
 	}
 
-	// 7. Scatter dots.
 	for _, sp := range layout.Scatter {
 		r := sp.Radius
 		p.Fill(
@@ -600,7 +592,6 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		)
 	}
 
-	// 8. Hover crosshair and highlighted marker.
 	if hover != nil {
 		cx := ox + hover.Target.Screen.X
 		cy := oy + hover.Target.Screen.Y

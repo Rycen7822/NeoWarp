@@ -18,7 +18,7 @@ export const ACP_SESSION_LOAD_METHOD = "session/load";
 /**
  * Capability probe reported by an upstream agent backend for a single
  * protocol tier. ACP v1 and ACP preview MUST be probed as separate entries
- * so session/load and capability differences are never conflated (ADE §9.1).
+ * so session/load and capability differences are never conflated.
  */
 export interface ProtocolProbe {
   readonly tier: AgentProtocolTier;
@@ -78,7 +78,6 @@ export function resolveCapabilitiesForProbe(probe: ProtocolProbe): {
   const raw = probe.capabilities ?? {};
 
   if (probe.tier === "pty") {
-    // PTY fallback never claims structured capabilities via screen scraping.
     const capabilities: AgentCapabilities = {
       new_session: raw.new_session ?? true,
       resume: false,
@@ -107,7 +106,6 @@ export function resolveCapabilitiesForProbe(probe: ProtocolProbe): {
     return { capabilities, supportsSessionLoad: sessionLoadDeclared };
   }
 
-  // official_rpc tier: honor explicitly declared capabilities only.
   const resume = raw.resume === true;
   const sessionLoad = resume && probeDeclaresSessionLoad(probe);
   const capabilities: AgentCapabilities = {
@@ -159,7 +157,6 @@ export function negotiateAgentProtocol(options: NegotiationOptions): Negotiation
   }
 
   if (chosen === undefined) {
-    // Explicit PTY fallback when no higher structured tier is available.
     chosen = { tier: "pty", available: true };
     if (!consideredTiers.includes("pty")) {
       consideredTiers.push("pty");

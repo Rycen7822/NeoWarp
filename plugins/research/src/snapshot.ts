@@ -37,7 +37,7 @@ export function formatExpSnapshotRef(runId: string): string {
 }
 
 /**
- * Enforces ADE §8.1 reproducible code snapshot invariant:
+ * Enforces reproducible code snapshot invariant:
  * - Rejects dirty_patch mode and any snapshot marked dirty=true.
  * - Requires either clean_worktree (with commitSha or ref) or
  *   exp_ref (with refs/neowarp/exp/<run_id>).

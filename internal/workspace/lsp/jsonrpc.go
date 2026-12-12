@@ -236,7 +236,6 @@ func (c *JSONRPCConn) readLoop(br *bufio.Reader) {
 		if err := json.Unmarshal(payload, &env); err != nil {
 			continue
 		}
-		// Server response to our request.
 		if env.ID != nil && env.Method == "" {
 			ch := c.removePending(*env.ID)
 			if ch != nil {
@@ -248,7 +247,6 @@ func (c *JSONRPCConn) readLoop(br *bufio.Reader) {
 			}
 			continue
 		}
-		// Server-initiated notification.
 		if env.Method != "" && env.ID == nil && c.onNotify != nil {
 			c.onNotify(env.Method, env.Params)
 		}
@@ -294,7 +292,6 @@ func marshalOptional(v any) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
-// readLSPFrame reads a single Content-Length framed payload from br.
 func readLSPFrame(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	contentLen := -1
 	for lines := 0; lines < maxHeaderLines; lines++ {

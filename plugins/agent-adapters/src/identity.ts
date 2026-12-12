@@ -111,7 +111,6 @@ export function isAbsoluteHostPath(p: string): boolean {
 function trimTrailingSeparators(value: string, windows: boolean): string {
   if (windows) {
     const unified = value.replaceAll("/", "\\");
-    // Preserve drive root such as C:\
     if (/^[a-zA-Z]:\\+$/.test(unified)) {
       return `${unified.slice(0, 2)}\\`;
     }
@@ -392,7 +391,7 @@ function sameCandidate(
 /**
  * Resolves `want` strictly against `candidates`.
  *
- * Rules (ADE §9.1 & internal/domain/session.go):
+ * Rules:
  * - Matches exact provider, exact WSL distro, exact workspaceDir, exact cliConfigRoot,
  *   and exact sessionId (or exact sessionFile for Pi only).
  * - Zero matches -> hard `missing_identity` error (NEVER falls back to latest).

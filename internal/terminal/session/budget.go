@@ -57,7 +57,7 @@ type reservation struct {
 	seq   uint64
 }
 
-// BudgetManager implements terminal.BudgetTracker and enforces NeoWarp ADE §4.1
+// BudgetManager implements terminal.BudgetTracker and enforces NeoWarp
 // terminal memory and queue limits (4 MiB per-terminal scrollback, 64 MiB global
 // scrollback across foreground sessions and runner replicas, ImageLimit < 0
 // default, 1 MiB input queue, and 64 KiB reserved query queue).
@@ -73,7 +73,7 @@ type BudgetManager struct {
 
 var _ terminal.BudgetTracker = (*BudgetManager)(nil)
 
-// NormalizeBudgetConfig applies ADE §4.1 defaults to any unset fields in cfg.
+// NormalizeBudgetConfig applies defaults to any unset fields in cfg.
 // Zero ImageLimitBytes is normalized to DefaultImageLimitBytes (-1) so Kitty
 // image storage stays disabled unless explicitly enabled with a positive cap.
 func NormalizeBudgetConfig(cfg terminal.BudgetConfig) terminal.BudgetConfig {
@@ -99,7 +99,7 @@ func NormalizeBudgetConfig(cfg terminal.BudgetConfig) terminal.BudgetConfig {
 	return cfg
 }
 
-// NewDefaultBudgetManager creates a BudgetManager with ADE §4.1 defaults.
+// NewDefaultBudgetManager creates a BudgetManager with defaults.
 func NewDefaultBudgetManager(opts ...BudgetOption) *BudgetManager {
 	return NewBudgetManager(terminal.DefaultBudgetConfig(), opts...)
 }
@@ -222,8 +222,6 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 	return want, nil
 }
 
-// selectEvictionVictimsLocked selects oldest reservations (excluding excludeID)
-// whose combined bytes cover needed. Returns nil if total evictable bytes < needed.
 func (m *BudgetManager) selectEvictionVictimsLocked(
 	excludeID string,
 	needed int64,
@@ -264,13 +262,12 @@ func (m *BudgetManager) selectEvictionVictimsLocked(
 	return nil
 }
 
-// replicaKey forms the deterministic accounting key for a runner mirror replica.
 func replicaKey(sessionID, replicaID string) string {
 	return sessionID + "#replica:" + replicaID
 }
 
 // ReserveReplica accounts for an additional scrollback copy held by a runner or
-// attached GUI mirror against the same global 64 MiB budget (ADE §4.1).
+// attached GUI mirror against the same global 64 MiB budget.
 func (m *BudgetManager) ReserveReplica(sessionID, replicaID string, requestedBytes int) (int, error) {
 	if sessionID == "" || replicaID == "" {
 		return 0, ErrEmptySessionID

@@ -436,7 +436,6 @@ func extractToolChange(name string, args any, details any) (domain.ToolChange, b
 	return domain.NewToolChange(p, b.String())
 }
 
-// stripPiLineNumbers strips padded display line numbers from older Pi edit diffs.
 func stripPiLineNumbers(diff string) string {
 	var b strings.Builder
 	b.Grow(len(diff))
@@ -502,8 +501,6 @@ func parsePatchChanges(patch string) []domain.ToolChange {
 	return changes
 }
 
-// splitLines splits text into lines matching Rust str::lines() semantics:
-// handles \r\n and \n, omits the empty tail after a final newline.
 func splitLines(s string) []string {
 	if s == "" {
 		return nil

@@ -147,7 +147,6 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 			s.NoShrink(true),
 		)
 	})).Children(func() {
-		// Rust 0.2.0 Uncommitted changes selector + subtle Tool Edits dual-view switch.
 		ui.Row().Role(ui.RoleTabList).Label("Review view modes").Style(s.Dynamic(func() s.Attr {
 			_ = state.revision.Get()
 			r := state.tokens.Ruler
@@ -161,7 +160,6 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 			renderViewModeTab(state, "Tool Claimed Edits", "Tool Edits", "", ViewToolClaimedEdits)
 		})
 
-		// Comparison switcher (HEAD vs merge-base) shown when BaseRef is set in Worktree mode.
 		ui.Dynamic(func() {
 			_ = state.revision.Get()
 			mode := state.viewMode.Get()
@@ -188,7 +186,6 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 
 		ui.Spacer()
 
-		// Right-aligned toolbar actions: refresh, wrap icon, collapse/expand all icon.
 		ui.Dynamic(func() {
 			_ = state.revision.Get()
 			mode := state.viewMode.Get()

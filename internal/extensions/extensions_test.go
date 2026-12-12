@@ -428,13 +428,11 @@ func TestRuntimeManagerSHA256AndOfflineInstall(t *testing.T) {
 		nodeBinaryRelName(): []byte("mock-node-binary-26.15.0"),
 	})
 
-	// Bad checksum must be rejected before extraction.
 	badSum := strings.Repeat("0", 64)
 	if _, err := rt.InstallFromOfflineArchive(context.Background(), zipPath, badSum, "26.15.0"); !errors.Is(err, ErrChecksumMismatch) {
 		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
 	}
 
-	// Zip-Slip path traversal must be rejected even with matching checksum.
 	evilZip := filepath.Join(tmp, "evil.zip")
 	evilSum := createMockZipArchive(t, evilZip, map[string][]byte{
 		"../../escape.txt": []byte("evil"),
@@ -443,7 +441,6 @@ func TestRuntimeManagerSHA256AndOfflineInstall(t *testing.T) {
 		t.Fatalf("expected ErrInvalidRuntimeArchive for zip-slip, got %v", err)
 	}
 
-	// Valid offline .zip install succeeds and ResolveForActivation finds it.
 	installed, err := rt.InstallFromOfflineArchive(context.Background(), zipPath, goodSum, "26.15.0")
 	if err != nil {
 		t.Fatalf("InstallFromOfflineArchive(zip): %v", err)
@@ -460,7 +457,6 @@ func TestRuntimeManagerSHA256AndOfflineInstall(t *testing.T) {
 		t.Fatalf("resolved mismatch: got %+v, want %+v", resolved, installed)
 	}
 
-	// Tampering with installed binary is caught by SHA-256 verification on activation.
 	if err := os.WriteFile(resolved.BinaryPath, []byte("tampered"), 0o644); err != nil {
 		t.Fatalf("tamper binary: %v", err)
 	}
@@ -468,7 +464,6 @@ func TestRuntimeManagerSHA256AndOfflineInstall(t *testing.T) {
 		t.Fatalf("expected ErrChecksumMismatch on tampered binary, got %v", err)
 	}
 
-	// Also verify .tar.gz offline archive extraction.
 	tgzPath := filepath.Join(tmp, "node-26.15.0.tar.gz")
 	tgzSum := createMockTarGzArchive(t, tgzPath, map[string][]byte{
 		nodeBinaryRelName(): []byte("mock-node-binary-tgz-26.15.0"),
@@ -534,7 +529,6 @@ func TestActivationStrictlyForbidsNetworkDownload(t *testing.T) {
 		t.Fatalf("RegisterFromDir: %v", err)
 	}
 
-	// Activation MUST return ErrRuntimeNotInstalled and make ZERO HTTP requests.
 	if _, err := host.Activate(context.Background(), "test.no-net"); !errors.Is(err, ErrRuntimeNotInstalled) {
 		t.Fatalf("expected ErrRuntimeNotInstalled, got %v", err)
 	}
@@ -542,7 +536,6 @@ func TestActivationStrictlyForbidsNetworkDownload(t *testing.T) {
 		t.Fatalf("activation performed %d network download attempt(s); must be 0", hits)
 	}
 
-	// Explicit out-of-band InstallFromMirror falls back across mirrors and verifies SHA-256.
 	installed, err := rt.InstallFromMirror(context.Background(), RuntimeDownloadSpec{
 		Version:        "26.15.0",
 		ArchiveRelPath: "v26.15.0/node-v26.15.0.zip",

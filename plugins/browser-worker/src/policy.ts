@@ -66,7 +66,7 @@ function matchesHostPattern(hostname: string, pattern: string): boolean {
     return false;
   }
   if (normPattern.startsWith("*.")) {
-    const suffix = normPattern.slice(1); // includes leading '.'
+    const suffix = normPattern.slice(1);
     return normHost.length > suffix.length && normHost.endsWith(suffix);
   }
   return normHost === normPattern;
@@ -168,7 +168,7 @@ export function validateVerificationUrl(
 
 /**
  * Creates a system-browser handoff intent for non-verification ordinary web URLs.
- * NeoWarp never opens ordinary web URLs in an embedded WebView (ADE §7.4).
+ * NeoWarp never opens ordinary web URLs in an embedded WebView.
  */
 export function createSystemBrowserHandoff(rawUrl: string): SystemBrowserHandoffIntent {
   const parsed = parseSafeHttpUrl(rawUrl, true);

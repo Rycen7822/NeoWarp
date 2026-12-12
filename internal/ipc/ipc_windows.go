@@ -51,7 +51,7 @@ func CurrentUserSID() (string, error) {
 }
 
 // BuildOwnerOnlySDDL returns a protected DACL granting Generic All strictly to
-// LocalSystem (SY) and userSID (ADE §9.3, §11.2).
+// LocalSystem (SY) and userSID.
 func BuildOwnerOnlySDDL(userSID string) string {
 	return fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;%s)", userSID)
 }

@@ -145,7 +145,7 @@ export interface StructuredAgentAdapterOptions {
 }
 
 /**
- * Base structured Agent adapter implementing ADE §9.1 protocol negotiation,
+ * Base structured Agent adapter implementing protocol negotiation,
  * exact 8-capability declaration, strict session identity preservation, and
  * separated tool-change event emission.
  */
@@ -320,8 +320,6 @@ export class StructuredAgentAdapter {
     const requestedIdentity = buildSessionIdentityContext(ctxOpts);
     assertResumableIdentity(requestedIdentity);
 
-    // Enforce capability gate: ACP without declared `session/load` disables resume
-    // unless caller supplied an explicit CLI resumeOverride.
     const hasOverride = requestedIdentity.resumeOverride !== undefined;
     if (!hasOverride) {
       assertCapabilityEnabled(negotiated.descriptor, "resume");

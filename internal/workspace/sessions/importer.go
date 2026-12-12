@@ -108,8 +108,6 @@ func Import020(sourcePath, dataDir string, opts ImportOptions) (ImportResult, er
 	sum := sha256.Sum256(raw)
 	srcSHA := hex.EncodeToString(sum[:])
 
-	// Always validate the source before checking or mutating anything in dataDir,
-	// so corrupt input is rejected cleanly with zero side effects.
 	catalog, idMap, sessionCount, err := Parse020Catalog(raw)
 	if err != nil {
 		return ImportResult{}, err

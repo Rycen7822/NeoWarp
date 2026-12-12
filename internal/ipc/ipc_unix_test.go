@@ -13,7 +13,6 @@ import (
 
 func TestUnixLongDataDirListenDialAndCleanup(t *testing.T) {
 	base := t.TempDir()
-	// Ensure dataDir is > 140 bytes to exercise the short /tmp/nw-... mapping.
 	longSeg := strings.Repeat("x", 60)
 	dataDir := filepath.Join(base, longSeg, longSeg, "data")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {

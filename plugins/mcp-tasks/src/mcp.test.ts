@@ -154,7 +154,6 @@ test("MCP async negotiation keeps neowarpd sole authoritative state owner", asyn
   const bridge = new MCPTaskBridge();
   bridge.registerTransport(new HttpMCPTransport({ serverId: "srv-analysis", baseUrl: stub.baseUrl }));
 
-  // Non-neowarpd state_owner MUST be rejected.
   await assert.rejects(
     bridge.negotiate({
       task_id: "task-rogue",
@@ -173,7 +172,6 @@ test("MCP async negotiation keeps neowarpd sole authoritative state owner", asyn
     (err: unknown) => err instanceof MCPTaskError && err.code === "ERR_MCP_STATE_OWNER_MISMATCH",
   );
 
-  // Valid async negotiation -> negotiated -> running -> completed.
   const negotiated = await bridge.negotiate({
     task_id: "task-1",
     state_owner: MCP_TASK_OWNER,
@@ -195,46 +193,39 @@ test("MCP async negotiation keeps neowarpd sole authoritative state owner", asyn
   assert.equal(negotiated.record.state, "negotiated");
   assert.equal(negotiated.record.state_owner, MCP_TASK_OWNER);
 
-  // Stale fence token MUST be rejected.
   await assert.rejects(
     bridge.poll("task-1", 6),
     (err: unknown) => err instanceof MCPTaskError && err.code === "ERR_STALE_FENCE_TOKEN",
   );
 
-  // Remote server attempting to claim state ownership is rejected.
   stub.nextReport = { state: "running", state_owner: "srv-analysis", progress_percent: 50 };
   await assert.rejects(
     bridge.poll("task-1", 7),
     (err: unknown) => err instanceof MCPTaskError && err.code === "ERR_MCP_STATE_OWNER_MISMATCH",
   );
 
-  // Valid progress poll transitions negotiated -> running.
   stub.nextReport = { state: "running", progress_percent: 60, status_message: "running tests" };
   const running = await bridge.poll("task-1", 7);
   assert.equal(running.state, "running");
   assert.equal(running.progress_percent, 60);
   assert.equal(running.state_owner, MCP_TASK_OWNER);
 
-  // Transient transport failure moves task to outcome_unknown, then reconcile finishes cleanly.
   stub.failNextPollWith500 = true;
   const unknown = await bridge.poll("task-1", 7);
   assert.equal(unknown.state, "outcome_unknown");
 
-  // Reconcile rejects moving outcome_unknown -> running.
   stub.nextReport = { state: "running", progress_percent: 80 };
   await assert.rejects(
     bridge.reconcile("task-1"),
     (err: unknown) => err instanceof MCPTaskError && err.code === "ERR_INVALID_MCP_TRANSITION",
   );
 
-  // Reconcile accepts terminal completion.
   stub.nextReport = { state: "completed", progress_percent: 100, result_digest: "sha256:done" };
   const completed = await bridge.reconcile("task-1");
   assert.equal(completed.state, "completed");
   assert.equal(completed.result_digest, "sha256:done");
   assert.equal(completed.state_owner, MCP_TASK_OWNER);
 
-  // Sync fallback when remote server does not advertise async tasks.
   stub.supportsAsync = false;
   const syncRes = await bridge.negotiate({
     task_id: "task-sync",
@@ -254,7 +245,6 @@ test("MCP async negotiation keeps neowarpd sole authoritative state owner", asyn
   assert.equal(syncRes.record.state, "completed");
   assert.equal(syncRes.record.result_digest, "sha256:sync-ok");
 
-  // Duplicate task_id negotiation cannot overwrite an existing neowarpd-owned task.
   await assert.rejects(
     bridge.negotiate({
       task_id: "task-1",
@@ -329,7 +319,6 @@ test("plugin deactivate tears down cleanly to 0 active sessions and 0 active pro
   const badErr = badResp["error"] as { code: number } | undefined;
   assert.equal(badErr?.code, -32602);
 
-  // Null params and null/omitted args must return INVALID_PARAMS (-32602), never INTERNAL_ERROR.
   const nullParamsResp = await sendReq(3, RPC_METHODS.PLUGIN_INVOKE_COMMAND, null);
   assert.equal((nullParamsResp["error"] as { code: number } | undefined)?.code, -32602);
   const nullArgsResp = await sendReq(4, RPC_METHODS.PLUGIN_INVOKE_COMMAND, {
@@ -413,7 +402,6 @@ test("MCPTaskBridge prevents poll/cancel resurrection, post-deactivate mutation,
     timeout_ms: 10_000,
   });
 
-  // Start poll, then concurrently cancel while poll is awaiting transport I/O.
   const pollPromise = bridge.poll("t-race", 1);
   await pollStarted;
   const cancelled = await bridge.cancel("t-race", 1, "user aborted");
@@ -423,7 +411,6 @@ test("MCPTaskBridge prevents poll/cancel resurrection, post-deactivate mutation,
   assert.equal(afterLatePoll.state, "cancelled");
   assert.equal(bridge.getTask("t-race")?.state, "cancelled");
 
-  // Invalid negotiation response (empty remote_handle), huge TTL, and sync->async escalation must fail task cleanly.
   let badMode: "empty-handle" | "huge-ttl" | "sync-escalate" | "nan-progress" = "empty-handle";
   bridge.registerTransport({
     serverId: "srv-bad",
@@ -511,7 +498,6 @@ test("MCPTaskBridge prevents poll/cancel resurrection, post-deactivate mutation,
     (err: unknown) => err instanceof MCPTaskError && err.code === "ERR_INVALID_MCP_TASK",
   );
 
-  // Deactivate while poll is in-flight must throw ERR_BRIDGE_DEACTIVATED without mutating to outcome_unknown.
   let rejectPoll!: (err: Error) => void;
   bridge.registerTransport({
     serverId: "srv-deact",

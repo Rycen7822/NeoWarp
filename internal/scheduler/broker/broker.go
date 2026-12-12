@@ -787,7 +787,6 @@ func (b *Broker) isBlockedByFrozenLocked(req LeaseAcquireRequest) bool {
 func (b *Broker) reapAllActiveLocked(now time.Time) int {
 	reaped := 0
 	for id, lease := range b.leases {
-		// Frozen leases MUST NEVER expire automatically.
 		if lease.State == LeaseStateActive && !now.Before(lease.ExpiresAt) {
 			lease.State = LeaseStateExpired
 			b.leases[id] = lease
@@ -856,8 +855,6 @@ func (b *Broker) cancelWaiter(
 	defer b.mu.Unlock()
 
 	if w.granted {
-		// Race: lease was granted right as ctx cancelled. Release immediately so
-		// the next waiter is not starved.
 		if lease, ok := b.leases[w.lease.LeaseID]; ok && lease.State == LeaseStateActive {
 			lease.State = LeaseStateReleased
 			b.leases[lease.LeaseID] = lease

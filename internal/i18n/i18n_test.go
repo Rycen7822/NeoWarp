@@ -76,17 +76,14 @@ func TestFallbackAndLocaleNormalization(t *testing.T) {
 		}
 	}
 
-	// Unsupported locale falls back to en.
 	if got := T(Locale("ja-JP"), KeySettingsTitle); got != "Settings" {
 		t.Fatalf("unsupported locale fallback got %q, want %q", got, "Settings")
 	}
 
-	// zh-CN resolves localized translation.
 	if got := T(LocaleZhCN, KeySettingsTitle); got != "设置" {
 		t.Fatalf("zh-CN SettingsTitle = %q, want %q", got, "设置")
 	}
 
-	// Missing key in a non-en catalog falls back to en.
 	partial := map[Locale]map[Key]string{
 		LocaleEN:   {KeyFindNoMatches: "No matches", KeyFindTitle: "Find in Terminal"},
 		LocaleZhCN: {KeyFindTitle: "终端查找"},
@@ -95,13 +92,11 @@ func TestFallbackAndLocaleNormalization(t *testing.T) {
 		t.Fatalf("missing zh-CN key should fall back to en, got %q", got)
 	}
 
-	// Unknown key returns key literal rather than empty string.
 	const unknownKey Key = "nonexistent.ui.key"
 	if got := T(LocaleZhCN, unknownKey); got != string(unknownKey) {
 		t.Fatalf("unknown key fallback = %q, want %q", got, unknownKey)
 	}
 
-	// Formatting with Tf works for both en and zh-CN.
 	if got := Tf(LocaleEN, KeyFindMatchCount, 2, 10); got != "2 of 10" {
 		t.Fatalf("en Tf match count = %q", got)
 	}

@@ -45,20 +45,16 @@ test("declarative view builders enforce optimistic revisions and draft ownership
   assert.equal(patch.baseRevision, 1);
   assert.equal(patch.revision, 2);
 
-  // Dirty form field cannot be overwritten by a patch.
   assert.throws(
     () => applyViewPatch(form, patch, { hasActiveDraft: true, dirtyFields: new Set(["lr"]) }),
     DraftProtectedError,
   );
 
-  // Clean draft applies cleanly and bumps revision.
   const updated = applyViewPatch(form, patch);
   assert.equal(updated.revision, 2);
 
-  // Re-applying patch against revision 2 triggers StaleRevisionError.
   assert.throws(() => applyViewPatch(updated, patch), StaleRevisionError);
 
-  // Editor active draft blocks initialContent overwrite, permits diagnostic-only patch.
   const editor = buildEditorView("ed-1", {
     path: "notes.md",
     language: "markdown",
@@ -126,7 +122,6 @@ test("StreamSequencer and StreamValidator enforce monotonic chunkSeq and byte bu
   assert.equal(c1.chunkSeq, 1);
   assert.equal("baseRevision" in c0, false);
 
-  // Out-of-order rejected without advancing validator.
   assert.throws(() => val.accept(c1), StreamSequenceError);
   assert.equal(val.nextSeq, 0);
 
@@ -135,10 +130,8 @@ test("StreamSequencer and StreamValidator enforce monotonic chunkSeq and byte bu
   assert.equal(val.isClosed, true);
   assert.equal(val.totalBytes, 11);
 
-  // Post-EOF emit rejected.
   assert.throws(() => seq.next("after-eof"));
 
-  // Byte budget overflow rejected.
   const tight = new StreamSequencer("s-log-1", "log", 8);
   assert.throws(() => tight.next("0123456789"), StreamBudgetError);
 });

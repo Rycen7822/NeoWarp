@@ -59,8 +59,6 @@ func startFallbackWatcher(
 		stopCh:       make(chan struct{}),
 		done:         make(chan struct{}),
 	}
-	// Take the baseline snapshot synchronously before returning so immediate
-	// filesystem mutations after watch.start cannot race ahead of polling.
 	prev, overflow := w.snapshot()
 	if overflow {
 		w.emit(rawWatchEvent{overflow: true})

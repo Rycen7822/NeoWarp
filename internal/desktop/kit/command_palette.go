@@ -359,8 +359,6 @@ func CommandPalette(props CommandPaletteProps) {
 		emptyText = "No matching commands"
 	}
 
-	// Track whether closing originated from Execute so OnClose only fires on
-	// explicit dismissal (Escape, outside click, or ClosePalette).
 	executedClose := false
 	ui.Watch(state.Open.Get, func(open, prev bool) {
 		if !open && prev {
@@ -569,7 +567,6 @@ func CommandPalette(props CommandPaletteProps) {
 			rawItems := itemsFn()
 			q := state.Query.Get()
 			ui.Untrack(func() struct{} {
-				// Ensure every item has a unique non-empty list key.
 				deduped := ensureUniqueCommandIDs(rawItems)
 				filtered = FilterCommands(deduped, q)
 				out := make([]CommandItem, len(filtered))

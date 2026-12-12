@@ -144,8 +144,6 @@ type yamlFrame struct {
 	target map[string]any
 }
 
-// parseSimpleYAML parses indentation-scoped YAML key/value mappings used by
-// NeoWarp 0.2.0 custom theme files with zero external dependencies.
 func parseSimpleYAML(src string) (map[string]any, error) {
 	root := make(map[string]any)
 	stack := []yamlFrame{{indent: -1, target: root}}
@@ -329,8 +327,6 @@ func stripUnquotedYAMLComment(s string) string {
 func buildImportedTheme(doc map[string]any, sourceName string) (ImportResult, error) {
 	var warnings []string
 
-	// Normalize top-level keys to lowercase for case-insensitive lookup while
-	// scanning unsupported visual-effect keys in deterministic order.
 	norm := make(map[string]any, len(doc))
 	keys := make([]string, 0, len(doc))
 	for k := range doc {

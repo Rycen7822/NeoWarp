@@ -79,7 +79,7 @@ type StatusSnapshot struct {
 }
 
 // Engine executes the 13-state durable task scheduler using an earliest-deadline
-// timer with zero polling loops (ADE §7.1).
+// timer with zero polling loops.
 type Engine struct {
 	store     SchedulerStore
 	cfg       EngineConfig
@@ -490,7 +490,7 @@ func (e *Engine) ResolveOutcomeUnknown(
 	return t, err
 }
 
-// UpgradeDrain performs a smooth-upgrade drain and handoff (ADE §11.2):
+// UpgradeDrain performs a smooth-upgrade drain and handoff:
 //  1. Stops claiming new tasks immediately (queued tasks remain durable in DB).
 //  2. Waits up to ctx's deadline for in-flight tasks to finish; any remaining
 //     tasks stay safely parked in durable storage for the replacement daemon.
@@ -511,7 +511,6 @@ func (e *Engine) UpgradeDrain(ctx context.Context) (DrainReport, error) {
 			break
 		}
 		waitCh := e.registerDrainWaiter()
-		// Re-check after registering to avoid missing a concurrent finish.
 		inFlight, err = e.countInFlight(ctx)
 		if err != nil {
 			return report, err
@@ -695,9 +694,6 @@ func (e *Engine) dispatchPendingOutbox(ctx context.Context) error {
 	}
 	now := e.now()
 	for _, entry := range entries {
-		// Always consult runner journal BEFORE re-dispatching a pending outbox
-		// entry so a job that started before a dispatch timeout is reconciled
-		// instead of launched a second time (ADE §7.1).
 		if e.journal != nil {
 			outcome, _, rerr := e.reconcileOutboxEntry(ctx, entry, now, e.inspector)
 			if rerr != nil {
@@ -784,8 +780,6 @@ func (e *Engine) dispatchQueuedTasks(ctx context.Context) error {
 
 		jobID, derr := e.dispatch.Dispatch(ctx, claim.Task, claim.Outbox)
 		if derr != nil {
-			// Keep pending outbox durable for journal reconciliation and arm
-			// bounded backoff so repeated dispatch failures never busy-loop.
 			e.setOutboxBackoff(claim.Outbox.OutboxID, e.now().Add(e.cfg.RetryDelay))
 			continue
 		}

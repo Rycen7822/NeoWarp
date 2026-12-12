@@ -22,7 +22,6 @@ func TestStoreRootResolutionAllProvidersAndFallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Default store roots.
 	codexQ := Query{Host: domain.Host{}, Home: home, Directory: workDir, Provider: domain.ProviderCodex}
 	if got := codexQ.StoreRoot(); !strings.HasSuffix(got, "/.codex/sessions") {
 		t.Fatalf("codex default root = %q", got)
@@ -51,7 +50,6 @@ func TestStoreRootResolutionAllProvidersAndFallbacks(t *testing.T) {
 		t.Fatalf("pi root duplicated sessions suffix: %q", got)
 	}
 
-	// Hermes local AppData fallback on Windows local host when AppData/Local/hermes exists.
 	appDataHermes := filepath.Join(home, "AppData", "Local", "hermes")
 	if err := os.MkdirAll(appDataHermes, 0o755); err != nil {
 		t.Fatal(err)
@@ -63,7 +61,6 @@ func TestStoreRootResolutionAllProvidersAndFallbacks(t *testing.T) {
 	if got := hermesWin.StoreRoot(); !strings.HasSuffix(got, "/AppData/Local/hermes/terminal-sessions") {
 		t.Fatalf("hermes windows local AppData fallback = %q", got)
 	}
-	// Explicit HERMES_HOME overrides AppData fallback.
 	hermesOverride := hermesWin
 	hermesOverride.Environment = map[string]string{"HERMES_HOME": filepath.Join(home, "my-hermes")}
 	if got := filepath.ToSlash(hermesOverride.StoreRoot()); !strings.HasSuffix(got, "/my-hermes/terminal-sessions") {
@@ -96,7 +93,6 @@ func TestBoundedHeaderDiscoveryLimits128KiBAnd64Lines(t *testing.T) {
 		})
 		b.Write(meta)
 		b.WriteByte('\n')
-		// Append a huge trailing payload (> 256 KiB) to verify bounded reads never fail on large transcripts.
 		b.WriteString(`{"type":"event_msg","blob":"` + strings.Repeat("A", 200<<10) + "\"}\n")
 		if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)
@@ -107,9 +103,7 @@ func TestBoundedHeaderDiscoveryLimits128KiBAnd64Lines(t *testing.T) {
 		return p
 	}
 
-	// Header on line 64 (63 noise lines before it) MUST be discovered.
 	writeMeta("line64.jsonl", "sess-line64", MaxHeaderLines-1)
-	// Header on line 65 (64 noise lines before it) MUST NOT be discovered (strict <=64 lines cap).
 	writeMeta("line65.jsonl", "sess-line65", MaxHeaderLines)
 
 	q := Query{
@@ -128,7 +122,6 @@ func TestBoundedHeaderDiscoveryLimits128KiBAnd64Lines(t *testing.T) {
 		t.Fatalf("candidates = %+v, want only sess-line64", cands)
 	}
 
-	// Oversized (>128 KiB) header line MUST return ErrHeaderUnresolved instead of silently skipping.
 	oversizePath := filepath.Join(codexDay, "oversize.jsonl")
 	oversizeLine := fmt.Sprintf(`{"type":"noise","pad":"%s"}`+"\n", strings.Repeat("Z", MaxHeaderBytes+1024))
 	if err := os.WriteFile(oversizePath, []byte(oversizeLine), 0o644); err != nil {
@@ -147,7 +140,6 @@ func TestResolveIdentityAndUnboundNeverFallBackToLatest(t *testing.T) {
 	repo := filepath.Join(home, "app")
 	now := time.Now().UTC().Truncate(time.Second)
 
-	// Populate Hermes terminal-sessions with two distinct sessions for the same repo.
 	storeDir := filepath.Join(home, ".hermes", "terminal-sessions")
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -174,23 +166,19 @@ func TestResolveIdentityAndUnboundNeverFallBackToLatest(t *testing.T) {
 		WindowsLocal: boolPtr(false),
 	}
 
-	// Exact identity resolves even though a newer session exists.
 	got, err := ResolveDiscoveredIdentity(domain.Identity{ID: "hermes-1"}, q)
 	if err != nil || got.ID != "hermes-1" {
 		t.Fatalf("exact resolve = %+v err=%v", got, err)
 	}
 
-	// Missing identity MUST return ErrIdentityMissing, NEVER hermes-latest.
 	if _, err := ResolveDiscoveredIdentity(domain.Identity{ID: "nonexistent"}, q); !errors.Is(err, domain.ErrIdentityMissing) {
 		t.Fatalf("missing identity err = %v, want ErrIdentityMissing", err)
 	}
 
-	// Multiple unbound sessions MUST return ErrAmbiguousIdentity, NEVER hermes-latest.
 	if _, err := DiscoverSingleUnbound(q, nil); !errors.Is(err, domain.ErrAmbiguousIdentity) {
 		t.Fatalf("ambiguous unbound err = %v, want ErrAmbiguousIdentity", err)
 	}
 
-	// Binding hermes-1 leaves hermes-latest as the sole unbound match.
 	single, err := DiscoverSingleUnbound(q, []domain.Identity{{ID: "hermes-1"}})
 	if err != nil || single.ID != "hermes-latest" {
 		t.Fatalf("single unbound after excluding hermes-1 = %+v err=%v", single, err)
@@ -226,7 +214,6 @@ func TestLocateTranscriptLegacyPiShortIDAndAmbiguity(t *testing.T) {
 		Provider:  domain.ProviderPi,
 	}
 
-	// Unique short-ID prefix "a1" resolves to a12.jsonl.
 	got, err := LocateTranscript(q, domain.Identity{ID: "a1"})
 	if err != nil {
 		t.Fatalf("unique Pi short ID failed: %v", err)
@@ -235,24 +222,20 @@ func TestLocateTranscriptLegacyPiShortIDAndAmbiguity(t *testing.T) {
 		t.Fatalf("got transcript %q, want %q", got, first)
 	}
 
-	// Adding "a123" makes short prefix "a1" ambiguous -> strict ErrAmbiguousIdentity.
 	writePi("a123")
 	if _, err := LocateTranscript(q, domain.Identity{ID: "a1"}); !errors.Is(err, domain.ErrAmbiguousIdentity) {
 		t.Fatalf("ambiguous Pi short ID err = %v, want ErrAmbiguousIdentity", err)
 	}
 
-	// Exact ID "a12" still resolves cleanly even though "a123" shares its prefix.
 	exact, err := LocateTranscript(q, domain.Identity{ID: "a12"})
 	if err != nil || !q.Host.SamePath(exact, first) {
 		t.Fatalf("exact Pi ID with longer prefix sibling: got=%q err=%v", exact, err)
 	}
 
-	// Missing ID returns ErrIdentityMissing (never latest).
 	if _, err := LocateTranscript(q, domain.Identity{ID: "zzz"}); !errors.Is(err, domain.ErrIdentityMissing) {
 		t.Fatalf("missing Pi ID err = %v, want ErrIdentityMissing", err)
 	}
 
-	// Non-Pi providers NEVER prefix-match short IDs.
 	claudeDir := filepath.Join(home, ".claude", "projects")
 	encoded := discoveryScopes(Query{Host: domain.Host{}, Home: home, Directory: repo, Provider: domain.ProviderClaude}, claudeDir)[0]
 	if err := os.MkdirAll(encoded, 0o755); err != nil {

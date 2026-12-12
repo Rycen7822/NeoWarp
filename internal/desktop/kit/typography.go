@@ -23,7 +23,6 @@ const (
 	TerminalFontMinSize float32 = 5.0
 	TerminalFontMaxSize float32 = 25.0
 
-	// CSS font weight bounds.
 	minFontWeight = 100
 	maxFontWeight = 900
 )

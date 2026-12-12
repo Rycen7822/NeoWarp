@@ -19,8 +19,7 @@ const (
 	// HeaderFingerprintBytes is the leading byte slice verified at offset 0 to
 	// detect in-place transcript replacement.
 	HeaderFingerprintBytes = 256
-	// maxFinalReadBatches bounds draining on FinalRead against hostile/unbounded files.
-	maxFinalReadBatches = 16
+	maxFinalReadBatches    = 16
 )
 
 // ObservationKind classifies an incremental transcript parser event.
@@ -182,12 +181,10 @@ func (r *TranscriptReader) readOnce(consumeEOFLine bool) ([]Observation, error) 
 	}
 
 	if consumed == 0 && r.cursor.FullBatch {
-		// Skip an oversized single line (> MaxReadBytes) incrementally; never stall forever.
 		r.cursor.skipPartial = true
 		consumed = len(data)
 		appendIncomplete(&observations)
 	} else if consumeEOFLine && !r.cursor.FullBatch && consumed < len(data) {
-		// FinalRead on session close: attempt to parse any final unterminated JSON line.
 		tail := bytes.TrimSpace(data[consumed:])
 		if len(tail) > 0 && !r.cursor.skipPartial {
 			var record map[string]any

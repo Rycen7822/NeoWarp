@@ -143,7 +143,6 @@ func TestInspectAndExtractExcerptOnDemandWithNativeHook(t *testing.T) {
 			svc.ActiveDocuments(), svc.ActiveBytes())
 	}
 
-	// Clean Close releases all buffers and rejects subsequent calls.
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
@@ -197,7 +196,6 @@ func TestSecurityValidationRejectsTraversalNonPDFInjectionAndOversized(t *testin
 		t.Error("BuildSystemOpenSpec accepted trailing newline control byte")
 	}
 
-	// Fake PDF (HTML renamed to .pdf) must be rejected by %PDF- header check.
 	fakePDF := filepath.Join(dir, "fake.pdf")
 	if err := os.WriteFile(fakePDF, []byte("<html><script>alert(1)</script></html>"), 0o600); err != nil {
 		t.Fatalf("write fake pdf: %v", err)
@@ -206,7 +204,6 @@ func TestSecurityValidationRejectsTraversalNonPDFInjectionAndOversized(t *testin
 		t.Fatalf("expected ErrNotPDF for HTML disguised as .pdf, got %v", err)
 	}
 
-	// Oversized PDF must be rejected by MaxFileBytes cap.
 	bigPDF := filepath.Join(dir, "big.pdf")
 	bigData := append([]byte("%PDF-1.7\n"), bytes.Repeat([]byte("A"), 2048)...)
 	if err := os.WriteFile(bigPDF, bigData, 0o600); err != nil {
@@ -216,7 +213,6 @@ func TestSecurityValidationRejectsTraversalNonPDFInjectionAndOversized(t *testin
 		t.Fatalf("expected ErrFileTooLarge, got %v", err)
 	}
 
-	// Checksum mismatch rejected.
 	validPDF := buildSyntheticPDF("Valid", "Auth", []string{"ok"}, false)
 	validPath := filepath.Join(dir, "valid.pdf")
 	if err := os.WriteFile(validPath, validPDF, 0o600); err != nil {
@@ -227,7 +223,6 @@ func TestSecurityValidationRejectsTraversalNonPDFInjectionAndOversized(t *testin
 		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
 	}
 
-	// Path outside WorkspaceRoot rejected.
 	outsideDir := t.TempDir()
 	outsidePath := filepath.Join(outsideDir, "outside.pdf")
 	if err := os.WriteFile(outsidePath, validPDF, 0o600); err != nil {
@@ -239,8 +234,6 @@ func TestSecurityValidationRejectsTraversalNonPDFInjectionAndOversized(t *testin
 }
 
 func TestFlateDecodeZipBombBounded(t *testing.T) {
-	// Compress 512 KiB of zeroes into a tiny FlateDecode stream, then inspect
-	// with a 4 KiB stream decode limit so expansion is safely bounded.
 	payload := bytes.Repeat([]byte("A"), 512*1024)
 	var zbuf bytes.Buffer
 	zw := zlib.NewWriter(&zbuf)
@@ -274,7 +267,6 @@ func TestFlateDecodeZipBombBounded(t *testing.T) {
 	if insp.Metadata.TotalPages != 1 {
 		t.Fatalf("TotalPages = %d, want 1", insp.Metadata.TotalPages)
 	}
-	// Oversized decompressed stream was skipped safely without OOM.
 	if len(insp.PageTexts) != 0 {
 		t.Fatalf("expected bomb stream skipped, got %d texts", len(insp.PageTexts))
 	}
@@ -288,7 +280,6 @@ func TestSystemReaderHandoffShellFreeAcrossPlatforms(t *testing.T) {
 		t.Fatalf("write pdf: %v", err)
 	}
 
-	// Verify BuildSystemOpenSpec never invokes a shell on any platform.
 	winSpec, err := BuildSystemOpenSpec("windows", `C:\Users\dev\paper.pdf`)
 	if err != nil {
 		t.Fatalf("windows spec failed: %v", err)
@@ -313,7 +304,6 @@ func TestSystemReaderHandoffShellFreeAcrossPlatforms(t *testing.T) {
 		t.Fatalf("unexpected linux spec: %+v", linuxSpec)
 	}
 
-	// Service.OpenInSystemReader enforces RequireExplicitUserAction=true.
 	var launched SystemOpenSpec
 	svc := NewService(ServiceConfig{
 		WorkspaceRoot: dir,
@@ -399,8 +389,6 @@ func TestEncryptedPDFAndConcurrentCloseCleanup(t *testing.T) {
 }
 
 func TestUTF8BoundarySafeExcerptTruncation(t *testing.T) {
-	// Each CJK rune is 3 UTF-8 bytes; truncating at byte limits 1, 2, 4, 5, 7
-	// must never split a rune or produce invalid UTF-8.
 	multi := "你好世界PDF"
 	for maxBytes := 1; maxBytes <= len(multi); maxBytes++ {
 		got := truncateUTF8Bytes(multi, maxBytes)

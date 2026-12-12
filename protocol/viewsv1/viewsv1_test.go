@@ -40,7 +40,6 @@ func TestOptimisticLockAndDraftProtection(t *testing.T) {
 		t.Fatalf("initial.Validate(): %v", err)
 	}
 
-	// Stale baseRevision is rejected with ErrStaleRevision.
 	stalePatch := ViewPatch{
 		APIVersion:   APIVersion,
 		ViewID:       "form-exp-1",
@@ -53,7 +52,6 @@ func TestOptimisticLockAndDraftProtection(t *testing.T) {
 		t.Fatalf("expected ErrStaleRevision, got %v", err)
 	}
 
-	// Patch attempting to overwrite a dirty Form field is rejected with ErrDraftProtected.
 	overwriteForm := ViewPatch{
 		APIVersion:   APIVersion,
 		ViewID:       "form-exp-1",
@@ -69,7 +67,6 @@ func TestOptimisticLockAndDraftProtection(t *testing.T) {
 		t.Fatalf("expected ErrDraftProtected for dirty form field, got %v", err)
 	}
 
-	// Non-value metadata update (validationErrors only, defaultValue omitted) succeeds even with dirty draft.
 	metaOnlyForm := ViewPatch{
 		APIVersion:   APIVersion,
 		ViewID:       "form-exp-1",
@@ -88,7 +85,6 @@ func TestOptimisticLockAndDraftProtection(t *testing.T) {
 		t.Fatalf("next.Revision = %d, want 2", next.Revision)
 	}
 
-	// Editor draft protection: diagnostics-only patch succeeds, content overwrite fails.
 	editorView := ViewEnvelope{
 		APIVersion: APIVersion,
 		ViewID:     "ed-notes",
@@ -147,7 +143,6 @@ func TestStreamCursorMonotonicAndBudget(t *testing.T) {
 		t.Fatalf("Accept seq 0: %v", err)
 	}
 
-	// Duplicate seq 0 rejected.
 	if err := cur.Accept(StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 0,
@@ -157,7 +152,6 @@ func TestStreamCursorMonotonicAndBudget(t *testing.T) {
 		t.Fatalf("expected ErrStreamOutOfOrder for duplicate seq 0, got %v", err)
 	}
 
-	// Over-budget chunk rejected without advancing cursor.
 	if err := cur.Accept(StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 1,
@@ -170,7 +164,6 @@ func TestStreamCursorMonotonicAndBudget(t *testing.T) {
 		t.Fatalf("over-budget chunk mutated cursor: next=%d bytes=%d", cur.NextSeq(), cur.BytesUsed())
 	}
 
-	// Valid final EOF chunk closes stream.
 	if err := cur.Accept(StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 1,
@@ -184,7 +177,6 @@ func TestStreamCursorMonotonicAndBudget(t *testing.T) {
 		t.Fatalf("unexpected final state: closed=%v next=%d bytes=%d", cur.Closed(), cur.NextSeq(), cur.BytesUsed())
 	}
 
-	// Post-EOF chunk rejected.
 	if err := cur.Accept(StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 2,
@@ -196,7 +188,6 @@ func TestStreamCursorMonotonicAndBudget(t *testing.T) {
 }
 
 func TestUnknownFieldTolerancePaginationAndChartBounds(t *testing.T) {
-	// Forward compatibility: unknown JSON fields are silently ignored.
 	rawEnvelope := `{
 		"apiVersion": "1",
 		"viewId": "tbl-runs",
@@ -231,7 +222,6 @@ func TestUnknownFieldTolerancePaginationAndChartBounds(t *testing.T) {
 		t.Fatalf("expected ErrInvalidPagination when limit > max, got %v", err)
 	}
 
-	// ChartSpec restricts to line/bar/scatter and finite points.
 	for _, ct := range AllChartTypes() {
 		spec := ChartSpec{
 			Type:  ct,

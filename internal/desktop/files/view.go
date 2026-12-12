@@ -106,7 +106,6 @@ func Panel(props PanelProps) ui.Element {
 			})
 		}
 
-		// Rust 0.2.0 root folder row (depth 0, bold, selected subtle neutral pill).
 		ui.Dynamic(func() {
 			rootDir := strings.TrimSpace(model.rootSig.Get())
 			if rootDir == "" {

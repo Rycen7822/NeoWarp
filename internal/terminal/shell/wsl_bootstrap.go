@@ -115,7 +115,7 @@ func normalizeWSLENVFlags(raw string) (string, error) {
 	if strings.Contains(cleaned, "/") {
 		return "", fmt.Errorf("flags %q must not contain '/' (use combined single-slash flags like \"pu\")", raw)
 	}
-	var seen [4]bool // p, l, u, w
+	var seen [4]bool
 	var out strings.Builder
 	for i := 0; i < len(cleaned); i++ {
 		switch cleaned[i] {
@@ -183,7 +183,7 @@ type WSLCommandPlan struct {
 }
 
 // WSLBootstrapBuilder builds single-command WSL launches and fast-startup zsh
-// init payloads following NeoWarp 0.2.0's proven optimizations (ADE §4.4).
+// init payloads.
 type WSLBootstrapBuilder struct {
 	// WSLBinary overrides the wsl executable path (defaults to "wsl.exe").
 	WSLBinary string
@@ -422,11 +422,6 @@ func buildWSLLauncherScript(
 	shellIntegration bool,
 	bashScriptWSL, zshScriptWSL, fishScriptWSL string,
 ) (string, []string, error) {
-	// Positional parameters passed to /bin/sh -c <script> neowarp $1 $2 $3 $4:
-	//   $1: explicit shell hint ("", "bash", "zsh", "fish", "sh")
-	//   $2: staged bash.sh WSL path (may be empty)
-	//   $3: staged zsh.sh WSL path (may be empty)
-	//   $4: staged fish.fish WSL path (may be empty)
 	if !shellIntegration {
 		bashScriptWSL, zshScriptWSL, fishScriptWSL = "", "", ""
 	}
@@ -437,10 +432,6 @@ func buildWSLLauncherScript(
 		}
 	}
 
-	// Single POSIX /bin/sh launcher:
-	// 1) Emits early-directory OSC 7 + initial OSC 133;A state immediately;
-	// 2) Resolves user's default login shell inside WSL without a second wsl.exe;
-	// 3) Execs the target shell directly without clobbering ZDOTDIR or HISTFILE.
 	script := strings.Join([]string{
 		`_nw_host=$(command -p hostname 2>/dev/null || command -p uname -n 2>/dev/null || printf 'localhost')`,
 		`_nw_pwd=${PWD:-/}`,

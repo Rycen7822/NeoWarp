@@ -14,8 +14,6 @@ import (
 	"github.com/egoist/mygo/plugins/terminal/core"
 )
 
-// ptyConn adapts *core.PTY to core.SessionOptions.Conn while exposing the
-// underlying child PID, exit code, and resize support to HostSession.
 type ptyConn struct {
 	proc       *core.PTY
 	procExited chan struct{}
@@ -146,9 +144,6 @@ func resolvePTYCommand(argv []string) (path string, args []string, err error) {
 	return shell, []string{"-" + filepath.Base(shell)}, nil
 }
 
-// buildPTYEnv follows runnerv1.PTYOpenParams semantics: nil inherits the runner
-// environment (ensuring TERM/COLORTERM), whereas a non-nil slice (even empty)
-// is used as the exact environment.
 func buildPTYEnv(explicit []string) []string {
 	if explicit != nil {
 		return append([]string(nil), explicit...)

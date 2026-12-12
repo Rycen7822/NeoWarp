@@ -18,7 +18,6 @@ type LanguageCapability struct {
 	Active     bool     `json:"active"`
 }
 
-// markerRule maps workspace root marker filenames to a canonical language ID.
 type markerRule struct {
 	language   string
 	serverName string

@@ -114,7 +114,6 @@ func TestProjectsSidebarHeaderMetricsBadgesAndSharedWidth(t *testing.T) {
 		},
 	}
 
-	// Shared left sidebar width state (shared with Files sidebar).
 	sharedLeft := kit.NewSidebarState(toks.Ruler, true, 360)
 	st := NewState(cat, false)
 	st.Now = func() time.Time { return now }
@@ -144,12 +143,10 @@ func TestProjectsSidebarHeaderMetricsBadgesAndSharedWidth(t *testing.T) {
 	if !ok || hdrRect.H != 34 {
 		t.Fatalf("Projects header rect = %+v (ok=%v), want exact 34px height", hdrRect, ok)
 	}
-	// Rust 0.2.0 renders local projects by basename and WSL projects inline as "<name> · <distro>".
 	if !tt.HasText("alpha") || !tt.HasText("beta · Ubuntu-24.04") {
 		t.Fatalf("expected inline local/WSL project titles, texts=%v", tt.Texts())
 	}
 
-	// Updating shared left sidebar width updates Projects width immediately.
 	sharedLeft.Width.Set(410)
 	tt.Frame()
 	sbRect, _ = tt.Find("Projects sidebar")
@@ -219,7 +216,6 @@ func TestProjects72hFilterPinToggleAndHistoryToggle(t *testing.T) {
 	}, 340, 500)
 	tt.Frame()
 
-	// Default: recent and pinned old session visible; unpinned >72h hidden.
 	if !tt.HasText("Recent Pi") || !tt.HasText("Old Pinned") {
 		t.Fatalf("expected Recent Pi and Old Pinned visible, texts=%v", tt.Texts())
 	}
@@ -230,7 +226,6 @@ func TestProjects72hFilterPinToggleAndHistoryToggle(t *testing.T) {
 		t.Fatalf("expected '1 hidden' indicator, texts=%v", tt.Texts())
 	}
 
-	// Click History toggle -> unpinned >72h session becomes visible.
 	if err := tt.Click("Toggle history"); err != nil {
 		t.Fatalf("click Toggle history: %v", err)
 	}
@@ -241,7 +236,6 @@ func TestProjects72hFilterPinToggleAndHistoryToggle(t *testing.T) {
 		t.Fatalf("historyChanges = %v, want [true]", historyChanges)
 	}
 
-	// Pin Old Unpinned, then hide history -> pinned session remains visible!
 	if err := tt.Click("Pin session Old Unpinned"); err != nil {
 		t.Fatalf("click Pin session Old Unpinned: %v", err)
 	}
@@ -255,7 +249,6 @@ func TestProjects72hFilterPinToggleAndHistoryToggle(t *testing.T) {
 		t.Fatalf("pinned >72h session must stay visible after hiding history, texts=%v", tt.Texts())
 	}
 
-	// Collapse project hides its sessions; clicking again expands them.
 	if err := tt.Click("Project workspace"); err != nil {
 		t.Fatalf("collapse project: %v", err)
 	}
@@ -324,7 +317,6 @@ func TestProjectsExactResumeActionAndUnconfirmedError(t *testing.T) {
 	}, 340, 500)
 	tt.Frame()
 
-	// Exact resume on bound session succeeds with exact ID command.
 	if err := tt.Click("Resume session Codex Bound"); err != nil {
 		t.Fatalf("click Codex Bound: %v", err)
 	}
@@ -338,7 +330,6 @@ func TestProjectsExactResumeActionAndUnconfirmedError(t *testing.T) {
 		t.Fatal("unexpected Resume error banner after valid resume")
 	}
 
-	// Unbound session without ResumeCommand fails with ErrUnconfirmedIdentity (never latest).
 	if err := tt.Click("Resume session Claude Unbound"); err != nil {
 		t.Fatalf("click Claude Unbound: %v", err)
 	}
@@ -383,7 +374,6 @@ func TestProjectsVirtualizedLargeCatalog(t *testing.T) {
 	}, 320, 360)
 	tt.Frame()
 
-	// Top rows render, far-off rows remain virtualized (not mounted in viewport).
 	if !tt.HasText("project-000") || !tt.HasText("Session 000") {
 		t.Fatalf("expected top virtualized items rendered, texts=%v", tt.Texts())
 	}

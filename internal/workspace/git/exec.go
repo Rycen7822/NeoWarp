@@ -193,9 +193,6 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-// execLocal runs req.Argv directly via exec.CommandContext (no shell) inside
-// req.Root, bounding stdout to req.MaxBytes and killing the process if ctx is
-// cancelled or output exceeds the budget.
 func execLocal(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	if len(req.Argv) == 0 || req.Argv[0] == "" {
 		return ExecResult{}, fmt.Errorf("git: empty argv")
@@ -249,9 +246,6 @@ func execLocal(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	return res, nil
 }
 
-// readBoundedLocalFile reads up to maxBytes+1 from a local file without loading
-// arbitrarily large files into memory. Symlinks are never followed outside the
-// repository; their link target is returned like Git symlink blobs.
 func readBoundedLocalFile(absPath string, maxBytes int) (data []byte, isDir bool, truncated bool, err error) {
 	if maxBytes <= 0 {
 		maxBytes = workspace.MaxReviewBytes

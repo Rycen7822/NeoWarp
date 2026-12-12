@@ -19,7 +19,6 @@ func buildShellCommand(script string) *exec.Cmd {
 	if strings.Contains(comspec, " ") {
 		quoted = `"` + comspec + `"`
 	}
-	// Pass raw Windows cmd.exe /d /s /c command line cleanly.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CmdLine: quoted + ` /d /s /c "` + script + `"`,
 	}

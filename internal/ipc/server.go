@@ -199,7 +199,6 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 			continue
 		}
 
-		// Non-blocking concurrency semaphore to prevent unbounded goroutines.
 		select {
 		case s.sem <- struct{}{}:
 		default:

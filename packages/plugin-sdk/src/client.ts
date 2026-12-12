@@ -102,7 +102,7 @@ interface PendingCall {
 }
 
 /**
- * Stdio JSON-RPC 2.0 client for NeoWarp TypeScript plugins (ADE §9.3).
+ * Stdio JSON-RPC 2.0 client for NeoWarp TypeScript plugins.
  * stdout carries strictly bounded newline-delimited JSON-RPC frames; all
  * plugin logs are routed exclusively to stderr.
  */

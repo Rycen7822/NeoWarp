@@ -81,7 +81,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rt.Close() })
 
-	// 1. Verify SQLite WAL store is open at <data-dir>/automation.db.
 	wantDB := filepath.Join(dataDir, DefaultDBFilename)
 	if rt.DBPath != wantDB {
 		t.Fatalf("DBPath = %q, want %q", rt.DBPath, wantDB)
@@ -91,7 +90,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 		t.Fatalf("expected WAL mode, got %+v err=%v", pragmas, err)
 	}
 
-	// 2. Verify Policy Engine evaluates L0 allow and L3 mandatory approval.
 	dec0, err := rt.Policy.Evaluate(ctx, policy.ActionRequest{
 		RequestID:    "req-l0",
 		RunID:        "run-1",
@@ -112,7 +110,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 		t.Fatalf("expected L3 require_approval, got %+v err=%v", dec3, err)
 	}
 
-	// 3. Verify GPU discovery helper + Broker lease acquire/release.
 	disc := rt.DiscoverHostGPUs(ctx, gpu.DiscoverOptions{HostID: "workstation-1"})
 	if disc.DegradedMode || len(disc.GPUs) != 1 {
 		t.Fatalf("unexpected GPU discovery result: %+v", disc)
@@ -136,7 +133,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 		t.Fatalf("Broker.Release: %v", err)
 	}
 
-	// 4. Verify Worktree Manager creates & removes controlled branch worktree.
 	if rt.Worktrees == nil {
 		t.Fatal("expected Worktrees manager to be initialized for RepoRoot")
 	}
@@ -151,7 +147,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 		t.Fatalf("Worktrees.Remove: %v", err)
 	}
 
-	// 5. Verify Datasets Registry registers & verifies read-only external dataset.
 	dsDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dsDir, "sample.txt"), []byte("dataset-bytes"), 0o644); err != nil {
 		t.Fatalf("write dataset file: %v", err)
@@ -168,7 +163,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 		t.Fatalf("Datasets.VerifyManifest: ver=%+v err=%v", ver, err)
 	}
 
-	// 6. Verify GC Collector sweeps & records verifiable immutable audit chain.
 	artRoot := t.TempDir()
 	ckptPath := filepath.Join(artRoot, "ckpt-1.bin")
 	if err := os.WriteFile(ckptPath, []byte("weights"), 0o644); err != nil {
@@ -198,7 +192,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 		t.Fatalf("GCAudit.VerifyIntegrity: %v", err)
 	}
 
-	// 7. Verify Redacted Logger scrubs secrets before bytes reach output.
 	var logBuf bytes.Buffer
 	logger, lw, err := rt.NewRedactedLogger(&logBuf, nil)
 	if err != nil {
@@ -213,7 +206,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 		t.Fatalf("plaintext secret leaked to redacted logger: %s", logBuf.String())
 	}
 
-	// 8. Verify deterministic, idempotent Close() releases all file handles cleanly.
 	if err := rt.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
 	}

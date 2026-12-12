@@ -55,7 +55,6 @@ func TestTransportSecurityRejectsRawTCPAndDisabledVerification(t *testing.T) {
 		t.Fatalf("EffectiveMinTLSVersion = 0x%x, want TLS 1.3", got)
 	}
 
-	// Raw TCP must always be rejected.
 	for _, badKind := range []TransportKind{"", "tcp", "raw_tcp", "http", "plaintext"} {
 		ep := EndpointSpec{HostID: "h1", Transport: badKind}
 		if err := ep.Validate(); !errors.Is(err, ErrInsecureTransport) {
@@ -63,7 +62,6 @@ func TestTransportSecurityRejectsRawTCPAndDisabledVerification(t *testing.T) {
 		}
 	}
 
-	// SSH without StrictHostKeyChecking or with wildcard bind must be rejected.
 	badSSH := validSSHEndpoint()
 	badSSH.SSH.StrictHostKeyChecking = false
 	if err := badSSH.Validate(); !errors.Is(err, ErrInsecureTransport) {
@@ -75,7 +73,6 @@ func TestTransportSecurityRejectsRawTCPAndDisabledVerification(t *testing.T) {
 		t.Fatalf("expected ErrInsecureTransport for wildcard bind, got %v", err)
 	}
 
-	// mTLS with InsecureSkipVerify, TLS 1.1, or missing client cert must be rejected.
 	badSkip := validMTLSEndpoint()
 	badSkip.MTLS.InsecureSkipVerify = true
 	if err := badSkip.Validate(); !errors.Is(err, ErrInsecureTransport) {
@@ -210,17 +207,11 @@ func TestReconcileJournalSemantics(t *testing.T) {
 	exitOne := 1
 
 	local := []runner.JournalRecord{
-		// 1. Clean advance: local running -> remote exited.
 		{JobID: "job-advance", OperationID: "op-1", FenceToken: 2, PID: 100, ProcessStartTime: 500, State: runner.JobRunning},
-		// 2. Missing remotely: unfinished local -> must mark lost (never guess success).
 		{JobID: "job-vanished", OperationID: "op-2", FenceToken: 2, PID: 101, ProcessStartTime: 501, State: runner.JobRunning},
-		// 3. PID reuse / process identity mismatch -> mark lost + conflict.
 		{JobID: "job-pid-mismatch", OperationID: "op-3", FenceToken: 2, PID: 102, ProcessStartTime: 502, State: runner.JobRunning},
-		// 4. Stale remote fence -> fence conflict.
 		{JobID: "job-stale-fence", OperationID: "op-4", FenceToken: 5, PID: 103, ProcessStartTime: 503, State: runner.JobRunning},
-		// 5. Local terminal disagrees with remote -> terminal mismatch.
 		{JobID: "job-term-clash", OperationID: "op-5", FenceToken: 2, PID: 104, ProcessStartTime: 504, ExitCode: &exitZero, State: runner.JobExited},
-		// 6. Local starting, no remote journal, Slurm reports timeout -> advance to failed.
 		{JobID: "job-slurm-timeout", OperationID: "op-6", FenceToken: 2, State: runner.JobStarting},
 	}
 
@@ -232,7 +223,6 @@ func TestReconcileJournalSemantics(t *testing.T) {
 			{JobID: "job-pid-mismatch", OperationID: "op-3", FenceToken: 2, PID: 102, ProcessStartTime: 999999, State: runner.JobRunning},
 			{JobID: "job-stale-fence", OperationID: "op-4", FenceToken: 3, PID: 103, ProcessStartTime: 503, State: runner.JobExited, ExitCode: &exitZero},
 			{JobID: "job-term-clash", OperationID: "op-5", FenceToken: 2, PID: 104, ProcessStartTime: 504, ExitCode: &exitOne, State: runner.JobFailed},
-			// 7. Remote-only record adopted locally.
 			{JobID: "job-remote-only", OperationID: "op-7", FenceToken: 1, PID: 200, ProcessStartTime: 800, State: runner.JobRunning},
 		},
 		ClusterStatuses: map[string]ClusterJobStatus{

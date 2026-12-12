@@ -69,7 +69,7 @@ func ToStyleColor(c theme.RGBA) s.Color {
 
 // BuildWorkspaceUITheme builds a scoped MyGo ui.Theme whose Border token maps
 // directly to DerivedPalette.SplitPaneBorder so native 1px split dividers match
-// NeoWarp ADE §3.4 tokens without hardcoded RGBs.
+// NeoWarp tokens without hardcoded RGBs.
 func BuildWorkspaceUITheme(pal theme.DerivedPalette) *ui.Theme {
 	t := theme.ToUITheme(pal)
 	t.Border = ToStyleColor(pal.SplitPaneBorder)

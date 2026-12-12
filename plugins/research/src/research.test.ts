@@ -60,7 +60,6 @@ test("reproducible code snapshot rejects dirty patches and allows clean worktree
     }),
   );
 
-  // Dirty worktree rejected when allowExpRefSnapshot is false.
   await assert.rejects(
     captureCodeSnapshot({
       runId: "run-dirty",
@@ -76,7 +75,6 @@ test("reproducible code snapshot rejects dirty patches and allows clean worktree
     DirtyPatchRejectedError,
   );
 
-  // Dirty worktree promoted to isolated refs/neowarp/exp/<run_id> when enabled.
   const capturedCommands: { argv: string[]; env?: Readonly<Record<string, string>> }[] = [];
   const expSnap = await captureCodeSnapshot({
     runId: "run-42",
@@ -152,7 +150,6 @@ test("captureCodeSnapshot captures unstaged edits and untracked files in real gi
 
     const headBefore = (await realExec(["git", "rev-parse", "HEAD"])).stdout.trim();
 
-    // Introduce an unstaged modification AND an untracked file.
     writeFileSync(join(repoDir, "train.py"), "lr = 0.0005\n", "utf8");
     writeFileSync(join(repoDir, "untracked.txt"), "new hypothesis\n", "utf8");
 
@@ -166,7 +163,6 @@ test("captureCodeSnapshot captures unstaged edits and untracked files in real gi
     assert.equal(snap.ref, "refs/neowarp/exp/run-real-1");
     assert.equal(snap.dirty, false);
 
-    // Snapshot ref MUST contain both the unstaged edit and the untracked file.
     const trainAtRef = await realExec(["git", "show", "refs/neowarp/exp/run-real-1:train.py"]);
     assert.equal(trainAtRef.exitCode, 0);
     assert.equal(trainAtRef.stdout.replace(/\r\n/g, "\n"), "lr = 0.0005\n");
@@ -175,7 +171,6 @@ test("captureCodeSnapshot captures unstaged edits and untracked files in real gi
     assert.equal(untrackedAtRef.exitCode, 0);
     assert.equal(untrackedAtRef.stdout.replace(/\r\n/g, "\n"), "new hypothesis\n");
 
-    // HEAD and user's real Git index MUST remain completely untouched.
     const headAfter = (await realExec(["git", "rev-parse", "HEAD"])).stdout.trim();
     assert.equal(headAfter, headBefore);
     const stagedDiff = (await realExec(["git", "diff", "--cached", "--name-only"])).stdout.trim();
@@ -251,7 +246,6 @@ test("metrics collector prioritizes metrics.jsonl and summary.json, falls back t
       now: "2026-12-12T00:00:00Z",
     });
 
-    // Structured files took priority -> stdout_regex was NOT used.
     assert.deepEqual(structured.usedSources, ["metrics_jsonl", "summary_json"]);
     assert.equal(structured.samples.length, 3);
     assert.equal(structured.samples[1]?.isNaN, true);
@@ -264,7 +258,6 @@ test("metrics collector prioritizes metrics.jsonl and summary.json, falls back t
       "DataLeakageFailed",
     ]);
 
-    // Legacy stdout regex fallback when no structured files exist.
     const legacy = collectRunMetrics({
       runId: "r-legacy",
       stdout: "epoch=1 loss=0.55 val_acc=0.80\nepoch=2 loss=0.41 val_acc=0.87\n",
@@ -401,7 +394,6 @@ test("end-to-end Vibe Research chain via JSON-RPC produces plain-text Markdown n
     createdAt: "2026-12-12T00:00:00Z",
   };
 
-  // Dirty-patch spec must be rejected over RPC.
   const dirtyResp = await sendRpc(3, RPC_METHODS.RESEARCH_SPEC_CREATE, {
     question,
     hypothesis,
@@ -409,7 +401,6 @@ test("end-to-end Vibe Research chain via JSON-RPC produces plain-text Markdown n
   });
   assert.equal(dirtyResp.error?.code, RPC_ERROR_CODES.INVALID_PARAMS);
 
-  // Valid spec succeeds.
   const specResp = await sendRpc(4, RPC_METHODS.RESEARCH_SPEC_CREATE, {
     question,
     hypothesis,
@@ -417,7 +408,6 @@ test("end-to-end Vibe Research chain via JSON-RPC produces plain-text Markdown n
   });
   assert.equal(specResp.error, undefined);
 
-  // Start run with runner-injected metrics.jsonl and real artifact.
   const artifact = {
     artifactId: "art-1",
     runId: "run-1",
@@ -440,7 +430,6 @@ test("end-to-end Vibe Research chain via JSON-RPC produces plain-text Markdown n
   });
   assert.equal(runResp.error, undefined);
 
-  // Reject HTML injection in research conclusion note.
   const htmlResp = await sendRpc(6, RPC_METHODS.RESEARCH_CONCLUSION_RECORD, {
     conclusion: {
       conclusionId: "c-bad",
@@ -455,7 +444,6 @@ test("end-to-end Vibe Research chain via JSON-RPC produces plain-text Markdown n
   });
   assert.equal(htmlResp.error?.code, RPC_ERROR_CODES.INVALID_PARAMS);
 
-  // Record valid conclusion and verify plain-text Markdown separation + views.
   const concResp = await sendRpc(7, RPC_METHODS.RESEARCH_CONCLUSION_RECORD, {
     conclusion: {
       conclusionId: "c-1",
@@ -479,13 +467,11 @@ test("end-to-end Vibe Research chain via JSON-RPC produces plain-text Markdown n
       concData.markdown.indexOf("## Model Interpretation"),
   );
 
-  // Declarative views published: Markdown note + Table runs + Chart metric curve.
   const kinds = openedViews.map((v) => v.kind);
   assert.ok(kinds.includes("Markdown"));
   assert.ok(kinds.includes("Table"));
   assert.ok(kinds.includes("Chart"));
 
-  // Missing artifact ref rejected locally by store.
   assert.throws(
     () =>
       plugin.store.recordConclusion({

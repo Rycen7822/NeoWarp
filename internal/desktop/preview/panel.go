@@ -118,7 +118,6 @@ type PanelState struct {
 	activeDecodedBytes atomic.Int64
 	releasedImageCount atomic.Int64
 
-	// Reactive signals driving the MyGo view.
 	modeSig     *ui.Signal[PreviewMode]
 	pathSig     *ui.Signal[string]
 	zoomSig     *ui.Signal[float32]
@@ -434,7 +433,6 @@ func (ps *PanelState) startImageDecode(
 	ps.releaseLSP()
 
 	ps.mu.Lock()
-	// Cancel previous async decode and immediately release any resident pixel buffer.
 	if ps.decodeCancel != nil {
 		ps.decodeCancel()
 		ps.decodeCancel = nil
@@ -465,7 +463,6 @@ func (ps *PanelState) startImageDecode(
 
 		ps.mu.Lock()
 		if gen != ps.decodeGen {
-			// Stale decode superseded by a switch or close: release immediately!
 			ps.mu.Unlock()
 			if decoded != nil {
 				decoded.Release()
@@ -801,7 +798,6 @@ func Panel(props PanelProps) ui.Element {
 	)
 
 	root.Children(func() {
-		// Rust 0.2.0 3-column Code Preview header: [- +]  centered filename  [wrap copy close]
 		ui.Row().Role(ui.RoleBanner).Label(title+" header").Style(
 			s.Width(s.Fill),
 			s.Height(float32(r.PanelHeaderHeight)),
@@ -813,7 +809,6 @@ func Panel(props PanelProps) ui.Element {
 			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			// Left slot: compact zoom out / zoom in icon buttons (balanced width to keep title centered).
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.MinWidth(76), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
 					renderIconAction(t, btnSize, glyphSize-2, "Zoom out", icons.Minus, false, func() {
@@ -825,7 +820,6 @@ func Panel(props PanelProps) ui.Element {
 				})
 			})
 
-			// Center slot: clean centered file basename.
 			ui.Row().Style(
 				s.Grow(1),
 				s.MinWidth(0),
@@ -851,7 +845,6 @@ func Panel(props PanelProps) ui.Element {
 				)
 			})
 
-			// Right slot: wrap icon, copy path icon, close icon.
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
 					ui.Dynamic(func() {

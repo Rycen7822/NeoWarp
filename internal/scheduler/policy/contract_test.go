@@ -37,7 +37,6 @@ func TestPermissionLevelsAndRequiredLevel(t *testing.T) {
 		}
 	}
 
-	// Unknown action must fail closed to LevelL3.
 	lvl, err := RequiredLevel(ActionKind("unregistered_action"))
 	if !errors.Is(err, ErrUnknownAction) || lvl != LevelL3 {
 		t.Fatalf("unknown action must fail closed to L3, got (%s, %v)", lvl, err)
@@ -85,14 +84,12 @@ func TestApprovalGrantReuseInvalidationThreeMandatoryConditions(t *testing.T) {
 		RequestedAt:       now,
 	}
 
-	// Baseline: valid grant is reused cleanly.
 	cfg := DefaultPolicyConfig()
 	dec, err := EvaluateAction(cfg, baseReq, &grant, now)
 	if err != nil || dec.Outcome != DecisionAllow || dec.MatchedGrantID != grant.GrantID {
 		t.Fatalf("expected valid grant reuse allow, got dec=%+v err=%v", dec, err)
 	}
 
-	// Mandatory condition #1: plan change adding a higher-risk step invalidates grant.
 	escalated := baseReq
 	escalated.PlanDigest = "plan-v2"
 	escalated.PlanMaxLevel = LevelL3
@@ -106,7 +103,6 @@ func TestApprovalGrantReuseInvalidationThreeMandatoryConditions(t *testing.T) {
 		t.Fatalf("expected re-approval on plan escalation, got dec=%+v err=%v", dec, err)
 	}
 
-	// Mandatory condition #2: path escaping worktree root invalidates grant AND denies action.
 	escaped := baseReq
 	escaped.TargetPaths = []string{`..\..\outside.txt`}
 	valid, reasons = CheckGrantReuse(grant, escaped, now)
@@ -118,7 +114,6 @@ func TestApprovalGrantReuseInvalidationThreeMandatoryConditions(t *testing.T) {
 		t.Fatalf("path escape must be hard-denied, got dec=%+v err=%v", dec, err)
 	}
 
-	// Mandatory condition #3: budget threshold exceeded invalidates grant.
 	overBudget := baseReq
 	overBudget.CumulativeCostUSD = 4.80
 	overBudget.EstimatedCostUSD = 0.50
@@ -131,7 +126,6 @@ func TestApprovalGrantReuseInvalidationThreeMandatoryConditions(t *testing.T) {
 		t.Fatalf("expected re-approval on budget breach, got dec=%+v err=%v", dec, err)
 	}
 
-	// L3 grants must always be SingleUse.
 	badL3Grant := grant
 	badL3Grant.GrantedLevel = LevelL3
 	badL3Grant.SingleUse = false
@@ -212,7 +206,6 @@ func TestGitWorktreeGuardPushAndBranchRules(t *testing.T) {
 
 	wt := "/repo/worktrees/task-1"
 
-	// Allowed push to controlled automation branch.
 	okPush := GitOpSpec{
 		Kind:         GitOpPush,
 		WorktreeRoot: wt,
@@ -223,7 +216,6 @@ func TestGitWorktreeGuardPushAndBranchRules(t *testing.T) {
 		t.Fatalf("valid automation branch push rejected: %v", err)
 	}
 
-	// Blocked: force push via struct flag, CLI arg, or +refspec.
 	forceSpecs := []GitOpSpec{
 		{Kind: GitOpPush, WorktreeRoot: wt, TargetBranch: "neowarp/a", Force: true},
 		{Kind: GitOpPush, WorktreeRoot: wt, TargetBranch: "neowarp/a", ForceWithLease: true},
@@ -238,7 +230,6 @@ func TestGitWorktreeGuardPushAndBranchRules(t *testing.T) {
 		}
 	}
 
-	// Blocked: direct push or delete to default/protected branches.
 	protectedSpecs := []GitOpSpec{
 		{Kind: GitOpPush, WorktreeRoot: wt, TargetBranch: "main"},
 		{Kind: GitOpPush, WorktreeRoot: wt, TargetBranch: "refs/heads/main"},
@@ -256,7 +247,6 @@ func TestGitWorktreeGuardPushAndBranchRules(t *testing.T) {
 		}
 	}
 
-	// Blocked: non-prefixed automation branch push or create.
 	noPrefix := GitOpSpec{Kind: GitOpPush, WorktreeRoot: wt, TargetBranch: "feature/uncontrolled"}
 	if err := ValidateGitOp(cfg, noPrefix); !errors.Is(err, ErrBranchPrefixRequired) {
 		t.Fatalf("expected ErrBranchPrefixRequired, got %v", err)
@@ -266,7 +256,6 @@ func TestGitWorktreeGuardPushAndBranchRules(t *testing.T) {
 		t.Fatalf("expected ErrInvalidBranchName for trailing slash, got %v", err)
 	}
 
-	// Blocked: dangerous -c core.hooksPath CLI override.
 	hooksOverride := GitOpSpec{
 		Kind:         GitOpCommit,
 		WorktreeRoot: wt,
@@ -276,7 +265,6 @@ func TestGitWorktreeGuardPushAndBranchRules(t *testing.T) {
 		t.Fatalf("expected ErrForbiddenGitConfigOverride, got %v", err)
 	}
 
-	// Symlink-resolved RealTargetPaths escaping into .git/hooks must be blocked.
 	symlinkAttack := GitOpSpec{
 		Kind:            GitOpEditFile,
 		WorktreeRoot:    wt,
@@ -292,7 +280,6 @@ func TestSecurityAuditRegressionsPolicy(t *testing.T) {
 	now := time.Now().UTC()
 	cfg := DefaultPolicyConfig()
 
-	// Regression #1: uncleaned worktreeRoot with "." must not slice off ".git" segment.
 	if err := ValidateProtectedGitPath("/workspace/./wt", ".git/hooks/pre-commit"); !errors.Is(err, ErrForbiddenGitHooksPath) {
 		t.Fatalf("uncleaned worktreeRoot bypassed .git/hooks guard: got %v", err)
 	}
@@ -300,8 +287,6 @@ func TestSecurityAuditRegressionsPolicy(t *testing.T) {
 		t.Fatalf("uncleaned worktreeRoot bypassed .git/config guard: got %v", err)
 	}
 
-	// Regression #2: relative req.WorktreeRoot (even with empty TargetPaths) and
-	// req.GitOp.WorktreeRoot escaping req.WorktreeRoot must be denied.
 	relRootReq := ActionRequest{
 		RequestID:    "req-rel",
 		RunID:        "run-1",
@@ -330,8 +315,6 @@ func TestSecurityAuditRegressionsPolicy(t *testing.T) {
 		t.Fatalf("GitOp escaping req.WorktreeRoot must be denied, got dec=%+v err=%v", dec, err)
 	}
 
-	// Regression #3: same PlanDigest with AddedHigherRiskStep=true, invalid PlanMaxLevel,
-	// NaN/Inf/negative costs must all fail closed.
 	grant := ApprovalGrant{
 		GrantID:          "g-1",
 		RunID:            "run-1",
@@ -379,7 +362,6 @@ func TestSecurityAuditRegressionsPolicy(t *testing.T) {
 		}
 	}
 
-	// Regression #4: ValidateGitOp bypasses.
 	gcfg := DefaultGitWorktreeGuardConfig()
 	wt := "/repo/wt-1"
 	upperDel := GitOpSpec{Kind: GitOpDeleteBranch, WorktreeRoot: wt, TargetBranch: "REFS/HEADS/main"}
@@ -409,11 +391,9 @@ func TestSecurityAuditRegressionsPolicy(t *testing.T) {
 			t.Errorf("force push regression %d: expected ErrForcePushBlocked, got %v", i, err)
 		}
 	}
-	// Non-push commit message starting with "+" must NOT false-positive as force push.
 	if err := ValidateGitOp(gcfg, GitOpSpec{Kind: GitOpCommit, WorktreeRoot: wt, RawArgs: []string{"commit", "-m", "+1 fix"}}); err != nil {
 		t.Fatalf("commit message starting with '+' must not be blocked as force push, got %v", err)
 	}
-	// Worktree-escaping flags and dangerous config overrides.
 	for i, args := range [][]string{
 		{"-C", "/etc", "status"},
 		{"--git-dir=/tmp/evil.git", "status"},

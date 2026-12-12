@@ -7,13 +7,13 @@ import (
 )
 
 const (
-	// DefaultPerTerminalScrollbackBytes caps each terminal's scrollback at 4 MiB (ADE §4.1).
+	// DefaultPerTerminalScrollbackBytes caps each terminal's scrollback at 4 MiB.
 	DefaultPerTerminalScrollbackBytes = 4 << 20
-	// DefaultGlobalScrollbackBytes caps total scrollback across all live sessions at 64 MiB (ADE §4.1).
+	// DefaultGlobalScrollbackBytes caps total scrollback across all live sessions at 64 MiB.
 	DefaultGlobalScrollbackBytes int64 = 64 << 20
-	// DefaultImageLimitBytes disables Kitty graphics storage by default (ADE §4.1).
+	// DefaultImageLimitBytes disables Kitty graphics storage by default.
 	DefaultImageLimitBytes int64 = -1
-	// DefaultInputQueueBytes bounds pending normal/paste input per terminal at 1 MiB (ADE §4.1).
+	// DefaultInputQueueBytes bounds pending normal/paste input per terminal at 1 MiB.
 	DefaultInputQueueBytes = 1 << 20
 	// DefaultQueryQueueBytes bounds reserved VT protocol query responses at 64 KiB.
 	DefaultQueryQueueBytes = 64 << 10
@@ -32,7 +32,7 @@ type BudgetConfig struct {
 	QueryQueueBytes            int   `json:"query_queue_bytes"`
 }
 
-// DefaultBudgetConfig returns the ADE §4.1 default budgets:
+// DefaultBudgetConfig returns the default budgets:
 // 4 MiB per-terminal scrollback, 64 MiB global scrollback, ImageLimit -1,
 // 1 MiB input queue, and 64 KiB reserved query queue.
 func DefaultBudgetConfig() BudgetConfig {
@@ -101,7 +101,7 @@ func (h HostTarget) Valid() bool {
 	return h == HostLocal || h == HostWSL
 }
 
-// ConPTYMode selects how Windows pseudo-console binaries are loaded (ADE §4.3).
+// ConPTYMode selects how Windows pseudo-console binaries are loaded.
 type ConPTYMode string
 
 const (
@@ -160,7 +160,7 @@ type OSCStreamParser interface {
 }
 
 // SSHSpec configures an ordinary interactive OpenSSH session launched directly
-// inside a terminal without requiring any remote runner (ADE §6).
+// inside a terminal without requiring any remote runner.
 type SSHSpec struct {
 	Host         string   `json:"host"`
 	User         string   `json:"user,omitempty"`
@@ -190,7 +190,7 @@ type SessionLaunchSpec struct {
 }
 
 // ShellBootstrapper prepares a SessionLaunchSpec with non-intrusive OSC 7 /
-// OSC 133 shell integration and WSL startup optimizations (ADE §4.4).
+// OSC 133 shell integration and WSL startup optimizations.
 type ShellBootstrapper interface {
 	PrepareLaunch(ctx context.Context, spec SessionLaunchSpec) (SessionLaunchSpec, error)
 }

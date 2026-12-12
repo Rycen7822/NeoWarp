@@ -27,17 +27,14 @@ func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
 		t.Fatalf("QueryQueueBytes = %d, want 64 KiB", cfg.QueryQueueBytes)
 	}
 
-	// Empty session ID is rejected explicitly.
 	if _, err := bm.Reserve("", 0); !errors.Is(err, ErrEmptySessionID) {
 		t.Fatalf("Reserve empty ID err = %v, want ErrEmptySessionID", err)
 	}
 
-	// 16 sessions * 4 MiB == 64 MiB global cap.
 	for i := range 16 {
 		id := fmt.Sprintf("sess-%d", i)
 		req := 0
 		if i == 0 {
-			// Oversized per-terminal request clamps to 4 MiB.
 			req = 10 << 20
 		}
 		granted, err := bm.Reserve(id, req)
@@ -57,19 +54,16 @@ func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
 		t.Fatalf("Remaining = %d, want 0", bm.Remaining())
 	}
 
-	// 17th session must fail cleanly with ErrBudgetExceeded.
 	if granted, err := bm.Reserve("sess-overflow", 0); !errors.Is(err, terminal.ErrBudgetExceeded) || granted != 0 {
 		t.Fatalf("17th Reserve = (%d, %v), want (0, ErrBudgetExceeded)", granted, err)
 	}
 
-	// Releasing one session frees exactly 4 MiB; double Release is idempotent.
 	bm.Release("sess-3")
 	bm.Release("sess-3")
 	if bm.Remaining() != 4<<20 {
 		t.Fatalf("Remaining after Release = %d, want 4 MiB", bm.Remaining())
 	}
 
-	// Runner replica shares the same global 64 MiB cap.
 	granted, err := bm.ReserveReplica("runner-1", "gui-mirror", 0)
 	if err != nil || granted != 4<<20 {
 		t.Fatalf("ReserveReplica = (%d, %v), want (4 MiB, nil)", granted, err)
@@ -79,7 +73,6 @@ func TestBudgetManagerDefaultsAndGlobal64MiBCap(t *testing.T) {
 	}
 	bm.ReleaseReplica("runner-1", "gui-mirror")
 
-	// Release all remaining sessions and verify zero residual budget.
 	for i := range 16 {
 		bm.Release(fmt.Sprintf("sess-%d", i))
 	}
@@ -101,14 +94,12 @@ func TestBudgetManagerReserveUpdateAndOverflowPolicies(t *testing.T) {
 		if _, err := bm.Reserve("b", 2<<20); err != nil {
 			t.Fatal(err)
 		}
-		// Increasing "b" from 2 MiB to 4 MiB would total 7 MiB > 6 MiB.
 		if _, err := bm.Reserve("b", 4<<20); !errors.Is(err, terminal.ErrBudgetExceeded) {
 			t.Fatalf("expected ErrBudgetExceeded, got %v", err)
 		}
 		if got := bm.ReservedFor("b"); got != 2<<20 {
 			t.Fatalf("prior reservation corrupted: got %d, want 2 MiB", got)
 		}
-		// Increasing "b" to 3 MiB fits exactly (3 + 3 = 6 MiB).
 		if got, err := bm.Reserve("b", 3<<20); err != nil || got != 3<<20 {
 			t.Fatalf("Reserve(b, 3 MiB) = (%d, %v), want (3 MiB, nil)", got, err)
 		}
@@ -123,11 +114,9 @@ func TestBudgetManagerReserveUpdateAndOverflowPolicies(t *testing.T) {
 		if got, err := bm.Reserve("a", 4<<20); err != nil || got != 4<<20 {
 			t.Fatalf("Reserve(a) = (%d, %v)", got, err)
 		}
-		// Only 2 MiB remains -> clamped to 2 MiB instead of OOM.
 		if got, err := bm.Reserve("b", 4<<20); err != nil || got != 2<<20 {
 			t.Fatalf("Reserve(b) clamped = (%d, %v), want (2 MiB, nil)", got, err)
 		}
-		// Zero remaining -> explicit ErrBudgetExceeded.
 		if got, err := bm.Reserve("c", 4<<20); !errors.Is(err, terminal.ErrBudgetExceeded) || got != 0 {
 			t.Fatalf("Reserve(c) at zero headroom = (%d, %v), want (0, ErrBudgetExceeded)", got, err)
 		}
@@ -168,8 +157,8 @@ func TestBudgetManagerReserveUpdateAndOverflowPolicies(t *testing.T) {
 		}
 		eff := bm.EffectiveSpecBudget(terminal.SessionLaunchSpec{
 			Budget: terminal.BudgetConfig{
-				PerTerminalScrollbackBytes: 12 << 20, // above 4 MiB cap -> kept at 4 MiB
-				InputQueueBytes:            8 << 20,  // above 1 MiB cap -> kept at 1 MiB
+				PerTerminalScrollbackBytes: 12 << 20,
+				InputQueueBytes:            8 << 20,
 			},
 		})
 		if eff.PerTerminalScrollbackBytes != 4<<20 || eff.InputQueueBytes != 1<<20 || eff.ImageLimitBytes != -1 {

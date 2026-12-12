@@ -85,7 +85,6 @@ func TestStdioJSONRPCHandshakeAndLimits(t *testing.T) {
 	})
 	defer cli.Close()
 
-	// 1. Hello handshake succeeds for API version 1.
 	hello, err := cli.Hello(ctx, "test-client", "0.1")
 	if err != nil {
 		t.Fatalf("Hello: %v", err)
@@ -94,20 +93,17 @@ func TestStdioJSONRPCHandshakeAndLimits(t *testing.T) {
 		t.Fatalf("unexpected hello result: %+v", hello)
 	}
 
-	// 2. Mismatched version fails with CodeVersionMismatch.
 	err = cli.Call(ctx, rpcv1.MethodHello, rpcv1.HelloParams{APIVersion: "99", Client: "bad"}, nil)
 	var rpcErr *rpcv1.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeVersionMismatch {
 		t.Fatalf("expected CodeVersionMismatch, got %v", err)
 	}
 
-	// 3. Oversized request rejected locally by bounded client & server.
 	big := strings.Repeat("a", 3000)
 	if err := cli.Call(ctx, "test.echo", map[string]string{"x": big}, nil); !errors.Is(err, rpcv1.ErrMessageTooLarge) {
 		t.Fatalf("expected ErrMessageTooLarge, got %v", err)
 	}
 
-	// 4. MaxConcurrentCalls (2) enforced with CodeResourceExhausted on 3rd call.
 	var wg sync.WaitGroup
 	wg.Add(2)
 	for i := 0; i < 2; i++ {
@@ -126,7 +122,6 @@ func TestStdioJSONRPCHandshakeAndLimits(t *testing.T) {
 	close(release)
 	wg.Wait()
 
-	// 5. Server broadcast notification arrives cleanly on stdout stream.
 	if err := srv.BroadcastNotification(rpcv1.MethodEventNotify, map[string]string{"type": "ping"}); err != nil {
 		t.Fatalf("BroadcastNotification: %v", err)
 	}
@@ -138,7 +133,6 @@ func TestStdioJSONRPCHandshakeAndLimits(t *testing.T) {
 		t.Fatal("expected broadcast notification to arrive")
 	}
 
-	// 6. Per-call server deadline triggers CodeTimeout.
 	srv.Register("test.hang", func(callCtx context.Context, _ json.RawMessage) (any, error) {
 		<-callCtx.Done()
 		return nil, callCtx.Err()
@@ -204,7 +198,6 @@ func TestDefaultEndpointAndHashDeterminism(t *testing.T) {
 }
 
 func TestResolveUnixSocketPathLongDataDir(t *testing.T) {
-	// Short dataDir stays inside <dataDir>/run/neowarpd.sock.
 	shortSock, err := resolveUnixSocketPath("/var/lib/neowarp", 501)
 	if err != nil {
 		t.Fatalf("resolveUnixSocketPath short: %v", err)
@@ -213,7 +206,6 @@ func TestResolveUnixSocketPathLongDataDir(t *testing.T) {
 		t.Fatalf("short socket = %q, want /var/lib/neowarp/run/neowarpd.sock", shortSock)
 	}
 
-	// Exact 72-byte boundary stays in-place; 73 bytes maps to /tmp/nw-<uid>-<16hex>/d.sock.
 	suffixLen := len("/run/neowarpd.sock")
 	atLimitDir := "/" + strings.Repeat("a", maxUnixSocketPathLen-suffixLen-1)
 	atLimitSock, err := resolveUnixSocketPath(atLimitDir, 501)
@@ -232,7 +224,6 @@ func TestResolveUnixSocketPathLongDataDir(t *testing.T) {
 		t.Fatalf("over-limit socket = %q (len %d), want /tmp/nw-501-... <= 48 bytes", overLimitSock, len(overLimitSock))
 	}
 
-	// 140-byte macOS-style temp dataDir deterministically maps to <= 48 bytes (and <= 72 bytes).
 	longDir := "/var/folders/xx/" + strings.Repeat("b", 119) + "/data"
 	if len(longDir) != 140 {
 		t.Fatalf("test setup: expected 140-byte dir, got %d", len(longDir))
@@ -255,7 +246,6 @@ func TestResolveUnixSocketPathLongDataDir(t *testing.T) {
 		t.Fatalf("unexpected short socket format: %q", sock1)
 	}
 
-	// Distinct UIDs and distinct dataDirs map to distinct directories.
 	sockOtherUID, err := resolveUnixSocketPath(longDir, 502)
 	if err != nil {
 		t.Fatalf("resolveUnixSocketPath other uid: %v", err)
@@ -290,8 +280,6 @@ func (l *slowCloseListener) Accept() (net.Conn, error) {
 
 func (l *slowCloseListener) Close() error {
 	l.closeOnce.Do(func() {
-		// Unblock Accept before post-close cleanup completes, mirroring
-		// unixListener.Close closing its net.Listener before os.Remove calls.
 		close(l.acceptCh)
 		time.Sleep(l.closeDelay)
 		l.closeDone.Store(true)

@@ -92,8 +92,6 @@ func resolveLimits(l Limits) Limits {
 // control bytes, shell metacharacters, URI schemes, Windows ADS colons, leading
 // flags, traversal, and disallowed remote UNC shares.
 func ValidatePDFPath(rawPath string) error {
-	// Check raw input BEFORE trimming so trailing/leading control bytes (e.g.
-	// "/tmp/paper.pdf\n") cannot bypass validation and leak into SystemOpenSpec.
 	for i := 0; i < len(rawPath); i++ {
 		b := rawPath[i]
 		if b < 0x20 || b == 0x7f {

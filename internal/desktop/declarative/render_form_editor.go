@@ -86,7 +86,6 @@ func renderFormField(
 		s.NoShrink(true),
 	)
 	group.Children(func() {
-		// Field label row with required marker and dirty badge.
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
@@ -175,7 +174,7 @@ func renderFormField(
 				inp.Disabled(true)
 			}
 
-		default: // FieldText
+		default:
 			sig := ui.NewSignal("")
 			if rc.Controller != nil {
 				sig = rc.Controller.formTextSignal(field.ID)
@@ -270,7 +269,6 @@ func renderEditorView(rc RenderContext) ui.Element {
 	)
 
 	root.Children(func() {
-		// Compact metadata toolbar showing path, language, diagnostic count, and draft actions.
 		ui.Row().Role(ui.RoleToolbar).Label("Editor toolbar").Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),

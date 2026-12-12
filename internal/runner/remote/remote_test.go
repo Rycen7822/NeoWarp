@@ -199,7 +199,6 @@ func TestLoopbackMTLSValidAndRejectedPeersAndCleanTeardown(t *testing.T) {
 	mgr := NewTransportManager()
 	addr := ln.Addr().String()
 
-	// 1. Valid mTLS connection succeeds over TLS 1.3 and runs runner mux RPC cleanly.
 	validEp := EndpointSpec{
 		HostID:    "cluster-mtls-loopback",
 		Transport: TransportMTLS,
@@ -230,7 +229,6 @@ func TestLoopbackMTLSValidAndRejectedPeersAndCleanTeardown(t *testing.T) {
 	}
 	_ = clientMux.Close()
 
-	// 2. Missing client certificate must be rejected by server.
 	noCertDialer := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: 3 * time.Second},
 		Config: &tls.Config{
@@ -249,7 +247,6 @@ func TestLoopbackMTLSValidAndRejectedPeersAndCleanTeardown(t *testing.T) {
 		}
 	}
 
-	// 3. Wrong/rogue CA client certificate must be rejected by server.
 	rogueEp := EndpointSpec{
 		HostID:    "cluster-mtls-rogue",
 		Transport: TransportMTLS,
@@ -270,7 +267,6 @@ func TestLoopbackMTLSValidAndRejectedPeersAndCleanTeardown(t *testing.T) {
 		}
 	}
 
-	// 4. Plain unauthenticated TCP, InsecureSkipVerify, and TLS 1.2 downgrade rejected client-side.
 	for _, badEp := range []EndpointSpec{
 		{HostID: "raw-tcp", Transport: TransportKind("tcp")},
 		{
@@ -303,7 +299,6 @@ func TestLoopbackMTLSValidAndRejectedPeersAndCleanTeardown(t *testing.T) {
 		}
 	}
 
-	// 5. Clean teardown closes all connections and stops server goroutines with zero leaks.
 	if err := mgr.Close(); err != nil {
 		t.Fatalf("mgr.Close: %v", err)
 	}
@@ -390,7 +385,6 @@ func TestSSHTunnelBuildArgsAndCleanTeardown(t *testing.T) {
 	baseGoroutines := runtime.NumGoroutine()
 	ep := validSSHEndpoint()
 
-	// Hardened argv + strict single-quoting prevents shell injection.
 	args, err := BuildSSHArgs(*ep.SSH, []string{
 		"/home/researcher/.cache/neowarp/bin/0.4.0-abcdef012345/neowarp-runner",
 		"--flag",
@@ -418,7 +412,6 @@ func TestSSHTunnelBuildArgsAndCleanTeardown(t *testing.T) {
 		t.Fatalf("remote arg not safely single-quoted: %q", args[len(args)-1])
 	}
 
-	// Stdio forward mode (-W loopback:port) without remote command.
 	fwdArgs, err := BuildSSHArgs(*ep.SSH, nil)
 	if err != nil {
 		t.Fatalf("BuildSSHArgs forward mode failed: %v", err)
@@ -556,13 +549,11 @@ func TestControlledRemoteDeploySHA256VerificationAndCleanup(t *testing.T) {
 
 	host := newFakeRemoteHost()
 	installRoot := "/home/researcher/.cache/neowarp/bin"
-	// Seed an old unreferenced version and an active in-use version.
 	host.files[installRoot+"/0.3.0-111111111111/neowarp-runner"] = []byte("old-unused")
 	activeOld := installRoot + "/0.3.5-222222222222/neowarp-runner"
 	host.files[activeOld] = []byte("old-in-use")
 	host.activeBinary = activeOld
 
-	// 0. RequireSignature without a SignatureVerifier must fail closed at construction time.
 	if _, err := NewRemoteDeployer(RemoteDeployerOptions{
 		Artifacts: ArtifactResolverFunc(func(_ context.Context, _ BinaryArtifactSpec) ([]byte, error) {
 			return binBytes, nil
@@ -606,21 +597,18 @@ func TestControlledRemoteDeploySHA256VerificationAndCleanup(t *testing.T) {
 		VerifyRemoteSHA256: true,
 	}
 
-	// 1. Unsigned artifact must be rejected.
 	unsigned := req
 	unsigned.Artifact.SignatureRef = ""
 	if _, err := deployer.Deploy(context.Background(), unsigned); !errors.Is(err, ErrUnverifiedArtifact) {
 		t.Fatalf("expected ErrUnverifiedArtifact for unsigned deploy, got %v", err)
 	}
 
-	// 2. Local checksum mismatch rejected before upload.
 	badSHA := req
 	badSHA.Artifact.SHA256 = strings.Repeat("0", 64)
 	if _, err := deployer.Deploy(context.Background(), badSHA); !errors.Is(err, ErrChecksumMismatch) {
 		t.Fatalf("expected ErrChecksumMismatch for mismatched local sha, got %v", err)
 	}
 
-	// 3. Valid deploy succeeds, stages atomically, verifies SHA-256, cleans up unreferenced old version.
 	res, err := deployer.Deploy(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Deploy failed: %v", err)
@@ -636,13 +624,11 @@ func TestControlledRemoteDeploySHA256VerificationAndCleanup(t *testing.T) {
 		t.Fatal("expected active in-use old version 0.3.5 to be preserved")
 	}
 
-	// 4. Re-deploy hits verified fast path (AlreadyPresent == true).
 	res2, err := deployer.Deploy(context.Background(), req)
 	if err != nil || !res2.AlreadyPresent {
 		t.Fatalf("expected AlreadyPresent fast path, got res=%+v err=%v", res2, err)
 	}
 
-	// 5. Tampered remote binary is caught by mandatory SHA-256 verification before exec!
 	host.files[wantPath] = []byte("TAMPERED-BINARY-BYTES")
 	if err := deployer.Verify(context.Background(), req.Endpoint, wantPath, binSHA); !errors.Is(err, ErrChecksumMismatch) {
 		t.Fatalf("expected ErrChecksumMismatch for tampered remote binary, got %v", err)
@@ -651,7 +637,6 @@ func TestControlledRemoteDeploySHA256VerificationAndCleanup(t *testing.T) {
 		t.Fatalf("expected Deploy to fail closed on tampered remote binary, got %v", err)
 	}
 
-	// 6. Unsafe remote paths rejected.
 	for _, badPath := range []string{
 		"relative/neowarp-runner",
 		"/home/researcher/../etc/neowarp-runner",
@@ -752,7 +737,6 @@ func TestClusterSchedulerSubmitStatusCancelAndShellSafety(t *testing.T) {
 		StderrPath: "/scratch/researcher/exp/job.err",
 	}
 
-	// Submit once, then submit again with same OperationID -> deduplicated without re-running sbatch.
 	res1, err := sched.Submit(context.Background(), spec)
 	if err != nil {
 		t.Fatalf("Submit failed: %v", err)
@@ -775,7 +759,6 @@ func TestClusterSchedulerSubmitStatusCancelAndShellSafety(t *testing.T) {
 		t.Fatalf("expected deduplicated submit (sbatchCount=1), got res=%+v count=%d", res2, mockExec.sbatchCount)
 	}
 
-	// PollStatus uses squeue when live, falls back to sacct when completed.
 	stLive, err := sched.PollStatus(context.Background(), spec.Endpoint, "842109")
 	if err != nil || stLive.State != ClusterStateRunning {
 		t.Fatalf("expected running from squeue, got st=%+v err=%v", stLive, err)
@@ -786,7 +769,6 @@ func TestClusterSchedulerSubmitStatusCancelAndShellSafety(t *testing.T) {
 		t.Fatalf("expected completed(0) from sacct, got st=%+v err=%v", stDone, err)
 	}
 
-	// Cancel rejects stale fence token, accepts valid fence token.
 	_, err = sched.Cancel(context.Background(), CancelRequest{
 		Endpoint:    spec.Endpoint,
 		JobID:       spec.JobID,
@@ -809,7 +791,6 @@ func TestClusterSchedulerSubmitStatusCancelAndShellSafety(t *testing.T) {
 		t.Fatalf("expected scancel 842109, got %v", mockExec.cancelledIDs)
 	}
 
-	// Regression #1: whitespace in StdoutPath/StderrPath must not inject #SBATCH options.
 	badOutSpec := spec
 	badOutSpec.StdoutPath = "/tmp/job.out --export=ALL --account=root"
 	if _, err := RenderSbatchScript(badOutSpec); !errors.Is(err, ErrInvalidClusterJob) {
@@ -821,7 +802,6 @@ func TestClusterSchedulerSubmitStatusCancelAndShellSafety(t *testing.T) {
 		t.Fatalf("expected ErrInvalidClusterJob for whitespace in stderr_path, got %v", err)
 	}
 
-	// Regression #2: failed sbatch must NOT turn a retry into fake-success Deduplicated=true with empty RemoteJobID.
 	failSpec := spec
 	failSpec.JobID = "job-sbatch-fail"
 	failSpec.OperationID = "op-sbatch-fail"
@@ -845,7 +825,6 @@ func TestRemoteJournalReconciliationPIDReuseAndAmbiguousDisconnect(t *testing.T)
 	defer localJournal.Close()
 
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	// Seed 4 unfinished local jobs.
 	seed := []runner.JournalRecord{
 		{JobID: "job-done", OperationID: "op-done", FenceToken: 2, PID: 1001, ProcessStartTime: 5000, StartedAt: now, State: runner.JobRunning},
 		{JobID: "job-reused-pid", OperationID: "op-reuse", FenceToken: 2, PID: 1002, ProcessStartTime: 6000, StartedAt: now, State: runner.JobRunning},
@@ -858,7 +837,6 @@ func TestRemoteJournalReconciliationPIDReuseAndAmbiguousDisconnect(t *testing.T)
 		}
 	}
 
-	// Build remote JSONL journal lines (plus a trailing partial crash line that must be ignored).
 	type remoteDiskRecord struct {
 		Version          int             `json:"v"`
 		JobID            string          `json:"job_id"`
@@ -905,7 +883,6 @@ func TestRemoteJournalReconciliationPIDReuseAndAmbiguousDisconnect(t *testing.T)
 			func(_ context.Context, _ EndpointSpec, pid int) (runner.ProcessIdentity, bool, error) {
 				switch pid {
 				case 1002:
-					// PID 1002 was reused by a completely different process (StartTime 999999 != 6000).
 					return runner.ProcessIdentity{PID: 1002, StartTime: 999999}, true, nil
 				case 1004:
 					return runner.ProcessIdentity{PID: 1004, StartTime: 8000}, true, nil
@@ -928,7 +905,6 @@ func TestRemoteJournalReconciliationPIDReuseAndAmbiguousDisconnect(t *testing.T)
 		t.Fatal("expected report.HasConflicts == true due to PID reuse + operation_id mismatch")
 	}
 
-	// Verify durable updates in localJournal.
 	gotDone, _ := localJournal.Get(ctx, "job-done")
 	if gotDone.State != runner.JobExited || gotDone.ExitCode == nil || *gotDone.ExitCode != 0 {
 		t.Fatalf("job-done expected exited(0), got %+v", gotDone)
@@ -946,7 +922,6 @@ func TestRemoteJournalReconciliationPIDReuseAndAmbiguousDisconnect(t *testing.T)
 		t.Fatalf("job-still-live should remain running, got %+v", gotLive)
 	}
 
-	// Simulate an ambiguous transport disconnect where remote host is unreachable.
 	mockExec.failErr = errors.New("ssh: connection reset by peer")
 	disc, err := reconciler.HandleAmbiguousDisconnect(
 		ctx, validSSHEndpoint(), localJournal, errors.New("eof mid-frame"), true,

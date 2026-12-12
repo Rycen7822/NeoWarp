@@ -105,7 +105,6 @@ func ClampSidebarWidth(
 		}
 	}
 	if effectiveMax <= 0 {
-		// Default conservative upper bound derived from the layout ruler.
 		effectiveMax = float32(r.WindowDefaultWidth) / 2
 	}
 	if effectiveMax < minWidth {

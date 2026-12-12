@@ -74,7 +74,6 @@ func validatePipeDACLTrustees(liveSDDL string, currentUserSID, systemSID *window
 func TestWindowsNamedPipeDACLAndSingleInstance(t *testing.T) {
 	dataDir := t.TempDir()
 
-	// 1. Acquire per-user named Mutex and confirm 2nd concurrent acquire fails cleanly.
 	lock1, err := AcquireInstanceLock(dataDir)
 	if err != nil {
 		t.Fatalf("AcquireInstanceLock 1: %v", err)
@@ -93,7 +92,6 @@ func TestWindowsNamedPipeDACLAndSingleInstance(t *testing.T) {
 		t.Fatalf("expected ErrInstanceAlreadyRunning on 2nd daemon mutex, got %v", err)
 	}
 
-	// 2. Bind Named Pipe with FILE_FLAG_FIRST_PIPE_INSTANCE and explicit SDDL.
 	pipeName, err := DefaultPipeName(dataDir)
 	if err != nil {
 		t.Fatalf("DefaultPipeName: %v", err)
@@ -108,7 +106,6 @@ func TestWindowsNamedPipeDACLAndSingleInstance(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 
-	// 3. Second concurrent Named Pipe bind MUST fail due to FILE_FLAG_FIRST_PIPE_INSTANCE.
 	ln2, err := ListenNamedPipe(pipeName)
 	if !errors.Is(err, ErrInstanceAlreadyRunning) {
 		if ln2 != nil {
@@ -117,7 +114,6 @@ func TestWindowsNamedPipeDACLAndSingleInstance(t *testing.T) {
 		t.Fatalf("expected ErrInstanceAlreadyRunning on 2nd Named Pipe bind, got %v", err)
 	}
 
-	// 4. Inspect LIVE kernel pipe DACL via GetSecurityInfo and validate owner-only SDDL.
 	userSID, err := CurrentUserSID()
 	if err != nil {
 		t.Fatalf("CurrentUserSID: %v", err)
@@ -148,7 +144,6 @@ func TestWindowsNamedPipeDACLAndSingleInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 5. Full end-to-end JSON-RPC 2.0 round-trip over the real Windows Named Pipe.
 	srv := NewServer(ServerConfig{ServerName: "neowarpd-winpipe-test"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -192,7 +187,6 @@ func TestWindowsNamedPipeDACLAndSingleInstance(t *testing.T) {
 		t.Fatal("Serve did not exit on context cancel")
 	}
 
-	// 6. After releasing lock1, a replacement daemon can acquire the lock cleanly.
 	if err := lock1.Release(); err != nil {
 		t.Fatalf("Release lock1: %v", err)
 	}
@@ -218,7 +212,6 @@ func TestValidatePipeDACLTrustees(t *testing.T) {
 		t.Fatalf("StringToSid(%q): %v", nonAdminSIDStr, err)
 	}
 
-	// Accept "LA" ONLY when currentUserSID actually resolves to "LA".
 	laSDDL := "D:P(A;;FA;;;SY)(A;;FA;;;LA)"
 	if err := validatePipeDACLTrustees(laSDDL, laSID, systemSID); err != nil {
 		t.Fatalf("expected LA DACL to pass when currentUserSID is LA (%s): %v", laSID.String(), err)
@@ -227,13 +220,11 @@ func TestValidatePipeDACLTrustees(t *testing.T) {
 		t.Fatalf("expected LA DACL to fail when currentUserSID is non-LA (%s)", nonAdminSID.String())
 	}
 
-	// Accept explicit SID matching currentUserSID.
 	explicitSDDL := fmt.Sprintf("D:P(A;;FA;;;SY)(A;;FA;;;%s)", nonAdminSIDStr)
 	if err := validatePipeDACLTrustees(explicitSDDL, nonAdminSID, systemSID); err != nil {
 		t.Fatalf("expected explicit user SID DACL to pass: %v", err)
 	}
 
-	// Strictly reject broad or foreign trustees regardless of currentUserSID.
 	for _, forbidden := range []string{"WD", "AU", "BU", "BA", "S-1-5-21-1111111111-2222222222-3333333333-1002"} {
 		badSDDL := fmt.Sprintf("D:P(A;;FA;;;SY)(A;;FA;;;%s)", forbidden)
 		if err := validatePipeDACLTrustees(badSDDL, nonAdminSID, systemSID); err == nil {

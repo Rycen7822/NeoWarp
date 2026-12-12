@@ -130,7 +130,6 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 		s.MinHeight(0),
 		s.Background(kit.Color(p.Raw.Background)),
 	).Children(func() {
-		// Centered 34px Settings title strip matching Rust 0.2.0 (05-settings-page).
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Height(float32(r.PanelHeaderHeight)),
@@ -150,7 +149,6 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 			s.Width(s.Fill),
 			s.MinHeight(0),
 		).Children(func() {
-			// Rust 0.2.0 left navigation rail (248px with footer).
 			ui.Column().Style(
 				s.Width(248),
 				s.Height(s.Fill),
@@ -161,7 +159,6 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 				s.BorderColor(kit.Color(p.Outline)),
 				s.Background(kit.Color(p.Raw.Background)),
 			).Children(func() {
-				// Borderless Search input matching 05-settings-page-150dpi.png.
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.Height(30),
@@ -239,7 +236,6 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 
 				ui.Spacer()
 
-				// Rust 0.2.0 bottom footer button: "</> Open settings file".
 				ui.ButtonBase().Label("Open settings file").OnClick(func() {
 					sh.openSettingsFile()
 				}).Style(
@@ -267,7 +263,6 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 				})
 			})
 
-			// Right scrollable settings content area aligned with 05-settings-page.
 			ui.Column().Style(
 				s.Grow(1),
 				s.Height(s.Fill),
@@ -388,7 +383,6 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		},
 	)
 
-	// Rust 0.2.0 full-width Current theme card with mini terminal preview swatch.
 	ui.ButtonBase().Label("Cycle theme").OnClick(func() {
 		sh.cycleBundledTheme(curThemeID)
 	}).Style(
@@ -412,7 +406,6 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			s.NoWrap(true),
 		)
 
-		// Mini terminal preview tile.
 		ui.Column().Style(
 			s.Width(132),
 			s.Height(62),

@@ -86,8 +86,6 @@ func (jm *jobManager) handleJobStart(
 		return &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: err.Error()}
 	}
 
-	// Reserve OperationID and JobID atomically before spawning to prevent
-	// duplicate launches under concurrent job.start retries.
 	jm.mu.Lock()
 	if existing, ok := jm.byOpID[p.OperationID]; ok {
 		existing.mu.Lock()
@@ -296,7 +294,6 @@ func (jm *jobManager) runJobIO(
 		}
 	}()
 
-	// Pump client-to-runner Data frames on outStream into process stdin (bounded to MaxStdinBytes).
 	go func() {
 		defer stdinPipe.Close()
 		remaining := runner.MaxStdinBytes

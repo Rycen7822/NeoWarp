@@ -14,7 +14,6 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 	wt := `D:\dev\NeoWarp-go\.work\wt-engine`
 	ctx := context.Background()
 
-	// Reject invalid ProjectPolicy containing L3 action or NaN budget.
 	badCfg := DefaultEngineConfig()
 	badCfg.Project.AllowedL2Actions = []ActionKind{ActionMergePR}
 	if _, err := NewEngine(badCfg); !errors.Is(err, ErrInvalidEngineConfig) {
@@ -39,7 +38,6 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	// L0 and L1 inside worktree auto-allow.
 	l0Dec, err := eng.Evaluate(ctx, ActionRequest{
 		RequestID:    "req-l0",
 		RunID:        "run-1",
@@ -64,7 +62,6 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 		t.Fatalf("L1 inside worktree should auto-allow, got dec=%+v err=%v", l1Dec, err)
 	}
 
-	// L2 allowlisted by project policy auto-allows within budget.
 	l2AllowDec, err := eng.Evaluate(ctx, ActionRequest{
 		RequestID:         "req-l2-allow",
 		RunID:             "run-1",
@@ -78,7 +75,6 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 		t.Fatalf("allowlisted L2 should allow, got dec=%+v err=%v", l2AllowDec, err)
 	}
 
-	// Non-allowlisted L2 requires human approval and queues PendingApproval.
 	l2NeedDec, err := eng.EvaluateWithPreview(ctx, ActionRequest{
 		RequestID:         "req-l2-push",
 		RunID:             "run-1",
@@ -98,7 +94,6 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 		t.Fatalf("non-allowlisted L2 must require approval, got dec=%+v err=%v", l2NeedDec, err)
 	}
 
-	// L3 ALWAYS requires explicit single-use human approval.
 	l3Req := ActionRequest{
 		RequestID:    "req-l3-merge",
 		RunID:        "run-1",
@@ -114,7 +109,6 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 		t.Fatalf("L3 must require mandatory human approval, got dec=%+v err=%v", l3Dec, err)
 	}
 
-	// Approving L3 forces SingleUse=true even if caller passes SingleUse=false.
 	l3Grant, err := eng.Approve("req-l3-merge", ApproveOptions{
 		ApprovedBy: "reviewer-alice",
 		SingleUse:  false,
@@ -126,12 +120,10 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 		t.Fatal("L3 approval grant MUST be forced SingleUse=true")
 	}
 
-	// First use of L3 grant succeeds and consumes the single-use grant.
 	l3Use1, err := eng.Evaluate(ctx, l3Req, nil)
 	if err != nil || l3Use1.Outcome != DecisionAllow || l3Use1.MatchedGrantID != l3Grant.GrantID {
 		t.Fatalf("first L3 grant use should succeed, got dec=%+v err=%v", l3Use1, err)
 	}
-	// Second use of the same L3 action must require fresh approval.
 	l3Req2 := l3Req
 	l3Req2.RequestID = "req-l3-merge-2"
 	l3Use2, err := eng.Evaluate(ctx, l3Req2, nil)
@@ -139,7 +131,6 @@ func TestEngineL0L1AutoAllowL2ProjectPolicyAndL3MandatoryApproval(t *testing.T) 
 		t.Fatalf("second L3 execution must NOT reuse single-use grant, got dec=%+v err=%v", l3Use2, err)
 	}
 
-	// ProjectL2Deny hard-denies L2 actions.
 	denyCfg := DefaultEngineConfig()
 	denyCfg.Project.L2Mode = ProjectL2Deny
 	denyEng, err := NewEngine(denyCfg)
@@ -195,7 +186,6 @@ func TestEngineStrictGrantReuseInvalidationThreeConditions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
-		// Verify baseline reuse succeeds.
 		reuseReq := initReq
 		reuseReq.RequestID = "req-reuse-ok"
 		dec, err = eng.Evaluate(ctx, reuseReq, nil)
@@ -227,7 +217,6 @@ func TestEngineStrictGrantReuseInvalidationThreeConditions(t *testing.T) {
 		if active := eng.ActiveGrants("run-reuse"); len(active) != 0 {
 			t.Fatalf("cached grant %s must be evicted after plan escalation, active=%+v", grant.GrantID, active)
 		}
-		// Even a subsequent safe request MUST NOT reuse the invalidated grant.
 		safeFollowup := ActionRequest{
 			RequestID:         "req-after-esc",
 			RunID:             "run-reuse",
@@ -351,7 +340,6 @@ func TestEngineDenyRevokeAndAuditTrail(t *testing.T) {
 		t.Fatalf("expected 2 pending approvals, got %d", len(eng.PendingApprovals()))
 	}
 
-	// Deny req-2.
 	if err := eng.Deny("req-2", "bob", "not ready"); err != nil {
 		t.Fatalf("Deny: %v", err)
 	}
@@ -360,7 +348,6 @@ func TestEngineDenyRevokeAndAuditTrail(t *testing.T) {
 		t.Fatalf("unexpected denied approval state: %+v ok=%v", got2, ok)
 	}
 
-	// Approve req-1, then RevokeGrant and verify reuse is blocked.
 	grant, err := eng.Approve("req-1", ApproveOptions{ApprovedBy: "alice"})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
@@ -388,9 +375,6 @@ func TestEngineExplicitGrantReplayPreventionAndHumanBudgetOverride(t *testing.T)
 	wt := `D:\dev\NeoWarp-go\.work\wt-reg`
 	ctx := context.Background()
 
-	// Regression #2a: passing an unregistered SingleUse L3 grant directly to Evaluate
-	// must track UsedCount durably and reject replay on a 2nd call, AND durably revoke
-	// on invalidation.
 	cfg := DefaultEngineConfig()
 	cfg.Now = func() time.Time { return now }
 	cfg.Project = ProjectPolicy{
@@ -430,7 +414,6 @@ func TestEngineExplicitGrantReplayPreventionAndHumanBudgetOverride(t *testing.T)
 	if err != nil || dec1.Outcome != DecisionAllow || dec1.MatchedGrantID != extL3.GrantID {
 		t.Fatalf("first use of explicit L3 grant should allow, got dec=%+v err=%v", dec1, err)
 	}
-	// Replay of the exact same SingleUse L3 grant MUST fail closed.
 	l3Req2 := l3Req
 	l3Req2.RequestID = "req-ext-2"
 	dec2, err := eng.Evaluate(ctx, l3Req2, &extL3)
@@ -439,7 +422,6 @@ func TestEngineExplicitGrantReplayPreventionAndHumanBudgetOverride(t *testing.T)
 		t.Fatalf("replay of explicit SingleUse L3 grant must be rejected, got dec=%+v err=%v", dec2, err)
 	}
 
-	// External L2 grant invalidated by plan escalation must stay revoked on subsequent replay.
 	extL2 := ApprovalGrant{
 		GrantID:          "ext-l2-inv",
 		RunID:            "run-l2",
@@ -480,8 +462,6 @@ func TestEngineExplicitGrantReplayPreventionAndHumanBudgetOverride(t *testing.T)
 		t.Fatalf("replaying invalidated explicit grant must fail with InvalidateGrantRevoked, got dec=%+v err=%v", dec, err)
 	}
 
-	// Regression #2b: human-approved budget override (MaxCostUSDBudget=10.0 > Project 5.0)
-	// must allow execution at $6.00 and still fail closed at $10.50 or NaN.
 	overProjReq := ActionRequest{
 		RequestID:         "req-over-proj",
 		RunID:             "run-budget",
@@ -505,14 +485,12 @@ func TestEngineExplicitGrantReplayPreventionAndHumanBudgetOverride(t *testing.T)
 	if err != nil {
 		t.Fatalf("Approve budget override: %v", err)
 	}
-	// Cached grant with $10 override allows $6.00!
 	overProjReq2 := overProjReq
 	overProjReq2.RequestID = "req-over-proj-2"
 	decB2, err := eng.Evaluate(ctx, overProjReq2, nil)
 	if err != nil || decB2.Outcome != DecisionAllow || decB2.MatchedGrantID != overrideGrant.GrantID {
 		t.Fatalf("human-approved $10 budget override must allow $6.00, got dec=%+v err=%v", decB2, err)
 	}
-	// Exceeding the human-approved $10 ceiling ($10.50) invalidates the override grant.
 	overOverrideReq := overProjReq
 	overOverrideReq.RequestID = "req-over-10"
 	overOverrideReq.CumulativeCostUSD = 9.80

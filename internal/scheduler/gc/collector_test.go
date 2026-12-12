@@ -82,20 +82,15 @@ func TestBestAndLastRetentionMinMaxNaNTiePinnedAndAuditTrail(t *testing.T) {
 		records := []researchv1.CheckpointRecord{
 			makeCheckpointFile(t, root, "run-min", "ckpt-100", "ckpts/100.pt", 100, 1000, ptrF(1.40), false, t0),
 			makeCheckpointFile(t, root, "run-min", "ckpt-200", "ckpts/200.pt", 200, 1100, ptrF(0.65), false, t0.Add(time.Minute)),
-			// Equal best metric at higher step 300 MUST win tie-break over step 200.
 			makeCheckpointFile(t, root, "run-min", "ckpt-300", "ckpts/300.pt", 300, 1200, ptrF(0.65), false, t0.Add(2*time.Minute)),
-			// NaN and -Inf candidates MUST be ignored for best selection.
 			makeCheckpointFile(t, root, "run-min", "ckpt-400", "ckpts/400.pt", 400, 1300, ptrF(math.NaN()), false, t0.Add(3*time.Minute)),
 			makeCheckpointFile(t, root, "run-min", "ckpt-450", "ckpts/450.pt", 450, 1400, ptrF(math.Inf(-1)), false, t0.Add(4*time.Minute)),
-			// Explicitly pinned checkpoint MUST survive.
 			makeCheckpointFile(t, root, "run-min", "ckpt-500", "ckpts/500.pt", 500, 1500, ptrF(0.95), true, t0.Add(5*time.Minute)),
-			// Most recent checkpoint MUST survive as last.
 			makeCheckpointFile(t, root, "run-min", "ckpt-600", "ckpts/600.pt", 600, 1600, ptrF(0.88), false, t0.Add(6*time.Minute)),
 		}
 
 		policy := researchv1.DefaultCheckpointGCPolicy("val_loss", false)
 
-		// Dry-run first: zero files deleted, audit emitted with DryRun=true.
 		dryRes, err := collector.Sweep(ctx, SweepRequest{
 			RunID:        "run-min",
 			ArtifactRoot: root,
@@ -114,7 +109,6 @@ func TestBestAndLastRetentionMinMaxNaNTiePinnedAndAuditTrail(t *testing.T) {
 			assertExists(t, filepath.Join(root, filepath.FromSlash(rec.Path)), true)
 		}
 
-		// Apply sweep.
 		res, err := collector.Sweep(ctx, SweepRequest{
 			RunID:        "run-min",
 			ArtifactRoot: root,
@@ -153,7 +147,6 @@ func TestBestAndLastRetentionMinMaxNaNTiePinnedAndAuditTrail(t *testing.T) {
 			}
 		}
 
-		// Verify per-checkpoint audit records cover every retained and evicted checkpoint.
 		if len(res.AuditRecords) != len(records) {
 			t.Fatalf("len(AuditRecords) = %d, want %d", len(res.AuditRecords), len(records))
 		}
@@ -175,7 +168,6 @@ func TestBestAndLastRetentionMinMaxNaNTiePinnedAndAuditTrail(t *testing.T) {
 			t.Fatalf("unexpected NaN evicted audit record: %+v", byID["ckpt-400"])
 		}
 
-		// Verify hash-chained audit file integrity and tamper detection.
 		if err := auditLog.VerifyIntegrity(); err != nil {
 			t.Fatalf("VerifyIntegrity failed on valid log: %v", err)
 		}
@@ -187,7 +179,6 @@ func TestBestAndLastRetentionMinMaxNaNTiePinnedAndAuditTrail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadEntries: %v", err)
 		}
-		// 2 sweeps * (1 sweep summary + 7 checkpoint records) = 16 entries.
 		if len(entries) != 16 {
 			t.Fatalf("len(audit entries) = %d, want 16", len(entries))
 		}
@@ -215,9 +206,7 @@ func TestBestAndLastRetentionMinMaxNaNTiePinnedAndAuditTrail(t *testing.T) {
 
 		records := []researchv1.CheckpointRecord{
 			makeCheckpointFile(t, root, "run-max", "ckpt-10", "ckpts/10.pt", 10, 500, ptrF(0.70), false, t0),
-			// +Inf MUST be ignored even when HigherIsBetter=true.
 			makeCheckpointFile(t, root, "run-max", "ckpt-20", "ckpts/20.pt", 20, 600, ptrF(math.Inf(1)), false, t0.Add(time.Minute)),
-			// Step 30 is BOTH best (0.94) AND last (step 30).
 			makeCheckpointFile(t, root, "run-max", "ckpt-30", "ckpts/30.pt", 30, 700, ptrF(0.94), false, t0.Add(2*time.Minute)),
 		}
 
@@ -230,7 +219,6 @@ func TestBestAndLastRetentionMinMaxNaNTiePinnedAndAuditTrail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Sweep best==last: %v", err)
 		}
-		// Keeps strictly 1 copy without double-counting or double-deleting.
 		if !slices.Equal(res.KeptIDs, []string{"ckpt-30"}) {
 			t.Fatalf("KeptIDs = %v, want [ckpt-30]", res.KeptIDs)
 		}
@@ -312,13 +300,11 @@ func TestPathTraversalAndSymlinkEscapeRefusedFailClosed(t *testing.T) {
 			if !errors.Is(err, ErrPathTraversal) {
 				t.Fatalf("expected ErrPathTraversal for %q, got %v", tc.path, err)
 			}
-			// Fail-closed: outside file AND even evictable legit1 must survive untouched.
 			assertExists(t, outsideFile, true)
 			assertExists(t, filepath.Join(root, "ckpts", "1.pt"), true)
 		})
 	}
 
-	// Symlink / directory-junction escape test.
 	escapeLink := filepath.Join(root, "ckpts", "escape.pt")
 	badSymPath := "ckpts/escape.pt"
 	createdSym := false
@@ -361,7 +347,6 @@ func TestFailedAndNegativeRunMetadataPreservedAndDirectoryCheckpoints(t *testing
 	root := t.TempDir()
 	t0 := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
 
-	// Persist failed/negative run metadata files inside the run's artifact root.
 	metaFiles := map[string]string{
 		"run.json":        `{"run_id":"run-neg","status":"negative"}`,
 		"metrics.jsonl":   `{"step":10,"val_loss":1.9}` + "\n",
@@ -374,7 +359,6 @@ func TestFailedAndNegativeRunMetadataPreservedAndDirectoryCheckpoints(t *testing
 		}
 	}
 
-	// Create a multi-file checkpoint directory to verify recursive deletion & byte accounting.
 	ckptDirRel := "ckpts/step-100"
 	ckptDirAbs := filepath.Join(root, filepath.FromSlash(ckptDirRel))
 	if err := os.MkdirAll(ckptDirAbs, 0o755); err != nil {
@@ -404,7 +388,6 @@ func TestFailedAndNegativeRunMetadataPreservedAndDirectoryCheckpoints(t *testing
 	collector := NewCollector()
 	policy := researchv1.DefaultCheckpointGCPolicy("val_loss", false)
 
-	// Explicitly attempting to treat run.json as a checkpoint MUST be refused.
 	badMetaRec := bestRec
 	badMetaRec.CheckpointID = "ckpt-meta"
 	badMetaRec.Step = 1
@@ -420,7 +403,6 @@ func TestFailedAndNegativeRunMetadataPreservedAndDirectoryCheckpoints(t *testing
 		t.Fatalf("expected ErrProtectedRunMetadata for run.json, got %v", err)
 	}
 
-	// Normal GC on a negative run reclaims excess checkpoint dir while keeping all run metadata intact.
 	res, err := collector.Sweep(ctx, SweepRequest{
 		RunID:        "run-neg",
 		ArtifactRoot: root,
@@ -446,7 +428,6 @@ func TestFailedAndNegativeRunMetadataPreservedAndDirectoryCheckpoints(t *testing
 		}
 	}
 
-	// Permanent run metadata purge refusal checks.
 	if err := RefusePurgeRunMetadata(domain.ResearchRun{
 		RunID:  "run-fail",
 		Status: domain.RunFailed,
@@ -467,18 +448,18 @@ func TestBestKAndLastBudgetTrimmingPreservesAnchors(t *testing.T) {
 	t0 := time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC)
 
 	records := []researchv1.CheckpointRecord{
-		makeCheckpointFile(t, root, "run-k", "ckpt-1", "ckpts/1.pt", 100, 1000, ptrF(0.20), false, t0),                  // best #1
-		makeCheckpointFile(t, root, "run-k", "ckpt-2", "ckpts/2.pt", 200, 1000, ptrF(0.30), false, t0.Add(time.Minute)), // best #2
+		makeCheckpointFile(t, root, "run-k", "ckpt-1", "ckpts/1.pt", 100, 1000, ptrF(0.20), false, t0),
+		makeCheckpointFile(t, root, "run-k", "ckpt-2", "ckpts/2.pt", 200, 1000, ptrF(0.30), false, t0.Add(time.Minute)),
 		makeCheckpointFile(t, root, "run-k", "ckpt-3", "ckpts/3.pt", 300, 1000, ptrF(0.90), true, t0.Add(2*time.Minute)),
-		makeCheckpointFile(t, root, "run-k", "ckpt-4", "ckpts/4.pt", 400, 1000, ptrF(0.80), false, t0.Add(3*time.Minute)), // last #2
-		makeCheckpointFile(t, root, "run-k", "ckpt-5", "ckpts/5.pt", 500, 1000, ptrF(0.70), false, t0.Add(4*time.Minute)), // last #1
+		makeCheckpointFile(t, root, "run-k", "ckpt-4", "ckpts/4.pt", 400, 1000, ptrF(0.80), false, t0.Add(3*time.Minute)),
+		makeCheckpointFile(t, root, "run-k", "ckpt-5", "ckpts/5.pt", 500, 1000, ptrF(0.70), false, t0.Add(4*time.Minute)),
 	}
 
 	policy := researchv1.CheckpointGCPolicy{
 		Mode:           researchv1.RetentionBestKAndLast,
 		KeepBest:       2,
 		KeepLast:       2,
-		MaxTotalBytes:  3000, // fits exactly 3 anchors: best#1 (ckpt-1), pinned (ckpt-3), last#1 (ckpt-5)
+		MaxTotalBytes:  3000,
 		MaxCheckpoints: 4,
 		MetricName:     "val_loss",
 		HigherIsBetter: false,
@@ -513,7 +494,6 @@ func TestProtectedRunMetadataInsideCheckpointDirRefusedFailClosed(t *testing.T) 
 	root := t.TempDir()
 	t0 := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
 
-	// Place protected run metadata files inside an evictable checkpoint directory.
 	badDirRel := "ckpts/step-100"
 	badDirAbs := filepath.Join(root, filepath.FromSlash(badDirRel))
 	if err := os.MkdirAll(filepath.Join(badDirAbs, "nested"), 0o755); err != nil {
@@ -564,7 +544,6 @@ func TestProtectedRunMetadataInsideCheckpointDirRefusedFailClosed(t *testing.T) 
 	if !errors.Is(err, ErrProtectedRunMetadata) {
 		t.Fatalf("expected ErrProtectedRunMetadata for checkpoint dir containing run metadata, got %v", err)
 	}
-	// Fail-closed: ZERO files deleted across the entire batch.
 	assertExists(t, weightsPath, true)
 	assertExists(t, runJSONPath, true)
 	assertExists(t, metricsPath, true)
@@ -585,7 +564,6 @@ func TestDuplicateAndOverlappingCheckpointPathsRefusedFailClosed(t *testing.T) {
 		keptBest := makeCheckpointFile(t, root, "run-dup", "ckpt-200", "ckpts/model.pt", 200, 600, ptrF(0.4), false, t0.Add(time.Minute))
 		keptLast := makeCheckpointFile(t, root, "run-dup", "ckpt-300", "ckpts/300.pt", 300, 700, ptrF(0.8), false, t0.Add(2*time.Minute))
 
-		// Alias pointing to the same canonical path as keptBest via "./" segment.
 		dupAlias := keptBest
 		dupAlias.CheckpointID = "ckpt-150-dup"
 		dupAlias.Step = 150
@@ -628,7 +606,6 @@ func TestDuplicateAndOverlappingCheckpointPathsRefusedFailClosed(t *testing.T) {
 		keptBest := makeCheckpointFile(t, root, "run-ovl", "ckpt-200", "ckpts/step-200.pt", 200, 600, ptrF(0.3), false, t0.Add(time.Minute))
 		keptLast := makeCheckpointFile(t, root, "run-ovl", "ckpt-300", "ckpts/step-300.pt", 300, 700, ptrF(0.7), false, t0.Add(2*time.Minute))
 
-		// Evictable record targeting the parent directory "ckpts" that contains keptBest and keptLast.
 		parentSum := sha256.Sum256([]byte("parent-dir"))
 		parentRec := researchv1.CheckpointRecord{
 			CheckpointID: "ckpt-150-parent",
@@ -650,7 +627,6 @@ func TestDuplicateAndOverlappingCheckpointPathsRefusedFailClosed(t *testing.T) {
 		if !errors.Is(err, ErrInvalidSweep) {
 			t.Fatalf("expected ErrInvalidSweep for parent/child path overlap, got %v", err)
 		}
-		// Fail-closed: ZERO files deleted.
 		assertExists(t, filepath.Join(root, "other", "100.pt"), true)
 		assertExists(t, filepath.Join(root, "ckpts", "step-200.pt"), true)
 		assertExists(t, filepath.Join(root, "ckpts", "step-300.pt"), true)

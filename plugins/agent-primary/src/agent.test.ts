@@ -72,7 +72,6 @@ test("protocol negotiation enforces official_rpc > acp_v1 > acp_preview > pty", 
   assert.deepEqual(official.disabledCapabilities, ["checkpoint"]);
   assert.deepEqual(validateAgentDescriptor(official.descriptor), []);
 
-  // When official_rpc is unavailable, acp_v1 beats acp_preview.
   const acpV1 = negotiateAgentProtocol({
     provider: "acme-agent",
     probes: [
@@ -82,7 +81,6 @@ test("protocol negotiation enforces official_rpc > acp_v1 > acp_preview > pty", 
     ],
   });
   assert.equal(acpV1.selectedTier, "acp_v1");
-  // session/load was NOT declared on acp_v1, so resume MUST be disabled.
   assert.equal(acpV1.descriptor.supports_session_load, undefined);
   assert.equal(acpV1.descriptor.capabilities.resume, false);
   assert.throws(
@@ -94,7 +92,6 @@ test("protocol negotiation enforces official_rpc > acp_v1 > acp_preview > pty", 
       (err as { code: number }).code === RPC_ERROR_CODES.UNSUPPORTED_CAPABILITY,
   );
 
-  // When only acp_preview is available and declares session/load, resume is enabled.
   const acpPreview = negotiateAgentProtocol({
     provider: "acme-agent",
     probes: [
@@ -124,7 +121,6 @@ test("PTY fallback explicitly disables all structured capabilities (never screen
       {
         tier: "pty",
         available: true,
-        // Even if caller mistakenly passes true, PTY resolver must strip structured claims.
         capabilities: {
           new_session: true,
           cancel: true,
@@ -191,7 +187,6 @@ test("verification loop retries on non-zero exit with bounded failure evidence a
   assert.equal(result.iterations[0]?.allPassed, false);
   assert.equal(result.iterations[1]?.allPassed, true);
 
-  // Iteration 2 must receive bounded failure evidence preserving tail error.
   const prev = seenInputs[1]?.previousFailure;
   assert.ok(prev !== undefined);
   assert.equal(prev.iteration, 1);
@@ -364,14 +359,12 @@ test("PrimaryAgentPlugin publishes declarative Markdown stream and Table views o
   assert.equal(sessResult.result.status, "succeeded");
   assert.equal(sessResult.result.iterations.length, 2);
 
-  // Validate opened Markdown + Table declarative views.
   const mdView = openedViews.find((v) => v.kind === "Markdown");
   const tableView = openedViews.find((v) => v.kind === "Table") as ViewEnvelope<"Table"> | undefined;
   assert.ok(mdView !== undefined);
   assert.ok(tableView !== undefined);
   assert.equal(tableView.revision, 1);
 
-  // Validate optimistic revision progression on all Table patches.
   assert.ok(patchedViews.length >= 2);
   let currentTable = tableView;
   for (const patch of patchedViews) {
@@ -379,7 +372,6 @@ test("PrimaryAgentPlugin publishes declarative Markdown stream and Table views o
   }
   assert.equal(currentTable.revision, 1 + patchedViews.length);
 
-  // Validate append-only Markdown stream chunks with StreamValidator.
   assert.ok(streamChunks.length > 0);
   const streamId = streamChunks[0]!.streamId;
   const validator = new StreamValidator(streamId, "markdown");
@@ -389,14 +381,12 @@ test("PrimaryAgentPlugin publishes declarative Markdown stream and Table views o
   assert.equal(validator.isClosed, true);
   assert.ok(agentEvents.length >= 3);
 
-  // Resume succeeds because acp_v1 declared session/load.
   const resumeResp = await sendRpc(5, RPC_METHODS.AGENT_SESSION_RESUME, {
     sessionId: "s-1",
     commands: [{ name: "typecheck", argv: ["pnpm", "typecheck"] }],
   });
   assert.equal(resumeResp.error, undefined);
 
-  // Re-negotiate to PTY -> resume must be rejected with UNSUPPORTED_CAPABILITY.
   plugin.renegotiate("pty-only", [{ tier: "pty", available: true }]);
   const deniedResume = await sendRpc(6, RPC_METHODS.AGENT_SESSION_RESUME, { sessionId: "s-1" });
   assert.equal(deniedResume.error?.code, RPC_ERROR_CODES.UNSUPPORTED_CAPABILITY);
@@ -510,7 +500,6 @@ test("PrimaryAgentPlugin tracks resumed activeRefs/cancel, guards draining/stopp
   await sendRpcAsync(1, RPC_METHODS.PLUGIN_INITIALIZE, { apiVersion: "1" });
   await sendRpcAsync(2, RPC_METHODS.PLUGIN_ACTIVATE);
 
-  // 1. Create a session normally.
   const first = await sendRpcAsync(3, RPC_METHODS.AGENT_SESSION_NEW, {
     sessionId: "s-life",
     goal: "initial",
@@ -518,7 +507,6 @@ test("PrimaryAgentPlugin tracks resumed activeRefs/cancel, guards draining/stopp
   });
   assert.equal(first.error, undefined);
 
-  // 2. Resume in hanging mode: health must report activeRefs=1 and cancel must abort it.
   mode = "hang_on_resume";
   const resumePromise = sendRpcAsync(4, RPC_METHODS.AGENT_SESSION_RESUME, {
     sessionId: "s-life",
@@ -539,7 +527,6 @@ test("PrimaryAgentPlugin tracks resumed activeRefs/cancel, guards draining/stopp
   const resumedResult = resumeDone.result as { result: { status: string } };
   assert.equal(resumedResult.result.status, "cancelled");
 
-  // 3. Throwing executeTurn during session.new must reset state (activeRefs=0) and emit EOF.
   mode = "throw_turn";
   const beforeChunks = streamChunks.length;
   const throwResp = await sendRpcAsync(7, RPC_METHODS.AGENT_SESSION_NEW, {
@@ -553,7 +540,6 @@ test("PrimaryAgentPlugin tracks resumed activeRefs/cancel, guards draining/stopp
   const throwChunks = streamChunks.slice(beforeChunks);
   assert.ok(throwChunks.some((c) => c.eof === true));
 
-  // 4. After deactivate, new and resume sessions MUST be rejected with PLUGIN_DRAINING.
   await sendRpcAsync(9, RPC_METHODS.PLUGIN_DEACTIVATE);
   const drainedNew = await sendRpcAsync(10, RPC_METHODS.AGENT_SESSION_NEW, {
     sessionId: "s-after-stop",

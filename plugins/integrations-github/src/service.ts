@@ -710,7 +710,6 @@ export class GitHubIntegrationService {
       } else if (binding.status !== "completed") {
         pending.push(binding);
       } else {
-        // Completed non-success (failure/timed_out/cancelled/stale/neutral/skipped): failing under strict IsPassingFor.
         failing.push(binding);
       }
     }

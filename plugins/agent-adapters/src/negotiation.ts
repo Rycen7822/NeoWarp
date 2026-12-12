@@ -56,7 +56,6 @@ function buildAcpDescriptor(
   tier: "acp_v1" | "acp_preview",
   offer: AcpProtocolOffer,
 ): AgentDescriptor {
-  // ACP `session/load` is strictly gated on explicit declaration (`sessionLoad === true`).
   const sessionLoadDeclared = offer.sessionLoad === true;
   const capabilities: AgentCapabilities = {
     new_session: true,
@@ -90,7 +89,7 @@ function buildAcpDescriptor(
 }
 
 /**
- * Negotiates protocol tier in strict ADE §9.1 priority order:
+ * Negotiates protocol tier in strict priority order:
  * 1. official_rpc (official RPC / SDK)
  * 2. acp_v1 (stable ACP v1, negotiated separately from preview)
  * 3. acp_preview (ACP preview, negotiated separately from v1; session/load gated on declaration)

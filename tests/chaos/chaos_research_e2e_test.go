@@ -64,15 +64,6 @@ func boolPtr(v bool) *bool      { return &v }
 func intPtr(v int) *int         { return &v }
 func i64Ptr(v int64) *int64     { return &v }
 
-// TestChaos7_VibeResearchFullChainAndZeroProcessTeardown verifies the complete
-// Vibe Research end-to-end chain (ADE §8, §12.2):
-// Question -> Hypothesis -> ExperimentSpec (isolated ref + env fingerprint) ->
-// datasets.Registry zero-copy checksum verification -> broker.Broker Windows+WSL2
-// unified GPU UUID exclusive lease (plus degraded single-slot fallback check) ->
-// Run -> Metrics/Artifacts -> research 10k virtualized table + native chart +
-// Provenance (observation/interpretation split + child-hypothesis branching) ->
-// gc.Collector bounded best+last retention with audit trail -> deterministic
-// teardown verifying 0 active triggers/leases/optional resources & 0 WebView imports.
 func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 6, 1, 15, 0, 0, 0, time.UTC)
@@ -90,7 +81,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	}
 	defer func() { _ = sqlStore.Close() }()
 
-	// 1. External read-only dataset zero-copy registration & checksum verification.
 	datasetDir := filepath.Join(rootDir, "external-dataset")
 	if err := os.MkdirAll(filepath.Join(datasetDir, "splits"), 0o755); err != nil {
 		t.Fatalf("mkdir dataset: %v", err)
@@ -134,7 +124,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	) {
 		t.Fatalf("expected ErrReadOnlyDataset, got %v", err)
 	}
-	// Verify zero-copy: indexDir contains only datasets.json, no copied dataset files.
 	idxEntries, err := os.ReadDir(indexDir)
 	if err != nil || len(idxEntries) != 1 || idxEntries[0].Name() != "datasets.json" {
 		t.Fatalf("zero-copy violated: unexpected files in indexDir: %+v (err=%v)",
@@ -145,7 +134,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("DatasetRef: %v", err)
 	}
 
-	// 2. Question -> Hypothesis -> ExperimentSpec (reject bare dirty_patch, accept exp_ref).
 	if err := sqlStore.CreateGoal(ctx, domain.Goal{
 		GoalID:      "goal-res-1",
 		WorkspaceID: "ws-research",
@@ -200,7 +188,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("CreateResearchSpec valid: %v", err)
 	}
 
-	// 3. Windows + WSL2 unified physical GPU UUID discovery & exclusive lease + degraded fallback.
 	const sharedUUID = "GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	csvOut := []byte(sharedUUID + ", NVIDIA GeForce RTX 4090, 24564\n")
 	disc := gpu.NewDiscoverer(gpu.WithCommandRunner(&fakeGPUCmdRunner{
@@ -238,7 +225,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Acquire Windows GPU lease: %v", err)
 	}
-	// WSL2 job targeting the same physical GPU MUST be blocked!
 	if _, err := brk.TryAcquire(broker.LeaseAcquireRequest{
 		ResourceID:       wslResID,
 		RunID:            "run-002",
@@ -257,7 +243,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("Release Windows GPU lease: %v", err)
 	}
 
-	// Degraded single-slot fallback check when NVML UUID is unavailable.
 	degradedDisc := gpu.NewDiscoverer(gpu.WithCommandRunner(&fakeGPUCmdRunner{
 		winErr: errors.New("nvml library not found"),
 		wslErr: errors.New("nvidia-smi unavailable"),
@@ -309,7 +294,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("Release degraded slot: %v", err)
 	}
 
-	// 4. Persist Run -> Metrics (finite + NaN) -> Artifacts -> Conclusion in SQLite.
 	fin := now.Add(12 * time.Minute)
 	if err := sqlStore.CreateResearchRun(ctx, store.ResearchRunRecord{
 		RunID:            "run-001",
@@ -365,7 +349,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("RecordResearchConclusion: %v", err)
 	}
 
-	// 5. Research Workbench: 10k virtualized table + native chart + Provenance + KPIs.
 	toks := kit.TokensFromTheme(theme.Campbell(), config.FontSpec{}, config.FontSpec{})
 	wb := research.NewWorkbenchState(research.WorkbenchConfig{
 		Title:  "Chaos 7 Research Workbench",
@@ -430,7 +413,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	if err != nil || win.TotalRows != totalRows {
 		t.Fatalf("VisibleWindow failed: total=%d err=%v", win.TotalRows, err)
 	}
-	// Verify scrolling deep into the 10k catalog stays O(visible) and accurate.
 	wb.Table.ScrollToRow(9500)
 	deepVis := wb.Table.VisibleRows()
 	if len(deepVis) == 0 || len(deepVis) > 40 {
@@ -441,7 +423,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("expected scrolled startIdx near 9500, got %d", startIdx)
 	}
 
-	// Native chart rendering + hover hit test + WebView fallback rejection.
 	chartSpec := researchv1.ChartSpec{
 		Version:       researchv1.Version1,
 		SchemaVersion: researchv1.SchemaVersion,
@@ -493,7 +474,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("expected ErrForbiddenWebViewContent for html fallback, got %v", err)
 	}
 
-	// Provenance graph: immutable criteria + child-hypothesis branching + obs/interp split.
 	if err := wb.Provenance.AddQuestion(domain.ProvenanceQuestion{
 		ID:        "q-1",
 		Title:     "Cosine Warmup Effect",
@@ -514,7 +494,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AddHypothesis: %v", err)
 	}
-	// Mutating original acceptance criteria MUST fail!
 	if err := wb.Provenance.AttemptMutateAcceptanceCriteria("h-1", []domain.AcceptanceCriterion{
 		{ID: "crit-1", MetricKey: "val_loss", Comparator: domain.CompareLTE, TargetValue: 0.30},
 	}); !errors.Is(err, domain.ErrAcceptanceCriteriaImmutable) {
@@ -548,7 +527,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AddRun: %v", err)
 	}
-	// Permanent preservation of runs must refuse deletion.
 	if err := wb.Provenance.AttemptDeleteRun("run-001"); !errors.Is(
 		err, domain.ErrRunPreservedPermanently,
 	) {
@@ -587,7 +565,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("AddConclusion: %v", err)
 	}
 
-	// Branch child hypothesis from discovery while leaving h-1 criteria untouched.
 	childHyp, err := wb.Provenance.OpenChildHypothesisFromDiscovery(
 		"h-1",
 		"h-1-child",
@@ -627,7 +604,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("KPIs.SetCounters: %v", err)
 	}
 
-	// 6. gc.Collector bounded best + last retention with immutable FileAuditLog.
 	artifactRoot := filepath.Join(rootDir, "artifacts", "run-001")
 	ckptDir := filepath.Join(artifactRoot, "checkpoints")
 	if err := os.MkdirAll(ckptDir, 0o755); err != nil {
@@ -644,9 +620,9 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 	}{
 		{100, 0.42},
 		{200, 0.25},
-		{300, 0.12}, // best (lowest val_loss)
+		{300, 0.12},
 		{400, 0.18},
-		{500, 0.20}, // last (highest step)
+		{500, 0.20},
 	}
 	ckpts := make([]researchv1.CheckpointRecord, 0, len(stepLosses))
 	for _, sl := range stepLosses {
@@ -704,7 +680,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 		t.Fatalf("GC audit trail integrity failed: %v", err)
 	}
 
-	// 7. Deterministic teardown: 0 active triggers, 0 leases, 0 optional resources, 0 WebView imports.
 	wb.Close()
 	if !wb.Closed() || wb.Table.CachedWindowLen() != 0 || wb.Chart.CachedFallbackBytes() != 0 {
 		t.Fatalf("workbench teardown incomplete: closed=%v rows=%d chartBytes=%d",
@@ -749,7 +724,6 @@ func TestChaos7_VibeResearchFullChainAndZeroProcessTeardown(t *testing.T) {
 			len(activeSQLiteLeases), err)
 	}
 
-	// Verify zero WebView/WebKit imports across tests/chaos and internal/desktop/research.
 	assertNoWebViewImportsInDir(t, ".")
 	assertNoWebViewImportsInDir(t, filepath.Join("..", "..", "internal", "desktop", "research"))
 }
@@ -781,7 +755,6 @@ func assertNoWebViewImportsInDir(t *testing.T, dir string) {
 				t.Fatalf("forbidden WebView/WebKit import %s in %s", imp.Path.Value, full)
 			}
 		}
-		// Ensure no WebView symbol references in production research package files.
 		if !strings.HasSuffix(ent.Name(), "_test.go") {
 			fullAST, err := parser.ParseFile(fset, full, nil, 0)
 			if err != nil {

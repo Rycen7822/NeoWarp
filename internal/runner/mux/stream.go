@@ -284,7 +284,6 @@ func (s *Stream) ReadFrame(ctx context.Context) (runnerv1.Frame, error) {
 		case <-s.closedCh:
 			return runnerv1.Frame{}, ErrStreamClosed
 		case <-s.mux.done:
-			// Drain any final frames or close state queued before mux exit.
 			s.mu.Lock()
 			hasQueued := len(s.queue) > 0 || s.remoteClosed || s.overflowed
 			s.mu.Unlock()
@@ -298,7 +297,6 @@ func (s *Stream) ReadFrame(ctx context.Context) (runnerv1.Frame, error) {
 	}
 }
 
-// push enqueues one inbound frame from the mux readLoop into this stream.
 func (s *Stream) push(f runnerv1.Frame) {
 	if f.Kind == runnerv1.KindClose {
 		s.mu.Lock()

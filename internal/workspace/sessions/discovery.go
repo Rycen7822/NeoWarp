@@ -201,7 +201,6 @@ func DiscoverCandidates(q Query) ([]domain.Identity, error) {
 			if rel != "." {
 				depth = strings.Count(filepath.ToSlash(rel), "/") + 1
 			}
-			// Never follow symlinks.
 			if d.Type()&os.ModeSymlink != 0 {
 				if d.IsDir() {
 					return filepath.SkipDir
@@ -364,7 +363,6 @@ func LocateTranscript(q Query, identity domain.Identity) (string, error) {
 		return "", err
 	}
 
-	// Legacy already-bound Pi short-ID transcript lookup (turns.rs:75-80).
 	if lookup.Provider == domain.ProviderPi {
 		var matched *domain.Identity
 		for i := range candidates {

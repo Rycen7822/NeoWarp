@@ -47,15 +47,15 @@ func TestResolveProcessTargetIsolationAndSelfGuard(t *testing.T) {
 	ops := newFakeReaperOps(selfPID, selfPGID, func(pid int) (int, error) {
 		switch pid {
 		case 200:
-			return 200, nil // isolated child group (Setsid/Setpgid)
+			return 200, nil
 		case 201:
-			return selfPGID, nil // inherited caller's process group
+			return selfPGID, nil
 		case 202:
-			return selfPID, nil // pgid collides with caller PID
+			return selfPID, nil
 		case 203:
-			return 0, errFakeESRCH // exited leader; fallback pgid = pid
+			return 0, errFakeESRCH
 		case selfPGID:
-			return 0, errFakeESRCH // fallback would collide with selfPGID
+			return 0, errFakeESRCH
 		default:
 			return 0, errFakeESRCH
 		}
@@ -101,9 +101,9 @@ func TestReapProcessTargetsDarwinZombieGroupEPERM(t *testing.T) {
 		ops := newFakeReaperOps(100, 90, nil, func(target int, hard bool) error {
 			calls = append(calls, killCall{target: target, hard: hard})
 			if target == -500 {
-				return errFakeEPERM // XNU killpg1 EPERM on zombie-only group
+				return errFakeEPERM
 			}
-			return errFakeESRCH // direct PID already reaped by waitpid
+			return errFakeESRCH
 		}, &sleeps)
 
 		if err := reapProcessTargets([]processTarget{{pid: 500, pgid: 500}}, false, ops); err != nil {
@@ -130,9 +130,9 @@ func TestReapProcessTargetsDarwinZombieGroupEPERM(t *testing.T) {
 				return errFakeEPERM
 			}
 			if !hard {
-				return nil // XNU kill(zombie, SIGTERM) returns 0 or live child signaled
+				return nil
 			}
-			return errFakeESRCH // reaped by SIGKILL escalation
+			return errFakeESRCH
 		}, &sleeps)
 
 		if err := reapProcessTargets([]processTarget{{pid: 501, pgid: 501}}, false, ops); err != nil {
@@ -228,8 +228,8 @@ func TestReapProcessTargetsEscalationSharedPGIDAndErrors(t *testing.T) {
 		}, &sleeps)
 
 		targets := []processTarget{
-			{pid: 700, pgid: 90},  // even if pgid==selfPGID somehow slipped in
-			{pid: 100, pgid: 100}, // self PID must never be signaled
+			{pid: 700, pgid: 90},
+			{pid: 100, pgid: 100},
 		}
 		if err := reapProcessTargets(targets, false, ops); err != nil {
 			t.Fatalf("reapProcessTargets: %v", err)

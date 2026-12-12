@@ -72,7 +72,6 @@ func TestResearchChainAndExperimentSpecInvariants(t *testing.T) {
 		t.Fatalf("default checkpoint policy = %q, want %q", got, CheckpointBestAndLast)
 	}
 
-	// Reject bare dirty patches and dirty worktrees.
 	dirtySpec := spec
 	dirtySpec.Snapshot = CodeSnapshot{Mode: SnapshotDirtyPatch, Ref: "patch.diff"}
 	if err := dirtySpec.Validate(); !errors.Is(err, ErrDirtyPatchRejected) {
@@ -85,14 +84,12 @@ func TestResearchChainAndExperimentSpecInvariants(t *testing.T) {
 		t.Fatalf("expected ErrDirtyPatchRejected for dirty worktree, got %v", err)
 	}
 
-	// Reject malformed exp ref prefix.
 	badRef := spec
 	badRef.Snapshot = CodeSnapshot{Mode: SnapshotExpRef, Ref: "refs/heads/main"}
 	if err := badRef.Validate(); !errors.Is(err, ErrInvalidSnapshotRef) {
 		t.Fatalf("expected ErrInvalidSnapshotRef for non-exp ref, got %v", err)
 	}
 
-	// Reject writable dataset or missing checksum.
 	writableDS := spec
 	writableDS.Datasets = []DatasetRef{{DatasetID: "ds", Path: "/data", ManifestChecksum: "abc", ReadOnly: false}}
 	if err := writableDS.Validate(); !errors.Is(err, ErrInvalidDatasetRef) {
@@ -118,7 +115,6 @@ func TestResearchRunMetricsAnomaliesAndConclusionProvenance(t *testing.T) {
 		t.Fatalf("run.Validate(): %v", err)
 	}
 
-	// All 4 canonical anomaly flags validate and deduplicate on AddAnomaly.
 	if len(AllAnomalyFlags()) != 4 {
 		t.Fatalf("len(AllAnomalyFlags()) = %d, want 4", len(AllAnomalyFlags()))
 	}
@@ -134,7 +130,6 @@ func TestResearchRunMetricsAnomaliesAndConclusionProvenance(t *testing.T) {
 		t.Fatalf("expected 4 unique anomaly flags, got %d", len(run.AnomalyFlags))
 	}
 
-	// NaN metric automatically sets IsNaN=true.
 	nanSample := NewMetricSample(run.RunID, "loss", 10, math.NaN(), MetricSourceJSONL, now)
 	if !nanSample.IsNaN || nanSample.Validate() != nil {
 		t.Fatalf("NewMetricSample(NaN) invalid: %+v err=%v", nanSample, nanSample.Validate())
@@ -167,14 +162,12 @@ func TestResearchRunMetricsAnomaliesAndConclusionProvenance(t *testing.T) {
 		t.Fatalf("valid Conclusion failed: %v", err)
 	}
 
-	// Missing real Run reference rejected.
 	ghostRun := conclusion
 	ghostRun.RunIDs = []string{"run-does-not-exist"}
 	if err := ghostRun.Validate(knownRuns, knownArtifacts); !errors.Is(err, ErrMissingRunReference) {
 		t.Fatalf("expected ErrMissingRunReference, got %v", err)
 	}
 
-	// Missing real Artifact reference rejected.
 	ghostArt := conclusion
 	ghostArt.ArtifactRefs = []ArtifactRef{{
 		ArtifactID: "art-missing",
@@ -188,7 +181,6 @@ func TestResearchRunMetricsAnomaliesAndConclusionProvenance(t *testing.T) {
 		t.Fatalf("expected ErrMissingArtifactReference, got %v", err)
 	}
 
-	// Separate ExperimentalObservation and ModelInterpretation are both required.
 	noObs := conclusion
 	noObs.ExperimentalObservation = "   "
 	if err := noObs.Validate(knownRuns, knownArtifacts); !errors.Is(err, ErrInvalidConclusion) {

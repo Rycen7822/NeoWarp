@@ -25,8 +25,6 @@ func ElidePathStart(path string, maxRunes int) string {
 		return ellipsisPrefix
 	}
 
-	// Prefer breaking at the earliest directory separator that preserves at
-	// least one trailing non-separator rune and fits within maxRunes.
 	for i := 0; i < total-1; i++ {
 		if !isPathSep(runes[i]) {
 			continue
@@ -36,8 +34,6 @@ func ElidePathStart(path string, maxRunes int) string {
 		}
 	}
 
-	// If even the trailing segment with its separator is too wide, preserve
-	// the trailing characters of the filename.
 	keep := maxRunes - 1
 	return ellipsisPrefix + string(runes[total-keep:])
 }
@@ -72,7 +68,6 @@ func ElidePathStartWidth(path string, maxW float32, measure func(string) float32
 		}
 	}
 
-	// Binary search the longest trailing rune suffix that fits within maxW.
 	lo, hi := 0, total-1
 	best := ellipsisPrefix
 	for lo <= hi {
@@ -168,8 +163,6 @@ func PanelHeader(props PanelHeaderProps) ui.Element {
 			).Children(props.Leading)
 		}
 
-		// Primary title / start-elided path slot: grows and clips cleanly
-		// without ever pushing right-pinned actions out of view.
 		ui.Row().Style(
 			s.Grow(1),
 			s.MinWidth(0),

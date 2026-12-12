@@ -156,10 +156,6 @@ function validateScreenshotRef(ref: ScreenshotArtifactRef | undefined): Screensh
 }
 
 function buildInlineWorkerScript(): string {
-  // Isolated Node child script that fetches the target URL with manual redirect
-  // policy validation on every hop, evaluates real DOM assertions (exists,
-  // visible, text_contains, text_equals, attribute_equals, count_gte), captures
-  // console/network/screenshot evidence, and exits immediately.
   return [
     "const fs = require('node:fs');",
     "const crypto = require('node:crypto');",
@@ -518,7 +514,6 @@ export class NodeSubprocessLauncher implements BrowserProcessLauncher {
               try {
                 child.kill("SIGKILL");
               } catch {
-                // Process already exited.
               }
             }
             resolve();
@@ -549,7 +544,7 @@ function findPrimaryDocumentFailure(entries: readonly NetworkEntry[]): NetworkEn
 }
 
 /**
- * Isolated on-demand browser verification worker manager (ADE §7.4).
+ * Isolated on-demand browser verification worker manager.
  *
  * Guarantees:
  * - Zero background browser processes when idle (`activeProcessCount === 0`).

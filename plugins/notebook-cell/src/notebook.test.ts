@@ -148,7 +148,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
   );
   assert.equal(isForbiddenWebOrWidgetMime("application/vnd.plotly.v1+json"), true);
 
-  // Active SVG scripts/handlers must be blocked.
   assert.equal(
     isSafeSvgContent('<svg><script>alert(1)</script></svg>'),
     false,
@@ -162,7 +161,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
     false,
   );
 
-  // Kernel spec forbidding arbitrary HTML/JS.
   assert.throws(
     () =>
       validateKernelIsolationSpec({
@@ -180,7 +178,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
     NotebookValidationError,
   );
 
-  // Cell with HTML + ipywidget + malicious SVG + safe text/plain fallback.
   const sanitized = sanitizeRawOutputs(
     [
       {
@@ -204,7 +201,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
     },
   );
 
-  // Only safe text/plain survives; zero HTML/JS/widget payloads remain.
   assert.equal(sanitized.outputs.length, 1);
   assert.equal(sanitized.outputs[0]?.mime_type, "text/plain");
   assert.ok(sanitized.blockedMimeTypes.includes("text/html"));
@@ -222,7 +218,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
   assert.equal(handoff.require_explicit_user_action, true);
   assert.equal(handoff.cell_id, "cell-widget-1");
 
-  // Strict reject mode throws UnsupportedWidgetError carrying structured handoff.
   assert.throws(
     () =>
       sanitizeRawOutputs(
@@ -246,7 +241,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
     },
   );
 
-  // Unsafe handoff requests must be rejected.
   assert.throws(
     () =>
       validateExternalJupyterHandoff({
@@ -274,7 +268,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
       }),
     NotebookValidationError,
   );
-  // Flag injection, URI schemes, non-WSL UNC, and SMIL SVG animation blocked.
   assert.throws(
     () =>
       validateExternalJupyterHandoff({
@@ -303,8 +296,6 @@ test("strict security boundary blocks HTML/JS/ipywidgets and emits ExternalJupyt
     NotebookValidationError,
   );
   assert.equal(isSafeSvgContent('<svg><animate attributeName="x"/></svg>'), false);
-  // Additional SVG hardening: animateTransform, animateMotion, DOCTYPE/ENTITY,
-  // handler/listener, protocol-relative href, and external image/feImage URLs.
   assert.equal(isSafeSvgContent('<svg><animateTransform attributeName="transform"/></svg>'), false);
   assert.equal(isSafeSvgContent('<svg><animateMotion path="M0,0"/></svg>'), false);
   assert.equal(isSafeSvgContent('<!DOCTYPE svg [<!ENTITY xxe "bad">]><svg/>'), false);
@@ -364,7 +355,6 @@ test("kernel lifecycle: on-demand start, timeout, interrupt, restart, determinis
     },
   }));
 
-  // Starts with zero kernels.
   assert.equal(controller.activeKernelCount(), 0);
 
   const started = await controller.startKernel(sampleSpec("kern-1"));
@@ -379,7 +369,6 @@ test("kernel lifecycle: on-demand start, timeout, interrupt, restart, determinis
   assert.equal(execOk.cell.outputs?.[0]?.text, "ok:1+1");
   assert.equal(execOk.handoffs.length, 0);
 
-  // Widget output during execution produces ExternalJupyterHandoff and blocks HTML.
   const execWidget = await controller.executeCell(
     "kern-1",
     { cell_id: "c-widget", kind: "code", source: "WIDGET" },
@@ -389,7 +378,6 @@ test("kernel lifecycle: on-demand start, timeout, interrupt, restart, determinis
   assert.equal(execWidget.cell.outputs?.length, 1);
   assert.equal(execWidget.cell.outputs?.[0]?.mime_type, "text/plain");
 
-  // Timeout triggers interrupt and returns structured TimeoutError output.
   const execTimeout = await controller.executeCell(
     "kern-1",
     { cell_id: "c-slow", kind: "code", source: "SLEEP" },
@@ -400,7 +388,6 @@ test("kernel lifecycle: on-demand start, timeout, interrupt, restart, determinis
   assert.equal(execTimeout.cell.outputs?.[0]?.error_trace?.ename, "TimeoutError");
   assert.ok(interruptCount >= 1);
 
-  // Explicit interrupt on in-flight execution.
   const inFlight = controller.executeCell(
     "kern-1",
     { cell_id: "c-int", kind: "code", source: "SLEEP" },
@@ -412,19 +399,17 @@ test("kernel lifecycle: on-demand start, timeout, interrupt, restart, determinis
   assert.equal(execInt.interrupted, true);
   assert.equal(execInt.cell.outputs?.[0]?.error_trace?.ename, "KeyboardInterrupt");
 
-  // Restart resets execution count.
   const restarted = await controller.restartKernel("kern-1");
   assert.equal(restarted.state, "idle");
   assert.equal(restarted.execution_count, 0);
 
-  // Start second kernel and verify shutdownAll returns active count to 0.
   await controller.startKernel(sampleSpec("kern-2"));
   assert.equal(controller.activeKernelCount(), 2);
 
   const stopped = await controller.shutdownAll();
   assert.equal(stopped, 2);
   assert.equal(controller.activeKernelCount(), 0);
-  assert.equal(shutdownCount, 3); // 1 from restart + 2 from shutdownAll
+  assert.equal(shutdownCount, 3);
 });
 
 test("real isolated child-process kernel executes and shuts down cleanly to 0", async () => {
@@ -506,7 +491,6 @@ test("plugin RPC lifecycle shuts down all kernels to 0 on plugin.deactivate", as
     assert.equal(deactRes.activeKernels, 0);
     assert.equal(plugin.kernels.activeKernelCount(), 0);
 
-    // Commands rejected after deactivate.
     await assert.rejects(() =>
       host.request(RPC_METHODS.PLUGIN_INVOKE_COMMAND, {
         command: "notebook.kernelStatus",
@@ -514,7 +498,6 @@ test("plugin RPC lifecycle shuts down all kernels to 0 on plugin.deactivate", as
       }),
     );
 
-    // Re-activate and verify malformed RPC payloads return INVALID_PARAMS (not TypeError).
     await host.request(RPC_METHODS.PLUGIN_ACTIVATE);
     await assert.rejects(
       () =>
@@ -573,7 +556,6 @@ test("concurrent shutdownAll/shutdownKernel during in-flight startKernel and res
     };
   });
 
-  // Race 1: shutdownAll() intervenes while startKernel() is awaiting launcher.
   const startPromise = controller.startKernel(sampleSpec("race-start-all"));
   await new Promise((r) => setTimeout(r, 5));
   await controller.shutdownAll();
@@ -585,8 +567,6 @@ test("concurrent shutdownAll/shutdownKernel during in-flight startKernel and res
   assert.equal(controller.activeKernelCount(), 0);
   assert.equal(livePids.size, 0);
 
-  // Race 2: shutdownKernel(id) intervenes while startKernel(id) is awaiting launcher.
-  // Launch #2 is immediate (setup), launch #3 blocks.
   await controller.startKernel(sampleSpec("keep-alive"));
   const startPromise2 = controller.startKernel(sampleSpec("race-start-one"));
   await new Promise((r) => setTimeout(r, 5));
@@ -599,8 +579,6 @@ test("concurrent shutdownAll/shutdownKernel during in-flight startKernel and res
   assert.equal(controller.activeKernelCount(), 1);
   assert.equal(livePids.size, 1);
 
-  // Race 3: shutdownKernel(id) intervenes while restartKernel(id) is awaiting launcher.
-  // Launch #4 is immediate (setup), launch #5 blocks during restart.
   await controller.startKernel(sampleSpec("race-restart"));
   const restartPromise = controller.restartKernel("race-restart");
   await new Promise((r) => setTimeout(r, 5));
@@ -615,6 +593,5 @@ test("concurrent shutdownAll/shutdownKernel during in-flight startKernel and res
 
   await controller.shutdownAll();
   assert.equal(controller.activeKernelCount(), 0);
-  // Verify every single spawned handle was shut down (zero live orphan handles).
   assert.equal(livePids.size, 0);
 });

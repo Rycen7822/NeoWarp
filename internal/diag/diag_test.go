@@ -21,7 +21,6 @@ func TestSecretSanitizerUTF8UTF16LEAndTokenPatterns(t *testing.T) {
 
 	san := NewSecretSanitizer(canaryUTF8, canaryWide, canaryCJK)
 
-	// 1. Common token patterns + inline key=value + URL creds + Bearer.
 	sample := strings.Join([]string{
 		"exact=" + canaryUTF8,
 		"openai=sk-proj-TestCanaryOpenAIKey987654321",
@@ -56,12 +55,10 @@ func TestSecretSanitizerUTF8UTF16LEAndTokenPatterns(t *testing.T) {
 		t.Errorf("SanitizeText unexpectedly corrupted harmless diagnostic path:\n%s", cleaned)
 	}
 
-	// Idempotency: running SanitizeText twice must produce identical output.
 	if twice := san.SanitizeText(cleaned); twice != cleaned {
 		t.Fatalf("SanitizeText is not idempotent:\nfirst:  %s\nsecond: %s", cleaned, twice)
 	}
 
-	// 2. UTF-8 and UTF-16LE canary zero-leak check in raw bytes and in-place binary scrub.
 	var rawBuf bytes.Buffer
 	rawBuf.WriteString("MDMP")
 	rawBuf.Write([]byte{0x93, 0xA7, 0x00, 0x00})
@@ -89,7 +86,6 @@ func TestSecretSanitizerUTF8UTF16LEAndTokenPatterns(t *testing.T) {
 		t.Fatalf("SanitizeBytes leaked %d UTF-8/UTF-16LE canary occurrences", leaks)
 	}
 
-	// In-place binary scrubbing preserves exact length and MDMP magic header.
 	inPlace := append([]byte(nil), rawBuf.Bytes()...)
 	origLen := len(inPlace)
 	hits := san.ScrubBytesInPlace(inPlace)
@@ -156,7 +152,6 @@ func TestFileReporterRecordPanicAndZeroLeak(t *testing.T) {
 		t.Fatalf("expected harmless env key preserved, got %q", report.Environment["NEOWARP_MODE"])
 	}
 
-	// Verify file on disk in <dataDir>/crashes/ is valid JSON and has zero secret leaks.
 	entries, err := os.ReadDir(reporter.CrashDir())
 	if err != nil {
 		t.Fatalf("ReadDir crash dir: %v", err)
@@ -188,7 +183,6 @@ func TestFileReporterRecordPanicAndZeroLeak(t *testing.T) {
 		t.Fatalf("persisted report mismatch: %+v", decoded)
 	}
 
-	// WriteReport rejects invalid CrashKind.
 	if _, err := reporter.WriteReport(context.Background(), CrashReport{Kind: CrashKind("bogus")}); !errors.Is(err, ErrInvalidCrashKind) {
 		t.Fatalf("expected ErrInvalidCrashKind, got %v", err)
 	}
@@ -223,7 +217,6 @@ func TestNativeCrashHandlerSmoke(t *testing.T) {
 			t.Fatal("expected active native handler after InstallNativeHandler on Windows")
 		}
 
-		// Go nil-pointer dereference inside the Go image must remain recoverable by Go runtime.
 		recovered := false
 		func() {
 			defer func() {
@@ -238,34 +231,31 @@ func TestNativeCrashHandlerSmoke(t *testing.T) {
 			t.Fatal("Go nil-pointer panic was not recovered while native VEH handler was active")
 		}
 
-		// Nested installation and cleanup restores outer handler cleanly.
 		cleanup2, err := reporter.InstallNativeHandler()
 		if err != nil {
 			t.Fatalf("InstallNativeHandler #2: %v", err)
 		}
 		cleanup2()
-		cleanup2() // idempotent
+		cleanup2()
 		if !hasActiveNativeHandler() {
 			t.Fatal("expected outer native handler to remain active after inner cleanup")
 		}
 	}
 
 	cleanup1()
-	cleanup1() // idempotent double uninstall must not panic or fail
+	cleanup1()
 
 	if runtime.GOOS == "windows" {
 		if hasActiveNativeHandler() {
 			t.Fatal("expected no active native handler after final cleanup")
 		}
 
-		// Re-install after uninstall succeeds cleanly.
 		cleanup3, err := reporter.InstallNativeHandler()
 		if err != nil {
 			t.Fatalf("re-install after uninstall: %v", err)
 		}
 		cleanup3()
 
-		// Verify dbghelp MiniDumpWriteDump produces a valid MDMP file and zero leaks.
 		canary := "NW_DUMP_CANARY_SECRET_44190"
 		t.Setenv("NEOWARP_DUMP_CANARY_API_KEY", canary)
 		san := NewSecretSanitizer(canary)

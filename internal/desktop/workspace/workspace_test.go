@@ -93,7 +93,6 @@ func TestWorkspaceDefaultBudgetsAndPaletteTokens(t *testing.T) {
 		t.Fatalf("workspace UI border = %+v, want SplitPaneBorder %+v", uiTh.Border, ToStyleColor(pal.SplitPaneBorder))
 	}
 
-	// Verify PromptIndicatorColor across all OSC 133 states.
 	if c := PromptIndicatorColor(pal, session.PanePromptState{}); c.A != 0 {
 		t.Fatalf("unknown phase indicator should be transparent, got %s", c.Hex())
 	}
@@ -117,7 +116,6 @@ func TestWorkspaceDefaultBudgetsAndPaletteTokens(t *testing.T) {
 		t.Fatalf("initial prompt indicator = %s, want Outline %s", c.Hex(), pal.Outline.Hex())
 	}
 
-	// Verify native terminal inherits ADE §4.1 limits (4 MiB scrollback, ImageLimit -1, 1 MiB input queue).
 	ws := New(Config{ConnFactory: pipeConnFactory})
 	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
 	if err != nil {
@@ -172,7 +170,6 @@ func TestWorkspaceDormantRestoreZeroTerminalCreation(t *testing.T) {
 	if len(tabs) != 3 {
 		t.Fatalf("restored len = %d, want 3", len(tabs))
 	}
-	// ZERO terminal.New calls and ZERO native handles allocated for dormant tabs.
 	if ws.CreatedTerminalCount() != 0 {
 		t.Fatalf("CreatedTerminalCount = %d after RestoreTabs, want 0", ws.CreatedTerminalCount())
 	}
@@ -183,7 +180,6 @@ func TestWorkspaceDormantRestoreZeroTerminalCreation(t *testing.T) {
 		t.Fatalf("budget reserved for dormant tabs: %+v", snap)
 	}
 
-	// Render workspace while no tab is active yet -> clean empty surface.
 	tt := ui.NewTester(ws.View, 800, 480)
 	defer tt.Close()
 	tt.Frame()
@@ -191,7 +187,6 @@ func TestWorkspaceDormantRestoreZeroTerminalCreation(t *testing.T) {
 		t.Fatalf("View triggered eager terminal creation: %d", ws.CreatedTerminalCount())
 	}
 
-	// Activating tab 1 creates ONLY 1 native terminal; tabs 0 and 2 remain dormant.
 	if err := ws.SelectTab(tabs[1].ID); err != nil {
 		t.Fatalf("SelectTab(1): %v", err)
 	}
@@ -236,7 +231,6 @@ func TestWorkspaceSplitRenderDimmingFocusAndOSC133(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// Horizontal split: p1 (left) | p2 (right).
 	tab, err = ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
 	if err != nil {
 		t.Fatalf("SplitPane horizontal: %v", err)
@@ -245,7 +239,6 @@ func TestWorkspaceSplitRenderDimmingFocusAndOSC133(t *testing.T) {
 	splitNodeID := tab.Root.ID
 	tt.Frame()
 
-	// Vertical split on p2: p2 (top) / p3 (bottom).
 	tab, err = ws.SplitPane(context.Background(), p2, terminal.SplitVertical, terminal.SessionLaunchSpec{})
 	if err != nil {
 		t.Fatalf("SplitPane vertical: %v", err)
@@ -253,7 +246,6 @@ func TestWorkspaceSplitRenderDimmingFocusAndOSC133(t *testing.T) {
 	p3 := tab.ActivePaneID
 	tt.Frame()
 
-	// Verify ratio clamping via Workspace.ResizeSplit (0.1..0.9).
 	if err := ws.ResizeSplit(splitNodeID, 0.02); err != nil {
 		t.Fatalf("ResizeSplit low: %v", err)
 	}
@@ -273,12 +265,10 @@ func TestWorkspaceSplitRenderDimmingFocusAndOSC133(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Verify active vs inactive pane focus states (dimming applies to p1 and p2 while p3 is active).
 	if !ws.SessionForPane(p3).Focused() || ws.SessionForPane(p1).Focused() || ws.SessionForPane(p2).Focused() {
 		t.Fatal("expected only p3 focused before navigation")
 	}
 
-	// Focus navigation: Up -> p2, Left -> p1.
 	if got, err := ws.FocusDirection(session.FocusUp); err != nil || got != p2 {
 		t.Fatalf("FocusUp = (%q, %v), want %q", got, err, p2)
 	}
@@ -288,7 +278,6 @@ func TestWorkspaceSplitRenderDimmingFocusAndOSC133(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Feed OSC 133 lifecycle events to p1 and verify prompt state + overlay repaint.
 	ws.HandleOSC133(p1, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
 	ws.HandleOSC133(p1, terminal.OSC133Event{Kind: terminal.OSC133CommandExecuted})
 	tt.Frame()
@@ -306,7 +295,6 @@ func TestWorkspaceSplitRenderDimmingFocusAndOSC133(t *testing.T) {
 	ws.SetShowPromptIndicator(true)
 	tt.Frame()
 
-	// Closing p3 frees its native handles + 4 MiB budget and promotes p2.
 	term3 := ws.TerminalForPane(p3)
 	if err := ws.ClosePane(p3); err != nil {
 		t.Fatalf("ClosePane(p3): %v", err)
@@ -339,7 +327,6 @@ func TestWorkspace64MiBGlobalCapHiddenDetachAndUndoClose(t *testing.T) {
 	tt := ui.NewTester(ws.View, 640, 360)
 	defer tt.Close()
 
-	// Open 16 tabs * 4 MiB = 64 MiB global scrollback cap.
 	var tabIDs []string
 	var firstTerm *mygoterm.Terminal
 	for i := range 16 {
@@ -354,7 +341,6 @@ func TestWorkspace64MiBGlobalCapHiddenDetachAndUndoClose(t *testing.T) {
 		if i == 0 {
 			firstTerm = ws.TerminalForPane(tab.ActivePaneID)
 			tt.Frame()
-			// Allocate key encoder on tab 0 while visible.
 			if err := tt.Focus("Terminal"); err == nil {
 				tt.Key(0, ui.KeyEnter)
 			}
@@ -362,7 +348,6 @@ func TestWorkspace64MiBGlobalCapHiddenDetachAndUndoClose(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Hidden tab 0 must have been detached immediately when tab 1 opened.
 	if d0 := firstTerm.Diagnostics(); d0.ViewAttached || d0.ActiveKeyEncoders != 0 {
 		t.Fatalf("hidden tab 0 was not detached: %+v", d0)
 	}
@@ -371,12 +356,10 @@ func TestWorkspace64MiBGlobalCapHiddenDetachAndUndoClose(t *testing.T) {
 		t.Fatalf("saturated budget = %+v, want 16 / 64 MiB", snap)
 	}
 
-	// 17th tab must reject cleanly with ErrBudgetExceeded.
 	if _, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal}); !errors.Is(err, terminal.ErrBudgetExceeded) {
 		t.Fatalf("17th OpenTab err = %v, want ErrBudgetExceeded", err)
 	}
 
-	// Closing tab 15 frees 4 MiB so UndoCloseTab can immediately restore it!
 	lastTab, _ := ws.Manager().Tab(tabIDs[15])
 	lastTerm := ws.TerminalForPane(lastTab.ActivePaneID)
 	if err := ws.CloseTab(tabIDs[15]); err != nil {
@@ -395,7 +378,6 @@ func TestWorkspace64MiBGlobalCapHiddenDetachAndUndoClose(t *testing.T) {
 		t.Fatalf("UndoCloseTab restored mismatch: %+v", reopened)
 	}
 
-	// Explicit DetachActiveTab detaches the active terminal view synchronously.
 	activeTerm := ws.ActiveTerminal()
 	tt.Frame()
 	ws.DetachActiveTab()
@@ -542,7 +524,6 @@ func TestWorkspaceClickInactiveSplitPaneAndOSCTee(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// p2 (right half) is initially active; clicking inside p1 (left half) focuses p1.
 	if cur, _ := ws.Manager().Tab(tab.ID); cur.ActivePaneID != p2 {
 		t.Fatalf("expected p2 active initially, got %q", cur.ActivePaneID)
 	}
@@ -553,8 +534,6 @@ func TestWorkspaceClickInactiveSplitPaneAndOSCTee(t *testing.T) {
 		t.Fatalf("clicking inactive left pane did not focus p1: got %q", cur.ActivePaneID)
 	}
 
-	// Stream OSC 7 and OSC 133;D;7 from background reader goroutine and synchronize
-	// deterministically on parser completion before pumping the UI frame.
 	conn1.ch <- []byte("OSC7+OSC133D7\r\n")
 	select {
 	case <-oscDone:

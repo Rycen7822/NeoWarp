@@ -120,7 +120,6 @@ func TestDiffPaletteThemingDarkAndLight(t *testing.T) {
 			lightEdTheme.Added, lightEdTheme.Deleted, lightAdd, lightDel)
 	}
 
-	// Updating tokens on PanelState dynamically re-themes mounted DiffStates.
 	st := NewPanelState("/repo", darkToks, git.DefaultSizeLimits())
 	st.SetWorktreeDiffs([]workspace.FileDiff{{
 		Path:      "a.go",
@@ -172,21 +171,18 @@ func TestDualViewStrictIndependence(t *testing.T) {
 		},
 	})
 
-	// Worktree truth must NEVER be overwritten or merged with ToolClaimedEdits.
 	wt := st.WorktreeCards()
 	if len(wt) != 2 || wt[0].Path != "git_only.go" || wt[1].Path != "shared.go" ||
 		wt[1].Additions != 2 || wt[1].Deletions != 0 {
 		t.Fatalf("WorktreeCards mutated by SetToolChanges: %+v", wt)
 	}
 
-	// ToolClaimedEdits must NEVER include worktree-only files or worktree counts.
 	tc := st.ToolCards()
 	if len(tc) != 2 || tc[0].Path != "tool_only.ts" || tc[1].Path != "shared.go" ||
 		tc[1].Additions != 3 || tc[1].Deletions != 2 {
 		t.Fatalf("ToolCards unexpected: %+v", tc)
 	}
 
-	// Collapsing all cards in ToolClaimedEdits must not touch WorktreeTruth.
 	st.SetViewMode(ViewToolClaimedEdits)
 	st.ToggleAllActive()
 	for _, c := range st.ToolCards() {
@@ -200,13 +196,11 @@ func TestDualViewStrictIndependence(t *testing.T) {
 		}
 	}
 
-	// Updating worktree diffs must not touch tool cards, and vice versa.
 	st.SetWorktreeDiffs(nil)
 	if len(st.ToolCards()) != 2 {
 		t.Fatalf("clearing worktree diffs cleared tool cards: %+v", st.ToolCards())
 	}
 
-	// Restore worktree diffs and verify UI switching between views in ui.Tester.
 	st.SetWorktreeDiffs([]workspace.FileDiff{{
 		Path:      "git_only.go",
 		Patch:     "diff --git a/git_only.go b/git_only.go\n--- a/git_only.go\n+++ b/git_only.go\n@@ -1,1 +1,2 @@\n a\n+b\n",
@@ -247,8 +241,6 @@ func TestToolClaimedEditsPreservesSequentialOperationOrder(t *testing.T) {
 	st := NewPanelState("/workspace/demo", campbellTokens(), git.DefaultSizeLimits())
 	st.SetViewMode(ViewToolClaimedEdits)
 
-	// Independent tool operations in non-alphabetical order, including revisiting
-	// the same path, must remain in exact chronological sequence.
 	st.SetToolChanges([]domain.ToolChange{
 		{Path: "z_first_op.go", Diff: "-a\n+b\n", Additions: 1, Deletions: 1},
 		{Path: "a_second_op.go", Diff: "-x\n+y\n", Additions: 1, Deletions: 1},
@@ -272,8 +264,6 @@ func TestToolClaimedEditsPreservesSequentialOperationOrder(t *testing.T) {
 		}
 	}
 
-	// Multi-operation single ToolChange with opposing replacements must retain
-	// BOTH hunks in exact sequential order without net-diff cancellation.
 	ds := st.CardDiffState(ViewToolClaimedEdits, cards[3].ID)
 	if ds == nil {
 		t.Fatal("missing DiffState for multi-op tool change")
@@ -290,7 +280,6 @@ func TestToolClaimedEditsPreservesSequentialOperationOrder(t *testing.T) {
 		t.Fatalf("multi-op DiffState stats = +%d -%d, want +2 -2", added, deleted)
 	}
 
-	// Visual vertical order inside ui.Tester must also preserve sequential order.
 	tt := ui.NewTester(func() {
 		Panel(PanelProps{State: st})
 	}, 720, 900)
@@ -348,7 +337,6 @@ func TestFileRowLayoutOrderElisionAndActions(t *testing.T) {
 		t.Fatalf("missing FileRow slots: chev=%v path=%v stats=%v copy=%v open=%v", ok1, ok2, ok3, ok4, ok5)
 	}
 
-	// Enforce exact left-to-right order: chevron -> elided path -> +/- stats -> copy -> open.
 	if !(chevRect.X+chevRect.W <= pathRect.X+0.5 &&
 		pathRect.X+pathRect.W <= statsRect.X+0.5 &&
 		statsRect.X+statsRect.W <= copyRect.X+0.5 &&
@@ -362,7 +350,6 @@ func TestFileRowLayoutOrderElisionAndActions(t *testing.T) {
 		t.Fatalf("right-pinned actions overflowed FileRow: open=%+v row=%+v", openRect, rowRect)
 	}
 
-	// Verify start-elided path preserves trailing filename and tabular stats use U+2212 minus.
 	wantElided := kit.ElidePathStart(longPath, 36)
 	if !strings.HasPrefix(wantElided, "\u2026") || !strings.HasSuffix(wantElided, "layout_test.go") {
 		t.Fatalf("unexpected ElidePathStart output %q", wantElided)
@@ -374,7 +361,6 @@ func TestFileRowLayoutOrderElisionAndActions(t *testing.T) {
 		t.Fatalf("FileRow missing tabular diff stats +42 / −7; texts=%v", tt.Texts())
 	}
 
-	// Verify interactive actions deliver exact relative path and toggle state.
 	if err := tt.Click("Toggle " + longPath); err != nil {
 		t.Fatalf("click chevron: %v", err)
 	}
@@ -458,7 +444,6 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 	}, 760, 720)
 	tt.Frame()
 
-	// Top header matches 34px layout ruler.
 	hdrRect, ok := tt.Find("Git Review Header")
 	if !ok || hdrRect.H != 34 {
 		t.Fatalf("Git Review Header rect = %+v (ok=%v), want height 34", hdrRect, ok)
@@ -467,13 +452,11 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 		t.Fatalf("header missing branch summary 'main · 3'; texts=%v", tt.Texts())
 	}
 
-	// Normal modified Go file starts expanded and renders editor.DiffView with non-zero height.
 	bodyRect, ok := tt.Find("Diff body src/theme.go")
 	if !ok || bodyRect.H <= 0 || bodyRect.W <= 0 {
 		t.Fatalf("expected expanded editor.DiffView for src/theme.go, got rect=%+v ok=%v", bodyRect, ok)
 	}
 
-	// Generated lockfile (go.sum) and binary file (logo.png) start auto-collapsed.
 	if _, expanded := tt.Find("Diff body go.sum"); expanded {
 		t.Fatal("go.sum should start auto-collapsed")
 	}
@@ -481,7 +464,6 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 		t.Fatal("logo.png should start auto-collapsed")
 	}
 
-	// Expanding go.sum mounts its DiffView; expanding logo.png shows its binary notice.
 	if err := tt.Click("Toggle go.sum"); err != nil {
 		t.Fatalf("click Toggle go.sum: %v", err)
 	}
@@ -495,7 +477,6 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 		t.Fatalf("expected binary file notice for logo.png; texts=%v", tt.Texts())
 	}
 
-	// Toolbar actions: wrap, refresh, copy, open, collapse all, close.
 	if err := tt.Click("Toggle word wrap"); err != nil {
 		t.Fatalf("click Toggle word wrap: %v", err)
 	}
@@ -528,7 +509,6 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 		t.Fatalf("callbacks copied=%q opened=%q closed=%v", copied, opened, closed)
 	}
 
-	// Truncated tool change disclaimer and merge-base comparison switcher.
 	st.SetComparisonMode(CompareMergeBase, "main")
 	st.SetToolChanges([]domain.ToolChange{{Path: "omitted.go", Truncated: true}})
 	tt.Frame()

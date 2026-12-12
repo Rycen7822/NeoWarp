@@ -100,7 +100,6 @@ func InspectBytes(
 }
 
 func extractPageCount(data []byte, maxPages int) int {
-	// Prefer explicit /Type /Pages /Count N when present; take maximum root count.
 	bestCount := 0
 	for _, match := range rePagesDict.FindAllSubmatch(data, 128) {
 		for i := 1; i < len(match); i++ {
@@ -119,7 +118,6 @@ func extractPageCount(data []byte, maxPages int) int {
 		return bestCount
 	}
 
-	// Fallback: count leaf /Type /Page objects up to maxPages.
 	leaves := len(rePageLeaf.FindAllIndex(data, maxPages))
 	return leaves
 }
@@ -165,7 +163,6 @@ func extractStreamTexts(ctx context.Context, data []byte, lim Limits) ([]string,
 			break
 		}
 		absStream := cursor + streamPos
-		// Verify "stream" is preceded by dictionary or whitespace, not "endstream".
 		if absStream >= 3 && bytes.Equal(data[absStream-3:absStream], []byte("end")) {
 			cursor = absStream + 6
 			continue
@@ -239,7 +236,6 @@ func inflateBounded(compressed []byte, maxOut int64) ([]byte, error) {
 	return out, nil
 }
 
-// extractTextOperators parses literal strings inside BT...ET text blocks.
 func extractTextOperators(content []byte, maxBytes int) string {
 	if maxBytes <= 0 || !bytes.Contains(content, []byte("BT")) {
 		return ""
@@ -397,7 +393,6 @@ func readPDFHexString(src []byte, maxHexLen int) (string, int) {
 }
 
 func decodePDFBytes(b []byte) string {
-	// Handle UTF-16BE BOM (FE FF).
 	if len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF {
 		pairs := b[2:]
 		u16 := make([]uint16, 0, len(pairs)/2)
@@ -409,7 +404,6 @@ func decodePDFBytes(b []byte) string {
 	if utf8.Valid(b) {
 		return string(b)
 	}
-	// Fallback Latin-1 mapping.
 	var sb strings.Builder
 	sb.Grow(len(b))
 	for _, c := range b {

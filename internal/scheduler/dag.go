@@ -15,6 +15,12 @@ type DAGResolution struct {
 	Skipped   []string
 }
 
+const (
+	dagUnvisited uint8 = iota
+	dagVisiting
+	dagVisited
+)
+
 // ValidateDAG verifies that tasks form an acyclic dependency graph with no
 // self-edges or unknown task dependencies.
 func ValidateDAG(tasks []domain.Task) error {
@@ -22,12 +28,11 @@ func ValidateDAG(tasks []domain.Task) error {
 	for _, t := range tasks {
 		byID[t.TaskID] = t
 	}
-	// 0 = unvisited, 1 = visiting (on stack), 2 = visited
 	color := make(map[string]uint8, len(tasks))
 
 	var dfs func(id string) error
 	dfs = func(id string) error {
-		color[id] = 1
+		color[id] = dagVisiting
 		t := byID[id]
 		for _, dep := range t.DependsOn {
 			if dep == id {
@@ -37,20 +42,20 @@ func ValidateDAG(tasks []domain.Task) error {
 				return fmt.Errorf("%w: task %s depends on unknown task %s", ErrInvalidDependency, id, dep)
 			}
 			switch color[dep] {
-			case 1:
+			case dagVisiting:
 				return fmt.Errorf("%w: cycle involving %s -> %s", ErrCycleDetected, id, dep)
-			case 0:
+			case dagUnvisited:
 				if err := dfs(dep); err != nil {
 					return err
 				}
 			}
 		}
-		color[id] = 2
+		color[id] = dagVisited
 		return nil
 	}
 
 	for _, t := range tasks {
-		if color[t.TaskID] == 0 {
+		if color[t.TaskID] == dagUnvisited {
 			if err := dfs(t.TaskID); err != nil {
 				return err
 			}

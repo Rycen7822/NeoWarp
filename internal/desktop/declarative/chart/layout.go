@@ -376,7 +376,6 @@ func ComputeLayout(
 		}
 	}
 
-	// Build baseline bands first so painters draw them beneath series geometry.
 	for _, band := range opts.BaselineBands {
 		bl := BaselineBandLayout{
 			ID:       band.ID,
@@ -401,7 +400,6 @@ func ComputeLayout(
 		layout.BaselineBands = append(layout.BaselineBands, bl)
 	}
 
-	// Build baseline reference lines.
 	for _, m := range spec.BaselineMarkers {
 		col := colors.BaselineMuted
 		dashed := true
@@ -432,7 +430,6 @@ func ComputeLayout(
 		layout.BaselineLines = append(layout.BaselineLines, line)
 	}
 
-	// Compute bar geometry parameters when bar series exist.
 	barGroupWidth := computeBarGroupWidth(spec.Series, layout.PlotRect.W, xMapper)
 	barZeroY := mapY(layout.PlotRect, yMapper.at(clampBaselineZero(yMapper)))
 	barSeriesOrd := 0
@@ -579,7 +576,6 @@ func (l ChartLayout) HitTest(x, y, radius float32) (HoverHit, bool) {
 	bestIdx := -1
 	bestDist := float32(math.MaxFloat32)
 
-	// First check exact bar rectangle containment.
 	for i, tgt := range l.HitTargets {
 		if tgt.Bounds != nil && tgt.Bounds.Contains(x, y) {
 			dx := x - tgt.Screen.X
@@ -592,7 +588,6 @@ func (l ChartLayout) HitTest(x, y, radius float32) (HoverHit, bool) {
 		}
 	}
 
-	// Otherwise find nearest target within radius.
 	if bestIdx < 0 {
 		for i, tgt := range l.HitTargets {
 			dx := x - tgt.Screen.X

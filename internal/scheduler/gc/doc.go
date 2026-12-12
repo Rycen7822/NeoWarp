@@ -1,5 +1,5 @@
 // Package gc implements a headless, bounded training checkpoint garbage
-// collector conforming to protocol/researchv1 and ADE §8.1.
+// collector conforming to protocol/researchv1
 //
 // Invariants enforced by this package:
 //   - Bounded retention defaulting to best (by configured primary metric and

@@ -32,7 +32,7 @@ const (
 )
 
 // OutboxEntry is a transactional dispatch intent persisted atomically with
-// task claiming and reconciled against the runner journal on startup (ADE §7.1).
+// task claiming and reconciled against the runner journal on startup.
 type OutboxEntry struct {
 	OutboxID     int64           `json:"outbox_id"`
 	TaskID       string          `json:"task_id"`

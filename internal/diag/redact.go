@@ -42,9 +42,7 @@ var sensitiveEnvKeyFragments = []string{
 type patternRule struct {
 	re          *regexp.Regexp
 	replacement string
-	// scrubGroup indicates which submatch index carries the secret span to
-	// overwrite in-place for fixed-length binary scrubbing (0 = entire match).
-	scrubGroup int
+	scrubGroup  int
 }
 
 var tokenPatternRules = []patternRule{
@@ -356,8 +354,6 @@ func sanitizeBytesWithSecrets(data []byte, secrets []string) []byte {
 		out = rule.re.ReplaceAll(out, []byte(rule.replacement))
 	}
 
-	// Also scrub any UTF-16LE-encoded ASCII token patterns in-place so raw
-	// Windows wide-char buffers cannot leak unregistered tokens.
 	scrubUTF16LEPatternsInPlace(out)
 	return out
 }

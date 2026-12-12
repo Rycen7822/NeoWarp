@@ -6,7 +6,7 @@ const unixReapGracePeriod = 50 * time.Millisecond
 
 type processTarget struct {
 	pid  int
-	pgid int // > 0 only when safe to signal as a process group (-pgid)
+	pgid int
 }
 
 type unixReaperOps struct {
@@ -19,11 +19,6 @@ type unixReaperOps struct {
 	sleep   func(d time.Duration)
 }
 
-// resolveProcessTarget determines the safe PID / PGID reap target for pid.
-// It returns (_, false) for non-positive PIDs or the current process itself,
-// and clears pgid (falling back to direct PID signaling) when the child shares
-// the caller's own process group so closing a session can never signal the
-// parent application or test runner.
 func resolveProcessTarget(pid int, ops unixReaperOps) (processTarget, bool) {
 	if pid <= 0 {
 		return processTarget{}, false
@@ -46,9 +41,6 @@ func resolveProcessTarget(pid int, ops unixReaperOps) (processTarget, bool) {
 	return processTarget{pid: pid, pgid: pgid}, true
 }
 
-// reapProcessTargets terminates all tracked Unix child process trees. When
-// immediateKill is false, it sends SIGTERM first, waits a short grace period
-// for targets that were still alive, and escalates to SIGKILL.
 func reapProcessTargets(targets []processTarget, immediateKill bool, ops unixReaperOps) error {
 	var firstErr error
 	var survivors []processTarget

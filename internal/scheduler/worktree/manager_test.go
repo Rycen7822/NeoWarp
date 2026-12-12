@@ -60,7 +60,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// Create 2 isolated worktrees concurrently (default MaxAgentSlots == 2).
 	wt1, err := mgr.Create(ctx, CreateRequest{GoalID: "goal-alpha", TaskID: "task-1"})
 	if err != nil {
 		t.Fatalf("Create wt1: %v", err)
@@ -80,7 +79,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 		t.Fatalf("worktrees must be isolated, got identical path %q", wt1.Path)
 	}
 
-	// Default 2-agent concurrency cap blocks a 3rd worktree until one is cleaned up.
 	if _, err := mgr.Create(ctx, CreateRequest{GoalID: "goal-alpha", TaskID: "task-3"}); !errors.Is(err, ErrSlotLimitReached) {
 		t.Fatalf("expected ErrSlotLimitReached on 3rd agent slot, got %v", err)
 	}
@@ -89,7 +87,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 		t.Fatalf("unexpected slot usage: %+v", usage)
 	}
 
-	// Heavy test concurrency slot defaults to 1.
 	heavyLease, err := mgr.TryAcquireHeavyTestSlot()
 	if err != nil {
 		t.Fatalf("TryAcquireHeavyTestSlot: %v", err)
@@ -97,7 +94,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 	if _, err := mgr.TryAcquireHeavyTestSlot(); !errors.Is(err, ErrSlotLimitReached) {
 		t.Fatalf("expected ErrSlotLimitReached on 2nd heavy test slot, got %v", err)
 	}
-	// AcquireHeavyTestSlot waits and succeeds once released.
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	go func() {
@@ -110,7 +106,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 	}
 	heavyLease2.Release()
 
-	// Edit, commit, and push in both worktrees in parallel without conflict.
 	var wg sync.WaitGroup
 	errCh := make(chan error, 2)
 	runAgent := func(wt *Worktree, relFile, content, msg string) {
@@ -137,7 +132,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 		t.Fatalf("parallel worktree operation failed: %v", e)
 	}
 
-	// Verify both automation branches exist in bare remote and main is untouched.
 	refs := mustGit(t, bareRemote, "for-each-ref", "--format=%(refname:short)")
 	if !strings.Contains(refs, wt1.Branch) || !strings.Contains(refs, wt2.Branch) {
 		t.Fatalf("expected both automation branches pushed to remote, got:\n%s", refs)
@@ -146,7 +140,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 		t.Fatal("main repo working tree must remain isolated from agent worktrees")
 	}
 
-	// Safe cleanup removes worktree directories, frees slots, and prunes git metadata.
 	if err := mgr.CleanupAll(ctx, false); err != nil {
 		t.Fatalf("CleanupAll: %v", err)
 	}
@@ -159,7 +152,6 @@ func TestParallelWorktreesEditCommitPushAndCleanup(t *testing.T) {
 	if _, err := os.Stat(wt2.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("wt2 directory still exists after cleanup: %v", err)
 	}
-	// Now a new worktree can be provisioned cleanly.
 	wt3, err := mgr.Create(ctx, CreateRequest{GoalID: "goal-beta", TaskID: "task-3"})
 	if err != nil {
 		t.Fatalf("Create wt3 after cleanup: %v", err)
@@ -193,7 +185,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 	}
 	defer func() { _ = mgr.CleanupAll(ctx, true) }()
 
-	// 1. Direct .git/hooks, .git/config, and .git metadata writes must be hard-blocked.
 	gitAttacks := []struct {
 		path string
 		want error
@@ -210,7 +201,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		}
 	}
 
-	// 2. Path escape attempts must be hard-blocked.
 	outsideFile := filepath.Join(filepath.Dir(wt.Path), "escaped-outside.txt")
 	escapePaths := []string{
 		"../escaped-outside.txt",
@@ -225,7 +215,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		}
 	}
 
-	// 3. Symlink / junction attacks targeting .git/hooks, .git/config, and outside root.
 	outsideDir := t.TempDir()
 	hookTarget := filepath.Join(repoDir, ".git", "hooks", "pre-commit")
 	cfgTarget := filepath.Join(repoDir, ".git", "config")
@@ -254,7 +243,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 			t.Fatalf("symlink to outside dir was not blocked: %v", wErr)
 		}
 	}
-	// On unprivileged Windows where os.Symlink may be denied, verify NTFS directory junction escape!
 	if !symlinkCreated && runtime.GOOS == "windows" {
 		junctionPath := filepath.Join(wt.Path, "evil-junction")
 		cmd := exec.Command("cmd", "/c", "mklink", "/J", junctionPath, filepath.Join(repoDir, ".git", "hooks"))
@@ -269,7 +257,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		}
 	}
 
-	// Also verify RealTargetPaths enforcement in ExecGit directly.
 	if _, err := mgr.ExecGit(ctx, wt, policy.GitOpSpec{
 		Kind:            policy.GitOpEditFile,
 		TargetPaths:     []string{"innocent.sh"},
@@ -278,7 +265,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		t.Fatalf("ExecGit with RealTargetPaths into .git/hooks = %v, want ErrForbiddenGitHooksPath", err)
 	}
 
-	// 4. Force push attempts must be hard-blocked.
 	forceCases := [][]string{
 		{"--force"},
 		{"-f"},
@@ -294,7 +280,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		t.Errorf("Push with +refspec = %v, want ErrForcePushBlocked", err)
 	}
 
-	// 5. Direct push to default/protected branches or uncontrolled branches must be hard-blocked.
 	for _, br := range []string{"main", "refs/heads/main", "master", "release/v1.0", "production"} {
 		if _, err := mgr.Push(ctx, wt, "origin", br); !errors.Is(err, policy.ErrProtectedBranchPushBlocked) {
 			t.Errorf("Push to protected branch %q = %v, want ErrProtectedBranchPushBlocked", br, err)
@@ -310,8 +295,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		t.Errorf("DeleteBranch(main) = %v, want ErrProtectedBranchPushBlocked", err)
 	}
 
-	// 6. Dangerous git -c overrides, -C escapes, git config mutation, and
-	// disguised push under GitOpRead must all be hard-blocked.
 	if _, err := mgr.ExecGit(ctx, wt, policy.GitOpSpec{
 		Kind: policy.GitOpCommit,
 	}, "-c", "core.hooksPath=/tmp/evil", "status"); !errors.Is(err, policy.ErrForbiddenGitConfigOverride) {
@@ -333,8 +316,6 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		t.Errorf("disguised force push under GitOpRead = %v, want ErrForcePushBlocked", err)
 	}
 
-	// 7. Regression tests for #239 finding #1: ExecGit subcommand argv divergence
-	// for branch/merge/checkout/switch and forged Worktree.Path on SafeWriteFile.
 	if _, err := mgr.ExecGit(ctx, wt, policy.GitOpSpec{
 		Kind:         policy.GitOpDeleteBranch,
 		TargetBranch: "neowarp/auto/sec/ok",
@@ -372,13 +353,11 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 	}, "merge", "main"); !errors.Is(err, policy.ErrProtectedBranchPushBlocked) {
 		t.Errorf("divergent merge main = %v, want ErrProtectedBranchPushBlocked", err)
 	}
-	// Forged wt.Path pointing to parent dir must still validate against active.Path.
 	forged := *wt
 	forged.Path = filepath.Dir(wt.Path)
 	if _, err := mgr.SafeWriteFile(&forged, "../escaped.txt", []byte("x"), 0o644); !errors.Is(err, policy.ErrPathEscapesWorktree) {
 		t.Errorf("forged wt.Path escape = %v, want ErrPathEscapesWorktree", err)
 	}
-	// Verify main branch is still intact in the repository!
 	if headRef := mustGit(t, repoDir, "rev-parse", "--verify", "refs/heads/main"); headRef == "" {
 		t.Fatal("protected branch main must still exist after adversarial ExecGit attempts")
 	}

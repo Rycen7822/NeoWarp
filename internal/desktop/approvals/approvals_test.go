@@ -71,8 +71,6 @@ func TestNoHardcodedColorsOrWebViewInApprovalsSource(t *testing.T) {
 			t.Errorf("%s contains hardcoded hex color literal %q", name, match)
 		}
 
-		// Verify AST imports ONLY use theme, kit, policy, mygo style/ui, and stdlib,
-		// and zero WebView / URL references appear in code.
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, name, data, 0)
 		if err != nil {
@@ -115,7 +113,6 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	// Queue an L2 push request and an L3 merge request (with grant invalidation warning).
 	_, err = eng.EvaluateWithPreview(ctx, policy.ActionRequest{
 		RequestID:         "req-l2-1",
 		RunID:             "run-ui",
@@ -142,7 +139,6 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 		t.Fatalf("EvaluateWithPreview L2: %v", err)
 	}
 
-	// Simulate an L3 request triggered after plan escalation invalidation.
 	priorGrant := policy.ApprovalGrant{
 		GrantID:          "grant-old",
 		RunID:            "run-ui",
@@ -201,7 +197,6 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 	}, 960, 760)
 	tt.Frame()
 
-	// 1. Header must be fixed 34px per NeoWarp LayoutRuler.
 	hdrRect, ok := tt.Find("Approval panel header")
 	if !ok || hdrRect.H != 34 {
 		t.Fatalf("Approval panel header rect = %+v (ok=%v), want H=34", hdrRect, ok)
@@ -213,7 +208,6 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 		t.Fatalf("expected command preview and diff preview for selected L2 item, texts=%v", tt.Texts())
 	}
 
-	// 2. Select L3 request and verify grant-invalidation warnings render.
 	if err := tt.Click("Select approval req-l3-1"); err != nil {
 		t.Fatalf("select req-l3-1: %v", err)
 	}
@@ -226,7 +220,6 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 		t.Fatalf("expected L3 command preview, texts=%v", tt.Texts())
 	}
 
-	// 3. Deny L3 request.
 	if err := tt.Click("Deny"); err != nil {
 		t.Fatalf("click Deny: %v", err)
 	}
@@ -237,7 +230,6 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 		t.Fatalf("expected 1 pending after deny, texts=%v", tt.Texts())
 	}
 
-	// 4. Approve remaining L2 request -> creates active grant & displays Active Approval Grants.
 	if err := tt.Click("Approve"); err != nil {
 		t.Fatalf("click Approve: %v", err)
 	}
@@ -253,7 +245,6 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 		t.Fatalf("expected active grant section after approve, texts=%v", tt.Texts())
 	}
 
-	// 5. Revoke active grant -> removes grant from engine & UI.
 	if err := tt.Click("Revoke " + grantID); err != nil {
 		t.Fatalf("click Revoke %s: %v", grantID, err)
 	}

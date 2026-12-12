@@ -47,7 +47,6 @@ func TestInitialMigrationCreatesExact13CoreTablesAndLedger(t *testing.T) {
 		t.Fatalf("schema version = %d, want %d", ver, migrations.LatestVersion)
 	}
 
-	// Re-running Apply is idempotent.
 	ver2, err := migrations.Apply(db)
 	if err != nil {
 		t.Fatalf("migrations.Apply(2nd): %v", err)
@@ -107,7 +106,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 	}
 	now := "2026-12-12T02:00:00Z"
 
-	// 1. operations UNIQUE(operation_id) constraint.
 	if _, err := db.Exec(
 		`INSERT INTO operations (operation_id, kind, payload_hash, state, created_at, updated_at)
 		 VALUES ('op-1', 'runner.exec', 'sha256:aaa', 'pending', ?, ?)`,
@@ -123,7 +121,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		t.Fatal("expected UNIQUE(operation_id) violation on duplicate operation_id")
 	}
 
-	// 2. FK rejection: orphan task for missing goal must fail.
 	if _, err := db.Exec(
 		`INSERT INTO tasks (task_id, goal_id, kind, state, created_at, updated_at)
 		 VALUES ('t-orphan', 'missing-goal', 'code', 'queued', ?, ?)`,
@@ -132,7 +129,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		t.Fatal("expected FK failure inserting task for missing goal")
 	}
 
-	// 3. Invalid task state rejected by CHECK constraint.
 	if _, err := db.Exec(
 		`INSERT INTO goals (goal_id, workspace_id, title, state, created_at, updated_at)
 		 VALUES ('g-1', 'ws-1', 'Ship P2', 'active', ?, ?)`,
@@ -148,7 +144,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		t.Fatal("expected CHECK constraint violation on invalid task state")
 	}
 
-	// 4. Valid task + attempt + lease + outbox + events dedup + research chain.
 	if _, err := db.Exec(
 		`INSERT INTO tasks (task_id, goal_id, kind, state, fence_token, operation_id, created_at, updated_at)
 		 VALUES ('t-1', 'g-1', 'experiment', 'running', 1, 'op-1', ?, ?)`,
@@ -163,7 +158,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert active GPU lease: %v", err)
 	}
-	// Second concurrent active lease on same GPU resource_id is rejected by partial unique index.
 	if _, err := db.Exec(
 		`INSERT INTO leases (lease_id, resource_id, resource_kind, task_id, owner, fence_token, state, acquired_at, deadline_at)
 		 VALUES ('l-2', 'GPU-1', 'gpu', 't-1', 'neowarpd', 2, 'active', ?, ?)`,
@@ -172,7 +166,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		t.Fatal("expected unique index violation for overlapping active GPU lease")
 	}
 
-	// events (source, source_seq, schema_version) deduplication.
 	if _, err := db.Exec(
 		`INSERT INTO events (source, source_seq, schema_version, event_type, goal_id, task_id, payload_json, created_at)
 		 VALUES ('runner-1', 10, 1, 'job.started', 'g-1', 't-1', '{}', ?)`,
@@ -188,7 +181,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		t.Fatal("expected UNIQUE(source, source_seq, schema_version) violation on duplicate event")
 	}
 
-	// research_specs rejects dirty_patch snapshot_mode.
 	if _, err := db.Exec(
 		`INSERT INTO research_specs (
 			spec_id, goal_id, question_id, question_text, hypothesis_id, hypothesis_statement,
@@ -226,7 +218,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert artifact: %v", err)
 	}
-	// Link conclusion with separate experimental_observation and model_interpretation.
 	if _, err := db.Exec(
 		`UPDATE research_runs
 		 SET conclusion_id = 'conc-1',
@@ -245,7 +236,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		t.Fatalf("insert metric: %v", err)
 	}
 
-	// RESTRICT prevents deleting an artifact still cited by a conclusion or an operation cited by a task.
 	if _, err := db.Exec(`DELETE FROM artifacts WHERE artifact_id = 'art-1'`); err == nil {
 		t.Fatal("expected FK RESTRICT preventing deletion of conclusion-referenced artifact")
 	}
@@ -253,7 +243,6 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		t.Fatal("expected FK RESTRICT preventing deletion of task-referenced operation")
 	}
 
-	// CASCADE: deleting goal removes dependent tasks, leases, events, research_specs, runs, artifacts, metrics.
 	if _, err := db.Exec(`DELETE FROM goals WHERE goal_id = 'g-1'`); err != nil {
 		t.Fatalf("delete goal cascade: %v", err)
 	}

@@ -528,7 +528,6 @@ export class MCPTaskBridge {
     current: MCPTaskRecord,
     report: MCPRemoteStatusReport,
   ): MCPTaskRecord {
-    // Reject any attempt by a remote MCP server to claim state ownership.
     if (report.state_owner !== undefined && report.state_owner !== MCP_TASK_OWNER) {
       throw new MCPTaskError(
         "ERR_MCP_STATE_OWNER_MISMATCH",

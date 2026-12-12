@@ -312,7 +312,7 @@ type SessionFilter struct {
 	Limit       int
 }
 
-// RiskLevel classifies action governance tiers L0-L3 (ADE §7.3).
+// RiskLevel classifies action governance tiers L0-L3.
 type RiskLevel string
 
 const (
@@ -433,7 +433,7 @@ type ResearchSpecFilter struct {
 }
 
 // ResearchRunRecord represents a row in the research_runs table with strictly
-// separated ExperimentalObservation and ModelInterpretation fields (ADE §8.1).
+// separated ExperimentalObservation and ModelInterpretation fields.
 type ResearchRunRecord struct {
 	RunID                   string                   `json:"run_id"`
 	SpecID                  string                   `json:"spec_id"`

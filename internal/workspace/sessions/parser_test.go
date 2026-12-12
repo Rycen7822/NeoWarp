@@ -72,7 +72,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 		t.Fatalf("offset = %d, want %d", offsetAfter1, len(line1))
 	}
 
-	// Append a partial (unterminated) JSON line: cursor MUST NOT advance!
 	line2 := mustJSONLine(t, makeNestedEdit("n/2", "two.go"))
 	half := len(line2) / 2
 	appendText(t, path, line2[:half])
@@ -87,7 +86,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 		t.Fatalf("cursor advanced past partial line: %d != %d", reader.Cursor().Offset, offsetAfter1)
 	}
 
-	// Finish the partial line + add a corrupt complete line + a valid line.
 	line3 := mustJSONLine(t, makeNestedEdit("n/3", "three.go"))
 	appendText(t, path, line2[half:]+"{corrupt json\n"+line3)
 	obs, err = reader.Read()
@@ -101,7 +99,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 		t.Fatalf("recovery obs = %+v", obs)
 	}
 
-	// Truncation/replacement: overwrite file with shorter content -> ObservationReset.
 	replaced := mustJSONLine(t, makeNestedEdit("r/1", "reset.go"))
 	if err := os.WriteFile(path, []byte(replaced), 0o644); err != nil {
 		t.Fatal(err)
@@ -115,7 +112,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 		t.Fatalf("truncation reset obs = %+v", obs)
 	}
 
-	// Atomic inode/file replacement via rename with SAME size -> ObservationReset.
 	sameSizeLine := mustJSONLine(t, makeNestedEdit("r/2", "inode.go"))
 	if len(sameSizeLine) != len(replaced) {
 		t.Fatalf("test fixture expects identical length: %d vs %d", len(sameSizeLine), len(replaced))
@@ -136,7 +132,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 		t.Fatalf("rename reset obs = %+v", obs)
 	}
 
-	// FinalRead on close: append a final valid JSON line WITHOUT trailing '\n'.
 	finalLine := strings.TrimSuffix(mustJSONLine(t, makeNestedEdit("f/1", "final.go")), "\n")
 	appendText(t, path, finalLine)
 	obs, err = reader.FinalRead()
@@ -147,7 +142,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 		t.Fatalf("FinalRead valid EOF obs = %+v", obs)
 	}
 
-	// FinalRead with truncated corrupt JSON at EOF reports ObservationIncomplete.
 	appendText(t, path, `{"message":{"role":"toolResult"`)
 	obs, err = reader.FinalRead()
 	if err != nil {
@@ -157,7 +151,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 		t.Fatalf("FinalRead corrupt EOF obs = %+v, want [Incomplete]", obs)
 	}
 
-	// Truncating to empty file resets cleanly to offset 0.
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +161,6 @@ func TestIncrementalReaderCursorPartialCorruptResetAndFinalRead(t *testing.T) {
 	if len(obs) != 1 || obs[0].Kind != ObservationReset || reader.Cursor().Offset != 0 {
 		t.Fatalf("truncate-to-empty obs=%+v offset=%d", obs, reader.Cursor().Offset)
 	}
-	// Idempotent FinalRead on empty/already-drained file emits nothing.
 	obs, err = reader.FinalRead()
 	if err != nil || len(obs) != 0 {
 		t.Fatalf("idempotent FinalRead obs=%+v err=%v", obs, err)
@@ -185,7 +177,6 @@ func TestMetisActionFusionNestedCallsAndArchiveDedup(t *testing.T) {
 		},
 	}
 
-	// 1. context-prune-index emits early edit parent/1.
 	archive := map[string]any{
 		"type":       "custom",
 		"customType": "context-prune-index",
@@ -207,7 +198,6 @@ func TestMetisActionFusionNestedCallsAndArchiveDedup(t *testing.T) {
 		t.Fatalf("archive observe = %+v", gotArchive)
 	}
 
-	// 2. Outer toolResult fails (isError: true) yet has nestedCalls parent/1 (dedup!) and parent/2 (new!).
 	parent := map[string]any{
 		"message": map[string]any{
 			"role":       "toolResult",
@@ -230,13 +220,10 @@ func TestMetisActionFusionNestedCallsAndArchiveDedup(t *testing.T) {
 	if !tr.TakeLimited() {
 		t.Fatal("nestedCalls.complete=false must set Limited")
 	}
-	// Re-observing archive produces zero duplicates.
 	if dup := tr.Observe(archive, domain.ProviderPi); len(dup) != 0 {
 		t.Fatalf("re-observing archive emitted duplicates: %+v", dup)
 	}
 
-	// 3. metisActionFusion: outer then_run failed (isError=true), mutationStatus=success,
-	//    even when original edit args exceeded MaxDiffBytes (64 KiB).
 	tr.Observe(map[string]any{
 		"message": map[string]any{
 			"role": "assistant",
@@ -309,7 +296,6 @@ func TestMetisActionFusionNestedCallsAndArchiveDedup(t *testing.T) {
 		t.Fatalf("metisWriteDiff = %+v", fusionWrite)
 	}
 
-	// 4. Legacy Pi diff with padded line numbers + firstChangedLine.
 	tr.Observe(map[string]any{
 		"message": map[string]any{
 			"role": "assistant",
@@ -337,7 +323,6 @@ func TestMetisActionFusionNestedCallsAndArchiveDedup(t *testing.T) {
 func TestCodexClaudeAndLimits(t *testing.T) {
 	tr := NewToolTracker()
 
-	// Claude tool_use + tool_result with structuredPatch and error rejection.
 	tr.Observe(map[string]any{
 		"message": map[string]any{
 			"role": "assistant",
@@ -380,7 +365,6 @@ func TestCodexClaudeAndLimits(t *testing.T) {
 		t.Fatalf("claude changes = %+v", claudeChanges)
 	}
 
-	// Codex apply_patch with Update + Move to + Add File.
 	patch := strings.Join([]string{
 		"*** Begin Patch",
 		"*** Update File: old.go",
@@ -411,7 +395,6 @@ func TestCodexClaudeAndLimits(t *testing.T) {
 		t.Fatalf("codex changes = %+v", codexOut)
 	}
 
-	// MaxPending=128 cap sets limited and evicts older pending entries.
 	for i := 0; i <= domain.MaxPending; i++ {
 		tr.Observe(map[string]any{
 			"message": map[string]any{
@@ -431,7 +414,6 @@ func TestCodexClaudeAndLimits(t *testing.T) {
 		t.Fatal("exceeding MaxPending must set Limited")
 	}
 
-	// MaxNestedEdits=1024 FIFO eviction bounds memory.
 	for i := 0; i < domain.MaxNestedEdits+5; i++ {
 		id := "nest-" + formatJSONNum(float64(i))
 		tr.Observe(map[string]any{
@@ -486,12 +468,10 @@ func TestUserRequestClearsPendingAndInPlaceSameSizeRewriteResets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	// UserRequest cleared pending c1 before output arrived, so no Change is emitted.
 	if len(obs) != 1 || obs[0].Kind != ObservationRequest {
 		t.Fatalf("obs = %+v, want [ObservationRequest]", obs)
 	}
 
-	// In-place overwrite with identical byte length & identical mtime must still trigger ObservationReset via header fingerprint!
 	infoBefore, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -512,7 +492,6 @@ func TestUserRequestClearsPendingAndInPlaceSameSizeRewriteResets(t *testing.T) {
 		},
 	})
 	body := altCall + altOut
-	// Pad with spaces inside a trailing comment-free JSON line or match length by replacing c1->c2, a->b directly.
 	sameLenBody := strings.ReplaceAll(call+userMsg+out, `"c1"`, `"c9"`)
 	if len(sameLenBody) != len(call+userMsg+out) {
 		t.Fatalf("expected identical length")

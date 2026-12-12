@@ -11,7 +11,7 @@ import (
 )
 
 // LifecycleState is the host-side lifecycle state of a registered plugin
-// (ADE §5.2):
+// :
 // registered -> activating -> active -> draining -> deactivated / crashed / disabled.
 type LifecycleState string
 

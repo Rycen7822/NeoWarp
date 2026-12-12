@@ -64,7 +64,6 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 			continue
 		}
 
-		// Never recursively traverse symlinks or junctions pointing outside versions/.
 		info, lstatErr := os.Lstat(fullPath)
 		if lstatErr != nil {
 			res.Skipped = append(res.Skipped, GCSkip{
@@ -84,7 +83,6 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 			continue
 		}
 
-		// Leftover staged .gc-* dirs from an interrupted run can be removed directly.
 		if strings.HasPrefix(name, gcStagingPrefix) {
 			if rmErr := os.RemoveAll(fullPath); rmErr != nil {
 				res.Skipped = append(res.Skipped, GCSkip{
@@ -112,7 +110,6 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 			continue
 		}
 		if rmErr := os.RemoveAll(stagedPath); rmErr != nil {
-			// Best-effort restore if deletion failed after staging rename.
 			_ = os.Rename(stagedPath, fullPath)
 			res.Skipped = append(res.Skipped, GCSkip{
 				Version: name,

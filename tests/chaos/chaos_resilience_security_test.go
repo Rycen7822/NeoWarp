@@ -28,8 +28,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
 )
 
-// sqliteOperationLedger implements integrationsv1.OperationLedger backed by
-// the real SQLite store.Store operations table.
 type sqliteOperationLedger struct {
 	mu      sync.Mutex
 	s       *store.Store
@@ -179,14 +177,6 @@ func (l *sqliteOperationLedger) MarkResult(
 	return nil
 }
 
-// TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub verifies:
-//   - Duplicate webhook delivery IDs deduplicated in triggers.Dispatcher;
-//   - Monotonic clock jump does not break scheduling or deadlock;
-//   - SQLite store.Store low-disk-space guard returns ErrLowDiskSpace refusing
-//     new claims without corrupting existing rows;
-//   - Real loopback httptest.Server fake GitHub boundary verifying
-//     integrationsv1 operations idempotent ledger (zero duplicate PRs across
-//     retries/network drops) and strict head_commit_sha CI check.
 func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.T) {
 	ctx := context.Background()
 	baseTime := time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)
@@ -222,7 +212,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("Register webhook trigger: %v", err)
 		}
 
-		// Unauthenticated delivery must be rejected.
 		if _, err := disp.DispatchWebhook(ctx, triggers.WebhookDelivery{
 			DeliveryID:         "deliv-unauth",
 			TriggerID:          spec.TriggerID,
@@ -232,7 +221,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("expected ErrTriggerAuthRequired, got %v", err)
 		}
 
-		// First delivery accepted; 2nd and 3rd identical delivery IDs deduplicated.
 		for i := 0; i < 3; i++ {
 			res, err := disp.DispatchWebhook(ctx, triggers.WebhookDelivery{
 				DeliveryID:         "deliv-dup-001",
@@ -260,7 +248,7 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 		var fires atomic.Int32
 		disp := triggers.NewDispatcher(
 			triggers.WithClock(clk),
-			triggers.WithTickResolution(time.Hour), // driven deterministically by Tick()
+			triggers.WithTickResolution(time.Hour),
 			triggers.WithHandler(func(_ context.Context, _ triggers.TriggerEvent) error {
 				fires.Add(1)
 				return nil
@@ -292,7 +280,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("Start dispatcher: %v", err)
 		}
 
-		// Large NTP wall-clock jumps (-24h, +72h) must NOT fire early or stall.
 		clk.JumpWall(-24 * time.Hour)
 		if n, err := disp.Tick(ctx); err != nil || n != 0 {
 			t.Fatalf("backward wall jump should fire 0, got %d (err=%v)", n, err)
@@ -302,17 +289,14 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("forward wall jump should fire 0, got %d (err=%v)", n, err)
 		}
 
-		// Large forward monotonic jump (+5h sleep/resume) coalesces into exactly 1 fire!
 		clk.JumpMonotonic(5 * time.Hour)
 		if n, err := disp.Tick(ctx); err != nil || n != 1 {
 			t.Fatalf("expected 1 coalesced fire after +5h monotonic jump, got %d (err=%v)", n, err)
 		}
-		// Immediate re-tick fires 0 (no storm).
 		if n, err := disp.Tick(ctx); err != nil || n != 0 {
 			t.Fatalf("expected 0 fires immediately after coalesced tick, got %d (err=%v)", n, err)
 		}
 
-		// Defensive backward monotonic jump re-anchors cleanly without deadlock.
 		clk.JumpMonotonic(-2 * time.Hour)
 		if n, err := disp.Tick(ctx); err != nil || n != 0 {
 			t.Fatalf("expected 0 fires on backward monotonic re-anchor, got %d (err=%v)", n, err)
@@ -335,7 +319,7 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 
 	t.Run("sqlite_low_disk_space_guard", func(t *testing.T) {
 		var freeBytes atomic.Uint64
-		freeBytes.Store(4 << 30) // 4 GiB healthy
+		freeBytes.Store(4 << 30)
 		var warnCount atomic.Int32
 
 		sqlStore, err := store.Open(ctx, store.OpenOptions{
@@ -377,7 +361,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			}
 		}
 
-		// Task 1 claims cleanly under healthy disk space.
 		if _, err := sqlStore.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 			TaskID:     "task-disk-1",
 			LeaseOwner: "neowarpd-c5",
@@ -385,7 +368,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("ClaimTaskTx task-disk-1: %v", err)
 		}
 
-		// Drop free disk space below threshold (1 KiB).
 		freeBytes.Store(1024)
 		if _, err := sqlStore.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 			TaskID:     "task-disk-2",
@@ -397,8 +379,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("expected WarningLowDiskSpace recorded, count=%d", warnCount.Load())
 		}
 
-		// Verify zero corruption: task-disk-1 still running, task-disk-2 still queued,
-		// WAL checkpoint succeeds cleanly.
 		t1, err := sqlStore.GetTask(ctx, "task-disk-1")
 		if err != nil || t1.State != domain.TaskRunning {
 			t.Fatalf("existing row corrupted: t1=%+v err=%v", t1, err)
@@ -411,7 +391,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("CheckpointTruncate failed after low-disk rejection: %v", err)
 		}
 
-		// Restore free disk space -> Task 2 claims cleanly.
 		freeBytes.Store(4 << 30)
 		if _, err := sqlStore.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 			TaskID:     "task-disk-2",
@@ -488,7 +467,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 				ghMu.Unlock()
 				prCreateCalls.Add(1)
 
-				// Inject hard network drop AFTER server committed PR creation!
 				if dropNextPost.Swap(false) {
 					if hj, ok := w.(http.Hijacker); ok {
 						if conn, _, err := hj.Hijack(); err == nil {
@@ -542,7 +520,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 		httpClient := ghSrv.Client()
 		idempKey := "pr-create:" + repoSlug + ":" + branch + ":" + oldSHA
 
-		// Helper simulating neowarpd's idempotent GitHub PR creation workflow.
 		ensurePR := func() (string, error) {
 			op, found, err := ledger.GetByIdempotencyKey(ctx, idempKey)
 			if err != nil {
@@ -566,7 +543,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			if op.State == integrationsv1.OpStateSucceeded {
 				return op.ExternalID, nil
 			}
-			// Always run remote duplicate check BEFORE create (and to reconcile outcome_unknown).
 			resp, err := httpClient.Get(ghSrv.URL + "/repos/acme/neowarp/pulls?head=" + branch)
 			if err != nil {
 				return "", err
@@ -602,7 +578,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 				strings.NewReader(payload),
 			)
 			if postErr != nil {
-				// Network drop -> mark outcome_unknown so next retry reconciles first!
 				_ = ledger.MarkResult(
 					ctx, op.OperationID, integrationsv1.OpStateOutcomeUnknown, "", "", postErr.Error(),
 				)
@@ -618,7 +593,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			return extID, nil
 		}
 
-		// Verify CanCreate rejects creating before duplicate check.
 		unchecked := integrationsv1.OperationRecord{
 			OperationID:    "op-unchecked",
 			IdempotencyKey: "k-unchecked",
@@ -631,7 +605,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("expected ErrDuplicateCheckRequired, got %v", err)
 		}
 
-		// Attempt 1: hits injected network drop after server created PR #1.
 		if _, err := ensurePR(); err == nil {
 			t.Fatal("expected network drop error on attempt 1")
 		}
@@ -645,7 +618,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("expected ErrOutcomeUnknownRequiresReconcil, got %v", err)
 		}
 
-		// Attempt 2 & 3: reconcile via duplicate check -> zero duplicate PRs created!
 		prID2, err := ensurePR()
 		if err != nil || prID2 != "1" {
 			t.Fatalf("retry reconcile failed: id=%q err=%v", prID2, err)
@@ -663,7 +635,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatalf("expected ErrOperationAlreadyApplied, got %v", err)
 		}
 
-		// Strict head_commit_sha CI check: green check on oldSHA MUST NOT pass for newSHA!
 		oldResp, err := httpClient.Get(ghSrv.URL + "/repos/acme/neowarp/commits/" + oldSHA + "/check-runs")
 		if err != nil {
 			t.Fatalf("GET check-runs oldSHA: %v", err)
@@ -682,7 +653,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 			t.Fatal("green CI check on oldSHA MUST be rejected for newer head_commit_sha")
 		}
 
-		// Auto-rework policy must also reject stale commit events.
 		rwDec, err := integrationsv1.DefaultAutoReworkPolicy().Evaluate(integrationsv1.ReworkRequest{
 			Trigger:            integrationsv1.ReworkTriggerCIFailure,
 			PRHeadCommitSHA:    newSHA,
@@ -694,16 +664,6 @@ func TestChaos5_NetDropDuplicateWebhookClockJumpLowDiskAndFakeGitHub(t *testing.
 	})
 }
 
-// TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity verifies:
-//   - Real temp git repo with 2 concurrent worktree.Manager worktrees editing
-//     different files in parallel with zero conflict;
-//   - Adversarial .git/hooks, .git/config, worktree path-escape, force-push,
-//     and protected-branch delete attempts ALL hard-blocked;
-//   - policy.Engine L2/L3 grant reuse invalidated on all 3 triggers
-//     (plan escalation, path escape, budget breach);
-//   - redact.Pipeline strips injected env secrets, Bearer/Basic/Cookie headers,
-//     JSON passwords, and DSN creds across stdout/logs/events/crash dumps with
-//     ZERO plaintext secret bytes persisted to SQLite automation.db.
 func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 	ctx := context.Background()
 
@@ -715,7 +675,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 		}
 		defer func() { _ = mgr.CleanupAll(ctx, true) }()
 
-		// Launch 2 concurrent agent worktrees editing disjoint files in parallel.
 		type workerRes struct {
 			wt  *worktree.Worktree
 			err error
@@ -771,14 +730,12 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 		if usage := mgr.SlotsInUse(); usage.AgentInUse != 2 || usage.AgentLimit != 2 {
 			t.Fatalf("unexpected slot usage: %+v", usage)
 		}
-		// 3rd concurrent worktree exceeds conservative default limit (2).
 		if _, err := mgr.Create(ctx, worktree.CreateRequest{
 			GoalID: "goal-c6", TaskID: "task-overflow", BaseRef: "main",
 		}); !errors.Is(err, worktree.ErrSlotLimitReached) {
 			t.Fatalf("expected ErrSlotLimitReached for 3rd worktree, got %v", err)
 		}
 
-		// Merge both worktree branches sequentially into main -> zero conflict.
 		runGitCmd(t, repoRoot, "merge", "--no-ff", wt1.Branch, "-m", "merge alpha")
 		runGitCmd(t, repoRoot, "merge", "--no-ff", wt2.Branch, "-m", "merge beta")
 		if _, err := os.Stat(filepath.Join(repoRoot, "pkg_a", "alpha.txt")); err != nil {
@@ -788,7 +745,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("missing beta.txt after merge: %v", err)
 		}
 
-		// Adversarial Git & filesystem attacks ALL hard-blocked!
 		if _, err := mgr.SafeWriteFile(wt1, ".git/hooks/pre-commit", []byte("#!/bin/sh\n"), 0o755); !errors.Is(
 			err, policy.ErrForbiddenGitHooksPath,
 		) {
@@ -838,7 +794,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("expected ErrProtectedBranchPushBlocked for delete release/1.0, got %v", err)
 		}
 
-		// Clean teardown releases all agent slots.
 		if err := mgr.CleanupAll(ctx, true); err != nil {
 			t.Fatalf("CleanupAll: %v", err)
 		}
@@ -887,7 +842,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			return grant
 		}
 
-		// Trigger 1: Plan escalation invalidates reusable L2 grant.
 		mintL2Grant("run-trig-1", "req-t1-init")
 		okDec, err := eng.Evaluate(ctx, policy.ActionRequest{
 			RequestID:    "req-t1-reuse",
@@ -923,7 +877,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatal("expected run-trig-1 grant invalidated after plan escalation")
 		}
 
-		// Trigger 2: Worktree path escape invalidates cached grant.
 		mintL2Grant("run-trig-2", "req-t2-init")
 		escPathDec, err := eng.Evaluate(ctx, policy.ActionRequest{
 			RequestID:    "req-t2-escape",
@@ -944,7 +897,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatal("expected run-trig-2 grant invalidated after path escape")
 		}
 
-		// Trigger 3: Budget breach invalidates cached grant.
 		mintL2Grant("run-trig-3", "req-t3-init")
 		budDec, err := eng.Evaluate(ctx, policy.ActionRequest{
 			RequestID:         "req-t3-budget",
@@ -967,7 +919,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatal("expected run-trig-3 grant invalidated after budget breach")
 		}
 
-		// L3 actions MUST enforce mandatory single-use human approval (never reusable).
 		l3Req := policy.ActionRequest{
 			RequestID:    "req-l3-1",
 			RunID:        "run-l3",
@@ -984,7 +935,7 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 		}
 		l3Grant, err := eng.Approve("req-l3-1", policy.ApproveOptions{
 			ApprovedBy: "lead-eng",
-			SingleUse:  false, // Engine must force SingleUse=true for L3!
+			SingleUse:  false,
 		})
 		if err != nil || !l3Grant.SingleUse {
 			t.Fatalf("L3 grant must force SingleUse=true, got grant=%+v err=%v", l3Grant, err)
@@ -1035,7 +986,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("redact.NewPipeline: %v", err)
 		}
 
-		// 1. Streaming stdout writer (write byte-by-byte / mid-secret chunk splits).
 		var stdoutBuf bytes.Buffer
 		agg := redact.NewAuditAggregator()
 		sw, err := pipe.NewStdoutWriter(&stdoutBuf, agg)
@@ -1046,7 +996,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			"starting job key=%s env=%s\nAuthorization: Bearer %s\nAuthorization: Basic %s\nCookie: %s\n",
 			envAPIKey, envCustom, bearerTok, basicCred, cookieVal,
 		)
-		// Split across awkward 11-byte chunks to prove streaming never leaks split secrets.
 		for off := 0; off < len(rawStdout); off += 11 {
 			end := min(off+11, len(rawStdout))
 			if _, err := sw.Write([]byte(rawStdout[off:end])); err != nil {
@@ -1057,7 +1006,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("StreamWriter.Close: %v", err)
 		}
 
-		// 2. Experiment log batch redaction.
 		redLogs, _, err := pipe.RedactExperimentLog(ctx, []string{
 			"connecting to postgres://admin:" + dsnPass + "@db.internal:5432/prod",
 			`{"password":"` + jsonPass + `","custom":"` + envCustom + `"}`,
@@ -1066,7 +1014,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("RedactExperimentLog: %v", err)
 		}
 
-		// 3. Structured event JSON payload redaction.
 		evRes, err := pipe.RedactEventPayload(
 			ctx,
 			"runner.http_trace",
@@ -1084,7 +1031,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("RedactEventPayload: %v", err)
 		}
 
-		// 4. Crash dump redaction (with PEM key + invalid UTF-8 bytes).
 		rawDump := append(
 			[]byte("panic: crash\n-----BEGIN PRIVATE KEY-----\n"+privateBody+"\n-----END PRIVATE KEY-----\n"),
 			0xff, 0xfe, '\n',
@@ -1094,7 +1040,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("RedactCrashDump: %v", err)
 		}
 
-		// Persist EVERY redacted output into a real SQLite automation.db.
 		dbDir := t.TempDir()
 		dbPath := filepath.Join(dbDir, "automation.db")
 		sqlStore, err := store.Open(ctx, store.OpenOptions{
@@ -1129,7 +1074,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			}
 		}
 
-		// Flush WAL to main DB and close before raw byte scanning.
 		if _, err := sqlStore.CheckpointTruncate(ctx); err != nil {
 			t.Fatalf("CheckpointTruncate: %v", err)
 		}
@@ -1137,7 +1081,6 @@ func TestChaos6_MultiWorktreeZeroConflictAndAdversarialSecurity(t *testing.T) {
 			t.Fatalf("sqlStore.Close: %v", err)
 		}
 
-		// Scan every output buffer AND every SQLite file on disk (automation.db*).
 		matches, err := filepath.Glob(filepath.Join(dbDir, "automation.db*"))
 		if err != nil || len(matches) == 0 {
 			t.Fatalf("glob automation.db*: %v (matches=%d)", err, len(matches))

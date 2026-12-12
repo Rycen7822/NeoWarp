@@ -160,7 +160,7 @@ type TreeConfig struct {
 }
 
 type treeNode struct {
-	path     string // slash-separated relative path from root ("" for root)
+	path     string
 	fullPath string
 	name     string
 	isDir    bool
@@ -195,7 +195,6 @@ type TreeModel struct {
 	watchSub    workspace.Subscription
 	watchDone   chan struct{}
 
-	// Reactive MyGo signals updated when rows, selection, or root change.
 	rowsSig     *ui.Signal[[]VisibleRow]
 	selectedSig *ui.Signal[string]
 	rootSig     *ui.Signal[string]
@@ -504,14 +503,12 @@ func (m *TreeModel) SyncCWD(ctx context.Context, rawCWD string) (SyncResult, err
 		return SyncResult{Action: SyncSelected, Root: curRoot, SelectedPath: "", CWD: normCWD}, nil
 	}
 
-	// Expand every ancestor segment so the target directory is visible and selected.
 	parts := strings.Split(rel, "/")
 	prefix := ""
 	for i, part := range parts {
 		prefix = joinRel(prefix, part)
 		if i < len(parts)-1 {
 			if err := m.SetExpanded(ctx, prefix, true); err != nil {
-				// Directory may be new on disk; refresh its parent incrementally once.
 				parent := parentRel(prefix)
 				_ = m.refreshDirs(ctx, []string{parent}, false)
 				if retryErr := m.SetExpanded(ctx, prefix, true); retryErr != nil {

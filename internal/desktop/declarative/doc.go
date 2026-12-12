@@ -1,5 +1,5 @@
 // Package declarative implements NeoWarp's native declarative view host and
-// the 8 v1 native view renderers defined by protocol/viewsv1 (ADE §5.3):
+// the 8 v1 native view renderers defined by protocol/viewsv1:
 // Tree, Table, Form, Markdown, Diff, Editor, Chart, and Artifact.
 //
 // All UI surfaces derive exclusively from internal/desktop/theme semantic

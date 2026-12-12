@@ -240,7 +240,6 @@ func (m *MemoryStore) ClaimTask(ctx context.Context, req ClaimRequest) (ClaimRes
 		now = time.Now().UTC()
 	}
 
-	// Verify all exclusive resource claims before mutating any state.
 	for _, rc := range t.ResourceClaims {
 		if !rc.Exclusive {
 			continue

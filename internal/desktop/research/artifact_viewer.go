@@ -523,7 +523,6 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 				})
 			}
 
-			// 1. Native PNG / SVG artifact preview card.
 			ui.Column().Label("Artifact Preview Card").Style(
 				s.Width(s.Fill),
 				s.Gap(float32(r.ControlRadius)),
@@ -570,7 +569,6 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 				}
 			})
 
-			// 2. Reproducible command copy panel.
 			ui.Column().Label("Reproducible Command Panel").Style(
 				s.Width(s.Fill),
 				s.Gap(float32(r.ControlRadius)),

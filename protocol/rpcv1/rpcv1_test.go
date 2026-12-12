@@ -250,7 +250,6 @@ func TestJSONRPCFramingAndBounds(t *testing.T) {
 		t.Fatalf("expected EOF, got %v", err)
 	}
 
-	// Enforce bounded message rejection on both write and read.
 	oversize := strings.Repeat("x", 256)
 	if err := WriteMessageBounded(&bytes.Buffer{}, map[string]string{"d": oversize}, 64); !errors.Is(err, ErrMessageTooLarge) {
 		t.Fatalf("WriteMessageBounded expected ErrMessageTooLarge, got %v", err)
@@ -265,7 +264,6 @@ func TestJSONRPCFramingAndBounds(t *testing.T) {
 		t.Fatalf("reader failed to recover next line after oversized frame: %q err=%v", string(next), err)
 	}
 
-	// String ID round-trip and Response validation.
 	strReq, err := NewRequest(StringID("req-1"), MethodPing, nil)
 	if err != nil {
 		t.Fatalf("NewRequest string ID: %v", err)

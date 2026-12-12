@@ -48,7 +48,7 @@ type Listener interface {
 }
 
 // InstanceLock enforces single-instance ownership of a neowarpd data directory
-// to prevent split-brain database writers (ADE §7.1, §11.2).
+// to prevent split-brain database writers.
 type InstanceLock interface {
 	Release() error
 	Name() string

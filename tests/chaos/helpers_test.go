@@ -21,8 +21,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// manualClock provides a thread-safe deterministic wall + monotonic clock for
-// zero-sleep scheduling, lease expiry, and clock-jump fault injection.
 type manualClock struct {
 	mu   sync.Mutex
 	wall time.Time
@@ -71,8 +69,6 @@ func (c *manualClock) JumpMonotonic(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// waitUntil polls cond on a short bounded ticker until it returns true or
-// timeout expires. Used only for cross-goroutine IPC/server state edges.
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
 	t.Helper()
 	if cond() {
@@ -102,8 +98,6 @@ func newSQLiteSchedulerStore(s *store.Store) *scheduler.SQLiteSchedulerStore {
 	return st
 }
 
-// newDaemonIPCServer wires the exact neowarpd JSON-RPC control-plane methods
-// onto ipc.Server backed by eng.
 func newDaemonIPCServer(eng *scheduler.Engine, dataDir string) *ipc.Server {
 	srv := ipc.NewServer(ipc.ServerConfig{
 		ServerName:         "neowarpd",
@@ -164,8 +158,6 @@ func newDaemonIPCServer(eng *scheduler.Engine, dataDir string) *ipc.Server {
 	return srv
 }
 
-// initTempGitRepo initializes a real local git repository with an initial commit
-// on branch "main" inside a temporary directory.
 func initTempGitRepo(t *testing.T) string {
 	t.Helper()
 	repoDir := filepath.Join(t.TempDir(), "repo")

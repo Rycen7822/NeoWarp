@@ -12,11 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 )
 
-// TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak exercises 100
-// rounds of tab open -> mount -> output + key/mouse/gesture native encoder
-// allocation -> hide (DetachView via tab switch) -> close (Close + budget
-// release), asserting Diagnostics().ActiveNativeHandles == 0 on every closed
-// terminal and zero package-wide libghostty-vt FFI handle drift.
 func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 	loadGhostty(t)
 	base := mygoterm.NativeHandleStats()
@@ -40,7 +35,6 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 			t.Fatalf("round %d: termA is nil", round)
 		}
 
-		// Optionally split Tab A every 3rd round to exercise multi-pane teardown.
 		var termSplit *mygoterm.Terminal
 		if round%3 == 0 {
 			splitTab, err := ws.SplitPane(
@@ -55,23 +49,22 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 			termSplit = ws.TerminalForPane(splitTab.ActivePaneID)
 		}
 
-		// Render and allocate native view encoders (key, mouse, gesture) on Tab A.
 		termA.Feed([]byte("hello neowarp round\r\n"))
 		tt.Frame()
 		pt := ui.Point{X: 40, Y: 40}
 		ptDrag := ui.Point{X: 72, Y: 40}
 		tt.Press(pt, 0)
 		tt.Release(pt)
-		tt.Key(0, ui.KeyEnter) // allocates key encoder
+		tt.Key(0, ui.KeyEnter)
 
 		termA.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
 		tt.Frame()
-		tt.Press(pt, 0) // allocates mouse encoder
+		tt.Press(pt, 0)
 		tt.Release(pt)
 
 		termA.Feed([]byte("\x1b[?1000l"))
 		tt.Frame()
-		tt.Press(pt, 0) // allocates gesture recognizer
+		tt.Press(pt, 0)
 		tt.MoveTo(ptDrag)
 		tt.Release(ptDrag)
 
@@ -85,7 +78,6 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 			}
 		}
 
-		// Hide Tab A by opening/activating Tab B -> must detach Tab A immediately.
 		tabB, err := ws.OpenTabWithTitle(context.Background(), terminal.SessionLaunchSpec{
 			Host: terminal.HostLocal,
 		}, fmt.Sprintf("B-%03d", round))
@@ -107,11 +99,9 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 			}
 		}
 
-		// Feed background output to hidden Tab A while Tab B is active.
 		termA.Feed([]byte("background output while hidden\r\n"))
 		tt.Frame()
 
-		// Close hidden Tab A -> must release every native handle and budget slot.
 		if err := ws.CloseTab(tabA.ID); err != nil {
 			t.Fatalf("round %d: CloseTab A: %v", round, err)
 		}
@@ -124,7 +114,6 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 			}
 		}
 
-		// Close active Tab B -> must also leave zero handles and zero budget.
 		if err := ws.CloseTab(tabB.ID); err != nil {
 			t.Fatalf("round %d: CloseTab B: %v", round, err)
 		}
@@ -150,9 +139,6 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 	}
 }
 
-// TestWorkspaceForegroundPTYJobObjectLifecycle verifies that opening a real
-// foreground terminal without a custom ConnFactory attaches a per-session OS
-// ProcessJob (Windows Job Object / Unix PGID) and reaps it cleanly on CloseTab.
 func TestWorkspaceForegroundPTYJobObjectLifecycle(t *testing.T) {
 	loadGhostty(t)
 	base := mygoterm.NativeHandleStats()

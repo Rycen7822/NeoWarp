@@ -91,7 +91,6 @@ func TestDetectCapabilitiesZeroAutoStartOnPyprojectGoModPackageJSON(t *testing.T
 	ws := testWorkspace("ws-polyglot")
 	caps := mgr.AnnotateWorkspace(ws.ID, dir)
 
-	// Detection MUST annotate python, go, and typescript capabilities...
 	if len(caps) != 3 {
 		t.Fatalf("len(caps) = %d, want 3 (%+v)", len(caps), caps)
 	}
@@ -116,7 +115,6 @@ func TestDetectCapabilitiesZeroAutoStartOnPyprojectGoModPackageJSON(t *testing.T
 		}
 	}
 
-	// ...and MUST NEVER auto-start Python or any other language server!
 	if got := starts.Load(); got != 0 {
 		t.Fatalf("launcher started %d server(s) on pyproject.toml/go.mod/package.json detection, want 0", got)
 	}
@@ -124,7 +122,6 @@ func TestDetectCapabilitiesZeroAutoStartOnPyprojectGoModPackageJSON(t *testing.T
 		t.Fatalf("ActiveCount = %d after detection, want 0", got)
 	}
 
-	// Also verify DetectCapabilitiesFromNames works identically without disk I/O.
 	fromNames := mgr.AnnotateWorkspaceFromNames("ws-wsl", []string{"pyproject.toml", "README.md"})
 	if len(fromNames) != 1 || fromNames[0].Language != "python" || !fromNames[0].Available || fromNames[0].Active {
 		t.Fatalf("AnnotateWorkspaceFromNames = %+v, want python available/inactive", fromNames)
@@ -158,13 +155,11 @@ func TestManagerLazyRefCountStartStopAndIdempotentRelease(t *testing.T) {
 	wsA := testWorkspace("ws-a")
 	wsB := testWorkspace("ws-b")
 
-	// Annotate python availability first -> still 0 servers.
 	mgr.AnnotateWorkspaceFromNames(wsA.ID, []string{"pyproject.toml"})
 	if mgr.ActiveCount() != 0 {
 		t.Fatalf("ActiveCount = %d before Acquire, want 0", mgr.ActiveCount())
 	}
 
-	// First Acquire lazily starts Python LSP for ws-a.
 	conn1, rel1, err := mgr.Acquire(context.Background(), "py", wsA)
 	if err != nil {
 		t.Fatalf("Acquire 1: %v", err)
@@ -177,7 +172,6 @@ func TestManagerLazyRefCountStartStopAndIdempotentRelease(t *testing.T) {
 		t.Fatalf("Capabilities after Acquire = %+v, want python Active=true", caps)
 	}
 
-	// Second Acquire for same (python, ws-a) reuses existing server.
 	conn2, rel2, err := mgr.Acquire(context.Background(), "python", wsA)
 	if err != nil {
 		t.Fatalf("Acquire 2: %v", err)
@@ -192,7 +186,6 @@ func TestManagerLazyRefCountStartStopAndIdempotentRelease(t *testing.T) {
 		t.Fatalf("RefCount = %d, want 2", mgr.RefCount("python", wsA.ID))
 	}
 
-	// Independent language and independent workspace start isolated servers.
 	_, relGo, err := mgr.Acquire(context.Background(), "go", wsA)
 	if err != nil {
 		t.Fatalf("Acquire go: %v", err)
@@ -205,7 +198,6 @@ func TestManagerLazyRefCountStartStopAndIdempotentRelease(t *testing.T) {
 		t.Fatalf("active=%d spawned=%d, want 3/3", mgr.ActiveCount(), len(spawned))
 	}
 
-	// Releasing rel1 multiple times must be idempotent and NOT stop the server while rel2 holds a ref.
 	rel1()
 	rel1()
 	rel1()
@@ -216,7 +208,6 @@ func TestManagerLazyRefCountStartStopAndIdempotentRelease(t *testing.T) {
 		t.Fatalf("server 0 shut down prematurely while refCount=1")
 	}
 
-	// Releasing final reference rel2 stops python server for ws-a cleanly.
 	rel2()
 	if mgr.RefCount("python", wsA.ID) != 0 {
 		t.Fatalf("RefCount after rel2 = %d, want 0", mgr.RefCount("python", wsA.ID))
@@ -229,7 +220,6 @@ func TestManagerLazyRefCountStartStopAndIdempotentRelease(t *testing.T) {
 		t.Fatalf("Capabilities after final release = %+v, want Active=false", caps)
 	}
 
-	// Re-acquiring after full release starts a fresh instance.
 	conn3, rel3, err := mgr.Acquire(context.Background(), "python", wsA)
 	if err != nil {
 		t.Fatalf("re-Acquire python: %v", err)
@@ -283,7 +273,6 @@ func TestManagerConcurrentAcquireCoalescesSingleSpawn(t *testing.T) {
 		}(i)
 	}
 
-	// Wait briefly until first starter is inside Launcher.Start, then release gate.
 	deadline := time.Now().Add(2 * time.Second)
 	for starts.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -334,7 +323,6 @@ func TestManagerValidationAndErrorRecovery(t *testing.T) {
 		t.Fatalf("invalid host err = %v, want ErrInvalidWorkspace", err)
 	}
 
-	// Failed start must not leave stale entry.
 	if _, _, err := mgr.Acquire(context.Background(), "go", ws); err == nil {
 		t.Fatal("expected first Acquire to fail")
 	}
@@ -342,7 +330,6 @@ func TestManagerValidationAndErrorRecovery(t *testing.T) {
 		t.Fatalf("ActiveCount after failed start = %d, want 0", mgr.ActiveCount())
 	}
 
-	// Retry succeeds.
 	_, rel, err := mgr.Acquire(context.Background(), "go", ws)
 	if err != nil {
 		t.Fatalf("retry Acquire err = %v", err)
@@ -375,7 +362,6 @@ func TestJSONRPCConnCallNotifyCancelAndNotifications(t *testing.T) {
 	})
 	defer conn.Close()
 
-	// Fake in-memory JSON-RPC peer.
 	cancelSeen := make(chan int64, 1)
 	go func() {
 		defer s2cW.Close()
@@ -397,7 +383,6 @@ func TestJSONRPCConnCallNotifyCancelAndNotifications(t *testing.T) {
 					"id":      *req.ID,
 					"result":  map[string]any{"capabilities": map[string]any{"hoverProvider": true}},
 				})
-				// Push a server notification.
 				writeTestFrame(s2cW, map[string]any{
 					"jsonrpc": "2.0",
 					"method":  "textDocument/publishDiagnostics",
@@ -410,7 +395,6 @@ func TestJSONRPCConnCallNotifyCancelAndNotifications(t *testing.T) {
 					"error":   map[string]any{"code": -32601, "message": "not ready"},
 				})
 			case "slow/request":
-				// Intentionally never respond; wait for $/cancelRequest.
 			case "$/cancelRequest":
 				var p struct {
 					ID int64 `json:"id"`
@@ -443,14 +427,12 @@ func TestJSONRPCConnCallNotifyCancelAndNotifications(t *testing.T) {
 		t.Fatal("timed out waiting for server notification")
 	}
 
-	// RPC error propagates cleanly.
 	var rpcErr *RPCError
 	err := conn.Call(context.Background(), "textDocument/hover", nil, nil)
 	if !errors.As(err, &rpcErr) || rpcErr.Code != -32601 {
 		t.Fatalf("hover err = %v, want RPCError(-32601)", err)
 	}
 
-	// Canceled context unblocks Call and emits $/cancelRequest.
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
 	if err := conn.Call(ctx, "slow/request", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
@@ -506,7 +488,6 @@ func TestStdioLauncherRealSubprocessLifecycle(t *testing.T) {
 		t.Fatal("expected ok=true from helper LSP subprocess")
 	}
 
-	// Last release cleanly sends shutdown + exit and reaps the subprocess.
 	release()
 	if mgr.ActiveCount() != 0 {
 		t.Fatalf("ActiveCount after release = %d, want 0", mgr.ActiveCount())

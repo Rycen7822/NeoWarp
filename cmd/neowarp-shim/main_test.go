@@ -130,7 +130,6 @@ func TestVersionResolutionAndSafeChildEnv(t *testing.T) {
 		t.Fatalf("write current.json: %v", err)
 	}
 
-	// Plant decoy DLLs in a separate current working directory to prove CWD is never used.
 	decoyCWD := t.TempDir()
 	if err := os.WriteFile(filepath.Join(decoyCWD, "ghostty-vt.dll"), []byte("evil-vt"), 0o644); err != nil {
 		t.Fatalf("write decoy vt: %v", err)
@@ -413,7 +412,6 @@ func TestAtomicSwitchVersionAndRollback(t *testing.T) {
 		t.Errorf("PreviousVersion = %q, want 1.0.0-alpha.1", ptrV2.PreviousVersion)
 	}
 
-	// Corrupt v2's ghostty-vt.dll against SHA256SUMS.txt and confirm SwitchVersion rejects it.
 	corruptV3 := createVersionFixture(
 		t, appRoot, "1.0.0-alpha.3",
 		[]byte("exe-v3"), []byte("vt-v3"), []byte("conpty-v3"), true,
@@ -427,7 +425,6 @@ func TestAtomicSwitchVersionAndRollback(t *testing.T) {
 		t.Fatal("expected SwitchVersion to reject SHA256SUMS.txt mismatch for v3")
 	}
 
-	// Ensure current.json stayed intact at v2 after failed v3 switch.
 	afterFail, err := ReadCurrentPointer(appRoot)
 	if err != nil {
 		t.Fatalf("ReadCurrentPointer after failed switch: %v", err)
@@ -436,7 +433,6 @@ func TestAtomicSwitchVersionAndRollback(t *testing.T) {
 		t.Errorf("current.json mutated on failed switch: got %q", afterFail.Version)
 	}
 
-	// Roll back from v2 to v1.
 	rolled, err := RollbackVersion(appRoot, fixedNow)
 	if err != nil {
 		t.Fatalf("RollbackVersion: %v", err)
@@ -445,7 +441,6 @@ func TestAtomicSwitchVersionAndRollback(t *testing.T) {
 		t.Errorf("rollback pointer = %+v", rolled)
 	}
 
-	// Ensure no stray temp files remain in appRoot.
 	entries, err := os.ReadDir(appRoot)
 	if err != nil {
 		t.Fatalf("readdir appRoot: %v", err)
@@ -468,7 +463,6 @@ func TestOldVersionGCSkipsLockedDirAndPreservesReferenced(t *testing.T) {
 		t.Fatalf("write current.json: %v", err)
 	}
 
-	// Lock a file inside unreferenced version 1.0.0-alpha.2 (simulating a running old process).
 	lockedDir := filepath.Join(appRoot, versionsDirName, "1.0.0-alpha.2")
 	lockedFilePath := filepath.Join(lockedDir, defaultTargetExe)
 	var lockFile *os.File
@@ -480,7 +474,6 @@ func TestOldVersionGCSkipsLockedDirAndPreservesReferenced(t *testing.T) {
 		}
 		defer lockFile.Close()
 	} else {
-		// On POSIX, remove write permission on parent to simulate non-removable dir.
 		if err := os.Chmod(lockedDir, 0o555); err != nil {
 			t.Fatalf("chmod locked dir: %v", err)
 		}
@@ -492,7 +485,6 @@ func TestOldVersionGCSkipsLockedDirAndPreservesReferenced(t *testing.T) {
 		t.Fatalf("CleanupOldVersions returned fatal error on locked dir: %v", err)
 	}
 
-	// 1.0.0-alpha.1 should be removed.
 	if _, err := os.Stat(filepath.Join(appRoot, versionsDirName, "1.0.0-alpha.1")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("expected 1.0.0-alpha.1 to be removed, stat err=%v", err)
 	}
@@ -500,7 +492,6 @@ func TestOldVersionGCSkipsLockedDirAndPreservesReferenced(t *testing.T) {
 		t.Errorf("res.Removed = %v, want 1.0.0-alpha.1", res.Removed)
 	}
 
-	// Active (alpha.4) and rollback (alpha.3) must be kept.
 	for _, kept := range []string{"1.0.0-alpha.3", "1.0.0-alpha.4"} {
 		if _, err := os.Stat(filepath.Join(appRoot, versionsDirName, kept)); err != nil {
 			t.Errorf("referenced version %s missing: %v", kept, err)
@@ -510,7 +501,6 @@ func TestOldVersionGCSkipsLockedDirAndPreservesReferenced(t *testing.T) {
 		}
 	}
 
-	// Locked dir (alpha.2) must still exist intact (including sibling ghostty-vt.dll!) and be reported Skipped.
 	if runtime.GOOS == "windows" {
 		if _, err := os.Stat(filepath.Join(lockedDir, defaultGhosttyVTDLL)); err != nil {
 			t.Errorf("locked dir sibling file was partially deleted: %v", err)
@@ -525,7 +515,6 @@ func TestOldVersionGCSkipsLockedDirAndPreservesReferenced(t *testing.T) {
 			t.Errorf("expected 1.0.0-alpha.2 in res.Skipped, got %+v", res.Skipped)
 		}
 
-		// Once lock is released, a subsequent GC cleans up 1.0.0-alpha.2 cleanly.
 		_ = lockFile.Close()
 		res2, err := CleanupOldVersions(appRoot, ptrActive.Version, ptrActive.PreviousVersion)
 		if err != nil {

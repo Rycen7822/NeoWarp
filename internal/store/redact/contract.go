@@ -282,7 +282,6 @@ func NewPipeline(cfg Config) (*Pipeline, error) {
 		})
 	}
 
-	// Deterministic iteration over injected env keys.
 	envKeys := make([]string, 0, len(cfg.InjectedEnv))
 	for k := range cfg.InjectedEnv {
 		envKeys = append(envKeys, k)
@@ -300,8 +299,6 @@ func NewPipeline(cfg Config) (*Pipeline, error) {
 		addSecret("explicit_secret", s, minSensitive)
 	}
 
-	// Sort longest-first so a shorter substring secret never leaves a tail
-	// of a longer secret unredacted.
 	sort.Slice(envSecrets, func(i, j int) bool {
 		if len(envSecrets[i].value) != len(envSecrets[j].value) {
 			return len(envSecrets[i].value) > len(envSecrets[j].value)
@@ -372,8 +369,6 @@ func (p *Pipeline) RedactBytes(ctx context.Context, source SourceKind, input []b
 		return BytesResult{Data: []byte{}, Stats: stats}, nil
 	}
 
-	// Ensure valid UTF-8 so neither byte-literal matching nor regex matching
-	// can ever split a multi-byte UTF-8 rune or emit invalid UTF-8 output.
 	work := input
 	if !utf8.Valid(work) {
 		work = bytes.ToValidUTF8(work, []byte(string(utf8.RuneError)))
@@ -382,7 +377,6 @@ func (p *Pipeline) RedactBytes(ctx context.Context, source SourceKind, input []b
 		work = append([]byte(nil), work...)
 	}
 
-	// Phase 1: injected env-value and explicit secret matching (longest-first).
 	for _, entry := range p.envSecrets {
 		if len(entry.value) == 0 {
 			continue
@@ -397,7 +391,6 @@ func (p *Pipeline) RedactBytes(ctx context.Context, source SourceKind, input []b
 		}
 	}
 
-	// Phase 2: common secret patterns and custom rules.
 	for _, rule := range p.rules {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {

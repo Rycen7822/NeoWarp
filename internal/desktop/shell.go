@@ -42,10 +42,10 @@ import (
 )
 
 const (
-	// DefaultTerminalScrollback caps per-terminal scrollback at 4 MiB (§4.1).
+	// DefaultTerminalScrollback caps per-terminal scrollback at 4 MiB.
 	DefaultTerminalScrollback = termcontract.DefaultPerTerminalScrollbackBytes
 
-	// DefaultTerminalImageLimit disables Kitty graphics image storage by default (§4.1).
+	// DefaultTerminalImageLimit disables Kitty graphics image storage by default.
 	DefaultTerminalImageLimit int64 = termcontract.DefaultImageLimitBytes
 
 	// DefaultWindowWidth and DefaultWindowHeight align with Rust 0.2.0 geometry.
@@ -499,9 +499,6 @@ func (sh *Shell) syncActiveTabMetadata() {
 	sh.bumpTabs()
 }
 
-// prepareWorkspaceSpec ensures every session materialized by Workspace (initial
-// tab, new tab, split pane, or restored dormant tab on restart) inherits shell
-// integration, detected local shell, and NEOWARP_INPUT_MODE consistently.
 func (sh *Shell) prepareWorkspaceSpec(
 	ctx context.Context,
 	spec termcontract.SessionLaunchSpec,
@@ -1764,7 +1761,6 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 	rad := float32(r.PanelRadius)
 
 	ui.Show(sh.newMenuOpen.Get, func() {
-		// Click-outside scrim to close popover cleanly.
 		ui.ButtonBase().Label("Dismiss menu").OnClick(func() {
 			sh.newMenuOpen.Set(false)
 		}).Style(

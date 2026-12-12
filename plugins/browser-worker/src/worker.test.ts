@@ -123,7 +123,6 @@ test("real subprocess verification spawns on demand, captures evidence, and retu
     assert.equal(existsSync(screenshotPath), true);
     assert.equal(res.screenshot.sha256.length, 64);
 
-    // Deterministic cleanup: active process count MUST return to 0 immediately.
     const snap = worker.snapshot();
     assert.equal(snap.activeProcessCount, 0);
     assert.equal(snap.activeJobCount, 0);
@@ -137,7 +136,6 @@ test("real subprocess verification spawns on demand, captures evidence, and retu
 });
 
 test("deterministic cleanup returns active process count to 0 on failure, cancel, and timeout", async () => {
-  // 1. Failure path: worker process rejects with error.
   const failingLauncher = new MockLauncher(() => ({
     pid: 1001,
     result: Promise.reject(new JsonRpcError(RPC_ERROR_CODES.INTERNAL_ERROR, "browser crashed")),
@@ -151,7 +149,6 @@ test("deterministic cleanup returns active process count to 0 on failure, cancel
   assert.equal(failingWorker.activeProcessCount, 0);
   assert.equal(failingWorker.snapshot().totalTerminated, 1);
 
-  // 2. Cancel path against a REAL sleeping subprocess.
   const sleepScript = "setInterval(() => {}, 10000);";
   const cancelWorker = new BrowserVerificationWorker({
     launcher: new NodeSubprocessLauncher({ script: sleepScript, teardownGraceMs: 100 }),
@@ -172,7 +169,6 @@ test("deterministic cleanup returns active process count to 0 on failure, cancel
   assert.equal(cancelWorker.snapshot().totalSpawned, 1);
   assert.equal(cancelWorker.snapshot().totalTerminated, 1);
 
-  // 3. Timeout path against a REAL hanging subprocess.
   const timeoutWorker = new BrowserVerificationWorker({
     launcher: new NodeSubprocessLauncher({ script: sleepScript, teardownGraceMs: 100 }),
   });
@@ -415,13 +411,11 @@ test("primary document failure yields ok=false even without assertions, and eval
   try {
     const worker = new BrowserVerificationWorker({ launcher: new NodeSubprocessLauncher() });
 
-    // HTTP 500 with no assertions MUST fail (ok: false).
     const failRes = await worker.verify({ jobId: "doc-500", url: `${base}/err500`, timeoutMs: 10_000 });
     assert.equal(failRes.ok, false);
     assert.match(failRes.summary, /500/);
     assert.equal(worker.activeProcessCount, 0);
 
-    // Real count_gte and attribute_equals evaluation (no html.includes fallthrough).
     const domRes = await worker.verify({
       jobId: "dom-strict",
       url: `${base}/`,

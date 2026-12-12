@@ -12,7 +12,7 @@ import (
 )
 
 // TitleBarHeight is the NeoWarp 0.2.0 aligned hidden titlebar and panel
-// header ruler height in DIPs (§3.4), matching theme.DefaultLayoutRuler().
+// header ruler height in DIPs, matching theme.DefaultLayoutRuler().
 const TitleBarHeight = 34
 
 // ResolveTheme resolves a config.ThemeRef to a DerivedPalette-backed theme.

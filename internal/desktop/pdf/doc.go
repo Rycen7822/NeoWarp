@@ -1,6 +1,6 @@
 // Package pdf implements NeoWarp's zero-WebView, on-demand PDF inspection,
 // bounded metadata/excerpt extraction, native viewer hook, and safe OS
-// system-reader handoff service (ADE §8.2).
+// system-reader handoff service.
 //
 // Security and resource boundaries:
 //   - Strict file size limits and FlateDecode decompression caps prevent OOM

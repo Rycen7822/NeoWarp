@@ -1,7 +1,6 @@
 package i18n
 
 var catalogZhCN = map[Key]string{
-	// Common & application chrome.
 	KeyAppName:       "NeoWarp",
 	KeyCommonOK:      "确定",
 	KeyCommonCancel:  "取消",
@@ -26,7 +25,6 @@ var catalogZhCN = map[Key]string{
 	KeyCommonYes:     "是",
 	KeyCommonNo:      "否",
 
-	// Tabs & session status.
 	KeyTabsNew:         "新建标签页",
 	KeyTabsClose:       "关闭标签页",
 	KeyTabsCloseOthers: "关闭其他标签页",
@@ -42,7 +40,6 @@ var catalogZhCN = map[Key]string{
 	KeyTabsRunning:     "运行中",
 	KeyTabsExited:      "已退出",
 
-	// Splits & panes.
 	KeySplitsHorizontal:          "向下分屏",
 	KeySplitsVertical:            "向右分屏",
 	KeySplitsClosePane:           "关闭分屏",
@@ -53,7 +50,6 @@ var catalogZhCN = map[Key]string{
 	KeySplitsEqualize:            "均分窗格",
 	KeySplitsTerminalUnavailable: "终端不可用",
 
-	// Terminal Find Bar.
 	KeyFindTitle:         "终端查找",
 	KeyFindPlaceholder:   "在终端中查找...",
 	KeyFindPrevious:      "上一个匹配",
@@ -65,7 +61,6 @@ var catalogZhCN = map[Key]string{
 	KeyFindCaseSensitive: "区分大小写",
 	KeyFindRegex:         "使用正则表达式",
 
-	// Command Palette.
 	KeyPaletteTitle:               "命令面板",
 	KeyPalettePlaceholder:         "输入命令名称...",
 	KeyPaletteNoResults:           "未找到匹配的命令",
@@ -79,7 +74,6 @@ var catalogZhCN = map[Key]string{
 	KeyPaletteCategoryProjects:    "项目",
 	KeyPaletteCategoryDiagnostics: "诊断",
 
-	// Toolbelt & Rich Input.
 	KeyToolbeltRichInputTitle:       "富文本输入",
 	KeyToolbeltRichInputPlaceholder: "编写多行命令或提示词...",
 	KeyToolbeltSend:                 "发送",
@@ -89,7 +83,6 @@ var catalogZhCN = map[Key]string{
 	KeyToolbeltGitClean:             "工作树干净",
 	KeyToolbeltShortcutHint:         "按 %s 切换富文本输入框",
 
-	// Settings sections & controls.
 	KeySettingsTitle:                    "设置",
 	KeySettingsSectionGeneral:           "常规",
 	KeySettingsSectionAppearance:        "外观",
@@ -115,7 +108,6 @@ var catalogZhCN = map[Key]string{
 	KeySettingsConfigUnsupportedVersion: "配置版本 %d 高于当前程序支持的版本。",
 	KeySettingsSaved:                    "设置已保存",
 
-	// Independent UI & Terminal Fonts.
 	KeyFontsUIHeading:          "界面字体",
 	KeyFontsUIFamily:           "界面字体族",
 	KeyFontsUIFamilySystem:     "系统默认",
@@ -130,7 +122,6 @@ var catalogZhCN = map[Key]string{
 	KeyFontsIndependentNote:    "界面字体与终端等宽字体独立配置，互不影响。",
 	KeyFontsPreviewSample:      "0O1lI -> NeoWarp ADE 终端预览 1234567890",
 
-	// Theme Import Warnings.
 	KeyThemeImportTitle:                    "导入主题",
 	KeyThemeImportSuccess:                  "已导入主题 %q。",
 	KeyThemeImportUnsupportedBackgroundImg: "首版暂不支持背景图片，已自动忽略。",
@@ -140,7 +131,6 @@ var catalogZhCN = map[Key]string{
 	KeyThemeImportMissingColorsFallback:    "部分配色字段缺失，已使用默认颜色补齐。",
 	KeyThemeImportCursorFallbackAccent:     "未指定光标颜色，已回退为主题强调色。",
 
-	// Files & Right Preview.
 	KeyFilesTitle:             "文件",
 	KeyFilesEmpty:             "当前目录为空",
 	KeyFilesOpenExternal:      "外部程序打开",
@@ -154,7 +144,6 @@ var catalogZhCN = map[Key]string{
 	KeyFilesFilterPlaceholder: "筛选文件...",
 	KeyFilesHiddenFiles:       "显示隐藏文件",
 
-	// Git Review.
 	KeyGitReviewTitle:     "Git 变更审查",
 	KeyGitWorkingTreeView: "工作树差异",
 	KeyGitToolChangesView: "工具变更记录",
@@ -173,7 +162,6 @@ var catalogZhCN = map[Key]string{
 	KeyGitCopyPath:        "复制相对路径",
 	KeyGitOpenFile:        "打开文件",
 
-	// Projects & Sessions.
 	KeyProjectsTitle:               "项目",
 	KeyProjectsNewProject:          "添加项目",
 	KeyProjectsNewSession:          "新建会话",
@@ -190,7 +178,6 @@ var catalogZhCN = map[Key]string{
 	KeyProjectsProviderLabel:       "提供方：%s",
 	KeyProjectsSessionAmbiguousErr: "会话身份存在歧义，请明确指定提供方与会话 ID。",
 
-	// Diagnostics & Crash Reporting.
 	KeyDiagTitle:                 "诊断",
 	KeyDiagCrashDir:              "崩溃报告目录",
 	KeyDiagOpenCrashDir:          "打开崩溃目录",

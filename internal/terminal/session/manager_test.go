@@ -102,7 +102,6 @@ func TestTabManagerDormantZeroEagerCreationUntilActivation(t *testing.T) {
 		{Title: "Logs", Host: "local", Shell: "bash", CWD: `D:\dev\logs`},
 	}
 
-	// RestoreTabs must NEVER call SessionFactory or reserve scrollback eagerly.
 	restored, err := mgr.RestoreTabs(layouts)
 	if err != nil {
 		t.Fatalf("RestoreTabs: %v", err)
@@ -123,7 +122,6 @@ func TestTabManagerDormantZeroEagerCreationUntilActivation(t *testing.T) {
 		}
 	}
 
-	// Background tab added manually also remains dormant with zero factory calls.
 	bgTab, err := mgr.OpenBackgroundTab(terminal.SessionLaunchSpec{
 		Host: terminal.HostLocal,
 		CWD:  `D:\dev\bg`,
@@ -136,7 +134,6 @@ func TestTabManagerDormantZeroEagerCreationUntilActivation(t *testing.T) {
 			ff.created.Load(), mgr.IsTabDormant(bgTab.ID))
 	}
 
-	// Activating only tab 0 materializes tab 0 while tabs 1, 2, 3 remain dormant.
 	if err := mgr.SelectTab(restored[0].ID); err != nil {
 		t.Fatalf("SelectTab(0): %v", err)
 	}
@@ -155,7 +152,6 @@ func TestTabManagerDormantZeroEagerCreationUntilActivation(t *testing.T) {
 		t.Fatalf("unexpected budget after 1 activation: %+v", snap)
 	}
 
-	// Switching to tab 1 hides tab 0 and lazily materializes tab 1.
 	h0Raw, _ := mgr.SessionHandle(restored[0].ActivePaneID)
 	h0 := h0Raw.(*fakeHandle)
 	if err := mgr.SelectTab(restored[1].ID); err != nil {
@@ -175,7 +171,6 @@ func TestTabManagerDormantZeroEagerCreationUntilActivation(t *testing.T) {
 		t.Fatalf("tab 1 handle not visible/focused: vis=%v foc=%v", vis, foc)
 	}
 
-	// Re-selecting tab 0 reuses existing session without calling factory again.
 	if err := mgr.SelectTab(restored[0].ID); err != nil {
 		t.Fatalf("re-SelectTab(0): %v", err)
 	}
@@ -225,7 +220,6 @@ func TestTabManagerUndoCloseBoundedAndCWDInheritance(t *testing.T) {
 	mgr := NewTabManager(ff.make, WithClock(func() time.Time { return now }))
 	defer func() { _ = mgr.CloseAll() }()
 
-	// Open and close 25 tabs -> UndoCloseStack stays bounded at DefaultMaxUndo (20).
 	for i := range 25 {
 		tab, err := mgr.OpenTabWithTitle(context.Background(), terminal.SessionLaunchSpec{
 			Host:      terminal.HostWSL,
@@ -236,7 +230,6 @@ func TestTabManagerUndoCloseBoundedAndCWDInheritance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenTab %d: %v", i, err)
 		}
-		// Simulate OSC 7 updating CWD before close on the last tab.
 		if i == 24 {
 			mgr.HandleOSC7(tab.ActivePaneID, terminal.OSC7Event{Path: "/work/updated-24"})
 		}
@@ -251,7 +244,6 @@ func TestTabManagerUndoCloseBoundedAndCWDInheritance(t *testing.T) {
 			mgr.UndoStack().Len(), mgr.UndoStack().Cap(), DefaultMaxUndo, DefaultMaxUndo)
 	}
 
-	// First UndoCloseTab reopens tab-24 with OSC 7 updated CWD and WSL distro.
 	reopened, err := mgr.UndoCloseTab(context.Background())
 	if err != nil {
 		t.Fatalf("UndoCloseTab(1): %v", err)
@@ -261,7 +253,6 @@ func TestTabManagerUndoCloseBoundedAndCWDInheritance(t *testing.T) {
 		t.Fatalf("reopened tab-24 mismatch: %+v", reopened)
 	}
 
-	// Drain remaining 19 undo entries (23 down to 5; 0..4 were evicted by cap 20).
 	var lastTitle string
 	for range 19 {
 		tab, err := mgr.UndoCloseTab(context.Background())
@@ -269,7 +260,6 @@ func TestTabManagerUndoCloseBoundedAndCWDInheritance(t *testing.T) {
 			t.Fatalf("UndoCloseTab drain: %v", err)
 		}
 		lastTitle = tab.Title
-		// CloseAll later; release budget by keeping only <= 16 live.
 		if err := mgr.CloseAll(); err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +288,6 @@ func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 	}
 	p1 := tab.ActivePaneID
 
-	// Track OSC 133 A -> B -> C -> D(42) on p1.
 	mgr.HandleOSC133(p1, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
 	mgr.HandleOSC133(p1, terminal.OSC133Event{Kind: terminal.OSC133CommandStart})
 	mgr.HandleOSC133(p1, terminal.OSC133Event{Kind: terminal.OSC133CommandExecuted})
@@ -317,7 +306,6 @@ func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 		t.Fatalf("TabState did not reflect OSC 133 exit code: %+v", snap)
 	}
 
-	// Update CWD on p1 via OSC 7 and verify SplitPane inherits CWD/Host/Shell.
 	mgr.HandleOSC7(p1, terminal.OSC7Event{Path: `D:\dev\app\sub`})
 	splitSnap, err := mgr.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
 	if err != nil {
@@ -328,7 +316,6 @@ func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 		t.Fatalf("split pane did not inherit CWD/Host: p1=%s p2=%s snap=%+v", p1, p2, splitSnap)
 	}
 
-	// Focus direction switches p2 -> p1 and toggles SessionHandle.SetFocused.
 	moved, err := mgr.FocusDirection(FocusLeft)
 	if err != nil || moved != p1 {
 		t.Fatalf("FocusDirection(Left) = (%q, %v), want %q", moved, err, p1)
@@ -342,7 +329,6 @@ func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 		t.Fatal("p2 should be unfocused after FocusLeft")
 	}
 
-	// Fill remaining 14 * 4 MiB slots (total 16 * 4 MiB = 64 MiB).
 	var extraTabs []string
 	for i := range 14 {
 		et, err := mgr.OpenTab(context.Background(), terminal.SessionLaunchSpec{
@@ -358,7 +344,6 @@ func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 		t.Fatalf("expected saturated 64 MiB budget, got %+v", snap)
 	}
 
-	// 17th session must reject with ErrBudgetExceeded without calling factory.
 	beforeCreate := ff.created.Load()
 	if _, err := mgr.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal}); !errors.Is(err, terminal.ErrBudgetExceeded) {
 		t.Fatalf("17th OpenTab err = %v, want ErrBudgetExceeded", err)
@@ -367,7 +352,6 @@ func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 		t.Fatal("factory was invoked despite global scrollback budget exceeded")
 	}
 
-	// Closing p2 releases 4 MiB and closes its handle cleanly.
 	if err := mgr.ClosePane(p2); err != nil {
 		t.Fatalf("ClosePane(p2): %v", err)
 	}
@@ -378,7 +362,6 @@ func TestTabManagerSplitCloseFocusOSC133AndGlobalCap(t *testing.T) {
 		t.Fatalf("Remaining after ClosePane = %d, want 4 MiB", bm.Remaining())
 	}
 
-	// Now 17th OpenTab succeeds!
 	if _, err := mgr.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal}); err != nil {
 		t.Fatalf("OpenTab after ClosePane release failed: %v", err)
 	}
@@ -392,8 +375,6 @@ func TestTabManagerPreservesEarlyEventsDuringOpenAndSplit(t *testing.T) {
 
 	factory := func(_ context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionHandle, error) {
 		sid := spec.SessionID
-		// Simulate immediate PTY startup metadata arriving from a reader
-		// goroutine BEFORE OpenTab / SplitPane inserts the pane into TabManager.
 		if !mgr.HandleOSC7(sid, terminal.OSC7Event{Path: "/early/" + sid}) {
 			t.Errorf("HandleOSC7(%s) returned false during materialization", sid)
 		}
@@ -418,7 +399,6 @@ func TestTabManagerPreservesEarlyEventsDuringOpenAndSplit(t *testing.T) {
 	mgr = NewTabManager(factory)
 	defer func() { _ = mgr.CloseAll() }()
 
-	// 1. OpenTab must preserve all early OSC 7, Title, and OSC 133 events.
 	tab, err := mgr.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostWSL})
 	if err != nil {
 		t.Fatalf("OpenTab: %v", err)
@@ -435,7 +415,6 @@ func TestTabManagerPreservesEarlyEventsDuringOpenAndSplit(t *testing.T) {
 		t.Fatalf("unexpected OpenTab PanePrompt: %+v", ps1)
 	}
 
-	// 2. SplitPane must likewise preserve all early events for the new pane.
 	splitTab, err := mgr.SplitPane(
 		context.Background(),
 		tab.ActivePaneID,
@@ -453,7 +432,6 @@ func TestTabManagerPreservesEarlyEventsDuringOpenAndSplit(t *testing.T) {
 		t.Fatalf("SplitPane dropped early events: %+v", ps2)
 	}
 
-	// 3. Factory failure must discard buffered pending events with zero leak.
 	failNext = true
 	if _, err := mgr.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal}); err == nil {
 		t.Fatal("expected injected factory error")
@@ -464,7 +442,6 @@ func TestTabManagerPreservesEarlyEventsDuringOpenAndSplit(t *testing.T) {
 	if pendingLen != 0 {
 		t.Fatalf("pending map leaked %d entries after failed OpenTab", pendingLen)
 	}
-	// Unknown session IDs are never buffered and return false.
 	if mgr.HandleOSC7("unknown-session", terminal.OSC7Event{Path: "/nope"}) {
 		t.Fatal("unknown session ID should return false")
 	}

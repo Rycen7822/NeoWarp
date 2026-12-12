@@ -79,7 +79,6 @@ test("protocol priority negotiates official_rpc > acp_v1 > acp_preview > pty", (
   assert.equal(protocolPriorityRank("acp_preview"), 3);
   assert.equal(protocolPriorityRank("pty"), 4);
 
-  // All 4 available -> official_rpc wins.
   const tier1 = negotiateAdapterProtocol(CODEX_PROFILE, {
     officialRpc: { available: true, protocolVersion: "codex-app-server/1" },
     acpV1: { available: true, protocolVersion: "acp/1.0", sessionLoad: true },
@@ -89,7 +88,6 @@ test("protocol priority negotiates official_rpc > acp_v1 > acp_preview > pty", (
   assert.equal(tier1.descriptor.protocol_tier, "official_rpc");
   assert.equal(tier1.protocolPriorityRank, 1);
 
-  // Official absent, both ACP v1 and preview available -> acp_v1 wins.
   const tier2 = negotiateAdapterProtocol(CODEX_PROFILE, {
     acpV1: { available: true, protocolVersion: "acp/1.0", sessionLoad: true, toolChanges: true },
     acpPreview: { available: true, protocolVersion: "acp/0.9-preview", sessionLoad: true },
@@ -99,7 +97,6 @@ test("protocol priority negotiates official_rpc > acp_v1 > acp_preview > pty", (
   assert.equal(tier2.descriptor.supports_session_load, true);
   assert.equal(tier2.protocolPriorityRank, 2);
 
-  // Only ACP preview available -> negotiated separately as acp_preview (never promoted to acp_v1).
   const tier3 = negotiateAdapterProtocol(CLAUDE_PROFILE, {
     acpPreview: { available: true, protocolVersion: "acp/0.9-preview", sessionLoad: false },
     ptyAvailable: true,
@@ -109,7 +106,6 @@ test("protocol priority negotiates official_rpc > acp_v1 > acp_preview > pty", (
   assert.equal(tier3.descriptor.supports_session_load, undefined);
   assert.equal(tier3.descriptor.capabilities.resume, false);
 
-  // Only PTY available -> pty fallback with zero structured/screen-scraped capabilities.
   const tier4 = negotiateAdapterProtocol(PI_PROFILE, {
     ptyAvailable: true,
   });

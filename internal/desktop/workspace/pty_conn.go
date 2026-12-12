@@ -17,9 +17,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 )
 
-// managedPTYConn adapts a foreground headless core.PTY + OS ProcessJob to
-// plugins/terminal's Conn interface (including ResizePixels) while optionally
-// teeing PTY output bytes into an OSCStreamParser.
 type managedPTYConn struct {
 	pty       *core.PTY
 	job       *session.ProcessJob
@@ -65,9 +62,6 @@ func (c *managedPTYConn) Close() error {
 	return c.closeErr
 }
 
-// oscTeeConn wraps a caller-supplied io.ReadWriteCloser (such as a test pipe
-// or persistent runner transport) to feed output bytes to an OSCStreamParser
-// without owning any local OS ProcessJob.
 type oscTeeConn struct {
 	base   io.ReadWriteCloser
 	parser terminal.OSCStreamParser

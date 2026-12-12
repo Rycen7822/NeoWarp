@@ -51,7 +51,6 @@ type Service struct {
 	activeCount atomic.Int64
 }
 
-// Compile-time check that *Service implements researchv1.PDFAdapter.
 var _ researchv1.PDFAdapter = (*Service)(nil)
 
 // NewService constructs a new zero-WebView PDF Service. No background workers
@@ -190,8 +189,6 @@ func (s *Service) OpenInSystemReader(
 	if err != nil {
 		return err
 	}
-	// Verify file exists, is within bounds, has a real %PDF- header, and
-	// matches SHA-256 (if provided) before handing off to the OS reader.
 	if _, _, _, err := ReadBoundedPDFFile(absPath, s.limits.MaxFileBytes, req.SHA256); err != nil {
 		return err
 	}

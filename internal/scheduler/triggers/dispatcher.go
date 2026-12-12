@@ -405,7 +405,6 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 		if monoNow < entry.lastFireMono {
-			// Defensive guard against non-monotonic custom clocks: re-anchor cleanly.
 			entry.lastFireMono = monoNow
 			entry.nextDueMono = monoNow + entry.interval
 			continue
@@ -417,7 +416,6 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 
-		// Coalesce any missed ticks across large monotonic jumps into a single fire.
 		entry.hasFired = true
 		entry.lastFireMono = monoNow
 		entry.nextDueMono = monoNow + entry.interval

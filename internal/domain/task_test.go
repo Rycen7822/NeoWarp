@@ -12,7 +12,6 @@ func TestTaskStateMachineMatchesADESection71Exhaustively(t *testing.T) {
 		t.Fatalf("len(AllTaskStates()) = %d, want 13", len(states))
 	}
 
-	// Exact 25 arrows from ADE §7.1 stateDiagram-v2.
 	allowedEdges := [][2]TaskState{
 		{TaskQueued, TaskBlocked},
 		{TaskQueued, TaskRunning},

@@ -455,7 +455,6 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		return false
 	}
 
-	// Forward global shell shortcuts registered via Config.OnKey before editor eats them.
 	if w.cfg.OnKey != nil && (ev.Mods&(ui.Cmd|ui.Ctrl|ui.Alt)) != 0 {
 		if w.cfg.OnKey(st.paneID, ev.Mods, ev.Key) {
 			return true
@@ -516,7 +515,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		}
 		if ev.Mods == ui.Ctrl {
 			if st.ed.SelectedText() != "" {
-				return false // let editor copy selected text
+				return false
 			}
 			if ps, ok := w.mgr.PanePrompt(st.paneID); ok && ps.Phase == session.PromptPhaseRunning {
 				if term := w.TerminalForPane(st.paneID); term != nil {
@@ -673,7 +672,6 @@ func (w *Workspace) renderWarpInputDock(
 		iconSz := chipFontSz
 		lineH := max(tf.Size*tf.LineHeight, 22)
 
-		// Keep editor theme & font synchronized with latest theme/font updates.
 		st.ed.Theme = buildWarpInputEditorTheme(pal)
 		st.ed.Font = editor.Font{Family: tf.Family, Size: tf.Size, Weight: tf.Weight}
 		st.ed.LineHeight = tf.LineHeight
@@ -698,7 +696,6 @@ func (w *Workspace) renderWarpInputDock(
 		})
 
 		dock.Children(func() {
-			// Row 1: Rust 0.2.0 wrapped prompt chips ([📁 path] [⎇ branch] [📄 N • +A -D]).
 			ui.Dynamic(func() {
 				cwd := st.cwdSig.Get()
 				git := st.gitInfo.Get()
@@ -708,7 +705,6 @@ func (w *Workspace) renderWarpInputDock(
 				})
 			})
 
-			// Row 2: Borderless command input editor directly below the prompt chips.
 			ui.Box().
 				Label("Command editor container " + paneID).
 				Style(s.Dynamic(func() s.Attr {
@@ -1070,12 +1066,10 @@ func truncateStartRunes(text string, maxRunes int) string {
 	return "..." + string(runes[len(runes)-keep:])
 }
 
-// completeCommandPath completes the final path token in input relative to cwd.
 func completeCommandPath(input, cwd string) (string, bool) {
 	if strings.TrimSpace(cwd) == "" {
 		return "", false
 	}
-	// Extract the trailing token (handles simple double/single quote prefix).
 	tokStart := len(input)
 	inQuote := byte(0)
 	for i := 0; i < len(input); i++ {

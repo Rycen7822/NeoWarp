@@ -248,7 +248,6 @@ func (e *Engine) EvaluateWithPreview(
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// 1. Validate hard guards first (unknown action, worktree root, target paths, git guard).
 	baseDec, err := EvaluateAction(e.cfg.Policy, req, nil, ts)
 	if err != nil {
 		return PolicyDecision{}, err
@@ -263,8 +262,6 @@ func (e *Engine) EvaluateWithPreview(
 
 	reqLevel := baseDec.RequiredLevel
 
-	// 2. If caller passed an explicit grant, track it durably in e.grants so
-	// SingleUse consumption and strict invalidation can never be bypassed by replay.
 	if grant != nil {
 		if vErr := grant.Validate(); vErr != nil {
 			dec := PolicyDecision{
@@ -288,8 +285,6 @@ func (e *Engine) EvaluateWithPreview(
 		if evalErr != nil {
 			return PolicyDecision{}, evalErr
 		}
-		// Honor human-approved grant budget override when grant.MaxCostUSDBudget > 0;
-		// otherwise enforce project-level budget threshold fail-closed.
 		if e.exceedsBudgetForGrant(req, effective) {
 			dec = PolicyDecision{
 				Outcome:             DecisionRequireApproval,
@@ -312,8 +307,6 @@ func (e *Engine) EvaluateWithPreview(
 		return dec, nil
 	}
 
-	// 3. Inspect cached active grants for this run and strictly invalidate any
-	// grant violated by condition #1 (plan escalation), #2 (path escape), or #3 (budget).
 	var triggeredReasons []InvalidationReason
 	var matched *ApprovalGrant
 	grantIDs := e.sortedGrantIDsLocked()
@@ -339,9 +332,6 @@ func (e *Engine) EvaluateWithPreview(
 		}
 	}
 
-	// If any cached grant was invalidated by one of the 3 mandatory conditions,
-	// fail closed and require explicit human re-approval instead of silently
-	// falling back to another grant or project policy.
 	if len(triggeredReasons) > 0 {
 		dec := PolicyDecision{
 			Outcome:             DecisionRequireApproval,
@@ -369,7 +359,6 @@ func (e *Engine) EvaluateWithPreview(
 		return dec, nil
 	}
 
-	// 4. Budget threshold guard (fail-closed on NaN/Inf/negative or project ceiling).
 	if req.CurrentBudgetExceeded || isInvalidCost(req.CumulativeCostUSD) ||
 		isInvalidCost(req.EstimatedCostUSD) || e.exceedsProjectBudget(req) {
 		dec := PolicyDecision{
@@ -384,7 +373,6 @@ func (e *Engine) EvaluateWithPreview(
 		return dec, nil
 	}
 
-	// 5. L0-L1 auto-allow inside worktree.
 	if !reqLevel.Exceeds(e.cfg.Policy.AutoAllowCeiling) {
 		dec := PolicyDecision{
 			Outcome:       DecisionAllow,
@@ -397,7 +385,6 @@ func (e *Engine) EvaluateWithPreview(
 		return dec, nil
 	}
 
-	// 6. L2 governed by project policy.
 	if reqLevel == LevelL2 {
 		switch e.cfg.Project.L2Mode {
 		case ProjectL2AllowListed:
@@ -425,7 +412,6 @@ func (e *Engine) EvaluateWithPreview(
 		}
 	}
 
-	// 7. Default for non-allowlisted L2 and mandatory for all L3: require human approval.
 	reason := "action requires explicit human approval"
 	reasonCode := "approval_required"
 	if reqLevel == LevelL3 {

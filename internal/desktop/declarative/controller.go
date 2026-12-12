@@ -993,8 +993,6 @@ func (c *ViewController) AcceptPendingRemoteUpdate() error {
 
 	c.DiscardDraft()
 
-	// If the pending update came from a snapshot replacement or a valid patch,
-	// apply it cleanly now that local drafts have been discarded.
 	if pending.Patch.Revision == pending.Patch.BaseRevision+1 {
 		return c.ApplyPatch(pending.Patch)
 	}

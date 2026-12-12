@@ -27,7 +27,7 @@ export function isDeclarativeViewKind(value: unknown): value is DeclarativeViewK
 
 /**
  * Form and Editor focus, cursor, selection, and uncommitted drafts are owned
- * strictly by the Go host (ADE §5.3 rule 1).
+ * strictly by the Go host.
  */
 export function ownsLocalDraft(kind: DeclarativeViewKind): boolean {
   return kind === "Form" || kind === "Editor";

@@ -1,6 +1,6 @@
 // Package rpcv1 freezes version 1 of the NeoWarp ADE JSON-RPC 2.0 control
 // plane shared between neowarp, neowarpd, and on-demand TypeScript plugin
-// hosts (ADE §5.1, §5.2, §9.1, §9.3).
+// hosts.
 //
 // # Transport and Framing
 //

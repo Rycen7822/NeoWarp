@@ -381,7 +381,6 @@ func parseRangeCount(spec string) (int, bool) {
 	return n, true
 }
 
-// isBinaryContent detects NUL bytes in file content.
 func isBinaryContent(data []byte) bool {
 	return bytes.IndexByte(data, 0) >= 0
 }

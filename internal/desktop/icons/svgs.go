@@ -58,11 +58,7 @@ func linearSVG(body string) string {
 	return fmt.Sprintf("%s%s</svg>", svgOpenTag, body)
 }
 
-// canonicalSVGs holds clean-room original minimal geometric 16x16 linear SVGs
-// with uniform 1.5px stroke width and currentColor binding.
 var canonicalSVGs = map[string]string{
-	// Original NeoWarp geometric mark: chamfered frame enclosing an N-warp
-	// ribbon paired with a forward prompt chevron.
 	NeoWarp: linearSVG(
 		`<rect x="1.75" y="1.75" width="12.5" height="12.5" rx="3"/>` +
 			`<path d="M4.75 11V5L9 11V5"/>` +
@@ -273,7 +269,6 @@ var canonicalSVGs = map[string]string{
 	Minus: linearSVG(`<path d="M3.25 8H12.75"/>`),
 }
 
-// iconAliases maps convenient short/alternate names to canonical icon keys.
 var iconAliases = map[string]string{
 	"logo":             NeoWarp,
 	"neowarp-logo":     NeoWarp,

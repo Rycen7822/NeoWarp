@@ -142,7 +142,6 @@ func (d *Deployer) Tag() string { return d.tag }
 // SHA256 returns the verified lowercase hex SHA-256 digest of the artifact.
 func (d *Deployer) SHA256() string { return d.sha256Hex }
 
-// checkExt4Script checks if the content-addressed runner is already present and executable.
 const checkExt4Script = `set -eu
 tag="$1"
 target="$HOME/.cache/neowarp/bin/$tag/neowarp-runner"
@@ -153,8 +152,6 @@ fi
 exit 3
 `
 
-// stageExt4Script writes stdin to a temp file in ext4, validates byte count and
-// optional sha256sum, marks it 0755, and atomically renames it into place.
 const stageExt4Script = `set -eu
 tag="$1"
 expected_size="$2"
@@ -187,8 +184,6 @@ trap - EXIT INT TERM
 printf '%s\n' "$target"
 `
 
-// cleanupExt4Script removes old version directories under ~/.cache/neowarp/bin
-// that are neither in the keep list nor referenced by any live /proc/<pid>/exe.
 const cleanupExt4Script = `set -eu
 base="$HOME/.cache/neowarp/bin"
 [ -d "$base" ] || exit 0
@@ -228,7 +223,6 @@ func (d *Deployer) Deploy(ctx context.Context, distro string) (string, error) {
 		return "", err
 	}
 
-	// Fast path: avoid streaming binary bytes if already atomically staged.
 	checkArgs := []string{
 		"--distribution", distro,
 		"--exec", "/bin/sh", "-c", checkExt4Script, "neowarp-check", d.tag,

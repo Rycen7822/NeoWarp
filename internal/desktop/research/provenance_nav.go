@@ -675,7 +675,6 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				return
 			}
 
-			// Active node breadcrumb & details.
 			ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
@@ -695,11 +694,9 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				)
 			}
 
-			// Bidirectional Upstream & Downstream links.
 			renderLinkStrip(state, t, "Upstream Lineage", sel.Upstream)
 			renderLinkStrip(state, t, "Downstream Links", sel.Downstream)
 
-			// Hypothesis ancestry & frozen acceptance criteria.
 			if len(sel.HypothesisChain) > 0 {
 				ui.Column().Label("Hypothesis Lineage").Style(
 					s.Width(s.Fill),
@@ -724,7 +721,6 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				})
 			}
 
-			// Bidirectional Evidence / Literature links.
 			if len(sel.OutgoingEvidence) > 0 || len(sel.IncomingEvidence) > 0 {
 				ui.Column().Label("Literature & Evidence Links").Style(
 					s.Width(s.Fill),
@@ -753,7 +749,6 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				})
 			}
 
-			// STRICTLY SEPARATED ExperimentalObservation vs ModelInterpretation panels.
 			if len(sel.ObservationPanel.Observations) > 0 || len(sel.InterpretPanel.Interpretations) > 0 {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(float32(r.PanelRadius))).Children(func() {
 					renderObservationPanel(t, sel.ObservationPanel)

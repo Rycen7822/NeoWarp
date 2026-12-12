@@ -451,7 +451,6 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		}
 	}
 
-	// Fast path: already active and fully materialized.
 	if prevTab == target && len(dormant) == 0 {
 		target.visible = true
 		activePaneID := target.tree.ActivePaneID()
@@ -462,7 +461,6 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 	}
 	m.mu.Unlock()
 
-	// Materialize dormant panes outside lock; roll back cleanly on any failure.
 	type createdPane struct {
 		paneID string
 		spec   terminal.SessionLaunchSpec

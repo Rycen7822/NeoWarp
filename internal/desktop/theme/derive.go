@@ -16,13 +16,11 @@ const (
 	fadeLightBackgroundOpacityPct         uint8   = 85
 	fadeDarkBackgroundOpacityPct          uint8   = 65
 
-	// Fixed semantic status colors aligned with fixtures/ui-reference/ui-tokens.json.
 	statusWarningR, statusWarningG, statusWarningB uint8 = 0xC2, 0x80, 0x00
 	statusErrorR, statusErrorG, statusErrorB       uint8 = 0xBC, 0x36, 0x2A
 	statusYellowR, statusYellowG, statusYellowB    uint8 = 0xE5, 0xA0, 0x1A
 	statusGreenR, statusGreenG, statusGreenB       uint8 = 0x1C, 0xA0, 0x5A
 
-	// Fixed text selection highlight color (#76A7FA66) from ui-tokens.json.
 	textSelectionR, textSelectionG, textSelectionB, textSelectionA uint8 = 0x76, 0xA7, 0xFA, 0x66
 )
 
@@ -68,8 +66,6 @@ func Blend(base, overlay RGBA) RGBA {
 	} else {
 		outA = uint8((float32(base.A) + float32(overlay.A)) / float32(2.0))
 	}
-	// Evaluate (overlay.A / 255.0) * 100.0 in IEEE-754 float32 before ceil
-	// to preserve bit-exact parity with ui-tokens.json (including 60% -> 0.61).
 	scaledPct := (float32(overlay.A) / float32(255.0)) * float32(100.0)
 	ratio := float32(math.Ceil(float64(scaledPct))) / float32(100.0)
 	return RGBA{
@@ -212,7 +208,7 @@ func SelectDiffPalette(bg RGBA) DiffPalette {
 	return DarkDiffPalette()
 }
 
-// TextTierOpacity returns the canonical ADE §3.4 text opacity percentage for
+// TextTierOpacity returns the canonical text opacity percentage for
 // tier (90 / 60 / 40 / 20).
 func TextTierOpacity(tier TextTier) uint8 {
 	switch tier {
@@ -235,7 +231,7 @@ func DefaultDeriver() Deriver {
 }
 
 // Derive computes the complete DerivedPalette from a minimal ThemeInput
-// matching fixtures/ui-reference/ui-tokens.json and NeoWarp ADE §3.4.
+// matching fixtures/ui-reference/ui-tokens.json.
 func Derive(input ThemeInput) DerivedPalette {
 	bg := input.Background.Solid()
 	fg := input.Foreground.Solid()
@@ -288,7 +284,7 @@ func Derive(input ThemeInput) DerivedPalette {
 }
 
 // TextOn selects the WCAG-optimal foreground on surface and applies the
-// canonical ADE §3.4 tier opacity (90 / 60 / 40 / 20%).
+// canonical tier opacity (90 / 60 / 40 / 20%).
 func (p DerivedPalette) TextOn(surface RGBA, tier TextTier) RGBA {
 	base := PickBestForegroundColor(surface, p.Raw.Background, p.Raw.Foreground, MinContrastText)
 	return WithOpacity(base, TextTierOpacity(tier))

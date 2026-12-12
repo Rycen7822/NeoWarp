@@ -211,7 +211,6 @@ func TestVirtualized10kRowsWindowingDeltasAndBadges(t *testing.T) {
 		t.Fatalf("TotalRows = %d, want %d", ts.TotalRows(), total)
 	}
 
-	// Verify O(visible_rows) materialization at top of 10,500-row table.
 	vis := ts.VisibleRows()
 	if len(vis) == 0 || len(vis) > 25 {
 		t.Fatalf("expected O(visible_rows) <= 25 for 300px/30px viewport, got %d", len(vis))
@@ -225,13 +224,11 @@ func TestVirtualized10kRowsWindowingDeltasAndBadges(t *testing.T) {
 	if vis[0].Cells["accuracy"].DeltaTone != DeltaToneBaseline {
 		t.Fatalf("baseline row tone = %v, want DeltaToneBaseline", vis[0].Cells["accuracy"].DeltaTone)
 	}
-	// Row 1 has higher accuracy (80.2 vs 80.0) and lower loss (1.48 vs 1.50) -> both improved!
 	if vis[1].Cells["accuracy"].DeltaTone != DeltaToneImproved || vis[1].Cells["loss"].DeltaTone != DeltaToneImproved {
 		t.Fatalf("row 1 delta tones = (%v, %v), want Improved/Improved",
 			vis[1].Cells["accuracy"].DeltaTone, vis[1].Cells["loss"].DeltaTone)
 	}
 
-	// Scroll directly to row 5000 where all explicit anomaly/status badges live.
 	ts.ScrollToRow(5000)
 	midVis := ts.VisibleRows()
 	if len(midVis) > 25 {
@@ -271,13 +268,11 @@ func TestVirtualized10kRowsWindowingDeltasAndBadges(t *testing.T) {
 	assertHasBadge("run-05004", BadgeDataLeak)
 	assertHasBadge("run-05005", BadgeNaNInf)
 
-	// Verify regression highlighting on negative run 5001 (accuracy 75 < 80, loss 1.90 > 1.50).
 	neg := byID["run-05001"]
 	if neg.Cells["accuracy"].DeltaTone != DeltaToneRegressed || neg.Cells["loss"].DeltaTone != DeltaToneRegressed {
 		t.Fatalf("expected regression tones for run-05001, got acc=%v loss=%v",
 			neg.Cells["accuracy"].DeltaTone, neg.Cells["loss"].DeltaTone)
 	}
-	// Verify NaN & +Inf cell displays.
 	if !byID["run-05003"].Cells["loss"].IsNonFinite || byID["run-05003"].Cells["loss"].ValueText != "NaN" {
 		t.Fatalf("expected NaN cell display for run-05003, got %+v", byID["run-05003"].Cells["loss"])
 	}
@@ -329,7 +324,6 @@ func TestArtifactViewerAndReproCommandPanel(t *testing.T) {
 		t.Fatalf("LoadArtifactBytes SVG: %v", err)
 	}
 
-	// Reject HTML/WebView artifact and path traversal.
 	badHTML := domain.ArtifactRef{
 		ArtifactID: "art-html",
 		RunID:      "exp-42",
@@ -353,7 +347,6 @@ func TestArtifactViewerAndReproCommandPanel(t *testing.T) {
 		t.Fatalf("expected ErrUnsafeArtifactPath for traversal, got %v", err)
 	}
 
-	// Build reproducible command panel with refs/neowarp/exp/<run_id> + EnvFingerprint.
 	expRef, err := domain.ExpSnapshotRef("exp-42")
 	if err != nil {
 		t.Fatalf("ExpSnapshotRef: %v", err)
@@ -416,14 +409,12 @@ func TestArtifactViewerAndReproCommandPanel(t *testing.T) {
 		t.Fatalf("CopyReproCommand failed: err=%v copied=%q", err, copied)
 	}
 
-	// Dirty patch snapshot must be rejected!
 	dirtyRun := run
 	dirtyRun.Snapshot = domain.CodeSnapshot{Mode: domain.SnapshotDirtyPatch, Dirty: true}
 	if _, err := av.SetReproRun(dirtyRun, nil); !errors.Is(err, domain.ErrDirtyPatchRejected) {
 		t.Fatalf("expected ErrDirtyPatchRejected for dirty patch, got %v", err)
 	}
 
-	// Release clears all decoded pixel memory.
 	if released := av.Release(true); released <= 0 {
 		t.Fatal("expected positive bytes released")
 	}
@@ -527,7 +518,6 @@ func TestProvenanceNavigatorImmutabilityAndChildHypothesisFlow(t *testing.T) {
 		t.Fatalf("AddConclusion: %v", err)
 	}
 
-	// Add LiteratureRef and bidirectional EvidenceLink.
 	if err := nav.AddLiterature(domain.LiteratureRef{
 		ID:      "lit-sgdr",
 		Title:   "SGDR: Stochastic Gradient Descent with Warm Restarts",
@@ -549,7 +539,6 @@ func TestProvenanceNavigatorImmutabilityAndChildHypothesisFlow(t *testing.T) {
 		t.Fatalf("AddEvidenceLink: %v", err)
 	}
 
-	// 1. Mutating original acceptance criteria MUST fail with ErrAcceptanceCriteriaImmutable.
 	err := nav.AttemptMutateAcceptanceCriteria("h-1", []domain.AcceptanceCriterion{
 		{ID: "c-loss", MetricKey: "val_loss", Comparator: domain.CompareLT, TargetValue: 1.2},
 	})
@@ -557,12 +546,10 @@ func TestProvenanceNavigatorImmutabilityAndChildHypothesisFlow(t *testing.T) {
 		t.Fatalf("expected ErrAcceptanceCriteriaImmutable, got %v", err)
 	}
 
-	// 2. Deleting a negative run MUST fail permanently.
 	if err := nav.AttemptDeleteRun("run-1"); !errors.Is(err, domain.ErrRunPreservedPermanently) {
 		t.Fatalf("expected ErrRunPreservedPermanently, got %v", err)
 	}
 
-	// 3. New discovery opens child hypothesis h-2 without mutating h-1's acceptance criteria.
 	child, err := nav.OpenChildHypothesisFromDiscovery(
 		"h-1",
 		"h-2",
@@ -585,7 +572,6 @@ func TestProvenanceNavigatorImmutabilityAndChildHypothesisFlow(t *testing.T) {
 		t.Fatalf("parent hypothesis criteria mutated: %+v", origAfter)
 	}
 
-	// 4. Bidirectional navigation checks across Question <-> Hypothesis <-> Conclusion <-> Literature.
 	selConc, err := nav.Select(domain.NodeRef{Kind: domain.NodeConclusion, ID: "conc-1"})
 	if err != nil {
 		t.Fatalf("Select conclusion: %v", err)
@@ -645,7 +631,6 @@ func TestFiveResearchKPIsCalculationAndZeroDenominators(t *testing.T) {
 		t.Fatalf("len(cards) = %d, want 5", len(cards))
 	}
 
-	// Zero denominators must produce clean 0.0 values (never NaN/Inf).
 	zeroRep, err := kd.SetCounters(researchv1.ResearchKPICounters{
 		BudgetUnitLabel: "GPU-hr",
 	}, now)
@@ -659,7 +644,6 @@ func TestFiveResearchKPIsCalculationAndZeroDenominators(t *testing.T) {
 		t.Fatalf("expected clean zero KPIs, got %+v", zeroRep)
 	}
 
-	// Invalid counter (Reproduced > Attempted) must be rejected.
 	if _, err := kd.SetCounters(researchv1.ResearchKPICounters{
 		ReproducedBaselines: 5,
 		AttemptedBaselines:  2,
@@ -676,7 +660,6 @@ func TestWorkbenchRenderAndCleanTeardownZeroLeaks(t *testing.T) {
 		Tokens: testTokens(),
 	})
 
-	// Populate KPIs, Table, Chart, and PNG Artifact.
 	_, _ = wb.KPIs.SetCounters(researchv1.ResearchKPICounters{
 		ReproducedBaselines:    4,
 		AttemptedBaselines:     4,
@@ -750,7 +733,6 @@ func TestWorkbenchRenderAndCleanTeardownZeroLeaks(t *testing.T) {
 	assertReactiveClean(t, tt)
 	tt.Close()
 
-	// Deactivate must release viewport + artifact cached bytes cleanly.
 	deact := wb.Deactivate()
 	if deact.ReleasedViewportRows == 0 || deact.ReleasedArtifactByte == 0 {
 		t.Fatalf("Deactivate did not release cached resources: %+v", deact)
@@ -763,7 +745,6 @@ func TestWorkbenchRenderAndCleanTeardownZeroLeaks(t *testing.T) {
 			wb.Table.CachedWindowLen(), wb.Artifacts.CachedBytes())
 	}
 
-	// Close must be idempotent and leave zero lingering goroutines.
 	_ = wb.Close()
 	_ = wb.Close()
 	if !wb.Closed() {

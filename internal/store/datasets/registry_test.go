@@ -62,7 +62,6 @@ func TestZeroCopyRegistrationPersistenceAndStreamingHash(t *testing.T) {
 	appDataDir := filepath.Join(t.TempDir(), "appdata")
 	indexPath := filepath.Join(appDataDir, "datasets-index.json")
 
-	// Write a >256 KiB binary shard so a 4 KiB streaming buffer exercises >64 reads.
 	largeShard := bytes.Repeat([]byte("neowarp-zero-copy-shard-0123456789abcdef"), 7000)
 	metaJSON := []byte(`{"split":"val","samples":1024}`)
 	writeDatasetFile(t, datasetRoot, "train/shard-000.bin", largeShard)
@@ -104,14 +103,12 @@ func TestZeroCopyRegistrationPersistenceAndStreamingHash(t *testing.T) {
 		t.Fatalf("ManifestSHA256 = %s, want %s", manifest.ManifestSHA256, wantSum)
 	}
 
-	// Verify exact SHA-256 of the large streamed file.
 	expectedShardSum := sha256.Sum256(largeShard)
 	if manifest.Entries[0].RelPath != "train/shard-000.bin" ||
 		manifest.Entries[0].SHA256 != hex.EncodeToString(expectedShardSum[:]) {
 		t.Fatalf("streamed file entry mismatch: %+v", manifest.Entries[0])
 	}
 
-	// Strictly zero-copy: appDataDir MUST contain ONLY datasets-index.json and be tiny.
 	dirEntries, err := os.ReadDir(appDataDir)
 	if err != nil {
 		t.Fatalf("ReadDir(appDataDir): %v", err)
@@ -127,7 +124,6 @@ func TestZeroCopyRegistrationPersistenceAndStreamingHash(t *testing.T) {
 		t.Fatalf("index file unexpectedly large (%d bytes vs shard %d bytes)", indexInfo.Size(), len(largeShard))
 	}
 
-	// Reload from disk in a fresh Registry instance.
 	reloaded, err := OpenRegistry(indexPath)
 	if err != nil {
 		t.Fatalf("reload OpenRegistry: %v", err)
@@ -140,7 +136,6 @@ func TestZeroCopyRegistrationPersistenceAndStreamingHash(t *testing.T) {
 		t.Fatalf("reloaded manifest mismatch: got %+v want %+v", got, manifest)
 	}
 
-	// Convert to domain.DatasetRef for ExperimentSpec provenance.
 	ref, err := reloaded.DatasetRef("ds-imagenet")
 	if err != nil {
 		t.Fatalf("DatasetRef: %v", err)
@@ -149,7 +144,6 @@ func TestZeroCopyRegistrationPersistenceAndStreamingHash(t *testing.T) {
 		t.Fatalf("unexpected DatasetRef: %+v", ref)
 	}
 
-	// Verify read-only open works for contained file and refuses traversal.
 	f, err := reloaded.OpenReadOnly("ds-imagenet", "val/meta.json")
 	if err != nil {
 		t.Fatalf("OpenReadOnly: %v", err)
@@ -163,7 +157,6 @@ func TestZeroCopyRegistrationPersistenceAndStreamingHash(t *testing.T) {
 		t.Fatalf("expected ErrPathTraversal on OpenReadOnly, got %v", err)
 	}
 
-	// Unregister removes ONLY metadata and never touches external dataset files.
 	if err := reloaded.Unregister("ds-imagenet"); err != nil {
 		t.Fatalf("Unregister: %v", err)
 	}
@@ -199,7 +192,6 @@ func TestVerifyManifestDetectsAllDriftClasses(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	// Clean verification passes.
 	cleanReport, err := reg.VerifyManifest(ctx, "ds-drift")
 	if err != nil {
 		t.Fatalf("clean VerifyManifest: %v", err)
@@ -208,22 +200,16 @@ func TestVerifyManifestDetectsAllDriftClasses(t *testing.T) {
 		t.Fatalf("expected clean report, got %+v", cleanReport)
 	}
 
-	// Introduce every drift kind:
-	// 1. Same-size 1-byte checksum drift.
 	if err := os.WriteFile(pFlip, []byte("bravo-0009"), 0o644); err != nil {
 		t.Fatalf("mutate pFlip: %v", err)
 	}
-	// 2. Size drift.
 	if err := os.WriteFile(pSize, []byte("charlie-03-extended"), 0o644); err != nil {
 		t.Fatalf("mutate pSize: %v", err)
 	}
-	// 3. Missing file.
 	if err := os.Remove(pMiss); err != nil {
 		t.Fatalf("remove pMiss: %v", err)
 	}
-	// 4. Unexpected added file.
 	writeDatasetFile(t, datasetRoot, "z_injected.txt", []byte("rogue"))
-	// 5. File replaced by directory.
 	if err := os.Remove(pType); err != nil {
 		t.Fatalf("remove pType: %v", err)
 	}
@@ -259,7 +245,6 @@ func TestVerifyManifestDetectsAllDriftClasses(t *testing.T) {
 		}
 	}
 
-	// Missing root directory is reported cleanly as DriftRootMissing.
 	if err := os.RemoveAll(datasetRoot); err != nil {
 		t.Fatalf("remove datasetRoot: %v", err)
 	}
@@ -288,7 +273,6 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		t.Fatalf("OpenRegistry: %v", err)
 	}
 
-	// Reject writable mode and copy materialization.
 	if _, err := reg.Register(ctx, RegisterRequest{
 		DatasetID:  "ds-rw",
 		Name:       "RW",
@@ -306,7 +290,6 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		t.Fatalf("expected ErrZeroCopyViolation, got %v", err)
 	}
 
-	// Reject raw traversal in RootPath (do not pre-clean with filepath.Join).
 	rawTraversalRoot := datasetRoot + string(filepath.Separator) + ".." + string(filepath.Separator) + "outside"
 	if _, err := reg.Register(ctx, RegisterRequest{
 		DatasetID: "ds-trav",
@@ -316,7 +299,6 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		t.Fatalf("expected ErrPathTraversal for raw traversal root, got %v", err)
 	}
 
-	// Register valid dataset and confirm RejectMutation refuses writes.
 	if _, err := reg.Register(ctx, RegisterRequest{
 		DatasetID: "ds-valid",
 		Name:      "Valid",
@@ -328,7 +310,6 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		t.Fatalf("expected ErrReadOnlyDataset on RejectMutation, got %v", err)
 	}
 
-	// Escaping symlink / directory junction tests (Register rejection + VerifyManifest drift).
 	escapeLink := filepath.Join(datasetRoot, "escape.txt")
 	escapeTarget := "escape.txt"
 	createdEscape := tryCreateSymlink(t, outsideSecret, escapeLink)
@@ -365,7 +346,6 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		_ = os.Remove(escapeLink)
 	}
 
-	// Containment helper direct negative check (always runs even without OS symlink privileges).
 	if isPathWithinRoot(datasetRoot, outsideSecret) {
 		t.Fatalf("isPathWithinRoot wrongly accepted outside path")
 	}
@@ -373,8 +353,6 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		t.Fatalf("isPathWithinRoot wrongly accepted root itself")
 	}
 
-	// Corruption-safe index checks:
-	// 1. Tampered payload without updating index_sha256.
 	raw, err := os.ReadFile(indexPath)
 	if err != nil {
 		t.Fatalf("read index: %v", err)
@@ -392,7 +370,6 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		t.Fatalf("expected ErrCorruptIndex for tampered index, got %v", err)
 	}
 
-	// 2. Truncated / invalid JSON.
 	corruptPath := filepath.Join(base, "store", "corrupt.json")
 	if err := os.WriteFile(corruptPath, []byte(`{"version":1,"manifests":[`), 0o644); err != nil {
 		t.Fatalf("write corrupt index: %v", err)

@@ -64,10 +64,6 @@ func (s *stubCanceller) Kill(_ context.Context, _ domain.Task) error {
 	return nil
 }
 
-// TestChaos1_GUIKillTaskSurvival verifies ADE §7.1 & §12.2:
-// Real neowarpd IPC server + scheduler + SQLite store.Store; GUI client #1
-// submits a task and abruptly drops its IPC connection; the task persists and
-// completes in neowarpd; GUI client #2 connects and seamlessly observes state.
 func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -115,7 +111,6 @@ func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 		<-srvDone
 	}()
 
-	// GUI Client #1 connects, shakes hands, creates Goal + Task, and drops abruptly.
 	client1, err := ipc.Dial(ctx, ep, ipc.ClientConfig{})
 	if err != nil {
 		t.Fatalf("client1 dial: %v", err)
@@ -144,7 +139,6 @@ func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 		t.Fatalf("task.create: %v", err)
 	}
 
-	// Wait until scheduler claims and dispatches the task.
 	var claimed domain.Task
 	select {
 	case claimed = <-disp.dispatchedCh:
@@ -155,7 +149,6 @@ func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 		t.Fatalf("unexpected claimed task: %+v", claimed)
 	}
 
-	// Simulate abrupt GUI kill by dropping client1 connection.
 	if err := client1.Close(); err != nil {
 		t.Fatalf("client1 abrupt close: %v", err)
 	}
@@ -163,7 +156,6 @@ func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 		return srv.AttachedClients() == 0
 	}, "server to observe client1 disconnect")
 
-	// Task must still be running in SQLite despite GUI death.
 	mid, err := sqlStore.GetTask(ctx, "task-c1")
 	if err != nil {
 		t.Fatalf("GetTask after GUI drop: %v", err)
@@ -173,7 +165,6 @@ func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 			mid.State, mid.FenceToken)
 	}
 
-	// Runner completes task while no GUI client is attached.
 	if _, err := eng.ReportTaskVerifying(
 		ctx, "task-c1", claimed.FenceToken, "artifact://c1-out",
 	); err != nil {
@@ -185,7 +176,6 @@ func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 		t.Fatalf("ReportTaskSucceeded: %v", err)
 	}
 
-	// GUI Client #2 connects fresh and observes completed state seamlessly.
 	client2, err := ipc.Dial(ctx, ep, ipc.ClientConfig{})
 	if err != nil {
 		t.Fatalf("client2 dial: %v", err)
@@ -224,11 +214,6 @@ func TestChaos1_GUIKillTaskSurvival(t *testing.T) {
 	}
 }
 
-// TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS verifies:
-// Claiming a task writes a pending outbox row while the runner journal already
-// records a running job. After neowarpd crashes and restarts on the same SQLite
-// DB and journal, ReconcileOutbox attaches to the existing job with 0 duplicate
-// dispatches and 0 double task ownership, and stale fence write-backs fail CAS.
 func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 	ctx := context.Background()
 	clk := newManualClock(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
@@ -237,8 +222,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 	dbPath := filepath.Join(dir, "automation.db")
 	journalPath := filepath.Join(dir, "runner.jsonl")
 
-	// Phase 1: Initial daemon claims task into pending outbox; runner starts job
-	// and journals it, then daemon crashes BEFORE MarkOutboxDispatched.
 	store1, err := store.Open(ctx, store.OpenOptions{
 		Path:             dbPath,
 		DisableDiskGuard: true,
@@ -287,7 +270,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 			claim.Outbox.Status, claim.Task.FenceToken)
 	}
 
-	// Runner already received dispatch and wrote fsynced journal record before crash.
 	j1, err := journal.Open(journalPath)
 	if err != nil {
 		t.Fatalf("open journal1: %v", err)
@@ -304,7 +286,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 		t.Fatalf("journal1.Append: %v", err)
 	}
 
-	// Simulate abrupt daemon crash & restart by closing both handles.
 	if err := j1.Close(); err != nil {
 		t.Fatalf("close journal1: %v", err)
 	}
@@ -312,7 +293,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 		t.Fatalf("close store1: %v", err)
 	}
 
-	// Phase 2: Reopen exact same SQLite DB and runner journal on restarted daemon.
 	store2, err := store.Open(ctx, store.OpenOptions{
 		Path:             dbPath,
 		DisableDiskGuard: true,
@@ -358,7 +338,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 		t.Fatalf("expected 0 needs_dispatch, got %+v", rep.NeedsDispatch)
 	}
 
-	// Run a scheduling step to verify ZERO duplicate dispatches occur.
 	if _, _, err := eng2.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce after reconcile: %v", err)
 	}
@@ -366,7 +345,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 		t.Fatalf("duplicate dispatch detected: got %d dispatches, want 0", got)
 	}
 
-	// Verify single ownership: 1 attempt, 1 active lease, reconciled outbox, bound job_id.
 	taskAfter, err := store2.GetTask(ctx, "task-c2")
 	if err != nil {
 		t.Fatalf("GetTask after reconcile: %v", err)
@@ -390,7 +368,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 		t.Fatalf("expected outbox status=reconciled, got %s (err=%v)", obRow.Status, err)
 	}
 
-	// Verify strict fence_token CAS rejection on stale / invalid write-backs.
 	if _, err := eng2.ReportTaskVerifying(ctx, "task-c2", 0, "stale-0"); !errors.Is(
 		err, domain.ErrStaleFenceToken,
 	) {
@@ -402,7 +379,6 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 		t.Fatalf("expected ErrStaleFenceToken for fence=99, got %v", err)
 	}
 
-	// Increment fence via CAS (simulating superseding owner) and verify old fence=1 fails.
 	verifying := domain.TaskVerifying
 	upgraded, err := store2.UpdateTaskWithFence(ctx, store.TaskFenceUpdate{
 		TaskID:         "task-c2",
@@ -419,18 +395,12 @@ func TestChaos2_DaemonCrashMidClaimOutboxReconcileAndFenceCAS(t *testing.T) {
 	) {
 		t.Fatalf("stale fence=1 write-back must fail CAS, got %v", err)
 	}
-	// Current fence=2 succeeds cleanly.
 	doneTask, err := eng2.ReportTaskSucceeded(ctx, "task-c2", 2, "valid-fence-2")
 	if err != nil || doneTask.State != domain.TaskSucceeded {
 		t.Fatalf("valid fence=2 write-back failed: state=%s err=%v", doneTask.State, err)
 	}
 }
 
-// TestChaos3_RunnerCrashAndPIDReuseGuard verifies ADE §7.1 & §12.2:
-// Journal records (job_id, operation_id, fence_token, pid, process_start_time).
-// When the runner crashes and the OS reuses the exact same PID for an unrelated
-// process with a different start_time, both scheduler and journal reconcilers
-// refuse false PID claims and never misidentify the unrelated process.
 func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 	ctx := context.Background()
 	clk := newManualClock(time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC))
@@ -487,7 +457,6 @@ func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 		t.Fatalf("ClaimTask: %v", err)
 	}
 
-	// Write valid running record, then append a torn trailing crash line.
 	j1, err := journal.Open(journalPath)
 	if err != nil {
 		t.Fatalf("open journal1: %v", err)
@@ -511,7 +480,6 @@ func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 		t.Fatalf("journal1.Close: %v", err)
 	}
 
-	// Simulate runner mid-write crash by appending a half-written JSON tail.
 	f, err := os.OpenFile(journalPath, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatalf("open journal for torn tail: %v", err)
@@ -522,7 +490,6 @@ func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 	}
 	_ = f.Close()
 
-	// Reopen journal: torn tail must be cleanly truncated while preserving the valid record.
 	j2, err := journal.Open(journalPath)
 	if err != nil {
 		t.Fatalf("reopen journal2 after torn tail: %v", err)
@@ -532,7 +499,6 @@ func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 		t.Fatal("expected torn trailing crash bytes to be truncated on replay")
 	}
 
-	// OS reused exact same PID 7777 with a DIFFERENT ProcessStartTime!
 	pidReusedInspector := journal.ProcessInspectorFunc(
 		func(_ context.Context, pid int) (runner.ProcessIdentity, bool, error) {
 			if pid == reusedPID {
@@ -545,14 +511,12 @@ func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 		},
 	)
 
-	// Verify direct identity equality rejects PID-only match.
 	origID := runner.ProcessIdentity{PID: reusedPID, StartTime: originalStartTime}
 	newID := runner.ProcessIdentity{PID: reusedPID, StartTime: unrelatedStartTime}
 	if origID.Same(newID) {
 		t.Fatal("ProcessIdentity.Same must reject matching PID with differing StartTime")
 	}
 
-	// 1. Scheduler outbox reconciliation MUST refuse false PID claim and freeze leases.
 	eng := scheduler.NewEngine(schedStore, scheduler.EngineConfig{
 		OwnerID:   "neowarpd-c3-restarted",
 		Clock:     clk.Now,
@@ -587,7 +551,6 @@ func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 		}
 	}
 
-	// 2. Runner journal reconciliation MUST classify the job as JobLost & PIDReused.
 	jRep, err := j2.Reconcile(ctx, pidReusedInspector)
 	if err != nil {
 		t.Fatalf("journal.Reconcile: %v", err)
@@ -603,11 +566,6 @@ func TestChaos3_RunnerCrashAndPIDReuseGuard(t *testing.T) {
 	}
 }
 
-// TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease verifies ADE §7.1 & §7.2:
-// Task A acquires an exclusive physical GPU lease (gpu:nvml:...); cancel times
-// out without confirmed exit -> enters outcome_unknown and freezes the GPU lease
-// in both store.Store and broker.Broker. Task B requesting the same GPU UUID is
-// strictly blocked/rejected until explicit reconciled release!
 func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 	ctx := context.Background()
 	clk := newManualClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
@@ -674,7 +632,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("CreateTask A: %v", err)
 	}
 
-	// Step scheduler to claim & dispatch Task A onto gpuResID.
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce claim A: %v", err)
 	}
@@ -683,7 +640,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected task A running, got state=%s err=%v", taskA.State, err)
 	}
 
-	// Acquire corresponding physical GPU lease in broker.Broker.
 	leaseA, err := brk.Acquire(ctx, broker.LeaseAcquireRequest{
 		ResourceID:       gpuResID,
 		RunID:            "run-a",
@@ -697,7 +653,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("broker.Acquire A: %v", err)
 	}
 
-	// Initiate cancel on Task A; runner ignores both Stop and Kill.
 	if _, err := eng.CancelTask(ctx, taskA.TaskID); err != nil {
 		t.Fatalf("CancelTask A: %v", err)
 	}
@@ -705,7 +660,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected 1 graceful stop signal, got %d", canceller.stopCount.Load())
 	}
 
-	// Advance past CancelGraceTimeout -> escalates to forceful Kill.
 	clk.Advance(6 * time.Second)
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce cancel grace timeout: %v", err)
@@ -714,7 +668,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected 1 kill escalation signal, got %d", canceller.killCount.Load())
 	}
 
-	// Advance past CancelKillTimeout without confirmed exit -> outcome_unknown + frozen leases!
 	clk.Advance(6 * time.Second)
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce cancel kill timeout: %v", err)
@@ -728,13 +681,11 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected task A in outcome_unknown, got %s", taskA.State)
 	}
 
-	// Verify SQLite GPU lease is frozen.
 	gpuLeases, err := sqlStore.ListLeases(ctx, store.LeaseFilter{ResourceID: gpuResID})
 	if err != nil || len(gpuLeases) != 1 || gpuLeases[0].State != store.LeaseFrozen {
 		t.Fatalf("expected 1 frozen SQLite GPU lease, got %+v (err=%v)", gpuLeases, err)
 	}
 
-	// Freeze broker GPU lease on outcome_unknown.
 	frozenBrokerLease, err := brk.FreezeOnOutcomeUnknown(ctx, broker.LeaseFreezeRequest{
 		LeaseID:    leaseA.LeaseID,
 		FenceToken: leaseA.FenceToken,
@@ -744,7 +695,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("FreezeOnOutcomeUnknown failed: lease=%+v err=%v", frozenBrokerLease, err)
 	}
 
-	// Advance clock far past TTL (2 hours): frozen lease MUST NEVER auto-expire!
 	clk.Advance(2 * time.Hour)
 	if reaped := brk.ReapExpired(); reaped != 0 {
 		t.Fatalf("frozen broker lease must never expire, reaped=%d", reaped)
@@ -753,7 +703,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("frozen SQLite lease must never expire, expired=%d err=%v", expired, err)
 	}
 
-	// Create Task B requesting the EXACT same physical GPU UUID.
 	taskB, err := eng.CreateTask(ctx, domain.Task{
 		TaskID:      "task-b",
 		GoalID:      "goal-c4",
@@ -767,7 +716,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("CreateTask B: %v", err)
 	}
 
-	// 1. Direct SQLite ClaimTaskTx for Task B must reject with ErrLeaseConflict.
 	if _, err := sqlStore.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:     taskB.TaskID,
 		LeaseOwner: "neowarpd-c4",
@@ -779,7 +727,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected store.ErrLeaseConflict for Task B on frozen GPU, got %v", err)
 	}
 
-	// 2. Scheduler StepOnce parks Task B in waiting_resource (zero dispatch!).
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce with frozen GPU: %v", err)
 	}
@@ -791,7 +738,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected Task B parked in waiting_resource, got %s", taskB.State)
 	}
 
-	// 3. Broker TryAcquire & blocking Acquire both block Task B on frozen GPU.
 	if _, err := brk.TryAcquire(broker.LeaseAcquireRequest{
 		ResourceID:       gpuResID,
 		RunID:            "run-b",
@@ -819,7 +765,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected blocking Acquire on frozen GPU to timeout, got %v", acqErr)
 	}
 
-	// 4. Unreconciled release MUST be rejected with ErrReconciliationRequired.
 	if err := brk.Release(ctx, broker.LeaseReleaseRequest{
 		LeaseID:    leaseA.LeaseID,
 		FenceToken: leaseA.FenceToken,
@@ -828,7 +773,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("expected ErrReconciliationRequired, got %v", err)
 	}
 
-	// 5. Explicit reconciled release unblocks Task B in both store & broker!
 	if err := brk.ReconcileAndRelease(
 		ctx, leaseA.LeaseID, leaseA.FenceToken, "verified GPU VRAM empty via nvml",
 	); err != nil {
@@ -843,7 +787,6 @@ func TestChaos4_CancelTimeoutOutcomeUnknownFreezesGPULease(t *testing.T) {
 		t.Fatalf("ConfirmTaskCancelled: %v", err)
 	}
 
-	// Advance past ResourceWaitBackoff so Task B wakes up and claims GPU cleanly.
 	clk.Advance(2 * time.Second)
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce wakeup Task B: %v", err)

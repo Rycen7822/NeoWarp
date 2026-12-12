@@ -119,7 +119,6 @@ func trimUTF8Boundary(b []byte) []byte {
 	if len(b) == 0 || utf8.Valid(b) {
 		return b
 	}
-	// Back off at most 3 bytes if slicing at maxBytes split a multi-byte UTF-8 rune.
 	limit := min(3, len(b))
 	for i := 1; i <= limit; i++ {
 		if utf8.Valid(b[:len(b)-i]) {

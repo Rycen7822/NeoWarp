@@ -1,15 +1,5 @@
 package extensions
 
-// sharedHostRunnerJS is the embedded ESM multiplexer executed inside a shared
-// Node.js host group process (ADE §5.2). Only trusted built-in lightweight
-// plugins (isolation="shared", long_lived_connections=false,
-// spawns_subprocesses=false, sse=false, mcp=false) are loaded into this runner.
-//
-// Protocol:
-//   - stdout carries strictly newline-delimited JSON-RPC 2.0 frames.
-//   - stderr carries structured diagnostic logs.
-//   - Reverse plugin -> host RPC calls are wrapped with pluginId via
-//     "host.shared.proxy" so Go's CapabilityProxy enforces per-plugin manifests.
 const sharedHostRunnerJS = `import { pathToFileURL } from "node:url";
 
 const JSONRPC = "2.0";

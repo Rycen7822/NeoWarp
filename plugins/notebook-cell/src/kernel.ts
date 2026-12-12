@@ -143,7 +143,6 @@ export const spawnIsolatedNodeKernel: KernelLauncher = async (
           }
         }
       } catch {
-        // Ignore malformed non-protocol line from child.
       }
     }
   });

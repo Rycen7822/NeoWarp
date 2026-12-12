@@ -201,7 +201,6 @@ func TestBasicTerminalStartupZeroOverhead(t *testing.T) {
 	}
 	defer func() { _ = sh.Close() }()
 
-	// Render basic terminal shell frame to ensure rendering does not trigger any optional module.
 	tt := ui.NewTester(sh.View, 1280, 720)
 	tt.Frame()
 	assertReactiveClean(t, tt)
@@ -262,7 +261,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	const pluginID = "thirdparty.ade.live"
 	writeADETestPlugin(t, pluginDir, pluginID)
 
-	// Prepare a local PDF fixture inside workspaceRoot.
 	pdfBytes, pdfDigest := buildTestPDF(
 		"NeoWarp ADE Evaluation",
 		"NeoWarp Team",
@@ -323,12 +321,10 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	tt := ui.NewTester(sh.View, 1440, 860)
 	tt.Frame()
 
-	// Verify baseline before any activation.
 	if d := sh.ADEDiagnostics(); !d.BasicModeClean || d.OptionalProcesses != 0 {
 		t.Fatalf("expected clean baseline before activation, got %+v", d)
 	}
 
-	// (a) P4 native Chart rendered through P2 DeclarativeHost (0 WebView, 0 hardcoded RGB).
 	dh := sh.OpenDeclarativePane()
 	if dh.Registry().ChartRenderer() == nil {
 		t.Fatal("DeclarativeHost must register the P4 native ChartRenderer hook")
@@ -373,7 +369,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("unexpected P4 chart layout: lines=%d hitTargets=%d", len(layout.Lines), len(layout.HitTargets))
 	}
 
-	// Also attach a live Markdown stream so we verify ClearStreams() resets it on teardown.
 	mdPayload, _ := json.Marshal(viewsv1.MarkdownSpec{
 		Content:  "# Live Report\n",
 		StreamID: "stream-ade-1",
@@ -401,7 +396,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("DeclarativeStreams = %d, want 1", d.DeclarativeStreams)
 	}
 
-	// (b) Approvals Panel Approve / Deny flow bound to policy.Engine.
 	eng, err := ade.PolicyEngine()
 	if err != nil {
 		t.Fatalf("PolicyEngine: %v", err)
@@ -448,8 +442,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("Approvals pending = %d, want 2", got)
 	}
 
-	// Click Approve on req-l2-push through the live native Approvals Panel UI,
-	// then click Deny on the remaining req-l3-merge item.
 	ade.ApprovalsState().SelectRequest("req-l2-push")
 	tt.Frame()
 	if err := tt.Click("Approve"); err != nil {
@@ -472,7 +464,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("ApprovalsPanel ActiveGrants = %d, want 1", got)
 	}
 
-	// (c) Research Workbench 10k-row lazy activation.
 	rwb := sh.OpenResearchWorkbench()
 	if rwb == nil || !rwb.Active() {
 		t.Fatal("expected ResearchWorkbench active after OpenResearchWorkbench")
@@ -512,7 +503,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("expected ResearchActive=true, got %+v", d)
 	}
 
-	// (d) PDF safe inspection + explicit system-reader handoff.
 	if ade.PDFService() != nil {
 		t.Fatal("PDFService must remain nil before first PDF inspection")
 	}
@@ -561,7 +551,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("expected PDFActive=true PDFActiveDocuments=1, got %+v", d)
 	}
 
-	// (e) Live local Node plugin activation via ExtensionHost + latency <= 1000ms.
 	if _, err := ade.RegisterPluginDir(pluginDir, extensions.OriginThirdParty); err != nil {
 		t.Fatalf("RegisterPluginDir: %v", err)
 	}
@@ -592,7 +581,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("expected 1 live Node proc and 1 runtime ref, got %+v", d)
 	}
 
-	// (f) On-demand neowarpd IPC client connection over real local IPC transport.
 	ipcEp, err := ipc.DefaultEndpoint(dataDir)
 	if err != nil {
 		t.Fatalf("ipc.DefaultEndpoint: %v", err)
@@ -628,7 +616,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 
-	// STRICT TEARDOWN / RETURN-TO-BASELINE: DeactivateAllOptional.
 	if err := sh.DeactivateAllOptional(ctx); err != nil {
 		t.Fatalf("DeactivateAllOptional: %v", err)
 	}
@@ -688,7 +675,6 @@ func TestDeclarativeHostRejectedChartUpdatesLeaveStateUntouched(t *testing.T) {
 		return raw
 	}
 
-	// Apply valid rev 1 then valid patch rev 2.
 	if err := dh.ApplyEnvelope(viewsv1.ViewEnvelope{
 		APIVersion: viewsv1.APIVersion,
 		ViewID:     "c1",
@@ -735,7 +721,6 @@ func TestDeclarativeHostRejectedChartUpdatesLeaveStateUntouched(t *testing.T) {
 	}
 	assertChartRev2Intact("baseline rev 2")
 
-	// 1. Stale optimistic BaseRevision (1 != current 2) with conflicting Revision=2.
 	err := dh.ApplyPatch(viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "c1",
@@ -752,7 +737,6 @@ func TestDeclarativeHostRejectedChartUpdatesLeaveStateUntouched(t *testing.T) {
 	}
 	assertChartRev2Intact("after stale patch")
 
-	// 2. Mismatched ViewID patch.
 	if err := dh.ApplyPatch(viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "other-view",
@@ -767,7 +751,6 @@ func TestDeclarativeHostRejectedChartUpdatesLeaveStateUntouched(t *testing.T) {
 	}
 	assertChartRev2Intact("after mismatched ViewID patch")
 
-	// 3. Frozen controller rejects even valid-revision patches without mutating chart.
 	dh.Controller().MarkCrashed("plugin crashed")
 	if err := dh.ApplyPatch(viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
@@ -783,7 +766,6 @@ func TestDeclarativeHostRejectedChartUpdatesLeaveStateUntouched(t *testing.T) {
 	}
 	assertChartRev2Intact("after frozen patch")
 
-	// 4. Invalid ChartSpec envelope rejected without mutating chart.
 	if err := dh.ApplyEnvelope(viewsv1.ViewEnvelope{
 		APIVersion: viewsv1.APIVersion,
 		ViewID:     "c1",
@@ -871,8 +853,6 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 	ctx := context.Background()
 	dataDir := t.TempDir()
 
-	// 1. In-flight ConnectDaemon raced with DeactivateAllOptional must close the
-	// racing client and leave DaemonConnected == false, BasicModeClean == true.
 	dialEntered := make(chan struct{})
 	releaseDial := make(chan struct{})
 	racingConn := newFakeIPCConn(nil)
@@ -913,8 +893,6 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 		t.Fatalf("expected DaemonConnected=false BasicModeClean=true after race, got %+v", d)
 	}
 
-	// 2. In-flight ActivatePlugin (delayed Node activate handshake) raced with
-	// DeactivateAllOptional must release the racing lease and reap all Node procs.
 	pluginDir := filepath.Join(t.TempDir(), "slow-plugin")
 	const slowID = "thirdparty.ade.slow"
 	writeADETestPlugin(t, pluginDir, slowID)
@@ -946,7 +924,6 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 		actErrCh <- aerr
 	}()
 
-	// Wait until Node host process is spawned and mid-activation, then deactivate.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if adeSlow.ExtensionHost().SpawnCount() > 0 {
@@ -961,17 +938,11 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 	if actErr != nil && !errors.Is(actErr, ErrDeactivated) && !errors.Is(actErr, extensions.ErrPluginDisabled) {
 		t.Logf("concurrent ActivatePlugin returned: %v", actErr)
 	}
-	// If the plugin finished activating right before DeactivateAllOptional grabbed
-	// the lock, DeactivateAllOptional tore it down; if it finished after,
-	// deactivateGen rejected and released the lease immediately. Either way: 0 procs.
 	if d := adeSlow.Diagnostics(); d.LiveNodeProcesses != 0 || d.ActiveRuntimeRefs != 0 ||
 		d.OptionalProcesses != 0 || !d.BasicModeClean {
 		t.Fatalf("expected 0 live Node procs and BasicModeClean=true after race, got %+v", d)
 	}
 
-	// 3. Shell.DeactivateAllOptional must reset inspector away from PaneResearch
-	// even when a partial teardown error occurs, so the next frame does not
-	// re-open ResearchWorkbench.
 	closeBoom := errors.New("simulated daemon disconnect close failure")
 	errConn := newFakeIPCConn(closeBoom)
 	sh, err := NewShell(ShellConfig{

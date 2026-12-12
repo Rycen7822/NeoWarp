@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-// This file freezes the P1b workspace contracts shared by the Files, Preview,
-// Git Review, LSP, and runner lines. Implementations live in sub-packages
-// (internal/workspace/git, internal/workspace/lsp, ...) or in internal/runner.
-
 // HostKind names the execution domain a workspace belongs to. Windows and Linux
 // paths never mix: a WSL or remote workspace is always addressed with Linux paths.
 type HostKind string
@@ -64,7 +60,7 @@ func (h Host) Validate() error {
 	return nil
 }
 
-// Workspace is the persisted, host-scoped workspace identity (ADE §6).
+// Workspace is the persisted, host-scoped workspace identity.
 type Workspace struct {
 	ID   WorkspaceID `json:"workspace_id"`
 	Host Host        `json:"host"`

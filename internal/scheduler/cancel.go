@@ -22,7 +22,7 @@ const (
 	cancelStageKill
 )
 
-// CancelTask applies full-state cancellation according to ADE §7.1:
+// CancelTask applies full-state cancellation according to:
 //   - queued / waiting_resource / retry_wait: atomic transition -> cancelled.
 //   - blocked: blocked -> queued -> cancelled.
 //   - running / verifying / waiting_input / outcome_unknown: transition ->
@@ -135,7 +135,6 @@ func (e *Engine) ConfirmTaskCancelled(ctx context.Context, taskID string, fenceT
 func (e *Engine) handleCancelTimeout(ctx context.Context, task domain.Task, now time.Time) error {
 	stage := e.getCancelStage(task.TaskID)
 	if stage != cancelStageKill {
-		// Escalate from graceful stop to forceful kill and arm final deadline.
 		e.setCancelStage(task.TaskID, cancelStageKill)
 		killDeadline := now.Add(e.cfg.CancelKillTimeout)
 		if _, err := e.store.TransitionTask(ctx, TransitionRequest{
@@ -152,7 +151,6 @@ func (e *Engine) handleCancelTimeout(ctx context.Context, task domain.Task, now 
 		return nil
 	}
 
-	// Kill timeout expired without confirmed exit -> outcome_unknown + frozen leases!
 	e.clearCancelStage(task.TaskID)
 	_, err := e.store.TransitionTask(ctx, TransitionRequest{
 		TaskID:       task.TaskID,

@@ -121,7 +121,6 @@ func runCheck(cfg Config, stdout io.Writer) error {
 		return err
 	}
 
-	// Strictly non-mutating headless smoke checks (zero dirs or DB files created).
 	if _, err := redact.NewPipeline(redact.Config{}); err != nil {
 		return fmt.Errorf("redaction pipeline check: %w", err)
 	}

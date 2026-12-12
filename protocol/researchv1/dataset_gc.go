@@ -284,7 +284,6 @@ func PlanCheckpointGC(policy CheckpointGCPolicy, records []CheckpointRecord) (Ch
 
 	keep := make(map[string]struct{})
 
-	// 1. Protect pinned checkpoints if policy allows.
 	if policy.ProtectPinned {
 		for _, rec := range records {
 			if rec.Pinned {
@@ -293,7 +292,6 @@ func PlanCheckpointGC(policy CheckpointGCPolicy, records []CheckpointRecord) (Ch
 		}
 	}
 
-	// 2. Protect last-K checkpoints by Step (tie-break CreatedAt, then ID).
 	byRecency := append([]CheckpointRecord(nil), records...)
 	sort.Slice(byRecency, func(i, j int) bool {
 		if byRecency[i].Step != byRecency[j].Step {
@@ -308,7 +306,6 @@ func PlanCheckpointGC(policy CheckpointGCPolicy, records []CheckpointRecord) (Ch
 		keep[byRecency[i].CheckpointID] = struct{}{}
 	}
 
-	// 3. Protect best-K checkpoints among those with a finite MetricValue.
 	var scored []CheckpointRecord
 	for _, rec := range records {
 		if rec.MetricValue != nil {

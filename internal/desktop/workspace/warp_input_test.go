@@ -86,8 +86,6 @@ func TestWarpInputDockSubmitHistoryCompletionAndRemount(t *testing.T) {
 		return conn.written.String()
 	}
 
-	// Regression guard: before OSC 133 PromptCount > 0, SubmitCommand must NOT
-	// emit NW_V1 framing (avoids leaking protocol into unbootstrapped shells).
 	if !ws.SubmitCommand(paneID, "echo raw_first") {
 		t.Fatal("SubmitCommand returned false")
 	}
@@ -99,7 +97,6 @@ func TestWarpInputDockSubmitHistoryCompletionAndRemount(t *testing.T) {
 		t.Fatalf("unbootstrapped submit = %q, want plain command without NW_V1", rawWritten)
 	}
 
-	// Once OSC 133 confirms pwsh.ps1 loaded, SubmitCommand uses ASCII Base64 framing.
 	ws.HandleOSC133(paneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
 	tt.Frame()
 	if !ws.SubmitCommand(paneID, "echo 中文") {
@@ -114,7 +111,6 @@ func TestWarpInputDockSubmitHistoryCompletionAndRemount(t *testing.T) {
 		t.Fatalf("framed submit = %q, want %q", framed, wantFramed)
 	}
 
-	// Up/Down history preserves draft; Tab completes CJK subdirectory.
 	ed := ws.PaneInputEditor(paneID)
 	ed.Buffer.Set("draft_text")
 	st := ws.inputStateFor(paneID)
@@ -129,8 +125,6 @@ func TestWarpInputDockSubmitHistoryCompletionAndRemount(t *testing.T) {
 		t.Fatalf("completeCommandPath = (%q, %v), want CJK dir", completed, ok)
 	}
 
-	// InputModeShell hides the dock and lets terminal paste pass through;
-	// InputModeWarp intercepts terminal paste (keyed by session ID) into the bottom Warp editor.
 	ed.Buffer.Set("")
 	sessID := paneID
 	if sess := ws.SessionForPane(paneID); sess != nil {
@@ -158,8 +152,6 @@ func TestWarpInputDockSubmitHistoryCompletionAndRemount(t *testing.T) {
 		t.Fatal("Warp input dock must reappear in InputModeWarp")
 	}
 
-	// Regression: remounting Workspace.View() on the same *ui.Context must NOT
-	// clear w.uiCtx via old OnCleanup CompareAndSwap; OSC 7 updates must still fire.
 	remountSig.Set(1)
 	tt.Frame()
 	beforeHits := metaHits

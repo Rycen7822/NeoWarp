@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
@@ -119,9 +120,11 @@ func newHostSession(
 		}
 		pid := pc.Pid()
 		if pid > 0 {
-			// Assign the PTY child to this session's independent Job Object / PGID.
-			// Ignore assignment error only if the short-lived process already exited.
-			_ = job.AssignProcess(pid)
+			if err := job.AssignProcess(pid); err != nil && procutil.IsProcessAlive(pid) {
+				_ = pc.Close()
+				_ = job.Close()
+				return nil, err
+			}
 			hs.identity = resolveProcessIdentity(ctx, inspector, pid, hs.startedAt)
 		}
 		pc.startWatch()
@@ -130,8 +133,6 @@ func newHostSession(
 		conn = pc
 	}
 
-	// Capture immutable process identity before starting core.Session I/O loops
-	// so fast-exiting children never race with newHostSession returning.
 	identity := hs.identity
 
 	coreSess, err := core.NewSession(core.SessionOptions{
@@ -372,11 +373,6 @@ func (s *HostSession) Close() error {
 	return coreErr
 }
 
-// resolveProcessIdentity queries the OS for the spawned child's exact
-// ProcessIdentity (preserving exact OS StartTime for live PID-reuse checks).
-// If a short-lived child exits before the OS query completes, it falls back
-// deterministically to the spawn timestamp so recorded JobRunning/JobExited
-// entries never lose ProcessStartTime.
 func resolveProcessIdentity(
 	ctx context.Context,
 	inspector journal.ProcessInspector,

@@ -1,7 +1,6 @@
 package i18n
 
 var catalogEN = map[Key]string{
-	// Common & application chrome.
 	KeyAppName:       "NeoWarp",
 	KeyCommonOK:      "OK",
 	KeyCommonCancel:  "Cancel",
@@ -26,7 +25,6 @@ var catalogEN = map[Key]string{
 	KeyCommonYes:     "Yes",
 	KeyCommonNo:      "No",
 
-	// Tabs & session status.
 	KeyTabsNew:         "New Tab",
 	KeyTabsClose:       "Close Tab",
 	KeyTabsCloseOthers: "Close Other Tabs",
@@ -42,7 +40,6 @@ var catalogEN = map[Key]string{
 	KeyTabsRunning:     "Running",
 	KeyTabsExited:      "Exited",
 
-	// Splits & panes.
 	KeySplitsHorizontal:          "Split Down",
 	KeySplitsVertical:            "Split Right",
 	KeySplitsClosePane:           "Close Pane",
@@ -53,7 +50,6 @@ var catalogEN = map[Key]string{
 	KeySplitsEqualize:            "Equalize Splits",
 	KeySplitsTerminalUnavailable: "Terminal unavailable",
 
-	// Terminal Find Bar.
 	KeyFindTitle:         "Find in Terminal",
 	KeyFindPlaceholder:   "Find in terminal...",
 	KeyFindPrevious:      "Previous Match",
@@ -65,7 +61,6 @@ var catalogEN = map[Key]string{
 	KeyFindCaseSensitive: "Match Case",
 	KeyFindRegex:         "Use Regular Expression",
 
-	// Command Palette.
 	KeyPaletteTitle:               "Command Palette",
 	KeyPalettePlaceholder:         "Type a command...",
 	KeyPaletteNoResults:           "No matching commands",
@@ -79,7 +74,6 @@ var catalogEN = map[Key]string{
 	KeyPaletteCategoryProjects:    "Projects",
 	KeyPaletteCategoryDiagnostics: "Diagnostics",
 
-	// Toolbelt & Rich Input.
 	KeyToolbeltRichInputTitle:       "Rich Input",
 	KeyToolbeltRichInputPlaceholder: "Compose multi-line command or prompt...",
 	KeyToolbeltSend:                 "Send",
@@ -89,7 +83,6 @@ var catalogEN = map[Key]string{
 	KeyToolbeltGitClean:             "Working tree clean",
 	KeyToolbeltShortcutHint:         "Press %s to toggle Rich Input",
 
-	// Settings sections & controls.
 	KeySettingsTitle:                    "Settings",
 	KeySettingsSectionGeneral:           "General",
 	KeySettingsSectionAppearance:        "Appearance",
@@ -115,7 +108,6 @@ var catalogEN = map[Key]string{
 	KeySettingsConfigUnsupportedVersion: "Settings schema version %d is newer than this build supports.",
 	KeySettingsSaved:                    "Settings saved",
 
-	// Independent UI & Terminal Fonts.
 	KeyFontsUIHeading:          "Interface Font",
 	KeyFontsUIFamily:           "UI Font Family",
 	KeyFontsUIFamilySystem:     "System Default",
@@ -130,7 +122,6 @@ var catalogEN = map[Key]string{
 	KeyFontsIndependentNote:    "UI and terminal fonts are configured independently.",
 	KeyFontsPreviewSample:      "0O1lI -> NeoWarp ADE 终端预览 1234567890",
 
-	// Theme Import Warnings.
 	KeyThemeImportTitle:                    "Import Theme",
 	KeyThemeImportSuccess:                  "Theme %q imported.",
 	KeyThemeImportUnsupportedBackgroundImg: "Background images are not supported yet and were ignored.",
@@ -140,7 +131,6 @@ var catalogEN = map[Key]string{
 	KeyThemeImportMissingColorsFallback:    "Some palette colors were missing; defaults filled in.",
 	KeyThemeImportCursorFallbackAccent:     "Cursor color was unset; using theme accent color.",
 
-	// Files & Right Preview.
 	KeyFilesTitle:             "Files",
 	KeyFilesEmpty:             "No files in directory",
 	KeyFilesOpenExternal:      "Open Externally",
@@ -154,7 +144,6 @@ var catalogEN = map[Key]string{
 	KeyFilesFilterPlaceholder: "Filter files...",
 	KeyFilesHiddenFiles:       "Show Hidden Files",
 
-	// Git Review.
 	KeyGitReviewTitle:     "Git Review",
 	KeyGitWorkingTreeView: "Working Tree",
 	KeyGitToolChangesView: "Tool Changes",
@@ -173,7 +162,6 @@ var catalogEN = map[Key]string{
 	KeyGitCopyPath:        "Copy Relative Path",
 	KeyGitOpenFile:        "Open File",
 
-	// Projects & Sessions.
 	KeyProjectsTitle:               "Projects",
 	KeyProjectsNewProject:          "Add Project",
 	KeyProjectsNewSession:          "New Session",
@@ -190,7 +178,6 @@ var catalogEN = map[Key]string{
 	KeyProjectsProviderLabel:       "Provider: %s",
 	KeyProjectsSessionAmbiguousErr: "Session identity is ambiguous; specify provider and session ID.",
 
-	// Diagnostics & Crash Reporting.
 	KeyDiagTitle:                 "Diagnostics",
 	KeyDiagCrashDir:              "Crash Reports Directory",
 	KeyDiagOpenCrashDir:          "Open Crash Folder",

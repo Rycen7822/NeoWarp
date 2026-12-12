@@ -177,14 +177,12 @@ func TestImport020AllProvidersHostsActivationsAndIdempotency(t *testing.T) {
 		s3.Activation.Kind != domain.ActivationConda || s3.Activation.Executable != "" {
 		t.Fatalf("claude session = %+v", s3)
 	}
-	// Verify legacy Pi repo-relative transcript cleanup (0.2.0 mod.rs:1001-1016).
 	s4 := p1.Sessions[1]
 	if s4.Provider != domain.ProviderPi || s4.Shell.Kind != domain.ShellFish ||
 		s4.Identity == nil || s4.Identity.ID != "short12" || s4.Identity.Transcript != "" {
 		t.Fatalf("pi legacy cleanup failed: %+v", s4)
 	}
 
-	// Verify source directory and source file are completely untouched.
 	srcEntries, err := os.ReadDir(srcDir)
 	if err != nil || len(srcEntries) != 1 || srcEntries[0].Name() != "project_sessions.json" {
 		t.Fatalf("source dir modified: entries=%v err=%v", srcEntries, err)
@@ -194,7 +192,6 @@ func TestImport020AllProvidersHostsActivationsAndIdempotency(t *testing.T) {
 		t.Fatalf("source file changed after import")
 	}
 
-	// Verify ADE isolated data dir has catalog.json, import_state.json, and raw snapshot.
 	snapBytes, err := os.ReadFile(filepath.Join(destDir, SourceCopyFileName))
 	if err != nil || !bytes.Equal(snapBytes, srcBytes) {
 		t.Fatalf("source copy mismatch: err=%v", err)
@@ -205,7 +202,6 @@ func TestImport020AllProvidersHostsActivationsAndIdempotency(t *testing.T) {
 		t.Fatalf("ImportState() = %+v, %v", st, err)
 	}
 
-	// Idempotent re-import: must skip and preserve ADE-side edits (e.g. pin toggle).
 	if _, err := store.ToggleSessionPin(p0.ID, s1.ID); err != nil {
 		t.Fatalf("ToggleSessionPin: %v", err)
 	}
@@ -225,7 +221,6 @@ func TestImport020AllProvidersHostsActivationsAndIdempotency(t *testing.T) {
 		t.Fatalf("idempotent re-import lost ADE-side pin toggle: %+v", got)
 	}
 
-	// Verify Store persistence of project pin and ShowHistory toggle.
 	if _, err := store.ToggleProjectPin(p1.ID); err != nil {
 		t.Fatalf("ToggleProjectPin: %v", err)
 	}
@@ -302,7 +297,6 @@ func TestImport020CorruptRejectionAndIsolation(t *testing.T) {
 		})
 	}
 
-	// Destination dir must never overlap source dir.
 	shared := t.TempDir()
 	src := filepath.Join(shared, "project_sessions.json")
 	if err := os.WriteFile(src, []byte(`{"manual_order":false,"projects":[]}`), 0o644); err != nil {
@@ -360,14 +354,12 @@ func TestFilterCatalog72hPinsActiveAndHistoryToggle(t *testing.T) {
 	if len(vis) != 2 {
 		t.Fatalf("visible projects = %d, want 2 (%+v)", len(vis), vis)
 	}
-	// Pinned project comes first even with stale timestamp.
 	if vis[0].Project.ID != "p-pinned-empty" || len(vis[0].Sessions) != 0 {
 		t.Fatalf("vis[0] = %+v", vis[0])
 	}
 	if vis[1].Project.ID != "p-mixed" || len(vis[1].Sessions) != 3 {
 		t.Fatalf("vis[1] = %+v", vis[1])
 	}
-	// Pinned session first, then recent/active/boundary.
 	if vis[1].Sessions[0].ID != "s-old-pinned" || vis[1].Sessions[1].ID != "s-boundary" || vis[1].Sessions[2].ID != "s-old-active" {
 		t.Fatalf("session order = %+v", vis[1].Sessions)
 	}
@@ -375,7 +367,6 @@ func TestFilterCatalog72hPinsActiveAndHistoryToggle(t *testing.T) {
 		t.Fatalf("HiddenSessionCount = %d, want 3", hidden)
 	}
 
-	// ShowHistory reveals all projects and stale sessions.
 	all := FilterCatalog(cat, FilterOptions{Now: now, ShowHistory: true, ActiveSessions: active})
 	if len(all) != 3 || len(all[1].Sessions) != 4 || len(all[2].Sessions) != 1 {
 		t.Fatalf("ShowHistory=true visible = %+v", all)
@@ -383,7 +374,6 @@ func TestFilterCatalog72hPinsActiveAndHistoryToggle(t *testing.T) {
 }
 
 func TestParseCommandAndExactResumeCommand(t *testing.T) {
-	// ParseCommand recognizes all 4 CLI providers + wrappers + PowerShell env assignments.
 	p1, ok := ParseCommand(`$env:CODEX_HOME='D:\codex'; & codex -m o3`, domain.ShellPowerShell)
 	if !ok || p1.Provider != domain.ProviderCodex || p1.Environment["CODEX_HOME"] != `D:\codex` || p1.Resuming {
 		t.Fatalf("powershell parse = %+v ok=%v", p1, ok)
@@ -399,7 +389,6 @@ func TestParseCommandAndExactResumeCommand(t *testing.T) {
 		t.Fatal("pi install must not be treated as a CLI agent session")
 	}
 
-	// BuildResumeCommand requires confirmed identity or explicit override.
 	unbound := domain.Session{
 		Provider: domain.ProviderCodex,
 		Shell:    domain.SavedShell{Program: "bash", Kind: domain.ShellBash},
@@ -409,7 +398,6 @@ func TestParseCommandAndExactResumeCommand(t *testing.T) {
 		t.Fatalf("unbound resume err=%v, want ErrUnconfirmedIdentity", err)
 	}
 
-	// Confirmed Codex resume preserves supported flags and strips initial prompt.
 	codexSess := unbound
 	codexSess.Identity = &domain.Identity{ID: "sess-xyz"}
 	codexSess.Command = `codex -m o3 --search "fix bug"`
@@ -421,7 +409,6 @@ func TestParseCommandAndExactResumeCommand(t *testing.T) {
 		t.Fatalf("codex resume = %q", gotCmd)
 	}
 
-	// Pi resume uses transcript path when available.
 	piSess := domain.Session{
 		Provider: domain.ProviderPi,
 		Shell:    domain.SavedShell{Program: "zsh", Kind: domain.ShellZsh},
@@ -433,7 +420,6 @@ func TestParseCommandAndExactResumeCommand(t *testing.T) {
 		t.Fatalf("pi resume = %q err=%v", gotPi, err)
 	}
 
-	// Launch script includes Venv / Conda activation cleanly.
 	proj := domain.Project{Host: domain.Host{Distro: "Ubuntu"}, Directory: "/home/me/app"}
 	piSess.Activation = domain.Activation{Kind: domain.ActivationVenv, Venv: "/home/me/app/.venv"}
 	script, err := BuildLaunchScript(proj, piSess, LaunchResume)

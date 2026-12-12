@@ -79,7 +79,6 @@ func TestPipelineEnvAndPatternRedactionAcrossSources(t *testing.T) {
 			res.Stats.BytesScanned != int64(len(payload)) || res.Stats.BytesRedacted == 0 {
 			t.Errorf("unexpected audit stats for %s: %+v", src, res.Stats)
 		}
-		// AuditStats JSON must never contain raw secret material.
 		statsJSON, err := json.Marshal(res.Stats)
 		if err != nil {
 			t.Fatalf("marshal stats: %v", err)
@@ -101,7 +100,6 @@ func TestUTF8SafetyAndCrashDumpBinaryBytes(t *testing.T) {
 		t.Fatalf("NewPipeline failed: %v", err)
 	}
 
-	// Multi-byte UTF-8 text surrounding secrets must stay completely intact and valid.
 	input := "日志前缀🚀" + utf8Secret + "结尾中文🎉 ghp_1234567890abcdefghijklmnop 🔥"
 	res, err := p.RedactString(context.Background(), SourceExperimentLog, input)
 	if err != nil {
@@ -117,9 +115,8 @@ func TestUTF8SafetyAndCrashDumpBinaryBytes(t *testing.T) {
 		t.Fatalf("secret leaked in UTF-8 text: %q", res.Text)
 	}
 
-	// Raw crash dump with invalid UTF-8 bytes adjacent to an API key.
 	rawCrash := append([]byte{0xff, 0xfe}, []byte("crash Authorization: Bearer secret_crash_tok_9999 ")...)
-	rawCrash = append(rawCrash, 0xc3, 0x28) // invalid 2-byte sequence
+	rawCrash = append(rawCrash, 0xc3, 0x28)
 	bRes, err := p.RedactBytes(context.Background(), SourceCrashDump, rawCrash)
 	if err != nil {
 		t.Fatalf("RedactBytes failed: %v", err)
@@ -165,20 +162,16 @@ func TestRedactEventFieldsAndValidation(t *testing.T) {
 		t.Fatalf("unexpected event audit stats: %+v", stats)
 	}
 
-	// Invalid source kind must fail.
 	if _, err := p.RedactString(context.Background(), SourceKind("unknown"), "hi"); !errors.Is(err, ErrInvalidSource) {
 		t.Fatalf("expected ErrInvalidSource, got %v", err)
 	}
 
-	// Invalid custom rule must fail.
 	if _, err := NewPipeline(Config{CustomRules: []PatternRule{{Name: ""}}}); !errors.Is(err, ErrInvalidPatternRule) {
 		t.Fatalf("expected ErrInvalidPatternRule, got %v", err)
 	}
 }
 
 func TestSecurityAuditRegressionsRedaction(t *testing.T) {
-	// Regression #5a: partial Phase-1 env match suffix must NOT cause Phase-2 to skip
-	// redacting the remaining plaintext secret in Cookie or Authorization headers.
 	p, err := NewPipeline(Config{
 		InjectedEnv: map[string]string{"PARTIAL_TOKEN": "suffix_9999"},
 	})
@@ -196,7 +189,6 @@ func TestSecurityAuditRegressionsRedaction(t *testing.T) {
 		}
 	}
 
-	// Regression #5b: JSON payloads with quoted keys and values must be redacted.
 	jsonPayload := `{"password": "prod_password_9999", "Authorization": "Bearer json_bearer_tok_9999", ` +
 		`"x-api-key": "json_api_key_9999", "Cookie": "sid=json_cookie_9999"}`
 	jRes, err := p.RedactString(context.Background(), SourceEvent, jsonPayload)
@@ -209,7 +201,6 @@ func TestSecurityAuditRegressionsRedaction(t *testing.T) {
 		}
 	}
 
-	// Regression #5c: non-HTTP DSN credentials (postgres, redis with empty user, mongodb+srv, amqp).
 	dsnPayload := strings.Join([]string{
 		"postgres://dbuser:pg_secret_123@db.internal:5432/prod",
 		"redis://:redis_secret_456@127.0.0.1:6379/0",

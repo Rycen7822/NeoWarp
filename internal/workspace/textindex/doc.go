@@ -1,6 +1,6 @@
 // Package textindex implements an on-demand, per-workspace rebuildable
 // inverted trigram text index persisted under a workspace cache directory
-// (ADE §7.4).
+// .
 //
 // Design guarantees:
 //   - Zero background daemon and zero persistent watcher goroutines.

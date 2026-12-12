@@ -139,7 +139,6 @@ func TestVirtualized10000EntryTreeWindowingAndRender(t *testing.T) {
 		t.Fatalf("VisibleCount = %d, want %d", got, totalEntries)
 	}
 
-	// Top window: viewport 480px, rowHeight 24px -> 20 visible + 4 overscan = 24 rows.
 	topWin := model.VisibleWindow(0, 480, 24, 4)
 	if topWin.Start != 0 || topWin.End != 24 || len(topWin.Rows) != 24 {
 		t.Fatalf("top window = [%d,%d) len=%d, want [0,24) len=24", topWin.Start, topWin.End, len(topWin.Rows))
@@ -148,7 +147,6 @@ func TestVirtualized10000EntryTreeWindowingAndRender(t *testing.T) {
 		t.Fatalf("TotalHeight = %v, want %v", topWin.TotalHeight, float32(totalEntries)*24)
 	}
 
-	// Middle window around row 5000 (scrollY = 5000 * 24 = 120000).
 	midWin := model.VisibleWindow(5000*24, 480, 24, 4)
 	if midWin.Start != 4996 || midWin.End != 5024 || len(midWin.Rows) != 28 {
 		t.Fatalf("mid window = [%d,%d) len=%d, want [4996,5024) len=28", midWin.Start, midWin.End, len(midWin.Rows))
@@ -160,14 +158,11 @@ func TestVirtualized10000EntryTreeWindowingAndRender(t *testing.T) {
 		t.Fatalf("mid first row = %q, want file_04996.go", midWin.Rows[0].Name)
 	}
 
-	// Bottom window clamps cleanly to totalEntries.
 	botWin := model.VisibleWindow(9995*24, 480, 24, 4)
 	if botWin.End != totalEntries || botWin.Start != 9991 {
 		t.Fatalf("bottom window = [%d,%d), want [9991,10000)", botWin.Start, botWin.End)
 	}
 
-	// Render the 10,000-entry tree inside MyGo headless Tester (320x480):
-	// MyGo's virtualized ui.List MUST mount only the visible rows + overscan, NOT 10,000 rows!
 	var mountedCount atomic.Int64
 	tokens := testTokens()
 	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
@@ -192,7 +187,6 @@ func TestVirtualized10000EntryTreeWindowingAndRender(t *testing.T) {
 		t.Fatalf("mounted rows for 10,000-entry tree = %d, want bounded viewport slice in (0, 60]", got)
 	}
 
-	// Verify 34px PanelHeader height from LayoutRuler.
 	headerRect, found := tt.Find("Files header")
 	if !found {
 		t.Fatal("Files header not found in rendered tree")
@@ -203,7 +197,6 @@ func TestVirtualized10000EntryTreeWindowingAndRender(t *testing.T) {
 }
 
 func TestOSC7CWDRootAndSelectionSyncLocalAndWSL(t *testing.T) {
-	// Local filesystem test with real temp directory tree.
 	tmp := t.TempDir()
 	subDir := filepath.Join(tmp, "pkg", "alpha")
 	otherDir := t.TempDir()
@@ -226,7 +219,6 @@ func TestOSC7CWDRootAndSelectionSyncLocalAndWSL(t *testing.T) {
 		t.Fatalf("SetRoot: %v", err)
 	}
 
-	// OSC 7 inside root -> expands ancestors ("pkg") and selects "pkg/alpha".
 	res, err := m.SyncFromOSC7(context.Background(), terminal.OSC7Event{Path: subDir})
 	if err != nil {
 		t.Fatalf("SyncFromOSC7 inside: %v", err)
@@ -238,7 +230,6 @@ func TestOSC7CWDRootAndSelectionSyncLocalAndWSL(t *testing.T) {
 		t.Fatalf("SelectedPath = %q, want pkg/alpha", m.SelectedPath())
 	}
 
-	// OSC 7 outside root -> re-roots tree to otherDir.
 	res2, err := m.SyncFromOSC7(context.Background(), terminal.OSC7Event{Path: otherDir})
 	if err != nil {
 		t.Fatalf("SyncFromOSC7 outside: %v", err)
@@ -251,7 +242,6 @@ func TestOSC7CWDRootAndSelectionSyncLocalAndWSL(t *testing.T) {
 		t.Fatalf("rows after reroot = %+v, want [other.txt]", rows)
 	}
 
-	// WSL host: accepts Linux path, UNC path, and extended UNC path for same distro.
 	wslTree := map[string][]DirEntry{
 		"/home/dev/repo":     {{Name: "cmd", IsDir: true}, {Name: "README.md"}},
 		"/home/dev/repo/cmd": {{Name: "neowarp", IsDir: true}},
@@ -369,7 +359,6 @@ func TestIncrementalRefreshFromFileWatcherOnlyTouchesDirtyDirs(t *testing.T) {
 	if err := model.SetRoot(context.Background(), "/repo"); err != nil {
 		t.Fatalf("SetRoot: %v", err)
 	}
-	// Expand src and docs, leave vendor collapsed/unloaded.
 	if err := model.SetExpanded(context.Background(), "src", true); err != nil {
 		t.Fatalf("expand src: %v", err)
 	}
@@ -382,12 +371,10 @@ func TestIncrementalRefreshFromFileWatcherOnlyTouchesDirtyDirs(t *testing.T) {
 	fsState["/repo/src"] = append(fsState["/repo/src"], DirEntry{Name: "b.go"})
 	readMu.Unlock()
 
-	// Drain earlier notifications.
 	for len(changedCh) > 0 {
 		<-changedCh
 	}
 
-	// Deliver incremental event affecting src/b.go and collapsed vendor/ignored.go.
 	watcher.subs[0].Push(workspace.FileChanges{
 		Paths: []string{"src/b.go", "vendor/ignored.go"},
 	})
@@ -429,7 +416,6 @@ func TestIncrementalRefreshFromFileWatcherOnlyTouchesDirtyDirs(t *testing.T) {
 		t.Fatalf("stats = %+v, want 1 incremental / 0 full", stats)
 	}
 
-	// Closing model must close active subscription cleanly.
 	if err := model.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -482,7 +468,6 @@ func TestCopyPathHonorsPathMapperClipboardForm(t *testing.T) {
 		t.Fatalf("PathMapper.ClipboardForm called %d times, want 1", len(spy.clipboardCalls))
 	}
 
-	// Repo-relative paths and file:// URIs must remain untouched per BITTER_LESSON.md.
 	rel, err := m.CopyRelativePath("src/main.go")
 	if err != nil {
 		t.Fatalf("CopyRelativePath: %v", err)

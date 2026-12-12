@@ -171,7 +171,6 @@ func (m *Manager) OpenSession(ctx context.Context, opts OpenOptions) (*HostSessi
 			ExitCode:         &exitCode,
 			State:            runner.JobExited,
 		}
-		// ErrJobFinished is expected if CancelJob already wrote JobCancelled.
 		if err := m.journal.Append(context.Background(), exitRec); err == nil {
 			m.broadcastExit(ExitEvent{
 				SessionID: sessionID,

@@ -444,7 +444,6 @@ func (e *distroEntry) ensureConnected(ctx context.Context, forceReconnect bool) 
 			}
 		}
 
-		// We own this connection attempt.
 		waitCh := make(chan struct{})
 		e.connecting = waitCh
 		e.connectErr = nil
@@ -549,7 +548,6 @@ func (e *distroEntry) monitorLoop(ctx context.Context, done chan struct{}, m *mu
 		case <-curMux.Done():
 		}
 
-		// Cleanly reap the exited process.
 		e.stopProcess(curMux, curProc)
 
 		e.mu.Lock()
@@ -563,7 +561,6 @@ func (e *distroEntry) monitorLoop(ctx context.Context, done chan struct{}, m *mu
 		}
 		e.mu.Unlock()
 
-		// Probe distro state without starting a stopped distro.
 		probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
 		distroState, probeErr := e.sup.opts.Probe.DistroState(probeCtx, e.distro)
 		cancelProbe()

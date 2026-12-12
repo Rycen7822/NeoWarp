@@ -77,7 +77,6 @@ func TestClaimTaskTxAtomicityAndConflictRollback(t *testing.T) {
 	st := openRepoStore(t)
 	seedGoalAndTasks(t, st, "g-1", "t-1", "t-2")
 
-	// 1. Atomic claim of t-1 on GPU-0.
 	claim1, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:        "t-1",
 		LeaseOwner:    "neowarpd-1",
@@ -110,7 +109,6 @@ func TestClaimTaskTxAtomicityAndConflictRollback(t *testing.T) {
 		t.Fatalf("unexpected outbox: %+v", claim1.Outbox)
 	}
 
-	// 2. Claiming already-running t-1 must fail with ErrTaskNotClaimable.
 	if _, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:     "t-1",
 		LeaseOwner: "neowarpd-2",
@@ -118,8 +116,6 @@ func TestClaimTaskTxAtomicityAndConflictRollback(t *testing.T) {
 		t.Fatalf("re-claim running task err = %v, want ErrTaskNotClaimable", err)
 	}
 
-	// 3. Claiming t-2 on conflicting exclusive GPU-0 must fail with ErrLeaseConflict
-	// and roll back ALL partial mutations (task, operation, attempt, outbox).
 	if _, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:       "t-2",
 		LeaseOwner:   "neowarpd-1",
@@ -148,7 +144,6 @@ func TestClaimTaskTxAtomicityAndConflictRollback(t *testing.T) {
 		t.Fatalf("expected 0 outbox entries for rolled-back t-2, got %d (err=%v)", len(obs), err)
 	}
 
-	// 4. Releasing t-1's lease unlocks GPU-0 for t-2.
 	if err := st.ReleaseLease(ctx, claim1.Lease.LeaseID, claim1.Lease.FenceToken, time.Now().UTC()); err != nil {
 		t.Fatalf("ReleaseLease: %v", err)
 	}
@@ -167,8 +162,6 @@ func TestClaimTaskTxAtomicityAndConflictRollback(t *testing.T) {
 		t.Fatalf("unexpected claim2 task: %+v", claim2.Task)
 	}
 
-	// 5. Full retry cycle on t-1: running -> verifying -> retry_wait -> queued -> re-claim
-	// increments fence_token (1 -> 2) and attempt (1 -> 2), and refreshes lease.
 	verifying := domain.TaskVerifying
 	retryWait := domain.TaskRetryWait
 	queued := domain.TaskQueued
@@ -182,7 +175,6 @@ func TestClaimTaskTxAtomicityAndConflictRollback(t *testing.T) {
 		}
 	}
 
-	// Re-claiming t-1 with an existing operation_id and mismatched payload rolls back cleanly.
 	if _, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:      "t-1",
 		LeaseOwner:  "neowarpd-2",
@@ -196,7 +188,6 @@ func TestClaimTaskTxAtomicityAndConflictRollback(t *testing.T) {
 		t.Fatalf("t-1 mutated after payload mismatch rollback: %+v err=%v", t1Check, err)
 	}
 
-	// Valid retry claim succeeds with fence=2 and attempt=2.
 	claim1Retry, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:       "t-1",
 		LeaseOwner:   "neowarpd-2",
@@ -233,7 +224,6 @@ func TestUpdateTaskWithFenceStrictCAS(t *testing.T) {
 	succeeded := domain.TaskSucceeded
 	resultRef := "artifacts/run-1/summary.json"
 
-	// Stale/zero fence tokens must return ErrStaleFence.
 	for _, badFence := range []uint64{0, 2, 99} {
 		_, err := st.UpdateTaskWithFence(ctx, store.TaskFenceUpdate{
 			TaskID:     "t-fence",
@@ -248,16 +238,14 @@ func TestUpdateTaskWithFenceStrictCAS(t *testing.T) {
 		}
 	}
 
-	// Invalid state transition with valid fence returns domain.ErrInvalidTaskTransition.
 	if _, err := st.UpdateTaskWithFence(ctx, store.TaskFenceUpdate{
 		TaskID:     "t-fence",
 		FenceToken: claim.Task.FenceToken,
-		State:      &succeeded, // running -> succeeded is disallowed (must pass verifying)
+		State:      &succeeded,
 	}); !errors.Is(err, domain.ErrInvalidTaskTransition) {
 		t.Fatalf("invalid transition err = %v, want domain.ErrInvalidTaskTransition", err)
 	}
 
-	// Valid transition running -> verifying with IncrementFence succeeds.
 	upd1, err := st.UpdateTaskWithFence(ctx, store.TaskFenceUpdate{
 		TaskID:         "t-fence",
 		FenceToken:     1,
@@ -272,7 +260,6 @@ func TestUpdateTaskWithFenceStrictCAS(t *testing.T) {
 		t.Fatalf("unexpected upd1: %+v", upd1)
 	}
 
-	// Old fence=1 is now rejected!
 	if _, err := st.UpdateTaskWithFence(ctx, store.TaskFenceUpdate{
 		TaskID:     "t-fence",
 		FenceToken: 1,
@@ -281,7 +268,6 @@ func TestUpdateTaskWithFenceStrictCAS(t *testing.T) {
 		t.Fatalf("stale fence=1 after bump err = %v, want ErrStaleFence", err)
 	}
 
-	// Current fence=2 transitions verifying -> succeeded.
 	upd2, err := st.UpdateTaskWithFence(ctx, store.TaskFenceUpdate{
 		TaskID:     "t-fence",
 		FenceToken: 2,
@@ -299,7 +285,6 @@ func TestRecordOperationIdempotencyAndPayloadMismatch(t *testing.T) {
 	ctx := context.Background()
 	st := openRepoStore(t)
 
-	// 1. Insert with nested keys in one order.
 	op1, created1, err := st.RecordOperation(ctx, store.RecordOperationRequest{
 		OperationID: "op-idemp-1",
 		Kind:        "github.pr.create",
@@ -312,7 +297,6 @@ func TestRecordOperationIdempotencyAndPayloadMismatch(t *testing.T) {
 		t.Fatal("expected created=true on first insert")
 	}
 
-	// 2. Retry with identical operation_id and semantically identical JSON (different key order/whitespace).
 	op2, created2, err := st.RecordOperation(ctx, store.RecordOperationRequest{
 		OperationID: "op-idemp-1",
 		Kind:        "github.pr.create",
@@ -328,7 +312,6 @@ func TestRecordOperationIdempotencyAndPayloadMismatch(t *testing.T) {
 		t.Fatalf("idempotent retry mismatch: got %+v want %+v", op2, op1)
 	}
 
-	// 3. Reusing same operation_id with modified payload must return ErrOperationPayloadMismatch.
 	_, _, err = st.RecordOperation(ctx, store.RecordOperationRequest{
 		OperationID: "op-idemp-1",
 		Kind:        "github.pr.create",
@@ -341,7 +324,6 @@ func TestRecordOperationIdempotencyAndPayloadMismatch(t *testing.T) {
 		t.Fatalf("mismatched payload err = %v, want domain.ErrOperationPayloadMismatch", err)
 	}
 
-	// 4. Update state and query back.
 	if err := st.UpdateOperationState(
 		ctx, "op-idemp-1", domain.OperationSucceeded, "pr#42", `{"url":"https://example.invalid/42"}`, "",
 	); err != nil {
@@ -361,7 +343,6 @@ func TestAppendEventDedupAndReadEventsSince(t *testing.T) {
 	st := openRepoStore(t)
 	seedGoalAndTasks(t, st, "g-ev", "t-ev")
 
-	// 1. Insert first event.
 	ev1, ins1, err := st.AppendEvent(ctx, store.Event{
 		Source:        "runner-1",
 		SourceSeq:     10,
@@ -379,7 +360,6 @@ func TestAppendEventDedupAndReadEventsSince(t *testing.T) {
 		t.Fatalf("expected inserted event, got ins=%v ev=%+v", ins1, ev1)
 	}
 
-	// 2. Duplicate (source, source_seq, schema_version) is idempotent no-op.
 	evDup, insDup, err := st.AppendEvent(ctx, store.Event{
 		Source:        "runner-1",
 		SourceSeq:     10,
@@ -397,7 +377,6 @@ func TestAppendEventDedupAndReadEventsSince(t *testing.T) {
 		t.Fatalf("expected original event on dedup, got ins=%v ev=%+v", insDup, evDup)
 	}
 
-	// 3. Different schema_version with same (source, source_seq) inserts a new row.
 	evV2, insV2, err := st.AppendEvent(ctx, store.Event{
 		Source:        "runner-1",
 		SourceSeq:     10,
@@ -412,7 +391,6 @@ func TestAppendEventDedupAndReadEventsSince(t *testing.T) {
 		t.Fatalf("expected new row for schema_version=2, got ins=%v ev=%+v err=%v", insV2, evV2, err)
 	}
 
-	// 4. FK violation must NOT be swallowed by ON CONFLICT DO NOTHING.
 	if _, _, err := st.AppendEvent(ctx, store.Event{
 		Source:        "runner-1",
 		SourceSeq:     11,
@@ -424,7 +402,6 @@ func TestAppendEventDedupAndReadEventsSince(t *testing.T) {
 		t.Fatal("expected FK violation for missing goal_id, got nil")
 	}
 
-	// 5. ReadEventsSince streams strictly after cursor.
 	all, err := st.ReadEventsSince(ctx, 0, store.EventFilter{GoalID: "g-ev"})
 	if err != nil || len(all) != 2 {
 		t.Fatalf("ReadEventsSince(0) = %d rows (err=%v), want 2", len(all), err)
@@ -440,7 +417,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 	st := openRepoStore(t)
 	now := time.Date(2026, 12, 12, 5, 0, 0, 0, time.UTC)
 
-	// 1. goals
 	seedGoalAndTasks(t, st, "g-full", "t-full")
 	gotGoal, err := st.GetGoal(ctx, "g-full")
 	if err != nil || gotGoal.Title != "Goal g-full" || len(gotGoal.AcceptanceCriteria) != 2 {
@@ -454,7 +430,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("ListGoals paused = %d (err=%v), want 1", len(goals), err)
 	}
 
-	// 2-6. ClaimTaskTx exercises operations, tasks, leases, task_attempts, outbox.
 	claim, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:       "t-full",
 		LeaseOwner:   "neowarpd",
@@ -467,7 +442,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("ClaimTaskTx: %v", err)
 	}
 
-	// Renew lease with valid fence, reject stale fence, and expire stale lease.
 	if err := st.RenewLease(ctx, claim.Lease.LeaseID, 999, now.Add(5*time.Minute)); !errors.Is(err, store.ErrStaleFence) {
 		t.Fatalf("RenewLease stale fence err = %v, want ErrStaleFence", err)
 	}
@@ -479,7 +453,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("ExpireStaleLeases = %d (err=%v), want 1", expiredN, err)
 	}
 
-	// Update task_attempt with PID/exit_code.
 	exitZero := 0
 	finAt := now.Add(30 * time.Second)
 	att := claim.Attempt
@@ -496,7 +469,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("GetTaskAttempt: %+v err=%v", gotAtt, err)
 	}
 
-	// Update outbox status.
 	dispAt := now.Add(time.Second)
 	if err := st.UpdateOutboxStatus(ctx, claim.Outbox.OutboxID, store.OutboxDispatched, &dispAt); err != nil {
 		t.Fatalf("UpdateOutboxStatus: %v", err)
@@ -506,7 +478,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("GetOutbox: %+v err=%v", gotOb, err)
 	}
 
-	// 7. events
 	if _, inserted, err := st.AppendEvent(ctx, store.Event{
 		Source:        "neowarpd",
 		SourceSeq:     1,
@@ -521,7 +492,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("AppendEvent: inserted=%v err=%v", inserted, err)
 	}
 
-	// 8. sessions
 	if err := st.CreateSession(ctx, store.SessionRecord{
 		SessionID:         "sess-1",
 		WorkspaceID:       "ws-main",
@@ -554,7 +524,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("ListSessions = %d (err=%v), want 1", len(sessList), err)
 	}
 
-	// 9. approvals
 	expAt := now.Add(time.Hour)
 	if err := st.CreateApproval(ctx, store.Approval{
 		ApprovalID:    "appr-1",
@@ -584,7 +553,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("GetApproval: %+v err=%v", appr, err)
 	}
 
-	// 10. research_specs (verify dirty_patch rejection!)
 	envFP := domain.EnvFingerprint{
 		InterpreterPath:    "/opt/venv/bin/python",
 		PackagesFreezeHash: "sha256:pkgfreeze",
@@ -626,7 +594,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("GetResearchSpec: %+v err=%v", gotSpec, err)
 	}
 
-	// 11. research_runs + 12. artifacts + conclusion FK RESTRICT
 	if err := st.CreateResearchRun(ctx, store.ResearchRunRecord{
 		RunID:            "run-1",
 		SpecID:           "sp-1",
@@ -673,11 +640,9 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		gotRun.ExperimentalObservation == "" || gotRun.ModelInterpretation == "" {
 		t.Fatalf("GetResearchRun: %+v err=%v", gotRun, err)
 	}
-	// Deleting conclusion-referenced artifact must fail (FK RESTRICT).
 	if err := st.DeleteArtifact(ctx, "art-summary"); err == nil {
 		t.Fatal("expected FK RESTRICT when deleting conclusion-referenced artifact")
 	}
-	// Evicting artifact marks evicted=true and hides it from default ListArtifacts.
 	if err := st.MarkArtifactEvicted(ctx, "art-summary"); err != nil {
 		t.Fatalf("MarkArtifactEvicted: %v", err)
 	}
@@ -690,7 +655,6 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("ListArtifacts(include evicted) = %+v (err=%v)", allArts, err)
 	}
 
-	// 13. metrics (including explicit NaN and +Inf marking)
 	recorded, err := st.RecordMetricsBatch(ctx, []store.MetricRecord{
 		{
 			MetricSample: domain.MetricSample{
@@ -749,7 +713,6 @@ func TestConcurrentReadersAndWriters(t *testing.T) {
 	var wg sync.WaitGroup
 	errCh := make(chan error, 16)
 
-	// 4 concurrent writer goroutines appending distinct events.
 	for w := 0; w < 4; w++ {
 		wg.Add(1)
 		go func(worker int) {
@@ -773,7 +736,6 @@ func TestConcurrentReadersAndWriters(t *testing.T) {
 		}(w)
 	}
 
-	// 4 concurrent reader goroutines streaming events from the read-only pool.
 	for r := 0; r < 4; r++ {
 		wg.Add(1)
 		go func() {
@@ -833,7 +795,6 @@ func TestTransitionTaskPreClaimLifecycle(t *testing.T) {
 	makeTask("t-blk-skip", domain.TaskBlocked)
 	makeTask("t-cancel", domain.TaskQueued)
 
-	// UpdateTaskWithFence MUST still reject fence_token == 0 for worker write-backs.
 	queued := domain.TaskQueued
 	if _, err := st.UpdateTaskWithFence(ctx, store.TaskFenceUpdate{
 		TaskID:     "t-blk-q",
@@ -843,7 +804,6 @@ func TestTransitionTaskPreClaimLifecycle(t *testing.T) {
 		t.Fatalf("UpdateTaskWithFence(fence=0) err = %v, want ErrStaleFence", err)
 	}
 
-	// Disallowed transition blocked -> running is rejected by state machine.
 	if _, err := st.TransitionTask(ctx, store.TaskTransitionRequest{
 		TaskID:     "t-blk-q",
 		FromState:  domain.TaskBlocked,
@@ -853,7 +813,6 @@ func TestTransitionTaskPreClaimLifecycle(t *testing.T) {
 		t.Fatalf("blocked -> running err = %v, want domain.ErrInvalidTaskTransition", err)
 	}
 
-	// Wrong FromState CAS fails.
 	if _, err := st.TransitionTask(ctx, store.TaskTransitionRequest{
 		TaskID:     "t-blk-q",
 		FromState:  domain.TaskQueued,
@@ -863,7 +822,6 @@ func TestTransitionTaskPreClaimLifecycle(t *testing.T) {
 		t.Fatalf("wrong FromState err = %v, want domain.ErrInvalidTaskTransition", err)
 	}
 
-	// Wrong FenceToken CAS fails with ErrStaleFence.
 	if _, err := st.TransitionTask(ctx, store.TaskTransitionRequest{
 		TaskID:     "t-blk-q",
 		FromState:  domain.TaskBlocked,
@@ -873,7 +831,6 @@ func TestTransitionTaskPreClaimLifecycle(t *testing.T) {
 		t.Fatalf("wrong FenceToken err = %v, want ErrStaleFence", err)
 	}
 
-	// 1. blocked -> queued -> waiting_resource (with next_wakeup_at) -> queued (cleared) -> blocked.
 	t1, err := st.TransitionTask(ctx, store.TaskTransitionRequest{
 		TaskID:     "t-blk-q",
 		FromState:  domain.TaskBlocked,
@@ -920,7 +877,6 @@ func TestTransitionTaskPreClaimLifecycle(t *testing.T) {
 		t.Fatalf("queued -> blocked: %+v err=%v", t1, err)
 	}
 
-	// 2. blocked -> skipped.
 	tSkip, err := st.TransitionTask(ctx, store.TaskTransitionRequest{
 		TaskID:     "t-blk-skip",
 		FromState:  domain.TaskBlocked,
@@ -931,7 +887,6 @@ func TestTransitionTaskPreClaimLifecycle(t *testing.T) {
 		t.Fatalf("blocked -> skipped: %+v err=%v", tSkip, err)
 	}
 
-	// 3. queued -> cancelled.
 	tCan, err := st.TransitionTask(ctx, store.TaskTransitionRequest{
 		TaskID:     "t-cancel",
 		FromState:  domain.TaskQueued,
@@ -948,7 +903,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 	st := openRepoStore(t)
 	seedGoalAndTasks(t, st, "g-frz", "t-frz-1", "t-frz-2")
 
-	// Claim t-frz-1 on GPU-0 with explicit lease_id, then freeze the lease (outcome_unknown).
 	claim1, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:       "t-frz-1",
 		LeaseOwner:   "neowarpd",
@@ -964,7 +918,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 		t.Fatalf("UpdateLeaseState(frozen): %v", err)
 	}
 
-	// Move t-frz-1 back to queued while lease-gpu-0 remains frozen.
 	for _, next := range []domain.TaskState{
 		domain.TaskOutcomeUnknown,
 		domain.TaskVerifying,
@@ -980,7 +933,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 		}
 	}
 
-	// 1. Re-claiming SAME task_id with SAME frozen lease_id MUST fail with ErrLeaseConflict.
 	if _, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:       "t-frz-1",
 		LeaseOwner:   "neowarpd",
@@ -991,7 +943,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 		t.Fatalf("re-claim same lease_id while frozen err = %v, want ErrLeaseConflict", err)
 	}
 
-	// 2. Re-claiming SAME task_id with NEW lease_id on SAME frozen resource_id MUST fail too.
 	if _, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:       "t-frz-1",
 		LeaseOwner:   "neowarpd",
@@ -1001,7 +952,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 		t.Fatalf("re-claim same resource_id while frozen err = %v, want ErrLeaseConflict", err)
 	}
 
-	// 3. Different task claiming frozen GPU-0 MUST fail with ErrLeaseConflict.
 	if _, err := st.ClaimTaskTx(ctx, store.ClaimTaskRequest{
 		TaskID:       "t-frz-2",
 		LeaseOwner:   "neowarpd",
@@ -1011,7 +961,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 		t.Fatalf("other task claiming frozen GPU-0 err = %v, want ErrLeaseConflict", err)
 	}
 
-	// Confirm lease is STILL frozen and t-frz-1 is STILL queued.
 	gotLease, err := st.GetLease(ctx, "lease-gpu-0")
 	if err != nil || gotLease.State != store.LeaseFrozen {
 		t.Fatalf("expected lease-gpu-0 to stay frozen, got %+v err=%v", gotLease, err)
@@ -1021,7 +970,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 		t.Fatalf("expected t-frz-1 unchanged after frozen conflict, got %+v err=%v", gotTask, err)
 	}
 
-	// 4. Releasing the frozen lease after reconciliation unblocks claiming.
 	now := time.Now().UTC()
 	if err := st.ReleaseLease(ctx, "lease-gpu-0", claim1.Lease.FenceToken, now); err != nil {
 		t.Fatalf("ReleaseLease(frozen): %v", err)
@@ -1039,8 +987,6 @@ func TestClaimTaskTxRejectsFrozenLeaseUntilReleased(t *testing.T) {
 		t.Fatalf("expected active lease for t-frz-2, got %+v", claim2.Lease)
 	}
 
-	// 5. UpdateLeaseState attempting to re-activate released lease-gpu-0 while GPU-0 is active
-	// must map the unique constraint error to ErrLeaseConflict.
 	if err := st.UpdateLeaseState(ctx, "lease-gpu-0", store.LeaseActive, nil); !errors.Is(err, store.ErrLeaseConflict) {
 		t.Fatalf("UpdateLeaseState conflict err = %v, want ErrLeaseConflict", err)
 	}

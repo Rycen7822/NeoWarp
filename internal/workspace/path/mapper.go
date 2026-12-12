@@ -357,8 +357,6 @@ func isWSLHost(host string) bool {
 	return strings.EqualFold(host, "wsl.localhost") || strings.EqualFold(host, "wsl$")
 }
 
-// parseUNCComponents parses \\server\share[\rest], //server/share[/rest],
-// and \\?\UNC\server\share[\rest] (or //?/UNC/server/share[/rest]).
 func parseUNCComponents(p string) (host, share, rest string, ok bool) {
 	var body string
 	switch {

@@ -1,5 +1,5 @@
 // Package migrations embeds and transactionally applies numbered SQLite DDL
-// migrations for NeoWarp ADE's automation.db (ADE §9.2).
+// migrations for NeoWarp ADE's automation.db.
 package migrations
 
 import (
@@ -73,7 +73,7 @@ func All() ([]Migration, error) {
 
 // Apply runs all unapplied migrations transactionally against db, verifies
 // already-applied checksums, and rejects databases migrated by a newer binary
-// (ADE §9.2). Callers should open db with WAL and PRAGMA foreign_keys = ON.
+// . Callers should open db with WAL and PRAGMA foreign_keys = ON.
 func Apply(db *sql.DB) (int, error) {
 	if db == nil {
 		return 0, errors.New("migrations: nil db")

@@ -22,8 +22,6 @@ type rpcConnOptions struct {
 	OnNotification  inboundNotificationHandler
 }
 
-// rpcConn implements bidirectional NDJSON JSON-RPC 2.0 over a Node host
-// process's stdin/stdout pipes using rpcv1 bounded framing.
 type rpcConn struct {
 	r         *bufio.Reader
 	w         io.WriteCloser

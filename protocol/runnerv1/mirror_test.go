@@ -38,14 +38,14 @@ func TestMirrorCursorOrdering(t *testing.T) {
 		frame MirrorFrame
 		want  error
 	}{
-		{f(1, 0, 80, false), ErrMirrorGap},  // epoch must open with a full frame
-		{f(1, 0, 80, true), nil},            // attach
-		{f(1, 1, 80, false), nil},           // increment
-		{f(1, 2, 100, false), nil},          // resize takes effect in-stream
-		{f(1, 4, 100, false), ErrMirrorGap}, // gap
-		{f(1, 3, 100, true), nil},           // mid-epoch full frame
-		{f(2, 5, 100, true), ErrMirrorGap},  // new epoch restarts at 0
-		{f(2, 0, 100, true), nil},           // Reset / resync
+		{f(1, 0, 80, false), ErrMirrorGap},
+		{f(1, 0, 80, true), nil},
+		{f(1, 1, 80, false), nil},
+		{f(1, 2, 100, false), nil},
+		{f(1, 4, 100, false), ErrMirrorGap},
+		{f(1, 3, 100, true), nil},
+		{f(2, 5, 100, true), ErrMirrorGap},
+		{f(2, 0, 100, true), nil},
 		{f(1, 4, 100, false), ErrMirrorStale},
 		{MirrorFrame{SessionID: "other", Epoch: 2, Sequence: 1, Cols: 1, Rows: 1}, ErrMirrorInvalid},
 		{f(2, 1, 100, false), nil},

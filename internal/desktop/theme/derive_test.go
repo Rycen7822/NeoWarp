@@ -172,7 +172,6 @@ func TestOpacityToAlphaMatchesUITokens(t *testing.T) {
 			t.Errorf("WithOpacity(opaque, %d) hex alpha = %s, want %s", pctInt, gotHex, want.AlphaHex)
 		}
 	}
-	// Values above 100 clamp safely to 100%.
 	if got := WithOpacity(white, 150); got.A != 255 {
 		t.Fatalf("WithOpacity(>100).A = %d, want 255", got.A)
 	}
@@ -191,12 +190,10 @@ func TestBlendEdgeCasesAndFloat32CeilParity(t *testing.T) {
 	if got := Blend(base, RGBA{R: 255, G: 0, B: 0, A: 0}); got != base {
 		t.Fatalf("Blend(base, transparent overlay) = %+v, want %+v", got, base)
 	}
-	// Translucent base averages output alpha: (100 + 200) / 2 = 150.
 	translucent := Blend(RGBA{R: 10, G: 20, B: 30, A: 100}, RGBA{R: 200, G: 210, B: 220, A: 200})
 	if translucent.A != 150 {
 		t.Fatalf("Blend(translucent base).A = %d, want 150", translucent.A)
 	}
-	// Exact IEEE-754 float32 ceil parity at 60% opacity (alpha=153 -> ratio=0.61 -> #818181).
 	assertHex(t, "campbell neutral_6 f32 ceil parity", Blend(base, WithOpacity(fg, 60)), "#818181")
 }
 
@@ -269,7 +266,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	th := Campbell()
 	p := th.Palette()
 
-	// Surfaces & neutrals
 	assertHex(t, "surface_1", p.Surface1, g.SurfacesAndNeutrals["surface_1"])
 	assertHex(t, "surface_2", p.Surface2, g.SurfacesAndNeutrals["surface_2"])
 	assertHex(t, "surface_3", p.Surface3, g.SurfacesAndNeutrals["surface_3"])
@@ -285,7 +281,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "tooltip_background", p.Neutral6, g.SurfacesAndNeutrals["tooltip_background"])
 	assertHex(t, "panel_surface_1_90", p.PanelSurfaceOverlay(), g.SurfacesAndNeutrals["panel_surface_1_90"])
 
-	// Foreground overlays
 	for step := 1; step <= 7; step++ {
 		key := "fg_overlay_" + strconv.Itoa(step)
 		assertHex(t, key, p.ForegroundOverlay(step), g.FgOverlaysRGBA[key])
@@ -294,7 +289,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "inactive_pane_overlay", p.InactivePaneOverlay, g.FgOverlaysRGBA["inactive_pane_overlay"])
 	assertHex(t, "split_pane_border_color", p.SplitPaneBorder, g.FgOverlaysRGBA["split_pane_border_color"])
 
-	// Accent tokens
 	for step := 1; step <= 4; step++ {
 		key := "accent_overlay_" + strconv.Itoa(step)
 		assertHex(t, key, p.AccentOverlayStep(step), g.AccentTokens[key])
@@ -308,7 +302,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "accent_pressed_internal", p.AccentPressedInternal(), g.AccentTokens["accent_pressed_internal"])
 	assertHex(t, "accent_faded_into_bg_65", p.AccentFadedIntoBg(), g.AccentTokens["accent_faded_into_bg_65"])
 
-	// Buttons & dimming
 	assertHex(t, "button_hover", p.ButtonHover, g.FgOverlaysRGBA["fg_overlay_2"])
 	assertHex(t, "button_active", p.ButtonActive, g.FgOverlaysRGBA["fg_overlay_4"])
 	assertHex(t, "foreground_button_color", p.ForegroundButton(), g.ButtonsAndDimming["foreground_button_color"])
@@ -331,14 +324,12 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "keybinding_row_overlay", p.KeybindingRowOverlay(), g.ButtonsAndDimming["keybinding_row_overlay"])
 	assertHex(t, "blurred_background_overlay", p.BlurredBackgroundOverlay(), g.ButtonsAndDimming["blurred_background_overlay"])
 
-	// Semantic status colors & text selection
 	assertHex(t, "status_warning", p.StatusWarning, fx.SemanticStatusColors.UIWarning.Hex)
 	assertHex(t, "status_error", p.StatusError, fx.SemanticStatusColors.UIError.Hex)
 	assertHex(t, "status_yellow", p.StatusYellow, fx.SemanticStatusColors.UIYellow.Hex)
 	assertHex(t, "status_green", p.StatusGreen, fx.SemanticStatusColors.UIGreen.Hex)
 	assertHex(t, "text_selection", p.TextSelection, "#76A7FA66")
 
-	// WCAG luminance & contrast
 	wc := g.WCAGLuminanceContrast
 	assertFloatNear(t, "luminance_background", RelativeLuminance(p.Raw.Background), fixtureFloat(t, wc, "luminance_background"), 1e-5)
 	assertFloatNear(t, "luminance_foreground", RelativeLuminance(p.Raw.Foreground), fixtureFloat(t, wc, "luminance_foreground"), 1e-5)
@@ -356,7 +347,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 		fixtureFloat(t, wc, "contrast_accent_vs_white"), 1e-3,
 	)
 
-	// Picked font colors
 	pickOn := func(surface RGBA) RGBA {
 		return PickBestForegroundColor(surface, p.Raw.Background, p.Raw.Foreground, MinContrastText)
 	}
@@ -366,7 +356,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "on_surface_3", pickOn(p.Surface3), g.PickedFontColors["on_surface_3"])
 	assertHex(t, "on_accent", p.AccentText, g.PickedFontColors["on_accent"])
 
-	// Text RGBA ramps (ADE 90/60/40/20)
 	assertHex(t, "text_main", p.TextMain, g.TextRGBA["on_background"]["main_90"])
 	assertHex(t, "text_sub", p.TextSub, g.TextRGBA["on_background"]["sub_60"])
 	assertHex(t, "text_hint", p.TextHint, g.TextRGBA["on_background"]["hint_40"])
@@ -379,7 +368,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "on_accent.main", th.TextOn(p.Raw.Accent, TextTierMain), g.TextRGBA["on_accent"]["active_highlighted_text_main_90"])
 	assertHex(t, "on_accent.sub", th.TextOn(p.Raw.Accent, TextTierSub), g.TextRGBA["on_accent"]["sub_60"])
 
-	// Diff badges & Codex dark diff palette
 	addBadge, remBadge, repBadge := p.DiffBadgeColors()
 	assertHex(t, "diff_badge.add", addBadge, g.DiffBadgeColors["add"])
 	assertHex(t, "diff_badge.remove", remBadge, g.DiffBadgeColors["remove"])
@@ -389,7 +377,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "diff.removed_line", p.Diff.RemovedLine, fx.CodexDiffPalette.Dark.RemovedLine.Hex)
 	assertHex(t, "diff.removed_inline", p.Diff.RemovedInline, fx.CodexDiffPalette.Dark.RemovedInline.Hex)
 
-	// ANSI 50% blends
 	ansiSlots := []struct {
 		name string
 		col  RGBA
@@ -409,7 +396,6 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	}
 	assertHex(t, "green_overlay_1", p.GreenOverlay1(), g.AnsiBlends50.GreenOverlay1)
 
-	// Contrast-shift binary search cases
 	shiftCases := []struct {
 		key         string
 		fg, bg      RGBA
@@ -500,8 +486,6 @@ func TestDarkAndLightGoldenVectorsExactMatch(t *testing.T) {
 }
 
 func TestCodexDiffLuminanceThresholdAndFallbacks(t *testing.T) {
-	// #BCBCBC has relative luminance ~0.502886 (> 0.5 -> light diff palette).
-	// #BBBBBB has relative luminance ~0.496933 (<= 0.5 -> dark diff palette).
 	below := RGB(0xBB, 0xBB, 0xBB)
 	above := RGB(0xBC, 0xBC, 0xBC)
 	if RelativeLuminance(below) > DiffLightLuminanceThreshold {
@@ -517,8 +501,6 @@ func TestCodexDiffLuminanceThresholdAndFallbacks(t *testing.T) {
 		t.Fatalf("SelectDiffPalette(#BCBCBC) = %+v, want LightDiffPalette", got)
 	}
 
-	// PickBestForegroundColor falls back to black/white when neither theme bg/fg
-	// reaches minimum contrast against a mid-gray surface.
 	midGray := RGB(0x76, 0x76, 0x76)
 	lowContrastA := RGB(0x70, 0x70, 0x70)
 	lowContrastB := RGB(0x80, 0x80, 0x80)
@@ -527,7 +509,6 @@ func TestCodexDiffLuminanceThresholdAndFallbacks(t *testing.T) {
 		t.Fatalf("expected black/white fallback, got %s", picked.Hex())
 	}
 
-	// Darken, Lighten, and light-background FadeIntoBackground sanity checks.
 	if got := Darken(RGB(100, 100, 100)); got != RGB(48, 48, 48) {
 		t.Fatalf("Darken(100) = %+v, want #303030", got)
 	}
@@ -670,7 +651,6 @@ terminal_colors:
 		t.Errorf("expected vibrancy and gradient warnings, got %v", jsonRes.Warnings)
 	}
 
-	// File round-trip using isolated test temp directory.
 	tmpFile := filepath.Join(t.TempDir(), "custom_campbell.yaml")
 	if err := os.WriteFile(tmpFile, []byte(yamlWithUnsupported), 0o600); err != nil {
 		t.Fatalf("write temp theme: %v", err)
@@ -720,7 +700,6 @@ func TestImportThemeRejectsInvalidOrMissingInputs(t *testing.T) {
 }
 
 func TestMyGoAdapterSynchronizesUIAndTerminalThemes(t *testing.T) {
-	// Exhaustive 8-bit alpha round-trip check for ToStyleColor.
 	for a := 0; a <= 255; a++ {
 		src := RGBA{R: 0x3B, G: 0x78, B: 0xFF, A: uint8(a)}
 		got := ToStyleColor(src)
@@ -736,7 +715,6 @@ func TestMyGoAdapterSynchronizesUIAndTerminalThemes(t *testing.T) {
 			tt := ToTerminalTheme(p)
 			et := ToEditorTheme(p, ut)
 
-			// Canvas and desktop chrome share exact identical background color.
 			if ut.Background != tt.Background || ut.Background != et.Background {
 				t.Fatalf("background drift: ui=%+v term=%+v editor=%+v",
 					ut.Background, tt.Background, et.Background)
@@ -786,7 +764,6 @@ func TestMyGoAdapterSynchronizesUIAndTerminalThemes(t *testing.T) {
 				}
 			}
 
-			// Verify ui.Themed renders cleanly in MyGo's headless ui.Tester.
 			tester := ui.NewTester(func() {
 				ui.Themed(ut).Style(
 					style.Width(style.Fill),

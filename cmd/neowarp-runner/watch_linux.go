@@ -282,7 +282,6 @@ func (w *linuxInotifyWatcher) emit(ev rawWatchEvent) {
 	select {
 	case w.events <- ev:
 	default:
-		// Channel full -> collapse to overflow so no changes are silently lost.
 		select {
 		case w.events <- rawWatchEvent{overflow: true}:
 		default:

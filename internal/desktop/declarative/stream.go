@@ -12,7 +12,7 @@ import (
 
 // MarkdownSegmentKind distinguishes normal Markdown blocks rendered through
 // MyGo's markdown.View/markdown.Stream from oversize single blocks downgraded
-// to bounded plain text chunks for 60Hz responsiveness (ADE §5.3 rule 2).
+// to bounded plain text chunks for 60Hz responsiveness.
 type MarkdownSegmentKind uint8
 
 const (
@@ -57,13 +57,11 @@ type MarkdownStreamBuffer struct {
 	cursor        *viewsv1.StreamCursor
 	maxBlockBytes int
 
-	// Reactive signals for direct markdown.Stream(buf.MarkdownSignal(), buf.DoneSignal(), opts) binding.
 	markdownSig *ui.Signal[string]
 	doneSig     *ui.Signal[bool]
 	versionSig  *ui.Signal[uint64]
 	version     uint64
 
-	// Append-only text and block-splitting state.
 	raw                  strings.Builder
 	mdCommitted          strings.Builder
 	activeBlock          strings.Builder
@@ -182,8 +180,6 @@ func (b *MarkdownStreamBuffer) publishSignals(mdText string, closed bool, ver ui
 }
 
 func (b *MarkdownStreamBuffer) streamIDLocked() string {
-	// StreamCursor doesn't expose StreamID getter, derive safely via probe?
-	// Store streamID on buffer directly or read from cached field.
 	return b.streamID
 }
 
@@ -231,7 +227,6 @@ func (b *MarkdownStreamBuffer) Segments() []MarkdownSegment {
 	out := make([]MarkdownSegment, len(b.segments))
 	copy(out, b.segments)
 
-	// Append the currently streaming block tail if non-empty.
 	tail := b.activeBlock.String() + b.pendingLine.String()
 	if tail != "" {
 		if b.activeDowngrade {
@@ -320,7 +315,6 @@ func (b *MarkdownStreamBuffer) processCompleteLineLocked(line string, continued 
 	}
 
 	if fc, fl, ok := parseFenceOpen(trimmed); ok {
-		// Finish any preceding paragraph before opening a fenced code block.
 		if b.activeBlock.Len() > 0 {
 			b.flushActiveBlockLocked()
 		}
@@ -362,8 +356,6 @@ func (b *MarkdownStreamBuffer) checkActiveOversizeLocked() {
 			)
 		}
 	}
-	// Drain full bounded chunks in strict arrival order (activeBlock always
-	// precedes pendingLine) without discarding sub-chunk remainders.
 	if b.activeBlock.Len() > 0 {
 		if b.activeBlock.Len() >= b.maxBlockBytes {
 			rem := b.drainDowngradedLocked(b.activeBlock.String(), false)
@@ -512,7 +504,6 @@ func utf8SafeCut(s string, limit int) int {
 	if limit <= 0 {
 		return 0
 	}
-	// Back off at most 3 bytes if limit falls inside a multi-byte UTF-8 rune.
 	cut := limit
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--

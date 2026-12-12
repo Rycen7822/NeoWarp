@@ -30,7 +30,7 @@ type SQLiteStoreOptions struct {
 
 // SQLiteSchedulerStore adapts the single-writer WAL SQLite *store.Store to the
 // scheduler.SchedulerStore contract with mandatory pre-persistence redaction
-// and UpgradeDrain stop-write handoff (ADE §7.1, §9.2, §9.3).
+// and UpgradeDrain stop-write handoff.
 type SQLiteSchedulerStore struct {
 	db       *store.Store
 	redactor *redact.Pipeline
@@ -101,7 +101,7 @@ func (s *SQLiteSchedulerStore) IsDrained() bool {
 	return s.drained.Load()
 }
 
-// ReleaseWriterLock performs the stop-write UpgradeDrain handoff (ADE §11.2):
+// ReleaseWriterLock performs the stop-write UpgradeDrain handoff:
 // rejects all subsequent mutations with ErrDraining, checkpoints and truncates
 // the SQLite WAL, and closes the database pools so a replacement neowarpd can
 // acquire the single-writer lock immediately with zero leaked file handles.

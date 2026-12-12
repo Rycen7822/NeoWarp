@@ -61,7 +61,6 @@ func ClampPagination(p viewsv1.PageInfo, rowCount int) ClampedPage {
 			clamped = true
 		}
 	} else if offset >= total {
-		// Clamp to the start of the last valid page.
 		offset = ((total - 1) / limit) * limit
 		clamped = true
 	}

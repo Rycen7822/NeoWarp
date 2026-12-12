@@ -61,7 +61,6 @@ func TestZeroMirrorAllocationsWithZeroAttachedClients(t *testing.T) {
 		t.Fatalf("OpenSession: %v", err)
 	}
 
-	// Heavy VT output + rapid resizes with 0 attached clients must emit 0 Mirror frames.
 	for i := range 100 {
 		hs.Feed([]byte(fmt.Sprintf("headless-line-%03d\r\n", i)))
 		if i%20 == 0 {
@@ -79,7 +78,6 @@ func TestZeroMirrorAllocationsWithZeroAttachedClients(t *testing.T) {
 		t.Fatalf("expected 0 live core Mirrors, got %d (baseline %d)", core.LiveStats().Mirrors, beforeHandles.Mirrors)
 	}
 
-	// Attach one client, consume initial full frame, then detach cleanly.
 	att, err := hs.Attach(AttachmentOptions{})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
@@ -94,7 +92,6 @@ func TestZeroMirrorAllocationsWithZeroAttachedClients(t *testing.T) {
 		t.Fatalf("unexpected initial frame header: %+v", f0.Header)
 	}
 
-	// Detach immediately releases core.Mirror and stops all frame generation.
 	att.Close()
 	afterDetach := hs.Stats()
 	if afterDetach.ActiveClients != 0 || afterDetach.ActiveMirrors != 0 {
@@ -141,7 +138,6 @@ func TestMirrorStrictResizeAndIncrementalOrderingRapidResizes(t *testing.T) {
 	}
 	hs.Feed([]byte("INIT_40x10"))
 
-	// Wire full runnerv1 ServeConn <-> RPCClient over duplex pipes.
 	srvConn, cliConn := newDuplexPair()
 	srvCtx, cancelSrv := context.WithCancel(context.Background())
 	srvDone := make(chan error, 1)
@@ -184,7 +180,6 @@ func TestMirrorStrictResizeAndIncrementalOrderingRapidResizes(t *testing.T) {
 	}
 	defer func() { _ = mc.Close() }()
 
-	// Consume initial Full frame (epoch=1, seq=0, 40x10).
 	f0, err := stream.Next(ctx)
 	if err != nil {
 		t.Fatalf("initial Next: %v", err)
@@ -196,7 +191,6 @@ func TestMirrorStrictResizeAndIncrementalOrderingRapidResizes(t *testing.T) {
 		t.Fatalf("Apply f0: %v", err)
 	}
 
-	// Interleave rapid resizes and incremental outputs on the single ordered stream.
 	sizes := [][2]uint16{
 		{60, 14}, {80, 20}, {50, 12}, {100, 30}, {70, 18},
 		{120, 36}, {45, 11}, {90, 24}, {110, 28}, {64, 16},
@@ -209,8 +203,6 @@ func TestMirrorStrictResizeAndIncrementalOrderingRapidResizes(t *testing.T) {
 	}
 	hs.Feed([]byte("\r\nFINAL_SYNC_MARKER"))
 
-	// Drain frames until client reconstructs FINAL_SYNC_MARKER at final dimensions 64x16.
-	// Every single frame MUST pass MirrorCursor.Accept with zero gaps and ordered dimensions!
 	var prevEpoch uint64 = 1
 	var prevSeq uint64 = 0
 	seenSizes := make(map[[2]uint16]bool)
@@ -225,14 +217,12 @@ func TestMirrorStrictResizeAndIncrementalOrderingRapidResizes(t *testing.T) {
 			}
 			t.Fatalf("Next while draining rapid resizes: %v (client text=%q)", err, mc.Text())
 		}
-		// Strictly ordered epoch/sequence verification.
 		if wf.Header.Epoch == prevEpoch && wf.Header.Sequence != prevSeq+1 {
 			t.Fatalf("sequence gap: got E=%d S=%d after E=%d S=%d", wf.Header.Epoch, wf.Header.Sequence, prevEpoch, prevSeq)
 		}
 		if err := mc.Apply(wf.Header, wf.State); err != nil {
 			t.Fatalf("MirrorClient.Apply rejected frame %+v: %v", wf.Header, err)
 		}
-		// Dimensions must already match header immediately after Apply.
 		c, r := mc.Dimensions()
 		if c != wf.Header.Cols || r != wf.Header.Rows {
 			t.Fatalf("post-Apply dims = %dx%d, want %dx%d", c, r, wf.Header.Cols, wf.Header.Rows)
@@ -302,7 +292,6 @@ func TestSlowConsumerOverflowResetsToNextEpochFullResync(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 
-			// Consume initial epoch=1, seq=0 Full frame.
 			f0, err := att.Next(ctx)
 			if err != nil {
 				t.Fatalf("Next initial: %v", err)
@@ -314,7 +303,6 @@ func TestSlowConsumerOverflowResetsToNextEpochFullResync(t *testing.T) {
 				t.Fatalf("Apply f0: %v", err)
 			}
 
-			// Simulate slow consumer: stop calling Next while flooding output + resize.
 			for i := range 20 {
 				hs.Feed([]byte(fmt.Sprintf("\r\nBURST_LINE_%02d_PADDING_TEXT_TO_EXCEED_BUDGET", i)))
 				att.Pump()
@@ -333,7 +321,6 @@ func TestSlowConsumerOverflowResetsToNextEpochFullResync(t *testing.T) {
 				t.Fatalf("expected aborted queue empty after Reset, got %+v", st)
 			}
 
-			// Consumer resumes: MUST receive epoch+1, seq=0, Full=true at latest 72x18!
 			resync, err := att.Next(ctx)
 			if err != nil {
 				t.Fatalf("Next resync: %v", err)
@@ -351,7 +338,6 @@ func TestSlowConsumerOverflowResetsToNextEpochFullResync(t *testing.T) {
 				t.Fatalf("resynced client missing latest state:\n%q", mc.Text())
 			}
 
-			// Subsequent delta continues cleanly at (newEpoch, seq=1).
 			hs.Feed([]byte("\r\nPOST_RESYNC_DELTA"))
 			delta, err := att.Next(ctx)
 			if err != nil {
@@ -394,7 +380,6 @@ func TestSessionSurvivesGUIDisconnectAndReattachesCleanly(t *testing.T) {
 	}
 	hs.Feed([]byte("BEFORE_DISCONNECT"))
 
-	// GUI Connection #1 attaches and receives epoch 1.
 	srv1, cli1 := newDuplexPair()
 	srv1Done := make(chan error, 1)
 	go func() { srv1Done <- ServeConn(context.Background(), srv1, mgr, ServerOptions{}) }()
@@ -414,7 +399,6 @@ func TestSessionSurvivesGUIDisconnectAndReattachesCleanly(t *testing.T) {
 		t.Fatalf("gui-1 initial frame = (%+v, %v)", f1.Header, err)
 	}
 
-	// Abruptly disconnect GUI #1 (without calling pty.detach).
 	_ = cli1.Close()
 	_ = srv1.Close()
 	select {
@@ -423,7 +407,6 @@ func TestSessionSurvivesGUIDisconnectAndReattachesCleanly(t *testing.T) {
 		t.Fatal("ServeConn #1 did not exit on disconnect")
 	}
 
-	// Immediately after GUI #1 disconnect: mirror released, 0 frames emitted while detached, session STILL alive!
 	if st := hs.Stats(); st.ActiveClients != 0 || st.ActiveMirrors != 0 || st.Closed {
 		t.Fatalf("session state after GUI disconnect: %+v", st)
 	}
@@ -433,7 +416,6 @@ func TestSessionSurvivesGUIDisconnectAndReattachesCleanly(t *testing.T) {
 		t.Fatalf("unexpected Mirror frame generated while 0 clients attached")
 	}
 
-	// GUI Connection #2 reconnects to the SAME Manager & session.
 	srv2, cli2 := newDuplexPair()
 	srv2Done := make(chan error, 1)
 	go func() { srv2Done <- ServeConn(context.Background(), srv2, mgr, ServerOptions{}) }()
@@ -475,21 +457,18 @@ func TestSessionSurvivesGUIDisconnectAndReattachesCleanly(t *testing.T) {
 		t.Fatalf("reconnected GUI missing output emitted during disconnect:\n%q", mc2.Text())
 	}
 
-	// Verify job.status and stale-fence rejection on job.cancel over RPC.
 	status, err := rpc2.JobStatus(ctx, "persistent-1")
 	if err != nil || status.State != string(runner.JobRunning) {
 		t.Fatalf("JobStatus = (%+v, %v), want running", status, err)
 	}
-	_, err = rpc2.JobCancel(ctx, "persistent-1", 1) // stale: session has FenceToken=2
+	_, err = rpc2.JobCancel(ctx, "persistent-1", 1)
 	var rpcErr *runnerv1.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != runnerv1.CodeStaleFence {
 		t.Fatalf("stale JobCancel err = %v, want CodeStaleFence", err)
 	}
-	// Session must STILL be running after stale cancel!
 	if hs.Stats().Closed {
 		t.Fatal("stale JobCancel closed session")
 	}
-	// Valid cancel with fence=2 succeeds.
 	cancelled, err := rpc2.JobCancel(ctx, "persistent-1", 2)
 	if err != nil || cancelled.State != string(runner.JobCancelled) {
 		t.Fatalf("valid JobCancel = (%+v, %v), want cancelled", cancelled, err)
@@ -530,7 +509,6 @@ func TestAttachWriteFailureCleansUpWithoutDeadlock(t *testing.T) {
 		t.Fatalf("OpenSession: %v", err)
 	}
 
-	// Build a valid pty.attach JSON-RPC control frame.
 	id := uint64(1)
 	rawParams, err := json.Marshal(runnerv1.PTYAttachParams{
 		SessionID: "attach-fail",
@@ -615,7 +593,6 @@ func TestFastExitingSessionPreservesPIDAndStartTimeAndRejectsConcurrentOpen(t *t
 		t.Fatal("fast-exiting session did not finish in time")
 	}
 
-	// Wait briefly for journal JobExited callback to complete.
 	var rec runner.JournalRecord
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -639,7 +616,6 @@ func TestFastExitingSessionPreservesPIDAndStartTimeAndRejectsConcurrentOpen(t *t
 		t.Fatalf("fast-exiting ExitCode = %v, want 7", rec.ExitCode)
 	}
 
-	// Concurrent OpenSession with identical ID must allow only one winner.
 	const contenders = 6
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -720,7 +696,6 @@ func TestSlowMirrorStreamDoesNotDeadlockChannel0OrDetach(t *testing.T) {
 		t.Fatalf("Hello: %v", err)
 	}
 
-	// Attach channel 16 (slow/unconsumed) and channel 17 (healthy sibling).
 	slowStream, err := rpc.AttachPTY(ctx, "slow-stream-a", 16)
 	if err != nil {
 		t.Fatalf("AttachPTY slow-stream-a: %v", err)
@@ -730,14 +705,11 @@ func TestSlowMirrorStreamDoesNotDeadlockChannel0OrDetach(t *testing.T) {
 		t.Fatalf("AttachPTY sibling-b: %v", err)
 	}
 
-	// Flood >200 frames onto slow-stream-a WITHOUT ever calling slowStream.Next()!
-	// This exceeds MirrorStream's 128-frame local buffer.
 	for i := range 220 {
 		slowSess.Feed([]byte(fmt.Sprintf("FLOOD_%03d\r\n", i)))
 		slowSess.pumpAllAttachments()
 	}
 
-	// Wait briefly for frames to hit RPCClient.readLoop and trigger non-blocking drop.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && slowStream.Dropped() == 0 {
 		time.Sleep(10 * time.Millisecond)
@@ -746,19 +718,16 @@ func TestSlowMirrorStreamDoesNotDeadlockChannel0OrDetach(t *testing.T) {
 		t.Fatal("expected slowStream.Dropped() > 0 after flooding >128 unconsumed frames")
 	}
 
-	// Channel 0 RPC MUST remain completely responsive (zero head-of-line deadlock!).
 	st, err := rpc.JobStatus(ctx, "slow-stream-a")
 	if err != nil || st.State != string(runner.JobRunning) {
 		t.Fatalf("JobStatus during slow stream = (%+v, %v), want running", st, err)
 	}
 
-	// Sibling channel 17 MUST continue delivering frames cleanly!
 	sibFrame, err := sibStream.Next(ctx)
 	if err != nil || !sibFrame.Header.Full || sibFrame.Header.Sequence != 0 {
 		t.Fatalf("sibling stream blocked or invalid: (%+v, %v)", sibFrame.Header, err)
 	}
 
-	// DetachPTY on stalled channel 16 MUST succeed promptly without deadlocking!
 	if err := rpc.DetachPTY(ctx, "slow-stream-a", 16); err != nil {
 		t.Fatalf("DetachPTY on stalled stream failed: %v", err)
 	}
@@ -789,7 +758,6 @@ func TestResolveProcessIdentityLiveAndFastExitFallback(t *testing.T) {
 			t.Fatalf("resolveProcessIdentity(live) = %+v, want {PID:%d StartTime:%d}", got, livePID, osStart)
 		}
 
-		// Reconcile confirms exact match and rejects PID reuse with a different OS start time.
 		mem := journal.NewMemoryJournal()
 		if err := mem.Append(ctx, runner.JournalRecord{
 			JobID: "live-job", OperationID: "op-live", FenceToken: 1,
@@ -845,7 +813,6 @@ func TestResolveProcessIdentityLiveAndFastExitFallback(t *testing.T) {
 					t.Fatalf("fallback identity %+v failed Same self-check", got)
 				}
 
-				// Fallback timestamp MUST NOT falsely claim a later process reusing PID 3627.
 				mem := journal.NewMemoryJournal()
 				if err := mem.Append(ctx, runner.JournalRecord{
 					JobID: "fast-lost", OperationID: "op-fast", FenceToken: 1,
@@ -874,7 +841,6 @@ func TestFastExitSessionPreservesStartTimeWhenInspectorMissesChild(t *testing.T)
 	}
 	defer func() { _ = fj.Close() }()
 
-	// Simulate a child exiting in <1ms before the OS inspector can read it.
 	missedInspector := journal.ProcessInspectorFunc(func(_ context.Context, _ int) (runner.ProcessIdentity, bool, error) {
 		return runner.ProcessIdentity{}, false, nil
 	})

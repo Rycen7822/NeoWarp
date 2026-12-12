@@ -105,7 +105,6 @@ func TestDAGCycleRejectionAndResolutionAndCascadeSkip(t *testing.T) {
 	eng := NewEngine(store, EngineConfig{Dispatcher: disp})
 	mustCreateGoal(t, eng, "g1")
 
-	// Reject multi-node cycle before persisting anything.
 	_, err := eng.CreateTaskBatch(ctx, "g1", []domain.Task{
 		{TaskID: "a", GoalID: "g1", Kind: "cmd", SpecVersion: 1, DependsOn: []string{"b"}},
 		{TaskID: "b", GoalID: "g1", Kind: "cmd", SpecVersion: 1, DependsOn: []string{"a"}},
@@ -114,7 +113,6 @@ func TestDAGCycleRejectionAndResolutionAndCascadeSkip(t *testing.T) {
 		t.Fatalf("expected ErrCycleDetected for 2-node cycle, got %v", err)
 	}
 
-	// Reject self-dependency.
 	_, err = eng.CreateTask(ctx, domain.Task{
 		TaskID: "self", GoalID: "g1", Kind: "cmd", SpecVersion: 1, DependsOn: []string{"self"},
 	}, nil)
@@ -122,7 +120,6 @@ func TestDAGCycleRejectionAndResolutionAndCascadeSkip(t *testing.T) {
 		t.Fatalf("expected ErrCycleDetected for self-dependency, got %v", err)
 	}
 
-	// Build diamond + failure chain: t1 -> t2 -> t3, and t1 -> t4 -> t5.
 	created, err := eng.CreateTaskBatch(ctx, "g1", []domain.Task{
 		{TaskID: "t1", GoalID: "g1", Kind: "cmd", SpecVersion: 1},
 		{TaskID: "t2", GoalID: "g1", Kind: "cmd", SpecVersion: 1, DependsOn: []string{"t1"}},
@@ -137,7 +134,6 @@ func TestDAGCycleRejectionAndResolutionAndCascadeSkip(t *testing.T) {
 		t.Fatalf("unexpected initial states: t1=%s t2=%s", created[0].State, created[1].State)
 	}
 
-	// StepOnce claims & dispatches t1.
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce 1: %v", err)
 	}
@@ -146,7 +142,6 @@ func TestDAGCycleRejectionAndResolutionAndCascadeSkip(t *testing.T) {
 		t.Fatalf("expected t1 running fence=1, got state=%s fence=%d", t1.State, t1.FenceToken)
 	}
 
-	// Complete t1 -> verifying -> succeeded -> unblocks t2 and t4!
 	if _, err := eng.ReportTaskVerifying(ctx, "t1", t1.FenceToken, "art-1"); err != nil {
 		t.Fatalf("ReportTaskVerifying: %v", err)
 	}
@@ -160,7 +155,6 @@ func TestDAGCycleRejectionAndResolutionAndCascadeSkip(t *testing.T) {
 		t.Fatalf("unexpected states after t1 success: t2=%s t4=%s t3=%s", t2.State, t4.State, t3.State)
 	}
 
-	// Claim t2 and t4; fail t4 -> t5 automatically cascades to skipped!
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce 2: %v", err)
 	}
@@ -173,7 +167,6 @@ func TestDAGCycleRejectionAndResolutionAndCascadeSkip(t *testing.T) {
 		t.Fatalf("expected downstream t5 skipped after t4 failed, got %s", t5.State)
 	}
 
-	// Cancel t2 while running -> confirm cancelled -> t3 cascades to skipped!
 	t2, _ = eng.GetTask(ctx, "t2")
 	if _, err := eng.CancelTask(ctx, "t2"); err != nil {
 		t.Fatalf("CancelTask t2: %v", err)
@@ -212,7 +205,6 @@ func TestStrictFenceTokenCASAndRetryWakeup(t *testing.T) {
 		t.Fatalf("expected fence=1, got %d", t1.FenceToken)
 	}
 
-	// Zero or wrong fence rejected on every callback.
 	if _, err := eng.ReportTaskWaitingInput(ctx, "t1", 0); !errors.Is(err, domain.ErrStaleFenceToken) {
 		t.Fatalf("expected ErrStaleFenceToken for fence=0, got %v", err)
 	}
@@ -220,7 +212,6 @@ func TestStrictFenceTokenCASAndRetryWakeup(t *testing.T) {
 		t.Fatalf("expected ErrStaleFenceToken for fence=99, got %v", err)
 	}
 
-	// Transition running -> waiting_input -> running -> verifying -> retry_wait.
 	if _, err := eng.ReportTaskWaitingInput(ctx, "t1", 1); err != nil {
 		t.Fatalf("waiting_input: %v", err)
 	}
@@ -234,7 +225,6 @@ func TestStrictFenceTokenCASAndRetryWakeup(t *testing.T) {
 		t.Fatalf("retry_wait: %v", err)
 	}
 
-	// Step before deadline: stays retry_wait, returns exact wakeup timestamp.
 	nextAt, hasNext, err := eng.StepOnce(ctx)
 	if err != nil || !hasNext {
 		t.Fatalf("expected next wakeup, got hasNext=%v err=%v", hasNext, err)
@@ -244,7 +234,6 @@ func TestStrictFenceTokenCASAndRetryWakeup(t *testing.T) {
 		t.Fatalf("next wakeup = %v, want %v", nextAt, wantWake)
 	}
 
-	// Advance clock to deadline -> retry_wait -> queued -> claimed with fence=2!
 	clk.Advance(5 * time.Second)
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce at retry deadline: %v", err)
@@ -255,11 +244,9 @@ func TestStrictFenceTokenCASAndRetryWakeup(t *testing.T) {
 			t1.State, t1.FenceToken, t1.Attempt)
 	}
 
-	// Stale callback from attempt 1 (fence=1) MUST be rejected!
 	if _, err := eng.ReportTaskVerifying(ctx, "t1", 1, "stale"); !errors.Is(err, domain.ErrStaleFenceToken) {
 		t.Fatalf("expected stale fence=1 rejection, got %v", err)
 	}
-	// Current fence=2 succeeds.
 	if _, err := eng.ReportTaskVerifying(ctx, "t1", 2, "good"); err != nil {
 		t.Fatalf("verifying fence=2: %v", err)
 	}
@@ -283,14 +270,12 @@ func TestFullStateCancelEscalationAndFrozenLease(t *testing.T) {
 	})
 	mustCreateGoal(t, eng, "g1")
 
-	// Atomic cancel for queued task.
 	_, _ = eng.CreateTask(ctx, domain.Task{TaskID: "q1", GoalID: "g1", Kind: "cmd", SpecVersion: 1}, nil)
 	cancelled, err := eng.CancelTask(ctx, "q1")
 	if err != nil || cancelled.State != domain.TaskCancelled {
 		t.Fatalf("expected atomic queued->cancelled, got state=%s err=%v", cancelled.State, err)
 	}
 
-	// Running task holding exclusive GPU resource.
 	gpuClaim := []domain.ResourceClaim{{ResourceID: "gpu-0", Kind: "gpu", Exclusive: true}}
 	_, _ = eng.CreateTask(ctx, domain.Task{
 		TaskID: "r1", GoalID: "g1", Kind: "train", SpecVersion: 1, ResourceClaims: gpuClaim,
@@ -299,7 +284,6 @@ func TestFullStateCancelEscalationAndFrozenLease(t *testing.T) {
 		t.Fatalf("StepOnce claim r1: %v", err)
 	}
 
-	// Cancel running task -> enters cancelling and signals Stop.
 	r1, err := eng.CancelTask(ctx, "r1")
 	if err != nil || r1.State != domain.TaskCancelling {
 		t.Fatalf("expected running->cancelling, got state=%s err=%v", r1.State, err)
@@ -309,7 +293,6 @@ func TestFullStateCancelEscalationAndFrozenLease(t *testing.T) {
 		t.Fatalf("expected stops=1 kills=0, got %d/%d", stops, kills)
 	}
 
-	// Grace timeout expires -> escalates to Kill, remains cancelling.
 	clk.Advance(2 * time.Second)
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce grace timeout: %v", err)
@@ -320,7 +303,6 @@ func TestFullStateCancelEscalationAndFrozenLease(t *testing.T) {
 		t.Fatalf("expected cancelling with kills=1, got state=%s kills=%d", r1.State, kills)
 	}
 
-	// Kill timeout expires without exit confirmation -> outcome_unknown + FROZEN lease!
 	clk.Advance(3 * time.Second)
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce kill timeout: %v", err)
@@ -334,7 +316,6 @@ func TestFullStateCancelEscalationAndFrozenLease(t *testing.T) {
 		t.Fatalf("expected 1 frozen lease for r1, got %+v (err=%v)", leases, err)
 	}
 
-	// A second task requesting gpu-0 MUST NOT acquire it while lease is frozen!
 	_, _ = eng.CreateTask(ctx, domain.Task{
 		TaskID: "r2", GoalID: "g1", Kind: "train", SpecVersion: 1, ResourceClaims: gpuClaim,
 	}, nil)
@@ -346,7 +327,6 @@ func TestFullStateCancelEscalationAndFrozenLease(t *testing.T) {
 		t.Fatalf("expected r2 in waiting_resource while gpu-0 lease is frozen, got %s", r2.State)
 	}
 
-	// Atomic cancel works on waiting_resource task too!
 	r2, err = eng.CancelTask(ctx, "r2")
 	if err != nil || r2.State != domain.TaskCancelled {
 		t.Fatalf("expected waiting_resource->cancelled atomically, got state=%s err=%v", r2.State, err)
@@ -412,22 +392,18 @@ func TestStartupReconcileOutboxAgainstRunnerJournal(t *testing.T) {
 		return cr
 	}
 
-	// Simulate crash AFTER ClaimTask (pending outbox) and BEFORE MarkOutboxDispatched:
-	// 1. t-alive: already started in runner journal and still alive with exact {PID, StartTime}.
 	cAlive := mkClaim("t-alive", "")
 	_ = fj.Append(ctx, runner.JournalRecord{
 		JobID: "job-alive", OperationID: cAlive.Outbox.OperationID, FenceToken: cAlive.Task.FenceToken,
 		PID: livePID, ProcessStartTime: liveStart, StartedAt: now, State: runner.JobRunning,
 	})
 
-	// 2. t-reused: in runner journal, but PID was reused by another process -> outcome_unknown + frozen lease!
 	cReused := mkClaim("t-reused", "gpu-reused")
 	_ = fj.Append(ctx, runner.JournalRecord{
 		JobID: "job-reused", OperationID: cReused.Outbox.OperationID, FenceToken: cReused.Task.FenceToken,
 		PID: reusedPID, ProcessStartTime: oldStart, StartedAt: now, State: runner.JobRunning,
 	})
 
-	// 3. t-exited: already exited 0 in runner journal -> verifying without re-dispatch.
 	cExited := mkClaim("t-exited", "")
 	zero := 0
 	_ = fj.Append(ctx, runner.JournalRecord{
@@ -435,7 +411,6 @@ func TestStartupReconcileOutboxAgainstRunnerJournal(t *testing.T) {
 		PID: 5000, ProcessStartTime: 123, StartedAt: now, ExitCode: &zero, State: runner.JobExited,
 	})
 
-	// 4. t-never: NOT in runner journal -> safe to dispatch on startup!
 	cNever := mkClaim("t-never", "")
 
 	rep, err := eng.ReconcileOutbox(ctx)
@@ -458,18 +433,15 @@ func TestStartupReconcileOutboxAgainstRunnerJournal(t *testing.T) {
 		t.Fatalf("NeedsDispatch = %v, want [%d]", rep.NeedsDispatch, cNever.Outbox.OutboxID)
 	}
 
-	// Verify frozen lease on t-reused.
 	leases, _ := store.ListTaskLeases(ctx, "t-reused")
 	if len(leases) != 1 || leases[0].State != LeaseFrozen {
 		t.Fatalf("expected frozen lease for t-reused, got %+v", leases)
 	}
-	// Verify t-exited transitioned to verifying.
 	tExited, _ := eng.GetTask(ctx, "t-exited")
 	if tExited.State != domain.TaskVerifying || tExited.RunnerJobID != "job-exited" {
 		t.Fatalf("expected t-exited verifying job-exited, got %+v", tExited)
 	}
 
-	// Running StepOnce dispatches ONLY t-never (never duplicates t-alive/t-reused/t-exited).
 	if _, _, err := eng.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce after reconcile: %v", err)
 	}
@@ -492,7 +464,6 @@ func TestZeroPollingAndIdleAutoExit(t *testing.T) {
 		},
 	})
 
-	// Attach a client: idle timer MUST NOT fire, and zero polling ticks happen.
 	eng.SetAttachedClients(1)
 
 	runDone := make(chan error, 1)
@@ -509,7 +480,6 @@ func TestZeroPollingAndIdleAutoExit(t *testing.T) {
 		t.Fatalf("expected zero polling loop (<=3 initial wakeups), got %d", wakeupsWhileAttached)
 	}
 
-	// Detach client -> with 0 active tasks and 0 clients, idle auto-exit fires!
 	eng.SetAttachedClients(0)
 	select {
 	case err := <-runDone:
@@ -542,7 +512,6 @@ func TestUpgradeDrainCleanAndParkedHandoff(t *testing.T) {
 		_, _, _ = eng.StepOnce(ctx)
 		t1, _ := eng.GetTask(ctx, "t1")
 
-		// Queue a second task AFTER starting drain -> must NOT be claimed!
 		drainDone := make(chan DrainReport, 1)
 		go func() {
 			dctx, dcancel := context.WithTimeout(ctx, 2*time.Second)
@@ -559,7 +528,6 @@ func TestUpgradeDrainCleanAndParkedHandoff(t *testing.T) {
 			t.Fatalf("draining engine claimed new task t2 (state=%s)", t2.State)
 		}
 
-		// Finish t1 -> drain completes cleanly and releases DB writer lock.
 		_, _ = eng.ReportTaskVerifying(ctx, "t1", t1.FenceToken, "")
 		_, _ = eng.ReportTaskSucceeded(ctx, "t1", t1.FenceToken, "")
 
@@ -809,8 +777,6 @@ func TestPendingOutboxConsultsJournalBeforeRedispatchAndBacksOff(t *testing.T) {
 		return runner.ProcessIdentity{}, false, nil
 	})
 
-	// Case A: First Dispatch writes to runner journal then returns RPC timeout error.
-	// Subsequent StepOnce MUST reconcile from journal and NEVER call Dispatch a second time.
 	storeA := NewMemoryStore()
 	dispA := &journalWritingFailDispatcher{
 		journal:  fj,
@@ -836,7 +802,6 @@ func TestPendingOutboxConsultsJournalBeforeRedispatchAndBacksOff(t *testing.T) {
 		t.Fatalf("expected 1 initial dispatch call, got %d", dispA.count())
 	}
 
-	// Next StepOnce must reconcile against journal without calling Dispatch again!
 	if _, _, err := engA.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce 2: %v", err)
 	}
@@ -852,8 +817,6 @@ func TestPendingOutboxConsultsJournalBeforeRedispatchAndBacksOff(t *testing.T) {
 		t.Fatalf("expected 0 pending outbox entries after journal reconcile, got %d", len(pending))
 	}
 
-	// Case B: Dispatch fails BEFORE reaching runner journal -> backoff prevents retry storm,
-	// and retry succeeds after RetryDelay.
 	storeB := NewMemoryStore()
 	dispB := &journalWritingFailDispatcher{
 		journal:  fj,
@@ -877,7 +840,6 @@ func TestPendingOutboxConsultsJournalBeforeRedispatchAndBacksOff(t *testing.T) {
 		t.Fatalf("expected 1 dispatch attempt, got %d", dispB.count())
 	}
 
-	// Immediate StepOnce before RetryDelay MUST NOT re-dispatch (no retry storm).
 	if _, _, err := engB.StepOnce(ctx); err != nil {
 		t.Fatalf("StepOnce B2: %v", err)
 	}
@@ -885,7 +847,6 @@ func TestPendingOutboxConsultsJournalBeforeRedispatchAndBacksOff(t *testing.T) {
 		t.Fatalf("expected backoff to suppress immediate retry, got calls=%d", dispB.count())
 	}
 
-	// Advance clock past RetryDelay and allow Dispatch to succeed.
 	dispB.mu.Lock()
 	dispB.failErr = nil
 	dispB.mu.Unlock()

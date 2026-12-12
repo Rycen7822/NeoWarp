@@ -78,12 +78,10 @@ func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 		t.Fatal("Logo() returned nil")
 	}
 
-	// Case-insensitive and underscore normalization.
 	if svg, ok := Lookup("SPLIT_VERTICAL"); !ok || svg == nil {
 		t.Fatal("Lookup(\"SPLIT_VERTICAL\") should normalize case and underscores")
 	}
 
-	// Unknown icon lookup returns false cleanly.
 	if svg, ok := Lookup("nonexistent-icon-xyz"); ok || svg != nil {
 		t.Fatalf("expected unknown lookup to return (nil, false), got (%v, %v)", svg, ok)
 	}
@@ -93,7 +91,6 @@ func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 }
 
 func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
-	// Verify icon spec constants against fixtures/ui-reference/ui-tokens.json.
 	fxPath := filepath.Join("..", "..", "..", "fixtures", "ui-reference", "ui-tokens.json")
 	fxBytes, err := os.ReadFile(fxPath)
 	if err != nil {
@@ -124,7 +121,6 @@ func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 			if !ok {
 				t.Fatalf("RawSVG(%q) missing", name)
 			}
-			// Valid XML structure.
 			var root struct {
 				XMLName        xml.Name `xml:"svg"`
 				Width          string   `xml:"width,attr"`
@@ -156,7 +152,6 @@ func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 				t.Errorf("%s contains forbidden attribution marker", name)
 			}
 
-			// Parses cleanly in MyGo with zero unsupported SVG elements.
 			svg, ok := Lookup(name)
 			if !ok || svg == nil {
 				t.Fatalf("Lookup(%q) failed", name)
@@ -169,7 +164,6 @@ func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 				t.Errorf("%s has unsupported SVG features: %v", name, unsup)
 			}
 
-			// Rasterizing at 16x16 draws visible stroke pixels.
 			img := svg.Image(16, 16, color.NRGBA{R: 0xCC, G: 0xCC, B: 0xCC, A: 0xFF})
 			if countNonZeroAlpha(img) == 0 {
 				t.Errorf("%s rasterized to an empty 16x16 bitmap", name)
@@ -223,7 +217,6 @@ func TestRenderReturnsMyGoIconWithSizeAndTextColorInheritance(t *testing.T) {
 		t.Errorf("inherited-search bounds = %vx%v, want 20x20 (parent font size)", inheritedBox.W, inheritedBox.H)
 	}
 
-	// Verify rendered pixels inside sized-logo contain the inherited blue tint.
 	img := tt.Image()
 	tintedPixels := 0
 	for y := int(logoBox.Y); y < int(logoBox.Y+logoBox.H); y++ {

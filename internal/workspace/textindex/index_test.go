@@ -62,7 +62,6 @@ func TestIndexBuildPersistSearchAndIgnore(t *testing.T) {
 		t.Fatalf("expected >= 2 ignored entries, got %d", stats.SkippedIgnored)
 	}
 
-	// Case-insensitive search finds main.go, pkg/util.go, and keep.log only.
 	res, err := idx.Search(ctx, "Needle", SearchOptions{CaseSensitive: false})
 	if err != nil {
 		t.Fatalf("Search: %v", err)
@@ -77,7 +76,6 @@ func TestIndexBuildPersistSearchAndIgnore(t *testing.T) {
 		}
 	}
 
-	// Case-sensitive search matches HandleNeedle in main.go only.
 	csRes, err := idx.Search(ctx, "Needle", SearchOptions{CaseSensitive: true})
 	if err != nil {
 		t.Fatalf("Search case-sensitive: %v", err)
@@ -86,7 +84,6 @@ func TestIndexBuildPersistSearchAndIgnore(t *testing.T) {
 		t.Fatalf("expected 1 match in main.go, got %+v", csRes.Matches)
 	}
 
-	// Reopening loads cleanly from persisted cache without rebuilding.
 	idx2, err := Open(ws, Options{CacheDir: cacheDir, MaxFileBytes: 1024})
 	if err != nil {
 		t.Fatalf("re-Open: %v", err)
@@ -99,7 +96,6 @@ func TestIndexBuildPersistSearchAndIgnore(t *testing.T) {
 		t.Fatalf("expected clean cache hit, got %+v", stats2)
 	}
 
-	// Short query (< 3 bytes) works via bounded scan fallback.
 	shortRes, err := idx2.Search(ctx, "{}", SearchOptions{})
 	if err != nil {
 		t.Fatalf("short Search: %v", err)
@@ -198,7 +194,6 @@ func TestVerifyFreshRebuildsOnFileMutationAndConcurrentSearchIsRaceFree(t *testi
 		t.Fatalf("LoadOrBuild: %v", err)
 	}
 
-	// Modify file with a newer timestamp and verify VerifyFresh detects it.
 	time.Sleep(15 * time.Millisecond)
 	writeTestFile(t, ws, "a.txt", []byte("updated fresh_marker value\n"))
 
@@ -213,7 +208,6 @@ func TestVerifyFreshRebuildsOnFileMutationAndConcurrentSearchIsRaceFree(t *testi
 		t.Fatalf("expected fresh_marker match, got %+v", res.Matches)
 	}
 
-	// Concurrent searches must be race-free under -race.
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -231,7 +225,6 @@ func TestVerifyFreshRebuildsOnFileMutationAndConcurrentSearchIsRaceFree(t *testi
 	}
 	wg.Wait()
 
-	// Verify zero background daemon goroutines were left running.
 	if after := runtime.NumGoroutine(); after > goroutinesBefore+1 {
 		t.Fatalf("unexpected lingering goroutines: before=%d after=%d", goroutinesBefore, after)
 	}
@@ -241,8 +234,6 @@ func TestGitIgnoreEscapedBangIsLiteral(t *testing.T) {
 	ws := t.TempDir()
 	cacheDir := t.TempDir()
 
-	// "\!literal.txt" must match the literal filename "!literal.txt" rather than
-	// acting as a negation rule that unignores "literal.txt".
 	writeTestFile(t, ws, ".gitignore", []byte("*.txt\n\\!literal.txt\n!kept.txt\n"))
 	writeTestFile(t, ws, "literal.txt", []byte("escaped_bang_token in literal\n"))
 	writeTestFile(t, ws, "!literal.txt", []byte("escaped_bang_token in bangfile\n"))

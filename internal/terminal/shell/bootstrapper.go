@@ -13,7 +13,7 @@ import (
 
 // Bootstrapper prepares SessionLaunchSpec commands and environment variables
 // for local shells and WSL2 distributions while preserving user prompts and
-// shell configuration (ADE §4.4).
+// shell configuration.
 type Bootstrapper struct {
 	WSL       *WSLBootstrapBuilder
 	StagedDir string
@@ -123,8 +123,6 @@ func buildLocalShellCommand(kind terminal.ShellKind, scriptPath string) ([]strin
 		if strings.IndexByte(scriptPath, 0) >= 0 {
 			return nil, ErrContainsNUL
 		}
-		// Pass scriptPath as positional $1 (never interpolated) and source
-		// user rc files before NeoWarp's lightweight hooks.
 		const bashWrap = `export NEOWARP_BASH_INIT="$1"; exec bash --rcfile <(printf '%s\n' ` +
 			`'[ -r /etc/bash.bashrc ] && . /etc/bash.bashrc' ` +
 			`'[ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"' ` +

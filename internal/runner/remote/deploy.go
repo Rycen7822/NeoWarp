@@ -285,7 +285,6 @@ func (d *RemoteDeployer) Deploy(ctx context.Context, req DeployRequest) (DeployR
 		}
 	}
 
-	// Fast path: reuse an existing remote binary ONLY if its live remote SHA-256 matches.
 	if err := d.Verify(ctx, req.Endpoint, runnerPath, req.Artifact.SHA256); err == nil {
 		if d.autoCleanup {
 			_, _ = d.CleanupOldVersions(ctx, req.Endpoint, req.InstallRoot, []string{tag})

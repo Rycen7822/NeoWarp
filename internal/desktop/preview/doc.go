@@ -1,6 +1,6 @@
 // Package preview implements NeoWarp's terminal file link parser/resolver,
 // safe OS default-app opener, and right-hand bounded text/code & image preview
-// panel (NeoWarp ADE §3.3, §3.4, §4.4, §10.1).
+// panel.
 //
 // Invariants:
 //   - Untrusted terminal links are NEVER passed to a shell command string;

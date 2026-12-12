@@ -113,7 +113,6 @@ func run(args []string, deps shimDeps) int {
 		}
 	}
 
-	// Best-effort cleanup of unreferenced old versions (never fails launch).
 	_, _ = CleanupOldVersions(resolved.AppRoot, ptr.Version, ptr.PreviousVersion)
 
 	childEnv := BuildChildEnv(deps.baseEnv, resolved)
@@ -164,8 +163,6 @@ func runDrainHandoffCmd(args []string, deps shimDeps) int {
 }
 
 func runSwitchVersionCmd(args []string, deps shimDeps) int {
-	// Support "--shim-switch-version=1.0.0 --gc", "--shim-switch-version 1.0.0 --gc",
-	// and "--shim-switch-version --version=1.0.0 --gc".
 	var flagArgs []string
 	var versionArg string
 	if strings.HasPrefix(args[0], "--shim-switch-version=") {

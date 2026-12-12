@@ -73,7 +73,6 @@ func FileRow(props FileRowProps) ui.Element {
 	)
 
 	row.Children(func() {
-		// 1. Expand / collapse chevron button (24x24 icon_button).
 		chevronBtn := ui.Row().
 			Focusable().
 			Role(ui.RoleButton).
@@ -104,7 +103,6 @@ func FileRow(props FileRowProps) ui.Element {
 			})
 		})
 
-		// 2. Start-elided file path slot (flex=1, preserves trailing filename).
 		ui.Row().Label("Path "+labelKey).Style(
 			s.Grow(1),
 			s.MinWidth(0),
@@ -121,8 +119,6 @@ func FileRow(props FileRowProps) ui.Element {
 			)
 		})
 
-		// 3. Right-pinned diff stats badge (+N −M with OpenType "tnum")
-		//    anchored directly left of the 2 file action buttons.
 		ui.Row().Label("Stats "+labelKey).Style(
 			s.Align(s.Center),
 			s.Margin(0, pad, 0, 0),
@@ -131,7 +127,6 @@ func FileRow(props FileRowProps) ui.Element {
 			kit.DiffStatsBadge(t, props.Additions, props.Deletions)
 		})
 
-		// 4. Copy relative path action button (24x24 icon_button).
 		copyPath := props.Path
 		renderFileRowIconButton(t, "Copy path "+labelKey, icons.Copy, headerTextColor, func() {
 			if props.OnCopyPath != nil {
@@ -139,7 +134,6 @@ func FileRow(props FileRowProps) ui.Element {
 			}
 		})
 
-		// 5. Open / preview file action button (24x24 icon_button).
 		openPath := props.Path
 		renderFileRowIconButton(t, "Open file "+labelKey, icons.ExternalLink, headerTextColor, func() {
 			if props.OnOpenFile != nil {

@@ -218,7 +218,6 @@ func TestAutoReworkPolicyBounded(t *testing.T) {
 		t.Fatalf("expected allowed rework, got dec=%+v err=%v", dec, err)
 	}
 
-	// Stale commit SHA must be rejected.
 	stale := okReq
 	stale.EventHeadCommitSHA = testSHA1B
 	dec, err = pol.Evaluate(stale)
@@ -226,7 +225,6 @@ func TestAutoReworkPolicyBounded(t *testing.T) {
 		t.Fatalf("expected stale commit denial, got dec=%+v err=%v", dec, err)
 	}
 
-	// Max rounds reached must pause for approval.
 	maxed := okReq
 	maxed.CompletedRounds = pol.MaxRounds
 	dec, err = pol.Evaluate(maxed)
@@ -234,7 +232,6 @@ func TestAutoReworkPolicyBounded(t *testing.T) {
 		t.Fatalf("expected max rounds denial, got dec=%+v err=%v", dec, err)
 	}
 
-	// Consecutive identical error limit must pause for approval.
 	repeat := okReq
 	repeat.ConsecutiveSameError = pol.MaxConsecutiveSameError
 	dec, err = pol.Evaluate(repeat)
@@ -242,7 +239,6 @@ func TestAutoReworkPolicyBounded(t *testing.T) {
 		t.Fatalf("expected repeated error denial, got dec=%+v err=%v", dec, err)
 	}
 
-	// Budget exhaustion must pause for approval.
 	overBudget := okReq
 	overBudget.BudgetExhausted = true
 	dec, err = pol.Evaluate(overBudget)
@@ -250,7 +246,6 @@ func TestAutoReworkPolicyBounded(t *testing.T) {
 		t.Fatalf("expected budget exhausted denial, got dec=%+v err=%v", dec, err)
 	}
 
-	// Negative counters / duration must be rejected.
 	for _, badReq := range []ReworkRequest{
 		{Trigger: ReworkTriggerCIFailure, PRHeadCommitSHA: testSHA1A, EventHeadCommitSHA: testSHA1A, CompletedRounds: -1},
 		{Trigger: ReworkTriggerCIFailure, PRHeadCommitSHA: testSHA1A, EventHeadCommitSHA: testSHA1A, ConsecutiveSameError: -1},
@@ -261,7 +256,6 @@ func TestAutoReworkPolicyBounded(t *testing.T) {
 		}
 	}
 
-	// Policy cannot weaken exact SHA requirement or exceed HardMaxAutoReworkRounds.
 	weak := pol
 	weak.RequireExactHeadSHA = false
 	if !errors.Is(weak.Validate(), ErrInvalidAutoReworkPolicy) {
@@ -351,21 +345,18 @@ func TestBrowserWorkerZeroIdleAndIsolation(t *testing.T) {
 		t.Fatalf("valid browser verify request failed: %v", err)
 	}
 
-	// Non-zero idle workers MUST be rejected.
 	warmPool := req
 	warmPool.IdlePolicy.MaxIdleProcesses = 1
 	if !errors.Is(warmPool.Validate(), ErrInvalidBrowserIdlePolicy) {
 		t.Fatalf("idle browser pool must be rejected, got %v", warmPool.Validate())
 	}
 
-	// Disabling ephemeral profile or file:// blocking MUST be rejected.
 	sharedCookies := req
 	sharedCookies.Isolation.DisableSharedCookies = false
 	if !errors.Is(sharedCookies.Validate(), ErrInvalidBrowserIsolation) {
 		t.Fatalf("shared cookies must be rejected, got %v", sharedCookies.Validate())
 	}
 
-	// file:// URL in BaseURL or Navigate step MUST be rejected.
 	fileReq := req
 	fileReq.BaseURL = "file:///etc/passwd"
 	if !errors.Is(fileReq.Validate(), ErrForbiddenBrowserURL) {
@@ -377,7 +368,6 @@ func TestBrowserWorkerZeroIdleAndIsolation(t *testing.T) {
 		t.Fatalf("file:// navigate step must be rejected, got %v", fileStep.Validate())
 	}
 
-	// WHATWG protocol-relative backslash bypass and control characters must be blocked.
 	for _, badNav := range []string{`/\evil.com`, "//evil.com", "/path\r\nHeader: x", "http://127.0.0.1:3000\\@evil.com"} {
 		badStep := req
 		badStep.Steps = []BrowserVerifyStep{{Kind: BrowserActionNavigate, Target: badNav}}
@@ -386,7 +376,6 @@ func TestBrowserWorkerZeroIdleAndIsolation(t *testing.T) {
 		}
 	}
 
-	// AllowedOrigins must be enforced on BaseURL and Navigate steps.
 	scopedReq := req
 	scopedReq.Isolation.AllowedOrigins = []string{"http://127.0.0.1:3000"}
 	if err := scopedReq.Validate(); err != nil {
@@ -429,7 +418,6 @@ func TestOSWakeTriggerOptInAndZeroDefaultDaemon(t *testing.T) {
 		t.Fatalf("default OS wake policy failed validation: %v", err)
 	}
 
-	// Unconfirmed startup daemon or wake mechanism MUST be rejected.
 	unconfirmedDaemon := def
 	unconfirmedDaemon.StartupDaemonEnabled = true
 	if !errors.Is(unconfirmedDaemon.Validate(), ErrDefaultStartupDaemon) {
@@ -464,21 +452,18 @@ func TestOSWakeTriggerOptInAndZeroDefaultDaemon(t *testing.T) {
 		t.Fatalf("valid opt-in trigger spec failed: %v", err)
 	}
 
-	// Automated trigger MUST NEVER hold L3 ceiling.
 	l3Spec := optInSpec
 	l3Spec.PermissionCeiling = "L3"
 	if !errors.Is(l3Spec.Validate(), ErrTriggerCeilingForbidden) {
 		t.Fatalf("L3 permission ceiling on automated trigger must fail, got %v", l3Spec.Validate())
 	}
 
-	// Opt-in wake without local auth MUST be rejected.
 	noAuth := optInSpec
 	noAuth.WakePolicy.RequireLocalAuth = false
 	if !errors.Is(noAuth.Validate(), ErrTriggerAuthRequired) {
 		t.Fatalf("wake trigger without local auth must fail, got %v", noAuth.Validate())
 	}
 
-	// JSON round-trip check for wire contract stability.
 	raw, err := json.Marshal(optInSpec)
 	if err != nil {
 		t.Fatalf("marshal trigger spec: %v", err)

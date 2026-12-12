@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// MirrorFrame is the envelope of one terminal mirror update (ADE §4.2).
+// MirrorFrame is the envelope of one terminal mirror update.
 //
 // Ordering rules, enforced by MirrorCursor:
 //   - Epoch starts at 1. Attach, resync, and slow-consumer Reset start a new,
@@ -28,9 +28,10 @@ type MirrorFrame struct {
 
 // Mirror envelope layout limits.
 const (
-	mirrorFixedBytes   = 22
-	MaxSessionIDBytes  = 255
-	MaxMirrorStateSize = MaxFrameBytes - mirrorFixedBytes - MaxSessionIDBytes
+	MirrorFrameFixedBytes = 22
+	mirrorFixedBytes      = MirrorFrameFixedBytes
+	MaxSessionIDBytes     = 255
+	MaxMirrorStateSize    = MaxFrameBytes - MirrorFrameFixedBytes - MaxSessionIDBytes
 )
 
 const mirrorFlagFull = 1 << 0

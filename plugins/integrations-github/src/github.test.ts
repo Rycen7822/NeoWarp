@@ -257,7 +257,6 @@ test("duplicate-PR prevention across retries, remote discovery, and ledger invar
     ledger,
   });
 
-  // 1. Direct beginCreate without duplicate check MUST be rejected.
   const uncheckedOp = await ledger.ensurePending({
     operation_id: "op-unchecked",
     idempotency_key: "key-unchecked",
@@ -271,7 +270,6 @@ test("duplicate-PR prevention across retries, remote discovery, and ledger invar
       err instanceof GitHubIntegrationError && err.code === "ERR_DUPLICATE_CHECK_REQUIRED",
   );
 
-  // 2. First create runs duplicate check -> creates PR #42.
   const first = await service.createPR({
     operation_id: "op-pr-1",
     idempotency_key: "idem-pr-1",
@@ -289,7 +287,6 @@ test("duplicate-PR prevention across retries, remote discovery, and ledger invar
   assert.equal(first.operation.external_id, "42");
   assert.equal(stub.postPRCount, 1);
 
-  // 3. Retry with same idempotency_key MUST NOT create a duplicate PR.
   const retry = await service.createPR({
     operation_id: "op-pr-1",
     idempotency_key: "idem-pr-1",
@@ -306,7 +303,6 @@ test("duplicate-PR prevention across retries, remote discovery, and ledger invar
   assert.equal(retry.binding.pr_number, 42);
   assert.equal(stub.postPRCount, 1);
 
-  // 4. New operation targeting an already-open remote PR discovers it via mandatory duplicate check.
   const discovered = await service.createPR({
     operation_id: "op-pr-2",
     idempotency_key: "idem-pr-2",
@@ -322,7 +318,6 @@ test("duplicate-PR prevention across retries, remote discovery, and ledger invar
   assert.equal(discovered.binding.pr_number, 42);
   assert.equal(stub.postPRCount, 1);
 
-  // 5. Ambiguous 502 after remote write marks outcome_unknown -> retry blocked until reconciled.
   stub.failNextPRCreateWith500 = true;
   stub.createPRBefore500 = true;
   await assert.rejects(
@@ -386,7 +381,6 @@ test("review comment reply deduplicates on retry and binds comment_id", async (t
   assert.equal(first.binding.comment_id, "500");
   assert.equal(stub.postReplyCount, 1);
 
-  // Same key retry reuses without posting again.
   const retry = await service.replyToReviewComment({
     operation_id: "op-cmt-1",
     idempotency_key: "idem-cmt-1",
@@ -401,7 +395,6 @@ test("review comment reply deduplicates on retry and binds comment_id", async (t
   assert.equal(retry.binding.comment_id, "500");
   assert.equal(stub.postReplyCount, 1);
 
-  // Fresh ledger still discovers existing reply via remote duplicate check.
   const freshService = new GitHubIntegrationService({
     api: new GitHubApiClient({ baseUrl: stub.baseUrl }),
   });
@@ -435,7 +428,6 @@ test("strict head_commit_sha CI verification rejects stale green checks and pass
     base: { ref: "main", sha: SHA_OLD },
   });
 
-  // Stale green check run recorded on SHA_OLD returned when querying branch/ref for SHA_NEW.
   stub.checkRunsByRef.set(SHA_NEW, [
     {
       id: 1001,
@@ -451,7 +443,6 @@ test("strict head_commit_sha CI verification rejects stale green checks and pass
     api: new GitHubApiClient({ baseUrl: stub.baseUrl }),
   });
 
-  // 1. Green check from older SHA_OLD MUST NEVER mark SHA_NEW as passed.
   const staleRes = await service.verifyCIChecks({
     repo: REPO,
     pr_number: 42,
@@ -463,7 +454,6 @@ test("strict head_commit_sha CI verification rejects stale green checks and pass
   assert.equal(staleRes.stale_checks.length, 1);
   assert.equal(staleRes.passing_checks.length, 0);
 
-  // 2. PR head SHA mismatch also returns stale_commit_mismatch cleanly.
   const prHeadMismatch = await service.verifyCIChecks({
     repo: REPO,
     pr_number: 42,
@@ -473,7 +463,6 @@ test("strict head_commit_sha CI verification rejects stale green checks and pass
   assert.equal(prHeadMismatch.status, "stale_commit_mismatch");
   assert.equal(prHeadMismatch.observed_pr_head_sha, SHA_NEW);
 
-  // 2b. Mixed fresh + uncovered stale green check MUST still fail as stale_commit_mismatch.
   stub.checkRunsByRef.set(SHA_NEW, [
     {
       id: 1004,
@@ -499,7 +488,6 @@ test("strict head_commit_sha CI verification rejects stale green checks and pass
   assert.equal(mixedStale.status, "stale_commit_mismatch");
   assert.equal(mixedStale.stale_checks.length, 1);
 
-  // 3. Exact-SHA green checks pass cleanly.
   stub.checkRunsByRef.set(SHA_NEW, [
     {
       id: 1002,
@@ -542,7 +530,6 @@ test("bounded auto-rework loop enforces exact SHA, cooldown, same-error cutoff, 
     () => clockMs,
   );
 
-  // Stale SHA event is rejected without advancing rounds.
   const stale = controller.evaluateAndAdvance({
     pr_key: `${REPO}#42`,
     trigger: "ci_failure",
@@ -554,7 +541,6 @@ test("bounded auto-rework loop enforces exact SHA, cooldown, same-error cutoff, 
   assert.equal(stale.decision.reason, "stale_head_commit_sha");
   assert.equal(stale.state.completed_rounds, 0);
 
-  // Round 1 allowed.
   const r1 = controller.evaluateAndAdvance({
     pr_key: `${REPO}#42`,
     trigger: "ci_failure",
@@ -565,7 +551,6 @@ test("bounded auto-rework loop enforces exact SHA, cooldown, same-error cutoff, 
   assert.equal(r1.decision.allowed, true);
   assert.equal(r1.state.completed_rounds, 1);
 
-  // Immediate retry blocked by cooldown.
   clockMs += 5_000;
   const cooled = controller.evaluateAndAdvance({
     pr_key: `${REPO}#42`,
@@ -577,7 +562,6 @@ test("bounded auto-rework loop enforces exact SHA, cooldown, same-error cutoff, 
   assert.equal(cooled.decision.allowed, false);
   assert.equal(cooled.decision.reason, "cooldown_active");
 
-  // After cooldown, 2nd identical error round allowed (reaches consecutive=2).
   clockMs += 30_000;
   const r2 = controller.evaluateAndAdvance({
     pr_key: `${REPO}#42`,
@@ -589,7 +573,6 @@ test("bounded auto-rework loop enforces exact SHA, cooldown, same-error cutoff, 
   assert.equal(r2.decision.allowed, true);
   assert.equal(r2.state.consecutive_same_error, 2);
 
-  // 3rd identical error hits consecutive same-error cutoff and requires approval.
   clockMs += 30_000;
   const repeatCut = controller.evaluateAndAdvance({
     pr_key: `${REPO}#42`,
@@ -602,7 +585,6 @@ test("bounded auto-rework loop enforces exact SHA, cooldown, same-error cutoff, 
   assert.equal(repeatCut.decision.require_approval, true);
   assert.equal(repeatCut.decision.reason, "max_consecutive_same_error");
 
-  // A new distinct error allows round 3, then max_rounds=3 stops round 4.
   const r3 = controller.evaluateAndAdvance({
     pr_key: `${REPO}#42`,
     trigger: "review_changes_requested",
@@ -687,7 +669,6 @@ test("JSON-RPC plugin host activates, executes github.ci.verify, and deactivates
   const badErr = badResp["error"] as { code: number } | undefined;
   assert.equal(badErr?.code, -32602);
 
-  // Malformed null params, null args, and URL path-injection pr_number return INVALID_PARAMS (-32602).
   const nullParams = await sendReq(4, RPC_METHODS.PLUGIN_INVOKE_COMMAND, null);
   assert.equal((nullParams["error"] as { code: number } | undefined)?.code, -32602);
 
@@ -753,7 +734,6 @@ test("NaN rework bypass, verifyCIChecks arg validation, and reconcilePRCreate gu
     ledger,
   });
 
-  // Invalid pr_number, check_ref, required_checks rejected before HTTP call.
   await assert.rejects(
     service.verifyCIChecks({
       repo: REPO,
@@ -773,7 +753,6 @@ test("NaN rework bypass, verifyCIChecks arg validation, and reconcilePRCreate gu
       err instanceof GitHubIntegrationError && err.code === "ERR_INVALID_GITHUB_BINDING",
   );
 
-  // reconcilePRCreate rejects non-PR ops and non-outcome_unknown states.
   await ledger.ensurePending({
     operation_id: "op-comment-only",
     idempotency_key: "idem-comment-only",

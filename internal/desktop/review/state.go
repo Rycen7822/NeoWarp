@@ -14,7 +14,7 @@ import (
 )
 
 // ViewMode selects which strictly independent source the Git Review panel displays.
-// WorktreeTruth and ToolClaimedEdits are never merged or overwritten (ADE §9.1).
+// WorktreeTruth and ToolClaimedEdits are never merged or overwritten.
 type ViewMode string
 
 const (

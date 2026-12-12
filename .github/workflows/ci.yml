@@ -59,6 +59,10 @@ jobs:
         shell: bash
         run: go run ./scripts/ci/check_line_length.go
 
+      - name: Check code comment policy against baseline
+        shell: bash
+        run: go run ./scripts/ci/check_comments.go
+
       - name: Check gofmt outside third_party/mygo
         shell: bash
         run: |

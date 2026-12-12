@@ -253,7 +253,6 @@ func (j *FileJournal) replayAndRecover() error {
 		}
 		lineNum++
 
-		// A line without a trailing '\n' is a half-written tail record from a crash.
 		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 			truncated = true
 			break
@@ -270,8 +269,6 @@ func (j *FileJournal) replayAndRecover() error {
 
 		var dr diskRecord
 		if err := json.Unmarshal(trimmed, &dr); err != nil {
-			// If this corrupt line is the very last line of the file, treat it
-			// as a torn trailing write and truncate back to validOffset.
 			if isAtEOF(reader) {
 				truncated = true
 				break

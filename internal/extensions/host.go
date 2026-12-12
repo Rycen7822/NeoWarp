@@ -48,7 +48,7 @@ type HostOptions struct {
 
 // Host orchestrates plugin manifest registration, on-demand activation,
 // shared vs dedicated Node.js host processes, capability proxying, and clean
-// process-tree reclamation (ADE §5.1, §5.2).
+// process-tree reclamation.
 type Host struct {
 	registry        *Registry
 	runtime         *RuntimeManager
@@ -338,7 +338,6 @@ func (h *Host) activateCold(
 	actCtx, cancel := context.WithTimeout(ctx, h.activateTimeout)
 	defer cancel()
 
-	// Step 1: Resolve local Node runtime (strictly zero network downloads).
 	rt, err := h.runtime.ResolveForActivation(actCtx)
 	if err != nil {
 		h.mu.Lock()
@@ -350,10 +349,8 @@ func (h *Host) activateCold(
 		return nil, err
 	}
 
-	// Step 2: Pin version files while runtime is alive (separate from external VersionRefs).
 	verLease := h.versions.Acquire(reg.Manifest.ID, reg.Manifest.Version, "runtime:"+reg.Manifest.ID)
 
-	// Step 3: Obtain or spawn the target Node host process (shared group or dedicated).
 	proc, err := h.acquireHostProcess(actCtx, rt, reg)
 	if err != nil {
 		verLease.Release()
@@ -366,7 +363,6 @@ func (h *Host) activateCold(
 		return nil, err
 	}
 
-	// Step 4: Initialize and activate plugin over JSON-RPC stdio.
 	if err := h.handshakePlugin(actCtx, proc, reg); err != nil {
 		verLease.Release()
 		h.detachPluginFromProcess(actCtx, proc, reg.Manifest.ID)
@@ -883,8 +879,6 @@ func (h *Host) terminateProcess(ctx context.Context, proc *nodeHostProcess) {
 	if proc == nil {
 		return
 	}
-	// Close stdin first to let Node exit gracefully on EOF, then enforce hard
-	// process-tree kill after killGrace.
 	proc.conn.CloseInput()
 
 	grace := h.killGrace
@@ -913,7 +907,6 @@ func (h *Host) watchProcess(proc *nodeHostProcess) {
 	proc.waitDone <- waitErr
 	close(proc.waitDone)
 
-	// Always reap any remaining grandchild processes in the Job Object / PGID.
 	_ = proc.tree.Kill()
 	<-proc.stderrDone
 	cleanupRunnerFile(proc.runnerFile)
@@ -1004,8 +997,6 @@ func (h *Host) handleInboundPluginCall(
 		method = env.Method
 		params = env.Params
 	} else {
-		// Dedicated process: plugin identity is pinned by the Go host so the
-		// child cannot spoof another plugin's capabilities.
 		pluginID = proc.dedicatedID
 		method = req.Method
 		params = req.Params

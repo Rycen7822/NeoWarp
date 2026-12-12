@@ -129,7 +129,6 @@ func renderMarkdownView(rc RenderContext) ui.Element {
 	}
 
 	root.Children(func() {
-		// Static Markdown content (with oversize single-block downgrade protection).
 		if spec.Content != "" {
 			segs := DowngradeOversizeMarkdown(spec.Content, spec.MaxParagraphBytes)
 			for i, seg := range segs {
@@ -141,7 +140,6 @@ func renderMarkdownView(rc RenderContext) ui.Element {
 			}
 		}
 
-		// Live independent append-only streaming channel bound to markdown.Stream.
 		if streamBuf != nil {
 			markdown.Stream(streamBuf.MarkdownSignal(), streamBuf.DoneSignal(), opts).Style(
 				s.Width(s.Fill),

@@ -302,8 +302,6 @@ func NormalizeChordForOS(raw string, targetOS string) (string, error) {
 	return strings.Join(parts, "+"), nil
 }
 
-// splitChordTokens splits a chord like "Ctrl+Shift+P" or "Ctrl++" into tokens
-// while preserving literal "+" as the final key when expressed as "Ctrl++" or "+".
 func splitChordTokens(raw string) ([]string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -323,7 +321,6 @@ func splitChordTokens(raw string) ([]string, error) {
 		}
 		tok := strings.TrimSpace(cur.String())
 		if tok == "" {
-			// A leading '+' after a separator represents literal '+' only at the end.
 			if i == len(trimmed)-1 {
 				tokens = append(tokens, "+")
 				cur.Reset()

@@ -295,7 +295,6 @@ func TestDefaultRegistryCoversAll8ViewKindsAndChartHook(t *testing.T) {
 		})
 	}
 
-	// Verify extensible ChartRenderer hook overrides the fallback card cleanly.
 	customCalled := false
 	reg.RegisterChartRenderer(func(rc RenderContext, spec viewsv1.ChartSpec) ui.Element {
 		customCalled = true
@@ -347,7 +346,6 @@ func TestOptimisticConcurrencyBaseRevisionConflict(t *testing.T) {
 		t.Fatalf("ApplyEnvelope: %v", err)
 	}
 
-	// Valid patch baseRevision=1 -> revision=2 succeeds.
 	nextTitle := "Jobs (Updated)"
 	validPatch := viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
@@ -365,7 +363,6 @@ func TestOptimisticConcurrencyBaseRevisionConflict(t *testing.T) {
 		t.Fatalf("unexpected state after rev 2: rev=%d title=%q", ctrl.Revision(), ctrl.Envelope().Title)
 	}
 
-	// Stale patch baseRevision=1 (current=2) must fail with ErrRevisionConflict without mutating state.
 	staleTitle := "Stale Overwrite"
 	stalePatch := viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
@@ -391,7 +388,6 @@ func TestOptimisticConcurrencyBaseRevisionConflict(t *testing.T) {
 		t.Fatalf("unexpected conflict details: %+v", conflict)
 	}
 
-	// Confirm state was completely untouched.
 	if ctrl.Revision() != 2 || ctrl.Envelope().Title != "Jobs (Updated)" {
 		t.Fatalf("stale patch mutated controller state: rev=%d title=%q", ctrl.Revision(), ctrl.Envelope().Title)
 	}
@@ -400,7 +396,6 @@ func TestOptimisticConcurrencyBaseRevisionConflict(t *testing.T) {
 		t.Fatalf("stale patch mutated tree nodes: %+v", spec.Nodes)
 	}
 
-	// Invalid progression (baseRevision=2 -> revision=4) must fail with ErrInvalidRevision.
 	badProg := viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "tree-1",
@@ -442,12 +437,10 @@ func TestFormLocalDraftProtectionUnderConcurrentPatches(t *testing.T) {
 		t.Fatalf("ApplyEnvelope: %v", err)
 	}
 
-	// User edits lr locally and sets Go-owned focus and selection.
 	ctrl.SetFormFocus("lr")
 	ctrl.SetFormSelection("lr", 2, 6)
 	ctrl.SetFormFieldDraft("lr", "0.0005")
 
-	// Non-clobbering patch updates validationErrors and clean field "epochs", omitting DefaultValue on dirty "lr".
 	metaPatch := viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "form-1",
@@ -478,7 +471,6 @@ func TestFormLocalDraftProtectionUnderConcurrentPatches(t *testing.T) {
 		t.Fatalf("focus/selection clobbered: focus=%q sel=%+v", ctrl.FormFocus(), ctrl.FormSelection("lr"))
 	}
 
-	// Concurrent barrage of stale & conflicting patches trying to overwrite dirty "lr".
 	var wg sync.WaitGroup
 	var blockedDraft int
 	var blockedStale int
@@ -489,7 +481,7 @@ func TestFormLocalDraftProtectionUnderConcurrentPatches(t *testing.T) {
 			defer wg.Done()
 			base := uint64(2)
 			if idx%2 == 1 {
-				base = 1 // stale
+				base = 1
 			}
 			p := viewsv1.ViewPatch{
 				APIVersion:   viewsv1.APIVersion,
@@ -529,7 +521,6 @@ func TestFormLocalDraftProtectionUnderConcurrentPatches(t *testing.T) {
 		t.Fatalf("expected pending conflict for [lr], got %+v", pending)
 	}
 
-	// Render conflict banner in MyGo Tester and verify Keep Local preserves local draft.
 	tt := ui.NewTester(func() {
 		HostView(HostViewProps{Controller: ctrl, Registry: DefaultRegistry()})
 	}, 800, 600)
@@ -548,7 +539,6 @@ func TestFormLocalDraftProtectionUnderConcurrentPatches(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 
-	// Re-trigger conflicting remote patch, then explicitly accept remote update.
 	conflictPatch := viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "form-1",
@@ -575,7 +565,6 @@ func TestFormLocalDraftProtectionUnderConcurrentPatches(t *testing.T) {
 			ctrl.Revision(), ctrl.FormFieldValue("lr"), ctrl.FormFieldValue("epochs"))
 	}
 
-	// SubmitForm commits Go-owned values and clears dirty state.
 	ctrl.SetFormFieldDraft("lr", "0.003")
 	ctrl.SubmitForm()
 	if submitted["lr"] != "0.003" {
@@ -610,12 +599,10 @@ func TestEditorLocalDraftProtectionAndDiagnostics(t *testing.T) {
 		t.Fatalf("ApplyEnvelope editor: %v", err)
 	}
 
-	// User edits locally, focuses editor, and positions selection.
 	ctrl.SetEditorFocus(true)
 	ctrl.SetEditorDraft("x = 42\nprint(x)\n")
 	ctrl.SetEditorSelection(4, 6)
 
-	// Diagnostics-only patch (InitialContent nil) succeeds without clobbering buffer, focus, or selection.
 	diagPatch := viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "ed-1",
@@ -647,7 +634,6 @@ func TestEditorLocalDraftProtectionAndDiagnostics(t *testing.T) {
 		t.Fatalf("expected 1 diagnostic on editor.State, got %d", len(ctrl.EditorState().Diagnostics()))
 	}
 
-	// Patch attempting to overwrite InitialContent while local draft is active is blocked.
 	overwrite := viewsv1.ViewPatch{
 		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "ed-1",
@@ -670,7 +656,6 @@ func TestEditorLocalDraftProtectionAndDiagnostics(t *testing.T) {
 		t.Fatal("expected staged PendingRemoteUpdate for blocked editor overwrite")
 	}
 
-	// CommitEditorDraft commits and clears dirty flag, allowing future patches.
 	ctrl.CommitEditorDraft()
 	if committedPath != "eval.py" || committedText != "x = 42\nprint(x)\n" {
 		t.Fatalf("unexpected commit callback: path=%q text=%q", committedPath, committedText)
@@ -703,7 +688,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("ApplyEnvelope markdown: %v", err)
 	}
 
-	// Out-of-order initial chunk (seq 1 before seq 0) is rejected without mutating state.
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "stream-agent-1",
 		ChunkSeq: 1,
@@ -713,7 +697,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("expected ErrOutOfOrderChunk, got %v", err)
 	}
 
-	// Seq 0: normal Markdown heading + intro.
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "stream-agent-1",
 		ChunkSeq: 0,
@@ -723,7 +706,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("AppendStreamChunk seq 0: %v", err)
 	}
 
-	// Duplicate seq 0 must be rejected cleanly with ErrDuplicateChunk without duplicating content.
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "stream-agent-1",
 		ChunkSeq: 0,
@@ -733,8 +715,7 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("expected ErrDuplicateChunk, got %v", err)
 	}
 
-	// Seq 1: oversize single paragraph (>128 bytes with multi-byte UTF-8 runes) triggers downgrade.
-	hugePara := strings.Repeat("αβγδεζηθ", 24) + "\n\n" // 384+ bytes
+	hugePara := strings.Repeat("αβγδεζηθ", 24) + "\n\n"
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "stream-agent-1",
 		ChunkSeq: 1,
@@ -744,7 +725,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("AppendStreamChunk seq 1: %v", err)
 	}
 
-	// Seq 2: oversize fenced code block (>128 bytes) triggers downgrade.
 	hugeCode := "```go\n" + strings.Repeat("fmt.Println(\"streaming line\")\n", 10) + "```\n\n"
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "stream-agent-1",
@@ -755,7 +735,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("AppendStreamChunk seq 2: %v", err)
 	}
 
-	// Seq 3: normal closing paragraph + EOF.
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "stream-agent-1",
 		ChunkSeq: 3,
@@ -766,7 +745,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("AppendStreamChunk seq 3: %v", err)
 	}
 
-	// Post-EOF chunk must be rejected.
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "stream-agent-1",
 		ChunkSeq: 4,
@@ -776,7 +754,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatalf("expected ErrStreamClosed, got %v", err)
 	}
 
-	// Streaming must NEVER alter view Revision (independent channel, no baseRevision).
 	if ctrl.Revision() != 5 {
 		t.Fatalf("stream mutated view revision: got %d, want 5", ctrl.Revision())
 	}
@@ -822,7 +799,6 @@ func TestMarkdownIndependentStreamOrderingAndOversizeDowngrade(t *testing.T) {
 		t.Fatal("expected at least one SegmentPlainDowngraded chunk")
 	}
 
-	// Render live streamed Markdown + downgraded chunks through MyGo Tester.
 	tt := ui.NewTester(func() {
 		HostView(HostViewProps{Controller: ctrl, Registry: DefaultRegistry()})
 	}, 900, 640)
@@ -841,7 +817,6 @@ func TestUnknownFieldToleranceAndTablePaginationClamping(t *testing.T) {
 		},
 	})
 
-	// Envelope JSON with unknown top-level and nested fields must decode cleanly.
 	rawEnv := `{
 		"apiVersion": "1",
 		"viewId": "tbl-1",
@@ -867,7 +842,6 @@ func TestUnknownFieldToleranceAndTablePaginationClamping(t *testing.T) {
 		t.Fatalf("ApplyEnvelopeJSON unknown fields failed: %v", err)
 	}
 
-	// Patch JSON with unknown fields must also decode cleanly.
 	rawPatch := `{
 		"apiVersion": "1",
 		"viewId": "tbl-1",
@@ -892,13 +866,11 @@ func TestUnknownFieldToleranceAndTablePaginationClamping(t *testing.T) {
 		t.Fatalf("ApplyPatchJSON unknown fields failed: %v", err)
 	}
 
-	// StreamChunk JSON with unknown fields must decode cleanly.
 	chunk, err := DecodeStreamChunkJSON([]byte(`{"streamId":"s1","chunkSeq":0,"kind":"markdown","data":"hi","extraFlag":1}`))
 	if err != nil || chunk.Data != "hi" {
 		t.Fatalf("DecodeStreamChunkJSON unknown field failed: chunk=%+v err=%v", chunk, err)
 	}
 
-	// Pagination clamping edge cases.
 	hugeLimit := ClampPagination(viewsv1.PageInfo{Offset: -50, Limit: 99999, Total: 5000}, 1500)
 	if !hugeLimit.Clamped || hugeLimit.Offset != 0 ||
 		hugeLimit.Limit != viewsv1.MaxTablePageLimit ||
@@ -914,7 +886,6 @@ func TestUnknownFieldToleranceAndTablePaginationClamping(t *testing.T) {
 		t.Fatalf("unexpected clamped zeroLimit: %+v range=%q", zeroLimit, FormatPageRange(zeroLimit))
 	}
 
-	// Render Table in MyGo Tester: verify 3 rows are clamped to limit=2 and Next button emits PageRequest{Offset:2, Limit:2}.
 	tt := ui.NewTester(func() {
 		HostView(HostViewProps{Controller: ctrl, Registry: DefaultRegistry()})
 	}, 900, 600)
@@ -988,7 +959,6 @@ func TestCrashAndTimeoutFrozenSnapshotWithRetryAndForceStop(t *testing.T) {
 		t.Fatalf("ApplyEnvelope: %v", err)
 	}
 
-	// Simulate plugin timeout: freezes last valid snapshot and rejects patches.
 	ctrl.MarkTimedOut("plugin RPC timed out after 5s")
 	if ctrl.Status() != viewsv1.StatusTimedOut || !ctrl.Frozen() {
 		t.Fatalf("expected StatusTimedOut & Frozen, got status=%s frozen=%v", ctrl.Status(), ctrl.Frozen())
@@ -1007,7 +977,6 @@ func TestCrashAndTimeoutFrozenSnapshotWithRetryAndForceStop(t *testing.T) {
 		t.Fatalf("expected ErrViewFrozen on patch while timed out, got %v", err)
 	}
 
-	// Render HostView and verify degraded banner, preserved last valid row, and Retry/ForceStop buttons.
 	tt := ui.NewTester(func() {
 		HostView(HostViewProps{Controller: ctrl, Registry: DefaultRegistry()})
 	}, 900, 600)
@@ -1032,7 +1001,6 @@ func TestCrashAndTimeoutFrozenSnapshotWithRetryAndForceStop(t *testing.T) {
 		t.Fatalf("unexpected force-stop callback state: ids=%v count=%d", stoppedIDs, ctrl.ForceStopCount())
 	}
 
-	// Simulate plugin crash: still preserves frozen snapshot and re-enables Retry + ForceStop.
 	ctrl.MarkCrashed("plugin process exited unexpectedly (SIGKILL)")
 	tt.Frame()
 	if ctrl.Status() != viewsv1.StatusCrashed || !ctrl.Frozen() {
@@ -1045,7 +1013,6 @@ func TestCrashAndTimeoutFrozenSnapshotWithRetryAndForceStop(t *testing.T) {
 		t.Fatal("last known valid static snapshot row m1 lost on crash")
 	}
 
-	// Recover with a fresh snapshot: clears degraded banner and resumes normal patching.
 	recovered := snap
 	recovered.Revision = 3
 	if err := ctrl.Recover(recovered); err != nil {
@@ -1099,7 +1066,6 @@ func TestStreamOrderAndBudgetErrors(t *testing.T) {
 		t.Fatalf("budget-exceeded chunk mutated bytesUsed: %d", got)
 	}
 
-	// Verify static DowngradeOversizeMarkdown handles empty and oversize content cleanly.
 	if segs := DowngradeOversizeMarkdown("", 64); len(segs) != 0 {
 		t.Fatalf("expected 0 segments for empty string, got %d", len(segs))
 	}
@@ -1136,8 +1102,6 @@ func joinSegments(segs []MarkdownSegment) string {
 }
 
 func TestStreamOversizeLosslessAndOrderingRegression(t *testing.T) {
-	// Regression #1: small activeBlock (< maxBlock) followed by huge pendingLine (>= maxBlock)
-	// without a newline must preserve EVERY byte in exact arrival order.
 	const limit = 32
 	buf, err := NewMarkdownStreamBuffer("s-order", viewsv1.StreamKindMarkdown, 4096, limit)
 	if err != nil {
@@ -1146,13 +1110,9 @@ func TestStreamOversizeLosslessAndOrderingRegression(t *testing.T) {
 
 	chunks := []viewsv1.StreamChunk{
 		{StreamID: "s-order", ChunkSeq: 0, Kind: viewsv1.StreamKindMarkdown, Data: "FIRST_LINE\n"},
-		// Huge single line without newline (>3x limit) triggers draining pendingLine while activeBlock < limit.
 		{StreamID: "s-order", ChunkSeq: 1, Kind: viewsv1.StreamKindMarkdown, Data: "SECOND_" + strings.Repeat("B", 75)},
-		// Continuation ending with newline + trailing backticks that must not falsely open/close a fence.
 		{StreamID: "s-order", ChunkSeq: 2, Kind: viewsv1.StreamKindMarkdown, Data: "_END\n\n"},
-		// Multi-line oversize fenced code block with non-multiple-of-limit remainder.
 		{StreamID: "s-order", ChunkSeq: 3, Kind: viewsv1.StreamKindMarkdown, Data: "```txt\nline-1-abcdef\nline-2-ghijkl\nline-3-mnopqr\n```\n\n"},
-		// Normal trailing paragraph + EOF.
 		{StreamID: "s-order", ChunkSeq: 4, Kind: viewsv1.StreamKindMarkdown, Data: "TAIL_OK\n", EOF: true},
 	}
 
@@ -1174,7 +1134,6 @@ func TestStreamOversizeLosslessAndOrderingRegression(t *testing.T) {
 		}
 	}
 
-	// Verify static DowngradeOversizeMarkdown is also strictly lossless on the full text.
 	full := buf.RawText()
 	staticSegs := DowngradeOversizeMarkdown(full, limit)
 	if got := joinSegments(staticSegs); got != full {
@@ -1183,8 +1142,6 @@ func TestStreamOversizeLosslessAndOrderingRegression(t *testing.T) {
 }
 
 func TestFormPatchSignalLockOrderingNoDeadlock(t *testing.T) {
-	// Regression #2: reactive subscriber reading ctrl (acquiring ctrl.mu.RLock)
-	// synchronously during a Form patch's signal update must NEVER deadlock.
 	ctrl := NewViewController(testDarkTokens(), HostCallbacks{})
 	if err := ctrl.ApplyEnvelope(viewsv1.ViewEnvelope{
 		APIVersion: viewsv1.APIVersion,
@@ -1211,7 +1168,6 @@ func TestFormPatchSignalLockOrderingNoDeadlock(t *testing.T) {
 		ui.Effect(func() {
 			_ = epochsSig.Get()
 			_ = fp16Sig.Get()
-			// Acquires ctrl.mu.RLock(); would deadlock if sig.Set ran while ctrl.mu was held.
 			observedRevs = append(observedRevs, ctrl.Revision())
 		})
 		HostView(HostViewProps{Controller: ctrl, Registry: DefaultRegistry()})
@@ -1248,9 +1204,6 @@ func TestFormPatchSignalLockOrderingNoDeadlock(t *testing.T) {
 }
 
 func TestLazyMarkdownStreamAttachRendersInMountedHostView(t *testing.T) {
-	// Regression #3: when a Markdown envelope omits StreamID and the first
-	// AppendStreamChunk lazily creates c.stream, an already-mounted HostView
-	// must re-render to bind markdown.Stream instead of staying stuck on empty.
 	ctrl := NewViewController(testDarkTokens(), HostCallbacks{})
 	if err := ctrl.ApplyEnvelope(viewsv1.ViewEnvelope{
 		APIVersion: viewsv1.APIVersion,
@@ -1292,7 +1245,6 @@ func TestLazyMarkdownStreamAttachRendersInMountedHostView(t *testing.T) {
 		t.Fatalf("StreamBuffer.MarkdownText() = %q, want %q", got, "Hello lazy stream!")
 	}
 
-	// Subsequent chunks must flow strictly through StreamBuffer without bumping renderTick or Revision.
 	if err := ctrl.AppendStreamChunk(viewsv1.StreamChunk{
 		StreamID: "lazy-1",
 		ChunkSeq: 1,

@@ -143,7 +143,6 @@ func Toolbelt(props Props) {
 				s.BorderColor(kit.Color(p.Outline)),
 			).
 			Children(func() {
-				// Rust 0.2.0 seamless inline multiline Rich Input draft above toolbelt bar.
 				ui.Show(state.RichInputOpen, func() {
 					ui.Box().
 						Role(ui.RoleRegion).
@@ -165,7 +164,6 @@ func Toolbelt(props Props) {
 						})
 				})
 
-				// Rust 0.2.0 compact 34px toolbelt strip: provider icon + muted bordered chips + git chip.
 				ui.Row().
 					Role(ui.RoleToolbar).
 					Label("Toolbelt status bar").

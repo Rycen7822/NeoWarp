@@ -34,7 +34,6 @@ type BadgeProps struct {
 	Label      string
 }
 
-// badgeColors resolves (background, border, foreground) strictly from palette.
 func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, border, fg theme.RGBA) {
 	switch tone {
 	case BadgeMuted:

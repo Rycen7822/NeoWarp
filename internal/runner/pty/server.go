@@ -332,13 +332,9 @@ func (s *connServer) handlePTYAttach(ctx context.Context, req runnerv1.Request) 
 	s.channels[params.Channel] = binding
 	s.mu.Unlock()
 
-	// Send pty.attach RPC response BEFORE starting the Mirror sender goroutine
-	// so the client receives {epoch} on Channel 0 before Frame 0 on Channel.
 	if err := s.writeResponse(req.ID, runnerv1.PTYAttachResult{
 		Epoch: att.InitialEpoch(),
 	}, nil); err != nil {
-		// streamMirror has not been started yet, so clean up directly without
-		// waiting on binding.done.
 		s.mu.Lock()
 		if s.channels[params.Channel] == binding {
 			delete(s.channels, params.Channel)

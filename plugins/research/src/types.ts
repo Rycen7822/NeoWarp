@@ -131,7 +131,7 @@ export interface DataLeakCheckResult {
 
 /**
  * Conclusion strictly separates objective experimentalObservation from
- * subjective modelInterpretation (ADE §8.1).
+ * subjective modelInterpretation.
  */
 export interface Conclusion {
   readonly conclusionId: string;

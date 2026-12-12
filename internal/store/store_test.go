@@ -19,7 +19,7 @@ func openTestStore(t *testing.T, opts ...func(*OpenOptions)) *Store {
 	cfg := OpenOptions{
 		Path: filepath.Join(t.TempDir(), "automation.db"),
 		DiskSpaceChecker: func(string) (uint64, error) {
-			return 10 << 30, nil // 10 GiB available
+			return 10 << 30, nil
 		},
 	}
 	for _, fn := range opts {
@@ -72,7 +72,6 @@ func TestOpenConfiguresWALPragmasAndReadOnlyPool(t *testing.T) {
 		t.Errorf("reader query_only = %d, want 1", p.ReaderROOnly)
 	}
 
-	// Verify read-only pool rejects write statements.
 	if _, err := st.reader.ExecContext(
 		ctx,
 		`INSERT INTO goals (goal_id, workspace_id, title, state, created_at, updated_at)
@@ -81,7 +80,6 @@ func TestOpenConfiguresWALPragmasAndReadOnlyPool(t *testing.T) {
 		t.Fatal("expected read-only pool to reject INSERT, got nil error")
 	}
 
-	// Verify paths with spaces and non-ASCII characters work cleanly with SQLite URIs.
 	unicodePath := filepath.Join(t.TempDir(), "sub dir 中文", "automation.db")
 	st2, err := Open(ctx, OpenOptions{
 		Path:             unicodePath,
@@ -114,7 +112,6 @@ func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
 		t.Fatalf("Close initial: %v", err)
 	}
 
-	// Re-opening must reject the unknown future schema version without modifying it.
 	_, err = Open(ctx, OpenOptions{Path: dbPath, DisableDiskGuard: true})
 	if !errors.Is(err, ErrUnsupportedSchemaVersion) {
 		t.Fatalf("Open future schema err = %v, want ErrUnsupportedSchemaVersion", err)
@@ -123,7 +120,6 @@ func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
 		t.Fatalf("Open future schema err = %v, want migrations.ErrUnknownSchemaVersion", err)
 	}
 
-	// Confirm the DB still holds version 999 untouched.
 	rawDB, err := sql.Open("sqlite", buildSQLiteURI(dbPath, true, 5000))
 	if err != nil {
 		t.Fatalf("open raw db: %v", err)
@@ -140,10 +136,10 @@ func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
 
 func TestLowDiskSpaceGuardRejectsClaimsWithoutCorruption(t *testing.T) {
 	ctx := context.Background()
-	const threshold uint64 = 100 << 20 // 100 MiB
+	const threshold uint64 = 100 << 20
 
 	var mu sync.Mutex
-	freeBytes := uint64(50 << 20) // 50 MiB < 100 MiB threshold
+	freeBytes := uint64(50 << 20)
 	var received []Warning
 
 	st := openTestStore(t, func(o *OpenOptions) {
@@ -180,7 +176,6 @@ func TestLowDiskSpaceGuardRejectsClaimsWithoutCorruption(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	// Claim must fail with ErrLowDiskSpace and emit structured warning.
 	_, err := st.ClaimTaskTx(ctx, ClaimTaskRequest{
 		TaskID:     "t-disk",
 		LeaseOwner: "neowarpd",
@@ -201,7 +196,6 @@ func TestLowDiskSpaceGuardRejectsClaimsWithoutCorruption(t *testing.T) {
 		t.Fatalf("Store.Warnings() = %+v, want 1 low_disk_space warning", warnings)
 	}
 
-	// Existing DB state must remain completely intact and uncorrupted.
 	task, err := st.GetTask(ctx, "t-disk")
 	if err != nil {
 		t.Fatalf("GetTask after rejected claim: %v", err)
@@ -218,7 +212,6 @@ func TestLowDiskSpaceGuardRejectsClaimsWithoutCorruption(t *testing.T) {
 		t.Fatalf("expected 0 outbox rows after ErrLowDiskSpace, got %d (err=%v)", len(outbox), err)
 	}
 
-	// Once free space recovers above threshold, claiming succeeds cleanly.
 	mu.Lock()
 	freeBytes = 512 << 20
 	mu.Unlock()
@@ -253,7 +246,7 @@ func TestClosedStoreReturnsErrClosed(t *testing.T) {
 		Path:             filepath.Join(t.TempDir(), "closed.db"),
 		MinFreeDiskBytes: 100 << 20,
 		DiskSpaceChecker: func(string) (uint64, error) {
-			return 1, nil // deliberately below threshold
+			return 1, nil
 		},
 		OnWarning: func(Warning) {
 			warningCount++
@@ -274,8 +267,6 @@ func TestClosedStoreReturnsErrClosed(t *testing.T) {
 	if _, err := st.CheckpointTruncate(ctx); !errors.Is(err, ErrClosed) {
 		t.Fatalf("CheckpointTruncate on closed store = %v, want ErrClosed", err)
 	}
-	// ClaimTaskTx on a closed store must return ErrClosed without running CheckDiskSpace
-	// or emitting spurious low-disk warnings.
 	if _, err := st.ClaimTaskTx(ctx, ClaimTaskRequest{
 		TaskID:     "t-1",
 		LeaseOwner: "neowarpd",

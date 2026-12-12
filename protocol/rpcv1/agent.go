@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// AgentProtocolTier ranks how an Agent adapter integrates with NeoWarp (ADE §9.1).
+// AgentProtocolTier ranks how an Agent adapter integrates with NeoWarp.
 // ACP v1 and preview protocols are negotiated separately; PTY is the lowest tier.
 type AgentProtocolTier string
 
@@ -51,7 +51,7 @@ func (t AgentProtocolTier) Priority() int {
 	return 0
 }
 
-// Canonical Agent capability wire names (ADE §9.1).
+// Canonical Agent capability wire names.
 const (
 	AgentCapNewSession       = "new_session"
 	AgentCapResume           = "resume"
@@ -65,7 +65,7 @@ const (
 
 // AgentCapabilities declares the exact 8 capabilities supported by an Agent
 // adapter. Unsupported capabilities must be visibly disabled in the UI rather
-// than faked by screen-scraping terminal output (ADE §9.1).
+// than faked by screen-scraping terminal output.
 type AgentCapabilities struct {
 	NewSession       bool `json:"new_session"`
 	Resume           bool `json:"resume"`

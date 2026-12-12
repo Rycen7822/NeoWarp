@@ -47,8 +47,6 @@ func TestStreamWriterChunkBoundariesPEMAndZeroSuffixLeakage(t *testing.T) {
 		"normal trailing log line",
 	}, "\n") + "\n"
 
-	// Test multiple adversarial chunk sizes: 1-byte (splits every secret AND every UTF-8 rune),
-	// 7-byte (awkward prime chunks), and full-buffer write.
 	for _, chunkSize := range []int{1, 7, 31, len(fullStream)} {
 		var dst bytes.Buffer
 		agg := NewAuditAggregator()
@@ -70,7 +68,6 @@ func TestStreamWriterChunkBoundariesPEMAndZeroSuffixLeakage(t *testing.T) {
 		if err := sw.Close(); err != nil {
 			t.Fatalf("chunk=%d Close: %v", chunkSize, err)
 		}
-		// Writing after Close must fail.
 		if _, err := sw.Write([]byte("more")); !errors.Is(err, ErrWriterClosed) {
 			t.Fatalf("Write after Close = %v, want ErrWriterClosed", err)
 		}
@@ -130,8 +127,6 @@ func TestStreamWriterHugeSingleLineOverlapSafety(t *testing.T) {
 		t.Fatalf("NewStreamWriter: %v", err)
 	}
 
-	// Build a single newline-free payload spanning multiple MaxBufferBytes windows,
-	// placing secrets right around window boundaries.
 	var sb strings.Builder
 	for i := 0; i < 6; i++ {
 		sb.WriteString(strings.Repeat("word ", 75))
@@ -158,9 +153,6 @@ func TestStreamWriterHugeSingleLineOverlapSafety(t *testing.T) {
 }
 
 func TestStreamWriterHeaderSplitAndAuditStatsMapKeyRedactionRegressions(t *testing.T) {
-	// Regression #3a: huge newline-free line with "Authorization: Bearer <secret>"
-	// positioned right across the MaxBufferBytes split window must NOT split between
-	// "Bearer " and "<secret>" and leak the bearer token.
 	bearerSecret := "opaque_bearer_secret_9988776655"
 	p, err := NewPipeline(Config{
 		InjectedEnv: map[string]string{
@@ -171,8 +163,6 @@ func TestStreamWriterHeaderSplitAndAuditStatsMapKeyRedactionRegressions(t *testi
 		t.Fatalf("NewPipeline: %v", err)
 	}
 
-	// Try multiple offsets around the split window (512 - 128 = 384) to hit
-	// the exact space after "Authorization:" and after "Bearer".
 	for pad := 350; pad <= 400; pad++ {
 		var dst bytes.Buffer
 		sw, err := p.NewStreamWriter(&dst, SourceStdout, StreamWriterOptions{
@@ -195,8 +185,6 @@ func TestStreamWriterHeaderSplitAndAuditStatsMapKeyRedactionRegressions(t *testi
 		}
 	}
 
-	// Regression #3b: raw secret embedded inside a map/JSON key must NEVER leak
-	// into AuditStats.MatchesByRule (for RedactJSON, RedactAny, or RedactEventPayload).
 	secretKey := "password_secret_inside_map_key_4455"
 	rawJSON := []byte(`{"` + secretKey + `": "secret_val_123"}`)
 	redJSON, jStats, err := p.RedactJSON(context.Background(), SourceEvent, rawJSON)
@@ -244,8 +232,6 @@ func TestStructuredJSONEventsExperimentLogsAndCrashDumps(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// 1. Structured JSON event with nested objects, short sensitive password,
-	// Authorization header value, DSN, and large integer timestamp.
 	rawEvent := `{
 		"id": 9007199254740993,
 		"password": "pw12",
@@ -292,7 +278,6 @@ func TestStructuredJSONEventsExperimentLogsAndCrashDumps(t *testing.T) {
 		t.Fatalf("unexpected event stats: %+v", res.Stats)
 	}
 
-	// 2. Malformed JSON falls back to byte redaction without failing open.
 	badJSON := []byte(`{"token": "ghp_1234567890abcdefghijklmnopqrstuvwxyz", broken`)
 	redBad, badStats, err := p.RedactJSON(ctx, SourceEvent, badJSON)
 	if err != nil {
@@ -302,7 +287,6 @@ func TestStructuredJSONEventsExperimentLogsAndCrashDumps(t *testing.T) {
 		t.Fatalf("malformed JSON fallback leaked secret: %q stats=%+v", string(redBad), badStats)
 	}
 
-	// 3. Experiment log batch redaction.
 	expLines, expStats, err := p.RedactExperimentLog(ctx, []string{
 		"epoch=1 loss=0.42",
 		"api_key=" + envSecret,
@@ -318,7 +302,6 @@ func TestStructuredJSONEventsExperimentLogsAndCrashDumps(t *testing.T) {
 		t.Fatalf("unexpected experiment log result: lines=%v stats=%+v", expLines, expStats)
 	}
 
-	// 4. Crash dump with invalid UTF-8 bytes and secret.
 	rawCrash := append([]byte{0xff, 0xfe}, []byte("panic: Authorization: Bearer crash_tok_8888 ")...)
 	crashRes, err := p.RedactCrashDump(ctx, rawCrash)
 	if err != nil {
@@ -329,7 +312,6 @@ func TestStructuredJSONEventsExperimentLogsAndCrashDumps(t *testing.T) {
 		t.Fatalf("unexpected crash dump redaction: %q stats=%+v", string(crashRes.Data), crashRes.Stats)
 	}
 
-	// 5. AuditAggregator merges across all sources cleanly.
 	agg := NewAuditAggregator()
 	agg.Record(res.Stats)
 	agg.Record(expStats)

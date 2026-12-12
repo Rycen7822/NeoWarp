@@ -20,7 +20,7 @@ func (r RuntimeKind) Valid() bool {
 }
 
 // Capability names a host-mediated privilege declared in a plugin manifest
-// (ADE §5.1, §5.2).
+// .
 type Capability string
 
 const (
@@ -59,7 +59,7 @@ func (c Capability) Valid() bool {
 	return false
 }
 
-// PluginState is the lifecycle state of a plugin process/instance (ADE §5.2).
+// PluginState is the lifecycle state of a plugin process/instance.
 type PluginState string
 
 const (
@@ -94,7 +94,7 @@ func (s PluginState) Valid() bool {
 }
 
 // CanTransitionPluginState reports whether moving a plugin from one lifecycle
-// state to another is allowed under ADE §5.2:
+// state to another is allowed:
 // installed -> starting -> active -> draining -> stopped, with failure entry
 // and bounded restart back through starting.
 func CanTransitionPluginState(from, to PluginState) bool {
@@ -116,7 +116,7 @@ func CanTransitionPluginState(from, to PluginState) bool {
 }
 
 // IsolationMode controls whether a plugin may share a lightweight Node process
-// group or must run in a dedicated process (ADE §5.2).
+// group or must run in a dedicated process.
 type IsolationMode string
 
 const (
@@ -124,7 +124,7 @@ const (
 	IsolationDedicated IsolationMode = "dedicated"
 )
 
-// LifecycleConfig controls process grouping and idle reclamation (ADE §5.1, §5.2).
+// LifecycleConfig controls process grouping and idle reclamation.
 type LifecycleConfig struct {
 	Group         string        `json:"group"`
 	IdleTimeoutMs int           `json:"idleTimeoutMs"`
@@ -138,7 +138,7 @@ type LimitsConfig struct {
 }
 
 // Manifest is the static v1 plugin descriptor read at startup without launching
-// Node (ADE §5.1).
+// Node.
 type Manifest struct {
 	ID           string          `json:"id"`
 	Version      string          `json:"version"`

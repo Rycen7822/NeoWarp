@@ -101,7 +101,6 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// 1. Handshake via runner.hello.
 	hello, err := rpc.Hello(ctx, "e2e-test")
 	if err != nil {
 		t.Fatalf("Hello failed: %v (stderr=%s)", err, stderr.String())
@@ -110,7 +109,6 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected HelloResult: %+v", hello)
 	}
 
-	// 2. Open a real interactive PTY shell session.
 	var argv []string
 	var echoCmd string
 	if runtime.GOOS == "windows" {
@@ -134,7 +132,6 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 		t.Fatalf("expected non-zero PID and StartTime, got %+v", opened)
 	}
 
-	// 3. Attach ordered Mirror stream on dynamic channel 16.
 	const ch uint16 = runnerv1.ChannelFirstDynamic
 	stream, err := rpc.AttachPTY(ctx, "e2e-pty-1", ch)
 	if err != nil {
@@ -150,7 +147,6 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = mc.Close() }()
 
-	// Consume initial Full frame (epoch=1, seq=0).
 	f0, err := stream.Next(ctx)
 	if err != nil {
 		t.Fatalf("initial mirror frame: %v", err)
@@ -162,7 +158,6 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 		t.Fatalf("Apply f0: %v", err)
 	}
 
-	// 4. Resize and send input via both pty.input RPC and raw KindData frame.
 	if err := rpc.ResizePTY(ctx, "e2e-pty-1", 100, 30); err != nil {
 		t.Fatalf("ResizePTY: %v", err)
 	}
@@ -177,7 +172,6 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 		t.Fatalf("SendRawInput: %v", err)
 	}
 
-	// Drain Mirror frames until both markers appear and dimensions are 100x30.
 	foundBoth := false
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -207,7 +201,6 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 		t.Fatalf("did not observe resized 100x30 + markers (dims=%dx%d, text=%q)", c, r, mc.Text())
 	}
 
-	// 5. Detach cleanly, check job.status, reject stale fence cancel, then cancel cleanly.
 	if err := rpc.DetachPTY(ctx, "e2e-pty-1", ch); err != nil {
 		t.Fatalf("DetachPTY: %v", err)
 	}
@@ -231,15 +224,12 @@ func TestServeStdioProtocolEndToEnd(t *testing.T) {
 		t.Fatalf("valid cancel = (%+v, %v), want cancelled", cancelled, err)
 	}
 
-	// Close stdin and verify -serve exits cleanly with zero stderr errors.
 	_ = stdin.Close()
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("neowarp-pty-runner -serve exit err = %v (stderr=%s)", err, stderr.String())
 	}
-	// Drain stdout to EOF cleanly.
 	_, _ = io.Copy(io.Discard, stdout)
 
-	// Reopen the runner-local durable journal from disk and verify final record persisted.
 	fj, err := journal.Open(journalPath)
 	if err != nil {
 		t.Fatalf("reopen durable journal: %v", err)

@@ -283,7 +283,6 @@ export async function runVerificationLoop(
         }
         const res = await options.runCommand(cmd, controller.signal);
         const timedOut = res.timedOut === true;
-        // Objective truth: exit code 0 and not timed out.
         const passed = res.exitCode === 0 && !timedOut;
         if (!passed) {
           allPassed = false;

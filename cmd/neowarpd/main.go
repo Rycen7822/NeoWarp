@@ -96,8 +96,6 @@ func runDaemonWithOptions(
 		defer func() { _ = lock.Release() }()
 	}
 
-	// Logs ALWAYS go to stderr through redact.Pipeline so stdout stays strictly
-	// protocol-only and zero plaintext secrets can ever enter daemon logs.
 	pipeline, err := redact.NewPipeline(opts.RedactConfig)
 	if err != nil {
 		return fmt.Errorf("init log redactor: %w", err)

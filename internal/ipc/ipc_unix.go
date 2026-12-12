@@ -173,7 +173,6 @@ func ListenUnix(socketPath string) (Listener, error) {
 		return nil, err
 	}
 
-	// Reject binding over an actively listening socket.
 	if probe, err := net.DialTimeout("unix", abs, 200*time.Millisecond); err == nil {
 		_ = probe.Close()
 		return nil, ErrInstanceAlreadyRunning

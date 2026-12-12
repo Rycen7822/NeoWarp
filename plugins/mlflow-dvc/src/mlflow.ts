@@ -180,7 +180,6 @@ export function mapNeoWarpToMLflow(
     return a.step - b.step;
   });
 
-  // Zero-copy artifact mapping: records metadata & SHA-256 only.
   const mappedArtifacts: MLflowArtifactRecord[] = artifacts
     .filter((a) => a.run_id === run.run_id)
     .map((a) => {

@@ -20,7 +20,7 @@ type JournalLookup interface {
 }
 
 // OutboxReconcileReport summarizes startup reconciliation of un-dispatched
-// outbox records against the runner journal (ADE §7.1).
+// outbox records against the runner journal.
 type OutboxReconcileReport struct {
 	Scanned         int      `json:"scanned"`
 	AttachedRunning []string `json:"attached_running,omitempty"`
@@ -103,7 +103,6 @@ func (e *Engine) reconcileOutboxEntry(
 		return outboxOutcomeNeedsDispatch, "", err
 	}
 
-	// Stale outbox entry for a superseded fence or already-terminal task.
 	if domain.IsTerminal(task.State) || task.FenceToken != entry.FenceToken {
 		if err := e.store.UpdateOutboxStatus(ctx, entry.OutboxID, OutboxCancelled, now); err != nil {
 			return outboxOutcomeNeedsDispatch, "", err
@@ -121,11 +120,9 @@ func (e *Engine) reconcileOutboxEntry(
 		return outboxOutcomeNeedsDispatch, "", fmt.Errorf("reconcile: lookup journal for op %s: %w", entry.OperationID, err)
 	}
 	if !found || rec.FenceToken < entry.FenceToken {
-		// Runner has no record for this fence/operation: safe to dispatch.
 		return outboxOutcomeNeedsDispatch, task.TaskID, nil
 	}
 
-	// Record exists in runner journal for this attempt; never re-dispatch.
 	if err := e.store.UpdateOutboxStatus(ctx, entry.OutboxID, OutboxReconciled, now); err != nil {
 		return outboxOutcomeNeedsDispatch, "", err
 	}
@@ -155,7 +152,6 @@ func (e *Engine) reconcileOutboxEntry(
 			}
 			return outboxOutcomeAttachedRunning, task.TaskID, nil
 		}
-		// Process vanished or PID was reused -> outcome_unknown + frozen leases.
 		return e.markOutcomeUnknownFromJournal(ctx, task, entry.FenceToken, jobID, now)
 
 	case runner.JobExited:

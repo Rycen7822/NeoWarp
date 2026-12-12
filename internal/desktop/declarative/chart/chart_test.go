@@ -103,7 +103,6 @@ func TestNoHardcodedRGBOrWebViewInChartSource(t *testing.T) {
 		if match := hexLiteral.FindString(src); match != "" {
 			t.Errorf("%s contains hardcoded hex color %q; must use theme.DerivedPalette", name, match)
 		}
-		// AST zero-WebView verification.
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, name, data, 0)
 		if err != nil {
@@ -205,7 +204,6 @@ func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 	if len(layout.Lines) != 1 {
 		t.Fatalf("len(Lines) = %d, want 1", len(layout.Lines))
 	}
-	// NaN at x=200 must break the polyline into 2 distinct segments of 2 points each.
 	if len(layout.Lines[0].Segments) != 2 {
 		t.Fatalf("line segments = %d, want 2 (split by NaN gap)", len(layout.Lines[0].Segments))
 	}
@@ -226,7 +224,6 @@ func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 		t.Fatalf("expected non-empty axis ticks, got x=%d y=%d", len(layout.XAxis.Ticks), len(layout.YAxis.Ticks))
 	}
 
-	// Hit-test near the final point (x=400, y=0.95).
 	lastPt := layout.Lines[0].Segments[1].Points[1]
 	hit, ok := layout.HitTest(lastPt.X+2, lastPt.Y-1, 12)
 	if !ok {
@@ -238,7 +235,6 @@ func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 	if hit.Target.BaselineDelta == nil || math.Abs(*hit.Target.BaselineDelta-(-0.15)) > 1e-6 {
 		t.Fatalf("expected baseline delta -0.15, got %v", hit.Target.BaselineDelta)
 	}
-	// Miss outside radius.
 	if _, ok := layout.HitTest(0, 0, 4); ok {
 		t.Fatal("expected HitTest miss at (0,0) with radius 4")
 	}
@@ -283,18 +279,15 @@ func TestBarAndScatterChartsAndLogScale(t *testing.T) {
 	if len(barLayout.Bars) != 4 {
 		t.Fatalf("len(Bars) = %d, want 4", len(barLayout.Bars))
 	}
-	// Grouped bars at X=1 must not overlap horizontally.
 	b0, b1 := barLayout.Bars[0].Rect, barLayout.Bars[2].Rect
 	if b0.X+b0.W > b1.X+0.5 {
 		t.Fatalf("grouped bars overlap: bar0=%+v bar1=%+v", b0, b1)
 	}
-	// Exact containment hit-test inside bar rectangle.
 	hit, ok := barLayout.HitTest(b1.X+b1.W/2, b1.Y+b1.H/2, 2)
 	if !ok || hit.Target.SeriesID != "variant" {
 		t.Fatalf("bar containment HitTest = (%+v, %v), want variant", hit, ok)
 	}
 
-	// Scatter plot with log Y scale.
 	scatterSpec := researchv1.ChartSpec{
 		Version:       researchv1.Version1,
 		SchemaVersion: researchv1.SchemaVersion,
@@ -322,7 +315,6 @@ func TestBarAndScatterChartsAndLogScale(t *testing.T) {
 	if len(scLayout.Scatter) != 3 {
 		t.Fatalf("len(Scatter) = %d, want 3", len(scLayout.Scatter))
 	}
-	// On a log scale, 10 sits halfway vertically between 1 and 100.
 	y0 := scLayout.Scatter[0].Center.Y
 	y1 := scLayout.Scatter[1].Center.Y
 	y2 := scLayout.Scatter[2].Center.Y
@@ -371,7 +363,6 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 		t.Fatalf("CachedFallbackBytes = %d, want %d", st.CachedFallbackBytes(), len(pngBytes))
 	}
 
-	// Verify SVG fallback too.
 	svgSpec, err := NewArtifactFallbackSpec(
 		"surface-svg",
 		"Loss Landscape Contour",
@@ -398,7 +389,6 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 		t.Fatalf("LoadFallbackArtifact SVG: %v", err)
 	}
 
-	// Reject HTML / WebView fallback formats.
 	_, err = NewArtifactFallbackSpec(
 		"bad-html",
 		"Interactive Plot",
@@ -417,7 +407,6 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 		t.Fatalf("expected ErrForbiddenWebViewContent for html fallback, got %v", err)
 	}
 
-	// Release clears cached bytes.
 	if released := st.Close(); released != int64(len(svgBytes)) {
 		t.Fatalf("Close released %d bytes, want %d", released, len(svgBytes))
 	}

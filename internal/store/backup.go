@@ -94,7 +94,6 @@ func (s *Store) Backup(ctx context.Context, destPath string) (BackupResult, erro
 		return BackupResult{}, ErrClosed
 	}
 
-	// Step 1: Flush and truncate the WAL while holding the stop-write lock.
 	var busy, logFrames, checkpointed int
 	if err := s.writer.QueryRowContext(
 		ctx, "PRAGMA wal_checkpoint(TRUNCATE);",
@@ -102,7 +101,6 @@ func (s *Store) Backup(ctx context.Context, destPath string) (BackupResult, erro
 		return BackupResult{}, fmt.Errorf("%w: wal_checkpoint(TRUNCATE): %v", ErrBackupFailed, err)
 	}
 
-	// Step 2: Produce a transactionally consistent, compacted SQLite file via VACUUM INTO.
 	tmpPath := absDest + ".backup.tmp"
 	_ = os.Remove(tmpPath)
 	defer func() { _ = os.Remove(tmpPath) }()
@@ -111,13 +109,11 @@ func (s *Store) Backup(ctx context.Context, destPath string) (BackupResult, erro
 		return BackupResult{}, fmt.Errorf("%w: VACUUM INTO: %v", ErrBackupFailed, err)
 	}
 
-	// Step 3: Independently verify backup integrity, FKs, schema version, and tables.
 	ver, err := VerifyBackup(ctx, tmpPath)
 	if err != nil {
 		return BackupResult{}, fmt.Errorf("%w: %v", ErrBackupFailed, err)
 	}
 
-	// Step 4: Replace destination atomically.
 	if err := replaceFile(tmpPath, absDest); err != nil {
 		return BackupResult{}, fmt.Errorf("%w: publish backup: %v", ErrBackupFailed, err)
 	}
@@ -182,7 +178,6 @@ func VerifyBackup(ctx context.Context, backupPath string) (BackupVerification, e
 }
 
 func verifySQLiteDB(ctx context.Context, db *sql.DB, absPath string) (BackupVerification, error) {
-	// 1. PRAGMA integrity_check must return a single "ok" row.
 	rows, err := db.QueryContext(ctx, "PRAGMA integrity_check;")
 	if err != nil {
 		return BackupVerification{}, fmt.Errorf("%w: integrity_check: %v",
@@ -209,7 +204,6 @@ func verifySQLiteDB(ctx context.Context, db *sql.DB, absPath string) (BackupVeri
 			ErrRestoreVerificationFailed, results)
 	}
 
-	// 2. PRAGMA foreign_key_check must return zero violations.
 	fkRows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check;")
 	if err != nil {
 		return BackupVerification{}, fmt.Errorf("%w: foreign_key_check: %v",
@@ -227,7 +221,6 @@ func verifySQLiteDB(ctx context.Context, db *sql.DB, absPath string) (BackupVeri
 			ErrRestoreVerificationFailed)
 	}
 
-	// 3. Verify all 13 core tables plus schema_migrations exist.
 	tblRows, err := db.QueryContext(
 		ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
 	)
@@ -259,7 +252,6 @@ func verifySQLiteDB(ctx context.Context, db *sql.DB, absPath string) (BackupVeri
 		}
 	}
 
-	// 4. Verify schema version is known and supported by this binary.
 	var schemaVer int
 	if err := db.QueryRowContext(
 		ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`,
@@ -310,7 +302,6 @@ func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult,
 			ErrInvalidArgument)
 	}
 
-	// Step 1: Verify the backup before touching targetPath.
 	srcVer, err := VerifyBackup(ctx, absBackup)
 	if err != nil {
 		return RestoreResult{}, err
@@ -320,7 +311,6 @@ func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult,
 		return RestoreResult{}, fmt.Errorf("create target directory: %w", err)
 	}
 
-	// Step 2: Copy backup to a staged temp file, fsync, and confirm SHA-256.
 	stagedPath := absTarget + ".restore.tmp"
 	_ = os.Remove(stagedPath)
 	defer func() { _ = os.Remove(stagedPath) }()
@@ -337,7 +327,6 @@ func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult,
 			ErrRestoreVerificationFailed)
 	}
 
-	// Step 3: Preserve any existing target DB and WAL/SHM sidecars for rollback safety.
 	prevPath := absTarget + ".pre-restore.bak"
 	prevWAL := prevPath + "-wal"
 	prevSHM := prevPath + "-shm"
@@ -381,7 +370,6 @@ func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult,
 		}
 	}
 
-	// Step 4: Move staged DB into place and re-verify.
 	if err := os.Rename(stagedPath, absTarget); err != nil {
 		rollbackPrev()
 		return RestoreResult{}, fmt.Errorf("install restored db: %w", err)

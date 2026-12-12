@@ -24,7 +24,7 @@ const (
 	defaultDrainTimeout   = 5 * time.Second
 )
 
-// DrainHandoffOptions configures the neowarpd smooth-upgrade drain hook (§11.2).
+// DrainHandoffOptions configures the neowarpd smooth-upgrade drain hook.
 type DrainHandoffOptions struct {
 	AppRoot       string
 	TargetVersion string

@@ -213,7 +213,6 @@ func writeE2EPlugin(
 func TestE2EDedicatedNodePluginEnvScrubCapabilityAndLatency(t *testing.T) {
 	nodeBin := requireLocalNode(t)
 
-	// Poison parent process environment to verify strict child scrubbing in real Node.
 	t.Setenv("NODE_OPTIONS", "--max-old-space-size=128")
 	t.Setenv("NODE_PATH", "/poisoned/node_modules")
 	t.Setenv("NODE_EXTRA_CA_CERTS", "/poisoned/ca.pem")
@@ -289,7 +288,6 @@ func TestE2EDedicatedNodePluginEnvScrubCapabilityAndLatency(t *testing.T) {
 		t.Fatalf("expected 0 Node processes before activation")
 	}
 
-	// Pin installed version files externally via VersionRef before activation.
 	extVerLease, err := host.AcquireVersionRef("thirdparty.demo", "artifact-view")
 	if err != nil {
 		t.Fatalf("AcquireVersionRef: %v", err)
@@ -317,7 +315,6 @@ func TestE2EDedicatedNodePluginEnvScrubCapabilityAndLatency(t *testing.T) {
 	}
 	childPID := st.ProcessPID
 
-	// 1. Verify strict env scrubbing INSIDE the live child Node process.
 	var envResp struct {
 		PID int                `json:"pid"`
 		Env map[string]*string `json:"env"`
@@ -344,7 +341,6 @@ func TestE2EDedicatedNodePluginEnvScrubCapabilityAndLatency(t *testing.T) {
 		t.Errorf("expected NEOWARP_ISOLATION=dedicated in child, got %v", envResp.Env["NEOWARP_ISOLATION"])
 	}
 
-	// 2. Verify allowed capability passes through proxy.
 	var allowResp struct {
 		Allowed bool              `json:"allowed"`
 		Result  map[string]string `json:"result"`
@@ -358,7 +354,6 @@ func TestE2EDedicatedNodePluginEnvScrubCapabilityAndLatency(t *testing.T) {
 		t.Fatalf("unexpected allowed response: %+v calls=%d", allowResp, allowedCalls.Load())
 	}
 
-	// 3. Verify undeclared capabilities are rejected with CodeCapabilityDenied (-32002).
 	for _, deniedMethod := range []string{rpcv1.MethodHostNetworkRequest, rpcv1.MethodHostRunnerExecute} {
 		var denyResp struct {
 			Allowed bool   `json:"allowed"`
@@ -379,7 +374,6 @@ func TestE2EDedicatedNodePluginEnvScrubCapabilityAndLatency(t *testing.T) {
 		t.Fatalf("undeclared capability handlers must never run; got %d calls", deniedHandlerCalls.Load())
 	}
 
-	// 4. Release RuntimeRef -> 0 live Node processes, while external VersionRef remains 1.
 	if err := lease.Release(ctx); err != nil {
 		t.Fatalf("lease.Release: %v", err)
 	}
@@ -407,7 +401,6 @@ func TestE2EDedicatedSubprocessTreeCleanupOnDeactivateAndCrash(t *testing.T) {
 	tmp := t.TempDir()
 	pluginDir := filepath.Join(tmp, "subproc-plugin")
 
-	// Built-in plugin declaring spawns_subprocesses=true MUST be forced to dedicated.
 	writeE2EPlugin(t, pluginDir, `{
 		"id": "builtin.subproc",
 		"version": "1.0.0",
@@ -459,7 +452,6 @@ func TestE2EDedicatedSubprocessTreeCleanupOnDeactivateAndCrash(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Phase A: Deactivate reaps BOTH child Node and grandchild subprocess.
 	lease1, err := host.Activate(ctx, "builtin.subproc")
 	if err != nil {
 		t.Fatalf("Activate phase A: %v", err)
@@ -483,7 +475,6 @@ func TestE2EDedicatedSubprocessTreeCleanupOnDeactivateAndCrash(t *testing.T) {
 	waitForProcessDead(t, spawnRes1.PID, 3*time.Second)
 	waitForProcessDead(t, spawnRes1.GrandchildPID, 3*time.Second)
 
-	// Phase B: Unexpected crash reaps grandchild process tree and marks StateCrashed.
 	lease2, err := host.Activate(ctx, "builtin.subproc")
 	if err != nil {
 		t.Fatalf("Activate phase B: %v", err)
@@ -521,7 +512,6 @@ func TestE2EDedicatedSubprocessTreeCleanupOnDeactivateAndCrash(t *testing.T) {
 		t.Fatalf("unexpected crashed status: %+v", st)
 	}
 
-	// Phase C: Recovery after crash works cleanly and tears down to 0 processes.
 	lease3, err := host.Activate(ctx, "builtin.subproc")
 	if err != nil {
 		t.Fatalf("re-activate after crash: %v", err)
@@ -656,7 +646,6 @@ func TestE2ESharedNodeHostGroupIsolationAndZeroRefTeardown(t *testing.T) {
 	}
 	sharedPID := whoAlpha.PID
 
-	// Verify per-plugin capability isolation inside the shared Node host.
 	type hostCallResult struct {
 		Allowed bool   `json:"allowed"`
 		Code    int    `json:"code"`
@@ -683,7 +672,6 @@ func TestE2ESharedNodeHostGroupIsolationAndZeroRefTeardown(t *testing.T) {
 		t.Fatalf("beta capability enforcement mismatch: git=%+v ws=%+v", betaGit, betaWS)
 	}
 
-	// Deactivate alpha -> group RuntimeRef is 1, shared Node stays alive for beta.
 	if err := leaseAlpha.Release(ctx); err != nil {
 		t.Fatalf("release alpha: %v", err)
 	}
@@ -695,7 +683,6 @@ func TestE2ESharedNodeHostGroupIsolationAndZeroRefTeardown(t *testing.T) {
 		t.Fatalf("beta should still respond while alpha deactivated: %v", err)
 	}
 
-	// Deactivate beta -> group total RuntimeRef == 0 -> entire shared Node torn down.
 	if err := leaseBeta.Release(ctx); err != nil {
 		t.Fatalf("release beta: %v", err)
 	}
@@ -757,7 +744,6 @@ func TestE2EDisableEnableAndQueueLimits(t *testing.T) {
 	st, _ := host.Status("thirdparty.limits")
 	pid := st.ProcessPID
 
-	// Payload exceeding manifest.limits.queueBytes (128) must be rejected.
 	bigArg := make([]byte, 512)
 	for i := range bigArg {
 		bigArg[i] = 'a'
@@ -767,7 +753,6 @@ func TestE2EDisableEnableAndQueueLimits(t *testing.T) {
 		t.Fatalf("expected ErrQueueLimitExceeded, got %v", err)
 	}
 
-	// Disabling an active plugin tears down Node and blocks activation until re-enabled.
 	if err := host.Disable(ctx, "thirdparty.limits"); err != nil {
 		t.Fatalf("Disable: %v", err)
 	}
@@ -859,14 +844,12 @@ func TestE2EConcurrentActivateSingleflight(t *testing.T) {
 	}
 	pid := st.ProcessPID
 
-	// Release first two leases -> process must remain alive with RuntimeRefs=1.
 	_ = leases[0].Release(ctx)
 	_ = leases[1].Release(ctx)
 	if host.LiveProcessCount() != 1 {
 		t.Fatalf("expected process alive while 1 RuntimeRef remains")
 	}
 
-	// Release final lease -> 0 live Node processes.
 	_ = leases[2].Release(ctx)
 	if host.LiveProcessCount() != 0 {
 		t.Fatalf("expected 0 live processes after releasing all leases, got %d", host.LiveProcessCount())

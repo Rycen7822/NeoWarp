@@ -30,7 +30,7 @@ type CapabilityAuditEvent struct {
 
 // CapabilityProxy intercepts inbound plugin -> host JSON-RPC calls and rejects
 // any call whose required capability is not declared in the calling plugin's
-// manifest (ADE §5.1, §5.2).
+// manifest.
 type CapabilityProxy struct {
 	mu          sync.RWMutex
 	handlers    map[string]HostCallHandler
@@ -144,7 +144,6 @@ func (p *CapabilityProxy) emitAudit(ev CapabilityAuditEvent) {
 	}
 }
 
-// mapToRPCError converts a Go error into a JSON-RPC 2.0 error code and message.
 func mapToRPCError(err error) (int, string) {
 	if err == nil {
 		return 0, ""

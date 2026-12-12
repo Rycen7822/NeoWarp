@@ -61,7 +61,6 @@ test("missing or ambiguous identity returns hard error and NEVER falls back to l
     },
   ];
 
-  // Missing sessionId & no resumeOverride -> hard error (never picks sess-newest).
   const noId = buildSessionIdentityContext({
     provider: "claude",
     workspaceDir: "/work/app",
@@ -80,7 +79,6 @@ test("missing or ambiguous identity returns hard error and NEVER falls back to l
     (err: unknown) => err instanceof SessionIdentityError && err.reason === "missing_identity",
   );
 
-  // Unknown sessionId -> hard missing_identity error (never falls back to sess-newest).
   const unknown = buildSessionIdentityContext({
     provider: "claude",
     workspaceDir: "/work/app",
@@ -93,7 +91,6 @@ test("missing or ambiguous identity returns hard error and NEVER falls back to l
     (err: unknown) => err instanceof SessionIdentityError && err.reason === "missing_identity",
   );
 
-  // Ambiguous distinct candidates sharing an identity -> hard ambiguous_identity error.
   const ambiguousCandidates: SessionCandidate[] = [
     {
       provider: "pi",
@@ -151,7 +148,6 @@ test("rejects forbidden latest-fallback tokens and mismatched host/workspace/con
     sessionId: "h-123",
   });
 
-  // Wrong WSL distro -> host_mismatch.
   assert.throws(
     () =>
       assertPreservedSessionContext(
@@ -167,7 +163,6 @@ test("rejects forbidden latest-fallback tokens and mismatched host/workspace/con
     (err: unknown) => err instanceof SessionIdentityError && err.reason === "host_mismatch",
   );
 
-  // Wrong workspaceDir -> workspace_mismatch.
   assert.throws(
     () =>
       assertPreservedSessionContext(
@@ -183,7 +178,6 @@ test("rejects forbidden latest-fallback tokens and mismatched host/workspace/con
     (err: unknown) => err instanceof SessionIdentityError && err.reason === "workspace_mismatch",
   );
 
-  // Wrong cliConfigRoot -> config_root_mismatch.
   assert.throws(
     () =>
       assertPreservedSessionContext(
@@ -199,7 +193,6 @@ test("rejects forbidden latest-fallback tokens and mismatched host/workspace/con
     (err: unknown) => err instanceof SessionIdentityError && err.reason === "config_root_mismatch",
   );
 
-  // Invalid env var name -> invalid_env.
   assert.throws(
     () =>
       buildSessionIdentityContext({
@@ -248,7 +241,6 @@ test("supports Pi exact sessionFile matching, Windows path normalization, and re
 });
 
 test("requires BOTH sessionId and sessionFile to match when both are provided and deduplicates host paths", () => {
-  // Wrong sessionId with matching sessionFile MUST reject (never match REAL-ID).
   const mismatch = buildSessionIdentityContext({
     provider: "pi",
     workspaceDir: "/work/app",
@@ -271,7 +263,6 @@ test("requires BOTH sessionId and sessionFile to match when both are provided an
     (err: unknown) => err instanceof SessionIdentityError && err.reason === "missing_identity",
   );
 
-  // Duplicate sessionId disambiguated by exact sessionFile resolves unambiguously.
   const exact = buildSessionIdentityContext({
     provider: "pi",
     workspaceDir: "/work/app",
@@ -298,7 +289,6 @@ test("requires BOTH sessionId and sessionFile to match when both are provided an
   ]);
   assert.equal(matched.sessionFile, "/home/dev/.pi/agent/sessions/a.jsonl");
 
-  // Windows path variants of the same sessionFile deduplicate cleanly via sameHostPath.
   const winWant = buildSessionIdentityContext({
     provider: "pi",
     workspaceDir: "D:\\work\\app",

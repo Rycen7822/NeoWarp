@@ -104,7 +104,6 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		return nil
 	case <-ctx.Done():
 		c.removePending(key)
-		// Best-effort cancellation notification to the server.
 		if note, nerr := rpcv1.NewNotification(rpcv1.MethodCancelRequest, rpcv1.CancelRequestParams{ID: id}); nerr == nil {
 			_ = c.writeMsg(note)
 		}
@@ -182,7 +181,6 @@ func (c *Client) readLoop() {
 			return
 		}
 
-		// Distinguish incoming server notifications from responses.
 		var probe struct {
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`

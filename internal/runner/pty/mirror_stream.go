@@ -54,8 +54,6 @@ type Attachment struct {
 	maxFrames    int
 	maxBytes     int
 
-	// Lock ordering: pumpMu -> core.Mirror.mu -> core.Session.mu, and pumpMu -> qMu.
-	// Next() acquires only qMu so consumers can never deadlock with producers.
 	pumpMu  sync.Mutex
 	epoch   uint64
 	nextSeq uint64
@@ -132,7 +130,6 @@ func (a *Attachment) Pump() {
 		return
 	}
 	if a.pendingReset && !a.consumerWaiting {
-		// Slow consumer is still stalled; avoid FFI work until it drains.
 		a.qMu.Unlock()
 		return
 	}
@@ -193,7 +190,6 @@ func (a *Attachment) Pump() {
 	a.qMu.Unlock()
 
 	if needReset {
-		// Abort incremental diff state and allocate epoch+1 for clean resync.
 		a.mirror.ResetSlowConsumer()
 		a.epoch = a.session.nextEpoch()
 		a.nextSeq = 0
@@ -313,8 +309,7 @@ func splitWireMirror(
 ) []WireMirrorFrame {
 	cols := clampU16(dims.Cols)
 	rows := clampU16(dims.Rows)
-	// runnerv1 fixed mirror envelope is 22 bytes + len(sessionID).
-	maxState := runnerv1.MaxFrameBytes - 22 - len(sessionID)
+	maxState := runnerv1.MaxFrameBytes - runnerv1.MirrorFrameFixedBytes - len(sessionID)
 	if maxState <= 0 {
 		maxState = runnerv1.MaxMirrorStateSize
 	}

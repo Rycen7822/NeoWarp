@@ -131,7 +131,6 @@ func TestCancelRequestAndDeadlines(t *testing.T) {
 		t.Fatal("server handler did not observe $/cancelRequest")
 	}
 
-	// Verify server-side per-request deadline independently of client timeout.
 	cConn2, sConn2 := newPipePair()
 	client2 := New(cConn2, Options{LogWriter: io.Discard, RequestTimeout: 5 * time.Second})
 	server2 := New(sConn2, Options{LogWriter: io.Discard, RequestTimeout: 60 * time.Millisecond})
@@ -185,7 +184,6 @@ func TestRequestConcurrencyLimitAndControlSizeBound(t *testing.T) {
 	<-started
 	<-started
 
-	// Third concurrent request must be rejected immediately without stalling control plane.
 	err := client.Call(context.Background(), "hold", nil, nil)
 	var rpcErr *runnerv1.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != runnerv1.CodeInternalError {
@@ -194,7 +192,6 @@ func TestRequestConcurrencyLimitAndControlSizeBound(t *testing.T) {
 	close(release)
 	wg.Wait()
 
-	// Oversize control message rejected on send before touching wire.
 	big := map[string]string{"blob": strings.Repeat("x", 5000)}
 	if err := client.Call(context.Background(), "hold", big, nil); !errors.Is(err, ErrControlOversize) {
 		t.Fatalf("oversize call = %v, want ErrControlOversize", err)
@@ -208,7 +205,6 @@ func TestBinaryStreamingMultiFrameZeroBase64AndChannelReuse(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 
-	// 2.25 MiB payload with NUL bytes and arbitrary binary values (> 2x MaxFrameBytes).
 	wantPayload := make([]byte, (2*runnerv1.MaxFrameBytes)+(runnerv1.MaxFrameBytes/4))
 	for i := range wantPayload {
 		wantPayload[i] = byte(i % 251)
@@ -234,7 +230,6 @@ func TestBinaryStreamingMultiFrameZeroBase64AndChannelReuse(t *testing.T) {
 		if err := respond(map[string]int{"bytes": len(wantPayload)}); err != nil {
 			return err
 		}
-		// Echo inbound bytes back? Here test full-duplex: read client bytes while writing wantPayload.
 		inDone := make(chan []byte, 1)
 		go func() {
 			b, _ := io.ReadAll(s)
@@ -273,7 +268,6 @@ func TestBinaryStreamingMultiFrameZeroBase64AndChannelReuse(t *testing.T) {
 		t.Fatalf("meta.Bytes = %d, want %d", meta.Bytes, len(wantPayload))
 	}
 
-	// Send full-duplex inbound bytes to server while reading server's multi-frame output.
 	go func() {
 		_, _ = stream.Write([]byte("client-stdin-bytes\x00!"))
 		_ = stream.CloseWrite("")
@@ -289,7 +283,6 @@ func TestBinaryStreamingMultiFrameZeroBase64AndChannelReuse(t *testing.T) {
 	_ = stream.Close()
 	<-serverDone
 
-	// Verify channel conflict detection and subsequent reuse.
 	busy, err := server.AcceptChannel(chID)
 	if err != nil {
 		t.Fatalf("AcceptChannel(%d) after close: %v", chID, err)
@@ -341,7 +334,6 @@ func TestChannelBackpressureAndOverflowAbort(t *testing.T) {
 			_ = sStream.CloseWrite("")
 		}()
 
-		// Give sender a brief window; queue limit (2 frames) plus pipe must prevent sending all 6 before draining.
 		time.Sleep(40 * time.Millisecond)
 		if got := sentCount.Load(); got >= 6 {
 			t.Fatalf("expected backpressure to block before 6th frame, got sent=%d", got)
@@ -393,7 +385,6 @@ func TestChannelBackpressureAndOverflowAbort(t *testing.T) {
 			}
 		}
 
-		// Channel 0 RPC must stay responsive despite overflowed dynamic channel!
 		var resp map[string]string
 		if err := client.Call(context.Background(), "ping", nil, &resp); err != nil || resp["pong"] != "ok" {
 			t.Fatalf("ping during overflow = (%+v, %v), want pong=ok", resp, err)
@@ -512,7 +503,6 @@ func TestMuxCloseUnblocksFullOverflowBlockStream(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Push 3 frames while client is NOT reading so client's readLoop blocks in stream.push().
 	chunk := bytes.Repeat([]byte("z"), 1024)
 	go func() {
 		for range 3 {
@@ -522,7 +512,6 @@ func TestMuxCloseUnblocksFullOverflowBlockStream(t *testing.T) {
 		}
 	}()
 
-	// Wait until at least 1 frame is queued and readLoop is parked on the 2nd frame.
 	deadline := time.Now().Add(2 * time.Second)
 	for cStream.QueuedBytes() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

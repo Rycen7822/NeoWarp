@@ -18,8 +18,6 @@ func wrapLinearSVG(body string) string {
 	return fmt.Sprintf("%s%s</svg>", linearSVGHead, body)
 }
 
-// Clean-room 16x16 1.5px-stroke linear currentColor SVGs for CLI providers and
-// Projects controls (pin/history). Zero hardcoded colors.
 var localIconSVGs = map[string]string{
 	"provider-codex": wrapLinearSVG(
 		`<polygon points="8,1.75 13.4,4.88 13.4,11.12 8,14.25 2.6,11.12 2.6,4.88"/>` +

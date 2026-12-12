@@ -115,7 +115,6 @@ func TestDiscoverMultiGPUReversedIndicesAcrossWindowsAndWSL2(t *testing.T) {
 			if name == "nvidia-smi" {
 				return []byte(uuidA + ", RTX 5090, 32607\n" + uuidB + ", RTX 4090, 24564\n"), nil
 			}
-			// WSL2 enumerates GPUs in reverse order.
 			return []byte(uuidB + ", RTX 4090, [N/A]\n" + uuidA + ", RTX 5090, 32607\n"), nil
 		},
 	}

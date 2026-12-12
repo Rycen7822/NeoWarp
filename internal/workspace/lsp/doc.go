@@ -1,7 +1,7 @@
 // Package lsp provides a headless, on-demand Language Server Protocol (LSP)
 // supervisor implementing workspace.LSPManager.
 //
-// Invariants (NeoWarp ADE §2.1, §3.3, §5.1):
+// Invariants:
 //   - Zero MyGo UI, desktop, or terminal imports (enforced by internal/archtest).
 //   - Detecting workspace markers (e.g. pyproject.toml, go.mod, package.json)
 //     ONLY annotates language capability availability; it NEVER auto-starts a

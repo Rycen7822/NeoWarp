@@ -12,10 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 )
 
-// ============================================================================
-// 1. goals repository
-// ============================================================================
-
 // CreateGoal inserts a new durable goal into the goals table.
 func (s *Store) CreateGoal(ctx context.Context, g domain.Goal) error {
 	if err := g.Validate(); err != nil {
@@ -218,10 +214,6 @@ func scanGoal(sc rowScanner) (domain.Goal, error) {
 	}
 	return g, nil
 }
-
-// ============================================================================
-// 2. operations repository
-// ============================================================================
 
 // RecordOperation inserts a unique operation_id bound to its canonical payload
 // SHA-256 hash. Re-submitting the identical operation_id with an identical
@@ -508,10 +500,6 @@ func resolveCanonicalPayload(
 	return string(raw), computedHash, nil
 }
 
-// ============================================================================
-// 3. tasks repository (incl. ClaimTaskTx & UpdateTaskWithFence)
-// ============================================================================
-
 // CreateTask inserts a new durable task record.
 func (s *Store) CreateTask(ctx context.Context, t TaskRecord) error {
 	if err := t.Task.Validate(); err != nil {
@@ -652,7 +640,6 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 		return ClaimTaskResult{}, err
 	}
 
-	// Enforce low-disk-space guard BEFORE modifying any database state.
 	if _, err := s.CheckDiskSpace(ctx); err != nil {
 		return ClaimTaskResult{}, err
 	}
@@ -718,7 +705,6 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 		nowStr := formatTime(now)
 		deadlineStr := formatTime(deadline)
 
-		// 1. Insert or idempotently verify operation record first (satisfies FKs).
 		op, _, opErr := recordOperationTx(ctx, tx, operationInsertParams{
 			operationID: opID,
 			kind:        opKind,
@@ -731,8 +717,6 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 			return opErr
 		}
 
-		// 2. CAS transition task queued -> running with incremented fence_token & attempt,
-		// clearing any stale next_wakeup_at schedule.
 		updRes, updErr := tx.ExecContext(ctx, `
 			UPDATE tasks
 			SET state = ?, attempt = ?, lease_owner = ?, lease_deadline = ?,
@@ -754,7 +738,6 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 			return fmt.Errorf("%w: task %q could not be claimed", ErrTaskNotClaimable, req.TaskID)
 		}
 
-		// 3. Create or update primary lease + any extra resource leases.
 		primaryResourceID := req.ResourceID
 		if primaryResourceID == "" {
 			primaryResourceID = "task:" + req.TaskID
@@ -797,7 +780,6 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 			leases = append(leases, l)
 		}
 
-		// 4. Create task_attempt row.
 		if _, attErr := tx.ExecContext(ctx, `
 			INSERT INTO task_attempts (
 				attempt_id, task_id, attempt, operation_id, fence_token,
@@ -810,7 +792,6 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 			return fmt.Errorf("insert task_attempt: %w", attErr)
 		}
 
-		// 5. Insert transactional outbox row.
 		obRes, obErr := tx.ExecContext(ctx, `
 			INSERT INTO outbox (
 				task_id, operation_id, fence_token, target, action,
@@ -885,8 +866,6 @@ func upsertClaimLeaseTx(
 			ErrInvalidArgument)
 	}
 
-	// If this exact lease_id already exists for this task, refuse to unfreeze
-	// frozen leases (ADE §7.1); otherwise update non-frozen lease in place.
 	var existingTaskID string
 	var existingLeaseState string
 	err := tx.QueryRowContext(
@@ -932,8 +911,6 @@ func upsertClaimLeaseTx(
 		return Lease{}, err
 	}
 
-	// If this same task already holds an active or frozen lease on resource_id:
-	// frozen leases MUST block re-claim until explicitly released; active leases refresh.
 	var existingLeaseID string
 	var existingResState string
 	err = tx.QueryRowContext(ctx, `
@@ -976,7 +953,6 @@ func upsertClaimLeaseTx(
 		return Lease{}, err
 	}
 
-	// Otherwise insert a new active lease; partial unique index blocks another task's active lease.
 	if _, insErr := tx.ExecContext(ctx, `
 		INSERT INTO leases (
 			lease_id, resource_id, resource_kind, task_id, owner,
@@ -1027,7 +1003,6 @@ func (s *Store) UpdateTaskWithFence(
 		if scanErr != nil {
 			return scanErr
 		}
-		// Enforce fence check FIRST so stale writers always get ErrStaleFence.
 		if err := cur.CheckFence(req.FenceToken); err != nil {
 			return err
 		}
@@ -1227,10 +1202,6 @@ func scanTask(sc rowScanner) (TaskRecord, error) {
 	return rec, nil
 }
 
-// ============================================================================
-// 4. task_attempts repository
-// ============================================================================
-
 // CreateTaskAttempt inserts a new attempt record for a task.
 func (s *Store) CreateTaskAttempt(ctx context.Context, a TaskAttempt) error {
 	if strings.TrimSpace(a.AttemptID) == "" || strings.TrimSpace(a.TaskID) == "" || a.Attempt < 1 {
@@ -1359,10 +1330,6 @@ func scanTaskAttempt(sc rowScanner) (TaskAttempt, error) {
 	}
 	return a, nil
 }
-
-// ============================================================================
-// 5. leases repository
-// ============================================================================
 
 // CreateLease inserts an exclusive resource/task lease. Overlapping active or
 // frozen leases for the same resource_id return ErrLeaseConflict.
@@ -1629,10 +1596,6 @@ func scanLease(sc rowScanner) (Lease, error) {
 	return l, nil
 }
 
-// ============================================================================
-// 6. outbox repository
-// ============================================================================
-
 // InsertOutbox appends a transactional outbox entry.
 func (s *Store) InsertOutbox(ctx context.Context, o OutboxEntry) (OutboxEntry, error) {
 	if strings.TrimSpace(o.OperationID) == "" || strings.TrimSpace(o.Target) == "" ||
@@ -1815,10 +1778,6 @@ func scanOutbox(sc rowScanner) (OutboxEntry, error) {
 	return o, nil
 }
 
-// ============================================================================
-// 7. events repository
-// ============================================================================
-
 // AppendEvent inserts an event deduplicated idempotently by
 // (source, source_seq, schema_version). Returns (event, true, nil) when newly
 // inserted and (existing, false, nil) on duplicate. Foreign key violations
@@ -1882,7 +1841,6 @@ func (s *Store) AppendEvent(ctx context.Context, ev Event) (Event, bool, error) 
 			return nil
 		}
 
-		// Duplicate on (source, source_seq, schema_version): return existing row.
 		row := tx.QueryRowContext(ctx, `
 			SELECT event_id, source, source_seq, schema_version, event_type,
 			       goal_id, task_id, payload_json, redacted, created_at

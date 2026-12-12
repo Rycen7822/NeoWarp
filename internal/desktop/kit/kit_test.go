@@ -15,9 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// sampleCampbellTokens builds a complete DerivedPalette matching
-// fixtures/ui-reference/ui-tokens.json (Windows Terminal Campbell) without
-// depending on unmerged theme derivation code.
 func sampleCampbellTokens() Tokens {
 	raw := theme.ThemeInput{
 		ID:         theme.DefaultDarkThemeID,
@@ -170,7 +167,6 @@ func TestIndependentUIFontAndTerminalFont(t *testing.T) {
 		t.Fatalf("unexpected NormalizeTerminalFont: %+v", normTerm)
 	}
 
-	// Zero-value defaults must remain strictly independent.
 	defUI := NormalizeUIFont(config.FontSpec{})
 	defTerm := NormalizeTerminalFont(config.FontSpec{})
 	if defUI.Family != "" || defUI.Size != config.DefaultUIFontSize {
@@ -187,7 +183,6 @@ func TestIndependentUIFontAndTerminalFont(t *testing.T) {
 			defTerm, wantTermSize, config.DefaultTerminalLineHeight)
 	}
 
-	// Bounds clamping.
 	clampedUI := NormalizeUIFont(config.FontSpec{Size: 99, Weight: 1200})
 	if clampedUI.Size != UIFontMaxSize || clampedUI.Weight != 900 {
 		t.Fatalf("clampedUI = %+v, want size=%v weight=900", clampedUI, UIFontMaxSize)
@@ -197,7 +192,6 @@ func TestIndependentUIFontAndTerminalFont(t *testing.T) {
 		t.Fatalf("clampedTerm = %+v, want size=%v weight=100", clampedTerm, TerminalFontMinSize)
 	}
 
-	// Applying UI font to ui.Theme must not alter ToTerminalFont output.
 	uiTh := ui.DarkTheme()
 	ApplyUIFontTheme(uiTh, uiSpec)
 	if uiTh.Font != "Segoe UI" || uiTh.FontSize != 13 {
@@ -210,7 +204,6 @@ func TestIndependentUIFontAndTerminalFont(t *testing.T) {
 }
 
 func TestSnapRectAndHitTestMath(t *testing.T) {
-	// 46x34 DIPs maximize button at 150% DPI -> 69x51 physical px.
 	rect := RectPxFromDIPs(1000, 0, 46, 34, 1.5)
 	if rect != (RectPx{Left: 1500, Top: 0, Right: 1569, Bottom: 51}) {
 		t.Fatalf("RectPxFromDIPs @ 150%% = %+v, want {1500 0 1569 51}", rect)
@@ -222,23 +215,19 @@ func TestSnapRectAndHitTestMath(t *testing.T) {
 		t.Fatal("zero rect must report Empty()")
 	}
 
-	// Inside rect with HTClient -> promoted to HTMaxButton (Win11 Snap Layouts).
 	if got := EvaluateMaximizeHitTest(HTClient, 1530, 25, rect); got != HTMaxButton {
 		t.Fatalf("inside hit = %d, want HTMaxButton (%d)", got, HTMaxButton)
 	}
-	// Right/bottom edges are exclusive per Win32 RECT rules.
 	if got := EvaluateMaximizeHitTest(HTClient, 1569, 25, rect); got != HTClient {
 		t.Fatalf("right-edge hit = %d, want HTClient (%d)", got, HTClient)
 	}
 	if got := EvaluateMaximizeHitTest(HTClient, 1530, 51, rect); got != HTClient {
 		t.Fatalf("bottom-edge hit = %d, want HTClient (%d)", got, HTClient)
 	}
-	// Non-client results from DefSubclassProc (e.g. HTClose) must never be clobbered.
 	if got := EvaluateMaximizeHitTest(HTClose, 1530, 25, rect); got != HTClose {
 		t.Fatalf("HTClose hit = %d, want HTClose (%d)", got, HTClose)
 	}
 
-	// Invalid HWND 0 must fail cleanly without touching Win32 windows.
 	if _, err := AttachMaximizeSnapSubclass(0, rect); err != ErrInvalidHWND {
 		t.Fatalf("AttachMaximizeSnapSubclass(0) err = %v, want ErrInvalidHWND", err)
 	}
@@ -313,7 +302,6 @@ func TestElidePathStartAndWidth(t *testing.T) {
 		})
 	}
 
-	// Variable pixel width metric (ASCII 8px, CJK 16px, ellipsis 10px).
 	measure := func(str string) float32 {
 		var w float32
 		for _, r := range str {
@@ -349,12 +337,10 @@ func TestSidebarWidthClampingAndDragMath(t *testing.T) {
 	if got := ClampSidebarWidth(900, r, 0, 500, 1280, 240); got != 500 {
 		t.Fatalf("explicit max-clamped width = %v, want 500", got)
 	}
-	// Container 700px reserving 240px main + 1px separator => max 459px.
 	if got := ClampSidebarWidth(600, r, 0, 0, 700, 240); got != 459 {
 		t.Fatalf("container-clamped width = %v, want 459", got)
 	}
 
-	// Left sidebar: dragging right (+60) widens, dragging left (-200) clamps to 240.
 	if got := SidebarDragWidth(320, 60, SidebarLeft, r, 0, 500, 1280, 240); got != 380 {
 		t.Fatalf("left drag +60 = %v, want 380", got)
 	}
@@ -362,7 +348,6 @@ func TestSidebarWidthClampingAndDragMath(t *testing.T) {
 		t.Fatalf("left drag -200 = %v, want 240", got)
 	}
 
-	// Right sidebar: dragging left (-80) widens, dragging right (+100) clamps to 240.
 	if got := SidebarDragWidth(320, -80, SidebarRight, r, 0, 500, 1280, 240); got != 400 {
 		t.Fatalf("right drag -80 = %v, want 400", got)
 	}
@@ -433,7 +418,6 @@ func TestCommandPaletteFuzzyRankingAndSelectionMath(t *testing.T) {
 	if ranked[1].Item.ID != "disabled" && ranked[1].Item.ID != "prefix" {
 		t.Fatalf("rank[1] = %q, want prefix-tier match", ranked[1].Item.ID)
 	}
-	// Title word-boundary match must rank ahead of keyword-only match.
 	var prefixPos, wordPos, keyPos int
 	for i, sc := range ranked {
 		switch sc.Item.ID {
@@ -450,13 +434,11 @@ func TestCommandPaletteFuzzyRankingAndSelectionMath(t *testing.T) {
 			prefixPos, wordPos, keyPos, ranked)
 	}
 
-	// Subsequence + multi-term query ("sp r" matches "Split Pane Right").
 	sub := FilterCommands(items, "sp r")
 	if len(sub) == 0 || sub[0].Item.ID != "prefix" {
 		t.Fatalf("FilterCommands('sp r') = %+v, want prefix first", sub)
 	}
 
-	// Selection movement skips disabled rows and does not wrap.
 	list := []ScoredCommand{
 		{Item: CommandItem{ID: "a", Disabled: true}},
 		{Item: CommandItem{ID: "b"}},
@@ -532,7 +514,6 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 		t.Fatalf("TitleTabBar height = %v, want exact 34 DIPs", barRect.H)
 	}
 
-	// Clicking Shell 2 selects it.
 	if err := tt.Click("Shell 2"); err != nil {
 		t.Fatalf("click Shell 2: %v", err)
 	}
@@ -540,7 +521,6 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 		t.Fatalf("selectedID=%q active=%q, want t2", selectedID, active.Peek())
 	}
 
-	// Clicking close button on Shell 1 must fire OnClose("t1") without selecting t1.
 	selectedID = ""
 	if err := tt.Click("Close Shell 1"); err != nil {
 		t.Fatalf("click Close Shell 1: %v", err)
@@ -552,7 +532,6 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 		t.Fatalf("closing Shell 1 unexpectedly triggered OnSelect(%q)", selectedID)
 	}
 
-	// Clicking '+' new tab button invokes OnNewTab and mounts Shell 3.
 	if err := tt.Click("New tab"); err != nil {
 		t.Fatalf("click New tab: %v", err)
 	}
@@ -560,7 +539,6 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 		t.Fatalf("newTabCount=%d hasShell3=%v", newTabCount, tt.HasText("Shell 3"))
 	}
 
-	// Custom Win11 caption buttons (including MaximizeButton) respond cleanly.
 	if err := tt.Click("Minimize"); err != nil {
 		t.Fatalf("click Minimize: %v", err)
 	}
@@ -575,7 +553,6 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 			minClicks, maxClicks, maximized.Peek(), closeWinClicks)
 	}
 
-	// Toggling window focus mounts unfocused dim veil cleanly.
 	focused.Set(false)
 	tt.Frame()
 	focused.Set(true)
@@ -662,7 +639,6 @@ func TestResizableSidebarDragAndCollapseReopenPreservesWidth(t *testing.T) {
 		t.Fatalf("initial sidebar width = %v, want 320", boxRect.W)
 	}
 
-	// Drag resize handle +80 DIPs right => width becomes 400.
 	handleRect, ok := tt.Find("Resize sidebar handle")
 	if !ok {
 		t.Fatal("Resize sidebar handle not found")
@@ -680,7 +656,6 @@ func TestResizableSidebarDragAndCollapseReopenPreservesWidth(t *testing.T) {
 		t.Fatalf("rendered sidebar width after drag = %v, want 400", boxRect.W)
 	}
 
-	// Collapse and reopen must preserve exact 400px width.
 	st.SetOpen(false)
 	tt.Frame()
 	if _, visible := tt.Find("Sidebar"); visible {
@@ -697,7 +672,6 @@ func TestResizableSidebarDragAndCollapseReopenPreservesWidth(t *testing.T) {
 		t.Fatalf("reopened sidebar rect = %+v (ok=%v), want width 400", reopenedRect, ok)
 	}
 
-	// Dragging far left clamps to 240px min width.
 	handleRect, _ = tt.Find("Resize sidebar handle")
 	startPt = handleRect.Center()
 	tt.Drag(startPt, ui.Point{X: startPt.X - 300, Y: startPt.Y})
@@ -707,7 +681,6 @@ func TestResizableSidebarDragAndCollapseReopenPreservesWidth(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 
-	// Right-docked sidebar drags leftward to widen.
 	rightState := NewSidebarState(toks.Ruler, true, 320)
 	rt := ui.NewTester(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -771,7 +744,6 @@ func TestSplitDividerAndInactivePaneDimmer(t *testing.T) {
 	}, 640, 360)
 	tt.Frame()
 
-	// Verify 1px vertical divider geometry and drag callbacks.
 	divRect, ok := tt.Find("Pane split")
 	if !ok || divRect.W != 1 {
 		t.Fatalf("SplitDivider rect = %+v (ok=%v), want width 1", divRect, ok)
@@ -786,7 +758,6 @@ func TestSplitDividerAndInactivePaneDimmer(t *testing.T) {
 		t.Fatalf("split drag start=%d end=%d delta=%v, want 1/1/45", startCount, endCount, lastDelta)
 	}
 
-	// Verify InactivePaneDimmer mounts while unfocused AND lets clicks pass through.
 	if DimmerColor(toks.Palette, true) != s.Transparent {
 		t.Fatal("active DimmerColor must be Transparent")
 	}
@@ -808,7 +779,6 @@ func TestSplitDividerAndInactivePaneDimmer(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 
-	// Verify 1px horizontal SplitDivider height and vertical drag delta.
 	var hDelta float32
 	ht := ui.NewTester(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -889,7 +859,6 @@ func TestFindBarReactiveLifecycleTogglesAndShortcuts(t *testing.T) {
 	}, 760, 300)
 	tt.Frame()
 
-	// Ctrl+F / Cmd+F opens FindBar and focuses query input.
 	tt.Key(ui.Cmd, ui.KeyF)
 	if !st.IsOpen() {
 		t.Fatal("FindBar did not open on Cmd/Ctrl+F")
@@ -899,7 +868,6 @@ func TestFindBarReactiveLifecycleTogglesAndShortcuts(t *testing.T) {
 		t.Fatalf("FindBar rect = %+v (ok=%v), want height 34", barRect, ok)
 	}
 
-	// Typing updates query and renders tabular "1/4" match counter.
 	tt.Type("needle")
 	if lastQuery != "needle" || lastCase || lastRegex {
 		t.Fatalf("OnQueryChange = (%q, %v, %v), want (needle, false, false)", lastQuery, lastCase, lastRegex)
@@ -908,7 +876,6 @@ func TestFindBarReactiveLifecycleTogglesAndShortcuts(t *testing.T) {
 		t.Fatalf("FindBar missing tabular '1/4' match counter; texts=%v", tt.Texts())
 	}
 
-	// Toggle case sensitivity and regex.
 	if err := tt.Click("Match case"); err != nil {
 		t.Fatalf("click Match case: %v", err)
 	}
@@ -922,7 +889,6 @@ func TestFindBarReactiveLifecycleTogglesAndShortcuts(t *testing.T) {
 		t.Fatalf("Use regex toggle did not activate: signal=%v cb=%v", st.UseRegex.Peek(), lastRegex)
 	}
 
-	// Next / Prev via buttons and Enter / Shift+Enter.
 	if err := tt.Click("Next"); err != nil {
 		t.Fatalf("click Next: %v", err)
 	}
@@ -947,14 +913,12 @@ func TestFindBarReactiveLifecycleTogglesAndShortcuts(t *testing.T) {
 		t.Fatalf("after Shift+Enter: calls=%d texts=%v", prevCalls, tt.Texts())
 	}
 
-	// Invalid regex feedback.
 	st.SetQuery("[")
 	tt.Frame()
 	if !tt.HasText("Invalid") {
 		t.Fatalf("expected 'Invalid' status on bad regex; texts=%v", tt.Texts())
 	}
 
-	// Escape closes FindBar and invokes OnClose.
 	tt.Key(0, ui.KeyEscape)
 	if st.IsOpen() || closeCalls != 1 {
 		t.Fatalf("after Escape: open=%v closeCalls=%d", st.IsOpen(), closeCalls)
@@ -990,21 +954,17 @@ func TestCommandPaletteModalNavigationEnterAndEsc(t *testing.T) {
 	}, 900, 600)
 	tt.Frame()
 
-	// Open palette -> items and shortcut badges are rendered.
 	st.OpenPalette()
 	tt.Frame()
 	if !tt.HasText("New Tab") || !tt.HasText("Ctrl+T") || !tt.HasText("Split Right") {
 		t.Fatalf("palette missing expected items/shortcuts; texts=%v", tt.Texts())
 	}
 
-	// Filter with "split" -> ranked: Split Right (enabled), Split Pane Locked (disabled), Split Pane Downward (enabled).
 	tt.Type("split")
 	if tt.HasText("New Tab") {
 		t.Fatalf("non-matching 'New Tab' should be filtered out; texts=%v", tt.Texts())
 	}
 
-	// Down arrow skips disabled row to "Split Pane Downward", Up returns to "Split Right",
-	// Down returns to "Split Pane Downward", Enter executes it and closes modal.
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyUp)
 	tt.Key(0, ui.KeyDown)
@@ -1022,7 +982,6 @@ func TestCommandPaletteModalNavigationEnterAndEsc(t *testing.T) {
 		t.Fatalf("Query not cleared on close: %q", st.Query.Peek())
 	}
 
-	// Reopen, type query, press Escape -> closes, clears query, fires OnClose without executing.
 	st.OpenPalette()
 	tt.Frame()
 	tt.Type("tab")

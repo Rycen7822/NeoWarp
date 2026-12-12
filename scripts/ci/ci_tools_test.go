@@ -104,7 +104,6 @@ func TestCheckLineLengthVendorDiff(t *testing.T) {
 	mustGit("add", ".")
 	mustGit("commit", "-m", "vendor(mygo): import pinned baseline")
 
-	// Touching a short line must not fail on untouched upstream long line.
 	patchedOK := baseContent + "func shortPatch() {}\n"
 	if err := os.WriteFile(upstreamFile, []byte(patchedOK), 0o644); err != nil {
 		t.Fatal(err)
@@ -113,7 +112,6 @@ func TestCheckLineLengthVendorDiff(t *testing.T) {
 		t.Fatalf("short patch in vendor file must pass: %v\n%s", err, out)
 	}
 
-	// Adding a >150-char line inside third_party/mygo/ must fail.
 	patchedBad := patchedOK + "// " + strings.Repeat("x", 155) + "\n"
 	if err := os.WriteFile(upstreamFile, []byte(patchedBad), 0o644); err != nil {
 		t.Fatal(err)
@@ -202,7 +200,6 @@ func TestCheckNoWebViewScriptNegativeAndPositive(t *testing.T) {
 			t.Fatalf("clean neowarp.exe must pass check_no_webview.ps1: %v\n%s", err, out)
 		}
 
-		// Negative 1: binary embedding WebView2Loader string must fail.
 		badBin := filepath.Join(tmp, "bad.exe")
 		cleanBytes, err := os.ReadFile(cleanBin)
 		if err != nil {
@@ -223,7 +220,6 @@ func TestCheckNoWebViewScriptNegativeAndPositive(t *testing.T) {
 			t.Fatalf("expected WebView2Loader violation, got:\n%s", out)
 		}
 
-		// Negative 2: runtime module list with msedgewebview2 must fail.
 		badMods := filepath.Join(tmp, "modules.txt")
 		if err := os.WriteFile(badMods, []byte("kernel32.dll\nmsedgewebview2.exe\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -256,7 +252,6 @@ func TestCheckNoWebViewScriptNegativeAndPositive(t *testing.T) {
 		}
 
 		if runtime.GOOS == "linux" {
-			// Guard against false positive on Go's benign internal/linux.libWebKit symtab symbol.
 			symBin := filepath.Join(tmp, "neowarp-sym")
 			cleanBytes, err := os.ReadFile(cleanBin)
 			if err != nil {
@@ -327,5 +322,46 @@ func TestCheckNoWebViewUnixLinuxPattern(t *testing.T) {
 		if !pat.MatchString(s) {
 			t.Errorf("Linux binary string pattern missed forbidden library %q", s)
 		}
+	}
+}
+
+func TestCheckCommentsScript(t *testing.T) {
+	root := repoRoot(t)
+	script := filepath.Join(root, "scripts", "ci", "check_comments.go")
+
+	if out, err := runTool(t, root, "go", "run", script); err != nil {
+		t.Fatalf("expected repo comment check to pass: %v\n%s", err, out)
+	}
+
+	tmp := t.TempDir()
+	okGo := filepath.Join(tmp, "ok.go")
+	okTS := filepath.Join(tmp, "ok.ts")
+	badGo := filepath.Join(tmp, "bad.go")
+	badTS := filepath.Join(tmp, "bad.ts")
+
+	goOKSrc := "//go:build !ignore\n\n// Package ok documents its public API.\n" +
+		"package ok\n\n// Exported documents an API contract.\nfunc Exported() {}\n"
+	tsOKSrc := "/** Public API contract doc. */\n" +
+		"export const u = \"https://example.com/a//b\";\n" +
+		"export const r = /https?:\\/\\//;\n// prettier-ignore\nexport const x = 1;\n"
+	goBadSrc := "package bad\n\nfunc f() {\n\t// step 1: compute value\n\t_ = 1\n}\n"
+	tsBadSrc := "// eslint-disable-next-line no-console\nexport const y = 2;\n"
+
+	for path, src := range map[string]string{
+		okGo: goOKSrc, okTS: tsOKSrc, badGo: goBadSrc, badTS: tsBadSrc,
+	} {
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if out, err := runTool(t, root, "go", "run", script, "-files", okGo+","+okTS); err != nil {
+		t.Fatalf("protected Go/TS comments and URL/regex literals must pass: %v\n%s", err, out)
+	}
+	if out, err := runTool(t, root, "go", "run", script, "-files", badGo); err == nil {
+		t.Fatalf("non-exempt narration comment must fail, got PASS:\n%s", out)
+	}
+	if out, err := runTool(t, root, "go", "run", script, "-files", badTS); err == nil {
+		t.Fatalf("forbidden lint suppression must fail, got PASS:\n%s", out)
 	}
 }

@@ -302,9 +302,6 @@ func (s *Service) loadTrackedDiffs(
 		if !res.Truncated {
 			parsed = ParseUnifiedDiff(string(res.Stdout), s.limits)
 		} else {
-			// Combined diff exceeded MaxDiffBytes; load each candidate file
-			// individually with its own bounded budget so one oversized file
-			// cannot starve normal files.
 			parsed, err = s.loadCandidateDiffsIndividually(ctx, root, baseRef, cachedOnly, renderCandidates)
 			if err != nil {
 				return nil, err
@@ -329,7 +326,6 @@ func (s *Service) loadTrackedDiffs(
 			ordered = append(ordered, fd)
 			continue
 		}
-		// Fallback for edge cases like pure mode change or empty diff entry.
 		ordered = append(ordered, workspace.FileDiff{
 			Path:      rec.Path,
 			OrigPath:  rec.OrigPath,
@@ -405,14 +401,11 @@ func (s *Service) loadUntrackedFileDiff(
 			return workspace.FileDiff{}, false, err
 		}
 		if isDir {
-			// Directory entry (e.g. nested worktree); skip cleanly.
 			return workspace.FileDiff{}, false, nil
 		}
 		return BuildUntrackedPatch(relPath, data, truncated, s.limits), true, nil
 	}
 
-	// Non-local hosts (WSL / remote) preview untracked files strictly inside
-	// the remote execution domain via RunnerExecutor (never via local OS I/O).
 	ctxFlag := fmt.Sprintf("--unified=%d", s.limits.ContextLines)
 	res, err := s.runGit(ctx, root, s.limits.MaxDiffBytes,
 		"diff", "--no-index", "--no-color", ctxFlag, "--", "/dev/null", relPath,

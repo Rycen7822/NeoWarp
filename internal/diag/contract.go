@@ -1,6 +1,6 @@
 // Package diag defines contracts for structured Go panic logging, native FFI
 // crash/minidump reporting (e.g. libghostty-vt / D3D11 access violations), and
-// secret sanitization prior to writing crash diagnostics to disk (ADE §11.2).
+// secret sanitization prior to writing crash diagnostics to disk.
 package diag
 
 import (
@@ -41,7 +41,7 @@ type CrashReport struct {
 
 // Sanitizer redacts secrets (such as injected credentials, API tokens, and
 // sensitive environment values) from text, environment maps, and crash reports
-// before persistence (ADE §7.3, §11.2).
+// before persistence.
 type Sanitizer interface {
 	SanitizeText(input string) string
 	SanitizeEnv(env map[string]string) map[string]string

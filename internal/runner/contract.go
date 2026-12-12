@@ -7,13 +7,10 @@ import (
 	"time"
 )
 
-// This file freezes the P1b runner contracts shared by neowarp-runner,
-// neowarp-pty-runner, the job journal, and the WSL transport.
-
 // MaxStdinBytes bounds JobSpec.Stdin.
 const MaxStdinBytes = 1 << 20
 
-// JobSpec describes one non-interactive command (ADE §6). Commands are argv
+// JobSpec describes one non-interactive command. Commands are argv
 // based; shell semantics apply only when Shell is explicitly set.
 type JobSpec struct {
 	// OperationID is the stable idempotency key; starting the same operation twice yields one job.

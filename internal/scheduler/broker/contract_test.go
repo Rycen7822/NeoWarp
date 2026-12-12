@@ -53,7 +53,6 @@ func TestCrossHostWindowsWSL2NVMLGPUMapping(t *testing.T) {
 		t.Fatalf("unexpected canonical NVML UUID: %q", winMap.CanonicalNVMLUUID)
 	}
 
-	// MIG UUIDs must also normalize cleanly.
 	mig := MapGPUResource(GPUProbeObservation{
 		HostDomain: HostDomainLinux,
 		NVMLUUID:   "MIG-GPU-12345678-90ab-cdef-1234-567890abcdef/1/0",
@@ -133,7 +132,6 @@ func TestFourTierHardCostBudgetAnySingleTierPauses(t *testing.T) {
 		})
 	}
 
-	// NaN / Inf / negative budget or usage must be rejected.
 	nanBudget := budget
 	nanBudget.CostUSDBudget = math.NaN()
 	if !errors.Is(nanBudget.Validate(), ErrInvalidCostBudget) {
@@ -159,7 +157,6 @@ func TestGPULeaseLifecycleFreezeOnOutcomeUnknownAndPIDReuseGuard(t *testing.T) {
 		t.Fatalf("valid acquire request failed: %v", err)
 	}
 
-	// Missing ProcessStartTime must fail (PID-reuse guard).
 	noStart := acq
 	noStart.ProcessStartTime = 0
 	if !errors.Is(noStart.Validate(), ErrPIDIdentityRequired) {
@@ -184,7 +181,6 @@ func TestGPULeaseLifecycleFreezeOnOutcomeUnknownAndPIDReuseGuard(t *testing.T) {
 		t.Fatalf("valid active lease failed: %v", err)
 	}
 
-	// PID-reuse guard: same PID with different start time MUST NOT match.
 	if !lease.MatchesHolderProcess(4242, 987654321) {
 		t.Fatal("expected exact PID+ProcessStartTime match")
 	}
@@ -192,7 +188,6 @@ func TestGPULeaseLifecycleFreezeOnOutcomeUnknownAndPIDReuseGuard(t *testing.T) {
 		t.Fatal("recycled PID with different ProcessStartTime must not match")
 	}
 
-	// Stale fence token must be rejected on renew, freeze, and release.
 	staleRenew := LeaseRenewRequest{LeaseID: "lease-1", FenceToken: 10, TTL: time.Minute}
 	if err := ValidateLeaseRenew(lease, staleRenew); !errors.Is(err, ErrStaleFenceToken) {
 		t.Fatalf("stale renew fence token must fail, got %v", err)
@@ -202,7 +197,6 @@ func TestGPULeaseLifecycleFreezeOnOutcomeUnknownAndPIDReuseGuard(t *testing.T) {
 		t.Fatalf("valid renew failed: %v", err)
 	}
 
-	// Freeze on outcome_unknown: keeps GPU slot blocked and rejects renew or unreconciled release.
 	freezeReq := LeaseFreezeRequest{LeaseID: "lease-1", FenceToken: 11, Reason: "outcome_unknown"}
 	if err := ValidateLeaseFreeze(lease, freezeReq); err != nil {
 		t.Fatalf("valid freeze failed: %v", err)
@@ -229,7 +223,6 @@ func TestGPULeaseLifecycleFreezeOnOutcomeUnknownAndPIDReuseGuard(t *testing.T) {
 	if err := ValidateLeaseRelease(frozen, reconciledRel); err != nil {
 		t.Fatalf("reconciled release of frozen lease must succeed, got %v", err)
 	}
-	// Zero FenceToken on either lease or request must be rejected for renew, freeze, release.
 	zeroLease := lease
 	zeroLease.FenceToken = 0
 	zeroRenew := LeaseRenewRequest{LeaseID: "lease-1", FenceToken: 0, TTL: time.Minute}

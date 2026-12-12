@@ -92,8 +92,6 @@ func TestWSLZshCanonicalTTYLimitBoundaries(t *testing.T) {
 				t.Fatalf("CanonicalLineLimit() = %d, want %d", got, tc.wantLimit)
 			}
 
-			// Construct exact path length so len(prefix)+len(flatInit) == wantLimit-1
-			// (4095 for WSL, 1023 for macOS), making wire length with '\r' == wantLimit.
 			maxPayloadNoCR := tc.wantLimit - 1
 			neededPathLen := maxPayloadNoCR - len(prefixShell) - len(flatInit)
 			if neededPathLen <= 10 {
@@ -122,8 +120,6 @@ func TestWSLZshCanonicalTTYLimitBoundaries(t *testing.T) {
 				t.Fatalf("expected direct bootstrap path prefix, got %q", fitPayload.Command[:40])
 			}
 
-			// Adding 1 byte pushes payload to wantLimit (4096 WSL / 1024 macOS),
-			// so payload + CR == wantLimit+1 -> MUST fall back cleanly.
 			overflowPath := exactFitPath + "b"
 			fbPayload, err := builder.BuildZshInitInput(overflowPath)
 			if err != nil {
@@ -140,8 +136,6 @@ func TestWSLZshCanonicalTTYLimitBoundaries(t *testing.T) {
 				t.Fatalf("fallback wire length %d exceeds limit %d", fbPayload.EscapedBytesWithCR, tc.wantLimit)
 			}
 
-			// Verify escaping expansion is counted: replace 1 char with '\'' (+3 bytes)
-			// so raw length would fit (neededPathLen-2), but escaped length exceeds limit.
 			quotePath := "/" + strings.Repeat("a", neededPathLen-3) + "'"
 			quotePayload, err := builder.BuildZshInitInput(quotePath)
 			if err != nil {
@@ -209,7 +203,7 @@ func TestBuildWSLENVSingleSlashAndUnsetOmission(t *testing.T) {
 			{Name: "NEOWARP_INITIAL_CWD", Flags: "pu"},
 			{Name: "UNSET_VAR", Flags: "u"},
 			{Name: "EMPTY_VAR", Flags: "u"},
-			{Name: "TERM_PROGRAM", Flags: "u"}, // duplicate omitted
+			{Name: "TERM_PROGRAM", Flags: "u"},
 		},
 		hostEnv,
 		"EXISTING_VAR/u::TERM_PROGRAM/u:EXTRA_PATH/lu",
@@ -271,7 +265,6 @@ func TestWSLBootstrapBuilderSingleCommandAndEarlyPromptState(t *testing.T) {
 		t.Fatalf("expected direct-source ZshInit for staged dir, got %+v", plan.ZshInit)
 	}
 
-	// Verify early prompt state is parsed cleanly by OSCParser.
 	p := NewOSCParser(WithHostTarget(terminal.HostWSL))
 	var got7 []terminal.OSC7Event
 	var got133 []terminal.OSC133Event
@@ -286,7 +279,6 @@ func TestWSLBootstrapBuilderSingleCommandAndEarlyPromptState(t *testing.T) {
 		t.Fatalf("early prompt OSC133 = %+v", got133)
 	}
 
-	// Verify empty CWD falls back to `--cd ~` and omits NEOWARP_INITIAL_CWD from WSLENV.
 	homePlan, err := builder.BuildCommand(terminal.SessionLaunchSpec{
 		Host:             terminal.HostWSL,
 		WSLDistro:        "Ubuntu",
@@ -302,7 +294,6 @@ func TestWSLBootstrapBuilderSingleCommandAndEarlyPromptState(t *testing.T) {
 		t.Fatalf("WSLENV must omit unset NEOWARP_INITIAL_CWD, got %q", homePlan.WSLENV)
 	}
 
-	// Verify unsafe distro name rejection.
 	if _, err := builder.BuildCommand(terminal.SessionLaunchSpec{
 		Host:      terminal.HostWSL,
 		WSLDistro: "--exec",
@@ -367,7 +358,6 @@ func TestBootstrapperPrepareLaunch(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
-	// SSH spec is returned untouched.
 	sshSpec := terminal.SessionLaunchSpec{
 		Host:             terminal.HostLocal,
 		ShellIntegration: true,
@@ -381,7 +371,6 @@ func TestBootstrapperPrepareLaunch(t *testing.T) {
 		t.Fatalf("PrepareLaunch must not inject local shell command for SSH spec: %v", gotSSH.Command)
 	}
 
-	// Local pwsh with shell integration.
 	gotPwsh, err := b.PrepareLaunch(context.Background(), terminal.SessionLaunchSpec{
 		Host:             terminal.HostLocal,
 		Shell:            terminal.ShellPwsh,
@@ -430,11 +419,6 @@ func TestBashPromptCommandArrayEmptyFirstElement(t *testing.T) {
 		t.Fatalf("StageBootstrapScripts: %v", err)
 	}
 
-	// Verify BITTER_LESSON.md rule: Bash PROMPT_COMMAND array with an empty
-	// first element PROMPT_COMMAND=('' 'user_hook') MUST NOT be clobbered,
-	// idempotent sourcing MUST NOT duplicate hooks, and the first real command
-	// MUST emit OSC 7 + OSC 133 C/D with accurate exit code while preserving $?
-	// for user_hook.
 	testScript := `
 set -u
 hook_calls=0
@@ -502,7 +486,6 @@ printf 'PS1_VAL=%s\n' "$PS1"
 		t.Fatalf("expected PS1 wrapped with 133;A and 133;B, got:\n%s", text)
 	}
 
-	// Feed emitted bytes through OSCParser and verify OSC 7 + 133;C + 133;D;7.
 	p := NewOSCParser(WithHostTarget(terminal.HostLocal))
 	var osc7 []terminal.OSC7Event
 	var osc133 []terminal.OSC133Event
@@ -551,7 +534,7 @@ func TestPowerShellScriptOSC7And133(t *testing.T) {
 	script := strings.Join([]string{
 		"function global:prompt { 'CUSTOM_PROMPT> ' }",
 		". " + quotedPath,
-		". " + quotedPath, // idempotent
+		". " + quotedPath,
 		"$first = prompt",
 		"$global:__NeoWarpCommandExecuted = $true",
 		"$global:LASTEXITCODE = 5",

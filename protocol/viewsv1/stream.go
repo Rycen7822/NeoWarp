@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Bounded defaults for independent append-only stream channels (ADE §5.3 rule 2).
+// Bounded defaults for independent append-only stream channels.
 const (
 	DefaultStreamMaxBytes = 8 << 20   // 8 MiB per stream
 	MaxStreamChunkBytes   = 256 << 10 // 256 KiB per chunk
@@ -35,7 +35,7 @@ func (k StreamKind) Valid() bool {
 
 // StreamChunk is an append-only incremental update for Agent Markdown replies
 // or live execution logs. By design it carries NO BaseRevision field and never
-// goes through optimistic ViewPatch replacement (ADE §5.3 rule 2).
+// goes through optimistic ViewPatch replacement.
 type StreamChunk struct {
 	APIVersion string     `json:"apiVersion,omitempty"`
 	StreamID   string     `json:"streamId"`

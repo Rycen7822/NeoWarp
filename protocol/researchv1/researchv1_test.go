@@ -165,7 +165,6 @@ func TestComparisonTableVirtualized10KRowsAndFlags(t *testing.T) {
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	baselineAcc := 0.80
 
-	// Validate a virtualized slice at offset 9900 out of 10,000 total rows.
 	rows := make([]ComparisonRow, 0, DefaultTableWindowLimit)
 	for i := 0; i < DefaultTableWindowLimit; i++ {
 		idx := 9900 + i
@@ -225,7 +224,6 @@ func TestComparisonTableVirtualized10KRowsAndFlags(t *testing.T) {
 		t.Fatalf("valid 10k-row virtualized window failed: %v", err)
 	}
 
-	// Verify baseline delta sign and tnum hint on negative result row (index 2).
 	negCell := win.Rows[2].Cells["val_acc"]
 	if negCell.FormatHint != NumberFormatTabular {
 		t.Fatalf("cell format hint = %q, want %q", negCell.FormatHint, NumberFormatTabular)
@@ -237,20 +235,17 @@ func TestComparisonTableVirtualized10KRowsAndFlags(t *testing.T) {
 		t.Fatalf("expected Improved=false for regressed metric")
 	}
 
-	// Reject numeric column missing "tnum".
 	badCol := ComparisonColumn{Key: "loss", Label: "Loss", Kind: ColumnMetric}
 	if err := badCol.Validate(); !errors.Is(err, ErrInvalidComparisonTable) {
 		t.Fatalf("expected ErrInvalidComparisonTable for missing tnum, got %v", err)
 	}
 
-	// Reject row with NaN cell when HasNaN flag is false.
 	badRow := win.Rows[3]
 	badRow.Flags.HasNaN = false
 	if err := badRow.Validate(); !errors.Is(err, ErrInvalidComparisonTable) {
 		t.Fatalf("expected ErrInvalidComparisonTable for unmarked NaN, got %v", err)
 	}
 
-	// Reject window exceeding MaxTableWindowLimit.
 	badWin := win
 	badWin.Limit = MaxTableWindowLimit + 1
 	if err := badWin.Validate(); !errors.Is(err, ErrInvalidComparisonTable) {
@@ -291,7 +286,6 @@ func TestResearchKPIsComputationAndValidation(t *testing.T) {
 		t.Fatalf("HumanInterventionCount = %d, want 2", report.HumanInterventionCount)
 	}
 
-	// Zero denominators must produce 0.0 cleanly (no NaN/Inf).
 	zeroReport, err := ComputeResearchKPIs(ResearchKPICounters{BudgetUnitLabel: "gpu-hour"}, now)
 	if err != nil {
 		t.Fatalf("zero denominator KPI failed: %v", err)
@@ -300,7 +294,6 @@ func TestResearchKPIsComputationAndValidation(t *testing.T) {
 		t.Fatalf("unexpected non-zero KPI on zero denominator: %+v", zeroReport)
 	}
 
-	// Numerator > denominator must fail.
 	if _, err := ComputeResearchKPIs(ResearchKPICounters{
 		ReproducedBaselines: 3,
 		AttemptedBaselines:  2,
@@ -315,7 +308,6 @@ func TestDatasetManifestReadOnlyZeroCopyAndChecksum(t *testing.T) {
 		{RelPath: "val/shard-000.parquet", SizeBytes: 2048, SHA256: testSHA256},
 		{RelPath: "train/shard-000.parquet", SizeBytes: 4096, SHA256: strings.Repeat("a", 64)},
 	}
-	// Deterministic regardless of slice order.
 	sumA := ComputeManifestSHA256(entries)
 	sumB := ComputeManifestSHA256([]DatasetFileChecksum{entries[1], entries[0]})
 	if sumA != sumB {
@@ -402,8 +394,6 @@ func TestCheckpointGCDefaultBestAndLastAndAuditEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanCheckpointGC failed: %v", err)
 	}
-	// Expect kept: ckpt-200 (best val_loss=0.7), ckpt-300 (pinned), ckpt-500 (last step=500).
-	// Expect pruned: ckpt-100, ckpt-400.
 	wantKeep := []string{"ckpt-200", "ckpt-300", "ckpt-500"}
 	wantPrune := []string{"ckpt-100", "ckpt-400"}
 	if strings.Join(plan.KeepIDs, ",") != strings.Join(wantKeep, ",") {
@@ -441,7 +431,6 @@ func TestCheckpointGCDefaultBestAndLastAndAuditEvent(t *testing.T) {
 }
 
 func TestSciAdaptersValidationAndBoundaries(t *testing.T) {
-	// 1. Native notebook kernel isolation & no HTML/JS widgets.
 	kernel := KernelIsolationSpec{
 		KernelID:             "kern-py-1",
 		Language:             "python",
@@ -496,7 +485,6 @@ func TestSciAdaptersValidationAndBoundaries(t *testing.T) {
 		t.Fatalf("expected ErrInvalidAdapterSpec for silent jupyter launch, got %v", err)
 	}
 
-	// 2. MLflow / DVC sync adapter.
 	mlflowSync := ExperimentSyncSpec{
 		Version:              Version1,
 		SchemaVersion:        SchemaVersion,
@@ -526,7 +514,6 @@ func TestSciAdaptersValidationAndBoundaries(t *testing.T) {
 		t.Fatalf("expected ErrInvalidAdapterSpec for non-loopback http, got %v", err)
 	}
 
-	// 3. PDF on-demand & system reader handoff.
 	pdfOnDemand := PDFReadRequest{
 		Version:       Version1,
 		SchemaVersion: SchemaVersion,

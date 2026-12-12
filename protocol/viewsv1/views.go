@@ -32,7 +32,7 @@ var (
 	ErrInvalidChartType  = errors.New("viewsv1: unsupported chart type")
 )
 
-// ViewKind identifies one of the 8 native declarative view types (ADE §5.3).
+// ViewKind identifies one of the 8 native declarative view types.
 type ViewKind string
 
 const (
@@ -71,7 +71,7 @@ func (k ViewKind) Valid() bool {
 }
 
 // OwnsLocalDraft reports whether Go owns local focus, cursor, selection, and
-// uncommitted user drafts for this view kind (ADE §5.3 rule 1).
+// uncommitted user drafts for this view kind.
 func (k ViewKind) OwnsLocalDraft() bool {
 	return k == KindForm || k == KindEditor
 }
@@ -87,7 +87,7 @@ const (
 )
 
 // FallbackControls exposes native retry / force-stop actions while preserving
-// the last static snapshot on plugin timeout or crash (ADE §5.3 rule 4).
+// the last static snapshot on plugin timeout or crash.
 type FallbackControls struct {
 	Status       ViewStatus `json:"status"`
 	CanRetry     bool       `json:"canRetry"`
@@ -179,7 +179,7 @@ func ValidatePatch(current ViewEnvelope, patch ViewPatch, draft DraftState) erro
 }
 
 // CheckDraftProtection ensures a plugin patch cannot overwrite Go-owned active
-// drafts on Form or Editor views (ADE §5.3 rule 1).
+// drafts on Form or Editor views.
 func CheckDraftProtection(kind ViewKind, payload json.RawMessage, draft DraftState) error {
 	if !kind.OwnsLocalDraft() {
 		return nil
@@ -375,7 +375,7 @@ type EditorSpec struct {
 }
 
 // ChartType restricts native Chart views to standard metric comparisons only
-// (ADE §5.3 rule 3). Complex charts render as PNG/SVG via KindArtifact.
+// . Complex charts render as PNG/SVG via KindArtifact.
 type ChartType string
 
 const (

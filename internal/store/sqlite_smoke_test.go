@@ -21,7 +21,6 @@ func TestSQLiteWALAndForeignKeysSmoke(t *testing.T) {
 		}
 	}()
 
-	// Match NeoWarp single-writer connection policy (§9.2).
 	db.SetMaxOpenConns(1)
 
 	pragmas := []string{

@@ -153,9 +153,6 @@ func (w *Workspace) renderLeafPane(
 		_ = w.FocusPane(paneID)
 	})
 
-	// Paint inactive pane dimming (DerivedPalette.InactivePaneOverlay),
-	// active pane blue upper-left corner triangle (Rust 0.2.0 split header), and
-	// optional subtle 1px OSC 133 top indicator without intercepting input.
 	paneBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if sess != nil && sess.Terminal() != nil {
 			alt := sess.Terminal().Viewport().Alt

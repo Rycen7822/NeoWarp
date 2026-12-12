@@ -65,7 +65,6 @@ func TestBrokerConcurrencyLimitsValidationAndSlots(t *testing.T) {
 		t.Fatalf("ActiveSlotCount(software_agent) = %d, want 2", b.ActiveSlotCount(SlotSoftwareAgent))
 	}
 
-	// 3rd software agent must wait until one of the 2 releases.
 	waitCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	if _, err := b.AcquireSlot(waitCtx, SlotSoftwareAgent, "run-3", "job-3"); !errors.Is(
@@ -74,7 +73,6 @@ func TestBrokerConcurrencyLimitsValidationAndSlots(t *testing.T) {
 		t.Fatalf("3rd software agent should block until deadline, got %v", err)
 	}
 
-	// Heavy test pipeline limit = 1 is independent of software agents.
 	h1, err := b.AcquireSlot(ctx, SlotHeavyTestPipeline, "run-h1", "job-h1")
 	if err != nil {
 		t.Fatalf("AcquireSlot heavy 1: %v", err)
@@ -87,7 +85,6 @@ func TestBrokerConcurrencyLimitsValidationAndSlots(t *testing.T) {
 		t.Fatalf("2nd heavy pipeline should block until deadline, got %v", err)
 	}
 
-	// Stale / zero fence token rejected on ReleaseSlot.
 	if err := b.ReleaseSlot(s1.SlotID, 0); !errors.Is(err, ErrStaleFenceToken) {
 		t.Fatalf("zero fence token on ReleaseSlot must fail, got %v", err)
 	}
@@ -95,7 +92,6 @@ func TestBrokerConcurrencyLimitsValidationAndSlots(t *testing.T) {
 		t.Fatalf("stale fence token on ReleaseSlot must fail, got %v", err)
 	}
 
-	// Queue a 3rd software agent and release s1 so it wakes immediately.
 	s3Ch := make(chan SlotLease, 1)
 	go func() {
 		sl, aErr := b.AcquireSlot(ctx, SlotSoftwareAgent, "run-3", "job-3")
@@ -155,7 +151,6 @@ func TestBrokerCrossHostWindowsWSL2SameUUIDMutualExclusion(t *testing.T) {
 		t.Fatalf("unexpected Windows lease/map: lease=%+v map=%+v", winLease, winMap)
 	}
 
-	// Second request from WSL2 targeting same physical GPU UUID must queue.
 	acquiredWSL := make(chan GPULease, 1)
 	wslErrCh := make(chan error, 1)
 	go func() {
@@ -185,7 +180,6 @@ func TestBrokerCrossHostWindowsWSL2SameUUIDMutualExclusion(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// Release Windows lease; WSL2 waiter must now acquire cleanly.
 	if err := b.Release(ctx, LeaseReleaseRequest{
 		LeaseID:    winLease.LeaseID,
 		FenceToken: winLease.FenceToken,
@@ -240,7 +234,6 @@ func TestBrokerDegradedSingleSlotMutualExclusionAndWarning(t *testing.T) {
 		t.Fatalf("expected degraded mode and UI warning, got map=%+v lease=%+v", winMap, winLease)
 	}
 
-	// WSL2 degraded observation must contend on the exact same shared host slot.
 	wslMap := MapGPUResource(GPUProbeObservation{
 		HostDomain: HostDomainWSL2,
 		Distro:     "Ubuntu-24.04",
@@ -263,7 +256,6 @@ func TestBrokerDegradedSingleSlotMutualExclusionAndWarning(t *testing.T) {
 		t.Fatalf("expected ErrResourceBusy on degraded shared slot, got %v", err)
 	}
 
-	// Cross-barrier: while degraded slot is active, a normal NVML acquire must also wait.
 	if _, err := b.TryAcquire(LeaseAcquireRequest{
 		ResourceID:       "gpu:nvml:gpu-92b27fbc-268c-c3a6-b2de-ff15caf8b2a1",
 		RunID:            "run-nvml",
@@ -276,7 +268,6 @@ func TestBrokerDegradedSingleSlotMutualExclusionAndWarning(t *testing.T) {
 		t.Fatalf("NVML acquire must not overlap active degraded host slot, got %v", err)
 	}
 
-	// Release degraded slot: two distinct non-degraded physical GPUs can run concurrently.
 	if err := b.Release(ctx, LeaseReleaseRequest{
 		LeaseID:    winLease.LeaseID,
 		FenceToken: winLease.FenceToken,
@@ -307,7 +298,6 @@ func TestBrokerDegradedSingleSlotMutualExclusionAndWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("distinct physical GPU 2 should acquire in parallel: %v", err)
 	}
-	// While NVML GPU leases are active, a degraded request must wait (no collision).
 	if _, err := b.TryAcquire(LeaseAcquireRequest{
 		ResourceID:       wslMap.ResourceID,
 		RunID:            "run-deg-after",
@@ -323,7 +313,6 @@ func TestBrokerDegradedSingleSlotMutualExclusionAndWarning(t *testing.T) {
 	_ = b.Release(ctx, LeaseReleaseRequest{LeaseID: g1.LeaseID, FenceToken: g1.FenceToken})
 	_ = b.Release(ctx, LeaseReleaseRequest{LeaseID: g2.LeaseID, FenceToken: g2.FenceToken})
 
-	// Uppercase degraded slot ID must canonicalize consistently for byResource & ListByResource.
 	upperDeg, err := b.Acquire(ctx, LeaseAcquireRequest{
 		ResourceID:       "GPU:HOST:LOCAL:SHARED-SLOT-0",
 		RunID:            "run-deg-upper",
@@ -394,7 +383,6 @@ func TestBrokerCancelledDegradedWaiterUnblocksQueuedGPUWaiter(t *testing.T) {
 				}
 			}
 
-			// W1 (degraded slot) queues behind GPU-A.
 			w1Ctx, w1Cancel := context.WithCancel(ctx)
 			w1Done := make(chan error, 1)
 			go func() {
@@ -412,7 +400,6 @@ func TestBrokerCancelledDegradedWaiterUnblocksQueuedGPUWaiter(t *testing.T) {
 			}()
 			time.Sleep(25 * time.Millisecond)
 
-			// W2 (GPU-B, which is free!) queues behind W1 due to degraded FIFO barrier.
 			w2LeaseCh := make(chan GPULease, 1)
 			w2ErrCh := make(chan error, 1)
 			go func() {
@@ -433,7 +420,6 @@ func TestBrokerCancelledDegradedWaiterUnblocksQueuedGPUWaiter(t *testing.T) {
 			}()
 			time.Sleep(25 * time.Millisecond)
 
-			// Cancel W1: W2 must immediately acquire free GPU-B without deadlocking.
 			w1Cancel()
 			select {
 			case err := <-w1Done:
@@ -502,13 +488,11 @@ func TestBrokerFreezeOnOutcomeUnknownNeverExpiresAndBlocksUntilReconciled(t *tes
 		t.Fatalf("unexpected frozen lease state: %+v", frozen)
 	}
 
-	// Advance clock far past original TTL; frozen lease MUST NEVER expire.
 	clk.Advance(24 * time.Hour)
 	if reaped := b.ReapExpired(); reaped != 0 {
 		t.Fatalf("frozen lease must never be reaped, got reaped=%d", reaped)
 	}
 
-	// Renewing frozen lease must fail with ErrLeaseFrozen.
 	if _, err := b.Renew(ctx, LeaseRenewRequest{
 		LeaseID:    lease1.LeaseID,
 		FenceToken: lease1.FenceToken,
@@ -517,7 +501,6 @@ func TestBrokerFreezeOnOutcomeUnknownNeverExpiresAndBlocksUntilReconciled(t *tes
 		t.Fatalf("expected ErrLeaseFrozen on renew, got %v", err)
 	}
 
-	// TryAcquire from another task must fail with ErrLeaseFrozen.
 	req2 := LeaseAcquireRequest{
 		ResourceID:       resID,
 		RunID:            "run-2",
@@ -531,7 +514,6 @@ func TestBrokerFreezeOnOutcomeUnknownNeverExpiresAndBlocksUntilReconciled(t *tes
 		t.Fatalf("TryAcquire on frozen GPU must return ErrLeaseFrozen, got %v", err)
 	}
 
-	// Blocking Acquire with short deadline must fail wrapping both ErrLeaseFrozen and DeadlineExceeded.
 	shortCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
 	defer cancel()
 	if _, err := b.Acquire(shortCtx, req2); !errors.Is(err, ErrLeaseFrozen) ||
@@ -539,7 +521,6 @@ func TestBrokerFreezeOnOutcomeUnknownNeverExpiresAndBlocksUntilReconciled(t *tes
 		t.Fatalf("expected ErrLeaseFrozen + DeadlineExceeded, got %v", err)
 	}
 
-	// Unreconciled Release must be rejected with ErrReconciliationRequired.
 	if err := b.Release(ctx, LeaseReleaseRequest{
 		LeaseID:    lease1.LeaseID,
 		FenceToken: lease1.FenceToken,
@@ -553,7 +534,6 @@ func TestBrokerFreezeOnOutcomeUnknownNeverExpiresAndBlocksUntilReconciled(t *tes
 		t.Fatalf("empty reconciliation note must fail with ErrReconciliationRequired, got %v", err)
 	}
 
-	// Queue task 2 and unlock via ReconcileAndRelease; task 2 must acquire cleanly.
 	acquired2 := make(chan GPULease, 1)
 	go func() {
 		l, aErr := b.Acquire(ctx, req2)
@@ -588,7 +568,6 @@ func TestBrokerStaleAndZeroFenceTokenRejectionAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	resID := "gpu:nvml:gpu-12345678-90ab-cdef-1234-567890abcdef"
 
-	// Missing PID identity must be rejected.
 	if _, err := b.Acquire(ctx, LeaseAcquireRequest{
 		ResourceID:       resID,
 		RunID:            "run-bad",
@@ -614,7 +593,6 @@ func TestBrokerStaleAndZeroFenceTokenRejectionAndExpiry(t *testing.T) {
 		t.Fatalf("Acquire: %v", err)
 	}
 
-	// Zero and stale fence tokens rejected across renew, freeze, release.
 	for _, badToken := range []uint64{0, l1.FenceToken + 1} {
 		if _, err := b.Renew(ctx, LeaseRenewRequest{
 			LeaseID: l1.LeaseID, FenceToken: badToken, TTL: time.Minute,
@@ -633,7 +611,6 @@ func TestBrokerStaleAndZeroFenceTokenRejectionAndExpiry(t *testing.T) {
 		}
 	}
 
-	// Valid renew extends TTL.
 	clk.Advance(30 * time.Second)
 	renewed, err := b.Renew(ctx, LeaseRenewRequest{
 		LeaseID: l1.LeaseID, FenceToken: l1.FenceToken, TTL: 2 * time.Minute,
@@ -645,7 +622,6 @@ func TestBrokerStaleAndZeroFenceTokenRejectionAndExpiry(t *testing.T) {
 		t.Fatalf("unexpected renewed ExpiresAt: %v", renewed.ExpiresAt)
 	}
 
-	// Advance past renewed TTL: active lease expires and cannot be renewed.
 	clk.Advance(3 * time.Minute)
 	if _, err := b.Renew(ctx, LeaseRenewRequest{
 		LeaseID: l1.LeaseID, FenceToken: l1.FenceToken, TTL: time.Minute,
@@ -658,7 +634,6 @@ func TestBrokerStaleAndZeroFenceTokenRejectionAndExpiry(t *testing.T) {
 		t.Fatalf("expected LeaseStateExpired from Get, got lease=%+v ok=%v err=%v", got, ok, err)
 	}
 
-	// New task can now claim the GPU after active lease expired.
 	l2, err := b.Acquire(ctx, LeaseAcquireRequest{
 		ResourceID:       resID,
 		RunID:            "run-2",
@@ -773,7 +748,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 					t.Fatalf("expected halted snapshot requiring human approval: %+v", snap)
 				}
 
-				// Further ToolContext and RecordUsage must stay halted until human approval.
 				if _, _, err := e.ToolContext(context.Background()); !errors.Is(err, ErrBudgetExceeded) {
 					t.Fatalf("ToolContext while halted must fail with ErrBudgetExceeded, got %v", err)
 				}
@@ -781,7 +755,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 					t.Fatalf("RecordUsage while halted must fail with ErrBudgetExceeded, got %v", err)
 				}
 
-				// Empty approver or insufficient budget must be rejected.
 				raised := CostBudget{
 					CostUSDBudget:       20.0,
 					TokenBudget:         50_000,
@@ -799,7 +772,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 					t.Fatalf("unraised budget still exceeding usage must fail, got %v", err)
 				}
 
-				// Valid human approval resumes execution.
 				if err := e.ApproveAndRaiseBudget("human-op", raised); err != nil {
 					t.Fatalf("ApproveAndRaiseBudget: %v", err)
 				}
@@ -835,7 +807,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 			t.Fatalf("slow tool must fail with ErrToolTimeoutExceeded, got %v", err)
 		}
 
-		// Even if tool swallows context error and returns nil after deadline, fail closed.
 		err = e.ExecuteTool(context.Background(), func(toolCtx context.Context) error {
 			<-toolCtx.Done()
 			return nil
@@ -898,7 +869,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 			}
 		}
 
-		// Integer overflow must fail closed.
 		if _, err := e.RecordUsage(UsageDelta{Tokens: 1}); err != nil {
 			t.Fatalf("RecordUsage 1 token: %v", err)
 		}
@@ -908,7 +878,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 			t.Fatalf("token overflow must fail with ErrInvalidBudgetUsage, got %v", err)
 		}
 
-		// Backwards clock must fail closed.
 		clk.Advance(-time.Minute)
 		if _, err := e.Check(); !errors.Is(err, ErrInvalidBudgetUsage) {
 			t.Fatalf("negative wall-clock elapsed must fail with ErrInvalidBudgetUsage, got %v", err)
@@ -931,7 +900,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 		if _, err := b.CheckBudget("run-reg"); !errors.Is(err, ErrBudgetExceeded) {
 			t.Fatalf("CheckBudget must remain halted, got %v", err)
 		}
-		// RegisterBudget must fail closed and refuse to overwrite a halted budget without human approval.
 		generous := CostBudget{
 			CostUSDBudget:       100.0,
 			TokenBudget:         1_000_000,
@@ -946,7 +914,6 @@ func TestBudgetEnforcerFourTiersTimeoutRepairAndApproval(t *testing.T) {
 		if _, err := b.RegisterBudget(" run-reg ", generous); !errors.Is(err, ErrBudgetExceeded) {
 			t.Fatalf("whitespace-padded runID must not bypass halted budget check, got %v", err)
 		}
-		// Existing halted enforcer must remain intact until explicit ApproveAndRaiseBudget.
 		enforcer, ok := b.Budget("run-reg")
 		if !ok || !enforcer.Snapshot().Halted {
 			t.Fatalf("halted enforcer should remain registered and halted")
@@ -998,7 +965,6 @@ func TestBrokerConcurrentAcquireReleaseStress(t *testing.T) {
 			for iter := 0; iter < iterations; iter++ {
 				ctx := context.Background()
 				var cancel context.CancelFunc
-				// Mix in short deadlines on some iterations to stress waiter cancellation handoff.
 				if (workerID+iter)%7 == 0 {
 					ctx, cancel = context.WithTimeout(ctx, 2*time.Millisecond)
 				}
@@ -1081,7 +1047,6 @@ func TestBrokerConcurrentAcquireReleaseStress(t *testing.T) {
 	if completed.Load() == 0 {
 		t.Fatal("expected stress test to complete acquisitions")
 	}
-	// Verify no leaked active lease remains after all workers exit.
 	finalLease, err := b.TryAcquire(LeaseAcquireRequest{
 		ResourceID:       resID,
 		RunID:            "run-final",

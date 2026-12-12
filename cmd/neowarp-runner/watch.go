@@ -381,8 +381,6 @@ func (sw *sharedWatch) coalesceLoop() {
 	}
 }
 
-// boundedRescanDetectGit performs a strictly bounded directory walk on overflow
-// (capped at MaxRescanEntries) to confirm repository/git metadata presence.
 func (sw *sharedWatch) boundedRescanDetectGit() bool {
 	maxEntries := sw.wm.srv.opts.MaxRescanEntries
 	visited := 0

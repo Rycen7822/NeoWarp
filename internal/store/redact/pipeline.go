@@ -229,14 +229,12 @@ func (w *StreamWriter) drainLocked(flushAll bool) error {
 		return w.emitRedactedLocked(data)
 	}
 
-	// Process complete newline-terminated lines while preserving multi-line PEM blocks.
 	for {
 		nlIdx := bytes.IndexByte(w.buf, '\n')
 		if nlIdx < 0 {
 			break
 		}
 		if !w.inPEM {
-			// Scan complete lines until we either run out or encounter a PEM BEGIN header.
 			flushEnd := 0
 			scan := 0
 			foundPEM := false
@@ -268,7 +266,6 @@ func (w *StreamWriter) drainLocked(flushAll bool) error {
 			break
 		}
 
-		// Inside a PEM block: accumulate lines until END marker or non-PEM line.
 		scan := 0
 		firstLine := true
 		flushEnd := 0
@@ -291,7 +288,6 @@ func (w *StreamWriter) drainLocked(flushAll bool) error {
 				break
 			}
 			if !isPEMBodyLine(line) {
-				// Truncated PEM ended before this normal line.
 				flushEnd = scan
 				pemDone = true
 				break
@@ -312,7 +308,6 @@ func (w *StreamWriter) drainLocked(flushAll bool) error {
 		break
 	}
 
-	// Guard against unbounded growth on huge single lines without newlines.
 	if len(w.buf) >= w.maxBufferBytes {
 		splitIdx := computeSafeSplitIndex(w.buf, w.overlapBytes)
 		if splitIdx > 0 {
@@ -389,7 +384,6 @@ func (p *Pipeline) RedactJSON(
 		}
 		return res.Data, res.Stats, nil
 	}
-	// Reject trailing garbage after first JSON value by falling back to byte redaction.
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		res, rErr := p.RedactBytes(ctx, source, rawJSON)
@@ -742,16 +736,12 @@ func computeSafeSplitIndex(buf []byte, overlap int) int {
 	}
 	target := len(buf) - overlap
 	minSplit := len(buf) / 4
-	// Pass 1: prefer structural delimiters that never bisect an auth header
-	// ("Authorization: Bearer <tok>") or key-value assignment.
 	for i := target; i > minSplit; i-- {
 		switch buf[i-1] {
 		case '\r', '\n', ',', ';', '}', ']':
 			return i
 		}
 	}
-	// Pass 2: allow whitespace only when not immediately following a header
-	// prefix, assignment operator, or auth scheme keyword.
 	for i := target; i > minSplit; i-- {
 		if buf[i-1] == ' ' || buf[i-1] == '\t' {
 			if !precededBySecretIntroducer(buf[:i-1]) {
@@ -759,7 +749,6 @@ func computeSafeSplitIndex(buf []byte, overlap int) int {
 			}
 		}
 	}
-	// Pass 3: fall back to a UTF-8 rune boundary at or before target.
 	for i := target; i > 0 && target-i < utf8.UTFMax; i-- {
 		if utf8.RuneStart(buf[i]) {
 			return i

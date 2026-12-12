@@ -364,7 +364,6 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 		addReason(InvalidatePlanEscalation)
 	}
 
-	// Condition 1: plan change adding a higher-risk step (fail closed on invalid PlanMaxLevel).
 	if reqLevel.Exceeds(grant.GrantedLevel) ||
 		req.AddedHigherRiskStep ||
 		(req.PlanMaxLevel != "" && !req.PlanMaxLevel.Valid()) ||
@@ -377,7 +376,6 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 		addReason(InvalidateGrantActionNotAllowed)
 	}
 
-	// Condition 2: path escaping approved worktree root.
 	if err := ValidateWorktreePath(grant.WorktreeRoot, req.WorktreeRoot); err != nil {
 		addReason(InvalidatePathEscapesWorktree)
 	}
@@ -409,7 +407,6 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 		}
 	}
 
-	// Condition 3: budget threshold exceeded (fail closed on NaN/Inf/negative costs).
 	nonFiniteOrNegativeCost := isInvalidCost(req.CumulativeCostUSD) ||
 		isInvalidCost(req.EstimatedCostUSD) ||
 		isInvalidCost(grant.MaxCostUSDBudget)
@@ -445,7 +442,6 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		}, nil
 	}
 
-	// Always validate req.WorktreeRoot is a valid absolute path even when TargetPaths is empty.
 	if err := ValidateWorktreePath(req.WorktreeRoot, "."); err != nil {
 		return PolicyDecision{
 			Outcome:             DecisionDeny,
@@ -457,7 +453,6 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		}, nil
 	}
 
-	// Validate path containment and protected .git paths first.
 	isWriteAction := reqLevel != LevelL0
 	for _, p := range append(append([]string(nil), req.TargetPaths...), req.RealTargetPaths...) {
 		var pathErr error
@@ -482,7 +477,6 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		}
 	}
 
-	// Validate Git worktree guard and containment inside req.WorktreeRoot.
 	if req.GitOp != nil {
 		if err := ValidateWorktreePath(req.WorktreeRoot, req.GitOp.WorktreeRoot); err != nil {
 			return PolicyDecision{
@@ -510,7 +504,6 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		}
 	}
 
-	// If an approval grant was supplied, always check reuse-invalidation rules.
 	if grant != nil {
 		if err := grant.Validate(); err != nil {
 			return PolicyDecision{
@@ -900,7 +893,6 @@ func checkDangerousGitArgs(args []string) error {
 		}
 		lower := strings.ToLower(arg)
 
-		// Block worktree-escaping git global flags.
 		if arg == "-C" || (strings.HasPrefix(arg, "-C") && len(arg) > 2) ||
 			lower == "--git-dir" || strings.HasPrefix(lower, "--git-dir=") ||
 			lower == "--work-tree" || strings.HasPrefix(lower, "--work-tree=") {

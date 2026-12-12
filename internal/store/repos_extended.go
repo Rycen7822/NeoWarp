@@ -14,10 +14,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// ============================================================================
-// 8. sessions repository
-// ============================================================================
-
 // CreateSession inserts a durable Agent/PTY session record.
 func (s *Store) CreateSession(ctx context.Context, sess SessionRecord) error {
 	if strings.TrimSpace(sess.SessionID) == "" || strings.TrimSpace(sess.WorkspaceID) == "" ||
@@ -235,10 +231,6 @@ func scanSession(sc rowScanner) (SessionRecord, error) {
 	return sess, nil
 }
 
-// ============================================================================
-// 9. approvals repository
-// ============================================================================
-
 // CreateApproval inserts a new L0-L3 risk governance approval record.
 func (s *Store) CreateApproval(ctx context.Context, a Approval) error {
 	if strings.TrimSpace(a.ApprovalID) == "" || strings.TrimSpace(a.GoalID) == "" ||
@@ -430,10 +422,6 @@ func scanApproval(sc rowScanner) (Approval, error) {
 	return a, nil
 }
 
-// ============================================================================
-// 10. artifacts repository
-// ============================================================================
-
 // CreateArtifact inserts an artifact metadata record.
 func (s *Store) CreateArtifact(ctx context.Context, a Artifact) error {
 	if strings.TrimSpace(a.ArtifactID) == "" || strings.TrimSpace(a.Kind) == "" ||
@@ -606,12 +594,8 @@ func scanArtifact(sc rowScanner) (Artifact, error) {
 	return a, nil
 }
 
-// ============================================================================
-// 11. research_specs repository
-// ============================================================================
-
 // CreateResearchSpec inserts a reproducible Vibe Research ExperimentSpec.
-// Bare dirty_patch snapshots are explicitly rejected per ADE §8.1.
+// Bare dirty_patch snapshots are explicitly rejected
 func (s *Store) CreateResearchSpec(ctx context.Context, sp ResearchSpecRecord) error {
 	if strings.TrimSpace(sp.SpecID) == "" || strings.TrimSpace(sp.GoalID) == "" ||
 		strings.TrimSpace(sp.QuestionID) == "" || strings.TrimSpace(sp.QuestionText) == "" ||
@@ -791,10 +775,6 @@ func scanResearchSpec(sc rowScanner) (ResearchSpecRecord, error) {
 	}
 	return sp, nil
 }
-
-// ============================================================================
-// 12. research_runs repository
-// ============================================================================
 
 // CreateResearchRun inserts a permanent research run provenance record.
 func (s *Store) CreateResearchRun(ctx context.Context, r ResearchRunRecord) error {
@@ -1054,10 +1034,6 @@ func scanResearchRun(sc rowScanner) (ResearchRunRecord, error) {
 	}
 	return r, nil
 }
-
-// ============================================================================
-// 13. metrics repository
-// ============================================================================
 
 // RecordMetric inserts one structured experiment metric observation, explicitly
 // preserving NaN/Inf values via is_nan=1 and SQL NULL value.

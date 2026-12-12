@@ -338,8 +338,6 @@ func stripLinkWrappers(raw string) (string, error) {
 		}
 		break
 	}
-	// Trim trailing comma commonly attached in terminal prose (e.g. "see foo.go:10,").
-	// Never trim ';' so shell command separators are always rejected.
 	s = strings.TrimRight(s, ",")
 	// Trim a single trailing compiler diagnostic colon (e.g. "src/main.go:42:"),
 	// without trimming Windows drive roots like "C:".
@@ -371,7 +369,6 @@ func hasDangerousScheme(s string) bool {
 			return false
 		}
 	}
-	// If followed by digits only (e.g. "foo:12"), that's a path:line, not a URI scheme.
 	rest := s[colon+1:]
 	if len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
 		return false
@@ -380,7 +377,6 @@ func hasDangerousScheme(s string) bool {
 }
 
 func splitPathAndLocation(s string) (filePath string, line, col int, err error) {
-	// Handle GitHub/VSCode anchor suffix: path#L12 or path#L12C4
 	if hash := strings.LastIndexByte(s, '#'); hash > 0 {
 		anchor := s[hash+1:]
 		if l, c, ok := parseLineColAnchor(anchor); ok {
@@ -388,7 +384,6 @@ func splitPathAndLocation(s string) (filePath string, line, col int, err error) 
 		}
 	}
 
-	// Handle MSVC/MSBuild style: path(12,4) or path(12)
 	if strings.HasSuffix(s, ")") {
 		if open := strings.LastIndexByte(s, '('); open > 0 {
 			inner := s[open+1 : len(s)-1]
@@ -398,7 +393,6 @@ func splitPathAndLocation(s string) (filePath string, line, col int, err error) 
 		}
 	}
 
-	// Handle path:line:col or path:line without stripping Windows drive colons ("C:").
 	base := s
 	nums := make([]int, 0, 2)
 	for len(nums) < 2 {
@@ -542,7 +536,7 @@ func resolveHostAndNativePaths(
 		}
 		return hostPath, "", nil
 
-	default: // HostLocal
+	default:
 		kind := workspace.ClassifyPath(rawPath)
 		switch kind {
 		case workspace.PathWindowsUNC:

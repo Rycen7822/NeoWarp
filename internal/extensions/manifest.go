@@ -44,7 +44,7 @@ type PluginManifest struct {
 	// it explicitly; if present, it must match rpcv1.APIVersion.
 	ProtocolVersion string `json:"protocolVersion,omitempty"`
 
-	// Isolation traits evaluated by ResolveIsolationPolicy (ADE §5.2).
+	// Isolation traits evaluated by ResolveIsolationPolicy.
 	LongLivedConnections bool     `json:"long_lived_connections,omitempty"`
 	SpawnsSubprocesses   bool     `json:"spawns_subprocesses,omitempty"`
 	SSE                  bool     `json:"sse,omitempty"`
@@ -194,7 +194,7 @@ type RegisteredPlugin struct {
 	Isolation    IsolationDecision
 }
 
-// ResolveIsolationPolicy enforces ADE §5.2 host isolation rules:
+// ResolveIsolationPolicy enforces host isolation rules:
 //   - Shared Node host groups are permitted ONLY for built-in plugins declaring
 //     isolation="shared", long_lived_connections=false, spawns_subprocesses=false,
 //     sse=false, and mcp=false.
@@ -499,7 +499,6 @@ func resolveSafeEntry(rootDir, entry string) (string, error) {
 		return "", fmt.Errorf("%w: entry %q is a directory", ErrInvalidManifest, entry)
 	}
 
-	// Verify symlink targets cannot escape the plugin directory either.
 	realRoot, rootErr := filepath.EvalSymlinks(rootDir)
 	realEntry, entryErr := filepath.EvalSymlinks(absEntry)
 	if rootErr == nil && entryErr == nil {

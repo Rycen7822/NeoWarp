@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Vibe Research constants and defaults (ADE §8.1).
+// Vibe Research constants and defaults.
 const (
 	ExpRefPrefix          = "refs/neowarp/exp/"
 	CheckpointBestAndLast = "best+last"
@@ -28,7 +28,7 @@ var (
 	ErrInvalidConclusion        = errors.New("domain: invalid research conclusion")
 )
 
-// ResearchQuestion is the root entity of a Vibe Research chain (ADE §8.1).
+// ResearchQuestion is the root entity of a Vibe Research chain.
 type ResearchQuestion struct {
 	QuestionID string    `json:"question_id"`
 	GoalID     string    `json:"goal_id"`
@@ -76,7 +76,7 @@ func (h Hypothesis) Validate() error {
 
 // SnapshotMode specifies how experiment code is frozen for reproducibility.
 // SnapshotDirtyPatch exists explicitly so callers passing a bare dirty patch
-// are rejected with ErrDirtyPatchRejected (ADE §8.1).
+// are rejected with ErrDirtyPatchRejected.
 type SnapshotMode string
 
 const (
@@ -135,7 +135,7 @@ func (s CodeSnapshot) Validate() error {
 }
 
 // EnvFingerprint captures interpreter, package freeze hash, and GPU stack
-// versions without forcing full environment reinstallation (ADE §8.1).
+// versions without forcing full environment reinstallation.
 type EnvFingerprint struct {
 	InterpreterPath    string `json:"interpreter_path"`
 	VenvOrConda        string `json:"venv_or_conda,omitempty"`
@@ -158,7 +158,7 @@ func (e EnvFingerprint) Validate() error {
 }
 
 // DatasetRef references an external read-only dataset by path and manifest
-// checksum; NeoWarp never copies external datasets (ADE §8.1).
+// checksum; NeoWarp never copies external datasets.
 type DatasetRef struct {
 	DatasetID        string `json:"dataset_id"`
 	Path             string `json:"path"`
@@ -181,7 +181,7 @@ func (d DatasetRef) Validate() error {
 }
 
 // CheckpointPolicy defines bounded training checkpoint eviction (default
-// "best+last" per ADE §8.1).
+// "best+last").
 type CheckpointPolicy struct {
 	Mode           string `json:"mode"`
 	MaxCheckpoints int    `json:"max_checkpoints,omitempty"`
@@ -222,7 +222,7 @@ func (p CheckpointPolicy) Validate() error {
 }
 
 // ExperimentSpec freezes the required contract for a controlled Vibe Research
-// experiment (ADE §8.1).
+// experiment.
 type ExperimentSpec struct {
 	SpecID                string           `json:"spec_id"`
 	GoalID                string           `json:"goal_id"`
@@ -276,7 +276,7 @@ func (s ExperimentSpec) Validate() error {
 	return nil
 }
 
-// AnomalyFlag explicitly flags objective experiment integrity problems (ADE §8.1).
+// AnomalyFlag explicitly flags objective experiment integrity problems.
 type AnomalyFlag string
 
 const (
@@ -306,7 +306,7 @@ func (f AnomalyFlag) Valid() bool {
 }
 
 // ResearchRunStatus records run outcome; failed, negative, and aborted runs
-// are preserved permanently (ADE §8.1).
+// are preserved permanently.
 type ResearchRunStatus string
 
 const (
@@ -386,7 +386,7 @@ func (r *ResearchRun) AddAnomaly(flag AnomalyFlag) error {
 	return nil
 }
 
-// MetricSource records how a MetricSample was ingested (ADE §8.1).
+// MetricSource records how a MetricSample was ingested.
 type MetricSource string
 
 const (
@@ -480,7 +480,7 @@ func (a ArtifactRef) Validate() error {
 
 // Conclusion closes the Vibe Research chain. It MUST reference real runs and
 // real artifacts and store ExperimentalObservation and ModelInterpretation in
-// strictly separate fields (ADE §8.1).
+// strictly separate fields.
 type Conclusion struct {
 	ConclusionID            string        `json:"conclusion_id"`
 	QuestionID              string        `json:"question_id"`

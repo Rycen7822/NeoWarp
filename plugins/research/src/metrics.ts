@@ -326,7 +326,6 @@ export function collectRunMetrics(options: CollectMetricsOptions): MetricsCollec
     }
   }
 
-  // Legacy stdout regex fallback only when structured files yielded no metrics.
   if (samples.length === 0 && options.stdout !== undefined && options.stdout.trim().length > 0) {
     const parsed = parseStdoutMetricsFallback(
       options.runId,

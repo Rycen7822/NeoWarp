@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// TaskState enumerates all 13 states from the ADE §7.1 stateDiagram-v2.
+// TaskState enumerates all 13 states from the stateDiagram-v2.
 type TaskState string
 
 const (
@@ -50,7 +50,7 @@ func AllTaskStates() []TaskState {
 	}
 }
 
-// Valid reports whether s is one of the 13 ADE §7.1 task states.
+// Valid reports whether s is one of the 13 task states.
 func (s TaskState) Valid() bool {
 	switch s {
 	case TaskQueued, TaskBlocked, TaskSkipped, TaskRunning,
@@ -62,7 +62,7 @@ func (s TaskState) Valid() bool {
 	return false
 }
 
-// IsTerminal reports whether state has no outgoing transitions in ADE §7.1.
+// IsTerminal reports whether state has no outgoing transitions in
 func IsTerminal(state TaskState) bool {
 	switch state {
 	case TaskSkipped, TaskFailed, TaskCancelled, TaskSucceeded:
@@ -71,7 +71,7 @@ func IsTerminal(state TaskState) bool {
 	return false
 }
 
-// CanTransition strictly implements every transition arrow in ADE §7.1's
+// CanTransition strictly implements every transition arrow in's
 // stateDiagram-v2 (25 allowed transitions across 13 states).
 func CanTransition(from, to TaskState) bool {
 	switch from {
@@ -127,7 +127,7 @@ type ResourceClaim struct {
 	Units      int    `json:"units,omitempty"`
 }
 
-// Task is the durable task record specified in ADE §7.1.
+// Task is the durable task record specified in
 type Task struct {
 	TaskID         string          `json:"task_id"`
 	GoalID         string          `json:"goal_id"`
@@ -172,7 +172,7 @@ func (t Task) Validate() error {
 	return nil
 }
 
-// TransitionTo validates and applies a state transition according to ADE §7.1.
+// TransitionTo validates and applies a state transition according to
 func (t *Task) TransitionTo(next TaskState) error {
 	if !CanTransition(t.State, next) {
 		return fmt.Errorf("%w: %s -> %s", ErrInvalidTaskTransition, t.State, next)
@@ -190,7 +190,7 @@ func (t Task) CheckFence(token uint64) error {
 }
 
 // CanCancelAtomically reports whether t has no running process and may move
-// directly to TaskCancelled without entering TaskCancelling (ADE §7.1).
+// directly to TaskCancelled without entering TaskCancelling.
 func (t Task) CanCancelAtomically() bool {
 	return t.State == TaskQueued || t.State == TaskWaitingResource || t.State == TaskRetryWait
 }
@@ -219,7 +219,7 @@ func (s OperationState) Valid() bool {
 
 // OperationRecord binds a stable operation_id to a canonical payload_hash so
 // retries remain idempotent while reusing the same operation_id with modified
-// parameters is rejected (ADE §7.1, §9.2).
+// parameters is rejected.
 type OperationRecord struct {
 	OperationID      string         `json:"operation_id"`
 	Kind             string         `json:"kind"`

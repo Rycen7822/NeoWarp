@@ -120,13 +120,11 @@ test("ClusterSlurmPlugin lifecycle, idempotent submit, status, cancel, reconcile
     throw new Error(`timed out waiting for rpc response ${id}`);
   };
 
-  // Initialize & activate.
   sendRpc(hostToPlugin, 1, RPC_METHODS.PLUGIN_INITIALIZE);
   assert.equal((await waitResp(1)).result !== undefined, true);
   sendRpc(hostToPlugin, 2, RPC_METHODS.PLUGIN_ACTIVATE);
   assert.deepEqual((await waitResp(2)).result, { state: "active", activeBackgroundTasks: 0 });
 
-  // Submit twice with same operationId -> second call deduplicated without re-running sbatch.
   sendRpc(hostToPlugin, 3, RPC_METHODS.PLUGIN_INVOKE_COMMAND, {
     command: "cluster.slurm.submit",
     args: sampleJobSpec(),
@@ -144,7 +142,6 @@ test("ClusterSlurmPlugin lifecycle, idempotent submit, status, cancel, reconcile
   assert.equal(submit2.deduplicated, true);
   assert.equal(exec.sbatchCount, 1);
 
-  // Poll status via squeue, then fallback to sacct.
   sendRpc(hostToPlugin, 5, RPC_METHODS.PLUGIN_INVOKE_COMMAND, {
     command: "cluster.slurm.status",
     args: { remoteJobId: "842109", jobId: "job-exp-99" },
@@ -161,7 +158,6 @@ test("ClusterSlurmPlugin lifecycle, idempotent submit, status, cancel, reconcile
   assert.equal(stDone.state, "completed");
   assert.equal(stDone.exitCode, 0);
 
-  // Stale fence cancel rejected; valid fence cancel succeeds.
   sendRpc(hostToPlugin, 7, RPC_METHODS.PLUGIN_INVOKE_COMMAND, {
     command: "cluster.slurm.cancel",
     args: { jobId: "job-exp-99", remoteJobId: "842109", fenceToken: 1 },
@@ -176,7 +172,6 @@ test("ClusterSlurmPlugin lifecycle, idempotent submit, status, cancel, reconcile
   assert.equal(cancelRes.cancelled, true);
   assert.equal(cancelRes.state, "cancelled");
 
-  // Reconcile PID reuse false-positive prevention + ambiguous disconnect -> outcome_unknown.
   plugin.journal.upsert({
     jobId: "job-pid-check",
     operationId: "op-pid-check",
@@ -236,13 +231,11 @@ test("ClusterSlurmPlugin lifecycle, idempotent submit, status, cancel, reconcile
   assert.deepEqual(disc.markedLostJobIds, ["job-ambiguous"]);
   assert.equal(plugin.journal.get("job-ambiguous")?.state, "lost");
 
-  // Declarative Table view renders cleanly.
   sendRpc(hostToPlugin, 11, RPC_METHODS.PLUGIN_INVOKE_COMMAND, { command: "cluster.slurm.view" });
   const view = (await waitResp(11)).result as { kind: string; payload: { rows: unknown[] } };
   assert.equal(view.kind, "Table");
   assert.equal(view.payload.rows.length, 3);
 
-  // Failed sbatch must NOT turn a retry into fake-success deduplicated: true with empty remoteJobId.
   exec.failNextSbatch = true;
   const failSpec: SlurmJobSpec = {
     ...sampleJobSpec(),
@@ -261,7 +254,6 @@ test("ClusterSlurmPlugin lifecycle, idempotent submit, status, cancel, reconcile
   });
   assert.equal((await waitResp(15)).error?.code, RPC_ERROR_CODES.OPERATION_CONFLICT);
 
-  // Malformed cancel/submit RPC payloads must return INVALID_PARAMS rather than TypeError.
   sendRpc(hostToPlugin, 16, RPC_METHODS.PLUGIN_INVOKE_COMMAND, {
     command: "cluster.slurm.cancel",
     args: null,
@@ -279,7 +271,6 @@ test("ClusterSlurmPlugin lifecycle, idempotent submit, status, cancel, reconcile
     true,
   );
 
-  // Deactivate guarantees zero background processes and rejects further commands.
   sendRpc(hostToPlugin, 12, RPC_METHODS.PLUGIN_DEACTIVATE);
   assert.deepEqual((await waitResp(12)).result, { state: "stopped", activeBackgroundTasks: 0 });
   assert.equal(plugin.backgroundProcessCount, 0);
