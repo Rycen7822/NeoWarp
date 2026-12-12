@@ -1,11 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
+	"github.com/Rycen7822/NeoWarp/internal/runner"
+	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
+	runnerpty "github.com/Rycen7822/NeoWarp/internal/runner/pty"
 	"github.com/egoist/mygo/plugins/terminal/core"
 )
 
@@ -20,11 +27,26 @@ type healthReport struct {
 	LiveHandles core.LiveHandles `json:"live_handles"`
 }
 
+type stdioRW struct {
+	io.Reader
+	io.Writer
+}
+
 func main() {
 	showVersion := flag.Bool("version", false, "print neowarp-pty-runner version and exit")
 	healthCheck := flag.Bool("health", false, "verify headless terminal/core readiness and exit")
+	serveMode := flag.Bool("serve", false, "serve runnerv1 binary frame protocol over stdio")
 	vtLib := flag.String("vt-lib", "", "explicit path to libghostty-vt shared library")
 	conptyDLL := flag.String("conpty-dll", "", "explicit path to Windows conpty.dll")
+	journalPath := flag.String("journal", "", "path to durable runner-local JSONL job journal")
+	maxQueueFrames := flag.Int(
+		"max-queue-frames", runnerpty.DefaultMaxQueueFrames,
+		"per-client Mirror queue frame cap before slow-consumer Reset",
+	)
+	maxQueueBytes := flag.Int(
+		"max-queue-bytes", runnerpty.DefaultMaxQueueBytes,
+		"per-client Mirror queue byte cap before slow-consumer Reset",
+	)
 	flag.Parse()
 
 	if *showVersion {
@@ -37,6 +59,13 @@ func main() {
 	if *healthCheck {
 		if err := runHealth(*vtLib); err != nil {
 			fmt.Fprintf(os.Stderr, "neowarp-pty-runner health check failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *serveMode {
+		if err := runServe(*vtLib, *conptyDLL, *journalPath, *maxQueueFrames, *maxQueueBytes); err != nil {
+			fmt.Fprintf(os.Stderr, "neowarp-pty-runner serve failed: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -76,4 +105,45 @@ func runHealth(vtLib string) error {
 	}
 	enc := json.NewEncoder(os.Stdout)
 	return enc.Encode(rep)
+}
+
+func runServe(vtLib, conptyDLL, journalPath string, maxQueueFrames, maxQueueBytes int) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var jobJournal runner.Journal
+	if journalPath != "" {
+		fj, err := journal.Open(journalPath)
+		if err != nil {
+			return fmt.Errorf("open journal: %w", err)
+		}
+		defer func() { _ = fj.Close() }()
+		if _, err := fj.Reconcile(ctx, journal.OSProcessInspector()); err != nil {
+			return fmt.Errorf("reconcile journal: %w", err)
+		}
+		jobJournal = fj
+	} else {
+		jobJournal = journal.NewMemoryJournal()
+	}
+
+	qOpts := runnerpty.AttachmentOptions{
+		MaxQueueFrames: maxQueueFrames,
+		MaxQueueBytes:  maxQueueBytes,
+	}
+	mgr := runnerpty.NewManager(runnerpty.ManagerOptions{
+		Journal:          jobJournal,
+		LoadOptions:      core.LoadOptions{ExplicitPath: vtLib},
+		ConPTYDLL:        conptyDLL,
+		DefaultQueueOpts: qOpts,
+	})
+	defer func() { _ = mgr.Close() }()
+
+	err := runnerpty.ServeConn(ctx, stdioRW{Reader: os.Stdin, Writer: os.Stdout}, mgr, runnerpty.ServerOptions{
+		RunnerName: "neowarp-pty-runner " + version,
+		QueueOpts:  qOpts,
+	})
+	if err != nil && ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
