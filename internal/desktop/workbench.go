@@ -318,24 +318,35 @@ func (sh *Shell) ToggleSidebar() {
 	if sh.wb == nil || sh.wb.leftSidebar == nil {
 		return
 	}
-	sh.wb.leftSidebar.SetOpen(!sh.wb.leftSidebar.IsOpen())
+	next := !sh.wb.leftSidebar.IsOpen()
+	sh.wb.leftSidebar.SetOpen(next)
+	if !next {
+		sh.postUI(sh.focusActiveTerminal)
+	}
 }
 
-// ToggleGitReview opens the right Git Review drawer (refreshing live diffs) or
-// closes it back to full-width terminal when already open.
+// ToggleGitReview opens the right Git Review drawer (refreshing live diffs
+// asynchronously off the UI thread) or closes it back to full-width terminal.
 func (sh *Shell) ToggleGitReview() {
 	if sh.wb == nil {
 		return
 	}
 	if sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview {
 		sh.SetMode(ModeTerminal)
+		sh.postUI(sh.focusActiveTerminal)
 		return
 	}
 	sh.inspector.Set(PaneReview)
 	if sh.mode.Peek() != ModeSplit {
 		sh.mode.Set(ModeSplit)
 	}
-	_ = sh.RefreshGitReview(context.Background())
+	root := strings.TrimSpace(sh.wb.reviewState.RepoRoot())
+	if root == "" {
+		root = strings.TrimSpace(sh.activeCWD.Peek())
+	}
+	if root != "" {
+		sh.refreshGitAsync(root, "")
+	}
 }
 
 // FilesModel returns the virtualized Files tree model.

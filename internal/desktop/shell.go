@@ -168,18 +168,23 @@ type Shell struct {
 	tabsRev      *ui.Signal[uint64]
 	chromeRev    *ui.Signal[uint64]
 
-	findState      *kit.FindBarState
-	findStatus     *ui.Signal[terminal.SearchStatus]
-	paletteState   *kit.CommandPaletteState
-	focusTerm      func()
-	newMenuOpen    *ui.Signal[bool]
-	settingsOpen   *ui.Signal[bool]
-	settingsActive *ui.Signal[bool]
-	settingsSec    *ui.Signal[settingsSection]
-	settingsSearch *ui.Signal[string]
-	gitDiffRev     *ui.Signal[uint64]
-	activeCWD      *ui.Signal[string]
-	uiCtx          atomic.Pointer[shellUICtxBinding]
+	findState        *kit.FindBarState
+	findStatus       *ui.Signal[terminal.SearchStatus]
+	paletteState     *kit.CommandPaletteState
+	focusTerm        func()
+	newMenuOpen      *ui.Signal[bool]
+	settingsOpen     *ui.Signal[bool]
+	settingsActive   *ui.Signal[bool]
+	settingsSec      *ui.Signal[settingsSection]
+	settingsSearch   *ui.Signal[string]
+	confirmCloseOpen *ui.Signal[bool]
+	gitDiffRev       *ui.Signal[uint64]
+	activeCWD        *ui.Signal[string]
+	uiCtx            atomic.Pointer[shellUICtxBinding]
+
+	win          *mygo.Window
+	forceClose   atomic.Bool
+	unsubOSTheme func()
 }
 
 // DefaultTerminalOptions returns the baseline NeoWarp terminal configuration:
@@ -284,22 +289,23 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			Editable: false,
 			Theme:    editorTheme,
 		},
-		inspectorURI:   "internal/desktop/shell.go",
-		mode:           ui.NewSignal(mode),
-		inspector:      ui.NewSignal(PaneEditor),
-		splitPercent:   ui.NewSignal(defaultSplitPercent),
-		tabsRev:        ui.NewSignal[uint64](0),
-		chromeRev:      ui.NewSignal[uint64](0),
-		findState:      kit.NewFindBarState(),
-		findStatus:     ui.NewSignal(terminal.SearchStatus{}),
-		paletteState:   kit.NewCommandPaletteState(),
-		newMenuOpen:    ui.NewSignal(false),
-		settingsOpen:   ui.NewSignal(false),
-		settingsActive: ui.NewSignal(false),
-		settingsSec:    ui.NewSignal(sectionAppearance),
-		settingsSearch: ui.NewSignal(""),
-		gitDiffRev:     ui.NewSignal[uint64](0),
-		activeCWD:      ui.NewSignal(initialDir),
+		inspectorURI:     "internal/desktop/shell.go",
+		mode:             ui.NewSignal(mode),
+		inspector:        ui.NewSignal(PaneEditor),
+		splitPercent:     ui.NewSignal(defaultSplitPercent),
+		tabsRev:          ui.NewSignal[uint64](0),
+		chromeRev:        ui.NewSignal[uint64](0),
+		findState:        kit.NewFindBarState(),
+		findStatus:       ui.NewSignal(terminal.SearchStatus{}),
+		paletteState:     kit.NewCommandPaletteState(),
+		newMenuOpen:      ui.NewSignal(false),
+		settingsOpen:     ui.NewSignal(false),
+		settingsActive:   ui.NewSignal(false),
+		settingsSec:      ui.NewSignal(sectionAppearance),
+		settingsSearch:   ui.NewSignal(""),
+		confirmCloseOpen: ui.NewSignal(false),
+		gitDiffRev:       ui.NewSignal[uint64](0),
+		activeCWD:        ui.NewSignal(initialDir),
 	}
 
 	if err := sh.initWorkbench(ctx); err != nil {
@@ -392,6 +398,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		},
 		TerminalFont: kit.ToTerminalFont(tokens.TerminalFont),
 		UIFont:       tokens.UIFont,
+		Locale:       settings.Locale,
 		NoBlink:      true,
 	})
 
@@ -626,6 +633,13 @@ func detectDefaultLocalShell() termcontract.ShellKind {
 // Close persists workspace layout (when configured) and releases all workspace
 // tabs, native FFI handles, foreground Job Objects, and scrollback budgets.
 func (sh *Shell) Close() error {
+	sh.mu.Lock()
+	unsub := sh.unsubOSTheme
+	sh.unsubOSTheme = nil
+	sh.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
 	if sh.store != nil && sh.workspace != nil {
 		sh.saveLayoutSnapshot(context.Background())
 	}
@@ -645,7 +659,15 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 	}
 	sh.mu.RLock()
 	layout := sh.settings.Layout
+	win := sh.win
 	sh.mu.RUnlock()
+
+	if win != nil && !win.IsDestroyed() && !win.IsMaximized() && !win.IsMinimized() {
+		if w, h := win.Size(); w >= 640 && h >= 420 {
+			layout.Width = w
+			layout.Height = h
+		}
+	}
 
 	tabs := sh.workspace.ExportLayout()
 	activeID := sh.workspace.ActiveTabID()
@@ -793,6 +815,7 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	if sh.store != nil {
 		_ = sh.store.Save(context.Background(), settingsCopy)
 	}
+	sh.syncWindowAppearance()
 	sh.bumpChrome()
 	return importErr
 }
@@ -806,6 +829,9 @@ func (sh *Shell) SetLocale(loc config.Locale) {
 	sh.settings.Locale = norm
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
+	if sh.workspace != nil {
+		sh.workspace.SetLocale(norm)
+	}
 	if sh.store != nil {
 		_ = sh.store.Save(context.Background(), settingsCopy)
 	}
@@ -866,6 +892,7 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 		return termcontract.TabState{}, err
 	}
 	sh.syncActiveTabMetadata()
+	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil
 }
 
@@ -878,6 +905,7 @@ func (sh *Shell) SelectTab(tabID string) error {
 		return err
 	}
 	sh.syncActiveTabMetadata()
+	sh.postUI(sh.focusActiveTerminal)
 	return nil
 }
 
@@ -890,6 +918,7 @@ func (sh *Shell) CloseTab(tabID string) error {
 		return err
 	}
 	sh.syncActiveTabMetadata()
+	sh.postUI(sh.focusActiveTerminal)
 	return nil
 }
 
@@ -903,6 +932,7 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 		return termcontract.TabState{}, err
 	}
 	sh.syncActiveTabMetadata()
+	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil
 }
 
@@ -950,6 +980,7 @@ func (sh *Shell) CloseActivePane() error {
 		return err
 	}
 	sh.syncActiveTabMetadata()
+	sh.postUI(sh.focusActiveTerminal)
 	return nil
 }
 
@@ -1021,9 +1052,13 @@ func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
 			return true
 		}
 	}
-	if mods == (ui.Ctrl|ui.Alt) && key == ui.KeyT {
+	if (mods == (ui.Ctrl|ui.Alt) || mods == (ui.Ctrl|ui.Alt|ui.Shift)) && key == ui.KeyT {
 		sh.settingsActive.Set(false)
 		_, _ = sh.UndoCloseTab(context.Background())
+		return true
+	}
+	if mods == (ui.Ctrl|ui.Alt) && key == ui.KeyW {
+		_ = sh.CloseActivePane()
 		return true
 	}
 	if mods == ui.Cmd {
@@ -1087,9 +1122,14 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 	}
 	sh.mu.RLock()
 	ruler := sh.tokens.Ruler
+	bgHex := sh.tokens.Palette.Raw.Background.Hex()
 	layout := sh.settings.Layout
+	opacity := sh.settings.WindowOpacity
 	sh.mu.RUnlock()
 
+	if opacity < 50 || opacity > 100 {
+		opacity = config.DefaultWindowOpacity
+	}
 	w := layout.Width
 	if w <= 0 {
 		w = DefaultWindowWidth
@@ -1099,13 +1139,109 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 		h = DefaultWindowHeight
 	}
 	return mygo.WindowOptions{
-		Title:          sh.tr.T(i18n.KeyAppName),
-		Width:          w,
-		Height:         h,
-		TitleBarStyle:  mygo.TitleBarHidden,
-		TitleBarHeight: kit.WindowTitleBarHeight(ruler),
-		Content:        NewWindowContent(sh.View),
+		Title:           sh.tr.T(i18n.KeyAppName),
+		Width:           w,
+		Height:          h,
+		MinWidth:        640,
+		MinHeight:       420,
+		BackgroundColor: bgHex,
+		Opacity:         float64(opacity) / 100.0,
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  kit.WindowTitleBarHeight(ruler),
+		Content:         NewWindowContent(sh.View),
 	}, nil
+}
+
+// AttachWindow binds the live OS mygo.Window so theme caption button contrast,
+// native background color, live window opacity, OS appearance sync, and
+// confirm-before-closing hooks stay synchronized with Shell settings.
+func (sh *Shell) AttachWindow(win *mygo.Window) {
+	if win == nil {
+		return
+	}
+	sh.mu.Lock()
+	sh.win = win
+	syncOS := sh.settings.SyncThemeWithOS
+	sh.mu.Unlock()
+
+	sh.syncWindowAppearance()
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if sh.forceClose.Load() || !sh.confirmBeforeClosingEnabled() {
+			return
+		}
+		e.PreventDefault()
+		sh.postUI(func() {
+			sh.confirmCloseOpen.Set(true)
+		})
+	})
+	unsub := mygo.Theme.OnUpdated(func() {
+		if !sh.syncThemeWithOSEnabled() {
+			return
+		}
+		sh.syncThemeToOSNow()
+	})
+	sh.mu.Lock()
+	sh.unsubOSTheme = unsub
+	sh.mu.Unlock()
+	if syncOS {
+		sh.syncThemeToOSNow()
+	}
+}
+
+func (sh *Shell) confirmBeforeClosingEnabled() bool {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return sh.settings.ConfirmBeforeClosing
+}
+
+func (sh *Shell) syncThemeWithOSEnabled() bool {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return sh.settings.SyncThemeWithOS
+}
+
+func (sh *Shell) syncThemeToOSNow() {
+	sh.mu.RLock()
+	hasWin := sh.win != nil
+	sh.mu.RUnlock()
+	if !hasWin {
+		return
+	}
+	isDark := mygo.Theme.IsDark()
+	targetID := theme.LightThemeID
+	if isDark {
+		targetID = theme.CampbellThemeID
+	}
+	sh.postUI(func() {
+		sh.mu.RLock()
+		curID := sh.resolvedTheme.ID()
+		sh.mu.RUnlock()
+		if curID != targetID {
+			_ = sh.SetTheme(config.ThemeRef{ID: targetID})
+		}
+	})
+}
+
+func (sh *Shell) syncWindowAppearance() {
+	sh.mu.RLock()
+	win := sh.win
+	isLight := sh.resolvedTheme != nil && sh.resolvedTheme.IsLight()
+	bgHex := sh.tokens.Palette.Raw.Background.Hex()
+	opacity := sh.settings.WindowOpacity
+	sh.mu.RUnlock()
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	if opacity < 50 || opacity > 100 {
+		opacity = config.DefaultWindowOpacity
+	}
+	if isLight {
+		win.SetWindowButtonsTheme(mygo.ThemeLight)
+	} else {
+		win.SetWindowButtonsTheme(mygo.ThemeDark)
+	}
+	_ = win.SetBackgroundColor(bgHex)
+	win.SetOpacity(float64(opacity) / 100.0)
 }
 
 // RecoverPanic captures any active Go panic into reporter as a sanitized JSON
@@ -1183,6 +1319,7 @@ func Run(cfg ShellConfig) error {
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(winOpts)
+		sh.AttachWindow(win)
 		win.OnClosed(func() {
 			_ = sh.Close()
 		})
@@ -1244,6 +1381,10 @@ func (sh *Shell) renderShellRoot() {
 			sh.settingsActive.Set(false)
 			_, _ = sh.UndoCloseTab(context.Background())
 		})
+		ui.Shortcut(ui.Ctrl|ui.Alt|ui.Shift, ui.KeyT, func() {
+			sh.settingsActive.Set(false)
+			_, _ = sh.UndoCloseTab(context.Background())
+		})
 		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
 			sh.settingsActive.Set(false)
 			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
@@ -1253,6 +1394,9 @@ func (sh *Shell) renderShellRoot() {
 			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
 		})
 		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyX, func() {
+			_ = sh.CloseActivePane()
+		})
+		ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyW, func() {
 			_ = sh.CloseActivePane()
 		})
 		ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
@@ -1298,6 +1442,100 @@ func (sh *Shell) renderShellRoot() {
 		})
 
 		sh.renderCommandPalette(tokens)
+		sh.renderConfirmCloseDialog(tokens)
+	})
+}
+
+func (sh *Shell) renderConfirmCloseDialog(tokens kit.Tokens) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.PanelRadius)
+	ctrlRad := float32(r.ControlRadius)
+
+	ui.DialogBase(sh.confirmCloseOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(kit.Color(p.UnfocusedHeaderDim)),
+		)
+		panel.Label(sh.st("Confirm close", "确认关闭")).Style(
+			s.Width(360),
+			s.MaxWidth(s.Percent(90)),
+			s.Padding(20),
+			s.Gap(12),
+			s.Radius(rad),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.Color(p.Outline)),
+		)
+		ui.Text(sh.st("Close NeoWarp?", "确认关闭 NeoWarp？")).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(tokens.UIFont.Size+3),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
+		ui.Text(sh.st(
+			"Active terminal sessions in this window will be closed.",
+			"当前窗口中正在运行的终端会话将被关闭。",
+		)).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Justify(s.End),
+			s.Gap(8),
+			s.Margin(4, 0, 0, 0),
+		).Children(func() {
+			ui.ButtonBase().Label(sh.st("Cancel", "取消")).OnClick(func() {
+				sh.confirmCloseOpen.Set(false)
+				sh.postUI(sh.focusActiveTerminal)
+			}).Style(
+				s.Height(30),
+				s.Padding(0, 14),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Radius(ctrlRad),
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.Hover(s.Background(kit.Color(p.Surface3))),
+				s.Cursor(s.CursorPointer),
+			).Children(func() {
+				ui.Text(sh.st("Cancel", "取消")).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.NoWrap(true),
+				)
+			})
+			ui.ButtonBase().Label(sh.st("Close Window", "确认关闭")).OnClick(func() {
+				sh.confirmCloseOpen.Set(false)
+				sh.forceClose.Store(true)
+				sh.mu.RLock()
+				win := sh.win
+				sh.mu.RUnlock()
+				if win != nil && !win.IsDestroyed() {
+					win.Close()
+				}
+			}).Style(
+				s.Height(30),
+				s.Padding(0, 14),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Radius(ctrlRad),
+				s.Background(kit.Color(p.StatusError)),
+				s.Hover(s.Background(kit.Color(p.Raw.ANSI.Bright.Red))),
+				s.Cursor(s.CursorPointer),
+			).Children(func() {
+				ui.Text(sh.st("Close", "关闭")).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(theme.RGBA{R: 255, G: 255, B: 255, A: 255})),
+					s.NoWrap(true),
+				)
+			})
+		})
 	})
 }
 
@@ -1619,19 +1857,23 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 			})
 			if sh.wb != nil && sh.wb.ade != nil {
 				renderMenuSeparator(tokens)
-				sh.renderMenuItem(tokens, "ADE: Declarative Views", "", func() {
+				sh.renderMenuItem(tokens, sh.st("ADE: Declarative Views", "ADE: 声明式视图"), "", func() {
 					sh.settingsActive.Set(false)
 					sh.OpenDeclarativePane()
 				})
-				sh.renderMenuItem(tokens, "ADE: Approvals Panel", "", func() {
+				sh.renderMenuItem(tokens, sh.st("ADE: Approvals Panel", "ADE: 审批面板"), "", func() {
 					sh.settingsActive.Set(false)
 					sh.OpenApprovalsPane()
 				})
-				sh.renderMenuItem(tokens, "ADE: Vibe Research", "", func() {
+				sh.renderMenuItem(tokens, sh.st("ADE: Vibe Research", "ADE: 科研实验台"), "", func() {
 					sh.settingsActive.Set(false)
 					sh.OpenResearchWorkbench()
 				})
 			}
+			renderMenuSeparator(tokens)
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySettingsTitle), sh.shortcutFor(config.ActionSettings), func() {
+				sh.OpenSettings()
+			})
 		})
 	})
 }
@@ -1901,6 +2143,9 @@ func (sh *Shell) renderCommandPalette(tokens kit.Tokens) {
 		EmptyText:   sh.tr.T(i18n.KeyPaletteNoResults),
 		Items:       sh.commandItems,
 		OnExecute:   sh.executeCommand,
+		OnClose: func() {
+			sh.postUI(sh.focusActiveTerminal)
+		},
 	})
 }
 
@@ -1992,28 +2237,35 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Keywords: "git review diff worktree",
 		},
 		{
+			ID:       config.ActionSettings,
+			Title:    sh.st("Open Settings", "打开设置"),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
+			Keywords: "settings preferences appearance theme font input 设置 偏好",
+			Shortcut: sh.shortcutFor(config.ActionSettings),
+		},
+		{
 			ID:       "ade.views",
-			Title:    "ADE: Declarative Views",
+			Title:    sh.st("ADE: Declarative Views", "ADE: 声明式视图"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
-			Keywords: "ade declarative views chart plugin",
+			Keywords: "ade declarative views chart plugin 视图 插件",
 		},
 		{
 			ID:       "ade.approvals",
-			Title:    "ADE: Approvals Panel",
+			Title:    sh.st("ADE: Approvals Panel", "ADE: 审批面板"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
-			Keywords: "ade approvals policy l2 l3",
+			Keywords: "ade approvals policy l2 l3 审批",
 		},
 		{
 			ID:       "ade.research",
-			Title:    "ADE: Vibe Research Workbench",
+			Title:    sh.st("ADE: Vibe Research Workbench", "ADE: 科研实验台"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
-			Keywords: "ade research experiments chart kpi",
+			Keywords: "ade research experiments chart kpi 科研 实验",
 		},
 		{
 			ID:       "ade.deactivate_optional",
-			Title:    "ADE: Deactivate Optional Modules",
+			Title:    sh.st("ADE: Deactivate Optional Modules", "ADE: 停用全部可选模块"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
-			Keywords: "ade deactivate baseline terminal zero overhead",
+			Keywords: "ade deactivate baseline terminal zero overhead 停用",
 		},
 		{
 			ID:       config.ActionRichInput,
@@ -2023,33 +2275,33 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 		},
 		{
 			ID:       "theme.campbell",
-			Title:    "Theme: Windows Terminal Campbell",
+			Title:    sh.st("Theme: Windows Terminal Campbell", "主题：Windows Terminal Campbell"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
-			Keywords: "theme dark campbell default",
+			Keywords: "theme dark campbell default 主题 深色",
 		},
 		{
 			ID:       "theme.dark",
-			Title:    "Theme: Dark",
+			Title:    sh.st("Theme: Dark", "主题：深色 (Dark)"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
-			Keywords: "theme dark",
+			Keywords: "theme dark 主题 深色",
 		},
 		{
 			ID:       "theme.light",
-			Title:    "Theme: Light",
+			Title:    sh.st("Theme: Light", "主题：浅色 (Light)"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
-			Keywords: "theme light",
+			Keywords: "theme light 主题 浅色",
 		},
 		{
 			ID:       "locale.en",
-			Title:    "Language: English (en)",
+			Title:    sh.st("Language: English (en)", "语言：English (en)"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
-			Keywords: "locale language english",
+			Keywords: "locale language english 语言 英文",
 		},
 		{
 			ID:       "locale.zh-CN",
-			Title:    "Language: 简体中文 (zh-CN)",
+			Title:    sh.st("Language: 简体中文 (zh-CN)", "语言：简体中文 (zh-CN)"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
-			Keywords: "locale language chinese zh",
+			Keywords: "locale language chinese zh 语言 中文",
 		},
 	}
 }
@@ -2058,64 +2310,78 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	ctx := context.Background()
 	switch item.ID {
 	case config.ActionNewTab:
+		sh.settingsActive.Set(false)
 		_, _ = sh.NewTab(ctx)
 	case config.ActionCloseTab:
 		if sh.workspace != nil {
 			_ = sh.CloseTab(sh.workspace.ActiveTabID())
 		}
 	case config.ActionUndoCloseTab:
+		sh.settingsActive.Set(false)
 		_, _ = sh.UndoCloseTab(ctx)
 	case config.ActionSplitV:
+		sh.settingsActive.Set(false)
 		_, _ = sh.SplitActivePane(ctx, termcontract.SplitHorizontal)
 	case config.ActionSplitH:
+		sh.settingsActive.Set(false)
 		_, _ = sh.SplitActivePane(ctx, termcontract.SplitVertical)
 	case config.ActionClosePane:
 		_ = sh.CloseActivePane()
 	case config.ActionFindBar:
+		sh.settingsActive.Set(false)
 		sh.OpenFind()
+	case config.ActionSettings:
+		sh.OpenSettings()
 	case "workbench.files":
 		if sh.wb != nil {
+			sh.settingsActive.Set(false)
 			sh.ToggleLeftPane(LeftFiles)
 		}
 	case "workbench.projects":
 		if sh.wb != nil {
+			sh.settingsActive.Set(false)
 			sh.ToggleLeftPane(LeftProjects)
 		}
 	case "workbench.preview":
+		sh.settingsActive.Set(false)
 		sh.inspector.Set(PanePreview)
 		if sh.mode.Peek() != ModeSplit {
 			sh.mode.Set(ModeSplit)
 		}
 	case "workbench.review":
-		sh.inspector.Set(PaneReview)
-		if sh.mode.Peek() != ModeSplit {
-			sh.mode.Set(ModeSplit)
-		}
-		if sh.wb != nil {
-			_ = sh.RefreshGitReview(ctx)
-		}
+		sh.settingsActive.Set(false)
+		sh.ToggleGitReview()
 	case "ade.views":
+		sh.settingsActive.Set(false)
 		sh.OpenDeclarativePane()
 	case "ade.approvals":
+		sh.settingsActive.Set(false)
 		sh.OpenApprovalsPane()
 	case "ade.research":
+		sh.settingsActive.Set(false)
 		sh.OpenResearchWorkbench()
 	case "ade.deactivate_optional":
 		_ = sh.DeactivateAllOptional(ctx)
+		sh.postUI(sh.focusActiveTerminal)
 	case config.ActionRichInput:
 		if sh.wb != nil {
 			sh.wb.toolbeltState.ToggleRichInput()
 		}
 	case "theme.campbell":
 		_ = sh.SetTheme(config.ThemeRef{ID: theme.CampbellThemeID})
+		sh.postUI(sh.focusActiveTerminal)
 	case "theme.dark":
 		_ = sh.SetTheme(config.ThemeRef{ID: theme.DarkThemeID})
+		sh.postUI(sh.focusActiveTerminal)
 	case "theme.light":
 		_ = sh.SetTheme(config.ThemeRef{ID: theme.LightThemeID})
+		sh.postUI(sh.focusActiveTerminal)
 	case "locale.en":
 		sh.SetLocale(config.LocaleEN)
+		sh.postUI(sh.focusActiveTerminal)
 	case "locale.zh-CN":
 		sh.SetLocale(config.LocaleZhCN)
+		sh.postUI(sh.focusActiveTerminal)
 	}
 }
 

@@ -103,6 +103,7 @@ func (sh *Shell) CloseSettings() {
 	sh.settingsOpen.Set(false)
 	sh.settingsActive.Set(false)
 	sh.bumpTabs()
+	sh.postUI(sh.focusActiveTerminal)
 }
 
 // SettingsOpen reports whether the Settings tab is currently open in the tab bar.
@@ -475,17 +476,32 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		sh.renderSettingsChoice(tokens, "\u2212", false, func() {
 			sh.adjustWindowOpacity(-5)
 		})
-		renderSettingsSlider(tokens, float32(curOpacity-50)/50.0)
+		renderSettingsSlider(tokens, float32(curOpacity-50)/50.0, func(frac float32) {
+			step := int(frac*10+0.5)*5 + 50
+			sh.setWindowOpacity(step)
+		})
 		sh.renderSettingsChoice(tokens, "+", false, func() {
 			sh.adjustWindowOpacity(5)
 		})
 	})
+	backdropVal := sh.st("No material", "无材质")
+	backdropSub := sh.st("Backdrop is not visible at opacity 100%", "100% 不透明度下材质不可见")
+	if curOpacity < 100 {
+		backdropVal = sh.st("Translucent", "半透明")
+		backdropSub = sh.st("Window translucency active via OS layered alpha.", "已通过系统窗口透明度启用半透明显示。")
+	}
 	renderSettingsRow(
 		tokens,
 		sh.st("Window backdrop", "窗口材质"),
-		sh.st("Backdrop is not visible at opacity 100%", "100% 不透明度下材质不可见"),
+		backdropSub,
 		func() {
-			renderSettingsDropdown(tokens, "Window backdrop selector", sh.st("No material", "无材质"), nil)
+			renderSettingsDropdown(tokens, "Window backdrop selector", backdropVal, func() {
+				if curOpacity < 100 {
+					sh.setWindowOpacity(100)
+				} else {
+					sh.setWindowOpacity(90)
+				}
+			})
 		},
 	)
 	renderSettingsRow(
@@ -542,21 +558,29 @@ func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 	uf := sh.tokens.UIFont
 	sh.mu.RUnlock()
 
-	renderSettingsHeading(tokens, "Terminal & Code Font")
-	renderSettingsRow(tokens, "Monospace family", "Bundled MIT Hack font is registered at startup.", func() {
-		for _, fam := range []string{"Hack", "Cascadia Mono", "Consolas"} {
-			family := fam
-			sh.renderSettingsChoice(tokens, family, strings.EqualFold(tf.Family, family), func() {
-				sh.setTerminalFontFamily(family)
-			})
-		}
-	})
+	renderSettingsHeading(tokens, sh.st("Terminal & Code Font", "终端与代码字体"))
 	renderSettingsRow(
 		tokens,
-		"Terminal font size",
-		fmt.Sprintf("Current: %.0f px (applied to new terminals and code previews).", tf.Size),
+		sh.st("Monospace family", "等宽字体"),
+		sh.st("Bundled MIT Hack font is registered at startup.", "启动时自动注册内置 MIT Hack 等宽字体。"),
 		func() {
-			sh.renderSettingsChoice(tokens, "−", false, func() {
+			for _, fam := range []string{"Hack", "Cascadia Mono", "Consolas"} {
+				family := fam
+				sh.renderSettingsChoice(tokens, family, strings.EqualFold(tf.Family, family), func() {
+					sh.setTerminalFontFamily(family)
+				})
+			}
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Terminal font size", "终端字号"),
+		fmt.Sprintf(sh.st(
+			"Current: %.0f px (applied to live terminals and code previews).",
+			"当前：%.0f px（实时应用于终端与代码预览）。",
+		), tf.Size),
+		func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() {
 				sh.adjustTerminalFontSize(-1)
 			})
 			kit.TabularText(
@@ -571,10 +595,13 @@ func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 	)
 	renderSettingsRow(
 		tokens,
-		"UI font size",
-		fmt.Sprintf("Current: %.0f px (independent of terminal font).", uf.Size),
+		sh.st("UI font size", "界面字号"),
+		fmt.Sprintf(sh.st(
+			"Current: %.0f px (independent of terminal font).",
+			"当前：%.0f px（独立于终端字体大小）。",
+		), uf.Size),
 		func() {
-			sh.renderSettingsChoice(tokens, "−", false, func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() {
 				sh.adjustUIFontSize(-1)
 			})
 			kit.TabularText(
@@ -590,12 +617,14 @@ func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 }
 
 func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
-	renderSettingsHeading(tokens, "Terminal & Resources")
+	renderSettingsHeading(tokens, sh.st("Terminal & Resources", "终端与资源"))
 	renderSettingsRow(
 		tokens,
-		"Scrollback budget",
-		fmt.Sprintf("Per-terminal cap %d MiB; Kitty image limit disabled (%d).",
-			DefaultTerminalScrollback/(1024*1024), DefaultTerminalImageLimit),
+		sh.st("Scrollback budget", "回滚缓冲预算"),
+		fmt.Sprintf(sh.st(
+			"Per-terminal cap %d MiB; Kitty image limit disabled (%d).",
+			"单终端上限 %d MiB；Kitty 图像缓冲默认关闭（%d）。",
+		), DefaultTerminalScrollback/(1024*1024), DefaultTerminalImageLimit),
 		func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens:  tokens,
@@ -610,8 +639,11 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 	sh.mu.RUnlock()
 	renderSettingsRow(
 		tokens,
-		"Shell integration",
-		"Emits OSC 7 working directory and OSC 133 prompt markers.",
+		sh.st("Shell integration", "Shell 集成"),
+		sh.st(
+			"Emits OSC 7 working directory and OSC 133 prompt markers.",
+			"启用 OSC 7 工作目录同步与 OSC 133 命令块标记。",
+		),
 		func() {
 			renderSettingsToggle(tokens, "Shell integration", shellInt, func() {
 				sh.toggleShellIntegration()
@@ -626,20 +658,22 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 	sep := float32(r.PanelSeparatorWidth)
 	rad := float32(r.ControlRadius)
 
-	renderSettingsHeading(tokens, "Keyboard shortcuts")
+	renderSettingsHeading(tokens, sh.st("Keyboard shortcuts", "快捷键"))
 	bindings := []struct {
 		name  string
 		chord string
 	}{
-		{name: "New tab", chord: sh.shortcutFor(config.ActionNewTab)},
-		{name: "Close tab", chord: sh.shortcutFor(config.ActionCloseTab)},
-		{name: "Reopen closed tab", chord: sh.shortcutFor(config.ActionUndoCloseTab)},
-		{name: "Split right", chord: sh.shortcutFor(config.ActionSplitV)},
-		{name: "Split down", chord: sh.shortcutFor(config.ActionSplitH)},
-		{name: "Find in terminal", chord: sh.shortcutFor(config.ActionFindBar)},
-		{name: "Command Palette", chord: "Ctrl+Shift+P"},
-		{name: "Toggle Rich Input", chord: sh.shortcutFor(config.ActionRichInput)},
-		{name: "Open Settings", chord: "Ctrl+,"},
+		{name: sh.st("New tab", "新建标签页"), chord: sh.shortcutFor(config.ActionNewTab)},
+		{name: sh.st("Close tab", "关闭标签页"), chord: sh.shortcutFor(config.ActionCloseTab)},
+		{name: sh.st("Reopen closed tab", "重新打开已关闭标签页"), chord: sh.shortcutFor(config.ActionUndoCloseTab)},
+		{name: sh.st("Split right", "向右分屏"), chord: sh.shortcutFor(config.ActionSplitV)},
+		{name: sh.st("Split down", "向下分屏"), chord: sh.shortcutFor(config.ActionSplitH)},
+		{name: sh.st("Close pane", "关闭窗格"), chord: sh.shortcutFor(config.ActionClosePane)},
+		{name: sh.st("Find in terminal", "在终端中查找"), chord: sh.shortcutFor(config.ActionFindBar)},
+		{name: sh.st("Command Palette", "命令面板"), chord: "Ctrl+Shift+P"},
+		{name: sh.st("Toggle sidebar", "切换侧边栏"), chord: "Ctrl+B"},
+		{name: sh.st("Toggle Rich Input", "切换富文本输入"), chord: sh.shortcutFor(config.ActionRichInput)},
+		{name: sh.st("Open Settings", "打开设置"), chord: sh.shortcutFor(config.ActionSettings)},
 	}
 
 	ui.Column().Style(
@@ -679,53 +713,76 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 
 func (sh *Shell) renderSettingsADESection(tokens kit.Tokens) {
 	diag := sh.ADEDiagnostics()
-	renderSettingsHeading(tokens, "On-Demand ADE Modules")
+	renderSettingsHeading(tokens, sh.st("On-Demand ADE Modules", "按需 ADE 模块"))
 	renderSettingsRow(
 		tokens,
-		"Runtime overhead status",
-		fmt.Sprintf("BasicModeClean=%v · Optional processes=%d · Runtime refs=%d",
-			diag.BasicModeClean, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
+		sh.st("Runtime overhead status", "运行时开销状态"),
+		fmt.Sprintf(sh.st(
+			"BasicModeClean=%v · Optional processes=%d · Runtime refs=%d",
+			"纯终端零开销=%v · 可选进程=%d · 活跃引用=%d",
+		), diag.BasicModeClean, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
 		func() {
-			sh.renderSettingsChoice(tokens, "Deactivate All Optional", false, func() {
+			sh.renderSettingsChoice(tokens, sh.st("Deactivate All Optional", "停用全部可选模块"), false, func() {
 				_ = sh.DeactivateAllOptional(context.Background())
 				sh.bumpChrome()
 			})
 		},
 	)
-	renderSettingsRow(tokens, "Declarative Views", "Open native zero-WebView plugin view surface.", func() {
-		sh.renderSettingsChoice(tokens, "Open Views", false, func() {
-			sh.CloseSettings()
-			sh.OpenDeclarativePane()
-		})
-	})
-	renderSettingsRow(tokens, "Approvals Panel", "Open L2/L3 governance & worktree approval queue.", func() {
-		sh.renderSettingsChoice(tokens, "Open Approvals", false, func() {
-			sh.CloseSettings()
-			sh.OpenApprovalsPane()
-		})
-	})
-	renderSettingsRow(tokens, "Vibe Research Workbench", "Open 10k-row comparison table, native charts & provenance.", func() {
-		sh.renderSettingsChoice(tokens, "Open Research", false, func() {
-			sh.CloseSettings()
-			sh.OpenResearchWorkbench()
-		})
-	})
+	renderSettingsRow(
+		tokens,
+		sh.st("Declarative Views", "声明式视图"),
+		sh.st("Open native zero-WebView plugin view surface.", "打开零 WebView 原生插件视图面板。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Open Views", "打开视图"), false, func() {
+				sh.CloseSettings()
+				sh.OpenDeclarativePane()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Approvals Panel", "审批面板"),
+		sh.st("Open L2/L3 governance & worktree approval queue.", "打开 L2/L3 治理与工作树变更审批队列。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Open Approvals", "打开审批"), false, func() {
+				sh.CloseSettings()
+				sh.OpenApprovalsPane()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Vibe Research Workbench", "科研实验台"),
+		sh.st("Open 10k-row comparison table, native charts & provenance.", "打开万行实验对比表、原生图表与溯源面板。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Open Research", "打开实验台"), false, func() {
+				sh.CloseSettings()
+				sh.OpenResearchWorkbench()
+			})
+		},
+	)
 }
 
 func (sh *Shell) renderSettingsPrivacySection(tokens kit.Tokens) {
-	renderSettingsHeading(tokens, "Privacy & Governance")
+	renderSettingsHeading(tokens, sh.st("Privacy & Governance", "隐私与安全治理"))
 	renderSettingsRow(
 		tokens,
-		"Local-only telemetry",
-		"NeoWarp ADE never uploads telemetry or shell history; crash reports stay local.",
+		sh.st("Local-only telemetry", "仅本地运行（零遥测）"),
+		sh.st(
+			"NeoWarp ADE never uploads telemetry or shell history; crash reports stay local.",
+			"NeoWarp ADE 永不上传遥测数据或命令历史，崩溃报告仅保存在本地。",
+		),
 		func() {
 			renderSettingsToggle(tokens, "Local-only telemetry", true, nil)
 		},
 	)
 	renderSettingsRow(
 		tokens,
-		"Secret redaction",
-		"Streaming & structured credential redaction enabled for logs and artifacts.",
+		sh.st("Secret redaction", "敏感信息自动脱敏"),
+		sh.st(
+			"Streaming & structured credential redaction enabled for logs and artifacts.",
+			"已为日志与诊断产物启用流式与结构化凭据脱敏。",
+		),
 		func() {
 			renderSettingsToggle(tokens, "Secret redaction", true, nil)
 		},
@@ -733,14 +790,26 @@ func (sh *Shell) renderSettingsPrivacySection(tokens kit.Tokens) {
 }
 
 func (sh *Shell) renderSettingsAboutSection(tokens kit.Tokens) {
-	renderSettingsHeading(tokens, "About NeoWarp ADE")
-	renderSettingsRow(tokens, "Version", sh.cfg.AppVersion, func() {
-		kit.Badge(kit.BadgeProps{Tokens: tokens, Text: "Zero-WebView Native", Tone: kit.BadgeAccent})
+	renderSettingsHeading(tokens, sh.st("About NeoWarp ADE", "关于 NeoWarp ADE"))
+	renderSettingsRow(tokens, sh.st("Version", "版本"), sh.cfg.AppVersion, func() {
+		kit.Badge(kit.BadgeProps{
+			Tokens: tokens,
+			Text:   sh.st("Zero-WebView Native", "零 WebView 原生架构"),
+			Tone:   kit.BadgeAccent,
+		})
 	})
-	renderSettingsRow(tokens, "GUI Framework", "MyGo Native "+MyGoVersion(), func() {
+	renderSettingsRow(tokens, sh.st("GUI Framework", "图形框架"), "MyGo Native "+MyGoVersion(), func() {
 		kit.Badge(kit.BadgeProps{Tokens: tokens, Text: AutomationMode(), Tone: kit.BadgeMuted})
 	})
-	renderSettingsRow(tokens, "License", "GNU AGPL v3 + MIT third-party attributions (Hack, ConPTY, Ghostty VT).", nil)
+	renderSettingsRow(
+		tokens,
+		sh.st("License", "开源许可"),
+		sh.st(
+			"GNU AGPL v3 + MIT third-party attributions (Hack, ConPTY, Ghostty VT).",
+			"GNU AGPL v3 + MIT 第三方许可归属（Hack、ConPTY、Ghostty VT）。",
+		),
+		nil,
+	)
 }
 
 func renderSettingsHeading(tokens kit.Tokens, title string) {
@@ -859,7 +928,7 @@ func renderSettingsToggle(tokens kit.Tokens, label string, on bool, onClick func
 	})
 }
 
-func renderSettingsSlider(tokens kit.Tokens, frac float32) {
+func renderSettingsSlider(tokens kit.Tokens, frac float32, onChange func(float32)) {
 	p := tokens.Palette
 	if frac < 0 {
 		frac = 0
@@ -869,12 +938,24 @@ func renderSettingsSlider(tokens kit.Tokens, frac float32) {
 	}
 	const trackW float32 = 120
 	fillW := max(trackW*frac, 4)
-	ui.Row().Style(
+	row := ui.Row().Label("Window Opacity slider").Style(
 		s.Width(trackW),
 		s.Height(20),
 		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
-	).Children(func() {
+	)
+	if onChange != nil {
+		row.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove && ev.Button == 0 {
+				if ev.Kind == ui.PointerPress {
+					f := min(max(ev.X/trackW, 0), 1)
+					onChange(f)
+				}
+			}
+		})
+	}
+	row.Children(func() {
 		ui.Box().Style(
 			s.Width(fillW),
 			s.Height(3),
@@ -1046,10 +1127,14 @@ func (sh *Shell) renderSettingsChoice(tokens kit.Tokens, label string, selected 
 func (sh *Shell) toggleSyncThemeWithOS() {
 	sh.mu.Lock()
 	sh.settings.SyncThemeWithOS = !sh.settings.SyncThemeWithOS
+	enabled := sh.settings.SyncThemeWithOS
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 	if sh.store != nil {
 		_ = sh.store.Save(context.Background(), settingsCopy)
+	}
+	if enabled {
+		sh.syncThemeToOSNow()
 	}
 	sh.bumpChrome()
 }
@@ -1078,24 +1163,30 @@ func (sh *Shell) toggleShellIntegration() {
 }
 
 func (sh *Shell) adjustWindowOpacity(delta int) {
-	sh.mu.Lock()
+	sh.mu.RLock()
 	cur := sh.settings.WindowOpacity
+	sh.mu.RUnlock()
 	if cur < 50 || cur > 100 {
 		cur = config.DefaultWindowOpacity
 	}
-	cur += delta
-	if cur < 50 {
-		cur = 50
+	sh.setWindowOpacity(cur + delta)
+}
+
+func (sh *Shell) setWindowOpacity(next int) {
+	if next < 50 {
+		next = 50
 	}
-	if cur > 100 {
-		cur = 100
+	if next > 100 {
+		next = 100
 	}
-	sh.settings.WindowOpacity = cur
+	sh.mu.Lock()
+	sh.settings.WindowOpacity = next
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 	if sh.store != nil {
 		_ = sh.store.Save(context.Background(), settingsCopy)
 	}
+	sh.syncWindowAppearance()
 	sh.bumpChrome()
 }
 

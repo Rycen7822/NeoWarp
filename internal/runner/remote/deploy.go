@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
 // Deployment verification errors.
@@ -94,6 +96,7 @@ func (s SSHRemoteExec) Exec(
 		bin = "ssh"
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
+	procutil.HideWindow(cmd)
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 )
 
@@ -129,6 +130,7 @@ func (l *StdioLauncher) Start(ctx context.Context, lang string, ws workspace.Wor
 	}
 
 	cmd := exec.Command(spec.Command, spec.Args...)
+	procutil.HideWindow(cmd)
 	if spec.WorkDir != "" {
 		cmd.Dir = spec.WorkDir
 	}

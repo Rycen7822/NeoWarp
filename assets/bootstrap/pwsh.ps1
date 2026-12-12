@@ -90,7 +90,7 @@ function global:__NeoWarpWriteBlockHeader {
     if (-not [string]::IsNullOrWhiteSpace($meta)) {
         [Console]::Write("$esc[2m$meta$esc[0m`r`n")
     }
-    [Console]::Write("$esc[1m$cmdText$esc[0m`r`n`r`n")
+    [Console]::Write("$esc[1m$cmdText$esc[0m`r`n")
 }
 
 function global:__NeoWarpReadLineSilent {

@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/broker"
 )
 
@@ -88,6 +89,7 @@ func (r execCommandRunner) Run(
 	}
 
 	cmd := exec.CommandContext(ctx, name, args...)
+	procutil.HideWindow(cmd)
 	if isWSLExecutable(name) {
 		cmd.Env = append(os.Environ(), "WSL_UTF8=1")
 	}

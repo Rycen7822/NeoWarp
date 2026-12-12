@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
 // Transport runtime errors.
@@ -433,6 +435,7 @@ func (p *execSSHProcess) Kill() error {
 
 func (execSSHLauncher) Start(ctx context.Context, binary string, args []string) (SSHProcess, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
+	procutil.HideWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

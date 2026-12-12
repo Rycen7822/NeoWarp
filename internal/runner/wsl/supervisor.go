@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
@@ -135,6 +136,7 @@ func (l WSLLauncher) Launch(ctx context.Context, distro, runnerPath string) (Pro
 		exe = "wsl.exe"
 	}
 	cmd := exec.Command(exe, "--distribution", distro, "--exec", runnerPath, "-serve")
+	procutil.HideWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -128,11 +129,28 @@ func TestWarpInputDockSubmitHistoryCompletionAndRemount(t *testing.T) {
 		t.Fatalf("completeCommandPath = (%q, %v), want CJK dir", completed, ok)
 	}
 
-	// InputModeShell hides the dock; switching back to Warp restores it.
+	// InputModeShell hides the dock and lets terminal paste pass through;
+	// InputModeWarp intercepts terminal paste (keyed by session ID) into the bottom Warp editor.
+	ed.Buffer.Set("")
+	sessID := paneID
+	if sess := ws.SessionForPane(paneID); sess != nil {
+		sessID = sess.ID()
+	}
+	pasteData := transfer.New(transfer.NewItem(transfer.Bytes(transfer.Text, []byte("echo pasted\r\n"))))
+	if !ws.handleTerminalPaste(sessID, pasteData) {
+		t.Fatal("handleTerminalPaste in Warp mode should intercept paste into editor")
+	}
+	tt.Frame()
+	if got := ed.Buffer.String(); got != "echo pasted" {
+		t.Fatalf("editor buffer after Warp terminal paste = %q, want %q", got, "echo pasted")
+	}
 	ws.SetInputMode(config.InputModeShell)
 	tt.Frame()
 	if tt.HasText("Warp input " + paneID) {
 		t.Fatal("Warp input dock must hide in InputModeShell")
+	}
+	if ws.handleTerminalPaste(sessID, pasteData) {
+		t.Fatal("handleTerminalPaste in Shell mode must pass through to PTY")
 	}
 	ws.SetInputMode(config.InputModeWarp)
 	tt.Frame()

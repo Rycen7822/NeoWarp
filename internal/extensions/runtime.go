@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
 const (
@@ -547,6 +549,7 @@ func (m *RuntimeManager) probeNodeVersion(ctx context.Context, binPath string) (
 	defer cancel()
 
 	cmd := exec.CommandContext(probeCtx, binPath, "--version")
+	procutil.HideWindow(cmd)
 	cmd.Env = BuildCleanNodeEnv(os.Environ(), nil)
 	out, err := cmd.Output()
 	if err != nil {

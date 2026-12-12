@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 )
 
@@ -1219,6 +1220,7 @@ func detectGitCommonDir(ctx context.Context, repoRoot string) (string, error) {
 
 func runGitRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	procutil.HideWindow(cmd)
 	cmd.Dir = dir
 	cmd.Env = sanitizedGitEnv(os.Environ())
 	var stdout, stderr bytes.Buffer

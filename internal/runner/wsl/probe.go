@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 )
 
@@ -25,6 +26,7 @@ type execCommandRunner struct{}
 
 func (execCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	procutil.HideWindow(cmd)
 	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

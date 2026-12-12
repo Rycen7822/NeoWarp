@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
 // Deployment errors.
@@ -74,6 +76,7 @@ func (execDeployExecutor) ExecWithStdin(
 	stdin io.Reader,
 ) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	procutil.HideWindow(cmd)
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

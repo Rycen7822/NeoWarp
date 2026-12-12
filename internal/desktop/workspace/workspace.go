@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -67,6 +68,8 @@ type Config struct {
 	TerminalFont mygoterm.Font
 	// UIFont overrides the UI font used for split headers and menus.
 	UIFont config.FontSpec
+	// Locale controls UI strings inside split pane menus.
+	Locale config.Locale
 	// NoBlink disables default cursor blinking unless requested by programs.
 	NoBlink bool
 }
@@ -90,6 +93,7 @@ type Workspace struct {
 	termTheme     *mygoterm.Theme
 	termFont      mygoterm.Font
 	uiFont        config.FontSpec
+	locale        config.Locale
 	showIndicator bool
 
 	splitMu      sync.Mutex
@@ -134,6 +138,7 @@ func New(cfg Config) *Workspace {
 		termTheme:     BuildTerminalTheme(pal),
 		termFont:      cfg.TerminalFont,
 		uiFont:        cfg.UIFont,
+		locale:        cfg.Locale,
 		showIndicator: showInd,
 		splitSignals:  make(map[string]*ui.Signal[float32]),
 		focusFns:      make(map[string]func()),
@@ -336,6 +341,21 @@ func (w *Workspace) SetUIFont(font config.FontSpec) {
 	w.uiFont = font
 	w.mu.Unlock()
 	w.bumpTree()
+}
+
+// SetLocale updates the display locale used by split pane popover menus.
+func (w *Workspace) SetLocale(loc config.Locale) {
+	w.mu.Lock()
+	w.locale = loc
+	w.mu.Unlock()
+	w.bumpTree()
+}
+
+func (w *Workspace) isZhCN() bool {
+	w.mu.RLock()
+	loc := w.locale
+	w.mu.RUnlock()
+	return loc == config.LocaleZhCN
 }
 
 // SetPaneGitInfo updates the Git branch and diff stats chips for paneID.
@@ -582,6 +602,9 @@ func (w *Workspace) createSession(
 		},
 		OnExit: func(code int) {
 			w.mgr.HandleProcessExit(sid, code)
+		},
+		OnPaste: func(d transfer.Data) bool {
+			return w.handleTerminalPaste(sid, d)
 		},
 	}
 	if w.cfg.OnKey != nil {

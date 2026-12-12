@@ -11,6 +11,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 )
 
@@ -232,6 +233,7 @@ func execLocal(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, req.Argv[0], req.Argv[1:]...)
+	procutil.HideWindow(cmd)
 	cmd.Dir = req.Root
 	if len(req.Env) > 0 {
 		cmd.Env = append(os.Environ(), req.Env...)

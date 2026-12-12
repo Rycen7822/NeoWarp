@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -499,6 +500,16 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		}
 
 	case ui.KeyC:
+		if ev.Mods == (ui.Ctrl | ui.Shift) {
+			if sel := st.ed.SelectedText(); sel != "" {
+				if w.cfg.OnCopyPath != nil {
+					w.cfg.OnCopyPath(sel)
+				} else if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
+					b.ctx.Clipboard().SetText(sel)
+				}
+			}
+			return true
+		}
 		if ev.Mods == ui.Ctrl {
 			if st.ed.SelectedText() != "" {
 				return false // let editor copy selected text
@@ -542,10 +553,75 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 			return true
 		}
 
+	case ui.KeyV:
+		if ev.Mods == (ui.Ctrl | ui.Shift) {
+			if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
+				if txt := normalizePastedCommand(b.ctx.Clipboard().Text()); txt != "" {
+					st.ed.Insert(txt)
+					st.syncLineCount()
+				}
+			}
+			return true
+		}
+
 	case ui.KeyBackspace, ui.KeyDelete:
 		w.postUI(st.syncLineCount)
 	}
 	return false
+}
+
+func (w *Workspace) paneIDForSessionOrPane(id string) string {
+	if id == "" {
+		return ""
+	}
+	for _, tab := range w.mgr.Tabs() {
+		found := ""
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			if found != "" {
+				return
+			}
+			if leaf.ID == id || leaf.SessionID == id {
+				found = leaf.ID
+			}
+		})
+		if found != "" {
+			return found
+		}
+	}
+	return id
+}
+
+func (w *Workspace) handleTerminalPaste(paneOrSessionID string, d transfer.Data) bool {
+	paneID := w.paneIDForSessionOrPane(paneOrSessionID)
+	st := w.inputStateFor(paneID)
+	if !w.isWarpDockVisiblePeek(st) {
+		return false
+	}
+	raw, err := d.Read(transfer.Text)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	text := normalizePastedCommand(string(raw))
+	if text == "" {
+		return false
+	}
+	w.postUI(func() {
+		if !w.isWarpDockVisiblePeek(st) || st.ed == nil {
+			return
+		}
+		st.ed.Insert(text)
+		st.syncLineCount()
+		if st.focusInput != nil {
+			st.focusInput()
+		}
+	})
+	return true
+}
+
+func normalizePastedCommand(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	return strings.TrimRight(text, "\n")
 }
 
 func (w *Workspace) isWarpDockVisible(st *paneInputState) bool {
@@ -659,6 +735,11 @@ func (w *Workspace) renderWarpInputDock(
 					st.focusInput = func() { edView.Focus() }
 					if w.activePaneID() == paneID {
 						edView.Focus()
+						w.postUI(func() {
+							if w.activePaneID() == paneID && st.focusInput != nil {
+								st.focusInput()
+							}
+						})
 					}
 					ui.OnCleanup(func() {
 						st.focusInput = nil
@@ -873,32 +954,44 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 			s.BorderWidth(sep),
 			s.BorderColor(ToStyleColor(pal.Outline)),
 		).Children(func() {
-			renderPaneMenuItem(pal, uf, ctrlRad, "Split Right", func() {
+			splitRightLabel := "Split Right"
+			splitDownLabel := "Split Down"
+			clearLabel := "Clear Terminal"
+			copyDirLabel := "Copy Working Directory"
+			closeLabel := "Close Pane"
+			if w.isZhCN() {
+				splitRightLabel = "向右分屏"
+				splitDownLabel = "向下分屏"
+				clearLabel = "清空终端"
+				copyDirLabel = "复制工作目录"
+				closeLabel = "关闭窗格"
+			}
+			renderPaneMenuItem(pal, uf, ctrlRad, splitRightLabel, func() {
 				st.menuOpen.Set(false)
 				if w.cfg.OnSplitPane != nil {
 					w.cfg.OnSplitPane(paneID, terminal.SplitHorizontal)
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, "Split Down", func() {
+			renderPaneMenuItem(pal, uf, ctrlRad, splitDownLabel, func() {
 				st.menuOpen.Set(false)
 				if w.cfg.OnSplitPane != nil {
 					w.cfg.OnSplitPane(paneID, terminal.SplitVertical)
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, "Clear Terminal", func() {
+			renderPaneMenuItem(pal, uf, ctrlRad, clearLabel, func() {
 				st.menuOpen.Set(false)
 				if term := w.TerminalForPane(paneID); term != nil {
 					term.ClearScreen()
 					term.ClearScrollback()
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, "Copy Working Directory", func() {
+			renderPaneMenuItem(pal, uf, ctrlRad, copyDirLabel, func() {
 				st.menuOpen.Set(false)
 				if w.cfg.OnCopyPath != nil {
 					w.cfg.OnCopyPath(w.livePaneCWD(paneID))
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, "Close Pane", func() {
+			renderPaneMenuItem(pal, uf, ctrlRad, closeLabel, func() {
 				st.menuOpen.Set(false)
 				_ = w.ClosePane(paneID)
 			})

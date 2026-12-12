@@ -377,8 +377,8 @@ func CommandPalette(props CommandPaletteProps) {
 
 	ui.DialogBase(state.Open, func(backdrop, panel ui.Element) {
 		modalWidth := float32(r.WindowMinWidth + r.PanelHeaderHeight*2)
-		listHeight := float32(r.PanelHeaderHeight) * 8
 		rowHeight := float32(r.PanelHeaderHeight + r.ControlRadius*2)
+		listHeight := rowHeight * 6
 		topOffset := float32(r.TitleBarHeight) * 2
 
 		backdrop.Style(
