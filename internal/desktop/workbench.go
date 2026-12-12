@@ -11,6 +11,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/projects"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/review"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/toolbelt"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
@@ -35,10 +36,14 @@ const (
 	LeftProjects LeftPane = "projects"
 )
 
-// Additional P1b right-hand workbench inspector panes alongside PaneEditor/PaneDiff.
+// Additional P1b right-hand workbench inspector panes alongside PaneEditor/PaneDiff,
+// plus on-demand ADE panes (Declarative, Approvals, Research).
 const (
-	PanePreview InspectorPane = "preview"
-	PaneReview  InspectorPane = "review"
+	PanePreview     InspectorPane = "preview"
+	PaneReview      InspectorPane = "review"
+	PaneDeclarative InspectorPane = "declarative"
+	PaneApprovals   InspectorPane = "approvals"
+	PaneResearch    InspectorPane = "research"
 )
 
 // workbench owns the P1b 3-pane desktop workbench services and panel states.
@@ -54,6 +59,7 @@ type workbench struct {
 	wslSup     *wslrunner.Supervisor
 
 	ptyMgr *ptyrunner.Manager
+	ade    *ADEHost
 
 	leftSidebar *kit.SidebarState
 	leftPane    *ui.Signal[LeftPane]
@@ -68,7 +74,7 @@ type workbench struct {
 	onCopyText     func(string) error
 }
 
-func (sh *Shell) initWorkbench(ctx context.Context) {
+func (sh *Shell) initWorkbench(ctx context.Context) error {
 	host := workspace.Host{Kind: workspace.HostLocal, ID: "local"}
 	mapper, err := wspath.NewMapper(host)
 	if err != nil {
@@ -145,10 +151,31 @@ func (sh *Shell) initWorkbench(ctx context.Context) {
 		OnOpenExternal: wb.onExternalOpen,
 	})
 	wb.reviewState = review.NewPanelState(repoRoot, tokens, wsgit.DefaultSizeLimits())
+	adeHost, adeErr := NewADEHost(ADEHostConfig{
+		DataDir:                sh.cfg.DataDir,
+		WorkspaceRoot:          repoRoot,
+		Tokens:                 tokens,
+		ExtensionHostOptions:   sh.cfg.ExtensionHostOptions,
+		PluginDiscoveryRoots:   sh.cfg.PluginDiscoveryRoots,
+		DeclarativeCallbacks:   sh.cfg.DeclarativeCallbacks,
+		PolicyEngine:           sh.cfg.PolicyEngine,
+		ResearchArtifactLimits: sh.cfg.ResearchArtifactLimits,
+		PDFLimits:              sh.cfg.PDFLimits,
+		PDFNativeViewer:        sh.cfg.PDFNativeViewer,
+		PDFSystemLauncher:      sh.cfg.PDFSystemLauncher,
+		DaemonDialer:           sh.cfg.DaemonDialer,
+		DaemonClientConfig:     sh.cfg.DaemonClientConfig,
+		OnCopy:                 wb.onCopyText,
+	})
+	if adeErr != nil {
+		return adeErr
+	}
+	wb.ade = adeHost
 	if repoRoot != "" {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}
 	sh.wb = wb
+	return nil
 }
 
 func (sh *Shell) closeWorkbench() {
@@ -169,6 +196,9 @@ func (sh *Shell) closeWorkbench() {
 	}
 	if sh.wb.ptyMgr != nil {
 		_ = sh.wb.ptyMgr.Close()
+	}
+	if sh.wb.ade != nil {
+		_ = sh.wb.ade.Close(context.Background())
 	}
 }
 
@@ -247,6 +277,77 @@ func (sh *Shell) PreviewState() *preview.PanelState { return sh.wb.previewState 
 // ReviewState returns the right-hand Dual-View Git Review panel state.
 func (sh *Shell) ReviewState() *review.PanelState { return sh.wb.reviewState }
 
+// ADE returns the on-demand desktop ADE module host (zero startup overhead).
+func (sh *Shell) ADE() *ADEHost {
+	if sh.wb == nil {
+		return nil
+	}
+	return sh.wb.ade
+}
+
+// ADEDiagnostics returns a live, side-effect-free snapshot of optional ADE
+// module processes, runtime refs, timers, and active surfaces.
+func (sh *Shell) ADEDiagnostics() ADEDiagnostics {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return ADEDiagnostics{BasicModeClean: true}
+	}
+	return sh.wb.ade.Diagnostics()
+}
+
+// DeactivateAllOptional tears down all active optional ADE modules and returns
+// the desktop shell cleanly to its zero-overhead basic terminal baseline.
+func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return nil
+	}
+	err := sh.wb.ade.DeactivateAllOptional(ctx)
+	switch sh.inspector.Peek() {
+	case PaneDeclarative, PaneApprovals, PaneResearch:
+		sh.inspector.Set(PaneEditor)
+	}
+	sh.bumpChrome()
+	return err
+}
+
+// OpenResearchWorkbench lazily opens the Vibe Research Workbench and selects
+// the right-hand Research inspector pane.
+func (sh *Shell) OpenResearchWorkbench() *research.WorkbenchState {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return nil
+	}
+	rwb := sh.wb.ade.OpenResearchWorkbench()
+	sh.inspector.Set(PaneResearch)
+	if sh.mode.Peek() != ModeSplit {
+		sh.mode.Set(ModeSplit)
+	}
+	return rwb
+}
+
+// OpenDeclarativePane activates the right-hand Declarative Views pane.
+func (sh *Shell) OpenDeclarativePane() *DeclarativeHost {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return nil
+	}
+	dh := sh.wb.ade.DeclarativeHost()
+	sh.inspector.Set(PaneDeclarative)
+	if sh.mode.Peek() != ModeSplit {
+		sh.mode.Set(ModeSplit)
+	}
+	return dh
+}
+
+// OpenApprovalsPane activates the right-hand L2/L3 Approvals Panel pane.
+func (sh *Shell) OpenApprovalsPane() {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	_ = sh.wb.ade.SyncApprovals()
+	sh.inspector.Set(PaneApprovals)
+	if sh.mode.Peek() != ModeSplit {
+		sh.mode.Set(ModeSplit)
+	}
+}
+
 // SetWorkspaceRoot updates the workspace root for Files tree, Git Review, and
 // LSP capability annotation (annotation-only; never auto-starts LSP servers).
 func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
@@ -259,6 +360,9 @@ func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 	tokens := sh.tokens
 	sh.mu.RUnlock()
 	sh.wb.reviewState = review.NewPanelState(clean, tokens, wsgit.DefaultSizeLimits())
+	if sh.wb.ade != nil {
+		sh.wb.ade.SetWorkspaceRoot(clean)
+	}
 	if err := sh.wb.filesModel.SetRoot(ctx, clean); err != nil {
 		return err
 	}
@@ -529,6 +633,33 @@ func (sh *Shell) renderReviewPane() {
 		OnClose: func() {
 			sh.SetMode(ModeTerminal)
 		},
+	})
+}
+
+func (sh *Shell) renderDeclarativePane() {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	sh.wb.ade.DeclarativeHost().View(func() {
+		sh.SetMode(ModeTerminal)
+	})
+}
+
+func (sh *Shell) renderApprovalsPane(tokens kit.Tokens) {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	sh.wb.ade.RenderApprovalsPanel(tokens, "operator")
+}
+
+func (sh *Shell) renderResearchPane() {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	rwb := sh.wb.ade.OpenResearchWorkbench()
+	research.Panel(research.PanelProps{
+		State: rwb,
+		Label: "Vibe Research Workbench",
 	})
 }
 

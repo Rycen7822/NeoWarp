@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -36,10 +37,26 @@ func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfi
 	if *checkOnly {
 		settings := config.DefaultSettings()
 		resolved, _, _ := desktop.ResolveTheme(settings.Theme)
+		adeHost, err := desktop.NewADEHost(desktop.ADEHostConfig{DataDir: *dataDir})
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "neowarp: init ade host: %v\n", err)
+			return 1
+		}
+		adeDiag := adeHost.Diagnostics()
+		_ = adeHost.Close(context.Background())
+		if !adeDiag.BasicModeClean || adeDiag.OptionalProcesses != 0 {
+			_, _ = fmt.Fprintf(
+				stderr,
+				"neowarp: basic terminal mode violated (clean=%v optional_procs=%d)\n",
+				adeDiag.BasicModeClean, adeDiag.OptionalProcesses,
+			)
+			return 1
+		}
 		_, _ = fmt.Fprintf(
 			stdout,
 			"neowarp %s mygo=%s webview=false automation=%s titlebar=%d "+
-				"scrollback=%d imagelimit=%d theme=%s locale=%s workbench=3pane\n",
+				"scrollback=%d imagelimit=%d theme=%s locale=%s workbench=3pane "+
+				"ade_optional_procs=%d\n",
 			version,
 			desktop.MyGoVersion(),
 			desktop.AutomationMode(),
@@ -48,6 +65,7 @@ func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfi
 			desktop.DefaultTerminalImageLimit,
 			resolved.ID(),
 			settings.Locale,
+			adeDiag.OptionalProcesses,
 		)
 		return 0
 	}

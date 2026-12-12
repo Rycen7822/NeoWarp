@@ -45,6 +45,7 @@ func TestRunVersionAndCheckFlags(t *testing.T) {
 			"theme=windows_terminal_campbell",
 			"locale=en",
 			"workbench=3pane",
+			"ade_optional_procs=0",
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("check output %q missing %q", got, want)

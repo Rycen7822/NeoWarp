@@ -1,0 +1,1011 @@
+package desktop
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/pdf"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
+	"github.com/Rycen7822/NeoWarp/internal/extensions"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
+	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
+	"github.com/egoist/mygo/ui"
+)
+
+const adeTestPluginJS = `const JSONRPC = "2.0";
+function writeFrame(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\n");
+}
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\n")) !== -1) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const req = JSON.parse(line);
+    const reply = (result) => writeFrame({ jsonrpc: JSONRPC, id: req.id, result });
+    if (req.method === "plugin.initialize") {
+      reply({ ok: true, pid: process.pid });
+    } else if (req.method === "plugin.activate") {
+      reply({ activated: true, pid: process.pid });
+    } else if (req.method === "plugin.deactivate") {
+      reply({ deactivated: true });
+    } else if (req.method === "plugin.command.invoke") {
+      reply({ ok: true, pid: process.pid, command: req.params?.command ?? "" });
+    } else {
+      writeFrame({ jsonrpc: JSONRPC, id: req.id, error: { code: -32601, message: "unknown" } });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`
+
+func writeADETestPlugin(t *testing.T, dir, pluginID string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir plugin dir: %v", err)
+	}
+	manifest := fmt.Sprintf(`{
+		"id": %q,
+		"version": "1.0.0",
+		"apiVersion": "1",
+		"runtime": "node",
+		"entry": "plugin.mjs",
+		"activation": ["onCommand:ade.ping"],
+		"capabilities": ["workspace.read"],
+		"lifecycle": {
+			"group": "ade-test",
+			"idleTimeoutMs": 5000,
+			"isolation": "dedicated"
+		},
+		"limits": {
+			"concurrentRequests": 4,
+			"queueBytes": 65536
+		}
+	}`, pluginID)
+	if err := os.WriteFile(filepath.Join(dir, extensions.ManifestFileName), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.mjs"), []byte(adeTestPluginJS), 0o644); err != nil {
+		t.Fatalf("write plugin.mjs: %v", err)
+	}
+}
+
+func buildTestPDF(title, author string, pageTexts []string) ([]byte, string) {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+	kids := make([]string, len(pageTexts))
+	for i := range pageTexts {
+		kids[i] = fmt.Sprintf("%d 0 R", 3+i*2)
+	}
+	buf.WriteString(fmt.Sprintf(
+		"2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n",
+		strings.Join(kids, " "), len(pageTexts),
+	))
+
+	objNum := 3
+	for _, txt := range pageTexts {
+		contentObj := objNum + 1
+		buf.WriteString(fmt.Sprintf(
+			"%d 0 obj\n<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>\nendobj\n",
+			objNum, contentObj,
+		))
+		rawStream := []byte(fmt.Sprintf("BT /F1 12 Tf (%s) Tj ET", txt))
+		var zbuf bytes.Buffer
+		zw := zlib.NewWriter(&zbuf)
+		_, _ = zw.Write(rawStream)
+		_ = zw.Close()
+		comp := zbuf.Bytes()
+		buf.WriteString(fmt.Sprintf(
+			"%d 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n",
+			contentObj, len(comp),
+		))
+		buf.Write(comp)
+		buf.WriteString("\nendstream\nendobj\n")
+		objNum += 2
+	}
+
+	buf.WriteString(fmt.Sprintf(
+		"%d 0 obj\n<< /Title (%s) /Author (%s) /Creator (NeoWarpADETest) >>\nendobj\n",
+		objNum, title, author,
+	))
+	buf.WriteString("%%EOF\n")
+	raw := buf.Bytes()
+	sum := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(sum[:])
+}
+
+func TestNoHardcodedRGBOrWebViewInADEHost(t *testing.T) {
+	data, err := os.ReadFile("ade_host.go")
+	if err != nil {
+		t.Fatalf("read ade_host.go: %v", err)
+	}
+	src := string(data)
+	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{3,8}\b`)
+	if m := hexRe.FindString(src); m != "" {
+		t.Fatalf("ade_host.go contains hardcoded hex color literal %q", m)
+	}
+	for _, forbidden := range []string{".Hex(", "s.RGB(", "style.RGB(", "s.RGBA(", "style.RGBA(", "theme.RGB("} {
+		if strings.Contains(src, forbidden) {
+			t.Fatalf("ade_host.go contains forbidden color constructor %q", forbidden)
+		}
+	}
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "ade_host.go", data, 0)
+	if err != nil {
+		t.Fatalf("parse ade_host.go: %v", err)
+	}
+	for _, imp := range file.Imports {
+		p := strings.Trim(imp.Path.Value, `"`)
+		if strings.Contains(strings.ToLower(p), "webview") || strings.Contains(strings.ToLower(p), "webkit") {
+			t.Fatalf("ade_host.go imports forbidden webview package %q", p)
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if sel.Sel.Name == "WebView" || sel.Sel.Name == "NewWebView" {
+				t.Fatalf("ade_host.go references forbidden selector .%s", sel.Sel.Name)
+			}
+		}
+		return true
+	})
+}
+
+func TestBasicTerminalStartupZeroOverhead(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	pluginRoot := t.TempDir()
+	writeADETestPlugin(t, filepath.Join(pluginRoot, "demo-plugin"), "thirdparty.ade.zero")
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		PluginDiscoveryRoots: []extensions.DiscoveryRoot{
+			{Path: pluginRoot, Origin: extensions.OriginThirdParty},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	// Render basic terminal shell frame to ensure rendering does not trigger any optional module.
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+	assertReactiveClean(t, tt)
+
+	ade := sh.ADE()
+	if ade == nil {
+		t.Fatal("Shell.ADE() returned nil")
+	}
+
+	diag := sh.ADEDiagnostics()
+	if !diag.BasicModeClean {
+		t.Fatalf("expected BasicModeClean=true in basic terminal mode, got %+v", diag)
+	}
+	if diag.RegisteredPlugins != 1 {
+		t.Fatalf("RegisteredPlugins = %d, want 1 (manifest discovery only)", diag.RegisteredPlugins)
+	}
+	if diag.OptionalProcesses != 0 || diag.LiveNodeProcesses != 0 {
+		t.Fatalf("expected 0 optional/node procs at startup, got optional=%d node=%d",
+			diag.OptionalProcesses, diag.LiveNodeProcesses)
+	}
+	if ade.ExtensionHost().SpawnCount() != 0 {
+		t.Fatalf("ExtensionHost.SpawnCount() = %d, want 0 in basic mode", ade.ExtensionHost().SpawnCount())
+	}
+	if diag.ActiveRuntimeRefs != 0 || diag.ActiveTimers != 0 {
+		t.Fatalf("expected ActiveRuntimeRefs=0 ActiveTimers=0, got refs=%d timers=%d",
+			diag.ActiveRuntimeRefs, diag.ActiveTimers)
+	}
+	if diag.SQLiteConnections != 0 || diag.PythonKernels != 0 ||
+		diag.BrowserWorkers != 0 || diag.ResearchGoroutines != 0 {
+		t.Fatalf("expected zero heavy subsystems in basic mode, got %+v", diag)
+	}
+	if diag.ResearchActive || ade.ResearchWorkbench() != nil {
+		t.Fatal("ResearchWorkbench must remain nil/inactive in basic terminal mode")
+	}
+	if diag.PDFActive || ade.PDFService() != nil {
+		t.Fatal("PDFService must remain nil/inactive in basic terminal mode")
+	}
+	if diag.DaemonConnected || ade.DaemonClient() != nil {
+		t.Fatal("Daemon IPC client must remain nil/disconnected in basic terminal mode")
+	}
+	if diag.DeclarativeStreams != 0 {
+		t.Fatalf("DeclarativeStreams = %d, want 0", diag.DeclarativeStreams)
+	}
+}
+
+func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("local node binary required for live ADE plugin activation test: %v", err)
+	}
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	pluginDir := filepath.Join(t.TempDir(), "live-plugin")
+	const pluginID = "thirdparty.ade.live"
+	writeADETestPlugin(t, pluginDir, pluginID)
+
+	// Prepare a local PDF fixture inside workspaceRoot.
+	pdfBytes, pdfDigest := buildTestPDF(
+		"NeoWarp ADE Evaluation",
+		"NeoWarp Team",
+		[]string{"Page One Introduction", "Page Two Native Vector Charts", "Page Three Teardown"},
+	)
+	pdfRel := filepath.Join("docs", "report.pdf")
+	pdfAbs := filepath.Join(wsDir, pdfRel)
+	if err := os.MkdirAll(filepath.Dir(pdfAbs), 0o755); err != nil {
+		t.Fatalf("mkdir docs: %v", err)
+	}
+	if err := os.WriteFile(pdfAbs, pdfBytes, 0o600); err != nil {
+		t.Fatalf("write pdf: %v", err)
+	}
+
+	var pdfViewerCalled bool
+	var pdfViewerTitle string
+	var pdfLaunchedSpec pdf.SystemOpenSpec
+
+	rtMgr, err := extensions.NewRuntimeManager(extensions.RuntimeManagerOptions{
+		AllowSystemNode: true,
+		SystemNodePath:  nodeBin,
+	})
+	if err != nil {
+		t.Fatalf("NewRuntimeManager: %v", err)
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeSplit,
+		ExtensionHostOptions: extensions.HostOptions{
+			Runtime: rtMgr,
+		},
+		PDFNativeViewer: func(
+			_ context.Context,
+			insp *pdf.Inspection,
+			excerpt researchv1.PDFExcerptResult,
+		) error {
+			pdfViewerCalled = true
+			pdfViewerTitle = insp.Metadata.Title
+			if excerpt.TotalPages != 3 {
+				t.Errorf("PDF viewer TotalPages = %d, want 3", excerpt.TotalPages)
+			}
+			return nil
+		},
+		PDFSystemLauncher: func(_ context.Context, spec pdf.SystemOpenSpec) error {
+			pdfLaunchedSpec = spec
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ade := sh.ADE()
+	tt := ui.NewTester(sh.View, 1440, 860)
+	tt.Frame()
+
+	// Verify baseline before any activation.
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean || d.OptionalProcesses != 0 {
+		t.Fatalf("expected clean baseline before activation, got %+v", d)
+	}
+
+	// (a) P4 native Chart rendered through P2 DeclarativeHost (0 WebView, 0 hardcoded RGB).
+	dh := sh.OpenDeclarativePane()
+	if dh.Registry().ChartRenderer() == nil {
+		t.Fatal("DeclarativeHost must register the P4 native ChartRenderer hook")
+	}
+	chartPayload, err := json.Marshal(viewsv1.ChartSpec{
+		Type:  viewsv1.ChartLine,
+		Title: "Training Loss vs Step",
+		XAxis: viewsv1.AxisSpec{Label: "Step"},
+		YAxis: viewsv1.AxisSpec{Label: "Loss", Unit: "nats"},
+		Series: []viewsv1.ChartSeries{{
+			Name:  "run-001",
+			RunID: "run-001",
+			Points: []viewsv1.ChartPoint{
+				{X: 0, Y: 2.4},
+				{X: 100, Y: 1.3},
+				{X: 200, Y: 0.72},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal ChartSpec: %v", err)
+	}
+	if err := dh.ApplyEnvelope(viewsv1.ViewEnvelope{
+		APIVersion: viewsv1.APIVersion,
+		ViewID:     "ade-chart-1",
+		Kind:       viewsv1.KindChart,
+		Title:      "Metrics Chart",
+		Revision:   1,
+		Payload:    chartPayload,
+	}); err != nil {
+		t.Fatalf("ApplyEnvelope(KindChart): %v", err)
+	}
+	tt.Frame()
+	if dh.NativeChartRenderCount() == 0 {
+		t.Fatal("expected P4 native chart renderer hook to render inside DeclarativeHost")
+	}
+	layout, layoutErr := dh.ChartState().Layout()
+	if layoutErr != nil {
+		t.Fatalf("native ChartState.Layout error: %v", layoutErr)
+	}
+	if len(layout.Lines) != 1 || len(layout.HitTargets) != 3 {
+		t.Fatalf("unexpected P4 chart layout: lines=%d hitTargets=%d", len(layout.Lines), len(layout.HitTargets))
+	}
+
+	// Also attach a live Markdown stream so we verify ClearStreams() resets it on teardown.
+	mdPayload, _ := json.Marshal(viewsv1.MarkdownSpec{
+		Content:  "# Live Report\n",
+		StreamID: "stream-ade-1",
+	})
+	if err := dh.ApplyEnvelope(viewsv1.ViewEnvelope{
+		APIVersion: viewsv1.APIVersion,
+		ViewID:     "ade-md-1",
+		Kind:       viewsv1.KindMarkdown,
+		Title:      "Streaming Report",
+		Revision:   1,
+		Payload:    mdPayload,
+	}); err != nil {
+		t.Fatalf("ApplyEnvelope(KindMarkdown): %v", err)
+	}
+	if err := dh.AppendStreamChunk(viewsv1.StreamChunk{
+		StreamID: "stream-ade-1",
+		Kind:     viewsv1.StreamKindMarkdown,
+		ChunkSeq: 0,
+		Data:     "Incremental token output.\n",
+	}); err != nil {
+		t.Fatalf("AppendStreamChunk: %v", err)
+	}
+	tt.Frame()
+	if d := sh.ADEDiagnostics(); d.DeclarativeStreams != 1 {
+		t.Fatalf("DeclarativeStreams = %d, want 1", d.DeclarativeStreams)
+	}
+
+	// (b) Approvals Panel Approve / Deny flow bound to policy.Engine.
+	eng, err := ade.PolicyEngine()
+	if err != nil {
+		t.Fatalf("PolicyEngine: %v", err)
+	}
+	decApprove, err := eng.EvaluateWithPreview(ctx, policy.ActionRequest{
+		RequestID:    "req-l2-push",
+		RunID:        "run-ade-1",
+		StepID:       "step-push",
+		Action:       policy.ActionGitPushAutomationBranch,
+		WorktreeRoot: wsDir,
+		PlanDigest:   "plan-v1",
+		PlanMaxLevel: policy.LevelL2,
+		GitOp: &policy.GitOpSpec{
+			Kind:         policy.GitOpPush,
+			WorktreeRoot: wsDir,
+			TargetBranch: "neowarp/ade-test",
+			Remote:       "origin",
+		},
+	}, nil, policy.ApprovalPreview{
+		Summary:        "Push automation branch neowarp/ade-test",
+		CommandPreview: "git push origin neowarp/ade-test",
+	})
+	if err != nil || decApprove.Outcome != policy.DecisionRequireApproval {
+		t.Fatalf("Evaluate L2 push = (%+v, %v), want RequireApproval", decApprove, err)
+	}
+
+	decDeny, err := eng.EvaluateWithPreview(ctx, policy.ActionRequest{
+		RequestID:    "req-l3-merge",
+		RunID:        "run-ade-1",
+		StepID:       "step-merge",
+		Action:       policy.ActionMergePR,
+		WorktreeRoot: wsDir,
+	}, nil, policy.ApprovalPreview{
+		Summary:        "Merge pull request #42",
+		CommandPreview: "gh pr merge 42 --merge",
+	})
+	if err != nil || decDeny.Outcome != policy.DecisionRequireApproval {
+		t.Fatalf("Evaluate L3 merge = (%+v, %v), want RequireApproval", decDeny, err)
+	}
+
+	sh.OpenApprovalsPane()
+	tt.Frame()
+	if got := len(ade.ApprovalsState().Pending.Peek()); got != 2 {
+		t.Fatalf("Approvals pending = %d, want 2", got)
+	}
+
+	// Click Approve on req-l2-push through the live native Approvals Panel UI,
+	// then click Deny on the remaining req-l3-merge item.
+	ade.ApprovalsState().SelectRequest("req-l2-push")
+	tt.Frame()
+	if err := tt.Click("Approve"); err != nil {
+		t.Fatalf("click Approve button in Approvals Panel: %v", err)
+	}
+	tt.Frame()
+	ade.ApprovalsState().SelectRequest("req-l3-merge")
+	tt.Frame()
+	if err := tt.Click("Deny"); err != nil {
+		t.Fatalf("click Deny button in Approvals Panel: %v", err)
+	}
+	tt.Frame()
+	if got := len(eng.PendingApprovals()); got != 0 {
+		t.Fatalf("policy.Engine pending after Approve+Deny = %d, want 0", got)
+	}
+	if got := len(eng.ActiveGrants("run-ade-1")); got != 1 {
+		t.Fatalf("policy.Engine active grants = %d, want 1", got)
+	}
+	if got := len(ade.ApprovalsState().ActiveGrants.Peek()); got != 1 {
+		t.Fatalf("ApprovalsPanel ActiveGrants = %d, want 1", got)
+	}
+
+	// (c) Research Workbench 10k-row lazy activation.
+	rwb := sh.OpenResearchWorkbench()
+	if rwb == nil || !rwb.Active() {
+		t.Fatal("expected ResearchWorkbench active after OpenResearchWorkbench")
+	}
+	if err := rwb.Table.SetColumns([]researchv1.ComparisonColumn{
+		{Key: "loss", Label: "Loss", Kind: researchv1.ColumnMetric, Unit: "nats"},
+		{Key: "acc", Label: "Accuracy", Kind: researchv1.ColumnMetric, Unit: "%"},
+	}); err != nil {
+		t.Fatalf("Research Table.SetColumns: %v", err)
+	}
+	const totalRows = 10000
+	rows := make([]researchv1.ComparisonRow, totalRows)
+	for i := range totalRows {
+		rows[i] = researchv1.ComparisonRow{
+			RowIndex:   i,
+			RunID:      fmt.Sprintf("run-%05d", i),
+			Label:      fmt.Sprintf("exp-%05d", i),
+			Status:     researchv1.RunStatusSucceeded,
+			IsBaseline: i == 0,
+			Cells: map[string]researchv1.MetricCell{
+				"loss": researchv1.NewMetricCell(1.5-float64(i)*0.0001, "nats", nil, true),
+				"acc":  researchv1.NewMetricCell(80.0+float64(i)*0.001, "%", nil, true),
+			},
+		}
+	}
+	rwb.Table.SetRows(rows)
+	rwb.SetSection(research.SectionExperiments)
+	tt.Frame()
+	if got := rwb.Table.TotalRows(); got != totalRows {
+		t.Fatalf("Research Table.TotalRows() = %d, want %d", got, totalRows)
+	}
+	vis := rwb.Table.VisibleRows()
+	if len(vis) == 0 || len(vis) >= 100 {
+		t.Fatalf("expected O(visible_rows) viewport materialization (<100), got %d", len(vis))
+	}
+	if d := sh.ADEDiagnostics(); !d.ResearchActive {
+		t.Fatalf("expected ResearchActive=true, got %+v", d)
+	}
+
+	// (d) PDF safe inspection + explicit system-reader handoff.
+	if ade.PDFService() != nil {
+		t.Fatal("PDFService must remain nil before first PDF inspection")
+	}
+	excerpt, err := ade.ExtractPDFExcerpt(ctx, researchv1.PDFReadRequest{
+		Version:       researchv1.Version1,
+		SchemaVersion: researchv1.SchemaVersion,
+		Mode:          researchv1.PDFModeOnDemandNative,
+		Path:          pdfRel,
+		SHA256:        pdfDigest,
+		PageStart:     2,
+		PageEnd:       3,
+	})
+	if err != nil {
+		t.Fatalf("ExtractPDFExcerpt: %v", err)
+	}
+	if !pdfViewerCalled || pdfViewerTitle != "NeoWarp ADE Evaluation" {
+		t.Fatalf("PDF native viewer hook not invoked cleanly: called=%v title=%q", pdfViewerCalled, pdfViewerTitle)
+	}
+	if !strings.Contains(excerpt.Text, "Page Two Native Vector Charts") {
+		t.Fatalf("unexpected PDF excerpt text: %q", excerpt.Text)
+	}
+	if err := ade.OpenPDFInSystemReader(ctx, researchv1.PDFReadRequest{
+		Version:                   researchv1.Version1,
+		SchemaVersion:             researchv1.SchemaVersion,
+		Mode:                      researchv1.PDFModeSystemReaderLaunch,
+		Path:                      pdfRel,
+		SHA256:                    pdfDigest,
+		RequireExplicitUserAction: false,
+	}); !errors.Is(err, researchv1.ErrInvalidAdapterSpec) && !errors.Is(err, pdf.ErrExplicitActionRequired) {
+		t.Fatalf("expected explicit-action error when RequireExplicitUserAction=false, got %v", err)
+	}
+	if err := ade.OpenPDFInSystemReader(ctx, researchv1.PDFReadRequest{
+		Version:                   researchv1.Version1,
+		SchemaVersion:             researchv1.SchemaVersion,
+		Mode:                      researchv1.PDFModeSystemReaderLaunch,
+		Path:                      pdfRel,
+		SHA256:                    pdfDigest,
+		RequireExplicitUserAction: true,
+	}); err != nil {
+		t.Fatalf("OpenPDFInSystemReader: %v", err)
+	}
+	if pdfLaunchedSpec.Target == "" {
+		t.Fatal("expected PDFSystemLauncher to receive validated target path")
+	}
+	if d := sh.ADEDiagnostics(); !d.PDFActive || d.PDFActiveDocuments != 1 {
+		t.Fatalf("expected PDFActive=true PDFActiveDocuments=1, got %+v", d)
+	}
+
+	// (e) Live local Node plugin activation via ExtensionHost + latency <= 1000ms.
+	if _, err := ade.RegisterPluginDir(pluginDir, extensions.OriginThirdParty); err != nil {
+		t.Fatalf("RegisterPluginDir: %v", err)
+	}
+	if got := ade.ExtensionHost().LiveProcessCount(); got != 0 {
+		t.Fatalf("registering plugin spawned %d Node procs, want 0", got)
+	}
+	actStart := time.Now()
+	if _, err := ade.ActivatePlugin(ctx, pluginID); err != nil {
+		t.Fatalf("ActivatePlugin(%s): %v", pluginID, err)
+	}
+	actLatency := time.Since(actStart)
+	t.Logf("live local Node plugin activation latency: %dms", actLatency.Milliseconds())
+	if actLatency > 1000*time.Millisecond {
+		t.Fatalf("live Node plugin activation latency %v exceeded 1000ms budget", actLatency)
+	}
+	var cmdOut struct {
+		OK      bool   `json:"ok"`
+		PID     int    `json:"pid"`
+		Command string `json:"command"`
+	}
+	if err := ade.ExtensionHost().InvokeCommand(ctx, pluginID, "ade.ping", nil, &cmdOut); err != nil {
+		t.Fatalf("InvokeCommand: %v", err)
+	}
+	if !cmdOut.OK || cmdOut.PID <= 0 || !extensions.IsProcessAlive(cmdOut.PID) {
+		t.Fatalf("unexpected live plugin response: %+v", cmdOut)
+	}
+	if d := sh.ADEDiagnostics(); d.LiveNodeProcesses != 1 || d.OptionalProcesses != 1 || d.ActiveRuntimeRefs != 1 {
+		t.Fatalf("expected 1 live Node proc and 1 runtime ref, got %+v", d)
+	}
+
+	// (f) On-demand neowarpd IPC client connection over real local IPC transport.
+	ipcEp, err := ipc.DefaultEndpoint(dataDir)
+	if err != nil {
+		t.Fatalf("ipc.DefaultEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ipcEp)
+	if err != nil {
+		t.Fatalf("ipc.Listen(%s): %v", ipcEp.Address, err)
+	}
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-test"})
+	srvCtx, srvCancel := context.WithCancel(ctx)
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		_ = srv.Serve(srvCtx, ln)
+	}()
+	defer func() {
+		srvCancel()
+		_ = ln.Close()
+		<-srvDone
+	}()
+
+	client, err := ade.ConnectDaemon(ctx, &ipcEp)
+	if err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	hello, err := client.Hello(ctx, "neowarp-desktop", "1.0.0-test")
+	if err != nil || hello.Server != "neowarpd-test" {
+		t.Fatalf("daemon Hello = (%+v, %v), want server=neowarpd-test", hello, err)
+	}
+	if d := sh.ADEDiagnostics(); !d.DaemonConnected {
+		t.Fatalf("expected DaemonConnected=true, got %+v", d)
+	}
+
+	assertReactiveClean(t, tt)
+
+	// STRICT TEARDOWN / RETURN-TO-BASELINE: DeactivateAllOptional.
+	if err := sh.DeactivateAllOptional(ctx); err != nil {
+		t.Fatalf("DeactivateAllOptional: %v", err)
+	}
+	tt.Frame()
+	assertReactiveClean(t, tt)
+
+	if extensions.IsProcessAlive(cmdOut.PID) {
+		t.Fatalf("Node plugin PID %d is still alive after DeactivateAllOptional", cmdOut.PID)
+	}
+	if got := ade.ExtensionHost().LiveProcessCount(); got != 0 {
+		t.Fatalf("ExtensionHost.LiveProcessCount() = %d after DeactivateAllOptional, want 0", got)
+	}
+
+	after := sh.ADEDiagnostics()
+	if !after.BasicModeClean {
+		t.Fatalf("expected BasicModeClean=true after DeactivateAllOptional, got %+v", after)
+	}
+	if after.OptionalProcesses != 0 || after.LiveNodeProcesses != 0 ||
+		after.ActiveRuntimeRefs != 0 || after.ActiveTimers != 0 {
+		t.Fatalf("expected zero procs/refs/timers after teardown, got %+v", after)
+	}
+	if after.ResearchActive || ade.ResearchWorkbench() != nil {
+		t.Fatalf("expected ResearchActive=false after teardown, got %+v", after)
+	}
+	if after.PDFActive || ade.PDFService() != nil || after.PDFActiveDocuments != 0 {
+		t.Fatalf("expected PDFService closed after teardown, got %+v", after)
+	}
+	if after.DaemonConnected || ade.DaemonClient() != nil {
+		t.Fatalf("expected DaemonConnected=false after teardown, got %+v", after)
+	}
+	if after.DeclarativeStreams != 0 {
+		t.Fatalf("expected DeclarativeStreams=0 after teardown, got %+v", after)
+	}
+}
+
+func TestDeclarativeHostRejectedChartUpdatesLeaveStateUntouched(t *testing.T) {
+	dh := NewDeclarativeHost(kit.Tokens{}, declarative.HostCallbacks{})
+	tt := ui.NewTester(func() {
+		dh.View(nil)
+	}, 960, 640)
+	tt.Frame()
+
+	makeChartPayload := func(title string, pts []viewsv1.ChartPoint) json.RawMessage {
+		raw, err := json.Marshal(viewsv1.ChartSpec{
+			Type:  viewsv1.ChartLine,
+			Title: title,
+			XAxis: viewsv1.AxisSpec{Label: "Step"},
+			YAxis: viewsv1.AxisSpec{Label: "Loss"},
+			Series: []viewsv1.ChartSeries{{
+				Name:   "s1",
+				Points: pts,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("marshal chart: %v", err)
+		}
+		return raw
+	}
+
+	// Apply valid rev 1 then valid patch rev 2.
+	if err := dh.ApplyEnvelope(viewsv1.ViewEnvelope{
+		APIVersion: viewsv1.APIVersion,
+		ViewID:     "c1",
+		Kind:       viewsv1.KindChart,
+		Title:      "Metrics",
+		Revision:   1,
+		Payload: makeChartPayload("Chart Rev 1", []viewsv1.ChartPoint{
+			{X: 0, Y: 1.0}, {X: 1, Y: 0.8},
+		}),
+	}); err != nil {
+		t.Fatalf("ApplyEnvelope rev 1: %v", err)
+	}
+	if err := dh.ApplyPatch(viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
+		ViewID:       "c1",
+		Kind:         viewsv1.KindChart,
+		BaseRevision: 1,
+		Revision:     2,
+		Payload: makeChartPayload("Chart Rev 2", []viewsv1.ChartPoint{
+			{X: 0, Y: 1.0}, {X: 1, Y: 0.7}, {X: 2, Y: 0.4},
+		}),
+	}); err != nil {
+		t.Fatalf("ApplyPatch rev 2: %v", err)
+	}
+	tt.Frame()
+
+	assertChartRev2Intact := func(stage string) {
+		t.Helper()
+		layout, err := dh.ChartState().Layout()
+		if err != nil {
+			t.Fatalf("%s: ChartState.Layout error: %v", stage, err)
+		}
+		if layout.Title != "Chart Rev 2" || len(layout.HitTargets) != 3 {
+			t.Fatalf("%s: chart mutated unexpectedly: title=%q targets=%d",
+				stage, layout.Title, len(layout.HitTargets))
+		}
+		tt.Frame()
+		if !tt.HasText("Chart Rev 2") {
+			t.Fatalf("%s: rendered chart missing 'Chart Rev 2'", stage)
+		}
+		if tt.HasText("Stale Chart") || tt.HasText("Frozen Reject") {
+			t.Fatalf("%s: rendered rejected chart title", stage)
+		}
+	}
+	assertChartRev2Intact("baseline rev 2")
+
+	// 1. Stale optimistic BaseRevision (1 != current 2) with conflicting Revision=2.
+	err := dh.ApplyPatch(viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
+		ViewID:       "c1",
+		Kind:         viewsv1.KindChart,
+		BaseRevision: 1,
+		Revision:     2,
+		Payload: makeChartPayload("Stale Chart", []viewsv1.ChartPoint{
+			{X: 0, Y: 99.0},
+		}),
+	})
+	var revConflict *declarative.RevisionConflictError
+	if !errors.As(err, &revConflict) {
+		t.Fatalf("expected RevisionConflictError for stale patch, got %v", err)
+	}
+	assertChartRev2Intact("after stale patch")
+
+	// 2. Mismatched ViewID patch.
+	if err := dh.ApplyPatch(viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
+		ViewID:       "other-view",
+		Kind:         viewsv1.KindChart,
+		BaseRevision: 2,
+		Revision:     3,
+		Payload: makeChartPayload("Stale Chart", []viewsv1.ChartPoint{
+			{X: 0, Y: 50.0},
+		}),
+	}); err == nil {
+		t.Fatal("expected error for mismatched ViewID patch")
+	}
+	assertChartRev2Intact("after mismatched ViewID patch")
+
+	// 3. Frozen controller rejects even valid-revision patches without mutating chart.
+	dh.Controller().MarkCrashed("plugin crashed")
+	if err := dh.ApplyPatch(viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
+		ViewID:       "c1",
+		Kind:         viewsv1.KindChart,
+		BaseRevision: 2,
+		Revision:     3,
+		Payload: makeChartPayload("Frozen Reject", []viewsv1.ChartPoint{
+			{X: 0, Y: 42.0},
+		}),
+	}); !errors.Is(err, declarative.ErrViewFrozen) {
+		t.Fatalf("expected ErrViewFrozen for frozen patch, got %v", err)
+	}
+	assertChartRev2Intact("after frozen patch")
+
+	// 4. Invalid ChartSpec envelope rejected without mutating chart.
+	if err := dh.ApplyEnvelope(viewsv1.ViewEnvelope{
+		APIVersion: viewsv1.APIVersion,
+		ViewID:     "c1",
+		Kind:       viewsv1.KindChart,
+		Title:      "Bad",
+		Revision:   4,
+		Payload:    json.RawMessage(`{"type":"bogus","series":[]}`),
+	}); err == nil {
+		t.Fatal("expected error for invalid ChartSpec envelope")
+	}
+	assertChartRev2Intact("after invalid envelope")
+
+	assertReactiveClean(t, tt)
+}
+
+type fakeIPCConn struct {
+	closed   atomic.Bool
+	closeCh  chan struct{}
+	closeErr error
+}
+
+func newFakeIPCConn(closeErr error) *fakeIPCConn {
+	return &fakeIPCConn{
+		closeCh:  make(chan struct{}),
+		closeErr: closeErr,
+	}
+}
+
+func (f *fakeIPCConn) Read([]byte) (int, error) {
+	<-f.closeCh
+	return 0, io.EOF
+}
+
+func (f *fakeIPCConn) Write(p []byte) (int, error) {
+	if f.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func (f *fakeIPCConn) Close() error {
+	if f.closed.CompareAndSwap(false, true) {
+		close(f.closeCh)
+	}
+	return f.closeErr
+}
+
+const adeDelayedActivatePluginJS = `const JSONRPC = "2.0";
+function writeFrame(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\n");
+}
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\n")) !== -1) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const req = JSON.parse(line);
+    const reply = (result) => writeFrame({ jsonrpc: JSONRPC, id: req.id, result });
+    if (req.method === "plugin.initialize") {
+      reply({ ok: true, pid: process.pid });
+    } else if (req.method === "plugin.activate") {
+      setTimeout(() => reply({ activated: true, pid: process.pid }), 150);
+    } else if (req.method === "plugin.deactivate") {
+      reply({ deactivated: true });
+    } else {
+      reply({ ok: true, pid: process.pid });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`
+
+func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("local node binary required: %v", err)
+	}
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	// 1. In-flight ConnectDaemon raced with DeactivateAllOptional must close the
+	// racing client and leave DaemonConnected == false, BasicModeClean == true.
+	dialEntered := make(chan struct{})
+	releaseDial := make(chan struct{})
+	racingConn := newFakeIPCConn(nil)
+
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir: dataDir,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			close(dialEntered)
+			<-releaseDial
+			return ipc.NewClient(racingConn, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(ctx) }()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-race-test`}
+	connectErrCh := make(chan error, 1)
+	go func() {
+		_, cerr := ade.ConnectDaemon(ctx, &ep)
+		connectErrCh <- cerr
+	}()
+
+	<-dialEntered
+	if err := ade.DeactivateAllOptional(ctx); err != nil {
+		t.Fatalf("DeactivateAllOptional during dial: %v", err)
+	}
+	close(releaseDial)
+
+	if cerr := <-connectErrCh; !errors.Is(cerr, ErrDeactivated) {
+		t.Fatalf("ConnectDaemon after concurrent deactivate = %v, want ErrDeactivated", cerr)
+	}
+	if !racingConn.closed.Load() {
+		t.Fatal("expected racing IPC connection to be closed immediately")
+	}
+	if d := ade.Diagnostics(); d.DaemonConnected || !d.BasicModeClean {
+		t.Fatalf("expected DaemonConnected=false BasicModeClean=true after race, got %+v", d)
+	}
+
+	// 2. In-flight ActivatePlugin (delayed Node activate handshake) raced with
+	// DeactivateAllOptional must release the racing lease and reap all Node procs.
+	pluginDir := filepath.Join(t.TempDir(), "slow-plugin")
+	const slowID = "thirdparty.ade.slow"
+	writeADETestPlugin(t, pluginDir, slowID)
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.mjs"), []byte(adeDelayedActivatePluginJS), 0o644); err != nil {
+		t.Fatalf("write delayed plugin.mjs: %v", err)
+	}
+	rtMgr, err := extensions.NewRuntimeManager(extensions.RuntimeManagerOptions{
+		AllowSystemNode: true,
+		SystemNodePath:  nodeBin,
+	})
+	if err != nil {
+		t.Fatalf("NewRuntimeManager: %v", err)
+	}
+	adeSlow, err := NewADEHost(ADEHostConfig{
+		DataDir:              dataDir,
+		ExtensionHostOptions: extensions.HostOptions{Runtime: rtMgr},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost slow: %v", err)
+	}
+	defer func() { _ = adeSlow.Close(ctx) }()
+	if _, err := adeSlow.RegisterPluginDir(pluginDir, extensions.OriginThirdParty); err != nil {
+		t.Fatalf("RegisterPluginDir slow: %v", err)
+	}
+
+	actErrCh := make(chan error, 1)
+	go func() {
+		_, aerr := adeSlow.ActivatePlugin(ctx, slowID)
+		actErrCh <- aerr
+	}()
+
+	// Wait until Node host process is spawned and mid-activation, then deactivate.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if adeSlow.ExtensionHost().SpawnCount() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := adeSlow.DeactivateAllOptional(ctx); err != nil {
+		t.Fatalf("DeactivateAllOptional during activate: %v", err)
+	}
+	actErr := <-actErrCh
+	if actErr != nil && !errors.Is(actErr, ErrDeactivated) && !errors.Is(actErr, extensions.ErrPluginDisabled) {
+		t.Logf("concurrent ActivatePlugin returned: %v", actErr)
+	}
+	// If the plugin finished activating right before DeactivateAllOptional grabbed
+	// the lock, DeactivateAllOptional tore it down; if it finished after,
+	// deactivateGen rejected and released the lease immediately. Either way: 0 procs.
+	if d := adeSlow.Diagnostics(); d.LiveNodeProcesses != 0 || d.ActiveRuntimeRefs != 0 ||
+		d.OptionalProcesses != 0 || !d.BasicModeClean {
+		t.Fatalf("expected 0 live Node procs and BasicModeClean=true after race, got %+v", d)
+	}
+
+	// 3. Shell.DeactivateAllOptional must reset inspector away from PaneResearch
+	// even when a partial teardown error occurs, so the next frame does not
+	// re-open ResearchWorkbench.
+	closeBoom := errors.New("simulated daemon disconnect close failure")
+	errConn := newFakeIPCConn(closeBoom)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeSplit,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			return ipc.NewClient(errConn, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell partial-error test: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	sh.OpenResearchWorkbench()
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+	if sh.Inspector() != PaneResearch || !sh.ADEDiagnostics().ResearchActive {
+		t.Fatalf("expected PaneResearch active, inspector=%q diag=%+v", sh.Inspector(), sh.ADEDiagnostics())
+	}
+
+	if err := sh.DeactivateAllOptional(ctx); !errors.Is(err, closeBoom) {
+		t.Fatalf("expected partial teardown error %v, got %v", closeBoom, err)
+	}
+	if sh.Inspector() != PaneEditor {
+		t.Fatalf("expected inspector reset to PaneEditor even on partial error, got %q", sh.Inspector())
+	}
+	tt.Frame()
+	if d := sh.ADEDiagnostics(); d.ResearchActive || sh.ADE().ResearchWorkbench() != nil || !d.BasicModeClean {
+		t.Fatalf("next frame re-opened ResearchWorkbench after partial teardown error: %+v", d)
+	}
+	assertReactiveClean(t, tt)
+}

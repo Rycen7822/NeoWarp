@@ -11,13 +11,19 @@ import (
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/pdf"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
+	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 	termshell "github.com/Rycen7822/NeoWarp/internal/terminal/shell"
@@ -106,6 +112,18 @@ type ShellConfig struct {
 	// DiffOld and DiffNew seed the DiffView buffers (use default samples when empty).
 	DiffOld string
 	DiffNew string
+
+	// Optional on-demand ADE module configuration (zero startup overhead in basic mode).
+	ExtensionHostOptions   extensions.HostOptions
+	PluginDiscoveryRoots   []extensions.DiscoveryRoot
+	DeclarativeCallbacks   declarative.HostCallbacks
+	PolicyEngine           *policy.Engine
+	ResearchArtifactLimits research.ArtifactLimits
+	PDFLimits              pdf.Limits
+	PDFNativeViewer        pdf.NativeViewerHook
+	PDFSystemLauncher      pdf.SystemLauncherHook
+	DaemonDialer           DaemonDialFunc
+	DaemonClientConfig     ipc.ClientConfig
 }
 
 // Shell owns the reactive UI state, multi-tab terminal workspace, design-system
@@ -255,7 +273,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		paletteState: kit.NewCommandPaletteState(),
 	}
 
-	sh.initWorkbench(ctx)
+	if err := sh.initWorkbench(ctx); err != nil {
+		return nil, err
+	}
 
 	if cfg.Terminal != nil {
 		sh.legacyTerm = cfg.Terminal
@@ -497,8 +517,13 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 
-	if sh.wb != nil && sh.wb.reviewState != nil {
-		sh.wb.reviewState.SetTokens(tokensCopy)
+	if sh.wb != nil {
+		if sh.wb.reviewState != nil {
+			sh.wb.reviewState.SetTokens(tokensCopy)
+		}
+		if sh.wb.ade != nil {
+			sh.wb.ade.SetTokens(tokensCopy)
+		}
 	}
 
 	if sh.workspace != nil {
@@ -1027,6 +1052,11 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 				if sh.wb != nil {
 					sh.inspectorTab("Preview", PanePreview)
 					sh.inspectorTab("Review", PaneReview)
+					if sh.wb.ade != nil {
+						sh.inspectorTab("Views", PaneDeclarative)
+						sh.inspectorTab("Approvals", PaneApprovals)
+						sh.inspectorTab("Research", PaneResearch)
+					}
 				}
 			},
 		})
@@ -1045,6 +1075,18 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 					case PaneReview:
 						if sh.wb != nil {
 							sh.renderReviewPane()
+						}
+					case PaneDeclarative:
+						if sh.wb != nil {
+							sh.renderDeclarativePane()
+						}
+					case PaneApprovals:
+						if sh.wb != nil {
+							sh.renderApprovalsPane(tokens)
+						}
+					case PaneResearch:
+						if sh.wb != nil {
+							sh.renderResearchPane()
 						}
 					default:
 						sh.renderEditorPane()
@@ -1076,6 +1118,9 @@ func (sh *Shell) inspectorTab(label string, target InspectorPane) {
 			s.TextColor(textColor),
 		)
 	})).OnClick(func() {
+		if target == PaneApprovals && sh.wb != nil && sh.wb.ade != nil {
+			_ = sh.wb.ade.SyncApprovals()
+		}
 		sh.inspector.Set(target)
 	})
 }
@@ -1200,6 +1245,30 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Keywords: "git review diff worktree",
 		},
 		{
+			ID:       "ade.views",
+			Title:    "ADE: Declarative Views",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
+			Keywords: "ade declarative views chart plugin",
+		},
+		{
+			ID:       "ade.approvals",
+			Title:    "ADE: Approvals Panel",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
+			Keywords: "ade approvals policy l2 l3",
+		},
+		{
+			ID:       "ade.research",
+			Title:    "ADE: Vibe Research Workbench",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
+			Keywords: "ade research experiments chart kpi",
+		},
+		{
+			ID:       "ade.deactivate_optional",
+			Title:    "ADE: Deactivate Optional Modules",
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
+			Keywords: "ade deactivate baseline terminal zero overhead",
+		},
+		{
 			ID:       config.ActionRichInput,
 			Title:    sh.tr.T(i18n.KeyToolbeltRichInputTitle),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTerminal),
@@ -1278,6 +1347,14 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		if sh.wb != nil {
 			_ = sh.RefreshGitReview(ctx)
 		}
+	case "ade.views":
+		sh.OpenDeclarativePane()
+	case "ade.approvals":
+		sh.OpenApprovalsPane()
+	case "ade.research":
+		sh.OpenResearchWorkbench()
+	case "ade.deactivate_optional":
+		_ = sh.DeactivateAllOptional(ctx)
 	case config.ActionRichInput:
 		if sh.wb != nil {
 			sh.wb.toolbeltState.ToggleRichInput()
