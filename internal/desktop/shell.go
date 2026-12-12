@@ -189,6 +189,7 @@ type Shell struct {
 	settingsSecretPatternInput *ui.Signal[string]
 	settingsSecretErr          *ui.Signal[string]
 	settingsAboutCopied        *ui.Signal[bool]
+	settingsShowAllTermFonts   *ui.Signal[bool]
 	confirmCloseOpen           *ui.Signal[bool]
 	gitDiffRev                 *ui.Signal[uint64]
 	activeCWD                  *ui.Signal[string]
@@ -321,6 +322,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		settingsSecretPatternInput: ui.NewSignal(""),
 		settingsSecretErr:          ui.NewSignal(""),
 		settingsAboutCopied:        ui.NewSignal(false),
+		settingsShowAllTermFonts:   ui.NewSignal(false),
 		confirmCloseOpen:           ui.NewSignal(false),
 		gitDiffRev:                 ui.NewSignal[uint64](0),
 		activeCWD:                  ui.NewSignal(initialDir),

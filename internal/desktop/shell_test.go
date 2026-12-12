@@ -902,6 +902,35 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	if len(sh.Settings().CustomSecretPatterns) != 1 {
 		t.Fatalf("CustomSecretPatterns len = %d, want 1", len(sh.Settings().CustomSecretPatterns))
 	}
+
+	monoFonts := AvailableFontFamilies(true)
+	allFonts := AvailableFontFamilies(false)
+	if len(monoFonts) == 0 || len(allFonts) < len(monoFonts) {
+		t.Fatalf("unexpected font lists: mono=%d all=%d", len(monoFonts), len(allFonts))
+	}
+	filtered := filterFontOptions([]string{"Cascadia Mono", "Consolas", "Hack", "JetBrains Mono"}, "co")
+	if len(filtered) != 1 || filtered[0] != "Consolas" {
+		t.Fatalf("filterFontOptions('co') = %v, want [Consolas]", filtered)
+	}
+	filteredSub := filterFontOptions([]string{"Cascadia Mono", "Monospace", "JetBrains Mono"}, "mono")
+	if len(filteredSub) != 3 || filteredSub[0] != "Monospace" {
+		t.Fatalf("filterFontOptions('mono') prefix ranking failed: %v", filteredSub)
+	}
+
+	sh.settingsSec.Set(sectionAppearance)
+	tt.Frame()
+	if err := tt.Click("Interface language selector"); err != nil {
+		t.Fatalf("open language dropdown: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("简体中文"); err != nil {
+		t.Fatalf("select zh-CN from dropdown: %v", err)
+	}
+	tt.Frame()
+	if sh.Settings().Locale != config.LocaleZhCN {
+		t.Fatalf("Locale after dropdown selection = %q, want zh-CN", sh.Settings().Locale)
+	}
+	assertReactiveClean(t, tt)
 }
 
 func assertReactiveClean(t *testing.T, tt *ui.Tester) {
