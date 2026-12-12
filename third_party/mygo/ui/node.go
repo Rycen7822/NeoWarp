@@ -689,6 +689,9 @@ func (e *engine) recycle() {
 	hasClips := len(e.clips) > 0
 	hasAltH := len(e.altHeight) > 0
 	hasKeys := len(e.keys) > 0
+	dr, _ := e.drop.(*drops)
+	dg, _ := e.gesture.(*dragger)
+	wc, _ := e.winCtl.(*windowControls)
 	if need := len(e.free) + len(e.retired); need > cap(e.free) {
 		f := make([]nodeID, len(e.free), max(cap(e.free)*2, need))
 		copy(f, e.free)
@@ -716,6 +719,15 @@ func (e *engine) recycle() {
 		}
 		if hasKeys {
 			delete(e.keys, id)
+		}
+		if dr != nil && len(dr.targets) > 0 {
+			delete(dr.targets, id)
+		}
+		if dg != nil && len(dg.sources) > 0 {
+			delete(dg.sources, id)
+		}
+		if wc != nil && len(wc.doubles) > 0 {
+			delete(wc.doubles, id)
 		}
 		e.ext[id] = nil
 		e.free = append(e.free, id)

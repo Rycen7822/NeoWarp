@@ -952,6 +952,19 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			)
 		},
 	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Enable font ligatures", "启用终端字体连字"),
+		sh.st(
+			"Render programming ligatures such as -> and != (disable for fastest ASCII terminal output).",
+			"启用 ->、!= 等编程连字；关闭时纯 ASCII 终端输出走零分配直查快路径。",
+		),
+		func() {
+			renderSettingsToggle(tokens, "Enable font ligatures", st.TerminalFontLigaturesEnabled(), func() {
+				sh.toggleTerminalFontLigatures()
+			})
+		},
+	)
 	renderSettingsDivider(tokens)
 
 	renderSettingsHeading(tokens, sh.st("Cursor", "光标"))

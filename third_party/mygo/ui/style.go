@@ -525,7 +525,7 @@ const (
 	styleSlotMask = 1<<styleSlotBits - 1
 	styleGenMask  = 1<<(32-styleSlotBits) - 1
 	// styleSweepAt is the fewest styles made between sweeps.
-	styleSweepAt = 4096
+	styleSweepAt = 1024
 )
 
 // styleTables counts the style tables made, for their serial numbers.

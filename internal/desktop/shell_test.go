@@ -977,6 +977,19 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	if runtime.GOOS == "windows" && os.Getenv("MYGO_D3D11_MODE") != "warp" {
 		t.Fatalf("MYGO_D3D11_MODE = %q, want warp", os.Getenv("MYGO_D3D11_MODE"))
 	}
+	if sh.Settings().TerminalFontLigaturesEnabled() {
+		t.Fatalf("TerminalFontLigaturesEnabled default = true, want false")
+	}
+	sh.toggleTerminalFontLigatures()
+	tt.Frame()
+	if !sh.Settings().TerminalFontLigaturesEnabled() {
+		t.Fatalf("TerminalFontLigaturesEnabled after toggle = false, want true")
+	}
+	sh.toggleTerminalFontLigatures()
+	tt.Frame()
+	if sh.Settings().TerminalFontLigaturesEnabled() {
+		t.Fatalf("TerminalFontLigaturesEnabled after second toggle = true, want false")
+	}
 	assertReactiveClean(t, tt)
 }
 

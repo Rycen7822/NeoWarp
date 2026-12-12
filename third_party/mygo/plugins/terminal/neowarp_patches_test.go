@@ -970,3 +970,69 @@ func TestNeowarpDetachThenCloseWithoutFrameAndOpenMirrorClose(t *testing.T) {
 		t.Fatalf("native handle leak: before=%+v after=%+v", base, after)
 	}
 }
+
+func TestASCIIFastPathMatchesShapedAndTogglesLigatures(t *testing.T) {
+	if err := Load(); err != nil {
+		t.Skip(err)
+	}
+	term, err := New(Options{Conn: newPipe(), NoLigatures: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+
+	tt := newTester(func() { View(term).Style(fill) }, 800, 300)
+	tt.SetScale(2)
+	term.write([]byte("Hello 12345 a->b != === [ok]\r\n"))
+	tt.Frame()
+
+	v := term.v
+	if v == nil || !v.ascii[0].ready {
+		t.Fatalf("expected ASCII glyph table ready for default font variant")
+	}
+	if len(v.lines) == 0 || len(v.lines[0].runs) == 0 {
+		t.Fatalf("expected painted row 0 runs")
+	}
+	fastGlyphs := append([]ui.Glyph(nil), v.lines[0].runs[0].glyphs...)
+
+	// Compare against full ui.Shape on a plain run without ligatures.
+	var shapedLine rowCache
+	sample := []rune("Hello 12345 [ok]")
+	cols := make([]int16, len(sample))
+	widths := make([]int8, len(sample))
+	for i := range sample {
+		cols[i] = int16(i)
+		widths[i] = 1
+	}
+	v.ascii[0].ready = false
+	v.shapeRun(&shapedLine, sample, cols, widths, v.lines[0].runs[0].c, 0)
+	v.ascii[0].ready = true
+	var fastLine rowCache
+	v.shapeRun(&fastLine, sample, cols, widths, v.lines[0].runs[0].c, 0)
+
+	if len(shapedLine.runs) != 1 || len(fastLine.runs) != 1 {
+		t.Fatalf("unexpected run counts: shaped=%d fast=%d", len(shapedLine.runs), len(fastLine.runs))
+	}
+	sg, fg := shapedLine.runs[0].glyphs, fastLine.runs[0].glyphs
+	if len(sg) != len(fg) {
+		t.Fatalf("glyph count mismatch: shaped=%d fast=%d", len(sg), len(fg))
+	}
+	for i := range sg {
+		want := sg[i]
+		got := fg[i]
+		want.Cluster = 0
+		got.Cluster = 0
+		if want != got {
+			t.Fatalf("glyph[%d] mismatch: shaped=%+v fast=%+v", i, want, got)
+		}
+	}
+
+	term.SetNoLigatures(false)
+	tt.Frame()
+	if v.noLigatures {
+		t.Fatalf("expected v.noLigatures=false after SetNoLigatures(false)")
+	}
+	if len(fastGlyphs) == 0 {
+		t.Fatalf("expected non-empty fastGlyphs")
+	}
+}

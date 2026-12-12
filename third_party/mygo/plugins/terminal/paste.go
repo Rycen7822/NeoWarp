@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -341,6 +342,16 @@ const (
 // another program on Windows PowerShell's, the shell the terminal runs
 // when given none (command), elsewhere a POSIX shell's. A Conn's program, which the terminal does not know, takes the
 // platform's.
+var defaultWindowsQuoting = sync.OnceValue(func() quoting {
+	if _, err := exec.LookPath("pwsh.exe"); err == nil {
+		return quotePowerShell
+	}
+	if _, err := exec.LookPath("powershell.exe"); err == nil {
+		return quotePowerShell
+	}
+	return quoteCmd
+})
+
 func quotingFor(goos string, program string) quoting {
 	name := program
 	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
@@ -356,14 +367,7 @@ func quotingFor(goos string, program string) quoting {
 		return quotePOSIX
 	case goos == "windows":
 		if program == "" {
-			// No program: the default shell, PowerShell where there is one.
-			if _, err := exec.LookPath("pwsh.exe"); err == nil {
-				return quotePowerShell
-			}
-			if _, err := exec.LookPath("powershell.exe"); err == nil {
-				return quotePowerShell
-			}
-			return quoteCmd
+			return defaultWindowsQuoting()
 		}
 		return quotePowerShell
 	}

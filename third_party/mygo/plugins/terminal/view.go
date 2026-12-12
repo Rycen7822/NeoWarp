@@ -346,10 +346,11 @@ type view struct {
 	ox, oy                 int
 	cols, rows             int
 
-	colors    vt.Colors
-	contrast  float32 // Options.MinimumContrast, as of the last refresh
-	cursor    vt.Cursor
-	scrollbar vt.Scrollbar
+	colors      vt.Colors
+	contrast    float32 // Options.MinimumContrast, as of the last refresh
+	noLigatures bool    // Options.NoLigatures, as of the last refresh
+	cursor      vt.Cursor
+	scrollbar   vt.Scrollbar
 	// barStyle is how the scroll bar looks, the theme's as of the last
 	// paint.
 	barStyle ui.ScrollbarStyle
@@ -367,7 +368,13 @@ type view struct {
 	keyStyles []uint16
 	graphemes []rune
 	// shapeKey holds the key of text to shape as it is written (shape).
-	shapeKey []byte
+	shapeKey    []byte
+	ascii       [4]asciiCache
+	buildStyles []buildStyleEntry
+	runText     []rune
+	runCols     []int16
+	runWidths   []int8
+	runBuf      []rune
 	// images are the placements of images that show, and bitmaps their
 	// images' (readImages).
 	images  []shownImage
@@ -798,6 +805,7 @@ func (v *view) update(now time.Time, all bool) {
 	}
 	v.scrollbar = t.term.Scrollbar()
 	contrast := t.opts.MinimumContrast
+	noLigatures := t.opts.NoLigatures
 	tc, tr := t.term.Size()
 	oldMatches := append(v.shownMatches[:0], v.matches...)
 	v.matches, v.matchBuf = t.viewportMatches(v.matches, v.matchBuf, tc, tr)
@@ -814,11 +822,11 @@ func (v *view) update(now time.Time, all bool) {
 	// No row of the last refresh is taken when the colors or the number
 	// of rows changed: every row is made again.
 	prev := v.lines
-	if colors != v.colors || contrast != v.contrast || len(prev) != rows || all {
+	if colors != v.colors || contrast != v.contrast || noLigatures != v.noLigatures || len(prev) != rows || all {
 		prev = nil
 	}
 	every := prev == nil || rs.Dirty() == vt.Full
-	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
+	v.colors, v.contrast, v.noLigatures, v.cursor = colors, contrast, noLigatures, rs.Cursor()
 	v.updateRows(rs, prev, every, cols, rows)
 	v.syncCacheStats()
 	rs.Clean()
@@ -1179,6 +1187,12 @@ func (v *view) releaseCaches() {
 	v.keyStyles = nil
 	v.graphemes = nil
 	v.shapeKey = nil
+	v.ascii = [4]asciiCache{}
+	v.buildStyles = nil
+	v.runText = nil
+	v.runCols = nil
+	v.runWidths = nil
+	v.runBuf = nil
 	v.bitmaps = nil
 	v.images = nil
 	v.virtual = nil
@@ -1199,7 +1213,13 @@ func (v *view) releaseCaches() {
 }
 
 func (v *view) syncCacheStats() {
-	v.statShaped.Store(int64(len(v.shaped.m)))
+	shaped := len(v.shaped.m)
+	for i := range v.ascii {
+		if v.ascii[i].ready {
+			shaped += len(v.ascii[i].glyphs)
+		}
+	}
+	v.statShaped.Store(int64(shaped))
 	v.statLines.Store(int64(len(v.lines)))
 	v.statSpare.Store(int64(len(v.spare)))
 	v.statBitmaps.Store(int64(len(v.bitmaps)))

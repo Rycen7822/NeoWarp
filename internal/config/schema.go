@@ -292,6 +292,7 @@ type Settings struct {
 	DimInactivePanes        *bool             `json:"dim_inactive_panes,omitempty"`
 	FocusFollowsMouse       bool              `json:"focus_follows_mouse,omitempty"`
 	MinimumContrast         float32           `json:"minimum_contrast,omitempty"`
+	TerminalFontLigatures   *bool             `json:"terminal_font_ligatures,omitempty"`
 	CursorType              CursorStyle       `json:"cursor_type,omitempty"`
 	CursorBlink             *bool             `json:"cursor_blink,omitempty"`
 	ShowTabIndicators       *bool             `json:"show_tab_indicators,omitempty"`
@@ -385,6 +386,11 @@ func (s Settings) DimInactivePanesEnabled() bool {
 // CursorBlinkEnabled reports whether the terminal cursor blinks by default (default true).
 func (s Settings) CursorBlinkEnabled() bool {
 	return boolOrDefault(s.CursorBlink, true)
+}
+
+// TerminalFontLigaturesEnabled reports whether terminal programming ligatures are enabled (default false).
+func (s Settings) TerminalFontLigaturesEnabled() bool {
+	return boolOrDefault(s.TerminalFontLigatures, false)
 }
 
 // ShowTabIndicatorsEnabled reports whether tab status indicators are rendered (default true).

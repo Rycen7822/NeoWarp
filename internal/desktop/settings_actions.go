@@ -263,6 +263,13 @@ func (sh *Shell) setMinimumContrast(ratio float32) {
 	sh.syncWorkspacePrefs(st)
 }
 
+func (sh *Shell) toggleTerminalFontLigatures() {
+	st := sh.mutateSettings(func(s *config.Settings) {
+		s.TerminalFontLigatures = config.BoolPtr(!s.TerminalFontLigaturesEnabled())
+	})
+	sh.syncWorkspacePrefs(st)
+}
+
 func (sh *Shell) setCursorType(style config.CursorStyle) {
 	if !style.Valid() {
 		style = config.CursorBlock

@@ -232,6 +232,9 @@ type Options struct {
 	// gray on a light theme, darkens or lightens as little as reaches it,
 	// keeping its hue. SetMinimumContrast changes it.
 	MinimumContrast float32
+	// NoLigatures disables font ligatures in the terminal grid so printable
+	// ASCII runs can use direct glyph lookup without per-line shaping.
+	NoLigatures bool
 	// ImageLimit is the most bytes the images programs show take (the
 	// Kitty graphics protocol), as Ghostty's image-storage-limit: 320 MB
 	// when zero; a negative limit refuses images, for programs to show
@@ -1315,6 +1318,14 @@ func (t *Terminal) SetScrollMultiplier(m ScrollMultiplier) {
 func (t *Terminal) SetMinimumContrast(ratio float32) {
 	t.mu.Lock()
 	t.opts.MinimumContrast = ratio
+	t.mu.Unlock()
+	t.redraw()
+}
+
+// SetNoLigatures toggles font ligatures on the terminal grid and redraws.
+func (t *Terminal) SetNoLigatures(off bool) {
+	t.mu.Lock()
+	t.opts.NoLigatures = off
 	t.mu.Unlock()
 	t.redraw()
 }

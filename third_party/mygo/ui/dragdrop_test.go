@@ -425,3 +425,33 @@ func TestListDragLabelOneLine(t *testing.T) {
 		t.Errorf("the label is %d DIPs high, more than a line", h)
 	}
 }
+
+func TestRecycleClearsDropDragAndTitlebarMaps(t *testing.T) {
+	show := NewSignal(true)
+	tt := NewTester(func() {
+		Show(show.Get, func() {
+			Box().
+				OnFileDrop(func([]string) {}).
+				Drag("x").
+				OnWindowDoubleClick(func() {})
+		})
+	}, 200, 100)
+	defer tt.Close()
+	tt.Frame()
+
+	dr, _ := tt.e.drop.(*drops)
+	dg, _ := tt.e.gesture.(*dragger)
+	wc, _ := tt.e.winCtl.(*windowControls)
+	if dr == nil || len(dr.targets) != 1 || dg == nil || len(dg.sources) != 1 || wc == nil || len(wc.doubles) != 1 {
+		t.Fatalf("expected 1 entry in each map while mounted: drop=%d drag=%d dbl=%d",
+			len(dr.targets), len(dg.sources), len(wc.doubles))
+	}
+
+	show.Set(false)
+	tt.Frame()
+
+	if len(dr.targets) != 0 || len(dg.sources) != 0 || len(wc.doubles) != 0 {
+		t.Fatalf("recycle leaked entries: drop=%d drag=%d dbl=%d",
+			len(dr.targets), len(dg.sources), len(wc.doubles))
+	}
+}

@@ -24,6 +24,7 @@ type TerminalPrefs struct {
 	CursorType        config.CursorStyle
 	CursorBlink       bool
 	MinimumContrast   float32
+	FontLigatures     bool
 	ScrollMultiplier  float32
 	CopyOnSelect      bool
 	OptionAsAlt       bool
@@ -43,6 +44,7 @@ func TerminalPrefsFromSettings(st config.Settings) TerminalPrefs {
 		CursorType:        st.EffectiveCursorType(),
 		CursorBlink:       st.CursorBlinkEnabled(),
 		MinimumContrast:   st.MinimumContrast,
+		FontLigatures:     st.TerminalFontLigaturesEnabled(),
 		ScrollMultiplier:  st.EffectiveScrollMultiplier(),
 		CopyOnSelect:      st.CopyOnSelectEnabled(),
 		OptionAsAlt:       st.OptionAsAlt,
@@ -465,6 +467,7 @@ func (w *Workspace) SetTerminalPrefs(prefs TerminalPrefs) {
 				term.SetCopyOnSelect(copyMode)
 				term.SetScrollMultiplier(scrollMul)
 				term.SetMinimumContrast(norm.MinimumContrast)
+				term.SetNoLigatures(!norm.FontLigatures)
 			}
 		})
 	}
@@ -739,6 +742,7 @@ func (w *Workspace) createSession(
 		NoClipboardWrite: noClipWrite,
 		ClipboardRead:    clipRead,
 		MinimumContrast:  prefs.MinimumContrast,
+		NoLigatures:      !prefs.FontLigatures,
 		ImageLimit:       imageLimit,
 		InputQueueLimit:  inputLimit,
 		QueryQueueLimit:  queryLimit,

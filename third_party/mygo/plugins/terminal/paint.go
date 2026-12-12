@@ -112,6 +112,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 		v.cellH = max(int(math.Ceil(float64((m.Ascent+m.Descent+m.LineGap)*fk.lineHeight*scale-0.05))), 1)
 		v.baseline = int(math.Round(float64((float32(v.cellH)-(m.Ascent+m.Descent)*scale)/2 + m.Ascent*scale)))
 		v.shaped.clear()
+		v.ascii = [4]asciiCache{}
 		v.lines = v.lines[:0]
 	}
 	v.size = [2]float32{r.W, r.H}
@@ -122,6 +123,73 @@ func (v *view) layout(r ui.Rect, scale float32) {
 }
 
 const asciiPrintable = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+var asciiSpaced = func() string {
+	b := make([]byte, len(asciiPrintable)*2-1)
+	for i := range len(asciiPrintable) {
+		b[i*2] = asciiPrintable[i]
+		if i*2+1 < len(b) {
+			b[i*2+1] = ' '
+		}
+	}
+	return string(b)
+}()
+
+type asciiCache struct {
+	tried  bool
+	ready  bool
+	glyphs [len(asciiPrintable)]ui.Glyph
+	offs   [len(asciiPrintable)]float32
+}
+
+func (v *view) asciiTable(variant int) *asciiCache {
+	tab := &v.ascii[variant&3]
+	if tab.tried {
+		return tab
+	}
+	tab.tried = true
+	if v.scale <= 0 {
+		return tab
+	}
+	gs := ui.Shape(asciiSpaced, v.fonts[variant&3])
+	cw, fw := float32(v.cellW)/v.scale, float32(v.fitW)/v.scale
+	var seen [len(asciiPrintable)]bool
+	for _, g := range gs {
+		if g.Cluster < 0 || g.Cluster >= len(asciiSpaced) || g.Cluster&1 != 0 {
+			continue
+		}
+		idx := g.Cluster / 2
+		if seen[idx] || g.Runes != 1 {
+			return tab
+		}
+		if g.Advance > 0 && fw/g.Advance < 0.95 {
+			return tab
+		}
+		off := (cw - g.Advance) / 2
+		if math.Abs(float64(off)) < 0.5/float64(v.scale) {
+			off = 0
+		}
+		g.X = 0
+		tab.glyphs[idx] = g
+		tab.offs[idx] = off
+		seen[idx] = true
+	}
+	for _, ok := range seen {
+		if !ok {
+			return tab
+		}
+	}
+	tab.ready = true
+	return tab
+}
+
+func isLigatureSymbol(r rune) bool {
+	switch r {
+	case '!', '#', '$', '%', '&', '*', '+', '-', '.', '/', ':', '<', '=', '>', '?', '@', '\\', '^', '|', '~', '_':
+		return true
+	}
+	return false
+}
 
 // updateRows makes the rows of the frame from the render state. A row the
 // render state did not mark as changed keeps its place. A row it marked
@@ -140,8 +208,10 @@ func (v *view) updateRows(rs *vt.RenderState, prev []rowCache, all bool, cols, r
 		next = make([]rowCache, rows)
 	}
 	next = next[:rows]
-	v.taken = append(v.taken[:0], make([]bool, len(prev))...)
-	v.moved = append(v.moved[:0], make([]bool, rows)...)
+	v.taken = slices.Grow(v.taken[:0], len(prev))[:len(prev)]
+	clear(v.taken)
+	v.moved = slices.Grow(v.moved[:0], rows)[:rows]
+	clear(v.moved)
 	y := 0
 	take := func(line *rowCache, j int) {
 		*line, prev[j] = prev[j], *line
@@ -360,6 +430,11 @@ func contrast(a, b float32) float32 {
 	return (a + 0.05) / (b + 0.05)
 }
 
+type buildStyleEntry struct {
+	id uint16
+	r  resolved
+}
+
 // buildRow makes the cache of the render state's current row, whose
 // cells RowCells returned.
 func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols int) {
@@ -368,38 +443,13 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 	line.selA, line.selB, line.sel = rs.RowSelection()
 	def := resolved{fg: color(v.colors.Foreground), bg: color(v.colors.Background)}
 	def.shapeFg = def.fg
-	var styles []struct {
-		id uint16
-		r  resolved
-	}
-	styleOf := func(c vt.Cell, x int) resolved {
-		if c.Style == 0 {
-			return def
-		}
-		for _, s := range styles {
-			if s.id == c.Style {
-				return s.r
-			}
-		}
-		r := v.resolve(rs.CellStyle(x))
-		styles = append(styles, struct {
-			id uint16
-			r  resolved
-		}{c.Style, r})
-		return r
-	}
-	var run struct {
-		text    []rune
-		cols    []int16 // the column of each rune
-		widths  []int8
-		fg      style.Color
-		variant int
-	}
-	flush := func() {
-		v.shapeRun(line, run.text, run.cols, run.widths, run.fg, run.variant)
-		run.text, run.cols, run.widths = run.text[:0], run.cols[:0], run.widths[:0]
-	}
-	var buf []rune
+	styles := v.buildStyles[:0]
+	runText := v.runText[:0]
+	runCols := v.runCols[:0]
+	runWidths := v.runWidths[:0]
+	var runFG style.Color
+	var runVariant int
+	buf := v.runBuf[:0]
 	for x := 0; x < len(cells) && x < cols; x++ {
 		c := cells[x]
 		if c.Wide == vt.SpacerTail || c.Wide == vt.SpacerHead {
@@ -410,7 +460,21 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			w = 2
 			line.wide = append(line.wide, int16(x))
 		}
-		st := styleOf(c, x)
+		st := def
+		if c.Style != 0 {
+			found := false
+			for _, s := range styles {
+				if s.id == c.Style {
+					st = s.r
+					found = true
+					break
+				}
+			}
+			if !found {
+				st = v.resolve(rs.CellStyle(x))
+				styles = append(styles, buildStyleEntry{c.Style, st})
+			}
+		}
 		if c.HasBackground {
 			bg := c.Background
 			if c.Palette {
@@ -460,16 +524,17 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			line.boxes = append(line.boxes, boxCell{x, cp, st.fg})
 			cp = ' '
 		}
-		if len(run.text) > 0 && (st.variant != run.variant || st.fg != run.fg) {
+		if len(runText) > 0 && (st.variant != runVariant || st.fg != runFG) {
 			if cp == ' ' {
 				// A space draws nothing: it can join any run.
-				st.variant, st.fg = run.variant, run.fg
+				st.variant, st.fg = runVariant, runFG
 			} else {
-				flush()
+				v.shapeRun(line, runText, runCols, runWidths, runFG, runVariant)
+				runText, runCols, runWidths = runText[:0], runCols[:0], runWidths[:0]
 			}
 		}
-		if len(run.text) == 0 {
-			run.fg, run.variant = st.fg, st.variant
+		if len(runText) == 0 {
+			runFG, runVariant = st.fg, st.variant
 		}
 		buf = buf[:0]
 		if c.Grapheme && cp != ' ' {
@@ -479,16 +544,21 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			buf = append(buf, cp)
 		}
 		for i, r := range buf {
-			run.text = append(run.text, r)
-			run.cols = append(run.cols, int16(x))
+			runText = append(runText, r)
+			runCols = append(runCols, int16(x))
 			ww := int8(0) // the runes after the first share its cell
 			if i == 0 {
 				ww = int8(w)
 			}
-			run.widths = append(run.widths, ww)
+			runWidths = append(runWidths, ww)
 		}
 	}
-	flush()
+	v.shapeRun(line, runText, runCols, runWidths, runFG, runVariant)
+	v.buildStyles = styles[:0]
+	v.runText = runText[:0]
+	v.runCols = runCols[:0]
+	v.runWidths = runWidths[:0]
+	v.runBuf = buf[:0]
 }
 
 func (r resolved) ulColor() style.Color {
@@ -516,6 +586,9 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 		text, cols, widths = text[:len(text)-1], cols[:len(cols)-1], widths[:len(widths)-1]
 	}
 	if len(text) == 0 {
+		return
+	}
+	if v.tryShapeASCII(line, text, cols, widths, fg, variant) {
 		return
 	}
 	shaped := v.shape(text, variant, 1)
@@ -583,6 +656,45 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 		i = j + 1
 	}
 	line.runs = append(line.runs, out)
+}
+
+func (v *view) tryShapeASCII(
+	line *rowCache,
+	text []rune,
+	cols []int16,
+	widths []int8,
+	fg style.Color,
+	variant int,
+) bool {
+	prevSym := false
+	checkLig := !v.noLigatures
+	for i, r := range text {
+		if r < 0x20 || r > 0x7E || widths[i] != 1 {
+			return false
+		}
+		if checkLig {
+			sym := isLigatureSymbol(r)
+			if sym && prevSym {
+				return false
+			}
+			prevSym = sym
+		}
+	}
+	tab := v.asciiTable(variant)
+	if !tab.ready {
+		return false
+	}
+	cw := float32(v.cellW) / v.scale
+	out := line.nextRun(fg, 0)
+	for i, r := range text {
+		idx := r - 0x20
+		gl := tab.glyphs[idx]
+		gl.X = float32(cols[i])*cw + tab.offs[idx]
+		out.glyphs = append(out.glyphs, gl)
+		out.cols = append(out.cols, cols[i])
+	}
+	line.runs = append(line.runs, out)
+	return true
 }
 
 // nextRun returns an empty run of glyphs to append to the row next, with

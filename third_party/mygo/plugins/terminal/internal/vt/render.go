@@ -110,7 +110,8 @@ func (r *RenderState) Update(t *Terminal) error {
 func (r *RenderState) Clean() { call(fnRenderStateClean, r.h) }
 
 func (r *RenderState) get(data int, out unsafe.Pointer) error {
-	return result(call(fnRenderStateGet, r.h, uintptr(data), uintptr(out)))
+	r.args[0], r.args[1], r.args[2] = r.h, uintptr(data), uintptr(out)
+	return result(callv(fnRenderStateGet, r.args[:3]))
 }
 
 // Dirty is how much of a frame changed.
@@ -387,8 +388,10 @@ func (r *RenderState) CellStyle(x int) Style {
 	// of its own.
 	s := &r.cell
 	*s = style{size: unsafe.Sizeof(style{})}
-	if ok(call(fnRowCellsSelect, r.cells, uintptr(x))) {
-		call(fnRowCellsGet, r.cells, cellDataStyle, uintptr(unsafe.Pointer(s)))
+	r.args[0], r.args[1] = r.cells, uintptr(x)
+	if ok(callv(fnRowCellsSelect, r.args[:2])) {
+		r.args[0], r.args[1], r.args[2] = r.cells, cellDataStyle, uintptr(unsafe.Pointer(s))
+		callv(fnRowCellsGet, r.args[:3])
 	}
 	return Style{
 		FG: s.fg.color(), BG: s.bg.color(), UnderlineColor: s.underlineColor.color(),

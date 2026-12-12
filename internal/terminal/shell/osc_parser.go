@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 	"time"
@@ -99,13 +100,18 @@ func (p *OSCParser) Reset() {
 
 // Feed incrementally processes chunk bytes and dispatches complete OSC events.
 func (p *OSCParser) Feed(chunk []byte, hooks terminal.ShellIntegrationHooks) {
-	for _, b := range chunk {
-		switch p.state {
-		case oscStateGround:
-			if b == 0x1b {
-				p.state = oscStateESC
+	for i := 0; i < len(chunk); i++ {
+		if p.state == oscStateGround {
+			idx := bytes.IndexByte(chunk[i:], 0x1b)
+			if idx < 0 {
+				return
 			}
-
+			i += idx
+			p.state = oscStateESC
+			continue
+		}
+		b := chunk[i]
+		switch p.state {
 		case oscStateESC:
 			switch b {
 			case ']':
