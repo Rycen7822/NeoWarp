@@ -945,6 +945,24 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	if sh.Settings().EffectiveUIZoom() != config.DefaultUIZoom || sh.uiZoomSig.Peek() != 1.0 {
 		t.Fatalf("reset UIZoom = %d (%v), want 100 (1.0)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
 	}
+
+	tt.Scroll(ui.Point{X: 800, Y: 400}, 0, 420)
+	beforeY := sh.settingsScroll.Y()
+	if beforeY < 200 {
+		t.Fatalf("settingsScroll.Y() after wheel scroll = %v, want >= 200", beforeY)
+	}
+	if err := tt.Click("Open new windows with custom size"); err != nil {
+		t.Fatalf("click Open new windows with custom size while scrolled: %v", err)
+	}
+	tt.Frame()
+	if afterY := sh.settingsScroll.Y(); afterY != beforeY {
+		t.Fatalf("settingsScroll.Y() after clicking toggle = %v, want %v (jumped to top)", afterY, beforeY)
+	}
+	sh.selectSettingsSection(sectionFeatures)
+	tt.Frame()
+	if switchedY := sh.settingsScroll.Y(); switchedY != 0 {
+		t.Fatalf("settingsScroll.Y() after section switch = %v, want 0", switchedY)
+	}
 	assertReactiveClean(t, tt)
 }
 

@@ -137,6 +137,16 @@ func (sh *Shell) SettingsActive() bool {
 	return sh.settingsOpen.Peek() && sh.settingsActive.Peek()
 }
 
+func (sh *Shell) selectSettingsSection(sec settingsSection) {
+	if sh.settingsSec.Peek() == sec {
+		return
+	}
+	if sh.settingsScroll != nil {
+		sh.settingsScroll.ScrollTo(0, 0)
+	}
+	sh.settingsSec.Set(sec)
+}
+
 func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 	p := tokens.Palette
 	r := tokens.Ruler
@@ -225,7 +235,7 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 								ui.ButtonBase().Label(item.label).OnClick(func() {
 									sh.settingsCodeExpanded.Set(!codeExpanded)
 									if !codeExpanded {
-										sh.settingsSec.Set(sec)
+										sh.selectSettingsSection(sec)
 									}
 								}).Style(
 									s.Width(s.Fill),
@@ -262,7 +272,7 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 										subHover = kit.Color(p.AccentHover)
 									}
 									ui.ButtonBase().Label(item.subLabel).OnClick(func() {
-										sh.settingsSec.Set(sec)
+										sh.selectSettingsSection(sec)
 									}).Style(
 										s.Width(s.Fill),
 										s.Height(38),
@@ -294,7 +304,7 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 								hoverBg = kit.Color(p.AccentHover)
 							}
 							ui.ButtonBase().Label(item.label).OnClick(func() {
-								sh.settingsSec.Set(sec)
+								sh.selectSettingsSection(sec)
 							}).Style(
 								s.Width(s.Fill),
 								s.Height(40),
@@ -346,7 +356,7 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 				})
 			})
 
-			ui.Column().Style(
+			ui.Column().TrackScroll(sh.settingsScroll).Style(
 				s.Grow(1),
 				s.Height(s.Fill),
 				s.MinWidth(0),
