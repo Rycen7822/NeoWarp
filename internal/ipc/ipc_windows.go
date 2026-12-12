@@ -275,6 +275,21 @@ func (l *NamedPipeListener) SecurityDescriptorSDDL() (string, windows.SECURITY_D
 	return InspectHandleSDDL(h)
 }
 
+func (l *NamedPipeListener) acquireCloseEvent() bool {
+	for {
+		if l.closed.Load() {
+			return false
+		}
+		cur := l.eventRefs.Load()
+		if cur <= 0 {
+			return false
+		}
+		if l.eventRefs.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
 func (l *NamedPipeListener) releaseCloseEvent() {
 	if l.eventRefs.Add(-1) == 0 {
 		_ = windows.CloseHandle(l.closeEvent)
@@ -283,10 +298,9 @@ func (l *NamedPipeListener) releaseCloseEvent() {
 
 // Accept waits for the next client connection on the Named Pipe.
 func (l *NamedPipeListener) Accept() (net.Conn, error) {
-	if l.closed.Load() {
+	if !l.acquireCloseEvent() {
 		return nil, net.ErrClosed
 	}
-	l.eventRefs.Add(1)
 	defer l.releaseCloseEvent()
 	if l.closed.Load() {
 		return nil, net.ErrClosed

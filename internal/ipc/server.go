@@ -105,14 +105,19 @@ func (s *Server) AttachedClients() int {
 // Serve accepts connections from ln until ctx is cancelled or ln is closed.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	done := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-ctx.Done():
 			_ = ln.Close()
 		case <-done:
 		}
 	}()
-	defer close(done)
+	defer func() {
+		close(done)
+		<-watchDone
+	}()
 
 	for {
 		conn, err := ln.Accept()

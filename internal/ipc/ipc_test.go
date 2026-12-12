@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,5 +273,61 @@ func TestResolveUnixSocketPathLongDataDir(t *testing.T) {
 
 	if _, err := resolveUnixSocketPath("   ", 501); !errors.Is(err, ErrInvalidEndpoint) {
 		t.Fatalf("expected ErrInvalidEndpoint for blank dataDir, got %v", err)
+	}
+}
+
+type slowCloseListener struct {
+	acceptCh   chan struct{}
+	closeOnce  sync.Once
+	closeDelay time.Duration
+	closeDone  atomic.Bool
+}
+
+func (l *slowCloseListener) Accept() (net.Conn, error) {
+	<-l.acceptCh
+	return nil, net.ErrClosed
+}
+
+func (l *slowCloseListener) Close() error {
+	l.closeOnce.Do(func() {
+		// Unblock Accept before post-close cleanup completes, mirroring
+		// unixListener.Close closing its net.Listener before os.Remove calls.
+		close(l.acceptCh)
+		time.Sleep(l.closeDelay)
+		l.closeDone.Store(true)
+	})
+	return nil
+}
+
+func (l *slowCloseListener) Addr() net.Addr {
+	return localAddr{network: "test", address: "slow-close"}
+}
+
+func TestServeWaitsForListenerCloseCompletion(t *testing.T) {
+	ln := &slowCloseListener{
+		acceptCh:   make(chan struct{}),
+		closeDelay: 40 * time.Millisecond,
+	}
+	srv := NewServer(ServerConfig{ServerName: "test-slow-close"})
+	ctx, cancel := context.WithCancel(context.Background())
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.Serve(ctx, ln)
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve returned unexpected error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return after context cancellation")
+	}
+	if !ln.closeDone.Load() {
+		t.Fatal("Serve returned before listener Close() cleanup completed")
 	}
 }
