@@ -1,0 +1,26 @@
+{
+  "id": "neowarp.mcp-tasks",
+  "version": "0.1.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "entry": "dist/index.js",
+  "activation": [
+    "onCommand:mcp.task.negotiate",
+    "onCommand:mcp.task.poll",
+    "onCommand:mcp.task.cancel",
+    "onCommand:mcp.task.reconcile"
+  ],
+  "capabilities": [
+    "network",
+    "runner.execute"
+  ],
+  "lifecycle": {
+    "group": "mcp-tasks",
+    "idleTimeoutMs": 30000,
+    "isolation": "dedicated"
+  },
+  "limits": {
+    "concurrentRequests": 4,
+    "queueBytes": 4194304
+  }
+}
