@@ -24,6 +24,7 @@ type Props struct {
 	HistoryLabel string
 	NewLabel     string
 	EmptyText    string
+	HideHeader   bool
 
 	// Callbacks.
 	OnResume           func(req ResumeRequest)
@@ -126,31 +127,33 @@ func Panel(props Props) {
 		s.Background(kit.Color(p.Surface1)),
 		s.Overflow(s.Clip),
 	).Children(func() {
-		kit.PanelHeader(kit.PanelHeaderProps{
-			Tokens: t,
-			Title:  title,
-			Label:  headerLabel,
-			Leading: func() {
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
-					icons.Render(icons.Project, iconSz)
-				})
-			},
-			Actions: func() {
-				renderHeaderToggleButton(t, historyLabel, state.ShowHistory, func() {
-					next := state.ToggleShowHistory()
-					if props.OnToggleHistory != nil {
-						props.OnToggleHistory(next)
-					}
-				}, func() {
-					renderLocalIcon("history", smallIconSz)
-				})
-				if props.OnNewSession != nil {
-					renderHeaderActionButton(t, newLabel, props.OnNewSession, func() {
-						icons.Render(icons.Plus, smallIconSz)
+		if !props.HideHeader {
+			kit.PanelHeader(kit.PanelHeaderProps{
+				Tokens: t,
+				Title:  title,
+				Label:  headerLabel,
+				Leading: func() {
+					ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
+						icons.Render(icons.Project, iconSz)
 					})
-				}
-			},
-		})
+				},
+				Actions: func() {
+					renderHeaderToggleButton(t, historyLabel, state.ShowHistory, func() {
+						next := state.ToggleShowHistory()
+						if props.OnToggleHistory != nil {
+							props.OnToggleHistory(next)
+						}
+					}, func() {
+						renderLocalIcon("history", smallIconSz)
+					})
+					if props.OnNewSession != nil {
+						renderHeaderActionButton(t, newLabel, props.OnNewSession, func() {
+							icons.Render(icons.Plus, smallIconSz)
+						})
+					}
+				},
+			})
+		}
 
 		// Compact filter status strip showing active filter mode and hidden 72h count.
 		ui.Row().Style(

@@ -35,6 +35,12 @@ binaries.
 - **Copyright**: Copyright (c) Microsoft Corporation. All rights reserved.
 - **Bundled Paths**: `assets/windows/x64/` and `assets/windows/arm64/`
 
+### Hack Typeface (`Hack-*.ttf`)
+
+- **License**: MIT License & Bitstream Vera License (full text in `assets/fonts/hack/LICENSE.md`)
+- **Copyright**: Copyright (c) 2018 Source Foundry Authors; Bitstream Vera Sans Mono Copyright (c) 2003 Bitstream Inc.
+- **Bundled Path**: `assets/fonts/hack/`
+
 ### `modernc.org/sqlite` and `modernc.org/libc`
 
 - **License**: BSD-3-Clause License (`modernc.org/sqlite v1.63.0`, `modernc.org/libc v1.80.1`)

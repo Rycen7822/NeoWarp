@@ -23,6 +23,7 @@ type PanelProps struct {
 	RowHeight    float32
 	PathMaxRunes int
 	Overscan     int
+	HideHeader   bool
 
 	OnOpenFile   func(VisibleRow)
 	OnCopyPath   func(formatted string)
@@ -69,36 +70,38 @@ func Panel(props PanelProps) ui.Element {
 	)
 
 	root.Children(func() {
-		kit.PanelHeader(kit.PanelHeaderProps{
-			Tokens:       t,
-			Title:        title,
-			PathFunc:     func() string { return model.rootSig.Get() },
-			PathMaxRunes: props.PathMaxRunes,
-			Label:        title + " header",
-			Leading: func() {
-				folderSVG, _ := IconSVG(CategoryFolder, true)
-				ui.Icon(folderSVG).Style(
-					s.Width(glyphSize),
-					s.Height(glyphSize),
-					s.NoShrink(true),
-					s.TextColor(kit.Color(CategoryColor(p, CategoryFolder))),
-				)
-			},
-			Actions: func() {
-				renderHeaderActionButton(t, btnSize, glyphSize, "Copy path", icons.Copy, func() {
-					formatted, err := model.CopySelectedPath()
-					if err == nil && props.OnCopyPath != nil {
-						props.OnCopyPath(formatted)
-					}
-				})
-				renderHeaderActionButton(t, btnSize, glyphSize, "Refresh files", icons.Refresh, func() {
-					_ = model.Refresh(context.Background())
-					if props.OnRefresh != nil {
-						props.OnRefresh()
-					}
-				})
-			},
-		})
+		if !props.HideHeader {
+			kit.PanelHeader(kit.PanelHeaderProps{
+				Tokens:       t,
+				Title:        title,
+				PathFunc:     func() string { return model.rootSig.Get() },
+				PathMaxRunes: props.PathMaxRunes,
+				Label:        title + " header",
+				Leading: func() {
+					folderSVG, _ := IconSVG(CategoryFolder, true)
+					ui.Icon(folderSVG).Style(
+						s.Width(glyphSize),
+						s.Height(glyphSize),
+						s.NoShrink(true),
+						s.TextColor(kit.Color(CategoryColor(p, CategoryFolder))),
+					)
+				},
+				Actions: func() {
+					renderHeaderActionButton(t, btnSize, glyphSize, "Copy path", icons.Copy, func() {
+						formatted, err := model.CopySelectedPath()
+						if err == nil && props.OnCopyPath != nil {
+							props.OnCopyPath(formatted)
+						}
+					})
+					renderHeaderActionButton(t, btnSize, glyphSize, "Refresh files", icons.Refresh, func() {
+						_ = model.Refresh(context.Background())
+						if props.OnRefresh != nil {
+							props.OnRefresh()
+						}
+					})
+				},
+			})
+		}
 
 		list := ui.List(
 			model.rowsSig,

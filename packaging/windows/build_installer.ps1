@@ -26,6 +26,8 @@ param(
 
     [string]$SignTool = '',
 
+    [string]$OutputName = 'NeoWarp-ADE-Setup',
+
     [switch]$SkipCompile
 )
 
@@ -70,7 +72,8 @@ function Invoke-GoBuild {
         [string]$OutFile,
         [string]$TargetGOOS,
         [string]$TargetGOARCH,
-        [string]$BuildTags
+        [string]$BuildTags,
+        [switch]$GuiSubsystem
     )
     $prevCgo = $env:CGO_ENABLED
     $prevGoos = $env:GOOS
@@ -80,6 +83,9 @@ function Invoke-GoBuild {
         $env:GOOS = $TargetGOOS
         $env:GOARCH = $TargetGOARCH
         $argsList = @('build', '-trimpath')
+        if ($GuiSubsystem -and $TargetGOOS -eq 'windows') {
+            $argsList += @('-ldflags', '-H=windowsgui')
+        }
         if (-not [string]::IsNullOrWhiteSpace($BuildTags)) {
             $argsList += @('-tags', $BuildTags)
         }
@@ -158,6 +164,7 @@ function Resolve-PinnedGhosttyDll {
         if (-not [string]::IsNullOrWhiteSpace($env:MYGO_GHOSTTY_VT)) {
             $candidates.Add($env:MYGO_GHOSTTY_VT)
         }
+        $candidates.Add((Join-Path $RepoRoot ".work\tools\ghostty-vt\$wantName"))
         $workGhostty = Join-Path $RepoRoot ".work\stages\p0a-mygo-spike\ghostty-bin\$targetKey\$wantName"
         $candidates.Add($workGhostty)
         $mainWorkGhostty = "D:\dev\NeoWarp-go\.work\stages\p0a-mygo-spike\ghostty-bin\$targetKey\$wantName"
@@ -261,9 +268,9 @@ $ptyRunnerExe = Join-Path $verDir 'neowarp-pty-runner.exe'
 $linuxRunnerBin = Join-Path $verDir 'neowarp-runner-linux-amd64'
 
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-shim' `
-    -OutFile $shimExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview'
+    -OutFile $shimExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -GuiSubsystem
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp' `
-    -OutFile $appExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview,mygo_noinspector'
+    -OutFile $appExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview,mygo_noinspector' -GuiSubsystem
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarpd' `
     -OutFile $daemonExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview'
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-runner' `
@@ -366,18 +373,18 @@ Write-Utf8NoBomLF -FilePath $currentJsonPath -Text (($pointerObj | ConvertTo-Jso
 
 # Smoke-test staged shim verification & version pass-through on native x64 host.
 if ($Arch -eq 'x64') {
-    $shimInfo = & $shimExe --shim-info --app-root $resolvedStageDir
-    if ($LASTEXITCODE -ne 0) {
+    $shimInfo = (& $shimExe --shim-info --app-root $resolvedStageDir | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($shimInfo)) {
         throw "Staged shim --shim-info check failed: $shimInfo"
     }
     Write-Host "Shim verification: $shimInfo"
-    $shimVer = & $shimExe -version
-    if ($LASTEXITCODE -ne 0) {
+    $shimVer = (& $shimExe -version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($shimVer)) {
         throw "Staged shim -version pass-through failed: $shimVer"
     }
     Write-Host "Shim pass-through (-version): $shimVer"
-    $shimCheck = & $shimExe -check
-    if ($LASTEXITCODE -ne 0) {
+    $shimCheck = (& $shimExe -check | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($shimCheck)) {
         throw "Staged shim -check pass-through failed: $shimCheck"
     }
     Write-Host "Shim pass-through (-check): $shimCheck"
@@ -390,7 +397,11 @@ if ($SkipCompile) {
 
 $isccExe = Resolve-IsccExecutable -ExplicitIscc $IsccPath
 $issScript = Join-Path $scriptDir 'neowarp-ade.iss'
-$outputBase = "NeoWarp-ADE-$Version-$Channel-windows-$Arch-setup"
+$outputBase = if ([string]::IsNullOrWhiteSpace($OutputName)) {
+    "NeoWarp-ADE-Setup"
+} else {
+    $OutputName
+}
 
 $isccArgs = @(
     '/Qp',

@@ -44,6 +44,7 @@ type TitleTabBarProps struct {
 
 	// Optional chrome slots and icon render callbacks.
 	Leading        func()
+	AfterNewTab    func()
 	Trailing       func()
 	RenderTabIcon  func(tab TabItem)
 	RenderNewTab   func()
@@ -96,7 +97,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 	}
 
 	customCaption := props.CustomControls != nil && props.CustomControls.Enabled
-	tabHeight := float32(r.IconButtonSize)
+	tabHeight := float32(r.TabBarHeight - r.PanelSeparatorWidth)
 	dotSize := max(float32(r.ControlRadius), float32(r.PanelSeparatorWidth)*2)
 
 	bar := ui.Row().DragWindow().Role(ui.RoleTabList).Label(barLabel)
@@ -130,7 +131,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			s.Align(s.Center),
 			s.Gap(gapSmall(r)),
 			s.Padding(0, padRight, 0, padLeft),
-			s.Background(Color(p.Surface1)),
+			s.Background(Color(p.Raw.Background)),
 			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 			s.BorderColor(Color(p.Outline)),
 		)
@@ -147,7 +148,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 
 		ui.Row().Style(
 			s.Align(s.Center),
-			s.Gap(gapSmall(r)),
+			s.Gap(0),
 			s.MinWidth(0),
 			s.Overflow(s.ClipX),
 		).Children(func() {
@@ -168,6 +169,14 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 					s.NoWrap(true),
 				)
 			})
+		}
+
+		if props.AfterNewTab != nil {
+			ui.Row().Style(
+				s.Align(s.Center),
+				s.Gap(2),
+				s.NoShrink(true),
+			).Children(props.AfterNewTab)
 		}
 
 		ui.Spacer()
@@ -212,25 +221,26 @@ func renderTab(
 	isActive := func() bool { return activeIDFn() == tab.ID }
 	closeSize := max(float32(r.IconGlyphSize), float32(r.IconButtonSize)-gapSmall(r))
 
-	item := ui.Row().Role(ui.RoleTab).Label(tab.Title).Selected(isActive).Style(s.Dynamic(func() s.Attr {
+	item := ui.Row().Role(ui.RoleTab).Label(tab.Title).AccessSelected(isActive).Style(s.Dynamic(func() s.Attr {
 		bg := s.Transparent
-		border := s.Transparent
-		hoverBg := Color(p.Surface2)
+		hoverBg := Color(p.Surface1)
 		if isActive() {
-			bg = Color(p.Surface3)
-			border = Color(p.Outline)
-			hoverBg = Color(p.Surface3)
+			bg = Color(p.Surface1)
+			hoverBg = Color(p.Surface1)
 		}
+		sep := float32(r.PanelSeparatorWidth)
 		return s.Of(
 			s.Position(s.Relative),
 			s.Align(s.Center),
 			s.Gap(gapSmall(r)),
 			s.Height(tabHeight),
+			s.MinWidth(148),
+			s.MaxWidth(240),
 			s.Padding(0, gapMedium(r)),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(0),
 			s.Background(bg),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(border),
+			s.BorderWidth(0, sep, 0, sep),
+			s.BorderColor(Color(p.Outline)),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(hoverBg)),
 			s.NoShrink(true),
@@ -242,21 +252,16 @@ func renderTab(
 	}
 
 	item.Children(func() {
-		// Active accent indicator stripe along the bottom edge of the active tab.
-		ui.Show(isActive, func() {
-			ui.Box().IgnoreInput(true).Style(
-				s.Position(s.Absolute),
-				s.Left(gapSmall(r)),
-				s.Right(gapSmall(r)),
-				s.Bottom(0),
-				s.Height(float32(r.PanelSeparatorWidth)*2),
-				s.Radius(float32(r.PanelSeparatorWidth)),
-				s.Background(Color(p.Raw.Accent)),
-			)
-		})
-
 		if props.RenderTabIcon != nil {
-			props.RenderTabIcon(tab)
+			ui.Box().Style(s.Dynamic(func() s.Attr {
+				fg := p.TextHint
+				if isActive() {
+					fg = p.TextSub
+				}
+				return s.Of(s.TextColor(Color(fg)), s.NoShrink(true))
+			})).Children(func() {
+				props.RenderTabIcon(tab)
+			})
 		}
 
 		ui.Text(tab.Title).Style(s.Dynamic(func() s.Attr {
@@ -291,6 +296,7 @@ func renderTab(
 		}
 
 		if tab.Closable && props.OnClose != nil {
+			ui.Spacer()
 			tabID := tab.ID
 			closeBtn := ui.Row().
 				Role(ui.RoleButton).

@@ -107,7 +107,11 @@ func TestDefaultTerminalOptionsAndCampbellTheme(t *testing.T) {
 
 func TestNoHardcodedRGBHexInDesktopShell(t *testing.T) {
 	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}\b`)
-	for _, name := range []string{"theme.go", "shell.go", "findbar.go", "workbench.go"} {
+	files := []string{
+		"theme.go", "shell.go", "findbar.go", "workbench.go",
+		"settings_view.go", "fonts.go", "ade_host.go",
+	}
+	for _, name := range files {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -144,10 +148,25 @@ func TestMainWindowOptionsNativeOnly(t *testing.T) {
 	}
 }
 
-func TestShellViewSwitchSplitEditorDiff(t *testing.T) {
+func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 	loadGhosttyForTest(t)
+	if err := RegisterBundledFonts(); err != nil {
+		t.Fatalf("RegisterBundledFonts: %v", err)
+	}
+	hasHack := false
+	for _, fam := range ui.FontFamilies() {
+		if fam.Registered && strings.EqualFold(fam.Name, "Hack") {
+			hasHack = true
+			break
+		}
+	}
+	if !hasHack {
+		t.Fatal("expected bundled Hack font family to be registered with MyGo")
+	}
+
 	sh, err := NewShell(ShellConfig{
 		ConnFactory: pipeConnFactory,
+		TerminalDir: t.TempDir(),
 		EditorText:  "package demo\nfunc hello() {}\n",
 		DiffOld:     "alpha\nbeta\ngamma\n",
 		DiffNew:     "alpha\nbeta-changed\ngamma\n",
@@ -157,43 +176,92 @@ func TestShellViewSwitchSplitEditorDiff(t *testing.T) {
 	}
 	defer func() { _ = sh.Close() }()
 
-	tt := ui.NewTester(sh.View, 1200, 640)
+	tt := ui.NewTester(sh.View, 1280, 800)
 	tt.Frame()
 
-	if sh.Mode() != ModeSplit {
-		t.Fatalf("initial mode = %q, want %q", sh.Mode(), ModeSplit)
+	// Default launch aligns with Rust 0.2.0: full-width terminal, sidebar closed, zero debug buttons.
+	if sh.Mode() != ModeTerminal {
+		t.Fatalf("initial mode = %q, want %q", sh.Mode(), ModeTerminal)
 	}
-	if !tt.HasText("NeoWarp") {
-		t.Fatal("expected titlebar brand text 'NeoWarp'")
+	if sh.LeftSidebarState().IsOpen() {
+		t.Fatal("left sidebar should default closed on clean launch")
+	}
+	for _, forbidden := range []string{
+		"View Split", "View Terminal", "View Editor", "View Diff",
+		"Find in Terminal", "Command Palette", "Toggle Files", "Toggle Projects",
+	} {
+		if _, ok := tt.Find(forbidden); ok {
+			t.Fatalf("titlebar must not contain debug button %q", forbidden)
+		}
 	}
 
-	if err := tt.Click("DiffView"); err != nil {
-		t.Fatalf("click DiffView: %v", err)
+	// Verify real terminal monospace cell metrics using registered Hack font (no double-wide ASCII stretch).
+	// On a 1280px window with 16px Hack monospace font (~9.6px cell width), cols must be >= 110 (not ~60).
+	cols, rows := sh.Terminal().Size()
+	t.Logf("terminal grid (1280x800, Hack 16px): cols=%d rows=%d estCellW=%.2fpx",
+		cols, rows, 1280.0/float64(max(cols, 1)))
+	if cols < 110 {
+		t.Fatalf("monospace cols=%d on 1280px window is too narrow (estCellW=%.2fpx); font fallback bug?",
+			cols, 1280.0/float64(max(cols, 1)))
+	}
+
+	// Sidebar toggle icon opens left sidebar with single 34px header; clicking again closes.
+	if err := tt.Click("Toggle Sidebar"); err != nil {
+		t.Fatalf("click Toggle Sidebar: %v", err)
 	}
 	tt.Frame()
-	if sh.Inspector() != PaneDiff {
-		t.Fatalf("inspector = %q, want %q", sh.Inspector(), PaneDiff)
+	if !sh.LeftSidebarState().IsOpen() {
+		t.Fatal("expected Toggle Sidebar to open left sidebar")
+	}
+	if err := tt.Click("Close sidebar"); err != nil {
+		t.Fatalf("click Close sidebar: %v", err)
+	}
+	tt.Frame()
+	if sh.LeftSidebarState().IsOpen() {
+		t.Fatal("expected Close sidebar to collapse left sidebar")
+	}
+
+	// New Tab Menu chevron opens popover cleanly and closes on dismiss.
+	if err := tt.Click("New Tab Menu"); err != nil {
+		t.Fatalf("click New Tab Menu: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("New tab menu"); !ok {
+		t.Fatal("expected New tab menu popover to open")
+	}
+	if err := tt.Click("Dismiss menu"); err != nil {
+		t.Fatalf("click Dismiss menu: %v", err)
+	}
+	tt.Frame()
+
+	// Settings gear opens native Settings tab in tab bar and closes cleanly.
+	if err := tt.Click("Open Settings"); err != nil {
+		t.Fatalf("click Open Settings: %v", err)
+	}
+	tt.Frame()
+	if !sh.SettingsOpen() || !sh.SettingsActive() {
+		t.Fatal("expected Settings tab open and active")
+	}
+	if !tt.HasText("Interface language") {
+		t.Fatal("expected Appearance settings content to render")
+	}
+	if err := tt.Click("Close Settings"); err != nil {
+		t.Fatalf("click Close Settings: %v", err)
+	}
+	tt.Frame()
+	if sh.SettingsOpen() || sh.SettingsActive() {
+		t.Fatal("expected Settings tab closed")
+	}
+
+	// Programmatic mode & diff switching still works cleanly.
+	sh.SetInspector(PaneDiff)
+	sh.SetMode(ModeSplit)
+	tt.Frame()
+	if sh.Inspector() != PaneDiff || sh.Mode() != ModeSplit {
+		t.Fatalf("inspector=%q mode=%q, want diff/split", sh.Inspector(), sh.Mode())
 	}
 	if hs := sh.DiffState().Hunks(); len(hs) != 1 {
 		t.Fatalf("DiffState().Hunks() = %+v, want 1 hunk", hs)
-	}
-
-	for _, tc := range []struct {
-		button string
-		want   ViewMode
-	}{
-		{"View Terminal", ModeTerminal},
-		{"View Editor", ModeEditor},
-		{"View Diff", ModeDiff},
-		{"View Split", ModeSplit},
-	} {
-		if err := tt.Click(tc.button); err != nil {
-			t.Fatalf("click %q: %v", tc.button, err)
-		}
-		tt.Frame()
-		if sh.Mode() != tc.want {
-			t.Fatalf("mode after clicking %q = %q, want %q", tc.button, sh.Mode(), tc.want)
-		}
 	}
 
 	assertReactiveClean(t, tt)
@@ -321,12 +389,16 @@ func TestShellFindBarTerminalSearchLifecycle(t *testing.T) {
 		t.Fatalf("after CloseFind, SearchStatus = %+v, want zero value", endSt)
 	}
 
+	if err := tt.Click("New Tab Menu"); err != nil {
+		t.Fatalf("click New Tab Menu: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click(sh.tr.T(i18n.KeyFindTitle)); err != nil {
-		t.Fatalf("click Find button: %v", err)
+		t.Fatalf("click Find menu item: %v", err)
 	}
 	tt.Frame()
 	if !sh.FindOpen() {
-		t.Fatal("FindBar did not open via Find button")
+		t.Fatal("FindBar did not open via New Tab Menu")
 	}
 	if err := tt.Click(sh.tr.T(i18n.KeyFindClose)); err != nil {
 		t.Fatalf("click Close button: %v", err)

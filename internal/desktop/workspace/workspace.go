@@ -38,6 +38,9 @@ type Config struct {
 	OnKey func(sessionID string, mods ui.Modifiers, key ui.Key) bool
 	// OnSearch receives search progress updates for a session.
 	OnSearch func(sessionID string, status mygoterm.SearchStatus)
+	// OnMetadataChange is invoked on the UI thread when tab titles or OSC 7
+	// working directory metadata change.
+	OnMetadataChange func()
 	// TerminalFont overrides the default terminal monospace font.
 	TerminalFont mygoterm.Font
 	// NoBlink disables default cursor blinking unless requested by programs.
@@ -476,6 +479,9 @@ func (w *Workspace) bumpOverlayAsync() {
 		c.Post(func() {
 			w.overlayPosted.Store(false)
 			w.overlayRev.Set(w.overlaySeq.Add(1))
+			if w.cfg.OnMetadataChange != nil {
+				w.cfg.OnMetadataChange()
+			}
 		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -43,9 +44,9 @@ const (
 	// DefaultTerminalImageLimit disables Kitty graphics image storage by default (§4.1).
 	DefaultTerminalImageLimit int64 = termcontract.DefaultImageLimitBytes
 
-	// DefaultWindowWidth and DefaultWindowHeight set the initial shell geometry.
-	DefaultWindowWidth  = 1120
-	DefaultWindowHeight = 720
+	// DefaultWindowWidth and DefaultWindowHeight align with Rust 0.2.0 geometry.
+	DefaultWindowWidth  = 1280
+	DefaultWindowHeight = 800
 
 	defaultSplitPercent float32 = 55
 )
@@ -159,10 +160,17 @@ type Shell struct {
 	tabsRev      *ui.Signal[uint64]
 	chromeRev    *ui.Signal[uint64]
 
-	findState    *kit.FindBarState
-	findStatus   *ui.Signal[terminal.SearchStatus]
-	paletteState *kit.CommandPaletteState
-	focusTerm    func()
+	findState      *kit.FindBarState
+	findStatus     *ui.Signal[terminal.SearchStatus]
+	paletteState   *kit.CommandPaletteState
+	focusTerm      func()
+	newMenuOpen    *ui.Signal[bool]
+	settingsOpen   *ui.Signal[bool]
+	settingsActive *ui.Signal[bool]
+	settingsSec    *ui.Signal[settingsSection]
+	settingsSearch *ui.Signal[string]
+	gitDiffRev     *ui.Signal[uint64]
+	activeCWD      *ui.Signal[string]
 }
 
 // DefaultTerminalOptions returns the baseline NeoWarp terminal configuration:
@@ -189,6 +197,7 @@ func DefaultTerminalOptions(
 // kit chrome, multi-tab/split workspace, shell/SSH launch helpers, config,
 // keymap, i18n, and crash diagnostics.
 func NewShell(cfg ShellConfig) (*Shell, error) {
+	_ = RegisterBundledFonts()
 	ctx := context.Background()
 	settings := config.DefaultSettings()
 	var savedLayout config.WindowLayout
@@ -228,8 +237,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 
 	mode := cfg.InitialMode
 	if mode == "" {
-		mode = ModeSplit
+		mode = ModeTerminal
 	}
+	initialDir := resolveInitialDir(cfg.TerminalDir)
 	editorText := cfg.EditorText
 	if editorText == "" {
 		editorText = defaultEditorSample
@@ -262,15 +272,22 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			Editable: false,
 			Theme:    editorTheme,
 		},
-		inspectorURI: "internal/desktop/shell.go",
-		mode:         ui.NewSignal(mode),
-		inspector:    ui.NewSignal(PaneEditor),
-		splitPercent: ui.NewSignal(defaultSplitPercent),
-		tabsRev:      ui.NewSignal[uint64](0),
-		chromeRev:    ui.NewSignal[uint64](0),
-		findState:    kit.NewFindBarState(),
-		findStatus:   ui.NewSignal(terminal.SearchStatus{}),
-		paletteState: kit.NewCommandPaletteState(),
+		inspectorURI:   "internal/desktop/shell.go",
+		mode:           ui.NewSignal(mode),
+		inspector:      ui.NewSignal(PaneEditor),
+		splitPercent:   ui.NewSignal(defaultSplitPercent),
+		tabsRev:        ui.NewSignal[uint64](0),
+		chromeRev:      ui.NewSignal[uint64](0),
+		findState:      kit.NewFindBarState(),
+		findStatus:     ui.NewSignal(terminal.SearchStatus{}),
+		paletteState:   kit.NewCommandPaletteState(),
+		newMenuOpen:    ui.NewSignal(false),
+		settingsOpen:   ui.NewSignal(false),
+		settingsActive: ui.NewSignal(false),
+		settingsSec:    ui.NewSignal(sectionAppearance),
+		settingsSearch: ui.NewSignal(""),
+		gitDiffRev:     ui.NewSignal[uint64](0),
+		activeCWD:      ui.NewSignal(initialDir),
 	}
 
 	if err := sh.initWorkbench(ctx); err != nil {
@@ -310,6 +327,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnSearch: func(_ string, status terminal.SearchStatus) {
 			sh.HandleSearchStatus(status)
 		},
+		OnMetadataChange: func() {
+			sh.syncActiveTabMetadata()
+		},
 		TerminalFont: kit.ToTerminalFont(tokens.TerminalFont),
 		NoBlink:      true,
 	})
@@ -331,7 +351,36 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		}
 	}
 	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
 	return sh, nil
+}
+
+func resolveInitialDir(configured string) string {
+	if clean := strings.TrimSpace(configured); clean != "" {
+		return clean
+	}
+	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
+		return cwd
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return home
+	}
+	return ""
+}
+
+func (sh *Shell) syncActiveTabMetadata() {
+	if sh.workspace == nil {
+		return
+	}
+	tab, ok := sh.workspace.Manager().Tab(sh.workspace.ActiveTabID())
+	if !ok {
+		return
+	}
+	cwd := strings.TrimSpace(tab.CWD)
+	if cwd != "" && cwd != sh.activeCWD.Peek() {
+		sh.activeCWD.Set(cwd)
+	}
+	sh.bumpTabs()
 }
 
 // PrepareLaunchSpec resolves native OpenSSH argv (via internal/terminal/ssh)
@@ -358,10 +407,14 @@ func (sh *Shell) PrepareLaunchSpec(
 }
 
 func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
+	cwd := strings.TrimSpace(sh.cfg.TerminalDir)
+	if cwd == "" && sh.activeCWD != nil {
+		cwd = strings.TrimSpace(sh.activeCWD.Peek())
+	}
 	return termcontract.SessionLaunchSpec{
 		Host:             termcontract.HostLocal,
 		Command:          append([]string(nil), sh.cfg.TerminalCommand...),
-		CWD:              sh.cfg.TerminalDir,
+		CWD:              cwd,
 		ShellIntegration: len(sh.cfg.TerminalCommand) == 0 && sh.cfg.BootstrapDir != "",
 		Budget:           termcontract.DefaultBudgetConfig(),
 	}
@@ -758,6 +811,9 @@ func Run(cfg ShellConfig) error {
 		}
 	}
 
+	if err := RegisterBundledFonts(); err != nil {
+		return err
+	}
 	if cfg.Terminal == nil {
 		if err := terminal.Load(); err != nil {
 			return fmt.Errorf("load libghostty-vt: %w", err)
@@ -816,66 +872,101 @@ func (sh *Shell) renderShellRoot() {
 		s.Background(s.Palette.Background),
 	).Children(func() {
 		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
-			if sh.hasTerminalVisible() {
+			if sh.hasTerminalVisible() && !sh.SettingsActive() {
 				sh.OpenFind()
 			}
 		})
 		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, sh.OpenCommandPalette)
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
+			sh.settingsActive.Set(false)
+			_, _ = sh.NewTab(context.Background())
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyComma, sh.OpenSettings)
+		ui.Shortcut(ui.Cmd, ui.KeyB, func() {
+			if sh.wb != nil {
+				sh.ToggleSidebar()
+			}
+		})
 
 		sh.renderTitleBar(tokens)
 
-		ui.Row().Style(
+		ui.Box().Style(
+			s.Position(s.Relative),
 			s.Grow(1),
 			s.Width(s.Fill),
 			s.MinWidth(0),
 			s.MinHeight(0),
 			s.Background(s.Palette.Background),
 		).Children(func() {
-			if sh.wb != nil {
-				sh.renderLeftSidebar(tokens)
-			}
-			ui.Box().Style(
-				s.Grow(1),
-				s.Height(s.Fill),
-				s.MinWidth(0),
-				s.MinHeight(0),
-				s.Background(s.Palette.Background),
-			).Children(func() {
-				ui.Dynamic(func() {
-					mode := sh.mode.Get()
-					ui.Untrack(func() struct{} {
-						switch mode {
-						case ModeTerminal:
-							sh.renderTerminalPane(tokens)
-						case ModeEditor:
-							sh.renderEditorPane()
-						case ModeDiff:
-							sh.renderDiffPane()
-						default:
-							ui.SplitPercent(
-								sh.splitPercent,
-								func() { sh.renderTerminalPane(tokens) },
-								func() { sh.renderInspectorPane(tokens) },
-							).Limits(ui.SplitLimits{
-								FirstMin:  200,
-								SecondMin: 200,
-							}).Style(
-								s.Width(s.Fill),
-								s.Height(s.Fill),
-							)
-						}
+			ui.Dynamic(func() {
+				showSettings := sh.settingsOpen.Get() && sh.settingsActive.Get()
+				ui.Untrack(func() struct{} {
+					if showSettings {
+						sh.renderSettingsView(tokens)
 						return struct{}{}
-					})
+					}
+					sh.renderWorkspaceBody(tokens)
+					return struct{}{}
 				})
 			})
+			sh.renderNewTabMenuPopover(tokens)
 		})
 
 		sh.renderCommandPalette(tokens)
 	})
 }
 
+func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinWidth(0),
+		s.MinHeight(0),
+		s.Background(s.Palette.Background),
+	).Children(func() {
+		if sh.wb != nil {
+			sh.renderLeftSidebar(tokens)
+		}
+		ui.Box().Style(
+			s.Grow(1),
+			s.Height(s.Fill),
+			s.MinWidth(0),
+			s.MinHeight(0),
+			s.Background(s.Palette.Background),
+		).Children(func() {
+			ui.Dynamic(func() {
+				mode := sh.mode.Get()
+				ui.Untrack(func() struct{} {
+					switch mode {
+					case ModeTerminal:
+						sh.renderTerminalPane(tokens)
+					case ModeEditor:
+						sh.renderEditorPane()
+					case ModeDiff:
+						sh.renderDiffPane()
+					default:
+						ui.SplitPercent(
+							sh.splitPercent,
+							func() { sh.renderTerminalPane(tokens) },
+							func() { sh.renderInspectorPane(tokens) },
+						).Limits(ui.SplitLimits{
+							FirstMin:  240,
+							SecondMin: 320,
+						}).Style(
+							s.Width(s.Fill),
+							s.Height(s.Fill),
+						)
+					}
+					return struct{}{}
+				})
+			})
+		})
+	})
+}
+
 func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 	iconSize := float32(tokens.Ruler.IconGlyphSize)
+	smallIcon := iconSize - 2
 	kit.TitleTabBar(kit.TitleTabBarProps{
 		Tokens:      tokens,
 		Label:       sh.tr.T(i18n.KeyAppName),
@@ -883,108 +974,349 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		Tabs:        sh.titleBarTabs,
 		ActiveID: func() string {
 			_ = sh.tabsRev.Get()
+			if sh.settingsOpen.Get() && sh.settingsActive.Get() {
+				return settingsTabID
+			}
 			if sh.workspace == nil {
 				return "legacy"
 			}
 			return sh.workspace.ActiveTabID()
 		},
 		Leading: func() {
-			icons.Render(icons.NeoWarp, iconSize)
-			ui.Text(sh.tr.T(i18n.KeyAppName)).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.TextColor(s.Palette.Text),
-				s.NoWrap(true),
-			)
+			if sh.wb != nil {
+				sh.renderTitleIconAction(tokens, "Toggle Sidebar", func() bool {
+					return sh.wb.leftSidebar.IsOpen()
+				}, func() {
+					sh.newMenuOpen.Set(false)
+					sh.ToggleSidebar()
+				}, func() {
+					icons.Render(icons.Sidebar, iconSize)
+				})
+			}
 		},
-		RenderTabIcon: func(_ kit.TabItem) {
-			icons.Render(icons.Terminal, iconSize-2)
+		RenderTabIcon: func(tab kit.TabItem) {
+			if tab.ID == settingsTabID {
+				icons.Render(icons.Settings, smallIcon)
+				return
+			}
+			icons.Render(icons.Terminal, smallIcon)
 		},
 		RenderNewTab: func() {
-			icons.Render(icons.Plus, iconSize-2)
+			icons.Render(icons.Plus, smallIcon)
+		},
+		AfterNewTab: func() {
+			sh.renderTitleIconAction(tokens, "New Tab Menu", func() bool {
+				return sh.newMenuOpen.Get()
+			}, func() {
+				sh.newMenuOpen.Set(!sh.newMenuOpen.Peek())
+			}, func() {
+				icons.Render(icons.ChevronDown, smallIcon-2)
+			})
 		},
 		RenderCloseTab: func() {
-			icons.Render(icons.Close, iconSize-4)
+			icons.Render(icons.Close, smallIcon-2)
 		},
 		OnSelect: func(id string) {
+			sh.newMenuOpen.Set(false)
+			if id == settingsTabID {
+				sh.settingsActive.Set(true)
+				sh.bumpTabs()
+				return
+			}
+			sh.settingsActive.Set(false)
 			_ = sh.SelectTab(id)
 		},
 		OnClose: func(id string) {
+			if id == settingsTabID {
+				sh.CloseSettings()
+				return
+			}
 			_ = sh.CloseTab(id)
 		},
 		OnNewTab: func() {
+			sh.newMenuOpen.Set(false)
+			sh.settingsActive.Set(false)
 			_, _ = sh.NewTab(context.Background())
 		},
 		Trailing: func() {
 			if sh.wb != nil {
-				sh.renderWorkbenchSidebarButtons(tokens)
+				sh.renderTitleGitReviewButton(tokens)
 			}
-			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				sh.modeTab("Split", ModeSplit)
-				sh.modeTab("Terminal", ModeTerminal)
-				sh.modeTab("Editor", ModeEditor)
-				sh.modeTab("Diff", ModeDiff)
+			sh.renderTitleIconAction(tokens, "Open Settings", func() bool {
+				return sh.settingsOpen.Get() && sh.settingsActive.Get()
+			}, func() {
+				if sh.SettingsActive() {
+					sh.CloseSettings()
+					return
+				}
+				sh.OpenSettings()
+			}, func() {
+				icons.Render(icons.Settings, iconSize)
 			})
-			ui.Button(sh.tr.T(i18n.KeyFindTitle)).Style(
-				s.Padding(2, 8),
-				s.FontSize(11),
-				s.MinHeight(24),
-			).OnClick(sh.ToggleFind)
-			ui.Button(sh.tr.T(i18n.KeyPaletteTitle)).Style(
-				s.Padding(2, 8),
-				s.FontSize(11),
-				s.MinHeight(24),
-			).OnClick(sh.OpenCommandPalette)
 		},
 	})
 }
 
+func (sh *Shell) renderTitleIconAction(
+	tokens kit.Tokens,
+	label string,
+	activeFn func() bool,
+	onClick func(),
+	content func(),
+) {
+	r := tokens.Ruler
+	p := tokens.Palette
+	btnSize := float32(r.IconButtonSize)
+	ui.ButtonBase().Label(label).OnClick(onClick).Style(s.Dynamic(func() s.Attr {
+		bg := s.Transparent
+		fg := p.TextSub
+		if activeFn != nil && activeFn() {
+			bg = kit.Color(p.Surface2)
+			fg = p.TextMain
+		}
+		return s.Of(
+			s.Size(btnSize),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(float32(r.ControlRadius)),
+			s.Background(bg),
+			s.TextColor(kit.Color(fg)),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Pressed(s.Background(kit.Color(p.Surface3))),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		)
+	})).Children(content)
+}
+
+func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
+	r := tokens.Ruler
+	p := tokens.Palette
+	iconSz := float32(r.IconGlyphSize) - 2
+	ui.ButtonBase().Label("Toggle Git Review").OnClick(func() {
+		sh.newMenuOpen.Set(false)
+		sh.settingsActive.Set(false)
+		sh.ToggleGitReview()
+	}).Style(s.Dynamic(func() s.Attr {
+		active := sh.mode.Get() == ModeSplit && sh.inspector.Get() == PaneReview
+		bg := s.Transparent
+		fg := p.TextSub
+		if active {
+			bg = kit.Color(p.Surface2)
+			fg = p.TextMain
+		}
+		return s.Of(
+			s.Height(float32(r.IconButtonSize)),
+			s.Padding(0, 6),
+			s.Align(s.Center),
+			s.Gap(5),
+			s.Radius(float32(r.ControlRadius)),
+			s.Background(bg),
+			s.TextColor(kit.Color(fg)),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Pressed(s.Background(kit.Color(p.Surface3))),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		)
+	})).Children(func() {
+		icons.Render(icons.GitDiff, iconSz)
+		ui.Dynamic(func() {
+			_ = sh.gitDiffRev.Get()
+			_, _, added, deleted := sh.gitDiffSummary()
+			ui.Untrack(func() struct{} {
+				if added > 0 {
+					kit.TabularText(
+						fmt.Sprintf("+%d", added),
+						kit.ApplyUIFont(tokens.UIFont),
+						s.TextColor(kit.Color(p.StatusGreen)),
+					)
+				}
+				if deleted > 0 {
+					kit.TabularText(
+						fmt.Sprintf("-%d", deleted),
+						kit.ApplyUIFont(tokens.UIFont),
+						s.TextColor(kit.Color(p.StatusError)),
+					)
+				}
+				return struct{}{}
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.PanelRadius)
+
+	ui.Show(sh.newMenuOpen.Get, func() {
+		// Click-outside scrim to close popover cleanly.
+		ui.ButtonBase().Label("Dismiss menu").OnClick(func() {
+			sh.newMenuOpen.Set(false)
+		}).Style(
+			s.Position(s.Absolute),
+			s.Insets(0),
+			s.ZIndex(40),
+			s.Background(s.Transparent),
+		)
+
+		ui.Column().Role(ui.RoleMenu).Label("New tab menu").Style(
+			s.Position(s.Absolute),
+			s.Left(42),
+			s.Top(4),
+			s.Width(240),
+			s.ZIndex(50),
+			s.Padding(6),
+			s.Gap(2),
+			s.Radius(rad),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyTabsNew), sh.shortcutFor(config.ActionNewTab), func() {
+				sh.settingsActive.Set(false)
+				_, _ = sh.NewTab(context.Background())
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
+				sh.settingsActive.Set(false)
+				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
+				sh.settingsActive.Set(false)
+				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+			})
+			renderMenuSeparator(tokens)
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyFilesTitle), "Ctrl+B", func() {
+				sh.settingsActive.Set(false)
+				sh.ToggleLeftPane(LeftFiles)
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyProjectsTitle), "", func() {
+				sh.settingsActive.Set(false)
+				sh.ToggleLeftPane(LeftProjects)
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyGitReviewTitle), "", func() {
+				sh.settingsActive.Set(false)
+				sh.ToggleGitReview()
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyFindTitle), sh.shortcutFor(config.ActionFindBar), func() {
+				sh.settingsActive.Set(false)
+				sh.OpenFind()
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyPaletteTitle), "Ctrl+Shift+P", func() {
+				sh.OpenCommandPalette()
+			})
+			if sh.wb != nil && sh.wb.ade != nil {
+				renderMenuSeparator(tokens)
+				sh.renderMenuItem(tokens, "ADE: Declarative Views", "", func() {
+					sh.settingsActive.Set(false)
+					sh.OpenDeclarativePane()
+				})
+				sh.renderMenuItem(tokens, "ADE: Approvals Panel", "", func() {
+					sh.settingsActive.Set(false)
+					sh.OpenApprovalsPane()
+				})
+				sh.renderMenuItem(tokens, "ADE: Vibe Research", "", func() {
+					sh.settingsActive.Set(false)
+					sh.OpenResearchWorkbench()
+				})
+			}
+		})
+	})
+}
+
+func (sh *Shell) renderMenuItem(tokens kit.Tokens, label, shortcut string, onClick func()) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	ui.ButtonBase().Label(label).OnClick(func() {
+		sh.newMenuOpen.Set(false)
+		if onClick != nil {
+			onClick()
+		}
+	}).Style(
+		s.Width(s.Fill),
+		s.Height(28),
+		s.Padding(0, 8),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Radius(float32(r.ControlRadius)),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Cursor(s.CursorPointer),
+	).Children(func() {
+		ui.Text(label).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.NoWrap(true),
+		)
+		if shortcut != "" {
+			ui.Text(shortcut).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(max(tokens.UIFont.Size-1, 10)),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.NoWrap(true),
+			)
+		}
+	})
+}
+
+func renderMenuSeparator(tokens kit.Tokens) {
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(float32(tokens.Ruler.PanelSeparatorWidth)),
+		s.Margin(4, 0),
+		s.Background(kit.Color(tokens.Palette.Outline)),
+	)
+}
+
 func (sh *Shell) titleBarTabs() []kit.TabItem {
 	_ = sh.tabsRev.Get()
+	settingsOpen := sh.settingsOpen.Get()
+	var items []kit.TabItem
 	if sh.workspace == nil {
-		return []kit.TabItem{{
+		items = []kit.TabItem{{
 			ID:       "legacy",
-			Title:    sh.tr.T(i18n.KeyTabsUntitled),
+			Title:    sh.fallbackTabTitle(0, sh.activeCWD.Peek()),
 			Closable: false,
 		}}
-	}
-	raw := sh.workspace.Tabs()
-	items := make([]kit.TabItem, 0, len(raw))
-	for i, tab := range raw {
-		title := strings.TrimSpace(tab.Title)
-		if title == "" || strings.EqualFold(title, "terminal") {
-			title = fmt.Sprintf("%s %d", sh.tr.T(i18n.KeyTabsUntitled), i+1)
+	} else {
+		raw := sh.workspace.Tabs()
+		items = make([]kit.TabItem, 0, len(raw)+1)
+		for i, tab := range raw {
+			title := strings.TrimSpace(tab.Title)
+			if title == "" || strings.EqualFold(title, "terminal") {
+				title = sh.fallbackTabTitle(i, tab.CWD)
+			}
+			items = append(items, kit.TabItem{
+				ID:       tab.ID,
+				Title:    title,
+				Closable: len(raw) > 1,
+			})
 		}
+	}
+	if settingsOpen {
 		items = append(items, kit.TabItem{
-			ID:       tab.ID,
-			Title:    title,
-			Closable: len(raw) > 1,
+			ID:       settingsTabID,
+			Title:    sh.tr.T(i18n.KeySettingsTitle),
+			Closable: true,
 		})
 	}
 	return items
 }
 
-func (sh *Shell) modeTab(label string, target ViewMode) {
-	ui.Button(label).Label("View " + label).Style(s.Dynamic(func() s.Attr {
-		active := sh.mode.Get() == target
-		bg := s.Palette.Surface
-		border := s.Palette.Border
-		textColor := s.Palette.TextMuted
-		if active {
-			bg = s.Palette.SurfacePressed
-			border = s.Palette.Accent
-			textColor = s.Palette.Text
+func (sh *Shell) fallbackTabTitle(idx int, cwd string) string {
+	clean := strings.TrimSpace(cwd)
+	if clean == "" {
+		clean = strings.TrimSpace(sh.activeCWD.Peek())
+	}
+	if clean != "" {
+		base := filepath.Base(clean)
+		if base != "" && base != "." && base != string(filepath.Separator) {
+			return base
 		}
-		return s.Of(
-			s.Padding(2, 10),
-			s.MinHeight(24),
-			s.FontSize(11),
-			s.Background(bg),
-			s.BorderColor(border),
-			s.TextColor(textColor),
-		)
-	})).OnClick(func() {
-		sh.SetMode(target)
-	})
+		return clean
+	}
+	return fmt.Sprintf("%s %d", sh.tr.T(i18n.KeyTabsUntitled), idx+1)
 }
 
 func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
@@ -1005,6 +1337,7 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 			})
 			if sh.wb != nil {
 				sh.renderToolbelt(tokens)
+				sh.renderBottomContextBar(tokens)
 			}
 			return
 		}
@@ -1016,6 +1349,7 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 			})
 			if sh.wb != nil {
 				sh.renderToolbelt(tokens)
+				sh.renderBottomContextBar(tokens)
 			}
 			return
 		}
@@ -1028,12 +1362,70 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 		ui.OnCleanup(func() { sh.focusTerm = nil })
 		if sh.wb != nil {
 			sh.renderToolbelt(tokens)
+			sh.renderBottomContextBar(tokens)
 		}
 	})
 }
 
 func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
-	iconSize := float32(tokens.Ruler.IconGlyphSize)
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinWidth(0),
+		s.MinHeight(0),
+		s.BorderWidth(0, 0, 0, float32(tokens.Ruler.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(tokens.Palette.Outline)),
+	).Children(func() {
+		ui.Dynamic(func() {
+			pane := sh.inspector.Get()
+			ui.Untrack(func() struct{} {
+				switch pane {
+				case PanePreview:
+					if sh.wb != nil {
+						sh.renderPreviewPane(tokens)
+						return struct{}{}
+					}
+				case PaneReview:
+					if sh.wb != nil {
+						sh.renderReviewPane()
+						return struct{}{}
+					}
+				case PaneDeclarative:
+					if sh.wb != nil {
+						sh.renderDeclarativePane()
+						return struct{}{}
+					}
+				case PaneApprovals:
+					if sh.wb != nil {
+						sh.renderClosableInspector(tokens, "Approvals", icons.Warning, func() {
+							sh.renderApprovalsPane(tokens)
+						})
+						return struct{}{}
+					}
+				case PaneResearch:
+					if sh.wb != nil {
+						sh.renderClosableInspector(tokens, "Vibe Research", icons.Agent, func() {
+							sh.renderResearchPane()
+						})
+						return struct{}{}
+					}
+				case PaneDiff:
+					sh.renderClosableInspector(tokens, sh.inspectorURI, icons.GitDiff, sh.renderDiffPane)
+					return struct{}{}
+				}
+				sh.renderClosableInspector(tokens, sh.inspectorURI, icons.FileCode, sh.renderEditorPane)
+				return struct{}{}
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderClosableInspector(
+	tokens kit.Tokens,
+	title, iconName string,
+	body func(),
+) {
+	iconSize := float32(tokens.Ruler.IconGlyphSize) - 2
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -1042,86 +1434,19 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 	).Children(func() {
 		kit.PanelHeader(kit.PanelHeaderProps{
 			Tokens: tokens,
-			Path:   sh.inspectorURI,
+			Title:  title,
 			Leading: func() {
-				icons.Render(icons.FileCode, iconSize-2)
+				icons.Render(iconName, iconSize)
 			},
 			Actions: func() {
-				sh.inspectorTab("Code", PaneEditor)
-				sh.inspectorTab("DiffView", PaneDiff)
-				if sh.wb != nil {
-					sh.inspectorTab("Preview", PanePreview)
-					sh.inspectorTab("Review", PaneReview)
-					if sh.wb.ade != nil {
-						sh.inspectorTab("Views", PaneDeclarative)
-						sh.inspectorTab("Approvals", PaneApprovals)
-						sh.inspectorTab("Research", PaneResearch)
-					}
-				}
+				sh.renderTitleIconAction(tokens, "Close panel", nil, func() {
+					sh.SetMode(ModeTerminal)
+				}, func() {
+					icons.Render(icons.Close, iconSize-2)
+				})
 			},
 		})
-
-		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
-				pane := sh.inspector.Get()
-				ui.Untrack(func() struct{} {
-					switch pane {
-					case PaneDiff:
-						sh.renderDiffPane()
-					case PanePreview:
-						if sh.wb != nil {
-							sh.renderPreviewPane(tokens)
-						}
-					case PaneReview:
-						if sh.wb != nil {
-							sh.renderReviewPane()
-						}
-					case PaneDeclarative:
-						if sh.wb != nil {
-							sh.renderDeclarativePane()
-						}
-					case PaneApprovals:
-						if sh.wb != nil {
-							sh.renderApprovalsPane(tokens)
-						}
-					case PaneResearch:
-						if sh.wb != nil {
-							sh.renderResearchPane()
-						}
-					default:
-						sh.renderEditorPane()
-					}
-					return struct{}{}
-				})
-			})
-		})
-	})
-}
-
-func (sh *Shell) inspectorTab(label string, target InspectorPane) {
-	ui.Button(label).Style(s.Dynamic(func() s.Attr {
-		active := sh.inspector.Get() == target
-		bg := s.Palette.Surface
-		border := s.Palette.Border
-		textColor := s.Palette.TextMuted
-		if active {
-			bg = s.Palette.SurfacePressed
-			border = s.Palette.Accent
-			textColor = s.Palette.Text
-		}
-		return s.Of(
-			s.Padding(2, 8),
-			s.MinHeight(24),
-			s.FontSize(11),
-			s.Background(bg),
-			s.BorderColor(border),
-			s.TextColor(textColor),
-		)
-	})).OnClick(func() {
-		if target == PaneApprovals && sh.wb != nil && sh.wb.ade != nil {
-			_ = sh.wb.ade.SyncApprovals()
-		}
-		sh.inspector.Set(target)
+		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(body)
 	})
 }
 

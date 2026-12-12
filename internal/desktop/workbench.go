@@ -115,6 +115,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	}
 
 	repoRoot := strings.TrimSpace(sh.cfg.TerminalDir)
+	if repoRoot == "" && sh.activeCWD != nil {
+		repoRoot = strings.TrimSpace(sh.activeCWD.Peek())
+	}
 	wsMeta := workspace.Workspace{
 		ID:   workspace.WorkspaceID("local-default"),
 		Host: host,
@@ -149,6 +152,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		LSP:            lspMgr,
 		OnCopy:         wb.onCopyText,
 		OnOpenExternal: wb.onExternalOpen,
+		OnClose: func() {
+			sh.SetMode(ModeTerminal)
+		},
 	})
 	wb.reviewState = review.NewPanelState(repoRoot, tokens, wsgit.DefaultSizeLimits())
 	adeHost, adeErr := NewADEHost(ADEHostConfig{
@@ -175,6 +181,13 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}
 	sh.wb = wb
+	// Populate Git diff counts asynchronously on live interactive launches only
+	// (skip in mock ConnFactory/Terminal unit tests so test setup stays deterministic).
+	if repoRoot != "" && sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil {
+		go func() {
+			_ = sh.RefreshGitReview(context.Background())
+		}()
+	}
 	return nil
 }
 
@@ -260,6 +273,31 @@ func (sh *Shell) ToggleLeftPane(pane LeftPane) {
 		return
 	}
 	sh.OpenLeftPane(pane)
+}
+
+// ToggleSidebar collapses or expands the left sidebar preserving the active pane.
+func (sh *Shell) ToggleSidebar() {
+	if sh.wb == nil || sh.wb.leftSidebar == nil {
+		return
+	}
+	sh.wb.leftSidebar.SetOpen(!sh.wb.leftSidebar.IsOpen())
+}
+
+// ToggleGitReview opens the right Git Review drawer (refreshing live diffs) or
+// closes it back to full-width terminal when already open.
+func (sh *Shell) ToggleGitReview() {
+	if sh.wb == nil {
+		return
+	}
+	if sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview {
+		sh.SetMode(ModeTerminal)
+		return
+	}
+	sh.inspector.Set(PaneReview)
+	if sh.mode.Peek() != ModeSplit {
+		sh.mode.Set(ModeSplit)
+	}
+	_ = sh.RefreshGitReview(context.Background())
 }
 
 // FilesModel returns the virtualized Files tree model.
@@ -420,12 +458,15 @@ func (sh *Shell) HandleTerminalLink(
 }
 
 // RefreshGitReview loads WorktreeTruth status and diffs via GitService and
-// synchronizes the compact Git status badge on the bottom CLI Toolbelt.
+// synchronizes the compact Git status badge on the titlebar and bottom bar.
 func (sh *Shell) RefreshGitReview(ctx context.Context) error {
 	if err := sh.wb.reviewState.LoadWorktree(ctx, sh.wb.gitService); err != nil {
 		return err
 	}
 	sh.wb.toolbeltState.SetGitStatus(sh.wb.reviewState.RepoStatus())
+	if sh.gitDiffRev != nil {
+		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
+	}
 	return nil
 }
 
@@ -452,6 +493,7 @@ func (sh *Shell) Import020Sessions(sourcePath string) (wssessions.ImportResult, 
 }
 
 func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
+	iconSz := float32(tokens.Ruler.IconGlyphSize) - 2
 	kit.ResizableSidebar(kit.ResizableSidebarProps{
 		Tokens:      tokens,
 		State:       sh.wb.leftSidebar,
@@ -464,8 +506,9 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 				s.Height(s.Fill),
 				s.MinWidth(0),
 				s.MinHeight(0),
-				s.Background(kit.Color(tokens.Palette.Surface1)),
+				s.Background(kit.Color(tokens.Palette.Raw.Background)),
 			).Children(func() {
+				// Single Rust 0.2.0 34px left sidebar header: icon-only switcher + title + close.
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.Height(float32(tokens.Ruler.PanelHeaderHeight)),
@@ -473,12 +516,29 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					s.Align(s.Center),
 					s.Gap(4),
 					s.Padding(0, 8),
-					s.Background(kit.Color(tokens.Palette.Surface1)),
+					s.Background(kit.Color(tokens.Palette.Raw.Background)),
 					s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
 					s.BorderColor(kit.Color(tokens.Palette.Outline)),
 				).Children(func() {
-					sh.leftPaneTab(sh.tr.T(i18n.KeyFilesTitle), LeftFiles)
-					sh.leftPaneTab(sh.tr.T(i18n.KeyProjectsTitle), LeftProjects)
+					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyFilesTitle), icons.Folder, LeftFiles)
+					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyProjectsTitle), icons.Project, LeftProjects)
+					ui.Text(func() string {
+						if sh.wb.leftPane.Get() == LeftProjects {
+							return sh.tr.T(i18n.KeyProjectsTitle)
+						}
+						return sh.tr.T(i18n.KeyFilesTitle)
+					}).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.TextColor(kit.Color(tokens.Palette.TextSub)),
+						s.Margin(0, 0, 0, 4),
+						s.NoWrap(true),
+					)
+					ui.Spacer()
+					sh.renderTitleIconAction(tokens, "Close sidebar", nil, func() {
+						sh.wb.leftSidebar.SetOpen(false)
+					}, func() {
+						icons.Render(icons.Close, iconSz-2)
+					})
 				})
 
 				ui.Box().Style(
@@ -503,35 +563,23 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) leftPaneTab(label string, target LeftPane) {
-	ui.Button(label).Label("Sidebar " + label).Style(s.Dynamic(func() s.Attr {
-		active := sh.wb.leftPane.Get() == target
-		bg := s.Palette.Surface
-		border := s.Palette.Border
-		textColor := s.Palette.TextMuted
-		if active {
-			bg = s.Palette.SurfacePressed
-			border = s.Palette.Accent
-			textColor = s.Palette.Text
-		}
-		return s.Of(
-			s.Padding(2, 8),
-			s.MinHeight(24),
-			s.FontSize(11),
-			s.Background(bg),
-			s.BorderColor(border),
-			s.TextColor(textColor),
-		)
-	})).OnClick(func() {
+func (sh *Shell) leftPaneIconTab(tokens kit.Tokens, label, iconName string, target LeftPane) {
+	iconSz := float32(tokens.Ruler.IconGlyphSize)
+	sh.renderTitleIconAction(tokens, label, func() bool {
+		return sh.wb.leftPane.Get() == target
+	}, func() {
 		sh.wb.leftPane.Set(target)
+	}, func() {
+		icons.Render(iconName, iconSz)
 	})
 }
 
 func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 	files.Panel(files.PanelProps{
-		Tokens: tokens,
-		Model:  sh.wb.filesModel,
-		Title:  sh.tr.T(i18n.KeyFilesTitle),
+		Tokens:     tokens,
+		Model:      sh.wb.filesModel,
+		Title:      sh.tr.T(i18n.KeyFilesTitle),
+		HideHeader: true,
 		OnOpenFile: func(row files.VisibleRow) {
 			if row.IsDir {
 				return
@@ -548,9 +596,10 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 
 func (sh *Shell) renderProjectsPanel(tokens kit.Tokens) {
 	projects.Panel(projects.Props{
-		Tokens: tokens,
-		State:  sh.wb.projectsState,
-		Title:  sh.tr.T(i18n.KeyProjectsTitle),
+		Tokens:     tokens,
+		State:      sh.wb.projectsState,
+		Title:      sh.tr.T(i18n.KeyProjectsTitle),
+		HideHeader: true,
 		OnResume: func(req projects.ResumeRequest) {
 			if req.Err != nil {
 				return
@@ -663,23 +712,136 @@ func (sh *Shell) renderResearchPane() {
 	})
 }
 
-func (sh *Shell) renderWorkbenchSidebarButtons(tokens kit.Tokens) {
-	iconSize := float32(tokens.Ruler.IconGlyphSize) - 2
-	ui.Button(sh.tr.T(i18n.KeyFilesTitle)).Label("Toggle Files").Style(
-		s.Padding(2, 8),
-		s.FontSize(11),
-		s.MinHeight(24),
-	).OnClick(func() {
-		sh.ToggleLeftPane(LeftFiles)
+func (sh *Shell) renderBottomContextBar(tokens kit.Tokens) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.ControlRadius)
+	iconSz := float32(r.IconGlyphSize) - 2
+
+	ui.Show(func() bool { return !sh.wb.toolbeltState.Agent.Get().Active }, func() {
+		ui.Row().Role(ui.RoleRegion).Label("Terminal context bar").Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(6, 12),
+			s.Background(kit.Color(p.Raw.Background)),
+			s.BorderWidth(sep, 0, 0, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Dynamic(func() {
+				cwd := sh.activeCWD.Get()
+				_ = sh.gitDiffRev.Get()
+				branch, changedFiles, added, deleted := sh.gitDiffSummary()
+				ui.Untrack(func() struct{} {
+					if cwd != "" {
+						sh.renderContextChip(tokens, "Open workspace files", func() {
+							sh.OpenLeftPane(LeftFiles)
+						}, func() {
+							ui.Box().Style(s.TextColor(kit.Color(p.Raw.Accent)), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.Folder, iconSz)
+							})
+							ui.Text(elideStartPath(cwd, 42)).Style(
+								kit.ApplyTerminalFont(tokens.TerminalFont),
+								s.FontSize(tokens.UIFont.Size),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.NoWrap(true),
+							)
+						})
+					}
+					if branch != "" {
+						sh.renderContextChip(tokens, "Git branch", func() {
+							sh.ToggleGitReview()
+						}, func() {
+							ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.Git, iconSz)
+							})
+							ui.Text(branch).Style(
+								kit.ApplyTerminalFont(tokens.TerminalFont),
+								s.FontSize(tokens.UIFont.Size),
+								s.TextColor(kit.Color(p.StatusGreen)),
+								s.NoWrap(true),
+							)
+						})
+					}
+					if changedFiles > 0 || added > 0 || deleted > 0 {
+						sh.renderContextChip(tokens, "Open Git Review", func() {
+							sh.ToggleGitReview()
+						}, func() {
+							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.File, iconSz)
+							})
+							kit.TabularText(
+								fmt.Sprintf("%d", changedFiles),
+								kit.ApplyUIFont(tokens.UIFont),
+								s.TextColor(kit.Color(p.TextSub)),
+							)
+							ui.Text("·").Style(
+								kit.ApplyUIFont(tokens.UIFont),
+								s.TextColor(kit.Color(p.TextHint)),
+								s.NoWrap(true),
+							)
+							kit.TabularText(
+								fmt.Sprintf("+%d", added),
+								kit.ApplyUIFont(tokens.UIFont),
+								s.TextColor(kit.Color(p.StatusGreen)),
+							)
+							kit.TabularText(
+								fmt.Sprintf("-%d", deleted),
+								kit.ApplyUIFont(tokens.UIFont),
+								s.TextColor(kit.Color(p.StatusError)),
+							)
+						})
+					}
+					_ = rad
+					return struct{}{}
+				})
+			})
+		})
 	})
-	ui.Button(sh.tr.T(i18n.KeyProjectsTitle)).Label("Toggle Projects").Style(
-		s.Padding(2, 8),
-		s.FontSize(11),
-		s.MinHeight(24),
-	).OnClick(func() {
-		sh.ToggleLeftPane(LeftProjects)
-	})
-	ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
-		icons.Render(icons.Git, iconSize)
-	})
+}
+
+func (sh *Shell) gitDiffSummary() (branch string, filesCount, added, deleted int) {
+	if sh.wb == nil || sh.wb.reviewState == nil {
+		return "", 0, 0, 0
+	}
+	st := sh.wb.reviewState.RepoStatus()
+	branch = st.Branch
+	cards := sh.wb.reviewState.WorktreeCards()
+	filesCount = len(cards)
+	if len(st.Entries) > filesCount {
+		filesCount = len(st.Entries)
+	}
+	for _, card := range cards {
+		added += card.Additions
+		deleted += card.Deletions
+	}
+	return branch, filesCount, added, deleted
+}
+
+func (sh *Shell) renderContextChip(tokens kit.Tokens, label string, onClick func(), content func()) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	ui.ButtonBase().Label(label).OnClick(onClick).Style(
+		s.Height(24),
+		s.Padding(0, 8),
+		s.Align(s.Center),
+		s.Gap(5),
+		s.Radius(float32(r.ControlRadius)),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+	).Children(content)
+}
+
+func elideStartPath(path string, maxRunes int) string {
+	runes := []rune(path)
+	if len(runes) <= maxRunes || maxRunes <= 4 {
+		return path
+	}
+	return "..." + string(runes[len(runes)-(maxRunes-3):])
 }
