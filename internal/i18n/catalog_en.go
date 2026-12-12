@@ -43,8 +43,8 @@ var catalogEN = map[Key]string{
 	KeyTabsExited:      "Exited",
 
 	// Splits & panes.
-	KeySplitsHorizontal:          "Split Horizontal",
-	KeySplitsVertical:            "Split Vertical",
+	KeySplitsHorizontal:          "Split Down",
+	KeySplitsVertical:            "Split Right",
 	KeySplitsClosePane:           "Close Pane",
 	KeySplitsFocusNext:           "Focus Next Pane",
 	KeySplitsFocusPrev:           "Focus Previous Pane",

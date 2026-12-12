@@ -117,13 +117,18 @@ type schemaEnvelope struct {
 }
 
 type settingsFileDoc struct {
-	SchemaVersion int           `json:"schema_version"`
-	Locale        Locale        `json:"locale"`
-	Theme         ThemeRef      `json:"theme"`
-	UIFont        FontSpec      `json:"ui_font"`
-	TerminalFont  FontSpec      `json:"terminal_font"`
-	Keybindings   []Keybinding  `json:"keybindings,omitempty"`
-	Layout        *WindowLayout `json:"layout,omitempty"`
+	SchemaVersion        int           `json:"schema_version"`
+	Locale               Locale        `json:"locale"`
+	Theme                ThemeRef      `json:"theme"`
+	UIFont               FontSpec      `json:"ui_font"`
+	TerminalFont         FontSpec      `json:"terminal_font"`
+	InputMode            InputMode     `json:"input_mode,omitempty"`
+	SyncThemeWithOS      bool          `json:"sync_theme_with_os,omitempty"`
+	ConfirmBeforeClosing bool          `json:"confirm_before_closing,omitempty"`
+	ShellIntegration     *bool         `json:"shell_integration,omitempty"`
+	WindowOpacity        int           `json:"window_opacity,omitempty"`
+	Keybindings          []Keybinding  `json:"keybindings,omitempty"`
+	Layout               *WindowLayout `json:"layout,omitempty"`
 }
 
 type layoutFileDoc struct {
@@ -169,6 +174,11 @@ func (s *FileStore) Load(ctx context.Context) (Settings, error) {
 			result.Theme = doc.Theme
 			result.UIFont = doc.UIFont
 			result.TerminalFont = doc.TerminalFont
+			result.InputMode = doc.InputMode
+			result.SyncThemeWithOS = doc.SyncThemeWithOS
+			result.ConfirmBeforeClosing = doc.ConfirmBeforeClosing
+			result.ShellIntegration = doc.ShellIntegration
+			result.WindowOpacity = doc.WindowOpacity
 			result.Keybindings = cloneKeybindings(doc.Keybindings)
 			embeddedLayout = doc.Layout
 		}
@@ -216,12 +226,17 @@ func (s *FileStore) Save(ctx context.Context, settings Settings) error {
 	}
 
 	sDoc := settingsFileDoc{
-		SchemaVersion: settings.SchemaVersion,
-		Locale:        settings.Locale,
-		Theme:         settings.Theme,
-		UIFont:        settings.UIFont,
-		TerminalFont:  settings.TerminalFont,
-		Keybindings:   cloneKeybindings(settings.Keybindings),
+		SchemaVersion:        settings.SchemaVersion,
+		Locale:               settings.Locale,
+		Theme:                settings.Theme,
+		UIFont:               settings.UIFont,
+		TerminalFont:         settings.TerminalFont,
+		InputMode:            settings.InputMode,
+		SyncThemeWithOS:      settings.SyncThemeWithOS,
+		ConfirmBeforeClosing: settings.ConfirmBeforeClosing,
+		ShellIntegration:     settings.ShellIntegration,
+		WindowOpacity:        settings.WindowOpacity,
+		Keybindings:          cloneKeybindings(settings.Keybindings),
 	}
 	sBytes, err := marshalPrettyJSON(sDoc)
 	if err != nil {
@@ -332,6 +347,8 @@ func (s *FileStore) decodeSettingsBytes(
 		Theme:         defaults.Theme,
 		UIFont:        defaults.UIFont,
 		TerminalFont:  defaults.TerminalFont,
+		InputMode:     defaults.InputMode,
+		WindowOpacity: defaults.WindowOpacity,
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		backupPath, backupErr := s.backupCorruptFile(path)
@@ -454,6 +471,12 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	}
 	if s.TerminalFont.LineHeight <= 0 {
 		s.TerminalFont.LineHeight = defaults.TerminalFont.LineHeight
+	}
+	if !s.InputMode.Valid() {
+		s.InputMode = defaults.InputMode
+	}
+	if s.WindowOpacity < 50 || s.WindowOpacity > 100 {
+		s.WindowOpacity = defaults.WindowOpacity
 	}
 	s.Layout = normalizeLayout(s.Layout, defaults.Layout)
 	return s

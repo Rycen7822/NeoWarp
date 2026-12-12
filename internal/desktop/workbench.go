@@ -14,6 +14,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/review"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/toolbelt"
+	deskws "github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
@@ -184,11 +185,48 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	// Populate Git diff counts asynchronously on live interactive launches only
 	// (skip in mock ConnFactory/Terminal unit tests so test setup stays deterministic).
 	if repoRoot != "" && sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil {
-		go func() {
-			_ = sh.RefreshGitReview(context.Background())
-		}()
+		sh.refreshGitAsync(repoRoot, "")
 	}
 	return nil
+}
+
+func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
+	if sh.wb == nil || strings.TrimSpace(targetDir) == "" {
+		return
+	}
+	revState := sh.wb.reviewState
+	gitSvc := sh.wb.gitService
+	tbState := sh.wb.toolbeltState
+	comp := revState.ComparisonMode()
+	baseRef := revState.BaseRef()
+	go func() {
+		snap := review.FetchWorktreeSnapshot(context.Background(), targetDir, comp, baseRef, gitSvc)
+		sh.postUI(func() {
+			if sh.wb == nil || sh.wb.reviewState != revState {
+				return
+			}
+			if !revState.ApplyWorktreeSnapshot(snap) {
+				return
+			}
+			tbState.SetGitStatus(revState.RepoStatus())
+			if sh.workspace != nil {
+				targetPane := paneID
+				if targetPane == "" {
+					targetPane = sh.workspace.ActivePaneID()
+				}
+				branch, filesCount, added, deleted := sh.gitDiffSummary()
+				sh.workspace.SetPaneGitInfo(targetPane, deskws.PaneGitInfo{
+					Branch:  branch,
+					Files:   filesCount,
+					Added:   added,
+					Deleted: deleted,
+				})
+			}
+			if sh.gitDiffRev != nil {
+				sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
+			}
+		})
+	}()
 }
 
 func (sh *Shell) closeWorkbench() {
@@ -387,25 +425,28 @@ func (sh *Shell) OpenApprovalsPane() {
 }
 
 // SetWorkspaceRoot updates the workspace root for Files tree, Git Review, and
-// LSP capability annotation (annotation-only; never auto-starts LSP servers).
+// LSP capability annotation without remounting the desktop shell chrome.
 func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 	clean := strings.TrimSpace(rootDir)
 	if clean == "" {
 		return nil
 	}
 	sh.wb.lspMgr.AnnotateWorkspace(workspace.WorkspaceID("local-default"), clean)
-	sh.mu.RLock()
-	tokens := sh.tokens
-	sh.mu.RUnlock()
-	sh.wb.reviewState = review.NewPanelState(clean, tokens, wsgit.DefaultSizeLimits())
+	if sh.wb.reviewState != nil {
+		sh.wb.reviewState.SetRepoRoot(clean)
+	}
+	if sh.workspace != nil {
+		if paneID := sh.workspace.ActivePaneID(); paneID != "" {
+			sh.workspace.SetPaneGitInfo(paneID, deskws.PaneGitInfo{})
+		}
+	}
+	if sh.gitDiffRev != nil {
+		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
+	}
 	if sh.wb.ade != nil {
 		sh.wb.ade.SetWorkspaceRoot(clean)
 	}
-	if err := sh.wb.filesModel.SetRoot(ctx, clean); err != nil {
-		return err
-	}
-	sh.bumpChrome()
-	return nil
+	return sh.wb.filesModel.SetRoot(ctx, clean)
 }
 
 // OpenPreviewPath resolves path relative to baseDir and opens it in the right
@@ -458,10 +499,21 @@ func (sh *Shell) HandleTerminalLink(
 }
 
 // RefreshGitReview loads WorktreeTruth status and diffs via GitService and
-// synchronizes the compact Git status badge on the titlebar and bottom bar.
+// synchronizes the compact Git status badge on the titlebar and Warp prompt chips.
 func (sh *Shell) RefreshGitReview(ctx context.Context) error {
 	err := sh.wb.reviewState.LoadWorktree(ctx, sh.wb.gitService)
 	sh.wb.toolbeltState.SetGitStatus(sh.wb.reviewState.RepoStatus())
+	if sh.workspace != nil {
+		if paneID := sh.workspace.ActivePaneID(); paneID != "" {
+			branch, filesCount, added, deleted := sh.gitDiffSummary()
+			sh.workspace.SetPaneGitInfo(paneID, deskws.PaneGitInfo{
+				Branch:  branch,
+				Files:   filesCount,
+				Added:   added,
+				Deleted: deleted,
+			})
+		}
+	}
 	if sh.gitDiffRev != nil {
 		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
 	}
@@ -603,9 +655,14 @@ func (sh *Shell) renderProjectsPanel(tokens kit.Tokens) {
 			if req.Err != nil {
 				return
 			}
-			if term := sh.Terminal(); term != nil && strings.TrimSpace(req.Command) != "" {
-				term.Send([]byte(req.Command + "\r"))
+			if cmd := strings.TrimSpace(req.Command); cmd != "" {
+				sh.RunCommandInActivePane(cmd)
 			}
+		},
+		OnNewSession: func() {
+			sh.settingsActive.Set(false)
+			_, _ = sh.NewTab(context.Background())
+			sh.focusActiveTerminal()
 		},
 		OnToggleProjectPin: func(projectID string, _ bool) {
 			if sh.wb.sessStore != nil {
@@ -646,9 +703,7 @@ func (sh *Shell) renderToolbelt(tokens kit.Tokens) {
 			}
 		},
 		OnFocusTerminal: func() {
-			if sh.focusTerm != nil {
-				sh.focusTerm()
-			}
+			sh.focusActiveTerminal()
 		},
 	})
 }

@@ -26,7 +26,21 @@ const (
 	DefaultWindowWidth                     = 1280
 	DefaultWindowHeight                    = 800
 	DefaultSidebarWidth                    = 320
+	DefaultWindowOpacity                   = 100
 )
+
+// InputMode selects between Warp's bottom prompt+editor dock and classic inline Shell (PS1).
+type InputMode string
+
+const (
+	InputModeWarp  InputMode = "warp"
+	InputModeShell InputMode = "shell"
+)
+
+// Valid reports whether m is a supported terminal input mode.
+func (m InputMode) Valid() bool {
+	return m == InputModeWarp || m == InputModeShell
+}
 
 // ErrUnsupportedSchemaVersion is returned when loading a settings file whose
 // schema_version is newer than SchemaVersion or invalid.
@@ -93,13 +107,34 @@ type WindowLayout struct {
 // Settings is the root versioned local JSON configuration document for NeoWarp.
 // UIFont and TerminalFont are strictly independent per ADE §3.4.
 type Settings struct {
-	SchemaVersion int          `json:"schema_version"`
-	Locale        Locale       `json:"locale"`
-	Theme         ThemeRef     `json:"theme"`
-	UIFont        FontSpec     `json:"ui_font"`
-	TerminalFont  FontSpec     `json:"terminal_font"`
-	Keybindings   []Keybinding `json:"keybindings,omitempty"`
-	Layout        WindowLayout `json:"layout"`
+	SchemaVersion        int          `json:"schema_version"`
+	Locale               Locale       `json:"locale"`
+	Theme                ThemeRef     `json:"theme"`
+	UIFont               FontSpec     `json:"ui_font"`
+	TerminalFont         FontSpec     `json:"terminal_font"`
+	InputMode            InputMode    `json:"input_mode,omitempty"`
+	SyncThemeWithOS      bool         `json:"sync_theme_with_os,omitempty"`
+	ConfirmBeforeClosing bool         `json:"confirm_before_closing,omitempty"`
+	ShellIntegration     *bool        `json:"shell_integration,omitempty"`
+	WindowOpacity        int          `json:"window_opacity,omitempty"`
+	Keybindings          []Keybinding `json:"keybindings,omitempty"`
+	Layout               WindowLayout `json:"layout"`
+}
+
+// EffectiveInputMode returns InputModeWarp unless InputModeShell is explicitly set.
+func (s Settings) EffectiveInputMode() InputMode {
+	if s.InputMode == InputModeShell {
+		return InputModeShell
+	}
+	return InputModeWarp
+}
+
+// ShellIntegrationEnabled reports whether OSC 7/133 shell bootstrap is enabled (default true).
+func (s Settings) ShellIntegrationEnabled() bool {
+	if s.ShellIntegration == nil {
+		return true
+	}
+	return *s.ShellIntegration
 }
 
 // DefaultSettings returns a fresh v1 Settings value with Campbell theme,
@@ -126,6 +161,8 @@ func DefaultSettings() Settings {
 			Weight:     DefaultFontWeight,
 			LineHeight: DefaultTerminalLineHeight,
 		},
+		InputMode:     InputModeWarp,
+		WindowOpacity: DefaultWindowOpacity,
 		Layout: WindowLayout{
 			Width:        DefaultWindowWidth,
 			Height:       DefaultWindowHeight,

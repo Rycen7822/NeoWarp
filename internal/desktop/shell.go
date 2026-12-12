@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
@@ -23,6 +24,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
+	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
@@ -129,6 +131,10 @@ type ShellConfig struct {
 	DaemonClientConfig     ipc.ClientConfig
 }
 
+type shellUICtxBinding struct {
+	ctx *ui.Context
+}
+
 // Shell owns the reactive UI state, multi-tab terminal workspace, design-system
 // theme/icons/kit chrome, local config/keymap/i18n state, and crash reporter.
 type Shell struct {
@@ -173,6 +179,7 @@ type Shell struct {
 	settingsSearch *ui.Signal[string]
 	gitDiffRev     *ui.Signal[uint64]
 	activeCWD      *ui.Signal[string]
+	uiCtx          atomic.Pointer[shellUICtxBinding]
 }
 
 // DefaultTerminalOptions returns the baseline NeoWarp terminal configuration:
@@ -200,6 +207,9 @@ func DefaultTerminalOptions(
 // keymap, i18n, and crash diagnostics.
 func NewShell(cfg ShellConfig) (*Shell, error) {
 	_ = RegisterBundledFonts()
+	cfg.DataDir = absIfSet(cfg.DataDir)
+	cfg.BootstrapDir = absIfSet(cfg.BootstrapDir)
+	cfg.TerminalDir = absIfSet(cfg.TerminalDir)
 	ctx := context.Background()
 	settings := config.DefaultSettings()
 	var savedLayout config.WindowLayout
@@ -315,11 +325,22 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		}
 	}
 
+	showPromptInd := cfg.ShowPromptIndicator
+	if showPromptInd == nil {
+		off := false
+		showPromptInd = &off
+	}
+
 	sh.workspace = workspace.New(workspace.Config{
 		Theme:               resolvedTheme,
 		Budget:              cfg.Budget,
-		ShowPromptIndicator: cfg.ShowPromptIndicator,
+		ShowPromptIndicator: showPromptInd,
+		InputMode:           settings.EffectiveInputMode(),
 		ConnFactory:         connFactory,
+		PrepareSpec:         sh.prepareWorkspaceSpec,
+		ToolbeltActive: func() bool {
+			return sh.wb != nil && sh.wb.toolbeltState.Agent.Get().Active
+		},
 		OSCParserFactory: func() termcontract.OSCStreamParser {
 			return termshell.NewOSCParser()
 		},
@@ -332,7 +353,45 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnMetadataChange: func() {
 			sh.syncActiveTabMetadata()
 		},
+		OnFocusChange: func(_ string) {
+			sh.syncActiveTabMetadata()
+		},
+		OnClickCWD: func(_, cwd string) {
+			if sh.wb == nil {
+				return
+			}
+			if strings.TrimSpace(cwd) != "" {
+				_ = sh.SetWorkspaceRoot(context.Background(), cwd)
+			}
+			sh.ToggleLeftPane(LeftFiles)
+		},
+		OnClickGit: func(_, cwd string) {
+			if sh.wb == nil {
+				return
+			}
+			if strings.TrimSpace(cwd) != "" {
+				_ = sh.SetWorkspaceRoot(context.Background(), cwd)
+			}
+			sh.ToggleGitReview()
+		},
+		OnSplitPane: func(paneID string, dir termcontract.SplitDirection) {
+			_, _ = sh.splitPaneByID(context.Background(), paneID, dir)
+		},
+		OnCopyPath: func(path string) {
+			sh.copyToClipboard(path)
+		},
+		OnCommandSubmitted: func(_, cmd, cwd string) {
+			if sh.wb != nil && sh.wb.toolbeltState != nil {
+				sh.wb.toolbeltState.DetectCommand(cmd, domain.ShellKind(""), domain.Host{}, cwd)
+			}
+		},
+		OnCommandFinished: func(_ string) {
+			if sh.wb != nil && sh.wb.toolbeltState != nil && sh.wb.toolbeltState.IsAgentActive() {
+				sh.wb.toolbeltState.Deactivate()
+			}
+		},
 		TerminalFont: kit.ToTerminalFont(tokens.TerminalFont),
+		UIFont:       tokens.UIFont,
 		NoBlink:      true,
 	})
 
@@ -342,11 +401,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			return nil, fmt.Errorf("restore workspace tabs: %w", err)
 		}
 	} else {
-		spec, err := sh.PrepareLaunchSpec(ctx, sh.defaultLaunchSpec())
-		if err != nil {
-			_ = sh.workspace.Close()
-			return nil, fmt.Errorf("prepare initial launch spec: %w", err)
-		}
+		spec := sh.defaultLaunchSpec()
 		if _, err := sh.workspace.OpenTab(ctx, spec); err != nil {
 			_ = sh.workspace.Close()
 			return nil, fmt.Errorf("open initial terminal tab: %w", err)
@@ -355,6 +410,17 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	sh.bumpTabs()
 	sh.syncActiveTabMetadata()
 	return sh, nil
+}
+
+func absIfSet(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		return abs
+	}
+	return trimmed
 }
 
 func resolveInitialDir(configured string) string {
@@ -370,6 +436,40 @@ func resolveInitialDir(configured string) string {
 	return ""
 }
 
+func (sh *Shell) postUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if b := sh.uiCtx.Load(); b != nil && b.ctx != nil {
+		b.ctx.Post(fn)
+		return
+	}
+	fn()
+}
+
+func (sh *Shell) copyToClipboard(text string) {
+	if text == "" {
+		return
+	}
+	if sh.wb != nil && sh.wb.onCopyText != nil {
+		_ = sh.wb.onCopyText(text)
+		return
+	}
+	if b := sh.uiCtx.Load(); b != nil && b.ctx != nil {
+		b.ctx.Clipboard().SetText(text)
+	}
+}
+
+func (sh *Shell) focusActiveTerminal() {
+	if sh.workspace != nil {
+		sh.workspace.FocusActivePane()
+		return
+	}
+	if sh.focusTerm != nil {
+		sh.focusTerm()
+	}
+}
+
 func (sh *Shell) syncActiveTabMetadata() {
 	if sh.workspace == nil {
 		return
@@ -378,24 +478,78 @@ func (sh *Shell) syncActiveTabMetadata() {
 	if !ok {
 		return
 	}
-	cwd := strings.TrimSpace(tab.CWD)
+	cwd := strings.TrimSpace(sh.workspace.ActivePaneCWD())
+	if cwd == "" {
+		cwd = strings.TrimSpace(tab.CWD)
+	}
 	if cwd != "" && cwd != sh.activeCWD.Peek() {
 		sh.activeCWD.Set(cwd)
 		if sh.wb != nil && sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil {
 			_ = sh.SetWorkspaceRoot(context.Background(), cwd)
-			revState := sh.wb.reviewState
-			gitSvc := sh.wb.gitService
-			tbState := sh.wb.toolbeltState
-			go func() {
-				_ = revState.LoadWorktree(context.Background(), gitSvc)
-				tbState.SetGitStatus(revState.RepoStatus())
-				if sh.gitDiffRev != nil {
-					sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
-				}
-			}()
+			sh.refreshGitAsync(cwd, tab.ActivePaneID)
 		}
+	} else if sh.wb != nil && tab.ActivePaneID != "" {
+		branch, filesCount, added, deleted := sh.gitDiffSummary()
+		sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{
+			Branch:  branch,
+			Files:   filesCount,
+			Added:   added,
+			Deleted: deleted,
+		})
 	}
 	sh.bumpTabs()
+}
+
+// prepareWorkspaceSpec ensures every session materialized by Workspace (initial
+// tab, new tab, split pane, or restored dormant tab on restart) inherits shell
+// integration, detected local shell, and NEOWARP_INPUT_MODE consistently.
+func (sh *Shell) prepareWorkspaceSpec(
+	ctx context.Context,
+	spec termcontract.SessionLaunchSpec,
+) (termcontract.SessionLaunchSpec, error) {
+	if spec.Host == "" {
+		spec.Host = termcontract.HostLocal
+	}
+	if spec.CWD == "" {
+		spec.CWD = resolveInitialDir(sh.cfg.TerminalDir)
+	}
+	if len(spec.Command) == 0 && len(sh.cfg.TerminalCommand) > 0 {
+		spec.Command = append([]string(nil), sh.cfg.TerminalCommand...)
+	}
+	sh.mu.RLock()
+	shellIntEnabled := sh.settings.ShellIntegrationEnabled()
+	inputMode := sh.settings.EffectiveInputMode()
+	sh.mu.RUnlock()
+
+	if spec.Host == termcontract.HostLocal && len(spec.Command) == 0 &&
+		sh.cfg.BootstrapDir != "" && shellIntEnabled {
+		spec.ShellIntegration = true
+		if spec.Shell == "" {
+			spec.Shell = detectDefaultLocalShell()
+		}
+	}
+	if spec.ShellIntegration {
+		spec.Env = setEnvKey(spec.Env, "NEOWARP_INPUT_MODE", string(inputMode))
+	}
+	return sh.PrepareLaunchSpec(ctx, spec)
+}
+
+func setEnvKey(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, entry := range env {
+		if len(entry) >= len(prefix) && strings.EqualFold(entry[:len(prefix)], prefix) {
+			out = append(out, prefix+value)
+			replaced = true
+		} else {
+			out = append(out, entry)
+		}
+	}
+	if !replaced {
+		out = append(out, prefix+value)
+	}
+	return out
 }
 
 // PrepareLaunchSpec resolves native OpenSSH argv (via internal/terminal/ssh)
@@ -426,7 +580,10 @@ func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
 	if cwd == "" && sh.activeCWD != nil {
 		cwd = strings.TrimSpace(sh.activeCWD.Peek())
 	}
-	shellIntegration := len(sh.cfg.TerminalCommand) == 0 && sh.cfg.BootstrapDir != ""
+	sh.mu.RLock()
+	shellIntEnabled := sh.settings.ShellIntegrationEnabled()
+	sh.mu.RUnlock()
+	shellIntegration := len(sh.cfg.TerminalCommand) == 0 && sh.cfg.BootstrapDir != "" && shellIntEnabled
 	var shellKind termcontract.ShellKind
 	if shellIntegration {
 		shellKind = detectDefaultLocalShell()
@@ -444,6 +601,9 @@ func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
 func detectDefaultLocalShell() termcontract.ShellKind {
 	if runtime.GOOS == "windows" {
 		if _, err := exec.LookPath("pwsh"); err == nil {
+			return termcontract.ShellPwsh
+		}
+		if _, err := exec.LookPath("powershell"); err == nil {
 			return termcontract.ShellPwsh
 		}
 		return ""
@@ -614,6 +774,9 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	sh.mu.Unlock()
 
 	if sh.wb != nil {
+		if sh.wb.previewState != nil {
+			sh.wb.previewState.SetTokens(tokensCopy)
+		}
 		if sh.wb.reviewState != nil {
 			sh.wb.reviewState.SetTokens(tokensCopy)
 		}
@@ -649,20 +812,60 @@ func (sh *Shell) SetLocale(loc config.Locale) {
 	sh.bumpChrome()
 }
 
+// InputMode returns the active terminal input mode (Warp or Shell PS1).
+func (sh *Shell) InputMode() config.InputMode {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return sh.settings.EffectiveInputMode()
+}
+
+// SetInputMode switches between Rust Warp's bottom prompt+editor dock and
+// classic inline Shell (PS1) mode live and persists the choice when configured.
+func (sh *Shell) SetInputMode(mode config.InputMode) {
+	if !mode.Valid() {
+		mode = config.InputModeWarp
+	}
+	sh.mu.Lock()
+	sh.settings.InputMode = mode
+	settingsCopy := sh.settings
+	sh.mu.Unlock()
+	if sh.workspace != nil {
+		sh.workspace.SetInputMode(mode)
+	}
+	if sh.store != nil {
+		_ = sh.store.Save(context.Background(), settingsCopy)
+	}
+	sh.bumpChrome()
+}
+
+// RunCommandInActivePane executes cmd in the active terminal pane (honoring
+// Warp input framing when active).
+func (sh *Shell) RunCommandInActivePane(cmd string) bool {
+	if strings.TrimSpace(cmd) == "" {
+		return false
+	}
+	if sh.workspace != nil {
+		if paneID := sh.workspace.ActivePaneID(); paneID != "" {
+			return sh.workspace.SubmitCommand(paneID, cmd)
+		}
+	}
+	if sh.legacyTerm != nil {
+		sh.legacyTerm.Send([]byte(cmd + "\r"))
+		return true
+	}
+	return false
+}
+
 // NewTab opens and activates a new terminal tab in the workspace.
 func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
-	spec, err := sh.PrepareLaunchSpec(ctx, sh.defaultLaunchSpec())
+	tab, err := sh.workspace.OpenTab(ctx, sh.defaultLaunchSpec())
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
-	tab, err := sh.workspace.OpenTab(ctx, spec)
-	if err != nil {
-		return termcontract.TabState{}, err
-	}
-	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
 	return tab, nil
 }
 
@@ -674,7 +877,7 @@ func (sh *Shell) SelectTab(tabID string) error {
 	if err := sh.workspace.SelectTab(tabID); err != nil {
 		return err
 	}
-	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
 	return nil
 }
 
@@ -686,7 +889,7 @@ func (sh *Shell) CloseTab(tabID string) error {
 	if err := sh.workspace.CloseTab(tabID); err != nil {
 		return err
 	}
-	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
 	return nil
 }
 
@@ -699,7 +902,7 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
-	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
 	return tab, nil
 }
 
@@ -715,15 +918,22 @@ func (sh *Shell) SplitActivePane(
 	if !ok {
 		return termcontract.TabState{}, session.ErrTabNotFound
 	}
-	spec, err := sh.PrepareLaunchSpec(ctx, sh.defaultLaunchSpec())
+	return sh.splitPaneByID(ctx, tab.ActivePaneID, dir)
+}
+
+func (sh *Shell) splitPaneByID(
+	ctx context.Context,
+	paneID string,
+	dir termcontract.SplitDirection,
+) (termcontract.TabState, error) {
+	if sh.workspace == nil {
+		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
+	}
+	updated, err := sh.workspace.SplitPane(ctx, paneID, dir, sh.defaultLaunchSpec())
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
-	updated, err := sh.workspace.SplitPane(ctx, tab.ActivePaneID, dir, spec)
-	if err != nil {
-		return termcontract.TabState{}, err
-	}
-	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
 	return updated, nil
 }
 
@@ -739,8 +949,33 @@ func (sh *Shell) CloseActivePane() error {
 	if err := sh.workspace.ClosePane(tab.ActivePaneID); err != nil {
 		return err
 	}
-	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
 	return nil
+}
+
+// CycleTab activates the next (delta > 0) or previous (delta < 0) open tab.
+func (sh *Shell) CycleTab(delta int) {
+	if sh.workspace == nil {
+		return
+	}
+	tabs := sh.workspace.Tabs()
+	if len(tabs) <= 1 {
+		return
+	}
+	cur := sh.workspace.ActiveTabID()
+	idx := 0
+	for i, t := range tabs {
+		if t.ID == cur {
+			idx = i
+			break
+		}
+	}
+	next := (idx + delta) % len(tabs)
+	if next < 0 {
+		next += len(tabs)
+	}
+	sh.settingsActive.Set(false)
+	_ = sh.SelectTab(tabs[next].ID)
 }
 
 func (sh *Shell) bumpTabs() {
@@ -761,11 +996,84 @@ func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
 		sh.OpenFind()
 		return true
 	}
-	if key == ui.KeyP && mods == (ui.Cmd|ui.Shift) {
-		sh.OpenCommandPalette()
+	if mods == (ui.Cmd | ui.Shift) {
+		switch key {
+		case ui.KeyP:
+			sh.OpenCommandPalette()
+			return true
+		case ui.KeyT:
+			sh.settingsActive.Set(false)
+			_, _ = sh.NewTab(context.Background())
+			return true
+		case ui.KeyW:
+			sh.closeActiveTabOrSettings()
+			return true
+		case ui.KeyD:
+			sh.settingsActive.Set(false)
+			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+			return true
+		case ui.KeyE:
+			sh.settingsActive.Set(false)
+			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
+			return true
+		case ui.KeyX:
+			_ = sh.CloseActivePane()
+			return true
+		}
+	}
+	if mods == (ui.Ctrl|ui.Alt) && key == ui.KeyT {
+		sh.settingsActive.Set(false)
+		_, _ = sh.UndoCloseTab(context.Background())
+		return true
+	}
+	if mods == ui.Cmd {
+		switch key {
+		case ui.KeyComma:
+			if sh.SettingsActive() {
+				sh.CloseSettings()
+			} else {
+				sh.OpenSettings()
+			}
+			return true
+		case ui.KeyB:
+			if sh.wb != nil {
+				sh.ToggleSidebar()
+			}
+			return true
+		case ui.KeyEqual:
+			sh.adjustTerminalFontSize(1)
+			return true
+		case ui.KeyMinus:
+			sh.adjustTerminalFontSize(-1)
+			return true
+		case ui.Key0:
+			sh.resetTerminalFontSize()
+			return true
+		}
+	}
+	if key == ui.KeyTab && mods == ui.Ctrl {
+		sh.CycleTab(1)
+		return true
+	}
+	if key == ui.KeyTab && mods == (ui.Ctrl|ui.Shift) {
+		sh.CycleTab(-1)
 		return true
 	}
 	return false
+}
+
+func (sh *Shell) closeActiveTabOrSettings() {
+	if sh.SettingsActive() {
+		sh.CloseSettings()
+		return
+	}
+	if sh.workspace == nil {
+		return
+	}
+	if len(sh.workspace.Tabs()) <= 1 {
+		return
+	}
+	_ = sh.CloseTab(sh.workspace.ActiveTabID())
 }
 
 // MainWindowOptions builds the MyGo WindowOptions for NeoWarp's main window.
@@ -821,12 +1129,13 @@ func Run(cfg ShellConfig) error {
 		return err
 	}
 
-	dataDir := strings.TrimSpace(cfg.DataDir)
+	dataDir := absIfSet(cfg.DataDir)
 	if dataDir == "" {
 		if resolved, err := config.ResolveDataDir(); err == nil {
-			dataDir = resolved
+			dataDir = absIfSet(resolved)
 		}
 	}
+	cfg.DataDir = dataDir
 
 	reporter := cfg.CrashReporter
 	if reporter == nil {
@@ -887,6 +1196,12 @@ func Run(cfg ShellConfig) error {
 
 // View renders the P1a native desktop shell inside a MyGo ui.View tree.
 func (sh *Shell) View() {
+	binding := &shellUICtxBinding{ctx: ui.Current()}
+	sh.uiCtx.Store(binding)
+	ui.OnCleanup(func() {
+		sh.uiCtx.CompareAndSwap(binding, nil)
+	})
+
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -924,12 +1239,39 @@ func (sh *Shell) renderShellRoot() {
 			sh.settingsActive.Set(false)
 			_, _ = sh.NewTab(context.Background())
 		})
-		ui.Shortcut(ui.Cmd, ui.KeyComma, sh.OpenSettings)
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyW, sh.closeActiveTabOrSettings)
+		ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyT, func() {
+			sh.settingsActive.Set(false)
+			_, _ = sh.UndoCloseTab(context.Background())
+		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
+			sh.settingsActive.Set(false)
+			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyE, func() {
+			sh.settingsActive.Set(false)
+			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
+		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyX, func() {
+			_ = sh.CloseActivePane()
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
+			if sh.SettingsActive() {
+				sh.CloseSettings()
+			} else {
+				sh.OpenSettings()
+			}
+		})
 		ui.Shortcut(ui.Cmd, ui.KeyB, func() {
 			if sh.wb != nil {
 				sh.ToggleSidebar()
 			}
 		})
+		ui.Shortcut(ui.Ctrl, ui.KeyTab, func() { sh.CycleTab(1) })
+		ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() { sh.CycleTab(-1) })
+		ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { sh.adjustTerminalFontSize(1) })
+		ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { sh.adjustTerminalFontSize(-1) })
+		ui.Shortcut(ui.Cmd, ui.Key0, sh.resetTerminalFontSize)
 
 		sh.renderTitleBar(tokens)
 
@@ -1218,9 +1560,21 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 			s.Background(s.Transparent),
 		)
 
+		menuLeft := float32(44)
+		tabCount := 1
+		if sh.workspace != nil {
+			tabCount = len(sh.workspace.Tabs())
+		}
+		if sh.settingsOpen.Peek() {
+			tabCount++
+		}
+		if tabCount > 0 {
+			menuLeft = min(float32(44+tabCount*154), 640)
+		}
+
 		ui.Column().Role(ui.RoleMenu).Label("New tab menu").Style(
 			s.Position(s.Absolute),
-			s.Left(42),
+			s.Left(menuLeft),
 			s.Top(4),
 			s.Width(240),
 			s.ZIndex(50),
@@ -1237,11 +1591,11 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
 				sh.settingsActive.Set(false)
-				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
+				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
 				sh.settingsActive.Set(false)
-				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
 			})
 			renderMenuSeparator(tokens)
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyFilesTitle), "Ctrl+B", func() {
@@ -1712,9 +2066,9 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	case config.ActionUndoCloseTab:
 		_, _ = sh.UndoCloseTab(ctx)
 	case config.ActionSplitV:
-		_, _ = sh.SplitActivePane(ctx, termcontract.SplitVertical)
-	case config.ActionSplitH:
 		_, _ = sh.SplitActivePane(ctx, termcontract.SplitHorizontal)
+	case config.ActionSplitH:
+		_, _ = sh.SplitActivePane(ctx, termcontract.SplitVertical)
 	case config.ActionClosePane:
 		_ = sh.CloseActivePane()
 	case config.ActionFindBar:

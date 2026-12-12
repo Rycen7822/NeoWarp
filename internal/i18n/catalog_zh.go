@@ -43,8 +43,8 @@ var catalogZhCN = map[Key]string{
 	KeyTabsExited:      "已退出",
 
 	// Splits & panes.
-	KeySplitsHorizontal:          "水平分屏",
-	KeySplitsVertical:            "垂直分屏",
+	KeySplitsHorizontal:          "向下分屏",
+	KeySplitsVertical:            "向右分屏",
 	KeySplitsClosePane:           "关闭分屏",
 	KeySplitsFocusNext:           "聚焦下一分屏",
 	KeySplitsFocusPrev:           "聚焦上一分屏",

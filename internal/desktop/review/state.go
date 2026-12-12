@@ -143,6 +143,80 @@ func (st *PanelState) bump() {
 // RepoRoot returns the repository root displayed in the panel header.
 func (st *PanelState) RepoRoot() string { return st.repoRoot }
 
+// SetRepoRoot updates the tracked repository root in place (clearing stale
+// worktree cards without disturbing ToolClaimedEdits or remounting the shell).
+func (st *PanelState) SetRepoRoot(root string) {
+	clean := strings.TrimSpace(root)
+	if clean == st.repoRoot {
+		return
+	}
+	st.repoRoot = clean
+	st.worktree.status = workspace.RepoStatus{}
+	st.worktree.cards = nil
+	st.worktree.errMsg = ""
+	st.bump()
+}
+
+// WorktreeSnapshot holds an immutable off-UI-thread Git fetch result ready to
+// be applied on the MyGo UI thread via ApplyWorktreeSnapshot.
+type WorktreeSnapshot struct {
+	RepoRoot string
+	Status   workspace.RepoStatus
+	Diffs    []workspace.FileDiff
+	Err      error
+}
+
+// FetchWorktreeSnapshot queries svc for status and diffs for repoRoot without
+// mutating any UI signals, making it safe to execute in a background goroutine.
+func FetchWorktreeSnapshot(
+	ctx context.Context,
+	repoRoot string,
+	comp ComparisonMode,
+	baseRef string,
+	svc workspace.GitService,
+) WorktreeSnapshot {
+	snap := WorktreeSnapshot{RepoRoot: strings.TrimSpace(repoRoot)}
+	if svc == nil {
+		snap.Err = fmt.Errorf("review: nil GitService")
+		return snap
+	}
+	status, err := svc.Status(ctx, snap.RepoRoot)
+	if err != nil {
+		snap.Err = err
+		return snap
+	}
+	snap.Status = status
+	var diffs []workspace.FileDiff
+	if comp == CompareMergeBase && strings.TrimSpace(baseRef) != "" {
+		diffs, err = svc.DiffMergeBase(ctx, snap.RepoRoot, strings.TrimSpace(baseRef))
+	} else {
+		diffs, err = svc.DiffWorktree(ctx, snap.RepoRoot)
+	}
+	if err != nil {
+		snap.Err = err
+		return snap
+	}
+	snap.Diffs = diffs
+	return snap
+}
+
+// ApplyWorktreeSnapshot applies a previously fetched WorktreeSnapshot on the UI
+// thread, ignoring stale snapshots whose RepoRoot no longer matches st.repoRoot.
+func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
+	if strings.TrimSpace(snap.RepoRoot) != strings.TrimSpace(st.repoRoot) {
+		return false
+	}
+	if snap.Err != nil {
+		st.worktree.status = workspace.RepoStatus{}
+		st.worktree.cards = nil
+		st.SetWorktreeError(snap.Err)
+		return true
+	}
+	st.worktree.status = snap.Status
+	st.SetWorktreeDiffs(snap.Diffs)
+	return true
+}
+
 // Tokens returns the current resolved design-system tokens.
 func (st *PanelState) Tokens() kit.Tokens { return st.tokens }
 

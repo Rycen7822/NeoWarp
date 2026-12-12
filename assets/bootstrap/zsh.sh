@@ -49,6 +49,11 @@ __neowarp_emit_osc7() {
 }
 
 __neowarp_wrap_prompt() {
+    if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
+        PROMPT=$'%{\033[?25l\033]133;A\007\033]133;B\007%}'
+        RPROMPT=""
+        return 0
+    fi
     local current="${PROMPT:-}"
     if [[ "$current" != *']133;A'* ]]; then
         current=$'%{\033]133;A\007%}'"$current"
@@ -72,6 +77,9 @@ __neowarp_precmd() {
 
 __neowarp_preexec() {
     __neowarp_cmd_executed=1
+    if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
+        printf '\033[?25h'
+    fi
     printf '\033]133;C\007'
 }
 

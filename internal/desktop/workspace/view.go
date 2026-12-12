@@ -23,10 +23,10 @@ const (
 // mounts the newly active tab's tree; focus/OSC 133 updates repaint overlays
 // without remounting live terminal views.
 func (w *Workspace) View() {
-	c := ui.Current()
-	w.uiCtx.Store(c)
+	binding := &uiCtxBinding{ctx: ui.Current()}
+	w.uiCtx.Store(binding)
 	ui.OnCleanup(func() {
-		w.uiCtx.CompareAndSwap(c, nil)
+		w.uiCtx.CompareAndSwap(binding, nil)
 	})
 
 	ui.Box().Style(
@@ -68,6 +68,13 @@ func (w *Workspace) renderActiveTab() {
 			return
 		}
 		w.pruneSplitSignals(tab.Root)
+		keep := make(map[string]struct{})
+		for _, t := range w.mgr.Tabs() {
+			visitLeaves(t.Root, func(leaf *terminal.PaneNode) {
+				keep[leaf.ID] = struct{}{}
+			})
+		}
+		w.prunePaneInputs(keep)
 		multiPane := !tab.Root.IsLeaf()
 		w.renderNode(tab.Root, multiPane, pal, ruler)
 	})
@@ -130,8 +137,10 @@ func (w *Workspace) renderLeafPane(
 ) {
 	paneID := leaf.ID
 	sess := w.SessionForPane(paneID)
+	inputState := w.inputStateFor(paneID)
 
 	paneBox := ui.Column().Label("Pane "+paneID).Style(
+		s.Position(s.Relative),
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinWidth(0),
@@ -148,6 +157,23 @@ func (w *Workspace) renderLeafPane(
 	// active pane blue upper-left corner triangle (Rust 0.2.0 split header), and
 	// optional subtle 1px OSC 133 top indicator without intercepting input.
 	paneBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if sess != nil && sess.Terminal() != nil {
+			alt := sess.Terminal().Viewport().Alt
+			if alt != inputState.altScreen.Peek() {
+				ps, hasPS := w.mgr.PanePrompt(paneID)
+				if !alt || !hasPS || ps.Phase == session.PromptPhaseRunning || ps.Phase == session.PromptPhaseUnknown {
+					nextAlt := alt
+					w.postUI(func() {
+						if inputState.altScreen.Peek() != nextAlt {
+							inputState.altScreen.Set(nextAlt)
+							if w.activePaneID() == paneID {
+								w.focusMountedPane(paneID)
+							}
+						}
+					})
+				}
+			}
+		}
 		if multiPane {
 			if w.activePaneID() == paneID {
 				accent := ToStyleColor(pal.Raw.Accent)
@@ -180,7 +206,7 @@ func (w *Workspace) renderLeafPane(
 
 	paneBox.Children(func() {
 		if multiPane {
-			w.renderSplitPaneHeader(paneID, sess, pal, ruler)
+			w.renderSplitPaneHeader(paneID, inputState, pal, ruler)
 		}
 		if sess == nil || sess.Terminal() == nil {
 			ui.Box().Style(
@@ -189,39 +215,42 @@ func (w *Workspace) renderLeafPane(
 				s.MinHeight(0),
 				s.Background(s.Palette.Background),
 			)
-			return
-		}
-		ui.Box().Style(
-			s.Grow(1),
-			s.Width(s.Fill),
-			s.MinHeight(0),
-			s.Padding(terminalViewportPadV, terminalViewportPadH),
-			s.Background(s.Palette.Background),
-		).Children(func() {
-			tv := mygoterm.View(sess.Terminal()).Style(
+		} else {
+			ui.Box().Style(
+				s.Grow(1),
 				s.Width(s.Fill),
-				s.Height(s.Fill),
-				s.MinWidth(0),
 				s.MinHeight(0),
-			)
-			w.registerFocusFn(paneID, func() { tv.Focus() })
-			ui.OnCleanup(func() { w.unregisterFocusFn(paneID) })
-		})
+				s.Padding(terminalViewportPadV, terminalViewportPadH),
+				s.Background(s.Palette.Background),
+			).Children(func() {
+				tv := mygoterm.View(sess.Terminal()).Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.MinWidth(0),
+					s.MinHeight(0),
+				)
+				focusTermFn := func() { tv.Focus() }
+				inputState.focusTerm = focusTermFn
+				w.registerFocusFn(paneID, focusTermFn)
+				ui.OnCleanup(func() {
+					inputState.focusTerm = nil
+					w.unregisterFocusFn(paneID)
+				})
+			})
+		}
+		w.renderWarpInputDock(paneID, inputState, pal, ruler)
+		if multiPane {
+			w.renderSplitPaneMenuPopover(paneID, inputState, pal, ruler)
+		}
 	})
 }
 
 func (w *Workspace) renderSplitPaneHeader(
 	paneID string,
-	sess *TerminalSession,
+	st *paneInputState,
 	pal theme.DerivedPalette,
 	ruler theme.LayoutRuler,
 ) {
-	title := paneID
-	if sess != nil && sess.Spec().CWD != "" {
-		title = sess.Spec().CWD
-	} else if tab, ok := w.mgr.Tab(w.mgr.ActiveTabID()); ok && tab.CWD != "" {
-		title = tab.CWD
-	}
 	headerH := float32(ruler.PanelHeaderHeight)
 	if headerH <= 0 {
 		headerH = 34
@@ -262,8 +291,13 @@ func (w *Workspace) renderSplitPaneHeader(
 			ui.Box().Style(s.TextColor(ToStyleColor(pal.TextSub)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Terminal, iconSz-1)
 			})
-			ui.Text(title).TruncateStart().Style(
-				s.FontSize(12),
+			ui.Text(func() string {
+				if cwd := st.cwdSig.Get(); cwd != "" {
+					return cwd
+				}
+				return paneID
+			}).TruncateStart().Style(
+				s.FontSize(w.uiFontSpec().Size),
 				s.TextColor(ToStyleColor(pal.TextSub)),
 				s.SingleLine(true),
 				s.MinWidth(0),
@@ -277,6 +311,7 @@ func (w *Workspace) renderSplitPaneHeader(
 		).Children(func() {
 			ui.ButtonBase().Label("Pane menu "+paneID).OnClick(func() {
 				_ = w.FocusPane(paneID)
+				st.menuOpen.Set(!st.menuOpen.Peek())
 			}).Style(
 				s.Size(btnSz),
 				s.Align(s.Center),

@@ -24,9 +24,7 @@ func (sh *Shell) CloseFind() {
 	sh.findState.SetOpen(false)
 	sh.findStatus.Set(terminal.SearchStatus{})
 	sh.findState.SetMatch(kit.FindMatchState{})
-	if sh.focusTerm != nil {
-		sh.focusTerm()
-	}
+	sh.focusActiveTerminal()
 }
 
 // ToggleFind opens or closes the native terminal FindBar.

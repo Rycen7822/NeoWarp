@@ -783,6 +783,70 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	}
 }
 
+func TestShellWarpInputModePersistenceAndThemeRemount(t *testing.T) {
+	loadGhosttyForTest(t)
+	dataDir := t.TempDir()
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	tt := ui.NewTester(sh.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	if sh.InputMode() != config.InputModeWarp {
+		t.Fatalf("default InputMode = %q, want warp", sh.InputMode())
+	}
+	paneID := sh.Workspace().ActivePaneID()
+	if !tt.HasText("Warp input " + paneID) {
+		t.Fatal("expected Warp bottom input dock on default shell launch")
+	}
+
+	// Switch theme (triggers chrome rebuild) and verify OSC 7 still updates activeCWD.
+	if err := sh.SetTheme(config.ThemeRef{ID: theme.LightThemeID}); err != nil {
+		t.Fatalf("SetTheme(light): %v", err)
+	}
+	tt.Frame()
+	newDir := t.TempDir()
+	sh.Workspace().HandleOSC7(paneID, termcontract.OSC7Event{Path: newDir})
+	tt.Frame()
+	if got := sh.Workspace().ActivePaneCWD(); got != newDir {
+		t.Fatalf("ActivePaneCWD after theme remount = %q, want %q", got, newDir)
+	}
+
+	// Switch InputMode to Shell (PS1), close, reopen, and verify persistence.
+	sh.SetInputMode(config.InputModeShell)
+	tt.Frame()
+	if tt.HasText("Warp input " + paneID) {
+		t.Fatal("expected Warp input dock hidden in Shell (PS1) mode")
+	}
+	assertReactiveClean(t, tt)
+	if err := sh.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("reopen NewShell: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+	if sh2.InputMode() != config.InputModeShell {
+		t.Fatalf("persisted InputMode = %q, want shell", sh2.InputMode())
+	}
+}
+
 func assertReactiveClean(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if got := tt.Untracked(); len(got) > 0 {

@@ -47,6 +47,9 @@ end
 
 function __neowarp_on_preexec --on-event fish_preexec
     set -g __neowarp_cmd_executed 1
+    if test "$NEOWARP_INPUT_MODE" = "warp"
+        printf '\033[?25h'
+    end
     printf '\033]133;C\007'
 end
 
@@ -66,6 +69,10 @@ if functions -q fish_prompt; and not functions -q __neowarp_original_fish_prompt
     functions -c fish_prompt __neowarp_original_fish_prompt
     function fish_prompt
         set -l last_status $status
+        if test "$NEOWARP_INPUT_MODE" = "warp"
+            printf '\033[?25l\033]133;A\007\033]133;B\007'
+            return
+        end
         printf '\033]133;A\007'
         __neowarp_set_status $last_status
         __neowarp_original_fish_prompt

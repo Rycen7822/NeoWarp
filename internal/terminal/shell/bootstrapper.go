@@ -3,6 +3,9 @@ package shell
 import (
 	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
@@ -75,6 +78,9 @@ func (b *Bootstrapper) PrepareLaunch(
 	if !b.fileExists(scriptPath) {
 		return out, nil
 	}
+	if absPath, absErr := filepath.Abs(scriptPath); absErr == nil && absPath != "" {
+		scriptPath = absPath
+	}
 
 	cmd, err := buildLocalShellCommand(out.Shell, scriptPath)
 	if err != nil {
@@ -103,7 +109,15 @@ func buildLocalShellCommand(kind terminal.ShellKind, scriptPath string) ([]strin
 		if err != nil {
 			return nil, err
 		}
-		return []string{"pwsh", "-NoLogo", "-NoExit", "-Command", ". " + quoted}, nil
+		exe := "pwsh"
+		if runtime.GOOS == "windows" {
+			if _, err := exec.LookPath("pwsh"); err != nil {
+				if _, psErr := exec.LookPath("powershell"); psErr == nil {
+					exe = "powershell"
+				}
+			}
+		}
+		return []string{exe, "-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", ". " + quoted}, nil
 
 	case terminal.ShellBash:
 		if strings.IndexByte(scriptPath, 0) >= 0 {

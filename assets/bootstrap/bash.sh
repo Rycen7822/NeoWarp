@@ -49,6 +49,10 @@ __neowarp_emit_osc7() {
 }
 
 __neowarp_wrap_ps1() {
+    if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
+        PS1='\[\033[?25l\033]133;A\007\033]133;B\007\]'
+        return 0
+    fi
     local current="${PS1:-}"
     if [[ "$current" != *']133;A'* ]]; then
         current='\[\033]133;A\007\]'"$current"
@@ -89,6 +93,9 @@ __neowarp_debug_trap() {
     if [[ "${__neowarp_cmd_ready:-0}" == "1" ]]; then
         __neowarp_cmd_ready=0
         __neowarp_cmd_executed=1
+        if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
+            printf '\033[?25h'
+        fi
         printf '\033]133;C\007'
     fi
     return "$rc"

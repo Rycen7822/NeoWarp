@@ -208,6 +208,37 @@ func resolvePanelMapper(host workspace.Host, m workspace.PathMapper) workspace.P
 	return files.DefaultPathMapper(host)
 }
 
+// SetTokens updates the preview panel's design-system palette and terminal font
+// live (e.g. when switching between Dark/Campbell/Light themes or changing font).
+func (ps *PanelState) SetTokens(tokens kit.Tokens) {
+	t := kit.ResolveTokens(tokens)
+	baseFontSize := t.TerminalFont.Size
+	if baseFontSize <= 0 {
+		baseFontSize = defaultPreviewBaseFontDIP
+	}
+	uiTh := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
+	edTh := theme.ToEditorTheme(t.Palette, uiTh)
+
+	ps.mu.Lock()
+	ps.tokens = t
+	ps.baseFontSize = baseFontSize
+	ps.baseFontFam = t.TerminalFont.Family
+	ps.baseLineH = t.TerminalFont.LineHeight
+	ps.editorTheme = edTh
+	zoom := ps.zoomScale
+	ps.mu.Unlock()
+
+	if ps.editorState != nil {
+		ps.editorState.Theme = edTh
+		ps.editorState.Font = editor.Font{
+			Family: t.TerminalFont.Family,
+			Size:   baseFontSize * zoom,
+		}
+		ps.editorState.LineHeight = t.TerminalFont.LineHeight
+		ps.editorState.Refresh()
+	}
+}
+
 // OpenLink opens link in either bounded text preview or async bounded image preview.
 func (ps *PanelState) OpenLink(ctx context.Context, link ResolvedLink) error {
 	if err := ValidateLinkTarget(link); err != nil {

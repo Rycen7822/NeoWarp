@@ -241,8 +241,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	CollapseAll: linearSVG(
-		`<path d="M4.5 3.5L8 6.5L11.5 3.5"/>` +
-			`<path d="M4.5 12.5L8 9.5L11.5 12.5"/>`,
+		`<path d="M5 2.5L8 5.5L11 2.5"/>` +
+			`<path d="M3 8H13"/>` +
+			`<path d="M5 13.5L8 10.5L11 13.5"/>`,
 	),
 
 	ExpandAll: linearSVG(

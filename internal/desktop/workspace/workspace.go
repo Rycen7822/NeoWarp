@@ -9,6 +9,7 @@ import (
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -41,10 +42,37 @@ type Config struct {
 	// OnMetadataChange is invoked on the UI thread when tab titles or OSC 7
 	// working directory metadata change.
 	OnMetadataChange func()
+	// OnFocusChange is invoked when active pane focus moves within the workspace.
+	OnFocusChange func(paneID string)
+	// PrepareSpec optionally transforms specs (adding shell bootstrap / env)
+	// before materializing any session, including restored and split panes.
+	PrepareSpec func(ctx context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionLaunchSpec, error)
+	// InputMode selects Rust Warp bottom prompt+input dock vs classic Shell (PS1).
+	InputMode config.InputMode
+	// ToolbeltActive reports whether an external CLI Toolbelt overrides the bottom dock.
+	ToolbeltActive func() bool
+	// OnClickCWD handles clicks on a pane's working directory chip.
+	OnClickCWD func(paneID, cwd string)
+	// OnClickGit handles clicks on a pane's git branch or diff stats chip.
+	OnClickGit func(paneID, cwd string)
+	// OnSplitPane handles split requests triggered from a split pane's header menu.
+	OnSplitPane func(paneID string, dir terminal.SplitDirection)
+	// OnCopyPath handles clipboard copy requests from a split pane's header menu.
+	OnCopyPath func(path string)
+	// OnCommandSubmitted notifies the shell when a command is submitted via Warp input.
+	OnCommandSubmitted func(paneID, cmd, cwd string)
+	// OnCommandFinished notifies the shell when a running command returns to prompt (OSC 133;D/A).
+	OnCommandFinished func(paneID string)
 	// TerminalFont overrides the default terminal monospace font.
 	TerminalFont mygoterm.Font
+	// UIFont overrides the UI font used for split headers and menus.
+	UIFont config.FontSpec
 	// NoBlink disables default cursor blinking unless requested by programs.
 	NoBlink bool
+}
+
+type uiCtxBinding struct {
+	ctx *ui.Context
 }
 
 // Workspace binds session.TabManager to MyGo native UI rendering and manages
@@ -60,18 +88,23 @@ type Workspace struct {
 	palette       theme.DerivedPalette
 	ruler         theme.LayoutRuler
 	termTheme     *mygoterm.Theme
+	termFont      mygoterm.Font
+	uiFont        config.FontSpec
 	showIndicator bool
 
 	splitMu      sync.Mutex
 	splitSignals map[string]*ui.Signal[float32]
 	focusMu      sync.Mutex
 	focusFns     map[string]func()
+	inputMu      sync.Mutex
+	paneInputs   map[string]*paneInputState
+	inputMode    *ui.Signal[config.InputMode]
 
 	treeRev       *ui.Signal[uint64]
 	overlayRev    *ui.Signal[uint64]
 	treeSeq       atomic.Uint64
 	overlaySeq    atomic.Uint64
-	uiCtx         atomic.Pointer[ui.Context]
+	uiCtx         atomic.Pointer[uiCtxBinding]
 	overlayPosted atomic.Bool
 
 	createdCount atomic.Int64
@@ -88,6 +121,10 @@ func New(cfg Config) *Workspace {
 	if cfg.ShowPromptIndicator != nil {
 		showInd = *cfg.ShowPromptIndicator
 	}
+	mode := cfg.InputMode
+	if !mode.Valid() {
+		mode = config.InputModeWarp
+	}
 	w := &Workspace{
 		cfg:           cfg,
 		budget:        bm,
@@ -95,9 +132,13 @@ func New(cfg Config) *Workspace {
 		palette:       pal,
 		ruler:         ruler,
 		termTheme:     BuildTerminalTheme(pal),
+		termFont:      cfg.TerminalFont,
+		uiFont:        cfg.UIFont,
 		showIndicator: showInd,
 		splitSignals:  make(map[string]*ui.Signal[float32]),
 		focusFns:      make(map[string]func()),
+		paneInputs:    make(map[string]*paneInputState),
+		inputMode:     ui.NewSignal(mode),
 		treeRev:       ui.NewSignal[uint64](0),
 		overlayRev:    ui.NewSignal[uint64](0),
 	}
@@ -194,21 +235,134 @@ func (w *Workspace) SplitPane(
 
 // FocusPane moves focus to leaf paneID and focuses its mounted terminal view.
 func (w *Workspace) FocusPane(paneID string) error {
+	prev := w.activePaneID()
 	if err := w.mgr.FocusPane(paneID); err != nil {
 		return err
 	}
 	w.focusMountedPane(paneID)
+	if prev != paneID && w.cfg.OnFocusChange != nil {
+		w.cfg.OnFocusChange(paneID)
+	}
 	return nil
 }
 
 // FocusDirection moves focus within the active tab's SplitTree.
 func (w *Workspace) FocusDirection(dir session.FocusDirection) (string, error) {
+	prev := w.activePaneID()
 	paneID, err := w.mgr.FocusDirection(dir)
 	if err != nil {
 		return "", err
 	}
 	w.focusMountedPane(paneID)
+	if prev != paneID && w.cfg.OnFocusChange != nil {
+		w.cfg.OnFocusChange(paneID)
+	}
 	return paneID, nil
+}
+
+// FocusActivePane focuses the active tab's focused pane (Warp input box when
+// visible, or the underlying terminal view otherwise).
+func (w *Workspace) FocusActivePane() {
+	if paneID := w.activePaneID(); paneID != "" {
+		w.focusMountedPane(paneID)
+	}
+}
+
+// ActivePaneID returns the active tab's focused leaf pane ID.
+func (w *Workspace) ActivePaneID() string { return w.activePaneID() }
+
+// ActivePaneCWD returns the active pane's live working directory.
+func (w *Workspace) ActivePaneCWD() string {
+	paneID := w.activePaneID()
+	if paneID == "" {
+		return ""
+	}
+	return w.livePaneCWD(paneID)
+}
+
+// InputMode returns the active terminal input mode (Warp or Shell).
+func (w *Workspace) InputMode() config.InputMode { return w.inputMode.Peek() }
+
+// SetInputMode switches between Warp bottom input dock and classic Shell (PS1)
+// live across open panes.
+func (w *Workspace) SetInputMode(mode config.InputMode) {
+	if !mode.Valid() {
+		mode = config.InputModeWarp
+	}
+	prev := w.inputMode.Peek()
+	if prev == mode {
+		return
+	}
+	w.inputMode.Set(mode)
+	sentinel := []byte("NW_MODE:warp\r")
+	if mode == config.InputModeShell {
+		sentinel = []byte("NW_MODE:shell\r")
+	}
+	for _, tab := range w.mgr.Tabs() {
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			sess := w.SessionForPane(leaf.ID)
+			if sess == nil || sess.Terminal() == nil {
+				return
+			}
+			spec := sess.Spec()
+			if spec.ShellIntegration && spec.Shell == terminal.ShellPwsh {
+				if ps, ok := w.mgr.PanePrompt(leaf.ID); !ok || ps.Phase != session.PromptPhaseRunning {
+					sess.Terminal().Send(sentinel)
+				}
+			}
+		})
+	}
+	w.FocusActivePane()
+}
+
+// SetTerminalFont updates the monospace font on all live terminals and Warp input editors.
+func (w *Workspace) SetTerminalFont(font mygoterm.Font) {
+	w.mu.Lock()
+	w.termFont = font
+	w.mu.Unlock()
+	for _, tab := range w.mgr.Tabs() {
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			if term := w.TerminalForPane(leaf.ID); term != nil {
+				term.SetFont(font)
+			}
+		})
+	}
+	w.bumpTree()
+}
+
+// SetUIFont updates the UI font used by split pane headers and menus.
+func (w *Workspace) SetUIFont(font config.FontSpec) {
+	w.mu.Lock()
+	w.uiFont = font
+	w.mu.Unlock()
+	w.bumpTree()
+}
+
+// SetPaneGitInfo updates the Git branch and diff stats chips for paneID.
+func (w *Workspace) SetPaneGitInfo(paneID string, info PaneGitInfo) {
+	if paneID == "" {
+		return
+	}
+	st := w.inputStateFor(paneID)
+	if st.gitInfo.Peek() != info {
+		st.gitInfo.Set(info)
+	}
+}
+
+// PaneInputEditor returns the Warp bottom command editor state for paneID.
+func (w *Workspace) PaneInputEditor(paneID string) *editor.State {
+	if paneID == "" {
+		return nil
+	}
+	return w.inputStateFor(paneID).ed
+}
+
+// PaneInputHistory returns a snapshot of paneID's submitted command history.
+func (w *Workspace) PaneInputHistory(paneID string) []string {
+	if paneID == "" {
+		return nil
+	}
+	return w.inputStateFor(paneID).historySnapshot()
 }
 
 // ResizeSplit updates internal split node nodeID's ratio (clamped 0.1..0.9)
@@ -335,6 +489,7 @@ func (w *Workspace) DetachActiveTab() {
 // Close closes every open tab/session, releases all native handles, reaps
 // foreground Job Objects, and releases all scrollback budget reservations.
 func (w *Workspace) Close() error {
+	w.disposeAllPaneInputs()
 	return w.mgr.CloseAll()
 }
 
@@ -342,6 +497,13 @@ func (w *Workspace) createSession(
 	ctx context.Context,
 	spec terminal.SessionLaunchSpec,
 ) (terminal.SessionHandle, error) {
+	if w.cfg.PrepareSpec != nil {
+		prepared, err := w.cfg.PrepareSpec(ctx, spec)
+		if err != nil {
+			return nil, err
+		}
+		spec = prepared
+	}
 	var parser terminal.OSCStreamParser
 	if w.cfg.OSCParserFactory != nil {
 		parser = w.cfg.OSCParserFactory()
@@ -383,6 +545,7 @@ func (w *Workspace) createSession(
 
 	w.mu.RLock()
 	tt := w.termTheme
+	tf := w.termFont
 	w.mu.RUnlock()
 
 	scrollback := spec.Budget.PerTerminalScrollbackBytes
@@ -406,7 +569,7 @@ func (w *Workspace) createSession(
 		Conn:            conn,
 		Theme:           tt,
 		DarkTheme:       tt,
-		Font:            w.cfg.TerminalFont,
+		Font:            tf,
 		NoBlink:         w.cfg.NoBlink,
 		NoExitMessage:   true,
 		Scrollback:      scrollback,
@@ -471,13 +634,14 @@ func (w *Workspace) bumpOverlay() {
 // process exit) safely onto the MyGo UI thread via ui.Context.Post so terminal
 // reader goroutines never write ui.Signal concurrently.
 func (w *Workspace) bumpOverlayAsync() {
-	c := w.uiCtx.Load()
-	if c == nil {
+	b := w.uiCtx.Load()
+	if b == nil || b.ctx == nil {
 		return
 	}
 	if w.overlayPosted.CompareAndSwap(false, true) {
-		c.Post(func() {
+		b.ctx.Post(func() {
 			w.overlayPosted.Store(false)
+			w.syncPaneRuntimeStates()
 			w.overlayRev.Set(w.overlaySeq.Add(1))
 			if w.cfg.OnMetadataChange != nil {
 				w.cfg.OnMetadataChange()
@@ -486,7 +650,31 @@ func (w *Workspace) bumpOverlayAsync() {
 	}
 }
 
+func (w *Workspace) postUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
+		b.ctx.Post(fn)
+		return
+	}
+	fn()
+}
+
 func (w *Workspace) focusMountedPane(paneID string) {
+	w.inputMu.Lock()
+	st := w.paneInputs[paneID]
+	w.inputMu.Unlock()
+	if st != nil {
+		if w.isWarpDockVisiblePeek(st) && st.focusInput != nil {
+			st.focusInput()
+			return
+		}
+		if st.focusTerm != nil {
+			st.focusTerm()
+			return
+		}
+	}
 	w.focusMu.Lock()
 	fn := w.focusFns[paneID]
 	w.focusMu.Unlock()
