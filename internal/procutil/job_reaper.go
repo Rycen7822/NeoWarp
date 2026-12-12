@@ -1,4 +1,4 @@
-package session
+package procutil
 
 import "time"
 
@@ -22,8 +22,8 @@ type unixReaperOps struct {
 // resolveProcessTarget determines the safe PID / PGID reap target for pid.
 // It returns (_, false) for non-positive PIDs or the current process itself,
 // and clears pgid (falling back to direct PID signaling) when the child shares
-// the caller's own process group so closing a tab can never signal the parent
-// application or test runner.
+// the caller's own process group so closing a session can never signal the
+// parent application or test runner.
 func resolveProcessTarget(pid int, ops unixReaperOps) (processTarget, bool) {
 	if pid <= 0 {
 		return processTarget{}, false
@@ -46,9 +46,9 @@ func resolveProcessTarget(pid int, ops unixReaperOps) (processTarget, bool) {
 	return processTarget{pid: pid, pgid: pgid}, true
 }
 
-// reapProcessTargets terminates all tracked Unix foreground process trees.
-// When immediateKill is false, it sends SIGTERM first, waits a short grace
-// period for targets that were still alive, and escalates to SIGKILL.
+// reapProcessTargets terminates all tracked Unix child process trees. When
+// immediateKill is false, it sends SIGTERM first, waits a short grace period
+// for targets that were still alive, and escalates to SIGKILL.
 func reapProcessTargets(targets []processTarget, immediateKill bool, ops unixReaperOps) error {
 	var firstErr error
 	var survivors []processTarget
@@ -95,11 +95,9 @@ func signalProcessTarget(
 			return processTarget{}, false, err
 		}
 		// On macOS/XNU, killpg1 returns EPERM instead of ESRCH when the process
-		// group container still exists solely for zombie/exiting processes (e.g.
-		// right after closing the PTY master FD sends SIGHUP), or when no member
-		// in the group is signallable. Fall back to signaling the direct PID so
-		// any still-alive child is terminated while already-dead/zombie targets
-		// complete cleanly without surfacing spurious EPERM errors.
+		// group container still exists solely for zombie/exiting processes. Fall
+		// back to direct PID signaling so any live child is terminated while
+		// dead/zombie targets complete cleanly without spurious EPERM errors.
 		if !canPID {
 			return processTarget{}, false, nil
 		}

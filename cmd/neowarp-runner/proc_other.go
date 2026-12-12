@@ -3,7 +3,6 @@
 package main
 
 import (
-	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -43,10 +42,3 @@ func (pg *processGroup) Kill() {
 }
 
 func (pg *processGroup) Close() {}
-
-func readProcessStartTime(proc *os.Process) uint64 {
-	if proc == nil || proc.Pid <= 0 {
-		return 0
-	}
-	return uint64(time.Now().UnixNano())
-}

@@ -65,37 +65,22 @@ interface SessionCancelParams {
   readonly sessionId: string;
 }
 
-interface HostExecResponse {
-  readonly exitCode?: number;
-  readonly exit_code?: number;
-  readonly stdout?: string;
-  readonly stderr?: string;
-  readonly durationMs?: number;
-  readonly duration_ms?: number;
-  readonly timedOut?: boolean;
-  readonly timed_out?: boolean;
-}
-
 function defaultHostCommandRunner(client: PluginHostClient): CommandRunner {
   return async (cmd: VerificationCommand, signal: AbortSignal): Promise<CommandExecResult> => {
     if (signal.aborted) {
       return { exitCode: 130, stdout: "", stderr: "cancelled", durationMs: 0 };
     }
-    const start = Date.now();
-    const resp = await client.request<HostExecResponse>(RPC_METHODS.HOST_RUNNER_EXECUTE, {
+    const res = await client.execHostCommand({
       argv: cmd.argv,
       ...(cmd.cwd !== undefined ? { cwd: cmd.cwd } : {}),
       ...(cmd.timeoutMs !== undefined ? { timeoutMs: cmd.timeoutMs } : {}),
     });
-    const exitCode = resp.exitCode ?? resp.exit_code ?? 1;
-    const durationMs = resp.durationMs ?? resp.duration_ms ?? Date.now() - start;
-    const timedOut = resp.timedOut ?? resp.timed_out ?? false;
     return {
-      exitCode,
-      stdout: resp.stdout ?? "",
-      stderr: resp.stderr ?? "",
-      durationMs,
-      ...(timedOut ? { timedOut: true } : {}),
+      exitCode: res.exitCode,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      durationMs: res.durationMs,
+      ...(res.timedOut ? { timedOut: true } : {}),
     };
   };
 }

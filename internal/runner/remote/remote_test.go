@@ -859,6 +859,16 @@ func TestRemoteJournalReconciliationPIDReuseAndAmbiguousDisconnect(t *testing.T)
 	}
 
 	// Build remote JSONL journal lines (plus a trailing partial crash line that must be ignored).
+	type remoteDiskRecord struct {
+		Version          int             `json:"v"`
+		JobID            string          `json:"job_id"`
+		OperationID      string          `json:"operation_id,omitempty"`
+		FenceToken       uint64          `json:"fence_token"`
+		PID              int             `json:"pid,omitempty"`
+		ProcessStartTime uint64          `json:"process_start_time,omitempty"`
+		ExitCode         *int            `json:"exit_code,omitempty"`
+		State            runner.JobState `json:"state"`
+	}
 	exitZero := 0
 	var remoteBuf bytes.Buffer
 	writeRemoteRec := func(r remoteDiskRecord) {

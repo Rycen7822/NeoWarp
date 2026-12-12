@@ -13,6 +13,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
 const maxStderrBytes = 64 << 10
@@ -70,32 +71,7 @@ func (f RunnerExecutorFunc) Exec(ctx context.Context, req ExecRequest) (ExecResu
 // IsWSLUNCPath reports whether p is a Windows UNC or extended-length UNC path
 // targeting the WSL filesystem bridge (\\wsl$\ or \\wsl.localhost\).
 func IsWSLUNCPath(p string) bool {
-	if p == "" {
-		return false
-	}
-	norm := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
-	prefixes := []string{
-		`\\wsl$\`,
-		`\\wsl.localhost\`,
-		`\\?\unc\wsl$\`,
-		`\\?\unc\wsl.localhost\`,
-		`\\.\unc\wsl$\`,
-		`\\.\unc\wsl.localhost\`,
-		`\\?\wsl$\`,
-		`\\?\wsl.localhost\`,
-		`\\.\wsl$\`,
-		`\\.\wsl.localhost\`,
-	}
-	for _, pref := range prefixes {
-		if strings.HasPrefix(norm, pref) {
-			return true
-		}
-	}
-	// Also reject bare share roots without trailing slash.
-	return norm == `\\wsl$` ||
-		norm == `\\wsl.localhost` ||
-		norm == `\\?\unc\wsl$` ||
-		norm == `\\?\unc\wsl.localhost`
+	return wspath.IsWSLUNC(p)
 }
 
 // ValidateRoot enforces host-domain root path invariants and unconditionally

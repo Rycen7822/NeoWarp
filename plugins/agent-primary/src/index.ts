@@ -1,5 +1,4 @@
-import { fileURLToPath } from "node:url";
-import { PluginHostClient } from "./sdk.ts";
+import { isMainModule, PluginHostClient } from "./sdk.ts";
 import { PrimaryAgentPlugin } from "./plugin.ts";
 
 export * from "./negotiate.ts";
@@ -21,10 +20,6 @@ export function startPrimaryAgentHost(): {
   return { client, plugin };
 }
 
-const isEntrypoint =
-  process.argv[1] !== undefined &&
-  fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase();
-
-if (isEntrypoint) {
+if (isMainModule(import.meta.url)) {
   startPrimaryAgentHost();
 }

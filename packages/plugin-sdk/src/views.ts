@@ -421,51 +421,21 @@ export function applyViewPatch<K extends DeclarativeViewKind>(
   return next;
 }
 
-export const buildTreeView = (viewId: string, payload: TreeSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined ? { viewId, kind: "Tree", payload } : { viewId, kind: "Tree", payload, title },
-  );
+function makeViewBuilder<K extends DeclarativeViewKind>(kind: K) {
+  return (viewId: string, payload: ViewPayloadMap[K], title?: string) =>
+    createViewEnvelope(
+      title === undefined ? { viewId, kind, payload } : { viewId, kind, payload, title },
+    );
+}
 
-export const buildTableView = (viewId: string, payload: TableSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined ? { viewId, kind: "Table", payload } : { viewId, kind: "Table", payload, title },
-  );
-
-export const buildFormView = (viewId: string, payload: FormSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined ? { viewId, kind: "Form", payload } : { viewId, kind: "Form", payload, title },
-  );
-
-export const buildMarkdownView = (viewId: string, payload: MarkdownSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined
-      ? { viewId, kind: "Markdown", payload }
-      : { viewId, kind: "Markdown", payload, title },
-  );
-
-export const buildDiffView = (viewId: string, payload: DiffSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined ? { viewId, kind: "Diff", payload } : { viewId, kind: "Diff", payload, title },
-  );
-
-export const buildEditorView = (viewId: string, payload: EditorSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined
-      ? { viewId, kind: "Editor", payload }
-      : { viewId, kind: "Editor", payload, title },
-  );
-
-export const buildChartView = (viewId: string, payload: ChartSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined ? { viewId, kind: "Chart", payload } : { viewId, kind: "Chart", payload, title },
-  );
-
-export const buildArtifactView = (viewId: string, payload: ArtifactSpec, title?: string) =>
-  createViewEnvelope(
-    title === undefined
-      ? { viewId, kind: "Artifact", payload }
-      : { viewId, kind: "Artifact", payload, title },
-  );
+export const buildTreeView = makeViewBuilder("Tree");
+export const buildTableView = makeViewBuilder("Table");
+export const buildFormView = makeViewBuilder("Form");
+export const buildMarkdownView = makeViewBuilder("Markdown");
+export const buildDiffView = makeViewBuilder("Diff");
+export const buildEditorView = makeViewBuilder("Editor");
+export const buildChartView = makeViewBuilder("Chart");
+export const buildArtifactView = makeViewBuilder("Artifact");
 
 export type StreamKind = "markdown" | "log";
 

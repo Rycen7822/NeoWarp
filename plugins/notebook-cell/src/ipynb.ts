@@ -13,6 +13,7 @@ import {
   type RawIpynbOutput,
 } from "./types.ts";
 import {
+  joinMultiline,
   sanitizeRawOutputs,
   validateCellOutput,
   validateSafeNotebookPath,
@@ -27,13 +28,7 @@ export interface ParsedNotebookResult {
 }
 
 function joinSource(source: unknown): string {
-  if (typeof source === "string") {
-    return source;
-  }
-  if (Array.isArray(source)) {
-    return source.map((line) => (typeof line === "string" ? line : String(line))).join("");
-  }
-  return "";
+  return joinMultiline(source);
 }
 
 function splitSourceLines(source: string): string[] {
@@ -319,27 +314,4 @@ export function deleteCell(doc: NotebookDocument, cellId: string): NotebookDocum
     throw new NotebookValidationError("CELL_NOT_FOUND", `cell not found: ${cellId}`);
   }
   return { ...doc, cells: next };
-}
-
-export function applyCellExecutionResult(
-  doc: NotebookDocument,
-  cellId: string,
-  executionCount: number,
-  outputs: readonly CellOutput[],
-): NotebookDocument {
-  for (const out of outputs) {
-    validateCellOutput(out);
-  }
-  let found = false;
-  const cells = doc.cells.map((cell) => {
-    if (cell.cell_id !== cellId) {
-      return cell;
-    }
-    found = true;
-    return { ...cell, execution_count: executionCount, outputs };
-  });
-  if (!found) {
-    throw new NotebookValidationError("CELL_NOT_FOUND", `cell not found: ${cellId}`);
-  }
-  return { ...doc, cells };
 }

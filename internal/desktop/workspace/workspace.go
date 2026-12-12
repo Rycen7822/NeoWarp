@@ -98,8 +98,6 @@ type Workspace struct {
 
 	splitMu      sync.Mutex
 	splitSignals map[string]*ui.Signal[float32]
-	focusMu      sync.Mutex
-	focusFns     map[string]func()
 	inputMu      sync.Mutex
 	paneInputs   map[string]*paneInputState
 	inputMode    *ui.Signal[config.InputMode]
@@ -141,7 +139,6 @@ func New(cfg Config) *Workspace {
 		locale:        cfg.Locale,
 		showIndicator: showInd,
 		splitSignals:  make(map[string]*ui.Signal[float32]),
-		focusFns:      make(map[string]func()),
 		paneInputs:    make(map[string]*paneInputState),
 		inputMode:     ui.NewSignal(mode),
 		treeRev:       ui.NewSignal[uint64](0),
@@ -688,21 +685,15 @@ func (w *Workspace) focusMountedPane(paneID string) {
 	w.inputMu.Lock()
 	st := w.paneInputs[paneID]
 	w.inputMu.Unlock()
-	if st != nil {
-		if w.isWarpDockVisiblePeek(st) && st.focusInput != nil {
-			st.focusInput()
-			return
-		}
-		if st.focusTerm != nil {
-			st.focusTerm()
-			return
-		}
+	if st == nil {
+		return
 	}
-	w.focusMu.Lock()
-	fn := w.focusFns[paneID]
-	w.focusMu.Unlock()
-	if fn != nil {
-		fn()
+	if w.isWarpDockVisiblePeek(st) && st.focusInput != nil {
+		st.focusInput()
+		return
+	}
+	if st.focusTerm != nil {
+		st.focusTerm()
 	}
 }
 

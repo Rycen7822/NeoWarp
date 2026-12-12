@@ -323,6 +323,36 @@ func ParseWSLUNC(p string) (WSLUNC, bool) {
 	}, true
 }
 
+// IsWSLUNC reports whether p is a Windows UNC or extended-length device path
+// targeting the WSL filesystem bridge (\\wsl$\ or \\wsl.localhost\).
+func IsWSLUNC(p string) bool {
+	if p == "" {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
+	prefixes := []string{
+		`\\wsl$\`,
+		`\\wsl.localhost\`,
+		`\\?\unc\wsl$\`,
+		`\\?\unc\wsl.localhost\`,
+		`\\.\unc\wsl$\`,
+		`\\.\unc\wsl.localhost\`,
+		`\\?\wsl$\`,
+		`\\?\wsl.localhost\`,
+		`\\.\wsl$\`,
+		`\\.\wsl.localhost\`,
+	}
+	for _, pref := range prefixes {
+		if strings.HasPrefix(norm, pref) {
+			return true
+		}
+	}
+	return norm == `\\wsl$` ||
+		norm == `\\wsl.localhost` ||
+		norm == `\\?\unc\wsl$` ||
+		norm == `\\?\unc\wsl.localhost`
+}
+
 func isWSLHost(host string) bool {
 	return strings.EqualFold(host, "wsl.localhost") || strings.EqualFold(host, "wsl$")
 }

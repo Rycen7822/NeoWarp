@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/internal/runner"
 )
 
 // Deployment errors.
@@ -439,7 +440,7 @@ func removeVersionDir(dir string) error {
 }
 
 func validateDistroName(distro string) error {
-	if distro == "" || strings.HasPrefix(distro, "-") || strings.ContainsAny(distro, "\x00\r\n/\\") {
+	if err := runner.ValidateDistroName(distro); err != nil {
 		return fmt.Errorf("%w: %q", ErrInvalidDistro, distro)
 	}
 	return nil

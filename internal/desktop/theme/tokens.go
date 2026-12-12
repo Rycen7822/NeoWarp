@@ -1,7 +1,6 @@
-// Package theme defines pure design-system color, palette, diff, and layout
-// ruler contracts aligned with fixtures/ui-reference/ui-tokens.json and
-// NeoWarp ADE §3.4. It carries zero UI backend imports so both derivation
-// engines and UI kits share a single dependency-free token vocabulary.
+// Package theme defines design-system color, palette, diff, and layout ruler
+// contracts aligned with fixtures/ui-reference/ui-tokens.json and NeoWarp ADE
+// §3.4, alongside MyGo UI/terminal/editor theme adapters.
 package theme
 
 import "fmt"

@@ -1,10 +1,8 @@
 package remote
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/runner"
+	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 )
 
 // DisconnectDisposition classifies how a caller must handle an ambiguous
@@ -707,82 +706,14 @@ func NewRemoteJournalReconciler(opts ReconcilerOptions) (*RemoteJournalReconcile
 	}, nil
 }
 
-type remoteDiskRecord struct {
-	Version          int             `json:"v"`
-	JobID            string          `json:"job_id"`
-	OperationID      string          `json:"operation_id,omitempty"`
-	FenceToken       uint64          `json:"fence_token"`
-	PID              int             `json:"pid,omitempty"`
-	ProcessStartTime uint64          `json:"process_start_time,omitempty"`
-	StartedAt        *time.Time      `json:"started_at,omitempty"`
-	ExitCode         *int            `json:"exit_code,omitempty"`
-	State            runner.JobState `json:"state"`
-}
-
 // ParseRemoteJournalJSONL replays a remote runner JSONL journal into the latest
 // record per JobID, tolerating an incomplete trailing crash line.
 func ParseRemoteJournalJSONL(data []byte) ([]runner.JournalRecord, error) {
-	latest := make(map[string]runner.JournalRecord)
-	reader := bufio.NewReader(bytes.NewReader(data))
-	lineNum := 0
-	for {
-		raw, err := reader.ReadBytes('\n')
-		if len(raw) == 0 && errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%w: read remote journal line %d: %v", ErrInvalidReconcile, lineNum+1, err)
-		}
-		lineNum++
-		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
-			// Truncated trailing line from a crash; safely ignore tail.
-			break
-		}
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			continue
-		}
-		var dr remoteDiskRecord
-		if unmarshalErr := json.Unmarshal(trimmed, &dr); unmarshalErr != nil {
-			if _, peekErr := reader.Peek(1); errors.Is(peekErr, io.EOF) {
-				break
-			}
-			return nil, fmt.Errorf("%w: corrupt remote journal line %d: %v", ErrInvalidReconcile, lineNum, unmarshalErr)
-		}
-		if strings.TrimSpace(dr.JobID) == "" {
-			return nil, fmt.Errorf("%w: remote journal line %d missing job_id", ErrInvalidReconcile, lineNum)
-		}
-		rec := runner.JournalRecord{
-			JobID:            dr.JobID,
-			OperationID:      dr.OperationID,
-			FenceToken:       dr.FenceToken,
-			PID:              dr.PID,
-			ProcessStartTime: dr.ProcessStartTime,
-			ExitCode:         cloneIntPtr(dr.ExitCode),
-			State:            dr.State,
-		}
-		if dr.StartedAt != nil {
-			rec.StartedAt = *dr.StartedAt
-		}
-		latest[rec.JobID] = rec
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	records, err := journal.ParseJSONL(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidReconcile, err)
 	}
-
-	ids := make([]string, 0, len(latest))
-	for id := range latest {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	out := make([]runner.JournalRecord, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, latest[id])
-	}
-	return out, nil
+	return records, nil
 }
 
 // FetchRemoteSnapshot reads the remote runner journal over the authenticated

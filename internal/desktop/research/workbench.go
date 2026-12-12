@@ -1,7 +1,6 @@
 package research
 
 import (
-	"context"
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/chart"
@@ -46,9 +45,6 @@ type WorkbenchState struct {
 	tokens  kit.Tokens
 	section Section
 	onClose func()
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
 	active  bool
 	closed  bool
 
@@ -69,15 +65,12 @@ func NewWorkbenchState(cfg WorkbenchConfig) *WorkbenchState {
 	if title == "" {
 		title = "Vibe Research Workbench"
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 
 	return &WorkbenchState{
 		title:      title,
 		tokens:     toks,
 		section:    SectionOverview,
 		onClose:    cfg.OnClose,
-		ctx:        ctx,
-		cancel:     cancel,
 		active:     true,
 		Table:      NewTableState(TableConfig{Tokens: toks}),
 		Chart:      chart.NewChartState(toks),
@@ -173,14 +166,8 @@ func (wb *WorkbenchState) Close() TeardownStats {
 	}
 	wb.closed = true
 	wb.active = false
-	cancel := wb.cancel
 	onClose := wb.onClose
 	wb.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	wb.wg.Wait()
 
 	stats := TeardownStats{
 		ReleasedViewportRows: wb.Table.Release(true),

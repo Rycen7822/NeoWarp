@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/runner"
+	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
@@ -240,7 +241,10 @@ func (jm *jobManager) handleJobStart(
 
 	pg := attachProcessGroup(cmd)
 	pid := cmd.Process.Pid
-	startTime := readProcessStartTime(cmd.Process)
+	var startTime uint64
+	if procID, _, inspectErr := journal.InspectProcess(context.Background(), pid); inspectErr == nil {
+		startTime = procID.StartTime
+	}
 
 	entry.mu.Lock()
 	entry.state = runner.JobRunning

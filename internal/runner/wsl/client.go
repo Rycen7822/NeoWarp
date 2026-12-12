@@ -13,6 +13,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
@@ -544,38 +545,10 @@ func parseUnifiedDiff(patch string, truncated bool) []workspace.FileDiff {
 	if strings.TrimSpace(patch) == "" {
 		return nil
 	}
-	const marker = "diff --git "
-	parts := strings.Split(patch, marker)
-	var diffs []workspace.FileDiff
-	for i, part := range parts {
-		if i == 0 && strings.TrimSpace(part) == "" {
-			continue
-		}
-		block := marker + part
-		if i == 0 {
-			block = part
-		}
-		fd := workspace.FileDiff{Patch: block}
-		lines := strings.Split(block, "\n")
-		for _, line := range lines {
-			switch {
-			case strings.HasPrefix(line, "diff --git "):
-				fields := strings.Fields(line)
-				if len(fields) >= 4 {
-					fd.OrigPath = strings.TrimPrefix(fields[2], "a/")
-					fd.Path = strings.TrimPrefix(fields[3], "b/")
-				}
-			case strings.HasPrefix(line, "Binary files "):
-				fd.Binary = true
-			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-				fd.Additions++
-			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-				fd.Deletions++
-			}
-		}
-		if fd.Path != "" || fd.Patch != "" {
-			diffs = append(diffs, fd)
-		}
+	limits := wsgit.SizeLimits{MaxDiffBytes: len(patch) + 1}
+	diffs := wsgit.ParseUnifiedDiff(patch, limits)
+	if len(diffs) == 0 {
+		diffs = []workspace.FileDiff{{Patch: patch}}
 	}
 	if truncated && len(diffs) > 0 {
 		diffs[len(diffs)-1].Truncated = true

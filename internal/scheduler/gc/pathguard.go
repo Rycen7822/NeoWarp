@@ -6,8 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 var protectedMetadataNames = map[string]struct{}{
@@ -34,38 +35,17 @@ func IsProtectedRunMetadataPath(p string) bool {
 
 // ResolveArtifactRoot validates and canonicalizes a run's artifact root directory.
 func ResolveArtifactRoot(artifactRoot string) (string, error) {
-	trimmed := strings.TrimSpace(artifactRoot)
-	if trimmed == "" {
-		return "", fmt.Errorf("%w: artifact_root is required", ErrInvalidSweep)
-	}
-	if strings.ContainsAny(trimmed, "\x00\r\n") {
-		return "", fmt.Errorf("%w: artifact_root contains control characters", ErrPathTraversal)
-	}
-	norm := strings.ReplaceAll(trimmed, `\`, "/")
-	for _, seg := range strings.Split(norm, "/") {
-		if seg == ".." {
-			return "", fmt.Errorf("%w: artifact_root %q contains traversal", ErrPathTraversal, artifactRoot)
+	resolved, err := pathguard.ResolveRootDir(artifactRoot, "artifact_root")
+	if err != nil {
+		if errors.Is(err, pathguard.ErrTraversal) {
+			return "", fmt.Errorf("%w: %v", ErrPathTraversal, err)
 		}
+		if errors.Is(err, pathguard.ErrInvalidRoot) {
+			return "", fmt.Errorf("%w: %v", ErrInvalidSweep, err)
+		}
+		return "", err
 	}
-	if !filepath.IsAbs(trimmed) {
-		return "", fmt.Errorf("%w: artifact_root %q must be absolute", ErrInvalidSweep, artifactRoot)
-	}
-	absRoot, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("abs artifact_root: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", fmt.Errorf("%w: artifact_root %q: %v", ErrInvalidSweep, artifactRoot, err)
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", fmt.Errorf("%w: stat artifact_root %q: %v", ErrInvalidSweep, artifactRoot, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%w: artifact_root %q must be a directory", ErrInvalidSweep, artifactRoot)
-	}
-	return filepath.Clean(resolved), nil
+	return resolved, nil
 }
 
 // ResolveContainedPath verifies that ckptPath resolves strictly inside
@@ -260,29 +240,11 @@ func verifyNoEscapingAncestors(canonicalRoot, candidate string) error {
 }
 
 func isSymlinkOrReparsePoint(info os.FileInfo) bool {
-	if info.Mode()&os.ModeSymlink != 0 {
-		return true
-	}
-	return runtime.GOOS == "windows" && info.Mode()&os.ModeIrregular != 0
+	return pathguard.IsSymlinkOrReparsePoint(info)
 }
 
 func isStrictlyWithinRoot(canonicalRoot, candidate string) bool {
-	if runtime.GOOS == "windows" {
-		if !strings.EqualFold(filepath.VolumeName(canonicalRoot), filepath.VolumeName(candidate)) {
-			return false
-		}
-	}
-	rel, err := filepath.Rel(canonicalRoot, candidate)
-	if err != nil {
-		return false
-	}
-	if rel == "." || rel == ".." {
-		return false
-	}
-	if strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return !filepath.IsAbs(rel)
+	return pathguard.IsStrictlyWithinRoot(canonicalRoot, candidate)
 }
 
 func isAbsoluteAnyOS(slashPath string) bool {

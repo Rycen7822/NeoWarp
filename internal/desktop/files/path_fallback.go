@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
 // DefaultPathMapper returns a lightweight workspace.PathMapper fallback for host
@@ -87,42 +88,11 @@ func (m fallbackPathMapper) ClipboardForm(p string) string {
 }
 
 func parseWSLUNC(raw string) (distro, linuxPath string, ok bool) {
-	s := strings.ReplaceAll(raw, `\`, "/")
-	lower := strings.ToLower(s)
-	switch {
-	case strings.HasPrefix(lower, "//?/unc/"):
-		s = "//" + s[len("//?/unc/"):]
-		lower = strings.ToLower(s)
-	case strings.HasPrefix(lower, "//?/"):
+	unc, ok := wspath.ParseWSLUNC(raw)
+	if !ok {
 		return "", "", false
 	}
-
-	var rest string
-	switch {
-	case strings.HasPrefix(lower, "//wsl$/"):
-		rest = s[len("//wsl$/"):]
-	case strings.HasPrefix(lower, "//wsl.localhost/"):
-		rest = s[len("//wsl.localhost/"):]
-	default:
-		return "", "", false
-	}
-	if rest == "" {
-		return "", "", false
-	}
-
-	idx := strings.IndexByte(rest, '/')
-	if idx < 0 {
-		return rest, "/", true
-	}
-	distro = rest[:idx]
-	if distro == "" {
-		return "", "", false
-	}
-	tail := rest[idx:]
-	if tail == "" {
-		return distro, "/", true
-	}
-	return distro, path.Clean(tail), true
+	return unc.Distro, unc.LinuxPath, true
 }
 
 func resolveMapper(host workspace.Host, mapper workspace.PathMapper) workspace.PathMapper {

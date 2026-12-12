@@ -1,4 +1,4 @@
-package session
+package procutil
 
 import (
 	"errors"

@@ -385,7 +385,7 @@ func TestBrokerCancelledDegradedWaiterUnblocksQueuedGPUWaiter(t *testing.T) {
 				t.Fatalf("acquire GPU-A: %v", err)
 			}
 			if freezeA {
-				if _, err := b.FreezeLease(ctx, LeaseFreezeRequest{
+				if _, err := b.FreezeOnOutcomeUnknown(ctx, LeaseFreezeRequest{
 					LeaseID:    leaseA.LeaseID,
 					FenceToken: leaseA.FenceToken,
 					Reason:     "outcome_unknown",
@@ -490,7 +490,7 @@ func TestBrokerFreezeOnOutcomeUnknownNeverExpiresAndBlocksUntilReconciled(t *tes
 		t.Fatalf("Acquire 1: %v", err)
 	}
 
-	frozen, err := b.FreezeLease(ctx, LeaseFreezeRequest{
+	frozen, err := b.FreezeOnOutcomeUnknown(ctx, LeaseFreezeRequest{
 		LeaseID:    lease1.LeaseID,
 		FenceToken: lease1.FenceToken,
 		Reason:     "outcome_unknown: runner heartbeat lost",

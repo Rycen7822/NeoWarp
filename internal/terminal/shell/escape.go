@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
 // ErrContainsNUL is returned when a shell argument or path contains a NUL byte.
@@ -109,29 +110,11 @@ func ConvertWindowsPathToWSL(input string) string {
 }
 
 func unwrapWSLUNCPath(p string) (string, bool) {
-	slash := strings.ReplaceAll(p, `\`, "/")
-	lower := strings.ToLower(slash)
-	var rest string
-	switch {
-	case strings.HasPrefix(lower, "//wsl$/"):
-		rest = slash[len("//wsl$/"):]
-	case strings.HasPrefix(lower, "//wsl.localhost/"):
-		rest = slash[len("//wsl.localhost/"):]
-	default:
+	unc, ok := wspath.ParseWSLUNC(p)
+	if !ok {
 		return "", false
 	}
-	if rest == "" {
-		return "", false
-	}
-	idx := strings.IndexByte(rest, '/')
-	if idx < 0 {
-		return "/", true
-	}
-	tail := strings.TrimRight(rest[idx:], "/")
-	if tail == "" {
-		return "/", true
-	}
-	return path.Clean(tail), true
+	return unc.LinuxPath, true
 }
 
 // EncodeOSC7URI builds a standard RFC 3986 file:// URI for OSC 7 emission.

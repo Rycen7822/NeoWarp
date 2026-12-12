@@ -5,6 +5,7 @@ import {
   BrowserUrlPolicyError,
   createSystemBrowserHandoff,
   DEFAULT_ALLOWED_VERIFY_HOSTS,
+  hasControlChars,
   validateVerificationUrl,
   type UrlPolicyViolationCode,
 } from "./policy.ts";
@@ -56,17 +57,6 @@ const VALID_ASSERTION_KINDS = new Set([
   "visible",
 ]);
 
-function hasPathControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) {
-      return true;
-    }
-  }
-  const lower = value.toLowerCase();
-  return lower.includes("%00") || lower.includes("%0a") || lower.includes("%0d");
-}
-
 function validateScreenshotPath(pathVal: unknown): void {
   if (pathVal === undefined) {
     return;
@@ -77,7 +67,7 @@ function validateScreenshotPath(pathVal: unknown): void {
       "screenshotPath must be a non-empty string",
     );
   }
-  if (hasPathControlChars(pathVal)) {
+  if (hasControlChars(pathVal)) {
     throw new JsonRpcError(
       RPC_ERROR_CODES.INVALID_PARAMS,
       "screenshotPath contains forbidden control characters",

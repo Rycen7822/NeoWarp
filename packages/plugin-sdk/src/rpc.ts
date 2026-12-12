@@ -249,6 +249,79 @@ export interface AgentDescriptor {
   readonly supports_session_load?: boolean;
 }
 
+const PTY_FORBIDDEN_CAPABILITIES: readonly AgentCapabilityName[] = [
+  "structured_events",
+  "tool_changes",
+  "approval",
+  "usage",
+  "checkpoint",
+];
+
+/**
+ * Returns the canonical negotiation priority rank matching protocol/rpcv1/agent.go:
+ * 1 = official_rpc, 2 = acp_v1, 3 = acp_preview, 4 = pty (0 if unknown).
+ */
+export function getAgentProtocolPriority(tier: AgentProtocolTier): number {
+  const idx = ALL_AGENT_PROTOCOL_TIERS.indexOf(tier);
+  return idx === -1 ? 0 : idx + 1;
+}
+
+/**
+ * Validates AgentDescriptor invariants matching protocol/rpcv1/agent.go,
+ * including strict prohibition of screen-scraped structured features on PTY.
+ */
+export function validateAgentDescriptor(descriptor: AgentDescriptor): readonly string[] {
+  const errors: string[] = [];
+  if (descriptor.adapter_id.trim().length === 0) {
+    errors.push("adapter_id is required");
+  }
+  if (descriptor.provider.trim().length === 0) {
+    errors.push("provider is required");
+  }
+  if (!ALL_AGENT_PROTOCOL_TIERS.includes(descriptor.protocol_tier)) {
+    errors.push(`invalid protocol_tier: ${String(descriptor.protocol_tier)}`);
+  }
+  for (const cap of ALL_AGENT_CAPABILITY_NAMES) {
+    if (typeof descriptor.capabilities[cap] !== "boolean") {
+      errors.push(`capability ${cap} must be boolean`);
+    }
+  }
+  if (descriptor.protocol_tier === "pty") {
+    for (const cap of PTY_FORBIDDEN_CAPABILITIES) {
+      if (descriptor.capabilities[cap]) {
+        errors.push(`pty tier cannot claim ${cap}`);
+      }
+    }
+  }
+  if (descriptor.supports_session_load === true && !descriptor.capabilities.resume) {
+    errors.push("supports_session_load requires resume capability");
+  }
+  return errors;
+}
+
+/**
+ * Throws UNSUPPORTED_CAPABILITY JsonRpcError when capability is explicitly
+ * disabled on descriptor.
+ */
+export function assertAgentCapabilityEnabled(
+  descriptor: AgentDescriptor,
+  capability: AgentCapabilityName,
+): void {
+  if (!descriptor.capabilities[capability]) {
+    throw new JsonRpcError(
+      RPC_ERROR_CODES.UNSUPPORTED_CAPABILITY,
+      `adapter "${descriptor.adapter_id}" (${descriptor.protocol_tier}) explicitly disables capability "${capability}"`,
+      {
+        adapter_id: descriptor.adapter_id,
+        provider: descriptor.provider,
+        protocol_tier: descriptor.protocol_tier,
+        capability,
+        disabled_capabilities: getDisabledAgentCapabilities(descriptor.capabilities),
+      },
+    );
+  }
+}
+
 export const RPC_ERROR_CODES = {
   PARSE_ERROR: -32700,
   INVALID_REQUEST: -32600,

@@ -1,8 +1,10 @@
 import {
-  ALL_AGENT_PROTOCOL_TIERS,
+  assertAgentCapabilityEnabled,
+  getAgentProtocolPriority,
   getDisabledAgentCapabilities,
   JsonRpcError,
   RPC_ERROR_CODES,
+  validateAgentDescriptor as sdkValidateAgentDescriptor,
   type AgentCapabilities,
   type AgentCapabilityName,
   type AgentDescriptor,
@@ -28,8 +30,7 @@ export interface ProviderProtocolProfile {
  * 1 = official_rpc, 2 = acp_v1, 3 = acp_preview, 4 = pty.
  */
 export function protocolPriorityRank(tier: AgentProtocolTier): number {
-  const idx = ALL_AGENT_PROTOCOL_TIERS.indexOf(tier);
-  return idx === -1 ? 0 : idx + 1;
+  return getAgentProtocolPriority(tier);
 }
 
 /**
@@ -37,37 +38,9 @@ export function protocolPriorityRank(tier: AgentProtocolTier): number {
  * `AgentDescriptor.Validate()` plus strict no-screen-scraping on PTY.
  */
 export function validateAgentDescriptor(desc: AgentDescriptor): void {
-  if (desc.adapter_id.trim().length === 0) {
-    throw new JsonRpcError(RPC_ERROR_CODES.INVALID_PARAMS, "adapter_id is required");
-  }
-  if (desc.provider.trim().length === 0) {
-    throw new JsonRpcError(RPC_ERROR_CODES.INVALID_PARAMS, "provider is required");
-  }
-  if (!ALL_AGENT_PROTOCOL_TIERS.includes(desc.protocol_tier)) {
-    throw new JsonRpcError(
-      RPC_ERROR_CODES.INVALID_PARAMS,
-      `invalid protocol_tier: ${String(desc.protocol_tier)}`,
-    );
-  }
-  if (desc.protocol_tier === "pty") {
-    if (
-      desc.capabilities.structured_events ||
-      desc.capabilities.tool_changes ||
-      desc.capabilities.approval ||
-      desc.capabilities.usage ||
-      desc.capabilities.checkpoint
-    ) {
-      throw new JsonRpcError(
-        RPC_ERROR_CODES.INVALID_PARAMS,
-        "pty tier cannot claim structured capabilities or screen-scraped features",
-      );
-    }
-  }
-  if (desc.supports_session_load === true && !desc.capabilities.resume) {
-    throw new JsonRpcError(
-      RPC_ERROR_CODES.INVALID_PARAMS,
-      "supports_session_load requires capabilities.resume to be true",
-    );
+  const errs = sdkValidateAgentDescriptor(desc);
+  if (errs.length > 0) {
+    throw new JsonRpcError(RPC_ERROR_CODES.INVALID_PARAMS, errs[0]!);
   }
 }
 
@@ -75,19 +48,7 @@ export function assertCapabilityEnabled(
   desc: AgentDescriptor,
   capability: AgentCapabilityName,
 ): void {
-  if (!desc.capabilities[capability]) {
-    throw new JsonRpcError(
-      RPC_ERROR_CODES.UNSUPPORTED_CAPABILITY,
-      `adapter "${desc.adapter_id}" (${desc.protocol_tier}) explicitly disables capability "${capability}"`,
-      {
-        adapter_id: desc.adapter_id,
-        provider: desc.provider,
-        protocol_tier: desc.protocol_tier,
-        capability,
-        disabled_capabilities: getDisabledAgentCapabilities(desc.capabilities),
-      },
-    );
-  }
+  assertAgentCapabilityEnabled(desc, capability);
 }
 
 function buildAcpDescriptor(

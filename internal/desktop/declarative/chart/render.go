@@ -8,17 +8,15 @@ import (
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 const (
-	dashSegmentDIP   float32 = 6.0
-	dashGapDIP       float32 = 4.0
-	legendSwatchDIP  float32 = 10.0
-	tooltipOffsetDIP float32 = 10.0
+	dashSegmentDIP  float32 = 6.0
+	dashGapDIP      float32 = 4.0
+	legendSwatchDIP float32 = 10.0
 )
 
 // ChartState holds the reactive state, cached layout, hover hit, and optional
@@ -43,11 +41,7 @@ type ChartState struct {
 
 // NewChartState constructs a reactive ChartState initialized with tokens.
 func NewChartState(tokens kit.Tokens) *ChartState {
-	if tokens.Palette.Raw.Background.A == 0 && tokens.Palette.Raw.Foreground.A == 0 {
-		tokens = kit.TokensFromTheme(theme.Default(), tokens.UIFont, tokens.TerminalFont)
-	} else {
-		tokens = kit.ResolveTokens(tokens)
-	}
+	tokens = kit.ResolveTokensOrDefault(tokens)
 	return &ChartState{
 		tokens:   tokens,
 		revision: ui.NewSignal[uint64](1),

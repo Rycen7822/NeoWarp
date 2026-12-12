@@ -1,6 +1,5 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
+  isMainModule,
   JsonRpcError,
   PluginHostClient,
   RPC_ERROR_CODES,
@@ -166,19 +165,7 @@ export function attachGitHubPlugin(
   };
 }
 
-function isSameModulePath(metaUrl: string, argvPath: string | undefined): boolean {
-  if (argvPath === undefined || argvPath.length === 0) {
-    return false;
-  }
-  const current = path.resolve(fileURLToPath(metaUrl));
-  const target = path.resolve(argvPath);
-  if (process.platform === "win32") {
-    return current.toLowerCase() === target.toLowerCase();
-  }
-  return current === target;
-}
-
-if (isSameModulePath(import.meta.url, process.argv[1])) {
+if (isMainModule(import.meta.url)) {
   const client = new PluginHostClient();
   attachGitHubPlugin(client);
   client.start();

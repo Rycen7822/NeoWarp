@@ -70,7 +70,6 @@ type MarkdownStreamBuffer struct {
 	activeInFence        bool
 	activeFenceChar      byte
 	activeFenceLen       int
-	activeLineStart      bool
 	activeDowngrade      bool
 	activeReason         string
 	nextBlockIdx         int
@@ -103,15 +102,14 @@ func NewMarkdownStreamBuffer(
 		maxBlockBytes = viewsv1.DefaultMaxParagraph
 	}
 	return &MarkdownStreamBuffer{
-		streamID:        streamID,
-		streamKind:      kind,
-		cursor:          cur,
-		maxBlockBytes:   maxBlockBytes,
-		markdownSig:     ui.NewSignal(""),
-		doneSig:         ui.NewSignal(false),
-		versionSig:      ui.NewSignal[uint64](1),
-		version:         1,
-		activeLineStart: true,
+		streamID:      streamID,
+		streamKind:    kind,
+		cursor:        cur,
+		maxBlockBytes: maxBlockBytes,
+		markdownSig:   ui.NewSignal(""),
+		doneSig:       ui.NewSignal(false),
+		versionSig:    ui.NewSignal[uint64](1),
+		version:       1,
 	}, nil
 }
 
@@ -459,8 +457,7 @@ func DowngradeOversizeMarkdown(src string, maxBlockBytes int) []MarkdownSegment 
 		maxBlockBytes = viewsv1.DefaultMaxParagraph
 	}
 	buf := &MarkdownStreamBuffer{
-		maxBlockBytes:   maxBlockBytes,
-		activeLineStart: true,
+		maxBlockBytes: maxBlockBytes,
 	}
 	buf.ingestLocked(src)
 	buf.finalizeActiveLocked()

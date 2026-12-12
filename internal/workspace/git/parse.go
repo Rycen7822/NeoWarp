@@ -381,13 +381,9 @@ func parseRangeCount(spec string) (int, bool) {
 	return n, true
 }
 
-// isBinaryContent detects NUL bytes in content (up to first 8 KiB or full text).
+// isBinaryContent detects NUL bytes in file content.
 func isBinaryContent(data []byte) bool {
-	probe := data
-	if len(probe) > 8192 {
-		probe = probe[:8192]
-	}
-	return bytes.IndexByte(probe, 0) >= 0 || bytes.IndexByte(data, 0) >= 0
+	return bytes.IndexByte(data, 0) >= 0
 }
 
 // BuildUntrackedPatch builds a bounded synthetic unified diff for a newly

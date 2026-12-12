@@ -1,5 +1,4 @@
-import { fileURLToPath } from "node:url";
-import { PluginHostClient } from "./sdk.ts";
+import { isMainModule, PluginHostClient } from "./sdk.ts";
 import { ResearchPlugin } from "./plugin.ts";
 import { RESEARCH_PLUGIN_ID } from "./types.ts";
 
@@ -22,10 +21,6 @@ export function startResearchPluginHost(): {
   return { client, plugin };
 }
 
-const isEntrypoint =
-  process.argv[1] !== undefined &&
-  fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase();
-
-if (isEntrypoint) {
+if (isMainModule(import.meta.url)) {
   startResearchPluginHost();
 }

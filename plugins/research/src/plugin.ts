@@ -31,28 +31,21 @@ export interface ResearchPluginOptions {
   readonly exec?: ShellCommandExecutor;
 }
 
-interface HostExecResponse {
-  readonly exitCode?: number;
-  readonly exit_code?: number;
-  readonly stdout?: string;
-  readonly stderr?: string;
-}
-
 function defaultHostExecutor(client: PluginHostClient): ShellCommandExecutor {
   return async (
     argv: readonly string[],
     cwd?: string,
     env?: Readonly<Record<string, string>>,
   ): Promise<CommandResult> => {
-    const resp = await client.request<HostExecResponse>(RPC_METHODS.HOST_RUNNER_EXECUTE, {
+    const res = await client.execHostCommand({
       argv,
       ...(cwd !== undefined ? { cwd } : {}),
       ...(env !== undefined ? { env } : {}),
     });
     return {
-      exitCode: resp.exitCode ?? resp.exit_code ?? 1,
-      stdout: resp.stdout ?? "",
-      stderr: resp.stderr ?? "",
+      exitCode: res.exitCode,
+      stdout: res.stdout,
+      stderr: res.stderr,
     };
   };
 }
@@ -215,7 +208,12 @@ export class ResearchPlugin {
         };
         const recorded = this.store.recordConclusion(p.conclusion);
         if (p.publishViews !== false) {
-          await this.store.publishViews(this.client, recorded.conclusion.conclusionId, p.primaryMetric);
+          await this.store.publishViews(
+            this.client,
+            recorded.conclusion.conclusionId,
+            p.primaryMetric,
+            recorded.markdown,
+          );
         }
         return recorded;
       } catch (err) {

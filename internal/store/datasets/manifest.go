@@ -10,11 +10,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 )
 
@@ -465,38 +465,17 @@ func OpenReadOnlyFile(rootPath, relPath string) (*os.File, error) {
 }
 
 func resolveDatasetRoot(rootPath string) (string, error) {
-	trimmed := strings.TrimSpace(rootPath)
-	if trimmed == "" {
-		return "", fmt.Errorf("%w: root_path is required", ErrInvalidRequest)
-	}
-	if strings.ContainsAny(trimmed, "\x00\r\n") {
-		return "", fmt.Errorf("%w: root_path contains control characters", ErrPathTraversal)
-	}
-	norm := strings.ReplaceAll(trimmed, `\`, "/")
-	for _, seg := range strings.Split(norm, "/") {
-		if seg == ".." {
-			return "", fmt.Errorf("%w: root_path %q contains traversal", ErrPathTraversal, rootPath)
+	resolved, err := pathguard.ResolveRootDir(rootPath, "root_path")
+	if err != nil {
+		if errors.Is(err, pathguard.ErrTraversal) {
+			return "", fmt.Errorf("%w: %v", ErrPathTraversal, err)
 		}
-	}
-	if !filepath.IsAbs(trimmed) {
-		return "", fmt.Errorf("%w: root_path %q must be absolute", ErrInvalidRequest, rootPath)
-	}
-	absRoot, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("abs root_path: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
+		if errors.Is(err, pathguard.ErrInvalidRoot) {
+			return "", fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+		}
 		return "", err
 	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%w: root_path %q must be a directory", ErrInvalidRequest, rootPath)
-	}
-	return filepath.Clean(resolved), nil
+	return resolved, nil
 }
 
 func validateRelativePath(relPath string) error {
@@ -571,31 +550,11 @@ func verifyNoEscapingSymlinkAncestors(canonicalRoot, targetPath string) error {
 }
 
 func isSymlinkOrReparsePoint(info os.FileInfo) bool {
-	if info.Mode()&os.ModeSymlink != 0 {
-		return true
-	}
-	return runtime.GOOS == "windows" && info.Mode()&os.ModeIrregular != 0
+	return pathguard.IsSymlinkOrReparsePoint(info)
 }
 
 func isPathWithinRoot(canonicalRoot, candidate string) bool {
-	if runtime.GOOS == "windows" {
-		rootVol := filepath.VolumeName(canonicalRoot)
-		candVol := filepath.VolumeName(candidate)
-		if !strings.EqualFold(rootVol, candVol) {
-			return false
-		}
-	}
-	rel, err := filepath.Rel(canonicalRoot, candidate)
-	if err != nil {
-		return false
-	}
-	if rel == "." || rel == ".." {
-		return false
-	}
-	if strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return !filepath.IsAbs(rel)
+	return pathguard.IsStrictlyWithinRoot(canonicalRoot, candidate)
 }
 
 func hashFileStreaming(ctx context.Context, path string, buf []byte) (string, int64, error) {

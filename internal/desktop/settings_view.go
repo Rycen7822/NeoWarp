@@ -947,11 +947,9 @@ func renderSettingsSlider(tokens kit.Tokens, frac float32, onChange func(float32
 	)
 	if onChange != nil {
 		row.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove && ev.Button == 0 {
-				if ev.Kind == ui.PointerPress {
-					f := min(max(ev.X/trackW, 0), 1)
-					onChange(f)
-				}
+			if ev.Kind == ui.PointerPress {
+				f := min(max(ev.X/trackW, 0), 1)
+				onChange(f)
 			}
 		})
 	}
@@ -1164,21 +1162,13 @@ func (sh *Shell) toggleShellIntegration() {
 
 func (sh *Shell) adjustWindowOpacity(delta int) {
 	sh.mu.RLock()
-	cur := sh.settings.WindowOpacity
+	cur := clampWindowOpacity(sh.settings.WindowOpacity)
 	sh.mu.RUnlock()
-	if cur < 50 || cur > 100 {
-		cur = config.DefaultWindowOpacity
-	}
 	sh.setWindowOpacity(cur + delta)
 }
 
 func (sh *Shell) setWindowOpacity(next int) {
-	if next < 50 {
-		next = 50
-	}
-	if next > 100 {
-		next = 100
-	}
+	next = clampWindowOpacity(next)
 	sh.mu.Lock()
 	sh.settings.WindowOpacity = next
 	settingsCopy := sh.settings
@@ -1190,11 +1180,26 @@ func (sh *Shell) setWindowOpacity(next int) {
 	sh.bumpChrome()
 }
 
+func clampWindowOpacity(v int) int {
+	if v < 50 {
+		return 50
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
 func (sh *Shell) applyUpdatedTokens(tokensCopy kit.Tokens, settingsCopy config.Settings) {
 	if sh.workspace != nil {
 		sh.workspace.SetTerminalFont(kit.ToTerminalFont(tokensCopy.TerminalFont))
 		sh.workspace.SetUIFont(tokensCopy.UIFont)
 	}
+	sh.applyWorkbenchTokensAndPersist(tokensCopy, settingsCopy)
+	sh.bumpChrome()
+}
+
+func (sh *Shell) applyWorkbenchTokensAndPersist(tokensCopy kit.Tokens, settingsCopy config.Settings) {
 	if sh.wb != nil {
 		if sh.wb.previewState != nil {
 			sh.wb.previewState.SetTokens(tokensCopy)
@@ -1209,7 +1214,6 @@ func (sh *Shell) applyUpdatedTokens(tokensCopy kit.Tokens, settingsCopy config.S
 	if sh.store != nil {
 		_ = sh.store.Save(context.Background(), settingsCopy)
 	}
-	sh.bumpChrome()
 }
 
 func (sh *Shell) adjustUIFontSize(delta float32) {

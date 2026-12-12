@@ -41,10 +41,6 @@ var localIconSVGs = map[string]string{
 		`<path d="M6 2.5H10L9.25 6.5L11.75 8.5V10H4.25V8.5L6.75 6.5L6 2.5Z"/>` +
 			`<path d="M8 10V14"/>`,
 	),
-	"history": wrapLinearSVG(
-		`<path d="M3 8A5 5 0 1 0 4.6 4.35"/>` +
-			`<path d="M3 3V6H6"/><path d="M8 5.25V8.25L10.25 9.5"/>`,
-	),
 }
 
 var (

@@ -37,7 +37,6 @@ const (
 	warpInputDockPadTop  = 8
 	warpInputDockPadSide = 12
 	warpInputDockPadBot  = 10
-	warpInputDefaultSize = 14
 	warpMenuPopoverWidth = 192
 )
 
@@ -98,11 +97,16 @@ func (w *Workspace) inputStateFor(paneID string) *paneInputState {
 	return st
 }
 
-func (w *Workspace) newPaneInputEditor(paneID string, pal theme.DerivedPalette) *editor.State {
+func buildWarpInputEditorTheme(pal theme.DerivedPalette) *editor.Theme {
 	uiTh := BuildWorkspaceUITheme(pal)
 	edTh := theme.ToEditorTheme(pal, uiTh)
 	edTh.Background = ToStyleColor(pal.Raw.Background)
 	edTh.ActiveLine = s.Transparent
+	return edTh
+}
+
+func (w *Workspace) newPaneInputEditor(paneID string, pal theme.DerivedPalette) *editor.State {
+	edTh := buildWarpInputEditorTheme(pal)
 
 	f := w.terminalFontSpec()
 	return &editor.State{
@@ -670,11 +674,7 @@ func (w *Workspace) renderWarpInputDock(
 		lineH := max(tf.Size*tf.LineHeight, 22)
 
 		// Keep editor theme & font synchronized with latest theme/font updates.
-		uiTh := BuildWorkspaceUITheme(pal)
-		edTh := theme.ToEditorTheme(pal, uiTh)
-		edTh.Background = ToStyleColor(pal.Raw.Background)
-		edTh.ActiveLine = s.Transparent
-		st.ed.Theme = edTh
+		st.ed.Theme = buildWarpInputEditorTheme(pal)
 		st.ed.Font = editor.Font{Family: tf.Family, Size: tf.Size, Weight: tf.Weight}
 		st.ed.LineHeight = tf.LineHeight
 

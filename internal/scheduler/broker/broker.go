@@ -338,11 +338,6 @@ func (b *Broker) FreezeOnOutcomeUnknown(
 	return cloneLease(lease), nil
 }
 
-// FreezeLease is an alias for FreezeOnOutcomeUnknown.
-func (b *Broker) FreezeLease(ctx context.Context, req LeaseFreezeRequest) (GPULease, error) {
-	return b.FreezeOnOutcomeUnknown(ctx, req)
-}
-
 // Release releases an active lease or a reconciled frozen lease under exact
 // FenceToken CAS, waking the next queued waiter for that physical GPU.
 func (b *Broker) Release(ctx context.Context, req LeaseReleaseRequest) error {

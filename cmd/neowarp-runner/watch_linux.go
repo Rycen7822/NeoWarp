@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -132,12 +131,6 @@ func (w *linuxInotifyWatcher) registerInitialWatches() (bool, error) {
 		return nil
 	})
 	return overflow, err
-}
-
-func shouldWatchGitDir(relSlash string) bool {
-	return relSlash == ".git" ||
-		relSlash == ".git/refs" ||
-		strings.HasPrefix(relSlash, ".git/refs/")
 }
 
 func (w *linuxInotifyWatcher) watchCount() int {

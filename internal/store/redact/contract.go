@@ -14,10 +14,9 @@ import (
 
 // Default redaction placeholder and matching thresholds.
 const (
-	DefaultPlaceholder            = "[REDACTED]"
-	DefaultMinSensitiveEnvLen     = 4
-	DefaultMinGenericEnvLen       = 8
-	DefaultPlaceholderReplacement = "[REDACTED]"
+	DefaultPlaceholder        = "[REDACTED]"
+	DefaultMinSensitiveEnvLen = 4
+	DefaultMinGenericEnvLen   = 8
 )
 
 // Redaction sentinel errors.

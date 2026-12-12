@@ -7,11 +7,12 @@ import (
 	"io"
 	"os"
 
+	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop"
 )
 
-const version = "1.0.0-dev"
+var version = buildinfo.Version
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, desktop.Run))

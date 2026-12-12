@@ -49,14 +49,14 @@ class HostRpcSlurmExecutor implements SlurmCommandExecutor {
   }
 
   async exec(req: SlurmCommandRequest): Promise<SlurmCommandResponse> {
-    const raw = await this.client.request<SlurmCommandResponse>(
-      RPC_METHODS.HOST_RUNNER_EXECUTE,
-      req,
-    );
+    const res = await this.client.execHostCommand({
+      argv: req.argv,
+      ...(req.stdin !== undefined ? { stdin: req.stdin } : {}),
+    });
     return {
-      exitCode: typeof raw?.exitCode === "number" ? raw.exitCode : 0,
-      stdout: typeof raw?.stdout === "string" ? raw.stdout : "",
-      stderr: typeof raw?.stderr === "string" ? raw.stderr : "",
+      exitCode: res.exitCode,
+      stdout: res.stdout,
+      stderr: res.stderr,
     };
   }
 }

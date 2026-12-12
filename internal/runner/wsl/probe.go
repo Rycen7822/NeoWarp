@@ -5,13 +5,11 @@ package wsl
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
@@ -116,54 +114,7 @@ func (p *Probe) probeQuietFallback(ctx context.Context, distro string) (runner.D
 
 // DecodeWSLOutput decodes wsl.exe output that may be UTF-16LE (with or without BOM) or UTF-8.
 func DecodeWSLOutput(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-		return decodeUTF16LE(raw[2:])
-	}
-	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-		return string(raw[3:])
-	}
-	if looksLikeUTF16LE(raw) {
-		return decodeUTF16LE(raw)
-	}
-	return string(raw)
-}
-
-func looksLikeUTF16LE(raw []byte) bool {
-	if len(raw) < 2 || len(raw)%2 != 0 {
-		return false
-	}
-	n := len(raw)
-	if n > 64 {
-		n = 64
-	}
-	oddZero := 0
-	evenZero := 0
-	pairs := n / 2
-	for i := 0; i < n; i += 2 {
-		if raw[i] == 0 {
-			evenZero++
-		}
-		if raw[i+1] == 0 {
-			oddZero++
-		}
-	}
-	return oddZero > pairs/2 && evenZero == 0
-}
-
-func decodeUTF16LE(raw []byte) string {
-	n := len(raw) / 2
-	u16 := make([]uint16, 0, n)
-	for i := 0; i+1 < len(raw); i += 2 {
-		v := binary.LittleEndian.Uint16(raw[i : i+2])
-		if v == 0 {
-			continue
-		}
-		u16 = append(u16, v)
-	}
-	return string(utf16.Decode(u16))
+	return runner.DecodeCommandOutput(raw)
 }
 
 // ParseWSLListVerbose parses the table emitted by `wsl.exe --list --verbose`.

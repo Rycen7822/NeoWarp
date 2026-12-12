@@ -329,12 +329,13 @@ export class ResearchChainStore {
     client: PluginHostClient,
     conclusionId: string,
     primaryMetric?: string,
+    preRenderedMarkdown?: string,
   ): Promise<void> {
     const conclusion = this.conclusions.get(conclusionId);
     if (conclusion === undefined) {
       throw new InvalidResearchEntityError(`conclusion "${conclusionId}" not found`);
     }
-    const { markdown } = this.recordConclusion(conclusion);
+    const markdown = preRenderedMarkdown ?? this.recordConclusion(conclusion).markdown;
     await client.openView(
       buildMarkdownView(
         `research:${conclusionId}:note`,

@@ -4,14 +4,10 @@ export * from "./mlflow.ts";
 export * from "./dvc.ts";
 export * from "./plugin.ts";
 
-import { fileURLToPath } from "node:url";
+import { isMainModule } from "../../../packages/plugin-sdk/src/index.ts";
 import { MLflowDvcPlugin } from "./plugin.ts";
 
-const isMain =
-  process.argv[1] !== undefined &&
-  fileURLToPath(import.meta.url) === process.argv[1];
-
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   const plugin = new MLflowDvcPlugin();
   plugin.start();
 }

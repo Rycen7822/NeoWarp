@@ -317,6 +317,59 @@ func isAtEOF(r *bufio.Reader) bool {
 	return errors.Is(err, io.EOF)
 }
 
+// ParseJSONL replays an in-memory runner JSONL journal into the latest valid
+// record per JobID (sorted by JobID), tolerating an incomplete trailing line.
+func ParseJSONL(data []byte) ([]runner.JournalRecord, error) {
+	latest := make(map[string]runner.JournalRecord)
+	reader := bufio.NewReader(bytes.NewReader(data))
+	lineNum := 0
+	for {
+		raw, err := reader.ReadBytes('\n')
+		if len(raw) == 0 && errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("read journal line %d: %w", lineNum+1, err)
+		}
+		lineNum++
+		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+			break
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			continue
+		}
+		var dr diskRecord
+		if unmarshalErr := json.Unmarshal(trimmed, &dr); unmarshalErr != nil {
+			if isAtEOF(reader) {
+				break
+			}
+			return nil, fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, unmarshalErr)
+		}
+		rec := dr.toJournalRecord()
+		if valErr := validateRecord(rec); valErr != nil {
+			if isAtEOF(reader) {
+				break
+			}
+			return nil, fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, valErr)
+		}
+		latest[rec.JobID] = rec
+		if errors.Is(err, io.EOF) {
+			break
+		}
+	}
+
+	out := make([]runner.JournalRecord, 0, len(latest))
+	for _, rec := range latest {
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].JobID < out[j].JobID })
+	return out, nil
+}
+
 func (j *FileJournal) applyLocked(rec runner.JournalRecord) {
 	stored := cloneRecord(rec)
 	j.latest[stored.JobID] = stored

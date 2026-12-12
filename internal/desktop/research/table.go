@@ -1081,8 +1081,5 @@ func isFiniteVal(v float64) bool {
 }
 
 func resolveTokensOrDefault(tokens kit.Tokens) kit.Tokens {
-	if tokens.Palette.Raw.Background.A == 0 && tokens.Palette.Raw.Foreground.A == 0 {
-		return kit.TokensFromTheme(theme.Default(), tokens.UIFont, tokens.TerminalFont)
-	}
-	return kit.ResolveTokens(tokens)
+	return kit.ResolveTokensOrDefault(tokens)
 }

@@ -183,7 +183,7 @@ func (w *fallbackWatcher) snapshot() (map[string]fileStamp, bool) {
 		slash := filepath.ToSlash(rel)
 		if d.IsDir() {
 			if isGitMetaPath(slash) {
-				if !shouldPollGitDir(slash) {
+				if !shouldWatchGitDir(slash) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -215,7 +215,7 @@ func (w *fallbackWatcher) snapshot() (map[string]fileStamp, bool) {
 	return out, overflow
 }
 
-func shouldPollGitDir(relSlash string) bool {
+func shouldWatchGitDir(relSlash string) bool {
 	return relSlash == ".git" ||
 		relSlash == ".git/refs" ||
 		strings.HasPrefix(relSlash, ".git/refs/")

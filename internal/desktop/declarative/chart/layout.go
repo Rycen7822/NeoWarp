@@ -1,7 +1,6 @@
 package chart
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -26,9 +25,6 @@ const (
 	defaultHitRadiusDIP   float32 = 16.0
 	minPlotExtentDIP      float32 = 24.0
 )
-
-// ErrUnsupportedNativeChart indicates a chart type requires ArtifactFallback.
-var ErrUnsupportedNativeChart = errors.New("chart: unsupported native chart type; use artifact_fallback")
 
 // RectF represents a logical DIP rectangle inside the chart viewport.
 type RectF struct {
@@ -366,8 +362,8 @@ func ComputeLayout(
 	xMin, xMax := resolveDomain(spec.XAxis, xs, false, hasBar)
 	yMin, yMax := resolveDomain(spec.YAxis, ys, hasBar && spec.YAxis.Scale != researchv1.AxisLog, false)
 
-	xMapper := newAxisMapper(spec.XAxis.Scale, xMin, xMax, tickCountX)
-	yMapper := newAxisMapper(spec.YAxis.Scale, yMin, yMax, tickCountY)
+	xMapper := newAxisMapper(spec.XAxis.Scale, xMin, xMax)
+	yMapper := newAxisMapper(spec.YAxis.Scale, yMin, yMax)
 
 	layout.XAxis = buildAxisLayout(spec.XAxis, xMapper, tickCountX, layout.PlotRect, true)
 	layout.YAxis = buildAxisLayout(spec.YAxis, yMapper, tickCountY, layout.PlotRect, false)
@@ -747,7 +743,7 @@ type axisMapper struct {
 	log    mychart.Log
 }
 
-func newAxisMapper(scale researchv1.AxisScale, lo, hi float64, tickCount int) axisMapper {
+func newAxisMapper(scale researchv1.AxisScale, lo, hi float64) axisMapper {
 	if scale == researchv1.AxisLog && lo > 0 && hi > 0 {
 		lg := mychart.NewLog(lo, hi)
 		return axisMapper{scale: researchv1.AxisLog, log: lg}

@@ -208,12 +208,12 @@ func Toolbelt(props Props) {
 										}
 									})
 									if open {
-										renderActionButton(t, clearLabel, false, func() {
+										renderActionButton(t, clearLabel, func() {
 											state.ClearDraft()
-										}, nil)
-										renderActionButton(t, sendLabel, false, func() {
+										})
+										renderActionButton(t, sendLabel, func() {
 											state.SendDraft(props.OnSend)
-										}, nil)
+										})
 									}
 									return struct{}{}
 								})
@@ -344,27 +344,11 @@ func renderGitStatusBar(
 	})
 }
 
-func renderActionButton(
-	t kit.Tokens,
-	label string,
-	primary bool,
-	onClick func(),
-	trailing func(),
-) {
+func renderActionButton(t kit.Tokens, label string, onClick func()) {
 	r := t.Ruler
 	p := t.Palette
 	gapSm := float32(r.ControlRadius)
 	gapMd := float32(r.PanelRadius)
-
-	bg := p.Surface1
-	hoverBg := p.Surface2
-	fg := p.TextSub
-	border := p.Outline
-	if primary {
-		bg = p.Surface2
-		hoverBg = p.Surface3
-		fg = p.TextMain
-	}
 
 	ui.Row().
 		Focusable().
@@ -376,12 +360,12 @@ func renderActionButton(
 			s.Gap(gapSm),
 			s.Padding(0, gapMd+2),
 			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(bg)),
+			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(border)),
-			s.TextColor(kit.Color(fg)),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.TextColor(kit.Color(p.TextSub)),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(hoverBg)), s.TextColor(kit.Color(p.TextMain))),
+			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
 			s.NoShrink(true),
 		).
 		OnClick(onClick).
@@ -390,16 +374,9 @@ func renderActionButton(
 				kit.ApplyUIFont(t.UIFont),
 				s.NoWrap(true),
 			)
-			if trailing != nil {
-				trailing()
-			}
 		})
 }
 
 func compactFont(t kit.Tokens) float32 {
-	sz := kit.NormalizeUIFont(t.UIFont).Size - 1
-	if sz < kit.UIFontMinSize {
-		return kit.UIFontMinSize
-	}
-	return sz
+	return kit.CompactFontSize(t.UIFont)
 }

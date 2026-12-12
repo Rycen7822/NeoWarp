@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
@@ -27,7 +28,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-const version = "1.0.0-dev"
+var version = buildinfo.Version
 
 // Config holds parsed CLI configuration for neowarpd.
 type Config struct {
@@ -85,7 +86,7 @@ func resolveDataDir(explicit string) (string, error) {
 	if err != nil || base == "" {
 		base = os.TempDir()
 	}
-	return filepath.Abs(filepath.Join(base, "neowarp", "daemon"))
+	return filepath.Abs(filepath.Join(base, "neowarp-ade"))
 }
 
 func resolveEndpoint(cfg Config, dataDir string) (ipc.Endpoint, error) {

@@ -181,6 +181,38 @@ export function serializeDvcFile(dvc: DvcFileManifest): string {
   return `${lines.join("\n")}\n`;
 }
 
+function parseDvcOutEntry(
+  item: Record<string, string>,
+  fieldPrefix: string,
+  includeDesc: boolean,
+): DvcOutEntry {
+  const hash: "sha256" | "md5" =
+    item["sha256"] !== undefined ? "sha256" : "md5";
+  const checksum = item[hash] ?? "";
+  const size = parseNonNegInt(item["size"] ?? "0", `${fieldPrefix}.size`);
+  const entry: {
+    path: string;
+    hash: "sha256" | "md5";
+    checksum: string;
+    size: number;
+    nfiles?: number;
+    desc?: string;
+  } = {
+    path: item["path"] ?? "",
+    hash,
+    checksum,
+    size,
+  };
+  if (item["nfiles"] !== undefined) {
+    entry.nfiles = parseNonNegInt(item["nfiles"], `${fieldPrefix}.nfiles`);
+  }
+  if (includeDesc && item["desc"] !== undefined) {
+    entry.desc = item["desc"];
+  }
+  validateDvcOutEntry(entry);
+  return entry;
+}
+
 /**
  * Parses a bounded `.dvc` YAML file (supports `outs:` and `meta:` blocks).
  */
@@ -237,34 +269,7 @@ export function parseDvcFile(yamlText: string): DvcFileManifest {
     }
   }
 
-  const outs: DvcOutEntry[] = rawOuts.map((item) => {
-    const hash: "sha256" | "md5" =
-      item["sha256"] !== undefined ? "sha256" : "md5";
-    const checksum = item[hash] ?? "";
-    const size = parseNonNegInt(item["size"] ?? "0", "dvc.out.size");
-    const nfilesRaw = item["nfiles"];
-    const entry: {
-      path: string;
-      hash: "sha256" | "md5";
-      checksum: string;
-      size: number;
-      nfiles?: number;
-      desc?: string;
-    } = {
-      path: item["path"] ?? "",
-      hash,
-      checksum,
-      size,
-    };
-    if (nfilesRaw !== undefined) {
-      entry.nfiles = parseNonNegInt(nfilesRaw, "dvc.out.nfiles");
-    }
-    if (item["desc"] !== undefined) {
-      entry.desc = item["desc"];
-    }
-    validateDvcOutEntry(entry);
-    return entry;
-  });
+  const outs: DvcOutEntry[] = rawOuts.map((item) => parseDvcOutEntry(item, "dvc.out", true));
 
   if (outs.length === 0) {
     throw new SyncValidationError("INVALID_DVC", ".dvc manifest must define at least one out");
@@ -517,29 +522,7 @@ export function parseDvcLock(yamlText: string): DvcLockManifest {
     DvcLockStage
   >;
   const convert = (items: Record<string, string>[]): DvcOutEntry[] =>
-    items.map((item) => {
-      const hash: "sha256" | "md5" =
-        item["sha256"] !== undefined ? "sha256" : "md5";
-      const checksum = item[hash] ?? "";
-      const size = parseNonNegInt(item["size"] ?? "0", "dvc.lock.size");
-      const entry: {
-        path: string;
-        hash: "sha256" | "md5";
-        checksum: string;
-        size: number;
-        nfiles?: number;
-      } = {
-        path: item["path"] ?? "",
-        hash,
-        checksum,
-        size,
-      };
-      if (item["nfiles"] !== undefined) {
-        entry.nfiles = parseNonNegInt(item["nfiles"], "dvc.lock.nfiles");
-      }
-      validateDvcOutEntry(entry);
-      return entry;
-    });
+    items.map((item) => parseDvcOutEntry(item, "dvc.lock", false));
 
   for (const [name, raw] of rawStages) {
     stages[name] = {

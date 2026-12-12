@@ -8,10 +8,11 @@ import (
 	"io"
 	"os"
 
+	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 )
 
-const version = "1.0.0-dev"
+var version = buildinfo.Version
 
 func main() {
 	showVersion := flag.Bool("version", false, "print neowarp-runner version and exit")

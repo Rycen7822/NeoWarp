@@ -156,7 +156,6 @@ type Shell struct {
 
 	workspace    *workspace.Workspace
 	legacyTerm   *terminal.Terminal
-	ownsLegacy   bool
 	wb           *workbench
 	editorState  *editor.State
 	diffState    *editor.DiffState
@@ -230,13 +229,6 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			settings = loaded
 		}
 		savedLayout = settings.Layout
-		if ls, ok := cfg.ConfigStore.(interface {
-			LoadLayout(context.Context) (config.WindowLayout, error)
-		}); ok {
-			if layout, err := ls.LoadLayout(ctx); err == nil {
-				savedLayout = layout
-			}
-		}
 		hasSavedLayout = len(savedLayout.Tabs) > 0
 	}
 
@@ -647,9 +639,6 @@ func (sh *Shell) Close() error {
 	if sh.workspace != nil {
 		return sh.workspace.Close()
 	}
-	if sh.ownsLegacy && sh.legacyTerm != nil {
-		return sh.legacyTerm.Close()
-	}
 	return nil
 }
 
@@ -795,25 +784,12 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 
-	if sh.wb != nil {
-		if sh.wb.previewState != nil {
-			sh.wb.previewState.SetTokens(tokensCopy)
-		}
-		if sh.wb.reviewState != nil {
-			sh.wb.reviewState.SetTokens(tokensCopy)
-		}
-		if sh.wb.ade != nil {
-			sh.wb.ade.SetTokens(tokensCopy)
-		}
-	}
+	sh.applyWorkbenchTokensAndPersist(tokensCopy, settingsCopy)
 
 	if sh.workspace != nil {
 		sh.workspace.SetTheme(resolved)
 	} else if sh.legacyTerm != nil {
 		sh.legacyTerm.SetTheme(sh.termTheme, sh.termTheme)
-	}
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
 	}
 	sh.syncWindowAppearance()
 	sh.bumpChrome()

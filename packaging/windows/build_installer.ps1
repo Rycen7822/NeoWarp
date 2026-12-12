@@ -83,9 +83,11 @@ function Invoke-GoBuild {
         $env:GOOS = $TargetGOOS
         $env:GOARCH = $TargetGOARCH
         $argsList = @('build', '-trimpath')
+        $ldFlags = @("-X github.com/Rycen7822/NeoWarp/internal/buildinfo.Version=$Version")
         if ($GuiSubsystem -and $TargetGOOS -eq 'windows') {
-            $argsList += @('-ldflags', '-H=windowsgui')
+            $ldFlags += '-H=windowsgui'
         }
+        $argsList += @('-ldflags', ($ldFlags -join ' '))
         if (-not [string]::IsNullOrWhiteSpace($BuildTags)) {
             $argsList += @('-tags', $BuildTags)
         }
@@ -167,8 +169,6 @@ function Resolve-PinnedGhosttyDll {
         $candidates.Add((Join-Path $RepoRoot ".work\tools\ghostty-vt\$wantName"))
         $workGhostty = Join-Path $RepoRoot ".work\stages\p0a-mygo-spike\ghostty-bin\$targetKey\$wantName"
         $candidates.Add($workGhostty)
-        $mainWorkGhostty = "D:\dev\NeoWarp-go\.work\stages\p0a-mygo-spike\ghostty-bin\$targetKey\$wantName"
-        $candidates.Add($mainWorkGhostty)
     }
 
     $chosen = ''
@@ -203,7 +203,10 @@ function Resolve-PinnedGhosttyDll {
 }
 
 function Resolve-IsccExecutable {
-    param([string]$ExplicitIscc)
+    param(
+        [string]$RepoRoot,
+        [string]$ExplicitIscc
+    )
     if (-not [string]::IsNullOrWhiteSpace($ExplicitIscc)) {
         if (-not (Test-Path -LiteralPath $ExplicitIscc -PathType Leaf)) {
             throw "Specified ISCC.exe not found: $ExplicitIscc"
@@ -214,11 +217,11 @@ function Resolve-IsccExecutable {
     if ($null -ne $cmd) {
         return $cmd.Source
     }
-    $localTool = 'D:\dev\NeoWarp-go\.work\tools\inno-setup-6.7.3\ISCC.exe'
+    $localTool = Join-Path $RepoRoot '.work\tools\inno-setup-6.7.3\ISCC.exe'
     if (Test-Path -LiteralPath $localTool -PathType Leaf) {
         return $localTool
     }
-    throw 'ISCC.exe not found on PATH or at D:\dev\NeoWarp-go\.work\tools\inno-setup-6.7.3\ISCC.exe'
+    throw "ISCC.exe not found on PATH or at $localTool"
 }
 
 Assert-SafeVersion -Value $Version
@@ -395,7 +398,7 @@ if ($SkipCompile) {
     exit 0
 }
 
-$isccExe = Resolve-IsccExecutable -ExplicitIscc $IsccPath
+$isccExe = Resolve-IsccExecutable -RepoRoot $repoRoot -ExplicitIscc $IsccPath
 $issScript = Join-Path $scriptDir 'neowarp-ade.iss'
 $outputBase = if ([string]::IsNullOrWhiteSpace($OutputName)) {
     "NeoWarp-ADE-Setup"

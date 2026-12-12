@@ -242,21 +242,7 @@ func (r *FileReporter) collectEnviron() []string {
 
 func (r *FileReporter) sanitizeReport(report CrashReport, environ []string) CrashReport {
 	if ss, ok := r.sanitizer.(*SecretSanitizer); ok {
-		extra := extractSensitiveValuesFromEnviron(environ)
-		extra = append(extra, extractSensitiveValuesFromMap(report.Environment)...)
-		secrets := ss.snapshotSecrets(extra)
-
-		out := report
-		out.AppVersion = sanitizeTextWithSecrets(report.AppVersion, secrets)
-		out.OS = sanitizeTextWithSecrets(report.OS, secrets)
-		out.Arch = sanitizeTextWithSecrets(report.Arch, secrets)
-		out.Message = sanitizeTextWithSecrets(report.Message, secrets)
-		out.StackTrace = sanitizeTextWithSecrets(report.StackTrace, secrets)
-		out.Module = sanitizeTextWithSecrets(report.Module, secrets)
-		out.MinidumpPath = sanitizeTextWithSecrets(report.MinidumpPath, secrets)
-		out.Environment = sanitizeEnvWithSecrets(report.Environment, secrets)
-		out.Sanitized = true
-		return out
+		return ss.sanitizeReportWithExtra(report, extractSensitiveValuesFromEnviron(environ))
 	}
 	out := r.sanitizer.SanitizeReport(report)
 	out.Sanitized = true

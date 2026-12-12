@@ -6,15 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"sync"
 	"syscall"
-	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
 type processTree struct {
-	mu     sync.Mutex
-	pgid   int
-	closed bool
+	job *procutil.Job
 }
 
 func prepareProcessCmd(cmd *exec.Cmd) {
@@ -28,63 +26,34 @@ func prepareProcessCmd(cmd *exec.Cmd) {
 }
 
 func newProcessTree() (*processTree, error) {
-	return &processTree{}, nil
+	j, err := procutil.NewJob()
+	if err != nil {
+		return nil, err
+	}
+	return &processTree{job: j}, nil
 }
 
 func (p *processTree) Attach(pid int) error {
 	if pid <= 0 {
 		return fmt.Errorf("extensions: invalid pid %d", pid)
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
+	err := p.job.AssignProcess(pid)
+	if errors.Is(err, procutil.ErrJobClosed) {
 		return nil
 	}
-	pgid, err := syscall.Getpgid(pid)
-	if err != nil || pgid <= 0 {
-		pgid = pid
-	}
-	p.pgid = pgid
-	return nil
+	return err
 }
 
 func (p *processTree) ActiveProcesses() (int, bool) {
-	p.mu.Lock()
-	pgid := p.pgid
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || pgid <= 0 {
-		return 0, true
+	n, err := p.job.ActiveProcessCount()
+	if err != nil {
+		return 0, false
 	}
-	if err := syscall.Kill(-pgid, 0); err != nil && errors.Is(err, syscall.ESRCH) {
-		return 0, true
-	}
-	return 1, false
+	return int(n), n == 0
 }
 
 func (p *processTree) Kill() error {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil
-	}
-	p.closed = true
-	pgid := p.pgid
-	p.pgid = 0
-	p.mu.Unlock()
-
-	if pgid <= 0 {
-		return nil
-	}
-	err := syscall.Kill(-pgid, syscall.SIGTERM)
-	if err != nil && errors.Is(err, syscall.ESRCH) {
-		return nil
-	}
-	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return err
-	}
-	return nil
+	return p.job.Close()
 }
 
 func (p *processTree) Close() error {

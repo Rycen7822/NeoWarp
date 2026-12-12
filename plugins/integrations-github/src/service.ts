@@ -104,13 +104,6 @@ export interface ReworkAdvanceResult {
   readonly state: ReworkLoopState;
 }
 
-const FAILING_CONCLUSIONS: ReadonlySet<string> = new Set([
-  "failure",
-  "timed_out",
-  "cancelled",
-  "action_required",
-]);
-
 function idempotencyMarker(key: string): string {
   return `<!-- neowarp:idempotency:${key} -->`;
 }
@@ -908,10 +901,8 @@ export class GitHubIntegrationService {
         passing.push(binding);
       } else if (binding.status !== "completed") {
         pending.push(binding);
-      } else if (FAILING_CONCLUSIONS.has(binding.conclusion) || binding.conclusion === "stale") {
-        failing.push(binding);
       } else {
-        // Completed non-success (e.g. neutral/skipped/empty): not considered passing under strict IsPassingFor.
+        // Completed non-success (failure/timed_out/cancelled/stale/neutral/skipped): failing under strict IsPassingFor.
         failing.push(binding);
       }
     }

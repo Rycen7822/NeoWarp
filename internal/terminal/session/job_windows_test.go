@@ -8,16 +8,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 )
 
-const statusStillActive = 259
+const (
+	statusStillActive              = 259
+	processQueryLimitedInformation = 0x1000
+)
 
 // TestJobHelperProcess is a self-reexec helper invoked by TestWindowsJobObjectReapsChildTree.
 // It runs only when GO_WANT_JOB_HELPER is set in the environment.
@@ -76,17 +77,6 @@ func waitForProcessExitWindows(pid int, timeout time.Duration) bool {
 		time.Sleep(15 * time.Millisecond)
 	}
 	return !isProcessAliveWindows(pid)
-}
-
-func TestWindowsJobObjectStructLayout(t *testing.T) {
-	if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
-		if got := unsafe.Sizeof(jobObjectBasicLimitInformation{}); got != 64 {
-			t.Fatalf("sizeof(JOBOBJECT_BASIC_LIMIT_INFORMATION) = %d, want 64", got)
-		}
-		if got := unsafe.Sizeof(jobObjectExtendedLimitInformation{}); got != 144 {
-			t.Fatalf("sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION) = %d, want 144", got)
-		}
-	}
 }
 
 func TestWindowsJobObjectReapsChildTreeAndKeepsRunnerIndependent(t *testing.T) {

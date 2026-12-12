@@ -761,22 +761,13 @@ func (s *SQLiteSchedulerStore) NextWakeup(ctx context.Context) (time.Time, bool,
 
 	var earliest time.Time
 	found := false
-	consider := func(ts time.Time) {
-		if ts.IsZero() {
-			return
-		}
-		if !found || ts.Before(earliest) {
-			earliest = ts
-			found = true
-		}
-	}
 	for _, r := range recs {
 		if r.NextWakeupAt != nil {
-			consider(*r.NextWakeupAt)
+			considerWakeup(&earliest, &found, *r.NextWakeupAt)
 		}
 		if r.LeaseDeadline != nil &&
 			(r.State == domain.TaskRunning || r.State == domain.TaskVerifying) {
-			consider(*r.LeaseDeadline)
+			considerWakeup(&earliest, &found, *r.LeaseDeadline)
 		}
 	}
 	return earliest, found, nil
@@ -801,16 +792,11 @@ func (s *SQLiteSchedulerStore) ListDueTasks(ctx context.Context, now time.Time) 
 	var due []DueTask
 	for _, r := range recs {
 		if r.NextWakeupAt != nil && !r.NextWakeupAt.IsZero() && !r.NextWakeupAt.After(ref) {
-			reason := DueRetry
-			switch r.State {
-			case domain.TaskRetryWait:
-				reason = DueRetry
-			case domain.TaskWaitingResource:
-				reason = DueResourceWait
-			case domain.TaskCancelling:
-				reason = DueCancelTimeout
-			}
-			due = append(due, DueTask{Task: r.Task, Reason: reason, DueAt: *r.NextWakeupAt})
+			due = append(due, DueTask{
+				Task:   r.Task,
+				Reason: classifyWakeupReason(r.State),
+				DueAt:  *r.NextWakeupAt,
+			})
 			continue
 		}
 		if r.LeaseDeadline != nil && !r.LeaseDeadline.IsZero() && !r.LeaseDeadline.After(ref) &&
@@ -822,12 +808,7 @@ func (s *SQLiteSchedulerStore) ListDueTasks(ctx context.Context, now time.Time) 
 			})
 		}
 	}
-	sort.Slice(due, func(i, j int) bool {
-		if !due[i].DueAt.Equal(due[j].DueAt) {
-			return due[i].DueAt.Before(due[j].DueAt)
-		}
-		return due[i].Task.TaskID < due[j].Task.TaskID
-	})
+	sortDueTasks(due)
 	return due, nil
 }
 

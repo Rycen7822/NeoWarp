@@ -342,7 +342,7 @@ export function validateCellOutput(output: CellOutput): void {
   }
 }
 
-function joinMultiline(value: unknown): string {
+export function joinMultiline(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }

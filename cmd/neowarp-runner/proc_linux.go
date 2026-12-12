@@ -3,8 +3,6 @@
 package main
 
 import (
-	"fmt"
-	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -50,17 +48,3 @@ func (pg *processGroup) Kill() {
 }
 
 func (pg *processGroup) Close() {}
-
-func readProcessStartTime(proc *os.Process) uint64 {
-	if proc == nil || proc.Pid <= 0 {
-		return 0
-	}
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", proc.Pid))
-	if err != nil {
-		return 0
-	}
-	if v, ok := parseProcStatStartTime(string(raw)); ok {
-		return v
-	}
-	return 0
-}

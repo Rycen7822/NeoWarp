@@ -3,18 +3,23 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
 
 const (
-	// DefaultDaemonPipeName is the isolated NeoWarp ADE neowarpd control pipe
-	// (distinct from legacy Rust NeoWarp 0.2.x which has no daemon).
+	// DefaultDaemonPipeName is the sentinel name resolved to the per-data-dir
+	// NeoWarp ADE neowarpd Named Pipe at runtime.
 	DefaultDaemonPipeName = `\\.\pipe\neowarp-ade-daemon`
+	daemonPipePrefix      = `\\.\pipe\neowarp-ade-`
 	drainHandoffProtocol  = "drain_handoff/v1"
 	defaultDrainTimeout   = 5 * time.Second
 )
@@ -43,47 +48,42 @@ type DrainNotifier interface {
 	RequestDrain(ctx context.Context, opts DrainHandoffOptions) (DrainHandoffResult, error)
 }
 
-type drainRPCRequest struct {
-	JSONRPC string         `json:"jsonrpc"`
-	ID      int            `json:"id"`
-	Method  string         `json:"method"`
-	Params  drainRPCParams `json:"params"`
-}
-
-type drainRPCParams struct {
-	Protocol      string `json:"protocol"`
-	AppRoot       string `json:"app_root,omitempty"`
-	TargetVersion string `json:"target_version,omitempty"`
-}
-
-type drainRPCResponse struct {
+type shimRPCRequest struct {
 	JSONRPC string `json:"jsonrpc"`
 	ID      int    `json:"id"`
-	Result  struct {
-		Drained bool   `json:"drained"`
-		Message string `json:"message,omitempty"`
-	} `json:"result"`
-	Error *struct {
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+}
+
+type shimRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      int             `json:"id"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
 }
 
-// PipeDrainNotifier implements DrainNotifier against the neowarpd IPC endpoint.
-// When neowarpd is not running (e.g. standard terminal mode or P1b before P2
-// daemon activation), it returns a clean "noop" status so installation proceeds.
+type daemonDrainReport struct {
+	DrainedCleanly     bool   `json:"drained_cleanly"`
+	WriterLockReleased bool   `json:"writer_lock_released"`
+	Drained            bool   `json:"drained"`
+	Message            string `json:"message,omitempty"`
+}
+
+// PipeDrainNotifier implements DrainNotifier against the neowarpd IPC endpoint
+// using only Go standard library packages so neowarp-shim remains zero-dep.
+// When neowarpd is not running, it returns a clean "noop" status.
 type PipeDrainNotifier struct{}
 
-// RequestDrain attempts to signal a running neowarpd instance to drain and hand
-// off its SQLite single-writer lock.
+// RequestDrain signals a running neowarpd instance (`rpc.hello` + `daemon.drain`)
+// to stop claiming new jobs and release its SQLite single-writer lock.
 func (PipeDrainNotifier) RequestDrain(
 	ctx context.Context,
 	opts DrainHandoffOptions,
 ) (DrainHandoffResult, error) {
-	pipeName := strings.TrimSpace(opts.PipeName)
-	if pipeName == "" {
-		pipeName = DefaultDaemonPipeName
-	}
+	pipeName := resolveDaemonPipeName(opts.PipeName)
 	res := DrainHandoffResult{
 		Protocol:      drainHandoffProtocol,
 		AppRoot:       opts.AppRoot,
@@ -115,49 +115,98 @@ func (PipeDrainNotifier) RequestDrain(
 		}
 	}()
 
-	req := drainRPCRequest{
-		JSONRPC: "2.0",
-		ID:      1,
-		Method:  "daemon.drain_handoff",
-		Params: drainRPCParams{
-			Protocol:      drainHandoffProtocol,
-			AppRoot:       opts.AppRoot,
-			TargetVersion: opts.TargetVersion,
-		},
-	}
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return res, fmt.Errorf("marshal drain request: %w", err)
-	}
-	payload = append(payload, '\n')
-	if _, err := f.Write(payload); err != nil {
-		return res, fmt.Errorf("send drain request: %w", err)
+	reader := bufio.NewReader(f)
+	if _, err := callPipeRPC(f, reader, 1, "rpc.hello", map[string]any{
+		"api_version": "1.0",
+		"client":      "neowarp-shim",
+		"version":     opts.TargetVersion,
+	}); err != nil {
+		return res, fmt.Errorf("daemon hello failed: %w", err)
 	}
 
-	line, err := bufio.NewReader(f).ReadBytes('\n')
-	if err != nil {
-		return res, fmt.Errorf("read drain response: %w", err)
+	timeoutMs := opts.Timeout.Milliseconds()
+	if timeoutMs <= 0 {
+		timeoutMs = defaultDrainTimeout.Milliseconds()
 	}
-	var resp drainRPCResponse
-	if err := json.Unmarshal(line, &resp); err != nil {
+	rawResult, err := callPipeRPC(f, reader, 2, "daemon.drain", map[string]any{
+		"timeout_ms": timeoutMs,
+	})
+	if err != nil {
+		return res, fmt.Errorf("daemon drain failed: %w", err)
+	}
+	var rep daemonDrainReport
+	if err := json.Unmarshal(rawResult, &rep); err != nil {
 		return res, fmt.Errorf("parse drain response: %w", err)
 	}
-	if resp.Error != nil {
-		return res, fmt.Errorf(
-			"daemon rejected drain handoff (code %d): %s",
-			resp.Error.Code, resp.Error.Message,
-		)
-	}
-	if !resp.Result.Drained {
+	if !rep.DrainedCleanly && !rep.WriterLockReleased && !rep.Drained {
 		return res, errors.New("daemon did not confirm drain handoff completion")
 	}
 
 	res.Status = "drained"
-	res.Message = resp.Result.Message
+	res.Message = rep.Message
 	if res.Message == "" {
 		res.Message = "neowarpd drained and released DB writer lock"
 	}
 	return res, nil
+}
+
+func callPipeRPC(
+	f *os.File,
+	reader *bufio.Reader,
+	id int,
+	method string,
+	params any,
+) (json.RawMessage, error) {
+	payload, err := json.Marshal(shimRPCRequest{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal %s: %w", method, err)
+	}
+	payload = append(payload, '\n')
+	if _, err := f.Write(payload); err != nil {
+		return nil, fmt.Errorf("write %s: %w", method, err)
+	}
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return nil, fmt.Errorf("read %s response: %w", method, err)
+	}
+	var resp shimRPCResponse
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return nil, fmt.Errorf("decode %s response: %w", method, err)
+	}
+	if resp.Error != nil {
+		return nil, fmt.Errorf("code %d: %s", resp.Error.Code, resp.Error.Message)
+	}
+	return resp.Result, nil
+}
+
+func resolveDaemonPipeName(explicitPipe string) string {
+	trimmed := strings.TrimSpace(explicitPipe)
+	if trimmed != "" && trimmed != DefaultDaemonPipeName {
+		return trimmed
+	}
+	dataDir := strings.TrimSpace(os.Getenv("NEOWARP_ADE_DATA_DIR"))
+	if dataDir == "" {
+		base, err := os.UserConfigDir()
+		if err != nil || base == "" {
+			base = os.TempDir()
+		}
+		dataDir = filepath.Join(base, "neowarp-ade")
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return DefaultDaemonPipeName
+	}
+	clean := filepath.Clean(abs)
+	if runtime.GOOS == "windows" {
+		clean = strings.ToLower(clean)
+	}
+	sum := sha256.Sum256([]byte(clean))
+	return daemonPipePrefix + hex.EncodeToString(sum[:8])
 }
 
 // RunDrainHandoff validates options and invokes notifier with a bounded timeout.

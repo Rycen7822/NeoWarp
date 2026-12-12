@@ -4,14 +4,10 @@ export * from "./ipynb.ts";
 export * from "./kernel.ts";
 export * from "./plugin.ts";
 
-import { fileURLToPath } from "node:url";
+import { isMainModule } from "../../../packages/plugin-sdk/src/index.ts";
 import { NotebookCellPlugin } from "./plugin.ts";
 
-const isMain =
-  process.argv[1] !== undefined &&
-  fileURLToPath(import.meta.url) === process.argv[1];
-
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   const plugin = new NotebookCellPlugin();
   plugin.start();
 }

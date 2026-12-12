@@ -130,11 +130,24 @@ func gapMedium(r theme.LayoutRuler) float32 {
 	return float32(r.PanelRadius)
 }
 
-// compactFontSize derives a secondary label font size from the UI font spec.
-func compactFontSize(f config.FontSpec) float32 {
+// CompactFontSize derives a secondary label font size from the UI font spec.
+func CompactFontSize(f config.FontSpec) float32 {
 	size := NormalizeUIFont(f).Size - 1
 	if size < UIFontMinSize {
 		return UIFontMinSize
 	}
 	return size
+}
+
+func compactFontSize(f config.FontSpec) float32 {
+	return CompactFontSize(f)
+}
+
+// ResolveTokensOrDefault resolves tokens, substituting Campbell defaults when
+// the palette background and foreground are both zero-valued.
+func ResolveTokensOrDefault(tokens Tokens) Tokens {
+	if tokens.Palette.Raw.Background.A == 0 && tokens.Palette.Raw.Foreground.A == 0 {
+		tokens.Palette = theme.Campbell().Palette()
+	}
+	return ResolveTokens(tokens)
 }

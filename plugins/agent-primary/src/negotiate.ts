@@ -1,9 +1,11 @@
 import {
-  ALL_AGENT_CAPABILITY_NAMES,
   ALL_AGENT_PROTOCOL_TIERS,
+  assertAgentCapabilityEnabled,
+  getAgentProtocolPriority,
   JsonRpcError,
   RPC_ERROR_CODES,
   getDisabledAgentCapabilities,
+  validateAgentDescriptor as sdkValidateAgentDescriptor,
   type AgentCapabilities,
   type AgentCapabilityName,
   type AgentDescriptor,
@@ -42,34 +44,11 @@ export interface NegotiationResult {
   readonly consideredTiers: readonly AgentProtocolTier[];
 }
 
-const TIER_PRIORITY: Readonly<Record<AgentProtocolTier, number>> = {
-  official_rpc: 1,
-  acp_v1: 2,
-  acp_preview: 3,
-  pty: 4,
-};
-
 /**
  * Returns the canonical preference rank (1 = highest, 4 = lowest).
  */
 export function protocolTierPriority(tier: AgentProtocolTier): number {
-  return TIER_PRIORITY[tier];
-}
-
-/**
- * Returns an all-false 8-capability matrix as a safe baseline.
- */
-export function emptyAgentCapabilities(): AgentCapabilities {
-  return {
-    new_session: false,
-    resume: false,
-    cancel: false,
-    structured_events: false,
-    tool_changes: false,
-    approval: false,
-    usage: false,
-    checkpoint: false,
-  };
+  return getAgentProtocolPriority(tier);
 }
 
 function isAcpTier(tier: AgentProtocolTier): boolean {
@@ -148,31 +127,7 @@ export function resolveCapabilitiesForProbe(probe: ProtocolProbe): {
  * Validates AgentDescriptor invariants matching protocol/rpcv1/agent.go.
  */
 export function validateAgentDescriptor(descriptor: AgentDescriptor): readonly string[] {
-  const errors: string[] = [];
-  if (descriptor.adapter_id.trim().length === 0) {
-    errors.push("adapter_id is required");
-  }
-  if (descriptor.provider.trim().length === 0) {
-    errors.push("provider is required");
-  }
-  if (!ALL_AGENT_PROTOCOL_TIERS.includes(descriptor.protocol_tier)) {
-    errors.push(`invalid protocol_tier: ${String(descriptor.protocol_tier)}`);
-  }
-  for (const cap of ALL_AGENT_CAPABILITY_NAMES) {
-    if (typeof descriptor.capabilities[cap] !== "boolean") {
-      errors.push(`capability ${cap} must be boolean`);
-    }
-  }
-  if (descriptor.protocol_tier === "pty" && descriptor.capabilities.structured_events) {
-    errors.push("pty tier cannot claim structured_events");
-  }
-  if (descriptor.protocol_tier === "pty" && descriptor.capabilities.tool_changes) {
-    errors.push("pty tier cannot claim tool_changes");
-  }
-  if (descriptor.supports_session_load === true && !descriptor.capabilities.resume) {
-    errors.push("supports_session_load requires resume capability");
-  }
-  return errors;
+  return sdkValidateAgentDescriptor(descriptor);
 }
 
 /**
@@ -244,17 +199,7 @@ export function assertCapabilityEnabled(
   descriptor: AgentDescriptor,
   capability: AgentCapabilityName,
 ): void {
-  if (!descriptor.capabilities[capability]) {
-    throw new JsonRpcError(
-      RPC_ERROR_CODES.UNSUPPORTED_CAPABILITY,
-      `adapter "${descriptor.adapter_id}" (${descriptor.protocol_tier}) does not support "${capability}"`,
-      {
-        adapter_id: descriptor.adapter_id,
-        protocol_tier: descriptor.protocol_tier,
-        capability,
-      },
-    );
-  }
+  assertAgentCapabilityEnabled(descriptor, capability);
 }
 
 /**

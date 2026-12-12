@@ -10,11 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
@@ -428,75 +428,21 @@ func writeStreamChunked(ctx context.Context, stream *mux.Stream, data []byte) er
 }
 
 func parseGitStatusPorcelainZ(raw []byte) runnerv1.GitStatusResult {
-	res := runnerv1.GitStatusResult{Entries: []runnerv1.GitStatusEntry{}}
-	if len(raw) == 0 {
-		return res
+	st := wsgit.ParseStatusPorcelainV1Z(raw)
+	entries := make([]runnerv1.GitStatusEntry, 0, len(st.Entries))
+	for _, e := range st.Entries {
+		entries = append(entries, runnerv1.GitStatusEntry{
+			Path:     e.Path,
+			OrigPath: e.OrigPath,
+			Index:    string(e.Index),
+			Worktree: string(e.Worktree),
+		})
 	}
-	tokens := bytes.Split(raw, []byte{0})
-	for i := 0; i < len(tokens); i++ {
-		tok := string(tokens[i])
-		if tok == "" {
-			continue
-		}
-		if strings.HasPrefix(tok, "## ") {
-			parseBranchHeader(tok[3:], &res)
-			continue
-		}
-		if len(tok) < 4 || tok[2] != ' ' {
-			continue
-		}
-		idx := tok[0]
-		wt := tok[1]
-		entry := runnerv1.GitStatusEntry{
-			Path:     tok[3:],
-			Index:    string(idx),
-			Worktree: string(wt),
-		}
-		if idx == 'R' || idx == 'C' || wt == 'R' || wt == 'C' {
-			if i+1 < len(tokens) {
-				i++
-				entry.OrigPath = string(tokens[i])
-			}
-		}
-		res.Entries = append(res.Entries, entry)
-	}
-	return res
-}
-
-func parseBranchHeader(header string, res *runnerv1.GitStatusResult) {
-	if strings.HasPrefix(header, "No commits yet on ") {
-		res.Branch = strings.TrimPrefix(header, "No commits yet on ")
-		return
-	}
-	if strings.HasPrefix(header, "Initial commit on ") {
-		res.Branch = strings.TrimPrefix(header, "Initial commit on ")
-		return
-	}
-	if strings.HasPrefix(header, "HEAD (no branch)") {
-		res.Branch = "HEAD"
-		return
-	}
-
-	mainPart := header
-	bracket := ""
-	if idx := strings.Index(header, " ["); idx >= 0 && strings.HasSuffix(header, "]") {
-		mainPart = header[:idx]
-		bracket = header[idx+2 : len(header)-1]
-	}
-
-	if before, after, ok := strings.Cut(mainPart, "..."); ok {
-		res.Branch = before
-		res.Upstream = after
-	} else {
-		res.Branch = mainPart
-	}
-
-	for _, part := range strings.Split(bracket, ",") {
-		part = strings.TrimSpace(part)
-		if after, ok := strings.CutPrefix(part, "ahead "); ok {
-			res.Ahead, _ = strconv.Atoi(strings.TrimSpace(after))
-		} else if after, ok := strings.CutPrefix(part, "behind "); ok {
-			res.Behind, _ = strconv.Atoi(strings.TrimSpace(after))
-		}
+	return runnerv1.GitStatusResult{
+		Branch:   st.Branch,
+		Upstream: st.Upstream,
+		Ahead:    st.Ahead,
+		Behind:   st.Behind,
+		Entries:  entries,
 	}
 }

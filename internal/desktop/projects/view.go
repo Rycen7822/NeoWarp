@@ -561,9 +561,5 @@ func providerIconColor(p theme.DerivedPalette, row Row) theme.RGBA {
 }
 
 func compactTextSize(t kit.Tokens) float32 {
-	sz := kit.NormalizeUIFont(t.UIFont).Size - 1
-	if sz < kit.UIFontMinSize {
-		return kit.UIFontMinSize
-	}
-	return sz
+	return kit.CompactFontSize(t.UIFont)
 }

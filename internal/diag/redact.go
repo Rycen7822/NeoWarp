@@ -423,7 +423,12 @@ func sanitizeEnvWithSecrets(env map[string]string, secrets []string) map[string]
 // Sensitive values found in report.Environment are also redacted from Message,
 // StackTrace, Module, MinidumpPath, and other text fields.
 func (s *SecretSanitizer) SanitizeReport(report CrashReport) CrashReport {
-	extra := extractSensitiveValuesFromMap(report.Environment)
+	return s.sanitizeReportWithExtra(report, nil)
+}
+
+func (s *SecretSanitizer) sanitizeReportWithExtra(report CrashReport, extraSecrets []string) CrashReport {
+	extra := append([]string(nil), extraSecrets...)
+	extra = append(extra, extractSensitiveValuesFromMap(report.Environment)...)
 	secrets := s.snapshotSecrets(extra)
 
 	out := report

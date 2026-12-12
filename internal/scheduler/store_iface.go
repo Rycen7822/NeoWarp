@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
@@ -157,4 +158,36 @@ type SchedulerStore interface {
 
 	NextWakeup(ctx context.Context) (time.Time, bool, error)
 	ListDueTasks(ctx context.Context, now time.Time) ([]DueTask, error)
+}
+
+func considerWakeup(earliest *time.Time, found *bool, ts time.Time) {
+	if ts.IsZero() {
+		return
+	}
+	if !*found || ts.Before(*earliest) {
+		*earliest = ts
+		*found = true
+	}
+}
+
+func classifyWakeupReason(state domain.TaskState) DueReason {
+	switch state {
+	case domain.TaskRetryWait:
+		return DueRetry
+	case domain.TaskWaitingResource:
+		return DueResourceWait
+	case domain.TaskCancelling:
+		return DueCancelTimeout
+	default:
+		return DueRetry
+	}
+}
+
+func sortDueTasks(due []DueTask) {
+	sort.Slice(due, func(i, j int) bool {
+		if !due[i].DueAt.Equal(due[j].DueAt) {
+			return due[i].DueAt.Before(due[j].DueAt)
+		}
+		return due[i].Task.TaskID < due[j].Task.TaskID
+	})
 }

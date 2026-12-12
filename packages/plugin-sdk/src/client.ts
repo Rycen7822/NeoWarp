@@ -1,4 +1,6 @@
+import path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import {
   JSONRPC_VERSION,
   JsonRpcError,
@@ -20,6 +22,67 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type RequestHandler = (params: unknown) => Promise<unknown> | unknown;
 export type NotificationHandler = (params: unknown) => Promise<void> | void;
+
+export interface HostExecRequest {
+  readonly argv: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly stdin?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface HostExecResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly durationMs: number;
+  readonly timedOut: boolean;
+}
+
+interface RawHostExecResponse {
+  readonly exitCode?: number;
+  readonly exit_code?: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly durationMs?: number;
+  readonly duration_ms?: number;
+  readonly timedOut?: boolean;
+  readonly timed_out?: boolean;
+}
+
+/**
+ * Compares two filesystem module paths with Windows case-insensitivity and
+ * relative-path resolution.
+ */
+export function isSameModulePath(
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (a.length === 0 || b.length === 0) {
+    return false;
+  }
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  return platform === "win32"
+    ? resolvedA.toLowerCase() === resolvedB.toLowerCase()
+    : resolvedA === resolvedB;
+}
+
+/**
+ * Reports whether the current ESM module (import.meta.url) is the direct Node
+ * process entrypoint (process.argv[1]).
+ */
+export function isMainModule(
+  metaUrl: string,
+  argvPath: string | undefined = process.argv[1],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (argvPath === undefined || argvPath.length === 0) {
+    return false;
+  }
+  return isSameModulePath(fileURLToPath(metaUrl), argvPath, platform);
+}
 
 export interface PluginHostClientOptions {
   /** Protocol input stream (defaults to process.stdin). */
@@ -336,11 +399,52 @@ export class PluginHostClient {
     } catch (err) {
       const code = err instanceof JsonRpcError ? err.code : RPC_ERROR_CODES.INTERNAL_ERROR;
       const message = err instanceof Error ? err.message : String(err);
+      const data = err instanceof JsonRpcError ? err.data : undefined;
       this.writeFrame({
         jsonrpc: JSONRPC_VERSION,
         id: req.id,
-        error: { code, message },
+        error: data === undefined ? { code, message } : { code, message, data },
       });
     }
+  }
+
+  /**
+   * Executes a command via the host's `host.runner.execute` capability proxy,
+   * normalizing camelCase/snake_case response fields and failing closed (exitCode=1)
+   * when an exit code is missing.
+   */
+  async execHostCommand(req: HostExecRequest, timeoutMs?: number): Promise<HostExecResult> {
+    const start = Date.now();
+    const raw = await this.request<RawHostExecResponse | undefined>(
+      RPC_METHODS.HOST_RUNNER_EXECUTE,
+      {
+        argv: req.argv,
+        ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
+        ...(req.env !== undefined ? { env: req.env } : {}),
+        ...(req.stdin !== undefined ? { stdin: req.stdin } : {}),
+        ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+      },
+      timeoutMs,
+    );
+    const exitCode =
+      typeof raw?.exitCode === "number"
+        ? raw.exitCode
+        : typeof raw?.exit_code === "number"
+          ? raw.exit_code
+          : 1;
+    const durationMs =
+      typeof raw?.durationMs === "number"
+        ? raw.durationMs
+        : typeof raw?.duration_ms === "number"
+          ? raw.duration_ms
+          : Date.now() - start;
+    const timedOut = raw?.timedOut === true || raw?.timed_out === true;
+    return {
+      exitCode,
+      stdout: typeof raw?.stdout === "string" ? raw.stdout : "",
+      stderr: typeof raw?.stderr === "string" ? raw.stderr : "",
+      durationMs,
+      timedOut,
+    };
   }
 }

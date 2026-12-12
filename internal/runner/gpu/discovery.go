@@ -6,7 +6,6 @@ package gpu
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -16,9 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/internal/runner"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/broker"
 )
 
@@ -27,7 +26,7 @@ const (
 	defaultWSLExe       = "wsl.exe"
 	defaultProbeTimeout = 10 * time.Second
 	maxProbeOutputBytes = 1 << 20
-	maxDistroNameLen    = 128
+	maxDistroNameLen    = runner.MaxDistroNameLen
 	bytesPerMiB         = 1024 * 1024
 )
 
@@ -601,20 +600,8 @@ func ParseNvidiaSMICSV(
 // ValidateDistroName rejects empty, flag-like, control-character, or overly
 // long WSL distribution names before passing them to wsl.exe.
 func ValidateDistroName(distro string) error {
-	trimmed := strings.TrimSpace(distro)
-	if trimmed == "" || trimmed != distro || len(distro) > maxDistroNameLen {
+	if err := runner.ValidateDistroName(distro); err != nil {
 		return ErrInvalidDistroName
-	}
-	if strings.HasPrefix(distro, "-") {
-		return ErrInvalidDistroName
-	}
-	if strings.ContainsAny(distro, "\x00\r\n\t") {
-		return ErrInvalidDistroName
-	}
-	for i := 0; i < len(distro); i++ {
-		if distro[i] < 0x20 || distro[i] == 0x7f {
-			return ErrInvalidDistroName
-		}
 	}
 	return nil
 }
@@ -622,19 +609,7 @@ func ValidateDistroName(distro string) error {
 // DecodeCommandOutput decodes UTF-16LE (with or without BOM) or UTF-8 (with or
 // without BOM) bytes emitted by Windows or wsl.exe commands.
 func DecodeCommandOutput(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-		return decodeUTF16LE(raw[2:])
-	}
-	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-		return string(raw[3:])
-	}
-	if looksLikeUTF16LE(raw) {
-		return decodeUTF16LE(raw)
-	}
-	return string(raw)
+	return runner.DecodeCommandOutput(raw)
 }
 
 func splitNvidiaSMIRow(line string) (uuidRaw, deviceName string, vramBytes uint64) {
@@ -679,41 +654,6 @@ func isWSLExecutable(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	return lower == "wsl" || lower == "wsl.exe" ||
 		strings.HasSuffix(lower, `\wsl.exe`) || strings.HasSuffix(lower, "/wsl.exe")
-}
-
-func looksLikeUTF16LE(raw []byte) bool {
-	if len(raw) < 2 || len(raw)%2 != 0 {
-		return false
-	}
-	n := len(raw)
-	if n > 64 {
-		n = 64
-	}
-	oddZero := 0
-	evenZero := 0
-	pairs := n / 2
-	for i := 0; i < n; i += 2 {
-		if raw[i] == 0 {
-			evenZero++
-		}
-		if raw[i+1] == 0 {
-			oddZero++
-		}
-	}
-	return oddZero > pairs/2 && evenZero == 0
-}
-
-func decodeUTF16LE(raw []byte) string {
-	n := len(raw) / 2
-	u16 := make([]uint16, 0, n)
-	for i := 0; i+1 < len(raw); i += 2 {
-		v := binary.LittleEndian.Uint16(raw[i : i+2])
-		if v == 0 {
-			continue
-		}
-		u16 = append(u16, v)
-	}
-	return string(utf16.Decode(u16))
 }
 
 func collectUniqueDistros(in []string) []string {

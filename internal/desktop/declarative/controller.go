@@ -123,7 +123,7 @@ func NewViewController(tokens kit.Tokens, callbacks HostCallbacks) *ViewControll
 
 func resolveDefaultTokens(tokens kit.Tokens) kit.Tokens {
 	if tokens.Palette.Raw.Background.A == 0 && tokens.Palette.TextMain.A == 0 {
-		return kit.TokensFromTheme(theme.Default(), tokens.UIFont, tokens.TerminalFont)
+		tokens.Palette = theme.Campbell().Palette()
 	}
 	return kit.ResolveTokens(tokens)
 }

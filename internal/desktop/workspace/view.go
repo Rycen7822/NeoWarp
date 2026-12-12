@@ -231,10 +231,8 @@ func (w *Workspace) renderLeafPane(
 				)
 				focusTermFn := func() { tv.Focus() }
 				inputState.focusTerm = focusTermFn
-				w.registerFocusFn(paneID, focusTermFn)
 				ui.OnCleanup(func() {
 					inputState.focusTerm = nil
-					w.unregisterFocusFn(paneID)
 				})
 			})
 		}
@@ -380,16 +378,4 @@ func (w *Workspace) pruneSplitSignals(root *terminal.PaneNode) {
 		}
 	}
 	w.splitMu.Unlock()
-}
-
-func (w *Workspace) registerFocusFn(paneID string, fn func()) {
-	w.focusMu.Lock()
-	w.focusFns[paneID] = fn
-	w.focusMu.Unlock()
-}
-
-func (w *Workspace) unregisterFocusFn(paneID string) {
-	w.focusMu.Lock()
-	delete(w.focusFns, paneID)
-	w.focusMu.Unlock()
 }

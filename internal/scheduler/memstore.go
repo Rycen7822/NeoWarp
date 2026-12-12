@@ -502,24 +502,15 @@ func (m *MemoryStore) NextWakeup(ctx context.Context) (time.Time, bool, error) {
 	defer m.mu.Unlock()
 	var earliest time.Time
 	found := false
-	consider := func(ts time.Time) {
-		if ts.IsZero() {
-			return
-		}
-		if !found || ts.Before(earliest) {
-			earliest = ts
-			found = true
-		}
-	}
 	for taskID, t := range m.tasks {
 		if domain.IsTerminal(t.State) {
 			continue
 		}
 		if wt, ok := m.taskWakeups[taskID]; ok {
-			consider(wt)
+			considerWakeup(&earliest, &found, wt)
 		}
 		if t.LeaseDeadline != nil && (t.State == domain.TaskRunning || t.State == domain.TaskVerifying) {
-			consider(*t.LeaseDeadline)
+			considerWakeup(&earliest, &found, *t.LeaseDeadline)
 		}
 	}
 	return earliest, found, nil
@@ -538,16 +529,11 @@ func (m *MemoryStore) ListDueTasks(ctx context.Context, now time.Time) ([]DueTas
 			continue
 		}
 		if wt, ok := m.taskWakeups[taskID]; ok && !wt.After(ref) {
-			reason := DueRetry
-			switch t.State {
-			case domain.TaskRetryWait:
-				reason = DueRetry
-			case domain.TaskWaitingResource:
-				reason = DueResourceWait
-			case domain.TaskCancelling:
-				reason = DueCancelTimeout
-			}
-			due = append(due, DueTask{Task: cloneTask(t), Reason: reason, DueAt: wt})
+			due = append(due, DueTask{
+				Task:   cloneTask(t),
+				Reason: classifyWakeupReason(t.State),
+				DueAt:  wt,
+			})
 			continue
 		}
 		if t.LeaseDeadline != nil && !t.LeaseDeadline.After(ref) &&
@@ -555,12 +541,7 @@ func (m *MemoryStore) ListDueTasks(ctx context.Context, now time.Time) ([]DueTas
 			due = append(due, DueTask{Task: cloneTask(t), Reason: DueLeaseExpired, DueAt: *t.LeaseDeadline})
 		}
 	}
-	sort.Slice(due, func(i, j int) bool {
-		if !due[i].DueAt.Equal(due[j].DueAt) {
-			return due[i].DueAt.Before(due[j].DueAt)
-		}
-		return due[i].Task.TaskID < due[j].Task.TaskID
-	})
+	sortDueTasks(due)
 	return due, nil
 }
 

@@ -497,18 +497,6 @@ func TestJobStartStdinEnvShellCancelAndIdempotency(t *testing.T) {
 	}
 }
 
-func TestParseProcStatStartTime(t *testing.T) {
-	// Field 2 (comm) contains spaces and nested parentheses.
-	sample := "4242 (my (weird) proc) S 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654321 100 50"
-	got, ok := parseProcStatStartTime(sample)
-	if !ok || got != 987654321 {
-		t.Fatalf("parseProcStatStartTime = (%d, %v), want (987654321, true)", got, ok)
-	}
-	if _, ok := parseProcStatStartTime("bad stat"); ok {
-		t.Fatal("expected false for malformed /proc/pid/stat")
-	}
-}
-
 func TestWatchDirectoryScopeAndDiffTruncation(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available in PATH")

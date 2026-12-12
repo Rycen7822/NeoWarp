@@ -10,13 +10,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	runnerpty "github.com/Rycen7822/NeoWarp/internal/runner/pty"
 	"github.com/egoist/mygo/plugins/terminal/core"
 )
 
-const version = "1.0.0-dev"
+var version = buildinfo.Version
 
 type healthReport struct {
 	Version     string           `json:"version"`

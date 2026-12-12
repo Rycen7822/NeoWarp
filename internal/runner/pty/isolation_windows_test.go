@@ -8,15 +8,16 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 )
 
-const testStatusStillActive = 259
+const (
+	testStatusStillActive       = 259
+	testProcessQueryLimitedInfo = 0x1000
+)
 
 // TestPTYJobHelperProcess is a self-reexec helper used by
 // TestWindowsSessionJobSurvivesGUIDisconnectAndReapsOnCancel.
@@ -32,7 +33,7 @@ func TestPTYJobHelperProcess(t *testing.T) {
 }
 
 func isWinProcAlive(pid int) bool {
-	h, err := syscall.OpenProcess(winProcessQueryLimitedInfo, false, uint32(pid))
+	h, err := syscall.OpenProcess(testProcessQueryLimitedInfo, false, uint32(pid))
 	if err != nil {
 		return false
 	}
@@ -81,17 +82,6 @@ func startHelperProc(t *testing.T, role string, detached bool) *exec.Cmd {
 		t.Fatalf("helper %s did not signal READY", role)
 	}
 	return cmd
-}
-
-func TestWindowsSessionJobStructLayout(t *testing.T) {
-	if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
-		if got := unsafe.Sizeof(jobObjectBasicLimitInformation{}); got != 64 {
-			t.Fatalf("sizeof(JOBOBJECT_BASIC_LIMIT_INFORMATION) = %d, want 64", got)
-		}
-		if got := unsafe.Sizeof(jobObjectExtendedLimitInformation{}); got != 144 {
-			t.Fatalf("sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION) = %d, want 144", got)
-		}
-	}
 }
 
 func TestWindowsSessionJobSurvivesGUIDisconnectAndReapsOnCancel(t *testing.T) {
