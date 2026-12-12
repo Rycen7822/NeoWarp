@@ -1,0 +1,346 @@
+import type { Readable, Writable } from "node:stream";
+import {
+  JSONRPC_VERSION,
+  JsonRpcError,
+  MAX_CONTROL_MESSAGE_BYTES,
+  RPC_ERROR_CODES,
+  RPC_METHODS,
+  type JsonRpcId,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+} from "./rpc.ts";
+import type {
+  DeclarativeViewKind,
+  StreamChunk,
+  ViewEnvelope,
+  ViewPatch,
+} from "./views.ts";
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+export type RequestHandler = (params: unknown) => Promise<unknown> | unknown;
+export type NotificationHandler = (params: unknown) => Promise<void> | void;
+
+export interface PluginHostClientOptions {
+  /** Protocol input stream (defaults to process.stdin). */
+  readonly input?: Readable;
+  /** Protocol-only JSON-RPC output stream (defaults to process.stdout). */
+  readonly output?: Writable;
+  /** Diagnostic log stream, strictly separated from output (defaults to process.stderr). */
+  readonly logStream?: Writable;
+  /** Maximum bytes allowed per NDJSON control frame. */
+  readonly maxMessageBytes?: number;
+}
+
+interface PendingCall {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (err: Error) => void;
+  readonly timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Stdio JSON-RPC 2.0 client for NeoWarp TypeScript plugins (ADE §9.3).
+ * stdout carries strictly bounded newline-delimited JSON-RPC frames; all
+ * plugin logs are routed exclusively to stderr.
+ */
+export class PluginHostClient {
+  private readonly input: Readable;
+  private readonly output: Writable;
+  private readonly logStream: Writable;
+  private readonly maxMessageBytes: number;
+  private readonly pending = new Map<JsonRpcId, PendingCall>();
+  private readonly requestHandlers = new Map<string, RequestHandler>();
+  private readonly notificationHandlers = new Map<string, NotificationHandler>();
+
+  private nextId = 1;
+  private started = false;
+  private closed = false;
+  private chunks: Buffer[] = [];
+  private bufferedBytes = 0;
+  private discardingOversized = false;
+
+  private readonly onDataBound: (chunk: Buffer | string) => void;
+  private readonly onEndBound: () => void;
+
+  constructor(options: PluginHostClientOptions = {}) {
+    this.input = options.input ?? process.stdin;
+    this.output = options.output ?? process.stdout;
+    this.logStream = options.logStream ?? process.stderr;
+    this.maxMessageBytes = options.maxMessageBytes ?? MAX_CONTROL_MESSAGE_BYTES;
+    this.onDataBound = (chunk) => this.handleChunk(chunk);
+    this.onEndBound = () => this.close("host input closed");
+  }
+
+  start(): void {
+    if (this.started || this.closed) {
+      return;
+    }
+    this.started = true;
+    this.input.on("data", this.onDataBound);
+    this.input.on("end", this.onEndBound);
+    this.input.on("close", this.onEndBound);
+  }
+
+  close(reason = "plugin host client closed"): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    if (this.started) {
+      this.input.off("data", this.onDataBound);
+      this.input.off("end", this.onEndBound);
+      this.input.off("close", this.onEndBound);
+    }
+    const err = new JsonRpcError(RPC_ERROR_CODES.CANCELLED, reason);
+    for (const call of this.pending.values()) {
+      if (call.timer !== undefined) {
+        clearTimeout(call.timer);
+      }
+      call.reject(err);
+    }
+    this.pending.clear();
+  }
+
+  /** Writes structured diagnostic logs to stderr ONLY (never protocol stdout). */
+  log(level: LogLevel, message: string, fields?: Readonly<Record<string, unknown>>): void {
+    const entry = fields === undefined ? { level, message } : { level, message, ...fields };
+    this.logStream.write(`${JSON.stringify(entry)}\n`);
+  }
+
+  onRequest(method: string, handler: RequestHandler): void {
+    this.requestHandlers.set(method, handler);
+  }
+
+  onNotification(method: string, handler: NotificationHandler): void {
+    this.notificationHandlers.set(method, handler);
+  }
+
+  request<TResult = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs?: number,
+  ): Promise<TResult> {
+    if (this.closed) {
+      return Promise.reject(new JsonRpcError(RPC_ERROR_CODES.CANCELLED, "client is closed"));
+    }
+    const id = this.nextId;
+    this.nextId += 1;
+
+    const req: JsonRpcRequest =
+      params === undefined
+        ? { jsonrpc: JSONRPC_VERSION, id, method }
+        : { jsonrpc: JSONRPC_VERSION, id, method, params };
+
+    return new Promise<TResult>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (timeoutMs !== undefined && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new JsonRpcError(RPC_ERROR_CODES.TIMEOUT, `rpc request ${method} timed out`));
+        }, timeoutMs);
+      }
+      const entry: PendingCall =
+        timer === undefined
+          ? { resolve: (v) => resolve(v as TResult), reject }
+          : { resolve: (v) => resolve(v as TResult), reject, timer };
+      this.pending.set(id, entry);
+      try {
+        this.writeFrame(req);
+      } catch (err) {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    if (this.closed) {
+      throw new JsonRpcError(RPC_ERROR_CODES.CANCELLED, "client is closed");
+    }
+    const msg: JsonRpcRequest =
+      params === undefined
+        ? { jsonrpc: JSONRPC_VERSION, method }
+        : { jsonrpc: JSONRPC_VERSION, method, params };
+    this.writeFrame(msg);
+  }
+
+  openView<K extends DeclarativeViewKind>(envelope: ViewEnvelope<K>): Promise<unknown> {
+    return this.request(RPC_METHODS.VIEW_OPEN, envelope);
+  }
+
+  patchView<K extends DeclarativeViewKind>(patch: ViewPatch<K>): Promise<unknown> {
+    return this.request(RPC_METHODS.VIEW_PATCH, patch);
+  }
+
+  closeView(viewId: string): Promise<unknown> {
+    return this.request(RPC_METHODS.VIEW_CLOSE, { viewId });
+  }
+
+  sendStreamChunk(chunk: StreamChunk): void {
+    this.notify(RPC_METHODS.VIEW_STREAM_CHUNK, chunk);
+  }
+
+  private writeFrame(msg: JsonRpcRequest | JsonRpcResponse): void {
+    const line = JSON.stringify(msg);
+    const bytes = Buffer.byteLength(line, "utf8");
+    if (bytes > this.maxMessageBytes) {
+      throw new JsonRpcError(
+        RPC_ERROR_CODES.MESSAGE_TOO_LARGE,
+        `frame byte size ${bytes} exceeds max ${this.maxMessageBytes}`,
+      );
+    }
+    this.output.write(`${line}\n`);
+  }
+
+  private handleChunk(raw: Buffer | string): void {
+    const buf = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
+    let start = 0;
+    while (start < buf.length) {
+      const nl = buf.indexOf(0x0a, start);
+      if (nl === -1) {
+        const slice = buf.subarray(start);
+        if (!this.discardingOversized) {
+          if (this.bufferedBytes + slice.length > this.maxMessageBytes) {
+            this.chunks = [];
+            this.bufferedBytes = 0;
+            this.discardingOversized = true;
+            this.sendOversizeError();
+          } else {
+            this.chunks.push(Buffer.from(slice));
+            this.bufferedBytes += slice.length;
+          }
+        }
+        return;
+      }
+
+      const part = buf.subarray(start, nl);
+      start = nl + 1;
+      if (this.discardingOversized) {
+        this.discardingOversized = false;
+        continue;
+      }
+      if (this.bufferedBytes + part.length > this.maxMessageBytes) {
+        this.chunks = [];
+        this.bufferedBytes = 0;
+        this.sendOversizeError();
+        continue;
+      }
+      this.chunks.push(Buffer.from(part));
+      const full = Buffer.concat(this.chunks, this.bufferedBytes + part.length);
+      this.chunks = [];
+      this.bufferedBytes = 0;
+      const line = full.toString("utf8").trim();
+      if (line.length > 0) {
+        this.dispatchLine(line);
+      }
+    }
+  }
+
+  private sendOversizeError(): void {
+    this.log("error", "dropped oversized inbound rpc frame", {
+      maxMessageBytes: this.maxMessageBytes,
+    });
+    if (!this.closed) {
+      this.writeFrame({
+        jsonrpc: JSONRPC_VERSION,
+        id: null,
+        error: {
+          code: RPC_ERROR_CODES.MESSAGE_TOO_LARGE,
+          message: `frame exceeds max ${this.maxMessageBytes} bytes`,
+        },
+      });
+    }
+  }
+
+  private dispatchLine(line: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      this.writeFrame({
+        jsonrpc: JSONRPC_VERSION,
+        id: null,
+        error: { code: RPC_ERROR_CODES.PARSE_ERROR, message: "invalid json" },
+      });
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null) {
+      return;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj["method"] === "string") {
+      void this.handleInboundRequest(obj as unknown as JsonRpcRequest);
+      return;
+    }
+    this.handleInboundResponse(obj as unknown as JsonRpcResponse);
+  }
+
+  private handleInboundResponse(resp: JsonRpcResponse): void {
+    if (resp.id === null || resp.id === undefined) {
+      return;
+    }
+    const call = this.pending.get(resp.id);
+    if (call === undefined) {
+      return;
+    }
+    this.pending.delete(resp.id);
+    if (call.timer !== undefined) {
+      clearTimeout(call.timer);
+    }
+    if (resp.error !== undefined) {
+      call.reject(new JsonRpcError(resp.error.code, resp.error.message, resp.error.data));
+    } else {
+      call.resolve(resp.result);
+    }
+  }
+
+  private async handleInboundRequest(req: JsonRpcRequest): Promise<void> {
+    if (req.id === undefined) {
+      const handler = this.notificationHandlers.get(req.method);
+      if (handler !== undefined) {
+        try {
+          await handler(req.params);
+        } catch (err) {
+          this.log("error", "notification handler failed", {
+            method: req.method,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      return;
+    }
+
+    const handler = this.requestHandlers.get(req.method);
+    if (handler === undefined) {
+      this.writeFrame({
+        jsonrpc: JSONRPC_VERSION,
+        id: req.id,
+        error: {
+          code: RPC_ERROR_CODES.METHOD_NOT_FOUND,
+          message: `method not found: ${req.method}`,
+        },
+      });
+      return;
+    }
+
+    try {
+      const result = await handler(req.params);
+      this.writeFrame({
+        jsonrpc: JSONRPC_VERSION,
+        id: req.id,
+        result: result === undefined ? null : result,
+      });
+    } catch (err) {
+      const code = err instanceof JsonRpcError ? err.code : RPC_ERROR_CODES.INTERNAL_ERROR;
+      const message = err instanceof Error ? err.message : String(err);
+      this.writeFrame({
+        jsonrpc: JSONRPC_VERSION,
+        id: req.id,
+        error: { code, message },
+      });
+    }
+  }
+}
