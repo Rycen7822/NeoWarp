@@ -122,15 +122,9 @@ func newHostSession(
 			// Assign the PTY child to this session's independent Job Object / PGID.
 			// Ignore assignment error only if the short-lived process already exited.
 			_ = job.AssignProcess(pid)
-			if inspector == nil {
-				inspector = journal.OSProcessInspector()
-			}
-			if id, alive, err := inspector.Lookup(ctx, pid); err == nil && alive {
-				hs.identity = id
-			} else {
-				hs.identity = runner.ProcessIdentity{PID: pid}
-			}
+			hs.identity = resolveProcessIdentity(ctx, inspector, pid, hs.startedAt)
 		}
+		pc.startWatch()
 		hs.ptyConn = pc
 		hs.job = job
 		conn = pc
@@ -376,4 +370,40 @@ func (s *HostSession) Close() error {
 	}
 	s.markExited(-1, nil)
 	return coreErr
+}
+
+// resolveProcessIdentity queries the OS for the spawned child's exact
+// ProcessIdentity (preserving exact OS StartTime for live PID-reuse checks).
+// If a short-lived child exits before the OS query completes, it falls back
+// deterministically to the spawn timestamp so recorded JobRunning/JobExited
+// entries never lose ProcessStartTime.
+func resolveProcessIdentity(
+	ctx context.Context,
+	inspector journal.ProcessInspector,
+	pid int,
+	startedAt time.Time,
+) runner.ProcessIdentity {
+	if pid <= 0 {
+		return runner.ProcessIdentity{}
+	}
+	if inspector == nil {
+		inspector = journal.OSProcessInspector()
+	}
+	if id, alive, err := inspector.Lookup(ctx, pid); err == nil && alive && id.PID == pid && id.StartTime != 0 {
+		return id
+	}
+	return runner.ProcessIdentity{
+		PID:       pid,
+		StartTime: fallbackProcessStartTime(startedAt),
+	}
+}
+
+func fallbackProcessStartTime(startedAt time.Time) uint64 {
+	if ns := startedAt.UnixNano(); ns > 0 {
+		return uint64(ns)
+	}
+	if ns := time.Now().UTC().UnixNano(); ns > 0 {
+		return uint64(ns)
+	}
+	return 1
 }

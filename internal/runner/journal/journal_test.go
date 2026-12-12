@@ -428,3 +428,51 @@ func TestParseProcStat(t *testing.T) {
 		t.Fatal("expected malformed /proc/stat to fail")
 	}
 }
+
+func TestParseDarwinKinfoProc(t *testing.T) {
+	// Live runnable process (SRUN=2) with microsecond-precision P_starttime.
+	id1, alive := parseDarwinKinfoProc(3627, 3627, 2, 1_797_044_194, 532_627)
+	wantStart1 := uint64(1_797_044_194)*1_000_000_000 + uint64(532_627)*1_000
+	if !alive || id1.PID != 3627 || id1.StartTime != wantStart1 {
+		t.Fatalf("parseDarwinKinfoProc(live) = (%+v, %v), want ({PID:3627 StartTime:%d}, true)", id1, alive, wantStart1)
+	}
+
+	// Same PID reused 1 microsecond later MUST produce a distinct StartTime.
+	id2, alive := parseDarwinKinfoProc(3627, 3627, 3, 1_797_044_194, 532_628)
+	if !alive || id1.Same(id2) {
+		t.Fatalf("reused Darwin PID matched earlier identity: id1=%+v id2=%+v alive=%v", id1, id2, alive)
+	}
+
+	// Zombie process (SZOMB=5) must be treated as exited (not alive).
+	if zid, zalive := parseDarwinKinfoProc(3627, 3627, darwinProcStatZombie, 1_797_044_194, 532_627); zalive || zid.PID != 0 {
+		t.Fatalf("parseDarwinKinfoProc(zombie) = (%+v, %v), want ({}, false)", zid, zalive)
+	}
+
+	// Mismatched or invalid PIDs must be reported as not alive.
+	if mid, malive := parseDarwinKinfoProc(3627, 9999, 2, 1_797_044_194, 1); malive || mid.PID != 0 {
+		t.Fatalf("parseDarwinKinfoProc(mismatch pid) = (%+v, %v), want ({}, false)", mid, malive)
+	}
+	if badID, badAlive := parseDarwinKinfoProc(0, 0, 2, 1_797_044_194, 1); badAlive || badID.PID != 0 {
+		t.Fatalf("parseDarwinKinfoProc(pid=0) = (%+v, %v), want ({}, false)", badID, badAlive)
+	}
+
+	// Zero or invalid P_starttime leaves StartTime=0 so ProcessIdentity.Same never matches.
+	for _, tc := range []struct {
+		name string
+		sec  int64
+		usec int32
+	}{
+		{"zero", 0, 0},
+		{"neg-sec", -1, 100},
+		{"neg-usec", 100, -1},
+		{"usec-too-large", 100, 1_000_000},
+		{"overflow", 19_000_000_000, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, ok := parseDarwinKinfoProc(42, 42, 2, tc.sec, tc.usec)
+			if !ok || id.PID != 42 || id.StartTime != 0 {
+				t.Fatalf("parseDarwinKinfoProc(%s) = (%+v, %v), want ({PID:42 StartTime:0}, true)", tc.name, id, ok)
+			}
+		})
+	}
+}

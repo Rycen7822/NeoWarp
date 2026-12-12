@@ -769,3 +769,162 @@ func TestSlowMirrorStreamDoesNotDeadlockChannel0OrDetach(t *testing.T) {
 		t.Fatalf("DetachPTY sibling-b: %v", err)
 	}
 }
+
+func TestResolveProcessIdentityLiveAndFastExitFallback(t *testing.T) {
+	ctx := context.Background()
+	spawnTime := time.Date(2026, 12, 12, 2, 56, 34, 532_627_000, time.UTC)
+	wantFallback := uint64(spawnTime.UnixNano())
+
+	t.Run("preserves exact OS start time for live process", func(t *testing.T) {
+		const livePID = 4242
+		const osStart uint64 = 123_456_789_000
+		insp := journal.ProcessInspectorFunc(func(_ context.Context, pid int) (runner.ProcessIdentity, bool, error) {
+			if pid != livePID {
+				return runner.ProcessIdentity{}, false, nil
+			}
+			return runner.ProcessIdentity{PID: livePID, StartTime: osStart}, true, nil
+		})
+		got := resolveProcessIdentity(ctx, insp, livePID, spawnTime)
+		if got.PID != livePID || got.StartTime != osStart {
+			t.Fatalf("resolveProcessIdentity(live) = %+v, want {PID:%d StartTime:%d}", got, livePID, osStart)
+		}
+
+		// Reconcile confirms exact match and rejects PID reuse with a different OS start time.
+		mem := journal.NewMemoryJournal()
+		if err := mem.Append(ctx, runner.JournalRecord{
+			JobID: "live-job", OperationID: "op-live", FenceToken: 1,
+			PID: got.PID, ProcessStartTime: got.StartTime, StartedAt: spawnTime, State: runner.JobRunning,
+		}); err != nil {
+			t.Fatalf("append live-job: %v", err)
+		}
+		rep, err := mem.Reconcile(ctx, insp)
+		if err != nil || len(rep.Running) != 1 || len(rep.PIDReused) != 0 {
+			t.Fatalf("reconcile exact live match = (%+v, %v), want 1 Running", rep, err)
+		}
+		reusedInsp := journal.ProcessInspectorFunc(func(_ context.Context, pid int) (runner.ProcessIdentity, bool, error) {
+			return runner.ProcessIdentity{PID: pid, StartTime: osStart + 1_000}, true, nil
+		})
+		repReused, err := mem.Reconcile(ctx, reusedInsp)
+		if err != nil || len(repReused.Running) != 0 || len(repReused.PIDReused) != 1 {
+			t.Fatalf("reconcile reused PID = (%+v, %v), want 1 PIDReused", repReused, err)
+		}
+	})
+
+	t.Run("falls back deterministically when child exits before lookup", func(t *testing.T) {
+		cases := []struct {
+			name string
+			insp journal.ProcessInspectorFunc
+		}{
+			{
+				name: "already-exited",
+				insp: func(_ context.Context, _ int) (runner.ProcessIdentity, bool, error) {
+					return runner.ProcessIdentity{}, false, nil
+				},
+			},
+			{
+				name: "zero-starttime",
+				insp: func(_ context.Context, pid int) (runner.ProcessIdentity, bool, error) {
+					return runner.ProcessIdentity{PID: pid, StartTime: 0}, true, nil
+				},
+			},
+			{
+				name: "lookup-error",
+				insp: func(_ context.Context, _ int) (runner.ProcessIdentity, bool, error) {
+					return runner.ProcessIdentity{}, false, errors.New("boom")
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := resolveProcessIdentity(ctx, tc.insp, 3627, spawnTime)
+				if got.PID != 3627 || got.StartTime != wantFallback {
+					t.Fatalf("resolveProcessIdentity(%s) = %+v, want {PID:3627 StartTime:%d}", tc.name, got, wantFallback)
+				}
+				if !got.Same(runner.ProcessIdentity{PID: 3627, StartTime: wantFallback}) {
+					t.Fatalf("fallback identity %+v failed Same self-check", got)
+				}
+
+				// Fallback timestamp MUST NOT falsely claim a later process reusing PID 3627.
+				mem := journal.NewMemoryJournal()
+				if err := mem.Append(ctx, runner.JournalRecord{
+					JobID: "fast-lost", OperationID: "op-fast", FenceToken: 1,
+					PID: got.PID, ProcessStartTime: got.StartTime, StartedAt: spawnTime, State: runner.JobRunning,
+				}); err != nil {
+					t.Fatalf("append fast-lost: %v", err)
+				}
+				laterPIDOwner := journal.ProcessInspectorFunc(func(_ context.Context, pid int) (runner.ProcessIdentity, bool, error) {
+					return runner.ProcessIdentity{PID: pid, StartTime: wantFallback + 5_000_000}, true, nil
+				})
+				rep, err := mem.Reconcile(ctx, laterPIDOwner)
+				if err != nil || len(rep.Running) != 0 || len(rep.PIDReused) != 1 {
+					t.Fatalf("fallback identity falsely matched reused PID: rep=%+v err=%v", rep, err)
+				}
+			})
+		}
+	})
+}
+
+func TestFastExitSessionPreservesStartTimeWhenInspectorMissesChild(t *testing.T) {
+	requireVTLoaded(t)
+
+	fj, err := journal.Open(t.TempDir() + "/fast-exit-fallback.jsonl")
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	defer func() { _ = fj.Close() }()
+
+	// Simulate a child exiting in <1ms before the OS inspector can read it.
+	missedInspector := journal.ProcessInspectorFunc(func(_ context.Context, _ int) (runner.ProcessIdentity, bool, error) {
+		return runner.ProcessIdentity{}, false, nil
+	})
+	mgr := NewManager(ManagerOptions{
+		Journal:   fj,
+		Inspector: missedInspector,
+	})
+	defer func() { _ = mgr.Close() }()
+
+	argv := []string{"/bin/sh", "-c", "exit 7"}
+	if runtime.GOOS == "windows" {
+		argv = []string{"cmd.exe", "/c", "exit", "7"}
+	}
+	hs, err := mgr.OpenSession(context.Background(), OpenOptions{
+		SessionID:  "fast-exit-missed-7",
+		FenceToken: 4,
+		Argv:       argv,
+		Cols:       80,
+		Rows:       24,
+	})
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+
+	select {
+	case <-hs.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("fast-exit-missed-7 did not finish in time")
+	}
+
+	var rec runner.JournalRecord
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var getErr error
+		rec, getErr = fj.Get(context.Background(), "fast-exit-missed-7")
+		if getErr == nil && rec.State == runner.JobExited {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if rec.State != runner.JobExited {
+		t.Fatalf("final state = %q, want exited (rec=%+v)", rec.State, rec)
+	}
+	if rec.PID <= 0 || rec.ProcessStartTime == 0 {
+		t.Fatalf("fallback JobExited lost PID/StartTime: %+v", rec)
+	}
+	if !rec.Identity().Same(hs.Identity()) {
+		t.Fatalf("journal identity %+v != session identity %+v", rec.Identity(), hs.Identity())
+	}
+	if rec.ExitCode == nil || *rec.ExitCode != 7 {
+		t.Fatalf("ExitCode = %v, want 7", rec.ExitCode)
+	}
+}
