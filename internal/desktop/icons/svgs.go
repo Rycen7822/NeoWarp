@@ -34,6 +34,16 @@ const (
 	Warning         = "warning"
 	Error           = "error"
 	Refresh         = "refresh"
+	FileCopy        = "file-copy"
+	WordWrap        = "word-wrap"
+	MoreVertical    = "more-vertical"
+	CollapseAll     = "collapse-all"
+	ExpandAll       = "expand-all"
+	CodeFile        = "code-file"
+	History         = "history"
+	Swap            = "swap"
+	Minus           = "minus"
+	SidebarClose    = "sidebar-close"
 	StrokeWidthPX   = 1.5
 	GridSizePX      = 16
 	ViewBox         = "0 0 16 16"
@@ -99,10 +109,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	GitDiff: linearSVG(
-		`<rect x="2.25" y="1.75" width="11.5" height="12.5" rx="2"/>` +
-			`<path d="M8 3.75V7.75"/>` +
-			`<path d="M6 5.75H10"/>` +
-			`<path d="M6 11.25H10"/>`,
+		`<path d="M8 2.75V8.75"/>` +
+			`<path d="M5 5.75H11"/>` +
+			`<path d="M5 12H11"/>`,
 	),
 
 	GitCommit: linearSVG(
@@ -123,7 +132,14 @@ var canonicalSVGs = map[string]string{
 
 	Sidebar: linearSVG(
 		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
-			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>`,
+			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>` +
+			`<path d="M9.25 6.25L11 8L9.25 9.75"/>`,
+	),
+
+	SidebarClose: linearSVG(
+		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
+			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>` +
+			`<path d="M10.75 6.25L9 8L10.75 9.75"/>`,
 	),
 
 	Close: linearSVG(
@@ -204,6 +220,56 @@ var canonicalSVGs = map[string]string{
 		`<path d="M13 8A5 5 0 1 1 11.4 4.35"/>` +
 			`<path d="M13 2.5V5.5H10"/>`,
 	),
+
+	FileCopy: linearSVG(
+		`<rect x="5.5" y="4.5" width="7.5" height="9.25" rx="1.5"/>` +
+			`<path d="M10.5 4.5V3.5C10.5 2.81 9.94 2.25 9.25 2.25H4.25` +
+			`C3.56 2.25 3 2.81 3 3.5V10.25C3 10.94 3.56 11.5 4.25 11.5H5.5"/>`,
+	),
+
+	WordWrap: linearSVG(
+		`<path d="M2.5 4.25H13.5"/>` +
+			`<path d="M2.5 8H11C12.38 8 13.5 9.12 13.5 10.5C13.5 11.88 12.38 13 11 13H8.5"/>` +
+			`<path d="M10 11.25L8.25 13L10 14.5"/>` +
+			`<path d="M2.5 12.25H5.5"/>`,
+	),
+
+	MoreVertical: linearSVG(
+		`<circle cx="8" cy="3.75" r="0.85"/>` +
+			`<circle cx="8" cy="8" r="0.85"/>` +
+			`<circle cx="8" cy="12.25" r="0.85"/>`,
+	),
+
+	CollapseAll: linearSVG(
+		`<path d="M4.5 3.5L8 6.5L11.5 3.5"/>` +
+			`<path d="M4.5 12.5L8 9.5L11.5 12.5"/>`,
+	),
+
+	ExpandAll: linearSVG(
+		`<path d="M4.5 6.5L8 3.5L11.5 6.5"/>` +
+			`<path d="M4.5 9.5L8 12.5L11.5 9.5"/>`,
+	),
+
+	CodeFile: linearSVG(
+		`<path d="M5.25 5L2.25 8L5.25 11"/>` +
+			`<path d="M10.75 5L13.75 8L10.75 11"/>` +
+			`<path d="M9 3.75L7 12.25"/>`,
+	),
+
+	History: linearSVG(
+		`<path d="M3 8A5 5 0 1 0 4.5 4.45"/>` +
+			`<path d="M2.75 2.75V5.5H5.5"/>` +
+			`<path d="M8 5.25V8.25L10.25 9.5"/>`,
+	),
+
+	Swap: linearSVG(
+		`<path d="M3 5.5H13"/>` +
+			`<path d="M10.5 3.25L13 5.5L10.5 7.75"/>` +
+			`<path d="M13 10.5H3"/>` +
+			`<path d="M5.5 8.25L3 10.5L5.5 12.75"/>`,
+	),
+
+	Minus: linearSVG(`<path d="M3.25 8H12.75"/>`),
 }
 
 // iconAliases maps convenient short/alternate names to canonical icon keys.

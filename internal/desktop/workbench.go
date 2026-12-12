@@ -508,10 +508,10 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 				s.MinHeight(0),
 				s.Background(kit.Color(tokens.Palette.Raw.Background)),
 			).Children(func() {
-				// Single Rust 0.2.0 34px left sidebar header: icon-only switcher + title + close.
+				// Single Rust 0.2.0 38px left sidebar header: FileCopy + Folder switcher + title + close.
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Height(float32(tokens.Ruler.PanelHeaderHeight)),
+					s.Height(38),
 					s.NoShrink(true),
 					s.Align(s.Center),
 					s.Gap(4),
@@ -520,8 +520,8 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
 					s.BorderColor(kit.Color(tokens.Palette.Outline)),
 				).Children(func() {
-					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyFilesTitle), icons.Folder, LeftFiles)
-					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyProjectsTitle), icons.Project, LeftProjects)
+					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyFilesTitle), icons.FileCopy, LeftFiles)
+					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyProjectsTitle), icons.Folder, LeftProjects)
 					ui.Text(func() string {
 						if sh.wb.leftPane.Get() == LeftProjects {
 							return sh.tr.T(i18n.KeyProjectsTitle)
@@ -529,8 +529,9 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 						return sh.tr.T(i18n.KeyFilesTitle)
 					}).Style(
 						kit.ApplyUIFont(tokens.UIFont),
+						s.FontSize(tokens.UIFont.Size+1),
 						s.TextColor(kit.Color(tokens.Palette.TextSub)),
-						s.Margin(0, 0, 0, 4),
+						s.Margin(0, 0, 0, 6),
 						s.NoWrap(true),
 					)
 					ui.Spacer()
@@ -716,16 +717,16 @@ func (sh *Shell) renderBottomContextBar(tokens kit.Tokens) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius)
-	iconSz := float32(r.IconGlyphSize) - 2
+	chipFontSize := max(tokens.TerminalFont.Size-2, 13)
+	iconSz := chipFontSize
 
 	ui.Show(func() bool { return !sh.wb.toolbeltState.Agent.Get().Active }, func() {
 		ui.Row().Role(ui.RoleRegion).Label("Terminal context bar").Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(6, 12),
+			s.Gap(8),
+			s.Padding(12, 14),
 			s.Background(kit.Color(p.Raw.Background)),
 			s.BorderWidth(sep, 0, 0, 0),
 			s.BorderColor(kit.Color(p.Outline)),
@@ -736,16 +737,18 @@ func (sh *Shell) renderBottomContextBar(tokens kit.Tokens) {
 				branch, changedFiles, added, deleted := sh.gitDiffSummary()
 				ui.Untrack(func() struct{} {
 					if cwd != "" {
+						cwdColor := p.Raw.ANSI.Normal.Cyan
 						sh.renderContextChip(tokens, "Open workspace files", func() {
 							sh.OpenLeftPane(LeftFiles)
 						}, func() {
-							ui.Box().Style(s.TextColor(kit.Color(p.Raw.Accent)), s.NoShrink(true)).Children(func() {
+							ui.Box().Style(s.TextColor(kit.Color(cwdColor)), s.NoShrink(true)).Children(func() {
 								icons.Render(icons.Folder, iconSz)
 							})
 							ui.Text(elideStartPath(cwd, 42)).Style(
 								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(tokens.UIFont.Size),
-								s.TextColor(kit.Color(p.TextMain)),
+								s.FontSize(chipFontSize),
+								s.FontWeight(s.Semibold),
+								s.TextColor(kit.Color(cwdColor)),
 								s.NoWrap(true),
 							)
 						})
@@ -759,7 +762,8 @@ func (sh *Shell) renderBottomContextBar(tokens kit.Tokens) {
 							})
 							ui.Text(branch).Style(
 								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(tokens.UIFont.Size),
+								s.FontSize(chipFontSize),
+								s.FontWeight(s.Semibold),
 								s.TextColor(kit.Color(p.StatusGreen)),
 								s.NoWrap(true),
 							)
@@ -774,27 +778,32 @@ func (sh *Shell) renderBottomContextBar(tokens kit.Tokens) {
 							})
 							kit.TabularText(
 								fmt.Sprintf("%d", changedFiles),
-								kit.ApplyUIFont(tokens.UIFont),
+								kit.ApplyTerminalFont(tokens.TerminalFont),
+								s.FontSize(chipFontSize),
+								s.FontWeight(s.Semibold),
 								s.TextColor(kit.Color(p.TextSub)),
 							)
-							ui.Text("·").Style(
+							ui.Text("\u2022").Style(
 								kit.ApplyUIFont(tokens.UIFont),
 								s.TextColor(kit.Color(p.TextHint)),
 								s.NoWrap(true),
 							)
 							kit.TabularText(
-								fmt.Sprintf("+%d", added),
-								kit.ApplyUIFont(tokens.UIFont),
-								s.TextColor(kit.Color(p.StatusGreen)),
+								kit.FormatDiffAddition(added),
+								kit.ApplyTerminalFont(tokens.TerminalFont),
+								s.FontSize(chipFontSize),
+								s.FontWeight(s.Semibold),
+								s.TextColor(kit.Color(p.Raw.ANSI.Bright.Green)),
 							)
 							kit.TabularText(
-								fmt.Sprintf("-%d", deleted),
-								kit.ApplyUIFont(tokens.UIFont),
-								s.TextColor(kit.Color(p.StatusError)),
+								kit.FormatDiffDeletion(deleted),
+								kit.ApplyTerminalFont(tokens.TerminalFont),
+								s.FontSize(chipFontSize),
+								s.FontWeight(s.Semibold),
+								s.TextColor(kit.Color(p.Raw.ANSI.Bright.Red)),
 							)
 						})
 					}
-					_ = rad
 					return struct{}{}
 				})
 			})
@@ -824,10 +833,10 @@ func (sh *Shell) renderContextChip(tokens kit.Tokens, label string, onClick func
 	p := tokens.Palette
 	r := tokens.Ruler
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Height(24),
+		s.Height(28),
 		s.Padding(0, 8),
 		s.Align(s.Center),
-		s.Gap(5),
+		s.Gap(6),
 		s.Radius(float32(r.ControlRadius)),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),

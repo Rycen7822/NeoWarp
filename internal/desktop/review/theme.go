@@ -2,6 +2,7 @@ package review
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -54,7 +55,6 @@ func DiffViewFont(tokens kit.Tokens) editor.Font {
 func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	t := kit.ResolveTokens(tokens)
 	p := t.Palette
-	dp := ResolveDiffPalette(t)
 
 	uiTheme := theme.ToUIThemeWithRuler(p, t.Ruler)
 	kit.ApplyUIFontTheme(uiTheme, t.UIFont)
@@ -74,16 +74,20 @@ func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	et.WrapGuide = kit.Color(p.Outline)
 	et.Error = kit.Color(p.StatusError)
 	et.Warning = kit.Color(p.StatusWarning)
-	et.Added = kit.Color(dp.AddedInline)
-	et.Deleted = kit.Color(dp.RemovedInline)
+	// MyGo's editor.Theme.diff() blends Added/Deleted at 20% over Background
+	// for line tints and paints full color on the 2px gutter bars. Passing the
+	// vivid semantic diff colors avoids double-darkening already-blended washes.
+	et.Added = kit.Color(addBadge)
+	et.Deleted = kit.Color(removeBadge)
 	et.Modified = kit.Color(replaceBadge)
 	et.Tokens[editor.TokenInserted].Color = kit.Color(addBadge)
 	et.Tokens[editor.TokenDeleted].Color = kit.Color(removeBadge)
 	return et
 }
 
-// renderDiffSeparator renders hunk headers and collapsed-line separators inside
-// editor.DiffView using strictly NeoWarp semantic tokens.
+// renderDiffSeparator renders collapsed-line and multi-op separators inside
+// editor.DiffView using strictly NeoWarp semantic tokens. Single-hunk "@@"
+// headers with zero collapsed lines stay visually quiet to match Rust 0.2.0.
 func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.DiffSeparator) {
 	t := kit.ResolveTokens(tokens)
 	p := t.Palette
@@ -92,6 +96,10 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 	padH := float32(r.PanelRadius) + float32(r.ControlRadius)
 
 	return func(sep ui.Element, ds *editor.DiffSeparator) {
+		if ds.Blank || (ds.Lines == 0 && !strings.Contains(ds.Header, "tool operation")) {
+			sep.Style(s.Height(0), s.Overflow(s.Clip))
+			return
+		}
 		sep.Style(s.Padding(pad))
 		bar := ui.Row().Style(
 			s.Grow(1),
@@ -105,9 +113,6 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 			s.BorderColor(kit.Color(p.Outline)),
 		)
 		bar.Children(func() {
-			if ds.Blank {
-				return
-			}
 			if ds.Lines > 0 {
 				labelText := fmt.Sprintf("Expand %d unmodified lines", ds.Lines)
 				kit.TabularText(

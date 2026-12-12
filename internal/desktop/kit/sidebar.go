@@ -194,7 +194,7 @@ func ResizableSidebar(props ResizableSidebarProps) {
 				s.Height(s.Fill),
 				s.MinHeight(0),
 				s.NoShrink(true),
-				s.Background(Color(p.Surface1)),
+				s.Background(Color(p.Raw.Background)),
 				s.Overflow(s.Clip),
 			)
 		}))

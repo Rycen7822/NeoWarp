@@ -147,10 +147,6 @@ func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {
 		s.Align(s.Center),
 		s.Gap(gapMedium(r)),
 		s.Padding(padV, padH),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(Color(p.Outline)),
 		s.NoShrink(true),
 	).Children(func() {
 		TabularText(

@@ -95,11 +95,12 @@ func TestDiffPaletteThemingDarkAndLight(t *testing.T) {
 		darkColors.RemovedInline != kit.Color(wantDark.RemovedInline) {
 		t.Fatalf("dark DiffColors = %+v, want Codex dark palette %+v", darkColors, wantDark)
 	}
+	darkAdd, darkDel, _ := darkToks.Palette.DiffBadgeColors()
 	darkEdTheme := BuildDiffEditorTheme(darkToks)
-	if darkEdTheme.Added != kit.Color(wantDark.AddedInline) ||
-		darkEdTheme.Deleted != kit.Color(wantDark.RemovedInline) {
-		t.Fatalf("dark editor theme Added/Deleted = (%+v, %+v), want Codex inline (%+v, %+v)",
-			darkEdTheme.Added, darkEdTheme.Deleted, wantDark.AddedInline, wantDark.RemovedInline)
+	if darkEdTheme.Added != kit.Color(darkAdd) ||
+		darkEdTheme.Deleted != kit.Color(darkDel) {
+		t.Fatalf("dark editor theme Added/Deleted = (%+v, %+v), want diff badge (%+v, %+v)",
+			darkEdTheme.Added, darkEdTheme.Deleted, darkAdd, darkDel)
 	}
 
 	lightToks := lightTokens()
@@ -111,11 +112,12 @@ func TestDiffPaletteThemingDarkAndLight(t *testing.T) {
 		lightColors.RemovedInline != kit.Color(wantLight.RemovedInline) {
 		t.Fatalf("light DiffColors = %+v, want Codex light palette %+v", lightColors, wantLight)
 	}
+	lightAdd, lightDel, _ := lightToks.Palette.DiffBadgeColors()
 	lightEdTheme := BuildDiffEditorTheme(lightToks)
-	if lightEdTheme.Added != kit.Color(wantLight.AddedInline) ||
-		lightEdTheme.Deleted != kit.Color(wantLight.RemovedInline) {
-		t.Fatalf("light editor theme Added/Deleted = (%+v, %+v), want Codex inline (%+v, %+v)",
-			lightEdTheme.Added, lightEdTheme.Deleted, wantLight.AddedInline, wantLight.RemovedInline)
+	if lightEdTheme.Added != kit.Color(lightAdd) ||
+		lightEdTheme.Deleted != kit.Color(lightDel) {
+		t.Fatalf("light editor theme Added/Deleted = (%+v, %+v), want diff badge (%+v, %+v)",
+			lightEdTheme.Added, lightEdTheme.Deleted, lightAdd, lightDel)
 	}
 
 	// Updating tokens on PanelState dynamically re-themes mounted DiffStates.
@@ -127,12 +129,12 @@ func TestDiffPaletteThemingDarkAndLight(t *testing.T) {
 		Deletions: 1,
 	}})
 	ds := st.CardDiffState(ViewWorktreeTruth, "wt:a.go")
-	if ds == nil || ds.Theme.Added != kit.Color(wantDark.AddedInline) {
-		t.Fatalf("initial DiffState theme = %+v, want dark inline", ds)
+	if ds == nil || ds.Theme.Added != kit.Color(darkAdd) {
+		t.Fatalf("initial DiffState theme = %+v, want dark diff badge", ds)
 	}
 	st.SetTokens(lightToks)
-	if ds.Theme.Added != kit.Color(wantLight.AddedInline) || ds.Theme.Deleted != kit.Color(wantLight.RemovedInline) {
-		t.Fatalf("re-themed DiffState = (%+v, %+v), want light inline", ds.Theme.Added, ds.Theme.Deleted)
+	if ds.Theme.Added != kit.Color(lightAdd) || ds.Theme.Deleted != kit.Color(lightDel) {
+		t.Fatalf("re-themed DiffState = (%+v, %+v), want light diff badge", ds.Theme.Added, ds.Theme.Deleted)
 	}
 }
 

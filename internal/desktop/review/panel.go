@@ -60,6 +60,7 @@ func Panel(props PanelProps) ui.Element {
 			s.Height(s.Fill),
 			s.MinWidth(0),
 			s.MinHeight(0),
+			s.Padding(16),
 			s.Background(kit.Color(p.Raw.Background)),
 			s.TextColor(kit.Color(p.TextMain)),
 		)
@@ -80,31 +81,45 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 		_ = state.revision.Get()
 		mode := state.viewMode.Get()
 		t := state.tokens
-		r := t.Ruler
 		p := t.Palette
 
 		count, addTotal, delTotal := totalsForCards(state.cardsForMode(mode))
 		summaryMeta := formatHeaderSummary(state, mode, count)
+		repoPath := kit.ElidePathStart(state.repoRoot, defaultRepoPathMaxRunes)
 
-		kit.PanelHeader(kit.PanelHeaderProps{
-			Tokens:       t,
-			Label:        "Git Review Header",
-			Path:         state.repoRoot,
-			PathMaxRunes: defaultRepoPathMaxRunes,
-			Actions: func() {
-				if summaryMeta != "" {
-					kit.TabularText(
-						summaryMeta,
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.Margin(0, float32(r.PanelRadius), 0, 0),
-					)
-				}
-				kit.DiffStatsBadge(t, addTotal, delTotal)
-				if props.OnClose != nil {
-					renderToolbarIconButton(t, "Close Git Review", icons.Close, false, props.OnClose)
-				}
-			},
+		ui.Row().Role(ui.RoleBanner).Label("Git Review Header").Style(
+			s.Width(s.Fill),
+			s.Height(float32(t.Ruler.PanelHeaderHeight)),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Margin(0, 0, 6, 0),
+		).Children(func() {
+			ui.Row().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Align(s.Center),
+				s.Overflow(s.ClipX),
+			).Children(func() {
+				ui.Text(repoPath).TruncateStart().Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+			})
+			if summaryMeta != "" {
+				kit.TabularText(
+					summaryMeta,
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			}
+			kit.DiffStatsBadge(t, addTotal, delTotal)
+			if props.OnClose != nil {
+				renderToolbarIconButton(t, "Close Git Review", icons.Close, false, props.OnClose)
+			}
 		})
 	})
 }
@@ -123,23 +138,16 @@ func formatHeaderSummary(state *PanelState, mode ViewMode, count int) string {
 func renderModeToolbar(state *PanelState, props PanelProps) {
 	ui.Row().Role(ui.RoleToolbar).Label("Git Review Toolbar").Style(s.Dynamic(func() s.Attr {
 		_ = state.revision.Get()
-		t := state.tokens
-		r := t.Ruler
-		p := t.Palette
-		padH := float32(r.PanelRadius) * 2
-		padV := float32(r.PanelRadius)
+		r := state.tokens.Ruler
 		return s.Of(
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(float32(r.PanelRadius)),
-			s.Padding(padV, padH),
-			s.Background(kit.Color(p.Raw.Background)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.Outline)),
+			s.Margin(0, 0, 12, 0),
 			s.NoShrink(true),
 		)
 	})).Children(func() {
-		// Strictly separated dual-view mode tabs.
+		// Rust 0.2.0 Uncommitted changes selector + subtle Tool Edits dual-view switch.
 		ui.Row().Role(ui.RoleTabList).Label("Review view modes").Style(s.Dynamic(func() s.Attr {
 			_ = state.revision.Get()
 			r := state.tokens.Ruler
@@ -149,8 +157,8 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 				s.NoShrink(true),
 			)
 		})).Children(func() {
-			renderViewModeTab(state, "Worktree Truth", "Worktree", ViewWorktreeTruth)
-			renderViewModeTab(state, "Tool Claimed Edits", "Tool Edits", ViewToolClaimedEdits)
+			renderViewModeTab(state, "Worktree Truth", "Uncommitted changes", icons.Swap, ViewWorktreeTruth)
+			renderViewModeTab(state, "Tool Claimed Edits", "Tool Edits", "", ViewToolClaimedEdits)
 		})
 
 		// Comparison switcher (HEAD vs merge-base) shown when BaseRef is set in Worktree mode.
@@ -180,7 +188,7 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 
 		ui.Spacer()
 
-		// Right-aligned toolbar actions: refresh, wrap toggle, fold/expand all.
+		// Right-aligned toolbar actions: refresh, wrap icon, collapse/expand all icon.
 		ui.Dynamic(func() {
 			_ = state.revision.Get()
 			mode := state.viewMode.Get()
@@ -194,9 +202,9 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 					anyExpanded = true
 				}
 			}
-			foldIcon := icons.ChevronDown
+			foldIcon := icons.ExpandAll
 			if anyExpanded {
-				foldIcon = icons.ChevronUp
+				foldIcon = icons.CollapseAll
 			}
 
 			ui.Row().Style(
@@ -209,7 +217,7 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 						props.OnRefresh(state.ViewMode())
 					}
 				})
-				renderToolbarTextToggle(t, "Toggle word wrap", "Wrap", wrap, func() {
+				renderToolbarIconButton(t, "Toggle word wrap", icons.WordWrap, wrap, func() {
 					state.ToggleWrapLines()
 				})
 				renderToolbarIconButton(t, "Toggle collapse all", foldIcon, false, func() {
@@ -220,44 +228,43 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 	})
 }
 
-func renderViewModeTab(state *PanelState, ariaLabel, text string, target ViewMode) {
+func renderViewModeTab(state *PanelState, ariaLabel, text, iconName string, target ViewMode) {
 	isActive := func() bool { return state.viewMode.Get() == target }
 	tab := ui.Row().
 		Focusable().
 		Role(ui.RoleTab).
 		Label(ariaLabel).
-		Selected(isActive).
+		AccessSelected(isActive).
 		Style(s.Dynamic(func() s.Attr {
 			_ = state.revision.Get()
 			t := state.tokens
 			r := t.Ruler
 			p := t.Palette
-			bg := kit.Color(p.Surface1)
-			border := kit.Color(p.Outline)
-			fg := p.TextSub
+			bg := s.Transparent
+			fg := p.TextHint
 			if isActive() {
-				bg = kit.Color(p.AccentOverlay)
-				border = kit.Color(p.Raw.Accent)
 				fg = p.TextMain
 			}
 			return s.Of(
-				s.Height(float32(r.IconButtonSize)),
+				s.Height(float32(r.IconButtonSize)+float32(r.ControlRadius)),
 				s.Padding(0, float32(r.PanelRadius)),
 				s.Align(s.Center),
 				s.Justify(s.Center),
+				s.Gap(6),
 				s.Radius(float32(r.ControlRadius)),
 				s.Background(bg),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(border),
 				s.TextColor(kit.Color(fg)),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.Color(p.Surface1))),
 				s.NoShrink(true),
 			)
 		})).
 		OnClick(func() { state.SetViewMode(target) })
 
 	tab.Children(func() {
+		if iconName != "" {
+			icons.Render(iconName, float32(state.tokens.Ruler.IconGlyphSize)-2)
+		}
 		ui.Text(text).Style(s.Dynamic(func() s.Attr {
 			_ = state.revision.Get()
 			t := state.tokens
@@ -345,65 +352,17 @@ func renderToolbarIconButton(
 	})
 }
 
-func renderToolbarTextToggle(
-	t kit.Tokens,
-	label string,
-	text string,
-	active bool,
-	onClick func(),
-) {
-	r := t.Ruler
-	p := t.Palette
-	size := float32(r.IconButtonSize) + float32(r.ControlRadius)
-	bg := s.Transparent
-	border := kit.Color(p.Outline)
-	fg := p.TextSub
-	if active {
-		bg = kit.Color(p.AccentOverlay)
-		border = kit.Color(p.Raw.Accent)
-		fg = p.TextMain
-	}
-	btn := ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Height(size),
-			s.Padding(0, float32(r.PanelRadius)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(border),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-			s.NoShrink(true),
-		).
-		OnClick(onClick)
-	btn.Children(func() {
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(fg)),
-			s.NoWrap(true),
-		)
-	})
-}
-
 func renderStatusBanner(state *PanelState) {
 	ui.Dynamic(func() {
 		_ = state.revision.Get()
 		mode := state.viewMode.Get()
 		t := state.tokens
-		r := t.Ruler
 		p := t.Palette
-		padH := float32(r.PanelRadius) * 2
-		padV := float32(r.PanelRadius)
 
 		if mode == ViewToolClaimedEdits {
 			ui.Row().Label("Tool capture notice").Style(
 				s.Width(s.Fill),
-				s.Padding(padV, padH, 0, padH),
+				s.Margin(0, 0, 8, 0),
 				s.NoShrink(true),
 			).Children(func() {
 				ui.Text(state.ToolSessionLabel()).Style(
@@ -417,7 +376,7 @@ func renderStatusBanner(state *PanelState) {
 		if msg := state.activeEmptyMessage(mode); msg != "" {
 			ui.Row().Label("Review empty message").Style(
 				s.Width(s.Fill),
-				s.Padding(padV, padH),
+				s.Margin(0, 0, 8, 0),
 				s.NoShrink(true),
 			).Children(func() {
 				ui.Text(msg).Style(
@@ -433,13 +392,11 @@ func renderCardList(state *PanelState, props PanelProps) {
 	ui.Column().Label("Review card list").Style(s.Dynamic(func() s.Attr {
 		_ = state.revision.Get()
 		r := state.tokens.Ruler
-		pad := float32(r.PanelRadius) * 2
 		gap := float32(r.PanelRadius) + float32(r.ControlRadius)
 		return s.Of(
 			s.Grow(1),
 			s.Width(s.Fill),
 			s.MinHeight(0),
-			s.Padding(pad),
 			s.Gap(gap),
 			s.Overflow(s.Scroll),
 		)

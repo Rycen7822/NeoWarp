@@ -990,13 +990,18 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 					sh.newMenuOpen.Set(false)
 					sh.ToggleSidebar()
 				}, func() {
-					icons.Render(icons.Sidebar, iconSize)
+					ui.Dynamic(func() {
+						if sh.wb.leftSidebar.Open.Get() {
+							icons.Render(icons.SidebarClose, iconSize)
+							return
+						}
+						icons.Render(icons.Sidebar, iconSize)
+					})
 				})
 			}
 		},
 		RenderTabIcon: func(tab kit.TabItem) {
 			if tab.ID == settingsTabID {
-				icons.Render(icons.Settings, smallIcon)
 				return
 			}
 			icons.Render(icons.Terminal, smallIcon)
@@ -1005,12 +1010,32 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			icons.Render(icons.Plus, smallIcon)
 		},
 		AfterNewTab: func() {
-			sh.renderTitleIconAction(tokens, "New Tab Menu", func() bool {
-				return sh.newMenuOpen.Get()
-			}, func() {
+			r := tokens.Ruler
+			p := tokens.Palette
+			ui.ButtonBase().Label("New Tab Menu").OnClick(func() {
 				sh.newMenuOpen.Set(!sh.newMenuOpen.Peek())
-			}, func() {
-				icons.Render(icons.ChevronDown, smallIcon-2)
+			}).Style(s.Dynamic(func() s.Attr {
+				bg := s.Transparent
+				fg := p.TextSub
+				if sh.newMenuOpen.Get() {
+					bg = kit.Color(p.Surface2)
+					fg = p.TextMain
+				}
+				return s.Of(
+					s.Width(16),
+					s.Height(float32(r.IconButtonSize)),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(float32(r.ControlRadius)),
+					s.Background(bg),
+					s.TextColor(kit.Color(fg)),
+					s.Hover(s.Background(kit.Color(p.Surface2))),
+					s.Pressed(s.Background(kit.Color(p.Surface3))),
+					s.Cursor(s.CursorPointer),
+					s.NoShrink(true),
+				)
+			})).Children(func() {
+				icons.Render(icons.ChevronDown, smallIcon-3)
 			})
 		},
 		RenderCloseTab: func() {
@@ -1124,19 +1149,8 @@ func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 			_ = sh.gitDiffRev.Get()
 			_, _, added, deleted := sh.gitDiffSummary()
 			ui.Untrack(func() struct{} {
-				if added > 0 {
-					kit.TabularText(
-						fmt.Sprintf("+%d", added),
-						kit.ApplyUIFont(tokens.UIFont),
-						s.TextColor(kit.Color(p.StatusGreen)),
-					)
-				}
-				if deleted > 0 {
-					kit.TabularText(
-						fmt.Sprintf("-%d", deleted),
-						kit.ApplyUIFont(tokens.UIFont),
-						s.TextColor(kit.Color(p.StatusError)),
-					)
+				if added > 0 || deleted > 0 {
+					kit.DiffStatsBadge(tokens, added, deleted)
 				}
 				return struct{}{}
 			})

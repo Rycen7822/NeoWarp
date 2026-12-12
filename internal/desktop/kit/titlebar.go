@@ -106,7 +106,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 	}
 	bar.Style(s.Dynamic(func() s.Attr {
 		baseH := float32(r.TabBarHeight)
-		padLeft := gapSmall(r)
+		padLeft := gapMedium(r) * 2
 		padRight := gapMedium(r)
 		if !props.IgnoreTitleBarInsets {
 			b := barInsets.Get()
@@ -129,7 +129,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			s.Height(baseH),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Gap(gapSmall(r)),
+			s.Gap(0),
 			s.Padding(0, padRight, 0, padLeft),
 			s.Background(Color(p.Raw.Background)),
 			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
@@ -142,6 +142,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			ui.Row().Style(
 				s.Align(s.Center),
 				s.Gap(gapSmall(r)),
+				s.Margin(0, gapMedium(r), 0, 0),
 				s.NoShrink(true),
 			).Children(props.Leading)
 		}
@@ -152,31 +153,44 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			s.MinWidth(0),
 			s.Overflow(s.ClipX),
 		).Children(func() {
+			firstID := func() string {
+				list := tabsFn()
+				if len(list) == 0 {
+					return ""
+				}
+				return list[0].ID
+			}
 			ui.For(tabsFn, func(tab TabItem) string { return tab.ID }, func(tab TabItem) {
-				renderTab(t, props, tab, activeIDFn, tabHeight, dotSize)
+				renderTab(t, props, tab, activeIDFn, firstID, tabHeight, dotSize)
 			})
 		})
 
-		if props.OnNewTab != nil {
-			renderTitleIconButton(t, newTabLabel, props.OnNewTab, func() {
-				if props.RenderNewTab != nil {
-					props.RenderNewTab()
-					return
-				}
-				ui.Text("+").Style(
-					ApplyUIFont(t.UIFont),
-					s.TextColor(Color(p.TextMain)),
-					s.NoWrap(true),
-				)
-			})
-		}
-
-		if props.AfterNewTab != nil {
+		if props.OnNewTab != nil || props.AfterNewTab != nil {
 			ui.Row().Style(
 				s.Align(s.Center),
-				s.Gap(2),
+				s.Gap(0),
+				s.Margin(0, 0, 0, gapSmall(r)),
+				s.Radius(float32(r.ControlRadius)),
+				s.Hover(s.Background(Color(p.Surface1))),
 				s.NoShrink(true),
-			).Children(props.AfterNewTab)
+			).Children(func() {
+				if props.OnNewTab != nil {
+					renderTitleIconButton(t, newTabLabel, props.OnNewTab, func() {
+						if props.RenderNewTab != nil {
+							props.RenderNewTab()
+							return
+						}
+						ui.Text("+").Style(
+							ApplyUIFont(t.UIFont),
+							s.TextColor(Color(p.TextMain)),
+							s.NoWrap(true),
+						)
+					})
+				}
+				if props.AfterNewTab != nil {
+					props.AfterNewTab()
+				}
+			})
 		}
 
 		ui.Spacer()
@@ -213,6 +227,7 @@ func renderTab(
 	props TitleTabBarProps,
 	tab TabItem,
 	activeIDFn func() string,
+	firstIDFn func() string,
 	tabHeight float32,
 	dotSize float32,
 ) {
@@ -229,17 +244,22 @@ func renderTab(
 			hoverBg = Color(p.Surface1)
 		}
 		sep := float32(r.PanelSeparatorWidth)
+		leftSep := float32(0)
+		if firstIDFn() == tab.ID {
+			leftSep = sep
+		}
 		return s.Of(
 			s.Position(s.Relative),
 			s.Align(s.Center),
+			s.Justify(s.Center),
 			s.Gap(gapSmall(r)),
 			s.Height(tabHeight),
 			s.MinWidth(148),
-			s.MaxWidth(240),
-			s.Padding(0, gapMedium(r)),
+			s.MaxWidth(200),
+			s.Padding(0, 22),
 			s.Radius(0),
 			s.Background(bg),
-			s.BorderWidth(0, sep, 0, sep),
+			s.BorderWidth(0, sep, 0, leftSep),
 			s.BorderColor(Color(p.Outline)),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(hoverBg)),
@@ -296,18 +316,22 @@ func renderTab(
 		}
 
 		if tab.Closable && props.OnClose != nil {
-			ui.Spacer()
 			tabID := tab.ID
+			closeTop := max((tabHeight-closeSize)/2, 0)
 			closeBtn := ui.Row().
 				Role(ui.RoleButton).
 				Label("Close "+tab.Title).
 				Style(
+					s.Position(s.Absolute),
+					s.Right(6),
+					s.Top(closeTop),
 					s.Size(closeSize),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Radius(float32(r.ControlRadius)),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(Color(p.ButtonHover))),
+					s.TextColor(Color(p.TextHint)),
+					s.Hover(s.Background(Color(p.ButtonHover)), s.TextColor(Color(p.TextMain))),
 					s.Pressed(s.Background(Color(p.ButtonActive))),
 					s.NoShrink(true),
 				).
@@ -319,7 +343,7 @@ func renderTab(
 				}
 				ui.Text("\u00d7").Style(
 					ApplyUIFont(t.UIFont),
-					s.TextColor(Color(p.TextSub)),
+					s.TextColor(Color(p.TextHint)),
 					s.NoWrap(true),
 				)
 			})

@@ -144,8 +144,9 @@ func TestProjectsSidebarHeaderMetricsBadgesAndSharedWidth(t *testing.T) {
 	if !ok || hdrRect.H != 34 {
 		t.Fatalf("Projects header rect = %+v (ok=%v), want exact 34px height", hdrRect, ok)
 	}
-	if !tt.HasText("Local") || !tt.HasText("WSL · Ubuntu-24.04") {
-		t.Fatalf("expected Local and WSL badges, texts=%v", tt.Texts())
+	// Rust 0.2.0 renders local projects by basename and WSL projects inline as "<name> · <distro>".
+	if !tt.HasText("alpha") || !tt.HasText("beta · Ubuntu-24.04") {
+		t.Fatalf("expected inline local/WSL project titles, texts=%v", tt.Texts())
 	}
 
 	// Updating shared left sidebar width updates Projects width immediately.
@@ -233,7 +234,7 @@ func TestProjects72hFilterPinToggleAndHistoryToggle(t *testing.T) {
 	if err := tt.Click("Toggle history"); err != nil {
 		t.Fatalf("click Toggle history: %v", err)
 	}
-	if !tt.HasText("Old Unpinned") || !tt.HasText("All sessions") {
+	if !tt.HasText("Old Unpinned") || !tt.HasText("All projects") {
 		t.Fatalf("history toggle did not reveal Old Unpinned, texts=%v", tt.Texts())
 	}
 	if len(historyChanges) != 1 || !historyChanges[0] {

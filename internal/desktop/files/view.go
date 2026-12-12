@@ -2,6 +2,8 @@ package files
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -10,9 +12,10 @@ import (
 )
 
 const (
-	treeIndentDIP   float32 = 14
+	treeIndentDIP   float32 = 16
 	chevronSizeDIP  float32 = 12
-	fileIconSizeDIP float32 = 14
+	fileIconSizeDIP float32 = 15
+	rustRowHeight   float32 = 26
 )
 
 // PanelProps configures the virtualized Files sidebar view.
@@ -48,7 +51,7 @@ func Panel(props PanelProps) ui.Element {
 	}
 	rowH := props.RowHeight
 	if rowH <= 0 {
-		rowH = DefaultRowHeightDIP
+		rowH = rustRowHeight
 	}
 	overscan := props.Overscan
 	if overscan <= 0 {
@@ -65,7 +68,7 @@ func Panel(props PanelProps) ui.Element {
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.Color(p.Raw.Background)),
 		s.Overflow(s.Clip),
 	)
 
@@ -103,6 +106,65 @@ func Panel(props PanelProps) ui.Element {
 			})
 		}
 
+		// Rust 0.2.0 root folder row (depth 0, bold, selected subtle neutral pill).
+		ui.Dynamic(func() {
+			rootDir := strings.TrimSpace(model.rootSig.Get())
+			if rootDir == "" {
+				return
+			}
+			rootName := filepath.Base(rootDir)
+			if rootName == "" || rootName == "." || rootName == string(filepath.Separator) {
+				rootName = rootDir
+			}
+			selectedChild := model.selectedSig.Get()
+			ui.Untrack(func() struct{} {
+				bg := s.Transparent
+				if selectedChild == "" {
+					bg = kit.Color(p.Surface2)
+				}
+				chevSVG, _ := icons.Lookup(icons.ChevronDown)
+				folderSVG, _ := icons.Lookup(icons.Folder)
+				ui.Row().Role(ui.RoleTreeItem).Label(rootName).Style(
+					s.Width(s.Fill),
+					s.Height(rowH),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Gap(gapS+2),
+					s.Margin(gapM, gapM, 2, gapM),
+					s.Padding(0, gapM, 0, gapM),
+					s.Radius(float32(r.ControlRadius)),
+					s.Background(bg),
+					s.Hover(s.Background(kit.Color(p.Surface2))),
+					s.Cursor(s.CursorPointer),
+				).OnClick(func() {
+					model.Select("")
+				}).Children(func() {
+					ui.Icon(chevSVG).Style(
+						s.Width(chevronSizeDIP),
+						s.Height(chevronSizeDIP),
+						s.NoShrink(true),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					ui.Icon(folderSVG).Style(
+						s.Width(fileIconSizeDIP),
+						s.Height(fileIconSizeDIP),
+						s.NoShrink(true),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					ui.Text(rootName).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(t.UIFont.Size+1),
+						s.FontWeight(s.Bold),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+				})
+				return struct{}{}
+			})
+		})
+
 		list := ui.List(
 			model.rowsSig,
 			func(row VisibleRow) string { return row.Path },
@@ -116,11 +178,11 @@ func Panel(props PanelProps) ui.Element {
 			RowHeight(rowH).
 			Overscan(overscan).
 			Select(model.selectedSig).
-			SelectionColor(kit.Color(p.AccentOverlay)).
+			SelectionColor(kit.Color(p.Surface2)).
 			SelectionTextColor(kit.Color(p.TextMain)).
 			RowStyle(s.Of(
 				s.Radius(float32(r.ControlRadius)),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.Color(p.Surface1))),
 			)).
 			RowLabel(func(row VisibleRow) string { return row.Name }).
 			OnActivate(func(row VisibleRow) {
@@ -137,8 +199,8 @@ func Panel(props PanelProps) ui.Element {
 				s.Grow(1),
 				s.Width(s.Fill),
 				s.MinHeight(0),
-				s.Padding(gapS, gapS),
-				s.Background(kit.Color(p.Surface1)),
+				s.Padding(0, gapM, gapM, gapM),
+				s.Background(kit.Color(p.Raw.Background)),
 			)
 
 		list.Role(ui.RoleTree)
@@ -175,16 +237,15 @@ func renderTreeRow(
 	onOpen func(VisibleRow),
 ) {
 	p := t.Palette
-	indent := float32(row.Depth) * treeIndentDIP
-	iconColor := CategoryColor(p, row.Category)
+	indent := float32(row.Depth+1) * treeIndentDIP
 	svg, _ := IconSVG(row.Category, row.Expanded)
 
 	rowEl := ui.Row().Role(ui.RoleTreeItem).Style(
 		s.Width(s.Fill),
 		s.Height(rowH),
 		s.Align(s.Center),
-		s.Gap(gapS),
-		s.Padding(0, gapM, 0, gapS+indent),
+		s.Gap(gapS+2),
+		s.Padding(0, gapM, 0, gapM+indent),
 		s.Cursor(s.CursorPointer),
 	)
 
@@ -208,7 +269,7 @@ func renderTreeRow(
 				s.Width(chevronSizeDIP),
 				s.Height(chevronSizeDIP),
 				s.NoShrink(true),
-				s.TextColor(kit.Color(p.TextHint)),
+				s.TextColor(kit.Color(p.TextSub)),
 			)
 		} else {
 			ui.Box().Style(
@@ -222,12 +283,13 @@ func renderTreeRow(
 			s.Width(fileIconSizeDIP),
 			s.Height(fileIconSizeDIP),
 			s.NoShrink(true),
-			s.TextColor(kit.Color(iconColor)),
+			s.TextColor(kit.Color(p.TextSub)),
 		)
 
 		ui.Text(row.Name).Style(
 			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(p.TextMain)),
+			s.FontSize(t.UIFont.Size+1),
+			s.TextColor(kit.Color(p.TextSub)),
 			s.SingleLine(true),
 			s.Grow(1),
 			s.MinWidth(0),

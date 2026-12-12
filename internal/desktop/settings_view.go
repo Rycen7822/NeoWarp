@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -20,22 +21,27 @@ type settingsSection string
 
 const (
 	sectionAppearance  settingsSection = "appearance"
-	sectionTerminal    settingsSection = "terminal"
+	sectionCode        settingsSection = "code"
+	sectionFeatures    settingsSection = "features"
 	sectionKeybindings settingsSection = "keybindings"
 	sectionADE         settingsSection = "ade"
+	sectionPrivacy     settingsSection = "privacy"
 	sectionAbout       settingsSection = "about"
 )
 
 type settingsNavEntry struct {
-	id    settingsSection
-	label string
+	id         settingsSection
+	label      string
+	hasChevron bool
 }
 
 var settingsNavItems = []settingsNavEntry{
 	{id: sectionAppearance, label: "Appearance"},
-	{id: sectionTerminal, label: "Terminal"},
+	{id: sectionCode, label: "Code", hasChevron: true},
+	{id: sectionFeatures, label: "Features"},
 	{id: sectionKeybindings, label: "Keyboard shortcuts"},
 	{id: sectionADE, label: "ADE & Plugins"},
+	{id: sectionPrivacy, label: "Privacy"},
 	{id: sectionAbout, label: "About"},
 }
 
@@ -69,7 +75,7 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
 	rad := float32(r.ControlRadius)
-	iconSz := float32(r.IconGlyphSize) - 2
+	iconSz := float32(r.IconGlyphSize)
 
 	ui.Column().Role(ui.RoleRegion).Label("Settings").Style(
 		s.Width(s.Fill),
@@ -85,8 +91,6 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.BorderWidth(0, 0, sep, 0),
-			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			ui.Text(sh.tr.T(i18n.KeySettingsTitle)).Style(
 				kit.ApplyUIFont(tokens.UIFont),
@@ -100,31 +104,27 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 			s.Width(s.Fill),
 			s.MinHeight(0),
 		).Children(func() {
-			// Left navigation rail (220px).
+			// Rust 0.2.0 left navigation rail (248px with footer).
 			ui.Column().Style(
-				s.Width(220),
+				s.Width(248),
 				s.Height(s.Fill),
 				s.NoShrink(true),
-				s.Padding(12, 10),
+				s.Padding(12, 12),
 				s.Gap(4),
 				s.BorderWidth(0, sep, 0, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 				s.Background(kit.Color(p.Raw.Background)),
 			).Children(func() {
-				// Search box.
+				// Borderless Search input matching 05-settings-page-150dpi.png.
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Height(28),
+					s.Height(30),
 					s.Align(s.Center),
-					s.Gap(6),
+					s.Gap(8),
 					s.Padding(0, 8),
 					s.Margin(0, 0, 8, 0),
-					s.Radius(rad),
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(sep),
-					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
-					ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						icons.Render(icons.Search, iconSz)
 					})
 					ui.TextInput(sh.settingsSearch).
@@ -155,17 +155,17 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 							hoverBg := kit.Color(p.Surface1)
 							if active {
 								bg = kit.Color(p.Raw.Accent)
-								fg = kit.Color(p.AccentText)
+								fg = kit.Color(p.Raw.Background)
 								hoverBg = kit.Color(p.AccentHover)
 							}
 							ui.ButtonBase().Label(item.label).OnClick(func() {
 								sh.settingsSec.Set(sec)
 							}).Style(
 								s.Width(s.Fill),
-								s.Height(30),
-								s.Padding(0, 10),
+								s.Height(32),
+								s.Padding(0, 12),
 								s.Align(s.Center),
-								s.Justify(s.Start),
+								s.Justify(s.SpaceBetween),
 								s.Radius(rad),
 								s.Background(bg),
 								s.Hover(s.Background(hoverBg)),
@@ -176,6 +176,11 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 									s.TextColor(fg),
 									s.NoWrap(true),
 								)
+								if item.hasChevron {
+									ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
+										icons.Render(icons.ChevronDown, iconSz-4)
+									})
+								}
 							})
 						}
 						return struct{}{}
@@ -184,51 +189,69 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 
 				ui.Spacer()
 
-				ui.ButtonBase().Label("Close Settings").OnClick(sh.CloseSettings).Style(
+				// Rust 0.2.0 bottom footer button: "</> Open settings file".
+				ui.ButtonBase().Label("Open settings file").OnClick(func() {
+					sh.openSettingsFile()
+				}).Style(
 					s.Width(s.Fill),
-					s.Height(30),
+					s.Height(32),
 					s.Align(s.Center),
 					s.Justify(s.Center),
+					s.Gap(8),
 					s.Radius(rad),
 					s.BorderWidth(sep),
 					s.BorderColor(kit.Color(p.Outline)),
-					s.Background(kit.Color(p.Surface1)),
-					s.Hover(s.Background(kit.Color(p.Surface2))),
+					s.Background(s.Transparent),
+					s.Hover(s.Background(kit.Color(p.Surface1))),
 					s.Cursor(s.CursorPointer),
 				).Children(func() {
-					ui.Text("Back to Terminal").Style(
+					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+						icons.Render(icons.CodeFile, iconSz)
+					})
+					ui.Text("Open settings file").Style(
 						kit.ApplyUIFont(tokens.UIFont),
+						s.FontWeight(s.Semibold),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.NoWrap(true),
 					)
 				})
 			})
 
-			// Right scrollable settings content area.
+			// Right scrollable settings content area aligned with 05-settings-page.
 			ui.Column().Style(
 				s.Grow(1),
 				s.Height(s.Fill),
 				s.MinWidth(0),
 				s.Overflow(s.Scroll),
-				s.Padding(24, 40),
-				s.Gap(20),
+				s.Align(s.Center),
+				s.Padding(20, 48, 32, 48),
 			).Children(func() {
-				ui.Dynamic(func() {
-					sec := sh.settingsSec.Get()
-					ui.Untrack(func() struct{} {
-						switch sec {
-						case sectionTerminal:
-							sh.renderSettingsTerminalSection(tokens)
-						case sectionKeybindings:
-							sh.renderSettingsKeybindingsSection(tokens)
-						case sectionADE:
-							sh.renderSettingsADESection(tokens)
-						case sectionAbout:
-							sh.renderSettingsAboutSection(tokens)
-						default:
-							sh.renderSettingsAppearanceSection(tokens)
-						}
-						return struct{}{}
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.MaxWidth(760),
+					s.Gap(8),
+				).Children(func() {
+					ui.Dynamic(func() {
+						sec := sh.settingsSec.Get()
+						ui.Untrack(func() struct{} {
+							switch sec {
+							case sectionCode:
+								sh.renderSettingsCodeSection(tokens)
+							case sectionFeatures:
+								sh.renderSettingsFeaturesSection(tokens)
+							case sectionKeybindings:
+								sh.renderSettingsKeybindingsSection(tokens)
+							case sectionADE:
+								sh.renderSettingsADESection(tokens)
+							case sectionPrivacy:
+								sh.renderSettingsPrivacySection(tokens)
+							case sectionAbout:
+								sh.renderSettingsAboutSection(tokens)
+							default:
+								sh.renderSettingsAppearanceSection(tokens)
+							}
+							return struct{}{}
+						})
 					})
 				})
 			})
@@ -236,49 +259,163 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 	})
 }
 
+func (sh *Shell) openSettingsFile() {
+	if sh.wb == nil {
+		return
+	}
+	dir := strings.TrimSpace(sh.cfg.DataDir)
+	if dir == "" {
+		if resolved, err := config.ResolveDataDir(); err == nil {
+			dir = resolved
+		}
+	}
+	if dir == "" {
+		return
+	}
+	settingsPath := filepath.Join(dir, "settings.json")
+	if err := sh.OpenPreviewPath(context.Background(), settingsPath, dir); err == nil {
+		sh.CloseSettings()
+	}
+}
+
 func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.ControlRadius)
+
 	sh.mu.RLock()
 	curLocale := sh.settings.Locale
 	curThemeID := sh.resolvedTheme.ID()
+	curThemeName := sh.resolvedTheme.Name()
 	curUISize := sh.tokens.UIFont.Size
 	sh.mu.RUnlock()
 
+	langLabel := "English"
+	if curLocale == config.LocaleZhCN {
+		langLabel = "简体中文"
+	}
+
 	renderSettingsHeading(tokens, "Language")
 	renderSettingsRow(tokens, "Interface language", "Changes apply immediately.", func() {
-		sh.renderSettingsChoice(tokens, "English", curLocale == config.LocaleEN, func() {
-			sh.SetLocale(config.LocaleEN)
-		})
-		sh.renderSettingsChoice(tokens, "简体中文", curLocale == config.LocaleZhCN, func() {
-			sh.SetLocale(config.LocaleZhCN)
+		renderSettingsDropdown(tokens, "Interface language selector", langLabel, func() {
+			if curLocale == config.LocaleEN {
+				sh.SetLocale(config.LocaleZhCN)
+			} else {
+				sh.SetLocale(config.LocaleEN)
+			}
 		})
 	})
+	renderSettingsDivider(tokens)
 
 	renderSettingsHeading(tokens, "Themes")
-	renderSettingsRow(tokens, "Current theme", "Bundled NeoWarp color schemes.", func() {
-		sh.renderSettingsChoice(tokens, "Windows Terminal Campbell", curThemeID == theme.CampbellThemeID, func() {
-			_ = sh.SetTheme(config.ThemeRef{ID: theme.CampbellThemeID})
-		})
-		sh.renderSettingsChoice(tokens, "Dark", curThemeID == theme.DarkThemeID, func() {
-			_ = sh.SetTheme(config.ThemeRef{ID: theme.DarkThemeID})
-		})
-		sh.renderSettingsChoice(tokens, "Light", curThemeID == theme.LightThemeID, func() {
-			_ = sh.SetTheme(config.ThemeRef{ID: theme.LightThemeID})
-		})
+	renderSettingsRow(tokens, "Sync with OS", "Automatically switch between light and dark themes when your system does.", func() {
+		renderSettingsToggle(tokens, "Sync with OS", false, nil)
 	})
 
-	renderSettingsHeading(tokens, "Interface Typography")
+	// Rust 0.2.0 full-width Current theme card with mini terminal preview swatch.
+	ui.ButtonBase().Label("Cycle theme").OnClick(func() {
+		sh.cycleBundledTheme(curThemeID)
+	}).Style(
+		s.Width(s.Fill),
+		s.Padding(12, 16),
+		s.Margin(4, 0, 12, 0),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+		s.Gap(24),
+		s.Radius(float32(r.PanelRadius)),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Cursor(s.CursorPointer),
+	).Children(func() {
+		ui.Text("Current theme").Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.NoWrap(true),
+		)
+
+		// Mini terminal preview tile.
+		ui.Column().Style(
+			s.Width(132),
+			s.Height(62),
+			s.Padding(6, 8),
+			s.Gap(2),
+			s.Radius(rad),
+			s.Background(kit.Color(p.Raw.Background)),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.NoShrink(true),
+		).Children(func() {
+			ui.Text("ls").Style(
+				kit.ApplyTerminalFont(tokens.TerminalFont),
+				s.FontSize(8),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.NoWrap(true),
+			)
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text("dir").Style(
+					kit.ApplyTerminalFont(tokens.TerminalFont),
+					s.FontSize(8),
+					s.TextColor(kit.Color(p.Raw.Accent)),
+					s.NoWrap(true),
+				)
+				ui.Text("executable").Style(
+					kit.ApplyTerminalFont(tokens.TerminalFont),
+					s.FontSize(8),
+					s.TextColor(kit.Color(p.Raw.ANSI.Normal.Red)),
+					s.NoWrap(true),
+				)
+				ui.Text("file").Style(
+					kit.ApplyTerminalFont(tokens.TerminalFont),
+					s.FontSize(8),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.NoWrap(true),
+				)
+			})
+			ui.Spacer()
+			ui.Box().Style(
+				s.Width(2),
+				s.Height(8),
+				s.Background(kit.Color(p.Raw.Accent)),
+			)
+		})
+
+		ui.Text(curThemeName).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.NoWrap(true),
+		)
+	})
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, "Window")
+	renderSettingsRow(tokens, "Confirm before closing", "", func() {
+		renderSettingsToggle(tokens, "Confirm before closing", false, nil)
+	})
+	renderSettingsRow(tokens, "Open new windows with custom size", "", func() {
+		renderSettingsToggle(tokens, "Open new windows with custom size", false, nil)
+	})
+	renderSettingsRow(tokens, "Window Opacity: 100", "", func() {
+		renderSettingsSlider(tokens, 1.0)
+	})
+	renderSettingsRow(tokens, "Window backdrop", "Backdrop is not visible at opacity 100%", func() {
+		renderSettingsDropdown(tokens, "Window backdrop selector", "No material", nil)
+	})
 	renderSettingsRow(
 		tokens,
-		"UI font size",
-		fmt.Sprintf("Current: %.0f px (independent of terminal font).", curUISize),
+		"Zoom",
+		"Adjusts the default zoom level across all windows",
 		func() {
 			sh.renderSettingsChoice(tokens, "−", false, func() {
 				sh.adjustUIFontSize(-1)
 			})
 			kit.TabularText(
-				fmt.Sprintf("%.0fpx", curUISize),
+				fmt.Sprintf("%.0f%%", (curUISize/config.DefaultUIFontSize)*100),
 				kit.ApplyUIFont(tokens.UIFont),
-				s.TextColor(kit.Color(tokens.Palette.TextMain)),
+				s.TextColor(kit.Color(p.TextMain)),
 			)
 			sh.renderSettingsChoice(tokens, "+", false, func() {
 				sh.adjustUIFontSize(1)
@@ -287,13 +424,25 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 	)
 }
 
-func (sh *Shell) renderSettingsTerminalSection(tokens kit.Tokens) {
+func (sh *Shell) cycleBundledTheme(currentID string) {
+	switch currentID {
+	case theme.CampbellThemeID:
+		_ = sh.SetTheme(config.ThemeRef{ID: theme.DarkThemeID})
+	case theme.DarkThemeID:
+		_ = sh.SetTheme(config.ThemeRef{ID: theme.LightThemeID})
+	default:
+		_ = sh.SetTheme(config.ThemeRef{ID: theme.CampbellThemeID})
+	}
+}
+
+func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 	sh.mu.RLock()
 	tf := sh.tokens.TerminalFont
+	uf := sh.tokens.UIFont
 	sh.mu.RUnlock()
 
-	renderSettingsHeading(tokens, "Terminal Font")
-	renderSettingsRow(tokens, "Monospace family", "Bundled Hack typeface is registered at startup.", func() {
+	renderSettingsHeading(tokens, "Terminal & Code Font")
+	renderSettingsRow(tokens, "Monospace family", "Bundled MIT Hack font is registered at startup.", func() {
 		for _, fam := range []string{"Hack", "Cascadia Mono", "Consolas"} {
 			family := fam
 			sh.renderSettingsChoice(tokens, family, strings.EqualFold(tf.Family, family), func() {
@@ -304,7 +453,7 @@ func (sh *Shell) renderSettingsTerminalSection(tokens kit.Tokens) {
 	renderSettingsRow(
 		tokens,
 		"Terminal font size",
-		fmt.Sprintf("Current: %.0f px (applied to new terminals).", tf.Size),
+		fmt.Sprintf("Current: %.0f px (applied to new terminals and code previews).", tf.Size),
 		func() {
 			sh.renderSettingsChoice(tokens, "−", false, func() {
 				sh.adjustTerminalFontSize(-1)
@@ -319,8 +468,28 @@ func (sh *Shell) renderSettingsTerminalSection(tokens kit.Tokens) {
 			})
 		},
 	)
+	renderSettingsRow(
+		tokens,
+		"UI font size",
+		fmt.Sprintf("Current: %.0f px (independent of terminal font).", uf.Size),
+		func() {
+			sh.renderSettingsChoice(tokens, "−", false, func() {
+				sh.adjustUIFontSize(-1)
+			})
+			kit.TabularText(
+				fmt.Sprintf("%.0fpx", uf.Size),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(tokens.Palette.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() {
+				sh.adjustUIFontSize(1)
+			})
+		},
+	)
+}
 
-	renderSettingsHeading(tokens, "Resources")
+func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
+	renderSettingsHeading(tokens, "Terminal & Resources")
 	renderSettingsRow(
 		tokens,
 		"Scrollback budget",
@@ -333,6 +502,14 @@ func (sh *Shell) renderSettingsTerminalSection(tokens kit.Tokens) {
 				Tone:    kit.BadgeMuted,
 				Tabular: true,
 			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		"Shell integration",
+		"Emits OSC 7 working directory and OSC 133 prompt markers.",
+		func() {
+			renderSettingsToggle(tokens, "Shell integration", true, nil)
 		},
 	)
 }
@@ -361,7 +538,6 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.MaxWidth(640),
 		s.Radius(rad),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -430,6 +606,26 @@ func (sh *Shell) renderSettingsADESection(tokens kit.Tokens) {
 	})
 }
 
+func (sh *Shell) renderSettingsPrivacySection(tokens kit.Tokens) {
+	renderSettingsHeading(tokens, "Privacy & Governance")
+	renderSettingsRow(
+		tokens,
+		"Local-only telemetry",
+		"NeoWarp ADE never uploads telemetry or shell history; crash reports stay local.",
+		func() {
+			renderSettingsToggle(tokens, "Local-only telemetry", true, nil)
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		"Secret redaction",
+		"Streaming & structured credential redaction enabled for logs and artifacts.",
+		func() {
+			renderSettingsToggle(tokens, "Secret redaction", true, nil)
+		},
+	)
+}
+
 func (sh *Shell) renderSettingsAboutSection(tokens kit.Tokens) {
 	renderSettingsHeading(tokens, "About NeoWarp ADE")
 	renderSettingsRow(tokens, "Version", sh.cfg.AppVersion, func() {
@@ -444,30 +640,34 @@ func (sh *Shell) renderSettingsAboutSection(tokens kit.Tokens) {
 func renderSettingsHeading(tokens kit.Tokens, title string) {
 	ui.Text(title).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(tokens.UIFont.Size+3),
+		s.FontSize(tokens.UIFont.Size+4),
 		s.FontWeight(s.Semibold),
 		s.TextColor(kit.Color(tokens.Palette.TextMain)),
-		s.Margin(4, 0, 0, 0),
+		s.Margin(8, 0, 6, 0),
 		s.NoWrap(true),
+	)
+}
+
+func renderSettingsDivider(tokens kit.Tokens) {
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(float32(tokens.Ruler.PanelSeparatorWidth)),
+		s.Margin(10, 0),
+		s.Background(kit.Color(tokens.Palette.Outline)),
 	)
 }
 
 func renderSettingsRow(tokens kit.Tokens, title, subtitle string, control func()) {
 	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
 
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.MaxWidth(680),
-		s.Padding(12, 0),
+		s.Padding(8, 0),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Gap(16),
-		s.BorderWidth(0, 0, sep, 0),
-		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			ui.Text(title).Style(
 				kit.ApplyUIFont(tokens.UIFont),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -487,6 +687,95 @@ func renderSettingsRow(tokens kit.Tokens, title, subtitle string, control func()
 	})
 }
 
+func renderSettingsDropdown(tokens kit.Tokens, label, value string, onClick func()) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.ControlRadius)
+
+	btn := ui.ButtonBase().Label(label).Style(
+		s.Width(196),
+		s.Height(32),
+		s.Padding(0, 10),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Radius(rad),
+		s.Background(kit.Color(p.Raw.Background)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+	)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		ui.Text(value).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.NoWrap(true),
+		)
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.ChevronDown, float32(r.IconGlyphSize)-4)
+		})
+	})
+}
+
+func renderSettingsToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
+	p := tokens.Palette
+	trackBg := kit.Color(p.TextSub)
+	justify := s.Start
+	if on {
+		trackBg = kit.Color(p.Raw.Accent)
+		justify = s.End
+	}
+	btn := ui.ButtonBase().Label(label).Style(
+		s.Width(38),
+		s.Height(20),
+		s.Padding(2),
+		s.Align(s.Center),
+		s.Justify(justify),
+		s.Radius(10),
+		s.Background(trackBg),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+	)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		ui.Box().Style(
+			s.Size(16),
+			s.Radius(8),
+			s.Background(kit.Color(p.Raw.Foreground)),
+		)
+	})
+}
+
+func renderSettingsSlider(tokens kit.Tokens, frac float32) {
+	p := tokens.Palette
+	ui.Row().Style(
+		s.Width(160),
+		s.Height(20),
+		s.Align(s.Center),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Box().Style(
+			s.Grow(1),
+			s.Height(3),
+			s.Radius(2),
+			s.Background(kit.Color(p.TextSub)),
+		)
+		_ = frac
+		ui.Box().Style(
+			s.Size(14),
+			s.Radius(7),
+			s.Background(kit.Color(p.Raw.Foreground)),
+		)
+	})
+}
+
 func (sh *Shell) renderSettingsChoice(tokens kit.Tokens, label string, selected bool, onClick func()) {
 	p := tokens.Palette
 	r := tokens.Ruler
@@ -497,7 +786,7 @@ func (sh *Shell) renderSettingsChoice(tokens kit.Tokens, label string, selected 
 	border := kit.Color(p.Outline)
 	fg := kit.Color(p.TextSub)
 	if selected {
-		bg = kit.Color(p.AccentOverlay)
+		bg = kit.Color(p.Surface2)
 		border = kit.Color(p.Raw.Accent)
 		fg = kit.Color(p.TextMain)
 	}
@@ -549,8 +838,8 @@ func (sh *Shell) adjustTerminalFontSize(delta float32) {
 	sh.settings.TerminalFont.Size = kit.NormalizeTerminalFont(config.FontSpec{
 		Family:     sh.tokens.TerminalFont.Family,
 		Size:       sh.tokens.TerminalFont.Size + delta,
-		Weight:     sh.settings.TerminalFont.Weight,
-		LineHeight: sh.settings.TerminalFont.LineHeight,
+		Weight:     sh.tokens.TerminalFont.Weight,
+		LineHeight: sh.tokens.TerminalFont.LineHeight,
 	}).Size
 	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
 	sh.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -769,49 +770,67 @@ func Panel(props PanelProps) ui.Element {
 	)
 
 	root.Children(func() {
-		kit.PanelHeader(kit.PanelHeaderProps{
-			Tokens:       t,
-			PathFunc:     func() string { return st.pathSig.Get() },
-			PathMaxRunes: pathMax,
-			Label:        title + " header",
-			Leading: func() {
-				fileSVG, _ := icons.Lookup(icons.FileCode)
-				ui.Icon(fileSVG).Style(
-					s.Width(glyphSize),
-					s.Height(glyphSize),
-					s.NoShrink(true),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			},
-			Actions: func() {
+		// Rust 0.2.0 3-column Code Preview header: [- +]  centered filename  [wrap copy close]
+		ui.Row().Role(ui.RoleBanner).Label(title+" header").Style(
+			s.Width(s.Fill),
+			s.Height(float32(r.PanelHeaderHeight)),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(gapM),
+			s.Padding(0, gapM),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			// Left slot: compact zoom out / zoom in icon buttons (balanced width to keep title centered).
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.MinWidth(76), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
-					renderCompactButton(t, btnSize, "Zoom out", "-", false, func() {
+					renderIconAction(t, btnSize, glyphSize-2, "Zoom out", icons.Minus, false, func() {
 						st.ZoomOut()
 					})
-					ui.ButtonBase().Label("Reset zoom").OnClick(func() {
-						st.ResetZoom()
-					}).Style(
-						s.Height(btnSize),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.NoShrink(true),
-					).Children(func() {
-						kit.Badge(kit.BadgeProps{
-							Tokens:   t,
-							TextFunc: func() string { return fmt.Sprintf("%d%%", int(math.Round(float64(st.zoomSig.Get()*100)))) },
-							Tone:     kit.BadgeMuted,
-							Tabular:  true,
-							Label:    "Preview zoom scale",
-						})
-					})
-					renderCompactButton(t, btnSize, "Zoom in", "+", false, func() {
+					renderIconAction(t, btnSize, glyphSize-2, "Zoom in", icons.Plus, false, func() {
 						st.ZoomIn()
 					})
-					renderToggleChip(t, btnSize, "Toggle word wrap", "Wrap", func() bool {
-						return st.wrapSig.Get()
-					}, func() {
-						st.ToggleWordWrap()
+				})
+			})
+
+			// Center slot: clean centered file basename.
+			ui.Row().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Overflow(s.ClipX),
+			).Children(func() {
+				ui.Text(func() string {
+					raw := strings.TrimSpace(st.pathSig.Get())
+					if raw == "" {
+						return title
+					}
+					base := filepath.Base(raw)
+					if base != "" && base != "." && base != string(filepath.Separator) {
+						return base
+					}
+					return kit.ElidePathStart(raw, pathMax)
+				}).TruncateStart().Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+					s.MinWidth(0),
+				)
+			})
+
+			// Right slot: wrap icon, copy path icon, close icon.
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
+					ui.Dynamic(func() {
+						wrapped := st.wrapSig.Get()
+						ui.Untrack(func() struct{} {
+							renderIconAction(t, btnSize, glyphSize-1, "Toggle word wrap", icons.WordWrap, wrapped, func() {
+								st.ToggleWordWrap()
+							})
+							return struct{}{}
+						})
 					})
 				})
 
@@ -823,7 +842,7 @@ func Panel(props PanelProps) ui.Element {
 						Tabular:  true,
 						Label:    "Image metadata",
 					})
-					renderIconAction(t, btnSize, glyphSize, "Open externally", icons.ExternalLink, func() {
+					renderIconAction(t, btnSize, glyphSize-1, "Open externally", icons.ExternalLink, false, func() {
 						st.mu.Lock()
 						link := st.currentLink
 						st.mu.Unlock()
@@ -833,13 +852,13 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
-				renderIconAction(t, btnSize, glyphSize, "Copy path", icons.Copy, func() {
+				renderIconAction(t, btnSize, glyphSize-1, "Copy path", icons.Copy, false, func() {
 					_, _ = st.CopyPath()
 				})
-				renderIconAction(t, btnSize, glyphSize, "Close preview", icons.Close, func() {
+				renderIconAction(t, btnSize, glyphSize-2, "Close preview", icons.Close, false, func() {
 					st.ClosePreview()
 				})
-			},
+			})
 		})
 
 		ui.Column().Style(
@@ -998,19 +1017,23 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 	})
 }
 
-func renderCompactButton(
+func renderIconAction(
 	t kit.Tokens,
-	btnSize float32,
-	label, glyph string,
+	btnSize, glyphSize float32,
+	label, iconName string,
 	active bool,
 	onClick func(),
 ) {
 	p := t.Palette
 	r := t.Ruler
+	svg, _ := icons.Lookup(iconName)
 	bg := s.Transparent
+	fg := p.TextSub
 	if active {
-		bg = kit.Color(p.AccentOverlay)
+		bg = kit.Color(p.Surface2)
+		fg = p.TextMain
 	}
+
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
 		s.Width(btnSize),
 		s.Height(btnSize),
@@ -1019,83 +1042,14 @@ func renderCompactButton(
 		s.Radius(float32(r.ControlRadius)),
 		s.Background(bg),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.ButtonHover))),
-		s.Pressed(s.Background(kit.Color(p.ButtonActive))),
-		s.NoShrink(true),
-	).Children(func() {
-		ui.Text(glyph).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.NoWrap(true),
-		)
-	})
-}
-
-func renderToggleChip(
-	t kit.Tokens,
-	btnSize float32,
-	label, text string,
-	activeFn func() bool,
-	onClick func(),
-) {
-	p := t.Palette
-	r := t.Ruler
-	padH := float32(r.PanelRadius)
-
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(s.Dynamic(func() s.Attr {
-		bg := kit.Color(p.Surface2)
-		border := kit.Color(p.Outline)
-		if activeFn() {
-			bg = kit.Color(p.AccentOverlay)
-			border = kit.Color(p.Raw.Accent)
-		}
-		return s.Of(
-			s.Height(btnSize),
-			s.Padding(0, padH),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(border),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.ButtonHover))),
-			s.NoShrink(true),
-		)
-	})).Children(func() {
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.NoWrap(true),
-		)
-	})
-}
-
-func renderIconAction(
-	t kit.Tokens,
-	btnSize, glyphSize float32,
-	label, iconName string,
-	onClick func(),
-) {
-	p := t.Palette
-	r := t.Ruler
-	svg, _ := icons.Lookup(iconName)
-
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Width(btnSize),
-		s.Height(btnSize),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(float32(r.ControlRadius)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.ButtonHover))),
-		s.Pressed(s.Background(kit.Color(p.ButtonActive))),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Pressed(s.Background(kit.Color(p.Surface3))),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Icon(svg).Style(
 			s.Width(glyphSize),
 			s.Height(glyphSize),
-			s.TextColor(kit.Color(p.TextSub)),
+			s.TextColor(kit.Color(fg)),
 		)
 	})
 }

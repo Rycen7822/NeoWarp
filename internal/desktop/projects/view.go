@@ -124,7 +124,7 @@ func Panel(props Props) {
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.Color(p.Raw.Background)),
 		s.Overflow(s.Clip),
 	).Children(func() {
 		if !props.HideHeader {
@@ -134,59 +134,60 @@ func Panel(props Props) {
 				Label:  headerLabel,
 				Leading: func() {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
-						icons.Render(icons.Project, iconSz)
+						icons.Render(icons.Folder, iconSz)
 					})
-				},
-				Actions: func() {
-					renderHeaderToggleButton(t, historyLabel, state.ShowHistory, func() {
-						next := state.ToggleShowHistory()
-						if props.OnToggleHistory != nil {
-							props.OnToggleHistory(next)
-						}
-					}, func() {
-						renderLocalIcon("history", smallIconSz)
-					})
-					if props.OnNewSession != nil {
-						renderHeaderActionButton(t, newLabel, props.OnNewSession, func() {
-							icons.Render(icons.Plus, smallIconSz)
-						})
-					}
 				},
 			})
 		}
 
-		// Compact filter status strip showing active filter mode and hidden 72h count.
+		// Rust 0.2.0 "Recent projects" subheader with inline History & '+' icon buttons.
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
-			s.Padding(gapSm, gapMd),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.Outline)),
+			s.Padding(gapMd, gapMd+2, gapSm, gapMd+2),
 		).Children(func() {
-			ui.Text(func() string {
-				if state.ShowHistory.Get() {
-					return "All sessions"
-				}
-				return "Recent (72h)"
-			}).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactTextSize(t)),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.SingleLine(true),
-			)
-			kit.TabularText(func() string {
-				hidden := state.HiddenCount()
-				if hidden == 0 || state.ShowHistory.Get() {
-					return ""
-				}
-				return fmt.Sprintf("%d hidden", hidden)
-			},
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactTextSize(t)),
-				s.TextColor(kit.Color(p.TextHint)),
-			)
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+				ui.Text(func() string {
+					if state.ShowHistory.Get() {
+						return "All projects"
+					}
+					return "Recent projects"
+				}).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+				)
+				kit.TabularText(func() string {
+					hidden := state.HiddenCount()
+					if hidden == 0 || state.ShowHistory.Get() {
+						return ""
+					}
+					return fmt.Sprintf("%d hidden", hidden)
+				},
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(compactTextSize(t)),
+					s.TextColor(kit.Color(p.TextHint)),
+				)
+			})
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+				renderHeaderToggleButton(t, historyLabel, state.ShowHistory, func() {
+					next := state.ToggleShowHistory()
+					if props.OnToggleHistory != nil {
+						props.OnToggleHistory(next)
+					}
+				}, func() {
+					icons.Render(icons.History, iconSz-1)
+				})
+				renderHeaderActionButton(t, newLabel, func() {
+					if props.OnNewSession != nil {
+						props.OnNewSession()
+					}
+				}, func() {
+					icons.Render(icons.Plus, iconSz-1)
+				})
+			})
 		})
 
 		// Error banner for unconfirmed identity / resume errors (never silently falls back).
@@ -265,11 +266,11 @@ func renderProjectRow(
 	r := t.Ruler
 	p := t.Palette
 	gapSm := float32(r.ControlRadius)
-	rowHeight := float32(r.PanelHeaderHeight)
+	rowHeight := float32(36)
 
-	tone := kit.BadgeMuted
+	displayTitle := row.Title
 	if !row.Host.IsLocal() {
-		tone = kit.BadgeAccent
+		displayTitle = row.Title + " \u00b7 " + row.Host.Distro
 	}
 	pinLabel := "Pin project " + row.Title
 	if row.Pinned {
@@ -281,11 +282,10 @@ func renderProjectRow(
 		s.Height(rowHeight),
 		s.Align(s.Center),
 		s.Gap(gapSm),
-		s.Padding(0, gapSm),
-		s.Radius(float32(r.ControlRadius)),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Padding(0, gapSm+2),
+		s.Radius(float32(r.PanelRadius)),
+		s.Hover(s.Background(kit.Color(p.Surface1))),
 	).Children(func() {
-		// Expand/collapse + title click target.
 		ui.Row().
 			Focusable().
 			Role(ui.RoleButton).
@@ -295,7 +295,7 @@ func renderProjectRow(
 				s.MinWidth(0),
 				s.Height(s.Fill),
 				s.Align(s.Center),
-				s.Gap(gapSm),
+				s.Gap(6),
 				s.Cursor(s.CursorPointer),
 				s.Overflow(s.ClipX),
 			).
@@ -303,39 +303,34 @@ func renderProjectRow(
 				state.ToggleCollapsed(row.ProjectID)
 			}).
 			Children(func() {
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 					if row.Collapsed {
 						icons.Render(icons.ChevronRight, smallIconSz)
 					} else {
 						icons.Render(icons.ChevronDown, smallIconSz)
 					}
 				})
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
-					if row.Collapsed {
-						icons.Render(icons.Folder, iconSz)
-					} else {
-						icons.Render(icons.FolderOpen, iconSz)
-					}
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Folder, iconSz)
 				})
-				ui.Text(row.Title).Style(
+				ui.Text(displayTitle).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
+					s.FontSize(t.UIFont.Size+1),
+					s.FontWeight(s.Bold),
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
-					s.Grow(1),
 					s.MinWidth(0),
 				)
-				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   HostBadgeText(row.Host),
-					Tone:   tone,
-					Label:  "Host " + HostBadgeText(row.Host),
-				})
+				if row.Pinned {
+					ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
+						renderLocalIcon("pin", smallIconSz-1)
+					})
+				}
 				kit.TabularText(
 					strconv.Itoa(row.SessionCount),
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(compactTextSize(t)),
-					s.TextColor(kit.Color(p.TextHint)),
+					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
 
@@ -409,33 +404,41 @@ func renderSessionRow(
 				ui.Column().Style(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.Gap(gapSm/2),
+					s.Gap(3),
 				).Children(func() {
-					ui.Text(row.Title).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.SingleLine(true),
-					)
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(6),
+					).Children(func() {
+						ui.Text(row.Title).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(t.UIFont.Size+1),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.SingleLine(true),
+							s.MinWidth(0),
+						)
+						if row.Pinned {
+							ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
+								renderLocalIcon("pin", smallIconSz-1)
+							})
+						}
+					})
 					ui.Row().Style(
 						s.Width(s.Fill),
 						s.Align(s.Center),
 						s.Gap(gapMd),
 					).Children(func() {
-						subColor := p.TextSub
-						if row.NeedsSessionID {
-							subColor = p.StatusWarning
-						}
 						ui.Text(row.Subtitle).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(compactTextSize(t)),
-							s.TextColor(kit.Color(subColor)),
+							s.TextColor(kit.Color(p.TextSub)),
 							s.SingleLine(true),
 							s.Grow(1),
 							s.MinWidth(0),
 						)
 						if row.RelativeAge != "" {
-							ageColor := p.TextHint
+							ageColor := p.TextSub
 							if row.Running {
 								ageColor = p.StatusGreen
 							}
@@ -462,13 +465,9 @@ func renderSessionRow(
 func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, onClick func()) {
 	r := t.Ruler
 	p := t.Palette
-	bg := s.Transparent
 	fg := p.TextHint
-	border := s.Transparent
 	if pinned {
-		bg = kit.Color(p.AccentOverlay)
-		fg = p.TextMain
-		border = kit.Color(p.Raw.Accent)
+		fg = p.TextSub
 	}
 	ui.Row().
 		Focusable().
@@ -481,12 +480,10 @@ func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, on
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(border),
+			s.Background(s.Transparent),
 			s.TextColor(kit.Color(fg)),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
+			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
 			s.NoShrink(true),
 		).
 		OnClick(onClick).
@@ -511,11 +508,9 @@ func renderHeaderToggleButton(
 		Checked(active.Get).
 		Style(s.Dynamic(func() s.Attr {
 			bg := s.Transparent
-			border := kit.Color(p.Outline)
 			fg := p.TextSub
 			if active.Get() {
-				bg = kit.Color(p.AccentOverlay)
-				border = kit.Color(p.Raw.Accent)
+				bg = kit.Color(p.Surface2)
 				fg = p.TextMain
 			}
 			return s.Of(
@@ -525,8 +520,6 @@ func renderHeaderToggleButton(
 				s.Justify(s.Center),
 				s.Radius(float32(r.ControlRadius)),
 				s.Background(bg),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(border),
 				s.TextColor(kit.Color(fg)),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(kit.Color(p.Surface2))),
@@ -551,8 +544,6 @@ func renderHeaderActionButton(t kit.Tokens, label string, onClick func(), render
 			s.Justify(s.Center),
 			s.Radius(float32(r.ControlRadius)),
 			s.Background(s.Transparent),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.Surface2))),
@@ -565,9 +556,6 @@ func renderHeaderActionButton(t kit.Tokens, label string, onClick func(), render
 func providerIconColor(p theme.DerivedPalette, row Row) theme.RGBA {
 	if row.Running {
 		return p.StatusGreen
-	}
-	if row.NeedsSessionID {
-		return p.StatusWarning
 	}
 	return p.TextSub
 }

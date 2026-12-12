@@ -71,7 +71,9 @@ func Toolbelt(props Props) {
 
 	uiTheme := theme.ToUIThemeWithRuler(p, r)
 	editorTheme := theme.ToEditorTheme(p, uiTheme)
+	editorTheme.Background = kit.Color(p.Surface1)
 	uiFont := kit.NormalizeUIFont(t.UIFont)
+	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
 
 	if state.Editor == nil {
 		state.Editor = &editor.State{
@@ -91,9 +93,9 @@ func Toolbelt(props Props) {
 	state.Editor.Theme = editorTheme
 	state.Editor.Placeholder = placeholder
 	state.Editor.Font = editor.Font{
-		Family: uiFont.Family,
-		Size:   uiFont.Size,
-		Weight: uiFont.Weight,
+		Family: termFont.Family,
+		Size:   max(termFont.Size-1, uiFont.Size),
+		Weight: termFont.Weight,
 	}
 	state.Editor.OnInput = func(ev editor.InputEvent) bool {
 		if ev.Kind != editor.InputKeyDown {
@@ -125,10 +127,9 @@ func Toolbelt(props Props) {
 		})
 	}
 
-	gapSm := float32(r.ControlRadius)
 	gapMd := float32(r.PanelRadius)
-	smallIconSz := max(float32(r.IconGlyphSize)-float32(r.ControlRadius), float32(r.PanelRadius)+float32(r.ControlRadius))
-	editorHeight := float32(r.PanelHeaderHeight) * 3
+	smallIconSz := float32(r.IconGlyphSize) - 2
+	editorHeight := float32(84)
 
 	ui.Show(func() bool { return state.Agent.Get().Active }, func() {
 		ui.Column().
@@ -142,101 +143,29 @@ func Toolbelt(props Props) {
 				s.BorderColor(kit.Color(p.Outline)),
 			).
 			Children(func() {
-				// On-demand multiline native ui/editor drawer (mounted only when open).
+				// Rust 0.2.0 seamless inline multiline Rich Input draft above toolbelt bar.
 				ui.Show(state.RichInputOpen, func() {
-					ui.Column().
+					ui.Box().
 						Role(ui.RoleRegion).
 						Label("Rich Input drawer").
 						Style(
 							s.Width(s.Fill),
+							s.Height(editorHeight),
 							s.NoShrink(true),
-							s.Gap(gapSm),
-							s.Padding(gapMd),
-							s.Background(kit.Color(p.Surface2)),
-							s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-							s.BorderColor(kit.Color(p.Outline)),
+							s.Padding(10, 10, 4, 10),
+							s.Background(kit.Color(p.Surface1)),
+							s.Overflow(s.Clip),
 						).
 						Children(func() {
-							// Drawer header row.
-							ui.Row().Style(
+							edView := editor.View(state.Editor).Style(
 								s.Width(s.Fill),
-								s.Align(s.Center),
-								s.Justify(s.SpaceBetween),
-								s.Gap(gapMd),
-							).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(gapSm)).Children(func() {
-									ui.Text(richLabel).Style(
-										kit.ApplyUIFont(t.UIFont),
-										s.FontWeight(s.Semibold),
-										s.TextColor(kit.Color(p.TextMain)),
-										s.SingleLine(true),
-									)
-									ui.Text(func() string {
-										return "for " + state.Agent.Get().DisplayName()
-									}).Style(
-										kit.ApplyUIFont(t.UIFont),
-										s.FontSize(compactFont(t)),
-										s.TextColor(kit.Color(p.TextSub)),
-										s.SingleLine(true),
-									)
-								})
-								renderGhostButton(t, closeLabel, func() {
-									state.CloseRichInput()
-									if props.OnFocusTerminal != nil {
-										props.OnFocusTerminal()
-									}
-								}, func() {
-									icons.Render(icons.Close, smallIconSz)
-								})
-							})
-
-							// Native multiline ui/editor draft surface.
-							edBox := ui.Box().Style(
-								s.Width(s.Fill),
-								s.Height(editorHeight),
-								s.Radius(float32(r.ControlRadius)),
-								s.Background(kit.Color(p.Raw.Background)),
-								s.BorderWidth(float32(r.PanelSeparatorWidth)),
-								s.BorderColor(kit.Color(p.Outline)),
-								s.Overflow(s.Clip),
+								s.Height(s.Fill),
 							)
-							edBox.Children(func() {
-								edView := editor.View(state.Editor).Style(
-									s.Width(s.Fill),
-									s.Height(s.Fill),
-									s.Padding(gapSm),
-								)
-								edView.Focus()
-							})
-
-							// Drawer footer: hint on left, Clear + Send on right.
-							ui.Row().Style(
-								s.Width(s.Fill),
-								s.Align(s.Center),
-								s.Justify(s.SpaceBetween),
-								s.Gap(gapMd),
-							).Children(func() {
-								ui.Text("Enter: newline  ·  Ctrl+Enter: send").Style(
-									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(compactFont(t)),
-									s.TextColor(kit.Color(p.TextHint)),
-									s.SingleLine(true),
-								)
-								ui.Row().Style(s.Align(s.Center), s.Gap(gapSm)).Children(func() {
-									renderActionButton(t, clearLabel, false, func() {
-										state.ClearDraft()
-									}, nil)
-									renderActionButton(t, sendLabel, true, func() {
-										state.SendDraft(props.OnSend)
-									}, func() {
-										kit.ShortcutBadge(t, "Ctrl+Enter")
-									})
-								})
-							})
+							edView.Focus()
 						})
 				})
 
-				// Compact 34px bottom Toolbelt strip: Agent badge + Rich Input toggle + Git status bar.
+				// Rust 0.2.0 compact 34px toolbelt strip: provider icon + muted bordered chips + git chip.
 				ui.Row().
 					Role(ui.RoleToolbar).
 					Label("Toolbelt status bar").
@@ -247,30 +176,50 @@ func Toolbelt(props Props) {
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
 						s.Gap(gapMd),
-						s.Padding(0, gapMd),
+						s.Padding(0, 16),
 						s.Background(kit.Color(p.Surface1)),
 					).
 					Children(func() {
-						// Left slot: detected CLI Agent badge + Rich Input (Ctrl+G) toggle.
-						ui.Row().Style(s.Align(s.Center), s.Gap(gapMd), s.NoShrink(true)).Children(func() {
-							kit.Badge(kit.BadgeProps{
-								Tokens: t,
-								TextFunc: func() string {
-									return state.Agent.Get().DisplayName()
-								},
-								Tone:  kit.BadgeAccent,
-								Label: "Active CLI agent",
-								RenderIcon: func() {
-									icons.Render(icons.Agent, smallIconSz)
-								},
+						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+							ui.Dynamic(func() {
+								agentName := state.Agent.Get().DisplayName()
+								ui.Untrack(func() struct{} {
+									ui.Box().Label(agentName).Tooltip(agentName).Style(
+										s.TextColor(kit.Color(p.TextSub)),
+										s.NoShrink(true),
+									).Children(func() {
+										icons.Render(icons.Agent, float32(r.IconGlyphSize))
+									})
+									return struct{}{}
+								})
 							})
 
-							renderRichInputToggle(t, richLabel, state.RichInputOpen, func() {
-								state.ToggleRichInput()
+							ui.Dynamic(func() {
+								open := state.RichInputOpen.Get()
+								ui.Untrack(func() struct{} {
+									btnLabel := richLabel
+									if open {
+										btnLabel = closeLabel
+									}
+									renderRichInputChip(t, btnLabel, smallIconSz, func() {
+										state.ToggleRichInput()
+										if open && props.OnFocusTerminal != nil {
+											props.OnFocusTerminal()
+										}
+									})
+									if open {
+										renderActionButton(t, clearLabel, false, func() {
+											state.ClearDraft()
+										}, nil)
+										renderActionButton(t, sendLabel, false, func() {
+											state.SendDraft(props.OnSend)
+										}, nil)
+									}
+									return struct{}{}
+								})
 							})
 						})
 
-						// Right slot: compact Git branch / ahead-behind / dirty status bar.
 						ui.Show(state.HasGitStatus, func() {
 							renderGitStatusBar(t, state, smallIconSz, props.OnOpenGitReview)
 						})
@@ -279,10 +228,10 @@ func Toolbelt(props Props) {
 	})
 }
 
-func renderRichInputToggle(
+func renderRichInputChip(
 	t kit.Tokens,
 	label string,
-	open *ui.Signal[bool],
+	iconSz float32,
 	onClick func(),
 ) {
 	r := t.Ruler
@@ -294,38 +243,34 @@ func renderRichInputToggle(
 		Focusable().
 		Role(ui.RoleButton).
 		Label(label).
-		Checked(open.Get).
-		Style(s.Dynamic(func() s.Attr {
-			bg := kit.Color(p.Surface2)
-			border := kit.Color(p.Outline)
-			fg := p.TextMain
-			if open.Get() {
-				bg = kit.Color(p.AccentOverlay)
-				border = kit.Color(p.Raw.Accent)
-			}
-			return s.Of(
-				s.Height(float32(r.IconButtonSize)),
-				s.Align(s.Center),
-				s.Gap(gapSm),
-				s.Padding(0, gapMd),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(bg),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(border),
-				s.TextColor(kit.Color(fg)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface3))),
-				s.NoShrink(true),
-			)
-		})).
+		Style(
+			s.Height(26),
+			s.Align(s.Center),
+			s.Gap(gapSm+2),
+			s.Padding(0, gapMd+2),
+			s.Radius(float32(r.ControlRadius)),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+			s.NoShrink(true),
+		).
 		OnClick(onClick).
 		Children(func() {
+			icons.Render(icons.FileCode, iconSz)
 			ui.Text(label).Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
+				s.TextColor(kit.Color(p.TextSub)),
 				s.NoWrap(true),
 			)
-			kit.ShortcutBadge(t, "Ctrl+G")
+			ui.Text("Ctrl G").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(compactFont(t)),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.NoWrap(true),
+			)
 		})
 }
 
@@ -343,51 +288,57 @@ func renderGitStatusBar(
 		Role(ui.RoleStatus).
 		Label("Git status").
 		Style(
+			s.Height(26),
+			s.Padding(0, 8),
 			s.Align(s.Center),
-			s.Gap(gapSm),
+			s.Gap(gapSm+2),
+			s.Radius(float32(r.ControlRadius)),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
 			s.NoShrink(true),
 		)
 	if onOpenReview != nil {
 		row.Focusable().Role(ui.RoleButton).Style(s.Cursor(s.CursorPointer)).OnClick(onOpenReview)
 	}
 	row.Children(func() {
-		ui.Row().Style(
-			s.Align(s.Center),
-			s.Gap(gapSm),
-			s.TextColor(kit.Color(p.TextSub)),
-		).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Git, iconSz)
-			ui.Text(func() string {
-				return SummarizeGitStatus(state.GitStatus.Get()).Branch
-			}).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.SingleLine(true),
-			)
 		})
-
-		kit.TabularText(func() string {
-			return SummarizeGitStatus(state.GitStatus.Get()).FormatAheadBehind()
-		},
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(compactFont(t)),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
-
 		ui.Dynamic(func() {
 			sum := SummarizeGitStatus(state.GitStatus.Get())
-			tone := kit.BadgeSuccess
-			if !sum.Clean {
-				tone = kit.BadgeWarning
-			}
-			kit.Badge(kit.BadgeProps{
-				Tokens:  t,
-				Text:    sum.DirtyBadgeText(),
-				Tone:    tone,
-				Tabular: true,
-				Label:   "Git dirty state",
+			ui.Untrack(func() struct{} {
+				if sum.Branch != "" {
+					ui.Text(sum.Branch).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.TextColor(kit.Color(p.StatusGreen)),
+						s.SingleLine(true),
+					)
+				}
+				if ab := sum.FormatAheadBehind(); ab != "" {
+					kit.TabularText(
+						ab,
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(compactFont(t)),
+						s.TextColor(kit.Color(p.TextHint)),
+					)
+				}
+				ui.Text("\u2022").Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextHint)),
+					s.NoWrap(true),
+				)
+				statusColor := p.StatusGreen
+				if !sum.Clean {
+					statusColor = p.TextSub
+				}
+				kit.TabularText(
+					sum.DirtyBadgeText(),
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(statusColor)),
+				)
+				return struct{}{}
 			})
 		})
 	})
@@ -406,14 +357,13 @@ func renderActionButton(
 	gapMd := float32(r.PanelRadius)
 
 	bg := p.Surface1
-	hoverBg := p.Surface3
-	fg := p.TextMain
+	hoverBg := p.Surface2
+	fg := p.TextSub
 	border := p.Outline
 	if primary {
-		bg = p.Raw.Accent
-		hoverBg = p.AccentHover
-		fg = p.AccentText
-		border = p.Raw.Accent
+		bg = p.Surface2
+		hoverBg = p.Surface3
+		fg = p.TextMain
 	}
 
 	ui.Row().
@@ -421,54 +371,29 @@ func renderActionButton(
 		Role(ui.RoleButton).
 		Label(label).
 		Style(
-			s.Height(float32(r.IconButtonSize)),
+			s.Height(26),
 			s.Align(s.Center),
 			s.Gap(gapSm),
-			s.Padding(0, gapMd),
+			s.Padding(0, gapMd+2),
 			s.Radius(float32(r.ControlRadius)),
 			s.Background(kit.Color(bg)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(border)),
 			s.TextColor(kit.Color(fg)),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(hoverBg))),
+			s.Hover(s.Background(kit.Color(hoverBg)), s.TextColor(kit.Color(p.TextMain))),
 			s.NoShrink(true),
 		).
 		OnClick(onClick).
 		Children(func() {
 			ui.Text(label).Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
-				s.FontWeight(s.Medium),
 				s.NoWrap(true),
 			)
 			if trailing != nil {
 				trailing()
 			}
 		})
-}
-
-func renderGhostButton(t kit.Tokens, label string, onClick func(), renderIcon func()) {
-	r := t.Ruler
-	p := t.Palette
-	ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Width(float32(r.IconButtonSize)),
-			s.Height(float32(r.IconButtonSize)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(s.Transparent),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
-			s.NoShrink(true),
-		).
-		OnClick(onClick).
-		Children(renderIcon)
 }
 
 func compactFont(t kit.Tokens) float32 {
