@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -16,6 +17,64 @@ import (
 )
 
 var unixTmpSeq atomic.Uint64
+
+func isShortTmpSocketDir(dir string) bool {
+	return filepath.Dir(dir) == "/tmp" && strings.HasPrefix(filepath.Base(dir), "nw-")
+}
+
+func checkUnixSocketDirOwnerAndType(dir string) (os.FileInfo, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("ipc: lstat %s: %w", dir, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("ipc: insecure socket dir %s: symlink rejected", dir)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("ipc: insecure socket dir %s: not a directory", dir)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, fmt.Errorf("ipc: stat metadata unavailable for %s", dir)
+	}
+	if want := os.Getuid(); int(st.Uid) != want {
+		return nil, fmt.Errorf("ipc: insecure socket dir %s: owned by uid %d, want %d", dir, st.Uid, want)
+	}
+	return info, nil
+}
+
+func verifySecureUnixSocketDir(dir string) error {
+	info, err := checkUnixSocketDirOwnerAndType(dir)
+	if err != nil {
+		return err
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		return fmt.Errorf("ipc: insecure socket dir %s: mode %04o, want 0700", dir, perm)
+	}
+	return nil
+}
+
+func ensureSecureUnixSocketDir(dir string) error {
+	parent := filepath.Dir(dir)
+	if parent != "" && parent != dir {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return fmt.Errorf("ipc: mkdir parent %s: %w", parent, err)
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("ipc: mkdir %s: %w", dir, err)
+	}
+	info, err := checkUnixSocketDirOwnerAndType(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o700 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("ipc: chmod 0700 %s: %w", dir, err)
+		}
+	}
+	return verifySecureUnixSocketDir(dir)
+}
 
 type unixInstanceLock struct {
 	mu   sync.Mutex
@@ -36,11 +95,8 @@ func AcquireInstanceLock(dataDir string) (InstanceLock, error) {
 		return nil, err
 	}
 	dir := filepath.Dir(lockPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("ipc: mkdir %s: %w", dir, err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("ipc: chmod 0700 %s: %w", dir, err)
+	if err := ensureSecureUnixSocketDir(dir); err != nil {
+		return nil, err
 	}
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -72,8 +128,9 @@ func (l *unixInstanceLock) Release() error {
 
 type unixListener struct {
 	net.Listener
-	path   string
-	closed sync.Once
+	path       string
+	cleanupDir string
+	closed     sync.Once
 }
 
 func (l *unixListener) Endpoint() Endpoint {
@@ -85,6 +142,9 @@ func (l *unixListener) Close() error {
 	l.closed.Do(func() {
 		err = l.Listener.Close()
 		_ = os.Remove(l.path)
+		if l.cleanupDir != "" {
+			_ = os.Remove(l.cleanupDir)
+		}
 	})
 	return err
 }
@@ -109,11 +169,8 @@ func ListenUnix(socketPath string) (Listener, error) {
 		return nil, fmt.Errorf("ipc: abs socket path: %w", err)
 	}
 	dir := filepath.Dir(abs)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("ipc: mkdir %s: %w", dir, err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("ipc: chmod 0700 %s: %w", dir, err)
+	if err := ensureSecureUnixSocketDir(dir); err != nil {
+		return nil, err
 	}
 
 	// Reject binding over an actively listening socket.
@@ -142,7 +199,11 @@ func ListenUnix(socketPath string) (Listener, error) {
 	if uln, ok := ln.(*net.UnixListener); ok {
 		uln.SetUnlinkOnClose(false)
 	}
-	return &unixListener{Listener: ln, path: abs}, nil
+	cleanupDir := ""
+	if isShortTmpSocketDir(dir) {
+		cleanupDir = dir
+	}
+	return &unixListener{Listener: ln, path: abs, cleanupDir: cleanupDir}, nil
 }
 
 // Dial connects a JSON-RPC 2.0 client to a local Unix domain socket.
@@ -153,8 +214,15 @@ func Dial(ctx context.Context, ep Endpoint, cfg ClientConfig) (*Client, error) {
 	if ep.Kind != TransportUnixSocket || ep.Address == "" {
 		return nil, fmt.Errorf("%w: unix host requires unix socket address", ErrInvalidEndpoint)
 	}
+	abs, err := filepath.Abs(ep.Address)
+	if err != nil {
+		return nil, fmt.Errorf("ipc: abs socket path: %w", err)
+	}
+	if err := verifySecureUnixSocketDir(filepath.Dir(abs)); err != nil {
+		return nil, err
+	}
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", ep.Address)
+	conn, err := d.DialContext(ctx, "unix", abs)
 	if err != nil {
 		return nil, err
 	}

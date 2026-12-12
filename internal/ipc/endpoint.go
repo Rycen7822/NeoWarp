@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 )
 
 const (
-	pipePrefix  = `\\.\pipe\neowarp-ade-`
-	mutexPrefix = `Local\NeoWarpADE_Daemon_`
+	pipePrefix           = `\\.\pipe\neowarp-ade-`
+	mutexPrefix          = `Local\NeoWarpADE_Daemon_`
+	maxUnixSocketPathLen = 72
 )
 
 // Sentinel errors returned by IPC listeners, dialers, and instance locks.
@@ -87,7 +90,31 @@ func DefaultMutexName(dataDir string) (string, error) {
 	return mutexPrefix + h, nil
 }
 
+// resolveUnixSocketPath computes a deterministic Unix domain socket path for
+// dataDir that fits within maxUnixSocketPathLen (72 bytes), leaving >= 31 bytes
+// for atomic ".<pid>.<seq>.tmp" suffixes under macOS's 103-byte sun_path cap.
+func resolveUnixSocketPath(absDataDir string, uid int) (string, error) {
+	trimmed := strings.TrimSpace(absDataDir)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty data directory", ErrInvalidEndpoint)
+	}
+	clean := path.Clean(strings.ReplaceAll(trimmed, `\`, "/"))
+	candidate := path.Join(clean, "run", "neowarpd.sock")
+	if len(candidate) <= maxUnixSocketPathLen {
+		return candidate, nil
+	}
+	if uid < 0 {
+		uid = 0
+	}
+	sum := sha256.Sum256([]byte(clean))
+	hashHex := hex.EncodeToString(sum[:8])
+	return fmt.Sprintf("/tmp/nw-%d-%s/d.sock", uid, hashHex), nil
+}
+
 // DefaultSocketPath returns the Unix domain socket path inside a 0700 subdir.
+// When <dataDir>/run/neowarpd.sock exceeds 72 bytes, it deterministically maps
+// to a short 0700 user-owned directory under /tmp to satisfy macOS's 104-byte
+// sockaddr_un.sun_path limit.
 func DefaultSocketPath(dataDir string) (string, error) {
 	trimmed := strings.TrimSpace(dataDir)
 	if trimmed == "" {
@@ -97,7 +124,7 @@ func DefaultSocketPath(dataDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("ipc: resolve data directory: %w", err)
 	}
-	return filepath.Join(abs, "run", "neowarpd.sock"), nil
+	return resolveUnixSocketPath(filepath.Clean(abs), os.Getuid())
 }
 
 // DefaultLockPath returns the Unix flock file path inside the 0700 run subdir.

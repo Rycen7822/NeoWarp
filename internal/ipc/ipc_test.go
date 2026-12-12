@@ -201,3 +201,76 @@ func TestDefaultEndpointAndHashDeterminism(t *testing.T) {
 		t.Fatal("expected non-empty default endpoint address")
 	}
 }
+
+func TestResolveUnixSocketPathLongDataDir(t *testing.T) {
+	// Short dataDir stays inside <dataDir>/run/neowarpd.sock.
+	shortSock, err := resolveUnixSocketPath("/var/lib/neowarp", 501)
+	if err != nil {
+		t.Fatalf("resolveUnixSocketPath short: %v", err)
+	}
+	if shortSock != "/var/lib/neowarp/run/neowarpd.sock" {
+		t.Fatalf("short socket = %q, want /var/lib/neowarp/run/neowarpd.sock", shortSock)
+	}
+
+	// Exact 72-byte boundary stays in-place; 73 bytes maps to /tmp/nw-<uid>-<16hex>/d.sock.
+	suffixLen := len("/run/neowarpd.sock")
+	atLimitDir := "/" + strings.Repeat("a", maxUnixSocketPathLen-suffixLen-1)
+	atLimitSock, err := resolveUnixSocketPath(atLimitDir, 501)
+	if err != nil {
+		t.Fatalf("resolveUnixSocketPath atLimit: %v", err)
+	}
+	if len(atLimitSock) != maxUnixSocketPathLen || atLimitSock != atLimitDir+"/run/neowarpd.sock" {
+		t.Fatalf("at-limit socket = %q (len %d), want in-place len %d", atLimitSock, len(atLimitSock), maxUnixSocketPathLen)
+	}
+	overLimitDir := "/" + strings.Repeat("a", maxUnixSocketPathLen-suffixLen)
+	overLimitSock, err := resolveUnixSocketPath(overLimitDir, 501)
+	if err != nil {
+		t.Fatalf("resolveUnixSocketPath overLimit: %v", err)
+	}
+	if !strings.HasPrefix(overLimitSock, "/tmp/nw-501-") || len(overLimitSock) > 48 {
+		t.Fatalf("over-limit socket = %q (len %d), want /tmp/nw-501-... <= 48 bytes", overLimitSock, len(overLimitSock))
+	}
+
+	// 140-byte macOS-style temp dataDir deterministically maps to <= 48 bytes (and <= 72 bytes).
+	longDir := "/var/folders/xx/" + strings.Repeat("b", 119) + "/data"
+	if len(longDir) != 140 {
+		t.Fatalf("test setup: expected 140-byte dir, got %d", len(longDir))
+	}
+	sock1, err := resolveUnixSocketPath(longDir, 501)
+	if err != nil {
+		t.Fatalf("resolveUnixSocketPath long 1: %v", err)
+	}
+	sock2, err := resolveUnixSocketPath(longDir+"/", 501)
+	if err != nil {
+		t.Fatalf("resolveUnixSocketPath long 2: %v", err)
+	}
+	if sock1 != sock2 {
+		t.Fatalf("expected deterministic path across clean equivalents: %q vs %q", sock1, sock2)
+	}
+	if len(sock1) > 48 || len(sock1) > maxUnixSocketPathLen {
+		t.Fatalf("expected short mapped socket <= 48 bytes, got %q (len %d)", sock1, len(sock1))
+	}
+	if !strings.HasPrefix(sock1, "/tmp/nw-501-") || !strings.HasSuffix(sock1, "/d.sock") {
+		t.Fatalf("unexpected short socket format: %q", sock1)
+	}
+
+	// Distinct UIDs and distinct dataDirs map to distinct directories.
+	sockOtherUID, err := resolveUnixSocketPath(longDir, 502)
+	if err != nil {
+		t.Fatalf("resolveUnixSocketPath other uid: %v", err)
+	}
+	if sockOtherUID == sock1 {
+		t.Fatalf("expected distinct socket path for distinct uid, got %q", sockOtherUID)
+	}
+	sockOtherDir, err := resolveUnixSocketPath(longDir+"2", 501)
+	if err != nil {
+		t.Fatalf("resolveUnixSocketPath other dir: %v", err)
+	}
+	if sockOtherDir == sock1 {
+		t.Fatalf("expected distinct socket path for distinct dataDir, got %q", sockOtherDir)
+	}
+
+	if _, err := resolveUnixSocketPath("   ", 501); !errors.Is(err, ErrInvalidEndpoint) {
+		t.Fatalf("expected ErrInvalidEndpoint for blank dataDir, got %v", err)
+	}
+}
