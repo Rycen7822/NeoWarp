@@ -1519,12 +1519,9 @@ func (r *renderer) glyphs(op *scene.Op) {
 		}
 		tint := g.Color.Premul(1)
 		alpha := float32(g.Color.A) / 255
-		contrast, boost := text.Contrast, float32(0)
+		contrast, boost := text.Contrast, text.BoostFor(g.Thin, g.Color)
 		if g.Subpixel {
 			contrast = text.SubpixelContrast
-		}
-		if g.Thin {
-			boost = scene.ThinBoost
 		}
 		correct := contrast != 0 || boost != 0 || text.GammaRatios != [4]float32{}
 		// A mask of one color, corrected over many pixels of it (each

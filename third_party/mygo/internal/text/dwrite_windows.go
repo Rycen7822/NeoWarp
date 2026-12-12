@@ -1625,7 +1625,12 @@ func (e *dwrite) settings() {
 	}
 	e.clearLevel = method[func(uintptr) float32](e.params, paramsGetClearTypeLevel)(e.params)
 	geometry := call(e.params, paramsGetPixelGeometry)
-	e.text = scene.TextParams{GammaRatios: scene.GammaRatios(gamma), Contrast: gray, SubpixelContrast: contrast}
+	e.text = scene.TextParams{
+		GammaRatios:      scene.GammaRatios(gamma),
+		Contrast:         gray,
+		SubpixelContrast: contrast,
+		LightBoost:       scene.ThinBoost,
+	}
 	e.bgr = geometry == pixelGeometryBGR
 	var smooth int32
 	var kind uint32

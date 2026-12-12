@@ -477,10 +477,7 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 					blend(p, a, cov)
 					continue
 				}
-				contrast, boost := r.s.Text.Contrast, float32(0)
-				if g.Thin {
-					boost = scene.ThinBoost
-				}
+				contrast, boost := r.s.Text.Contrast, r.s.Text.BoostFor(g.Thin, g.Color)
 				if g.Subpixel {
 					a[0] = (a[0] + a[1] + a[2]) / 3
 					contrast = r.s.Text.SubpixelContrast

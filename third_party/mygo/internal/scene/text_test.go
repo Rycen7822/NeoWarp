@@ -57,4 +57,14 @@ func TestTextCoverage(t *testing.T) {
 	if TextCoverage(0.5, white, 1, ThinBoost, g) <= TextCoverage(0.5, white, 1, 0, g) {
 		t.Error("light thin text takes no boost")
 	}
+	tp := TextParams{LightBoost: ThinBoost}
+	if got := tp.BoostFor(false, Color{R: 16, G: 16, B: 16, A: 255}); got != 0 {
+		t.Errorf("dark glyph boost = %v, want 0", got)
+	}
+	if got := tp.BoostFor(false, Color{R: 255, G: 255, B: 255, A: 255}); got != ThinBoost {
+		t.Errorf("white glyph boost = %v, want %v", got, ThinBoost)
+	}
+	if got := tp.BoostFor(true, Color{R: 255, G: 255, B: 255, A: 255}); got != 1 {
+		t.Errorf("thin white glyph boost = %v, want 1", got)
+	}
 }

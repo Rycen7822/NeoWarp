@@ -642,10 +642,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				if a == nil {
 					continue
 				}
-				boost := float32(0)
-				if g.Thin {
-					boost = scene.ThinBoost
-				}
+				boost := s.Text.BoostFor(g.Thin, g.Color)
 				aw, ah := float32(a.W), float32(a.H)
 				if g.Transform.Set {
 					in := Instance{}
@@ -1275,10 +1272,7 @@ func (b *Builder) addMaskedEffect(s *scene.Scene, op *scene.Op, fx *scene.Effect
 		if g.Colored || g.Subpixel {
 			continue
 		}
-		boost := float32(0)
-		if g.Thin {
-			boost = scene.ThinBoost
-		}
+		boost := s.Text.BoostFor(g.Thin, g.Color)
 		in := Instance{
 			Rect:   [4]float32{float32(math.Round(float64(g.X))), float32(math.Round(float64(g.Y))), float32(g.UW), float32(g.VH)},
 			Radii:  s.Text.GammaRatios,

@@ -64,3 +64,24 @@ func TestAnsi16ArrayOrder(t *testing.T) {
 		t.Fatalf("unexpected Ansi16 array mapping: %+v", arr)
 	}
 }
+
+func TestEnhanceDarkUITextLiftsDarkAndPreservesLightAndRaw(t *testing.T) {
+	campbell := Campbell().Palette()
+	enhanced := EnhanceDarkUIText(campbell)
+	if enhanced.Raw.Foreground != campbell.Raw.Foreground || enhanced.Raw.Background != campbell.Raw.Background {
+		t.Fatalf("EnhanceDarkUIText mutated Raw palette: got %+v", enhanced.Raw)
+	}
+	if RelativeLuminance(Blend(enhanced.Raw.Background, enhanced.TextMain)) <=
+		RelativeLuminance(Blend(campbell.Raw.Background, campbell.TextMain)) {
+		t.Fatalf("expected dark TextMain to brighten: before=%s after=%s",
+			campbell.TextMain.Hex(), enhanced.TextMain.Hex())
+	}
+	if enhanced.TextSub.A <= campbell.TextSub.A || enhanced.TextHint.A <= campbell.TextHint.A {
+		t.Fatalf("expected dark TextSub/TextHint opacity to increase: sub=%d->%d hint=%d->%d",
+			campbell.TextSub.A, enhanced.TextSub.A, campbell.TextHint.A, enhanced.TextHint.A)
+	}
+	light := Light().Palette()
+	if got := EnhanceDarkUIText(light); got.TextMain != light.TextMain || got.TextSub != light.TextSub {
+		t.Fatalf("EnhanceDarkUIText must leave light themes unchanged")
+	}
+}

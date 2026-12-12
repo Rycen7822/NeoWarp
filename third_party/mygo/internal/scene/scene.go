@@ -285,8 +285,9 @@ type TextParams struct {
 	GammaRatios [4]float32
 	// Contrast enhances the contrast of mask glyphs, and SubpixelContrast
 	// that of subpixel glyphs, the more the darker their color: DirectWrite's
-	// grayscale enhanced contrast and enhanced contrast.
-	Contrast, SubpixelContrast float32
+	// grayscale enhanced contrast and enhanced contrast. LightBoost adds
+	// brightness-scaled contrast for light-on-dark glyphs.
+	Contrast, SubpixelContrast, LightBoost float32
 }
 
 // GammaRatios returns Direct2D's alpha correction ratios for text blended
@@ -317,6 +318,22 @@ func GammaRatios(gamma float32) [4]float32 {
 
 // ThinBoost is the contrast Direct2D adds for thin glyphs.
 const ThinBoost = 0.5
+
+// BoostFor computes per-glyph contrast boost combining thin-font boost with
+// optional brightness-scaled light-on-dark boost (capped at 1.0).
+func (p TextParams) BoostFor(thin bool, c Color) float32 {
+	var boost float32
+	if thin {
+		boost = ThinBoost
+	}
+	if p.LightBoost > 0 {
+		luma := (0.30*float32(c.R) + 0.59*float32(c.G) + 0.11*float32(c.B)) / 255
+		if luma > 0.5 {
+			boost += p.LightBoost * min((luma-0.5)*2, 1)
+		}
+	}
+	return min(boost, 1)
+}
 
 // TextCoverage corrects the coverage a of a glyph of straight color c, as
 // Direct2D blends text: it enhances the contrast by contrast, the more the

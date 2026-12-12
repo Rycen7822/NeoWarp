@@ -25,7 +25,7 @@ func DefaultPalette() theme.DerivedPalette {
 func ResolvePaletteAndRuler(th theme.Theme) (theme.DerivedPalette, theme.LayoutRuler) {
 	ruler := theme.DefaultLayoutRuler()
 	if th == nil {
-		return DefaultPalette(), ruler
+		return theme.EnhanceDarkUIText(DefaultPalette()), ruler
 	}
 	pal := th.Palette()
 	if r := th.Ruler(); r.SplitDividerWidth > 0 {
@@ -56,7 +56,7 @@ func ResolvePaletteAndRuler(th theme.Theme) (theme.DerivedPalette, theme.LayoutR
 	if pal.Raw.Background.A == 0 {
 		pal.Raw = def.Raw
 	}
-	return pal, ruler
+	return theme.EnhanceDarkUIText(pal), ruler
 }
 
 // ToStyleColor converts a design-system theme.RGBA into a MyGo style.Color.

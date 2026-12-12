@@ -230,6 +230,22 @@ func DefaultDeriver() Deriver {
 	return DeriverFunc(Derive)
 }
 
+// EnhanceDarkUIText lifts muted dark-theme UI foreground tiers toward crisp
+// white so chrome, settings, and sidebar text stay legible on dark surfaces
+// without altering Raw terminal/ANSI colors or light themes.
+func EnhanceDarkUIText(p DerivedPalette) DerivedPalette {
+	if p.Raw.IsLight || p.Raw.Background.A == 0 || RelativeLuminance(p.Raw.Background) >= 0.2 {
+		return p
+	}
+	base := PickBestForegroundColor(p.Raw.Background, p.Raw.Background, p.Raw.Foreground, MinContrastText)
+	bright := Blend(base, WithOpacity(colorWhite, 75))
+	p.TextMain = WithOpacity(bright, 96)
+	p.TextSub = WithOpacity(bright, 74)
+	p.TextHint = WithOpacity(bright, 54)
+	p.TextDisabled = WithOpacity(bright, 34)
+	return p
+}
+
 // Derive computes the complete DerivedPalette from a minimal ThemeInput
 // matching fixtures/ui-reference/ui-tokens.json.
 func Derive(input ThemeInput) DerivedPalette {

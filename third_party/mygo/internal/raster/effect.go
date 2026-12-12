@@ -256,10 +256,7 @@ func (r *renderer) maskedEffect(op *scene.Op, fx *scene.EffectOp, px scene.Effec
 		if g.Colored || g.Subpixel {
 			continue
 		}
-		boost := float32(0)
-		if g.Thin {
-			boost = scene.ThinBoost
-		}
+		boost := text.BoostFor(g.Thin, g.Color)
 		box := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}
 		m := op.Transform.Mul(g.Transform)
 		if !m.Set {

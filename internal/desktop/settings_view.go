@@ -1731,7 +1731,7 @@ func renderSettingsHeading(tokens kit.Tokens, title string) {
 	ui.Text(title).Style(
 		kit.ApplyUIFont(tokens.UIFont),
 		s.FontSize(tokens.UIFont.Size+5),
-		s.FontWeight(s.Semibold),
+		s.FontWeight(s.Bold),
 		s.TextColor(kit.Color(tokens.Palette.TextMain)),
 		s.Margin(8, 0, 6, 0),
 		s.NoWrap(true),
@@ -1999,11 +1999,10 @@ func (sh *Shell) renderSettingsChoice(tokens kit.Tokens, label string, selected 
 
 	bg := kit.Color(p.Surface1)
 	border := kit.Color(p.Outline)
-	fg := kit.Color(p.TextSub)
+	fg := kit.Color(p.TextMain)
 	if selected {
 		bg = kit.Color(p.Surface2)
 		border = kit.Color(p.Raw.Accent)
-		fg = kit.Color(p.TextMain)
 	}
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
 		s.Height(36),

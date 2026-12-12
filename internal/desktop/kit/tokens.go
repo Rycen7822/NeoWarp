@@ -20,7 +20,7 @@ type Tokens struct {
 func TokensFromTheme(th theme.Theme, uiFont, termFont config.FontSpec) Tokens {
 	var t Tokens
 	if th != nil {
-		t.Palette = th.Palette()
+		t.Palette = theme.EnhanceDarkUIText(th.Palette())
 		t.Ruler = th.Ruler()
 	}
 	t.UIFont = uiFont
@@ -151,7 +151,7 @@ func ResolveDiffPalette(tokens Tokens) theme.DiffPalette {
 // the palette background and foreground are both zero-valued.
 func ResolveTokensOrDefault(tokens Tokens) Tokens {
 	if tokens.Palette.Raw.Background.A == 0 && tokens.Palette.Raw.Foreground.A == 0 {
-		tokens.Palette = theme.Campbell().Palette()
+		tokens.Palette = theme.EnhanceDarkUIText(theme.Campbell().Palette())
 	}
 	return ResolveTokens(tokens)
 }
