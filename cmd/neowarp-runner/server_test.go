@@ -680,3 +680,171 @@ func TestFailedJobStartRetryDoesNotReturnFakeSuccess(t *testing.T) {
 		t.Fatalf("failed job.start retry returned fake success: %+v", replay)
 	}
 }
+
+func TestFallbackWatcherImmediateWriteAndDirectoryScope(t *testing.T) {
+	// Repeat to catch any race between watcher start returning and immediate writes.
+	for iter := range 5 {
+		dir := t.TempDir()
+		nested := filepath.Join(dir, "sub")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		w, err := startFallbackWatcher(dir, workspace.WatchDirectory, nil, 64, 15*time.Millisecond)
+		if err != nil {
+			t.Fatalf("iter %d startFallbackWatcher: %v", iter, err)
+		}
+
+		if err := os.WriteFile(filepath.Join(nested, "deep.txt"), []byte("deep"), 0o644); err != nil {
+			_ = w.Close()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "top.txt"), []byte("top"), 0o644); err != nil {
+			_ = w.Close()
+			t.Fatal(err)
+		}
+
+		select {
+		case ev := <-w.Events():
+			if ev.overflow || ev.err != nil {
+				_ = w.Close()
+				t.Fatalf("iter %d unexpected event: %+v", iter, ev)
+			}
+			if ev.relPath != "top.txt" {
+				_ = w.Close()
+				t.Fatalf("iter %d got relPath=%q, want top.txt", iter, ev.relPath)
+			}
+		case <-time.After(1 * time.Second):
+			_ = w.Close()
+			t.Fatalf("iter %d timed out waiting for immediate top.txt write", iter)
+		}
+
+		// Nested-only writes inside sub must not trigger spurious directory events.
+		if err := os.WriteFile(filepath.Join(nested, "deep2.txt"), []byte("deep2"), 0o644); err != nil {
+			_ = w.Close()
+			t.Fatal(err)
+		}
+		select {
+		case ev := <-w.Events():
+			_ = w.Close()
+			t.Fatalf("iter %d unexpected event for nested write: %+v", iter, ev)
+		case <-time.After(60 * time.Millisecond):
+		}
+
+		// Direct child directory creation and file removal must be reported.
+		if err := os.Mkdir(filepath.Join(dir, "sub2"), 0o755); err != nil {
+			_ = w.Close()
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, "top.txt")); err != nil {
+			_ = w.Close()
+			t.Fatal(err)
+		}
+		seen := make(map[string]bool)
+		deadline := time.After(1 * time.Second)
+		for !seen["sub2"] || !seen["top.txt"] {
+			select {
+			case ev := <-w.Events():
+				seen[ev.relPath] = true
+			case <-deadline:
+				_ = w.Close()
+				t.Fatalf("iter %d missing expected dir/remove events, got %v", iter, seen)
+			}
+		}
+
+		if err := w.Close(); err != nil {
+			t.Fatalf("iter %d Close: %v", iter, err)
+		}
+		if _, ok := <-w.Events(); ok {
+			t.Fatalf("iter %d expected closed events channel after Close", iter)
+		}
+	}
+}
+
+func TestFallbackWatcherRepositoryGitRefsIgnoreOverflowAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{
+		filepath.Join(dir, ".git", "refs", "heads"),
+		filepath.Join(dir, "ignored"),
+	} {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored/\n*.tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	watchRoot := dir
+	linkRoot := filepath.Join(t.TempDir(), "repo-link")
+	if err := os.Symlink(dir, linkRoot); err == nil {
+		watchRoot = linkRoot
+	}
+
+	w, err := startFallbackWatcher(
+		watchRoot,
+		workspace.WatchRepository,
+		loadIgnoreMatcher(dir),
+		64,
+		15*time.Millisecond,
+	)
+	if err != nil {
+		t.Fatalf("startFallbackWatcher repo: %v", err)
+	}
+	defer w.Close()
+
+	if err := os.WriteFile(filepath.Join(dir, "ignored", "nope.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "refs", "heads", "main"), []byte("abc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "app.go"), []byte("package src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	seen := make(map[string]bool)
+	deadline := time.After(1 * time.Second)
+	for !seen[".git/refs/heads/main"] || !seen["src/app.go"] {
+		select {
+		case ev := <-w.Events():
+			if ev.overflow || ev.err != nil {
+				t.Fatalf("unexpected repo watcher event: %+v", ev)
+			}
+			if ev.relPath == "ignored/nope.txt" {
+				t.Fatalf("fallbackWatcher failed to prune ignored dir: %+v", ev)
+			}
+			seen[ev.relPath] = true
+		case <-deadline:
+			t.Fatalf("timed out waiting for repo events, got %v", seen)
+		}
+	}
+
+	// Overflow detection when file count exceeds maxDirs*4 (1*4 = 4).
+	ovDir := t.TempDir()
+	ow, err := startFallbackWatcher(ovDir, workspace.WatchRepository, nil, 1, 15*time.Millisecond)
+	if err != nil {
+		t.Fatalf("startFallbackWatcher overflow: %v", err)
+	}
+	defer ow.Close()
+	for i := range 6 {
+		name := fmt.Sprintf("f_%d.txt", i)
+		if err := os.WriteFile(filepath.Join(ovDir, name), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gotOverflow := false
+	ovDeadline := time.After(1 * time.Second)
+	for !gotOverflow {
+		select {
+		case ev := <-ow.Events():
+			if ev.overflow {
+				gotOverflow = true
+			}
+		case <-ovDeadline:
+			t.Fatal("timed out waiting for fallbackWatcher overflow event")
+		}
+	}
+}
