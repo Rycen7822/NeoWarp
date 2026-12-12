@@ -131,11 +131,13 @@ type TabManager struct {
 	pending  map[string][]pendingSessionEvent
 	activeID string
 
-	factory  SessionFactory
-	budget   terminal.BudgetTracker
-	undo     *UndoCloseStack
-	now      func() time.Time
-	onChange func(ChangeKind)
+	factory            SessionFactory
+	budget             terminal.BudgetTracker
+	undo               *UndoCloseStack
+	undoEnabled        bool
+	insertAfterCurrent bool
+	now                func() time.Time
+	onChange           func(ChangeKind)
 
 	idSeq atomic.Uint64
 }
@@ -164,12 +166,13 @@ var _ terminal.TabController = (*TabManager)(nil)
 // NewTabManager constructs a headless TabManager backed by factory.
 func NewTabManager(factory SessionFactory, opts ...ManagerOption) *TabManager {
 	m := &TabManager{
-		tabIndex: make(map[string]*tabRecord),
-		pending:  make(map[string][]pendingSessionEvent),
-		factory:  factory,
-		budget:   NewDefaultBudgetManager(),
-		undo:     NewUndoCloseStack(DefaultMaxUndo),
-		now:      time.Now,
+		tabIndex:    make(map[string]*tabRecord),
+		pending:     make(map[string][]pendingSessionEvent),
+		factory:     factory,
+		budget:      NewDefaultBudgetManager(),
+		undo:        NewUndoCloseStack(DefaultMaxUndo),
+		undoEnabled: true,
+		now:         time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -194,6 +197,26 @@ func (m *TabManager) SetChangeListener(fn func(ChangeKind)) {
 	m.mu.Lock()
 	m.onChange = fn
 	m.mu.Unlock()
+}
+
+// SetNewTabAfterCurrent configures whether new tabs insert after the active tab.
+func (m *TabManager) SetNewTabAfterCurrent(afterCurrent bool) {
+	m.mu.Lock()
+	m.insertAfterCurrent = afterCurrent
+	m.mu.Unlock()
+}
+
+// SetUndoCloseConfig toggles closed-tab recovery and updates stack capacity.
+func (m *TabManager) SetUndoCloseConfig(enabled bool, maxUndo int) {
+	m.mu.Lock()
+	m.undoEnabled = enabled
+	m.mu.Unlock()
+	if maxUndo > 0 {
+		m.undo.SetMaxSize(maxUndo)
+	}
+	if !enabled {
+		m.undo.Clear()
+	}
 }
 
 func (m *TabManager) nextID(prefix string) string {
@@ -311,7 +334,22 @@ func (m *TabManager) OpenTabWithTitle(
 		prev.visible = false
 		toHide = collectHandlesLocked(prev)
 	}
-	m.tabs = append(m.tabs, tab)
+	inserted := false
+	if m.insertAfterCurrent && m.activeID != "" {
+		for i, cur := range m.tabs {
+			if cur.id == m.activeID {
+				pos := i + 1
+				m.tabs = append(m.tabs, nil)
+				copy(m.tabs[pos+1:], m.tabs[pos:])
+				m.tabs[pos] = tab
+				inserted = true
+				break
+			}
+		}
+	}
+	if !inserted {
+		m.tabs = append(m.tabs, tab)
+	}
 	m.tabIndex[tabID] = tab
 	m.activeID = tabID
 	m.drainPendingLocked(grantedSpec.SessionID, tab, tab.panes[paneID])
@@ -578,9 +616,12 @@ func (m *TabManager) CloseTab(tabID string) error {
 			m.activeID = ""
 		}
 	}
+	recordUndo := m.undoEnabled
 	m.mu.Unlock()
 
-	m.undo.Push(closedRecord)
+	if recordUndo {
+		m.undo.Push(closedRecord)
+	}
 
 	var closeErr error
 	for _, ph := range toClose {
@@ -607,6 +648,12 @@ func (m *TabManager) CloseTab(tabID string) error {
 // reopens it in its prior host and working directory. If reopening fails (e.g.
 // budget exceeded), the record is restored to the stack.
 func (m *TabManager) UndoCloseTab(ctx context.Context) (terminal.TabState, error) {
+	m.mu.RLock()
+	enabled := m.undoEnabled
+	m.mu.RUnlock()
+	if !enabled {
+		return terminal.TabState{}, ErrUndoStackEmpty
+	}
 	rec, ok := m.undo.Pop()
 	if !ok {
 		return terminal.TabState{}, ErrUndoStackEmpty

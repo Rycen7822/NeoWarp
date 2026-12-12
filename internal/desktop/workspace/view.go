@@ -5,6 +5,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
@@ -14,8 +15,6 @@ import (
 const (
 	defaultMinPaneDIP      float32 = 40
 	activePaneTriangleSize float32 = 14
-	terminalViewportPadV   float32 = 6
-	terminalViewportPadH   float32 = 12
 )
 
 // View renders the active tab's binary SplitTree of native plugins/terminal
@@ -152,6 +151,13 @@ func (w *Workspace) renderLeafPane(
 	paneBox.OnPressInside(func() {
 		_ = w.FocusPane(paneID)
 	})
+	if multiPane {
+		paneBox.OnHover(func(in bool) {
+			if in && w.TerminalPrefs().FocusFollowsMouse && w.activePaneID() != paneID {
+				_ = w.FocusPane(paneID)
+			}
+		})
+	}
 
 	paneBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if sess != nil && sess.Terminal() != nil {
@@ -182,7 +188,7 @@ func (w *Workspace) renderLeafPane(
 						H: 1,
 					}, accent, 0)
 				}
-			} else {
+			} else if w.TerminalPrefs().DimInactivePanes {
 				p.Fill(r, ToStyleColor(pal.InactivePaneOverlay), 0)
 			}
 		}
@@ -201,9 +207,17 @@ func (w *Workspace) renderLeafPane(
 		paneBox.Repaint()
 	})
 
+	prefs := w.TerminalPrefs()
+	padV := float32(prefs.Padding)
+	padH := float32(prefs.Padding * 2)
+	inputTop := prefs.InputPosition == config.InputPositionTop
+
 	paneBox.Children(func() {
 		if multiPane {
 			w.renderSplitPaneHeader(paneID, inputState, pal, ruler)
+		}
+		if inputTop {
+			w.renderWarpInputDock(paneID, inputState, pal, ruler)
 		}
 		if sess == nil || sess.Terminal() == nil {
 			ui.Box().Style(
@@ -217,7 +231,7 @@ func (w *Workspace) renderLeafPane(
 				s.Grow(1),
 				s.Width(s.Fill),
 				s.MinHeight(0),
-				s.Padding(terminalViewportPadV, terminalViewportPadH),
+				s.Padding(padV, padH),
 				s.Background(s.Palette.Background),
 			).Children(func() {
 				tv := mygoterm.View(sess.Terminal()).Style(
@@ -233,7 +247,9 @@ func (w *Workspace) renderLeafPane(
 				})
 			})
 		}
-		w.renderWarpInputDock(paneID, inputState, pal, ruler)
+		if !inputTop {
+			w.renderWarpInputDock(paneID, inputState, pal, ruler)
+		}
 		if multiPane {
 			w.renderSplitPaneMenuPopover(paneID, inputState, pal, ruler)
 		}

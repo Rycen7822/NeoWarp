@@ -405,3 +405,17 @@ func countCanaryLeaks(data []byte, secrets []string) int {
 	}
 	return leaks
 }
+
+func TestSecretSanitizerCustomPatternsAndToggle(t *testing.T) {
+	san := NewSecretSanitizer()
+	if err := san.SetCustomPatterns([]string{`CORP_KEY_[0-9]{4}`, `[invalid`}); err == nil {
+		t.Fatal("expected error for invalid regex pattern")
+	}
+	if got := san.SanitizeText("token=CORP_KEY_1234 ok"); got != "token=[REDACTED] ok" {
+		t.Fatalf("custom pattern redaction failed: got %q", got)
+	}
+	san.SetEnabled(false)
+	if got := san.SanitizeText("token=CORP_KEY_1234 ok"); got != "token=CORP_KEY_1234 ok" {
+		t.Fatalf("disabled sanitizer should pass through text, got %q", got)
+	}
+}

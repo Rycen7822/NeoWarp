@@ -119,18 +119,8 @@ type schemaEnvelope struct {
 }
 
 type settingsFileDoc struct {
-	SchemaVersion        int           `json:"schema_version"`
-	Locale               Locale        `json:"locale"`
-	Theme                ThemeRef      `json:"theme"`
-	UIFont               FontSpec      `json:"ui_font"`
-	TerminalFont         FontSpec      `json:"terminal_font"`
-	InputMode            InputMode     `json:"input_mode,omitempty"`
-	SyncThemeWithOS      bool          `json:"sync_theme_with_os,omitempty"`
-	ConfirmBeforeClosing bool          `json:"confirm_before_closing,omitempty"`
-	ShellIntegration     *bool         `json:"shell_integration,omitempty"`
-	WindowOpacity        int           `json:"window_opacity,omitempty"`
-	Keybindings          []Keybinding  `json:"keybindings,omitempty"`
-	Layout               *WindowLayout `json:"layout,omitempty"`
+	Settings
+	Layout *WindowLayout `json:"layout,omitempty"`
 }
 
 type layoutFileDoc struct {
@@ -170,17 +160,9 @@ func (s *FileStore) Load(ctx context.Context) (Settings, error) {
 				return Settings{}, decErr
 			}
 		} else {
-			result.SchemaVersion = doc.SchemaVersion
-			result.Locale = doc.Locale
-			result.Theme = doc.Theme
-			result.UIFont = doc.UIFont
-			result.TerminalFont = doc.TerminalFont
-			result.InputMode = doc.InputMode
-			result.SyncThemeWithOS = doc.SyncThemeWithOS
-			result.ConfirmBeforeClosing = doc.ConfirmBeforeClosing
-			result.ShellIntegration = doc.ShellIntegration
-			result.WindowOpacity = doc.WindowOpacity
+			result = doc.Settings
 			result.Keybindings = cloneKeybindings(doc.Keybindings)
+			result.CustomSecretPatterns = cloneSecretPatterns(doc.CustomSecretPatterns)
 			embeddedLayout = doc.Layout
 		}
 	}
@@ -226,18 +208,12 @@ func (s *FileStore) Save(ctx context.Context, settings Settings) error {
 		return fmt.Errorf("config: create data dir %s: %w", s.dir, err)
 	}
 
+	sCopy := settings
+	sCopy.Keybindings = cloneKeybindings(settings.Keybindings)
+	sCopy.CustomSecretPatterns = cloneSecretPatterns(settings.CustomSecretPatterns)
 	sDoc := settingsFileDoc{
-		SchemaVersion:        settings.SchemaVersion,
-		Locale:               settings.Locale,
-		Theme:                settings.Theme,
-		UIFont:               settings.UIFont,
-		TerminalFont:         settings.TerminalFont,
-		InputMode:            settings.InputMode,
-		SyncThemeWithOS:      settings.SyncThemeWithOS,
-		ConfirmBeforeClosing: settings.ConfirmBeforeClosing,
-		ShellIntegration:     settings.ShellIntegration,
-		WindowOpacity:        settings.WindowOpacity,
-		Keybindings:          cloneKeybindings(settings.Keybindings),
+		Settings: sCopy,
+		Layout:   nil,
 	}
 	sBytes, err := marshalPrettyJSON(sDoc)
 	if err != nil {
@@ -343,13 +319,7 @@ func (s *FileStore) decodeSettingsBytes(
 		return settingsFileDoc{}, err
 	}
 	doc := settingsFileDoc{
-		SchemaVersion: defaults.SchemaVersion,
-		Locale:        defaults.Locale,
-		Theme:         defaults.Theme,
-		UIFont:        defaults.UIFont,
-		TerminalFont:  defaults.TerminalFont,
-		InputMode:     defaults.InputMode,
-		WindowOpacity: defaults.WindowOpacity,
+		Settings: defaults,
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		backupPath, backupErr := s.backupCorruptFile(path)
@@ -479,6 +449,59 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.WindowOpacity < 50 || s.WindowOpacity > 100 {
 		s.WindowOpacity = defaults.WindowOpacity
 	}
+	if s.InputPosition != "" && !s.InputPosition.Valid() {
+		s.InputPosition = InputPositionBottom
+	}
+	if s.CursorType != "" && !s.CursorType.Valid() {
+		s.CursorType = CursorBlock
+	}
+	if s.TabClosePosition != "" && !s.TabClosePosition.Valid() {
+		s.TabClosePosition = TabCloseRight
+	}
+	if s.NewTabPlacement != "" && !s.NewTabPlacement.Valid() {
+		s.NewTabPlacement = NewTabAfterAll
+	}
+	if s.EditorLineNumbers != "" && !s.EditorLineNumbers.Valid() {
+		s.EditorLineNumbers = LineNumbersAbsolute
+	}
+	if s.ReviewDiffLayout != "" && !s.ReviewDiffLayout.Valid() {
+		s.ReviewDiffLayout = DiffLayoutUnified
+	}
+	if s.WorkingDirMode != "" && !s.WorkingDirMode.Valid() {
+		s.WorkingDirMode = WorkingDirPrevious
+	}
+	if s.RightClickAction != "" && !s.RightClickAction.Valid() {
+		s.RightClickAction = RightClickContextMenu
+	}
+	if s.ClipboardPolicy != "" && !s.ClipboardPolicy.Valid() {
+		s.ClipboardPolicy = ClipboardWriteOnly
+	}
+	if s.MinimumContrast < 0 || s.MinimumContrast > 21 {
+		s.MinimumContrast = 0
+	}
+	if s.ScrollMultiplier != 0 && (s.ScrollMultiplier < 1.0 || s.ScrollMultiplier > 10.0) {
+		s.ScrollMultiplier = DefaultScrollMultiplier
+	}
+	if s.ScrollbackMiB != 0 && (s.ScrollbackMiB < 1 || s.ScrollbackMiB > 16) {
+		s.ScrollbackMiB = DefaultScrollbackMiB
+	}
+	if s.UndoCloseMax != 0 && (s.UndoCloseMax < 1 || s.UndoCloseMax > 50) {
+		s.UndoCloseMax = DefaultUndoCloseMax
+	}
+	if s.CustomWindowCols != 0 && (s.CustomWindowCols < 40 || s.CustomWindowCols > 300) {
+		s.CustomWindowCols = DefaultCustomWindowCols
+	}
+	if s.CustomWindowRows != 0 && (s.CustomWindowRows < 15 || s.CustomWindowRows > 120) {
+		s.CustomWindowRows = DefaultCustomWindowRows
+	}
+	if s.TerminalPadding != nil {
+		p := s.EffectiveTerminalPadding()
+		s.TerminalPadding = &p
+	}
+	if s.AutoCollapseDiffLines != nil {
+		n := s.EffectiveAutoCollapseDiffLines()
+		s.AutoCollapseDiffLines = &n
+	}
 	s.Layout = normalizeLayout(s.Layout, defaults.Layout)
 	return s
 }
@@ -512,6 +535,15 @@ func cloneKeybindings(src []Keybinding) []Keybinding {
 		return nil
 	}
 	out := make([]Keybinding, len(src))
+	copy(out, src)
+	return out
+}
+
+func cloneSecretPatterns(src []SecretPattern) []SecretPattern {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SecretPattern, len(src))
 	copy(out, src)
 	return out
 }

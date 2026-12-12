@@ -67,6 +67,12 @@ type TitleTabBarProps struct {
 	// IgnoreTitleBarInsets disables padding for ui.Context.TitleBar() system
 	// caption cutouts (useful when embedding the bar inside an inner container).
 	IgnoreTitleBarInsets bool
+
+	// CloseButtonOnLeft renders each tab's close button on the left edge.
+	CloseButtonOnLeft bool
+
+	// HideTabIndicators suppresses per-tab dirty/activity indicator dots.
+	HideTabIndicators bool
 }
 
 // TitleTabBar renders a fixed 34px-ruler top chrome bar containing an optional
@@ -306,7 +312,7 @@ func renderTab(
 			)
 		}
 
-		if tab.Dirty {
+		if tab.Dirty && !props.HideTabIndicators {
 			ui.Box().Style(
 				s.Size(dotSize),
 				s.Radius(dotSize/2),
@@ -318,12 +324,16 @@ func renderTab(
 		if tab.Closable && props.OnClose != nil {
 			tabID := tab.ID
 			closeTop := max((tabHeight-closeSize)/2, 0)
+			closePos := s.Right(6)
+			if props.CloseButtonOnLeft {
+				closePos = s.Left(6)
+			}
 			closeBtn := ui.Row().
 				Role(ui.RoleButton).
 				Label("Close "+tab.Title).
 				Style(
 					s.Position(s.Absolute),
-					s.Right(6),
+					closePos,
 					s.Top(closeTop),
 					s.Size(closeSize),
 					s.Align(s.Center),

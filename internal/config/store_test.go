@@ -440,3 +440,93 @@ func TestNormalizeChordAndOverridesAndConflicts(t *testing.T) {
 		t.Fatalf("conflict mismatch:\n got: %+v\nwant: %+v", conflicts[0], wantConflict)
 	}
 }
+
+func TestExtendedSettingsRoundTripAndClamping(t *testing.T) {
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	ctx := context.Background()
+	st := DefaultSettings()
+	st.LightTheme = ThemeRef{ID: "light"}
+	st.DarkTheme = ThemeRef{ID: "dark"}
+	st.OpenWindowsAtCustomSize = true
+	st.CustomWindowCols = 140
+	st.CustomWindowRows = 45
+	st.InputPosition = InputPositionTop
+	st.DimInactivePanes = BoolPtr(false)
+	st.FocusFollowsMouse = true
+	st.MinimumContrast = 4.5
+	st.CursorType = CursorBar
+	st.CursorBlink = BoolPtr(false)
+	st.ShowTabIndicators = BoolPtr(false)
+	st.TabClosePosition = TabCloseLeft
+	st.NewTabPlacement = NewTabAfterCurrent
+	st.TerminalPadding = IntPtr(12)
+	st.OpenFilesExternally = true
+	st.EditorLineNumbers = LineNumbersRelative
+	st.PreviewWordWrap = true
+	st.ReviewWordWrap = true
+	st.ReviewDiffLayout = DiffLayoutSplit
+	st.AutoCollapseDiffLines = IntPtr(0)
+	st.RestoreSessionOnStartup = BoolPtr(false)
+	st.ScrollMultiplier = 5.5
+	st.ScrollbackMiB = 8
+	st.StartupShell = "pwsh"
+	st.WorkingDirMode = WorkingDirHome
+	st.UndoCloseEnabled = BoolPtr(false)
+	st.UndoCloseMax = 35
+	st.OptionAsAlt = true
+	st.MiddleClickPaste = BoolPtr(false)
+	st.RightClickAction = RightClickCopyOrPaste
+	st.CopyOnSelect = BoolPtr(false)
+	st.ClipboardPolicy = ClipboardDeny
+	st.ShowExitMessage = true
+	st.SecretRedactionEnabled = BoolPtr(false)
+	st.CustomSecretPatterns = []SecretPattern{{Name: "Custom", Pattern: `MY_TOK_[0-9]+`}}
+
+	if err := store.Save(ctx, st); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.InputPosition != InputPositionTop || got.DimInactivePanesEnabled() ||
+		!got.FocusFollowsMouse || got.MinimumContrast != 4.5 ||
+		got.EffectiveCursorType() != CursorBar || got.CursorBlinkEnabled() ||
+		got.ShowTabIndicatorsEnabled() || got.EffectiveTabClosePosition() != TabCloseLeft ||
+		got.EffectiveNewTabPlacement() != NewTabAfterCurrent || got.EffectiveTerminalPadding() != 12 ||
+		!got.OpenFilesExternally || got.EffectiveEditorLineNumbers() != LineNumbersRelative ||
+		!got.PreviewWordWrap || !got.ReviewWordWrap ||
+		got.EffectiveReviewDiffLayout() != DiffLayoutSplit || got.EffectiveAutoCollapseDiffLines() != 0 ||
+		got.RestoreSessionEnabled() || got.EffectiveScrollMultiplier() != 5.5 ||
+		got.EffectiveScrollbackMiB() != 8 || got.StartupShell != "pwsh" ||
+		got.EffectiveWorkingDirMode() != WorkingDirHome || got.UndoCloseTabEnabled() ||
+		got.EffectiveUndoCloseMax() != 35 || !got.OptionAsAlt || got.MiddleClickPasteEnabled() ||
+		got.EffectiveRightClickAction() != RightClickCopyOrPaste || got.CopyOnSelectEnabled() ||
+		got.EffectiveClipboardPolicy() != ClipboardDeny || !got.ShowExitMessage ||
+		got.SecretRedactionOn() || len(got.CustomSecretPatterns) != 1 {
+		t.Fatalf("round-trip mismatch: %+v", got)
+	}
+
+	outOfRange := DefaultSettings()
+	outOfRange.TerminalPadding = IntPtr(99)
+	outOfRange.AutoCollapseDiffLines = IntPtr(99999)
+	outOfRange.ScrollMultiplier = 99
+	outOfRange.ScrollbackMiB = 99
+	outOfRange.UndoCloseMax = 99
+	if err := store.Save(ctx, outOfRange); err != nil {
+		t.Fatalf("Save out-of-range: %v", err)
+	}
+	clamped, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load clamped: %v", err)
+	}
+	if clamped.EffectiveTerminalPadding() != 24 || clamped.EffectiveAutoCollapseDiffLines() != 10000 ||
+		clamped.EffectiveScrollMultiplier() != DefaultScrollMultiplier ||
+		clamped.EffectiveScrollbackMiB() != DefaultScrollbackMiB ||
+		clamped.EffectiveUndoCloseMax() != DefaultUndoCloseMax {
+		t.Fatalf("clamping mismatch: %+v", clamped)
+	}
+}

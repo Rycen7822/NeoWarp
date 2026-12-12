@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -34,52 +35,70 @@ type settingsNavEntry struct {
 	label      string
 	labelZh    string
 	keywords   string
-	hasChevron bool
+	isUmbrella bool
+	subLabel   string
+	subLabelZh string
 }
 
 var settingsNavItems = []settingsNavEntry{
 	{
-		id:       sectionAppearance,
-		label:    "Appearance",
-		labelZh:  "外观",
-		keywords: "language theme dark light campbell window opacity backdrop zoom input warp shell ps1 prompt 语言 主题 窗口 输入 缩放",
+		id:      sectionAppearance,
+		label:   "Appearance",
+		labelZh: "外观",
+		keywords: "language theme dark light campbell custom yaml json sync os window opacity backdrop zoom " +
+			"custom size columns rows input warp shell ps1 prompt top bottom pane dim inactive hover focus " +
+			"font interface monospace hack cascadia consolas weight size line height contrast cursor bar block " +
+			"underline blink tab indicator close button left right placement padding " +
+			"语言 主题 自定义 跟随系统 窗口 透明度 材质 缩放 尺寸 行列 输入 顶部 底部 窗格 变暗 悬停 聚焦 " +
+			"字体 字重 字号 行高 对比度 光标 闪烁 标签 关闭 边距",
 	},
 	{
 		id:         sectionCode,
 		label:      "Code",
 		labelZh:    "代码",
-		keywords:   "font hack cascadia consolas monospace size terminal ui 字体 字号 等宽",
-		hasChevron: true,
+		subLabel:   "Editor",
+		subLabelZh: "编辑器与审查",
+		isUmbrella: true,
+		keywords: "code editor review files external default app line numbers absolute relative word wrap " +
+			"diff unified split auto collapse lines 代码 编辑器 审查 外部 打开 行号 换行 差异 折叠",
 	},
 	{
-		id:       sectionFeatures,
-		label:    "Features",
-		labelZh:  "功能",
-		keywords: "scrollback budget shell integration osc 7 133 滚动 集成",
+		id:      sectionFeatures,
+		label:   "Features",
+		labelZh: "功能",
+		keywords: "restore startup session scroll wheel speed multiplier scrollback budget mib default shell " +
+			"pwsh powershell cmd bash zsh fish custom working directory cwd home previous undo close reopen " +
+			"shell integration osc 7 133 option alt meta middle click paste right click context menu copy on " +
+			"select clipboard osc 52 exit message 恢复 启动 滚动 倍速 缓冲 默认 工作目录 重新打开 集成 " +
+			"中键 右键 复制 剪贴板 退出",
 	},
 	{
-		id:       sectionKeybindings,
-		label:    "Keyboard shortcuts",
-		labelZh:  "快捷键",
-		keywords: "keybinding hotkey chord split tab find palette rich input 快捷键 分屏 标签",
+		id:      sectionKeybindings,
+		label:   "Keyboard shortcuts",
+		labelZh: "快捷键",
+		keywords: "keybinding hotkey chord edit conflict reset split tab find palette rich input " +
+			"快捷键 编辑 冲突 重置 分屏 标签 查找 命令面板",
 	},
 	{
-		id:       sectionADE,
-		label:    "ADE & Plugins",
-		labelZh:  "ADE 与插件",
-		keywords: "ade plugins declarative views approvals research runtime 插件 视图 审批 研究",
+		id:      sectionADE,
+		label:   "ADE & Plugins",
+		labelZh: "ADE 与插件",
+		keywords: "ade plugins declarative views approvals research runtime deactivate " +
+			"插件 视图 审批 研究 停用",
 	},
 	{
-		id:       sectionPrivacy,
-		label:    "Privacy",
-		labelZh:  "隐私",
-		keywords: "telemetry local secret redaction crash 隐私 脱敏 本地",
+		id:      sectionPrivacy,
+		label:   "Privacy",
+		labelZh: "隐私",
+		keywords: "telemetry local secret redaction regex custom pattern recommended crash " +
+			"隐私 遥测 脱敏 正则 自定义 推荐 本地",
 	},
 	{
-		id:       sectionAbout,
-		label:    "About",
-		labelZh:  "关于",
-		keywords: "version license agpl mit mygo ghostty 版本 许可",
+		id:      sectionAbout,
+		label:   "About",
+		labelZh: "关于",
+		keywords: "version copy license agpl mit mygo ghostty source github " +
+			"版本 复制 许可 源码",
 	},
 }
 
@@ -186,16 +205,83 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 				ui.Dynamic(func() {
 					q := strings.ToLower(strings.TrimSpace(sh.settingsSearch.Get()))
 					cur := sh.settingsSec.Get()
+					codeExpanded := sh.settingsCodeExpanded.Get()
 					ui.Untrack(func() struct{} {
 						for _, item := range settingsNavItems {
 							displayLabel := sh.st(item.label, item.labelZh)
 							if q != "" &&
 								!strings.Contains(strings.ToLower(item.label), q) &&
 								!strings.Contains(strings.ToLower(item.labelZh), q) &&
+								!strings.Contains(strings.ToLower(item.subLabel), q) &&
+								!strings.Contains(strings.ToLower(item.subLabelZh), q) &&
 								!strings.Contains(item.keywords, q) {
 								continue
 							}
 							sec := item.id
+							if item.isUmbrella {
+								expanded := codeExpanded || q != ""
+								ui.ButtonBase().Label(item.label).OnClick(func() {
+									sh.settingsCodeExpanded.Set(!codeExpanded)
+									if !codeExpanded {
+										sh.settingsSec.Set(sec)
+									}
+								}).Style(
+									s.Width(s.Fill),
+									s.Height(32),
+									s.Padding(0, 12),
+									s.Align(s.Center),
+									s.Justify(s.SpaceBetween),
+									s.Radius(rad),
+									s.Background(s.Transparent),
+									s.Hover(s.Background(kit.Color(p.Surface1))),
+									s.Cursor(s.CursorPointer),
+								).Children(func() {
+									ui.Text(displayLabel).Style(
+										kit.ApplyUIFont(tokens.UIFont),
+										s.TextColor(kit.Color(p.TextSub)),
+										s.NoWrap(true),
+									)
+									chev := icons.ChevronDown
+									if expanded {
+										chev = icons.ChevronUp
+									}
+									ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+										icons.Render(chev, iconSz-4)
+									})
+								})
+								if expanded {
+									subActive := cur == sec
+									subBg := s.Transparent
+									subFg := kit.Color(p.TextSub)
+									subHover := kit.Color(p.Surface1)
+									if subActive {
+										subBg = kit.Color(p.Raw.Accent)
+										subFg = kit.Color(p.Raw.Background)
+										subHover = kit.Color(p.AccentHover)
+									}
+									ui.ButtonBase().Label(item.subLabel).OnClick(func() {
+										sh.settingsSec.Set(sec)
+									}).Style(
+										s.Width(s.Fill),
+										s.Height(30),
+										s.Padding(0, 12, 0, 24),
+										s.Align(s.Center),
+										s.Justify(s.Start),
+										s.Radius(rad),
+										s.Background(subBg),
+										s.Hover(s.Background(subHover)),
+										s.Cursor(s.CursorPointer),
+									).Children(func() {
+										ui.Text(sh.st(item.subLabel, item.subLabelZh)).Style(
+											kit.ApplyUIFont(tokens.UIFont),
+											s.FontSize(max(tokens.UIFont.Size-1, 10)),
+											s.TextColor(subFg),
+											s.NoWrap(true),
+										)
+									})
+								}
+								continue
+							}
 							active := cur == sec
 							bg := s.Transparent
 							fg := kit.Color(p.TextSub)
@@ -223,11 +309,6 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 									s.TextColor(fg),
 									s.NoWrap(true),
 								)
-								if item.hasChevron {
-									ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
-										icons.Render(icons.ChevronDown, iconSz-4)
-									})
-								}
 							})
 						}
 						return struct{}{}
@@ -269,7 +350,7 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 				s.MinWidth(0),
 				s.Overflow(s.Scroll),
 				s.Align(s.Center),
-				s.Padding(12, 48, 24, 48),
+				s.Padding(12, 48, 32, 48),
 			).Children(func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
@@ -336,21 +417,23 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 	rad := float32(r.ControlRadius)
 
 	sh.mu.RLock()
-	curLocale := sh.settings.Locale
+	st := sh.settings
 	curThemeID := sh.resolvedTheme.ID()
 	curThemeName := sh.resolvedTheme.Name()
-	curUISize := sh.tokens.UIFont.Size
-	curSyncOS := sh.settings.SyncThemeWithOS
-	curConfirmClose := sh.settings.ConfirmBeforeClosing
-	curOpacity := sh.settings.WindowOpacity
-	if curOpacity < 50 || curOpacity > 100 {
-		curOpacity = config.DefaultWindowOpacity
-	}
-	curInputMode := sh.settings.EffectiveInputMode()
+	tf := sh.tokens.TerminalFont
+	uf := sh.tokens.UIFont
 	sh.mu.RUnlock()
 
+	curOpacity := clampWindowOpacity(st.WindowOpacity)
+	curInputMode := st.EffectiveInputMode()
+	curInputPos := st.EffectiveInputPosition()
+	curCursor := st.EffectiveCursorType()
+	curClosePos := st.EffectiveTabClosePosition()
+	curTabPlace := st.EffectiveNewTabPlacement()
+	curPadding := st.EffectiveTerminalPadding()
+
 	langLabel := "English"
-	if curLocale == config.LocaleZhCN {
+	if st.Locale == config.LocaleZhCN {
 		langLabel = "简体中文"
 	}
 
@@ -361,7 +444,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		sh.st("Changes apply immediately.", "修改后立即生效。"),
 		func() {
 			renderSettingsDropdown(tokens, "Interface language selector", langLabel, func() {
-				if curLocale == config.LocaleEN {
+				if st.Locale == config.LocaleEN {
 					sh.SetLocale(config.LocaleZhCN)
 				} else {
 					sh.SetLocale(config.LocaleEN)
@@ -377,18 +460,50 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		sh.st("Sync with OS", "跟随系统外观"),
 		sh.st("Automatically switch between light and dark themes when your system does.", "随系统明暗模式自动切换主题。"),
 		func() {
-			renderSettingsToggle(tokens, "Sync with OS", curSyncOS, func() {
+			renderSettingsToggle(tokens, "Sync with OS", st.SyncThemeWithOS, func() {
 				sh.toggleSyncThemeWithOS()
 			})
 		},
 	)
+
+	if st.SyncThemeWithOS {
+		lightID := st.EffectiveLightTheme().ID
+		darkID := st.EffectiveDarkTheme().ID
+		renderSettingsRow(tokens, sh.st("Light theme", "浅色模式主题"), "", func() {
+			for _, b := range theme.Builtins() {
+				id := b.ID
+				sh.renderSettingsChoice(tokens, shortThemeLabel(id), lightID == id, func() {
+					sh.setLightTheme(config.ThemeRef{ID: id})
+				})
+			}
+		})
+		renderSettingsRow(tokens, sh.st("Dark theme", "深色模式主题"), "", func() {
+			for _, b := range theme.Builtins() {
+				id := b.ID
+				sh.renderSettingsChoice(tokens, shortThemeLabel(id), darkID == id, func() {
+					sh.setDarkTheme(config.ThemeRef{ID: id})
+				})
+			}
+		})
+	} else {
+		renderSettingsRow(tokens, sh.st("Theme preset", "内置主题"), "", func() {
+			for _, b := range theme.Builtins() {
+				id := b.ID
+				selected := st.Theme.CustomPath == "" && curThemeID == id
+				sh.renderSettingsChoice(tokens, shortThemeLabel(id), selected, func() {
+					sh.settingsThemeErr.Set("")
+					_ = sh.SetTheme(config.ThemeRef{ID: id})
+				})
+			}
+		})
+	}
 
 	ui.ButtonBase().Label("Cycle theme").OnClick(func() {
 		sh.cycleBundledTheme(curThemeID)
 	}).Style(
 		s.Width(s.Fill),
 		s.Padding(12, 16),
-		s.Margin(4, 0, 12, 0),
+		s.Margin(4, 0, 8, 0),
 		s.Align(s.Center),
 		s.Justify(s.Start),
 		s.Gap(24),
@@ -457,15 +572,73 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			s.NoWrap(true),
 		)
 	})
+
+	renderSettingsRow(
+		tokens,
+		sh.st("Custom theme file", "自定义主题文件"),
+		sh.st("Load a NeoWarp JSON or YAML solid-color theme file.", "加载 NeoWarp JSON 或 YAML 纯色主题文件。"),
+		func() {
+			renderSettingsTextInput(
+				tokens,
+				sh.settingsThemePathInput,
+				sh.st("Path to .yaml / .json theme", ".yaml / .json 主题路径"),
+				"Custom theme file path",
+				220,
+			)
+			sh.renderSettingsChoice(tokens, sh.st("Apply", "应用"), false, func() {
+				_ = sh.applyCustomThemePath(sh.settingsThemePathInput.Peek())
+			})
+		},
+	)
+	ui.Dynamic(func() {
+		errMsg := sh.settingsThemeErr.Get()
+		if errMsg != "" {
+			ui.Text(errMsg).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(max(tokens.UIFont.Size-1, 10)),
+				s.TextColor(kit.Color(p.Raw.ANSI.Normal.Red)),
+			)
+		}
+	})
 	renderSettingsDivider(tokens)
 
 	renderSettingsHeading(tokens, sh.st("Window", "窗口"))
 	renderSettingsRow(tokens, sh.st("Confirm before closing", "关闭前确认"), "", func() {
-		renderSettingsToggle(tokens, "Confirm before closing", curConfirmClose, func() {
+		renderSettingsToggle(tokens, "Confirm before closing", st.ConfirmBeforeClosing, func() {
 			sh.toggleConfirmBeforeClosing()
 		})
 	})
-	renderSettingsRow(tokens, fmt.Sprintf("%s: %d", sh.st("Window Opacity", "窗口不透明度"), curOpacity), "", func() {
+	renderSettingsRow(
+		tokens,
+		sh.st("Open new windows with custom size", "使用自定义尺寸打开新窗口"),
+		sh.st("Override saved window bounds with fixed character grid dimensions.", "以固定终端行列数代替上次窗口尺寸。"),
+		func() {
+			renderSettingsToggle(tokens, "Open new windows with custom size", st.OpenWindowsAtCustomSize, func() {
+				sh.toggleOpenWindowsAtCustomSize()
+			})
+		},
+	)
+	if st.OpenWindowsAtCustomSize {
+		renderSettingsRow(tokens, sh.st("Columns", "初始列数"), "", func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() { sh.adjustCustomWindowCols(-10) })
+			kit.TabularText(
+				fmt.Sprintf("%d", st.EffectiveCustomWindowCols()),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() { sh.adjustCustomWindowCols(10) })
+		})
+		renderSettingsRow(tokens, sh.st("Rows", "初始行数"), "", func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() { sh.adjustCustomWindowRows(-5) })
+			kit.TabularText(
+				fmt.Sprintf("%d", st.EffectiveCustomWindowRows()),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() { sh.adjustCustomWindowRows(5) })
+		})
+	}
+	renderSettingsRow(tokens, fmt.Sprintf("%s: %d%%", sh.st("Window Opacity", "窗口不透明度"), curOpacity), "", func() {
 		sh.renderSettingsChoice(tokens, "\u2212", false, func() {
 			sh.adjustWindowOpacity(-5)
 		})
@@ -483,36 +656,32 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		backdropVal = sh.st("Translucent", "半透明")
 		backdropSub = sh.st("Window translucency active via OS layered alpha.", "已通过系统窗口透明度启用半透明显示。")
 	}
-	renderSettingsRow(
-		tokens,
-		sh.st("Window backdrop", "窗口材质"),
-		backdropSub,
-		func() {
-			renderSettingsDropdown(tokens, "Window backdrop selector", backdropVal, func() {
-				if curOpacity < 100 {
-					sh.setWindowOpacity(100)
-				} else {
-					sh.setWindowOpacity(90)
-				}
-			})
-		},
-	)
+	renderSettingsRow(tokens, sh.st("Window backdrop", "窗口材质"), backdropSub, func() {
+		renderSettingsDropdown(tokens, "Window backdrop selector", backdropVal, func() {
+			if curOpacity < 100 {
+				sh.setWindowOpacity(100)
+			} else {
+				sh.setWindowOpacity(90)
+			}
+		})
+	})
 	renderSettingsRow(
 		tokens,
 		sh.st("Zoom", "缩放"),
-		sh.st("Adjusts the default zoom level across all windows", "调整所有窗口的默认缩放比例"),
+		sh.st("Adjusts the default UI zoom level across all windows.", "调整所有窗口的默认界面缩放比例。"),
 		func() {
 			sh.renderSettingsChoice(tokens, "\u2212", false, func() {
 				sh.adjustUIFontSize(-1)
 			})
 			kit.TabularText(
-				fmt.Sprintf("%.0f%%", (curUISize/config.DefaultUIFontSize)*100),
+				fmt.Sprintf("%.0f%%", (uf.Size/config.DefaultUIFontSize)*100),
 				kit.ApplyUIFont(tokens.UIFont),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 			sh.renderSettingsChoice(tokens, "+", false, func() {
 				sh.adjustUIFontSize(1)
 			})
+			sh.renderSettingsChoice(tokens, sh.st("Reset", "重置"), false, sh.resetUIZoom)
 		},
 	)
 	renderSettingsDivider(tokens)
@@ -523,15 +692,271 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		sh.st("Input type", "输入模式"),
 		sh.st("Warp bottom prompt and editor dock, or classic inline Shell (PS1).", "Warp 底部提示与输入框，或传统行内 Shell (PS1) 模式。"),
 		func() {
-			renderSettingsRadio(tokens, "Warp", curInputMode == config.InputModeWarp, func() {
+			renderSettingsRadio(tokens, "Input type", "Warp", curInputMode == config.InputModeWarp, func() {
 				sh.SetInputMode(config.InputModeWarp)
 			})
-			renderSettingsRadio(tokens, "Shell (PS1)", curInputMode == config.InputModeShell, func() {
+			renderSettingsRadio(tokens, "Input type", "Shell (PS1)", curInputMode == config.InputModeShell, func() {
 				sh.SetInputMode(config.InputModeShell)
 			})
 		},
 	)
 	renderSettingsInputPreview(tokens, curInputMode)
+	renderSettingsRow(
+		tokens,
+		sh.st("Input position", "输入框位置"),
+		sh.st("Place the Warp input dock at the bottom or top of each pane.", "将 Warp 输入框固定在终端窗格底部或顶部。"),
+		func() {
+			sh.renderSettingsChoice(
+				tokens,
+				sh.st("Pin to bottom", "固定在底部"),
+				curInputPos == config.InputPositionBottom,
+				func() { sh.setInputPosition(config.InputPositionBottom) },
+			)
+			sh.renderSettingsChoice(
+				tokens,
+				sh.st("Pin to top", "固定在顶部"),
+				curInputPos == config.InputPositionTop,
+				func() { sh.setInputPosition(config.InputPositionTop) },
+			)
+		},
+	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("Panes", "窗格"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Dim inactive panes", "暗化非活动窗格"),
+		sh.st("Visually dim unfocused split panes.", "在多窗格分屏时视觉暗化非活动窗格。"),
+		func() {
+			renderSettingsToggle(tokens, "Dim inactive panes", st.DimInactivePanesEnabled(), func() {
+				sh.toggleDimInactivePanes()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Focus follows mouse", "焦点跟随鼠标"),
+		sh.st("Focus split panes automatically when hovering over them.", "鼠标悬停到分屏窗格上时自动切换焦点。"),
+		func() {
+			renderSettingsToggle(tokens, "Focus follows mouse", st.FocusFollowsMouse, func() {
+				sh.toggleFocusFollowsMouse()
+			})
+		},
+	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("Text", "文本与字体"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Interface font", "界面字体"),
+		sh.st("Applies to menus, settings, and sidebars independently of terminal font.", "独立于终端字体，应用于菜单、设置与侧边栏。"),
+		func() {
+			uiFonts := []struct {
+				label  string
+				family string
+			}{
+				{label: sh.st("System", "系统默认"), family: ""},
+				{label: "Segoe UI", family: "Segoe UI"},
+				{label: "Inter", family: "Inter"},
+				{label: "Roboto", family: "Roboto"},
+			}
+			for _, f := range uiFonts {
+				fam := f.family
+				selected := strings.EqualFold(strings.TrimSpace(st.UIFont.Family), fam)
+				sh.renderSettingsChoice(tokens, f.label, selected, func() {
+					sh.setUIFontFamily(fam)
+				})
+			}
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("UI font size", "界面字号"),
+		fmt.Sprintf(sh.st("Current: %.0f px.", "当前：%.0f px。"), uf.Size),
+		func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() { sh.adjustUIFontSize(-1) })
+			kit.TabularText(
+				fmt.Sprintf("%.0fpx", uf.Size),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() { sh.adjustUIFontSize(1) })
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Terminal font", "终端等宽字体"),
+		sh.st("Bundled MIT Hack font is registered at startup.", "启动时自动注册内置 MIT Hack 等宽字体。"),
+		func() {
+			for _, fam := range []string{"Hack", "Cascadia Mono", "Consolas", "JetBrains Mono"} {
+				family := fam
+				sh.renderSettingsChoice(tokens, family, strings.EqualFold(tf.Family, family), func() {
+					sh.setTerminalFontFamily(family)
+				})
+			}
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Font weight", "终端字重"),
+		sh.st("Controls monospace stroke weight in terminals.", "调整终端等宽字体粗细。"),
+		func() {
+			weights := []struct {
+				label string
+				val   int
+			}{
+				{label: sh.st("Normal", "常规"), val: 400},
+				{label: sh.st("Medium", "中等"), val: 500},
+				{label: sh.st("Bold", "粗体"), val: 700},
+			}
+			for _, w := range weights {
+				wv := w.val
+				sh.renderSettingsChoice(tokens, w.label, tf.Weight == wv, func() {
+					sh.setTerminalFontWeight(wv)
+				})
+			}
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Terminal font size", "终端字号"),
+		fmt.Sprintf(sh.st("Current: %.0f px (live terminals & previews).", "当前：%.0f px（实时作用于终端与代码预览）。"), tf.Size),
+		func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() { sh.adjustTerminalFontSize(-1) })
+			kit.TabularText(
+				fmt.Sprintf("%.0fpx", tf.Size),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() { sh.adjustTerminalFontSize(1) })
+			sh.renderSettingsChoice(tokens, sh.st("Reset", "重置"), false, sh.resetTerminalFontSize)
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Line height", "行高"),
+		sh.st("Multiplier applied to terminal and input line spacing.", "终端与命令输入框的行高倍率。"),
+		func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() { sh.adjustTerminalLineHeight(-0.1) })
+			kit.TabularText(
+				fmt.Sprintf("%.1f", tf.LineHeight),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() { sh.adjustTerminalLineHeight(0.1) })
+			sh.renderSettingsChoice(tokens, sh.st("Reset", "重置"), false, sh.resetTerminalLineHeight)
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Enforce minimum contrast", "强制最小对比度"),
+		sh.st("Automatically adjusts low-contrast terminal text against background (WCAG).", "按 WCAG 对比度自动提亮或压暗低对比度终端文字。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Off", "关闭"), st.MinimumContrast < 1.1, func() {
+				sh.setMinimumContrast(0)
+			})
+			sh.renderSettingsChoice(tokens, "AA (4.5)", st.MinimumContrast >= 4.0 && st.MinimumContrast < 6.0, func() {
+				sh.setMinimumContrast(4.5)
+			})
+			sh.renderSettingsChoice(tokens, "AAA (7.0)", st.MinimumContrast >= 6.0, func() {
+				sh.setMinimumContrast(7.0)
+			})
+		},
+	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("Cursor", "光标"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Cursor type", "光标样式"),
+		sh.st("Applied to new terminal sessions (programs may still override via DECSCUSR).", "应用于新建终端会话（全屏程序仍可通过控制序列切换）。"),
+		func() {
+			renderSettingsRadio(tokens, "Cursor type", "Bar", curCursor == config.CursorBar, func() {
+				sh.setCursorType(config.CursorBar)
+			})
+			renderSettingsRadio(tokens, "Cursor type", "Block", curCursor == config.CursorBlock, func() {
+				sh.setCursorType(config.CursorBlock)
+			})
+			renderSettingsRadio(tokens, "Cursor type", "Underline", curCursor == config.CursorUnderline, func() {
+				sh.setCursorType(config.CursorUnderline)
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Blinking cursor", "光标闪烁"),
+		sh.st("Enable cursor blinking by default in new sessions.", "新建终端会话默认启用光标闪烁。"),
+		func() {
+			renderSettingsToggle(tokens, "Blinking cursor", st.CursorBlinkEnabled(), func() {
+				sh.toggleCursorBlink()
+			})
+		},
+	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("Tabs & Padding", "标签页与内边距"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Show tab indicators", "显示标签状态指示"),
+		sh.st("Display status dots on tabs when activity is pending.", "在标签上显示运行/活动状态圆点。"),
+		func() {
+			renderSettingsToggle(tokens, "Show tab indicators", st.ShowTabIndicatorsEnabled(), func() {
+				sh.toggleShowTabIndicators()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Tab close button position", "标签关闭按钮位置"),
+		sh.st("Place the tab close icon on the right or left edge.", "将标签关闭按钮放在右侧或左侧。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Right", "右侧"), curClosePos == config.TabCloseRight, func() {
+				sh.setTabClosePosition(config.TabCloseRight)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Left", "左侧"), curClosePos == config.TabCloseLeft, func() {
+				sh.setTabClosePosition(config.TabCloseLeft)
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("New tab placement", "新建标签页位置"),
+		sh.st("Insert new tabs at the end or immediately after the active tab.", "新建标签页插入到末尾或当前标签右侧。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("After all tabs", "所有标签之后"), curTabPlace == config.NewTabAfterAll, func() {
+				sh.setNewTabPlacement(config.NewTabAfterAll)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("After current", "当前标签之后"), curTabPlace == config.NewTabAfterCurrent, func() {
+				sh.setNewTabPlacement(config.NewTabAfterCurrent)
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Terminal padding", "终端内边距"),
+		sh.st("Viewport padding around each terminal grid.", "终端画面四周的内边距（DIPs）。"),
+		func() {
+			for _, pad := range []int{0, 4, 6, 12} {
+				pv := pad
+				sh.renderSettingsChoice(tokens, fmt.Sprintf("%dpx", pv), curPadding == pv, func() {
+					sh.setTerminalPadding(pv)
+				})
+			}
+		},
+	)
+}
+
+func shortThemeLabel(id string) string {
+	switch id {
+	case theme.CampbellThemeID:
+		return "Campbell"
+	case theme.DarkThemeID:
+		return "Dark"
+	case theme.LightThemeID:
+		return "Light"
+	default:
+		return id
+	}
 }
 
 func (sh *Shell) cycleBundledTheme(currentID string) {
@@ -547,161 +972,335 @@ func (sh *Shell) cycleBundledTheme(currentID string) {
 
 func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 	sh.mu.RLock()
-	tf := sh.tokens.TerminalFont
-	uf := sh.tokens.UIFont
+	st := sh.settings
 	sh.mu.RUnlock()
 
-	renderSettingsHeading(tokens, sh.st("Terminal & Code Font", "终端与代码字体"))
+	lineNums := st.EffectiveEditorLineNumbers()
+	diffLayout := st.EffectiveReviewDiffLayout()
+	autoCollapse := st.EffectiveAutoCollapseDiffLines()
+
+	renderSettingsHeading(tokens, sh.st("Editor & Files", "编辑器与文件"))
 	renderSettingsRow(
 		tokens,
-		sh.st("Monospace family", "等宽字体"),
-		sh.st("Bundled MIT Hack font is registered at startup.", "启动时自动注册内置 MIT Hack 等宽字体。"),
+		sh.st("Open Files sidebar items with system default app", "使用系统默认程序打开侧边栏文件"),
+		sh.st("When off, clicking a file opens it in the built-in preview pane.", "关闭时，点击侧边栏文件会在内置预览面板中打开。"),
 		func() {
-			for _, fam := range []string{"Hack", "Cascadia Mono", "Consolas"} {
-				family := fam
-				sh.renderSettingsChoice(tokens, family, strings.EqualFold(tf.Family, family), func() {
-					sh.setTerminalFontFamily(family)
+			renderSettingsToggle(tokens, "Open Files sidebar items externally", st.OpenFilesExternally, func() {
+				sh.toggleOpenFilesExternally()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Code editor line numbers", "代码编辑器行号"),
+		sh.st("Controls line number display in the built-in file preview.", "控制内置代码预览区的行号显示模式。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Absolute", "绝对行号"), lineNums == config.LineNumbersAbsolute, func() {
+				sh.setEditorLineNumbers(config.LineNumbersAbsolute)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Relative", "相对行号"), lineNums == config.LineNumbersRelative, func() {
+				sh.setEditorLineNumbers(config.LineNumbersRelative)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Off", "隐藏"), lineNums == config.LineNumbersOff, func() {
+				sh.setEditorLineNumbers(config.LineNumbersOff)
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Word wrap in code preview", "代码预览默认自动换行"),
+		sh.st("Soft-wrap long lines in the right-hand code preview pane.", "在右侧代码预览面板中默认启用长行自动换行。"),
+		func() {
+			renderSettingsToggle(tokens, "Word wrap in code preview", st.PreviewWordWrap, func() {
+				sh.togglePreviewWordWrap()
+			})
+		},
+	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("Git Review", "Git 变更审查"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Word wrap in Git Review", "Git 审查默认自动换行"),
+		sh.st("Soft-wrap long diff lines in the Git Review panel.", "在 Git 审查面板中默认启用差异行自动换行。"),
+		func() {
+			renderSettingsToggle(tokens, "Word wrap in Git Review", st.ReviewWordWrap, func() {
+				sh.toggleReviewWordWrap()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Git Review diff layout", "Git 审查视图布局"),
+		sh.st("Choose unified inline diff or side-by-side split diff.", "选择行内统一视图或左右分栏差异视图。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Unified", "统一视图"), diffLayout == config.DiffLayoutUnified, func() {
+				sh.setReviewDiffLayout(config.DiffLayoutUnified)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Split", "左右分栏"), diffLayout == config.DiffLayoutSplit, func() {
+				sh.setReviewDiffLayout(config.DiffLayoutSplit)
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Auto-collapse diff above (lines)", "超过行数自动折叠 Diff"),
+		sh.st("Collapse file diffs exceeding this line count (0 collapses every file).", "超过该行数的文件变更默认折叠（0 表示全部折叠）。"),
+		func() {
+			for _, n := range []int{0, 250, 500, 1000, 2500} {
+				nv := n
+				lbl := fmt.Sprintf("%d", nv)
+				if nv == 0 {
+					lbl = sh.st("0 (All)", "0（全部）")
+				}
+				sh.renderSettingsChoice(tokens, lbl, autoCollapse == nv, func() {
+					sh.setAutoCollapseDiffLines(nv)
 				})
 			}
-		},
-	)
-	renderSettingsRow(
-		tokens,
-		sh.st("Terminal font size", "终端字号"),
-		fmt.Sprintf(sh.st(
-			"Current: %.0f px (applied to live terminals and code previews).",
-			"当前：%.0f px（实时应用于终端与代码预览）。",
-		), tf.Size),
-		func() {
-			sh.renderSettingsChoice(tokens, "\u2212", false, func() {
-				sh.adjustTerminalFontSize(-1)
-			})
-			kit.TabularText(
-				fmt.Sprintf("%.0fpx", tf.Size),
-				kit.ApplyUIFont(tokens.UIFont),
-				s.TextColor(kit.Color(tokens.Palette.TextMain)),
-			)
-			sh.renderSettingsChoice(tokens, "+", false, func() {
-				sh.adjustTerminalFontSize(1)
-			})
-		},
-	)
-	renderSettingsRow(
-		tokens,
-		sh.st("UI font size", "界面字号"),
-		fmt.Sprintf(sh.st(
-			"Current: %.0f px (independent of terminal font).",
-			"当前：%.0f px（独立于终端字体大小）。",
-		), uf.Size),
-		func() {
-			sh.renderSettingsChoice(tokens, "\u2212", false, func() {
-				sh.adjustUIFontSize(-1)
-			})
-			kit.TabularText(
-				fmt.Sprintf("%.0fpx", uf.Size),
-				kit.ApplyUIFont(tokens.UIFont),
-				s.TextColor(kit.Color(tokens.Palette.TextMain)),
-			)
-			sh.renderSettingsChoice(tokens, "+", false, func() {
-				sh.adjustUIFontSize(1)
-			})
 		},
 	)
 }
 
 func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
-	renderSettingsHeading(tokens, sh.st("Terminal & Resources", "终端与资源"))
+	p := tokens.Palette
+	sh.mu.RLock()
+	st := sh.settings
+	sh.mu.RUnlock()
+
+	scrollMul := st.EffectiveScrollMultiplier()
+	scrollMiB := st.EffectiveScrollbackMiB()
+	cwdMode := st.EffectiveWorkingDirMode()
+	rightClick := st.EffectiveRightClickAction()
+	clipPolicy := st.EffectiveClipboardPolicy()
+	curShell := strings.ToLower(strings.TrimSpace(st.StartupShell))
+
+	renderSettingsHeading(tokens, sh.st("General", "常规"))
 	renderSettingsRow(
 		tokens,
-		sh.st("Scrollback budget", "回滚缓冲预算"),
-		fmt.Sprintf(sh.st(
-			"Per-terminal cap %d MiB; Kitty image limit disabled (%d).",
-			"单终端上限 %d MiB；Kitty 图像缓冲默认关闭（%d）。",
-		), DefaultTerminalScrollback/(1024*1024), DefaultTerminalImageLimit),
+		sh.st("Restore tabs on startup", "启动时恢复上次标签页"),
+		sh.st("Reopen previously saved tabs in dormant mode on launch.", "启动时按休眠态恢复上次会话保存的标签页布局。"),
 		func() {
-			kit.Badge(kit.BadgeProps{
-				Tokens:  tokens,
-				Text:    "4 MiB / 64 MiB",
-				Tone:    kit.BadgeMuted,
-				Tabular: true,
+			renderSettingsToggle(tokens, "Restore tabs on startup", st.RestoreSessionEnabled(), func() {
+				sh.toggleRestoreSessionOnStartup()
 			})
 		},
 	)
-	sh.mu.RLock()
-	shellInt := sh.settings.ShellIntegrationEnabled()
-	sh.mu.RUnlock()
+	renderSettingsRow(
+		tokens,
+		sh.st("Lines scrolled by mouse wheel", "鼠标滚轮单次滚动行数"),
+		sh.st("Scales discrete mouse-wheel scrolling speed across live terminals.", "实时调整终端鼠标滚轮单格滚动倍率。"),
+		func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() { sh.adjustScrollMultiplier(-0.5) })
+			kit.TabularText(
+				fmt.Sprintf("%.1f", scrollMul),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() { sh.adjustScrollMultiplier(0.5) })
+		},
+	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("Session", "会话"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Scrollback budget per terminal", "单终端回滚缓冲上限"),
+		sh.st("Bounded within 64 MiB global cap; applies to newly created panes.", "受 64 MiB 全局预算约束，应用于新建终端窗格。"),
+		func() {
+			for _, mib := range []int{1, 2, 4, 8, 16} {
+				mv := mib
+				sh.renderSettingsChoice(tokens, fmt.Sprintf("%d MiB", mv), scrollMiB == mv, func() {
+					sh.setScrollbackMiB(mv)
+				})
+			}
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Default shell for new sessions", "新建会话默认 Shell"),
+		sh.st("Select the startup shell for new local terminal tabs.", "选择新建本地标签页时启动的默认 Shell。"),
+		func() {
+			shellOpts := []struct {
+				label string
+				val   string
+			}{
+				{label: sh.st("Auto", "自动"), val: ""},
+			}
+			if runtime.GOOS == "windows" {
+				shellOpts = append(shellOpts,
+					struct{ label, val string }{"pwsh", "pwsh"},
+					struct{ label, val string }{"PowerShell", "powershell"},
+					struct{ label, val string }{"cmd", "cmd"},
+				)
+			} else {
+				shellOpts = append(shellOpts,
+					struct{ label, val string }{"zsh", "zsh"},
+					struct{ label, val string }{"bash", "bash"},
+					struct{ label, val string }{"fish", "fish"},
+				)
+			}
+			shellOpts = append(shellOpts, struct{ label, val string }{sh.st("Custom", "自定义"), "custom"})
+			for _, opt := range shellOpts {
+				ov := opt.val
+				sh.renderSettingsChoice(tokens, opt.label, curShell == ov, func() {
+					sh.setStartupShell(ov)
+				})
+			}
+		},
+	)
+	if curShell == "custom" {
+		renderSettingsRow(tokens, sh.st("Custom shell executable", "自定义 Shell 路径"), "", func() {
+			renderSettingsTextInput(
+				tokens,
+				sh.settingsCustomShellInput,
+				sh.st("Executable path", "可执行文件路径"),
+				"Custom shell executable path",
+				220,
+			)
+			sh.renderSettingsChoice(tokens, sh.st("Apply", "应用"), false, func() {
+				sh.applyCustomShellPath(sh.settingsCustomShellInput.Peek())
+			})
+		})
+	}
+	renderSettingsRow(
+		tokens,
+		sh.st("Working directory for new sessions", "新建会话工作目录"),
+		sh.st("Initial directory for newly opened tabs.", "新建标签页的初始工作目录策略。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Previous", "沿用上次"), cwdMode == config.WorkingDirPrevious, func() {
+				sh.setWorkingDirMode(config.WorkingDirPrevious)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Home", "主目录"), cwdMode == config.WorkingDirHome, func() {
+				sh.setWorkingDirMode(config.WorkingDirHome)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Custom", "自定义"), cwdMode == config.WorkingDirCustom, func() {
+				sh.setWorkingDirMode(config.WorkingDirCustom)
+			})
+		},
+	)
+	if cwdMode == config.WorkingDirCustom {
+		renderSettingsRow(tokens, sh.st("Custom directory path", "自定义目录路径"), "", func() {
+			renderSettingsTextInput(
+				tokens,
+				sh.settingsCustomCWDInput,
+				sh.st("Directory path", "目录路径"),
+				"Custom working directory path",
+				220,
+			)
+			sh.renderSettingsChoice(tokens, sh.st("Apply", "应用"), false, func() {
+				sh.applyCustomWorkingDir(sh.settingsCustomCWDInput.Peek())
+			})
+		})
+	}
+	renderSettingsRow(
+		tokens,
+		sh.st("Enable reopening of closed sessions", "允许重新打开已关闭标签页"),
+		sh.st("Keep a bounded undo stack so recently closed tabs can be restored.", "维护有界撤销栈以支持恢复最近关闭的标签页。"),
+		func() {
+			renderSettingsToggle(tokens, "Enable reopening of closed sessions", st.UndoCloseTabEnabled(), func() {
+				sh.toggleUndoCloseEnabled()
+			})
+		},
+	)
+	if st.UndoCloseTabEnabled() {
+		renderSettingsRow(tokens, sh.st("Undo history depth", "可恢复标签数量上限"), "", func() {
+			sh.renderSettingsChoice(tokens, "\u2212", false, func() { sh.adjustUndoCloseMax(-5) })
+			kit.TabularText(
+				fmt.Sprintf("%d", st.EffectiveUndoCloseMax()),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			sh.renderSettingsChoice(tokens, "+", false, func() { sh.adjustUndoCloseMax(5) })
+		})
+	}
 	renderSettingsRow(
 		tokens,
 		sh.st("Shell integration", "Shell 集成"),
-		sh.st(
-			"Emits OSC 7 working directory and OSC 133 prompt markers.",
-			"启用 OSC 7 工作目录同步与 OSC 133 命令块标记。",
-		),
+		sh.st("Emits OSC 7 working directory and OSC 133 prompt markers.", "启用 OSC 7 工作目录同步与 OSC 133 命令块标记。"),
 		func() {
-			renderSettingsToggle(tokens, "Shell integration", shellInt, func() {
+			renderSettingsToggle(tokens, "Shell integration", st.ShellIntegrationEnabled(), func() {
 				sh.toggleShellIntegration()
 			})
 		},
 	)
-}
+	renderSettingsDivider(tokens)
 
-func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
-	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius)
-
-	renderSettingsHeading(tokens, sh.st("Keyboard shortcuts", "快捷键"))
-	bindings := []struct {
-		name  string
-		chord string
-	}{
-		{name: sh.st("New tab", "新建标签页"), chord: sh.shortcutFor(config.ActionNewTab)},
-		{name: sh.st("Close tab", "关闭标签页"), chord: sh.shortcutFor(config.ActionCloseTab)},
-		{name: sh.st("Reopen closed tab", "重新打开已关闭标签页"), chord: sh.shortcutFor(config.ActionUndoCloseTab)},
-		{name: sh.st("Split right", "向右分屏"), chord: sh.shortcutFor(config.ActionSplitV)},
-		{name: sh.st("Split down", "向下分屏"), chord: sh.shortcutFor(config.ActionSplitH)},
-		{name: sh.st("Close pane", "关闭窗格"), chord: sh.shortcutFor(config.ActionClosePane)},
-		{name: sh.st("Find in terminal", "在终端中查找"), chord: sh.shortcutFor(config.ActionFindBar)},
-		{name: sh.st("Command Palette", "命令面板"), chord: "Ctrl+Shift+P"},
-		{name: sh.st("Toggle sidebar", "切换侧边栏"), chord: "Ctrl+B"},
-		{name: sh.st("Toggle Rich Input", "切换富文本输入"), chord: sh.shortcutFor(config.ActionRichInput)},
-		{name: sh.st("Open Settings", "打开设置"), chord: sh.shortcutFor(config.ActionSettings)},
-	}
-
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Radius(rad),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Background(kit.Color(p.Surface1)),
-	).Children(func() {
-		for _, kb := range bindings {
-			if kb.chord == "" {
-				continue
-			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Height(36),
-				s.Padding(0, 14),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.BorderWidth(0, 0, sep, 0),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
-				ui.Text(kb.name).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.NoWrap(true),
-				)
-				kit.Badge(kit.BadgeProps{
-					Tokens: tokens,
-					Text:   kb.chord,
-					Tone:   kit.BadgeMuted,
-				})
+	renderSettingsHeading(tokens, sh.st("Keys & Mouse", "按键与鼠标"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Option / Alt key is Meta", "将 Option / Alt 键作为 Meta"),
+		sh.st("Send Esc/Meta prefix for Option/Alt combinations in terminal apps.", "在终端应用中将 Option/Alt 组合键发送为 Meta 前缀。"),
+		func() {
+			renderSettingsToggle(tokens, "Option/Alt as Meta", st.OptionAsAlt, func() {
+				sh.toggleOptionAsAlt()
 			})
-		}
-	})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Middle-click to paste", "中键粘贴"),
+		sh.st("Paste clipboard contents on middle mouse button click.", "点击鼠标中键时从剪贴板粘贴内容。"),
+		func() {
+			renderSettingsToggle(tokens, "Middle-click to paste", st.MiddleClickPasteEnabled(), func() {
+				sh.toggleMiddleClickPaste()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Right-click action", "右键动作"),
+		sh.st("Action performed on bare right-click in terminal (Shift+right-click opens menu).", "终端内直接右键执行的动作（Shift+右键仍可打开菜单）。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Menu", "菜单"), rightClick == config.RightClickContextMenu, func() {
+				sh.setRightClickAction(config.RightClickContextMenu)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Paste", "粘贴"), rightClick == config.RightClickPaste, func() {
+				sh.setRightClickAction(config.RightClickPaste)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Copy/Paste", "复制/粘贴"), rightClick == config.RightClickCopyOrPaste, func() {
+				sh.setRightClickAction(config.RightClickCopyOrPaste)
+			})
+		},
+	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("Terminal", "终端行为"))
+	renderSettingsRow(
+		tokens,
+		sh.st("Copy on select", "选中即复制"),
+		sh.st("Automatically copy highlighted terminal text to the system clipboard.", "高亮选中终端文本时自动复制到系统剪贴板。"),
+		func() {
+			renderSettingsToggle(tokens, "Copy on select", st.CopyOnSelectEnabled(), func() {
+				sh.toggleCopyOnSelect()
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Clipboard access (OSC 52)", "剪贴板访问权限（OSC 52）"),
+		sh.st("Control whether terminal programs may read or write the OS clipboard.", "控制终端程序是否可通过 OSC 52 读写系统剪贴板。"),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("Deny", "拒绝"), clipPolicy == config.ClipboardDeny, func() {
+				sh.setClipboardPolicy(config.ClipboardDeny)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Write only", "仅写入"), clipPolicy == config.ClipboardWriteOnly, func() {
+				sh.setClipboardPolicy(config.ClipboardWriteOnly)
+			})
+			sh.renderSettingsChoice(tokens, sh.st("Read & write", "读写"), clipPolicy == config.ClipboardReadWrite, func() {
+				sh.setClipboardPolicy(config.ClipboardReadWrite)
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Show process exit message", "显示进程退出提示"),
+		sh.st("Render a dim status line when a foreground shell process exits.", "前台 Shell 进程退出时在终端末尾显示退出状态行。"),
+		func() {
+			renderSettingsToggle(tokens, "Show process exit message", st.ShowExitMessage, func() {
+				sh.toggleShowExitMessage()
+			})
+		},
+	)
 }
 
 func (sh *Shell) renderSettingsADESection(tokens kit.Tokens) {
@@ -757,6 +1356,16 @@ func (sh *Shell) renderSettingsADESection(tokens kit.Tokens) {
 }
 
 func (sh *Shell) renderSettingsPrivacySection(tokens kit.Tokens) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.ControlRadius)
+
+	sh.mu.RLock()
+	redactOn := sh.settings.SecretRedactionOn()
+	customPatterns := append([]config.SecretPattern(nil), sh.settings.CustomSecretPatterns...)
+	sh.mu.RUnlock()
+
 	renderSettingsHeading(tokens, sh.st("Privacy & Governance", "隐私与安全治理"))
 	renderSettingsRow(
 		tokens,
@@ -766,25 +1375,156 @@ func (sh *Shell) renderSettingsPrivacySection(tokens kit.Tokens) {
 			"NeoWarp ADE 永不上传遥测数据或命令历史，崩溃报告仅保存在本地。",
 		),
 		func() {
-			renderSettingsToggle(tokens, "Local-only telemetry", true, nil)
+			kit.Badge(kit.BadgeProps{
+				Tokens: tokens,
+				Text:   sh.st("Always local", "始终本地"),
+				Tone:   kit.BadgeAccent,
+			})
 		},
 	)
 	renderSettingsRow(
 		tokens,
 		sh.st("Secret redaction", "敏感信息自动脱敏"),
 		sh.st(
-			"Streaming & structured credential redaction enabled for logs and artifacts.",
-			"已为日志与诊断产物启用流式与结构化凭据脱敏。",
+			"Scrub credentials, tokens, and custom regex rules from diagnostics and crash reports.",
+			"在诊断日志与崩溃报告中自动脱敏凭据、令牌及自定义正则匹配项。",
 		),
 		func() {
-			renderSettingsToggle(tokens, "Secret redaction", true, nil)
+			renderSettingsToggle(tokens, "Secret redaction", redactOn, func() {
+				sh.toggleSecretRedaction()
+			})
 		},
 	)
+
+	if !redactOn {
+		return
+	}
+
+	renderSettingsDivider(tokens)
+	renderSettingsHeading(tokens, sh.st("Custom secret redaction", "自定义脱敏正则"))
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Margin(4, 0, 6, 0)).Children(func() {
+		renderSettingsTextInput(
+			tokens,
+			sh.settingsSecretNameInput,
+			sh.st("Rule name", "规则名称"),
+			"Secret rule name",
+			140,
+		)
+		renderSettingsTextInput(
+			tokens,
+			sh.settingsSecretPatternInput,
+			sh.st("Regex pattern (e.g. MY_SECRET_[0-9]+)", "正则表达式（例如 MY_SECRET_[0-9]+）"),
+			"Secret regex pattern",
+			260,
+		)
+		sh.renderSettingsChoice(tokens, sh.st("Add regex", "添加规则"), true, func() {
+			err := sh.addCustomSecretPattern(
+				sh.settingsSecretNameInput.Peek(),
+				sh.settingsSecretPatternInput.Peek(),
+			)
+			if err != nil {
+				sh.settingsSecretErr.Set(err.Error())
+				return
+			}
+			sh.settingsSecretErr.Set("")
+			sh.settingsSecretNameInput.Set("")
+			sh.settingsSecretPatternInput.Set("")
+		})
+	})
+	ui.Dynamic(func() {
+		errMsg := sh.settingsSecretErr.Get()
+		if errMsg != "" {
+			ui.Text(errMsg).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(max(tokens.UIFont.Size-1, 10)),
+				s.TextColor(kit.Color(p.Raw.ANSI.Normal.Red)),
+			)
+		}
+	})
+
+	if len(customPatterns) > 0 {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Margin(4, 0, 10, 0),
+			s.Radius(rad),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.Background(kit.Color(p.Surface1)),
+		).Children(func() {
+			for i, pat := range customPatterns {
+				idx := i
+				rule := pat
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(6, 12),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(12),
+					s.BorderWidth(0, 0, sep, 0),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(rule.Name).Style(
+							kit.ApplyUIFont(tokens.UIFont),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.NoWrap(true),
+						)
+						ui.Text(rule.Pattern).Style(
+							kit.ApplyTerminalFont(tokens.TerminalFont),
+							s.FontSize(max(tokens.UIFont.Size-1, 10)),
+							s.TextColor(kit.Color(p.TextSub)),
+						)
+					})
+					sh.renderSettingsChoice(tokens, sh.st("Remove", "移除"), false, func() {
+						sh.removeCustomSecretPattern(idx)
+					})
+				})
+			}
+		})
+	}
+
+	existing := make(map[string]struct{}, len(customPatterns))
+	for _, pat := range customPatterns {
+		existing[pat.Pattern] = struct{}{}
+	}
+	var missing []config.SecretPattern
+	for _, rec := range recommendedSecretPatterns {
+		if _, ok := existing[rec.Pattern]; !ok {
+			missing = append(missing, rec)
+		}
+	}
+	if len(missing) > 0 {
+		renderSettingsRow(
+			tokens,
+			sh.st("Recommended patterns", "推荐脱敏规则"),
+			sh.st("Quickly add common API key and private key patterns.", "一键添加常见 API Key 与私钥脱敏规则。"),
+			func() {
+				sh.renderSettingsChoice(tokens, sh.st("Add all", "全部添加"), false, func() {
+					sh.addRecommendedSecretPatterns()
+				})
+			},
+		)
+		for _, rec := range missing {
+			rCopy := rec
+			renderSettingsRow(tokens, rCopy.Name, rCopy.Pattern, func() {
+				sh.renderSettingsChoice(tokens, "+", false, func() {
+					_ = sh.addCustomSecretPattern(rCopy.Name, rCopy.Pattern)
+				})
+			})
+		}
+	}
 }
 
 func (sh *Shell) renderSettingsAboutSection(tokens kit.Tokens) {
 	renderSettingsHeading(tokens, sh.st("About NeoWarp ADE", "关于 NeoWarp ADE"))
 	renderSettingsRow(tokens, sh.st("Version", "版本"), sh.cfg.AppVersion, func() {
+		ui.Dynamic(func() {
+			lbl := sh.st("Copy version", "复制版本号")
+			if sh.settingsAboutCopied.Get() {
+				lbl = sh.st("Copied", "已复制")
+			}
+			sh.renderSettingsChoice(tokens, lbl, false, sh.copyVersionToClipboard)
+		})
 		kit.Badge(kit.BadgeProps{
 			Tokens: tokens,
 			Text:   sh.st("Zero-WebView Native", "零 WebView 原生架构"),
@@ -802,6 +1542,16 @@ func (sh *Shell) renderSettingsAboutSection(tokens kit.Tokens) {
 			"GNU AGPL v3 + MIT 第三方许可归属（Hack、ConPTY、Ghostty VT）。",
 		),
 		nil,
+	)
+	renderSettingsRow(
+		tokens,
+		sh.st("Source code", "源码仓库"),
+		"https://github.com/Rycen7822/NeoWarp",
+		func() {
+			sh.renderSettingsChoice(tokens, sh.st("NeoWarp source", "打开仓库"), false, func() {
+				sh.openExternalURL("https://github.com/Rycen7822/NeoWarp")
+			})
+		},
 	)
 }
 
@@ -850,9 +1600,33 @@ func renderSettingsRow(tokens kit.Tokens, title, subtitle string, control func()
 			}
 		})
 		if control != nil {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(control)
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.NoShrink(true)).Children(control)
 		}
 	})
+}
+
+func renderSettingsTextInput(
+	tokens kit.Tokens,
+	sig *ui.Signal[string],
+	placeholder, label string,
+	width float32,
+) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	ui.TextInput(sig).
+		Placeholder(placeholder).
+		Label(label).
+		Style(
+			s.Width(width),
+			s.Height(28),
+			s.Padding(0, 8),
+			s.Radius(float32(r.ControlRadius)),
+			kit.ApplyUIFont(tokens.UIFont),
+			s.Background(kit.Color(p.Raw.Background)),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
 }
 
 func renderSettingsDropdown(tokens kit.Tokens, label, value string, onClick func()) {
@@ -968,13 +1742,13 @@ func renderSettingsSlider(tokens kit.Tokens, frac float32, onChange func(float32
 	})
 }
 
-func renderSettingsRadio(tokens kit.Tokens, label string, selected bool, onClick func()) {
+func renderSettingsRadio(tokens kit.Tokens, group, label string, selected bool, onClick func()) {
 	p := tokens.Palette
 	ringCol := kit.Color(p.TextSub)
 	if selected {
 		ringCol = kit.Color(p.Raw.Accent)
 	}
-	ui.ButtonBase().Label("Input type "+label).OnClick(onClick).Style(
+	ui.ButtonBase().Label(group+" "+label).OnClick(onClick).Style(
 		s.Align(s.Center),
 		s.Gap(6),
 		s.Padding(4, 8),
@@ -1116,41 +1890,25 @@ func (sh *Shell) renderSettingsChoice(tokens kit.Tokens, label string, selected 
 }
 
 func (sh *Shell) toggleSyncThemeWithOS() {
-	sh.mu.Lock()
-	sh.settings.SyncThemeWithOS = !sh.settings.SyncThemeWithOS
-	enabled := sh.settings.SyncThemeWithOS
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
-	if enabled {
+	st := sh.mutateSettings(func(s *config.Settings) {
+		s.SyncThemeWithOS = !s.SyncThemeWithOS
+	})
+	if st.SyncThemeWithOS {
 		sh.syncThemeToOSNow()
 	}
-	sh.bumpChrome()
 }
 
 func (sh *Shell) toggleConfirmBeforeClosing() {
-	sh.mu.Lock()
-	sh.settings.ConfirmBeforeClosing = !sh.settings.ConfirmBeforeClosing
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
-	sh.bumpChrome()
+	sh.mutateSettings(func(s *config.Settings) {
+		s.ConfirmBeforeClosing = !s.ConfirmBeforeClosing
+	})
 }
 
 func (sh *Shell) toggleShellIntegration() {
-	sh.mu.Lock()
-	next := !sh.settings.ShellIntegrationEnabled()
-	sh.settings.ShellIntegration = &next
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
-	sh.bumpChrome()
+	sh.mutateSettings(func(s *config.Settings) {
+		next := !s.ShellIntegrationEnabled()
+		s.ShellIntegration = &next
+	})
 }
 
 func (sh *Shell) adjustWindowOpacity(delta int) {
@@ -1162,15 +1920,10 @@ func (sh *Shell) adjustWindowOpacity(delta int) {
 
 func (sh *Shell) setWindowOpacity(next int) {
 	next = clampWindowOpacity(next)
-	sh.mu.Lock()
-	sh.settings.WindowOpacity = next
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
+	sh.mutateSettings(func(s *config.Settings) {
+		s.WindowOpacity = next
+	})
 	sh.syncWindowAppearance()
-	sh.bumpChrome()
 }
 
 func clampWindowOpacity(v int) int {

@@ -662,6 +662,17 @@ func (ps *PanelState) WordWrap() bool {
 	return ps.wordWrap
 }
 
+// SetLineNumbers sets the line-number gutter mode for the preview text editor.
+func (ps *PanelState) SetLineNumbers(mode editor.LineNumbers) {
+	ps.editorState.LineNumbers = mode
+	ps.editorState.Refresh()
+}
+
+// LineNumbers returns the active preview editor line-number gutter mode.
+func (ps *PanelState) LineNumbers() editor.LineNumbers {
+	return ps.editorState.LineNumbers
+}
+
 // CopyPath copies the active preview file path formatted via PathMapper.ClipboardForm
 // (WSL paths become Linux absolute paths).
 func (ps *PanelState) CopyPath() (string, error) {

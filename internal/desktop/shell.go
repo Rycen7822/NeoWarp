@@ -167,19 +167,32 @@ type Shell struct {
 	tabsRev      *ui.Signal[uint64]
 	chromeRev    *ui.Signal[uint64]
 
-	findState        *kit.FindBarState
-	findStatus       *ui.Signal[terminal.SearchStatus]
-	paletteState     *kit.CommandPaletteState
-	focusTerm        func()
-	newMenuOpen      *ui.Signal[bool]
-	settingsOpen     *ui.Signal[bool]
-	settingsActive   *ui.Signal[bool]
-	settingsSec      *ui.Signal[settingsSection]
-	settingsSearch   *ui.Signal[string]
-	confirmCloseOpen *ui.Signal[bool]
-	gitDiffRev       *ui.Signal[uint64]
-	activeCWD        *ui.Signal[string]
-	uiCtx            atomic.Pointer[shellUICtxBinding]
+	findState                  *kit.FindBarState
+	findStatus                 *ui.Signal[terminal.SearchStatus]
+	paletteState               *kit.CommandPaletteState
+	focusTerm                  func()
+	newMenuOpen                *ui.Signal[bool]
+	settingsOpen               *ui.Signal[bool]
+	settingsActive             *ui.Signal[bool]
+	settingsSec                *ui.Signal[settingsSection]
+	settingsSearch             *ui.Signal[string]
+	settingsCodeExpanded       *ui.Signal[bool]
+	settingsKBSearch           *ui.Signal[string]
+	settingsKBEditAction       *ui.Signal[string]
+	settingsKBEditInput        *ui.Signal[string]
+	settingsKBEditErr          *ui.Signal[string]
+	settingsThemePathInput     *ui.Signal[string]
+	settingsThemeErr           *ui.Signal[string]
+	settingsCustomShellInput   *ui.Signal[string]
+	settingsCustomCWDInput     *ui.Signal[string]
+	settingsSecretNameInput    *ui.Signal[string]
+	settingsSecretPatternInput *ui.Signal[string]
+	settingsSecretErr          *ui.Signal[string]
+	settingsAboutCopied        *ui.Signal[bool]
+	confirmCloseOpen           *ui.Signal[bool]
+	gitDiffRev                 *ui.Signal[uint64]
+	activeCWD                  *ui.Signal[string]
+	uiCtx                      atomic.Pointer[shellUICtxBinding]
 
 	win          *mygo.Window
 	forceClose   atomic.Bool
@@ -281,28 +294,42 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			Editable: false,
 			Theme:    editorTheme,
 		},
-		inspectorURI:     "internal/desktop/shell.go",
-		mode:             ui.NewSignal(mode),
-		inspector:        ui.NewSignal(PaneEditor),
-		splitPercent:     ui.NewSignal(defaultSplitPercent),
-		tabsRev:          ui.NewSignal[uint64](0),
-		chromeRev:        ui.NewSignal[uint64](0),
-		findState:        kit.NewFindBarState(),
-		findStatus:       ui.NewSignal(terminal.SearchStatus{}),
-		paletteState:     kit.NewCommandPaletteState(),
-		newMenuOpen:      ui.NewSignal(false),
-		settingsOpen:     ui.NewSignal(false),
-		settingsActive:   ui.NewSignal(false),
-		settingsSec:      ui.NewSignal(sectionAppearance),
-		settingsSearch:   ui.NewSignal(""),
-		confirmCloseOpen: ui.NewSignal(false),
-		gitDiffRev:       ui.NewSignal[uint64](0),
-		activeCWD:        ui.NewSignal(initialDir),
+		inspectorURI:               "internal/desktop/shell.go",
+		mode:                       ui.NewSignal(mode),
+		inspector:                  ui.NewSignal(PaneEditor),
+		splitPercent:               ui.NewSignal(defaultSplitPercent),
+		tabsRev:                    ui.NewSignal[uint64](0),
+		chromeRev:                  ui.NewSignal[uint64](0),
+		findState:                  kit.NewFindBarState(),
+		findStatus:                 ui.NewSignal(terminal.SearchStatus{}),
+		paletteState:               kit.NewCommandPaletteState(),
+		newMenuOpen:                ui.NewSignal(false),
+		settingsOpen:               ui.NewSignal(false),
+		settingsActive:             ui.NewSignal(false),
+		settingsSec:                ui.NewSignal(sectionAppearance),
+		settingsSearch:             ui.NewSignal(""),
+		settingsCodeExpanded:       ui.NewSignal(true),
+		settingsKBSearch:           ui.NewSignal(""),
+		settingsKBEditAction:       ui.NewSignal(""),
+		settingsKBEditInput:        ui.NewSignal(""),
+		settingsKBEditErr:          ui.NewSignal(""),
+		settingsThemePathInput:     ui.NewSignal(settings.Theme.CustomPath),
+		settingsThemeErr:           ui.NewSignal(""),
+		settingsCustomShellInput:   ui.NewSignal(settings.CustomShellPath),
+		settingsCustomCWDInput:     ui.NewSignal(settings.CustomWorkingDir),
+		settingsSecretNameInput:    ui.NewSignal(""),
+		settingsSecretPatternInput: ui.NewSignal(""),
+		settingsSecretErr:          ui.NewSignal(""),
+		settingsAboutCopied:        ui.NewSignal(false),
+		confirmCloseOpen:           ui.NewSignal(false),
+		gitDiffRev:                 ui.NewSignal[uint64](0),
+		activeCWD:                  ui.NewSignal(initialDir),
 	}
 
 	if err := sh.initWorkbench(ctx); err != nil {
 		return nil, err
 	}
+	sh.syncSanitizerSettings()
 
 	if cfg.Terminal != nil {
 		sh.legacyTerm = cfg.Terminal
@@ -329,9 +356,11 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		showPromptInd = &off
 	}
 
+	prefs := workspace.TerminalPrefsFromSettings(settings)
 	sh.workspace = workspace.New(workspace.Config{
 		Theme:               resolvedTheme,
 		Budget:              cfg.Budget,
+		MaxUndo:             settings.EffectiveUndoCloseMax(),
 		ShowPromptIndicator: showPromptInd,
 		InputMode:           settings.EffectiveInputMode(),
 		ConnFactory:         connFactory,
@@ -391,10 +420,13 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		TerminalFont: kit.ToTerminalFont(tokens.TerminalFont),
 		UIFont:       tokens.UIFont,
 		Locale:       settings.Locale,
-		NoBlink:      true,
+		NoBlink:      !settings.CursorBlinkEnabled(),
+		Prefs:        &prefs,
 	})
+	sh.workspace.SetNewTabAfterCurrent(settings.EffectiveNewTabPlacement() == config.NewTabAfterCurrent)
+	sh.workspace.SetUndoCloseConfig(settings.UndoCloseTabEnabled(), settings.EffectiveUndoCloseMax())
 
-	if hasSavedLayout {
+	if hasSavedLayout && settings.RestoreSessionEnabled() {
 		if _, err := sh.workspace.RestoreAndActivate(ctx, savedLayout.Tabs, savedLayout.ActiveTab); err != nil {
 			_ = sh.workspace.Close()
 			return nil, fmt.Errorf("restore workspace tabs: %w", err)
@@ -515,8 +547,18 @@ func (sh *Shell) prepareWorkspaceSpec(
 	sh.mu.RLock()
 	shellIntEnabled := sh.settings.ShellIntegrationEnabled()
 	inputMode := sh.settings.EffectiveInputMode()
+	scrollMiB := sh.settings.EffectiveScrollbackMiB()
+	startupShell := strings.TrimSpace(sh.settings.StartupShell)
+	customShell := strings.TrimSpace(sh.settings.CustomShellPath)
 	sh.mu.RUnlock()
 
+	if spec.Budget.PerTerminalScrollbackBytes <= 0 {
+		spec.Budget = termcontract.DefaultBudgetConfig()
+		spec.Budget.PerTerminalScrollbackBytes = scrollMiB << 20
+	}
+	if spec.Host == termcontract.HostLocal && len(spec.Command) == 0 {
+		applyConfiguredStartupShell(&spec, startupShell, customShell)
+	}
 	if spec.Host == termcontract.HostLocal && len(spec.Command) == 0 &&
 		sh.cfg.BootstrapDir != "" && shellIntEnabled {
 		spec.ShellIntegration = true
@@ -572,25 +614,88 @@ func (sh *Shell) PrepareLaunchSpec(
 }
 
 func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
-	cwd := strings.TrimSpace(sh.cfg.TerminalDir)
-	if cwd == "" && sh.activeCWD != nil {
-		cwd = strings.TrimSpace(sh.activeCWD.Peek())
-	}
 	sh.mu.RLock()
 	shellIntEnabled := sh.settings.ShellIntegrationEnabled()
+	cwdMode := sh.settings.EffectiveWorkingDirMode()
+	customCWD := strings.TrimSpace(sh.settings.CustomWorkingDir)
+	scrollMiB := sh.settings.EffectiveScrollbackMiB()
+	startupShell := strings.TrimSpace(sh.settings.StartupShell)
+	customShell := strings.TrimSpace(sh.settings.CustomShellPath)
 	sh.mu.RUnlock()
-	shellIntegration := len(sh.cfg.TerminalCommand) == 0 && sh.cfg.BootstrapDir != "" && shellIntEnabled
-	var shellKind termcontract.ShellKind
-	if shellIntegration {
-		shellKind = detectDefaultLocalShell()
+
+	cwd := strings.TrimSpace(sh.cfg.TerminalDir)
+	if cwd == "" {
+		switch cwdMode {
+		case config.WorkingDirHome:
+			if h, err := os.UserHomeDir(); err == nil {
+				cwd = h
+			}
+		case config.WorkingDirCustom:
+			if customCWD != "" {
+				cwd = customCWD
+			}
+		default:
+			if sh.activeCWD != nil {
+				cwd = strings.TrimSpace(sh.activeCWD.Peek())
+			}
+		}
 	}
-	return termcontract.SessionLaunchSpec{
-		Host:             termcontract.HostLocal,
-		Shell:            shellKind,
-		Command:          append([]string(nil), sh.cfg.TerminalCommand...),
-		CWD:              cwd,
-		ShellIntegration: shellIntegration,
-		Budget:           termcontract.DefaultBudgetConfig(),
+
+	budget := termcontract.DefaultBudgetConfig()
+	budget.PerTerminalScrollbackBytes = scrollMiB << 20
+	spec := termcontract.SessionLaunchSpec{
+		Host:    termcontract.HostLocal,
+		Command: append([]string(nil), sh.cfg.TerminalCommand...),
+		CWD:     cwd,
+		Budget:  budget,
+	}
+	if len(spec.Command) == 0 {
+		applyConfiguredStartupShell(&spec, startupShell, customShell)
+	}
+	if len(spec.Command) == 0 && sh.cfg.BootstrapDir != "" && shellIntEnabled {
+		spec.ShellIntegration = true
+		if spec.Shell == "" {
+			spec.Shell = detectDefaultLocalShell()
+		}
+	}
+	return spec
+}
+
+func applyConfiguredStartupShell(spec *termcontract.SessionLaunchSpec, shellName, customPath string) {
+	switch strings.ToLower(strings.TrimSpace(shellName)) {
+	case "", "default":
+		return
+	case "pwsh":
+		spec.Shell = termcontract.ShellPwsh
+		if p, err := exec.LookPath("pwsh"); err == nil {
+			spec.Command = []string{p}
+		}
+	case "powershell":
+		spec.Shell = termcontract.ShellPwsh
+		if p, err := exec.LookPath("powershell"); err == nil {
+			spec.Command = []string{p}
+		}
+	case "cmd":
+		spec.Command = []string{"cmd.exe"}
+	case "bash":
+		spec.Shell = termcontract.ShellBash
+		if p, err := exec.LookPath("bash"); err == nil {
+			spec.Command = []string{p}
+		}
+	case "zsh":
+		spec.Shell = termcontract.ShellZsh
+		if p, err := exec.LookPath("zsh"); err == nil {
+			spec.Command = []string{p}
+		}
+	case "fish":
+		spec.Shell = termcontract.ShellFish
+		if p, err := exec.LookPath("fish"); err == nil {
+			spec.Command = []string{p}
+		}
+	case "custom":
+		if customPath != "" {
+			spec.Command = []string{customPath}
+		}
 	}
 }
 
@@ -1098,6 +1203,10 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 	bgHex := sh.tokens.Palette.Raw.Background.Hex()
 	layout := sh.settings.Layout
 	opacity := sh.settings.WindowOpacity
+	customSize := sh.settings.OpenWindowsAtCustomSize
+	customCols := sh.settings.EffectiveCustomWindowCols()
+	customRows := sh.settings.EffectiveCustomWindowRows()
+	termFont := sh.tokens.TerminalFont
 	sh.mu.RUnlock()
 
 	if opacity < 50 || opacity > 100 {
@@ -1110,6 +1219,12 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 	h := layout.Height
 	if h <= 0 {
 		h = DefaultWindowHeight
+	}
+	if customSize {
+		cellW := max(termFont.Size*0.6, 7)
+		cellH := max(termFont.Size*termFont.LineHeight, 14)
+		w = max(int(float32(customCols)*cellW)+32, 640)
+		h = max(int(float32(customRows)*cellH)+kit.WindowTitleBarHeight(ruler)+48, 420)
 	}
 	return mygo.WindowOptions{
 		Title:           sh.tr.T(i18n.KeyAppName),
@@ -1176,21 +1291,22 @@ func (sh *Shell) syncThemeWithOSEnabled() bool {
 func (sh *Shell) syncThemeToOSNow() {
 	sh.mu.RLock()
 	hasWin := sh.win != nil
+	lightRef := sh.settings.EffectiveLightTheme()
+	darkRef := sh.settings.EffectiveDarkTheme()
 	sh.mu.RUnlock()
 	if !hasWin {
 		return
 	}
-	isDark := mygo.Theme.IsDark()
-	targetID := theme.LightThemeID
-	if isDark {
-		targetID = theme.CampbellThemeID
+	targetRef := lightRef
+	if mygo.Theme.IsDark() {
+		targetRef = darkRef
 	}
 	sh.postUI(func() {
 		sh.mu.RLock()
-		curID := sh.resolvedTheme.ID()
+		curRef := sh.settings.Theme
 		sh.mu.RUnlock()
-		if curID != targetID {
-			_ = sh.SetTheme(config.ThemeRef{ID: targetID})
+		if curRef != targetRef {
+			_ = sh.SetTheme(targetRef)
 		}
 	})
 }
@@ -1563,11 +1679,17 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 	iconSize := float32(tokens.Ruler.IconGlyphSize)
 	smallIcon := iconSize - 2
+	sh.mu.RLock()
+	closeLeft := sh.settings.EffectiveTabClosePosition() == config.TabCloseLeft
+	hideIndicators := !sh.settings.ShowTabIndicatorsEnabled()
+	sh.mu.RUnlock()
 	kit.TitleTabBar(kit.TitleTabBarProps{
-		Tokens:      tokens,
-		Label:       sh.tr.T(i18n.KeyAppName),
-		NewTabLabel: sh.tr.T(i18n.KeyTabsNew),
-		Tabs:        sh.titleBarTabs,
+		Tokens:            tokens,
+		Label:             sh.tr.T(i18n.KeyAppName),
+		NewTabLabel:       sh.tr.T(i18n.KeyTabsNew),
+		CloseButtonOnLeft: closeLeft,
+		HideTabIndicators: hideIndicators,
+		Tabs:              sh.titleBarTabs,
 		ActiveID: func() string {
 			_ = sh.tabsRev.Get()
 			if sh.settingsOpen.Get() && sh.settingsActive.Get() {

@@ -75,7 +75,27 @@ func (s *UndoCloseStack) Len() int {
 
 // Cap returns the configured maximum stack capacity.
 func (s *UndoCloseStack) Cap() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.maxSize
+}
+
+// SetMaxSize updates the bounded stack capacity, dropping oldest excess entries.
+func (s *UndoCloseStack) SetMaxSize(maxSize int) {
+	if maxSize <= 0 {
+		maxSize = DefaultMaxUndo
+	}
+	s.mu.Lock()
+	s.maxSize = maxSize
+	if len(s.items) > maxSize {
+		excess := len(s.items) - maxSize
+		copy(s.items, s.items[excess:])
+		for i := len(s.items) - excess; i < len(s.items); i++ {
+			s.items[i] = terminal.ClosedTabRecord{}
+		}
+		s.items = s.items[:maxSize]
+	}
+	s.mu.Unlock()
 }
 
 // Clear empties all stored undo-close records.

@@ -676,6 +676,10 @@ func (w *Workspace) renderWarpInputDock(
 		st.ed.Font = editor.Font{Family: tf.Family, Size: tf.Size, Weight: tf.Weight}
 		st.ed.LineHeight = tf.LineHeight
 
+		borderAttr := s.BorderWidth(sep, 0, 0, 0)
+		if w.TerminalPrefs().InputPosition == config.InputPositionTop {
+			borderAttr = s.BorderWidth(0, 0, sep, 0)
+		}
 		dock := ui.Column().
 			Role(ui.RoleRegion).
 			Label("Warp input "+paneID).
@@ -683,7 +687,7 @@ func (w *Workspace) renderWarpInputDock(
 				s.Width(s.Fill),
 				s.NoShrink(true),
 				s.Background(ToStyleColor(pal.Raw.Background)),
-				s.BorderWidth(sep, 0, 0, 0),
+				borderAttr,
 				s.BorderColor(ToStyleColor(pal.Outline)),
 				s.Padding(warpInputDockPadTop, warpInputDockPadSide, warpInputDockPadBot, warpInputDockPadSide),
 				s.Gap(warpInputChipGap),

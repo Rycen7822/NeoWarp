@@ -18,6 +18,88 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 )
 
+// TerminalPrefs configures user-customizable terminal behavior and appearance
+// applied to live and newly created workspace sessions.
+type TerminalPrefs struct {
+	CursorType        config.CursorStyle
+	CursorBlink       bool
+	MinimumContrast   float32
+	ScrollMultiplier  float32
+	CopyOnSelect      bool
+	OptionAsAlt       bool
+	MiddleClickPaste  bool
+	RightClickAction  config.RightClickAction
+	ClipboardPolicy   config.ClipboardPolicy
+	ShowExitMessage   bool
+	Padding           int
+	DimInactivePanes  bool
+	FocusFollowsMouse bool
+	InputPosition     config.InputPosition
+}
+
+// TerminalPrefsFromSettings converts persisted config.Settings into Workspace preferences.
+func TerminalPrefsFromSettings(st config.Settings) TerminalPrefs {
+	return TerminalPrefs{
+		CursorType:        st.EffectiveCursorType(),
+		CursorBlink:       st.CursorBlinkEnabled(),
+		MinimumContrast:   st.MinimumContrast,
+		ScrollMultiplier:  st.EffectiveScrollMultiplier(),
+		CopyOnSelect:      st.CopyOnSelectEnabled(),
+		OptionAsAlt:       st.OptionAsAlt,
+		MiddleClickPaste:  st.MiddleClickPasteEnabled(),
+		RightClickAction:  st.EffectiveRightClickAction(),
+		ClipboardPolicy:   st.EffectiveClipboardPolicy(),
+		ShowExitMessage:   st.ShowExitMessage,
+		Padding:           st.EffectiveTerminalPadding(),
+		DimInactivePanes:  st.DimInactivePanesEnabled(),
+		FocusFollowsMouse: st.FocusFollowsMouse,
+		InputPosition:     st.EffectiveInputPosition(),
+	}
+}
+
+func defaultTerminalPrefs(noBlink bool) TerminalPrefs {
+	return TerminalPrefs{
+		CursorType:       config.CursorBlock,
+		CursorBlink:      !noBlink,
+		ScrollMultiplier: config.DefaultScrollMultiplier,
+		CopyOnSelect:     true,
+		MiddleClickPaste: true,
+		RightClickAction: config.RightClickContextMenu,
+		ClipboardPolicy:  config.ClipboardWriteOnly,
+		Padding:          config.DefaultTerminalPadding,
+		DimInactivePanes: true,
+		InputPosition:    config.InputPositionBottom,
+	}
+}
+
+func normalizeTerminalPrefs(p TerminalPrefs) TerminalPrefs {
+	if !p.CursorType.Valid() {
+		p.CursorType = config.CursorBlock
+	}
+	if p.MinimumContrast < 0 || p.MinimumContrast > 21 {
+		p.MinimumContrast = 0
+	}
+	if p.ScrollMultiplier < 1.0 || p.ScrollMultiplier > 10.0 {
+		p.ScrollMultiplier = config.DefaultScrollMultiplier
+	}
+	if !p.RightClickAction.Valid() {
+		p.RightClickAction = config.RightClickContextMenu
+	}
+	if !p.ClipboardPolicy.Valid() {
+		p.ClipboardPolicy = config.ClipboardWriteOnly
+	}
+	if p.Padding < 0 {
+		p.Padding = 0
+	}
+	if p.Padding > 24 {
+		p.Padding = 24
+	}
+	if !p.InputPosition.Valid() {
+		p.InputPosition = config.InputPositionBottom
+	}
+	return p
+}
+
 // Config configures a native MyGo multi-tab / split-pane terminal Workspace.
 type Config struct {
 	// Theme supplies semantic palette and layout ruler tokens (defaults to Campbell).
@@ -72,6 +154,8 @@ type Config struct {
 	Locale config.Locale
 	// NoBlink disables default cursor blinking unless requested by programs.
 	NoBlink bool
+	// Prefs overrides default terminal behavior preferences when non-nil.
+	Prefs *TerminalPrefs
 }
 
 type uiCtxBinding struct {
@@ -95,6 +179,7 @@ type Workspace struct {
 	uiFont        config.FontSpec
 	locale        config.Locale
 	showIndicator bool
+	prefs         TerminalPrefs
 
 	splitMu      sync.Mutex
 	splitSignals map[string]*ui.Signal[float32]
@@ -127,6 +212,10 @@ func New(cfg Config) *Workspace {
 	if !mode.Valid() {
 		mode = config.InputModeWarp
 	}
+	prefs := defaultTerminalPrefs(cfg.NoBlink)
+	if cfg.Prefs != nil {
+		prefs = normalizeTerminalPrefs(*cfg.Prefs)
+	}
 	w := &Workspace{
 		cfg:           cfg,
 		budget:        bm,
@@ -138,6 +227,7 @@ func New(cfg Config) *Workspace {
 		uiFont:        cfg.UIFont,
 		locale:        cfg.Locale,
 		showIndicator: showInd,
+		prefs:         prefs,
 		splitSignals:  make(map[string]*ui.Signal[float32]),
 		paneInputs:    make(map[string]*paneInputState),
 		inputMode:     ui.NewSignal(mode),
@@ -346,6 +436,50 @@ func (w *Workspace) SetLocale(loc config.Locale) {
 	w.locale = loc
 	w.mu.Unlock()
 	w.bumpTree()
+}
+
+// TerminalPrefs returns the active terminal behavior preferences snapshot.
+func (w *Workspace) TerminalPrefs() TerminalPrefs {
+	w.mu.RLock()
+	p := w.prefs
+	w.mu.RUnlock()
+	return p
+}
+
+// SetTerminalPrefs applies updated terminal preferences to live sessions and
+// future panes, updating contrast, scroll speed, copy-on-select, and layout live.
+func (w *Workspace) SetTerminalPrefs(prefs TerminalPrefs) {
+	norm := normalizeTerminalPrefs(prefs)
+	w.mu.Lock()
+	w.prefs = norm
+	w.mu.Unlock()
+
+	copyMode := mygoterm.CopyOnSelectNone
+	if norm.CopyOnSelect {
+		copyMode = mygoterm.CopyOnSelectClipboard
+	}
+	scrollMul := mygoterm.ScrollMultiplier{Discrete: norm.ScrollMultiplier}
+	for _, tab := range w.mgr.Tabs() {
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			if term := w.TerminalForPane(leaf.ID); term != nil {
+				term.SetCopyOnSelect(copyMode)
+				term.SetScrollMultiplier(scrollMul)
+				term.SetMinimumContrast(norm.MinimumContrast)
+			}
+		})
+	}
+	w.bumpTree()
+	w.bumpOverlay()
+}
+
+// SetNewTabAfterCurrent configures whether new tabs insert after the active tab.
+func (w *Workspace) SetNewTabAfterCurrent(afterCurrent bool) {
+	w.mgr.SetNewTabAfterCurrent(afterCurrent)
+}
+
+// SetUndoCloseConfig toggles closed-tab recovery and updates stack capacity.
+func (w *Workspace) SetUndoCloseConfig(enabled bool, maxUndo int) {
+	w.mgr.SetUndoCloseConfig(enabled, maxUndo)
 }
 
 func (w *Workspace) isZhCN() bool {
@@ -563,6 +697,7 @@ func (w *Workspace) createSession(
 	w.mu.RLock()
 	tt := w.termTheme
 	tf := w.termFont
+	prefs := w.prefs
 	w.mu.RUnlock()
 
 	scrollback := spec.Budget.PerTerminalScrollbackBytes
@@ -582,18 +717,31 @@ func (w *Workspace) createSession(
 		queryLimit = terminal.DefaultQueryQueueBytes
 	}
 
+	copyMode := mygoterm.CopyOnSelectNone
+	if prefs.CopyOnSelect {
+		copyMode = mygoterm.CopyOnSelectClipboard
+	}
+	noClipWrite, clipRead := mapClipboardPolicy(prefs.ClipboardPolicy)
 	opts := mygoterm.Options{
-		Conn:            conn,
-		Theme:           tt,
-		DarkTheme:       tt,
-		Font:            tf,
-		NoBlink:         w.cfg.NoBlink,
-		NoExitMessage:   true,
-		Scrollback:      scrollback,
-		ImageLimit:      imageLimit,
-		InputQueueLimit: inputLimit,
-		QueryQueueLimit: queryLimit,
-		CopyOnSelect:    mygoterm.CopyOnSelectClipboard,
+		Conn:             conn,
+		Theme:            tt,
+		DarkTheme:        tt,
+		Font:             tf,
+		Cursor:           mapCursorStyle(prefs.CursorType),
+		NoBlink:          !prefs.CursorBlink,
+		NoExitMessage:    !prefs.ShowExitMessage,
+		Scrollback:       scrollback,
+		ScrollMultiplier: mygoterm.ScrollMultiplier{Discrete: prefs.ScrollMultiplier},
+		OptionAsAlt:      prefs.OptionAsAlt,
+		CopyOnSelect:     copyMode,
+		RightClick:       mapRightClickAction(prefs.RightClickAction),
+		MiddleClickPaste: prefs.MiddleClickPaste,
+		NoClipboardWrite: noClipWrite,
+		ClipboardRead:    clipRead,
+		MinimumContrast:  prefs.MinimumContrast,
+		ImageLimit:       imageLimit,
+		InputQueueLimit:  inputLimit,
+		QueryQueueLimit:  queryLimit,
 		OnTitle: func(title string) {
 			w.mgr.HandleTitle(sid, title)
 		},
@@ -648,6 +796,41 @@ func (w *Workspace) bumpTree() {
 
 func (w *Workspace) bumpOverlay() {
 	w.overlayRev.Set(w.overlaySeq.Add(1))
+}
+
+func mapCursorStyle(c config.CursorStyle) mygoterm.CursorStyle {
+	switch c {
+	case config.CursorBar:
+		return mygoterm.CursorBar
+	case config.CursorUnderline:
+		return mygoterm.CursorUnderline
+	default:
+		return mygoterm.CursorBlock
+	}
+}
+
+func mapRightClickAction(a config.RightClickAction) mygoterm.RightClickAction {
+	switch a {
+	case config.RightClickPaste:
+		return mygoterm.RightClickPaste
+	case config.RightClickCopyOrPaste:
+		return mygoterm.RightClickCopyOrPaste
+	case config.RightClickCopy:
+		return mygoterm.RightClickCopy
+	default:
+		return mygoterm.RightClickContextMenu
+	}
+}
+
+func mapClipboardPolicy(p config.ClipboardPolicy) (noWrite bool, read mygoterm.ClipboardAccess) {
+	switch p {
+	case config.ClipboardDeny:
+		return true, mygoterm.ClipboardDeny
+	case config.ClipboardReadWrite:
+		return false, mygoterm.ClipboardAllow
+	default:
+		return false, mygoterm.ClipboardDeny
+	}
 }
 
 // bumpOverlayAsync marshals metadata-driven overlay repaints (OSC 7/133, title,

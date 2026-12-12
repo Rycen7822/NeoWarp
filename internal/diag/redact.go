@@ -124,9 +124,11 @@ var tokenPatternRules = []patternRule{
 // SecretSanitizer implements Sanitizer by redacting both exact registered
 // secret values (in UTF-8 and UTF-16LE encodings) and common token patterns.
 type SecretSanitizer struct {
-	mu      sync.RWMutex
-	secrets map[string]struct{}
-	ordered []string
+	mu             sync.RWMutex
+	disabled       bool
+	secrets        map[string]struct{}
+	ordered        []string
+	customPatterns []*regexp.Regexp
 }
 
 var _ Sanitizer = (*SecretSanitizer)(nil)
@@ -219,6 +221,65 @@ func (s *SecretSanitizer) RegisterEnvMapSecrets(env map[string]string) {
 	}
 }
 
+// SetEnabled toggles secret redaction on or off for this sanitizer.
+func (s *SecretSanitizer) SetEnabled(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.disabled = !enabled
+	s.mu.Unlock()
+}
+
+// Enabled reports whether secret redaction is currently active.
+func (s *SecretSanitizer) Enabled() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.RLock()
+	on := !s.disabled
+	s.mu.RUnlock()
+	return on
+}
+
+// SetCustomPatterns compiles and installs user-defined regex redaction patterns.
+// Invalid expressions are skipped and returned as a combined error.
+func (s *SecretSanitizer) SetCustomPatterns(patterns []string) error {
+	if s == nil {
+		return nil
+	}
+	compiled := make([]*regexp.Regexp, 0, len(patterns))
+	var firstErr error
+	for _, raw := range patterns {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		re, err := regexp.Compile(p)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		compiled = append(compiled, re)
+	}
+	s.mu.Lock()
+	s.customPatterns = compiled
+	s.mu.Unlock()
+	return firstErr
+}
+
+func (s *SecretSanitizer) snapshotCustomPatterns() []*regexp.Regexp {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	out := append([]*regexp.Regexp(nil), s.customPatterns...)
+	s.mu.RUnlock()
+	return out
+}
+
 func (s *SecretSanitizer) addSecretLocked(value string, minLen int) bool {
 	if len(value) < minLen || value == RedactedPlaceholder {
 		return false
@@ -302,7 +363,14 @@ func EncodeUTF16LE(s string) []byte {
 // SanitizeText redacts registered secrets (both UTF-8 and raw UTF-16LE bytes)
 // and common token patterns from input.
 func (s *SecretSanitizer) SanitizeText(input string) string {
-	return sanitizeTextWithSecrets(input, s.snapshotSecrets(nil))
+	if s != nil && !s.Enabled() {
+		return input
+	}
+	out := sanitizeTextWithSecrets(input, s.snapshotSecrets(nil))
+	for _, re := range s.snapshotCustomPatterns() {
+		out = re.ReplaceAllString(out, RedactedPlaceholder)
+	}
+	return out
 }
 
 func sanitizeTextWithSecrets(input string, secrets []string) string {
@@ -328,7 +396,17 @@ func sanitizeTextWithSecrets(input string, secrets []string) string {
 // SanitizeBytes returns a redacted copy of data, scrubbing exact registered
 // secrets and common token patterns in both UTF-8 and UTF-16LE encodings.
 func (s *SecretSanitizer) SanitizeBytes(data []byte) []byte {
-	return sanitizeBytesWithSecrets(data, s.snapshotSecrets(nil))
+	if s != nil && !s.Enabled() {
+		if len(data) == 0 {
+			return nil
+		}
+		return append([]byte(nil), data...)
+	}
+	out := sanitizeBytesWithSecrets(data, s.snapshotSecrets(nil))
+	for _, re := range s.snapshotCustomPatterns() {
+		out = re.ReplaceAll(out, []byte(RedactedPlaceholder))
+	}
+	return out
 }
 
 func sanitizeBytesWithSecrets(data []byte, secrets []string) []byte {

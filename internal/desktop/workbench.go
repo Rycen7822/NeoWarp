@@ -154,6 +154,14 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		},
 	})
 	wb.reviewState = review.NewPanelState(repoRoot, tokens, wsgit.DefaultSizeLimits())
+	sh.mu.RLock()
+	stCopy := sh.settings
+	sh.mu.RUnlock()
+	wb.previewState.SetWordWrap(stCopy.PreviewWordWrap)
+	wb.previewState.SetLineNumbers(mapEditorLineNumbers(stCopy.EffectiveEditorLineNumbers()))
+	wb.reviewState.SetWrapLines(stCopy.ReviewWordWrap)
+	wb.reviewState.SetDiffLayout(mapReviewDiffLayout(stCopy.EffectiveReviewDiffLayout()))
+	wb.reviewState.SetAutoCollapseLines(stCopy.EffectiveAutoCollapseDiffLines())
 	adeHost, adeErr := NewADEHost(ADEHostConfig{
 		DataDir:                sh.cfg.DataDir,
 		WorkspaceRoot:          repoRoot,
@@ -638,6 +646,20 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 		OnOpenFile: func(row files.VisibleRow) {
 			if row.IsDir {
 				return
+			}
+			sh.mu.RLock()
+			openExt := sh.settings.OpenFilesExternally
+			sh.mu.RUnlock()
+			if openExt {
+				link, err := preview.ResolveLink(row.FullPath, sh.wb.reviewState.RepoRoot(), sh.wb.host, sh.wb.mapper)
+				if err == nil {
+					if sh.wb.onExternalOpen != nil {
+						_ = sh.wb.onExternalOpen(link)
+						return
+					}
+					_ = preview.OpenWithOSDefault(link.HostPath)
+					return
+				}
 			}
 			_ = sh.OpenPreviewPath(context.Background(), row.FullPath, sh.wb.reviewState.RepoRoot())
 		},

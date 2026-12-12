@@ -446,3 +446,40 @@ func TestTabManagerPreservesEarlyEventsDuringOpenAndSplit(t *testing.T) {
 		t.Fatal("unknown session ID should return false")
 	}
 }
+
+func TestTabManagerPlacementAndUndoCloseConfig(t *testing.T) {
+	ctx := context.Background()
+	ff := newFakeFactory()
+	mgr := NewTabManager(ff.make)
+	t1, err := mgr.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{}, "t1")
+	if err != nil {
+		t.Fatalf("OpenTab t1: %v", err)
+	}
+	t2, err := mgr.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{}, "t2")
+	if err != nil {
+		t.Fatalf("OpenTab t2: %v", err)
+	}
+	if err := mgr.SelectTab(t1.ID); err != nil {
+		t.Fatalf("SelectTab t1: %v", err)
+	}
+	mgr.SetNewTabAfterCurrent(true)
+	t3, err := mgr.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{}, "t3")
+	if err != nil {
+		t.Fatalf("OpenTab t3: %v", err)
+	}
+	tabs := mgr.Tabs()
+	if len(tabs) != 3 || tabs[0].ID != t1.ID || tabs[1].ID != t3.ID || tabs[2].ID != t2.ID {
+		t.Fatalf("expected [t1, t3, t2] after insertAfterCurrent, got %+v", tabs)
+	}
+
+	mgr.SetUndoCloseConfig(false, 5)
+	if mgr.UndoStack().Cap() != 5 {
+		t.Fatalf("UndoStack.Cap = %d, want 5", mgr.UndoStack().Cap())
+	}
+	if err := mgr.CloseTab(t3.ID); err != nil {
+		t.Fatalf("CloseTab t3: %v", err)
+	}
+	if _, err := mgr.UndoCloseTab(ctx); !errors.Is(err, ErrUndoStackEmpty) {
+		t.Fatalf("UndoCloseTab while disabled = %v, want ErrUndoStackEmpty", err)
+	}
+}

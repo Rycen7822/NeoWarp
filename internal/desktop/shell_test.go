@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 type pipeConn struct {
@@ -818,6 +819,88 @@ func TestShellWarpInputModePersistenceAndThemeRemount(t *testing.T) {
 	defer func() { _ = sh2.Close() }()
 	if sh2.InputMode() != config.InputModeShell {
 		t.Fatalf("persisted InputMode = %q, want shell", sh2.InputMode())
+	}
+}
+
+func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		AppVersion:  "1.0.0-test",
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.OpenSettings()
+	tt := ui.NewTester(sh.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, sec := range []settingsSection{
+		sectionAppearance,
+		sectionCode,
+		sectionFeatures,
+		sectionKeybindings,
+		sectionADE,
+		sectionPrivacy,
+		sectionAbout,
+	} {
+		sh.settingsSec.Set(sec)
+		tt.Frame()
+	}
+	assertReactiveClean(t, tt)
+
+	sh.toggleOpenWindowsAtCustomSize()
+	sh.adjustCustomWindowCols(20)
+	opts, err := MainWindowOptions(sh)
+	if err != nil || opts.Width <= 640 {
+		t.Fatalf("MainWindowOptions custom size = (%+v, %v)", opts, err)
+	}
+
+	sh.setInputPosition(config.InputPositionTop)
+	if sh.Workspace().TerminalPrefs().InputPosition != config.InputPositionTop {
+		t.Fatal("expected InputPositionTop propagated to workspace")
+	}
+
+	sh.setEditorLineNumbers(config.LineNumbersRelative)
+	if sh.wb.previewState.LineNumbers() != editor.LineNumbersRelative {
+		t.Fatalf("preview LineNumbers = %v, want Relative", sh.wb.previewState.LineNumbers())
+	}
+	sh.setAutoCollapseDiffLines(0)
+	if sh.wb.reviewState.AutoCollapseLines() != 0 {
+		t.Fatalf("review AutoCollapseLines = %d, want 0", sh.wb.reviewState.AutoCollapseLines())
+	}
+
+	if err := sh.UpdateKeybinding(config.ActionNewTab, "Ctrl+Alt+N"); err != nil {
+		t.Fatalf("UpdateKeybinding: %v", err)
+	}
+	if got := sh.shortcutFor(config.ActionNewTab); got != "Ctrl+Alt+N" {
+		t.Fatalf("updated ActionNewTab chord = %q, want Ctrl+Alt+N", got)
+	}
+	if err := sh.UpdateKeybinding(config.ActionNewTab, "NotAValidKey+++"); err == nil {
+		t.Fatal("expected error for invalid keybinding chord")
+	}
+	sh.ResetKeybinding(config.ActionNewTab)
+	if got := sh.shortcutFor(config.ActionNewTab); got == "Ctrl+Alt+N" {
+		t.Fatal("expected ResetKeybinding to restore OS default")
+	}
+
+	if err := sh.addCustomSecretPattern("Bad", "[unclosed"); err == nil {
+		t.Fatal("expected error for invalid secret regex")
+	}
+	if err := sh.addCustomSecretPattern("Corp", `CORP_[0-9]+`); err != nil {
+		t.Fatalf("addCustomSecretPattern: %v", err)
+	}
+	if len(sh.Settings().CustomSecretPatterns) != 1 {
+		t.Fatalf("CustomSecretPatterns len = %d, want 1", len(sh.Settings().CustomSecretPatterns))
 	}
 }
 
