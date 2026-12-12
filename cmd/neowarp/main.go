@@ -39,7 +39,7 @@ func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfi
 		_, _ = fmt.Fprintf(
 			stdout,
 			"neowarp %s mygo=%s webview=false automation=%s titlebar=%d "+
-				"scrollback=%d imagelimit=%d theme=%s locale=%s\n",
+				"scrollback=%d imagelimit=%d theme=%s locale=%s workbench=3pane\n",
 			version,
 			desktop.MyGoVersion(),
 			desktop.AutomationMode(),

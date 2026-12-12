@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,8 +14,12 @@ import (
 	"testing"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/review"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/toolbelt"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
+	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/egoist/mygo"
@@ -102,7 +107,7 @@ func TestDefaultTerminalOptionsAndCampbellTheme(t *testing.T) {
 
 func TestNoHardcodedRGBHexInDesktopShell(t *testing.T) {
 	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}\b`)
-	for _, name := range []string{"theme.go", "shell.go", "findbar.go"} {
+	for _, name := range []string{"theme.go", "shell.go", "findbar.go", "workbench.go"} {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -504,6 +509,205 @@ func TestShellP1aTabsSplitsPaletteThemeLocaleConfigAndDiag(t *testing.T) {
 	}
 	if report.Kind != diag.CrashKindGoPanic || !report.Sanitized {
 		t.Fatalf("unexpected crash report metadata: %+v", report)
+	}
+}
+
+func runGitForShellTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+}
+
+func TestShellP1bThreePaneWorkbench(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	repoDir := t.TempDir()
+
+	// Initialize a tiny real git repo with one tracked modified file.
+	runGitForShellTest(t, repoDir, "init")
+	runGitForShellTest(t, repoDir, "config", "user.email", "test@neowarp.dev")
+	runGitForShellTest(t, repoDir, "config", "user.name", "NeoWarp Test")
+	sampleFile := filepath.Join(repoDir, "hello.go")
+	if err := os.WriteFile(sampleFile, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write initial file: %v", err)
+	}
+	runGitForShellTest(t, repoDir, "add", "hello.go")
+	runGitForShellTest(t, repoDir, "commit", "-m", "init")
+	if err := os.WriteFile(sampleFile, []byte("package main\nfunc main() { println(\"hi\") }\n"), 0o644); err != nil {
+		t.Fatalf("modify file: %v", err)
+	}
+
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+
+	var externalOpened []preview.ResolvedLink
+	var pipeMu sync.Mutex
+	var firstPipe *pipeConn
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		TerminalDir: repoDir,
+		ConnFactory: func(_ context.Context, _ termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			p := newPipeConn()
+			pipeMu.Lock()
+			if firstPipe == nil {
+				firstPipe = p
+			}
+			pipeMu.Unlock()
+			return p, nil
+		},
+		ExternalOpener: func(link preview.ResolvedLink) error {
+			externalOpened = append(externalOpened, link)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+
+	// 1. Base startup spawns ZERO background LSP / WSL / persistent PTY processes.
+	if got := sh.LSPManager().ActiveCount(); got != 0 {
+		t.Fatalf("startup LSP ActiveCount = %d, want 0", got)
+	}
+	if sh.HasPersistentPTYManager() {
+		t.Fatal("persistent PTYManager must stay lazy (nil) in base mode")
+	}
+	if sh.PathMapper() == nil || sh.GitService() == nil || sh.WSLSupervisor() == nil {
+		t.Fatal("workbench services must be wired")
+	}
+
+	tt := ui.NewTester(sh.View, 1440, 800)
+	tt.Frame()
+
+	// 2. Shared left ResizableSidebar toggles Files & Projects preserving width.
+	sh.OpenLeftPane(LeftFiles)
+	sh.LeftSidebarState().Width.Set(360)
+	tt.Frame()
+	if !sh.LeftSidebarState().IsOpen() || sh.LeftPane() != LeftFiles {
+		t.Fatalf("expected left sidebar open on Files, open=%v pane=%q", sh.LeftSidebarState().IsOpen(), sh.LeftPane())
+	}
+	sh.OpenLeftPane(LeftProjects)
+	tt.Frame()
+	if sh.LeftPane() != LeftProjects || sh.LeftSidebarState().CurrentWidth() != 360 {
+		t.Fatalf("expected shared width 360 on Projects, got pane=%q w=%.0f",
+			sh.LeftPane(), sh.LeftSidebarState().CurrentWidth())
+	}
+
+	// 3. 0.2.0 read-only one-way session import populates Projects without modifying source.
+	legacyDir := t.TempDir()
+	legacyPath := filepath.Join(legacyDir, "project_sessions.json")
+	legacyJSON := `{"manual_order":false,"projects":[{"id":"p1","directory":` + `"` +
+		strings.ReplaceAll(repoDir, `\`, `\\`) + `"` +
+		`,"host":"Local","pinned":true,"last_used":1760000000000,"manual_order":false,` +
+		`"sessions":[{"id":"s1","title":"Audit","provider":"Codex",` +
+		`"shell":{"program":"pwsh.exe","kind":"PowerShell"},"environment":{},` +
+		`"activation":"None","command":"codex","identity":{"id":"codex-123","transcript":null},` +
+		`"resume_command":null,"pinned":true,"last_used":1760000000000}]}]}`
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("write legacy 0.2.0 catalog: %v", err)
+	}
+	impRes, err := sh.Import020Sessions(legacyPath)
+	if err != nil {
+		t.Fatalf("Import020Sessions: %v", err)
+	}
+	if len(impRes.Catalog.Projects) != 1 || len(impRes.Catalog.Projects[0].Sessions) != 1 ||
+		impRes.State.SourceSHA256 == "" {
+		t.Fatalf("unexpected import result: projects=%d sha=%q",
+			len(impRes.Catalog.Projects), impRes.State.SourceSHA256)
+	}
+	gotLegacy, _ := os.ReadFile(legacyPath)
+	if string(gotLegacy) != legacyJSON {
+		t.Fatal("0.2.0 source project_sessions.json was modified")
+	}
+	tt.Frame()
+
+	// 4. Terminal link left-click opens right Preview; Ctrl/Cmd+Click opens external app safely.
+	act, err := sh.HandleTerminalLink(ctx, "hello.go:2:1", repoDir, 0)
+	if err != nil || act != preview.ActionOpenPreview {
+		t.Fatalf("HandleTerminalLink(left) = (%v, %v), want ActionOpenPreview", act, err)
+	}
+	if sh.Inspector() != PanePreview || sh.PreviewState().Mode() != preview.ModeText {
+		t.Fatalf("expected right PanePreview in text mode, got inspector=%q mode=%v",
+			sh.Inspector(), sh.PreviewState().Mode())
+	}
+	tt.Frame()
+
+	actExt, err := sh.HandleTerminalLink(ctx, "hello.go:2:1", repoDir, ui.Cmd)
+	if err != nil || actExt != preview.ActionOpenExternal || len(externalOpened) != 1 {
+		t.Fatalf("HandleTerminalLink(Cmd+Click) = (%v, %v, opened=%d)", actExt, err, len(externalOpened))
+	}
+
+	// 5. Dual-View Git Review refreshes WorktreeTruth and keeps ToolClaimedEdits isolated.
+	if err := sh.RefreshGitReview(ctx); err != nil {
+		t.Fatalf("RefreshGitReview: %v", err)
+	}
+	sh.ReviewState().AppendToolChange(domain.ToolChange{
+		Path:      "claimed.go",
+		Diff:      "@@ -1 +1 @@\n-old\n+new\n",
+		Additions: 1,
+		Deletions: 1,
+	})
+	sh.SetInspector(PaneReview)
+	tt.Frame()
+	if got := len(sh.ReviewState().WorktreeCards()); got != 1 {
+		t.Fatalf("WorktreeCards = %d, want 1", got)
+	}
+	if got := len(sh.ReviewState().ToolCards()); got != 1 {
+		t.Fatalf("ToolCards = %d, want 1", got)
+	}
+	sh.ReviewState().SetViewMode(review.ViewToolClaimedEdits)
+	tt.Frame()
+
+	// 6. On-demand CLI Toolbelt activates, opens Rich Input, sends draft, and reclaims height.
+	sh.ToolbeltState().Activate(toolbelt.AgentSession{
+		Provider: domain.ProviderCodex,
+		Title:    "Codex CLI",
+	})
+	sh.ToolbeltState().OpenRichInput()
+	sh.ToolbeltState().SetDraftText("explain diff")
+	tt.Frame()
+	if !sh.ToolbeltState().IsAgentActive() || !sh.ToolbeltState().IsRichInputOpen() {
+		t.Fatal("expected CLI Toolbelt active with Rich Input open")
+	}
+	sent := sh.ToolbeltState().SendDraft(func(text string) {
+		if term := sh.Terminal(); term != nil {
+			term.Send([]byte(text))
+		}
+	})
+	if !sent {
+		t.Fatal("expected Toolbelt SendDraft to return true")
+	}
+	sh.ToolbeltState().Deactivate()
+	tt.Frame()
+	if sh.ToolbeltState().IsAgentActive() {
+		t.Fatal("expected Toolbelt deactivated")
+	}
+
+	assertReactiveClean(t, tt)
+
+	// 7. Closing persists SidebarOpen + SidebarWidth into layout.json; reopening restores them.
+	if err := sh.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	sh2, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("reopen NewShell: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+	if !sh2.LeftSidebarState().IsOpen() || sh2.LeftSidebarState().CurrentWidth() != 360 {
+		t.Fatalf("restored sidebar = (open=%v, width=%.0f), want (true, 360)",
+			sh2.LeftSidebarState().IsOpen(), sh2.LeftSidebarState().CurrentWidth())
 	}
 }
 

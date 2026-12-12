@@ -13,6 +13,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
@@ -21,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 	termshell "github.com/Rycen7822/NeoWarp/internal/terminal/shell"
 	termssh "github.com/Rycen7822/NeoWarp/internal/terminal/ssh"
+	wscontract "github.com/Rycen7822/NeoWarp/internal/workspace"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
@@ -78,6 +80,14 @@ type ShellConfig struct {
 	Budget *session.BudgetManager
 	// ShowPromptIndicator toggles the subtle 1px OSC 133 top indicator (nil -> true).
 	ShowPromptIndicator *bool
+	// LeftSidebarOpen overrides saved left sidebar open state when non-nil.
+	LeftSidebarOpen *bool
+	// GitService optionally overrides the default local GitService (e.g. WSL/tests).
+	GitService wscontract.GitService
+	// ExternalOpener optionally overrides OS default-app launch for Ctrl/Cmd+Click links.
+	ExternalOpener func(preview.ResolvedLink) error
+	// ClipboardCopy optionally intercepts clipboard writes in panels and tests.
+	ClipboardCopy func(string) error
 
 	// Terminal reuses a caller-provided terminal instance when non-nil (legacy/tests).
 	Terminal *terminal.Terminal
@@ -120,6 +130,7 @@ type Shell struct {
 	workspace    *workspace.Workspace
 	legacyTerm   *terminal.Terminal
 	ownsLegacy   bool
+	wb           *workbench
 	editorState  *editor.State
 	diffState    *editor.DiffState
 	inspectorURI string
@@ -244,6 +255,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		paletteState: kit.NewCommandPaletteState(),
 	}
 
+	sh.initWorkbench(ctx)
+
 	if cfg.Terminal != nil {
 		sh.legacyTerm = cfg.Terminal
 		return sh, nil
@@ -340,6 +353,7 @@ func (sh *Shell) Close() error {
 	if sh.store != nil && sh.workspace != nil {
 		sh.saveLayoutSnapshot(context.Background())
 	}
+	sh.closeWorkbench()
 	if sh.workspace != nil {
 		return sh.workspace.Close()
 	}
@@ -368,6 +382,10 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 	}
 	layout.Tabs = tabs
 	layout.ActiveTab = activeIdx
+	if sh.wb != nil && sh.wb.leftSidebar != nil {
+		layout.SidebarOpen = sh.wb.leftSidebar.IsOpen()
+		layout.SidebarWidth = int(sh.wb.leftSidebar.CurrentWidth())
+	}
 	sh.mu.Lock()
 	sh.settings.Layout = layout
 	settingsCopy := sh.settings
@@ -475,8 +493,13 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	sh.editorTheme = theme.ToEditorTheme(sh.tokens.Palette, sh.uiTheme)
 	sh.editorState.Theme = sh.editorTheme
 	sh.diffState.Theme = sh.editorTheme
+	tokensCopy := sh.tokens
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
+
+	if sh.wb != nil && sh.wb.reviewState != nil {
+		sh.wb.reviewState.SetTokens(tokensCopy)
+	}
 
 	if sh.workspace != nil {
 		sh.workspace.SetTheme(resolved)
@@ -776,36 +799,48 @@ func (sh *Shell) renderShellRoot() {
 
 		sh.renderTitleBar(tokens)
 
-		ui.Box().Style(
+		ui.Row().Style(
 			s.Grow(1),
 			s.Width(s.Fill),
+			s.MinWidth(0),
 			s.MinHeight(0),
 			s.Background(s.Palette.Background),
 		).Children(func() {
-			ui.Dynamic(func() {
-				mode := sh.mode.Get()
-				ui.Untrack(func() struct{} {
-					switch mode {
-					case ModeTerminal:
-						sh.renderTerminalPane(tokens)
-					case ModeEditor:
-						sh.renderEditorPane()
-					case ModeDiff:
-						sh.renderDiffPane()
-					default:
-						ui.SplitPercent(
-							sh.splitPercent,
-							func() { sh.renderTerminalPane(tokens) },
-							func() { sh.renderInspectorPane(tokens) },
-						).Limits(ui.SplitLimits{
-							FirstMin:  200,
-							SecondMin: 200,
-						}).Style(
-							s.Width(s.Fill),
-							s.Height(s.Fill),
-						)
-					}
-					return struct{}{}
+			if sh.wb != nil {
+				sh.renderLeftSidebar(tokens)
+			}
+			ui.Box().Style(
+				s.Grow(1),
+				s.Height(s.Fill),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Background(s.Palette.Background),
+			).Children(func() {
+				ui.Dynamic(func() {
+					mode := sh.mode.Get()
+					ui.Untrack(func() struct{} {
+						switch mode {
+						case ModeTerminal:
+							sh.renderTerminalPane(tokens)
+						case ModeEditor:
+							sh.renderEditorPane()
+						case ModeDiff:
+							sh.renderDiffPane()
+						default:
+							ui.SplitPercent(
+								sh.splitPercent,
+								func() { sh.renderTerminalPane(tokens) },
+								func() { sh.renderInspectorPane(tokens) },
+							).Limits(ui.SplitLimits{
+								FirstMin:  200,
+								SecondMin: 200,
+							}).Style(
+								s.Width(s.Fill),
+								s.Height(s.Fill),
+							)
+						}
+						return struct{}{}
+					})
 				})
 			})
 		})
@@ -855,6 +890,9 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			_, _ = sh.NewTab(context.Background())
 		},
 		Trailing: func() {
+			if sh.wb != nil {
+				sh.renderWorkbenchSidebarButtons(tokens)
+			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 				sh.modeTab("Split", ModeSplit)
 				sh.modeTab("Terminal", ModeTerminal)
@@ -940,6 +978,9 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 			).Children(func() {
 				sh.workspace.View()
 			})
+			if sh.wb != nil {
+				sh.renderToolbelt(tokens)
+			}
 			return
 		}
 		if sh.legacyTerm == nil {
@@ -948,6 +989,9 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 					s.TextColor(s.Palette.TextMuted),
 				)
 			})
+			if sh.wb != nil {
+				sh.renderToolbelt(tokens)
+			}
 			return
 		}
 		tv := terminal.View(sh.legacyTerm).Style(
@@ -957,6 +1001,9 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 		)
 		sh.focusTerm = func() { tv.Focus() }
 		ui.OnCleanup(func() { sh.focusTerm = nil })
+		if sh.wb != nil {
+			sh.renderToolbelt(tokens)
+		}
 	})
 }
 
@@ -977,6 +1024,10 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 			Actions: func() {
 				sh.inspectorTab("Code", PaneEditor)
 				sh.inspectorTab("DiffView", PaneDiff)
+				if sh.wb != nil {
+					sh.inspectorTab("Preview", PanePreview)
+					sh.inspectorTab("Review", PaneReview)
+				}
 			},
 		})
 
@@ -984,9 +1035,18 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 			ui.Dynamic(func() {
 				pane := sh.inspector.Get()
 				ui.Untrack(func() struct{} {
-					if pane == PaneDiff {
+					switch pane {
+					case PaneDiff:
 						sh.renderDiffPane()
-					} else {
+					case PanePreview:
+						if sh.wb != nil {
+							sh.renderPreviewPane(tokens)
+						}
+					case PaneReview:
+						if sh.wb != nil {
+							sh.renderReviewPane()
+						}
+					default:
 						sh.renderEditorPane()
 					}
 					return struct{}{}
@@ -1116,6 +1176,36 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Shortcut: sh.shortcutFor(config.ActionFindBar),
 		},
 		{
+			ID:       "workbench.files",
+			Title:    sh.tr.T(i18n.KeyFilesTitle),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
+			Keywords: "files sidebar tree explorer",
+		},
+		{
+			ID:       "workbench.projects",
+			Title:    sh.tr.T(i18n.KeyProjectsTitle),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryProjects),
+			Keywords: "projects sessions resume",
+		},
+		{
+			ID:       "workbench.preview",
+			Title:    sh.tr.T(i18n.KeyFilesPreviewTitle),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
+			Keywords: "preview file image markdown",
+		},
+		{
+			ID:       "workbench.review",
+			Title:    sh.tr.T(i18n.KeyGitReviewTitle),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryGit),
+			Keywords: "git review diff worktree",
+		},
+		{
+			ID:       config.ActionRichInput,
+			Title:    sh.tr.T(i18n.KeyToolbeltRichInputTitle),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTerminal),
+			Shortcut: sh.shortcutFor(config.ActionRichInput),
+		},
+		{
 			ID:       "theme.campbell",
 			Title:    "Theme: Windows Terminal Campbell",
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
@@ -1167,6 +1257,31 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		_ = sh.CloseActivePane()
 	case config.ActionFindBar:
 		sh.OpenFind()
+	case "workbench.files":
+		if sh.wb != nil {
+			sh.ToggleLeftPane(LeftFiles)
+		}
+	case "workbench.projects":
+		if sh.wb != nil {
+			sh.ToggleLeftPane(LeftProjects)
+		}
+	case "workbench.preview":
+		sh.inspector.Set(PanePreview)
+		if sh.mode.Peek() != ModeSplit {
+			sh.mode.Set(ModeSplit)
+		}
+	case "workbench.review":
+		sh.inspector.Set(PaneReview)
+		if sh.mode.Peek() != ModeSplit {
+			sh.mode.Set(ModeSplit)
+		}
+		if sh.wb != nil {
+			_ = sh.RefreshGitReview(ctx)
+		}
+	case config.ActionRichInput:
+		if sh.wb != nil {
+			sh.wb.toolbeltState.ToggleRichInput()
+		}
 	case "theme.campbell":
 		_ = sh.SetTheme(config.ThemeRef{ID: theme.CampbellThemeID})
 	case "theme.dark":
