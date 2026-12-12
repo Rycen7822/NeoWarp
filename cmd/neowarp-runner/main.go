@@ -1,18 +1,37 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
+
+	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 )
 
 const version = "1.0.0-dev"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print neowarp-runner version and exit")
+	serve := flag.Bool("serve", false, "serve runnerv1 protocol over stdio")
 	flag.Parse()
+
 	if *showVersion {
 		fmt.Printf("neowarp-runner %s\n", version)
 		return
 	}
-	fmt.Printf("neowarp-runner %s (VT-free runner bootstrap)\n", version)
+	if !*serve {
+		fmt.Printf("neowarp-runner %s (VT-free runner; pass -serve for stdio protocol)\n", version)
+		return
+	}
+
+	transport := mux.NewStdioTransport(os.Stdin, os.Stdout, nil)
+	srv := newRunnerServer(transport, serverOptions{LogWriter: os.Stderr})
+	err := srv.Serve(context.Background())
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(os.Stderr, "neowarp-runner: %v\n", err)
+		os.Exit(1)
+	}
 }
