@@ -4,6 +4,7 @@ package session
 
 import (
 	"errors"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -13,20 +14,41 @@ import (
 // platforms so closing a tab reliably reaps its foreground child process tree
 // without disturbing independent persistent neowarpd/runner sessions.
 type ProcessJob struct {
-	mu     sync.Mutex
-	pgids  []int
-	seen   map[int]struct{}
-	closed bool
+	mu      sync.Mutex
+	targets []processTarget
+	seen    map[processTarget]struct{}
+	closed  bool
+	ops     unixReaperOps
+}
+
+func defaultUnixReaperOps() unixReaperOps {
+	return unixReaperOps{
+		getpid:  os.Getpid,
+		getpgrp: syscall.Getpgrp,
+		getpgid: syscall.Getpgid,
+		kill: func(target int, hard bool) error {
+			sig := syscall.SIGTERM
+			if hard {
+				sig = syscall.SIGKILL
+			}
+			return syscall.Kill(target, sig)
+		},
+		isESRCH: func(err error) bool { return errors.Is(err, syscall.ESRCH) },
+		isEPERM: func(err error) bool { return errors.Is(err, syscall.EPERM) },
+		sleep:   time.Sleep,
+	}
 }
 
 // NewProcessJob creates a PGID process-tree tracker for a foreground session.
 func NewProcessJob() (*ProcessJob, error) {
 	return &ProcessJob{
-		seen: make(map[int]struct{}),
+		seen: make(map[processTarget]struct{}),
+		ops:  defaultUnixReaperOps(),
 	}, nil
 }
 
-// AssignProcess registers pid (and its process group) for reaping on Close.
+// AssignProcess registers pid (and its isolated process group, when distinct
+// from the caller's own process group) for reaping on Close.
 func (j *ProcessJob) AssignProcess(pid int) error {
 	if pid <= 0 {
 		return ErrInvalidPID
@@ -36,13 +58,13 @@ func (j *ProcessJob) AssignProcess(pid int) error {
 	if j.closed {
 		return ErrJobClosed
 	}
-	pgid, err := syscall.Getpgid(pid)
-	if err != nil || pgid <= 0 {
-		pgid = pid
+	target, ok := resolveProcessTarget(pid, j.ops)
+	if !ok {
+		return nil
 	}
-	if _, ok := j.seen[pgid]; !ok {
-		j.seen[pgid] = struct{}{}
-		j.pgids = append(j.pgids, pgid)
+	if _, exists := j.seen[target]; !exists {
+		j.seen[target] = struct{}{}
+		j.targets = append(j.targets, target)
 	}
 	return nil
 }
@@ -66,41 +88,13 @@ func (j *ProcessJob) reap(immediateKill bool) error {
 		return nil
 	}
 	j.closed = true
-	pgids := append([]int(nil), j.pgids...)
-	j.pgids = nil
+	targets := append([]processTarget(nil), j.targets...)
+	j.targets = nil
 	j.seen = nil
+	ops := j.ops
 	j.mu.Unlock()
 
-	var firstErr error
-	var survivors []int
-	for _, pgid := range pgids {
-		sig := syscall.SIGTERM
-		if immediateKill {
-			sig = syscall.SIGKILL
-		}
-		err := syscall.Kill(-pgid, sig)
-		if err != nil && !errors.Is(err, syscall.ESRCH) {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if err == nil && !immediateKill {
-			survivors = append(survivors, pgid)
-		}
-	}
-
-	if len(survivors) > 0 {
-		time.Sleep(50 * time.Millisecond)
-		for _, pgid := range survivors {
-			if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
-	}
-	return firstErr
+	return reapProcessTargets(targets, immediateKill, ops)
 }
 
 // Closed reports whether Close or Terminate has already been called.
