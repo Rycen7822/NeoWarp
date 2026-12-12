@@ -50,6 +50,7 @@ type guid struct {
 var (
 	iidIDXGIDevice     = guid{0x54ec77fa, 0x1377, 0x44e6, [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
 	iidIDXGIDevice1    = guid{0x77db970f, 0x6276, 0x48ba, [8]byte{0xba, 0x28, 0x07, 0x01, 0x43, 0xb4, 0x39, 0x2c}}
+	iidIDXGIDevice3    = guid{0x6007896c, 0x3244, 0x4afd, [8]byte{0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23}}
 	iidIDXGIFactory2   = guid{0x50c83a1c, 0xe072, 0x4c48, [8]byte{0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}}
 	iidIDXGISwapChain2 = guid{0xa8be2ac4, 0x199f, 0x4946, [8]byte{0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7}}
 	iidID3D11Texture2D = guid{0x6f15aaf2, 0xd208, 0x4e89, [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
@@ -108,6 +109,7 @@ const (
 	ctx1ClearView              = 132 // ID3D11DeviceContext1
 	dxgiDevGetAdapter          = 7
 	dxgiDevSetMaxLatency       = 12 // IDXGIDevice1::SetMaximumFrameLatency
+	dxgiDev3Trim               = 17 // IDXGIDevice3::Trim
 	dxgiGetParent              = 6
 	factoryMakeWindowAssoc     = 8
 	factoryCreateSwapChainHwnd = 15
@@ -2126,6 +2128,27 @@ func (r *Renderer) TrimIdleImages() {
 		// Direct3D can defer destruction until more work is submitted.
 		// An idle window may not submit another frame.
 		ctxCall(r.ctx, ctxFlush)
+	}
+}
+
+// SetOccluded reclaims temporary GPU textures and hints DXGI (IDXGIDevice3::Trim)
+// to release driver-internal memory while the window is hidden or minimized.
+func (r *Renderer) SetOccluded(occluded bool) {
+	if !occluded || r.device == 0 {
+		return
+	}
+	r.TrimIdleImages()
+	for i := range r.blurTmp {
+		freeTexture(&r.blurTmp[i])
+	}
+	if r.ctx != 0 {
+		ctxCall(r.ctx, ctxClearState)
+		ctxCall(r.ctx, ctxFlush)
+	}
+	var dev3 uintptr
+	if !failed(call(r.device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&dev3)))) && dev3 != 0 {
+		call(dev3, dxgiDev3Trim)
+		free(&dev3)
 	}
 }
 

@@ -149,6 +149,34 @@ func TestUserChoseGPU(t *testing.T) {
 	call(device, 2)
 }
 
+func TestD3D11ModeWARPAndLowPower(t *testing.T) {
+	t.Setenv("MYGO_D3D11_MODE", "warp")
+	if _, _, err := NewOnGPU(); err == nil {
+		t.Fatal("expected NewOnGPU to fail when MYGO_D3D11_MODE=warp")
+	}
+	dev, ctx, sw, err := New()
+	if err != nil {
+		t.Fatalf("New in warp mode: %v", err)
+	}
+	defer call(dev, 2)
+	defer call(ctx, 2)
+	if !sw {
+		t.Fatal("expected software=true in warp mode")
+	}
+
+	t.Setenv("MYGO_D3D11_MODE", "low_power")
+	if a := lowPowerAdapter(); a != 0 {
+		_ = adapterLUID(t, a)
+		call(a, 2)
+	}
+	dev2, ctx2, _, err := New()
+	if err != nil {
+		t.Fatalf("New in low_power mode: %v", err)
+	}
+	defer call(dev2, 2)
+	defer call(ctx2, 2)
+}
+
 var (
 	advapi32           = syscall.NewLazyDLL(SystemDir() + `\advapi32.dll`)
 	procRegCreateKeyEx = advapi32.NewProc("RegCreateKeyExW")

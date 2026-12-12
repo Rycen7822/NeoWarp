@@ -191,6 +191,7 @@ type Shell struct {
 	settingsSecretErr          *ui.Signal[string]
 	settingsAboutCopied        *ui.Signal[bool]
 	settingsShowAllTermFonts   *ui.Signal[bool]
+	settingsGraphicsChanged    *ui.Signal[bool]
 	settingsScroll             *ui.ScrollState
 	confirmCloseOpen           *ui.Signal[bool]
 	gitDiffRev                 *ui.Signal[uint64]
@@ -326,6 +327,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		settingsSecretErr:          ui.NewSignal(""),
 		settingsAboutCopied:        ui.NewSignal(false),
 		settingsShowAllTermFonts:   ui.NewSignal(false),
+		settingsGraphicsChanged:    ui.NewSignal(false),
 		settingsScroll:             ui.NewScrollState(),
 		confirmCloseOpen:           ui.NewSignal(false),
 		gitDiffRev:                 ui.NewSignal[uint64](0),
@@ -1406,6 +1408,7 @@ func Run(cfg ShellConfig) error {
 	if err != nil {
 		return err
 	}
+	applyGraphicsBackendRuntime(sh.Settings())
 	winOpts, err := MainWindowOptions(sh)
 	if err != nil {
 		_ = sh.Close()

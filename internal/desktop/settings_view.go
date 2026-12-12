@@ -71,8 +71,9 @@ var settingsNavItems = []settingsNavEntry{
 		keywords: "restore startup session scroll wheel speed multiplier scrollback budget mib default shell " +
 			"pwsh powershell cmd bash zsh fish custom working directory cwd home previous undo close reopen " +
 			"shell integration osc 7 133 option alt meta middle click paste right click context menu copy on " +
-			"select clipboard osc 52 exit message 恢复 启动 滚动 倍速 缓冲 默认 工作目录 重新打开 集成 " +
-			"中键 右键 复制 剪贴板 退出",
+			"select clipboard osc 52 exit message graphics backend gpu dx11 d3d11 warp cpu software low power " +
+			"integrated 恢复 启动 滚动 倍速 缓冲 默认 工作目录 重新打开 集成 中键 右键 复制 剪贴板 退出 " +
+			"图形 后端 显卡 核显 软渲染 内存",
 	},
 	{
 		id:      sectionKeybindings,
@@ -1439,6 +1440,66 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			})
 		},
 	)
+	renderSettingsDivider(tokens)
+
+	renderSettingsHeading(tokens, sh.st("System", "系统与渲染"))
+	backendOpts := []settingsSelectOption{
+		{value: string(config.GraphicsBackendAuto), label: sh.st("Default (Auto)", "默认（自动）")},
+		{value: string(config.GraphicsBackendCPU), label: sh.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
+	}
+	if runtime.GOOS == "windows" {
+		backendOpts = []settingsSelectOption{
+			{value: string(config.GraphicsBackendAuto), label: sh.st("Direct3D 11 (Auto)", "Direct3D 11（自动）")},
+			{value: string(config.GraphicsBackendD3D11LowPower), label: sh.st("Direct3D 11 (Low-Power / iGPU)", "Direct3D 11（低功耗 / 核显优先）")},
+			{value: string(config.GraphicsBackendD3D11), label: sh.st("Direct3D 11 (Primary GPU)", "Direct3D 11（主显示器 GPU）")},
+			{value: string(config.GraphicsBackendD3D11WARP), label: sh.st("Direct3D 11 (WARP Software)", "Direct3D 11（WARP 软光栅）")},
+			{value: string(config.GraphicsBackendCPU), label: sh.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
+		}
+	}
+	renderSettingsRow(
+		tokens,
+		sh.st("Graphics backend", "图形后端"),
+		sh.st(
+			"Windows uses pure Direct3D 11 natively; choose WARP or CPU software to eliminate GPU driver memory.",
+			"Windows 默认采用纯 Direct3D 11；选择 WARP 或纯 CPU 可免加载显卡驱动以大幅降低内存与 0 显存占用。",
+		),
+		func() {
+			renderSettingsSelect(
+				tokens,
+				"Graphics backend selector",
+				300,
+				string(st.EffectiveGraphicsBackend()),
+				backendOpts,
+				func(v string) { sh.setGraphicsBackend(config.GraphicsBackend(v)) },
+			)
+		},
+	)
+	if runtime.GOOS == "windows" && st.EffectiveGraphicsBackend() == config.GraphicsBackendAuto {
+		renderSettingsRow(
+			tokens,
+			sh.st("Prefer integrated (low-power) GPU", "优先使用核显（低功耗 GPU）"),
+			sh.st(
+				"Uses DXGI minimum-power adapter selection on multi-GPU systems (matches Rust 0.2.0).",
+				"双显卡机器上通过 DXGI 优先选用低功耗核显，避免唤醒独显（对齐旧版 Rust）。",
+			),
+			func() {
+				renderSettingsToggle(tokens, "Prefer integrated GPU", st.PreferLowPowerGPUEnabled(), func() {
+					sh.togglePreferLowPowerGPU()
+				})
+			},
+		)
+	}
+	if sh.settingsGraphicsChanged.Peek() {
+		ui.Text(sh.st(
+			"Graphics backend changes apply after restarting NeoWarp.",
+			"图形后端修改将在重启 NeoWarp 后生效。",
+		)).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(max(tokens.UIFont.Size-1, 12)),
+			s.TextColor(kit.Color(p.Raw.Accent)),
+			s.Padding(0, 0, 6, 0),
+		)
+	}
 }
 
 func (sh *Shell) renderSettingsADESection(tokens kit.Tokens) {

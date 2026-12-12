@@ -474,3 +474,22 @@ func TestImageLargerThanTextures(t *testing.T) {
 	r.maxTexture = 16
 	gputest.LargeImage(t, 64, render)
 }
+
+func TestSetOccludedTrim(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	s := gputest.Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	if err := r.draw(s); err != nil {
+		t.Fatalf("initial draw: %v", err)
+	}
+	r.SetOccluded(true)
+	r.SetOccluded(false)
+	if err := r.draw(s); err != nil {
+		t.Fatalf("draw after SetOccluded Trim: %v", err)
+	}
+}

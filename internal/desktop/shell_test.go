@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -962,6 +963,19 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	tt.Frame()
 	if switchedY := sh.settingsScroll.Y(); switchedY != 0 {
 		t.Fatalf("settingsScroll.Y() after section switch = %v, want 0", switchedY)
+	}
+	sh.setGraphicsBackend(config.GraphicsBackendD3D11WARP)
+	tt.Frame()
+	if sh.Settings().EffectiveGraphicsBackend() != config.GraphicsBackendD3D11WARP {
+		t.Fatalf("GraphicsBackend = %q, want d3d11_warp", sh.Settings().EffectiveGraphicsBackend())
+	}
+	t.Setenv("MYGO_GPU", "")
+	t.Setenv("MYGO_D3D11_MODE", "")
+	_ = os.Unsetenv("MYGO_GPU")
+	_ = os.Unsetenv("MYGO_D3D11_MODE")
+	applyGraphicsBackendRuntime(sh.Settings())
+	if runtime.GOOS == "windows" && os.Getenv("MYGO_D3D11_MODE") != "warp" {
+		t.Fatalf("MYGO_D3D11_MODE = %q, want warp", os.Getenv("MYGO_D3D11_MODE"))
 	}
 	assertReactiveClean(t, tt)
 }

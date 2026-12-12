@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -683,4 +685,46 @@ func (sh *Shell) openExternalURL(url string) {
 	}
 	spec := procutil.BuildOpenSpec("", trimmed)
 	_ = procutil.ExecuteOpen(context.Background(), spec)
+}
+
+func (sh *Shell) setGraphicsBackend(backend config.GraphicsBackend) {
+	if !backend.Valid() {
+		backend = config.GraphicsBackendAuto
+	}
+	sh.mutateSettings(func(s *config.Settings) {
+		s.GraphicsBackend = backend
+	})
+	sh.settingsGraphicsChanged.Set(true)
+}
+
+func (sh *Shell) togglePreferLowPowerGPU() {
+	sh.mutateSettings(func(s *config.Settings) {
+		s.PreferLowPowerGPU = config.BoolPtr(!s.PreferLowPowerGPUEnabled())
+	})
+	sh.settingsGraphicsChanged.Set(true)
+}
+
+func applyGraphicsBackendRuntime(st config.Settings) {
+	backend := st.EffectiveGraphicsBackend()
+	if _, set := os.LookupEnv("MYGO_GPU"); !set && backend == config.GraphicsBackendCPU {
+		_ = os.Setenv("MYGO_GPU", "0")
+	}
+	if runtime.GOOS != "windows" {
+		return
+	}
+	if _, set := os.LookupEnv("MYGO_D3D11_MODE"); set {
+		return
+	}
+	switch backend {
+	case config.GraphicsBackendD3D11WARP:
+		_ = os.Setenv("MYGO_D3D11_MODE", "warp")
+	case config.GraphicsBackendD3D11LowPower:
+		_ = os.Setenv("MYGO_D3D11_MODE", "low_power")
+	case config.GraphicsBackendD3D11:
+		_ = os.Setenv("MYGO_D3D11_MODE", "hardware")
+	case config.GraphicsBackendAuto:
+		if st.PreferLowPowerGPUEnabled() {
+			_ = os.Setenv("MYGO_D3D11_MODE", "low_power")
+		}
+	}
 }

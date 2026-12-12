@@ -35,14 +35,24 @@ func SystemDir() string {
 // or, when there is none, with Windows' software rasterizer (WARP), which
 // software reports. The caller releases the device and the context.
 func New() (device, context uintptr, software bool, err error) {
+	if d3d11Mode() == "warp" {
+		return create(0, warp)
+	}
 	return create(0, hardware, warp)
 }
 
 // NewOnGPU is New for a device on the GPU only: it fails where New would
-// make one with WARP.
+// make one with WARP or when MYGO_D3D11_MODE=warp forces WARP rendering.
 func NewOnGPU() (device, context uintptr, err error) {
+	if d3d11Mode() == "warp" {
+		return 0, 0, fmt.Errorf("d3d11: WARP mode explicitly selected")
+	}
 	device, context, _, err = create(0, hardware)
 	return device, context, err
+}
+
+func d3d11Mode() string {
+	return strings.ToLower(strings.TrimSpace(os.Getenv("MYGO_D3D11_MODE")))
 }
 
 // NewForVideo is New for a device that decodes and converts video, as
@@ -76,7 +86,7 @@ func create(flags uintptr, drivers ...uintptr) (device, context uintptr, softwar
 	}
 	for _, driver := range drivers {
 		if driver == hardware {
-			if adapter := displayAdapter(); adapter != 0 {
+			if adapter := preferredAdapter(); adapter != 0 {
 				ok := try(adapter, unknown)
 				deviceCall(adapter, release)
 				if ok {
@@ -92,6 +102,53 @@ func create(flags uintptr, drivers ...uintptr) (device, context uintptr, softwar
 }
 
 const release = 2 // IUnknown
+
+func preferredAdapter() uintptr {
+	if d3d11Mode() == "low_power" {
+		if adapter := lowPowerAdapter(); adapter != 0 {
+			return adapter
+		}
+	}
+	return displayAdapter()
+}
+
+// lowPowerAdapter picks the DXGI minimum-power hardware adapter via
+// IDXGIFactory6::EnumAdapterByGpuPreference (matching Rust 0.2.0's
+// DXGI_GPU_PREFERENCE_MINIMUM_POWER), skipping software adapters.
+func lowPowerAdapter() uintptr {
+	if userChoseGPU() || procCreateDXGIFactory1.Find() != nil {
+		return 0
+	}
+	// IID_IDXGIFactory6: c1b6694f-ff09-44a9-b03c-77900a0a1d17
+	iidFactory6 := [16]byte{0x4f, 0x69, 0xb6, 0xc1, 0x09, 0xff, 0xa9, 0x44, 0xb0, 0x3c, 0x77, 0x90, 0x0a, 0x0a, 0x1d, 0x17}
+	// IID_IDXGIAdapter1: 29038f61-3839-4626-91fd-086879011a05
+	iidAdapter1 := [16]byte{0x61, 0x8f, 0x03, 0x29, 0x39, 0x38, 0x26, 0x46, 0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05}
+	var factory uintptr
+	if hr, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidFactory6)), uintptr(unsafe.Pointer(&factory))); int32(uint32(hr)) < 0 {
+		return 0
+	}
+	defer deviceCall(factory, release)
+	const enumByPref, getDesc1, gpuPrefMinPower, flagSoftware = 29, 10, 1, 2
+	for i := uintptr(0); ; i++ {
+		var adapter uintptr
+		hr := deviceCall(factory, enumByPref, i, gpuPrefMinPower, uintptr(unsafe.Pointer(&iidAdapter1)), uintptr(unsafe.Pointer(&adapter)))
+		if int32(uint32(hr)) < 0 || adapter == 0 {
+			return 0
+		}
+		var desc struct { // DXGI_ADAPTER_DESC1
+			description                 [128]uint16
+			vendor, device, subSys, rev uint32
+			video, system, shared       uintptr
+			luid                        uint64
+			flags                       uint32
+		}
+		ok := int32(uint32(deviceCall(adapter, getDesc1, uintptr(unsafe.Pointer(&desc))))) >= 0
+		if ok && desc.flags&flagSoftware == 0 {
+			return adapter
+		}
+		deviceCall(adapter, release)
+	}
+}
 
 // displayAdapter returns the adapter that shows the primary display, which
 // the caller releases, or 0 to let Windows choose as it would.

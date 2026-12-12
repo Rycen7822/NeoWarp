@@ -176,6 +176,31 @@ func (p ClipboardPolicy) Valid() bool {
 	return p == ClipboardWriteOnly || p == ClipboardDeny || p == ClipboardReadWrite
 }
 
+// GraphicsBackend selects the native window renderer backend.
+type GraphicsBackend string
+
+const (
+	GraphicsBackendAuto          GraphicsBackend = "auto"
+	GraphicsBackendD3D11         GraphicsBackend = "d3d11"
+	GraphicsBackendD3D11LowPower GraphicsBackend = "d3d11_low_power"
+	GraphicsBackendD3D11WARP     GraphicsBackend = "d3d11_warp"
+	GraphicsBackendCPU           GraphicsBackend = "cpu"
+)
+
+// Valid reports whether b is a supported graphics backend identifier.
+func (b GraphicsBackend) Valid() bool {
+	switch b {
+	case GraphicsBackendAuto,
+		GraphicsBackendD3D11,
+		GraphicsBackendD3D11LowPower,
+		GraphicsBackendD3D11WARP,
+		GraphicsBackendCPU:
+		return true
+	default:
+		return false
+	}
+}
+
 // SecretPattern defines a user-supplied regex rule for diagnostic secret redaction.
 type SecretPattern struct {
 	Name    string `json:"name"`
@@ -294,6 +319,8 @@ type Settings struct {
 	CopyOnSelect            *bool             `json:"copy_on_select,omitempty"`
 	ClipboardPolicy         ClipboardPolicy   `json:"clipboard_policy,omitempty"`
 	ShowExitMessage         bool              `json:"show_exit_message,omitempty"`
+	GraphicsBackend         GraphicsBackend   `json:"graphics_backend,omitempty"`
+	PreferLowPowerGPU       *bool             `json:"prefer_low_power_gpu,omitempty"`
 	SecretRedactionEnabled  *bool             `json:"secret_redaction_enabled,omitempty"`
 	CustomSecretPatterns    []SecretPattern   `json:"custom_secret_patterns,omitempty"`
 	Keybindings             []Keybinding      `json:"keybindings,omitempty"`
@@ -533,6 +560,21 @@ func (s Settings) EffectiveUIZoom() int {
 // UIZoomFactor returns the global UI zoom multiplier (default 1.0).
 func (s Settings) UIZoomFactor() float32 {
 	return float32(s.EffectiveUIZoom()) / 100.0
+}
+
+// EffectiveGraphicsBackend returns the configured graphics backend (default auto).
+func (s Settings) EffectiveGraphicsBackend() GraphicsBackend {
+	if s.GraphicsBackend.Valid() {
+		return s.GraphicsBackend
+	}
+	return GraphicsBackendAuto
+}
+
+// PreferLowPowerGPUEnabled reports whether integrated/low-power GPU selection
+// is preferred on multi-GPU systems (defaults to true on Windows/Linux).
+func (s Settings) PreferLowPowerGPUEnabled() bool {
+	def := runtime.GOOS == "windows" || runtime.GOOS == "linux"
+	return boolOrDefault(s.PreferLowPowerGPU, def)
 }
 
 // DefaultSettings returns a fresh v1 Settings value with Campbell theme,
