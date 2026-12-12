@@ -932,8 +932,8 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	if sh.Settings().Locale != config.LocaleZhCN {
 		t.Fatalf("Locale after dropdown selection = %q, want zh-CN", sh.Settings().Locale)
 	}
-	if sh.Settings().EffectiveUIZoom() != config.DefaultUIZoom || sh.uiZoomSig.Peek() != 1.25 {
-		t.Fatalf("default UIZoom = %d (%v), want 125 (1.25)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
+	if sh.Settings().EffectiveUIZoom() != config.DefaultUIZoom || sh.uiZoomSig.Peek() != 1.0 {
+		t.Fatalf("default UIZoom = %d (%v), want 100 (1.0)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
 	}
 	sh.setUIZoomPercent(150)
 	tt.Frame()
@@ -942,8 +942,8 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	}
 	sh.resetUIZoom()
 	tt.Frame()
-	if sh.Settings().EffectiveUIZoom() != config.DefaultUIZoom || sh.uiZoomSig.Peek() != 1.25 {
-		t.Fatalf("reset UIZoom = %d (%v), want 125 (1.25)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
+	if sh.Settings().EffectiveUIZoom() != config.DefaultUIZoom || sh.uiZoomSig.Peek() != 1.0 {
+		t.Fatalf("reset UIZoom = %d (%v), want 100 (1.0)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
 	}
 	assertReactiveClean(t, tt)
 }

@@ -133,15 +133,15 @@ func TestNoHardcodedHexColorsInKitSource(t *testing.T) {
 
 func TestResolveRulerHeaderMetricsAndColorConversion(t *testing.T) {
 	r := ResolveRuler(theme.LayoutRuler{})
-	if r.TitleBarHeight != 34 || r.TabBarHeight != 34 || r.PanelHeaderHeight != 34 {
-		t.Fatalf("expected 34px header metrics, got title=%d tab=%d panel=%d",
+	if r.TitleBarHeight != 42 || r.TabBarHeight != 42 || r.PanelHeaderHeight != 42 {
+		t.Fatalf("expected 42px header metrics, got title=%d tab=%d panel=%d",
 			r.TitleBarHeight, r.TabBarHeight, r.PanelHeaderHeight)
 	}
-	if WindowTitleBarHeight(theme.LayoutRuler{}) != 34 {
-		t.Fatalf("WindowTitleBarHeight = %d, want 34", WindowTitleBarHeight(theme.LayoutRuler{}))
+	if WindowTitleBarHeight(theme.LayoutRuler{}) != 42 {
+		t.Fatalf("WindowTitleBarHeight = %d, want 42", WindowTitleBarHeight(theme.LayoutRuler{}))
 	}
-	if HeaderHeight(theme.LayoutRuler{}) != 34 || TabBarHeight(theme.LayoutRuler{}) != 34 {
-		t.Fatalf("HeaderHeight/TabBarHeight must default to 34")
+	if HeaderHeight(theme.LayoutRuler{}) != 42 || TabBarHeight(theme.LayoutRuler{}) != 42 {
+		t.Fatalf("HeaderHeight/TabBarHeight must default to 42")
 	}
 
 	if got := Color(theme.RGBA{}); got != s.Transparent {
@@ -328,11 +328,11 @@ func TestElidePathStartAndWidth(t *testing.T) {
 func TestSidebarWidthClampingAndDragMath(t *testing.T) {
 	r := theme.DefaultLayoutRuler()
 
-	if got := ClampSidebarWidth(0, r, 0, 0, 0, 0); got != 320 {
-		t.Fatalf("default sidebar width = %v, want 320", got)
+	if got := ClampSidebarWidth(0, r, 0, 0, 0, 0); got != 400 {
+		t.Fatalf("default sidebar width = %v, want 400", got)
 	}
-	if got := ClampSidebarWidth(120, r, 0, 0, 0, 0); got != 240 {
-		t.Fatalf("min-clamped sidebar width = %v, want 240", got)
+	if got := ClampSidebarWidth(120, r, 0, 0, 0, 0); got != 300 {
+		t.Fatalf("min-clamped sidebar width = %v, want 300", got)
 	}
 	if got := ClampSidebarWidth(900, r, 0, 500, 1280, 240); got != 500 {
 		t.Fatalf("explicit max-clamped width = %v, want 500", got)
@@ -341,18 +341,18 @@ func TestSidebarWidthClampingAndDragMath(t *testing.T) {
 		t.Fatalf("container-clamped width = %v, want 459", got)
 	}
 
-	if got := SidebarDragWidth(320, 60, SidebarLeft, r, 0, 500, 1280, 240); got != 380 {
-		t.Fatalf("left drag +60 = %v, want 380", got)
+	if got := SidebarDragWidth(400, 60, SidebarLeft, r, 0, 500, 1280, 240); got != 460 {
+		t.Fatalf("left drag +60 = %v, want 460", got)
 	}
-	if got := SidebarDragWidth(320, -200, SidebarLeft, r, 0, 500, 1280, 240); got != 240 {
-		t.Fatalf("left drag -200 = %v, want 240", got)
+	if got := SidebarDragWidth(400, -200, SidebarLeft, r, 0, 500, 1280, 240); got != 300 {
+		t.Fatalf("left drag -200 = %v, want 300", got)
 	}
 
-	if got := SidebarDragWidth(320, -80, SidebarRight, r, 0, 500, 1280, 240); got != 400 {
-		t.Fatalf("right drag -80 = %v, want 400", got)
+	if got := SidebarDragWidth(400, -80, SidebarRight, r, 0, 500, 1280, 240); got != 480 {
+		t.Fatalf("right drag -80 = %v, want 480", got)
 	}
-	if got := SidebarDragWidth(320, 100, SidebarRight, r, 0, 500, 1280, 240); got != 240 {
-		t.Fatalf("right drag +100 = %v, want 240", got)
+	if got := SidebarDragWidth(400, 150, SidebarRight, r, 0, 500, 1280, 240); got != 300 {
+		t.Fatalf("right drag +150 = %v, want 300", got)
 	}
 }
 
@@ -510,8 +510,8 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 	if !ok {
 		t.Fatal("TitleTabBar element not found")
 	}
-	if barRect.H != 34 {
-		t.Fatalf("TitleTabBar height = %v, want exact 34 DIPs", barRect.H)
+	if barRect.H != 42 {
+		t.Fatalf("TitleTabBar height = %v, want exact 42 DIPs", barRect.H)
 	}
 
 	if err := tt.Click("Shell 2"); err != nil {
@@ -584,8 +584,8 @@ func TestPanelHeaderMetricsAndRightPinnedActions(t *testing.T) {
 	if !ok {
 		t.Fatal("PanelHeader not found")
 	}
-	if hdrRect.H != 34 {
-		t.Fatalf("PanelHeader height = %v, want exact 34 DIPs", hdrRect.H)
+	if hdrRect.H != 42 {
+		t.Fatalf("PanelHeader height = %v, want exact 42 DIPs", hdrRect.H)
 	}
 	if !tt.HasText("+42") || !tt.HasText("\u22127") {
 		t.Fatalf("expected tabular diff stats '+42' and '−7', texts=%v", tt.Texts())
@@ -635,8 +635,8 @@ func TestResizableSidebarDragAndCollapseReopenPreservesWidth(t *testing.T) {
 	if !ok {
 		t.Fatal("Sidebar not rendered")
 	}
-	if boxRect.W != 320 {
-		t.Fatalf("initial sidebar width = %v, want 320", boxRect.W)
+	if boxRect.W != 400 {
+		t.Fatalf("initial sidebar width = %v, want 400", boxRect.W)
 	}
 
 	handleRect, ok := tt.Find("Resize sidebar handle")
@@ -645,15 +645,15 @@ func TestResizableSidebarDragAndCollapseReopenPreservesWidth(t *testing.T) {
 	}
 	startPt := handleRect.Center()
 	tt.Drag(startPt, ui.Point{X: startPt.X + 80, Y: startPt.Y})
-	if st.CurrentWidth() != 400 {
-		t.Fatalf("width after +80 drag = %v, want 400", st.CurrentWidth())
+	if st.CurrentWidth() != 480 {
+		t.Fatalf("width after +80 drag = %v, want 480", st.CurrentWidth())
 	}
-	if len(emitted) == 0 || emitted[len(emitted)-1] != 400 {
-		t.Fatalf("OnWidthChange emissions = %v, want last 400", emitted)
+	if len(emitted) == 0 || emitted[len(emitted)-1] != 480 {
+		t.Fatalf("OnWidthChange emissions = %v, want last 480", emitted)
 	}
 	boxRect, _ = tt.Find("Sidebar")
-	if boxRect.W != 400 {
-		t.Fatalf("rendered sidebar width after drag = %v, want 400", boxRect.W)
+	if boxRect.W != 480 {
+		t.Fatalf("rendered sidebar width after drag = %v, want 480", boxRect.W)
 	}
 
 	st.SetOpen(false)
@@ -661,22 +661,22 @@ func TestResizableSidebarDragAndCollapseReopenPreservesWidth(t *testing.T) {
 	if _, visible := tt.Find("Sidebar"); visible {
 		t.Fatal("collapsed sidebar must unmount")
 	}
-	if st.CurrentWidth() != 400 {
-		t.Fatalf("collapsed sidebar mutated width to %v, want 400", st.CurrentWidth())
+	if st.CurrentWidth() != 480 {
+		t.Fatalf("collapsed sidebar mutated width to %v, want 480", st.CurrentWidth())
 	}
 
 	st.SetOpen(true)
 	tt.Frame()
 	reopenedRect, ok := tt.Find("Sidebar")
-	if !ok || reopenedRect.W != 400 {
-		t.Fatalf("reopened sidebar rect = %+v (ok=%v), want width 400", reopenedRect, ok)
+	if !ok || reopenedRect.W != 480 {
+		t.Fatalf("reopened sidebar rect = %+v (ok=%v), want width 480", reopenedRect, ok)
 	}
 
 	handleRect, _ = tt.Find("Resize sidebar handle")
 	startPt = handleRect.Center()
 	tt.Drag(startPt, ui.Point{X: startPt.X - 300, Y: startPt.Y})
-	if st.CurrentWidth() != 240 {
-		t.Fatalf("min-clamped drag width = %v, want 240", st.CurrentWidth())
+	if st.CurrentWidth() != 300 {
+		t.Fatalf("min-clamped drag width = %v, want 300", st.CurrentWidth())
 	}
 
 	assertReactiveClean(t, tt)
@@ -864,8 +864,8 @@ func TestFindBarReactiveLifecycleTogglesAndShortcuts(t *testing.T) {
 		t.Fatal("FindBar did not open on Cmd/Ctrl+F")
 	}
 	barRect, ok := tt.Find("Find")
-	if !ok || barRect.H != 34 {
-		t.Fatalf("FindBar rect = %+v (ok=%v), want height 34", barRect, ok)
+	if !ok || barRect.H != 42 {
+		t.Fatalf("FindBar rect = %+v (ok=%v), want height 42", barRect, ok)
 	}
 
 	tt.Type("needle")

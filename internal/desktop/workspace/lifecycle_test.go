@@ -51,8 +51,8 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 
 		termA.Feed([]byte("hello neowarp round\r\n"))
 		tt.Frame()
-		pt := ui.Point{X: 40, Y: 40}
-		ptDrag := ui.Point{X: 72, Y: 40}
+		pt := ui.Point{X: 40, Y: 60}
+		ptDrag := ui.Point{X: 72, Y: 60}
 		tt.Press(pt, 0)
 		tt.Release(pt)
 		tt.Key(0, ui.KeyEnter)

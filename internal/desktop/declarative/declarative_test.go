@@ -270,10 +270,10 @@ func TestDefaultRegistryCoversAll8ViewKindsAndChartHook(t *testing.T) {
 
 			hdrRect, ok := tt.Find("Declarative View Header")
 			if !ok {
-				t.Fatalf("missing 34px PanelHeader for kind %s", tc.kind)
+				t.Fatalf("missing 42px PanelHeader for kind %s", tc.kind)
 			}
-			if hdrRect.H != 34 {
-				t.Fatalf("PanelHeader height for %s = %v, want 34", tc.kind, hdrRect.H)
+			if hdrRect.H != 42 {
+				t.Fatalf("PanelHeader height for %s = %v, want 42", tc.kind, hdrRect.H)
 			}
 
 			if tc.kind == viewsv1.KindArtifact {

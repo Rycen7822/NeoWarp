@@ -140,8 +140,8 @@ func TestProjectsSidebarHeaderMetricsBadgesAndSharedWidth(t *testing.T) {
 		t.Fatalf("Projects sidebar rect = %+v (ok=%v), want width 360", sbRect, ok)
 	}
 	hdrRect, ok := tt.Find("Projects header")
-	if !ok || hdrRect.H != 34 {
-		t.Fatalf("Projects header rect = %+v (ok=%v), want exact 34px height", hdrRect, ok)
+	if !ok || hdrRect.H != 42 {
+		t.Fatalf("Projects header rect = %+v (ok=%v), want exact 42px height", hdrRect, ok)
 	}
 	if !tt.HasText("alpha") || !tt.HasText("beta · Ubuntu-24.04") {
 		t.Fatalf("expected inline local/WSL project titles, texts=%v", tt.Texts())

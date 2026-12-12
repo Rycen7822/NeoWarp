@@ -172,21 +172,21 @@ type LayoutRuler struct {
 }
 
 // DefaultLayoutRuler returns the canonical NeoWarp layout ruler
-// (34px chrome/headers, 320/240px resizable sidebar, 1px split divider).
+// (42px chrome/headers, 400/300px resizable sidebar, 1px split divider).
 func DefaultLayoutRuler() LayoutRuler {
 	return LayoutRuler{
-		TitleBarHeight:         34,
-		TabBarHeight:           34,
-		PanelHeaderHeight:      34,
-		SidebarDefaultWidth:    320,
-		SidebarMinWidth:        240,
+		TitleBarHeight:         42,
+		TabBarHeight:           42,
+		PanelHeaderHeight:      42,
+		SidebarDefaultWidth:    400,
+		SidebarMinWidth:        300,
 		SplitDividerWidth:      1,
-		SplitDividerHitPadding: 4,
+		SplitDividerHitPadding: 5,
 		PanelSeparatorWidth:    1,
-		ControlRadius:          4,
-		PanelRadius:            8,
-		IconButtonSize:         24,
-		IconGlyphSize:          16,
+		ControlRadius:          5,
+		PanelRadius:            10,
+		IconButtonSize:         30,
+		IconGlyphSize:          20,
 		WindowDefaultWidth:     1280,
 		WindowDefaultHeight:    800,
 		WindowMinWidth:         480,

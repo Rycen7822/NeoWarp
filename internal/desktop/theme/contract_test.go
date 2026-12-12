@@ -4,12 +4,12 @@ import "testing"
 
 func TestDefaultLayoutRulerInvariants(t *testing.T) {
 	r := DefaultLayoutRuler()
-	if r.TitleBarHeight != 34 || r.TabBarHeight != 34 || r.PanelHeaderHeight != 34 {
-		t.Fatalf("expected 34px chrome/header ruler, got title=%d tab=%d panel=%d",
+	if r.TitleBarHeight != 42 || r.TabBarHeight != 42 || r.PanelHeaderHeight != 42 {
+		t.Fatalf("expected 42px chrome/header ruler, got title=%d tab=%d panel=%d",
 			r.TitleBarHeight, r.TabBarHeight, r.PanelHeaderHeight)
 	}
-	if r.SidebarDefaultWidth != 320 || r.SidebarMinWidth != 240 {
-		t.Fatalf("expected sidebar 320/240px, got %d/%d",
+	if r.SidebarDefaultWidth != 400 || r.SidebarMinWidth != 300 {
+		t.Fatalf("expected sidebar 400/300px, got %d/%d",
 			r.SidebarDefaultWidth, r.SidebarMinWidth)
 	}
 	if r.SplitDividerWidth != 1 {

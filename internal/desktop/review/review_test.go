@@ -445,8 +445,8 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 	tt.Frame()
 
 	hdrRect, ok := tt.Find("Git Review Header")
-	if !ok || hdrRect.H != 34 {
-		t.Fatalf("Git Review Header rect = %+v (ok=%v), want height 34", hdrRect, ok)
+	if !ok || hdrRect.H != 42 {
+		t.Fatalf("Git Review Header rect = %+v (ok=%v), want height 42", hdrRect, ok)
 	}
 	if !tt.HasText("main \u00b7 3") {
 		t.Fatalf("header missing branch summary 'main · 3'; texts=%v", tt.Texts())

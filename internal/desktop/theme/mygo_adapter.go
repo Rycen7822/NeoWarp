@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	defaultUIFontSizePX float32 = 12.0
-	defaultUISpacingPX  float32 = 4.0
+	defaultUIFontSizePX float32 = 15.0
+	defaultUISpacingPX  float32 = 5.0
 )
 
 // ToStyleColor converts a pure theme RGBA token into a MyGo style.Color

@@ -11,9 +11,9 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// TitleBarHeight is the NeoWarp 0.2.0 aligned hidden titlebar and panel
+// TitleBarHeight is the NeoWarp hidden titlebar and panel
 // header ruler height in DIPs, matching theme.DefaultLayoutRuler().
-const TitleBarHeight = 34
+const TitleBarHeight = 42
 
 // ResolveTheme resolves a config.ThemeRef to a DerivedPalette-backed theme.
 // When CustomPath is set, it imports the NeoWarp 0.2.0 custom solid theme file

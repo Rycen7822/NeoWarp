@@ -125,8 +125,8 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 	}
 	tt.Frame()
 	barRect, ok := tt.Find("Toolbelt status bar")
-	if !ok || barRect.H != 34 {
-		t.Fatalf("toolbelt status bar rect = %+v (ok=%v), want height 34", barRect, ok)
+	if !ok || barRect.H != 42 {
+		t.Fatalf("toolbelt status bar rect = %+v (ok=%v), want height 42", barRect, ok)
 	}
 	if !tt.HasText("Codex") {
 		t.Fatalf("expected Codex agent badge, texts=%v", tt.Texts())

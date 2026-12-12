@@ -39,11 +39,11 @@ func renderSettingsSelect(
 	sel := ui.SelectBase(sig)
 	sel.Trigger.Label(label).Style(
 		s.Width(width),
-		s.Height(32),
-		s.Padding(0, 10),
+		s.Height(40),
+		s.Padding(0, 12),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Gap(8),
+		s.Gap(10),
 		s.Radius(rad),
 		s.Background(kit.Color(p.Raw.Background)),
 		s.BorderWidth(sep),
@@ -67,11 +67,11 @@ func renderSettingsSelect(
 	sel.Popup(func(panel ui.Element) {
 		panel.Style(
 			s.MinWidth(width),
-			s.MaxWidth(max(width+80, 320)),
-			s.MaxHeight(280),
+			s.MaxWidth(max(width+100, 380)),
+			s.MaxHeight(340),
 			s.Overflow(s.Scroll),
-			s.Padding(4),
-			s.Gap(2),
+			s.Padding(6),
+			s.Gap(3),
 			s.Radius(rad),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(sep),
@@ -86,10 +86,10 @@ func renderSettingsSelect(
 				}
 			}).Style(
 				s.Width(s.Fill),
-				s.MinHeight(28),
-				s.Padding(4, 10),
+				s.MinHeight(36),
+				s.Padding(6, 12),
 				s.Align(s.Center),
-				s.Gap(8),
+				s.Gap(10),
 				s.Radius(rad),
 				s.Cursor(s.CursorPointer),
 				s.Focused(s.Background(kit.Color(p.Surface2))),
@@ -100,7 +100,7 @@ func renderSettingsSelect(
 					check = "\u2713"
 				}
 				ui.Text(check).Style(
-					s.Width(12),
+					s.Width(16),
 					s.NoShrink(true),
 					kit.ApplyUIFont(tokens.UIFont),
 					s.TextColor(kit.Color(p.Raw.Accent)),
@@ -133,7 +133,7 @@ func renderSettingsFontCombobox(
 	ui.Box().Style(
 		s.Position(s.Relative),
 		s.Width(width),
-		s.Height(32),
+		s.Height(40),
 		s.NoShrink(true),
 	).Children(func() {
 		cb := ui.ComboboxBase(textSig)
@@ -142,8 +142,8 @@ func renderSettingsFontCombobox(
 			Label(label).
 			Style(
 				s.Width(width),
-				s.Height(32),
-				s.Padding(0, 26, 0, 10),
+				s.Height(40),
+				s.Padding(0, 32, 0, 12),
 				s.Radius(rad),
 				kit.ApplyUIFont(tokens.UIFont),
 				s.Background(kit.Color(p.Raw.Background)),
@@ -164,11 +164,11 @@ func renderSettingsFontCombobox(
 		cb.Popup(func(panel ui.Element) {
 			panel.Style(
 				s.MinWidth(width),
-				s.MaxWidth(max(width+80, 320)),
-				s.MaxHeight(280),
+				s.MaxWidth(max(width+100, 380)),
+				s.MaxHeight(340),
 				s.Overflow(s.Scroll),
-				s.Padding(4),
-				s.Gap(2),
+				s.Padding(6),
+				s.Gap(3),
 				s.Radius(rad),
 				s.Background(kit.Color(p.Surface1)),
 				s.BorderWidth(sep),
@@ -185,10 +185,10 @@ func renderSettingsFontCombobox(
 					}
 				}).Style(
 					s.Width(s.Fill),
-					s.MinHeight(28),
-					s.Padding(4, 10),
+					s.MinHeight(36),
+					s.Padding(6, 12),
 					s.Align(s.Center),
-					s.Gap(8),
+					s.Gap(10),
 					s.Radius(rad),
 					s.Cursor(s.CursorPointer),
 					s.Checked(s.Background(kit.Color(p.Surface2))),
@@ -199,7 +199,7 @@ func renderSettingsFontCombobox(
 						check = "\u2713"
 					}
 					ui.Text(check).Style(
-						s.Width(12),
+						s.Width(16),
 						s.NoShrink(true),
 						kit.ApplyUIFont(tokens.UIFont),
 						s.TextColor(kit.Color(p.Raw.Accent)),
@@ -213,7 +213,7 @@ func renderSettingsFontCombobox(
 			})
 			cb.Empty(func() {
 				ui.Text(emptyLabel).Style(
-					s.Padding(6, 10),
+					s.Padding(8, 12),
 					kit.ApplyUIFont(tokens.UIFont),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
@@ -221,7 +221,7 @@ func renderSettingsFontCombobox(
 		})
 		ui.Box().IgnoreInput(true).Style(
 			s.Position(s.Absolute),
-			s.Right(9),
+			s.Right(11),
 			s.Top(0),
 			s.Bottom(0),
 			s.Align(s.Center),
@@ -263,8 +263,8 @@ func renderSettingsCheckbox(tokens kit.Tokens, label string, checked bool, onCli
 	}
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
 		s.Align(s.Center),
-		s.Gap(8),
-		s.Padding(3, 4),
+		s.Gap(10),
+		s.Padding(4, 6),
 		s.Radius(rad),
 		s.Background(s.Transparent),
 		s.Hover(s.Background(kit.Color(p.Surface1))),
@@ -272,8 +272,8 @@ func renderSettingsCheckbox(tokens kit.Tokens, label string, checked bool, onCli
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(
-			s.Size(15),
-			s.Radius(3),
+			s.Size(19),
+			s.Radius(4),
 			s.BorderWidth(1.5),
 			s.BorderColor(boxBorder),
 			s.Background(boxBg),
@@ -284,7 +284,7 @@ func renderSettingsCheckbox(tokens kit.Tokens, label string, checked bool, onCli
 			if checked {
 				ui.Text("\u2713").Style(
 					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(10),
+					s.FontSize(13),
 					s.FontWeight(s.Bold),
 					s.TextColor(kit.Color(p.Raw.Background)),
 					s.NoWrap(true),
@@ -293,7 +293,7 @@ func renderSettingsCheckbox(tokens kit.Tokens, label string, checked bool, onCli
 		})
 		ui.Text(label).Style(
 			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(max(tokens.UIFont.Size-1, 10)),
+			s.FontSize(max(tokens.UIFont.Size-1, 12)),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.NoWrap(true),
 		)

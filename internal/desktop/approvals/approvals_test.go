@@ -198,8 +198,8 @@ func TestApprovalPanelRenderApproveDenyRevokeWithEngineInTester(t *testing.T) {
 	tt.Frame()
 
 	hdrRect, ok := tt.Find("Approval panel header")
-	if !ok || hdrRect.H != 34 {
-		t.Fatalf("Approval panel header rect = %+v (ok=%v), want H=34", hdrRect, ok)
+	if !ok || hdrRect.H != 42 {
+		t.Fatalf("Approval panel header rect = %+v (ok=%v), want H=42", hdrRect, ok)
 	}
 	if !tt.HasText("2 pending") || !tt.HasText("L2 External") || !tt.HasText("L3 High Risk") {
 		t.Fatalf("expected pending count and L2/L3 risk badges, texts=%v", tt.Texts())
@@ -286,8 +286,8 @@ func TestApprovalPanelLightThemeAndInvalidationFormatting(t *testing.T) {
 	tt.Frame()
 
 	hdr, ok := tt.Find("Approval panel header")
-	if !ok || hdr.H != 34 {
-		t.Fatalf("light theme header rect = %+v (ok=%v), want H=34", hdr, ok)
+	if !ok || hdr.H != 42 {
+		t.Fatalf("light theme header rect = %+v (ok=%v), want H=42", hdr, ok)
 	}
 	if !tt.HasText("Grant invalidated: target path escaped approved worktree root") {
 		t.Fatalf("expected path escape invalidation warning, texts=%v", tt.Texts())

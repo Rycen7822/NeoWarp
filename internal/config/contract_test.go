@@ -23,7 +23,7 @@ func TestDefaultSettingsInvariants(t *testing.T) {
 	if s.UIFont == s.TerminalFont {
 		t.Fatalf("UIFont and TerminalFont must remain independent: %+v", s.UIFont)
 	}
-	if s.UIFont.Family != "" || s.UIFont.Size != 12 {
+	if s.UIFont.Family != "" || s.UIFont.Size != DefaultUIFontSize {
 		t.Fatalf("unexpected default UIFont: %+v", s.UIFont)
 	}
 	wantTermSize := DefaultTerminalFontSizeUnix
@@ -34,7 +34,7 @@ func TestDefaultSettingsInvariants(t *testing.T) {
 		s.TerminalFont.LineHeight != 1.2 {
 		t.Fatalf("unexpected default TerminalFont: %+v", s.TerminalFont)
 	}
-	if s.Layout.Width != 1280 || s.Layout.Height != 800 || s.Layout.SidebarWidth != 320 {
+	if s.Layout.Width != 1280 || s.Layout.Height != 800 || s.Layout.SidebarWidth != DefaultSidebarWidth {
 		t.Fatalf("unexpected default WindowLayout: %+v", s.Layout)
 	}
 }

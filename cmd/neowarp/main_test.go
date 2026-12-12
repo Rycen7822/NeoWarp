@@ -39,7 +39,7 @@ func TestRunVersionAndCheckFlags(t *testing.T) {
 		for _, want := range []string{
 			"webview=false",
 			"automation=" + desktop.AutomationMode(),
-			"titlebar=34",
+			"titlebar=42",
 			"scrollback=4194304",
 			"imagelimit=-1",
 			"theme=windows_terminal_campbell",

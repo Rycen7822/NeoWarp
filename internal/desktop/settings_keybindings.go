@@ -59,11 +59,11 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Height(32),
+		s.Height(40),
 		s.Align(s.Center),
-		s.Gap(8),
-		s.Padding(0, 10),
-		s.Margin(0, 0, 10, 0),
+		s.Gap(10),
+		s.Padding(0, 12),
+		s.Margin(0, 0, 12, 0),
 		s.Radius(rad),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(sep),
@@ -147,11 +147,11 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 					).Children(func() {
 						ui.Row().Style(
 							s.Width(s.Fill),
-							s.MinHeight(38),
-							s.Padding(6, 14),
+							s.MinHeight(48),
+							s.Padding(8, 16),
 							s.Align(s.Center),
 							s.Justify(s.SpaceBetween),
-							s.Gap(12),
+							s.Gap(14),
 						).Children(func() {
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 								ui.Text(display).Style(
@@ -208,9 +208,9 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 										Label("Edit shortcut "+act).
 										Style(
 											s.Grow(1),
-											s.MinWidth(140),
-											s.Height(28),
-											s.Padding(0, 8),
+											s.MinWidth(180),
+											s.Height(36),
+											s.Padding(0, 10),
 											s.Radius(rad),
 											kit.ApplyUIFont(tokens.UIFont),
 											s.Background(kit.Color(p.Raw.Background)),

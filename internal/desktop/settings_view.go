@@ -171,22 +171,22 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 			s.MinHeight(0),
 		).Children(func() {
 			ui.Column().Style(
-				s.Width(248),
+				s.Width(300),
 				s.Height(s.Fill),
 				s.NoShrink(true),
-				s.Padding(12, 12),
-				s.Gap(4),
+				s.Padding(16, 16),
+				s.Gap(6),
 				s.BorderWidth(0, sep, 0, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 				s.Background(kit.Color(p.Raw.Background)),
 			).Children(func() {
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Height(30),
+					s.Height(38),
 					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(0, 8),
-					s.Margin(0, 0, 8, 0),
+					s.Gap(10),
+					s.Padding(0, 10),
+					s.Margin(0, 0, 10, 0),
 				).Children(func() {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						icons.Render(icons.Search, iconSz)
@@ -229,8 +229,8 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 									}
 								}).Style(
 									s.Width(s.Fill),
-									s.Height(32),
-									s.Padding(0, 12),
+									s.Height(40),
+									s.Padding(0, 14),
 									s.Align(s.Center),
 									s.Justify(s.SpaceBetween),
 									s.Radius(rad),
@@ -265,8 +265,8 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 										sh.settingsSec.Set(sec)
 									}).Style(
 										s.Width(s.Fill),
-										s.Height(30),
-										s.Padding(0, 12, 0, 24),
+										s.Height(38),
+										s.Padding(0, 14, 0, 28),
 										s.Align(s.Center),
 										s.Justify(s.Start),
 										s.Radius(rad),
@@ -297,8 +297,8 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 								sh.settingsSec.Set(sec)
 							}).Style(
 								s.Width(s.Fill),
-								s.Height(32),
-								s.Padding(0, 12),
+								s.Height(40),
+								s.Padding(0, 14),
 								s.Align(s.Center),
 								s.Justify(s.SpaceBetween),
 								s.Radius(rad),
@@ -323,10 +323,10 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 					sh.openSettingsFile()
 				}).Style(
 					s.Width(s.Fill),
-					s.Height(32),
+					s.Height(40),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Gap(8),
+					s.Gap(10),
 					s.Radius(rad),
 					s.BorderWidth(sep),
 					s.BorderColor(kit.Color(p.Outline)),
@@ -352,12 +352,12 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 				s.MinWidth(0),
 				s.Overflow(s.Scroll),
 				s.Align(s.Center),
-				s.Padding(12, 48, 32, 48),
+				s.Padding(16, 56, 40, 56),
 			).Children(func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
-					s.MaxWidth(760),
-					s.Gap(4),
+					s.MaxWidth(920),
+					s.Gap(6),
 				).Children(func() {
 					ui.Dynamic(func() {
 						sec := sh.settingsSec.Get()
@@ -443,7 +443,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Interface language selector",
-				196,
+				240,
 				string(st.Locale),
 				[]settingsSelectOption{
 					{value: string(config.LocaleEN), label: "English"},
@@ -476,18 +476,18 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		lightID := st.EffectiveLightTheme().ID
 		darkID := st.EffectiveDarkTheme().ID
 		renderSettingsRow(tokens, sh.st("Light theme", "浅色模式主题"), "", func() {
-			renderSettingsSelect(tokens, "Light theme selector", 225, lightID, themeOptions, func(id string) {
+			renderSettingsSelect(tokens, "Light theme selector", 280, lightID, themeOptions, func(id string) {
 				sh.setLightTheme(config.ThemeRef{ID: id})
 			})
 		})
 		renderSettingsRow(tokens, sh.st("Dark theme", "深色模式主题"), "", func() {
-			renderSettingsSelect(tokens, "Dark theme selector", 225, darkID, themeOptions, func(id string) {
+			renderSettingsSelect(tokens, "Dark theme selector", 280, darkID, themeOptions, func(id string) {
 				sh.setDarkTheme(config.ThemeRef{ID: id})
 			})
 		})
 	} else {
 		renderSettingsRow(tokens, sh.st("Theme", "主题预设"), "", func() {
-			renderSettingsSelect(tokens, "Theme selector", 225, curThemeID, themeOptions, func(id string) {
+			renderSettingsSelect(tokens, "Theme selector", 280, curThemeID, themeOptions, func(id string) {
 				sh.settingsThemeErr.Set("")
 				_ = sh.SetTheme(config.ThemeRef{ID: id})
 			})
@@ -498,11 +498,11 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		sh.cycleBundledTheme(curThemeID)
 	}).Style(
 		s.Width(s.Fill),
-		s.Padding(12, 16),
-		s.Margin(4, 0, 8, 0),
+		s.Padding(16, 20),
+		s.Margin(6, 0, 10, 0),
 		s.Align(s.Center),
 		s.Justify(s.Start),
-		s.Gap(24),
+		s.Gap(28),
 		s.Radius(float32(r.PanelRadius)),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(sep),
@@ -518,10 +518,10 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		)
 
 		ui.Column().Style(
-			s.Width(132),
-			s.Height(62),
-			s.Padding(6, 8),
-			s.Gap(2),
+			s.Width(164),
+			s.Height(78),
+			s.Padding(8, 10),
+			s.Gap(3),
 			s.Radius(rad),
 			s.Background(kit.Color(p.Raw.Background)),
 			s.BorderWidth(sep),
@@ -530,26 +530,26 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		).Children(func() {
 			ui.Text("ls").Style(
 				kit.ApplyTerminalFont(tokens.TerminalFont),
-				s.FontSize(8),
+				s.FontSize(10),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.NoWrap(true),
 			)
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text("dir").Style(
 					kit.ApplyTerminalFont(tokens.TerminalFont),
-					s.FontSize(8),
+					s.FontSize(10),
 					s.TextColor(kit.Color(p.Raw.Accent)),
 					s.NoWrap(true),
 				)
 				ui.Text("executable").Style(
 					kit.ApplyTerminalFont(tokens.TerminalFont),
-					s.FontSize(8),
+					s.FontSize(10),
 					s.TextColor(kit.Color(p.Raw.ANSI.Normal.Red)),
 					s.NoWrap(true),
 				)
 				ui.Text("file").Style(
 					kit.ApplyTerminalFont(tokens.TerminalFont),
-					s.FontSize(8),
+					s.FontSize(10),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.NoWrap(true),
 				)
@@ -557,7 +557,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			ui.Spacer()
 			ui.Box().Style(
 				s.Width(2),
-				s.Height(8),
+				s.Height(10),
 				s.Background(kit.Color(p.Raw.Accent)),
 			)
 		})
@@ -579,7 +579,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 				sh.settingsThemePathInput,
 				sh.st("Path to .yaml / .json theme", ".yaml / .json 主题路径"),
 				"Custom theme file path",
-				220,
+				275,
 			)
 			sh.renderSettingsChoice(tokens, sh.st("Apply", "应用"), false, func() {
 				_ = sh.applyCustomThemePath(sh.settingsThemePathInput.Peek())
@@ -656,7 +656,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		renderSettingsSelect(
 			tokens,
 			"Window backdrop selector",
-			196,
+			240,
 			backdropVal,
 			[]settingsSelectOption{
 				{value: "none", label: sh.st("No material", "无材质")},
@@ -683,9 +683,9 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 	renderSettingsRow(
 		tokens,
 		sh.st("Zoom", "页面缩放"),
-		sh.st("Scales the entire interface (layout, buttons, icons, and text) across all windows.", "等比缩放整个界面（页面布局、按钮、图标与文字），默认 125%。"),
+		sh.st("Scales the entire interface (layout, buttons, icons, and text) across all windows.", "等比缩放整个界面（页面布局、按钮、图标与文字），默认 100%。"),
 		func() {
-			renderSettingsSelect(tokens, "Zoom selector", 110, strconv.Itoa(curZoomPct), zoomOpts, func(v string) {
+			renderSettingsSelect(tokens, "Zoom selector", 136, strconv.Itoa(curZoomPct), zoomOpts, func(v string) {
 				if pct, err := strconv.Atoi(v); err == nil {
 					sh.setUIZoomPercent(pct)
 				}
@@ -718,7 +718,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Input position selector",
-				225,
+				280,
 				string(curInputPos),
 				[]settingsSelectOption{
 					{value: string(config.InputPositionBottom), label: sh.st("Pin to the bottom (Warp mode)", "固定在底部（Warp 模式）")},
@@ -774,7 +774,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 				tokens,
 				"Interface font",
 				sh.st("No matching fonts", "无匹配字体"),
-				225,
+				280,
 				curUIFontLabel,
 				func() []string {
 					all := AvailableFontFamilies(false)
@@ -812,7 +812,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 						tokens,
 						"Terminal font",
 						sh.st("No matching fonts", "无匹配字体"),
-						225,
+						280,
 						curTermFontLabel,
 						func() []string {
 							list := AvailableFontFamilies(!showAll)
@@ -861,7 +861,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Font weight selector",
-				140,
+				175,
 				strconv.Itoa(tf.Weight),
 				[]settingsSelectOption{
 					{value: "400", label: sh.st("Normal", "常规")},
@@ -921,7 +921,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Enforce minimum contrast selector",
-				196,
+				240,
 				contrastVal,
 				[]settingsSelectOption{
 					{value: "0", label: sh.st("Never", "关闭")},
@@ -991,7 +991,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Tab close button position selector",
-				160,
+				200,
 				string(curClosePos),
 				[]settingsSelectOption{
 					{value: string(config.TabCloseRight), label: sh.st("Right", "右侧")},
@@ -1009,7 +1009,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"New tab placement selector",
-				196,
+				240,
 				string(curTabPlace),
 				[]settingsSelectOption{
 					{value: string(config.NewTabAfterAll), label: sh.st("After all tabs", "所有标签之后")},
@@ -1027,7 +1027,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Terminal padding selector",
-				180,
+				225,
 				strconv.Itoa(curPadding),
 				[]settingsSelectOption{
 					{value: "0", label: sh.st("0 px (None)", "0 px（无边距）")},
@@ -1104,7 +1104,7 @@ func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Code editor line numbers selector",
-				180,
+				225,
 				string(lineNums),
 				[]settingsSelectOption{
 					{value: string(config.LineNumbersAbsolute), label: sh.st("Absolute", "绝对行号")},
@@ -1146,7 +1146,7 @@ func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Git Review diff layout selector",
-				180,
+				225,
 				string(diffLayout),
 				[]settingsSelectOption{
 					{value: string(config.DiffLayoutUnified), label: sh.st("Unified", "统一视图")},
@@ -1164,7 +1164,7 @@ func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Auto-collapse diff selector",
-				180,
+				225,
 				strconv.Itoa(autoCollapse),
 				[]settingsSelectOption{
 					{value: "0", label: sh.st("0 (Collapse all)", "0（全部折叠）")},
@@ -1234,7 +1234,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Scrollback budget selector",
-				160,
+				200,
 				strconv.Itoa(scrollMiB),
 				[]settingsSelectOption{
 					{value: "1", label: "1 MiB"},
@@ -1259,7 +1259,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Default shell selector",
-				210,
+				260,
 				curShell,
 				sh.detectedStartupShellOptions(),
 				func(v string) { sh.setStartupShell(v) },
@@ -1273,7 +1273,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 				sh.settingsCustomShellInput,
 				sh.st("Executable path", "可执行文件路径"),
 				"Custom shell executable path",
-				220,
+				275,
 			)
 			sh.renderSettingsChoice(tokens, sh.st("Apply", "应用"), false, func() {
 				sh.applyCustomShellPath(sh.settingsCustomShellInput.Peek())
@@ -1288,7 +1288,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Working directory selector",
-				210,
+				260,
 				string(cwdMode),
 				[]settingsSelectOption{
 					{value: string(config.WorkingDirPrevious), label: sh.st("Previous session's directory", "沿用上次会话目录")},
@@ -1306,7 +1306,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 				sh.settingsCustomCWDInput,
 				sh.st("Directory path", "目录路径"),
 				"Custom working directory path",
-				220,
+				275,
 			)
 			sh.renderSettingsChoice(tokens, sh.st("Apply", "应用"), false, func() {
 				sh.applyCustomWorkingDir(sh.settingsCustomCWDInput.Peek())
@@ -1375,7 +1375,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Right-click action selector",
-				210,
+				260,
 				string(rightClick),
 				[]settingsSelectOption{
 					{value: string(config.RightClickContextMenu), label: sh.st("Open the context menu", "打开右键菜单")},
@@ -1408,7 +1408,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			renderSettingsSelect(
 				tokens,
 				"Clipboard access selector",
-				196,
+				240,
 				string(clipPolicy),
 				[]settingsSelectOption{
 					{value: string(config.ClipboardDeny), label: sh.st("Deny", "拒绝")},
@@ -1536,14 +1536,14 @@ func (sh *Shell) renderSettingsPrivacySection(tokens kit.Tokens) {
 			sh.settingsSecretNameInput,
 			sh.st("Rule name", "规则名称"),
 			"Secret rule name",
-			140,
+			175,
 		)
 		renderSettingsTextInput(
 			tokens,
 			sh.settingsSecretPatternInput,
 			sh.st("Regex pattern (e.g. MY_SECRET_[0-9]+)", "正则表达式（例如 MY_SECRET_[0-9]+）"),
 			"Secret regex pattern",
-			260,
+			320,
 		)
 		sh.renderSettingsChoice(tokens, sh.st("Add regex", "添加规则"), true, func() {
 			err := sh.addCustomSecretPattern(
@@ -1720,10 +1720,10 @@ func (sh *Shell) detectedStartupShellOptions() []settingsSelectOption {
 func renderSettingsHeading(tokens kit.Tokens, title string) {
 	ui.Text(title).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(tokens.UIFont.Size+4),
+		s.FontSize(tokens.UIFont.Size+5),
 		s.FontWeight(s.Semibold),
 		s.TextColor(kit.Color(tokens.Palette.TextMain)),
-		s.Margin(4, 0, 4, 0),
+		s.Margin(8, 0, 6, 0),
 		s.NoWrap(true),
 	)
 }
@@ -1732,7 +1732,7 @@ func renderSettingsDivider(tokens kit.Tokens) {
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.Height(float32(tokens.Ruler.PanelSeparatorWidth)),
-		s.Margin(6, 0),
+		s.Margin(10, 0),
 		s.Background(kit.Color(tokens.Palette.Outline)),
 	)
 }
@@ -1742,12 +1742,12 @@ func renderSettingsRow(tokens kit.Tokens, title, subtitle string, control func()
 
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Padding(5, 0),
+		s.Padding(8, 0),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Gap(16),
+		s.Gap(20),
 	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Text(title).Style(
 				kit.ApplyUIFont(tokens.UIFont),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -1756,13 +1756,13 @@ func renderSettingsRow(tokens kit.Tokens, title, subtitle string, control func()
 			if subtitle != "" {
 				ui.Text(subtitle).Style(
 					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(max(tokens.UIFont.Size-1, 10)),
+					s.FontSize(max(tokens.UIFont.Size-1, 12)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			}
 		})
 		if control != nil {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.NoShrink(true)).Children(control)
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.NoShrink(true)).Children(control)
 		}
 	})
 }
@@ -1780,8 +1780,8 @@ func renderSettingsTextInput(
 		Label(label).
 		Style(
 			s.Width(width),
-			s.Height(28),
-			s.Padding(0, 8),
+			s.Height(36),
+			s.Padding(0, 10),
 			s.Radius(float32(r.ControlRadius)),
 			kit.ApplyUIFont(tokens.UIFont),
 			s.Background(kit.Color(p.Raw.Background)),
@@ -1800,12 +1800,12 @@ func renderSettingsToggle(tokens kit.Tokens, label string, on bool, onClick func
 		justify = s.End
 	}
 	btn := ui.ButtonBase().Label(label).Style(
-		s.Width(38),
-		s.Height(20),
-		s.Padding(2),
+		s.Width(48),
+		s.Height(26),
+		s.Padding(3),
 		s.Align(s.Center),
 		s.Justify(justify),
-		s.Radius(10),
+		s.Radius(13),
 		s.Background(trackBg),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
@@ -1815,8 +1815,8 @@ func renderSettingsToggle(tokens kit.Tokens, label string, on bool, onClick func
 	}
 	btn.Children(func() {
 		ui.Box().Style(
-			s.Size(16),
-			s.Radius(8),
+			s.Size(20),
+			s.Radius(10),
 			s.Background(kit.Color(p.Raw.Foreground)),
 		)
 	})
@@ -1830,11 +1830,11 @@ func renderSettingsSlider(tokens kit.Tokens, frac float32, onChange func(float32
 	if frac > 1 {
 		frac = 1
 	}
-	const trackW float32 = 120
-	fillW := max(trackW*frac, 4)
+	const trackW float32 = 150
+	fillW := max(trackW*frac, 5)
 	row := ui.Row().Label("Window Opacity slider").Style(
 		s.Width(trackW),
-		s.Height(20),
+		s.Height(26),
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
@@ -1850,19 +1850,19 @@ func renderSettingsSlider(tokens kit.Tokens, frac float32, onChange func(float32
 	row.Children(func() {
 		ui.Box().Style(
 			s.Width(fillW),
-			s.Height(3),
+			s.Height(4),
 			s.Radius(2),
 			s.Background(kit.Color(p.TextSub)),
 		)
 		ui.Box().Style(
-			s.Size(12),
-			s.Radius(6),
+			s.Size(16),
+			s.Radius(8),
 			s.Background(kit.Color(p.Raw.Foreground)),
 			s.NoShrink(true),
 		)
 		ui.Box().Style(
 			s.Grow(1),
-			s.Height(3),
+			s.Height(4),
 			s.Radius(2),
 			s.Background(kit.Color(p.Outline)),
 		)
@@ -1877,8 +1877,8 @@ func renderSettingsRadio(tokens kit.Tokens, group, label string, selected bool, 
 	}
 	ui.ButtonBase().Label(group+" "+label).OnClick(onClick).Style(
 		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(4, 8),
+		s.Gap(8),
+		s.Padding(6, 10),
 		s.Radius(float32(tokens.Ruler.ControlRadius)),
 		s.Background(s.Transparent),
 		s.Hover(s.Background(kit.Color(p.Surface1))),
@@ -1886,8 +1886,8 @@ func renderSettingsRadio(tokens kit.Tokens, group, label string, selected bool, 
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(
-			s.Size(16),
-			s.Radius(8),
+			s.Size(20),
+			s.Radius(10),
 			s.BorderWidth(1.5),
 			s.BorderColor(ringCol),
 			s.Align(s.Center),
@@ -1896,8 +1896,8 @@ func renderSettingsRadio(tokens kit.Tokens, group, label string, selected bool, 
 		).Children(func() {
 			if selected {
 				ui.Box().Style(
-					s.Size(8),
-					s.Radius(4),
+					s.Size(10),
+					s.Radius(5),
 					s.Background(kit.Color(p.Raw.Accent)),
 				)
 			}
@@ -1996,8 +1996,8 @@ func (sh *Shell) renderSettingsChoice(tokens kit.Tokens, label string, selected 
 		fg = kit.Color(p.TextMain)
 	}
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Height(28),
-		s.Padding(0, 10),
+		s.Height(36),
+		s.Padding(0, 14),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Radius(rad),

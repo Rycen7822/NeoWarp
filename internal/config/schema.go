@@ -19,7 +19,7 @@ const (
 	DefaultLightThemeID = "light"
 
 	// Default UI and terminal font constants aligned with ui-tokens.json.
-	DefaultUIFontSize              float32 = 12.0
+	DefaultUIFontSize              float32 = 15.0
 	DefaultFontWeight                      = 400
 	DefaultTerminalFontFamily              = "Hack"
 	DefaultTerminalFontSizeWindows float32 = 16.0
@@ -29,9 +29,9 @@ const (
 	DefaultWindowHeight                    = 800
 	DefaultCustomWindowCols                = 120
 	DefaultCustomWindowRows                = 40
-	DefaultSidebarWidth                    = 320
+	DefaultSidebarWidth                    = 400
 	DefaultWindowOpacity                   = 100
-	DefaultUIZoom                          = 125
+	DefaultUIZoom                          = 100
 	DefaultTerminalPadding                 = 6
 	DefaultScrollMultiplier        float32 = 3.0
 	DefaultScrollbackMiB                   = 4
@@ -522,7 +522,7 @@ func (s Settings) EffectiveCustomWindowRows() int {
 	return s.CustomWindowRows
 }
 
-// EffectiveUIZoom returns the global UI zoom percentage (50..350, default 125).
+// EffectiveUIZoom returns the global UI zoom percentage (50..350, default 100).
 func (s Settings) EffectiveUIZoom() int {
 	if s.UIZoom < 50 || s.UIZoom > 350 {
 		return DefaultUIZoom
@@ -530,7 +530,7 @@ func (s Settings) EffectiveUIZoom() int {
 	return s.UIZoom
 }
 
-// UIZoomFactor returns the global UI zoom multiplier (default 1.25).
+// UIZoomFactor returns the global UI zoom multiplier (default 1.0).
 func (s Settings) UIZoomFactor() float32 {
 	return float32(s.EffectiveUIZoom()) / 100.0
 }

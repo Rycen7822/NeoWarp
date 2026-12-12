@@ -191,8 +191,8 @@ func TestVirtualized10000EntryTreeWindowingAndRender(t *testing.T) {
 	if !found {
 		t.Fatal("Files header not found in rendered tree")
 	}
-	if headerRect.H != 34 {
-		t.Fatalf("Files header height = %v, want 34", headerRect.H)
+	if headerRect.H != 42 {
+		t.Fatalf("Files header height = %v, want 42", headerRect.H)
 	}
 }
 

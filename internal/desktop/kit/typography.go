@@ -15,9 +15,9 @@ const (
 	// line numbers, diff badges, and metric columns stay vertically aligned.
 	TabularFeature = "tnum"
 
-	// UI font bounds from fixtures/ui-reference/ui-tokens.json.
+	// UI font bounds in logical DIPs.
 	UIFontMinSize float32 = 8.0
-	UIFontMaxSize float32 = 32.0
+	UIFontMaxSize float32 = 40.0
 
 	// Terminal font bounds from fixtures/ui-reference/ui-tokens.json.
 	TerminalFontMinSize float32 = 5.0

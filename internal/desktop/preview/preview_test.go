@@ -615,8 +615,8 @@ func TestPreviewPanelZoomWrapCopyPathAndUITesterRender(t *testing.T) {
 	assertReactiveClean(t, tt)
 
 	headerRect, ok := tt.Find("Preview header")
-	if !ok || headerRect.H != 34 {
-		t.Fatalf("Preview header found=%v height=%v, want true / 34", ok, headerRect.H)
+	if !ok || headerRect.H != 42 {
+		t.Fatalf("Preview header found=%v height=%v, want true / 42", ok, headerRect.H)
 	}
 
 	imgLink, _ := ResolveLink(`/home/me/proj/plot.png`, `/home/me/proj`, wslHost, nil)
