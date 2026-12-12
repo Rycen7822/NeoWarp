@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler"
+	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 )
 
 func main() {
@@ -65,13 +67,53 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func runDaemon(parentCtx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) error {
-	// Logs ALWAYS go to stderr so stdio stdout stays strictly protocol-only.
-	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	return runDaemonWithOptions(parentCtx, cfg, stdin, stdout, stderr, daemonOptions{})
+}
+
+func runDaemonWithOptions(
+	parentCtx context.Context,
+	cfg Config,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	opts daemonOptions,
+) error {
+	dataDir, err := resolveDataDir(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return fmt.Errorf("create data-dir %s: %w", dataDir, err)
+	}
+	cfg.DataDir = dataDir
+
+	// Acquire single-instance lock BEFORE opening automation.db so a second
+	// concurrent neowarpd fails fast without contending on SQLite locks.
+	if !cfg.Stdio {
+		lock, err := ipc.AcquireInstanceLock(cfg.DataDir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = lock.Release() }()
+	}
+
+	// Logs ALWAYS go to stderr through redact.Pipeline so stdout stays strictly
+	// protocol-only and zero plaintext secrets can ever enter daemon logs.
+	pipeline, err := redact.NewPipeline(opts.RedactConfig)
+	if err != nil {
+		return fmt.Errorf("init log redactor: %w", err)
+	}
+	logger, logWriter, err := scheduler.NewRedactedLogger(
+		pipeline, nil, stderr, &slog.HandlerOptions{Level: slog.LevelInfo},
+	)
+	if err != nil {
+		return fmt.Errorf("init redacted logger: %w", err)
+	}
+	defer func() { _ = logWriter.Close() }()
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	d, err := newDaemon(cfg, logger, cancel)
+	d, err := newDaemonWithOptions(ctx, cfg, logger, cancel, opts)
 	if err != nil {
 		return err
 	}
@@ -86,21 +128,16 @@ func runDaemon(parentCtx context.Context, cfg Config, stdin io.Reader, stdout, s
 		engDone <- d.engine.Run(ctx)
 	}()
 
+	if opts.OnReady != nil {
+		opts.OnReady(d)
+	}
+
 	if cfg.Stdio {
 		serveErr := ipc.ServeStdio(ctx, d.server, stdin, stdout)
 		cancel()
 		<-engDone
 		return serveErr
 	}
-
-	// Single-instance lock prevents split-brain writers on the same data-dir.
-	lock, err := ipc.AcquireInstanceLock(d.cfg.DataDir)
-	if err != nil {
-		cancel()
-		<-engDone
-		return err
-	}
-	defer func() { _ = lock.Release() }()
 
 	ep, err := resolveEndpoint(d.cfg, d.cfg.DataDir)
 	if err != nil {
@@ -116,7 +153,13 @@ func runDaemon(parentCtx context.Context, cfg Config, stdin io.Reader, stdout, s
 	}
 	defer func() { _ = ln.Close() }()
 
-	logger.Info("neowarpd listening", "transport", ep.Kind, "address", ep.Address, "data_dir", d.cfg.DataDir)
+	logger.Info(
+		"neowarpd listening",
+		"transport", ep.Kind,
+		"address", ep.Address,
+		"data_dir", d.cfg.DataDir,
+		"db_path", d.runtime.DBPath,
+	)
 	serveErr := d.server.Serve(ctx, ln)
 	cancel()
 	<-engDone
