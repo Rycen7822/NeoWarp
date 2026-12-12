@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 )
 
@@ -339,37 +340,12 @@ func computeIndexSHA256(manifests []researchv1.DatasetManifest) (string, error) 
 }
 
 func writeFileAtomic(dstPath string, data []byte) error {
-	dir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return fmt.Errorf("create index dir: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".datasets-index-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp index file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp index file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp index file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp index file: %w", err)
-	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
+	if err := pathguard.WriteFileAtomic(dstPath, data, 0o600); err != nil {
 		return fmt.Errorf("atomic replace index file: %w", err)
 	}
-	cleanup = false
 	return nil
 }
 

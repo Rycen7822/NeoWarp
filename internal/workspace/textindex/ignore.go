@@ -29,19 +29,22 @@ type ignoreRule struct {
 	hasSlash bool
 }
 
-type ignoreMatcher struct {
+// IgnoreMatcher evaluates loaded .gitignore / .git/info/exclude rules.
+type IgnoreMatcher struct {
 	rules []ignoreRule
 }
 
-func (m *ignoreMatcher) loadFile(baseDir, filePath string) {
+// LoadFile reads a .gitignore-formatted file rooted at baseDir ("" for repo root).
+func (m *IgnoreMatcher) LoadFile(baseDir, filePath string) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return
 	}
-	m.parseLines(baseDir, string(data))
+	m.ParseLines(baseDir, string(data))
 }
 
-func (m *ignoreMatcher) parseLines(baseDir, content string) {
+// ParseLines appends .gitignore rules scoped to baseDir ("" for repo root).
+func (m *IgnoreMatcher) ParseLines(baseDir, content string) {
 	baseDir = strings.Trim(filepath.ToSlash(baseDir), "/")
 	for _, rawLine := range strings.Split(content, "\n") {
 		line := strings.TrimRight(rawLine, "\r")
@@ -82,9 +85,13 @@ func (m *ignoreMatcher) parseLines(baseDir, content string) {
 	}
 }
 
-func (m *ignoreMatcher) isIgnored(relSlash string, isDir bool) bool {
+// Match reports whether slash-separated relative path relSlash is ignored.
+func (m *IgnoreMatcher) Match(relSlash string, isDir bool) bool {
+	if m == nil {
+		return false
+	}
 	relSlash = strings.Trim(relSlash, "/")
-	if relSlash == "" {
+	if relSlash == "" || relSlash == "." {
 		return false
 	}
 	ignored := false

@@ -526,7 +526,7 @@ func CommandPalette(props CommandPaletteProps) {
 						}
 						return s.Of(
 							ApplyUIFont(t.UIFont),
-							s.FontSize(compactFontSize(t.UIFont)),
+							s.FontSize(CompactFontSize(t.UIFont)),
 							s.TextColor(Color(fg)),
 							s.SingleLine(true),
 						)

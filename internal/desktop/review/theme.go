@@ -23,11 +23,7 @@ type DiffPaletteColors struct {
 // ResolveDiffPalette returns the active Codex CLI diff palette from tokens,
 // selecting dark or light by background luminance if Diff was left zero-valued.
 func ResolveDiffPalette(tokens kit.Tokens) theme.DiffPalette {
-	dp := tokens.Palette.Diff
-	if dp.AddedLine.A == 0 || dp.RemovedLine.A == 0 || dp.AddedInline.A == 0 || dp.RemovedInline.A == 0 {
-		return theme.SelectDiffPalette(tokens.Palette.Raw.Background)
-	}
-	return dp
+	return kit.ResolveDiffPalette(tokens)
 }
 
 // DiffColors converts the active theme.DerivedPalette.Diff into MyGo colors.
@@ -54,35 +50,9 @@ func DiffViewFont(tokens kit.Tokens) editor.Font {
 // derived exclusively from tokens.Palette and tokens.Palette.Diff.
 func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	t := kit.ResolveTokens(tokens)
-	p := t.Palette
-
-	uiTheme := theme.ToUIThemeWithRuler(p, t.Ruler)
+	uiTheme := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
 	kit.ApplyUIFontTheme(uiTheme, t.UIFont)
-
-	et := theme.ToEditorTheme(p, uiTheme)
-	addBadge, removeBadge, replaceBadge := p.DiffBadgeColors()
-
-	et.Background = kit.Color(p.Raw.Background.Solid())
-	et.Text = kit.Color(p.Raw.Foreground.Solid())
-	et.LineNumber = kit.Color(p.TextHint)
-	et.ActiveLineNumber = kit.Color(p.TextMain)
-	et.ActiveLine = kit.Color(p.Surface1)
-	et.Selection = kit.Color(p.TextSelection)
-	et.InactiveSelection = kit.Color(theme.WithOpacity(p.TextSelection, 60))
-	et.Cursor = kit.Color(p.Raw.EffectiveCursor().Solid())
-	et.IndentGuide = kit.Color(p.Outline)
-	et.WrapGuide = kit.Color(p.Outline)
-	et.Error = kit.Color(p.StatusError)
-	et.Warning = kit.Color(p.StatusWarning)
-	// MyGo's editor.Theme.diff() blends Added/Deleted at 20% over Background
-	// for line tints and paints full color on the 2px gutter bars. Passing the
-	// vivid semantic diff colors avoids double-darkening already-blended washes.
-	et.Added = kit.Color(addBadge)
-	et.Deleted = kit.Color(removeBadge)
-	et.Modified = kit.Color(replaceBadge)
-	et.Tokens[editor.TokenInserted].Color = kit.Color(addBadge)
-	et.Tokens[editor.TokenDeleted].Color = kit.Color(removeBadge)
-	return et
+	return theme.ToDiffEditorTheme(t.Palette, uiTheme)
 }
 
 // renderDiffSeparator renders collapsed-line and multi-op separators inside

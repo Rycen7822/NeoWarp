@@ -156,22 +156,7 @@ func (e *Engine) reconcileOutboxEntry(
 			return outboxOutcomeAttachedRunning, task.TaskID, nil
 		}
 		// Process vanished or PID was reused -> outcome_unknown + frozen leases.
-		if _, err := e.store.TransitionTask(ctx, TransitionRequest{
-			TaskID:        task.TaskID,
-			ToState:       domain.TaskOutcomeUnknown,
-			RequireFence:  true,
-			ExpectedFence: entry.FenceToken,
-			RunnerJobID:   &jobID,
-			ClearWakeup:   true,
-			ClearLease:    true,
-			FreezeLeases:  true,
-			Now:           now,
-		}); err != nil {
-			return outboxOutcomeNeedsDispatch, "", err
-		}
-		e.clearCancelStage(task.TaskID)
-		e.notifyDrainWaiters()
-		return outboxOutcomeMarkedUnknown, task.TaskID, nil
+		return e.markOutcomeUnknownFromJournal(ctx, task, entry.FenceToken, jobID, now)
 
 	case runner.JobExited:
 		if task.State == domain.TaskCancelling {
@@ -188,45 +173,15 @@ func (e *Engine) reconcileOutboxEntry(
 			}); err != nil {
 				return outboxOutcomeNeedsDispatch, "", err
 			}
-		} else {
-			if _, err := e.store.TransitionTask(ctx, TransitionRequest{
-				TaskID:        task.TaskID,
-				ToState:       domain.TaskFailed,
-				RequireFence:  true,
-				ExpectedFence: entry.FenceToken,
-				RunnerJobID:   &jobID,
-				ClearWakeup:   true,
-				ClearLease:    true,
-				ReleaseLeases: true,
-				Now:           now,
-			}); err != nil {
-				return outboxOutcomeNeedsDispatch, "", err
-			}
-			_, _ = ResolveGoalDAG(ctx, e.store, task.GoalID, now)
-			e.notifyDrainWaiters()
+			return outboxOutcomeCompleted, task.TaskID, nil
 		}
-		return outboxOutcomeCompleted, task.TaskID, nil
+		return e.failTaskFromJournal(ctx, task, entry.FenceToken, jobID, now)
 
 	case runner.JobFailed:
 		if task.State == domain.TaskCancelling {
 			return e.finalizeCancelledFromJournal(ctx, task, entry.FenceToken, jobID, now)
 		}
-		if _, err := e.store.TransitionTask(ctx, TransitionRequest{
-			TaskID:        task.TaskID,
-			ToState:       domain.TaskFailed,
-			RequireFence:  true,
-			ExpectedFence: entry.FenceToken,
-			RunnerJobID:   &jobID,
-			ClearWakeup:   true,
-			ClearLease:    true,
-			ReleaseLeases: true,
-			Now:           now,
-		}); err != nil {
-			return outboxOutcomeNeedsDispatch, "", err
-		}
-		_, _ = ResolveGoalDAG(ctx, e.store, task.GoalID, now)
-		e.notifyDrainWaiters()
-		return outboxOutcomeCompleted, task.TaskID, nil
+		return e.failTaskFromJournal(ctx, task, entry.FenceToken, jobID, now)
 
 	case runner.JobCancelled:
 		if task.State != domain.TaskCancelling {
@@ -244,25 +199,52 @@ func (e *Engine) reconcileOutboxEntry(
 		return e.finalizeCancelledFromJournal(ctx, task, entry.FenceToken, jobID, now)
 
 	case runner.JobLost:
-		if _, err := e.store.TransitionTask(ctx, TransitionRequest{
-			TaskID:        task.TaskID,
-			ToState:       domain.TaskOutcomeUnknown,
-			RequireFence:  true,
-			ExpectedFence: entry.FenceToken,
-			RunnerJobID:   &jobID,
-			ClearWakeup:   true,
-			ClearLease:    true,
-			FreezeLeases:  true,
-			Now:           now,
-		}); err != nil {
-			return outboxOutcomeNeedsDispatch, "", err
-		}
-		e.clearCancelStage(task.TaskID)
-		e.notifyDrainWaiters()
-		return outboxOutcomeMarkedUnknown, task.TaskID, nil
+		return e.markOutcomeUnknownFromJournal(ctx, task, entry.FenceToken, jobID, now)
 	}
 
 	return outboxOutcomeAttachedRunning, task.TaskID, nil
+}
+
+func (e *Engine) markOutcomeUnknownFromJournal(
+	ctx context.Context, task domain.Task, fenceToken uint64, jobID string, now time.Time,
+) (outboxReconcileOutcome, string, error) {
+	if _, err := e.store.TransitionTask(ctx, TransitionRequest{
+		TaskID:        task.TaskID,
+		ToState:       domain.TaskOutcomeUnknown,
+		RequireFence:  true,
+		ExpectedFence: fenceToken,
+		RunnerJobID:   &jobID,
+		ClearWakeup:   true,
+		ClearLease:    true,
+		FreezeLeases:  true,
+		Now:           now,
+	}); err != nil {
+		return outboxOutcomeNeedsDispatch, "", err
+	}
+	e.clearCancelStage(task.TaskID)
+	e.notifyDrainWaiters()
+	return outboxOutcomeMarkedUnknown, task.TaskID, nil
+}
+
+func (e *Engine) failTaskFromJournal(
+	ctx context.Context, task domain.Task, fenceToken uint64, jobID string, now time.Time,
+) (outboxReconcileOutcome, string, error) {
+	if _, err := e.store.TransitionTask(ctx, TransitionRequest{
+		TaskID:        task.TaskID,
+		ToState:       domain.TaskFailed,
+		RequireFence:  true,
+		ExpectedFence: fenceToken,
+		RunnerJobID:   &jobID,
+		ClearWakeup:   true,
+		ClearLease:    true,
+		ReleaseLeases: true,
+		Now:           now,
+	}); err != nil {
+		return outboxOutcomeNeedsDispatch, "", err
+	}
+	_, _ = ResolveGoalDAG(ctx, e.store, task.GoalID, now)
+	e.notifyDrainWaiters()
+	return outboxOutcomeCompleted, task.TaskID, nil
 }
 
 func (e *Engine) finalizeCancelledFromJournal(

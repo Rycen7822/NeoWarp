@@ -334,7 +334,7 @@ func FindBar(props FindBarProps) {
 				}
 				return s.Of(
 					ApplyUIFont(t.UIFont),
-					s.FontSize(compactFontSize(t.UIFont)),
+					s.FontSize(CompactFontSize(t.UIFont)),
 					s.MinWidth(counterMinW),
 					s.TextColor(Color(fg)),
 				)
@@ -393,7 +393,7 @@ func renderFindToggle(
 	btn.Children(func() {
 		ui.Text(glyph).Style(
 			ApplyUIFont(t.UIFont),
-			s.FontSize(compactFontSize(t.UIFont)),
+			s.FontSize(CompactFontSize(t.UIFont)),
 			s.NoWrap(true),
 		)
 	})
@@ -438,7 +438,7 @@ func renderFindAction(
 		}
 		ui.Text(label).Style(
 			ApplyUIFont(t.UIFont),
-			s.FontSize(compactFontSize(t.UIFont)),
+			s.FontSize(CompactFontSize(t.UIFont)),
 			s.TextColor(Color(p.TextMain)),
 			s.NoWrap(true),
 		)

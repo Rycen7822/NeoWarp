@@ -1,8 +1,9 @@
 //go:build windows
 
-package preview
+package procutil
 
 import (
+	"context"
 	"fmt"
 	"syscall"
 	"unsafe"
@@ -15,7 +16,7 @@ var (
 	shellExecuteW = shell32DLL.NewProc("ShellExecuteW")
 )
 
-func executeExternalOpen(spec ExternalOpenSpec) error {
+func executeOpen(_ context.Context, spec OpenSpec) error {
 	verbPtr, err := syscall.UTF16PtrFromString("open")
 	if err != nil {
 		return err
@@ -36,9 +37,9 @@ func executeExternalOpen(spec ExternalOpenSpec) error {
 	)
 	if ret <= 32 {
 		if callErr != nil && callErr != syscall.Errno(0) {
-			return fmt.Errorf("preview: ShellExecuteW failed (code %d): %w", ret, callErr)
+			return fmt.Errorf("procutil: ShellExecuteW failed (code %d): %w", ret, callErr)
 		}
-		return fmt.Errorf("preview: ShellExecuteW failed with code %d", ret)
+		return fmt.Errorf("procutil: ShellExecuteW failed with code %d", ret)
 	}
 	return nil
 }

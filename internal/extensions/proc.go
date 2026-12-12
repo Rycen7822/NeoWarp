@@ -1,12 +1,9 @@
-//go:build linux || darwin || freebsd || openbsd || netbsd
-
 package extensions
 
 import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"syscall"
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
@@ -16,19 +13,13 @@ type processTree struct {
 }
 
 func prepareProcessCmd(cmd *exec.Cmd) {
-	if cmd == nil {
-		return
-	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.Setpgid = true
+	procutil.PrepareProcessGroup(cmd)
 }
 
 func newProcessTree() (*processTree, error) {
 	j, err := procutil.NewJob()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("extensions: %w", err)
 	}
 	return &processTree{job: j}, nil
 }
@@ -41,19 +32,17 @@ func (p *processTree) Attach(pid int) error {
 	if errors.Is(err, procutil.ErrJobClosed) {
 		return nil
 	}
-	return err
-}
-
-func (p *processTree) ActiveProcesses() (int, bool) {
-	n, err := p.job.ActiveProcessCount()
 	if err != nil {
-		return 0, false
+		return fmt.Errorf("extensions: %w", err)
 	}
-	return int(n), n == 0
+	return nil
 }
 
 func (p *processTree) Kill() error {
-	return p.job.Close()
+	if err := p.job.Terminate(1); err != nil {
+		return fmt.Errorf("extensions: %w", err)
+	}
+	return nil
 }
 
 func (p *processTree) Close() error {
@@ -62,9 +51,5 @@ func (p *processTree) Close() error {
 
 // IsProcessAlive reports whether an OS process with pid is currently running.
 func IsProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return procutil.IsProcessAlive(pid)
 }

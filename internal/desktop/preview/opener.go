@@ -1,21 +1,19 @@
 package preview
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
 // ExternalOpenSpec describes the exact shell-free OS invocation used to open
 // a file with the system default application.
-type ExternalOpenSpec struct {
-	Method  string
-	Command string
-	Args    []string
-	Target  string
-}
+type ExternalOpenSpec = procutil.OpenSpec
 
 // ValidateExternalOpenPath verifies that nativePath is a safe, absolute path
 // eligible for OS default-app launch without shell interpolation.
@@ -34,8 +32,7 @@ func ValidateExternalOpenPath(nativePath string) error {
 	case workspace.PathWindowsNative, workspace.PathLinux:
 		return nil
 	case workspace.PathWindowsUNC:
-		lower := strings.ToLower(strings.ReplaceAll(nativePath, `\`, "/"))
-		if strings.HasPrefix(lower, "//wsl$/") || strings.HasPrefix(lower, "//wsl.localhost/") {
+		if wspath.IsWSLUNC(nativePath) {
 			return nil
 		}
 		return fmt.Errorf("%w: non-WSL UNC target %q rejected", ErrUnsafeLink, nativePath)
@@ -50,30 +47,7 @@ func BuildExternalOpenSpec(goos, nativePath string) (ExternalOpenSpec, error) {
 	if err := ValidateExternalOpenPath(nativePath); err != nil {
 		return ExternalOpenSpec{}, err
 	}
-	if goos == "" {
-		goos = runtime.GOOS
-	}
-	switch goos {
-	case "windows":
-		return ExternalOpenSpec{
-			Method: "ShellExecuteW",
-			Target: nativePath,
-		}, nil
-	case "darwin":
-		return ExternalOpenSpec{
-			Method:  "argv",
-			Command: "open",
-			Args:    []string{"--", nativePath},
-			Target:  nativePath,
-		}, nil
-	default:
-		return ExternalOpenSpec{
-			Method:  "argv",
-			Command: "xdg-open",
-			Args:    []string{nativePath},
-			Target:  nativePath,
-		}, nil
-	}
+	return procutil.BuildOpenSpec(goos, nativePath), nil
 }
 
 // OpenWithOSDefault validates nativePath and launches the OS default handler
@@ -83,5 +57,5 @@ func OpenWithOSDefault(nativePath string) error {
 	if err != nil {
 		return err
 	}
-	return executeExternalOpen(spec)
+	return procutil.ExecuteOpen(context.Background(), spec)
 }

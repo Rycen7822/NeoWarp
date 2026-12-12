@@ -267,7 +267,7 @@ func renderRichInputChip(
 			)
 			ui.Text("Ctrl G").Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextHint)),
 				s.NoWrap(true),
 			)
@@ -320,7 +320,7 @@ func renderGitStatusBar(
 					kit.TabularText(
 						ab,
 						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(compactFont(t)),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextHint)),
 					)
 				}
@@ -375,8 +375,4 @@ func renderActionButton(t kit.Tokens, label string, onClick func()) {
 				s.NoWrap(true),
 			)
 		})
-}
-
-func compactFont(t kit.Tokens) float32 {
-	return kit.CompactFontSize(t.UIFont)
 }

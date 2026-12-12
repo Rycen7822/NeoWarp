@@ -469,9 +469,9 @@ func (idx *Index) rebuildLocked(ctx context.Context, recoveredCorrupt bool) (Bui
 func (idx *Index) collectCandidateEntries(
 	ctx context.Context,
 ) (entries []IndexedFile, skippedTooLarge int, skippedIgnored int, err error) {
-	matcher := &ignoreMatcher{}
+	matcher := &IgnoreMatcher{}
 	if idx.opts.respectGitIgnore {
-		matcher.loadFile("", filepath.Join(idx.root, ".gitignore"))
+		matcher.LoadFile("", filepath.Join(idx.root, ".gitignore"))
 	}
 	cleanCacheDir := filepath.Clean(idx.opts.cacheDir)
 
@@ -504,14 +504,14 @@ func (idx *Index) collectCandidateEntries(
 				skippedIgnored++
 				return filepath.SkipDir
 			}
-			if idx.opts.respectGitIgnore && matcher.isIgnored(relSlash, true) {
+			if idx.opts.respectGitIgnore && matcher.Match(relSlash, true) {
 				skippedIgnored++
 				return filepath.SkipDir
 			}
 			if idx.opts.respectGitIgnore {
 				nestedIgnore := filepath.Join(p, ".gitignore")
 				if _, stErr := os.Stat(nestedIgnore); stErr == nil {
-					matcher.loadFile(relSlash, nestedIgnore)
+					matcher.LoadFile(relSlash, nestedIgnore)
 				}
 			}
 			return nil
@@ -521,7 +521,7 @@ func (idx *Index) collectCandidateEntries(
 		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
 			return nil
 		}
-		if idx.opts.respectGitIgnore && matcher.isIgnored(relSlash, false) {
+		if idx.opts.respectGitIgnore && matcher.Match(relSlash, false) {
 			skippedIgnored++
 			return nil
 		}

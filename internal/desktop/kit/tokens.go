@@ -139,8 +139,14 @@ func CompactFontSize(f config.FontSpec) float32 {
 	return size
 }
 
-func compactFontSize(f config.FontSpec) float32 {
-	return CompactFontSize(f)
+// ResolveDiffPalette returns the active Codex CLI diff palette from tokens,
+// selecting dark or light by background luminance if Diff was left zero-valued.
+func ResolveDiffPalette(tokens Tokens) theme.DiffPalette {
+	dp := tokens.Palette.Diff
+	if dp.AddedLine.A == 0 || dp.RemovedLine.A == 0 || dp.AddedInline.A == 0 || dp.RemovedInline.A == 0 {
+		return theme.SelectDiffPalette(tokens.Palette.Raw.Background)
+	}
+	return dp
 }
 
 // ResolveTokensOrDefault resolves tokens, substituting Campbell defaults when

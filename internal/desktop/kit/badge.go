@@ -80,7 +80,7 @@ func Badge(props BadgeProps) ui.Element {
 	}
 	textStyle := s.Of(
 		ApplyUIFont(t.UIFont),
-		s.FontSize(compactFontSize(t.UIFont)),
+		s.FontSize(CompactFontSize(t.UIFont)),
 		s.TextColor(Color(fg)),
 		s.NoWrap(true),
 	)

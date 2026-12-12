@@ -1,13 +1,13 @@
 //go:build !windows
 
-package pdf
+package procutil
 
 import (
 	"context"
 	"os/exec"
 )
 
-func executeSystemOpen(ctx context.Context, spec SystemOpenSpec) error {
+func executeOpen(ctx context.Context, spec OpenSpec) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}

@@ -124,3 +124,24 @@ func ToEditorTheme(p DerivedPalette, uiTheme *ui.Theme) *editor.Theme {
 	et.Modified = ToStyleColor(p.Raw.Accent.Solid())
 	return et
 }
+
+// ToDiffEditorTheme converts DerivedPalette into a MyGo ui/editor.Theme
+// configured for diff views with line numbers, guides, inactive selection, and
+// semantic diff badge/token colors.
+func ToDiffEditorTheme(p DerivedPalette, uiTheme *ui.Theme) *editor.Theme {
+	et := ToEditorTheme(p, uiTheme)
+	addBadge, removeBadge, replaceBadge := p.DiffBadgeColors()
+
+	et.LineNumber = ToStyleColor(p.TextHint)
+	et.ActiveLineNumber = ToStyleColor(p.TextMain)
+	et.ActiveLine = ToStyleColor(p.Surface1)
+	et.InactiveSelection = ToStyleColor(WithOpacity(p.TextSelection, 60))
+	et.IndentGuide = ToStyleColor(p.Outline)
+	et.WrapGuide = ToStyleColor(p.Outline)
+	et.Added = ToStyleColor(addBadge)
+	et.Deleted = ToStyleColor(removeBadge)
+	et.Modified = ToStyleColor(replaceBadge)
+	et.Tokens[editor.TokenInserted].Color = ToStyleColor(addBadge)
+	et.Tokens[editor.TokenDeleted].Color = ToStyleColor(removeBadge)
+	return et
+}

@@ -217,38 +217,21 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 // ResolveDiffPalette returns the active Codex CLI diff palette derived from
 // tokens.Palette.Diff (falling back to luminance selection when zero-valued).
 func ResolveDiffPalette(tokens kit.Tokens) theme.DiffPalette {
-	dp := tokens.Palette.Diff
-	if dp.AddedLine.A == 0 || dp.RemovedLine.A == 0 || dp.AddedInline.A == 0 || dp.RemovedInline.A == 0 {
-		return theme.SelectDiffPalette(tokens.Palette.Raw.Background)
-	}
-	return dp
+	return kit.ResolveDiffPalette(tokens)
 }
 
 // BuildDiffEditorTheme builds an *editor.Theme for declarative Diff views
 // strictly from NeoWarp semantic palette tokens and Codex CLI DiffPalette.
 func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	t := kit.ResolveTokens(tokens)
-	p := t.Palette
 	dp := ResolveDiffPalette(t)
 
-	uiTheme := theme.ToUIThemeWithRuler(p, t.Ruler)
+	uiTheme := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
 	kit.ApplyUIFontTheme(uiTheme, t.UIFont)
 
-	et := theme.ToEditorTheme(p, uiTheme)
-	addBadge, removeBadge, replaceBadge := p.DiffBadgeColors()
-
-	et.Background = kit.Color(p.Raw.Background.Solid())
-	et.Text = kit.Color(p.Raw.Foreground.Solid())
-	et.LineNumber = kit.Color(p.TextHint)
-	et.ActiveLineNumber = kit.Color(p.TextMain)
-	et.ActiveLine = kit.Color(p.Surface1)
-	et.Selection = kit.Color(p.TextSelection)
-	et.Cursor = kit.Color(p.Raw.EffectiveCursor().Solid())
+	et := theme.ToDiffEditorTheme(t.Palette, uiTheme)
 	et.Added = kit.Color(dp.AddedInline)
 	et.Deleted = kit.Color(dp.RemovedInline)
-	et.Modified = kit.Color(replaceBadge)
-	et.Tokens[editor.TokenInserted].Color = kit.Color(addBadge)
-	et.Tokens[editor.TokenDeleted].Color = kit.Color(removeBadge)
 	return et
 }
 

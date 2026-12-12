@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const (
@@ -762,38 +763,7 @@ func readCatalogFile(path string) (CatalogFile, error) {
 }
 
 func atomicWriteFile(dest string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(dest)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dest); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+	return pathguard.WriteFileAtomic(dest, data, perm)
 }
 
 func ensureEOF(dec *json.Decoder) error {

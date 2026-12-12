@@ -298,33 +298,13 @@ export class GitHubIntegrationService {
       };
     }
 
-    if (op.state === "in_flight") {
-      throw new GitHubIntegrationError(
-        "ERR_OPERATION_IN_FLIGHT",
-        `PR creation operation ${op.operation_id} is already in flight`,
-      );
-    }
+    this.assertOperationRunnable(op, "PR creation", "; call reconcilePRCreate first");
 
-    if (op.state === "outcome_unknown") {
-      throw new GitHubIntegrationError(
-        "ERR_OUTCOME_UNKNOWN_REQUIRES_RECONCILIATION",
-        `PR creation operation ${op.operation_id} is outcome_unknown; call reconcilePRCreate first`,
-      );
-    }
-
-    const owner = req.repo.split("/")[0] ?? "";
-    const headFilter = `${owner}:${req.branch}`;
-    const fingerprint = `pulls:head=${headFilter}:base=${req.base_branch}:state=open`;
-    const remotePRs = await this.api.listPullRequests(req.repo, {
-      head: headFilter,
-      base: req.base_branch,
-      state: "open",
-    });
-
-    const matched = remotePRs.find(
-      (pr) =>
-        (pr.head.ref === req.branch && pr.base.ref === req.base_branch) ||
-        pr.body.includes(idempotencyMarker(req.idempotency_key)),
+    const { fingerprint, matched } = await this.findExistingPR(
+      req.repo,
+      req.branch,
+      req.base_branch,
+      req.idempotency_key,
     );
 
     if (matched !== undefined) {
@@ -335,28 +315,8 @@ export class GitHubIntegrationService {
         matched_external_id: String(matched.number),
         matched_url: matched.html_url,
       });
-      const boundOp = await this.ledger.markResult(
-        op.operation_id,
-        "succeeded",
-        String(matched.number),
-        matched.html_url,
-      );
-      await this.ledger.bindExternalEntity({
-        entity_id: `github_pr:${req.repo}#${matched.number}`,
-        kind: "github_pr",
-        repo: req.repo,
-        external_id: String(matched.number),
-        url: matched.html_url,
-        head_commit_sha: matched.head.sha,
-        operation_id: op.operation_id,
-        updated_at: this.nowFn().toISOString(),
-      });
-      return {
-        binding: toPRBinding(req.repo, matched, op.operation_id, this.nowFn().toISOString()),
-        operation: boundOp,
-        created: false,
-        reused: true,
-      };
+      const { binding, operation } = await this.completePRBinding(req.repo, matched, op.operation_id);
+      return { binding, operation, created: false, reused: true };
     }
 
     await this.ledger.recordDuplicateCheck(op.operation_id, {
@@ -375,33 +335,10 @@ export class GitHubIntegrationService {
         base: req.base_branch,
         draft: req.draft ?? true,
       });
-      const finalOp = await this.ledger.markResult(
-        op.operation_id,
-        "succeeded",
-        String(createdPR.number),
-        createdPR.html_url,
-      );
-      const nowISO = this.nowFn().toISOString();
-      await this.ledger.bindExternalEntity({
-        entity_id: `github_pr:${req.repo}#${createdPR.number}`,
-        kind: "github_pr",
-        repo: req.repo,
-        external_id: String(createdPR.number),
-        url: createdPR.html_url,
-        head_commit_sha: createdPR.head.sha,
-        operation_id: op.operation_id,
-        updated_at: nowISO,
-      });
-      return {
-        binding: toPRBinding(req.repo, createdPR, op.operation_id, nowISO),
-        operation: finalOp,
-        created: true,
-        reused: false,
-      };
+      const { binding, operation } = await this.completePRBinding(req.repo, createdPR, op.operation_id);
+      return { binding, operation, created: true, reused: false };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const nextState = isAmbiguousTransportFailure(err) ? "outcome_unknown" : "failed";
-      await this.ledger.markResult(op.operation_id, nextState, undefined, undefined, msg);
+      await this.recordOperationFailure(op.operation_id, err);
       throw err;
     }
   }
@@ -459,44 +396,12 @@ export class GitHubIntegrationService {
         `operation ${op.operation_id} is in state ${op.state}, expected outcome_unknown`,
       );
     }
-    const owner = op.repo.split("/")[0] ?? "";
-    const headFilter = `${owner}:${branch}`;
-    const remotePRs = await this.api.listPullRequests(op.repo, {
-      head: headFilter,
-      base: baseBranch,
-      state: "open",
-    });
-    const matched = remotePRs.find(
-      (pr) =>
-        (pr.head.ref === branch && pr.base.ref === baseBranch) ||
-        pr.body.includes(idempotencyMarker(idempotencyKey)),
-    );
+    const { matched } = await this.findExistingPR(op.repo, branch, baseBranch, idempotencyKey);
     if (matched === undefined) {
       return null;
     }
-    const nowISO = this.nowFn().toISOString();
-    const resolvedOp = await this.ledger.markResult(
-      op.operation_id,
-      "succeeded",
-      String(matched.number),
-      matched.html_url,
-    );
-    await this.ledger.bindExternalEntity({
-      entity_id: `github_pr:${op.repo}#${matched.number}`,
-      kind: "github_pr",
-      repo: op.repo,
-      external_id: String(matched.number),
-      url: matched.html_url,
-      head_commit_sha: matched.head.sha,
-      operation_id: op.operation_id,
-      updated_at: nowISO,
-    });
-    return {
-      binding: toPRBinding(op.repo, matched, op.operation_id, nowISO),
-      operation: resolvedOp,
-      created: false,
-      reused: true,
-    };
+    const { binding, operation } = await this.completePRBinding(op.repo, matched, op.operation_id);
+    return { binding, operation, created: false, reused: true };
   }
 
   async updatePR(req: UpdatePRRequest): Promise<UpdatePRResult> {
@@ -542,18 +447,7 @@ export class GitHubIntegrationService {
         reused: true,
       };
     }
-    if (op.state === "in_flight") {
-      throw new GitHubIntegrationError(
-        "ERR_OPERATION_IN_FLIGHT",
-        `PR update operation ${op.operation_id} is already in flight`,
-      );
-    }
-    if (op.state === "outcome_unknown") {
-      throw new GitHubIntegrationError(
-        "ERR_OUTCOME_UNKNOWN_REQUIRES_RECONCILIATION",
-        `PR update operation ${op.operation_id} requires reconciliation`,
-      );
-    }
+    this.assertOperationRunnable(op, "PR update");
 
     const current = await this.api.getPullRequest(req.repo, req.pr_number);
     if (current.head.sha !== req.expected_head_commit_sha) {
@@ -585,32 +479,10 @@ export class GitHubIntegrationService {
       }
 
       const updated = await this.api.updatePullRequest(req.repo, req.pr_number, payload);
-      const finalOp = await this.ledger.markResult(
-        op.operation_id,
-        "succeeded",
-        String(updated.number),
-        updated.html_url,
-      );
-      const nowISO = this.nowFn().toISOString();
-      await this.ledger.bindExternalEntity({
-        entity_id: `github_pr:${req.repo}#${updated.number}`,
-        kind: "github_pr",
-        repo: req.repo,
-        external_id: String(updated.number),
-        url: updated.html_url,
-        head_commit_sha: updated.head.sha,
-        operation_id: op.operation_id,
-        updated_at: nowISO,
-      });
-      return {
-        binding: toPRBinding(req.repo, updated, op.operation_id, nowISO),
-        operation: finalOp,
-        reused: false,
-      };
+      const { binding, operation } = await this.completePRBinding(req.repo, updated, op.operation_id);
+      return { binding, operation, reused: false };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const nextState = isAmbiguousTransportFailure(err) ? "outcome_unknown" : "failed";
-      await this.ledger.markResult(op.operation_id, nextState, undefined, undefined, msg);
+      await this.recordOperationFailure(op.operation_id, err);
       throw err;
     }
   }
@@ -672,18 +544,7 @@ export class GitHubIntegrationService {
       };
     }
 
-    if (op.state === "in_flight") {
-      throw new GitHubIntegrationError(
-        "ERR_OPERATION_IN_FLIGHT",
-        `comment reply operation ${op.operation_id} is already in flight`,
-      );
-    }
-    if (op.state === "outcome_unknown") {
-      throw new GitHubIntegrationError(
-        "ERR_OUTCOME_UNKNOWN_REQUIRES_RECONCILIATION",
-        `comment reply operation ${op.operation_id} requires reconciliation`,
-      );
-    }
+    this.assertOperationRunnable(op, "comment reply");
 
     const comments = await this.api.listReviewComments(req.repo, req.pr_number);
     const fingerprint = `pr:${req.pr_number}:reply_to:${req.in_reply_to_id}:key:${req.idempotency_key}`;
@@ -700,38 +561,13 @@ export class GitHubIntegrationService {
         matched_external_id: String(existingReply.id),
         matched_url: existingReply.html_url,
       });
-      const boundOp = await this.ledger.markResult(
+      const { binding, operation } = await this.completeCommentBinding(
+        req,
+        existingReply,
         op.operation_id,
-        "succeeded",
-        String(existingReply.id),
-        existingReply.html_url,
+        nowISO,
       );
-      await this.ledger.bindExternalEntity({
-        entity_id: `github_comment:${req.repo}#${existingReply.id}`,
-        kind: "github_comment",
-        repo: req.repo,
-        external_id: String(existingReply.id),
-        url: existingReply.html_url,
-        head_commit_sha: req.head_commit_sha,
-        operation_id: op.operation_id,
-        updated_at: nowISO,
-      });
-      return {
-        binding: {
-          repo: req.repo,
-          pr_number: req.pr_number,
-          comment_id: String(existingReply.id),
-          in_reply_to_id: req.in_reply_to_id,
-          head_commit_sha: req.head_commit_sha,
-          body: existingReply.body,
-          url: existingReply.html_url,
-          operation_id: op.operation_id,
-          updated_at: nowISO,
-        },
-        operation: boundOp,
-        created: false,
-        reused: true,
-      };
+      return { binding, operation, created: false, reused: true };
     }
 
     await this.ledger.recordDuplicateCheck(op.operation_id, {
@@ -749,43 +585,15 @@ export class GitHubIntegrationService {
         req.in_reply_to_id,
         replyBody,
       );
-      const nowISO = this.nowFn().toISOString();
-      const finalOp = await this.ledger.markResult(
+      const { binding, operation } = await this.completeCommentBinding(
+        req,
+        created,
         op.operation_id,
-        "succeeded",
-        String(created.id),
-        created.html_url,
+        this.nowFn().toISOString(),
       );
-      await this.ledger.bindExternalEntity({
-        entity_id: `github_comment:${req.repo}#${created.id}`,
-        kind: "github_comment",
-        repo: req.repo,
-        external_id: String(created.id),
-        url: created.html_url,
-        head_commit_sha: req.head_commit_sha,
-        operation_id: op.operation_id,
-        updated_at: nowISO,
-      });
-      return {
-        binding: {
-          repo: req.repo,
-          pr_number: req.pr_number,
-          comment_id: String(created.id),
-          in_reply_to_id: req.in_reply_to_id,
-          head_commit_sha: req.head_commit_sha,
-          body: created.body,
-          url: created.html_url,
-          operation_id: op.operation_id,
-          updated_at: nowISO,
-        },
-        operation: finalOp,
-        created: true,
-        reused: false,
-      };
+      return { binding, operation, created: true, reused: false };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const nextState = isAmbiguousTransportFailure(err) ? "outcome_unknown" : "failed";
-      await this.ledger.markResult(op.operation_id, nextState, undefined, undefined, msg);
+      await this.recordOperationFailure(op.operation_id, err);
       throw err;
     }
   }
@@ -962,6 +770,104 @@ export class GitHubIntegrationService {
       stale_checks: stale,
       missing_required_checks: missingRequired,
     };
+  }
+
+  private assertOperationRunnable(op: OperationRecord, label: string, unknownHint?: string): void {
+    if (op.state === "in_flight") {
+      throw new GitHubIntegrationError(
+        "ERR_OPERATION_IN_FLIGHT",
+        `${label} operation ${op.operation_id} is already in flight`,
+      );
+    }
+    if (op.state === "outcome_unknown") {
+      const detail = unknownHint !== undefined ? `is outcome_unknown${unknownHint}` : "requires reconciliation";
+      throw new GitHubIntegrationError(
+        "ERR_OUTCOME_UNKNOWN_REQUIRES_RECONCILIATION",
+        `${label} operation ${op.operation_id} ${detail}`,
+      );
+    }
+  }
+
+  private async findExistingPR(
+    repo: string,
+    branch: string,
+    baseBranch: string,
+    idempotencyKey: string,
+  ): Promise<{ readonly fingerprint: string; readonly matched: GitHubPullRequestDTO | undefined }> {
+    const owner = repo.split("/")[0] ?? "";
+    const headFilter = `${owner}:${branch}`;
+    const fingerprint = `pulls:head=${headFilter}:base=${baseBranch}:state=open`;
+    const remotePRs = await this.api.listPullRequests(repo, {
+      head: headFilter,
+      base: baseBranch,
+      state: "open",
+    });
+    const matched = remotePRs.find(
+      (pr) =>
+        (pr.head.ref === branch && pr.base.ref === baseBranch) ||
+        pr.body.includes(idempotencyMarker(idempotencyKey)),
+    );
+    return { fingerprint, matched };
+  }
+
+  private async completePRBinding(
+    repo: string,
+    pr: GitHubPullRequestDTO,
+    operationId: string,
+  ): Promise<{ readonly binding: GitHubPRBinding; readonly operation: OperationRecord }> {
+    const operation = await this.ledger.markResult(operationId, "succeeded", String(pr.number), pr.html_url);
+    const nowISO = this.nowFn().toISOString();
+    await this.ledger.bindExternalEntity({
+      entity_id: `github_pr:${repo}#${pr.number}`,
+      kind: "github_pr",
+      repo,
+      external_id: String(pr.number),
+      url: pr.html_url,
+      head_commit_sha: pr.head.sha,
+      operation_id: operationId,
+      updated_at: nowISO,
+    });
+    return { binding: toPRBinding(repo, pr, operationId, nowISO), operation };
+  }
+
+  private async completeCommentBinding(
+    req: ReplyReviewCommentRequest,
+    comment: { readonly id: number; readonly html_url: string; readonly body: string },
+    operationId: string,
+    nowISO: string,
+  ): Promise<{ readonly binding: GitHubCommentBinding; readonly operation: OperationRecord }> {
+    const commentId = String(comment.id);
+    const operation = await this.ledger.markResult(operationId, "succeeded", commentId, comment.html_url);
+    await this.ledger.bindExternalEntity({
+      entity_id: `github_comment:${req.repo}#${commentId}`,
+      kind: "github_comment",
+      repo: req.repo,
+      external_id: commentId,
+      url: comment.html_url,
+      head_commit_sha: req.head_commit_sha,
+      operation_id: operationId,
+      updated_at: nowISO,
+    });
+    return {
+      binding: {
+        repo: req.repo,
+        pr_number: req.pr_number,
+        comment_id: commentId,
+        in_reply_to_id: req.in_reply_to_id,
+        head_commit_sha: req.head_commit_sha,
+        body: comment.body,
+        url: comment.html_url,
+        operation_id: operationId,
+        updated_at: nowISO,
+      },
+      operation,
+    };
+  }
+
+  private async recordOperationFailure(operationId: string, err: unknown): Promise<void> {
+    const msg = err instanceof Error ? err.message : String(err);
+    const nextState = isAmbiguousTransportFailure(err) ? "outcome_unknown" : "failed";
+    await this.ledger.markResult(operationId, nextState, undefined, undefined, msg);
   }
 
   private validateRepoAndSHA(repo: string, sha: string): void {

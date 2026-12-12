@@ -300,7 +300,7 @@ func renderTab(
 		if tab.Subtitle != "" {
 			ui.Text(tab.Subtitle).Style(
 				ApplyUIFont(t.UIFont),
-				s.FontSize(compactFontSize(t.UIFont)),
+				s.FontSize(CompactFontSize(t.UIFont)),
 				s.TextColor(Color(p.TextHint)),
 				s.NoWrap(true),
 			)

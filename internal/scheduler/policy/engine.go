@@ -257,18 +257,7 @@ func (e *Engine) EvaluateWithPreview(
 		if slices.Contains(baseDec.InvalidationReasons, InvalidatePathEscapesWorktree) {
 			e.invalidateRunGrantsLocked(req.RunID, req.RequestID, []InvalidationReason{InvalidatePathEscapesWorktree}, ts)
 		}
-		e.appendAuditLocked(AuditRecord{
-			Timestamp:           ts,
-			Kind:                "evaluate",
-			RequestID:           req.RequestID,
-			RunID:               req.RunID,
-			Action:              req.Action,
-			Level:               baseDec.RequiredLevel,
-			Outcome:             baseDec.Outcome,
-			ReasonCode:          baseDec.ReasonCode,
-			Reason:              baseDec.Reason,
-			InvalidationReasons: cloneReasons(baseDec.InvalidationReasons),
-		})
+		e.recordEvalDecisionLocked(req, "", preview, baseDec, ts)
 		return baseDec, nil
 	}
 
@@ -285,19 +274,7 @@ func (e *Engine) EvaluateWithPreview(
 				Reason:        vErr.Error(),
 				DecidedAt:     ts,
 			}
-			e.enqueuePendingLocked(req, preview, dec, ts)
-			e.appendAuditLocked(AuditRecord{
-				Timestamp:  ts,
-				Kind:       "evaluate",
-				RequestID:  req.RequestID,
-				RunID:      req.RunID,
-				GrantID:    grant.GrantID,
-				Action:     req.Action,
-				Level:      reqLevel,
-				Outcome:    dec.Outcome,
-				ReasonCode: dec.ReasonCode,
-				Reason:     dec.Reason,
-			})
+			e.recordEvalDecisionLocked(req, grant.GrantID, preview, dec, ts)
 			return dec, nil
 		}
 		stored, ok := e.grants[grant.GrantID]
@@ -325,39 +302,13 @@ func (e *Engine) EvaluateWithPreview(
 		}
 		if dec.Outcome == DecisionAllow {
 			stored.UsedCount++
-			e.appendAuditLocked(AuditRecord{
-				Timestamp:  ts,
-				Kind:       "evaluate",
-				RequestID:  req.RequestID,
-				RunID:      req.RunID,
-				GrantID:    dec.MatchedGrantID,
-				Action:     req.Action,
-				Level:      reqLevel,
-				Outcome:    dec.Outcome,
-				ReasonCode: dec.ReasonCode,
-				Reason:     dec.Reason,
-			})
+			e.recordEvalDecisionLocked(req, dec.MatchedGrantID, preview, dec, ts)
 			return dec, nil
 		}
 		if hasMandatoryInvalidation(dec.InvalidationReasons) {
 			e.invalidateSingleGrantLocked(effective.GrantID, req.RunID, req.RequestID, dec.InvalidationReasons, ts)
 		}
-		if dec.Outcome == DecisionRequireApproval {
-			e.enqueuePendingLocked(req, preview, dec, ts)
-		}
-		e.appendAuditLocked(AuditRecord{
-			Timestamp:           ts,
-			Kind:                "evaluate",
-			RequestID:           req.RequestID,
-			RunID:               req.RunID,
-			GrantID:             effective.GrantID,
-			Action:              req.Action,
-			Level:               reqLevel,
-			Outcome:             dec.Outcome,
-			ReasonCode:          dec.ReasonCode,
-			Reason:              dec.Reason,
-			InvalidationReasons: cloneReasons(dec.InvalidationReasons),
-		})
+		e.recordEvalDecisionLocked(req, effective.GrantID, preview, dec, ts)
 		return dec, nil
 	}
 
@@ -400,19 +351,7 @@ func (e *Engine) EvaluateWithPreview(
 			InvalidationReasons: triggeredReasons,
 			DecidedAt:           ts,
 		}
-		e.enqueuePendingLocked(req, preview, dec, ts)
-		e.appendAuditLocked(AuditRecord{
-			Timestamp:           ts,
-			Kind:                "evaluate",
-			RequestID:           req.RequestID,
-			RunID:               req.RunID,
-			Action:              req.Action,
-			Level:               reqLevel,
-			Outcome:             dec.Outcome,
-			ReasonCode:          dec.ReasonCode,
-			Reason:              dec.Reason,
-			InvalidationReasons: cloneReasons(triggeredReasons),
-		})
+		e.recordEvalDecisionLocked(req, "", preview, dec, ts)
 		return dec, nil
 	}
 
@@ -426,18 +365,7 @@ func (e *Engine) EvaluateWithPreview(
 			MatchedGrantID: matched.GrantID,
 			DecidedAt:      ts,
 		}
-		e.appendAuditLocked(AuditRecord{
-			Timestamp:  ts,
-			Kind:       "evaluate",
-			RequestID:  req.RequestID,
-			RunID:      req.RunID,
-			GrantID:    matched.GrantID,
-			Action:     req.Action,
-			Level:      reqLevel,
-			Outcome:    dec.Outcome,
-			ReasonCode: dec.ReasonCode,
-			Reason:     dec.Reason,
-		})
+		e.recordEvalDecisionLocked(req, matched.GrantID, preview, dec, ts)
 		return dec, nil
 	}
 
@@ -452,19 +380,7 @@ func (e *Engine) EvaluateWithPreview(
 			InvalidationReasons: []InvalidationReason{InvalidateBudgetExceeded},
 			DecidedAt:           ts,
 		}
-		e.enqueuePendingLocked(req, preview, dec, ts)
-		e.appendAuditLocked(AuditRecord{
-			Timestamp:           ts,
-			Kind:                "evaluate",
-			RequestID:           req.RequestID,
-			RunID:               req.RunID,
-			Action:              req.Action,
-			Level:               reqLevel,
-			Outcome:             dec.Outcome,
-			ReasonCode:          dec.ReasonCode,
-			Reason:              dec.Reason,
-			InvalidationReasons: cloneReasons(dec.InvalidationReasons),
-		})
+		e.recordEvalDecisionLocked(req, "", preview, dec, ts)
 		return dec, nil
 	}
 
@@ -477,17 +393,7 @@ func (e *Engine) EvaluateWithPreview(
 			Reason:        "action within L0-L1 auto-allow ceiling inside worktree",
 			DecidedAt:     ts,
 		}
-		e.appendAuditLocked(AuditRecord{
-			Timestamp:  ts,
-			Kind:       "evaluate",
-			RequestID:  req.RequestID,
-			RunID:      req.RunID,
-			Action:     req.Action,
-			Level:      reqLevel,
-			Outcome:    dec.Outcome,
-			ReasonCode: dec.ReasonCode,
-			Reason:     dec.Reason,
-		})
+		e.recordEvalDecisionLocked(req, "", preview, dec, ts)
 		return dec, nil
 	}
 
@@ -503,17 +409,7 @@ func (e *Engine) EvaluateWithPreview(
 					Reason:        "L2 action allowlisted by project policy",
 					DecidedAt:     ts,
 				}
-				e.appendAuditLocked(AuditRecord{
-					Timestamp:  ts,
-					Kind:       "evaluate",
-					RequestID:  req.RequestID,
-					RunID:      req.RunID,
-					Action:     req.Action,
-					Level:      reqLevel,
-					Outcome:    dec.Outcome,
-					ReasonCode: dec.ReasonCode,
-					Reason:     dec.Reason,
-				})
+				e.recordEvalDecisionLocked(req, "", preview, dec, ts)
 				return dec, nil
 			}
 		case ProjectL2Deny:
@@ -524,17 +420,7 @@ func (e *Engine) EvaluateWithPreview(
 				Reason:        "L2 actions are denied by project policy",
 				DecidedAt:     ts,
 			}
-			e.appendAuditLocked(AuditRecord{
-				Timestamp:  ts,
-				Kind:       "evaluate",
-				RequestID:  req.RequestID,
-				RunID:      req.RunID,
-				Action:     req.Action,
-				Level:      reqLevel,
-				Outcome:    dec.Outcome,
-				ReasonCode: dec.ReasonCode,
-				Reason:     dec.Reason,
-			})
+			e.recordEvalDecisionLocked(req, "", preview, dec, ts)
 			return dec, nil
 		}
 	}
@@ -553,19 +439,29 @@ func (e *Engine) EvaluateWithPreview(
 		Reason:        reason,
 		DecidedAt:     ts,
 	}
-	e.enqueuePendingLocked(req, preview, dec, ts)
-	e.appendAuditLocked(AuditRecord{
-		Timestamp:  ts,
-		Kind:       "evaluate",
-		RequestID:  req.RequestID,
-		RunID:      req.RunID,
-		Action:     req.Action,
-		Level:      reqLevel,
-		Outcome:    dec.Outcome,
-		ReasonCode: dec.ReasonCode,
-		Reason:     dec.Reason,
-	})
+	e.recordEvalDecisionLocked(req, "", preview, dec, ts)
 	return dec, nil
+}
+
+func (e *Engine) recordEvalDecisionLocked(
+	req ActionRequest, grantID string, preview ApprovalPreview, dec PolicyDecision, ts time.Time,
+) {
+	if dec.Outcome == DecisionRequireApproval {
+		e.enqueuePendingLocked(req, preview, dec, ts)
+	}
+	e.appendAuditLocked(AuditRecord{
+		Timestamp:           ts,
+		Kind:                "evaluate",
+		RequestID:           req.RequestID,
+		RunID:               req.RunID,
+		GrantID:             grantID,
+		Action:              req.Action,
+		Level:               dec.RequiredLevel,
+		Outcome:             dec.Outcome,
+		ReasonCode:          dec.ReasonCode,
+		Reason:              dec.Reason,
+		InvalidationReasons: cloneReasons(dec.InvalidationReasons),
+	})
 }
 
 // Approve resolves a pending approval request, mints and caches a validated
