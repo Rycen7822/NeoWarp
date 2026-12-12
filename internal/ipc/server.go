@@ -1,0 +1,389 @@
+package ipc
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+// HandlerFunc handles one JSON-RPC 2.0 request and returns a JSON-marshalable
+// result or an error (including *rpcv1.Error for explicit error codes).
+type HandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
+
+// ServerConfig configures bounded JSON-RPC 2.0 control-plane serving.
+type ServerConfig struct {
+	ServerName         string
+	MaxMessageBytes    int
+	MaxConcurrentCalls int
+	DefaultCallTimeout time.Duration
+	Logger             *slog.Logger
+	OnClientChange     func(attached int)
+}
+
+func (c ServerConfig) withDefaults() ServerConfig {
+	if c.ServerName == "" {
+		c.ServerName = "neowarpd"
+	}
+	if c.MaxMessageBytes <= 0 || c.MaxMessageBytes > rpcv1.MaxControlMessageBytes {
+		c.MaxMessageBytes = rpcv1.MaxControlMessageBytes
+	}
+	if c.MaxConcurrentCalls <= 0 {
+		c.MaxConcurrentCalls = rpcv1.DefaultConcurrentRequests
+	}
+	if c.MaxConcurrentCalls > rpcv1.MaxConcurrentRequests {
+		c.MaxConcurrentCalls = rpcv1.MaxConcurrentRequests
+	}
+	if c.DefaultCallTimeout <= 0 {
+		c.DefaultCallTimeout = 30 * time.Second
+	}
+	if c.Logger == nil {
+		c.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return c
+}
+
+// Server serves versioned JSON-RPC 2.0 requests over local IPC transports
+// (Named Pipe, Unix socket, or stdio). It never starts an HTTP server.
+type Server struct {
+	cfg      ServerConfig
+	mu       sync.RWMutex
+	handlers map[string]HandlerFunc
+	sem      chan struct{}
+
+	attached atomic.Int64
+	connsMu  sync.Mutex
+	conns    map[*serverConn]struct{}
+	wg       sync.WaitGroup
+}
+
+type serverConn struct {
+	rw       io.ReadWriteCloser
+	writeMu  sync.Mutex
+	inMu     sync.Mutex
+	inflight map[string]context.CancelFunc
+}
+
+// NewServer constructs a bounded JSON-RPC 2.0 Server with built-in handshake,
+// ping, and request cancellation methods registered.
+func NewServer(cfg ServerConfig) *Server {
+	c := cfg.withDefaults()
+	s := &Server{
+		cfg:      c,
+		handlers: make(map[string]HandlerFunc),
+		sem:      make(chan struct{}, c.MaxConcurrentCalls),
+		conns:    make(map[*serverConn]struct{}),
+	}
+	s.Register(rpcv1.MethodHello, s.handleHello)
+	s.Register(rpcv1.MethodPing, s.handlePing)
+	return s
+}
+
+// Register binds method to handler. Registering an existing method replaces it.
+func (s *Server) Register(method string, handler HandlerFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handlers[method] = handler
+}
+
+// AttachedClients returns the current number of active IPC connections.
+func (s *Server) AttachedClients() int {
+	return int(s.attached.Load())
+}
+
+// Serve accepts connections from ln until ctx is cancelled or ln is closed.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = ln.Close()
+		case <-done:
+		}
+	}()
+	defer close(done)
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				s.wg.Wait()
+				return nil
+			}
+			s.wg.Wait()
+			return err
+		}
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			_ = s.ServeConn(ctx, c)
+		}(conn)
+	}
+}
+
+// ServeConn serves one JSON-RPC 2.0 stream until EOF, error, or ctx cancel.
+func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+
+	sc := &serverConn{
+		rw:       rw,
+		inflight: make(map[string]context.CancelFunc),
+	}
+	s.addConn(sc)
+	defer func() {
+		s.removeConn(sc)
+		_ = rw.Close()
+	}()
+
+	go func() {
+		<-connCtx.Done()
+		_ = rw.Close()
+	}()
+
+	reader := bufio.NewReaderSize(rw, 64<<10)
+	var connWG sync.WaitGroup
+	defer connWG.Wait()
+
+	for {
+		raw, err := rpcv1.ReadMessage(reader, s.cfg.MaxMessageBytes)
+		if err != nil {
+			if errors.Is(err, rpcv1.ErrMessageTooLarge) {
+				s.sendError(sc, nil, rpcv1.CodeMessageTooLarge, err.Error())
+				continue
+			}
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || connCtx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+
+		var req rpcv1.Request
+		if err := json.Unmarshal(raw, &req); err != nil {
+			s.sendError(sc, nil, rpcv1.CodeParseError, fmt.Sprintf("parse error: %v", err))
+			continue
+		}
+		if err := req.Validate(); err != nil {
+			s.sendError(sc, req.ID, rpcv1.CodeInvalidRequest, err.Error())
+			continue
+		}
+
+		if req.Method == rpcv1.MethodCancelRequest {
+			s.handleCancelRequest(sc, req.Params)
+			continue
+		}
+
+		s.mu.RLock()
+		handler, ok := s.handlers[req.Method]
+		s.mu.RUnlock()
+		if !ok {
+			if !req.IsNotification() {
+				s.sendError(sc, req.ID, rpcv1.CodeMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
+			}
+			continue
+		}
+
+		// Non-blocking concurrency semaphore to prevent unbounded goroutines.
+		select {
+		case s.sem <- struct{}{}:
+		default:
+			if !req.IsNotification() {
+				s.sendError(
+					sc, req.ID, rpcv1.CodeResourceExhausted,
+					fmt.Sprintf("max concurrent calls (%d) exceeded", s.cfg.MaxConcurrentCalls),
+				)
+			}
+			continue
+		}
+
+		callCtx, cancel := context.WithTimeout(connCtx, s.cfg.DefaultCallTimeout)
+		var idKey string
+		if !req.IsNotification() {
+			idKey = req.ID.String()
+			sc.inMu.Lock()
+			sc.inflight[idKey] = cancel
+			sc.inMu.Unlock()
+		}
+
+		connWG.Add(1)
+		go func(r rpcv1.Request, h HandlerFunc, cctx context.Context, cfn context.CancelFunc, key string) {
+			defer connWG.Done()
+			defer func() {
+				cfn()
+				if key != "" {
+					sc.inMu.Lock()
+					delete(sc.inflight, key)
+					sc.inMu.Unlock()
+				}
+				<-s.sem
+			}()
+
+			res, callErr := h(cctx, r.Params)
+			if r.IsNotification() {
+				return
+			}
+			if callErr != nil {
+				code, msg, data := mapRPCError(callErr)
+				s.sendErrorWithData(sc, r.ID, code, msg, data)
+				return
+			}
+			resp, err := rpcv1.NewResultResponse(*r.ID, res)
+			if err != nil {
+				s.sendError(sc, r.ID, rpcv1.CodeInternalError, err.Error())
+				return
+			}
+			_ = s.writeMessage(sc, resp)
+		}(req, handler, callCtx, cancel, idKey)
+	}
+}
+
+// BroadcastNotification sends a JSON-RPC 2.0 notification to every attached
+// client connection.
+func (s *Server) BroadcastNotification(method string, params any) error {
+	note, err := rpcv1.NewNotification(method, params)
+	if err != nil {
+		return err
+	}
+	s.connsMu.Lock()
+	targets := make([]*serverConn, 0, len(s.conns))
+	for c := range s.conns {
+		targets = append(targets, c)
+	}
+	s.connsMu.Unlock()
+
+	for _, c := range targets {
+		_ = s.writeMessage(c, note)
+	}
+	return nil
+}
+
+// CloseConnections closes all currently attached client connections.
+func (s *Server) CloseConnections() {
+	s.connsMu.Lock()
+	targets := make([]*serverConn, 0, len(s.conns))
+	for c := range s.conns {
+		targets = append(targets, c)
+	}
+	s.connsMu.Unlock()
+
+	for _, c := range targets {
+		_ = c.rw.Close()
+	}
+}
+
+func (s *Server) addConn(sc *serverConn) {
+	s.connsMu.Lock()
+	s.conns[sc] = struct{}{}
+	s.connsMu.Unlock()
+	n := int(s.attached.Add(1))
+	if s.cfg.OnClientChange != nil {
+		s.cfg.OnClientChange(n)
+	}
+}
+
+func (s *Server) removeConn(sc *serverConn) {
+	s.connsMu.Lock()
+	delete(s.conns, sc)
+	s.connsMu.Unlock()
+	n := int(s.attached.Add(-1))
+	if s.cfg.OnClientChange != nil {
+		s.cfg.OnClientChange(n)
+	}
+}
+
+func (s *Server) handleHello(_ context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.HelloParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+		}
+	}
+	if params.APIVersion != "" && params.APIVersion != rpcv1.APIVersion {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodeVersionMismatch,
+			Message: fmt.Sprintf("unsupported apiVersion %q, want %q", params.APIVersion, rpcv1.APIVersion),
+		}
+	}
+	return rpcv1.HelloResult{
+		APIVersion:      rpcv1.APIVersion,
+		Server:          s.cfg.ServerName,
+		PID:             os.Getpid(),
+		MaxMessageBytes: s.cfg.MaxMessageBytes,
+	}, nil
+}
+
+func (s *Server) handlePing(_ context.Context, _ json.RawMessage) (any, error) {
+	return map[string]any{
+		"ok": true,
+		"ts": time.Now().UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+func (s *Server) handleCancelRequest(sc *serverConn, raw json.RawMessage) {
+	var params rpcv1.CancelRequestParams
+	if err := json.Unmarshal(raw, &params); err != nil || !params.ID.IsSet() {
+		return
+	}
+	sc.inMu.Lock()
+	cancel := sc.inflight[params.ID.String()]
+	sc.inMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Server) sendError(sc *serverConn, id *rpcv1.ID, code int, message string) {
+	s.sendErrorWithData(sc, id, code, message, nil)
+}
+
+func (s *Server) sendErrorWithData(sc *serverConn, id *rpcv1.ID, code int, message string, data any) {
+	resp, err := rpcv1.NewErrorResponse(id, code, message, data)
+	if err != nil {
+		return
+	}
+	_ = s.writeMessage(sc, resp)
+}
+
+func (s *Server) writeMessage(sc *serverConn, msg any) error {
+	sc.writeMu.Lock()
+	defer sc.writeMu.Unlock()
+	return rpcv1.WriteMessageBounded(sc.rw, msg, s.cfg.MaxMessageBytes)
+}
+
+func mapRPCError(err error) (int, string, any) {
+	var rpcErr *rpcv1.Error
+	if errors.As(err, &rpcErr) {
+		var data any
+		if len(rpcErr.Data) > 0 {
+			data = rpcErr.Data
+		}
+		return rpcErr.Code, rpcErr.Message, data
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return rpcv1.CodeTimeout, err.Error(), nil
+	case errors.Is(err, context.Canceled):
+		return rpcv1.CodeCancelled, err.Error(), nil
+	case errors.Is(err, domain.ErrStaleFenceToken):
+		return rpcv1.CodeStaleFence, err.Error(), nil
+	case errors.Is(err, domain.ErrInvalidTaskTransition):
+		return rpcv1.CodeInvalidStateTransition, err.Error(), nil
+	case errors.Is(err, domain.ErrOperationPayloadMismatch):
+		return rpcv1.CodeOperationConflict, err.Error(), nil
+	case errors.Is(err, rpcv1.ErrMessageTooLarge):
+		return rpcv1.CodeMessageTooLarge, err.Error(), nil
+	default:
+		return rpcv1.CodeInternalError, err.Error(), nil
+	}
+}
