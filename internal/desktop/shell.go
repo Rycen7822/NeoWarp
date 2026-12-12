@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -379,6 +381,19 @@ func (sh *Shell) syncActiveTabMetadata() {
 	cwd := strings.TrimSpace(tab.CWD)
 	if cwd != "" && cwd != sh.activeCWD.Peek() {
 		sh.activeCWD.Set(cwd)
+		if sh.wb != nil && sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil {
+			_ = sh.SetWorkspaceRoot(context.Background(), cwd)
+			revState := sh.wb.reviewState
+			gitSvc := sh.wb.gitService
+			tbState := sh.wb.toolbeltState
+			go func() {
+				_ = revState.LoadWorktree(context.Background(), gitSvc)
+				tbState.SetGitStatus(revState.RepoStatus())
+				if sh.gitDiffRev != nil {
+					sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
+				}
+			}()
+		}
 	}
 	sh.bumpTabs()
 }
@@ -411,12 +426,40 @@ func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
 	if cwd == "" && sh.activeCWD != nil {
 		cwd = strings.TrimSpace(sh.activeCWD.Peek())
 	}
+	shellIntegration := len(sh.cfg.TerminalCommand) == 0 && sh.cfg.BootstrapDir != ""
+	var shellKind termcontract.ShellKind
+	if shellIntegration {
+		shellKind = detectDefaultLocalShell()
+	}
 	return termcontract.SessionLaunchSpec{
 		Host:             termcontract.HostLocal,
+		Shell:            shellKind,
 		Command:          append([]string(nil), sh.cfg.TerminalCommand...),
 		CWD:              cwd,
-		ShellIntegration: len(sh.cfg.TerminalCommand) == 0 && sh.cfg.BootstrapDir != "",
+		ShellIntegration: shellIntegration,
 		Budget:           termcontract.DefaultBudgetConfig(),
+	}
+}
+
+func detectDefaultLocalShell() termcontract.ShellKind {
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("pwsh"); err == nil {
+			return termcontract.ShellPwsh
+		}
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(os.Getenv("SHELL"))))
+	switch base {
+	case "zsh":
+		return termcontract.ShellZsh
+	case "bash":
+		return termcontract.ShellBash
+	case "fish":
+		return termcontract.ShellFish
+	case "pwsh":
+		return termcontract.ShellPwsh
+	default:
+		return ""
 	}
 }
 
@@ -1298,7 +1341,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		items = make([]kit.TabItem, 0, len(raw)+1)
 		for i, tab := range raw {
 			title := strings.TrimSpace(tab.Title)
-			if title == "" || strings.EqualFold(title, "terminal") {
+			if isGenericShellTitle(title) {
 				title = sh.fallbackTabTitle(i, tab.CWD)
 			}
 			items = append(items, kit.TabItem{
@@ -1333,6 +1376,20 @@ func (sh *Shell) fallbackTabTitle(idx int, cwd string) string {
 	return fmt.Sprintf("%s %d", sh.tr.T(i18n.KeyTabsUntitled), idx+1)
 }
 
+func isGenericShellTitle(title string) bool {
+	if title == "" {
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(title))
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(low, `\`, "/")))
+	switch base {
+	case "terminal", "pwsh", "pwsh.exe", "powershell", "powershell.exe",
+		"cmd", "cmd.exe", "bash", "zsh", "fish", "sh":
+		return true
+	}
+	return strings.HasPrefix(low, "windows powershell") || strings.HasPrefix(low, "powershell ")
+}
+
 func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -1351,7 +1408,6 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 			})
 			if sh.wb != nil {
 				sh.renderToolbelt(tokens)
-				sh.renderBottomContextBar(tokens)
 			}
 			return
 		}
@@ -1363,7 +1419,6 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 			})
 			if sh.wb != nil {
 				sh.renderToolbelt(tokens)
-				sh.renderBottomContextBar(tokens)
 			}
 			return
 		}
@@ -1376,7 +1431,6 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 		ui.OnCleanup(func() { sh.focusTerm = nil })
 		if sh.wb != nil {
 			sh.renderToolbelt(tokens)
-			sh.renderBottomContextBar(tokens)
 		}
 	})
 }

@@ -460,14 +460,12 @@ func (sh *Shell) HandleTerminalLink(
 // RefreshGitReview loads WorktreeTruth status and diffs via GitService and
 // synchronizes the compact Git status badge on the titlebar and bottom bar.
 func (sh *Shell) RefreshGitReview(ctx context.Context) error {
-	if err := sh.wb.reviewState.LoadWorktree(ctx, sh.wb.gitService); err != nil {
-		return err
-	}
+	err := sh.wb.reviewState.LoadWorktree(ctx, sh.wb.gitService)
 	sh.wb.toolbeltState.SetGitStatus(sh.wb.reviewState.RepoStatus())
 	if sh.gitDiffRev != nil {
 		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
 	}
-	return nil
+	return err
 }
 
 // Import020Sessions performs a read-only one-way import of a Rust NeoWarp 0.2.0
@@ -713,104 +711,6 @@ func (sh *Shell) renderResearchPane() {
 	})
 }
 
-func (sh *Shell) renderBottomContextBar(tokens kit.Tokens) {
-	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
-	chipFontSize := max(tokens.TerminalFont.Size-2, 13)
-	iconSz := chipFontSize
-
-	ui.Show(func() bool { return !sh.wb.toolbeltState.Agent.Get().Active }, func() {
-		ui.Row().Role(ui.RoleRegion).Label("Terminal context bar").Style(
-			s.Width(s.Fill),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(12, 14),
-			s.Background(kit.Color(p.Raw.Background)),
-			s.BorderWidth(sep, 0, 0, 0),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
-			ui.Dynamic(func() {
-				cwd := sh.activeCWD.Get()
-				_ = sh.gitDiffRev.Get()
-				branch, changedFiles, added, deleted := sh.gitDiffSummary()
-				ui.Untrack(func() struct{} {
-					if cwd != "" {
-						cwdColor := p.Raw.ANSI.Normal.Cyan
-						sh.renderContextChip(tokens, "Open workspace files", func() {
-							sh.OpenLeftPane(LeftFiles)
-						}, func() {
-							ui.Box().Style(s.TextColor(kit.Color(cwdColor)), s.NoShrink(true)).Children(func() {
-								icons.Render(icons.Folder, iconSz)
-							})
-							ui.Text(elideStartPath(cwd, 42)).Style(
-								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(chipFontSize),
-								s.FontWeight(s.Semibold),
-								s.TextColor(kit.Color(cwdColor)),
-								s.NoWrap(true),
-							)
-						})
-					}
-					if branch != "" {
-						sh.renderContextChip(tokens, "Git branch", func() {
-							sh.ToggleGitReview()
-						}, func() {
-							ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.NoShrink(true)).Children(func() {
-								icons.Render(icons.Git, iconSz)
-							})
-							ui.Text(branch).Style(
-								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(chipFontSize),
-								s.FontWeight(s.Semibold),
-								s.TextColor(kit.Color(p.StatusGreen)),
-								s.NoWrap(true),
-							)
-						})
-					}
-					if changedFiles > 0 || added > 0 || deleted > 0 {
-						sh.renderContextChip(tokens, "Open Git Review", func() {
-							sh.ToggleGitReview()
-						}, func() {
-							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-								icons.Render(icons.File, iconSz)
-							})
-							kit.TabularText(
-								fmt.Sprintf("%d", changedFiles),
-								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(chipFontSize),
-								s.FontWeight(s.Semibold),
-								s.TextColor(kit.Color(p.TextSub)),
-							)
-							ui.Text("\u2022").Style(
-								kit.ApplyUIFont(tokens.UIFont),
-								s.TextColor(kit.Color(p.TextHint)),
-								s.NoWrap(true),
-							)
-							kit.TabularText(
-								kit.FormatDiffAddition(added),
-								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(chipFontSize),
-								s.FontWeight(s.Semibold),
-								s.TextColor(kit.Color(p.Raw.ANSI.Bright.Green)),
-							)
-							kit.TabularText(
-								kit.FormatDiffDeletion(deleted),
-								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(chipFontSize),
-								s.FontWeight(s.Semibold),
-								s.TextColor(kit.Color(p.Raw.ANSI.Bright.Red)),
-							)
-						})
-					}
-					return struct{}{}
-				})
-			})
-		})
-	})
-}
-
 func (sh *Shell) gitDiffSummary() (branch string, filesCount, added, deleted int) {
 	if sh.wb == nil || sh.wb.reviewState == nil {
 		return "", 0, 0, 0
@@ -827,30 +727,4 @@ func (sh *Shell) gitDiffSummary() (branch string, filesCount, added, deleted int
 		deleted += card.Deletions
 	}
 	return branch, filesCount, added, deleted
-}
-
-func (sh *Shell) renderContextChip(tokens kit.Tokens, label string, onClick func(), content func()) {
-	p := tokens.Palette
-	r := tokens.Ruler
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Height(28),
-		s.Padding(0, 8),
-		s.Align(s.Center),
-		s.Gap(6),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
-		s.Cursor(s.CursorPointer),
-		s.NoShrink(true),
-	).Children(content)
-}
-
-func elideStartPath(path string, maxRunes int) string {
-	runes := []rune(path)
-	if len(runes) <= maxRunes || maxRunes <= 4 {
-		return path
-	}
-	return "..." + string(runes[len(runes)-(maxRunes-3):])
 }
