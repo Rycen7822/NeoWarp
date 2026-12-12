@@ -166,6 +166,7 @@ type Shell struct {
 	splitPercent *ui.Signal[float32]
 	tabsRev      *ui.Signal[uint64]
 	chromeRev    *ui.Signal[uint64]
+	uiZoomSig    *ui.Signal[float32]
 
 	findState                  *kit.FindBarState
 	findStatus                 *ui.Signal[terminal.SearchStatus]
@@ -301,6 +302,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		splitPercent:               ui.NewSignal(defaultSplitPercent),
 		tabsRev:                    ui.NewSignal[uint64](0),
 		chromeRev:                  ui.NewSignal[uint64](0),
+		uiZoomSig:                  ui.NewSignal(settings.UIZoomFactor()),
 		findState:                  kit.NewFindBarState(),
 		findStatus:                 ui.NewSignal(terminal.SearchStatus{}),
 		paletteState:               kit.NewCommandPaletteState(),
@@ -1424,10 +1426,14 @@ func Run(cfg ShellConfig) error {
 
 // View renders the P1a native desktop shell inside a MyGo ui.View tree.
 func (sh *Shell) View() {
-	binding := &shellUICtxBinding{ctx: ui.Current()}
+	c := ui.Current()
+	binding := &shellUICtxBinding{ctx: c}
 	sh.uiCtx.Store(binding)
 	ui.OnCleanup(func() {
 		sh.uiCtx.CompareAndSwap(binding, nil)
+	})
+	ui.Effect(func() {
+		c.SetZoom(sh.uiZoomSig.Get())
 	})
 
 	ui.Box().Style(

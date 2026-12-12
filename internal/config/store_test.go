@@ -453,6 +453,7 @@ func TestExtendedSettingsRoundTripAndClamping(t *testing.T) {
 	st.OpenWindowsAtCustomSize = true
 	st.CustomWindowCols = 140
 	st.CustomWindowRows = 45
+	st.UIZoom = 150
 	st.InputPosition = InputPositionTop
 	st.DimInactivePanes = BoolPtr(false)
 	st.FocusFollowsMouse = true
@@ -492,7 +493,7 @@ func TestExtendedSettingsRoundTripAndClamping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.InputPosition != InputPositionTop || got.DimInactivePanesEnabled() ||
+	if got.EffectiveUIZoom() != 150 || got.InputPosition != InputPositionTop || got.DimInactivePanesEnabled() ||
 		!got.FocusFollowsMouse || got.MinimumContrast != 4.5 ||
 		got.EffectiveCursorType() != CursorBar || got.CursorBlinkEnabled() ||
 		got.ShowTabIndicatorsEnabled() || got.EffectiveTabClosePosition() != TabCloseLeft ||

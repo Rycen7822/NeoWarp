@@ -196,11 +196,13 @@ func TestShellRust020ChromeAndSettingsTab(t *testing.T) {
 	}
 
 	cols, rows := sh.Terminal().Size()
-	t.Logf("terminal grid (1280x800, Hack 16px): cols=%d rows=%d estCellW=%.2fpx",
-		cols, rows, 1280.0/float64(max(cols, 1)))
-	if cols < 110 {
-		t.Fatalf("monospace cols=%d on 1280px window is too narrow (estCellW=%.2fpx); font fallback bug?",
-			cols, 1280.0/float64(max(cols, 1)))
+	zoom := float64(sh.Settings().UIZoomFactor())
+	effWidth := 1280.0 / zoom
+	t.Logf("terminal grid (1280x800 @ %.0f%%, Hack 16px): cols=%d rows=%d estCellW=%.2fpx",
+		zoom*100, cols, rows, effWidth/float64(max(cols, 1)))
+	if minCols := int(110.0 / zoom); cols < minCols {
+		t.Fatalf("monospace cols=%d on %.0fpx effective width is too narrow (estCellW=%.2fpx); font fallback bug?",
+			cols, effWidth, effWidth/float64(max(cols, 1)))
 	}
 
 	if err := tt.Click("Toggle Sidebar"); err != nil {
@@ -929,6 +931,19 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	tt.Frame()
 	if sh.Settings().Locale != config.LocaleZhCN {
 		t.Fatalf("Locale after dropdown selection = %q, want zh-CN", sh.Settings().Locale)
+	}
+	if sh.Settings().EffectiveUIZoom() != config.DefaultUIZoom || sh.uiZoomSig.Peek() != 1.25 {
+		t.Fatalf("default UIZoom = %d (%v), want 125 (1.25)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
+	}
+	sh.setUIZoomPercent(150)
+	tt.Frame()
+	if sh.Settings().EffectiveUIZoom() != 150 || sh.uiZoomSig.Peek() != 1.5 {
+		t.Fatalf("updated UIZoom = %d (%v), want 150 (1.5)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
+	}
+	sh.resetUIZoom()
+	tt.Frame()
+	if sh.Settings().EffectiveUIZoom() != config.DefaultUIZoom || sh.uiZoomSig.Peek() != 1.25 {
+		t.Fatalf("reset UIZoom = %d (%v), want 125 (1.25)", sh.Settings().EffectiveUIZoom(), sh.uiZoomSig.Peek())
 	}
 	assertReactiveClean(t, tt)
 }

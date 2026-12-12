@@ -31,6 +31,7 @@ const (
 	DefaultCustomWindowRows                = 40
 	DefaultSidebarWidth                    = 320
 	DefaultWindowOpacity                   = 100
+	DefaultUIZoom                          = 125
 	DefaultTerminalPadding                 = 6
 	DefaultScrollMultiplier        float32 = 3.0
 	DefaultScrollbackMiB                   = 4
@@ -262,6 +263,7 @@ type Settings struct {
 	CustomWindowRows        int               `json:"custom_window_rows,omitempty"`
 	ShellIntegration        *bool             `json:"shell_integration,omitempty"`
 	WindowOpacity           int               `json:"window_opacity,omitempty"`
+	UIZoom                  int               `json:"ui_zoom,omitempty"`
 	DimInactivePanes        *bool             `json:"dim_inactive_panes,omitempty"`
 	FocusFollowsMouse       bool              `json:"focus_follows_mouse,omitempty"`
 	MinimumContrast         float32           `json:"minimum_contrast,omitempty"`
@@ -520,6 +522,19 @@ func (s Settings) EffectiveCustomWindowRows() int {
 	return s.CustomWindowRows
 }
 
+// EffectiveUIZoom returns the global UI zoom percentage (50..350, default 125).
+func (s Settings) EffectiveUIZoom() int {
+	if s.UIZoom < 50 || s.UIZoom > 350 {
+		return DefaultUIZoom
+	}
+	return s.UIZoom
+}
+
+// UIZoomFactor returns the global UI zoom multiplier (default 1.25).
+func (s Settings) UIZoomFactor() float32 {
+	return float32(s.EffectiveUIZoom()) / 100.0
+}
+
 // DefaultSettings returns a fresh v1 Settings value with Campbell theme,
 // independent UI and terminal fonts, English locale, and 0.2.0 layout defaults.
 func DefaultSettings() Settings {
@@ -546,6 +561,7 @@ func DefaultSettings() Settings {
 		},
 		InputMode:     InputModeWarp,
 		WindowOpacity: DefaultWindowOpacity,
+		UIZoom:        DefaultUIZoom,
 		Layout: WindowLayout{
 			Width:        DefaultWindowWidth,
 			Height:       DefaultWindowHeight,

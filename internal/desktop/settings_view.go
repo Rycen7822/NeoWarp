@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"fmt"
-	"math"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -672,8 +671,8 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			},
 		)
 	})
-	zoomStops := []int{70, 80, 90, 100, 110, 125, 150, 175, 200, 250}
-	curZoomPct := nearestZoomPercent(int(math.Round(float64(uf.Size/config.DefaultUIFontSize)*100)), zoomStops)
+	zoomStops := []int{50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200, 225, 250, 300, 350}
+	curZoomPct := nearestZoomPercent(st.EffectiveUIZoom(), zoomStops)
 	zoomOpts := make([]settingsSelectOption, 0, len(zoomStops))
 	for _, z := range zoomStops {
 		zoomOpts = append(zoomOpts, settingsSelectOption{
@@ -683,8 +682,8 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 	}
 	renderSettingsRow(
 		tokens,
-		sh.st("Zoom", "缩放"),
-		sh.st("Adjusts the default zoom level across all windows.", "调整所有窗口的默认界面缩放比例。"),
+		sh.st("Zoom", "页面缩放"),
+		sh.st("Scales the entire interface (layout, buttons, icons, and text) across all windows.", "等比缩放整个界面（页面布局、按钮、图标与文字），默认 125%。"),
 		func() {
 			renderSettingsSelect(tokens, "Zoom selector", 110, strconv.Itoa(curZoomPct), zoomOpts, func(v string) {
 				if pct, err := strconv.Atoi(v); err == nil {

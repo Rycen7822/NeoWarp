@@ -449,6 +449,9 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.WindowOpacity < 50 || s.WindowOpacity > 100 {
 		s.WindowOpacity = defaults.WindowOpacity
 	}
+	if s.UIZoom != 0 && (s.UIZoom < 50 || s.UIZoom > 350) {
+		s.UIZoom = DefaultUIZoom
+	}
 	if s.InputPosition != "" && !s.InputPosition.Valid() {
 		s.InputPosition = InputPositionBottom
 	}

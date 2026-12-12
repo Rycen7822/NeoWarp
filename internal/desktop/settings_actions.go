@@ -153,30 +153,20 @@ func (sh *Shell) adjustCustomWindowRows(delta int) {
 }
 
 func (sh *Shell) resetUIZoom() {
-	sh.setUIZoomPercent(100)
+	sh.setUIZoomPercent(config.DefaultUIZoom)
 }
 
 func (sh *Shell) setUIZoomPercent(percent int) {
-	if percent < 70 {
-		percent = 70
+	if percent < 50 {
+		percent = 50
 	}
-	if percent > 250 {
-		percent = 250
+	if percent > 350 {
+		percent = 350
 	}
-	size := float32(math.Round(float64(config.DefaultUIFontSize) * float64(percent) / 100.0))
-	sh.mu.Lock()
-	sh.settings.UIFont.Size = kit.NormalizeUIFont(config.FontSpec{
-		Family:     sh.settings.UIFont.Family,
-		Size:       size,
-		Weight:     sh.settings.UIFont.Weight,
-		LineHeight: sh.settings.UIFont.LineHeight,
-	}).Size
-	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
-	kit.ApplyUIFontTheme(sh.uiTheme, sh.tokens.UIFont)
-	tokensCopy := sh.tokens
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	sh.applyUpdatedTokens(tokensCopy, settingsCopy)
+	st := sh.mutateSettings(func(s *config.Settings) {
+		s.UIZoom = percent
+	})
+	sh.uiZoomSig.Set(st.UIZoomFactor())
 }
 
 func (sh *Shell) setUIFontFamily(family string) {
