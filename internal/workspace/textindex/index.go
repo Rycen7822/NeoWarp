@@ -733,12 +733,8 @@ func writeCacheFileAtomic(
 		return fmt.Errorf("textindex: close temp cache: %w", err)
 	}
 
-	// Replace destination cleanly on Windows and POSIX.
 	if err := os.Rename(tmpPath, cachePath); err != nil {
-		_ = os.Remove(cachePath)
-		if err2 := os.Rename(tmpPath, cachePath); err2 != nil {
-			return fmt.Errorf("textindex: commit cache file: %w", err2)
-		}
+		return fmt.Errorf("textindex: commit cache file: %w", err)
 	}
 	cleanup = false
 	return nil

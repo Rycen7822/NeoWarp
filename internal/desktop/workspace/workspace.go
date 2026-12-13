@@ -828,8 +828,6 @@ func (w *Workspace) onManagerChange(kind session.ChangeKind) {
 		w.bumpOverlay()
 	case session.ChangeMetadata:
 		w.bumpOverlayAsync()
-	case session.ChangeResize:
-		// Split divider drags update the live signal directly; no remount needed.
 	}
 }
 
@@ -876,10 +874,6 @@ func mapClipboardPolicy(p config.ClipboardPolicy) (noWrite bool, read mygoterm.C
 	}
 }
 
-// bumpOverlayAsync marshals metadata-driven overlay repaints (OSC 7/133, title,
-// process exit) safely onto the MyGo UI thread via ui.Context.Post so terminal
-// reader goroutines never write ui.Signal concurrently. Bursts are coalesced to
-// at most one UI flush per frame interval so Post drain loops never starve.
 func (w *Workspace) bumpOverlayAsync() {
 	if w.closed.Load() {
 		return

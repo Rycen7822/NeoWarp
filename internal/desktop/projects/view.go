@@ -67,7 +67,7 @@ func Sidebar(props SidebarProps) {
 	})
 }
 
-// Panel renders the Projects sidebar content: fixed 34px kit.PanelHeader with
+// Panel renders the Projects sidebar content: fixed-height kit.PanelHeader with
 // History toggle, optional error banner, and a virtualized ui.List of projects
 // (Local/WSL badges + pin toggles) and sessions (provider icons + pin toggles +
 // exact resume actions).

@@ -26,7 +26,7 @@ type SidebarState struct {
 }
 
 // NewSidebarState initializes a SidebarState clamped against ruler defaults
-// (320px default, 240px min).
+// (400px default, 300px min).
 func NewSidebarState(ruler theme.LayoutRuler, open bool, initialWidth float32) *SidebarState {
 	r := ResolveRuler(ruler)
 	w := ClampSidebarWidth(initialWidth, r, 0, 0, 0, 0)
@@ -72,7 +72,7 @@ func (st *SidebarState) CurrentWidth() float32 {
 }
 
 // ClampSidebarWidth clamps width to [minWidth, effectiveMax], applying
-// theme.LayoutRuler defaults (320px default, 240px min) and reserving
+// theme.LayoutRuler defaults (400px default, 300px min) and reserving
 // minMainWidth when containerWidth > 0.
 func ClampSidebarWidth(
 	width float32,

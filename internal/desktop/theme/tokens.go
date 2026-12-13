@@ -150,7 +150,7 @@ func LightDiffPalette() DiffPalette {
 	}
 }
 
-// LayoutRuler defines the canonical NeoWarp 0.2.0 aligned layout dimensions in
+// LayoutRuler defines the canonical NeoWarp layout dimensions in
 // logical DIPs so UI kit primitives never hardcode ad-hoc sizes.
 type LayoutRuler struct {
 	TitleBarHeight         int `json:"title_bar_height_px"`

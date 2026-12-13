@@ -157,7 +157,7 @@ type findQuerySpec struct {
 	useRegex      bool
 }
 
-// FindBar renders a native 34px search bar with query input, case-sensitive
+// FindBar renders a native ruler-sized search bar with query input, case-sensitive
 // and regex toggles, OpenType "tnum" current/total match counter, and
 // prev/next/close actions.
 func FindBar(props FindBarProps) {

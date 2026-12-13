@@ -358,8 +358,8 @@ func convert020Session(
 		if rs.Identity.Transcript != nil {
 			transcript = *rs.Identity.Transcript
 		}
-		// Match 0.2.0 mod.rs legacy cleanup: older records persisted a Pi short ID
-		// selector as a repo-relative path "<dir>/<id>".
+		// Older NeoWarp 0.2.0 records persisted a Pi short ID selector as a
+		// repo-relative path "<dir>/<id>".
 		if prov == domain.ProviderPi && !piSessionIsPath(*rs.Identity.ID) && transcript != "" {
 			repoJoined := strings.TrimRight(directory, `/\`) + "/" + *rs.Identity.ID
 			if host.SamePath(transcript, repoJoined) {

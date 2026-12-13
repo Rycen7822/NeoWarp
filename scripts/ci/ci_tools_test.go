@@ -338,6 +338,7 @@ func TestCheckCommentsScript(t *testing.T) {
 	okTS := filepath.Join(tmp, "ok.ts")
 	badGo := filepath.Join(tmp, "bad.go")
 	badTS := filepath.Join(tmp, "bad.ts")
+	badTSIgnore := filepath.Join(tmp, "bad_ts_ignore.ts")
 
 	goOKSrc := "//go:build !ignore\n\n// Package ok documents its public API.\n" +
 		"package ok\n\n// Exported documents an API contract.\nfunc Exported() {}\n"
@@ -346,9 +347,10 @@ func TestCheckCommentsScript(t *testing.T) {
 		"export const r = /https?:\\/\\//;\n// prettier-ignore\nexport const x = 1;\n"
 	goBadSrc := "package bad\n\nfunc f() {\n\t// step 1: compute value\n\t_ = 1\n}\n"
 	tsBadSrc := "// eslint-disable-next-line no-console\nexport const y = 2;\n"
+	tsBadIgnoreSrc := "/** @ts-expect-error bypass */\nexport const z = 3;\n"
 
 	for path, src := range map[string]string{
-		okGo: goOKSrc, okTS: tsOKSrc, badGo: goBadSrc, badTS: tsBadSrc,
+		okGo: goOKSrc, okTS: tsOKSrc, badGo: goBadSrc, badTS: tsBadSrc, badTSIgnore: tsBadIgnoreSrc,
 	} {
 		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
@@ -363,5 +365,8 @@ func TestCheckCommentsScript(t *testing.T) {
 	}
 	if out, err := runTool(t, root, "go", "run", script, "-files", badTS); err == nil {
 		t.Fatalf("forbidden lint suppression must fail, got PASS:\n%s", out)
+	}
+	if out, err := runTool(t, root, "go", "run", script, "-files", badTSIgnore); err == nil {
+		t.Fatalf("forbidden @ts-expect-error suppression must fail, got PASS:\n%s", out)
 	}
 }

@@ -130,7 +130,6 @@ func ParseWSLListVerbose(raw []byte) []DistroInfo {
 		}
 		if !headerSkipped {
 			headerSkipped = true
-			// Header row ends with non-digit column label (e.g. "VERSION").
 			fields := strings.Fields(trimmed)
 			if len(fields) >= 3 && !isDigits(fields[len(fields)-1]) {
 				continue

@@ -537,7 +537,6 @@ func (h *Host) spawnNodeProcessLocked(
 		cleanupRunnerFile(runnerFile)
 		return nil, fmt.Errorf("extensions: start node (%s): %w", rt.BinaryPath, err)
 	}
-	// Close child pipe ends in parent immediately so EOF is observed deterministically.
 	_ = stdinR.Close()
 	_ = stdoutW.Close()
 	_ = stderrW.Close()

@@ -18,7 +18,6 @@ type ptyConn struct {
 	proc       *core.PTY
 	procExited chan struct{}
 	closed     chan struct{}
-	watchOnce  sync.Once
 	closeOnce  sync.Once
 	closeErr   error
 
@@ -26,7 +25,11 @@ type ptyConn struct {
 	hasExit  atomic.Bool
 }
 
-func startPTYConn(argv []string, dir string, env []string, cols, rows, cellW, cellH int, conptyDLL string) (*ptyConn, error) {
+func startPTYConn(
+	argv []string, dir string, env []string,
+	cols, rows, cellW, cellH int, conptyDLL string,
+	onStarted func(pid int) error,
+) (*ptyConn, error) {
 	path, args, err := resolvePTYCommand(argv)
 	if err != nil {
 		return nil, err
@@ -54,16 +57,14 @@ func startPTYConn(argv []string, dir string, env []string, cols, rows, cellW, ce
 		closed:     make(chan struct{}),
 	}
 	c.exitCode.Store(-1)
+	if onStarted != nil {
+		if err := onStarted(c.Pid()); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+	}
+	go c.watch()
 	return c, nil
-}
-
-// startWatch begins waiting on the PTY child process. Callers invoke this
-// immediately after OS job assignment and process-identity lookup so a
-// fast-exiting child is not reaped before its PID is inspected.
-func (c *ptyConn) startWatch() {
-	c.watchOnce.Do(func() {
-		go c.watch()
-	})
 }
 
 func (c *ptyConn) watch() {

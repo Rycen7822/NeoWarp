@@ -352,16 +352,19 @@ func readPDFLiteralString(src []byte, maxBytes int) (string, int) {
 		buf.WriteByte(ch)
 		i++
 		if buf.Len() >= maxBytes {
-			// Finish any in-progress multi-byte UTF-8 rune (at most 3 continuation bytes)
-			// so decodePDFBytes does not misclassify valid UTF-8 as Latin-1.
-			for cont := 0; cont < 3 && i < len(src) && (src[i]&0xC0) == 0x80; cont++ {
-				buf.WriteByte(src[i])
-				i++
-			}
+			i = appendTrailingUTF8Continuations(&buf, src, i)
 			break
 		}
 	}
 	return decodePDFBytes(buf.Bytes()), i
+}
+
+func appendTrailingUTF8Continuations(buf *bytes.Buffer, src []byte, i int) int {
+	for cont := 0; cont < 3 && i < len(src) && !utf8.RuneStart(src[i]); cont++ {
+		buf.WriteByte(src[i])
+		i++
+	}
+	return i
 }
 
 func readPDFHexString(src []byte, maxHexLen int) (string, int) {

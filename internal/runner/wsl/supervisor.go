@@ -574,7 +574,6 @@ func (e *distroEntry) monitorLoop(ctx context.Context, done chan struct{}, m *mu
 			return
 		}
 		if cause == runner.LossVMStopped {
-			// VM stopped (vmIdleTimeout / wsl --shutdown): stop retrying immediately!
 			e.state = StateVMStopped
 			e.mu.Unlock()
 			e.emitState(StateVMStopped, cause, probeErr)

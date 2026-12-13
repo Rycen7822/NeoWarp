@@ -243,7 +243,7 @@ func (s *SecretSanitizer) Enabled() bool {
 }
 
 // SetCustomPatterns compiles and installs user-defined regex redaction patterns.
-// Invalid expressions are skipped and returned as a combined error.
+// Invalid expressions are skipped; the first compile error is returned.
 func (s *SecretSanitizer) SetCustomPatterns(patterns []string) error {
 	if s == nil {
 		return nil

@@ -34,7 +34,7 @@ type PanelProps struct {
 	OnRowMounted func(VisibleRow)
 }
 
-// Panel renders the Files sidebar panel using kit.PanelHeader (34px) and a
+// Panel renders the Files sidebar panel using kit.PanelHeader and a
 // virtualized MyGo ui.List with semantic icons and zero hardcoded RGB values.
 func Panel(props PanelProps) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)

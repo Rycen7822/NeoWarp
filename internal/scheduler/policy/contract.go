@@ -847,25 +847,27 @@ func hasForcePushArg(args []string) bool {
 			strings.HasPrefix(a, "--force-with-lease=") {
 			return true
 		}
-		// Catch bundled short flags such as -fu, -vf, -uf.
-		if len(a) >= 2 && a[0] == '-' && a[1] != '-' {
-			allAlpha := true
-			hasF := false
-			for i := 1; i < len(a); i++ {
-				if !isASCIIAlpha(a[i]) {
-					allAlpha = false
-					break
-				}
-				if a[i] == 'f' {
-					hasF = true
-				}
-			}
-			if allAlpha && hasF {
-				return true
-			}
+		if hasBundledShortFlag(a, 'f') {
+			return true
 		}
 	}
 	return false
+}
+
+func hasBundledShortFlag(arg string, flag byte) bool {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return false
+	}
+	hasTarget := false
+	for i := 1; i < len(arg); i++ {
+		if !isASCIIAlpha(arg[i]) {
+			return false
+		}
+		if arg[i] == flag {
+			hasTarget = true
+		}
+	}
+	return hasTarget
 }
 
 func pushFlagTakesValue(a string) bool {
@@ -1010,7 +1012,6 @@ func collectPushTargetBranches(op GitOpSpec) ([]string, error) {
 			if strings.TrimSpace(op.Remote) != "" && first == strings.TrimSpace(op.Remote) {
 				startIdx = 1
 			} else if len(positionals) >= 2 {
-				// Bare `git push <remote> <refspec>...`
 				startIdx = 1
 			}
 		}

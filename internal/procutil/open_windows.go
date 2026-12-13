@@ -25,8 +25,6 @@ func executeOpen(_ context.Context, spec OpenSpec) error {
 	if err != nil {
 		return err
 	}
-	// Pass lpParameters = nil so Windows resolves the file association directly
-	// without invoking cmd.exe or interpreting any shell metacharacters.
 	ret, _, callErr := shellExecuteW.Call(
 		0,
 		uintptr(unsafe.Pointer(verbPtr)),

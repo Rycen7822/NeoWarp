@@ -87,7 +87,7 @@ type ShellConfig struct {
 	ConfigStore config.ConfigStore
 	// CrashReporter records sanitized Go panic and native FFI crash diagnostics.
 	CrashReporter diag.Reporter
-	// Budget overrides the global scrollback budget manager (defaults to 4 MiB / 64 MiB).
+	// Budget overrides the global scrollback budget manager (defaults to 4 MiB / 256 MiB LRU).
 	Budget *session.BudgetManager
 	// ShowPromptIndicator toggles the subtle 1px OSC 133 top indicator (nil -> true).
 	ShowPromptIndicator *bool

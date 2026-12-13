@@ -155,7 +155,6 @@ func nativeVEHCallback(ep *winExceptionPointers) uintptr {
 	}
 
 	modBase, modPath := moduleForAddress(rec.ExceptionAddress)
-	// Defense-in-depth: never intercept exceptions inside the main Go image.
 	if modBase != 0 && entry.selfModule != 0 && modBase == entry.selfModule {
 		return excContinueSearch
 	}

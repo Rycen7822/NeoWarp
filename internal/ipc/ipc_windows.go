@@ -322,7 +322,6 @@ func (l *NamedPipeListener) Accept() (net.Conn, error) {
 	err = windows.ConnectNamedPipe(h, &ov)
 	switch {
 	case err == nil, errors.Is(err, windows.ERROR_PIPE_CONNECTED):
-		// Already connected.
 	case errors.Is(err, windows.ERROR_IO_PENDING):
 		ev, werr := windows.WaitForMultipleObjects(
 			[]windows.Handle{connectEv, l.closeEvent}, false, windows.INFINITE,

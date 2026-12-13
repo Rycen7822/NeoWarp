@@ -291,10 +291,6 @@ func (b *WSLBootstrapBuilder) BuildZshInitInput(stagedScriptPath string) (ZshIni
 	}
 
 	prefix := " _neowarp_bootstrap_path='" + escapedPath + "';"
-	// Canonical TTY input includes the trailing CR (\r) in its byte limit.
-	// Using len(prefix)+len(initCmd)+1 > limit (equivalently >= limit) ensures
-	// 4095 payload bytes + CR = 4096 fits on WSL and 4096 payload bytes + CR = 4097
-	// falls back cleanly (and 1023 fits / 1024 falls back on macOS).
 	if len(prefix)+len(initCmd)+1 > limit {
 		return fallbackPayload(FallbackLineLimitExceeded), nil
 	}

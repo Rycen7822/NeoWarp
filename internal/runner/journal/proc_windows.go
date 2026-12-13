@@ -30,8 +30,6 @@ func inspectOSProcess(ctx context.Context, pid int) (runner.ProcessIdentity, boo
 			return runner.ProcessIdentity{}, false, nil
 		}
 		if errors.Is(err, winErrAccessDenied) {
-			// Process exists under another security context; StartTime is
-			// unknown (0) so ProcessIdentity.Same will never match it.
 			return runner.ProcessIdentity{PID: pid, StartTime: 0}, true, nil
 		}
 		return runner.ProcessIdentity{}, false, nil

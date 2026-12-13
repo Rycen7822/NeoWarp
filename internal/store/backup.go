@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -114,7 +113,7 @@ func (s *Store) Backup(ctx context.Context, destPath string) (BackupResult, erro
 		return BackupResult{}, fmt.Errorf("%w: %v", ErrBackupFailed, err)
 	}
 
-	if err := replaceFile(tmpPath, absDest); err != nil {
+	if err := os.Rename(tmpPath, absDest); err != nil {
 		return BackupResult{}, fmt.Errorf("%w: publish backup: %v", ErrBackupFailed, err)
 	}
 
@@ -441,17 +440,6 @@ func fileSHA256(path string) (string, int64, error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
-}
-
-func replaceFile(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	}
-	// On Windows, os.Rename cannot overwrite an existing destination file.
-	if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return os.Rename(src, dst)
 }
 
 func samePathClean(a, b string) bool {

@@ -25,7 +25,6 @@ func inspectOSProcess(ctx context.Context, pid int) (runner.ProcessIdentity, boo
 			return runner.ProcessIdentity{}, false, nil
 		}
 		if errors.Is(err, os.ErrPermission) {
-			// PID exists but unreadable; zero StartTime prevents claiming it.
 			return runner.ProcessIdentity{PID: pid, StartTime: 0}, true, nil
 		}
 		return runner.ProcessIdentity{}, false, err

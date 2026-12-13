@@ -22,11 +22,11 @@ func parseProcStat(data []byte) (state byte, startTime uint64, ok bool) {
 		return 0, 0, false
 	}
 	rest := strings.Fields(string(trimmed[closeParen+1:]))
-	// rest[0] is field 3 (state); field 22 (starttime) is index 22 - 3 = 19.
-	if len(rest) <= 19 || len(rest[0]) == 0 {
+	const procStatStartTimeIdx = 22 - 3
+	if len(rest) <= procStatStartTimeIdx || len(rest[0]) == 0 {
 		return 0, 0, false
 	}
-	st, err := strconv.ParseUint(rest[19], 10, 64)
+	st, err := strconv.ParseUint(rest[procStatStartTimeIdx], 10, 64)
 	if err != nil || st == 0 {
 		return 0, 0, false
 	}

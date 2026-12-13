@@ -50,11 +50,13 @@ type fileScan struct {
 }
 
 var (
-	reSuppression = regexp.MustCompile(`(?i)\b(?:eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|nolint)\b`)
-	reBanner      = regexp.MustCompile(`(?:----+|====+|####+|\*\*\*\*+)`)
-	reSectionTag  = regexp.MustCompile(`§\s*\d`)
-	reLinkOrRef   = regexp.MustCompile(`(?i)(?:https?://|\bRFC\s*\d+|\bADR[\s-]\d+|docs/adr/|#\d+\b)`)
-	reLicense     = regexp.MustCompile(`(?i)(?:SPDX-License-Identifier|Copyright\s|Licensed under)`)
+	reSuppression = regexp.MustCompile(
+		`(?i)(?:\b(?:eslint-disable|nolint|biome-ignore|noinspection)\b|(?:^|[^A-Za-z0-9_])@ts-(?:ignore|expect-error|nocheck)\b)`,
+	)
+	reBanner     = regexp.MustCompile(`(?:----+|====+|####+|\*\*\*\*+)`)
+	reSectionTag = regexp.MustCompile(`§\s*\d`)
+	reLinkOrRef  = regexp.MustCompile(`(?i)(?:https?://|\bRFC\s*\d+|\bADR[\s-]\d+|docs/adr/|#\d+\b)`)
+	reLicense    = regexp.MustCompile(`(?i)(?:SPDX-License-Identifier|Copyright\s|Licensed under)`)
 )
 
 func main() {

@@ -86,8 +86,6 @@ func runDaemonWithOptions(
 	}
 	cfg.DataDir = dataDir
 
-	// Acquire single-instance lock BEFORE opening automation.db so a second
-	// concurrent neowarpd fails fast without contending on SQLite locks.
 	if !cfg.Stdio {
 		lock, err := ipc.AcquireInstanceLock(cfg.DataDir)
 		if err != nil {

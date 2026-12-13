@@ -113,21 +113,23 @@ func newHostSession(
 		if err != nil {
 			return nil, err
 		}
-		pc, err := startPTYConn(opts.Argv, opts.Cwd, opts.Env, cols, rows, cellW, cellH, opts.ConPTYDLL)
+		pc, err := startPTYConn(
+			opts.Argv, opts.Cwd, opts.Env, cols, rows, cellW, cellH, opts.ConPTYDLL,
+			func(pid int) error {
+				if pid <= 0 {
+					return nil
+				}
+				if err := job.AssignProcess(pid); err != nil && procutil.IsProcessAlive(pid) {
+					return err
+				}
+				hs.identity = resolveProcessIdentity(ctx, inspector, pid, hs.startedAt)
+				return nil
+			},
+		)
 		if err != nil {
 			_ = job.Close()
 			return nil, err
 		}
-		pid := pc.Pid()
-		if pid > 0 {
-			if err := job.AssignProcess(pid); err != nil && procutil.IsProcessAlive(pid) {
-				_ = pc.Close()
-				_ = job.Close()
-				return nil, err
-			}
-			hs.identity = resolveProcessIdentity(ctx, inspector, pid, hs.startedAt)
-		}
-		pc.startWatch()
 		hs.ptyConn = pc
 		hs.job = job
 		conn = pc

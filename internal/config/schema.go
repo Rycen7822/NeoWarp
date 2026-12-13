@@ -18,7 +18,7 @@ const (
 	// DefaultLightThemeID is the default light theme identifier for OS sync.
 	DefaultLightThemeID = "light"
 
-	// Default UI and terminal font constants aligned with ui-tokens.json.
+	// Default UI, terminal, window, and workspace constants.
 	DefaultUIFontSize              float32 = 15.0
 	DefaultFontWeight                      = 400
 	DefaultTerminalFontFamily              = "Hack"
@@ -592,7 +592,7 @@ func (s Settings) PreferLowPowerGPUEnabled() bool {
 }
 
 // DefaultSettings returns a fresh v1 Settings value with Campbell theme,
-// independent UI and terminal fonts, English locale, and 0.2.0 layout defaults.
+// independent UI and terminal fonts, English locale, and native layout defaults.
 func DefaultSettings() Settings {
 	termSize := DefaultTerminalFontSizeUnix
 	if runtime.GOOS == "windows" {

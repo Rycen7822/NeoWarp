@@ -21,8 +21,6 @@ func inspectOSProcess(ctx context.Context, pid int) (runner.ProcessIdentity, boo
 	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {
 		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
-			// Process exists under another security context; StartTime is
-			// unknown (0) so ProcessIdentity.Same will never match it.
 			return runner.ProcessIdentity{PID: pid, StartTime: 0}, true, nil
 		}
 		if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT) {

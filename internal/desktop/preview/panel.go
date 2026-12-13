@@ -754,7 +754,7 @@ type PanelProps struct {
 	Title        string
 }
 
-// Panel renders the right-hand file/image preview panel with a 34px
+// Panel renders the right-hand file/image preview panel with a ruler-sized
 // kit.PanelHeader, start-elided path, independent text zoom controls, word-wrap
 // toggle, copy-path action, bounded editor, bounded image canvas, and graceful
 // in-panel error card.

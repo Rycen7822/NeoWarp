@@ -125,11 +125,11 @@ func (p *OSCParser) Feed(chunk []byte, hooks terminal.ShellIntegrationHooks) {
 
 		case oscStatePayload:
 			switch b {
-			case 0x07: // BEL terminator
+			case 0x07:
 				p.dispatch(string(p.buf), hooks)
 				p.buf = p.buf[:0]
 				p.state = oscStateGround
-			case 0x1b: // Potential ST (\x1b\\) or new OSC (\x1b])
+			case 0x1b:
 				p.state = oscStatePayloadESC
 			case 0x18, 0x1a: // CAN / SUB aborts escape sequence
 				p.buf = p.buf[:0]
@@ -145,11 +145,11 @@ func (p *OSCParser) Feed(chunk []byte, hooks terminal.ShellIntegrationHooks) {
 
 		case oscStatePayloadESC:
 			switch b {
-			case '\\': // ST terminator
+			case '\\':
 				p.dispatch(string(p.buf), hooks)
 				p.buf = p.buf[:0]
 				p.state = oscStateGround
-			case ']': // Interrupted by a new OSC introducer
+			case ']':
 				p.buf = p.buf[:0]
 				p.state = oscStatePayload
 			case 0x1b:

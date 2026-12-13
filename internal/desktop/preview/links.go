@@ -478,13 +478,11 @@ func decodeFileURI(raw string) (string, error) {
 		return "", fmt.Errorf("%w: bad percent escape in %q", ErrInvalidLink, raw)
 	}
 	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-		// Preserve WSL UNC host forms such as file://wsl.localhost/Ubuntu/home/me/a.go.
 		if strings.EqualFold(u.Host, "wsl.localhost") || strings.EqualFold(u.Host, "wsl$") {
 			return `\\` + u.Host + strings.ReplaceAll(p, "/", `\`), nil
 		}
 		return "", fmt.Errorf("%w: remote file URI host %q rejected", ErrUnsafeLink, u.Host)
 	}
-	// Strip leading slash before Windows drive letter: /C:/src -> C:/src.
 	if len(p) >= 3 && p[0] == '/' && isASCIILetter(p[1]) && p[2] == ':' {
 		return p[1:], nil
 	}
@@ -542,7 +540,6 @@ func resolveHostAndNativePaths(
 		case workspace.PathWindowsUNC:
 			return "", "", fmt.Errorf("%w: remote UNC share %q rejected on local host", ErrUnsafeLink, rawPath)
 		case workspace.PathWindowsExtendedUNC:
-			// Allow extended local drive paths \\?\C:\... only; reject \\?\UNC\...
 			if len(rawPath) >= 7 && isASCIILetter(rawPath[4]) && rawPath[5] == ':' &&
 				(rawPath[6] == '\\' || rawPath[6] == '/') {
 				hostPath = cleanWindowsDrivePath(rawPath[4:])

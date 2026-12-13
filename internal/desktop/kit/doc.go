@@ -1,5 +1,5 @@
 // Package kit provides NeoWarp's unified native MyGo UI primitives and
-// Windows 11 34px chrome helpers
+// Windows 11 chrome helpers.
 //
 // All colors are sourced exclusively from theme.DerivedPalette and all layout
 // geometry is sourced exclusively from theme.LayoutRuler and config.FontSpec.

@@ -24,6 +24,5 @@ func inspectOSProcess(ctx context.Context, pid int) (runner.ProcessIdentity, boo
 	if err != nil && !errors.Is(err, syscall.EPERM) {
 		return runner.ProcessIdentity{}, false, err
 	}
-	// StartTime unknown on unsupported OS; never matches ProcessIdentity.Same.
 	return runner.ProcessIdentity{PID: pid, StartTime: 0}, true, nil
 }

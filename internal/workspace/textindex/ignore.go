@@ -172,14 +172,7 @@ func isDefaultSkippedDir(name string) bool {
 func isBinaryData(data []byte) bool {
 	sample := data
 	if len(sample) > binarySniffBytes {
-		sample = sample[:binarySniffBytes]
-		// Trim up to 3 trailing bytes in case the slice split a multi-byte UTF-8 rune.
-		for trim := 0; trim < 4 && len(sample) > 0; trim++ {
-			if utf8.Valid(sample) {
-				break
-			}
-			sample = sample[:len(sample)-1]
-		}
+		sample = trimIncompleteUTF8Tail(sample[:binarySniffBytes])
 	}
 	if bytes.IndexByte(sample, 0) >= 0 {
 		return true
@@ -194,4 +187,11 @@ func isBinaryData(data []byte) bool {
 		}
 	}
 	return len(sample) > 0 && controlCount*10 > len(sample)
+}
+
+func trimIncompleteUTF8Tail(sample []byte) []byte {
+	for trim := 0; trim < 3 && len(sample) > 0 && !utf8.Valid(sample); trim++ {
+		sample = sample[:len(sample)-1]
+	}
+	return sample
 }

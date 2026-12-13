@@ -40,7 +40,6 @@ export function parseNvidiaSmiOutput(output: string): {
       ...(cudaMatch?.[1] !== undefined ? { cudaVersion: cudaMatch[1] } : {}),
     };
   }
-  // Also support CSV query form: "550.54.15, 12.4"
   const firstLine = output.trim().split(/\r?\n/)[0]?.trim() ?? "";
   if (firstLine.length > 0 && firstLine.includes(",")) {
     const parts = firstLine.split(",").map((s) => s.trim());

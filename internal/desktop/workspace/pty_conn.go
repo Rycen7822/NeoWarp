@@ -173,8 +173,6 @@ func startForegroundPTY(
 	}
 	if pid := ptyProc.Pid(); pid > 0 {
 		if assignErr := job.AssignProcess(pid); assignErr != nil {
-			// If the process exited immediately before assignment, continue
-			// cleanly; otherwise abort to avoid untracked child trees.
 			select {
 			case <-ptyProc.Exited():
 				_ = job.Close()

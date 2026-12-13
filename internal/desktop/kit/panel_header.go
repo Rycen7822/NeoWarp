@@ -96,7 +96,7 @@ func hasNonSepAfter(runes []rune, idx int) bool {
 	return false
 }
 
-// PanelHeaderProps configures a fixed 34px panel header with a start-elided
+// PanelHeaderProps configures a fixed-height panel header with a start-elided
 // title/path slot and a right-pinned actions/stats slot.
 type PanelHeaderProps struct {
 	Tokens Tokens
@@ -122,7 +122,7 @@ type PanelHeaderProps struct {
 	Label            string
 }
 
-// PanelHeader renders a fixed 34px header aligned with theme.LayoutRuler
+// PanelHeader renders a fixed-height header aligned with theme.LayoutRuler
 // containing a shrinking/start-elided title or file path on the left and a
 // non-shrinking right-pinned actions/stats slot.
 func PanelHeader(props PanelHeaderProps) ui.Element {

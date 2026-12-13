@@ -19,7 +19,7 @@ type HostViewProps struct {
 }
 
 // HostView renders a complete native declarative view container featuring:
-//   - Fixed 34px kit.PanelHeader with view title, kind badge, tabular revision
+//   - Fixed-height kit.PanelHeader with view title, kind badge, tabular revision
 //     counter, and status badge.
 //   - Degraded / TimedOut / Crashed banner with explicit Retry and ForceStop
 //     buttons while preserving the frozen last known valid static snapshot.

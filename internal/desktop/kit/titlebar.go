@@ -35,7 +35,7 @@ type CustomWindowControls struct {
 	RenderClose    func()
 }
 
-// TitleTabBarProps configures the 34px NeoWarp title and tab bar primitive.
+// TitleTabBarProps configures the NeoWarp title and tab bar primitive.
 type TitleTabBarProps struct {
 	Tokens Tokens
 	// Tabs returns the current ordered tab items (may read a ui.Signal).
@@ -79,7 +79,7 @@ type TitleTabBarProps struct {
 	HideTabIndicators bool
 }
 
-// TitleTabBar renders a fixed 34px-ruler top chrome bar containing an optional
+// TitleTabBar renders a LayoutRuler-sized top chrome bar containing an optional
 // leading slot, reactive tab strip, '+' new tab button, window drag region,
 // optional trailing actions, and Win11 caption/MaximizeButton integration.
 func TitleTabBar(props TitleTabBarProps) ui.Element {
