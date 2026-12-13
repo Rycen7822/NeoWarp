@@ -80,7 +80,6 @@ type pluginRecord struct {
 	runtimeVerLease *VersionLease
 	proc            *nodeHostProcess
 	activatingDone  chan struct{}
-	activatingErr   error
 	drainingDone    chan struct{}
 	inFlight        chan struct{}
 }
@@ -94,7 +93,6 @@ type nodeHostProcess struct {
 	tree        *processTree
 	conn        *rpcConn
 	runnerFile  string
-	waitDone    chan error
 	done        chan struct{}
 
 	mu         sync.Mutex
@@ -314,13 +312,11 @@ func (h *Host) Activate(ctx context.Context, pluginID string) (*RuntimeLease, er
 		rec.lastErr = ""
 		doneCh := make(chan struct{})
 		rec.activatingDone = doneCh
-		rec.activatingErr = nil
 		h.mu.Unlock()
 
 		lease, err := h.activateCold(ctx, reg, rec, prevState)
 
 		h.mu.Lock()
-		rec.activatingErr = err
 		rec.activatingDone = nil
 		h.mu.Unlock()
 		close(doneCh)
@@ -445,6 +441,17 @@ func (h *Host) spawnNodeProcessLocked(
 	key string,
 	isShared bool,
 ) (*nodeHostProcess, error) {
+	committed := false
+	var onErr []func()
+	defer func() {
+		if committed {
+			return
+		}
+		for i := len(onErr) - 1; i >= 0; i-- {
+			onErr[i]()
+		}
+	}()
+
 	var args []string
 	var runnerFile string
 	if isShared {
@@ -462,6 +469,7 @@ func (h *Host) spawnNodeProcessLocked(
 			_ = os.Remove(runnerFile)
 			return nil, err
 		}
+		onErr = append(onErr, func() { cleanupRunnerFile(runnerFile) })
 		args = []string{runnerFile}
 	} else {
 		args = []string{reg.EntryPath}
@@ -491,67 +499,57 @@ func (h *Host) spawnNodeProcessLocked(
 
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
-		cleanupRunnerFile(runnerFile)
 		return nil, fmt.Errorf("extensions: stdin pipe: %w", err)
 	}
+	onErr = append(onErr, func() { _ = stdinW.Close() })
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdinR.Close()
-		_ = stdinW.Close()
-		cleanupRunnerFile(runnerFile)
 		return nil, fmt.Errorf("extensions: stdout pipe: %w", err)
 	}
+	onErr = append(onErr, func() { _ = stdoutR.Close() })
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdinR.Close()
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
 		_ = stdoutW.Close()
-		cleanupRunnerFile(runnerFile)
 		return nil, fmt.Errorf("extensions: stderr pipe: %w", err)
 	}
+	onErr = append(onErr, func() { _ = stderrR.Close() })
+
+	childPipesClosed := false
+	closeChildPipes := func() {
+		if childPipesClosed {
+			return
+		}
+		childPipesClosed = true
+		_ = stdinR.Close()
+		_ = stdoutW.Close()
+		_ = stderrW.Close()
+	}
+	onErr = append(onErr, closeChildPipes)
+
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
 
 	tree, err := newProcessTree()
 	if err != nil {
-		_ = stdinR.Close()
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
-		cleanupRunnerFile(runnerFile)
 		return nil, err
 	}
+	onErr = append(onErr, func() { _ = tree.Close() })
 
 	if err := cmd.Start(); err != nil {
-		_ = tree.Close()
-		_ = stdinR.Close()
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
-		cleanupRunnerFile(runnerFile)
 		return nil, fmt.Errorf("extensions: start node (%s): %w", rt.BinaryPath, err)
 	}
-	_ = stdinR.Close()
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
+	closeChildPipes()
 
 	pid := cmd.Process.Pid
 	if err := tree.Attach(pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		_ = tree.Close()
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
-		_ = stderrR.Close()
-		cleanupRunnerFile(runnerFile)
 		return nil, fmt.Errorf("extensions: attach process tree (%d): %w", pid, err)
 	}
+	committed = true
 
 	h.spawnCount.Add(1)
 
@@ -562,7 +560,6 @@ func (h *Host) spawnNodeProcessLocked(
 		pid:        pid,
 		tree:       tree,
 		runnerFile: runnerFile,
-		waitDone:   make(chan error, 1),
 		done:       make(chan struct{}),
 		stderrDone: make(chan struct{}),
 		plugins: map[string]PluginManifest{
@@ -610,19 +607,12 @@ func (h *Host) handshakePlugin(
 		if err := proc.conn.Call(ctx, methodSharedLoad, loadParams, nil); err != nil {
 			return fmt.Errorf("extensions: shared load %s: %w", reg.Manifest.ID, err)
 		}
-		if err := h.callShared(ctx, proc, reg.Manifest.ID, rpcv1.MethodPluginInitialize, initParams, nil); err != nil {
-			return fmt.Errorf("extensions: initialize %s: %w", reg.Manifest.ID, err)
-		}
-		if err := h.callShared(ctx, proc, reg.Manifest.ID, rpcv1.MethodPluginActivate, nil, nil); err != nil {
-			return fmt.Errorf("extensions: activate %s: %w", reg.Manifest.ID, err)
-		}
-		return nil
 	}
 
-	if err := proc.conn.Call(ctx, rpcv1.MethodPluginInitialize, initParams, nil); err != nil {
+	if err := h.callPlugin(ctx, proc, reg.Manifest.ID, rpcv1.MethodPluginInitialize, initParams, nil); err != nil {
 		return fmt.Errorf("extensions: initialize %s: %w", reg.Manifest.ID, err)
 	}
-	if err := proc.conn.Call(ctx, rpcv1.MethodPluginActivate, nil, nil); err != nil {
+	if err := h.callPlugin(ctx, proc, reg.Manifest.ID, rpcv1.MethodPluginActivate, nil, nil); err != nil {
 		return fmt.Errorf("extensions: activate %s: %w", reg.Manifest.ID, err)
 	}
 	return nil
@@ -673,10 +663,7 @@ func (h *Host) Invoke(
 			ErrConcurrentLimitExceeded, pluginID, reg.Manifest.Limits.ConcurrentRequests)
 	}
 
-	if proc.shared {
-		return h.callShared(ctx, proc, pluginID, method, params, outResult)
-	}
-	return proc.conn.Call(ctx, method, params, outResult)
+	return h.callPlugin(ctx, proc, pluginID, method, params, outResult)
 }
 
 // InvokeCommand calls rpcv1.MethodPluginInvokeCommand on an active plugin.
@@ -844,10 +831,7 @@ func (h *Host) sendDeactivate(ctx context.Context, proc *nodeHostProcess, plugin
 	if proc == nil {
 		return nil
 	}
-	if proc.shared {
-		return h.callShared(ctx, proc, pluginID, rpcv1.MethodPluginDeactivate, nil, nil)
-	}
-	return proc.conn.Call(ctx, rpcv1.MethodPluginDeactivate, nil, nil)
+	return h.callPlugin(ctx, proc, pluginID, rpcv1.MethodPluginDeactivate, nil, nil)
 }
 
 func (h *Host) detachPluginFromProcess(ctx context.Context, proc *nodeHostProcess, pluginID string) {
@@ -903,8 +887,6 @@ func (h *Host) watchProcess(proc *nodeHostProcess) {
 	defer close(proc.done)
 
 	waitErr := proc.cmd.Wait()
-	proc.waitDone <- waitErr
-	close(proc.waitDone)
 
 	_ = proc.tree.Kill()
 	<-proc.stderrDone
@@ -1011,7 +993,7 @@ func (h *Host) handleInboundPluginCall(
 	return h.proxy.Dispatch(ctx, manifest, method, params)
 }
 
-func (h *Host) callShared(
+func (h *Host) callPlugin(
 	ctx context.Context,
 	proc *nodeHostProcess,
 	pluginID string,
@@ -1019,6 +1001,9 @@ func (h *Host) callShared(
 	params any,
 	outResult any,
 ) error {
+	if !proc.shared {
+		return proc.conn.Call(ctx, method, params, outResult)
+	}
 	env := map[string]any{
 		"pluginId": pluginID,
 		"method":   method,

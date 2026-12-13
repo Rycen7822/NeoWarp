@@ -140,18 +140,37 @@ func (s *SQLiteSchedulerStore) Close() error {
 	return nil
 }
 
-func (s *SQLiteSchedulerStore) checkWritable() error {
+func (s *SQLiteSchedulerStore) checkReady(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.drained.Load() {
 		return ErrDraining
 	}
 	return nil
 }
 
-func (s *SQLiteSchedulerStore) CreateGoal(ctx context.Context, goal domain.Goal) error {
+func (s *SQLiteSchedulerStore) listNonTerminalTasks(
+	ctx context.Context, errID string,
+) ([]store.TaskRecord, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if err := s.checkWritable(); err != nil {
+	if s.drained.Load() {
+		return nil, nil
+	}
+	recs, err := s.db.ListTasks(ctx, store.TaskFilter{States: nonTerminalTaskStates})
+	if err != nil {
+		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
+			return nil, nil
+		}
+		return nil, mapStoreErr(err, "task", errID)
+	}
+	return recs, nil
+}
+
+func (s *SQLiteSchedulerStore) CreateGoal(ctx context.Context, goal domain.Goal) error {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	if err := s.db.CreateGoal(ctx, goal); err != nil {
@@ -161,11 +180,8 @@ func (s *SQLiteSchedulerStore) CreateGoal(ctx context.Context, goal domain.Goal)
 }
 
 func (s *SQLiteSchedulerStore) GetGoal(ctx context.Context, goalID string) (domain.Goal, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return domain.Goal{}, err
-	}
-	if s.drained.Load() {
-		return domain.Goal{}, ErrDraining
 	}
 	g, err := s.db.GetGoal(ctx, goalID)
 	if err != nil {
@@ -175,11 +191,8 @@ func (s *SQLiteSchedulerStore) GetGoal(ctx context.Context, goalID string) (doma
 }
 
 func (s *SQLiteSchedulerStore) ListGoals(ctx context.Context, workspaceID string) ([]domain.Goal, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return nil, err
-	}
-	if s.drained.Load() {
-		return nil, ErrDraining
 	}
 	goals, err := s.db.ListGoals(ctx, store.GoalFilter{WorkspaceID: workspaceID})
 	if err != nil {
@@ -191,10 +204,7 @@ func (s *SQLiteSchedulerStore) ListGoals(ctx context.Context, workspaceID string
 func (s *SQLiteSchedulerStore) UpdateGoalState(
 	ctx context.Context, goalID string, state domain.GoalState, _ time.Time,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	if !state.Valid() {
@@ -210,10 +220,7 @@ func (s *SQLiteSchedulerStore) UpdateGoalState(
 func (s *SQLiteSchedulerStore) RecordOperation(
 	ctx context.Context, req store.RecordOperationRequest,
 ) (store.Operation, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return store.Operation{}, false, err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return store.Operation{}, false, err
 	}
 	op, created, err := s.db.RecordOperation(ctx, req)
@@ -227,10 +234,7 @@ func (s *SQLiteSchedulerStore) RecordOperation(
 func (s *SQLiteSchedulerStore) UpdateTaskWithFence(
 	ctx context.Context, req store.TaskFenceUpdate,
 ) (store.TaskRecord, error) {
-	if err := ctx.Err(); err != nil {
-		return store.TaskRecord{}, err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return store.TaskRecord{}, err
 	}
 	rec, err := s.db.UpdateTaskWithFence(ctx, req)
@@ -246,10 +250,7 @@ func (s *SQLiteSchedulerStore) UpdateTaskWithFence(
 func (s *SQLiteSchedulerStore) AppendEvent(
 	ctx context.Context, ev store.Event,
 ) (store.Event, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return store.Event{}, false, err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return store.Event{}, false, err
 	}
 
@@ -299,11 +300,8 @@ func (s *SQLiteSchedulerStore) AppendEvent(
 func (s *SQLiteSchedulerStore) ReadEventsSince(
 	ctx context.Context, afterEventID int64, filter store.EventFilter,
 ) ([]store.Event, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return nil, err
-	}
-	if s.drained.Load() {
-		return nil, ErrDraining
 	}
 	events, err := s.db.ReadEventsSince(ctx, afterEventID, filter)
 	if err != nil {
@@ -315,10 +313,7 @@ func (s *SQLiteSchedulerStore) ReadEventsSince(
 func (s *SQLiteSchedulerStore) CreateTask(
 	ctx context.Context, task domain.Task, op *domain.OperationRecord,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	if err := task.Validate(); err != nil {
@@ -347,11 +342,8 @@ func (s *SQLiteSchedulerStore) CreateTask(
 }
 
 func (s *SQLiteSchedulerStore) GetTask(ctx context.Context, taskID string) (domain.Task, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return domain.Task{}, err
-	}
-	if s.drained.Load() {
-		return domain.Task{}, ErrDraining
 	}
 	rec, err := s.db.GetTask(ctx, taskID)
 	if err != nil {
@@ -387,10 +379,7 @@ func (s *SQLiteSchedulerStore) ListTasks(ctx context.Context, filter TaskFilter)
 func (s *SQLiteSchedulerStore) TransitionTask(
 	ctx context.Context, req TransitionRequest,
 ) (domain.Task, error) {
-	if err := ctx.Err(); err != nil {
-		return domain.Task{}, err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return domain.Task{}, err
 	}
 	now := req.Now.UTC()
@@ -478,10 +467,7 @@ func (s *SQLiteSchedulerStore) updateTaskFenced(
 }
 
 func (s *SQLiteSchedulerStore) ClaimTask(ctx context.Context, req ClaimRequest) (ClaimResult, error) {
-	if err := ctx.Err(); err != nil {
-		return ClaimResult{}, err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return ClaimResult{}, err
 	}
 
@@ -525,10 +511,7 @@ func (s *SQLiteSchedulerStore) ClaimTask(ctx context.Context, req ClaimRequest) 
 func (s *SQLiteSchedulerStore) MarkOutboxDispatched(
 	ctx context.Context, outboxID int64, fenceToken uint64, runnerJobID string, now time.Time,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	entry, err := s.db.GetOutbox(ctx, outboxID)
@@ -573,10 +556,7 @@ func (s *SQLiteSchedulerStore) MarkOutboxDispatched(
 func (s *SQLiteSchedulerStore) UpdateOutboxStatus(
 	ctx context.Context, outboxID int64, status OutboxStatus, now time.Time,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	var dispatchedAt *time.Time
@@ -617,10 +597,7 @@ func (s *SQLiteSchedulerStore) ListPendingOutbox(ctx context.Context) ([]OutboxE
 func (s *SQLiteSchedulerStore) CancelTaskPendingOutbox(
 	ctx context.Context, taskID string, now time.Time,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	rows, err := s.db.ListOutbox(ctx, store.OutboxFilter{
@@ -640,11 +617,8 @@ func (s *SQLiteSchedulerStore) CancelTaskPendingOutbox(
 }
 
 func (s *SQLiteSchedulerStore) ListTaskLeases(ctx context.Context, taskID string) ([]Lease, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return nil, err
-	}
-	if s.drained.Load() {
-		return nil, ErrDraining
 	}
 	rows, err := s.db.ListLeases(ctx, store.LeaseFilter{TaskID: taskID})
 	if err != nil {
@@ -665,26 +639,18 @@ func (s *SQLiteSchedulerStore) ListActiveLeases(ctx context.Context) ([]Lease, e
 	if s.drained.Load() {
 		return nil, nil
 	}
-	activeRows, err := s.db.ListLeases(ctx, store.LeaseFilter{State: store.LeaseActive})
-	if err != nil {
-		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-			return nil, nil
+	var out []Lease
+	for _, st := range []store.LeaseState{store.LeaseActive, store.LeaseFrozen} {
+		rows, err := s.db.ListLeases(ctx, store.LeaseFilter{State: st})
+		if err != nil {
+			if errors.Is(err, store.ErrClosed) && s.drained.Load() {
+				return nil, nil
+			}
+			return nil, mapStoreErr(err, "lease", string(st))
 		}
-		return nil, mapStoreErr(err, "lease", "active")
-	}
-	frozenRows, err := s.db.ListLeases(ctx, store.LeaseFilter{State: store.LeaseFrozen})
-	if err != nil {
-		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-			return nil, nil
+		for _, r := range rows {
+			out = append(out, fromStoreLease(r))
 		}
-		return nil, mapStoreErr(err, "lease", "frozen")
-	}
-	out := make([]Lease, 0, len(activeRows)+len(frozenRows))
-	for _, r := range activeRows {
-		out = append(out, fromStoreLease(r))
-	}
-	for _, r := range frozenRows {
-		out = append(out, fromStoreLease(r))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LeaseID < out[j].LeaseID })
 	return out, nil
@@ -693,10 +659,7 @@ func (s *SQLiteSchedulerStore) ListActiveLeases(ctx context.Context) ([]Lease, e
 func (s *SQLiteSchedulerStore) FreezeTaskLeases(
 	ctx context.Context, taskID string, _ time.Time,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	rows, err := s.db.ListLeases(ctx, store.LeaseFilter{
@@ -718,10 +681,7 @@ func (s *SQLiteSchedulerStore) FreezeTaskLeases(
 func (s *SQLiteSchedulerStore) ReleaseTaskLeases(
 	ctx context.Context, taskID string, now time.Time,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.checkWritable(); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
 	ts := now.UTC()
@@ -745,18 +705,9 @@ func (s *SQLiteSchedulerStore) ReleaseTaskLeases(
 }
 
 func (s *SQLiteSchedulerStore) NextWakeup(ctx context.Context) (time.Time, bool, error) {
-	if err := ctx.Err(); err != nil {
+	recs, err := s.listNonTerminalTasks(ctx, "next_wakeup")
+	if err != nil || len(recs) == 0 {
 		return time.Time{}, false, err
-	}
-	if s.drained.Load() {
-		return time.Time{}, false, nil
-	}
-	recs, err := s.db.ListTasks(ctx, store.TaskFilter{States: nonTerminalTaskStates})
-	if err != nil {
-		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-			return time.Time{}, false, nil
-		}
-		return time.Time{}, false, mapStoreErr(err, "task", "next_wakeup")
 	}
 
 	var earliest time.Time
@@ -774,18 +725,9 @@ func (s *SQLiteSchedulerStore) NextWakeup(ctx context.Context) (time.Time, bool,
 }
 
 func (s *SQLiteSchedulerStore) ListDueTasks(ctx context.Context, now time.Time) ([]DueTask, error) {
-	if err := ctx.Err(); err != nil {
+	recs, err := s.listNonTerminalTasks(ctx, "due")
+	if err != nil || len(recs) == 0 {
 		return nil, err
-	}
-	if s.drained.Load() {
-		return nil, nil
-	}
-	recs, err := s.db.ListTasks(ctx, store.TaskFilter{States: nonTerminalTaskStates})
-	if err != nil {
-		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-			return nil, nil
-		}
-		return nil, mapStoreErr(err, "task", "due")
 	}
 
 	ref := now.UTC()

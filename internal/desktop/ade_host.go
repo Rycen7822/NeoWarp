@@ -196,46 +196,19 @@ func (dh *DeclarativeHost) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 	if err := env.Validate(); err != nil {
 		return err
 	}
-	dh.applyMu.Lock()
-	defer dh.applyMu.Unlock()
-
-	var staged *chart.ChartState
-	if env.Kind == viewsv1.KindChart {
-		cs, err := dh.buildStagedChartState(env.ViewID, env.Payload)
-		if err != nil {
-			return err
-		}
-		staged = cs
-		dh.setStagedChart(staged, env.ViewID, env.Revision, env.Payload)
-		defer func() {
-			if staged != nil {
-				dh.clearStagedChart()
-				staged.Close()
+	return dh.applyWithStagedChart(
+		env.Kind, env.ViewID, env.Revision, env.Payload,
+		func(ctrl *declarative.ViewController) error { return ctrl.ApplyEnvelope(env) },
+		func(promoted bool) {
+			dh.mu.Lock()
+			if !promoted {
+				dh.chartViewID = ""
+				dh.chartRevision = 0
 			}
-		}()
-	}
-
-	dh.mu.RLock()
-	ctrl := dh.controller
-	dh.mu.RUnlock()
-	if err := ctrl.ApplyEnvelope(env); err != nil {
-		return err
-	}
-
-	if staged != nil {
-		dh.promoteStagedChart(staged, env.ViewID, env.Revision)
-		staged = nil
-	} else {
-		dh.mu.Lock()
-		dh.chartViewID = ""
-		dh.chartRevision = 0
-		dh.mu.Unlock()
-	}
-
-	dh.mu.Lock()
-	dh.active = true
-	dh.mu.Unlock()
-	return nil
+			dh.active = true
+			dh.mu.Unlock()
+		},
+	)
 }
 
 // ApplyEnvelopeJSON decodes and applies a ViewEnvelope JSON payload.
@@ -251,20 +224,45 @@ func (dh *DeclarativeHost) ApplyEnvelopeJSON(raw []byte) error {
 // only after ViewController accepts the patch, ensuring stale, frozen, or
 // mismatched patches never overwrite the rendered chart.
 func (dh *DeclarativeHost) ApplyPatch(patch viewsv1.ViewPatch) error {
+	return dh.applyWithStagedChart(
+		patch.Kind, patch.ViewID, patch.Revision, patch.Payload,
+		func(ctrl *declarative.ViewController) error { return ctrl.ApplyPatch(patch) },
+		nil,
+	)
+}
+
+func (dh *DeclarativeHost) applyWithStagedChart(
+	kind viewsv1.ViewKind,
+	viewID string,
+	rev uint64,
+	payload []byte,
+	apply func(*declarative.ViewController) error,
+	afterCommit func(promoted bool),
+) error {
 	dh.applyMu.Lock()
 	defer dh.applyMu.Unlock()
 
 	var staged *chart.ChartState
-	if patch.Kind == viewsv1.KindChart {
-		cs, err := dh.buildStagedChartState(patch.ViewID, patch.Payload)
+	if kind == viewsv1.KindChart {
+		cs, err := dh.buildStagedChartState(viewID, payload)
 		if err != nil {
 			return err
 		}
 		staged = cs
-		dh.setStagedChart(staged, patch.ViewID, patch.Revision, patch.Payload)
+		dh.mu.Lock()
+		dh.stagedChart = staged
+		dh.stagedViewID = viewID
+		dh.stagedRevision = rev
+		dh.stagedPayload = append([]byte(nil), payload...)
+		dh.mu.Unlock()
 		defer func() {
 			if staged != nil {
-				dh.clearStagedChart()
+				dh.mu.Lock()
+				dh.stagedChart = nil
+				dh.stagedViewID = ""
+				dh.stagedRevision = 0
+				dh.stagedPayload = nil
+				dh.mu.Unlock()
 				staged.Close()
 			}
 		}()
@@ -273,13 +271,17 @@ func (dh *DeclarativeHost) ApplyPatch(patch viewsv1.ViewPatch) error {
 	dh.mu.RLock()
 	ctrl := dh.controller
 	dh.mu.RUnlock()
-	if err := ctrl.ApplyPatch(patch); err != nil {
+	if err := apply(ctrl); err != nil {
 		return err
 	}
 
-	if staged != nil {
-		dh.promoteStagedChart(staged, patch.ViewID, patch.Revision)
+	promoted := staged != nil
+	if promoted {
+		dh.promoteStagedChart(staged, viewID, rev)
 		staged = nil
+	}
+	if afterCommit != nil {
+		afterCommit(promoted)
 	}
 	return nil
 }
@@ -366,24 +368,6 @@ func (dh *DeclarativeHost) buildStagedChartState(viewID string, payload []byte) 
 		return nil, err
 	}
 	return cs, nil
-}
-
-func (dh *DeclarativeHost) setStagedChart(cs *chart.ChartState, viewID string, rev uint64, payload []byte) {
-	dh.mu.Lock()
-	dh.stagedChart = cs
-	dh.stagedViewID = viewID
-	dh.stagedRevision = rev
-	dh.stagedPayload = append([]byte(nil), payload...)
-	dh.mu.Unlock()
-}
-
-func (dh *DeclarativeHost) clearStagedChart() {
-	dh.mu.Lock()
-	dh.stagedChart = nil
-	dh.stagedViewID = ""
-	dh.stagedRevision = 0
-	dh.stagedPayload = nil
-	dh.mu.Unlock()
 }
 
 func (dh *DeclarativeHost) promoteStagedChart(cs *chart.ChartState, viewID string, rev uint64) {

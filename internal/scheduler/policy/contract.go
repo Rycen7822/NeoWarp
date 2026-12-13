@@ -194,7 +194,7 @@ func (g ApprovalGrant) Validate() error {
 		return ErrInvalidGrant
 	}
 	if g.IssuedAt.IsZero() || !g.ExpiresAt.After(g.IssuedAt) || g.UsedCount < 0 ||
-		math.IsNaN(g.MaxCostUSDBudget) || math.IsInf(g.MaxCostUSDBudget, 0) || g.MaxCostUSDBudget < 0 {
+		isInvalidCost(g.MaxCostUSDBudget) {
 		return ErrInvalidGrant
 	}
 	if g.GrantedLevel == LevelL3 && !g.SingleUse {
@@ -376,35 +376,8 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 		addReason(InvalidateGrantActionNotAllowed)
 	}
 
-	if err := ValidateWorktreePath(grant.WorktreeRoot, req.WorktreeRoot); err != nil {
+	if anyPathEscapesWorktree(grant.WorktreeRoot, req) {
 		addReason(InvalidatePathEscapesWorktree)
-	}
-	for _, p := range req.TargetPaths {
-		if err := ValidateWorktreePath(grant.WorktreeRoot, p); err != nil {
-			addReason(InvalidatePathEscapesWorktree)
-		}
-	}
-	for _, p := range req.RealTargetPaths {
-		if err := ValidateWorktreePath(grant.WorktreeRoot, p); err != nil {
-			addReason(InvalidatePathEscapesWorktree)
-		}
-	}
-	if req.GitOp != nil {
-		if req.GitOp.WorktreeRoot != "" {
-			if err := ValidateWorktreePath(grant.WorktreeRoot, req.GitOp.WorktreeRoot); err != nil {
-				addReason(InvalidatePathEscapesWorktree)
-			}
-		}
-		for _, p := range req.GitOp.TargetPaths {
-			if err := ValidateWorktreePath(grant.WorktreeRoot, p); err != nil {
-				addReason(InvalidatePathEscapesWorktree)
-			}
-		}
-		for _, p := range req.GitOp.RealTargetPaths {
-			if err := ValidateWorktreePath(grant.WorktreeRoot, p); err != nil {
-				addReason(InvalidatePathEscapesWorktree)
-			}
-		}
 	}
 
 	nonFiniteOrNegativeCost := isInvalidCost(req.CumulativeCostUSD) ||
@@ -442,65 +415,33 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		}, nil
 	}
 
-	if err := ValidateWorktreePath(req.WorktreeRoot, "."); err != nil {
+	denyGuard := func(code string, guardErr error) (PolicyDecision, error) {
+		var inv []InvalidationReason
+		if errors.Is(guardErr, ErrPathEscapesWorktree) {
+			inv = []InvalidationReason{InvalidatePathEscapesWorktree}
+		}
 		return PolicyDecision{
 			Outcome:             DecisionDeny,
 			RequiredLevel:       reqLevel,
-			ReasonCode:          "worktree_path_guard",
-			Reason:              err.Error(),
-			InvalidationReasons: []InvalidationReason{InvalidatePathEscapesWorktree},
+			ReasonCode:          code,
+			Reason:              guardErr.Error(),
+			InvalidationReasons: inv,
 			DecidedAt:           now,
 		}, nil
 	}
 
-	isWriteAction := reqLevel != LevelL0
-	for _, p := range append(append([]string(nil), req.TargetPaths...), req.RealTargetPaths...) {
-		var pathErr error
-		if isWriteAction {
-			pathErr = ValidateProtectedGitPath(req.WorktreeRoot, p)
-		} else {
-			pathErr = ValidateWorktreePath(req.WorktreeRoot, p)
-		}
-		if pathErr != nil {
-			var inv []InvalidationReason
-			if errors.Is(pathErr, ErrPathEscapesWorktree) {
-				inv = []InvalidationReason{InvalidatePathEscapesWorktree}
-			}
-			return PolicyDecision{
-				Outcome:             DecisionDeny,
-				RequiredLevel:       reqLevel,
-				ReasonCode:          "worktree_path_guard",
-				Reason:              pathErr.Error(),
-				InvalidationReasons: inv,
-				DecidedAt:           now,
-			}, nil
-		}
+	if err := ValidateWorktreePath(req.WorktreeRoot, "."); err != nil {
+		return denyGuard("worktree_path_guard", err)
 	}
-
+	if err := validateTargetPaths(req.WorktreeRoot, reqLevel != LevelL0, req.TargetPaths, req.RealTargetPaths); err != nil {
+		return denyGuard("worktree_path_guard", err)
+	}
 	if req.GitOp != nil {
 		if err := ValidateWorktreePath(req.WorktreeRoot, req.GitOp.WorktreeRoot); err != nil {
-			return PolicyDecision{
-				Outcome:             DecisionDeny,
-				RequiredLevel:       reqLevel,
-				ReasonCode:          "git_worktree_guard",
-				Reason:              err.Error(),
-				InvalidationReasons: []InvalidationReason{InvalidatePathEscapesWorktree},
-				DecidedAt:           now,
-			}, nil
+			return denyGuard("git_worktree_guard", err)
 		}
-		if guardErr := ValidateGitOp(cfg.GitGuard, *req.GitOp); guardErr != nil {
-			var inv []InvalidationReason
-			if errors.Is(guardErr, ErrPathEscapesWorktree) {
-				inv = []InvalidationReason{InvalidatePathEscapesWorktree}
-			}
-			return PolicyDecision{
-				Outcome:             DecisionDeny,
-				RequiredLevel:       reqLevel,
-				ReasonCode:          "git_worktree_guard",
-				Reason:              guardErr.Error(),
-				InvalidationReasons: inv,
-				DecidedAt:           now,
-			}, nil
+		if err := ValidateGitOp(cfg.GitGuard, *req.GitOp); err != nil {
+			return denyGuard("git_worktree_guard", err)
 		}
 	}
 
@@ -603,17 +544,8 @@ func ValidateGitOp(cfg GitWorktreeGuardConfig, op GitOpSpec) error {
 		return err
 	}
 
-	isWriteOp := op.Kind != GitOpRead
-	for _, p := range append(append([]string(nil), op.TargetPaths...), op.RealTargetPaths...) {
-		if isWriteOp {
-			if err := ValidateProtectedGitPath(op.WorktreeRoot, p); err != nil {
-				return err
-			}
-		} else {
-			if err := ValidateWorktreePath(op.WorktreeRoot, p); err != nil {
-				return err
-			}
-		}
+	if err := validateTargetPaths(op.WorktreeRoot, op.Kind != GitOpRead, op.TargetPaths, op.RealTargetPaths); err != nil {
+		return err
 	}
 
 	if op.Force || op.ForceWithLease || hasForceRefspec(op.Refspecs) ||
@@ -662,6 +594,54 @@ func ValidateGitOp(cfg GitWorktreeGuardConfig, op GitOpSpec) error {
 	return nil
 }
 
+func anyPathEscapesWorktree(root string, req ActionRequest) bool {
+	if ValidateWorktreePath(root, req.WorktreeRoot) != nil {
+		return true
+	}
+	for _, p := range req.TargetPaths {
+		if ValidateWorktreePath(root, p) != nil {
+			return true
+		}
+	}
+	for _, p := range req.RealTargetPaths {
+		if ValidateWorktreePath(root, p) != nil {
+			return true
+		}
+	}
+	if req.GitOp == nil {
+		return false
+	}
+	if req.GitOp.WorktreeRoot != "" && ValidateWorktreePath(root, req.GitOp.WorktreeRoot) != nil {
+		return true
+	}
+	for _, p := range req.GitOp.TargetPaths {
+		if ValidateWorktreePath(root, p) != nil {
+			return true
+		}
+	}
+	for _, p := range req.GitOp.RealTargetPaths {
+		if ValidateWorktreePath(root, p) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func validateTargetPaths(root string, isWrite bool, targetPaths, realTargetPaths []string) error {
+	check := ValidateWorktreePath
+	if isWrite {
+		check = ValidateProtectedGitPath
+	}
+	for _, list := range [][]string{targetPaths, realTargetPaths} {
+		for _, p := range list {
+			if err := check(root, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func containsAction(list []ActionKind, target ActionKind) bool {
 	for _, a := range list {
 		if a == target {
@@ -676,7 +656,7 @@ func resolveRelativeWithinWorktree(worktreeRoot, targetPath string) ([]string, e
 	if err != nil || !rootAbs {
 		return nil, ErrPathEscapesWorktree
 	}
-	cleanedRoot, rootEscaped := cleanSegments(rootSegs, 0)
+	cleanedRoot, rootEscaped := cleanSegments(rootSegs)
 	if rootEscaped {
 		return nil, ErrPathEscapesWorktree
 	}
@@ -690,7 +670,7 @@ func resolveRelativeWithinWorktree(worktreeRoot, targetPath string) ([]string, e
 
 	caseInsensitive := rootVol != "/"
 	if !targetAbs {
-		cleanedRel, escaped := cleanSegments(targetSegs, 0)
+		cleanedRel, escaped := cleanSegments(targetSegs)
 		if escaped {
 			return nil, ErrPathEscapesWorktree
 		}
@@ -700,7 +680,7 @@ func resolveRelativeWithinWorktree(worktreeRoot, targetPath string) ([]string, e
 	if rootVol != targetVol {
 		return nil, ErrPathEscapesWorktree
 	}
-	cleanedTarget, escaped := cleanSegments(targetSegs, 0)
+	cleanedTarget, escaped := cleanSegments(targetSegs)
 	if escaped || len(cleanedTarget) < len(cleanedRoot) {
 		return nil, ErrPathEscapesWorktree
 	}
@@ -731,7 +711,7 @@ func parseCrossPlatformPath(raw string) (volume string, segs []string, isAbs boo
 		}
 		volume = "//" + strings.ToLower(parts[0]) + "/" + strings.ToLower(parts[1])
 		isAbs = true
-		segs = filterNonEmpty(parts[2:])
+		segs = parts[2:]
 	case len(slash) >= 2 && isASCIIAlpha(slash[0]) && slash[1] == ':':
 		// Reject drive-relative paths like "C:foo" which depend on hidden process cwd.
 		if len(slash) == 2 || slash[2] != '/' {
@@ -739,13 +719,13 @@ func parseCrossPlatformPath(raw string) (volume string, segs []string, isAbs boo
 		}
 		volume = strings.ToLower(slash[:2])
 		isAbs = true
-		segs = filterNonEmpty(strings.Split(slash[3:], "/"))
+		segs = strings.Split(slash[3:], "/")
 	case strings.HasPrefix(slash, "/"):
 		volume = "/"
 		isAbs = true
-		segs = filterNonEmpty(strings.Split(slash[1:], "/"))
+		segs = strings.Split(slash[1:], "/")
 	default:
-		segs = filterNonEmpty(strings.Split(slash, "/"))
+		segs = strings.Split(slash, "/")
 	}
 
 	for _, s := range segs {
@@ -757,14 +737,14 @@ func parseCrossPlatformPath(raw string) (volume string, segs []string, isAbs boo
 	return volume, segs, isAbs, nil
 }
 
-func cleanSegments(segs []string, minDepth int) ([]string, bool) {
+func cleanSegments(segs []string) ([]string, bool) {
 	out := make([]string, 0, len(segs))
 	for _, s := range segs {
 		switch s {
 		case "", ".":
 			continue
 		case "..":
-			if len(out) <= minDepth {
+			if len(out) == 0 {
 				return nil, true
 			}
 			out = out[:len(out)-1]
@@ -773,16 +753,6 @@ func cleanSegments(segs []string, minDepth int) ([]string, bool) {
 		}
 	}
 	return out, false
-}
-
-func filterNonEmpty(parts []string) []string {
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func isASCIIAlpha(b byte) bool {

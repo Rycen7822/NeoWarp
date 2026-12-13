@@ -139,7 +139,7 @@ func Import020(sourcePath, dataDir string, opts ImportOptions) (ImportResult, er
 	}
 
 	sourceCopyPath := filepath.Join(absDest, SourceCopyFileName)
-	if err := atomicWriteFile(sourceCopyPath, raw, 0o600); err != nil {
+	if err := pathguard.WriteFileAtomic(sourceCopyPath, raw, 0o600); err != nil {
 		return ImportResult{}, fmt.Errorf("sessions: copy source snapshot: %w", err)
 	}
 
@@ -148,12 +148,7 @@ func Import020(sourcePath, dataDir string, opts ImportOptions) (ImportResult, er
 		ShowHistory:   opts.ShowHistory,
 		Catalog:       catalog,
 	}
-	catBytes, err := json.MarshalIndent(catFile, "", "  ")
-	if err != nil {
-		return ImportResult{}, fmt.Errorf("sessions: encode catalog: %w", err)
-	}
-	catBytes = append(catBytes, '\n')
-	if err := atomicWriteFile(catalogPath, catBytes, 0o600); err != nil {
+	if err := writeJSONAtomic(catalogPath, catFile); err != nil {
 		return ImportResult{}, fmt.Errorf("sessions: write catalog: %w", err)
 	}
 
@@ -168,12 +163,7 @@ func Import020(sourcePath, dataDir string, opts ImportOptions) (ImportResult, er
 		SessionCount:   sessionCount,
 		IDMapping:      idMap,
 	}
-	stateBytes, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return ImportResult{}, fmt.Errorf("sessions: encode import state: %w", err)
-	}
-	stateBytes = append(stateBytes, '\n')
-	if err := atomicWriteFile(statePath, stateBytes, 0o600); err != nil {
+	if err := writeJSONAtomic(statePath, state); err != nil {
 		return ImportResult{}, fmt.Errorf("sessions: write import state: %w", err)
 	}
 
@@ -637,12 +627,7 @@ func (s *Store) Save(file CatalogFile) error {
 	if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return atomicWriteFile(filepath.Join(s.dataDir, CatalogFileName), data, 0o600)
+	return writeJSONAtomic(filepath.Join(s.dataDir, CatalogFileName), file)
 }
 
 // ImportState reads import_state.json if present.
@@ -760,8 +745,13 @@ func readCatalogFile(path string) (CatalogFile, error) {
 	return doc, nil
 }
 
-func atomicWriteFile(dest string, data []byte, perm os.FileMode) error {
-	return pathguard.WriteFileAtomic(dest, data, perm)
+func writeJSONAtomic(dest string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return pathguard.WriteFileAtomic(dest, data, 0o600)
 }
 
 func ensureEOF(dec *json.Decoder) error {

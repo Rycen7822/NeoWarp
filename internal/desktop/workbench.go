@@ -198,7 +198,6 @@ func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
 	}
 	revState := sh.wb.reviewState
 	gitSvc := sh.wb.gitService
-	tbState := sh.wb.toolbeltState
 	comp := revState.ComparisonMode()
 	baseRef := revState.BaseRef()
 	go func() {
@@ -210,25 +209,37 @@ func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
 			if !revState.ApplyWorktreeSnapshot(snap) {
 				return
 			}
-			tbState.SetGitStatus(revState.RepoStatus())
-			if sh.workspace != nil {
-				targetPane := paneID
-				if targetPane == "" {
-					targetPane = sh.workspace.ActivePaneID()
-				}
-				branch, filesCount, added, deleted := sh.gitDiffSummary()
-				sh.workspace.SetPaneGitInfo(targetPane, deskws.PaneGitInfo{
-					Branch:  branch,
-					Files:   filesCount,
-					Added:   added,
-					Deleted: deleted,
-				})
-			}
-			if sh.gitDiffRev != nil {
-				sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
-			}
+			sh.syncGitStatusUI(paneID)
 		})
 	}()
+}
+
+func (sh *Shell) syncGitStatusUI(paneID string) {
+	sh.wb.toolbeltState.SetGitStatus(sh.wb.reviewState.RepoStatus())
+	if sh.workspace != nil {
+		if paneID == "" {
+			paneID = sh.workspace.ActivePaneID()
+		}
+		if paneID != "" {
+			branch, filesCount, added, deleted := sh.gitDiffSummary()
+			sh.workspace.SetPaneGitInfo(paneID, deskws.PaneGitInfo{
+				Branch:  branch,
+				Files:   filesCount,
+				Added:   added,
+				Deleted: deleted,
+			})
+		}
+	}
+	if sh.gitDiffRev != nil {
+		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
+	}
+}
+
+func (sh *Shell) openInspectorPane(pane InspectorPane) {
+	sh.inspector.Set(pane)
+	if sh.mode.Peek() != ModeSplit {
+		sh.mode.Set(ModeSplit)
+	}
 }
 
 func (sh *Shell) closeWorkbench() {
@@ -338,10 +349,7 @@ func (sh *Shell) ToggleGitReview() {
 		sh.postUI(sh.focusActiveTerminal)
 		return
 	}
-	sh.inspector.Set(PaneReview)
-	if sh.mode.Peek() != ModeSplit {
-		sh.mode.Set(ModeSplit)
-	}
+	sh.openInspectorPane(PaneReview)
 	root := strings.TrimSpace(sh.wb.reviewState.RepoRoot())
 	if root == "" {
 		root = strings.TrimSpace(sh.activeCWD.Peek())
@@ -405,10 +413,7 @@ func (sh *Shell) OpenResearchWorkbench() *research.WorkbenchState {
 		return nil
 	}
 	rwb := sh.wb.ade.OpenResearchWorkbench()
-	sh.inspector.Set(PaneResearch)
-	if sh.mode.Peek() != ModeSplit {
-		sh.mode.Set(ModeSplit)
-	}
+	sh.openInspectorPane(PaneResearch)
 	return rwb
 }
 
@@ -418,10 +423,7 @@ func (sh *Shell) OpenDeclarativePane() *DeclarativeHost {
 		return nil
 	}
 	dh := sh.wb.ade.DeclarativeHost()
-	sh.inspector.Set(PaneDeclarative)
-	if sh.mode.Peek() != ModeSplit {
-		sh.mode.Set(ModeSplit)
-	}
+	sh.openInspectorPane(PaneDeclarative)
 	return dh
 }
 
@@ -431,10 +433,7 @@ func (sh *Shell) OpenApprovalsPane() {
 		return
 	}
 	_ = sh.wb.ade.SyncApprovals()
-	sh.inspector.Set(PaneApprovals)
-	if sh.mode.Peek() != ModeSplit {
-		sh.mode.Set(ModeSplit)
-	}
+	sh.openInspectorPane(PaneApprovals)
 }
 
 // SetWorkspaceRoot updates the workspace root for Files tree, Git Review, and
@@ -472,10 +471,7 @@ func (sh *Shell) OpenPreviewPath(ctx context.Context, rawPath, baseDir string) e
 	if err := sh.wb.previewState.OpenLink(ctx, link); err != nil {
 		return err
 	}
-	sh.inspector.Set(PanePreview)
-	if sh.mode.Peek() != ModeSplit {
-		sh.mode.Set(ModeSplit)
-	}
+	sh.openInspectorPane(PanePreview)
 	return nil
 }
 
@@ -495,10 +491,7 @@ func (sh *Shell) HandleTerminalLink(
 		if openErr := sh.wb.previewState.OpenLink(ctx, target); openErr != nil {
 			return openErr
 		}
-		sh.inspector.Set(PanePreview)
-		if sh.mode.Peek() != ModeSplit {
-			sh.mode.Set(ModeSplit)
-		}
+		sh.openInspectorPane(PanePreview)
 		return nil
 	}
 	opts := []preview.ClickOption{
@@ -515,21 +508,7 @@ func (sh *Shell) HandleTerminalLink(
 // synchronizes the compact Git status badge on the titlebar and Warp prompt chips.
 func (sh *Shell) RefreshGitReview(ctx context.Context) error {
 	err := sh.wb.reviewState.LoadWorktree(ctx, sh.wb.gitService)
-	sh.wb.toolbeltState.SetGitStatus(sh.wb.reviewState.RepoStatus())
-	if sh.workspace != nil {
-		if paneID := sh.workspace.ActivePaneID(); paneID != "" {
-			branch, filesCount, added, deleted := sh.gitDiffSummary()
-			sh.workspace.SetPaneGitInfo(paneID, deskws.PaneGitInfo{
-				Branch:  branch,
-				Files:   filesCount,
-				Added:   added,
-				Deleted: deleted,
-			})
-		}
-	}
-	if sh.gitDiffRev != nil {
-		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
-	}
+	sh.syncGitStatusUI("")
 	return err
 }
 
@@ -723,10 +702,7 @@ func (sh *Shell) renderToolbelt(tokens kit.Tokens) {
 			}
 		},
 		OnOpenGitReview: func() {
-			sh.inspector.Set(PaneReview)
-			if sh.mode.Peek() != ModeSplit {
-				sh.mode.Set(ModeSplit)
-			}
+			sh.openInspectorPane(PaneReview)
 		},
 		OnFocusTerminal: func() {
 			sh.focusActiveTerminal()

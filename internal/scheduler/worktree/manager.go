@@ -343,11 +343,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 			return nil, err
 		}
 	}
-	if err := policy.ValidateGitOp(m.cfg.Guard, policy.GitOpSpec{
-		Kind:         policy.GitOpCreateBranch,
-		WorktreeRoot: m.repoRoot,
-		TargetBranch: branch,
-	}); err != nil {
+	if err := validateBranchGitOp(m.cfg.Guard, m.repoRoot, policy.GitOpCreateBranch, branch); err != nil {
 		return nil, err
 	}
 
@@ -369,6 +365,12 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 	if err != nil {
 		return nil, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			lease.Release()
+		}
+	}()
 
 	wtID := newShortID()
 	dirName := strings.TrimSpace(req.DirName)
@@ -384,23 +386,19 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 		var sErr error
 		dirName, sErr = sanitizeSegment(dirName)
 		if sErr != nil {
-			lease.Release()
 			return nil, fmt.Errorf("%w: dir name %q: %v", ErrInvalidWorktreeRequest, req.DirName, sErr)
 		}
 	}
 
 	wtPath := filepath.Join(m.baseDir, dirName)
 	if err := policy.ValidateProtectedGitPath(m.baseDir, wtPath); err != nil {
-		lease.Release()
 		return nil, err
 	}
 	if _, statErr := os.Stat(wtPath); statErr == nil {
-		lease.Release()
 		return nil, fmt.Errorf("%w: %s", ErrWorktreeExists, wtPath)
 	}
 
 	if _, err := runGitRaw(ctx, m.repoRoot, "worktree", "add", "-b", branch, wtPath, baseRef); err != nil {
-		lease.Release()
 		return nil, fmt.Errorf("worktree: git worktree add failed: %w", err)
 	}
 
@@ -411,7 +409,6 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 	if err := policy.ValidateWorktreePath(m.baseDir, realWtPath); err != nil {
 		_, _ = runGitRaw(ctx, m.repoRoot, "worktree", "remove", "--force", realWtPath)
 		_ = os.RemoveAll(realWtPath)
-		lease.Release()
 		return nil, err
 	}
 
@@ -430,6 +427,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 		info:  wt,
 		lease: lease,
 	}
+	committed = true
 	m.mu.Unlock()
 
 	out := wt
@@ -500,11 +498,7 @@ func (m *Manager) Remove(ctx context.Context, idOrPath string, deleteBranch bool
 	_, _ = runGitRaw(ctx, m.repoRoot, "worktree", "prune")
 
 	if deleteBranch && ent.info.Branch != "" {
-		if err := policy.ValidateGitOp(m.cfg.Guard, policy.GitOpSpec{
-			Kind:         policy.GitOpDeleteBranch,
-			WorktreeRoot: m.repoRoot,
-			TargetBranch: ent.info.Branch,
-		}); err != nil {
+		if err := validateBranchGitOp(m.cfg.Guard, m.repoRoot, policy.GitOpDeleteBranch, ent.info.Branch); err != nil {
 			return err
 		}
 		if _, err := runGitRaw(ctx, m.repoRoot, "branch", "-D", ent.info.Branch); err != nil {
@@ -848,11 +842,7 @@ func enforceSubcommandGuard(
 	case "merge":
 		op.Kind = policy.GitOpMerge
 		for _, target := range extractMergeTargets(rest) {
-			if err := policy.ValidateGitOp(guard, policy.GitOpSpec{
-				Kind:         policy.GitOpMerge,
-				WorktreeRoot: worktreeRoot,
-				TargetBranch: target,
-			}); err != nil {
+			if err := validateBranchGitOp(guard, worktreeRoot, policy.GitOpMerge, target); err != nil {
 				return err
 			}
 		}
@@ -960,11 +950,7 @@ func validateBranchSubcommand(
 			return policy.ErrInvalidBranchName
 		}
 		for _, br := range positionals {
-			if err := policy.ValidateGitOp(guard, policy.GitOpSpec{
-				Kind:         policy.GitOpDeleteBranch,
-				WorktreeRoot: worktreeRoot,
-				TargetBranch: br,
-			}); err != nil {
+			if err := validateBranchGitOp(guard, worktreeRoot, policy.GitOpDeleteBranch, br); err != nil {
 				return err
 			}
 		}
@@ -976,85 +962,60 @@ func validateBranchSubcommand(
 			return policy.ErrInvalidBranchName
 		}
 		if len(positionals) >= 2 {
-			if err := policy.ValidateGitOp(guard, policy.GitOpSpec{
-				Kind:         policy.GitOpDeleteBranch,
-				WorktreeRoot: worktreeRoot,
-				TargetBranch: positionals[0],
-			}); err != nil {
+			if err := validateBranchGitOp(guard, worktreeRoot, policy.GitOpDeleteBranch, positionals[0]); err != nil {
 				return err
 			}
 		}
-		dest := positionals[len(positionals)-1]
-		return policy.ValidateGitOp(guard, policy.GitOpSpec{
-			Kind:         policy.GitOpCreateBranch,
-			WorktreeRoot: worktreeRoot,
-			TargetBranch: dest,
-		})
+		return validateBranchGitOp(guard, worktreeRoot, policy.GitOpCreateBranch, positionals[len(positionals)-1])
 	}
 	if !isListOrQuery && len(positionals) > 0 {
 		op.Kind = policy.GitOpCreateBranch
-		return policy.ValidateGitOp(guard, policy.GitOpSpec{
-			Kind:         policy.GitOpCreateBranch,
-			WorktreeRoot: worktreeRoot,
-			TargetBranch: positionals[0],
-		})
+		return validateBranchGitOp(guard, worktreeRoot, policy.GitOpCreateBranch, positionals[0])
 	}
 	return nil
+}
+
+func validateBranchGitOp(
+	guard policy.GitWorktreeGuardConfig, worktreeRoot string, kind policy.GitOpKind, branch string,
+) error {
+	return policy.ValidateGitOp(guard, policy.GitOpSpec{
+		Kind:         kind,
+		WorktreeRoot: worktreeRoot,
+		TargetBranch: branch,
+	})
 }
 
 func validateCheckoutSwitchSubcommand(
 	guard policy.GitWorktreeGuardConfig, worktreeRoot string, op *policy.GitOpSpec, args []string,
 ) error {
 	var created []string
-	var isForceCreate bool
 	for i := 0; i < len(args); i++ {
 		a := strings.TrimSpace(args[i])
 		if a == "--" {
 			break
 		}
 		switch {
-		case a == "-B" || a == "-C":
-			isForceCreate = true
+		case a == "-B" || a == "-C" || a == "--force-create" ||
+			strings.HasPrefix(a, "-B") || strings.HasPrefix(a, "-C") ||
+			strings.HasPrefix(a, "--force-create="):
+			return policy.ErrForcePushBlocked
+		case a == "-b" || a == "-c" || a == "--create" || a == "--orphan":
 			if i+1 < len(args) {
 				created = append(created, args[i+1])
 				i++
 			}
-		case a == "-b" || a == "-c" || a == "--create" || a == "--force-create" || a == "--orphan":
-			if a == "--force-create" {
-				isForceCreate = true
-			}
-			if i+1 < len(args) {
-				created = append(created, args[i+1])
-				i++
-			}
-		case strings.HasPrefix(a, "-B") && len(a) > 2:
-			isForceCreate = true
-			created = append(created, a[2:])
-		case strings.HasPrefix(a, "-C") && len(a) > 2:
-			isForceCreate = true
-			created = append(created, a[2:])
 		case (strings.HasPrefix(a, "-b") || strings.HasPrefix(a, "-c")) && len(a) > 2:
 			created = append(created, a[2:])
 		case strings.HasPrefix(a, "--create="):
 			created = append(created, strings.TrimPrefix(a, "--create="))
-		case strings.HasPrefix(a, "--force-create="):
-			isForceCreate = true
-			created = append(created, strings.TrimPrefix(a, "--force-create="))
 		case strings.HasPrefix(a, "--orphan="):
 			created = append(created, strings.TrimPrefix(a, "--orphan="))
 		}
 	}
-	if isForceCreate {
-		return policy.ErrForcePushBlocked
-	}
 	if len(created) > 0 {
 		op.Kind = policy.GitOpCreateBranch
 		for _, br := range created {
-			if err := policy.ValidateGitOp(guard, policy.GitOpSpec{
-				Kind:         policy.GitOpCreateBranch,
-				WorktreeRoot: worktreeRoot,
-				TargetBranch: br,
-			}); err != nil {
+			if err := validateBranchGitOp(guard, worktreeRoot, policy.GitOpCreateBranch, br); err != nil {
 				return err
 			}
 		}

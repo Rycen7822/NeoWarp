@@ -56,6 +56,30 @@ func IsValidEnvVarName(name string) bool {
 	return true
 }
 
+func resolveAgentInvocation(argv []string) (int, domain.Provider, bool) {
+	idx, ok := AgentIndex(argv)
+	if !ok {
+		return -1, "", false
+	}
+	prov, ok := providerFromExecutable(argv[idx])
+	if !ok {
+		return -1, "", false
+	}
+	for _, arg := range argv[idx+1:] {
+		switch arg {
+		case "--help", "-h", "--version", "-V":
+			return -1, "", false
+		}
+	}
+	if prov == domain.ProviderPi && idx+1 < len(argv) {
+		switch argv[idx+1] {
+		case "install", "uninstall", "remove", "update", "list":
+			return -1, "", false
+		}
+	}
+	return idx, prov, true
+}
+
 // ParseCommand recognizes a literal external CLI agent launch without evaluating
 // arbitrary shell expressions. Help/version probes and Pi package management
 // subcommands are intentionally ignored.
@@ -64,25 +88,9 @@ func ParseCommand(command string, shell domain.ShellKind) (*ParsedCommand, bool)
 	if !ok {
 		return nil, false
 	}
-	idx, ok := AgentIndex(argv)
+	idx, prov, ok := resolveAgentInvocation(argv)
 	if !ok {
 		return nil, false
-	}
-	prov, ok := providerFromExecutable(argv[idx])
-	if !ok {
-		return nil, false
-	}
-	for _, arg := range argv[idx+1:] {
-		switch arg {
-		case "--help", "-h", "--version", "-V":
-			return nil, false
-		}
-	}
-	if prov == domain.ProviderPi && idx+1 < len(argv) {
-		switch argv[idx+1] {
-		case "install", "uninstall", "remove", "update", "list":
-			return nil, false
-		}
 	}
 	ident := explicitIdentity(prov, argv[idx:])
 	resuming := false
@@ -263,13 +271,9 @@ func BuildResumeCommand(session domain.Session) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%w: shell expression cannot be rewritten safely", ErrUnsupportedResume)
 	}
-	parsed, ok := ParseCommand(session.Command, session.Shell.Kind)
-	if !ok || parsed.Provider != session.Provider {
+	idx, prov, ok := resolveAgentInvocation(argv)
+	if !ok || prov != session.Provider {
 		return "", fmt.Errorf("%w: startup CLI does not match provider %s", ErrUnsupportedResume, session.Provider)
-	}
-	idx, ok := AgentIndex(argv)
-	if !ok {
-		return "", fmt.Errorf("%w: could not locate CLI executable", ErrUnsupportedResume)
 	}
 	resumed := append([]string(nil), argv[:idx+1]...)
 	switch session.Provider {

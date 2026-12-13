@@ -647,34 +647,25 @@ func (e *Engine) processDueTasks(ctx context.Context, now time.Time) error {
 				return err
 			}
 		case DueLeaseExpired:
-			if item.Task.State == domain.TaskVerifying {
-				retryAt := now.Add(e.cfg.RetryDelay)
-				if _, err := e.store.TransitionTask(ctx, TransitionRequest{
-					TaskID:        item.Task.TaskID,
-					ToState:       domain.TaskRetryWait,
-					RequireFence:  true,
-					ExpectedFence: item.Task.FenceToken,
-					NextWakeupAt:  &retryAt,
-					ClearLease:    true,
-					ReleaseLeases: true,
-					Now:           now,
-				}); err != nil && !errors.Is(err, domain.ErrInvalidTaskTransition) &&
-					!errors.Is(err, domain.ErrStaleFenceToken) {
-					return err
-				}
-				e.notifyDrainWaiters()
-				continue
-			}
-			if _, err := e.store.TransitionTask(ctx, TransitionRequest{
+			req := TransitionRequest{
 				TaskID:        item.Task.TaskID,
-				ToState:       domain.TaskOutcomeUnknown,
 				RequireFence:  true,
 				ExpectedFence: item.Task.FenceToken,
-				ClearWakeup:   true,
 				ClearLease:    true,
-				FreezeLeases:  true,
 				Now:           now,
-			}); err != nil && !errors.Is(err, domain.ErrInvalidTaskTransition) &&
+			}
+			if item.Task.State == domain.TaskVerifying {
+				retryAt := now.Add(e.cfg.RetryDelay)
+				req.ToState = domain.TaskRetryWait
+				req.NextWakeupAt = &retryAt
+				req.ReleaseLeases = true
+			} else {
+				req.ToState = domain.TaskOutcomeUnknown
+				req.ClearWakeup = true
+				req.FreezeLeases = true
+			}
+			if _, err := e.store.TransitionTask(ctx, req); err != nil &&
+				!errors.Is(err, domain.ErrInvalidTaskTransition) &&
 				!errors.Is(err, domain.ErrStaleFenceToken) {
 				return err
 			}
@@ -717,18 +708,25 @@ func (e *Engine) dispatchPendingOutbox(ctx context.Context) error {
 			e.clearOutboxBackoff(entry.OutboxID)
 			continue
 		}
-		jobID, derr := e.dispatch.Dispatch(ctx, task, entry)
-		if derr != nil {
-			e.setOutboxBackoff(entry.OutboxID, e.now().Add(e.cfg.RetryDelay))
-			continue
-		}
-		e.clearOutboxBackoff(entry.OutboxID)
-		if err := e.store.MarkOutboxDispatched(ctx, entry.OutboxID, entry.FenceToken, jobID, e.now()); err != nil {
-			if errors.Is(err, domain.ErrStaleFenceToken) {
-				continue
-			}
+		if err := e.dispatchAndMarkOutbox(ctx, task, entry, entry.FenceToken); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (e *Engine) dispatchAndMarkOutbox(
+	ctx context.Context, task domain.Task, entry OutboxEntry, fenceToken uint64,
+) error {
+	jobID, derr := e.dispatch.Dispatch(ctx, task, entry)
+	if derr != nil {
+		e.setOutboxBackoff(entry.OutboxID, e.now().Add(e.cfg.RetryDelay))
+		return nil
+	}
+	e.clearOutboxBackoff(entry.OutboxID)
+	if err := e.store.MarkOutboxDispatched(ctx, entry.OutboxID, fenceToken, jobID, e.now()); err != nil &&
+		!errors.Is(err, domain.ErrStaleFenceToken) {
+		return err
 	}
 	return nil
 }
@@ -778,15 +776,7 @@ func (e *Engine) dispatchQueuedTasks(ctx context.Context) error {
 			return err
 		}
 
-		jobID, derr := e.dispatch.Dispatch(ctx, claim.Task, claim.Outbox)
-		if derr != nil {
-			e.setOutboxBackoff(claim.Outbox.OutboxID, e.now().Add(e.cfg.RetryDelay))
-			continue
-		}
-		e.clearOutboxBackoff(claim.Outbox.OutboxID)
-		if err := e.store.MarkOutboxDispatched(
-			ctx, claim.Outbox.OutboxID, claim.Task.FenceToken, jobID, e.now(),
-		); err != nil && !errors.Is(err, domain.ErrStaleFenceToken) {
+		if err := e.dispatchAndMarkOutbox(ctx, claim.Task, claim.Outbox, claim.Task.FenceToken); err != nil {
 			return err
 		}
 	}

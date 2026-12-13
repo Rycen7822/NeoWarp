@@ -314,24 +314,18 @@ func detectPortableDataDir(appRoot string) string {
 // When a sibling non-symlink data/ directory exists inside appRoot and the caller
 // did not set NEOWARP_ADE_DATA_DIR, portable mode is enabled automatically.
 func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
-	overrides := map[string]string{
-		envGhosttyVT:     resolved.GhosttyVTPath,
-		envAppRoot:       resolved.AppRoot,
-		envActiveVersion: resolved.Version,
-	}
-	if resolved.ConPTYPath != "" {
-		overrides[envConPTYDLL] = resolved.ConPTYPath
-	}
-
-	drop := map[string]struct{}{
-		strings.ToUpper(envGhosttyVT):     {},
-		strings.ToUpper(envConPTYDLL):     {},
-		strings.ToUpper(envAppRoot):       {},
-		strings.ToUpper(envActiveVersion): {},
+	managed := []struct {
+		key string
+		val string
+	}{
+		{envGhosttyVT, resolved.GhosttyVTPath},
+		{envConPTYDLL, resolved.ConPTYPath},
+		{envAppRoot, resolved.AppRoot},
+		{envActiveVersion, resolved.Version},
 	}
 
 	hasCallerDataDir := false
-	out := make([]string, 0, len(baseEnv)+len(overrides)+1)
+	out := make([]string, 0, len(baseEnv)+len(managed)+1)
 	for _, entry := range baseEnv {
 		eq := strings.IndexByte(entry, '=')
 		if eq <= 0 {
@@ -339,11 +333,17 @@ func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
 			continue
 		}
 		key := entry[:eq]
-		upperKey := strings.ToUpper(key)
-		if _, found := drop[upperKey]; found {
+		dropped := false
+		for _, m := range managed {
+			if strings.EqualFold(key, m.key) {
+				dropped = true
+				break
+			}
+		}
+		if dropped {
 			continue
 		}
-		if upperKey == strings.ToUpper(envDataDir) {
+		if strings.EqualFold(key, envDataDir) {
 			if strings.TrimSpace(entry[eq+1:]) == "" {
 				continue
 			}
@@ -352,10 +352,9 @@ func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
 		out = append(out, entry)
 	}
 
-	orderedKeys := []string{envGhosttyVT, envConPTYDLL, envAppRoot, envActiveVersion}
-	for _, k := range orderedKeys {
-		if v, ok := overrides[k]; ok && v != "" {
-			out = append(out, k+"="+v)
+	for _, m := range managed {
+		if m.val != "" {
+			out = append(out, m.key+"="+m.val)
 		}
 	}
 	if !hasCallerDataDir {

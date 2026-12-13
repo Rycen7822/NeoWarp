@@ -382,7 +382,7 @@ func (d *Discoverer) Discover(ctx context.Context, opts DiscoverOptions) Discove
 		}
 	}
 
-	distros := collectUniqueDistros(opts.WSLDistros)
+	distros := mergeUniqueDistros(nil, opts.WSLDistros)
 	if opts.AutoDiscoverWSLDistros {
 		running, err := d.ListRunningWSLDistros(ctx)
 		if err != nil {
@@ -654,20 +654,6 @@ func isWSLExecutable(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	return lower == "wsl" || lower == "wsl.exe" ||
 		strings.HasSuffix(lower, `\wsl.exe`) || strings.HasSuffix(lower, "/wsl.exe")
-}
-
-func collectUniqueDistros(in []string) []string {
-	var out []string
-	seen := make(map[string]struct{}, len(in))
-	for _, d := range in {
-		key := strings.ToLower(d)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, d)
-	}
-	return out
 }
 
 func mergeUniqueDistros(base, extra []string) []string {

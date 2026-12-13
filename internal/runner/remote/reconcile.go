@@ -216,80 +216,85 @@ func ParseSlurmState(raw string) ClusterJobState {
 	}
 }
 
-// ParseSqueueOutput parses `squeue -h -j <id> -o %i|%T|%N|%S|%R` output.
-func ParseSqueueOutput(stdout, jobID, remoteJobID string, observedAt time.Time) (ClusterJobStatus, bool, error) {
+func findSlurmRow(stdout, remoteJobID, source string, maxCols int) ([]string, bool, error) {
 	for _, rawLine := range strings.Split(strings.TrimSpace(stdout), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "|", 5)
+		parts := strings.SplitN(line, "|", maxCols)
 		if len(parts) < 2 {
-			return ClusterJobStatus{}, false, fmt.Errorf("%w: malformed squeue row %q", ErrInvalidClusterJob, line)
+			return nil, false, fmt.Errorf("%w: malformed %s row %q", ErrInvalidClusterJob, source, line)
 		}
 		rid := strings.TrimSpace(parts[0])
 		if remoteJobID != "" && rid != remoteJobID {
 			continue
 		}
-		st := ClusterJobStatus{
-			JobID:       jobID,
-			RemoteJobID: rid,
-			State:       ParseSlurmState(parts[1]),
-			ObservedAt:  observedAt,
-		}
-		if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
-			st.NodeList = splitNodeList(parts[2])
-		}
-		if len(parts) >= 4 {
-			st.StartedAt = parseSlurmTimestamp(parts[3])
-		}
-		if len(parts) >= 5 {
-			st.Reason = strings.TrimSpace(parts[4])
-		}
-		return st, true, nil
+		parts[0] = rid
+		return parts, true, nil
 	}
-	return ClusterJobStatus{}, false, nil
+	return nil, false, nil
+}
+
+func wrapRemoteExecErr(prefix string, err error, stderr []byte) error {
+	if msg := strings.TrimSpace(string(stderr)); msg != "" {
+		return fmt.Errorf("%s: %w (%s)", prefix, err, msg)
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
+}
+
+// ParseSqueueOutput parses `squeue -h -j <id> -o %i|%T|%N|%S|%R` output.
+func ParseSqueueOutput(stdout, jobID, remoteJobID string, observedAt time.Time) (ClusterJobStatus, bool, error) {
+	parts, ok, err := findSlurmRow(stdout, remoteJobID, "squeue", 5)
+	if err != nil || !ok {
+		return ClusterJobStatus{}, ok, err
+	}
+	st := ClusterJobStatus{
+		JobID:       jobID,
+		RemoteJobID: parts[0],
+		State:       ParseSlurmState(parts[1]),
+		ObservedAt:  observedAt,
+	}
+	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
+		st.NodeList = splitNodeList(parts[2])
+	}
+	if len(parts) >= 4 {
+		st.StartedAt = parseSlurmTimestamp(parts[3])
+	}
+	if len(parts) >= 5 {
+		st.Reason = strings.TrimSpace(parts[4])
+	}
+	return st, true, nil
 }
 
 // ParseSacctOutput parses `sacct -n -P -X -j <id> --format=JobIDRaw,State,ExitCode,NodeList,Start,End,Reason`.
 func ParseSacctOutput(stdout, jobID, remoteJobID string, observedAt time.Time) (ClusterJobStatus, bool, error) {
-	for _, rawLine := range strings.Split(strings.TrimSpace(stdout), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-		parts := strings.Split(line, "|")
-		if len(parts) < 2 {
-			return ClusterJobStatus{}, false, fmt.Errorf("%w: malformed sacct row %q", ErrInvalidClusterJob, line)
-		}
-		rid := strings.TrimSpace(parts[0])
-		if remoteJobID != "" && rid != remoteJobID {
-			continue
-		}
-		st := ClusterJobStatus{
-			JobID:       jobID,
-			RemoteJobID: rid,
-			State:       ParseSlurmState(parts[1]),
-			ObservedAt:  observedAt,
-		}
-		if len(parts) >= 3 {
-			st.ExitCode = parseSlurmExitCode(parts[2])
-		}
-		if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
-			st.NodeList = splitNodeList(parts[3])
-		}
-		if len(parts) >= 5 {
-			st.StartedAt = parseSlurmTimestamp(parts[4])
-		}
-		if len(parts) >= 6 {
-			st.FinishedAt = parseSlurmTimestamp(parts[5])
-		}
-		if len(parts) >= 7 {
-			st.Reason = strings.TrimSpace(parts[6])
-		}
-		return st, true, nil
+	parts, ok, err := findSlurmRow(stdout, remoteJobID, "sacct", -1)
+	if err != nil || !ok {
+		return ClusterJobStatus{}, ok, err
 	}
-	return ClusterJobStatus{}, false, nil
+	st := ClusterJobStatus{
+		JobID:       jobID,
+		RemoteJobID: parts[0],
+		State:       ParseSlurmState(parts[1]),
+		ObservedAt:  observedAt,
+	}
+	if len(parts) >= 3 {
+		st.ExitCode = parseSlurmExitCode(parts[2])
+	}
+	if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
+		st.NodeList = splitNodeList(parts[3])
+	}
+	if len(parts) >= 5 {
+		st.StartedAt = parseSlurmTimestamp(parts[4])
+	}
+	if len(parts) >= 6 {
+		st.FinishedAt = parseSlurmTimestamp(parts[5])
+	}
+	if len(parts) >= 7 {
+		st.Reason = strings.TrimSpace(parts[6])
+	}
+	return st, true, nil
 }
 
 func splitNodeList(raw string) []string {
@@ -343,11 +348,6 @@ type ClusterSchedulerOptions struct {
 	Now     func() time.Time
 }
 
-type submittedEntry struct {
-	result     SubmitResult
-	fenceToken uint64
-}
-
 // RemoteClusterScheduler implements ClusterScheduler for Slurm and direct remote
 // jobs with operation_id deduplication and monotonic fence enforcement.
 type RemoteClusterScheduler struct {
@@ -356,7 +356,7 @@ type RemoteClusterScheduler struct {
 	now     func() time.Time
 
 	mu          sync.Mutex
-	byOperation map[string]submittedEntry
+	byOperation map[string]SubmitResult
 	remoteByJob map[string]string
 	jobByRemote map[string]string
 }
@@ -375,7 +375,7 @@ func NewRemoteClusterScheduler(opts ClusterSchedulerOptions) *RemoteClusterSched
 		exec:        opts.Exec,
 		journal:     opts.Journal,
 		now:         opts.Now,
-		byOperation: make(map[string]submittedEntry),
+		byOperation: make(map[string]SubmitResult),
 		remoteByJob: make(map[string]string),
 		jobByRemote: make(map[string]string),
 	}
@@ -390,9 +390,8 @@ func (s *RemoteClusterScheduler) Submit(ctx context.Context, spec ClusterJobSpec
 	s.mu.Lock()
 	if existing, ok := s.byOperation[spec.OperationID]; ok {
 		s.mu.Unlock()
-		res := existing.result
-		res.Deduplicated = true
-		return res, nil
+		existing.Deduplicated = true
+		return existing, nil
 	}
 	s.mu.Unlock()
 
@@ -443,11 +442,7 @@ func (s *RemoteClusterScheduler) Submit(ctx context.Context, spec ClusterJobSpec
 			ctx, spec.Endpoint, []string{"sbatch", "--parsable"}, strings.NewReader(script),
 		)
 		if err != nil {
-			msg := strings.TrimSpace(string(stderr))
-			if msg != "" {
-				return SubmitResult{}, fmt.Errorf("remote: sbatch submit %s: %w (%s)", spec.JobID, err, msg)
-			}
-			return SubmitResult{}, fmt.Errorf("remote: sbatch submit %s: %w", spec.JobID, err)
+			return SubmitResult{}, wrapRemoteExecErr("remote: sbatch submit "+spec.JobID, err, stderr)
 		}
 		id, err := ParseSbatchOutput(string(out))
 		if err != nil {
@@ -467,11 +462,7 @@ func (s *RemoteClusterScheduler) Submit(ctx context.Context, spec ClusterJobSpec
 		}
 		out, stderr, err := s.exec.Exec(ctx, spec.Endpoint, argv, stdin)
 		if err != nil {
-			msg := strings.TrimSpace(string(stderr))
-			if msg != "" {
-				return SubmitResult{}, fmt.Errorf("remote: direct submit %s: %w (%s)", spec.JobID, err, msg)
-			}
-			return SubmitResult{}, fmt.Errorf("remote: direct submit %s: %w", spec.JobID, err)
+			return SubmitResult{}, wrapRemoteExecErr("remote: direct submit "+spec.JobID, err, stderr)
 		}
 		id := strings.TrimSpace(string(out))
 		if !isSafeToken(id) {
@@ -492,7 +483,7 @@ func (s *RemoteClusterScheduler) Submit(ctx context.Context, spec ClusterJobSpec
 		SubmittedAt: s.now(),
 	}
 	s.mu.Lock()
-	s.byOperation[spec.OperationID] = submittedEntry{result: res, fenceToken: spec.FenceToken}
+	s.byOperation[spec.OperationID] = res
 	s.remoteByJob[spec.JobID] = remoteJobID
 	s.jobByRemote[remoteJobID] = spec.JobID
 	s.mu.Unlock()
@@ -532,11 +523,7 @@ func (s *RemoteClusterScheduler) PollStatus(
 	}
 	out, stderr, err := s.exec.Exec(ctx, endpoint, sacctArgv, nil)
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr))
-		if msg != "" {
-			return ClusterJobStatus{}, fmt.Errorf("remote: poll %s: %w (%s)", remoteJobID, err, msg)
-		}
-		return ClusterJobStatus{}, fmt.Errorf("remote: poll %s: %w", remoteJobID, err)
+		return ClusterJobStatus{}, wrapRemoteExecErr("remote: poll "+remoteJobID, err, stderr)
 	}
 	st, found, err := ParseSacctOutput(string(out), jobID, remoteJobID, now)
 	if err != nil {
@@ -587,11 +574,7 @@ func (s *RemoteClusterScheduler) Cancel(ctx context.Context, req CancelRequest) 
 
 	_, stderr, err := s.exec.Exec(ctx, req.Endpoint, []string{"scancel", req.RemoteJobID}, nil)
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr))
-		if msg != "" {
-			return CancelResult{}, fmt.Errorf("remote: scancel %s: %w (%s)", req.RemoteJobID, err, msg)
-		}
-		return CancelResult{}, fmt.Errorf("remote: scancel %s: %w", req.RemoteJobID, err)
+		return CancelResult{}, wrapRemoteExecErr("remote: scancel "+req.RemoteJobID, err, stderr)
 	}
 
 	if s.journal != nil && hasLocal {
@@ -740,11 +723,7 @@ cat "$path"
 		nil,
 	)
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr))
-		if msg != "" {
-			return RemoteJournalSnapshot{}, fmt.Errorf("remote: fetch journal from %s: %w (%s)", endpoint.HostID, err, msg)
-		}
-		return RemoteJournalSnapshot{}, fmt.Errorf("remote: fetch journal from %s: %w", endpoint.HostID, err)
+		return RemoteJournalSnapshot{}, wrapRemoteExecErr("remote: fetch journal from "+endpoint.HostID, err, stderr)
 	}
 
 	records, err := ParseRemoteJournalJSONL(out)
