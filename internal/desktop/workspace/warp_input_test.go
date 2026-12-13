@@ -169,75 +169,92 @@ func TestWarpInputDockSubmitHistoryCompletionAndRemount(t *testing.T) {
 
 func TestWarpInputHistoryByteBudgetResetAndChunkedSend(t *testing.T) {
 	loadGhostty(t)
-	var conn *testPipeConn
-	ws := New(Config{
-		InputMode: config.InputModeWarp,
-		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
-			conn = newTestPipeConn()
-			return conn, nil
-		},
-	})
-	defer func() { _ = ws.Close() }()
 
-	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
-	if err != nil {
-		t.Fatalf("OpenTab: %v", err)
-	}
-	paneID := tab.ActivePaneID
-	st := ws.inputStateFor(paneID)
-	ed := st.ed
+	t.Run("history_byte_budget_and_reset", func(t *testing.T) {
+		ws := New(Config{
+			InputMode:   config.InputModeWarp,
+			ConnFactory: pipeConnFactory,
+		})
+		defer func() { _ = ws.Close() }()
 
-	oversized := "echo " + strings.Repeat("A", warpMaxHistoryEntryBytes+1024)
-	if !ws.SubmitCommand(paneID, oversized) {
-		t.Fatal("SubmitCommand(oversized) returned false")
-	}
-	if hist := ws.PaneInputHistory(paneID); len(hist) != 0 {
-		t.Fatalf("oversized entry should be skipped from history, got len=%d", len(hist))
-	}
-
-	entry := strings.Repeat("x", 32<<10)
-	for i := range 200 {
-		cmd := string(rune('a'+(i%26))) + entry + string(rune('0'+(i%10)))
-		ed.Buffer.Reset(cmd)
-		ws.SubmitCommand(paneID, cmd)
-	}
-	hist := ws.PaneInputHistory(paneID)
-	totalBytes := 0
-	for _, h := range hist {
-		totalBytes += len(h)
-	}
-	if totalBytes > warpMaxHistoryBytes {
-		t.Fatalf("history totalBytes = %d, exceeds 4 MiB cap %d", totalBytes, warpMaxHistoryBytes)
-	}
-	if !st.navigateHistory(-1) || ed.Buffer.CanUndo() {
-		t.Fatalf("navigateHistory should use Buffer.Reset (CanUndo=%v)", ed.Buffer.CanUndo())
-	}
-
-	largeCmd := "echo " + strings.Repeat("Z", warpChunkedSendThreshold+32<<10)
-	conn.mu.Lock()
-	conn.written.Reset()
-	conn.mu.Unlock()
-	if !ws.SubmitCommand(paneID, largeCmd) {
-		t.Fatal("SubmitCommand(largeCmd) returned false")
-	}
-	wantLen := len(largeCmd) + 1
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		conn.mu.Lock()
-		gotLen := conn.written.Len()
-		conn.mu.Unlock()
-		if gotLen >= wantLen {
-			break
+		tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+		if err != nil {
+			t.Fatalf("OpenTab: %v", err)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	conn.mu.Lock()
-	gotLen := conn.written.Len()
-	conn.mu.Unlock()
-	if gotLen < wantLen {
-		t.Fatalf("chunked large command delivered %d bytes, want >= %d", gotLen, wantLen)
-	}
-	if d := ws.TerminalForPane(paneID).Diagnostics(); d.InputDroppedBytes != 0 {
-		t.Fatalf("chunked large command dropped %d bytes", d.InputDroppedBytes)
-	}
+		paneID := tab.ActivePaneID
+		st := ws.inputStateFor(paneID)
+		ed := st.ed
+
+		oversized := "echo " + strings.Repeat("A", warpMaxHistoryEntryBytes+1024)
+		if !ws.SubmitCommand(paneID, oversized) {
+			t.Fatal("SubmitCommand(oversized) returned false")
+		}
+		if hist := ws.PaneInputHistory(paneID); len(hist) != 0 {
+			t.Fatalf("oversized entry should be skipped from history, got len=%d", len(hist))
+		}
+
+		entry := strings.Repeat("x", 32<<10)
+		for i := range 200 {
+			cmd := string(rune('a'+(i%26))) + entry + string(rune('0'+(i%10)))
+			ed.Buffer.Reset(cmd)
+			ws.SubmitCommand(paneID, cmd)
+		}
+		hist := ws.PaneInputHistory(paneID)
+		if len(hist) == 0 {
+			t.Fatal("history should retain entries within byte budget")
+		}
+		totalBytes := 0
+		for _, h := range hist {
+			totalBytes += len(h)
+		}
+		if totalBytes > warpMaxHistoryBytes {
+			t.Fatalf("history totalBytes = %d, exceeds 4 MiB cap %d", totalBytes, warpMaxHistoryBytes)
+		}
+		if !st.navigateHistory(-1) || ed.Buffer.CanUndo() {
+			t.Fatalf("navigateHistory should use Buffer.Reset (CanUndo=%v)", ed.Buffer.CanUndo())
+		}
+	})
+
+	t.Run("chunked_large_command_send", func(t *testing.T) {
+		var conn *testPipeConn
+		ws := New(Config{
+			InputMode: config.InputModeWarp,
+			ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+				conn = newTestPipeConn()
+				return conn, nil
+			},
+		})
+		defer func() { _ = ws.Close() }()
+
+		tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+		if err != nil {
+			t.Fatalf("OpenTab: %v", err)
+		}
+		paneID := tab.ActivePaneID
+
+		largeCmd := "echo " + strings.Repeat("Z", warpChunkedSendThreshold+32<<10)
+		if !ws.SubmitCommand(paneID, largeCmd) {
+			t.Fatal("SubmitCommand(largeCmd) returned false")
+		}
+		want := largeCmd + "\r"
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			conn.mu.Lock()
+			gotLen := conn.written.Len()
+			conn.mu.Unlock()
+			if gotLen >= len(want) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		conn.mu.Lock()
+		got := conn.written.String()
+		conn.mu.Unlock()
+		if got != want {
+			t.Fatalf("chunked large command delivered %d bytes (match=%v), want %d", len(got), got == want, len(want))
+		}
+		if d := ws.TerminalForPane(paneID).Diagnostics(); d.InputDroppedBytes != 0 {
+			t.Fatalf("chunked large command dropped %d bytes", d.InputDroppedBytes)
+		}
+	})
 }
