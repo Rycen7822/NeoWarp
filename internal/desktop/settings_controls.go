@@ -65,18 +65,7 @@ func renderSettingsSelect(
 	})
 
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(
-			s.MinWidth(width),
-			s.MaxWidth(max(width+100, 380)),
-			s.MaxHeight(340),
-			s.Overflow(s.Scroll),
-			s.Padding(6),
-			s.Gap(3),
-			s.Radius(rad),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.Color(p.Outline)),
-		)
+		styleSettingsPopupPanel(panel, tokens, width)
 		for _, opt := range options {
 			ov := opt.value
 			ol := opt.label
@@ -85,34 +74,63 @@ func renderSettingsSelect(
 					onChange(ov)
 				}
 			}).Style(
-				s.Width(s.Fill),
-				s.MinHeight(36),
-				s.Padding(6, 12),
-				s.Align(s.Center),
-				s.Gap(10),
-				s.Radius(rad),
-				s.Cursor(s.CursorPointer),
-				s.Focused(s.Background(kit.Color(p.Surface2))),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				settingsPopupItemStyle(tokens, s.Focused(s.Background(kit.Color(p.Surface2)))),
 			).Children(func() {
-				check := ""
-				if ov == currentVal {
-					check = "\u2713"
-				}
-				ui.Text(check).Style(
-					s.Width(16),
-					s.NoShrink(true),
-					kit.ApplyUIFont(tokens.UIFont),
-					s.TextColor(kit.Color(p.Raw.Accent)),
-				)
-				ui.Text(ol).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.SingleLine(true),
-				)
+				renderSettingsPopupItemContent(tokens, ol, ov == currentVal)
 			})
 		}
 	})
+}
+
+func styleSettingsPopupPanel(panel ui.Element, tokens kit.Tokens, width float32) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	panel.Style(
+		s.MinWidth(width),
+		s.MaxWidth(max(width+100, 380)),
+		s.MaxHeight(340),
+		s.Overflow(s.Scroll),
+		s.Padding(6),
+		s.Gap(3),
+		s.Radius(float32(r.ControlRadius)),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline)),
+	)
+}
+
+func settingsPopupItemStyle(tokens kit.Tokens, activeAttr s.Attr) s.Attr {
+	p := tokens.Palette
+	return s.Of(
+		s.Width(s.Fill),
+		s.MinHeight(36),
+		s.Padding(6, 12),
+		s.Align(s.Center),
+		s.Gap(10),
+		s.Radius(float32(tokens.Ruler.ControlRadius)),
+		s.Cursor(s.CursorPointer),
+		activeAttr,
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+	)
+}
+
+func renderSettingsPopupItemContent(tokens kit.Tokens, label string, selected bool) {
+	p := tokens.Palette
+	check := ""
+	if selected {
+		check = "\u2713"
+	}
+	ui.Text(check).Style(
+		s.Width(16),
+		s.NoShrink(true),
+		kit.ApplyUIFont(tokens.UIFont),
+		s.TextColor(kit.Color(p.Raw.Accent)),
+	)
+	ui.Text(label).Style(
+		kit.ApplyUIFont(tokens.UIFont),
+		s.TextColor(kit.Color(p.TextMain)),
+		s.SingleLine(true),
+	)
 }
 
 func renderSettingsFontCombobox(
@@ -162,18 +180,7 @@ func renderSettingsFontCombobox(
 			}
 		})
 		cb.Popup(func(panel ui.Element) {
-			panel.Style(
-				s.MinWidth(width),
-				s.MaxWidth(max(width+100, 380)),
-				s.MaxHeight(340),
-				s.Overflow(s.Scroll),
-				s.Padding(6),
-				s.Gap(3),
-				s.Radius(rad),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(sep),
-				s.BorderColor(kit.Color(p.Outline)),
-			)
+			styleSettingsPopupPanel(panel, tokens, width)
 			matches := func() []string {
 				return filterFontOptions(optionsFn(), cb.Filter())
 			}
@@ -184,31 +191,9 @@ func renderSettingsFontCombobox(
 						onChange(val)
 					}
 				}).Style(
-					s.Width(s.Fill),
-					s.MinHeight(36),
-					s.Padding(6, 12),
-					s.Align(s.Center),
-					s.Gap(10),
-					s.Radius(rad),
-					s.Cursor(s.CursorPointer),
-					s.Checked(s.Background(kit.Color(p.Surface2))),
-					s.Hover(s.Background(kit.Color(p.Surface2))),
+					settingsPopupItemStyle(tokens, s.Checked(s.Background(kit.Color(p.Surface2)))),
 				).Children(func() {
-					check := ""
-					if val == currentDisplay {
-						check = "\u2713"
-					}
-					ui.Text(check).Style(
-						s.Width(16),
-						s.NoShrink(true),
-						kit.ApplyUIFont(tokens.UIFont),
-						s.TextColor(kit.Color(p.Raw.Accent)),
-					)
-					ui.Text(val).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.SingleLine(true),
-					)
+					renderSettingsPopupItemContent(tokens, val, val == currentDisplay)
 				})
 			})
 			cb.Empty(func() {

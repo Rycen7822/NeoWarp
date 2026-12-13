@@ -553,9 +553,19 @@ func (sh *Shell) prepareWorkspaceSpec(
 	if len(spec.Command) == 0 && len(sh.cfg.TerminalCommand) > 0 {
 		spec.Command = append([]string(nil), sh.cfg.TerminalCommand...)
 	}
+	sh.applyLocalLaunchDefaults(&spec)
+	sh.mu.RLock()
+	inputMode := sh.settings.EffectiveInputMode()
+	sh.mu.RUnlock()
+	if spec.ShellIntegration {
+		spec.Env = setEnvKey(spec.Env, "NEOWARP_INPUT_MODE", string(inputMode))
+	}
+	return sh.PrepareLaunchSpec(ctx, spec)
+}
+
+func (sh *Shell) applyLocalLaunchDefaults(spec *termcontract.SessionLaunchSpec) {
 	sh.mu.RLock()
 	shellIntEnabled := sh.settings.ShellIntegrationEnabled()
-	inputMode := sh.settings.EffectiveInputMode()
 	scrollMiB := sh.settings.EffectiveScrollbackMiB()
 	startupShell := strings.TrimSpace(sh.settings.StartupShell)
 	customShell := strings.TrimSpace(sh.settings.CustomShellPath)
@@ -566,7 +576,7 @@ func (sh *Shell) prepareWorkspaceSpec(
 		spec.Budget.PerTerminalScrollbackBytes = scrollMiB << 20
 	}
 	if spec.Host == termcontract.HostLocal && len(spec.Command) == 0 {
-		applyConfiguredStartupShell(&spec, startupShell, customShell)
+		applyConfiguredStartupShell(spec, startupShell, customShell)
 	}
 	if spec.Host == termcontract.HostLocal && len(spec.Command) == 0 &&
 		sh.cfg.BootstrapDir != "" && shellIntEnabled {
@@ -575,10 +585,6 @@ func (sh *Shell) prepareWorkspaceSpec(
 			spec.Shell = detectDefaultLocalShell()
 		}
 	}
-	if spec.ShellIntegration {
-		spec.Env = setEnvKey(spec.Env, "NEOWARP_INPUT_MODE", string(inputMode))
-	}
-	return sh.PrepareLaunchSpec(ctx, spec)
 }
 
 func setEnvKey(env []string, key, value string) []string {
@@ -624,12 +630,8 @@ func (sh *Shell) PrepareLaunchSpec(
 
 func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
 	sh.mu.RLock()
-	shellIntEnabled := sh.settings.ShellIntegrationEnabled()
 	cwdMode := sh.settings.EffectiveWorkingDirMode()
 	customCWD := strings.TrimSpace(sh.settings.CustomWorkingDir)
-	scrollMiB := sh.settings.EffectiveScrollbackMiB()
-	startupShell := strings.TrimSpace(sh.settings.StartupShell)
-	customShell := strings.TrimSpace(sh.settings.CustomShellPath)
 	sh.mu.RUnlock()
 
 	cwd := strings.TrimSpace(sh.cfg.TerminalDir)
@@ -650,23 +652,12 @@ func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
 		}
 	}
 
-	budget := termcontract.DefaultBudgetConfig()
-	budget.PerTerminalScrollbackBytes = scrollMiB << 20
 	spec := termcontract.SessionLaunchSpec{
 		Host:    termcontract.HostLocal,
 		Command: append([]string(nil), sh.cfg.TerminalCommand...),
 		CWD:     cwd,
-		Budget:  budget,
 	}
-	if len(spec.Command) == 0 {
-		applyConfiguredStartupShell(&spec, startupShell, customShell)
-	}
-	if len(spec.Command) == 0 && sh.cfg.BootstrapDir != "" && shellIntEnabled {
-		spec.ShellIntegration = true
-		if spec.Shell == "" {
-			spec.Shell = detectDefaultLocalShell()
-		}
-	}
+	sh.applyLocalLaunchDefaults(&spec)
 	return spec
 }
 
@@ -1109,77 +1100,66 @@ func (sh *Shell) hasTerminalVisible() bool {
 	return m == ModeSplit || m == ModeTerminal
 }
 
+type shellShortcut struct {
+	mods ui.Modifiers
+	key  ui.Key
+	run  func(*Shell)
+}
+
+var shellShortcuts = []shellShortcut{
+	{ui.Cmd | ui.Shift, ui.KeyP, (*Shell).OpenCommandPalette},
+	{ui.Cmd | ui.Shift, ui.KeyT, func(sh *Shell) {
+		sh.settingsActive.Set(false)
+		_, _ = sh.NewTab(context.Background())
+	}},
+	{ui.Cmd | ui.Shift, ui.KeyW, (*Shell).closeActiveTabOrSettings},
+	{ui.Ctrl | ui.Alt, ui.KeyT, func(sh *Shell) {
+		sh.settingsActive.Set(false)
+		_, _ = sh.UndoCloseTab(context.Background())
+	}},
+	{ui.Ctrl | ui.Alt | ui.Shift, ui.KeyT, func(sh *Shell) {
+		sh.settingsActive.Set(false)
+		_, _ = sh.UndoCloseTab(context.Background())
+	}},
+	{ui.Cmd | ui.Shift, ui.KeyD, func(sh *Shell) {
+		sh.settingsActive.Set(false)
+		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+	}},
+	{ui.Cmd | ui.Shift, ui.KeyE, func(sh *Shell) {
+		sh.settingsActive.Set(false)
+		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
+	}},
+	{ui.Cmd | ui.Shift, ui.KeyX, func(sh *Shell) { _ = sh.CloseActivePane() }},
+	{ui.Ctrl | ui.Alt, ui.KeyW, func(sh *Shell) { _ = sh.CloseActivePane() }},
+	{ui.Cmd, ui.KeyComma, func(sh *Shell) {
+		if sh.SettingsActive() {
+			sh.CloseSettings()
+		} else {
+			sh.OpenSettings()
+		}
+	}},
+	{ui.Cmd, ui.KeyB, func(sh *Shell) {
+		if sh.wb != nil {
+			sh.ToggleSidebar()
+		}
+	}},
+	{ui.Ctrl, ui.KeyTab, func(sh *Shell) { sh.CycleTab(1) }},
+	{ui.Ctrl | ui.Shift, ui.KeyTab, func(sh *Shell) { sh.CycleTab(-1) }},
+	{ui.Cmd, ui.KeyEqual, func(sh *Shell) { sh.adjustTerminalFontSize(1) }},
+	{ui.Cmd, ui.KeyMinus, func(sh *Shell) { sh.adjustTerminalFontSize(-1) }},
+	{ui.Cmd, ui.Key0, (*Shell).resetTerminalFontSize},
+}
+
 func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
 	if kit.IsFindShortcut(mods, key) {
 		sh.OpenFind()
 		return true
 	}
-	if mods == (ui.Cmd | ui.Shift) {
-		switch key {
-		case ui.KeyP:
-			sh.OpenCommandPalette()
-			return true
-		case ui.KeyT:
-			sh.settingsActive.Set(false)
-			_, _ = sh.NewTab(context.Background())
-			return true
-		case ui.KeyW:
-			sh.closeActiveTabOrSettings()
-			return true
-		case ui.KeyD:
-			sh.settingsActive.Set(false)
-			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
-			return true
-		case ui.KeyE:
-			sh.settingsActive.Set(false)
-			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
-			return true
-		case ui.KeyX:
-			_ = sh.CloseActivePane()
+	for _, sc := range shellShortcuts {
+		if sc.mods == mods && sc.key == key {
+			sc.run(sh)
 			return true
 		}
-	}
-	if (mods == (ui.Ctrl|ui.Alt) || mods == (ui.Ctrl|ui.Alt|ui.Shift)) && key == ui.KeyT {
-		sh.settingsActive.Set(false)
-		_, _ = sh.UndoCloseTab(context.Background())
-		return true
-	}
-	if mods == (ui.Ctrl|ui.Alt) && key == ui.KeyW {
-		_ = sh.CloseActivePane()
-		return true
-	}
-	if mods == ui.Cmd {
-		switch key {
-		case ui.KeyComma:
-			if sh.SettingsActive() {
-				sh.CloseSettings()
-			} else {
-				sh.OpenSettings()
-			}
-			return true
-		case ui.KeyB:
-			if sh.wb != nil {
-				sh.ToggleSidebar()
-			}
-			return true
-		case ui.KeyEqual:
-			sh.adjustTerminalFontSize(1)
-			return true
-		case ui.KeyMinus:
-			sh.adjustTerminalFontSize(-1)
-			return true
-		case ui.Key0:
-			sh.resetTerminalFontSize()
-			return true
-		}
-	}
-	if key == ui.KeyTab && mods == ui.Ctrl {
-		sh.CycleTab(1)
-		return true
-	}
-	if key == ui.KeyTab && mods == (ui.Ctrl|ui.Shift) {
-		sh.CycleTab(-1)
-		return true
 	}
 	return false
 }
@@ -1211,16 +1191,13 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 	ruler := sh.tokens.Ruler
 	bgHex := sh.tokens.Palette.Raw.Background.Hex()
 	layout := sh.settings.Layout
-	opacity := sh.settings.WindowOpacity
+	opacity := sh.settings.EffectiveWindowOpacity()
 	customSize := sh.settings.OpenWindowsAtCustomSize
 	customCols := sh.settings.EffectiveCustomWindowCols()
 	customRows := sh.settings.EffectiveCustomWindowRows()
 	termFont := sh.tokens.TerminalFont
 	sh.mu.RUnlock()
 
-	if opacity < 50 || opacity > 100 {
-		opacity = config.DefaultWindowOpacity
-	}
 	w := layout.Width
 	if w <= 0 {
 		w = DefaultWindowWidth
@@ -1325,13 +1302,10 @@ func (sh *Shell) syncWindowAppearance() {
 	win := sh.win
 	isLight := sh.resolvedTheme != nil && sh.resolvedTheme.IsLight()
 	bgHex := sh.tokens.Palette.Raw.Background.Hex()
-	opacity := sh.settings.WindowOpacity
+	opacity := sh.settings.EffectiveWindowOpacity()
 	sh.mu.RUnlock()
 	if win == nil || win.IsDestroyed() {
 		return
-	}
-	if opacity < 50 || opacity > 100 {
-		opacity = config.DefaultWindowOpacity
 	}
 	if isLight {
 		win.SetWindowButtonsTheme(mygo.ThemeLight)
@@ -1474,51 +1448,10 @@ func (sh *Shell) renderShellRoot() {
 				sh.OpenFind()
 			}
 		})
-		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, sh.OpenCommandPalette)
-		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
-			sh.settingsActive.Set(false)
-			_, _ = sh.NewTab(context.Background())
-		})
-		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyW, sh.closeActiveTabOrSettings)
-		ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyT, func() {
-			sh.settingsActive.Set(false)
-			_, _ = sh.UndoCloseTab(context.Background())
-		})
-		ui.Shortcut(ui.Ctrl|ui.Alt|ui.Shift, ui.KeyT, func() {
-			sh.settingsActive.Set(false)
-			_, _ = sh.UndoCloseTab(context.Background())
-		})
-		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
-			sh.settingsActive.Set(false)
-			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
-		})
-		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyE, func() {
-			sh.settingsActive.Set(false)
-			_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
-		})
-		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyX, func() {
-			_ = sh.CloseActivePane()
-		})
-		ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyW, func() {
-			_ = sh.CloseActivePane()
-		})
-		ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
-			if sh.SettingsActive() {
-				sh.CloseSettings()
-			} else {
-				sh.OpenSettings()
-			}
-		})
-		ui.Shortcut(ui.Cmd, ui.KeyB, func() {
-			if sh.wb != nil {
-				sh.ToggleSidebar()
-			}
-		})
-		ui.Shortcut(ui.Ctrl, ui.KeyTab, func() { sh.CycleTab(1) })
-		ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() { sh.CycleTab(-1) })
-		ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { sh.adjustTerminalFontSize(1) })
-		ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { sh.adjustTerminalFontSize(-1) })
-		ui.Shortcut(ui.Cmd, ui.Key0, sh.resetTerminalFontSize)
+		for _, sc := range shellShortcuts {
+			run := sc.run
+			ui.Shortcut(sc.mods, sc.key, func() { run(sh) })
+		}
 
 		sh.renderTitleBar(tokens)
 

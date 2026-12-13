@@ -55,6 +55,45 @@ func (sh *Shell) mutateSettings(fn func(*config.Settings)) config.Settings {
 	return settingsCopy
 }
 
+func (sh *Shell) mutateWorkspaceSettings(fn func(*config.Settings)) {
+	sh.syncWorkspacePrefs(sh.mutateSettings(fn))
+}
+
+func (sh *Shell) mutateSanitizerSettings(fn func(*config.Settings)) {
+	sh.mutateSettings(fn)
+	sh.syncSanitizerSettings()
+}
+
+func (sh *Shell) mutateFontTokens(fn func(st *config.Settings, cur kit.Tokens)) {
+	sh.mu.Lock()
+	fn(&sh.settings, sh.tokens)
+	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
+	kit.ApplyUIFontTheme(sh.uiTheme, sh.tokens.UIFont)
+	tokensCopy := sh.tokens
+	settingsCopy := sh.settings
+	sh.mu.Unlock()
+	sh.applyUpdatedTokens(tokensCopy, settingsCopy)
+}
+
+func (sh *Shell) replaceKeybindings(transform func([]config.Keybinding) []config.Keybinding) error {
+	sh.mu.Lock()
+	next := transform(sh.settings.Keybindings)
+	km, err := config.NewKeymap(next)
+	if err != nil {
+		sh.mu.Unlock()
+		return err
+	}
+	sh.settings.Keybindings = next
+	sh.keymap = km
+	settingsCopy := sh.settings
+	sh.mu.Unlock()
+	if sh.store != nil {
+		_ = sh.store.Save(context.Background(), settingsCopy)
+	}
+	sh.bumpChrome()
+	return nil
+}
+
 func (sh *Shell) syncWorkspacePrefs(st config.Settings) {
 	if sh.workspace == nil {
 		return
@@ -130,27 +169,13 @@ func (sh *Shell) toggleOpenWindowsAtCustomSize() {
 
 func (sh *Shell) adjustCustomWindowCols(delta int) {
 	sh.mutateSettings(func(st *config.Settings) {
-		next := st.EffectiveCustomWindowCols() + delta
-		if next < 40 {
-			next = 40
-		}
-		if next > 300 {
-			next = 300
-		}
-		st.CustomWindowCols = next
+		st.CustomWindowCols = min(max(st.EffectiveCustomWindowCols()+delta, 40), 300)
 	})
 }
 
 func (sh *Shell) adjustCustomWindowRows(delta int) {
 	sh.mutateSettings(func(st *config.Settings) {
-		next := st.EffectiveCustomWindowRows() + delta
-		if next < 15 {
-			next = 15
-		}
-		if next > 120 {
-			next = 120
-		}
-		st.CustomWindowRows = next
+		st.CustomWindowRows = min(max(st.EffectiveCustomWindowRows()+delta, 15), 120)
 	})
 }
 
@@ -159,12 +184,7 @@ func (sh *Shell) resetUIZoom() {
 }
 
 func (sh *Shell) setUIZoomPercent(percent int) {
-	if percent < 50 {
-		percent = 50
-	}
-	if percent > 350 {
-		percent = 350
-	}
+	percent = min(max(percent, 50), 350)
 	st := sh.mutateSettings(func(s *config.Settings) {
 		s.UIZoom = percent
 	})
@@ -172,119 +192,121 @@ func (sh *Shell) setUIZoomPercent(percent int) {
 }
 
 func (sh *Shell) setUIFontFamily(family string) {
-	sh.mu.Lock()
-	sh.settings.UIFont.Family = strings.TrimSpace(family)
-	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
-	kit.ApplyUIFontTheme(sh.uiTheme, sh.tokens.UIFont)
-	tokensCopy := sh.tokens
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	sh.applyUpdatedTokens(tokensCopy, settingsCopy)
+	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+		st.UIFont.Family = strings.TrimSpace(family)
+	})
+}
+
+func (sh *Shell) adjustUIFontSize(delta float32) {
+	sh.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
+		st.UIFont.Size = kit.NormalizeUIFont(config.FontSpec{
+			Family:     st.UIFont.Family,
+			Size:       cur.UIFont.Size + delta,
+			Weight:     st.UIFont.Weight,
+			LineHeight: st.UIFont.LineHeight,
+		}).Size
+	})
+}
+
+func (sh *Shell) setTerminalFontFamily(family string) {
+	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+		st.TerminalFont.Family = family
+	})
+}
+
+func (sh *Shell) adjustTerminalFontSize(delta float32) {
+	sh.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
+		st.TerminalFont.Size = kit.NormalizeTerminalFont(config.FontSpec{
+			Family:     cur.TerminalFont.Family,
+			Size:       cur.TerminalFont.Size + delta,
+			Weight:     cur.TerminalFont.Weight,
+			LineHeight: cur.TerminalFont.LineHeight,
+		}).Size
+	})
+}
+
+func (sh *Shell) resetTerminalFontSize() {
+	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+		st.TerminalFont.Size = config.DefaultSettings().TerminalFont.Size
+	})
 }
 
 func (sh *Shell) setTerminalFontWeight(weight int) {
 	if weight < 100 {
 		weight = config.DefaultFontWeight
 	}
-	if weight > 900 {
-		weight = 900
-	}
-	sh.mu.Lock()
-	sh.settings.TerminalFont.Weight = weight
-	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
-	tokensCopy := sh.tokens
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	sh.applyUpdatedTokens(tokensCopy, settingsCopy)
+	weight = min(weight, 900)
+	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+		st.TerminalFont.Weight = weight
+	})
 }
 
 func (sh *Shell) adjustTerminalLineHeight(delta float32) {
-	sh.mu.Lock()
-	cur := sh.tokens.TerminalFont.LineHeight
-	if cur <= 0 {
-		cur = config.DefaultTerminalLineHeight
-	}
-	next := float32(math.Round(float64(cur+delta)*10) / 10)
-	if next < 0.9 {
-		next = 0.9
-	}
-	if next > 2.5 {
-		next = 2.5
-	}
-	sh.settings.TerminalFont.LineHeight = next
-	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
-	tokensCopy := sh.tokens
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	sh.applyUpdatedTokens(tokensCopy, settingsCopy)
+	sh.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
+		lh := cur.TerminalFont.LineHeight
+		if lh <= 0 {
+			lh = config.DefaultTerminalLineHeight
+		}
+		next := float32(math.Round(float64(lh+delta)*10) / 10)
+		st.TerminalFont.LineHeight = min(max(next, float32(0.9)), float32(2.5))
+	})
 }
 
 func (sh *Shell) resetTerminalLineHeight() {
-	sh.mu.Lock()
-	sh.settings.TerminalFont.LineHeight = config.DefaultTerminalLineHeight
-	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
-	tokensCopy := sh.tokens
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-	sh.applyUpdatedTokens(tokensCopy, settingsCopy)
+	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+		st.TerminalFont.LineHeight = config.DefaultTerminalLineHeight
+	})
 }
 
 func (sh *Shell) setInputPosition(pos config.InputPosition) {
 	if !pos.Valid() {
 		pos = config.InputPositionBottom
 	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.InputPosition = pos
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleDimInactivePanes() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.DimInactivePanes = config.BoolPtr(!s.DimInactivePanesEnabled())
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleFocusFollowsMouse() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.FocusFollowsMouse = !s.FocusFollowsMouse
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) setMinimumContrast(ratio float32) {
 	if ratio < 0 || ratio > 21 {
 		ratio = 0
 	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.MinimumContrast = ratio
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleTerminalFontLigatures() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.TerminalFontLigatures = config.BoolPtr(!s.TerminalFontLigaturesEnabled())
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) setCursorType(style config.CursorStyle) {
 	if !style.Valid() {
 		style = config.CursorBlock
 	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.CursorType = style
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleCursorBlink() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.CursorBlink = config.BoolPtr(!s.CursorBlinkEnabled())
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleShowTabIndicators() {
@@ -308,23 +330,16 @@ func (sh *Shell) setNewTabPlacement(placement config.NewTabPlacement) {
 	if !placement.Valid() {
 		placement = config.NewTabAfterAll
 	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.NewTabPlacement = placement
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) setTerminalPadding(pad int) {
-	if pad < 0 {
-		pad = 0
-	}
-	if pad > 24 {
-		pad = 24
-	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	pad = min(max(pad, 0), 24)
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.TerminalPadding = config.IntPtr(pad)
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleOpenFilesExternally() {
@@ -376,12 +391,7 @@ func (sh *Shell) setReviewDiffLayout(layout config.DiffLayout) {
 }
 
 func (sh *Shell) setAutoCollapseDiffLines(lines int) {
-	if lines < 0 {
-		lines = 0
-	}
-	if lines > 10000 {
-		lines = 10000
-	}
+	lines = min(max(lines, 0), 10000)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.AutoCollapseDiffLines = config.IntPtr(lines)
 	})
@@ -397,26 +407,14 @@ func (sh *Shell) toggleRestoreSessionOnStartup() {
 }
 
 func (sh *Shell) adjustScrollMultiplier(delta float32) {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		next := float32(math.Round(float64(s.EffectiveScrollMultiplier()+delta)*2) / 2)
-		if next < 1.0 {
-			next = 1.0
-		}
-		if next > 10.0 {
-			next = 10.0
-		}
-		s.ScrollMultiplier = next
+		s.ScrollMultiplier = min(max(next, float32(1.0)), float32(10.0))
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) setScrollbackMiB(mib int) {
-	if mib < 1 {
-		mib = 1
-	}
-	if mib > 16 {
-		mib = 16
-	}
+	mib = min(max(mib, 1), 16)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.ScrollbackMiB = mib
 	})
@@ -457,72 +455,57 @@ func (sh *Shell) applyCustomWorkingDir(dir string) {
 }
 
 func (sh *Shell) toggleUndoCloseEnabled() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.UndoCloseEnabled = config.BoolPtr(!s.UndoCloseTabEnabled())
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) adjustUndoCloseMax(delta int) {
-	st := sh.mutateSettings(func(s *config.Settings) {
-		next := s.EffectiveUndoCloseMax() + delta
-		if next < 1 {
-			next = 1
-		}
-		if next > 50 {
-			next = 50
-		}
-		s.UndoCloseMax = next
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+		s.UndoCloseMax = min(max(s.EffectiveUndoCloseMax()+delta, 1), 50)
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleOptionAsAlt() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.OptionAsAlt = !s.OptionAsAlt
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleMiddleClickPaste() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.MiddleClickPaste = config.BoolPtr(!s.MiddleClickPasteEnabled())
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) setRightClickAction(action config.RightClickAction) {
 	if !action.Valid() {
 		action = config.RightClickContextMenu
 	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.RightClickAction = action
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleCopyOnSelect() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.CopyOnSelect = config.BoolPtr(!s.CopyOnSelectEnabled())
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) setClipboardPolicy(policy config.ClipboardPolicy) {
 	if !policy.Valid() {
 		policy = config.ClipboardWriteOnly
 	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.ClipboardPolicy = policy
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 func (sh *Shell) toggleShowExitMessage() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.ShowExitMessage = !s.ShowExitMessage
 	})
-	sh.syncWorkspacePrefs(st)
 }
 
 // UpdateKeybinding saves a normalized user keybinding override for action
@@ -541,86 +524,50 @@ func (sh *Shell) UpdateKeybinding(action, rawChord string) error {
 			return err
 		}
 	}
-
-	sh.mu.Lock()
-	overrides := make([]config.Keybinding, 0, len(sh.settings.Keybindings)+1)
-	replaced := false
-	for _, kb := range sh.settings.Keybindings {
-		if kb.Action == action && strings.TrimSpace(kb.When) == "" {
-			overrides = append(overrides, config.Keybinding{Action: action, Chord: normChord})
-			replaced = true
-		} else {
-			overrides = append(overrides, kb)
+	return sh.replaceKeybindings(func(cur []config.Keybinding) []config.Keybinding {
+		overrides := make([]config.Keybinding, 0, len(cur)+1)
+		replaced := false
+		for _, kb := range cur {
+			if kb.Action == action && strings.TrimSpace(kb.When) == "" {
+				overrides = append(overrides, config.Keybinding{Action: action, Chord: normChord})
+				replaced = true
+			} else {
+				overrides = append(overrides, kb)
+			}
 		}
-	}
-	if !replaced {
-		overrides = append(overrides, config.Keybinding{Action: action, Chord: normChord})
-	}
-	km, err := config.NewKeymap(overrides)
-	if err != nil {
-		sh.mu.Unlock()
-		return err
-	}
-	sh.settings.Keybindings = overrides
-	sh.keymap = km
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
-	sh.bumpChrome()
-	return nil
+		if !replaced {
+			overrides = append(overrides, config.Keybinding{Action: action, Chord: normChord})
+		}
+		return overrides
+	})
 }
 
 // ResetKeybinding removes any user override for action, restoring its OS default.
 func (sh *Shell) ResetKeybinding(action string) {
 	action = strings.TrimSpace(action)
-	sh.mu.Lock()
-	filtered := make([]config.Keybinding, 0, len(sh.settings.Keybindings))
-	for _, kb := range sh.settings.Keybindings {
-		if kb.Action == action && strings.TrimSpace(kb.When) == "" {
-			continue
+	_ = sh.replaceKeybindings(func(cur []config.Keybinding) []config.Keybinding {
+		filtered := make([]config.Keybinding, 0, len(cur))
+		for _, kb := range cur {
+			if kb.Action == action && strings.TrimSpace(kb.When) == "" {
+				continue
+			}
+			filtered = append(filtered, kb)
 		}
-		filtered = append(filtered, kb)
-	}
-	km, err := config.NewKeymap(filtered)
-	if err == nil {
-		sh.settings.Keybindings = filtered
-		sh.keymap = km
-	}
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
-	sh.bumpChrome()
+		return filtered
+	})
 }
 
 // ResetAllKeybindings clears all user keybinding overrides back to OS defaults.
 func (sh *Shell) ResetAllKeybindings() {
-	km, err := config.NewKeymap(nil)
-	if err != nil {
-		return
-	}
-	sh.mu.Lock()
-	sh.settings.Keybindings = nil
-	sh.keymap = km
-	settingsCopy := sh.settings
-	sh.mu.Unlock()
-
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
-	sh.bumpChrome()
+	_ = sh.replaceKeybindings(func([]config.Keybinding) []config.Keybinding {
+		return nil
+	})
 }
 
 func (sh *Shell) toggleSecretRedaction() {
-	sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateSanitizerSettings(func(s *config.Settings) {
 		s.SecretRedactionEnabled = config.BoolPtr(!s.SecretRedactionOn())
 	})
-	sh.syncSanitizerSettings()
 }
 
 func (sh *Shell) addCustomSecretPattern(name, pattern string) error {
@@ -635,7 +582,7 @@ func (sh *Shell) addCustomSecretPattern(name, pattern string) error {
 	if label == "" {
 		label = pat
 	}
-	sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateSanitizerSettings(func(s *config.Settings) {
 		for _, cur := range s.CustomSecretPatterns {
 			if cur.Pattern == pat {
 				return
@@ -646,12 +593,11 @@ func (sh *Shell) addCustomSecretPattern(name, pattern string) error {
 			Pattern: pat,
 		})
 	})
-	sh.syncSanitizerSettings()
 	return nil
 }
 
 func (sh *Shell) removeCustomSecretPattern(idx int) {
-	sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateSanitizerSettings(func(s *config.Settings) {
 		if idx < 0 || idx >= len(s.CustomSecretPatterns) {
 			return
 		}
@@ -660,11 +606,10 @@ func (sh *Shell) removeCustomSecretPattern(idx int) {
 			s.CustomSecretPatterns[idx+1:]...,
 		)
 	})
-	sh.syncSanitizerSettings()
 }
 
 func (sh *Shell) addRecommendedSecretPatterns() {
-	sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateSanitizerSettings(func(s *config.Settings) {
 		existing := make(map[string]struct{}, len(s.CustomSecretPatterns))
 		for _, p := range s.CustomSecretPatterns {
 			existing[p.Pattern] = struct{}{}
@@ -676,7 +621,6 @@ func (sh *Shell) addRecommendedSecretPatterns() {
 			}
 		}
 	})
-	sh.syncSanitizerSettings()
 }
 
 func (sh *Shell) copyVersionToClipboard() {

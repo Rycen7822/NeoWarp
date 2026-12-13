@@ -363,6 +363,108 @@ func (s *Store) withWriterTx(ctx context.Context, fn func(tx *sql.Tx) error) err
 	return nil
 }
 
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func queryOneTx[T any](
+	ctx context.Context,
+	q queryRower,
+	query string,
+	scan func(rowScanner) (T, error),
+	args ...any,
+) (T, error) {
+	var zero T
+	v, err := scan(q.QueryRowContext(ctx, query, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return zero, ErrNotFound
+	}
+	return v, err
+}
+
+func queryOne[T any](
+	ctx context.Context,
+	s *Store,
+	query string,
+	scan func(rowScanner) (T, error),
+	args ...any,
+) (T, error) {
+	var zero T
+	if err := s.checkOpen(); err != nil {
+		return zero, err
+	}
+	return queryOneTx(ctx, s.reader, query, scan, args...)
+}
+
+func buildFilteredQuery(
+	baseSQL string,
+	conds []string,
+	orderBy string,
+	limit int,
+	args []any,
+) (string, []any) {
+	query := baseSQL
+	if len(conds) > 0 {
+		query += " WHERE " + strings.Join(conds, " AND ")
+	}
+	if orderBy != "" {
+		query += " ORDER BY " + orderBy
+	}
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	return query, args
+}
+
+func queryAll[T any](
+	ctx context.Context,
+	s *Store,
+	opName, query string,
+	scan func(rowScanner) (T, error),
+	args ...any,
+) ([]T, error) {
+	if err := s.checkOpen(); err != nil {
+		return nil, err
+	}
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
+	}
+	defer rows.Close()
+
+	var out []T
+	for rows.Next() {
+		item, scanErr := scan(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) execRequireRow(ctx context.Context, query string, args ...any) error {
+	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 func buildSQLiteURI(absPath string, readOnly bool, busyTimeoutMs int) string {
 	slashPath := filepath.ToSlash(absPath)
 	if !strings.HasPrefix(slashPath, "/") {

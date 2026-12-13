@@ -171,12 +171,7 @@ func (w *Workspace) renderLeafPane(
 				if !alt || !hasPS || ps.Phase == session.PromptPhaseRunning || ps.Phase == session.PromptPhaseUnknown {
 					nextAlt := alt
 					w.postUI(func() {
-						if inputState.altScreen.Peek() != nextAlt {
-							inputState.altScreen.Set(nextAlt)
-							if w.activePaneID() == paneID {
-								w.focusMountedPane(paneID)
-							}
-						}
+						w.setPaneAltScreen(paneID, inputState, nextAlt)
 					})
 				}
 			}

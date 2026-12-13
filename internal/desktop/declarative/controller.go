@@ -134,9 +134,7 @@ func (c *ViewController) bumpTickLocked() uint64 {
 }
 
 func (c *ViewController) publishTick(next uint64) {
-	c.sigMu.Lock()
-	c.renderTick.Set(next)
-	c.sigMu.Unlock()
+	c.publishUpdates(next, nil)
 }
 
 func (c *ViewController) publishUpdates(next uint64, updates []func()) {
@@ -183,6 +181,14 @@ func DecodeStreamChunkJSON(raw []byte) (viewsv1.StreamChunk, error) {
 	return chunk, nil
 }
 
+func decodeSpecJSON[T any](payload json.RawMessage, name string) (T, error) {
+	var spec T
+	if err := json.Unmarshal(payload, &spec); err != nil {
+		return spec, fmt.Errorf("%w: decode %s: %v", ErrUnsupportedSpec, name, err)
+	}
+	return spec, nil
+}
+
 // DecodeViewSpec decodes a view payload for kind with unknown-field tolerance
 // and validates kind-specific invariants (e.g., ChartSpec bounds).
 func DecodeViewSpec(kind viewsv1.ViewKind, payload json.RawMessage) (any, error) {
@@ -194,56 +200,28 @@ func DecodeViewSpec(kind viewsv1.ViewKind, payload json.RawMessage) (any, error)
 	}
 	switch kind {
 	case viewsv1.KindTree:
-		var spec viewsv1.TreeSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode TreeSpec: %v", ErrUnsupportedSpec, err)
-		}
-		return spec, nil
+		return decodeSpecJSON[viewsv1.TreeSpec](payload, "TreeSpec")
 	case viewsv1.KindTable:
-		var spec viewsv1.TableSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode TableSpec: %v", ErrUnsupportedSpec, err)
-		}
-		return spec, nil
+		return decodeSpecJSON[viewsv1.TableSpec](payload, "TableSpec")
 	case viewsv1.KindForm:
-		var spec viewsv1.FormSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode FormSpec: %v", ErrUnsupportedSpec, err)
-		}
-		return spec, nil
+		return decodeSpecJSON[viewsv1.FormSpec](payload, "FormSpec")
 	case viewsv1.KindMarkdown:
-		var spec viewsv1.MarkdownSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode MarkdownSpec: %v", ErrUnsupportedSpec, err)
-		}
-		return spec, nil
+		return decodeSpecJSON[viewsv1.MarkdownSpec](payload, "MarkdownSpec")
 	case viewsv1.KindDiff:
-		var spec viewsv1.DiffSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode DiffSpec: %v", ErrUnsupportedSpec, err)
-		}
-		return spec, nil
+		return decodeSpecJSON[viewsv1.DiffSpec](payload, "DiffSpec")
 	case viewsv1.KindEditor:
-		var spec viewsv1.EditorSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode EditorSpec: %v", ErrUnsupportedSpec, err)
-		}
-		return spec, nil
+		return decodeSpecJSON[viewsv1.EditorSpec](payload, "EditorSpec")
 	case viewsv1.KindChart:
-		var spec viewsv1.ChartSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode ChartSpec: %v", ErrUnsupportedSpec, err)
+		spec, err := decodeSpecJSON[viewsv1.ChartSpec](payload, "ChartSpec")
+		if err != nil {
+			return nil, err
 		}
 		if err := spec.Validate(); err != nil {
 			return nil, err
 		}
 		return spec, nil
 	case viewsv1.KindArtifact:
-		var spec viewsv1.ArtifactSpec
-		if err := json.Unmarshal(payload, &spec); err != nil {
-			return nil, fmt.Errorf("%w: decode ArtifactSpec: %v", ErrUnsupportedSpec, err)
-		}
-		return spec, nil
+		return decodeSpecJSON[viewsv1.ArtifactSpec](payload, "ArtifactSpec")
 	default:
 		return nil, fmt.Errorf("%w: %q", viewsv1.ErrInvalidViewKind, kind)
 	}
@@ -301,30 +279,19 @@ func (c *ViewController) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 	if sameView && env.Kind.OwnsLocalDraft() {
 		draft := c.draftStateLocked()
 		if err := viewsv1.CheckDraftProtection(env.Kind, env.Payload, draft); err != nil {
-			dirty := conflictingFields(env.Kind, spec, draft)
 			title := env.Title
-			c.pending = &PendingRemoteUpdate{
-				Patch: viewsv1.ViewPatch{
-					APIVersion:   env.APIVersion,
-					ViewID:       env.ViewID,
-					Kind:         env.Kind,
-					BaseRevision: c.envelope.Revision,
-					Revision:     env.Revision,
-					Title:        &title,
-					Payload:      append(json.RawMessage(nil), env.Payload...),
-				},
-				DirtyFields: dirty,
-				Reason:      err.Error(),
-			}
-			next := c.bumpTickLocked()
+			next, conflict := c.stageDraftConflictLocked(viewsv1.ViewPatch{
+				APIVersion:   env.APIVersion,
+				ViewID:       env.ViewID,
+				Kind:         env.Kind,
+				BaseRevision: c.envelope.Revision,
+				Revision:     env.Revision,
+				Title:        &title,
+				Payload:      env.Payload,
+			}, spec, draft, err.Error())
 			c.mu.Unlock()
 			c.publishTick(next)
-			return &DraftConflictError{
-				ViewID:        env.ViewID,
-				Kind:          env.Kind,
-				DirtyFields:   dirty,
-				PatchRevision: env.Revision,
-			}
+			return conflict
 		}
 	}
 
@@ -369,48 +336,56 @@ func (c *ViewController) ApplyPatchJSON(raw []byte) error {
 // ErrDraftConflict and viewsv1.ErrDraftProtected) is returned.
 func (c *ViewController) ApplyPatch(patch viewsv1.ViewPatch) error {
 	c.mu.Lock()
+	next, updates, conflict, err := c.applyPatchLocked(patch)
+	c.mu.Unlock()
+	if conflict != nil {
+		c.publishTick(next)
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	c.publishUpdates(next, updates)
+	return nil
+}
+
+func (c *ViewController) applyPatchLocked(
+	patch viewsv1.ViewPatch,
+) (uint64, []func(), *DraftConflictError, error) {
 	if !c.hasSnapshot {
-		c.mu.Unlock()
-		return fmt.Errorf("%w: no active snapshot", viewsv1.ErrInvalidEnvelope)
+		return 0, nil, nil, fmt.Errorf("%w: no active snapshot", viewsv1.ErrInvalidEnvelope)
 	}
 	if c.isFrozenLocked() {
-		c.mu.Unlock()
-		return fmt.Errorf("%w: status=%s", ErrViewFrozen, c.status)
+		return 0, nil, nil, fmt.Errorf("%w: status=%s", ErrViewFrozen, c.status)
 	}
 	if patch.APIVersion != viewsv1.APIVersion {
-		c.mu.Unlock()
-		return fmt.Errorf(
+		return 0, nil, nil, fmt.Errorf(
 			"%w: apiVersion=%q, want %q",
 			viewsv1.ErrInvalidEnvelope, patch.APIVersion, viewsv1.APIVersion,
 		)
 	}
 	if patch.ViewID == "" || patch.ViewID != c.envelope.ViewID {
-		c.mu.Unlock()
-		return fmt.Errorf(
+		return 0, nil, nil, fmt.Errorf(
 			"%w: viewId %q does not match %q",
 			viewsv1.ErrInvalidEnvelope, patch.ViewID, c.envelope.ViewID,
 		)
 	}
 	if !patch.Kind.Valid() || patch.Kind != c.envelope.Kind {
-		c.mu.Unlock()
-		return fmt.Errorf(
+		return 0, nil, nil, fmt.Errorf(
 			"%w: patch kind %q != current %q",
 			viewsv1.ErrInvalidViewKind, patch.Kind, c.envelope.Kind,
 		)
 	}
 	if patch.BaseRevision != c.envelope.Revision {
-		revErr := &RevisionConflictError{
+		return 0, nil, nil, &RevisionConflictError{
 			ViewID:          c.envelope.ViewID,
 			BaseRevision:    patch.BaseRevision,
 			CurrentRevision: c.envelope.Revision,
 			PatchRevision:   patch.Revision,
 		}
-		c.mu.Unlock()
-		return revErr
 	}
 	if patch.Revision != patch.BaseRevision+1 {
-		c.mu.Unlock()
-		return fmt.Errorf(
+		return 0, nil, nil, fmt.Errorf(
 			"%w: revision=%d, want %d",
 			viewsv1.ErrInvalidRevision, patch.Revision, patch.BaseRevision+1,
 		)
@@ -418,48 +393,49 @@ func (c *ViewController) ApplyPatch(patch viewsv1.ViewPatch) error {
 
 	spec, err := DecodeViewSpec(patch.Kind, patch.Payload)
 	if err != nil {
-		c.mu.Unlock()
-		return err
+		return 0, nil, nil, err
 	}
 
 	draft := c.draftStateLocked()
 	if err := viewsv1.CheckDraftProtection(patch.Kind, patch.Payload, draft); err != nil {
-		dirty := conflictingFields(patch.Kind, spec, draft)
-		patchCopy := patch
-		patchCopy.Payload = append(json.RawMessage(nil), patch.Payload...)
-		c.pending = &PendingRemoteUpdate{
-			Patch:       patchCopy,
-			DirtyFields: dirty,
-			Reason:      err.Error(),
-		}
-		next := c.bumpTickLocked()
-		c.mu.Unlock()
-		c.publishTick(next)
-		return &DraftConflictError{
-			ViewID:        c.envelope.ViewID,
-			Kind:          patch.Kind,
-			DirtyFields:   dirty,
-			PatchRevision: patch.Revision,
-		}
+		next, conflict := c.stageDraftConflictLocked(patch, spec, draft, err.Error())
+		return next, nil, conflict, nil
 	}
 
 	nextEnv, err := viewsv1.ApplyPatch(c.envelope, patch, draft)
 	if err != nil {
-		c.mu.Unlock()
-		return err
+		return 0, nil, nil, err
 	}
 	c.envelope = nextEnv
 	c.spec = spec
 	c.pending = nil
 	updates, err := c.syncKindStateLocked(nextEnv.Kind, spec, false)
 	if err != nil {
-		c.mu.Unlock()
-		return err
+		return 0, nil, nil, err
 	}
-	next := c.bumpTickLocked()
-	c.mu.Unlock()
-	c.publishUpdates(next, updates)
-	return nil
+	return c.bumpTickLocked(), updates, nil, nil
+}
+
+func (c *ViewController) stageDraftConflictLocked(
+	patch viewsv1.ViewPatch,
+	spec any,
+	draft viewsv1.DraftState,
+	reason string,
+) (uint64, *DraftConflictError) {
+	dirty := conflictingFields(patch.Kind, spec, draft)
+	patchCopy := patch
+	patchCopy.Payload = append(json.RawMessage(nil), patch.Payload...)
+	c.pending = &PendingRemoteUpdate{
+		Patch:       patchCopy,
+		DirtyFields: dirty,
+		Reason:      reason,
+	}
+	return c.bumpTickLocked(), &DraftConflictError{
+		ViewID:        patch.ViewID,
+		Kind:          patch.Kind,
+		DirtyFields:   dirty,
+		PatchRevision: patch.Revision,
+	}
 }
 
 // AppendStreamChunkJSON decodes a StreamChunk JSON payload (ignoring unknown
@@ -664,57 +640,49 @@ func (c *ViewController) OpenArtifact(spec viewsv1.ArtifactSpec) {
 	}
 }
 
+func (c *ViewController) ensureFormLocalLocked() *formLocalState {
+	if c.formLocal == nil {
+		c.formLocal = newFormLocalState()
+	}
+	return c.formLocal
+}
+
+func ensureSignal[T comparable](m map[string]*ui.Signal[T], key string, initVal T) *ui.Signal[T] {
+	sig, ok := m[key]
+	if !ok {
+		sig = ui.NewSignal(initVal)
+		m[key] = sig
+	}
+	return sig
+}
+
 // SetFormFieldDraft updates a Go-owned Form field draft value and marks the
 // field dirty so asynchronous plugin patches cannot overwrite it.
 func (c *ViewController) SetFormFieldDraft(fieldID, value string) {
 	c.mu.Lock()
-	if c.formLocal == nil {
-		c.formLocal = newFormLocalState()
-	}
-	sig, ok := c.formLocal.textSignals[fieldID]
-	if !ok {
-		sig = ui.NewSignal(value)
-		c.formLocal.textSignals[fieldID] = sig
-	}
-	c.formLocal.dirtyFields[fieldID] = value != c.formLocal.baseValues[fieldID]
+	fl := c.ensureFormLocalLocked()
+	sig := ensureSignal(fl.textSignals, fieldID, value)
+	fl.dirtyFields[fieldID] = value != fl.baseValues[fieldID]
 	next := c.bumpTickLocked()
 	c.mu.Unlock()
-
-	c.sigMu.Lock()
-	sig.Set(value)
-	c.renderTick.Set(next)
-	c.sigMu.Unlock()
+	c.publishUpdates(next, []func(){func() { sig.Set(value) }})
 }
 
 // SetFormBoolDraft updates a Go-owned boolean Form field draft value.
 func (c *ViewController) SetFormBoolDraft(fieldID string, value bool) {
 	c.mu.Lock()
-	if c.formLocal == nil {
-		c.formLocal = newFormLocalState()
-	}
-	sig, ok := c.formLocal.boolSignals[fieldID]
-	if !ok {
-		sig = ui.NewSignal(value)
-		c.formLocal.boolSignals[fieldID] = sig
-	}
-	strVal := strconv.FormatBool(value)
-	c.formLocal.dirtyFields[fieldID] = strVal != c.formLocal.baseValues[fieldID]
+	fl := c.ensureFormLocalLocked()
+	sig := ensureSignal(fl.boolSignals, fieldID, value)
+	fl.dirtyFields[fieldID] = strconv.FormatBool(value) != fl.baseValues[fieldID]
 	next := c.bumpTickLocked()
 	c.mu.Unlock()
-
-	c.sigMu.Lock()
-	sig.Set(value)
-	c.renderTick.Set(next)
-	c.sigMu.Unlock()
+	c.publishUpdates(next, []func(){func() { sig.Set(value) }})
 }
 
 // SetFormFocus records which Form field currently holds Go-owned keyboard focus.
 func (c *ViewController) SetFormFocus(fieldID string) {
 	c.mu.Lock()
-	if c.formLocal == nil {
-		c.formLocal = newFormLocalState()
-	}
-	c.formLocal.focusedField = fieldID
+	c.ensureFormLocalLocked().focusedField = fieldID
 	c.mu.Unlock()
 }
 
@@ -731,10 +699,7 @@ func (c *ViewController) FormFocus() string {
 // SetFormSelection records Go-owned cursor/selection offsets for a Form field.
 func (c *ViewController) SetFormSelection(fieldID string, start, end int) {
 	c.mu.Lock()
-	if c.formLocal == nil {
-		c.formLocal = newFormLocalState()
-	}
-	c.formLocal.selections[fieldID] = TextSelection{Start: start, End: end}
+	c.ensureFormLocalLocked().selections[fieldID] = TextSelection{Start: start, End: end}
 	c.mu.Unlock()
 }
 
@@ -962,12 +927,7 @@ func (c *ViewController) DiscardDraft() {
 	next := c.bumpTickLocked()
 	c.mu.Unlock()
 
-	c.sigMu.Lock()
-	for _, fn := range textResets {
-		fn()
-	}
-	c.renderTick.Set(next)
-	c.sigMu.Unlock()
+	c.publishUpdates(next, textResets)
 }
 
 // KeepLocalDraft dismisses a staged pending remote conflict banner while
@@ -1317,29 +1277,13 @@ func (c *ViewController) syncMarkdownStateLocked(spec viewsv1.MarkdownSpec, rese
 func (c *ViewController) formTextSignal(fieldID string) *ui.Signal[string] {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.formLocal == nil {
-		c.formLocal = newFormLocalState()
-	}
-	sig, ok := c.formLocal.textSignals[fieldID]
-	if !ok {
-		sig = ui.NewSignal("")
-		c.formLocal.textSignals[fieldID] = sig
-	}
-	return sig
+	return ensureSignal(c.ensureFormLocalLocked().textSignals, fieldID, "")
 }
 
 func (c *ViewController) formBoolSignal(fieldID string) *ui.Signal[bool] {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.formLocal == nil {
-		c.formLocal = newFormLocalState()
-	}
-	sig, ok := c.formLocal.boolSignals[fieldID]
-	if !ok {
-		sig = ui.NewSignal(false)
-		c.formLocal.boolSignals[fieldID] = sig
-	}
-	return sig
+	return ensureSignal(c.ensureFormLocalLocked().boolSignals, fieldID, false)
 }
 
 func (c *ViewController) diffStateRef() *editor.DiffState {

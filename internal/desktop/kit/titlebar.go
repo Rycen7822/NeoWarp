@@ -508,20 +508,28 @@ func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {
 	btnW := float32(r.TabBarHeight + r.PanelRadius)
 	btnH := float32(r.TabBarHeight - r.PanelSeparatorWidth)
 
-	ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		minBtn := ui.Row().Role(ui.RoleButton).Label("Minimize").Style(
+	captionBtn := func(label string, hoverBg, pressBg s.Color, isMax bool, onClick func(), content func()) {
+		btn := ui.Row().Role(ui.RoleButton).Label(label)
+		if isMax {
+			btn.MaximizeButton()
+		}
+		btn.Style(
 			s.Width(btnW),
 			s.Height(btnH),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Hover(s.Background(Color(p.Surface2))),
-			s.Pressed(s.Background(Color(p.Surface3))),
+			s.Hover(s.Background(hoverBg)),
+			s.Pressed(s.Background(pressBg)),
 			s.NoShrink(true),
 		)
-		if ctl.OnMinimize != nil {
-			minBtn.OnClick(ctl.OnMinimize)
+		if onClick != nil {
+			btn.OnClick(onClick)
 		}
-		minBtn.Children(func() {
+		btn.Children(content)
+	}
+
+	ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		captionBtn("Minimize", Color(p.Surface2), Color(p.Surface3), false, ctl.OnMinimize, func() {
 			if ctl.RenderMinimize != nil {
 				ctl.RenderMinimize()
 				return
@@ -529,19 +537,7 @@ func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {
 			ui.Text("\u2212").Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
 		})
 
-		maxBtn := ui.Row().Role(ui.RoleButton).Label("Maximize").MaximizeButton().Style(
-			s.Width(btnW),
-			s.Height(btnH),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Hover(s.Background(Color(p.Surface2))),
-			s.Pressed(s.Background(Color(p.Surface3))),
-			s.NoShrink(true),
-		)
-		if ctl.OnMaximize != nil {
-			maxBtn.OnClick(ctl.OnMaximize)
-		}
-		maxBtn.Children(func() {
+		captionBtn("Maximize", Color(p.Surface2), Color(p.Surface3), true, ctl.OnMaximize, func() {
 			if ctl.RenderMaximize != nil {
 				if ctl.Maximized != nil {
 					ui.Dynamic(func() {
@@ -561,19 +557,7 @@ func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {
 			ui.Text(glyph).Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
 		})
 
-		closeBtn := ui.Row().Role(ui.RoleButton).Label("Close window").Style(
-			s.Width(btnW),
-			s.Height(btnH),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Hover(s.Background(Color(p.StatusError))),
-			s.Pressed(s.Background(Color(p.StatusError))),
-			s.NoShrink(true),
-		)
-		if ctl.OnClose != nil {
-			closeBtn.OnClick(ctl.OnClose)
-		}
-		closeBtn.Children(func() {
+		captionBtn("Close window", Color(p.StatusError), Color(p.StatusError), false, ctl.OnClose, func() {
 			if ctl.RenderClose != nil {
 				ctl.RenderClose()
 				return

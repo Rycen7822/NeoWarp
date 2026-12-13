@@ -555,6 +555,14 @@ func (s Settings) EffectiveCustomWindowRows() int {
 	return s.CustomWindowRows
 }
 
+// EffectiveWindowOpacity returns the window opacity percentage (50..100, default 100).
+func (s Settings) EffectiveWindowOpacity() int {
+	if s.WindowOpacity < 50 || s.WindowOpacity > 100 {
+		return DefaultWindowOpacity
+	}
+	return s.WindowOpacity
+}
+
 // EffectiveUIZoom returns the global UI zoom percentage (50..350, default 100).
 func (s Settings) EffectiveUIZoom() int {
 	if s.UIZoom < 50 || s.UIZoom > 350 {

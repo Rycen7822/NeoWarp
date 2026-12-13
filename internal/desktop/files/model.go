@@ -226,6 +226,37 @@ func NewTreeModel(cfg TreeConfig) *TreeModel {
 	}
 }
 
+type treeSnapshot struct {
+	rows     []VisibleRow
+	selected string
+	root     string
+	cwd      string
+}
+
+func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnapshot {
+	rootNode := &treeNode{
+		path:     "",
+		fullPath: normRoot,
+		name:     baseNameForHost(normRoot, m.host.Kind),
+		isDir:    true,
+		category: CategoryFolder,
+		loaded:   true,
+		expanded: true,
+		children: children,
+	}
+
+	m.mu.Lock()
+	m.rootPath = normRoot
+	if m.cwd == "" {
+		m.cwd = normRoot
+	}
+	m.root = rootNode
+	m.selected = ""
+	snap := m.rebuildSnapshotLocked()
+	m.mu.Unlock()
+	return snap
+}
+
 // SetRoot sets the workspace root, loads its direct children, and rebinds any
 // configured FileWatcher subscription.
 func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
@@ -242,31 +273,8 @@ func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
 		return err
 	}
 
-	rootNode := &treeNode{
-		path:     "",
-		fullPath: normRoot,
-		name:     baseNameForHost(normRoot, m.host.Kind),
-		isDir:    true,
-		category: CategoryFolder,
-		loaded:   true,
-		expanded: true,
-	}
-	children := m.buildChildNodes("", normRoot, entries)
-	rootNode.children = children
-
-	m.mu.Lock()
-	m.rootPath = normRoot
-	if m.cwd == "" {
-		m.cwd = normRoot
-	}
-	m.root = rootNode
-	m.selected = ""
-	m.rebuildIndexAndFlatLocked()
-	rows := cloneRows(m.flat)
-	cwd := m.cwd
-	m.mu.Unlock()
-
-	m.syncSignals(rows, "", normRoot, cwd)
+	snap := m.installRoot(normRoot, m.mergeChildNodes("", normRoot, entries, nil))
+	m.syncSignals(snap)
 
 	if m.watcher != nil {
 		if err := m.BindWatcher(ctx, m.watcher); err != nil {
@@ -283,31 +291,8 @@ func (m *TreeModel) LoadStaticNodes(rawRoot string, children []StaticNode) error
 	if err != nil {
 		return err
 	}
-	rootNode := &treeNode{
-		path:     "",
-		fullPath: normRoot,
-		name:     baseNameForHost(normRoot, m.host.Kind),
-		isDir:    true,
-		category: CategoryFolder,
-		loaded:   true,
-		expanded: true,
-	}
-	rootNode.children = m.buildStaticChildren("", normRoot, children)
-
-	m.mu.Lock()
-	m.rootPath = normRoot
-	if m.cwd == "" {
-		m.cwd = normRoot
-	}
-	m.root = rootNode
-	m.selected = ""
-	m.rebuildIndexAndFlatLocked()
-	rows := cloneRows(m.flat)
-	cwd := m.cwd
-	m.mu.Unlock()
-
-	m.syncSignals(rows, "", normRoot, cwd)
-	m.notifyChange()
+	snap := m.installRoot(normRoot, m.buildStaticChildren("", normRoot, children))
+	m.publishSnapshot(snap)
 	return nil
 }
 
@@ -380,19 +365,14 @@ func (m *TreeModel) SetExpanded(ctx context.Context, relPath string, expanded bo
 		return fmt.Errorf("%w: %q", ErrNodeNotFound, relPath)
 	}
 	if needLoad && !node.loaded {
-		node.children = m.buildChildNodes(node.path, node.fullPath, loadedEntries)
+		node.children = m.mergeChildNodes(node.path, node.fullPath, loadedEntries, nil)
 		node.loaded = true
 	}
 	node.expanded = expanded
-	m.rebuildIndexAndFlatLocked()
-	rows := cloneRows(m.flat)
-	sel := m.selected
-	root := m.rootPath
-	cwd := m.cwd
+	snap := m.rebuildSnapshotLocked()
 	m.mu.Unlock()
 
-	m.syncSignals(rows, sel, root, cwd)
-	m.notifyChange()
+	m.publishSnapshot(snap)
 	return nil
 }
 
@@ -480,16 +460,12 @@ func (m *TreeModel) SyncCWD(ctx context.Context, rawCWD string) (SyncResult, err
 	hasRoot := m.root != nil && curRoot != ""
 	m.mu.RUnlock()
 
-	if !hasRoot {
-		if err := m.SetRoot(ctx, normCWD); err != nil {
-			return SyncResult{}, err
-		}
-		m.setCWD(normCWD)
-		return SyncResult{Action: SyncRerooted, Root: normCWD, CWD: normCWD}, nil
+	var rel string
+	var inside bool
+	if hasRoot {
+		rel, inside = relativeHostPath(curRoot, normCWD, m.host.Kind)
 	}
-
-	rel, inside := relativeHostPath(curRoot, normCWD, m.host.Kind)
-	if !inside {
+	if !hasRoot || !inside {
 		if err := m.SetRoot(ctx, normCWD); err != nil {
 			return SyncResult{}, err
 		}
@@ -751,34 +727,7 @@ func (m *TreeModel) refreshDirs(ctx context.Context, relDirs []string, isFull bo
 		if node == nil || !node.isDir {
 			continue
 		}
-		entries := listings[rel]
-		prevByName := make(map[string]*treeNode, len(node.children))
-		for _, old := range node.children {
-			prevByName[old.name] = old
-		}
-		nextChildren := make([]*treeNode, 0, len(entries))
-		for _, ent := range entries {
-			name := strings.TrimSpace(ent.Name)
-			if name == "" {
-				continue
-			}
-			if existing, ok := prevByName[name]; ok && existing.isDir == ent.IsDir {
-				existing.size = ent.Size
-				nextChildren = append(nextChildren, existing)
-				continue
-			}
-			childRel := joinRel(node.path, name)
-			nextChildren = append(nextChildren, &treeNode{
-				path:     childRel,
-				fullPath: joinHostPath(node.fullPath, name, m.host.Kind),
-				name:     name,
-				isDir:    ent.IsDir,
-				size:     ent.Size,
-				category: ClassifyFile(name, ent.IsDir),
-			})
-		}
-		sortTreeNodes(nextChildren)
-		node.children = nextChildren
+		node.children = m.mergeChildNodes(node.path, node.fullPath, listings[rel], node.children)
 		node.loaded = true
 	}
 
@@ -793,14 +742,10 @@ func (m *TreeModel) refreshDirs(ctx context.Context, relDirs []string, isFull bo
 	}
 	m.stats.LastRefreshedDirs = append([]string(nil), refreshed...)
 
-	rows := cloneRows(m.flat)
-	sel := m.selected
-	root := m.rootPath
-	cwd := m.cwd
+	snap := m.snapshotLocked()
 	m.mu.Unlock()
 
-	m.syncSignals(rows, sel, root, cwd)
-	m.notifyChange()
+	m.publishSnapshot(snap)
 	return firstErr
 }
 
@@ -821,13 +766,7 @@ func (m *TreeModel) CopyPath(relPath string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("%w: %q", ErrNodeNotFound, relPath)
 	}
-	formatted := m.mapper.ClipboardForm(raw)
-	if m.onCopy != nil {
-		if err := m.onCopy(formatted); err != nil {
-			return formatted, err
-		}
-	}
-	return formatted, nil
+	return m.copyFormatted(raw)
 }
 
 // CopySelectedPath copies the selected entry's path (or the workspace root when
@@ -849,7 +788,11 @@ func (m *TreeModel) CopyRelativePath(relPath string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%w: %q", ErrNodeNotFound, relPath)
 	}
-	formatted := m.mapper.ClipboardForm(rel)
+	return m.copyFormatted(rel)
+}
+
+func (m *TreeModel) copyFormatted(raw string) (string, error) {
+	formatted := m.mapper.ClipboardForm(raw)
 	if m.onCopy != nil {
 		if err := m.onCopy(formatted); err != nil {
 			return formatted, err
@@ -933,9 +876,20 @@ func (m *TreeModel) Close() error {
 	return nil
 }
 
-func (m *TreeModel) buildChildNodes(parentRel, parentFull string, entries []DirEntry) []*treeNode {
+func (m *TreeModel) mergeChildNodes(
+	parentRel, parentFull string,
+	entries []DirEntry,
+	prev []*treeNode,
+) []*treeNode {
 	if len(entries) == 0 {
 		return nil
+	}
+	var prevByName map[string]*treeNode
+	if len(prev) > 0 {
+		prevByName = make(map[string]*treeNode, len(prev))
+		for _, old := range prev {
+			prevByName[old.name] = old
+		}
 	}
 	out := make([]*treeNode, 0, len(entries))
 	for _, ent := range entries {
@@ -943,9 +897,13 @@ func (m *TreeModel) buildChildNodes(parentRel, parentFull string, entries []DirE
 		if name == "" || name == "." || name == ".." {
 			continue
 		}
-		rel := joinRel(parentRel, name)
+		if existing, ok := prevByName[name]; ok && existing.isDir == ent.IsDir {
+			existing.size = ent.Size
+			out = append(out, existing)
+			continue
+		}
 		out = append(out, &treeNode{
-			path:     rel,
+			path:     joinRel(parentRel, name),
 			fullPath: joinHostPath(parentFull, name, m.host.Kind),
 			name:     name,
 			isDir:    ent.IsDir,
@@ -955,6 +913,20 @@ func (m *TreeModel) buildChildNodes(parentRel, parentFull string, entries []DirE
 	}
 	sortTreeNodes(out)
 	return out
+}
+
+func (m *TreeModel) snapshotLocked() treeSnapshot {
+	return treeSnapshot{
+		rows:     cloneRows(m.flat),
+		selected: m.selected,
+		root:     m.rootPath,
+		cwd:      m.cwd,
+	}
+}
+
+func (m *TreeModel) rebuildSnapshotLocked() treeSnapshot {
+	m.rebuildIndexAndFlatLocked()
+	return m.snapshotLocked()
 }
 
 func (m *TreeModel) rebuildIndexAndFlatLocked() {
@@ -986,11 +958,16 @@ func (m *TreeModel) rebuildIndexAndFlatLocked() {
 	walk(m.root.children, 0)
 }
 
-func (m *TreeModel) syncSignals(rows []VisibleRow, sel, root, cwd string) {
-	m.rowsSig.Set(rows)
-	m.selectedSig.Set(sel)
-	m.rootSig.Set(root)
-	m.cwdSig.Set(cwd)
+func (m *TreeModel) syncSignals(snap treeSnapshot) {
+	m.rowsSig.Set(snap.rows)
+	m.selectedSig.Set(snap.selected)
+	m.rootSig.Set(snap.root)
+	m.cwdSig.Set(snap.cwd)
+}
+
+func (m *TreeModel) publishSnapshot(snap treeSnapshot) {
+	m.syncSignals(snap)
+	m.notifyChange()
 }
 
 func (m *TreeModel) notifyChange() {

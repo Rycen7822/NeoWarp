@@ -273,19 +273,19 @@ func New(cfg Config) *Workspace {
 }
 
 func (w *Workspace) onScrollbackEvicted(sessionID string) {
-	if w.mgr == nil || sessionID == "" {
-		return
+	if w.mgr != nil {
+		w.mgr.SyncSessionScrollback(sessionID)
 	}
-	h, ok := w.mgr.SessionHandleBySessionID(sessionID)
-	if !ok {
-		return
-	}
-	if ts, ok := h.(*TerminalSession); ok && ts != nil {
-		ts.SyncScrollback(func() int {
-			if w.budget == nil {
-				return 0
+}
+
+func (w *Workspace) forEachLiveSession(fn func(paneID string, sess *TerminalSession, term *mygoterm.Terminal)) {
+	for _, tab := range w.mgr.Tabs() {
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			if sess := w.SessionForPane(leaf.ID); sess != nil {
+				if term := sess.Terminal(); term != nil {
+					fn(leaf.ID, sess, term)
+				}
 			}
-			return w.budget.ReservedFor(sessionID)
 		})
 	}
 }
@@ -442,20 +442,14 @@ func (w *Workspace) SetInputMode(mode config.InputMode) {
 	if mode == config.InputModeShell {
 		sentinel = []byte("NW_MODE:shell\r")
 	}
-	for _, tab := range w.mgr.Tabs() {
-		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
-			sess := w.SessionForPane(leaf.ID)
-			if sess == nil || sess.Terminal() == nil {
-				return
+	w.forEachLiveSession(func(paneID string, sess *TerminalSession, term *mygoterm.Terminal) {
+		spec := sess.Spec()
+		if spec.ShellIntegration && spec.Shell == terminal.ShellPwsh {
+			if ps, ok := w.mgr.PanePrompt(paneID); !ok || ps.Phase != session.PromptPhaseRunning {
+				term.Send(sentinel)
 			}
-			spec := sess.Spec()
-			if spec.ShellIntegration && spec.Shell == terminal.ShellPwsh {
-				if ps, ok := w.mgr.PanePrompt(leaf.ID); !ok || ps.Phase != session.PromptPhaseRunning {
-					sess.Terminal().Send(sentinel)
-				}
-			}
-		})
-	}
+		}
+	})
 	w.FocusActivePane()
 }
 
@@ -464,13 +458,9 @@ func (w *Workspace) SetTerminalFont(font mygoterm.Font) {
 	w.mu.Lock()
 	w.termFont = font
 	w.mu.Unlock()
-	for _, tab := range w.mgr.Tabs() {
-		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
-			if term := w.TerminalForPane(leaf.ID); term != nil {
-				term.SetFont(font)
-			}
-		})
-	}
+	w.forEachLiveSession(func(_ string, _ *TerminalSession, term *mygoterm.Terminal) {
+		term.SetFont(font)
+	})
 	w.bumpTree()
 }
 
@@ -511,16 +501,12 @@ func (w *Workspace) SetTerminalPrefs(prefs TerminalPrefs) {
 		copyMode = mygoterm.CopyOnSelectClipboard
 	}
 	scrollMul := mygoterm.ScrollMultiplier{Discrete: norm.ScrollMultiplier}
-	for _, tab := range w.mgr.Tabs() {
-		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
-			if term := w.TerminalForPane(leaf.ID); term != nil {
-				term.SetCopyOnSelect(copyMode)
-				term.SetScrollMultiplier(scrollMul)
-				term.SetMinimumContrast(norm.MinimumContrast)
-				term.SetNoLigatures(!norm.FontLigatures)
-			}
-		})
-	}
+	w.forEachLiveSession(func(_ string, _ *TerminalSession, term *mygoterm.Terminal) {
+		term.SetCopyOnSelect(copyMode)
+		term.SetScrollMultiplier(scrollMul)
+		term.SetMinimumContrast(norm.MinimumContrast)
+		term.SetNoLigatures(!norm.FontLigatures)
+	})
 	w.bumpTree()
 	w.bumpOverlay()
 }
@@ -642,13 +628,9 @@ func (w *Workspace) SetTheme(th theme.Theme) {
 	w.termTheme = tt
 	w.mu.Unlock()
 
-	for _, tab := range w.mgr.Tabs() {
-		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
-			if term := w.TerminalForPane(leaf.ID); term != nil {
-				term.SetTheme(tt, tt)
-			}
-		})
-	}
+	w.forEachLiveSession(func(_ string, _ *TerminalSession, term *mygoterm.Terminal) {
+		term.SetTheme(tt, tt)
+	})
 	w.bumpTree()
 }
 

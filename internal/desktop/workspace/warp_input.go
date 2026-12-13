@@ -209,18 +209,43 @@ func (w *Workspace) disposeAllPaneInputs() {
 	}
 }
 
-func (st *paneInputState) dispose() {
-	st.mu.Lock()
-	st.closed = true
+func (st *paneInputState) stopHideTimerLocked() {
 	if st.hideTimer != nil {
 		st.hideTimer.Stop()
 		st.hideTimer = nil
 	}
+}
+
+func (st *paneInputState) resetPendingSendLocked() (context.CancelFunc, bool) {
+	active := st.sendActive || len(st.pendingSends) > 0 || st.sendCancel != nil
 	cancel := st.sendCancel
 	st.sendSeq++
 	st.sendCancel = nil
 	st.sendActive = false
 	st.pendingSends = nil
+	return cancel, active
+}
+
+func (st *paneInputState) finishSendLocked(seq uint64) {
+	if st.sendSeq == seq {
+		st.sendActive = false
+		st.sendCancel = nil
+		st.pendingSends = nil
+	}
+}
+
+func (st *paneInputState) resetHistoryCursor() {
+	st.mu.Lock()
+	st.histIdx = -1
+	st.savedDraft = ""
+	st.mu.Unlock()
+}
+
+func (st *paneInputState) dispose() {
+	st.mu.Lock()
+	st.closed = true
+	st.stopHideTimerLocked()
+	cancel, _ := st.resetPendingSendLocked()
 	st.history = nil
 	st.histHead = 0
 	st.histCount = 0
@@ -235,12 +260,7 @@ func (st *paneInputState) dispose() {
 
 func (st *paneInputState) cancelPendingSend() bool {
 	st.mu.Lock()
-	active := st.sendActive || len(st.pendingSends) > 0 || st.sendCancel != nil
-	cancel := st.sendCancel
-	st.sendSeq++
-	st.sendCancel = nil
-	st.sendActive = false
-	st.pendingSends = nil
+	cancel, active := st.resetPendingSendLocked()
 	st.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -250,10 +270,7 @@ func (st *paneInputState) cancelPendingSend() bool {
 
 func (st *paneInputState) stopHideTimer() {
 	st.mu.Lock()
-	if st.hideTimer != nil {
-		st.hideTimer.Stop()
-		st.hideTimer = nil
-	}
+	st.stopHideTimerLocked()
 	st.mu.Unlock()
 }
 
@@ -329,7 +346,7 @@ func (st *paneInputState) navigateHistory(delta int) bool {
 		} else {
 			return true
 		}
-		st.setEditorTextLocked(st.historyAtLocked(st.histIdx))
+		st.setEditorText(st.historyAtLocked(st.histIdx))
 		return true
 	}
 	if delta > 0 {
@@ -338,10 +355,10 @@ func (st *paneInputState) navigateHistory(delta int) bool {
 		}
 		if st.histIdx+1 < st.histCount {
 			st.histIdx++
-			st.setEditorTextLocked(st.historyAtLocked(st.histIdx))
+			st.setEditorText(st.historyAtLocked(st.histIdx))
 		} else {
 			st.histIdx = -1
-			st.setEditorTextLocked(st.savedDraft)
+			st.setEditorText(st.savedDraft)
 			st.savedDraft = ""
 		}
 		return true
@@ -349,7 +366,7 @@ func (st *paneInputState) navigateHistory(delta int) bool {
 	return false
 }
 
-func (st *paneInputState) setEditorTextLocked(text string) {
+func (st *paneInputState) setEditorText(text string) {
 	if st.ed == nil || st.ed.Buffer == nil {
 		return
 	}
@@ -454,11 +471,7 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 				for {
 					st.mu.Lock()
 					if st.closed || st.sendSeq != seq || len(st.pendingSends) == 0 {
-						if st.sendSeq == seq {
-							st.sendActive = false
-							st.sendCancel = nil
-							st.pendingSends = nil
-						}
+						st.finishSendLocked(seq)
 						st.mu.Unlock()
 						return
 					}
@@ -471,11 +484,7 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 					st.mu.Unlock()
 					if err := term.SendContext(sendCtx, next.payload); err != nil {
 						st.mu.Lock()
-						if st.sendSeq == seq {
-							st.sendActive = false
-							st.sendCancel = nil
-							st.pendingSends = nil
-						}
+						st.finishSendLocked(seq)
 						st.mu.Unlock()
 						return
 					}
@@ -498,9 +507,7 @@ func (w *Workspace) armLongRunningTimer(paneID string, st *paneInputState) {
 		st.mu.Unlock()
 		return
 	}
-	if st.hideTimer != nil {
-		st.hideTimer.Stop()
-	}
+	st.stopHideTimerLocked()
 	st.hideTimer = time.AfterFunc(warpLongRunningDelay, func() {
 		ps, ok := w.mgr.PanePrompt(paneID)
 		if !ok || ps.Phase != session.PromptPhaseRunning {
@@ -528,6 +535,16 @@ func (w *Workspace) armLongRunningTimer(paneID string, st *paneInputState) {
 	st.mu.Unlock()
 }
 
+func (w *Workspace) setPaneAltScreen(paneID string, st *paneInputState, alt bool) {
+	if st.altScreen.Peek() == alt {
+		return
+	}
+	st.altScreen.Set(alt)
+	if w.activePaneID() == paneID {
+		w.focusMountedPane(paneID)
+	}
+}
+
 func (w *Workspace) syncPaneRuntimeStates() {
 	tab, ok := w.mgr.Tab(w.mgr.ActiveTabID())
 	if !ok || tab.Root == nil {
@@ -543,26 +560,14 @@ func (w *Workspace) syncPaneRuntimeStates() {
 
 		ps, hasPS := w.mgr.PanePrompt(paneID)
 		if !hasPS {
-			sess := w.SessionForPane(paneID)
-			alt := sess != nil && sess.Terminal() != nil && sess.Terminal().AltScreen()
-			if alt != st.altScreen.Peek() {
-				st.altScreen.Set(alt)
-				if w.activePaneID() == paneID {
-					w.focusMountedPane(paneID)
-				}
-			}
+			term := w.TerminalForPane(paneID)
+			w.setPaneAltScreen(paneID, st, term != nil && term.AltScreen())
 			return
 		}
 		switch ps.Phase {
 		case session.PromptPhaseRunning:
-			sess := w.SessionForPane(paneID)
-			alt := sess != nil && sess.Terminal() != nil && sess.Terminal().AltScreen()
-			if alt != st.altScreen.Peek() {
-				st.altScreen.Set(alt)
-				if w.activePaneID() == paneID {
-					w.focusMountedPane(paneID)
-				}
-			}
+			term := w.TerminalForPane(paneID)
+			w.setPaneAltScreen(paneID, st, term != nil && term.AltScreen())
 			st.mu.Lock()
 			hasTimer := st.hideTimer != nil
 			st.mu.Unlock()
@@ -610,9 +615,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 	case ui.KeyEnter:
 		if ev.Mods == 0 {
 			cmd := st.ed.Buffer.String()
-			st.ed.Buffer.Reset("")
-			st.ed.Select(0, 0)
-			st.syncLineCount()
+			st.setEditorText("")
 			if strings.TrimSpace(cmd) != "" {
 				w.SubmitCommand(st.paneID, cmd)
 			}
@@ -663,28 +666,12 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 				return false
 			}
 			term := w.TerminalForPane(st.paneID)
-			if st.cancelPendingSend() || (term != nil && term.HasPendingInput()) {
-				if term != nil {
-					term.CancelInput()
-					term.SendPriority([]byte{0x03})
-				}
-				return true
-			}
-			if ps, ok := w.mgr.PanePrompt(st.paneID); ok && ps.Phase == session.PromptPhaseRunning {
-				if term != nil {
-					term.CancelInput()
-					term.SendPriority([]byte{0x03})
-				}
-				return true
-			}
-			if st.ed.Buffer.Len() > 0 {
-				st.ed.Buffer.Reset("")
-				st.ed.Select(0, 0)
-				st.syncLineCount()
-				st.mu.Lock()
-				st.histIdx = -1
-				st.savedDraft = ""
-				st.mu.Unlock()
+			canceledSend := st.cancelPendingSend()
+			ps, hasPS := w.mgr.PanePrompt(st.paneID)
+			running := hasPS && ps.Phase == session.PromptPhaseRunning
+			if !canceledSend && (term == nil || !term.HasPendingInput()) && !running && st.ed.Buffer.Len() > 0 {
+				st.setEditorText("")
+				st.resetHistoryCursor()
 				return true
 			}
 			if term != nil {
@@ -705,9 +692,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 
 	case ui.KeyU:
 		if ev.Mods == ui.Ctrl {
-			st.ed.Buffer.Reset("")
-			st.ed.Select(0, 0)
-			st.syncLineCount()
+			st.setEditorText("")
 			return true
 		}
 

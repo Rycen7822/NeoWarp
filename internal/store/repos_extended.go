@@ -62,22 +62,11 @@ func (s *Store) CreateSession(ctx context.Context, sess SessionRecord) error {
 
 // GetSession reads a session by session_id.
 func (s *Store) GetSession(ctx context.Context, sessionID string) (SessionRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return SessionRecord{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, selectSessionSQL+` WHERE session_id = ?`, sessionID)
-	sess, err := scanSession(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return SessionRecord{}, ErrNotFound
-	}
-	return sess, err
+	return queryOne(ctx, s, selectSessionSQL+` WHERE session_id = ?`, scanSession, sessionID)
 }
 
 // ListSessions queries sessions filtered by workspace, goal, task, provider, or state.
 func (s *Store) ListSessions(ctx context.Context, filter SessionFilter) ([]SessionRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.WorkspaceID != "" {
@@ -100,32 +89,8 @@ func (s *Store) ListSessions(ctx context.Context, filter SessionFilter) ([]Sessi
 		conds = append(conds, "state = ?")
 		args = append(args, string(filter.State))
 	}
-
-	query := selectSessionSQL
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY created_at ASC, session_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list sessions: %w", err)
-	}
-	defer rows.Close()
-
-	var out []SessionRecord
-	for rows.Next() {
-		sess, scanErr := scanSession(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, sess)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectSessionSQL, conds, "created_at ASC, session_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list sessions", query, scanSession, args...)
 }
 
 // UpdateSession updates mutable metadata and state of an existing session.
@@ -148,50 +113,23 @@ func (s *Store) UpdateSession(ctx context.Context, sess SessionRecord) error {
 		hostKind = "local"
 	}
 	updatedAt := formatTimeOrNow(sess.UpdatedAt, s.now)
-
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, execErr := tx.ExecContext(ctx, `
-			UPDATE sessions
-			SET workspace_id = ?, goal_id = ?, task_id = ?, provider = ?,
-			    protocol_tier = ?, host_kind = ?, host_id = ?, cwd = ?,
-			    provider_session_id = ?, transcript_path = ?, resume_command = ?,
-			    capabilities_json = ?, state = ?, updated_at = ?
-			WHERE session_id = ?`,
-			sess.WorkspaceID, nullableString(sess.GoalID), nullableString(sess.TaskID),
-			sess.Provider, string(sess.ProtocolTier), hostKind, sess.HostID, sess.Cwd,
-			sess.ProviderSessionID, sess.TranscriptPath, sess.ResumeCommand,
-			capsJSON, string(sess.State), updatedAt, sess.SessionID,
-		)
-		if execErr != nil {
-			return execErr
-		}
-		n, raErr := res.RowsAffected()
-		if raErr != nil {
-			return raErr
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `
+		UPDATE sessions
+		SET workspace_id = ?, goal_id = ?, task_id = ?, provider = ?,
+		    protocol_tier = ?, host_kind = ?, host_id = ?, cwd = ?,
+		    provider_session_id = ?, transcript_path = ?, resume_command = ?,
+		    capabilities_json = ?, state = ?, updated_at = ?
+		WHERE session_id = ?`,
+		sess.WorkspaceID, nullableString(sess.GoalID), nullableString(sess.TaskID),
+		sess.Provider, string(sess.ProtocolTier), hostKind, sess.HostID, sess.Cwd,
+		sess.ProviderSessionID, sess.TranscriptPath, sess.ResumeCommand,
+		capsJSON, string(sess.State), updatedAt, sess.SessionID,
+	)
 }
 
 // DeleteSession deletes a session by session_id.
 func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE session_id = ?`, sessionID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `DELETE FROM sessions WHERE session_id = ?`, sessionID)
 }
 
 const selectSessionSQL = `
@@ -271,22 +209,11 @@ func (s *Store) CreateApproval(ctx context.Context, a Approval) error {
 
 // GetApproval reads an approval by approval_id.
 func (s *Store) GetApproval(ctx context.Context, approvalID string) (Approval, error) {
-	if err := s.checkOpen(); err != nil {
-		return Approval{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, selectApprovalSQL+` WHERE approval_id = ?`, approvalID)
-	a, err := scanApproval(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Approval{}, ErrNotFound
-	}
-	return a, err
+	return queryOne(ctx, s, selectApprovalSQL+` WHERE approval_id = ?`, scanApproval, approvalID)
 }
 
 // ListApprovals queries approvals filtered by goal, task, status, or risk level.
 func (s *Store) ListApprovals(ctx context.Context, filter ApprovalFilter) ([]Approval, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.GoalID != "" {
@@ -305,31 +232,8 @@ func (s *Store) ListApprovals(ctx context.Context, filter ApprovalFilter) ([]App
 		conds = append(conds, "risk_level = ?")
 		args = append(args, string(filter.RiskLevel))
 	}
-	query := selectApprovalSQL
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY created_at ASC, approval_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list approvals: %w", err)
-	}
-	defer rows.Close()
-
-	var out []Approval
-	for rows.Next() {
-		a, scanErr := scanApproval(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectApprovalSQL, conds, "created_at ASC, approval_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list approvals", query, scanApproval, args...)
 }
 
 // ResolveApproval transitions a pending approval to a final decision status.
@@ -371,20 +275,7 @@ func (s *Store) ResolveApproval(
 
 // DeleteApproval deletes an approval by approval_id.
 func (s *Store) DeleteApproval(ctx context.Context, approvalID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM approvals WHERE approval_id = ?`, approvalID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `DELETE FROM approvals WHERE approval_id = ?`, approvalID)
 }
 
 const selectApprovalSQL = `
@@ -458,22 +349,11 @@ func (s *Store) CreateArtifact(ctx context.Context, a Artifact) error {
 
 // GetArtifact reads an artifact record by artifact_id.
 func (s *Store) GetArtifact(ctx context.Context, artifactID string) (Artifact, error) {
-	if err := s.checkOpen(); err != nil {
-		return Artifact{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, selectArtifactSQL+` WHERE artifact_id = ?`, artifactID)
-	a, err := scanArtifact(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Artifact{}, ErrNotFound
-	}
-	return a, err
+	return queryOne(ctx, s, selectArtifactSQL+` WHERE artifact_id = ?`, scanArtifact, artifactID)
 }
 
 // ListArtifacts queries artifacts filtered by goal, task, run, kind, and eviction state.
 func (s *Store) ListArtifacts(ctx context.Context, filter ArtifactFilter) ([]Artifact, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.GoalID != "" {
@@ -495,70 +375,18 @@ func (s *Store) ListArtifacts(ctx context.Context, filter ArtifactFilter) ([]Art
 	if !filter.IncludeEvicted {
 		conds = append(conds, "evicted = 0")
 	}
-
-	query := selectArtifactSQL
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY created_at ASC, artifact_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list artifacts: %w", err)
-	}
-	defer rows.Close()
-
-	var out []Artifact
-	for rows.Next() {
-		a, scanErr := scanArtifact(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectArtifactSQL, conds, "created_at ASC, artifact_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list artifacts", query, scanArtifact, args...)
 }
 
 // MarkArtifactEvicted marks an artifact record as evicted while keeping its metadata.
 func (s *Store) MarkArtifactEvicted(ctx context.Context, artifactID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(
-			ctx, `UPDATE artifacts SET evicted = 1 WHERE artifact_id = ?`, artifactID,
-		)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `UPDATE artifacts SET evicted = 1 WHERE artifact_id = ?`, artifactID)
 }
 
 // DeleteArtifact deletes an artifact row (fails if referenced by research_runs conclusion FK).
 func (s *Store) DeleteArtifact(ctx context.Context, artifactID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE artifact_id = ?`, artifactID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `DELETE FROM artifacts WHERE artifact_id = ?`, artifactID)
 }
 
 const selectArtifactSQL = `
@@ -664,24 +492,13 @@ func (s *Store) CreateResearchSpec(ctx context.Context, sp ResearchSpecRecord) e
 
 // GetResearchSpec reads a research spec by spec_id.
 func (s *Store) GetResearchSpec(ctx context.Context, specID string) (ResearchSpecRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return ResearchSpecRecord{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, selectResearchSpecSQL+` WHERE spec_id = ?`, specID)
-	sp, err := scanResearchSpec(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ResearchSpecRecord{}, ErrNotFound
-	}
-	return sp, err
+	return queryOne(ctx, s, selectResearchSpecSQL+` WHERE spec_id = ?`, scanResearchSpec, specID)
 }
 
 // ListResearchSpecs queries research specs filtered by goal, question, or hypothesis.
 func (s *Store) ListResearchSpecs(
 	ctx context.Context, filter ResearchSpecFilter,
 ) ([]ResearchSpecRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.GoalID != "" {
@@ -696,49 +513,13 @@ func (s *Store) ListResearchSpecs(
 		conds = append(conds, "hypothesis_id = ?")
 		args = append(args, filter.HypothesisID)
 	}
-	query := selectResearchSpecSQL
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY created_at ASC, spec_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list research specs: %w", err)
-	}
-	defer rows.Close()
-
-	var out []ResearchSpecRecord
-	for rows.Next() {
-		sp, scanErr := scanResearchSpec(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, sp)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectResearchSpecSQL, conds, "created_at ASC, spec_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list research specs", query, scanResearchSpec, args...)
 }
 
 // DeleteResearchSpec deletes a research spec by spec_id.
 func (s *Store) DeleteResearchSpec(ctx context.Context, specID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM research_specs WHERE spec_id = ?`, specID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `DELETE FROM research_specs WHERE spec_id = ?`, specID)
 }
 
 const selectResearchSpecSQL = `
@@ -824,24 +605,13 @@ func (s *Store) CreateResearchRun(ctx context.Context, r ResearchRunRecord) erro
 
 // GetResearchRun reads a research run by run_id.
 func (s *Store) GetResearchRun(ctx context.Context, runID string) (ResearchRunRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return ResearchRunRecord{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, selectResearchRunSQL+` WHERE run_id = ?`, runID)
-	r, err := scanResearchRun(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ResearchRunRecord{}, ErrNotFound
-	}
-	return r, err
+	return queryOne(ctx, s, selectResearchRunSQL+` WHERE run_id = ?`, scanResearchRun, runID)
 }
 
 // ListResearchRuns queries research runs filtered by spec, task, status, or baseline flag.
 func (s *Store) ListResearchRuns(
 	ctx context.Context, filter ResearchRunFilter,
 ) ([]ResearchRunRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.SpecID != "" {
@@ -859,32 +629,8 @@ func (s *Store) ListResearchRuns(
 	if filter.BaselineOnly {
 		conds = append(conds, "is_baseline = 1")
 	}
-
-	query := selectResearchRunSQL
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY started_at ASC, run_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list research runs: %w", err)
-	}
-	defer rows.Close()
-
-	var out []ResearchRunRecord
-	for rows.Next() {
-		r, scanErr := scanResearchRun(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectResearchRunSQL, conds, "started_at ASC, run_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list research runs", query, scanResearchRun, args...)
 }
 
 // UpdateResearchRun updates status, exit code, anomaly flags, conclusion, and finish time.
@@ -904,32 +650,18 @@ func (s *Store) UpdateResearchRun(ctx context.Context, r ResearchRunRecord) erro
 	if err != nil {
 		return fmt.Errorf("marshal anomaly_flags: %w", err)
 	}
-
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, execErr := tx.ExecContext(ctx, `
-			UPDATE research_runs
-			SET status = ?, is_baseline = ?, exit_code = ?, anomaly_flags_json = ?,
-			    conclusion_id = ?, conclusion_artifact_id = ?,
-			    experimental_observation = ?, model_interpretation = ?,
-			    reproduce_command = ?, finished_at = ?
-			WHERE run_id = ?`,
-			string(r.Status), boolToInt(r.IsBaseline), nullableInt(r.ExitCode), flagsJSON,
-			r.ConclusionID, nullableString(r.ConclusionArtifactID),
-			r.ExperimentalObservation, r.ModelInterpretation,
-			r.ReproduceCommand, formatTimePtr(r.FinishedAt), r.RunID,
-		)
-		if execErr != nil {
-			return execErr
-		}
-		n, raErr := res.RowsAffected()
-		if raErr != nil {
-			return raErr
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `
+		UPDATE research_runs
+		SET status = ?, is_baseline = ?, exit_code = ?, anomaly_flags_json = ?,
+		    conclusion_id = ?, conclusion_artifact_id = ?,
+		    experimental_observation = ?, model_interpretation = ?,
+		    reproduce_command = ?, finished_at = ?
+		WHERE run_id = ?`,
+		string(r.Status), boolToInt(r.IsBaseline), nullableInt(r.ExitCode), flagsJSON,
+		r.ConclusionID, nullableString(r.ConclusionArtifactID),
+		r.ExperimentalObservation, r.ModelInterpretation,
+		r.ReproduceCommand, formatTimePtr(r.FinishedAt), r.RunID,
+	)
 }
 
 // RecordResearchConclusion binds a conclusion, referenced artifact, and
@@ -947,44 +679,18 @@ func (s *Store) RecordResearchConclusion(
 		return fmt.Errorf("%w: experimental_observation and model_interpretation are required",
 			domain.ErrInvalidConclusion)
 	}
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE research_runs
-			SET conclusion_id = ?, conclusion_artifact_id = ?,
-			    experimental_observation = ?, model_interpretation = ?
-			WHERE run_id = ?`,
-			conclusionID, artifactID, observation, interpretation, runID,
-		)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `
+		UPDATE research_runs
+		SET conclusion_id = ?, conclusion_artifact_id = ?,
+		    experimental_observation = ?, model_interpretation = ?
+		WHERE run_id = ?`,
+		conclusionID, artifactID, observation, interpretation, runID,
+	)
 }
 
 // DeleteResearchRun deletes a research run by run_id.
 func (s *Store) DeleteResearchRun(ctx context.Context, runID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM research_runs WHERE run_id = ?`, runID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `DELETE FROM research_runs WHERE run_id = ?`, runID)
 }
 
 const selectResearchRunSQL = `
@@ -1104,11 +810,12 @@ func (s *Store) RecordMetricsBatch(ctx context.Context, items []MetricRecord) ([
 	return out, nil
 }
 
+const selectMetricSQL = `
+	SELECT metric_id, run_id, artifact_id, name, step, value, is_nan, unit, source, recorded_at
+	FROM metrics`
+
 // ListMetrics queries structured metrics filtered by run, name, source, and step range.
 func (s *Store) ListMetrics(ctx context.Context, filter MetricFilter) ([]MetricRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.RunID != "" {
@@ -1131,34 +838,8 @@ func (s *Store) ListMetrics(ctx context.Context, filter MetricFilter) ([]MetricR
 		conds = append(conds, "step <= ?")
 		args = append(args, *filter.MaxStep)
 	}
-
-	query := `
-		SELECT metric_id, run_id, artifact_id, name, step, value, is_nan, unit, source, recorded_at
-		FROM metrics`
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY step ASC, metric_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list metrics: %w", err)
-	}
-	defer rows.Close()
-
-	var out []MetricRecord
-	for rows.Next() {
-		m, scanErr := scanMetric(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectMetricSQL, conds, "step ASC, metric_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list metrics", query, scanMetric, args...)
 }
 
 func scanMetric(sc rowScanner) (MetricRecord, error) {

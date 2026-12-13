@@ -41,30 +41,19 @@ func (s *Store) CreateGoal(ctx context.Context, g domain.Goal) error {
 	})
 }
 
+const selectGoalSQL = `
+	SELECT goal_id, workspace_id, title, description, state,
+	       acceptance_criteria_json, cost_usd_budget, token_budget,
+	       turn_budget, wall_clock_budget_ms, created_at, updated_at
+	FROM goals`
+
 // GetGoal reads a goal by goal_id from the read-only pool.
 func (s *Store) GetGoal(ctx context.Context, goalID string) (domain.Goal, error) {
-	if err := s.checkOpen(); err != nil {
-		return domain.Goal{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, `
-		SELECT goal_id, workspace_id, title, description, state,
-		       acceptance_criteria_json, cost_usd_budget, token_budget,
-		       turn_budget, wall_clock_budget_ms, created_at, updated_at
-		FROM goals
-		WHERE goal_id = ?`, goalID,
-	)
-	g, err := scanGoal(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return domain.Goal{}, ErrNotFound
-	}
-	return g, err
+	return queryOne(ctx, s, selectGoalSQL+` WHERE goal_id = ?`, scanGoal, goalID)
 }
 
 // ListGoals queries goals filtered by workspace and/or state.
 func (s *Store) ListGoals(ctx context.Context, filter GoalFilter) ([]domain.Goal, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.WorkspaceID != "" {
@@ -75,35 +64,8 @@ func (s *Store) ListGoals(ctx context.Context, filter GoalFilter) ([]domain.Goal
 		conds = append(conds, "state = ?")
 		args = append(args, string(filter.State))
 	}
-	query := `
-		SELECT goal_id, workspace_id, title, description, state,
-		       acceptance_criteria_json, cost_usd_budget, token_budget,
-		       turn_budget, wall_clock_budget_ms, created_at, updated_at
-		FROM goals`
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY created_at ASC, goal_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list goals: %w", err)
-	}
-	defer rows.Close()
-
-	var out []domain.Goal
-	for rows.Next() {
-		g, scanErr := scanGoal(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectGoalSQL, conds, "created_at ASC, goal_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list goals", query, scanGoal, args...)
 }
 
 // UpdateGoal updates mutable fields of an existing goal.
@@ -116,30 +78,16 @@ func (s *Store) UpdateGoal(ctx context.Context, g domain.Goal) error {
 		return fmt.Errorf("marshal acceptance_criteria: %w", err)
 	}
 	updatedAt := formatTimeOrNow(g.UpdatedAt, s.now)
-
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, execErr := tx.ExecContext(ctx, `
-			UPDATE goals
-			SET workspace_id = ?, title = ?, description = ?, state = ?,
-			    acceptance_criteria_json = ?, cost_usd_budget = ?, token_budget = ?,
-			    turn_budget = ?, wall_clock_budget_ms = ?, updated_at = ?
-			WHERE goal_id = ?`,
-			g.WorkspaceID, g.Title, g.Description, string(g.State),
-			criteriaJSON, g.Budgets.CostUSDBudget, g.Budgets.TokenBudget,
-			g.Budgets.TurnBudget, g.Budgets.WallClockBudgetMs, updatedAt, g.GoalID,
-		)
-		if execErr != nil {
-			return execErr
-		}
-		n, raErr := res.RowsAffected()
-		if raErr != nil {
-			return raErr
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `
+		UPDATE goals
+		SET workspace_id = ?, title = ?, description = ?, state = ?,
+		    acceptance_criteria_json = ?, cost_usd_budget = ?, token_budget = ?,
+		    turn_budget = ?, wall_clock_budget_ms = ?, updated_at = ?
+		WHERE goal_id = ?`,
+		g.WorkspaceID, g.Title, g.Description, string(g.State),
+		criteriaJSON, g.Budgets.CostUSDBudget, g.Budgets.TokenBudget,
+		g.Budgets.TurnBudget, g.Budgets.WallClockBudgetMs, updatedAt, g.GoalID,
+	)
 }
 
 // UpdateGoalState transitions a goal's state.
@@ -147,46 +95,15 @@ func (s *Store) UpdateGoalState(ctx context.Context, goalID string, state domain
 	if !state.Valid() {
 		return fmt.Errorf("%w: invalid goal state %q", ErrInvalidArgument, state)
 	}
-	updatedAt := formatTime(s.now())
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, execErr := tx.ExecContext(
-			ctx, `UPDATE goals SET state = ?, updated_at = ? WHERE goal_id = ?`,
-			string(state), updatedAt, goalID,
-		)
-		if execErr != nil {
-			return execErr
-		}
-		n, raErr := res.RowsAffected()
-		if raErr != nil {
-			return raErr
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(
+		ctx, `UPDATE goals SET state = ?, updated_at = ? WHERE goal_id = ?`,
+		string(state), formatTime(s.now()), goalID,
+	)
 }
 
 // DeleteGoal removes a goal (and cascading child rows per schema FKs).
 func (s *Store) DeleteGoal(ctx context.Context, goalID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM goals WHERE goal_id = ?`, goalID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
-}
-
-type rowScanner interface {
-	Scan(dest ...any) error
+	return s.execRequireRow(ctx, `DELETE FROM goals WHERE goal_id = ?`, goalID)
 }
 
 func scanGoal(sc rowScanner) (domain.Goal, error) {
@@ -333,29 +250,18 @@ func recordOperationTx(
 	}, true, nil
 }
 
+const selectOperationSQL = `
+	SELECT id, operation_id, kind, payload_hash, payload_json, state,
+	       external_entity_id, result_json, error_message, created_at, updated_at
+	FROM operations`
+
 // GetOperation reads an operation record by operation_id.
 func (s *Store) GetOperation(ctx context.Context, operationID string) (Operation, error) {
-	if err := s.checkOpen(); err != nil {
-		return Operation{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, `
-		SELECT id, operation_id, kind, payload_hash, payload_json, state,
-		       external_entity_id, result_json, error_message, created_at, updated_at
-		FROM operations
-		WHERE operation_id = ?`, operationID,
-	)
-	op, err := scanOperation(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Operation{}, ErrNotFound
-	}
-	return op, err
+	return queryOne(ctx, s, selectOperationSQL+` WHERE operation_id = ?`, scanOperation, operationID)
 }
 
 // ListOperations queries operations filtered by state and/or kind.
 func (s *Store) ListOperations(ctx context.Context, filter OperationFilter) ([]Operation, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.State != "" {
@@ -366,34 +272,8 @@ func (s *Store) ListOperations(ctx context.Context, filter OperationFilter) ([]O
 		conds = append(conds, "kind = ?")
 		args = append(args, filter.Kind)
 	}
-	query := `
-		SELECT id, operation_id, kind, payload_hash, payload_json, state,
-		       external_entity_id, result_json, error_message, created_at, updated_at
-		FROM operations`
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list operations: %w", err)
-	}
-	defer rows.Close()
-
-	var out []Operation
-	for rows.Next() {
-		op, scanErr := scanOperation(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, op)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectOperationSQL, conds, "id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list operations", query, scanOperation, args...)
 }
 
 // UpdateOperationState updates an operation's lifecycle state and outcome fields.
@@ -406,41 +286,17 @@ func (s *Store) UpdateOperationState(
 	if !state.Valid() {
 		return fmt.Errorf("%w: invalid operation state %q", ErrInvalidArgument, state)
 	}
-	updatedAt := formatTime(s.now())
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE operations
-			SET state = ?, external_entity_id = ?, result_json = ?,
-			    error_message = ?, updated_at = ?
-			WHERE operation_id = ?`,
-			string(state), externalEntityID, resultJSON, errMsg, updatedAt, operationID,
-		)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `
+		UPDATE operations
+		SET state = ?, external_entity_id = ?, result_json = ?,
+		    error_message = ?, updated_at = ?
+		WHERE operation_id = ?`,
+		string(state), externalEntityID, resultJSON, errMsg, formatTime(s.now()), operationID,
+	)
 }
 
 func queryOperationTx(ctx context.Context, tx *sql.Tx, operationID string) (Operation, error) {
-	row := tx.QueryRowContext(ctx, `
-		SELECT id, operation_id, kind, payload_hash, payload_json, state,
-		       external_entity_id, result_json, error_message, created_at, updated_at
-		FROM operations
-		WHERE operation_id = ?`, operationID,
-	)
-	op, err := scanOperation(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Operation{}, ErrNotFound
-	}
-	return op, err
+	return queryOneTx(ctx, tx, selectOperationSQL+` WHERE operation_id = ?`, scanOperation, operationID)
 }
 
 func scanOperation(sc rowScanner) (Operation, error) {
@@ -542,22 +398,11 @@ func (s *Store) CreateTask(ctx context.Context, t TaskRecord) error {
 
 // GetTask reads a task record by task_id from the read-only pool.
 func (s *Store) GetTask(ctx context.Context, taskID string) (TaskRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return TaskRecord{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, selectTaskSQL+` WHERE task_id = ?`, taskID)
-	rec, err := scanTask(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return TaskRecord{}, ErrNotFound
-	}
-	return rec, err
+	return queryOne(ctx, s, selectTaskSQL+` WHERE task_id = ?`, scanTask, taskID)
 }
 
 // ListTasks queries tasks filtered by goal, state(s), and/or wakeup deadline.
 func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskRecord, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.GoalID != "" {
@@ -580,50 +425,13 @@ func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskRecord,
 		conds = append(conds, "next_wakeup_at != '' AND next_wakeup_at <= ?")
 		args = append(args, formatTime(*filter.WakeupBefore))
 	}
-
-	query := selectTaskSQL
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY created_at ASC, task_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list tasks: %w", err)
-	}
-	defer rows.Close()
-
-	var out []TaskRecord
-	for rows.Next() {
-		rec, scanErr := scanTask(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectTaskSQL, conds, "created_at ASC, task_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list tasks", query, scanTask, args...)
 }
 
 // DeleteTask deletes a task by task_id.
 func (s *Store) DeleteTask(ctx context.Context, taskID string) error {
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE task_id = ?`, taskID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `DELETE FROM tasks WHERE task_id = ?`, taskID)
 }
 
 // ClaimTaskTx atomically claims a queued task inside a single SQLite write
@@ -677,11 +485,7 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 
 	var result ClaimTaskResult
 	err = s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		row := tx.QueryRowContext(ctx, selectTaskSQL+` WHERE task_id = ?`, req.TaskID)
-		task, scanErr := scanTask(row)
-		if errors.Is(scanErr, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		task, scanErr := queryOneTx(ctx, tx, selectTaskSQL+` WHERE task_id = ?`, scanTask, req.TaskID)
 		if scanErr != nil {
 			return scanErr
 		}
@@ -852,6 +656,13 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 	return result, err
 }
 
+func mapLeaseExecErr(action, leaseID, resourceID string, err error) error {
+	if isUniqueConstraintErr(err) {
+		return fmt.Errorf("%w: resource %q", ErrLeaseConflict, resourceID)
+	}
+	return fmt.Errorf("%s lease %q: %w", action, leaseID, err)
+}
+
 func upsertClaimLeaseTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -864,6 +675,17 @@ func upsertClaimLeaseTx(
 	if strings.TrimSpace(cl.ResourceID) == "" || strings.TrimSpace(cl.ResourceKind) == "" {
 		return Lease{}, fmt.Errorf("%w: lease resource_id and resource_kind are required",
 			ErrInvalidArgument)
+	}
+	lease := Lease{
+		LeaseID:      cl.LeaseID,
+		ResourceID:   cl.ResourceID,
+		ResourceKind: cl.ResourceKind,
+		TaskID:       taskID,
+		Owner:        owner,
+		FenceToken:   fenceToken,
+		State:        LeaseActive,
+		AcquiredAt:   now,
+		DeadlineAt:   deadline,
 	}
 
 	var existingTaskID string
@@ -890,22 +712,9 @@ func upsertClaimLeaseTx(
 			cl.ResourceID, cl.ResourceKind, owner, int64(fenceToken),
 			nowStr, deadlineStr, cl.LeaseID,
 		); updErr != nil {
-			if isUniqueConstraintErr(updErr) {
-				return Lease{}, fmt.Errorf("%w: resource %q", ErrLeaseConflict, cl.ResourceID)
-			}
-			return Lease{}, fmt.Errorf("update lease %q: %w", cl.LeaseID, updErr)
+			return Lease{}, mapLeaseExecErr("update", cl.LeaseID, cl.ResourceID, updErr)
 		}
-		return Lease{
-			LeaseID:      cl.LeaseID,
-			ResourceID:   cl.ResourceID,
-			ResourceKind: cl.ResourceKind,
-			TaskID:       taskID,
-			Owner:        owner,
-			FenceToken:   fenceToken,
-			State:        LeaseActive,
-			AcquiredAt:   now,
-			DeadlineAt:   deadline,
-		}, nil
+		return lease, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Lease{}, err
@@ -932,22 +741,10 @@ func upsertClaimLeaseTx(
 			WHERE lease_id = ? AND state = 'active'`,
 			cl.ResourceKind, owner, int64(fenceToken), nowStr, deadlineStr, existingLeaseID,
 		); updErr != nil {
-			if isUniqueConstraintErr(updErr) {
-				return Lease{}, fmt.Errorf("%w: resource %q", ErrLeaseConflict, cl.ResourceID)
-			}
-			return Lease{}, fmt.Errorf("refresh lease %q: %w", existingLeaseID, updErr)
+			return Lease{}, mapLeaseExecErr("refresh", existingLeaseID, cl.ResourceID, updErr)
 		}
-		return Lease{
-			LeaseID:      existingLeaseID,
-			ResourceID:   cl.ResourceID,
-			ResourceKind: cl.ResourceKind,
-			TaskID:       taskID,
-			Owner:        owner,
-			FenceToken:   fenceToken,
-			State:        LeaseActive,
-			AcquiredAt:   now,
-			DeadlineAt:   deadline,
-		}, nil
+		lease.LeaseID = existingLeaseID
+		return lease, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Lease{}, err
@@ -961,22 +758,9 @@ func upsertClaimLeaseTx(
 		cl.LeaseID, cl.ResourceID, cl.ResourceKind, taskID, owner,
 		int64(fenceToken), nowStr, deadlineStr,
 	); insErr != nil {
-		if isUniqueConstraintErr(insErr) {
-			return Lease{}, fmt.Errorf("%w: resource %q", ErrLeaseConflict, cl.ResourceID)
-		}
-		return Lease{}, fmt.Errorf("insert lease %q: %w", cl.LeaseID, insErr)
+		return Lease{}, mapLeaseExecErr("insert", cl.LeaseID, cl.ResourceID, insErr)
 	}
-	return Lease{
-		LeaseID:      cl.LeaseID,
-		ResourceID:   cl.ResourceID,
-		ResourceKind: cl.ResourceKind,
-		TaskID:       taskID,
-		Owner:        owner,
-		FenceToken:   fenceToken,
-		State:        LeaseActive,
-		AcquiredAt:   now,
-		DeadlineAt:   deadline,
-	}, nil
+	return lease, nil
 }
 
 // UpdateTaskWithFence performs a strict fenced compare-and-swap update
@@ -995,11 +779,7 @@ func (s *Store) UpdateTaskWithFence(
 
 	var updated TaskRecord
 	err := s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		row := tx.QueryRowContext(ctx, selectTaskSQL+` WHERE task_id = ?`, req.TaskID)
-		cur, scanErr := scanTask(row)
-		if errors.Is(scanErr, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		cur, scanErr := queryOneTx(ctx, tx, selectTaskSQL+` WHERE task_id = ?`, scanTask, req.TaskID)
 		if scanErr != nil {
 			return scanErr
 		}
@@ -1098,11 +878,7 @@ func (s *Store) TransitionTask(
 
 	var updated TaskRecord
 	err := s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		row := tx.QueryRowContext(ctx, selectTaskSQL+` WHERE task_id = ?`, req.TaskID)
-		cur, scanErr := scanTask(row)
-		if errors.Is(scanErr, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		cur, scanErr := queryOneTx(ctx, tx, selectTaskSQL+` WHERE task_id = ?`, scanTask, req.TaskID)
 		if scanErr != nil {
 			return scanErr
 		}
@@ -1226,52 +1002,21 @@ func (s *Store) CreateTaskAttempt(ctx context.Context, a TaskAttempt) error {
 	})
 }
 
+const selectTaskAttemptSQL = `
+	SELECT attempt_id, task_id, attempt, operation_id, fence_token,
+	       runner_job_id, runner_pid, process_start_time, state,
+	       exit_code, error_message, started_at, finished_at
+	FROM task_attempts`
+
 // GetTaskAttempt reads a single task attempt by attempt_id.
 func (s *Store) GetTaskAttempt(ctx context.Context, attemptID string) (TaskAttempt, error) {
-	if err := s.checkOpen(); err != nil {
-		return TaskAttempt{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, `
-		SELECT attempt_id, task_id, attempt, operation_id, fence_token,
-		       runner_job_id, runner_pid, process_start_time, state,
-		       exit_code, error_message, started_at, finished_at
-		FROM task_attempts
-		WHERE attempt_id = ?`, attemptID,
-	)
-	att, err := scanTaskAttempt(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return TaskAttempt{}, ErrNotFound
-	}
-	return att, err
+	return queryOne(ctx, s, selectTaskAttemptSQL+` WHERE attempt_id = ?`, scanTaskAttempt, attemptID)
 }
 
 // ListTaskAttempts returns all attempts for taskID ordered by attempt number.
 func (s *Store) ListTaskAttempts(ctx context.Context, taskID string) ([]TaskAttempt, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
-	rows, err := s.reader.QueryContext(ctx, `
-		SELECT attempt_id, task_id, attempt, operation_id, fence_token,
-		       runner_job_id, runner_pid, process_start_time, state,
-		       exit_code, error_message, started_at, finished_at
-		FROM task_attempts
-		WHERE task_id = ?
-		ORDER BY attempt ASC`, taskID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list task attempts: %w", err)
-	}
-	defer rows.Close()
-
-	var out []TaskAttempt
-	for rows.Next() {
-		att, scanErr := scanTaskAttempt(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, att)
-	}
-	return out, rows.Err()
+	query := selectTaskAttemptSQL + ` WHERE task_id = ? ORDER BY attempt ASC`
+	return queryAll(ctx, s, "list task attempts", query, scanTaskAttempt, taskID)
 }
 
 // UpdateTaskAttempt updates provenance and completion fields of a task attempt.
@@ -1279,28 +1024,15 @@ func (s *Store) UpdateTaskAttempt(ctx context.Context, a TaskAttempt) error {
 	if strings.TrimSpace(a.AttemptID) == "" {
 		return fmt.Errorf("%w: attempt_id is required", ErrInvalidArgument)
 	}
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE task_attempts
-			SET runner_job_id = ?, runner_pid = ?, process_start_time = ?,
-			    state = ?, exit_code = ?, error_message = ?, finished_at = ?
-			WHERE attempt_id = ?`,
-			a.RunnerJobID, a.RunnerPID, a.ProcessStartTime,
-			a.State, nullableInt(a.ExitCode), a.ErrorMessage,
-			formatTimePtr(a.FinishedAt), a.AttemptID,
-		)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	return s.execRequireRow(ctx, `
+		UPDATE task_attempts
+		SET runner_job_id = ?, runner_pid = ?, process_start_time = ?,
+		    state = ?, exit_code = ?, error_message = ?, finished_at = ?
+		WHERE attempt_id = ?`,
+		a.RunnerJobID, a.RunnerPID, a.ProcessStartTime,
+		a.State, nullableInt(a.ExitCode), a.ErrorMessage,
+		formatTimePtr(a.FinishedAt), a.AttemptID,
+	)
 }
 
 func scanTaskAttempt(sc rowScanner) (TaskAttempt, error) {
@@ -1372,29 +1104,18 @@ func (s *Store) CreateLease(ctx context.Context, l Lease) error {
 	})
 }
 
+const selectLeaseSQL = `
+	SELECT lease_id, resource_id, resource_kind, task_id, owner,
+	       fence_token, state, acquired_at, deadline_at, released_at
+	FROM leases`
+
 // GetLease reads a lease by lease_id.
 func (s *Store) GetLease(ctx context.Context, leaseID string) (Lease, error) {
-	if err := s.checkOpen(); err != nil {
-		return Lease{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, `
-		SELECT lease_id, resource_id, resource_kind, task_id, owner,
-		       fence_token, state, acquired_at, deadline_at, released_at
-		FROM leases
-		WHERE lease_id = ?`, leaseID,
-	)
-	l, err := scanLease(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Lease{}, ErrNotFound
-	}
-	return l, err
+	return queryOne(ctx, s, selectLeaseSQL+` WHERE lease_id = ?`, scanLease, leaseID)
 }
 
 // ListLeases queries leases filtered by task, resource, state, or expiry.
 func (s *Store) ListLeases(ctx context.Context, filter LeaseFilter) ([]Lease, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.TaskID != "" {
@@ -1413,34 +1134,8 @@ func (s *Store) ListLeases(ctx context.Context, filter LeaseFilter) ([]Lease, er
 		conds = append(conds, "deadline_at <= ?")
 		args = append(args, formatTime(*filter.ExpiredBefore))
 	}
-	query := `
-		SELECT lease_id, resource_id, resource_kind, task_id, owner,
-		       fence_token, state, acquired_at, deadline_at, released_at
-		FROM leases`
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY acquired_at ASC, lease_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list leases: %w", err)
-	}
-	defer rows.Close()
-
-	var out []Lease
-	for rows.Next() {
-		l, scanErr := scanLease(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, l)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectLeaseSQL, conds, "acquired_at ASC, lease_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list leases", query, scanLease, args...)
 }
 
 // RenewLease extends an active lease's deadline using strict fence verification.
@@ -1650,29 +1345,18 @@ func (s *Store) InsertOutbox(ctx context.Context, o OutboxEntry) (OutboxEntry, e
 	return inserted, err
 }
 
+const selectOutboxSQL = `
+	SELECT outbox_id, task_id, operation_id, fence_token, target, action,
+	       payload_json, status, dispatched_at, created_at, updated_at
+	FROM outbox`
+
 // GetOutbox reads a single outbox entry by outbox_id.
 func (s *Store) GetOutbox(ctx context.Context, outboxID int64) (OutboxEntry, error) {
-	if err := s.checkOpen(); err != nil {
-		return OutboxEntry{}, err
-	}
-	row := s.reader.QueryRowContext(ctx, `
-		SELECT outbox_id, task_id, operation_id, fence_token, target, action,
-		       payload_json, status, dispatched_at, created_at, updated_at
-		FROM outbox
-		WHERE outbox_id = ?`, outboxID,
-	)
-	o, err := scanOutbox(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return OutboxEntry{}, ErrNotFound
-	}
-	return o, err
+	return queryOne(ctx, s, selectOutboxSQL+` WHERE outbox_id = ?`, scanOutbox, outboxID)
 }
 
 // ListOutbox queries outbox rows ordered by ascending outbox_id.
 func (s *Store) ListOutbox(ctx context.Context, filter OutboxFilter) ([]OutboxEntry, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	var conds []string
 	var args []any
 	if filter.Status != "" {
@@ -1687,34 +1371,8 @@ func (s *Store) ListOutbox(ctx context.Context, filter OutboxFilter) ([]OutboxEn
 		conds = append(conds, "operation_id = ?")
 		args = append(args, filter.OperationID)
 	}
-	query := `
-		SELECT outbox_id, task_id, operation_id, fence_token, target, action,
-		       payload_json, status, dispatched_at, created_at, updated_at
-		FROM outbox`
-	if len(conds) > 0 {
-		query += " WHERE " + strings.Join(conds, " AND ")
-	}
-	query += " ORDER BY outbox_id ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list outbox: %w", err)
-	}
-	defer rows.Close()
-
-	var out []OutboxEntry
-	for rows.Next() {
-		o, scanErr := scanOutbox(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, o)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectOutboxSQL, conds, "outbox_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, "list outbox", query, scanOutbox, args...)
 }
 
 // UpdateOutboxStatus transitions an outbox entry's status.
@@ -1724,29 +1382,15 @@ func (s *Store) UpdateOutboxStatus(
 	if !status.Valid() {
 		return fmt.Errorf("%w: invalid outbox status %q", ErrInvalidArgument, status)
 	}
-	updatedAt := formatTime(s.now())
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE outbox
-			SET status = ?,
-			    dispatched_at = CASE WHEN ? != '' THEN ? ELSE dispatched_at END,
-			    updated_at = ?
-			WHERE outbox_id = ?`,
-			string(status), formatTimePtr(dispatchedAt), formatTimePtr(dispatchedAt),
-			updatedAt, outboxID,
-		)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	dispStr := formatTimePtr(dispatchedAt)
+	return s.execRequireRow(ctx, `
+		UPDATE outbox
+		SET status = ?,
+		    dispatched_at = CASE WHEN ? != '' THEN ? ELSE dispatched_at END,
+		    updated_at = ?
+		WHERE outbox_id = ?`,
+		string(status), dispStr, dispStr, formatTime(s.now()), outboxID,
+	)
 }
 
 func scanOutbox(sc rowScanner) (OutboxEntry, error) {
@@ -1841,14 +1485,10 @@ func (s *Store) AppendEvent(ctx context.Context, ev Event) (Event, bool, error) 
 			return nil
 		}
 
-		row := tx.QueryRowContext(ctx, `
-			SELECT event_id, source, source_seq, schema_version, event_type,
-			       goal_id, task_id, payload_json, redacted, created_at
-			FROM events
-			WHERE source = ? AND source_seq = ? AND schema_version = ?`,
+		existing, scanErr := scanEvent(tx.QueryRowContext(
+			ctx, selectEventSQL+` WHERE source = ? AND source_seq = ? AND schema_version = ?`,
 			ev.Source, ev.SourceSeq, schemaVer,
-		)
-		existing, scanErr := scanEvent(row)
+		))
 		if scanErr != nil {
 			return scanErr
 		}
@@ -1859,13 +1499,15 @@ func (s *Store) AppendEvent(ctx context.Context, ev Event) (Event, bool, error) 
 	return out, inserted, err
 }
 
+const selectEventSQL = `
+	SELECT event_id, source, source_seq, schema_version, event_type,
+	       goal_id, task_id, payload_json, redacted, created_at
+	FROM events`
+
 // ReadEventsSince returns events with event_id > afterEventID ordered ascending.
 func (s *Store) ReadEventsSince(
 	ctx context.Context, afterEventID int64, filter EventFilter,
 ) ([]Event, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
-	}
 	conds := []string{"event_id > ?"}
 	args := []any{afterEventID}
 	if filter.GoalID != "" {
@@ -1884,33 +1526,8 @@ func (s *Store) ReadEventsSince(
 		conds = append(conds, "event_type = ?")
 		args = append(args, filter.EventType)
 	}
-
-	query := `
-		SELECT event_id, source, source_seq, schema_version, event_type,
-		       goal_id, task_id, payload_json, redacted, created_at
-		FROM events
-		WHERE ` + strings.Join(conds, " AND ") + `
-		ORDER BY event_id ASC`
-	if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read events since %d: %w", afterEventID, err)
-	}
-	defer rows.Close()
-
-	var out []Event
-	for rows.Next() {
-		ev, scanErr := scanEvent(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		out = append(out, ev)
-	}
-	return out, rows.Err()
+	query, args := buildFilteredQuery(selectEventSQL, conds, "event_id ASC", filter.Limit, args)
+	return queryAll(ctx, s, fmt.Sprintf("read events since %d", afterEventID), query, scanEvent, args...)
 }
 
 func scanEvent(sc rowScanner) (Event, error) {

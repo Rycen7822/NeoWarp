@@ -272,25 +272,15 @@ func (m *TabManager) IsTabDormant(tabID string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	tab, ok := m.tabIndex[tabID]
-	if !ok {
-		return false
-	}
-	for _, p := range tab.panes {
-		if p.handle != nil {
-			return false
-		}
-	}
-	return true
+	return ok && m.isTabDormantLocked(tab)
 }
 
 // SessionHandle returns the live SessionHandle for paneID if materialized.
 func (m *TabManager) SessionHandle(paneID string) (terminal.SessionHandle, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if tab := m.paneIndex[paneID]; tab != nil {
-		if p, ok := tab.panes[paneID]; ok && p.handle != nil {
-			return p.handle, true
-		}
+	if _, p := m.findPaneLocked(paneID); p != nil && p.handle != nil {
+		return p.handle, true
 	}
 	return nil, false
 }
@@ -335,10 +325,8 @@ func (m *TabManager) IsSessionVisible(sessionID string) bool {
 func (m *TabManager) PanePrompt(paneID string) (PanePromptState, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if tab := m.paneIndex[paneID]; tab != nil {
-		if p, ok := tab.panes[paneID]; ok {
-			return clonePanePromptLocked(p), true
-		}
+	if _, p := m.findPaneLocked(paneID); p != nil {
+		return clonePanePromptLocked(p), true
 	}
 	return PanePromptState{}, false
 }
@@ -559,14 +547,17 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		spec   terminal.SessionLaunchSpec
 		handle terminal.SessionHandle
 	}
+	releaseCreated := func(items []createdPane) {
+		for _, c := range items {
+			_ = c.handle.Close()
+			m.budget.Release(c.spec.SessionID)
+		}
+	}
 	created := make([]createdPane, 0, len(dormant))
 	for _, item := range dormant {
 		handle, grantedSpec, err := m.materializeSession(ctx, item.spec)
 		if err != nil {
-			for _, c := range created {
-				_ = c.handle.Close()
-				m.budget.Release(c.spec.SessionID)
-			}
+			releaseCreated(created)
 			return err
 		}
 		created = append(created, createdPane{
@@ -585,10 +576,7 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 	target, ok = m.tabIndex[tabID]
 	if !ok {
 		m.mu.Unlock()
-		for _, c := range created {
-			_ = c.handle.Close()
-			m.budget.Release(c.spec.SessionID)
-		}
+		releaseCreated(created)
 		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
 	}
 	for _, c := range created {
@@ -621,10 +609,7 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 	toShow = collectPaneHandlesLocked(target)
 	m.mu.Unlock()
 
-	for _, c := range orphaned {
-		_ = c.handle.Close()
-		m.budget.Release(c.spec.SessionID)
-	}
+	releaseCreated(orphaned)
 	hideHandles(toHide)
 	showHandles(toShow, activePaneID)
 	m.touchHandles(toShow, activePaneID)
@@ -687,15 +672,7 @@ func (m *TabManager) CloseTab(tabID string) error {
 		m.undo.Push(closedRecord)
 	}
 
-	var closeErr error
-	for _, ph := range toClose {
-		ph.handle.SetFocused(false)
-		ph.handle.SetVisible(false)
-		if err := ph.handle.Close(); err != nil && closeErr == nil {
-			closeErr = err
-		}
-		m.budget.Release(ph.sessionID)
-	}
+	closeErr := m.closePaneHandles(toClose)
 
 	if wasActive && nextActiveID != "" {
 		if err := m.SelectTab(nextActiveID); err != nil && closeErr == nil {
@@ -853,40 +830,19 @@ func (m *TabManager) FocusPane(paneID string) error {
 		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
 	}
 	oldPaneID := tab.tree.ActivePaneID()
-	if oldPaneID == paneID {
-		if p := tab.panes[paneID]; p != nil && p.handle != nil {
-			nextHandle = p.handle
-			nextPair = paneHandlePair{
-				paneID:          p.id,
-				sessionID:       p.sessionID,
-				scrollbackBytes: p.spec.Budget.PerTerminalScrollbackBytes,
-				handle:          p.handle,
-			}
+	changed := oldPaneID != paneID
+	if changed {
+		if err := tab.tree.Focus(paneID); err != nil {
+			m.mu.Unlock()
+			return err
 		}
-		m.mu.Unlock()
-		if nextHandle != nil {
-			nextHandle.SetFocused(true)
-			m.touchHandles([]paneHandlePair{nextPair}, paneID)
+		if old := tab.panes[oldPaneID]; old != nil {
+			prevHandle = old.handle
 		}
-		return nil
 	}
-	if err := tab.tree.Focus(paneID); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	if old := tab.panes[oldPaneID]; old != nil {
-		prevHandle = old.handle
-	}
-	if cur := tab.panes[paneID]; cur != nil {
+	if cur := tab.panes[paneID]; cur != nil && cur.handle != nil {
 		nextHandle = cur.handle
-		if cur.handle != nil {
-			nextPair = paneHandlePair{
-				paneID:          cur.id,
-				sessionID:       cur.sessionID,
-				scrollbackBytes: cur.spec.Budget.PerTerminalScrollbackBytes,
-				handle:          cur.handle,
-			}
-		}
+		nextPair = makePaneHandlePair(cur)
 	}
 	m.mu.Unlock()
 
@@ -897,7 +853,9 @@ func (m *TabManager) FocusPane(paneID string) error {
 		nextHandle.SetFocused(true)
 		m.touchHandles([]paneHandlePair{nextPair}, paneID)
 	}
-	m.notify(ChangeFocus)
+	if changed {
+		m.notify(ChangeFocus)
+	}
 	return nil
 }
 
@@ -983,10 +941,7 @@ func (m *TabManager) ClosePane(paneID string) error {
 
 	var closeErr error
 	if closedHandle != nil {
-		closedHandle.SetFocused(false)
-		closedHandle.SetVisible(false)
-		closeErr = closedHandle.Close()
-		m.budget.Release(closedSessionID)
+		closeErr = m.closePaneHandles([]paneHandlePair{{sessionID: closedSessionID, handle: closedHandle}})
 	}
 	if newActiveHandle != nil {
 		newActiveHandle.SetFocused(true)
@@ -1299,15 +1254,7 @@ func (m *TabManager) CloseAll() error {
 	m.activeID = ""
 	m.mu.Unlock()
 
-	var firstErr error
-	for _, ph := range toClose {
-		ph.handle.SetFocused(false)
-		ph.handle.SetVisible(false)
-		if err := ph.handle.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		m.budget.Release(ph.sessionID)
-	}
+	firstErr := m.closePaneHandles(toClose)
 	m.notify(ChangeStructure)
 	return firstErr
 }
@@ -1324,10 +1271,10 @@ func (m *TabManager) normalizeSpec(spec terminal.SessionLaunchSpec) terminal.Ses
 			out.Host = terminal.HostLocal
 		}
 	}
-	cfg := m.budget.Config()
 	if bm, ok := m.budget.(*BudgetManager); ok {
 		out.Budget = bm.EffectiveSpecBudget(out)
 	} else {
+		cfg := m.budget.Config()
 		if out.Budget.PerTerminalScrollbackBytes <= 0 {
 			out.Budget.PerTerminalScrollbackBytes = cfg.PerTerminalScrollbackBytes
 		}
@@ -1560,12 +1507,8 @@ type scrollbackSyncer interface {
 	SyncScrollback(resolve func() int)
 }
 
-func (m *TabManager) syncHandleScrollback(sessionID string, handle terminal.SessionHandle) {
-	if m.budget == nil || sessionID == "" || handle == nil {
-		return
-	}
-	bm, ok := m.budget.(*BudgetManager)
-	if !ok {
+func syncHandleWithBudget(bm *BudgetManager, sessionID string, handle terminal.SessionHandle) {
+	if bm == nil || sessionID == "" || handle == nil {
 		return
 	}
 	if syncer, ok := handle.(scrollbackSyncer); ok {
@@ -1576,6 +1519,27 @@ func (m *TabManager) syncHandleScrollback(sessionID string, handle terminal.Sess
 	}
 	if lim, ok := handle.(scrollbackLimiter); ok {
 		lim.SetScrollbackLimit(bm.ReservedFor(sessionID))
+	}
+}
+
+// SyncSessionScrollback synchronizes sessionID's live handle scrollback limit
+// with its current budget reservation.
+func (m *TabManager) SyncSessionScrollback(sessionID string) {
+	if m.budget == nil || sessionID == "" {
+		return
+	}
+	bm, ok := m.budget.(*BudgetManager)
+	if !ok {
+		return
+	}
+	if h, ok := m.SessionHandleBySessionID(sessionID); ok {
+		syncHandleWithBudget(bm, sessionID, h)
+	}
+}
+
+func (m *TabManager) syncHandleScrollback(sessionID string, handle terminal.SessionHandle) {
+	if bm, ok := m.budget.(*BudgetManager); ok {
+		syncHandleWithBudget(bm, sessionID, handle)
 	}
 }
 
@@ -1592,17 +1556,6 @@ func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string)
 			}
 		}
 		return
-	}
-	syncHandle := func(ph paneHandlePair, granted int) {
-		if syncer, ok := ph.handle.(scrollbackSyncer); ok {
-			syncer.SyncScrollback(func() int {
-				return bm.ReservedFor(ph.sessionID)
-			})
-			return
-		}
-		if lim, ok := ph.handle.(scrollbackLimiter); ok {
-			lim.SetScrollbackLimit(granted)
-		}
 	}
 	sumTabReserved := func() int64 {
 		var total int64
@@ -1643,10 +1596,9 @@ func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string)
 	if activePair != nil {
 		if bm.ReservedFor(activePair.sessionID) > 0 {
 			bm.Touch(activePair.sessionID)
-		} else if granted, err := bm.Reserve(activePair.sessionID, activePair.scrollbackBytes); err == nil {
-			syncHandle(*activePair, granted)
 		} else {
-			syncHandle(*activePair, 0)
+			_, _ = bm.Reserve(activePair.sessionID, activePair.scrollbackBytes)
+			syncHandleWithBudget(bm, activePair.sessionID, activePair.handle)
 		}
 	}
 	for _, ph := range evicted {
@@ -1654,15 +1606,10 @@ func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string)
 		if want <= 0 {
 			want = cfg.PerTerminalScrollbackBytes
 		}
-		if sumTabReserved()+int64(want) > globalLimit {
-			syncHandle(ph, 0)
-			continue
+		if sumTabReserved()+int64(want) <= globalLimit {
+			_, _ = bm.Reserve(ph.sessionID, ph.scrollbackBytes)
 		}
-		if granted, err := bm.Reserve(ph.sessionID, ph.scrollbackBytes); err == nil {
-			syncHandle(ph, granted)
-		} else {
-			syncHandle(ph, 0)
-		}
+		syncHandleWithBudget(bm, ph.sessionID, ph.handle)
 	}
 }
 
@@ -1715,19 +1662,36 @@ func collectHandlesLocked(tab *tabRecord) []terminal.SessionHandle {
 	return out
 }
 
+func makePaneHandlePair(p *paneRecord) paneHandlePair {
+	return paneHandlePair{
+		paneID:          p.id,
+		sessionID:       p.sessionID,
+		scrollbackBytes: p.spec.Budget.PerTerminalScrollbackBytes,
+		handle:          p.handle,
+	}
+}
+
 func collectPaneHandlesLocked(tab *tabRecord) []paneHandlePair {
 	var out []paneHandlePair
 	for _, leaf := range tab.tree.Leaves() {
 		if p := tab.panes[leaf.ID]; p != nil && p.handle != nil {
-			out = append(out, paneHandlePair{
-				paneID:          p.id,
-				sessionID:       p.sessionID,
-				scrollbackBytes: p.spec.Budget.PerTerminalScrollbackBytes,
-				handle:          p.handle,
-			})
+			out = append(out, makePaneHandlePair(p))
 		}
 	}
 	return out
+}
+
+func (m *TabManager) closePaneHandles(handles []paneHandlePair) error {
+	var firstErr error
+	for _, ph := range handles {
+		ph.handle.SetFocused(false)
+		ph.handle.SetVisible(false)
+		if err := ph.handle.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		m.budget.Release(ph.sessionID)
+	}
+	return firstErr
 }
 
 func hideHandles(handles []terminal.SessionHandle) {

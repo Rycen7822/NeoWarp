@@ -149,12 +149,7 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		imgFileDec = DecodeBoundedImageFile
 	}
 
-	baseFontSize := t.TerminalFont.Size
-	if baseFontSize <= 0 {
-		baseFontSize = defaultPreviewBaseFontDIP
-	}
-	uiTh := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
-	edTh := theme.ToEditorTheme(t.Palette, uiTh)
+	baseFontSize, edTh := resolveEditorAppearance(t)
 	edState := &editor.State{
 		Buffer:   editor.NewBuffer(""),
 		ReadOnly: true,
@@ -207,16 +202,27 @@ func resolvePanelMapper(host workspace.Host, m workspace.PathMapper) workspace.P
 	return files.DefaultPathMapper(host)
 }
 
-// SetTokens updates the preview panel's design-system palette and terminal font
-// live (e.g. when switching between Dark/Campbell/Light themes or changing font).
-func (ps *PanelState) SetTokens(tokens kit.Tokens) {
-	t := kit.ResolveTokens(tokens)
+func resolveEditorAppearance(t kit.Tokens) (float32, *editor.Theme) {
 	baseFontSize := t.TerminalFont.Size
 	if baseFontSize <= 0 {
 		baseFontSize = defaultPreviewBaseFontDIP
 	}
 	uiTh := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
-	edTh := theme.ToEditorTheme(t.Palette, uiTh)
+	return baseFontSize, theme.ToEditorTheme(t.Palette, uiTh)
+}
+
+func resolveTargetPath(link ResolvedLink) string {
+	if link.NativePath != "" {
+		return link.NativePath
+	}
+	return link.HostPath
+}
+
+// SetTokens updates the preview panel's design-system palette and terminal font
+// live (e.g. when switching between Dark/Campbell/Light themes or changing font).
+func (ps *PanelState) SetTokens(tokens kit.Tokens) {
+	t := kit.ResolveTokens(tokens)
+	baseFontSize, edTh := resolveEditorAppearance(t)
 
 	ps.mu.Lock()
 	ps.tokens = t
@@ -254,34 +260,26 @@ func (ps *PanelState) OpenLink(ctx context.Context, link ResolvedLink) error {
 // OpenTextFile loads a bounded read-only text/code preview from disk, degrading
 // files larger than MaxTextBytes cleanly without OOMing UI.
 func (ps *PanelState) OpenTextFile(ctx context.Context, link ResolvedLink) error {
-	if err := ValidateLinkTarget(link); err != nil {
-		ps.setError(link, classifyPreviewError(link.HostPath, err))
-		return err
-	}
-	ps.cancelAndReleaseImageLockedWrap()
-
-	target := link.NativePath
-	if target == "" {
-		target = link.HostPath
-	}
-	res, err := LoadBoundedTextFile(ctx, target, ps.maxTextBytes)
-	if err != nil {
-		ps.setError(link, classifyPreviewError(link.HostPath, err))
-		return err
-	}
-	ps.applyTextResult(link, res)
-	return nil
+	return ps.openText(link, func() (TextLoadResult, error) {
+		return LoadBoundedTextFile(ctx, resolveTargetPath(link), ps.maxTextBytes)
+	})
 }
 
 // OpenTextBytes loads a bounded read-only text/code preview from in-memory bytes.
 func (ps *PanelState) OpenTextBytes(link ResolvedLink, data []byte, knownTotal int64) error {
+	return ps.openText(link, func() (TextLoadResult, error) {
+		return LoadBoundedText(context.Background(), bytes.NewReader(data), knownTotal, ps.maxTextBytes, link.HostPath)
+	})
+}
+
+func (ps *PanelState) openText(link ResolvedLink, load func() (TextLoadResult, error)) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
 		return err
 	}
 	ps.cancelAndReleaseImageLockedWrap()
 
-	res, err := LoadBoundedText(context.Background(), bytes.NewReader(data), knownTotal, ps.maxTextBytes, link.HostPath)
+	res, err := load()
 	if err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
 		return err
@@ -322,13 +320,7 @@ func (ps *PanelState) applyTextResult(link ResolvedLink, res TextLoadResult) {
 	}
 	ps.editorState.Refresh()
 
-	meta := formatTextMeta(res)
-	ps.imageSrcSig.Set(nil)
-	ps.errSig.Set(nil)
-	ps.pathSig.Set(displayPath(link))
-	ps.metaSig.Set(meta)
-	ps.truncSig.Set(res.Truncated)
-	ps.modeSig.Set(ModeText)
+	ps.publishFullSignals(ModeText, displayPath(link), formatTextMeta(res), res.Truncated, nil)
 }
 
 // SetEditable transitions a loaded non-truncated text preview between
@@ -401,11 +393,7 @@ func (ps *PanelState) releaseLSP() {
 // released immediately on switch.
 func (ps *PanelState) OpenImageAsync(ctx context.Context, link ResolvedLink) <-chan error {
 	return ps.startImageDecode(ctx, link, func(runCtx context.Context) (*DecodedImage, error) {
-		target := link.NativePath
-		if target == "" {
-			target = link.HostPath
-		}
-		return ps.imageFileDec(runCtx, target, ps.imageLimits)
+		return ps.imageFileDec(runCtx, resolveTargetPath(link), ps.imageLimits)
 	})
 }
 
@@ -433,12 +421,7 @@ func (ps *PanelState) startImageDecode(
 	ps.releaseLSP()
 
 	ps.mu.Lock()
-	if ps.decodeCancel != nil {
-		ps.decodeCancel()
-		ps.decodeCancel = nil
-	}
-	ps.releaseActiveImageLocked()
-	ps.decodeGen++
+	ps.cancelDecodeAndReleaseImageLocked()
 	gen := ps.decodeGen
 	runCtx, cancel := context.WithCancel(ctx)
 	ps.decodeCancel = cancel
@@ -450,12 +433,7 @@ func (ps *PanelState) startImageDecode(
 	ps.displayBytes = 0
 	ps.mu.Unlock()
 
-	ps.imageSrcSig.Set(nil)
-	ps.errSig.Set(nil)
-	ps.pathSig.Set(displayPath(link))
-	ps.metaSig.Set("Loading...")
-	ps.truncSig.Set(false)
-	ps.modeSig.Set(ModeLoading)
+	ps.publishFullSignals(ModeLoading, displayPath(link), "Loading...", false, nil)
 
 	go func() {
 		defer cancel()
@@ -464,10 +442,7 @@ func (ps *PanelState) startImageDecode(
 		ps.mu.Lock()
 		if gen != ps.decodeGen {
 			ps.mu.Unlock()
-			if decoded != nil {
-				decoded.Release()
-				ps.releasedImageCount.Add(1)
-			}
+			ps.releaseDetachedImage(decoded)
 			done <- context.Canceled
 			close(done)
 			return
@@ -475,10 +450,7 @@ func (ps *PanelState) startImageDecode(
 		ps.decodeCancel = nil
 
 		if err != nil {
-			if decoded != nil {
-				decoded.Release()
-				ps.releasedImageCount.Add(1)
-			}
+			ps.releaseDetachedImage(decoded)
 			if errors.Is(err, context.Canceled) {
 				ps.mu.Unlock()
 				done <- err
@@ -526,12 +498,7 @@ func (ps *PanelState) startImageDecode(
 func (ps *PanelState) ClosePreview() {
 	ps.releaseLSP()
 	ps.mu.Lock()
-	if ps.decodeCancel != nil {
-		ps.decodeCancel()
-		ps.decodeCancel = nil
-	}
-	ps.decodeGen++
-	ps.releaseActiveImageLocked()
+	ps.cancelDecodeAndReleaseImageLocked()
 	ps.mode = ModeEmpty
 	ps.currentLink = ResolvedLink{}
 	ps.truncated = false
@@ -542,27 +509,33 @@ func (ps *PanelState) ClosePreview() {
 
 	ps.editorState.Buffer.SetLanguage(nil)
 	ps.editorState.Buffer.Reset("")
-	ps.imageSrcSig.Set(nil)
-	ps.errSig.Set(nil)
-	ps.pathSig.Set("")
-	ps.metaSig.Set("")
-	ps.truncSig.Set(false)
-	ps.modeSig.Set(ModeEmpty)
+	ps.publishFullSignals(ModeEmpty, "", "", false, nil)
 
 	if ps.onClose != nil {
 		ps.onClose()
 	}
 }
 
-func (ps *PanelState) cancelAndReleaseImageLockedWrap() {
-	ps.mu.Lock()
+func (ps *PanelState) cancelDecodeAndReleaseImageLocked() {
 	if ps.decodeCancel != nil {
 		ps.decodeCancel()
 		ps.decodeCancel = nil
 	}
 	ps.decodeGen++
 	ps.releaseActiveImageLocked()
+}
+
+func (ps *PanelState) cancelAndReleaseImageLockedWrap() {
+	ps.mu.Lock()
+	ps.cancelDecodeAndReleaseImageLocked()
 	ps.mu.Unlock()
+}
+
+func (ps *PanelState) releaseDetachedImage(img *DecodedImage) {
+	if img != nil {
+		img.Release()
+		ps.releasedImageCount.Add(1)
+	}
 }
 
 func (ps *PanelState) releaseActiveImageLocked() {
@@ -572,6 +545,20 @@ func (ps *PanelState) releaseActiveImageLocked() {
 		ps.activeDecodedBytes.Store(0)
 		ps.releasedImageCount.Add(1)
 	}
+}
+
+func (ps *PanelState) publishFullSignals(
+	mode PreviewMode,
+	path, meta string,
+	truncated bool,
+	pErr *PreviewError,
+) {
+	ps.imageSrcSig.Set(nil)
+	ps.pathSig.Set(path)
+	ps.metaSig.Set(meta)
+	ps.truncSig.Set(truncated)
+	ps.errSig.Set(pErr)
+	ps.modeSig.Set(mode)
 }
 
 func (ps *PanelState) setError(link ResolvedLink, pErr *PreviewError) {
@@ -585,12 +572,7 @@ func (ps *PanelState) setError(link ResolvedLink, pErr *PreviewError) {
 	ps.displayBytes = 0
 	ps.mu.Unlock()
 
-	ps.imageSrcSig.Set(nil)
-	ps.pathSig.Set(displayPath(link))
-	ps.metaSig.Set("")
-	ps.truncSig.Set(false)
-	ps.errSig.Set(pErr)
-	ps.modeSig.Set(ModeError)
+	ps.publishFullSignals(ModeError, displayPath(link), "", false, pErr)
 }
 
 // SetZoom sets the preview panel's independent text zoom scale, clamped to
@@ -1118,48 +1100,23 @@ func formatTextMeta(res TextLoadResult) string {
 }
 
 func classifyPreviewError(filePath string, err error) *PreviewError {
+	code, title := "read_error", "Failed to open preview"
 	switch {
 	case errors.Is(err, ErrImageDimensionLimit):
-		return &PreviewError{
-			Code:   "image_dimensions_exceeded",
-			Title:  "Image dimensions exceed preview cap",
-			Detail: err.Error(),
-			Path:   filePath,
-		}
+		code, title = "image_dimensions_exceeded", "Image dimensions exceed preview cap"
 	case errors.Is(err, ErrImageMemoryLimit):
-		return &PreviewError{
-			Code:   "image_memory_limit",
-			Title:  "Image exceeds decoded memory budget",
-			Detail: err.Error(),
-			Path:   filePath,
-		}
+		code, title = "image_memory_limit", "Image exceeds decoded memory budget"
 	case errors.Is(err, ErrImageFileTooLarge):
-		return &PreviewError{
-			Code:   "image_file_too_large",
-			Title:  "Image file exceeds size cap",
-			Detail: err.Error(),
-			Path:   filePath,
-		}
+		code, title = "image_file_too_large", "Image file exceeds size cap"
 	case errors.Is(err, ErrCorruptImage), errors.Is(err, ErrUnsupportedImageFormat):
-		return &PreviewError{
-			Code:   "corrupt_image",
-			Title:  "Corrupt or unsupported image",
-			Detail: err.Error(),
-			Path:   filePath,
-		}
+		code, title = "corrupt_image", "Corrupt or unsupported image"
 	case errors.Is(err, ErrBinaryFile):
-		return &PreviewError{
-			Code:   "binary_file",
-			Title:  "Binary file cannot be previewed as text",
-			Detail: err.Error(),
-			Path:   filePath,
-		}
-	default:
-		return &PreviewError{
-			Code:   "read_error",
-			Title:  "Failed to open preview",
-			Detail: err.Error(),
-			Path:   filePath,
-		}
+		code, title = "binary_file", "Binary file cannot be previewed as text"
+	}
+	return &PreviewError{
+		Code:   code,
+		Title:  title,
+		Detail: err.Error(),
+		Path:   filePath,
 	}
 }

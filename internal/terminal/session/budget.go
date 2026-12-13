@@ -76,6 +76,11 @@ type reservation struct {
 	seq   uint64
 }
 
+type evictedReservation struct {
+	id    string
+	bytes int
+}
+
 // BudgetManager implements terminal.BudgetTracker and enforces NeoWarp
 // terminal memory and queue limits (4 MiB default per-terminal scrollback,
 // 256 MiB global scrollback across foreground sessions and runner replicas,
@@ -219,10 +224,7 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 		return 0, ErrEmptySessionID
 	}
 
-	var evicted []struct {
-		id    string
-		bytes int
-	}
+	var evicted []evictedReservation
 
 	m.mu.Lock()
 	want := requestedBytes
@@ -309,10 +311,7 @@ func (m *BudgetManager) selectEvictionVictimsLocked(
 	excludeID string,
 	needed int64,
 	protected map[string]bool,
-) []struct {
-	id    string
-	bytes int
-} {
+) []evictedReservation {
 	type candidate struct {
 		id        string
 		bytes     int
@@ -337,16 +336,10 @@ func (m *BudgetManager) selectEvictionVictimsLocked(
 		}
 		return cands[i].seq < cands[j].seq
 	})
-	var picked []struct {
-		id    string
-		bytes int
-	}
+	var picked []evictedReservation
 	var freed int64
 	for _, c := range cands {
-		picked = append(picked, struct {
-			id    string
-			bytes int
-		}{id: c.id, bytes: c.bytes})
+		picked = append(picked, evictedReservation{id: c.id, bytes: c.bytes})
 		freed += int64(c.bytes)
 		if freed >= needed {
 			return picked

@@ -161,8 +161,8 @@ func (s *FileStore) Load(ctx context.Context) (Settings, error) {
 			}
 		} else {
 			result = doc.Settings
-			result.Keybindings = cloneKeybindings(doc.Keybindings)
-			result.CustomSecretPatterns = cloneSecretPatterns(doc.CustomSecretPatterns)
+			result.Keybindings = cloneSlice(doc.Keybindings)
+			result.CustomSecretPatterns = cloneSlice(doc.CustomSecretPatterns)
 			embeddedLayout = doc.Layout
 		}
 	}
@@ -209,8 +209,8 @@ func (s *FileStore) Save(ctx context.Context, settings Settings) error {
 	}
 
 	sCopy := settings
-	sCopy.Keybindings = cloneKeybindings(settings.Keybindings)
-	sCopy.CustomSecretPatterns = cloneSecretPatterns(settings.CustomSecretPatterns)
+	sCopy.Keybindings = cloneSlice(settings.Keybindings)
+	sCopy.CustomSecretPatterns = cloneSlice(settings.CustomSecretPatterns)
 	sDoc := settingsFileDoc{
 		Settings: sCopy,
 		Layout:   nil,
@@ -219,7 +219,7 @@ func (s *FileStore) Save(ctx context.Context, settings Settings) error {
 	if err != nil {
 		return fmt.Errorf("config: marshal settings: %w", err)
 	}
-	if err := atomicWriteFile(s.Path(), sBytes, 0o600); err != nil {
+	if err := pathguard.WriteFileAtomic(s.Path(), sBytes, 0o600); err != nil {
 		return fmt.Errorf("config: write %s: %w", s.Path(), err)
 	}
 
@@ -280,16 +280,7 @@ func (s *FileStore) loadLayoutLocked(defaults WindowLayout) (WindowLayout, bool,
 		WindowLayout:  defaults,
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		backupPath, backupErr := s.backupCorruptFile(s.LayoutPath())
-		if backupErr != nil {
-			return defaults, false, fmt.Errorf("config: corrupt %s (backup failed: %w): %v",
-				s.LayoutPath(), backupErr, err)
-		}
-		return defaults, false, &CorruptFileError{
-			Path:       s.LayoutPath(),
-			BackupPath: backupPath,
-			Err:        err,
-		}
+		return defaults, false, wrapCorruptFileError(s.LayoutPath(), err, s.backupCorruptFile)
 	}
 	return normalizeLayout(doc.WindowLayout, defaults), true, nil
 }
@@ -304,7 +295,7 @@ func (s *FileStore) saveLayoutLocked(layout WindowLayout) error {
 	if err != nil {
 		return fmt.Errorf("config: marshal layout: %w", err)
 	}
-	if err := atomicWriteFile(s.LayoutPath(), raw, 0o600); err != nil {
+	if err := pathguard.WriteFileAtomic(s.LayoutPath(), raw, 0o600); err != nil {
 		return fmt.Errorf("config: write %s: %w", s.LayoutPath(), err)
 	}
 	return nil
@@ -322,16 +313,7 @@ func (s *FileStore) decodeSettingsBytes(
 		Settings: defaults,
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		backupPath, backupErr := s.backupCorruptFile(path)
-		if backupErr != nil {
-			return settingsFileDoc{}, fmt.Errorf("config: corrupt %s (backup failed: %w): %v",
-				path, backupErr, err)
-		}
-		return settingsFileDoc{}, &CorruptFileError{
-			Path:       path,
-			BackupPath: backupPath,
-			Err:        err,
-		}
+		return settingsFileDoc{}, wrapCorruptFileError(path, err, s.backupCorruptFile)
 	}
 	return doc, nil
 }
@@ -343,28 +325,11 @@ func validateSchemaEnvelope(
 ) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		backupPath, backupErr := backupFn(path)
-		if backupErr != nil {
-			return fmt.Errorf("config: corrupt %s (backup failed: %w): expected JSON object",
-				path, backupErr)
-		}
-		return &CorruptFileError{
-			Path:       path,
-			BackupPath: backupPath,
-			Err:        errors.New("expected JSON object"),
-		}
+		return wrapCorruptFileError(path, errors.New("expected JSON object"), backupFn)
 	}
 	var env schemaEnvelope
 	if err := json.Unmarshal(trimmed, &env); err != nil {
-		backupPath, backupErr := backupFn(path)
-		if backupErr != nil {
-			return fmt.Errorf("config: corrupt %s (backup failed: %w): %v", path, backupErr, err)
-		}
-		return &CorruptFileError{
-			Path:       path,
-			BackupPath: backupPath,
-			Err:        err,
-		}
+		return wrapCorruptFileError(path, err, backupFn)
 	}
 	if env.SchemaVersion == nil {
 		return fmt.Errorf("%w: missing schema_version in %s", ErrUnsupportedSchemaVersion, path)
@@ -376,6 +341,22 @@ func validateSchemaEnvelope(
 		)
 	}
 	return nil
+}
+
+func wrapCorruptFileError(
+	path string,
+	cause error,
+	backupFn func(string) (string, error),
+) error {
+	backupPath, backupErr := backupFn(path)
+	if backupErr != nil {
+		return fmt.Errorf("config: corrupt %s (backup failed: %w): %v", path, backupErr, cause)
+	}
+	return &CorruptFileError{
+		Path:       path,
+		BackupPath: backupPath,
+		Err:        cause,
+	}
 }
 
 func (s *FileStore) backupCorruptFile(path string) (string, error) {
@@ -446,59 +427,57 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if !s.InputMode.Valid() {
 		s.InputMode = defaults.InputMode
 	}
-	if s.WindowOpacity < 50 || s.WindowOpacity > 100 {
-		s.WindowOpacity = defaults.WindowOpacity
+	s.WindowOpacity = s.EffectiveWindowOpacity()
+	if s.UIZoom != 0 {
+		s.UIZoom = s.EffectiveUIZoom()
 	}
-	if s.UIZoom != 0 && (s.UIZoom < 50 || s.UIZoom > 350) {
-		s.UIZoom = DefaultUIZoom
+	if s.InputPosition != "" {
+		s.InputPosition = s.EffectiveInputPosition()
 	}
-	if s.InputPosition != "" && !s.InputPosition.Valid() {
-		s.InputPosition = InputPositionBottom
+	if s.CursorType != "" {
+		s.CursorType = s.EffectiveCursorType()
 	}
-	if s.CursorType != "" && !s.CursorType.Valid() {
-		s.CursorType = CursorBlock
+	if s.TabClosePosition != "" {
+		s.TabClosePosition = s.EffectiveTabClosePosition()
 	}
-	if s.TabClosePosition != "" && !s.TabClosePosition.Valid() {
-		s.TabClosePosition = TabCloseRight
+	if s.NewTabPlacement != "" {
+		s.NewTabPlacement = s.EffectiveNewTabPlacement()
 	}
-	if s.NewTabPlacement != "" && !s.NewTabPlacement.Valid() {
-		s.NewTabPlacement = NewTabAfterAll
+	if s.EditorLineNumbers != "" {
+		s.EditorLineNumbers = s.EffectiveEditorLineNumbers()
 	}
-	if s.EditorLineNumbers != "" && !s.EditorLineNumbers.Valid() {
-		s.EditorLineNumbers = LineNumbersAbsolute
+	if s.ReviewDiffLayout != "" {
+		s.ReviewDiffLayout = s.EffectiveReviewDiffLayout()
 	}
-	if s.ReviewDiffLayout != "" && !s.ReviewDiffLayout.Valid() {
-		s.ReviewDiffLayout = DiffLayoutUnified
+	if s.WorkingDirMode != "" {
+		s.WorkingDirMode = s.EffectiveWorkingDirMode()
 	}
-	if s.WorkingDirMode != "" && !s.WorkingDirMode.Valid() {
-		s.WorkingDirMode = WorkingDirPrevious
+	if s.RightClickAction != "" {
+		s.RightClickAction = s.EffectiveRightClickAction()
 	}
-	if s.RightClickAction != "" && !s.RightClickAction.Valid() {
-		s.RightClickAction = RightClickContextMenu
+	if s.ClipboardPolicy != "" {
+		s.ClipboardPolicy = s.EffectiveClipboardPolicy()
 	}
-	if s.ClipboardPolicy != "" && !s.ClipboardPolicy.Valid() {
-		s.ClipboardPolicy = ClipboardWriteOnly
-	}
-	if s.GraphicsBackend != "" && !s.GraphicsBackend.Valid() {
-		s.GraphicsBackend = GraphicsBackendAuto
+	if s.GraphicsBackend != "" {
+		s.GraphicsBackend = s.EffectiveGraphicsBackend()
 	}
 	if s.MinimumContrast < 0 || s.MinimumContrast > 21 {
 		s.MinimumContrast = 0
 	}
-	if s.ScrollMultiplier != 0 && (s.ScrollMultiplier < 1.0 || s.ScrollMultiplier > 10.0) {
-		s.ScrollMultiplier = DefaultScrollMultiplier
+	if s.ScrollMultiplier != 0 {
+		s.ScrollMultiplier = s.EffectiveScrollMultiplier()
 	}
-	if s.ScrollbackMiB != 0 && (s.ScrollbackMiB < 1 || s.ScrollbackMiB > 16) {
-		s.ScrollbackMiB = DefaultScrollbackMiB
+	if s.ScrollbackMiB != 0 {
+		s.ScrollbackMiB = s.EffectiveScrollbackMiB()
 	}
-	if s.UndoCloseMax != 0 && (s.UndoCloseMax < 1 || s.UndoCloseMax > 50) {
-		s.UndoCloseMax = DefaultUndoCloseMax
+	if s.UndoCloseMax != 0 {
+		s.UndoCloseMax = s.EffectiveUndoCloseMax()
 	}
-	if s.CustomWindowCols != 0 && (s.CustomWindowCols < 40 || s.CustomWindowCols > 300) {
-		s.CustomWindowCols = DefaultCustomWindowCols
+	if s.CustomWindowCols != 0 {
+		s.CustomWindowCols = s.EffectiveCustomWindowCols()
 	}
-	if s.CustomWindowRows != 0 && (s.CustomWindowRows < 15 || s.CustomWindowRows > 120) {
-		s.CustomWindowRows = DefaultCustomWindowRows
+	if s.CustomWindowRows != 0 {
+		s.CustomWindowRows = s.EffectiveCustomWindowRows()
 	}
 	if s.TerminalPadding != nil {
 		p := s.EffectiveTerminalPadding()
@@ -536,20 +515,11 @@ func normalizeLayout(l WindowLayout, defaults WindowLayout) WindowLayout {
 	return l
 }
 
-func cloneKeybindings(src []Keybinding) []Keybinding {
+func cloneSlice[T any](src []T) []T {
 	if len(src) == 0 {
 		return nil
 	}
-	out := make([]Keybinding, len(src))
-	copy(out, src)
-	return out
-}
-
-func cloneSecretPatterns(src []SecretPattern) []SecretPattern {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]SecretPattern, len(src))
+	out := make([]T, len(src))
 	copy(out, src)
 	return out
 }
@@ -560,10 +530,6 @@ func marshalPrettyJSON(v any) ([]byte, error) {
 		return nil, err
 	}
 	return append(raw, '\n'), nil
-}
-
-func atomicWriteFile(targetPath string, data []byte, perm os.FileMode) error {
-	return pathguard.WriteFileAtomic(targetPath, data, perm)
 }
 
 func checkContext(ctx context.Context) error {
