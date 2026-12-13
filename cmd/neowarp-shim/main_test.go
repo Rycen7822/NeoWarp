@@ -714,6 +714,42 @@ func TestShimDetachAndExitCodePropagation(t *testing.T) {
 	}
 }
 
+func TestBuildChildEnvAutoDetectsPortableDataDir(t *testing.T) {
+	appRoot := t.TempDir()
+	realRoot, err := evalExistingPath(appRoot)
+	if err != nil {
+		t.Fatalf("evalExistingPath: %v", err)
+	}
+	resolved := ResolvedTarget{
+		AppRoot:       realRoot,
+		Version:       "1.0.0-alpha.1",
+		VersionDir:    filepath.Join(realRoot, versionsDirName, "1.0.0-alpha.1"),
+		TargetExe:     filepath.Join(realRoot, versionsDirName, "1.0.0-alpha.1", defaultTargetExe),
+		GhosttyVTPath: filepath.Join(realRoot, versionsDirName, "1.0.0-alpha.1", defaultGhosttyVTDLL),
+	}
+
+	noDataEnv := envSliceToMap(BuildChildEnv([]string{"PATH=C:\\Windows\\System32"}, resolved))
+	if _, ok := noDataEnv[envDataDir]; ok {
+		t.Fatalf("expected %s unset when data/ absent, got %q", envDataDir, noDataEnv[envDataDir])
+	}
+
+	dataDir := filepath.Join(realRoot, portableDataDirName)
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatalf("mkdir data: %v", err)
+	}
+
+	autoEnv := envSliceToMap(BuildChildEnv([]string{"PATH=C:\\Windows\\System32", envDataDir + "="}, resolved))
+	if autoEnv[envDataDir] != dataDir {
+		t.Fatalf("portable %s = %q, want %q", envDataDir, autoEnv[envDataDir], dataDir)
+	}
+
+	customDir := filepath.Join(t.TempDir(), "custom")
+	callerEnv := envSliceToMap(BuildChildEnv([]string{envDataDir + "=" + customDir}, resolved))
+	if callerEnv[envDataDir] != customDir {
+		t.Fatalf("explicit %s = %q, want %q", envDataDir, callerEnv[envDataDir], customDir)
+	}
+}
+
 func TestIsSubpathStrictPreventsSiblingPrefixBypass(t *testing.T) {
 	base := t.TempDir()
 	verDir := filepath.Join(base, "versions", "1.0.0")

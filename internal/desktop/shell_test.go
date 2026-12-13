@@ -996,6 +996,36 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
+func TestNewShellFallsBackWhenRestoreFails(t *testing.T) {
+	loadGhosttyForTest(t)
+	st := config.DefaultSettings()
+	st.Layout.Tabs = []config.TabLayout{
+		{Title: "stale", Host: "local", Shell: "pwsh", CWD: filepath.Join(t.TempDir(), "missing")},
+	}
+	attempts := 0
+	sh, err := NewShell(ShellConfig{
+		Settings:    &st,
+		TerminalDir: t.TempDir(),
+		ConnFactory: func(_ context.Context, _ termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, os.ErrNotExist
+			}
+			return newPipeConn(), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell should fall back when restore fails: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	if attempts != 2 {
+		t.Fatalf("ConnFactory attempts = %d, want 2 (1 failed restore + 1 fallback)", attempts)
+	}
+	if tabs := sh.Workspace().Tabs(); len(tabs) != 1 {
+		t.Fatalf("fallback tab count = %d, want 1", len(tabs))
+	}
+}
+
 func assertReactiveClean(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if got := tt.Untracked(); len(got) > 0 {

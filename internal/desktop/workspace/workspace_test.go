@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -675,5 +677,28 @@ func TestMergeTerminalEnvStripsInternalEnvKeys(t *testing.T) {
 		if strings.HasPrefix(kv, key+"=") {
 			t.Fatalf("internal env key %q leaked into child terminal env", key)
 		}
+	}
+}
+
+func TestResolveForegroundPTYDirFallback(t *testing.T) {
+	validDir := t.TempDir()
+	if got := resolveForegroundPTYDir(validDir); got != validDir {
+		t.Fatalf("resolveForegroundPTYDir(valid) = %q, want %q", got, validDir)
+	}
+	missing := filepath.Join(validDir, "does-not-exist")
+	gotMissing := resolveForegroundPTYDir(missing)
+	if info, err := os.Stat(gotMissing); err != nil || !info.IsDir() {
+		t.Fatalf("resolveForegroundPTYDir(missing) = %q, want existing dir (err=%v)", gotMissing, err)
+	}
+	filePath := filepath.Join(validDir, "file.txt")
+	if err := os.WriteFile(filePath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotFile := resolveForegroundPTYDir(filePath)
+	if gotFile == filePath {
+		t.Fatalf("resolveForegroundPTYDir(file) must not return regular file %q", filePath)
+	}
+	if info, err := os.Stat(gotFile); err != nil || !info.IsDir() {
+		t.Fatalf("resolveForegroundPTYDir(file) = %q, want existing dir (err=%v)", gotFile, err)
 	}
 }

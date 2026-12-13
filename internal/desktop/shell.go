@@ -435,12 +435,15 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	sh.workspace.SetNewTabAfterCurrent(settings.EffectiveNewTabPlacement() == config.NewTabAfterCurrent)
 	sh.workspace.SetUndoCloseConfig(settings.UndoCloseTabEnabled(), settings.EffectiveUndoCloseMax())
 
+	restored := false
 	if hasSavedLayout && settings.RestoreSessionEnabled() {
-		if _, err := sh.workspace.RestoreAndActivate(ctx, savedLayout.Tabs, savedLayout.ActiveTab); err != nil {
-			_ = sh.workspace.Close()
-			return nil, fmt.Errorf("restore workspace tabs: %w", err)
+		if _, err := sh.workspace.RestoreAndActivate(ctx, savedLayout.Tabs, savedLayout.ActiveTab); err == nil {
+			restored = true
+		} else {
+			_ = sh.workspace.Manager().CloseAll()
 		}
-	} else {
+	}
+	if !restored {
 		spec := sh.defaultLaunchSpec()
 		if _, err := sh.workspace.OpenTab(ctx, spec); err != nil {
 			_ = sh.workspace.Close()

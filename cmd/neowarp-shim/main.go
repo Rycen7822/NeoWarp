@@ -13,10 +13,12 @@ import (
 )
 
 const (
-	envGhosttyVT     = "MYGO_GHOSTTY_VT"
-	envConPTYDLL     = "NEOWARP_CONPTY_DLL"
-	envAppRoot       = "NEOWARP_ADE_APP_ROOT"
-	envActiveVersion = "NEOWARP_ADE_ACTIVE_VERSION"
+	envGhosttyVT        = "MYGO_GHOSTTY_VT"
+	envConPTYDLL        = "NEOWARP_CONPTY_DLL"
+	envAppRoot          = "NEOWARP_ADE_APP_ROOT"
+	envActiveVersion    = "NEOWARP_ADE_ACTIVE_VERSION"
+	envDataDir          = "NEOWARP_ADE_DATA_DIR"
+	portableDataDirName = "data"
 )
 
 // LaunchRequest captures the verified target executable, args, and environment.
@@ -295,9 +297,22 @@ func runInfoCmd(args []string, deps shimDeps) int {
 	return 0
 }
 
+func detectPortableDataDir(appRoot string) string {
+	if strings.TrimSpace(appRoot) == "" {
+		return ""
+	}
+	dir, err := evalExistingDir(filepath.Join(appRoot, portableDataDirName))
+	if err != nil || !isSubpathStrict(appRoot, dir) {
+		return ""
+	}
+	return dir
+}
+
 // BuildChildEnv produces a child environment with verified absolute paths for
 // MYGO_GHOSTTY_VT and NEOWARP_CONPTY_DLL strictly inside versions/<ver>/.
 // Pre-existing caller values are replaced so untrusted or CWD paths cannot hijack DLLs.
+// When a sibling non-symlink data/ directory exists inside appRoot and the caller
+// did not set NEOWARP_ADE_DATA_DIR, portable mode is enabled automatically.
 func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
 	overrides := map[string]string{
 		envGhosttyVT:     resolved.GhosttyVTPath,
@@ -315,7 +330,8 @@ func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
 		strings.ToUpper(envActiveVersion): {},
 	}
 
-	out := make([]string, 0, len(baseEnv)+len(overrides))
+	hasCallerDataDir := false
+	out := make([]string, 0, len(baseEnv)+len(overrides)+1)
 	for _, entry := range baseEnv {
 		eq := strings.IndexByte(entry, '=')
 		if eq <= 0 {
@@ -323,8 +339,15 @@ func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
 			continue
 		}
 		key := entry[:eq]
-		if _, found := drop[strings.ToUpper(key)]; found {
+		upperKey := strings.ToUpper(key)
+		if _, found := drop[upperKey]; found {
 			continue
+		}
+		if upperKey == strings.ToUpper(envDataDir) {
+			if strings.TrimSpace(entry[eq+1:]) == "" {
+				continue
+			}
+			hasCallerDataDir = true
 		}
 		out = append(out, entry)
 	}
@@ -333,6 +356,11 @@ func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
 	for _, k := range orderedKeys {
 		if v, ok := overrides[k]; ok && v != "" {
 			out = append(out, k+"="+v)
+		}
+	}
+	if !hasCallerDataDir {
+		if portableDir := detectPortableDataDir(resolved.AppRoot); portableDir != "" {
+			out = append(out, envDataDir+"="+portableDir)
 		}
 	}
 	return out

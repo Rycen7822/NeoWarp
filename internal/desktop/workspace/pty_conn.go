@@ -114,6 +114,21 @@ func (c *oscTeeConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
 	return nil
 }
 
+func resolveForegroundPTYDir(cwd string) string {
+	if clean := strings.TrimSpace(cwd); clean != "" {
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			return clean
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return home
+	}
+	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
+		return wd
+	}
+	return ""
+}
+
 func startForegroundPTY(
 	spec terminal.SessionLaunchSpec,
 	parser terminal.OSCStreamParser,
@@ -123,10 +138,7 @@ func startForegroundPTY(
 	if err != nil {
 		return nil, nil, err
 	}
-	dir := spec.CWD
-	if dir == "" {
-		dir, _ = os.UserHomeDir()
-	}
+	dir := resolveForegroundPTYDir(spec.CWD)
 	cols, rows := spec.Cols, spec.Rows
 	if cols <= 0 {
 		cols = 80
