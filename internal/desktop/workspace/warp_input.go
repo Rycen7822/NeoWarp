@@ -53,20 +53,27 @@ type PaneGitInfo struct {
 	Deleted int
 }
 
+type queuedWarpSend struct {
+	payload         []byte
+	clearScrollback bool
+}
+
 type paneInputState struct {
 	paneID string
 
-	mu         sync.Mutex
-	history    []string
-	histHead   int
-	histCount  int
-	histBytes  int
-	histIdx    int
-	savedDraft string
-	hideTimer  *time.Timer
-	sendCancel context.CancelFunc
-	sendSeq    uint64
-	closed     bool
+	mu           sync.Mutex
+	history      []string
+	histHead     int
+	histCount    int
+	histBytes    int
+	histIdx      int
+	savedDraft   string
+	hideTimer    *time.Timer
+	sendCancel   context.CancelFunc
+	sendSeq      uint64
+	sendActive   bool
+	pendingSends []queuedWarpSend
+	closed       bool
 
 	ed          *editor.State
 	linesSig    *ui.Signal[int]
@@ -210,11 +217,16 @@ func (st *paneInputState) dispose() {
 		st.hideTimer = nil
 	}
 	cancel := st.sendCancel
+	st.sendSeq++
 	st.sendCancel = nil
+	st.sendActive = false
+	st.pendingSends = nil
 	st.history = nil
 	st.histHead = 0
 	st.histCount = 0
 	st.histBytes = 0
+	st.histIdx = -1
+	st.savedDraft = ""
 	st.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -223,14 +235,17 @@ func (st *paneInputState) dispose() {
 
 func (st *paneInputState) cancelPendingSend() bool {
 	st.mu.Lock()
+	active := st.sendActive || len(st.pendingSends) > 0 || st.sendCancel != nil
 	cancel := st.sendCancel
+	st.sendSeq++
 	st.sendCancel = nil
+	st.sendActive = false
+	st.pendingSends = nil
 	st.mu.Unlock()
 	if cancel != nil {
 		cancel()
-		return true
 	}
-	return false
+	return active
 }
 
 func (st *paneInputState) stopHideTimer() {
@@ -382,6 +397,12 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	if trimmed == "" {
 		return false
 	}
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return false
+	}
+	st.mu.Unlock()
 
 	st.recordHistory(cmd)
 	branch := st.gitInfo.Peek().Branch
@@ -405,35 +426,67 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	} else {
 		payload = []byte(cmd + "\r")
 	}
-	if len(payload) <= warpChunkedSendThreshold {
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return false
+	}
+	if len(payload) <= warpChunkedSendThreshold && !st.sendActive {
+		st.mu.Unlock()
 		term.Send(payload)
+		if isClear {
+			term.ClearScrollback()
+		}
 	} else {
-		st.mu.Lock()
-		if !st.closed {
-			prevCancel := st.sendCancel
+		st.pendingSends = append(st.pendingSends, queuedWarpSend{
+			payload:         payload,
+			clearScrollback: isClear,
+		})
+		if !st.sendActive {
 			sendCtx, cancel := context.WithCancel(context.Background())
 			st.sendSeq++
 			seq := st.sendSeq
 			st.sendCancel = cancel
+			st.sendActive = true
 			st.mu.Unlock()
-			if prevCancel != nil {
-				prevCancel()
-			}
 			go func() {
 				defer cancel()
-				_ = term.SendContext(sendCtx, payload)
-				st.mu.Lock()
-				if st.sendSeq == seq {
-					st.sendCancel = nil
+				for {
+					st.mu.Lock()
+					if st.closed || st.sendSeq != seq || len(st.pendingSends) == 0 {
+						if st.sendSeq == seq {
+							st.sendActive = false
+							st.sendCancel = nil
+							st.pendingSends = nil
+						}
+						st.mu.Unlock()
+						return
+					}
+					next := st.pendingSends[0]
+					st.pendingSends[0] = queuedWarpSend{}
+					st.pendingSends = st.pendingSends[1:]
+					if len(st.pendingSends) == 0 {
+						st.pendingSends = nil
+					}
+					st.mu.Unlock()
+					if err := term.SendContext(sendCtx, next.payload); err != nil {
+						st.mu.Lock()
+						if st.sendSeq == seq {
+							st.sendActive = false
+							st.sendCancel = nil
+							st.pendingSends = nil
+						}
+						st.mu.Unlock()
+						return
+					}
+					if next.clearScrollback {
+						term.ClearScrollback()
+					}
 				}
-				st.mu.Unlock()
 			}()
 		} else {
 			st.mu.Unlock()
 		}
-	}
-	if isClear {
-		term.ClearScrollback()
 	}
 	w.armLongRunningTimer(paneID, st)
 	return true
@@ -609,15 +662,16 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 			if st.ed.SelectedText() != "" {
 				return false
 			}
-			if st.cancelPendingSend() {
-				if term := w.TerminalForPane(st.paneID); term != nil {
+			term := w.TerminalForPane(st.paneID)
+			if st.cancelPendingSend() || (term != nil && term.HasPendingInput()) {
+				if term != nil {
 					term.CancelInput()
 					term.SendPriority([]byte{0x03})
 				}
 				return true
 			}
 			if ps, ok := w.mgr.PanePrompt(st.paneID); ok && ps.Phase == session.PromptPhaseRunning {
-				if term := w.TerminalForPane(st.paneID); term != nil {
+				if term != nil {
 					term.CancelInput()
 					term.SendPriority([]byte{0x03})
 				}
@@ -633,7 +687,8 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 				st.mu.Unlock()
 				return true
 			}
-			if term := w.TerminalForPane(st.paneID); term != nil {
+			if term != nil {
+				term.CancelInput()
 				term.SendPriority([]byte{0x03})
 			}
 			return true

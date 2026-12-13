@@ -200,4 +200,30 @@ func TestBudgetManagerReserveUpdateAndOverflowPolicies(t *testing.T) {
 			t.Fatalf("evicted = %v, want [bg-mid] (active protected, bg-old touched)", evicted)
 		}
 	})
+
+	t.Run("isProtected callback does not hold BudgetManager mutex", func(t *testing.T) {
+		var bm *BudgetManager
+		called := false
+		bm = NewBudgetManager(
+			terminal.BudgetConfig{
+				PerTerminalScrollbackBytes: 8 << 20,
+				GlobalScrollbackBytes:      8 << 20,
+			},
+			WithOverflowPolicy(OverflowEvictLRU),
+			WithEvictionProtection(func(_ string) bool {
+				called = true
+				_ = bm.Config()
+				return false
+			}),
+		)
+		if _, err := bm.Reserve("s1", 8<<20); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bm.Reserve("s2", 8<<20); err != nil {
+			t.Fatalf("Reserve(s2): %v", err)
+		}
+		if !called {
+			t.Fatal("expected isProtected callback to run")
+		}
+	})
 }

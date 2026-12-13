@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -581,13 +582,98 @@ func TestWorkspaceDefault256MiBAndScrollback16MiBHonored(t *testing.T) {
 		t.Fatalf("OpenTab(16 MiB): %v", err)
 	}
 	sess := ws.SessionForPane(tab.ActivePaneID)
-	if sess == nil || sess.Spec().Budget.PerTerminalScrollbackBytes != 16<<20 {
+	if sess == nil {
+		t.Fatal("expected active session for 16 MiB scrollback tab")
+	}
+	if sess.Spec().Budget.PerTerminalScrollbackBytes != 16<<20 {
 		t.Fatalf("16 MiB scrollback setting was clamped: spec=%+v", sess.Spec().Budget)
+	}
+	ws.SetDefaultScrollbackBytes(16 << 20)
+	restored, err := ws.RestoreTabs([]config.TabLayout{{Title: "Restored"}})
+	if err != nil || len(restored) != 1 {
+		t.Fatalf("RestoreTabs: (%v, %v)", restored, err)
+	}
+	if err := ws.SelectTab(restored[0].ID); err != nil {
+		t.Fatalf("SelectTab(restored): %v", err)
+	}
+	rs := ws.SessionForPane(restored[0].ActivePaneID)
+	if rs == nil || rs.Spec().Budget.PerTerminalScrollbackBytes != 16<<20 {
+		t.Fatalf("restored tab scrollback = %v, want 16 MiB", rs)
 	}
 	if err := ws.Close(); err != nil {
 		t.Fatalf("ws.Close: %v", err)
 	}
 	if after := mygoterm.NativeHandleStats(); after != base {
 		t.Fatalf("native handle leak: before=%+v after=%+v", base, after)
+	}
+}
+
+func TestWorkspaceEvictionLowersAndRestoresScrollbackLimit(t *testing.T) {
+	if err := mygoterm.Load(); err != nil {
+		t.Skipf("libghostty-vt unavailable: %v", err)
+	}
+	var ws *Workspace
+	bm := session.NewBudgetManager(
+		terminal.BudgetConfig{
+			PerTerminalScrollbackBytes: 8 << 20,
+			GlobalScrollbackBytes:      16 << 20,
+		},
+		session.WithMaxPerTerminalScrollback(16<<20),
+		session.WithOverflowPolicy(session.OverflowEvictLRU),
+		session.WithEvictionProtection(func(sid string) bool {
+			return ws != nil && ws.mgr != nil && ws.mgr.IsSessionVisible(sid)
+		}),
+		session.WithEvictionHandler(func(sid string, _ int) {
+			if ws != nil {
+				ws.onScrollbackEvicted(sid)
+			}
+		}),
+	)
+	ws = New(Config{
+		Budget:      bm,
+		ConnFactory: pipeConnFactory,
+	})
+	defer func() { _ = ws.Close() }()
+
+	t1, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t3, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1 := ws.SessionForPane(t1.ActivePaneID)
+	s2 := ws.SessionForPane(t2.ActivePaneID)
+	s3 := ws.SessionForPane(t3.ActivePaneID)
+	if s1.Diagnostics().ScrollbackLimit != 0 {
+		t.Fatalf("evicted t1 ScrollbackLimit = %d, want 0", s1.Diagnostics().ScrollbackLimit)
+	}
+	if s2.Diagnostics().ScrollbackLimit != 8<<20 || s3.Diagnostics().ScrollbackLimit != 8<<20 {
+		t.Fatalf("live limits t2=%d t3=%d, want 8 MiB", s2.Diagnostics().ScrollbackLimit, s3.Diagnostics().ScrollbackLimit)
+	}
+	if err := ws.SelectTab(t1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s1.Diagnostics().ScrollbackLimit != 8<<20 {
+		t.Fatalf("re-focused t1 ScrollbackLimit = %d, want 8 MiB", s1.Diagnostics().ScrollbackLimit)
+	}
+	if bm.Snapshot().ReservedScrollback > 16<<20 {
+		t.Fatalf("global scrollback exceeded cap: %+v", bm.Snapshot())
+	}
+}
+
+func TestMergeTerminalEnvStripsInternalEnvKeys(t *testing.T) {
+	const key = "NEOWARP_TEST_INTERNAL_ONLY"
+	t.Setenv(key, "1")
+	MarkInternalEnv(key)
+	for _, kv := range mergeTerminalEnv(nil) {
+		if strings.HasPrefix(kv, key+"=") {
+			t.Fatalf("internal env key %q leaked into child terminal env", key)
+		}
 	}
 }

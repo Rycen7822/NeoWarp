@@ -2134,12 +2134,16 @@ func (r *Renderer) TrimIdleImages() {
 // SetOccluded reclaims temporary GPU textures and hints DXGI (IDXGIDevice3::Trim)
 // to release driver-internal memory while the window is hidden or minimized.
 func (r *Renderer) SetOccluded(occluded bool) {
-	if !occluded || r.device == 0 {
+	if !occluded || r.device == 0 || r.aside != "" {
 		return
 	}
 	r.TrimIdleImages()
 	for i := range r.blurTmp {
-		freeTexture(&r.blurTmp[i])
+		t := &r.blurTmp[i]
+		free(&t.rtv)
+		free(&t.srv)
+		free(&t.tex)
+		*t = texture{}
 	}
 	if r.ctx != 0 {
 		ctxCall(r.ctx, ctxClearState)

@@ -420,6 +420,9 @@ func (sh *Shell) setScrollbackMiB(mib int) {
 	sh.mutateSettings(func(s *config.Settings) {
 		s.ScrollbackMiB = mib
 	})
+	if sh.workspace != nil {
+		sh.workspace.SetDefaultScrollbackBytes(mib << 20)
+	}
 }
 
 func (sh *Shell) setStartupShell(shellName string) {
@@ -698,22 +701,23 @@ func (sh *Shell) setGraphicsBackend(backend config.GraphicsBackend) {
 	if !backend.Valid() {
 		backend = config.GraphicsBackendAuto
 	}
+	sh.settingsGraphicsChanged.Set(true)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.GraphicsBackend = backend
 	})
-	sh.settingsGraphicsChanged.Set(true)
 }
 
 func (sh *Shell) togglePreferLowPowerGPU() {
+	sh.settingsGraphicsChanged.Set(true)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.PreferLowPowerGPU = config.BoolPtr(!s.PreferLowPowerGPUEnabled())
 	})
-	sh.settingsGraphicsChanged.Set(true)
 }
 
 func applyGraphicsBackendRuntime(st config.Settings) {
 	backend := st.EffectiveGraphicsBackend()
 	if _, set := os.LookupEnv("MYGO_GPU"); !set && backend == config.GraphicsBackendCPU {
+		workspace.MarkInternalEnv("MYGO_GPU")
 		_ = os.Setenv("MYGO_GPU", "0")
 	}
 	if runtime.GOOS != "windows" {
@@ -722,16 +726,20 @@ func applyGraphicsBackendRuntime(st config.Settings) {
 	if _, set := os.LookupEnv("MYGO_D3D11_MODE"); set {
 		return
 	}
+	setD3D11Mode := func(val string) {
+		workspace.MarkInternalEnv("MYGO_D3D11_MODE")
+		_ = os.Setenv("MYGO_D3D11_MODE", val)
+	}
 	switch backend {
 	case config.GraphicsBackendD3D11WARP:
-		_ = os.Setenv("MYGO_D3D11_MODE", "warp")
+		setD3D11Mode("warp")
 	case config.GraphicsBackendD3D11LowPower:
-		_ = os.Setenv("MYGO_D3D11_MODE", "low_power")
+		setD3D11Mode("low_power")
 	case config.GraphicsBackendD3D11:
-		_ = os.Setenv("MYGO_D3D11_MODE", "hardware")
+		setD3D11Mode("hardware")
 	case config.GraphicsBackendAuto:
 		if st.PreferLowPowerGPUEnabled() {
-			_ = os.Setenv("MYGO_D3D11_MODE", "low_power")
+			setD3D11Mode("low_power")
 		}
 	}
 }

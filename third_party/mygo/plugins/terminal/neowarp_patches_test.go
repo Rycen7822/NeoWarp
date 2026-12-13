@@ -1027,12 +1027,124 @@ func TestASCIIFastPathMatchesShapedAndTogglesLigatures(t *testing.T) {
 		}
 	}
 
+	if v.font.features == "" || !strings.Contains(v.font.features, "calt=0") || !strings.Contains(v.font.features, "liga=0") {
+		t.Fatalf("expected calt=0,liga=0 in fontKey when NoLigatures=true, got %q", v.font.features)
+	}
+
 	term.SetNoLigatures(false)
 	tt.Frame()
 	if v.noLigatures {
 		t.Fatalf("expected v.noLigatures=false after SetNoLigatures(false)")
 	}
+	if strings.Contains(v.font.features, "calt=0") || strings.Contains(v.font.features, "liga=0") {
+		t.Fatalf("expected ligature disables cleared when NoLigatures=false, got %q", v.font.features)
+	}
 	if len(fastGlyphs) == 0 {
 		t.Fatalf("expected non-empty fastGlyphs")
+	}
+}
+
+func TestPasteContextCancelClosesBracketedPasteAndCloseClearsAltScreen(t *testing.T) {
+	if err := Load(); err != nil {
+		t.Skip(err)
+	}
+	tp := newThrottledPipe(32, 8*time.Millisecond)
+	term, err := New(Options{Conn: tp, InputQueueLimit: 128})
+	if err != nil {
+		t.Fatal(err)
+	}
+	term.write([]byte("\x1b[?2004h\x1b[?1049h"))
+	if !term.AltScreen() {
+		t.Fatalf("expected AltScreen=true")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	payload := strings.Repeat("abcdefgh", 128)
+	err = term.PasteContext(ctx, payload)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("PasteContext err = %v, want context.Canceled", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		tp.mu.Lock()
+		got := append([]byte(nil), tp.buf.Bytes()...)
+		tp.mu.Unlock()
+		if bytes.Contains(got, []byte("\x1b[201~")) {
+			found = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !found {
+		t.Fatal("missing closing bracketed paste trailer after cancel")
+	}
+
+	tp2 := newThrottledPipe(16, 8*time.Millisecond)
+	term2, err := New(Options{Conn: tp2, InputQueueLimit: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term2.Close()
+	term2.write([]byte("\x1b[?2004h"))
+	if err := term2.PasteContext(context.Background(), strings.Repeat("Z", 512)); err != nil {
+		t.Fatalf("PasteContext small bracketed: %v", err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	term2.CancelInput()
+	term2.CancelInput()
+	deadline2 := time.Now().Add(2 * time.Second)
+	found2 := false
+	for time.Now().Before(deadline2) {
+		tp2.mu.Lock()
+		got := append([]byte(nil), tp2.buf.Bytes()...)
+		tp2.mu.Unlock()
+		if bytes.Contains(got, []byte("\x1b[201~")) {
+			found2 = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !found2 {
+		t.Fatal("missing closing bracketed paste trailer after repeated CancelInput on fresh terminal")
+	}
+
+	_ = term.Close()
+	term.write([]byte("\x1b[?1049h"))
+	if term.AltScreen() {
+		t.Fatalf("AltScreen() = true after Close()+write()")
+	}
+}
+
+func TestInputQueueConcurrentStreamsAndNilContextNoDeadlock(t *testing.T) {
+	if err := Load(); err != nil {
+		t.Skip(err)
+	}
+	tp := newThrottledPipe(32, 2*time.Millisecond)
+	term, err := New(Options{Conn: tp, InputQueueLimit: 128})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	if err := term.PasteContext(nil, "ok"); err != nil {
+		t.Fatalf("PasteContext(nil): %v", err)
+	}
+	done := make(chan error, 2)
+	pA := bytes.Repeat([]byte("A"), 384)
+	pB := bytes.Repeat([]byte("B"), 384)
+	go func() { done <- term.SendContext(context.Background(), pA) }()
+	go func() { done <- term.SendContext(context.Background(), pB) }()
+	for range 2 {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("concurrent SendContext: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("deadlock in concurrent SendContext")
+		}
 	}
 }

@@ -95,7 +95,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 	t := v.t
 	t.mu.Lock()
 	f := t.font()
-	fk := f.key(scale)
+	fk := f.keyFor(scale, t.opts.NoLigatures)
 	t.mu.Unlock()
 	if fk != v.font {
 		v.font, v.scale = fk, scale
@@ -181,14 +181,6 @@ func (v *view) asciiTable(variant int) *asciiCache {
 	}
 	tab.ready = true
 	return tab
-}
-
-func isLigatureSymbol(r rune) bool {
-	switch r {
-	case '!', '#', '$', '%', '&', '*', '+', '-', '.', '/', ':', '<', '=', '>', '?', '@', '\\', '^', '|', '~', '_':
-		return true
-	}
-	return false
 }
 
 // updateRows makes the rows of the frame from the render state. A row the
@@ -666,18 +658,12 @@ func (v *view) tryShapeASCII(
 	fg style.Color,
 	variant int,
 ) bool {
-	prevSym := false
-	checkLig := !v.noLigatures
+	if !v.noLigatures {
+		return false
+	}
 	for i, r := range text {
 		if r < 0x20 || r > 0x7E || widths[i] != 1 {
 			return false
-		}
-		if checkLig {
-			sym := isLigatureSymbol(r)
-			if sym && prevSym {
-				return false
-			}
-			prevSym = sym
 		}
 	}
 	tab := v.asciiTable(variant)

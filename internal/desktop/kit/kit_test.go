@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -566,6 +567,29 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Shell 1 Updated") {
 		t.Fatalf("updated tab title not reflected in place, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Shell 1 Updated"); !ok {
+		t.Fatalf("updated tab accessibility label not reflected")
+	}
+	if _, ok := tt.Find("Close Shell 1 Updated"); !ok {
+		t.Fatalf("updated close button accessibility label not reflected")
+	}
+
+	many := make([]TabItem, 12)
+	for i := range many {
+		many[i] = TabItem{ID: fmt.Sprintf("m%d", i), Title: fmt.Sprintf("Tab %d", i), Closable: true}
+	}
+	tabs.Set(many)
+	tt.Frame()
+	tt.Frame()
+	if r, ok := tt.Find("Tab 0"); !ok || r.W > 85 {
+		t.Fatalf("overflow tab width = %v (ok=%v), want <= 85", r.W, ok)
+	}
+	tabs.Set(many[:2])
+	tt.Frame()
+	tt.Frame()
+	if r, ok := tt.Find("Tab 0"); !ok || r.X < 0 || r.W < 150 {
+		t.Fatalf("restored tab bounds = %+v (ok=%v), want visible full width", r, ok)
 	}
 
 	assertReactiveClean(t, tt)

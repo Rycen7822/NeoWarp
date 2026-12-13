@@ -213,13 +213,56 @@ func resolveShellCommand(cmd []string) (string, []string, error) {
 	return shell, []string{"-" + filepath.Base(shell)}, nil
 }
 
+var (
+	internalEnvMu   sync.RWMutex
+	internalEnvKeys = map[string]struct{}{}
+)
+
+// MarkInternalEnv records an environment key injected by NeoWarp for its own
+// process runtime so child PTY shells do not inherit or leak it.
+func MarkInternalEnv(key string) {
+	if key == "" {
+		return
+	}
+	internalEnvMu.Lock()
+	internalEnvKeys[key] = struct{}{}
+	internalEnvMu.Unlock()
+}
+
+func isInternalEnv(kv string) bool {
+	k, _, _ := strings.Cut(kv, "=")
+	internalEnvMu.RLock()
+	defer internalEnvMu.RUnlock()
+	if _, ok := internalEnvKeys[k]; ok {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		for ik := range internalEnvKeys {
+			if strings.EqualFold(k, ik) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func mergeTerminalEnv(extra []string) []string {
-	env := os.Environ()
+	raw := os.Environ()
+	env := make([]string, 0, len(raw)+len(extra)+3)
+	for _, kv := range raw {
+		if isInternalEnv(kv) {
+			continue
+		}
+		env = append(env, kv)
+	}
 	set := func(kv string) {
-		k, _, _ := strings.Cut(kv, "=")
-		prefix := k + "="
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			return
+		}
 		for i, cur := range env {
-			if strings.HasPrefix(cur, prefix) {
+			curKey, _, _ := strings.Cut(cur, "=")
+			if curKey == k || (runtime.GOOS == "windows" && strings.EqualFold(curKey, k)) {
 				env[i] = kv
 				return
 			}

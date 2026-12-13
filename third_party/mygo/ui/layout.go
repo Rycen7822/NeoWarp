@@ -139,7 +139,7 @@ func (e *engine) nextKid(c, p nodeID) nodeID { return e.flowFrom(e.after(c, p), 
 // firstKidCommit and nextKidCommit walk id's children in the flow while
 // committing a layout, clearing layout dirty bits on any groups traversed
 // so single-dirty-child tracking starts clean on subsequent frames.
-func (e *engine) firstKidCommit(p nodeID) nodeID { return e.flowFrom(e.n(p).first, p, true) }
+func (e *engine) firstKidCommit(p nodeID) nodeID   { return e.flowFrom(e.n(p).first, p, true) }
 func (e *engine) nextKidCommit(c, p nodeID) nodeID { return e.flowFrom(e.after(c, p), p, true) }
 
 func (e *engine) flowFrom(c, p nodeID, commit bool) nodeID {
@@ -374,12 +374,14 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 		m := e.meta(id)
 		if x := e.ext[id]; x == nil || x.widget == nil {
 			if m.flags&(lmGrid|lmScrollX|lmScrollY) == 0 {
+				e.clearNonScroll(id)
 				n.flags &^= flagOverflows
 				return
 			}
 		}
 	} else {
 		if c := n.first; e.nodes[c].next == 0 && e.nodes[c].kind == kindText && e.tryArrangeSingleText(id, w, h) {
+			e.clearNonScroll(id)
 			e.noteOverflow(id)
 			return
 		}
@@ -438,6 +440,7 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 				}
 			}
 			e.oofBuf = e.oofBuf[:oofStart]
+			e.clearNonScroll(id)
 			e.arranging = outer
 			n = &e.nodes[id]
 			if ov {
@@ -469,8 +472,12 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 			vc = e.layClip.Intersect(vc)
 		}
 		if x != nil {
-			vc.X += x.scrollX
-			vc.Y += x.scrollY
+			if sx {
+				vc.X += x.scrollX
+			}
+			if sy {
+				vc.Y += x.scrollY
+			}
 		}
 		e.layClip, e.layClipped = vc, true
 	} else if m.flags&lmClips != 0 && e.layClipped {
@@ -544,7 +551,35 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 	if sx || sy {
 		x := e.x(id)
 		was := x.contentW
-		x.contentW, x.contentH = extentW+l+r, extentH+t+b
+		if sx {
+			x.contentW = extentW + l + r
+		} else {
+			x.contentW = 0
+		}
+		if sy {
+			x.contentH = extentH + t + b
+		} else {
+			x.contentH = 0
+		}
+		if !sx && e.touch != nil {
+			e.touch.clearOver(id, true, false)
+		}
+		if !sy && e.touch != nil {
+			e.touch.clearOver(id, false, true)
+		}
+		clearedDisabled := false
+		if !sx && (x.scrollX != 0 || x.overX != 0 || x.scrollRTL) {
+			x.overX, x.scrollRTL = 0, false
+			e.stopWheel(id)
+			e.stopScroll(id)
+			clearedDisabled = true
+		}
+		if !sy && (x.scrollY != 0 || x.overY != 0) {
+			x.overY = 0
+			e.stopWheel(id)
+			e.stopScroll(id)
+			clearedDisabled = true
+		}
 		switch {
 		case rtl && sx:
 			// Right to left, scrolling sideways starts at the right, and
@@ -560,6 +595,12 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 			x.scrollX, x.scrollRTL = 0, false
 		}
 		e.clampScroll(id)
+		if clearedDisabled {
+			e.moved++
+			e.mark(id, dirtyPaint|dirtyAccess)
+		}
+	} else {
+		e.clearNonScroll(id)
 	}
 	e.layClip, e.layClipped = prevClip, prevClipped
 	e.arranging = outer
@@ -1015,6 +1056,29 @@ func (e *engine) placeSlow(id nodeID, x, y float32) {
 	if n.laid && e.motion != nil && !e.resized {
 		// A Position transition glides it from where it showed.
 		e.motion.glide(e, id, ox-x, oy-y)
+	}
+}
+
+func (e *engine) clearNonScroll(id nodeID) {
+	x := e.ext[id]
+	if x == nil || x.virt != nil || x.scrollFollow {
+		return
+	}
+	if e.touch != nil {
+		e.touch.clearOver(id, true, true)
+	}
+	if x.scrollX == 0 && x.scrollY == 0 && x.overX == 0 && x.overY == 0 &&
+		!x.scrollRTL && x.contentW == 0 && x.contentH == 0 && x.endY == 0 {
+		return
+	}
+	moved := x.scrollX != 0 || x.scrollY != 0 || x.overX != 0 || x.overY != 0
+	x.scrollX, x.scrollY, x.overX, x.overY, x.scrollRTL = 0, 0, 0, 0, false
+	x.contentW, x.contentH, x.endY = 0, 0, 0
+	e.stopWheel(id)
+	e.stopScroll(id)
+	if moved {
+		e.moved++
+		e.mark(id, dirtyPaint|dirtyAccess)
 	}
 }
 

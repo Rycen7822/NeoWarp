@@ -50,9 +50,9 @@ var settingsNavItems = []settingsNavEntry{
 		keywords: "language theme dark light campbell custom yaml json sync os window opacity backdrop zoom " +
 			"custom size columns rows input warp shell ps1 prompt top bottom pane dim inactive hover focus " +
 			"font interface monospace hack cascadia consolas weight size line height contrast cursor bar block " +
-			"underline blink tab indicator close button left right placement padding " +
+			"underline blink ligature ligatures tab indicator close button left right placement padding " +
 			"语言 主题 自定义 跟随系统 窗口 透明度 材质 缩放 尺寸 行列 输入 顶部 底部 窗格 变暗 悬停 聚焦 " +
-			"字体 字重 字号 行高 对比度 光标 闪烁 标签 关闭 边距",
+			"字体 字重 字号 行高 对比度 光标 闪烁 连字 标签 关闭 边距",
 	},
 	{
 		id:         sectionCode,
@@ -1253,7 +1253,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 	renderSettingsRow(
 		tokens,
 		sh.st("Scrollback budget per terminal", "单终端回滚缓冲上限"),
-		sh.st("Bounded within 64 MiB global cap; applies to newly created panes.", "受 64 MiB 全局预算约束，应用于新建终端窗格。"),
+		sh.st("Bounded within 256 MiB global LRU cap; applies to new and restored panes.", "受 256 MiB 全局 LRU 预算约束，应用于新建及恢复的终端窗格。"),
 		func() {
 			renderSettingsSelect(
 				tokens,
@@ -1460,6 +1460,11 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 		{value: string(config.GraphicsBackendAuto), label: sh.st("Default (Auto)", "默认（自动）")},
 		{value: string(config.GraphicsBackendCPU), label: sh.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
 	}
+	backendDesc := sh.st(
+		"Choose automatic native GPU acceleration or CPU software rendering (0 GPU VRAM).",
+		"选择系统原生 GPU 加速，或切换为纯 CPU 软渲染（0 显存占用）。",
+	)
+	currentBackend := st.EffectiveGraphicsBackend()
 	if runtime.GOOS == "windows" {
 		backendOpts = []settingsSelectOption{
 			{value: string(config.GraphicsBackendAuto), label: sh.st("Direct3D 11 (Auto)", "Direct3D 11（自动）")},
@@ -1468,20 +1473,23 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			{value: string(config.GraphicsBackendD3D11WARP), label: sh.st("Direct3D 11 (WARP Software)", "Direct3D 11（WARP 软光栅）")},
 			{value: string(config.GraphicsBackendCPU), label: sh.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
 		}
+		backendDesc = sh.st(
+			"Windows uses pure Direct3D 11 natively; choose WARP or CPU software to eliminate GPU driver memory.",
+			"Windows 默认采用纯 Direct3D 11；选择 WARP 或纯 CPU 可免加载显卡驱动以大幅降低内存与 0 显存占用。",
+		)
+	} else if currentBackend != config.GraphicsBackendCPU {
+		currentBackend = config.GraphicsBackendAuto
 	}
 	renderSettingsRow(
 		tokens,
 		sh.st("Graphics backend", "图形后端"),
-		sh.st(
-			"Windows uses pure Direct3D 11 natively; choose WARP or CPU software to eliminate GPU driver memory.",
-			"Windows 默认采用纯 Direct3D 11；选择 WARP 或纯 CPU 可免加载显卡驱动以大幅降低内存与 0 显存占用。",
-		),
+		backendDesc,
 		func() {
 			renderSettingsSelect(
 				tokens,
 				"Graphics backend selector",
 				300,
-				string(st.EffectiveGraphicsBackend()),
+				string(currentBackend),
 				backendOpts,
 				func(v string) { sh.setGraphicsBackend(config.GraphicsBackend(v)) },
 			)

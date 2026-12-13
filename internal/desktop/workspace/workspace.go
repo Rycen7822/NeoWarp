@@ -107,7 +107,7 @@ func normalizeTerminalPrefs(p TerminalPrefs) TerminalPrefs {
 type Config struct {
 	// Theme supplies semantic palette and layout ruler tokens (defaults to Campbell).
 	Theme theme.Theme
-	// Budget overrides the global scrollback budget manager (defaults to 4 MiB / 64 MiB).
+	// Budget overrides the global scrollback budget manager (defaults to 4 MiB / 256 MiB LRU).
 	Budget *session.BudgetManager
 	// MaxUndo overrides the undo-close stack depth (defaults to 20).
 	MaxUndo int
@@ -201,6 +201,7 @@ type Workspace struct {
 	overlayBurst   atomic.Int32
 	overlayTimerMu sync.Mutex
 	overlayTimer   *time.Timer
+	startTime      time.Time
 	closed         atomic.Bool
 
 	createdCount atomic.Int64
@@ -242,6 +243,7 @@ func New(cfg Config) *Workspace {
 		inputMode:     ui.NewSignal(mode),
 		treeRev:       ui.NewSignal[uint64](0),
 		overlayRev:    ui.NewSignal[uint64](0),
+		startTime:     time.Now(),
 	}
 
 	bm := cfg.Budget
@@ -278,8 +280,21 @@ func (w *Workspace) onScrollbackEvicted(sessionID string) {
 	if !ok {
 		return
 	}
-	if ts, ok := h.(*TerminalSession); ok && ts != nil && ts.Terminal() != nil {
-		ts.Terminal().ClearScrollback()
+	if ts, ok := h.(*TerminalSession); ok && ts != nil {
+		ts.SyncScrollback(func() int {
+			if w.budget == nil {
+				return 0
+			}
+			return w.budget.ReservedFor(sessionID)
+		})
+	}
+}
+
+// SetDefaultScrollbackBytes updates the default per-terminal scrollback budget
+// for newly created and lazily materialized restored sessions.
+func (w *Workspace) SetDefaultScrollbackBytes(bytes int) {
+	if w.budget != nil {
+		w.budget.SetDefaultPerTerminalScrollback(bytes)
 	}
 }
 
@@ -887,17 +902,18 @@ func (w *Workspace) bumpOverlayAsync() {
 	if w.closed.Load() {
 		return
 	}
+	w.overlayDirty.Store(true)
 	b := w.uiCtx.Load()
 	if b == nil || b.ctx == nil {
 		return
 	}
-	w.overlayDirty.Store(true)
 	if !w.overlayPosted.CompareAndSwap(false, true) {
 		return
 	}
-	now := time.Now().UnixNano()
+	now := w.monotonicNowNano()
 	last := w.overlayLastRun.Load()
-	if last == 0 || time.Duration(now-last) >= overlayCoalesceInterval {
+	elapsed := time.Duration(now - last)
+	if last == 0 || elapsed >= overlayCoalesceInterval {
 		w.overlayBurst.Store(0)
 		b.ctx.Post(w.flushOverlayUI)
 		return
@@ -906,12 +922,23 @@ func (w *Workspace) bumpOverlayAsync() {
 		b.ctx.Post(w.flushOverlayUI)
 		return
 	}
-	w.scheduleOverlayFlush(overlayCoalesceInterval - time.Duration(now-last))
+	w.scheduleOverlayFlush(overlayCoalesceInterval - elapsed)
+}
+
+func (w *Workspace) monotonicNowNano() int64 {
+	d := time.Since(w.startTime).Nanoseconds()
+	if d < 0 {
+		d = 0
+	}
+	return d + 1
 }
 
 func (w *Workspace) scheduleOverlayFlush(delay time.Duration) {
 	if delay < time.Millisecond {
 		delay = time.Millisecond
+	}
+	if delay > overlayCoalesceInterval {
+		delay = overlayCoalesceInterval
 	}
 	w.overlayTimerMu.Lock()
 	if w.closed.Load() {
@@ -932,6 +959,11 @@ func (w *Workspace) scheduleOverlayFlush(delay time.Duration) {
 			return
 		}
 		w.overlayPosted.Store(false)
+		if !w.closed.Load() && w.overlayDirty.Load() {
+			if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
+				w.bumpOverlayAsync()
+			}
+		}
 	})
 	w.overlayTimerMu.Unlock()
 }
@@ -947,12 +979,11 @@ func (w *Workspace) flushOverlayUI() {
 	if w.cfg.OnMetadataChange != nil {
 		w.cfg.OnMetadataChange()
 	}
-	w.overlayLastRun.Store(time.Now().UnixNano())
-	if w.overlayDirty.Load() && !w.closed.Load() {
-		w.scheduleOverlayFlush(overlayCoalesceInterval)
-		return
-	}
+	w.overlayLastRun.Store(w.monotonicNowNano())
 	w.overlayPosted.Store(false)
+	if w.overlayDirty.Load() && !w.closed.Load() && w.overlayPosted.CompareAndSwap(false, true) {
+		w.scheduleOverlayFlush(overlayCoalesceInterval)
+	}
 }
 
 func (w *Workspace) postUI(fn func()) {

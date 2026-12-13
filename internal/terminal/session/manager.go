@@ -401,6 +401,7 @@ func (m *TabManager) OpenTabWithTitle(
 	hideHandles(toHide)
 	handle.SetVisible(true)
 	handle.SetFocused(true)
+	m.syncHandleScrollback(grantedSpec.SessionID, handle)
 	m.notify(ChangeStructure)
 	return snap, nil
 }
@@ -432,16 +433,25 @@ func (m *TabManager) RestoreTabs(layouts []config.TabLayout) ([]terminal.TabStat
 	if len(layouts) == 0 {
 		return nil, nil
 	}
-	out := make([]terminal.TabState, 0, len(layouts))
-	m.mu.Lock()
+	prepared := make([]*tabRecord, 0, len(layouts))
 	for _, layout := range layouts {
-		spec := m.normalizeSpec(SpecFromTabLayout(layout))
+		raw := SpecFromTabLayout(layout)
+		explicitScrollback := raw.Budget.PerTerminalScrollbackBytes
+		spec := m.normalizeSpec(raw)
+		if explicitScrollback <= 0 {
+			spec.Budget.PerTerminalScrollbackBytes = 0
+		}
 		tabID := m.nextID("tab")
 		paneID := m.nextID("pane")
 		tab := newTabRecord(tabID, paneID, spec, layout.Title, nil)
 		tab.visible = false
+		prepared = append(prepared, tab)
+	}
+	out := make([]terminal.TabState, 0, len(prepared))
+	m.mu.Lock()
+	for _, tab := range prepared {
 		m.tabs = append(m.tabs, tab)
-		m.tabIndex[tabID] = tab
+		m.tabIndex[tab.id] = tab
 		m.indexTabLocked(tab)
 		out = append(out, snapshotTabLocked(tab))
 	}
@@ -539,6 +549,7 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		handles := collectPaneHandlesLocked(target)
 		m.mu.Unlock()
 		showHandles(handles, activePaneID)
+		m.touchHandles(handles, activePaneID)
 		return nil
 	}
 	m.mu.Unlock()
@@ -616,7 +627,7 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 	}
 	hideHandles(toHide)
 	showHandles(toShow, activePaneID)
-	m.touchHandles(toShow)
+	m.touchHandles(toShow, activePaneID)
 	m.notify(ChangeStructure)
 	return nil
 }
@@ -806,6 +817,7 @@ func (m *TabManager) SplitPane(
 	if handle != nil {
 		handle.SetVisible(tabVisible)
 		handle.SetFocused(tabVisible)
+		m.syncHandleScrollback(grantedSpec.SessionID, handle)
 	}
 	m.notify(ChangeStructure)
 	return snap, nil
@@ -833,6 +845,7 @@ func (m *TabManager) FocusPane(paneID string) error {
 	}
 
 	var prevHandle, nextHandle terminal.SessionHandle
+	var nextPair paneHandlePair
 	m.mu.Lock()
 	tab = m.tabIndex[tabID]
 	if tab == nil {
@@ -843,10 +856,17 @@ func (m *TabManager) FocusPane(paneID string) error {
 	if oldPaneID == paneID {
 		if p := tab.panes[paneID]; p != nil && p.handle != nil {
 			nextHandle = p.handle
+			nextPair = paneHandlePair{
+				paneID:          p.id,
+				sessionID:       p.sessionID,
+				scrollbackBytes: p.spec.Budget.PerTerminalScrollbackBytes,
+				handle:          p.handle,
+			}
 		}
 		m.mu.Unlock()
 		if nextHandle != nil {
 			nextHandle.SetFocused(true)
+			m.touchHandles([]paneHandlePair{nextPair}, paneID)
 		}
 		return nil
 	}
@@ -859,6 +879,14 @@ func (m *TabManager) FocusPane(paneID string) error {
 	}
 	if cur := tab.panes[paneID]; cur != nil {
 		nextHandle = cur.handle
+		if cur.handle != nil {
+			nextPair = paneHandlePair{
+				paneID:          cur.id,
+				sessionID:       cur.sessionID,
+				scrollbackBytes: cur.spec.Budget.PerTerminalScrollbackBytes,
+				handle:          cur.handle,
+			}
+		}
 	}
 	m.mu.Unlock()
 
@@ -867,6 +895,7 @@ func (m *TabManager) FocusPane(paneID string) error {
 	}
 	if nextHandle != nil {
 		nextHandle.SetFocused(true)
+		m.touchHandles([]paneHandlePair{nextPair}, paneID)
 	}
 	m.notify(ChangeFocus)
 	return nil
@@ -941,10 +970,14 @@ func (m *TabManager) ClosePane(paneID string) error {
 	delete(m.sessionIndex, closedSessionID)
 
 	var newActiveHandle terminal.SessionHandle
+	var activePaneID string
+	var visibleHandles []paneHandlePair
 	if tab.visible {
-		if cur := tab.panes[tab.tree.ActivePaneID()]; cur != nil {
+		activePaneID = tab.tree.ActivePaneID()
+		if cur := tab.panes[activePaneID]; cur != nil {
 			newActiveHandle = cur.handle
 		}
+		visibleHandles = collectPaneHandlesLocked(tab)
 	}
 	m.mu.Unlock()
 
@@ -957,6 +990,9 @@ func (m *TabManager) ClosePane(paneID string) error {
 	}
 	if newActiveHandle != nil {
 		newActiveHandle.SetFocused(true)
+	}
+	if len(visibleHandles) > 0 {
+		m.touchHandles(visibleHandles, activePaneID)
 	}
 	m.notify(ChangeStructure)
 	return closeErr
@@ -1516,13 +1552,117 @@ func (m *TabManager) unindexTabLocked(tab *tabRecord) {
 	}
 }
 
-func (m *TabManager) touchHandles(handles []paneHandlePair) {
-	toucher, ok := m.budget.(interface{ Touch(string) })
+type scrollbackLimiter interface {
+	SetScrollbackLimit(bytes int)
+}
+
+type scrollbackSyncer interface {
+	SyncScrollback(resolve func() int)
+}
+
+func (m *TabManager) syncHandleScrollback(sessionID string, handle terminal.SessionHandle) {
+	if m.budget == nil || sessionID == "" || handle == nil {
+		return
+	}
+	bm, ok := m.budget.(*BudgetManager)
 	if !ok {
 		return
 	}
-	for _, ph := range handles {
-		toucher.Touch(ph.sessionID)
+	if syncer, ok := handle.(scrollbackSyncer); ok {
+		syncer.SyncScrollback(func() int {
+			return bm.ReservedFor(sessionID)
+		})
+		return
+	}
+	if lim, ok := handle.(scrollbackLimiter); ok {
+		lim.SetScrollbackLimit(bm.ReservedFor(sessionID))
+	}
+}
+
+func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string) {
+	if m.budget == nil || len(handles) == 0 {
+		return
+	}
+	bm, isBM := m.budget.(*BudgetManager)
+	toucher, canTouch := m.budget.(interface{ Touch(string) })
+	if !isBM {
+		if canTouch {
+			for _, ph := range handles {
+				toucher.Touch(ph.sessionID)
+			}
+		}
+		return
+	}
+	syncHandle := func(ph paneHandlePair, granted int) {
+		if syncer, ok := ph.handle.(scrollbackSyncer); ok {
+			syncer.SyncScrollback(func() int {
+				return bm.ReservedFor(ph.sessionID)
+			})
+			return
+		}
+		if lim, ok := ph.handle.(scrollbackLimiter); ok {
+			lim.SetScrollbackLimit(granted)
+		}
+	}
+	sumTabReserved := func() int64 {
+		var total int64
+		for _, ph := range handles {
+			if ph.sessionID != "" {
+				total += int64(bm.ReservedFor(ph.sessionID))
+			}
+		}
+		return total
+	}
+
+	cfg := bm.Config()
+	globalLimit := cfg.GlobalScrollbackBytes
+	var activePair *paneHandlePair
+	var reserved []paneHandlePair
+	var evicted []paneHandlePair
+	for i := range handles {
+		ph := handles[i]
+		if ph.sessionID == "" {
+			continue
+		}
+		cur := bm.ReservedFor(ph.sessionID)
+		if ph.paneID == activePaneID && activePair == nil {
+			cp := ph
+			activePair = &cp
+			continue
+		}
+		if cur > 0 {
+			reserved = append(reserved, ph)
+		} else {
+			evicted = append(evicted, ph)
+		}
+	}
+
+	for _, ph := range reserved {
+		bm.Touch(ph.sessionID)
+	}
+	if activePair != nil {
+		if bm.ReservedFor(activePair.sessionID) > 0 {
+			bm.Touch(activePair.sessionID)
+		} else if granted, err := bm.Reserve(activePair.sessionID, activePair.scrollbackBytes); err == nil {
+			syncHandle(*activePair, granted)
+		} else {
+			syncHandle(*activePair, 0)
+		}
+	}
+	for _, ph := range evicted {
+		want := ph.scrollbackBytes
+		if want <= 0 {
+			want = cfg.PerTerminalScrollbackBytes
+		}
+		if sumTabReserved()+int64(want) > globalLimit {
+			syncHandle(ph, 0)
+			continue
+		}
+		if granted, err := bm.Reserve(ph.sessionID, ph.scrollbackBytes); err == nil {
+			syncHandle(ph, granted)
+		} else {
+			syncHandle(ph, 0)
+		}
 	}
 }
 
@@ -1559,9 +1699,10 @@ func (m *TabManager) isTabDormantLocked(tab *tabRecord) bool {
 }
 
 type paneHandlePair struct {
-	paneID    string
-	sessionID string
-	handle    terminal.SessionHandle
+	paneID          string
+	sessionID       string
+	scrollbackBytes int
+	handle          terminal.SessionHandle
 }
 
 func collectHandlesLocked(tab *tabRecord) []terminal.SessionHandle {
@@ -1579,9 +1720,10 @@ func collectPaneHandlesLocked(tab *tabRecord) []paneHandlePair {
 	for _, leaf := range tab.tree.Leaves() {
 		if p := tab.panes[leaf.ID]; p != nil && p.handle != nil {
 			out = append(out, paneHandlePair{
-				paneID:    p.id,
-				sessionID: p.sessionID,
-				handle:    p.handle,
+				paneID:          p.id,
+				sessionID:       p.sessionID,
+				scrollbackBytes: p.spec.Budget.PerTerminalScrollbackBytes,
+				handle:          p.handle,
 			})
 		}
 	}

@@ -479,6 +479,9 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.ClipboardPolicy != "" && !s.ClipboardPolicy.Valid() {
 		s.ClipboardPolicy = ClipboardWriteOnly
 	}
+	if s.GraphicsBackend != "" && !s.GraphicsBackend.Valid() {
+		s.GraphicsBackend = GraphicsBackendAuto
+	}
 	if s.MinimumContrast < 0 || s.MinimumContrast > 21 {
 		s.MinimumContrast = 0
 	}

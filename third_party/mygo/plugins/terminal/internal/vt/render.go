@@ -110,8 +110,7 @@ func (r *RenderState) Update(t *Terminal) error {
 func (r *RenderState) Clean() { call(fnRenderStateClean, r.h) }
 
 func (r *RenderState) get(data int, out unsafe.Pointer) error {
-	r.args[0], r.args[1], r.args[2] = r.h, uintptr(data), uintptr(out)
-	return result(callv(fnRenderStateGet, r.args[:3]))
+	return result(call(fnRenderStateGet, r.h, uintptr(data), uintptr(out)))
 }
 
 // Dirty is how much of a frame changed.

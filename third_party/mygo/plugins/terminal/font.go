@@ -58,7 +58,14 @@ type fontKey struct {
 }
 
 func (f *Font) key(scale float32) fontKey {
+	return f.keyFor(scale, false)
+}
+
+func (f *Font) keyFor(scale float32, noLigatures bool) fontKey {
 	k := fontKey{family: f.Family, size: f.Size, weight: f.Weight, features: featureList(f.Features), cellWidth: f.CellWidth, lineHeight: f.LineHeight, thicken: f.Thicken, scale: scale}
+	if noLigatures {
+		k.features = disableLigatures(k.features)
+	}
 	if runtime.GOOS == "darwin" {
 		k.features = unkerned(k.features)
 	}
@@ -126,4 +133,21 @@ func unkerned(list string) string {
 		return "kern=0"
 	}
 	return "kern=0," + list
+}
+
+func disableLigatures(list string) string {
+	kept := []string{"calt=0", "liga=0", "clig=0"}
+	for _, f := range strings.Split(list, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		tag, _, _ := strings.Cut(f, "=")
+		switch strings.ToLower(strings.TrimSpace(tag)) {
+		case "calt", "liga", "clig":
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return strings.Join(kept, ",")
 }

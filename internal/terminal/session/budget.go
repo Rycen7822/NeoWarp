@@ -179,6 +179,23 @@ func (m *BudgetManager) EffectiveSpecBudget(spec terminal.SessionLaunchSpec) ter
 	return out
 }
 
+// SetDefaultPerTerminalScrollback updates the default per-terminal scrollback
+// budget used when Reserve receives requestedBytes <= 0 (clamped to maxPerTerm).
+func (m *BudgetManager) SetDefaultPerTerminalScrollback(bytes int) {
+	if bytes <= 0 {
+		return
+	}
+	m.mu.Lock()
+	if bytes > m.maxPerTerm {
+		bytes = m.maxPerTerm
+	}
+	if int64(bytes) > m.cfg.GlobalScrollbackBytes {
+		bytes = int(m.cfg.GlobalScrollbackBytes)
+	}
+	m.cfg.PerTerminalScrollbackBytes = bytes
+	m.mu.Unlock()
+}
+
 // Touch refreshes sessionID's LRU recency so recently viewed sessions are kept
 // ahead of idle background sessions during OverflowEvictLRU.
 func (m *BudgetManager) Touch(sessionID string) {
@@ -195,9 +212,8 @@ func (m *BudgetManager) Touch(sessionID string) {
 }
 
 // Reserve allocates scrollback budget for sessionID. When requestedBytes <= 0,
-// PerTerminalScrollbackBytes is requested. Requests larger than
-// PerTerminalScrollbackBytes are clamped to PerTerminalScrollbackBytes.
-// Re-reserving an existing sessionID updates its allocation atomically.
+// PerTerminalScrollbackBytes is requested. Requests larger than the configured
+// per-terminal maximum are clamped. Re-reserving updates atomically.
 func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, error) {
 	if sessionID == "" {
 		return 0, ErrEmptySessionID
@@ -217,60 +233,82 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 		want = m.maxPerTerm
 	}
 
-	prev, exists := m.reservations[sessionID]
-	baseUsed := m.used
-	if exists {
-		baseUsed -= int64(prev.bytes)
-	}
-	headroom := m.cfg.GlobalScrollbackBytes - baseUsed
+	var protected map[string]bool
+	checkedProt := false
+	for {
+		prev, exists := m.reservations[sessionID]
+		baseUsed := m.used
+		if exists {
+			baseUsed -= int64(prev.bytes)
+		}
+		headroom := m.cfg.GlobalScrollbackBytes - baseUsed
 
-	if int64(want) > headroom {
-		switch m.policy {
-		case OverflowClamp:
-			if headroom <= 0 {
+		if int64(want) > headroom {
+			switch m.policy {
+			case OverflowClamp:
+				if headroom <= 0 {
+					m.mu.Unlock()
+					return 0, terminal.ErrBudgetExceeded
+				}
+				want = int(headroom)
+			case OverflowEvictLRU:
+				if m.isProtected != nil && !checkedProt {
+					ids := make([]string, 0, len(m.reservations))
+					for id, r := range m.reservations {
+						if id != sessionID && r.bytes > 0 {
+							ids = append(ids, id)
+						}
+					}
+					isProt := m.isProtected
+					m.mu.Unlock()
+					protected = make(map[string]bool, len(ids))
+					for _, id := range ids {
+						protected[id] = isProt(id)
+					}
+					checkedProt = true
+					m.mu.Lock()
+					continue
+				}
+				needed := int64(want) - headroom
+				victims := m.selectEvictionVictimsLocked(sessionID, needed, protected)
+				if victims == nil {
+					m.mu.Unlock()
+					return 0, terminal.ErrBudgetExceeded
+				}
+				for _, v := range victims {
+					delete(m.reservations, v.id)
+					m.used -= int64(v.bytes)
+					evicted = append(evicted, v)
+				}
+				baseUsed = m.used
+				if exists {
+					baseUsed -= int64(prev.bytes)
+				}
+			default:
 				m.mu.Unlock()
 				return 0, terminal.ErrBudgetExceeded
 			}
-			want = int(headroom)
-		case OverflowEvictLRU:
-			needed := int64(want) - headroom
-			victims := m.selectEvictionVictimsLocked(sessionID, needed)
-			if victims == nil {
-				m.mu.Unlock()
-				return 0, terminal.ErrBudgetExceeded
-			}
-			for _, v := range victims {
-				delete(m.reservations, v.id)
-				m.used -= int64(v.bytes)
-				evicted = append(evicted, v)
-			}
-			baseUsed = m.used
-			if exists {
-				baseUsed -= int64(prev.bytes)
-			}
-		default:
-			m.mu.Unlock()
-			return 0, terminal.ErrBudgetExceeded
 		}
-	}
 
-	m.nextSeq++
-	m.reservations[sessionID] = reservation{bytes: want, seq: m.nextSeq}
-	m.used = baseUsed + int64(want)
-	onEvict := m.onEvict
-	m.mu.Unlock()
+		m.nextSeq++
+		m.reservations[sessionID] = reservation{bytes: want, seq: m.nextSeq}
+		m.used = baseUsed + int64(want)
+		onEvict := m.onEvict
+		m.mu.Unlock()
 
-	if onEvict != nil {
-		for _, v := range evicted {
-			onEvict(v.id, v.bytes)
+		if onEvict != nil {
+			for _, v := range evicted {
+				onEvict(v.id, v.bytes)
+			}
 		}
+		return want, nil
 	}
-	return want, nil
 }
 
 func (m *BudgetManager) selectEvictionVictimsLocked(
 	excludeID string,
 	needed int64,
+	protected map[string]bool,
 ) []struct {
 	id    string
 	bytes int
@@ -286,7 +324,11 @@ func (m *BudgetManager) selectEvictionVictimsLocked(
 		if id == excludeID || r.bytes <= 0 {
 			continue
 		}
-		prot := m.isProtected != nil && m.isProtected(id)
+		prot := false
+		if protected != nil {
+			p, seen := protected[id]
+			prot = !seen || p
+		}
 		cands = append(cands, candidate{id: id, bytes: r.bytes, seq: r.seq, protected: prot})
 	}
 	sort.Slice(cands, func(i, j int) bool {
@@ -318,7 +360,7 @@ func replicaKey(sessionID, replicaID string) string {
 }
 
 // ReserveReplica accounts for an additional scrollback copy held by a runner or
-// attached GUI mirror against the same global 64 MiB budget.
+// attached GUI mirror against the same global scrollback budget.
 func (m *BudgetManager) ReserveReplica(sessionID, replicaID string, requestedBytes int) (int, error) {
 	if sessionID == "" || replicaID == "" {
 		return 0, ErrEmptySessionID

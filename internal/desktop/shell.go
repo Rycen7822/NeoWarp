@@ -431,6 +431,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		NoBlink:      !settings.CursorBlinkEnabled(),
 		Prefs:        &prefs,
 	})
+	sh.workspace.SetDefaultScrollbackBytes(settings.EffectiveScrollbackMiB() << 20)
 	sh.workspace.SetNewTabAfterCurrent(settings.EffectiveNewTabPlacement() == config.NewTabAfterCurrent)
 	sh.workspace.SetUndoCloseConfig(settings.UndoCloseTabEnabled(), settings.EffectiveUndoCloseMax())
 

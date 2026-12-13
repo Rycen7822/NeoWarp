@@ -969,6 +969,9 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	if sh.Settings().EffectiveGraphicsBackend() != config.GraphicsBackendD3D11WARP {
 		t.Fatalf("GraphicsBackend = %q, want d3d11_warp", sh.Settings().EffectiveGraphicsBackend())
 	}
+	if !tt.HasText("图形后端修改将在重启 NeoWarp 后生效。") {
+		t.Fatalf("expected restart notice immediately after unbatched setGraphicsBackend")
+	}
 	t.Setenv("MYGO_GPU", "")
 	t.Setenv("MYGO_D3D11_MODE", "")
 	_ = os.Unsetenv("MYGO_GPU")

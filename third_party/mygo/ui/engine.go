@@ -665,6 +665,9 @@ type toucher interface {
 	// settle springs id's content back to where it rests, as its pull to
 	// refresh starts or ends.
 	settle(id nodeID)
+	// clearOver drops active overscroll, bounce, fling, and pan lock on
+	// disabled scroll axes of id.
+	clearOver(id nodeID, clearX, clearY bool)
 	// holds reports whether a finger holds container id, panning it.
 	holds(id nodeID) bool
 	// surface reads what the window's surface tells of a touch screen:

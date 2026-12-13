@@ -20,10 +20,11 @@ type TerminalSession struct {
 	term *mygoterm.Terminal
 	job  *session.ProcessJob
 
-	mu      sync.Mutex
-	visible bool
-	focused bool
-	closed  bool
+	mu           sync.Mutex
+	scrollbackMu sync.Mutex
+	visible      bool
+	focused      bool
+	closed       bool
 }
 
 var _ terminal.SessionHandle = (*TerminalSession)(nil)
@@ -63,6 +64,33 @@ func (s *TerminalSession) Diagnostics() mygoterm.Diagnostics {
 		return mygoterm.Diagnostics{Closed: true}
 	}
 	return s.term.Diagnostics()
+}
+
+// SetScrollbackLimit updates the underlying terminal's scrollback cap in bytes.
+func (s *TerminalSession) SetScrollbackLimit(bytes int) {
+	s.SyncScrollback(func() int { return bytes })
+}
+
+// SyncScrollback serializes scrollback cap updates and clears native scrollback
+// when the authoritative budget resolver reports zero bytes reserved.
+func (s *TerminalSession) SyncScrollback(resolve func() int) {
+	s.scrollbackMu.Lock()
+	defer s.scrollbackMu.Unlock()
+	s.mu.Lock()
+	closed := s.closed
+	term := s.term
+	s.mu.Unlock()
+	if closed || term == nil {
+		return
+	}
+	limit := resolve()
+	if limit < 0 {
+		limit = 0
+	}
+	term.SetScrollbackLimit(limit)
+	if limit == 0 {
+		term.ClearScrollback()
+	}
 }
 
 // SetVisible updates visibility. Transitioning to hidden immediately calls

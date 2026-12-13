@@ -83,7 +83,9 @@ func (s *sideScroll) follow(e *engine, w float32, rtl bool) {
 		}
 		s.with[k] = el
 		k++
-		if x := e.x(id); x.scrollX != shift {
+		x := e.x(id)
+		x.scrollFollow = true
+		if x.scrollX != shift {
 			x.scrollX = shift
 			e.mark(id, dirtyPaint|dirtyAccess)
 		}
@@ -215,6 +217,9 @@ func (l *ListElement[T, K]) RowWidth[V FloatValue](w V) *ListElement[T, K] {
 func (l *ListElement[T, K]) ScrollWith(el Element) *ListElement[T, K] {
 	if l.v.side == nil {
 		l.v.side = &sideScroll{}
+	}
+	if id := el.node(); id != 0 {
+		l.c.e.x(id).scrollFollow = true
 	}
 	l.v.side.with = append(l.v.side.with, el)
 	l.c.e.mark(l.id, dirtyWindow)

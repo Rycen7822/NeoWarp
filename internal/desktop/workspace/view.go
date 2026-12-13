@@ -27,6 +27,9 @@ func (w *Workspace) View() {
 	ui.OnCleanup(func() {
 		w.uiCtx.CompareAndSwap(binding, nil)
 	})
+	if w.overlayDirty.Load() {
+		w.bumpOverlayAsync()
+	}
 
 	ui.Box().Style(
 		s.Width(s.Fill),
@@ -59,6 +62,7 @@ func (w *Workspace) renderActiveTab() {
 		tab, ok := w.mgr.Tab(w.mgr.ActiveTabID())
 		if !ok || tab.Root == nil {
 			w.pruneSplitSignals(nil)
+			w.prunePaneInputs(nil)
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Height(s.Fill),

@@ -1078,10 +1078,68 @@ func (f *fingers) settle(id nodeID) {
 	f.startBounce(id, 0, 0)
 }
 
+func (f *fingers) clearOver(id nodeID, clearX, clearY bool) {
+	if !clearX && !clearY {
+		return
+	}
+	if o := f.overOf(id); o != nil {
+		if clearX {
+			o.raw[0], o.over[0], o.v[0] = 0, 0, 0
+		}
+		if clearY {
+			o.raw[1], o.over[1], o.v[1] = 0, 0, 0
+		}
+		f.showOver(id, o)
+		if o.over[0] == 0 && o.over[1] == f.refreshHold(id) && o.v[0] == 0 && o.v[1] == 0 {
+			kept := f.bouncing[:0]
+			for _, bid := range f.bouncing {
+				if bid != id {
+					kept = append(kept, bid)
+				}
+			}
+			f.bouncing = kept
+		}
+	}
+	if f.fl.on && f.fl.target == id {
+		if clearX {
+			f.fl.vx = 0
+			f.fl.spline[0] = splineAxis{}
+		}
+		if clearY {
+			f.fl.vy = 0
+			f.fl.spline[1] = splineAxis{}
+		}
+		if f.fl.vx == 0 && f.fl.vy == 0 && f.fl.spline[0].duration == 0 && f.fl.spline[1].duration == 0 {
+			f.fl.on = false
+			f.fl.target = 0
+		}
+	}
+	if f.t.target == id {
+		if clearX {
+			f.t.axes &^= panX
+		}
+		if clearY {
+			f.t.axes &^= panY
+		}
+		if f.t.axes == 0 {
+			if f.t.down && f.t.panning {
+				f.t.swallow = true
+				f.t.caught = false
+			}
+			f.t.target = 0
+			f.t.panning = false
+		}
+	}
+}
+
 // refreshHold is where id's content rests down past its top: while it
 // refreshes, as far as a pull to refresh.
 func (f *fingers) refreshHold(id nodeID) float32 {
-	if xe := f.e.ext[id]; xe != nil && xe.touch != nil && xe.touch.refreshing != nil && xe.touch.refreshing.Peek() {
+	xe := f.e.ext[id]
+	if xe == nil || (xe.virt == nil && f.e.meta(id).flags&lmScrollY == 0) {
+		return 0
+	}
+	if xe.touch != nil && xe.touch.refreshing != nil && xe.touch.refreshing.Peek() {
 		return -refreshPull
 	}
 	return 0

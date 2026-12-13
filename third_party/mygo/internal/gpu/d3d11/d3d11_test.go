@@ -488,6 +488,11 @@ func TestSetOccludedTrim(t *testing.T) {
 		t.Fatalf("initial draw: %v", err)
 	}
 	r.SetOccluded(true)
+	for i, bt := range r.blurTmp {
+		if bt.rtv != 0 || bt.srv != 0 || bt.tex != 0 || bt.w != 0 || bt.h != 0 {
+			t.Fatalf("blurTmp[%d] not cleared on SetOccluded: %+v", i, bt)
+		}
+	}
 	r.SetOccluded(false)
 	if err := r.draw(s); err != nil {
 		t.Fatalf("draw after SetOccluded Trim: %v", err)

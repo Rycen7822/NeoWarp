@@ -1119,7 +1119,7 @@ func (t *Terminal) write(p []byte) {
 	var ev events
 	var title string
 	var mirrorCBs []func()
-	if t.term != nil {
+	if t.term != nil && !t.closed {
 		if t.opts.ShellIntegration {
 			t.prompt.feed(p)
 		}
@@ -1482,6 +1482,9 @@ func (t *Terminal) PasteContext(ctx context.Context, text string) error {
 	if text == "" {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	t.mu.Lock()
 	if t.term == nil || t.closed {
 		t.mu.Unlock()
@@ -1492,7 +1495,17 @@ func (t *Terminal) PasteContext(ctx context.Context, text string) error {
 	t.mu.Unlock()
 	data := vt.EncodePaste(text, bracketed)
 	t.redraw()
-	return t.SendContext(ctx, data)
+	var trailer []byte
+	if bracketed && bytes.HasSuffix(data, []byte("\x1b[201~")) {
+		data = data[:len(data)-len("\x1b[201~")]
+		trailer = []byte("\x1b[201~")
+	}
+	return t.in.pushContextWithTrailer(ctx, data, trailer)
+}
+
+// HasPendingInput reports whether normal input or a chunked send is queued.
+func (t *Terminal) HasPendingInput() bool {
+	return t.in.hasPending()
 }
 
 // CancelInput cancels any in-progress chunked paste and discards buffered
@@ -1545,6 +1558,23 @@ func (t *Terminal) ClearScreen() bool {
 
 // ClearScrollback clears the scrollback, leaving the screen as it is.
 func (t *Terminal) ClearScrollback() { t.write([]byte("\x1b[3J")) }
+
+// SetScrollbackLimit updates the native scrollback memory limit in bytes.
+func (t *Terminal) SetScrollbackLimit(bytes int) {
+	if bytes < 0 {
+		bytes = 0
+	}
+	t.mu.Lock()
+	t.scrollbackLimit = bytes
+	redraw := t.term != nil && !t.closed
+	if redraw {
+		t.term.SetScrollback(bytes)
+	}
+	t.mu.Unlock()
+	if redraw {
+		t.redraw()
+	}
+}
 
 // Close closes the terminal: the program is hung up (SIGHUP), or Conn
 // closed, and the terminal frees its memory. A view of it then shows
@@ -1608,6 +1638,7 @@ func (t *Terminal) Close() error {
 		}
 	}
 	mirrorCBs := t.closeMirrorsLocked()
+	t.altScreen.Store(false)
 	freeTrackedTerminal(t.term)
 	t.term = nil
 	freeTrackedRenderState(t.rs)
@@ -1947,6 +1978,11 @@ type inputQueue struct {
 	bulkPendingBytes  int
 	bulkActive        bool
 	bulkGen           uint64
+	streamActive      bool
+	streamGen         uint64
+	nextStreamID      uint64
+	openStreamID      uint64
+	openTrailer       []byte
 	waiters           int
 	cancelGen         uint64
 	backpressureWaits uint64
@@ -1961,8 +1997,12 @@ type inputQueue struct {
 
 // queued is input to write, and what to run once it is written.
 type queued struct {
-	p    []byte
-	done func()
+	p         []byte
+	done      func()
+	keep      bool
+	isTrailer bool
+	streamID  uint64
+	trailer   []byte
 }
 
 type inputQueueSnapshot struct {
@@ -2098,9 +2138,17 @@ func (q *inputQueue) pushPriority(p []byte) bool {
 	cp := append([]byte(nil), p...)
 	q.prio = append(q.prio, queued{p: cp})
 	q.prioBytes += len(cp)
-	q.cond.Signal()
+	q.wakeLocked()
 	q.mu.Unlock()
 	return true
+}
+
+func (q *inputQueue) wakeLocked() {
+	if q.waiters > 0 {
+		q.cond.Broadcast()
+	} else {
+		q.cond.Signal()
+	}
 }
 
 // pushQuery atomically enqueues a VT protocol query response into the reserved
@@ -2128,7 +2176,7 @@ func (q *inputQueue) pushQuery(p []byte) bool {
 	if q.queryBytes > q.queryHighWater {
 		q.queryHighWater = q.queryBytes
 	}
-	q.cond.Signal()
+	q.wakeLocked()
 	q.mu.Unlock()
 	return true
 }
@@ -2150,7 +2198,7 @@ func (q *inputQueue) enqueueChunksLocked(p []byte, done func()) {
 	if q.bytes > q.highWaterBytes {
 		q.highWaterBytes = q.bytes
 	}
-	q.cond.Signal()
+	q.wakeLocked()
 }
 
 // pushNormal enqueues normal input without blocking the caller. If a single
@@ -2164,6 +2212,12 @@ func (q *inputQueue) pushNormal(p []byte) bool {
 	q.mu.Lock()
 	q.init()
 	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	if q.streamActive {
+		q.droppedCount++
+		q.droppedBytes += uint64(len(p))
 		q.mu.Unlock()
 		return false
 	}
@@ -2200,6 +2254,7 @@ func (q *inputQueue) feedBulk(rem []byte, gen uint64) {
 		if q.bulkGen == gen {
 			q.bulkActive = false
 			q.bulkPendingBytes = 0
+			q.cond.Broadcast()
 		}
 		q.mu.Unlock()
 	}()
@@ -2225,7 +2280,7 @@ func (q *inputQueue) feedBulk(rem []byte, gen uint64) {
 			q.highWaterBytes = q.bytes
 		}
 		q.bulkPendingBytes = len(rem)
-		q.cond.Signal()
+		q.wakeLocked()
 	}
 }
 
@@ -2240,7 +2295,7 @@ func (q *inputQueue) pushDone(p []byte, done func()) {
 	}
 	if len(p) == 0 {
 		q.queue = append(q.queue, queued{done: done})
-		q.cond.Signal()
+		q.wakeLocked()
 		q.mu.Unlock()
 		return
 	}
@@ -2254,9 +2309,17 @@ func (q *inputQueue) pushDone(p []byte, done func()) {
 	q.mu.Unlock()
 }
 
-// pushContext writes p in bounded chunks, waiting for space when full and
-// returning immediately on ctx cancellation, CancelInput, or Close.
 func (q *inputQueue) pushContext(ctx context.Context, p []byte) error {
+	return q.pushContextWithTrailer(ctx, p, nil)
+}
+
+func (q *inputQueue) pushContextWithTrailer(ctx context.Context, p, trailer []byte) error {
+	if len(p) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	stop := context.AfterFunc(ctx, func() {
 		q.mu.Lock()
 		q.init()
@@ -2268,6 +2331,46 @@ func (q *inputQueue) pushContext(ctx context.Context, p []byte) error {
 	q.mu.Lock()
 	q.init()
 	gen := q.cancelGen
+	for !q.closed && ctx.Err() == nil && gen == q.cancelGen && (q.streamActive || q.bulkActive) {
+		q.waiters++
+		q.backpressureWaits++
+		q.cond.Wait()
+		q.waiters--
+	}
+	switch {
+	case q.closed:
+		q.canceledBytes += uint64(len(p))
+		q.mu.Unlock()
+		return ErrTerminalClosed
+	case ctx.Err() != nil:
+		q.canceledBytes += uint64(len(p))
+		q.mu.Unlock()
+		return ctx.Err()
+	case gen != q.cancelGen:
+		q.canceledBytes += uint64(len(p))
+		q.mu.Unlock()
+		return ErrInputCanceled
+	}
+	q.nextStreamID++
+	sid := q.nextStreamID
+	q.streamActive = true
+	q.streamGen = sid
+	wroteAny := false
+	releaseStream := func(appendTrailer bool) {
+		if q.streamGen == sid {
+			if appendTrailer && gen == q.cancelGen && wroteAny && len(trailer) > 0 && !q.closed {
+				cp := append([]byte(nil), trailer...)
+				q.queue = append(q.queue, queued{p: cp, streamID: sid, isTrailer: true})
+				q.bytes += len(cp)
+				if q.bytes > q.highWaterBytes {
+					q.highWaterBytes = q.bytes
+				}
+			}
+			q.streamActive = false
+			q.streamGen = 0
+			q.cond.Broadcast()
+		}
+	}
 	for len(p) > 0 {
 		n := min(len(p), q.chunkSize)
 		for !q.closed && ctx.Err() == nil && gen == q.cancelGen && q.bytes+n > q.limit {
@@ -2279,47 +2382,80 @@ func (q *inputQueue) pushContext(ctx context.Context, p []byte) error {
 		switch {
 		case q.closed:
 			q.canceledBytes += uint64(len(p))
+			releaseStream(false)
 			q.mu.Unlock()
 			return ErrTerminalClosed
 		case ctx.Err() != nil:
 			q.canceledBytes += uint64(len(p))
+			releaseStream(true)
 			q.mu.Unlock()
 			return ctx.Err()
 		case gen != q.cancelGen:
 			q.canceledBytes += uint64(len(p))
+			releaseStream(false)
 			q.mu.Unlock()
 			return ErrInputCanceled
 		}
 		chunk := append([]byte(nil), p[:n]...)
 		p = p[n:]
-		q.queue = append(q.queue, queued{p: chunk})
+		q.queue = append(q.queue, queued{p: chunk, streamID: sid, trailer: trailer})
 		q.bytes += n
+		wroteAny = true
 		if q.bytes > q.highWaterBytes {
 			q.highWaterBytes = q.bytes
 		}
-		q.cond.Signal()
+		q.wakeLocked()
 	}
+	releaseStream(true)
 	q.mu.Unlock()
 	return nil
 }
 
+func (q *inputQueue) hasPending() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return false
+	}
+	if q.bulkPendingBytes > 0 || q.streamActive {
+		return true
+	}
+	for _, item := range q.queue {
+		if len(item.p) > 0 && !item.keep {
+			return true
+		}
+	}
+	return false
+}
+
 // cancelPending cancels any active bulk paste and discards buffered normal
-// queue bytes while keeping zero-byte completion markers intact.
+// queue bytes while keeping zero-byte completion markers and closing trailers.
 func (q *inputQueue) cancelPending() int64 {
 	q.mu.Lock()
 	q.init()
 	q.cancelGen++
-	canceled := int64(q.bytes + q.bulkPendingBytes)
-	q.canceledBytes += uint64(canceled)
+	bulkPending := q.bulkPendingBytes
 	q.bulkActive = false
 	q.bulkPendingBytes = 0
-	// Retain zero-byte completion markers so wait barriers never hang.
+	q.streamActive = false
+	q.streamGen = 0
 	kept := q.queue[:0]
+	keptBytes := 0
+	hasOpenTrailer := false
 	for _, item := range q.queue {
-		if len(item.p) == 0 && item.done != nil {
+		if item.keep || (len(item.p) == 0 && item.done != nil) {
+			if item.isTrailer && item.streamID == q.openStreamID && q.openStreamID != 0 {
+				hasOpenTrailer = true
+			}
 			kept = append(kept, item)
+			keptBytes += len(item.p)
 		}
 	}
+	canceled := int64(q.bytes - keptBytes + bulkPending)
+	if canceled < 0 {
+		canceled = 0
+	}
+	q.canceledBytes += uint64(canceled)
 	for i := len(kept); i < len(q.queue); i++ {
 		q.queue[i] = queued{}
 	}
@@ -2328,7 +2464,15 @@ func (q *inputQueue) cancelPending() int64 {
 	} else {
 		q.queue = kept
 	}
-	q.bytes = 0
+	if q.openStreamID != 0 && len(q.openTrailer) > 0 && !hasOpenTrailer && !q.closed {
+		cp := append([]byte(nil), q.openTrailer...)
+		q.queue = append(q.queue, queued{p: cp, keep: true, isTrailer: true, streamID: q.openStreamID})
+		keptBytes += len(cp)
+	}
+	q.bytes = keptBytes
+	if q.bytes > q.highWaterBytes {
+		q.highWaterBytes = q.bytes
+	}
 	q.cond.Broadcast()
 	q.mu.Unlock()
 	return canceled
@@ -2339,14 +2483,18 @@ func (q *inputQueue) close() {
 	q.init()
 	q.closed = true
 	q.cancelGen++
+	q.streamActive = false
+	q.streamGen = 0
+	q.openStreamID = 0
+	q.openTrailer = nil
+	q.bulkActive = false
+	q.bulkPendingBytes = 0
 	q.queue = nil
 	q.prio = nil
 	q.query = nil
 	q.bytes = 0
 	q.prioBytes = 0
 	q.queryBytes = 0
-	q.bulkActive = false
-	q.bulkPendingBytes = 0
 	q.cond.Broadcast()
 	q.mu.Unlock()
 }
@@ -2389,6 +2537,15 @@ func (q *inputQueue) run(w io.Writer) {
 		default:
 			item = popQueued(&q.queue)
 			q.bytes -= len(item.p)
+			if item.isTrailer {
+				if item.streamID == q.openStreamID {
+					q.openStreamID = 0
+					q.openTrailer = nil
+				}
+			} else if item.streamID != 0 && len(item.trailer) > 0 {
+				q.openStreamID = item.streamID
+				q.openTrailer = item.trailer
+			}
 			if q.waiters > 0 {
 				q.cond.Broadcast()
 			}
