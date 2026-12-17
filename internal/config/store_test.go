@@ -531,3 +531,88 @@ func TestExtendedSettingsRoundTripAndClamping(t *testing.T) {
 		t.Fatalf("clamping mismatch: %+v", clamped)
 	}
 }
+
+func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+
+	def := DefaultSettings()
+	if def.EffectiveChatDefaultAgent() != "" || !def.ChatQueueFollowUpsEnabled() ||
+		def.EffectiveChatContentWidth() != ChatContentWidthDefault ||
+		def.EffectiveChatFontScale() != DefaultChatFontScale ||
+		def.BotsEnabled || def.BotsKeepDaemonAlive || def.BotsAutoApproveUIActions {
+		t.Fatalf("unexpected Chat/Bot defaults: %+v", def)
+	}
+	rawDef, err := json.Marshal(def)
+	if err != nil {
+		t.Fatalf("marshal defaults: %v", err)
+	}
+	for _, key := range []string{
+		"chat_default_agent",
+		"chat_queue_follow_ups",
+		"chat_content_width",
+		"chat_font_scale",
+		"bots_enabled",
+		"bots_keep_daemon_alive",
+		"bots_auto_approve_ui_actions",
+	} {
+		if strings.Contains(string(rawDef), key) {
+			t.Fatalf("default JSON should omit %q via omitempty, got %s", key, string(rawDef))
+		}
+	}
+
+	want := DefaultSettings()
+	want.ChatDefaultAgent = "  acp:antigravity  "
+	want.ChatQueueFollowUps = BoolPtr(false)
+	want.ChatContentWidth = ChatContentWidthWide
+	want.ChatFontScale = 115
+	want.BotsEnabled = true
+	want.BotsKeepDaemonAlive = true
+	want.BotsAutoApproveUIActions = true
+	if err := store.Save(ctx, want); err != nil {
+		t.Fatalf("Save chat/bot settings: %v", err)
+	}
+	got, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load chat/bot settings: %v", err)
+	}
+	if got.ChatDefaultAgent != "acp:antigravity" || got.EffectiveChatDefaultAgent() != "acp:antigravity" ||
+		got.ChatQueueFollowUpsEnabled() || got.EffectiveChatContentWidth() != ChatContentWidthWide ||
+		got.EffectiveChatFontScale() != 115 || !got.BotsEnabled ||
+		!got.BotsKeepDaemonAlive || !got.BotsAutoApproveUIActions {
+		t.Fatalf("chat/bot round-trip mismatch: %+v", got)
+	}
+
+	cases := []struct {
+		name      string
+		width     string
+		fontScale int
+		wantWidth string
+		wantScale int
+	}{
+		{name: "full width lower clamp", width: "full", fontScale: 50, wantWidth: ChatContentWidthFull, wantScale: MinChatFontScale},
+		{name: "invalid width upper clamp", width: "ultra", fontScale: 200, wantWidth: ChatContentWidthDefault, wantScale: MaxChatFontScale},
+		{name: "negative font scale defaults", width: "wide", fontScale: -10, wantWidth: ChatContentWidthWide, wantScale: DefaultChatFontScale},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := DefaultSettings()
+			st.ChatContentWidth = tc.width
+			st.ChatFontScale = tc.fontScale
+			if err := store.Save(ctx, st); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			loaded, err := store.Load(ctx)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if loaded.EffectiveChatContentWidth() != tc.wantWidth || loaded.EffectiveChatFontScale() != tc.wantScale {
+				t.Fatalf("got width=%q scale=%d, want width=%q scale=%d",
+					loaded.EffectiveChatContentWidth(), loaded.EffectiveChatFontScale(), tc.wantWidth, tc.wantScale)
+			}
+		})
+	}
+}

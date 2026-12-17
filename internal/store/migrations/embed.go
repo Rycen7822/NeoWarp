@@ -17,7 +17,7 @@ import (
 )
 
 // LatestVersion is the highest migration version understood by this binary.
-const LatestVersion = 1
+const LatestVersion = 2
 
 // Files holds all embedded numbered SQL migration scripts.
 //

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strings"
 )
 
 const (
@@ -37,6 +38,12 @@ const (
 	DefaultScrollbackMiB                   = 4
 	DefaultUndoCloseMax                    = 20
 	DefaultAutoCollapseDiffLines           = 1000
+	ChatContentWidthDefault                = "default"
+	ChatContentWidthWide                   = "wide"
+	ChatContentWidthFull                   = "full"
+	DefaultChatFontScale                   = 100
+	MinChatFontScale                       = 85
+	MaxChatFontScale                       = 130
 )
 
 // InputMode selects between Warp's bottom prompt+editor dock and classic inline Shell (PS1).
@@ -272,60 +279,67 @@ type WindowLayout struct {
 // Settings is the root versioned local JSON configuration document for NeoWarp.
 // UIFont and TerminalFont are strictly independent
 type Settings struct {
-	SchemaVersion           int               `json:"schema_version"`
-	Locale                  Locale            `json:"locale"`
-	Theme                   ThemeRef          `json:"theme"`
-	LightTheme              ThemeRef          `json:"light_theme,omitempty"`
-	DarkTheme               ThemeRef          `json:"dark_theme,omitempty"`
-	UIFont                  FontSpec          `json:"ui_font"`
-	TerminalFont            FontSpec          `json:"terminal_font"`
-	InputMode               InputMode         `json:"input_mode,omitempty"`
-	InputPosition           InputPosition     `json:"input_position,omitempty"`
-	SyncThemeWithOS         bool              `json:"sync_theme_with_os,omitempty"`
-	ConfirmBeforeClosing    bool              `json:"confirm_before_closing,omitempty"`
-	OpenWindowsAtCustomSize bool              `json:"open_windows_at_custom_size,omitempty"`
-	CustomWindowCols        int               `json:"custom_window_cols,omitempty"`
-	CustomWindowRows        int               `json:"custom_window_rows,omitempty"`
-	ShellIntegration        *bool             `json:"shell_integration,omitempty"`
-	WindowOpacity           int               `json:"window_opacity,omitempty"`
-	UIZoom                  int               `json:"ui_zoom,omitempty"`
-	DimInactivePanes        *bool             `json:"dim_inactive_panes,omitempty"`
-	FocusFollowsMouse       bool              `json:"focus_follows_mouse,omitempty"`
-	MinimumContrast         float32           `json:"minimum_contrast,omitempty"`
-	TerminalFontLigatures   *bool             `json:"terminal_font_ligatures,omitempty"`
-	CursorType              CursorStyle       `json:"cursor_type,omitempty"`
-	CursorBlink             *bool             `json:"cursor_blink,omitempty"`
-	ShowTabIndicators       *bool             `json:"show_tab_indicators,omitempty"`
-	TabClosePosition        TabClosePosition  `json:"tab_close_position,omitempty"`
-	NewTabPlacement         NewTabPlacement   `json:"new_tab_placement,omitempty"`
-	TerminalPadding         *int              `json:"terminal_padding,omitempty"`
-	OpenFilesExternally     bool              `json:"open_files_externally,omitempty"`
-	EditorLineNumbers       EditorLineNumbers `json:"editor_line_numbers,omitempty"`
-	PreviewWordWrap         bool              `json:"preview_word_wrap,omitempty"`
-	ReviewWordWrap          bool              `json:"review_word_wrap,omitempty"`
-	ReviewDiffLayout        DiffLayout        `json:"review_diff_layout,omitempty"`
-	AutoCollapseDiffLines   *int              `json:"auto_collapse_diff_lines,omitempty"`
-	RestoreSessionOnStartup *bool             `json:"restore_session_on_startup,omitempty"`
-	ScrollMultiplier        float32           `json:"scroll_multiplier,omitempty"`
-	ScrollbackMiB           int               `json:"scrollback_mib,omitempty"`
-	StartupShell            string            `json:"startup_shell,omitempty"`
-	CustomShellPath         string            `json:"custom_shell_path,omitempty"`
-	WorkingDirMode          WorkingDirMode    `json:"working_dir_mode,omitempty"`
-	CustomWorkingDir        string            `json:"custom_working_dir,omitempty"`
-	UndoCloseEnabled        *bool             `json:"undo_close_enabled,omitempty"`
-	UndoCloseMax            int               `json:"undo_close_max,omitempty"`
-	OptionAsAlt             bool              `json:"option_as_alt,omitempty"`
-	MiddleClickPaste        *bool             `json:"middle_click_paste,omitempty"`
-	RightClickAction        RightClickAction  `json:"right_click_action,omitempty"`
-	CopyOnSelect            *bool             `json:"copy_on_select,omitempty"`
-	ClipboardPolicy         ClipboardPolicy   `json:"clipboard_policy,omitempty"`
-	ShowExitMessage         bool              `json:"show_exit_message,omitempty"`
-	GraphicsBackend         GraphicsBackend   `json:"graphics_backend,omitempty"`
-	PreferLowPowerGPU       *bool             `json:"prefer_low_power_gpu,omitempty"`
-	SecretRedactionEnabled  *bool             `json:"secret_redaction_enabled,omitempty"`
-	CustomSecretPatterns    []SecretPattern   `json:"custom_secret_patterns,omitempty"`
-	Keybindings             []Keybinding      `json:"keybindings,omitempty"`
-	Layout                  WindowLayout      `json:"layout"`
+	SchemaVersion            int               `json:"schema_version"`
+	Locale                   Locale            `json:"locale"`
+	Theme                    ThemeRef          `json:"theme"`
+	LightTheme               ThemeRef          `json:"light_theme,omitempty"`
+	DarkTheme                ThemeRef          `json:"dark_theme,omitempty"`
+	UIFont                   FontSpec          `json:"ui_font"`
+	TerminalFont             FontSpec          `json:"terminal_font"`
+	InputMode                InputMode         `json:"input_mode,omitempty"`
+	InputPosition            InputPosition     `json:"input_position,omitempty"`
+	SyncThemeWithOS          bool              `json:"sync_theme_with_os,omitempty"`
+	ConfirmBeforeClosing     bool              `json:"confirm_before_closing,omitempty"`
+	OpenWindowsAtCustomSize  bool              `json:"open_windows_at_custom_size,omitempty"`
+	CustomWindowCols         int               `json:"custom_window_cols,omitempty"`
+	CustomWindowRows         int               `json:"custom_window_rows,omitempty"`
+	ShellIntegration         *bool             `json:"shell_integration,omitempty"`
+	WindowOpacity            int               `json:"window_opacity,omitempty"`
+	UIZoom                   int               `json:"ui_zoom,omitempty"`
+	DimInactivePanes         *bool             `json:"dim_inactive_panes,omitempty"`
+	FocusFollowsMouse        bool              `json:"focus_follows_mouse,omitempty"`
+	MinimumContrast          float32           `json:"minimum_contrast,omitempty"`
+	TerminalFontLigatures    *bool             `json:"terminal_font_ligatures,omitempty"`
+	CursorType               CursorStyle       `json:"cursor_type,omitempty"`
+	CursorBlink              *bool             `json:"cursor_blink,omitempty"`
+	ShowTabIndicators        *bool             `json:"show_tab_indicators,omitempty"`
+	TabClosePosition         TabClosePosition  `json:"tab_close_position,omitempty"`
+	NewTabPlacement          NewTabPlacement   `json:"new_tab_placement,omitempty"`
+	TerminalPadding          *int              `json:"terminal_padding,omitempty"`
+	OpenFilesExternally      bool              `json:"open_files_externally,omitempty"`
+	EditorLineNumbers        EditorLineNumbers `json:"editor_line_numbers,omitempty"`
+	PreviewWordWrap          bool              `json:"preview_word_wrap,omitempty"`
+	ReviewWordWrap           bool              `json:"review_word_wrap,omitempty"`
+	ReviewDiffLayout         DiffLayout        `json:"review_diff_layout,omitempty"`
+	AutoCollapseDiffLines    *int              `json:"auto_collapse_diff_lines,omitempty"`
+	RestoreSessionOnStartup  *bool             `json:"restore_session_on_startup,omitempty"`
+	ScrollMultiplier         float32           `json:"scroll_multiplier,omitempty"`
+	ScrollbackMiB            int               `json:"scrollback_mib,omitempty"`
+	StartupShell             string            `json:"startup_shell,omitempty"`
+	CustomShellPath          string            `json:"custom_shell_path,omitempty"`
+	WorkingDirMode           WorkingDirMode    `json:"working_dir_mode,omitempty"`
+	CustomWorkingDir         string            `json:"custom_working_dir,omitempty"`
+	UndoCloseEnabled         *bool             `json:"undo_close_enabled,omitempty"`
+	UndoCloseMax             int               `json:"undo_close_max,omitempty"`
+	OptionAsAlt              bool              `json:"option_as_alt,omitempty"`
+	MiddleClickPaste         *bool             `json:"middle_click_paste,omitempty"`
+	RightClickAction         RightClickAction  `json:"right_click_action,omitempty"`
+	CopyOnSelect             *bool             `json:"copy_on_select,omitempty"`
+	ClipboardPolicy          ClipboardPolicy   `json:"clipboard_policy,omitempty"`
+	ShowExitMessage          bool              `json:"show_exit_message,omitempty"`
+	GraphicsBackend          GraphicsBackend   `json:"graphics_backend,omitempty"`
+	PreferLowPowerGPU        *bool             `json:"prefer_low_power_gpu,omitempty"`
+	SecretRedactionEnabled   *bool             `json:"secret_redaction_enabled,omitempty"`
+	CustomSecretPatterns     []SecretPattern   `json:"custom_secret_patterns,omitempty"`
+	ChatDefaultAgent         string            `json:"chat_default_agent,omitempty"`
+	ChatQueueFollowUps       *bool             `json:"chat_queue_follow_ups,omitempty"`
+	ChatContentWidth         string            `json:"chat_content_width,omitempty"`
+	ChatFontScale            int               `json:"chat_font_scale,omitempty"`
+	BotsEnabled              bool              `json:"bots_enabled,omitempty"`
+	BotsKeepDaemonAlive      bool              `json:"bots_keep_daemon_alive,omitempty"`
+	BotsAutoApproveUIActions bool              `json:"bots_auto_approve_ui_actions,omitempty"`
+	Keybindings              []Keybinding      `json:"keybindings,omitempty"`
+	Layout                   WindowLayout      `json:"layout"`
 }
 
 func boolOrDefault(v *bool, def bool) bool {
@@ -589,6 +603,45 @@ func (s Settings) EffectiveGraphicsBackend() GraphicsBackend {
 func (s Settings) PreferLowPowerGPUEnabled() bool {
 	def := runtime.GOOS == "windows" || runtime.GOOS == "linux"
 	return boolOrDefault(s.PreferLowPowerGPU, def)
+}
+
+// EffectiveChatDefaultAgent returns the trimmed preferred structured CLI agent
+// identifier, or empty string for automatic host detection.
+func (s Settings) EffectiveChatDefaultAgent() string {
+	return strings.TrimSpace(s.ChatDefaultAgent)
+}
+
+// ChatQueueFollowUpsEnabled reports whether Enter queues follow-up messages
+// while a turn is active rather than steering immediately (default true).
+func (s Settings) ChatQueueFollowUpsEnabled() bool {
+	return boolOrDefault(s.ChatQueueFollowUps, true)
+}
+
+// EffectiveChatContentWidth returns the normalized chat viewport width preset
+// ("default", "wide", or "full", defaulting to "default").
+func (s Settings) EffectiveChatContentWidth() string {
+	w := strings.TrimSpace(s.ChatContentWidth)
+	switch w {
+	case ChatContentWidthDefault, ChatContentWidthWide, ChatContentWidthFull:
+		return w
+	default:
+		return ChatContentWidthDefault
+	}
+}
+
+// EffectiveChatFontScale returns the chat font scale percentage clamped to
+// 85..130, defaulting to 100 when unset or non-positive.
+func (s Settings) EffectiveChatFontScale() int {
+	if s.ChatFontScale <= 0 {
+		return DefaultChatFontScale
+	}
+	if s.ChatFontScale < MinChatFontScale {
+		return MinChatFontScale
+	}
+	if s.ChatFontScale > MaxChatFontScale {
+		return MaxChatFontScale
+	}
+	return s.ChatFontScale
 }
 
 // DefaultSettings returns a fresh v1 Settings value with Campbell theme,

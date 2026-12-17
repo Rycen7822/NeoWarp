@@ -487,6 +487,15 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 		n := s.EffectiveAutoCollapseDiffLines()
 		s.AutoCollapseDiffLines = &n
 	}
+	if s.ChatDefaultAgent != "" {
+		s.ChatDefaultAgent = s.EffectiveChatDefaultAgent()
+	}
+	if s.ChatContentWidth != "" {
+		s.ChatContentWidth = s.EffectiveChatContentWidth()
+	}
+	if s.ChatFontScale != 0 {
+		s.ChatFontScale = s.EffectiveChatFontScale()
+	}
 	s.Layout = normalizeLayout(s.Layout, defaults.Layout)
 	return s
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/store"
+	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
 )
 
 func TestStopWriteBackupVerifyAndSafeRestore(t *testing.T) {
@@ -42,7 +43,7 @@ func TestStopWriteBackupVerifyAndSafeRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Backup: %v", err)
 	}
-	if bk.SizeBytes <= 0 || bk.SHA256 == "" || bk.SchemaVersion != 1 {
+	if bk.SizeBytes <= 0 || bk.SHA256 == "" || bk.SchemaVersion != migrations.LatestVersion {
 		t.Fatalf("unexpected BackupResult: %+v", bk)
 	}
 
@@ -63,7 +64,7 @@ func TestStopWriteBackupVerifyAndSafeRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	if res.SHA256 != bk.SHA256 || res.SchemaVersion != 1 {
+	if res.SHA256 != bk.SHA256 || res.SchemaVersion != migrations.LatestVersion {
 		t.Fatalf("unexpected RestoreResult: %+v", res)
 	}
 

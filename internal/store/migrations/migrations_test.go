@@ -36,7 +36,7 @@ func openTestSQLite(t *testing.T) *sql.DB {
 	return db
 }
 
-func TestInitialMigrationCreatesExact13CoreTablesAndLedger(t *testing.T) {
+func TestMigrationsCreateAllCoreAndChatTablesIdempotently(t *testing.T) {
 	db := openTestSQLite(t)
 
 	ver, err := migrations.Apply(db)
@@ -70,6 +70,23 @@ func TestInitialMigrationCreatesExact13CoreTablesAndLedger(t *testing.T) {
 		"research_specs",
 		"research_runs",
 		"metrics",
+		"chat_sessions",
+		"chat_command_receipts",
+		"chat_state",
+		"chat_items",
+		"chat_text_tail",
+		"chat_item_aliases",
+		"chat_item_tombstones",
+		"chat_outline_cache",
+		"chat_events",
+		"chat_submissions",
+		"chat_queue_cards",
+		"chat_queue_clear_members",
+		"chat_edit_leases",
+		"chat_attachment_claims",
+		"chat_attachment_sweeps",
+		"chat_rewind_checkpoints",
+		"chat_model_catalog",
 	}
 
 	got := make(map[string]bool)
@@ -270,5 +287,156 @@ func TestUnknownFutureSchemaVersionRejected(t *testing.T) {
 	}
 	if _, err := migrations.Apply(db); !errors.Is(err, migrations.ErrUnknownSchemaVersion) {
 		t.Fatalf("expected ErrUnknownSchemaVersion, got %v", err)
+	}
+}
+
+func TestChatJournalMigrationTriggersConstraintsAndCascade(t *testing.T) {
+	db := openTestSQLite(t)
+	if _, err := migrations.Apply(db); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	now := "2026-12-18T05:00:00Z"
+
+	if _, err := db.Exec(
+		`INSERT INTO chat_sessions (id, workspace_dir, provider_kind, title, created_at, updated_at)
+		 VALUES ('s-1', 'D:\dev\NeoWarp', 'codex', 'Test', ?, ?)`,
+		now, now,
+	); err != nil {
+		t.Fatalf("insert chat_session: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_state (session_id, epoch, last_sequence, permission_mode)
+		 VALUES ('s-1', 'ep-1', 1, 'ask')`,
+	); err != nil {
+		t.Fatalf("insert chat_state: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+			kind, role, lifecycle_state, payload_json, created_at, updated_at
+		) VALUES ('s-1', 'ep-1', 'it-1', 1, 1, 1, 'turn-1', 'message', 'assistant', 'running', '{"text":"hi"}', ?, ?)`,
+		now, now,
+	); err != nil {
+		t.Fatalf("insert chat_item it-1: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_text_tail (
+			session_id, epoch, item_id, seq, delta_text, saved_chars, folded_chars, saved_hash, skeleton, turn_item_id
+		) VALUES ('s-1', 'ep-1', 'it-1', 1, ' world', 2, 0, 'h1', 'sk', 'turn-1')`,
+	); err != nil {
+		t.Fatalf("insert chat_text_tail seq 1: %v", err)
+	}
+
+	if _, err := db.Exec(
+		`UPDATE chat_items SET updated_at = ? WHERE session_id = 's-1' AND epoch = 'ep-1' AND item_id = 'it-1'`,
+		"2026-12-18T05:01:00Z",
+	); err != nil {
+		t.Fatalf("update non-payload column: %v", err)
+	}
+	var tailCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_text_tail WHERE item_id = 'it-1'`).Scan(&tailCount); err != nil {
+		t.Fatalf("count tail after non-payload update: %v", err)
+	}
+	if tailCount != 1 {
+		t.Fatalf("tail count after non-payload update = %d, want 1", tailCount)
+	}
+
+	if _, err := db.Exec(
+		`UPDATE chat_items SET payload_json = '{"text":"hi world"}' WHERE session_id = 's-1' AND epoch = 'ep-1' AND item_id = 'it-1'`,
+	); err != nil {
+		t.Fatalf("update payload_json: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_text_tail WHERE item_id = 'it-1'`).Scan(&tailCount); err != nil {
+		t.Fatalf("count tail after payload update: %v", err)
+	}
+	if tailCount != 0 {
+		t.Fatalf("AFTER UPDATE OF payload_json trigger did not clear tail rows: count=%d", tailCount)
+	}
+
+	if _, err := db.Exec(
+		`INSERT INTO chat_text_tail (
+			session_id, epoch, item_id, seq, delta_text, saved_chars, folded_chars, saved_hash, skeleton, turn_item_id
+		) VALUES ('s-1', 'ep-1', 'it-1', 2, '!', 8, 0, 'h2', 'sk', 'turn-1')`,
+	); err != nil {
+		t.Fatalf("re-insert chat_text_tail: %v", err)
+	}
+	if _, err := db.Exec(
+		`DELETE FROM chat_items WHERE session_id = 's-1' AND epoch = 'ep-1' AND item_id = 'it-1'`,
+	); err != nil {
+		t.Fatalf("delete chat_item: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_text_tail WHERE item_id = 'it-1'`).Scan(&tailCount); err != nil {
+		t.Fatalf("count tail after item delete: %v", err)
+	}
+	if tailCount != 0 {
+		t.Fatalf("AFTER DELETE trigger did not clear tail rows: count=%d", tailCount)
+	}
+
+	if _, err := db.Exec(
+		`INSERT INTO chat_submissions (session_id, epoch, message_id, attempt_seq, current, dispatch_state, payload_json)
+		 VALUES ('s-1', 'ep-1', 'm-1', 1, 1, 'pending', '{}')`,
+	); err != nil {
+		t.Fatalf("insert current submission: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_submissions (session_id, epoch, message_id, attempt_seq, current, dispatch_state, payload_json)
+		 VALUES ('s-1', 'ep-1', 'm-1', 2, 1, 'pending', '{}')`,
+	); err == nil {
+		t.Fatal("expected partial unique index violation for duplicate current=1 submission")
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_submissions (session_id, epoch, message_id, attempt_seq, current, dispatch_state, payload_json)
+		 VALUES ('s-1', 'ep-1', 'm-1', 0, 0, 'rejected', '{}')`,
+	); err != nil {
+		t.Fatalf("expected historical current=0 submission to succeed, got %v", err)
+	}
+
+	for i, status := range []string{"capturing", "ready", "missing", "error", "stale", "deleting"} {
+		if _, err := db.Exec(
+			`INSERT INTO chat_rewind_checkpoints (session_id, item_id, checkpoint_ref, cwd, status, captured_at)
+			 VALUES ('s-1', ?, 'ref', 'D:\dev\NeoWarp', ?, ?)`,
+			"cp-"+status+string(rune('0'+i)), status, now,
+		); err != nil {
+			t.Fatalf("insert rewind checkpoint status %q: %v", status, err)
+		}
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_rewind_checkpoints (session_id, item_id, checkpoint_ref, cwd, status, captured_at)
+		 VALUES ('s-1', 'cp-bad', 'ref', 'D:\dev\NeoWarp', 'bogus', ?)`,
+		now,
+	); err == nil {
+		t.Fatal("expected CHECK violation on invalid rewind checkpoint status")
+	}
+
+	if _, err := db.Exec(
+		`INSERT INTO chat_outline_cache (session_id, epoch, source_sequence, source_revision, budget_bytes, outline_json)
+		 VALUES ('s-1', 'ep-1', 1, 1, 1024, '[]')`,
+	); err != nil {
+		t.Fatalf("insert chat_outline_cache: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_edit_leases (session_id, epoch, owner_id, caller_key, edit_id, message_id, card_fingerprint, expires_at)
+		 VALUES ('s-1', 'ep-1', 'own-1', 'caller-1', 'ed-1', 'm-1', 'fp-1', ?)`,
+		now,
+	); err != nil {
+		t.Fatalf("insert chat_edit_leases: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM chat_sessions WHERE id = 's-1'`); err != nil {
+		t.Fatalf("delete chat_session cascade: %v", err)
+	}
+	for _, tbl := range []string{
+		"chat_state",
+		"chat_submissions",
+		"chat_rewind_checkpoints",
+		"chat_outline_cache",
+		"chat_edit_leases",
+	} {
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + tbl).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", tbl, err)
+		}
+		if count != 0 {
+			t.Errorf("expected %s empty after chat_sessions cascade delete, got %d", tbl, count)
+		}
 	}
 }

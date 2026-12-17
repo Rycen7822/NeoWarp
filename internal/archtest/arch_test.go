@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,6 +90,8 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/internal/scheduler",
 				modulePrefix + "/internal/store",
 				modulePrefix + "/internal/workspace",
+				modulePrefix + "/internal/chat",
+				modulePrefix + "/internal/bots",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -252,33 +255,15 @@ func TestProductionDesktopPlatformBoundaries(t *testing.T) {
 
 func TestDesktopNativeViewOnlyAST(t *testing.T) {
 	repoRoot := findRepoRoot(t)
-	dirs := []string{
+	scanned, violations, err := scanNativeDesktopDirs(
 		filepath.Join(repoRoot, "cmd", "neowarp"),
 		filepath.Join(repoRoot, "internal", "desktop"),
+	)
+	if err != nil {
+		t.Fatalf("scan native desktop dirs: %v", err)
 	}
-	var scanned int
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("read %s: %v", dir, err)
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") ||
-				strings.HasSuffix(entry.Name(), "_test.go") {
-				continue
-			}
-			fullPath := filepath.Join(dir, entry.Name())
-			src, err := os.ReadFile(fullPath)
-			if err != nil {
-				t.Fatalf("read %s: %v", fullPath, err)
-			}
-			scanned++
-			if violations := checkNativeDesktopSource(fullPath, src); len(violations) > 0 {
-				for _, v := range violations {
-					t.Error(v)
-				}
-			}
-		}
+	for _, v := range violations {
+		t.Error(v)
 	}
 	if scanned == 0 {
 		t.Fatal("AST native-view guard scanned zero desktop files")
@@ -316,6 +301,30 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			name:     "workspace imports desktop",
 			pkg:      modulePrefix + "/internal/workspace",
 			dep:      modulePrefix + "/internal/desktop",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "chat imports mygo ui",
+			pkg:      modulePrefix + "/internal/chat/journal",
+			dep:      mygoPrefix + "/ui",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "chat imports desktop",
+			pkg:      modulePrefix + "/internal/chat",
+			dep:      modulePrefix + "/internal/desktop/chat",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "bots imports terminal",
+			pkg:      modulePrefix + "/internal/bots/control",
+			dep:      modulePrefix + "/internal/terminal",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "bots imports webview",
+			pkg:      modulePrefix + "/internal/bots",
+			dep:      "example.com/webview",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
@@ -480,6 +489,13 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 					mygoPrefix + "/plugins/terminal",
 				},
 			},
+			{
+				ImportPath: modulePrefix + "/internal/bots",
+				Deps: []string{
+					modulePrefix + "/internal/chat",
+					modulePrefix + "/internal/store",
+				},
+			},
 		}
 		_, violations := evaluateImportRules(synthetic, rules)
 		if len(violations) != 0 {
@@ -563,6 +579,52 @@ func bad() {
 	if vs := checkNativeDesktopSource("bad_wv.go", badWebViewSrc); len(vs) == 0 {
 		t.Fatal("expected AST violation for ui.WebView(...)")
 	}
+
+	tmpDir := t.TempDir()
+	nestedChatDir := filepath.Join(tmpDir, "chat")
+	if err := os.MkdirAll(nestedChatDir, 0o755); err != nil {
+		t.Fatalf("mkdir nested chat: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedChatDir, "bad_nested.go"), badWebViewSrc, 0o600); err != nil {
+		t.Fatalf("write nested violation: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedChatDir, "ignored_test.go"), badURLSrc, 0o600); err != nil {
+		t.Fatalf("write nested test file: %v", err)
+	}
+	scanned, vs, err := scanNativeDesktopDirs(tmpDir)
+	if err != nil {
+		t.Fatalf("scanNativeDesktopDirs: %v", err)
+	}
+	if scanned != 1 || len(vs) != 1 {
+		t.Fatalf("nested scan = (scanned=%d, violations=%v), want (1, 1)", scanned, vs)
+	}
+}
+
+func scanNativeDesktopDirs(dirs ...string) (int, []string, error) {
+	var scanned int
+	var violations []string
+	for _, root := range dirs {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") ||
+				strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			scanned++
+			violations = append(violations, checkNativeDesktopSource(path, src)...)
+			return nil
+		})
+		if err != nil {
+			return scanned, violations, fmt.Errorf("walk %s: %w", root, err)
+		}
+	}
+	return scanned, violations, nil
 }
 
 func evaluateImportRules(pkgs []goListPackage, rules []boundaryRule) (map[string]int, []string) {
