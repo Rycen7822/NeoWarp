@@ -1,0 +1,900 @@
+package openui
+
+import (
+	"encoding/json"
+	"errors"
+	"go/parser"
+	gotoken "go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestOpenUIConformanceFixtures10(t *testing.T) {
+	fixturesDir := filepath.Join("..", "..", "..", "..", "references", "openui", "spec", "fixtures", "1.0")
+	libPath := filepath.Join(fixturesDir, "library.json")
+	libBytes, err := os.ReadFile(libPath)
+	if err != nil {
+		t.Skipf("openui 1.0 reference fixtures not present at %s: %v", libPath, err)
+	}
+	lib, err := ParseLibrarySpecJSON(libBytes)
+	if err != nil {
+		t.Fatalf("ParseLibrarySpecJSON: %v", err)
+	}
+	if fn, ok := lib.LookupFunction("Upper"); ok {
+		fn.Fn = func(args map[string]any) (any, error) {
+			s, ok := args["text"].(string)
+			if !ok {
+				return nil, errors.New("text must be string")
+			}
+			return strings.ToUpper(s), nil
+		}
+	} else {
+		lib.RegisterFunction(&FunctionSpec{
+			Name: "Upper",
+			Params: []PropSpec{
+				{Name: "text", Type: "string", Required: true},
+			},
+			Fn: func(args map[string]any) (any, error) {
+				s, ok := args["text"].(string)
+				if !ok {
+					return nil, errors.New("text must be string")
+				}
+				return strings.ToUpper(s), nil
+			},
+		})
+	}
+
+	categories := []string{"grammar", "entry", "streaming", "evaluation", "state", "actions", "editing", "errors"}
+	totalCases := 0
+	for _, cat := range categories {
+		catDir := filepath.Join(fixturesDir, cat)
+		entries, err := os.ReadDir(catDir)
+		if err != nil {
+			t.Fatalf("readdir %s: %v", catDir, err)
+		}
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			caseDir := filepath.Join(catDir, ent.Name())
+			caseName := cat + "/" + ent.Name()
+			totalCases++
+			t.Run(caseName, func(t *testing.T) {
+				runConformanceCase(t, lib, caseName, caseDir)
+			})
+		}
+	}
+	if totalCases == 0 {
+		t.Fatal("discovered zero conformance fixtures")
+	}
+}
+
+func runConformanceCase(t *testing.T, lib *LibrarySpec, caseName, caseDir string) {
+	t.Helper()
+	expectedPath := filepath.Join(caseDir, "expected.json")
+	var expected map[string]any
+	if rawExp, err := os.ReadFile(expectedPath); err == nil {
+		if err := json.Unmarshal(rawExp, &expected); err != nil {
+			t.Fatalf("unmarshal expected.json: %v", err)
+		}
+	}
+
+	executed := false
+	if rawVal, err := os.ReadFile(filepath.Join(caseDir, "validation.json")); err == nil {
+		executed = true
+		var vf struct {
+			Cases []struct {
+				Rules map[string]any `json:"rules"`
+				Value any            `json:"value"`
+				Valid bool           `json:"valid"`
+			} `json:"cases"`
+		}
+		if err := json.Unmarshal(rawVal, &vf); err != nil {
+			t.Fatalf("unmarshal validation.json: %v", err)
+		}
+		for i, c := range vf.Cases {
+			got, _ := ValidateField(c.Rules, c.Value)
+			if got != c.Valid {
+				t.Errorf("validation case #%d rules=%v value=%#v: got %v want %v", i, c.Rules, c.Value, got, c.Valid)
+			}
+		}
+	}
+
+	var doc *Document
+	if rawChunks, err := os.ReadFile(filepath.Join(caseDir, "chunks.json")); err == nil {
+		executed = true
+		var chunks []string
+		if err := json.Unmarshal(rawChunks, &chunks); err != nil {
+			t.Fatalf("unmarshal chunks.json: %v", err)
+		}
+		sp := NewStreamParser(lib)
+		for _, ch := range chunks {
+			sp.WriteChunk(ch)
+		}
+		streamDoc := sp.End()
+		batchDoc := ParseBatch(lib, strings.Join(chunks, ""))
+		if expected != nil {
+			assertDocumentMatchesExpected(t, "stream", streamDoc, expected)
+			assertDocumentMatchesExpected(t, "batch", batchDoc, expected)
+		}
+		streamSum := normalizeJSONValue(t, streamDoc.Summarize())
+		batchSum := normalizeJSONValue(t, batchDoc.Summarize())
+		if !reflect.DeepEqual(streamSum, batchSum) {
+			t.Errorf("stream != batch summary:\nstream=%#v\nbatch=%#v", streamSum, batchSum)
+		}
+		doc = streamDoc
+	} else if rawInput, err := os.ReadFile(filepath.Join(caseDir, "input.oui")); err == nil {
+		executed = true
+		source := string(rawInput)
+		if rawPatch, perr := os.ReadFile(filepath.Join(caseDir, "patch.oui")); perr == nil {
+			merged, _ := MergePatch(source, string(rawPatch))
+			doc = ParseBatch(lib, merged)
+		} else {
+			doc = ParseBatch(lib, source)
+		}
+		if expected != nil {
+			assertDocumentMatchesExpected(t, "batch", doc, expected)
+		}
+		if strings.HasSuffix(caseName, "010-roundtrip-tree") && doc.Root != nil {
+			serialized := SerializeTree(doc.Root, lib, doc.StateDefaults)
+			rtDoc := ParseBatch(lib, serialized)
+			origRoot := normalizeJSONValue(t, summarizeValue(doc.Root))
+			rtRoot := normalizeJSONValue(t, summarizeValue(rtDoc.Root))
+			if !reflect.DeepEqual(origRoot, rtRoot) {
+				t.Errorf("roundtrip root mismatch:\nserialized:\n%s\norig=%#v\nrt=%#v", serialized, origRoot, rtRoot)
+			}
+		}
+	}
+	if !executed {
+		t.Fatalf("fixture %s contained neither chunks.json, input.oui, nor validation.json", caseName)
+	}
+
+	if rawInter, err := os.ReadFile(filepath.Join(caseDir, "interactions.json")); err == nil {
+		if doc == nil {
+			t.Fatal("interactions.json without parsed document")
+		}
+		runInteractionsCase(t, doc, rawInter)
+	}
+}
+
+func assertDocumentMatchesExpected(t *testing.T, mode string, doc *Document, expected map[string]any) {
+	t.Helper()
+	got := normalizeJSONValue(t, doc.Summarize()).(map[string]any)
+
+	if wantRoot, ok := expected["root"]; ok {
+		gotRoot := got["root"]
+		if !reflect.DeepEqual(gotRoot, wantRoot) {
+			gotJSON, _ := json.MarshalIndent(gotRoot, "", "  ")
+			wantJSON, _ := json.MarshalIndent(wantRoot, "", "  ")
+			t.Errorf("[%s] root mismatch:\ngot:\n%s\nwant:\n%s", mode, gotJSON, wantJSON)
+		}
+	}
+
+	if wantIncomplete, ok := expected["incomplete"].(bool); ok {
+		if got["incomplete"] != wantIncomplete {
+			t.Errorf("[%s] incomplete: got %v want %v", mode, got["incomplete"], wantIncomplete)
+		}
+	}
+
+	if wantUnres, ok := expected["unresolved"]; ok {
+		assertStringSetEqual(t, mode+" unresolved", toStringSlice(got["unresolved"]), toStringSlice(wantUnres))
+	}
+
+	if wantOrph, ok := expected["orphans"]; ok {
+		assertStringSetEqual(t, mode+" orphans", toStringSlice(got["orphans"]), toStringSlice(wantOrph))
+	}
+
+	if wantErrs, ok := expected["errors"]; ok {
+		assertErrorMultisetMatches(t, mode+" errors", doc.Errors, toMapSlice(wantErrs))
+	}
+
+	if wantErrObjs, ok := expected["errorObjects"]; ok {
+		assertErrorObjectsMatch(t, mode+" errorObjects", doc.Errors, toMapSlice(wantErrObjs))
+	}
+
+	if wantState, ok := expected["state"]; ok {
+		gotState := got["state"]
+		if !reflect.DeepEqual(gotState, wantState) {
+			t.Errorf("[%s] state mismatch:\ngot=%#v\nwant=%#v", mode, gotState, wantState)
+		}
+	}
+
+	if wantStmts, ok := expected["statements"]; ok {
+		wantNames := toStringSlice(wantStmts)
+		if !reflect.DeepEqual(doc.Order, wantNames) {
+			t.Errorf("[%s] statements mismatch:\ngot=%v\nwant=%v", mode, doc.Order, wantNames)
+		}
+	}
+}
+
+func assertStringSetEqual(t *testing.T, label string, got, want []string) {
+	t.Helper()
+	g := slices.Clone(got)
+	w := slices.Clone(want)
+	slices.Sort(g)
+	slices.Sort(w)
+	if !reflect.DeepEqual(g, w) {
+		t.Errorf("%s mismatch: got=%v want=%v", label, g, w)
+	}
+}
+
+func assertErrorMultisetMatches(t *testing.T, label string, got []Diagnostic, want []map[string]any) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("%s count mismatch: got %d (%+v), want %d (%v)", label, len(got), got, len(want), want)
+		return
+	}
+	used := make([]bool, len(got))
+	for _, w := range want {
+		wCode, _ := w["code"].(string)
+		wStmt, hasStmt := w["statementId"].(string)
+		matched := false
+		for i, g := range got {
+			if used[i] {
+				continue
+			}
+			if g.Code != wCode {
+				continue
+			}
+			if hasStmt && g.StatementID != wStmt {
+				continue
+			}
+			used[i] = true
+			matched = true
+			break
+		}
+		if !matched {
+			t.Errorf("%s missing expected error %v in got=%+v", label, w, got)
+		}
+	}
+}
+
+func assertErrorObjectsMatch(t *testing.T, label string, got []Diagnostic, want []map[string]any) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("%s count mismatch: got %d (%+v), want %d (%v)", label, len(got), got, len(want), want)
+		return
+	}
+	used := make([]bool, len(got))
+	for _, w := range want {
+		matched := false
+		for i, g := range got {
+			if used[i] {
+				continue
+			}
+			if diagMatchesPartial(g, w) {
+				used[i] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%s missing expected errorObject %v in got=%+v", label, w, got)
+		}
+	}
+}
+
+func diagMatchesPartial(g Diagnostic, w map[string]any) bool {
+	for k, wv := range w {
+		ws, _ := wv.(string)
+		switch k {
+		case "source":
+			if g.Source != ws {
+				return false
+			}
+		case "code":
+			if g.Code != ws {
+				return false
+			}
+		case "statementId":
+			if g.StatementID != ws {
+				return false
+			}
+		case "component":
+			if g.Component != ws {
+				return false
+			}
+		case "path":
+			if g.Path != ws {
+				return false
+			}
+		case "toolName":
+			if g.ToolName != ws {
+				return false
+			}
+		case "severity":
+			if g.Severity != ws {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func runInteractionsCase(t *testing.T, doc *Document, raw []byte) {
+	t.Helper()
+	var spec struct {
+		Interactions []map[string]any `json:"interactions"`
+		Expected     struct {
+			Events    []map[string]any `json:"events"`
+			State     map[string]any   `json:"state"`
+			ToolCalls []map[string]any `json:"toolCalls"`
+		} `json:"expected"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("unmarshal interactions.json: %v", err)
+	}
+
+	toolResults := make(map[string]any)
+	for _, inter := range spec.Interactions {
+		if toolName, ok := inter["tool"].(string); ok {
+			toolResults[toolName] = inter["result"]
+		}
+	}
+
+	calls := []ToolCallRecord{}
+	rt := NewRuntime(func(tool string, args map[string]any) (any, error) {
+		res, ok := toolResults[tool]
+		if !ok {
+			return nil, errors.New("tool not found: " + tool)
+		}
+		rec := ToolCallRecord{Tool: tool, Args: args}
+		if len(calls) == 0 || calls[len(calls)-1].Tool != rec.Tool || !reflect.DeepEqual(calls[len(calls)-1].Args, rec.Args) {
+			calls = append(calls, rec)
+		}
+		return res, nil
+	})
+	rt.SyncDocument(doc)
+
+	var events []ActionEvent
+	onEvent := func(ev ActionEvent) {
+		events = append(events, ev)
+	}
+
+	for _, inter := range spec.Interactions {
+		if pair, ok := inter["type"].([]any); ok && len(pair) == 2 {
+			stmtID, _ := pair[0].(string)
+			text, _ := pair[1].(string)
+			liveDoc := rt.EvaluateCurrent()
+			node, formName := findNodeByStatementID(liveDoc.Root, stmtID, "")
+			if node == nil {
+				t.Fatalf("type target %q not found in tree", stmtID)
+			}
+			fieldName := propString(node, "name")
+			compType := strings.ToLower(node.Type)
+			rt.SetFormField(formName, fieldName, text, compType)
+			if br, ok := node.Props["value"].(BindingRef); ok {
+				rt.SetState(br.Var, text)
+			}
+		}
+		if stmtID, ok := inter["click"].(string); ok {
+			liveDoc := rt.EvaluateCurrent()
+			node, formName := findNodeByStatementID(liveDoc.Root, stmtID, "")
+			if node == nil {
+				t.Fatalf("click target %q not found in tree", stmtID)
+			}
+			if plan, ok := node.Props["action"].(*ActionPlan); ok {
+				rt.DispatchAction(plan, formName, onEvent)
+			} else if plan, ok := node.Props["share"].(*ActionPlan); ok {
+				rt.DispatchAction(plan, formName, onEvent)
+			} else {
+				rt.DispatchAction(&ActionPlan{
+					Actions: []ActionStep{{Action: "ToAssistant", Args: []any{propString(node, "label")}}},
+				}, formName, onEvent)
+			}
+		}
+	}
+
+	if spec.Expected.Events != nil {
+		if len(events) != len(spec.Expected.Events) {
+			t.Errorf("events count mismatch: got %d (%+v), want %d (%+v)", len(events), events, len(spec.Expected.Events), spec.Expected.Events)
+		} else {
+			for i, wantEv := range spec.Expected.Events {
+				gotMap := normalizeJSONValue(t, events[i]).(map[string]any)
+				for k, wv := range wantEv {
+					gv, exists := gotMap[k]
+					if wv == nil {
+						if exists && gv != nil && gv != "" {
+							t.Errorf("event[%d].%s: got %#v want nil/absent", i, k, gv)
+						}
+						continue
+					}
+					if !reflect.DeepEqual(gv, wv) {
+						t.Errorf("event[%d].%s mismatch:\ngot=%#v\nwant=%#v", i, k, gv, wv)
+					}
+				}
+			}
+		}
+	}
+
+	if spec.Expected.State != nil {
+		gotState := normalizeJSONValue(t, rt.StateSnapshot()).(map[string]any)
+		if !reflect.DeepEqual(gotState, spec.Expected.State) {
+			t.Errorf("interaction state mismatch:\ngot=%#v\nwant=%#v", gotState, spec.Expected.State)
+		}
+	}
+
+	if spec.Expected.ToolCalls != nil {
+		gotCalls := normalizeJSONValue(t, calls)
+		wantCalls := normalizeJSONValue(t, spec.Expected.ToolCalls)
+		if !reflect.DeepEqual(gotCalls, wantCalls) {
+			t.Errorf("toolCalls mismatch:\ngot=%#v\nwant=%#v", gotCalls, wantCalls)
+		}
+	}
+}
+
+func findNodeByStatementID(node *ComponentNode, stmtID, formName string) (*ComponentNode, string) {
+	if node == nil {
+		return nil, ""
+	}
+	if node.StatementID == stmtID {
+		return node, formName
+	}
+	nextForm := formName
+	if node.Type == "Form" {
+		nextForm = propString(node, "name")
+	}
+	for _, v := range node.Props {
+		switch x := v.(type) {
+		case *ComponentNode:
+			if found, fn := findNodeByStatementID(x, stmtID, nextForm); found != nil {
+				return found, fn
+			}
+		case []any:
+			for _, el := range x {
+				if cn, ok := el.(*ComponentNode); ok {
+					if found, fn := findNodeByStatementID(cn, stmtID, nextForm); found != nil {
+						return found, fn
+					}
+				}
+			}
+		}
+	}
+	return nil, ""
+}
+
+func normalizeJSONValue(t *testing.T, v any) any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json marshal: %v", err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("json unmarshal: %v", err)
+	}
+	return out
+}
+
+func toStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return []string{}
+	}
+	out := make([]string, 0, len(arr))
+	for _, el := range arr {
+		if s, ok := el.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func toMapSlice(v any) []map[string]any {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(arr))
+	for _, el := range arr {
+		if m, ok := el.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestOpenUIGrammarEvalBuiltinsAndEditing(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		"```openui",
+		"$filter = \"open\"",
+		"rows = [{name: \"Alpha\", status: \"open\", cost: 10.4}, " +
+			"{name: \"Beta\", status: \"closed\", cost: 25.6}, " +
+			"{name: \"Gamma\", status: \"open\", cost: 15.2}]",
+		"filtered = @Filter(rows, \"status\", \"==\", $filter)",
+		"sorted = @Sort(filtered, \"cost\", \"desc\")",
+		"root = Stack([title, metric, tbl])",
+		"title = Heading(\"Tickets: \" + @Count(sorted), 2)",
+		"metric = Stat(\"Total Cost\", @Round(@Sum(sorted.cost), 1), \"+12%\")",
+		"tbl = Table([Col(\"Name\", sorted.name), Col(\"Cost\", sorted.cost)])",
+		"```",
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected errors: %+v", doc.Errors)
+	}
+	if doc.Root == nil || doc.Root.Type != "Stack" {
+		t.Fatalf("expected Stack root, got %+v", doc.Root)
+	}
+	children := toNodeSlice(doc.Root.Props["children"])
+	if len(children) != 3 {
+		t.Fatalf("expected 3 children, got %d", len(children))
+	}
+	if got := propString(children[0], "text"); got != "Tickets: 2" {
+		t.Fatalf("title got %q want %q", got, "Tickets: 2")
+	}
+	if got := children[1].Props["value"]; got != 25.6 {
+		t.Fatalf("metric value got %#v want 25.6", got)
+	}
+
+	patched, _ := MergePatch(src, "root = Stack([title, metric])\ntbl = null\n")
+	patchedDoc := ParseBatch(lib, patched)
+	if slices.Contains(patchedDoc.Order, "tbl") {
+		t.Fatalf("expected deleted statement tbl removed from order: %v", patchedDoc.Order)
+	}
+	if len(toNodeSlice(patchedDoc.Root.Props["children"])) != 2 {
+		t.Fatalf("expected 2 children after patch")
+	}
+
+	checks := []struct {
+		rules map[string]any
+		val   any
+		want  bool
+	}{
+		{map[string]any{"required": true}, "", false},
+		{map[string]any{"email": true}, "dev@neowarp.dev", true},
+		{map[string]any{"email": true}, "bad email", false},
+		{map[string]any{"url": true}, "https://example.com/a", true},
+		{map[string]any{"url": true}, "not-a-url", false},
+		{map[string]any{"numeric": true}, "42px", true},
+		{map[string]any{"minLength": float64(3), "maxLength": float64(5)}, "abcd", true},
+		{map[string]any{"min": float64(2), "max": float64(10)}, float64(11), false},
+		{map[string]any{"pattern": "^[A-Z]{2}\\d+$"}, "NW42", true},
+	}
+	for i, c := range checks {
+		if ok, _ := ValidateField(c.rules, c.val); ok != c.want {
+			t.Errorf("ValidateField[%d] got %v want %v", i, ok, c.want)
+		}
+	}
+}
+
+func TestOpenUIStreamParserPartialAndReconcile(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	chunks := []string{
+		"Intro text\n```openui\nroot = Stack([hdr",
+		", body])\nhdr = Header(\"Live\", \"Streaming\")\n",
+		"body = Text(\"hello \\",
+		"\"world\\\"\")\n```\n",
+	}
+	sp := NewStreamParser(lib)
+	mid := sp.WriteChunk(chunks[0])
+	if !mid.Incomplete {
+		t.Fatalf("expected mid-stream snapshot to be incomplete")
+	}
+	if mid.Root == nil || mid.Root.Type != "Stack" {
+		t.Fatalf("expected partial Stack root while streaming, got %+v", mid.Root)
+	}
+	for _, ch := range chunks[1:] {
+		sp.WriteChunk(ch)
+	}
+	streamDoc := sp.End()
+	batchDoc := ParseBatch(lib, strings.Join(chunks, ""))
+	if !reflect.DeepEqual(normalizeJSONValue(t, streamDoc.Summarize()), normalizeJSONValue(t, batchDoc.Summarize())) {
+		t.Fatalf("stream and batch outputs diverged")
+	}
+
+	deep := "root = Text(" + strings.Repeat("(", 200) + "\"ok\"" + strings.Repeat(")", 200) + ")"
+	if _, ok := ParseStatement(deep); ok {
+		t.Fatalf("expected deeply nested statement beyond maxParseDepth to fail safely")
+	}
+}
+
+func TestOpenUINativeMyGoRendererAndReactiveState(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		"$query = \"\"",
+		"$tab = \"overview\"",
+		"$agree = false",
+		"$open = true",
+		"root = Stack([hdr, form, acts, status, branch, tabs, coll, alert, badge, stat, tbl, lst, code, diff, chart])",
+		"hdr = Header(\"Dashboard\", \"Native MyGo\")",
+		"form = Form(\"searchForm\", [FormControl(\"Filter\", qInput), notes, picker, agreeBox, toggleBox])",
+		"qInput = Input(\"query\", \"Search...\", $query, {minLength: 2})",
+		"notes = TextArea(\"notes\", \"Notes\", \"\")",
+		"picker = Select(\"tier\", [SelectItem(\"free\", \"Free\"), SelectItem(\"pro\", \"Pro\")], \"pro\")",
+		"agreeBox = Checkbox(\"agree\", \"Accept\", $agree)",
+		"toggleBox = Toggle(\"live\", \"Live Mode\", $agree)",
+		"status = Text(\"Searching for: \" + $query)",
+		"branch = $query != \"\" ? Card(\"Match\", [Text(\"Hit: \" + $query)]) : Text(\"Idle\")",
+		"tabs = Tabs([TabItem(\"overview\", \"Overview\", [Markdown(\"**Bold** text\")]), TabItem(\"raw\", \"Raw\", [Text(\"Raw tab\")])], $tab)",
+		"coll = Collapsible(\"Details\", [Divider(\"Section\"), Heading(\"Sub\", 3)], $open)",
+		"alert = Alert(\"Notice\", \"Ready\", \"success\")",
+		"badge = Badge(\"v1\", \"accent\")",
+		"stat = KPI(\"Throughput\", 99, \"+5%\")",
+		"tbl = Table([Col(\"Service\", [\"API\", \"DB\"]), Col(\"Latency\", [12, 4])])",
+		"lst = List([\"Item A\", \"Item B\"])",
+		"code = Code(\"fmt.Println(1)\", \"go\")",
+		"diff = Diff(\"main.go\", \"--- a/main.go\\n+++ b/main.go\\n@@ -1,1 +1,1 @@\\n-old\\n+new\\n\")",
+		"chart = BarChart([\"Mon\", \"Tue\"], [Series(\"Load\", [40, 75])], \"CPU\")",
+		"acts = Buttons([sendBtn, urlBtn, resetBtn])",
+		"sendBtn = Button(\"Ask\", Action([@ToAssistant(\"Query \" + $query)]), \"primary\")",
+		"urlBtn = Button(\"Docs\", Action([@OpenUrl(\"https://example.com\")]))",
+		"resetBtn = Button(\"Reset\", Action([@Reset($query)]), \"danger\")",
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected parse errors: %+v", doc.Errors)
+	}
+
+	rt := NewRuntime(nil)
+	var events []ActionEvent
+
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	tokens := kit.ResolveTokens(kit.Tokens{
+		Palette: pal,
+		Ruler:   theme.DefaultLayoutRuler(),
+	})
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  tokens,
+			Doc:     doc,
+			Runtime: rt,
+			OnAction: func(ev ActionEvent) {
+				events = append(events, ev)
+			},
+		})
+	}, 960, 1400)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Idle") {
+		t.Fatalf("expected Idle branch initially, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Focus("query"); err != nil {
+		t.Fatalf("focus query input: %v", err)
+	}
+	tt.Type("a")
+	tt.Frame()
+	if !tt.Focused("query") {
+		t.Fatal("Input lost focus on $state edit (remounted instead of fine-grained signal update)")
+	}
+	tt.Type("lpha")
+	tt.Frame()
+	if !tt.Focused("query") {
+		t.Fatal("Input lost focus on second $state edit")
+	}
+	if got := rt.GetState("$query"); got != "alpha" {
+		t.Fatalf("expected $query == alpha, got %#v", got)
+	}
+	if !tt.HasText("Searching for: alpha") || !tt.HasText("Hit: alpha") {
+		t.Fatalf("expected reactive text and conditional branch updated, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Ask"); err != nil {
+		t.Fatalf("click Ask: %v", err)
+	}
+	if err := tt.Click("Docs"); err != nil {
+		t.Fatalf("click Docs: %v", err)
+	}
+	tt.Frame()
+	if len(events) != 2 {
+		t.Fatalf("expected 2 typed ActionEvents, got %d (%+v)", len(events), events)
+	}
+	if events[0].Type != "continue_conversation" || events[0].HumanFriendlyMessage != "Query alpha" {
+		t.Fatalf("unexpected first event: %+v", events[0])
+	}
+	if events[1].Type != "open_url" || events[1].Params["url"] != "https://example.com" {
+		t.Fatalf("unexpected second event: %+v", events[1])
+	}
+
+	if err := tt.Focus("query"); err != nil {
+		t.Fatalf("refocus query: %v", err)
+	}
+	rt.ResetState("$query")
+	tt.Frame()
+	if got := rt.GetState("$query"); got != "" {
+		t.Fatalf("expected $query reset to empty string, got %#v", got)
+	}
+	if !tt.Focused("query") {
+		t.Fatal("Input lost focus on @Reset($query)")
+	}
+	if !tt.HasText("Idle") {
+		t.Fatalf("expected Idle branch restored after reset, texts=%v", tt.Texts())
+	}
+
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUIEachButtonActionsAndFailedQueryNoSpam(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	tokens := kit.ResolveTokens(kit.Tokens{
+		Palette: pal,
+		Ruler:   theme.DefaultLayoutRuler(),
+	})
+
+	eachSrc := strings.Join([]string{
+		"$picked = 0",
+		"$tag = \"init\"",
+		"rows = [{id: 1, label: \"Alpha\"}, {id: 2, label: \"Beta\"}]",
+		"root = Stack([tagText, items])",
+		"tagText = Text(\"Picked: \" + $picked)",
+		"items = Stack(@Each(rows, \"row\", Row([Text(row.label + \": \" + $tag), " +
+			"Button(\"Pick \" + row.label, Action([@Set($picked, row.id), " +
+			"@ToAssistant(\"Pick \" + row.label + \" [\" + $tag + \"]\")])), " +
+			"Button(\"Plain \" + row.label)])))",
+	}, "\n")
+	eachDoc := ParseBatch(lib, eachSrc)
+	if len(eachDoc.Errors) != 0 {
+		t.Fatalf("unexpected parse errors: %+v", eachDoc.Errors)
+	}
+	rtEach := NewRuntime(nil)
+	var events []ActionEvent
+	ttEach := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  tokens,
+			Doc:     eachDoc,
+			Runtime: rtEach,
+			OnAction: func(ev ActionEvent) {
+				events = append(events, ev)
+			},
+		})
+	}, 960, 800)
+	defer ttEach.Close()
+	ttEach.Frame()
+
+	rtEach.SetState("$tag", "live")
+	ttEach.Frame()
+	if !ttEach.HasText("Beta: live") {
+		t.Fatalf("expected reactive @Each row text updated with loop local + live state, texts=%v", ttEach.Texts())
+	}
+	if err := ttEach.Click("Pick Beta"); err != nil {
+		t.Fatalf("click Pick Beta: %v", err)
+	}
+	if err := ttEach.Click("Plain Beta"); err != nil {
+		t.Fatalf("click Plain Beta: %v", err)
+	}
+	ttEach.Frame()
+
+	if got := rtEach.GetState("$picked"); got != float64(2) {
+		t.Fatalf("expected $picked == 2 from @Each button @Set, got %#v", got)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events from @Each buttons, got %d (%+v)", len(events), events)
+	}
+	if events[0].HumanFriendlyMessage != "Pick Beta [live]" {
+		t.Fatalf("expected @Each @ToAssistant with loop local + live $tag, got %q", events[0].HumanFriendlyMessage)
+	}
+	if events[1].HumanFriendlyMessage != "Plain Beta" {
+		t.Fatalf("expected @Each fallback button label preserved, got %q", events[1].HumanFriendlyMessage)
+	}
+	assertOpenUIReactiveClean(t, ttEach)
+
+	querySrc := strings.Join([]string{
+		"$filter = \"open\"",
+		"$other = \"a\"",
+		"q = Query(\"badTool\", {filter: $filter}, [])",
+		"root = Stack([Text($other), Button(\"Retry\", Action([@Run(q)]))])",
+	}, "\n")
+	queryDoc := ParseBatch(lib, querySrc)
+	if len(queryDoc.Errors) != 0 {
+		t.Fatalf("unexpected query parse errors: %+v", queryDoc.Errors)
+	}
+	var callCount int
+	var lastFilter string
+	rtQuery := NewRuntime(func(tool string, args map[string]any) (any, error) {
+		callCount++
+		lastFilter, _ = args["filter"].(string)
+		return nil, errors.New("upstream unavailable")
+	})
+	rtQuery.SyncDocument(queryDoc)
+	if callCount != 1 {
+		t.Fatalf("expected 1 initial failing query call, got %d", callCount)
+	}
+
+	ttQuery := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  tokens,
+			Doc:     queryDoc,
+			Runtime: rtQuery,
+		})
+	}, 640, 400)
+	defer ttQuery.Close()
+	ttQuery.Frame()
+	if callCount != 1 {
+		t.Fatalf("failed query re-ran on mount: got %d calls, want 1", callCount)
+	}
+
+	rtQuery.SetState("$other", "b")
+	rtQuery.SetState("$other", "c")
+	ttQuery.Frame()
+	if callCount != 1 {
+		t.Fatalf("failed query spammed on unrelated $state updates: got %d calls, want 1", callCount)
+	}
+
+	rtQuery.SetState("$filter", "closed")
+	ttQuery.Frame()
+	if callCount != 2 || lastFilter != "closed" {
+		t.Fatalf("expected failed query to re-run once on arg change: calls=%d filter=%q", callCount, lastFilter)
+	}
+
+	if err := ttQuery.Click("Retry"); err != nil {
+		t.Fatalf("click Retry: %v", err)
+	}
+	ttQuery.Frame()
+	if callCount != 3 {
+		t.Fatalf("expected explicit @Run(q) to retry failed query once: got %d calls, want 3", callCount)
+	}
+	assertOpenUIReactiveClean(t, ttQuery)
+}
+
+func assertOpenUIReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked signal reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned writes during render/effect: %v", got)
+	}
+	if got := tt.StoreWrites(); len(got) > 0 {
+		t.Errorf("store writes during render/effect: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("static effects detected: %v", got)
+	}
+}
+
+func TestOpenUIZeroWebViewAndNoHardcodedColorsAST(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	fset := gotoken.NewFileSet()
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		src := string(raw)
+		var codeLines []string
+		for _, line := range strings.Split(src, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			codeLines = append(codeLines, line)
+		}
+		codeOnly := strings.Join(codeLines, "\n")
+		for _, forbidden := range []string{"webview", "WebView", "wails", "s.RGB(", "s.RGBA(", ".Hex("} {
+			if strings.Contains(codeOnly, forbidden) {
+				t.Errorf("%s contains forbidden token %q", name, forbidden)
+			}
+		}
+		f, err := parser.ParseFile(fset, name, src, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, imp := range f.Imports {
+			path := strings.Trim(imp.Path.Value, `"`)
+			if strings.Contains(strings.ToLower(path), "webview") || strings.Contains(path, "os/exec") || strings.Contains(path, "net/http") {
+				t.Errorf("%s imports forbidden package %q", name, path)
+			}
+		}
+	}
+}
