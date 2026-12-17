@@ -1,0 +1,797 @@
+package groups
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/bots/home"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
+)
+
+const tsFormat = "2006-01-02T15:04:05.000000000Z"
+
+var (
+	// ErrGroupNotFound indicates the requested local bot group does not exist.
+	ErrGroupNotFound = errors.New("bots/groups: group not found")
+	// ErrGroupExists indicates the hidden group-<slug> folder is already reserved.
+	ErrGroupExists = errors.New("bots/groups: group folder already exists")
+	// ErrInvalidGroup indicates missing required fields or an invalid slug.
+	ErrInvalidGroup = errors.New("bots/groups: invalid group configuration")
+	// ErrOperationConflict indicates an operation_id was reused for a different message payload.
+	ErrOperationConflict = errors.New("bots/groups: operation_id reused with conflicting payload")
+	// ErrRevisionConflict indicates an optimistic revision mismatch on send or update.
+	ErrRevisionConflict = errors.New("bots/groups: group revision changed")
+)
+
+// Group represents a purely local multi-bot chat room (zero remote hosts).
+type Group struct {
+	ID             string           `json:"id"`
+	Slug           string           `json:"slug"`
+	Name           string           `json:"name"`
+	Folder         string           `json:"folder"`
+	MemberBotIDs   []string         `json:"member_bot_ids"`
+	Topic          string           `json:"topic,omitempty"`
+	ReplyMode      ReplyMode        `json:"reply_mode"`
+	Revision       int64            `json:"revision"`
+	StoppedThrough map[string]int64 `json:"stopped_through,omitempty"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
+}
+
+// CreateGroupRequest specifies fields for creating a new local bot group.
+type CreateGroupRequest struct {
+	Slug         string
+	Name         string
+	MemberBotIDs []string
+	Topic        string
+	ReplyMode    ReplyMode
+}
+
+// UpdateGroupRequest specifies mutable fields for an existing local bot group.
+type UpdateGroupRequest struct {
+	Name         *string
+	MemberBotIDs []string
+	ReplaceBots  bool
+	Topic        *string
+	ReplyMode    *ReplyMode
+}
+
+// Message mirrors one ordered row in bot_group_messages.
+type Message struct {
+	Sequence   int64          `json:"sequence"`
+	ID         string         `json:"id"`
+	GroupID    string         `json:"group_id"`
+	ThreadID   string         `json:"thread_id,omitempty"`
+	SenderKind string         `json:"sender_kind"`
+	SenderID   string         `json:"sender_id"`
+	Body       string         `json:"body"`
+	Mentions   []string       `json:"mentions,omitempty"`
+	Payload    map[string]any `json:"payload,omitempty"`
+	CreatedAt  time.Time      `json:"created_at"`
+}
+
+// AppendMessageRequest supplies inputs for idempotent message insertion.
+type AppendMessageRequest struct {
+	OperationID string
+	MessageID   string
+	GroupID     string
+	ThreadID    string
+	SenderKind  string
+	SenderID    string
+	Body        string
+	Mentions    []string
+	Payload     map[string]any
+}
+
+// PendingContext carries the bounded room context stored in bot_group_pending.
+type PendingContext struct {
+	ThreadID          string `json:"thread_id,omitempty"`
+	RootMessageID     string `json:"root_message_id"`
+	RootSequence      int64  `json:"root_sequence"`
+	SourceMessageID   string `json:"source_message_id"`
+	SourceOperationID string `json:"source_operation_id,omitempty"`
+	RequesterBotID    string `json:"requester_bot_id,omitempty"`
+	Excerpt           string `json:"excerpt,omitempty"`
+}
+
+// PendingHandoff mirrors one queued turn row in bot_group_pending.
+type PendingHandoff struct {
+	OperationID string         `json:"operation_id"`
+	GroupID     string         `json:"group_id"`
+	BotID       string         `json:"bot_id"`
+	Context     PendingContext `json:"context"`
+	CreatedAt   time.Time      `json:"created_at"`
+}
+
+type groupFolderMeta struct {
+	ID             string           `json:"id"`
+	Slug           string           `json:"slug"`
+	ReplyMode      ReplyMode        `json:"reply_mode"`
+	Revision       int64            `json:"revision"`
+	StoppedThrough map[string]int64 `json:"stopped_through,omitempty"`
+}
+
+// Store persists local bot groups, idempotent messages, pending handoffs, and
+// hidden group-<slug> folders over SQLite and the local filesystem.
+type Store struct {
+	db         *sql.DB
+	groupsRoot string
+	nowFn      func() time.Time
+}
+
+// NewStore constructs a local Bot Group Store backed by db and groupsRoot.
+func NewStore(db *sql.DB, groupsRoot string, nowFn func() time.Time) *Store {
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	return &Store{
+		db:         db,
+		groupsRoot: groupsRoot,
+		nowFn:      nowFn,
+	}
+}
+
+// ReserveGroupFolder exclusively creates <groupsRoot>/group-<slug> after validating
+// slug and strict path confinement under groupsRoot.
+func ReserveGroupFolder(groupsRoot, slug string) (string, error) {
+	if err := home.ValidateSlug(slug); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidGroup, err)
+	}
+	if strings.TrimSpace(groupsRoot) == "" {
+		return "", fmt.Errorf("%w: groups root is required", ErrInvalidGroup)
+	}
+	if err := os.MkdirAll(groupsRoot, 0o700); err != nil {
+		return "", err
+	}
+	root, err := pathguard.ResolveRootDir(groupsRoot, "groups root")
+	if err != nil {
+		return "", err
+	}
+	folder := filepath.Join(root, "group-"+slug)
+	if !pathguard.IsStrictlyWithinRoot(root, folder) {
+		return "", fmt.Errorf("%w: %s", pathguard.ErrTraversal, slug)
+	}
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("%w: %s", ErrGroupExists, folder)
+		}
+		return "", err
+	}
+	return folder, nil
+}
+
+// CreateGroup validates inputs, reserves hidden group-<slug>, persists metadata
+// and inserts the bot_groups row atomically (cleaning up on DB failure).
+func (s *Store) CreateGroup(ctx context.Context, req CreateGroupRequest) (Group, error) {
+	slug := strings.TrimSpace(req.Slug)
+	if err := home.ValidateSlug(slug); err != nil {
+		return Group{}, fmt.Errorf("%w: %v", ErrInvalidGroup, err)
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = slug
+	}
+	members := dedupeStrings(req.MemberBotIDs)
+	mode := normalizeReplyMode(req.ReplyMode)
+	if mode.Kind == ReplyModeBot && !containsString(members, mode.BotID) {
+		return Group{}, ErrReplyBotNotMember
+	}
+
+	folder, err := ReserveGroupFolder(s.groupsRoot, slug)
+	if err != nil {
+		return Group{}, err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(folder)
+		}
+	}()
+
+	now := s.nowFn().UTC()
+	group := Group{
+		ID:             newShortGroupID("grp"),
+		Slug:           slug,
+		Name:           name,
+		Folder:         folder,
+		MemberBotIDs:   members,
+		Topic:          strings.TrimSpace(req.Topic),
+		ReplyMode:      mode,
+		Revision:       1,
+		StoppedThrough: make(map[string]int64),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := writeGroupFolderMeta(folder, group); err != nil {
+		return Group{}, err
+	}
+
+	membersRaw, _ := json.Marshal(members)
+	ts := now.Format(tsFormat)
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO bot_groups (id, name, member_bot_ids_json, topic, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		group.ID, group.Name, string(membersRaw), group.Topic, ts, ts,
+	)
+	if err != nil {
+		return Group{}, err
+	}
+	cleanup = false
+	return group, nil
+}
+
+// GetGroup loads a local group by ID and hydrates its folder metadata and stop watermarks.
+func (s *Store) GetGroup(ctx context.Context, groupID string) (Group, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, name, member_bot_ids_json, topic, created_at, updated_at
+		FROM bot_groups
+		WHERE id = ?`, groupID)
+	g, err := scanGroupRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Group{}, ErrGroupNotFound
+	}
+	if err != nil {
+		return Group{}, err
+	}
+	s.hydrateGroupMeta(ctx, &g)
+	return g, nil
+}
+
+// ListGroups returns all local groups ordered by updated_at DESC, id ASC.
+func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, member_bot_ids_json, topic, created_at, updated_at
+		FROM bot_groups
+		ORDER BY updated_at DESC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	var out []Group
+	for rows.Next() {
+		g, serr := scanGroupRow(rows)
+		if serr != nil {
+			_ = rows.Close()
+			return nil, serr
+		}
+		out = append(out, g)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		s.hydrateGroupMeta(ctx, &out[i])
+	}
+	return out, nil
+}
+
+// UpdateGroup mutates name, members, topic, or reply mode, bumping Revision.
+func (s *Store) UpdateGroup(ctx context.Context, groupID string, req UpdateGroupRequest) (Group, error) {
+	g, err := s.GetGroup(ctx, groupID)
+	if err != nil {
+		return Group{}, err
+	}
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			return Group{}, fmt.Errorf("%w: name cannot be empty", ErrInvalidGroup)
+		}
+		g.Name = trimmed
+	}
+	if req.ReplaceBots {
+		g.MemberBotIDs = dedupeStrings(req.MemberBotIDs)
+	}
+	if req.Topic != nil {
+		g.Topic = strings.TrimSpace(*req.Topic)
+	}
+	if req.ReplyMode != nil {
+		g.ReplyMode = normalizeReplyMode(*req.ReplyMode)
+	}
+	if g.ReplyMode.Kind == ReplyModeBot && !containsString(g.MemberBotIDs, g.ReplyMode.BotID) {
+		return Group{}, ErrReplyBotNotMember
+	}
+	g.Revision++
+	g.UpdatedAt = s.nowFn().UTC()
+
+	membersRaw, _ := json.Marshal(g.MemberBotIDs)
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE bot_groups
+		SET name = ?, member_bot_ids_json = ?, topic = ?, updated_at = ?
+		WHERE id = ?`,
+		g.Name, string(membersRaw), g.Topic, g.UpdatedAt.Format(tsFormat), g.ID,
+	)
+	if err != nil {
+		return Group{}, err
+	}
+	if g.Folder != "" {
+		if err := writeGroupFolderMeta(g.Folder, g); err != nil {
+			return Group{}, err
+		}
+	}
+	return g, nil
+}
+
+// DeleteGroup removes a local group from SQLite (cascading messages, operations,
+// and pending handoffs) and optionally deletes its reserved group-<slug> folder.
+func (s *Store) DeleteGroup(ctx context.Context, groupID string, removeFiles bool) error {
+	g, err := s.GetGroup(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM bot_groups WHERE id = ?`, g.ID)
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return ErrGroupNotFound
+	}
+	if removeFiles && g.Folder != "" {
+		if err := os.RemoveAll(g.Folder); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AppendMessageIdempotent inserts a group message transactionally guarded by
+// bot_group_operations. Replaying the same operation_id with matching group/body
+// returns the original message with deduped=true; mismatched payloads fail closed.
+func (s *Store) AppendMessageIdempotent(ctx context.Context, req AppendMessageRequest) (Message, bool, error) {
+	if strings.TrimSpace(req.GroupID) == "" || strings.TrimSpace(req.SenderKind) == "" {
+		return Message{}, false, fmt.Errorf("%w: group_id and sender_kind are required", ErrInvalidGroup)
+	}
+	opID := strings.TrimSpace(req.OperationID)
+	if opID == "" {
+		opID = newShortGroupID("gop")
+	}
+	msgID := strings.TrimSpace(req.MessageID)
+	if msgID == "" {
+		msgID = newShortGroupID("gm")
+	}
+	mentions := dedupeStrings(req.Mentions)
+	mentionsRaw, _ := json.Marshal(mentions)
+	payload := req.Payload
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payloadRaw, err := json.Marshal(payload)
+	if err != nil {
+		return Message{}, false, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Message{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingGroupID, existingMsgID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT group_id, message_id FROM bot_group_operations WHERE operation_id = ?`, opID,
+	).Scan(&existingGroupID, &existingMsgID)
+	if err == nil {
+		existing, gerr := getMessageTx(ctx, tx, existingMsgID)
+		if gerr != nil {
+			return Message{}, false, gerr
+		}
+		if existingGroupID != req.GroupID || existing.ThreadID != req.ThreadID || existing.Body != req.Body {
+			return Message{}, false, ErrOperationConflict
+		}
+		return existing, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Message{}, false, err
+	}
+
+	now := s.nowFn().UTC()
+	ts := now.Format(tsFormat)
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO bot_group_messages (
+			id, group_id, thread_id, sender_kind, sender_id, body, mentions_json, payload_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msgID, req.GroupID, req.ThreadID, req.SenderKind, req.SenderID,
+		req.Body, string(mentionsRaw), string(payloadRaw), ts,
+	)
+	if err != nil {
+		return Message{}, false, err
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return Message{}, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO bot_group_operations (operation_id, group_id, message_id, created_at)
+		VALUES (?, ?, ?, ?)`,
+		opID, req.GroupID, msgID, ts,
+	); err != nil {
+		return Message{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, false, err
+	}
+	return Message{
+		Sequence:   seq,
+		ID:         msgID,
+		GroupID:    req.GroupID,
+		ThreadID:   req.ThreadID,
+		SenderKind: req.SenderKind,
+		SenderID:   req.SenderID,
+		Body:       req.Body,
+		Mentions:   mentions,
+		Payload:    payload,
+		CreatedAt:  now,
+	}, false, nil
+}
+
+// ListMessages returns ordered timeline messages for groupID/threadID with sequence > afterSeq.
+func (s *Store) ListMessages(ctx context.Context, groupID, threadID string, afterSeq int64, limit int) ([]Message, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT sequence, id, group_id, thread_id, sender_kind, sender_id,
+		       body, mentions_json, payload_json, created_at
+		FROM bot_group_messages
+		WHERE group_id = ? AND thread_id = ? AND sequence > ?
+		ORDER BY sequence ASC
+		LIMIT ?`, groupID, threadID, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, serr := scanMessageRow(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// LatestSequence returns the highest message sequence in groupID (optionally filtered by threadID).
+func (s *Store) LatestSequence(ctx context.Context, groupID, threadID string) (int64, error) {
+	var seq int64
+	var err error
+	if threadID != "" {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages
+			WHERE group_id = ? AND thread_id = ?`, groupID, threadID,
+		).Scan(&seq)
+	} else {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages
+			WHERE group_id = ?`, groupID,
+		).Scan(&seq)
+	}
+	return seq, err
+}
+
+// EnqueuePending persists a queued @mention handoff into bot_group_pending.
+func (s *Store) EnqueuePending(ctx context.Context, handoff PendingHandoff) error {
+	if handoff.OperationID == "" || handoff.GroupID == "" || handoff.BotID == "" {
+		return fmt.Errorf("%w: pending handoff requires operation_id, group_id, and bot_id", ErrInvalidGroup)
+	}
+	ctxRaw, err := json.Marshal(handoff.Context)
+	if err != nil {
+		return err
+	}
+	ts := handoff.CreatedAt
+	if ts.IsZero() {
+		ts = s.nowFn().UTC()
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO bot_group_pending (operation_id, group_id, bot_id, context_json, created_at)
+		VALUES (?, ?, ?, ?, ?)`,
+		handoff.OperationID, handoff.GroupID, handoff.BotID, string(ctxRaw), ts.UTC().Format(tsFormat),
+	)
+	return err
+}
+
+// ListPending returns queued pending handoffs for groupID (or all groups when groupID is empty).
+func (s *Store) ListPending(ctx context.Context, groupID string) ([]PendingHandoff, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if groupID != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT operation_id, group_id, bot_id, context_json, created_at
+			FROM bot_group_pending
+			WHERE group_id = ?
+			ORDER BY created_at ASC, rowid ASC`, groupID)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT operation_id, group_id, bot_id, context_json, created_at
+			FROM bot_group_pending
+			ORDER BY created_at ASC, rowid ASC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PendingHandoff
+	for rows.Next() {
+		var h PendingHandoff
+		var ctxRaw, createdRaw string
+		if err := rows.Scan(&h.OperationID, &h.GroupID, &h.BotID, &ctxRaw, &createdRaw); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(ctxRaw), &h.Context)
+		h.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// DeletePending removes one delivered or canceled pending handoff row.
+func (s *Store) DeletePending(ctx context.Context, operationID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM bot_group_pending WHERE operation_id = ?`, operationID)
+	return err
+}
+
+// CancelPendingForGroup deletes all queued pending handoffs for groupID (or only
+// botID when non-empty) and returns the canceled handoff records.
+func (s *Store) CancelPendingForGroup(ctx context.Context, groupID, botID string) ([]PendingHandoff, error) {
+	all, err := s.ListPending(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	var canceled []PendingHandoff
+	for _, h := range all {
+		if botID == "" || h.BotID == botID {
+			canceled = append(canceled, h)
+		}
+	}
+	if botID == "" {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM bot_group_pending WHERE group_id = ?`, groupID)
+	} else {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM bot_group_pending WHERE group_id = ? AND bot_id = ?`, groupID, botID)
+	}
+	return canceled, err
+}
+
+// AdvanceStopWatermark updates stopped-through sequence watermark(s) for groupID,
+// bumps Revision, persists folder metadata, and records a durable system stop row.
+func (s *Store) AdvanceStopWatermark(ctx context.Context, groupID, botID string, throughSeq int64) (Group, error) {
+	g, err := s.GetGroup(ctx, groupID)
+	if err != nil {
+		return Group{}, err
+	}
+	if g.StoppedThrough == nil {
+		g.StoppedThrough = make(map[string]int64)
+	}
+	targets := g.MemberBotIDs
+	if botID != "" {
+		targets = []string{botID}
+	}
+	for _, id := range targets {
+		if throughSeq > g.StoppedThrough[id] {
+			g.StoppedThrough[id] = throughSeq
+		}
+	}
+	g.Revision++
+	g.UpdatedAt = s.nowFn().UTC()
+
+	if g.Folder != "" {
+		if err := writeGroupFolderMeta(g.Folder, g); err != nil {
+			return Group{}, err
+		}
+	}
+	payload := map[string]any{
+		"kind":             "stop",
+		"through_sequence": throughSeq,
+		"bot_id":           botID,
+		"revision":         g.Revision,
+	}
+	_, _, err = s.AppendMessageIdempotent(ctx, AppendMessageRequest{
+		OperationID: newShortGroupID("gstop"),
+		GroupID:     g.ID,
+		SenderKind:  "system",
+		SenderID:    "owner",
+		Body:        fmt.Sprintf("Stopped group through sequence %d", throughSeq),
+		Payload:     payload,
+	})
+	if err != nil {
+		return Group{}, err
+	}
+	return g, nil
+}
+
+func (s *Store) hydrateGroupMeta(ctx context.Context, g *Group) {
+	if g.StoppedThrough == nil {
+		g.StoppedThrough = make(map[string]int64)
+	}
+	g.ReplyMode = normalizeReplyMode(g.ReplyMode)
+	if g.Revision < 1 {
+		g.Revision = 1
+	}
+	if s.groupsRoot != "" {
+		if entries, err := os.ReadDir(s.groupsRoot); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), "group-") {
+					continue
+				}
+				folder := filepath.Join(s.groupsRoot, e.Name())
+				raw, rerr := os.ReadFile(filepath.Join(folder, "group.json"))
+				if rerr != nil {
+					continue
+				}
+				var meta groupFolderMeta
+				if json.Unmarshal(raw, &meta) == nil && meta.ID == g.ID {
+					g.Slug = meta.Slug
+					g.Folder = folder
+					g.ReplyMode = normalizeReplyMode(meta.ReplyMode)
+					if meta.Revision > g.Revision {
+						g.Revision = meta.Revision
+					}
+					for k, v := range meta.StoppedThrough {
+						if v > g.StoppedThrough[k] {
+							g.StoppedThrough[k] = v
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT payload_json FROM bot_group_messages
+		WHERE group_id = ? AND sender_kind = 'system'
+		ORDER BY sequence ASC`, g.ID)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			continue
+		}
+		var doc struct {
+			Kind            string `json:"kind"`
+			ThroughSequence int64  `json:"through_sequence"`
+			BotID           string `json:"bot_id"`
+			Revision        int64  `json:"revision"`
+		}
+		if json.Unmarshal([]byte(raw), &doc) != nil || doc.Kind != "stop" {
+			continue
+		}
+		if doc.Revision > g.Revision {
+			g.Revision = doc.Revision
+		}
+		targets := g.MemberBotIDs
+		if doc.BotID != "" {
+			targets = []string{doc.BotID}
+		}
+		for _, id := range targets {
+			if doc.ThroughSequence > g.StoppedThrough[id] {
+				g.StoppedThrough[id] = doc.ThroughSequence
+			}
+		}
+	}
+}
+
+func writeGroupFolderMeta(folder string, g Group) error {
+	meta := groupFolderMeta{
+		ID:             g.ID,
+		Slug:           g.Slug,
+		ReplyMode:      normalizeReplyMode(g.ReplyMode),
+		Revision:       g.Revision,
+		StoppedThrough: g.StoppedThrough,
+	}
+	raw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return pathguard.WriteFileAtomic(filepath.Join(folder, "group.json"), raw, 0o600)
+}
+
+func normalizeReplyMode(mode ReplyMode) ReplyMode {
+	switch mode.Kind {
+	case ReplyModeBot:
+		return ReplyMode{Kind: ReplyModeBot, BotID: strings.TrimSpace(mode.BotID)}
+	case ReplyModeAll:
+		return ReplyMode{Kind: ReplyModeAll}
+	default:
+		return ReplyMode{Kind: ReplyModeMention}
+	}
+}
+
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		t := strings.TrimSpace(s)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+type groupRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanGroupRow(s groupRowScanner) (Group, error) {
+	var g Group
+	var membersRaw, createdRaw, updatedRaw string
+	if err := s.Scan(&g.ID, &g.Name, &membersRaw, &g.Topic, &createdRaw, &updatedRaw); err != nil {
+		return Group{}, err
+	}
+	_ = json.Unmarshal([]byte(membersRaw), &g.MemberBotIDs)
+	if g.MemberBotIDs == nil {
+		g.MemberBotIDs = []string{}
+	}
+	g.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	g.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+	return g, nil
+}
+
+func scanMessageRow(s groupRowScanner) (Message, error) {
+	var m Message
+	var mentionsRaw, payloadRaw, createdRaw string
+	if err := s.Scan(
+		&m.Sequence, &m.ID, &m.GroupID, &m.ThreadID, &m.SenderKind, &m.SenderID,
+		&m.Body, &mentionsRaw, &payloadRaw, &createdRaw,
+	); err != nil {
+		return Message{}, err
+	}
+	_ = json.Unmarshal([]byte(mentionsRaw), &m.Mentions)
+	_ = json.Unmarshal([]byte(payloadRaw), &m.Payload)
+	m.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	return m, nil
+}
+
+func getMessageTx(ctx context.Context, tx *sql.Tx, msgID string) (Message, error) {
+	row := tx.QueryRowContext(ctx, `
+		SELECT sequence, id, group_id, thread_id, sender_kind, sender_id,
+		       body, mentions_json, payload_json, created_at
+		FROM bot_group_messages
+		WHERE id = ?`, msgID)
+	return scanMessageRow(row)
+}
+
+func newShortGroupID(prefix string) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return prefix + "-" + hex.EncodeToString(b[:])
+}
+
+func sortedBotIDs(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		if v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
