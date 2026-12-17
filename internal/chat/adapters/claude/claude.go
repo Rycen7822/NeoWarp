@@ -1,0 +1,875 @@
+// Package claude implements NeoWarp's pure-Go Claude Code stream-json adapter
+// (zero Node SDK dependency).
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+const (
+	// DefaultControlTimeout bounds outbound Claude control_request calls.
+	DefaultControlTimeout = 30 * time.Second
+	// MinEffortFlagVersion is the oldest Claude Code supporting --effort.
+	MinEffortFlagVersion = "2.1.38"
+	// MinThinkingDisplayVersion is the oldest Claude Code supporting --thinking-display.
+	MinThinkingDisplayVersion = "2.1.94"
+	// MinAwaitInitializeVersion is the oldest Claude Code supporting --await-initialize.
+	MinAwaitInitializeVersion = "2.1.326"
+)
+
+// Claude adapter sentinel errors.
+var (
+	ErrBuiltInCommandBlocked = errors.New("claude: built-in /clear, /reset, and /new are blocked in structured chat")
+	ErrInvalidLaunchArg      = errors.New("claude: invalid launch argument")
+	ErrReadOnlyModeLocked    = errors.New("claude: cannot change permission mode during a read-only run")
+)
+
+var (
+	claudeOwnedFlags = map[string]bool{
+		"print": true, "input-format": true, "output-format": true, "json-schema": true,
+		"verbose": true, "resume": true, "continue": true, "session-id": true,
+		"fork-session": true, "resume-session-at": true, "resume-drops-turn": true,
+		"no-session-persistence": true, "session-mirror": true, "await-initialize": true,
+		"permission-mode": true, "dangerously-skip-permissions": true,
+		"allow-dangerously-skip-permissions": true, "permission-prompt-tool": true,
+		"permission-prompts": true, "allowedTools": true, "allowed-tools": true,
+		"disallowedTools": true, "disallowed-tools": true, "replay-user-messages": true,
+		"include-partial-messages": true, "setting-sources": true, "system-prompt": true,
+		"system-prompt-file": true, "append-system-prompt": true, "append-system-prompt-file": true,
+		"tools": true,
+	}
+	claudeShortFlags = map[string]string{
+		"-m": "model", "-d": "debug", "-p": "print",
+		"-r": "resume", "-c": "continue", "-h": "help", "-v": "version",
+	}
+	claudeUserAnsweredTools = map[string]bool{
+		"AskUserQuestion": true,
+		"ExitPlanMode":    true,
+	}
+	claudeBlockedCommands = map[string]bool{
+		"/clear": true, "/reset": true, "/new": true,
+	}
+	claudeReadOnlyDisallowedTools = []string{
+		"Write", "Edit", "MultiEdit", "NotebookEdit", "Task", "WebFetch", "WebSearch",
+	}
+	claudeLookAroundAllowedTools = map[string]bool{
+		"Read": true, "Grep": true, "Glob": true, "LS": true,
+	}
+)
+
+// NeedsUserInteraction reports whether toolName or requiresUserInteraction
+// requires an explicit human answer and must NEVER be auto-approved.
+func NeedsUserInteraction(toolName string, requiresUserInteraction bool) bool {
+	return claudeUserAnsweredTools[toolName] || requiresUserInteraction
+}
+
+// IsBlockedBuiltInCommand reports whether prompt begins with /clear, /reset, or /new.
+func IsBlockedBuiltInCommand(prompt string) bool {
+	fields := strings.Fields(strings.TrimSpace(prompt))
+	if len(fields) == 0 {
+		return false
+	}
+	return claudeBlockedCommands[strings.ToLower(fields[0])]
+}
+
+// FilterLaunchArgs strips all 31 host-owned Claude CLI flags while retaining
+// repeatable --add-dir values and safe passthrough options.
+func FilterLaunchArgs(tokens []string) (extra []string, addDirs []string, err error) {
+	seen := make(map[string]bool)
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "--" {
+			break
+		}
+		sep := strings.IndexByte(tok, '=')
+		rawFlag := tok
+		if sep >= 0 {
+			rawFlag = tok[:sep]
+		}
+		var flag string
+		if strings.HasPrefix(rawFlag, "--") {
+			flag = rawFlag[2:]
+		} else {
+			flag = claudeShortFlags[rawFlag]
+		}
+		if flag == "" || flag == "help" || flag == "version" {
+			continue
+		}
+		var vals []string
+		if sep >= 0 {
+			vals = append(vals, tok[sep+1:])
+		}
+		for i+1 < len(tokens) && !strings.HasPrefix(tokens[i+1], "-") {
+			i++
+			vals = append(vals, tokens[i])
+		}
+		if claudeOwnedFlags[flag] {
+			continue
+		}
+		if flag == "add-dir" {
+			if len(vals) == 0 {
+				return nil, nil, fmt.Errorf("%w: --add-dir missing value", ErrInvalidLaunchArg)
+			}
+			addDirs = append(addDirs, vals...)
+			continue
+		}
+		if seen[flag] || len(vals) > 1 {
+			return nil, nil, fmt.Errorf("%w: --%s specified multiple times", ErrInvalidLaunchArg, flag)
+		}
+		seen[flag] = true
+		if len(vals) == 1 {
+			extra = append(extra, "--"+flag, vals[0])
+		} else {
+			extra = append(extra, "--"+flag)
+		}
+	}
+	return extra, addDirs, nil
+}
+
+// BuildLaunchArgs constructs the pure-Go Claude stream-json CLI argv including
+// version-gated flags, rewind fork flags, and read-only/tool-free restrictions.
+func BuildLaunchArgs(cfg adapters.SessionConfig) ([]string, error) {
+	extra, extraDirs, err := FilterLaunchArgs(cfg.ExtraArgs)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, len(cfg.PrefixArgs)+len(extra)+24)
+	args = append(args, cfg.PrefixArgs...)
+	args = append(args,
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--include-partial-messages",
+		"--replay-user-messages",
+	)
+	if cfg.CLIVersion != "" {
+		if adapters.CompareVersions(cfg.CLIVersion, MinThinkingDisplayVersion) >= 0 {
+			args = append(args, "--thinking-display", "summarized")
+		}
+		if adapters.CompareVersions(cfg.CLIVersion, MinAwaitInitializeVersion) >= 0 {
+			args = append(args, "--await-initialize")
+		}
+		if cfg.Effort != "" && adapters.CompareVersions(cfg.CLIVersion, MinEffortFlagVersion) >= 0 {
+			args = append(args, "--effort", cfg.Effort)
+		}
+	}
+	if cfg.Model != "" {
+		args = append(args, "--model", cfg.Model)
+	}
+	if cfg.ForkFromID != "" && cfg.ResumeAtID != "" {
+		args = append(args, "--resume", cfg.ForkFromID, "--resume-session-at", cfg.ResumeAtID, "--fork-session")
+	} else if cfg.ForkFromID != "" {
+		args = append(args, "--resume", cfg.ForkFromID, "--fork-session")
+	} else if cfg.SessionID != "" {
+		args = append(args, "--resume", cfg.SessionID)
+	}
+	if cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		args = append(args, "--no-session-persistence",
+			"--disallowedTools", strings.Join(claudeReadOnlyDisallowedTools, ","))
+		if cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
+			args = append(args, "--tools", "", "--strict-mcp-config",
+				"--settings", `{"disableAllHooks":true}`)
+		}
+	}
+	for _, dir := range append(append([]string(nil), cfg.AdditionalDirs...), extraDirs...) {
+		if strings.TrimSpace(dir) != "" {
+			args = append(args, "--add-dir", dir)
+		}
+	}
+	args = append(args, extra...)
+	return args, nil
+}
+
+// BuildEnv cleans inherited CLAUDE_CONFIG_DIR (never pinning default ~/.claude)
+// and injects required Claude stream-json session-state environment variables.
+func BuildEnv(base []string, cfg adapters.SessionConfig, goos string) []string {
+	ci := goos == "windows"
+	deletes := append([]string{"CLAUDE_CONFIG_DIR"}, cfg.EnvToDelete...)
+	overrides := make(map[string]string, len(cfg.Env)+3)
+	for k, v := range cfg.Env {
+		if strings.EqualFold(k, "CLAUDE_CONFIG_DIR") {
+			continue
+		}
+		overrides[k] = v
+	}
+	if strings.TrimSpace(cfg.AccountHome) != "" {
+		overrides["CLAUDE_CONFIG_DIR"] = strings.TrimSpace(cfg.AccountHome)
+	}
+	overrides["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
+	overrides["CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP"] = "1"
+	return procspawn.OverlayEnv(base, overrides, deletes, ci)
+}
+
+// BuildUserMessage builds a Claude stream-json user message with all image
+// blocks strictly ordered before a single newline-merged trailing text block.
+func BuildUserMessage(req adapters.PromptRequest, sessionID string) (map[string]any, error) {
+	if IsBlockedBuiltInCommand(req.Text) {
+		return nil, ErrBuiltInCommandBlocked
+	}
+	var images []map[string]any
+	var texts []string
+	for _, p := range req.Parts {
+		if p.Type == "image" && p.Data != "" {
+			images = append(images, map[string]any{
+				"type": "image",
+				"source": map[string]any{
+					"type":       "base64",
+					"media_type": p.MIMEType,
+					"data":       p.Data,
+				},
+			})
+		} else if p.Text != "" {
+			if IsBlockedBuiltInCommand(p.Text) {
+				return nil, ErrBuiltInCommandBlocked
+			}
+			texts = append(texts, p.Text)
+		}
+	}
+	if req.Text != "" {
+		texts = append(texts, req.Text)
+	}
+
+	content := make([]map[string]any, 0, len(images)+1)
+	content = append(content, images...)
+	if len(texts) > 0 {
+		content = append(content, map[string]any{
+			"type": "text",
+			"text": strings.Join(texts, "\n"),
+		})
+	}
+	msg := map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": content,
+		},
+	}
+	if sessionID != "" {
+		msg["session_id"] = sessionID
+	}
+	if req.Steer {
+		msg["priority"] = "now"
+	}
+	return msg, nil
+}
+
+// Adapter implements adapters.Adapter for pure-Go Claude Code stream-json.
+type Adapter struct {
+	Command string
+}
+
+// Descriptor returns the Claude adapter's protocol tier and capability matrix.
+func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{
+		AdapterID:           "claude-stream-json",
+		Provider:            "claude",
+		ProtocolTier:        rpcv1.ProtocolTierOfficialRPC,
+		ProtocolVersion:     "stream-json",
+		SupportsSessionLoad: true,
+		PermissionModes: []string{
+			string(adapters.PermissionAsk),
+			string(adapters.PermissionAcceptEdits),
+			string(adapters.PermissionAuto),
+			string(adapters.PermissionFullAccess),
+		},
+		Capabilities: rpcv1.AgentCapabilities{
+			NewSession:       true,
+			Resume:           true,
+			Cancel:           true,
+			StructuredEvents: true,
+			ToolChanges:      true,
+			Approval:         true,
+			Usage:            true,
+			Checkpoint:       true,
+			MidTurnSteer:     true,
+			PlanMode:         true,
+			RewindMode:       true,
+			ReadOnlyGate:     true,
+			ToolFreeMode:     true,
+			MCPInjection:     true,
+		},
+	}
+}
+
+type controlReply struct {
+	Subtype  string          `json:"subtype"`
+	Response json.RawMessage `json:"response,omitempty"`
+	Error    string          `json:"error,omitempty"`
+}
+
+// Session manages one pure-Go Claude Code stream-json NDJSON process.
+type Session struct {
+	peer       *jsonlrpc.Peer
+	proc       *procutil.JobProcess
+	cfg        adapters.SessionConfig
+	nextCtrlID atomic.Int64
+
+	mu        sync.Mutex
+	sessionID string
+	mode      adapters.PermissionMode
+	pending   map[string]chan controlReply
+	inbound   map[string]context.CancelFunc
+}
+
+type multiCloser []io.Closer
+
+func (m multiCloser) Close() error {
+	var first error
+	for _, c := range m {
+		if c != nil {
+			if err := c.Close(); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+// Open spawns Claude Code in stream-json mode and completes the initialize control handshake.
+func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	cmdName := strings.TrimSpace(cfg.Command)
+	if cmdName == "" {
+		cmdName = strings.TrimSpace(a.Command)
+	}
+	if cmdName == "" {
+		cmdName = "claude"
+	}
+	args, err := BuildLaunchArgs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	env := BuildEnv(os.Environ(), cfg, runtime.GOOS)
+
+	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+		Program: cmdName,
+		Args:    args,
+		Dir:     cfg.CWD,
+		BaseEnv: env,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, cfg)
+	if err != nil {
+		_ = piped.Close()
+		return nil, err
+	}
+	return sess, nil
+}
+
+// OpenWithStream attaches a Claude stream-json Session to an open NDJSON pipe pair.
+func OpenWithStream(
+	ctx context.Context,
+	r io.Reader,
+	w io.WriteCloser,
+	proc *procutil.JobProcess,
+	cfg adapters.SessionConfig,
+) (*Session, error) {
+	mode := cfg.PermissionMode
+	if mode == "" {
+		mode = adapters.PermissionAsk
+	}
+	s := &Session{
+		proc:      proc,
+		cfg:       cfg,
+		sessionID: cfg.SessionID,
+		mode:      mode,
+		pending:   make(map[string]chan controlReply),
+		inbound:   make(map[string]context.CancelFunc),
+	}
+	var closer io.Closer = w
+	if rc, ok := r.(io.Closer); ok {
+		closer = multiCloser{w, rc}
+	}
+	s.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+		OnRawLine: s.handleRawLine,
+		OnClose:   s.onPeerClose,
+	})
+
+	initReq := map[string]any{}
+	if cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		initReq["hooks"] = map[string]any{
+			"PreToolUse": []map[string]any{{"hookCallbackIds": []string{"neowarp-pre-tool-use"}}},
+		}
+	}
+	if len(cfg.MCPServers) > 0 && cfg.ReadOnlyMode == adapters.ReadOnlyNone {
+		mcpMap := make(map[string]any, len(cfg.MCPServers))
+		for _, srv := range cfg.MCPServers {
+			if srv.Name == "" {
+				continue
+			}
+			entry := map[string]any{}
+			if srv.URL != "" {
+				entry["type"] = "http"
+				entry["url"] = srv.URL
+				if len(srv.Headers) > 0 {
+					entry["headers"] = srv.Headers
+				}
+			} else if srv.Command != "" {
+				entry["command"] = srv.Command
+				entry["args"] = srv.Args
+			}
+			mcpMap[srv.Name] = entry
+		}
+		initReq["mcpServers"] = mcpMap
+	}
+	if _, err := s.ControlRequest(ctx, "initialize", initReq); err != nil {
+		_ = s.peer.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// SessionID returns the observed Claude session_id.
+func (s *Session) SessionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionID
+}
+
+// ControlRequest sends a bidirectional Claude control_request and waits for control_response.
+func (s *Session) ControlRequest(ctx context.Context, subtype string, fields map[string]any) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, DefaultControlTimeout)
+		defer cancel()
+	}
+	reqID := "ctrl-" + strconv.FormatInt(s.nextCtrlID.Add(1), 10)
+	ch := make(chan controlReply, 1)
+
+	s.mu.Lock()
+	s.pending[reqID] = ch
+	s.mu.Unlock()
+
+	reqBody := make(map[string]any, len(fields)+1)
+	for k, v := range fields {
+		reqBody[k] = v
+	}
+	reqBody["subtype"] = subtype
+
+	err := s.peer.SendRaw(map[string]any{
+		"type":       "control_request",
+		"request_id": reqID,
+		"request":    reqBody,
+	})
+	if err != nil {
+		s.mu.Lock()
+		delete(s.pending, reqID)
+		s.mu.Unlock()
+		return nil, err
+	}
+
+	select {
+	case rep, ok := <-ch:
+		if !ok {
+			return nil, jsonlrpc.ErrPeerClosed
+		}
+		return decodeControlReply(subtype, rep)
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.pending, reqID)
+		s.mu.Unlock()
+		return nil, ctx.Err()
+	case <-s.peer.Done():
+		select {
+		case rep, ok := <-ch:
+			if ok {
+				return decodeControlReply(subtype, rep)
+			}
+		default:
+		}
+		return nil, jsonlrpc.ErrPeerClosed
+	}
+}
+
+func decodeControlReply(subtype string, rep controlReply) (json.RawMessage, error) {
+	if rep.Subtype == "error" || rep.Error != "" {
+		return nil, fmt.Errorf("claude %s: %s", subtype, rep.Error)
+	}
+	return rep.Response, nil
+}
+
+// Send writes a formatted Claude user NDJSON message (enforcing image ordering and blocking /clear).
+func (s *Session) Send(_ context.Context, req adapters.PromptRequest) error {
+	msg, err := BuildUserMessage(req, s.SessionID())
+	if err != nil {
+		return err
+	}
+	return s.peer.SendRaw(msg)
+}
+
+// Interrupt sends Claude's interrupt control_request.
+func (s *Session) Interrupt(ctx context.Context) error {
+	_, err := s.ControlRequest(ctx, "interrupt", map[string]any{"cancelQueued": true})
+	return err
+}
+
+// SetModel invokes Claude's set_model control_request.
+func (s *Session) SetModel(ctx context.Context, model, _ string) error {
+	if strings.TrimSpace(model) == "" {
+		return nil
+	}
+	_, err := s.ControlRequest(ctx, "set_model", map[string]any{"model": model})
+	return err
+}
+
+// SetPermissionMode invokes Claude's set_permission_mode control_request.
+func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.PermissionMode) error {
+	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		return ErrReadOnlyModeLocked
+	}
+	s.mu.Lock()
+	s.mode = mode
+	s.mu.Unlock()
+	_, err := s.ControlRequest(ctx, "set_permission_mode", map[string]any{"mode": mapClaudeMode(mode)})
+	return err
+}
+
+// Close closes the NDJSON peer and terminates the Claude child process tree.
+func (s *Session) Close(_ context.Context) error {
+	err := s.peer.Close()
+	if s.proc != nil {
+		_ = s.proc.Terminate()
+		_ = s.proc.Wait()
+		_ = s.proc.Close()
+	}
+	return err
+}
+
+func (s *Session) onPeerClose(_ error) {
+	s.mu.Lock()
+	for k, ch := range s.pending {
+		close(ch)
+		delete(s.pending, k)
+	}
+	for k, cancel := range s.inbound {
+		cancel()
+		delete(s.inbound, k)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) handleRawLine(line []byte) bool {
+	var env struct {
+		Type      string          `json:"type"`
+		SessionID string          `json:"session_id"`
+		RequestID string          `json:"request_id"`
+		Request   json.RawMessage `json:"request"`
+		Response  json.RawMessage `json:"response"`
+		Event     json.RawMessage `json:"event"`
+		Subtype   string          `json:"subtype"`
+	}
+	if err := json.Unmarshal(line, &env); err != nil || env.Type == "" {
+		return true
+	}
+	if env.SessionID != "" {
+		s.mu.Lock()
+		if s.sessionID == "" {
+			s.sessionID = env.SessionID
+		}
+		s.mu.Unlock()
+	}
+
+	switch env.Type {
+	case "control_response":
+		var resp struct {
+			Subtype   string          `json:"subtype"`
+			RequestID string          `json:"request_id"`
+			Response  json.RawMessage `json:"response"`
+			Error     string          `json:"error"`
+		}
+		if json.Unmarshal(env.Response, &resp) == nil && resp.RequestID != "" {
+			s.mu.Lock()
+			ch := s.pending[resp.RequestID]
+			delete(s.pending, resp.RequestID)
+			s.mu.Unlock()
+			if ch != nil {
+				ch <- controlReply{Subtype: resp.Subtype, Response: resp.Response, Error: resp.Error}
+			}
+		}
+	case "control_request":
+		go s.handleInboundControl(env.RequestID, env.Request)
+	case "control_cancel_request":
+		s.mu.Lock()
+		if cancel, ok := s.inbound[env.RequestID]; ok {
+			cancel()
+			delete(s.inbound, env.RequestID)
+		}
+		s.mu.Unlock()
+	case "stream_event":
+		s.handleStreamEvent(env.Event)
+	case "result":
+		if s.cfg.OnEvent != nil {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:       adapters.EventTurnCompleted,
+				SessionID:  s.SessionID(),
+				StopReason: env.Subtype,
+			})
+		}
+	}
+	return true
+}
+
+func (s *Session) handleStreamEvent(raw json.RawMessage) {
+	if s.cfg.OnEvent == nil {
+		return
+	}
+	var ev struct {
+		Type  string `json:"type"`
+		Delta struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
+		} `json:"delta"`
+	}
+	if json.Unmarshal(raw, &ev) != nil || ev.Type != "content_block_delta" {
+		return
+	}
+	if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventTextDelta,
+			SessionID: s.SessionID(),
+			Delta:     ev.Delta.Text,
+		})
+	} else if ev.Delta.Type == "thinking_delta" && ev.Delta.Thinking != "" {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventThinkingDelta,
+			SessionID: s.SessionID(),
+			Delta:     ev.Delta.Thinking,
+		})
+	}
+}
+
+func (s *Session) handleInboundControl(requestID string, rawReq json.RawMessage) {
+	var head struct {
+		Subtype                 string           `json:"subtype"`
+		ToolName                string           `json:"tool_name"`
+		ToolUseID               string           `json:"tool_use_id"`
+		Input                   json.RawMessage  `json:"input"`
+		PermissionSuggestions   []map[string]any `json:"permission_suggestions"`
+		RequiresUserInteraction bool             `json:"requiresUserInteraction"`
+	}
+	if err := json.Unmarshal(rawReq, &head); err != nil {
+		s.sendControlSuccess(requestID, map[string]any{"behavior": "deny", "message": "invalid control request"})
+		return
+	}
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.inbound[requestID] = cancel
+	mode := s.mode
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.inbound, requestID)
+		s.mu.Unlock()
+	}()
+
+	switch head.Subtype {
+	case "hook_callback":
+		if s.cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
+			s.sendControlSuccess(requestID, map[string]any{
+				"hookSpecificOutput": map[string]any{
+					"hookEventName":            "PreToolUse",
+					"permissionDecision":       "deny",
+					"permissionDecisionReason": "blocked by tool-free policy",
+				},
+			})
+			return
+		}
+		if s.cfg.ReadOnlyMode == adapters.ReadOnlyLookAround {
+			toolName := extractHookToolName(head.ToolName, head.Input)
+			if claudeLookAroundAllowedTools[toolName] {
+				s.sendControlSuccess(requestID, map[string]any{
+					"hookSpecificOutput": map[string]any{
+						"hookEventName":      "PreToolUse",
+						"permissionDecision": "allow",
+					},
+				})
+				return
+			}
+			s.sendControlSuccess(requestID, map[string]any{
+				"hookSpecificOutput": map[string]any{
+					"hookEventName":            "PreToolUse",
+					"permissionDecision":       "deny",
+					"permissionDecisionReason": "blocked by look-around read-only policy",
+				},
+			})
+			return
+		}
+		s.sendControlSuccess(requestID, map[string]any{})
+	case "elicitation":
+		if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone || s.cfg.OnInboundRequest == nil {
+			s.sendControlSuccess(requestID, map[string]any{"action": "decline"})
+			return
+		}
+		dec, err := s.cfg.OnInboundRequest(reqCtx, adapters.InboundRequest{
+			RequestID:               requestID,
+			Kind:                    "elicitation",
+			Method:                  "elicitation",
+			RequiresUserInteraction: true,
+			Payload:                 rawReq,
+		})
+		if err != nil || !dec.Allow || dec.Cancel {
+			s.sendControlSuccess(requestID, map[string]any{"action": "decline"})
+			return
+		}
+		s.sendControlSuccess(requestID, map[string]any{"action": "accept", "content": dec.FormResponse})
+	case "can_use_tool":
+		if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+			s.sendControlSuccess(requestID, map[string]any{
+				"behavior":  "deny",
+				"message":   "tool confirmation denied in read-only run",
+				"toolUseID": head.ToolUseID,
+			})
+			return
+		}
+		needsHuman := NeedsUserInteraction(head.ToolName, head.RequiresUserInteraction)
+		if mode == adapters.PermissionFullAccess && head.ToolName != "" && !needsHuman {
+			s.sendControlSuccess(requestID, map[string]any{
+				"behavior":     "allow",
+				"updatedInput": decodeRawOrEmpty(head.Input),
+				"toolUseID":    head.ToolUseID,
+			})
+			return
+		}
+		if s.cfg.OnInboundRequest == nil {
+			s.sendControlSuccess(requestID, map[string]any{
+				"behavior":  "deny",
+				"message":   "no approval handler installed",
+				"toolUseID": head.ToolUseID,
+			})
+			return
+		}
+		dec, err := s.cfg.OnInboundRequest(reqCtx, adapters.InboundRequest{
+			RequestID:               requestID,
+			Kind:                    "can_use_tool",
+			Method:                  "can_use_tool",
+			ToolName:                head.ToolName,
+			ToolUseID:               head.ToolUseID,
+			RequiresUserInteraction: needsHuman,
+			Payload:                 rawReq,
+		})
+		if reqCtx.Err() != nil {
+			return
+		}
+		if err != nil || !dec.Allow || dec.Cancel {
+			msg := dec.Reason
+			if msg == "" {
+				msg = "denied by user"
+			}
+			s.sendControlSuccess(requestID, map[string]any{
+				"behavior":  "deny",
+				"message":   msg,
+				"toolUseID": head.ToolUseID,
+			})
+			return
+		}
+		if head.ToolName == "ExitPlanMode" {
+			targetMode := mapClaudeMode(mode)
+			go func() {
+				_, _ = s.ControlRequest(context.Background(), "set_permission_mode", map[string]any{"mode": targetMode})
+			}()
+		}
+		reply := map[string]any{
+			"behavior":     "allow",
+			"updatedInput": decodeUpdatedInput(dec.UpdatedInput, head.Input),
+			"toolUseID":    head.ToolUseID,
+		}
+		if dec.AllowForSession && len(head.PermissionSuggestions) > 0 {
+			rewritten := make([]map[string]any, len(head.PermissionSuggestions))
+			for i, sug := range head.PermissionSuggestions {
+				cp := make(map[string]any, len(sug)+1)
+				for k, v := range sug {
+					cp[k] = v
+				}
+				cp["destination"] = "session"
+				rewritten[i] = cp
+			}
+			reply["updatedPermissions"] = rewritten
+		}
+		s.sendControlSuccess(requestID, reply)
+	default:
+		s.sendControlSuccess(requestID, map[string]any{})
+	}
+}
+
+func (s *Session) sendControlSuccess(requestID string, payload map[string]any) {
+	_ = s.peer.SendRaw(map[string]any{
+		"type": "control_response",
+		"response": map[string]any{
+			"subtype":    "success",
+			"request_id": requestID,
+			"response":   payload,
+		},
+	})
+}
+
+func mapClaudeMode(mode adapters.PermissionMode) string {
+	switch mode {
+	case adapters.PermissionFullAccess:
+		return "bypassPermissions"
+	case adapters.PermissionAuto:
+		return "auto"
+	case adapters.PermissionAcceptEdits:
+		return "acceptEdits"
+	default:
+		return "default"
+	}
+}
+
+func decodeRawOrEmpty(raw json.RawMessage) any {
+	var v any
+	if len(raw) > 0 && json.Unmarshal(raw, &v) == nil && v != nil {
+		return v
+	}
+	return map[string]any{}
+}
+
+func decodeUpdatedInput(override, fallback json.RawMessage) any {
+	if len(override) > 0 {
+		return decodeRawOrEmpty(override)
+	}
+	return decodeRawOrEmpty(fallback)
+}
+
+func extractHookToolName(topName string, input json.RawMessage) string {
+	if name := strings.TrimSpace(topName); name != "" {
+		return name
+	}
+	var obj struct {
+		ToolName      string `json:"tool_name"`
+		ToolNameCamel string `json:"toolName"`
+	}
+	if len(input) > 0 && json.Unmarshal(input, &obj) == nil {
+		if name := strings.TrimSpace(obj.ToolName); name != "" {
+			return name
+		}
+		if name := strings.TrimSpace(obj.ToolNameCamel); name != "" {
+			return name
+		}
+	}
+	return ""
+}

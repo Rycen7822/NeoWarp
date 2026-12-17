@@ -1,0 +1,1007 @@
+// Package codex implements NeoWarp's pure-Go Codex app-server JSON-RPC 2.0 adapter.
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+const (
+	// CodeInvalidParams is the JSON-RPC error code Codex uses for transient resume conflicts.
+	CodeInvalidParams = -32600
+	// CodeDeclined is the safe JSON-RPC rejection code for unhandled server requests.
+	CodeDeclined = -32001
+)
+
+// Codex adapter sentinel errors.
+var (
+	ErrUnsupportedLaunchArg = errors.New("codex: unsupported launch argument")
+	ErrMCPDisableFailed     = errors.New("codex: unable to disable MCP servers for read-only run")
+	ErrTurnNotSteerable     = errors.New("codex: active turn is not steerable")
+	ErrReadOnlyModeLocked   = errors.New("codex: cannot change permission mode during a read-only run")
+)
+
+var (
+	reServerName   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	homeLocksMu    sync.Mutex
+	homeLocksByDir = make(map[string]*sync.Mutex)
+)
+
+var (
+	codexValueOpts = map[string]bool{
+		"-c": true, "--config": true, "--enable": true, "--disable": true,
+		"-m": true, "--model": true, "--local-provider": true,
+	}
+	codexDroppedValueOpts = map[string]bool{
+		"-a": true, "--ask-for-approval": true, "-s": true, "--sandbox": true,
+		"-p": true, "--profile": true, "-C": true, "--cd": true,
+		"--add-dir": true, "-i": true, "--image": true,
+		"--remote": true, "--remote-auth-token-env": true,
+	}
+	codexDroppedSwitches = map[string]bool{
+		"--dangerously-bypass-approvals-and-sandbox": true,
+		"--yolo": true, "--full-auto": true, "--approve-for-me": true,
+		"--not-so-yolo": true, "--dangerously-bypass-hook-trust": true,
+		"--worktree": true, "--strict-config": true,
+		"--help": true, "-h": true, "--version": true, "-V": true,
+	}
+	codexPassthroughSwitches = map[string]bool{
+		"--search": true, "--oss": true, "--no-alt-screen": true, "--no-daemon": true,
+	}
+	codexPermConfigRoots = map[string]bool{
+		"approval_policy": true, "sandbox_mode": true,
+		"sandbox_workspace_write": true, "approvals_reviewer": true,
+	}
+	codexManagedLayers = map[string]bool{
+		"legacyManagedConfigTomlFromFile": true,
+		"legacyManagedConfigTomlFromMdm":  true,
+	}
+	codexToolFreeFeatures = []string{
+		"hooks", "shell_tool", "unified_exec", "view_image", "image_generation",
+		"apps", "browser_use", "in_app_browser", "computer_use", "multi_agent", "memories",
+	}
+)
+
+// ThreadPermissionPolicy encodes Codex's 3-tier thread/start permission contract.
+// Full access strictly omits ApprovalsReviewer.
+type ThreadPermissionPolicy struct {
+	ApprovalPolicy    string `json:"approvalPolicy"`
+	Sandbox           string `json:"sandbox"`
+	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`
+}
+
+// PermissionPolicy maps a NeoWarp PermissionMode to Codex's exact thread policy.
+func PermissionPolicy(mode adapters.PermissionMode) ThreadPermissionPolicy {
+	switch mode {
+	case adapters.PermissionFullAccess:
+		return ThreadPermissionPolicy{
+			ApprovalPolicy: "never",
+			Sandbox:        "danger-full-access",
+		}
+	case adapters.PermissionAuto:
+		return ThreadPermissionPolicy{
+			ApprovalPolicy:    "on-request",
+			Sandbox:           "workspace-write",
+			ApprovalsReviewer: "auto_review",
+		}
+	default:
+		return ThreadPermissionPolicy{
+			ApprovalPolicy:    "on-request",
+			Sandbox:           "read-only",
+			ApprovalsReviewer: "user",
+		}
+	}
+}
+
+// TurnSandboxPolicy returns the camelCase sandboxPolicy object for turn/start.
+func TurnSandboxPolicy(mode adapters.PermissionMode, cwd string) map[string]any {
+	switch mode {
+	case adapters.PermissionFullAccess:
+		return map[string]any{"type": "dangerFullAccess"}
+	case adapters.PermissionAuto:
+		roots := []string{}
+		if cwd != "" {
+			roots = []string{cwd}
+		}
+		return map[string]any{
+			"type":                "workspaceWrite",
+			"writableRoots":       roots,
+			"networkAccess":       false,
+			"excludeTmpdirEnvVar": false,
+			"excludeSlashTmp":     false,
+		}
+	default:
+		return map[string]any{"type": "readOnly"}
+	}
+}
+
+// NeedsThreadReopenOnPermissionChange reports whether switching permission
+// mode requires reopening the Codex thread (Windows live switch into auto).
+func NeedsThreadReopenOnPermissionChange(goos string, from, to adapters.PermissionMode) bool {
+	return goos == "windows" && from != adapters.PermissionAuto && to == adapters.PermissionAuto
+}
+
+// ReadOnlyThreadConfig returns the Codex thread config overrides for read-only
+// (look-around) or strictly tool-free (reply-only) bot sessions.
+func ReadOnlyThreadConfig(mode adapters.ReadOnlyMode, goos string) map[string]any {
+	if mode == adapters.ReadOnlyNone {
+		return nil
+	}
+	cfg := map[string]any{
+		"features.plugins": false,
+		"web_search":       "disabled",
+	}
+	if goos == "windows" {
+		cfg["allow_login_shell"] = false
+	}
+	if mode == adapters.ReadOnlyToolFree {
+		for _, feat := range codexToolFreeFeatures {
+			cfg["features."+feat] = false
+		}
+	}
+	return cfg
+}
+
+// FilterLaunchArgs strips host-managed permission/session flags from user
+// Codex CLI arguments while keeping safe root options.
+func FilterLaunchArgs(tokens []string) ([]string, error) {
+	var args []string
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "--" {
+			break
+		}
+		opt := codexOptionName(tok)
+		if codexDroppedSwitches[opt] {
+			continue
+		}
+		if codexPassthroughSwitches[opt] && tok == opt {
+			args = append(args, tok)
+			continue
+		}
+		if codexValueOpts[opt] || codexDroppedValueOpts[opt] {
+			val, hasInline := codexInlineVal(tok, opt)
+			if !hasInline {
+				if i+1 >= len(tokens) || tokens[i+1] == "--" || strings.HasPrefix(tokens[i+1], "-") {
+					return nil, fmt.Errorf("%w: %s missing value", ErrUnsupportedLaunchArg, opt)
+				}
+				i++
+				val = tokens[i]
+			}
+			if val == "" {
+				return nil, fmt.Errorf("%w: %s missing value", ErrUnsupportedLaunchArg, opt)
+			}
+			if codexDroppedValueOpts[opt] || ((opt == "-c" || opt == "--config") && isCodexPermConfig(val)) {
+				continue
+			}
+			args = append(args, tok)
+			if !hasInline {
+				args = append(args, val)
+			}
+			continue
+		}
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedLaunchArg, tok)
+	}
+	return args, nil
+}
+
+// ExtractArgMCPServerNames returns MCP server names overridden by user -c/--config flags.
+func ExtractArgMCPServerNames(tokens []string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "--" {
+			break
+		}
+		opt := codexOptionName(tok)
+		if opt != "-c" && opt != "--config" {
+			continue
+		}
+		val, hasInline := codexInlineVal(tok, opt)
+		if !hasInline && i+1 < len(tokens) {
+			i++
+			val = tokens[i]
+		}
+		eq := strings.IndexByte(val, '=')
+		if eq <= 0 {
+			continue
+		}
+		segs := strings.Split(strings.TrimSpace(val[:eq]), ".")
+		if len(segs) >= 2 && segs[0] == "mcp_servers" && segs[1] != "" {
+			if _, dup := seen[segs[1]]; !dup {
+				seen[segs[1]] = struct{}{}
+				out = append(out, segs[1])
+			}
+		}
+	}
+	return out
+}
+
+func codexOptionName(tok string) string {
+	if strings.HasPrefix(tok, "--") {
+		if eq := strings.IndexByte(tok, '='); eq >= 0 {
+			return tok[:eq]
+		}
+		return tok
+	}
+	if len(tok) > 2 && tok[0] == '-' && strings.ContainsRune("acmspiC", rune(tok[1])) {
+		return tok[:2]
+	}
+	return tok
+}
+
+func codexInlineVal(tok, opt string) (string, bool) {
+	if tok == opt {
+		return "", false
+	}
+	rest := tok[len(opt):]
+	rest = strings.TrimPrefix(rest, "=")
+	return rest, true
+}
+
+func isCodexPermConfig(val string) bool {
+	eq := strings.IndexByte(val, '=')
+	key := val
+	if eq >= 0 {
+		key = val[:eq]
+	}
+	root := strings.TrimSpace(strings.SplitN(strings.TrimSpace(key), ".", 2)[0])
+	root = strings.Trim(root, `"'`)
+	return codexPermConfigRoots[root]
+}
+
+// WithCodexHomeLock serializes spawns targeting the same CODEX_HOME directory
+// to prevent OAuth refresh-token rotation races.
+func WithCodexHomeLock(home string, fn func() error) error {
+	key := strings.TrimSpace(home)
+	if key == "" {
+		key = defaultCodexHome()
+	}
+	if key == "" {
+		key = "default"
+	} else {
+		key = filepath.Clean(key)
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+	}
+	homeLocksMu.Lock()
+	mu := homeLocksByDir[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		homeLocksByDir[key] = mu
+	}
+	homeLocksMu.Unlock()
+
+	mu.Lock()
+	defer mu.Unlock()
+	return fn()
+}
+
+// Initialize performs Codex's exact initialize -> initialized handshake.
+func Initialize(ctx context.Context, peer *jsonlrpc.Peer) (map[string]any, error) {
+	var result map[string]any
+	params := map[string]any{
+		"clientInfo": map[string]any{
+			"name":    "neowarp_desktop",
+			"title":   "NeoWarp",
+			"version": "0.0.0",
+		},
+		"capabilities": map[string]any{
+			"experimentalApi":                true,
+			"requestAttestation":             false,
+			"mcpServerOpenaiFormElicitation": false,
+			"extensions": map[string]any{
+				"openai/standard-form-input": map[string]any{},
+			},
+		},
+	}
+	if err := peer.Call(ctx, "initialize", params, &result); err != nil {
+		return nil, err
+	}
+	if err := peer.Notify("initialized", nil); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// DisableAllMCPServers queries config/read and produces mcp_servers.<name>.enabled=false
+// overrides, failing closed if managed/MDM layers force any server on.
+func DisableAllMCPServers(ctx context.Context, peer *jsonlrpc.Peer, cwd string) (map[string]bool, error) {
+	var resp struct {
+		Config  map[string]any `json:"config"`
+		Origins map[string]any `json:"origins"`
+	}
+	if err := peer.Call(ctx, "config/read", map[string]any{"cwd": cwd}, &resp); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMCPDisableFailed, err)
+	}
+	if resp.Config == nil || resp.Origins == nil {
+		return nil, ErrMCPDisableFailed
+	}
+	rawServers, exists := resp.Config["mcp_servers"]
+	if !exists || rawServers == nil {
+		return map[string]bool{}, nil
+	}
+	servers, ok := rawServers.(map[string]any)
+	if !ok {
+		return nil, ErrMCPDisableFailed
+	}
+	out := make(map[string]bool, len(servers))
+	for name := range servers {
+		if !reServerName.MatchString(name) {
+			return nil, ErrMCPDisableFailed
+		}
+		if originLayer := readOriginLayerType(resp.Origins["mcp_servers."+name+".enabled"]); codexManagedLayers[originLayer] {
+			return nil, fmt.Errorf("%w: server %q locked by %s", ErrMCPDisableFailed, name, originLayer)
+		}
+		out["mcp_servers."+name+".enabled"] = false
+	}
+	return out, nil
+}
+
+func readOriginLayerType(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	name, ok := m["name"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	typ, _ := name["type"].(string)
+	return typ
+}
+
+// Adapter implements adapters.Adapter for Codex app-server.
+type Adapter struct {
+	Command string
+}
+
+// Descriptor returns the Codex adapter's protocol tier and capability matrix.
+func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{
+		AdapterID:           "codex-app-server",
+		Provider:            "codex",
+		ProtocolTier:        rpcv1.ProtocolTierOfficialRPC,
+		ProtocolVersion:     "2.0",
+		SupportsSessionLoad: true,
+		PermissionModes: []string{
+			string(adapters.PermissionAsk),
+			string(adapters.PermissionAuto),
+			string(adapters.PermissionFullAccess),
+		},
+		Capabilities: rpcv1.AgentCapabilities{
+			NewSession:       true,
+			Resume:           true,
+			Cancel:           true,
+			StructuredEvents: true,
+			ToolChanges:      true,
+			Approval:         true,
+			Usage:            true,
+			Checkpoint:       true,
+			MidTurnSteer:     true,
+			PlanMode:         true,
+			RewindMode:       true,
+			ReadOnlyGate:     true,
+			ToolFreeMode:     true,
+			MCPInjection:     true,
+		},
+	}
+}
+
+// Session manages one dedicated Codex app-server process and thread.
+type Session struct {
+	peer      *jsonlrpc.Peer
+	proc      *procutil.JobProcess
+	cfg       adapters.SessionConfig
+	goos      string
+	threadCfg map[string]any
+	mu        sync.Mutex
+	id        string
+	turnID    string
+	mode      adapters.PermissionMode
+	model     string
+	effort    string
+}
+
+// Open spawns a dedicated Codex app-server process (never pooled on Windows),
+// runs the handshake, and opens or resumes a thread.
+func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	cmdName := strings.TrimSpace(cfg.Command)
+	if cmdName == "" {
+		cmdName = strings.TrimSpace(a.Command)
+	}
+	if cmdName == "" {
+		cmdName = "codex"
+	}
+	filtered, err := FilterLaunchArgs(cfg.ExtraArgs)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, len(cfg.PrefixArgs)+len(filtered)+1)
+	args = append(args, cfg.PrefixArgs...)
+	args = append(args, filtered...)
+	args = append(args, "app-server")
+
+	env := make(map[string]string, len(cfg.Env)+1)
+	for k, v := range cfg.Env {
+		env[k] = v
+	}
+	if cfg.AccountHome != "" {
+		env["CODEX_HOME"] = cfg.AccountHome
+	}
+
+	var piped *procspawn.PipedProcess
+	spawnErr := WithCodexHomeLock(cfg.AccountHome, func() error {
+		var serr error
+		piped, serr = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+			Program:     cmdName,
+			Args:        args,
+			Dir:         cfg.CWD,
+			EnvOverlay:  env,
+			EnvToDelete: cfg.EnvToDelete,
+		})
+		return serr
+	})
+	if spawnErr != nil {
+		return nil, spawnErr
+	}
+
+	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, cfg, runtime.GOOS)
+	if err != nil {
+		_ = piped.Close()
+		return nil, err
+	}
+	return sess, nil
+}
+
+type multiCloser []io.Closer
+
+func (m multiCloser) Close() error {
+	var first error
+	for _, c := range m {
+		if c != nil {
+			if err := c.Close(); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+// OpenWithStream attaches a Codex Session to an existing NDJSON stream pair.
+func OpenWithStream(
+	ctx context.Context,
+	r io.Reader,
+	w io.WriteCloser,
+	proc *procutil.JobProcess,
+	cfg adapters.SessionConfig,
+	goos string,
+) (*Session, error) {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	mode := cfg.PermissionMode
+	if cfg.ReadOnlyMode != adapters.ReadOnlyNone || mode == "" {
+		mode = adapters.PermissionAsk
+	}
+	s := &Session{
+		proc:   proc,
+		cfg:    cfg,
+		goos:   goos,
+		mode:   mode,
+		model:  cfg.Model,
+		effort: cfg.Effort,
+	}
+	var closer io.Closer = w
+	if rc, ok := r.(io.Closer); ok {
+		closer = multiCloser{w, rc}
+	}
+	s.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+		OmitJSONRPCVersion: true,
+		OnNotification:     s.handleNotification,
+		OnRequest:          s.handleServerRequest,
+	})
+
+	if _, err := Initialize(ctx, s.peer); err != nil {
+		_ = s.peer.Close()
+		return nil, err
+	}
+
+	threadCfg := ReadOnlyThreadConfig(cfg.ReadOnlyMode, goos)
+	if cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		off, err := DisableAllMCPServers(ctx, s.peer, cfg.CWD)
+		if err != nil {
+			_ = s.peer.Close()
+			return nil, err
+		}
+		if threadCfg == nil {
+			threadCfg = make(map[string]any, len(off))
+		}
+		for k, v := range off {
+			threadCfg[k] = v
+		}
+	} else {
+		for _, srv := range cfg.MCPServers {
+			if srv.Name == "" || srv.URL == "" {
+				continue
+			}
+			if threadCfg == nil {
+				threadCfg = make(map[string]any)
+			}
+			threadCfg["mcp_servers."+srv.Name+".url"] = srv.URL
+			if len(srv.Headers) > 0 {
+				threadCfg["mcp_servers."+srv.Name+".http_headers"] = srv.Headers
+			}
+		}
+	}
+	if len(cfg.Env) > 0 {
+		if threadCfg == nil {
+			threadCfg = make(map[string]any)
+		}
+		for k, v := range cfg.Env {
+			threadCfg["shell_environment_policy.set."+k] = v
+		}
+	}
+
+	s.threadCfg = threadCfg
+
+	if cfg.SessionID != "" {
+		if err := s.resumeThread(ctx, cfg.SessionID, threadCfg); err != nil {
+			_ = s.peer.Close()
+			return nil, err
+		}
+	} else {
+		if err := s.startThread(ctx, threadCfg); err != nil {
+			_ = s.peer.Close()
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (s *Session) startThread(ctx context.Context, threadCfg map[string]any) error {
+	pol := PermissionPolicy(s.mode)
+	params := map[string]any{
+		"threadSource":   "user",
+		"cwd":            s.cfg.CWD,
+		"approvalPolicy": pol.ApprovalPolicy,
+		"sandbox":        pol.Sandbox,
+	}
+	if pol.ApprovalsReviewer != "" {
+		params["approvalsReviewer"] = pol.ApprovalsReviewer
+	}
+	if s.model != "" {
+		params["model"] = s.model
+	}
+	if s.cfg.Instructions != "" {
+		params["baseInstructions"] = s.cfg.Instructions
+	}
+	if s.cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
+		params["ephemeral"] = true
+	}
+	if len(threadCfg) > 0 {
+		params["config"] = threadCfg
+	}
+	var resp struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+		ThreadID string `json:"threadId"`
+	}
+	if err := s.peer.Call(ctx, "thread/start", params, &resp); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if resp.Thread.ID != "" {
+		s.id = resp.Thread.ID
+	} else {
+		s.id = resp.ThreadID
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Session) resumeThread(ctx context.Context, threadID string, threadCfg map[string]any) error {
+	pol := PermissionPolicy(s.mode)
+	params := map[string]any{
+		"threadId":       threadID,
+		"excludeTurns":   true,
+		"approvalPolicy": pol.ApprovalPolicy,
+		"sandbox":        pol.Sandbox,
+	}
+	if pol.ApprovalsReviewer != "" {
+		params["approvalsReviewer"] = pol.ApprovalsReviewer
+	}
+	if len(threadCfg) > 0 {
+		params["config"] = threadCfg
+	}
+	unarchived := false
+	for attempt := 0; attempt < 3; attempt++ {
+		var resp struct {
+			Thread struct {
+				ID string `json:"id"`
+			} `json:"thread"`
+			ThreadID string `json:"threadId"`
+		}
+		err := s.peer.Call(ctx, "thread/resume", params, &resp)
+		if err == nil {
+			s.mu.Lock()
+			if resp.Thread.ID != "" {
+				s.id = resp.Thread.ID
+			} else if resp.ThreadID != "" {
+				s.id = resp.ThreadID
+			} else {
+				s.id = threadID
+			}
+			s.mu.Unlock()
+			return nil
+		}
+		var rpcErr *jsonlrpc.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+			return err
+		}
+		msg := strings.ToLower(rpcErr.Message)
+		if strings.Contains(msg, "is archived") && !unarchived {
+			unarchived = true
+			if uErr := s.peer.Call(ctx, "thread/unarchive", map[string]any{"threadId": threadID}, nil); uErr != nil {
+				return uErr
+			}
+			continue
+		}
+		if strings.Contains(msg, "is closing") || strings.Contains(msg, "already has an active writer") {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * 50 * time.Millisecond):
+				continue
+			}
+		}
+		return err
+	}
+	return fmt.Errorf("codex: thread/resume failed after retries for %s", threadID)
+}
+
+// SessionID returns the active Codex thread ID.
+func (s *Session) SessionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id
+}
+
+// Send dispatches a new turn or steers an active turn.
+func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
+	s.mu.Lock()
+	threadID := s.id
+	activeTurn := s.turnID
+	mode := s.mode
+	model := s.model
+	effort := s.effort
+	s.mu.Unlock()
+
+	if req.Model != "" {
+		model = req.Model
+	}
+	if req.Effort != "" {
+		effort = req.Effort
+	}
+
+	input := buildCodexInput(req)
+	if req.Steer && activeTurn != "" {
+		err := s.peer.Call(ctx, "turn/steer", map[string]any{
+			"threadId":       threadID,
+			"expectedTurnId": activeTurn,
+			"input":          input,
+		}, nil)
+		if err != nil {
+			var rpcErr *jsonlrpc.RPCError
+			if errors.As(err, &rpcErr) && strings.Contains(string(rpcErr.Data), "activeTurnNotSteerable") {
+				return fmt.Errorf("%w: %s", ErrTurnNotSteerable, rpcErr.Message)
+			}
+			return err
+		}
+		return nil
+	}
+
+	collabMode := "default"
+	if (req.PlanMode != nil && *req.PlanMode) || (req.PlanMode == nil && s.cfg.PlanMode) {
+		collabMode = "plan"
+	}
+	params := map[string]any{
+		"threadId":          threadID,
+		"input":             input,
+		"sandboxPolicy":     TurnSandboxPolicy(mode, s.cfg.CWD),
+		"collaborationMode": collabMode,
+	}
+	if model != "" {
+		params["model"] = model
+	}
+	if effort != "" {
+		params["effort"] = effort
+	}
+	if (req.Fast != nil && *req.Fast) || (req.Fast == nil && s.cfg.Fast) {
+		params["serviceTier"] = "fast"
+	}
+
+	var resp struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+		TurnID string `json:"turnId"`
+	}
+	if err := s.peer.Call(ctx, "turn/start", params, &resp); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if resp.Turn.ID != "" {
+		s.turnID = resp.Turn.ID
+	} else if resp.TurnID != "" {
+		s.turnID = resp.TurnID
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// Interrupt interrupts the active Codex turn.
+func (s *Session) Interrupt(ctx context.Context) error {
+	s.mu.Lock()
+	threadID := s.id
+	turnID := s.turnID
+	s.mu.Unlock()
+	params := map[string]any{"threadId": threadID}
+	if turnID != "" {
+		params["turnId"] = turnID
+	}
+	return s.peer.Call(ctx, "turn/interrupt", params, nil)
+}
+
+// SetModel updates the model and reasoning effort used for subsequent turns.
+func (s *Session) SetModel(_ context.Context, model, effort string) error {
+	s.mu.Lock()
+	if model != "" {
+		s.model = model
+	}
+	s.effort = effort
+	s.mu.Unlock()
+	return nil
+}
+
+// SetPermissionMode updates the active permission mode, reopening the thread
+// when required on Windows live switches into auto mode.
+func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.PermissionMode) error {
+	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		return ErrReadOnlyModeLocked
+	}
+	s.mu.Lock()
+	prev := s.mode
+	threadID := s.id
+	s.mode = mode
+	s.mu.Unlock()
+
+	if NeedsThreadReopenOnPermissionChange(s.goos, prev, mode) && threadID != "" {
+		if err := s.resumeThread(ctx, threadID, s.threadCfg); err != nil {
+			s.mu.Lock()
+			s.mode = prev
+			s.mu.Unlock()
+			return err
+		}
+	}
+	return nil
+}
+
+// GetGoal reads the thread goal via thread/goal/get.
+func (s *Session) GetGoal(ctx context.Context) (string, error) {
+	var resp struct {
+		Goal string `json:"goal"`
+	}
+	err := s.peer.Call(ctx, "thread/goal/get", map[string]any{"threadId": s.SessionID()}, &resp)
+	return resp.Goal, err
+}
+
+// SetGoal sets the thread goal via thread/goal/set.
+func (s *Session) SetGoal(ctx context.Context, goal string) error {
+	return s.peer.Call(ctx, "thread/goal/set", map[string]any{"threadId": s.SessionID(), "goal": goal}, nil)
+}
+
+// ClearGoal clears the thread goal via thread/goal/clear.
+func (s *Session) ClearGoal(ctx context.Context) error {
+	return s.peer.Call(ctx, "thread/goal/clear", map[string]any{"threadId": s.SessionID()}, nil)
+}
+
+// Revert rewinds the Codex thread back through turnID via thread/revert.
+func (s *Session) Revert(ctx context.Context, turnID string) error {
+	return s.peer.Call(ctx, "thread/revert", map[string]any{
+		"threadId": s.SessionID(),
+		"turnId":   turnID,
+	}, nil)
+}
+
+// Close closes the JSON-RPC peer and terminates the dedicated Codex process tree.
+func (s *Session) Close(_ context.Context) error {
+	err := s.peer.Close()
+	if s.proc != nil {
+		_ = s.proc.Terminate()
+		_ = s.proc.Wait()
+		_ = s.proc.Close()
+	}
+	return err
+}
+
+func (s *Session) handleNotification(method string, params json.RawMessage) {
+	if s.cfg.OnEvent == nil {
+		return
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(params, &payload)
+	str := func(k string) string {
+		v, _ := payload[k].(string)
+		return v
+	}
+
+	switch method {
+	case "turn/started":
+		turnID := str("turnId")
+		if t, ok := payload["turn"].(map[string]any); ok && turnID == "" {
+			turnID, _ = t["id"].(string)
+		}
+		s.mu.Lock()
+		if turnID != "" {
+			s.turnID = turnID
+		}
+		s.mu.Unlock()
+		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: s.SessionID(), TurnID: turnID})
+	case "turn/completed":
+		s.mu.Lock()
+		turnID := s.turnID
+		s.turnID = ""
+		s.mu.Unlock()
+		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID(), TurnID: turnID})
+	case "item/agentMessage/delta":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventTextDelta,
+			SessionID: s.SessionID(),
+			ItemID:    str("itemId"),
+			Delta:     str("delta"),
+		})
+	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/plan/delta":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventThinkingDelta,
+			SessionID: s.SessionID(),
+			ItemID:    str("itemId"),
+			Delta:     str("delta"),
+		})
+	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolUpdate,
+			SessionID: s.SessionID(),
+			ItemID:    str("itemId"),
+			Delta:     str("delta"),
+		})
+	case "item/started":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolStart,
+			SessionID: s.SessionID(),
+			ItemID:    str("itemId"),
+			RawInput:  params,
+		})
+	case "item/completed":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolEnd,
+			SessionID: s.SessionID(),
+			ItemID:    str("itemId"),
+			RawOutput: params,
+		})
+	case "thread/tokenUsage/updated":
+		if usage := extractCodexTokenUsage(params); usage != nil {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: s.SessionID(),
+				Usage:     usage,
+			})
+		}
+	}
+}
+
+func extractCodexTokenUsage(params json.RawMessage) *adapters.TokenUsage {
+	var msg struct {
+		TokenUsage struct {
+			Last struct {
+				InputTokens       int64 `json:"inputTokens"`
+				OutputTokens      int64 `json:"outputTokens"`
+				CachedInputTokens int64 `json:"cachedInputTokens"`
+				TotalTokens       int64 `json:"totalTokens"`
+			} `json:"last"`
+			ModelContextWindow int64 `json:"modelContextWindow"`
+		} `json:"tokenUsage"`
+	}
+	if err := json.Unmarshal(params, &msg); err != nil || msg.TokenUsage.Last.TotalTokens <= 0 {
+		return nil
+	}
+	return &adapters.TokenUsage{
+		InputTokens:     msg.TokenUsage.Last.InputTokens,
+		OutputTokens:    msg.TokenUsage.Last.OutputTokens,
+		CacheReadTokens: msg.TokenUsage.Last.CachedInputTokens,
+		TotalTokens:     msg.TokenUsage.Last.TotalTokens,
+		ContextWindow:   msg.TokenUsage.ModelContextWindow,
+	}
+}
+
+func (s *Session) handleServerRequest(
+	ctx context.Context,
+	id json.RawMessage,
+	method string,
+	params json.RawMessage,
+) (any, *jsonlrpc.RPCError) {
+	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		switch method {
+		case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+			return map[string]any{"decision": "decline"}, nil
+		case "mcpServer/elicitation/request":
+			return map[string]any{"action": "decline", "content": nil}, nil
+		default:
+			return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: "blocked in read-only session"}
+		}
+	}
+	if s.cfg.OnInboundRequest != nil {
+		dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
+			RequestID: strings.TrimSpace(string(id)),
+			Kind:      "codex_server_request",
+			Method:    method,
+			Payload:   params,
+		})
+		if err != nil {
+			return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: err.Error()}
+		}
+		switch method {
+		case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+			if dec.Allow {
+				return map[string]any{"decision": "accept"}, nil
+			}
+			return map[string]any{"decision": "decline"}, nil
+		case "mcpServer/elicitation/request":
+			if dec.Allow && len(dec.FormResponse) > 0 {
+				return map[string]any{"action": "accept", "content": dec.FormResponse}, nil
+			}
+			return map[string]any{"action": "decline", "content": nil}, nil
+		}
+	}
+	switch method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		return map[string]any{"decision": "decline"}, nil
+	case "mcpServer/elicitation/request":
+		return map[string]any{"action": "decline", "content": nil}, nil
+	default:
+		return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: "unsupported server request: " + method}
+	}
+}
+
+func buildCodexInput(req adapters.PromptRequest) []map[string]any {
+	var items []map[string]any
+	for _, p := range req.Parts {
+		if p.Type == "image" && p.FilePath != "" {
+			items = append(items, map[string]any{"type": "localImage", "path": p.FilePath})
+		} else if p.Text != "" {
+			items = append(items, map[string]any{"type": "text", "text": p.Text})
+		}
+	}
+	if req.Text != "" {
+		items = append(items, map[string]any{"type": "text", "text": req.Text})
+	}
+	return items
+}

@@ -192,6 +192,24 @@ func TestAgentCapabilitiesAndTiers(t *testing.T) {
 	if !errors.Is(loadWithoutResume.Validate(), ErrInvalidAgentDescriptor) {
 		t.Fatal("expected error when supports_session_load=true without resume")
 	}
+
+	extCaps := caps
+	extCaps.MidTurnSteer = true
+	extCaps.PlanMode = true
+	extCaps.ReadOnlyGate = true
+	extCaps.MCPInjection = true
+	for _, name := range []string{AgentCapMidTurnSteer, AgentCapPlanMode, AgentCapReadOnlyGate, AgentCapMCPInjection} {
+		if !extCaps.Supports(name) {
+			t.Fatalf("expected Supports(%q)=true", name)
+		}
+	}
+	if extCaps.Supports(AgentCapRewindMode) || extCaps.Supports(AgentCapToolFreeMode) {
+		t.Fatal("expected RewindMode and ToolFreeMode false")
+	}
+	extDisabled := extCaps.DisabledExtended()
+	if len(extDisabled) != 2 || extDisabled[0] != AgentCapRewindMode || extDisabled[1] != AgentCapToolFreeMode {
+		t.Fatalf("DisabledExtended() = %v, want [rewind_mode tool_free_mode]", extDisabled)
+	}
 }
 
 func TestJSONRPCFramingAndBounds(t *testing.T) {

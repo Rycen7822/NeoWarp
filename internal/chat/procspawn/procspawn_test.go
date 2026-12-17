@@ -1,0 +1,232 @@
+package procspawn
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseAndResolveWindowsCmdShims(t *testing.T) {
+	modernNpmCodex := strings.Join([]string{
+		`@ECHO off`,
+		`GOTO start`,
+		`:find_dp0`,
+		`SET dp0=%~dp0`,
+		`EXIT /b`,
+		`:start`,
+		`SETLOCAL`,
+		`CALL :find_dp0`,
+		`IF EXIST "%dp0%\node.exe" (`,
+		`  SET "_prog=%dp0%\node.exe"`,
+		`) ELSE (`,
+		`  SET "_prog=node"`,
+		`)`,
+		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & ` +
+			`set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
+	}, "\r\n")
+
+	parsed, ok := ParseWindowsCmdShim(modernNpmCodex)
+	if !ok || parsed.Kind != "node" || parsed.Script != `node_modules\@openai\codex\bin\codex.js` {
+		t.Fatalf("ParseWindowsCmdShim modern npm = (%+v, %v)", parsed, ok)
+	}
+
+	pnpmBranched := strings.Join([]string{
+		`@SETLOCAL`,
+		`@IF NOT DEFINED NODE_PATH (`,
+		`@SET "NODE_PATH=C:\pnpm\node_modules"`,
+		`) ELSE (`,
+		`@SET "NODE_PATH=C:\pnpm\node_modules;%NODE_PATH%"`,
+		`)`,
+		`@IF EXIST "%~dp0\node.exe" (`,
+		`"%~dp0\node.exe" "%~dp0\..\cli.js" %*`,
+		`) ELSE (`,
+		`@SETLOCAL`,
+		`@SET PATHEXT=%PATHEXT:;.JS;=;%`,
+		`node "%~dp0\..\cli.js" %*`,
+		`)`,
+	}, "\r\n")
+	parsedPnpm, ok := ParseWindowsCmdShim(pnpmBranched)
+	if !ok || parsedPnpm.Kind != "node" || parsedPnpm.NodePathPrefix != `C:\pnpm\node_modules` {
+		t.Fatalf("ParseWindowsCmdShim pnpm = (%+v, %v)", parsedPnpm, ok)
+	}
+
+	directShim := "@echo off\r\n\"%~dp0\\bin\\tool.exe\" %*\r\n"
+	parsedDirect, ok := ParseWindowsCmdShim(directShim)
+	if !ok || parsedDirect.Kind != "direct" || parsedDirect.Target != `bin\tool.exe` {
+		t.Fatalf("ParseWindowsCmdShim direct = (%+v, %v)", parsedDirect, ok)
+	}
+
+	unsafeShim := "@echo off\r\n\"%~dp0\\D:evil.js\" %*\r\n"
+	if _, ok := ParseWindowsCmdShim(unsafeShim); ok {
+		t.Fatal("unsafe drive-relative shim path must be rejected")
+	}
+
+	files := map[string]string{
+		`D:\bin\codex.cmd`: modernNpmCodex,
+		`D:\bin\node_modules\@openai\codex\bin\codex.js`: "console.log('ok')",
+		`D:\nvm\node.exe`:         "MZ",
+		`D:\bin\custom.cmd`:       "@echo off\r\necho custom\r\n",
+		`D:\sys\System32\cmd.exe`: "MZ",
+	}
+	isFile := func(p string) bool {
+		for k := range files {
+			if strings.EqualFold(k, p) {
+				return true
+			}
+		}
+		return false
+	}
+	readFile := func(p string) ([]byte, error) {
+		for k, v := range files {
+			if strings.EqualFold(k, p) {
+				return []byte(v), nil
+			}
+		}
+		return nil, os.ErrNotExist
+	}
+
+	env := []string{`Path=.;D:\bin;D:\nvm`, `SystemRoot=D:\sys`}
+	res, err := resolveLaunch(LaunchSpec{
+		Program: "codex",
+		Args:    []string{"app-server"},
+		BaseEnv: env,
+	}, "windows", isFile, readFile)
+	if err != nil {
+		t.Fatalf("resolveLaunch codex: %v", err)
+	}
+	if res.ViaCmdFallback || !strings.EqualFold(res.Program, `D:\nvm\node.exe`) {
+		t.Fatalf("expected direct node.exe bypass, got %+v", res)
+	}
+	if len(res.Args) != 2 || !strings.EqualFold(res.Args[0], `D:\bin\node_modules\@openai\codex\bin\codex.js`) || res.Args[1] != "app-server" {
+		t.Fatalf("unexpected resolved args: %+v", res.Args)
+	}
+
+	fb, err := resolveLaunch(LaunchSpec{
+		Program: "custom",
+		Args:    []string{`hello "world" %TEMP%`},
+		BaseEnv: env,
+	}, "windows", isFile, readFile)
+	if err != nil || !fb.ViaCmdFallback {
+		t.Fatalf("expected cmd.exe fallback for unrecognized .cmd, got %+v err=%v", fb, err)
+	}
+	if !strings.Contains(fb.VerbatimCmdLine, `/d /v:off /s /c`) || !strings.Contains(fb.VerbatimCmdLine, `"^%"`) {
+		t.Fatalf("unexpected cmd fallback quoting: %q", fb.VerbatimCmdLine)
+	}
+
+	if _, err := resolveLaunch(LaunchSpec{
+		Program: "custom",
+		Args:    []string{"line1\nline2"},
+		BaseEnv: env,
+	}, "windows", isFile, readFile); !errors.Is(err, ErrCmdLineBreak) {
+		t.Fatalf("expected ErrCmdLineBreak for newline arg, got %v", err)
+	}
+}
+
+func TestStrictWindowsPathBlocksCWDHijackAndEnvDedupAndSiblingNode(t *testing.T) {
+	files := map[string]bool{
+		`.\git.exe`:                     true,
+		`C:\Program Files\Git\git.exe`:  true,
+		`C:\Windows\System32\where.exe`: true,
+	}
+	isFile := func(p string) bool {
+		for k := range files {
+			if strings.EqualFold(k, p) {
+				return true
+			}
+		}
+		return false
+	}
+
+	env := []string{`PATH=.;relative\dir;"C:\Program Files\Git"`, `SystemRoot=C:\Windows`}
+	got, ok := resolveWindowsPathExecutable("git", env, false, isFile)
+	if !ok || !strings.EqualFold(got, `C:\Program Files\Git\git.exe`) {
+		t.Fatalf("expected strict absolute PATH git.exe, got (%q, %v)", got, ok)
+	}
+	if _, ok := resolveWindowsPathExecutable("missing-tool", []string{`PATH=.`}, false, isFile); ok {
+		t.Fatal("relative PATH '.' must never resolve missing-tool")
+	}
+
+	merged := OverlayEnv(
+		[]string{"path=C:\\old", "agy_cli_disable_auto_update=false", "KEEP=1"},
+		map[string]string{"PATH": "C:\\new", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
+		[]string{"keep"},
+		true,
+	)
+	if v, ok := EnvLookup(merged, "PATH", true); !ok || v != `C:\new` {
+		t.Fatalf("case-insensitive PATH overlay failed: %v", merged)
+	}
+	if v, ok := EnvLookup(merged, "AGY_CLI_DISABLE_AUTO_UPDATE", true); !ok || v != "true" {
+		t.Fatalf("case-insensitive overlay failed: %v", merged)
+	}
+	if _, ok := EnvLookup(merged, "KEEP", true); ok {
+		t.Fatalf("case-insensitive delete failed: %v", merged)
+	}
+
+	nvmDir := t.TempDir()
+	nodeBin := filepath.Join(nvmDir, "node.exe")
+	cliBin := filepath.Join(nvmDir, "pi.cmd")
+	if err := os.WriteFile(nodeBin, []byte("stub"), 0o600); err != nil {
+		t.Fatalf("write node stub: %v", err)
+	}
+	paired := WithSiblingNodeOnPath(cliBin, []string{`Path=C:\Other`}, "windows")
+	pathVal, ok := EnvLookup(paired, "PATH", true)
+	if !ok || !strings.HasPrefix(pathVal, nvmDir+";") {
+		t.Fatalf("expected sibling node dir prepended to PATH, got %q", pathVal)
+	}
+}
+
+func TestPrepareWSLCommandHygieneAndSpillover(t *testing.T) {
+	hostEnv := []string{`SystemRoot=C:\Windows`, `WSLENV=PATH/p:HOME/u:EXISTING_VAR`}
+	if _, err := PrepareWSLCommand(WSLSpec{GuestCWD: `C:\repo`, Program: "git"}, hostEnv); !errors.Is(err, ErrInvalidWSLCWD) {
+		t.Fatalf("Windows cwd must fail with ErrInvalidWSLCWD, got %v", err)
+	}
+	if _, err := PrepareWSLCommand(WSLSpec{Program: "git; rm -rf /"}, hostEnv); !errors.Is(err, ErrInvalidWSLProgram) {
+		t.Fatalf("shell metachar program must fail with ErrInvalidWSLProgram, got %v", err)
+	}
+
+	prep, err := PrepareWSLCommand(WSLSpec{
+		Distro:   "Ubuntu",
+		GuestCWD: "/home/dev/repo",
+		Program:  "codex",
+		Args:     []string{"app-server"},
+		Env:      map[string]string{"Z_KEY": "z", "A_KEY": "a", "M_KEY": "m", "PATH": `C:\bad`, "TMP": `C:\tmp`},
+	}, hostEnv)
+	if err != nil {
+		t.Fatalf("PrepareWSLCommand: %v", err)
+	}
+	if !strings.EqualFold(prep.HostDir, `C:\Windows`) {
+		t.Fatalf("HostDir = %q, want C:\\Windows", prep.HostDir)
+	}
+	if utf8, ok := EnvLookup(prep.HostEnv, "WSL_UTF8", true); !ok || utf8 != "1" {
+		t.Fatalf("expected WSL_UTF8=1, got %v", prep.HostEnv)
+	}
+	wslEnv, _ := EnvLookup(prep.HostEnv, "WSLENV", true)
+	for _, forbidden := range []string{"PATH", "HOME", "TMP", "TEMP"} {
+		if strings.Contains(strings.ToUpper(wslEnv), forbidden) {
+			t.Fatalf("WSLENV must strip %s, got %q", forbidden, wslEnv)
+		}
+	}
+	if wslEnv != "EXISTING_VAR:A_KEY:M_KEY:Z_KEY" {
+		t.Fatalf("WSLENV order must be deterministic, got %q", wslEnv)
+	}
+	joined := strings.Join(prep.Args, " ")
+	if !strings.Contains(joined, `cd "$1" && shift && exec "$@"`) || !strings.Contains(joined, "/home/dev/repo") {
+		t.Fatalf("expected guest cd wrapper in args: %v", prep.Args)
+	}
+
+	longScript := "echo " + strings.Repeat("a", MaxWSLCommandLineChars+100)
+	spilled, err := PrepareWSLCommand(WSLSpec{Script: longScript}, hostEnv)
+	if err != nil || !spilled.Spilled || spilled.Stdin != longScript {
+		t.Fatalf("expected long script stdin spillover, got spilled=%v err=%v", spilled.Spilled, err)
+	}
+	if _, err := PrepareWSLCommand(WSLSpec{Script: longScript, Input: "data"}, hostEnv); !errors.Is(err, ErrWSLScriptStdinOverlap) {
+		t.Fatalf("expected ErrWSLScriptStdinOverlap, got %v", err)
+	}
+
+	filtered := FilterWSLPathExcludingWindowsMounts("/usr/local/bin:/mnt/c/Windows/System32:/home/dev/.local/bin:/mnt/d/tools")
+	if filtered != "/usr/local/bin:/home/dev/.local/bin" {
+		t.Fatalf("FilterWSLPathExcludingWindowsMounts = %q", filtered)
+	}
+}

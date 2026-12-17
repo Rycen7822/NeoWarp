@@ -61,11 +61,17 @@ const (
 	AgentCapApproval         = "approval"
 	AgentCapUsage            = "usage"
 	AgentCapCheckpoint       = "checkpoint"
+	AgentCapMidTurnSteer     = "mid_turn_steer"
+	AgentCapPlanMode         = "plan_mode"
+	AgentCapRewindMode       = "rewind_mode"
+	AgentCapReadOnlyGate     = "read_only_gate"
+	AgentCapToolFreeMode     = "tool_free_mode"
+	AgentCapMCPInjection     = "mcp_injection"
 )
 
-// AgentCapabilities declares the exact 8 capabilities supported by an Agent
-// adapter. Unsupported capabilities must be visibly disabled in the UI rather
-// than faked by screen-scraping terminal output.
+// AgentCapabilities declares the 8 core and 6 structured-chat/bot capabilities
+// supported by an Agent adapter. Unsupported capabilities must be visibly
+// disabled in the UI rather than faked by screen-scraping terminal output.
 type AgentCapabilities struct {
 	NewSession       bool `json:"new_session"`
 	Resume           bool `json:"resume"`
@@ -75,6 +81,12 @@ type AgentCapabilities struct {
 	Approval         bool `json:"approval"`
 	Usage            bool `json:"usage"`
 	Checkpoint       bool `json:"checkpoint"`
+	MidTurnSteer     bool `json:"mid_turn_steer,omitempty"`
+	PlanMode         bool `json:"plan_mode,omitempty"`
+	RewindMode       bool `json:"rewind_mode,omitempty"`
+	ReadOnlyGate     bool `json:"read_only_gate,omitempty"`
+	ToolFreeMode     bool `json:"tool_free_mode,omitempty"`
+	MCPInjection     bool `json:"mcp_injection,omitempty"`
 }
 
 // Supports reports whether the named capability is enabled.
@@ -96,6 +108,18 @@ func (c AgentCapabilities) Supports(name string) bool {
 		return c.Usage
 	case AgentCapCheckpoint:
 		return c.Checkpoint
+	case AgentCapMidTurnSteer:
+		return c.MidTurnSteer
+	case AgentCapPlanMode:
+		return c.PlanMode
+	case AgentCapRewindMode:
+		return c.RewindMode
+	case AgentCapReadOnlyGate:
+		return c.ReadOnlyGate
+	case AgentCapToolFreeMode:
+		return c.ToolFreeMode
+	case AgentCapMCPInjection:
+		return c.MCPInjection
 	}
 	return false
 }
@@ -125,6 +149,29 @@ func (c AgentCapabilities) Disabled() []string {
 	return out
 }
 
+// DisabledExtended returns canonical wire names of disabled structured-chat
+// and bot extension capabilities.
+func (c AgentCapabilities) DisabledExtended() []string {
+	ordered := []struct {
+		name string
+		ok   bool
+	}{
+		{AgentCapMidTurnSteer, c.MidTurnSteer},
+		{AgentCapPlanMode, c.PlanMode},
+		{AgentCapRewindMode, c.RewindMode},
+		{AgentCapReadOnlyGate, c.ReadOnlyGate},
+		{AgentCapToolFreeMode, c.ToolFreeMode},
+		{AgentCapMCPInjection, c.MCPInjection},
+	}
+	var out []string
+	for _, item := range ordered {
+		if !item.ok {
+			out = append(out, item.name)
+		}
+	}
+	return out
+}
+
 // AgentDescriptor advertises an adapter's negotiated protocol tier and
 // capability matrix.
 type AgentDescriptor struct {
@@ -134,6 +181,7 @@ type AgentDescriptor struct {
 	ProtocolVersion     string            `json:"protocol_version,omitempty"`
 	Capabilities        AgentCapabilities `json:"capabilities"`
 	SupportsSessionLoad bool              `json:"supports_session_load,omitempty"`
+	PermissionModes     []string          `json:"permission_modes,omitempty"`
 }
 
 // ErrInvalidAgentDescriptor is returned when an AgentDescriptor is malformed.

@@ -1,0 +1,446 @@
+// Package jsonlrpc implements a shared bounded NDJSON and JSON-RPC 2.0 peer
+// for structured CLI adapters with oversized-line salvage, pause/resume
+// backpressure, serialized writes, and context-aware call timeouts.
+package jsonlrpc
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+const (
+	// DefaultMaxLineBytes bounds a single NDJSON line before switching to salvage mode.
+	DefaultMaxLineBytes = 16 << 20
+	// DefaultSalvagePrefixBytes retains the start of an oversized line for header recovery.
+	DefaultSalvagePrefixBytes = 4096
+)
+
+// Peer transport sentinel errors.
+var (
+	ErrPeerClosed = errors.New("jsonlrpc: peer is closed")
+)
+
+// RPCError is a JSON-RPC 2.0 error object returned by a remote peer or local handler.
+type RPCError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// Error implements error.
+func (e *RPCError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("jsonrpc error %d: %s", e.Code, e.Message)
+}
+
+// Config configures a bounded NDJSON / JSON-RPC 2.0 Peer.
+type Config struct {
+	MaxLineBytes       int
+	SalvagePrefixBytes int
+	OmitJSONRPCVersion bool
+	OnRawLine          func(line []byte) bool
+	OnNotification     func(method string, params json.RawMessage)
+	OnRequest          func(ctx context.Context, id json.RawMessage, method string, params json.RawMessage) (any, *RPCError)
+	OnOversizeLine     func(prefix string, totalBytes int)
+	OnCallTimeout      func(id int64, method string)
+	OnClose            func(err error)
+}
+
+type rpcEnvelope struct {
+	JSONRPC string          `json:"jsonrpc,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+type callResult struct {
+	result json.RawMessage
+	err    *RPCError
+}
+
+// Peer manages bidirectional NDJSON / JSON-RPC 2.0 I/O over an arbitrary pipe pair.
+type Peer struct {
+	cfg     Config
+	r       io.Reader
+	w       io.Writer
+	closer  io.Closer
+	writeMu sync.Mutex
+	nextID  atomic.Int64
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	cond    *sync.Cond
+	paused  bool
+	closed  bool
+	pending map[string]chan callResult
+	readErr error
+	done    chan struct{}
+	reqWG   sync.WaitGroup
+}
+
+// NewPeer starts reading NDJSON frames from r and writing to w until EOF or Close.
+func NewPeer(r io.Reader, w io.Writer, closer io.Closer, cfg Config) *Peer {
+	if cfg.MaxLineBytes <= 0 {
+		cfg.MaxLineBytes = DefaultMaxLineBytes
+	}
+	if cfg.SalvagePrefixBytes <= 0 {
+		cfg.SalvagePrefixBytes = DefaultSalvagePrefixBytes
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &Peer{
+		cfg:     cfg,
+		r:       r,
+		w:       w,
+		closer:  closer,
+		ctx:     ctx,
+		cancel:  cancel,
+		pending: make(map[string]chan callResult),
+		done:    make(chan struct{}),
+	}
+	p.cond = sync.NewCond(&p.mu)
+	go p.readLoop()
+	return p
+}
+
+// Pause halts dispatch of subsequent inbound lines until Resume or Close.
+func (p *Peer) Pause() {
+	p.mu.Lock()
+	p.paused = true
+	p.mu.Unlock()
+}
+
+// Resume lifts read backpressure applied by Pause.
+func (p *Peer) Resume() {
+	p.mu.Lock()
+	p.paused = false
+	p.cond.Broadcast()
+	p.mu.Unlock()
+}
+
+// Done returns a channel closed once the peer's read loop has exited.
+func (p *Peer) Done() <-chan struct{} {
+	return p.done
+}
+
+// Err returns the terminal read error once Done is closed (nil on clean EOF).
+func (p *Peer) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.readErr
+}
+
+// SendRaw marshals v as compact JSON and writes a single newline-delimited frame.
+func (p *Peer) SendRaw(v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return p.SendBytes(raw)
+}
+
+// SendBytes writes a single newline-delimited JSON line atomically.
+func (p *Peer) SendBytes(raw []byte) error {
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return ErrPeerClosed
+	}
+	line := make([]byte, len(raw)+1)
+	copy(line, raw)
+	line[len(raw)] = '\n'
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	_, err := p.w.Write(line)
+	return err
+}
+
+// Notify sends a JSON-RPC 2.0 notification without an id.
+func (p *Peer) Notify(method string, params any) error {
+	msg := map[string]any{"method": method}
+	if !p.cfg.OmitJSONRPCVersion {
+		msg["jsonrpc"] = "2.0"
+	}
+	if params != nil {
+		msg["params"] = params
+	}
+	return p.SendRaw(msg)
+}
+
+// Call invokes a JSON-RPC 2.0 method and decodes its result into out if non-nil.
+func (p *Peer) Call(ctx context.Context, method string, params any, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	id := p.nextID.Add(1)
+	idKey := strconv.FormatInt(id, 10)
+	ch := make(chan callResult, 1)
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ErrPeerClosed
+	}
+	p.pending[idKey] = ch
+	p.mu.Unlock()
+
+	msg := map[string]any{"id": id, "method": method}
+	if !p.cfg.OmitJSONRPCVersion {
+		msg["jsonrpc"] = "2.0"
+	}
+	if params != nil {
+		msg["params"] = params
+	}
+	if err := p.SendRaw(msg); err != nil {
+		p.removePending(idKey)
+		return err
+	}
+
+	select {
+	case res, ok := <-ch:
+		if !ok {
+			return p.closedError()
+		}
+		return decodeCallResult(method, res, out)
+	case <-ctx.Done():
+		p.removePending(idKey)
+		if p.cfg.OnCallTimeout != nil {
+			p.cfg.OnCallTimeout(id, method)
+		}
+		return ctx.Err()
+	case <-p.done:
+		select {
+		case res, ok := <-ch:
+			if ok {
+				return decodeCallResult(method, res, out)
+			}
+		default:
+		}
+		return p.closedError()
+	}
+}
+
+func decodeCallResult(method string, res callResult, out any) error {
+	if res.err != nil {
+		return res.err
+	}
+	if out != nil && len(res.result) > 0 && string(bytes.TrimSpace(res.result)) != "null" {
+		if err := json.Unmarshal(res.result, out); err != nil {
+			return fmt.Errorf("jsonlrpc: decode result for %s: %w", method, err)
+		}
+	}
+	return nil
+}
+
+// Close closes the underlying stream, wakes paused readers and pending callers,
+// and waits for active inbound request handlers to finish.
+func (p *Peer) Close() error {
+	p.mu.Lock()
+	already := p.closed
+	p.closed = true
+	p.paused = false
+	p.cond.Broadcast()
+	p.mu.Unlock()
+
+	p.cancel()
+	var closeErr error
+	if !already && p.closer != nil {
+		closeErr = p.closer.Close()
+	}
+	return closeErr
+}
+
+func (p *Peer) removePending(idKey string) {
+	p.mu.Lock()
+	delete(p.pending, idKey)
+	p.mu.Unlock()
+}
+
+func (p *Peer) closedError() error {
+	p.mu.Lock()
+	err := p.readErr
+	p.mu.Unlock()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return ErrPeerClosed
+}
+
+func (p *Peer) waitIfPaused() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for p.paused && !p.closed {
+		p.cond.Wait()
+	}
+	return !p.closed
+}
+
+func (p *Peer) readLoop() {
+	var termErr error
+	defer func() {
+		p.cancel()
+		p.reqWG.Wait()
+		p.mu.Lock()
+		p.closed = true
+		p.paused = false
+		if termErr != nil && !errors.Is(termErr, io.EOF) {
+			p.readErr = termErr
+		}
+		for k, ch := range p.pending {
+			close(ch)
+			delete(p.pending, k)
+		}
+		p.cond.Broadcast()
+		p.mu.Unlock()
+		close(p.done)
+		if p.cfg.OnClose != nil {
+			p.cfg.OnClose(p.readErr)
+		}
+	}()
+
+	reader := bufio.NewReaderSize(p.r, 64<<10)
+	for {
+		if !p.waitIfPaused() {
+			return
+		}
+		line, oversized, totalBytes, err := readBoundedLine(reader, p.cfg.MaxLineBytes, p.cfg.SalvagePrefixBytes)
+		if oversized {
+			if p.cfg.OnOversizeLine != nil {
+				p.cfg.OnOversizeLine(string(line), totalBytes)
+			}
+			if err != nil {
+				termErr = err
+				return
+			}
+			continue
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			if !p.waitIfPaused() {
+				return
+			}
+			p.dispatchLine(trimmed)
+		}
+		if err != nil {
+			termErr = err
+			return
+		}
+	}
+}
+
+func (p *Peer) dispatchLine(line []byte) {
+	if p.cfg.OnRawLine != nil && p.cfg.OnRawLine(line) {
+		return
+	}
+	var env rpcEnvelope
+	if err := json.Unmarshal(line, &env); err != nil {
+		return
+	}
+	hasID := len(bytes.TrimSpace(env.ID)) > 0 && string(bytes.TrimSpace(env.ID)) != "null"
+	if env.Method != "" {
+		if hasID {
+			p.dispatchInboundRequest(env.ID, env.Method, env.Params)
+			return
+		}
+		if p.cfg.OnNotification != nil {
+			p.cfg.OnNotification(env.Method, env.Params)
+		}
+		return
+	}
+	if !hasID {
+		return
+	}
+	idKey := normalizeIDKey(env.ID)
+	p.mu.Lock()
+	ch := p.pending[idKey]
+	delete(p.pending, idKey)
+	p.mu.Unlock()
+	if ch != nil {
+		ch <- callResult{result: env.Result, err: env.Error}
+	}
+}
+
+func (p *Peer) dispatchInboundRequest(rawID json.RawMessage, method string, params json.RawMessage) {
+	idCopy := append(json.RawMessage(nil), rawID...)
+	paramsCopy := append(json.RawMessage(nil), params...)
+	p.reqWG.Add(1)
+	go func() {
+		defer p.reqWG.Done()
+		var res any
+		var rpcErr *RPCError
+		if p.cfg.OnRequest != nil {
+			res, rpcErr = p.cfg.OnRequest(p.ctx, idCopy, method, paramsCopy)
+		} else {
+			rpcErr = &RPCError{Code: -32601, Message: "method not found: " + method}
+		}
+		resp := map[string]any{"id": idCopy}
+		if !p.cfg.OmitJSONRPCVersion {
+			resp["jsonrpc"] = "2.0"
+		}
+		if rpcErr != nil {
+			resp["error"] = rpcErr
+		} else {
+			if res == nil {
+				res = map[string]any{}
+			}
+			resp["result"] = res
+		}
+		_ = p.SendRaw(resp)
+	}()
+}
+
+func normalizeIDKey(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if unq, err := strconv.Unquote(s); err == nil {
+		return unq
+	}
+	return s
+}
+
+func readBoundedLine(r *bufio.Reader, maxBytes, prefixCap int) ([]byte, bool, int, error) {
+	var buf []byte
+	total := 0
+	oversized := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		total += len(chunk)
+		if !oversized {
+			if len(buf)+len(chunk) > maxBytes {
+				oversized = true
+				prefix := make([]byte, 0, min(prefixCap, len(buf)+len(chunk)))
+				prefix = append(prefix, buf[:min(prefixCap, len(buf))]...)
+				if rem := prefixCap - len(prefix); rem > 0 {
+					prefix = append(prefix, chunk[:min(rem, len(chunk))]...)
+				}
+				buf = prefix
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if err != nil {
+			return buf, oversized, total, err
+		}
+		return buf, oversized, total, nil
+	}
+}

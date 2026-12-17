@@ -1,0 +1,765 @@
+// Package pi implements NeoWarp's pure-Go Pi RPC (--mode rpc) adapter.
+package pi
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+const (
+	// MinBaseVersion is the oldest Pi version supporting RPC mode.
+	MinBaseVersion = "0.84.0"
+	// MinLimitedToolsVersion is the oldest Pi version supporting --tools / --no-tools --no-mcp.
+	MinLimitedToolsVersion = "1.0.4"
+	// MinImageAutoShrinkVersion is the oldest Pi version auto-resizing images on steer/follow-up.
+	MinImageAutoShrinkVersion = "1.5.1"
+	// MaxLegacyImageBytes caps single image payloads on Pi < 1.5.1 (keeps base64 under 5 MiB).
+	MaxLegacyImageBytes = 3_750_000
+	// SessionHeaderMaxBytes caps JSONL header inspection when choosing --session vs --fork.
+	SessionHeaderMaxBytes = 64 * 1024
+)
+
+// Pi adapter sentinel errors.
+var (
+	ErrFullAccessOnly          = errors.New("pi: structured chat supports full-access permission mode only")
+	ErrVersionTooOld           = errors.New("pi: CLI version below minimum required")
+	ErrConflictingToolFlags    = errors.New("pi: extra args conflict with limited tool launch")
+	ErrConflictingSessionFlags = errors.New("pi: extra args conflict with structured session launch")
+	ErrLegacyImageTooLarge     = errors.New("pi: image payload exceeds 3.75 MB limit for pi < 1.5.1")
+)
+
+var (
+	piReadTools       = "read,grep,find,ls"
+	piToolSelectFlags = map[string]bool{
+		"--tools": true, "-t": true, "--no-tools": true, "-nt": true,
+		"--no-builtin-tools": true, "-nbt": true, "--exclude-tools": true,
+		"-xt": true, "--no-mcp": true,
+	}
+	piConflictFlags = map[string]bool{
+		"--mode": true, "--print": true, "-p": true, "--no-session": true,
+		"--session": true, "-r": true, "--resume": true, "-c": true,
+		"--continue": true, "--fork": true,
+	}
+	piLifecycleOnly = map[string]bool{
+		"turn_end": true, "agent_end": true, "compaction_end": true, "auto_compaction_end": true,
+	}
+	reSkippedType     = regexp.MustCompile(`^\{"type":"([a-z_]+)"`)
+	reSkippedToolHead = regexp.MustCompile(`^\{"type":"tool_execution_(?:start|update|end)","toolCallId":"([^"\\]+)","toolName":"([^"\\]+)"`)
+	reSkippedMsgHead  = regexp.MustCompile(`^\{"type":"message_(?:start|end)","message":\{"role":"([A-Za-z]+)"`)
+	reSkippedRetryEnd = regexp.MustCompile(`^\{"type":"auto_retry_end","success":(true|false)[,}]`)
+)
+
+// SkippedEventResult holds salvaged lifecycle metadata from an oversized Pi NDJSON line.
+type SkippedEventResult struct {
+	Type        string
+	ToolCallID  string
+	ToolName    string
+	Role        string
+	RetryOK     *bool
+	ContentLost bool
+}
+
+// SalvageSkippedEvent extracts lifecycle headers from an oversized Pi RPC line
+// prefix so active turns never stall when a large payload exceeds MaxLineBytes.
+func SalvageSkippedEvent(prefix string) (SkippedEventResult, bool) {
+	tm := reSkippedType.FindStringSubmatch(prefix)
+	if len(tm) != 2 {
+		return SkippedEventResult{}, false
+	}
+	typ := tm[1]
+	if piLifecycleOnly[typ] {
+		return SkippedEventResult{Type: typ, ContentLost: false}, true
+	}
+	if m := reSkippedToolHead.FindStringSubmatch(prefix); len(m) == 3 {
+		return SkippedEventResult{Type: typ, ToolCallID: m[1], ToolName: m[2], ContentLost: true}, true
+	}
+	if m := reSkippedMsgHead.FindStringSubmatch(prefix); len(m) == 2 {
+		return SkippedEventResult{Type: typ, Role: m[1], ContentLost: true}, true
+	}
+	if m := reSkippedRetryEnd.FindStringSubmatch(prefix); len(m) == 2 {
+		ok := m[1] == "true"
+		return SkippedEventResult{Type: typ, RetryOK: &ok, ContentLost: true}, true
+	}
+	if typ == "message_update" || typ == "auto_retry_start" {
+		return SkippedEventResult{Type: typ, ContentLost: true}, true
+	}
+	return SkippedEventResult{}, false
+}
+
+// ResolveSessionFileMode reads the first JSONL line (<= 64 KiB) of sessionFile,
+// compares its normalized cwd against cwd (case-insensitive on Windows), and
+// returns "--session" when equal or "--fork" otherwise.
+func ResolveSessionFileMode(sessionFile, cwd, goos string) (string, error) {
+	f, err := os.Open(sessionFile)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+
+	r := bufio.NewReaderSize(io.LimitReader(f, SessionHeaderMaxBytes), 8192)
+	line, err := r.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	var header struct {
+		CWD string `json:"cwd"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &header); err != nil || strings.TrimSpace(header.CWD) == "" {
+		return "--fork", nil
+	}
+	normA := normalizeRealPath(header.CWD)
+	normB := normalizeRealPath(cwd)
+	if goos == "windows" {
+		if strings.EqualFold(normA, normB) {
+			return "--session", nil
+		}
+		return "--fork", nil
+	}
+	if normA == normB {
+		return "--session", nil
+	}
+	return "--fork", nil
+}
+
+func normalizeRealPath(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = real
+	}
+	return clean
+}
+
+// BuildLaunchArgs validates version/permission gates and constructs Pi RPC argv.
+func BuildLaunchArgs(cfg adapters.SessionConfig, instructionsFile, sessionFlag, sessionTarget string) ([]string, error) {
+	if cfg.PermissionMode != "" && cfg.PermissionMode != adapters.PermissionFullAccess {
+		return nil, ErrFullAccessOnly
+	}
+	if cfg.CLIVersion != "" && adapters.CompareVersions(cfg.CLIVersion, MinBaseVersion) < 0 {
+		return nil, fmt.Errorf("%w: got %s, need >= %s", ErrVersionTooOld, cfg.CLIVersion, MinBaseVersion)
+	}
+	if cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		if cfg.CLIVersion == "" || adapters.CompareVersions(cfg.CLIVersion, MinLimitedToolsVersion) < 0 {
+			return nil, fmt.Errorf("%w: read-only/tool-free requires pi >= %s (got %q)",
+				ErrVersionTooOld, MinLimitedToolsVersion, cfg.CLIVersion)
+		}
+		for _, tok := range append(append([]string(nil), cfg.PrefixArgs...), cfg.ExtraArgs...) {
+			flag := strings.SplitN(tok, "=", 2)[0]
+			if piToolSelectFlags[flag] {
+				return nil, fmt.Errorf("%w: %s", ErrConflictingToolFlags, flag)
+			}
+		}
+	}
+	for _, tok := range cfg.ExtraArgs {
+		flag := strings.SplitN(tok, "=", 2)[0]
+		if piConflictFlags[flag] {
+			return nil, fmt.Errorf("%w: %s", ErrConflictingSessionFlags, flag)
+		}
+	}
+
+	args := make([]string, 0, len(cfg.PrefixArgs)+len(cfg.ExtraArgs)+12)
+	args = append(args, cfg.PrefixArgs...)
+	args = append(args, "--mode", "rpc")
+	args = append(args, cfg.ExtraArgs...)
+	if instructionsFile != "" {
+		args = append(args, "--append-system-prompt", instructionsFile)
+	}
+	for _, dir := range cfg.SkillDirs {
+		if strings.TrimSpace(dir) != "" {
+			args = append(args, "--skill", dir)
+		}
+	}
+	switch cfg.ReadOnlyMode {
+	case adapters.ReadOnlyLookAround:
+		args = append(args, "--tools", piReadTools, "--no-mcp")
+	case adapters.ReadOnlyToolFree:
+		args = append(args, "--no-tools", "--no-mcp")
+	}
+	if sessionFlag != "" && sessionTarget != "" {
+		args = append(args, sessionFlag, sessionTarget)
+	}
+	return args, nil
+}
+
+// Adapter implements adapters.Adapter for Pi (--mode rpc).
+type Adapter struct {
+	Command string
+}
+
+// Descriptor returns the Pi adapter's protocol tier and capability matrix.
+func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{
+		AdapterID:           "pi-rpc",
+		Provider:            "pi",
+		ProtocolTier:        rpcv1.ProtocolTierOfficialRPC,
+		ProtocolVersion:     "1",
+		SupportsSessionLoad: true,
+		PermissionModes:     []string{string(adapters.PermissionFullAccess)},
+		Capabilities: rpcv1.AgentCapabilities{
+			NewSession:       true,
+			Resume:           true,
+			Cancel:           true,
+			StructuredEvents: true,
+			ToolChanges:      true,
+			Approval:         false,
+			Usage:            true,
+			Checkpoint:       false,
+			MidTurnSteer:     true,
+			PlanMode:         false,
+			RewindMode:       false,
+			ReadOnlyGate:     true,
+			ToolFreeMode:     true,
+			MCPInjection:     true,
+		},
+	}
+}
+
+type piResponse struct {
+	ID      string          `json:"id,omitempty"`
+	Type    string          `json:"type"`
+	Command string          `json:"command"`
+	Success bool            `json:"success"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Error   string          `json:"error,omitempty"`
+}
+
+// State captures Pi's get_state reply.
+type State struct {
+	SessionFile         string `json:"sessionFile"`
+	SessionID           string `json:"sessionId"`
+	ThinkingLevel       string `json:"thinkingLevel"`
+	IsStreaming         bool   `json:"isStreaming"`
+	IsCompacting        bool   `json:"isCompacting"`
+	PendingMessageCount int    `json:"pendingMessageCount"`
+	Model               struct {
+		ID       string `json:"id"`
+		Provider string `json:"provider"`
+	} `json:"model"`
+}
+
+// Session manages one live Pi RPC process.
+type Session struct {
+	peer       *jsonlrpc.Peer
+	proc       *procutil.JobProcess
+	cfg        adapters.SessionConfig
+	tempPrompt string
+	nextCmdID  atomic.Int64
+
+	mu        sync.Mutex
+	sessionID string
+	pending   map[string]chan piResponse
+}
+
+type multiCloser []io.Closer
+
+func (m multiCloser) Close() error {
+	var first error
+	for _, c := range m {
+		if c != nil {
+			if err := c.Close(); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+// Open spawns a Pi RPC process and queries initial state.
+func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	cmdName := strings.TrimSpace(cfg.Command)
+	if cmdName == "" {
+		cmdName = strings.TrimSpace(a.Command)
+	}
+	if cmdName == "" {
+		cmdName = "pi"
+	}
+	if strings.TrimSpace(cfg.CLIVersion) == "" {
+		cfg.CLIVersion = probeCLIVersion(ctx, cmdName)
+	}
+
+	var tempPrompt string
+	if strings.TrimSpace(cfg.Instructions) != "" {
+		f, err := os.CreateTemp("", "neowarp-pi-prompt-*.md")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := f.WriteString(cfg.Instructions); err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+			return nil, err
+		}
+		_ = f.Close()
+		tempPrompt = f.Name()
+	}
+
+	var sessionFlag, sessionTarget string
+	if cfg.ForkFromID != "" {
+		sessionFlag, sessionTarget = "--fork", cfg.ForkFromID
+	} else if cfg.SessionID != "" {
+		flag, err := ResolveSessionFileMode(cfg.SessionID, cfg.CWD, runtime.GOOS)
+		if err != nil {
+			if tempPrompt != "" {
+				_ = os.Remove(tempPrompt)
+			}
+			return nil, err
+		}
+		sessionFlag, sessionTarget = flag, cfg.SessionID
+	}
+
+	args, err := BuildLaunchArgs(cfg, tempPrompt, sessionFlag, sessionTarget)
+	if err != nil {
+		if tempPrompt != "" {
+			_ = os.Remove(tempPrompt)
+		}
+		return nil, err
+	}
+
+	env := make(map[string]string, len(cfg.Env)+1)
+	for k, v := range cfg.Env {
+		env[k] = v
+	}
+	if cfg.AccountHome != "" {
+		env["PI_CODING_AGENT_DIR"] = cfg.AccountHome
+	}
+
+	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+		Program:     cmdName,
+		Args:        args,
+		Dir:         cfg.CWD,
+		EnvOverlay:  env,
+		EnvToDelete: cfg.EnvToDelete,
+	})
+	if err != nil {
+		if tempPrompt != "" {
+			_ = os.Remove(tempPrompt)
+		}
+		return nil, err
+	}
+
+	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, cfg, tempPrompt)
+	if err != nil {
+		_ = piped.Close()
+		if tempPrompt != "" {
+			_ = os.Remove(tempPrompt)
+		}
+		return nil, err
+	}
+	return sess, nil
+}
+
+// OpenWithStream attaches a Pi Session to an existing NDJSON pipe pair.
+func OpenWithStream(
+	ctx context.Context,
+	r io.Reader,
+	w io.WriteCloser,
+	proc *procutil.JobProcess,
+	cfg adapters.SessionConfig,
+	tempPrompt string,
+) (*Session, error) {
+	if cfg.PermissionMode != "" && cfg.PermissionMode != adapters.PermissionFullAccess {
+		return nil, ErrFullAccessOnly
+	}
+	s := &Session{
+		proc:       proc,
+		cfg:        cfg,
+		tempPrompt: tempPrompt,
+		pending:    make(map[string]chan piResponse),
+	}
+	var closer io.Closer = w
+	if rc, ok := r.(io.Closer); ok {
+		closer = multiCloser{w, rc}
+	}
+	s.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+		OnRawLine:      s.handleRawLine,
+		OnOversizeLine: s.handleOversizeLine,
+		OnClose:        s.onPeerClose,
+	})
+	state, err := s.GetState(ctx)
+	if err != nil {
+		_ = s.peer.Close()
+		return nil, err
+	}
+	s.mu.Lock()
+	if state.SessionFile != "" {
+		s.sessionID = state.SessionFile
+	} else {
+		s.sessionID = state.SessionID
+	}
+	s.mu.Unlock()
+	return s, nil
+}
+
+// SessionID returns the Pi session file path or session ID.
+func (s *Session) SessionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionID
+}
+
+// Command sends one Pi RPC command envelope and awaits its response.
+func (s *Session) Command(ctx context.Context, cmdType string, fields map[string]any, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	id := "pi-" + strconv.FormatInt(s.nextCmdID.Add(1), 10)
+	ch := make(chan piResponse, 1)
+
+	s.mu.Lock()
+	s.pending[id] = ch
+	s.mu.Unlock()
+
+	msg := make(map[string]any, len(fields)+2)
+	for k, v := range fields {
+		msg[k] = v
+	}
+	msg["id"] = id
+	msg["type"] = cmdType
+	if err := s.peer.SendRaw(msg); err != nil {
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return err
+	}
+
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return jsonlrpc.ErrPeerClosed
+		}
+		return decodePiResponse(cmdType, resp, out)
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return ctx.Err()
+	case <-s.peer.Done():
+		select {
+		case resp, ok := <-ch:
+			if ok {
+				return decodePiResponse(cmdType, resp, out)
+			}
+		default:
+		}
+		return jsonlrpc.ErrPeerClosed
+	}
+}
+
+func decodePiResponse(cmdType string, resp piResponse, out any) error {
+	if !resp.Success {
+		if resp.Error != "" {
+			return errors.New("pi: " + resp.Error)
+		}
+		return fmt.Errorf("pi: command %s failed", cmdType)
+	}
+	if out != nil && len(resp.Data) > 0 {
+		return json.Unmarshal(resp.Data, out)
+	}
+	return nil
+}
+
+// GetState calls Pi's get_state RPC command.
+func (s *Session) GetState(ctx context.Context) (State, error) {
+	var st State
+	err := s.Command(ctx, "get_state", nil, &st)
+	return st, err
+}
+
+func (s *Session) waitCompactionSettled(ctx context.Context) error {
+	for i := 0; i < 60; i++ {
+		st, err := s.GetState(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.IsCompacting {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return errors.New("pi: timed out waiting for compaction to settle")
+}
+
+// Send dispatches a Pi prompt (with optional steer or followUp behavior after
+// waiting out any active compaction).
+func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
+	enforceLegacyImageCap := s.cfg.CLIVersion == "" ||
+		adapters.CompareVersions(s.cfg.CLIVersion, MinImageAutoShrinkVersion) < 0
+	var images []map[string]any
+	for _, part := range req.Parts {
+		if part.Type == "image" && part.Data != "" {
+			if enforceLegacyImageCap && base64.StdEncoding.DecodedLen(len(part.Data)) > MaxLegacyImageBytes {
+				return ErrLegacyImageTooLarge
+			}
+			images = append(images, map[string]any{
+				"type":     "image",
+				"mimeType": part.MIMEType,
+				"data":     part.Data,
+			})
+		}
+	}
+	if err := s.waitCompactionSettled(ctx); err != nil {
+		return err
+	}
+	fields := map[string]any{"message": req.Text}
+	if req.Steer {
+		fields["streamingBehavior"] = "steer"
+	} else if req.FollowUp {
+		fields["streamingBehavior"] = "followUp"
+	}
+	if len(images) > 0 {
+		fields["images"] = images
+	}
+	return s.Command(ctx, "prompt", fields, nil)
+}
+
+// Interrupt aborts the current Pi turn.
+func (s *Session) Interrupt(ctx context.Context) error {
+	return s.Command(ctx, "abort", nil, nil)
+}
+
+// SetModel updates Pi's model and optional thinking level after compaction settles.
+func (s *Session) SetModel(ctx context.Context, model, effort string) error {
+	if err := s.waitCompactionSettled(ctx); err != nil {
+		return err
+	}
+	if model != "" {
+		provider, modelID := splitProviderModel(model)
+		fields := map[string]any{"modelId": modelID}
+		if provider != "" {
+			fields["provider"] = provider
+		}
+		if err := s.Command(ctx, "set_model", fields, nil); err != nil {
+			return err
+		}
+	}
+	if effort != "" {
+		return s.Command(ctx, "set_thinking_level", map[string]any{"level": effort}, nil)
+	}
+	return nil
+}
+
+// SetPermissionMode enforces Pi's full-access-only contract.
+func (s *Session) SetPermissionMode(_ context.Context, mode adapters.PermissionMode) error {
+	if mode != adapters.PermissionFullAccess {
+		return ErrFullAccessOnly
+	}
+	return nil
+}
+
+// Compact triggers Pi context compaction.
+func (s *Session) Compact(ctx context.Context) error {
+	return s.Command(ctx, "compact", nil, nil)
+}
+
+// Close closes the Pi RPC peer, cleans up any temp system-prompt file, and stops the process tree.
+func (s *Session) Close(_ context.Context) error {
+	err := s.peer.Close()
+	if s.proc != nil {
+		_ = s.proc.Terminate()
+		_ = s.proc.Wait()
+		_ = s.proc.Close()
+	}
+	if s.tempPrompt != "" {
+		_ = os.Remove(s.tempPrompt)
+	}
+	return err
+}
+
+func (s *Session) onPeerClose(_ error) {
+	s.mu.Lock()
+	for k, ch := range s.pending {
+		close(ch)
+		delete(s.pending, k)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) handleRawLine(line []byte) bool {
+	var head struct {
+		ID                    string          `json:"id"`
+		Type                  string          `json:"type"`
+		Command               string          `json:"command"`
+		Success               bool            `json:"success"`
+		Data                  json.RawMessage `json:"data"`
+		Error                 string          `json:"error"`
+		ToolCallID            string          `json:"toolCallId"`
+		ToolName              string          `json:"toolName"`
+		IsError               bool            `json:"isError"`
+		Args                  json.RawMessage `json:"args"`
+		Result                json.RawMessage `json:"result"`
+		AssistantMessageEvent *struct {
+			Type  string `json:"type"`
+			Delta string `json:"delta"`
+		} `json:"assistantMessageEvent"`
+	}
+	if err := json.Unmarshal(line, &head); err != nil || head.Type == "" {
+		return true
+	}
+
+	if head.Type == "response" && head.ID != "" {
+		s.mu.Lock()
+		ch := s.pending[head.ID]
+		delete(s.pending, head.ID)
+		s.mu.Unlock()
+		if ch != nil {
+			ch <- piResponse{
+				ID:      head.ID,
+				Type:    head.Type,
+				Command: head.Command,
+				Success: head.Success,
+				Data:    head.Data,
+				Error:   head.Error,
+			}
+		}
+		return true
+	}
+
+	if head.Type == "extension_ui_request" {
+		go s.handleExtensionDialog(head.ID, line)
+		return true
+	}
+
+	if s.cfg.OnEvent == nil {
+		return true
+	}
+	switch head.Type {
+	case "message_update":
+		if head.AssistantMessageEvent != nil && head.AssistantMessageEvent.Delta != "" {
+			kind := adapters.EventTextDelta
+			if strings.Contains(head.AssistantMessageEvent.Type, "thinking") {
+				kind = adapters.EventThinkingDelta
+			}
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      kind,
+				SessionID: s.SessionID(),
+				Delta:     head.AssistantMessageEvent.Delta,
+			})
+		}
+	case "tool_execution_start":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolStart,
+			SessionID: s.SessionID(),
+			ItemID:    head.ToolCallID,
+			ToolName:  head.ToolName,
+			RawInput:  head.Args,
+		})
+	case "tool_execution_update":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolUpdate,
+			SessionID: s.SessionID(),
+			ItemID:    head.ToolCallID,
+			ToolName:  head.ToolName,
+		})
+	case "tool_execution_end":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolEnd,
+			SessionID: s.SessionID(),
+			ItemID:    head.ToolCallID,
+			ToolName:  head.ToolName,
+			RawOutput: head.Result,
+			IsError:   head.IsError,
+		})
+	case "turn_end", "agent_end":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventTurnCompleted,
+			SessionID: s.SessionID(),
+		})
+	}
+	return true
+}
+
+func (s *Session) handleOversizeLine(prefix string, _ int) {
+	if s.cfg.OnEvent == nil {
+		return
+	}
+	salvaged, ok := SalvageSkippedEvent(prefix)
+	if !ok {
+		return
+	}
+	switch salvaged.Type {
+	case "turn_end", "agent_end":
+		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID()})
+	case "tool_execution_end":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolEnd,
+			SessionID: s.SessionID(),
+			ItemID:    salvaged.ToolCallID,
+			ToolName:  salvaged.ToolName,
+		})
+	case "tool_execution_start":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventToolStart,
+			SessionID: s.SessionID(),
+			ItemID:    salvaged.ToolCallID,
+			ToolName:  salvaged.ToolName,
+		})
+	}
+}
+
+func (s *Session) handleExtensionDialog(id string, raw json.RawMessage) {
+	if s.cfg.OnInboundRequest == nil {
+		_ = s.peer.SendRaw(map[string]any{
+			"type":      "extension_ui_response",
+			"id":        id,
+			"cancelled": true,
+		})
+		return
+	}
+	dec, err := s.cfg.OnInboundRequest(context.Background(), adapters.InboundRequest{
+		RequestID: id,
+		Kind:      "extension_ui_request",
+		Payload:   raw,
+	})
+	if err != nil || dec.Cancel {
+		_ = s.peer.SendRaw(map[string]any{
+			"type":      "extension_ui_response",
+			"id":        id,
+			"cancelled": true,
+		})
+		return
+	}
+	resp := map[string]any{
+		"type":      "extension_ui_response",
+		"id":        id,
+		"confirmed": dec.Allow,
+	}
+	if dec.OptionID != "" {
+		resp["value"] = dec.OptionID
+	}
+	_ = s.peer.SendRaw(resp)
+}
+
+func splitProviderModel(raw string) (string, string) {
+	if idx := strings.IndexByte(raw, '/'); idx > 0 {
+		return raw[:idx], raw[idx+1:]
+	}
+	return "", raw
+}

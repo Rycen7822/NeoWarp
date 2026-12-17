@@ -1,0 +1,192 @@
+package jsonlrpc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type duplexCloser struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+func (d duplexCloser) Close() error {
+	_ = d.r.Close()
+	return d.w.Close()
+}
+
+func newPipePeers(cfgA, cfgB Config) (*Peer, *Peer) {
+	rA, wB := io.Pipe()
+	rB, wA := io.Pipe()
+	return NewPeer(rA, wA, duplexCloser{r: rA, w: wA}, cfgA),
+		NewPeer(rB, wB, duplexCloser{r: rB, w: wB}, cfgB)
+}
+
+func TestPeerBidirectionalRPCOversizeSalvageBackpressureAndTimeout(t *testing.T) {
+	var timeoutCalled atomic.Bool
+	var oversizePrefix sync.Map
+	var notifCount atomic.Int32
+	notifSeen := make(chan struct{}, 4)
+
+	client, server := newPipePeers(
+		Config{
+			MaxLineBytes:       128,
+			SalvagePrefixBytes: 48,
+			OnOversizeLine: func(prefix string, totalBytes int) {
+				oversizePrefix.Store("prefix", prefix)
+				oversizePrefix.Store("total", totalBytes)
+			},
+			OnNotification: func(method string, _ json.RawMessage) {
+				if method == "tick" {
+					notifCount.Add(1)
+					notifSeen <- struct{}{}
+				}
+			},
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *RPCError) {
+				if method == "client/ping" {
+					return map[string]any{"pong": true}, nil
+				}
+				return nil, &RPCError{Code: -32601, Message: "unknown"}
+			},
+			OnCallTimeout: func(_ int64, method string) {
+				if method == "server/hang" {
+					timeoutCalled.Store(true)
+				}
+			},
+		},
+		Config{
+			OnRequest: func(ctx context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *RPCError) {
+				switch method {
+				case "server/echo":
+					return map[string]any{"ok": true}, nil
+				case "server/hang":
+					<-ctx.Done()
+					return nil, &RPCError{Code: -32800, Message: "cancelled"}
+				default:
+					return nil, &RPCError{Code: -32601, Message: "not found"}
+				}
+			},
+		},
+	)
+	defer func() {
+		_ = client.Close()
+		_ = server.Close()
+	}()
+
+	ctx := context.Background()
+	var echoRes struct {
+		OK bool `json:"ok"`
+	}
+	if err := client.Call(ctx, "server/echo", map[string]any{"a": 1}, &echoRes); err != nil || !echoRes.OK {
+		t.Fatalf("client.Call server/echo = (%+v, %v)", echoRes, err)
+	}
+
+	var pingRes struct {
+		Pong bool `json:"pong"`
+	}
+	if err := server.Call(ctx, "client/ping", nil, &pingRes); err != nil || !pingRes.Pong {
+		t.Fatalf("server.Call client/ping = (%+v, %v)", pingRes, err)
+	}
+
+	huge := `{"type":"tool_execution_end","toolCallId":"t1","payload":"` + strings.Repeat("x", 300) + `"}`
+	if err := server.SendBytes([]byte(huge)); err != nil {
+		t.Fatalf("send oversized line: %v", err)
+	}
+	if err := server.Notify("tick", map[string]any{"n": 1}); err != nil {
+		t.Fatalf("send tick after oversize: %v", err)
+	}
+	select {
+	case <-notifSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream failed to recover after oversized line")
+	}
+	pVal, ok := oversizePrefix.Load("prefix")
+	if !ok || !strings.HasPrefix(pVal.(string), `{"type":"tool_execution_end"`) {
+		t.Fatalf("unexpected salvaged prefix: %v", pVal)
+	}
+
+	client.Pause()
+	if err := server.Notify("tick", map[string]any{"n": 2}); err != nil {
+		t.Fatalf("send paused tick: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if notifCount.Load() != 1 {
+		t.Fatalf("paused client should not dispatch tick yet, count=%d", notifCount.Load())
+	}
+	client.Resume()
+	select {
+	case <-notifSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("resumed client did not dispatch buffered tick")
+	}
+
+	toCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	if err := client.Call(toCtx, "server/hang", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if !timeoutCalled.Load() {
+		t.Fatal("expected OnCallTimeout hook to run on deadline")
+	}
+}
+
+func TestPeerMultiChunkOversizePrefixCapAndImmediateEOFReply(t *testing.T) {
+	var gotPrefix string
+	doneCh := make(chan struct{}, 1)
+	rA, wB := io.Pipe()
+	rB, wA := io.Pipe()
+	peer := NewPeer(rA, wA, duplexCloser{r: rA, w: wA}, Config{
+		MaxLineBytes:       128 << 10,
+		SalvagePrefixBytes: 64,
+		OnOversizeLine: func(prefix string, _ int) {
+			gotPrefix = prefix
+			doneCh <- struct{}{}
+		},
+	})
+	defer func() {
+		_ = peer.Close()
+		_ = rB.Close()
+		_ = wB.Close()
+	}()
+
+	huge := `{"type":"tool_execution_end","payload":"` + strings.Repeat("z", 140<<10) + "\"}\n"
+	go func() {
+		_, _ = wB.Write([]byte(huge))
+	}()
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for multi-chunk oversize callback")
+	}
+	if len(gotPrefix) != 64 || !strings.HasPrefix(gotPrefix, `{"type":"tool_execution_end"`) {
+		t.Fatalf("expected prefix capped at 64B, got len=%d %q", len(gotPrefix), gotPrefix)
+	}
+
+	for i := 0; i < 20; i++ {
+		cR, sW := io.Pipe()
+		sR, cW := io.Pipe()
+		cli := NewPeer(cR, cW, duplexCloser{r: cR, w: cW}, Config{})
+		go func() {
+			var tmp [256]byte
+			_, _ = sR.Read(tmp[:])
+			_, _ = sW.Write([]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n"))
+			_ = sW.Close()
+			_ = sR.Close()
+		}()
+		var out struct {
+			OK bool `json:"ok"`
+		}
+		if err := cli.Call(context.Background(), "oneshot", nil, &out); err != nil || !out.OK {
+			_ = cli.Close()
+			t.Fatalf("iteration %d: reply+immediate EOF lost result: out=%+v err=%v", i, out, err)
+		}
+		_ = cli.Close()
+	}
+}

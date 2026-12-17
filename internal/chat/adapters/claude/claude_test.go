@@ -1,0 +1,312 @@
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
+)
+
+type pipeCloser struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+func (p pipeCloser) Close() error {
+	_ = p.r.Close()
+	return p.w.Close()
+}
+
+func TestClaudeLaunchArgsEnvHygieneAndUserMessageContracts(t *testing.T) {
+	args, err := BuildLaunchArgs(adapters.SessionConfig{
+		CLIVersion:     "2.1.330",
+		Effort:         "high",
+		ExtraArgs:      []string{"--print", "--permission-mode", "auto", "--add-dir", "/a", "--add-dir", "/b", "--debug"},
+		ForkFromID:     "sess-src",
+		ResumeAtID:     "entry-42",
+		ReadOnlyMode:   adapters.ReadOnlyToolFree,
+		AdditionalDirs: []string{"/c"},
+	})
+	if err != nil {
+		t.Fatalf("BuildLaunchArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--input-format stream-json", "--output-format stream-json",
+		"--thinking-display summarized", "--await-initialize", "--effort high",
+		"--resume sess-src --resume-session-at entry-42 --fork-session",
+		"--no-session-persistence", "--strict-mcp-config", "--add-dir /c", "--add-dir /a", "--add-dir /b", "--debug",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in args: %v", want, args)
+		}
+	}
+	if strings.Contains(joined, "--print") || strings.Contains(joined, "--permission-mode") {
+		t.Fatalf("host-owned flags leaked into args: %v", args)
+	}
+
+	env := BuildEnv([]string{"claude_config_dir=C:\\inherited"}, adapters.SessionConfig{}, "windows")
+	if _, ok := procspawn.EnvLookup(env, "CLAUDE_CONFIG_DIR", true); ok {
+		t.Fatalf("default Claude launch must NOT pin inherited CLAUDE_CONFIG_DIR: %v", env)
+	}
+	if v, ok := procspawn.EnvLookup(env, "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", true); !ok || v != "1" {
+		t.Fatalf("missing CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1: %v", env)
+	}
+
+	if _, err := BuildUserMessage(adapters.PromptRequest{Text: "/clear"}, "s1"); !errors.Is(err, ErrBuiltInCommandBlocked) {
+		t.Fatalf("/clear must be blocked, got %v", err)
+	}
+	if _, err := BuildUserMessage(adapters.PromptRequest{Text: "/reset now"}, "s1"); !errors.Is(err, ErrBuiltInCommandBlocked) {
+		t.Fatalf("/reset must be blocked, got %v", err)
+	}
+
+	msg, err := BuildUserMessage(adapters.PromptRequest{
+		Text: "line2",
+		Parts: []adapters.ContentPart{
+			{Type: "text", Text: "line1"},
+			{Type: "image", MIMEType: "image/png", Data: "AAAA"},
+		},
+	}, "s1")
+	if err != nil {
+		t.Fatalf("BuildUserMessage: %v", err)
+	}
+	body := msg["message"].(map[string]any)["content"].([]map[string]any)
+	if len(body) != 2 || body[0]["type"] != "image" || body[1]["type"] != "text" || body[1]["text"] != "line1\nline2" {
+		t.Fatalf("image must precede merged text block, got %+v", body)
+	}
+}
+
+func TestClaudeInboundControlsNeverAutoApproveHumanPromptsAndProbe(t *testing.T) {
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+
+	var mu sync.Mutex
+	var ctrlReplies = make(map[string]map[string]any)
+	var setPermMode atomic.Value
+	replyCh := make(chan string, 8)
+	var srv *jsonlrpc.Peer
+
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var env struct {
+				Type      string         `json:"type"`
+				RequestID string         `json:"request_id"`
+				Request   map[string]any `json:"request"`
+				Response  struct {
+					RequestID string         `json:"request_id"`
+					Response  map[string]any `json:"response"`
+				} `json:"response"`
+			}
+			_ = json.Unmarshal(line, &env)
+			switch env.Type {
+			case "control_request":
+				sub, _ := env.Request["subtype"].(string)
+				switch sub {
+				case "initialize":
+					_ = srv.SendRaw(map[string]any{
+						"type":     "control_response",
+						"response": map[string]any{"subtype": "success", "request_id": env.RequestID, "response": map[string]any{"ok": true}},
+					})
+				case "set_permission_mode":
+					if m, ok := env.Request["mode"].(string); ok {
+						setPermMode.Store(m)
+					}
+					_ = srv.SendRaw(map[string]any{
+						"type":     "control_response",
+						"response": map[string]any{"subtype": "success", "request_id": env.RequestID, "response": map[string]any{}},
+					})
+				case "list_models":
+					_ = srv.SendRaw(map[string]any{
+						"type": "control_response",
+						"response": map[string]any{
+							"subtype": "success", "request_id": env.RequestID,
+							"response": map[string]any{
+								"models": []map[string]any{{"value": "claude-opus-4-6", "displayName": "Opus 4.6", "efforts": []string{"medium", "high"}}},
+							},
+						},
+					})
+				case "get_settings":
+					_ = srv.SendRaw(map[string]any{
+						"type": "control_response",
+						"response": map[string]any{
+							"subtype": "success", "request_id": env.RequestID,
+							"response": map[string]any{"model": "claude-opus-4-6"},
+						},
+					})
+				}
+			case "control_response":
+				mu.Lock()
+				ctrlReplies[env.Response.RequestID] = env.Response.Response
+				mu.Unlock()
+				replyCh <- env.Response.RequestID
+			}
+			return true
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var humanAsked []string
+	var askMu sync.Mutex
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			askMu.Lock()
+			humanAsked = append(humanAsked, req.ToolName)
+			askMu.Unlock()
+			if req.ToolName == "ExitPlanMode" {
+				return adapters.InboundDecision{Allow: true, AllowForSession: true}, nil
+			}
+			return adapters.InboundDecision{Allow: false, Reason: "human declined"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	sendToolAsk := func(reqID, toolName string, reqHuman bool, suggestions []map[string]any) map[string]any {
+		t.Helper()
+		_ = srv.SendRaw(map[string]any{
+			"type": "control_request", "request_id": reqID,
+			"request": map[string]any{
+				"subtype": "can_use_tool", "tool_name": toolName, "tool_use_id": "tu-" + reqID,
+				"input": map[string]any{"k": "v"}, "requiresUserInteraction": reqHuman,
+				"permission_suggestions": suggestions,
+			},
+		})
+		select {
+		case gotID := <-replyCh:
+			if gotID != reqID {
+				t.Fatalf("reply id = %q, want %q", gotID, reqID)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for reply to %s", reqID)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return ctrlReplies[reqID]
+	}
+
+	bashRep := sendToolAsk("r-bash", "Bash", false, nil)
+	if bashRep["behavior"] != "allow" {
+		t.Fatalf("regular tool in full-access should auto-allow, got %+v", bashRep)
+	}
+
+	askRep := sendToolAsk("r-ask", "AskUserQuestion", false, nil)
+	if askRep["behavior"] != "deny" {
+		t.Fatalf("AskUserQuestion must NOT auto-approve, got %+v", askRep)
+	}
+
+	reqHumanRep := sendToolAsk("r-human", "CustomTool", true, nil)
+	if reqHumanRep["behavior"] != "deny" {
+		t.Fatalf("requiresUserInteraction=true must NOT auto-approve, got %+v", reqHumanRep)
+	}
+
+	exitPlanRep := sendToolAsk("r-plan", "ExitPlanMode", false, []map[string]any{{"type": "addRules", "destination": "project"}})
+	if exitPlanRep["behavior"] != "allow" {
+		t.Fatalf("ExitPlanMode human approval failed: %+v", exitPlanRep)
+	}
+	ups, _ := exitPlanRep["updatedPermissions"].([]any)
+	if len(ups) != 1 || ups[0].(map[string]any)["destination"] != "session" {
+		t.Fatalf("allowForSession must rewrite destination to session, got %+v", exitPlanRep)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for setPermMode.Load() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got, _ := setPermMode.Load().(string); got != "bypassPermissions" {
+		t.Fatalf("approving ExitPlanMode must restore configured mode bypassPermissions, got %q", got)
+	}
+
+	askMu.Lock()
+	if len(humanAsked) != 3 {
+		t.Fatalf("expected 3 human-routed prompts (AskUserQuestion, CustomTool, ExitPlanMode), got %v", humanAsked)
+	}
+	askMu.Unlock()
+
+	rawModels, err := sess.ControlRequest(ctx, "list_models", nil)
+	if err != nil || !strings.Contains(string(rawModels), "claude-opus-4-6") {
+		t.Fatalf("list_models failed: %s err=%v", string(rawModels), err)
+	}
+}
+
+func TestClaudeReadOnlyHookCallbackAndLockedPermissionMode(t *testing.T) {
+	runCase := func(mode adapters.ReadOnlyMode, toolName string, wantDecision string) {
+		t.Helper()
+		ctx := context.Background()
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		replyCh := make(chan map[string]any, 4)
+		var srv *jsonlrpc.Peer
+		srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+			OnRawLine: func(line []byte) bool {
+				var env struct {
+					Type      string         `json:"type"`
+					RequestID string         `json:"request_id"`
+					Request   map[string]any `json:"request"`
+					Response  struct {
+						Response map[string]any `json:"response"`
+					} `json:"response"`
+				}
+				_ = json.Unmarshal(line, &env)
+				switch env.Type {
+				case "control_request":
+					_ = srv.SendRaw(map[string]any{
+						"type":     "control_response",
+						"response": map[string]any{"subtype": "success", "request_id": env.RequestID, "response": map[string]any{"ok": true}},
+					})
+				case "control_response":
+					replyCh <- env.Response.Response
+				}
+				return true
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+			PermissionMode: adapters.PermissionFullAccess,
+			ReadOnlyMode:   mode,
+		})
+		if err != nil {
+			t.Fatalf("OpenWithStream(%s): %v", mode, err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		if err := sess.SetPermissionMode(ctx, adapters.PermissionFullAccess); !errors.Is(err, ErrReadOnlyModeLocked) {
+			t.Fatalf("SetPermissionMode in %s must return ErrReadOnlyModeLocked, got %v", mode, err)
+		}
+
+		_ = srv.SendRaw(map[string]any{
+			"type":       "control_request",
+			"request_id": "hook-1",
+			"request": map[string]any{
+				"subtype": "hook_callback",
+				"input":   map[string]any{"tool_name": toolName},
+			},
+		})
+		select {
+		case rep := <-replyCh:
+			out, _ := rep["hookSpecificOutput"].(map[string]any)
+			if got, _ := out["permissionDecision"].(string); got != wantDecision {
+				t.Fatalf("mode=%s tool=%s permissionDecision=%q, want %q (raw=%+v)", mode, toolName, got, wantDecision, rep)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for hook_callback reply (%s/%s)", mode, toolName)
+		}
+	}
+
+	runCase(adapters.ReadOnlyLookAround, "Read", "allow")
+	runCase(adapters.ReadOnlyLookAround, "Bash", "deny")
+	runCase(adapters.ReadOnlyToolFree, "Read", "deny")
+}

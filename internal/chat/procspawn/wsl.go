@@ -1,0 +1,216 @@
+package procspawn
+
+import (
+	"errors"
+	"sort"
+	"strings"
+)
+
+// MaxWSLCommandLineChars is the safe Windows command-line budget before
+// spilling a WSL script payload onto stdin.
+const MaxWSLCommandLineChars = 30000
+
+// WSL command validation sentinel errors.
+var (
+	ErrInvalidWSLCWD         = errors.New("procspawn: WSL cwd must be a guest POSIX path starting with /")
+	ErrInvalidWSLProgram     = errors.New("procspawn: WSL program must be a single binary without shell metacharacters")
+	ErrWSLScriptStdinOverlap = errors.New("procspawn: WSL script exceeds argv budget and cannot share stdin with input")
+)
+
+// WSLSpec describes a command or script to execute inside a WSL distribution.
+type WSLSpec struct {
+	Distro   string
+	User     string
+	GuestCWD string
+	Program  string
+	Script   string
+	Shell    string
+	Args     []string
+	Env      map[string]string
+	Input    string
+}
+
+// PreparedWSL holds the Windows-side wsl.exe invocation, local host working
+// directory, cleaned host environment, and optional stdin payload.
+type PreparedWSL struct {
+	Program string
+	Args    []string
+	HostDir string
+	HostEnv []string
+	Stdin   string
+	Spilled bool
+}
+
+// PrepareWSLCommand builds a hygienic wsl.exe launch with WSL_UTF8=1,
+// WSLENV stripped of PATH/HOME/TMP/TEMP, host Dir pinned to SystemRoot,
+// guest cd via sh -c, and 30,000-char stdin spillover for long scripts.
+func PrepareWSLCommand(spec WSLSpec, hostEnv []string) (PreparedWSL, error) {
+	if spec.GuestCWD != "" && !strings.HasPrefix(spec.GuestCWD, "/") {
+		return PreparedWSL{}, ErrInvalidWSLCWD
+	}
+	if spec.Script == "" {
+		if err := validateWSLProgram(spec.Program); err != nil {
+			return PreparedWSL{}, err
+		}
+	}
+
+	wslExe := winJoin(windowsSystemRoot(hostEnv), "System32", "wsl.exe")
+	argvForm := buildWSLGuestArgv(spec, false)
+	fullArgs := buildWSLExecArgs(spec.Distro, spec.User, argvForm)
+	spilled := false
+	stdin := spec.Input
+
+	if spec.Script != "" && estimateCommandLineLen(wslExe, fullArgs) > MaxWSLCommandLineChars {
+		if spec.Input != "" {
+			return PreparedWSL{}, ErrWSLScriptStdinOverlap
+		}
+		spilled = true
+		stdin = spec.Script
+		argvForm = buildWSLGuestArgv(spec, true)
+		fullArgs = buildWSLExecArgs(spec.Distro, spec.User, argvForm)
+	}
+
+	return PreparedWSL{
+		Program: wslExe,
+		Args:    fullArgs,
+		HostDir: windowsSystemRoot(hostEnv),
+		HostEnv: buildWSLHostEnv(hostEnv, spec.Env),
+		Stdin:   stdin,
+		Spilled: spilled,
+	}, nil
+}
+
+// FilterWSLPathExcludingWindowsMounts strips /mnt/<drive> Windows mount entries
+// from a Linux PATH so WSL CLI detection never resolves host Windows binaries.
+func FilterWSLPathExcludingWindowsMounts(pathVal string) string {
+	if pathVal == "" {
+		return ""
+	}
+	var kept []string
+	for _, entry := range strings.Split(pathVal, ":") {
+		if entry == "" || isWSLWindowsMountPath(entry) {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return strings.Join(kept, ":")
+}
+
+func isWSLWindowsMountPath(p string) bool {
+	if !strings.HasPrefix(p, "/mnt/") || len(p) < 6 {
+		return false
+	}
+	drive := p[5]
+	if !isASCIIAlpha(drive) {
+		return false
+	}
+	return len(p) == 6 || p[6] == '/'
+}
+
+func validateWSLProgram(program string) error {
+	trimmed := strings.TrimSpace(program)
+	if trimmed == "" || strings.ContainsAny(trimmed, ";&|<>$`\r\n=") {
+		return ErrInvalidWSLProgram
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) > 1 && strings.HasPrefix(fields[1], "-") {
+		return ErrInvalidWSLProgram
+	}
+	return nil
+}
+
+func buildWSLGuestArgv(spec WSLSpec, viaStdin bool) []string {
+	var cmd []string
+	if spec.Script == "" {
+		cmd = make([]string, 0, 1+len(spec.Args))
+		cmd = append(cmd, spec.Program)
+		cmd = append(cmd, spec.Args...)
+	} else {
+		shell := spec.Shell
+		if shell == "" {
+			shell = "sh"
+		}
+		if viaStdin {
+			cmd = append([]string{shell, "-s", "--"}, spec.Args...)
+		} else {
+			cmd = append([]string{shell, "-c", spec.Script, "--"}, spec.Args...)
+		}
+	}
+	if spec.GuestCWD == "" {
+		return cmd
+	}
+	out := make([]string, 0, 5+len(cmd))
+	out = append(out, "sh", "-c", `cd "$1" && shift && exec "$@"`, "neowarp-wsl", spec.GuestCWD)
+	out = append(out, cmd...)
+	return out
+}
+
+func buildWSLExecArgs(distro, user string, guestArgv []string) []string {
+	var args []string
+	if strings.TrimSpace(distro) != "" {
+		args = append(args, "-d", strings.TrimSpace(distro))
+	}
+	if strings.TrimSpace(user) != "" {
+		args = append(args, "-u", strings.TrimSpace(user))
+	}
+	args = append(args, "--exec")
+	return append(args, guestArgv...)
+}
+
+func buildWSLHostEnv(hostEnv []string, extra map[string]string) []string {
+	overrides := make(map[string]string, len(extra)+2)
+	for k, v := range extra {
+		overrides[k] = v
+	}
+	overrides["WSL_UTF8"] = "1"
+
+	existingWSLENV, _ := EnvLookup(hostEnv, "WSLENV", true)
+	seen := make(map[string]struct{})
+	var wslKeys []string
+	addKey := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		name := raw
+		if slash := strings.IndexByte(name, '/'); slash >= 0 {
+			name = name[:slash]
+		}
+		upper := strings.ToUpper(name)
+		switch upper {
+		case "PATH", "HOME", "TMP", "TEMP":
+			return
+		}
+		if _, dup := seen[upper]; dup {
+			return
+		}
+		seen[upper] = struct{}{}
+		wslKeys = append(wslKeys, raw)
+	}
+
+	for _, tok := range strings.Split(existingWSLENV, ":") {
+		addKey(tok)
+	}
+	extraKeys := make([]string, 0, len(extra))
+	for k := range extra {
+		extraKeys = append(extraKeys, k)
+	}
+	sort.Strings(extraKeys)
+	for _, k := range extraKeys {
+		addKey(k)
+	}
+	if len(wslKeys) > 0 {
+		overrides["WSLENV"] = strings.Join(wslKeys, ":")
+	} else {
+		return OverlayEnv(hostEnv, overrides, []string{"WSLENV"}, true)
+	}
+	return OverlayEnv(hostEnv, overrides, nil, true)
+}
+
+func estimateCommandLineLen(program string, args []string) int {
+	total := len(QuoteWindowsArgumentLikeLibuv(program))
+	for _, a := range args {
+		total += 1 + len(QuoteWindowsArgumentLikeLibuv(a))
+	}
+	return total
+}
