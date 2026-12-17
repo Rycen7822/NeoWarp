@@ -1,0 +1,832 @@
+package chat
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+)
+
+func testChatTokens() kit.Tokens {
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	return kit.ResolveTokens(kit.Tokens{
+		Palette: pal,
+		Ruler:   theme.DefaultLayoutRuler(),
+	})
+}
+
+func assertReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
+	}
+	if got := tt.StoreWrites(); len(got) > 0 {
+		t.Errorf("store writes outside update: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("static reactive effects: %v", got)
+	}
+}
+
+func TestMessageRowPointerStabilityO1(t *testing.T) {
+	state := NewSessionState("s1", "Native Chat")
+	r1 := state.AppendRow(NewMessageRow("m1", "t1", RoleUser, "Hello agent", false))
+	r2 := state.AppendRow(NewMessageRow("m2", "t1", RoleAssistant, "First reply", false))
+	r3 := state.AppendRow(NewMessageRow("m3", "t2", RoleAssistant, "Streaming", true))
+
+	mounts := make(map[string]int)
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens: testChatTokens(),
+			State:  state,
+			OnRowMounted: func(id string) {
+				mounts[id]++
+			},
+		})
+	}, 960, 720)
+	tt.Frame()
+
+	if mounts["m1"] != 1 || mounts["m2"] != 1 || mounts["m3"] != 1 {
+		t.Fatalf("initial mount counts = %v, want 1 each", mounts)
+	}
+
+	r3.AppendText(" token1")
+	tt.Frame()
+	r3.AppendText(" token2")
+	tt.Frame()
+
+	if mounts["m1"] != 1 || mounts["m2"] != 1 || mounts["m3"] != 1 {
+		t.Fatalf("streaming rebuilt rows: mounts = %v, want 1 each", mounts)
+	}
+	if state.Row("m1") != r1 || state.Row("m2") != r2 || state.Row("m3") != r3 {
+		t.Fatal("MessageRow pointer identity changed")
+	}
+
+	r3.MarkDone()
+	tt.Frame()
+	if r3.Streaming.Peek() || !r3.Done.Peek() {
+		t.Fatalf("after MarkDone: streaming=%v done=%v, want false/true", r3.Streaming.Peek(), r3.Done.Peek())
+	}
+	if mounts["m1"] != 1 || mounts["m2"] != 1 {
+		t.Fatalf("siblings rebuilt after MarkDone: mounts = %v", mounts)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestThreeLayerFoldingAndHoldPlace(t *testing.T) {
+	blocks := []ToolBlock{
+		{ID: "b1", Kind: "thinking", Name: "thinking", Status: ToolStatusDone},
+		{ID: "b2", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone},
+		{ID: "b3", Kind: "thinking", Name: "thinking", Status: ToolStatusRunning, ActiveThinking: true},
+		{ID: "b4", Kind: "tool", Name: "ask", IsQuestion: true, Status: ToolStatusRunning},
+		{ID: "b5", Kind: "tool", Name: "subagent", IsSubagent: true, Status: ToolStatusRunning},
+		{ID: "b6", Kind: "tool", Name: "view_img", ViewedImage: "img.png", Status: ToolStatusDone},
+		{ID: "b7", Kind: "tool", Name: "receipt", IsReceipt: true, Status: ToolStatusDone},
+		{ID: "b8", Kind: "tool", Name: "grep", Status: ToolStatusDone},
+		{ID: "b9", Kind: "tool", Name: "bash", Status: ToolStatusDone},
+	}
+	segs := GroupToolBlocks("m1", blocks)
+	if len(segs) != 7 {
+		t.Fatalf("GroupToolBlocks len = %d, want 7 (2 grouped runs + 5 non-foldable solos)", len(segs))
+	}
+	if !segs[0].Grouped || len(segs[0].Blocks) != 2 {
+		t.Fatalf("segs[0] = %+v, want grouped run of 2", segs[0])
+	}
+	for i := 1; i <= 5; i++ {
+		if segs[i].Grouped {
+			t.Fatalf("segs[%d] (%s) must never fold", i, segs[i].Blocks[0].ID)
+		}
+	}
+	if !segs[6].Grouped || len(segs[6].Blocks) != 2 {
+		t.Fatalf("segs[6] = %+v, want grouped run of 2", segs[6])
+	}
+
+	u1 := NewMessageRow("u1", "t1", RoleUser, "Fix bug", false)
+	w1 := NewMessageRow("w1", "t1", RoleTool, "", false)
+	w2 := NewMessageRow("w2", "t1", RoleReasoning, "Checking files", false)
+	sub := NewMessageRow("sub1", "t1", RoleAssistant, "Subagent spawned", false)
+	sub.OutlivesTurn = true
+	ans := NewMessageRow("a1", "t1", RoleAssistant, "Fixed the issue.", false)
+	ans.TurnSummary = &TurnSummary{
+		TurnID:         "t1",
+		Duration:       12 * time.Second,
+		Settled:        true,
+		TotalAdditions: 3,
+		TotalDeletions: 1,
+		Files: []DiffFileSummary{{
+			Path:      "main.go",
+			Additions: 3,
+			Deletions: 1,
+			Patch:     "--- a/main.go\n+++ b/main.go\n@@ -1,2 +1,4 @@\n package main\n-var x = 1\n+var x = 2\n+var y = 3\n+var z = 4\n",
+		}},
+	}
+	activeWork := NewMessageRow("w3", "t2", RoleTool, "", false)
+
+	rows := []*MessageRow{u1, w1, w2, sub, ans, activeWork}
+	settled := map[string]bool{"t1": true}
+	expanded := map[string]bool{}
+	fold := ComputeTurnFold(rows, settled, expanded)
+	if !fold.FoldedRowIDs["w1"] || !fold.FoldedRowIDs["w2"] {
+		t.Fatalf("expected w1 and w2 folded in settled turn, got %v", fold.FoldedRowIDs)
+	}
+	if fold.FoldedRowIDs["u1"] || fold.FoldedRowIDs["sub1"] || fold.FoldedRowIDs["a1"] || fold.FoldedRowIDs["w3"] {
+		t.Fatalf("unexpected row folded: %v", fold.FoldedRowIDs)
+	}
+	anchor, ok := fold.AnchorsByRow["a1"]
+	if !ok || anchor.HiddenCount != 2 {
+		t.Fatalf("expected turn anchor on a1 with 2 hidden rows, got %+v (ok=%v)", anchor, ok)
+	}
+
+	if ShouldFoldUserMessage("short message") {
+		t.Fatal("short message should not fold")
+	}
+	if !ShouldFoldUserMessage(strings.Repeat("a", UserMessageMaxUnfoldedRunes+1)) {
+		t.Fatal(">600 rune user message must fold")
+	}
+	if !ShouldFoldUserMessage(strings.Repeat("line\n", UserMessageMaxUnfoldedLines)) {
+		t.Fatal(">8 line user message must fold")
+	}
+
+	state := NewSessionState("s-fold", "Fold test")
+	longUser := NewMessageRow("lu", "t0", RoleUser, strings.Repeat("line\n", 10)+"tail", false)
+	state.AppendRow(longUser)
+	state.AppendRow(u1)
+	state.AppendRow(w1)
+	state.AppendRow(w2)
+	state.AppendRow(ans)
+	state.SettledTurns.Add("t1")
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 960, 760)
+	tt.Frame()
+
+	if !tt.HasText("Show full message") {
+		t.Fatalf("expected Show full message button, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Show full message"); err != nil {
+		t.Fatalf("click Show full message: %v", err)
+	}
+	if !longUser.UserExpanded.Peek() || !tt.HasText("Show less") {
+		t.Fatalf("expected user message expanded after click, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Turn diff rollup"); err != nil {
+		t.Fatalf("click Turn diff rollup: %v", err)
+	}
+	if !ans.DiffOpen.Peek() {
+		t.Fatal("expected inline TurnDiffRollup open after click")
+	}
+	if err := tt.Click("Worked for 12s (2 steps)"); err != nil {
+		t.Fatalf("click Worked for disclosure: %v", err)
+	}
+	if !state.ExpandedTurns.PeekHas("t1") {
+		t.Fatal("expected settled turn t1 expanded after click")
+	}
+	if got := VisibleRowIndex(state.Rows.Peek(), map[string]bool{"t1": true}, map[string]bool{}, "a1"); got != 2 {
+		t.Fatalf("VisibleRowIndex(a1) folded = %d, want 2 (lu, u1, a1)", got)
+	}
+	if got := VisibleRowIndex(state.Rows.Peek(), map[string]bool{"t1": true}, map[string]bool{"t1": true}, "a1"); got != 4 {
+		t.Fatalf("VisibleRowIndex(a1) expanded = %d, want 4", got)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestSixLevelDockFit(t *testing.T) {
+	base := DockFitInput{
+		HeaderHeight:     42,
+		MinTranscriptPX:  160,
+		HasQueue:         true,
+		QueueNaturalPX:   140,
+		QueueCollapsedPX: 36,
+		HasAttachments:   true,
+		HasPromptCard:    true,
+		CardNaturalPX:    260,
+		CardCappedPX:     160,
+		TrayNaturalPX:    40,
+		ComposerNatural:  120,
+		ComposerCapped:   76,
+	}
+
+	cases := []struct {
+		name      string
+		height    float32
+		wantLevel DockFitLevel
+		wantTok   string
+	}{
+		{"plenty", 900, DockFitNone, ""},
+		{"fold queue", 690, DockFitQueue, "queue"},
+		{"cap composer", 620, DockFitComposer, "queue composer"},
+		{"scroll card", 520, DockFitCard, "queue composer card"},
+		{"drop transcript floor", 400, DockFitTranscript, "queue composer card transcript"},
+		{"scroll dock", 250, DockFitDock, "queue composer card transcript dock"},
+	}
+
+	for _, tc := range cases {
+		in := base
+		in.ContainerHeight = tc.height
+		got := ComputeDockFit(in)
+		if got.Level != tc.wantLevel || got.Tokens != tc.wantTok {
+			t.Errorf("%s (H=%.0f): got level=%d (%q), want level=%d (%q)",
+				tc.name, tc.height, got.Level, got.Tokens, tc.wantLevel, tc.wantTok)
+		}
+	}
+
+	noExtras := DockFitInput{
+		ContainerHeight: 280,
+		HeaderHeight:    42,
+		MinTranscriptPX: 160,
+		ComposerNatural: 120,
+	}
+	got := ComputeDockFit(noExtras)
+	if got.Level != DockFitTranscript {
+		t.Fatalf("without queue/card/attachments expected skip directly to DockFitTranscript, got %d (%q)", got.Level, got.Tokens)
+	}
+}
+
+func TestComposerKeysHistoryRingAndPicker(t *testing.T) {
+	ring := NewHistoryRing(3, 30)
+	ring.Push("first")
+	ring.Push("second")
+	ring.Push("third")
+	ring.Push("fourth")
+	if ring.Len() != 3 {
+		t.Fatalf("ring len = %d, want 3", ring.Len())
+	}
+	v, ok := ring.Up("draft-now")
+	if !ok || v != "fourth" {
+		t.Fatalf("Up #1 = (%q, %v), want (fourth, true)", v, ok)
+	}
+	v, _ = ring.Up("")
+	if v != "third" {
+		t.Fatalf("Up #2 = %q, want third", v)
+	}
+	v, _ = ring.Down()
+	if v != "fourth" {
+		t.Fatalf("Down #1 = %q, want fourth", v)
+	}
+	v, _ = ring.Down()
+	if v != "draft-now" || ring.Browsing() {
+		t.Fatalf("Down past newest = (%q, browsing=%v), want (draft-now, false)", v, ring.Browsing())
+	}
+
+	byteRing := NewHistoryRing(500, 16)
+	byteRing.Push("1234567890")
+	byteRing.Push("abcdefghij")
+	if byteRing.Len() != 1 || byteRing.Bytes() > 16 {
+		t.Fatalf("byte-bounded ring = (len=%d, bytes=%d), want (1, <=16)", byteRing.Len(), byteRing.Bytes())
+	}
+
+	res := HandleComposerKey(ui.KeyEnter, ui.Shift, "hi", 2, false, true, ring, nil)
+	if res.Action != ComposerKeyInsertNewline {
+		t.Fatalf("Shift+Enter action = %v, want InsertNewline", res.Action)
+	}
+	res = HandleComposerKey(ui.KeyEnter, 0, "hi", 2, true, true, ring, nil)
+	if res.Action != ComposerKeySubmit || res.DeliveryMode != DeliveryQueue {
+		t.Fatalf("busy Enter (queue=true) = %+v, want Queue", res)
+	}
+	res = HandleComposerKey(ui.KeyEnter, ui.Ctrl, "hi", 2, true, true, ring, nil)
+	if res.Action != ComposerKeySubmit || res.DeliveryMode != DeliverySteer {
+		t.Fatalf("busy Ctrl+Enter (queue=true) = %+v, want Steer", res)
+	}
+	res = HandleComposerKey(ui.KeyEnter, ui.Ctrl, "hi", 2, true, false, ring, nil)
+	if res.Action != ComposerKeySubmit || res.DeliveryMode != DeliveryQueue {
+		t.Fatalf("busy Ctrl+Enter (queue=false) = %+v, want Queue", res)
+	}
+
+	res = HandleComposerKey(ui.KeyUp, 0, "", 0, false, true, ring, nil)
+	if res.Action != ComposerKeyHistoryRecall || res.RecalledText != "fourth" {
+		t.Fatalf("empty draft Up = %+v, want recall fourth", res)
+	}
+	ring.ResetCursor()
+	res = HandleComposerKey(ui.KeyUp, 0, "line1\nline2", 8, false, true, ring, nil)
+	if res.Action != ComposerKeyUnhandled {
+		t.Fatalf("second-line Up should be unhandled, got %+v", res)
+	}
+
+	pills := ComputeComposerPillRanges("check @main.go and /plan now", testChatTokens())
+	if len(pills) != 2 {
+		t.Fatalf("ComputeComposerPillRanges len = %d, want 2", len(pills))
+	}
+
+	picker := NewPickerState()
+	cands := make([]PickerItem, 25)
+	for i := range cands {
+		cands[i] = PickerItem{ID: "f", Kind: "file", Label: "file.go", InsertText: "@file.go"}
+	}
+	SyncPickerFromText(picker, "open @fi", 8, func(mode PickerMode, q string) []PickerItem {
+		return cands
+	})
+	if !picker.Open.Peek() || len(picker.Items.Peek()) != MaxAtPickerResults {
+		t.Fatalf("picker open=%v len=%d, want true/%d", picker.Open.Peek(), len(picker.Items.Peek()), MaxAtPickerResults)
+	}
+	res = HandleComposerKey(ui.KeyDown, 0, "open @fi", 8, false, true, ring, picker)
+	if res.Action != ComposerKeyHandled || picker.SelectedIndex.Peek() != 1 {
+		t.Fatalf("picker Down = %+v idx=%d", res, picker.SelectedIndex.Peek())
+	}
+	res = HandleComposerKey(ui.KeyTab, 0, "open @fi", 8, false, true, ring, picker)
+	if res.Action != ComposerKeyPickerAccept || res.ReplaceStart != 5 || res.ReplaceEnd != 8 || picker.Open.Peek() {
+		t.Fatalf("picker Tab = %+v open=%v", res, picker.Open.Peek())
+	}
+}
+
+func TestPromptCardKeyRoutingAndReceipt(t *testing.T) {
+	qReq := &PromptRequest{
+		ID:    "q1",
+		Kind:  "question",
+		Title: "Configure build",
+		Questions: []PromptQuestion{
+			{
+				ID:     "step1",
+				Header: "Target",
+				Prompt: "Choose target",
+				Options: []PromptOption{
+					{ID: "win", Label: "Windows"},
+					{ID: "mac", Label: "macOS", Recommended: true},
+				},
+			},
+			{
+				ID:     "step2",
+				Header: "Mode",
+				Prompt: "Choose mode",
+				Options: []PromptOption{
+					{ID: "dev", Label: "Dev"},
+					{ID: "prod", Label: "Prod"},
+				},
+			},
+		},
+	}
+	cs := NewPromptCardState(qReq)
+
+	out := HandlePromptKey(cs, ui.KeyEvent{Key: ui.Key9})
+	if out.Handled {
+		t.Fatal("out-of-range digit 9 must not be handled")
+	}
+	out = HandlePromptKey(cs, ui.KeyEvent{Key: ui.Key2})
+	if !out.Handled || cs.StepIndex.Peek() != 1 || len(cs.Selected["step1"]) != 1 || cs.Selected["step1"][0] != "mac" {
+		t.Fatalf("digit 2 pick failed: out=%+v step=%d sel=%v", out, cs.StepIndex.Peek(), cs.Selected)
+	}
+	out = HandlePromptKey(cs, ui.KeyEvent{Key: ui.KeyLeft})
+	if !out.Handled || cs.StepIndex.Peek() != 0 {
+		t.Fatalf("Left step failed: step=%d", cs.StepIndex.Peek())
+	}
+	out = HandlePromptKey(cs, ui.KeyEvent{Key: ui.KeyRight})
+	if !out.Handled || cs.StepIndex.Peek() != 1 {
+		t.Fatalf("Right step failed: step=%d", cs.StepIndex.Peek())
+	}
+	out = HandlePromptKey(cs, ui.KeyEvent{Key: ui.KeyDown})
+	if !out.Handled || cs.FocusedOption.Peek() != 1 {
+		t.Fatalf("Down option nav failed: focused=%d", cs.FocusedOption.Peek())
+	}
+	out = HandlePromptKey(cs, ui.KeyEvent{Key: ui.KeyEscape})
+	if !out.Handled || !cs.Collapsed.Peek() {
+		t.Fatalf("Esc collapse failed: collapsed=%v", cs.Collapsed.Peek())
+	}
+	HandlePromptKey(cs, ui.KeyEvent{Key: ui.KeyEscape})
+	out = HandlePromptKey(cs, ui.KeyEvent{Key: ui.KeyEnter})
+	if !out.Resolved || out.Resolution.Decision != "answer" || out.Resolution.Answers["step2"][0] != "prod" {
+		t.Fatalf("Enter submit failed: %+v", out)
+	}
+
+	aReq := &PromptRequest{
+		ID:           "a1",
+		Kind:         "approval",
+		Title:        "Run git push",
+		RiskLevel:    "L2",
+		AllowSession: true,
+		AllowBot:     true,
+	}
+	acs := NewPromptCardState(aReq)
+	botOut := HandlePromptKey(acs, ui.KeyEvent{Key: ui.Key3})
+	if !botOut.Resolved || botOut.Resolution.Decision != "allow" || botOut.Resolution.Scope != "allow_bot" {
+		t.Fatalf("digit 3 with AllowBot must allow_bot: %+v", botOut)
+	}
+	denyOut := HandlePromptKey(acs, ui.KeyEvent{Key: ui.Key4})
+	if !denyOut.Resolved || denyOut.Resolution.Decision != "deny" {
+		t.Fatalf("digit 4 with AllowSession+AllowBot must deny: %+v", denyOut)
+	}
+	acs.EditingText.Set(true)
+	if out := HandlePromptKey(acs, ui.KeyEvent{Key: ui.Key1}); out.Handled {
+		t.Fatal("digit 1 must not trigger approval while typing inside feedback input")
+	}
+	acs.DeclineFeedback.Set("Use another branch")
+	out = HandlePromptKey(acs, ui.KeyEvent{Key: ui.KeyEnter})
+	if !out.Resolved || out.Resolution.Decision != "deny" || out.Resolution.DeclineFeedback != "Use another branch" {
+		t.Fatalf("decline-with-feedback Enter must deny: %+v", out)
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Column().Children(func() {
+			RenderPromptCard(testChatTokens(), NewPromptCardState(aReq), func() float32 { return 220 }, nil)
+			RenderResolutionReceipt(testChatTokens(), &ResolutionReceipt{
+				ID:      "rcpt-1",
+				Kind:    "approval",
+				Summary: "Allowed git push",
+				Answer:  "Allow once",
+				Device:  "desktop",
+			})
+		})
+	}, 720, 480)
+	tt.Frame()
+	if !tt.HasText("L2 Approval") || !tt.HasText("3 Allow for bot") || !tt.HasText("Allowed git push") {
+		t.Fatalf("expected approval card with AllowBot and receipt text, got %v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+
+	dockState := NewSessionState("s-prompt-persist", "Prompt Persist")
+	dockState.ActivePrompt.Set(qReq)
+	tt2 := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: dockState})
+	}, 960, 720)
+	tt2.Frame()
+	pcs := dockState.PromptCardStateFor(qReq)
+	pcs.PickOption(1)
+	pcs.Step(1)
+	pcs.DeclineFeedback.Set("keep-me")
+	dockState.Queue.Set([]QueuedMessage{{ID: "q1", Text: "Pending"}, {ID: "q2", Text: "Pending 2"}})
+	dockState.ThreadGoal.Set("Resize dock height budget")
+	tt2.Frame()
+	if dockState.PromptCardStateFor(qReq) != pcs || pcs.StepIndex.Peek() != 1 ||
+		len(pcs.Selected["step1"]) != 1 || pcs.Selected["step1"][0] != "mac" ||
+		pcs.DeclineFeedback.Peek() != "keep-me" {
+		t.Fatalf("dock fit change wiped PromptCardState: step=%d sel=%v fb=%q",
+			pcs.StepIndex.Peek(), pcs.Selected, pcs.DeclineFeedback.Peek())
+	}
+	assertReactiveClean(t, tt2)
+}
+
+func TestReplyStripAndSelectionQuoteAvailability(t *testing.T) {
+	state := NewSessionState("s-reply", "Reply test")
+	state.AppendRow(NewMessageRow("m1", "t1", RoleUser, "Original prompt text", false))
+	state.SetReplyTarget(&ReplyTarget{
+		ID:        "r1",
+		MessageID: "m1",
+		Author:    RoleUser,
+		Excerpt:   "Original prompt text",
+		Linked:    true,
+	})
+	state.SetSelectionQuote(&SelectionQuote{
+		ID:         "q1",
+		SourcePath: "pkg/app.go",
+		LineStart:  10,
+		LineEnd:    14,
+		Text:       "func run() {}",
+	})
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 900, 640)
+	tt.Frame()
+
+	if !tt.HasText("Replying to your message") || !tt.HasText("pkg/app.go:L10-L14") {
+		t.Fatalf("expected reply strip and selection quote, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Message unavailable") {
+		t.Fatal("available message should not show Message unavailable")
+	}
+
+	state.RemoveRowsAfter("m1", true)
+	tt.Frame()
+	if !tt.HasText("Message unavailable") {
+		t.Fatalf("rewound reply target must downgrade to Message unavailable, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestSubagentSheetPreservesMainScrollAndCrossAgentBanner(t *testing.T) {
+	if got := SubagentSheetHeightPercent(600); got != 80 {
+		t.Fatalf("SubagentSheetHeightPercent(600) = %v, want 80", got)
+	}
+	if got := SubagentSheetHeightPercent(360); got != 100 {
+		t.Fatalf("SubagentSheetHeightPercent(360) = %v, want 100", got)
+	}
+
+	mainState := NewSessionState("main", "Main Chat")
+	mainState.AppendRow(NewMessageRow("m1", "t1", RoleUser, "Start work", false))
+	w1State := NewSessionState("w1", "worker-1")
+	w1State.AppendRow(NewMessageRow("wm1", "wt1", RoleAssistant, "Working on slice A", false))
+	w2State := NewSessionState("w2", "worker-2")
+	w2State.AppendRow(NewMessageRow("wm2", "wt2", RoleAssistant, "Waiting for approval", false))
+
+	mainState.Workers.Set([]WorkerEntry{
+		{ID: "w1", Name: "worker-1", Kind: "subagent", Status: "running", Transcript: w1State},
+		{ID: "w2", Name: "worker-2", Kind: "subagent", Status: "needs-you", NeedsAttention: true, Transcript: w2State},
+	})
+
+	mounts := make(map[string]int)
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens: testChatTokens(),
+			State:  mainState,
+			OnRowMounted: func(id string) {
+				mounts[id]++
+			},
+		})
+	}, 960, 720)
+	tt.Frame()
+
+	mainState.OpenSubagent("w1")
+	tt.Frame()
+
+	if mounts["m1"] != 1 {
+		t.Fatalf("opening subagent sheet remounted main transcript: mounts[m1]=%d", mounts["m1"])
+	}
+	if w1State.ListMountCount() != 1 {
+		t.Fatalf("expected w1 transcript mounted once, got %d", w1State.ListMountCount())
+	}
+	if !tt.HasText("worker-2 needs you") {
+		t.Fatalf("expected cross-agent needs-you banner, texts=%v", tt.Texts())
+	}
+	mainState.Workers.Set([]WorkerEntry{
+		{ID: "w1", Name: "worker-1", Kind: "subagent", Status: "done", Transcript: w1State},
+		{ID: "w2", Name: "worker-2", Kind: "subagent", Status: "running", Transcript: w2State},
+	})
+	mainState.ActivePrompt.Set(&PromptRequest{ID: "main-p1", Kind: "approval", Title: "Approve main"})
+	tt.Frame()
+	if w1State.ListMountCount() != 1 {
+		t.Fatalf("worker status / main prompt update remounted subagent transcript: count=%d", w1State.ListMountCount())
+	}
+	if !tt.HasText("Main agent needs you") {
+		t.Fatalf("expected Main agent needs you banner, texts=%v", tt.Texts())
+	}
+	mainState.Workers.Set([]WorkerEntry{
+		{ID: "w1", Name: "worker-1", Kind: "subagent", Status: "running", Transcript: w1State},
+		{ID: "w2", Name: "worker-2", Kind: "subagent", Status: "needs-you", NeedsAttention: true, Transcript: w2State},
+	})
+	tt.Frame()
+	if err := tt.Click("Show worker-2"); err != nil {
+		t.Fatalf("click Show worker-2: %v", err)
+	}
+	if mainState.ActiveSubagentID.Peek() != "w2" {
+		t.Fatalf("active subagent = %q, want w2", mainState.ActiveSubagentID.Peek())
+	}
+	mainState.CloseSubagent()
+	tt.Frame()
+	if mounts["m1"] != 1 {
+		t.Fatalf("closing subagent sheet remounted main transcript: mounts[m1]=%d", mounts["m1"])
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestTopLoaderAutoscrollAndImageLRU(t *testing.T) {
+	if got := ClampHistoryPageLimit(500); got != MaxHistoryPageItems {
+		t.Fatalf("ClampHistoryPageLimit(500) = %d, want %d", got, MaxHistoryPageItems)
+	}
+	if got := ClampHistoryPageLimit(0); got != DefaultHistoryPageItems {
+		t.Fatalf("ClampHistoryPageLimit(0) = %d, want %d", got, DefaultHistoryPageItems)
+	}
+
+	calls := 0
+	loader := NewTopLoader(500, func(cursor string, limit int) {
+		if limit != MaxHistoryPageItems {
+			t.Errorf("limit = %d, want %d", limit, MaxHistoryPageItems)
+		}
+		calls++
+	})
+	if !loader.MaybeTrigger(true, "c1", 100, 0, true) {
+		t.Fatal("expected first top prefetch trigger")
+	}
+	if loader.MaybeTrigger(true, "c1", 100, 0, true) {
+		t.Fatal("in-flight duplicate top prefetch must be suppressed")
+	}
+	loader.Finish()
+	for range MaxAutoBackfillPages - 1 {
+		if !loader.MaybeTrigger(true, "c2", 50, 0, true) {
+			t.Fatal("expected backfill page trigger")
+		}
+		loader.Finish()
+	}
+	if loader.MaybeTrigger(true, "c5", 50, 0, true) {
+		t.Fatal("backfill cap must stop auto-trigger loop")
+	}
+	if calls != MaxAutoBackfillPages {
+		t.Fatalf("calls = %d, want %d", calls, MaxAutoBackfillPages)
+	}
+
+	if ShouldShowJumpToLatest(true, 0, 500) {
+		t.Fatal("Jump to latest must hide when AtEnd")
+	}
+	if ShouldShowJumpToLatest(false, 460, 500) {
+		t.Fatal("Jump to latest must hide within 48px threshold")
+	}
+	if !ShouldShowJumpToLatest(false, 400, 500) {
+		t.Fatal("Jump to latest must show beyond 48px threshold")
+	}
+	if NextFollowingEnd(true, 500, 490, 500, false) {
+		t.Fatal("upward non-programmatic scroll >4px from bottom must detach")
+	}
+	if !NextFollowingEnd(false, 490, 497, 500, false) {
+		t.Fatal("downward scroll within 4px of bottom must rearm")
+	}
+
+	opts := &markdown.Options{}
+	lru := NewImageLRU(opts, 2)
+	svg, err := ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>`))
+	if err != nil {
+		t.Fatalf("ParseSVG: %v", err)
+	}
+	lru.Put("u1", svg)
+	lru.Put("u2", svg)
+	evicted := lru.Put("u3", svg)
+	if len(evicted) != 1 || evicted[0] != "u1" || lru.Len() != 2 {
+		t.Fatalf("ImageLRU eviction = (%v, len=%d), want ([u1], 2)", evicted, lru.Len())
+	}
+	wrapped := lru.WrapLoadImage(func(url string) (ui.ImageSource, error) { return svg, nil })
+	if _, err := wrapped("u4"); err != nil || lru.Len() != 2 {
+		t.Fatalf("WrapLoadImage err=%v len=%d, want nil/2", err, lru.Len())
+	}
+	lru.Clear()
+	if lru.Len() != 0 {
+		t.Fatalf("ImageLRU after Clear len = %d, want 0", lru.Len())
+	}
+}
+
+func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
+	state := NewSessionState("s-full", "Full Surface")
+	state.RecoveryBanner.Set(RecoveryBannerState{
+		Visible: true,
+		Phase:   "offer",
+		Sessions: []RecoverySession{
+			{SessionID: "old-1", Title: "Refactor API", Status: "resumable"},
+			{SessionID: "old-2", Title: "Approve deploy", Status: "needs-you"},
+		},
+	})
+	state.Queue.Set([]QueuedMessage{
+		{ID: "q1", Text: "First follow-up"},
+		{ID: "q2", Text: "Second follow-up"},
+	})
+	state.QueuePause.Set(QueuePauseState{Paused: true, Reason: "failed"})
+	state.ContextUsage.Set(&ContextUsage{
+		UsedTokens:   45000,
+		WindowTokens: 100000,
+		Percentage:   45,
+		Categories: []ContextUsageCategory{
+			{Name: "Messages", Tokens: 30000, Percentage: 30},
+			{Name: "Tools", Tokens: 15000, Percentage: 15},
+		},
+	})
+	state.UsageLimit.Set(UsageLimitNotice{
+		Interrupted:    true,
+		Reason:         "Turn interrupted",
+		CanContinue:    true,
+		CanSwitchAgent: true,
+	})
+
+	var resumedIDs []string
+	var sentAll, resumedQueue, showedTerm bool
+	actions := &CallbackActions{
+		OnResumeRecovery: func(ids []string) { resumedIDs = ids },
+		OnSendAllQueued:  func() { sentAll = true },
+		OnResumeQueue:    func() { resumedQueue = true },
+	}
+
+	tt := ui.NewTester(func() {
+		TerminalChatOverlay(TerminalChatOverlayProps{
+			Tokens:         testChatTokens(),
+			State:          state,
+			Actions:        actions,
+			TerminalLabel:  "codex PTY",
+			OnShowTerminal: func() { showedTerm = true },
+		})
+	}, 960, 760)
+	tt.Frame()
+
+	if !tt.HasText("2 chats interrupted before restart") || !tt.HasText("Paused: failed") || !tt.HasText("Live PTY Cover") {
+		t.Fatalf("expected recovery, queue pause, and terminal overlay chrome, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Resume interrupted chats"); err != nil {
+		t.Fatalf("click Resume interrupted chats: %v", err)
+	}
+	if len(resumedIDs) != 1 || resumedIDs[0] != "old-1" {
+		t.Fatalf("resumedIDs = %v, want [old-1]", resumedIDs)
+	}
+	if err := tt.Click("Resume queue"); err != nil {
+		t.Fatalf("click Resume queue: %v", err)
+	}
+	if !resumedQueue || state.QueuePause.Peek().Paused {
+		t.Fatal("expected queue pause resumed")
+	}
+	if err := tt.Click("Send all queued messages"); err != nil {
+		t.Fatalf("click Send all queued messages: %v", err)
+	}
+	if !sentAll {
+		t.Fatal("expected SendAllQueued callback fired")
+	}
+	if err := tt.Click("Show underlying terminal"); err != nil {
+		t.Fatalf("click Show underlying terminal: %v", err)
+	}
+	if !showedTerm {
+		t.Fatal("expected OnShowTerminal callback fired")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestMountBindingCompareAndSwap(t *testing.T) {
+	state := NewSessionState("s-cas", "CAS test")
+	var fakeCtx ui.Context
+
+	cleanup1 := state.BindContext(&fakeCtx)
+	if !state.HasMountedContext() {
+		t.Fatal("expected mounted context after mount 1")
+	}
+	cleanup2 := state.BindContext(&fakeCtx)
+	cleanup1()
+	if !state.HasMountedContext() {
+		t.Fatal("stale mount 1 cleanup must not clear newer mount 2 binding on reused *ui.Context")
+	}
+	cleanup2()
+	if state.HasMountedContext() {
+		t.Fatal("mount 2 cleanup must clear active binding")
+	}
+
+	id1 := state.NextAttachmentID("img")
+	id2 := state.NextAttachmentID("img")
+	state.AddAttachment(Attachment{ID: id1, Name: "a.png"})
+	state.AddAttachment(Attachment{ID: id2, Name: "b.png"})
+	state.RemoveAttachment(id1)
+	id3 := state.NextAttachmentID("img")
+	state.AddAttachment(Attachment{ID: id3, Name: "c.png"})
+	if id3 == id1 || id3 == id2 {
+		t.Fatalf("monotonic attachment IDs collided: %q, %q, %q", id1, id2, id3)
+	}
+	state.RemoveAttachment(id3)
+	if rem := state.Attachments.Peek(); len(rem) != 1 || rem[0].ID != id2 {
+		t.Fatalf("remaining attachments = %+v, want only %q", rem, id2)
+	}
+
+	cjk := strings.Repeat("你好世界", 60)
+	snip := firstSnippetLines(cjk, 1)
+	if !utf8.ValidString(snip) {
+		t.Fatalf("firstSnippetLines split UTF-8 rune: %q", snip)
+	}
+	if got := utf8.RuneCountInString(snip); got != 183 {
+		t.Fatalf("firstSnippetLines CJK rune count = %d, want 183 (180 + ...)", got)
+	}
+}
+
+func TestZeroWebViewAndNoHardcodedColorsAST(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir chat: %v", err)
+	}
+	hexLiteral := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
+	checked := 0
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		checked++
+		data, err := os.ReadFile(filepath.Join(".", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		src := string(data)
+		for _, forbidden := range []string{
+			".Hex(", "s.RGB(", "style.RGB(", "theme.RGB(", "s.RGBA(", "style.RGBA(",
+		} {
+			if strings.Contains(src, forbidden) {
+				t.Errorf("%s contains forbidden color literal token %q", name, forbidden)
+			}
+		}
+		if match := hexLiteral.FindString(src); match != "" {
+			t.Errorf("%s contains hardcoded hex color literal %q", name, match)
+		}
+
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, name, data, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, imp := range file.Imports {
+			path := strings.Trim(imp.Path.Value, `"`)
+			if strings.Contains(path, "webview") || strings.Contains(path, "webkit") {
+				t.Errorf("%s imports forbidden webview package %q", name, path)
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if sel.Sel.Name == "WebView" || sel.Sel.Name == "NewWebView" {
+					t.Errorf("%s references forbidden selector .%s", name, sel.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
+	if checked == 0 {
+		t.Fatal("checked zero source files")
+	}
+}

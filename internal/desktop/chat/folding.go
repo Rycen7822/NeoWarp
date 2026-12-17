@@ -1,0 +1,356 @@
+package chat
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	// UserMessageMaxUnfoldedRunes matches Orca's 600-character fold threshold.
+	UserMessageMaxUnfoldedRunes = 600
+	// UserMessageMaxUnfoldedLines matches Orca's 8-line fold threshold.
+	UserMessageMaxUnfoldedLines = 8
+	// UserMessageFoldedHeightPX matches Orca's 176px (max-h-44) folded height.
+	UserMessageFoldedHeightPX float32 = 176
+	// InlineDiffMaxHeightPX caps embedded editor.DiffView cards at 360px.
+	InlineDiffMaxHeightPX float32 = 360
+)
+
+// ShouldFoldUserMessage reports whether a user message exceeds 600 characters
+// or 8 lines and should initially fold to 176px.
+func ShouldFoldUserMessage(text string) bool {
+	if utf8.RuneCountInString(text) > UserMessageMaxUnfoldedRunes {
+		return true
+	}
+	return strings.Count(text, "\n")+1 > UserMessageMaxUnfoldedLines
+}
+
+// ToolSegment is either a single ungrouped tool/thinking block or a collapsed
+// run of >=2 adjacent collapsible thinking/tool blocks.
+type ToolSegment struct {
+	RunKey  string
+	Summary string
+	Grouped bool
+	Blocks  []ToolBlock
+}
+
+// IsToolBlockFoldable reports whether a tool/thinking block may participate in
+// Layer 1 ToolRun grouping. Active thinking, questions, subagents, background
+// tasks, viewed images, and answered receipts are never folded.
+func IsToolBlockFoldable(b ToolBlock) bool {
+	if b.ActiveThinking || b.IsQuestion || b.IsSubagent || b.IsBackgroundTask || b.IsReceipt {
+		return false
+	}
+	if strings.TrimSpace(b.ViewedImage) != "" {
+		return false
+	}
+	if b.Kind == "thinking" && b.Status == ToolStatusRunning {
+		return false
+	}
+	return true
+}
+
+// GroupToolBlocks applies Layer 1 folding: adjacent runs of >=2 foldable
+// thinking/tool blocks collapse into one ToolRun segment while preserving
+// standalone non-foldable blocks in exact order.
+func GroupToolBlocks(rowID string, blocks []ToolBlock) []ToolSegment {
+	if len(blocks) == 0 {
+		return nil
+	}
+	var out []ToolSegment
+	var run []ToolBlock
+	flush := func() {
+		if len(run) == 0 {
+			return
+		}
+		if len(run) >= 2 {
+			firstID := run[0].ID
+			if firstID == "" {
+				firstID = fmt.Sprintf("%d", len(out))
+			}
+			out = append(out, ToolSegment{
+				RunKey:  rowID + ":run:" + firstID,
+				Summary: SummarizeToolRun(run),
+				Grouped: true,
+				Blocks:  append([]ToolBlock(nil), run...),
+			})
+		} else {
+			out = append(out, ToolSegment{
+				RunKey:  rowID + ":blk:" + run[0].ID,
+				Grouped: false,
+				Blocks:  []ToolBlock{run[0]},
+			})
+		}
+		run = run[:0]
+	}
+
+	for _, b := range blocks {
+		if IsToolBlockFoldable(b) {
+			run = append(run, b)
+			continue
+		}
+		flush()
+		out = append(out, ToolSegment{
+			RunKey:  rowID + ":solo:" + b.ID,
+			Grouped: false,
+			Blocks:  []ToolBlock{b},
+		})
+	}
+	flush()
+	return out
+}
+
+// ToolVerb returns a humanized progressive or past verb for a tool name.
+func ToolVerb(name string, status ToolStatus) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	live := status == ToolStatusRunning
+	switch {
+	case strings.Contains(lower, "read") || strings.Contains(lower, "view"):
+		if live {
+			return "Reading"
+		}
+		return "Read"
+	case strings.Contains(lower, "edit") || strings.Contains(lower, "write") || strings.Contains(lower, "patch"):
+		if live {
+			return "Editing"
+		}
+		return "Edited"
+	case strings.Contains(lower, "search") || strings.Contains(lower, "grep") || strings.Contains(lower, "find"):
+		if live {
+			return "Searching"
+		}
+		return "Searched"
+	case strings.Contains(lower, "bash") || strings.Contains(lower, "shell") || strings.Contains(lower, "exec") ||
+		strings.Contains(lower, "run") || strings.Contains(lower, "cmd"):
+		if live {
+			return "Running"
+		}
+		return "Ran"
+	case lower == "thinking" || lower == "reasoning":
+		if live {
+			return "Thinking"
+		}
+		return "Thought"
+	default:
+		if live {
+			return "Running"
+		}
+		return "Ran"
+	}
+}
+
+// SummarizeToolRun formats a concise one-line summary for a grouped ToolRun.
+func SummarizeToolRun(blocks []ToolBlock) string {
+	if len(blocks) == 0 {
+		return ""
+	}
+	var reads, edits, searches, runs, thoughts, other int
+	live := false
+	for _, b := range blocks {
+		if b.Status == ToolStatusRunning {
+			live = true
+		}
+		if b.Kind == "thinking" || strings.EqualFold(b.Name, "thinking") {
+			thoughts++
+			continue
+		}
+		switch ToolVerb(b.Name, ToolStatusDone) {
+		case "Read":
+			reads++
+		case "Edited":
+			edits++
+		case "Searched":
+			searches++
+		case "Ran":
+			runs++
+		default:
+			other++
+		}
+	}
+	var parts []string
+	if thoughts > 0 {
+		parts = append(parts, pluralCount(thoughts, "thought", "thoughts"))
+	}
+	if reads > 0 {
+		parts = append(parts, fmt.Sprintf("Read %s", pluralCount(reads, "file", "files")))
+	}
+	if searches > 0 {
+		parts = append(parts, fmt.Sprintf("Searched %s", pluralCount(searches, "time", "times")))
+	}
+	if edits > 0 {
+		parts = append(parts, fmt.Sprintf("Edited %s", pluralCount(edits, "file", "files")))
+	}
+	if runs > 0 {
+		parts = append(parts, fmt.Sprintf("Ran %s", pluralCount(runs, "command", "commands")))
+	}
+	if other > 0 {
+		parts = append(parts, pluralCount(other, "tool call", "tool calls"))
+	}
+	if len(parts) == 0 {
+		return pluralCount(len(blocks), "tool call", "tool calls")
+	}
+	prefix := ""
+	if live {
+		prefix = "Working: "
+	}
+	return prefix + strings.Join(parts, " \u00b7 ")
+}
+
+func pluralCount(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
+// TurnFoldInfo describes the Layer 2 disclosure anchor for a settled turn.
+type TurnFoldInfo struct {
+	TurnID      string
+	AnchorRowID string
+	HiddenCount int
+	Summary     *TurnSummary
+}
+
+// TurnFoldResult holds Layer 2 settled-turn folding results.
+type TurnFoldResult struct {
+	FoldedRowIDs map[string]bool
+	AnchorsByRow map[string]TurnFoldInfo
+}
+
+// ComputeTurnFold applies Layer 2 settled-turn folding: in settled turns,
+// intermediate work rows fold behind a "Worked for X" disclosure attached to
+// the turn's answer/anchor row, while user messages, final answers, durable
+// subagent/task rows, turn explanations, and failures remain visible.
+func ComputeTurnFold(
+	rows []*MessageRow,
+	settled map[string]bool,
+	expanded map[string]bool,
+) TurnFoldResult {
+	res := TurnFoldResult{
+		FoldedRowIDs: make(map[string]bool),
+		AnchorsByRow: make(map[string]TurnFoldInfo),
+	}
+	if len(rows) == 0 || len(settled) == 0 {
+		return res
+	}
+
+	answers := turnAnswerRows(rows)
+	hiddenByTurn := make(map[string]int)
+	summaryByTurn := make(map[string]*TurnSummary)
+	anchorByTurn := make(map[string]string)
+
+	for i, r := range rows {
+		if r == nil || r.TurnID == "" || !settled[r.TurnID] {
+			continue
+		}
+		if r.TurnSummary != nil {
+			summaryByTurn[r.TurnID] = r.TurnSummary
+		}
+		if r.Role == RoleUser || r.OutlivesTurn || r.ExplainsTurn || r.HasReceipt {
+			continue
+		}
+		if answers[i] {
+			anchorByTurn[r.TurnID] = r.ID
+			continue
+		}
+		hiddenByTurn[r.TurnID]++
+		if !expanded[r.TurnID] {
+			res.FoldedRowIDs[r.ID] = true
+		}
+	}
+
+	for turnID, count := range hiddenByTurn {
+		if count == 0 {
+			continue
+		}
+		anchorID := anchorByTurn[turnID]
+		if anchorID == "" {
+			for i := len(rows) - 1; i >= 0; i-- {
+				if rows[i] != nil && rows[i].TurnID == turnID {
+					anchorID = rows[i].ID
+					delete(res.FoldedRowIDs, anchorID)
+					break
+				}
+			}
+		}
+		if anchorID == "" {
+			continue
+		}
+		res.AnchorsByRow[anchorID] = TurnFoldInfo{
+			TurnID:      turnID,
+			AnchorRowID: anchorID,
+			HiddenCount: count,
+			Summary:     summaryByTurn[turnID],
+		}
+	}
+	return res
+}
+
+func turnAnswerRows(rows []*MessageRow) map[int]bool {
+	answers := make(map[int]bool)
+	latest := make(map[string]int)
+	for i, r := range rows {
+		if r == nil || r.TurnID == "" {
+			continue
+		}
+		if r.EndsAnswer || r.Role == RoleUser {
+			if prev, ok := latest[r.TurnID]; ok {
+				answers[prev] = true
+				delete(latest, r.TurnID)
+			}
+		}
+		if r.Role == RoleAssistant && !r.OutlivesTurn && !r.ExplainsTurn && strings.TrimSpace(r.Text.Peek()) != "" {
+			latest[r.TurnID] = i
+		}
+		if r.Role == RoleSystem && r.ReportsFailure {
+			latest[r.TurnID] = i
+		}
+	}
+	for _, idx := range latest {
+		answers[idx] = true
+	}
+	return answers
+}
+
+func setToMap(set *ui.Set[string]) map[string]bool {
+	keys := set.Keys()
+	out := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out
+}
+
+func peekSetToMap(set *ui.Set[string]) map[string]bool {
+	keys := set.PeekKeys()
+	out := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out
+}
+
+// VisibleRowIndex returns the index of messageID inside the folded visible row
+// sequence rendered by ui.List, or -1 if absent or folded.
+func VisibleRowIndex(
+	rows []*MessageRow,
+	settled map[string]bool,
+	expanded map[string]bool,
+	messageID string,
+) int {
+	fold := ComputeTurnFold(rows, settled, expanded)
+	vis := 0
+	for _, r := range rows {
+		if r == nil || fold.FoldedRowIDs[r.ID] {
+			continue
+		}
+		if r.ID == messageID {
+			return vis
+		}
+		vis++
+	}
+	return -1
+}

@@ -1,0 +1,424 @@
+package chat
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+)
+
+// ChatViewProps configures the top-level 5-area native MyGo ChatView.
+type ChatViewProps struct {
+	Tokens       kit.Tokens
+	State        *SessionState
+	Actions      ChatActions
+	LoadImage    func(url string) (ui.ImageSource, error)
+	OnRowMounted func(id string)
+}
+
+// ChatView mounts the complete 5-area native MyGo chat experience:
+// (1) header bar + non-focus-stealing restart recovery banner,
+// (2-3) virtualized transcript with 3-layer folding, Jump to latest, and WorkerDockRoster,
+// (4) pure-Go 6-level fitted bottom dock & composer,
+// (5) SubagentSheet overlay preserving main transcript mount & scroll state.
+func ChatView(props ChatViewProps) ui.Element {
+	t := kit.ResolveTokensOrDefault(props.Tokens)
+	p := t.Palette
+	r := t.Ruler
+	state := props.State
+	if state == nil {
+		state = NewSessionState("default", "Chat")
+	}
+
+	unbind := state.BindContext(ui.Current())
+	ui.OnCleanup(unbind)
+
+	mdOpts, imgCache := buildChatMarkdownOptionsWithLoader(
+		t,
+		state.FontScale.Peek(),
+		props.Actions,
+		nil,
+		props.LoadImage,
+		func(msg string) { state.Notice.Set(msg) },
+	)
+	baseMarkdownFontSize := mdOpts.Theme.FontSize
+	if initScale := ClampFontScale(state.FontScale.Peek()); initScale > 0 {
+		baseMarkdownFontSize = mdOpts.Theme.FontSize / (float32(initScale) / 100.0)
+	}
+	ui.Watch(state.FontScale.Get, func(scale, _ int) {
+		mdOpts.Theme.FontSize = baseMarkdownFontSize * float32(ClampFontScale(scale)) / 100.0
+	})
+	ui.OnCleanup(func() {
+		imgCache.Clear()
+	})
+
+	dragOver := ui.NewSignal(false)
+	root := ui.Column().Role(ui.RoleRegion).Label("Native chat view").Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinWidth(0),
+		s.MinHeight(0),
+		s.Background(kit.Color(p.Raw.Background)),
+		s.Overflow(s.Clip),
+		s.Dynamic(func() s.Attr {
+			if dragOver.Get() {
+				return s.Of(s.BorderWidth(2), s.BorderColor(kit.Color(p.Raw.Accent)))
+			}
+			return s.Of()
+		}),
+	)
+
+	root.OnFileDragOver(func(over bool) { dragOver.Set(over) })
+	root.OnFileDrop(func(paths []string) {
+		dragOver.Set(false)
+		if len(paths) == 0 {
+			return
+		}
+		if props.Actions != nil {
+			props.Actions.AttachFiles(paths)
+		}
+		for _, fp := range paths {
+			state.AddAttachment(Attachment{
+				ID:   state.NextAttachmentID("drop"),
+				Name: baseName(fp),
+				Path: fp,
+			})
+		}
+	})
+	root.OnDataDrop(transfer.DropOptions{Formats: []transfer.Format{transfer.PNG, transfer.FileList}}, func(d transfer.Drop) {
+		dragOver.Set(false)
+		if pngBytes, err := d.Data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
+			attachDecodedImage(state, props.Actions, pngBytes)
+			return
+		}
+		if files, err := d.Data.Files(); err == nil && len(files) > 0 {
+			if props.Actions != nil {
+				props.Actions.AttachFiles(files)
+			}
+			for _, fp := range files {
+				state.AddAttachment(Attachment{
+					ID:   state.NextAttachmentID("dropdata"),
+					Name: baseName(fp),
+					Path: fp,
+				})
+			}
+		}
+	})
+
+	rootSize := root.Size()
+	fitMemo := ui.NewMemo(func() DockFitResult {
+		sz := rootSize.Get()
+		queueLen := len(state.Queue.Get())
+		attLen := len(state.Attachments.Get())
+		hasPrompt := state.ActivePrompt.Get() != nil && state.ActiveSubagentID.Get() == ""
+		trayH := float32(0)
+		if strings.TrimSpace(state.ThreadGoal.Get()) != "" {
+			trayH += 34
+		}
+		if len(state.PlanSteps.Get()) > 0 {
+			trayH += 36
+		}
+		if state.ReplyTarget.Get() != nil {
+			trayH += 30
+		}
+		if state.SelectionQuote.Get() != nil {
+			trayH += 30
+		}
+		attH := float32(0)
+		if attLen > 0 {
+			attH = 52
+		}
+		return ComputeDockFit(DockFitInput{
+			ContainerHeight:  sz.Height,
+			HeaderHeight:     float32(r.PanelHeaderHeight),
+			MinTranscriptPX:  160,
+			HasQueue:         queueLen > 0,
+			QueueNaturalPX:   float32(min(queueLen, 4)*34 + 34),
+			QueueCollapsedPX: 36,
+			HasAttachments:   attLen > 0,
+			HasPromptCard:    hasPrompt,
+			CardNaturalPX:    240,
+			CardCappedPX:     160,
+			TrayNaturalPX:    trayH + attH,
+			ComposerNatural:  120,
+			ComposerCapped:   76,
+		})
+	})
+
+	root.Children(func() {
+		renderChatHeader(t, state, props.Actions)
+		renderRestartRecoveryBanner(t, state, props.Actions)
+
+		body := ui.Box().Style(
+			s.Width(s.Fill),
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Overflow(s.Clip),
+		)
+		body.Children(func() {
+			RenderTranscript(TranscriptProps{
+				Tokens:       t,
+				State:        state,
+				Actions:      props.Actions,
+				MarkdownOpts: mdOpts,
+				OnRowMounted: props.OnRowMounted,
+			})
+			RenderWorkerDockRoster(t, state, props.Actions)
+		})
+
+		RenderDock(t, state, props.Actions, fitMemo)
+		RenderSubagentSheet(t, state, props.Actions, rootSize)
+	})
+
+	return root
+}
+
+func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
+	p := t.Palette
+	r := t.Ruler
+	settingsOpen := ui.NewSignal(false)
+
+	ui.Row().Role(ui.RoleRegion).Label("Chat header").Style(
+		s.Width(s.Fill),
+		s.Height(kit.HeaderHeight(r)),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(0, float32(r.PanelRadius)*2),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		ui.Dynamic(func() {
+			botName := strings.TrimSpace(state.BotHomeName.Get())
+			if botName != "" {
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: botName, Tone: kit.BadgeAccent})
+				if summary := strings.TrimSpace(state.BotHomeSummary.Get()); summary != "" {
+					ui.Text(summary).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.SingleLine(true),
+					)
+				}
+				return
+			}
+			icons.Render(icons.Agent, 15)
+			ui.Text(state.Title.Get).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.SingleLine(true),
+			)
+			if lbl := strings.TrimSpace(state.AgentLabel.Get()); lbl != "" {
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: kit.BadgeMuted})
+			}
+		})
+
+		ui.Spacer()
+
+		codeHeaderAction(t, icons.Swap, "Hand off", "Hand off to agent", func() {
+			if actions != nil {
+				actions.HandOff()
+			}
+		})
+		codeHeaderAction(t, icons.Terminal, "Continue in terminal", "Continue in terminal", func() {
+			if actions != nil {
+				actions.ContinueInTerminal()
+			}
+		})
+		codeHeaderAction(t, icons.Split, "Split Right", "Split Right", func() {
+			if actions != nil {
+				actions.SplitRight()
+			}
+		})
+
+		gearBtn := ui.Row().Role(ui.RoleButton).Label("Chat settings").Focusable().Style(
+			s.Align(s.Center),
+			s.Padding(4, 6),
+			s.Radius(float32(r.ControlRadius)),
+			s.Cursor(s.CursorPointer),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		)
+		gearBtn.OnClick(func() { settingsOpen.Set(!settingsOpen.Peek()) })
+		gearBtn.Children(func() { icons.Render(icons.Settings, 14) })
+
+		ui.Show(settingsOpen, func() {
+			ui.AttachTo(gearBtn, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4}, func(panel ui.Element) {
+				panel.KeepFocus().Style(
+					s.Background(kit.Color(p.Surface1)),
+					s.BorderWidth(float32(r.PanelSeparatorWidth)),
+					s.BorderColor(kit.Color(p.Outline)),
+					s.Radius(float32(r.ControlRadius)),
+					s.Padding(8),
+					s.Gap(8),
+					s.MinWidth(220),
+				)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Text("Font scale").Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					ui.Spacer()
+					adjustScale := func(next int) {
+						clamped := ClampFontScale(next)
+						state.FontScale.Set(clamped)
+						if actions != nil {
+							actions.UpdateSettings(clamped, state.ContentWidth.Peek())
+						}
+					}
+					codeHeaderAction(t, icons.Minus, "", "Decrease font scale", func() {
+						adjustScale(state.FontScale.Peek() - 5)
+					})
+					kit.TabularText(func() string {
+						return fmt.Sprintf("%d%%", state.FontScale.Get())
+					}, kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextMain)))
+					codeHeaderAction(t, icons.Plus, "", "Increase font scale", func() {
+						adjustScale(state.FontScale.Peek() + 5)
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+					for _, opt := range []struct {
+						label string
+						val   ContentWidth
+					}{
+						{"46rem", ContentWidthDefault},
+						{"60rem", ContentWidthWide},
+						{"100%", ContentWidthFull},
+					} {
+						choice := opt
+						btn := kit.Badge(kit.BadgeProps{
+							Tokens: t,
+							Text:   choice.label,
+							Tone:   kit.BadgeMuted,
+							Label:  "Width " + choice.label,
+						})
+						btn.KeepFocus().OnClick(func() {
+							state.ContentWidth.Set(choice.val)
+							if actions != nil {
+								actions.UpdateSettings(state.FontScale.Peek(), choice.val)
+							}
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions ChatActions) {
+	p := t.Palette
+	r := t.Ruler
+	pad := float32(r.PanelRadius)
+
+	ui.Dynamic(func() {
+		banner := state.RecoveryBanner.Get()
+		if !banner.Visible || len(banner.Sessions) == 0 {
+			return
+		}
+		var resumableIDs []string
+		needsYouCount := 0
+		var firstNeedsYou string
+		for _, sess := range banner.Sessions {
+			if sess.Status == "resumable" || sess.Status == "failed" {
+				resumableIDs = append(resumableIDs, sess.SessionID)
+			}
+			if sess.Status == "needs-you" {
+				needsYouCount++
+				if firstNeedsYou == "" {
+					firstNeedsYou = sess.SessionID
+				}
+			}
+		}
+
+		ui.Column().Role(ui.RoleStatus).Label("Restart recovery banner").KeepFocus().Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Padding(6, pad*2),
+			s.Gap(6),
+			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+			s.BorderColor(kit.Color(p.StatusWarning)),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				icons.Render(icons.Refresh, 14)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(fmt.Sprintf("%s interrupted before restart", pluralCount(len(banner.Sessions), "chat", "chats"))).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+					ui.Text("Resuming won't send your prompts again.").Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				})
+				if len(resumableIDs) > 0 {
+					promptActionButton(t, "Resume", "Resume interrupted chats", true, false, func() {
+						if actions != nil {
+							actions.ResumeRecovery(resumableIDs)
+						}
+					})
+				}
+				if needsYouCount > 0 {
+					promptActionButton(t, fmt.Sprintf("Needs you (%d)", needsYouCount), "Open needs you chat", false, false, func() {
+						if actions != nil {
+							actions.OpenRecoverySession(firstNeedsYou)
+						}
+					})
+				}
+				codeHeaderAction(t, icons.ChevronDown, "Details", "Toggle recovery details", func() {
+					b := state.RecoveryBanner.Peek()
+					b.Expanded = !b.Expanded
+					state.RecoveryBanner.Set(b)
+				})
+				codeHeaderAction(t, icons.Close, "Dismiss", "Dismiss recovery banner", func() {
+					b := state.RecoveryBanner.Peek()
+					b.Visible = false
+					state.RecoveryBanner.Set(b)
+					if actions != nil {
+						actions.DismissRecovery()
+					}
+				})
+			})
+
+			if banner.Expanded {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					for _, sess := range banner.Sessions {
+						item := sess
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Align(s.Center),
+							s.Gap(6),
+							s.Padding(3, 6),
+							s.Radius(float32(r.ControlRadius)),
+							s.Background(kit.Color(p.Surface1)),
+						).Children(func() {
+							ui.Text(item.Title).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.Grow(1),
+								s.SingleLine(true),
+							)
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: item.Status, Tone: kit.BadgeMuted})
+							codeHeaderAction(t, icons.ExternalLink, "Open", "Open recovery "+item.SessionID, func() {
+								if actions != nil {
+									actions.OpenRecoverySession(item.SessionID)
+								}
+							})
+						})
+					}
+				})
+			}
+		})
+	})
+}

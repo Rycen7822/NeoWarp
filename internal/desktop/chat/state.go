@@ -1,0 +1,1093 @@
+package chat
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// PermissionMode is the canonical 5-tier execution permission mode shown in
+// the chat composer toolbar.
+type PermissionMode string
+
+const (
+	PermissionAsk         PermissionMode = "ask"
+	PermissionAcceptEdits PermissionMode = "accept-edits"
+	PermissionAuto        PermissionMode = "auto"
+	PermissionFullAccess  PermissionMode = "full-access"
+	PermissionOwn         PermissionMode = "own"
+)
+
+// AllPermissionModes returns the 5 permission tiers in monotonic breadth order.
+func AllPermissionModes() []PermissionMode {
+	return []PermissionMode{
+		PermissionAsk,
+		PermissionAcceptEdits,
+		PermissionAuto,
+		PermissionFullAccess,
+		PermissionOwn,
+	}
+}
+
+// PermissionLabel returns the compact human label for a permission tier.
+func PermissionLabel(mode PermissionMode) string {
+	switch mode {
+	case PermissionAsk:
+		return "Ask"
+	case PermissionAcceptEdits:
+		return "Accept edits"
+	case PermissionAuto:
+		return "Auto"
+	case PermissionFullAccess:
+		return "Full access"
+	case PermissionOwn:
+		return "Own"
+	default:
+		return "Ask"
+	}
+}
+
+// ContentWidth selects the centered chat transcript column max-width preset.
+type ContentWidth string
+
+const (
+	ContentWidthDefault ContentWidth = "default"
+	ContentWidthWide    ContentWidth = "wide"
+	ContentWidthFull    ContentWidth = "full"
+
+	DefaultFontScale = 100
+	MinFontScale     = 85
+	MaxFontScale     = 130
+)
+
+// ContentWidthPX returns the column max width in DIPs (0 means 100% fill).
+func ContentWidthPX(w ContentWidth) float32 {
+	switch w {
+	case ContentWidthWide:
+		return 960
+	case ContentWidthFull:
+		return 0
+	default:
+		return 736
+	}
+}
+
+// ClampFontScale clamps a font scale percentage into [85, 130], defaulting 0
+// to 100.
+func ClampFontScale(pct int) int {
+	if pct == 0 {
+		return DefaultFontScale
+	}
+	if pct < MinFontScale {
+		return MinFontScale
+	}
+	if pct > MaxFontScale {
+		return MaxFontScale
+	}
+	return pct
+}
+
+// Role identifies the logical speaker/kind of a transcript row.
+type Role string
+
+const (
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleReasoning Role = "reasoning"
+	RoleTool      Role = "tool"
+	RoleSystem    Role = "system"
+)
+
+// DeliveryMode specifies how a message submitted while busy is delivered.
+type DeliveryMode string
+
+const (
+	DeliverySend  DeliveryMode = "send"
+	DeliveryQueue DeliveryMode = "queue"
+	DeliverySteer DeliveryMode = "steer"
+)
+
+// ToolStatus is the lifecycle state of a single tool/thinking block.
+type ToolStatus string
+
+const (
+	ToolStatusRunning     ToolStatus = "running"
+	ToolStatusDone        ToolStatus = "done"
+	ToolStatusFailed      ToolStatus = "failed"
+	ToolStatusInterrupted ToolStatus = "interrupted"
+)
+
+// ToolBlock describes a thinking, tool-call, diff, question, or subagent block
+// rendered inside a message row.
+type ToolBlock struct {
+	ID               string
+	Kind             string
+	Name             string
+	Summary          string
+	Path             string
+	Line             int
+	Command          string
+	Output           string
+	Status           ToolStatus
+	DiffPatch        string
+	Additions        int
+	Deletions        int
+	ActiveThinking   bool
+	IsQuestion       bool
+	IsSubagent       bool
+	IsBackgroundTask bool
+	IsReceipt        bool
+	ViewedImage      string
+}
+
+// DiffFileSummary summarizes changes to a single file within a settled turn.
+type DiffFileSummary struct {
+	Path      string
+	Additions int
+	Deletions int
+	Patch     string
+}
+
+// TurnSummary holds duration and aggregated diff rollup metadata for a turn.
+type TurnSummary struct {
+	TurnID         string
+	Duration       time.Duration
+	Settled        bool
+	Files          []DiffFileSummary
+	TotalAdditions int
+	TotalDeletions int
+}
+
+// ResolutionReceipt is the persistent answered card left after resolving an
+// approval or AskUserQuestion prompt.
+type ResolutionReceipt struct {
+	ID        string
+	Kind      string
+	Summary   string
+	Answer    string
+	Device    string
+	Timestamp time.Time
+}
+
+// MessageRow is a stable pointer element stored in ui.List. All mutable
+// streaming fields live in inner ui.Signal values so token updates never
+// trigger sibling row rebuilds in ui.List.
+type MessageRow struct {
+	ID             string
+	TurnID         string
+	Role           Role
+	AgentLabel     string
+	CreatedAt      time.Time
+	OutlivesTurn   bool
+	ExplainsTurn   bool
+	ReportsFailure bool
+	EndsAnswer     bool
+	HasReceipt     bool
+	Receipt        *ResolutionReceipt
+	TurnSummary    *TurnSummary
+
+	Text         *ui.Signal[string]
+	Done         *ui.Signal[bool]
+	Streaming    *ui.Signal[bool]
+	Tools        *ui.Signal[[]ToolBlock]
+	UserExpanded *ui.Signal[bool]
+	DiffOpen     *ui.Signal[bool]
+	Metadata     *ui.Signal[string]
+}
+
+// NewMessageRow allocates a stable *MessageRow with initialized inner signals.
+func NewMessageRow(id, turnID string, role Role, text string, streaming bool) *MessageRow {
+	return &MessageRow{
+		ID:           id,
+		TurnID:       turnID,
+		Role:         role,
+		CreatedAt:    time.Now(),
+		Text:         ui.NewSignal(text),
+		Done:         ui.NewSignal(!streaming),
+		Streaming:    ui.NewSignal(streaming),
+		Tools:        ui.NewSignalFunc[[]ToolBlock](nil, nil),
+		UserExpanded: ui.NewSignal(false),
+		DiffOpen:     ui.NewSignal(false),
+		Metadata:     ui.NewSignal(""),
+	}
+}
+
+// AppendText appends a streaming token delta without replacing the row pointer.
+func (r *MessageRow) AppendText(delta string) {
+	if r == nil || delta == "" {
+		return
+	}
+	r.Text.Set(r.Text.Peek() + delta)
+}
+
+// MarkDone transitions an actively streaming row to finished static rendering.
+func (r *MessageRow) MarkDone() {
+	if r == nil {
+		return
+	}
+	r.Streaming.Set(false)
+	r.Done.Set(true)
+}
+
+// SetTools replaces the row's tool blocks without replacing the row pointer.
+func (r *MessageRow) SetTools(blocks []ToolBlock) {
+	if r == nil {
+		return
+	}
+	r.Tools.Set(slices.Clone(blocks))
+}
+
+// HasHeavyDiff reports whether the row carries an inline diff view that should
+// be deferred via ui.List.MadeWhileShown.
+func (r *MessageRow) HasHeavyDiff() bool {
+	if r == nil {
+		return false
+	}
+	if r.TurnSummary != nil && len(r.TurnSummary.Files) > 0 {
+		return true
+	}
+	for _, tb := range r.Tools.Peek() {
+		if tb.DiffPatch != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ReplyTarget names a transcript message referenced by the composer ReplyStrip.
+type ReplyTarget struct {
+	ID         string
+	MessageID  string
+	Author     Role
+	AgentLabel string
+	Excerpt    string
+	Linked     bool
+}
+
+// SelectionQuote holds a code or diff snippet quoted into the composer.
+type SelectionQuote struct {
+	ID         string
+	SourcePath string
+	LineStart  int
+	LineEnd    int
+	Text       string
+}
+
+// Attachment represents a pasted or dropped image/file attached to the draft.
+type Attachment struct {
+	ID        string
+	Name      string
+	Path      string
+	MimeType  string
+	SizeBytes int64
+	Thumb     *ui.Bitmap
+	Uploading bool
+	Progress  float32
+}
+
+// QueuedMessage represents one queued follow-up card waiting in the dock.
+type QueuedMessage struct {
+	ID           string
+	Text         string
+	TargetAgent  string
+	DeliveryMode DeliveryMode
+	State        string
+	HoldReason   string
+	EditText     string
+}
+
+// QueuePauseState describes why automatic queue drain is paused.
+type QueuePauseState struct {
+	Paused     bool
+	Reason     string
+	UsageLimit bool
+	Detail     string
+}
+
+// PlanStep represents a single step inside the collapsible Plan tray.
+type PlanStep struct {
+	Title  string
+	Status string
+}
+
+// ContextUsageCategory is one breakdown row inside the ContextUsageRing card.
+type ContextUsageCategory struct {
+	Name       string
+	Tokens     int
+	Percentage float32
+	Deferred   bool
+}
+
+// ContextUsage summarizes token usage for the 16px ContextUsageRing.
+type ContextUsage struct {
+	UsedTokens           int
+	WindowTokens         int
+	Percentage           float32
+	AutoCompactThreshold float32
+	Critical             bool
+	Categories           []ContextUsageCategory
+}
+
+// UsageLimitNotice configures the usage-limit / interrupted continue dock.
+type UsageLimitNotice struct {
+	Active         bool
+	Interrupted    bool
+	Reason         string
+	ResetHint      string
+	CanContinue    bool
+	CanSwitchAgent bool
+}
+
+// RecoverySession represents one interrupted session shown in the restart
+// recovery banner.
+type RecoverySession struct {
+	SessionID    string
+	Title        string
+	AgentLabel   string
+	Status       string
+	LatestPrompt string
+}
+
+// RecoveryBannerState controls the non-focus-stealing restart recovery banner.
+type RecoveryBannerState struct {
+	Visible  bool
+	Phase    string
+	Expanded bool
+	Sessions []RecoverySession
+}
+
+// ModelChoice describes one selectable agent/model entry in the composer.
+type ModelChoice struct {
+	AgentID      string
+	AgentLabel   string
+	ModelID      string
+	ModelLabel   string
+	Efforts      []string
+	SupportsFast bool
+}
+
+// WorkerEntry represents a live subagent or background command in the roster.
+type WorkerEntry struct {
+	ID             string
+	ParentID       string
+	Name           string
+	Kind           string
+	Status         string
+	Summary        string
+	NeedsAttention bool
+	Transcript     *SessionState
+}
+
+// SendPayload bundles composer content dispatched on Send/Queue/Steer.
+type SendPayload struct {
+	Text           string
+	Mode           DeliveryMode
+	Reply          *ReplyTarget
+	Quote          *SelectionQuote
+	Attachments    []Attachment
+	PermissionMode PermissionMode
+	ModelID        string
+	Effort         string
+	FastMode       bool
+	PlanMode       bool
+}
+
+// PromptResolution records the user's answer to an approval or question card.
+type PromptResolution struct {
+	RequestID       string
+	SubagentID      string
+	Kind            string
+	Decision        string
+	Scope           string
+	Answers         map[string][]string
+	CustomAnswers   map[string]string
+	DeclineFeedback string
+}
+
+// ChatActions defines the decoupled controller contract between the MyGo chat
+// view layer and the daemon/session backend.
+type ChatActions interface {
+	Send(payload SendPayload)
+	Stop()
+	LoadOlderHistory(cursor string, limit int)
+	OpenFile(path string, line int)
+	RunInTerminal(code, language string)
+	HandOff()
+	ContinueInTerminal()
+	SplitRight()
+	UpdateSettings(fontScale int, width ContentWidth)
+	SetPermissionMode(mode PermissionMode)
+	SetPlanMode(on bool)
+	SetModel(agentID, modelID, effort string, fast bool)
+	ClearGoal()
+	SendAllQueued()
+	ResumeQueue()
+	EditQueued(id, text string)
+	MoveQueued(id string, delta int)
+	RemoveQueued(id string)
+	ResolvePrompt(res PromptResolution)
+	ContinueInterrupted()
+	SwitchAgent()
+	QueryPicker(mode PickerMode, query string) []PickerItem
+	AttachFiles(paths []string)
+	AttachImageBytes(name, mime string, raw []byte)
+	StopWorker(workerID string)
+	StopAllWorkers()
+	ResumeRecovery(sessionIDs []string)
+	OpenRecoverySession(sessionID string)
+	DismissRecovery()
+	RewindToMessage(messageID string)
+}
+
+// CallbackActions adapts optional callback functions to ChatActions.
+type CallbackActions struct {
+	OnSend                func(SendPayload)
+	OnStop                func()
+	OnLoadOlderHistory    func(cursor string, limit int)
+	OnOpenFile            func(path string, line int)
+	OnRunInTerminal       func(code, language string)
+	OnHandOff             func()
+	OnContinueInTerminal  func()
+	OnSplitRight          func()
+	OnUpdateSettings      func(fontScale int, width ContentWidth)
+	OnSetPermissionMode   func(PermissionMode)
+	OnSetPlanMode         func(bool)
+	OnSetModel            func(agentID, modelID, effort string, fast bool)
+	OnClearGoal           func()
+	OnSendAllQueued       func()
+	OnResumeQueue         func()
+	OnEditQueued          func(id, text string)
+	OnMoveQueued          func(id string, delta int)
+	OnRemoveQueued        func(id string)
+	OnResolvePrompt       func(PromptResolution)
+	OnContinueInterrupted func()
+	OnSwitchAgent         func()
+	OnQueryPicker         func(mode PickerMode, query string) []PickerItem
+	OnAttachFiles         func(paths []string)
+	OnAttachImageBytes    func(name, mime string, raw []byte)
+	OnStopWorker          func(workerID string)
+	OnStopAllWorkers      func()
+	OnResumeRecovery      func(sessionIDs []string)
+	OnOpenRecoverySession func(sessionID string)
+	OnDismissRecovery     func()
+	OnRewindToMessage     func(messageID string)
+}
+
+func (a *CallbackActions) Send(p SendPayload) {
+	if a != nil && a.OnSend != nil {
+		a.OnSend(p)
+	}
+}
+
+func (a *CallbackActions) Stop() {
+	if a != nil && a.OnStop != nil {
+		a.OnStop()
+	}
+}
+
+func (a *CallbackActions) LoadOlderHistory(cursor string, limit int) {
+	if a != nil && a.OnLoadOlderHistory != nil {
+		a.OnLoadOlderHistory(cursor, limit)
+	}
+}
+
+func (a *CallbackActions) OpenFile(path string, line int) {
+	if a != nil && a.OnOpenFile != nil {
+		a.OnOpenFile(path, line)
+	}
+}
+
+func (a *CallbackActions) RunInTerminal(code, language string) {
+	if a != nil && a.OnRunInTerminal != nil {
+		a.OnRunInTerminal(code, language)
+	}
+}
+
+func (a *CallbackActions) HandOff() {
+	if a != nil && a.OnHandOff != nil {
+		a.OnHandOff()
+	}
+}
+
+func (a *CallbackActions) ContinueInTerminal() {
+	if a != nil && a.OnContinueInTerminal != nil {
+		a.OnContinueInTerminal()
+	}
+}
+
+func (a *CallbackActions) SplitRight() {
+	if a != nil && a.OnSplitRight != nil {
+		a.OnSplitRight()
+	}
+}
+
+func (a *CallbackActions) UpdateSettings(fontScale int, width ContentWidth) {
+	if a != nil && a.OnUpdateSettings != nil {
+		a.OnUpdateSettings(fontScale, width)
+	}
+}
+
+func (a *CallbackActions) SetPermissionMode(mode PermissionMode) {
+	if a != nil && a.OnSetPermissionMode != nil {
+		a.OnSetPermissionMode(mode)
+	}
+}
+
+func (a *CallbackActions) SetPlanMode(on bool) {
+	if a != nil && a.OnSetPlanMode != nil {
+		a.OnSetPlanMode(on)
+	}
+}
+
+func (a *CallbackActions) SetModel(agentID, modelID, effort string, fast bool) {
+	if a != nil && a.OnSetModel != nil {
+		a.OnSetModel(agentID, modelID, effort, fast)
+	}
+}
+
+func (a *CallbackActions) ClearGoal() {
+	if a != nil && a.OnClearGoal != nil {
+		a.OnClearGoal()
+	}
+}
+
+func (a *CallbackActions) SendAllQueued() {
+	if a != nil && a.OnSendAllQueued != nil {
+		a.OnSendAllQueued()
+	}
+}
+
+func (a *CallbackActions) ResumeQueue() {
+	if a != nil && a.OnResumeQueue != nil {
+		a.OnResumeQueue()
+	}
+}
+
+func (a *CallbackActions) EditQueued(id, text string) {
+	if a != nil && a.OnEditQueued != nil {
+		a.OnEditQueued(id, text)
+	}
+}
+
+func (a *CallbackActions) MoveQueued(id string, delta int) {
+	if a != nil && a.OnMoveQueued != nil {
+		a.OnMoveQueued(id, delta)
+	}
+}
+
+func (a *CallbackActions) RemoveQueued(id string) {
+	if a != nil && a.OnRemoveQueued != nil {
+		a.OnRemoveQueued(id)
+	}
+}
+
+func (a *CallbackActions) ResolvePrompt(res PromptResolution) {
+	if a != nil && a.OnResolvePrompt != nil {
+		a.OnResolvePrompt(res)
+	}
+}
+
+func (a *CallbackActions) ContinueInterrupted() {
+	if a != nil && a.OnContinueInterrupted != nil {
+		a.OnContinueInterrupted()
+	}
+}
+
+func (a *CallbackActions) SwitchAgent() {
+	if a != nil && a.OnSwitchAgent != nil {
+		a.OnSwitchAgent()
+	}
+}
+
+func (a *CallbackActions) QueryPicker(mode PickerMode, query string) []PickerItem {
+	if a != nil && a.OnQueryPicker != nil {
+		return a.OnQueryPicker(mode, query)
+	}
+	return nil
+}
+
+func (a *CallbackActions) AttachFiles(paths []string) {
+	if a != nil && a.OnAttachFiles != nil {
+		a.OnAttachFiles(paths)
+	}
+}
+
+func (a *CallbackActions) AttachImageBytes(name, mime string, raw []byte) {
+	if a != nil && a.OnAttachImageBytes != nil {
+		a.OnAttachImageBytes(name, mime, raw)
+	}
+}
+
+func (a *CallbackActions) StopWorker(workerID string) {
+	if a != nil && a.OnStopWorker != nil {
+		a.OnStopWorker(workerID)
+	}
+}
+
+func (a *CallbackActions) StopAllWorkers() {
+	if a != nil && a.OnStopAllWorkers != nil {
+		a.OnStopAllWorkers()
+	}
+}
+
+func (a *CallbackActions) ResumeRecovery(sessionIDs []string) {
+	if a != nil && a.OnResumeRecovery != nil {
+		a.OnResumeRecovery(sessionIDs)
+	}
+}
+
+func (a *CallbackActions) OpenRecoverySession(sessionID string) {
+	if a != nil && a.OnOpenRecoverySession != nil {
+		a.OnOpenRecoverySession(sessionID)
+	}
+}
+
+func (a *CallbackActions) DismissRecovery() {
+	if a != nil && a.OnDismissRecovery != nil {
+		a.OnDismissRecovery()
+	}
+}
+
+func (a *CallbackActions) RewindToMessage(messageID string) {
+	if a != nil && a.OnRewindToMessage != nil {
+		a.OnRewindToMessage(messageID)
+	}
+}
+
+type uiCtxBinding struct {
+	ctx *ui.Context
+}
+
+// SessionState owns all reactive signals for a single native chat session.
+type SessionState struct {
+	SessionID string
+
+	Title          *ui.Signal[string]
+	AgentID        *ui.Signal[string]
+	AgentLabel     *ui.Signal[string]
+	ModelID        *ui.Signal[string]
+	ModelLabel     *ui.Signal[string]
+	Effort         *ui.Signal[string]
+	FastMode       *ui.Signal[bool]
+	PermissionMode *ui.Signal[PermissionMode]
+	PlanMode       *ui.Signal[bool]
+	ContentWidth   *ui.Signal[ContentWidth]
+	FontScale      *ui.Signal[int]
+	BotHomeName    *ui.Signal[string]
+	BotHomeSummary *ui.Signal[string]
+
+	Rows             *ui.Signal[[]*MessageRow]
+	Scroll           *ui.ScrollState
+	HasOlderHistory  *ui.Signal[bool]
+	LoadingOlder     *ui.Signal[bool]
+	OlderCursor      *ui.Signal[string]
+	ExpandedToolRuns *ui.Set[string]
+	ExpandedTurns    *ui.Set[string]
+	SettledTurns     *ui.Set[string]
+
+	Draft            *ui.TextBuffer
+	Attachments      *ui.Signal[[]Attachment]
+	ReplyTarget      *ui.Signal[*ReplyTarget]
+	SelectionQuote   *ui.Signal[*SelectionQuote]
+	Queue            *ui.Signal[[]QueuedMessage]
+	QueuePause       *ui.Signal[QueuePauseState]
+	PlanSteps        *ui.Signal[[]PlanStep]
+	ThreadGoal       *ui.Signal[string]
+	ActivePrompt     *ui.Signal[*PromptRequest]
+	ContextUsage     *ui.Signal[*ContextUsage]
+	UsageLimit       *ui.Signal[UsageLimitNotice]
+	RecoveryBanner   *ui.Signal[RecoveryBannerState]
+	Workers          *ui.Signal[[]WorkerEntry]
+	ActiveSubagentID *ui.Signal[string]
+	ActivityLine     *ui.Signal[string]
+	Busy             *ui.Signal[bool]
+	QueueFollowUps   *ui.Signal[bool]
+	Models           *ui.Signal[[]ModelChoice]
+	Notice           *ui.Signal[string]
+
+	History *HistoryRing
+	Picker  *PickerState
+
+	mu           sync.RWMutex
+	rowByID      map[string]*MessageRow
+	promptCard   *PromptCardState
+	attachSeq    atomic.Uint64
+	uiCtx        atomic.Pointer[uiCtxBinding]
+	listRef      atomic.Pointer[ui.ListElement[*MessageRow, string]]
+	listMountSeq atomic.Uint64
+	mountSeq     atomic.Uint64
+}
+
+// NewSessionState creates an initialized SessionState with safe defaults.
+func NewSessionState(sessionID, title string) *SessionState {
+	if strings.TrimSpace(title) == "" {
+		title = "Chat"
+	}
+	return &SessionState{
+		SessionID:        sessionID,
+		Title:            ui.NewSignal(title),
+		AgentID:          ui.NewSignal(""),
+		AgentLabel:       ui.NewSignal("Agent"),
+		ModelID:          ui.NewSignal(""),
+		ModelLabel:       ui.NewSignal("Default"),
+		Effort:           ui.NewSignal("medium"),
+		FastMode:         ui.NewSignal(false),
+		PermissionMode:   ui.NewSignal(PermissionAsk),
+		PlanMode:         ui.NewSignal(false),
+		ContentWidth:     ui.NewSignal(ContentWidthDefault),
+		FontScale:        ui.NewSignal(DefaultFontScale),
+		BotHomeName:      ui.NewSignal(""),
+		BotHomeSummary:   ui.NewSignal(""),
+		Rows:             ui.NewSignalFunc[[]*MessageRow](nil, nil),
+		Scroll:           ui.NewScrollState(),
+		HasOlderHistory:  ui.NewSignal(false),
+		LoadingOlder:     ui.NewSignal(false),
+		OlderCursor:      ui.NewSignal(""),
+		ExpandedToolRuns: ui.NewSet[string](),
+		ExpandedTurns:    ui.NewSet[string](),
+		SettledTurns:     ui.NewSet[string](),
+		Draft:            ui.NewTextBuffer(""),
+		Attachments:      ui.NewSignalFunc[[]Attachment](nil, nil),
+		ReplyTarget:      ui.NewSignal[*ReplyTarget](nil),
+		SelectionQuote:   ui.NewSignal[*SelectionQuote](nil),
+		Queue:            ui.NewSignalFunc[[]QueuedMessage](nil, nil),
+		QueuePause:       ui.NewSignal(QueuePauseState{}),
+		PlanSteps:        ui.NewSignalFunc[[]PlanStep](nil, nil),
+		ThreadGoal:       ui.NewSignal(""),
+		ActivePrompt:     ui.NewSignal[*PromptRequest](nil),
+		ContextUsage:     ui.NewSignal[*ContextUsage](nil),
+		UsageLimit:       ui.NewSignal(UsageLimitNotice{}),
+		RecoveryBanner:   ui.NewSignalFunc(RecoveryBannerState{}, nil),
+		Workers:          ui.NewSignalFunc[[]WorkerEntry](nil, nil),
+		ActiveSubagentID: ui.NewSignal(""),
+		ActivityLine:     ui.NewSignal(""),
+		Busy:             ui.NewSignal(false),
+		QueueFollowUps:   ui.NewSignal(true),
+		Models:           ui.NewSignalFunc[[]ModelChoice](nil, nil),
+		Notice:           ui.NewSignal(""),
+		History:          NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
+		Picker:           NewPickerState(),
+		rowByID:          make(map[string]*MessageRow),
+	}
+}
+
+// BindContext installs an independent mount-binding pointer for c and returns
+// a cleanup callback that clears only this binding via CompareAndSwap.
+func (s *SessionState) BindContext(c *ui.Context) func() {
+	binding := &uiCtxBinding{ctx: c}
+	s.uiCtx.Store(binding)
+	s.mountSeq.Add(1)
+	return func() {
+		s.uiCtx.CompareAndSwap(binding, nil)
+	}
+}
+
+// Post dispatches fn onto the currently mounted MyGo UI context if present.
+func (s *SessionState) Post(fn func()) bool {
+	if s == nil || fn == nil {
+		return false
+	}
+	binding := s.uiCtx.Load()
+	if binding == nil || binding.ctx == nil {
+		return false
+	}
+	binding.ctx.Post(fn)
+	return true
+}
+
+// HasMountedContext reports whether a live mount binding is attached.
+func (s *SessionState) HasMountedContext() bool {
+	if s == nil {
+		return false
+	}
+	b := s.uiCtx.Load()
+	return b != nil && b.ctx != nil
+}
+
+// NextAttachmentID allocates a monotonic per-session attachment identifier.
+func (s *SessionState) NextAttachmentID(prefix string) string {
+	if prefix == "" {
+		prefix = "att"
+	}
+	return fmt.Sprintf("%s-%d", prefix, s.attachSeq.Add(1))
+}
+
+// PromptCardStateFor returns a stable *PromptCardState retained for req until
+// req changes, preserving selections, wizard step, and feedback across resizes.
+func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
+	if s == nil || req == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.promptCard != nil && s.promptCard.Request == req {
+		return s.promptCard
+	}
+	s.promptCard = NewPromptCardState(req)
+	return s.promptCard
+}
+
+// ListMountCount returns how many times this session's transcript ui.List has
+// mounted.
+func (s *SessionState) ListMountCount() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.listMountSeq.Load()
+}
+
+// HoldPlace freezes the transcript list position before toggling a fold.
+func (s *SessionState) HoldPlace() {
+	if s == nil {
+		return
+	}
+	if list := s.listRef.Load(); list != nil {
+		list.HoldPlace()
+	}
+}
+
+// ScrollToEnd jumps the bound transcript list to its latest message.
+func (s *SessionState) ScrollToEnd() {
+	if s == nil {
+		return
+	}
+	if list := s.listRef.Load(); list != nil {
+		list.ScrollToEnd()
+	}
+}
+
+// RevealRow scrolls the transcript list to the visible index of messageID
+// after expanding its settled turn if folded, returning false if absent.
+func (s *SessionState) RevealRow(messageID string) bool {
+	if s == nil || messageID == "" {
+		return false
+	}
+	rows := s.Rows.Peek()
+	found := false
+	for _, r := range rows {
+		if r != nil && r.ID == messageID {
+			found = true
+			if r.TurnID != "" && s.SettledTurns.PeekHas(r.TurnID) {
+				s.ExpandedTurns.Add(r.TurnID)
+			}
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	visibleIdx := VisibleRowIndex(rows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
+	if visibleIdx < 0 {
+		return false
+	}
+	if list := s.listRef.Load(); list != nil {
+		list.ScrollTo(visibleIdx, 0, ui.Smooth)
+	}
+	return true
+}
+
+// Row returns the stable *MessageRow for id if present.
+func (s *SessionState) Row(id string) *MessageRow {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.rowByID[id]
+}
+
+// HasRow reactively reports whether messageID currently exists in the session.
+func (s *SessionState) HasRow(messageID string) bool {
+	if s == nil || messageID == "" {
+		return false
+	}
+	for _, r := range s.Rows.Get() {
+		if r.ID == messageID {
+			return true
+		}
+	}
+	return false
+}
+
+// AppendRow appends a stable *MessageRow or updates the existing pointer in
+// place when a row with the same ID is already present.
+func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
+	if s == nil || row == nil {
+		return nil
+	}
+	if strings.TrimSpace(row.ID) == "" {
+		row.ID = fmt.Sprintf("msg-%d", len(s.Rows.Peek())+1)
+	}
+	s.mu.Lock()
+	if existing, ok := s.rowByID[row.ID]; ok {
+		s.mu.Unlock()
+		existing.Text.Set(row.Text.Peek())
+		existing.Done.Set(row.Done.Peek())
+		existing.Streaming.Set(row.Streaming.Peek())
+		existing.Tools.Set(row.Tools.Peek())
+		existing.Metadata.Set(row.Metadata.Peek())
+		return existing
+	}
+	s.rowByID[row.ID] = row
+	s.mu.Unlock()
+
+	cur := s.Rows.Peek()
+	next := make([]*MessageRow, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = row
+	s.Rows.Set(next)
+	return row
+}
+
+// PrependHistory prepends older history rows while preserving existing row
+// pointers and deduplicating by ID.
+func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCursor string) int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	var added []*MessageRow
+	for _, r := range older {
+		if r == nil || r.ID == "" {
+			continue
+		}
+		if _, exists := s.rowByID[r.ID]; exists {
+			continue
+		}
+		s.rowByID[r.ID] = r
+		added = append(added, r)
+	}
+	s.mu.Unlock()
+
+	if len(added) > 0 {
+		cur := s.Rows.Peek()
+		next := make([]*MessageRow, 0, len(added)+len(cur))
+		next = append(next, added...)
+		next = append(next, cur...)
+		s.Rows.Set(next)
+	}
+	s.HasOlderHistory.Set(hasMore)
+	s.OlderCursor.Set(nextCursor)
+	s.LoadingOlder.Set(false)
+	return len(added)
+}
+
+// RemoveRowsAfter removes all transcript rows after messageID (inclusive when
+// includeTarget is true), simulating a journal rewind.
+func (s *SessionState) RemoveRowsAfter(messageID string, includeTarget bool) {
+	if s == nil {
+		return
+	}
+	cur := s.Rows.Peek()
+	cut := len(cur)
+	for i, r := range cur {
+		if r.ID == messageID {
+			if includeTarget {
+				cut = i
+			} else {
+				cut = i + 1
+			}
+			break
+		}
+	}
+	if cut >= len(cur) {
+		return
+	}
+	kept := slices.Clone(cur[:cut])
+	s.mu.Lock()
+	for _, removed := range cur[cut:] {
+		delete(s.rowByID, removed.ID)
+	}
+	s.mu.Unlock()
+	s.Rows.Set(kept)
+}
+
+// SetReplyTarget attaches a reply reference to the composer.
+func (s *SessionState) SetReplyTarget(target *ReplyTarget) {
+	if s == nil {
+		return
+	}
+	s.ReplyTarget.Set(target)
+}
+
+// ClearReplyTarget clears the active reply strip.
+func (s *SessionState) ClearReplyTarget() {
+	if s == nil {
+		return
+	}
+	s.ReplyTarget.Set(nil)
+}
+
+// SetSelectionQuote attaches a preview/diff selection quote chip to the draft.
+func (s *SessionState) SetSelectionQuote(q *SelectionQuote) {
+	if s == nil {
+		return
+	}
+	s.SelectionQuote.Set(q)
+}
+
+// ClearSelectionQuote clears the active selection quote chip.
+func (s *SessionState) ClearSelectionQuote() {
+	if s == nil {
+		return
+	}
+	s.SelectionQuote.Set(nil)
+}
+
+// AddAttachment appends an image or file attachment to the composer draft.
+func (s *SessionState) AddAttachment(att Attachment) {
+	if s == nil {
+		return
+	}
+	cur := s.Attachments.Peek()
+	next := make([]Attachment, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = att
+	s.Attachments.Set(next)
+}
+
+// RemoveAttachment deletes an attachment by ID from the composer draft.
+func (s *SessionState) RemoveAttachment(id string) {
+	if s == nil {
+		return
+	}
+	cur := s.Attachments.Peek()
+	next := make([]Attachment, 0, len(cur))
+	for _, a := range cur {
+		if a.ID != id {
+			next = append(next, a)
+		}
+	}
+	s.Attachments.Set(next)
+}
+
+// OpenSubagent opens the subagent drill-down sheet for workerID while keeping
+// the main transcript mounted.
+func (s *SessionState) OpenSubagent(workerID string) {
+	if s == nil {
+		return
+	}
+	s.ActiveSubagentID.Set(workerID)
+}
+
+// CloseSubagent closes the subagent sheet without altering main scroll state.
+func (s *SessionState) CloseSubagent() {
+	if s == nil {
+		return
+	}
+	s.ActiveSubagentID.Set("")
+}
+
+// FormatDuration renders compact turn durations (e.g. "4s", "1m 12s").
+func FormatDuration(d time.Duration) string {
+	if d < time.Second {
+		return "<1s"
+	}
+	sec := int(d.Round(time.Second).Seconds())
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	return fmt.Sprintf("%dm %ds", sec/60, sec%60)
+}
