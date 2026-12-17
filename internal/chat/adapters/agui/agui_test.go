@@ -1,0 +1,357 @@
+package agui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
+)
+
+func writeSSEEvent(w http.ResponseWriter, ev map[string]any) {
+	raw, _ := json.Marshal(ev)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func TestAGUIPostSSERoundTripToolApprovalAndCancel(t *testing.T) {
+	const secretToken = "agui-secret-token-998877"
+	var runCount atomic.Int32
+	streamStarted := make(chan struct{}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-openbot-agent-token") != secretToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("rejected token " + secretToken))
+			return
+		}
+		if r.URL.Path == "/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"defaultModel":"gpt-6","models":[{"id":"gpt-6","displayName":"GPT-6","efforts":["low","high"]}]}`))
+			return
+		}
+		if r.URL.Path == "/redirect" {
+			w.Header().Set("Location", "https://evil.example/steal")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/truncated" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			writeSSEEvent(w, map[string]any{"type": "RUN_STARTED", "threadId": "t1", "runId": "r-trunc"})
+			return
+		}
+		if r.URL.Path == "/stall" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			writeSSEEvent(w, map[string]any{"type": "RUN_STARTED", "threadId": "t1", "runId": "r-stall"})
+			streamStarted <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+
+		var input struct {
+			ThreadID string    `json:"threadId"`
+			RunID    string    `json:"runId"`
+			Messages []Message `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		n := runCount.Add(1)
+		writeSSEEvent(w, map[string]any{"type": "RUN_STARTED", "threadId": input.ThreadID, "runId": input.RunID})
+		if n == 1 {
+			writeSSEEvent(w, map[string]any{"type": "REASONING_MESSAGE_CONTENT", "messageId": "r1", "delta": "checking weather"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-1", "toolCallName": "read_file"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_ARGS", "toolCallId": "tc-1", "delta": `{"path":"README.md"}`})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_END", "toolCallId": "tc-1"})
+			writeSSEEvent(w, map[string]any{
+				"type":     "RUN_FINISHED",
+				"threadId": input.ThreadID,
+				"runId":    input.RunID,
+				"outcome":  map[string]any{"type": "success", "pendingToolCallIds": []string{"tc-1"}},
+			})
+			return
+		}
+
+		sawToolResult := false
+		for _, m := range input.Messages {
+			if m.Role == "tool" && m.ToolCallID == "tc-1" && m.Content == "readme-contents" {
+				sawToolResult = true
+			}
+		}
+		if !sawToolResult {
+			writeSSEEvent(w, map[string]any{"type": "RUN_ERROR", "message": "missing tool result for tc-1"})
+			return
+		}
+		writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_START", "messageId": "m-final"})
+		writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-final", "delta": "Summary: "})
+		writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-final", "delta": "all good."})
+		writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_END", "messageId": "m-final"})
+		writeSSEEvent(w, map[string]any{
+			"type":     "RUN_FINISHED",
+			"threadId": input.ThreadID,
+			"runId":    input.RunID,
+			"usage":    []map[string]any{{"inputTokens": 120, "outputTokens": 45}},
+		})
+	}))
+	defer srv.Close()
+
+	adapter := &Adapter{
+		Endpoint:   srv.URL,
+		AuthHeader: "x-openbot-agent-token",
+		AuthToken:  secretToken,
+		Tools:      []ToolDefinition{{Name: "read_file", Description: "Read a file"}},
+		ToolExecutor: func(_ context.Context, call ToolCall) (string, error) {
+			if call.ID != "tc-1" || call.Name != "read_file" {
+				return "", fmt.Errorf("unexpected call %+v", call)
+			}
+			return "readme-contents", nil
+		},
+	}
+
+	probeRes, err := adapter.ProbeModels(context.Background(), catalog.Scope{})
+	if err != nil || probeRes.DefaultModel != "gpt-6" || len(probeRes.Models) != 1 {
+		t.Fatalf("ProbeModels = (%+v, %v)", probeRes, err)
+	}
+
+	var mu sync.Mutex
+	var gotText, gotThinking strings.Builder
+	var gotUsage *adapters.TokenUsage
+	var approvalAsked atomic.Bool
+	var turnCompleted atomic.Bool
+
+	sess, err := adapter.Open(context.Background(), adapters.SessionConfig{
+		PermissionMode: adapters.PermissionAsk,
+		Instructions:   "Be concise.",
+		OnEvent: func(ev adapters.SessionEvent) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch ev.Kind {
+			case adapters.EventTextDelta:
+				gotText.WriteString(ev.Delta)
+			case adapters.EventThinkingDelta:
+				gotThinking.WriteString(ev.Delta)
+			case adapters.EventUsage:
+				gotUsage = ev.Usage
+			case adapters.EventTurnCompleted:
+				turnCompleted.Store(true)
+			}
+		},
+		OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			approvalAsked.Store(true)
+			if req.ToolName != "read_file" || req.ToolUseID != "tc-1" {
+				t.Errorf("unexpected inbound tool approval req: %+v", req)
+			}
+			return adapters.InboundDecision{Allow: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "read README"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !approvalAsked.Load() || !turnCompleted.Load() || runCount.Load() != 2 {
+		t.Fatalf("approval=%v completed=%v runs=%d", approvalAsked.Load(), turnCompleted.Load(), runCount.Load())
+	}
+	mu.Lock()
+	text := gotText.String()
+	thinking := gotThinking.String()
+	usage := gotUsage
+	mu.Unlock()
+	if text != "Summary: all good." || thinking != "checking weather" || usage == nil || usage.TotalTokens != 165 {
+		t.Fatalf("unexpected stream output: text=%q thinking=%q usage=%+v", text, thinking, usage)
+	}
+
+	redirAdapter := &Adapter{Endpoint: srv.URL + "/redirect", AuthHeader: "x-openbot-agent-token", AuthToken: secretToken}
+	redirSess, err := redirAdapter.Open(context.Background(), adapters.SessionConfig{})
+	if err != nil {
+		t.Fatalf("Open redirect: %v", err)
+	}
+	if err := redirSess.Send(context.Background(), adapters.PromptRequest{Text: "hi"}); !errors.Is(err, ErrRedirectRefused) {
+		t.Fatalf("3xx redirect must return ErrRedirectRefused, got %v", err)
+	}
+
+	badAuthAdapter := &Adapter{Endpoint: srv.URL, AuthHeader: "x-openbot-agent-token", AuthToken: "wrong-" + secretToken}
+	badAuthSess, err := badAuthAdapter.Open(context.Background(), adapters.SessionConfig{})
+	if err != nil {
+		t.Fatalf("Open badAuth: %v", err)
+	}
+	badErr := badAuthSess.Send(context.Background(), adapters.PromptRequest{Text: "hi"})
+	if badErr == nil || strings.Contains(badErr.Error(), "wrong-"+secretToken) {
+		t.Fatalf("error must fail and never leak auth token, got %v", badErr)
+	}
+
+	stallAdapter := &Adapter{Endpoint: srv.URL + "/stall", AuthHeader: "x-openbot-agent-token", AuthToken: secretToken}
+	stallSess, err := stallAdapter.Open(context.Background(), adapters.SessionConfig{ReadOnlyMode: adapters.ReadOnlyToolFree})
+	if err != nil {
+		t.Fatalf("Open stall: %v", err)
+	}
+	if err := stallSess.SetPermissionMode(context.Background(), adapters.PermissionFullAccess); !errors.Is(err, ErrReadOnlyModeLocked) {
+		t.Fatalf("SetPermissionMode in ReadOnlyToolFree must return ErrReadOnlyModeLocked, got %v", err)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- stallSess.Send(context.Background(), adapters.PromptRequest{Text: "wait"})
+	}()
+	<-streamStarted
+	_ = stallSess.Interrupt(context.Background())
+	select {
+	case cancelErr := <-errCh:
+		if !errors.Is(cancelErr, context.Canceled) {
+			t.Fatalf("Interrupt must cancel SSE stream cleanly, got %v", cancelErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Interrupt did not cancel active AG-UI stream in time")
+	}
+
+	truncAdapter := &Adapter{Endpoint: srv.URL + "/truncated", AuthHeader: "x-openbot-agent-token", AuthToken: secretToken}
+	truncSess, err := truncAdapter.Open(context.Background(), adapters.SessionConfig{})
+	if err != nil {
+		t.Fatalf("Open truncated: %v", err)
+	}
+	if err := truncSess.Send(context.Background(), adapters.PromptRequest{Text: "hi"}); !errors.Is(err, ErrStreamTruncated) {
+		t.Fatalf("SSE EOF before RUN_FINISHED must return ErrStreamTruncated, got %v", err)
+	}
+}
+
+func TestAGUIToolsArrayProbeTrimAndServerToolResultOrdering(t *testing.T) {
+	const token = "trim-secret-token"
+	var mu sync.Mutex
+	var rawBodies []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-openbot-agent-token") != token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"defaultModel":"m1","models":[{"id":"m1","displayName":"M1"}]}`))
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		rawBodies = append(rawBodies, string(body))
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		writeSSEEvent(w, map[string]any{"type": "RUN_STARTED", "threadId": "t1", "runId": "r1"})
+		writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-srv", "toolCallName": "lookup"})
+		writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_ARGS", "toolCallId": "tc-srv", "delta": `{"q":"go"}`})
+		writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_END", "toolCallId": "tc-srv"})
+		writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_RESULT", "toolCallId": "tc-srv", "content": "ok-result"})
+
+		switch r.URL.Path {
+		case "/trunc-tool":
+			return
+		case "/err-tool":
+			writeSSEEvent(w, map[string]any{"type": "RUN_ERROR", "message": "boom after tool result"})
+			return
+		default:
+			writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "done"})
+			writeSSEEvent(w, map[string]any{"type": "RUN_FINISHED", "threadId": "t1", "runId": "r1"})
+		}
+	}))
+	defer srv.Close()
+
+	nilToolsAdapter := &Adapter{
+		Endpoint:   srv.URL,
+		AuthHeader: "x-openbot-agent-token",
+		AuthToken:  "  " + token + " \n",
+	}
+	if res, err := nilToolsAdapter.ProbeModels(context.Background(), catalog.Scope{}); err != nil || res.DefaultModel != "m1" {
+		t.Fatalf("ProbeModels with padded token failed: (%+v, %v)", res, err)
+	}
+
+	live, err := nilToolsAdapter.Open(context.Background(), adapters.SessionConfig{})
+	if err != nil {
+		t.Fatalf("Open nilTools: %v", err)
+	}
+	sess := live.(*Session)
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "check"}); err != nil {
+		t.Fatalf("Send nilTools: %v", err)
+	}
+
+	msgs := sess.Messages()
+	if len(msgs) != 3 || msgs[0].Role != "user" || msgs[1].Role != "assistant" || msgs[2].Role != "tool" {
+		t.Fatalf("expected [user, assistant, tool] order, got %+v", msgs)
+	}
+	if len(msgs[1].ToolCalls) != 1 || msgs[1].ToolCalls[0].ID != "tc-srv" || msgs[2].ToolCallID != "tc-srv" {
+		t.Fatalf("unexpected tool linkage in messages: %+v", msgs)
+	}
+
+	toolFreeAdapter := &Adapter{
+		Endpoint:   srv.URL,
+		AuthHeader: "x-openbot-agent-token",
+		AuthToken:  token,
+		Tools:      []ToolDefinition{{Name: "read_file"}},
+	}
+	tfSess, err := toolFreeAdapter.Open(context.Background(), adapters.SessionConfig{ReadOnlyMode: adapters.ReadOnlyToolFree})
+	if err != nil {
+		t.Fatalf("Open toolFree: %v", err)
+	}
+	if err := tfSess.Send(context.Background(), adapters.PromptRequest{Text: "no tools"}); err != nil {
+		t.Fatalf("Send toolFree: %v", err)
+	}
+
+	mu.Lock()
+	bodies := append([]string(nil), rawBodies...)
+	mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 captured request bodies, got %d", len(bodies))
+	}
+	for i, raw := range bodies {
+		var parsed map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			t.Fatalf("body %d invalid JSON: %v", i, err)
+		}
+		if string(parsed["tools"]) != "[]" {
+			t.Fatalf("body %d must encode tools as [], got %s", i, string(parsed["tools"]))
+		}
+	}
+
+	for _, tc := range []struct {
+		path    string
+		wantErr error
+	}{
+		{path: "/trunc-tool", wantErr: ErrStreamTruncated},
+		{path: "/err-tool"},
+	} {
+		a := &Adapter{Endpoint: srv.URL + tc.path, AuthHeader: "x-openbot-agent-token", AuthToken: token}
+		sLive, err := a.Open(context.Background(), adapters.SessionConfig{})
+		if err != nil {
+			t.Fatalf("Open %s: %v", tc.path, err)
+		}
+		s := sLive.(*Session)
+		sendErr := s.Send(context.Background(), adapters.PromptRequest{Text: "fail"})
+		if sendErr == nil || (tc.wantErr != nil && !errors.Is(sendErr, tc.wantErr)) {
+			t.Fatalf("%s expected err (%v), got %v", tc.path, tc.wantErr, sendErr)
+		}
+		for _, m := range s.Messages() {
+			if m.Role == "tool" {
+				t.Fatalf("%s leaked orphaned tool message on stream failure: %+v", tc.path, s.Messages())
+			}
+		}
+	}
+}
