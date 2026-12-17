@@ -4,6 +4,7 @@ package procutil
 
 import (
 	"os"
+	"os/exec"
 	"sync"
 )
 
@@ -68,4 +69,63 @@ func (j *Job) Closed() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.closed
+}
+
+// StartInJob starts cmd and binds it to a fallback Job tracker.
+func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
+	if cmd == nil {
+		return nil, ErrNilCmd
+	}
+	job := opts.Job
+	ownsJob := job == nil
+	if ownsJob {
+		var err error
+		job, err = NewJob()
+		if err != nil {
+			return nil, err
+		}
+	} else if job.Closed() {
+		return nil, ErrJobClosed
+	}
+	if err := cmd.Start(); err != nil {
+		if ownsJob {
+			_ = job.Close()
+		}
+		return nil, err
+	}
+	if err := job.AssignProcess(cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if ownsJob {
+			_ = job.Close()
+		}
+		return nil, err
+	}
+	return &JobProcess{
+		Cmd:     cmd,
+		Job:     job,
+		ownsJob: ownsJob,
+	}, nil
+}
+
+// Terminate stops tracked child processes.
+func (p *JobProcess) Terminate() error {
+	if p == nil {
+		return nil
+	}
+	if p.ownsJob && p.Job != nil {
+		return p.Job.Close()
+	}
+	if p.Cmd != nil && p.Cmd.Process != nil {
+		return p.Cmd.Process.Kill()
+	}
+	return nil
+}
+
+// Close releases the owned Job tracker. Safe to repeat.
+func (p *JobProcess) Close() error {
+	if p == nil || !p.ownsJob || p.Job == nil {
+		return nil
+	}
+	return p.Job.Close()
 }

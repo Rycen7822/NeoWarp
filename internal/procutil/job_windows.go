@@ -3,10 +3,14 @@
 package procutil
 
 import (
+	"errors"
 	"fmt"
+	"os/exec"
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
@@ -202,6 +206,158 @@ func (j *Job) Closed() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.closed
+}
+
+// ContainsProcess reports whether pid is currently assigned to this Job.
+func (j *Job) ContainsProcess(pid int) (bool, error) {
+	if pid <= 0 {
+		return false, ErrInvalidPID
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed || j.handle == 0 {
+		return false, nil
+	}
+	hProc, err := syscall.OpenProcess(winProcessQueryLimitedInfo, false, uint32(pid))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = syscall.CloseHandle(hProc) }()
+	var inJob int32
+	r, _, callErr := procIsProcessInJob.Call(uintptr(hProc), uintptr(j.handle), uintptr(unsafe.Pointer(&inJob)))
+	if r == 0 {
+		return false, fmt.Errorf("procutil: IsProcessInJob: %w", callErr)
+	}
+	return inJob != 0, nil
+}
+
+// StartInJob starts cmd on Windows with CREATE_NO_WINDOW | CREATE_SUSPENDED,
+// assigns it to a KILL_ON_JOB_CLOSE Job Object before any instruction runs, and
+// resumes its primary thread so descendants cannot escape containment.
+func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
+	if cmd == nil {
+		return nil, ErrNilCmd
+	}
+	job := opts.Job
+	ownsJob := job == nil
+	if ownsJob {
+		var err error
+		job, err = NewJob()
+		if err != nil {
+			return nil, err
+		}
+	} else if job.Closed() {
+		return nil, ErrJobClosed
+	}
+
+	HideWindow(cmd)
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
+	if opts.BreakawayFromParentJob && CanBreakawayFromCurrentJob() {
+		cmd.SysProcAttr.CreationFlags |= windows.CREATE_BREAKAWAY_FROM_JOB
+	}
+
+	if err := cmd.Start(); err != nil {
+		if ownsJob {
+			_ = job.Close()
+		}
+		return nil, err
+	}
+
+	pid := cmd.Process.Pid
+	if err := job.AssignProcess(pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if ownsJob {
+			_ = job.Close()
+		}
+		return nil, err
+	}
+	if err := resumeProcessThreads(uint32(pid)); err != nil {
+		if ownsJob {
+			_ = job.Terminate(1)
+		} else {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		return nil, err
+	}
+	return &JobProcess{
+		Cmd:               cmd,
+		Job:               job,
+		AssignedBeforeRun: true,
+		ownsJob:           ownsJob,
+	}, nil
+}
+
+// Terminate forcefully terminates the entire process tree in the Job and closes
+// the owned Job handle.
+func (p *JobProcess) Terminate() error {
+	if p == nil {
+		return nil
+	}
+	if p.ownsJob && p.Job != nil {
+		return p.Job.Terminate(1)
+	}
+	if p.Cmd != nil && p.Cmd.Process != nil {
+		return p.Cmd.Process.Kill()
+	}
+	return nil
+}
+
+// Close closes the owned Job handle (triggering KILL_ON_JOB_CLOSE). Safe to repeat.
+func (p *JobProcess) Close() error {
+	if p == nil || !p.ownsJob || p.Job == nil {
+		return nil
+	}
+	return p.Job.Close()
+}
+
+func resumeProcessThreads(pid uint32) error {
+	var snap windows.Handle
+	var err error
+	for i := 0; i < 5; i++ {
+		snap, err = windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+		if err == nil || !errors.Is(err, windows.ERROR_BAD_LENGTH) {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("procutil: CreateToolhelp32Snapshot: %w", err)
+	}
+	defer func() { _ = windows.CloseHandle(snap) }()
+
+	var te windows.ThreadEntry32
+	te.Size = uint32(unsafe.Sizeof(te))
+	if err := windows.Thread32First(snap, &te); err != nil {
+		return fmt.Errorf("procutil: Thread32First: %w", err)
+	}
+
+	resumed := 0
+	for {
+		if te.OwnerProcessID == pid {
+			hThread, openErr := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, te.ThreadID)
+			if openErr != nil {
+				return fmt.Errorf("procutil: OpenThread(%d): %w", te.ThreadID, openErr)
+			}
+			prevCount, resumeErr := windows.ResumeThread(hThread)
+			_ = windows.CloseHandle(hThread)
+			if resumeErr != nil || prevCount == ^uint32(0) {
+				return fmt.Errorf("procutil: ResumeThread(%d): %w", te.ThreadID, resumeErr)
+			}
+			resumed++
+		}
+		te.Size = uint32(unsafe.Sizeof(te))
+		if err := windows.Thread32Next(snap, &te); err != nil {
+			if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+				break
+			}
+			return fmt.Errorf("procutil: Thread32Next: %w", err)
+		}
+	}
+	if resumed == 0 {
+		return fmt.Errorf("procutil: no suspended thread found for pid %d", pid)
+	}
+	return nil
 }
 
 // CanBreakawayFromCurrentJob reports whether the current process belongs to a

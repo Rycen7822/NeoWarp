@@ -93,6 +93,7 @@ const (
 	ApprovalPending     ApprovalStatus = "pending"
 	ApprovalApproved    ApprovalStatus = "approved"
 	ApprovalDenied      ApprovalStatus = "denied"
+	ApprovalHandled     ApprovalStatus = "handled"
 	ApprovalRevoked     ApprovalStatus = "revoked"
 	ApprovalInvalidated ApprovalStatus = "invalidated"
 )
@@ -109,6 +110,8 @@ type PendingApproval struct {
 	RequestID           string               `json:"request_id"`
 	RunID               string               `json:"run_id"`
 	StepID              string               `json:"step_id"`
+	BotID               string               `json:"bot_id,omitempty"`
+	Initiator           InitiatorKind        `json:"initiator,omitempty"`
 	Action              ActionKind           `json:"action"`
 	RequiredLevel       Level                `json:"required_level"`
 	WorktreeRoot        string               `json:"worktree_root"`
@@ -126,6 +129,7 @@ type PendingApproval struct {
 	CreatedAt           time.Time            `json:"created_at"`
 	DecidedAt           time.Time            `json:"decided_at,omitempty"`
 	DecidedBy           string               `json:"decided_by,omitempty"`
+	DecisionScope       ApprovalScope        `json:"decision_scope,omitempty"`
 	DecisionNote        string               `json:"decision_note,omitempty"`
 	GrantID             string               `json:"grant_id,omitempty"`
 }
@@ -133,6 +137,8 @@ type PendingApproval struct {
 // ApproveOptions configures how a human approves a PendingApproval.
 type ApproveOptions struct {
 	ApprovedBy       string
+	Scope            ApprovalScope
+	BotID            string
 	TTL              time.Duration
 	MaxCostUSDBudget float64
 	SingleUse        bool
@@ -157,6 +163,8 @@ type AuditRecord struct {
 	RequestID           string               `json:"request_id,omitempty"`
 	RunID               string               `json:"run_id,omitempty"`
 	GrantID             string               `json:"grant_id,omitempty"`
+	Initiator           InitiatorKind        `json:"initiator,omitempty"`
+	Scope               ApprovalScope        `json:"scope,omitempty"`
 	Action              ActionKind           `json:"action,omitempty"`
 	Level               Level                `json:"level,omitempty"`
 	Outcome             DecisionOutcome      `json:"outcome,omitempty"`
@@ -186,7 +194,9 @@ var _ Evaluator = (*Engine)(nil)
 // NewEngine validates cfg and initializes a stateful L0-L3 Engine.
 func NewEngine(cfg EngineConfig) (*Engine, error) {
 	if cfg.Policy.AutoAllowCeiling == "" && cfg.Policy.GitGuard.DefaultBranch == "" {
+		denyUnattendedL3 := cfg.Policy.DenyUnattendedL3
 		cfg.Policy = DefaultPolicyConfig()
+		cfg.Policy.DenyUnattendedL3 = denyUnattendedL3
 	}
 	if err := cfg.Policy.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidEngineConfig, err)
@@ -254,20 +264,25 @@ func (e *Engine) EvaluateWithPreview(
 	}
 	if baseDec.Outcome == DecisionDeny {
 		if slices.Contains(baseDec.InvalidationReasons, InvalidatePathEscapesWorktree) {
-			e.invalidateRunGrantsLocked(req.RunID, req.RequestID, []InvalidationReason{InvalidatePathEscapesWorktree}, ts)
+			e.invalidateRunGrantsLocked(req.RunID, req.BotID, req.RequestID, []InvalidationReason{InvalidatePathEscapesWorktree}, ts)
 		}
 		e.recordEvalDecisionLocked(req, "", preview, baseDec, ts)
 		return baseDec, nil
 	}
 
 	reqLevel := baseDec.RequiredLevel
+	initiator := req.Initiator.Effective()
 
 	if grant != nil {
 		if vErr := grant.Validate(); vErr != nil {
+			code := "invalid_grant"
+			if initiator.IsUnattended() && reqLevel == LevelL3 {
+				code = "unattended_l3_blocked"
+			}
 			dec := PolicyDecision{
 				Outcome:       DecisionRequireApproval,
 				RequiredLevel: reqLevel,
-				ReasonCode:    "invalid_grant",
+				ReasonCode:    code,
 				Reason:        vErr.Error(),
 				DecidedAt:     ts,
 			}
@@ -312,7 +327,14 @@ func (e *Engine) EvaluateWithPreview(
 	grantIDs := e.sortedGrantIDsLocked()
 	for _, gid := range grantIDs {
 		g := e.grants[gid]
-		if g.Revoked || g.RunID != req.RunID {
+		if g.Revoked {
+			continue
+		}
+		if g.Scope == ApprovalScopeAllowBot && g.BotID != "" {
+			if g.BotID != req.BotID {
+				continue
+			}
+		} else if g.RunID != req.RunID {
 			continue
 		}
 		valid, reasons := CheckGrantReuse(*g, req, ts)
@@ -333,11 +355,17 @@ func (e *Engine) EvaluateWithPreview(
 	}
 
 	if len(triggeredReasons) > 0 {
+		code := "grant_invalidated"
+		reason := "cached approval grant invalidated; human re-approval required"
+		if initiator.IsUnattended() && reqLevel == LevelL3 {
+			code = "unattended_l3_blocked"
+			reason = "unattended L3 action requires explicit single-use human approval for this request"
+		}
 		dec := PolicyDecision{
 			Outcome:             DecisionRequireApproval,
 			RequiredLevel:       reqLevel,
-			ReasonCode:          "grant_invalidated",
-			Reason:              "cached approval grant invalidated; human re-approval required",
+			ReasonCode:          code,
+			Reason:              reason,
 			InvalidationReasons: triggeredReasons,
 			DecidedAt:           ts,
 		}
@@ -415,8 +443,13 @@ func (e *Engine) EvaluateWithPreview(
 	reason := "action requires explicit human approval"
 	reasonCode := "approval_required"
 	if reqLevel == LevelL3 {
-		reason = "L3 high-risk action requires mandatory single-use human approval"
-		reasonCode = "l3_mandatory_human_approval"
+		if initiator.IsUnattended() {
+			reason = "unattended L3 action requires explicit single-use human approval for this request"
+			reasonCode = "unattended_l3_blocked"
+		} else {
+			reason = "L3 high-risk action requires mandatory single-use human approval"
+			reasonCode = "l3_mandatory_human_approval"
+		}
 	}
 	dec := PolicyDecision{
 		Outcome:       DecisionRequireApproval,
@@ -441,6 +474,7 @@ func (e *Engine) recordEvalDecisionLocked(
 		RequestID:           req.RequestID,
 		RunID:               req.RunID,
 		GrantID:             grantID,
+		Initiator:           req.Initiator.Effective(),
 		Action:              req.Action,
 		Level:               dec.RequiredLevel,
 		Outcome:             dec.Outcome,
@@ -493,12 +527,40 @@ func (e *Engine) Approve(requestID string, opts ApproveOptions) (ApprovalGrant, 
 	}
 
 	singleUse := opts.SingleUse
+	scope := opts.Scope
+	if scope != "" && !scope.GrantsAllow() {
+		return ApprovalGrant{}, ErrInvalidGrant
+	}
+	if scope == ApprovalScopeAllowOnce {
+		singleUse = true
+	}
 	allowed := append([]ActionKind(nil), opts.AllowedActions...)
 	if req.RequiredLevel == LevelL3 {
+		if scope == ApprovalScopeAllowBot || scope == ApprovalScopeAllowSession {
+			return ApprovalGrant{}, ErrInvalidGrant
+		}
 		singleUse = true
+		if scope == "" {
+			scope = ApprovalScopeAllowOnce
+		}
 		if len(allowed) == 0 {
 			allowed = []ActionKind{req.Action}
 		}
+	}
+	if scope == "" {
+		if singleUse {
+			scope = ApprovalScopeAllowOnce
+		} else {
+			scope = ApprovalScopeAllowSession
+		}
+	}
+	boundReqID := ""
+	if scope == ApprovalScopeAllowOnce {
+		boundReqID = req.RequestID
+	}
+	botID := strings.TrimSpace(opts.BotID)
+	if botID == "" {
+		botID = req.BotID
 	}
 
 	budget := opts.MaxCostUSDBudget
@@ -509,6 +571,9 @@ func (e *Engine) Approve(requestID string, opts ApproveOptions) (ApprovalGrant, 
 	grant := ApprovalGrant{
 		GrantID:          grantID,
 		RunID:            req.RunID,
+		RequestID:        boundReqID,
+		BotID:            botID,
+		Scope:            scope,
 		ApprovedBy:       actor,
 		GrantedLevel:     req.RequiredLevel,
 		WorktreeRoot:     req.WorktreeRoot,
@@ -529,6 +594,7 @@ func (e *Engine) Approve(requestID string, opts ApproveOptions) (ApprovalGrant, 
 	req.Status = ApprovalApproved
 	req.DecidedAt = ts
 	req.DecidedBy = actor
+	req.DecisionScope = scope
 	req.DecisionNote = strings.TrimSpace(opts.Note)
 	req.GrantID = grant.GrantID
 
@@ -538,6 +604,8 @@ func (e *Engine) Approve(requestID string, opts ApproveOptions) (ApprovalGrant, 
 		RequestID:  req.RequestID,
 		RunID:      req.RunID,
 		GrantID:    grant.GrantID,
+		Initiator:  req.Initiator.Effective(),
+		Scope:      scope,
 		Action:     req.Action,
 		Level:      req.RequiredLevel,
 		Outcome:    DecisionAllow,
@@ -569,6 +637,7 @@ func (e *Engine) Deny(requestID, deniedBy, reason string) error {
 	req.Status = ApprovalDenied
 	req.DecidedAt = ts
 	req.DecidedBy = actor
+	req.DecisionScope = ApprovalScopeDeny
 	req.DecisionNote = strings.TrimSpace(reason)
 
 	e.appendAuditLocked(AuditRecord{
@@ -576,11 +645,55 @@ func (e *Engine) Deny(requestID, deniedBy, reason string) error {
 		Kind:       "deny",
 		RequestID:  req.RequestID,
 		RunID:      req.RunID,
+		Initiator:  req.Initiator.Effective(),
+		Scope:      ApprovalScopeDeny,
 		Action:     req.Action,
 		Level:      req.RequiredLevel,
 		Outcome:    DecisionDeny,
 		Actor:      actor,
 		ReasonCode: "human_denied",
+		Reason:     req.DecisionNote,
+	})
+	return nil
+}
+
+// MarkHandled resolves a pending approval request as handled out of band
+// without minting an allow grant.
+func (e *Engine) MarkHandled(requestID, handledBy, note string) error {
+	actor := strings.TrimSpace(handledBy)
+	if actor == "" {
+		return ErrEmptyActor
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	req, ok := e.pending[requestID]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrApprovalNotFound, requestID)
+	}
+	if req.Status != ApprovalPending {
+		return fmt.Errorf("%w: %s (%s)", ErrApprovalAlreadyDone, requestID, req.Status)
+	}
+
+	ts := e.now()
+	req.Status = ApprovalHandled
+	req.DecidedAt = ts
+	req.DecidedBy = actor
+	req.DecisionScope = ApprovalScopeHandled
+	req.DecisionNote = strings.TrimSpace(note)
+
+	e.appendAuditLocked(AuditRecord{
+		Timestamp:  ts,
+		Kind:       "handled",
+		RequestID:  req.RequestID,
+		RunID:      req.RunID,
+		Initiator:  req.Initiator.Effective(),
+		Scope:      ApprovalScopeHandled,
+		Action:     req.Action,
+		Level:      req.RequiredLevel,
+		Outcome:    DecisionDeny,
+		Actor:      actor,
+		ReasonCode: "human_handled",
 		Reason:     req.DecisionNote,
 	})
 	return nil
@@ -739,11 +852,15 @@ func (e *Engine) exceedsProjectBudget(req ActionRequest) bool {
 }
 
 func (e *Engine) invalidateRunGrantsLocked(
-	runID, requestID string, reasons []InvalidationReason, ts time.Time,
+	runID, botID, requestID string, reasons []InvalidationReason, ts time.Time,
 ) {
 	for _, gid := range e.sortedGrantIDsLocked() {
 		g := e.grants[gid]
-		if g.Revoked || g.RunID != runID {
+		if g.Revoked {
+			continue
+		}
+		matchesBot := botID != "" && g.Scope == ApprovalScopeAllowBot && g.BotID == botID
+		if g.RunID != runID && !matchesBot {
 			continue
 		}
 		e.invalidateSingleGrantLocked(gid, runID, requestID, reasons, ts)
@@ -808,6 +925,8 @@ func (e *Engine) enqueuePendingLocked(
 		RequestID:           req.RequestID,
 		RunID:               req.RunID,
 		StepID:              req.StepID,
+		BotID:               req.BotID,
+		Initiator:           req.Initiator.Effective(),
 		Action:              req.Action,
 		RequiredLevel:       dec.RequiredLevel,
 		WorktreeRoot:        req.WorktreeRoot,

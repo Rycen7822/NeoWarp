@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,14 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
+
+// Subscription routing sentinel errors.
+var (
+	ErrNoConnInContext = errors.New("ipc: no connection in context")
+	ErrEmptyTopic      = errors.New("ipc: empty subscription topic")
+)
+
+type connContextKey struct{}
 
 // HandlerFunc handles one JSON-RPC 2.0 request and returns a JSON-marshalable
 // result or an error (including *rpcv1.Error for explicit error codes).
@@ -65,6 +74,7 @@ type Server struct {
 	attached atomic.Int64
 	connsMu  sync.Mutex
 	conns    map[*serverConn]struct{}
+	topics   map[string]map[*serverConn]struct{}
 	wg       sync.WaitGroup
 }
 
@@ -73,6 +83,7 @@ type serverConn struct {
 	writeMu  sync.Mutex
 	inMu     sync.Mutex
 	inflight map[string]context.CancelFunc
+	topics   map[string]struct{}
 }
 
 // NewServer constructs a bounded JSON-RPC 2.0 Server with built-in handshake,
@@ -84,6 +95,7 @@ func NewServer(cfg ServerConfig) *Server {
 		handlers: make(map[string]HandlerFunc),
 		sem:      make(chan struct{}, c.MaxConcurrentCalls),
 		conns:    make(map[*serverConn]struct{}),
+		topics:   make(map[string]map[*serverConn]struct{}),
 	}
 	s.Register(rpcv1.MethodHello, s.handleHello)
 	s.Register(rpcv1.MethodPing, s.handlePing)
@@ -139,13 +151,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 // ServeConn serves one JSON-RPC 2.0 stream until EOF, error, or ctx cancel.
 func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
-	connCtx, connCancel := context.WithCancel(ctx)
-	defer connCancel()
-
 	sc := &serverConn{
 		rw:       rw,
 		inflight: make(map[string]context.CancelFunc),
+		topics:   make(map[string]struct{}),
 	}
+	connCtx, connCancel := context.WithCancel(context.WithValue(ctx, connContextKey{}, sc))
+	defer connCancel()
+
 	s.addConn(sc)
 	defer func() {
 		s.removeConn(sc)
@@ -252,6 +265,102 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 	}
 }
 
+// SubscribeConn subscribes the connection bound to ctx to topic notifications.
+// Subscriptions are automatically cleaned up when the connection closes.
+func (s *Server) SubscribeConn(ctx context.Context, topic string) error {
+	sc, ok := connFromContext(ctx)
+	if !ok {
+		return ErrNoConnInContext
+	}
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return ErrEmptyTopic
+	}
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	if _, active := s.conns[sc]; !active {
+		return ErrClientClosed
+	}
+	subs := s.topics[topic]
+	if subs == nil {
+		subs = make(map[*serverConn]struct{})
+		s.topics[topic] = subs
+	}
+	subs[sc] = struct{}{}
+	sc.topics[topic] = struct{}{}
+	return nil
+}
+
+// UnsubscribeConn removes the connection bound to ctx from topic notifications.
+func (s *Server) UnsubscribeConn(ctx context.Context, topic string) error {
+	sc, ok := connFromContext(ctx)
+	if !ok {
+		return ErrNoConnInContext
+	}
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return ErrEmptyTopic
+	}
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	delete(sc.topics, topic)
+	if subs, exists := s.topics[topic]; exists {
+		delete(subs, sc)
+		if len(subs) == 0 {
+			delete(s.topics, topic)
+		}
+	}
+	return nil
+}
+
+// NotifyTopic sends a JSON-RPC 2.0 notification only to connections subscribed
+// to topic.
+func (s *Server) NotifyTopic(topic, method string, params any) error {
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return ErrEmptyTopic
+	}
+	s.connsMu.Lock()
+	subs := s.topics[topic]
+	if len(subs) == 0 {
+		s.connsMu.Unlock()
+		return nil
+	}
+	targets := make([]*serverConn, 0, len(subs))
+	for c := range subs {
+		targets = append(targets, c)
+	}
+	s.connsMu.Unlock()
+
+	note, err := rpcv1.NewNotification(method, params)
+	if err != nil {
+		return err
+	}
+	for _, c := range targets {
+		_ = s.writeMessage(c, note)
+	}
+	return nil
+}
+
+// TopicSubscribers returns the number of active connections subscribed to topic.
+func (s *Server) TopicSubscribers(topic string) int {
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return 0
+	}
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	return len(s.topics[topic])
+}
+
+func connFromContext(ctx context.Context) (*serverConn, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	sc, ok := ctx.Value(connContextKey{}).(*serverConn)
+	return sc, ok && sc != nil
+}
+
 // BroadcastNotification sends a JSON-RPC 2.0 notification to every attached
 // client connection.
 func (s *Server) BroadcastNotification(method string, params any) error {
@@ -299,6 +408,15 @@ func (s *Server) addConn(sc *serverConn) {
 func (s *Server) removeConn(sc *serverConn) {
 	s.connsMu.Lock()
 	delete(s.conns, sc)
+	for topic := range sc.topics {
+		if subs, ok := s.topics[topic]; ok {
+			delete(subs, sc)
+			if len(subs) == 0 {
+				delete(s.topics, topic)
+			}
+		}
+	}
+	sc.topics = nil
 	s.connsMu.Unlock()
 	n := int(s.attached.Add(-1))
 	if s.cfg.OnClientChange != nil {

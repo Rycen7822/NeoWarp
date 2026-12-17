@@ -501,3 +501,259 @@ func TestEngineExplicitGrantReplayPreventionAndHumanBudgetOverride(t *testing.T)
 		t.Fatalf("exceeding $10 override must invalidate grant, got dec=%+v err=%v", decB3, err)
 	}
 }
+
+func TestInitiatorGuardsAndFiveTierApprovalScopes(t *testing.T) {
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	wt := `D:\dev\NeoWarp\.work\wt-bot`
+	ctx := context.Background()
+
+	if InitiatorKind("").Effective() != InitiatorPerson || InitiatorKind("").IsUnattended() {
+		t.Fatal("empty InitiatorKind must default to person and not unattended")
+	}
+	for _, kind := range []InitiatorKind{
+		InitiatorSchedule, InitiatorEvent, InitiatorHandoff, InitiatorLookAround, InitiatorMemoryTidy,
+	} {
+		if !kind.Valid() || !kind.IsUnattended() {
+			t.Fatalf("initiator %q must be valid and unattended", kind)
+		}
+	}
+	if InitiatorKind("bogus").Valid() {
+		t.Fatal("unknown initiator must not be valid")
+	}
+
+	for _, scope := range []ApprovalScope{
+		ApprovalScopeAllowOnce, ApprovalScopeAllowSession, ApprovalScopeAllowBot,
+		ApprovalScopeDeny, ApprovalScopeHandled,
+	} {
+		if !scope.Valid() {
+			t.Fatalf("scope %q must be valid", scope)
+		}
+	}
+
+	baseGrant := ApprovalGrant{
+		GrantID:      "g-scope",
+		RunID:        "run-1",
+		ApprovedBy:   "alice",
+		GrantedLevel: LevelL3,
+		WorktreeRoot: wt,
+		PlanDigest:   "p1",
+		PlanMaxLevel: LevelL3,
+		IssuedAt:     now.Add(-time.Minute),
+		ExpiresAt:    now.Add(10 * time.Minute),
+		SingleUse:    true,
+	}
+	for _, badScope := range []ApprovalScope{
+		ApprovalScopeAllowBot, ApprovalScopeAllowSession, ApprovalScopeDeny, ApprovalScopeHandled, ApprovalScope("unknown"),
+	} {
+		g := baseGrant
+		g.Scope = badScope
+		if !errors.Is(g.Validate(), ErrInvalidGrant) {
+			t.Fatalf("L3 grant with scope %q must fail Validate(), got %v", badScope, g.Validate())
+		}
+	}
+	onceNonSingle := baseGrant
+	onceNonSingle.GrantedLevel = LevelL2
+	onceNonSingle.Scope = ApprovalScopeAllowOnce
+	onceNonSingle.SingleUse = false
+	if !errors.Is(onceNonSingle.Validate(), ErrInvalidGrant) {
+		t.Fatalf("allow_once grant with SingleUse=false must fail Validate()")
+	}
+	botMissingID := baseGrant
+	botMissingID.GrantedLevel = LevelL2
+	botMissingID.SingleUse = false
+	botMissingID.Scope = ApprovalScopeAllowBot
+	botMissingID.BotID = ""
+	if !errors.Is(botMissingID.Validate(), ErrInvalidGrant) {
+		t.Fatalf("allow_bot grant with empty BotID must fail Validate(), got %v", botMissingID.Validate())
+	}
+
+	cfg := DefaultEngineConfig()
+	cfg.Now = func() time.Time { return now }
+	cfg.Project = ProjectPolicy{
+		L2Mode:           ProjectL2AllowListed,
+		AllowedL2Actions: []ActionKind{ActionCreateDraftPR},
+	}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	tidyDec, err := eng.Evaluate(ctx, ActionRequest{
+		RequestID:    "req-tidy-l0",
+		RunID:        "run-tidy",
+		Initiator:    InitiatorMemoryTidy,
+		Action:       ActionReadFile,
+		WorktreeRoot: wt,
+		RequestedAt:  now,
+	}, nil)
+	if err != nil || tidyDec.Outcome != DecisionDeny || tidyDec.ReasonCode != "memory_tidy_tool_free" {
+		t.Fatalf("MemoryTidy must deny even L0 with memory_tidy_tool_free, got dec=%+v err=%v", tidyDec, err)
+	}
+
+	lookL0, err := eng.Evaluate(ctx, ActionRequest{
+		RequestID:    "req-look-l0",
+		RunID:        "run-look",
+		Initiator:    InitiatorLookAround,
+		Action:       ActionReadFile,
+		WorktreeRoot: wt,
+		RequestedAt:  now,
+	}, nil)
+	if err != nil || lookL0.Outcome != DecisionAllow {
+		t.Fatalf("LookAround L0 must allow, got dec=%+v err=%v", lookL0, err)
+	}
+	for _, act := range []ActionKind{ActionEditWorktreeFile, ActionCreateDraftPR, ActionMergePR} {
+		dec, evalErr := eng.Evaluate(ctx, ActionRequest{
+			RequestID:    "req-look-" + string(act),
+			RunID:        "run-look",
+			Initiator:    InitiatorLookAround,
+			Action:       act,
+			WorktreeRoot: wt,
+			RequestedAt:  now,
+		}, nil)
+		if evalErr != nil || dec.Outcome != DecisionDeny || dec.ReasonCode != "look_around_read_only" {
+			t.Fatalf("LookAround %q must deny with look_around_read_only, got dec=%+v err=%v", act, dec, evalErr)
+		}
+	}
+
+	unscopedL3 := baseGrant
+	unscopedL3.GrantID = "ext-unscoped-l3"
+	unscopedL3.RunID = "run-unattended"
+	unscopedL3.Scope = ApprovalScopeAllowOnce
+	unscopedL3.AllowedActions = []ActionKind{ActionMergePR}
+
+	for _, kind := range []InitiatorKind{InitiatorSchedule, InitiatorEvent, InitiatorHandoff} {
+		reqID := "req-l3-" + string(kind)
+		req := ActionRequest{
+			RequestID:    reqID,
+			RunID:        "run-unattended",
+			Initiator:    kind,
+			Action:       ActionMergePR,
+			WorktreeRoot: wt,
+			PlanDigest:   "p1",
+			PlanMaxLevel: LevelL3,
+			RequestedAt:  now,
+		}
+		dec, evalErr := eng.Evaluate(ctx, req, &unscopedL3)
+		if evalErr != nil || dec.Outcome != DecisionRequireApproval || dec.ReasonCode != "unattended_l3_blocked" {
+			t.Fatalf("unattended %q L3 must ignore unscoped grant, got dec=%+v err=%v", kind, dec, evalErr)
+		}
+		pending, ok := eng.GetApproval(reqID)
+		if !ok || pending.Initiator != kind {
+			t.Fatalf("expected pending approval with initiator %q, got %+v ok=%v", kind, pending, ok)
+		}
+		if _, appErr := eng.Approve(reqID, ApproveOptions{
+			ApprovedBy: "alice",
+			Scope:      ApprovalScopeAllowBot,
+		}); !errors.Is(appErr, ErrInvalidGrant) {
+			t.Fatalf("Approve L3 with allow_bot must fail with ErrInvalidGrant, got %v", appErr)
+		}
+		grant, appErr := eng.Approve(reqID, ApproveOptions{
+			ApprovedBy: "alice",
+			Scope:      ApprovalScopeAllowOnce,
+		})
+		if appErr != nil || !grant.SingleUse || grant.RequestID != reqID {
+			t.Fatalf("Approve unattended L3 exact request failed: grant=%+v err=%v", grant, appErr)
+		}
+		otherReq := req
+		otherReq.RequestID = reqID + "-other"
+		if otherDec, oErr := eng.Evaluate(ctx, otherReq, nil); oErr != nil ||
+			otherDec.Outcome != DecisionRequireApproval || otherDec.ReasonCode != "unattended_l3_blocked" {
+			t.Fatalf("unattended L3 grant must not authorize another request, got dec=%+v err=%v", otherDec, oErr)
+		}
+		allowDec, aErr := eng.Evaluate(ctx, req, nil)
+		if aErr != nil || allowDec.Outcome != DecisionAllow || allowDec.MatchedGrantID != grant.GrantID {
+			t.Fatalf("exact single-use human approval for %q must allow once, got dec=%+v err=%v", kind, allowDec, aErr)
+		}
+		replayDec, rErr := eng.Evaluate(ctx, req, nil)
+		if rErr != nil || replayDec.Outcome != DecisionRequireApproval || replayDec.ReasonCode != "unattended_l3_blocked" {
+			t.Fatalf("replaying consumed unattended L3 grant must block, got dec=%+v err=%v", replayDec, rErr)
+		}
+	}
+
+	denyCfg := DefaultEngineConfig()
+	denyCfg.Now = func() time.Time { return now }
+	denyCfg.Policy.DenyUnattendedL3 = true
+	denyEng, err := NewEngine(denyCfg)
+	if err != nil {
+		t.Fatalf("NewEngine DenyUnattendedL3: %v", err)
+	}
+	exactL3Grant := unscopedL3
+	exactL3Grant.RequestID = "req-hard-deny-l3"
+	hardDec, err := denyEng.Evaluate(ctx, ActionRequest{
+		RequestID:    "req-hard-deny-l3",
+		RunID:        "run-unattended",
+		Initiator:    InitiatorSchedule,
+		Action:       ActionMergePR,
+		WorktreeRoot: wt,
+		PlanDigest:   "p1",
+		PlanMaxLevel: LevelL3,
+		RequestedAt:  now,
+	}, &exactL3Grant)
+	if err != nil || hardDec.Outcome != DecisionDeny || hardDec.ReasonCode != "unattended_l3_blocked" {
+		t.Fatalf("DenyUnattendedL3 must hard-deny even with grant, got dec=%+v err=%v", hardDec, err)
+	}
+
+	botReq1 := ActionRequest{
+		RequestID:    "req-bot-l2-1",
+		RunID:        "run-bot-1",
+		BotID:        "bot-ops",
+		Initiator:    InitiatorSchedule,
+		Action:       ActionGitPushAutomationBranch,
+		WorktreeRoot: wt,
+		PlanDigest:   "p1",
+		PlanMaxLevel: LevelL2,
+		RequestedAt:  now,
+	}
+	if dec, eErr := eng.Evaluate(ctx, botReq1, nil); eErr != nil || dec.Outcome != DecisionRequireApproval {
+		t.Fatalf("initial L2 push should require approval, got dec=%+v err=%v", dec, eErr)
+	}
+	noBotReq := botReq1
+	noBotReq.RequestID = "req-nobot-l2"
+	noBotReq.BotID = ""
+	if dec, eErr := eng.Evaluate(ctx, noBotReq, nil); eErr != nil || dec.Outcome != DecisionRequireApproval {
+		t.Fatalf("initial L2 push without botID should require approval, got dec=%+v err=%v", dec, eErr)
+	}
+	if _, appErr := eng.Approve("req-nobot-l2", ApproveOptions{
+		ApprovedBy: "alice",
+		Scope:      ApprovalScopeAllowBot,
+	}); !errors.Is(appErr, ErrInvalidGrant) {
+		t.Fatalf("Approve allow_bot without BotID must fail with ErrInvalidGrant, got %v", appErr)
+	}
+	botGrant, err := eng.Approve("req-bot-l2-1", ApproveOptions{
+		ApprovedBy: "alice",
+		Scope:      ApprovalScopeAllowBot,
+	})
+	if err != nil || botGrant.Scope != ApprovalScopeAllowBot || botGrant.BotID != "bot-ops" {
+		t.Fatalf("Approve allow_bot failed: grant=%+v err=%v", botGrant, err)
+	}
+	botReq2 := botReq1
+	botReq2.RequestID = "req-bot-l2-2"
+	botReq2.RunID = "run-bot-2"
+	if dec, eErr := eng.Evaluate(ctx, botReq2, nil); eErr != nil || dec.Outcome != DecisionAllow || dec.MatchedGrantID != botGrant.GrantID {
+		t.Fatalf("allow_bot grant must apply across runs for same bot, got dec=%+v err=%v", dec, eErr)
+	}
+	otherBotReq := botReq2
+	otherBotReq.RequestID = "req-bot-other"
+	otherBotReq.BotID = "bot-other"
+	if dec, eErr := eng.Evaluate(ctx, otherBotReq, nil); eErr != nil || dec.Outcome != DecisionRequireApproval {
+		t.Fatalf("allow_bot grant must not apply to another bot, got dec=%+v err=%v", dec, eErr)
+	}
+	if err := eng.MarkHandled("req-bot-other", "alice", "merged manually"); err != nil {
+		t.Fatalf("MarkHandled: %v", err)
+	}
+	handledRec, ok := eng.GetApproval("req-bot-other")
+	if !ok || handledRec.Status != ApprovalHandled || handledRec.DecisionScope != ApprovalScopeHandled {
+		t.Fatalf("unexpected handled approval state: %+v ok=%v", handledRec, ok)
+	}
+
+	foundInitiatorAudit := false
+	for _, rec := range eng.AuditLog() {
+		if rec.RequestID == "req-tidy-l0" && rec.Initiator == InitiatorMemoryTidy {
+			foundInitiatorAudit = true
+			break
+		}
+	}
+	if !foundInitiatorAudit {
+		t.Fatal("expected AuditLog to carry Initiator on evaluated records")
+	}
+}

@@ -144,6 +144,73 @@ const (
 	DecisionDeny            DecisionOutcome = "deny"
 )
 
+// InitiatorKind identifies what initiated a governed policy action.
+// An empty InitiatorKind defaults to InitiatorPerson for backwards compatibility.
+type InitiatorKind string
+
+const (
+	InitiatorPerson     InitiatorKind = "person"
+	InitiatorSchedule   InitiatorKind = "schedule"
+	InitiatorEvent      InitiatorKind = "event"
+	InitiatorHandoff    InitiatorKind = "handoff"
+	InitiatorLookAround InitiatorKind = "look_around"
+	InitiatorMemoryTidy InitiatorKind = "memory_tidy"
+)
+
+// Effective resolves an empty InitiatorKind to InitiatorPerson.
+func (k InitiatorKind) Effective() InitiatorKind {
+	if k == "" {
+		return InitiatorPerson
+	}
+	return k
+}
+
+// Valid reports whether k is one of the 6 supported concrete initiator kinds.
+func (k InitiatorKind) Valid() bool {
+	switch k {
+	case InitiatorPerson, InitiatorSchedule, InitiatorEvent,
+		InitiatorHandoff, InitiatorLookAround, InitiatorMemoryTidy:
+		return true
+	}
+	return false
+}
+
+// IsUnattended reports whether k represents a non-person automated initiator.
+func (k InitiatorKind) IsUnattended() bool {
+	return k.Effective() != InitiatorPerson
+}
+
+// ApprovalScope classifies the 5-tier resolution scope for approval decisions.
+type ApprovalScope string
+
+const (
+	ApprovalScopeAllowOnce    ApprovalScope = "allow_once"
+	ApprovalScopeAllowSession ApprovalScope = "allow_session"
+	ApprovalScopeAllowBot     ApprovalScope = "allow_bot"
+	ApprovalScopeDeny         ApprovalScope = "deny"
+	ApprovalScopeHandled      ApprovalScope = "handled"
+)
+
+// Valid reports whether s is one of the 5 supported approval scopes.
+func (s ApprovalScope) Valid() bool {
+	switch s {
+	case ApprovalScopeAllowOnce, ApprovalScopeAllowSession,
+		ApprovalScopeAllowBot, ApprovalScopeDeny, ApprovalScopeHandled:
+		return true
+	}
+	return false
+}
+
+// GrantsAllow reports whether s issues an allow grant rather than denying or
+// marking the approval handled out of band.
+func (s ApprovalScope) GrantsAllow() bool {
+	switch s {
+	case ApprovalScopeAllowOnce, ApprovalScopeAllowSession, ApprovalScopeAllowBot:
+		return true
+	}
+	return false
+}
+
 // InvalidationReason explains why an existing ApprovalGrant cannot be reused.
 type InvalidationReason string
 
@@ -166,23 +233,27 @@ const (
 // ApprovalGrant records an explicit human approval bound to a run, worktree,
 // plan risk ceiling, and cost threshold.
 type ApprovalGrant struct {
-	GrantID          string       `json:"grant_id"`
-	RunID            string       `json:"run_id"`
-	ApprovedBy       string       `json:"approved_by"`
-	GrantedLevel     Level        `json:"granted_level"`
-	WorktreeRoot     string       `json:"worktree_root"`
-	AllowedActions   []ActionKind `json:"allowed_actions,omitempty"`
-	PlanDigest       string       `json:"plan_digest"`
-	PlanMaxLevel     Level        `json:"plan_max_level"`
-	MaxCostUSDBudget float64      `json:"max_cost_usd_budget,omitempty"`
-	IssuedAt         time.Time    `json:"issued_at"`
-	ExpiresAt        time.Time    `json:"expires_at"`
-	SingleUse        bool         `json:"single_use"`
-	UsedCount        int          `json:"used_count"`
-	Revoked          bool         `json:"revoked,omitempty"`
+	GrantID          string        `json:"grant_id"`
+	RunID            string        `json:"run_id"`
+	RequestID        string        `json:"request_id,omitempty"`
+	BotID            string        `json:"bot_id,omitempty"`
+	Scope            ApprovalScope `json:"scope,omitempty"`
+	ApprovedBy       string        `json:"approved_by"`
+	GrantedLevel     Level         `json:"granted_level"`
+	WorktreeRoot     string        `json:"worktree_root"`
+	AllowedActions   []ActionKind  `json:"allowed_actions,omitempty"`
+	PlanDigest       string        `json:"plan_digest"`
+	PlanMaxLevel     Level         `json:"plan_max_level"`
+	MaxCostUSDBudget float64       `json:"max_cost_usd_budget,omitempty"`
+	IssuedAt         time.Time     `json:"issued_at"`
+	ExpiresAt        time.Time     `json:"expires_at"`
+	SingleUse        bool          `json:"single_use"`
+	UsedCount        int           `json:"used_count"`
+	Revoked          bool          `json:"revoked,omitempty"`
 }
 
-// Validate checks ApprovalGrant invariants. L3 grants must always be single-use.
+// Validate checks ApprovalGrant invariants. L3 grants must always be single-use
+// and can never carry allow_bot or allow_session scope.
 func (g ApprovalGrant) Validate() error {
 	if strings.TrimSpace(g.GrantID) == "" || strings.TrimSpace(g.RunID) == "" ||
 		strings.TrimSpace(g.ApprovedBy) == "" || !g.GrantedLevel.Valid() ||
@@ -196,6 +267,21 @@ func (g ApprovalGrant) Validate() error {
 	if g.IssuedAt.IsZero() || !g.ExpiresAt.After(g.IssuedAt) || g.UsedCount < 0 ||
 		isInvalidCost(g.MaxCostUSDBudget) {
 		return ErrInvalidGrant
+	}
+	if g.Scope != "" {
+		if !g.Scope.GrantsAllow() {
+			return ErrInvalidGrant
+		}
+		if g.Scope == ApprovalScopeAllowOnce && !g.SingleUse {
+			return ErrInvalidGrant
+		}
+		if g.Scope == ApprovalScopeAllowBot && strings.TrimSpace(g.BotID) == "" {
+			return ErrInvalidGrant
+		}
+		if g.GrantedLevel == LevelL3 &&
+			(g.Scope == ApprovalScopeAllowBot || g.Scope == ApprovalScopeAllowSession) {
+			return ErrInvalidGrant
+		}
 	}
 	if g.GrantedLevel == LevelL3 && !g.SingleUse {
 		return ErrInvalidGrant
@@ -272,21 +358,23 @@ func (c GitWorktreeGuardConfig) Validate() error {
 
 // ActionRequest represents one governed action submitted to the policy evaluator.
 type ActionRequest struct {
-	RequestID             string     `json:"request_id"`
-	RunID                 string     `json:"run_id"`
-	StepID                string     `json:"step_id"`
-	Action                ActionKind `json:"action"`
-	WorktreeRoot          string     `json:"worktree_root"`
-	TargetPaths           []string   `json:"target_paths,omitempty"`
-	RealTargetPaths       []string   `json:"real_target_paths,omitempty"`
-	GitOp                 *GitOpSpec `json:"git_op,omitempty"`
-	PlanDigest            string     `json:"plan_digest"`
-	PlanMaxLevel          Level      `json:"plan_max_level"`
-	AddedHigherRiskStep   bool       `json:"added_higher_risk_step,omitempty"`
-	CurrentBudgetExceeded bool       `json:"current_budget_exceeded,omitempty"`
-	CumulativeCostUSD     float64    `json:"cumulative_cost_usd,omitempty"`
-	EstimatedCostUSD      float64    `json:"estimated_cost_usd,omitempty"`
-	RequestedAt           time.Time  `json:"requested_at"`
+	RequestID             string        `json:"request_id"`
+	RunID                 string        `json:"run_id"`
+	StepID                string        `json:"step_id"`
+	BotID                 string        `json:"bot_id,omitempty"`
+	Initiator             InitiatorKind `json:"initiator,omitempty"`
+	Action                ActionKind    `json:"action"`
+	WorktreeRoot          string        `json:"worktree_root"`
+	TargetPaths           []string      `json:"target_paths,omitempty"`
+	RealTargetPaths       []string      `json:"real_target_paths,omitempty"`
+	GitOp                 *GitOpSpec    `json:"git_op,omitempty"`
+	PlanDigest            string        `json:"plan_digest"`
+	PlanMaxLevel          Level         `json:"plan_max_level"`
+	AddedHigherRiskStep   bool          `json:"added_higher_risk_step,omitempty"`
+	CurrentBudgetExceeded bool          `json:"current_budget_exceeded,omitempty"`
+	CumulativeCostUSD     float64       `json:"cumulative_cost_usd,omitempty"`
+	EstimatedCostUSD      float64       `json:"estimated_cost_usd,omitempty"`
+	RequestedAt           time.Time     `json:"requested_at"`
 }
 
 // PolicyDecision is the auditable outcome of policy evaluation.
@@ -306,6 +394,9 @@ type PolicyConfig struct {
 	// when all guards pass and budget is not exceeded. Must be L0 or L1 (never L2/L3).
 	AutoAllowCeiling Level                  `json:"auto_allow_ceiling"`
 	GitGuard         GitWorktreeGuardConfig `json:"git_guard"`
+	// DenyUnattendedL3 hard-denies non-person L3 actions instead of queueing
+	// them for explicit single-use human approval.
+	DenyUnattendedL3 bool `json:"deny_unattended_l3,omitempty"`
 }
 
 // DefaultPolicyConfig returns the safe default policy configuration.
@@ -352,16 +443,29 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 	if !now.Before(grant.ExpiresAt) || now.Before(grant.IssuedAt) {
 		addReason(InvalidateGrantExpired)
 	}
-	if grant.RunID != req.RunID {
+	if grant.Scope == ApprovalScopeAllowBot && grant.BotID != "" {
+		if grant.BotID != req.BotID {
+			addReason(InvalidateGrantRunMismatch)
+		}
+	} else if grant.RunID != req.RunID {
 		addReason(InvalidateGrantRunMismatch)
 	}
 	if grant.SingleUse && grant.UsedCount > 0 {
 		addReason(InvalidateGrantSingleUseExhausted)
 	}
+	if grant.RequestID != "" && grant.RequestID != req.RequestID {
+		addReason(InvalidateGrantActionNotAllowed)
+	}
 
 	reqLevel, err := RequiredLevel(req.Action)
 	if err != nil {
 		addReason(InvalidatePlanEscalation)
+	}
+	if req.Initiator.Effective().IsUnattended() && reqLevel == LevelL3 {
+		if !grant.SingleUse || grant.RequestID == "" || grant.RequestID != req.RequestID ||
+			grant.Scope == ApprovalScopeAllowBot || grant.Scope == ApprovalScopeAllowSession {
+			addReason(InvalidateGrantActionNotAllowed)
+		}
 	}
 
 	if reqLevel.Exceeds(grant.GrantedLevel) ||
@@ -404,6 +508,17 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		now = req.RequestedAt
 	}
 
+	initiator := req.Initiator.Effective()
+	if !initiator.Valid() {
+		return PolicyDecision{
+			Outcome:       DecisionDeny,
+			RequiredLevel: LevelL3,
+			ReasonCode:    "unknown_initiator",
+			Reason:        "unknown policy action initiator",
+			DecidedAt:     now,
+		}, nil
+	}
+
 	reqLevel, err := RequiredLevel(req.Action)
 	if err != nil {
 		return PolicyDecision{
@@ -411,6 +526,34 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 			RequiredLevel: LevelL3,
 			ReasonCode:    "unknown_action",
 			Reason:        err.Error(),
+			DecidedAt:     now,
+		}, nil
+	}
+
+	if initiator == InitiatorMemoryTidy {
+		return PolicyDecision{
+			Outcome:       DecisionDeny,
+			RequiredLevel: reqLevel,
+			ReasonCode:    "memory_tidy_tool_free",
+			Reason:        "memory tidy-up runs are strictly tool-free",
+			DecidedAt:     now,
+		}, nil
+	}
+	if initiator == InitiatorLookAround && reqLevel.Exceeds(LevelL0) {
+		return PolicyDecision{
+			Outcome:       DecisionDeny,
+			RequiredLevel: reqLevel,
+			ReasonCode:    "look_around_read_only",
+			Reason:        "look-around runs are restricted to L0 read-only actions",
+			DecidedAt:     now,
+		}, nil
+	}
+	if initiator.IsUnattended() && reqLevel == LevelL3 && cfg.DenyUnattendedL3 {
+		return PolicyDecision{
+			Outcome:       DecisionDeny,
+			RequiredLevel: reqLevel,
+			ReasonCode:    "unattended_l3_blocked",
+			Reason:        "unattended L3 actions are denied by policy",
 			DecidedAt:     now,
 		}, nil
 	}
@@ -447,10 +590,14 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 
 	if grant != nil {
 		if err := grant.Validate(); err != nil {
+			code := "invalid_grant"
+			if initiator.IsUnattended() && reqLevel == LevelL3 {
+				code = "unattended_l3_blocked"
+			}
 			return PolicyDecision{
 				Outcome:       DecisionRequireApproval,
 				RequiredLevel: reqLevel,
-				ReasonCode:    "invalid_grant",
+				ReasonCode:    code,
 				Reason:        err.Error(),
 				DecidedAt:     now,
 			}, nil
@@ -465,11 +612,17 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 				DecidedAt:      now,
 			}, nil
 		} else {
+			code := "grant_invalidated"
+			reason := "approval grant invalidated; re-approval required"
+			if initiator.IsUnattended() && reqLevel == LevelL3 {
+				code = "unattended_l3_blocked"
+				reason = "unattended L3 action requires explicit single-use human approval for this request"
+			}
 			return PolicyDecision{
 				Outcome:             DecisionRequireApproval,
 				RequiredLevel:       reqLevel,
-				ReasonCode:          "grant_invalidated",
-				Reason:              "approval grant invalidated; re-approval required",
+				ReasonCode:          code,
+				Reason:              reason,
 				InvalidationReasons: reasons,
 				DecidedAt:           now,
 			}, nil
@@ -493,6 +646,16 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 			RequiredLevel: reqLevel,
 			ReasonCode:    "auto_allow_within_ceiling",
 			Reason:        "action within auto-allow permission ceiling",
+			DecidedAt:     now,
+		}, nil
+	}
+
+	if initiator.IsUnattended() && reqLevel == LevelL3 {
+		return PolicyDecision{
+			Outcome:       DecisionRequireApproval,
+			RequiredLevel: reqLevel,
+			ReasonCode:    "unattended_l3_blocked",
+			Reason:        "unattended L3 action requires explicit single-use human approval for this request",
 			DecidedAt:     now,
 		}, nil
 	}

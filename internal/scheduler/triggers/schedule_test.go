@@ -1,0 +1,268 @@
+package triggers
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFullFiveFieldCronParsingAndNext(t *testing.T) {
+	ref := time.Date(2026, 3, 2, 7, 50, 30, 0, time.UTC)
+
+	sched, err := ParseSchedule("5-25/10 8,12 * * 1-5")
+	if err != nil {
+		t.Fatalf("ParseSchedule complex cron: %v", err)
+	}
+	want := []time.Time{
+		time.Date(2026, 3, 2, 8, 5, 0, 0, time.UTC),
+		time.Date(2026, 3, 2, 8, 15, 0, 0, time.UTC),
+		time.Date(2026, 3, 2, 8, 25, 0, 0, time.UTC),
+		time.Date(2026, 3, 2, 12, 5, 0, 0, time.UTC),
+	}
+	cur := ref
+	for i, w := range want {
+		got, ok := sched.Next(cur)
+		if !ok || !got.Equal(w) {
+			t.Fatalf("occurrence %d = (%v, %v), want %v", i, got, ok, w)
+		}
+		cur = got
+	}
+
+	sunSched, err := ParseSchedule("0 9 * * 7")
+	if err != nil {
+		t.Fatalf("ParseSchedule dow 7: %v", err)
+	}
+	sunNext, ok := sunSched.Next(time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC))
+	wantSun := time.Date(2026, 3, 8, 9, 0, 0, 0, time.UTC)
+	if !ok || !sunNext.Equal(wantSun) {
+		t.Fatalf("dow 7 next = (%v, %v), want %v", sunNext, ok, wantSun)
+	}
+
+	orSched, err := ParseSchedule("0 0 15 * 1")
+	if err != nil {
+		t.Fatalf("ParseSchedule dom+dow OR: %v", err)
+	}
+	orNext, ok := orSched.Next(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	wantMon := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	if !ok || !orNext.Equal(wantMon) {
+		t.Fatalf("dom+dow OR next = (%v, %v), want %v", orNext, ok, wantMon)
+	}
+
+	leapSched, err := ParseSchedule("0 0 29 2 *")
+	if err != nil {
+		t.Fatalf("ParseSchedule leap day: %v", err)
+	}
+	leapNext, ok := leapSched.Next(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	wantLeap := time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC)
+	if !ok || !leapNext.Equal(wantLeap) {
+		t.Fatalf("leap day next = (%v, %v), want %v", leapNext, ok, wantLeap)
+	}
+
+	for _, bad := range []string{"", "* * *", "60 * * * *", "0 24 * * *", "0 0 31 2 *", "5-2 * * * *", "*/0 * * * *"} {
+		if _, err := ParseSchedule(bad); err == nil {
+			t.Fatalf("expected error for invalid schedule %q", bad)
+		}
+	}
+
+	if d, err := ParseScheduleInterval("@hourly"); err != nil || d != time.Hour {
+		t.Fatalf("@hourly interval = (%v, %v), want 1h", d, err)
+	}
+	if d, err := ParseScheduleInterval("@daily"); err != nil || d != 24*time.Hour {
+		t.Fatalf("@daily interval = (%v, %v), want 24h", d, err)
+	}
+	if d, err := ParseScheduleInterval("@every 20m"); err != nil || d != 20*time.Minute {
+		t.Fatalf("@every 20m interval = (%v, %v), want 20m", d, err)
+	}
+	if d, err := ParseScheduleInterval("0,30 * * * *"); err != nil || d != 30*time.Minute {
+		t.Fatalf("0,30 * * * * interval = (%v, %v), want 30m", d, err)
+	}
+}
+
+func TestScheduleSpreadDeterministicAndBounded(t *testing.T) {
+	if got := ScheduleSpread("auto-1", 10*time.Minute); got != 0 {
+		t.Fatalf("cadence < 15m must have 0 spread, got %v", got)
+	}
+	if got := ScheduleSpread("auto-1", 14*time.Minute+59*time.Second); got != 0 {
+		t.Fatalf("cadence just below 15m must have 0 spread, got %v", got)
+	}
+
+	s1 := ScheduleSpread("auto-a", 15*time.Minute)
+	s2 := ScheduleSpread("auto-a", time.Hour)
+	s3 := ScheduleSpread("auto-b", time.Hour)
+	if s1 != s2 {
+		t.Fatalf("same id must produce identical spread across >=15m cadences: %v vs %v", s1, s2)
+	}
+	if s1 < 0 || s1 >= MaxScheduleSpread || s3 < 0 || s3 >= MaxScheduleSpread {
+		t.Fatalf("spread out of [0, 3m): s1=%v s3=%v", s1, s3)
+	}
+	if s1 == s3 {
+		t.Fatalf("distinct ids auto-a and auto-b unexpectedly collided at %v", s1)
+	}
+
+	hourly, err := ParseSchedule("@hourly")
+	if err != nil {
+		t.Fatalf("ParseSchedule @hourly: %v", err)
+	}
+	base := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
+	dueAt, spread, ok := hourly.NextWithSpread("auto-a", base)
+	if !ok || spread != s1 || !dueAt.Equal(time.Date(2026, 3, 2, 11, 0, 0, 0, time.UTC).Add(s1)) {
+		t.Fatalf("NextWithSpread = (%v, %v, %v), want 11:00+%v", dueAt, spread, ok, s1)
+	}
+
+	now := base.Add(2 * time.Minute)
+	if got := ShownNextRunAt(base, now); !got.Equal(now) {
+		t.Fatalf("ShownNextRunAt within start window = %v, want %v", got, now)
+	}
+	past := base.Add(-ScheduledStartWindow - time.Second)
+	if got := ShownNextRunAt(past, base); !got.Equal(past) {
+		t.Fatalf("ShownNextRunAt past start window = %v, want %v", got, past)
+	}
+}
+
+func TestBotRoutineLimitsAndOnceHelper(t *testing.T) {
+	ref := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	if _, _, err := ValidateBotRoutineCadence("*/10 * * * *", ref); !errors.Is(err, ErrRoutineCadenceTooShort) {
+		t.Fatalf("expected ErrRoutineCadenceTooShort for */10, got %v", err)
+	}
+	if _, _, err := ValidateBotRoutineCadence("0,10 * * * *", ref); !errors.Is(err, ErrRoutineCadenceTooShort) {
+		t.Fatalf("expected ErrRoutineCadenceTooShort for 0,10, got %v", err)
+	}
+	_, gap, err := ValidateBotRoutineCadence("0,20,40,55 0,23 1-29/2,31 * *", ref)
+	if !errors.Is(err, ErrRoutineCadenceTooShort) || gap != 5*time.Minute {
+		t.Fatalf("expected month-boundary 5m gap rejection, got gap=%v err=%v", gap, err)
+	}
+	if _, _, err := ValidateBotRoutineCadence("@every 14m", ref); !errors.Is(err, ErrRoutineCadenceTooShort) {
+		t.Fatalf("expected ErrRoutineCadenceTooShort for @every 14m, got %v", err)
+	}
+	if _, gap, err := ValidateBotRoutineCadence("*/15 * * * *", ref); err != nil || gap != 15*time.Minute {
+		t.Fatalf("expected */15 valid with 15m gap, got gap=%v err=%v", gap, err)
+	}
+
+	if err := ValidateEnabledRoutineCount(MaxEnabledBotRoutinesPerUser); err != nil {
+		t.Fatalf("20 enabled routines must be allowed, got %v", err)
+	}
+	if err := ValidateEnabledRoutineCount(MaxEnabledBotRoutinesPerUser + 1); !errors.Is(err, ErrRoutineLimitExceeded) {
+		t.Fatalf("21 enabled routines must fail with ErrRoutineLimitExceeded, got %v", err)
+	}
+
+	failures := 0
+	for i := 1; i < MaxConsecutiveRoutineFailures; i++ {
+		var pause bool
+		failures, pause = RecordRoutineOutcome(failures, errors.New("boom"))
+		if failures != i || pause {
+			t.Fatalf("failure %d: got (%d, %v), want (%d, false)", i, failures, pause, i)
+		}
+	}
+	var autoPause bool
+	failures, autoPause = RecordRoutineOutcome(failures, errors.New("boom"))
+	if failures != MaxConsecutiveRoutineFailures || !autoPause {
+		t.Fatalf("10th consecutive failure must trigger auto-pause, got (%d, %v)", failures, autoPause)
+	}
+	failures, autoPause = RecordRoutineOutcome(failures, nil)
+	if failures != 0 || autoPause {
+		t.Fatalf("success must reset failure streak, got (%d, %v)", failures, autoPause)
+	}
+
+	created := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	defaultOnce := OnceSpec{CreatedAt: created, IsBot: true}
+	if err := defaultOnce.Validate(); err != nil {
+		t.Fatalf("valid default once spec failed: %v", err)
+	}
+	if defaultOnce.Spread() != 0 {
+		t.Fatalf("once trigger must never stagger, got %v", defaultOnce.Spread())
+	}
+	wantExpiry := created.Add(DefaultOnceExpiry)
+	if !defaultOnce.DueAt().Equal(wantExpiry) || !defaultOnce.ShouldRunOnExpiry() {
+		t.Fatalf("default bot once DueAt=%v ShouldRun=%v, want %v / true",
+			defaultOnce.DueAt(), defaultOnce.ShouldRunOnExpiry(), wantExpiry)
+	}
+	if defaultOnce.IsDue(wantExpiry.Add(-time.Second)) || !defaultOnce.IsDue(wantExpiry) {
+		t.Fatal("once IsDue boundary mismatch")
+	}
+
+	nonBotNoDeadline := OnceSpec{CreatedAt: created, IsBot: false}
+	if nonBotNoDeadline.ShouldRunOnExpiry() {
+		t.Fatal("non-bot wait without deadline must expire unrun")
+	}
+
+	pastDeadline := OnceSpec{CreatedAt: created, Deadline: created.Add(-time.Minute)}
+	if !errors.Is(pastDeadline.Validate(), ErrInvalidOnceSpec) {
+		t.Fatalf("deadline <= created_at must fail with ErrInvalidOnceSpec, got %v", pastDeadline.Validate())
+	}
+	farDeadline := OnceSpec{CreatedAt: created, Deadline: created.Add(MaxOnceDeadline + time.Hour)}
+	if !errors.Is(farDeadline.Validate(), ErrInvalidOnceSpec) {
+		t.Fatalf("deadline > 360d must fail with ErrInvalidOnceSpec, got %v", farDeadline.Validate())
+	}
+}
+
+func TestRunPrecheckPassFailTruncationAndTimeout(t *testing.T) {
+	ctx := context.Background()
+
+	emptyRes := RunPrecheck(ctx, PrecheckConfig{Command: "   "})
+	if emptyRes.Passed || emptyRes.ExitCode != -1 || emptyRes.Error == "" {
+		t.Fatalf("empty precheck command must fail, got %+v", emptyRes)
+	}
+
+	tb := newTailBuffer(4)
+	_, _ = tb.Write([]byte("abcd"))
+	if got, trunc := tb.snapshot(); got != "abcd" || trunc {
+		t.Fatalf("exact-limit tailBuffer write = (%q, %v), want (\"abcd\", false)", got, trunc)
+	}
+	_, _ = tb.Write([]byte("e"))
+	if got, trunc := tb.snapshot(); got != "bcde" || !trunc {
+		t.Fatalf("overflow tailBuffer write = (%q, %v), want (\"bcde\", true)", got, trunc)
+	}
+
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	cancelRes := RunPrecheck(canceledCtx, PrecheckConfig{Command: "echo should-not-run"})
+	if cancelRes.Passed || cancelRes.TimedOut || cancelRes.ExitCode != -1 || cancelRes.Error == "" {
+		t.Fatalf("pre-canceled ctx must fail without timeout flag, got %+v", cancelRes)
+	}
+	expiredCtx, expireCancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer expireCancel()
+	expiredRes := RunPrecheck(expiredCtx, PrecheckConfig{Command: "echo should-not-run"})
+	if expiredRes.Passed || !expiredRes.TimedOut || expiredRes.ExitCode != -1 {
+		t.Fatalf("pre-expired ctx must fail with TimedOut=true, got %+v", expiredRes)
+	}
+
+	passCmd := `echo "precheck-ok" & exit /b 0`
+	failCmd := `echo precheck-err 1>&2 & exit /b 7`
+	longCmd := `for /L %i in (1,1,40) do @echo line-%i-0123456789`
+	sleepCmd := `ping -n 30 127.0.0.1 >nul`
+	if runtime.GOOS != "windows" {
+		passCmd = `echo "precheck-ok" && exit 0`
+		failCmd = `echo precheck-err 1>&2 && exit 7`
+		longCmd = `i=1; while [ $i -le 40 ]; do echo "line-$i-0123456789"; i=$((i+1)); done`
+		sleepCmd = `sleep 30`
+	}
+
+	passRes := RunPrecheck(ctx, PrecheckConfig{Command: passCmd, Timeout: 5 * time.Second})
+	if !passRes.Passed || passRes.ExitCode != 0 || passRes.TimedOut || !strings.Contains(passRes.Stdout, "precheck-ok") {
+		t.Fatalf("expected passing precheck, got %+v", passRes)
+	}
+
+	failRes := RunPrecheck(ctx, PrecheckConfig{Command: failCmd, Timeout: 5 * time.Second})
+	if failRes.Passed || failRes.ExitCode != 7 || failRes.TimedOut || !strings.Contains(failRes.Stderr, "precheck-err") {
+		t.Fatalf("expected exit-7 failing precheck, got %+v", failRes)
+	}
+
+	truncRes := RunPrecheck(ctx, PrecheckConfig{Command: longCmd, Timeout: 5 * time.Second, MaxOutputBytes: 64})
+	if !truncRes.Passed || !truncRes.StdoutTruncated || len(truncRes.Stdout) > 64 {
+		t.Fatalf("expected bounded truncated stdout (<=64B), got len=%d trunc=%v res=%+v",
+			len(truncRes.Stdout), truncRes.StdoutTruncated, truncRes)
+	}
+
+	timeoutStart := time.Now()
+	toRes := RunPrecheck(ctx, PrecheckConfig{Command: sleepCmd, Timeout: 250 * time.Millisecond})
+	elapsed := time.Since(timeoutStart)
+	if toRes.Passed || !toRes.TimedOut || toRes.ExitCode != -1 || !strings.Contains(toRes.Error, "timed out") {
+		t.Fatalf("expected timed-out precheck, got %+v", toRes)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("timed-out precheck took too long to terminate process tree: %v", elapsed)
+	}
+}

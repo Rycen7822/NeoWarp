@@ -319,3 +319,156 @@ func TestServeWaitsForListenerCloseCompletion(t *testing.T) {
 		t.Fatal("Serve returned before listener Close() cleanup completed")
 	}
 }
+
+func TestServerTopicSubscriptionRoutingAndDisconnectCleanup(t *testing.T) {
+	srv := NewServer(ServerConfig{ServerName: "test-topics"})
+	if err := srv.SubscribeConn(context.Background(), "chat:s1"); !errors.Is(err, ErrNoConnInContext) {
+		t.Fatalf("SubscribeConn without conn ctx = %v, want ErrNoConnInContext", err)
+	}
+	if err := srv.NotifyTopic("   ", rpcv1.MethodEventNotify, nil); !errors.Is(err, ErrEmptyTopic) {
+		t.Fatalf("NotifyTopic empty topic = %v, want ErrEmptyTopic", err)
+	}
+
+	type topicReq struct {
+		Topic string `json:"topic"`
+	}
+	srv.Register("test.sub", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p topicReq
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, srv.SubscribeConn(ctx, p.Topic)
+	})
+	srv.Register("test.unsub", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p topicReq
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, srv.UnsubscribeConn(ctx, p.Topic)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srvA, cliSideA := newInMemoryStreamPair()
+	srvB, cliSideB := newInMemoryStreamPair()
+	doneA := make(chan error, 1)
+	doneB := make(chan error, 1)
+	go func() { doneA <- srv.ServeConn(ctx, srvA) }()
+	go func() { doneB <- srv.ServeConn(ctx, srvB) }()
+
+	var muA, muB sync.Mutex
+	var notesA, notesB []string
+	rec := func(mu *sync.Mutex, dst *[]string) func(string, json.RawMessage) {
+		return func(_ string, raw json.RawMessage) {
+			var payload struct {
+				Tag string `json:"tag"`
+			}
+			if json.Unmarshal(raw, &payload) == nil {
+				mu.Lock()
+				*dst = append(*dst, payload.Tag)
+				mu.Unlock()
+			}
+		}
+	}
+
+	cliA := NewClient(cliSideA, ClientConfig{OnNotification: rec(&muA, &notesA)})
+	defer cliA.Close()
+	cliB := NewClient(cliSideB, ClientConfig{OnNotification: rec(&muB, &notesB)})
+	defer cliB.Close()
+
+	if err := cliA.Call(ctx, "test.sub", topicReq{Topic: "chat:s1"}, nil); err != nil {
+		t.Fatalf("cliA sub chat:s1: %v", err)
+	}
+	if err := cliA.Call(ctx, "test.sub", topicReq{Topic: "chat:shared"}, nil); err != nil {
+		t.Fatalf("cliA sub chat:shared: %v", err)
+	}
+	if err := cliB.Call(ctx, "test.sub", topicReq{Topic: "chat:s2"}, nil); err != nil {
+		t.Fatalf("cliB sub chat:s2: %v", err)
+	}
+	if err := cliB.Call(ctx, "test.sub", topicReq{Topic: "chat:shared"}, nil); err != nil {
+		t.Fatalf("cliB sub chat:shared: %v", err)
+	}
+	if srv.TopicSubscribers("chat:s1") != 1 || srv.TopicSubscribers("chat:shared") != 2 {
+		t.Fatalf("unexpected subscriber counts: s1=%d shared=%d",
+			srv.TopicSubscribers("chat:s1"), srv.TopicSubscribers("chat:shared"))
+	}
+
+	const burst = 20
+	for i := 0; i < burst; i++ {
+		if err := srv.NotifyTopic("chat:s1", rpcv1.MethodEventNotify, map[string]string{"tag": "s1"}); err != nil {
+			t.Fatalf("NotifyTopic s1 #%d: %v", i, err)
+		}
+	}
+	if err := srv.NotifyTopic("chat:shared", rpcv1.MethodEventNotify, map[string]string{"tag": "shared-1"}); err != nil {
+		t.Fatalf("NotifyTopic shared-1: %v", err)
+	}
+	if err := cliA.Call(ctx, "test.unsub", topicReq{Topic: "chat:shared"}, nil); err != nil {
+		t.Fatalf("cliA unsub chat:shared: %v", err)
+	}
+	if err := srv.NotifyTopic("chat:shared", rpcv1.MethodEventNotify, map[string]string{"tag": "shared-2"}); err != nil {
+		t.Fatalf("NotifyTopic shared-2: %v", err)
+	}
+	if err := srv.BroadcastNotification(rpcv1.MethodEventNotify, map[string]string{"tag": "bcast"}); err != nil {
+		t.Fatalf("BroadcastNotification: %v", err)
+	}
+
+	waitFor := func(cond func() bool, msg string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for !cond() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !cond() {
+			t.Fatal(msg)
+		}
+	}
+	waitFor(func() bool {
+		muA.Lock()
+		defer muA.Unlock()
+		return len(notesA) == burst+2
+	}, "cliA did not receive expected notifications")
+	waitFor(func() bool {
+		muB.Lock()
+		defer muB.Unlock()
+		return len(notesB) == 3
+	}, "cliB did not receive expected notifications")
+
+	muB.Lock()
+	for _, tag := range notesB {
+		if tag == "s1" {
+			t.Fatalf("unsubscribed cliB received chat:s1 notification: %v", notesB)
+		}
+	}
+	muB.Unlock()
+
+	muA.Lock()
+	for _, tag := range notesA {
+		if tag == "shared-2" {
+			t.Fatalf("unsubscribed cliA received shared-2 notification: %v", notesA)
+		}
+	}
+	muA.Unlock()
+
+	_ = cliA.Close()
+	select {
+	case <-doneA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeConn A did not exit after client close")
+	}
+	if srv.TopicSubscribers("chat:s1") != 0 || srv.TopicSubscribers("chat:shared") != 1 {
+		t.Fatalf("subscriptions leaked after cliA disconnect: s1=%d shared=%d",
+			srv.TopicSubscribers("chat:s1"), srv.TopicSubscribers("chat:shared"))
+	}
+
+	_ = cliB.Close()
+	select {
+	case <-doneB:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeConn B did not exit after client close")
+	}
+	if srv.TopicSubscribers("chat:s2") != 0 || srv.TopicSubscribers("chat:shared") != 0 {
+		t.Fatalf("subscriptions leaked after cliB disconnect: s2=%d shared=%d",
+			srv.TopicSubscribers("chat:s2"), srv.TopicSubscribers("chat:shared"))
+	}
+}

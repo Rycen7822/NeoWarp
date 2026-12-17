@@ -5,6 +5,7 @@ package procutil
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"sync"
 	"syscall"
 	"time"
@@ -121,4 +122,69 @@ func (j *Job) Closed() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.closed
+}
+
+// StartInJob configures cmd with Setpgid: true, starts it, and registers its
+// process group with a Job for deterministic SIGTERM -> grace -> SIGKILL cleanup.
+func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
+	if cmd == nil {
+		return nil, ErrNilCmd
+	}
+	job := opts.Job
+	ownsJob := job == nil
+	if ownsJob {
+		var err error
+		job, err = NewJob()
+		if err != nil {
+			return nil, err
+		}
+	} else if job.Closed() {
+		return nil, ErrJobClosed
+	}
+
+	PrepareProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		if ownsJob {
+			_ = job.Close()
+		}
+		return nil, err
+	}
+	if err := job.AssignProcess(cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if ownsJob {
+			_ = job.Close()
+		}
+		return nil, err
+	}
+	return &JobProcess{
+		Cmd:     cmd,
+		Job:     job,
+		ownsJob: ownsJob,
+	}, nil
+}
+
+// Terminate stops the child process group with SIGTERM -> grace -> SIGKILL.
+func (p *JobProcess) Terminate() error {
+	if p == nil {
+		return nil
+	}
+	if p.ownsJob && p.Job != nil {
+		return p.Job.Close()
+	}
+	if p.Cmd != nil && p.Cmd.Process != nil {
+		ops := defaultUnixReaperOps()
+		if target, ok := resolveProcessTarget(p.Cmd.Process.Pid, ops); ok {
+			return reapProcessTargets([]processTarget{target}, false, ops)
+		}
+	}
+	return nil
+}
+
+// Close stops any remaining tracked process group members. Safe to repeat.
+func (p *JobProcess) Close() error {
+	if p == nil || !p.ownsJob || p.Job == nil {
+		return nil
+	}
+	return p.Job.Close()
 }
