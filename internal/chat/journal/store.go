@@ -1,0 +1,709 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Store provides serialized single-writer SQLite persistence and single-tx
+// history pagination over the v2 chat journal schema.
+type Store struct {
+	writer *sql.DB
+	reader *sql.DB
+	nowFn  func() time.Time
+	mu     sync.Mutex
+}
+
+// StoreOptions configures a Store backed by an already-migrated v2 SQLite DB.
+type StoreOptions struct {
+	Writer *sql.DB
+	Reader *sql.DB
+	Now    func() time.Time
+}
+
+// NewStore creates a journal Store using opts.Writer (and opts.Reader when set).
+func NewStore(opts StoreOptions) (*Store, error) {
+	if opts.Writer == nil {
+		return nil, fmt.Errorf("%w: writer db is required", ErrInvalidArgument)
+	}
+	reader := opts.Reader
+	if reader == nil {
+		reader = opts.Writer
+	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	return &Store{
+		writer: opts.Writer,
+		reader: reader,
+		nowFn:  nowFn,
+	}, nil
+}
+
+// CreateSession inserts a chat_sessions row and initializes its chat_state row.
+func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch string) error {
+	if strings.TrimSpace(sess.ID) == "" || strings.TrimSpace(sess.WorkspaceDir) == "" ||
+		strings.TrimSpace(sess.ProviderKind) == "" {
+		return fmt.Errorf("%w: session id, workspace_dir, and provider_kind are required", ErrInvalidArgument)
+	}
+	now := s.nowFn()
+	if sess.CreatedAt.IsZero() {
+		sess.CreatedAt = now
+	}
+	if sess.UpdatedAt.IsZero() {
+		sess.UpdatedAt = sess.CreatedAt
+	}
+	if sess.ClaimStatus == "" {
+		sess.ClaimStatus = "idle"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO chat_sessions (
+			id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
+			account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
+			lease_expires_at, forked_from_session_id, forked_through_item_id,
+			provider_handoff_json, title, created_at, updated_at, closed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, sess.WorkspaceDir, sess.ProviderKind, sess.ProviderSessionID, sess.AdoptedNativeID,
+		sess.AccountHome, sess.RuntimeFence, sess.ClaimStatus, sess.OwnerPID, sess.OwnerStartedAt,
+		sess.LeaseExpiresAt, nullableText(sess.ForkedFromSessionID), sess.ForkedThroughItemID,
+		sess.ProviderHandoffJSON, sess.Title, FormatTime(sess.CreatedAt), FormatTime(sess.UpdatedAt),
+		nullableTime(sess.ClosedAt),
+	)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO chat_state (session_id, epoch, last_activity_at) VALUES (?, ?, ?)`,
+		sess.ID, initialEpoch, FormatTime(sess.UpdatedAt),
+	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetSession returns the chat_sessions row for sessionID.
+func (s *Store) GetSession(ctx context.Context, sessionID string) (Session, error) {
+	row := s.reader.QueryRowContext(ctx, `
+		SELECT id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
+		       account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
+		       lease_expires_at, forked_from_session_id, forked_through_item_id,
+		       provider_handoff_json, title, created_at, updated_at, closed_at
+		FROM chat_sessions WHERE id = ?`, sessionID)
+	var out Session
+	var forkedFrom, closedAt sql.NullString
+	var createdRaw, updatedRaw string
+	err := row.Scan(
+		&out.ID, &out.WorkspaceDir, &out.ProviderKind, &out.ProviderSessionID, &out.AdoptedNativeID,
+		&out.AccountHome, &out.RuntimeFence, &out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt,
+		&out.LeaseExpiresAt, &forkedFrom, &out.ForkedThroughItemID,
+		&out.ProviderHandoffJSON, &out.Title, &createdRaw, &updatedRaw, &closedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	out.ForkedFromSessionID = forkedFrom.String
+	out.CreatedAt = ParseTime(createdRaw)
+	out.UpdatedAt = ParseTime(updatedRaw)
+	if closedAt.Valid && closedAt.String != "" {
+		t := ParseTime(closedAt.String)
+		out.ClosedAt = &t
+	}
+	return out, nil
+}
+
+// GetState returns the chat_state row for sessionID.
+func (s *Store) GetState(ctx context.Context, sessionID string) (State, error) {
+	row := s.reader.QueryRowContext(ctx, `
+		SELECT session_id, epoch, last_sequence, retained_sequence, highest_fence,
+		       context_boundary, queue_revision, queue_pause_json, active_turn_item_id,
+		       interaction_mode, permission_mode, thread_goal_json, context_usage_json,
+		       last_activity_at
+		FROM chat_state WHERE session_id = ?`, sessionID)
+	var st State
+	err := row.Scan(
+		&st.SessionID, &st.Epoch, &st.LastSequence, &st.RetainedSequence, &st.HighestFence,
+		&st.ContextBoundary, &st.QueueRevision, &st.QueuePauseJSON, &st.ActiveTurnItemID,
+		&st.InteractionMode, &st.PermissionMode, &st.ThreadGoalJSON, &st.ContextUsageJSON,
+		&st.LastActivityAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return State{}, ErrNotFound
+	}
+	return st, err
+}
+
+// RecordCommandReceipt inserts an idempotent receipt or returns the existing
+// one. Returns ErrReceiptConflict if (operation_id, caller_key) already exists
+// with a different method or fingerprint.
+func (s *Store) RecordCommandReceipt(ctx context.Context, rec CommandReceipt) (CommandReceipt, bool, error) {
+	if rec.OperationID == "" || rec.CallerKey == "" || rec.SessionID == "" ||
+		rec.Method == "" || rec.Fingerprint == "" {
+		return CommandReceipt{}, false, fmt.Errorf("%w: incomplete command receipt", ErrInvalidArgument)
+	}
+	if rec.AcceptedAt.IsZero() {
+		rec.AcceptedAt = s.nowFn()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return CommandReceipt{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO chat_command_receipts (
+			operation_id, caller_key, session_id, method, fingerprint,
+			status, result_json, rejection_json, accepted_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.OperationID, rec.CallerKey, rec.SessionID, rec.Method, rec.Fingerprint,
+		rec.Status, nullableText(rec.ResultJSON), nullableText(rec.RejectionJSON),
+		FormatTime(rec.AcceptedAt),
+	)
+	if err != nil {
+		return CommandReceipt{}, false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected > 0 {
+		if err := tx.Commit(); err != nil {
+			return CommandReceipt{}, false, err
+		}
+		return rec, true, nil
+	}
+
+	existing, err := queryReceipt(ctx, tx, rec.OperationID, rec.CallerKey)
+	if err != nil {
+		return CommandReceipt{}, false, err
+	}
+	if existing.SessionID != rec.SessionID || existing.Method != rec.Method ||
+		existing.Fingerprint != rec.Fingerprint {
+		return existing, false, ErrReceiptConflict
+	}
+	return existing, false, nil
+}
+
+// GetCommandReceipt retrieves an existing receipt by (operationID, callerKey).
+func (s *Store) GetCommandReceipt(ctx context.Context, operationID, callerKey string) (CommandReceipt, error) {
+	return queryReceipt(ctx, s.reader, operationID, callerKey)
+}
+
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func queryReceipt(ctx context.Context, q queryRower, operationID, callerKey string) (CommandReceipt, error) {
+	row := q.QueryRowContext(ctx, `
+		SELECT operation_id, caller_key, session_id, method, fingerprint,
+		       status, result_json, rejection_json, accepted_at
+		FROM chat_command_receipts WHERE operation_id = ? AND caller_key = ?`,
+		operationID, callerKey,
+	)
+	var out CommandReceipt
+	var resJSON, rejJSON sql.NullString
+	var acceptedRaw string
+	err := row.Scan(
+		&out.OperationID, &out.CallerKey, &out.SessionID, &out.Method, &out.Fingerprint,
+		&out.Status, &resJSON, &rejJSON, &acceptedRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CommandReceipt{}, ErrNotFound
+	}
+	if err != nil {
+		return CommandReceipt{}, err
+	}
+	out.ResultJSON = resJSON.String
+	out.RejectionJSON = rejJSON.String
+	out.AcceptedAt = ParseTime(acceptedRaw)
+	return out, nil
+}
+
+// UpsertItem writes or updates a chat_items row and advances chat_state.last_sequence
+// atomically within a single write transaction.
+func (s *Store) UpsertItem(ctx context.Context, item Item) error {
+	if item.SessionID == "" || item.Epoch == "" || item.ItemID == "" || item.PayloadJSON == "" {
+		return fmt.Errorf("%w: session_id, epoch, item_id, and payload_json are required", ErrInvalidArgument)
+	}
+	now := s.nowFn()
+	if item.CreatedAt.IsZero() {
+		item.CreatedAt = now
+	}
+	if item.UpdatedAt.IsZero() {
+		item.UpdatedAt = now
+	}
+	if item.Revision <= 0 {
+		item.Revision = 1
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+			kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+			payload_json, output_blob, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
+			ordinal = excluded.ordinal,
+			revision = excluded.revision,
+			sequence = excluded.sequence,
+			turn_item_id = excluded.turn_item_id,
+			kind = excluded.kind,
+			role = excluded.role,
+			producer_agent_id = excluded.producer_agent_id,
+			producer_parent_ref = excluded.producer_parent_ref,
+			lifecycle_state = excluded.lifecycle_state,
+			payload_json = excluded.payload_json,
+			output_blob = excluded.output_blob,
+			updated_at = excluded.updated_at`,
+		item.SessionID, item.Epoch, item.ItemID, item.Ordinal, item.Revision, item.Sequence,
+		nullableText(item.TurnItemID), string(item.Kind), item.Role,
+		nullableText(item.ProducerAgentID), nullableText(item.ProducerParentRef),
+		item.LifecycleState, item.PayloadJSON, item.OutputBlob,
+		FormatTime(item.CreatedAt), FormatTime(item.UpdatedAt),
+	)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE chat_state
+		SET epoch = CASE WHEN epoch = '' THEN ? ELSE epoch END,
+		    last_sequence = MAX(last_sequence, ?),
+		    last_activity_at = ?
+		WHERE session_id = ?`,
+		item.Epoch, item.Sequence, FormatTime(item.UpdatedAt), item.SessionID,
+	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteItem removes a chat_items row and records a tombstone for forward catch-up.
+func (s *Store) DeleteItem(ctx context.Context, sessionID, epoch, itemID string, revision, sequence int64) error {
+	if revision <= 0 {
+		revision = 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM chat_items WHERE session_id = ? AND epoch = ? AND item_id = ?`,
+		sessionID, epoch, itemID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO chat_item_tombstones (session_id, epoch, item_id, revision, sequence)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
+			revision = MAX(revision, excluded.revision),
+			sequence = MAX(sequence, excluded.sequence)`,
+		sessionID, epoch, itemID, revision, sequence,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AppendTextTail appends a streaming delta row into chat_text_tail.
+func (s *Store) AppendTextTail(ctx context.Context, tail TextTail) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO chat_text_tail (
+			session_id, epoch, item_id, seq, delta_text, saved_chars,
+			folded_chars, saved_hash, skeleton, turn_item_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, epoch, item_id, seq) DO UPDATE SET
+			delta_text = excluded.delta_text,
+			saved_chars = excluded.saved_chars,
+			folded_chars = excluded.folded_chars,
+			saved_hash = excluded.saved_hash,
+			skeleton = excluded.skeleton,
+			turn_item_id = excluded.turn_item_id`,
+		tail.SessionID, tail.Epoch, tail.ItemID, tail.Seq, tail.DeltaText,
+		tail.SavedChars, tail.FoldedChars, tail.SavedHash, tail.Skeleton,
+		nullableText(tail.TurnItemID),
+	)
+	return err
+}
+
+// ReadTextTail returns ordered tail rows for an item.
+func (s *Store) ReadTextTail(ctx context.Context, sessionID, epoch, itemID string) ([]TextTail, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT session_id, epoch, item_id, seq, delta_text, saved_chars,
+		       folded_chars, saved_hash, skeleton, turn_item_id
+		FROM chat_text_tail
+		WHERE session_id = ? AND epoch = ? AND item_id = ?
+		ORDER BY seq ASC`, sessionID, epoch, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TextTail
+	for rows.Next() {
+		var t TextTail
+		var turnID sql.NullString
+		if err := rows.Scan(
+			&t.SessionID, &t.Epoch, &t.ItemID, &t.Seq, &t.DeltaText,
+			&t.SavedChars, &t.FoldedChars, &t.SavedHash, &t.Skeleton, &turnID,
+		); err != nil {
+			return nil, err
+		}
+		t.TurnItemID = turnID.String
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// AppendEvent inserts a forward catch-up row into chat_events.
+func (s *Store) AppendEvent(ctx context.Context, ev Event) error {
+	if ev.SavedAt.IsZero() {
+		ev.SavedAt = s.nowFn()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO chat_events (session_id, epoch, sequence, changes_json, saved_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, epoch, sequence) DO UPDATE SET
+			changes_json = excluded.changes_json,
+			saved_at = excluded.saved_at`,
+		ev.SessionID, ev.Epoch, ev.Sequence, ev.ChangesJSON, FormatTime(ev.SavedAt),
+	)
+	return err
+}
+
+// ReadEventsSince returns forward catch-up events after afterSequence ordered ascending.
+func (s *Store) ReadEventsSince(ctx context.Context, sessionID, epoch string, afterSequence int64, limit int) ([]Event, error) {
+	if limit <= 0 {
+		limit = MaxPageLimit
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT session_id, epoch, sequence, changes_json, saved_at
+		FROM chat_events
+		WHERE session_id = ? AND epoch = ? AND sequence > ?
+		ORDER BY sequence ASC LIMIT ?`, sessionID, epoch, afterSequence, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var ev Event
+		var savedRaw string
+		if err := rows.Scan(&ev.SessionID, &ev.Epoch, &ev.Sequence, &ev.ChangesJSON, &savedRaw); err != nil {
+			return nil, err
+		}
+		ev.SavedAt = ParseTime(savedRaw)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// WriteOutlineCache persists or updates a MessageRail outline cache entry.
+func (s *Store) WriteOutlineCache(ctx context.Context, cache OutlineCache) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO chat_outline_cache (
+			session_id, epoch, source_sequence, source_revision, budget_bytes, outline_json
+		) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, epoch) DO UPDATE SET
+			source_sequence = excluded.source_sequence,
+			source_revision = excluded.source_revision,
+			budget_bytes = excluded.budget_bytes,
+			outline_json = excluded.outline_json`,
+		cache.SessionID, cache.Epoch, cache.SourceSequence,
+		cache.SourceRevision, cache.BudgetBytes, cache.OutlineJSON,
+	)
+	return err
+}
+
+// ReadOutlineCache fetches the cached MessageRail outline for (sessionID, epoch).
+func (s *Store) ReadOutlineCache(ctx context.Context, sessionID, epoch string) (OutlineCache, error) {
+	row := s.reader.QueryRowContext(ctx, `
+		SELECT session_id, epoch, source_sequence, source_revision, budget_bytes, outline_json
+		FROM chat_outline_cache WHERE session_id = ? AND epoch = ?`, sessionID, epoch)
+	var out OutlineCache
+	err := row.Scan(
+		&out.SessionID, &out.Epoch, &out.SourceSequence,
+		&out.SourceRevision, &out.BudgetBytes, &out.OutlineJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OutlineCache{}, ErrNotFound
+	}
+	return out, err
+}
+
+// ReadHistoryPage returns an atomic single-transaction snapshot of head cursor,
+// bounded item window (never splitting whole sequences or subagent groups),
+// latest turn, and subagent roster.
+func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req HistoryPageRequest) (HistoryPage, error) {
+	if sessionID == "" {
+		return HistoryPage{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		if req.BeforeSequence > 0 {
+			limit = DefaultPageLimit
+		} else {
+			limit = DefaultInitialLimit
+		}
+	}
+	if limit > MaxPageLimit {
+		limit = MaxPageLimit
+	}
+	budgetBytes := req.BudgetBytes
+	if budgetBytes <= 0 {
+		budgetBytes = DefaultPageBudgetBytes
+	}
+
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var epoch string
+	var lastSeq int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT epoch, last_sequence FROM chat_state WHERE session_id = ?`, sessionID,
+	).Scan(&epoch, &lastSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return HistoryPage{}, ErrNotFound
+	}
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	if req.Epoch != "" {
+		epoch = req.Epoch
+	}
+
+	allItems, err := queryEpochItems(ctx, tx, sessionID, epoch)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+
+	var latestTurn *Item
+	rosterMap := make(map[string]SubagentRosterEntry)
+	var rosterOrder []string
+	for i := range allItems {
+		it := allItems[i]
+		if it.Kind == ItemKindTurn {
+			copyIt := it
+			latestTurn = &copyIt
+		}
+		if it.ProducerAgentID != "" {
+			if _, seen := rosterMap[it.ProducerAgentID]; !seen {
+				rosterOrder = append(rosterOrder, it.ProducerAgentID)
+			}
+			rosterMap[it.ProducerAgentID] = SubagentRosterEntry{
+				AgentID:        it.ProducerAgentID,
+				ParentRef:      it.ProducerParentRef,
+				LatestSequence: it.Sequence,
+				LifecycleState: it.LifecycleState,
+			}
+		}
+	}
+	roster := make([]SubagentRosterEntry, 0, len(rosterOrder))
+	for _, id := range rosterOrder {
+		roster = append(roster, rosterMap[id])
+	}
+
+	candidates := allItems
+	if req.BeforeSequence > 0 {
+		candidates = nil
+		for _, it := range allItems {
+			if it.Sequence < req.BeforeSequence {
+				candidates = append(candidates, it)
+			}
+		}
+	}
+
+	selected := selectHistoryWindow(candidates, limit, budgetBytes)
+	hasMore := len(selected) < len(candidates)
+	var beforeSeq int64
+	if len(selected) > 0 {
+		beforeSeq = selected[0].Sequence
+	}
+
+	return HistoryPage{
+		Epoch:          epoch,
+		HeadCursor:     Cursor{Epoch: epoch, Sequence: lastSeq},
+		BeforeSequence: beforeSeq,
+		HasMoreBefore:  hasMore,
+		Items:          selected,
+		LatestTurn:     latestTurn,
+		SubagentRoster: roster,
+	}, nil
+}
+
+func queryEpochItems(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]Item, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+		       kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+		       payload_json, output_blob, created_at, updated_at
+		FROM chat_items
+		WHERE session_id = ? AND epoch = ?
+		ORDER BY sequence ASC, ordinal ASC, item_id ASC`, sessionID, epoch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Item
+	for rows.Next() {
+		var it Item
+		var turnID, agentID, parentRef sql.NullString
+		var kindRaw, createdRaw, updatedRaw string
+		if err := rows.Scan(
+			&it.SessionID, &it.Epoch, &it.ItemID, &it.Ordinal, &it.Revision, &it.Sequence,
+			&turnID, &kindRaw, &it.Role, &agentID, &parentRef, &it.LifecycleState,
+			&it.PayloadJSON, &it.OutputBlob, &createdRaw, &updatedRaw,
+		); err != nil {
+			return nil, err
+		}
+		it.TurnItemID = turnID.String
+		it.Kind = ItemKind(kindRaw)
+		it.ProducerAgentID = agentID.String
+		it.ProducerParentRef = parentRef.String
+		it.CreatedAt = ParseTime(createdRaw)
+		it.UpdatedAt = ParseTime(updatedRaw)
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+func selectHistoryWindow(items []Item, limit, budgetBytes int) []Item {
+	if len(items) == 0 {
+		return nil
+	}
+	groups := groupBySequence(items)
+	keptGroups := make([][]Item, 0, len(groups))
+	count := 0
+	totalBytes := 0
+	for i := len(groups) - 1; i >= 0; i-- {
+		g := groups[i]
+		gb := groupBytes(g)
+		if len(keptGroups) > 0 && (count+len(g) > limit || totalBytes+gb > budgetBytes) {
+			break
+		}
+		keptGroups = append(keptGroups, g)
+		count += len(g)
+		totalBytes += gb
+	}
+	startIdx := len(groups) - len(keptGroups)
+	startIdx = expandWholeSubagentGroups(groups, startIdx, budgetBytes, totalBytes)
+	var out []Item
+	for i := startIdx; i < len(groups); i++ {
+		out = append(out, groups[i]...)
+	}
+	return out
+}
+
+func expandWholeSubagentGroups(groups [][]Item, startIdx, budgetBytes, currentBytes int) int {
+	firstGroupForKey := make(map[string]int)
+	for i, g := range groups {
+		for _, it := range g {
+			if key := subagentGroupKey(it); key != "" {
+				if _, exists := firstGroupForKey[key]; !exists {
+					firstGroupForKey[key] = i
+				}
+			}
+		}
+	}
+	target := startIdx
+	for i := len(groups) - 1; i >= target; i-- {
+		for _, it := range groups[i] {
+			if key := subagentGroupKey(it); key != "" {
+				if first := firstGroupForKey[key]; first < target {
+					target = first
+				}
+			}
+		}
+	}
+	if target == startIdx {
+		return startIdx
+	}
+	extraBytes := 0
+	for i := target; i < startIdx; i++ {
+		extraBytes += groupBytes(groups[i])
+	}
+	if currentBytes+extraBytes > budgetBytes {
+		return startIdx
+	}
+	return target
+}
+
+func subagentGroupKey(it Item) string {
+	if it.ProducerParentRef != "" {
+		return it.ProducerParentRef
+	}
+	return it.ProducerAgentID
+}
+
+func groupBySequence(items []Item) [][]Item {
+	var groups [][]Item
+	for i := 0; i < len(items); {
+		j := i + 1
+		for j < len(items) && items[j].Sequence == items[i].Sequence {
+			j++
+		}
+		groups = append(groups, items[i:j])
+		i = j
+	}
+	return groups
+}
+
+func groupBytes(items []Item) int {
+	total := 0
+	for _, it := range items {
+		total += len(it.ItemID) + len(it.PayloadJSON) + len(it.OutputBlob) + 64
+	}
+	return total
+}
+
+func nullableText(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+func nullableTime(t *time.Time) any {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	return FormatTime(*t)
+}
