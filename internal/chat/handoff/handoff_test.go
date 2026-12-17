@@ -1,0 +1,477 @@
+package handoff
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
+	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
+)
+
+func openHandoffTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "handoff.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;"} {
+		if _, err := db.Exec(p); err != nil {
+			t.Fatalf("exec %q: %v", p, err)
+		}
+	}
+	if _, err := migrations.Apply(db); err != nil {
+		t.Fatalf("migrations.Apply: %v", err)
+	}
+	return db
+}
+
+func TestPathASingleWriterOwnershipLeaseAndTerminalWriterProbe(t *testing.T) {
+	ctx := context.Background()
+	db := openHandoffTestDB(t)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	if SameIDTerminalResumeEnabled("codex") || SameIDTerminalResumeEnabled("claude") || SameIDTerminalResumeEnabled("pi") {
+		t.Fatal("SameIDTerminalResumeEnabled must always be false")
+	}
+
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.CreateSession(ctx, journal.Session{
+		ID:                "s-own",
+		WorkspaceDir:      `D:\dev\NeoWarp`,
+		ProviderKind:      "codex",
+		ProviderSessionID: "prov-1",
+	}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	leases, err := NewLeaseStore(db, clock, DefaultLeaseTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	obs0, err := leases.Observe(ctx, "s-own")
+	if err != nil || !obs0.NeverAcquired || PossiblyWriting(obs0) {
+		t.Fatalf("initial obs = %+v err=%v", obs0, err)
+	}
+	if !TerminalResumeBlocked(ProviderSessionOwnership{Provider: "codex", Role: OwnershipHead, Observation: obs0}) {
+		t.Fatal("TerminalResumeBlocked must block same-id resume")
+	}
+
+	res1, err := leases.ReserveOwner(ctx, ReserveRequest{SessionID: "s-own", ExpectedFence: 0})
+	if err != nil || res1.Fence != 1 || res1.SpawnToken == "" {
+		t.Fatalf("ReserveOwner = %+v err=%v", res1, err)
+	}
+	if _, err := leases.ReserveOwner(ctx, ReserveRequest{SessionID: "s-own", ExpectedFence: 0}); !errors.Is(err, ErrFenceStale) {
+		t.Fatalf("stale fence err = %v, want ErrFenceStale", err)
+	}
+
+	exp1, err := leases.ProveOwner(ctx, "s-own", res1.Fence, 4242, now.UnixMilli(), "prov-1")
+	if err != nil || !exp1.Equal(now.Add(DefaultLeaseTTL)) {
+		t.Fatalf("ProveOwner exp=%v err=%v", exp1, err)
+	}
+	obsLive, err := leases.Observe(ctx, "s-own")
+	if err != nil || obsLive.Verdict() != VerdictLive || !PossiblyWriting(obsLive) {
+		t.Fatalf("live obs = %+v err=%v", obsLive, err)
+	}
+
+	now = now.Add(DefaultLeaseRenewInterval)
+	exp2, err := leases.RenewLease(ctx, "s-own", res1.Fence)
+	if err != nil || !exp2.Equal(now.Add(DefaultLeaseTTL)) {
+		t.Fatalf("RenewLease exp=%v err=%v", exp2, err)
+	}
+
+	now = now.Add(2 * time.Minute)
+	obsExpired, err := leases.Observe(ctx, "s-own")
+	if err != nil || !PossiblyWriting(obsExpired) {
+		t.Fatalf("expired lease without death evidence must fail closed PossiblyWriting=true: %+v", obsExpired)
+	}
+
+	if err := leases.ReleaseOwner(ctx, "s-own", res1.Fence, false); err != nil {
+		t.Fatal(err)
+	}
+	obsUnproven, err := leases.Observe(ctx, "s-own")
+	if err != nil || !PossiblyWriting(obsUnproven) {
+		t.Fatalf("release without death evidence must stay PossiblyWriting=true: %+v", obsUnproven)
+	}
+
+	if err := leases.ReleaseOwner(ctx, "s-own", res1.Fence, true); err != nil {
+		t.Fatal(err)
+	}
+	obsDead, err := leases.Observe(ctx, "s-own")
+	if err != nil || obsDead.Verdict() != VerdictExited || PossiblyWriting(obsDead) {
+		t.Fatalf("release with death evidence must yield VerdictExited & PossiblyWriting=false: %+v", obsDead)
+	}
+
+	paneOwned := TerminalWriterCandidate{
+		PaneKey:           "tab1:leaf1",
+		PTYID:             "pty-1",
+		Agent:             "codex",
+		ProviderSessionID: "prov-1",
+		Topology:          TopologyPaneOwned,
+		ProbeLive:         func(context.Context) bool { return true },
+	}
+	if err := AssertNoTerminalWriter(ctx, []TerminalWriterCandidate{paneOwned}, "codex", "prov-1", []string{"tab1:leaf1"}, nil); err != nil {
+		t.Fatalf("closing pane-owned writer should be exempted, got %v", err)
+	}
+	err = AssertNoTerminalWriter(ctx, []TerminalWriterCandidate{paneOwned}, "codex", "prov-1", nil, nil)
+	if !errors.Is(err, ErrConversationOpenInTerminal) {
+		t.Fatalf("non-closing pane-owned writer must fail with ErrConversationOpenInTerminal, got %v", err)
+	}
+
+	for _, topo := range []WriterTopology{TopologyTmux, TopologySharedServer} {
+		shared := TerminalWriterCandidate{
+			PaneKey:           "tab1:leaf1",
+			PTYID:             "pty-1",
+			Agent:             "codex",
+			ProviderSessionID: "prov-1",
+			Topology:          topo,
+			ProbeLive:         func(context.Context) bool { return true },
+		}
+		err := AssertNoTerminalWriter(
+			ctx, []TerminalWriterCandidate{shared}, "codex", "prov-1",
+			[]string{"tab1:leaf1"}, []string{"pty-1"},
+		)
+		if !errors.Is(err, ErrConversationOpenInTerminal) {
+			t.Fatalf("topology %s must NEVER be exempted when closing, got %v", topo, err)
+		}
+	}
+
+	origins := NewForkOriginStore()
+	origins.Remember(ForkOrigin{
+		SessionID:       "s-own",
+		WorkspaceDir:    `D:\dev\NeoWarp`,
+		Provider:        "codex",
+		ForkedSessionID: "term-fork-1",
+		OriginalDraft:   "unsent original draft",
+	})
+	restored, draft, ok := origins.SwitchBackBeforeSend(`D:\dev\NeoWarp`, "term-fork-1", "typed in stand-in")
+	if !ok || restored.SessionID != "s-own" || draft != "typed in stand-in" {
+		t.Fatalf("SwitchBackBeforeSend = (%+v, %q, %v)", restored, draft, ok)
+	}
+
+	origins.Remember(ForkOrigin{
+		SessionID:       "s-own",
+		WorkspaceDir:    `D:\dev\NeoWarp`,
+		Provider:        "codex",
+		ForkedSessionID: "term-fork-2",
+		OriginalDraft:   "draft-2",
+	})
+	origins.MarkTerminalForkSent(`D:\dev\NeoWarp`, "term-fork-2")
+	if _, _, ok := origins.SwitchBackBeforeSend(`D:\dev\NeoWarp`, "term-fork-2", ""); ok {
+		t.Fatal("SwitchBackBeforeSend must return false after terminal fork sent a message")
+	}
+
+	gate := NewTerminalToChatGate()
+	gate.Release(true)
+	proceed, err := gate.Wait(ctx)
+	if err != nil || !proceed {
+		t.Fatalf("TerminalToChatGate Wait = (%v, %v), want (true, nil)", proceed, err)
+	}
+
+	cancelCtx, cancelProbe := context.WithCancel(ctx)
+	slowCand := TerminalWriterCandidate{
+		PaneKey:           "tab2:leaf1",
+		Agent:             "codex",
+		ProviderSessionID: "prov-1",
+		Topology:          TopologyPaneOwned,
+		ProbeLive: func(pctx context.Context) bool {
+			cancelProbe()
+			<-pctx.Done()
+			return false
+		},
+	}
+	if err := AssertNoTerminalWriter(cancelCtx, []TerminalWriterCandidate{slowCand}, "codex", "prov-1", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled writer probe must fail closed with context.Canceled, got %v", err)
+	}
+}
+
+func TestForkThreeTierFallbackAncestorChainingAndBtwRules(t *testing.T) {
+	ctx := context.Background()
+	db := openHandoffTestDB(t)
+	now := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.CreateSession(ctx, journal.Session{
+		ID:                "root-chat",
+		WorkspaceDir:      `D:\dev\NeoWarp`,
+		ProviderKind:      "codex",
+		ProviderSessionID: "native-root",
+	}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	items := []journal.Item{
+		{
+			SessionID: "root-chat", Epoch: "ep-1", ItemID: "u1", Ordinal: 1, Sequence: 1,
+			Kind: journal.ItemKindMessage, Role: "user", LifecycleState: "completed", PayloadJSON: `{"text":"q1"}`,
+		},
+		{
+			SessionID: "root-chat", Epoch: "ep-1", ItemID: "a1", Ordinal: 2, Sequence: 2,
+			Kind: journal.ItemKindMessage, Role: "assistant", LifecycleState: "completed", PayloadJSON: `{"text":"ans1"}`,
+		},
+		{
+			SessionID: "root-chat", Epoch: "ep-1", ItemID: "u2", Ordinal: 3, Sequence: 3,
+			Kind: journal.ItemKindMessage, Role: "user", LifecycleState: "completed", PayloadJSON: `{"text":"q2"}`,
+		},
+		{
+			SessionID: "root-chat", Epoch: "ep-1", ItemID: "a2", Ordinal: 4, Sequence: 4,
+			Kind: journal.ItemKindMessage, Role: "assistant", LifecycleState: "completed", PayloadJSON: `{"text":"ans2"}`,
+		},
+	}
+	for _, it := range items {
+		if err := jst.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tipFallback, err := ExecuteFork(ctx, db, clock, ForkRequest{
+		SourceSessionID: "root-chat",
+		NewSessionID:    "fork-portable",
+		ThroughItemID:   "a1",
+		Capability:      ForkCapability{Preferred: ForkTierTip, AllowPortableFallback: true},
+	})
+	if err != nil || tipFallback.Tier != ForkTierPortable || tipFallback.CopiedItemCount != 2 {
+		t.Fatalf("non-tip fallback = %+v err=%v", tipFallback, err)
+	}
+
+	tipNative, err := ExecuteFork(ctx, db, clock, ForkRequest{
+		SourceSessionID: "root-chat",
+		NewSessionID:    "fork-tip",
+		ThroughItemID:   "a2",
+		Capability:      ForkCapability{Preferred: ForkTierTip, AllowPortableFallback: true},
+		NativeForkCopy: func(_ context.Context, src, item string, tier ForkTier) (string, error) {
+			return "native-copy-" + src + "-" + item, nil
+		},
+	})
+	if err != nil || tipNative.Tier != ForkTierTip || tipNative.ProviderSessionID != "native-copy-root-chat-a2" {
+		t.Fatalf("tip native fork = %+v err=%v", tipNative, err)
+	}
+
+	if err := jst.UpsertItem(ctx, journal.Item{
+		SessionID: "fork-tip", Epoch: "ep-fork-1", ItemID: "u3", Ordinal: 5, Sequence: 5,
+		Kind: journal.ItemKindMessage, Role: "user", LifecycleState: "completed", PayloadJSON: `{"text":"q3"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.UpsertItem(ctx, journal.Item{
+		SessionID: "fork-tip", Epoch: "ep-fork-1", ItemID: "a3", Ordinal: 6, Sequence: 6,
+		Kind: journal.ItemKindMessage, Role: "assistant", LifecycleState: "completed", PayloadJSON: `{"text":"ans3"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chained, err := ExecuteFork(ctx, db, clock, ForkRequest{
+		SourceSessionID: "fork-tip",
+		NewSessionID:    "fork-chained",
+		ThroughItemID:   "a1",
+		Capability:      ForkCapability{Preferred: ForkTierCheckpoint, AllowPortableFallback: true},
+		NativeForkCopy: func(_ context.Context, src, item string, tier ForkTier) (string, error) {
+			return "native-ancestor-" + src + "-" + item, nil
+		},
+	})
+	if err != nil || !chained.UsedAncestorChain || chained.ResolvedSourceID != "root-chat" || chained.Tier != ForkTierCheckpoint {
+		t.Fatalf("ancestor-chained fork = %+v err=%v", chained, err)
+	}
+
+	chainedTip, err := ExecuteFork(ctx, db, clock, ForkRequest{
+		SourceSessionID: "fork-tip",
+		NewSessionID:    "fork-chained-tip",
+		ThroughItemID:   "a2",
+		Capability:      ForkCapability{Preferred: ForkTierTip, AllowPortableFallback: false},
+		NativeForkCopy: func(_ context.Context, src, item string, tier ForkTier) (string, error) {
+			return fmt.Sprintf("native-%s-%s-%s", tier, src, item), nil
+		},
+	})
+	if err != nil || !chainedTip.UsedAncestorChain || chainedTip.ResolvedSourceID != "root-chat" || chainedTip.Tier != ForkTierTip {
+		t.Fatalf("ancestor-chained tip fork = %+v err=%v", chainedTip, err)
+	}
+
+	if _, err := ValidateSideChatDraft(SideChatDraftInput{Draft: "/btw quick question", ImageCount: 1}); !errors.Is(err, ErrSideChatTextOnly) {
+		t.Fatalf("image in /btw must return ErrSideChatTextOnly, got %v", err)
+	}
+	plan, err := PrepareSideChat(ctx, db, "root-chat", SideChatDraftInput{Draft: "/btw explain a2"}, true)
+	if err != nil || plan.ThroughItemID != "a2" || plan.Question != "explain a2" || !plan.OpenInSplitRight || !plan.ClearDraftOnlyAfterSent {
+		t.Fatalf("PrepareSideChat = %+v err=%v", plan, err)
+	}
+
+	if err := jst.UpsertItem(ctx, journal.Item{
+		SessionID: "root-chat", Epoch: "ep-1", ItemID: "a3-running", Ordinal: 5, Sequence: 5,
+		Kind: journal.ItemKindMessage, Role: "assistant", LifecycleState: "running", PayloadJSON: `{"text":"streaming"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planWhileRunning, err := PrepareSideChat(ctx, db, "root-chat", SideChatDraftInput{Draft: "/side while busy"}, false)
+	if err != nil || planWhileRunning.ThroughItemID != "a2" || planWhileRunning.OpenInSplitRight {
+		t.Fatalf("PrepareSideChat while newer reply running should pick latest finished a2, got %+v err=%v", planWhileRunning, err)
+	}
+}
+
+func TestCrossAgentSnapshotSpillSweepAndInPaneHarnessSwitch(t *testing.T) {
+	ctx := context.Background()
+	stateDir := t.TempDir()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	bigPatch := []byte(strings.Repeat("+added line of diff\n", 1500))
+	snapRes, err := WriteContinuationSnapshot(ctx, SnapshotRequest{
+		StateDir:            stateDir,
+		SessionID:           "s-snap",
+		WSLDistro:           "Ubuntu-24.04",
+		Mode:                HandoffModeFull,
+		SpillThresholdBytes: 4096,
+		Now:                 clock,
+		Items: []journal.Item{
+			{Kind: journal.ItemKindMessage, Role: "user", PayloadJSON: `{"text":"refactor parser"}`},
+			{Kind: journal.ItemKindDiff, Role: "assistant", PayloadJSON: `{"text":"applied patch"}`, OutputBlob: bigPatch},
+		},
+	})
+	if err != nil {
+		t.Fatalf("WriteContinuationSnapshot: %v", err)
+	}
+	if snapRes.SpillFileCount != 1 {
+		t.Fatalf("SpillFileCount = %d, want 1", snapRes.SpillFileCount)
+	}
+	if !strings.HasPrefix(snapRes.TargetPath, "/") {
+		t.Fatalf("WSL targetPath = %q, want Linux path", snapRes.TargetPath)
+	}
+	if got := ToWSLLinuxPath(`\\wsl$\Ubuntu-24.04\home\me\a.txt`); got != "/home/me/a.txt" {
+		t.Fatalf("ToWSLLinuxPath UNC = %q", got)
+	}
+	if got := ToWSLLinuxPath(`D:\dev\NeoWarp\out.txt`); got != "/mnt/d/dev/NeoWarp/out.txt" {
+		t.Fatalf("ToWSLLinuxPath drive = %q", got)
+	}
+	rawSnap, err := os.ReadFile(snapRes.HostPath)
+	if err != nil || !strings.Contains(string(rawSnap), "+added line of diff") {
+		t.Fatalf("snapshot missing streamed spill content: err=%v len=%d", err, len(rawSnap))
+	}
+	spillEntries, _ := os.ReadDir(filepath.Join(SnapshotRoot(stateDir), "spills"))
+	if len(spillEntries) != 0 {
+		t.Fatalf("expected spills cleaned up after export, found %d", len(spillEntries))
+	}
+
+	oldFile := filepath.Join(SnapshotRoot(stateDir), "old.txt")
+	if err := os.WriteFile(oldFile, []byte("ancient"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := now.Add(-8 * 24 * time.Hour)
+	_ = os.Chtimes(oldFile, oldTime, oldTime)
+	if err := SweepSnapshots(SnapshotRoot(stateDir), now, SnapshotMaxAge, SnapshotFolderMaxBytes, SnapshotMinAge); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected >7d snapshot swept, err=%v", err)
+	}
+
+	db := openHandoffTestDB(t)
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.CreateSession(ctx, journal.Session{
+		ID:                "s-switch",
+		WorkspaceDir:      `D:\dev\NeoWarp`,
+		ProviderKind:      "codex",
+		ProviderSessionID: "codex-orig-1",
+	}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `
+		UPDATE chat_state SET permission_mode = 'accept-edits', context_boundary = 2 WHERE session_id = 's-switch'`,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 6; i++ {
+		if err := jst.UpsertItem(ctx, journal.Item{
+			SessionID:   "s-switch",
+			Epoch:       "ep-1",
+			ItemID:      fmt.Sprintf("item-%d", i),
+			Ordinal:     int64(i),
+			Sequence:    int64(i),
+			Kind:        journal.ItemKindMessage,
+			Role:        "user",
+			PayloadJSON: fmt.Sprintf(`{"text":"msg-%d"}`, i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-switch",
+		TargetProvider:         "pi",
+		RequestedPermission:    delivery.PermissionFullAccess,
+		TargetSupportsApproval: true,
+	}); !errors.Is(err, delivery.ErrPermissionWidening) {
+		t.Fatalf("widening permission must fail with ErrPermissionWidening, got %v", err)
+	}
+
+	sw, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-switch",
+		TargetProvider:         "antigravity",
+		TargetModel:            "gemini-3-pro",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: true,
+	})
+	if err != nil || !sw.ContextRequired || sw.EffectiveMode != delivery.PermissionAsk || sw.DividerItemID == "" {
+		t.Fatalf("PrepareHarnessSwitch = %+v err=%v", sw, err)
+	}
+
+	pack, err := BuildHarnessSwitchContextPack(ctx, db, "s-switch", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pack.RowCount != 4 || pack.ByteCount > MaxHarnessSwitchBytes {
+		t.Fatalf("context pack after /clear boundary=2: rows=%d bytes=%d", pack.RowCount, pack.ByteCount)
+	}
+	if strings.Contains(pack.Text, "msg-1") || strings.Contains(pack.Text, "msg-2") || !strings.Contains(pack.Text, "msg-3") {
+		t.Fatalf("context pack leaked pre-/clear messages: %q", pack.Text)
+	}
+
+	reverted, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-switch",
+		TargetProvider:         "codex",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: true,
+	})
+	if err != nil || !reverted.RestoredOriginal {
+		t.Fatalf("A->B->A before commit must restore original handle, got %+v err=%v", reverted, err)
+	}
+	sessAfterRevert, err := jst.GetSession(ctx, "s-switch")
+	if err != nil || sessAfterRevert.ProviderKind != "codex" || sessAfterRevert.ProviderSessionID != "codex-orig-1" {
+		t.Fatalf("reverted session = %+v err=%v", sessAfterRevert, err)
+	}
+
+	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-switch",
+		TargetProvider:         "antigravity",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitHarnessSwitch(ctx, db, clock, "s-switch", "agy-new-99"); err != nil {
+		t.Fatal(err)
+	}
+	sessCommitted, err := jst.GetSession(ctx, "s-switch")
+	if err != nil || sessCommitted.ProviderSessionID != "agy-new-99" || sessCommitted.ProviderHandoffJSON != "" {
+		t.Fatalf("committed session = %+v err=%v", sessCommitted, err)
+	}
+}

@@ -1,0 +1,430 @@
+package checkpoints
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+)
+
+const rewindReceiptMethod = "agentSession.rewind"
+
+// RewindOrchestrator executes the crash-safe 5-stage rewind state machine
+// (preflight -> prepared -> provider-succeeded -> live-only file restore -> atomic epoch cut)
+// and enforces that deferred crash recovery never touches disk files.
+type RewindOrchestrator struct {
+	db          *sql.DB
+	checkpoints *Service
+	nowFn       func() time.Time
+	mu          sync.Mutex
+	sessMu      sync.Mutex
+	sessLocks   map[string]*sync.Mutex
+}
+
+// NewRewindOrchestrator creates a RewindOrchestrator over a v2 SQLite DB and checkpoint Service.
+func NewRewindOrchestrator(db *sql.DB, svc *Service, nowFn func() time.Time) (*RewindOrchestrator, error) {
+	if db == nil {
+		return nil, fmt.Errorf("%w: db is required", ErrInvalidArgument)
+	}
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	return &RewindOrchestrator{
+		db:          db,
+		checkpoints: svc,
+		nowFn:       nowFn,
+		sessLocks:   make(map[string]*sync.Mutex),
+	}, nil
+}
+
+func (o *RewindOrchestrator) sessionMutex(sessionID string) *sync.Mutex {
+	o.sessMu.Lock()
+	defer o.sessMu.Unlock()
+	m, ok := o.sessLocks[sessionID]
+	if !ok {
+		m = &sync.Mutex{}
+		o.sessLocks[sessionID] = m
+	}
+	return m
+}
+
+// ExecuteRewind runs a live rewind through preflight, durable prepared state, provider
+// revert/fork, durable provider-succeeded state, live-only file restore, and atomic epoch cut.
+func (o *RewindOrchestrator) ExecuteRewind(
+	ctx context.Context,
+	req RewindRequest,
+	hooks RewindHooks,
+) (RewindResult, error) {
+	if req.OperationID == "" || req.CallerKey == "" || req.SessionID == "" || req.ItemID == "" {
+		return RewindResult{}, ErrInvalidArgument
+	}
+	sl := o.sessionMutex(req.SessionID)
+	sl.Lock()
+	defer sl.Unlock()
+	if prev, found, err := o.LatestPendingRewind(ctx, req.SessionID); err != nil {
+		return RewindResult{}, err
+	} else if found && (prev.Phase == PhasePrepared || prev.Phase == PhaseProviderSucceeded) {
+		return RewindResult{Phase: PhaseRefused, RefusalReason: "outcome-unknown"}, ErrOutcomeUnknown
+	}
+
+	curEpoch, targetOrdinal, err := o.preflightTarget(ctx, req.SessionID, req.ExpectedEpoch, req.ItemID)
+	if err != nil {
+		reason := "invalid-target"
+		if errors.Is(err, ErrStaleEpoch) {
+			reason = "stale-epoch"
+		}
+		return RewindResult{Phase: PhaseRefused, RefusalReason: reason}, err
+	}
+
+	if req.RestoreFiles {
+		if o.checkpoints == nil {
+			return RewindResult{Phase: PhaseRefused, RefusalReason: "checkpoint-unavailable"}, ErrCheckpointUnavailable
+		}
+		avail := o.checkpoints.CheckAvailability(ctx, req.SessionID, req.ItemID, req.BusyCheck)
+		if !avail.CanRestoreFiles {
+			if avail.Reason == "workspace-busy" {
+				return RewindResult{Phase: PhaseRefused, RefusalReason: avail.Reason}, ErrWorkspaceBusy
+			}
+			return RewindResult{Phase: PhaseRefused, RefusalReason: avail.Reason}, ErrCheckpointUnavailable
+		}
+	}
+
+	rec := RewindRecord{
+		OperationID:   req.OperationID,
+		CallerKey:     req.CallerKey,
+		SessionID:     req.SessionID,
+		ItemID:        req.ItemID,
+		ExpectedEpoch: curEpoch,
+		RestoreFiles:  req.RestoreFiles,
+		Phase:         PhasePrepared,
+		UpdatedAt:     journal.FormatTime(o.nowFn().UTC()),
+	}
+	if err := o.saveRewindRecord(ctx, rec); err != nil {
+		return RewindResult{}, err
+	}
+
+	if hooks.RevertProvider != nil {
+		out, err := hooks.RevertProvider(ctx, rec)
+		if err != nil {
+			return RewindResult{Phase: PhasePrepared, RefusalReason: "outcome-unknown"}, err
+		}
+		if !out.OK {
+			if out.OutcomeUnknown {
+				return RewindResult{Phase: PhasePrepared, RefusalReason: "outcome-unknown"}, ErrOutcomeUnknown
+			}
+			rec.Phase = PhaseRefused
+			rec.RefusalReason = out.RefusalReason
+			if rec.RefusalReason == "" {
+				rec.RefusalReason = "provider-refused"
+			}
+			rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
+			_ = o.saveRewindRecord(ctx, rec)
+			return RewindResult{Phase: PhaseRefused, RefusalReason: rec.RefusalReason}, nil
+		}
+	}
+
+	rec.Phase = PhaseProviderSucceeded
+	rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
+	if err := o.saveRewindRecord(ctx, rec); err != nil {
+		return RewindResult{}, err
+	}
+
+	if req.RestoreFiles && o.checkpoints != nil {
+		outcome := o.checkpoints.RestoreForRewind(ctx, req.SessionID, req.ItemID, req.OperationID, req.BusyCheck)
+		restored := outcome.OK
+		rec.FilesRestored = &restored
+		rec.FilesRollbackIncomplete = outcome.RollbackIncomplete
+		rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
+		if err := o.saveRewindRecord(ctx, rec); err != nil {
+			return RewindResult{}, err
+		}
+	}
+
+	return o.commitAtomicEpochCut(ctx, rec, targetOrdinal)
+}
+
+// RecoverRewind settles an interrupted rewind left in phase="prepared" or
+// phase="provider-succeeded". CRITICAL INVARIANT: deferred crash recovery NEVER
+// touches disk files and explicitly marks FilesRestored=false when RestoreFiles was requested.
+func (o *RewindOrchestrator) RecoverRewind(
+	ctx context.Context,
+	sessionID string,
+	hooks RewindHooks,
+) (RewindResult, bool, error) {
+	if sessionID == "" {
+		return RewindResult{}, false, ErrInvalidArgument
+	}
+	sl := o.sessionMutex(sessionID)
+	sl.Lock()
+	defer sl.Unlock()
+
+	rec, found, err := o.LatestPendingRewind(ctx, sessionID)
+	if err != nil || !found {
+		return RewindResult{}, false, err
+	}
+	if rec.Phase != PhasePrepared && rec.Phase != PhaseProviderSucceeded {
+		return RewindResult{}, false, nil
+	}
+
+	if rec.Phase == PhasePrepared {
+		if hooks.RecoverProvider == nil {
+			return RewindResult{Phase: PhasePrepared, RefusalReason: "outcome-unknown"}, true, ErrOutcomeUnknown
+		}
+		out, err := hooks.RecoverProvider(ctx, rec)
+		if err != nil {
+			return RewindResult{Phase: PhasePrepared, RefusalReason: "outcome-unknown"}, true, err
+		}
+		if !out.OK {
+			if out.OutcomeUnknown {
+				return RewindResult{Phase: PhasePrepared, RefusalReason: "outcome-unknown"}, true, ErrOutcomeUnknown
+			}
+			rec.Phase = PhaseRefused
+			rec.RefusalReason = out.RefusalReason
+			if rec.RefusalReason == "" {
+				rec.RefusalReason = "provider-refused"
+			}
+			rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
+			if err := o.saveRewindRecord(ctx, rec); err != nil {
+				return RewindResult{}, true, err
+			}
+			return RewindResult{Phase: PhaseRefused, RefusalReason: rec.RefusalReason}, true, nil
+		}
+		rec.Phase = PhaseProviderSucceeded
+		rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
+		if err := o.saveRewindRecord(ctx, rec); err != nil {
+			return RewindResult{}, true, err
+		}
+	}
+
+	if rec.RestoreFiles && rec.FilesRestored == nil {
+		notRestored := false
+		rec.FilesRestored = &notRestored
+		rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
+		if err := o.saveRewindRecord(ctx, rec); err != nil {
+			return RewindResult{}, true, err
+		}
+	}
+
+	_, targetOrdinal, err := o.preflightTarget(ctx, rec.SessionID, rec.ExpectedEpoch, rec.ItemID)
+	if err != nil {
+		return RewindResult{}, true, err
+	}
+	res, err := o.commitAtomicEpochCut(ctx, rec, targetOrdinal)
+	return res, true, err
+}
+
+// LatestPendingRewind returns the newest persisted rewind record for sessionID if any.
+func (o *RewindOrchestrator) LatestPendingRewind(ctx context.Context, sessionID string) (RewindRecord, bool, error) {
+	row := o.db.QueryRowContext(ctx, `
+		SELECT COALESCE(result_json, '')
+		FROM chat_command_receipts
+		WHERE session_id = ? AND method = ?
+		ORDER BY accepted_at DESC, rowid DESC LIMIT 1`,
+		sessionID, rewindReceiptMethod,
+	)
+	var raw string
+	err := row.Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || raw == "" {
+		return RewindRecord{}, false, nil
+	}
+	if err != nil {
+		return RewindRecord{}, false, err
+	}
+	var rec RewindRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		return RewindRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+func (o *RewindOrchestrator) preflightTarget(
+	ctx context.Context,
+	sessionID, expectedEpoch, itemID string,
+) (string, int64, error) {
+	var curEpoch string
+	if err := o.db.QueryRowContext(ctx, `
+		SELECT epoch FROM chat_state WHERE session_id = ?`, sessionID,
+	).Scan(&curEpoch); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", 0, ErrInvalidTarget
+		}
+		return "", 0, err
+	}
+	if expectedEpoch != "" && curEpoch != expectedEpoch {
+		return "", 0, ErrStaleEpoch
+	}
+	var ordinal int64
+	if err := o.db.QueryRowContext(ctx, `
+		SELECT ordinal FROM chat_items WHERE session_id = ? AND epoch = ? AND item_id = ?`,
+		sessionID, curEpoch, itemID,
+	).Scan(&ordinal); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", 0, ErrInvalidTarget
+		}
+		return "", 0, err
+	}
+	return curEpoch, ordinal, nil
+}
+
+func (o *RewindOrchestrator) saveRewindRecord(ctx context.Context, rec RewindRecord) error {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	fp := rewindFingerprint(rec.SessionID, rec.ExpectedEpoch, rec.ItemID, rec.RestoreFiles)
+	status := "accepted"
+	var rejJSON any
+	if rec.Phase == PhaseRefused {
+		status = "rejected"
+		rejJSON = string(raw)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, err = o.db.ExecContext(ctx, `
+		INSERT INTO chat_command_receipts (
+			operation_id, caller_key, session_id, method, fingerprint,
+			status, result_json, rejection_json, accepted_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(operation_id, caller_key) DO UPDATE SET
+			status = excluded.status,
+			result_json = excluded.result_json,
+			rejection_json = excluded.rejection_json,
+			accepted_at = excluded.accepted_at`,
+		rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod, fp,
+		status, string(raw), rejJSON, rec.UpdatedAt,
+	)
+	return err
+}
+
+func (o *RewindOrchestrator) commitAtomicEpochCut(
+	ctx context.Context,
+	rec RewindRecord,
+	targetOrdinal int64,
+) (RewindResult, error) {
+	now := o.nowFn().UTC()
+	nowRaw := journal.FormatTime(now)
+	newEpoch := nextRewindEpoch(rec.ExpectedEpoch, rec.OperationID)
+	rec.NewEpoch = newEpoch
+	rec.Phase = PhaseCompleted
+	rec.UpdatedAt = nowRaw
+	encodedRec, err := json.Marshal(rec)
+	if err != nil {
+		return RewindResult{}, err
+	}
+
+	o.mu.Lock()
+	tx, err := o.db.BeginTx(ctx, nil)
+	if err != nil {
+		o.mu.Unlock()
+		return RewindResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	removedRows, err := tx.QueryContext(ctx, `
+		SELECT item_id FROM chat_items
+		WHERE session_id = ? AND epoch = ? AND ordinal >= ?`,
+		rec.SessionID, rec.ExpectedEpoch, targetOrdinal,
+	)
+	if err != nil {
+		o.mu.Unlock()
+		return RewindResult{}, err
+	}
+	var removedItemIDs []string
+	for removedRows.Next() {
+		var id string
+		if err := removedRows.Scan(&id); err != nil {
+			_ = removedRows.Close()
+			o.mu.Unlock()
+			return RewindResult{}, err
+		}
+		removedItemIDs = append(removedItemIDs, id)
+	}
+	_ = removedRows.Close()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+			kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+			payload_json, output_blob, created_at, updated_at
+		)
+		SELECT session_id, ?, item_id, ordinal, revision, sequence, turn_item_id,
+		       kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+		       payload_json, output_blob, created_at, updated_at
+		FROM chat_items
+		WHERE session_id = ? AND epoch = ? AND ordinal < ?`,
+		newEpoch, rec.SessionID, rec.ExpectedEpoch, targetOrdinal,
+	); err != nil {
+		o.mu.Unlock()
+		return RewindResult{}, err
+	}
+
+	var maxSeq int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(sequence), 0) FROM chat_items WHERE session_id = ? AND epoch = ?`,
+		rec.SessionID, newEpoch,
+	).Scan(&maxSeq); err != nil {
+		o.mu.Unlock()
+		return RewindResult{}, err
+	}
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE chat_state
+		SET epoch = ?, last_sequence = ?, context_boundary = MIN(context_boundary, ?),
+		    active_turn_item_id = '', last_activity_at = ?
+		WHERE session_id = ? AND epoch = ?`,
+		newEpoch, maxSeq, maxSeq, nowRaw, rec.SessionID, rec.ExpectedEpoch,
+	)
+	if err != nil {
+		o.mu.Unlock()
+		return RewindResult{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		o.mu.Unlock()
+		return RewindResult{}, ErrStaleEpoch
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE chat_command_receipts
+		SET status = 'accepted', result_json = ?, accepted_at = ?
+		WHERE operation_id = ? AND caller_key = ?`,
+		string(encodedRec), nowRaw, rec.OperationID, rec.CallerKey,
+	); err != nil {
+		o.mu.Unlock()
+		return RewindResult{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		o.mu.Unlock()
+		return RewindResult{}, err
+	}
+	o.mu.Unlock()
+
+	if o.checkpoints != nil && len(removedItemIDs) > 0 {
+		_ = o.checkpoints.PruneAfterRewind(ctx, rec.SessionID, removedItemIDs)
+	}
+	restored := rec.FilesRestored != nil && *rec.FilesRestored
+	return RewindResult{
+		Phase:                   PhaseCompleted,
+		ItemID:                  rec.ItemID,
+		Epoch:                   newEpoch,
+		FilesRestored:           restored,
+		FilesRollbackIncomplete: rec.FilesRollbackIncomplete,
+	}, nil
+}
+
+func rewindFingerprint(sessionID, expectedEpoch, itemID string, restoreFiles bool) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%v", sessionID, expectedEpoch, itemID, restoreFiles)))
+	return hex.EncodeToString(sum[:])
+}
+
+func nextRewindEpoch(prevEpoch, opID string) string {
+	sum := sha256.Sum256([]byte(prevEpoch + "\x00" + opID))
+	return "ep-" + hex.EncodeToString(sum[:])[:16]
+}
