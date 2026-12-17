@@ -87,6 +87,26 @@ func TestMigrationsCreateAllCoreAndChatTablesIdempotently(t *testing.T) {
 		"chat_attachment_sweeps",
 		"chat_rewind_checkpoints",
 		"chat_model_catalog",
+		"bots",
+		"bot_sessions",
+		"bot_items",
+		"bot_item_events",
+		"bot_item_links",
+		"bot_memory_history",
+		"bot_skill_proposals",
+		"bot_orchestration_runs",
+		"bot_orchestration_messages",
+		"bot_orchestration_deliveries",
+		"bot_orchestration_receipts",
+		"bot_worker_dispatches",
+		"bot_worker_archives",
+		"bot_groups",
+		"bot_group_messages",
+		"bot_group_operations",
+		"bot_group_pending",
+		"bot_schedules",
+		"bot_pr_watches",
+		"bot_audit_events",
 	}
 
 	got := make(map[string]bool)
@@ -437,6 +457,120 @@ func TestChatJournalMigrationTriggersConstraintsAndCascade(t *testing.T) {
 		}
 		if count != 0 {
 			t.Errorf("expected %s empty after chat_sessions cascade delete, got %d", tbl, count)
+		}
+	}
+}
+
+func TestBotsMigrationConstraintsAndCascade(t *testing.T) {
+	db := openTestSQLite(t)
+	if _, err := migrations.Apply(db); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	now := "2026-12-18T06:30:00Z"
+
+	if _, err := db.Exec(
+		`INSERT INTO chat_sessions (id, workspace_dir, provider_kind, created_at, updated_at)
+		 VALUES ('cs-bot-1', 'D:\dev\NeoWarp', 'codex', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert chat_session: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bots (id, slug, name, agent, folder, created_at, updated_at)
+		 VALUES ('bot-1', 'reviewer', 'Reviewer', 'codex', 'reviewer', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert bot: %v", err)
+	}
+	var allowApprovals int
+	if err := db.QueryRow(`SELECT allow_worker_approvals FROM bots WHERE id = 'bot-1'`).Scan(&allowApprovals); err != nil || allowApprovals != 0 {
+		t.Fatalf("allow_worker_approvals default = (%d, %v), want 0", allowApprovals, err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_sessions (bot_id, chat_session_id, is_home, kind, created_at)
+		 VALUES ('bot-1', 'cs-bot-1', 1, 'home', ?)`, now,
+	); err != nil {
+		t.Fatalf("insert bot_session: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_items (uid, bot_id, number, title, status, last_activity_at, created_at, updated_at)
+		 VALUES ('item-1', 'bot-1', 1, 'Audit PR', 'needs-you', ?, ?, ?)`, now, now, now,
+	); err != nil {
+		t.Fatalf("insert bot_item: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_items (uid, bot_id, number, title, status, last_activity_at, created_at, updated_at)
+		 VALUES ('item-dup', 'bot-1', 1, 'Dup number', 'in-progress', ?, ?, ?)`, now, now, now,
+	); err == nil {
+		t.Fatal("expected UNIQUE violation reusing bot_items.number")
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_item_events (item_uid, kind, actor_json, mail_state, created_at)
+		 VALUES ('item-1', 'comment', '{"kind":"owner"}', 'owed', ?)`, now,
+	); err != nil {
+		t.Fatalf("insert owed bot_item_event: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_item_events (item_uid, kind, actor_json, mail_state, created_at)
+		 VALUES ('item-1', 'comment', '{}', 'bogus', ?)`, now,
+	); err == nil {
+		t.Fatal("expected CHECK violation on invalid mail_state")
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_orchestration_runs (id, bot_id, objective, coordinator_session_id, created_at, updated_at)
+		 VALUES ('run-1', 'bot-1', 'Fix CI', 'cs-bot-1', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert bot_orchestration_run: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_worker_dispatches (dispatch_id, run_id, bot_id, item_uid, agent, state, auto_release_at, created_at, updated_at)
+		 VALUES ('d-1', 'run-1', 'bot-1', 'item-1', 'codex', 'ready', ?, ?, ?)`, now, now, now,
+	); err != nil {
+		t.Fatalf("insert bot_worker_dispatch: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_worker_archives (dispatch_id, kind, content, created_at)
+		 VALUES ('d-1', 'terminal_tail', 'all green', ?)`, now,
+	); err != nil {
+		t.Fatalf("insert bot_worker_archive: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_memory_history (id, bot_id, version, author_kind, change_json, created_at)
+		 VALUES ('mh-1', 'bot-1', 1, 'bot', '{}', ?)`, now,
+	); err != nil {
+		t.Fatalf("insert bot_memory_history: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_skill_proposals (id, bot_id, skill_name, summary, content_md, status, created_at)
+		 VALUES ('sp-1', 'bot-1', 'lint-fix', 'Fix lints', '# Skill', 'pending', ?)`, now,
+	); err != nil {
+		t.Fatalf("insert bot_skill_proposal: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_audit_events (bot_id, initiator_kind, action, decision, created_at)
+		 VALUES ('bot-1', 'look_around', 'read_repo', 'allow', ?)`, now,
+	); err != nil {
+		t.Fatalf("insert bot_audit_event: %v", err)
+	}
+
+	if _, err := db.Exec(`DELETE FROM bots WHERE id = 'bot-1'`); err != nil {
+		t.Fatalf("delete bot cascade: %v", err)
+	}
+	for _, tbl := range []string{
+		"bot_sessions",
+		"bot_items",
+		"bot_item_events",
+		"bot_memory_history",
+		"bot_skill_proposals",
+		"bot_orchestration_runs",
+		"bot_worker_dispatches",
+		"bot_worker_archives",
+		"bot_audit_events",
+	} {
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + tbl).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", tbl, err)
+		}
+		if count != 0 {
+			t.Errorf("expected %s empty after bots cascade delete, got %d", tbl, count)
 		}
 	}
 }
