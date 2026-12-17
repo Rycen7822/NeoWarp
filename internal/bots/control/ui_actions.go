@@ -1,0 +1,465 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+)
+
+// UIActionKind enumerates controlled NeoWarp desktop UI self-control operations.
+type UIActionKind string
+
+const (
+	UIActionFileOpen        UIActionKind = "file.open"
+	UIActionFileDiff        UIActionKind = "file.diff"
+	UIActionFileOpenChanged UIActionKind = "file.open_changed"
+	UIActionBotChatsOpen    UIActionKind = "bot.chats.open"
+	UIActionOfferProposal   UIActionKind = "offer.proposal"
+)
+
+// UIActionStatus reports how UIActionController handled a request.
+type UIActionStatus string
+
+const (
+	UIStatusExecuted             UIActionStatus = "executed"
+	UIStatusConfirmationRequired UIActionStatus = "confirmation_required"
+	UIStatusDenied               UIActionStatus = "denied"
+)
+
+var (
+	// ErrRendererUnavailable indicates no desktop renderer is attached to open tabs.
+	ErrRendererUnavailable = errors.New("bots/control: desktop renderer unavailable")
+	// ErrUIActionDenied indicates policy.InitiatorKind or path guard denied the UI action.
+	ErrUIActionDenied = errors.New("bots/control: UI action denied by policy")
+	// ErrUnattendedL3Blocked indicates an unattended LevelL3 action is strictly blocked.
+	ErrUnattendedL3Blocked = errors.New("bots/control: unattended L3 action blocked even with auto-approve")
+)
+
+// UIActionRequest describes one controlled NeoWarp UI or proposal request.
+type UIActionRequest struct {
+	Kind             UIActionKind         `json:"kind"`
+	BotID            string               `json:"bot_id,omitempty"`
+	SessionID        string               `json:"session_id,omitempty"`
+	Initiator        policy.InitiatorKind `json:"initiator,omitempty"`
+	WorktreeRoot     string               `json:"worktree_root,omitempty"`
+	WorktreeSelector string               `json:"worktree_selector,omitempty"`
+	Path             string               `json:"path,omitempty"`
+	Line             int                  `json:"line,omitempty"`
+	Column           int                  `json:"column,omitempty"`
+	Staged           bool                 `json:"staged,omitempty"`
+	Mode             string               `json:"mode,omitempty"`
+	ChatID           string               `json:"chat_id,omitempty"`
+	Focus            bool                 `json:"focus,omitempty"`
+	OfferKind        string               `json:"offer_kind,omitempty"`
+	OfferTitle       string               `json:"offer_title,omitempty"`
+	OfferSummary     string               `json:"offer_summary,omitempty"`
+	OfferPayload     map[string]any       `json:"offer_payload,omitempty"`
+	PolicyAction     policy.ActionKind    `json:"policy_action,omitempty"`
+	RiskLevel        policy.Level         `json:"risk_level,omitempty"`
+}
+
+// ConfirmationCard describes a pending owner approval card emitted when
+// bots_auto_approve_ui_actions is false.
+type ConfirmationCard struct {
+	CardID  string          `json:"card_id"`
+	Kind    UIActionKind    `json:"kind"`
+	Title   string          `json:"title"`
+	Summary string          `json:"summary"`
+	Request UIActionRequest `json:"request"`
+}
+
+// UIActionReceipt is returned by a desktop UIActionExecutor upon execution.
+type UIActionReceipt struct {
+	TabID   string   `json:"tab_id,omitempty"`
+	Focused bool     `json:"focused"`
+	Opened  []string `json:"opened,omitempty"`
+}
+
+// UIActionOutcome reports the final decision, optional execution receipt, or
+// confirmation card from UIActionController.Dispatch.
+type UIActionOutcome struct {
+	Status       UIActionStatus    `json:"status"`
+	AutoApproved bool              `json:"auto_approved"`
+	Focused      bool              `json:"focused"`
+	Reason       string            `json:"reason,omitempty"`
+	Receipt      *UIActionReceipt  `json:"receipt,omitempty"`
+	Card         *ConfirmationCard `json:"card,omitempty"`
+}
+
+// UIActionExecutor applies validated UI actions in the active desktop shell.
+type UIActionExecutor interface {
+	ExecuteUIAction(ctx context.Context, req UIActionRequest) (UIActionReceipt, error)
+}
+
+// UIActionExecutorFunc adapts a function to UIActionExecutor.
+type UIActionExecutorFunc func(ctx context.Context, req UIActionRequest) (UIActionReceipt, error)
+
+// ExecuteUIAction calls f(ctx, req).
+func (f UIActionExecutorFunc) ExecuteUIAction(ctx context.Context, req UIActionRequest) (UIActionReceipt, error) {
+	return f(ctx, req)
+}
+
+// UIActionConfig configures UIActionController behavior.
+type UIActionConfig struct {
+	AutoApproveUIActions func() bool
+	PolicyEngine         *policy.Engine
+	Executor             UIActionExecutor
+	DB                   *sql.DB
+	Now                  func() time.Time
+}
+
+// UIActionController enforces background-first defaults, bots_auto_approve_ui_actions,
+// and hard unattended LevelL3 protection across all NeoWarp UI self-control actions.
+type UIActionController struct {
+	autoApproveFn func() bool
+	engine        *policy.Engine
+	executor      UIActionExecutor
+	db            *sql.DB
+	nowFn         func() time.Time
+}
+
+// NewUIActionController builds a UIActionController from cfg.
+func NewUIActionController(cfg UIActionConfig) *UIActionController {
+	autoFn := cfg.AutoApproveUIActions
+	if autoFn == nil {
+		autoFn = func() bool { return false }
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	return &UIActionController{
+		autoApproveFn: autoFn,
+		engine:        cfg.PolicyEngine,
+		executor:      cfg.Executor,
+		db:            cfg.DB,
+		nowFn:         nowFn,
+	}
+}
+
+// Dispatch validates req, applies policy.InitiatorKind hard fuses, checks
+// bots_auto_approve_ui_actions, and either emits a ConfirmationCard or invokes
+// the configured UIActionExecutor.
+func (c *UIActionController) Dispatch(ctx context.Context, req UIActionRequest) (UIActionOutcome, error) {
+	norm, err := normalizeAndValidateUIAction(req)
+	if err != nil {
+		return UIActionOutcome{}, err
+	}
+	initiator := norm.Initiator.Effective()
+	if !initiator.Valid() {
+		return UIActionOutcome{}, fmt.Errorf("%w: invalid initiator %q", ErrInvalidArgument, norm.Initiator)
+	}
+
+	if initiator == policy.InitiatorMemoryTidy {
+		c.recordAudit(ctx, norm, initiator, string(policy.LevelL0), "deny", "memory_tidy_tools_forbidden")
+		return UIActionOutcome{Status: UIStatusDenied, Reason: "memory_tidy forbids all tool actions"}, ErrUIActionDenied
+	}
+	if initiator == policy.InitiatorLookAround &&
+		(norm.Focus || norm.Kind == UIActionOfferProposal || norm.Kind == UIActionBotChatsOpen) {
+		c.recordAudit(ctx, norm, initiator, string(policy.LevelL0), "deny", "look_around_read_only_only")
+		return UIActionOutcome{Status: UIStatusDenied, Reason: "look_around permits only background file views"}, ErrUIActionDenied
+	}
+
+	effLevel, err := c.evaluateRiskLevel(ctx, norm, initiator)
+	if err != nil {
+		c.recordAudit(ctx, norm, initiator, string(policy.LevelL3), "deny", err.Error())
+		return UIActionOutcome{Status: UIStatusDenied, Reason: err.Error()}, err
+	}
+
+	requiresConfirm := norm.Focus || norm.Kind == UIActionOfferProposal || effLevel == policy.LevelL3
+	autoApprove := c.autoApproveFn()
+
+	if effLevel == policy.LevelL3 {
+		if initiator.IsUnattended() {
+			c.recordAudit(ctx, norm, initiator, string(policy.LevelL3), "deny", "unattended_l3_blocked")
+			return UIActionOutcome{
+				Status: UIStatusDenied,
+				Reason: "unattended L3 action is blocked regardless of bots_auto_approve_ui_actions",
+			}, ErrUnattendedL3Blocked
+		}
+		card := buildConfirmationCard(norm)
+		c.recordAudit(ctx, norm, initiator, string(policy.LevelL3), "confirm_required", "l3_explicit_human_approval")
+		return UIActionOutcome{
+			Status: UIStatusConfirmationRequired,
+			Reason: "L3 action always requires explicit human confirmation",
+			Card:   &card,
+		}, nil
+	}
+
+	if requiresConfirm && !autoApprove {
+		card := buildConfirmationCard(norm)
+		c.recordAudit(ctx, norm, initiator, string(effLevel), "confirm_required", "bots_auto_approve_ui_actions_off")
+		return UIActionOutcome{
+			Status: UIStatusConfirmationRequired,
+			Reason: "confirmation card emitted (bots_auto_approve_ui_actions is off)",
+			Card:   &card,
+		}, nil
+	}
+
+	if c.executor == nil {
+		return UIActionOutcome{}, ErrRendererUnavailable
+	}
+	receipt, err := c.executor.ExecuteUIAction(ctx, norm)
+	if err != nil {
+		return UIActionOutcome{}, err
+	}
+	autoApproved := requiresConfirm && autoApprove
+	decision := "executed_background"
+	if autoApproved {
+		decision = "auto_approved"
+	}
+	c.recordAudit(ctx, norm, initiator, string(effLevel), decision, "")
+	return UIActionOutcome{
+		Status:       UIStatusExecuted,
+		AutoApproved: autoApproved,
+		Focused:      receipt.Focused,
+		Receipt:      &receipt,
+	}, nil
+}
+
+func (c *UIActionController) evaluateRiskLevel(
+	ctx context.Context,
+	req UIActionRequest,
+	initiator policy.InitiatorKind,
+) (policy.Level, error) {
+	level := req.RiskLevel
+	if req.PolicyAction != "" {
+		actionLvl, err := policy.RequiredLevel(req.PolicyAction)
+		if err != nil {
+			return policy.LevelL3, fmt.Errorf("%w: %v", ErrUIActionDenied, err)
+		}
+		if !level.Valid() || actionLvl.Exceeds(level) {
+			level = actionLvl
+		}
+		if c.engine != nil && req.WorktreeRoot != "" {
+			dec, eerr := c.engine.Evaluate(ctx, policy.ActionRequest{
+				RequestID:    newCtrlID("ui"),
+				RunID:        nonEmptyOrDefault(req.SessionID, "ui-action"),
+				StepID:       string(req.Kind),
+				BotID:        req.BotID,
+				Initiator:    initiator,
+				Action:       req.PolicyAction,
+				WorktreeRoot: req.WorktreeRoot,
+				PlanDigest:   "ui:" + string(req.Kind),
+				PlanMaxLevel: level,
+				RequestedAt:  c.nowFn().UTC(),
+			}, nil)
+			if eerr != nil {
+				return policy.LevelL3, eerr
+			}
+			if dec.Outcome == policy.DecisionDeny {
+				if dec.ReasonCode == "unattended_l3_blocked" {
+					return policy.LevelL3, ErrUnattendedL3Blocked
+				}
+				return level, fmt.Errorf("%w: %s", ErrUIActionDenied, dec.Reason)
+			}
+		}
+	}
+	if !level.Valid() {
+		if req.Kind == UIActionOfferProposal {
+			level = policy.LevelL1
+		} else {
+			level = policy.LevelL0
+		}
+	}
+	if level == policy.LevelL3 && initiator.IsUnattended() {
+		return policy.LevelL3, ErrUnattendedL3Blocked
+	}
+	return level, nil
+}
+
+func (c *UIActionController) recordAudit(
+	ctx context.Context,
+	req UIActionRequest,
+	initiator policy.InitiatorKind,
+	riskLevel, decision, reason string,
+) {
+	if c.db == nil {
+		return
+	}
+	detail := map[string]any{
+		"kind":       req.Kind,
+		"path":       req.Path,
+		"chat_id":    req.ChatID,
+		"focus":      req.Focus,
+		"offer_kind": req.OfferKind,
+		"reason":     reason,
+	}
+	raw, _ := json.Marshal(detail)
+	var botArg any
+	if strings.TrimSpace(req.BotID) != "" {
+		botArg = req.BotID
+	}
+	_, _ = c.db.ExecContext(ctx, `
+		INSERT INTO bot_audit_events (
+			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		botArg, req.SessionID, string(initiator), string(req.Kind), riskLevel,
+		decision, string(raw), c.nowFn().UTC().Format(tsFormat),
+	)
+}
+
+func normalizeAndValidateUIAction(req UIActionRequest) (UIActionRequest, error) {
+	out := req
+	out.Path = strings.TrimSpace(out.Path)
+	out.ChatID = strings.TrimSpace(out.ChatID)
+	out.Mode = strings.ToLower(strings.TrimSpace(out.Mode))
+	out.OfferKind = strings.ToLower(strings.TrimSpace(out.OfferKind))
+	out.OfferTitle = strings.TrimSpace(out.OfferTitle)
+	out.OfferSummary = strings.TrimSpace(out.OfferSummary)
+
+	switch out.Kind {
+	case UIActionFileOpen:
+		if out.Path == "" {
+			return out, fmt.Errorf("%w: file.open requires path", ErrInvalidArgument)
+		}
+		if out.Column > 0 && out.Line <= 0 {
+			return out, fmt.Errorf("%w: --column requires --line", ErrInvalidArgument)
+		}
+		if out.Line < 0 || out.Column < 0 {
+			return out, fmt.Errorf("%w: line and column must be >= 1", ErrInvalidArgument)
+		}
+		if err := checkPathWithinWorktree(out.WorktreeRoot, out.Path); err != nil {
+			return out, err
+		}
+	case UIActionFileDiff:
+		if out.Path == "" {
+			return out, fmt.Errorf("%w: file.diff requires path", ErrInvalidArgument)
+		}
+		if err := checkPathWithinWorktree(out.WorktreeRoot, out.Path); err != nil {
+			return out, err
+		}
+	case UIActionFileOpenChanged:
+		if out.Mode == "" {
+			out.Mode = "diff"
+		}
+		if out.Mode != "edit" && out.Mode != "diff" && out.Mode != "both" {
+			return out, fmt.Errorf("%w: invalid open-changed mode %q", ErrInvalidArgument, out.Mode)
+		}
+	case UIActionBotChatsOpen:
+		if out.ChatID == "" {
+			return out, fmt.Errorf("%w: bot.chats.open requires chat_id", ErrInvalidArgument)
+		}
+	case UIActionOfferProposal:
+		if out.OfferKind == "" || out.OfferTitle == "" {
+			return out, fmt.Errorf("%w: offer.proposal requires offer_kind and offer_title", ErrInvalidArgument)
+		}
+	default:
+		return out, fmt.Errorf("%w: unknown UI action kind %q", ErrInvalidArgument, out.Kind)
+	}
+	return out, nil
+}
+
+func checkPathWithinWorktree(worktreeRoot, targetPath string) error {
+	root := strings.TrimSpace(worktreeRoot)
+	if root == "" {
+		return nil
+	}
+	canonicalRoot, err := pathguard.ResolveRootDir(root, "worktree_root")
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUIActionDenied, err)
+	}
+	cleanRoot := filepath.Clean(root)
+	joined := targetPath
+	if !filepath.IsAbs(joined) {
+		joined = filepath.Join(cleanRoot, targetPath)
+	}
+	joined = filepath.Clean(joined)
+	rel, err := filepath.Rel(cleanRoot, joined)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%w: path %q escapes worktree %q", ErrUIActionDenied, targetPath, cleanRoot)
+	}
+	_, err = verifySubpathWithinCanonicalRoot(canonicalRoot, filepath.Join(canonicalRoot, rel), targetPath, 0)
+	return err
+}
+
+func verifySubpathWithinCanonicalRoot(canonicalRoot, candidate, origPath string, depth int) (string, error) {
+	if depth > 16 {
+		return "", fmt.Errorf("%w: too many symlink/junction hops for %q", ErrUIActionDenied, origPath)
+	}
+	cleanCand := filepath.Clean(candidate)
+	if cleanCand != canonicalRoot && !pathguard.IsStrictlyWithinRoot(canonicalRoot, cleanCand) {
+		return "", fmt.Errorf("%w: symlink/junction %q escapes worktree %q", ErrUIActionDenied, origPath, canonicalRoot)
+	}
+	if cleanCand == canonicalRoot {
+		return canonicalRoot, nil
+	}
+	rel, err := filepath.Rel(canonicalRoot, cleanCand)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%w: path %q escapes worktree %q", ErrUIActionDenied, origPath, canonicalRoot)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	curr := canonicalRoot
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		curr = filepath.Join(curr, seg)
+		info, lerr := os.Lstat(curr)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				return curr, nil
+			}
+			return "", fmt.Errorf("%w: lstat %q: %v", ErrUIActionDenied, curr, lerr)
+		}
+		if pathguard.IsSymlinkOrReparsePoint(info) {
+			dest, rerr := os.Readlink(curr)
+			if rerr != nil {
+				return "", fmt.Errorf("%w: unreadable reparse point %q: %v", ErrUIActionDenied, curr, rerr)
+			}
+			if !filepath.IsAbs(dest) {
+				dest = filepath.Join(filepath.Dir(curr), dest)
+			}
+			dest = filepath.Clean(dest)
+			nextCurr, verr := verifySubpathWithinCanonicalRoot(canonicalRoot, dest, origPath, depth+1)
+			if verr != nil {
+				return "", verr
+			}
+			curr = nextCurr
+		}
+	}
+	return curr, nil
+}
+
+func buildConfirmationCard(req UIActionRequest) ConfirmationCard {
+	title := req.OfferTitle
+	if title == "" {
+		title = fmt.Sprintf("Confirm %s", req.Kind)
+	}
+	summary := req.OfferSummary
+	if summary == "" {
+		switch req.Kind {
+		case UIActionFileOpen, UIActionFileDiff:
+			summary = fmt.Sprintf("Open %s (focus=%v)", req.Path, req.Focus)
+		case UIActionFileOpenChanged:
+			summary = fmt.Sprintf("Open changed files in %s mode (focus=%v)", req.Mode, req.Focus)
+		case UIActionBotChatsOpen:
+			summary = fmt.Sprintf("Open chat %s (focus=%v)", req.ChatID, req.Focus)
+		default:
+			summary = fmt.Sprintf("Approve %s", req.OfferKind)
+		}
+	}
+	return ConfirmationCard{
+		CardID:  newCtrlID("card"),
+		Kind:    req.Kind,
+		Title:   title,
+		Summary: summary,
+		Request: req,
+	}
+}
+
+func nonEmptyOrDefault(s, fallback string) string {
+	if strings.TrimSpace(s) != "" {
+		return s
+	}
+	return fallback
+}

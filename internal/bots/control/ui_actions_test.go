@@ -1,0 +1,158 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+)
+
+func TestUIActionControllerDefaultsAutoApproveAndUnattendedL3Fuse(t *testing.T) {
+	ctx := context.Background()
+	db := openControlTestDB(t)
+	now := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+
+	engCfg := policy.DefaultEngineConfig()
+	engCfg.Policy.DenyUnattendedL3 = true
+	engCfg.Now = func() time.Time { return now }
+	eng, err := policy.NewEngine(engCfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	autoApprove := false
+	var executed []UIActionRequest
+	execFn := UIActionExecutorFunc(func(_ context.Context, req UIActionRequest) (UIActionReceipt, error) {
+		executed = append(executed, req)
+		return UIActionReceipt{TabID: "tab-1", Focused: req.Focus}, nil
+	})
+	uiCtrl := NewUIActionController(UIActionConfig{
+		AutoApproveUIActions: func() bool { return autoApprove },
+		PolicyEngine:         eng,
+		Executor:             execFn,
+		DB:                   db,
+		Now:                  func() time.Time { return now },
+	})
+
+	wtRoot := t.TempDir()
+	bgOut, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:         UIActionFileOpen,
+		BotID:        "bot-1",
+		SessionID:    "sess-1",
+		Initiator:    policy.InitiatorPerson,
+		WorktreeRoot: wtRoot,
+		Path:         "internal/main.go",
+		Line:         42,
+		Column:       7,
+	})
+	if err != nil || bgOut.Status != UIStatusExecuted || bgOut.Focused || len(executed) != 1 {
+		t.Fatalf("background file.open should execute without stealing focus: (%+v, %v)", bgOut, err)
+	}
+
+	if _, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind: UIActionFileOpen, Path: "a.go", Column: 4,
+	}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("--column without --line must fail, got %v", err)
+	}
+
+	if _, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind: UIActionFileDiff, WorktreeRoot: wtRoot, Path: filepath.Join("..", "outside.txt"),
+	}); !errors.Is(err, ErrUIActionDenied) {
+		t.Fatalf("path escaping worktree must fail with ErrUIActionDenied, got %v", err)
+	}
+
+	outsideDir := t.TempDir()
+	escapeLink := filepath.Join(wtRoot, "escape-link")
+	linkCreated := os.Symlink(outsideDir, escapeLink) == nil
+	if !linkCreated && runtime.GOOS == "windows" {
+		cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", escapeLink, outsideDir)
+		procutil.HideWindow(cmd)
+		linkCreated = cmd.Run() == nil
+	}
+	if !linkCreated {
+		t.Fatalf("failed to create test symlink or Windows junction for escape test")
+	}
+	if _, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:         UIActionFileOpen,
+		WorktreeRoot: wtRoot,
+		Path:         filepath.Join("escape-link", "sub", "newfile.go"),
+	}); !errors.Is(err, ErrUIActionDenied) {
+		t.Fatalf("non-existent leaf under symlink/junction escaping worktree must fail closed, got %v", err)
+	}
+
+	offerReq := UIActionRequest{
+		Kind:         UIActionOfferProposal,
+		BotID:        "bot-1",
+		SessionID:    "sess-1",
+		Initiator:    policy.InitiatorPerson,
+		OfferKind:    "bot_create",
+		OfferTitle:   "Create Release Bot",
+		OfferSummary: "Monitors release branches.",
+	}
+	cardOut, err := uiCtrl.Dispatch(ctx, offerReq)
+	if err != nil || cardOut.Status != UIStatusConfirmationRequired || cardOut.Card == nil || len(executed) != 1 {
+		t.Fatalf("with auto-approve OFF, --offer must emit confirmation card without executing: (%+v, %v)", cardOut, err)
+	}
+
+	autoApprove = true
+	autoOut, err := uiCtrl.Dispatch(ctx, offerReq)
+	if err != nil || autoOut.Status != UIStatusExecuted || !autoOut.AutoApproved || len(executed) != 2 {
+		t.Fatalf("with auto-approve ON, person --offer should auto-execute: (%+v, %v)", autoOut, err)
+	}
+
+	l3Out, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:         UIActionOfferProposal,
+		BotID:        "bot-1",
+		SessionID:    "sess-sched",
+		Initiator:    policy.InitiatorSchedule,
+		WorktreeRoot: wtRoot,
+		OfferKind:    "config_change",
+		OfferTitle:   "Merge PR #99",
+		PolicyAction: policy.ActionMergePR,
+	})
+	if !errors.Is(err, ErrUnattendedL3Blocked) || l3Out.Status != UIStatusDenied || len(executed) != 2 {
+		t.Fatalf("unattended L3 MUST fail closed even when bots_auto_approve_ui_actions=true: (%+v, %v)", l3Out, err)
+	}
+
+	if _, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:      UIActionBotChatsOpen,
+		BotID:     "bot-1",
+		Initiator: policy.InitiatorMemoryTidy,
+		ChatID:    "chat-1",
+	}); !errors.Is(err, ErrUIActionDenied) {
+		t.Fatalf("memory_tidy must deny all UI actions, got %v", err)
+	}
+
+	if _, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:      UIActionFileOpenChanged,
+		BotID:     "bot-1",
+		Initiator: policy.InitiatorLookAround,
+		Focus:     true,
+	}); !errors.Is(err, ErrUIActionDenied) {
+		t.Fatalf("look_around must deny focus-stealing actions, got %v", err)
+	}
+
+	if _, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:      UIActionBotChatsOpen,
+		BotID:     "bot-1",
+		Initiator: policy.InitiatorLookAround,
+		ChatID:    "chat-1",
+	}); !errors.Is(err, ErrUIActionDenied) {
+		t.Fatalf("look_around must deny bot.chats.open, got %v", err)
+	}
+
+	var auditCount int
+	err = db.QueryRow(
+		`SELECT COUNT(*) FROM bot_audit_events WHERE bot_id = 'bot-1' AND initiator_kind = 'schedule'`,
+	).Scan(&auditCount)
+	if err != nil || auditCount == 0 {
+		t.Fatalf("expected schedule initiator audit row in bot_audit_events, count=%d err=%v", auditCount, err)
+	}
+}
