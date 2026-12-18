@@ -1,0 +1,512 @@
+package bots
+
+import (
+	"fmt"
+	"go/parser"
+	"go/token"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func testBotsTokens() kit.Tokens {
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	return kit.ResolveTokens(kit.Tokens{
+		Palette: pal,
+		Ruler:   theme.DefaultLayoutRuler(),
+	})
+}
+
+func assertBotsReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked signal reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned writes during render/effect: %v", got)
+	}
+	if got := tt.StoreWrites(); len(got) > 0 {
+		t.Errorf("store writes during render/effect: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("static effects detected: %v", got)
+	}
+}
+
+func TestNeedsYouFoldApprovalsNeverFolded(t *testing.T) {
+	var rows []NeedRow
+	for i := 1; i <= 4; i++ {
+		rows = append(rows, NeedRow{Key: fmt.Sprintf("item-%d", i), Kind: NeedItem, Title: fmt.Sprintf("Item %d", i)})
+	}
+	for i := 1; i <= 6; i++ {
+		rows = append(rows, NeedRow{Key: fmt.Sprintf("appr-%d", i), Kind: NeedApproval, Approval: true, Title: fmt.Sprintf("Appr %d", i)})
+	}
+
+	fold := ComputeNeedsYouFold(rows, false, "", false)
+	if len(fold.Visible) != 6 {
+		t.Fatalf("expected all 6 approvals visible even above cap 5, got %d", len(fold.Visible))
+	}
+	for i := range 6 {
+		if !fold.Visible[i].Approval {
+			t.Fatalf("row %d must be an approval sorted first", i)
+		}
+	}
+	if fold.Hidden != 4 || !fold.Folds {
+		t.Fatalf("expected 4 hidden non-approvals with Folds=true, got hidden=%d folds=%v", fold.Hidden, fold.Folds)
+	}
+
+	focused := ComputeNeedsYouFold(rows, false, "item-3", false)
+	if len(focused.Visible) != 7 || focused.Visible[6].Key != "item-3" {
+		t.Fatalf("expected focused hidden row preserved in visible list, got %+v", focused.Visible)
+	}
+
+	expanded := ComputeNeedsYouFold(rows, true, "", false)
+	if len(expanded.Visible) != 10 || expanded.Hidden != 0 {
+		t.Fatalf("expected all 10 visible when expanded, got %d hidden=%d", len(expanded.Visible), expanded.Hidden)
+	}
+}
+
+func TestModuleMountUnmountCompareAndSwapAndTeardown(t *testing.T) {
+	mod := NewModule(nil)
+	if mod.IsMounted() {
+		t.Fatal("fresh module must start unmounted")
+	}
+
+	var ctxA, ctxB ui.Context
+	unbindA := mod.BindContext(&ctxA)
+	if !mod.IsMounted() {
+		t.Fatal("expected mounted after BindContext")
+	}
+	unbindB := mod.BindContext(&ctxB)
+	unbindA()
+	if !mod.IsMounted() {
+		t.Fatal("stale unbindA must not clear newer mount binding B")
+	}
+
+	tornDown := 0
+	mod.RegisterTeardown(func() { tornDown++ })
+	mod.State.SettingsOpen.Set(true)
+	mod.State.WizardOpen.Set(true)
+	mod.Suspend()
+	if mod.IsMounted() {
+		t.Fatal("expected unmounted after Suspend")
+	}
+	if tornDown != 1 {
+		t.Fatalf("expected teardown callback invoked once, got %d", tornDown)
+	}
+	if mod.State.SettingsOpen.Peek() || mod.State.WizardOpen.Peek() {
+		t.Fatal("expected overlays closed on Suspend")
+	}
+	unbindB()
+}
+
+func TestSidebarBotsTreeAndWorkerCallbacks(t *testing.T) {
+	var openedBot, openedChat, openedGroup, openedTerm, openedDiff string
+	mod := NewModule(&CallbackActions{
+		OnOpenBotHome:        func(botID string) { openedBot = botID },
+		OnOpenChat:           func(botID, chatID string) { openedChat = botID + ":" + chatID },
+		OnOpenGroup:          func(botID, groupID string) { openedGroup = botID + ":" + groupID },
+		OnOpenWorkerTerminal: func(botID, workerID string) { openedTerm = botID + ":" + workerID },
+		OnOpenWorkerDiff:     func(botID, workerID string) { openedDiff = botID + ":" + workerID },
+	})
+	now := time.Now()
+	mod.State.NowTick.Set(now)
+	mod.State.Bots.Set([]BotSummary{
+		{
+			ID:                "bot-1",
+			Name:              "Reviewer",
+			NeedsYouCount:     2,
+			RunningCount:      1,
+			UsageLimitStopped: true,
+			Chats: []BotChatNode{
+				{
+					ID:    "c1",
+					Title: "Main Chat",
+					Workers: []BotWorkerNode{
+						{ID: "w1", Title: "Fix Lint", State: WorkerRunning, StartedAt: now.Add(-15 * time.Second), HasDiff: true},
+						{ID: "w2", Title: "Wait Ask", State: WorkerNeedsYou},
+						{ID: "w3", Title: "Sub Task", State: WorkerAskingBot},
+						{ID: "w4", Title: "Lost Host", State: WorkerUnreachable},
+						{ID: "w5", Title: "Unit Tests", State: WorkerDone, StartedAt: now.Add(-40 * time.Second), SettledAt: now},
+						{ID: "w6", Title: "Build Job", State: WorkerFailed},
+					},
+				},
+			},
+			Groups: []BotGroupNode{
+				{ID: "g1", Name: "Release Room", MemberNames: []string{"Reviewer", "Maintainer"}},
+			},
+		},
+	})
+
+	tt := ui.NewTester(func() {
+		SidebarView(SidebarProps{Tokens: testBotsTokens(), Module: mod})
+	}, 360, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	wantTexts := []string{
+		"Reviewer", "2 needs you", "1 running", "Usage limit",
+		"Main Chat", "Release Room", "Fix Lint", "15s",
+		"Needs you", "Asking bot", "Unreachable", "40s", "Failed",
+	}
+	for _, expected := range wantTexts {
+		if !tt.HasText(expected) {
+			t.Fatalf("expected sidebar text %q, texts=%v", expected, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Open bot Reviewer"); err != nil {
+		t.Fatalf("click bot: %v", err)
+	}
+	if err := tt.Click("Chat Main Chat"); err != nil {
+		t.Fatalf("click chat: %v", err)
+	}
+	if err := tt.Click("Group Release Room"); err != nil {
+		t.Fatalf("click group: %v", err)
+	}
+	if err := tt.Click("Open worker Fix Lint"); err != nil {
+		t.Fatalf("click worker terminal: %v", err)
+	}
+	if err := tt.Click("Diff Fix Lint"); err != nil {
+		t.Fatalf("click worker diff: %v", err)
+	}
+	if openedBot != "bot-1" || openedChat != "bot-1:c1" || openedGroup != "bot-1:g1" ||
+		openedTerm != "bot-1:w1" || openedDiff != "bot-1:w1" {
+		t.Fatalf("callbacks mismatch: bot=%q chat=%q grp=%q term=%q diff=%q",
+			openedBot, openedChat, openedGroup, openedTerm, openedDiff)
+	}
+	assertBotsReactiveClean(t, tt)
+}
+
+func TestBotHomePanelNeedsYouSkillProposalsAndItemDetail(t *testing.T) {
+	var approvedAppr, approvedSkill, repliedAns, snoozedDur, startedSug, lookedBot, ranAuto, openedChip string
+	mod := NewModule(&CallbackActions{
+		OnApproveNeed:          func(_, id string) { approvedAppr = id },
+		OnApproveSkillProposal: func(_, id string) { approvedSkill = id },
+		OnReplyWorkItem:        func(_, _, ans string) { repliedAns = ans },
+		OnSnoozeWorkItem:       func(_, _, dur string) { snoozedDur = dur },
+		OnStartUpNext:          func(_, id string) { startedSug = id },
+		OnTriggerLookNow:       func(botID string) { lookedBot = botID },
+		OnRunAutomationNow:     func(_, id string) { ranAuto = id },
+		OnOpenLinkChip:         func(_ string, ch ItemLinkChip) { openedChip = ch.Target },
+	})
+	mod.State.SelectedBotID.Set("bot-1")
+	mod.State.Bots.Set([]BotSummary{{ID: "bot-1", Name: "Maintainer"}})
+	mod.State.NeedsYou.Set([]NeedRow{
+		{
+			Key:         "appr-1",
+			BotID:       "bot-1",
+			Kind:        NeedApproval,
+			Approval:    true,
+			ApprovalID:  "req-99",
+			Title:       "Run git push",
+			CommandChip: "git push origin feature",
+		},
+		{
+			Key:              "skill-1",
+			BotID:            "bot-1",
+			Kind:             NeedSkillProposal,
+			ProposalID:       "prop-7",
+			Title:            "Draft skill: go-vet-3os",
+			ProposalEvidence: "Repeated 3-OS vet sequence in 4 chats",
+			ProposalDiff:     "+name: go-vet-3os\n+Run windows/darwin/linux vet",
+		},
+	})
+	mod.State.WorkItems.Set([]WorkItemView{
+		{
+			ID:     "it-1",
+			BotID:  "bot-1",
+			Number: 12,
+			Title:  "Fix Windows pipe close",
+			Status: "in-progress",
+			Note:   "Waiting for choice",
+			Links:  []ItemLinkChip{{Kind: "PR", Label: "#412", Target: "pr:412"}},
+			Asks: []WorkItemAsk{
+				{
+					ID:       "a1",
+					Question: "Which timeout?",
+					Options:  []QuickOption{{Label: "10s", Recommended: true}, {Label: "30s"}},
+				},
+			},
+		},
+	})
+	mod.State.UpNext.Set([]UpNextSuggestion{
+		{ID: "sug-1", BotID: "bot-1", Title: "Audit stale branches", Summary: "3 merged branches remain"},
+	})
+	mod.State.Upcoming.Set([]UpcomingAutomation{
+		{ID: "auto-1", BotID: "bot-1", Name: "PR Watch", Schedule: "Every 15m"},
+	})
+
+	tt := ui.NewTester(func() {
+		HomePanelView(HomePanelProps{Tokens: testBotsTokens(), Module: mod})
+	}, 600, 1200)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Allow appr-1"); err != nil {
+		t.Fatalf("click approval: %v", err)
+	}
+	if err := tt.Click("Toggle proposal diff prop-7"); err != nil {
+		t.Fatalf("toggle proposal diff: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("+name: go-vet-3os") {
+		t.Fatalf("expected proposal diff shown, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Approve skill prop-7"); err != nil {
+		t.Fatalf("approve skill: %v", err)
+	}
+	if err := tt.Click("Start suggestion sug-1"); err != nil {
+		t.Fatalf("start up-next: %v", err)
+	}
+	if err := tt.Click("Trigger look around"); err != nil {
+		t.Fatalf("look now: %v", err)
+	}
+	if err := tt.Click("Run automation auto-1"); err != nil {
+		t.Fatalf("run automation: %v", err)
+	}
+
+	if err := tt.Click("Item Fix Windows pipe close"); err != nil {
+		t.Fatalf("open item detail: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Open link #412"); err != nil {
+		t.Fatalf("click PR chip: %v", err)
+	}
+	if err := tt.Click("Reply 10s"); err != nil {
+		t.Fatalf("click quick reply: %v", err)
+	}
+	if err := tt.Click("Snooze 1d"); err != nil {
+		t.Fatalf("click snooze: %v", err)
+	}
+
+	if approvedAppr != "req-99" || approvedSkill != "prop-7" || startedSug != "sug-1" ||
+		lookedBot != "bot-1" || ranAuto != "auto-1" || openedChip != "pr:412" ||
+		repliedAns != "10s" || snoozedDur != "1d" {
+		t.Fatalf("unexpected callbacks: appr=%q skill=%q sug=%q look=%q auto=%q chip=%q reply=%q snooze=%q",
+			approvedAppr, approvedSkill, startedSug, lookedBot, ranAuto, openedChip, repliedAns, snoozedDur)
+	}
+	assertBotsReactiveClean(t, tt)
+}
+
+func TestBotSettingsDrillInAndAllowWorkerApprovals(t *testing.T) {
+	var saved BotSettingsData
+	var undoneID, oauthTool, deletedBot string
+	mod := NewModule(&CallbackActions{
+		OnSaveBotSettings: func(d BotSettingsData) { saved = d },
+		OnUndoMemoryEntry: func(_, id string) { undoneID = id },
+		OnConnectToolOAuth: func(_, id string) {
+			oauthTool = id
+		},
+		OnDeleteBot: func(botID string) { deletedBot = botID },
+	})
+	mod.State.SettingsOpen.Set(true)
+	mod.State.Settings.Set(BotSettingsData{
+		BotID:                "bot-1",
+		Name:                 "Reviewer",
+		Agent:                "codex",
+		Model:                "gpt-5",
+		PermissionMode:       "ask",
+		AllowWorkerApprovals: false,
+		SoulText:             "Be concise.",
+		MemoryText:           "- Prefers Go tests",
+		MemoryTopicsCount:    2,
+		MemoryHistory: []MemoryHistoryEntry{
+			{ID: "mh-1", Version: 3, AuthorKind: "tidy-up", Summary: "Archived old notes", CanUndo: true},
+		},
+		Tools: []BotToolEntry{
+			{ID: "t-gh", Name: "GitHub MCP", URL: "https://mcp.example.com", AuthKind: "oauth"},
+		},
+		OwnSkills:    []BotSkillEntry{{Name: "pr-review", Description: "PR checklist"}},
+		LinkedSkills: []BotSkillEntry{{Name: "repo-style", Linked: true}},
+	})
+
+	tt := ui.NewTester(func() {
+		SettingsView(SettingsProps{Tokens: testBotsTokens(), Module: mod})
+	}, 600, 960)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Allow worker approvals (L1/L2 single-use only)"); err != nil {
+		t.Fatalf("toggle allow_worker_approvals: %v", err)
+	}
+	tt.Frame()
+	if !saved.AllowWorkerApprovals {
+		t.Fatal("expected AllowWorkerApprovals saved true after toggle")
+	}
+
+	if err := tt.Click("Settings CLI Home Overrides"); err != nil {
+		t.Fatalf("open cli homes: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Focus("Codex home override"); err != nil {
+		t.Fatalf("focus codex home: %v", err)
+	}
+	tt.Type("D:\\codex-custom")
+	if err := tt.Click("Save CLI home overrides"); err != nil {
+		t.Fatalf("save cli homes: %v", err)
+	}
+	tt.Frame()
+	if saved.CodexHome != "D:\\codex-custom" {
+		t.Fatalf("expected CodexHome saved, got %q", saved.CodexHome)
+	}
+
+	if err := tt.Click("Back from bot settings"); err != nil {
+		t.Fatalf("back to settings root: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Settings Memory & History"); err != nil {
+		t.Fatalf("open memory page: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Undo memory mh-1"); err != nil {
+		t.Fatalf("click memory undo: %v", err)
+	}
+	if err := tt.Click("Back from bot settings"); err != nil {
+		t.Fatalf("back from memory: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Settings Tools (MCP & OAuth)"); err != nil {
+		t.Fatalf("open tools page: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Connect OAuth t-gh"); err != nil {
+		t.Fatalf("click oauth connect: %v", err)
+	}
+	if err := tt.Click("Back from bot settings"); err != nil {
+		t.Fatalf("back from tools: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Delete bot"); err != nil {
+		t.Fatalf("click delete bot: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm delete bot"); err != nil {
+		t.Fatalf("confirm delete bot: %v", err)
+	}
+
+	if undoneID != "mh-1" || oauthTool != "t-gh" || deletedBot != "bot-1" {
+		t.Fatalf("settings callbacks mismatch: undo=%q oauth=%q delete=%q", undoneID, oauthTool, deletedBot)
+	}
+	assertBotsReactiveClean(t, tt)
+}
+
+func TestCreationWizardTemplatesKickoffAndChiefOfStaff(t *testing.T) {
+	var created CreateBotRequest
+	var retriedBot, openedDigest string
+	var mod *Module
+	mod = NewModule(&CallbackActions{
+		OnCreateBot: func(req CreateBotRequest) {
+			created = req
+			mod.State.Kickoff.Set(KickoffState{
+				Active:       true,
+				BotID:        "bot-new",
+				BotName:      req.Name,
+				CreateStatus: KickoffDone,
+				StartStatus:  KickoffFailed,
+				FirstMsg:     KickoffPending,
+				ErrorText:    "CLI probe timed out",
+			})
+		},
+		OnRetryKickoff:    func(botID string) { retriedBot = botID },
+		OnOpenDigestEntry: func(e DigestEntry) { openedDigest = e.ID },
+	})
+
+	tt := ui.NewTester(func() {
+		CreationWizardView(WizardProps{Tokens: testBotsTokens(), Module: mod})
+	}, 640, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Wizard mode template"); err != nil {
+		t.Fatalf("switch to template mode: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Submit new bot"); err != nil {
+		t.Fatalf("submit new bot directly after template mode switch: %v", err)
+	}
+	tt.Frame()
+	if created.Name != "Code Reviewer" || len(created.SelectedSkills) != 2 {
+		t.Fatalf("unexpected CreateBotRequest: %+v", created)
+	}
+	if !tt.HasText("CLI probe timed out") {
+		t.Fatalf("expected kickoff error shown, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Retry bot kickoff"); err != nil {
+		t.Fatalf("click retry kickoff: %v", err)
+	}
+	if retriedBot != "bot-new" {
+		t.Fatalf("expected retried bot-new, got %q", retriedBot)
+	}
+	assertBotsReactiveClean(t, tt)
+
+	mod.State.ChiefOfStaff.Set(ChiefOfStaffDigest{
+		Now:          []DigestEntry{{ID: "d1", BotID: "bot-1", BotName: "Reviewer", Title: "Review PR #99"}},
+		Today:        []DigestEntry{{ID: "d2", BotID: "bot-2", BotName: "Maintainer", Title: "Cut tag"}},
+		BeingHandled: []DigestEntry{{ID: "d3", BotID: "bot-1", BotName: "Reviewer", Title: "CI watch"}},
+		Done:         []DigestEntry{{ID: "d4", BotID: "bot-2", BotName: "Maintainer", Title: "Tidy memory"}},
+	})
+	ttCos := ui.NewTester(func() {
+		ChiefOfStaffView(ChiefOfStaffProps{Tokens: testBotsTokens(), Module: mod})
+	}, 640, 820)
+	defer ttCos.Close()
+	ttCos.Frame()
+	for _, want := range []string{"Now", "Today", "Being handled", "Done", "Review PR #99"} {
+		if !ttCos.HasText(want) {
+			t.Fatalf("expected Chief of Staff text %q, texts=%v", want, ttCos.Texts())
+		}
+	}
+	if err := ttCos.Click("Digest entry Review PR #99"); err != nil {
+		t.Fatalf("click digest entry: %v", err)
+	}
+	if openedDigest != "d1" {
+		t.Fatalf("expected openedDigest d1, got %q", openedDigest)
+	}
+	assertBotsReactiveClean(t, ttCos)
+}
+
+func TestBotsZeroWebViewAndNoHardcodedColorsAST(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	fset := token.NewFileSet()
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		var codeLines []string
+		for _, ln := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(ln), "//") {
+				continue
+			}
+			codeLines = append(codeLines, ln)
+		}
+		codeOnly := strings.Join(codeLines, "\n")
+		for _, forbidden := range []string{"webview", "WebView", "wails", "s.RGB(", "s.RGBA(", ".Hex("} {
+			if strings.Contains(codeOnly, forbidden) {
+				t.Errorf("%s contains forbidden token %q", name, forbidden)
+			}
+		}
+		f, err := parser.ParseFile(fset, name, raw, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, imp := range f.Imports {
+			path := strings.Trim(imp.Path.Value, `"`)
+			if strings.Contains(strings.ToLower(path), "webview") {
+				t.Errorf("%s imports forbidden package %q", name, path)
+			}
+		}
+	}
+}

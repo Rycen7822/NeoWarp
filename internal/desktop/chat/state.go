@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -198,6 +199,10 @@ type MessageRow struct {
 	UserExpanded *ui.Signal[bool]
 	DiffOpen     *ui.Signal[bool]
 	Metadata     *ui.Signal[string]
+	OpenUISource *ui.Signal[string]
+
+	openuiMu sync.Mutex
+	openuiRT map[int]*openui.Runtime
 }
 
 // NewMessageRow allocates a stable *MessageRow with initialized inner signals.
@@ -214,7 +219,22 @@ func NewMessageRow(id, turnID string, role Role, text string, streaming bool) *M
 		UserExpanded: ui.NewSignal(false),
 		DiffOpen:     ui.NewSignal(false),
 		Metadata:     ui.NewSignal(""),
+		OpenUISource: ui.NewSignal(""),
 	}
+}
+
+func (r *MessageRow) openuiRuntime(slot int) *openui.Runtime {
+	r.openuiMu.Lock()
+	defer r.openuiMu.Unlock()
+	if r.openuiRT == nil {
+		r.openuiRT = make(map[int]*openui.Runtime)
+	}
+	rt, ok := r.openuiRT[slot]
+	if !ok {
+		rt = openui.NewRuntime(nil)
+		r.openuiRT[slot] = rt
+	}
+	return rt
 }
 
 // AppendText appends a streaming token delta without replacing the row pointer.
@@ -442,6 +462,9 @@ type ChatActions interface {
 	OpenRecoverySession(sessionID string)
 	DismissRecovery()
 	RewindToMessage(messageID string)
+	OpenUIAction(messageID string, ev openui.ActionEvent)
+	JumpToOutline(entry OutlineEntry)
+	SearchHistory(query, anchorID string) []FindMatch
 }
 
 // CallbackActions adapts optional callback functions to ChatActions.
@@ -476,6 +499,9 @@ type CallbackActions struct {
 	OnOpenRecoverySession func(sessionID string)
 	OnDismissRecovery     func()
 	OnRewindToMessage     func(messageID string)
+	OnOpenUIAction        func(messageID string, ev openui.ActionEvent)
+	OnJumpToOutline       func(entry OutlineEntry)
+	OnSearchHistory       func(query, anchorID string) []FindMatch
 }
 
 func (a *CallbackActions) Send(p SendPayload) {
@@ -659,6 +685,25 @@ func (a *CallbackActions) RewindToMessage(messageID string) {
 	}
 }
 
+func (a *CallbackActions) OpenUIAction(messageID string, ev openui.ActionEvent) {
+	if a != nil && a.OnOpenUIAction != nil {
+		a.OnOpenUIAction(messageID, ev)
+	}
+}
+
+func (a *CallbackActions) JumpToOutline(entry OutlineEntry) {
+	if a != nil && a.OnJumpToOutline != nil {
+		a.OnJumpToOutline(entry)
+	}
+}
+
+func (a *CallbackActions) SearchHistory(query, anchorID string) []FindMatch {
+	if a != nil && a.OnSearchHistory != nil {
+		return a.OnSearchHistory(query, anchorID)
+	}
+	return nil
+}
+
 type uiCtxBinding struct {
 	ctx *ui.Context
 }
@@ -709,9 +754,14 @@ type SessionState struct {
 	QueueFollowUps   *ui.Signal[bool]
 	Models           *ui.Signal[[]ModelChoice]
 	Notice           *ui.Signal[string]
+	Outline          *ui.Signal[[]OutlineEntry]
+	ActiveOutlineID  *ui.Signal[string]
+	Lightbox         *ui.Signal[*LightboxImage]
+	LightboxZoom     *ui.Signal[float32]
 
 	History *HistoryRing
 	Picker  *PickerState
+	Find    *FindState
 
 	mu           sync.RWMutex
 	rowByID      map[string]*MessageRow
@@ -770,8 +820,13 @@ func NewSessionState(sessionID, title string) *SessionState {
 		QueueFollowUps:   ui.NewSignal(true),
 		Models:           ui.NewSignalFunc[[]ModelChoice](nil, nil),
 		Notice:           ui.NewSignal(""),
+		Outline:          ui.NewSignalFunc[[]OutlineEntry](nil, nil),
+		ActiveOutlineID:  ui.NewSignal(""),
+		Lightbox:         ui.NewSignal[*LightboxImage](nil),
+		LightboxZoom:     ui.NewSignal[float32](1.0),
 		History:          NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
 		Picker:           NewPickerState(),
+		Find:             NewFindState(),
 		rowByID:          make(map[string]*MessageRow),
 	}
 }
@@ -1078,6 +1133,47 @@ func (s *SessionState) CloseSubagent() {
 		return
 	}
 	s.ActiveSubagentID.Set("")
+}
+
+// OpenLightbox displays img inside the native image preview modal at 100% zoom.
+func (s *SessionState) OpenLightbox(img *LightboxImage) {
+	if s == nil || img == nil {
+		return
+	}
+	s.LightboxZoom.Set(1.0)
+	s.Lightbox.Set(img)
+}
+
+// CloseLightbox closes the native image preview modal.
+func (s *SessionState) CloseLightbox() {
+	if s == nil {
+		return
+	}
+	s.Lightbox.Set(nil)
+}
+
+// ZoomLightbox adjusts the active lightbox zoom by delta clamped into bounds.
+func (s *SessionState) ZoomLightbox(delta float32) {
+	if s == nil {
+		return
+	}
+	s.LightboxZoom.Set(ClampLightboxZoom(s.LightboxZoom.Peek() + delta))
+}
+
+// ResetLightboxZoom resets the lightbox preview zoom back to 100%.
+func (s *SessionState) ResetLightboxZoom() {
+	if s == nil {
+		return
+	}
+	s.LightboxZoom.Set(1.0)
+}
+
+// ToggleFind toggles the inline Ctrl+F transcript find bar.
+func (s *SessionState) ToggleFind(open bool) {
+	if s == nil || s.Find == nil {
+		return
+	}
+	s.Find.Open.Set(open)
 }
 
 // FormatDuration renders compact turn durations (e.g. "4s", "1m 12s").

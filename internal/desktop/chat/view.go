@@ -110,6 +110,16 @@ func ChatView(props ChatViewProps) ui.Element {
 	})
 
 	rootSize := root.Size()
+	rootWidth := ui.NewMemo(func() float32 {
+		return rootSize.Get().Width
+	})
+	root.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 && ev.Key == ui.KeyF {
+			state.ToggleFind(true)
+			return true
+		}
+		return false
+	})
 	fitMemo := ui.NewMemo(func() DockFitResult {
 		sz := rootSize.Get()
 		queueLen := len(state.Queue.Get())
@@ -152,6 +162,7 @@ func ChatView(props ChatViewProps) ui.Element {
 	root.Children(func() {
 		renderChatHeader(t, state, props.Actions)
 		renderRestartRecoveryBanner(t, state, props.Actions)
+		RenderFindBar(t, state, props.Actions)
 
 		body := ui.Box().Style(
 			s.Width(s.Fill),
@@ -167,11 +178,13 @@ func ChatView(props ChatViewProps) ui.Element {
 				MarkdownOpts: mdOpts,
 				OnRowMounted: props.OnRowMounted,
 			})
+			RenderMessageRail(t, state, props.Actions, rootWidth)
 			RenderWorkerDockRoster(t, state, props.Actions)
 		})
 
 		RenderDock(t, state, props.Actions, fitMemo)
 		RenderSubagentSheet(t, state, props.Actions, rootSize)
+		RenderImageLightbox(t, state)
 	})
 
 	return root
@@ -221,6 +234,9 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 
 		ui.Spacer()
 
+		codeHeaderAction(t, icons.Search, "Find", "Toggle find in chat", func() {
+			state.ToggleFind(!state.Find.Open.Peek())
+		})
 		codeHeaderAction(t, icons.Swap, "Hand off", "Hand off to agent", func() {
 			if actions != nil {
 				actions.HandOff()

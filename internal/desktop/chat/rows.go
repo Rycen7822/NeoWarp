@@ -153,7 +153,7 @@ func renderAssistantMessageRow(
 			RenderResolutionReceipt(t, row.Receipt)
 		}
 
-		RenderMarkdownBody(t, opts, row)
+		RenderMessageContent(t, opts, actions, row)
 
 		if row.TurnSummary != nil && len(row.TurnSummary.Files) > 0 {
 			renderTurnDiffRollup(t, state, actions, row)
@@ -178,6 +178,11 @@ func renderTurnFoldDisclosure(t kit.Tokens, state *SessionState, info TurnFoldIn
 	p := t.Palette
 	r := t.Ruler
 	open := ui.NewSignal(state.ExpandedTurns.PeekHas(info.TurnID))
+	ui.Watch(func() bool { return state.ExpandedTurns.Has(info.TurnID) }, func(v, _ bool) {
+		if open.Peek() != v {
+			open.Set(v)
+		}
+	})
 	co := ui.CollapsibleBase(open)
 
 	durText := "Worked"
@@ -224,6 +229,11 @@ func renderGroupedToolRun(
 	p := t.Palette
 	r := t.Ruler
 	open := ui.NewSignal(state.ExpandedToolRuns.PeekHas(seg.RunKey))
+	ui.Watch(func() bool { return state.ExpandedToolRuns.Has(seg.RunKey) }, func(v, _ bool) {
+		if open.Peek() != v {
+			open.Set(v)
+		}
+	})
 	co := ui.CollapsibleBase(open)
 
 	co.Trigger.Label("Tool run "+seg.Summary).Style(
@@ -334,6 +344,15 @@ func renderSingleToolBlock(
 
 		if blk.DiffPatch != "" {
 			renderInlineDiffCard(t, state, blk.Path, blk.DiffPatch)
+		}
+		if blk.ViewedImage != "" {
+			imgPath := blk.ViewedImage
+			codeHeaderAction(t, icons.ExternalLink, "Preview image", "Preview "+baseName(imgPath), func() {
+				state.OpenLightbox(&LightboxImage{
+					Title: baseName(imgPath),
+					Path:  imgPath,
+				})
+			})
 		}
 	})
 }

@@ -1,0 +1,370 @@
+package chat
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// FindMatch locates one case-insensitive search hit across loaded or
+// host-backed transcript history, including fold containers to auto-expand.
+type FindMatch struct {
+	MessageID   string
+	Sequence    int64
+	Occurrence  int
+	GlobalIndex int
+	TurnID      string
+	ToolRunKey  string
+	InUserFold  bool
+	Snippet     string
+}
+
+// FindResult holds the output of a two-phase transcript find query.
+type FindResult struct {
+	Query       string
+	Phase       string
+	Total       int
+	ActiveIndex int
+	Matches     []FindMatch
+}
+
+// FindState owns reactive state for the inline Ctrl+F transcript find bar.
+type FindState struct {
+	Open        *ui.Signal[bool]
+	Query       *ui.Signal[string]
+	AnchorRowID *ui.Signal[string]
+	Result      *ui.Signal[FindResult]
+}
+
+// NewFindState creates an initialized closed FindState.
+func NewFindState() *FindState {
+	return &FindState{
+		Open:        ui.NewSignal(false),
+		Query:       ui.NewSignal(""),
+		AnchorRowID: ui.NewSignal(""),
+		Result:      ui.NewSignalFunc(FindResult{}, nil),
+	}
+}
+
+// ScanRowMatches returns all case-insensitive hits inside row's text and tool
+// blocks, tagging TurnID, ToolRunKey, and InUserFold so RevealFindMatch can
+// expand collapsed containers automatically.
+func ScanRowMatches(row *MessageRow, query string) []FindMatch {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if row == nil || q == "" {
+		return nil
+	}
+	var out []FindMatch
+	occ := 0
+	text := row.Text.Peek()
+	inUserFold := row.Role == RoleUser && ShouldFoldUserMessage(text)
+	lowText, positions := findAllSubstringsFold(text, q)
+	for _, pos := range positions {
+		out = append(out, FindMatch{
+			MessageID:  row.ID,
+			Occurrence: occ,
+			TurnID:     row.TurnID,
+			InUserFold: inUserFold,
+			Snippet:    snippetAround(lowText, pos, len(q)),
+		})
+		occ++
+	}
+
+	tools := row.Tools.Peek()
+	if len(tools) > 0 {
+		segs := GroupToolBlocks(row.ID, tools)
+		for _, seg := range segs {
+			runKey := ""
+			if seg.Grouped {
+				runKey = seg.RunKey
+			}
+			for _, blk := range seg.Blocks {
+				hay := strings.Join([]string{blk.Summary, blk.Path, blk.Command, blk.Output, blk.DiffPatch}, "\n")
+				lowHay, hayPos := findAllSubstringsFold(hay, q)
+				for _, pos := range hayPos {
+					out = append(out, FindMatch{
+						MessageID:  row.ID,
+						Occurrence: occ,
+						TurnID:     row.TurnID,
+						ToolRunKey: runKey,
+						Snippet:    snippetAround(lowHay, pos, len(q)),
+					})
+					occ++
+				}
+			}
+		}
+	}
+	return out
+}
+
+// RunTwoPhaseFind runs Orca's two-phase transcript search:
+// Phase 1 scans anchor-first (wrapping around) to pick the nearest hit quickly;
+// Phase 2 aggregates full counts across all loaded rows plus host-backed history.
+func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID string) FindResult {
+	q := strings.TrimSpace(query)
+	if state == nil || q == "" {
+		res := FindResult{Query: q, Phase: "complete", ActiveIndex: -1}
+		if state != nil && state.Find != nil {
+			state.Find.Result.Set(res)
+		}
+		return res
+	}
+
+	rows := state.Rows.Peek()
+	anchorPos := 0
+	if anchorID != "" {
+		for i, r := range rows {
+			if r != nil && r.ID == anchorID {
+				anchorPos = i
+				break
+			}
+		}
+	}
+
+	var firstAnchorHit *FindMatch
+	for offset := 0; offset < len(rows); offset++ {
+		idx := (anchorPos + offset) % len(rows)
+		hits := ScanRowMatches(rows[idx], q)
+		if len(hits) > 0 {
+			h := hits[0]
+			firstAnchorHit = &h
+			break
+		}
+	}
+	if firstAnchorHit != nil && state.Find != nil {
+		state.Find.Result.Set(FindResult{
+			Query:       q,
+			Phase:       "anchor",
+			Total:       1,
+			ActiveIndex: 0,
+			Matches:     []FindMatch{*firstAnchorHit},
+		})
+	}
+
+	var all []FindMatch
+	seenIdx := make(map[string]int)
+	if actions != nil {
+		for _, hm := range actions.SearchHistory(q, anchorID) {
+			key := fmt.Sprintf("%s#%d", hm.MessageID, hm.Occurrence)
+			if _, exists := seenIdx[key]; exists {
+				continue
+			}
+			seenIdx[key] = len(all)
+			all = append(all, hm)
+		}
+	}
+	for _, r := range rows {
+		for _, m := range ScanRowMatches(r, q) {
+			key := fmt.Sprintf("%s#%d", m.MessageID, m.Occurrence)
+			if idx, exists := seenIdx[key]; exists {
+				if all[idx].ToolRunKey == "" {
+					all[idx].ToolRunKey = m.ToolRunKey
+				}
+				if all[idx].TurnID == "" {
+					all[idx].TurnID = m.TurnID
+				}
+				if m.InUserFold {
+					all[idx].InUserFold = true
+				}
+				if all[idx].Snippet == "" && m.Snippet != "" {
+					all[idx].Snippet = m.Snippet
+				}
+				continue
+			}
+			seenIdx[key] = len(all)
+			all = append(all, m)
+		}
+	}
+
+	activeIdx := -1
+	for i := range all {
+		all[i].GlobalIndex = i
+		if activeIdx < 0 && firstAnchorHit != nil &&
+			all[i].MessageID == firstAnchorHit.MessageID &&
+			all[i].Occurrence == firstAnchorHit.Occurrence {
+			activeIdx = i
+		}
+	}
+	if activeIdx < 0 && len(all) > 0 {
+		activeIdx = 0
+	}
+
+	res := FindResult{
+		Query:       q,
+		Phase:       "complete",
+		Total:       len(all),
+		ActiveIndex: activeIdx,
+		Matches:     all,
+	}
+	if state.Find != nil {
+		state.Find.Result.Set(res)
+	}
+	if activeIdx >= 0 && activeIdx < len(all) {
+		RevealFindMatch(state, actions, all[activeIdx])
+	}
+	return res
+}
+
+// StepFindMatch moves the active match forward (+1) or backward (-1) with
+// wrap-around and reveals the target row after expanding any folded containers.
+func StepFindMatch(state *SessionState, actions ChatActions, delta int) (FindMatch, bool) {
+	if state == nil || state.Find == nil {
+		return FindMatch{}, false
+	}
+	res := state.Find.Result.Peek()
+	if len(res.Matches) == 0 {
+		return FindMatch{}, false
+	}
+	n := len(res.Matches)
+	next := (res.ActiveIndex + delta) % n
+	if next < 0 {
+		next += n
+	}
+	res.ActiveIndex = next
+	state.Find.Result.Set(res)
+	m := res.Matches[next]
+	RevealFindMatch(state, actions, m)
+	return m, true
+}
+
+// RevealFindMatch automatically expands folded TurnFold, ToolRun, and
+// UserMessageFold containers before scrolling the target message into view.
+func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool {
+	if state == nil || m.MessageID == "" {
+		return false
+	}
+	state.HoldPlace()
+	if m.TurnID != "" && state.SettledTurns.PeekHas(m.TurnID) {
+		state.ExpandedTurns.Add(m.TurnID)
+	}
+	if m.ToolRunKey != "" {
+		state.ExpandedToolRuns.Add(m.ToolRunKey)
+	}
+	if row := state.Row(m.MessageID); row != nil {
+		if m.InUserFold || (row.Role == RoleUser && ShouldFoldUserMessage(row.Text.Peek())) {
+			row.UserExpanded.Set(true)
+		}
+		if row.TurnID != "" && state.SettledTurns.PeekHas(row.TurnID) {
+			state.ExpandedTurns.Add(row.TurnID)
+		}
+		return state.RevealRow(m.MessageID)
+	}
+	if actions != nil {
+		actions.JumpToOutline(OutlineEntry{MessageID: m.MessageID, Sequence: m.Sequence})
+		return true
+	}
+	return false
+}
+
+// RenderFindBar mounts the inline Ctrl+F find bar above the transcript viewport.
+func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
+	if state == nil || state.Find == nil {
+		return
+	}
+	p := t.Palette
+	r := t.Ruler
+	pad := float32(r.PanelRadius)
+
+	ui.Show(state.Find.Open, func() {
+		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(6, pad*2),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		)
+		bar.OnKey(func(ev ui.KeyEvent) bool {
+			switch ev.Key {
+			case ui.KeyEscape:
+				state.Find.Open.Set(false)
+				return true
+			case ui.KeyEnter:
+				delta := 1
+				if ev.Mods&ui.Shift != 0 {
+					delta = -1
+				}
+				StepFindMatch(state, actions, delta)
+				return true
+			}
+			return false
+		})
+		bar.Children(func() {
+			icons.Render(icons.Search, 14)
+			in := ui.TextInput(state.Find.Query).Placeholder("Find in full chat history...")
+			in.Label("Find in chat").OnChange(func() {
+				RunTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
+			})
+			in.Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.Grow(1),
+				s.MinWidth(140),
+				s.Padding(4, 8),
+				s.Radius(float32(r.ControlRadius)),
+				s.Background(kit.Color(p.Raw.Background)),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
+			)
+
+			kit.TabularText(func() string {
+				res := state.Find.Result.Get()
+				if strings.TrimSpace(res.Query) == "" {
+					return "0 / 0"
+				}
+				if res.Total == 0 {
+					return "No matches"
+				}
+				return fmt.Sprintf("%d / %d", res.ActiveIndex+1, res.Total)
+			}, kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
+
+			codeHeaderAction(t, icons.ChevronUp, "Prev", "Previous match", func() {
+				StepFindMatch(state, actions, -1)
+			})
+			codeHeaderAction(t, icons.ChevronDown, "Next", "Next match", func() {
+				StepFindMatch(state, actions, 1)
+			})
+			codeHeaderAction(t, icons.Close, "", "Close find bar", func() {
+				state.Find.Open.Set(false)
+			})
+		})
+	})
+}
+
+func findAllSubstringsFold(haystack, needleLower string) (string, []int) {
+	if haystack == "" || needleLower == "" {
+		return "", nil
+	}
+	low := strings.ToLower(haystack)
+	var positions []int
+	start := 0
+	for start <= len(low)-len(needleLower) {
+		idx := strings.Index(low[start:], needleLower)
+		if idx < 0 {
+			break
+		}
+		pos := start + idx
+		positions = append(positions, pos)
+		start = pos + len(needleLower)
+	}
+	return low, positions
+}
+
+func snippetAround(text string, pos, matchLen int) string {
+	from := max(pos-24, 0)
+	for from > 0 && from < len(text) && !utf8.RuneStart(text[from]) {
+		from--
+	}
+	to := min(pos+matchLen+24, len(text))
+	for to < len(text) && !utf8.RuneStart(text[to]) {
+		to++
+	}
+	return strings.TrimSpace(strings.ReplaceAll(text[from:to], "\n", " "))
+}

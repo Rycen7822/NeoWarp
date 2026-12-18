@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -414,30 +415,208 @@ func codeHeaderCopyAction(t kit.Tokens, copied *ui.Signal[bool], onClick func())
 	})
 }
 
+// BodySegmentKind distinguishes plain Markdown from embedded OpenUI Lang blocks.
+type BodySegmentKind uint8
+
+const (
+	BodySegmentMarkdown BodySegmentKind = iota
+	BodySegmentOpenUI
+)
+
+// BodySegment is one Markdown or OpenUI Lang block extracted from a message.
+type BodySegment struct {
+	Kind BodySegmentKind
+	Text string
+}
+
+// SplitOpenUISegments splits raw assistant text around fenced ```openui blocks
+// (skipping ```openui-js) so Markdown and native OpenUI views render inline.
+func SplitOpenUISegments(raw string) []BodySegment {
+	if !strings.Contains(raw, "```") {
+		if raw == "" {
+			return nil
+		}
+		return []BodySegment{{Kind: BodySegmentMarkdown, Text: raw}}
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var segs []BodySegment
+	var mdBuf []string
+	var ouiBuf []string
+	inOpenUI := false
+	inOtherFence := false
+
+	flushMD := func() {
+		if len(mdBuf) == 0 {
+			return
+		}
+		joined := strings.TrimSpace(strings.Join(mdBuf, "\n"))
+		mdBuf = mdBuf[:0]
+		if joined != "" {
+			segs = append(segs, BodySegment{Kind: BodySegmentMarkdown, Text: joined})
+		}
+	}
+	flushOUI := func() {
+		if len(ouiBuf) == 0 {
+			return
+		}
+		joined := strings.TrimSpace(strings.Join(ouiBuf, "\n"))
+		ouiBuf = ouiBuf[:0]
+		if joined != "" {
+			segs = append(segs, BodySegment{Kind: BodySegmentOpenUI, Text: joined})
+		}
+	}
+
+	for _, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if inOpenUI {
+			if strings.HasPrefix(trim, "```") {
+				inOpenUI = false
+				flushOUI()
+			} else {
+				ouiBuf = append(ouiBuf, ln)
+			}
+			continue
+		}
+		if inOtherFence {
+			mdBuf = append(mdBuf, ln)
+			if strings.HasPrefix(trim, "```") {
+				inOtherFence = false
+			}
+			continue
+		}
+		if strings.HasPrefix(trim, "```") {
+			tag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trim, "```")))
+			if tag == "openui" || strings.HasPrefix(tag, "openui ") {
+				flushMD()
+				inOpenUI = true
+				continue
+			}
+			inOtherFence = true
+			mdBuf = append(mdBuf, ln)
+			continue
+		}
+		mdBuf = append(mdBuf, ln)
+	}
+	if inOpenUI {
+		flushOUI()
+	}
+	flushMD()
+	return segs
+}
+
+func containsOpenUIFence(raw string) bool {
+	if !strings.Contains(raw, "```") {
+		return false
+	}
+	for _, seg := range SplitOpenUISegments(raw) {
+		if seg.Kind == BodySegmentOpenUI {
+			return true
+		}
+	}
+	return false
+}
+
 // RenderMarkdownBody renders actively streaming rows with markdown.Stream and
 // all finished history rows with static markdown.View + oversize downgrade.
 func RenderMarkdownBody(t kit.Tokens, opts *markdown.Options, row *MessageRow) {
+	RenderMessageContent(t, opts, nil, row)
+}
+
+// RenderMessageContent renders a message row's Markdown text together with any
+// embedded ```openui blocks or structured OpenUISource natively via openui.
+func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActions, row *MessageRow) {
 	if row == nil {
 		return
 	}
+	onOpenUI := func(ev openui.ActionEvent) {
+		if actions != nil {
+			actions.OpenUIAction(row.ID, ev)
+		}
+	}
+	hasStreamingOpenUI := ui.NewMemo(func() bool {
+		if !row.Streaming.Get() {
+			return false
+		}
+		return containsOpenUIFence(row.Text.Get())
+	})
 	ui.Show(row.Streaming, func() {
-		markdown.Stream(row.Text, row.Done, opts).Style(s.Width(s.Fill))
+		ui.Show(hasStreamingOpenUI, func() {
+			ui.Dynamic(func() {
+				segs := SplitOpenUISegments(row.Text.Get())
+				ouiIdx := 0
+				for _, seg := range segs {
+					if seg.Kind == BodySegmentOpenUI {
+						slot := ouiIdx
+						ouiIdx++
+						sp := openui.NewStreamParser(openui.DefaultNeoWarpLibrary())
+						doc := sp.WriteChunk(seg.Text)
+						if doc != nil && doc.Root != nil {
+							openui.RenderDocument(openui.RenderProps{
+								Tokens:   t,
+								Doc:      doc,
+								Runtime:  row.openuiRuntime(slot),
+								OnAction: onOpenUI,
+							})
+						}
+						continue
+					}
+					markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
+				}
+			})
+		}, func() {
+			markdown.Stream(row.Text, row.Done, opts).Style(s.Width(s.Fill))
+		})
 	}, func() {
 		ui.Dynamic(func() {
 			raw := row.Text.Get()
-			if raw == "" {
-				return
-			}
-			segs := declarative.DowngradeOversizeMarkdown(raw, DefaultOversizeParagraphBytes)
-			for _, seg := range segs {
-				if seg.Kind == declarative.SegmentPlainDowngraded {
-					renderDowngradedBlock(t, seg)
-				} else {
-					markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
+			if raw != "" {
+				bodySegs := SplitOpenUISegments(raw)
+				ouiIdx := 0
+				for _, bseg := range bodySegs {
+					if bseg.Kind == BodySegmentOpenUI {
+						slot := ouiIdx
+						ouiIdx++
+						doc := openui.ParseBatch(openui.DefaultNeoWarpLibrary(), bseg.Text)
+						if doc != nil && doc.Root != nil {
+							openui.RenderDocument(openui.RenderProps{
+								Tokens:   t,
+								Doc:      doc,
+								Runtime:  row.openuiRuntime(slot),
+								OnAction: onOpenUI,
+							})
+						}
+						continue
+					}
+					segs := declarative.DowngradeOversizeMarkdown(bseg.Text, DefaultOversizeParagraphBytes)
+					for _, seg := range segs {
+						if seg.Kind == declarative.SegmentPlainDowngraded {
+							renderDowngradedBlock(t, seg)
+						} else {
+							markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
+						}
+					}
 				}
 			}
 		})
 	})
+
+	if row.OpenUISource != nil {
+		ui.Dynamic(func() {
+			src := strings.TrimSpace(row.OpenUISource.Get())
+			if src == "" {
+				return
+			}
+			doc := openui.ParseBatch(openui.DefaultNeoWarpLibrary(), src)
+			if doc != nil && doc.Root != nil {
+				openui.RenderDocument(openui.RenderProps{
+					Tokens:   t,
+					Doc:      doc,
+					Runtime:  row.openuiRuntime(-1),
+					OnAction: onOpenUI,
+				})
+			}
+		})
+	}
 }
 
 func renderDowngradedBlock(t kit.Tokens, seg declarative.MarkdownSegment) {

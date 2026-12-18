@@ -879,12 +879,29 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 					s.BorderColor(kit.Color(p.Outline)),
 				)
 				chip.Children(func() {
-					if att.Thumb != nil {
-						ui.Image(att.Thumb).Fit(ui.Cover).Style(
-							s.Width(36),
-							s.Height(36),
-							s.Radius(float32(r.ControlRadius)),
+					if att.Thumb != nil || strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
+						prevBtn := ui.Row().Role(ui.RoleButton).Label("Preview "+att.Name).Focusable().Style(
+							s.Align(s.Center),
+							s.Cursor(s.CursorPointer),
 						)
+						prevBtn.OnClick(func() {
+							state.OpenLightbox(&LightboxImage{
+								Title:  att.Name,
+								Path:   att.Path,
+								Source: att.Thumb,
+							})
+						})
+						prevBtn.Children(func() {
+							if att.Thumb != nil {
+								ui.Image(att.Thumb).Fit(ui.Cover).Style(
+									s.Width(36),
+									s.Height(36),
+									s.Radius(float32(r.ControlRadius)),
+								)
+							} else {
+								icons.Render(icons.File, 14)
+							}
+						})
 					} else {
 						icons.Render(icons.File, 14)
 					}
