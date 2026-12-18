@@ -1125,7 +1125,7 @@ func normalizeSSEEvent(raw []byte, remaining map[string]bool, stripBOM bool) []b
 }
 
 func splitSSESeparator(text string) (sep, body string) {
-	for _, s := range []string{"\r\n\r\n", "\r\n\n", "\n\r\n", "\n\n", "\r\r"} {
+	for _, s := range []string{"\r\n\r\n", "\r\n\n", "\n\r\n", "\r\n\r", "\n\n", "\r\r", "\n\r"} {
 		if strings.HasSuffix(text, s) {
 			return s, text[:len(text)-len(s)]
 		}

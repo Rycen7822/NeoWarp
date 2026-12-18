@@ -1050,3 +1050,404 @@ func TestFourAdapterInjectionNoProxyAndRedaction(t *testing.T) {
 		t.Fatalf("longest-first RedactSecrets failed: %q", redacted)
 	}
 }
+
+func TestRelayOAuthExpiredRefreshlessAndStaleSingleflight(t *testing.T) {
+	dataDir := t.TempDir()
+	botDir := filepath.Join(t.TempDir(), "bot-oauth")
+	if err := os.MkdirAll(botDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	store := NewCredentialStore(dataDir, newTestSealer())
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+
+	const toolURL = "https://oauth.example.test/mcp"
+	const credNoRefresh = "cred_no_refresh_01"
+	if _, err := store.CommitOAuth(botDir, credNoRefresh, false, func(_ *OAuthEntry) (*OAuthEntry, bool, error) {
+		return &OAuthEntry{
+			URL:   toolURL,
+			Grant: 1,
+			Record: OAuthRecord{
+				Resource:   toolURL,
+				ObtainedAt: now.Unix(),
+				Tokens:     &OAuthTokens{AccessToken: "expired-no-refresh", ExpiresIn: 60},
+			},
+		}, true, nil
+	}); err != nil {
+		t.Fatalf("CommitOAuth: %v", err)
+	}
+
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	mgr := NewOAuthManager(store, nil, nowFn)
+	mu.Lock()
+	now = now.Add(120 * time.Second)
+	mu.Unlock()
+	if mgr.IsSignedIn(botDir, credNoRefresh, toolURL) {
+		t.Fatal("expired refreshless token must not report IsSignedIn=true")
+	}
+	tok, err := mgr.AccessToken(context.Background(), botDir, credNoRefresh, toolURL)
+	if err != nil || tok != nil {
+		t.Fatalf("expired refreshless AccessToken must fail closed with (nil, nil), got (%+v, %v)", tok, err)
+	}
+
+	relaySrv := NewBotToolRelay(RelayConfig{
+		Store: store,
+		OAuth: mgr,
+		ToolURLResolver: func(dir, id string) (string, error) {
+			if id == credNoRefresh {
+				return toolURL, nil
+			}
+			return "", nil
+		},
+	})
+	defer func() { _ = relaySrv.Close() }()
+	gr, err := relaySrv.Grant("bot-oauth", RelayFolders{Bot: botDir}, GrantOptions{})
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	reqBody := `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`
+	hreq, _ := http.NewRequest(http.MethodPost, RelayToolURL(gr.Origin, ScopeBot, credNoRefresh, false), strings.NewReader(reqBody))
+	hreq.Header.Set("Authorization", "Bearer "+gr.Token)
+	hreq.Header.Set("Content-Type", "application/json")
+	hresp, err := http.DefaultClient.Do(hreq)
+	if err != nil {
+		t.Fatalf("relay request: %v", err)
+	}
+	raw, _ := io.ReadAll(hresp.Body)
+	_ = hresp.Body.Close()
+	if hresp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "-32001") || upstreamHits.Load() != 0 {
+		t.Fatalf("expected local -32001 without upstream hit, got status=%d hits=%d body=%s", hresp.StatusCode, upstreamHits.Load(), string(raw))
+	}
+
+	const credRace = "cred_race_oauth_02"
+	if _, err := store.CommitOAuth(botDir, credRace, false, func(_ *OAuthEntry) (*OAuthEntry, bool, error) {
+		return &OAuthEntry{
+			URL:   toolURL,
+			Grant: 1,
+			Record: OAuthRecord{
+				Resource:   toolURL,
+				ObtainedAt: now.Unix(),
+				Tokens:     &OAuthTokens{AccessToken: "tok-v2", RefreshToken: "rt-v2", ExpiresIn: 3600},
+			},
+		}, true, nil
+	}); err != nil {
+		t.Fatalf("CommitOAuth race seed: %v", err)
+	}
+	entryRev2, err := store.CommitOAuth(botDir, credRace, false, func(cur *OAuthEntry) (*OAuthEntry, bool, error) {
+		cp := *cur
+		return &cp, true, nil
+	})
+	if err != nil || entryRev2.Revision != 2 {
+		t.Fatalf("expected revision 2, got (%+v, %v)", entryRev2, err)
+	}
+
+	refreshCount := atomic.Int32{}
+	raceMgr := NewOAuthManager(store, func(_ context.Context, _ OAuthEntry) (OAuthRefreshResult, error) {
+		refreshCount.Add(1)
+		return OAuthRefreshResult{Tokens: OAuthTokens{AccessToken: "tok-v3", RefreshToken: "rt-v3", ExpiresIn: 3600}}, nil
+	}, nowFn)
+
+	absDir, _ := normalizeBotDir(botDir)
+	flightKey := canonicalBotDirKey(absDir) + "\x00" + credRace
+	staleFlight := &refreshFlight{done: make(chan struct{}), baseRev: 1}
+	raceMgr.mu.Lock()
+	raceMgr.inflight[flightKey] = staleFlight
+	raceMgr.mu.Unlock()
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		raceMgr.mu.Lock()
+		if raceMgr.inflight[flightKey] == staleFlight {
+			delete(raceMgr.inflight, flightKey)
+		}
+		raceMgr.mu.Unlock()
+		close(staleFlight.done)
+	}()
+
+	fresh, err := raceMgr.RefreshAfter401(context.Background(), botDir, credRace, toolURL, "tok-v2")
+	if err != nil || fresh == nil || fresh.Token != "tok-v3" || refreshCount.Load() != 1 {
+		t.Fatalf("RefreshAfter401 must not join stale rev-1 flight; got (%+v, %v) refreshes=%d", fresh, err, refreshCount.Load())
+	}
+}
+
+func TestNormalizeAntigravitySplitCRLFAndRelayRevocationGuards(t *testing.T) {
+	ev1 := "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"t\",\"inputSchema\":{\"type\":\"array\"}}]}}\r\n\r"
+	ev2 := "\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}\r\n\r\n"
+
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte(ev1))
+		time.Sleep(10 * time.Millisecond)
+		_, _ = pw.Write([]byte(ev2))
+		_ = pw.Close()
+	}()
+	upstream := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       pr,
+	}
+	rec := httptest.NewRecorder()
+	reqBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	sent, err := StreamNormalizedResponse(
+		context.Background(), NewHostNormalizeBudget(MaxHostNormalizeBytes), rec, http.MethodPost, reqBody, upstream, true,
+	)
+	if !sent || err != nil {
+		t.Fatalf("StreamNormalizedResponse failed: sent=%v err=%v", sent, err)
+	}
+	raw := rec.Body.String()
+	parts := strings.Split(strings.TrimSuffix(raw, "\r\n\r\n"), "\r\n\r\n")
+	if len(parts) != 2 || strings.HasPrefix(raw, "\r") || !strings.Contains(parts[0], `"items":{"type":"string"}`) {
+		t.Fatalf("split CRLF SSE framing corrupted: parts=%d raw=%q", len(parts), raw)
+	}
+	for i, part := range parts {
+		if !strings.HasPrefix(part, "data: ") {
+			t.Fatalf("event %d missing data prefix: %q", i, part)
+		}
+		var doc map[string]any
+		if uerr := json.Unmarshal([]byte(strings.TrimPrefix(part, "data: ")), &doc); uerr != nil {
+			t.Fatalf("event %d invalid JSON %q: %v", i, part, uerr)
+		}
+	}
+
+	dataDir := t.TempDir()
+	botDirA := filepath.Join(t.TempDir(), "bot-a")
+	botDirAlt := filepath.Join(t.TempDir(), "bot-a-alt")
+	hostDir := filepath.Join(t.TempDir(), "host-dir")
+	for _, d := range []string{botDirA, botDirAlt, hostDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	store := NewCredentialStore(dataDir, newTestSealer())
+	var hitPath atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitPath.Store(r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+	}))
+	defer srv.Close()
+
+	const credID = "cred_stale_bot01"
+	const hostCred = "cred_stale_hst01"
+	_ = store.PutHeaders(botDirA, credID, srv.URL+"/old", map[string]string{"X-K": "old"})
+	_ = store.PutHeaders(botDirAlt, credID, srv.URL+"/alt", map[string]string{"X-K": "alt"})
+	_ = store.PutHeaders(hostDir, hostCred, srv.URL+"/host", map[string]string{"X-K": "host"})
+
+	relaySrv := NewBotToolRelay(RelayConfig{
+		Store: store,
+		ToolURLResolver: func(dir, id string) (string, error) {
+			if id == hostCred {
+				return srv.URL + "/host", nil
+			}
+			if sameBotDir(dir, botDirAlt) {
+				return srv.URL + "/alt", nil
+			}
+			return srv.URL + "/old", nil
+		},
+	})
+	defer func() { _ = relaySrv.Close() }()
+
+	gr, err := relaySrv.Grant("bot-a", RelayFolders{Bot: botDirA, Host: hostDir}, GrantOptions{})
+	if err != nil {
+		t.Fatalf("Grant initial: %v", err)
+	}
+	staleGen := relaySrv.HostRevocationGeneration("bot-a")
+	relaySrv.RevokeHostMCP("bot-a")
+	if _, err := relaySrv.Grant("bot-a", RelayFolders{Bot: botDirAlt, Host: hostDir}, GrantOptions{
+		ExpectedHostRevocationGen: &staleGen,
+	}); err != nil {
+		t.Fatalf("Grant stale host with new bot dir: %v", err)
+	}
+	req1, _ := http.NewRequest(http.MethodPost, RelayToolURL(gr.Origin, ScopeBot, credID, false), bytes.NewReader(reqBody))
+	req1.Header.Set("Authorization", "Bearer "+gr.Token)
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatalf("bot call after stale host grant: %v", err)
+	}
+	_ = resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK || hitPath.Load() != "/alt" {
+		t.Fatalf("stale host gen must still commit updated Bot folder, got status=%d path=%v", resp1.StatusCode, hitPath.Load())
+	}
+	reqHost, _ := http.NewRequest(http.MethodPost, RelayToolURL(gr.Origin, ScopeHost, hostCred, false), bytes.NewReader(reqBody))
+	reqHost.Header.Set("Authorization", "Bearer "+gr.Token)
+	respHost, err := http.DefaultClient.Do(reqHost)
+	if err != nil {
+		t.Fatalf("host call after stale host grant: %v", err)
+	}
+	_ = respHost.Body.Close()
+	if respHost.StatusCode != http.StatusNotFound {
+		t.Fatalf("stale host gen must keep host scope cleared, got %d", respHost.StatusCode)
+	}
+
+	lk := bearerLookup{
+		grant:      tokenGrant{owner: "bot-a", folders: RelayFolders{Bot: botDirAlt}},
+		tokenHash:  hashBearerToken(gr.Token),
+		botRevGen:  relaySrv.BotRevocationGeneration("bot-a"),
+		hostRevGen: relaySrv.HostRevocationGeneration("bot-a"),
+	}
+	relaySrv.Revoke("bot-a")
+	if status := relaySrv.verifyAdmittedGrant(lk, ScopeBot, botDirAlt); status != http.StatusUnauthorized {
+		t.Fatalf("verifyAdmittedGrant after Revoke = %d, want 401", status)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	sessKey := credKey(botDirAlt, credID) + "\x00sess-ended"
+	relaySrv.sessions.Set(sessKey, endedSessionSentinel)
+	relaySrv.sessions.SetIf(sessKey, "resurrected", func() bool { return canceledCtx.Err() == nil })
+	if got, ok := relaySrv.sessions.Peek(sessKey); !ok || got != endedSessionSentinel {
+		t.Fatalf("canceled context must not overwrite endedSessionSentinel, got (%q, %v)", got, ok)
+	}
+}
+
+func TestKeystoreUnreadableDeleteForceDeleteAndReplaceOptions(t *testing.T) {
+	dataDir := t.TempDir()
+	botDir := filepath.Join(t.TempDir(), "bot-h1")
+	if err := os.MkdirAll(botDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	store := NewCredentialStore(dataDir, newTestSealer())
+	const toolURL = "https://mcp.h1.test/v1"
+	if err := store.PutHeaders(botDir, "good_slot", toolURL, map[string]string{"X-Key": "ok"}); err != nil {
+		t.Fatalf("PutHeaders good: %v", err)
+	}
+	credPath, err := store.CredentialsPath(botDir)
+	if err != nil {
+		t.Fatalf("CredentialsPath: %v", err)
+	}
+	raw, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	creds := doc["credentials"].(map[string]any)
+	creds["bad_cipher"] = "sealed:" + base64.StdEncoding.EncodeToString([]byte("corrupt-bytes"))
+	creds["unparsed_slot"] = map[string]any{"legacy": 1}
+	creds["oauth_corrupt"] = "sealed:" + base64.StdEncoding.EncodeToString([]byte("corrupt-oauth"))
+	updated, _ := json.MarshalIndent(doc, "", "  ")
+	if err := os.WriteFile(credPath, append(updated, '\n'), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	if err := store.Delete(botDir, "bad_cipher"); !errors.Is(err, ErrCredentialUnreadable) {
+		t.Fatalf("Delete(bad_cipher) = %v, want ErrCredentialUnreadable", err)
+	}
+	if err := store.Delete(botDir, "unparsed_slot"); !errors.Is(err, ErrCredentialUnreadable) {
+		t.Fatalf("Delete(unparsed_slot) = %v, want ErrCredentialUnreadable", err)
+	}
+	if has, _ := store.Has(botDir, "bad_cipher"); !has {
+		t.Fatal("normal Delete must preserve unreadable slot untouched on disk")
+	}
+	if has, _ := store.Has(botDir, "unparsed_slot"); !has {
+		t.Fatal("normal Delete must preserve unparsed slot untouched on disk")
+	}
+
+	lockedStore := NewCredentialStore(dataDir, disabledSealer{})
+	if err := lockedStore.Delete(botDir, "good_slot"); !errors.Is(err, ErrCredentialUnreadable) || !errors.Is(err, ErrKeystoreUnavailable) {
+		t.Fatalf("locked-keychain Delete(good_slot) = %v, want ErrCredentialUnreadable + ErrKeystoreUnavailable", err)
+	}
+	if has, _ := store.Has(botDir, "good_slot"); !has {
+		t.Fatal("locked-keychain Delete must never drop valid slot")
+	}
+
+	if err := store.PutHeadersWithOptions(botDir, "good_slot", toolURL, map[string]string{"X-Key": "clobber"}, CredentialWriteOptions{
+		ReplaceUnreadable: true,
+	}); !errors.Is(err, ErrCredentialRaced) {
+		t.Fatalf("ReplaceUnreadable over readable slot must return ErrCredentialRaced, got %v", err)
+	}
+	if err := store.PutHeadersWithOptions(botDir, "bad_cipher", toolURL, map[string]string{"X-Key": "recovered"}, CredentialWriteOptions{
+		ReplaceUnreadable: true,
+	}); err != nil {
+		t.Fatalf("PutHeadersWithOptions(ReplaceUnreadable) failed: %v", err)
+	}
+	if got, err := store.GetHeaders(botDir, "bad_cipher", toolURL); err != nil || got.Headers["X-Key"] != "recovered" {
+		t.Fatalf("recovered slot mismatch: (%+v, %v)", got, err)
+	}
+
+	var sawCurrent *OAuthEntry
+	if _, err := store.CommitOAuthWithOptions(botDir, "oauth_corrupt", CommitOAuthOptions{ReplaceUnreadable: true},
+		func(cur *OAuthEntry) (*OAuthEntry, bool, error) {
+			sawCurrent = cur
+			return &OAuthEntry{
+				URL:    toolURL,
+				Grant:  2,
+				Record: OAuthRecord{Resource: toolURL, Tokens: &OAuthTokens{AccessToken: "fresh-tok"}},
+			}, true, nil
+		}); err != nil {
+		t.Fatalf("CommitOAuthWithOptions(ReplaceUnreadable) failed: %v", err)
+	}
+	if sawCurrent != nil {
+		t.Fatalf("ReplaceUnreadable callback must observe nil current, got %+v", sawCurrent)
+	}
+	if got, err := store.GetOAuth(botDir, "oauth_corrupt", toolURL); err != nil || got.Record.Tokens.AccessToken != "fresh-tok" {
+		t.Fatalf("recovered OAuth slot mismatch: (%+v, %v)", got, err)
+	}
+
+	if err := store.ForceDelete(botDir, "unparsed_slot"); err != nil {
+		t.Fatalf("ForceDelete(unparsed_slot): %v", err)
+	}
+	if has, _ := store.Has(botDir, "unparsed_slot"); has {
+		t.Fatal("ForceDelete must remove unparsed slot")
+	}
+}
+
+func TestCodexTOMLInlineTableAndDottedServerNames(t *testing.T) {
+	toml := strings.Join([]string{
+		"[mcp_servers]",
+		`mytool = { command = "npx", args = ["-y", "pkg"] }`,
+		`"acme.tool" = { command = "uvx", args = ["acme"] }`,
+		`urlonly = { url = "https://example.test", env = { command = "ignored" } }`,
+	}, "\n")
+	own := ReadCodexConfigTOMLOwnership(toml)
+	if !own.CommandNames["mytool"] || !own.CommandNames["acme.tool"] || own.CommandNames["urlonly"] {
+		t.Fatalf("inline table ownership mismatch: %+v", own)
+	}
+
+	specs := []adapters.MCPServerSpec{
+		{Name: "acme.tool", URL: "http://127.0.0.1:9999/bot-tools/cred12345678/mcp"},
+		{Name: "acme", URL: "http://127.0.0.1:9999/bot-tools/cred87654321/mcp"},
+	}
+	threadCfg, _ := BuildCodexThreadConfig(specs, nil)
+	configRead := map[string]any{
+		"config": map[string]any{
+			"mcp_servers": map[string]any{
+				"acme.tool": map[string]any{"command": "npx"},
+			},
+		},
+	}
+	cleaned, stripped := StripCodexMcpConflicts(configRead, threadCfg)
+	if len(stripped) != 1 || stripped[0] != "acme.tool" {
+		t.Fatalf("StripCodexMcpConflicts dotted failed: stripped=%v", stripped)
+	}
+	if _, present := cleaned["mcp_servers.acme.tool.url"]; present {
+		t.Fatalf("dotted conflicting server still present: %+v", cleaned)
+	}
+	if _, keepAcme := cleaned["mcp_servers.acme.url"]; !keepAcme {
+		t.Fatalf("sibling server acme should remain intact: %+v", cleaned)
+	}
+
+	refused := CodexRefusedServerName(errors.New("url is not supported for stdio in `mcp_servers.acme.tool`"), threadCfg)
+	if refused != "acme.tool" {
+		t.Fatalf("CodexRefusedServerName dotted = %q, want acme.tool", refused)
+	}
+
+	onlyAcmeStripped := withoutCodexServers(threadCfg, []string{"acme"})
+	if _, kept := onlyAcmeStripped["mcp_servers.acme.tool.url"]; !kept {
+		t.Fatalf("stripping acme must not strip acme.tool: %+v", onlyAcmeStripped)
+	}
+}

@@ -357,9 +357,6 @@ func (r *BotToolRelay) Grant(owner string, folders RelayFolders, opts GrantOptio
 		opts.ExpectedHostRevocationGen != nil &&
 		*opts.ExpectedHostRevocationGen != r.hostRev[owner].gen
 	if staleHost {
-		if existing, ok := r.tokens[owner]; ok {
-			return GrantResult{Origin: origin, Token: existing}, nil
-		}
 		resolved.Host = ""
 	} else if resolved.Host != "" {
 		st := r.hostRev[owner]
@@ -539,23 +536,62 @@ func (r *BotToolRelay) expectedHost() string {
 	return "127.0.0.1:" + strconv.Itoa(port)
 }
 
-func (r *BotToolRelay) lookupBearer(req *http.Request) (tokenGrant, bool, bool) {
+type bearerLookup struct {
+	grant       tokenGrant
+	tokenHash   string
+	botRevGen   uint64
+	hostRevGen  uint64
+	hostRevoked bool
+}
+
+func (r *BotToolRelay) lookupBearer(req *http.Request) (bearerLookup, bool) {
 	auth := strings.TrimSpace(req.Header.Get("Authorization"))
 	if len(auth) < 8 || !strings.EqualFold(auth[:7], "Bearer ") {
-		return tokenGrant{}, false, false
+		return bearerLookup{}, false
 	}
 	tok := strings.TrimSpace(auth[7:])
 	if tok == "" {
-		return tokenGrant{}, false, false
+		return bearerLookup{}, false
 	}
 	h := hashBearerToken(tok)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return bearerLookup{}, false
+	}
 	g := r.grants[h]
 	if g == nil {
-		return tokenGrant{}, false, false
+		return bearerLookup{}, false
 	}
-	return *g, r.hostRev[g.owner].active, true
+	return bearerLookup{
+		grant:       *g,
+		tokenHash:   h,
+		botRevGen:   r.botRev[g.owner].gen,
+		hostRevGen:  r.hostRev[g.owner].gen,
+		hostRevoked: r.hostRev[g.owner].active,
+	}, true
+}
+
+func (r *BotToolRelay) verifyAdmittedGrant(lk bearerLookup, scope RelayScope, folder string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return http.StatusUnauthorized
+	}
+	g := r.grants[lk.tokenHash]
+	if g == nil || g.owner != lk.grant.owner || r.botRev[g.owner].gen != lk.botRevGen {
+		return http.StatusUnauthorized
+	}
+	if scope == ScopeHost {
+		if r.hostRev[g.owner].active || r.hostRev[g.owner].gen != lk.hostRevGen || g.folders.Host == "" || g.folders.Host != folder {
+			return http.StatusNotFound
+		}
+		return 0
+	}
+	if r.botRev[g.owner].active || g.folders.Bot == "" {
+		return http.StatusNotFound
+	}
+	return 0
 }
 
 func (r *BotToolRelay) serveHTTP(w http.ResponseWriter, req *http.Request) {
@@ -574,15 +610,16 @@ func (r *BotToolRelay) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed.")
 		return
 	}
-	grant, hostRevoked, ok := r.lookupBearer(req)
+	lk, ok := r.lookupBearer(req)
 	if !ok {
 		writeJSONError(w, http.StatusUnauthorized, "This tool needs the bot's NeoWarp token.")
 		return
 	}
+	grant := lk.grant
 
 	var folder string
 	if route.Scope == ScopeHost {
-		if !hostRevoked {
+		if !lk.hostRevoked {
 			folder = grant.folders.Host
 		}
 	} else {
@@ -606,6 +643,15 @@ func (r *BotToolRelay) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer r.admission.Release(call)
+
+	if denyStatus := r.verifyAdmittedGrant(lk, route.Scope, folder); denyStatus != 0 {
+		if denyStatus == http.StatusUnauthorized {
+			writeJSONError(w, http.StatusUnauthorized, "This tool needs the bot's NeoWarp token.")
+			return
+		}
+		writeJSONError(w, http.StatusNotFound, "This token has no such tool.")
+		return
+	}
 
 	var body []byte
 	if req.Method == http.MethodPost {
@@ -697,17 +743,26 @@ func (r *BotToolRelay) forward(
 		writeJSONError(w, http.StatusBadGateway, "The tool's server redirected; NeoWarp will not send saved credentials elsewhere.")
 		return
 	}
+	if ctx.Err() != nil {
+		r.writeCallFailure(w, ctx, ctx.Err())
+		return
+	}
+	ctxAlive := func() bool { return ctx.Err() == nil }
 	if upstream.StatusCode == http.StatusUnauthorized || upstream.StatusCode == http.StatusForbidden {
-		r.problems.Set(key, classifyUpstreamRefusal(upstream, answer))
+		r.problems.SetIf(key, classifyUpstreamRefusal(upstream, answer), ctxAlive)
 	} else if upstream.StatusCode >= 200 && upstream.StatusCode < 300 {
 		r.problems.Delete(key)
 	}
 
 	if returned := strings.TrimSpace(upstream.Header.Get("Mcp-Session-Id")); returned != "" {
-		r.sessions.Set(key+"\x00"+returned, answer.SessionIdentity)
+		r.sessions.SetIf(key+"\x00"+returned, answer.SessionIdentity, ctxAlive)
 	}
 	if req.Method == http.MethodDelete && sessionID != "" && upstream.StatusCode >= 200 && upstream.StatusCode < 300 {
 		r.sessions.Delete(key + "\x00" + sessionID)
+	}
+	if ctx.Err() != nil {
+		r.writeCallFailure(w, ctx, ctx.Err())
+		return
 	}
 
 	headersSent, err := StreamNormalizedResponse(ctx, r.budget, w, req.Method, body, upstream, route.NormalizeForAntigravity)

@@ -35,10 +35,9 @@ var (
 		"npx": true, "npm": true, "pnpm": true, "pnpx": true, "yarn": true,
 	}
 	reCmdSpecial         = regexp.MustCompile(`[&|<>^()%]`)
-	reCodexServerKindKey = regexp.MustCompile(`^mcp_servers\.([^.]+)\.(command|url)$`)
-	reCodexRefusedServer = regexp.MustCompile(`\bis not supported for (?:stdio|streamable_http)\s+in ` + "`" + `mcp_servers\.([^` + "`" + `.]+)` + "`")
+	reCodexServerKindKey = regexp.MustCompile(`^mcp_servers\.(.+)\.(command|url)$`)
+	reCodexRefusedServer = regexp.MustCompile(`\bis not supported for (?:stdio|streamable_http)\s+in ` + "`" + `mcp_servers\.([^` + "`" + `]+)` + "`")
 	reTomlTableHeader    = regexp.MustCompile(`^\s*\[([^\[\]]+)\]\s*(?:#.*)?$`)
-	reTomlKeyAssign      = regexp.MustCompile(`^\s*([A-Za-z0-9_."'-]+)\s*=`)
 )
 
 // BuildClaudeMCPConfig formats servers for Claude Code's stream-json initialize
@@ -124,17 +123,20 @@ func ReadCodexConfigTOMLOwnership(configTOML string) CodexTOMLOwnership {
 					if len(segs) >= 2 && segs[0] == "mcp_servers" && segs[1] != "" {
 						out.Names[segs[1]] = true
 					}
-				} else if m := reTomlKeyAssign.FindStringSubmatch(rawLine); len(m) == 2 {
-					keySegs := parseTOMLPathSegments(m[1])
+				} else if lhs, rhs, ok := splitTOMLKeyValue(rawLine); ok {
+					keySegs := parseTOMLPathSegments(lhs)
 					full := make([]string, 0, len(tablePath)+len(keySegs))
 					full = append(full, tablePath...)
 					full = append(full, keySegs...)
 					if len(full) >= 1 && full[0] == "mcp_servers" {
 						if len(full) == 1 {
 							out.OwnsRoot = true
+							recordTOMLMcpRootInlineTable(rhs, &out)
 						} else if full[1] != "" {
 							out.Names[full[1]] = true
 							if len(full) == 3 && full[2] == "command" {
+								out.CommandNames[full[1]] = true
+							} else if len(full) == 2 && inlineTableHasCommand(rhs) {
 								out.CommandNames[full[1]] = true
 							}
 						}
@@ -182,6 +184,181 @@ func parseTOMLPathSegments(raw string) []string {
 		segs = append(segs, strings.TrimSpace(cur.String()))
 	}
 	return segs
+}
+
+func splitTOMLKeyValue(line string) (string, string, bool) {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if quote == '"' && !escaped && c == '\\' {
+				escaped = true
+				continue
+			}
+			if !escaped && c == quote {
+				quote = 0
+				continue
+			}
+			escaped = false
+			continue
+		}
+		if c == '#' {
+			return "", "", false
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '=' {
+			lhs := strings.TrimSpace(line[:i])
+			if lhs == "" {
+				return "", "", false
+			}
+			return lhs, strings.TrimSpace(line[i+1:]), true
+		}
+	}
+	return "", "", false
+}
+
+type tomlInlineEntry struct {
+	keySegs []string
+	val     string
+}
+
+func parseTOMLInlineTable(rhs string) ([]tomlInlineEntry, bool) {
+	s := strings.TrimSpace(rhs)
+	if !strings.HasPrefix(s, "{") {
+		return nil, false
+	}
+	end := findTOMLInlineTableEnd(s)
+	if end <= 0 {
+		return nil, false
+	}
+	body := strings.TrimSpace(s[1:end])
+	if body == "" {
+		return nil, true
+	}
+	var out []tomlInlineEntry
+	for _, part := range splitTOMLTopLevel(body, ',') {
+		lhs, val, ok := splitTOMLKeyValue(part)
+		if !ok {
+			continue
+		}
+		segs := parseTOMLPathSegments(lhs)
+		if len(segs) == 0 {
+			continue
+		}
+		out = append(out, tomlInlineEntry{keySegs: segs, val: val})
+	}
+	return out, true
+}
+
+func findTOMLInlineTableEnd(s string) int {
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if quote == '"' && !escaped && c == '\\' {
+				escaped = true
+				continue
+			}
+			if !escaped && c == quote {
+				quote = 0
+				continue
+			}
+			escaped = false
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 && c == '}' {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func splitTOMLTopLevel(body string, sep byte) []string {
+	var parts []string
+	depth := 0
+	var quote byte
+	escaped := false
+	start := 0
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if quote != 0 {
+			if quote == '"' && !escaped && c == '\\' {
+				escaped = true
+				continue
+			}
+			if !escaped && c == quote {
+				quote = 0
+				continue
+			}
+			escaped = false
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if c == sep && depth == 0 {
+				parts = append(parts, strings.TrimSpace(body[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	if tail := strings.TrimSpace(body[start:]); tail != "" {
+		parts = append(parts, tail)
+	}
+	return parts
+}
+
+func inlineTableHasCommand(rhs string) bool {
+	entries, ok := parseTOMLInlineTable(rhs)
+	if !ok {
+		return false
+	}
+	for _, ent := range entries {
+		if len(ent.keySegs) == 1 && ent.keySegs[0] == "command" {
+			return true
+		}
+	}
+	return false
+}
+
+func recordTOMLMcpRootInlineTable(rhs string, out *CodexTOMLOwnership) {
+	entries, ok := parseTOMLInlineTable(rhs)
+	if !ok {
+		return
+	}
+	for _, ent := range entries {
+		if len(ent.keySegs) == 0 || ent.keySegs[0] == "" {
+			continue
+		}
+		name := ent.keySegs[0]
+		out.Names[name] = true
+		if len(ent.keySegs) == 1 && inlineTableHasCommand(ent.val) {
+			out.CommandNames[name] = true
+		} else if len(ent.keySegs) == 2 && ent.keySegs[1] == "command" {
+			out.CommandNames[name] = true
+		}
+	}
 }
 
 func advanceTOMLMultiline(line string, inMulti bool, delim string) (bool, string) {
@@ -288,8 +465,27 @@ func CodexRefusedServerName(err error, threadCfg map[string]any) string {
 		return ""
 	}
 	kinds := codexThreadServerKinds(threadCfg)
-	if _, ok := kinds[m[1]]; ok {
-		return m[1]
+	rawName := m[1]
+	if _, ok := kinds[rawName]; ok {
+		return rawName
+	}
+	if segs := parseTOMLPathSegments(rawName); len(segs) > 0 {
+		joined := strings.Join(segs, ".")
+		if _, ok := kinds[joined]; ok {
+			return joined
+		}
+		if len(segs) > 1 {
+			parent := strings.Join(segs[:len(segs)-1], ".")
+			if _, ok := kinds[parent]; ok {
+				return parent
+			}
+		}
+	}
+	if dot := strings.LastIndexByte(rawName, '.'); dot > 0 {
+		parent := rawName[:dot]
+		if _, ok := kinds[parent]; ok {
+			return parent
+		}
 	}
 	return ""
 }
@@ -383,7 +579,7 @@ func withoutCodexServers(threadCfg map[string]any, names []string) map[string]an
 		}
 		matched := false
 		for _, p := range prefixes {
-			if strings.HasPrefix(k, p) {
+			if strings.HasPrefix(k, p) && !strings.Contains(strings.TrimPrefix(k, p), ".") {
 				matched = true
 				break
 			}

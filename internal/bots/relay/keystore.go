@@ -162,8 +162,31 @@ func NewCredentialID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
+// CredentialWriteOptions controls explicit user-confirmed recovery when writing
+// over an unreadable credential slot.
+type CredentialWriteOptions struct {
+	ReplaceUnreadable bool
+}
+
+// CommitOAuthOptions configures an atomic CommitOAuthWithOptions update.
+type CommitOAuthOptions struct {
+	StatusOnly        bool
+	ReplaceUnreadable bool
+}
+
 // PutHeaders seals and atomically stores static HTTP headers bound to (botDir, id, toolURL).
 func (s *CredentialStore) PutHeaders(botDir, id, toolURL string, headers map[string]string) error {
+	return s.PutHeadersWithOptions(botDir, id, toolURL, headers, CredentialWriteOptions{})
+}
+
+// PutHeadersWithOptions seals and atomically stores static HTTP headers bound to
+// (botDir, id, toolURL). When opts.ReplaceUnreadable is true, it replaces only an
+// existing unreadable slot under id (returning ErrCredentialRaced otherwise).
+func (s *CredentialStore) PutHeadersWithOptions(
+	botDir, id, toolURL string,
+	headers map[string]string,
+	opts CredentialWriteOptions,
+) error {
 	if !s.sealer.Available() {
 		return ErrKeystoreUnavailable
 	}
@@ -179,19 +202,36 @@ func (s *CredentialStore) PutHeaders(botDir, id, toolURL string, headers map[str
 		if err != nil {
 			return nil, err
 		}
-		if _, unparsed := file.unparsed[id]; unparsed {
+		_, unparsed := file.unparsed[id]
+		existingEnv, hasEnv := file.envelopes[id]
+		unreadable := unparsed
+		changedExisting := false
+		if unparsed && !opts.ReplaceUnreadable {
 			return nil, ErrCredentialUnreadable
 		}
-		changedExisting := false
-		if existingEnv, ok := file.envelopes[id]; ok {
+		if hasEnv {
 			existing, openErr := s.openEnvelope(absDir, id, existingEnv)
 			if openErr != nil {
-				return nil, openErr
-			}
-			if existing.Kind == CredentialKindOAuth {
+				if errors.Is(openErr, ErrKeystoreUnavailable) {
+					return nil, openErr
+				}
+				if !opts.ReplaceUnreadable {
+					return nil, openErr
+				}
+				unreadable = true
+			} else if opts.ReplaceUnreadable {
+				return nil, ErrCredentialRaced
+			} else if existing.Kind == CredentialKindOAuth {
 				return nil, ErrCredentialManagedByOAuth
+			} else {
+				changedExisting = existing.URL != toolURL || !maps.Equal(existing.Headers, headers)
 			}
-			changedExisting = existing.URL != toolURL || !maps.Equal(existing.Headers, headers)
+		} else if opts.ReplaceUnreadable && !unreadable {
+			return nil, ErrCredentialRaced
+		}
+		if unreadable {
+			delete(file.unparsed, id)
+			changedExisting = true
 		}
 		entry := CredentialEntry{
 			Kind:    CredentialKindHeaders,
@@ -221,6 +261,17 @@ func (s *CredentialStore) CommitOAuth(
 	statusOnly bool,
 	change func(current *OAuthEntry) (next *OAuthEntry, changed bool, err error),
 ) (*OAuthEntry, error) {
+	return s.CommitOAuthWithOptions(botDir, id, CommitOAuthOptions{StatusOnly: statusOnly}, change)
+}
+
+// CommitOAuthWithOptions atomically updates or deletes an OAuth credential slot.
+// When opts.ReplaceUnreadable is true, it commits only over an unreadable slot
+// (passing current == nil to change, returning ErrCredentialRaced otherwise).
+func (s *CredentialStore) CommitOAuthWithOptions(
+	botDir, id string,
+	opts CommitOAuthOptions,
+	change func(current *OAuthEntry) (next *OAuthEntry, changed bool, err error),
+) (*OAuthEntry, error) {
 	absDir, err := normalizeBotDir(botDir)
 	if err != nil {
 		return nil, err
@@ -234,20 +285,36 @@ func (s *CredentialStore) CommitOAuth(
 		if err != nil {
 			return nil, err
 		}
-		if _, unparsed := file.unparsed[id]; unparsed {
+		_, unparsed := file.unparsed[id]
+		existingEnv, hasEnv := file.envelopes[id]
+		unreadable := unparsed
+		if unparsed && !opts.ReplaceUnreadable {
 			return nil, ErrCredentialUnreadable
 		}
 
 		var current *OAuthEntry
-		if existingEnv, ok := file.envelopes[id]; ok {
+		if hasEnv {
 			opened, openErr := s.openEnvelope(absDir, id, existingEnv)
 			if openErr != nil {
-				return nil, openErr
-			}
-			if opened.Kind != CredentialKindOAuth {
+				if errors.Is(openErr, ErrKeystoreUnavailable) {
+					return nil, openErr
+				}
+				if !opts.ReplaceUnreadable {
+					return nil, openErr
+				}
+				unreadable = true
+			} else if opts.ReplaceUnreadable {
+				return nil, ErrCredentialRaced
+			} else if opened.Kind != CredentialKindOAuth {
 				return nil, ErrCredentialNotOAuth
+			} else {
+				current = toOAuthEntry(opened)
 			}
-			current = toOAuthEntry(opened)
+		} else if opts.ReplaceUnreadable && !unreadable {
+			return nil, ErrCredentialRaced
+		}
+		if opts.ReplaceUnreadable && !s.sealer.Available() {
+			return nil, ErrKeystoreUnavailable
 		}
 
 		next, changed, err := change(current)
@@ -257,10 +324,11 @@ func (s *CredentialStore) CommitOAuth(
 		}
 
 		if next == nil {
-			if _, ok := file.envelopes[id]; !ok {
+			if !hasEnv && !unparsed {
 				return nil, nil
 			}
 			delete(file.envelopes, id)
+			delete(file.unparsed, id)
 			if err := s.publishFile(path, raw, file); err != nil {
 				return nil, err
 			}
@@ -272,7 +340,7 @@ func (s *CredentialStore) CommitOAuth(
 		}
 		rev := 1
 		if current != nil {
-			if statusOnly {
+			if opts.StatusOnly {
 				rev = current.Revision
 			} else {
 				rev = current.Revision + 1
@@ -290,6 +358,7 @@ func (s *CredentialStore) CommitOAuth(
 		if err != nil {
 			return nil, err
 		}
+		delete(file.unparsed, id)
 		file.envelopes[id] = sealed
 		if err := s.publishFile(path, raw, file); err != nil {
 			return nil, err
@@ -298,7 +367,7 @@ func (s *CredentialStore) CommitOAuth(
 		out.Revision = rev
 		out.Record = recCopy
 		result = &out
-		if current != nil && (next.Grant != current.Grant || next.URL != current.URL) {
+		if unreadable || (current != nil && (next.Grant != current.Grant || next.URL != current.URL)) {
 			return []string{id}, nil
 		}
 		return nil, nil
@@ -354,6 +423,7 @@ func (s *CredentialStore) Has(botDir, id string) (bool, error) {
 }
 
 // Delete removes one readable credential slot and emits a credential-ended event.
+// Unreadable or locked slots are preserved untouched and return ErrCredentialUnreadable.
 func (s *CredentialStore) Delete(botDir, id string) error {
 	absDir, err := normalizeBotDir(botDir)
 	if err != nil {
@@ -364,14 +434,49 @@ func (s *CredentialStore) Delete(botDir, id string) error {
 		if err != nil {
 			return nil, err
 		}
+		if _, unparsed := file.unparsed[id]; unparsed {
+			return nil, ErrCredentialUnreadable
+		}
 		env, ok := file.envelopes[id]
 		if !ok {
 			return nil, nil
 		}
 		if _, openErr := s.openEnvelope(absDir, id, env); openErr != nil {
+			if errors.Is(openErr, ErrCredentialUnreadable) {
+				return nil, openErr
+			}
+			return nil, fmt.Errorf("%w: %w", ErrCredentialUnreadable, openErr)
+		}
+		delete(file.envelopes, id)
+		if err := s.publishFile(path, raw, file); err != nil {
+			return nil, err
+		}
+		return []string{id}, nil
+	})
+}
+
+// ForceDelete removes a credential slot even when it cannot be opened or parsed,
+// supporting explicit user-confirmed recovery of corrupted slots.
+func (s *CredentialStore) ForceDelete(botDir, id string) error {
+	absDir, err := normalizeBotDir(botDir)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" {
+		return errors.New("bots/relay: credential id is required")
+	}
+	return s.withBotLock(absDir, func(path string) ([]string, error) {
+		raw, file, err := s.readFile(path)
+		if err != nil {
+			return nil, err
+		}
+		_, inEnv := file.envelopes[id]
+		_, inUnparsed := file.unparsed[id]
+		if !inEnv && !inUnparsed {
 			return nil, nil
 		}
 		delete(file.envelopes, id)
+		delete(file.unparsed, id)
 		if err := s.publishFile(path, raw, file); err != nil {
 			return nil, err
 		}

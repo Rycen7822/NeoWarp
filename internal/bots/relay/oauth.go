@@ -37,8 +37,9 @@ type OAuthRefreshResult struct {
 type OAuthRefresher func(ctx context.Context, entry OAuthEntry) (OAuthRefreshResult, error)
 
 type refreshFlight struct {
-	done chan struct{}
-	err  error
+	done    chan struct{}
+	err     error
+	baseRev int
 }
 
 // OAuthManager coordinates singleflight OAuth 2.1 token refreshes backed by
@@ -79,7 +80,7 @@ func (m *OAuthManager) AccessToken(ctx context.Context, botDir, credID, expected
 		return nil, nil
 	}
 	if m.isExpiring(entry.Record, OAuthRefreshLead) && entry.Record.Tokens.RefreshToken != "" {
-		if err := m.waitSharedRefresh(ctx, botDir, credID, expectedURL); err != nil {
+		if err := m.waitSharedRefresh(ctx, botDir, credID, expectedURL, entry.Revision); err != nil {
 			return nil, err
 		}
 		updated, err := m.store.GetOAuth(botDir, credID, expectedURL)
@@ -88,10 +89,7 @@ func (m *OAuthManager) AccessToken(ctx context.Context, botDir, credID, expected
 		}
 		return m.usableGrant(updated), nil
 	}
-	return &OAuthGrantResult{
-		Token: entry.Record.Tokens.AccessToken,
-		Grant: entry.Grant,
-	}, nil
+	return m.usableGrant(entry), nil
 }
 
 // RefreshAfter401 performs one singleflight refresh after upstream rejected
@@ -120,7 +118,7 @@ func (m *OAuthManager) RefreshAfter401(
 		})
 		return nil, nil
 	}
-	if err := m.waitSharedRefresh(ctx, botDir, credID, expectedURL); err != nil {
+	if err := m.waitSharedRefresh(ctx, botDir, credID, expectedURL, entry.Revision); err != nil {
 		return nil, err
 	}
 	next, err := m.store.GetOAuth(botDir, credID, expectedURL)
@@ -178,46 +176,60 @@ func (m *OAuthManager) usableGrant(entry *OAuthEntry) *OAuthGrantResult {
 	}
 }
 
-func (m *OAuthManager) waitSharedRefresh(ctx context.Context, botDir, credID, expectedURL string) error {
+func (m *OAuthManager) waitSharedRefresh(ctx context.Context, botDir, credID, expectedURL string, baseRev int) error {
 	absDir, err := normalizeBotDir(botDir)
 	if err != nil {
 		return err
 	}
 	key := canonicalBotDirKey(absDir) + "\x00" + credID
 
-	m.mu.Lock()
-	flight := m.inflight[key]
-	if flight == nil {
-		flight = &refreshFlight{done: make(chan struct{})}
-		m.inflight[key] = flight
-		go func() {
-			defer func() {
-				m.mu.Lock()
-				if m.inflight[key] == flight {
-					delete(m.inflight, key)
-				}
-				m.mu.Unlock()
-				close(flight.done)
-			}()
-			rCtx, cancel := context.WithTimeout(context.Background(), OAuthRefreshTimeout)
-			defer cancel()
-			flight.err = m.refreshOnce(rCtx, absDir, credID, expectedURL)
-		}()
-	}
-	m.mu.Unlock()
+	for {
+		m.mu.Lock()
+		flight := m.inflight[key]
+		if flight != nil && flight.baseRev < baseRev {
+			m.mu.Unlock()
+			select {
+			case <-flight.done:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if flight == nil {
+			flight = &refreshFlight{done: make(chan struct{}), baseRev: baseRev}
+			m.inflight[key] = flight
+			go func(f *refreshFlight) {
+				defer func() {
+					m.mu.Lock()
+					if m.inflight[key] == f {
+						delete(m.inflight, key)
+					}
+					m.mu.Unlock()
+					close(f.done)
+				}()
+				rCtx, cancel := context.WithTimeout(context.Background(), OAuthRefreshTimeout)
+				defer cancel()
+				f.err = m.refreshOnce(rCtx, absDir, credID, expectedURL, baseRev)
+			}(flight)
+		}
+		m.mu.Unlock()
 
-	select {
-	case <-flight.done:
-		return flight.err
-	case <-ctx.Done():
-		return ctx.Err()
+		select {
+		case <-flight.done:
+			return flight.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
-func (m *OAuthManager) refreshOnce(ctx context.Context, absDir, credID, expectedURL string) error {
+func (m *OAuthManager) refreshOnce(ctx context.Context, absDir, credID, expectedURL string, expectedRev int) error {
 	entry, err := m.store.GetOAuth(absDir, credID, expectedURL)
 	if err != nil {
 		return err
+	}
+	if expectedRev > 0 && entry.Revision != expectedRev {
+		return nil
 	}
 	if entry.Record.Tokens == nil || entry.Record.Tokens.RefreshToken == "" {
 		return nil

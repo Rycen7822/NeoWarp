@@ -174,3 +174,70 @@ func TestUIActionControllerDefaultsAutoApproveAndUnattendedL3Fuse(t *testing.T) 
 		}
 	}
 }
+
+func TestUIActionControllerWindowsRootRelativePathsAndPolicyWithoutWorktree(t *testing.T) {
+	ctx := context.Background()
+	db := openControlTestDB(t)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	engCfg := policy.DefaultEngineConfig()
+	engCfg.Policy.DenyUnattendedL3 = true
+	engCfg.Project.L2Mode = policy.ProjectL2Deny
+	engCfg.Now = func() time.Time { return now }
+	eng, err := policy.NewEngine(engCfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	var executed []UIActionRequest
+	uiCtrl := NewUIActionController(UIActionConfig{
+		AutoApproveUIActions: func() bool { return true },
+		PolicyEngine:         eng,
+		Executor: UIActionExecutorFunc(func(_ context.Context, req UIActionRequest) (UIActionReceipt, error) {
+			executed = append(executed, req)
+			return UIActionReceipt{TabID: "tab-1", Opened: []string{req.Path}}, nil
+		}),
+		DB:  db,
+		Now: func() time.Time { return now },
+	})
+
+	wtRoot := t.TempDir()
+	for _, badPath := range []string{`\Windows\win.ini`, `/Windows/win.ini`, `C:..\outside.txt`, `D:foo.txt`} {
+		out, derr := uiCtrl.Dispatch(ctx, UIActionRequest{
+			Kind:         UIActionFileOpen,
+			BotID:        "bot-1",
+			Initiator:    policy.InitiatorSchedule,
+			WorktreeRoot: wtRoot,
+			Path:         badPath,
+		})
+		if !errors.Is(derr, ErrUIActionDenied) || out.Status == UIStatusExecuted {
+			t.Fatalf("path %q must be denied, got (%+v, %v)", badPath, out, derr)
+		}
+	}
+
+	okOut, err := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:         UIActionFileOpen,
+		BotID:        "bot-1",
+		Initiator:    policy.InitiatorSchedule,
+		WorktreeRoot: wtRoot,
+		Path:         filepath.Join("src", "newfile.go"),
+	})
+	if err != nil || okOut.Status != UIStatusExecuted || len(executed) != 1 {
+		t.Fatalf("valid relative path should execute: (%+v, %v)", okOut, err)
+	}
+	if !filepath.IsAbs(executed[0].Path) || filepath.Base(executed[0].Path) != "newfile.go" {
+		t.Fatalf("executor must receive canonical absolute path with full leaf, got %q", executed[0].Path)
+	}
+
+	denyOut, derr := uiCtrl.Dispatch(ctx, UIActionRequest{
+		Kind:         UIActionOfferProposal,
+		BotID:        "bot-1",
+		Initiator:    policy.InitiatorSchedule,
+		OfferKind:    "pr_comment",
+		OfferTitle:   "Post comment",
+		PolicyAction: policy.ActionPostComment,
+	})
+	if !errors.Is(derr, ErrUIActionDenied) || denyOut.Status != UIStatusDenied {
+		t.Fatalf("ProjectL2Deny must be enforced even with empty WorktreeRoot, got (%+v, %v)", denyOut, derr)
+	}
+}

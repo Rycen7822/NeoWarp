@@ -246,7 +246,11 @@ func (c *UIActionController) evaluateRiskLevel(
 		if !level.Valid() || actionLvl.Exceeds(level) {
 			level = actionLvl
 		}
-		if c.engine != nil && req.WorktreeRoot != "" {
+		if c.engine != nil {
+			evalRoot := req.WorktreeRoot
+			if evalRoot == "" {
+				evalRoot = "/neowarp-ui-action"
+			}
 			dec, eerr := c.engine.Evaluate(ctx, policy.ActionRequest{
 				RequestID:    newCtrlID("ui"),
 				RunID:        nonEmptyOrDefault(req.SessionID, "ui-action"),
@@ -254,7 +258,7 @@ func (c *UIActionController) evaluateRiskLevel(
 				BotID:        req.BotID,
 				Initiator:    initiator,
 				Action:       req.PolicyAction,
-				WorktreeRoot: req.WorktreeRoot,
+				WorktreeRoot: evalRoot,
 				PlanDigest:   "ui:" + string(req.Kind),
 				PlanMaxLevel: level,
 				RequestedAt:  c.nowFn().UTC(),
@@ -321,16 +325,20 @@ func normalizeAndValidateUIAction(req UIActionRequest) (UIActionRequest, error) 
 		if out.Line < 0 || out.Column < 0 {
 			return out, fmt.Errorf("%w: line and column must be >= 1", ErrInvalidArgument)
 		}
-		if err := checkPathWithinWorktree(out.WorktreeRoot, out.Path); err != nil {
+		resolved, err := checkPathWithinWorktree(out.WorktreeRoot, out.Path)
+		if err != nil {
 			return out, err
 		}
+		out.Path = resolved
 	case UIActionFileDiff:
 		if out.Path == "" {
 			return out, fmt.Errorf("%w: file.diff requires path", ErrInvalidArgument)
 		}
-		if err := checkPathWithinWorktree(out.WorktreeRoot, out.Path); err != nil {
+		resolved, err := checkPathWithinWorktree(out.WorktreeRoot, out.Path)
+		if err != nil {
 			return out, err
 		}
+		out.Path = resolved
 	case UIActionFileOpenChanged:
 		if out.Mode == "" {
 			out.Mode = "diff"
@@ -361,14 +369,20 @@ func isFilesystemUIAction(kind UIActionKind) bool {
 	return kind == UIActionFileOpen || kind == UIActionFileDiff || kind == UIActionFileOpenChanged
 }
 
-func checkPathWithinWorktree(worktreeRoot, targetPath string) error {
+func checkPathWithinWorktree(worktreeRoot, targetPath string) (string, error) {
 	root := strings.TrimSpace(worktreeRoot)
 	if root == "" {
-		return nil
+		return targetPath, nil
+	}
+	if strings.ContainsAny(targetPath, "\x00\r\n") {
+		return "", fmt.Errorf("%w: path %q contains invalid control characters", ErrUIActionDenied, targetPath)
+	}
+	if !filepath.IsAbs(targetPath) && isDriveOrRootRelativePath(targetPath) {
+		return "", fmt.Errorf("%w: path %q escapes worktree %q", ErrUIActionDenied, targetPath, root)
 	}
 	canonicalRoot, err := pathguard.ResolveRootDir(root, "worktree_root")
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUIActionDenied, err)
+		return "", fmt.Errorf("%w: %v", ErrUIActionDenied, err)
 	}
 	cleanRoot := filepath.Clean(root)
 	joined := targetPath
@@ -378,10 +392,19 @@ func checkPathWithinWorktree(worktreeRoot, targetPath string) error {
 	joined = filepath.Clean(joined)
 	rel, err := filepath.Rel(cleanRoot, joined)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%w: path %q escapes worktree %q", ErrUIActionDenied, targetPath, cleanRoot)
+		return "", fmt.Errorf("%w: path %q escapes worktree %q", ErrUIActionDenied, targetPath, cleanRoot)
 	}
-	_, err = verifySubpathWithinCanonicalRoot(canonicalRoot, filepath.Join(canonicalRoot, rel), targetPath, 0)
-	return err
+	return verifySubpathWithinCanonicalRoot(canonicalRoot, filepath.Join(canonicalRoot, rel), targetPath, 0)
+}
+
+func isDriveOrRootRelativePath(p string) bool {
+	if strings.HasPrefix(p, `\`) || strings.HasPrefix(p, `/`) || filepath.VolumeName(p) != "" {
+		return true
+	}
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		return true
+	}
+	return false
 }
 
 func verifySubpathWithinCanonicalRoot(canonicalRoot, candidate, origPath string, depth int) (string, error) {
@@ -401,7 +424,7 @@ func verifySubpathWithinCanonicalRoot(canonicalRoot, candidate, origPath string,
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 	curr := canonicalRoot
-	for _, seg := range parts {
+	for i, seg := range parts {
 		if seg == "" || seg == "." {
 			continue
 		}
@@ -409,7 +432,17 @@ func verifySubpathWithinCanonicalRoot(canonicalRoot, candidate, origPath string,
 		info, lerr := os.Lstat(curr)
 		if lerr != nil {
 			if errors.Is(lerr, os.ErrNotExist) {
-				return curr, nil
+				finalPath := curr
+				for _, rem := range parts[i+1:] {
+					if rem != "" && rem != "." {
+						finalPath = filepath.Join(finalPath, rem)
+					}
+				}
+				finalPath = filepath.Clean(finalPath)
+				if finalPath != canonicalRoot && !pathguard.IsStrictlyWithinRoot(canonicalRoot, finalPath) {
+					return "", fmt.Errorf("%w: path %q escapes worktree %q", ErrUIActionDenied, origPath, canonicalRoot)
+				}
+				return finalPath, nil
 			}
 			return "", fmt.Errorf("%w: lstat %q: %v", ErrUIActionDenied, curr, lerr)
 		}

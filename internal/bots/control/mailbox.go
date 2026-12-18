@@ -490,6 +490,9 @@ func (o *Orchestrator) Check(ctx context.Context, req CheckRequest) (CheckResult
 
 // Ack acknowledges a delivery ID idempotently, refusing fenced deliveries.
 func (o *Orchestrator) Ack(ctx context.Context, deliveryID string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
 	var status string
 	err := o.db.QueryRowContext(ctx, `
 		SELECT status FROM bot_orchestration_deliveries WHERE id = ?`, deliveryID).Scan(&status)
@@ -505,13 +508,30 @@ func (o *Orchestrator) Ack(ctx context.Context, deliveryID string) error {
 	if status == "acknowledged" {
 		return nil
 	}
-	_, err = o.db.ExecContext(ctx, `
+	res, err := o.db.ExecContext(ctx, `
 		UPDATE bot_orchestration_deliveries
 		SET status = 'acknowledged', acknowledged_at = ?
 		WHERE id = ? AND status = 'outstanding'`,
 		o.nowFn().UTC().Format(tsFormat), deliveryID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var curStatus string
+		if qerr := o.db.QueryRowContext(ctx, `
+			SELECT status FROM bot_orchestration_deliveries WHERE id = ?`, deliveryID).Scan(&curStatus); qerr != nil {
+			if errors.Is(qerr, sql.ErrNoRows) {
+				return ErrDeliveryNotFound
+			}
+			return qerr
+		}
+		if curStatus == "acknowledged" {
+			return nil
+		}
+		return ErrDeliveryFenced
+	}
+	return nil
 }
 
 // Reply sends a threaded reply back to the sender of req.MessageID.
@@ -659,11 +679,12 @@ func (o *Orchestrator) GateResolve(ctx context.Context, req GateResolveRequest) 
 			return DecisionGate{}, err
 		}
 		if _, err := o.db.ExecContext(ctx, `
-			UPDATE bot_orchestration_messages SET payload_json = ? WHERE id = ?`,
+			UPDATE bot_orchestration_messages SET payload_json = ?, read = 1 WHERE id = ?`,
 			string(raw), msg.ID,
 		); err != nil {
 			return DecisionGate{}, err
 		}
+		msg.Read = true
 		return messageToGate(msg), nil
 	})
 	return gate, err

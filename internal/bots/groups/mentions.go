@@ -534,6 +534,10 @@ func findSameLineByte(buf []byte, start int, target byte) int {
 		if buf[i] == '\n' {
 			return -1
 		}
+		if target == '"' && buf[i] == '\\' && i+1 < len(buf) && (buf[i+1] == '"' || buf[i+1] == '\\') {
+			i++
+			continue
+		}
 		if buf[i] == target {
 			return i
 		}
@@ -543,6 +547,9 @@ func findSameLineByte(buf []byte, start int, target byte) int {
 
 func findClosingCurlyQuote(buf []byte, start int) int {
 	for i := start; i < len(buf); {
+		if buf[i] == '\n' {
+			return -1
+		}
 		r, size := utf8.DecodeRune(buf[i:])
 		if r == '\u201d' {
 			return i
@@ -572,7 +579,7 @@ func isLeadingGap(s string) bool {
 }
 
 func matchNamePrefix(afterAt, name string, replyBoundary bool) (int, bool) {
-	if len(afterAt) < len(name) {
+	if name == "" {
 		return 0, false
 	}
 	i, j := 0, 0

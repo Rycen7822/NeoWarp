@@ -210,12 +210,19 @@ func (c *boundedLRU) Peek(key string) (string, bool) {
 }
 
 func (c *boundedLRU) Set(key, val string) {
+	c.SetIf(key, val, nil)
+}
+
+func (c *boundedLRU) SetIf(key, val string, cond func() bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if cond != nil && !cond() {
+		return false
+	}
 	if el, ok := c.items[key]; ok {
 		el.Value.(*lruEntry).val = val
 		c.order.MoveToFront(el)
-		return
+		return true
 	}
 	el := c.order.PushFront(&lruEntry{key: key, val: val})
 	c.items[key] = el
@@ -227,6 +234,7 @@ func (c *boundedLRU) Set(key, val string) {
 		c.order.Remove(tail)
 		delete(c.items, tail.Value.(*lruEntry).key)
 	}
+	return true
 }
 
 func (c *boundedLRU) Delete(key string) {

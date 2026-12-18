@@ -532,3 +532,164 @@ func TestGroupRuntimeMentionLoopBoundAndRestartPersistence(t *testing.T) {
 			maxRuntimeDedupEntries, mailedLen, handedOffLen)
 	}
 }
+
+func TestGroupIsolationDiamondFanoutRevisionsAndMentionEdges(t *testing.T) {
+	ctx := context.Background()
+	db := openGroupsTestDB(t)
+	now := time.Date(2026, 12, 18, 19, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	botMgr := bots.NewManager(db, filepath.Join(t.TempDir(), "bots"), nowFn)
+	alice, _ := botMgr.Create(ctx, bots.CreateRequest{Slug: "alice", Name: "Alice", Agent: "codex"})
+	bob, _ := botMgr.Create(ctx, bots.CreateRequest{Slug: "bob", Name: "Bob", Agent: "pi"})
+	carol, _ := botMgr.Create(ctx, bots.CreateRequest{Slug: "carol", Name: "Carol", Agent: "agy"})
+	dave, _ := botMgr.Create(ctx, bots.CreateRequest{Slug: "dave", Name: "Dave", Agent: "codex"})
+	outsider, _ := botMgr.Create(ctx, bots.CreateRequest{Slug: "outsider", Name: "Outsider", Agent: "codex"})
+
+	var rosterMu sync.Mutex
+	roster := map[string]BotRef{
+		alice.ID:    {ID: alice.ID, Name: "Alice"},
+		bob.ID:      {ID: bob.ID, Name: "Bob"},
+		carol.ID:    {ID: carol.ID, Name: "Carol"},
+		dave.ID:     {ID: dave.ID, Name: "Dave"},
+		outsider.ID: {ID: outsider.ID, Name: "Outsider"},
+	}
+	lookup := func(_ context.Context, ids []string) ([]BotRef, error) {
+		rosterMu.Lock()
+		defer rosterMu.Unlock()
+		out := make([]BotRef, 0, len(ids))
+		for _, id := range ids {
+			if ref, ok := roster[id]; ok {
+				out = append(out, ref)
+			}
+		}
+		return out, nil
+	}
+
+	store := NewStore(db, filepath.Join(t.TempDir(), "groups"), nowFn)
+	grp, err := store.CreateGroup(ctx, CreateGroupRequest{
+		Slug:         "iso-room",
+		Name:         "Iso Room",
+		MemberBotIDs: []string{alice.ID, bob.ID, carol.ID, dave.ID},
+		ReplyMode:    ReplyMode{Kind: ReplyModeMention},
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+
+	deliv := &fakeDeliverer{}
+	rtLive := NewRuntime(store, lookup, deliv)
+	rtQueued := NewRuntime(store, lookup, nil)
+
+	if _, err := rtLive.HandleBotReply(ctx, BotReplyRequest{
+		GroupID: grp.ID, OperationID: "out-1", SourceOperationID: "out-src", SpeakerBotID: outsider.ID, ReplyText: "@Alice hi",
+	}); !errors.Is(err, ErrSpeakerNotActiveMember) {
+		t.Fatalf("outsider speaker must fail with ErrSpeakerNotActiveMember, got %v", err)
+	}
+
+	sRes, err := rtLive.SendOwnerMessage(ctx, SendOwnerMessageRequest{
+		GroupID: grp.ID, OperationID: "diam-own", Body: "@Alice go",
+	})
+	if err != nil || len(sRes.Queued) != 1 {
+		t.Fatalf("SendOwnerMessage diamond: (%+v, %v)", sRes, err)
+	}
+	hA, err := rtLive.HandleBotReply(ctx, BotReplyRequest{
+		GroupID: grp.ID, OperationID: "diam-a", SourceOperationID: sRes.Queued[0].OperationID,
+		RootMessageID: sRes.Message.ID, RootSequence: sRes.Message.Sequence,
+		SpeakerBotID: alice.ID, ReplyText: "Split to @Bob and @Carol",
+	})
+	if err != nil || len(hA.Woken) != 2 {
+		t.Fatalf("Alice fan-out expected 2 woken, got (%+v, %v)", hA, err)
+	}
+	hB, err := rtLive.HandleBotReply(ctx, BotReplyRequest{
+		GroupID: grp.ID, OperationID: "diam-b", SourceOperationID: hA.Woken[0].OperationID,
+		RootMessageID: sRes.Message.ID, RootSequence: sRes.Message.Sequence,
+		SpeakerBotID: hA.Woken[0].BotID, ReplyText: "Ask @Dave",
+	})
+	if err != nil || len(hB.Woken) != 1 || hB.Woken[0].BotID != dave.ID {
+		t.Fatalf("Bob expected to wake Dave once, got (%+v, %v)", hB, err)
+	}
+	hC, err := rtLive.HandleBotReply(ctx, BotReplyRequest{
+		GroupID: grp.ID, OperationID: "diam-c", SourceOperationID: hA.Woken[1].OperationID,
+		RootMessageID: sRes.Message.ID, RootSequence: sRes.Message.Sequence,
+		SpeakerBotID: hA.Woken[1].BotID, ReplyText: "Also ask @Dave",
+	})
+	if err != nil || len(hC.Woken) != 0 {
+		t.Fatalf("Carol must not double-wake Dave in diamond fan-out, got (%+v, %v)", hC, err)
+	}
+
+	if _, err := rtQueued.SendOwnerMessage(ctx, SendOwnerMessageRequest{
+		GroupID: grp.ID, OperationID: "q-bob-carol", Body: "@Bob @Carol queued",
+	}); err != nil {
+		t.Fatalf("queue bob+carol: %v", err)
+	}
+	rosterMu.Lock()
+	refBob := roster[bob.ID]
+	refBob.Paused = true
+	roster[bob.ID] = refBob
+	rosterMu.Unlock()
+	if _, err := rtLive.HandleBotReply(ctx, BotReplyRequest{
+		GroupID: grp.ID, OperationID: "paused-bob", SourceOperationID: "pb-src", SpeakerBotID: bob.ID, ReplyText: "@Alice wake",
+	}); !errors.Is(err, ErrSpeakerNotActiveMember) {
+		t.Fatalf("paused speaker must fail with ErrSpeakerNotActiveMember, got %v", err)
+	}
+	if _, err := store.UpdateGroup(ctx, grp.ID, UpdateGroupRequest{
+		ReplaceBots:  true,
+		MemberBotIDs: []string{alice.ID, bob.ID, dave.ID},
+	}); err != nil {
+		t.Fatalf("remove carol: %v", err)
+	}
+	deliv.mu.Lock()
+	deliv.delivered = nil
+	deliv.mu.Unlock()
+	resumed, err := rtLive.ResumePending(ctx, grp.ID)
+	if err != nil || resumed != 0 {
+		t.Fatalf("ResumePending must skip paused bob and delete removed carol, got resumed=%d err=%v", resumed, err)
+	}
+	remPending, err := store.ListPending(ctx, grp.ID)
+	if err != nil || len(remPending) != 1 || remPending[0].BotID != bob.ID {
+		t.Fatalf("expected only paused bob left in pending (carol deleted), got %+v err=%v", remPending, err)
+	}
+
+	revs := make(chan int64, 6)
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			topic := fmt.Sprintf("topic-%d", idx)
+			u, uerr := store.UpdateGroup(ctx, grp.ID, UpdateGroupRequest{Topic: &topic})
+			if uerr != nil {
+				t.Errorf("concurrent UpdateGroup(%d): %v", idx, uerr)
+				return
+			}
+			revs <- u.Revision
+		}(i)
+	}
+	wg.Wait()
+	close(revs)
+	seenRev := make(map[int64]bool)
+	for rev := range revs {
+		if seenRev[rev] {
+			t.Fatalf("concurrent UpdateGroup produced duplicate revision %d", rev)
+		}
+		seenRev[rev] = true
+	}
+	staleTopic := "stale"
+	if _, err := store.UpdateGroup(ctx, grp.ID, UpdateGroupRequest{
+		Topic: &staleTopic, ExpectedRevision: 1,
+	}); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale ExpectedRevision must return ErrRevisionConflict, got %v", err)
+	}
+
+	edgeMembers := []BotRef{{ID: "b1", Name: "Alice"}, {ID: "b2", Name: "Bob"}, {ID: "b3", Name: "İris"}}
+	if h := ExtractReplyHandoffs(`He wrote "fix \"foo" and @Bob check "done"`, edgeMembers, "b1", nil); len(h) != 1 || h[0].BotID != "b2" {
+		t.Fatalf("escaped quote swallowed @Bob: %+v", h)
+	}
+	if h := ExtractReplyHandoffs("Note: “unclosed\n@Bob check\nend”", edgeMembers, "b1", nil); len(h) != 1 || h[0].BotID != "b2" {
+		t.Fatalf("multiline curly quote swallowed @Bob: %+v", h)
+	}
+	if h := ExtractReplyHandoffs("Please ask @iris", edgeMembers, "b1", nil); len(h) != 1 || h[0].BotID != "b3" {
+		t.Fatalf("Turkish dotted-I mention failed: %+v", h)
+	}
+}

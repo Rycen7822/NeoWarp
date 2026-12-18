@@ -304,21 +304,41 @@ func (o *Orchestrator) WorkerStart(ctx context.Context, req WorkerStartRequest) 
 		}
 		if o.controller != nil {
 			if serr := o.controller.Start(ctx, created, req.Spec); serr != nil {
+				o.mu.Lock()
 				_, _ = o.db.ExecContext(ctx, `
 					UPDATE bot_worker_dispatches SET state = 'failed', last_error = ?, updated_at = ?
-					WHERE dispatch_id = ?`, serr.Error(), o.nowFn().UTC().Format(tsFormat), dispID)
+					WHERE dispatch_id = ? AND state = 'starting'`, serr.Error(), o.nowFn().UTC().Format(tsFormat), dispID)
+				o.mu.Unlock()
 				return WorkerDispatch{}, serr
 			}
 		}
-		if _, err := o.db.ExecContext(ctx, `
+		o.mu.Lock()
+		res, uerr := o.db.ExecContext(ctx, `
 			UPDATE bot_worker_dispatches SET state = 'ready', updated_at = ?
-			WHERE dispatch_id = ?`, o.nowFn().UTC().Format(tsFormat), dispID); err != nil {
-			return WorkerDispatch{}, err
+			WHERE dispatch_id = ? AND state = 'starting'`, o.nowFn().UTC().Format(tsFormat), dispID)
+		if uerr != nil {
+			o.mu.Unlock()
+			return WorkerDispatch{}, uerr
+		}
+		updatedRows, _ := res.RowsAffected()
+		cur, showErr := o.WorkerShow(ctx, dispID)
+		o.mu.Unlock()
+		if showErr != nil {
+			return WorkerDispatch{}, showErr
+		}
+		if updatedRows == 0 {
+			if o.controller != nil && (cur.State == WorkerStateStopped ||
+				cur.State == WorkerStateAbandoned ||
+				cur.State == WorkerStateStopping ||
+				cur.State == WorkerStateStopUnknown) {
+				_ = o.controller.Stop(ctx, dispID)
+			}
+			return cur, nil
 		}
 		if req.ItemUID != "" && o.itemLinker != nil {
 			_ = o.itemLinker.LinkWorker(ctx, req.ItemUID, dispID)
 		}
-		return o.WorkerShow(ctx, dispID)
+		return cur, nil
 	})
 	return disp, err
 }

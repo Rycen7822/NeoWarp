@@ -1,4 +1,4 @@
-import { assert, choice, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type ControlAct =
@@ -135,9 +135,6 @@ export const botsControlMailboxUiTest = test<ControlAct, {}, { ctrl: typeof ctrl
     const r = raw as ControlReply;
     const a = sent.action;
     if (a.op === "mailbox_ack" && r.ok) {
-      if (r.delStatusAfter !== "acknowledged") {
-        knownBug("C1-mailbox-ack-fenced-toctou", { issue: "tear-audit-2026-12-18" });
-      }
       assert(
         r.delStatusAfter === "acknowledged",
         "mailbox-ack-never-succeeds-on-fenced",

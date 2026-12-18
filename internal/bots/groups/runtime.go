@@ -221,6 +221,20 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 	if err != nil {
 		return HandoffResult{}, err
 	}
+	speakerID := strings.TrimSpace(req.SpeakerBotID)
+	if speakerID == "" || !containsString(group.MemberBotIDs, speakerID) {
+		return HandoffResult{}, ErrSpeakerNotActiveMember
+	}
+	speakerActive := false
+	for _, m := range members {
+		if m.ID == speakerID && !m.Paused {
+			speakerActive = true
+			break
+		}
+	}
+	if !speakerActive {
+		return HandoffResult{}, ErrSpeakerNotActiveMember
+	}
 
 	alreadyMailed := r.loadMailed(ctx, req.SourceOperationID)
 	for _, botID := range sortedBotIDs(alreadyMailed) {
@@ -247,11 +261,14 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 	if req.SpeakerBotID != "" && !containsString(chain, req.SpeakerBotID) {
 		chain = append(chain, req.SpeakerBotID)
 	}
-	visited := make(map[string]bool, len(chain)+len(chainState.PriorSpeakers)+1)
+	visited := make(map[string]bool, len(chain)+len(chainState.PriorSpeakers)+len(chainState.WokenBotIDs)+1)
 	for _, id := range chain {
 		visited[id] = true
 	}
 	for _, id := range chainState.PriorSpeakers {
+		visited[id] = true
+	}
+	for _, id := range chainState.WokenBotIDs {
 		visited[id] = true
 	}
 	if req.SpeakerBotID != "" {
@@ -260,12 +277,18 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 
 	var candidateHandoffs []ReplyHandoff
 	var wokenOps []string
-	if currentHop < MaxMentionChainHops {
+	var wokenBotIDs []string
+	speakerStopped := req.RootSequence > 0 && group.StoppedThrough[req.SpeakerBotID] >= req.RootSequence
+	if currentHop < MaxMentionChainHops && !speakerStopped {
 		for _, target := range handoffs {
 			if visited[target.BotID] {
 				continue
 			}
+			if req.RootSequence > 0 && group.StoppedThrough[target.BotID] >= req.RootSequence {
+				continue
+			}
 			candidateHandoffs = append(candidateHandoffs, target)
+			wokenBotIDs = append(wokenBotIDs, target.BotID)
 			if req.SourceOperationID != "" {
 				wokenOps = append(wokenOps, fmt.Sprintf("handoff:%s:%s", req.SourceOperationID, target.BotID))
 			}
@@ -288,6 +311,7 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 			"chain_bot_ids":       chain,
 			"mailed_bot_ids":      sortedBotIDs(alreadyMailed),
 			"woken_ops":           wokenOps,
+			"woken_bot_ids":       wokenBotIDs,
 		},
 	})
 	if err != nil {
@@ -401,6 +425,14 @@ func (r *Runtime) ResumePending(ctx context.Context, groupID string) (int, error
 	if err != nil {
 		return 0, err
 	}
+	members, err := r.resolveMembers(ctx, group.MemberBotIDs)
+	if err != nil {
+		return 0, err
+	}
+	memberByID := make(map[string]BotRef, len(members))
+	for _, m := range members {
+		memberByID[m.ID] = m
+	}
 	pending, err := r.store.ListPending(ctx, groupID)
 	if err != nil {
 		return 0, err
@@ -409,6 +441,14 @@ func (r *Runtime) ResumePending(ctx context.Context, groupID string) (int, error
 	for _, h := range pending {
 		if group.StoppedThrough[h.BotID] >= h.Context.RootSequence {
 			_ = r.store.DeletePending(ctx, h.OperationID)
+			continue
+		}
+		member, exists := memberByID[h.BotID]
+		if !containsString(group.MemberBotIDs, h.BotID) || !exists {
+			_ = r.store.DeletePending(ctx, h.OperationID)
+			continue
+		}
+		if member.Paused {
 			continue
 		}
 		if r.deliverer == nil {

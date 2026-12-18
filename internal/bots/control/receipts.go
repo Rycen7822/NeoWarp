@@ -108,20 +108,27 @@ func RunIdempotent[T any](
 	}
 	ts := nowFn().UTC().Format(tsFormat)
 
-	res, err := db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO bot_orchestration_receipts (
-			caller_fingerprint, request_id, method, payload_hash, state, created_at, updated_at
-		) VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
-		fp, reqID, method, payloadHash, ts, ts,
-	)
-	if err != nil {
-		return zero, false, err
-	}
-	inserted, _ := res.RowsAffected()
-	if inserted == 0 {
+	acquired := false
+	for attempt := 0; attempt < 16; attempt++ {
+		res, err := db.ExecContext(ctx, `
+			INSERT OR IGNORE INTO bot_orchestration_receipts (
+				caller_fingerprint, request_id, method, payload_hash, state, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
+			fp, reqID, method, payloadHash, ts, ts,
+		)
+		if err != nil {
+			return zero, false, err
+		}
+		if inserted, _ := res.RowsAffected(); inserted > 0 {
+			acquired = true
+			break
+		}
 		existing, rerr := ShowRequest(ctx, db, fp, reqID)
 		if rerr != nil {
 			return zero, false, rerr
+		}
+		if existing.State == ReceiptAbsent {
+			continue
 		}
 		if existing.Method != method || existing.PayloadHash != payloadHash {
 			return zero, false, fmt.Errorf(
@@ -136,6 +143,9 @@ func RunIdempotent[T any](
 			}
 			return replayed, true, nil
 		}
+		return zero, false, fmt.Errorf("%w: request=%s", ErrReceiptInProgress, reqID)
+	}
+	if !acquired {
 		return zero, false, fmt.Errorf("%w: request=%s", ErrReceiptInProgress, reqID)
 	}
 

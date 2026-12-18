@@ -513,3 +513,163 @@ func TestWorkerApprovalDelegationBoundaries(t *testing.T) {
 		t.Fatalf("expected denial reason mailed to worker, got (%+v, %v)", msgs, err)
 	}
 }
+
+type gatedStartController struct {
+	*fakeWorkerController
+	startedCh chan string
+	releaseCh chan struct{}
+}
+
+func (g *gatedStartController) Start(ctx context.Context, d WorkerDispatch, spec string) error {
+	_ = g.fakeWorkerController.Start(ctx, d, spec)
+	g.startedCh <- d.DispatchID
+	<-g.releaseCh
+	return nil
+}
+
+func TestControlConcurrencyGuardsApprovalsInitiatorAndGateRead(t *testing.T) {
+	ctx := context.Background()
+	db := openControlTestDB(t)
+	now := time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	gated := &gatedStartController{
+		fakeWorkerController: newFakeWorkerController(),
+		startedCh:            make(chan string, 1),
+		releaseCh:            make(chan struct{}),
+	}
+	engCfg := policy.DefaultEngineConfig()
+	engCfg.Now = nowFn
+	eng, err := policy.NewEngine(engCfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	orch := NewOrchestrator(db, nowFn, WithWorkerController(gated), WithPolicyEngine(eng))
+
+	startDone := make(chan WorkerDispatch, 1)
+	startErr := make(chan error, 1)
+	go func() {
+		d, serr := orch.WorkerStart(ctx, WorkerStartRequest{BotID: "bot-1", Agent: "codex", Spec: "raced start"})
+		if serr != nil {
+			startErr <- serr
+			return
+		}
+		startDone <- d
+	}()
+
+	dispID := <-gated.startedCh
+	stopped, err := orch.WorkerStop(ctx, dispID, "", "")
+	if err != nil || stopped.State != WorkerStateStopped {
+		t.Fatalf("WorkerStop during starting = (%+v, %v)", stopped, err)
+	}
+	close(gated.releaseCh)
+
+	select {
+	case serr := <-startErr:
+		t.Fatalf("WorkerStart unexpected error: %v", serr)
+	case d := <-startDone:
+		if d.State != WorkerStateStopped {
+			t.Fatalf("WorkerStart must not clobber stopped worker, returned state=%s", d.State)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for WorkerStart")
+	}
+	shown, err := orch.WorkerShow(ctx, dispID)
+	if err != nil || shown.State != WorkerStateStopped {
+		t.Fatalf("DB worker state must remain stopped, got (%+v, %v)", shown, err)
+	}
+	gated.mu.Lock()
+	stopCalls := gated.stopped[dispID]
+	gated.mu.Unlock()
+	if stopCalls < 2 {
+		t.Fatalf("expected controller.Stop cleanup on raced WorkerStart, stopCalls=%d", stopCalls)
+	}
+
+	if _, err := db.Exec(`UPDATE bots SET allow_worker_approvals = 1 WHERE id = 'bot-1'`); err != nil {
+		t.Fatalf("enable approvals: %v", err)
+	}
+	wtRoot := filepath.Join(t.TempDir(), "wt")
+	if _, err := eng.Evaluate(ctx, policy.ActionRequest{
+		RequestID: "apr-init-l2", RunID: stopped.RunID, StepID: "s1", BotID: "bot-1",
+		Initiator: policy.InitiatorPerson, Action: policy.ActionCreateDraftPR,
+		WorktreeRoot: wtRoot, PlanDigest: "p1", PlanMaxLevel: policy.LevelL2, RequestedAt: now,
+	}, nil); err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	for _, tc := range []struct {
+		init policy.InitiatorKind
+		want error
+	}{
+		{policy.InitiatorKind("bogus"), ErrInvalidArgument},
+		{policy.InitiatorMemoryTidy, ErrUIActionDenied},
+		{policy.InitiatorLookAround, ErrUIActionDenied},
+	} {
+		if _, err := orch.ApproveWorkerPrompt(ctx, WorkerApprovalDecisionRequest{
+			BotID:     "bot-1",
+			Initiator: tc.init,
+			Reason:    "attempt",
+			Prompt:    WorkerApprovalPrompt{ApprovalID: "apr-init-l2", DispatchID: dispID, Action: policy.ActionCreateDraftPR},
+		}); !errors.Is(err, tc.want) {
+			t.Fatalf("ApproveWorkerPrompt(initiator=%q) = %v, want %v", tc.init, err, tc.want)
+		}
+	}
+
+	gate, err := orch.GateCreate(ctx, GateCreateRequest{
+		RunID: stopped.RunID, FromHandle: "dispatch:" + dispID, Question: "Proceed?",
+	})
+	if err != nil {
+		t.Fatalf("GateCreate: %v", err)
+	}
+	if _, err := orch.GateResolve(ctx, GateResolveRequest{
+		GateID: gate.ID, Resolution: "yes", ResolvedBy: "owner",
+	}); err != nil {
+		t.Fatalf("GateResolve: %v", err)
+	}
+	var readFlag int
+	if err := db.QueryRowContext(ctx, `SELECT read FROM bot_orchestration_messages WHERE id = ?`, gate.ID).Scan(&readFlag); err != nil {
+		t.Fatalf("query gate read flag: %v", err)
+	}
+	if readFlag != 1 {
+		t.Fatalf("GateResolve must set read = 1, got %d", readFlag)
+	}
+
+	if _, err := orch.Send(ctx, SendRequest{
+		RunID: stopped.RunID, FromHandle: "dispatch:" + dispID, ToHandle: "run:" + stopped.RunID, Subject: "Hi", Body: "x",
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	batch, err := orch.Check(ctx, CheckRequest{RunID: stopped.RunID, MailboxHandle: "run:" + stopped.RunID})
+	if err != nil || batch.DeliveryID == "" {
+		t.Fatalf("Check: (%+v, %v)", batch, err)
+	}
+	if _, err := orch.AdvanceConsumerGeneration(ctx, stopped.RunID); err != nil {
+		t.Fatalf("AdvanceConsumerGeneration: %v", err)
+	}
+	if err := orch.Ack(ctx, batch.DeliveryID); !errors.Is(err, ErrDeliveryFenced) {
+		t.Fatalf("Ack on fenced delivery = %v, want ErrDeliveryFenced", err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		failIt := i%2 == 0
+		wg.Add(1)
+		go func(doFail bool) {
+			defer wg.Done()
+			_, _, rerr := RunIdempotent(ctx, db, nowFn, "fp-race", "req-race", "op", "hash-same", func() (string, error) {
+				if doFail {
+					return "", errors.New("transient failure")
+				}
+				return "ok", nil
+			})
+			if errors.Is(rerr, ErrReceiptPayloadMismatch) {
+				errCh <- rerr
+			}
+		}(failIt)
+	}
+	wg.Wait()
+	close(errCh)
+	for rerr := range errCh {
+		t.Fatalf("RunIdempotent must never report ErrReceiptPayloadMismatch on identical concurrent retries: %v", rerr)
+	}
+}

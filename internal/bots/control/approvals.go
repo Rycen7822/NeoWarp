@@ -168,6 +168,18 @@ func (o *Orchestrator) validateWorkerApprovalTarget(
 	req WorkerApprovalDecisionRequest,
 	auditAction string,
 ) (WorkerDispatch, policy.PendingApproval, policy.Level, error) {
+	eff := req.Initiator.Effective()
+	if !eff.Valid() {
+		return WorkerDispatch{}, policy.PendingApproval{}, "", fmt.Errorf("%w: invalid initiator %q", ErrInvalidArgument, req.Initiator)
+	}
+	if eff == policy.InitiatorMemoryTidy {
+		o.recordAudit(ctx, req.BotID, req.SessionID, eff, auditAction, "", "deny", map[string]any{
+			"approval_id": req.Prompt.ApprovalID, "dispatch_id": req.Prompt.DispatchID, "reason": "memory_tidy_tools_forbidden",
+		})
+		return WorkerDispatch{}, policy.PendingApproval{}, "", fmt.Errorf(
+			"%w: memory_tidy forbids worker approval actions", ErrUIActionDenied,
+		)
+	}
 	disp, err := o.verifyBotOwnsDispatch(ctx, req.BotID, req.Prompt.DispatchID)
 	if err != nil {
 		return WorkerDispatch{}, policy.PendingApproval{}, "", err
@@ -200,11 +212,20 @@ func (o *Orchestrator) validateWorkerApprovalTarget(
 	}
 	pendingLvl, pLvlErr := policy.RequiredLevel(pending.Action)
 	if pending.RequiredLevel == policy.LevelL3 || pLvlErr != nil || pendingLvl == policy.LevelL3 {
-		o.recordAudit(ctx, req.BotID, req.SessionID, req.Initiator, auditAction, string(policy.LevelL3), "deny", map[string]any{
+		o.recordAudit(ctx, req.BotID, req.SessionID, eff, auditAction, string(policy.LevelL3), "deny", map[string]any{
 			"approval_id": req.Prompt.ApprovalID, "dispatch_id": disp.DispatchID,
 			"action": pending.Action, "reason": "pending_l3_requires_human",
 		})
 		return WorkerDispatch{}, policy.PendingApproval{}, "", ErrHumanApprovalRequired
+	}
+	if eff == policy.InitiatorLookAround && (pendingLvl.Exceeds(policy.LevelL0) || pending.RequiredLevel.Exceeds(policy.LevelL0)) {
+		o.recordAudit(ctx, req.BotID, req.SessionID, eff, auditAction, string(pendingLvl), "deny", map[string]any{
+			"approval_id": req.Prompt.ApprovalID, "dispatch_id": disp.DispatchID,
+			"action": pending.Action, "reason": "look_around_read_only",
+		})
+		return WorkerDispatch{}, policy.PendingApproval{}, "", fmt.Errorf(
+			"%w: look_around forbids approving %s worker action", ErrUIActionDenied, pendingLvl,
+		)
 	}
 	if req.Prompt.Action != "" && req.Prompt.Action != pending.Action {
 		o.recordAudit(ctx, req.BotID, req.SessionID, req.Initiator, auditAction, string(pendingLvl), "deny", map[string]any{
