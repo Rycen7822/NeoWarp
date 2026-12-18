@@ -43,7 +43,7 @@ func (b *Bootstrapper) PrepareLaunch(
 		}
 	}
 
-	out := cloneLaunchSpec(spec)
+	out := spec.Clone()
 	if out.SSH != nil {
 		return out, nil
 	}
@@ -75,7 +75,7 @@ func (b *Bootstrapper) PrepareLaunch(
 
 	staged := ResolveStagedScripts(b.StagedDir)
 	scriptPath := staged.PathForShell(out.Shell)
-	if !b.fileExists(scriptPath) {
+	if !regularFileExists(b.StatFunc, scriptPath) {
 		return out, nil
 	}
 	if absPath, absErr := filepath.Abs(scriptPath); absErr == nil && absPath != "" {
@@ -90,11 +90,10 @@ func (b *Bootstrapper) PrepareLaunch(
 	return out, nil
 }
 
-func (b *Bootstrapper) fileExists(path string) bool {
+func regularFileExists(statFn func(string) (os.FileInfo, error), path string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
 	}
-	statFn := b.StatFunc
 	if statFn == nil {
 		statFn = os.Stat
 	}
@@ -142,24 +141,6 @@ func buildLocalShellCommand(kind terminal.ShellKind, scriptPath string) ([]strin
 	default:
 		return nil, nil
 	}
-}
-
-func cloneLaunchSpec(spec terminal.SessionLaunchSpec) terminal.SessionLaunchSpec {
-	out := spec
-	if spec.Command != nil {
-		out.Command = append([]string(nil), spec.Command...)
-	}
-	if spec.Env != nil {
-		out.Env = append([]string(nil), spec.Env...)
-	}
-	if spec.SSH != nil {
-		sshCopy := *spec.SSH
-		if spec.SSH.ExtraArgs != nil {
-			sshCopy.ExtraArgs = append([]string(nil), spec.SSH.ExtraArgs...)
-		}
-		out.SSH = &sshCopy
-	}
-	return out
 }
 
 func ensureEnvDefault(env []string, key, value string) []string {

@@ -98,31 +98,10 @@ func DetectCapabilities(rootDir string) []LanguageCapability {
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-
-	var found []LanguageCapability
-	for _, rule := range defaultMarkerRules {
-		var matched []string
-		for _, marker := range rule.markers {
-			st, statErr := os.Stat(filepath.Join(rootDir, marker))
-			if statErr == nil && !st.IsDir() {
-				matched = append(matched, marker)
-			}
-		}
-		if len(matched) == 0 {
-			continue
-		}
-		found = append(found, LanguageCapability{
-			Language:   rule.language,
-			ServerName: rule.serverName,
-			Markers:    matched,
-			Available:  true,
-			Active:     false,
-		})
-	}
-	sort.Slice(found, func(i, j int) bool {
-		return found[i].Language < found[j].Language
+	return detectCapabilities(func(marker string) bool {
+		st, statErr := os.Stat(filepath.Join(rootDir, marker))
+		return statErr == nil && !st.IsDir()
 	})
-	return found
 }
 
 // DetectCapabilitiesFromNames evaluates workspace marker filenames without
@@ -133,17 +112,22 @@ func DetectCapabilitiesFromNames(rootEntryNames []string) []LanguageCapability {
 	}
 	present := make(map[string]struct{}, len(rootEntryNames))
 	for _, name := range rootEntryNames {
-		trimmed := strings.TrimSpace(name)
-		if trimmed != "" {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
 			present[trimmed] = struct{}{}
 		}
 	}
+	return detectCapabilities(func(marker string) bool {
+		_, ok := present[marker]
+		return ok
+	})
+}
 
+func detectCapabilities(hasMarker func(string) bool) []LanguageCapability {
 	var found []LanguageCapability
 	for _, rule := range defaultMarkerRules {
 		var matched []string
 		for _, marker := range rule.markers {
-			if _, ok := present[marker]; ok {
+			if hasMarker(marker) {
 				matched = append(matched, marker)
 			}
 		}

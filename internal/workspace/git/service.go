@@ -171,13 +171,9 @@ func (s *Service) diffAgainst(
 	root, baseRef string,
 	cachedOnly bool,
 ) ([]workspace.FileDiff, error) {
-	numstatArgs := []string{"diff", "-M", "--numstat", "-z"}
-	if cachedOnly {
-		numstatArgs = append(numstatArgs, "--cached")
-	} else {
-		numstatArgs = append(numstatArgs, baseRef)
-	}
-	nsRes, err := s.runGit(ctx, root, s.limits.MaxDiffBytes, numstatArgs...)
+	nsRes, err := s.runGit(ctx, root, s.limits.MaxDiffBytes,
+		"diff", "-M", "--numstat", "-z", diffRefArg(baseRef, cachedOnly),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -278,12 +274,7 @@ func (s *Service) loadTrackedDiffs(
 	var parsed []workspace.FileDiff
 	if len(renderCandidates) > 0 {
 		ctxFlag := fmt.Sprintf("--unified=%d", s.limits.ContextLines)
-		diffArgs := []string{"diff", "-M", "--no-color", ctxFlag}
-		if cachedOnly {
-			diffArgs = append(diffArgs, "--cached")
-		} else {
-			diffArgs = append(diffArgs, baseRef)
-		}
+		diffArgs := []string{"diff", "-M", "--no-color", ctxFlag, diffRefArg(baseRef, cachedOnly)}
 		if len(excludes) > 0 {
 			diffArgs = append(diffArgs, "--", ".")
 			for _, ex := range excludes {
@@ -295,7 +286,7 @@ func (s *Service) loadTrackedDiffs(
 		if err != nil {
 			return nil, err
 		}
-		if res.ExitCode != 0 && !(res.ExitCode == 1 && len(res.Stdout) > 0) {
+		if isDiffExitErr(res) {
 			return nil, gitExitError("diff", res)
 		}
 
@@ -346,13 +337,7 @@ func (s *Service) loadCandidateDiffsIndividually(
 	ctxFlag := fmt.Sprintf("--unified=%d", s.limits.ContextLines)
 	out := make([]workspace.FileDiff, 0, len(candidates))
 	for _, rec := range candidates {
-		args := []string{"diff", "-M", "--no-color", ctxFlag}
-		if cachedOnly {
-			args = append(args, "--cached")
-		} else {
-			args = append(args, baseRef)
-		}
-		args = append(args, "--")
+		args := []string{"diff", "-M", "--no-color", ctxFlag, diffRefArg(baseRef, cachedOnly), "--"}
 		if rec.OrigPath != "" {
 			args = append(args, rec.OrigPath)
 		}
@@ -372,7 +357,7 @@ func (s *Service) loadCandidateDiffsIndividually(
 			})
 			continue
 		}
-		if res.ExitCode != 0 && !(res.ExitCode == 1 && len(res.Stdout) > 0) {
+		if isDiffExitErr(res) {
 			return nil, gitExitError("diff", res)
 		}
 		parsed := ParseUnifiedDiff(string(res.Stdout), s.limits)
@@ -419,9 +404,6 @@ func (s *Service) loadUntrackedFileDiff(
 	// git diff --no-index exits 1 when differences exist, 0 for empty files.
 	if res.ExitCode != 0 && res.ExitCode != 1 {
 		return workspace.FileDiff{}, false, gitExitError("diff --no-index", res)
-	}
-	if len(res.Stdout) == 0 {
-		return BuildUntrackedPatch(relPath, []byte{}, false, s.limits), true, nil
 	}
 	parsed := ParseUnifiedDiff(string(res.Stdout), s.limits)
 	if len(parsed) == 0 {
@@ -481,6 +463,17 @@ func (s *Service) runGit(
 		return ExecResult{}, ErrRunnerRequired
 	}
 	return s.runner.Exec(ctx, req)
+}
+
+func diffRefArg(baseRef string, cachedOnly bool) string {
+	if cachedOnly {
+		return "--cached"
+	}
+	return baseRef
+}
+
+func isDiffExitErr(res ExecResult) bool {
+	return res.ExitCode != 0 && !(res.ExitCode == 1 && len(res.Stdout) > 0)
 }
 
 func gitExitError(op string, res ExecResult) error {

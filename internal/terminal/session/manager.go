@@ -362,14 +362,9 @@ func (m *TabManager) OpenTabWithTitle(
 	tabID := m.nextID("tab")
 	paneID := m.nextID("pane")
 	tab := newTabRecord(tabID, paneID, grantedSpec, title, handle)
-	tab.visible = true
 
 	m.visMu.Lock()
 	m.mu.Lock()
-	if prev, ok := m.tabIndex[m.activeID]; ok {
-		prev.visible = false
-		m.setTabProtectedLocked(prev, false)
-	}
 	inserted := false
 	if m.insertAfterCurrent && m.activeID != "" {
 		for i, cur := range m.tabs {
@@ -388,8 +383,7 @@ func (m *TabManager) OpenTabWithTitle(
 	}
 	m.tabIndex[tabID] = tab
 	m.indexTabLocked(tab)
-	m.activeID = tabID
-	m.setTabProtectedLocked(tab, true)
+	m.activateTabLocked(tab)
 	m.drainPendingLocked(grantedSpec.SessionID, tab, tab.panes[paneID])
 	newPair := makePaneHandlePair(tab.panes[paneID])
 	snap := snapshotTabLocked(tab)
@@ -554,12 +548,10 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 			m.visMu.Unlock()
 			return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
 		}
-		prevTab := m.tabIndex[m.activeID]
-
 		var dormant []pendingPane
 		for _, leaf := range target.tree.Leaves() {
 			if p := target.panes[leaf.ID]; p != nil && p.handle == nil {
-				spec := cloneLaunchSpec(p.spec)
+				spec := p.spec.Clone()
 				spec.SessionID = m.nextID("sess")
 				dormant = append(dormant, pendingPane{
 					paneID: p.id,
@@ -569,15 +561,7 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		}
 
 		if len(dormant) == 0 {
-			if prevTab != nil && prevTab != target {
-				prevTab.visible = false
-				m.setTabProtectedLocked(prevTab, false)
-			}
-			m.activeID = tabID
-			target.visible = true
-			m.setTabProtectedLocked(target, true)
-			activePaneID := target.tree.ActivePaneID()
-			handles := collectPaneHandlesLocked(target)
+			prevTab, activePaneID, handles := m.activateTabLocked(target)
 			changed := prevTab != target || len(mounted) > 0
 			m.mu.Unlock()
 			m.visMu.Unlock()
@@ -677,15 +661,7 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 			releaseCreated(orphaned)
 			continue
 		}
-		if prev := m.tabIndex[m.activeID]; prev != nil && prev != target {
-			prev.visible = false
-			m.setTabProtectedLocked(prev, false)
-		}
-		m.activeID = tabID
-		target.visible = true
-		m.setTabProtectedLocked(target, true)
-		activePaneID = target.tree.ActivePaneID()
-		toShow = collectPaneHandlesLocked(target)
+		_, activePaneID, toShow = m.activateTabLocked(target)
 		m.mu.Unlock()
 		m.visMu.Unlock()
 
@@ -807,7 +783,7 @@ func (m *TabManager) UndoCloseTab(ctx context.Context) (terminal.TabState, error
 	if !ok {
 		return terminal.TabState{}, ErrUndoStackEmpty
 	}
-	spec := cloneLaunchSpec(rec.Spec)
+	spec := rec.Spec.Clone()
 	spec.SessionID = ""
 	tab, err := m.OpenTabWithTitle(ctx, spec, rec.Title)
 	if err != nil {
@@ -833,17 +809,21 @@ func (m *TabManager) SplitPane(
 	var handle terminal.SessionHandle
 	var grantedSpec terminal.SessionLaunchSpec
 	var materialized bool
+	releaseHandle := func() {
+		if handle == nil {
+			return
+		}
+		m.setSessionProtected(grantedSpec.SessionID, false)
+		m.discardPendingSession(grantedSpec.SessionID)
+		_ = m.closePaneHandles([]paneHandlePair{{sessionID: grantedSpec.SessionID, handle: handle}})
+	}
 
 	for {
 		m.mu.RLock()
 		tab, target := m.findPaneLocked(paneID)
 		if tab == nil || target == nil {
 			m.mu.RUnlock()
-			if handle != nil {
-				m.setSessionProtected(grantedSpec.SessionID, false)
-				m.discardPendingSession(grantedSpec.SessionID)
-				_ = m.closePaneHandles([]paneHandlePair{{sessionID: grantedSpec.SessionID, handle: handle}})
-			}
+			releaseHandle()
 			return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
 		}
 		tabID := tab.id
@@ -880,11 +860,7 @@ func (m *TabManager) SplitPane(
 		if tab == nil || tab.id != tabID || target == nil {
 			m.mu.Unlock()
 			m.visMu.Unlock()
-			if handle != nil {
-				m.setSessionProtected(grantedSpec.SessionID, false)
-				m.discardPendingSession(grantedSpec.SessionID)
-				_ = m.closePaneHandles([]paneHandlePair{{sessionID: grantedSpec.SessionID, handle: handle}})
-			}
+			releaseHandle()
 			return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
 		}
 		if handle == nil && (tab.visible || target.handle != nil) {
@@ -895,11 +871,7 @@ func (m *TabManager) SplitPane(
 		if err := tab.tree.Split(paneID, dir, splitID, newPaneID, grantedSpec.SessionID, DefaultSplitRatio); err != nil {
 			m.mu.Unlock()
 			m.visMu.Unlock()
-			if handle != nil {
-				m.setSessionProtected(grantedSpec.SessionID, false)
-				m.discardPendingSession(grantedSpec.SessionID)
-				_ = m.closePaneHandles([]paneHandlePair{{sessionID: grantedSpec.SessionID, handle: handle}})
-			}
+			releaseHandle()
 			return terminal.TabState{}, err
 		}
 		newPane := newPaneRecord(newPaneID, grantedSpec, handle)
@@ -1013,14 +985,16 @@ func (m *TabManager) ResizeSplit(nodeID string, ratio float32) error {
 	m.mu.Lock()
 	found := false
 	for _, tab := range m.tabs {
-		if _, ok := tab.tree.FindSplit(nodeID); ok {
-			if err := tab.tree.Resize(nodeID, ratio); err != nil {
-				m.mu.Unlock()
-				return err
-			}
-			found = true
-			break
+		err := tab.tree.Resize(nodeID, ratio)
+		if errors.Is(err, ErrSplitNodeNotFound) || errors.Is(err, ErrEmptySplitTree) {
+			continue
 		}
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		found = true
+		break
 	}
 	m.mu.Unlock()
 	if !found {
@@ -1089,37 +1063,10 @@ func (m *TabManager) HandleOSC133(paneOrSessionID string, ev terminal.OSC133Even
 	if paneOrSessionID == "" {
 		paneOrSessionID = ev.SessionID
 	}
-	if paneOrSessionID == "" {
-		return false
-	}
-
-	m.mu.RLock()
-	_, pane := m.findPaneOrSessionLocked(paneOrSessionID)
-	if pane != nil {
-		m.applyOSC133Locked(pane, ev)
-		m.mu.RUnlock()
-		m.notify(ChangeMetadata)
-		return true
-	}
-	m.mu.RUnlock()
-
-	m.mu.Lock()
-	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
-	if tab == nil || pane == nil {
-		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
-			kind:   pendingEventOSC133,
-			osc133: cloneOSC133Event(ev),
-		}) {
-			m.mu.Unlock()
-			return true
-		}
-		m.mu.Unlock()
-		return false
-	}
-	m.applyOSC133Locked(pane, ev)
-	m.mu.Unlock()
-	m.notify(ChangeMetadata)
-	return true
+	return m.dispatchPromptEvent(paneOrSessionID, pendingSessionEvent{
+		kind:   pendingEventOSC133,
+		osc133: ev,
+	})
 }
 
 // HandleOSC7 updates the tracked working directory for paneOrSessionID so split
@@ -1128,66 +1075,48 @@ func (m *TabManager) HandleOSC7(paneOrSessionID string, ev terminal.OSC7Event) b
 	if paneOrSessionID == "" {
 		paneOrSessionID = ev.SessionID
 	}
-	if paneOrSessionID == "" || ev.Path == "" {
+	if ev.Path == "" {
 		return false
 	}
-	m.mu.Lock()
-	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
-	if tab == nil || pane == nil {
-		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
-			kind: pendingEventOSC7,
-			osc7: ev,
-		}) {
-			m.mu.Unlock()
-			return true
-		}
-		m.mu.Unlock()
-		return false
-	}
-	changed := m.applyOSC7Locked(tab, pane, ev)
-	m.mu.Unlock()
-	if changed {
-		m.notify(ChangeMetadata)
-	}
-	return true
+	return m.dispatchTabEvent(paneOrSessionID, pendingSessionEvent{
+		kind: pendingEventOSC7,
+		osc7: ev,
+	})
 }
 
 // HandleTitle updates a pane's reported OSC 0/2 title (and the owning tab's
 // title when the pane is active and no explicit override locks it).
 func (m *TabManager) HandleTitle(paneOrSessionID, title string) bool {
-	if paneOrSessionID == "" {
-		return false
-	}
-	m.mu.Lock()
-	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
-	if tab == nil || pane == nil {
-		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
-			kind:  pendingEventTitle,
-			title: title,
-		}) {
-			m.mu.Unlock()
-			return true
-		}
-		m.mu.Unlock()
-		return false
-	}
-	changed := m.applyTitleLocked(tab, pane, title)
-	m.mu.Unlock()
-	if changed {
-		m.notify(ChangeMetadata)
-	}
-	return true
+	return m.dispatchTabEvent(paneOrSessionID, pendingSessionEvent{
+		kind:  pendingEventTitle,
+		title: title,
+	})
 }
 
 // HandleProcessExit records a foreground shell exit code when a process ends.
 func (m *TabManager) HandleProcessExit(paneOrSessionID string, exitCode int) bool {
+	return m.dispatchPromptEvent(paneOrSessionID, pendingSessionEvent{
+		kind:     pendingEventExit,
+		exitCode: exitCode,
+	})
+}
+
+func (m *TabManager) dispatchPromptEvent(paneOrSessionID string, ev pendingSessionEvent) bool {
 	if paneOrSessionID == "" {
 		return false
 	}
+	apply := func(pane *paneRecord) {
+		if ev.kind == pendingEventOSC133 {
+			m.applyOSC133Locked(pane, ev.osc133)
+		} else {
+			m.applyProcessExitLocked(pane, ev.exitCode)
+		}
+	}
+
 	m.mu.RLock()
 	_, pane := m.findPaneOrSessionLocked(paneOrSessionID)
 	if pane != nil {
-		m.applyProcessExitLocked(pane, exitCode)
+		apply(pane)
 		m.mu.RUnlock()
 		m.notify(ChangeMetadata)
 		return true
@@ -1197,19 +1126,40 @@ func (m *TabManager) HandleProcessExit(paneOrSessionID string, exitCode int) boo
 	m.mu.Lock()
 	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
 	if tab == nil || pane == nil {
-		if m.bufferPendingLocked(paneOrSessionID, pendingSessionEvent{
-			kind:     pendingEventExit,
-			exitCode: exitCode,
-		}) {
-			m.mu.Unlock()
-			return true
+		if ev.kind == pendingEventOSC133 {
+			ev.osc133 = cloneOSC133Event(ev.osc133)
 		}
+		buffered := m.bufferPendingLocked(paneOrSessionID, ev)
 		m.mu.Unlock()
-		return false
+		return buffered
 	}
-	m.applyProcessExitLocked(pane, exitCode)
+	apply(pane)
 	m.mu.Unlock()
 	m.notify(ChangeMetadata)
+	return true
+}
+
+func (m *TabManager) dispatchTabEvent(paneOrSessionID string, ev pendingSessionEvent) bool {
+	if paneOrSessionID == "" {
+		return false
+	}
+	m.mu.Lock()
+	tab, pane := m.findPaneOrSessionLocked(paneOrSessionID)
+	if tab == nil || pane == nil {
+		buffered := m.bufferPendingLocked(paneOrSessionID, ev)
+		m.mu.Unlock()
+		return buffered
+	}
+	var changed bool
+	if ev.kind == pendingEventOSC7 {
+		changed = m.applyOSC7Locked(tab, pane, ev.osc7)
+	} else {
+		changed = m.applyTitleLocked(tab, pane, ev.title)
+	}
+	m.mu.Unlock()
+	if changed {
+		m.notify(ChangeMetadata)
+	}
 	return true
 }
 
@@ -1393,7 +1343,7 @@ func (m *TabManager) CloseAll() error {
 }
 
 func (m *TabManager) normalizeSpec(spec terminal.SessionLaunchSpec) terminal.SessionLaunchSpec {
-	out := cloneLaunchSpec(spec)
+	out := spec.Clone()
 	if out.SessionID == "" {
 		out.SessionID = m.nextID("sess")
 	}
@@ -1445,17 +1395,14 @@ func (m *TabManager) materializeSession(
 	}
 	spec.Budget.PerTerminalScrollbackBytes = granted
 	handle, err := m.factory(ctx, spec)
+	if err == nil && handle == nil {
+		err = errors.New("session: factory returned nil SessionHandle")
+	}
 	if err != nil {
 		m.setSessionProtected(spec.SessionID, false)
 		m.budget.Release(spec.SessionID)
 		m.restoreActiveTabBudget()
 		return nil, terminal.SessionLaunchSpec{}, err
-	}
-	if handle == nil {
-		m.setSessionProtected(spec.SessionID, false)
-		m.budget.Release(spec.SessionID)
-		m.restoreActiveTabBudget()
-		return nil, terminal.SessionLaunchSpec{}, errors.New("session: factory returned nil SessionHandle")
 	}
 	return handle, spec, nil
 }
@@ -1504,7 +1451,7 @@ func newPaneRecord(
 	return &paneRecord{
 		id:        paneID,
 		sessionID: spec.SessionID,
-		spec:      cloneLaunchSpec(spec),
+		spec:      spec.Clone(),
 		handle:    handle,
 		cwd:       spec.CWD,
 		prompt: PanePromptState{
@@ -1520,7 +1467,7 @@ func inheritLaunchSpec(
 	spec terminal.SessionLaunchSpec,
 	parent *paneRecord,
 ) terminal.SessionLaunchSpec {
-	out := cloneLaunchSpec(spec)
+	out := spec.Clone()
 	if !out.Host.Valid() {
 		out.Host = parent.spec.Host
 	}
@@ -1570,7 +1517,7 @@ func defaultTitleForSpec(spec terminal.SessionLaunchSpec) string {
 func buildClosedTabRecordLocked(tab *tabRecord, closedAt time.Time) terminal.ClosedTabRecord {
 	var spec terminal.SessionLaunchSpec
 	if p := activePaneLocked(tab); p != nil {
-		spec = cloneLaunchSpec(p.spec)
+		spec = p.spec.Clone()
 		if p.cwd != "" {
 			spec.CWD = p.cwd
 		}
@@ -1633,6 +1580,18 @@ func clonePanePromptLocked(p *paneRecord) PanePromptState {
 	}
 	p.promptMu.Unlock()
 	return st
+}
+
+func (m *TabManager) activateTabLocked(target *tabRecord) (*tabRecord, string, []paneHandlePair) {
+	prev := m.tabIndex[m.activeID]
+	if prev != nil && prev != target {
+		prev.visible = false
+		m.setTabProtectedLocked(prev, false)
+	}
+	m.activeID = target.id
+	target.visible = true
+	m.setTabProtectedLocked(target, true)
+	return prev, target.tree.ActivePaneID(), collectPaneHandlesLocked(target)
 }
 
 func (m *TabManager) indexTabLocked(tab *tabRecord) {
@@ -1896,10 +1855,8 @@ func (m *TabManager) findPaneLocked(paneID string) (*tabRecord, *paneRecord) {
 }
 
 func (m *TabManager) findPaneOrSessionLocked(id string) (*tabRecord, *paneRecord) {
-	if tab := m.paneIndex[id]; tab != nil {
-		if p, ok := tab.panes[id]; ok {
-			return tab, p
-		}
+	if tab, p := m.findPaneLocked(id); p != nil {
+		return tab, p
 	}
 	if tab := m.sessionIndex[id]; tab != nil {
 		if p, ok := tab.bySession[id]; ok {

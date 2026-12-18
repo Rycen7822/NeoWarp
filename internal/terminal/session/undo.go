@@ -90,9 +90,7 @@ func (s *UndoCloseStack) SetMaxSize(maxSize int) {
 	if len(s.items) > maxSize {
 		excess := len(s.items) - maxSize
 		copy(s.items, s.items[excess:])
-		for i := len(s.items) - excess; i < len(s.items); i++ {
-			s.items[i] = terminal.ClosedTabRecord{}
-		}
+		clear(s.items[maxSize:])
 		s.items = s.items[:maxSize]
 	}
 	s.mu.Unlock()
@@ -118,23 +116,6 @@ func (s *UndoCloseStack) Records() []terminal.ClosedTabRecord {
 }
 
 func cloneClosedTabRecord(rec terminal.ClosedTabRecord) terminal.ClosedTabRecord {
-	rec.Spec = cloneLaunchSpec(rec.Spec)
+	rec.Spec = rec.Spec.Clone()
 	return rec
-}
-
-func cloneLaunchSpec(spec terminal.SessionLaunchSpec) terminal.SessionLaunchSpec {
-	if len(spec.Command) > 0 {
-		spec.Command = append([]string(nil), spec.Command...)
-	}
-	if len(spec.Env) > 0 {
-		spec.Env = append([]string(nil), spec.Env...)
-	}
-	if spec.SSH != nil {
-		sshCopy := *spec.SSH
-		if len(spec.SSH.ExtraArgs) > 0 {
-			sshCopy.ExtraArgs = append([]string(nil), spec.SSH.ExtraArgs...)
-		}
-		spec.SSH = &sshCopy
-	}
-	return spec
 }

@@ -115,7 +115,6 @@ const (
 
 var (
 	reOmpTodoReminder = regexp.MustCompile(`^<system-reminder>\nYou stopped with \d+ incomplete todo item\(s\):`)
-	reDigitsOnly      = regexp.MustCompile(`^\d+$`)
 
 	// ErrPiDuplicateBranchID indicates a Pi JSONL tree contains duplicate entry IDs.
 	ErrPiDuplicateBranchID = errors.New("sessions: pi session has duplicate branch identities")
@@ -127,7 +126,8 @@ var (
 
 // NormalizeTranscriptAgent maps CLI aliases to their canonical transcript family.
 func NormalizeTranscriptAgent(agent string) string {
-	switch strings.ToLower(strings.TrimSpace(agent)) {
+	norm := strings.ToLower(strings.TrimSpace(agent))
+	switch norm {
 	case "claude", "openclaude":
 		return "claude"
 	case "opencode", "opencode2", "zcode":
@@ -135,7 +135,7 @@ func NormalizeTranscriptAgent(agent string) string {
 	case "antigravity", "agy", "acp:antigravity":
 		return "antigravity"
 	case "codex", "copilot", "grok", "omp", "pi":
-		return strings.ToLower(strings.TrimSpace(agent))
+		return norm
 	default:
 		return ""
 	}
@@ -188,18 +188,13 @@ func AntigravityConversationIDFromPath(filePath string) string {
 
 // ExtractAntigravityUserRequest extracts user text inside <USER_REQUEST>...</USER_REQUEST>.
 func ExtractAntigravityUserRequest(content string) (string, bool) {
-	start := strings.Index(content, antigravityRequestOpen)
-	if start == -1 {
-		trimmed := strings.TrimSpace(content)
-		return trimmed, trimmed != ""
+	if start := strings.Index(content, antigravityRequestOpen); start >= 0 {
+		bodyStart := start + len(antigravityRequestOpen)
+		if closer := strings.LastIndex(content, antigravityRequestEnd); closer >= bodyStart {
+			content = content[bodyStart:closer]
+		}
 	}
-	bodyStart := start + len(antigravityRequestOpen)
-	closer := strings.LastIndex(content, antigravityRequestEnd)
-	if closer < bodyStart {
-		trimmed := strings.TrimSpace(content)
-		return trimmed, trimmed != ""
-	}
-	trimmed := strings.TrimSpace(content[bodyStart:closer])
+	trimmed := strings.TrimSpace(content)
 	return trimmed, trimmed != ""
 }
 
@@ -1314,34 +1309,37 @@ func stripAntigravityContextPrefix(text string) string {
 	pos := 0
 	for pos < len(text) {
 		rest := text[pos:]
-		switch {
-		case strings.HasPrefix(rest, "<orca_context>"):
-			end := strings.Index(rest, "</orca_context>")
+		if tag := matchContextTag(rest); tag != "" {
+			closeTag := "</" + tag[1:]
+			end := strings.Index(rest, closeTag)
 			if end < 0 {
-				return strings.TrimSpace(text[pos:])
+				return strings.TrimSpace(rest)
 			}
-			pos += end + len("</orca_context>")
-		case strings.HasPrefix(rest, "<neowarp_context>"):
-			end := strings.Index(rest, "</neowarp_context>")
-			if end < 0 {
-				return strings.TrimSpace(text[pos:])
-			}
-			pos += end + len("</neowarp_context>")
-		case strings.HasPrefix(rest, "[Orca: ") || strings.HasPrefix(rest, "[NeoWarp: "):
+			pos += end + len(closeTag)
+		} else if strings.HasPrefix(rest, "[Orca: ") || strings.HasPrefix(rest, "[NeoWarp: ") {
 			nl := strings.IndexAny(rest, "\r\n")
 			closeIdx := strings.IndexByte(rest, ']')
 			if closeIdx <= 0 || (nl >= 0 && nl < closeIdx) {
-				return strings.TrimSpace(text[pos:])
+				return strings.TrimSpace(rest)
 			}
 			pos += closeIdx + 1
-		default:
+		} else {
 			if pos == 0 {
 				return text
 			}
-			return strings.TrimSpace(text[pos:])
+			return strings.TrimSpace(rest)
 		}
 		for pos < len(text) && (text[pos] == '\r' || text[pos] == '\n') {
 			pos++
+		}
+	}
+	return ""
+}
+
+func matchContextTag(s string) string {
+	for _, tag := range [2]string{"<orca_context>", "<neowarp_context>"} {
+		if strings.HasPrefix(s, tag) {
+			return tag
 		}
 	}
 	return ""
@@ -1362,11 +1360,23 @@ func parseStepIndex(v any) (string, bool) {
 			return strconv.FormatInt(x, 10), true
 		}
 	case string:
-		if reDigitsOnly.MatchString(x) {
+		if isDigitsOnly(x) {
 			return x, true
 		}
 	}
 	return "", false
+}
+
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseJSONMap(line string) map[string]any {
@@ -1391,12 +1401,7 @@ func parseTimestampMs(v any) (int64, bool) {
 			return int64(x), true
 		}
 	case int64:
-		if x > 0 {
-			if x < 1e12 {
-				return x * 1000, true
-			}
-			return x, true
-		}
+		return normalizeUnixMs(x)
 	case string:
 		s := strings.TrimSpace(x)
 		if s == "" {
@@ -1405,17 +1410,21 @@ func parseTimestampMs(v any) (int64, bool) {
 		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 			return t.UTC().UnixMilli(), true
 		}
-		if t, err := time.Parse(time.RFC3339, s); err == nil {
-			return t.UTC().UnixMilli(), true
-		}
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
-			if n < 1e12 {
-				return n * 1000, true
-			}
-			return n, true
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return normalizeUnixMs(n)
 		}
 	}
 	return 0, false
+}
+
+func normalizeUnixMs(n int64) (int64, bool) {
+	if n <= 0 {
+		return 0, false
+	}
+	if n < 1e12 {
+		return n * 1000, true
+	}
+	return n, true
 }
 
 func toolResultText(v any) string {

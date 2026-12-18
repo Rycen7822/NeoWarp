@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -296,19 +297,10 @@ func DiscoverSingleUnbound(q Query, bound []domain.Identity) (domain.Identity, e
 				break
 			}
 		}
-		if isBound {
+		if isBound || slices.Contains(unique, cand) {
 			continue
 		}
-		dup := false
-		for _, u := range unique {
-			if u == cand {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			unique = append(unique, cand)
-		}
+		unique = append(unique, cand)
 	}
 	switch len(unique) {
 	case 0:
@@ -465,32 +457,12 @@ func readBoundedHeader(filePath string, prov domain.Provider) (parsedHeader, boo
 		if err := json.Unmarshal(trimmed, &hdr); err != nil {
 			return parsedHeader{}, false, fmt.Errorf("%w: %v", ErrHeaderUnresolved, err)
 		}
-		switch prov {
-		case domain.ProviderCodex:
-			if hdr.Type == "session_meta" && hdr.Payload != nil &&
-				hdr.Payload.ID != "" && hdr.Payload.CWD != "" && hdr.Payload.Timestamp != "" {
-				ts, err := time.Parse(time.RFC3339Nano, hdr.Payload.Timestamp)
-				if err != nil {
-					return parsedHeader{}, false, fmt.Errorf("%w: %v", ErrHeaderUnresolved, err)
-				}
-				return parsedHeader{id: hdr.Payload.ID, cwd: hdr.Payload.CWD, created: ts.UTC()}, true, nil
+		if id, cwd, rawTS, ok := extractJSONLHeader(prov, hdr); ok {
+			ts, err := time.Parse(time.RFC3339Nano, rawTS)
+			if err != nil {
+				return parsedHeader{}, false, fmt.Errorf("%w: %v", ErrHeaderUnresolved, err)
 			}
-		case domain.ProviderClaude:
-			if hdr.ClaudeID != "" && hdr.CWD != "" && hdr.Timestamp != "" {
-				ts, err := time.Parse(time.RFC3339Nano, hdr.Timestamp)
-				if err != nil {
-					return parsedHeader{}, false, fmt.Errorf("%w: %v", ErrHeaderUnresolved, err)
-				}
-				return parsedHeader{id: hdr.ClaudeID, cwd: hdr.CWD, created: ts.UTC()}, true, nil
-			}
-		case domain.ProviderPi:
-			if hdr.Type == "session" && hdr.ID != "" && hdr.CWD != "" && hdr.Timestamp != "" {
-				ts, err := time.Parse(time.RFC3339Nano, hdr.Timestamp)
-				if err != nil {
-					return parsedHeader{}, false, fmt.Errorf("%w: %v", ErrHeaderUnresolved, err)
-				}
-				return parsedHeader{id: hdr.ID, cwd: hdr.CWD, created: ts.UTC()}, true, nil
-			}
+			return parsedHeader{id: id, cwd: cwd, created: ts.UTC()}, true, nil
 		}
 		if errors.Is(readErr, io.EOF) {
 			break
@@ -498,6 +470,22 @@ func readBoundedHeader(filePath string, prov domain.Provider) (parsedHeader, boo
 	}
 
 	return parsedHeader{}, false, nil
+}
+
+func extractJSONLHeader(prov domain.Provider, hdr rawJSONLHeader) (id, cwd, rawTS string, ok bool) {
+	switch prov {
+	case domain.ProviderCodex:
+		if hdr.Type == "session_meta" && hdr.Payload != nil {
+			id, cwd, rawTS = hdr.Payload.ID, hdr.Payload.CWD, hdr.Payload.Timestamp
+		}
+	case domain.ProviderClaude:
+		id, cwd, rawTS = hdr.ClaudeID, hdr.CWD, hdr.Timestamp
+	case domain.ProviderPi:
+		if hdr.Type == "session" {
+			id, cwd, rawTS = hdr.ID, hdr.CWD, hdr.Timestamp
+		}
+	}
+	return id, cwd, rawTS, id != "" && cwd != "" && rawTS != ""
 }
 
 func discoveryScopes(q Query, nativeRoot string) []string {

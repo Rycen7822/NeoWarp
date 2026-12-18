@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/assets/bootstrap"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 )
 
@@ -162,26 +163,7 @@ func StageBootstrapScripts(dir string) (StagedScripts, error) {
 		if existing, readErr := os.ReadFile(target); readErr == nil && bytes.Equal(existing, data) {
 			continue
 		}
-		tmp, err := os.CreateTemp(dir, name+".tmp-*")
-		if err != nil {
-			return StagedScripts{}, fmt.Errorf("shell: create temp file for %q: %w", name, err)
-		}
-		tmpName := tmp.Name()
-		if _, err := tmp.Write(data); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-			return StagedScripts{}, fmt.Errorf("shell: write %q: %w", name, err)
-		}
-		if err := tmp.Close(); err != nil {
-			_ = os.Remove(tmpName)
-			return StagedScripts{}, fmt.Errorf("shell: close %q: %w", name, err)
-		}
-		if err := os.Chmod(tmpName, 0o644); err != nil {
-			_ = os.Remove(tmpName)
-			return StagedScripts{}, fmt.Errorf("shell: chmod %q: %w", name, err)
-		}
-		if err := os.Rename(tmpName, target); err != nil {
-			_ = os.Remove(tmpName)
+		if err := pathguard.WriteFileAtomic(target, data, 0o644); err != nil {
 			return StagedScripts{}, fmt.Errorf("shell: stage %q: %w", name, err)
 		}
 	}

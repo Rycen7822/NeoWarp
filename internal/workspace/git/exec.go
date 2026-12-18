@@ -171,26 +171,19 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 		return w.buf.Write(p)
 	}
 	rem := w.limit - w.buf.Len()
-	if rem <= 0 {
-		if !w.truncated {
-			w.truncated = true
-			if w.onLimit != nil {
-				w.onLimit()
-			}
-		}
-		return len(p), nil
+	if len(p) <= rem {
+		return w.buf.Write(p)
 	}
-	if len(p) > rem {
+	if rem > 0 {
 		_, _ = w.buf.Write(p[:rem])
-		if !w.truncated {
-			w.truncated = true
-			if w.onLimit != nil {
-				w.onLimit()
-			}
-		}
-		return len(p), nil
 	}
-	return w.buf.Write(p)
+	if !w.truncated {
+		w.truncated = true
+		if w.onLimit != nil {
+			w.onLimit()
+		}
+	}
+	return len(p), nil
 }
 
 func execLocal(ctx context.Context, req ExecRequest) (ExecResult, error) {

@@ -216,7 +216,6 @@ func (s *stdioServer) Close() error {
 // Shutdown sends LSP shutdown + exit, closes pipes, and terminates the child
 // process if it does not exit within killGrace.
 func (s *stdioServer) Shutdown(ctx context.Context) error {
-	var shutErr error
 	s.shutOnce.Do(func() {
 		if ctx == nil {
 			var cancel context.CancelFunc
@@ -239,5 +238,5 @@ func (s *stdioServer) Shutdown(ctx context.Context) error {
 			<-s.waitDone
 		}
 	})
-	return shutErr
+	return nil
 }

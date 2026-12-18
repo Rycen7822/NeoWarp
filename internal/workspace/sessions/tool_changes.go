@@ -58,108 +58,117 @@ func (t *ToolTracker) Observe(record map[string]any, provider domain.Provider) [
 	if t.nested == nil {
 		t.nested = make(map[string]struct{})
 	}
-	var changes []domain.ToolChange
-
 	switch provider {
 	case domain.ProviderPi, domain.ProviderClaude:
-		if provider == domain.ProviderPi && asString(record["customType"]) == "context-prune-index" {
-			t.observeArchive(record, &changes)
-			return changes
-		}
-		message := asMap(record["message"])
-		if message == nil {
-			return nil
-		}
-		role := asString(message["role"])
-		if parts := asSlice(message["content"]); parts != nil {
-			for _, rawPart := range parts {
-				part := asMap(rawPart)
-				if part == nil {
-					continue
-				}
-				switch asString(part["type"]) {
-				case "toolCall", "tool_use":
-					if role == "assistant" {
-						args, hasArgs := part["arguments"]
-						if !hasArgs || args == nil {
-							args = part["input"]
-						}
-						t.remember(asString(part["id"]), asString(part["name"]), args)
-					}
-				case "tool_result":
-					if role == "user" {
-						if call, ok := t.take(asString(part["tool_use_id"])); ok && !isTrue(part["is_error"]) {
-							if ch, ok := extractToolChange(call.name, call.args, record["toolUseResult"]); ok {
-								changes = append(changes, ch)
-							}
-						}
-					}
-				}
-			}
-		}
+		return t.observePiOrClaude(record, provider)
+	case domain.ProviderCodex:
+		return t.observeCodex(record)
+	default:
+		return nil
+	}
+}
 
-		if role == "toolResult" {
-			details := message["details"]
-			if call, ok := t.take(asString(message["toolCallId"])); ok {
-				if !isTrue(message["isError"]) || isPiActionFusionMutationOK(provider, details) {
-					if ch, ok := extractToolChange(call.name, call.args, details); ok {
+func (t *ToolTracker) observePiOrClaude(record map[string]any, provider domain.Provider) []domain.ToolChange {
+	var changes []domain.ToolChange
+	if provider == domain.ProviderPi && asString(record["customType"]) == "context-prune-index" {
+		t.observeArchive(record, &changes)
+		return changes
+	}
+	message := asMap(record["message"])
+	if message == nil {
+		return nil
+	}
+	role := asString(message["role"])
+	for _, rawPart := range asSlice(message["content"]) {
+		part := asMap(rawPart)
+		if part == nil {
+			continue
+		}
+		switch asString(part["type"]) {
+		case "toolCall", "tool_use":
+			if role == "assistant" {
+				args := firstNonNil(part["arguments"], part["input"])
+				t.remember(asString(part["id"]), asString(part["name"]), args)
+			}
+		case "tool_result":
+			if role == "user" {
+				if call, ok := t.take(asString(part["tool_use_id"])); ok && !isTrue(part["is_error"]) {
+					if ch, ok := extractToolChange(call.name, call.args, record["toolUseResult"]); ok {
 						changes = append(changes, ch)
 					}
-				}
-			}
-			// Pi records nested ctx.executeTool calls (including codemode) with
-			// their own outcome, even when the parent call later fails.
-			if provider == domain.ProviderPi {
-				nested := asMap(message["nestedCalls"])
-				if nested != nil {
-					for _, rawCall := range asSlice(nested["calls"]) {
-						call := asMap(rawCall)
-						if call == nil || asString(call["status"]) != "ok" {
-							continue
-						}
-						name := asString(call["name"])
-						if name == "" {
-							continue
-						}
-						if ch, ok := t.nestedChange(asString(call["id"]), name, call["arguments"]); ok {
-							changes = append(changes, ch)
-						}
-					}
-					if isFalse(nested["complete"]) {
-						t.limited = true
-					}
-				}
-			}
-		}
-
-	case domain.ProviderCodex:
-		payload := asMap(record["payload"])
-		if payload == nil {
-			return nil
-		}
-		switch asString(payload["type"]) {
-		case "custom_tool_call":
-			if asString(payload["name"]) == "apply_patch" {
-				t.remember(asString(payload["call_id"]), asString(payload["name"]), payload["input"])
-			}
-		case "custom_tool_call_output":
-			if call, ok := t.take(asString(payload["call_id"])); ok {
-				output := asString(payload["output"])
-				text := output
-				var parsed map[string]any
-				if json.Unmarshal([]byte(output), &parsed) == nil {
-					if inner := asString(parsed["output"]); inner != "" {
-						text = inner
-					}
-				}
-				if strings.HasPrefix(text, "Success.") {
-					changes = append(changes, parsePatchChanges(asString(call.args))...)
 				}
 			}
 		}
 	}
 
+	if role != "toolResult" {
+		return changes
+	}
+	details := message["details"]
+	if call, ok := t.take(asString(message["toolCallId"])); ok {
+		if !isTrue(message["isError"]) || isPiActionFusionMutationOK(provider, details) {
+			if ch, ok := extractToolChange(call.name, call.args, details); ok {
+				changes = append(changes, ch)
+			}
+		}
+	}
+	// Pi records nested ctx.executeTool calls (including codemode) with
+	// their own outcome, even when the parent call later fails.
+	if provider == domain.ProviderPi {
+		t.observeNestedCalls(asMap(message["nestedCalls"]), &changes)
+	}
 	return changes
+}
+
+func (t *ToolTracker) observeNestedCalls(nested map[string]any, changes *[]domain.ToolChange) {
+	if nested == nil {
+		return
+	}
+	for _, rawCall := range asSlice(nested["calls"]) {
+		call := asMap(rawCall)
+		if call == nil || asString(call["status"]) != "ok" {
+			continue
+		}
+		name := asString(call["name"])
+		if name == "" {
+			continue
+		}
+		if ch, ok := t.nestedChange(asString(call["id"]), name, call["arguments"]); ok {
+			*changes = append(*changes, ch)
+		}
+	}
+	if isFalse(nested["complete"]) {
+		t.limited = true
+	}
+}
+
+func (t *ToolTracker) observeCodex(record map[string]any) []domain.ToolChange {
+	payload := asMap(record["payload"])
+	if payload == nil {
+		return nil
+	}
+	switch asString(payload["type"]) {
+	case "custom_tool_call":
+		if asString(payload["name"]) == "apply_patch" {
+			t.remember(asString(payload["call_id"]), asString(payload["name"]), payload["input"])
+		}
+	case "custom_tool_call_output":
+		call, ok := t.take(asString(payload["call_id"]))
+		if !ok {
+			return nil
+		}
+		text := asString(payload["output"])
+		var parsed map[string]any
+		if json.Unmarshal([]byte(text), &parsed) == nil {
+			if inner := asString(parsed["output"]); inner != "" {
+				text = inner
+			}
+		}
+		if strings.HasPrefix(text, "Success.") {
+			return parsePatchChanges(asString(call.args))
+		}
+	}
+	return nil
 }
 
 func isPiActionFusionMutationOK(provider domain.Provider, details any) bool {
@@ -305,100 +314,115 @@ func extractToolChange(name string, args any, details any) (domain.ToolChange, b
 			}
 			return domain.NewToolChange(p, diffStr)
 		}
-		if hunks := asSlice(d["structuredPatch"]); hunks != nil {
-			var b strings.Builder
-			valid := true
-			for _, rawHunk := range hunks {
-				hunk := asMap(rawHunk)
-				if hunk == nil {
-					valid = false
-					break
-				}
-				lines := asSlice(hunk["lines"])
-				if lines == nil {
-					valid = false
-					break
-				}
-				fmt.Fprintf(
-					&b, "@@ -%v,%v +%v,%v @@\n",
-					formatJSONNum(hunk["oldStart"]),
-					formatJSONNum(hunk["oldLines"]),
-					formatJSONNum(hunk["newStart"]),
-					formatJSONNum(hunk["newLines"]),
-				)
-				for _, rawLine := range lines {
-					line, ok := rawLine.(string)
-					if !ok {
-						valid = false
-						break
-					}
-					b.WriteString(line)
-					b.WriteByte('\n')
-				}
-				if !valid {
-					break
-				}
-			}
-			if valid && b.Len() > 0 {
-				return domain.NewToolChange(p, b.String())
-			}
+		if diff, ok := formatStructuredPatch(d["structuredPatch"]); ok {
+			return domain.NewToolChange(p, diff)
 		}
 	}
 
 	if name == "write" || name == "Write" {
-		if d == nil {
+		diff, ok := formatMetisWriteDiff(d)
+		if !ok {
 			return domain.ToolChange{}, false
 		}
-		writeDiff := asMap(d["metisWriteDiff"])
-		if writeDiff == nil {
-			return domain.ToolChange{}, false
-		}
-		kind := asString(writeDiff["kind"])
-		if kind != "add" && kind != "update" {
-			return domain.ToolChange{}, false
-		}
-		rows := asSlice(writeDiff["rows"])
-		if rows == nil {
-			return domain.ToolChange{}, false
-		}
-		var b strings.Builder
-		for _, rawRow := range rows {
-			row := asMap(rawRow)
-			if row == nil {
-				return domain.ToolChange{}, false
-			}
-			rowKind, ok := row["kind"].(string)
-			if !ok {
-				return domain.ToolChange{}, false
-			}
-			var marker byte
-			switch rowKind {
-			case "add":
-				marker = '+'
-			case "remove":
-				marker = '-'
-			case "context":
-				marker = ' '
-			case "separator":
-				b.WriteString("@@\n")
-				continue
-			default:
-				continue
-			}
-			content, ok := row["content"].(string)
-			if !ok {
-				return domain.ToolChange{}, false
-			}
-			b.WriteByte(marker)
-			b.WriteString(content)
-			b.WriteByte('\n')
-		}
-		return domain.NewToolChange(p, b.String())
+		return domain.NewToolChange(p, diff)
 	}
 
+	diff, ok := formatEditArgsDiff(args)
+	if !ok {
+		return domain.ToolChange{}, false
+	}
+	return domain.NewToolChange(p, diff)
+}
+
+func formatStructuredPatch(raw any) (string, bool) {
+	hunks := asSlice(raw)
+	if hunks == nil {
+		return "", false
+	}
+	var b strings.Builder
+	for _, rawHunk := range hunks {
+		hunk := asMap(rawHunk)
+		if hunk == nil {
+			return "", false
+		}
+		lines := asSlice(hunk["lines"])
+		if lines == nil {
+			return "", false
+		}
+		fmt.Fprintf(
+			&b, "@@ -%v,%v +%v,%v @@\n",
+			formatJSONNum(hunk["oldStart"]),
+			formatJSONNum(hunk["oldLines"]),
+			formatJSONNum(hunk["newStart"]),
+			formatJSONNum(hunk["newLines"]),
+		)
+		for _, rawLine := range lines {
+			line, ok := rawLine.(string)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String(), b.Len() > 0
+}
+
+func formatMetisWriteDiff(details map[string]any) (string, bool) {
+	if details == nil {
+		return "", false
+	}
+	writeDiff := asMap(details["metisWriteDiff"])
+	if writeDiff == nil {
+		return "", false
+	}
+	kind := asString(writeDiff["kind"])
+	if kind != "add" && kind != "update" {
+		return "", false
+	}
+	rows := asSlice(writeDiff["rows"])
+	if rows == nil {
+		return "", false
+	}
+	var b strings.Builder
+	for _, rawRow := range rows {
+		row := asMap(rawRow)
+		if row == nil {
+			return "", false
+		}
+		rowKind, ok := row["kind"].(string)
+		if !ok {
+			return "", false
+		}
+		var marker byte
+		switch rowKind {
+		case "add":
+			marker = '+'
+		case "remove":
+			marker = '-'
+		case "context":
+			marker = ' '
+		case "separator":
+			b.WriteString("@@\n")
+			continue
+		default:
+			continue
+		}
+		content, ok := row["content"].(string)
+		if !ok {
+			return "", false
+		}
+		b.WriteByte(marker)
+		b.WriteString(content)
+		b.WriteByte('\n')
+	}
+	return b.String(), true
+}
+
+func formatEditArgsDiff(args any) (string, bool) {
 	argsMap := asMap(args)
 	if argsMap == nil {
-		return domain.ToolChange{}, false
+		return "", false
 	}
 	var edits []map[string]any
 	if rawEdits := asSlice(argsMap["edits"]); rawEdits != nil {
@@ -416,7 +440,7 @@ func extractToolChange(name string, args any, details any) (domain.ToolChange, b
 		before, okBefore := firstString(edit, "oldText", "old_string")
 		after, okAfter := firstString(edit, "newText", "new_string")
 		if !okBefore || !okAfter {
-			return domain.ToolChange{}, false
+			return "", false
 		}
 		if before == after {
 			continue
@@ -433,7 +457,7 @@ func extractToolChange(name string, args any, details any) (domain.ToolChange, b
 			b.WriteByte('\n')
 		}
 	}
-	return domain.NewToolChange(p, b.String())
+	return b.String(), true
 }
 
 func stripPiLineNumbers(diff string) string {

@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -189,6 +190,18 @@ type SessionLaunchSpec struct {
 	ShellIntegration bool         `json:"shell_integration"`
 	Cols             int          `json:"cols,omitempty"`
 	Rows             int          `json:"rows,omitempty"`
+}
+
+// Clone returns a deep copy of s, cloning its Command, Env, and SSH fields.
+func (s SessionLaunchSpec) Clone() SessionLaunchSpec {
+	s.Command = slices.Clone(s.Command)
+	s.Env = slices.Clone(s.Env)
+	if s.SSH != nil {
+		sshCopy := *s.SSH
+		sshCopy.ExtraArgs = slices.Clone(s.SSH.ExtraArgs)
+		s.SSH = &sshCopy
+	}
+	return s
 }
 
 // ShellBootstrapper prepares a SessionLaunchSpec with non-intrusive OSC 7 /

@@ -164,12 +164,13 @@ func (r *TranscriptReader) readOnce(consumeEOFLine bool) ([]Observation, error) 
 	r.cursor.FullBatch = int64(len(data)) == MaxReadBytes
 
 	consumed := 0
-	for i, b := range data {
-		if b != '\n' {
-			continue
+	for consumed < len(data) {
+		nl := bytes.IndexByte(data[consumed:], '\n')
+		if nl < 0 {
+			break
 		}
-		line := bytes.TrimSuffix(data[consumed:i], []byte{'\r'})
-		consumed = i + 1
+		line := bytes.TrimSuffix(data[consumed:consumed+nl], []byte{'\r'})
+		consumed += nl + 1
 		if r.cursor.skipPartial {
 			r.cursor.skipPartial = false
 			continue
@@ -266,20 +267,20 @@ func (r *TranscriptReader) detectReset(f *os.File, info os.FileInfo, length int6
 		if length < int64(len(r.cursor.header)) {
 			return true, nil
 		}
-		hdr := make([]byte, len(r.cursor.header))
-		if _, err := f.ReadAt(hdr, 0); err != nil {
+		matched, err := fileSliceMatches(f, 0, r.cursor.header)
+		if err != nil {
 			return false, err
 		}
-		if !bytes.Equal(hdr, r.cursor.header) {
+		if !matched {
 			return true, nil
 		}
 	}
 	if len(r.cursor.checkpoint) > 0 {
-		chk := make([]byte, len(r.cursor.checkpoint))
-		if _, err := f.ReadAt(chk, r.cursor.Offset-int64(len(chk))); err != nil {
+		matched, err := fileSliceMatches(f, r.cursor.Offset-int64(len(r.cursor.checkpoint)), r.cursor.checkpoint)
+		if err != nil {
 			return false, err
 		}
-		if !bytes.Equal(chk, r.cursor.checkpoint) {
+		if !matched {
 			return true, nil
 		}
 	}
@@ -287,6 +288,14 @@ func (r *TranscriptReader) detectReset(f *os.File, info os.FileInfo, length int6
 		return true, nil
 	}
 	return false, nil
+}
+
+func fileSliceMatches(f *os.File, offset int64, want []byte) (bool, error) {
+	buf := make([]byte, len(want))
+	if _, err := f.ReadAt(buf, offset); err != nil {
+		return false, err
+	}
+	return bytes.Equal(buf, want), nil
 }
 
 func (r *TranscriptReader) processLine(line []byte, observations *[]Observation) {

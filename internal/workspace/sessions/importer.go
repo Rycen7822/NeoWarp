@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -371,10 +372,7 @@ func convert020Session(
 
 	var env map[string]string
 	if len(rs.Environment) > 0 {
-		env = make(map[string]string, len(rs.Environment))
-		for k, v := range rs.Environment {
-			env[k] = v
-		}
+		env = maps.Clone(rs.Environment)
 	}
 
 	return domain.Session{
@@ -559,7 +557,7 @@ func FilterCatalog(catalog domain.Catalog, opts FilterOptions) []VisibleProject 
 	for _, proj := range projects {
 		var visible []domain.Session
 		for _, sess := range proj.Sessions {
-			if opts.ShowHistory || sess.Pinned || !sess.LastUsed.Before(cutoff) || opts.ActiveSessions[sess.ID] {
+			if opts.ShowHistory || !isSessionHidden(sess, cutoff, opts.ActiveSessions) {
 				visible = append(visible, sess)
 			}
 		}
@@ -593,12 +591,16 @@ func HiddenSessionCount(catalog domain.Catalog, now time.Time, active map[string
 	hidden := 0
 	for _, proj := range catalog.Projects {
 		for _, sess := range proj.Sessions {
-			if !sess.Pinned && sess.LastUsed.Before(cutoff) && !active[sess.ID] {
+			if isSessionHidden(sess, cutoff, active) {
 				hidden++
 			}
 		}
 	}
 	return hidden
+}
+
+func isSessionHidden(sess domain.Session, cutoff time.Time, active map[string]bool) bool {
+	return !sess.Pinned && sess.LastUsed.Before(cutoff) && !active[sess.ID]
 }
 
 // Store manages the ADE-isolated catalog.json and import_state.json.
@@ -654,74 +656,59 @@ func (s *Store) ImportState() (ImportState, error) {
 	return readImportState(filepath.Join(s.dataDir, ImportStateFileName))
 }
 
-// ToggleProjectPin flips Pinned on projectID and saves atomically.
-func (s *Store) ToggleProjectPin(projectID string) (CatalogFile, error) {
+func (s *Store) update(mutate func(*CatalogFile) error) (CatalogFile, error) {
 	unlock := pathguard.LockPath(s.catalogPath())
 	defer unlock()
 	doc, err := s.loadLocked()
 	if err != nil {
 		return CatalogFile{}, err
 	}
-	found := false
-	for i := range doc.Catalog.Projects {
-		if doc.Catalog.Projects[i].ID == projectID {
-			doc.Catalog.Projects[i].Pinned = !doc.Catalog.Projects[i].Pinned
-			found = true
-			break
-		}
-	}
-	if !found {
-		return CatalogFile{}, fmt.Errorf("sessions: project %q not found", projectID)
+	if err := mutate(&doc); err != nil {
+		return CatalogFile{}, err
 	}
 	if err := s.saveLocked(doc); err != nil {
 		return CatalogFile{}, err
 	}
 	return doc, nil
+}
+
+// ToggleProjectPin flips Pinned on projectID and saves atomically.
+func (s *Store) ToggleProjectPin(projectID string) (CatalogFile, error) {
+	return s.update(func(doc *CatalogFile) error {
+		for i := range doc.Catalog.Projects {
+			if doc.Catalog.Projects[i].ID == projectID {
+				doc.Catalog.Projects[i].Pinned = !doc.Catalog.Projects[i].Pinned
+				return nil
+			}
+		}
+		return fmt.Errorf("sessions: project %q not found", projectID)
+	})
 }
 
 // ToggleSessionPin flips Pinned on sessionID inside projectID and saves atomically.
 func (s *Store) ToggleSessionPin(projectID, sessionID string) (CatalogFile, error) {
-	unlock := pathguard.LockPath(s.catalogPath())
-	defer unlock()
-	doc, err := s.loadLocked()
-	if err != nil {
-		return CatalogFile{}, err
-	}
-	found := false
-	for pi := range doc.Catalog.Projects {
-		if doc.Catalog.Projects[pi].ID != projectID {
-			continue
-		}
-		for si := range doc.Catalog.Projects[pi].Sessions {
-			if doc.Catalog.Projects[pi].Sessions[si].ID == sessionID {
-				doc.Catalog.Projects[pi].Sessions[si].Pinned = !doc.Catalog.Projects[pi].Sessions[si].Pinned
-				found = true
-				break
+	return s.update(func(doc *CatalogFile) error {
+		for pi := range doc.Catalog.Projects {
+			if doc.Catalog.Projects[pi].ID != projectID {
+				continue
+			}
+			for si := range doc.Catalog.Projects[pi].Sessions {
+				if doc.Catalog.Projects[pi].Sessions[si].ID == sessionID {
+					doc.Catalog.Projects[pi].Sessions[si].Pinned = !doc.Catalog.Projects[pi].Sessions[si].Pinned
+					return nil
+				}
 			}
 		}
-	}
-	if !found {
-		return CatalogFile{}, fmt.Errorf("sessions: session %q not found in project %q", sessionID, projectID)
-	}
-	if err := s.saveLocked(doc); err != nil {
-		return CatalogFile{}, err
-	}
-	return doc, nil
+		return fmt.Errorf("sessions: session %q not found in project %q", sessionID, projectID)
+	})
 }
 
 // SetShowHistory updates and persists the ShowHistory toggle.
 func (s *Store) SetShowHistory(show bool) (CatalogFile, error) {
-	unlock := pathguard.LockPath(s.catalogPath())
-	defer unlock()
-	doc, err := s.loadLocked()
-	if err != nil {
-		return CatalogFile{}, err
-	}
-	doc.ShowHistory = show
-	if err := s.saveLocked(doc); err != nil {
-		return CatalogFile{}, err
-	}
-	return doc, nil
+	return s.update(func(doc *CatalogFile) error {
+		doc.ShowHistory = show
+		return nil
+	})
 }
 
 func readBoundedFile(path string, maxBytes int64) ([]byte, error) {

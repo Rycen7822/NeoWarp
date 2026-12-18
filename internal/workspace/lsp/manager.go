@@ -223,8 +223,9 @@ func (m *Manager) Acquire(
 			}
 			if m.closed || m.servers[key] != entry || entry.instance == nil {
 				entry.refs--
+				closed := m.closed
 				m.mu.Unlock()
-				if m.closed {
+				if closed {
 					return nil, nil, ErrManagerClosed
 				}
 				continue
@@ -234,7 +235,7 @@ func (m *Manager) Acquire(
 			return conn, m.makeRelease(entry), nil
 
 		case <-ctx.Done():
-			m.releaseWaiter(entry)
+			m.releaseRef(entry)
 			return nil, nil, ctx.Err()
 		}
 	}
@@ -250,30 +251,29 @@ func (m *Manager) startAndAcquire(
 
 	m.mu.Lock()
 	entry.starting = false
-	if err != nil || inst == nil {
-		if err == nil {
-			err = errors.New("lsp: launcher returned nil server instance")
-		}
-		entry.startErr = err
-		entry.refs--
-		if m.servers[entry.key] == entry {
-			delete(m.servers, entry.key)
-		}
-		close(entry.ready)
-		m.mu.Unlock()
-		return nil, nil, err
+	var failErr error
+	var orphan ServerInstance
+	switch {
+	case err != nil:
+		failErr = err
+	case inst == nil:
+		failErr = errors.New("lsp: launcher returned nil server instance")
+	case m.closed:
+		failErr = ErrManagerClosed
+		orphan = inst
 	}
-
-	if m.closed {
-		entry.startErr = ErrManagerClosed
+	if failErr != nil {
+		entry.startErr = failErr
 		entry.refs--
 		if m.servers[entry.key] == entry {
 			delete(m.servers, entry.key)
 		}
 		close(entry.ready)
 		m.mu.Unlock()
-		m.shutdownInstance(inst)
-		return nil, nil, ErrManagerClosed
+		if orphan != nil {
+			m.shutdownInstance(orphan)
+		}
+		return nil, nil, failErr
 	}
 
 	entry.instance = inst
@@ -284,11 +284,13 @@ func (m *Manager) startAndAcquire(
 	return conn, m.makeRelease(entry), nil
 }
 
-func (m *Manager) releaseWaiter(entry *managedServer) {
+func (m *Manager) releaseRef(entry *managedServer) {
 	var toStop ServerInstance
 	m.mu.Lock()
-	entry.refs--
-	if !entry.starting && entry.refs == 0 && entry.instance != nil {
+	if entry.refs > 0 {
+		entry.refs--
+	}
+	if !entry.starting && entry.refs == 0 {
 		if m.servers[entry.key] == entry {
 			delete(m.servers, entry.key)
 		}
@@ -305,22 +307,7 @@ func (m *Manager) makeRelease(entry *managedServer) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			var toStop ServerInstance
-			m.mu.Lock()
-			if entry.refs > 0 {
-				entry.refs--
-			}
-			if !entry.starting && entry.refs == 0 {
-				if m.servers[entry.key] == entry {
-					delete(m.servers, entry.key)
-				}
-				toStop = entry.instance
-				entry.instance = nil
-			}
-			m.mu.Unlock()
-			if toStop != nil {
-				m.shutdownInstance(toStop)
-			}
+			m.releaseRef(entry)
 		})
 	}
 }

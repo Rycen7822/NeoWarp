@@ -242,12 +242,7 @@ func (idx *Index) Search(
 			return SearchResult{}, err
 		}
 	} else {
-		stats = BuildStats{
-			CachePath:       idx.cachePath,
-			IndexedFiles:    len(idx.files),
-			UniqueTrigrams:  len(idx.postings),
-			LoadedFromCache: true,
-		}
+		stats = idx.loadedStatsLocked()
 	}
 
 	candidates := idx.candidateFilePathsLocked(query)
@@ -306,6 +301,15 @@ func (idx *Index) Search(
 	}, nil
 }
 
+func (idx *Index) loadedStatsLocked() BuildStats {
+	return BuildStats{
+		CachePath:       idx.cachePath,
+		IndexedFiles:    len(idx.files),
+		UniqueTrigrams:  len(idx.postings),
+		LoadedFromCache: true,
+	}
+}
+
 func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (BuildStats, error) {
 	if err := ctx.Err(); err != nil {
 		return BuildStats{}, err
@@ -318,48 +322,18 @@ func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (Build
 			idx.files = files
 			idx.postings = postings
 			idx.loaded = true
-			if !checkFresh {
-				return BuildStats{
-					CachePath:       idx.cachePath,
-					IndexedFiles:    len(idx.files),
-					UniqueTrigrams:  len(idx.postings),
-					LoadedFromCache: true,
-				}, nil
-			}
-			fresh, freshErr := idx.isManifestFreshLocked(ctx)
-			if freshErr != nil {
-				return BuildStats{}, freshErr
-			}
-			if fresh {
-				return BuildStats{
-					CachePath:       idx.cachePath,
-					IndexedFiles:    len(idx.files),
-					UniqueTrigrams:  len(idx.postings),
-					LoadedFromCache: true,
-				}, nil
-			}
-			return idx.rebuildLocked(ctx, false)
-
 		case errors.Is(err, os.ErrNotExist), errors.Is(err, errCacheOptionsChanged):
 			return idx.rebuildLocked(ctx, false)
-
-		case errors.Is(err, ErrCorruptCache):
-			unlock := pathguard.LockPath(idx.cachePath)
-			_ = os.Remove(idx.cachePath)
-			unlock()
-			return idx.rebuildLocked(ctx, true)
-
 		default:
 			unlock := pathguard.LockPath(idx.cachePath)
 			_ = os.Remove(idx.cachePath)
 			unlock()
 			return idx.rebuildLocked(ctx, true)
 		}
-	}
-
-	if _, statErr := os.Stat(idx.cachePath); errors.Is(statErr, os.ErrNotExist) {
+	} else if _, statErr := os.Stat(idx.cachePath); errors.Is(statErr, os.ErrNotExist) {
 		return idx.rebuildLocked(ctx, false)
 	}
+
 	if checkFresh {
 		fresh, err := idx.isManifestFreshLocked(ctx)
 		if err != nil {
@@ -369,12 +343,7 @@ func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (Build
 			return idx.rebuildLocked(ctx, false)
 		}
 	}
-	return BuildStats{
-		CachePath:       idx.cachePath,
-		IndexedFiles:    len(idx.files),
-		UniqueTrigrams:  len(idx.postings),
-		LoadedFromCache: true,
-	}, nil
+	return idx.loadedStatsLocked(), nil
 }
 
 func (idx *Index) isManifestFreshLocked(ctx context.Context) (bool, error) {
@@ -721,10 +690,7 @@ func writeCacheFileAtomic(
 	files []IndexedFile,
 	postings map[trigram][]uint32,
 ) error {
-	payload, err := encodePayload(workspaceRoot, opts, files, postings)
-	if err != nil {
-		return err
-	}
+	payload := encodePayload(workspaceRoot, opts, files, postings)
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 		return fmt.Errorf("textindex: create cache dir: %w", err)
 	}
@@ -750,7 +716,7 @@ func encodePayload(
 	opts normalizedOptions,
 	files []IndexedFile,
 	postings map[trigram][]uint32,
-) ([]byte, error) {
+) []byte {
 	var buf bytes.Buffer
 	writeString(&buf, workspaceRoot)
 	_ = binary.Write(&buf, binary.LittleEndian, opts.maxFileBytes)
@@ -781,11 +747,9 @@ func encodePayload(
 		buf.Write(k[:])
 		ids := postings[k]
 		_ = binary.Write(&buf, binary.LittleEndian, uint32(len(ids)))
-		for _, id := range ids {
-			_ = binary.Write(&buf, binary.LittleEndian, id)
-		}
+		_ = binary.Write(&buf, binary.LittleEndian, ids)
 	}
-	return buf.Bytes(), nil
+	return buf.Bytes()
 }
 
 func readCacheFile(
@@ -834,20 +798,21 @@ func decodePayload(
 		return nil, nil, fmt.Errorf("%w: workspace root mismatch", ErrCorruptCache)
 	}
 
-	var storedMaxFile, storedMaxTotal int64
-	var storedMaxFiles uint32
-	var storedRespect uint8
-	if err := binary.Read(r, binary.LittleEndian, &storedMaxFile); err != nil {
-		return nil, nil, fmt.Errorf("%w: maxFileBytes: %v", ErrCorruptCache, err)
+	storedMaxFile, err := readLE[int64](r, "maxFileBytes")
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := binary.Read(r, binary.LittleEndian, &storedMaxTotal); err != nil {
-		return nil, nil, fmt.Errorf("%w: maxTotalBytes: %v", ErrCorruptCache, err)
+	storedMaxTotal, err := readLE[int64](r, "maxTotalBytes")
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := binary.Read(r, binary.LittleEndian, &storedMaxFiles); err != nil {
-		return nil, nil, fmt.Errorf("%w: maxIndexedFiles: %v", ErrCorruptCache, err)
+	storedMaxFiles, err := readLE[uint32](r, "maxIndexedFiles")
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := binary.Read(r, binary.LittleEndian, &storedRespect); err != nil {
-		return nil, nil, fmt.Errorf("%w: respectGitIgnore: %v", ErrCorruptCache, err)
+	storedRespect, err := readLE[uint8](r, "respectGitIgnore")
+	if err != nil {
+		return nil, nil, err
 	}
 	if storedMaxFile != expectedOpts.maxFileBytes ||
 		storedMaxTotal != expectedOpts.maxTotalBytes ||
@@ -856,9 +821,9 @@ func decodePayload(
 		return nil, nil, errCacheOptionsChanged
 	}
 
-	var fileCount uint32
-	if err := binary.Read(r, binary.LittleEndian, &fileCount); err != nil {
-		return nil, nil, fmt.Errorf("%w: file count: %v", ErrCorruptCache, err)
+	fileCount, err := readLE[uint32](r, "file count")
+	if err != nil {
+		return nil, nil, err
 	}
 	if int(fileCount) > maxPostingList {
 		return nil, nil, fmt.Errorf("%w: absurd file count %d", ErrCorruptCache, fileCount)
@@ -870,19 +835,20 @@ func decodePayload(
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: file path: %v", ErrCorruptCache, err)
 		}
-		var size, modTime int64
-		if err := binary.Read(r, binary.LittleEndian, &size); err != nil {
-			return nil, nil, fmt.Errorf("%w: file size: %v", ErrCorruptCache, err)
+		size, err := readLE[int64](r, "file size")
+		if err != nil {
+			return nil, nil, err
 		}
-		if err := binary.Read(r, binary.LittleEndian, &modTime); err != nil {
-			return nil, nil, fmt.Errorf("%w: file mtime: %v", ErrCorruptCache, err)
+		modTime, err := readLE[int64](r, "file mtime")
+		if err != nil {
+			return nil, nil, err
 		}
 		files[i] = IndexedFile{RelPath: rel, Size: size, ModTimeNano: modTime}
 	}
 
-	var triCount uint32
-	if err := binary.Read(r, binary.LittleEndian, &triCount); err != nil {
-		return nil, nil, fmt.Errorf("%w: trigram count: %v", ErrCorruptCache, err)
+	triCount, err := readLE[uint32](r, "trigram count")
+	if err != nil {
+		return nil, nil, err
 	}
 	postings := make(map[trigram][]uint32, min(int(triCount), 65536))
 	for i := uint32(0); i < triCount; i++ {
@@ -890,26 +856,27 @@ func decodePayload(
 		if _, err := io.ReadFull(r, k[:]); err != nil {
 			return nil, nil, fmt.Errorf("%w: trigram key: %v", ErrCorruptCache, err)
 		}
-		var n uint32
-		if err := binary.Read(r, binary.LittleEndian, &n); err != nil {
-			return nil, nil, fmt.Errorf("%w: posting length: %v", ErrCorruptCache, err)
+		n, err := readLE[uint32](r, "posting length")
+		if err != nil {
+			return nil, nil, err
 		}
 		if n > fileCount {
 			return nil, nil, fmt.Errorf("%w: posting length %d exceeds file count %d", ErrCorruptCache, n, fileCount)
 		}
+		if int(n) > r.Len()/4 {
+			return nil, nil, fmt.Errorf("%w: posting id: %v", ErrCorruptCache, io.ErrUnexpectedEOF)
+		}
 		ids := make([]uint32, n)
-		for j := uint32(0); j < n; j++ {
-			var id uint32
-			if err := binary.Read(r, binary.LittleEndian, &id); err != nil {
-				return nil, nil, fmt.Errorf("%w: posting id: %v", ErrCorruptCache, err)
-			}
+		if err := binary.Read(r, binary.LittleEndian, ids); err != nil {
+			return nil, nil, fmt.Errorf("%w: posting id: %v", ErrCorruptCache, err)
+		}
+		for _, id := range ids {
 			if id >= fileCount {
 				return nil, nil, fmt.Errorf("%w: posting id %d out of bounds", ErrCorruptCache, id)
 			}
-			ids[j] = id
 		}
 		if !slices.IsSorted(ids) {
-			sort.Slice(ids, func(a, b int) bool { return ids[a] < ids[b] })
+			slices.Sort(ids)
 		}
 		postings[k] = ids
 	}
@@ -918,6 +885,14 @@ func decodePayload(
 		return nil, nil, fmt.Errorf("%w: %d trailing bytes", ErrCorruptCache, r.Len())
 	}
 	return files, postings, nil
+}
+
+func readLE[T any](r *bytes.Reader, label string) (T, error) {
+	var v T
+	if err := binary.Read(r, binary.LittleEndian, &v); err != nil {
+		return v, fmt.Errorf("%w: %s: %v", ErrCorruptCache, label, err)
+	}
+	return v, nil
 }
 
 func writeString(buf *bytes.Buffer, s string) {

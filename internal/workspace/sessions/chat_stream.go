@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -91,16 +93,24 @@ func BoundaryFingerprint(filePath string, offset int64) (string, error) {
 	}
 	defer f.Close()
 
-	start := offset - BoundaryFingerprintBytes
-	if start < 0 {
-		start = 0
+	buf, err := readBoundaryBytes(f, offset)
+	if err != nil {
+		return "", err
 	}
+	return base64.StdEncoding.EncodeToString(buf), nil
+}
+
+func readBoundaryBytes(f *os.File, offset int64) ([]byte, error) {
+	if offset <= 0 {
+		return nil, nil
+	}
+	start := max(offset-BoundaryFingerprintBytes, 0)
 	buf := make([]byte, offset-start)
 	n, err := f.ReadAt(buf, start)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
+		return nil, err
 	}
-	return base64.StdEncoding.EncodeToString(buf[:n]), nil
+	return buf[:n], nil
 }
 
 // DetectFileReplacement checks FileID change, size rollback, same-size rewrite, and
@@ -175,17 +185,10 @@ func ReadTranscriptTail(
 		return TailResult{}, nil
 	}
 
-	var boundary []byte
-	bStart := consumedTo - BoundaryFingerprintBytes
-	if bStart < 0 {
-		bStart = 0
-	}
-	boundaryBuf := make([]byte, consumedTo-bStart)
-	bn, err := f.ReadAt(boundaryBuf, bStart)
-	if err != nil && !errors.Is(err, io.EOF) {
+	boundary, err := readBoundaryBytes(f, consumedTo)
+	if err != nil {
 		return TailResult{}, err
 	}
-	boundary = boundaryBuf[:bn]
 
 	var finalByte [1]byte
 	if _, err := f.ReadAt(finalByte[:], consumedTo-1); err != nil {
@@ -200,6 +203,7 @@ func ReadTranscriptTail(
 		msg    ChatMessage
 		offset int64
 	}
+	baseName := filepath.Base(filePath)
 	var newestFirst []locatedMsg
 	var lineParts [][]byte
 	lineBytes := 0
@@ -252,10 +256,7 @@ func ReadTranscriptTail(
 			malformedDropped++
 			return
 		}
-		fallbackID := fmt.Sprintf("%s:%d", filepath.Base(filePath), lineOffset)
-		if m := decode(string(raw), fallbackID); m != nil {
-			m.TranscriptOrder = lineOffset
-			m.HasOrder = true
+		if m := decodeLocatedMessage(decode, baseName, raw, lineOffset); m != nil {
 			newestFirst = append(newestFirst, locatedMsg{msg: *m, offset: lineOffset})
 		}
 	}
@@ -264,12 +265,10 @@ func ReadTranscriptTail(
 	if maxCollect <= 0 {
 		maxCollect = 1 << 30
 	}
+	chunkBuf := make([]byte, tailReadChunkBytes)
 	for cursor > 0 && len(newestFirst) <= maxCollect {
-		start := cursor - tailReadChunkBytes
-		if start < 0 {
-			start = 0
-		}
-		buf := make([]byte, cursor-start)
+		start := max(cursor-tailReadChunkBytes, 0)
+		buf := chunkBuf[:cursor-start]
 		n, rerr := f.ReadAt(buf, start)
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
 			return TailResult{}, rerr
@@ -298,9 +297,7 @@ func ReadTranscriptTail(
 		decodeAccum(0)
 	}
 
-	for i, j := 0, len(newestFirst)-1; i < j; i, j = i+1, j-1 {
-		newestFirst[i], newestFirst[j] = newestFirst[j], newestFirst[i]
-	}
+	slices.Reverse(newestFirst)
 	hasMore := limit > 0 && len(newestFirst) > limit
 	if hasMore {
 		newestFirst = newestFirst[len(newestFirst)-limit:]
@@ -382,11 +379,7 @@ func (r *IncrementalChatReader) SeekTo(offset int64, boundary []byte) {
 
 // Reset clears the reader offset and buffered partial line state.
 func (r *IncrementalChatReader) Reset() {
-	r.offset = 0
-	r.pendingStart = 0
-	r.pendingBuf = r.pendingBuf[:0]
-	r.droppingOversize = false
-	r.boundary = r.boundary[:0]
+	r.SeekTo(0, nil)
 }
 
 // ReadAppends reads newly appended bytes from filePath, invoking onBatch whenever batchSize
@@ -413,15 +406,13 @@ func (r *IncrementalChatReader) ReadAppends(onBatch func([]ChatMessage)) ([]Chat
 		return nil, err
 	}
 
+	baseName := filepath.Base(r.filePath)
 	var batch []ChatMessage
 	buf := make([]byte, 32<<10)
 	remaining := end - r.offset
 	absOffset := r.offset
 	for remaining > 0 {
-		toRead := int64(len(buf))
-		if remaining < toRead {
-			toRead = remaining
-		}
+		toRead := min(remaining, int64(len(buf)))
 		n, rerr := f.Read(buf[:toRead])
 		if n > 0 {
 			chunk := buf[:n]
@@ -436,10 +427,7 @@ func (r *IncrementalChatReader) ReadAppends(onBatch func([]ChatMessage)) ([]Chat
 				if !r.droppingOversize {
 					line := bytes.TrimSuffix(r.pendingBuf, []byte{'\r'})
 					if len(line) > 0 {
-						fallbackID := fmt.Sprintf("%s:%d", filepath.Base(r.filePath), r.pendingStart)
-						if msg := r.decode(string(line), fallbackID); msg != nil {
-							msg.TranscriptOrder = r.pendingStart
-							msg.HasOrder = true
+						if msg := decodeLocatedMessage(r.decode, baseName, line, r.pendingStart); msg != nil {
 							batch = append(batch, *msg)
 							if onBatch != nil && len(batch) >= r.batchSize {
 								out := make([]ChatMessage, len(batch))
@@ -556,14 +544,23 @@ func isValidAntigravitySessionID(id string) bool {
 	return strings.TrimRight(id, ". ") == id
 }
 
+func decodeLocatedMessage(decode LineDecoder, baseName string, raw []byte, offset int64) *ChatMessage {
+	fallbackID := fmt.Sprintf("%s:%d", baseName, offset)
+	msg := decode(string(raw), fallbackID)
+	if msg == nil {
+		return nil
+	}
+	msg.TranscriptOrder = offset
+	msg.HasOrder = true
+	return msg
+}
+
 func findLastNewlineEnd(f *os.File, end int64) (int64, error) {
+	chunkBuf := make([]byte, tailReadChunkBytes)
 	cursor := end
 	for cursor > 0 {
-		start := cursor - tailReadChunkBytes
-		if start < 0 {
-			start = 0
-		}
-		buf := make([]byte, cursor-start)
+		start := max(cursor-tailReadChunkBytes, 0)
+		buf := chunkBuf[:cursor-start]
 		n, err := f.ReadAt(buf, start)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return 0, err
@@ -592,30 +589,17 @@ func compareNatural(a, b string) int {
 			}
 			na, _ := strconv.Atoi(a[ia:ja])
 			nb, _ := strconv.Atoi(b[ib:jb])
-			if na != nb {
-				if na < nb {
-					return -1
-				}
-				return 1
+			if c := cmp.Compare(na, nb); c != 0 {
+				return c
 			}
 			ia, ib = ja, jb
 			continue
 		}
-		if a[ia] != b[ib] {
-			if a[ia] < b[ib] {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(a[ia], b[ib]); c != 0 {
+			return c
 		}
 		ia++
 		ib++
 	}
-	switch {
-	case len(a) < len(b):
-		return -1
-	case len(a) > len(b):
-		return 1
-	default:
-		return 0
-	}
+	return cmp.Compare(len(a), len(b))
 }

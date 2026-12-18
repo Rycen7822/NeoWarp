@@ -115,32 +115,17 @@ func normalizeWSLENVFlags(raw string) (string, error) {
 	if strings.Contains(cleaned, "/") {
 		return "", fmt.Errorf("flags %q must not contain '/' (use combined single-slash flags like \"pu\")", raw)
 	}
-	var seen [4]bool
+	const validFlags = "pluw"
+	var seen [len(validFlags)]bool
 	var out strings.Builder
 	for i := 0; i < len(cleaned); i++ {
-		switch cleaned[i] {
-		case 'p':
-			if !seen[0] {
-				seen[0] = true
-				out.WriteByte('p')
-			}
-		case 'l':
-			if !seen[1] {
-				seen[1] = true
-				out.WriteByte('l')
-			}
-		case 'u':
-			if !seen[2] {
-				seen[2] = true
-				out.WriteByte('u')
-			}
-		case 'w':
-			if !seen[3] {
-				seen[3] = true
-				out.WriteByte('w')
-			}
-		default:
+		idx := strings.IndexByte(validFlags, cleaned[i])
+		if idx < 0 {
 			return "", fmt.Errorf("unsupported WSLENV flag %q in %q", cleaned[i], raw)
+		}
+		if !seen[idx] {
+			seen[idx] = true
+			out.WriteByte(cleaned[i])
 		}
 	}
 	return out.String(), nil
@@ -253,8 +238,7 @@ func (b *WSLBootstrapBuilder) BuildZshInitInput(stagedScriptPath string) (ZshIni
 	initCmd := FlattenShellScript(rawInit)
 	limit := b.CanonicalLineLimit()
 
-	fallbackPayload := func(reason FallbackReason) ZshInitPayload {
-		cmd := " unset _neowarp_bootstrap_path;" + initCmd
+	buildPayload := func(cmd, wslPath string, reason FallbackReason) ZshInitPayload {
 		wire := make([]byte, len(cmd)+1)
 		copy(wire, cmd)
 		wire[len(cmd)] = '\r'
@@ -263,9 +247,13 @@ func (b *WSLBootstrapBuilder) BuildZshInitInput(stagedScriptPath string) (ZshIni
 			WireBytes:          wire,
 			EscapedBytesWithCR: len(wire),
 			LineLimit:          limit,
-			UsedFallback:       true,
+			BootstrapPathWSL:   wslPath,
+			UsedFallback:       reason != FallbackNone,
 			FallbackReason:     reason,
 		}
+	}
+	fallbackPayload := func(reason FallbackReason) ZshInitPayload {
+		return buildPayload(" unset _neowarp_bootstrap_path;"+initCmd, "", reason)
 	}
 
 	if strings.TrimSpace(stagedScriptPath) == "" {
@@ -274,13 +262,7 @@ func (b *WSLBootstrapBuilder) BuildZshInitInput(stagedScriptPath string) (ZshIni
 	if strings.IndexByte(stagedScriptPath, 0) >= 0 {
 		return ZshInitPayload{}, ErrContainsNUL
 	}
-
-	statFn := b.StatFunc
-	if statFn == nil {
-		statFn = os.Stat
-	}
-	info, err := statFn(stagedScriptPath)
-	if err != nil || info == nil || info.IsDir() {
+	if !regularFileExists(b.StatFunc, stagedScriptPath) {
 		return fallbackPayload(FallbackScriptMissing), nil
 	}
 
@@ -295,19 +277,7 @@ func (b *WSLBootstrapBuilder) BuildZshInitInput(stagedScriptPath string) (ZshIni
 		return fallbackPayload(FallbackLineLimitExceeded), nil
 	}
 
-	cmd := prefix + initCmd
-	wire := make([]byte, len(cmd)+1)
-	copy(wire, cmd)
-	wire[len(cmd)] = '\r'
-	return ZshInitPayload{
-		Command:            cmd,
-		WireBytes:          wire,
-		EscapedBytesWithCR: len(wire),
-		LineLimit:          limit,
-		BootstrapPathWSL:   wslPath,
-		UsedFallback:       false,
-		FallbackReason:     FallbackNone,
-	}, nil
+	return buildPayload(prefix+initCmd, wslPath, FallbackNone), nil
 }
 
 // BuildCommand builds a single wsl.exe launch command combining distribution
@@ -399,15 +369,7 @@ func (b *WSLBootstrapBuilder) BuildCommand(spec terminal.SessionLaunchSpec) (WSL
 }
 
 func (b *WSLBootstrapBuilder) resolveExistingWSLPath(hostPath string) string {
-	if strings.TrimSpace(hostPath) == "" {
-		return ""
-	}
-	statFn := b.StatFunc
-	if statFn == nil {
-		statFn = os.Stat
-	}
-	info, err := statFn(hostPath)
-	if err != nil || info == nil || info.IsDir() {
+	if !regularFileExists(b.StatFunc, hostPath) {
 		return ""
 	}
 	return ConvertWindowsPathToWSL(hostPath)

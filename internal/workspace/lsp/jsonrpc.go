@@ -79,7 +79,6 @@ type JSONRPCConn struct {
 	mu      sync.Mutex
 	pending map[int64]chan rpcCallResult
 	closed  bool
-	readErr error
 	done    chan struct{}
 }
 
@@ -268,7 +267,6 @@ func (c *JSONRPCConn) failPending(err error) {
 		return
 	}
 	c.closed = true
-	c.readErr = err
 	pending := c.pending
 	c.pending = nil
 	c.mu.Unlock()

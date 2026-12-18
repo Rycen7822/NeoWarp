@@ -123,29 +123,15 @@ func EncodeOSC7URI(host, dir string) string {
 	if !strings.HasPrefix(normalized, "/") {
 		normalized = "/" + normalized
 	}
-	return "file://" + percentEncodeHost(host) + percentEncodeURIPath(normalized)
+	return "file://" + percentEncodeURI(host, false) + percentEncodeURI(normalized, true)
 }
 
-func percentEncodeHost(host string) string {
+func percentEncodeURI(s string, allowSlash bool) string {
 	var b strings.Builder
-	b.Grow(len(host))
-	for i := 0; i < len(host); i++ {
-		c := host[i]
-		if isUnreservedURIByte(c) || c == ':' {
-			b.WriteByte(c)
-		} else {
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
-}
-
-func percentEncodeURIPath(p string) string {
-	var b strings.Builder
-	b.Grow(len(p))
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		if isUnreservedURIByte(c) || c == '/' || c == ':' {
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isUnreservedURIByte(c) || c == ':' || (allowSlash && c == '/') {
 			b.WriteByte(c)
 		} else {
 			fmt.Fprintf(&b, "%%%02X", c)
@@ -211,20 +197,14 @@ func normalizeDecodedOSC7Path(decoded string, hostTarget terminal.HostTarget) st
 		if linuxPath, ok := unwrapWSLUNCPath(slashPath); ok {
 			return linuxPath
 		}
-		if isURIDrivePath(slashPath) {
-			return ConvertWindowsPathToWSL(slashPath[1:])
-		}
-		if isBareDrivePath(slashPath) {
-			return ConvertWindowsPathToWSL(slashPath)
+		if drivePath, ok := extractDrivePath(slashPath); ok {
+			return ConvertWindowsPathToWSL(drivePath)
 		}
 		return cleanPOSIXPath(slashPath)
 	}
 
-	if isURIDrivePath(slashPath) {
-		return formatWindowsDrivePath(slashPath[1:])
-	}
-	if isBareDrivePath(slashPath) {
-		return formatWindowsDrivePath(slashPath)
+	if drivePath, ok := extractDrivePath(slashPath); ok {
+		return formatWindowsDrivePath(drivePath)
 	}
 
 	if strings.HasPrefix(slashPath, "//") && len(slashPath) > 2 && slashPath[2] != '/' {
@@ -247,14 +227,14 @@ func normalizeDecodedOSC7Path(decoded string, hostTarget terminal.HostTarget) st
 	return cleanPOSIXPath(slashPath)
 }
 
-func isURIDrivePath(p string) bool {
-	return len(p) >= 3 && p[0] == '/' && isASCIILetter(p[1]) && p[2] == ':' &&
-		(len(p) == 3 || p[3] == '/')
-}
-
-func isBareDrivePath(p string) bool {
-	return len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' &&
-		(len(p) == 2 || p[2] == '/')
+func extractDrivePath(p string) (string, bool) {
+	if strings.HasPrefix(p, "/") {
+		p = p[1:]
+	}
+	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' && (len(p) == 2 || p[2] == '/') {
+		return p, true
+	}
+	return "", false
 }
 
 func formatWindowsDrivePath(drivePath string) string {

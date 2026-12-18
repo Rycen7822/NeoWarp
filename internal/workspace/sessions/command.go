@@ -3,8 +3,10 @@ package sessions
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -121,57 +123,9 @@ func ParseCommand(command string, shell domain.ShellKind) (*ParsedCommand, bool)
 // SplitCommandWords splits a literal shell command into argv and leading env
 // assignments. Compound expressions and expansions are rejected.
 func SplitCommandWords(command string, shell domain.ShellKind) ([]string, map[string]string, bool) {
-	env := make(map[string]string)
 	if shell == domain.ShellPowerShell {
-		statements, ok := powershellWords(command)
-		if !ok || len(statements) == 0 {
-			return nil, nil, false
-		}
-		var argv []string
-		for i, stmt := range statements {
-			if i+1 == len(statements) {
-				argv = append([]string(nil), stmt...)
-				if len(argv) > 0 && argv[0] == "&" {
-					argv = argv[1:]
-				}
-				continue
-			}
-			var name, value string
-			switch len(stmt) {
-			case 1:
-				trimmed, found := strings.CutPrefix(stmt[0], "$env:")
-				if !found {
-					return nil, nil, false
-				}
-				var eq bool
-				name, value, eq = strings.Cut(trimmed, "=")
-				if !eq {
-					return nil, nil, false
-				}
-			case 3:
-				if stmt[1] != "=" {
-					return nil, nil, false
-				}
-				var found bool
-				name, found = strings.CutPrefix(stmt[0], "$env:")
-				if !found {
-					return nil, nil, false
-				}
-				value = stmt[2]
-			default:
-				return nil, nil, false
-			}
-			if !IsValidEnvVarName(name) {
-				return nil, nil, false
-			}
-			env[name] = value
-		}
-		if len(argv) == 0 {
-			return nil, nil, false
-		}
-		return argv, env, true
+		return splitPowerShellCommand(command)
 	}
-
 	if strings.ContainsAny(command, "$`;|&\n><") {
 		return nil, nil, false
 	}
@@ -179,9 +133,10 @@ func SplitCommandWords(command string, shell domain.ShellKind) ([]string, map[st
 	if !ok || len(argv) == 0 {
 		return nil, nil, false
 	}
-	if len(argv) > 0 && argv[0] == "env" {
+	if argv[0] == "env" {
 		argv = argv[1:]
 	}
+	env := make(map[string]string)
 	for len(argv) > 0 {
 		name, value, eq := strings.Cut(argv[0], "=")
 		if !eq {
@@ -197,6 +152,48 @@ func SplitCommandWords(command string, shell domain.ShellKind) ([]string, map[st
 		return nil, nil, false
 	}
 	return argv, env, true
+}
+
+func splitPowerShellCommand(command string) ([]string, map[string]string, bool) {
+	statements, ok := powershellWords(command)
+	if !ok || len(statements) == 0 {
+		return nil, nil, false
+	}
+	env := make(map[string]string)
+	for _, stmt := range statements[:len(statements)-1] {
+		name, value, ok := parsePowerShellEnvAssign(stmt)
+		if !ok || !IsValidEnvVarName(name) {
+			return nil, nil, false
+		}
+		env[name] = value
+	}
+	argv := append([]string(nil), statements[len(statements)-1]...)
+	if len(argv) > 0 && argv[0] == "&" {
+		argv = argv[1:]
+	}
+	if len(argv) == 0 {
+		return nil, nil, false
+	}
+	return argv, env, true
+}
+
+func parsePowerShellEnvAssign(stmt []string) (name, value string, ok bool) {
+	switch len(stmt) {
+	case 1:
+		trimmed, found := strings.CutPrefix(stmt[0], "$env:")
+		if !found {
+			return "", "", false
+		}
+		return strings.Cut(trimmed, "=")
+	case 3:
+		if stmt[1] != "=" {
+			return "", "", false
+		}
+		name, found := strings.CutPrefix(stmt[0], "$env:")
+		return name, stmt[2], found
+	default:
+		return "", "", false
+	}
 }
 
 // AgentIndex finds the executable index of a supported CLI agent in argv,
@@ -365,13 +362,9 @@ func BuildLaunchScript(project domain.Project, session domain.Session, intent La
 	}
 
 	env := make(map[string]string, len(session.Environment))
-	for k, v := range session.Environment {
-		env[k] = v
-	}
+	maps.Copy(env, session.Environment)
 	if _, explicit, ok := SplitCommandWords(session.Command, kind); ok {
-		for k, v := range explicit {
-			env[k] = v
-		}
+		maps.Copy(env, explicit)
 	}
 
 	var steps []string
@@ -608,12 +601,7 @@ func flagIsSwitch(prov domain.Provider, flag string) bool {
 }
 
 func isOneOf(v string, items ...string) bool {
-	for _, it := range items {
-		if v == it {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(items, v)
 }
 
 func posixWords(command string) ([]string, bool) {
