@@ -26,6 +26,12 @@ func (c ClientConfig) withDefaults() ClientConfig {
 	return c
 }
 
+var closedClientDone = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
 // Client is a full-duplex JSON-RPC 2.0 client over a local IPC stream.
 type Client struct {
 	cfg     ClientConfig
@@ -34,11 +40,13 @@ type Client struct {
 
 	nextID atomic.Uint64
 
-	mu      sync.Mutex
-	pending map[string]chan rpcv1.Response
-	closed  bool
-	done    chan struct{}
-	readErr error
+	mu       sync.Mutex
+	pending  map[string]chan rpcv1.Response
+	closed   bool
+	rwClosed bool
+	done     chan struct{}
+	doneOnce sync.Once
+	readErr  error
 }
 
 // NewClient wraps an open local IPC stream as a JSON-RPC 2.0 client.
@@ -118,6 +126,9 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c.Closed() {
+		return ErrClientClosed
+	}
 	note, err := rpcv1.NewNotification(method, params)
 	if err != nil {
 		return err
@@ -125,16 +136,48 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	return c.writeMsg(note)
 }
 
+// Done returns a channel that is closed when the client's read loop exits or
+// Close is called.
+func (c *Client) Done() <-chan struct{} {
+	if c == nil || c.done == nil {
+		return closedClientDone
+	}
+	return c.done
+}
+
+// Closed reports whether the client has been closed or its underlying
+// connection has exited.
+func (c *Client) Closed() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
 // Close closes the underlying transport and wakes all pending callers.
 func (c *Client) Close() error {
-	c.mu.Lock()
-	already := c.closed
-	c.closed = true
-	c.mu.Unlock()
-	if already {
+	if c == nil {
 		return nil
 	}
-	return c.rw.Close()
+	c.mu.Lock()
+	c.closed = true
+	needCloseRW := !c.rwClosed
+	c.rwClosed = true
+	c.mu.Unlock()
+	var err error
+	if needCloseRW && c.rw != nil {
+		err = c.rw.Close()
+	}
+	c.markDone()
+	return err
+}
+
+func (c *Client) markDone() {
+	c.doneOnce.Do(func() {
+		close(c.done)
+	})
 }
 
 func (c *Client) writeMsg(msg any) error {
@@ -163,12 +206,17 @@ func (c *Client) readLoop() {
 	defer func() {
 		c.mu.Lock()
 		c.closed = true
+		needCloseRW := !c.rwClosed
+		c.rwClosed = true
 		for k, ch := range c.pending {
 			close(ch)
 			delete(c.pending, k)
 		}
 		c.mu.Unlock()
-		close(c.done)
+		if needCloseRW && c.rw != nil {
+			_ = c.rw.Close()
+		}
+		c.markDone()
 	}()
 
 	reader := bufio.NewReaderSize(c.rw, 64<<10)

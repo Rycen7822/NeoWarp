@@ -1,4 +1,4 @@
-import { assert, choice, expect, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, expect, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type FrameAct =
@@ -127,9 +127,6 @@ export const ipcOversizeGuardsTest = test<FrameAct, {}, { ipc: typeof framingHos
       assert(r.ok && !r.timedOut, "oversize-guard-echo-ok", `echo failed: ${JSON.stringify(r)}`);
     }
     if (a.op === "oversized_response") {
-      if (r.timedOut || r.rpcError !== -32001) {
-        knownBug("BUG-IPC-1-oversized-response-hangs-client", { issue: "tear-audit-2026-12-18" });
-      }
       assert(
         !r.timedOut && r.rpcError === -32001,
         "oversized-response-returns-error-not-hang",
@@ -137,9 +134,6 @@ export const ipcOversizeGuardsTest = test<FrameAct, {}, { ipc: typeof framingHos
       );
     }
     if (a.op === "oversized_notify") {
-      if (r.ok && !r.streamAlive) {
-        knownBug("BUG-IPC-2-oversized-broadcast-disconnects-client", { issue: "tear-audit-2026-12-18" });
-      }
       assert(
         !r.ok || r.streamAlive,
         "oversized-broadcast-must-not-kill-client",

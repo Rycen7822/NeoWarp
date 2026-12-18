@@ -97,7 +97,7 @@ type serverConn struct {
 	inMu       sync.Mutex
 	inflight   map[string]context.CancelFunc
 	topics     map[string]struct{}
-	notifyCh   chan any
+	notifyCh   chan []byte
 	done       chan struct{}
 	writerDone chan struct{}
 	closeOnce  sync.Once
@@ -179,7 +179,7 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 		rw:         rw,
 		inflight:   make(map[string]context.CancelFunc),
 		topics:     make(map[string]struct{}),
-		notifyCh:   make(chan any, s.cfg.NotifyQueueSize),
+		notifyCh:   make(chan []byte, s.cfg.NotifyQueueSize),
 		done:       make(chan struct{}),
 		writerDone: make(chan struct{}),
 	}
@@ -299,7 +299,9 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 				s.sendError(sc, r.ID, rpcv1.CodeInternalError, err.Error())
 				return
 			}
-			_ = s.writeMessage(sc, resp)
+			if err := s.writeMessage(sc, resp); errors.Is(err, rpcv1.ErrMessageTooLarge) {
+				s.sendCompactTooLarge(sc, r.ID)
+			}
 		}(req, handler, callCtx, cancel, idKey)
 	}
 }
@@ -359,6 +361,10 @@ func (s *Server) NotifyTopic(topic, method string, params any) error {
 	if topic == "" {
 		return ErrEmptyTopic
 	}
+	frame, err := s.encodeNotification(method, params)
+	if err != nil {
+		return err
+	}
 	s.connsMu.Lock()
 	subs := s.topics[topic]
 	if len(subs) == 0 {
@@ -371,12 +377,8 @@ func (s *Server) NotifyTopic(topic, method string, params any) error {
 	}
 	s.connsMu.Unlock()
 
-	note, err := rpcv1.NewNotification(method, params)
-	if err != nil {
-		return err
-	}
 	for _, c := range targets {
-		s.enqueueNotification(c, note)
+		s.enqueueNotification(c, frame)
 	}
 	return nil
 }
@@ -403,7 +405,7 @@ func connFromContext(ctx context.Context) (*serverConn, bool) {
 // BroadcastNotification sends a JSON-RPC 2.0 notification to every attached
 // client connection.
 func (s *Server) BroadcastNotification(method string, params any) error {
-	note, err := rpcv1.NewNotification(method, params)
+	frame, err := s.encodeNotification(method, params)
 	if err != nil {
 		return err
 	}
@@ -415,7 +417,7 @@ func (s *Server) BroadcastNotification(method string, params any) error {
 	s.connsMu.Unlock()
 
 	for _, c := range targets {
-		s.enqueueNotification(c, note)
+		s.enqueueNotification(c, frame)
 	}
 	return nil
 }
@@ -511,9 +513,41 @@ func (s *Server) sendError(sc *serverConn, id *rpcv1.ID, code int, message strin
 func (s *Server) sendErrorWithData(sc *serverConn, id *rpcv1.ID, code int, message string, data any) {
 	resp, err := rpcv1.NewErrorResponse(id, code, message, data)
 	if err != nil {
-		return
+		resp, err = rpcv1.NewErrorResponse(id, code, message, nil)
+		if err != nil {
+			return
+		}
 	}
-	_ = s.writeMessage(sc, resp)
+	if werr := s.writeMessage(sc, resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+		s.sendCompactTooLarge(sc, id)
+	}
+}
+
+func (s *Server) sendCompactTooLarge(sc *serverConn, id *rpcv1.ID) {
+	resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, rpcv1.ErrMessageTooLarge.Error(), nil)
+	if err == nil {
+		if werr := s.writeMessage(sc, resp); !errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+			return
+		}
+	}
+	if resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, "too large", nil); err == nil {
+		_ = s.writeMessage(sc, resp)
+	}
+}
+
+func (s *Server) encodeNotification(method string, params any) ([]byte, error) {
+	note, err := rpcv1.NewNotification(method, params)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(note)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > s.cfg.MaxMessageBytes {
+		return nil, fmt.Errorf("%w: %d > %d", rpcv1.ErrMessageTooLarge, len(data), s.cfg.MaxMessageBytes)
+	}
+	return append(data, '\n'), nil
 }
 
 func (s *Server) runConnWriter(sc *serverConn) {
@@ -527,8 +561,8 @@ func (s *Server) runConnWriter(sc *serverConn) {
 		select {
 		case <-sc.done:
 			return
-		case note := <-sc.notifyCh:
-			if err := s.writeMessage(sc, note); err != nil {
+		case frame := <-sc.notifyCh:
+			if err := s.writeRawFrame(sc, frame); err != nil {
 				sc.close()
 				return
 			}
@@ -536,14 +570,14 @@ func (s *Server) runConnWriter(sc *serverConn) {
 	}
 }
 
-func (s *Server) enqueueNotification(sc *serverConn, note any) {
+func (s *Server) enqueueNotification(sc *serverConn, frame []byte) {
 	select {
 	case <-sc.done:
 		return
 	default:
 	}
 	select {
-	case sc.notifyCh <- note:
+	case sc.notifyCh <- frame:
 	case <-sc.done:
 	default:
 		sc.close()
@@ -552,6 +586,17 @@ func (s *Server) enqueueNotification(sc *serverConn, note any) {
 
 type writeDeadliner interface {
 	SetWriteDeadline(time.Time) error
+}
+
+func (s *Server) writeRawFrame(sc *serverConn, frame []byte) error {
+	sc.writeMu.Lock()
+	defer sc.writeMu.Unlock()
+	if dl, ok := sc.rw.(writeDeadliner); ok && s.cfg.WriteTimeout > 0 {
+		_ = dl.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
+		defer func() { _ = dl.SetWriteDeadline(time.Time{}) }()
+	}
+	_, err := sc.rw.Write(frame)
+	return err
 }
 
 func (s *Server) writeMessage(sc *serverConn, msg any) error {

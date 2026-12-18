@@ -708,3 +708,130 @@ func TestLocalIPCOverlappedConcurrencyAndStackGrowth(t *testing.T) {
 		t.Fatal("Serve did not stop after cancel")
 	}
 }
+
+func TestServerOversizedResponseAndNotifications(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		ServerName:         "test-oversize",
+		MaxMessageBytes:    256,
+		DefaultCallTimeout: 500 * time.Millisecond,
+	})
+	srv.Register("test.bigResult", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]string{"blob": strings.Repeat("x", 512)}, nil
+	})
+	srv.Register("test.bigError", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodeInvalidParams,
+			Message: strings.Repeat("e", 512),
+			Data:    json.RawMessage(`{"detail":"` + strings.Repeat("d", 512) + `"}`),
+		}
+	})
+	srv.Register("test.sub", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		return map[string]bool{"ok": true}, srv.SubscribeConn(ctx, "updates")
+	})
+
+	srvSide, cliSide := newInMemoryStreamPair()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeConn(ctx, srvSide) }()
+
+	cli := NewClient(cliSide, ClientConfig{MaxMessageBytes: 256})
+	defer cli.Close()
+
+	if err := cli.Call(ctx, "test.sub", nil, nil); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	callCtx, callCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer callCancel()
+	err := cli.Call(callCtx, "test.bigResult", nil, nil)
+	var rpcErr *rpcv1.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeMessageTooLarge {
+		t.Fatalf("oversized result err = %v, want rpcv1.CodeMessageTooLarge", err)
+	}
+
+	err = cli.Call(callCtx, "test.bigError", nil, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeMessageTooLarge {
+		t.Fatalf("oversized error err = %v, want rpcv1.CodeMessageTooLarge", err)
+	}
+
+	hugePayload := map[string]string{"blob": strings.Repeat("n", 512)}
+	if err := srv.BroadcastNotification(rpcv1.MethodEventNotify, hugePayload); !errors.Is(err, rpcv1.ErrMessageTooLarge) {
+		t.Fatalf("BroadcastNotification oversized err = %v, want ErrMessageTooLarge", err)
+	}
+	if err := srv.NotifyTopic("updates", rpcv1.MethodEventNotify, hugePayload); !errors.Is(err, rpcv1.ErrMessageTooLarge) {
+		t.Fatalf("NotifyTopic oversized err = %v, want ErrMessageTooLarge", err)
+	}
+
+	if err := cli.Call(callCtx, rpcv1.MethodPing, nil, nil); err != nil {
+		t.Fatalf("healthy client disconnected after oversized notifications: %v", err)
+	}
+	if srv.AttachedClients() != 1 || srv.TopicSubscribers("updates") != 1 {
+		t.Fatalf("client/subscription lost: attached=%d subs=%d",
+			srv.AttachedClients(), srv.TopicSubscribers("updates"))
+	}
+
+	_ = cli.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeConn did not exit")
+	}
+}
+
+func TestClientDoneAndClosedLifecycle(t *testing.T) {
+	var nilCli *Client
+	if !nilCli.Closed() {
+		t.Fatal("nil client must report Closed() == true")
+	}
+	select {
+	case <-nilCli.Done():
+	default:
+		t.Fatal("nil client Done() must be closed")
+	}
+
+	srvSide1, cliSide1 := newInMemoryStreamPair()
+	cli1 := NewClient(cliSide1, ClientConfig{})
+	if cli1.Closed() {
+		t.Fatal("fresh client reported Closed() == true")
+	}
+	select {
+	case <-cli1.Done():
+		t.Fatal("fresh client Done() closed prematurely")
+	default:
+	}
+
+	_ = srvSide1.Close()
+	select {
+	case <-cli1.Done():
+	case <-time.After(time.Second):
+		t.Fatal("client Done() did not close after peer closed transport")
+	}
+	if !cli1.Closed() {
+		t.Fatal("client Closed() must be true after Done() closes")
+	}
+	if err := cli1.Notify(context.Background(), rpcv1.MethodEventNotify, nil); !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("Notify after peer close = %v, want ErrClientClosed", err)
+	}
+	if err := cli1.Close(); err != nil {
+		t.Fatalf("idempotent Close after peer EOF: %v", err)
+	}
+
+	srvSide2, cliSide2 := newInMemoryStreamPair()
+	defer srvSide2.Close()
+	cli2 := NewClient(cliSide2, ClientConfig{})
+	if err := cli2.Close(); err != nil {
+		t.Fatalf("explicit Close: %v", err)
+	}
+	if !cli2.Closed() {
+		t.Fatal("client Closed() must be true immediately after Close()")
+	}
+	select {
+	case <-cli2.Done():
+	default:
+		t.Fatal("client Done() must be closed immediately after Close()")
+	}
+	if err := cli2.Close(); err != nil {
+		t.Fatalf("second Close must be idempotent: %v", err)
+	}
+}

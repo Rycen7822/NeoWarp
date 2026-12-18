@@ -3,10 +3,12 @@ package extensions
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -725,5 +728,92 @@ func TestVersionRefSeparationWithoutNodeProcess(t *testing.T) {
 	vLease.Release()
 	if _, err := os.Stat(versionDir); !os.IsNotExist(err) {
 		t.Fatalf("expected versionDir to be reclaimed after last VersionRef release, stat err=%v", err)
+	}
+}
+
+func TestRPCConnOversizedResponseReturnsCompactError(t *testing.T) {
+	peerToHostR, peerToHostW := io.Pipe()
+	hostToPeerR, hostToPeerW := io.Pipe()
+
+	conn := newRPCConn(peerToHostR, hostToPeerW, rpcConnOptions{
+		MaxMessageBytes: 256,
+		OnRequest: func(_ context.Context, req rpcv1.Request) (any, error) {
+			switch req.Method {
+			case "host.bigResult":
+				return map[string]string{"blob": strings.Repeat("x", 512)}, nil
+			case "host.bigError":
+				return nil, errors.New(strings.Repeat("e", 512))
+			default:
+				return map[string]bool{"ok": true}, nil
+			}
+		},
+	})
+	defer func() {
+		_ = peerToHostW.Close()
+		_ = hostToPeerR.Close()
+		conn.Close(io.EOF)
+	}()
+
+	peerReader := bufio.NewReader(hostToPeerR)
+	readResp := func(t *testing.T) rpcv1.Response {
+		t.Helper()
+		type out struct {
+			raw []byte
+			err error
+		}
+		ch := make(chan out, 1)
+		go func() {
+			b, err := rpcv1.ReadMessage(peerReader, 256)
+			ch <- out{raw: b, err: err}
+		}()
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				t.Fatalf("ReadMessage: %v", res.err)
+			}
+			var resp rpcv1.Response
+			if err := json.Unmarshal(res.raw, &resp); err != nil {
+				t.Fatalf("Unmarshal response: %v", err)
+			}
+			return resp
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for response frame from rpcConn")
+			return rpcv1.Response{}
+		}
+	}
+
+	for _, tc := range []struct {
+		id     uint64
+		method string
+	}{
+		{id: 1, method: "host.bigResult"},
+		{id: 2, method: "host.bigError"},
+	} {
+		req, err := rpcv1.NewRequest(rpcv1.IntID(tc.id), tc.method, nil)
+		if err != nil {
+			t.Fatalf("NewRequest %s: %v", tc.method, err)
+		}
+		if err := rpcv1.WriteMessageBounded(peerToHostW, req, 256); err != nil {
+			t.Fatalf("WriteMessageBounded %s: %v", tc.method, err)
+		}
+		resp := readResp(t)
+		if resp.ID == nil || resp.ID.String() != rpcv1.IntID(tc.id).String() {
+			t.Fatalf("%s response id = %v, want %d", tc.method, resp.ID, tc.id)
+		}
+		if resp.Error == nil || resp.Error.Code != rpcv1.CodeMessageTooLarge {
+			t.Fatalf("%s response error = %+v, want CodeMessageTooLarge", tc.method, resp.Error)
+		}
+	}
+
+	okReq, err := rpcv1.NewRequest(rpcv1.IntID(3), "host.small", nil)
+	if err != nil {
+		t.Fatalf("NewRequest small: %v", err)
+	}
+	if err := rpcv1.WriteMessageBounded(peerToHostW, okReq, 256); err != nil {
+		t.Fatalf("WriteMessageBounded small: %v", err)
+	}
+	okResp := readResp(t)
+	if okResp.Error != nil || okResp.ID == nil || okResp.ID.String() != "3" {
+		t.Fatalf("subsequent small request failed: %+v", okResp)
 	}
 }

@@ -1,5 +1,5 @@
 import { PassThrough } from "node:stream";
-import { assert, choice, expect, host, knownBug, test, type Choice, type Host } from "@anomaly/tear/mbt";
+import { assert, choice, expect, host, test, type Choice, type Host } from "@anomaly/tear/mbt";
 import { PluginHostClient } from "../../packages/plugin-sdk/src/client.ts";
 import { JsonRpcError, RPC_ERROR_CODES, RPC_METHODS } from "../../packages/plugin-sdk/src/rpc.ts";
 
@@ -365,15 +365,9 @@ export const sdkBoundaryGuardsTest = test<SDKAct, {}, { sdk: typeof sdkHostSmall
       assert(r.ok, "sdk-guard-bots-list-ok", `bots_list failed: ${JSON.stringify(r)}`);
     }
     if (a.op === "crlf_exact_max") {
-      if (!r.ok) {
-        knownBug("BUG-SDK-2-crlf-exact-max-rejected", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "exact-max-crlf-frame-accepted", `CRLF frame of exact maxMessageBytes rejected: ${JSON.stringify(r)}`);
     }
     if (a.op === "close_during_async_handler") {
-      if (r.wroteAfterClose) {
-        knownBug("BUG-SDK-1b-write-after-close", { issue: "tear-audit-2026-12-18" });
-      }
       assert(!r.wroteAfterClose, "no-output-write-after-close", "PluginHostClient wrote response frame after close()");
     }
   },

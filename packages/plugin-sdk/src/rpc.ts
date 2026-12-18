@@ -168,7 +168,7 @@ export function validatePluginManifest(value: unknown): readonly string[] {
     }
     if (
       typeof lifecycle["idleTimeoutMs"] !== "number" ||
-      !Number.isFinite(lifecycle["idleTimeoutMs"]) ||
+      !Number.isInteger(lifecycle["idleTimeoutMs"]) ||
       lifecycle["idleTimeoutMs"] <= 0
     ) {
       errors.push("lifecycle.idleTimeoutMs must be > 0");

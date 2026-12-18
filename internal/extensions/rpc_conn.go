@@ -252,28 +252,46 @@ func (c *rpcConn) dispatchInboundRequest(req rpcv1.Request) {
 	go func() {
 		defer c.handlerWG.Done()
 		if c.onRequest == nil {
-			resp, err := rpcv1.NewErrorResponse(
-				req.ID, rpcv1.CodeMethodNotFound, "no host request handler registered", nil,
-			)
-			if err == nil {
-				_ = c.writeFrame(resp)
-			}
+			c.writeErrorResponse(req.ID, rpcv1.CodeMethodNotFound, "no host request handler registered")
 			return
 		}
 		res, err := c.onRequest(c.ctx, req)
 		if err != nil {
 			code, msg := mapToRPCError(err)
-			resp, respErr := rpcv1.NewErrorResponse(req.ID, code, msg, nil)
-			if respErr == nil {
-				_ = c.writeFrame(resp)
-			}
+			c.writeErrorResponse(req.ID, code, msg)
 			return
 		}
 		resp, respErr := rpcv1.NewResultResponse(*req.ID, res)
-		if respErr == nil {
-			_ = c.writeFrame(resp)
+		if respErr != nil {
+			c.writeErrorResponse(req.ID, rpcv1.CodeInternalError, respErr.Error())
+			return
+		}
+		if werr := c.writeFrame(resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+			c.writeCompactTooLarge(req.ID)
 		}
 	}()
+}
+
+func (c *rpcConn) writeErrorResponse(id *rpcv1.ID, code int, msg string) {
+	resp, err := rpcv1.NewErrorResponse(id, code, msg, nil)
+	if err != nil {
+		return
+	}
+	if werr := c.writeFrame(resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+		c.writeCompactTooLarge(id)
+	}
+}
+
+func (c *rpcConn) writeCompactTooLarge(id *rpcv1.ID) {
+	resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, rpcv1.ErrMessageTooLarge.Error(), nil)
+	if err == nil {
+		if werr := c.writeFrame(resp); !errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+			return
+		}
+	}
+	if resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, "too large", nil); err == nil {
+		_ = c.writeFrame(resp)
+	}
 }
 
 func (c *rpcConn) removePending(id uint64) {

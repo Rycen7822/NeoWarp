@@ -278,6 +278,9 @@ export class PluginHostClient {
   }
 
   private writeFrame(msg: JsonRpcRequest | JsonRpcResponse): void {
+    if (this.closed) {
+      throw new JsonRpcError(RPC_ERROR_CODES.CANCELLED, "client is closed");
+    }
     const line = JSON.stringify(msg);
     const bytes = Buffer.byteLength(line, "utf8");
     if (bytes > this.maxMessageBytes) {
@@ -289,41 +292,118 @@ export class PluginHostClient {
     this.output.write(`${line}\n`);
   }
 
+  private writeErrorFrame(
+    id: JsonRpcId | null,
+    code: number,
+    message: string,
+    data?: unknown,
+  ): void {
+    if (this.closed) {
+      return;
+    }
+    const frame: JsonRpcResponse = {
+      jsonrpc: JSONRPC_VERSION,
+      id,
+      error: data === undefined ? { code, message } : { code, message, data },
+    };
+    try {
+      this.writeFrame(frame);
+      return;
+    } catch (err) {
+      if (this.closed) {
+        return;
+      }
+      if (!(err instanceof JsonRpcError) || err.code !== RPC_ERROR_CODES.MESSAGE_TOO_LARGE) {
+        this.log("error", "failed to write rpc error frame", {
+          code,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    }
+    try {
+      this.writeFrame({
+        jsonrpc: JSONRPC_VERSION,
+        id,
+        error: {
+          code: RPC_ERROR_CODES.MESSAGE_TOO_LARGE,
+          message: `response exceeds max ${this.maxMessageBytes} bytes`,
+        },
+      });
+    } catch {
+      if (this.closed) {
+        return;
+      }
+      try {
+        this.writeFrame({
+          jsonrpc: JSONRPC_VERSION,
+          id,
+          error: { code: RPC_ERROR_CODES.MESSAGE_TOO_LARGE, message: "too large" },
+        });
+      } catch (fallbackErr) {
+        this.log("error", "failed to write compact rpc error frame", {
+          error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+        });
+      }
+    }
+  }
+
   private handleChunk(raw: Buffer | string): void {
     const buf = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
     let start = 0;
-    while (start < buf.length) {
+    while (start < buf.length && !this.closed) {
       const nl = buf.indexOf(0x0a, start);
       if (nl === -1) {
         const slice = buf.subarray(start);
         if (!this.discardingOversized) {
-          if (this.bufferedBytes + slice.length > this.maxMessageBytes) {
+          const nextLen = this.bufferedBytes + slice.length;
+          const trailingCR = slice.length > 0 && slice[slice.length - 1] === 0x0d;
+          const allowed = trailingCR ? this.maxMessageBytes + 1 : this.maxMessageBytes;
+          if (nextLen > allowed) {
             this.chunks = [];
             this.bufferedBytes = 0;
             this.discardingOversized = true;
             this.sendOversizeError();
           } else {
             this.chunks.push(Buffer.from(slice));
-            this.bufferedBytes += slice.length;
+            this.bufferedBytes = nextLen;
           }
         }
         return;
       }
 
-      const part = buf.subarray(start, nl);
+      let part = buf.subarray(start, nl);
       start = nl + 1;
       if (this.discardingOversized) {
         this.discardingOversized = false;
         continue;
       }
-      if (this.bufferedBytes + part.length > this.maxMessageBytes) {
+      let strippedBufferedCR = false;
+      if (part.length > 0) {
+        if (part[part.length - 1] === 0x0d) {
+          part = part.subarray(0, part.length - 1);
+        }
+      } else if (this.chunks.length > 0) {
+        const lastChunk = this.chunks[this.chunks.length - 1]!;
+        if (lastChunk.length > 0 && lastChunk[lastChunk.length - 1] === 0x0d) {
+          strippedBufferedCR = true;
+        }
+      }
+      const totalLen = this.bufferedBytes - (strippedBufferedCR ? 1 : 0) + part.length;
+      if (totalLen > this.maxMessageBytes) {
         this.chunks = [];
         this.bufferedBytes = 0;
         this.sendOversizeError();
         continue;
       }
-      this.chunks.push(Buffer.from(part));
-      const full = Buffer.concat(this.chunks, this.bufferedBytes + part.length);
+      if (strippedBufferedCR) {
+        const lastIdx = this.chunks.length - 1;
+        this.chunks[lastIdx] = this.chunks[lastIdx]!.subarray(0, this.chunks[lastIdx]!.length - 1);
+      }
+      if (part.length > 0) {
+        this.chunks.push(Buffer.from(part));
+      }
+      const full = totalLen === 0 ? Buffer.alloc(0) : Buffer.concat(this.chunks, totalLen);
       this.chunks = [];
       this.bufferedBytes = 0;
       const line = full.toString("utf8").trim();
@@ -337,16 +417,11 @@ export class PluginHostClient {
     this.log("error", "dropped oversized inbound rpc frame", {
       maxMessageBytes: this.maxMessageBytes,
     });
-    if (!this.closed) {
-      this.writeFrame({
-        jsonrpc: JSONRPC_VERSION,
-        id: null,
-        error: {
-          code: RPC_ERROR_CODES.MESSAGE_TOO_LARGE,
-          message: `frame exceeds max ${this.maxMessageBytes} bytes`,
-        },
-      });
-    }
+    this.writeErrorFrame(
+      null,
+      RPC_ERROR_CODES.MESSAGE_TOO_LARGE,
+      `frame exceeds max ${this.maxMessageBytes} bytes`,
+    );
   }
 
   private dispatchLine(line: string): void {
@@ -354,11 +429,7 @@ export class PluginHostClient {
     try {
       parsed = JSON.parse(line);
     } catch {
-      this.writeFrame({
-        jsonrpc: JSONRPC_VERSION,
-        id: null,
-        error: { code: RPC_ERROR_CODES.PARSE_ERROR, message: "invalid json" },
-      });
+      this.writeErrorFrame(null, RPC_ERROR_CODES.PARSE_ERROR, "invalid json");
       return;
     }
     if (typeof parsed !== "object" || parsed === null) {
@@ -409,33 +480,41 @@ export class PluginHostClient {
 
     const handler = this.requestHandlers.get(req.method);
     if (handler === undefined) {
-      this.writeFrame({
-        jsonrpc: JSONRPC_VERSION,
-        id: req.id,
-        error: {
-          code: RPC_ERROR_CODES.METHOD_NOT_FOUND,
-          message: `method not found: ${req.method}`,
-        },
-      });
+      this.writeErrorFrame(
+        req.id,
+        RPC_ERROR_CODES.METHOD_NOT_FOUND,
+        `method not found: ${req.method}`,
+      );
       return;
     }
 
+    let result: unknown;
     try {
-      const result = await handler(req.params);
+      result = await handler(req.params);
+    } catch (err) {
+      const code = err instanceof JsonRpcError ? err.code : RPC_ERROR_CODES.INTERNAL_ERROR;
+      const message = err instanceof Error ? err.message : String(err);
+      const data = err instanceof JsonRpcError ? err.data : undefined;
+      this.writeErrorFrame(req.id, code, message, data);
+      return;
+    }
+
+    if (this.closed) {
+      return;
+    }
+    try {
       this.writeFrame({
         jsonrpc: JSONRPC_VERSION,
         id: req.id,
         result: result === undefined ? null : result,
       });
     } catch (err) {
+      if (this.closed) {
+        return;
+      }
       const code = err instanceof JsonRpcError ? err.code : RPC_ERROR_CODES.INTERNAL_ERROR;
       const message = err instanceof Error ? err.message : String(err);
-      const data = err instanceof JsonRpcError ? err.data : undefined;
-      this.writeFrame({
-        jsonrpc: JSONRPC_VERSION,
-        id: req.id,
-        error: data === undefined ? { code, message } : { code, message, data },
-      });
+      this.writeErrorFrame(req.id, code, message);
     }
   }
 

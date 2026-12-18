@@ -40,6 +40,18 @@ test("isValidPluginManifest validates v1 plugin manifest contract", () => {
     isValidPluginManifest({ ...valid, limits: { concurrentRequests: 0, queueBytes: 1024 } }),
     false,
   );
+  assert.equal(
+    isValidPluginManifest({ ...valid, lifecycle: { group: "research", idleTimeoutMs: 1.1 } }),
+    false,
+  );
+  assert.equal(
+    isValidPluginManifest({ ...valid, lifecycle: { group: "research", idleTimeoutMs: 0 } }),
+    false,
+  );
+  assert.equal(
+    isValidPluginManifest({ ...valid, lifecycle: { group: "research", idleTimeoutMs: Number.NaN } }),
+    false,
+  );
 });
 
 test("capabilities, plugin lifecycle transitions, and agent capability matrix match rpcv1", () => {
