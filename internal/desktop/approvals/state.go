@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -46,10 +45,6 @@ type GrantItem struct {
 	ExpiresAt        time.Time
 }
 
-type uiBinding struct {
-	ctx *ui.Context
-}
-
 // State holds the reactive MyGo signals backing the native Approval Panel.
 type State struct {
 	Pending      *ui.Signal[[]RequestItem]
@@ -58,7 +53,7 @@ type State struct {
 	LastNotice   *ui.Signal[string]
 
 	unmountedMu sync.Mutex
-	binding     atomic.Pointer[uiBinding]
+	uiCtx       kit.ContextBinder
 }
 
 // NewState initializes an empty reactive Approval Panel state.
@@ -77,28 +72,14 @@ func (s *State) BindContext(c *ui.Context) func() {
 	if s == nil {
 		return func() {}
 	}
-	b := &uiBinding{ctx: c}
 	s.unmountedMu.Lock()
-	s.binding.Store(b)
+	unbind := s.uiCtx.Bind(c)
 	s.unmountedMu.Unlock()
-	return func() {
-		s.binding.CompareAndSwap(b, nil)
-	}
-}
-
-func (s *State) liveContext() *ui.Context {
-	if s == nil {
-		return nil
-	}
-	b := s.binding.Load()
-	if b == nil || b.ctx == nil || *b.ctx == (ui.Context{}) {
-		return nil
-	}
-	return b.ctx
+	return unbind
 }
 
 func (s *State) runSerialized(fn func()) {
-	if s.liveContext() != nil {
+	if s.uiCtx.Live() != nil {
 		fn()
 		return
 	}
@@ -109,15 +90,10 @@ func (s *State) runSerialized(fn func()) {
 
 // Post dispatches fn onto the currently mounted MyGo UI context if present.
 func (s *State) Post(fn func()) bool {
-	if fn == nil {
+	if s == nil {
 		return false
 	}
-	ctx := s.liveContext()
-	if ctx == nil {
-		return false
-	}
-	ctx.Post(fn)
-	return true
+	return s.uiCtx.Post(fn)
 }
 
 // HasMountedContext reports whether a live mount binding is currently attached.
@@ -125,8 +101,7 @@ func (s *State) HasMountedContext() bool {
 	if s == nil {
 		return false
 	}
-	b := s.binding.Load()
-	return b != nil && b.ctx != nil
+	return s.uiCtx.Mounted()
 }
 
 // SetPending replaces the pending approval list and maintains a valid selection.

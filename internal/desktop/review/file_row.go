@@ -144,32 +144,14 @@ func renderFileRowButton(
 	onClick func(),
 	content func(),
 ) {
-	r := t.Ruler
-	p := t.Palette
-	btnSize := float32(r.IconButtonSize)
-
-	btn := ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Width(btnSize),
-			s.Height(btnSize),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(s.Transparent),
-			s.TextColor(kit.Color(fg)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
-			s.Pressed(s.Background(kit.Color(p.Raw.Background))),
-			s.NoShrink(true),
-		)
-	if tooltip != "" {
-		btn.Tooltip(tooltip)
-	}
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	btn.Children(content)
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:     t,
+		Label:      label,
+		Tooltip:    tooltip,
+		Foreground: fg,
+		HoverBg:    t.Palette.Surface3,
+		PressedBg:  t.Palette.Raw.Background,
+		OnClick:    onClick,
+		Content:    content,
+	})
 }

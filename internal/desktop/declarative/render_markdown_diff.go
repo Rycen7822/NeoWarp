@@ -212,17 +212,11 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 	})
 }
 
-// ResolveDiffPalette returns the active Codex CLI diff palette derived from
-// tokens.Palette.Diff (falling back to luminance selection when zero-valued).
-func ResolveDiffPalette(tokens kit.Tokens) theme.DiffPalette {
-	return kit.ResolveDiffPalette(tokens)
-}
-
 // BuildDiffEditorTheme builds an *editor.Theme for declarative Diff views
 // strictly from NeoWarp semantic palette tokens and Codex CLI DiffPalette.
 func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	t := kit.ResolveTokens(tokens)
-	dp := ResolveDiffPalette(t)
+	dp := kit.ResolveDiffPalette(t)
 
 	uiTheme := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
 	kit.ApplyUIFontTheme(uiTheme, t.UIFont)
@@ -317,7 +311,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 
 func renderUnifiedDiffFallbackLines(t kit.Tokens, unified string) {
 	p := t.Palette
-	dp := ResolveDiffPalette(t)
+	dp := kit.ResolveDiffPalette(t)
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
 

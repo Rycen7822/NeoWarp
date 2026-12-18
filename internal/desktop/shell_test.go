@@ -636,9 +636,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	if got := sh.LSPManager().ActiveCount(); got != 0 {
 		t.Fatalf("startup LSP ActiveCount = %d, want 0", got)
 	}
-	if sh.HasPersistentPTYManager() {
-		t.Fatal("persistent PTYManager must stay lazy (nil) in base mode")
-	}
 	if sh.PathMapper() == nil || sh.GitService() == nil || sh.WSLSupervisor() == nil {
 		t.Fatal("workbench services must be wired")
 	}

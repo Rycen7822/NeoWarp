@@ -135,10 +135,6 @@ type ShellConfig struct {
 	BotsActions            botsui.BotActions
 }
 
-type shellUICtxBinding struct {
-	ctx *ui.Context
-}
-
 // Shell owns the reactive UI state, multi-tab terminal workspace, design-system
 // theme/icons/kit chrome, local config/keymap/i18n state, and crash reporter.
 type Shell struct {
@@ -151,7 +147,6 @@ type Shell struct {
 	settings      config.Settings
 	keymap        *config.Keymap
 	resolvedTheme *theme.ResolvedTheme
-	themeWarnings []string
 	tokens        kit.Tokens
 	uiTheme       *ui.Theme
 	termTheme     *terminal.Theme
@@ -173,7 +168,6 @@ type Shell struct {
 	uiZoomSig    *ui.Signal[float32]
 
 	findState                  *kit.FindBarState
-	findStatus                 *ui.Signal[terminal.SearchStatus]
 	paletteState               *kit.CommandPaletteState
 	focusTerm                  func()
 	newMenuOpen                *ui.Signal[bool]
@@ -207,7 +201,7 @@ type Shell struct {
 	botsRev                    *ui.Signal[uint64]
 	chatSeq                    atomic.Uint64
 	paneCovers                 map[string]*chatui.SessionState
-	uiCtx                      atomic.Pointer[shellUICtxBinding]
+	uiCtx                      kit.ContextBinder
 
 	win          *mygo.Window
 	lifeCtx      context.Context
@@ -224,7 +218,7 @@ func DefaultTerminalOptions(
 	onSearch func(terminal.SearchStatus),
 ) terminal.Options {
 	return terminal.Options{
-		Theme:           CampbellTerminalTheme(),
+		Theme:           theme.ToTerminalTheme(theme.Campbell().Palette()),
 		Scrollback:      DefaultTerminalScrollback,
 		ImageLimit:      DefaultTerminalImageLimit,
 		InputQueueLimit: termcontract.DefaultInputQueueBytes,
@@ -268,7 +262,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		km, _ = config.NewKeymap(nil)
 	}
 
-	resolvedTheme, warnings, _ := ResolveTheme(settings.Theme)
+	resolvedTheme, _, _ := ResolveTheme(settings.Theme)
 	tb := buildThemeBundle(resolvedTheme, settings)
 
 	mode := cfg.InitialMode
@@ -298,7 +292,6 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		settings:      settings,
 		keymap:        km,
 		resolvedTheme: resolvedTheme,
-		themeWarnings: warnings,
 		tokens:        tb.tokens,
 		uiTheme:       tb.uiTheme,
 		termTheme:     tb.termTheme,
@@ -320,7 +313,6 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		chromeRev:                  ui.NewSignal[uint64](0),
 		uiZoomSig:                  ui.NewSignal(settings.UIZoomFactor()),
 		findState:                  kit.NewFindBarState(),
-		findStatus:                 ui.NewSignal(terminal.SearchStatus{}),
 		paletteState:               kit.NewCommandPaletteState(),
 		newMenuOpen:                ui.NewSignal(false),
 		settingsOpen:               ui.NewSignal(false),
@@ -560,14 +552,12 @@ func (sh *Shell) postUI(fn func()) {
 	if fn == nil || sh.closed.Load() {
 		return
 	}
-	if b := sh.uiCtx.Load(); b != nil && b.ctx != nil {
-		b.ctx.Post(func() {
-			if sh.closed.Load() {
-				return
-			}
-			fn()
-		})
-	}
+	sh.uiCtx.Post(func() {
+		if sh.closed.Load() {
+			return
+		}
+		fn()
+	})
 }
 
 func (sh *Shell) copyToClipboard(text string) {
@@ -578,8 +568,8 @@ func (sh *Shell) copyToClipboard(text string) {
 		_ = sh.wb.onCopyText(text)
 		return
 	}
-	if b := sh.uiCtx.Load(); b != nil && b.ctx != nil {
-		b.ctx.Clipboard().SetText(text)
+	if ctx := sh.uiCtx.Live(); ctx != nil {
+		ctx.Clipboard().SetText(text)
 	}
 }
 
@@ -889,13 +879,6 @@ func (sh *Shell) Settings() config.Settings {
 	return sh.settings
 }
 
-// Keymap returns the active cross-platform Keymap.
-func (sh *Shell) Keymap() *config.Keymap {
-	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	return sh.keymap
-}
-
 // Translator returns the active en/zh-CN i18n Translator.
 func (sh *Shell) Translator() *i18n.Translator { return sh.tr }
 
@@ -904,13 +887,6 @@ func (sh *Shell) Tokens() kit.Tokens {
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
 	return sh.tokens
-}
-
-// ThemeWarnings returns any non-fatal warnings collected while importing a theme.
-func (sh *Shell) ThemeWarnings() []string {
-	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	return append([]string(nil), sh.themeWarnings...)
 }
 
 // CrashReporter returns the configured sanitized crash/minidump reporter.
@@ -961,11 +937,10 @@ func (sh *Shell) CommandPaletteOpen() bool { return sh.paletteState.IsOpen() }
 // SetTheme switches the active theme across UI chrome, kit tokens, workspace,
 // terminal canvases, and code/diff editors, persisting Settings when configured.
 func (sh *Shell) SetTheme(ref config.ThemeRef) error {
-	resolved, warnings, importErr := ResolveTheme(ref)
+	resolved, _, importErr := ResolveTheme(ref)
 	sh.mu.Lock()
 	sh.settings.Theme = ref
 	sh.resolvedTheme = resolved
-	sh.themeWarnings = warnings
 	tb := buildThemeBundle(resolved, sh.settings)
 	sh.tokens = tb.tokens
 	sh.uiTheme = tb.uiTheme
@@ -1514,11 +1489,7 @@ func Run(cfg ShellConfig) error {
 // View renders the P1a native desktop shell inside a MyGo ui.View tree.
 func (sh *Shell) View() {
 	c := ui.Current()
-	binding := &shellUICtxBinding{ctx: c}
-	sh.uiCtx.Store(binding)
-	ui.OnCleanup(func() {
-		sh.uiCtx.CompareAndSwap(binding, nil)
-	})
+	ui.OnCleanup(sh.uiCtx.Bind(c))
 	ui.Effect(func() {
 		c.SetZoom(sh.uiZoomSig.Get())
 	})

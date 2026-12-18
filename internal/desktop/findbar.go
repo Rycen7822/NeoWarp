@@ -22,7 +22,6 @@ func (sh *Shell) CloseFind() {
 		term.EndSearch()
 	}
 	sh.findState.SetOpen(false)
-	sh.findStatus.Set(terminal.SearchStatus{})
 	sh.findState.SetMatch(kit.FindMatchState{})
 	sh.focusActiveTerminal()
 }
@@ -72,13 +71,7 @@ func (sh *Shell) FindOpen() bool {
 	return sh.findState.IsOpen()
 }
 
-// FindStatus returns the latest terminal SearchStatus observed by the FindBar.
-func (sh *Shell) FindStatus() terminal.SearchStatus {
-	return sh.findStatus.Peek()
-}
-
 func (sh *Shell) syncSearchStatus(st terminal.SearchStatus) {
-	sh.findStatus.Set(st)
 	sh.findState.SetMatch(kit.FindMatchState{
 		Current:   st.Selected,
 		Total:     st.Total,

@@ -61,7 +61,6 @@ func Panel(props PanelProps) ui.Element {
 
 	gapS := float32(r.ControlRadius)
 	gapM := float32(r.PanelRadius)
-	btnSize := float32(r.IconButtonSize)
 	glyphSize := float32(r.IconGlyphSize)
 
 	root := ui.Column().Role(ui.RoleRegion).Label(title).Style(
@@ -86,17 +85,31 @@ func Panel(props PanelProps) ui.Element {
 					renderRowIcon(folderSVG, glyphSize, CategoryColor(p, CategoryFolder))
 				},
 				Actions: func() {
-					renderHeaderActionButton(t, btnSize, glyphSize, "Copy path", icons.Copy, func() {
-						formatted, err := model.CopySelectedPath()
-						if err == nil && props.OnCopyPath != nil {
-							props.OnCopyPath(formatted)
-						}
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:    t,
+						Label:     "Copy path",
+						HoverBg:   p.ButtonHover,
+						PressedBg: p.ButtonActive,
+						OnClick: func() {
+							formatted, err := model.CopySelectedPath()
+							if err == nil && props.OnCopyPath != nil {
+								props.OnCopyPath(formatted)
+							}
+						},
+						Content: func() { icons.Render(icons.Copy, glyphSize) },
 					})
-					renderHeaderActionButton(t, btnSize, glyphSize, "Refresh files", icons.Refresh, func() {
-						_ = model.Refresh(context.Background())
-						if props.OnRefresh != nil {
-							props.OnRefresh()
-						}
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:    t,
+						Label:     "Refresh files",
+						HoverBg:   p.ButtonHover,
+						PressedBg: p.ButtonActive,
+						OnClick: func() {
+							_ = model.Refresh(context.Background())
+							if props.OnRefresh != nil {
+								props.OnRefresh()
+							}
+						},
+						Content: func() { icons.Render(icons.Refresh, glyphSize) },
 					})
 				},
 			})
@@ -279,33 +292,4 @@ func renderRowIcon(svg *ui.SVG, size float32, color theme.RGBA) {
 		s.NoShrink(true),
 		s.TextColor(kit.Color(color)),
 	)
-}
-
-func renderHeaderActionButton(
-	t kit.Tokens,
-	btnSize, glyphSize float32,
-	label, iconName string,
-	onClick func(),
-) {
-	p := t.Palette
-	r := t.Ruler
-	svg, _ := icons.Lookup(iconName)
-
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Width(btnSize),
-		s.Height(btnSize),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(float32(r.ControlRadius)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.ButtonHover))),
-		s.Pressed(s.Background(kit.Color(p.ButtonActive))),
-		s.NoShrink(true),
-	).Children(func() {
-		ui.Icon(svg).Style(
-			s.Width(glyphSize),
-			s.Height(glyphSize),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
-	})
 }

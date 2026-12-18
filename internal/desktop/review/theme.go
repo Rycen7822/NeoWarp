@@ -20,15 +20,9 @@ type DiffPaletteColors struct {
 	RemovedInline s.Color
 }
 
-// ResolveDiffPalette returns the active Codex CLI diff palette from tokens,
-// selecting dark or light by background luminance if Diff was left zero-valued.
-func ResolveDiffPalette(tokens kit.Tokens) theme.DiffPalette {
-	return kit.ResolveDiffPalette(tokens)
-}
-
 // DiffColors converts the active theme.DerivedPalette.Diff into MyGo colors.
 func DiffColors(tokens kit.Tokens) DiffPaletteColors {
-	dp := ResolveDiffPalette(tokens)
+	dp := kit.ResolveDiffPalette(tokens)
 	return DiffPaletteColors{
 		AddedLine:     kit.Color(dp.AddedLine),
 		AddedInline:   kit.Color(dp.AddedInline),

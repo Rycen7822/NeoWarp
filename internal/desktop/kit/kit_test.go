@@ -1065,3 +1065,107 @@ func TestBadgeAndTabularTextRendering(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+func TestContextBinderCASAndZeroValueGuard(t *testing.T) {
+	var b ContextBinder
+	if b.Mounted() || b.Live() != nil || b.Post(func() {}) {
+		t.Fatal("fresh ContextBinder must be unmounted and refuse Post")
+	}
+
+	var zeroCtx ui.Context
+	u1 := b.Bind(&zeroCtx)
+	if !b.Mounted() {
+		t.Fatal("expected Mounted after Bind(&zeroCtx)")
+	}
+	if b.Live() != nil || b.Post(func() { t.Fatal("must not post to zero ui.Context") }) {
+		t.Fatal("zero ui.Context must not be treated as Live")
+	}
+
+	u2 := b.Bind(&zeroCtx)
+	u1()
+	if !b.Mounted() {
+		t.Fatal("stale unbind from prior mount must not clear newer mount binding")
+	}
+	u2()
+	if b.Mounted() {
+		t.Fatal("active unbind must clear ContextBinder")
+	}
+
+	var mb MultiContextBinder
+	var ctxA, ctxB ui.Context
+	mu1 := mb.Bind(&ctxA)
+	mu2 := mb.Bind(&ctxB)
+	if !mb.Mounted() || mb.Live() != nil || mb.Post(func() {}) {
+		t.Fatal("MultiContextBinder with zero contexts must report Mounted without Live/Post")
+	}
+	mu1()
+	if !mb.Mounted() {
+		t.Fatal("removing first mount must keep MultiContextBinder mounted while second exists")
+	}
+	mb.Clear()
+	if mb.Mounted() {
+		t.Fatal("Clear must drop all MultiContextBinder slots")
+	}
+	mu2()
+
+	posted := ui.NewSignal(false)
+	var liveBinder ContextBinder
+	var liveMulti MultiContextBinder
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		ui.OnCleanup(liveBinder.Bind(c))
+		ui.OnCleanup(liveMulti.Bind(c))
+		ui.Text(func() string {
+			if posted.Get() {
+				return "posted"
+			}
+			return "idle"
+		})
+	}, 200, 80)
+	tt.Frame()
+	if liveBinder.Live() == nil || liveMulti.Live() == nil {
+		t.Fatal("expected Live() non-nil inside mounted Tester")
+	}
+	if !liveBinder.Post(func() { posted.Set(true) }) {
+		t.Fatal("expected live ContextBinder.Post to return true")
+	}
+	tt.Frame()
+	if !tt.HasText("posted") {
+		t.Fatal("expected posted UI callback to update signal")
+	}
+	tt.Close()
+	if liveBinder.Mounted() || liveMulti.Mounted() {
+		t.Fatal("expected both binders unmounted after Tester.Close")
+	}
+}
+
+func TestIconButtonMetricsAndClick(t *testing.T) {
+	toks := sampleCampbellTokens()
+	clicks := 0
+	tt := ui.NewTester(func() {
+		IconButton(IconButtonProps{
+			Tokens:  toks,
+			Label:   "Refresh view",
+			Tooltip: "Refresh",
+			Active:  true,
+			OnClick: func() { clicks++ },
+			Content: func() { ui.Text("R") },
+		})
+	}, 200, 100)
+	tt.Frame()
+
+	rect, ok := tt.Find("Refresh view")
+	if !ok {
+		t.Fatal("IconButton not found")
+	}
+	if rect.W != 30 || rect.H != 30 {
+		t.Fatalf("IconButton size = %vx%v, want 30x30", rect.W, rect.H)
+	}
+	if err := tt.Click("Refresh view"); err != nil {
+		t.Fatalf("click IconButton: %v", err)
+	}
+	if clicks != 1 {
+		t.Fatalf("clicks = %d, want 1", clicks)
+	}
+	assertReactiveClean(t, tt)
+}

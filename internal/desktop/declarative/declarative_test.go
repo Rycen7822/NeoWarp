@@ -908,7 +908,7 @@ func TestUnknownFieldToleranceAndTablePaginationClamping(t *testing.T) {
 func TestDiffCodexPaletteDarkAndLight(t *testing.T) {
 	dark := testDarkTokens()
 	wantDark := theme.DarkDiffPalette()
-	gotDark := ResolveDiffPalette(dark)
+	gotDark := kit.ResolveDiffPalette(dark)
 	if gotDark != wantDark {
 		t.Fatalf("dark ResolveDiffPalette = %+v, want %+v", gotDark, wantDark)
 	}
@@ -919,7 +919,7 @@ func TestDiffCodexPaletteDarkAndLight(t *testing.T) {
 
 	light := testLightTokens()
 	wantLight := theme.LightDiffPalette()
-	gotLight := ResolveDiffPalette(light)
+	gotLight := kit.ResolveDiffPalette(light)
 	if gotLight != wantLight {
 		t.Fatalf("light ResolveDiffPalette = %+v, want %+v", gotLight, wantLight)
 	}

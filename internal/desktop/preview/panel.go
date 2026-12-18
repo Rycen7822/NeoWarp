@@ -761,7 +761,6 @@ func Panel(props PanelProps) ui.Element {
 
 	gapS := float32(r.ControlRadius)
 	gapM := float32(r.PanelRadius)
-	btnSize := float32(r.IconButtonSize)
 	glyphSize := float32(r.IconGlyphSize)
 
 	root := ui.Column().Role(ui.RoleRegion).Label(title).Style(
@@ -787,10 +786,10 @@ func Panel(props PanelProps) ui.Element {
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.MinWidth(76), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
-					renderIconAction(t, btnSize, glyphSize-2, "Zoom out", icons.Minus, false, func() {
+					renderIconAction(t, glyphSize-2, "Zoom out", icons.Minus, false, func() {
 						st.ZoomOut()
 					})
-					renderIconAction(t, btnSize, glyphSize-2, "Zoom in", icons.Plus, false, func() {
+					renderIconAction(t, glyphSize-2, "Zoom in", icons.Plus, false, func() {
 						st.ZoomIn()
 					})
 				})
@@ -826,7 +825,7 @@ func Panel(props PanelProps) ui.Element {
 					ui.Dynamic(func() {
 						wrapped := st.wrapSig.Get()
 						ui.Untrack(func() struct{} {
-							renderIconAction(t, btnSize, glyphSize-1, "Toggle word wrap", icons.WordWrap, wrapped, func() {
+							renderIconAction(t, glyphSize-1, "Toggle word wrap", icons.WordWrap, wrapped, func() {
 								st.ToggleWordWrap()
 							})
 							return struct{}{}
@@ -842,7 +841,7 @@ func Panel(props PanelProps) ui.Element {
 						Tabular:  true,
 						Label:    "Image metadata",
 					})
-					renderIconAction(t, btnSize, glyphSize-1, "Open externally", icons.ExternalLink, false, func() {
+					renderIconAction(t, glyphSize-1, "Open externally", icons.ExternalLink, false, func() {
 						st.mu.Lock()
 						link := st.currentLink
 						st.mu.Unlock()
@@ -852,10 +851,10 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
-				renderIconAction(t, btnSize, glyphSize-1, "Copy path", icons.Copy, false, func() {
+				renderIconAction(t, glyphSize-1, "Copy path", icons.Copy, false, func() {
 					_, _ = st.CopyPath()
 				})
-				renderIconAction(t, btnSize, glyphSize-2, "Close preview", icons.Close, false, func() {
+				renderIconAction(t, glyphSize-2, "Close preview", icons.Close, false, func() {
 					st.ClosePreview()
 				})
 			})
@@ -1011,40 +1010,13 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 	})
 }
 
-func renderIconAction(
-	t kit.Tokens,
-	btnSize, glyphSize float32,
-	label, iconName string,
-	active bool,
-	onClick func(),
-) {
-	p := t.Palette
-	r := t.Ruler
-	svg, _ := icons.Lookup(iconName)
-	bg := s.Transparent
-	fg := p.TextSub
-	if active {
-		bg = kit.Color(p.Surface2)
-		fg = p.TextMain
-	}
-
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Width(btnSize),
-		s.Height(btnSize),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(bg),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
-		s.Pressed(s.Background(kit.Color(p.Surface3))),
-		s.NoShrink(true),
-	).Children(func() {
-		ui.Icon(svg).Style(
-			s.Width(glyphSize),
-			s.Height(glyphSize),
-			s.TextColor(kit.Color(fg)),
-		)
+func renderIconAction(t kit.Tokens, glyphSize float32, label, iconName string, active bool, onClick func()) {
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:  t,
+		Label:   label,
+		Active:  active,
+		OnClick: onClick,
+		Content: func() { icons.Render(iconName, glyphSize) },
 	})
 }
 

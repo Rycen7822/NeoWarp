@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/files"
@@ -17,8 +16,6 @@ import (
 	deskws "github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
-	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
-	ptyrunner "github.com/Rycen7822/NeoWarp/internal/runner/pty"
 	wslrunner "github.com/Rycen7822/NeoWarp/internal/runner/wsl"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
@@ -58,8 +55,7 @@ type workbench struct {
 	sessStore  *wssessions.Store
 	wslSup     *wslrunner.Supervisor
 
-	ptyMgr *ptyrunner.Manager
-	ade    *ADEHost
+	ade *ADEHost
 
 	leftSidebar *kit.SidebarState
 	leftPane    *ui.Signal[LeftPane]
@@ -264,9 +260,6 @@ func (sh *Shell) closeWorkbench() {
 	if sh.wb.wslSup != nil {
 		_ = sh.wb.wslSup.Close()
 	}
-	if sh.wb.ptyMgr != nil {
-		_ = sh.wb.ptyMgr.Close()
-	}
 	if sh.wb.ade != nil {
 		_ = sh.wb.ade.Close(context.Background())
 	}
@@ -283,33 +276,6 @@ func (sh *Shell) LSPManager() *wslsp.Manager { return sh.wb.lspMgr }
 
 // WSLSupervisor returns the lazy per-distro WSL runner supervisor.
 func (sh *Shell) WSLSupervisor() *wslrunner.Supervisor { return sh.wb.wslSup }
-
-// PersistentPTYManager lazily initializes and returns the persistent PTY runner
-// manager on first demand (nil until called, keeping base mode zero-daemon).
-func (sh *Shell) PersistentPTYManager() (*ptyrunner.Manager, error) {
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	if sh.wb.ptyMgr != nil {
-		return sh.wb.ptyMgr, nil
-	}
-	opts := ptyrunner.ManagerOptions{}
-	if dir := strings.TrimSpace(sh.cfg.DataDir); dir != "" {
-		j, err := journal.Open(filepath.Join(dir, "runner-journal.jsonl"))
-		if err != nil {
-			return nil, fmt.Errorf("desktop: open runner journal: %w", err)
-		}
-		opts.Journal = j
-	}
-	sh.wb.ptyMgr = ptyrunner.NewManager(opts)
-	return sh.wb.ptyMgr, nil
-}
-
-// HasPersistentPTYManager reports whether the persistent PTY manager was initialized.
-func (sh *Shell) HasPersistentPTYManager() bool {
-	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	return sh.wb != nil && sh.wb.ptyMgr != nil
-}
 
 // LeftSidebarState returns the shared left ResizableSidebar state (Files + Projects).
 func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar }
@@ -378,12 +344,6 @@ func (sh *Shell) ToggleGitReview() {
 		sh.refreshGitAsync(root, "")
 	}
 }
-
-// FilesModel returns the virtualized Files tree model.
-func (sh *Shell) FilesModel() *files.TreeModel { return sh.wb.filesModel }
-
-// ProjectsState returns the virtualized Projects sidebar state.
-func (sh *Shell) ProjectsState() *projects.State { return sh.wb.projectsState }
 
 // ToolbeltState returns the bottom on-demand CLI Agent Toolbelt & Rich Input state.
 func (sh *Shell) ToolbeltState() *toolbelt.State { return sh.wb.toolbeltState }

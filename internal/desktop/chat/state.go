@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -701,10 +702,6 @@ func (a *CallbackActions) SearchHistory(query, anchorID string) []FindMatch {
 	return nil
 }
 
-type uiCtxBinding struct {
-	ctx *ui.Context
-}
-
 // SessionState owns all reactive signals for a single native chat session.
 type SessionState struct {
 	SessionID string
@@ -769,7 +766,7 @@ type SessionState struct {
 	unmountedMu  sync.Mutex
 	rowSeq       atomic.Int64
 	attachSeq    atomic.Uint64
-	uiCtx        atomic.Pointer[uiCtxBinding]
+	uiCtx        kit.ContextBinder
 	listRef      atomic.Pointer[ui.ListElement[*MessageRow, string]]
 	listMountSeq atomic.Uint64
 	mountSeq     atomic.Uint64
@@ -837,14 +834,14 @@ func NewSessionState(sessionID, title string) *SessionState {
 // BindContext installs an independent mount-binding pointer for c and returns
 // a cleanup callback that clears only this binding via CompareAndSwap.
 func (s *SessionState) BindContext(c *ui.Context) func() {
-	binding := &uiCtxBinding{ctx: c}
+	if s == nil {
+		return func() {}
+	}
 	s.unmountedMu.Lock()
-	s.uiCtx.Store(binding)
+	unbind := s.uiCtx.Bind(c)
 	s.unmountedMu.Unlock()
 	s.mountSeq.Add(1)
-	return func() {
-		s.uiCtx.CompareAndSwap(binding, nil)
-	}
+	return unbind
 }
 
 func (s *SessionState) runSerialized(fn func()) {
@@ -859,15 +856,10 @@ func (s *SessionState) runSerialized(fn func()) {
 
 // Post dispatches fn onto the currently mounted MyGo UI context if present.
 func (s *SessionState) Post(fn func()) bool {
-	if s == nil || fn == nil {
+	if s == nil {
 		return false
 	}
-	binding := s.uiCtx.Load()
-	if binding == nil || binding.ctx == nil {
-		return false
-	}
-	binding.ctx.Post(fn)
-	return true
+	return s.uiCtx.Post(fn)
 }
 
 // HasMountedContext reports whether a live mount binding is attached.
@@ -875,8 +867,7 @@ func (s *SessionState) HasMountedContext() bool {
 	if s == nil {
 		return false
 	}
-	b := s.uiCtx.Load()
-	return b != nil && b.ctx != nil
+	return s.uiCtx.Mounted()
 }
 
 // NextAttachmentID allocates a monotonic per-session attachment identifier.

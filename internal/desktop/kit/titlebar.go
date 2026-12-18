@@ -281,16 +281,21 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 				)
 				newTabEl.Children(func() {
 					if props.OnNewTab != nil {
-						renderTitleIconButton(t, newTabLabel, props.OnNewTab, func() {
-							if props.RenderNewTab != nil {
-								props.RenderNewTab()
-								return
-							}
-							ui.Text("+").Style(
-								ApplyUIFont(t.UIFont),
-								s.TextColor(Color(p.TextMain)),
-								s.NoWrap(true),
-							)
+						IconButton(IconButtonProps{
+							Tokens:  t,
+							Label:   newTabLabel,
+							OnClick: props.OnNewTab,
+							Content: func() {
+								if props.RenderNewTab != nil {
+									props.RenderNewTab()
+									return
+								}
+								ui.Text("+").Style(
+									ApplyUIFont(t.UIFont),
+									s.TextColor(Color(p.TextMain)),
+									s.NoWrap(true),
+								)
+							},
 						})
 					}
 					if props.AfterNewTab != nil {
@@ -476,30 +481,6 @@ func renderTab(
 			})
 		})
 	})
-}
-
-func renderTitleIconButton(t Tokens, label string, onClick func(), content func()) ui.Element {
-	r := t.Ruler
-	p := t.Palette
-	btn := ui.Row().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Size(float32(r.IconButtonSize)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(s.Transparent),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(Color(p.Surface2))),
-			s.Pressed(s.Background(Color(p.Surface3))),
-			s.NoShrink(true),
-		)
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	btn.Children(content)
-	return btn
 }
 
 func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {

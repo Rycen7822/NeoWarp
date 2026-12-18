@@ -179,12 +179,15 @@ func Panel(props Props) {
 				}, func() {
 					icons.Render(icons.History, iconSz-1)
 				})
-				renderHeaderActionButton(t, newLabel, func() {
-					if props.OnNewSession != nil {
-						props.OnNewSession()
-					}
-				}, func() {
-					icons.Render(icons.Plus, iconSz-1)
+				kit.IconButton(kit.IconButtonProps{
+					Tokens: t,
+					Label:  newLabel,
+					OnClick: func() {
+						if props.OnNewSession != nil {
+							props.OnNewSession()
+						}
+					},
+					Content: func() { icons.Render(icons.Plus, iconSz-1) },
 				})
 			})
 		})
@@ -456,26 +459,6 @@ func renderSessionRow(
 	})
 }
 
-func iconButtonStyle(t kit.Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) s.Attr {
-	r := t.Ruler
-	p := t.Palette
-	hover := make([]s.Attr, 0, len(hoverAttrs)+1)
-	hover = append(hover, s.Background(kit.Color(p.Surface2)))
-	hover = append(hover, hoverAttrs...)
-	return s.Of(
-		s.Width(float32(r.IconButtonSize)),
-		s.Height(float32(r.IconButtonSize)),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(bg),
-		s.TextColor(kit.Color(fg)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(hover...),
-		s.NoShrink(true),
-	)
-}
-
 func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, onClick func()) {
 	p := t.Palette
 	fg := p.TextHint
@@ -487,7 +470,7 @@ func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, on
 		Role(ui.RoleButton).
 		Label(label).
 		Checked(pinned).
-		Style(iconButtonStyle(t, s.Transparent, fg, s.TextColor(kit.Color(p.TextMain)))).
+		Style(kit.IconButtonStyle(t, s.Transparent, fg, s.TextColor(kit.Color(p.TextMain)))).
 		OnClick(onClick).
 		Children(func() {
 			renderLocalIcon("pin", iconSz)
@@ -514,18 +497,8 @@ func renderHeaderToggleButton(
 				bg = kit.Color(p.Surface2)
 				fg = p.TextMain
 			}
-			return iconButtonStyle(t, bg, fg)
+			return kit.IconButtonStyle(t, bg, fg)
 		})).
-		OnClick(onClick).
-		Children(renderIcon)
-}
-
-func renderHeaderActionButton(t kit.Tokens, label string, onClick func(), renderIcon func()) {
-	ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(iconButtonStyle(t, s.Transparent, t.Palette.TextSub)).
 		OnClick(onClick).
 		Children(renderIcon)
 }

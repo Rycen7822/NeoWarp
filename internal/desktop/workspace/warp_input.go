@@ -653,8 +653,8 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 			if sel := st.ed.SelectedText(); sel != "" {
 				if w.cfg.OnCopyPath != nil {
 					w.cfg.OnCopyPath(sel)
-				} else if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
-					b.ctx.Clipboard().SetText(sel)
+				} else if ctx := w.uiCtx.Live(); ctx != nil {
+					ctx.Clipboard().SetText(sel)
 				}
 			}
 			return true
@@ -695,8 +695,8 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 
 	case ui.KeyV:
 		if ev.Mods == (ui.Ctrl | ui.Shift) {
-			if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
-				if txt := normalizePastedCommand(b.ctx.Clipboard().Text()); txt != "" {
+			if ctx := w.uiCtx.Live(); ctx != nil {
+				if txt := normalizePastedCommand(ctx.Clipboard().Text()); txt != "" {
 					st.ed.Insert(txt)
 					st.syncLineCount()
 				}

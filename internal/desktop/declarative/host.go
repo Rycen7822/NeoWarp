@@ -117,7 +117,12 @@ func renderHostHeader(ctrl *ViewController, props HostViewProps) {
 					})
 				}
 				if props.OnClose != nil {
-					renderCompactIconButton(t, "Close view", icons.Close, props.OnClose)
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:  t,
+						Label:   "Close view",
+						OnClick: props.OnClose,
+						Content: func() { icons.Render(icons.Close, float32(t.Ruler.IconGlyphSize)) },
+					})
 				}
 			},
 		})
@@ -282,32 +287,6 @@ func statusDisplayLabel(status viewsv1.ViewStatus) string {
 	default:
 		return "Ready"
 	}
-}
-
-func renderCompactIconButton(t kit.Tokens, label, iconName string, onClick func()) {
-	r := t.Ruler
-	p := t.Palette
-	size := float32(r.IconButtonSize)
-	btn := ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Width(size),
-			s.Height(size),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-			s.Pressed(s.Background(kit.Color(p.Surface3))),
-			s.NoShrink(true),
-		).
-		OnClick(onClick)
-	btn.Children(func() {
-		icons.Render(iconName, float32(r.IconGlyphSize))
-	})
 }
 
 type buttonVariant uint8

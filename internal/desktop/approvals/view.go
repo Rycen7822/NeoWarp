@@ -167,7 +167,7 @@ func Panel(props Props) ui.Element {
 				Children(func() {
 					ui.Text(state.LastNotice.Get).Style(
 						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(compactFont(t)),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextSub)),
 						s.SingleLine(true),
 					)
@@ -309,7 +309,7 @@ func renderPendingQueue(
 							if it.StepID != "" {
 								ui.Text(it.StepID).Style(
 									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(compactFont(t)),
+									s.FontSize(kit.CompactFontSize(t.UIFont)),
 									s.TextColor(kit.Color(p.TextSub)),
 									s.SingleLine(true),
 								)
@@ -374,7 +374,7 @@ func renderSelectedDetail(
 				kit.TabularText(
 					FormatCostSummary(item.CumulativeCostUSD, item.EstimatedCostUSD),
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(compactFont(t)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
@@ -395,13 +395,13 @@ func renderSelectedDetail(
 				}
 				ui.Text(meta).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(compactFont(t)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 				if item.Level == policy.LevelL3 {
 					ui.Text("L3 actions require explicit single-use human approval.").Style(
 						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(compactFont(t)),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.StatusError)),
 					)
 				}
@@ -460,14 +460,14 @@ func renderInvalidationWarnings(t kit.Tokens, reasons []policy.InvalidationReaso
 		Children(func() {
 			ui.Text("Prior Approval Grant Invalidated").Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.StatusWarning)),
 			)
 			for _, reason := range reasons {
 				ui.Text(FormatInvalidationWarning(reason)).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(compactFont(t)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextMain)),
 				)
 			}
@@ -487,7 +487,7 @@ func renderCommandPreview(t kit.Tokens, cmdText string) {
 		Children(func() {
 			ui.Text("Command Preview").Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Medium),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -521,7 +521,7 @@ func renderDiffPreview(t kit.Tokens, diffText string) {
 		Children(func() {
 			ui.Text("Diff Preview").Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Medium),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -585,7 +585,7 @@ func renderActiveGrantsSection(
 		Children(func() {
 			ui.Text("Active Approval Grants").Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -617,7 +617,7 @@ func renderActiveGrantsSection(
 							})
 							ui.Text(g.GrantID+" · "+g.ApprovedBy).Style(
 								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(compactFont(t)),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
 								s.TextColor(kit.Color(p.TextMain)),
 								s.SingleLine(true),
 							)
@@ -631,7 +631,7 @@ func renderActiveGrantsSection(
 							kit.TabularText(
 								fmt.Sprintf("uses:%d", g.UsedCount),
 								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(compactFont(t)),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
 								s.TextColor(kit.Color(p.TextHint)),
 							)
 						})
@@ -698,13 +698,9 @@ func renderButtonWithAria(
 		Children(func() {
 			ui.Text(text).Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(compactFont(t)),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Medium),
 				s.NoWrap(true),
 			)
 		})
-}
-
-func compactFont(t kit.Tokens) float32 {
-	return kit.CompactFontSize(t.UIFont)
 }

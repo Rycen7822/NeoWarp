@@ -318,34 +318,15 @@ func renderToolbarIconButton(
 	onClick func(),
 ) {
 	r := t.Ruler
-	p := t.Palette
-	size := float32(r.IconButtonSize) + float32(r.ControlRadius)
-	glyph := float32(r.IconGlyphSize)
-	bg := s.Transparent
-	if active {
-		bg = kit.Color(p.Surface2)
-	}
-	btn := ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Tooltip(label).
-		Style(
-			s.Width(size),
-			s.Height(size),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-			s.Pressed(s.Background(kit.Color(p.Surface3))),
-			s.NoShrink(true),
-		).
-		OnClick(onClick)
-	btn.Children(func() {
-		icons.Render(iconName, glyph)
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:     t,
+		Label:      label,
+		Tooltip:    label,
+		Active:     active,
+		Size:       float32(r.IconButtonSize) + float32(r.ControlRadius),
+		Foreground: t.Palette.TextSub,
+		OnClick:    onClick,
+		Content:    func() { icons.Render(iconName, float32(r.IconGlyphSize)) },
 	})
 }
 

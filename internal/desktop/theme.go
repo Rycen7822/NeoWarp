@@ -6,7 +6,6 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -36,12 +35,6 @@ func ResolveTheme(ref config.ThemeRef) (*theme.ResolvedTheme, []string, error) {
 // strictly from internal/desktop/theme derivation (zero hardcoded RGBs).
 func CampbellUITheme() *ui.Theme {
 	return theme.ToUITheme(theme.Campbell().Palette())
-}
-
-// CampbellTerminalTheme builds the Windows Terminal Campbell 16-color terminal
-// theme synchronized with CampbellUITheme.
-func CampbellTerminalTheme() *terminal.Theme {
-	return theme.ToTerminalTheme(theme.Campbell().Palette())
 }
 
 // CampbellEditorTheme derives a Campbell-aligned ui/editor and DiffView theme

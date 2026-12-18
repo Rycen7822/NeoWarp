@@ -145,17 +145,11 @@ type ScatterPointLayout struct {
 
 // BaselineLineLayout positions a BaselineMarker across the plot area.
 type BaselineLineLayout struct {
-	ID        string
-	Label     string
-	Axis      researchv1.MarkerAxis
-	Value     float64
-	Unit      string
-	RunID     string
-	IsPrimary bool
-	Start     PointF
-	End       PointF
-	Color     theme.RGBA
-	Dashed    bool
+	researchv1.BaselineMarker
+	Start  PointF
+	End    PointF
+	Color  theme.RGBA
+	Dashed bool
 }
 
 // BaselineBandLayout positions a shaded BaselineBand inside the plot area.
@@ -207,15 +201,7 @@ type HoverHit struct {
 
 // ArtifactFallbackModel describes a static PNG/SVG fallback card.
 type ArtifactFallbackModel struct {
-	ArtifactID string
-	Format     researchv1.ArtifactImageFormat
-	Path       string
-	SHA256     string
-	WidthPx    int
-	HeightPx   int
-	ByteSize   int64
-	AltText    string
-	Reason     string
+	researchv1.ArtifactFallback
 }
 
 // ChartLayout is the deterministic geometry, palette, and hit-test model for a
@@ -300,18 +286,7 @@ func ComputeLayout(
 	}
 
 	if spec.ArtifactFallback != nil {
-		fb := spec.ArtifactFallback
-		layout.Fallback = &ArtifactFallbackModel{
-			ArtifactID: fb.ArtifactID,
-			Format:     fb.Format,
-			Path:       fb.Path,
-			SHA256:     fb.SHA256,
-			WidthPx:    fb.WidthPx,
-			HeightPx:   fb.HeightPx,
-			ByteSize:   fb.ByteSize,
-			AltText:    fb.AltText,
-			Reason:     fb.Reason,
-		}
+		layout.Fallback = &ArtifactFallbackModel{ArtifactFallback: *spec.ArtifactFallback}
 	}
 
 	if mode == researchv1.RenderModeArtifactFallback {
@@ -408,15 +383,9 @@ func ComputeLayout(
 			dashed = false
 		}
 		line := BaselineLineLayout{
-			ID:        m.ID,
-			Label:     m.Label,
-			Axis:      m.Axis,
-			Value:     m.Value,
-			Unit:      m.Unit,
-			RunID:     m.RunID,
-			IsPrimary: m.IsPrimary,
-			Color:     col,
-			Dashed:    dashed,
+			BaselineMarker: m,
+			Color:          col,
+			Dashed:         dashed,
 		}
 		if m.Axis == researchv1.MarkerAxisX {
 			px := mapX(layout.PlotRect, xMapper.at(m.Value))

@@ -6,7 +6,6 @@
 package workspace
 
 import (
-	mygoterm "github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -74,12 +73,6 @@ func BuildWorkspaceUITheme(pal theme.DerivedPalette) *ui.Theme {
 	t := theme.ToUITheme(pal)
 	t.Border = ToStyleColor(pal.SplitPaneBorder)
 	return t
-}
-
-// BuildTerminalTheme converts a theme.DerivedPalette into a synchronized MyGo
-// plugins/terminal Theme so terminal canvases match the desktop chrome.
-func BuildTerminalTheme(pal theme.DerivedPalette) *mygoterm.Theme {
-	return theme.ToTerminalTheme(pal)
 }
 
 // PromptIndicatorColor resolves the subtle 1px OSC 133 top-edge status color

@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -627,11 +626,6 @@ func (a *CallbackActions) OpenDigestEntry(entry DigestEntry) {
 	}
 }
 
-type uiCtxBinding struct {
-	id  uint64
-	ctx *ui.Context
-}
-
 type wizardDraftState struct {
 	mode           *ui.Signal[string]
 	name           *ui.Signal[string]
@@ -739,10 +733,8 @@ type Module struct {
 	State   *State
 	Actions BotActions
 
+	uiCtx       kit.MultiContextBinder
 	mu          sync.Mutex
-	mounted     atomic.Bool
-	nextBindID  uint64
-	bindings    []*uiCtxBinding
 	teardownFns []func()
 }
 
@@ -760,23 +752,7 @@ func (m *Module) BindContext(c *ui.Context) func() {
 	if m == nil {
 		return func() {}
 	}
-	m.mu.Lock()
-	m.nextBindID++
-	binding := &uiCtxBinding{id: m.nextBindID, ctx: c}
-	m.bindings = append(m.bindings, binding)
-	m.mounted.Store(true)
-	m.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			m.mu.Lock()
-			if idx := slices.Index(m.bindings, binding); idx >= 0 {
-				m.bindings = slices.Delete(m.bindings, idx, idx+1)
-			}
-			m.mounted.Store(len(m.bindings) > 0)
-			m.mu.Unlock()
-		})
-	}
+	return m.uiCtx.Bind(c)
 }
 
 // RegisterTeardown registers a resource cleanup callback invoked on Unmount/Suspend.
@@ -791,28 +767,15 @@ func (m *Module) RegisterTeardown(fn func()) {
 
 // Post dispatches fn onto a live mounted MyGo UI context when mounted.
 func (m *Module) Post(fn func()) bool {
-	if m == nil || fn == nil {
+	if m == nil {
 		return false
 	}
-	m.mu.Lock()
-	var ctx *ui.Context
-	for i := len(m.bindings) - 1; i >= 0; i-- {
-		if b := m.bindings[i]; b != nil && b.ctx != nil && *b.ctx != (ui.Context{}) {
-			ctx = b.ctx
-			break
-		}
-	}
-	m.mu.Unlock()
-	if ctx == nil {
-		return false
-	}
-	ctx.Post(fn)
-	return true
+	return m.uiCtx.Post(fn)
 }
 
 // IsMounted reports whether the Bots UI module currently holds a live UI binding.
 func (m *Module) IsMounted() bool {
-	return m != nil && m.mounted.Load()
+	return m != nil && m.uiCtx.Mounted()
 }
 
 // Unmount tears down all registered timers/subscriptions and clears the active
@@ -821,10 +784,8 @@ func (m *Module) Unmount() {
 	if m == nil {
 		return
 	}
+	m.uiCtx.Clear()
 	m.mu.Lock()
-	clear(m.bindings)
-	m.bindings = nil
-	m.mounted.Store(false)
 	fns := m.teardownFns
 	m.teardownFns = nil
 	m.mu.Unlock()

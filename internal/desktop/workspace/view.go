@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
@@ -22,11 +23,7 @@ const (
 // mounts the newly active tab's tree; focus/OSC 133 updates repaint overlays
 // without remounting live terminal views.
 func (w *Workspace) View() {
-	binding := &uiCtxBinding{ctx: ui.Current()}
-	w.uiCtx.Store(binding)
-	ui.OnCleanup(func() {
-		w.uiCtx.CompareAndSwap(binding, nil)
-	})
+	ui.OnCleanup(w.uiCtx.Bind(ui.Current()))
 	if w.overlayDirty.Load() {
 		w.bumpOverlayAsync()
 	}
@@ -276,8 +273,8 @@ func (w *Workspace) renderSplitPaneHeader(
 ) {
 	headerH := positiveOr(float32(ruler.PanelHeaderHeight), 34)
 	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
-	btnSz := positiveOr(float32(ruler.IconButtonSize), 24)
 	iconSz := positiveOr(float32(ruler.IconGlyphSize)-2, 14)
+	toks := kit.Tokens{Palette: pal, Ruler: ruler}
 
 	ui.Row().Role(ui.RoleBanner).Label("Pane header "+paneID).Style(
 		s.Position(s.Relative),
@@ -320,40 +317,22 @@ func (w *Workspace) renderSplitPaneHeader(
 			s.Gap(2),
 			s.NoShrink(true),
 		).Children(func() {
-			renderPaneHeaderIconButton(
-				"Pane menu "+paneID, icons.MoreVertical, btnSz, iconSz-1, pal, ruler,
-				func() {
+			kit.IconButton(kit.IconButtonProps{
+				Tokens: toks,
+				Label:  "Pane menu " + paneID,
+				OnClick: func() {
 					_ = w.FocusPane(paneID)
 					st.menuOpen.Set(!st.menuOpen.Peek())
 				},
-			)
-			renderPaneHeaderIconButton(
-				"Close pane "+paneID, icons.Close, btnSz, iconSz-2, pal, ruler,
-				func() {
-					_ = w.ClosePane(paneID)
-				},
-			)
+				Content: func() { icons.Render(icons.MoreVertical, iconSz-1) },
+			})
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:  toks,
+				Label:   "Close pane " + paneID,
+				OnClick: func() { _ = w.ClosePane(paneID) },
+				Content: func() { icons.Render(icons.Close, iconSz-2) },
+			})
 		})
-	})
-}
-
-func renderPaneHeaderIconButton(
-	label, iconName string,
-	btnSz, iconSz float32,
-	pal theme.DerivedPalette,
-	ruler theme.LayoutRuler,
-	onClick func(),
-) {
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Size(btnSz),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(float32(ruler.ControlRadius)),
-		s.TextColor(ToStyleColor(pal.TextSub)),
-		s.Hover(s.Background(ToStyleColor(pal.Surface2))),
-		s.Cursor(s.CursorPointer),
-	).Children(func() {
-		icons.Render(iconName, iconSz)
 	})
 }
 

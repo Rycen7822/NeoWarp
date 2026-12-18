@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
@@ -163,10 +164,6 @@ type Config struct {
 	Prefs *TerminalPrefs
 }
 
-type uiCtxBinding struct {
-	ctx *ui.Context
-}
-
 // Workspace binds session.TabManager to MyGo native UI rendering and manages
 // native plugins/terminal lifecycles (lazy creation, immediate DetachView on
 // hide, and deterministic Close + Job Object + budget release on close).
@@ -197,7 +194,7 @@ type Workspace struct {
 	overlayRev     *ui.Signal[uint64]
 	treeSeq        atomic.Uint64
 	overlaySeq     atomic.Uint64
-	uiCtx          atomic.Pointer[uiCtxBinding]
+	uiCtx          kit.ContextBinder
 	overlayPosted  atomic.Bool
 	overlayDirty   atomic.Bool
 	overlayLastRun atomic.Int64
@@ -234,7 +231,7 @@ func New(cfg Config) *Workspace {
 		cfg:           cfg,
 		palette:       pal,
 		ruler:         ruler,
-		termTheme:     BuildTerminalTheme(pal),
+		termTheme:     theme.ToTerminalTheme(pal),
 		termFont:      cfg.TerminalFont,
 		uiFont:        cfg.UIFont,
 		locale:        cfg.Locale,
@@ -757,7 +754,7 @@ func (w *Workspace) ActiveTerminal() *mygoterm.Terminal {
 // SetTheme updates the workspace palette, layout ruler, and all live terminal themes.
 func (w *Workspace) SetTheme(th theme.Theme) {
 	pal, ruler := ResolvePaletteAndRuler(th)
-	tt := BuildTerminalTheme(pal)
+	tt := theme.ToTerminalTheme(pal)
 	w.mu.Lock()
 	w.palette = pal
 	w.ruler = ruler
@@ -1016,8 +1013,8 @@ func (w *Workspace) bumpOverlayAsync() {
 		return
 	}
 	w.overlayDirty.Store(true)
-	b := w.uiCtx.Load()
-	if b == nil || b.ctx == nil {
+	ctx := w.uiCtx.Live()
+	if ctx == nil {
 		return
 	}
 	if !w.overlayPosted.CompareAndSwap(false, true) {
@@ -1028,11 +1025,11 @@ func (w *Workspace) bumpOverlayAsync() {
 	elapsed := time.Duration(now - last)
 	if last == 0 || elapsed >= overlayCoalesceInterval {
 		w.overlayBurst.Store(0)
-		b.ctx.Post(w.flushOverlayUI)
+		ctx.Post(w.flushOverlayUI)
 		return
 	}
 	if w.overlayBurst.Add(1) <= overlayImmediateBurst {
-		b.ctx.Post(w.flushOverlayUI)
+		ctx.Post(w.flushOverlayUI)
 		return
 	}
 	w.scheduleOverlayFlush(overlayCoalesceInterval - elapsed)
@@ -1067,15 +1064,12 @@ func (w *Workspace) scheduleOverlayFlush(delay time.Duration) {
 			w.overlayPosted.Store(false)
 			return
 		}
-		if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
-			b.ctx.Post(w.flushOverlayUI)
+		if w.uiCtx.Post(w.flushOverlayUI) {
 			return
 		}
 		w.overlayPosted.Store(false)
-		if !w.closed.Load() && w.overlayDirty.Load() {
-			if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
-				w.bumpOverlayAsync()
-			}
+		if !w.closed.Load() && w.overlayDirty.Load() && w.uiCtx.Live() != nil {
+			w.bumpOverlayAsync()
 		}
 	})
 	w.overlayTimerMu.Unlock()
@@ -1103,13 +1097,12 @@ func (w *Workspace) postUI(fn func()) {
 	if fn == nil || w.closed.Load() {
 		return
 	}
-	if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
-		b.ctx.Post(func() {
-			if w.closed.Load() {
-				return
-			}
-			fn()
-		})
+	if w.uiCtx.Post(func() {
+		if w.closed.Load() {
+			return
+		}
+		fn()
+	}) {
 		return
 	}
 	fn()
