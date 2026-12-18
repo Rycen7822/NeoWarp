@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -509,4 +510,134 @@ func TestBotsZeroWebViewAndNoHardcodedColorsAST(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestBotsMultiViewMountSuspendRaceAndSettingsPreserveEdits(t *testing.T) {
+	mod := NewModule(nil)
+	mod.State.SelectedBotID.Set("bot-1")
+	mod.State.Bots.Set([]BotSummary{
+		{ID: "bot-1", Name: "Reviewer"},
+		{ID: "bot-2", Name: "Maintainer"},
+	})
+	mod.State.SettingsOpen.Set(true)
+	mod.State.ActiveItemID.Set("item-9")
+
+	ttSide := ui.NewTester(func() {
+		SidebarView(SidebarProps{Tokens: testBotsTokens(), Module: mod})
+	}, 320, 640)
+	ttSide.Frame()
+
+	ttHome := ui.NewTester(func() {
+		HomePanelView(HomePanelProps{Tokens: testBotsTokens(), Module: mod})
+	}, 640, 720)
+	defer ttHome.Close()
+	ttHome.Frame()
+
+	ttSide.Close()
+	if !mod.IsMounted() {
+		t.Fatal("unmounting SidebarView must not drop HomePanelView mount binding")
+	}
+	posted := false
+	if !mod.Post(func() { posted = true }) {
+		t.Fatal("expected Mod.Post to succeed while HomePanelView remains mounted")
+	}
+	ttHome.Frame()
+	if !posted {
+		t.Fatal("expected posted callback executed on HomePanelView frame")
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		mod.Suspend()
+	}()
+	for range 5 {
+		ttHome.Frame()
+		time.Sleep(2 * time.Millisecond)
+	}
+	wg.Wait()
+	ttHome.Frame()
+	if mod.IsMounted() {
+		t.Fatal("expected unmounted after Suspend")
+	}
+	if mod.State.SettingsOpen.Peek() || mod.State.WizardOpen.Peek() || mod.State.ChiefOfStaffOpen.Peek() {
+		t.Fatal("expected overlays closed on UI thread after Suspend")
+	}
+	assertBotsReactiveClean(t, ttHome)
+
+	modSwitch := NewModule(nil)
+	modSwitch.State.Bots.Set([]BotSummary{
+		{ID: "bot-1", Name: "BotOne"},
+		{ID: "bot-2", Name: "BotTwo"},
+	})
+	modSwitch.State.SelectedBotID.Set("bot-1")
+	modSwitch.State.SettingsOpen.Set(true)
+	modSwitch.State.ActiveItemID.Set("item-1")
+	ttSwitch := ui.NewTester(func() {
+		SidebarView(SidebarProps{Tokens: testBotsTokens(), Module: modSwitch})
+	}, 320, 640)
+	defer ttSwitch.Close()
+	ttSwitch.Frame()
+	if err := ttSwitch.Click("Open bot BotTwo"); err != nil {
+		t.Fatalf("click BotTwo: %v", err)
+	}
+	ttSwitch.Frame()
+	if modSwitch.State.SettingsOpen.Peek() || modSwitch.State.ActiveItemID.Peek() != "" {
+		t.Fatalf("expected SettingsOpen=false and ActiveItemID='' after switching bots, got open=%v item=%q",
+			modSwitch.State.SettingsOpen.Peek(), modSwitch.State.ActiveItemID.Peek())
+	}
+	assertBotsReactiveClean(t, ttSwitch)
+
+	var savedSoul string
+	modEdit := NewModule(&CallbackActions{
+		OnSaveBotSettings: func(d BotSettingsData) { savedSoul = d.SoulText },
+	})
+	modEdit.State.SettingsOpen.Set(true)
+	modEdit.State.SettingsPage.Set("soul")
+	modEdit.State.Settings.Set(BotSettingsData{
+		BotID:    "bot-1",
+		Name:     "Reviewer",
+		SoulText: "Initial soul",
+	})
+	ttEdit := ui.NewTester(func() {
+		SettingsView(SettingsProps{Tokens: testBotsTokens(), Module: modEdit})
+	}, 600, 800)
+	defer ttEdit.Close()
+	ttEdit.Frame()
+
+	if err := ttEdit.Focus("Soul editor"); err != nil {
+		t.Fatalf("focus soul editor: %v", err)
+	}
+	ttEdit.Type("unsaved ")
+	ttEdit.Frame()
+
+	modEdit.State.Settings.Set(BotSettingsData{
+		BotID:             "bot-1",
+		Name:              "Reviewer",
+		SoulText:          "Initial soul",
+		MemoryTopicsCount: 7,
+	})
+	ttEdit.Frame()
+	if err := ttEdit.Click("Save soul text"); err != nil {
+		t.Fatalf("save soul after refresh: %v", err)
+	}
+	ttEdit.Frame()
+	if !strings.Contains(savedSoul, "unsaved ") || !strings.Contains(savedSoul, "Initial soul") {
+		t.Fatalf("expected unsaved soul edit preserved across Settings refresh, got %q", savedSoul)
+	}
+	modEdit.State.Settings.Set(BotSettingsData{
+		BotID:    "bot-2",
+		Name:     "Maintainer",
+		SoulText: "Bot 2 soul",
+	})
+	ttEdit.Frame()
+	if err := ttEdit.Click("Save soul text"); err != nil {
+		t.Fatalf("save soul for bot-2: %v", err)
+	}
+	ttEdit.Frame()
+	if savedSoul != "Bot 2 soul" {
+		t.Fatalf("expected soul editor to sync when switching to bot-2, got %q", savedSoul)
+	}
+	assertBotsReactiveClean(t, ttEdit)
 }

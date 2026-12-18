@@ -362,6 +362,13 @@ func SplitStatements(prepared string, eof bool) (completed []string, pending str
 	ternaryAwaitColon := 0
 	ternaryNeedOperand := false
 
+	completeTernaryOperand := func() {
+		ternaryNeedOperand = false
+		if ternaryOpen > ternaryAwaitColon {
+			ternaryOpen--
+		}
+	}
+
 	updateLineState := func(line string) {
 		for i := 0; i < len(line); i++ {
 			ch := line[i]
@@ -377,10 +384,7 @@ func SplitStatements(prepared string, eof bool) (completed []string, pending str
 				if ch == quote {
 					quote = 0
 					if len(bracketStack) == 0 && ternaryNeedOperand {
-						ternaryNeedOperand = false
-						if ternaryOpen > 0 && ternaryAwaitColon == 0 {
-							ternaryOpen--
-						}
+						completeTernaryOperand()
 					}
 				}
 				continue
@@ -396,10 +400,7 @@ func SplitStatements(prepared string, eof bool) (completed []string, pending str
 				if len(bracketStack) > 0 && matchingClose(bracketStack[len(bracketStack)-1]) == ch {
 					bracketStack = bracketStack[:len(bracketStack)-1]
 					if len(bracketStack) == 0 && ternaryNeedOperand {
-						ternaryNeedOperand = false
-						if ternaryOpen > 0 && ternaryAwaitColon == 0 {
-							ternaryOpen--
-						}
+						completeTernaryOperand()
 					}
 				}
 			case '?':
@@ -419,10 +420,7 @@ func SplitStatements(prepared string, eof bool) (completed []string, pending str
 						for i+1 < len(line) && (isIdentPart(line[i+1]) || line[i+1] == '.') {
 							i++
 						}
-						ternaryNeedOperand = false
-						if ternaryOpen > 0 && ternaryAwaitColon == 0 {
-							ternaryOpen--
-						}
+						completeTernaryOperand()
 					}
 				}
 			}
@@ -894,6 +892,12 @@ func (p *exprParser) parseExpr() (Expr, bool) {
 }
 
 func (p *exprParser) parseTernary() (Expr, bool) {
+	if p.tooDeep || p.depth >= maxParseDepth {
+		p.tooDeep = true
+		return nil, false
+	}
+	p.depth++
+	defer func() { p.depth-- }()
 	cond, ok := p.parseOr()
 	if !ok {
 		return nil, false
@@ -1028,6 +1032,12 @@ func (p *exprParser) parseMultiplicative() (Expr, bool) {
 func (p *exprParser) parseUnary() (Expr, bool) {
 	t := p.peek()
 	if t.kind == tokOp && (t.lit == "!" || t.lit == "-") {
+		if p.tooDeep || p.depth >= maxParseDepth {
+			p.tooDeep = true
+			return nil, false
+		}
+		p.depth++
+		defer func() { p.depth-- }()
 		p.next()
 		sub, ok := p.parseUnary()
 		if !ok {
@@ -1276,43 +1286,47 @@ func MergePatch(baseSource, patchSource string) (string, []string) {
 
 func collectExprRefs(expr Expr) []string {
 	var refs []string
-	var visit func(e Expr)
-	visit = func(e Expr) {
+	var visit func(e Expr, depth int)
+	visit = func(e Expr, depth int) {
+		if e == nil || depth >= maxParseDepth {
+			return
+		}
+		depth++
 		switch x := e.(type) {
 		case *RefExpr:
 			refs = append(refs, x.Name)
 		case *ArrayExpr:
 			for _, el := range x.Elements {
-				visit(el)
+				visit(el, depth)
 			}
 		case *ObjectExpr:
 			for _, ent := range x.Entries {
-				visit(ent.Value)
+				visit(ent.Value, depth)
 			}
 		case *CallExpr:
 			for _, a := range x.Args {
-				visit(a)
+				visit(a, depth)
 			}
 		case *UnaryExpr:
-			visit(x.Operand)
+			visit(x.Operand, depth)
 		case *BinaryExpr:
-			visit(x.Left)
-			visit(x.Right)
+			visit(x.Left, depth)
+			visit(x.Right, depth)
 		case *TernaryExpr:
-			visit(x.Cond)
-			visit(x.Then)
-			visit(x.Else)
+			visit(x.Cond, depth)
+			visit(x.Then, depth)
+			visit(x.Else, depth)
 		case *MemberExpr:
-			visit(x.Target)
+			visit(x.Target, depth)
 		case *IndexExpr:
-			visit(x.Target)
-			visit(x.Index)
+			visit(x.Target, depth)
+			visit(x.Index, depth)
 		case *BindAssignExpr:
 			refs = append(refs, x.Name)
-			visit(x.Value)
+			visit(x.Value, depth)
 		}
 	}
-	visit(expr)
+	visit(expr, 0)
 	return refs
 }
 
@@ -1338,9 +1352,14 @@ func SerializeTree(root *ComponentNode, lib *LibrarySpec, stateDefaults map[stri
 }
 
 func serializeValue(v any, lib *LibrarySpec) string {
-	if v == nil {
+	return serializeValueDepth(v, lib, 0)
+}
+
+func serializeValueDepth(v any, lib *LibrarySpec, depth int) string {
+	if v == nil || depth >= maxParseDepth {
 		return "null"
 	}
+	depth++
 	switch x := v.(type) {
 	case *ComponentNode:
 		var args []string
@@ -1356,7 +1375,7 @@ func serializeValue(v any, lib *LibrarySpec) string {
 				}
 			}
 			for i := 0; i <= lastNonNull; i++ {
-				args = append(args, serializeValue(vals[i], lib))
+				args = append(args, serializeValueDepth(vals[i], lib, depth))
 			}
 		}
 		return fmt.Sprintf("%s(%s)", x.Type, strings.Join(args, ", "))
@@ -1364,11 +1383,11 @@ func serializeValue(v any, lib *LibrarySpec) string {
 		return x.Var
 	case *ActionPlan:
 		if len(x.Actions) == 1 {
-			return serializeActionStep(x.Actions[0], lib)
+			return serializeActionStepDepth(x.Actions[0], lib, depth)
 		}
 		parts := make([]string, 0, len(x.Actions))
 		for _, st := range x.Actions {
-			parts = append(parts, serializeActionStep(st, lib))
+			parts = append(parts, serializeActionStepDepth(st, lib, depth))
 		}
 		return "Action([" + strings.Join(parts, ", ") + "])"
 	case string:
@@ -1383,7 +1402,7 @@ func serializeValue(v any, lib *LibrarySpec) string {
 	case []any:
 		parts := make([]string, len(x))
 		for i, el := range x {
-			parts[i] = serializeValue(el, lib)
+			parts[i] = serializeValueDepth(el, lib, depth)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case map[string]any:
@@ -1398,7 +1417,7 @@ func serializeValue(v any, lib *LibrarySpec) string {
 			if !isValidIdentString(k) {
 				keyText = strconv.Quote(k)
 			}
-			parts = append(parts, fmt.Sprintf("%s: %s", keyText, serializeValue(x[k], lib)))
+			parts = append(parts, fmt.Sprintf("%s: %s", keyText, serializeValueDepth(x[k], lib, depth)))
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	default:
@@ -1406,7 +1425,7 @@ func serializeValue(v any, lib *LibrarySpec) string {
 	}
 }
 
-func serializeActionStep(st ActionStep, lib *LibrarySpec) string {
+func serializeActionStepDepth(st ActionStep, lib *LibrarySpec, depth int) string {
 	parts := make([]string, len(st.Args))
 	for i, a := range st.Args {
 		if i == 0 && (st.Action == "Set" || st.Action == "Reset" || st.Action == "Run") {
@@ -1415,7 +1434,7 @@ func serializeActionStep(st ActionStep, lib *LibrarySpec) string {
 				continue
 			}
 		}
-		parts[i] = serializeValue(a, lib)
+		parts[i] = serializeValueDepth(a, lib, depth)
 	}
 	return fmt.Sprintf("@%s(%s)", st.Action, strings.Join(parts, ", "))
 }

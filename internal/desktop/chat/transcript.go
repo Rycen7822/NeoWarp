@@ -86,7 +86,10 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 
 		col.Children(func() {
 			sentinelVisible := ui.NewSignal(false)
-			ui.Show(state.HasOlderHistory, func() {
+			nearTopSig := ui.NewSignal(false)
+			ui.Show(func() bool {
+				return state.HasOlderHistory.Get() && (state.LoadingOlder.Get() || nearTopSig.Get())
+			}, func() {
 				sentinel := ui.Row().Role(ui.RoleStatus).Label("Older history sentinel").Style(
 					s.Width(s.Fill),
 					s.Justify(s.Center),
@@ -138,7 +141,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				state.listRef.CompareAndSwap(list, nil)
 			})
 
-			bindTopLoaderEffect(state, loader, list, sentinelVisible)
+			bindTopLoaderEffect(state, loader, list, sentinelVisible, nearTopSig)
 
 			ui.Show(func() bool { return state.ActivityLine.Get() != "" }, func() {
 				ui.Row().Role(ui.RoleStatus).Label("Turn activity").Style(

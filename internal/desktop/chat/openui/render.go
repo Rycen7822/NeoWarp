@@ -1210,11 +1210,12 @@ func collectReactiveDeps(doc *Document, expr Expr) reactiveDeps {
 	visited := make(map[string]bool)
 	hasQM := false
 
-	var walk func(e Expr)
-	walk = func(e Expr) {
-		if e == nil {
+	var walk func(e Expr, depth int)
+	walk = func(e Expr, depth int) {
+		if e == nil || depth >= maxParseDepth {
 			return
 		}
+		depth++
 		switch x := e.(type) {
 		case *RefExpr:
 			if strings.HasPrefix(x.Name, "$") {
@@ -1233,32 +1234,32 @@ func collectReactiveDeps(doc *Document, expr Expr) reactiveDeps {
 			}
 			visited[x.Name] = true
 			if st, ok := doc.Statements[x.Name]; ok && st != nil {
-				walk(st.Expr)
+				walk(st.Expr, depth)
 			}
 		case *BindAssignExpr:
-			walk(x.Value)
+			walk(x.Value, depth)
 		case *ArrayExpr:
 			for _, el := range x.Elements {
-				walk(el)
+				walk(el, depth)
 			}
 		case *ObjectExpr:
 			for _, ent := range x.Entries {
-				walk(ent.Value)
+				walk(ent.Value, depth)
 			}
 		case *UnaryExpr:
-			walk(x.Operand)
+			walk(x.Operand, depth)
 		case *BinaryExpr:
-			walk(x.Left)
-			walk(x.Right)
+			walk(x.Left, depth)
+			walk(x.Right, depth)
 		case *TernaryExpr:
-			walk(x.Cond)
-			walk(x.Then)
-			walk(x.Else)
+			walk(x.Cond, depth)
+			walk(x.Then, depth)
+			walk(x.Else, depth)
 		case *MemberExpr:
-			walk(x.Target)
+			walk(x.Target, depth)
 		case *IndexExpr:
-			walk(x.Target)
-			walk(x.Index)
+			walk(x.Target, depth)
+			walk(x.Index, depth)
 		case *CallExpr:
 			if x.Name == "Action" {
 				return
@@ -1274,11 +1275,11 @@ func collectReactiveDeps(doc *Document, expr Expr) reactiveDeps {
 				}
 			}
 			for _, a := range x.Args {
-				walk(a)
+				walk(a, depth)
 			}
 		}
 	}
-	walk(expr)
+	walk(expr, 0)
 
 	vars := make([]string, 0, len(varSet))
 	for v := range varSet {

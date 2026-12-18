@@ -28,7 +28,46 @@ func SettingsView(props SettingsProps) ui.Element {
 	if mod == nil {
 		mod = NewModule(nil)
 	}
+	unbind := mod.BindContext(ui.Current())
+	ui.OnCleanup(unbind)
+
+	initData := mod.State.Settings.Peek()
 	confirmDelete := ui.NewSignal(false)
+	modelSig := ui.NewSignal(initData.Model)
+	codexSig := ui.NewSignal(initData.CodexHome)
+	piSig := ui.NewSignal(initData.PiAgentDir)
+	gemSig := ui.NewSignal(initData.GeminiDir)
+	soulSig := ui.NewSignal(initData.SoulText)
+	lastSynced := initData
+
+	ui.WatchFunc(mod.State.Settings.Get, func(data, _ BotSettingsData) {
+		if data.BotID != lastSynced.BotID {
+			modelSig.Set(data.Model)
+			codexSig.Set(data.CodexHome)
+			piSig.Set(data.PiAgentDir)
+			gemSig.Set(data.GeminiDir)
+			soulSig.Set(data.SoulText)
+			confirmDelete.Set(false)
+			lastSynced = data
+			return
+		}
+		if modelSig.Peek() == lastSynced.Model && data.Model != lastSynced.Model {
+			modelSig.Set(data.Model)
+		}
+		if codexSig.Peek() == lastSynced.CodexHome && data.CodexHome != lastSynced.CodexHome {
+			codexSig.Set(data.CodexHome)
+		}
+		if piSig.Peek() == lastSynced.PiAgentDir && data.PiAgentDir != lastSynced.PiAgentDir {
+			piSig.Set(data.PiAgentDir)
+		}
+		if gemSig.Peek() == lastSynced.GeminiDir && data.GeminiDir != lastSynced.GeminiDir {
+			gemSig.Set(data.GeminiDir)
+		}
+		if soulSig.Peek() == lastSynced.SoulText && data.SoulText != lastSynced.SoulText {
+			soulSig.Set(data.SoulText)
+		}
+		lastSynced = data
+	}, nil)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Bot settings view").Style(
 		s.Width(s.Fill),
@@ -89,13 +128,13 @@ func SettingsView(props SettingsProps) ui.Element {
 			body.Children(func() {
 				switch page {
 				case "agent":
-					renderSettingsAgentPage(t, mod, data)
+					renderSettingsAgentPage(t, mod, data, modelSig)
 				case "permissions":
 					renderSettingsPermissionsPage(t, mod, data)
 				case "cli-homes":
-					renderSettingsCLIHomesPage(t, mod, data)
+					renderSettingsCLIHomesPage(t, mod, codexSig, piSig, gemSig)
 				case "soul":
-					renderSettingsSoulPage(t, mod, data)
+					renderSettingsSoulPage(t, mod, soulSig)
 				case "memory":
 					renderSettingsMemoryPage(t, mod, data)
 				case "tools":
@@ -235,10 +274,9 @@ func renderSettingsRootPage(
 	})
 }
 
-func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData) {
+func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData, modelSig *ui.Signal[string]) {
 	p := t.Palette
 	r := t.Ruler
-	modelSig := ui.NewSignal(data.Model)
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Text("Agent CLI").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
@@ -269,6 +307,7 @@ func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 		actionChip(t, "Save model", "Save bot model", true, false, func() {
 			next := mod.State.Settings.Peek()
 			next.Model = strings.TrimSpace(modelSig.Peek())
+			modelSig.Set(next.Model)
 			mod.State.Settings.Set(next)
 			if mod.Actions != nil {
 				mod.Actions.SaveBotSettings(next)
@@ -312,12 +351,9 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, data BotSettingsDa
 	})
 }
 
-func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, data BotSettingsData) {
+func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, codexSig, piSig, gemSig *ui.Signal[string]) {
 	p := t.Palette
 	r := t.Ruler
-	codexSig := ui.NewSignal(data.CodexHome)
-	piSig := ui.NewSignal(data.PiAgentDir)
-	gemSig := ui.NewSignal(data.GeminiDir)
 
 	field := func(lbl, access, ph string, sig *ui.Signal[string]) {
 		ui.Text(lbl).Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
@@ -347,6 +383,9 @@ func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, data BotSettingsData)
 			next.CodexHome = strings.TrimSpace(codexSig.Peek())
 			next.PiAgentDir = strings.TrimSpace(piSig.Peek())
 			next.GeminiDir = strings.TrimSpace(gemSig.Peek())
+			codexSig.Set(next.CodexHome)
+			piSig.Set(next.PiAgentDir)
+			gemSig.Set(next.GeminiDir)
 			mod.State.Settings.Set(next)
 			if mod.Actions != nil {
 				mod.Actions.SaveBotSettings(next)
@@ -355,10 +394,9 @@ func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, data BotSettingsData)
 	})
 }
 
-func renderSettingsSoulPage(t kit.Tokens, mod *Module, data BotSettingsData) {
+func renderSettingsSoulPage(t kit.Tokens, mod *Module, soulSig *ui.Signal[string]) {
 	p := t.Palette
 	r := t.Ruler
-	soulSig := ui.NewSignal(data.SoulText)
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Text("SOUL.md quick edit").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))

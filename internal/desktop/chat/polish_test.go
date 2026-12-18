@@ -3,7 +3,9 @@ package chat
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/egoist/mygo/ui"
@@ -289,6 +291,80 @@ func TestImageLightboxZoomAndEscClose(t *testing.T) {
 	tt.Frame()
 	if state.Lightbox.Peek() != nil {
 		t.Fatal("expected Esc to close image lightbox")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestStartTwoPhaseFindAsyncAndGenerationGuard(t *testing.T) {
+	state := NewSessionState("s-find-async", "Async Find")
+	state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, "needle in loaded transcript", false))
+	state.Find.Open.Set(true)
+
+	q1Started := make(chan struct{})
+	q1Gate := make(chan struct{})
+	q2Gate := make(chan struct{})
+	var mu sync.Mutex
+	var queries []string
+
+	actions := &CallbackActions{
+		OnSearchHistory: func(query, _ string) []FindMatch {
+			mu.Lock()
+			queries = append(queries, query)
+			mu.Unlock()
+			switch query {
+			case "needle":
+				close(q1Started)
+				<-q1Gate
+				return []FindMatch{{MessageID: "old-1", Sequence: 1, Occurrence: 0}}
+			case "needlex":
+				<-q2Gate
+				return []FindMatch{{MessageID: "old-2", Sequence: 2, Occurrence: 0}}
+			default:
+				return nil
+			}
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	res1 := StartTwoPhaseFind(state, actions, "needle", "m1")
+	if res1.Phase != "anchor" || res1.Total != 1 {
+		t.Fatalf("expected immediate anchor phase result, got %+v", res1)
+	}
+	select {
+	case <-q1Started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async SearchHistory q1")
+	}
+
+	res2 := StartTwoPhaseFind(state, actions, "needlex", "m1")
+	if res2.Phase != "anchor" || res2.Query != "needlex" {
+		t.Fatalf("expected immediate anchor phase for q2, got %+v", res2)
+	}
+
+	close(q1Gate)
+	time.Sleep(30 * time.Millisecond)
+	tt.Frame()
+	if cur := state.Find.Result.Peek(); cur.Query != "needlex" || cur.Phase != "anchor" {
+		t.Fatalf("stale q1 completion overwrote newer q2 state: %+v", cur)
+	}
+
+	close(q2Gate)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if state.Find.Result.Peek().Phase == "complete" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	final := state.Find.Result.Peek()
+	if final.Phase != "complete" || final.Query != "needlex" || final.Total != 1 || final.Matches[0].MessageID != "old-2" {
+		t.Fatalf("expected q2 complete with old-2 match, got %+v", final)
 	}
 	assertReactiveClean(t, tt)
 }

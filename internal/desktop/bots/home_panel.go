@@ -29,6 +29,8 @@ func HomePanelView(props HomePanelProps) ui.Element {
 	if mod == nil {
 		mod = NewModule(nil)
 	}
+	unbind := mod.BindContext(ui.Current())
+	ui.OnCleanup(unbind)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Bot home panel").Style(
 		s.Width(s.Fill),

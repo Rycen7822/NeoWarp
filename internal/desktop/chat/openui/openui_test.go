@@ -3,6 +3,7 @@ package openui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/parser"
 	gotoken "go/token"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -896,5 +898,136 @@ func TestOpenUIZeroWebViewAndNoHardcodedColorsAST(t *testing.T) {
 				t.Errorf("%s imports forbidden package %q", name, path)
 			}
 		}
+	}
+}
+
+func TestOpenUISecurityAndParserEvalHardening(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+
+	deepTernary := "root = Text(" + strings.Repeat("true ? ", 200) + "\"ok\"" + strings.Repeat(" : \"no\"", 200) + ")"
+	if _, ok := ParseStatement(deepTernary); ok {
+		t.Fatal("expected deeply nested ternary beyond maxParseDepth to fail safely")
+	}
+	deepUnary := "root = Text(" + strings.Repeat("!", 250) + "true)"
+	if _, ok := ParseStatement(deepUnary); ok {
+		t.Fatal("expected deeply nested unary beyond maxParseDepth to fail safely")
+	}
+
+	var deepExpr Expr = &LiteralExpr{Value: "leaf"}
+	for range 200 {
+		deepExpr = &UnaryExpr{Op: "!", Operand: deepExpr}
+	}
+	_ = collectExprRefs(deepExpr)
+	_ = collectReactiveDeps(&Document{}, deepExpr)
+
+	deepMap := map[string]any{"v": "leaf"}
+	for range 200 {
+		deepMap = map[string]any{"child": deepMap}
+	}
+	if got := serializeValue(deepMap, lib); got == "" {
+		t.Fatal("expected bounded serializeValue output")
+	}
+	_ = summarizeValue(deepMap)
+
+	var dagLines []string
+	dagLines = append(dagLines, "s0 = Text(\"leaf\")")
+	for i := 1; i <= 32; i++ {
+		prev := fmt.Sprintf("s%d", i-1)
+		dagLines = append(dagLines, fmt.Sprintf("s%d = Stack([%s, %s])", i, prev, prev))
+	}
+	dagLines = append(dagLines, "root = s32")
+	start := time.Now()
+	dagDoc := ParseBatch(lib, strings.Join(dagLines, "\n"))
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("diamond DAG evaluation took too long: %v", elapsed)
+	}
+	if dagDoc.Root == nil {
+		t.Fatal("expected diamond DAG root evaluated with memoization")
+	}
+
+	arr120 := make([]string, 120)
+	for i := range arr120 {
+		arr120[i] = fmt.Sprintf("%d", i)
+	}
+	arrLit := "[" + strings.Join(arr120, ", ") + "]"
+	nestedEachSrc := strings.Join([]string{
+		"items = " + arrLit,
+		"root = Stack(@Each(items, \"x\", Stack(@Each(items, \"y\", Text(x + y)))))",
+	}, "\n")
+	eachDoc := ParseBatch(lib, nestedEachSrc)
+	hasBudgetErr := false
+	for _, d := range eachDoc.Errors {
+		if d.Code == "eval-budget-exceeded" || d.Code == "each-budget-exceeded" {
+			hasBudgetErr = true
+			break
+		}
+	}
+	if !hasBudgetErr {
+		t.Fatalf("expected nested @Each DoS to trip budget error, got errors=%+v", eachDoc.Errors)
+	}
+
+	splitSrc := strings.Join([]string{
+		"$x = true",
+		"$y = false",
+		"a = $x ? $y ? \"one\" : \"two\" : \"three\"",
+		"b = Text(a)",
+		"root = Stack([b])",
+	}, "\n")
+	chunks, pending := SplitStatements(splitSrc, true)
+	if pending != "" || len(chunks) != 5 {
+		t.Fatalf("expected 5 split statements and empty pending, got len=%d pending=%q chunks=%v",
+			len(chunks), pending, chunks)
+	}
+	splitDoc := ParseBatch(lib, splitSrc)
+	if splitDoc.Root == nil || len(splitDoc.Errors) != 0 {
+		t.Fatalf("expected nested then-branch ternary doc valid, errors=%+v", splitDoc.Errors)
+	}
+
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	tokens := kit.ResolveTokens(kit.Tokens{Palette: pal, Ruler: theme.DefaultLayoutRuler()})
+	streamSrcSig := ui.NewSignal("$title = \"Hel\"\nroot = Text($title)\n")
+	streamRT := NewRuntime(nil)
+	ttStream := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			sp := NewStreamParser(lib)
+			doc := sp.WriteChunk(streamSrcSig.Get())
+			RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: streamRT})
+		})
+	}, 640, 320)
+	defer ttStream.Close()
+	ttStream.Frame()
+	if !ttStream.HasText("Hel") {
+		t.Fatalf("expected initial streamed default Hel, texts=%v", ttStream.Texts())
+	}
+	streamSrcSig.Set("$title = \"Hello World\"\nroot = Text($title)\n")
+	ttStream.Frame()
+	if !ttStream.HasText("Hello World") {
+		t.Fatalf("expected converged final $title default Hello World, texts=%v", ttStream.Texts())
+	}
+	assertOpenUIReactiveClean(t, ttStream)
+
+	var urlEvents []ActionEvent
+	rtAction := NewRuntime(nil)
+	actionDoc := ParseBatch(lib, strings.Join([]string{
+		"$val = \"init\"",
+		"root = Text(\"ok\")",
+	}, "\n"))
+	rtAction.SyncDocument(actionDoc)
+	rtAction.DispatchAction(&ActionPlan{
+		Actions: []ActionStep{
+			{Action: "OpenUrl", Args: []any{"javascript:alert(1)"}},
+			{Action: "OpenUrl", Args: []any{"file:///C:/Windows/cmd.exe"}},
+			{Action: "OpenUrl", Args: []any{"ms-msdt:/id"}},
+			{Action: "OpenUrl", Args: []any{"https://neowarp.dev/docs"}},
+			{Action: "Set", Args: []any{"$val", omitted}},
+		},
+	}, "", func(ev ActionEvent) {
+		urlEvents = append(urlEvents, ev)
+	})
+	if len(urlEvents) != 1 || urlEvents[0].Params["url"] != "https://neowarp.dev/docs" {
+		t.Fatalf("expected only https OpenUrl event emitted, got %+v", urlEvents)
+	}
+	if got := rtAction.GetState("$val"); got != nil {
+		t.Fatalf("expected @Set with omitted normalized to nil, got %#v", got)
 	}
 }

@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -829,4 +830,167 @@ func TestZeroWebViewAndNoHardcodedColorsAST(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("checked zero source files")
 	}
+}
+
+func TestTopLoaderSyncPrependAndFollowEndMount(t *testing.T) {
+	state := NewSessionState("s-toploader", "TopLoader Integration")
+	for i := 1; i <= 30; i++ {
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("m-%02d", i),
+			fmt.Sprintf("t-%02d", i),
+			RoleAssistant,
+			fmt.Sprintf("Message body line %d\nsecond line\nthird line", i),
+			false,
+		))
+	}
+	state.HasOlderHistory.Set(true)
+	state.OlderCursor.Set("c1")
+
+	loadCalls := 0
+	actions := &CallbackActions{
+		OnLoadOlderHistory: func(cursor string, limit int) {
+			loadCalls++
+			older := []*MessageRow{
+				NewMessageRow("old-"+cursor+"-1", "t-old", RoleUser, "Older prompt "+cursor, false),
+			}
+			hasMore := cursor == "c1"
+			nextCur := ""
+			if hasMore {
+				nextCur = "c2"
+			}
+			state.PrependHistory(older, hasMore, nextCur)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 720, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	if loadCalls != 0 {
+		t.Fatalf("expected zero spurious top prefetch calls when bottom-anchored on mount, got %d", loadCalls)
+	}
+	if state.LoadingOlder.Peek() {
+		t.Fatal("expected LoadingOlder false when bottom-anchored")
+	}
+
+	state.Scroll.ScrollTo(0, 0)
+	tt.Frame()
+	tt.Frame()
+
+	if loadCalls != 2 {
+		t.Fatalf("expected 2 synchronous older history pages loaded after scrolling to top, got %d", loadCalls)
+	}
+	if state.LoadingOlder.Peek() {
+		t.Fatal("expected LoadingOlder cleared (not wedged) after synchronous PrependHistory")
+	}
+	if state.HasOlderHistory.Peek() {
+		t.Fatal("expected HasOlderHistory false after exhausting pages")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestComposerEditClearsHistoryCursorAndPickerSelectionMaxCaret(t *testing.T) {
+	state := NewSessionState("s-comp", "Composer")
+	state.History.Push("first prompt")
+	state.History.Push("second prompt")
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 900, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if state.Draft.String() != "second prompt" || !state.History.Browsing() {
+		t.Fatalf("expected Up to recall second prompt, got draft=%q browsing=%v",
+			state.Draft.String(), state.History.Browsing())
+	}
+	tt.Type("-edited")
+	tt.Frame()
+	if state.History.Browsing() {
+		t.Fatal("expected user edit to reset HistoryRing cursor")
+	}
+	edited := state.Draft.String()
+	if !strings.Contains(edited, "second prompt") || !strings.Contains(edited, "-edited") {
+		t.Fatalf("expected edited draft to contain recalled prompt and edit, got %q", edited)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if state.Draft.String() != edited {
+		t.Fatalf("expected Down after edit not to wipe draft, got %q want %q", state.Draft.String(), edited)
+	}
+
+	state.Draft.Set("open @fi")
+	tt.Frame()
+	SyncPickerFromText(state.Picker, "open @fi", 8, func(_ PickerMode, _ string) []PickerItem {
+		return []PickerItem{{ID: "f1", Kind: "file", Label: "file.go", InsertText: "@file.go"}}
+	})
+	picker := state.Picker
+	res := HandleComposerKey(ui.KeyTab, 0, "open @fi", max(5, 8), false, true, state.History, picker)
+	if res.Action != ComposerKeyPickerAccept || res.ReplaceStart != 5 || res.ReplaceEnd != 8 {
+		t.Fatalf("expected ReplaceEnd=max(5,8)=8, got %+v", res)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestAppendRowUpdatesMetadataAndRevealRowAfterTurnExpand(t *testing.T) {
+	state := NewSessionState("s-meta", "Meta")
+	r1 := NewMessageRow("m1", "t1", RoleAssistant, "Initial", true)
+	state.AppendRow(r1)
+
+	updated := NewMessageRow("m1", "t1", RoleAssistant, "Final", false)
+	updated.OutlivesTurn = true
+	updated.ExplainsTurn = true
+	updated.ReportsFailure = true
+	updated.EndsAnswer = true
+	updated.HasReceipt = true
+	updated.Receipt = &ResolutionReceipt{ID: "rcpt-1", Kind: "approval", Summary: "Allowed", Answer: "Once"}
+	updated.TurnSummary = &TurnSummary{TurnID: "t1", Settled: true, TotalAdditions: 5, TotalDeletions: 2}
+	updated.OpenUISource.Set("root = Text(\"updated\")")
+
+	got := state.AppendRow(updated)
+	if got != r1 {
+		t.Fatal("expected AppendRow to preserve pointer identity")
+	}
+	if !r1.OutlivesTurn || !r1.ExplainsTurn || !r1.ReportsFailure || !r1.EndsAnswer || !r1.HasReceipt {
+		t.Fatalf("expected turn-folding flags updated on existing row: %+v", r1)
+	}
+	if r1.Receipt == nil || r1.Receipt.ID != "rcpt-1" {
+		t.Fatalf("expected Receipt updated on existing row, got %+v", r1.Receipt)
+	}
+	if r1.TurnSummary == nil || r1.TurnSummary.TotalAdditions != 5 {
+		t.Fatalf("expected TurnSummary updated on existing row, got %+v", r1.TurnSummary)
+	}
+	if r1.OpenUISource.Peek() != "root = Text(\"updated\")" {
+		t.Fatalf("expected OpenUISource updated on existing row, got %q", r1.OpenUISource.Peek())
+	}
+
+	s2 := NewSessionState("s-reveal", "Reveal")
+	s2.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Ask", false))
+	s2.AppendRow(NewMessageRow("w1", "t1", RoleTool, "Hidden work step", false))
+	ans := NewMessageRow("a1", "t1", RoleAssistant, "Answer", false)
+	ans.EndsAnswer = true
+	s2.AppendRow(ans)
+	s2.SettledTurns.Add("t1")
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: s2})
+	}, 800, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	if !s2.RevealRow("w1") {
+		t.Fatal("expected RevealRow(w1) to return true")
+	}
+	tt.Frame()
+	if !s2.ExpandedTurns.PeekHas("t1") || !tt.HasText("Hidden work step") {
+		t.Fatalf("expected folded turn expanded and revealed, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
 }

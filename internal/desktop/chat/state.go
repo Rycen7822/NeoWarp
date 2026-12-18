@@ -940,8 +940,17 @@ func (s *SessionState) RevealRow(messageID string) bool {
 	if visibleIdx < 0 {
 		return false
 	}
-	if list := s.listRef.Load(); list != nil {
-		list.ScrollTo(visibleIdx, 0, ui.Smooth)
+	scroll := func() {
+		if list := s.listRef.Load(); list != nil {
+			curRows := s.Rows.Peek()
+			idx := VisibleRowIndex(curRows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
+			if idx >= 0 {
+				list.ScrollTo(idx, 0, ui.Smooth)
+			}
+		}
+	}
+	if !s.Post(scroll) {
+		scroll()
 	}
 	return true
 }
@@ -977,12 +986,22 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 	}
 	s.mu.Lock()
 	if existing, ok := s.rowByID[row.ID]; ok {
+		existing.OutlivesTurn = row.OutlivesTurn
+		existing.ExplainsTurn = row.ExplainsTurn
+		existing.ReportsFailure = row.ReportsFailure
+		existing.EndsAnswer = row.EndsAnswer
+		existing.HasReceipt = row.HasReceipt
+		existing.Receipt = row.Receipt
+		existing.TurnSummary = row.TurnSummary
 		s.mu.Unlock()
 		existing.Text.Set(row.Text.Peek())
 		existing.Done.Set(row.Done.Peek())
 		existing.Streaming.Set(row.Streaming.Peek())
 		existing.Tools.Set(row.Tools.Peek())
 		existing.Metadata.Set(row.Metadata.Peek())
+		if existing.OpenUISource != nil && row.OpenUISource != nil {
+			existing.OpenUISource.Set(row.OpenUISource.Peek())
+		}
 		return existing
 	}
 	s.rowByID[row.ID] = row

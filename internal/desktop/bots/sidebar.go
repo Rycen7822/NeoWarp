@@ -128,8 +128,14 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.Cursor(s.CursorPointer),
 			)
 			nameBtn.OnClick(func() {
+				prevID := mod.State.SelectedBotID.Peek()
 				mod.State.SelectedBotID.Set(bot.ID)
 				mod.State.ChiefOfStaffOpen.Set(false)
+				if prevID != bot.ID {
+					mod.State.SettingsOpen.Set(false)
+					mod.State.SettingsPage.Set("root")
+					mod.State.ActiveItemID.Set("")
+				}
 				if mod.Actions != nil {
 					mod.Actions.OpenBotHome(bot.ID)
 				}

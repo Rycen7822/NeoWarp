@@ -29,6 +29,8 @@ func CreationWizardView(props WizardProps) ui.Element {
 	if mod == nil {
 		mod = NewModule(nil)
 	}
+	unbind := mod.BindContext(ui.Current())
+	ui.OnCleanup(unbind)
 	templates := props.Templates
 	if len(templates) == 0 {
 		templates = BuiltInTemplates()

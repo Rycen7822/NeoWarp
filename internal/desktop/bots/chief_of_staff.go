@@ -26,6 +26,8 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 	if mod == nil {
 		mod = NewModule(nil)
 	}
+	unbind := mod.BindContext(ui.Current())
+	ui.OnCleanup(unbind)
 	expandedSig := ui.NewSignal(false)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Chief of Staff view").Style(

@@ -640,6 +640,7 @@ func (a *CallbackActions) OpenDigestEntry(entry DigestEntry) {
 }
 
 type uiCtxBinding struct {
+	id  uint64
 	ctx *ui.Context
 }
 
@@ -701,7 +702,8 @@ type Module struct {
 
 	mu          sync.Mutex
 	mounted     atomic.Bool
-	uiCtx       atomic.Pointer[uiCtxBinding]
+	nextBindID  uint64
+	bindings    []*uiCtxBinding
 	teardownFns []func()
 }
 
@@ -714,18 +716,30 @@ func NewModule(actions BotActions) *Module {
 }
 
 // BindContext installs an independent mount-binding pointer for c and returns
-// a cleanup callback that clears only this binding via CompareAndSwap.
+// a cleanup callback that removes only this binding.
 func (m *Module) BindContext(c *ui.Context) func() {
 	if m == nil {
 		return func() {}
 	}
-	binding := &uiCtxBinding{ctx: c}
-	m.uiCtx.Store(binding)
+	m.mu.Lock()
+	m.nextBindID++
+	binding := &uiCtxBinding{id: m.nextBindID, ctx: c}
+	m.bindings = append(m.bindings, binding)
 	m.mounted.Store(true)
+	m.mu.Unlock()
+	var once sync.Once
 	return func() {
-		if m.uiCtx.CompareAndSwap(binding, nil) {
-			m.mounted.Store(false)
-		}
+		once.Do(func() {
+			m.mu.Lock()
+			for i, b := range m.bindings {
+				if b == binding {
+					m.bindings = append(m.bindings[:i], m.bindings[i+1:]...)
+					break
+				}
+			}
+			m.mounted.Store(len(m.bindings) > 0)
+			m.mu.Unlock()
+		})
 	}
 }
 
@@ -739,16 +753,24 @@ func (m *Module) RegisterTeardown(fn func()) {
 	m.mu.Unlock()
 }
 
-// Post dispatches fn onto the mounted MyGo UI context when mounted.
+// Post dispatches fn onto a live mounted MyGo UI context when mounted.
 func (m *Module) Post(fn func()) bool {
 	if m == nil || fn == nil {
 		return false
 	}
-	b := m.uiCtx.Load()
-	if b == nil || b.ctx == nil {
+	m.mu.Lock()
+	var ctx *ui.Context
+	for i := len(m.bindings) - 1; i >= 0; i-- {
+		if b := m.bindings[i]; b != nil && b.ctx != nil && *b.ctx != (ui.Context{}) {
+			ctx = b.ctx
+			break
+		}
+	}
+	m.mu.Unlock()
+	if ctx == nil {
 		return false
 	}
-	b.ctx.Post(fn)
+	ctx.Post(fn)
 	return true
 }
 
@@ -758,14 +780,15 @@ func (m *Module) IsMounted() bool {
 }
 
 // Unmount tears down all registered timers/subscriptions and clears the active
-// UI context binding so BotsEnabled=false leaves zero live resources.
+// UI context bindings so BotsEnabled=false leaves zero live resources.
 func (m *Module) Unmount() {
 	if m == nil {
 		return
 	}
-	m.uiCtx.Store(nil)
-	m.mounted.Store(false)
 	m.mu.Lock()
+	clear(m.bindings)
+	m.bindings = nil
+	m.mounted.Store(false)
 	fns := m.teardownFns
 	m.teardownFns = nil
 	m.mu.Unlock()
@@ -774,14 +797,20 @@ func (m *Module) Unmount() {
 	}
 }
 
-// Suspend pauses active UI overlays and tears down module timers cleanly.
+// Suspend pauses active UI overlays via the UI thread when mounted and tears
+// down module timers cleanly.
 func (m *Module) Suspend() {
 	if m == nil {
 		return
 	}
-	m.State.SettingsOpen.Set(false)
-	m.State.WizardOpen.Set(false)
-	m.State.ChiefOfStaffOpen.Set(false)
+	closeOverlays := func() {
+		m.State.SettingsOpen.Set(false)
+		m.State.WizardOpen.Set(false)
+		m.State.ChiefOfStaffOpen.Set(false)
+	}
+	if !m.Post(closeOverlays) {
+		closeOverlays()
+	}
 	m.Unmount()
 }
 

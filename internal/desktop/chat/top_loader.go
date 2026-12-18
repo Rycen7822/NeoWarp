@@ -135,7 +135,10 @@ type topLoaderSnapshot struct {
 	loading  bool
 	cursor   string
 	y        float32
+	maxY     float32
+	atEnd    bool
 	inView   bool
+	rowCount int
 }
 
 func bindTopLoaderEffect(
@@ -143,6 +146,7 @@ func bindTopLoaderEffect(
 	loader *TopLoader,
 	list *ui.ListElement[*MessageRow, string],
 	sentinel ui.Reader[bool],
+	nearTopSig *ui.Signal[bool],
 ) {
 	ui.Watch(func() topLoaderSnapshot {
 		return topLoaderSnapshot{
@@ -150,18 +154,41 @@ func bindTopLoaderEffect(
 			loading:  state.LoadingOlder.Get(),
 			cursor:   state.OlderCursor.Get(),
 			y:        state.Scroll.Y(),
+			maxY:     state.Scroll.MaxY(),
+			atEnd:    list.AtEnd(),
 			inView:   sentinel != nil && sentinel.Get(),
+			rowCount: len(state.Rows.Get()),
 		}
 	}, func(snap, _ topLoaderSnapshot) {
 		if !snap.loading {
 			loader.Finish()
 		}
+		first, last := list.Visible()
+		laidOut := last > first || list.ContentHeight() > 0 || snap.atEnd || snap.maxY > 0 || snap.y > 0
+		if !laidOut {
+			return
+		}
+		if first > 2 && snap.maxY == 0 && snap.y == 0 {
+			return
+		}
+		nearTop := snap.inView || snap.y <= TopPrefetchThresholdPX || first <= 2
+		if nearTopSig != nil {
+			nearTopSig.Set(nearTop)
+		}
 		if !snap.hasOlder || snap.loading {
 			return
 		}
-		first, _ := list.Visible()
-		if loader.MaybeTrigger(snap.hasOlder, snap.cursor, snap.y, first, snap.inView) {
-			state.LoadingOlder.Set(true)
+		if !nearTop {
+			loader.ResetBackfill()
+			return
+		}
+		state.LoadingOlder.Set(true)
+		if !loader.MaybeTrigger(snap.hasOlder, snap.cursor, snap.y, first, snap.inView) {
+			state.LoadingOlder.Set(false)
+			return
+		}
+		if !state.LoadingOlder.Peek() {
+			loader.Finish()
 		}
 	})
 }

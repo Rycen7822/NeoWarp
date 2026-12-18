@@ -3,6 +3,8 @@ package openui
 import (
 	"fmt"
 	"math"
+	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,6 +303,11 @@ func (rt *Runtime) bindDocumentQuiet(doc *Document) {
 	if rt == nil || doc == nil {
 		return
 	}
+	type pendingDefault struct {
+		sig *ui.Signal[any]
+		val any
+	}
+	var updates []pendingDefault
 	rt.mu.Lock()
 	if rt.doc == doc {
 		rt.mu.Unlock()
@@ -309,11 +316,19 @@ func (rt *Runtime) bindDocumentQuiet(doc *Document) {
 	rt.doc = doc
 	for k, def := range doc.StateDefaults {
 		rt.defaults[k] = def
-		if _, exists := rt.signals[k]; !exists {
+		sig, exists := rt.signals[k]
+		if !exists {
 			rt.signals[k] = ui.NewSignalFunc[any](def, nil)
+			continue
+		}
+		if !rt.userTouched[k] && !reflect.DeepEqual(sig.Peek(), def) {
+			updates = append(updates, pendingDefault{sig: sig, val: def})
 		}
 	}
 	rt.mu.Unlock()
+	for _, u := range updates {
+		u.sig.OwnedWrite().Set(u.val)
+	}
 }
 
 // SyncDocument binds doc to the runtime, initializing unseen $state defaults
@@ -496,6 +511,9 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 							val = ev.evalExpr(step.RawExprs[1], "", false)
 						}
 					}
+					if val == omitted {
+						val = nil
+					}
 					rt.SetState(varName, val)
 				}
 			}
@@ -544,11 +562,15 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 			if len(args) >= 1 {
 				u = toStringJS(args[0])
 			}
+			safeURL, allowed := validateOpenURL(u)
+			if !allowed {
+				continue
+			}
 			if onEvent != nil {
 				onEvent(ActionEvent{
 					Type:                 "open_url",
 					HumanFriendlyMessage: "",
-					Params:               map[string]any{"url": u},
+					Params:               map[string]any{"url": safeURL},
 					FormName:             formName,
 					FormState:            rt.FormStateSnapshot(formName),
 				})
@@ -698,23 +720,53 @@ func buildCustomActionParams(spec *ActionSpec, args []any) (map[string]any, bool
 	return params, true
 }
 
-const maxEvalDepth = 128
+const (
+	maxEvalDepth           = 128
+	maxEvalSteps           = 10000
+	maxEachIterations      = 1000
+	maxEachTotalIterations = 5000
+)
+
+type stmtMemoKey struct {
+	name     string
+	valuePos bool
+}
 
 type evalContext struct {
-	lib           *LibrarySpec
-	stmts         map[string]*Statement
-	order         []string
-	streaming     bool
-	rt            *Runtime
-	stateDefaults map[string]any
-	queries       map[string]*QueryDef
-	mutations     map[string]*MutationDef
-	errors        []Diagnostic
-	unresolved    map[string]bool
-	reached       map[string]bool
-	visiting      map[string]bool
-	locals        map[string]any
-	depth         int
+	lib            *LibrarySpec
+	stmts          map[string]*Statement
+	order          []string
+	streaming      bool
+	rt             *Runtime
+	stateDefaults  map[string]any
+	queries        map[string]*QueryDef
+	mutations      map[string]*MutationDef
+	errors         []Diagnostic
+	unresolved     map[string]bool
+	reached        map[string]bool
+	visiting       map[string]bool
+	memo           map[stmtMemoKey]any
+	locals         map[string]any
+	depth          int
+	steps          int
+	eachIters      int
+	budgetExceeded bool
+}
+
+func validateOpenURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
+		return "", false
+	}
+	return trimmed, true
 }
 
 func newEvalContext(
@@ -739,6 +791,7 @@ func newEvalContext(
 		unresolved:    make(map[string]bool),
 		reached:       make(map[string]bool),
 		visiting:      make(map[string]bool),
+		memo:          make(map[stmtMemoKey]any),
 		locals:        make(map[string]any),
 	}
 	for _, name := range order {
@@ -970,17 +1023,40 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 		}
 		return nil
 	}
+	if e.budgetExceeded {
+		return nil
+	}
+	mkey := stmtMemoKey{name: name, valuePos: valuePos}
+	if len(e.locals) == 0 {
+		if cached, hit := e.memo[mkey]; hit {
+			return cached
+		}
+	}
 	e.visiting[name] = true
 	defer delete(e.visiting, name)
 	val := e.evalExpr(st.Expr, name, valuePos)
 	if cn, ok := val.(*ComponentNode); ok && cn.StatementID == "" {
 		cn.StatementID = name
 	}
+	if len(e.locals) == 0 && !e.budgetExceeded {
+		e.memo[mkey] = val
+	}
 	return val
 }
 
 func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
-	if expr == nil || e.depth >= maxEvalDepth {
+	if expr == nil || e.depth >= maxEvalDepth || e.budgetExceeded {
+		return nil
+	}
+	e.steps++
+	if e.steps > maxEvalSteps {
+		e.budgetExceeded = true
+		e.errors = append(e.errors, Diagnostic{
+			Source:      "eval",
+			Code:        "eval-budget-exceeded",
+			StatementID: stmtID,
+			Message:     "Evaluation step budget exceeded",
+		})
 		return nil
 	}
 	e.depth++
@@ -1227,7 +1303,11 @@ func (e *evalContext) evalBuiltinAction(call *CallExpr, stmtID string) *ActionPl
 			}
 		}
 		if len(call.Args) >= 2 {
-			step.Args = append(step.Args, e.evalExpr(call.Args[1], stmtID, false))
+			val := e.evalExpr(call.Args[1], stmtID, false)
+			if val == omitted {
+				val = nil
+			}
+			step.Args = append(step.Args, val)
 		}
 	case "Reset", "Run":
 		for _, arg := range call.Args {
@@ -1749,7 +1829,7 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 }
 
 func (e *evalContext) evalEach(call *CallExpr, stmtID string) any {
-	if len(call.Args) < 3 {
+	if len(call.Args) < 3 || e.budgetExceeded {
 		return []any{}
 	}
 	listVal := e.evalExpr(call.Args[0], stmtID, false)
@@ -1757,11 +1837,35 @@ func (e *evalContext) evalEach(call *CallExpr, stmtID string) any {
 	if !ok {
 		return []any{}
 	}
+	if len(arr) > maxEachIterations {
+		e.budgetExceeded = true
+		e.errors = append(e.errors, Diagnostic{
+			Source:      "eval",
+			Code:        "each-budget-exceeded",
+			StatementID: stmtID,
+			Message:     "Each iteration budget exceeded",
+		})
+		return []any{}
+	}
 	varName := toStringJS(e.evalExpr(call.Args[1], stmtID, false))
 	tmpl := call.Args[2]
 	out := make([]any, 0, len(arr))
 	prev, hadPrev := e.locals[varName]
 	for _, el := range arr {
+		if e.budgetExceeded {
+			break
+		}
+		e.eachIters++
+		if e.eachIters > maxEachTotalIterations {
+			e.budgetExceeded = true
+			e.errors = append(e.errors, Diagnostic{
+				Source:      "eval",
+				Code:        "each-budget-exceeded",
+				StatementID: stmtID,
+				Message:     "Each cumulative iteration budget exceeded",
+			})
+			break
+		}
 		e.locals[varName] = el
 		val := e.evalExpr(tmpl, stmtID, true)
 		if val != omitted {
@@ -2189,6 +2293,14 @@ func (d *Document) Summarize() map[string]any {
 }
 
 func summarizeValue(v any) any {
+	return summarizeValueDepth(v, 0)
+}
+
+func summarizeValueDepth(v any, depth int) any {
+	if depth >= maxEvalDepth {
+		return nil
+	}
+	depth++
 	switch x := v.(type) {
 	case *ComponentNode:
 		props := make(map[string]any, len(x.Props))
@@ -2196,7 +2308,7 @@ func summarizeValue(v any) any {
 			if pv == nil {
 				continue
 			}
-			props[k] = summarizeValue(pv)
+			props[k] = summarizeValueDepth(pv, depth)
 		}
 		return map[string]any{"type": x.Type, "props": props}
 	case BindingRef:
@@ -2206,7 +2318,7 @@ func summarizeValue(v any) any {
 		for i, st := range x.Actions {
 			args := make([]any, len(st.Args))
 			for j, a := range st.Args {
-				args[j] = summarizeValue(a)
+				args[j] = summarizeValueDepth(a, depth)
 			}
 			steps[i] = map[string]any{"action": st.Action, "args": args}
 		}
@@ -2214,13 +2326,13 @@ func summarizeValue(v any) any {
 	case []any:
 		out := make([]any, len(x))
 		for i, el := range x {
-			out[i] = summarizeValue(el)
+			out[i] = summarizeValueDepth(el, depth)
 		}
 		return out
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, mv := range x {
-			out[k] = summarizeValue(mv)
+			out[k] = summarizeValueDepth(mv, depth)
 		}
 		return out
 	default:

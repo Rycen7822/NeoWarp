@@ -643,6 +643,9 @@ func renderComposerCard(
 		ta.OnPaste(func(pasted string) bool {
 			return HandleComposerPaste(c, state, actions, pasted)
 		})
+		recallingHistory := false
+		var recalledVersion uint64
+		watchMounted := false
 		ta.OnTextKey(func(k ui.TextKey) bool {
 			a, b := ta.TextSelection()
 			lo, hi := min(a, b), max(a, b)
@@ -650,7 +653,7 @@ func renderComposerCard(
 				k.Key,
 				k.Mods,
 				k.Text(),
-				lo,
+				hi,
 				state.Busy.Peek(),
 				state.QueueFollowUps.Peek(),
 				state.History,
@@ -666,7 +669,10 @@ func renderComposerCard(
 				submitDraft(res.DeliveryMode)
 				return true
 			case ComposerKeyHistoryRecall:
+				recallingHistory = true
 				k.SetText(res.RecalledText)
+				recalledVersion = state.Draft.Version()
+				recallingHistory = false
 				n := runeCount(res.RecalledText)
 				ta.SetTextSelection(n, n)
 				return true
@@ -703,7 +709,12 @@ func renderComposerCard(
 
 		ui.Watch(func() uint64 {
 			return state.Draft.Edits()
-		}, func(_, _ uint64) {
+		}, func(cur, _ uint64) {
+			if !watchMounted {
+				watchMounted = true
+			} else if !recallingHistory && cur != recalledVersion && state.History != nil {
+				state.History.ResetCursor()
+			}
 			txt := state.Draft.String()
 			a, b := ta.TextSelection()
 			caret := max(a, b)
