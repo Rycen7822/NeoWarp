@@ -482,6 +482,77 @@ func buildBotCall(sub string, args []string, target *cliTargetConfig, stderr io.
 			Focus:     focus,
 			Initiator: initKind,
 		}, nil
+	case "import":
+		var sourceApp, rootDir, archivePath, slug, name, agent, model, expectedSHA string
+		var planOnly, detect bool
+		if _, err := parseSubFlags("bot import", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&sourceApp, "source-app", "", "source app (orca|openclaw|hermes|openbot|folder)")
+			fs.StringVar(&rootDir, "root", "", "external bot root directory")
+			fs.StringVar(&archivePath, "archive", "", "bot package .tar.gz archive path")
+			fs.StringVar(&slug, "slug", "", "target bot slug")
+			fs.StringVar(&name, "name", "", "target bot display name")
+			fs.StringVar(&agent, "agent", "", "target agent kind")
+			fs.StringVar(&model, "model", "", "target default model")
+			fs.StringVar(&expectedSHA, "sha256", "", "expected archive SHA-256 hex digest")
+			fs.BoolVar(&planOnly, "plan", false, "dry-run import plan without creating bot")
+			fs.BoolVar(&detect, "detect", false, "detect local external bot sources")
+		}); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(archivePath) != "" && strings.TrimSpace(rootDir) != "" {
+			return "", nil, errors.New("specify either --archive or --root, not both")
+		}
+		if strings.TrimSpace(archivePath) != "" {
+			return rpcv1.MethodBotImportArchive, rpcv1.BotImportArchiveParams{
+				ArchivePath:    archivePath,
+				Slug:           slug,
+				Name:           name,
+				Agent:          agent,
+				Model:          model,
+				ExpectedSHA256: expectedSHA,
+			}, nil
+		}
+		if strings.TrimSpace(rootDir) != "" {
+			if planOnly {
+				return rpcv1.MethodBotImportPlan, rpcv1.BotImportPlanParams{
+					App:     sourceApp,
+					Label:   name,
+					RootDir: rootDir,
+				}, nil
+			}
+			return rpcv1.MethodBotImportExecute, rpcv1.BotImportExecuteParams{
+				App:     sourceApp,
+				RootDir: rootDir,
+				Slug:    slug,
+				Name:    name,
+				Agent:   agent,
+				Model:   model,
+			}, nil
+		}
+		if detect {
+			return rpcv1.MethodBotImportDetect, rpcv1.BotImportDetectParams{}, nil
+		}
+		return "", nil, errors.New("bot import requires --archive, --root, or --detect")
+	case "export":
+		var botID, outPath string
+		var includeMemory bool
+		if err := parseSubFlagsWithID(
+			"bot export", args, target, stderr, "bot", "bot id or slug", &botID,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&outPath, "out", "", "output .tar.gz archive path")
+				fs.BoolVar(&includeMemory, "include-memory", false, "include memory topics in export")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(botID) == "" || strings.TrimSpace(outPath) == "" {
+			return "", nil, errors.New("bot export requires --bot and --out")
+		}
+		return rpcv1.MethodBotExportPackage, rpcv1.BotExportPackageParams{
+			BotID:         botID,
+			OutputPath:    outPath,
+			IncludeMemory: includeMemory,
+		}, nil
 	case "item":
 		if len(args) == 0 {
 			return "", nil, errors.New("missing bot item subcommand")

@@ -287,6 +287,13 @@ func (d *Daemon) closeLazyServices() {
 	}
 }
 
+func (d *Daemon) policyEngine() *policy.Engine {
+	if d == nil || d.runtime == nil {
+		return nil
+	}
+	return d.runtime.Policy
+}
+
 func (d *Daemon) Close() {
 	d.closeLazyServices()
 	if d.runtime != nil {

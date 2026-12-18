@@ -8,28 +8,49 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots"
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	"github.com/Rycen7822/NeoWarp/internal/bots/groups"
 	"github.com/Rycen7822/NeoWarp/internal/bots/home"
+	"github.com/Rycen7822/NeoWarp/internal/bots/importexport"
 	"github.com/Rycen7822/NeoWarp/internal/bots/items"
 	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/triggers"
+	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 const (
 	methodBotOrchKeepalive = rpcv1.MethodBotOrchKeepalive
 	maxOrchCheckWaiters    = rpcv1.MaxConcurrentRequests / 2
+	botScheduleTSFormat    = "2006-01-02T15:04:05.000000000Z"
 )
+
+type botScheduleEntry struct {
+	TriggerID           string
+	BotID               string
+	Name                string
+	Schedule            string
+	Prompt              string
+	Enabled             bool
+	OptInConfirmed      bool
+	ConfirmedBy         string
+	ConsecutiveFailures int
+	AutoDisabled        bool
+	LastRunAt           time.Time
+}
 
 type botsService struct {
 	db          *sql.DB
@@ -41,11 +62,19 @@ type botsService struct {
 	groupsStore *groups.Store
 	groupsRT    *groups.Runtime
 	proposals   *maintenance.SkillProposalStore
+	dispatcher  *triggers.Dispatcher
+	chief       *maintenance.ChiefOfStaff
+	power       *maintenance.BackgroundRunPower
 	orchWaitSem chan struct{}
 
 	relayMu     sync.Mutex
 	relayOwners map[string]struct{}
 	proposalMu  sync.Mutex
+	dispOpMu    sync.Mutex
+	schedMu     sync.Mutex
+	dispCtx     context.Context
+	dispCancel  context.CancelFunc
+	schedules   map[string]*botScheduleEntry
 }
 
 type itemWorkerLinker struct {
@@ -63,7 +92,53 @@ func (l itemWorkerLinker) LinkWorker(ctx context.Context, itemUID, dispatchID st
 }
 
 func (s *botsService) Close() {
+	s.stopDispatcher(context.Background())
 	s.revokeAndCloseRelay(context.Background())
+}
+
+func (s *botsService) stopDispatcher(ctx context.Context) {
+	s.dispOpMu.Lock()
+	defer s.dispOpMu.Unlock()
+	s.stopDispatcherLocked(ctx)
+}
+
+func (s *botsService) stopDispatcherLocked(ctx context.Context) {
+	s.schedMu.Lock()
+	cancel := s.dispCancel
+	s.dispCancel = nil
+	s.dispCtx = nil
+	s.schedMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if s.dispatcher != nil {
+		_ = s.dispatcher.Stop(ctx)
+	}
+}
+
+func (s *botsService) startDispatcherLocked(ctx context.Context) error {
+	if s.dispatcher == nil {
+		return nil
+	}
+	s.schedMu.Lock()
+	if s.dispCancel == nil {
+		dispCtx, cancel := context.WithCancel(context.Background())
+		s.dispCtx = dispCtx
+		s.dispCancel = cancel
+	}
+	s.schedMu.Unlock()
+	return s.dispatcher.Start(ctx)
+}
+
+func (s *botsService) hasEnabledSchedulesLocked() bool {
+	s.schedMu.Lock()
+	defer s.schedMu.Unlock()
+	for _, entry := range s.schedules {
+		if entry.Enabled {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *botsService) revokeAndCloseRelay(ctx context.Context) (int, bool) {
@@ -143,7 +218,7 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsService, error) {
 		}
 		return out, nil
 	}, nil)
-	d.botsSvc = &botsService{
+	svc := &botsService{
 		db:          db,
 		manager:     mgr,
 		items:       itemStore,
@@ -153,9 +228,21 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsService, error) {
 		groupsStore: grpStore,
 		groupsRT:    grpRT,
 		proposals:   maintenance.NewSkillProposalStore(db, nil),
+		chief:       maintenance.NewChiefOfStaff(db, d.policyEngine(), nil),
+		power: &maintenance.BackgroundRunPower{
+			Clock:        maintenance.NewAwakeClock(maintenance.AwakeClockSources{}),
+			ReadFullWake: maintenance.ReadPlatformFullWake,
+			HoldAwake:    maintenance.HoldIdleSleep,
+		},
 		orchWaitSem: make(chan struct{}, maxOrchCheckWaiters),
 		relayOwners: make(map[string]struct{}),
+		schedules:   make(map[string]*botScheduleEntry),
 	}
+	svc.dispatcher = triggers.NewDispatcher(triggers.WithHandler(func(_ context.Context, ev triggers.TriggerEvent) error {
+		return d.onScheduledBotTrigger(svc, ev)
+	}))
+	svc.hydrateSchedules(ctx)
+	d.botsSvc = svc
 	return d.botsSvc, nil
 }
 
@@ -287,6 +374,18 @@ func (d *Daemon) registerBotsMethods() {
 	d.server.Register(rpcv1.MethodBotSkillProposalList, d.handleBotSkillProposalList)
 	d.registerActiveBot(rpcv1.MethodBotSkillProposalApprove, d.handleBotSkillProposalApprove)
 	d.registerActiveBot(rpcv1.MethodBotSkillProposalReject, d.handleBotSkillProposalReject)
+
+	d.server.Register(rpcv1.MethodBotImportDetect, d.handleBotImportDetect)
+	d.server.Register(rpcv1.MethodBotImportPlan, d.handleBotImportPlan)
+	d.registerActiveBot(rpcv1.MethodBotImportExecute, d.handleBotImportExecute)
+	d.server.Register(rpcv1.MethodBotExportPackage, d.handleBotExportPackage)
+	d.registerActiveBot(rpcv1.MethodBotImportArchive, d.handleBotImportArchive)
+
+	d.server.Register(rpcv1.MethodBotScheduleList, d.handleBotScheduleList)
+	d.registerActiveBot(rpcv1.MethodBotScheduleSet, d.handleBotScheduleSet)
+	d.registerActiveBot(rpcv1.MethodBotLookNow, d.handleBotLookNow)
+	d.registerActiveBot(rpcv1.MethodBotTidyNow, d.handleBotTidyNow)
+	d.server.Register(rpcv1.MethodBotChiefDigest, d.handleBotChiefDigest)
 }
 
 func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -306,6 +405,7 @@ func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessag
 		svc := d.botsSvc
 		d.svcMu.Unlock()
 		if svc != nil {
+			svc.stopDispatcher(ctx)
 			revokedOwners, wasListening = svc.revokeAndCloseRelay(ctx)
 		}
 	}
@@ -428,6 +528,7 @@ func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any,
 		svc.relayMu.Lock()
 		delete(svc.relayOwners, bot.ID)
 		svc.relayMu.Unlock()
+		svc.removeBotSchedules(ctx, bot.ID)
 		if err := svc.manager.Delete(ctx, bot.ID, params.RemoveFiles); err != nil {
 			return nil, err
 		}
@@ -1439,6 +1540,1166 @@ func (d *Daemon) handleBotSkillProposalReject(ctx context.Context, raw json.RawM
 	})
 }
 
+func (d *Daemon) handleBotImportDetect(_ context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotImportDetectParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	homeDir := strings.TrimSpace(params.HomeDir)
+	if homeDir == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			homeDir = h
+		}
+	}
+	appDataDir := strings.TrimSpace(params.AppDataDir)
+	if appDataDir == "" {
+		if cfgDir, err := os.UserConfigDir(); err == nil {
+			appDataDir = cfgDir
+		}
+	}
+	detected := importexport.DetectImportSources(homeDir, appDataDir)
+	sources := make([]rpcv1.BotImportSource, 0, len(detected))
+	for _, s := range detected {
+		sources = append(sources, rpcv1.BotImportSource{
+			App:     string(s.App),
+			Label:   s.Name,
+			RootDir: s.Dir,
+		})
+	}
+	return rpcv1.BotImportDetectResult{Sources: sources}, nil
+}
+
+func (d *Daemon) handleBotImportPlan(_ context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotImportPlanParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.RootDir) == "" {
+		return nil, invalidParamsErr(errors.New("root_dir is required"))
+	}
+	app, err := parseImportApp(params.App)
+	if err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	plan, err := importexport.BuildImportPlan(importexport.ImportSource{
+		App:  app,
+		Name: strings.TrimSpace(params.Label),
+		Dir:  strings.TrimSpace(params.RootDir),
+	})
+	if err != nil {
+		return nil, mapBotsError(err)
+	}
+	return rpcv1.BotImportPlanResult{
+		SourceKind:     string(plan.App),
+		RootDir:        plan.SourceDir,
+		ProposedName:   plan.Name,
+		SoulPreview:    truncateImportPreview(plan.Soul, 400),
+		SkillsCount:    len(plan.Skills),
+		SchedulesCount: len(plan.Schedules),
+		RefusedSecrets: plan.RefusedPaths,
+	}, nil
+}
+
+func (d *Daemon) handleBotImportExecute(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotImportExecuteParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.RootDir) == "" {
+		return nil, invalidParamsErr(errors.New("root_dir is required"))
+	}
+	app, err := parseImportApp(params.App)
+	if err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	plan, err := importexport.BuildImportPlan(importexport.ImportSource{
+		App:  app,
+		Name: strings.TrimSpace(params.Name),
+		Dir:  strings.TrimSpace(params.RootDir),
+	})
+	if err != nil {
+		return nil, mapBotsError(err)
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		name := strings.TrimSpace(params.Name)
+		if name == "" {
+			name = strings.TrimSpace(plan.Name)
+		}
+		if name == "" {
+			name = "imported-bot"
+		}
+		agent := strings.TrimSpace(params.Agent)
+		if agent == "" {
+			agent = "codex"
+		}
+		slug, err := resolveImportSlug(ctx, svc.manager, params.Slug, name)
+		if err != nil {
+			return nil, err
+		}
+		bot, err := svc.manager.Create(ctx, bots.CreateRequest{
+			Slug:  slug,
+			Name:  name,
+			Agent: agent,
+			Model: strings.TrimSpace(params.Model),
+			Soul:  plan.Soul,
+		})
+		if err != nil {
+			return nil, err
+		}
+		skillsImported, err := installImportedSkills(bot.Folder, plan.Skills)
+		if err != nil {
+			_ = svc.manager.Delete(ctx, bot.ID, true)
+			return nil, err
+		}
+		if skillsImported > 0 {
+			if _, err := svc.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
+				_ = svc.manager.Delete(ctx, bot.ID, true)
+				return nil, err
+			}
+		}
+		schedulesImported := 0
+		for _, sc := range plan.Schedules {
+			if err := svc.registerDisabledImportedSchedule(ctx, bot.ID, sc.Name, sc.Schedule, sc.Prompt); err != nil {
+				svc.removeBotSchedules(ctx, bot.ID)
+				_ = svc.manager.Delete(ctx, bot.ID, true)
+				return nil, err
+			}
+			schedulesImported++
+		}
+		return rpcv1.BotImportExecuteResult{
+			Bot:               toBotRecord(bot),
+			SkillsImported:    skillsImported,
+			SchedulesImported: schedulesImported,
+			RefusedSecrets:    plan.RefusedPaths,
+		}, nil
+	})
+}
+
+func (d *Daemon) handleBotExportPackage(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotExportPackageParams
+	if err := json.Unmarshal(raw, &params); err != nil ||
+		strings.TrimSpace(params.BotID) == "" ||
+		strings.TrimSpace(params.OutputPath) == "" {
+		return nil, invalidParamsErr(errors.New("bot_id and output_path are required"))
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		bot, err := svc.manager.Get(ctx, strings.TrimSpace(params.BotID))
+		if err != nil {
+			return nil, err
+		}
+		var memTopics []string
+		if params.IncludeMemory {
+			memTopics = discoverExportMemoryTopics(bot.Folder)
+		}
+		pkgSchedules := svc.exportBotSchedules(bot.ID)
+		res, err := importexport.ExportBotPackage(importexport.ExportOptions{
+			BotDir:              bot.Folder,
+			ArchivePath:         strings.TrimSpace(params.OutputPath),
+			Name:                bot.Name,
+			AgentHint:           bot.Agent,
+			Schedules:           pkgSchedules,
+			IncludeMemoryTopics: memTopics,
+			IncludeAvatar:       true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		warnings := append([]string(nil), res.NotIncluded...)
+		for _, fl := range res.Flags {
+			warnings = append(warnings, fmt.Sprintf("%s:%d (%s)", fl.Where, fl.Line, fl.Kind))
+		}
+		return rpcv1.BotExportPackageResult{
+			ArchivePath: res.ArchivePath,
+			SHA256:      res.ArchiveSHA256,
+			FileCount:   len(res.Manifest.Files),
+			Bytes:       res.CompressedBytes,
+			Warnings:    warnings,
+		}, nil
+	})
+}
+
+func (d *Daemon) handleBotImportArchive(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotImportArchiveParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ArchivePath) == "" {
+		return nil, invalidParamsErr(errors.New("archive_path is required"))
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		if err := os.MkdirAll(d.cfg.DataDir, 0o700); err != nil {
+			return nil, err
+		}
+		stageParent, err := os.MkdirTemp(d.cfg.DataDir, ".import-archive-*")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = os.RemoveAll(stageParent) }()
+
+		destDir := filepath.Join(stageParent, "unpacked")
+		var expect *importexport.ImportArchiveExpect
+		if sha := strings.TrimSpace(params.ExpectedSHA256); sha != "" {
+			expect = &importexport.ImportArchiveExpect{ArchiveSHA256: sha}
+		}
+		pkg, err := importexport.ImportBotPackageArchive(strings.TrimSpace(params.ArchivePath), destDir, expect)
+		if err != nil {
+			return nil, err
+		}
+		soulBytes, err := os.ReadFile(filepath.Join(destDir, importexport.BotPackageSoulPath))
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(params.Name)
+		if name == "" {
+			name = strings.TrimSpace(pkg.Bot.Name)
+		}
+		if name == "" {
+			name = "imported-bot"
+		}
+		agent := strings.TrimSpace(params.Agent)
+		if agent == "" {
+			agent = strings.TrimSpace(pkg.Bot.AgentHint)
+		}
+		if agent == "" {
+			agent = "codex"
+		}
+		slug, err := resolveImportSlug(ctx, svc.manager, params.Slug, name)
+		if err != nil {
+			return nil, err
+		}
+		bot, err := svc.manager.Create(ctx, bots.CreateRequest{
+			Slug:  slug,
+			Name:  name,
+			Agent: agent,
+			Model: strings.TrimSpace(params.Model),
+			Soul:  string(soulBytes),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := copyVerifiedArchiveFiles(destDir, bot.Folder, pkg.Manifest.Files); err != nil {
+			_ = svc.manager.Delete(ctx, bot.ID, true)
+			return nil, err
+		}
+		skillsImported := len(pkg.Bot.Skills)
+		if skillsImported > 0 {
+			if _, err := svc.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
+				_ = svc.manager.Delete(ctx, bot.ID, true)
+				return nil, err
+			}
+		}
+		schedulesImported := 0
+		for _, sc := range pkg.Bot.Schedules {
+			if err := svc.registerDisabledImportedSchedule(ctx, bot.ID, sc.Name, sc.Schedule, sc.Prompt); err != nil {
+				svc.removeBotSchedules(ctx, bot.ID)
+				_ = svc.manager.Delete(ctx, bot.ID, true)
+				return nil, err
+			}
+			schedulesImported++
+		}
+		return rpcv1.BotImportArchiveResult{
+			Bot:               toBotRecord(bot),
+			SkillsImported:    skillsImported,
+			SchedulesImported: schedulesImported,
+		}, nil
+	})
+}
+
+func (d *Daemon) handleBotScheduleList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotScheduleListParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		filterBotID := strings.TrimSpace(params.BotID)
+		if filterBotID != "" {
+			if bot, err := svc.manager.Get(ctx, filterBotID); err == nil {
+				filterBotID = bot.ID
+			}
+		}
+		now := time.Now().UTC()
+		svc.schedMu.Lock()
+		entries := make([]botScheduleEntry, 0, len(svc.schedules))
+		for _, entry := range svc.schedules {
+			if filterBotID != "" && entry.BotID != filterBotID {
+				continue
+			}
+			entries = append(entries, *entry)
+		}
+		svc.schedMu.Unlock()
+
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].TriggerID < entries[j].TriggerID
+		})
+		out := make([]rpcv1.BotScheduleRecord, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, e.toRecord(now))
+		}
+		return rpcv1.BotScheduleListResult{Schedules: out}, nil
+	})
+}
+
+func (d *Daemon) handleBotScheduleSet(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		rpcv1.BotScheduleSetParams
+		PermissionCeiling string `json:"permission_ceiling,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.TriggerID) == "" {
+		return nil, invalidParamsErr(errors.New("trigger_id is required"))
+	}
+	triggerID := strings.TrimSpace(params.TriggerID)
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		svc.dispOpMu.Lock()
+		defer svc.dispOpMu.Unlock()
+
+		if params.Remove {
+			return svc.removeScheduleLocked(ctx, triggerID)
+		}
+		if strings.TrimSpace(params.BotID) == "" {
+			return nil, invalidParamsErr(errors.New("bot_id is required"))
+		}
+		bot, err := svc.manager.Get(ctx, strings.TrimSpace(params.BotID))
+		if err != nil {
+			return nil, err
+		}
+
+		svc.schedMu.Lock()
+		prev, existed := svc.schedules[triggerID]
+		var prevCopy botScheduleEntry
+		if existed {
+			prevCopy = *prev
+		}
+		enabledOthers := 0
+		for id, entry := range svc.schedules {
+			if id != triggerID && entry.Enabled {
+				enabledOthers++
+			}
+		}
+		svc.schedMu.Unlock()
+
+		if existed && prevCopy.BotID != bot.ID {
+			return nil, &rpcv1.Error{
+				Code:    rpcv1.CodeOperationConflict,
+				Message: "trigger_id belongs to another bot",
+			}
+		}
+
+		name := strings.TrimSpace(params.Name)
+		if name == "" && existed {
+			name = prevCopy.Name
+		}
+		if name == "" {
+			name = triggerID
+		}
+		scheduleExpr := strings.TrimSpace(params.Schedule)
+		if scheduleExpr == "" && existed {
+			scheduleExpr = prevCopy.Schedule
+		}
+		if scheduleExpr == "" {
+			return nil, invalidParamsErr(errors.New("schedule is required"))
+		}
+
+		now := time.Now().UTC()
+		if _, _, err := triggers.ValidateBotRoutineCadence(scheduleExpr, now); err != nil {
+			return nil, err
+		}
+		if params.Enabled {
+			if err := triggers.ValidateEnabledRoutineCount(enabledOthers + 1); err != nil {
+				return nil, err
+			}
+		}
+
+		ceiling := strings.TrimSpace(params.PermissionCeiling)
+		if ceiling == "" {
+			ceiling = "L2"
+		}
+		wake := integrationsv1.DefaultOSWakePolicy()
+		wake.RequireLocalAuth = true
+		wake.WakeMechanism = integrationsv1.WakeNone
+		confirmedBy := strings.TrimSpace(params.ConfirmedBy)
+		if params.OptInConfirmed {
+			if confirmedBy == "" {
+				confirmedBy = "owner"
+			}
+			wake.OptInConfirmed = true
+			wake.ConfirmedBy = confirmedBy
+			wake.ConfirmedAt = now
+		}
+
+		spec := integrationsv1.TriggerSpec{
+			TriggerID:         triggerID,
+			WorkspaceID:       bot.ID,
+			Kind:              integrationsv1.TriggerSchedule,
+			Enabled:           params.Enabled,
+			Schedule:          scheduleExpr,
+			PermissionCeiling: ceiling,
+			WakePolicy:        wake,
+			CreatedAt:         now,
+		}
+		if err := svc.dispatcher.Register(ctx, spec); err != nil {
+			return nil, err
+		}
+
+		nextEntry := botScheduleEntry{
+			TriggerID:           triggerID,
+			BotID:               bot.ID,
+			Name:                name,
+			Schedule:            scheduleExpr,
+			Prompt:              prevCopy.Prompt,
+			Enabled:             params.Enabled,
+			OptInConfirmed:      params.OptInConfirmed,
+			ConfirmedBy:         confirmedBy,
+			ConsecutiveFailures: prevCopy.ConsecutiveFailures,
+			AutoDisabled:        prevCopy.AutoDisabled,
+			LastRunAt:           prevCopy.LastRunAt,
+		}
+		if params.Enabled {
+			nextEntry.ConsecutiveFailures = 0
+			nextEntry.AutoDisabled = false
+		}
+		nextRunAt := computeScheduleNextRunAt(triggerID, scheduleExpr, nextEntry.Enabled, now)
+		if err := svc.upsertScheduleRow(ctx, nextEntry, nextRunAt, now); err != nil {
+			if existed {
+				_ = svc.dispatcher.Register(ctx, prevCopy.toTriggerSpec(now))
+			} else {
+				_ = svc.dispatcher.Unregister(ctx, triggerID)
+			}
+			return nil, err
+		}
+
+		svc.schedMu.Lock()
+		svc.schedules[triggerID] = &nextEntry
+		svc.schedMu.Unlock()
+
+		if nextEntry.Enabled && !d.botsSuspended.Load() {
+			if err := svc.startDispatcherLocked(ctx); err != nil {
+				return nil, err
+			}
+		} else if !svc.hasEnabledSchedulesLocked() {
+			svc.stopDispatcherLocked(ctx)
+		}
+		return nextEntry.toRecord(now), nil
+	})
+}
+
+func (d *Daemon) handleBotLookNow(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		rpcv1.BotLookAroundRunParams
+		TriggerID string `json:"trigger_id,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
+		return nil, invalidParamsErr(errors.New("bot_id is required"))
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		bot, err := svc.manager.Get(ctx, strings.TrimSpace(params.BotID))
+		if err != nil {
+			return nil, err
+		}
+		return d.executeBotLookAround(ctx, svc, bot, params.BotLookAroundRunParams, strings.TrimSpace(params.TriggerID))
+	})
+}
+
+func (d *Daemon) executeBotLookAround(
+	ctx context.Context,
+	svc *botsService,
+	bot bots.Bot,
+	params rpcv1.BotLookAroundRunParams,
+	triggerID string,
+) (rpcv1.BotLookAroundRunResult, error) {
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	if bot.Paused && !params.Scheduled {
+		return rpcv1.BotLookAroundRunResult{}, &rpcv1.Error{
+			Code:    rpcv1.CodeOperationConflict,
+			Message: "bot is paused",
+		}
+	}
+
+	var gate *maintenance.RunGate
+	if params.Scheduled {
+		watch := svc.power.WatchRun(5 * time.Minute)
+		defer watch.End()
+		mayStart := func() bool {
+			if d.botsSuspended.Load() {
+				return false
+			}
+			cur, gerr := svc.manager.Get(ctx, bot.ID)
+			return gerr == nil && !cur.Paused
+		}
+		gate = maintenance.NewRunGate(svc.power, watch, true, mayStart)
+		if err := gate.BeforeFirstMessage(ctx); err != nil {
+			return rpcv1.BotLookAroundRunResult{
+				BotID:   bot.ID,
+				Allowed: false,
+				Status:  "deferred",
+				Reason:  err.Error(),
+				RanAt:   nowStr,
+			}, nil
+		}
+		defer gate.Finish()
+	}
+
+	toolName := strings.TrimSpace(params.ToolName)
+	cmd := strings.TrimSpace(params.Command)
+	if toolName != "" || cmd != "" {
+		if toolName == "" {
+			toolName = "Bash"
+		}
+		dec := maintenance.LookAroundToolCallDecision(toolName, params.Command, runtime.GOOS == "windows")
+		if !dec.Allowed {
+			return rpcv1.BotLookAroundRunResult{
+				BotID:   bot.ID,
+				Allowed: false,
+				Status:  "denied",
+				Reason:  dec.Reason,
+				RanAt:   nowStr,
+			}, nil
+		}
+	}
+
+	if gate != nil && !gate.BeforeDelivery() {
+		return rpcv1.BotLookAroundRunResult{
+			BotID:   bot.ID,
+			Allowed: false,
+			Status:  "withheld",
+			Reason:  maintenance.ErrRunWithheld.Error(),
+			RanAt:   nowStr,
+		}, nil
+	}
+
+	quiet := false
+	status := "ok"
+	summary := ""
+	if strings.TrimSpace(params.ReplyText) != "" {
+		if maintenance.IsQuietBotResult(params.ReplyText) {
+			quiet = true
+			status = "quiet"
+		} else {
+			summary = strings.TrimSpace(maintenance.StripQuietBotMarker(params.ReplyText))
+		}
+	}
+
+	if params.Scheduled && triggerID != "" {
+		svc.recordScheduleOutcome(ctx, triggerID, nil)
+	}
+	return rpcv1.BotLookAroundRunResult{
+		BotID:   bot.ID,
+		Allowed: true,
+		Quiet:   quiet,
+		Status:  status,
+		Summary: summary,
+		RanAt:   nowStr,
+	}, nil
+}
+
+func (d *Daemon) handleBotTidyNow(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotTidyUpRunParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
+		return nil, invalidParamsErr(errors.New("bot_id is required"))
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		bot, err := svc.manager.Get(ctx, strings.TrimSpace(params.BotID))
+		if err != nil {
+			return nil, err
+		}
+		if err := home.AssertBotOwnsHome(bot.Folder, bot.ID); err != nil {
+			return nil, err
+		}
+		memPath := filepath.Join(bot.Folder, "MEMORY.md")
+		memBytes, err := os.ReadFile(memPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		memoryText := string(memBytes)
+		snapshot := maintenance.BuildMemorySnapshot(memoryText)
+		memRec := svc.manager.Memory()
+		if strings.TrimSpace(params.ReplyText) == "" {
+			return rpcv1.BotTidyUpRunResult{
+				BotID:         bot.ID,
+				SnapshotLines: len(snapshot),
+				AppliedOps:    0,
+				NewVersion:    memRec.Version(bot.ID),
+			}, nil
+		}
+		rawOps, ok := maintenance.ParseTidyUpOps(params.ReplyText)
+		if !ok {
+			return nil, maintenance.ErrTidyUpInvalidOps
+		}
+		_, _ = maintenance.CheckTidyUpOps(memoryText, rawOps, nil)
+		applied, err := maintenance.ApplyTidyUpOps(ctx, svc.db, nil, maintenance.TidyUpApplyRequest{
+			BotID:  bot.ID,
+			Folder: bot.Folder,
+			Memory: memoryText,
+			Reply:  params.ReplyText,
+			Record: memRec,
+		})
+		if err != nil {
+			if errors.Is(err, maintenance.ErrTidyUpAllSkipped) {
+				return rpcv1.BotTidyUpRunResult{
+					BotID:         bot.ID,
+					SnapshotLines: len(snapshot),
+					AppliedOps:    0,
+					Errors:        applied.Skipped,
+					NewVersion:    memRec.Version(bot.ID),
+				}, nil
+			}
+			return nil, err
+		}
+		appliedOps := 0
+		if !applied.Change.Empty() {
+			appliedOps = len(rawOps) - len(applied.Skipped)
+			if appliedOps < 1 {
+				appliedOps = len(applied.Change.Removed)
+			}
+		}
+		return rpcv1.BotTidyUpRunResult{
+			BotID:         bot.ID,
+			SnapshotLines: len(snapshot),
+			AppliedOps:    appliedOps,
+			Errors:        applied.Skipped,
+			NewVersion:    memRec.Version(bot.ID),
+		}, nil
+	})
+}
+
+func (d *Daemon) handleBotChiefDigest(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		LookbackHours int `json:"lookback_hours,omitempty"`
+	}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		var lookback time.Duration
+		if params.LookbackHours > 0 {
+			lookback = time.Duration(params.LookbackHours) * time.Hour
+		}
+		needsYou, err := svc.chief.AggregateNeedsYou(ctx)
+		if err != nil {
+			return nil, err
+		}
+		digest, err := svc.chief.BuildDigest(ctx, lookback)
+		if err != nil {
+			return nil, err
+		}
+		nyOut := make([]rpcv1.BotChiefNeedsYou, 0, len(needsYou))
+		for _, ny := range needsYou {
+			summary := strings.TrimSpace(ny.Title)
+			if extra := strings.TrimSpace(ny.Summary); extra != "" {
+				if summary != "" {
+					summary += ": " + extra
+				} else {
+					summary = extra
+				}
+			}
+			nyOut = append(nyOut, rpcv1.BotChiefNeedsYou{
+				ID:      ny.ID,
+				Kind:    string(ny.Kind),
+				BotID:   ny.BotID,
+				Summary: summary,
+				Urgency: ny.Urgency,
+			})
+		}
+		var highlights []rpcv1.BotChiefEntry
+		appendBucket := func(entries []maintenance.DigestEntry) {
+			for _, e := range entries {
+				highlights = append(highlights, rpcv1.BotChiefEntry{
+					Section: string(e.Section),
+					BotID:   e.BotID,
+					Summary: strings.TrimSpace(e.Title),
+				})
+			}
+		}
+		appendBucket(digest.Now)
+		appendBucket(digest.Today)
+		appendBucket(digest.BeingHandled)
+		appendBucket(digest.Done)
+		return rpcv1.BotChiefDigestResult{
+			GeneratedAt:   digest.GeneratedAt.UTC().Format(time.RFC3339Nano),
+			NeedsYouCount: len(nyOut),
+			NeedsYou:      nyOut,
+			Highlights:    highlights,
+		}, nil
+	})
+}
+
+func (d *Daemon) onScheduledBotTrigger(svc *botsService, ev triggers.TriggerEvent) error {
+	if d.botsSuspended.Load() {
+		return nil
+	}
+	svc.schedMu.Lock()
+	entry, ok := svc.schedules[ev.TriggerID]
+	dispCtx := svc.dispCtx
+	if !ok || !entry.Enabled || dispCtx == nil {
+		svc.schedMu.Unlock()
+		return nil
+	}
+	botID := entry.BotID
+	svc.schedMu.Unlock()
+
+	runCtx, cancel := context.WithTimeout(dispCtx, 10*time.Second)
+	defer cancel()
+	bot, err := svc.manager.Get(runCtx, botID)
+	if err != nil {
+		svc.recordScheduleOutcome(runCtx, ev.TriggerID, err)
+		return err
+	}
+	_, runErr := d.executeBotLookAround(runCtx, svc, bot, rpcv1.BotLookAroundRunParams{
+		BotID:     bot.ID,
+		Scheduled: true,
+	}, ev.TriggerID)
+	if runErr != nil {
+		svc.recordScheduleOutcome(runCtx, ev.TriggerID, runErr)
+	}
+	return runErr
+}
+
+func (s *botsService) hydrateSchedules(ctx context.Context) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, bot_id, name, schedule_expr, prompt, enabled, consecutive_failures, paused_reason
+		FROM bot_schedules
+		ORDER BY id ASC`)
+	if err != nil {
+		return
+	}
+	defer func() { _ = rows.Close() }()
+	now := time.Now().UTC()
+	for rows.Next() {
+		var e botScheduleEntry
+		var enabledInt int
+		var pausedReason string
+		if scanErr := rows.Scan(
+			&e.TriggerID, &e.BotID, &e.Name, &e.Schedule, &e.Prompt,
+			&enabledInt, &e.ConsecutiveFailures, &pausedReason,
+		); scanErr != nil {
+			continue
+		}
+		e.Enabled = enabledInt == 1
+		e.AutoDisabled = pausedReason == "auto_disabled"
+		if e.Enabled {
+			e.OptInConfirmed = true
+			e.ConfirmedBy = "owner"
+		}
+		entryCopy := e
+		s.schedules[e.TriggerID] = &entryCopy
+		_ = s.dispatcher.Register(ctx, entryCopy.toTriggerSpec(now))
+	}
+}
+
+func (s *botsService) registerDisabledImportedSchedule(
+	ctx context.Context,
+	botID, name, scheduleExpr, prompt string,
+) error {
+	s.dispOpMu.Lock()
+	defer s.dispOpMu.Unlock()
+
+	triggerID := newDaemonID("sched")
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "imported-schedule"
+	}
+	now := time.Now().UTC()
+	entry := botScheduleEntry{
+		TriggerID: triggerID,
+		BotID:     botID,
+		Name:      cleanName,
+		Schedule:  strings.TrimSpace(scheduleExpr),
+		Prompt:    prompt,
+		Enabled:   false,
+	}
+	if err := s.dispatcher.Register(ctx, entry.toTriggerSpec(now)); err != nil {
+		return err
+	}
+	if err := s.upsertScheduleRow(ctx, entry, "", now); err != nil {
+		_ = s.dispatcher.Unregister(ctx, triggerID)
+		return err
+	}
+	s.schedMu.Lock()
+	s.schedules[triggerID] = &entry
+	s.schedMu.Unlock()
+	return nil
+}
+
+func (s *botsService) removeScheduleLocked(ctx context.Context, triggerID string) (rpcv1.BotScheduleRecord, error) {
+	s.schedMu.Lock()
+	prev, ok := s.schedules[triggerID]
+	var prevCopy botScheduleEntry
+	if ok {
+		prevCopy = *prev
+	}
+	s.schedMu.Unlock()
+	if !ok {
+		return rpcv1.BotScheduleRecord{}, triggers.ErrTriggerNotFound
+	}
+	if err := s.dispatcher.Unregister(ctx, triggerID); err != nil && !errors.Is(err, triggers.ErrTriggerNotFound) {
+		return rpcv1.BotScheduleRecord{}, err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM bot_schedules WHERE id = ?`, triggerID); err != nil {
+		return rpcv1.BotScheduleRecord{}, err
+	}
+	s.schedMu.Lock()
+	delete(s.schedules, triggerID)
+	s.schedMu.Unlock()
+	if !s.hasEnabledSchedulesLocked() {
+		s.stopDispatcherLocked(ctx)
+	}
+	prevCopy.Enabled = false
+	return prevCopy.toRecord(time.Now().UTC()), nil
+}
+
+func (s *botsService) removeBotSchedules(ctx context.Context, botID string) {
+	s.dispOpMu.Lock()
+	defer s.dispOpMu.Unlock()
+
+	s.schedMu.Lock()
+	var ids []string
+	for id, entry := range s.schedules {
+		if entry.BotID == botID {
+			ids = append(ids, id)
+		}
+	}
+	s.schedMu.Unlock()
+
+	for _, id := range ids {
+		_ = s.dispatcher.Unregister(ctx, id)
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_schedules WHERE id = ?`, id)
+		s.schedMu.Lock()
+		delete(s.schedules, id)
+		s.schedMu.Unlock()
+	}
+	if !s.hasEnabledSchedulesLocked() {
+		s.stopDispatcherLocked(ctx)
+	}
+}
+
+func (s *botsService) recordScheduleOutcome(ctx context.Context, triggerID string, runErr error) {
+	now := time.Now().UTC()
+	s.schedMu.Lock()
+	entry, ok := s.schedules[triggerID]
+	if !ok {
+		s.schedMu.Unlock()
+		return
+	}
+	nextFailures, autoPause := triggers.RecordRoutineOutcome(entry.ConsecutiveFailures, runErr)
+	entry.ConsecutiveFailures = nextFailures
+	entry.LastRunAt = now
+	if autoPause {
+		entry.Enabled = false
+		entry.AutoDisabled = true
+	}
+	snapshot := *entry
+	s.schedMu.Unlock()
+
+	pausedReason := ""
+	if snapshot.AutoDisabled {
+		pausedReason = "auto_disabled"
+	}
+	enabledInt := 0
+	if snapshot.Enabled {
+		enabledInt = 1
+	}
+	nextRun := computeScheduleNextRunAt(snapshot.TriggerID, snapshot.Schedule, snapshot.Enabled, now)
+	var nextArg any
+	if nextRun != "" {
+		nextArg = nextRun
+	}
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE bot_schedules
+		SET enabled = ?, paused_reason = ?, consecutive_failures = ?,
+		    last_run_at = ?, next_run_at = ?, updated_at = ?
+		WHERE id = ?`,
+		enabledInt, pausedReason, snapshot.ConsecutiveFailures,
+		now.Format(botScheduleTSFormat), nextArg, now.Format(botScheduleTSFormat), snapshot.TriggerID,
+	)
+}
+
+func (s *botsService) upsertScheduleRow(
+	ctx context.Context,
+	entry botScheduleEntry,
+	nextRunAt string,
+	now time.Time,
+) error {
+	enabledInt := 0
+	if entry.Enabled {
+		enabledInt = 1
+	}
+	pausedReason := ""
+	if entry.AutoDisabled {
+		pausedReason = "auto_disabled"
+	}
+	var nextArg any
+	if nextRunAt != "" {
+		nextArg = nextRunAt
+	}
+	ts := now.Format(botScheduleTSFormat)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO bot_schedules (
+			id, bot_id, name, schedule_expr, prompt, enabled,
+			paused_reason, consecutive_failures, next_run_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			schedule_expr = excluded.schedule_expr,
+			prompt = excluded.prompt,
+			enabled = excluded.enabled,
+			paused_reason = excluded.paused_reason,
+			consecutive_failures = excluded.consecutive_failures,
+			next_run_at = excluded.next_run_at,
+			updated_at = excluded.updated_at`,
+		entry.TriggerID, entry.BotID, entry.Name, entry.Schedule, entry.Prompt,
+		enabledInt, pausedReason, entry.ConsecutiveFailures, nextArg, ts, ts,
+	)
+	return err
+}
+
+func (s *botsService) exportBotSchedules(botID string) []importexport.PackageSchedule {
+	s.schedMu.Lock()
+	var entries []botScheduleEntry
+	for _, entry := range s.schedules {
+		if entry.BotID == botID {
+			entries = append(entries, *entry)
+		}
+	}
+	s.schedMu.Unlock()
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].TriggerID < entries[j].TriggerID
+	})
+	out := make([]importexport.PackageSchedule, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, importexport.PackageSchedule{
+			Name:     e.Name,
+			Schedule: e.Schedule,
+			Prompt:   e.Prompt,
+			Disabled: true,
+		})
+	}
+	return out
+}
+
+func (e botScheduleEntry) toTriggerSpec(now time.Time) integrationsv1.TriggerSpec {
+	wake := integrationsv1.DefaultOSWakePolicy()
+	wake.RequireLocalAuth = true
+	wake.WakeMechanism = integrationsv1.WakeNone
+	if e.OptInConfirmed {
+		confirmedBy := strings.TrimSpace(e.ConfirmedBy)
+		if confirmedBy == "" {
+			confirmedBy = "owner"
+		}
+		wake.OptInConfirmed = true
+		wake.ConfirmedBy = confirmedBy
+		wake.ConfirmedAt = now
+	}
+	return integrationsv1.TriggerSpec{
+		TriggerID:         e.TriggerID,
+		WorkspaceID:       e.BotID,
+		Kind:              integrationsv1.TriggerSchedule,
+		Enabled:           e.Enabled,
+		Schedule:          e.Schedule,
+		PermissionCeiling: "L2",
+		WakePolicy:        wake,
+		CreatedAt:         now,
+	}
+}
+
+func (e botScheduleEntry) toRecord(now time.Time) rpcv1.BotScheduleRecord {
+	return rpcv1.BotScheduleRecord{
+		TriggerID:           e.TriggerID,
+		BotID:               e.BotID,
+		Name:                e.Name,
+		Schedule:            e.Schedule,
+		Enabled:             e.Enabled,
+		NextRunAt:           computeScheduleNextRunAt(e.TriggerID, e.Schedule, e.Enabled, now),
+		ConsecutiveFailures: e.ConsecutiveFailures,
+		AutoDisabled:        e.AutoDisabled,
+	}
+}
+
+func computeScheduleNextRunAt(triggerID, expr string, enabled bool, now time.Time) string {
+	if !enabled || strings.TrimSpace(expr) == "" {
+		return ""
+	}
+	sched, err := triggers.ParseSchedule(expr)
+	if err != nil {
+		return ""
+	}
+	nextAt, _, ok := sched.NextWithSpread(triggerID, now)
+	if !ok {
+		return ""
+	}
+	return triggers.ShownNextRunAt(nextAt, now).UTC().Format(botScheduleTSFormat)
+}
+
+func parseImportApp(raw string) (importexport.ImportApp, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(importexport.AppFolder):
+		return importexport.AppFolder, nil
+	case string(importexport.AppOrca):
+		return importexport.AppOrca, nil
+	case string(importexport.AppOpenClaw):
+		return importexport.AppOpenClaw, nil
+	case string(importexport.AppHermes):
+		return importexport.AppHermes, nil
+	case string(importexport.AppOpenBot):
+		return importexport.AppOpenBot, nil
+	default:
+		return "", fmt.Errorf("unsupported import app %q", raw)
+	}
+}
+
+func truncateImportPreview(text string, maxRunes int) string {
+	trimmed := strings.TrimSpace(text)
+	if maxRunes <= 0 || utf8.RuneCountInString(trimmed) <= maxRunes {
+		return trimmed
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range trimmed {
+		if count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return b.String() + "..."
+}
+
+func resolveImportSlug(ctx context.Context, mgr *bots.Manager, explicitSlug, fallbackName string) (string, error) {
+	if trimmed := strings.TrimSpace(explicitSlug); trimmed != "" {
+		return trimmed, nil
+	}
+	base := deriveGroupSlug(fallbackName)
+	if home.ValidateSlug(base) != nil {
+		base = newDaemonID("bot")
+	}
+	if _, err := mgr.Get(ctx, base); errors.Is(err, bots.ErrBotNotFound) {
+		return base, nil
+	}
+	for i := 2; i <= 100; i++ {
+		cand := fmt.Sprintf("%s-%d", base, i)
+		if _, err := mgr.Get(ctx, cand); errors.Is(err, bots.ErrBotNotFound) {
+			return cand, nil
+		}
+	}
+	return newDaemonID("bot"), nil
+}
+
+func installImportedSkills(botFolder string, skills []importexport.ImportedSkill) (int, error) {
+	if len(skills) == 0 {
+		return 0, nil
+	}
+	root, err := pathguard.ResolveRootDir(botFolder, "bot home")
+	if err != nil {
+		return 0, err
+	}
+	imported := 0
+	for _, sk := range skills {
+		if home.ValidateSlug(sk.Name) != nil {
+			continue
+		}
+		rawMD, hasMD := sk.Files["SKILL.md"]
+		if !hasMD {
+			continue
+		}
+		sanitizedMD, _, ok := importexport.SanitizeSkillMD(rawMD, sk.Name)
+		if !ok {
+			if strings.HasPrefix(strings.TrimLeft(rawMD, "\ufeff \t\r\n"), "---") {
+				continue
+			}
+			sanitizedMD = "---\nname: " + sk.Name + "\n---\n" + importexport.WithoutHiddenCharacters(rawMD)
+		}
+		skillDir := filepath.Join(root, "skills", sk.Name)
+		skillMD := filepath.Join(skillDir, "SKILL.md")
+		if !pathguard.IsStrictlyWithinRoot(root, skillDir) || !pathguard.IsStrictlyWithinRoot(root, skillMD) {
+			return imported, fmt.Errorf("%w: %s", pathguard.ErrTraversal, sk.Name)
+		}
+		if err := os.MkdirAll(skillDir, 0o700); err != nil {
+			return imported, err
+		}
+		if err := pathguard.WriteFileAtomic(skillMD, []byte(sanitizedMD), 0o600); err != nil {
+			return imported, err
+		}
+		for rel, content := range sk.Files {
+			if rel == "SKILL.md" || !importexport.IsSafeSkillDocument(rel) {
+				continue
+			}
+			target := filepath.Join(skillDir, filepath.FromSlash(rel))
+			if !pathguard.IsStrictlyWithinRoot(skillDir, target) {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				return imported, err
+			}
+			clean := importexport.WithoutHiddenCharacters(content)
+			if err := pathguard.WriteFileAtomic(target, []byte(clean), 0o600); err != nil {
+				return imported, err
+			}
+		}
+		imported++
+	}
+	return imported, nil
+}
+
+func copyVerifiedArchiveFiles(stageDir, botFolder string, entries []importexport.TransportFileEntry) error {
+	stageRoot, err := pathguard.ResolveRootDir(stageDir, "import stage")
+	if err != nil {
+		return err
+	}
+	botRoot, err := pathguard.ResolveRootDir(botFolder, "bot home")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Role, "skill:") && entry.Role != "memory" && entry.Role != "avatar" {
+			continue
+		}
+		src := filepath.Join(stageRoot, filepath.FromSlash(entry.Path))
+		dst := filepath.Join(botRoot, filepath.FromSlash(entry.Path))
+		if !pathguard.IsStrictlyWithinRoot(stageRoot, src) || !pathguard.IsStrictlyWithinRoot(botRoot, dst) {
+			return fmt.Errorf("%w: %s", pathguard.ErrTraversal, entry.Path)
+		}
+		raw, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return err
+		}
+		if err := pathguard.WriteFileAtomic(dst, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func discoverExportMemoryTopics(botFolder string) []string {
+	entries, err := os.ReadDir(filepath.Join(botFolder, "memory"))
+	if err != nil {
+		return nil
+	}
+	var topics []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		topic := strings.TrimSuffix(e.Name(), ".md")
+		if home.ValidateSlug(topic) == nil {
+			topics = append(topics, topic)
+		}
+	}
+	sort.Strings(topics)
+	return topics
+}
+
+func toBotRecord(b bots.Bot) rpcv1.BotRecord {
+	return rpcv1.BotRecord{
+		ID:                   b.ID,
+		Slug:                 b.Slug,
+		Name:                 b.Name,
+		Agent:                b.Agent,
+		Model:                b.Model,
+		Effort:               b.Effort,
+		PermissionMode:       b.PermissionMode,
+		Folder:               b.Folder,
+		AllowWorkerApprovals: b.AllowWorkerApprovals,
+		CLIHomeOverrides:     b.CLIHomeOverrides,
+		Paused:               b.Paused,
+		LookAroundEnabled:    b.LookAroundEnabled,
+		TidyUpEnabled:        b.TidyUpEnabled,
+		SkillLearningEnabled: b.SkillLearningEnabled,
+		TemplateID:           b.TemplateID,
+	}
+}
+
 func mapBotsError(err error) error {
 	switch {
 	case errors.Is(err, bots.ErrBotNotFound),
@@ -1448,7 +2709,8 @@ func mapBotsError(err error) error {
 		errors.Is(err, control.ErrDeliveryNotFound),
 		errors.Is(err, control.ErrWorkerNotFound),
 		errors.Is(err, groups.ErrGroupNotFound),
-		errors.Is(err, maintenance.ErrProposalNotFound):
+		errors.Is(err, maintenance.ErrProposalNotFound),
+		errors.Is(err, triggers.ErrTriggerNotFound):
 		return &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, bots.ErrInvalidAgent),
 		errors.Is(err, bots.ErrInvalidPermissionMode),
@@ -1460,13 +2722,25 @@ func mapBotsError(err error) error {
 		errors.Is(err, groups.ErrAmbiguousMention),
 		errors.Is(err, groups.ErrUnknownLeadingMention),
 		errors.Is(err, groups.ErrReplyBotNotMember),
-		errors.Is(err, maintenance.ErrInvalidSkillProposal):
+		errors.Is(err, maintenance.ErrInvalidSkillProposal),
+		errors.Is(err, maintenance.ErrTidyUpInvalidOps),
+		errors.Is(err, importexport.ErrImportFileTooLarge),
+		errors.Is(err, importexport.ErrImportBinaryFile),
+		errors.Is(err, importexport.ErrPackageInvalid),
+		errors.Is(err, importexport.ErrPackageLimitExceeded),
+		errors.Is(err, importexport.ErrPackageDigestMismatch),
+		errors.Is(err, triggers.ErrRoutineCadenceTooShort),
+		errors.Is(err, triggers.ErrInvalidOnceSpec),
+		errors.Is(err, triggers.ErrInvalidWebhook),
+		errors.Is(err, integrationsv1.ErrInvalidTriggerSpec):
 		return &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
 	case errors.Is(err, items.ErrVersionConflict),
 		errors.Is(err, groups.ErrRevisionConflict):
 		return &rpcv1.Error{Code: rpcv1.CodeStaleRevision, Message: err.Error()}
 	case errors.Is(err, control.ErrDeliveryFenced):
 		return &rpcv1.Error{Code: rpcv1.CodeStaleFence, Message: err.Error()}
+	case errors.Is(err, triggers.ErrRoutineLimitExceeded):
+		return &rpcv1.Error{Code: rpcv1.CodeResourceExhausted, Message: err.Error()}
 	case errors.Is(err, control.ErrWorkerApprovalsDisabled),
 		errors.Is(err, control.ErrWorkerNotOwnedByBot),
 		errors.Is(err, control.ErrHumanApprovalRequired),
@@ -1475,6 +2749,15 @@ func mapBotsError(err error) error {
 		errors.Is(err, control.ErrUnattendedL3Blocked),
 		errors.Is(err, maintenance.ErrSkillPermissionEscalation),
 		errors.Is(err, maintenance.ErrSkillContainsSecret),
+		errors.Is(err, importexport.ErrImportRefused),
+		errors.Is(err, importexport.ErrImportSymlinkRefused),
+		errors.Is(err, importexport.ErrExportBlockedBySecret),
+		errors.Is(err, importexport.ErrPackagePathDisallowed),
+		errors.Is(err, importexport.ErrPackageSymlinkRejected),
+		errors.Is(err, integrationsv1.ErrOSWakeOptInRequired),
+		errors.Is(err, integrationsv1.ErrDefaultStartupDaemon),
+		errors.Is(err, integrationsv1.ErrTriggerAuthRequired),
+		errors.Is(err, integrationsv1.ErrTriggerCeilingForbidden),
 		errors.Is(err, pathguard.ErrTraversal):
 		return &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: err.Error()}
 	case errors.Is(err, bots.ErrBotSlugExists),
@@ -1490,7 +2773,11 @@ func mapBotsError(err error) error {
 		errors.Is(err, control.ErrReceiptInProgress),
 		errors.Is(err, groups.ErrGroupExists),
 		errors.Is(err, groups.ErrOperationConflict),
-		errors.Is(err, maintenance.ErrProposalAlreadyDecided):
+		errors.Is(err, maintenance.ErrProposalAlreadyDecided),
+		errors.Is(err, maintenance.ErrTidyUpMemoryChanged),
+		errors.Is(err, maintenance.ErrTidyUpAllSkipped),
+		errors.Is(err, triggers.ErrTriggerDisabled),
+		errors.Is(err, home.ErrHomeNotOwned):
 		return &rpcv1.Error{Code: rpcv1.CodeOperationConflict, Message: err.Error()}
 	case errors.Is(err, control.ErrRendererUnavailable):
 		return &rpcv1.Error{Code: rpcv1.CodePluginUnavailable, Message: err.Error()}
