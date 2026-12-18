@@ -291,7 +291,10 @@ func hasSecretURL(line string) bool {
 }
 
 func hasSecretQueryParam(line string) bool {
-	for _, word := range strings.Fields(line) {
+	tokens := strings.FieldsFunc(line, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '"' || r == '\'' || r == '`' || r == '<' || r == '>'
+	})
+	for _, word := range tokens {
 		scheme := strings.Index(word, "://")
 		if scheme <= 0 {
 			continue
@@ -304,28 +307,48 @@ func hasSecretQueryParam(line string) bool {
 		if hash := strings.IndexByte(rawQuery, '#'); hash >= 0 {
 			rawQuery = rawQuery[:hash]
 		}
-		vals, err := url.ParseQuery(rawQuery)
-		if err != nil {
+		if queryHasSecretParam(rawQuery) {
+			return true
+		}
+	}
+	return false
+}
+
+func queryHasSecretParam(rawQuery string) bool {
+	trimmed := strings.TrimRight(rawQuery, ";.,)]}")
+	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == '&' || r == ';'
+	}) {
+		if part == "" {
 			continue
 		}
-		for name, list := range vals {
-			hasVal := false
-			for _, v := range list {
-				if v != "" {
-					hasVal = true
-					break
-				}
-			}
-			if !hasVal {
-				continue
-			}
-			for _, part := range strings.FieldsFunc(strings.ToLower(splitIdentifierWords(name)), func(r rune) bool {
-				return unicode.IsSpace(r) || r == '.'
-			}) {
-				if secretParamWords[part] {
-					return true
-				}
-			}
+		k, v, hasEq := strings.Cut(part, "=")
+		if !hasEq {
+			continue
+		}
+		if unescV, err := url.QueryUnescape(v); err == nil {
+			v = unescV
+		}
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		rawKey := k
+		if unescK, err := url.QueryUnescape(k); err == nil {
+			k = unescK
+		}
+		if isSecretQueryKey(k) || (k != rawKey && isSecretQueryKey(rawKey)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSecretQueryKey(name string) bool {
+	for _, part := range strings.FieldsFunc(strings.ToLower(splitIdentifierWords(name)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if secretParamWords[part] {
+			return true
 		}
 	}
 	return false

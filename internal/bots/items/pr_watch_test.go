@@ -241,3 +241,61 @@ func TestPRWatchRestartPersistenceAndConcurrentFetchSerialization(t *testing.T) 
 		t.Fatalf("Resume did not clear paused_reason/awaiting_push: (%+v, %v)", resumed, err)
 	}
 }
+
+func TestPRWatchUnknownEventDroppedAndOrcaBaselinesIntact(t *testing.T) {
+	ctx := context.Background()
+	db := openItemsTestDB(t)
+	now := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+
+	fa := false
+	fetchCalls := 0
+	fetcher := PRStateFetcherFunc(func(_ context.Context, prRef string) (*LivePRInfo, error) {
+		fetchCalls++
+		canonical, repo, num, _ := ParsePRRef(prRef)
+		return &LivePRInfo{Ref: canonical, Repo: repo, Number: num, State: "open", Draft: &fa, HeadSHA: "sha-1"}, nil
+	})
+	ws := NewPRWatchStore(db, fetcher, func() time.Time { return now })
+	watch, err := ws.Register(ctx, "bot-1", "", "org/repo#77", "", "sha-1")
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if dec, err := ws.ProcessEvent(ctx, watch.ID, PRWatchEvent{
+		Event: PREventCIFailed, PRHeadSHA: "sha-1", OccurredAt: now.Add(time.Minute),
+	}, PRWatchSettings{}, true); err != nil || dec.Kind != "wake" || dec.Next.CIRounds != 1 {
+		t.Fatalf("setup ci_failed: (%+v, %v)", dec, err)
+	}
+	callsBefore := fetchCalls
+	unkDec, err := ws.ProcessEvent(ctx, watch.ID, PRWatchEvent{
+		Event: PRWatchEventKind("unknown_garbage"), PRHeadSHA: "sha-1", OccurredAt: now.Add(2 * time.Minute),
+	}, PRWatchSettings{}, true)
+	if err != nil || unkDec.Kind != "drop" || unkDec.Reason != "unknown_event" || unkDec.Changed || fetchCalls != callsBefore {
+		t.Fatalf("PW1 unknown event must drop upfront without gh api or state mutation: dec=%+v calls=%d/%d err=%v",
+			unkDec, fetchCalls, callsBefore, err)
+	}
+	afterUnk, err := ws.Get(ctx, watch.ID)
+	if err != nil || afterUnk.CIRounds != 1 || !afterUnk.AwaitingPush {
+		t.Fatalf("PW1 unknown event must preserve CIRounds and AwaitingPush: (%+v, %v)", afterUnk, err)
+	}
+
+	directDec := EvaluatePRWatchEvent(afterUnk, PRWatchEvent{
+		Event: PRWatchEventKind("bogus"), OccurredAt: now.Add(3 * time.Minute),
+	}, &fa, PRWatchSettings{}, true, now.Add(3*time.Minute))
+	if directDec.Kind != "drop" || directDec.Reason != "unknown_event" || directDec.Next.CIRounds != 1 {
+		t.Fatalf("EvaluatePRWatchEvent unknown event must drop without resetting counters: %+v", directDec)
+	}
+
+	pushEmptyDec := EvaluatePRWatchEvent(afterUnk, PRWatchEvent{
+		Event: PREventPRPushed, PRHeadSHA: "", OccurredAt: now.Add(4 * time.Minute),
+	}, &fa, PRWatchSettings{}, true, now.Add(4*time.Minute))
+	if pushEmptyDec.Kind != "drop" || pushEmptyDec.Reason != "bot_push_recorded" || pushEmptyDec.Next.LastHeadSHA != "" {
+		t.Fatalf("PW2 Orca empty-SHA bot push contract broken: %+v", pushEmptyDec)
+	}
+
+	passDec, err := ws.ProcessEvent(ctx, watch.ID, PRWatchEvent{
+		Event: PREventCIPassed, PRHeadSHA: "sha-1", OccurredAt: now.Add(5 * time.Minute),
+	}, PRWatchSettings{}, true)
+	if err != nil || passDec.Kind != "wake" || passDec.Next.CIRounds != 0 || passDec.Next.AwaitingPush {
+		t.Fatalf("ci_passed must still wake and reset counters: (%+v, %v)", passDec, err)
+	}
+}

@@ -105,24 +105,15 @@ var (
 
 var cliGlobalValueFlags = []string{"pairing-code", "environment"}
 
-var cliBooleanFlags = map[string]struct{}{
-	"accept-changed-state": {}, "activate": {}, "agent-wait": {}, "all": {},
-	"allow-failed-archive-hook": {}, "allow-public": {}, "allow-system-shortcut": {},
-	"annotate": {}, "attachments": {}, "check": {}, "children": {}, "comments": {},
-	"compact": {}, "connect": {}, "current": {}, "current-json": {}, "current-sqlite": {},
-	"debug": {}, "delete-branch": {}, "delta": {}, "dry-run": {}, "enter": {}, "focus": {},
-	"force": {}, "fresh": {}, "full": {}, "full-tree": {}, "grant-desktop-control": {},
-	"help": {}, "if-changed": {}, "include-archived": {}, "include-remote": {},
-	"include-visual-layouts": {}, "index-status": {}, "inject": {}, "interactive": {},
-	"interrupt": {}, "join": {}, "json": {}, "keep-open": {}, "latest-json": {}, "local": {},
-	"me": {}, "messages": {}, "mobile": {}, "mobile-pairing": {}, "new-window": {},
-	"no-pairing": {}, "no-screenshot": {}, "parent-current": {}, "provision": {}, "ready": {},
-	"recipe-json": {}, "reclaim-stale-lock": {}, "references": {}, "refuse-public": {},
-	"reinstall": {}, "relations": {}, "relay": {}, "remove": {}, "removed": {},
-	"restore-window": {}, "return-preamble": {}, "rotate": {}, "run-hooks": {}, "run-setup": {},
-	"screen": {}, "show-profile": {}, "staged": {}, "supervise": {}, "switch": {}, "tab": {},
-	"takeover-legacy": {}, "tasks": {}, "text-stdin": {}, "unread": {}, "urls": {},
-	"value-stdin": {}, "wait": {}, "yes": {},
+var botChatsValueFlags = map[string]struct{}{
+	"bot": {}, "chat": {}, "cursor": {}, "data-dir": {}, "limit": {},
+	"offset": {}, "pipe": {}, "query": {}, "search": {}, "since": {},
+	"socket": {}, "status": {}, "timeout": {}, "until": {},
+}
+
+var botChatsBooleanFlags = map[string]struct{}{
+	"all": {}, "compact": {}, "current": {}, "full": {}, "help": {},
+	"include-archived": {}, "json": {}, "messages": {}, "unread": {},
 }
 
 var lookAroundReadTools = map[string]struct{}{
@@ -439,8 +430,12 @@ func partRefusal(part string, shell LookAroundShell, isWindows bool) string {
 		}
 	}
 	if name == "neowarpd bot chats" {
-		for _, pos := range cliPositionalWords(args) {
-			if pos == "open" {
+		pos, unknownFlag := parseBotChatsArgs(args)
+		if unknownFlag != "" {
+			return notARead(fmt.Sprintf(`"%s" isn't an allowed flag for "neowarpd bot chats"`, unknownFlag))
+		}
+		for _, p := range pos {
+			if p == "open" {
 				return notARead(`"neowarpd bot chats open" changes which tabs are open`)
 			}
 		}
@@ -570,7 +565,7 @@ func ghStaysOnGitHub(args []string) bool {
 	return true
 }
 
-func cliPositionalWords(args []string) []string {
+func parseBotChatsArgs(args []string) ([]string, string) {
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		w := args[i]
@@ -578,18 +573,24 @@ func cliPositionalWords(args []string) []string {
 			pos = append(pos, args[i+1:]...)
 			break
 		}
-		if !strings.HasPrefix(w, "--") {
+		if !strings.HasPrefix(w, "-") || w == "-" {
 			pos = append(pos, w)
 			continue
 		}
-		if strings.Contains(w, "=") {
+		trimmed := strings.TrimLeft(w, "-")
+		name, _, hasEq := strings.Cut(trimmed, "=")
+		if _, isBool := botChatsBooleanFlags[name]; isBool {
 			continue
 		}
-		if _, isBool := cliBooleanFlags[w[2:]]; !isBool && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-			i++
+		if _, isVal := botChatsValueFlags[name]; isVal {
+			if !hasEq && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+			continue
 		}
+		return nil, w
 	}
-	return pos
+	return pos, ""
 }
 
 func matchSelectorFlag(part string) string {

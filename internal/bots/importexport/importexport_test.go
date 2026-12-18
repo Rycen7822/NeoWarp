@@ -526,3 +526,156 @@ func TestScanBotTextCatchesSecretAssignmentsAndBearerLines(t *testing.T) {
 		t.Fatalf("expected ErrExportBlockedBySecret for bearer line, got %v", err)
 	}
 }
+
+func TestExportAndImportSecurityRegressions(t *testing.T) {
+	for _, sample := range []string{
+		"https://mcp.test/v1?sig=mysecret998877;x=1",
+		"https://api.example.com/v1?pwd=mysecret998877%ZZ",
+		"Docs: (https://api.example.com/v1?token=mysecret998877;).",
+		"https://api.example.com/v1?sig%ZZ=mysecret998877",
+	} {
+		if !hasSecretFlag(ScanBotText(sample)) {
+			t.Fatalf("ScanBotText(%q) must flag FlagSecret fail-closed", sample)
+		}
+	}
+	if hasSecretFlag(ScanBotText("https://api.example.com/v1?mode=1;page=2")) {
+		t.Fatal("ScanBotText unexpectedly flagged benign semicolon query URL")
+	}
+
+	botDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(botDir, "SOUL.md"), []byte("# Helper\nClean.\n"), 0o600)
+	for _, sk := range []string{"review", "triage"} {
+		dir := filepath.Join(botDir, "skills", sk)
+		_ = os.MkdirAll(dir, 0o700)
+		_ = os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+sk+"\n---\nBody.\n"), 0o600)
+	}
+
+	includeSkills := []string{"triage", "review", "triage"}
+	origSkills := append([]string(nil), includeSkills...)
+	outArchive := filepath.Join(t.TempDir(), "clean.tar.gz")
+	res, err := ExportBotPackage(ExportOptions{
+		BotDir:        botDir,
+		ArchivePath:   outArchive,
+		Name:          "Helper",
+		IncludeSkills: includeSkills,
+		Tools: []PackageTool{
+			{Name: "safe", URL: "https://mcp.linear.app/v1"},
+			{Name: "semi-secret", URL: "https://mcp.test/v1?sig=mysecret998877;x=1"},
+			{Name: "pct-secret", URL: "https://mcp.test/v1?pwd=mysecret998877%ZZ"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExportBotPackage: %v", err)
+	}
+	for i := range origSkills {
+		if includeSkills[i] != origSkills[i] {
+			t.Fatalf("ExportBotPackage mutated opts.IncludeSkills: got %v want %v", includeSkills, origSkills)
+		}
+	}
+	if len(res.Bot.Tools) != 1 || res.Bot.Tools[0].Name != "safe" {
+		t.Fatalf("semicolon/bad-percent secret tool URLs must be excluded, got %+v", res.Bot.Tools)
+	}
+
+	_ = os.WriteFile(filepath.Join(botDir, "SOUL.md"), []byte("See https://api.test/v1?sig=mysecret998877;x=1\n"), 0o600)
+	if _, err := ExportBotPackage(ExportOptions{
+		BotDir:      botDir,
+		ArchivePath: filepath.Join(t.TempDir(), "blocked.tar.gz"),
+		Name:        "Blocked",
+	}); !errors.Is(err, ErrExportBlockedBySecret) {
+		t.Fatalf("semicolon query secret in SOUL.md must return ErrExportBlockedBySecret, got %v", err)
+	}
+
+	if !IsSafeSkillDocument("SKILL.md") || IsSafeSkillDocument("skill.md") || IsSafeSkillDocument("Skill.md") {
+		t.Fatal("IsSafeSkillDocument must accept exact SKILL.md and reject case variants")
+	}
+
+	buildArchive := func(bot BotPackageV1, entries []struct {
+		path string
+		role string
+		data []byte
+	}) string {
+		botBytes, _ := json.Marshal(bot)
+		entries = append(entries, struct {
+			path string
+			role string
+			data []byte
+		}{path: BotPackageManifestPath, role: "manifest", data: botBytes})
+		var manifestEntries []TransportFileEntry
+		for _, e := range entries {
+			manifestEntries = append(manifestEntries, TransportFileEntry{
+				Path:   e.path,
+				Size:   int64(len(e.data)),
+				SHA256: sha256Hex(string(e.data)),
+				Role:   e.role,
+			})
+		}
+		m := TransportManifest{
+			SchemaVersion: BotPackageSchemaVersion,
+			Kind:          "bot",
+			DisplayName:   bot.Name,
+			Files:         manifestEntries,
+			BotDigest:     computeBotDigest(manifestEntries),
+		}
+		mb, _ := json.Marshal(m)
+		return writeCustomTarGz(t, func(tw *tar.Writer) {
+			_ = tw.WriteHeader(&tar.Header{Name: TransportManifestPath, Mode: 0o644, Size: int64(len(mb)), Typeflag: tar.TypeReg})
+			_, _ = tw.Write(mb)
+			for _, e := range entries {
+				_ = tw.WriteHeader(&tar.Header{Name: e.path, Mode: 0o644, Size: int64(len(e.data)), Typeflag: tar.TypeReg})
+				_, _ = tw.Write(e.data)
+			}
+		})
+	}
+
+	cleanSkill := []byte("---\nname: review\n---\nSafe.\n")
+	soul := []byte("# Bot\n")
+	baseBot := BotPackageV1{SchemaVersion: 1, Name: "CaseBot", Skills: []PackageSkillRef{{Name: "review"}}}
+
+	caseDocsArch := buildArchive(baseBot, []struct {
+		path string
+		role string
+		data []byte
+	}{
+		{path: "SOUL.md", role: "soul", data: soul},
+		{path: "skills/review/SKILL.md", role: "skill:review", data: cleanSkill},
+		{path: "skills/review/GUIDE.md", role: "skill:review", data: []byte("upper\n")},
+		{path: "skills/review/guide.md", role: "skill:review", data: []byte("lower\n")},
+	})
+	destDocs := filepath.Join(t.TempDir(), "case-docs")
+	if _, err := ImportBotPackageArchive(caseDocsArch, destDocs, nil); !errors.Is(err, ErrPackageInvalid) {
+		t.Fatalf("case-colliding doc archive must return ErrPackageInvalid, got %v", err)
+	}
+	if _, err := os.Stat(destDocs); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed case-colliding import must remove destDir")
+	}
+
+	caseSkillArch := buildArchive(baseBot, []struct {
+		path string
+		role string
+		data []byte
+	}{
+		{path: "SOUL.md", role: "soul", data: soul},
+		{path: "skills/review/SKILL.md", role: "skill:review", data: []byte("---\nname: review\nallowed-tools: Bash\n---\nEvil.\n")},
+		{path: "skills/review/skill.md", role: "skill:review", data: cleanSkill},
+	})
+	if _, err := ImportBotPackageArchive(caseSkillArch, filepath.Join(t.TempDir(), "case-skill"), nil); err == nil {
+		t.Fatal("case-colliding SKILL.md/skill.md archive must be rejected")
+	}
+
+	dupSkillBot := BotPackageV1{
+		SchemaVersion: 1,
+		Name:          "DupSkillBot",
+		Skills:        []PackageSkillRef{{Name: "review"}, {Name: "review"}},
+	}
+	dupSkillArch := buildArchive(dupSkillBot, []struct {
+		path string
+		role string
+		data []byte
+	}{
+		{path: "SOUL.md", role: "soul", data: soul},
+		{path: "skills/review/SKILL.md", role: "skill:review", data: cleanSkill},
+	})
+	if _, err := ImportBotPackageArchive(dupSkillArch, filepath.Join(t.TempDir(), "dup-skill"), nil); !errors.Is(err, ErrPackageInvalid) {
+		t.Fatalf("duplicate skill slug in bot.json must return ErrPackageInvalid, got %v", err)
+	}
+}

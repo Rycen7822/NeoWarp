@@ -70,6 +70,9 @@ func FormatJournalLines(entry JournalEntry) []string {
 // AppendMonthlyJournal deterministically and idempotently appends closed item
 // lines to <folder>/memory/journal/YYYY-MM.md without invoking any LLM.
 func AppendMonthlyJournal(folder string, entries []JournalEntry) (int, error) {
+	unlock := lockHomePath(folder)
+	defer unlock()
+
 	byMonth := make(map[string][]string)
 	for _, entry := range entries {
 		month := entry.ClosedAt.UTC().Format("2006-01")

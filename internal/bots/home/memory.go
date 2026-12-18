@@ -41,7 +41,7 @@ var (
 	reFactLine   = regexp.MustCompile(`^(\s*[-*]\s+)(.*)$`)
 	reNotAFact   = regexp.MustCompile(`^(?:#{1,6}(?:\s|$)|\||<!--|[\s*_=:-]+$)`)
 	reDatedFact  = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})(?:\s*[:–—-]\s*|\s+)(.*)$`)
-	reFenceLine  = regexp.MustCompile("^\\s*(```|~~~)")
+	reFenceLine  = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
 	reMultiSpace = regexp.MustCompile(`\s+`)
 
 	// ErrHistoryNotFound indicates the requested bot_memory_history ID does not exist.
@@ -149,16 +149,19 @@ func ApplyMemoryChange(text string, change MemoryChange) string {
 		}
 		kept = append(kept, raw)
 	}
-	for _, add := range change.Added {
-		k := rawFactKey(add.Line)
-		if k == "" {
-			continue
+	if len(change.Added) > 0 {
+		kept = closeUnclosedFenceLines(kept)
+		for _, add := range change.Added {
+			k := rawFactKey(add.Line)
+			if k == "" {
+				continue
+			}
+			if _, exists := present[k]; exists {
+				continue
+			}
+			present[k] = struct{}{}
+			kept = insertNearAnchor(kept, add.Line, add.After)
 		}
-		if _, exists := present[k]; exists {
-			continue
-		}
-		present[k] = struct{}{}
-		kept = insertNearAnchor(kept, add.Line, add.After)
 	}
 	return strings.Join(kept, eol)
 }
@@ -237,20 +240,21 @@ func TagMemoryChanges(before, after, label string) string {
 
 	afterLines := splitNormalizedLines(after)
 	afterFenced := computeFencedLines(afterLines)
+	cleanLabel := sanitizeSourceLabel(label)
 	out := make([]string, len(afterLines))
 	for i, raw := range afterLines {
+		if afterFenced[i] {
+			out[i] = defuseSourceSeparatorLine(raw)
+			continue
+		}
 		if earlierCounts[raw] > 0 {
 			earlierCounts[raw]--
 			out[i] = raw
 			continue
 		}
-		if afterFenced[i] {
-			out[i] = raw
-			continue
-		}
 		f, ok := parseFactLine(i, raw)
 		if !ok {
-			out[i] = raw
+			out[i] = defuseSourceSeparatorLine(raw)
 			continue
 		}
 		cleanText := DefuseSourceSeparator(f.Text)
@@ -261,7 +265,7 @@ func TagMemoryChanges(before, after, label string) string {
 		k := normalizeFactKey(f.Text)
 		src, existed := knownSource[k]
 		if !existed {
-			src = strings.TrimSpace(label)
+			src = cleanLabel
 		}
 		out[i] = formatFactLine(f.Prefix, f.Date, cleanText, src)
 	}
@@ -612,6 +616,7 @@ type ReconcileResult struct {
 }
 
 type botMemoryState struct {
+	opMu          sync.Mutex
 	mu            sync.Mutex
 	initialized   bool
 	versionLoaded bool
@@ -674,6 +679,19 @@ func (r *MemoryRecord) ForgetBot(botID string) {
 	r.mu.Unlock()
 }
 
+// WithBotLock runs fn while holding the exclusive per-bot memory operation lock
+// for botID, serializing tidy-up mutations against ReconcileAfterTurn, Forget,
+// and Undo without deadlocking baseline updates inside fn.
+func (r *MemoryRecord) WithBotLock(botID string, fn func() error) error {
+	if r == nil {
+		return fn()
+	}
+	st := r.botState(botID)
+	st.opMu.Lock()
+	defer st.opMu.Unlock()
+	return fn()
+}
+
 // ApplyTidyUpBaseline updates the in-memory baseline and readdGuard tombstones
 // in place under botID's existing state lock after a tidy-up commit.
 func (r *MemoryRecord) ApplyTidyUpBaseline(botID, nextText string, retiredLines []string) int64 {
@@ -716,6 +734,8 @@ func (r *MemoryRecord) ReconcileAfterTurn(ctx context.Context, req ReconcileRequ
 		return ReconcileResult{}, errors.New("bots/home: bot_id and folder are required")
 	}
 	st := r.botState(req.BotID)
+	st.opMu.Lock()
+	defer st.opMu.Unlock()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if err := r.ensureVersionLoadedLocked(ctx, req.BotID, st); err != nil {
@@ -733,9 +753,10 @@ func (r *MemoryRecord) ReconcileAfterTurn(ctx context.Context, req ReconcileRequ
 		st.initialized = true
 	}
 	before := st.text
+	normalized := stripUnclosedFences(current)
 
-	lost := DiffMemoryFacts(before, current).Removed
-	restoredText := ApplyMemoryChange(current, MemoryChange{Added: lost})
+	lost := DiffMemoryFacts(before, normalized).Removed
+	restoredText := ApplyMemoryChange(normalized, MemoryChange{Added: lost})
 
 	fresh := DiffMemoryFacts(before, restoredText).Added
 	var keptOut []MemoryLine
@@ -803,6 +824,8 @@ func (r *MemoryRecord) Forget(
 	author MemoryAuthor,
 ) (bool, string, error) {
 	st := r.botState(botID)
+	st.opMu.Lock()
+	defer st.opMu.Unlock()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if err := r.ensureVersionLoadedLocked(ctx, botID, st); err != nil {
@@ -846,6 +869,8 @@ func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string
 		return false, ErrHistoryNotFound
 	}
 	st := r.botState(botID)
+	st.opMu.Lock()
+	defer st.opMu.Unlock()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if err := r.ensureVersionLoadedLocked(ctx, botID, st); err != nil {
@@ -1141,22 +1166,30 @@ func splitNormalizedLines(text string) []string {
 	return strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 }
 
+func parseFenceLine(line string) (byte, int, string, bool) {
+	loc := reFenceLine.FindStringSubmatchIndex(line)
+	if len(loc) < 4 {
+		return 0, 0, "", false
+	}
+	tok := line[loc[2]:loc[3]]
+	return tok[0], len(tok), strings.TrimSpace(line[loc[3]:]), true
+}
+
 func computeFencedLines(lines []string) []bool {
 	fenced := make([]bool, len(lines))
 	inFence := false
 	fenceChar := byte(0)
 	fenceLen := 0
 	for i, line := range lines {
-		if m := reFenceLine.FindStringSubmatch(line); len(m) == 2 {
-			tok := m[1]
+		if ch, width, trailing, ok := parseFenceLine(line); ok {
 			if !inFence {
 				inFence = true
-				fenceChar = tok[0]
-				fenceLen = len(tok)
+				fenceChar = ch
+				fenceLen = width
 				fenced[i] = true
 				continue
 			}
-			if tok[0] == fenceChar && len(tok) >= fenceLen {
+			if ch == fenceChar && width >= fenceLen && trailing == "" {
 				fenced[i] = true
 				inFence = false
 				continue
@@ -1165,6 +1198,76 @@ func computeFencedLines(lines []string) []bool {
 		fenced[i] = inFence
 	}
 	return fenced
+}
+
+func unclosedFenceState(lines []string) (int, byte, int, bool) {
+	inFence := false
+	openIdx := -1
+	fenceChar := byte(0)
+	fenceLen := 0
+	for i, line := range lines {
+		if ch, width, trailing, ok := parseFenceLine(line); ok {
+			if !inFence {
+				inFence = true
+				openIdx = i
+				fenceChar = ch
+				fenceLen = width
+				continue
+			}
+			if ch == fenceChar && width >= fenceLen && trailing == "" {
+				inFence = false
+				openIdx = -1
+			}
+		}
+	}
+	return openIdx, fenceChar, fenceLen, inFence
+}
+
+func closeUnclosedFenceLines(lines []string) []string {
+	_, ch, width, open := unclosedFenceState(lines)
+	if !open {
+		return lines
+	}
+	closing := strings.Repeat(string(ch), width)
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		out := make([]string, 0, len(lines)+1)
+		out = append(out, lines[:len(lines)-1]...)
+		out = append(out, closing, "")
+		return out
+	}
+	return append(lines, closing)
+}
+
+func stripUnclosedFences(text string) string {
+	lines := splitNormalizedLines(text)
+	changed := false
+	for {
+		openIdx, _, _, open := unclosedFenceState(lines)
+		if !open {
+			break
+		}
+		lines = append(lines[:openIdx], lines[openIdx+1:]...)
+		changed = true
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(lines, detectEOL(text))
+}
+
+func sanitizeSourceLabel(label string) string {
+	if idx := strings.IndexAny(label, "\r\n"); idx >= 0 {
+		label = label[:idx]
+	}
+	return DefuseSourceSeparator(strings.TrimSpace(label))
+}
+
+func defuseSourceSeparatorLine(raw string) string {
+	if !strings.Contains(raw, "·") {
+		return raw
+	}
+	leadLen := len(raw) - len(strings.TrimLeft(raw, " \t"))
+	return raw[:leadLen] + DefuseSourceSeparator(raw[leadLen:])
 }
 
 func parseFactLine(index int, raw string) (MemoryFact, bool) {
@@ -1214,9 +1317,9 @@ func formatFactLine(prefix, date, text, source string) string {
 		b.WriteString(" — ")
 	}
 	b.WriteString(text)
-	if source != "" {
+	if cleanSource := sanitizeSourceLabel(source); cleanSource != "" {
 		b.WriteString(SourceSeparator)
-		b.WriteString(source)
+		b.WriteString(cleanSource)
 	}
 	return b.String()
 }
@@ -1234,6 +1337,9 @@ func rawFactKey(raw string) string {
 }
 
 func removalKey(raw string) string {
+	if k := rawFactKey(raw); k != "" {
+		return k
+	}
 	return strings.TrimSpace(reMultiSpace.ReplaceAllString(raw, " "))
 }
 
@@ -1288,8 +1394,9 @@ func nonFactLines(text string) []string {
 
 func insertNearAnchor(lines []string, newLine, anchor string) []string {
 	if anchor != "" {
+		fenced := computeFencedLines(lines)
 		for i, line := range lines {
-			if line == anchor {
+			if !fenced[i] && line == anchor {
 				out := make([]string, 0, len(lines)+1)
 				out = append(out, lines[:i+1]...)
 				out = append(out, newLine)
@@ -1297,6 +1404,12 @@ func insertNearAnchor(lines []string, newLine, anchor string) []string {
 				return out
 			}
 		}
+	}
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		out := make([]string, 0, len(lines)+1)
+		out = append(out, lines[:len(lines)-1]...)
+		out = append(out, newLine, "")
+		return out
 	}
 	return append(lines, newLine)
 }

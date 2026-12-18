@@ -44,6 +44,9 @@ type Bot struct {
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 	Paused               bool              `json:"paused"`
+	LookAroundEnabled    bool              `json:"look_around_enabled"`
+	TidyUpEnabled        bool              `json:"tidy_up_enabled"`
+	SkillLearningEnabled bool              `json:"skill_learning_enabled"`
 	TemplateID           string            `json:"template_id,omitempty"`
 	CreatedAt            time.Time         `json:"created_at"`
 	UpdatedAt            time.Time         `json:"updated_at"`
@@ -58,6 +61,9 @@ type CreateRequest struct {
 	Effort               string
 	PermissionMode       string
 	AllowWorkerApprovals bool
+	LookAroundEnabled    bool
+	TidyUpEnabled        bool
+	SkillLearningEnabled bool
 	CLIHomeOverrides     map[string]string
 	TemplateID           string
 	Soul                 string
@@ -74,6 +80,9 @@ type UpdateRequest struct {
 	CLIHomeOverrides     map[string]string
 	ReplaceCLIOverrides  bool
 	Paused               *bool
+	LookAroundEnabled    *bool
+	TidyUpEnabled        *bool
+	SkillLearningEnabled *bool
 }
 
 // Manager coordinates Bot CRUD, home directory reservation/ownership, skill sync,
@@ -174,6 +183,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 		AllowWorkerApprovals: req.AllowWorkerApprovals,
 		CLIHomeOverrides:     overrides,
 		Paused:               false,
+		LookAroundEnabled:    req.LookAroundEnabled,
+		TidyUpEnabled:        req.TidyUpEnabled,
+		SkillLearningEnabled: req.SkillLearningEnabled,
 		TemplateID:           templateID,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -191,12 +203,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 	_, err = m.db.ExecContext(ctx, `
 		INSERT INTO bots (
 			id, slug, name, agent, model, effort, permission_mode, folder,
-			allow_worker_approvals, cli_home_overrides_json, paused, template_id,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+			allow_worker_approvals, cli_home_overrides_json, paused,
+			look_around_enabled, tidy_up_enabled, skill_learning_enabled,
+			template_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
 		bot.ID, bot.Slug, bot.Name, bot.Agent, bot.Model, bot.Effort,
 		bot.PermissionMode, bot.Folder, boolToInt(bot.AllowWorkerApprovals),
-		overridesJSON, bot.TemplateID, ts, ts,
+		overridesJSON, boolToInt(bot.LookAroundEnabled), boolToInt(bot.TidyUpEnabled),
+		boolToInt(bot.SkillLearningEnabled), bot.TemplateID, ts, ts,
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed: bots.slug") {
@@ -214,8 +228,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
 	row := m.db.QueryRowContext(ctx, `
 		SELECT id, slug, name, agent, model, effort, permission_mode, folder,
-		       allow_worker_approvals, cli_home_overrides_json, paused, template_id,
-		       created_at, updated_at
+		       allow_worker_approvals, cli_home_overrides_json, paused,
+		       look_around_enabled, tidy_up_enabled, skill_learning_enabled,
+		       template_id, created_at, updated_at
 		FROM bots
 		WHERE id = ? OR slug = ?
 		LIMIT 1`, idOrSlug, idOrSlug)
@@ -230,8 +245,9 @@ func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
 func (m *Manager) List(ctx context.Context) ([]Bot, error) {
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT id, slug, name, agent, model, effort, permission_mode, folder,
-		       allow_worker_approvals, cli_home_overrides_json, paused, template_id,
-		       created_at, updated_at
+		       allow_worker_approvals, cli_home_overrides_json, paused,
+		       look_around_enabled, tidy_up_enabled, skill_learning_enabled,
+		       template_id, created_at, updated_at
 		FROM bots
 		ORDER BY updated_at DESC, id ASC`)
 	if err != nil {
@@ -304,6 +320,15 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 	if req.Paused != nil {
 		bot.Paused = *req.Paused
 	}
+	if req.LookAroundEnabled != nil {
+		bot.LookAroundEnabled = *req.LookAroundEnabled
+	}
+	if req.TidyUpEnabled != nil {
+		bot.TidyUpEnabled = *req.TidyUpEnabled
+	}
+	if req.SkillLearningEnabled != nil {
+		bot.SkillLearningEnabled = *req.SkillLearningEnabled
+	}
 
 	bot.UpdatedAt = m.nowFn().UTC()
 	overridesJSON, err := marshalOverrides(bot.CLIHomeOverrides)
@@ -317,11 +342,13 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 		UPDATE bots
 		SET name = ?, agent = ?, model = ?, effort = ?, permission_mode = ?,
 		    allow_worker_approvals = ?, cli_home_overrides_json = ?, paused = ?,
+		    look_around_enabled = ?, tidy_up_enabled = ?, skill_learning_enabled = ?,
 		    updated_at = ?
 		WHERE id = ?`,
 		bot.Name, bot.Agent, bot.Model, bot.Effort, bot.PermissionMode,
 		boolToInt(bot.AllowWorkerApprovals), overridesJSON, boolToInt(bot.Paused),
-		bot.UpdatedAt.Format(tsFormat), bot.ID,
+		boolToInt(bot.LookAroundEnabled), boolToInt(bot.TidyUpEnabled),
+		boolToInt(bot.SkillLearningEnabled), bot.UpdatedAt.Format(tsFormat), bot.ID,
 	)
 	if err != nil {
 		return Bot{}, err
@@ -428,18 +455,22 @@ type rowScanner interface {
 
 func scanBot(s rowScanner) (Bot, error) {
 	var b Bot
-	var allowInt, pausedInt int
+	var allowInt, pausedInt, lookAroundInt, tidyUpInt, skillLearningInt int
 	var overridesRaw, createdRaw, updatedRaw string
 	err := s.Scan(
 		&b.ID, &b.Slug, &b.Name, &b.Agent, &b.Model, &b.Effort,
 		&b.PermissionMode, &b.Folder, &allowInt, &overridesRaw,
-		&pausedInt, &b.TemplateID, &createdRaw, &updatedRaw,
+		&pausedInt, &lookAroundInt, &tidyUpInt, &skillLearningInt,
+		&b.TemplateID, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Bot{}, err
 	}
 	b.AllowWorkerApprovals = allowInt == 1
 	b.Paused = pausedInt == 1
+	b.LookAroundEnabled = lookAroundInt == 1
+	b.TidyUpEnabled = tidyUpInt == 1
+	b.SkillLearningEnabled = skillLearningInt == 1
 	if strings.TrimSpace(overridesRaw) != "" && overridesRaw != "{}" {
 		var m map[string]string
 		if err := json.Unmarshal([]byte(overridesRaw), &m); err == nil && len(m) > 0 {

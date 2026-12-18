@@ -13,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -98,6 +100,9 @@ var (
 	}
 
 	tidySecretRedactor = mustDefaultRedactor()
+
+	tidyFolderLocksMu sync.Mutex
+	tidyFolderLocks   = make(map[string]*sync.Mutex)
 )
 
 // ChatJournalItem represents one persisted chat turn message evaluated by OwnerChatLines.
@@ -660,96 +665,149 @@ func ApplyTidyUpOps(
 	if err != nil {
 		return TidyUpApplyResult{}, err
 	}
-	memPath := filepath.Join(root, "MEMORY.md")
-	if err := rejectSymlink(memPath, "MEMORY.md"); err != nil {
-		return TidyUpApplyResult{}, err
-	}
-	liveBytes, err := os.ReadFile(memPath)
-	if err != nil {
-		return TidyUpApplyResult{}, err
-	}
-	liveText := string(liveBytes)
-	if !liveGroupsMatch(plan.Groups, liveText) {
-		return TidyUpApplyResult{}, ErrTidyUpMemoryChanged
-	}
-	for _, rem := range plan.Change.Removed {
-		if looksLikeSecretLine(rem.Line) || (rem.After != "" && looksLikeSecretLine(rem.After)) {
-			return TidyUpApplyResult{}, ErrTidyUpMemoryChanged
-		}
-	}
 
-	nextText := home.ApplyMemoryChange(liveText, plan.Change)
-	actual := home.DiffMemoryFacts(liveText, nextText)
-	if actual.Empty() {
-		return TidyUpApplyResult{MemoryText: liveText, Skipped: skipped}, nil
-	}
-
-	filesToWrite, archived := buildTidyUpFileLines(plan, actual.Removed, today)
-	memDir := filepath.Join(root, "memory")
-	if err := os.MkdirAll(memDir, 0o700); err != nil {
-		return TidyUpApplyResult{}, err
-	}
-	if err := rejectSymlink(memDir, "memory directory"); err != nil {
-		return TidyUpApplyResult{}, err
-	}
-
-	topicNames := make([]string, 0, len(filesToWrite))
-	for name := range filesToWrite {
-		topicNames = append(topicNames, name)
-	}
-	sort.Strings(topicNames)
-	for _, name := range topicNames {
-		target := filepath.Join(memDir, name+".md")
-		if !pathguard.IsStrictlyWithinRoot(root, target) {
-			return TidyUpApplyResult{}, fmt.Errorf("%w: %s", pathguard.ErrTraversal, name)
+	var result TidyUpApplyResult
+	runLocked := func() error {
+		memPath := filepath.Join(root, "MEMORY.md")
+		if err := rejectSymlink(memPath, "MEMORY.md"); err != nil {
+			return err
 		}
-		if err := rejectSymlink(target, name); err != nil {
-			return TidyUpApplyResult{}, err
+		liveBytes, err := os.ReadFile(memPath)
+		if err != nil {
+			return err
 		}
-		var existing *string
-		if raw, rerr := os.ReadFile(target); rerr == nil {
-			s := string(raw)
-			existing = &s
-		} else if !errors.Is(rerr, os.ErrNotExist) {
-			return TidyUpApplyResult{}, rerr
+		liveText := string(liveBytes)
+		if !liveGroupsMatch(plan.Groups, liveText) {
+			return ErrTidyUpMemoryChanged
 		}
-		if updated, changed := appendTidyUpTopicText(name, existing, filesToWrite[name]); changed {
-			if err := pathguard.WriteFileAtomic(target, []byte(updated), 0o600); err != nil {
-				return TidyUpApplyResult{}, err
+		for _, rem := range plan.Change.Removed {
+			if looksLikeSecretLine(rem.Line) || (rem.After != "" && looksLikeSecretLine(rem.After)) {
+				return ErrTidyUpMemoryChanged
 			}
 		}
-	}
 
-	if err := pathguard.WriteFileAtomic(memPath, []byte(nextText), 0o600); err != nil {
-		return TidyUpApplyResult{}, err
-	}
-
-	historyID, err := recordTidyUpHistory(ctx, db, nowFn, req.BotID, actual)
-	if err != nil {
-		return TidyUpApplyResult{}, err
-	}
-	if req.Record != nil {
-		retired := make([]string, 0, len(actual.Removed))
-		for _, l := range actual.Removed {
-			retired = append(retired, l.Line)
+		nextText := home.ApplyMemoryChange(liveText, plan.Change)
+		actual := home.DiffMemoryFacts(liveText, nextText)
+		if actual.Empty() {
+			result = TidyUpApplyResult{MemoryText: liveText, Skipped: skipped}
+			return nil
 		}
-		req.Record.ApplyTidyUpBaseline(req.BotID, nextText, retired)
+
+		filesToWrite, archived := buildTidyUpFileLines(plan, actual.Removed, today)
+		memDir := filepath.Join(root, "memory")
+		if err := os.MkdirAll(memDir, 0o700); err != nil {
+			return err
+		}
+		if err := rejectSymlink(memDir, "memory directory"); err != nil {
+			return err
+		}
+
+		topicNames := make([]string, 0, len(filesToWrite))
+		for name := range filesToWrite {
+			topicNames = append(topicNames, name)
+		}
+		sort.Strings(topicNames)
+		for _, name := range topicNames {
+			target := filepath.Join(memDir, name+".md")
+			if !pathguard.IsStrictlyWithinRoot(root, target) {
+				return fmt.Errorf("%w: %s", pathguard.ErrTraversal, name)
+			}
+			if err := rejectSymlink(target, name); err != nil {
+				return err
+			}
+			var existing *string
+			if raw, rerr := os.ReadFile(target); rerr == nil {
+				s := string(raw)
+				existing = &s
+			} else if !errors.Is(rerr, os.ErrNotExist) {
+				return rerr
+			}
+			if updated, changed := appendTidyUpTopicText(name, existing, filesToWrite[name]); changed {
+				if err := pathguard.WriteFileAtomic(target, []byte(updated), 0o600); err != nil {
+					return err
+				}
+			}
+		}
+
+		latestBytes, err := os.ReadFile(memPath)
+		if err != nil {
+			return err
+		}
+		latestText := string(latestBytes)
+		if latestText != liveText {
+			if !liveGroupsMatch(plan.Groups, latestText) {
+				return ErrTidyUpMemoryChanged
+			}
+			nextText = home.ApplyMemoryChange(latestText, plan.Change)
+			actual = home.DiffMemoryFacts(latestText, nextText)
+			if actual.Empty() {
+				result = TidyUpApplyResult{MemoryText: latestText, Skipped: skipped}
+				return nil
+			}
+		}
+
+		if err := pathguard.WriteFileAtomic(memPath, []byte(nextText), 0o600); err != nil {
+			return err
+		}
+
+		historyID, err := recordTidyUpHistory(ctx, db, nowFn, req.BotID, actual)
+		if err != nil {
+			return err
+		}
+		if req.Record != nil {
+			retired := make([]string, 0, len(actual.Removed))
+			for _, l := range actual.Removed {
+				retired = append(retired, l.Line)
+			}
+			req.Record.ApplyTidyUpBaseline(req.BotID, nextText, retired)
+		}
+
+		demoted := make(map[string][]string, len(plan.Topics))
+		for k, v := range plan.Topics {
+			demoted[k] = append([]string(nil), v...)
+		}
+		result = TidyUpApplyResult{
+			HistoryID:      historyID,
+			MemoryText:     nextText,
+			Change:         actual,
+			ArchivedLines:  archived,
+			DemotedByTopic: demoted,
+			MergedCount:    plan.Merges,
+			RetiredCount:   len(plan.Retired),
+			Skipped:        skipped,
+		}
+		return nil
 	}
 
-	demoted := make(map[string][]string, len(plan.Topics))
-	for k, v := range plan.Topics {
-		demoted[k] = append([]string(nil), v...)
+	if req.Record != nil {
+		if err := req.Record.WithBotLock(req.BotID, runLocked); err != nil {
+			return TidyUpApplyResult{}, err
+		}
+	} else {
+		unlock := lockTidyFolder(root)
+		err := runLocked()
+		unlock()
+		if err != nil {
+			return TidyUpApplyResult{}, err
+		}
 	}
-	return TidyUpApplyResult{
-		HistoryID:      historyID,
-		MemoryText:     nextText,
-		Change:         actual,
-		ArchivedLines:  archived,
-		DemotedByTopic: demoted,
-		MergedCount:    plan.Merges,
-		RetiredCount:   len(plan.Retired),
-		Skipped:        skipped,
-	}, nil
+	return result, nil
+}
+
+func lockTidyFolder(root string) func() {
+	key := filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	tidyFolderLocksMu.Lock()
+	l, ok := tidyFolderLocks[key]
+	if !ok {
+		l = &sync.Mutex{}
+		tidyFolderLocks[key] = l
+	}
+	tidyFolderLocksMu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // SalvageLineHash computes the stable identity hash for a moved journal line.

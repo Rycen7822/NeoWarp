@@ -307,11 +307,25 @@ func (s *SkillProposalStore) AnalyzeOwnerHistoryForProposals(
 			Evidence:  cand.evidence,
 		})
 		if derr != nil {
+			if isPendingProposalUniqueErr(derr) {
+				pendingSet[slug] = true
+				continue
+			}
 			return drafted, derr
 		}
+		pendingSet[slug] = true
 		drafted = append(drafted, prop)
 	}
 	return drafted, nil
+}
+
+func isPendingProposalUniqueErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") &&
+		(strings.Contains(msg, "bot_skill_proposals") || strings.Contains(msg, "idx_bot_skill_proposals_pending"))
 }
 
 const skillProposalSelectPrefix = `
@@ -508,7 +522,9 @@ func rejectSymlink(path, label string) error {
 }
 
 func sanitizeSkillMarkdown(skillName, summary, content string) (string, error) {
-	trimmed := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	norm := strings.ReplaceAll(content, "\r\n", "\n")
+	norm = strings.ReplaceAll(norm, "\r", "\n")
+	trimmed := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(norm), "\uFEFF"))
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: content_md is required", ErrInvalidSkillProposal)
 	}
@@ -537,7 +553,7 @@ func sanitizeSkillMarkdown(skillName, summary, content string) (string, error) {
 			if colon <= 0 {
 				continue
 			}
-			key := strings.ToLower(strings.TrimSpace(line[:colon]))
+			key := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(line[:colon])), "-", "_")
 			if _, forbidden := reForbiddenPerm[key]; forbidden {
 				return "", fmt.Errorf("%w: frontmatter field %q", ErrSkillPermissionEscalation, key)
 			}

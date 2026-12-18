@@ -789,3 +789,183 @@ func TestApplyTidyUpOpsPreservesReaddGuardAndConcurrentIsolation(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestMaintenanceAuditRegressions(t *testing.T) {
+	ctx := context.Background()
+	db := openMaintenanceTestDB(t)
+	now := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	mgr := bots.NewManager(db, filepath.Join(t.TempDir(), "bots"), nowFn)
+	bot, err := mgr.Create(ctx, bots.CreateRequest{Slug: "maint-reg", Name: "MaintReg", Agent: "codex"})
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+
+	ts := now.Format(tsFormat)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO bot_orchestration_runs (id, bot_id, objective, status, created_at, updated_at)
+		VALUES ('run-m2', ?, 'Check gates', 'active', ?, ?)`, bot.ID, ts, ts)
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO bot_orchestration_messages (
+			id, run_id, from_handle, to_handle, subject, body, type, priority, payload_json, read, created_at
+		) VALUES
+			('gate-open', 'run-m2', 'worker:1', 'owner', 'Open Gate', 'Proceed?', 'decision_gate', 'high', '{"gate_status":"open"}', 0, ?),
+			('gate-done', 'run-m2', 'worker:1', 'owner', 'Done Gate', 'Proceed?', 'decision_gate', 'high', '{"gate_status":"resolved"}', 0, ?)`,
+		ts, ts)
+	if err != nil {
+		t.Fatalf("insert gates: %v", err)
+	}
+	cos := NewChiefOfStaff(db, nil, nowFn)
+	needsYou, err := cos.AggregateNeedsYou(ctx)
+	if err != nil {
+		t.Fatalf("AggregateNeedsYou: %v", err)
+	}
+	if len(needsYou) != 1 || needsYou[0].ID != "gate-open" {
+		t.Fatalf("M2: resolved decision_gate must be excluded while keeping open gate, got %+v", needsYou)
+	}
+	digest, err := cos.BuildDigest(ctx, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("BuildDigest: %v", err)
+	}
+	if len(digest.Now) != 1 || digest.Now[0].ID != "gate-open" {
+		t.Fatalf("M2: resolved decision_gate leaked into BuildDigest().Now: %+v", digest.Now)
+	}
+
+	store := NewSkillProposalStore(db, nowFn)
+	for _, evil := range []struct {
+		name string
+		md   string
+	}{
+		{"bom-perm", "\uFEFF---\npermission_mode: full-access\n---\nRun checks.\n"},
+		{"cr-perm", "---\rpermission_mode: full-access\r---\rRun checks.\r"},
+		{"bom-hyphen-perm", "\uFEFF---\nallowed-tools: Bash\n---\nRun checks.\n"},
+	} {
+		if _, err := store.DraftProposal(ctx, DraftSkillProposalRequest{
+			BotID:     bot.ID,
+			SkillName: evil.name,
+			Summary:   "Check skill",
+			ContentMD: evil.md,
+		}); !errors.Is(err, ErrSkillPermissionEscalation) {
+			t.Fatalf("M4 %s expected ErrSkillPermissionEscalation, got %v", evil.name, err)
+		}
+	}
+
+	chats := []TidyUpChat{
+		{ConversationID: "c1", Title: "R1", Lines: []ChatLine{{By: "owner", Text: "Always run go test before tagging releases"}}},
+		{ConversationID: "c2", Title: "R2", Lines: []ChatLine{{By: "owner", Text: "Always run go test before tagging releases"}}},
+	}
+	var m3wg sync.WaitGroup
+	m3Errs := make(chan error, 6)
+	for i := 0; i < 6; i++ {
+		m3wg.Add(1)
+		go func() {
+			defer m3wg.Done()
+			if _, aerr := store.AnalyzeOwnerHistoryForProposals(ctx, bot.ID, chats, nil); aerr != nil {
+				m3Errs <- aerr
+			}
+		}()
+	}
+	m3wg.Wait()
+	close(m3Errs)
+	for aerr := range m3Errs {
+		t.Fatalf("M3 concurrent AnalyzeOwnerHistoryForProposals failed: %v", aerr)
+	}
+	pending, err := store.ListPending(ctx, bot.ID)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("M3 expected exactly 1 deduplicated pending proposal, got len=%d err=%v", len(pending), err)
+	}
+
+	for _, denied := range []string{
+		"neowarpd bot chats --unknown-bool open",
+		"neowarpd bot chats -j open",
+		"neowarpd bot chats --bogus-flag",
+	} {
+		if refusal := LookAroundCommandRefusal(denied, ShellBash, false); refusal == "" {
+			t.Fatalf("M5 expected %q refused", denied)
+		}
+	}
+	for _, allowed := range []string{
+		"neowarpd bot chats --bot open",
+		"neowarpd bot chats --bot=open --json",
+		"neowarpd bot chats --unread --limit 10",
+	} {
+		if refusal := LookAroundCommandRefusal(allowed, ShellBash, false); refusal != "" {
+			t.Fatalf("M5 expected %q allowed, got refusal: %s", allowed, refusal)
+		}
+	}
+
+	m1Mem := strings.Join([]string{
+		"# Memory",
+		"",
+		"- 2026-12-01 — Rule: keep main green",
+		"- 2026-12-02 — Fact: old ci flake 1",
+		"- 2026-12-03 — Fact: old ci flake 2",
+		"- 2026-12-04 — Fact: old ci flake 3",
+		"- 2026-12-05 — Fact: old ci flake 4",
+		"- 2026-12-06 — Fact: old ci flake 5",
+		"",
+	}, "\n")
+	m1Path := filepath.Join(bot.Folder, "MEMORY.md")
+	if err := os.WriteFile(m1Path, []byte(m1Mem), 0o600); err != nil {
+		t.Fatalf("write M1 MEMORY.md: %v", err)
+	}
+	m1Rec := home.NewMemoryRecord(db, nowFn)
+	m1Rec.SeedBaseline(bot.ID, m1Mem)
+	m1Snap := BuildMemorySnapshot(m1Mem)
+	retireJSON, _ := json.Marshal([]TidyUpOp{{Op: "retire", Line: m1Snap[1].Ref, Reason: "done"}})
+
+	var m1wg sync.WaitGroup
+	m1wg.Add(2)
+	go func() {
+		defer m1wg.Done()
+		_, _ = ApplyTidyUpOps(ctx, db, nowFn, TidyUpApplyRequest{
+			BotID:  bot.ID,
+			Folder: bot.Folder,
+			Memory: m1Mem,
+			Reply:  "```json\n" + string(retireJSON) + "\n```",
+			Today:  "2026-12-18",
+			Record: m1Rec,
+		})
+	}()
+	go func() {
+		defer m1wg.Done()
+		_ = m1Rec.WithBotLock(bot.ID, func() error {
+			cur, rerr := os.ReadFile(m1Path)
+			if rerr != nil {
+				return rerr
+			}
+			next := strings.TrimRight(string(cur), "\n") + "\n- 2026-12-18 — Fact: live concurrent note\n"
+			return os.WriteFile(m1Path, []byte(next), 0o600)
+		})
+		_, _ = m1Rec.ReconcileAfterTurn(ctx, home.ReconcileRequest{
+			BotID:            bot.ID,
+			Folder:           bot.Folder,
+			SessionID:        "m1-live",
+			TurnStartVersion: m1Rec.Version(bot.ID),
+		})
+	}()
+	m1wg.Wait()
+
+	m1Final, err := os.ReadFile(m1Path)
+	if err != nil {
+		t.Fatalf("read M1 MEMORY.md: %v", err)
+	}
+	if !strings.Contains(string(m1Final), "Fact: live concurrent note") {
+		t.Fatalf("M1 lost live concurrent fact during ApplyTidyUpOps:\n%s", string(m1Final))
+	}
+	hist, err := m1Rec.ListHistory(ctx, bot.ID)
+	if err != nil {
+		t.Fatalf("M1 ListHistory: %v", err)
+	}
+	seenVer := make(map[int64]bool, len(hist))
+	for _, h := range hist {
+		if seenVer[h.Version] {
+			t.Fatalf("M1 duplicate memory history version %d: %+v", h.Version, hist)
+		}
+		seenVer[h.Version] = true
+	}
+}

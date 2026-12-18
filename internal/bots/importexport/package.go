@@ -180,7 +180,7 @@ func IsSafeSkillDocument(relPath string) bool {
 		}
 	}
 	base := strings.ToLower(segs[len(segs)-1])
-	if autoLoadedSkill[base] {
+	if base == "skill.md" || autoLoadedSkill[base] {
 		return false
 	}
 	return reSkillDocExt.MatchString(base)
@@ -313,9 +313,11 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 	textFiles[BotPackageSoulPath] = soulClean
 
 	var skillRefs []PackageSkillRef
-	skillNames := opts.IncludeSkills
-	if skillNames == nil {
+	var skillNames []string
+	if opts.IncludeSkills == nil {
 		skillNames = discoverBotSkillNames(canonicalRoot)
+	} else {
+		skillNames = append([]string(nil), opts.IncludeSkills...)
 	}
 	sort.Strings(skillNames)
 	for _, skillName := range dedupeSorted(skillNames) {
@@ -577,10 +579,11 @@ func ImportBotPackageArchive(archivePath, destDir string, expected *ImportArchiv
 		if _, err := validatePackageRelPath(entry.Path); err != nil {
 			return nil, err
 		}
-		if seenPaths[entry.Path] {
-			return nil, fmt.Errorf("%w: duplicate entry %s", ErrPackageInvalid, entry.Path)
+		lowerPath := strings.ToLower(entry.Path)
+		if seenPaths[lowerPath] {
+			return nil, fmt.Errorf("%w: duplicate or case-colliding entry %s", ErrPackageInvalid, entry.Path)
 		}
-		seenPaths[entry.Path] = true
+		seenPaths[lowerPath] = true
 		if entry.Size < 0 || entry.Size > MaxArchiveSingleFileBytes {
 			return nil, ErrPackageLimitExceeded
 		}
@@ -665,10 +668,12 @@ func verifyDeclaredPackageParts(destRoot string, bot BotPackageV1, files []Trans
 		"manifest": true,
 		"soul":     true,
 	}
+	seenSkills := make(map[string]bool, len(bot.Skills))
 	for _, s := range bot.Skills {
-		if !reSafeSlug.MatchString(s.Name) {
+		if !reSafeSlug.MatchString(s.Name) || seenSkills[s.Name] {
 			return ErrPackageInvalid
 		}
+		seenSkills[s.Name] = true
 		declaredRoles["skill:"+s.Name] = true
 	}
 	if len(bot.Memory) > 0 {

@@ -199,3 +199,59 @@ func TestManagerCreateCleansUpFolderOnDBError(t *testing.T) {
 		t.Fatalf("expected reserved folder cleaned up on DB conflict, err=%v", err)
 	}
 }
+
+func TestManagerAutonomyFieldsPersistAndPartialUpdate(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	now := time.Date(2026, 12, 18, 7, 15, 0, 0, time.UTC)
+	mgr := NewManager(db, filepath.Join(t.TempDir(), "bots"), func() time.Time { return now })
+
+	created, err := mgr.Create(ctx, CreateRequest{
+		Slug:                 "auto-bot",
+		Name:                 "Auto Bot",
+		Agent:                "codex",
+		LookAroundEnabled:    true,
+		TidyUpEnabled:        false,
+		SkillLearningEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if !created.LookAroundEnabled || created.TidyUpEnabled || !created.SkillLearningEnabled {
+		t.Fatalf("Create autonomy flags mismatch: %+v", created)
+	}
+	got, err := mgr.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !got.LookAroundEnabled || got.TidyUpEnabled || !got.SkillLearningEnabled {
+		t.Fatalf("Get autonomy flags mismatch: %+v", got)
+	}
+
+	tidyOn := true
+	updated, err := mgr.Update(ctx, created.ID, UpdateRequest{TidyUpEnabled: &tidyOn})
+	if err != nil {
+		t.Fatalf("Update(TidyUpEnabled): %v", err)
+	}
+	if !updated.LookAroundEnabled || !updated.TidyUpEnabled || !updated.SkillLearningEnabled {
+		t.Fatalf("partial Update must preserve unspecified autonomy flags: %+v", updated)
+	}
+
+	lookOff := false
+	learnOff := false
+	updated2, err := mgr.Update(ctx, created.ID, UpdateRequest{
+		LookAroundEnabled:    &lookOff,
+		SkillLearningEnabled: &learnOff,
+	})
+	if err != nil {
+		t.Fatalf("Update(disable two): %v", err)
+	}
+	if updated2.LookAroundEnabled || !updated2.TidyUpEnabled || updated2.SkillLearningEnabled {
+		t.Fatalf("expected only LookAround/SkillLearning disabled: %+v", updated2)
+	}
+
+	listed, err := mgr.List(ctx)
+	if err != nil || len(listed) != 1 || listed[0].LookAroundEnabled || !listed[0].TidyUpEnabled || listed[0].SkillLearningEnabled {
+		t.Fatalf("List autonomy flags mismatch: (%+v, %v)", listed, err)
+	}
+}

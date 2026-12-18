@@ -87,6 +87,9 @@ func BotOwnSkillFolders(homeDir string) ([]string, error) {
 // link directly to skills/ (falling back to managed copies when symlinks lack
 // OS privilege).
 func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, error) {
+	unlock := lockHomePath(homeDir)
+	defer unlock()
+
 	platform := opts.Platform
 	if platform == "" {
 		platform = runtime.GOOS
@@ -173,6 +176,7 @@ func syncManagedCopies(skillsSrc, targetDir string, skillFolders []string) (copi
 		desired[name] = folder
 	}
 
+	prunedDirty := false
 	for name, entry := range manifest.Entries {
 		if _, stillWanted := desired[name]; stillWanted {
 			continue
@@ -187,11 +191,17 @@ func syncManagedCopies(skillsSrc, targetDir string, skillFolders []string) (copi
 			}
 		}
 		delete(manifest.Entries, name)
+		prunedDirty = true
 		if removed {
 			pruned = append(pruned, name)
 		}
 	}
 	sort.Strings(pruned)
+	if prunedDirty {
+		if err := saveSkillCopyManifest(manifestPath, manifest); err != nil {
+			return copied, pruned, err
+		}
+	}
 
 	names := make([]string, 0, len(desired))
 	for name := range desired {
@@ -221,8 +231,12 @@ func syncManagedCopies(skillsSrc, targetDir string, skillFolders []string) (copi
 		copied = append(copied, name)
 	}
 
-	if err := saveSkillCopyManifest(manifestPath, manifest); err != nil {
-		return copied, pruned, err
+	if !prunedDirty && len(copied) == 0 {
+		if _, statErr := os.Stat(manifestPath); errors.Is(statErr, os.ErrNotExist) {
+			if err := saveSkillCopyManifest(manifestPath, manifest); err != nil {
+				return copied, pruned, err
+			}
+		}
 	}
 	return copied, pruned, nil
 }
@@ -278,9 +292,18 @@ func atomicCopySwap(
 	}
 
 	hadExisting := false
+	prevEntry, hadPrevEntry := manifest.Entries[name]
+	restoreManifestEntry := func() {
+		if hadPrevEntry {
+			manifest.Entries[name] = prevEntry
+		} else {
+			delete(manifest.Entries, name)
+		}
+		_ = saveSkillCopyManifest(manifestPath, *manifest)
+	}
 	if _, err := os.Stat(dst); err == nil {
 		hadExisting = true
-		entry := manifest.Entries[name]
+		entry := prevEntry
 		entry.PendingBackup = backupName
 		manifest.Entries[name] = entry
 		if err := saveSkillCopyManifest(manifestPath, *manifest); err != nil {
@@ -289,6 +312,7 @@ func atomicCopySwap(
 		}
 		if err := os.Rename(dst, backupPath); err != nil {
 			_ = os.RemoveAll(stagePath)
+			restoreManifestEntry()
 			return err
 		}
 	}
@@ -297,6 +321,7 @@ func atomicCopySwap(
 		_ = os.RemoveAll(stagePath)
 		if hadExisting {
 			_ = os.Rename(backupPath, dst)
+			restoreManifestEntry()
 		}
 		return err
 	}
@@ -304,7 +329,7 @@ func atomicCopySwap(
 		_ = os.RemoveAll(backupPath)
 	}
 	manifest.Entries[name] = skillCopyEntry{Digest: digest}
-	return nil
+	return saveSkillCopyManifest(manifestPath, *manifest)
 }
 
 func loadSkillCopyManifest(path string) (skillCopyManifest, error) {

@@ -328,6 +328,11 @@ func (c *ChiefOfStaff) queryUnreadEscalations(ctx context.Context) ([]NeedsYouEn
 		  AND r.status = 'active'
 		  AND m.read = 0
 		  AND m.type IN ('escalation', 'decision_gate', 'question')
+		  AND NOT (
+		      m.type = 'decision_gate'
+		      AND json_valid(m.payload_json)
+		      AND COALESCE(json_extract(m.payload_json, '$.gate_status'), '') = 'resolved'
+		  )
 		ORDER BY m.sequence ASC`)
 }
 

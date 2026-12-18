@@ -151,6 +151,9 @@ func PreDraftRejection(
 	isSingleOwner bool,
 	now time.Time,
 ) *PRWatchDecision {
+	if !isKnownPREventKind(ev.Event) {
+		return &PRWatchDecision{Kind: "drop", Reason: "unknown_event", Next: watch}
+	}
 	if watch.IsTerminal() {
 		return &PRWatchDecision{Kind: "drop", Reason: "already_terminal", Next: watch}
 	}
@@ -305,10 +308,13 @@ func EvaluatePRWatchEvent(
 		return PRWatchDecision{Kind: "wake", Reason: string(ev.Event), Next: next, Changed: true}
 	}
 
-	next.CIRounds = 0
-	next.CommentCount = 0
-	next.AwaitingPush = false
-	return PRWatchDecision{Kind: "wake", Reason: string(ev.Event), Next: next, Changed: true}
+	if ev.Event == PREventCIPassed {
+		next.CIRounds = 0
+		next.CommentCount = 0
+		next.AwaitingPush = false
+		return PRWatchDecision{Kind: "wake", Reason: string(ev.Event), Next: next, Changed: true}
+	}
+	return PRWatchDecision{Kind: "drop", Reason: "unknown_event", Next: watch}
 }
 
 // PRWatchStore persists bot_pr_watches rows and runs pre-Draft gated event evaluation.
@@ -560,6 +566,17 @@ func formatOptionalTime(t time.Time) string {
 		return ""
 	}
 	return t.UTC().Format(tsFormat)
+}
+
+func isKnownPREventKind(k PRWatchEventKind) bool {
+	switch k {
+	case PREventCIFailed, PREventCIPassed, PREventPRConflicted,
+		PREventPRMerged, PREventPRClosed, PREventPRPushed,
+		PREventPRReady, PREventReview, PREventReviewComment, PREventComment:
+		return true
+	default:
+		return false
+	}
 }
 
 func isPRCommentEvent(k PRWatchEventKind) bool {
