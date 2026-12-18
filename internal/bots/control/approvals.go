@@ -3,12 +3,12 @@ package control
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/bots"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 )
 
@@ -289,18 +289,16 @@ func insertAuditEvent(
 	if !effInit.Valid() {
 		effInit = policy.InitiatorPerson
 	}
-	raw, _ := json.Marshal(detail)
-	var botArg any
-	if strings.TrimSpace(botID) != "" {
-		botArg = botID
-	}
-	_, _ = db.ExecContext(ctx, `
-		INSERT INTO bot_audit_events (
-			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		botArg, sessionID, string(effInit), action, riskLevel, decision,
-		string(raw), nowFn().UTC().Format(tsFormat),
-	)
+	bots.InsertAuditEvent(ctx, db, bots.AuditEvent{
+		BotID:         botID,
+		SessionID:     sessionID,
+		InitiatorKind: string(effInit),
+		Action:        action,
+		RiskLevel:     riskLevel,
+		Decision:      decision,
+		Detail:        detail,
+		CreatedAt:     nowFn(),
+	})
 }
 
 func validateApprovalDecisionReq(req WorkerApprovalDecisionRequest) error {

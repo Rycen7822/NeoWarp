@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/Rycen7822/NeoWarp/internal/scheduler/worktree"
 )
 
 const (
@@ -75,35 +73,6 @@ type WorktreeInfo struct {
 // WorktreeProvisioner creates isolated Git worktrees without stealing UI focus.
 type WorktreeProvisioner interface {
 	CreateBackground(ctx context.Context, spec WorktreeSpec) (WorktreeInfo, error)
-}
-
-type worktreeManagerAdapter struct {
-	mgr *worktree.Manager
-}
-
-// NewWorktreeAdapter wraps NeoWarp's scheduler worktree.Manager as a non-focusing
-// WorktreeProvisioner (enforcing Activate == false).
-func NewWorktreeAdapter(mgr *worktree.Manager) WorktreeProvisioner {
-	if mgr == nil {
-		return nil
-	}
-	return &worktreeManagerAdapter{mgr: mgr}
-}
-
-func (a *worktreeManagerAdapter) CreateBackground(ctx context.Context, spec WorktreeSpec) (WorktreeInfo, error) {
-	if spec.Activate {
-		return WorktreeInfo{}, fmt.Errorf("%w: worker worktree creation must remain non-focusing (activate=false)", ErrInvalidArgument)
-	}
-	wt, err := a.mgr.Create(ctx, worktree.CreateRequest{
-		GoalID:  spec.GoalID,
-		TaskID:  spec.TaskID,
-		BaseRef: spec.BaseRef,
-		Branch:  spec.Branch,
-	})
-	if err != nil {
-		return WorktreeInfo{}, err
-	}
-	return WorktreeInfo{ID: wt.ID, Path: wt.Path, Branch: wt.Branch}, nil
 }
 
 // WorkerProcessController bridges live worker runtime control and output reading.

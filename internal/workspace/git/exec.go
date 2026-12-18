@@ -68,12 +68,6 @@ func (f RunnerExecutorFunc) Exec(ctx context.Context, req ExecRequest) (ExecResu
 	return f(ctx, req)
 }
 
-// IsWSLUNCPath reports whether p is a Windows UNC or extended-length UNC path
-// targeting the WSL filesystem bridge (\\wsl$\ or \\wsl.localhost\).
-func IsWSLUNCPath(p string) bool {
-	return wspath.IsWSLUNC(p)
-}
-
 // ValidateRoot enforces host-domain root path invariants and unconditionally
 // rejects Windows WSL UNC scan attempts.
 func ValidateRoot(host workspace.Host, root string) error {
@@ -83,7 +77,7 @@ func ValidateRoot(host workspace.Host, root string) error {
 	if strings.TrimSpace(root) == "" || strings.ContainsRune(root, 0) {
 		return ErrInvalidRoot
 	}
-	if IsWSLUNCPath(root) {
+	if wspath.IsWSLUNC(root) {
 		return fmt.Errorf("%w: %q", ErrWSLDirectScanForbidden, root)
 	}
 	if host.Kind == workspace.HostWSL || host.Kind == workspace.HostRemote {

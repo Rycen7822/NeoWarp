@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
@@ -195,7 +196,7 @@ func (jm *jobManager) handleJobStart(
 	if p.Env != nil {
 		cmd.Env = append([]string(nil), p.Env...)
 	}
-	configureProcessGroup(cmd)
+	procutil.PrepareProcessGroup(cmd)
 
 	stdinPipe, stdoutPipe, stderrPipe, err := openCmdPipes(cmd)
 	if err != nil {

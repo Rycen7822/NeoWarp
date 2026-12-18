@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots/home"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 // Sentinel errors returned by the sealed credential store and OS keyrings.
@@ -731,7 +732,7 @@ func writeAtomicSecretFile(path string, content []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := pathguard.RenameAtomic(tmpPath, path); err != nil {
 		return err
 	}
 	if runtime.GOOS != "windows" {

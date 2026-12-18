@@ -204,7 +204,7 @@ func (s ProvenanceExperimentSpec) Validate() error {
 	if strings.TrimSpace(s.CodeRevision) == "" {
 		return fmt.Errorf("%w: experiment spec %q code_revision is required", ErrInvalidProvenance, s.ID)
 	}
-	if s.DatasetSHA256 != "" && !isProvenanceHexSHA256(s.DatasetSHA256) {
+	if s.DatasetSHA256 != "" && !IsHexSHA256(s.DatasetSHA256) {
 		return fmt.Errorf("%w: experiment spec %q dataset_sha256 must be 64 lowercase hex chars", ErrInvalidProvenance, s.ID)
 	}
 	if s.CreatedAt.IsZero() {
@@ -289,7 +289,7 @@ func (a ArtifactRecord) Validate() error {
 	if strings.TrimSpace(a.Path) == "" {
 		return fmt.Errorf("%w: artifact %q path is required", ErrInvalidProvenance, a.ID)
 	}
-	if !isProvenanceHexSHA256(a.SHA256) {
+	if !IsHexSHA256(a.SHA256) {
 		return fmt.Errorf("%w: artifact %q sha256 must be 64 lowercase hex chars", ErrInvalidProvenance, a.ID)
 	}
 	if a.SizeBytes < 0 {
@@ -578,7 +578,7 @@ func (l LiteratureRef) Validate() error {
 	if strings.TrimSpace(l.ID) == "" || strings.TrimSpace(l.Title) == "" {
 		return fmt.Errorf("%w: literature ref requires id and title", ErrInvalidProvenance)
 	}
-	if l.PDFSHA256 != "" && !isProvenanceHexSHA256(l.PDFSHA256) {
+	if l.PDFSHA256 != "" && !IsHexSHA256(l.PDFSHA256) {
 		return fmt.Errorf("%w: literature ref %q pdf_sha256 must be 64 lowercase hex chars", ErrInvalidProvenance, l.ID)
 	}
 	if l.AddedAt.IsZero() {
@@ -1116,7 +1116,8 @@ func cloneLiterature(l LiteratureRef) LiteratureRef {
 	return l
 }
 
-func isProvenanceHexSHA256(s string) bool {
+// IsHexSHA256 reports whether s is a 64-character lowercase hexadecimal SHA-256 digest.
+func IsHexSHA256(s string) bool {
 	if len(s) != 64 {
 		return false
 	}

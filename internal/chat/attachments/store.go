@@ -120,7 +120,7 @@ func NewStore(opts StoreOptions) (*Store, error) {
 		db:            opts.DB,
 		nowFn:         nowFn,
 		maxConc:       maxConc,
-		renameFn:      renameWithRetry,
+		renameFn:      pathguard.RenameAtomic,
 		inFlight:      make(map[string]*activeUpload),
 		byContentHash: make(map[string]CommitResult),
 	}, nil
@@ -654,21 +654,6 @@ func inspectUploadDir(dir string) (stored bool, modTime time.Time, err error) {
 		}
 	}
 	return stored, modTime, nil
-}
-
-func renameWithRetry(oldPath, newPath string) error {
-	var lastErr error
-	delay := 15 * time.Millisecond
-	for attempt := 0; attempt < 5; attempt++ {
-		if err := os.Rename(oldPath, newPath); err == nil {
-			return nil
-		} else {
-			lastErr = err
-		}
-		time.Sleep(delay)
-		delay *= 2
-	}
-	return lastErr
 }
 
 func newUUIDv4() (string, error) {

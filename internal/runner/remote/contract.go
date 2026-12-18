@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 )
 
@@ -71,7 +72,7 @@ func (c SSHTunnelConfig) Validate() error {
 	if c.Port < 1 || c.Port > 65535 {
 		return fmt.Errorf("%w: invalid ssh port %d", ErrInsecureTransport, c.Port)
 	}
-	if !isSafeToken(c.User) {
+	if !runner.IsSafeToken(c.User) {
 		return fmt.Errorf("%w: invalid ssh user %q", ErrInsecureTransport, c.User)
 	}
 	if !c.StrictHostKeyChecking {
@@ -145,7 +146,7 @@ type EndpointSpec struct {
 
 // Validate rejects raw TCP or mismatched transport configuration.
 func (e EndpointSpec) Validate() error {
-	if !isSafeToken(e.HostID) {
+	if !runner.IsSafeToken(e.HostID) {
 		return fmt.Errorf("%w: invalid host_id %q", ErrInsecureTransport, e.HostID)
 	}
 	if !e.Transport.Valid() {
@@ -178,13 +179,13 @@ type BinaryArtifactSpec struct {
 
 // Validate enforces mandatory SHA-256 checksum and safe version/platform tokens.
 func (a BinaryArtifactSpec) Validate() error {
-	if !isSafeToken(a.Version) {
+	if !runner.IsSafeToken(a.Version) {
 		return fmt.Errorf("%w: invalid artifact version %q", ErrInvalidDeploySpec, a.Version)
 	}
-	if !isSafeToken(a.GOOS) || !isSafeToken(a.GOARCH) {
+	if !runner.IsSafeToken(a.GOOS) || !runner.IsSafeToken(a.GOARCH) {
 		return fmt.Errorf("%w: invalid artifact platform %q/%q", ErrInvalidDeploySpec, a.GOOS, a.GOARCH)
 	}
-	if !isHexSHA256(a.SHA256) {
+	if !domain.IsHexSHA256(a.SHA256) {
 		return fmt.Errorf("%w: artifact sha256 must be 64 lowercase hex chars", ErrInvalidDeploySpec)
 	}
 	if a.SizeBytes <= 0 {
@@ -302,7 +303,7 @@ type ClusterJobSpec struct {
 // Validate checks endpoint security, job spec, idempotency alignment, and
 // Slurm resource requirements.
 func (s ClusterJobSpec) Validate() error {
-	if !isSafeToken(s.JobID) {
+	if !runner.IsSafeToken(s.JobID) {
 		return fmt.Errorf("%w: invalid job_id %q", ErrInvalidClusterJob, s.JobID)
 	}
 	if strings.TrimSpace(s.OperationID) == "" {
@@ -328,7 +329,7 @@ func (s ClusterJobSpec) Validate() error {
 		return fmt.Errorf("%w: resource limits must be non-negative", ErrInvalidClusterJob)
 	}
 	if s.Scheduler == SchedulerSlurm {
-		if !isSafeToken(s.Resources.Partition) {
+		if !runner.IsSafeToken(s.Resources.Partition) {
 			return fmt.Errorf("%w: slurm job requires valid partition", ErrInvalidClusterJob)
 		}
 		if s.Resources.Nodes < 1 {
@@ -432,7 +433,7 @@ func (r CancelRequest) Validate() error {
 	if err := r.Endpoint.Validate(); err != nil {
 		return err
 	}
-	if !isSafeToken(r.JobID) || !isSafeToken(r.RemoteJobID) {
+	if !runner.IsSafeToken(r.JobID) || !runner.IsSafeToken(r.RemoteJobID) {
 		return fmt.Errorf("%w: cancel requires valid job_id and remote_job_id", ErrInvalidClusterJob)
 	}
 	if r.FenceToken == 0 {
@@ -505,7 +506,7 @@ type ReconcileReport struct {
 //     status as runner.JobLost (outcome unknown; never guesses success).
 //   - Advances unfinished local jobs cleanly from remote journal or Slurm status.
 func ReconcileJournal(local []runner.JournalRecord, remote RemoteJournalSnapshot) (ReconcileReport, error) {
-	if !isSafeToken(remote.HostID) {
+	if !runner.IsSafeToken(remote.HostID) {
 		return ReconcileReport{}, fmt.Errorf("%w: invalid host_id %q", ErrInvalidReconcile, remote.HostID)
 	}
 	if remote.CapturedAt.IsZero() {
@@ -718,36 +719,6 @@ func validatePOSIXAbsPath(p string) error {
 func isSafeHostToken(s string) bool {
 	if s == "" || strings.HasPrefix(s, "-") || strings.ContainsAny(s, " \t\r\n\x00/\\;@") {
 		return false
-	}
-	return true
-}
-
-func isSafeToken(s string) bool {
-	if s == "" || s == "." || s == ".." || strings.HasPrefix(s, "-") {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		ok := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '.' || c == '_' || c == '-' || c == '+'
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func isHexSHA256(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
 	}
 	return true
 }

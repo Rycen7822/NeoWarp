@@ -35,18 +35,6 @@ const (
 	ReplyOnlyRefusal = "A tidy-up only replies: everything it needs is in its prompt."
 )
 
-// LookAroundDisallowedTools lists CLI tools never offered to a Look-Around run.
-var LookAroundDisallowedTools = []string{
-	"Write",
-	"Edit",
-	"MultiEdit",
-	"NotebookEdit",
-	"WebFetch",
-	"WebSearch",
-	"Task",
-	"Agent",
-}
-
 // ReadOrchestrationMethods lists the read-only orchestration RPC methods allowed
 // during a Look-Around run.
 var ReadOrchestrationMethods = map[string]struct{}{
@@ -272,11 +260,6 @@ func LookAroundCommandRefusal(command string, shell LookAroundShell, isWindows b
 		}
 	}
 	return ""
-}
-
-// LookAroundCommandAllowed reports whether command is permitted under shell.
-func LookAroundCommandAllowed(command string, shell LookAroundShell, isWindows bool) bool {
-	return LookAroundCommandRefusal(command, shell, isWindows) == ""
 }
 
 // LookAroundShellDecision checks command against every shell in shells.

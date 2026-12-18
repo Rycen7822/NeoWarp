@@ -182,3 +182,25 @@ func TestLockPathSerializesAndReclaims(t *testing.T) {
 		t.Fatalf("pathLocks retained %d idle entries after unlock, want 0", remaining)
 	}
 }
+
+func TestRenameAtomicReplacesTarget(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "dst.txt")
+	if err := os.WriteFile(dst, []byte("old"), 0o600); err != nil {
+		t.Fatalf("seed dst: %v", err)
+	}
+	src := filepath.Join(dir, "src.txt")
+	if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+		t.Fatalf("seed src: %v", err)
+	}
+	if err := RenameAtomic(src, dst); err != nil {
+		t.Fatalf("RenameAtomic: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "new" {
+		t.Fatalf("dst = (%q, %v), want %q", string(got), err, "new")
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatalf("src still exists after RenameAtomic: err=%v", err)
+	}
+}

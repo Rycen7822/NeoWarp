@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/bots"
 	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
@@ -450,10 +451,18 @@ func (s *SkillProposalStore) ApproveProposal(ctx context.Context, proposalID, bo
 		prop.ContentMD = cleanMD
 	}
 
-	s.recordAudit(ctx, tx, now, prop.BotID, "skill_proposal.approve", "applied", map[string]any{
-		"proposal_id": prop.ID,
-		"skill_name":  prop.SkillName,
-		"operation":   prop.Operation,
+	bots.InsertAuditEvent(ctx, tx, bots.AuditEvent{
+		BotID:         prop.BotID,
+		InitiatorKind: "person",
+		Action:        "skill_proposal.approve",
+		RiskLevel:     "L1",
+		Decision:      "applied",
+		Detail: map[string]any{
+			"proposal_id": prop.ID,
+			"skill_name":  prop.SkillName,
+			"operation":   prop.Operation,
+		},
+		CreatedAt: now,
 	})
 	if err := tx.Commit(); err != nil {
 		return SkillProposal{}, err
@@ -487,31 +496,19 @@ func (s *SkillProposalStore) RejectProposal(ctx context.Context, proposalID stri
 	}
 	prop.Status = "rejected"
 	prop.DecidedAt = &now
-	s.recordAudit(ctx, s.db, now, prop.BotID, "skill_proposal.reject", "rejected", map[string]any{
-		"proposal_id": prop.ID,
-		"skill_name":  prop.SkillName,
+	bots.InsertAuditEvent(ctx, s.db, bots.AuditEvent{
+		BotID:         prop.BotID,
+		InitiatorKind: "person",
+		Action:        "skill_proposal.reject",
+		RiskLevel:     "L1",
+		Decision:      "rejected",
+		Detail: map[string]any{
+			"proposal_id": prop.ID,
+			"skill_name":  prop.SkillName,
+		},
+		CreatedAt: now,
 	})
 	return prop, nil
-}
-
-type sqlExecer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func (s *SkillProposalStore) recordAudit(
-	ctx context.Context,
-	exec sqlExecer,
-	now time.Time,
-	botID, action, decision string,
-	detail map[string]any,
-) {
-	raw, _ := json.Marshal(detail)
-	_, _ = exec.ExecContext(ctx, `
-		INSERT INTO bot_audit_events (
-			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
-		) VALUES (?, '', 'person', ?, 'L1', ?, ?, ?)`,
-		botID, action, decision, string(raw), now.UTC().Format(tsFormat),
-	)
 }
 
 func rejectSymlink(path, label string) error {

@@ -31,6 +31,25 @@ func ValidateDistroName(distro string) error {
 	return nil
 }
 
+// IsSafeToken reports whether s is a non-empty, non-flag, path-safe identifier
+// token composed only of ASCII letters, digits, '.', '_', '-', and '+'.
+func IsSafeToken(s string) bool {
+	if s == "" || s == "." || s == ".." || strings.HasPrefix(s, "-") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-' || c == '+'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // DecodeCommandOutput decodes UTF-16LE (with or without BOM) or UTF-8 (with or
 // without BOM) bytes emitted by Windows or wsl.exe commands.
 func DecodeCommandOutput(raw []byte) string {

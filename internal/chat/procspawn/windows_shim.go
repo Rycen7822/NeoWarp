@@ -169,12 +169,6 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-// ResolveWindowsCmdShim resolves an absolute .cmd/.bat shim file directly to
-// its underlying node.exe + script or native .exe/.com without cmd.exe.
-func ResolveWindowsCmdShim(program string, env []string) (*CmdShimResolution, bool) {
-	return resolveWindowsCmdShim(program, env, defaultIsRegularFile, os.ReadFile)
-}
-
 func resolveWindowsCmdShim(
 	program string,
 	env []string,
@@ -280,18 +274,6 @@ func IsBareWindowsExecutable(program string) bool {
 	return program != "" &&
 		!strings.ContainsAny(program, `/\:`) &&
 		!strings.ContainsRune(program, '\x00')
-}
-
-// ResolveWindowsPathExecutable resolves a bare Windows command strictly from
-// absolute PATH entries and SystemRoot\System32, never searching CWD.
-func ResolveWindowsPathExecutable(program string, env []string) (string, bool) {
-	return resolveWindowsPathExecutable(program, env, false, defaultIsRegularFile)
-}
-
-// ResolveWindowsCommand resolves a bare Windows command including .cmd/.bat
-// shims strictly from absolute PATH entries and SystemRoot\System32.
-func ResolveWindowsCommand(program string, env []string) (string, bool) {
-	return resolveWindowsPathExecutable(program, env, true, defaultIsRegularFile)
 }
 
 func resolveWindowsPathExecutable(

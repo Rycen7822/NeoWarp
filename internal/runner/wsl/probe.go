@@ -30,7 +30,7 @@ func (execCommandRunner) Run(ctx context.Context, name string, args ...string) (
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(DecodeWSLOutput(stderr.Bytes()))
+		msg := strings.TrimSpace(runner.DecodeCommandOutput(stderr.Bytes()))
 		if msg != "" {
 			return nil, fmt.Errorf("%s %s: %w (%s)", name, strings.Join(args, " "), err, msg)
 		}
@@ -112,14 +112,9 @@ func (p *Probe) probeQuietFallback(ctx context.Context, distro string) (runner.D
 	return runner.DistroUnknown, nil
 }
 
-// DecodeWSLOutput decodes wsl.exe output that may be UTF-16LE (with or without BOM) or UTF-8.
-func DecodeWSLOutput(raw []byte) string {
-	return runner.DecodeCommandOutput(raw)
-}
-
 // ParseWSLListVerbose parses the table emitted by `wsl.exe --list --verbose`.
 func ParseWSLListVerbose(raw []byte) []DistroInfo {
-	text := strings.ReplaceAll(DecodeWSLOutput(raw), "\r\n", "\n")
+	text := strings.ReplaceAll(runner.DecodeCommandOutput(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	var out []DistroInfo
 	headerSkipped := false
@@ -191,7 +186,7 @@ func parseDistroStateWord(word string) runner.DistroState {
 
 // ParseWSLListQuiet parses the distro-per-line output of `wsl.exe --list --quiet`.
 func ParseWSLListQuiet(raw []byte) []string {
-	text := strings.ReplaceAll(DecodeWSLOutput(raw), "\r\n", "\n")
+	text := strings.ReplaceAll(runner.DecodeCommandOutput(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	var names []string
 	for _, line := range lines {

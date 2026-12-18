@@ -51,10 +51,10 @@ func RenderSbatchScript(spec ClusterJobSpec) (string, error) {
 	if spec.Scheduler != SchedulerSlurm {
 		return "", fmt.Errorf("%w: RenderSbatchScript requires slurm scheduler", ErrInvalidClusterJob)
 	}
-	if spec.Resources.Account != "" && !isSafeToken(spec.Resources.Account) {
+	if spec.Resources.Account != "" && !runner.IsSafeToken(spec.Resources.Account) {
 		return "", fmt.Errorf("%w: invalid slurm account %q", ErrInvalidClusterJob, spec.Resources.Account)
 	}
-	if spec.Resources.GPUType != "" && !isSafeToken(spec.Resources.GPUType) {
+	if spec.Resources.GPUType != "" && !runner.IsSafeToken(spec.Resources.GPUType) {
 		return "", fmt.Errorf("%w: invalid gpu_type %q", ErrInvalidClusterJob, spec.Resources.GPUType)
 	}
 	if spec.Job.Cwd != "" {
@@ -68,7 +68,7 @@ func RenderSbatchScript(spec ClusterJobSpec) (string, error) {
 	if spec.StderrPath != "" && strings.ContainsAny(spec.StderrPath, " \t\v\f\r\n") {
 		return "", fmt.Errorf("%w: stderr_path must not contain whitespace", ErrInvalidClusterJob)
 	}
-	if !isSafeToken(spec.OperationID) {
+	if !runner.IsSafeToken(spec.OperationID) {
 		return "", fmt.Errorf("%w: invalid operation_id %q", ErrInvalidClusterJob, spec.OperationID)
 	}
 
@@ -182,7 +182,7 @@ func ParseSbatchOutput(stdout string) (string, error) {
 	if semi := strings.IndexByte(line, ';'); semi >= 0 {
 		line = strings.TrimSpace(line[:semi])
 	}
-	if !isSafeToken(line) {
+	if !runner.IsSafeToken(line) {
 		return "", fmt.Errorf("%w: invalid sbatch remote_job_id %q", ErrInvalidClusterJob, line)
 	}
 	return line, nil
@@ -465,7 +465,7 @@ func (s *RemoteClusterScheduler) Submit(ctx context.Context, spec ClusterJobSpec
 			return SubmitResult{}, wrapRemoteExecErr("remote: direct submit "+spec.JobID, err, stderr)
 		}
 		id := strings.TrimSpace(string(out))
-		if !isSafeToken(id) {
+		if !runner.IsSafeToken(id) {
 			id = spec.JobID
 		}
 		remoteJobID = id
@@ -500,7 +500,7 @@ func (s *RemoteClusterScheduler) PollStatus(
 	if err := endpoint.Validate(); err != nil {
 		return ClusterJobStatus{}, err
 	}
-	if !isSafeToken(remoteJobID) {
+	if !runner.IsSafeToken(remoteJobID) {
 		return ClusterJobStatus{}, fmt.Errorf("%w: invalid remote_job_id %q", ErrInvalidClusterJob, remoteJobID)
 	}
 	s.mu.Lock()

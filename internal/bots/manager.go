@@ -511,3 +511,43 @@ func newBotID() string {
 	_, _ = rand.Read(b[:])
 	return "bot-" + hex.EncodeToString(b[:])
 }
+
+// AuditExecer executes SQL statements against *sql.DB or *sql.Tx.
+type AuditExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// AuditEvent describes one initiator-attributed row in bot_audit_events.
+type AuditEvent struct {
+	BotID         string
+	SessionID     string
+	InitiatorKind string
+	Action        string
+	RiskLevel     string
+	Decision      string
+	Detail        map[string]any
+	CreatedAt     time.Time
+}
+
+// InsertAuditEvent writes an audit trail row to bot_audit_events.
+func InsertAuditEvent(ctx context.Context, exec AuditExecer, ev AuditEvent) {
+	if exec == nil {
+		return
+	}
+	initiator := strings.TrimSpace(ev.InitiatorKind)
+	if initiator == "" {
+		initiator = "person"
+	}
+	raw, _ := json.Marshal(ev.Detail)
+	var botArg any
+	if strings.TrimSpace(ev.BotID) != "" {
+		botArg = ev.BotID
+	}
+	_, _ = exec.ExecContext(ctx, `
+		INSERT INTO bot_audit_events (
+			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		botArg, ev.SessionID, initiator, ev.Action, ev.RiskLevel, ev.Decision,
+		string(raw), ev.CreatedAt.UTC().Format(tsFormat),
+	)
+}

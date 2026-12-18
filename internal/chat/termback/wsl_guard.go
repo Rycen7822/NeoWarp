@@ -31,11 +31,6 @@ func (f WSLRunningCheckerFunc) IsDistroRunning(ctx context.Context, distro strin
 	return f(ctx, distro)
 }
 
-// IsWSLPath reports whether p targets a Windows WSL UNC bridge path (\\wsl$ or \\wsl.localhost).
-func IsWSLPath(p string) bool {
-	return wspath.IsWSLUNC(p)
-}
-
 // ExtractWSLDistro parses the WSL distribution name from a UNC path, if present.
 func ExtractWSLDistro(p string) (string, bool) {
 	u, ok := wspath.ParseWSLUNC(p)
@@ -47,7 +42,7 @@ func ExtractWSLDistro(p string) (string, bool) {
 
 // NeedsWSLHostResolution reports whether p is a WSL UNC path or a guest Linux path on Windows.
 func NeedsWSLHostResolution(p string) bool {
-	if IsWSLPath(p) {
+	if wspath.IsWSLUNC(p) {
 		return true
 	}
 	return runtime.GOOS == "windows" && strings.HasPrefix(strings.TrimSpace(p), "/")

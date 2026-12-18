@@ -129,7 +129,7 @@ func AppendMonthlyJournal(folder string, entries []JournalEntry) (int, error) {
 		} else {
 			next = strings.TrimRight(existingText, "\r\n") + "\n" + strings.Join(fresh, "\n") + "\n"
 		}
-		if err := writeAtomicText(path, next); err != nil {
+		if err := pathguard.WriteFileAtomic(path, []byte(next), 0o600); err != nil {
 			return added, err
 		}
 		added += len(fresh)

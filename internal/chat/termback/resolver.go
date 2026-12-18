@@ -143,7 +143,7 @@ func resolveHookPath(
 			return "", true, ErrCrossBoundaryFallback
 		}
 	}
-	if IsWSLPath(candidate) {
+	if wspath.IsWSLUNC(candidate) {
 		if err := GuardWSLPath(ctx, candidate, checker); err != nil {
 			return "", true, err
 		}
@@ -170,7 +170,7 @@ func resolveInWSLDistro(ctx context.Context, family, distro string, opts Resolve
 		if root == "" {
 			return "", nil
 		}
-		if IsWSLPath(root) {
+		if wspath.IsWSLUNC(root) {
 			if err := GuardWSLPath(ctx, root, opts.WSLChecker); err != nil {
 				return "", err
 			}

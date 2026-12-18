@@ -2,7 +2,6 @@ package shell
 
 import (
 	"bytes"
-	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -59,11 +58,6 @@ func (s StagedScripts) PathForShell(kind terminal.ShellKind) string {
 	}
 }
 
-// EmbeddedScripts returns the compile-time embedded bootstrap asset filesystem.
-func EmbeddedScripts() embed.FS {
-	return bootstrap.Scripts
-}
-
 // ScriptBytes returns the raw UTF-8 LF bytes of a named embedded script.
 func ScriptBytes(name string) ([]byte, error) {
 	if name == "" || strings.ContainsAny(name, `/\`) {
@@ -74,15 +68,6 @@ func ScriptBytes(name string) ([]byte, error) {
 		return nil, fmt.Errorf("shell: read embedded script %q: %w", name, err)
 	}
 	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), nil
-}
-
-// ScriptForShell returns the embedded shell integration script for kind.
-func ScriptForShell(kind terminal.ShellKind) ([]byte, error) {
-	name, ok := ScriptNameForShell(kind)
-	if !ok {
-		return nil, fmt.Errorf("shell: no bootstrap script for shell %q", kind)
-	}
-	return ScriptBytes(name)
 }
 
 // ScriptNameForShell maps a ShellKind to its embedded bootstrap filename.

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const (
@@ -768,7 +770,7 @@ func (r *MemoryRecord) ReconcileAfterTurn(ctx context.Context, req ReconcileRequ
 	}
 	tagged := TagMemoryChanges(before, restoredText, sourceLabel)
 	if tagged != current {
-		if err := writeAtomicText(memPath, tagged); err != nil {
+		if err := pathguard.WriteFileAtomic(memPath, []byte(tagged), 0o600); err != nil {
 			return ReconcileResult{}, err
 		}
 	}
@@ -835,7 +837,7 @@ func (r *MemoryRecord) Forget(
 		return false, "", nil
 	}
 	change := DiffMemoryFacts(current, next)
-	if err := writeAtomicText(memPath, next); err != nil {
+	if err := pathguard.WriteFileAtomic(memPath, []byte(next), 0o600); err != nil {
 		return false, "", err
 	}
 	nextBase, _ := DropMemoryFact(st.text, fact)
@@ -936,7 +938,7 @@ func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string
 	if actual.Empty() {
 		return false, nil
 	}
-	if err := writeAtomicText(memPath, next); err != nil {
+	if err := pathguard.WriteFileAtomic(memPath, []byte(next), 0o600); err != nil {
 		return false, err
 	}
 	st.version++

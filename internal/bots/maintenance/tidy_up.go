@@ -253,20 +253,6 @@ func BuildMemorySnapshot(memory string) []MemorySnapshotLine {
 	return out
 }
 
-// FormatMemorySnapshot renders numbered L<n>#<4hex> lines for the Tidy-Up prompt,
-// annotating owner-decision lines marked by keepFn.
-func FormatMemorySnapshot(snapshot []MemorySnapshotLine, keepFn func(string) bool) string {
-	rows := make([]string, 0, len(snapshot))
-	for _, s := range snapshot {
-		line := s.Ref + " " + strings.TrimSpace(s.Raw)
-		if keepFn != nil && keepFn(s.Fact.Text) {
-			line += "  [keep: your owner's decision]"
-		}
-		rows = append(rows, line)
-	}
-	return strings.Join(rows, "\n")
-}
-
 // TidyUpOp describes a single merge, retire, or demote JSON operation from a Tidy-Up reply.
 type TidyUpOp struct {
 	Op     string   `json:"op"`
@@ -797,12 +783,6 @@ func ApplyTidyUpOps(
 		}
 	}
 	return result, nil
-}
-
-// SalvageLineHash computes the stable identity hash for a moved journal line.
-func SalvageLineHash(month, line string) string {
-	sum := sha256.Sum256([]byte(month + "\n" + strings.TrimRight(line, " \t\r")))
-	return hex.EncodeToString(sum[:])
 }
 
 // SalvageJournalLine pairs a memory/journal line with its optional YYYY-MM-DD date.

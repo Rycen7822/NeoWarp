@@ -1,10 +1,8 @@
 package shell
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -508,12 +506,4 @@ func isWindowsHostPath(p string) bool {
 		return true
 	}
 	return len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':'
-}
-
-// DefaultStagingDir returns a safe staging subdirectory under baseDir.
-func DefaultStagingDir(baseDir string) (string, error) {
-	if strings.TrimSpace(baseDir) == "" {
-		return "", errors.New("shell: baseDir must not be empty")
-	}
-	return filepath.Join(baseDir, "bootstrap"), nil
 }

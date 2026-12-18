@@ -4,6 +4,7 @@ package pathguard
 
 import "os"
 
-func renameAtomic(src, dst string) error {
+// RenameAtomic atomically replaces dst with src via os.Rename.
+func RenameAtomic(src, dst string) error {
 	return os.Rename(src, dst)
 }

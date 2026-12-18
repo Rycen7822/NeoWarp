@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 )
@@ -1449,5 +1450,21 @@ func TestCodexTOMLInlineTableAndDottedServerNames(t *testing.T) {
 	onlyAcmeStripped := withoutCodexServers(threadCfg, []string{"acme"})
 	if _, kept := onlyAcmeStripped["mcp_servers.acme.tool.url"]; !kept {
 		t.Fatalf("stripping acme must not strip acme.tool: %+v", onlyAcmeStripped)
+	}
+}
+
+func TestTruncateUTF8Bytes(t *testing.T) {
+	if got := truncateUTF8Bytes("hello", 0); got != "" {
+		t.Fatalf("maxBytes=0: got %q, want empty", got)
+	}
+	if got := truncateUTF8Bytes("hello", -3); got != "" {
+		t.Fatalf("maxBytes=-3: got %q, want empty", got)
+	}
+	s := "aé中😀z"
+	for limit := 0; limit <= len(s)+2; limit++ {
+		got := truncateUTF8Bytes(s, limit)
+		if !utf8.ValidString(got) || len(got) > limit || !strings.HasPrefix(s, got) {
+			t.Fatalf("limit=%d: got %q (len=%d, valid=%v)", limit, got, len(got), utf8.ValidString(got))
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 )
 
@@ -51,8 +52,8 @@ func TestWSLSafetyGuardsStoppedDistroAndNoCrossBoundaryFallback(t *testing.T) {
 	})
 
 	wslFile := `\\wsl$\Ubuntu-24.04\home\me\.codex\sessions\s1.jsonl`
-	if !IsWSLPath(wslFile) {
-		t.Fatal("expected IsWSLPath=true")
+	if !wspath.IsWSLUNC(wslFile) {
+		t.Fatal("expected IsWSLUNC=true")
 	}
 	if err := GuardWSLPath(ctx, wslFile, stoppedChecker); !errors.Is(err, ErrWSLDistroStopped) {
 		t.Fatalf("GuardWSLPath err = %v, want ErrWSLDistroStopped", err)

@@ -106,7 +106,7 @@ func (r execCommandRunner) Run(
 	cmd.Stderr = stderr
 
 	if err := cmd.Run(); err != nil {
-		errText := strings.TrimSpace(DecodeCommandOutput(stderr.buf.Bytes()))
+		errText := strings.TrimSpace(runner.DecodeCommandOutput(stderr.buf.Bytes()))
 		if errText != "" {
 			return nil, fmt.Errorf("%s %s: %w (%s)", name, strings.Join(args, " "), err, errText)
 		}
@@ -346,7 +346,7 @@ func (d *Discoverer) ListRunningWSLDistros(ctx context.Context) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	text := strings.ReplaceAll(DecodeCommandOutput(raw), "\r\n", "\n")
+	text := strings.ReplaceAll(runner.DecodeCommandOutput(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	var distros []string
 	seen := make(map[string]struct{})
@@ -557,7 +557,7 @@ func ParseNvidiaSMICSV(
 	domain broker.HostDomain,
 	hostID, distro string,
 ) ([]broker.GPUProbeObservation, bool) {
-	text := strings.ReplaceAll(DecodeCommandOutput(raw), "\r\n", "\n")
+	text := strings.ReplaceAll(runner.DecodeCommandOutput(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 
 	var out []broker.GPUProbeObservation
@@ -600,12 +600,6 @@ func ValidateDistroName(distro string) error {
 		return ErrInvalidDistroName
 	}
 	return nil
-}
-
-// DecodeCommandOutput decodes UTF-16LE (with or without BOM) or UTF-8 (with or
-// without BOM) bytes emitted by Windows or wsl.exe commands.
-func DecodeCommandOutput(raw []byte) string {
-	return runner.DecodeCommandOutput(raw)
 }
 
 func splitNvidiaSMIRow(line string) (uuidRaw, deviceName string, vramBytes uint64) {

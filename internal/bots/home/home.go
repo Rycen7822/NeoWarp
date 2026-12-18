@@ -170,7 +170,7 @@ func WriteHome(folder string, cfg BotConfig, soul string) error {
 		if readErr == nil && string(cur) == f.body {
 			continue
 		}
-		if err := writeAtomicText(target, f.body); err != nil {
+		if err := pathguard.WriteFileAtomic(target, []byte(f.body), 0o600); err != nil {
 			return err
 		}
 	}
@@ -452,8 +452,4 @@ func writeExclusiveIfMissing(path, text string) error {
 		return writeErr
 	}
 	return closeErr
-}
-
-func writeAtomicText(path, text string) error {
-	return pathguard.WriteFileAtomic(path, []byte(text), 0o600)
 }

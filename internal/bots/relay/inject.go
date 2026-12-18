@@ -585,17 +585,17 @@ func ScopeAntigravityServerName(srv adapters.MCPServerSpec, botID string) string
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
-	end := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		end = i
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
 	}
-	return s[:end]
+	return s[:cut]
 }
 
 func stableAntigravityIdentity(srv adapters.MCPServerSpec) map[string]any {

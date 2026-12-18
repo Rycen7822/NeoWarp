@@ -358,7 +358,7 @@ func saveSkillCopyManifest(path string, m skillCopyManifest) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomicText(path, string(append(raw, '\n')))
+	return pathguard.WriteFileAtomic(path, append(raw, '\n'), 0o600)
 }
 
 func copyDirTree(src, dst string) error {

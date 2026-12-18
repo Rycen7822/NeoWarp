@@ -132,18 +132,6 @@ type ReplyRequest struct {
 	RequestID         string
 }
 
-// AskRequest sends a question message into the mailbox.
-type AskRequest struct {
-	RunID             string
-	FromHandle        string
-	ToHandle          string
-	Subject           string
-	Question          string
-	Priority          string
-	CallerFingerprint string
-	RequestID         string
-}
-
 // InboxFilter queries recent orchestration messages without consuming them.
 type InboxFilter struct {
 	RunID         string
@@ -216,7 +204,7 @@ type Orchestrator struct {
 // OrchestratorOption configures optional Orchestrator collaborators.
 type OrchestratorOption func(*Orchestrator)
 
-// WithWorktreeProvisioner wires a Git worktree provisioner (e.g. NewWorktreeAdapter).
+// WithWorktreeProvisioner wires a Git worktree provisioner.
 func WithWorktreeProvisioner(p WorktreeProvisioner) OrchestratorOption {
 	return func(o *Orchestrator) { o.worktrees = p }
 }
@@ -293,36 +281,6 @@ func (o *Orchestrator) RunShow(ctx context.Context, runID string) (Run, error) {
 		return Run{}, ErrRunNotFound
 	}
 	return r, err
-}
-
-// RunList lists orchestration runs for botID (or all bots if botID is empty).
-func (o *Orchestrator) RunList(ctx context.Context, botID string, limit int) ([]Run, error) {
-	if limit <= 0 {
-		limit = DefaultInboxLimit
-	}
-	query := runSelectPrefix
-	var args []any
-	if strings.TrimSpace(botID) != "" {
-		query += ` WHERE bot_id = ?`
-		args = append(args, botID)
-	}
-	query += ` ORDER BY updated_at DESC LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := o.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Run
-	for rows.Next() {
-		r, err := scanRunRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 // AdvanceConsumerGeneration increments a run's consumer_generation and fences
@@ -547,25 +505,6 @@ func (o *Orchestrator) Reply(ctx context.Context, req ReplyRequest) (Message, er
 		Priority:          orig.Priority,
 		ThreadID:          threadID,
 		Payload:           map[string]any{"in_reply_to": orig.ID},
-		CallerFingerprint: req.CallerFingerprint,
-		RequestID:         req.RequestID,
-	})
-}
-
-// Ask sends a question message to ToHandle.
-func (o *Orchestrator) Ask(ctx context.Context, req AskRequest) (Message, error) {
-	subject := strings.TrimSpace(req.Subject)
-	if subject == "" {
-		subject = "Question"
-	}
-	return o.Send(ctx, SendRequest{
-		RunID:             req.RunID,
-		FromHandle:        req.FromHandle,
-		ToHandle:          req.ToHandle,
-		Subject:           subject,
-		Body:              req.Question,
-		Type:              "question",
-		Priority:          req.Priority,
 		CallerFingerprint: req.CallerFingerprint,
 		RequestID:         req.RequestID,
 	})

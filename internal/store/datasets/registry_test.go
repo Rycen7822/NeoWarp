@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 )
 
@@ -346,11 +347,11 @@ func TestRejectsWritableMutationsSymlinkEscapeAndCorruptIndex(t *testing.T) {
 		_ = os.Remove(escapeLink)
 	}
 
-	if isPathWithinRoot(datasetRoot, outsideSecret) {
-		t.Fatalf("isPathWithinRoot wrongly accepted outside path")
+	if pathguard.IsStrictlyWithinRoot(datasetRoot, outsideSecret) {
+		t.Fatalf("IsStrictlyWithinRoot wrongly accepted outside path")
 	}
-	if isPathWithinRoot(datasetRoot, datasetRoot) {
-		t.Fatalf("isPathWithinRoot wrongly accepted root itself")
+	if pathguard.IsStrictlyWithinRoot(datasetRoot, datasetRoot) {
+		t.Fatalf("IsStrictlyWithinRoot wrongly accepted root itself")
 	}
 
 	raw, err := os.ReadFile(indexPath)

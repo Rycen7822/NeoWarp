@@ -14,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/internal/runner"
 )
 
 // Deployment verification errors.
@@ -364,7 +366,7 @@ func (d *RemoteDeployer) Verify(
 	if err := ValidateRemoteRunnerPath(runnerPath); err != nil {
 		return err
 	}
-	if !isHexSHA256(expectedSHA256) {
+	if !domain.IsHexSHA256(expectedSHA256) {
 		return fmt.Errorf("%w: expected sha256 must be 64 lowercase hex chars", ErrInvalidDeploySpec)
 	}
 
@@ -376,7 +378,7 @@ func (d *RemoteDeployer) Verify(
 		return wrapRemoteExecErr(fmt.Sprintf("remote: verify %s on %s", runnerPath, endpoint.HostID), err, stderr)
 	}
 	actual := strings.ToLower(strings.TrimSpace(string(out)))
-	if !isHexSHA256(actual) {
+	if !domain.IsHexSHA256(actual) {
 		return fmt.Errorf(
 			"%w: remote checksum response %q is not a valid sha256",
 			ErrUnverifiedArtifact, actual,
@@ -411,7 +413,7 @@ func (d *RemoteDeployer) CleanupOldVersions(
 	}
 	argv := []string{"/bin/sh", "-c", remoteCleanupScript, "neowarp-remote-cleanup", base}
 	for _, tag := range keepTags {
-		if !isSafeToken(tag) {
+		if !runner.IsSafeToken(tag) {
 			return nil, fmt.Errorf("%w: invalid keep tag %q", ErrInvalidDeploySpec, tag)
 		}
 		argv = append(argv, tag)

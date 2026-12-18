@@ -8,10 +8,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
-func configureProcessGroup(cmd *exec.Cmd) {
-	procutil.PrepareProcessGroup(cmd)
-}
-
 type processGroup struct {
 	mu     sync.Mutex
 	job    *procutil.Job

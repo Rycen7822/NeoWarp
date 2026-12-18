@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/internal/runner"
 )
 
 // Transport runtime errors.
@@ -283,7 +284,7 @@ func (c *mtlsConn) Close() error {
 
 // DialMTLS establishes a mutual-TLS 1.3+ connection to cfg.Endpoint.
 func DialMTLS(ctx context.Context, hostID string, cfg MTLSConfig, timeout time.Duration) (TransportConn, error) {
-	if !isSafeToken(hostID) {
+	if !runner.IsSafeToken(hostID) {
 		return nil, fmt.Errorf("%w: invalid host_id %q", ErrInsecureTransport, hostID)
 	}
 	tlsCfg, err := BuildMTLSClientConfig(cfg)
@@ -522,7 +523,7 @@ func DialSSHTunnel(
 	cfg SSHTunnelConfig,
 	opts SSHDialOptions,
 ) (TransportConn, error) {
-	if !isSafeToken(hostID) {
+	if !runner.IsSafeToken(hostID) {
 		return nil, fmt.Errorf("%w: invalid host_id %q", ErrInsecureTransport, hostID)
 	}
 	args, err := BuildSSHArgs(cfg, opts.RemoteArgv)

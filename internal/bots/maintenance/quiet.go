@@ -68,15 +68,6 @@ func StripQuietBotMarker(message string) string {
 	return message
 }
 
-// QuietBotResultText returns empty string for a quiet reply, or the cleaned
-// prose with any leading/trailing NO_REPLY marker stripped.
-func QuietBotResultText(message string) string {
-	if IsQuietBotResult(message) {
-		return ""
-	}
-	return StripQuietBotMarker(message)
-}
-
 // QuietSaysNothingToReport reports whether a settled quiet turn should render
 // "Nothing to report" rather than silent suppression (automation or acting turns).
 func QuietSaysNothingToReport(ctx QuietAnswerContext) bool {

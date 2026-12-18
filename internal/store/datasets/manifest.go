@@ -154,7 +154,7 @@ func ScanManifest(
 		targetPath := currPath
 		targetInfo := info
 
-		if isSymlinkOrReparsePoint(info) {
+		if pathguard.IsSymlinkOrReparsePoint(info) {
 			resolved, resolvedInfo, symErr := resolveContainedSymlink(canonicalRoot, currPath, rel)
 			if symErr != nil {
 				return symErr
@@ -283,7 +283,7 @@ func VerifyManifest(
 
 		expected, isKnown := expectedByPath[rel]
 
-		if isSymlinkOrReparsePoint(info) {
+		if pathguard.IsSymlinkOrReparsePoint(info) {
 			resolved, resolvedInfo, symErr := resolveContainedSymlink(canonicalRoot, currPath, rel)
 			if symErr != nil {
 				seenOnDisk[rel] = struct{}{}
@@ -450,7 +450,7 @@ func OpenReadOnlyFile(rootPath, relPath string) (*os.File, error) {
 	}
 	targetPath := candidate
 	targetInfo := info
-	if isSymlinkOrReparsePoint(info) {
+	if pathguard.IsSymlinkOrReparsePoint(info) {
 		resolved, resolvedInfo, symErr := resolveContainedSymlink(canonicalRoot, candidate, relPath)
 		if symErr != nil {
 			return nil, symErr
@@ -514,7 +514,7 @@ func resolveContainedSymlink(canonicalRoot, linkPath, displayRel string) (string
 		return "", nil, fmt.Errorf("%w: dangling or unreadable symlink %q: %v", ErrSymlinkEscape, displayRel, err)
 	}
 	resolved = filepath.Clean(resolved)
-	if !isPathWithinRoot(canonicalRoot, resolved) {
+	if !pathguard.IsStrictlyWithinRoot(canonicalRoot, resolved) {
 		return "", nil, fmt.Errorf("%w: symlink %q resolves outside root (%q)", ErrSymlinkEscape, displayRel, resolved)
 	}
 	info, err := os.Stat(resolved)
@@ -540,21 +540,13 @@ func verifyNoEscapingSymlinkAncestors(canonicalRoot, targetPath string) error {
 		if lerr != nil {
 			return lerr
 		}
-		if isSymlinkOrReparsePoint(info) {
+		if pathguard.IsSymlinkOrReparsePoint(info) {
 			if _, _, symErr := resolveContainedSymlink(canonicalRoot, curr, filepath.ToSlash(filepath.Join(parts[:i+1]...))); symErr != nil {
 				return symErr
 			}
 		}
 	}
 	return nil
-}
-
-func isSymlinkOrReparsePoint(info os.FileInfo) bool {
-	return pathguard.IsSymlinkOrReparsePoint(info)
-}
-
-func isPathWithinRoot(canonicalRoot, candidate string) bool {
-	return pathguard.IsStrictlyWithinRoot(canonicalRoot, candidate)
 }
 
 func hashFileStreaming(ctx context.Context, path string, buf []byte) (string, int64, error) {

@@ -237,19 +237,6 @@ type BackgroundRunPower struct {
 	Settle       time.Duration
 }
 
-// NewSystemBackgroundRunPower constructs a BackgroundRunPower backed by platform hooks.
-func NewSystemBackgroundRunPower(clock *AwakeClock) *BackgroundRunPower {
-	if clock == nil {
-		clock = NewAwakeClock(AwakeClockSources{})
-	}
-	return &BackgroundRunPower{
-		Clock:        clock,
-		ReadFullWake: ReadPlatformFullWake,
-		HoldAwake:    HoldIdleSleep,
-		Settle:       WakeSettle,
-	}
-}
-
 // Settled reports whether the host has been awake for at least p.Settle (default WakeSettle).
 func (p *BackgroundRunPower) Settled() bool {
 	settle := p.Settle
@@ -351,17 +338,6 @@ func (w *BackgroundRunWatch) ShouldCountFailure(err error) bool {
 		return false
 	}
 	return !errors.Is(err, ErrInterruptedBySleep) && !w.Slept()
-}
-
-// ReleaseHold releases the OS idle-sleep assertion while continuing sleep tracking.
-func (w *BackgroundRunWatch) ReleaseHold() {
-	w.mu.Lock()
-	fn := w.release
-	w.release = nil
-	w.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
 }
 
 // End finalizes sleep state tracking and releases any held idle-sleep assertion.

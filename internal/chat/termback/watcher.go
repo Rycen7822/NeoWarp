@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 )
 
@@ -97,7 +98,7 @@ func NewWatcher(cfg WatchConfig) (*Watcher, error) {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = sessions.DefaultAppendBatchLimit
 	}
-	isWSL := IsWSLPath(cfg.FilePath)
+	isWSL := wspath.IsWSLUNC(cfg.FilePath)
 	w := &Watcher{
 		cfg:         cfg,
 		family:      family,

@@ -35,7 +35,7 @@ func WriteFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := renameAtomic(tmpPath, targetPath); err != nil {
+	if err := RenameAtomic(tmpPath, targetPath); err != nil {
 		return err
 	}
 	committed = true

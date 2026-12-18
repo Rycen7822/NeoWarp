@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
@@ -326,7 +327,7 @@ func readFileBounded(ctx context.Context, path string, maxBytes int) ([]byte, er
 func runGitBounded(ctx context.Context, root string, maxBytes int, gitArgs ...string) ([]byte, bool, error) {
 	args := append([]string{"-C", root}, gitArgs...)
 	cmd := exec.Command("git", args...)
-	configureProcessGroup(cmd)
+	procutil.PrepareProcessGroup(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

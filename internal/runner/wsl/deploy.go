@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 )
@@ -40,7 +41,7 @@ type Artifact struct {
 
 // Validate checks Artifact integrity and returns the computed lowercase hex SHA-256.
 func (a Artifact) Validate() (string, error) {
-	if !isSafeToken(a.Version) {
+	if !runner.IsSafeToken(a.Version) {
 		return "", fmt.Errorf("%w: invalid version %q", ErrInvalidArtifact, a.Version)
 	}
 	if len(a.Binary) == 0 {
@@ -269,7 +270,7 @@ func (d *Deployer) CleanupOldVersions(ctx context.Context, distro string, keepTa
 		"--exec", "/bin/sh", "-c", cleanupExt4Script, "neowarp-cleanup",
 	}
 	for _, tag := range keepTags {
-		if isSafeToken(tag) {
+		if runner.IsSafeToken(tag) {
 			args = append(args, tag)
 		}
 	}
@@ -327,37 +328,9 @@ func StageLocalCache(homeDir string, artifact Artifact) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp(dir, ".neowarp-runner.tmp.*")
-	if err != nil {
+	if err := pathguard.WriteFileAtomic(target, artifact.Binary, 0o755); err != nil {
 		return "", err
 	}
-	tmpName := tmp.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmp.Write(artifact.Binary); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return "", err
-	}
-	cleanupTmp = false
 	return target, nil
 }
 
@@ -437,21 +410,4 @@ func validateDistroName(distro string) error {
 		return fmt.Errorf("%w: %q", ErrInvalidDistro, distro)
 	}
 	return nil
-}
-
-func isSafeToken(s string) bool {
-	if s == "" || s == "." || s == ".." || strings.HasPrefix(s, "-") {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		ok := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '.' || c == '_' || c == '-' || c == '+'
-		if !ok {
-			return false
-		}
-	}
-	return true
 }
