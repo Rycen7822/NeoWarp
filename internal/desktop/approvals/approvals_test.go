@@ -489,3 +489,79 @@ func TestApprovalPanelEngineErrorSyncsStaleRowsAndSkipsCallback(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestApprovalStateReentrantWatchMutationDoesNotDeadlock(t *testing.T) {
+	st := NewState()
+	var watchZeroCount int
+	tt := ui.NewTester(func() {
+		Panel(Props{
+			Tokens: testTokens(theme.CampbellInput()),
+			State:  st,
+		})
+		ui.Watch(func() int {
+			return len(st.Pending.Get())
+		}, func(count, prev int) {
+			if count == 2 {
+				st.SelectRequest("req-2")
+				st.SetNotice("reentrant-watch-ok")
+			} else if count == 0 && prev > 0 {
+				watchZeroCount++
+				st.SetNotice("reentrant-clear-ok")
+			}
+		})
+	}, 800, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		st.SetPending([]RequestItem{
+			{RequestID: "req-1", RunID: "run-1", Action: policy.ActionNetworkPull, Level: policy.LevelL2},
+			{RequestID: "req-2", RunID: "run-1", Action: policy.ActionMergePR, Level: policy.LevelL3},
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SetPending deadlocked on re-entrant ui.Watch mutation")
+	}
+	tt.Frame()
+	if got := st.SelectedID.Peek(); got != "req-2" {
+		t.Fatalf("SelectedID = %q, want req-2", got)
+	}
+	if got := st.LastNotice.Peek(); got != "reentrant-watch-ok" {
+		t.Fatalf("LastNotice = %q, want reentrant-watch-ok", got)
+	}
+
+	clearDone := make(chan struct{})
+	go func() {
+		defer close(clearDone)
+		st.Clear()
+	}()
+	select {
+	case <-clearDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Clear deadlocked posting to UI thread")
+	}
+	frameDone := make(chan struct{})
+	go func() {
+		defer close(frameDone)
+		tt.Frame()
+	}()
+	select {
+	case <-frameDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Clear flush deadlocked on re-entrant ui.Watch mutation")
+	}
+	if watchZeroCount != 1 {
+		t.Fatalf("expected re-entrant clear watch to run once, got %d", watchZeroCount)
+	}
+	if got := len(st.Pending.Peek()); got != 0 {
+		t.Fatalf("Pending after Clear = %d, want 0", got)
+	}
+	if got := st.LastNotice.Peek(); got != "reentrant-clear-ok" {
+		t.Fatalf("LastNotice after Clear watch = %q, want reentrant-clear-ok", got)
+	}
+	assertReactiveClean(t, tt)
+}

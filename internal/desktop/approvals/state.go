@@ -57,8 +57,8 @@ type State struct {
 	SelectedID   *ui.Signal[string]
 	LastNotice   *ui.Signal[string]
 
-	mu      sync.Mutex
-	binding atomic.Pointer[uiBinding]
+	unmountedMu sync.Mutex
+	binding     atomic.Pointer[uiBinding]
 }
 
 // NewState initializes an empty reactive Approval Panel state.
@@ -78,22 +78,45 @@ func (s *State) BindContext(c *ui.Context) func() {
 		return func() {}
 	}
 	b := &uiBinding{ctx: c}
+	s.unmountedMu.Lock()
 	s.binding.Store(b)
+	s.unmountedMu.Unlock()
 	return func() {
 		s.binding.CompareAndSwap(b, nil)
 	}
 }
 
-// Post dispatches fn onto the currently mounted MyGo UI context if present.
-func (s *State) Post(fn func()) bool {
-	if s == nil || fn == nil {
-		return false
+func (s *State) liveContext() *ui.Context {
+	if s == nil {
+		return nil
 	}
 	b := s.binding.Load()
 	if b == nil || b.ctx == nil || *b.ctx == (ui.Context{}) {
+		return nil
+	}
+	return b.ctx
+}
+
+func (s *State) runSerialized(fn func()) {
+	if s.liveContext() != nil {
+		fn()
+		return
+	}
+	s.unmountedMu.Lock()
+	defer s.unmountedMu.Unlock()
+	fn()
+}
+
+// Post dispatches fn onto the currently mounted MyGo UI context if present.
+func (s *State) Post(fn func()) bool {
+	if fn == nil {
 		return false
 	}
-	b.ctx.Post(fn)
+	ctx := s.liveContext()
+	if ctx == nil {
+		return false
+	}
+	ctx.Post(fn)
 	return true
 }
 
@@ -111,12 +134,10 @@ func (s *State) SetPending(items []RequestItem) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.setPendingLocked(items)
+	s.runSerialized(func() { s.applyPending(items) })
 }
 
-func (s *State) setPendingLocked(items []RequestItem) {
+func (s *State) applyPending(items []RequestItem) {
 	cp := make([]RequestItem, len(items))
 	for i, it := range items {
 		it.TargetPaths = append([]string(nil), it.TargetPaths...)
@@ -145,12 +166,10 @@ func (s *State) SetActiveGrants(grants []GrantItem) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.setActiveGrantsLocked(grants)
+	s.runSerialized(func() { s.applyActiveGrants(grants) })
 }
 
-func (s *State) setActiveGrantsLocked(grants []GrantItem) {
+func (s *State) applyActiveGrants(grants []GrantItem) {
 	cp := append([]GrantItem(nil), grants...)
 	s.ActiveGrants.Set(cp)
 }
@@ -160,9 +179,7 @@ func (s *State) SelectRequest(requestID string) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.SelectedID.Set(strings.TrimSpace(requestID))
+	s.runSerialized(func() { s.SelectedID.Set(strings.TrimSpace(requestID)) })
 }
 
 // SetNotice sets a transient status banner message.
@@ -170,9 +187,7 @@ func (s *State) SetNotice(msg string) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.LastNotice.Set(strings.TrimSpace(msg))
+	s.runSerialized(func() { s.LastNotice.Set(strings.TrimSpace(msg)) })
 }
 
 // Clear resets Pending, ActiveGrants, SelectedID, and LastNotice, marshaling
@@ -181,17 +196,19 @@ func (s *State) Clear() {
 	if s == nil {
 		return
 	}
-	if s.Post(s.clearLocked) {
+	if s.Post(s.clearOnOwner) {
 		return
 	}
-	s.clearLocked()
+	s.clearOnOwner()
 }
 
-func (s *State) clearLocked() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.setPendingLocked(nil)
-	s.setActiveGrantsLocked(nil)
+func (s *State) clearOnOwner() {
+	s.runSerialized(s.applyClear)
+}
+
+func (s *State) applyClear() {
+	s.applyPending(nil)
+	s.applyActiveGrants(nil)
 	s.LastNotice.Set("")
 }
 
@@ -217,60 +234,60 @@ func (s *State) SyncFromEngine(eng *policy.Engine) {
 	if s == nil || eng == nil {
 		return
 	}
-	if s.Post(func() { s.syncFromEngineLocked(eng) }) {
+	if s.Post(func() { s.syncFromEngine(eng) }) {
 		return
 	}
-	s.syncFromEngineLocked(eng)
+	s.syncFromEngine(eng)
 }
 
-func (s *State) syncFromEngineLocked(eng *policy.Engine) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	pending := eng.PendingApprovals()
-	reqItems := make([]RequestItem, 0, len(pending))
-	for _, p := range pending {
-		branch := ""
-		if p.GitOp != nil {
-			branch = p.GitOp.TargetBranch
+func (s *State) syncFromEngine(eng *policy.Engine) {
+	s.runSerialized(func() {
+		pending := eng.PendingApprovals()
+		reqItems := make([]RequestItem, 0, len(pending))
+		for _, p := range pending {
+			branch := ""
+			if p.GitOp != nil {
+				branch = p.GitOp.TargetBranch
+			}
+			reqItems = append(reqItems, RequestItem{
+				RequestID:           p.RequestID,
+				RunID:               p.RunID,
+				StepID:              p.StepID,
+				Action:              p.Action,
+				Level:               p.RequiredLevel,
+				WorktreeRoot:        p.WorktreeRoot,
+				TargetPaths:         append([]string(nil), p.TargetPaths...),
+				TargetBranch:        branch,
+				Summary:             p.Preview.Summary,
+				CommandPreview:      p.Preview.CommandPreview,
+				DiffPreview:         p.Preview.DiffPreview,
+				ReasonCode:          p.ReasonCode,
+				Reason:              p.Reason,
+				InvalidationReasons: append([]policy.InvalidationReason(nil), p.InvalidationReasons...),
+				CumulativeCostUSD:   p.CumulativeCostUSD,
+				EstimatedCostUSD:    p.EstimatedCostUSD,
+				RequestedAt:         p.CreatedAt,
+			})
 		}
-		reqItems = append(reqItems, RequestItem{
-			RequestID:           p.RequestID,
-			RunID:               p.RunID,
-			StepID:              p.StepID,
-			Action:              p.Action,
-			Level:               p.RequiredLevel,
-			WorktreeRoot:        p.WorktreeRoot,
-			TargetPaths:         append([]string(nil), p.TargetPaths...),
-			TargetBranch:        branch,
-			Summary:             p.Preview.Summary,
-			CommandPreview:      p.Preview.CommandPreview,
-			DiffPreview:         p.Preview.DiffPreview,
-			ReasonCode:          p.ReasonCode,
-			Reason:              p.Reason,
-			InvalidationReasons: append([]policy.InvalidationReason(nil), p.InvalidationReasons...),
-			CumulativeCostUSD:   p.CumulativeCostUSD,
-			EstimatedCostUSD:    p.EstimatedCostUSD,
-			RequestedAt:         p.CreatedAt,
-		})
-	}
-	s.setPendingLocked(reqItems)
+		s.applyPending(reqItems)
 
-	grants := eng.ActiveGrants("")
-	grantItems := make([]GrantItem, 0, len(grants))
-	for _, g := range grants {
-		grantItems = append(grantItems, GrantItem{
-			GrantID:          g.GrantID,
-			RunID:            g.RunID,
-			ApprovedBy:       g.ApprovedBy,
-			GrantedLevel:     g.GrantedLevel,
-			WorktreeRoot:     g.WorktreeRoot,
-			SingleUse:        g.SingleUse,
-			UsedCount:        g.UsedCount,
-			MaxCostUSDBudget: g.MaxCostUSDBudget,
-			ExpiresAt:        g.ExpiresAt,
-		})
-	}
-	s.setActiveGrantsLocked(grantItems)
+		grants := eng.ActiveGrants("")
+		grantItems := make([]GrantItem, 0, len(grants))
+		for _, g := range grants {
+			grantItems = append(grantItems, GrantItem{
+				GrantID:          g.GrantID,
+				RunID:            g.RunID,
+				ApprovedBy:       g.ApprovedBy,
+				GrantedLevel:     g.GrantedLevel,
+				WorktreeRoot:     g.WorktreeRoot,
+				SingleUse:        g.SingleUse,
+				UsedCount:        g.UsedCount,
+				MaxCostUSDBudget: g.MaxCostUSDBudget,
+				ExpiresAt:        g.ExpiresAt,
+			})
+		}
+		s.applyActiveGrants(grantItems)
+	})
 }
 
 // RiskBadgeTone maps a policy.Level to a semantic kit.BadgeTone.

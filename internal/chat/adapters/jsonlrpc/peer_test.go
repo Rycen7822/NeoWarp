@@ -113,14 +113,23 @@ func TestPeerBidirectionalRPCOversizeSalvageBackpressureAndTimeout(t *testing.T)
 	}
 
 	client.Pause()
-	if err := server.Notify("tick", map[string]any{"n": 2}); err != nil {
-		t.Fatalf("send paused tick: %v", err)
-	}
+	notifyErr := make(chan error, 1)
+	go func() {
+		notifyErr <- server.Notify("tick", map[string]any{"n": 2})
+	}()
 	time.Sleep(40 * time.Millisecond)
 	if notifCount.Load() != 1 {
 		t.Fatalf("paused client should not dispatch tick yet, count=%d", notifCount.Load())
 	}
 	client.Resume()
+	select {
+	case err := <-notifyErr:
+		if err != nil {
+			t.Fatalf("send paused tick: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("paused notify did not complete after resume")
+	}
 	select {
 	case <-notifSeen:
 	case <-time.After(2 * time.Second):

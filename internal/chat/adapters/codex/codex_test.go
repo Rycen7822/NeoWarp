@@ -445,6 +445,9 @@ func TestCodexAuditRegressionsTurnIDUserInputPermRaceAndEOF(t *testing.T) {
 
 	resumeEntered := make(chan struct{})
 	resumeRelease := make(chan struct{})
+	resume2Entered := make(chan struct{})
+	resume2Release := make(chan struct{})
+	var resumeCount atomic.Int32
 	var lastSandbox atomic.Value
 	srv2 := jsonlrpc.NewPeer(c2sR2, s2cW2, pipeCloser{r: c2sR2, w: s2cW2}, jsonlrpc.Config{
 		OmitJSONRPCVersion: true,
@@ -453,9 +456,18 @@ func TestCodexAuditRegressionsTurnIDUserInputPermRaceAndEOF(t *testing.T) {
 			case "thread/start":
 				return map[string]any{"thread": map[string]any{"id": "thr-2"}}, nil
 			case "thread/resume":
-				close(resumeEntered)
-				<-resumeRelease
-				return nil, &jsonlrpc.RPCError{Code: -32000, Message: "reopen failed"}
+				switch resumeCount.Add(1) {
+				case 1:
+					close(resumeEntered)
+					<-resumeRelease
+					return nil, &jsonlrpc.RPCError{Code: -32000, Message: "reopen failed"}
+				case 2:
+					close(resume2Entered)
+					<-resume2Release
+					return map[string]any{"thread": map[string]any{"id": "thr-2"}}, nil
+				default:
+					return map[string]any{"thread": map[string]any{"id": "thr-2"}}, nil
+				}
 			case "turn/start":
 				var p struct {
 					SandboxPolicy struct {
@@ -507,20 +519,49 @@ func TestCodexAuditRegressionsTurnIDUserInputPermRaceAndEOF(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- sess2.SetPermissionMode(ctx, adapters.PermissionAuto) }()
 	<-resumeEntered
-	if err := sess2.SetPermissionMode(ctx, adapters.PermissionFullAccess); err != nil {
+	fullErrCh := make(chan error, 1)
+	go func() { fullErrCh <- sess2.SetPermissionMode(ctx, adapters.PermissionFullAccess) }()
+	select {
+	case err := <-fullErrCh:
 		close(resumeRelease)
 		<-errCh
-		t.Fatalf("concurrent SetPermissionMode(full-access): %v", err)
+		t.Fatalf("concurrent SetPermissionMode(full-access) did not serialize behind in-flight reopen: %v", err)
+	case <-time.After(30 * time.Millisecond):
 	}
 	close(resumeRelease)
 	if <-errCh == nil {
 		t.Fatal("expected failing Auto reopen error")
+	}
+	if err := <-fullErrCh; err != nil {
+		t.Fatalf("concurrent SetPermissionMode(full-access): %v", err)
 	}
 	if err := sess2.Send(ctx, adapters.PromptRequest{Text: "check"}); err != nil {
 		t.Fatalf("Send after concurrent mode switch: %v", err)
 	}
 	if got, _ := lastSandbox.Load().(string); got != "dangerFullAccess" {
 		t.Fatalf("failed Auto reopen clobbered FullAccess: got sandboxPolicy=%q", got)
+	}
+
+	autoErr1 := make(chan error, 1)
+	go func() { autoErr1 <- sess2.SetPermissionMode(ctx, adapters.PermissionAuto) }()
+	<-resume2Entered
+	autoErr2 := make(chan error, 1)
+	go func() { autoErr2 <- sess2.SetPermissionMode(ctx, adapters.PermissionAuto) }()
+	close(resume2Release)
+	if err := <-autoErr1; err != nil {
+		t.Fatalf("SetPermissionMode(auto) #1: %v", err)
+	}
+	if err := <-autoErr2; err != nil {
+		t.Fatalf("SetPermissionMode(auto) #2: %v", err)
+	}
+	if got := resumeCount.Load(); got != 2 {
+		t.Fatalf("expected serialized Auto switches to reopen once, got resumeCount=%d", got)
+	}
+	if err := sess2.Send(ctx, adapters.PromptRequest{Text: "check-auto"}); err != nil {
+		t.Fatalf("Send after Auto reopen: %v", err)
+	}
+	if got, _ := lastSandbox.Load().(string); got != "workspaceWrite" {
+		t.Fatalf("expected workspaceWrite after serialized Auto reopen, got %q", got)
 	}
 
 	_ = srv2.Close()

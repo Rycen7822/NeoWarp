@@ -416,10 +416,10 @@ type Session struct {
 	closing   atomic.Bool
 	lostOnce  sync.Once
 	mu        sync.Mutex
+	permMu    sync.Mutex
 	id        string
 	turnID    string
 	mode      adapters.PermissionMode
-	modeGen   uint64
 	model     string
 	effort    string
 }
@@ -778,26 +778,20 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
 		return ErrReadOnlyModeLocked
 	}
+	s.permMu.Lock()
+	defer s.permMu.Unlock()
 	s.mu.Lock()
 	prev := s.mode
 	threadID := s.id
-	if !NeedsThreadReopenOnPermissionChange(s.goos, prev, mode) || threadID == "" {
-		s.mode = mode
-		s.modeGen++
-		s.mu.Unlock()
-		return nil
-	}
-	gen := s.modeGen
 	s.mu.Unlock()
 
-	if err := s.resumeThreadWithMode(ctx, threadID, mode, s.threadCfg); err != nil {
-		return err
+	if NeedsThreadReopenOnPermissionChange(s.goos, prev, mode) && threadID != "" {
+		if err := s.resumeThreadWithMode(ctx, threadID, mode, s.threadCfg); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
-	if s.modeGen == gen {
-		s.mode = mode
-		s.modeGen++
-	}
+	s.mode = mode
 	s.mu.Unlock()
 	return nil
 }

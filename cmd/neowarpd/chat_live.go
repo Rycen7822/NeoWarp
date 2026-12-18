@@ -888,12 +888,6 @@ func detachLiveChatSession(svc *chatService, sessionID string, markClosed bool) 
 	return nil
 }
 
-func (d *Daemon) closeLiveChatSession(ctx context.Context, svc *chatService, sessionID string) {
-	if live := detachLiveChatSession(svc, sessionID, false); live != nil {
-		_ = live.Close(ctx)
-	}
-}
-
 func closeAllLiveChatSessions(svc *chatService) {
 	if svc == nil {
 		return
