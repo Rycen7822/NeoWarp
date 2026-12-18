@@ -911,11 +911,7 @@ func (OnceSpec) Spread() time.Duration {
 //   - iCalendar RRULE expressions (RRULE:... or FREQ=...)
 //   - raw Go duration string (e.g. "15m")
 func ParseScheduleInterval(expr string) (time.Duration, error) {
-	s := strings.TrimSpace(expr)
-	if s == "" {
-		return 0, fmt.Errorf("%w: empty schedule expression", integrationsv1.ErrInvalidTriggerSpec)
-	}
-	sched, err := ParseSchedule(s)
+	sched, err := ParseSchedule(expr)
 	if err != nil {
 		return 0, err
 	}

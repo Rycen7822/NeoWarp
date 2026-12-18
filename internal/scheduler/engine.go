@@ -234,7 +234,15 @@ func (e *Engine) CreateTask(ctx context.Context, task domain.Task, op *domain.Op
 	if err := CheckCandidateDAG(existing, task); err != nil {
 		return domain.Task{}, err
 	}
-	now := e.now()
+	task = prepareNewTask(task, existing, e.now())
+	if err := e.store.CreateTask(ctx, task, op); err != nil {
+		return domain.Task{}, err
+	}
+	e.notifyWakeup()
+	return task, nil
+}
+
+func prepareNewTask(task domain.Task, existing []domain.Task, now time.Time) domain.Task {
 	if task.SpecVersion < 1 {
 		task.SpecVersion = 1
 	}
@@ -245,11 +253,7 @@ func (e *Engine) CreateTask(ctx context.Context, task domain.Task, op *domain.Op
 		task.CreatedAt = now
 	}
 	task.UpdatedAt = now
-	if err := e.store.CreateTask(ctx, task, op); err != nil {
-		return domain.Task{}, err
-	}
-	e.notifyWakeup()
-	return task, nil
+	return task
 }
 
 // CreateTaskBatch validates an entire DAG of tasks together (rejecting any
@@ -284,16 +288,7 @@ func (e *Engine) CreateTaskBatch(ctx context.Context, goalID string, tasks []dom
 	now := e.now()
 	created := make([]domain.Task, 0, len(tasks))
 	for _, t := range tasks {
-		if t.SpecVersion < 1 {
-			t.SpecVersion = 1
-		}
-		if t.State == "" {
-			t.State = determineInitialState(combined, t.DependsOn)
-		}
-		if t.CreatedAt.IsZero() {
-			t.CreatedAt = now
-		}
-		t.UpdatedAt = now
+		t = prepareNewTask(t, combined, now)
 		if err := e.store.CreateTask(ctx, t, nil); err != nil {
 			return nil, err
 		}

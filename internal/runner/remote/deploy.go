@@ -314,10 +314,7 @@ func (d *RemoteDeployer) Deploy(ctx context.Context, req DeployRequest) (DeployR
 		if strings.Contains(strings.ToLower(msg), "sha256 mismatch") {
 			return DeployResult{}, fmt.Errorf("%w: remote %s", ErrChecksumMismatch, msg)
 		}
-		if msg != "" {
-			return DeployResult{}, fmt.Errorf("remote: deploy to %s: %w (%s)", req.Endpoint.HostID, err, msg)
-		}
-		return DeployResult{}, fmt.Errorf("remote: deploy to %s: %w", req.Endpoint.HostID, err)
+		return DeployResult{}, wrapRemoteExecErr("remote: deploy to "+req.Endpoint.HostID, err, stderr)
 	}
 
 	fields := strings.Fields(strings.TrimSpace(string(out)))
@@ -376,11 +373,7 @@ func (d *RemoteDeployer) Verify(
 	}
 	out, stderr, err := d.exec.Exec(ctx, endpoint, verifyArgv, nil)
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr))
-		if msg != "" {
-			return fmt.Errorf("remote: verify %s on %s: %w (%s)", runnerPath, endpoint.HostID, err, msg)
-		}
-		return fmt.Errorf("remote: verify %s on %s: %w", runnerPath, endpoint.HostID, err)
+		return wrapRemoteExecErr(fmt.Sprintf("remote: verify %s on %s", runnerPath, endpoint.HostID), err, stderr)
 	}
 	actual := strings.ToLower(strings.TrimSpace(string(out)))
 	if !isHexSHA256(actual) {
@@ -425,11 +418,7 @@ func (d *RemoteDeployer) CleanupOldVersions(
 	}
 	out, stderr, err := d.exec.Exec(ctx, endpoint, argv, nil)
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr))
-		if msg != "" {
-			return nil, fmt.Errorf("remote: cleanup %s: %w (%s)", endpoint.HostID, err, msg)
-		}
-		return nil, fmt.Errorf("remote: cleanup %s: %w", endpoint.HostID, err)
+		return nil, wrapRemoteExecErr("remote: cleanup "+endpoint.HostID, err, stderr)
 	}
 	var removed []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {

@@ -191,3 +191,18 @@ func sortDueTasks(due []DueTask) {
 		return due[i].Task.TaskID < due[j].Task.TaskID
 	})
 }
+
+func utcOrNow(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Now().UTC()
+	}
+	return t.UTC()
+}
+
+func cloneTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}

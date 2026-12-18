@@ -55,14 +55,12 @@ type SessionStats struct {
 // When 0 clients are attached, zero core.Mirrors exist and zero Mirror frames
 // are generated or polled.
 type HostSession struct {
-	id         string
-	core       *core.Session
-	ptyConn    *ptyConn
-	job        *SessionJob
-	identity   runner.ProcessIdentity
-	startedAt  time.Time
-	fenceToken uint64
-	opID       string
+	id        string
+	core      *core.Session
+	ptyConn   *ptyConn
+	job       *SessionJob
+	identity  runner.ProcessIdentity
+	startedAt time.Time
 
 	epochSeq atomic.Uint64
 
@@ -101,8 +99,6 @@ func newHostSession(
 	hs := &HostSession{
 		id:          opts.SessionID,
 		startedAt:   time.Now().UTC(),
-		fenceToken:  opts.FenceToken,
-		opID:        opts.OperationID,
 		attachments: make(map[*Attachment]struct{}),
 		done:        make(chan struct{}),
 	}

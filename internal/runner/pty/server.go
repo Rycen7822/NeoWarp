@@ -91,10 +91,47 @@ func ServeConn(ctx context.Context, rw io.ReadWriter, mgr *Manager, opts ServerO
 	}
 }
 
+func (b *channelBinding) stop() {
+	b.cancel()
+	b.attachment.Close()
+	<-b.done
+}
+
 func (s *connServer) writeFrame(f runnerv1.Frame) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return runnerv1.WriteFrame(s.rw, f)
+}
+
+func (s *connServer) writeControl(msg any) error {
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	return s.writeFrame(runnerv1.Frame{
+		Channel: runnerv1.ChannelControl,
+		Kind:    runnerv1.KindControl,
+		Payload: payload,
+	})
+}
+
+func (s *connServer) writeError(id *uint64, code int, msg string) error {
+	return s.writeResponse(id, nil, &runnerv1.Error{Code: code, Message: msg})
+}
+
+func (s *connServer) decodeParams(req runnerv1.Request, dst any) (bool, error) {
+	if err := json.Unmarshal(req.Params, dst); err != nil {
+		return false, s.writeError(req.ID, runnerv1.CodeInvalidParams, err.Error())
+	}
+	return true, nil
+}
+
+func (s *connServer) lookupSession(id *uint64, sessionID string) (*HostSession, bool, error) {
+	hs, ok := s.mgr.GetSession(sessionID)
+	if !ok {
+		return nil, false, s.writeError(id, runnerv1.CodeNotFound, fmt.Sprintf("session %q not found", sessionID))
+	}
+	return hs, true, nil
 }
 
 func (s *connServer) writeResponse(id *uint64, result any, rpcErr *runnerv1.Error) error {
@@ -115,15 +152,7 @@ func (s *connServer) writeResponse(id *uint64, result any, rpcErr *runnerv1.Erro
 			}
 		}
 	}
-	payload, err := json.Marshal(resp)
-	if err != nil {
-		return err
-	}
-	return s.writeFrame(runnerv1.Frame{
-		Channel: runnerv1.ChannelControl,
-		Kind:    runnerv1.KindControl,
-		Payload: payload,
-	})
+	return s.writeControl(resp)
 }
 
 func (s *connServer) writeNotification(method string, params any) error {
@@ -131,19 +160,10 @@ func (s *connServer) writeNotification(method string, params any) error {
 	if err != nil {
 		return err
 	}
-	req := runnerv1.Request{
+	return s.writeControl(runnerv1.Request{
 		JSONRPC: runnerv1.JSONRPCVersion,
 		Method:  method,
 		Params:  raw,
-	}
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	return s.writeFrame(runnerv1.Frame{
-		Channel: runnerv1.ChannelControl,
-		Kind:    runnerv1.KindControl,
-		Payload: payload,
 	})
 }
 
@@ -186,16 +206,10 @@ func (s *connServer) handleFrame(ctx context.Context, frame runnerv1.Frame) erro
 func (s *connServer) handleControl(ctx context.Context, payload []byte) error {
 	var req runnerv1.Request
 	if err := json.Unmarshal(payload, &req); err != nil {
-		return s.writeResponse(nil, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeParseError,
-			Message: err.Error(),
-		})
+		return s.writeError(nil, runnerv1.CodeParseError, err.Error())
 	}
 	if req.JSONRPC != runnerv1.JSONRPCVersion || req.Method == "" {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidRequest,
-			Message: "invalid JSON-RPC 2.0 request",
-		})
+		return s.writeError(req.ID, runnerv1.CodeInvalidRequest, "invalid JSON-RPC 2.0 request")
 	}
 	if req.Method == runnerv1.MethodCancelRequest {
 		return nil
@@ -222,28 +236,19 @@ func (s *connServer) handleControl(ctx context.Context, payload []byte) error {
 		if req.ID == nil {
 			return nil
 		}
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeMethodNotFound,
-			Message: fmt.Sprintf("unsupported method %q", req.Method),
-		})
+		return s.writeError(req.ID, runnerv1.CodeMethodNotFound, fmt.Sprintf("unsupported method %q", req.Method))
 	}
 }
 
 func (s *connServer) handleHello(req runnerv1.Request) error {
 	var params runnerv1.HelloParams
 	if len(req.Params) > 0 {
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return s.writeResponse(req.ID, nil, &runnerv1.Error{
-				Code:    runnerv1.CodeInvalidParams,
-				Message: err.Error(),
-			})
+		if ok, err := s.decodeParams(req, &params); !ok {
+			return err
 		}
 	}
 	if params.ProtocolVersion != runnerv1.Version1 {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeVersion,
-			Message: fmt.Sprintf("unsupported protocol version %d", params.ProtocolVersion),
-		})
+		return s.writeError(req.ID, runnerv1.CodeVersion, fmt.Sprintf("unsupported protocol version %d", params.ProtocolVersion))
 	}
 	return s.writeResponse(req.ID, runnerv1.HelloResult{
 		ProtocolVersion: runnerv1.Version1,
@@ -256,17 +261,11 @@ func (s *connServer) handleHello(req runnerv1.Request) error {
 
 func (s *connServer) handlePTYOpen(ctx context.Context, req runnerv1.Request) error {
 	var params runnerv1.PTYOpenParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: err.Error(),
-		})
+	if ok, err := s.decodeParams(req, &params); !ok {
+		return err
 	}
 	if params.SessionID == "" || len(params.SessionID) > runnerv1.MaxSessionIDBytes {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: "invalid session_id",
-		})
+		return s.writeError(req.ID, runnerv1.CodeInvalidParams, "invalid session_id")
 	}
 	hs, err := s.mgr.OpenSession(ctx, OpenOptions{
 		SessionID: params.SessionID,
@@ -288,33 +287,21 @@ func (s *connServer) handlePTYOpen(ctx context.Context, req runnerv1.Request) er
 
 func (s *connServer) handlePTYAttach(ctx context.Context, req runnerv1.Request) error {
 	var params runnerv1.PTYAttachParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: err.Error(),
-		})
+	if ok, err := s.decodeParams(req, &params); !ok {
+		return err
 	}
 	if params.SessionID == "" || params.Channel < runnerv1.ChannelFirstDynamic {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: "invalid session_id or channel",
-		})
+		return s.writeError(req.ID, runnerv1.CodeInvalidParams, "invalid session_id or channel")
 	}
-	hs, ok := s.mgr.GetSession(params.SessionID)
+	hs, ok, err := s.lookupSession(req.ID, params.SessionID)
 	if !ok {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeNotFound,
-			Message: fmt.Sprintf("session %q not found", params.SessionID),
-		})
+		return err
 	}
 
 	s.mu.Lock()
 	if _, busy := s.channels[params.Channel]; busy {
 		s.mu.Unlock()
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeChannelInUse,
-			Message: fmt.Sprintf("channel %d already in use", params.Channel),
-		})
+		return s.writeError(req.ID, runnerv1.CodeChannelInUse, fmt.Sprintf("channel %d already in use", params.Channel))
 	}
 	att, err := hs.Attach(s.queueOpts)
 	if err != nil {
@@ -373,51 +360,37 @@ func (s *connServer) streamMirror(ctx context.Context, ch uint16, b *channelBind
 
 func (s *connServer) handlePTYDetach(req runnerv1.Request) error {
 	var params runnerv1.PTYDetachParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: err.Error(),
-		})
+	if ok, err := s.decodeParams(req, &params); !ok {
+		return err
 	}
 	s.mu.Lock()
 	b, ok := s.channels[params.Channel]
 	if !ok || b.sessionID != params.SessionID {
 		s.mu.Unlock()
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeNotFound,
-			Message: fmt.Sprintf("attachment for session %q on channel %d not found", params.SessionID, params.Channel),
-		})
+		return s.writeError(
+			req.ID, runnerv1.CodeNotFound,
+			fmt.Sprintf("attachment for session %q on channel %d not found", params.SessionID, params.Channel),
+		)
 	}
 	delete(s.channels, params.Channel)
 	s.mu.Unlock()
 
-	b.cancel()
-	b.attachment.Close()
-	<-b.done
+	b.stop()
 	_ = s.writeFrame(runnerv1.Frame{Channel: params.Channel, Kind: runnerv1.KindClose})
 	return s.writeResponse(req.ID, struct{}{}, nil)
 }
 
 func (s *connServer) handlePTYResize(req runnerv1.Request) error {
 	var params runnerv1.PTYResizeParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: err.Error(),
-		})
+	if ok, err := s.decodeParams(req, &params); !ok {
+		return err
 	}
 	if params.SessionID == "" || params.Cols == 0 || params.Rows == 0 {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: "invalid session_id or dimensions",
-		})
+		return s.writeError(req.ID, runnerv1.CodeInvalidParams, "invalid session_id or dimensions")
 	}
-	hs, ok := s.mgr.GetSession(params.SessionID)
+	hs, ok, err := s.lookupSession(req.ID, params.SessionID)
 	if !ok {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeNotFound,
-			Message: fmt.Sprintf("session %q not found", params.SessionID),
-		})
+		return err
 	}
 	if err := hs.Resize(params.Cols, params.Rows); err != nil {
 		return s.writeResponse(req.ID, nil, mapRPCError(err))
@@ -427,18 +400,12 @@ func (s *connServer) handlePTYResize(req runnerv1.Request) error {
 
 func (s *connServer) handlePTYInput(ctx context.Context, req runnerv1.Request) error {
 	var params runnerv1.PTYInputParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: err.Error(),
-		})
+	if ok, err := s.decodeParams(req, &params); !ok {
+		return err
 	}
-	hs, ok := s.mgr.GetSession(params.SessionID)
+	hs, ok, err := s.lookupSession(req.ID, params.SessionID)
 	if !ok {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeNotFound,
-			Message: fmt.Sprintf("session %q not found", params.SessionID),
-		})
+		return err
 	}
 	if err := hs.WriteInput(ctx, []byte(params.Data)); err != nil {
 		return s.writeResponse(req.ID, nil, mapRPCError(err))
@@ -448,11 +415,8 @@ func (s *connServer) handlePTYInput(ctx context.Context, req runnerv1.Request) e
 
 func (s *connServer) handleJobStatus(ctx context.Context, req runnerv1.Request) error {
 	var params runnerv1.JobRef
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: err.Error(),
-		})
+	if ok, err := s.decodeParams(req, &params); !ok {
+		return err
 	}
 	rec, err := s.mgr.JobStatus(ctx, params.JobID)
 	if err != nil {
@@ -463,11 +427,8 @@ func (s *connServer) handleJobStatus(ctx context.Context, req runnerv1.Request) 
 
 func (s *connServer) handleJobCancel(ctx context.Context, req runnerv1.Request) error {
 	var params runnerv1.JobRef
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		return s.writeResponse(req.ID, nil, &runnerv1.Error{
-			Code:    runnerv1.CodeInvalidParams,
-			Message: err.Error(),
-		})
+	if ok, err := s.decodeParams(req, &params); !ok {
+		return err
 	}
 	rec, err := s.mgr.CancelJob(ctx, params.JobID, params.FenceToken)
 	if err != nil {
@@ -486,9 +447,7 @@ func (s *connServer) detachChannel(ch uint16, sendClose bool) {
 	if !ok {
 		return
 	}
-	b.cancel()
-	b.attachment.Close()
-	<-b.done
+	b.stop()
 	if sendClose {
 		_ = s.writeFrame(runnerv1.Frame{Channel: ch, Kind: runnerv1.KindClose})
 	}
@@ -503,9 +462,7 @@ func (s *connServer) detachAll() {
 	}
 	s.mu.Unlock()
 	for _, b := range all {
-		b.cancel()
-		b.attachment.Close()
-		<-b.done
+		b.stop()
 	}
 }
 

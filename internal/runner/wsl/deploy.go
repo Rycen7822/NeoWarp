@@ -246,11 +246,7 @@ func (d *Deployer) Deploy(ctx context.Context, distro string) (string, error) {
 	}
 	out, stderr, err := d.exec.ExecWithStdin(ctx, d.wslExe, stageArgs, bytes.NewReader(d.artifact.Binary))
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr))
-		if msg != "" {
-			return "", fmt.Errorf("wsl: deploy runner into %s: %w (%s)", distro, err, msg)
-		}
-		return "", fmt.Errorf("wsl: deploy runner into %s: %w", distro, err)
+		return "", wrapWSLExecErr("deploy runner into", distro, err, stderr)
 	}
 	runnerPath := strings.TrimSpace(string(out))
 	if err := ValidateExt4RunnerPath(runnerPath, d.tag); err != nil {
@@ -279,11 +275,7 @@ func (d *Deployer) CleanupOldVersions(ctx context.Context, distro string, keepTa
 	}
 	out, stderr, err := d.exec.ExecWithStdin(ctx, d.wslExe, args, nil)
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr))
-		if msg != "" {
-			return nil, fmt.Errorf("wsl: cleanup old versions in %s: %w (%s)", distro, err, msg)
-		}
-		return nil, fmt.Errorf("wsl: cleanup old versions in %s: %w", distro, err)
+		return nil, wrapWSLExecErr("cleanup old versions in", distro, err, stderr)
 	}
 	var removed []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -431,6 +423,13 @@ func removeVersionDir(dir string) error {
 		}
 	}
 	return os.Remove(dir)
+}
+
+func wrapWSLExecErr(action, distro string, err error, stderr []byte) error {
+	if msg := strings.TrimSpace(string(stderr)); msg != "" {
+		return fmt.Errorf("wsl: %s %s: %w (%s)", action, distro, err, msg)
+	}
+	return fmt.Errorf("wsl: %s %s: %w", action, distro, err)
 }
 
 func validateDistroName(distro string) error {

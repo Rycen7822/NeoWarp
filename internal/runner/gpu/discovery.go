@@ -30,6 +30,14 @@ const (
 	bytesPerMiB         = 1024 * 1024
 )
 
+var domainSortOrder = map[broker.HostDomain]int{
+	broker.HostDomainWindows: 0,
+	broker.HostDomainWSL2:    1,
+	broker.HostDomainLinux:   2,
+	broker.HostDomainDarwin:  3,
+	broker.HostDomainRemote:  4,
+}
+
 var nvidiaSMIQueryArgs = []string{
 	"--query-gpu=uuid,name,memory.total",
 	"--format=csv,noheader,nounits",
@@ -292,14 +300,10 @@ func (d *Discoverer) ProbeWindows(
 	if err != nil {
 		return nil, err
 	}
-	obs, ok := ParseNvidiaSMICSV(raw, broker.HostDomainWindows, hostID, "")
-	if len(obs) == 0 {
-		return nil, ErrEmptyProbeOutput
-	}
-	if !ok {
-		return obs, errors.New("gpu: windows nvidia-smi returned unavailable or invalid NVML UUID")
-	}
-	return obs, nil
+	return parseProbeOutput(
+		raw, broker.HostDomainWindows, hostID, "",
+		"gpu: windows nvidia-smi returned unavailable or invalid NVML UUID",
+	)
 }
 
 // ProbeWSL2 probes one WSL2 distro via
@@ -318,15 +322,19 @@ func (d *Discoverer) ProbeWSL2(
 	if err != nil {
 		return nil, err
 	}
-	obs, ok := ParseNvidiaSMICSV(raw, broker.HostDomainWSL2, hostID, distro)
+	return parseProbeOutput(
+		raw, broker.HostDomainWSL2, hostID, distro,
+		fmt.Sprintf("gpu: wsl2 distro %q nvidia-smi returned unavailable or invalid NVML UUID", distro),
+	)
+}
+
+func parseProbeOutput(raw []byte, domain broker.HostDomain, hostID, distro, invalidMsg string) ([]broker.GPUProbeObservation, error) {
+	obs, ok := ParseNvidiaSMICSV(raw, domain, hostID, distro)
 	if len(obs) == 0 {
 		return nil, ErrEmptyProbeOutput
 	}
 	if !ok {
-		return obs, fmt.Errorf(
-			"gpu: wsl2 distro %q nvidia-smi returned unavailable or invalid NVML UUID",
-			distro,
-		)
+		return obs, errors.New(invalidMsg)
 	}
 	return obs, nil
 }
@@ -366,32 +374,32 @@ func (d *Discoverer) Discover(ctx context.Context, opts DiscoverOptions) Discove
 	var observations []broker.GPUProbeObservation
 	var reasons []string
 
-	if !opts.SkipWindows {
-		winObs, err := d.ProbeWindows(ctx, opts.HostID)
-		if len(winObs) > 0 {
-			observations = append(observations, winObs...)
+	appendProbe := func(obs []broker.GPUProbeObservation, err error, domain broker.HostDomain, distro, label string) {
+		if len(obs) > 0 {
+			observations = append(observations, obs...)
 		} else if err != nil {
 			observations = append(observations, broker.GPUProbeObservation{
 				HostID:     opts.HostID,
-				HostDomain: broker.HostDomainWindows,
+				HostDomain: domain,
+				Distro:     distro,
 				ProbeError: err.Error(),
 			})
 		}
 		if err != nil {
-			reasons = append(reasons, fmt.Sprintf("windows: %v", err))
+			reasons = append(reasons, fmt.Sprintf("%s: %v", label, err))
 		}
+	}
+
+	if !opts.SkipWindows {
+		winObs, err := d.ProbeWindows(ctx, opts.HostID)
+		appendProbe(winObs, err, broker.HostDomainWindows, "", "windows")
 	}
 
 	distros := mergeUniqueDistros(nil, opts.WSLDistros)
 	if opts.AutoDiscoverWSLDistros {
 		running, err := d.ListRunningWSLDistros(ctx)
 		if err != nil {
-			reasons = append(reasons, fmt.Sprintf("wsl2-list: %v", err))
-			observations = append(observations, broker.GPUProbeObservation{
-				HostID:     opts.HostID,
-				HostDomain: broker.HostDomainWSL2,
-				ProbeError: err.Error(),
-			})
+			appendProbe(nil, err, broker.HostDomainWSL2, "", "wsl2-list")
 		} else {
 			distros = mergeUniqueDistros(distros, running)
 		}
@@ -399,19 +407,7 @@ func (d *Discoverer) Discover(ctx context.Context, opts DiscoverOptions) Discove
 
 	for _, distro := range distros {
 		wslObs, err := d.ProbeWSL2(ctx, opts.HostID, distro)
-		if len(wslObs) > 0 {
-			observations = append(observations, wslObs...)
-		} else if err != nil {
-			observations = append(observations, broker.GPUProbeObservation{
-				HostID:     opts.HostID,
-				HostDomain: broker.HostDomainWSL2,
-				Distro:     distro,
-				ProbeError: err.Error(),
-			})
-		}
-		if err != nil {
-			reasons = append(reasons, fmt.Sprintf("wsl2(%s): %v", distro, err))
-		}
+		appendProbe(wslObs, err, broker.HostDomainWSL2, distro, fmt.Sprintf("wsl2(%s)", distro))
 	}
 
 	return MergeObservations(opts.HostID, observations, reasons)
@@ -681,16 +677,9 @@ func appendUniqueDomain(domains []broker.HostDomain, d broker.HostDomain) []brok
 }
 
 func sortDomains(domains []broker.HostDomain) {
-	order := map[broker.HostDomain]int{
-		broker.HostDomainWindows: 0,
-		broker.HostDomainWSL2:    1,
-		broker.HostDomainLinux:   2,
-		broker.HostDomainDarwin:  3,
-		broker.HostDomainRemote:  4,
-	}
 	slices.SortFunc(domains, func(a, b broker.HostDomain) int {
-		oa, okA := order[a]
-		ob, okB := order[b]
+		oa, okA := domainSortOrder[a]
+		ob, okB := domainSortOrder[b]
 		if okA && okB && oa != ob {
 			return oa - ob
 		}

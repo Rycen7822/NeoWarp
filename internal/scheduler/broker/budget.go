@@ -198,23 +198,7 @@ func (e *BudgetEnforcer) RecordUsage(delta UsageDelta) (BudgetEvaluation, error)
 	}
 	nextUsage.AutoRepairRoundsUsed += delta.AutoRepairRounds
 
-	elapsed, err := e.elapsedLocked()
-	if err != nil {
-		return BudgetEvaluation{}, err
-	}
-	nextUsage.WallClockElapsed = elapsed
-
-	eval, err := EvaluateBudget(e.budget, nextUsage)
-	if err != nil {
-		return BudgetEvaluation{}, err
-	}
-	e.usage = nextUsage
-	e.lastEval = eval
-	if eval.Exceeded {
-		e.halted = true
-		return cloneEval(eval), e.exceededErrorLocked()
-	}
-	return cloneEval(eval), nil
+	return e.commitEvaluationLocked(nextUsage)
 }
 
 // ToolContext returns a child context bounded by BOTH the configured per-tool
@@ -381,15 +365,20 @@ func (e *BudgetEnforcer) Snapshot() BudgetSnapshot {
 }
 
 func (e *BudgetEnforcer) evaluateCurrentLocked() (BudgetEvaluation, error) {
+	return e.commitEvaluationLocked(e.usage)
+}
+
+func (e *BudgetEnforcer) commitEvaluationLocked(nextUsage BudgetUsage) (BudgetEvaluation, error) {
 	elapsed, err := e.elapsedLocked()
 	if err != nil {
 		return BudgetEvaluation{}, err
 	}
-	e.usage.WallClockElapsed = elapsed
-	eval, err := EvaluateBudget(e.budget, e.usage)
+	nextUsage.WallClockElapsed = elapsed
+	eval, err := EvaluateBudget(e.budget, nextUsage)
 	if err != nil {
 		return BudgetEvaluation{}, err
 	}
+	e.usage = nextUsage
 	e.lastEval = eval
 	if eval.Exceeded {
 		e.halted = true

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"sync/atomic"
@@ -104,13 +105,31 @@ func (s *runnerServer) cleanup() {
 	s.jobs.cancelAll()
 }
 
+func (s *runnerServer) checkHello() error {
+	if !s.helloDone.Load() {
+		return &runnerv1.Error{
+			Code:    runnerv1.CodeInvalidRequest,
+			Message: "runner.hello must be the first request",
+		}
+	}
+	return nil
+}
+
+func (s *runnerServer) acceptStream(ch uint16) (*mux.Stream, error) {
+	stream, err := s.mux.AcceptChannel(ch)
+	if err != nil {
+		if errors.Is(err, mux.ErrChannelInUse) {
+			return nil, &runnerv1.Error{Code: runnerv1.CodeChannelInUse, Message: err.Error()}
+		}
+		return nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: err.Error()}
+	}
+	return stream, nil
+}
+
 func (s *runnerServer) requireHello(fn mux.HandlerFunc) mux.HandlerFunc {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
-		if !s.helloDone.Load() {
-			return nil, &runnerv1.Error{
-				Code:    runnerv1.CodeInvalidRequest,
-				Message: "runner.hello must be the first request",
-			}
+		if err := s.checkHello(); err != nil {
+			return nil, err
 		}
 		return fn(ctx, params)
 	}
@@ -118,11 +137,8 @@ func (s *runnerServer) requireHello(fn mux.HandlerFunc) mux.HandlerFunc {
 
 func (s *runnerServer) requireHelloStream(fn mux.StreamHandlerFunc) mux.StreamHandlerFunc {
 	return func(ctx context.Context, params json.RawMessage, respond func(any) error) error {
-		if !s.helloDone.Load() {
-			return &runnerv1.Error{
-				Code:    runnerv1.CodeInvalidRequest,
-				Message: "runner.hello must be the first request",
-			}
+		if err := s.checkHello(); err != nil {
+			return err
 		}
 		return fn(ctx, params, respond)
 	}

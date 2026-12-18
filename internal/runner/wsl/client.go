@@ -271,22 +271,9 @@ func (c *Client) Read(ctx context.Context, req workspace.ReviewRequest) (workspa
 	}
 
 	total := int(meta.BaseBytes) + int(meta.CurrentBytes)
-	buf := make([]byte, 0, total)
-	tmp := make([]byte, 32*1024)
-	for {
-		n, readErr := stream.ReadContext(ctx, tmp)
-		if n > 0 {
-			buf = append(buf, tmp[:n]...)
-			if len(buf) > 2*workspace.MaxReviewBytes {
-				return workspace.ReviewContents{}, workspace.ErrReviewTooLarge
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return workspace.ReviewContents{}, readErr
-		}
+	buf, err := readAllContext(ctx, stream, total, 2*workspace.MaxReviewBytes)
+	if err != nil {
+		return workspace.ReviewContents{}, err
 	}
 	if len(buf) != total {
 		return workspace.ReviewContents{}, fmt.Errorf(
@@ -379,7 +366,7 @@ func (c *Client) diff(ctx context.Context, root, base string) ([]workspace.FileD
 	if err != nil {
 		return nil, err
 	}
-	raw, err := readAllContext(ctx, stream, int(meta.Bytes))
+	raw, err := readAllContext(ctx, stream, int(meta.Bytes), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -521,7 +508,7 @@ func (c *Client) onJobExited(_ context.Context, raw json.RawMessage) {
 	}
 }
 
-func readAllContext(ctx context.Context, s *mux.Stream, hint int) ([]byte, error) {
+func readAllContext(ctx context.Context, s *mux.Stream, hint, maxBytes int) ([]byte, error) {
 	if hint < 0 {
 		hint = 0
 	}
@@ -531,6 +518,9 @@ func readAllContext(ctx context.Context, s *mux.Stream, hint int) ([]byte, error
 		n, err := s.ReadContext(ctx, buf)
 		if n > 0 {
 			out = append(out, buf[:n]...)
+			if maxBytes > 0 && len(out) > maxBytes {
+				return nil, workspace.ErrReviewTooLarge
+			}
 		}
 		if errors.Is(err, io.EOF) {
 			return out, nil

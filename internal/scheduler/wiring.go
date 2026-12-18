@@ -122,11 +122,15 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 	}
 
 	var cleanupFns []func()
-	rollback := func() {
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
 		for i := len(cleanupFns) - 1; i >= 0; i-- {
 			cleanupFns[i]()
 		}
-	}
+	}()
 	cleanupFns = append(cleanupFns, func() { _ = db.Close() })
 
 	sqlStore, err := NewSQLiteSchedulerStore(db, SQLiteStoreOptions{
@@ -135,7 +139,6 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 		OwnsDB:   true,
 	})
 	if err != nil {
-		rollback()
 		return nil, fmt.Errorf("scheduler runtime: wrap sqlite store: %w", err)
 	}
 
@@ -145,29 +148,27 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 	}
 	pol, err := policy.NewEngine(pCfg)
 	if err != nil {
-		rollback()
 		return nil, fmt.Errorf("scheduler runtime: init policy engine: %w", err)
 	}
 
 	brk, err := broker.NewBroker(cfg.BrokerOptions...)
 	if err != nil {
-		rollback()
 		return nil, fmt.Errorf("scheduler runtime: init broker: %w", err)
 	}
 
 	gpuDisc := gpu.NewDiscoverer(cfg.GPUDiscovererOptions...)
 
 	var wtMgr *worktree.Manager
+	var wtCfg *worktree.Config
 	if cfg.WorktreeConfig != nil {
-		wtMgr, err = worktree.NewManager(*cfg.WorktreeConfig)
-		if err != nil {
-			rollback()
-			return nil, fmt.Errorf("scheduler runtime: init worktree manager: %w", err)
-		}
+		wtCfg = cfg.WorktreeConfig
 	} else if strings.TrimSpace(cfg.RepoRoot) != "" {
-		wtMgr, err = worktree.NewManager(worktree.DefaultConfig(cfg.RepoRoot))
+		defCfg := worktree.DefaultConfig(cfg.RepoRoot)
+		wtCfg = &defCfg
+	}
+	if wtCfg != nil {
+		wtMgr, err = worktree.NewManager(*wtCfg)
 		if err != nil {
-			rollback()
 			return nil, fmt.Errorf("scheduler runtime: init worktree manager: %w", err)
 		}
 	}
@@ -175,14 +176,12 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 	dsPath := filepath.Join(dataDir, filepath.FromSlash(DefaultDatasetsRelPath))
 	dsReg, err := datasets.OpenRegistry(dsPath, cfg.DatasetOptions...)
 	if err != nil {
-		rollback()
 		return nil, fmt.Errorf("scheduler runtime: open dataset registry: %w", err)
 	}
 
 	gcAuditPath := filepath.Join(dataDir, filepath.FromSlash(DefaultGCAuditRelPath))
 	gcAudit, err := gc.OpenFileAuditLog(gcAuditPath)
 	if err != nil {
-		rollback()
 		return nil, fmt.Errorf("scheduler runtime: open gc audit log: %w", err)
 	}
 	gcOpts := make([]gc.CollectorOption, 0, 1+len(cfg.GCOptions))
@@ -197,14 +196,12 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 		if _, statErr := os.Stat(jPath); statErr == nil {
 			opened, jerr := journal.Open(jPath)
 			if jerr != nil {
-				rollback()
 				return nil, fmt.Errorf("scheduler runtime: open runner journal %s: %w", jPath, jerr)
 			}
 			fj = opened
 			cleanupFns = append(cleanupFns, func() { _ = fj.Close() })
 			engCfg.Journal = fj
 		} else if !errors.Is(statErr, os.ErrNotExist) {
-			rollback()
 			return nil, fmt.Errorf("scheduler runtime: stat runner journal %s: %w", jPath, statErr)
 		}
 	}
@@ -224,6 +221,7 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 	}
 
 	eng := NewEngine(sqlStore, engCfg)
+	committed = true
 	return &Runtime{
 		DataDir:       dataDir,
 		DBPath:        dbPath,

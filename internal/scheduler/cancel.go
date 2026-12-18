@@ -53,37 +53,9 @@ func (e *Engine) CancelTask(ctx context.Context, taskID string) (domain.Task, er
 		}); err != nil {
 			return domain.Task{}, err
 		}
-		updated, err := e.store.TransitionTask(ctx, TransitionRequest{
-			TaskID:        t.TaskID,
-			ToState:       domain.TaskCancelled,
-			ClearWakeup:   true,
-			ClearLease:    true,
-			ReleaseLeases: true,
-			Now:           now,
-		})
-		if err != nil {
-			return domain.Task{}, err
-		}
-		_ = e.store.CancelTaskPendingOutbox(ctx, t.TaskID, now)
-		_, _ = ResolveGoalDAG(ctx, e.store, updated.GoalID, now)
-		e.notifyWakeup()
-		return updated, nil
+		return e.cancelIdleTask(ctx, t.TaskID, now)
 	case domain.TaskQueued, domain.TaskWaitingResource, domain.TaskRetryWait:
-		updated, err := e.store.TransitionTask(ctx, TransitionRequest{
-			TaskID:        t.TaskID,
-			ToState:       domain.TaskCancelled,
-			ClearWakeup:   true,
-			ClearLease:    true,
-			ReleaseLeases: true,
-			Now:           now,
-		})
-		if err != nil {
-			return domain.Task{}, err
-		}
-		_ = e.store.CancelTaskPendingOutbox(ctx, t.TaskID, now)
-		_, _ = ResolveGoalDAG(ctx, e.store, updated.GoalID, now)
-		e.notifyWakeup()
-		return updated, nil
+		return e.cancelIdleTask(ctx, t.TaskID, now)
 	case domain.TaskRunning, domain.TaskVerifying, domain.TaskWaitingInput, domain.TaskOutcomeUnknown:
 		graceDeadline := now.Add(e.cfg.CancelGraceTimeout)
 		updated, err := e.store.TransitionTask(ctx, TransitionRequest{
@@ -104,6 +76,24 @@ func (e *Engine) CancelTask(ctx context.Context, taskID string) (domain.Task, er
 	default:
 		return domain.Task{}, fmt.Errorf("%w: unexpected state %s", domain.ErrInvalidTaskTransition, t.State)
 	}
+}
+
+func (e *Engine) cancelIdleTask(ctx context.Context, taskID string, now time.Time) (domain.Task, error) {
+	updated, err := e.store.TransitionTask(ctx, TransitionRequest{
+		TaskID:        taskID,
+		ToState:       domain.TaskCancelled,
+		ClearWakeup:   true,
+		ClearLease:    true,
+		ReleaseLeases: true,
+		Now:           now,
+	})
+	if err != nil {
+		return domain.Task{}, err
+	}
+	_ = e.store.CancelTaskPendingOutbox(ctx, taskID, now)
+	_, _ = ResolveGoalDAG(ctx, e.store, updated.GoalID, now)
+	e.notifyWakeup()
+	return updated, nil
 }
 
 // ConfirmTaskCancelled records runner confirmation that a cancelling process

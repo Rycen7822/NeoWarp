@@ -313,25 +313,8 @@ func splitWireMirror(
 	if maxState <= 0 {
 		maxState = runnerv1.MaxMirrorStateSize
 	}
-	if len(payload) <= maxState {
-		cp := append([]byte(nil), payload...)
-		seq := *nextSeq
-		*nextSeq++
-		return []WireMirrorFrame{{
-			Header: runnerv1.MirrorFrame{
-				SessionID: sessionID,
-				Epoch:     epoch,
-				Sequence:  seq,
-				Cols:      cols,
-				Rows:      rows,
-				Full:      full,
-			},
-			State: cp,
-		}}
-	}
-
 	var out []WireMirrorFrame
-	for off := 0; off < len(payload); off += maxState {
+	for off := 0; ; off += maxState {
 		end := min(off+maxState, len(payload))
 		chunk := append([]byte(nil), payload[off:end]...)
 		seq := *nextSeq
@@ -347,6 +330,9 @@ func splitWireMirror(
 			},
 			State: chunk,
 		})
+		if end >= len(payload) {
+			break
+		}
 	}
 	return out
 }

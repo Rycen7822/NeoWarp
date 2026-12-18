@@ -205,10 +205,7 @@ func (m *MemoryStore) TransitionTask(ctx context.Context, req TransitionRequest)
 	if req.NextWakeupAt != nil {
 		m.taskWakeups[t.TaskID] = req.NextWakeupAt.UTC()
 	}
-	now := req.Now.UTC()
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
+	now := utcOrNow(req.Now)
 	t.UpdatedAt = now
 	m.tasks[t.TaskID] = cloneTask(t)
 
@@ -235,10 +232,7 @@ func (m *MemoryStore) ClaimTask(ctx context.Context, req ClaimRequest) (ClaimRes
 		return ClaimResult{}, fmt.Errorf("%w: cannot claim task in state %s", domain.ErrInvalidTaskTransition, t.State)
 	}
 
-	now := req.Now.UTC()
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
+	now := utcOrNow(req.Now)
 
 	for _, rc := range t.ResourceClaims {
 		if !rc.Exclusive {
@@ -368,10 +362,7 @@ func (m *MemoryStore) MarkOutboxDispatched(
 	if entry.FenceToken != fenceToken {
 		return fmt.Errorf("%w: outbox fence %d != %d", domain.ErrStaleFenceToken, fenceToken, entry.FenceToken)
 	}
-	ts := now.UTC()
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	}
+	ts := utcOrNow(now)
 	entry.Status = OutboxDispatched
 	entry.DispatchedAt = &ts
 	entry.UpdatedAt = ts
@@ -596,26 +587,17 @@ func cloneGoal(g domain.Goal) domain.Goal {
 func cloneTask(t domain.Task) domain.Task {
 	t.DependsOn = append([]string(nil), t.DependsOn...)
 	t.ResourceClaims = append([]domain.ResourceClaim(nil), t.ResourceClaims...)
-	if t.LeaseDeadline != nil {
-		dl := *t.LeaseDeadline
-		t.LeaseDeadline = &dl
-	}
+	t.LeaseDeadline = cloneTimePtr(t.LeaseDeadline)
 	return t
 }
 
 func cloneOutbox(e OutboxEntry) OutboxEntry {
 	e.PayloadJSON = append(json.RawMessage(nil), e.PayloadJSON...)
-	if e.DispatchedAt != nil {
-		ts := *e.DispatchedAt
-		e.DispatchedAt = &ts
-	}
+	e.DispatchedAt = cloneTimePtr(e.DispatchedAt)
 	return e
 }
 
 func cloneLease(l Lease) Lease {
-	if l.ReleasedAt != nil {
-		ts := *l.ReleasedAt
-		l.ReleasedAt = &ts
-	}
+	l.ReleasedAt = cloneTimePtr(l.ReleasedAt)
 	return l
 }

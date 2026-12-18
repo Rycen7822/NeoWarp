@@ -264,7 +264,6 @@ type mtlsConn struct {
 	hostID    string
 	remote    string
 	conn      *tls.Conn
-	onClose   func()
 	closeOnce sync.Once
 }
 
@@ -278,9 +277,6 @@ func (c *mtlsConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		err = c.conn.Close()
-		if c.onClose != nil {
-			c.onClose()
-		}
 	})
 	return err
 }
@@ -477,7 +473,6 @@ type sshTunnelConn struct {
 	remote     string
 	proc       SSHProcess
 	cancel     context.CancelFunc
-	onClose    func()
 	stderrDone chan struct{}
 	stderrMu   sync.Mutex
 	stderrBuf  bytes.Buffer
@@ -515,9 +510,6 @@ func (c *sshTunnelConn) Close() error {
 		}
 		_ = c.proc.Wait()
 		<-c.stderrDone
-		if c.onClose != nil {
-			c.onClose()
-		}
 		c.closeErr = errors.Join(errs...)
 	})
 	return c.closeErr

@@ -161,24 +161,18 @@ func (jm *jobManager) handleJobStart(
 		close(entry.done)
 	}
 
-	outStream, err := jm.srv.mux.AcceptChannel(p.Channel)
+	outStream, err := jm.srv.acceptStream(p.Channel)
 	if err != nil {
 		releaseReservation()
-		if errors.Is(err, mux.ErrChannelInUse) {
-			return &runnerv1.Error{Code: runnerv1.CodeChannelInUse, Message: err.Error()}
-		}
-		return &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: err.Error()}
+		return err
 	}
 	var errStream *mux.Stream
 	if p.StderrChannel != 0 {
-		errStream, err = jm.srv.mux.AcceptChannel(p.StderrChannel)
+		errStream, err = jm.srv.acceptStream(p.StderrChannel)
 		if err != nil {
 			_ = outStream.Close()
 			releaseReservation()
-			if errors.Is(err, mux.ErrChannelInUse) {
-				return &runnerv1.Error{Code: runnerv1.CodeChannelInUse, Message: err.Error()}
-			}
-			return &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: err.Error()}
+			return err
 		}
 	}
 
@@ -203,23 +197,8 @@ func (jm *jobManager) handleJobStart(
 	}
 	configureProcessGroup(cmd)
 
-	stdinPipe, err := cmd.StdinPipe()
+	stdinPipe, stdoutPipe, stderrPipe, err := openCmdPipes(cmd)
 	if err != nil {
-		cleanupStreams()
-		releaseReservation()
-		return &runnerv1.Error{Code: runnerv1.CodeInternalError, Message: err.Error()}
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		cleanupStreams()
-		releaseReservation()
-		return &runnerv1.Error{Code: runnerv1.CodeInternalError, Message: err.Error()}
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
 		cleanupStreams()
 		releaseReservation()
 		return &runnerv1.Error{Code: runnerv1.CodeInternalError, Message: err.Error()}
@@ -384,16 +363,43 @@ func pumpPipeToStream(r io.Reader, dst *mux.Stream) {
 	}
 }
 
-func (jm *jobManager) handleJobCancel(_ context.Context, raw json.RawMessage) (any, error) {
+func openCmdPipes(cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		return nil, nil, nil, err
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		return nil, nil, nil, err
+	}
+	return stdinPipe, stdoutPipe, stderrPipe, nil
+}
+
+func (jm *jobManager) lookupJob(raw json.RawMessage, invalidMsg string) (runnerv1.JobRef, *jobEntry, error) {
 	var ref runnerv1.JobRef
 	if err := json.Unmarshal(raw, &ref); err != nil {
-		return nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: "invalid job.cancel params"}
+		return runnerv1.JobRef{}, nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: invalidMsg}
 	}
 	jm.mu.Lock()
 	entry := jm.byID[ref.JobID]
 	jm.mu.Unlock()
 	if entry == nil {
-		return nil, &runnerv1.Error{Code: runnerv1.CodeNotFound, Message: runner.ErrJobNotFound.Error()}
+		return runnerv1.JobRef{}, nil, &runnerv1.Error{Code: runnerv1.CodeNotFound, Message: runner.ErrJobNotFound.Error()}
+	}
+	return ref, entry, nil
+}
+
+func (jm *jobManager) handleJobCancel(_ context.Context, raw json.RawMessage) (any, error) {
+	ref, entry, err := jm.lookupJob(raw, "invalid job.cancel params")
+	if err != nil {
+		return nil, err
 	}
 
 	entry.mu.Lock()
@@ -416,15 +422,9 @@ func (jm *jobManager) handleJobCancel(_ context.Context, raw json.RawMessage) (a
 }
 
 func (jm *jobManager) handleJobStatus(_ context.Context, raw json.RawMessage) (any, error) {
-	var ref runnerv1.JobRef
-	if err := json.Unmarshal(raw, &ref); err != nil {
-		return nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: "invalid job.status params"}
-	}
-	jm.mu.Lock()
-	entry := jm.byID[ref.JobID]
-	jm.mu.Unlock()
-	if entry == nil {
-		return nil, &runnerv1.Error{Code: runnerv1.CodeNotFound, Message: runner.ErrJobNotFound.Error()}
+	_, entry, err := jm.lookupJob(raw, "invalid job.status params")
+	if err != nil {
+		return nil, err
 	}
 
 	entry.mu.Lock()

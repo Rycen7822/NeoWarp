@@ -102,7 +102,6 @@ func (c *ptyConn) Close() error {
 }
 
 func (c *ptyConn) Pid() int                { return c.proc.Pid() }
-func (c *ptyConn) Backend() string         { return c.proc.Backend() }
 func (c *ptyConn) Kill() error             { return c.proc.Kill() }
 func (c *ptyConn) Exited() <-chan struct{} { return c.procExited }
 

@@ -272,47 +272,47 @@ func (e *Engine) EvaluateWithPreview(
 
 	reqLevel := baseDec.RequiredLevel
 	initiator := req.Initiator.Effective()
+	unattendedL3 := initiator.IsUnattended() && reqLevel == LevelL3
+
+	finish := func(grantID string, dec PolicyDecision) (PolicyDecision, error) {
+		e.recordEvalDecisionLocked(req, grantID, preview, dec, ts)
+		return dec, nil
+	}
+	decide := func(
+		outcome DecisionOutcome, code, reason string, inv []InvalidationReason,
+	) (PolicyDecision, error) {
+		return finish("", PolicyDecision{
+			Outcome:             outcome,
+			RequiredLevel:       reqLevel,
+			ReasonCode:          code,
+			Reason:              reason,
+			InvalidationReasons: inv,
+			DecidedAt:           ts,
+		})
+	}
 
 	if existing, ok := e.pending[req.RequestID]; ok {
 		switch existing.Status {
 		case ApprovalDenied:
-			dec := PolicyDecision{
-				Outcome:       DecisionDeny,
-				RequiredLevel: reqLevel,
-				ReasonCode:    "approval_denied",
-				Reason:        "approval request was previously denied",
-				DecidedAt:     ts,
-			}
-			e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-			return dec, nil
+			return decide(DecisionDeny, "approval_denied", "approval request was previously denied", nil)
 		case ApprovalHandled:
-			dec := PolicyDecision{
-				Outcome:       DecisionDeny,
-				RequiredLevel: reqLevel,
-				ReasonCode:    "approval_handled",
-				Reason:        "approval request was already handled out of band",
-				DecidedAt:     ts,
-			}
-			e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-			return dec, nil
+			return decide(DecisionDeny, "approval_handled", "approval request was already handled out of band", nil)
 		}
 	}
 
 	if grant != nil {
 		if vErr := grant.Validate(); vErr != nil {
 			code := "invalid_grant"
-			if initiator.IsUnattended() && reqLevel == LevelL3 {
+			if unattendedL3 {
 				code = "unattended_l3_blocked"
 			}
-			dec := PolicyDecision{
+			return finish(grant.GrantID, PolicyDecision{
 				Outcome:       DecisionRequireApproval,
 				RequiredLevel: reqLevel,
 				ReasonCode:    code,
 				Reason:        vErr.Error(),
 				DecidedAt:     ts,
-			}
-			e.recordEvalDecisionLocked(req, grant.GrantID, preview, dec, ts)
-			return dec, nil
+			})
 		}
 		stored, ok := e.grants[grant.GrantID]
 		if !ok {
@@ -337,29 +337,19 @@ func (e *Engine) EvaluateWithPreview(
 		}
 		if dec.Outcome == DecisionAllow {
 			stored.UsedCount++
-			e.recordEvalDecisionLocked(req, dec.MatchedGrantID, preview, dec, ts)
-			return dec, nil
+			return finish(dec.MatchedGrantID, dec)
 		}
 		if hasMandatoryInvalidation(dec.InvalidationReasons) {
 			e.invalidateSingleGrantLocked(effective.GrantID, req.RunID, req.RequestID, dec.InvalidationReasons, ts)
 		}
-		e.recordEvalDecisionLocked(req, effective.GrantID, preview, dec, ts)
-		return dec, nil
+		return finish(effective.GrantID, dec)
 	}
 
 	var triggeredReasons []InvalidationReason
 	var matched *ApprovalGrant
-	grantIDs := e.sortedGrantIDsLocked()
-	for _, gid := range grantIDs {
+	for _, gid := range e.sortedGrantIDsLocked() {
 		g := e.grants[gid]
-		if g.Revoked {
-			continue
-		}
-		if g.Scope == ApprovalScopeAllowBot && g.BotID != "" {
-			if g.BotID != req.BotID {
-				continue
-			}
-		} else if g.RunID != req.RunID {
+		if g.Revoked || !grantMatchesScope(*g, req.RunID, req.BotID) {
 			continue
 		}
 		valid, reasons := CheckGrantReuse(*g, req, ts)
@@ -380,88 +370,49 @@ func (e *Engine) EvaluateWithPreview(
 	}
 
 	if len(triggeredReasons) > 0 {
-		code := "grant_invalidated"
-		reason := "cached approval grant invalidated; human re-approval required"
-		if initiator.IsUnattended() && reqLevel == LevelL3 {
-			code = "unattended_l3_blocked"
-			reason = "unattended L3 action requires explicit single-use human approval for this request"
+		code, reason := "grant_invalidated", "cached approval grant invalidated; human re-approval required"
+		if unattendedL3 {
+			code, reason = "unattended_l3_blocked", unattendedL3ApprovalReason
 		}
-		dec := PolicyDecision{
-			Outcome:             DecisionRequireApproval,
-			RequiredLevel:       reqLevel,
-			ReasonCode:          code,
-			Reason:              reason,
-			InvalidationReasons: triggeredReasons,
-			DecidedAt:           ts,
-		}
-		e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-		return dec, nil
+		return decide(DecisionRequireApproval, code, reason, triggeredReasons)
 	}
 
 	if matched != nil {
 		matched.UsedCount++
-		dec := PolicyDecision{
+		return finish(matched.GrantID, PolicyDecision{
 			Outcome:        DecisionAllow,
 			RequiredLevel:  reqLevel,
 			ReasonCode:     "grant_approved",
 			Reason:         "approved by cached valid grant",
 			MatchedGrantID: matched.GrantID,
 			DecidedAt:      ts,
-		}
-		e.recordEvalDecisionLocked(req, matched.GrantID, preview, dec, ts)
-		return dec, nil
+		})
 	}
 
 	if req.CurrentBudgetExceeded || isInvalidCost(req.CumulativeCostUSD) ||
 		isInvalidCost(req.EstimatedCostUSD) || e.exceedsProjectBudget(req) {
-		dec := PolicyDecision{
-			Outcome:             DecisionRequireApproval,
-			RequiredLevel:       reqLevel,
-			ReasonCode:          "budget_exceeded",
-			Reason:              "budget threshold exceeded or non-finite cost; human approval required",
-			InvalidationReasons: []InvalidationReason{InvalidateBudgetExceeded},
-			DecidedAt:           ts,
-		}
-		e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-		return dec, nil
+		return decide(
+			DecisionRequireApproval, "budget_exceeded",
+			"budget threshold exceeded or non-finite cost; human approval required",
+			[]InvalidationReason{InvalidateBudgetExceeded},
+		)
 	}
 
 	if !reqLevel.Exceeds(e.cfg.Policy.AutoAllowCeiling) {
-		dec := PolicyDecision{
-			Outcome:       DecisionAllow,
-			RequiredLevel: reqLevel,
-			ReasonCode:    "auto_allow_within_ceiling",
-			Reason:        "action within L0-L1 auto-allow ceiling inside worktree",
-			DecidedAt:     ts,
-		}
-		e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-		return dec, nil
+		return decide(
+			DecisionAllow, "auto_allow_within_ceiling",
+			"action within L0-L1 auto-allow ceiling inside worktree", nil,
+		)
 	}
 
 	if reqLevel == LevelL2 {
 		switch e.cfg.Project.L2Mode {
 		case ProjectL2AllowListed:
-			if containsAction(e.cfg.Project.AllowedL2Actions, req.Action) {
-				dec := PolicyDecision{
-					Outcome:       DecisionAllow,
-					RequiredLevel: reqLevel,
-					ReasonCode:    "project_policy_l2_allowed",
-					Reason:        "L2 action allowlisted by project policy",
-					DecidedAt:     ts,
-				}
-				e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-				return dec, nil
+			if slices.Contains(e.cfg.Project.AllowedL2Actions, req.Action) {
+				return decide(DecisionAllow, "project_policy_l2_allowed", "L2 action allowlisted by project policy", nil)
 			}
 		case ProjectL2Deny:
-			dec := PolicyDecision{
-				Outcome:       DecisionDeny,
-				RequiredLevel: reqLevel,
-				ReasonCode:    "project_policy_l2_denied",
-				Reason:        "L2 actions are denied by project policy",
-				DecidedAt:     ts,
-			}
-			e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-			return dec, nil
+			return decide(DecisionDeny, "project_policy_l2_denied", "L2 actions are denied by project policy", nil)
 		}
 	}
 
@@ -469,22 +420,14 @@ func (e *Engine) EvaluateWithPreview(
 	reasonCode := "approval_required"
 	if reqLevel == LevelL3 {
 		if initiator.IsUnattended() {
-			reason = "unattended L3 action requires explicit single-use human approval for this request"
+			reason = unattendedL3ApprovalReason
 			reasonCode = "unattended_l3_blocked"
 		} else {
 			reason = "L3 high-risk action requires mandatory single-use human approval"
 			reasonCode = "l3_mandatory_human_approval"
 		}
 	}
-	dec := PolicyDecision{
-		Outcome:       DecisionRequireApproval,
-		RequiredLevel: reqLevel,
-		ReasonCode:    reasonCode,
-		Reason:        reason,
-		DecidedAt:     ts,
-	}
-	e.recordEvalDecisionLocked(req, "", preview, dec, ts)
-	return dec, nil
+	return decide(DecisionRequireApproval, reasonCode, reason, nil)
 }
 
 func (e *Engine) recordEvalDecisionLocked(
@@ -643,49 +586,22 @@ func (e *Engine) Approve(requestID string, opts ApproveOptions) (ApprovalGrant, 
 
 // Deny rejects a pending approval request and records an audit trail entry.
 func (e *Engine) Deny(requestID, deniedBy, reason string) error {
-	actor := strings.TrimSpace(deniedBy)
-	if actor == "" {
-		return ErrEmptyActor
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	req, ok := e.pending[requestID]
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrApprovalNotFound, requestID)
-	}
-	if req.Status != ApprovalPending {
-		return fmt.Errorf("%w: %s (%s)", ErrApprovalAlreadyDone, requestID, req.Status)
-	}
-
-	ts := e.now()
-	req.Status = ApprovalDenied
-	req.DecidedAt = ts
-	req.DecidedBy = actor
-	req.DecisionScope = ApprovalScopeDeny
-	req.DecisionNote = strings.TrimSpace(reason)
-
-	e.appendAuditLocked(AuditRecord{
-		Timestamp:  ts,
-		Kind:       "deny",
-		RequestID:  req.RequestID,
-		RunID:      req.RunID,
-		Initiator:  req.Initiator.Effective(),
-		Scope:      ApprovalScopeDeny,
-		Action:     req.Action,
-		Level:      req.RequiredLevel,
-		Outcome:    DecisionDeny,
-		Actor:      actor,
-		ReasonCode: "human_denied",
-		Reason:     req.DecisionNote,
-	})
-	return nil
+	return e.resolveNonGrant(requestID, deniedBy, reason, ApprovalDenied, ApprovalScopeDeny, "deny", "human_denied")
 }
 
 // MarkHandled resolves a pending approval request as handled out of band
 // without minting an allow grant.
 func (e *Engine) MarkHandled(requestID, handledBy, note string) error {
-	actor := strings.TrimSpace(handledBy)
+	return e.resolveNonGrant(requestID, handledBy, note, ApprovalHandled, ApprovalScopeHandled, "handled", "human_handled")
+}
+
+func (e *Engine) resolveNonGrant(
+	requestID, actorRaw, note string,
+	status ApprovalStatus,
+	scope ApprovalScope,
+	auditKind, reasonCode string,
+) error {
+	actor := strings.TrimSpace(actorRaw)
 	if actor == "" {
 		return ErrEmptyActor
 	}
@@ -701,24 +617,24 @@ func (e *Engine) MarkHandled(requestID, handledBy, note string) error {
 	}
 
 	ts := e.now()
-	req.Status = ApprovalHandled
+	req.Status = status
 	req.DecidedAt = ts
 	req.DecidedBy = actor
-	req.DecisionScope = ApprovalScopeHandled
+	req.DecisionScope = scope
 	req.DecisionNote = strings.TrimSpace(note)
 
 	e.appendAuditLocked(AuditRecord{
 		Timestamp:  ts,
-		Kind:       "handled",
+		Kind:       auditKind,
 		RequestID:  req.RequestID,
 		RunID:      req.RunID,
 		Initiator:  req.Initiator.Effective(),
-		Scope:      ApprovalScopeHandled,
+		Scope:      scope,
 		Action:     req.Action,
 		Level:      req.RequiredLevel,
 		Outcome:    DecisionDeny,
 		Actor:      actor,
-		ReasonCode: "human_handled",
+		ReasonCode: reasonCode,
 		Reason:     req.DecisionNote,
 	})
 	return nil
@@ -853,27 +769,26 @@ func (e *Engine) AuditLog() []AuditRecord {
 }
 
 func (e *Engine) exceedsBudgetForGrant(req ActionRequest, g ApprovalGrant) bool {
-	if isInvalidCost(req.CumulativeCostUSD) || isInvalidCost(req.EstimatedCostUSD) ||
-		isInvalidCost(req.CumulativeCostUSD+req.EstimatedCostUSD) ||
-		isInvalidCost(g.MaxCostUSDBudget) {
+	if isInvalidCost(g.MaxCostUSDBudget) {
 		return true
 	}
-	if g.MaxCostUSDBudget > 0 {
-		return req.CumulativeCostUSD+req.EstimatedCostUSD > g.MaxCostUSDBudget
+	limit := g.MaxCostUSDBudget
+	if limit <= 0 {
+		limit = e.cfg.Project.MaxCostUSDBudget
 	}
-	return e.exceedsProjectBudget(req)
+	return exceedsCostLimit(req, limit)
 }
 
 func (e *Engine) exceedsProjectBudget(req ActionRequest) bool {
-	if isInvalidCost(req.CumulativeCostUSD) || isInvalidCost(req.EstimatedCostUSD) ||
-		isInvalidCost(req.CumulativeCostUSD+req.EstimatedCostUSD) {
+	return exceedsCostLimit(req, e.cfg.Project.MaxCostUSDBudget)
+}
+
+func exceedsCostLimit(req ActionRequest, limit float64) bool {
+	total := req.CumulativeCostUSD + req.EstimatedCostUSD
+	if isInvalidCost(req.CumulativeCostUSD) || isInvalidCost(req.EstimatedCostUSD) || isInvalidCost(total) {
 		return true
 	}
-	if e.cfg.Project.MaxCostUSDBudget > 0 &&
-		req.CumulativeCostUSD+req.EstimatedCostUSD > e.cfg.Project.MaxCostUSDBudget {
-		return true
-	}
-	return false
+	return limit > 0 && total > limit
 }
 
 func (e *Engine) invalidateRunGrantsLocked(
@@ -942,15 +857,6 @@ func (e *Engine) enqueuePendingLocked(
 			return
 		}
 	}
-	var gitCopy *GitOpSpec
-	if req.GitOp != nil {
-		cp := *req.GitOp
-		cp.TargetPaths = append([]string(nil), req.GitOp.TargetPaths...)
-		cp.RealTargetPaths = append([]string(nil), req.GitOp.RealTargetPaths...)
-		cp.Refspecs = append([]string(nil), req.GitOp.Refspecs...)
-		cp.RawArgs = append([]string(nil), req.GitOp.RawArgs...)
-		gitCopy = &cp
-	}
 	e.pending[req.RequestID] = &PendingApproval{
 		RequestID:           req.RequestID,
 		RunID:               req.RunID,
@@ -961,7 +867,7 @@ func (e *Engine) enqueuePendingLocked(
 		RequiredLevel:       dec.RequiredLevel,
 		WorktreeRoot:        req.WorktreeRoot,
 		TargetPaths:         append([]string(nil), req.TargetPaths...),
-		GitOp:               gitCopy,
+		GitOp:               cloneGitOp(req.GitOp),
 		PlanDigest:          req.PlanDigest,
 		PlanMaxLevel:        req.PlanMaxLevel,
 		CumulativeCostUSD:   req.CumulativeCostUSD,
@@ -1027,6 +933,18 @@ func cloneGrant(g ApprovalGrant) ApprovalGrant {
 	return cp
 }
 
+func cloneGitOp(op *GitOpSpec) *GitOpSpec {
+	if op == nil {
+		return nil
+	}
+	cp := *op
+	cp.TargetPaths = append([]string(nil), op.TargetPaths...)
+	cp.RealTargetPaths = append([]string(nil), op.RealTargetPaths...)
+	cp.Refspecs = append([]string(nil), op.Refspecs...)
+	cp.RawArgs = append([]string(nil), op.RawArgs...)
+	return &cp
+}
+
 func clonePending(p PendingApproval) PendingApproval {
 	cp := p
 	if len(p.TargetPaths) > 0 {
@@ -1035,13 +953,6 @@ func clonePending(p PendingApproval) PendingApproval {
 	if len(p.InvalidationReasons) > 0 {
 		cp.InvalidationReasons = cloneReasons(p.InvalidationReasons)
 	}
-	if p.GitOp != nil {
-		g := *p.GitOp
-		g.TargetPaths = append([]string(nil), p.GitOp.TargetPaths...)
-		g.RealTargetPaths = append([]string(nil), p.GitOp.RealTargetPaths...)
-		g.Refspecs = append([]string(nil), p.GitOp.Refspecs...)
-		g.RawArgs = append([]string(nil), p.GitOp.RawArgs...)
-		cp.GitOp = &g
-	}
+	cp.GitOp = cloneGitOp(p.GitOp)
 	return cp
 }

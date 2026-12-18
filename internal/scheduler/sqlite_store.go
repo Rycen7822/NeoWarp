@@ -150,6 +150,13 @@ func (s *SQLiteSchedulerStore) checkReady(ctx context.Context) error {
 	return nil
 }
 
+func (s *SQLiteSchedulerStore) mapListErr(err error, entity, id string) error {
+	if errors.Is(err, store.ErrClosed) && s.drained.Load() {
+		return nil
+	}
+	return mapStoreErr(err, entity, id)
+}
+
 func (s *SQLiteSchedulerStore) listNonTerminalTasks(
 	ctx context.Context, errID string,
 ) ([]store.TaskRecord, error) {
@@ -161,10 +168,7 @@ func (s *SQLiteSchedulerStore) listNonTerminalTasks(
 	}
 	recs, err := s.db.ListTasks(ctx, store.TaskFilter{States: nonTerminalTaskStates})
 	if err != nil {
-		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-			return nil, nil
-		}
-		return nil, mapStoreErr(err, "task", errID)
+		return nil, s.mapListErr(err, "task", errID)
 	}
 	return recs, nil
 }
@@ -364,10 +368,7 @@ func (s *SQLiteSchedulerStore) ListTasks(ctx context.Context, filter TaskFilter)
 		States: filter.States,
 	})
 	if err != nil {
-		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-			return nil, nil
-		}
-		return nil, mapStoreErr(err, "task", filter.GoalID)
+		return nil, s.mapListErr(err, "task", filter.GoalID)
 	}
 	out := make([]domain.Task, len(recs))
 	for i, r := range recs {
@@ -382,10 +383,7 @@ func (s *SQLiteSchedulerStore) TransitionTask(
 	if err := s.checkReady(ctx); err != nil {
 		return domain.Task{}, err
 	}
-	now := req.Now.UTC()
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
+	now := utcOrNow(req.Now)
 
 	var updated store.TaskRecord
 	if req.RequireFence {
@@ -523,10 +521,7 @@ func (s *SQLiteSchedulerStore) MarkOutboxDispatched(
 			"%w: outbox fence %d != %d", domain.ErrStaleFenceToken, fenceToken, entry.FenceToken,
 		)
 	}
-	ts := now.UTC()
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	}
+	ts := utcOrNow(now)
 
 	upd := store.TaskFenceUpdate{
 		TaskID:     entry.TaskID,
@@ -582,10 +577,7 @@ func (s *SQLiteSchedulerStore) ListPendingOutbox(ctx context.Context) ([]OutboxE
 	}
 	rows, err := s.db.ListOutbox(ctx, store.OutboxFilter{Status: store.OutboxPending})
 	if err != nil {
-		if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-			return nil, nil
-		}
-		return nil, mapStoreErr(err, "outbox", "pending")
+		return nil, s.mapListErr(err, "outbox", "pending")
 	}
 	out := make([]OutboxEntry, len(rows))
 	for i, r := range rows {
@@ -643,10 +635,7 @@ func (s *SQLiteSchedulerStore) ListActiveLeases(ctx context.Context) ([]Lease, e
 	for _, st := range []store.LeaseState{store.LeaseActive, store.LeaseFrozen} {
 		rows, err := s.db.ListLeases(ctx, store.LeaseFilter{State: st})
 		if err != nil {
-			if errors.Is(err, store.ErrClosed) && s.drained.Load() {
-				return nil, nil
-			}
-			return nil, mapStoreErr(err, "lease", string(st))
+			return nil, s.mapListErr(err, "lease", string(st))
 		}
 		for _, r := range rows {
 			out = append(out, fromStoreLease(r))
@@ -684,10 +673,7 @@ func (s *SQLiteSchedulerStore) ReleaseTaskLeases(
 	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
-	ts := now.UTC()
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	}
+	ts := utcOrNow(now)
 	rows, err := s.db.ListLeases(ctx, store.LeaseFilter{TaskID: taskID})
 	if err != nil {
 		return mapStoreErr(err, "lease", taskID)
@@ -792,11 +778,6 @@ func buildClaimLeases(claims []domain.ResourceClaim) (string, string, []store.Le
 }
 
 func fromStoreOutbox(o store.OutboxEntry) OutboxEntry {
-	var disp *time.Time
-	if o.DispatchedAt != nil {
-		t := *o.DispatchedAt
-		disp = &t
-	}
 	return OutboxEntry{
 		OutboxID:     o.OutboxID,
 		TaskID:       o.TaskID,
@@ -806,18 +787,13 @@ func fromStoreOutbox(o store.OutboxEntry) OutboxEntry {
 		Action:       o.Action,
 		PayloadJSON:  json.RawMessage(o.PayloadJSON),
 		Status:       OutboxStatus(o.Status),
-		DispatchedAt: disp,
+		DispatchedAt: cloneTimePtr(o.DispatchedAt),
 		CreatedAt:    o.CreatedAt,
 		UpdatedAt:    o.UpdatedAt,
 	}
 }
 
 func fromStoreLease(l store.Lease) Lease {
-	var rel *time.Time
-	if l.ReleasedAt != nil {
-		t := *l.ReleasedAt
-		rel = &t
-	}
 	return Lease{
 		LeaseID:      l.LeaseID,
 		ResourceID:   l.ResourceID,
@@ -828,7 +804,7 @@ func fromStoreLease(l store.Lease) Lease {
 		State:        LeaseState(l.State),
 		AcquiredAt:   l.AcquiredAt,
 		DeadlineAt:   l.DeadlineAt,
-		ReleasedAt:   rel,
+		ReleasedAt:   cloneTimePtr(l.ReleasedAt),
 	}
 }
 

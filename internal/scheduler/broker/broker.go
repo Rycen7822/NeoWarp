@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -147,15 +148,12 @@ func (b *Broker) Acquire(ctx context.Context, req LeaseAcquireRequest) (GPULease
 	if ctx == nil {
 		return GPULease{}, ErrInvalidLease
 	}
-	if err := req.Validate(); err != nil {
+	req, err := prepareAcquireRequest(req)
+	if err != nil {
 		return GPULease{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return GPULease{}, err
-	}
-	req.ResourceID = canonicalizeResourceID(req.ResourceID)
-	if isDegradedResourceID(req.ResourceID) {
-		req.DegradedMode = true
 	}
 
 	b.mu.Lock()
@@ -223,12 +221,9 @@ func (b *Broker) Acquire(ctx context.Context, req LeaseAcquireRequest) (GPULease
 // ErrLeaseFrozen if the physical GPU is blocked by a frozen outcome_unknown
 // lease, or ErrResourceBusy if blocked by an active lease.
 func (b *Broker) TryAcquire(req LeaseAcquireRequest) (GPULease, error) {
-	if err := req.Validate(); err != nil {
+	req, err := prepareAcquireRequest(req)
+	if err != nil {
 		return GPULease{}, err
-	}
-	req.ResourceID = canonicalizeResourceID(req.ResourceID)
-	if isDegradedResourceID(req.ResourceID) {
-		req.DegradedMode = true
 	}
 
 	b.mu.Lock()
@@ -279,11 +274,7 @@ func (b *Broker) Renew(ctx context.Context, req LeaseRenewRequest) (GPULease, er
 		return GPULease{}, ErrLeaseNotFound
 	}
 	now := b.now()
-	if lease.State == LeaseStateActive && !now.Before(lease.ExpiresAt) {
-		lease.State = LeaseStateExpired
-		b.leases[lease.LeaseID] = lease
-		b.dispatchWaitersLocked(now)
-	}
+	b.reapLeaseIfExpiredLocked(&lease, now)
 	if err := ValidateLeaseRenew(lease, req); err != nil {
 		return GPULease{}, err
 	}
@@ -389,12 +380,7 @@ func (b *Broker) Get(ctx context.Context, leaseID string) (GPULease, bool, error
 	if !ok {
 		return GPULease{}, false, nil
 	}
-	now := b.now()
-	if lease.State == LeaseStateActive && !now.Before(lease.ExpiresAt) {
-		lease.State = LeaseStateExpired
-		b.leases[lease.LeaseID] = lease
-		b.dispatchWaitersLocked(now)
-	}
+	b.reapLeaseIfExpiredLocked(&lease, b.now())
 	return cloneLease(lease), true, nil
 }
 
@@ -422,13 +408,7 @@ func (b *Broker) ListByResource(ctx context.Context, resourceID string) ([]GPULe
 		}
 	}
 	slices.SortFunc(out, func(a, c GPULease) int {
-		if a.FenceToken < c.FenceToken {
-			return -1
-		}
-		if a.FenceToken > c.FenceToken {
-			return 1
-		}
-		return 0
+		return cmp.Compare(a.FenceToken, c.FenceToken)
 	})
 	return out, nil
 }
@@ -692,6 +672,25 @@ func leaseConflictsWith(lease GPULease, req LeaseAcquireRequest) bool {
 	return isDegraded(req.DegradedMode, req.ResourceID) ||
 		isDegraded(lease.DegradedMode, lease.ResourceID) ||
 		lease.ResourceID == req.ResourceID
+}
+
+func prepareAcquireRequest(req LeaseAcquireRequest) (LeaseAcquireRequest, error) {
+	if err := req.Validate(); err != nil {
+		return LeaseAcquireRequest{}, err
+	}
+	req.ResourceID = canonicalizeResourceID(req.ResourceID)
+	if isDegradedResourceID(req.ResourceID) {
+		req.DegradedMode = true
+	}
+	return req, nil
+}
+
+func (b *Broker) reapLeaseIfExpiredLocked(lease *GPULease, now time.Time) {
+	if lease.State == LeaseStateActive && !now.Before(lease.ExpiresAt) {
+		lease.State = LeaseStateExpired
+		b.leases[lease.LeaseID] = *lease
+		b.dispatchWaitersLocked(now)
+	}
 }
 
 func (b *Broker) reapAndDispatchLocked() {

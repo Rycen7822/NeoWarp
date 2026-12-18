@@ -181,10 +181,7 @@ func NewManager(cfg Config) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve repo root: %v", ErrInvalidConfig, err)
 	}
-	if realRepo, err := filepath.EvalSymlinks(absRepo); err == nil {
-		absRepo = realRepo
-	}
-	cfg.RepoRoot = filepath.Clean(absRepo)
+	cfg.RepoRoot = cleanRealPath(absRepo)
 
 	if strings.TrimSpace(cfg.WorktreeBaseDir) == "" {
 		cfg.WorktreeBaseDir = filepath.Join(cfg.RepoRoot, ".work", "worktrees")
@@ -196,10 +193,7 @@ func NewManager(cfg Config) (*Manager, error) {
 	if err := os.MkdirAll(absBase, 0o755); err != nil {
 		return nil, fmt.Errorf("%w: create base dir: %v", ErrInvalidConfig, err)
 	}
-	if realBase, err := filepath.EvalSymlinks(absBase); err == nil {
-		absBase = realBase
-	}
-	cfg.WorktreeBaseDir = filepath.Clean(absBase)
+	cfg.WorktreeBaseDir = cleanRealPath(absBase)
 
 	if strings.TrimSpace(cfg.AutomationBranchPrefix) == "" {
 		cfg.AutomationBranchPrefix = DefaultAutomationBranchPrefix
@@ -402,10 +396,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 		return nil, fmt.Errorf("worktree: git worktree add failed: %w", err)
 	}
 
-	realWtPath := filepath.Clean(wtPath)
-	if resolved, err := filepath.EvalSymlinks(wtPath); err == nil {
-		realWtPath = filepath.Clean(resolved)
-	}
+	realWtPath := cleanRealPath(wtPath)
 	if err := policy.ValidateWorktreePath(m.baseDir, realWtPath); err != nil {
 		_, _ = runGitRaw(ctx, m.repoRoot, "worktree", "remove", "--force", realWtPath)
 		_ = os.RemoveAll(realWtPath)
@@ -438,16 +429,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 func (m *Manager) Get(idOrPath string) (*Worktree, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if ent, ok := m.worktrees[idOrPath]; ok {
+	if _, ent, ok := m.findEntryLocked(idOrPath); ok {
 		cp := ent.info
 		return &cp, true
-	}
-	clean := filepath.Clean(idOrPath)
-	for _, ent := range m.worktrees {
-		if strings.EqualFold(ent.info.Path, clean) {
-			cp := ent.info
-			return &cp, true
-		}
 	}
 	return nil, false
 }
@@ -632,14 +616,8 @@ func (m *Manager) ExecGit(ctx context.Context, wt *Worktree, op policy.GitOpSpec
 		op.RealTargetPaths = append(op.RealTargetPaths, resolved)
 	}
 	for _, rtp := range op.RealTargetPaths {
-		if isWrite {
-			if err := policy.ValidateProtectedGitPath(active.Path, rtp); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := policy.ValidateWorktreePath(active.Path, rtp); err != nil {
-				return nil, err
-			}
+		if err := validateWorktreeOrGitPath(active.Path, rtp, isWrite); err != nil {
+			return nil, err
 		}
 	}
 
@@ -721,21 +699,28 @@ func (m *Manager) requireManaged(wt *Worktree) (*Worktree, error) {
 	return found, nil
 }
 
-func (m *Manager) detachEntry(idOrPath string) (*managedEntry, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *Manager) findEntryLocked(idOrPath string) (string, *managedEntry, bool) {
 	if ent, ok := m.worktrees[idOrPath]; ok {
-		delete(m.worktrees, idOrPath)
-		return ent, nil
+		return idOrPath, ent, true
 	}
 	clean := filepath.Clean(idOrPath)
 	for id, ent := range m.worktrees {
 		if strings.EqualFold(ent.info.Path, clean) {
-			delete(m.worktrees, id)
-			return ent, nil
+			return id, ent, true
 		}
 	}
-	return nil, fmt.Errorf("%w: %s", ErrWorktreeNotFound, idOrPath)
+	return "", nil, false
+}
+
+func (m *Manager) detachEntry(idOrPath string) (*managedEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ent, ok := m.findEntryLocked(idOrPath)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrWorktreeNotFound, idOrPath)
+	}
+	delete(m.worktrees, id)
+	return ent, nil
 }
 
 func (m *Manager) resolvePath(wt *Worktree, targetPath string, forWrite bool) (string, error) {
@@ -743,20 +728,11 @@ func (m *Manager) resolvePath(wt *Worktree, targetPath string, forWrite bool) (s
 	if err != nil {
 		return "", err
 	}
-	if forWrite {
-		if err := policy.ValidateProtectedGitPath(active.Path, targetPath); err != nil {
-			return "", err
-		}
-	} else {
-		if err := policy.ValidateWorktreePath(active.Path, targetPath); err != nil {
-			return "", err
-		}
+	if err := validateWorktreeOrGitPath(active.Path, targetPath, forWrite); err != nil {
+		return "", err
 	}
 
-	realRoot := filepath.Clean(active.Path)
-	if resolved, err := filepath.EvalSymlinks(realRoot); err == nil {
-		realRoot = filepath.Clean(resolved)
-	}
+	realRoot := cleanRealPath(active.Path)
 
 	candidate := targetPath
 	if !filepath.IsAbs(candidate) {
@@ -1091,17 +1067,28 @@ func firstGitSubcommand(args []string) (string, int) {
 	return "", -1
 }
 
+func validateWorktreeOrGitPath(root, target string, forWrite bool) error {
+	if forWrite {
+		return policy.ValidateProtectedGitPath(root, target)
+	}
+	return policy.ValidateWorktreePath(root, target)
+}
+
+func cleanRealPath(p string) string {
+	p = filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return p
+}
+
 func (m *Manager) validateResolvedTarget(realRoot, resolved string, forWrite bool) error {
 	if forWrite {
 		if gitErr := m.checkCommonGitDirTarget(resolved); gitErr != nil {
 			return fmt.Errorf("%w: %w", gitErr, policy.ErrPathEscapesWorktree)
 		}
-		if err := policy.ValidateProtectedGitPath(realRoot, resolved); err != nil {
-			return err
-		}
-		return nil
 	}
-	return policy.ValidateWorktreePath(realRoot, resolved)
+	return validateWorktreeOrGitPath(realRoot, resolved, forWrite)
 }
 
 func (m *Manager) checkCommonGitDirTarget(resolved string) error {
@@ -1174,11 +1161,7 @@ func detectGitCommonDir(ctx context.Context, repoRoot string) (string, error) {
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(repoRoot, dir)
 	}
-	dir = filepath.Clean(dir)
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = filepath.Clean(resolved)
-	}
-	return dir, nil
+	return cleanRealPath(dir), nil
 }
 
 func runGitRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {

@@ -358,21 +358,22 @@ func (c *RPCClient) readLoop() {
 }
 
 func (c *RPCClient) handleControl(payload []byte) {
-	var probe struct {
-		Method string `json:"method"`
+	var env struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      *uint64         `json:"id,omitempty"`
+		Method  string          `json:"method,omitempty"`
+		Params  json.RawMessage `json:"params,omitempty"`
+		Result  json.RawMessage `json:"result,omitempty"`
+		Error   *runnerv1.Error `json:"error,omitempty"`
 	}
-	if err := json.Unmarshal(payload, &probe); err != nil {
+	if err := json.Unmarshal(payload, &env); err != nil {
 		return
 	}
-	if probe.Method != "" {
-		var notif runnerv1.Request
-		if err := json.Unmarshal(payload, &notif); err != nil {
-			return
-		}
-		switch notif.Method {
+	if env.Method != "" {
+		switch env.Method {
 		case runnerv1.MethodPTYExited:
 			var p runnerv1.PTYExitedParams
-			if json.Unmarshal(notif.Params, &p) == nil {
+			if json.Unmarshal(env.Params, &p) == nil {
 				select {
 				case c.ptyExited <- p:
 				default:
@@ -380,7 +381,7 @@ func (c *RPCClient) handleControl(payload []byte) {
 			}
 		case runnerv1.MethodJobExited:
 			var p runnerv1.JobExitedParams
-			if json.Unmarshal(notif.Params, &p) == nil {
+			if json.Unmarshal(env.Params, &p) == nil {
 				select {
 				case c.jobExited <- p:
 				default:
@@ -389,17 +390,20 @@ func (c *RPCClient) handleControl(payload []byte) {
 		}
 		return
 	}
-
-	var resp runnerv1.Response
-	if err := json.Unmarshal(payload, &resp); err != nil || resp.ID == nil {
+	if env.ID == nil {
 		return
 	}
 	c.mu.Lock()
-	ch := c.pending[*resp.ID]
-	delete(c.pending, *resp.ID)
+	ch := c.pending[*env.ID]
+	delete(c.pending, *env.ID)
 	c.mu.Unlock()
 	if ch != nil {
-		ch <- resp
+		ch <- runnerv1.Response{
+			JSONRPC: env.JSONRPC,
+			ID:      env.ID,
+			Result:  env.Result,
+			Error:   env.Error,
+		}
 	}
 }
 
@@ -419,6 +423,13 @@ func (c *RPCClient) failAll(err error) {
 	for _, ms := range streams {
 		ms.close()
 	}
+}
+
+func (c *RPCClient) closedErrLocked() error {
+	if c.readErr != nil {
+		return c.readErr
+	}
+	return io.EOF
 }
 
 func (c *RPCClient) call(ctx context.Context, method string, params any, out any) error {
@@ -444,11 +455,8 @@ func (c *RPCClient) call(ctx context.Context, method string, params any, out any
 	respCh := make(chan runnerv1.Response, 1)
 	c.mu.Lock()
 	if c.closed {
-		err := c.readErr
+		err := c.closedErrLocked()
 		c.mu.Unlock()
-		if err == nil {
-			err = io.EOF
-		}
 		return err
 	}
 	c.pending[id] = respCh
@@ -472,11 +480,8 @@ func (c *RPCClient) call(ctx context.Context, method string, params any, out any
 	case resp, ok := <-respCh:
 		if !ok {
 			c.mu.Lock()
-			err := c.readErr
+			err := c.closedErrLocked()
 			c.mu.Unlock()
-			if err == nil {
-				err = io.EOF
-			}
 			return err
 		}
 		if resp.Error != nil {

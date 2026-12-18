@@ -92,14 +92,7 @@ func isSkipTriggerState(s domain.TaskState) bool {
 	return s == domain.TaskFailed || s == domain.TaskCancelled || s == domain.TaskSkipped
 }
 
-func determineInitialState(existing []domain.Task, deps []string) domain.TaskState {
-	if len(deps) == 0 {
-		return domain.TaskQueued
-	}
-	byID := make(map[string]domain.Task, len(existing))
-	for _, t := range existing {
-		byID[t.TaskID] = t
-	}
+func resolveDepsState(byID map[string]domain.Task, deps []string) domain.TaskState {
 	allSucceeded := true
 	for _, dep := range deps {
 		parent, ok := byID[dep]
@@ -118,6 +111,17 @@ func determineInitialState(existing []domain.Task, deps []string) domain.TaskSta
 		return domain.TaskQueued
 	}
 	return domain.TaskBlocked
+}
+
+func determineInitialState(existing []domain.Task, deps []string) domain.TaskState {
+	if len(deps) == 0 {
+		return domain.TaskQueued
+	}
+	byID := make(map[string]domain.Task, len(existing))
+	for _, t := range existing {
+		byID[t.TaskID] = t
+	}
+	return resolveDepsState(byID, deps)
 }
 
 // ResolveGoalDAG resolves all blocked tasks in goalID to fixed point:
@@ -142,45 +146,23 @@ func ResolveGoalDAG(ctx context.Context, store SchedulerStore, goalID string, no
 			if t.State != domain.TaskBlocked {
 				continue
 			}
-			skip := false
-			allSucceeded := true
-			for _, dep := range t.DependsOn {
-				parent, ok := byID[dep]
-				if !ok {
-					allSucceeded = false
-					continue
-				}
-				if isSkipTriggerState(parent.State) {
-					skip = true
-					break
-				}
-				if parent.State != domain.TaskSucceeded {
-					allSucceeded = false
-				}
-			}
-			if skip {
-				if _, err := store.TransitionTask(ctx, TransitionRequest{
-					TaskID:  t.TaskID,
-					ToState: domain.TaskSkipped,
-					Now:     now,
-				}); err != nil {
-					return res, err
-				}
-				res.Skipped = append(res.Skipped, t.TaskID)
-				changed = true
+			nextState := resolveDepsState(byID, t.DependsOn)
+			if nextState == domain.TaskBlocked {
 				continue
 			}
-			if allSucceeded {
-				if _, err := store.TransitionTask(ctx, TransitionRequest{
-					TaskID:  t.TaskID,
-					ToState: domain.TaskQueued,
-					Now:     now,
-				}); err != nil {
-					return res, err
-				}
-				res.Unblocked = append(res.Unblocked, t.TaskID)
-				changed = true
+			if _, err := store.TransitionTask(ctx, TransitionRequest{
+				TaskID:  t.TaskID,
+				ToState: nextState,
+				Now:     now,
+			}); err != nil {
+				return res, err
 			}
+			if nextState == domain.TaskSkipped {
+				res.Skipped = append(res.Skipped, t.TaskID)
+			} else {
+				res.Unblocked = append(res.Unblocked, t.TaskID)
+			}
+			changed = true
 		}
 		if !changed {
 			return res, nil

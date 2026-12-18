@@ -77,7 +77,7 @@ func ResolveContainedPath(canonicalRoot, ckptPath string) (string, bool, os.File
 		candidate = filepath.Clean(filepath.Join(canonicalRoot, filepath.FromSlash(norm)))
 	}
 
-	if !isStrictlyWithinRoot(canonicalRoot, candidate) {
+	if !pathguard.IsStrictlyWithinRoot(canonicalRoot, candidate) {
 		return "", false, nil, fmt.Errorf("%w: %q is outside artifact root %q", ErrPathTraversal, ckptPath, canonicalRoot)
 	}
 	if IsProtectedRunMetadataPath(candidate) {
@@ -96,34 +96,29 @@ func ResolveContainedPath(canonicalRoot, ckptPath string) (string, bool, os.File
 		return "", false, nil, fmt.Errorf("lstat %q: %w", ckptPath, err)
 	}
 
-	if isSymlinkOrReparsePoint(info) {
-		resolved, symErr := filepath.EvalSymlinks(candidate)
-		if symErr != nil {
-			return "", false, nil, fmt.Errorf("%w: dangling or unreadable symlink %q: %v", ErrSymlinkEscape, ckptPath, symErr)
-		}
-		resolved = filepath.Clean(resolved)
-		if !isStrictlyWithinRoot(canonicalRoot, resolved) {
-			return "", false, nil, fmt.Errorf("%w: symlink %q resolves outside artifact root (%q)", ErrSymlinkEscape, ckptPath, resolved)
-		}
-		if IsProtectedRunMetadataPath(resolved) {
-			return "", false, nil, fmt.Errorf("%w: symlink %q targets protected run metadata %q", ErrProtectedRunMetadata, ckptPath, resolved)
-		}
-		return candidate, true, info, nil
-	}
-
+	isLink := pathguard.IsSymlinkOrReparsePoint(info)
 	resolved, evalErr := filepath.EvalSymlinks(candidate)
 	if evalErr != nil {
+		if isLink {
+			return "", false, nil, fmt.Errorf("%w: dangling or unreadable symlink %q: %v", ErrSymlinkEscape, ckptPath, evalErr)
+		}
 		return "", false, nil, fmt.Errorf("%w: eval path %q: %v", ErrSymlinkEscape, ckptPath, evalErr)
 	}
 	resolved = filepath.Clean(resolved)
-	if !isStrictlyWithinRoot(canonicalRoot, resolved) {
+	if !pathguard.IsStrictlyWithinRoot(canonicalRoot, resolved) {
+		if isLink {
+			return "", false, nil, fmt.Errorf("%w: symlink %q resolves outside artifact root (%q)", ErrSymlinkEscape, ckptPath, resolved)
+		}
 		return "", false, nil, fmt.Errorf("%w: resolved path %q escapes artifact root", ErrSymlinkEscape, ckptPath)
 	}
 	if IsProtectedRunMetadataPath(resolved) {
+		if isLink {
+			return "", false, nil, fmt.Errorf("%w: symlink %q targets protected run metadata %q", ErrProtectedRunMetadata, ckptPath, resolved)
+		}
 		return "", false, nil, fmt.Errorf("%w: resolved path %q targets protected run metadata", ErrProtectedRunMetadata, ckptPath)
 	}
 
-	if info.IsDir() {
+	if !isLink && info.IsDir() {
 		if err := VerifyDirNoSymlinkEscape(canonicalRoot, candidate); err != nil {
 			return "", false, nil, err
 		}
@@ -149,13 +144,13 @@ func VerifyDirNoSymlinkEscape(canonicalRoot, dirPath string) error {
 		if lerr != nil {
 			return lerr
 		}
-		if isSymlinkOrReparsePoint(info) {
+		if pathguard.IsSymlinkOrReparsePoint(info) {
 			resolved, symErr := filepath.EvalSymlinks(curr)
 			if symErr != nil {
 				return fmt.Errorf("%w: dangling symlink %q inside checkpoint dir", ErrSymlinkEscape, curr)
 			}
 			resolved = filepath.Clean(resolved)
-			if !isStrictlyWithinRoot(canonicalRoot, resolved) {
+			if !pathguard.IsStrictlyWithinRoot(canonicalRoot, resolved) {
 				return fmt.Errorf("%w: symlink %q inside checkpoint dir escapes artifact root", ErrSymlinkEscape, curr)
 			}
 			if IsProtectedRunMetadataPath(resolved) {
@@ -189,9 +184,9 @@ func MeasureContainedSize(canonicalRoot, targetPath string, info os.FileInfo) (i
 		if lerr != nil {
 			return lerr
 		}
-		if isSymlinkOrReparsePoint(fi) {
+		if pathguard.IsSymlinkOrReparsePoint(fi) {
 			resolved, symErr := filepath.EvalSymlinks(curr)
-			if symErr != nil || !isStrictlyWithinRoot(canonicalRoot, filepath.Clean(resolved)) {
+			if symErr != nil || !pathguard.IsStrictlyWithinRoot(canonicalRoot, filepath.Clean(resolved)) {
 				return fmt.Errorf("%w: symlink %q escapes artifact root", ErrSymlinkEscape, curr)
 			}
 			return nil
@@ -226,25 +221,17 @@ func verifyNoEscapingAncestors(canonicalRoot, candidate string) error {
 			}
 			return fmt.Errorf("lstat ancestor %q: %w", curr, lerr)
 		}
-		if isSymlinkOrReparsePoint(info) {
+		if pathguard.IsSymlinkOrReparsePoint(info) {
 			resolved, symErr := filepath.EvalSymlinks(curr)
 			if symErr != nil {
 				return fmt.Errorf("%w: dangling symlink ancestor %q: %v", ErrSymlinkEscape, curr, symErr)
 			}
-			if !isStrictlyWithinRoot(canonicalRoot, filepath.Clean(resolved)) {
+			if !pathguard.IsStrictlyWithinRoot(canonicalRoot, filepath.Clean(resolved)) {
 				return fmt.Errorf("%w: symlink ancestor %q escapes artifact root", ErrSymlinkEscape, curr)
 			}
 		}
 	}
 	return nil
-}
-
-func isSymlinkOrReparsePoint(info os.FileInfo) bool {
-	return pathguard.IsSymlinkOrReparsePoint(info)
-}
-
-func isStrictlyWithinRoot(canonicalRoot, candidate string) bool {
-	return pathguard.IsStrictlyWithinRoot(canonicalRoot, candidate)
 }
 
 func isAbsoluteAnyOS(slashPath string) bool {

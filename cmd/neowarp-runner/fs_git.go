@@ -62,12 +62,9 @@ func (s *runnerServer) handleFSRead(
 		targetFile = candidate
 	}
 
-	stream, err := s.mux.AcceptChannel(p.Channel)
+	stream, err := s.acceptStream(p.Channel)
 	if err != nil {
-		if errors.Is(err, mux.ErrChannelInUse) {
-			return &runnerv1.Error{Code: runnerv1.CodeChannelInUse, Message: err.Error()}
-		}
-		return &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: err.Error()}
+		return err
 	}
 	defer stream.Close()
 
@@ -87,10 +84,7 @@ func (s *runnerServer) handleFSRead(
 			return &runnerv1.Error{Code: runnerv1.CodeTooLarge, Message: workspace.ErrReviewTooLarge.Error()}
 		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return &runnerv1.Error{Code: runnerv1.CodeNotFound, Message: err.Error()}
+			return ctxOrRPCError(ctx, runnerv1.CodeNotFound, err)
 		}
 		if bytes.IndexByte(b, 0) >= 0 {
 			return &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: workspace.ErrReviewBinary.Error()}
@@ -109,10 +103,7 @@ func (s *runnerServer) handleFSRead(
 			if errors.Is(err, os.ErrNotExist) {
 				return &runnerv1.Error{Code: runnerv1.CodeNotFound, Message: err.Error()}
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return &runnerv1.Error{Code: runnerv1.CodeInternalError, Message: err.Error()}
+			return ctxOrRPCError(ctx, runnerv1.CodeInternalError, err)
 		}
 		if bytes.IndexByte(b, 0) >= 0 {
 			return &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: workspace.ErrReviewBinary.Error()}
@@ -160,10 +151,7 @@ func (s *runnerServer) handleGitStatus(ctx context.Context, raw json.RawMessage)
 		return nil, &runnerv1.Error{Code: runnerv1.CodeTooLarge, Message: workspace.ErrReviewTooLarge.Error()}
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &runnerv1.Error{Code: runnerv1.CodeInternalError, Message: err.Error()}
+		return nil, ctxOrRPCError(ctx, runnerv1.CodeInternalError, err)
 	}
 	return parseGitStatusPorcelainZ(out), nil
 }
@@ -197,12 +185,9 @@ func (s *runnerServer) handleGitDiff(
 		return err
 	}
 
-	stream, err := s.mux.AcceptChannel(p.Channel)
+	stream, err := s.acceptStream(p.Channel)
 	if err != nil {
-		if errors.Is(err, mux.ErrChannelInUse) {
-			return &runnerv1.Error{Code: runnerv1.CodeChannelInUse, Message: err.Error()}
-		}
-		return &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: err.Error()}
+		return err
 	}
 	defer stream.Close()
 
@@ -210,10 +195,7 @@ func (s *runnerServer) handleGitDiff(
 	if p.Base != "" {
 		mbOut, _, mbErr := runGitBounded(ctx, absRoot, 4096, "merge-base", "HEAD", p.Base)
 		if mbErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return &runnerv1.Error{Code: runnerv1.CodeNotFound, Message: mbErr.Error()}
+			return ctxOrRPCError(ctx, runnerv1.CodeNotFound, mbErr)
 		}
 		diffTarget = strings.TrimSpace(string(mbOut))
 	} else {
@@ -232,10 +214,7 @@ func (s *runnerServer) handleGitDiff(
 	}
 	diffBytes, truncated, err := runGitBounded(ctx, absRoot, s.opts.MaxReviewBytes, args...)
 	if err != nil && !truncated {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return &runnerv1.Error{Code: runnerv1.CodeInternalError, Message: err.Error()}
+		return ctxOrRPCError(ctx, runnerv1.CodeInternalError, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -252,6 +231,13 @@ func (s *runnerServer) handleGitDiff(
 		return err
 	}
 	return stream.CloseWrite("")
+}
+
+func ctxOrRPCError(ctx context.Context, code int, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return &runnerv1.Error{Code: code, Message: err.Error()}
 }
 
 func validateRootDir(root string) (absRoot, resolvedRoot string, err error) {

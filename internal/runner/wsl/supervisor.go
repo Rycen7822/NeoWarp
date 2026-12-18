@@ -281,13 +281,17 @@ func (s *Supervisor) Acquire(ctx context.Context, distro string) (*Lease, error)
 	return &Lease{entry: entry}, nil
 }
 
+func (s *Supervisor) lookupEntry(distro string) *distroEntry {
+	key := strings.ToLower(distro)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entries[key]
+}
+
 // Reconnect explicitly attempts to reconnect a distro whose transport is stopped
 // (for example after LossVMStopped / vmIdleTimeout) or failed.
 func (s *Supervisor) Reconnect(ctx context.Context, distro string) (*mux.Mux, error) {
-	key := strings.ToLower(distro)
-	s.mu.Lock()
-	entry := s.entries[key]
-	s.mu.Unlock()
+	entry := s.lookupEntry(distro)
 	if entry == nil {
 		return nil, ErrNotConnected
 	}
@@ -296,10 +300,7 @@ func (s *Supervisor) Reconnect(ctx context.Context, distro string) (*mux.Mux, er
 
 // State reports the current transport state and last classified loss cause for distro.
 func (s *Supervisor) State(distro string) (TransportState, runner.LossCause) {
-	key := strings.ToLower(distro)
-	s.mu.Lock()
-	entry := s.entries[key]
-	s.mu.Unlock()
+	entry := s.lookupEntry(distro)
 	if entry == nil {
 		return StateDisconnected, runner.LossUnknown
 	}
@@ -310,10 +311,7 @@ func (s *Supervisor) State(distro string) (TransportState, runner.LossCause) {
 
 // RefCount returns the active reference count for distro.
 func (s *Supervisor) RefCount(distro string) int {
-	key := strings.ToLower(distro)
-	s.mu.Lock()
-	entry := s.entries[key]
-	s.mu.Unlock()
+	entry := s.lookupEntry(distro)
 	if entry == nil {
 		return 0
 	}
@@ -561,10 +559,7 @@ func (e *distroEntry) monitorLoop(ctx context.Context, done chan struct{}, m *mu
 		}
 		e.mu.Unlock()
 
-		probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
-		distroState, probeErr := e.sup.opts.Probe.DistroState(probeCtx, e.distro)
-		cancelProbe()
-		cause := runner.ClassifyLoss(distroState)
+		cause, probeErr := e.probeLoss(ctx)
 
 		e.mu.Lock()
 		e.lastLoss = cause
@@ -620,10 +615,7 @@ func (e *distroEntry) retryLoop(
 		e.mu.Unlock()
 
 		if attempt > 1 {
-			probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
-			ds, probeErr := e.sup.opts.Probe.DistroState(probeCtx, e.distro)
-			cancelProbe()
-			if runner.ClassifyLoss(ds) == runner.LossVMStopped {
+			if cause, probeErr := e.probeLoss(ctx); cause == runner.LossVMStopped {
 				e.mu.Lock()
 				e.lastLoss = runner.LossVMStopped
 				e.state = StateVMStopped
@@ -671,6 +663,13 @@ func (e *distroEntry) retryLoop(
 	e.mu.Unlock()
 	e.emitState(StateFailed, initialCause, err)
 	return nil, nil, false
+}
+
+func (e *distroEntry) probeLoss(ctx context.Context) (runner.LossCause, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ds, err := e.sup.opts.Probe.DistroState(probeCtx, e.distro)
+	return runner.ClassifyLoss(ds), err
 }
 
 func (e *distroEntry) shutdown() {

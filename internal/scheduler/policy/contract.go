@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -429,12 +430,9 @@ type Evaluator interface {
 func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (bool, []InvalidationReason) {
 	var reasons []InvalidationReason
 	addReason := func(r InvalidationReason) {
-		for _, existing := range reasons {
-			if existing == r {
-				return
-			}
+		if !slices.Contains(reasons, r) {
+			reasons = append(reasons, r)
 		}
-		reasons = append(reasons, r)
 	}
 
 	if grant.Revoked {
@@ -443,11 +441,7 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 	if !now.Before(grant.ExpiresAt) || now.Before(grant.IssuedAt) {
 		addReason(InvalidateGrantExpired)
 	}
-	if grant.Scope == ApprovalScopeAllowBot && grant.BotID != "" {
-		if grant.BotID != req.BotID {
-			addReason(InvalidateGrantRunMismatch)
-		}
-	} else if grant.RunID != req.RunID {
+	if !grantMatchesScope(grant, req.RunID, req.BotID) {
 		addReason(InvalidateGrantRunMismatch)
 	}
 	if grant.SingleUse && grant.UsedCount > 0 {
@@ -475,7 +469,7 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 		addReason(InvalidatePlanEscalation)
 	}
 
-	if len(grant.AllowedActions) > 0 && !containsAction(grant.AllowedActions, req.Action) {
+	if len(grant.AllowedActions) > 0 && !slices.Contains(grant.AllowedActions, req.Action) {
 		addReason(InvalidateGrantActionNotAllowed)
 	}
 
@@ -507,54 +501,43 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		now = req.RequestedAt
 	}
 
+	decide := func(
+		outcome DecisionOutcome, lvl Level, code, reason string, inv []InvalidationReason,
+	) (PolicyDecision, error) {
+		return PolicyDecision{
+			Outcome:             outcome,
+			RequiredLevel:       lvl,
+			ReasonCode:          code,
+			Reason:              reason,
+			InvalidationReasons: inv,
+			DecidedAt:           now,
+		}, nil
+	}
+
 	initiator := req.Initiator.Effective()
 	if !initiator.Valid() {
-		return PolicyDecision{
-			Outcome:       DecisionDeny,
-			RequiredLevel: LevelL3,
-			ReasonCode:    "unknown_initiator",
-			Reason:        "unknown policy action initiator",
-			DecidedAt:     now,
-		}, nil
+		return decide(DecisionDeny, LevelL3, "unknown_initiator", "unknown policy action initiator", nil)
 	}
 
 	reqLevel, err := RequiredLevel(req.Action)
 	if err != nil {
-		return PolicyDecision{
-			Outcome:       DecisionDeny,
-			RequiredLevel: LevelL3,
-			ReasonCode:    "unknown_action",
-			Reason:        err.Error(),
-			DecidedAt:     now,
-		}, nil
+		return decide(DecisionDeny, LevelL3, "unknown_action", err.Error(), nil)
 	}
 
 	if initiator == InitiatorMemoryTidy {
-		return PolicyDecision{
-			Outcome:       DecisionDeny,
-			RequiredLevel: reqLevel,
-			ReasonCode:    "memory_tidy_tool_free",
-			Reason:        "memory tidy-up runs are strictly tool-free",
-			DecidedAt:     now,
-		}, nil
+		return decide(DecisionDeny, reqLevel, "memory_tidy_tool_free", "memory tidy-up runs are strictly tool-free", nil)
 	}
 	if initiator == InitiatorLookAround && reqLevel.Exceeds(LevelL0) {
-		return PolicyDecision{
-			Outcome:       DecisionDeny,
-			RequiredLevel: reqLevel,
-			ReasonCode:    "look_around_read_only",
-			Reason:        "look-around runs are restricted to L0 read-only actions",
-			DecidedAt:     now,
-		}, nil
+		return decide(
+			DecisionDeny, reqLevel, "look_around_read_only",
+			"look-around runs are restricted to L0 read-only actions", nil,
+		)
 	}
 	if initiator.IsUnattended() && reqLevel == LevelL3 && cfg.DenyUnattendedL3 {
-		return PolicyDecision{
-			Outcome:       DecisionDeny,
-			RequiredLevel: reqLevel,
-			ReasonCode:    "unattended_l3_blocked",
-			Reason:        "unattended L3 actions are denied by policy",
-			DecidedAt:     now,
-		}, nil
+		return decide(
+			DecisionDeny, reqLevel, "unattended_l3_blocked",
+			"unattended L3 actions are denied by policy", nil,
+		)
 	}
 
 	denyGuard := func(code string, guardErr error) (PolicyDecision, error) {
@@ -562,14 +545,7 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		if errors.Is(guardErr, ErrPathEscapesWorktree) {
 			inv = []InvalidationReason{InvalidatePathEscapesWorktree}
 		}
-		return PolicyDecision{
-			Outcome:             DecisionDeny,
-			RequiredLevel:       reqLevel,
-			ReasonCode:          code,
-			Reason:              guardErr.Error(),
-			InvalidationReasons: inv,
-			DecidedAt:           now,
-		}, nil
+		return decide(DecisionDeny, reqLevel, code, guardErr.Error(), inv)
 	}
 
 	if err := ValidateWorktreePath(req.WorktreeRoot, "."); err != nil {
@@ -587,19 +563,14 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 		}
 	}
 
+	unattendedL3 := initiator.IsUnattended() && reqLevel == LevelL3
 	if grant != nil {
 		if err := grant.Validate(); err != nil {
 			code := "invalid_grant"
-			if initiator.IsUnattended() && reqLevel == LevelL3 {
+			if unattendedL3 {
 				code = "unattended_l3_blocked"
 			}
-			return PolicyDecision{
-				Outcome:       DecisionRequireApproval,
-				RequiredLevel: reqLevel,
-				ReasonCode:    code,
-				Reason:        err.Error(),
-				DecidedAt:     now,
-			}, nil
+			return decide(DecisionRequireApproval, reqLevel, code, err.Error(), nil)
 		}
 		if valid, reasons := CheckGrantReuse(*grant, req, now); valid {
 			return PolicyDecision{
@@ -611,61 +582,34 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 				DecidedAt:      now,
 			}, nil
 		} else {
-			code := "grant_invalidated"
-			reason := "approval grant invalidated; re-approval required"
-			if initiator.IsUnattended() && reqLevel == LevelL3 {
-				code = "unattended_l3_blocked"
-				reason = "unattended L3 action requires explicit single-use human approval for this request"
+			code, reason := "grant_invalidated", "approval grant invalidated; re-approval required"
+			if unattendedL3 {
+				code, reason = "unattended_l3_blocked", unattendedL3ApprovalReason
 			}
-			return PolicyDecision{
-				Outcome:             DecisionRequireApproval,
-				RequiredLevel:       reqLevel,
-				ReasonCode:          code,
-				Reason:              reason,
-				InvalidationReasons: reasons,
-				DecidedAt:           now,
-			}, nil
+			return decide(DecisionRequireApproval, reqLevel, code, reason, reasons)
 		}
 	}
 
 	if req.CurrentBudgetExceeded || isInvalidCost(req.CumulativeCostUSD) || isInvalidCost(req.EstimatedCostUSD) {
-		return PolicyDecision{
-			Outcome:             DecisionRequireApproval,
-			RequiredLevel:       reqLevel,
-			ReasonCode:          "budget_exceeded",
-			Reason:              "budget threshold exceeded or non-finite cost; human approval required",
-			InvalidationReasons: []InvalidationReason{InvalidateBudgetExceeded},
-			DecidedAt:           now,
-		}, nil
+		return decide(
+			DecisionRequireApproval, reqLevel, "budget_exceeded",
+			"budget threshold exceeded or non-finite cost; human approval required",
+			[]InvalidationReason{InvalidateBudgetExceeded},
+		)
 	}
 
 	if !reqLevel.Exceeds(cfg.AutoAllowCeiling) {
-		return PolicyDecision{
-			Outcome:       DecisionAllow,
-			RequiredLevel: reqLevel,
-			ReasonCode:    "auto_allow_within_ceiling",
-			Reason:        "action within auto-allow permission ceiling",
-			DecidedAt:     now,
-		}, nil
+		return decide(
+			DecisionAllow, reqLevel, "auto_allow_within_ceiling",
+			"action within auto-allow permission ceiling", nil,
+		)
 	}
 
-	if initiator.IsUnattended() && reqLevel == LevelL3 {
-		return PolicyDecision{
-			Outcome:       DecisionRequireApproval,
-			RequiredLevel: reqLevel,
-			ReasonCode:    "unattended_l3_blocked",
-			Reason:        "unattended L3 action requires explicit single-use human approval for this request",
-			DecidedAt:     now,
-		}, nil
+	if unattendedL3 {
+		return decide(DecisionRequireApproval, reqLevel, "unattended_l3_blocked", unattendedL3ApprovalReason, nil)
 	}
 
-	return PolicyDecision{
-		Outcome:       DecisionRequireApproval,
-		RequiredLevel: reqLevel,
-		ReasonCode:    "approval_required",
-		Reason:        "action requires explicit approval grant",
-		DecidedAt:     now,
-	}, nil
+	return decide(DecisionRequireApproval, reqLevel, "approval_required", "action requires explicit approval grant", nil)
 }
 
 // ValidateWorktreePath ensures targetPath stays strictly inside worktreeRoot
@@ -725,11 +669,8 @@ func ValidateGitOp(cfg GitWorktreeGuardConfig, op GitOpSpec) error {
 			return ErrInvalidBranchName
 		}
 		for _, br := range branches {
-			if isProtectedBranch(cfg, br) {
-				return ErrProtectedBranchPushBlocked
-			}
-			if !hasAutomationPrefix(cfg, br) {
-				return ErrBranchPrefixRequired
+			if err := validateAutomationBranch(cfg, br); err != nil {
+				return err
 			}
 		}
 	case GitOpCreateBranch:
@@ -737,11 +678,8 @@ func ValidateGitOp(cfg GitWorktreeGuardConfig, op GitOpSpec) error {
 		if err != nil {
 			return err
 		}
-		if isProtectedBranch(cfg, br) {
-			return ErrProtectedBranchPushBlocked
-		}
-		if !hasAutomationPrefix(cfg, br) {
-			return ErrBranchPrefixRequired
+		if err := validateAutomationBranch(cfg, br); err != nil {
+			return err
 		}
 	case GitOpDeleteBranch, GitOpMerge:
 		br, err := normalizeBranchName(op.TargetBranch)
@@ -756,19 +694,29 @@ func ValidateGitOp(cfg GitWorktreeGuardConfig, op GitOpSpec) error {
 	return nil
 }
 
+const unattendedL3ApprovalReason = "unattended L3 action requires explicit single-use human approval for this request"
+
+func grantMatchesScope(grant ApprovalGrant, runID, botID string) bool {
+	if grant.Scope == ApprovalScopeAllowBot && grant.BotID != "" {
+		return grant.BotID == botID
+	}
+	return grant.RunID == runID
+}
+
+func validateAutomationBranch(cfg GitWorktreeGuardConfig, branch string) error {
+	if isProtectedBranch(cfg, branch) {
+		return ErrProtectedBranchPushBlocked
+	}
+	if !hasAutomationPrefix(cfg, branch) {
+		return ErrBranchPrefixRequired
+	}
+	return nil
+}
+
 func anyPathEscapesWorktree(root string, req ActionRequest) bool {
-	if ValidateWorktreePath(root, req.WorktreeRoot) != nil {
+	if ValidateWorktreePath(root, req.WorktreeRoot) != nil ||
+		validateTargetPaths(root, false, req.TargetPaths, req.RealTargetPaths) != nil {
 		return true
-	}
-	for _, p := range req.TargetPaths {
-		if ValidateWorktreePath(root, p) != nil {
-			return true
-		}
-	}
-	for _, p := range req.RealTargetPaths {
-		if ValidateWorktreePath(root, p) != nil {
-			return true
-		}
 	}
 	if req.GitOp == nil {
 		return false
@@ -776,17 +724,7 @@ func anyPathEscapesWorktree(root string, req ActionRequest) bool {
 	if req.GitOp.WorktreeRoot != "" && ValidateWorktreePath(root, req.GitOp.WorktreeRoot) != nil {
 		return true
 	}
-	for _, p := range req.GitOp.TargetPaths {
-		if ValidateWorktreePath(root, p) != nil {
-			return true
-		}
-	}
-	for _, p := range req.GitOp.RealTargetPaths {
-		if ValidateWorktreePath(root, p) != nil {
-			return true
-		}
-	}
-	return false
+	return validateTargetPaths(root, false, req.GitOp.TargetPaths, req.GitOp.RealTargetPaths) != nil
 }
 
 func validateTargetPaths(root string, isWrite bool, targetPaths, realTargetPaths []string) error {
@@ -802,15 +740,6 @@ func validateTargetPaths(root string, isWrite bool, targetPaths, realTargetPaths
 		}
 	}
 	return nil
-}
-
-func containsAction(list []ActionKind, target ActionKind) bool {
-	for _, a := range list {
-		if a == target {
-			return true
-		}
-	}
-	return false
 }
 
 func resolveRelativeWithinWorktree(worktreeRoot, targetPath string) ([]string, error) {

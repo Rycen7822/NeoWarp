@@ -183,6 +183,75 @@ func checkTransition(prev runner.JournalRecord, next runner.JournalRecord) error
 	return nil
 }
 
+type recordIndex struct {
+	latest map[string]runner.JournalRecord
+	byOp   map[string]string
+}
+
+func newRecordIndex() recordIndex {
+	return recordIndex{
+		latest: make(map[string]runner.JournalRecord),
+		byOp:   make(map[string]string),
+	}
+}
+
+func (idx *recordIndex) prepareAppend(rec runner.JournalRecord) (runner.JournalRecord, error) {
+	if prev, ok := idx.latest[rec.JobID]; ok {
+		if err := checkTransition(prev, rec); err != nil {
+			return runner.JournalRecord{}, err
+		}
+		if rec.OperationID == "" {
+			rec.OperationID = prev.OperationID
+		}
+	}
+	return rec, nil
+}
+
+func (idx *recordIndex) apply(rec runner.JournalRecord) {
+	stored := cloneRecord(rec)
+	idx.latest[stored.JobID] = stored
+	if stored.OperationID != "" {
+		idx.byOp[stored.OperationID] = stored.JobID
+	}
+}
+
+func (idx *recordIndex) get(jobID string) (runner.JournalRecord, error) {
+	rec, ok := idx.latest[jobID]
+	if !ok {
+		return runner.JournalRecord{}, runner.ErrJobNotFound
+	}
+	return cloneRecord(rec), nil
+}
+
+func (idx *recordIndex) getByOp(opID string) (runner.JournalRecord, error) {
+	jobID, ok := idx.byOp[opID]
+	if !ok {
+		return runner.JournalRecord{}, runner.ErrJobNotFound
+	}
+	return cloneRecord(idx.latest[jobID]), nil
+}
+
+func (idx *recordIndex) listUnfinished() []runner.JournalRecord {
+	out := make([]runner.JournalRecord, 0)
+	for _, rec := range idx.latest {
+		if !rec.State.Terminal() {
+			out = append(out, cloneRecord(rec))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].JobID < out[j].JobID })
+	return out
+}
+
+func (idx *recordIndex) unfinishedCount() int {
+	n := 0
+	for _, rec := range idx.latest {
+		if !rec.State.Terminal() {
+			n++
+		}
+	}
+	return n
+}
+
 // FileJournal is an fsynced append-only JSONL implementation of runner.Journal.
 type FileJournal struct {
 	mu             sync.Mutex
@@ -193,8 +262,7 @@ type FileJournal struct {
 	linesReplayed  int
 	truncatedBytes int64
 	syncCount      uint64
-	latest         map[string]runner.JournalRecord
-	byOp           map[string]string
+	index          recordIndex
 }
 
 var _ runner.Journal = (*FileJournal)(nil)
@@ -216,10 +284,9 @@ func Open(path string) (*FileJournal, error) {
 	}
 
 	j := &FileJournal{
-		path:   path,
-		file:   f,
-		latest: make(map[string]runner.JournalRecord),
-		byOp:   make(map[string]string),
+		path:  path,
+		file:  f,
+		index: newRecordIndex(),
 	}
 	if err := j.replayAndRecover(); err != nil {
 		_ = f.Close()
@@ -239,58 +306,13 @@ func (j *FileJournal) replayAndRecover() error {
 	}
 
 	reader := bufio.NewReaderSize(j.file, 64<<10)
-	var validOffset int64
-	var lineNum int
-	truncated := false
-
-	for {
-		raw, readErr := reader.ReadBytes('\n')
-		if len(raw) == 0 && errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return fmt.Errorf("journal: read line %d: %w", lineNum+1, readErr)
-		}
-		lineNum++
-
-		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
-			truncated = true
-			break
-		}
-
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 {
-			validOffset += int64(len(raw))
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			continue
-		}
-
-		var dr diskRecord
-		if err := json.Unmarshal(trimmed, &dr); err != nil {
-			if isAtEOF(reader) {
-				truncated = true
-				break
-			}
-			return fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, err)
-		}
-		rec := dr.toJournalRecord()
-		if err := validateRecord(rec); err != nil {
-			if isAtEOF(reader) {
-				truncated = true
-				break
-			}
-			return fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, err)
-		}
-
-		j.applyLocked(rec)
-		j.linesReplayed++
-		validOffset += int64(len(raw))
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
+	validOffset, lines, truncated, err := scanJSONL(reader, "journal: read line", func(rec runner.JournalRecord) {
+		j.index.apply(rec)
+	})
+	if err != nil {
+		return err
 	}
+	j.linesReplayed = lines
 
 	if truncated || validOffset < fileSize {
 		if err := j.file.Truncate(validOffset); err != nil {
@@ -309,6 +331,63 @@ func (j *FileJournal) replayAndRecover() error {
 	return nil
 }
 
+func scanJSONL(
+	reader *bufio.Reader,
+	readPrefix string,
+	onRecord func(runner.JournalRecord),
+) (validOffset int64, lines int, truncated bool, err error) {
+	lineNum := 0
+	for {
+		raw, readErr := reader.ReadBytes('\n')
+		if len(raw) == 0 && errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return validOffset, lines, truncated, fmt.Errorf("%s %d: %w", readPrefix, lineNum+1, readErr)
+		}
+		lineNum++
+
+		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+			truncated = true
+			break
+		}
+
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			validOffset += int64(len(raw))
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			continue
+		}
+
+		var dr diskRecord
+		if uErr := json.Unmarshal(trimmed, &dr); uErr != nil {
+			if isAtEOF(reader) {
+				truncated = true
+				break
+			}
+			return validOffset, lines, truncated, fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, uErr)
+		}
+		rec := dr.toJournalRecord()
+		if vErr := validateRecord(rec); vErr != nil {
+			if isAtEOF(reader) {
+				truncated = true
+				break
+			}
+			return validOffset, lines, truncated, fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, vErr)
+		}
+
+		onRecord(rec)
+		lines++
+		validOffset += int64(len(raw))
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+	}
+	return validOffset, lines, truncated, nil
+}
+
 func isAtEOF(r *bufio.Reader) bool {
 	_, err := r.Peek(1)
 	return errors.Is(err, io.EOF)
@@ -319,44 +398,10 @@ func isAtEOF(r *bufio.Reader) bool {
 func ParseJSONL(data []byte) ([]runner.JournalRecord, error) {
 	latest := make(map[string]runner.JournalRecord)
 	reader := bufio.NewReader(bytes.NewReader(data))
-	lineNum := 0
-	for {
-		raw, err := reader.ReadBytes('\n')
-		if len(raw) == 0 && errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("read journal line %d: %w", lineNum+1, err)
-		}
-		lineNum++
-		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
-			break
-		}
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			continue
-		}
-		var dr diskRecord
-		if unmarshalErr := json.Unmarshal(trimmed, &dr); unmarshalErr != nil {
-			if isAtEOF(reader) {
-				break
-			}
-			return nil, fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, unmarshalErr)
-		}
-		rec := dr.toJournalRecord()
-		if valErr := validateRecord(rec); valErr != nil {
-			if isAtEOF(reader) {
-				break
-			}
-			return nil, fmt.Errorf("%w: line %d: %v", ErrCorruptJournal, lineNum, valErr)
-		}
+	if _, _, _, err := scanJSONL(reader, "read journal line", func(rec runner.JournalRecord) {
 		latest[rec.JobID] = rec
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	}); err != nil {
+		return nil, err
 	}
 
 	out := make([]runner.JournalRecord, 0, len(latest))
@@ -365,14 +410,6 @@ func ParseJSONL(data []byte) ([]runner.JournalRecord, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].JobID < out[j].JobID })
 	return out, nil
-}
-
-func (j *FileJournal) applyLocked(rec runner.JournalRecord) {
-	stored := cloneRecord(rec)
-	j.latest[stored.JobID] = stored
-	if stored.OperationID != "" {
-		j.byOp[stored.OperationID] = stored.JobID
-	}
 }
 
 // Append durably appends rec to the JSONL journal and fsyncs before returning.
@@ -392,13 +429,9 @@ func (j *FileJournal) Append(ctx context.Context, rec runner.JournalRecord) erro
 	if j.closed {
 		return ErrJournalClosed
 	}
-	if prev, ok := j.latest[rec.JobID]; ok {
-		if err := checkTransition(prev, rec); err != nil {
-			return err
-		}
-		if rec.OperationID == "" {
-			rec.OperationID = prev.OperationID
-		}
+	rec, err := j.index.prepareAppend(rec)
+	if err != nil {
+		return err
 	}
 
 	payload, err := json.Marshal(toDiskRecord(rec))
@@ -423,7 +456,7 @@ func (j *FileJournal) Append(ctx context.Context, rec runner.JournalRecord) erro
 
 	j.validOffset += int64(len(line))
 	j.syncCount++
-	j.applyLocked(rec)
+	j.index.apply(rec)
 	return nil
 }
 
@@ -437,11 +470,7 @@ func (j *FileJournal) Get(ctx context.Context, jobID string) (runner.JournalReco
 	if j.closed {
 		return runner.JournalRecord{}, ErrJournalClosed
 	}
-	rec, ok := j.latest[jobID]
-	if !ok {
-		return runner.JournalRecord{}, runner.ErrJobNotFound
-	}
-	return cloneRecord(rec), nil
+	return j.index.get(jobID)
 }
 
 // GetByOperationID returns the latest committed record associated with opID or
@@ -455,11 +484,7 @@ func (j *FileJournal) GetByOperationID(ctx context.Context, opID string) (runner
 	if j.closed {
 		return runner.JournalRecord{}, ErrJournalClosed
 	}
-	jobID, ok := j.byOp[opID]
-	if !ok {
-		return runner.JournalRecord{}, runner.ErrJobNotFound
-	}
-	return cloneRecord(j.latest[jobID]), nil
+	return j.index.getByOp(opID)
 }
 
 // ListUnfinished returns the latest record of every non-terminal job, sorted by
@@ -473,14 +498,7 @@ func (j *FileJournal) ListUnfinished(ctx context.Context) ([]runner.JournalRecor
 	if j.closed {
 		return nil, ErrJournalClosed
 	}
-	out := make([]runner.JournalRecord, 0)
-	for _, rec := range j.latest {
-		if !rec.State.Terminal() {
-			out = append(out, cloneRecord(rec))
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].JobID < out[j].JobID })
-	return out, nil
+	return j.index.listUnfinished(), nil
 }
 
 // Reconcile inspects every unfinished job against live OS process identities
@@ -496,16 +514,10 @@ func (j *FileJournal) Reconcile(ctx context.Context, inspector ProcessInspector)
 func (j *FileJournal) Stats() Stats {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	unfinished := 0
-	for _, rec := range j.latest {
-		if !rec.State.Terminal() {
-			unfinished++
-		}
-	}
 	return Stats{
 		Path:           j.path,
-		Jobs:           len(j.latest),
-		Unfinished:     unfinished,
+		Jobs:           len(j.index.latest),
+		Unfinished:     j.index.unfinishedCount(),
 		LinesReplayed:  j.linesReplayed,
 		TruncatedBytes: j.truncatedBytes,
 		SyncCount:      j.syncCount,
@@ -605,19 +617,15 @@ func markLost(ctx context.Context, j runner.Journal, prev runner.JournalRecord) 
 // same fencing and terminal-state invariants as FileJournal. It is used when
 // neowarp-pty-runner runs in ephemeral mode without a configured journal file.
 type MemoryJournal struct {
-	mu     sync.Mutex
-	latest map[string]runner.JournalRecord
-	byOp   map[string]string
+	mu    sync.Mutex
+	index recordIndex
 }
 
 var _ runner.Journal = (*MemoryJournal)(nil)
 
 // NewMemoryJournal returns an empty MemoryJournal.
 func NewMemoryJournal() *MemoryJournal {
-	return &MemoryJournal{
-		latest: make(map[string]runner.JournalRecord),
-		byOp:   make(map[string]string),
-	}
+	return &MemoryJournal{index: newRecordIndex()}
 }
 
 // Append validates and records rec in memory with monotonic fencing and
@@ -631,19 +639,11 @@ func (m *MemoryJournal) Append(ctx context.Context, rec runner.JournalRecord) er
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if prev, ok := m.latest[rec.JobID]; ok {
-		if err := checkTransition(prev, rec); err != nil {
-			return err
-		}
-		if rec.OperationID == "" {
-			rec.OperationID = prev.OperationID
-		}
+	rec, err := m.index.prepareAppend(rec)
+	if err != nil {
+		return err
 	}
-	stored := cloneRecord(rec)
-	m.latest[stored.JobID] = stored
-	if stored.OperationID != "" {
-		m.byOp[stored.OperationID] = stored.JobID
-	}
+	m.index.apply(rec)
 	return nil
 }
 
@@ -654,11 +654,7 @@ func (m *MemoryJournal) Get(ctx context.Context, jobID string) (runner.JournalRe
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rec, ok := m.latest[jobID]
-	if !ok {
-		return runner.JournalRecord{}, runner.ErrJobNotFound
-	}
-	return cloneRecord(rec), nil
+	return m.index.get(jobID)
 }
 
 // ListUnfinished returns all non-terminal records sorted by JobID.
@@ -668,14 +664,7 @@ func (m *MemoryJournal) ListUnfinished(ctx context.Context) ([]runner.JournalRec
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]runner.JournalRecord, 0)
-	for _, rec := range m.latest {
-		if !rec.State.Terminal() {
-			out = append(out, cloneRecord(rec))
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].JobID < out[j].JobID })
-	return out, nil
+	return m.index.listUnfinished(), nil
 }
 
 // Reconcile reconciles unfinished records in m using inspector.

@@ -524,30 +524,18 @@ func computeBoundedPlan(
 	trimmedByBudget := make(map[string]bool)
 	if exceedsBounds(policy, keepSet, byID) {
 		var trimOrder []string
-		for i := len(byRecency) - 1; i >= 1; i-- {
-			if i >= policy.KeepLast {
-				continue
-			}
-			id := byRecency[i].record.CheckpointID
-			if isAnchor(id, pinnedSet, bestRank, lastRank) {
-				continue
-			}
-			if _, ok := keepSet[id]; ok {
-				trimOrder = append(trimOrder, id)
+		collectTrim := func(list []evaluatedCheckpoint, keepLimit int) {
+			for i := min(len(list), keepLimit) - 1; i >= 1; i-- {
+				id := list[i].record.CheckpointID
+				if !isAnchor(id, pinnedSet, bestRank, lastRank) {
+					if _, ok := keepSet[id]; ok {
+						trimOrder = append(trimOrder, id)
+					}
+				}
 			}
 		}
-		for i := len(scored) - 1; i >= 1; i-- {
-			if i >= policy.KeepBest {
-				continue
-			}
-			id := scored[i].record.CheckpointID
-			if isAnchor(id, pinnedSet, bestRank, lastRank) {
-				continue
-			}
-			if _, ok := keepSet[id]; ok {
-				trimOrder = append(trimOrder, id)
-			}
-		}
+		collectTrim(byRecency, policy.KeepLast)
+		collectTrim(scored, policy.KeepBest)
 		for _, id := range trimOrder {
 			if !exceedsBounds(policy, keepSet, byID) {
 				break
