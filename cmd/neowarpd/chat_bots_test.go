@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,10 +21,12 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots"
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	"github.com/Rycen7822/NeoWarp/internal/bots/groups"
+	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/bots/items"
 	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
@@ -941,6 +945,7 @@ func TestBotsRPCGuardsKeepaliveRewindAndCLISpoofing(t *testing.T) {
 		{rpcv1.MethodBotDelete, map[string]any{"bot_id": "b1"}},
 		{rpcv1.MethodBotItemAdd, map[string]any{"bot_id": "b1", "title": "x"}},
 		{rpcv1.MethodBotItemSet, map[string]any{"item_uid": "i1", "note": "x"}},
+		{rpcv1.MethodBotItemSnooze, map[string]any{"item_uid": "i1", "snoozed_until": "2030-01-01T00:00:00Z"}},
 		{rpcv1.MethodBotItemComment, map[string]any{"item_uid": "i1", "text": "x"}},
 		{rpcv1.MethodBotItemDone, map[string]any{"item_uid": "i1"}},
 		{rpcv1.MethodBotItemCancel, map[string]any{"item_uid": "i1", "reason": "x"}},
@@ -1252,5 +1257,645 @@ func TestChatLiveAdapterDispatchStreamAndLifecycle(t *testing.T) {
 	adp.mu.Unlock()
 	if ls == nil || ls.interrupted != 1 || ls.closed != 1 {
 		t.Fatalf("expected live session interrupted=1 closed=1, got %+v", ls)
+	}
+}
+
+type scriptedLiveAdapter struct {
+	provider string
+	openFn   func(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error)
+}
+
+func (a *scriptedLiveAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: a.provider, Provider: a.provider}
+}
+
+func (a *scriptedLiveAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *scriptedLiveAdapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return a.openFn(ctx, cfg)
+}
+
+type scriptedLiveSession struct {
+	sid       string
+	onEvent   func(adapters.SessionEvent)
+	onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+	sendFn    func(ctx context.Context, req adapters.PromptRequest, s *scriptedLiveSession) error
+	mu        sync.Mutex
+	permModes []adapters.PermissionMode
+	closed    atomic.Int32
+}
+
+func (s *scriptedLiveSession) SessionID() string { return s.sid }
+
+func (s *scriptedLiveSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if s.sendFn != nil {
+		return s.sendFn(ctx, req, s)
+	}
+	return nil
+}
+
+func (s *scriptedLiveSession) Interrupt(_ context.Context) error             { return nil }
+func (s *scriptedLiveSession) SetModel(_ context.Context, _, _ string) error { return nil }
+
+func (s *scriptedLiveSession) SetPermissionMode(_ context.Context, mode adapters.PermissionMode) error {
+	s.mu.Lock()
+	s.permModes = append(s.permModes, mode)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *scriptedLiveSession) Close(_ context.Context) error {
+	s.closed.Add(1)
+	return nil
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestChatLiveSessionRecoverySteerCloseHandoffAndPerms(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var openedByProvider = map[string][]*scriptedLiveSession{}
+	var slowOpenStarted = make(chan struct{}, 1)
+	var slowOpenCanceled = make(chan struct{}, 1)
+	var steerPart1Done = make(chan struct{}, 1)
+	var steerReceived = make(chan string, 1)
+	var steerAllowFinish = make(chan struct{})
+
+	factory := func(providerKind string) (adapters.Adapter, error) {
+		return &scriptedLiveAdapter{
+			provider: providerKind,
+			openFn: func(octx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				if strings.HasSuffix(cfg.CWD, "slow-open") {
+					select {
+					case slowOpenStarted <- struct{}{}:
+					default:
+					}
+					<-octx.Done()
+					select {
+					case slowOpenCanceled <- struct{}{}:
+					default:
+					}
+					return nil, octx.Err()
+				}
+				mu.Lock()
+				idx := len(openedByProvider[providerKind]) + 1
+				ls := &scriptedLiveSession{
+					sid:       fmt.Sprintf("%s-sess-%d", providerKind, idx),
+					onEvent:   cfg.OnEvent,
+					onInbound: cfg.OnInboundRequest,
+				}
+				ls.sendFn = func(sctx context.Context, req adapters.PromptRequest, self *scriptedLiveSession) error {
+					switch {
+					case req.Steer:
+						if req.Text == "fail-steer" {
+							return errors.New("steer rejected by backend")
+						}
+						steerReceived <- req.Text
+						return nil
+					case req.Text == "rich-turn":
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-rich"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventThinkingDelta, TurnID: "t-rich", Delta: "pondering"})
+						self.onEvent(adapters.SessionEvent{
+							Kind: adapters.EventToolStart, TurnID: "t-rich", ItemID: "tool-1", ToolName: "shell",
+						})
+						self.onEvent(adapters.SessionEvent{
+							Kind: adapters.EventToolUpdate, TurnID: "t-rich", ItemID: "tool-1", Delta: "ok-out",
+						})
+						self.onEvent(adapters.SessionEvent{
+							Kind: adapters.EventToolEnd, TurnID: "t-rich", ItemID: "tool-1", ToolName: "shell",
+						})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-rich", Delta: "final answer"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-rich"})
+						return nil
+					case req.Text == "crash-mid-turn":
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-crash"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-crash", Delta: "partial"})
+						go func() {
+							time.Sleep(15 * time.Millisecond)
+							self.onEvent(adapters.SessionEvent{Kind: adapters.EventSessionLost, Detail: "process crashed"})
+						}()
+						return nil
+					case req.Text == "peer-closed-once":
+						if idx == 1 {
+							return jsonlrpc.ErrPeerClosed
+						}
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-reopen"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-reopen", Delta: "reopened-ok"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-reopen"})
+						return nil
+					case req.Text == "slow-steer":
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-steer"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-steer", Delta: "part1"})
+						steerPart1Done <- struct{}{}
+						go func() {
+							s := <-steerReceived
+							self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-steer", Delta: "+steered:" + s})
+							<-steerAllowFinish
+							self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-steer"})
+						}()
+						return nil
+					default:
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-echo"})
+						self.onEvent(adapters.SessionEvent{
+							Kind: adapters.EventTextDelta, TurnID: "t-echo", Delta: providerKind + ":" + req.Text,
+						})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-echo"})
+						return nil
+					}
+				}
+				openedByProvider[providerKind] = append(openedByProvider[providerKind], ls)
+				mu.Unlock()
+				return ls, nil
+			},
+		}, nil
+	}
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: true, AdapterFactory: factory},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	if !agentSupportsApproval("antigravity") || !agentSupportsApproval("agy") ||
+		!agentSupportsApproval("gemini") || !agentSupportsApproval("opencode") ||
+		agentSupportsApproval("pi") || agentSupportsApproval("unknown-agent") {
+		t.Fatal("agentSupportsApproval mismatch for ACP/non-ACP agents")
+	}
+
+	ws := t.TempDir()
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-life", "workspace_dir": ws, "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create s-life: %v", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-life", "message_id": "m-rich", "text": "rich-turn",
+	}, nil); err != nil {
+		t.Fatalf("send rich-turn: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "rich-turn persistence", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-life"}, &p) != nil {
+			return false
+		}
+		var hasReas, hasTool, hasAsst bool
+		for _, it := range p.Items {
+			if it.Role == "reasoning" && strings.Contains(it.PayloadJSON, "pondering") {
+				hasReas = true
+			}
+			if it.Kind == chatjournal.ItemKindToolCall && it.Role == "tool" && strings.Contains(it.PayloadJSON, "ok-out") {
+				hasTool = true
+			}
+			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "final answer") {
+				hasAsst = true
+			}
+		}
+		return hasReas && hasTool && hasAsst
+	})
+
+	mu.Lock()
+	sess1 := openedByProvider["codex"][0]
+	mu.Unlock()
+	sess1.onEvent(adapters.SessionEvent{Kind: adapters.EventSessionLost, Detail: "clean exit after turn"})
+	waitUntil(t, 2*time.Second, "sess1 evicted on post-turn exit", func() bool {
+		return sess1.closed.Load() >= 1
+	})
+	var afterExitPage chatjournal.HistoryPage
+	if err := cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-life"}, &afterExitPage); err != nil {
+		t.Fatalf("history after post-turn exit: %v", err)
+	}
+	for _, it := range afterExitPage.Items {
+		if it.Kind == chatjournal.ItemKindStatus && it.LifecycleState == "failed" {
+			t.Fatalf("post-completion EventSessionLost must not persist failed status item: %+v", it)
+		}
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-life", "message_id": "m-crash", "text": "crash-mid-turn",
+	}, nil); err != nil {
+		t.Fatalf("send crash-mid-turn: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "crash clears active turn and records failure", func() bool {
+		var got struct {
+			State chatjournal.State `json:"state"`
+		}
+		if cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-life"}, &got) != nil {
+			return false
+		}
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-life"}, &p) != nil {
+			return false
+		}
+		hasFail := false
+		for _, it := range p.Items {
+			if it.Kind == chatjournal.ItemKindStatus && it.LifecycleState == "failed" {
+				hasFail = true
+			}
+		}
+		return got.State.ActiveTurnItemID == "" && hasFail
+	})
+
+	mu.Lock()
+	crashedSess := openedByProvider["codex"][len(openedByProvider["codex"])-1]
+	mu.Unlock()
+
+	var afterCrashRes struct {
+		Admission delivery.SendAdmissionResult `json:"admission"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-life", "message_id": "m-after-crash", "text": "hello",
+	}, &afterCrashRes); err != nil {
+		t.Fatalf("send after crash: %v", err)
+	}
+	if afterCrashRes.Admission.Outcome != delivery.AdmissionImmediate {
+		t.Fatalf("expected immediate admission after crash recovery, got %+v", afterCrashRes.Admission)
+	}
+	waitUntil(t, 2*time.Second, "recovered codex reply", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-life"}, &p) != nil {
+			return false
+		}
+		for _, it := range p.Items {
+			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "codex:hello") {
+				return true
+			}
+		}
+		return false
+	})
+
+	mu.Lock()
+	liveSess3 := openedByProvider["codex"][len(openedByProvider["codex"])-1]
+	mu.Unlock()
+	crashedSess.onEvent(adapters.SessionEvent{Kind: adapters.EventSessionLost, Detail: "late duplicate EOF"})
+	if liveSess3.closed.Load() != 0 {
+		t.Fatal("stale EventSessionLost must not evict replacement LiveSession")
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id": "s-life", "target_agent": "antigravity", "permission_mode": "ask", "commit": true,
+	}, nil); err != nil {
+		t.Fatalf("handoff codex->antigravity: %v", err)
+	}
+	if liveSess3.closed.Load() != 1 {
+		t.Fatalf("handoff must close old provider LiveSession, closed=%d", liveSess3.closed.Load())
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-life", "message_id": "m-agy", "text": "hi-acp",
+	}, nil); err != nil {
+		t.Fatalf("send after handoff: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "antigravity reply after handoff", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-life"}, &p) != nil {
+			return false
+		}
+		for _, it := range p.Items {
+			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "antigravity:hi-acp") {
+				return true
+			}
+		}
+		return false
+	})
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-reopen", "workspace_dir": ws, "provider_kind": "claude",
+	}, nil); err != nil {
+		t.Fatalf("create s-reopen: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-reopen", "message_id": "m-reopen", "text": "peer-closed-once",
+	}, nil); err != nil {
+		t.Fatalf("send peer-closed-once: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "ErrPeerClosed transparent reopen", func() bool {
+		var ds string
+		_ = d.chatSvc.db.QueryRowContext(
+			ctx, `SELECT dispatch_state FROM chat_submissions WHERE session_id = 's-reopen' AND message_id = 'm-reopen'`,
+		).Scan(&ds)
+		return ds == "accepted"
+	})
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-steer", "workspace_dir": ws, "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create s-steer: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-steer", "message_id": "m-slow", "text": "slow-steer",
+	}, nil); err != nil {
+		t.Fatalf("send slow-steer: %v", err)
+	}
+	<-steerPart1Done
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSteer, map[string]any{
+		"session_id": "s-steer", "message_id": "m-steer-fail", "text": "fail-steer", "child_ready": true,
+	}, nil); err != nil {
+		t.Fatalf("steer fail: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "failed steer rejected", func() bool {
+		var ds string
+		_ = d.chatSvc.db.QueryRowContext(
+			ctx, `SELECT dispatch_state FROM chat_submissions WHERE session_id = 's-steer' AND message_id = 'm-steer-fail'`,
+		).Scan(&ds)
+		return ds == "rejected"
+	})
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSteer, map[string]any{
+		"session_id": "s-steer", "message_id": "m-steer-ok", "text": "redirect", "child_ready": true,
+	}, nil); err != nil {
+		t.Fatalf("steer ok: %v", err)
+	}
+	close(steerAllowFinish)
+	waitUntil(t, 2*time.Second, "steered reply preserves part1", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-steer"}, &p) != nil {
+			return false
+		}
+		for _, it := range p.Items {
+			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "part1+steered:redirect") {
+				return true
+			}
+		}
+		return false
+	})
+
+	slowWS := filepath.Join(ws, "slow-open")
+	if err := os.MkdirAll(slowWS, 0o755); err != nil {
+		t.Fatalf("mkdir slow-open: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-close-race", "workspace_dir": slowWS, "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create s-close-race: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-close-race", "message_id": "m-race", "text": "hello",
+	}, nil); err != nil {
+		t.Fatalf("send s-close-race: %v", err)
+	}
+	<-slowOpenStarted
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionClose, map[string]any{"session_id": "s-close-race"}, nil); err != nil {
+		t.Fatalf("close s-close-race: %v", err)
+	}
+	select {
+	case <-slowOpenCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("chat.session.close did not cancel in-flight adapter Open")
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-perm", "workspace_dir": ws, "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create s-perm: %v", err)
+	}
+	if _, err := d.chatSvc.db.ExecContext(
+		ctx, `UPDATE chat_state SET permission_mode = 'full-access' WHERE session_id = 's-perm'`,
+	); err != nil {
+		t.Fatalf("seed full-access: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-perm", "message_id": "m-perm-1", "text": "one", "permission_mode": "full-access",
+	}, nil); err != nil {
+		t.Fatalf("send perm 1: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "perm turn 1 done", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-perm"}, &p) != nil {
+			return false
+		}
+		return len(p.Items) >= 2
+	})
+	mu.Lock()
+	permSess := openedByProvider["codex"][len(openedByProvider["codex"])-1]
+	mu.Unlock()
+	decBefore, err := permSess.onInbound(ctx, adapters.InboundRequest{Kind: "tool", Method: "exec"})
+	if err != nil || !decBefore.Allow {
+		t.Fatalf("expected Allow=true while full-access, got (%+v, %v)", decBefore, err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-perm", "message_id": "m-perm-2", "text": "two", "permission_mode": "ask",
+	}, nil); err != nil {
+		t.Fatalf("send perm 2 downgrade: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "perm turn 2 done", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-perm"}, &p) != nil {
+			return false
+		}
+		return len(p.Items) >= 4
+	})
+	decAfter, err := permSess.onInbound(ctx, adapters.InboundRequest{Kind: "tool", Method: "exec"})
+	if err != nil || decAfter.Allow {
+		t.Fatalf("expected Allow=false after permission downgrade to ask, got (%+v, %v)", decAfter, err)
+	}
+}
+
+func TestDaemonConcurrencyCLIDoubleDashSnoozeAutonomyAndSelectedSkills(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var created bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug":                   "skilled-bot",
+		"name":                   "Skilled Bot",
+		"agent":                  "codex",
+		"look_around_enabled":    true,
+		"tidy_up_enabled":        false,
+		"skill_learning_enabled": true,
+		"selected_skills":        []string{"pr-review", "test-triage", "pr-review"},
+	}, &created); err != nil {
+		t.Fatalf("bot.create with autonomy & skills: %v", err)
+	}
+	if !created.LookAroundEnabled || created.TidyUpEnabled || !created.SkillLearningEnabled {
+		t.Fatalf("unexpected created autonomy flags: %+v", created)
+	}
+	skillDirs, err := home.BotOwnSkillFolders(created.Folder)
+	if err != nil || len(skillDirs) != 2 {
+		t.Fatalf("expected 2 installed starter skills, got dirs=%v err=%v", skillDirs, err)
+	}
+	var rpcErr *rpcv1.Error
+	err = cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug":            "bad-skill-bot",
+		"agent":           "codex",
+		"selected_skills": []string{"../escape"},
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeInvalidParams {
+		t.Fatalf("invalid selected_skills = %v, want CodeInvalidParams", err)
+	}
+
+	var updated bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, map[string]any{
+		"bot_id":              created.ID,
+		"look_around_enabled": false,
+		"tidy_up_enabled":     true,
+	}, &updated); err != nil {
+		t.Fatalf("bot.update autonomy: %v", err)
+	}
+	if updated.LookAroundEnabled || !updated.TidyUpEnabled || !updated.SkillLearningEnabled {
+		t.Fatalf("unexpected updated autonomy flags: %+v", updated)
+	}
+	var fetched bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotGet, map[string]any{"bot_id": created.ID}, &fetched); err != nil {
+		t.Fatalf("bot.get: %v", err)
+	}
+	if fetched.LookAroundEnabled || !fetched.TidyUpEnabled || !fetched.SkillLearningEnabled {
+		t.Fatalf("bot.get lost autonomy flags: %+v", fetched)
+	}
+	var listed struct {
+		Bots []bots.Bot `json:"bots"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotList, nil, &listed); err != nil || len(listed.Bots) != 1 {
+		t.Fatalf("bot.list = (%+v, %v)", listed, err)
+	}
+	if listed.Bots[0].LookAroundEnabled || !listed.Bots[0].TidyUpEnabled || !listed.Bots[0].SkillLearningEnabled {
+		t.Fatalf("bot.list lost autonomy flags: %+v", listed.Bots[0])
+	}
+
+	var item items.Item
+	if err := cli.Call(ctx, rpcv1.MethodBotItemAdd, map[string]any{
+		"bot_id": created.ID, "title": "Needs owner decision", "status": "needs-you",
+	}, &item); err != nil {
+		t.Fatalf("bot.item.add: %v", err)
+	}
+	snoozeUntil := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	var snoozed items.Item
+	if err := cli.Call(ctx, rpcv1.MethodBotItemSnooze, map[string]any{
+		"item_uid":         item.UID,
+		"snoozed_until":    snoozeUntil.Format(time.RFC3339),
+		"expected_version": item.Version,
+		"actor":            map[string]any{"kind": "owner", "id": "owner"},
+	}, &snoozed); err != nil {
+		t.Fatalf("bot.item.snooze on needs-you: %v", err)
+	}
+	if snoozed.SnoozedUntil == nil || !snoozed.SnoozedUntil.Equal(snoozeUntil) || snoozed.Version != item.Version+1 {
+		t.Fatalf("unexpected snoozed item: %+v", snoozed)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotItemSnooze, map[string]any{
+		"item_uid": item.UID, "snoozed_until": "not-a-time",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeInvalidParams {
+		t.Fatalf("invalid snoozed_until = %v, want CodeInvalidParams", err)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotItemSnooze, map[string]any{
+		"item_uid": item.UID, "snoozed_until": snoozeUntil.Format(time.RFC3339), "expected_version": item.Version,
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeStaleRevision {
+		t.Fatalf("stale expected_version snooze = %v, want CodeStaleRevision", err)
+	}
+
+	var run control.Run
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchRunCreate, map[string]any{
+		"bot_id": created.ID, "objective": "concurrency test",
+	}, &run); err != nil {
+		t.Fatalf("runCreate: %v", err)
+	}
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	var wg sync.WaitGroup
+	waiters := make([]*ipc.Client, 6)
+	for i := range waiters {
+		wc := attachTestIPCClient(t, ctx, d, nil)
+		waiters[i] = wc
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = wc.Call(waitCtx, rpcv1.MethodBotOrchCheck, map[string]any{
+				"run_id":         run.ID,
+				"mailbox_handle": fmt.Sprintf("worker-%d", idx),
+				"wait":           true,
+				"timeout_ms":     2000,
+			}, nil)
+		}()
+	}
+	waitUntil(t, 2*time.Second, "6 waiters active", func() bool {
+		return len(d.botsSvc.orchWaitSem) == 6
+	})
+
+	probe := attachTestIPCClient(t, ctx, d, nil)
+	var st rpcv1.DaemonStatusResult
+	if err := probe.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+		t.Fatalf("daemon.status starved by 6 waiters: %v", err)
+	}
+	if err := probe.Call(ctx, rpcv1.MethodBotOrchSend, map[string]any{
+		"run_id": run.ID, "from_handle": "coordinator", "to_handle": "worker-0", "subject": "wake", "body": "go",
+	}, nil); err != nil {
+		t.Fatalf("bot.orchestration.send starved by 6 waiters: %v", err)
+	}
+	cancelWait()
+	for _, wc := range waiters {
+		_ = wc.Close()
+	}
+	wg.Wait()
+	waitUntil(t, 2*time.Second, "waiter sem drained", func() bool {
+		return len(d.botsSvc.orchWaitSem) == 0
+	})
+
+	for i := 0; i < cap(d.botsSvc.orchWaitSem); i++ {
+		d.botsSvc.orchWaitSem <- struct{}{}
+	}
+	err = probe.Call(ctx, rpcv1.MethodBotOrchCheck, map[string]any{
+		"run_id": run.ID, "mailbox_handle": "overflow", "wait": true, "timeout_ms": 500,
+	}, nil)
+	for i := 0; i < cap(d.botsSvc.orchWaitSem); i++ {
+		<-d.botsSvc.orchWaitSem
+	}
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeResourceExhausted {
+		t.Fatalf("overflow wait check = %v, want CodeResourceExhausted", err)
+	}
+	if err := probe.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+		t.Fatalf("daemon.status must stay available when wait pool is saturated: %v", err)
+	}
+
+	target := cliTargetConfig{JSON: true}
+	var errBuf bytes.Buffer
+	m1, p1, err := buildBotItemCall("show", []string{"--", "-dash-item"}, &target, &errBuf)
+	if err != nil || m1 != rpcv1.MethodBotItemShow {
+		t.Fatalf("bot item show -- -dash-item failed: method=%q err=%v stderr=%s", m1, err, errBuf.String())
+	}
+	if p1.(map[string]any)["item_uid"] != "-dash-item" {
+		t.Fatalf("expected item_uid=-dash-item, got %+v", p1)
+	}
+	m2, p2, err := buildFileCall("open", []string{"--worktree-root", t.TempDir(), "--", "-dash-file.txt"}, &target, &errBuf)
+	if err != nil || m2 != rpcv1.MethodBotUIAction {
+		t.Fatalf("file open -- -dash-file.txt failed: method=%q err=%v stderr=%s", m2, err, errBuf.String())
+	}
+	if p2.(control.UIActionRequest).Path != "-dash-file.txt" {
+		t.Fatalf("expected path=-dash-file.txt, got %+v", p2)
 	}
 }

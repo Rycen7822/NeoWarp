@@ -243,9 +243,11 @@ func parseSubFlagsWithID(
 
 func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 	var flags, pos []string
+	hasEndOfFlags := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
+			hasEndOfFlags = true
 			pos = append(pos, args[i+1:]...)
 			break
 		}
@@ -272,6 +274,9 @@ func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 			continue
 		}
 		pos = append(pos, arg)
+	}
+	if hasEndOfFlags {
+		flags = append(flags, "--")
 	}
 	return append(flags, pos...)
 }

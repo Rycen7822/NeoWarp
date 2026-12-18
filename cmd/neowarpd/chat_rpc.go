@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
@@ -45,16 +46,18 @@ type chatService struct {
 	checkpoints *checkpoints.Service
 	rewinder    *checkpoints.RewindOrchestrator
 
-	streamMu     sync.Mutex
-	streams      map[string]*chatSessionStream
-	liveMu       sync.Mutex
-	liveOpenMu   sync.Mutex
-	liveSessions map[string]adapters.LiveSession
-	liveTurns    map[string]*liveTurnState
-	liveCtx      context.Context
-	liveCancel   context.CancelFunc
-	liveWG       sync.WaitGroup
-	sendMu       sync.Mutex
+	streamMu        sync.Mutex
+	streams         map[string]*chatSessionStream
+	liveMu          sync.Mutex
+	liveOpenMu      sync.Mutex
+	liveSessions    map[string]*liveSessionEntry
+	liveTurns       map[string]*liveTurnState
+	liveSessionLife map[string]liveSessionLife
+	closedSessions  map[string]struct{}
+	liveCtx         context.Context
+	liveCancel      context.CancelFunc
+	liveWG          sync.WaitGroup
+	sendMu          sync.Mutex
 }
 
 func (s *chatService) Close() {
@@ -108,17 +111,19 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 	}
 	liveCtx, liveCancel := context.WithCancel(context.Background())
 	d.chatSvc = &chatService{
-		db:           db,
-		journal:      js,
-		delivery:     dm,
-		catalog:      cat,
-		checkpoints:  cpSvc,
-		rewinder:     rw,
-		streams:      make(map[string]*chatSessionStream),
-		liveSessions: make(map[string]adapters.LiveSession),
-		liveTurns:    make(map[string]*liveTurnState),
-		liveCtx:      liveCtx,
-		liveCancel:   liveCancel,
+		db:              db,
+		journal:         js,
+		delivery:        dm,
+		catalog:         cat,
+		checkpoints:     cpSvc,
+		rewinder:        rw,
+		streams:         make(map[string]*chatSessionStream),
+		liveSessions:    make(map[string]*liveSessionEntry),
+		liveTurns:       make(map[string]*liveTurnState),
+		liveSessionLife: make(map[string]liveSessionLife),
+		closedSessions:  make(map[string]struct{}),
+		liveCtx:         liveCtx,
+		liveCancel:      liveCancel,
 	}
 	return d.chatSvc, nil
 }
@@ -340,6 +345,9 @@ func (d *Daemon) handleChatSessionCreate(ctx context.Context, raw json.RawMessag
 		if err := svc.journal.CreateSession(ctx, sess, strings.TrimSpace(params.Epoch)); err != nil {
 			return nil, err
 		}
+		svc.liveMu.Lock()
+		delete(svc.closedSessions, sess.ID)
+		svc.liveMu.Unlock()
 		created, err := svc.journal.GetSession(ctx, sess.ID)
 		if err != nil {
 			return nil, err
@@ -448,23 +456,32 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 	}
 	return d.withChatService(ctx, func(svc *chatService) (any, error) {
 		d.FlushChatStream(sessionID)
+		svc.sendMu.Lock()
 		now := chatjournal.FormatTime(time.Now().UTC())
 		res, err := svc.db.ExecContext(ctx, `
 		UPDATE chat_sessions SET claim_status = 'closed', closed_at = ?, updated_at = ?
 		WHERE id = ?`, now, now, sessionID)
 		if err != nil {
+			svc.sendMu.Unlock()
 			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
+			svc.sendMu.Unlock()
 			return nil, chatjournal.ErrNotFound
 		}
+		detachedLive := detachLiveChatSession(svc, sessionID, true)
+		svc.sendMu.Unlock()
+
 		svc.streamMu.Lock()
-		if st, ok := svc.streams[sessionID]; ok {
-			delete(svc.streams, sessionID)
+		st, hasStream := svc.streams[sessionID]
+		delete(svc.streams, sessionID)
+		svc.streamMu.Unlock()
+		if hasStream && st != nil {
 			st.coalescer.Close()
 		}
-		svc.streamMu.Unlock()
-		d.closeLiveChatSession(ctx, svc, sessionID)
+		if detachedLive != nil {
+			_ = detachedLive.Close(ctx)
+		}
 		return map[string]any{"ok": true, "session_id": sessionID}, nil
 	})
 }
@@ -667,7 +684,11 @@ func (d *Daemon) revertChatProvider(
 		return d.opts.RevertProvider(ctx, rec)
 	}
 	svc.liveMu.Lock()
-	live := svc.liveSessions[rec.SessionID]
+	entry := svc.liveSessions[rec.SessionID]
+	var live adapters.LiveSession
+	if entry != nil {
+		live = entry.session
+	}
 	svc.liveMu.Unlock()
 	if live != nil {
 		type turnReverter interface {
@@ -689,7 +710,7 @@ func (d *Daemon) revertChatProvider(
 		}
 		_ = live.Close(ctx)
 		svc.liveMu.Lock()
-		if svc.liveSessions[rec.SessionID] == live {
+		if svc.liveSessions[rec.SessionID] == entry {
 			delete(svc.liveSessions, rec.SessionID)
 		}
 		svc.liveMu.Unlock()
@@ -759,7 +780,8 @@ func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessa
 		strings.TrimSpace(params.TargetAgent) == "" {
 		return nil, invalidParamsErr(errors.New("session_id and target_agent are required"))
 	}
-	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+	var detachedLive adapters.LiveSession
+	res, err := d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
 		state, err := svc.journal.GetState(ctx, params.SessionID)
 		if err != nil {
 			return nil, err
@@ -792,6 +814,9 @@ func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessa
 				return nil, err
 			}
 		}
+		if !strings.EqualFold(strings.TrimSpace(sw.FromProvider), strings.TrimSpace(sw.ToProvider)) {
+			detachedLive = detachLiveChatSession(svc, params.SessionID, false)
+		}
 		return map[string]any{
 			"session_id":        params.SessionID,
 			"from_agent":        sw.FromProvider,
@@ -803,6 +828,10 @@ func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessa
 			"auto_resumed":      autoResumed,
 		}, nil
 	})
+	if detachedLive != nil {
+		_ = detachedLive.Close(ctx)
+	}
+	return res, err
 }
 
 func (d *Daemon) handleChatHistoryPage(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1301,11 +1330,13 @@ func requireOpenChatSession(sess chatjournal.Session) error {
 }
 
 func agentSupportsApproval(agent string) bool {
-	switch strings.ToLower(strings.TrimSpace(agent)) {
+	kind := strings.ToLower(strings.TrimSpace(agent))
+	switch kind {
 	case "codex", "claude", "acp", "agui":
 		return true
 	default:
-		return false
+		_, ok := acp.LookupSpec(kind)
+		return ok
 	}
 }
 

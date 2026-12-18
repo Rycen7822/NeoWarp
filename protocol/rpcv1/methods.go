@@ -115,6 +115,7 @@ const (
 	MethodBotItemList             = "bot.item.list"
 	MethodBotItemShow             = "bot.item.show"
 	MethodBotItemSet              = "bot.item.set"
+	MethodBotItemSnooze           = "bot.item.snooze"
 	MethodBotItemComment          = "bot.item.comment"
 	MethodBotItemDone             = "bot.item.done"
 	MethodBotItemCancel           = "bot.item.cancel"

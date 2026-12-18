@@ -3,16 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/claude"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/codex"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/pi"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
@@ -20,16 +23,38 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+type liveToolState struct {
+	itemID    string
+	toolName  string
+	output    strings.Builder
+	lifecycle string
+}
+
 type liveTurnState struct {
 	mu              sync.Mutex
+	entry           *liveSessionEntry
 	epoch           string
 	turnID          string
 	assistantItemID string
 	textBuf         strings.Builder
 	reasoningItemID string
 	reasoningBuf    strings.Builder
-	toolTexts       map[string]*strings.Builder
+	toolOrder       []string
+	tools           map[string]*liveToolState
+	active          bool
 	finished        bool
+}
+
+type liveSessionEntry struct {
+	session      adapters.LiveSession
+	providerKind string
+	perm         adapters.PermissionMode
+	lost         atomic.Bool
+}
+
+type liveSessionLife struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 type liveDispatchInput struct {
@@ -49,11 +74,16 @@ func (d *Daemon) liveAdaptersEnabled() bool {
 	return d.opts.EnableLiveAdapters || d.opts.AdapterFactory != nil
 }
 
-func (d *Daemon) resolveChatAdapter(providerKind string) (adapters.Adapter, error) {
+func canonicalLiveProvider(providerKind string) string {
 	kind := strings.ToLower(strings.TrimSpace(providerKind))
 	if kind == "" {
-		kind = "codex"
+		return "codex"
 	}
+	return kind
+}
+
+func (d *Daemon) resolveChatAdapter(providerKind string) (adapters.Adapter, error) {
+	kind := canonicalLiveProvider(providerKind)
 	if d.opts.AdapterFactory != nil {
 		return d.opts.AdapterFactory(kind)
 	}
@@ -99,51 +129,180 @@ func (d *Daemon) startLiveChatDispatch(svc *chatService, in liveDispatchInput) {
 	}()
 }
 
-func (d *Daemon) runLiveChatDispatch(svc *chatService, in liveDispatchInput) {
-	ctx := svc.liveCtx
-	if ctx == nil || ctx.Err() != nil {
-		return
+func isChatSessionClosedLocked(svc *chatService, sessionID string) bool {
+	if svc == nil {
+		return true
 	}
-	sessID := in.Session.ID
-	turn := d.resetLiveTurn(svc, sessID, in.Epoch, "turn-"+in.MessageID)
+	_, closed := svc.closedSessions[sessionID]
+	return closed
+}
 
-	live, err := d.openOrGetLiveSession(ctx, svc, in)
-	if err != nil {
-		d.setSubmissionDispatchState(ctx, svc, sessID, in.Epoch, in.MessageID, "rejected")
-		d.recordLiveTurnFailure(ctx, svc, sessID, turn, fmt.Sprintf("start %s adapter failed: %v", in.Session.ProviderKind, err))
+func (d *Daemon) isChatSessionClosed(svc *chatService, sessionID string) bool {
+	if svc == nil {
+		return true
+	}
+	svc.liveMu.Lock()
+	closed := isChatSessionClosedLocked(svc, sessionID)
+	svc.liveMu.Unlock()
+	return closed
+}
+
+func (d *Daemon) getOrCreateSessionLiveCtx(svc *chatService, sessionID string) (context.Context, bool) {
+	svc.liveMu.Lock()
+	defer svc.liveMu.Unlock()
+	if svc.liveCtx == nil || svc.liveCtx.Err() != nil || isChatSessionClosedLocked(svc, sessionID) {
+		return nil, false
+	}
+	if life, ok := svc.liveSessionLife[sessionID]; ok && life.ctx != nil && life.ctx.Err() == nil {
+		return life.ctx, true
+	}
+	sctx, scancel := context.WithCancel(svc.liveCtx)
+	svc.liveSessionLife[sessionID] = liveSessionLife{ctx: sctx, cancel: scancel}
+	return sctx, true
+}
+
+func (d *Daemon) getSessionLiveCtx(svc *chatService, sessionID string) context.Context {
+	svc.liveMu.Lock()
+	defer svc.liveMu.Unlock()
+	if svc.liveCtx == nil || svc.liveCtx.Err() != nil || isChatSessionClosedLocked(svc, sessionID) {
+		return nil
+	}
+	if life, ok := svc.liveSessionLife[sessionID]; ok && life.ctx != nil {
+		return life.ctx
+	}
+	return svc.liveCtx
+}
+
+func (d *Daemon) syncLiveSessionPermission(
+	ctx context.Context,
+	svc *chatService,
+	entry *liveSessionEntry,
+	wantPerm adapters.PermissionMode,
+) {
+	if entry == nil || entry.session == nil {
 		return
 	}
-	if err := live.Send(ctx, adapters.PromptRequest{
+	svc.liveMu.Lock()
+	prev := entry.perm
+	svc.liveMu.Unlock()
+	if prev == wantPerm {
+		return
+	}
+	if err := entry.session.SetPermissionMode(ctx, wantPerm); err == nil {
+		svc.liveMu.Lock()
+		entry.perm = wantPerm
+		svc.liveMu.Unlock()
+	}
+}
+
+func (d *Daemon) runLiveChatDispatch(svc *chatService, in liveDispatchInput) {
+	sessID := in.Session.ID
+	ctx, ok := d.getOrCreateSessionLiveCtx(svc, sessID)
+	if !ok {
+		return
+	}
+
+	live, entry, err := d.openOrGetLiveSession(ctx, svc, in)
+	if err != nil {
+		if ctx.Err() != nil || d.isChatSessionClosed(svc, sessID) {
+			return
+		}
+		d.setSubmissionDispatchState(ctx, svc, sessID, in.Epoch, in.MessageID, "rejected")
+		if !in.Steer {
+			turn := d.resetLiveTurn(svc, sessID, in.Epoch, "turn-"+in.MessageID, nil)
+			d.recordLiveTurnFailure(ctx, svc, sessID, turn, fmt.Sprintf("start %s adapter failed: %v", in.Session.ProviderKind, err))
+		}
+		return
+	}
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessID) {
+		return
+	}
+
+	wantPerm := mapDeliveryPermToAdapter(in.Session.ProviderKind, in.PermissionMode)
+	d.syncLiveSessionPermission(ctx, svc, entry, wantPerm)
+
+	var turn *liveTurnState
+	if in.Steer {
+		turn = d.getLiveTurn(svc, sessID, in.Epoch)
+	} else {
+		turn = d.resetLiveTurn(svc, sessID, in.Epoch, "turn-"+in.MessageID, entry)
+	}
+
+	promptReq := adapters.PromptRequest{
 		Text:     in.Text,
 		Model:    strings.TrimSpace(in.Model),
 		Effort:   strings.TrimSpace(in.Effort),
 		Fast:     in.Fast,
 		PlanMode: in.PlanMode,
 		Steer:    in.Steer,
-	}); err != nil {
+	}
+	err = live.Send(ctx, promptReq)
+	if errors.Is(err, jsonlrpc.ErrPeerClosed) && !in.Steer && ctx.Err() == nil && !d.isChatSessionClosed(svc, sessID) {
+		d.evictLiveSessionEntry(svc, sessID, entry, false)
+		retryLive, retryEntry, rerr := d.openOrGetLiveSession(ctx, svc, in)
+		if rerr != nil {
+			err = rerr
+		} else {
+			live = retryLive
+			entry = retryEntry
+			d.syncLiveSessionPermission(ctx, svc, entry, wantPerm)
+			turn = d.resetLiveTurn(svc, sessID, in.Epoch, "turn-"+in.MessageID, entry)
+			err = live.Send(ctx, promptReq)
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil || d.isChatSessionClosed(svc, sessID) {
+			return
+		}
 		d.setSubmissionDispatchState(ctx, svc, sessID, in.Epoch, in.MessageID, "rejected")
-		d.recordLiveTurnFailure(ctx, svc, sessID, turn, fmt.Sprintf("send to %s failed: %v", in.Session.ProviderKind, err))
+		if !in.Steer {
+			d.recordLiveTurnFailure(ctx, svc, sessID, turn, fmt.Sprintf("send to %s failed: %v", in.Session.ProviderKind, err))
+		}
 		return
 	}
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessID) {
+		return
+	}
+
+	turn.mu.Lock()
+	turn.active = true
+	alreadyFinished := turn.finished
+	turn.mu.Unlock()
+
 	d.setSubmissionDispatchState(ctx, svc, sessID, in.Epoch, in.MessageID, "accepted")
+	if !in.Steer && !alreadyFinished && entry.lost.Load() && !d.isChatSessionClosed(svc, sessID) {
+		d.recordLiveTurnFailure(ctx, svc, sessID, turn, "agent process exited unexpectedly")
+	}
 }
 
 func (d *Daemon) setSubmissionDispatchState(ctx context.Context, svc *chatService, sessionID, epoch, messageID, state string) {
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
+		return
+	}
 	_, _ = svc.db.ExecContext(
 		ctx,
 		`UPDATE chat_submissions
 		 SET dispatch_state = ?, updated_at = ?
-		 WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
+		 WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1
+		   AND EXISTS (
+			SELECT 1 FROM chat_sessions s
+			WHERE s.id = chat_submissions.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
+		   )`,
 		state, chatjournal.FormatTime(time.Now().UTC()), sessionID, epoch, messageID,
 	)
 }
 
-func (d *Daemon) resetLiveTurn(svc *chatService, sessionID, epoch, turnID string) *liveTurnState {
+func (d *Daemon) resetLiveTurn(
+	svc *chatService,
+	sessionID, epoch, turnID string,
+	entry *liveSessionEntry,
+) *liveTurnState {
 	t := &liveTurnState{
+		entry:           entry,
 		epoch:           epoch,
 		turnID:          turnID,
 		assistantItemID: newDaemonID("asst"),
-		toolTexts:       make(map[string]*strings.Builder),
+		tools:           make(map[string]*liveToolState),
 	}
 	svc.liveMu.Lock()
 	svc.liveTurns[sessionID] = t
@@ -161,7 +320,7 @@ func (d *Daemon) getLiveTurn(svc *chatService, sessionID, fallbackEpoch string) 
 		epoch:           fallbackEpoch,
 		turnID:          newDaemonID("turn"),
 		assistantItemID: newDaemonID("asst"),
-		toolTexts:       make(map[string]*strings.Builder),
+		tools:           make(map[string]*liveToolState),
 	}
 	svc.liveTurns[sessionID] = t
 	return t
@@ -171,28 +330,45 @@ func (d *Daemon) openOrGetLiveSession(
 	ctx context.Context,
 	svc *chatService,
 	in liveDispatchInput,
-) (adapters.LiveSession, error) {
+) (adapters.LiveSession, *liveSessionEntry, error) {
 	sessID := in.Session.ID
+	wantProvider := canonicalLiveProvider(in.Session.ProviderKind)
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessID) {
+		return nil, nil, context.Canceled
+	}
+
 	svc.liveMu.Lock()
-	if existing, ok := svc.liveSessions[sessID]; ok && existing != nil {
+	if existing := svc.liveSessions[sessID]; existing != nil && existing.session != nil && existing.providerKind == wantProvider {
 		svc.liveMu.Unlock()
-		return existing, nil
+		return existing.session, existing, nil
 	}
 	svc.liveMu.Unlock()
 
 	svc.liveOpenMu.Lock()
 	defer svc.liveOpenMu.Unlock()
 
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessID) {
+		return nil, nil, context.Canceled
+	}
+
+	var staleToClose adapters.LiveSession
 	svc.liveMu.Lock()
-	if existing, ok := svc.liveSessions[sessID]; ok && existing != nil {
-		svc.liveMu.Unlock()
-		return existing, nil
+	if existing := svc.liveSessions[sessID]; existing != nil && existing.session != nil {
+		if existing.providerKind == wantProvider {
+			svc.liveMu.Unlock()
+			return existing.session, existing, nil
+		}
+		staleToClose = existing.session
+		delete(svc.liveSessions, sessID)
 	}
 	svc.liveMu.Unlock()
+	if staleToClose != nil {
+		_ = staleToClose.Close(context.Background())
+	}
 
-	adp, err := d.resolveChatAdapter(in.Session.ProviderKind)
+	adp, err := d.resolveChatAdapter(wantProvider)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cwd := strings.TrimSpace(in.Session.WorkspaceDir)
 	if cwd == "" {
@@ -201,20 +377,24 @@ func (d *Daemon) openOrGetLiveSession(
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	perm := mapDeliveryPermToAdapter(in.Session.ProviderKind, in.PermissionMode)
+	initialPerm := mapDeliveryPermToAdapter(wantProvider, in.PermissionMode)
+	entry := &liveSessionEntry{
+		providerKind: wantProvider,
+		perm:         initialPerm,
+	}
 	live, err := adp.Open(ctx, adapters.SessionConfig{
 		CWD:            cwd,
 		SessionID:      strings.TrimSpace(in.Session.ProviderSessionID),
 		AccountHome:    strings.TrimSpace(in.Session.AccountHome),
-		PermissionMode: perm,
+		PermissionMode: initialPerm,
 		Model:          strings.TrimSpace(in.Model),
 		Effort:         strings.TrimSpace(in.Effort),
 		Fast:           in.Fast != nil && *in.Fast,
 		PlanMode:       in.PlanMode != nil && *in.PlanMode,
 		OnEvent: func(ev adapters.SessionEvent) {
-			d.handleLiveAdapterEvent(svc, sessID, in.Epoch, ev)
+			d.handleLiveAdapterEvent(svc, sessID, in.Epoch, entry, ev)
 		},
-		OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+		OnInboundRequest: func(reqCtx context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
 			if req.RequiresUserInteraction || req.Kind == "question" {
 				return adapters.InboundDecision{
 					Allow:  false,
@@ -222,7 +402,8 @@ func (d *Daemon) openOrGetLiveSession(
 					Reason: "interactive approval or question requires desktop confirmation",
 				}, nil
 			}
-			allow := perm == adapters.PermissionFullAccess || perm == adapters.PermissionOwn
+			curPerm := d.currentLivePermissionMode(reqCtx, svc, sessID, wantProvider)
+			allow := curPerm == adapters.PermissionFullAccess || curPerm == adapters.PermissionOwn
 			return adapters.InboundDecision{
 				Allow:  allow,
 				Reason: "governed by session permission mode",
@@ -230,27 +411,50 @@ func (d *Daemon) openOrGetLiveSession(
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	svc.liveMu.Lock()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || isChatSessionClosedLocked(svc, sessID) {
 		svc.liveMu.Unlock()
 		_ = live.Close(context.Background())
-		return nil, ctx.Err()
+		return nil, nil, context.Canceled
 	}
-	svc.liveSessions[sessID] = live
+	entry.session = live
+	svc.liveSessions[sessID] = entry
 	svc.liveMu.Unlock()
 
 	if pid := strings.TrimSpace(live.SessionID()); pid != "" && pid != in.Session.ProviderSessionID {
 		now := chatjournal.FormatTime(time.Now().UTC())
 		_, _ = svc.db.ExecContext(
 			ctx,
-			`UPDATE chat_sessions SET provider_session_id = ?, updated_at = ? WHERE id = ?`,
+			`UPDATE chat_sessions SET provider_session_id = ?, updated_at = ?
+			 WHERE id = ? AND closed_at IS NULL AND claim_status != 'closed'`,
 			pid, now, sessID,
 		)
 	}
-	return live, nil
+	return live, entry, nil
+}
+
+func (d *Daemon) currentLivePermissionMode(
+	reqCtx context.Context,
+	svc *chatService,
+	sessionID, providerKind string,
+) adapters.PermissionMode {
+	qctx := reqCtx
+	if qctx == nil {
+		qctx = context.Background()
+	}
+	if _, hasDeadline := qctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		qctx, cancel = context.WithTimeout(qctx, 2*time.Second)
+		defer cancel()
+	}
+	st, err := svc.journal.GetState(qctx, sessionID)
+	if err != nil {
+		return adapters.PermissionAsk
+	}
+	return mapDeliveryPermToAdapter(providerKind, delivery.PermissionMode(strings.TrimSpace(st.PermissionMode)))
 }
 
 func mapDeliveryPermToAdapter(provider string, mode delivery.PermissionMode) adapters.PermissionMode {
@@ -271,9 +475,33 @@ func mapDeliveryPermToAdapter(provider string, mode delivery.PermissionMode) ada
 	}
 }
 
-func (d *Daemon) handleLiveAdapterEvent(svc *chatService, sessionID, fallbackEpoch string, ev adapters.SessionEvent) {
-	ctx := svc.liveCtx
-	if ctx == nil || ctx.Err() != nil {
+func (d *Daemon) evictLiveSessionEntry(svc *chatService, sessionID string, target *liveSessionEntry, markLost bool) bool {
+	if target != nil && markLost {
+		target.lost.Store(true)
+	}
+	var toClose adapters.LiveSession
+	evicted := false
+	svc.liveMu.Lock()
+	if cur, ok := svc.liveSessions[sessionID]; ok && cur != nil && (target == nil || cur == target) {
+		delete(svc.liveSessions, sessionID)
+		toClose = cur.session
+		evicted = true
+	}
+	svc.liveMu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close(context.Background())
+	}
+	return evicted
+}
+
+func (d *Daemon) handleLiveAdapterEvent(
+	svc *chatService,
+	sessionID, fallbackEpoch string,
+	entry *liveSessionEntry,
+	ev adapters.SessionEvent,
+) {
+	ctx := d.getSessionLiveCtx(svc, sessionID)
+	if ctx == nil || ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
 		return
 	}
 	turn := d.getLiveTurn(svc, sessionID, fallbackEpoch)
@@ -289,14 +517,22 @@ func (d *Daemon) handleLiveAdapterEvent(svc *chatService, sessionID, fallbackEpo
 			turn.textBuf.Reset()
 			turn.reasoningItemID = ""
 			turn.reasoningBuf.Reset()
+			turn.toolOrder = nil
+			clear(turn.tools)
 		}
+		turn.active = true
 		tid := turn.turnID
 		epoch := turn.epoch
 		itemID := turn.assistantItemID
 		turn.mu.Unlock()
 		_, _ = svc.db.ExecContext(
 			ctx,
-			`UPDATE chat_state SET active_turn_item_id = ?, last_activity_at = ? WHERE session_id = ?`,
+			`UPDATE chat_state SET active_turn_item_id = ?, last_activity_at = ?
+			 WHERE session_id = ?
+			   AND EXISTS (
+				SELECT 1 FROM chat_sessions s
+				WHERE s.id = chat_state.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
+			   )`,
 			tid, chatjournal.FormatTime(time.Now().UTC()), sessionID,
 		)
 		d.emitChatWireBatch(sessionID, epoch, []chatjournal.WireItem{{
@@ -312,6 +548,7 @@ func (d *Daemon) handleLiveAdapterEvent(svc *chatService, sessionID, fallbackEpo
 			return
 		}
 		turn.mu.Lock()
+		turn.active = true
 		if turn.assistantItemID == "" {
 			turn.assistantItemID = newDaemonID("asst")
 		}
@@ -327,6 +564,7 @@ func (d *Daemon) handleLiveAdapterEvent(svc *chatService, sessionID, fallbackEpo
 			return
 		}
 		turn.mu.Lock()
+		turn.active = true
 		if turn.reasoningItemID == "" {
 			turn.reasoningItemID = newDaemonID("think")
 		}
@@ -355,8 +593,16 @@ func (d *Daemon) handleLiveAdapterEvent(svc *chatService, sessionID, fallbackEpo
 		if detail == "" {
 			detail = "agent process exited unexpectedly"
 		}
-		d.closeLiveChatSession(context.Background(), svc, sessionID)
-		d.recordLiveTurnFailure(ctx, svc, sessionID, turn, detail)
+		if !d.evictLiveSessionEntry(svc, sessionID, entry, true) {
+			return
+		}
+		turn.mu.Lock()
+		belongs := turn.entry == nil || turn.entry == entry
+		active := turn.active
+		turn.mu.Unlock()
+		if belongs && active {
+			d.recordLiveTurnFailure(ctx, svc, sessionID, turn, detail)
+		}
 	}
 }
 
@@ -366,15 +612,32 @@ func (d *Daemon) handleLiveToolEvent(ctx context.Context, sessionID string, turn
 		itemID = newDaemonID("tool")
 	}
 	turn.mu.Lock()
-	buf, ok := turn.toolTexts[itemID]
+	turn.active = true
+	if turn.tools == nil {
+		turn.tools = make(map[string]*liveToolState)
+	}
+	ts, ok := turn.tools[itemID]
 	if !ok {
-		buf = &strings.Builder{}
-		turn.toolTexts[itemID] = buf
+		ts = &liveToolState{itemID: itemID, toolName: ev.ToolName, lifecycle: "running"}
+		turn.tools[itemID] = ts
+		turn.toolOrder = append(turn.toolOrder, itemID)
+	}
+	if name := strings.TrimSpace(ev.ToolName); name != "" {
+		ts.toolName = name
 	}
 	if ev.Delta != "" {
-		buf.WriteString(ev.Delta)
+		ts.output.WriteString(ev.Delta)
 	}
-	outText := buf.String()
+	if ev.Kind == adapters.EventToolEnd {
+		if ev.IsError {
+			ts.lifecycle = "failed"
+		} else {
+			ts.lifecycle = "completed"
+		}
+	}
+	outText := ts.output.String()
+	toolName := ts.toolName
+	lifecycle := ts.lifecycle
 	tid := turn.turnID
 	epoch := turn.epoch
 	turn.mu.Unlock()
@@ -383,26 +646,29 @@ func (d *Daemon) handleLiveToolEvent(ctx context.Context, sessionID string, turn
 		_ = d.PublishChatDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta)
 		return
 	}
-	lifecycle := "running"
-	if ev.Kind == adapters.EventToolEnd {
-		lifecycle = "completed"
-		if ev.IsError {
-			lifecycle = "failed"
-		}
-	}
 	d.emitChatWireBatch(sessionID, epoch, []chatjournal.WireItem{{
 		ItemID:         itemID,
 		Kind:           chatjournal.ItemKindToolCall,
 		Role:           "tool",
 		TurnItemID:     tid,
 		LifecycleState: lifecycle,
-		Text:           ev.ToolName,
+		Text:           toolName,
 		OutputHead:     outText,
 	}}, true)
 }
 
 func (d *Daemon) completeLiveTurn(ctx context.Context, svc *chatService, sessionID string, turn *liveTurnState) {
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
+		return
+	}
 	d.FlushChatStream(sessionID)
+
+	type toolSnap struct {
+		itemID    string
+		toolName  string
+		output    string
+		lifecycle string
+	}
 
 	turn.mu.Lock()
 	if turn.finished {
@@ -412,28 +678,75 @@ func (d *Daemon) completeLiveTurn(ctx context.Context, svc *chatService, session
 	turn.finished = true
 	fullText := turn.textBuf.String()
 	itemID := turn.assistantItemID
+	reasoningID := turn.reasoningItemID
+	reasoningText := turn.reasoningBuf.String()
 	tid := turn.turnID
 	epoch := turn.epoch
+	tools := make([]toolSnap, 0, len(turn.toolOrder))
+	for _, id := range turn.toolOrder {
+		ts := turn.tools[id]
+		if ts == nil {
+			continue
+		}
+		lc := ts.lifecycle
+		if lc == "" || lc == "running" {
+			lc = "completed"
+		}
+		tools = append(tools, toolSnap{
+			itemID:    ts.itemID,
+			toolName:  ts.toolName,
+			output:    ts.output.String(),
+			lifecycle: lc,
+		})
+	}
 	turn.mu.Unlock()
 
+	if strings.TrimSpace(reasoningText) != "" {
+		if reasoningID == "" {
+			reasoningID = newDaemonID("think")
+		}
+		d.persistChatItem(ctx, svc, sessionID, epoch, reasoningID, tid, chatjournal.ItemKindMessage, "reasoning", "completed", reasoningText)
+	}
+	for _, ts := range tools {
+		body := strings.TrimSpace(ts.toolName)
+		if ts.output != "" {
+			if body != "" {
+				body += "\n" + ts.output
+			} else {
+				body = ts.output
+			}
+		}
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		d.persistChatItem(ctx, svc, sessionID, epoch, ts.itemID, tid, chatjournal.ItemKindToolCall, "tool", ts.lifecycle, body)
+	}
 	if strings.TrimSpace(fullText) != "" {
 		d.persistChatItem(ctx, svc, sessionID, epoch, itemID, tid, chatjournal.ItemKindMessage, "assistant", "completed", fullText)
 	}
 	d.clearActiveTurnState(ctx, svc, sessionID)
 
 	svc.liveMu.Lock()
-	live := svc.liveSessions[sessionID]
+	entry := svc.liveSessions[sessionID]
+	var live adapters.LiveSession
+	if entry != nil {
+		live = entry.session
+	}
 	svc.liveMu.Unlock()
 	if live != nil {
 		if pid := strings.TrimSpace(live.SessionID()); pid != "" {
 			_, _ = svc.db.ExecContext(
 				ctx,
-				`UPDATE chat_sessions SET provider_session_id = ?, updated_at = ? WHERE id = ?`,
+				`UPDATE chat_sessions SET provider_session_id = ?, updated_at = ?
+				 WHERE id = ? AND closed_at IS NULL AND claim_status != 'closed'`,
 				pid, chatjournal.FormatTime(time.Now().UTC()), sessionID,
 			)
 		}
 	}
 
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
+		return
+	}
 	d.emitChatWireBatch(sessionID, epoch, []chatjournal.WireItem{{
 		ItemID:         itemID,
 		Kind:           chatjournal.ItemKindMessage,
@@ -445,6 +758,9 @@ func (d *Daemon) completeLiveTurn(ctx context.Context, svc *chatService, session
 }
 
 func (d *Daemon) recordLiveTurnFailure(ctx context.Context, svc *chatService, sessionID string, turn *liveTurnState, reason string) {
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
+		return
+	}
 	d.FlushChatStream(sessionID)
 	turn.mu.Lock()
 	if turn.finished {
@@ -459,6 +775,9 @@ func (d *Daemon) recordLiveTurnFailure(ctx context.Context, svc *chatService, se
 	errItemID := newDaemonID("err")
 	d.persistChatItem(ctx, svc, sessionID, epoch, errItemID, tid, chatjournal.ItemKindStatus, "system", "failed", reason)
 	d.clearActiveTurnState(ctx, svc, sessionID)
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
+		return
+	}
 	d.emitChatWireBatch(sessionID, epoch, []chatjournal.WireItem{{
 		ItemID:         errItemID,
 		Kind:           chatjournal.ItemKindStatus,
@@ -476,8 +795,18 @@ func (d *Daemon) persistChatItem(
 	kind chatjournal.ItemKind,
 	role, lifecycle, text string,
 ) {
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
+		return
+	}
 	svc.sendMu.Lock()
 	defer svc.sendMu.Unlock()
+	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
+		return
+	}
+	sess, err := svc.journal.GetSession(ctx, sessionID)
+	if err != nil || sess.ClosedAt != nil || sess.ClaimStatus == "closed" {
+		return
+	}
 	st, err := svc.journal.GetState(ctx, sessionID)
 	if err != nil {
 		return
@@ -527,20 +856,40 @@ func (d *Daemon) emitChatWireBatch(sessionID, epoch string, items []chatjournal.
 
 func (d *Daemon) interruptLiveChatSession(ctx context.Context, svc *chatService, sessionID string) {
 	svc.liveMu.Lock()
-	live := svc.liveSessions[sessionID]
+	entry := svc.liveSessions[sessionID]
+	var live adapters.LiveSession
+	if entry != nil {
+		live = entry.session
+	}
 	svc.liveMu.Unlock()
 	if live != nil {
 		_ = live.Interrupt(ctx)
 	}
 }
 
-func (d *Daemon) closeLiveChatSession(ctx context.Context, svc *chatService, sessionID string) {
+func detachLiveChatSession(svc *chatService, sessionID string, markClosed bool) adapters.LiveSession {
 	svc.liveMu.Lock()
-	live := svc.liveSessions[sessionID]
+	if markClosed {
+		svc.closedSessions[sessionID] = struct{}{}
+	}
+	if life, ok := svc.liveSessionLife[sessionID]; ok {
+		delete(svc.liveSessionLife, sessionID)
+		if life.cancel != nil {
+			life.cancel()
+		}
+	}
+	entry := svc.liveSessions[sessionID]
 	delete(svc.liveSessions, sessionID)
 	delete(svc.liveTurns, sessionID)
 	svc.liveMu.Unlock()
-	if live != nil {
+	if entry != nil {
+		return entry.session
+	}
+	return nil
+}
+
+func (d *Daemon) closeLiveChatSession(ctx context.Context, svc *chatService, sessionID string) {
+	if live := detachLiveChatSession(svc, sessionID, false); live != nil {
 		_ = live.Close(ctx)
 	}
 }
@@ -553,10 +902,16 @@ func closeAllLiveChatSessions(svc *chatService) {
 		svc.liveCancel()
 	}
 	svc.liveMu.Lock()
+	for _, life := range svc.liveSessionLife {
+		if life.cancel != nil {
+			life.cancel()
+		}
+	}
+	clear(svc.liveSessionLife)
 	sessions := make([]adapters.LiveSession, 0, len(svc.liveSessions))
-	for _, live := range svc.liveSessions {
-		if live != nil {
-			sessions = append(sessions, live)
+	for _, entry := range svc.liveSessions {
+		if entry != nil && entry.session != nil {
+			sessions = append(sessions, entry.session)
 		}
 	}
 	clear(svc.liveSessions)

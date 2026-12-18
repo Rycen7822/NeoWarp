@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +29,7 @@ import (
 const (
 	methodBotRuntimeKeepAlive = "bot.runtime.keep_alive"
 	methodBotOrchKeepalive    = "bot.orchestration.check.keepalive"
+	maxOrchCheckWaiters       = rpcv1.MaxConcurrentRequests / 2
 )
 
 type botsService struct {
@@ -38,6 +42,7 @@ type botsService struct {
 	groupsStore *groups.Store
 	groupsRT    *groups.Runtime
 	proposals   *maintenance.SkillProposalStore
+	orchWaitSem chan struct{}
 
 	relayMu     sync.Mutex
 	relayOwners map[string]struct{}
@@ -149,6 +154,7 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsService, error) {
 		groupsStore: grpStore,
 		groupsRT:    grpRT,
 		proposals:   maintenance.NewSkillProposalStore(db, nil),
+		orchWaitSem: make(chan struct{}, maxOrchCheckWaiters),
 		relayOwners: make(map[string]struct{}),
 	}
 	return d.botsSvc, nil
@@ -242,6 +248,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.server.Register(rpcv1.MethodBotItemList, d.handleBotItemList)
 	d.server.Register(rpcv1.MethodBotItemShow, d.handleBotItemShow)
 	d.registerActiveBot(rpcv1.MethodBotItemSet, d.handleBotItemSet)
+	d.registerActiveBot(rpcv1.MethodBotItemSnooze, d.handleBotItemSnooze)
 	d.registerActiveBot(rpcv1.MethodBotItemComment, d.handleBotItemComment)
 	d.registerActiveBot(rpcv1.MethodBotItemDone, d.handleBotItemDone)
 	d.registerActiveBot(rpcv1.MethodBotItemCancel, d.handleBotItemCancel)
@@ -335,15 +342,23 @@ func (d *Daemon) handleBotCreate(ctx context.Context, raw json.RawMessage) (any,
 		Effort               string            `json:"effort,omitempty"`
 		PermissionMode       string            `json:"permission_mode,omitempty"`
 		AllowWorkerApprovals bool              `json:"allow_worker_approvals,omitempty"`
+		LookAroundEnabled    bool              `json:"look_around_enabled,omitempty"`
+		TidyUpEnabled        bool              `json:"tidy_up_enabled,omitempty"`
+		SkillLearningEnabled bool              `json:"skill_learning_enabled,omitempty"`
 		CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 		TemplateID           string            `json:"template_id,omitempty"`
 		Soul                 string            `json:"soul,omitempty"`
+		SelectedSkills       []string          `json:"selected_skills,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
+	skills, err := normalizeSelectedSkills(params.SelectedSkills)
+	if err != nil {
+		return nil, mapBotsError(err)
+	}
 	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
-		return svc.manager.Create(ctx, bots.CreateRequest{
+		bot, err := svc.manager.Create(ctx, bots.CreateRequest{
 			Slug:                 params.Slug,
 			Name:                 params.Name,
 			Agent:                params.Agent,
@@ -351,10 +366,27 @@ func (d *Daemon) handleBotCreate(ctx context.Context, raw json.RawMessage) (any,
 			Effort:               params.Effort,
 			PermissionMode:       params.PermissionMode,
 			AllowWorkerApprovals: params.AllowWorkerApprovals,
+			LookAroundEnabled:    params.LookAroundEnabled,
+			TidyUpEnabled:        params.TidyUpEnabled,
+			SkillLearningEnabled: params.SkillLearningEnabled,
 			CLIHomeOverrides:     params.CLIHomeOverrides,
 			TemplateID:           params.TemplateID,
 			Soul:                 params.Soul,
 		})
+		if err != nil {
+			return nil, err
+		}
+		if len(skills) > 0 {
+			if err := installBotStarterSkills(bot.Folder, skills); err != nil {
+				_ = svc.manager.Delete(ctx, bot.ID, true)
+				return nil, err
+			}
+			if _, err := svc.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
+				_ = svc.manager.Delete(ctx, bot.ID, true)
+				return nil, err
+			}
+		}
+		return bot, nil
 	})
 }
 
@@ -395,6 +427,9 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any,
 		CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 		ReplaceCLIOverrides  bool              `json:"replace_cli_overrides,omitempty"`
 		Paused               *bool             `json:"paused,omitempty"`
+		LookAroundEnabled    *bool             `json:"look_around_enabled,omitempty"`
+		TidyUpEnabled        *bool             `json:"tidy_up_enabled,omitempty"`
+		SkillLearningEnabled *bool             `json:"skill_learning_enabled,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
 		return nil, invalidParamsErr(errors.New("bot_id is required"))
@@ -410,6 +445,9 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any,
 			CLIHomeOverrides:     params.CLIHomeOverrides,
 			ReplaceCLIOverrides:  params.ReplaceCLIOverrides,
 			Paused:               params.Paused,
+			LookAroundEnabled:    params.LookAroundEnabled,
+			TidyUpEnabled:        params.TidyUpEnabled,
+			SkillLearningEnabled: params.SkillLearningEnabled,
 		})
 	})
 }
@@ -563,6 +601,29 @@ func (d *Daemon) handleBotItemSet(ctx context.Context, raw json.RawMessage) (any
 			Actor:           params.Actor,
 			QueueMail:       params.QueueMail,
 		})
+	})
+}
+
+func (d *Daemon) handleBotItemSnooze(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		ItemUID         string      `json:"item_uid"`
+		SnoozedUntil    string      `json:"snoozed_until"`
+		ExpectedVersion int64       `json:"expected_version,omitempty"`
+		Actor           items.Actor `json:"actor,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
+		return nil, invalidParamsErr(errors.New("item_uid is required"))
+	}
+	untilRaw := strings.TrimSpace(params.SnoozedUntil)
+	if untilRaw == "" {
+		return nil, invalidParamsErr(errors.New("snoozed_until is required"))
+	}
+	until, err := time.Parse(time.RFC3339Nano, untilRaw)
+	if err != nil {
+		return nil, invalidParamsErr(errors.New("snoozed_until must be an RFC3339 timestamp"))
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.items.Snooze(ctx, params.ItemUID, until.UTC(), params.ExpectedVersion, params.Actor)
 	})
 }
 
@@ -841,6 +902,17 @@ func (d *Daemon) handleBotOrchCheck(ctx context.Context, raw json.RawMessage) (a
 		return nil, invalidParamsErr(err)
 	}
 	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		if params.Wait {
+			select {
+			case svc.orchWaitSem <- struct{}{}:
+				defer func() { <-svc.orchWaitSem }()
+			default:
+				return nil, &rpcv1.Error{
+					Code:    rpcv1.CodeResourceExhausted,
+					Message: "max concurrent orchestration wait calls exceeded",
+				}
+			}
+		}
 		checkCtx := ctx
 		if !params.Wait {
 			var cancel context.CancelFunc
@@ -1253,6 +1325,76 @@ func deriveGroupSlug(name string) string {
 		return newDaemonID("room")
 	}
 	return slug
+}
+
+var starterSkillDescriptions = map[string]string{
+	"pr-review":     "Structured PR diff review checklist",
+	"test-triage":   "Isolate flaky and failing test causes",
+	"work-items":    "Keep work item statuses and links current",
+	"release-notes": "Draft changelog notes from merged commits",
+	"code-audit":    "Trace call graphs and architecture boundaries",
+}
+
+func normalizeSelectedSkills(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		slug := strings.TrimSpace(item)
+		if slug == "" {
+			continue
+		}
+		if err := maintenance.ValidateSkillName(slug); err != nil {
+			return nil, err
+		}
+		if _, dup := seen[slug]; dup {
+			continue
+		}
+		seen[slug] = struct{}{}
+		out = append(out, slug)
+	}
+	return out, nil
+}
+
+func installBotStarterSkills(botFolder string, skills []string) error {
+	root, err := pathguard.ResolveRootDir(botFolder, "bot home")
+	if err != nil {
+		return err
+	}
+	for _, slug := range skills {
+		skillDir := filepath.Join(root, "skills", slug)
+		skillMD := filepath.Join(skillDir, "SKILL.md")
+		if !pathguard.IsStrictlyWithinRoot(root, skillDir) || !pathguard.IsStrictlyWithinRoot(root, skillMD) {
+			return fmt.Errorf("%w: %s", pathguard.ErrTraversal, slug)
+		}
+		if err := os.MkdirAll(skillDir, 0o700); err != nil {
+			return err
+		}
+		if err := pathguard.WriteFileAtomic(skillMD, []byte(renderStarterSkillMD(slug)), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renderStarterSkillMD(slug string) string {
+	desc := starterSkillDescriptions[slug]
+	if desc == "" {
+		desc = "Starter skill " + slug
+	}
+	return strings.Join([]string{
+		"---",
+		"name: " + slug,
+		"description: " + strconv.Quote(desc),
+		"---",
+		"",
+		"# " + slug,
+		"",
+		desc + ".",
+		"",
+	}, "\n")
 }
 
 func (d *Daemon) handleBotSkillProposalList(ctx context.Context, raw json.RawMessage) (any, error) {

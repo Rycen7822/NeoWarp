@@ -242,7 +242,7 @@ func newDaemonWithOptions(
 	d.server = ipc.NewServer(ipc.ServerConfig{
 		ServerName:         "neowarpd",
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,
-		MaxConcurrentCalls: rpcv1.DefaultConcurrentRequests,
+		MaxConcurrentCalls: rpcv1.MaxConcurrentRequests,
 		DefaultCallTimeout: 30 * time.Minute,
 		Logger:             logger,
 		OnClientChange: func(n int) {
