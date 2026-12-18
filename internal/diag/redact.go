@@ -291,17 +291,21 @@ func (s *SecretSanitizer) addSecretLocked(value string, minLen int) bool {
 	return true
 }
 
+func sortSecretsDesc(list []string) {
+	sort.Slice(list, func(i, j int) bool {
+		if len(list[i]) != len(list[j]) {
+			return len(list[i]) > len(list[j])
+		}
+		return list[i] < list[j]
+	})
+}
+
 func (s *SecretSanitizer) rebuildOrderedLocked() {
 	ordered := make([]string, 0, len(s.secrets))
 	for v := range s.secrets {
 		ordered = append(ordered, v)
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if len(ordered[i]) != len(ordered[j]) {
-			return len(ordered[i]) > len(ordered[j])
-		}
-		return ordered[i] < ordered[j]
-	})
+	sortSecretsDesc(ordered)
 	s.ordered = ordered
 }
 
@@ -328,12 +332,7 @@ func (s *SecretSanitizer) snapshotSecrets(extra []string) []string {
 			base = append(base, v)
 		}
 	}
-	sort.Slice(base, func(i, j int) bool {
-		if len(base[i]) != len(base[j]) {
-			return len(base[i]) > len(base[j])
-		}
-		return base[i] < base[j]
-	})
+	sortSecretsDesc(base)
 	return base
 }
 
@@ -448,8 +447,8 @@ func (s *SecretSanitizer) ScrubBytesInPlace(data []byte, extraSecrets ...string)
 	hits := 0
 
 	for _, sec := range secrets {
-		hits += overwriteAllUTF8(data, []byte(sec))
-		hits += overwriteAllUTF16LE(data, EncodeUTF16LE(sec))
+		hits += overwriteAll(data, []byte(sec), fillUTF8Star)
+		hits += overwriteAll(data, EncodeUTF16LE(sec), fillUTF16LEStar)
 	}
 
 	for _, rule := range tokenPatternRules {
@@ -548,26 +547,11 @@ func extractSensitiveValuesFromEnviron(environ []string) []string {
 	return vals
 }
 
-func overwriteAllUTF8(data, needle []byte) int {
-	if len(needle) == 0 || len(data) < len(needle) {
-		return 0
-	}
-	hits := 0
-	offset := 0
-	for offset <= len(data)-len(needle) {
-		idx := bytes.Index(data[offset:], needle)
-		if idx < 0 {
-			break
-		}
-		pos := offset + idx
-		fillByte(data[pos:pos+len(needle)], '*')
-		hits++
-		offset = pos + len(needle)
-	}
-	return hits
+func fillUTF8Star(buf []byte) {
+	fillByte(buf, '*')
 }
 
-func overwriteAllUTF16LE(data, needle []byte) int {
+func overwriteAll(data, needle []byte, fill func([]byte)) int {
 	if len(needle) == 0 || len(data) < len(needle) {
 		return 0
 	}
@@ -579,7 +563,7 @@ func overwriteAllUTF16LE(data, needle []byte) int {
 			break
 		}
 		pos := offset + idx
-		fillUTF16LEStar(data[pos : pos+len(needle)])
+		fill(data[pos : pos+len(needle)])
 		hits++
 		offset = pos + len(needle)
 	}

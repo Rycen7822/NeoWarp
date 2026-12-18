@@ -505,17 +505,7 @@ func (p *Pipeline) RedactEventFields(
 			return nil, AuditStats{}, err
 		}
 		out[k] = res.Text
-		total.TotalMatches += res.Stats.TotalMatches
-		total.EnvValueMatches += res.Stats.EnvValueMatches
-		total.PatternMatches += res.Stats.PatternMatches
-		total.BytesScanned += res.Stats.BytesScanned
-		total.BytesRedacted += res.Stats.BytesRedacted
-		if res.Stats.UTF8Sanitized {
-			total.UTF8Sanitized = true
-		}
-		for rk, rv := range res.Stats.MatchesByRule {
-			total.MatchesByRule[rk] += rv
-		}
+		mergeAuditStats(&total, res.Stats)
 	}
 	if len(total.MatchesByRule) == 0 {
 		total.MatchesByRule = nil

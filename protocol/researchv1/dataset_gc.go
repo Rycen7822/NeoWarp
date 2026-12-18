@@ -86,11 +86,8 @@ func ComputeManifestSHA256(entries []DatasetFileChecksum) string {
 // Validate enforces read-only, zero-copy, path safety, and manifest checksum
 // consistency.
 func (m DatasetManifest) Validate() error {
-	if m.Version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidDatasetManifest, m.Version)
-	}
-	if m.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", ErrInvalidDatasetManifest, m.SchemaVersion)
+	if err := validateVersionHeader(m.Version, m.SchemaVersion, ErrInvalidDatasetManifest); err != nil {
+		return err
 	}
 	if strings.TrimSpace(m.DatasetID) == "" {
 		return fmt.Errorf("%w: dataset_id is required", ErrInvalidDatasetManifest)
@@ -362,11 +359,8 @@ type CheckpointGCAuditEvent struct {
 
 // Validate checks audit event completeness and ensures kept/pruned sets are disjoint.
 func (e CheckpointGCAuditEvent) Validate() error {
-	if e.Version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidCheckpointGC, e.Version)
-	}
-	if e.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", ErrInvalidCheckpointGC, e.SchemaVersion)
+	if err := validateVersionHeader(e.Version, e.SchemaVersion, ErrInvalidCheckpointGC); err != nil {
+		return err
 	}
 	if strings.TrimSpace(e.EventID) == "" {
 		return fmt.Errorf("%w: audit event_id is required", ErrInvalidCheckpointGC)

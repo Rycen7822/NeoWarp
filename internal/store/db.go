@@ -136,31 +136,33 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	writer.SetMaxIdleConns(1)
 	writer.SetConnMaxLifetime(0)
 
-	cleanupWriter := func() {
-		_ = writer.Close()
-	}
+	var reader *sql.DB
+	opened := false
+	defer func() {
+		if !opened {
+			if reader != nil {
+				_ = reader.Close()
+			}
+			_ = writer.Close()
+		}
+	}()
 
 	if err := writer.PingContext(ctx); err != nil {
-		cleanupWriter()
 		return nil, fmt.Errorf("ping writer sqlite: %w", err)
 	}
 
 	if _, err := writer.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d;", busyMs)); err != nil {
-		cleanupWriter()
 		return nil, fmt.Errorf("set writer busy_timeout: %w", err)
 	}
 	if _, err := writer.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
-		cleanupWriter()
 		return nil, fmt.Errorf("set writer foreign_keys: %w", err)
 	}
 
 	hasLedger, maxApplied, err := inspectExistingSchemaVersion(ctx, writer)
 	if err != nil {
-		cleanupWriter()
 		return nil, err
 	}
 	if hasLedger && maxApplied > supportedVer {
-		cleanupWriter()
 		return nil, fmt.Errorf("%w: db=%d supported=%d",
 			ErrUnsupportedSchemaVersion, maxApplied, supportedVer)
 	}
@@ -169,40 +171,33 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	// so the setting takes immediate effect without requiring a full VACUUM.
 	if !hasLedger {
 		if _, err := writer.ExecContext(ctx, "PRAGMA auto_vacuum = INCREMENTAL;"); err != nil {
-			cleanupWriter()
 			return nil, fmt.Errorf("set auto_vacuum=INCREMENTAL: %w", err)
 		}
 	}
 
 	var journalMode string
 	if err := writer.QueryRowContext(ctx, "PRAGMA journal_mode = WAL;").Scan(&journalMode); err != nil {
-		cleanupWriter()
 		return nil, fmt.Errorf("set journal_mode=WAL: %w", err)
 	}
 	if !strings.EqualFold(journalMode, "wal") {
-		cleanupWriter()
 		return nil, fmt.Errorf("expected journal_mode=wal, got %q", journalMode)
 	}
 	if _, err := writer.ExecContext(ctx, "PRAGMA synchronous = FULL;"); err != nil {
-		cleanupWriter()
 		return nil, fmt.Errorf("set synchronous=FULL: %w", err)
 	}
 
 	appliedVer, err := migrations.Apply(writer)
 	if err != nil {
-		cleanupWriter()
 		return nil, fmt.Errorf("apply migrations: %w", err)
 	}
 	if appliedVer > supportedVer {
-		cleanupWriter()
 		return nil, fmt.Errorf("%w: db=%d supported=%d",
 			ErrUnsupportedSchemaVersion, appliedVer, supportedVer)
 	}
 
 	readerDSN := buildSQLiteURI(absPath, true, busyMs)
-	reader, err := sql.Open("sqlite", readerDSN)
+	reader, err = sql.Open("sqlite", readerDSN)
 	if err != nil {
-		cleanupWriter()
 		return nil, fmt.Errorf("open reader sqlite: %w", err)
 	}
 	reader.SetMaxOpenConns(readConns)
@@ -210,22 +205,17 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	reader.SetConnMaxLifetime(0)
 
 	if err := reader.PingContext(ctx); err != nil {
-		_ = reader.Close()
-		cleanupWriter()
 		return nil, fmt.Errorf("ping reader sqlite: %w", err)
 	}
 
 	var queryOnly int
 	if err := reader.QueryRowContext(ctx, "PRAGMA query_only;").Scan(&queryOnly); err != nil {
-		_ = reader.Close()
-		cleanupWriter()
 		return nil, fmt.Errorf("verify reader query_only: %w", err)
 	}
 	if queryOnly != 1 {
-		_ = reader.Close()
-		cleanupWriter()
 		return nil, fmt.Errorf("reader pool query_only = %d, want 1", queryOnly)
 	}
+	opened = true
 
 	checker := opts.DiskSpaceChecker
 	if checker == nil {
@@ -448,20 +438,24 @@ func queryAll[T any](
 	return out, rows.Err()
 }
 
+func requireRowsAffected(res sql.Result, zeroErr error) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return zeroErr
+	}
+	return nil
+}
+
 func (s *Store) execRequireRow(ctx context.Context, query string, args ...any) error {
 	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
+		return requireRowsAffected(res, ErrNotFound)
 	})
 }
 
@@ -514,6 +508,13 @@ func formatTime(t time.Time) string {
 		return ""
 	}
 	return t.UTC().Format(timestampLayout)
+}
+
+func formatTimeOrDefault(t, fallback time.Time) string {
+	if t.IsZero() {
+		return formatTime(fallback)
+	}
+	return formatTime(t)
 }
 
 func formatTimeOrNow(t time.Time, now func() time.Time) string {

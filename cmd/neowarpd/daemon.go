@@ -649,6 +649,13 @@ func (d *Daemon) handleApprovalResolve(_ context.Context, raw json.RawMessage) (
 	}
 }
 
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
 func decodeOptionalParams(raw json.RawMessage, dst any) error {
 	if len(raw) == 0 {
 		return nil

@@ -129,28 +129,25 @@ func runDaemonWithOptions(
 	go func() {
 		engDone <- d.engine.Run(ctx)
 	}()
+	defer func() {
+		cancel()
+		<-engDone
+	}()
 
 	if opts.OnReady != nil {
 		opts.OnReady(d)
 	}
 
 	if cfg.Stdio {
-		serveErr := ipc.ServeStdio(ctx, d.server, stdin, stdout)
-		cancel()
-		<-engDone
-		return serveErr
+		return ipc.ServeStdio(ctx, d.server, stdin, stdout)
 	}
 
 	ep, err := resolveEndpoint(d.cfg, d.cfg.DataDir)
 	if err != nil {
-		cancel()
-		<-engDone
 		return err
 	}
 	ln, err := ipc.Listen(ep)
 	if err != nil {
-		cancel()
-		<-engDone
 		return err
 	}
 	defer func() { _ = ln.Close() }()
@@ -162,8 +159,5 @@ func runDaemonWithOptions(
 		"data_dir", d.cfg.DataDir,
 		"db_path", d.runtime.DBPath,
 	)
-	serveErr := d.server.Serve(ctx, ln)
-	cancel()
-	<-engDone
-	return serveErr
+	return d.server.Serve(ctx, ln)
 }

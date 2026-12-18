@@ -185,8 +185,12 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatSessionList, d.handleChatSessionList)
 	d.server.Register(rpcv1.MethodChatSessionGet, d.handleChatSessionGet)
 	d.server.Register(rpcv1.MethodChatSessionClose, d.handleChatSessionClose)
-	d.server.Register(rpcv1.MethodChatSessionSend, d.handleChatSessionSend)
-	d.server.Register(rpcv1.MethodChatSessionSteer, d.handleChatSessionSteer)
+	d.server.Register(rpcv1.MethodChatSessionSend, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		return d.dispatchChatSend(ctx, raw, false)
+	})
+	d.server.Register(rpcv1.MethodChatSessionSteer, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		return d.dispatchChatSend(ctx, raw, true)
+	})
 	d.server.Register(rpcv1.MethodChatSessionStop, d.handleChatSessionStop)
 	d.server.Register(rpcv1.MethodChatSessionRewind, d.handleChatSessionRewind)
 	d.server.Register(rpcv1.MethodChatSessionFork, d.handleChatSessionFork)
@@ -486,14 +490,6 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 	})
 }
 
-func (d *Daemon) handleChatSessionSend(ctx context.Context, raw json.RawMessage) (any, error) {
-	return d.dispatchChatSend(ctx, raw, false)
-}
-
-func (d *Daemon) handleChatSessionSteer(ctx context.Context, raw json.RawMessage) (any, error) {
-	return d.dispatchChatSend(ctx, raw, true)
-}
-
 func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forceSteer bool) (any, error) {
 	var params struct {
 		SessionID              string                  `json:"session_id"`
@@ -531,8 +527,7 @@ func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forc
 			if strings.TrimSpace(params.Text) == "" {
 				return nil, invalidParamsErr(errors.New("text or payload_json is required"))
 			}
-			b, _ := json.Marshal(map[string]any{"text": params.Text})
-			payloadJSON = string(b)
+			payloadJSON = encodeTextPayload(params.Text)
 		}
 		mode := params.Mode
 		if forceSteer {
@@ -621,9 +616,7 @@ func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage)
 		}
 		d.FlushChatStream(sessionID)
 		d.interruptLiveChatSession(ctx, svc, sessionID)
-		if _, err := svc.db.ExecContext(ctx, `
-		UPDATE chat_state SET active_turn_item_id = '', last_activity_at = ?
-		WHERE session_id = ?`, chatjournal.FormatTime(time.Now().UTC()), sessionID); err != nil {
+		if err := d.clearActiveTurnState(ctx, svc, sessionID); err != nil {
 			return nil, err
 		}
 		if err := svc.delivery.SetPause(ctx, sessionID, delivery.PauseEntry{
@@ -683,13 +676,7 @@ func (d *Daemon) revertChatProvider(
 	if d.opts.RevertProvider != nil {
 		return d.opts.RevertProvider(ctx, rec)
 	}
-	svc.liveMu.Lock()
-	entry := svc.liveSessions[rec.SessionID]
-	var live adapters.LiveSession
-	if entry != nil {
-		live = entry.session
-	}
-	svc.liveMu.Unlock()
+	live, entry := currentLiveSession(svc, rec.SessionID)
 	if live != nil {
 		type turnReverter interface {
 			Revert(ctx context.Context, turnID string) error
@@ -909,8 +896,7 @@ func (d *Daemon) handleChatQueueEdit(ctx context.Context, raw json.RawMessage) (
 		}
 		payloadPtr := params.PayloadJSON
 		if payloadPtr == nil && params.Text != nil {
-			b, _ := json.Marshal(map[string]any{"text": *params.Text})
-			encoded := string(b)
+			encoded := encodeTextPayload(*params.Text)
 			payloadPtr = &encoded
 		}
 		supportsApproval := true
@@ -1322,8 +1308,17 @@ func hasActiveEditLeaseTx(ctx context.Context, tx *sql.Tx, sessionID, epoch, mes
 	return n > 0, err
 }
 
+func encodeTextPayload(text string) string {
+	b, _ := json.Marshal(map[string]any{"text": text})
+	return string(b)
+}
+
+func isSessionRecordClosed(sess chatjournal.Session) bool {
+	return sess.ClosedAt != nil || sess.ClaimStatus == "closed"
+}
+
 func requireOpenChatSession(sess chatjournal.Session) error {
-	if sess.ClosedAt != nil || sess.ClaimStatus == "closed" {
+	if isSessionRecordClosed(sess) {
 		return &rpcv1.Error{Code: rpcv1.CodeOperationConflict, Message: "chat session is closed"}
 	}
 	return nil

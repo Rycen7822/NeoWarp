@@ -54,8 +54,7 @@ type InstanceLock interface {
 	Name() string
 }
 
-// DataDirHash computes a deterministic 16-hex-char identifier for dataDir.
-func DataDirHash(dataDir string) (string, error) {
+func resolveCleanDataDir(dataDir string) (string, error) {
 	trimmed := strings.TrimSpace(dataDir)
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: empty data directory", ErrInvalidEndpoint)
@@ -64,7 +63,15 @@ func DataDirHash(dataDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("ipc: resolve data directory: %w", err)
 	}
-	clean := filepath.Clean(abs)
+	return filepath.Clean(abs), nil
+}
+
+// DataDirHash computes a deterministic 16-hex-char identifier for dataDir.
+func DataDirHash(dataDir string) (string, error) {
+	clean, err := resolveCleanDataDir(dataDir)
+	if err != nil {
+		return "", err
+	}
 	if runtime.GOOS == "windows" {
 		clean = strings.ToLower(clean)
 	}
@@ -116,28 +123,20 @@ func resolveUnixSocketPath(absDataDir string, uid int) (string, error) {
 // to a short 0700 user-owned directory under /tmp to satisfy macOS's 104-byte
 // sockaddr_un.sun_path limit.
 func DefaultSocketPath(dataDir string) (string, error) {
-	trimmed := strings.TrimSpace(dataDir)
-	if trimmed == "" {
-		return "", fmt.Errorf("%w: empty data directory", ErrInvalidEndpoint)
-	}
-	abs, err := filepath.Abs(trimmed)
+	clean, err := resolveCleanDataDir(dataDir)
 	if err != nil {
-		return "", fmt.Errorf("ipc: resolve data directory: %w", err)
+		return "", err
 	}
-	return resolveUnixSocketPath(filepath.Clean(abs), os.Getuid())
+	return resolveUnixSocketPath(clean, os.Getuid())
 }
 
 // DefaultLockPath returns the Unix flock file path inside the 0700 run subdir.
 func DefaultLockPath(dataDir string) (string, error) {
-	trimmed := strings.TrimSpace(dataDir)
-	if trimmed == "" {
-		return "", fmt.Errorf("%w: empty data directory", ErrInvalidEndpoint)
-	}
-	abs, err := filepath.Abs(trimmed)
+	clean, err := resolveCleanDataDir(dataDir)
 	if err != nil {
-		return "", fmt.Errorf("ipc: resolve data directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(abs, "run", "neowarpd.lock"), nil
+	return filepath.Join(clean, "run", "neowarpd.lock"), nil
 }
 
 // DefaultEndpoint returns the platform-native local IPC endpoint for dataDir.

@@ -40,8 +40,8 @@ func (s *Store) CreateSession(ctx context.Context, sess SessionRecord) error {
 		return err
 	}
 	now := s.now()
-	createdAt := formatTimeOrNow(sess.CreatedAt, func() time.Time { return now })
-	updatedAt := formatTimeOrNow(sess.UpdatedAt, func() time.Time { return now })
+	createdAt := formatTimeOrDefault(sess.CreatedAt, now)
+	updatedAt := formatTimeOrDefault(sess.UpdatedAt, now)
 
 	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
 		_, execErr := tx.ExecContext(ctx, `
@@ -152,12 +152,8 @@ func scanSession(sc rowScanner) (SessionRecord, error) {
 	if err != nil {
 		return SessionRecord{}, err
 	}
-	if goalID.Valid {
-		sess.GoalID = goalID.String
-	}
-	if taskID.Valid {
-		sess.TaskID = taskID.String
-	}
+	sess.GoalID = goalID.String
+	sess.TaskID = taskID.String
 	sess.ProtocolTier = rpcv1.AgentProtocolTier(tier)
 	sess.State = SessionState(state)
 	if sess.CreatedAt, err = parseTime(createdRaw); err != nil {
@@ -296,9 +292,7 @@ func scanApproval(sc rowScanner) (Approval, error) {
 	if err != nil {
 		return Approval{}, err
 	}
-	if opID.Valid {
-		a.OperationID = opID.String
-	}
+	a.OperationID = opID.String
 	a.RiskLevel = RiskLevel(risk)
 	a.Status = ApprovalStatus(status)
 	if a.ExpiresAt, err = parseTimePtr(expRaw); err != nil {
@@ -406,15 +400,9 @@ func scanArtifact(sc rowScanner) (Artifact, error) {
 	if err != nil {
 		return Artifact{}, err
 	}
-	if goalID.Valid {
-		a.GoalID = goalID.String
-	}
-	if taskID.Valid {
-		a.TaskID = taskID.String
-	}
-	if runID.Valid {
-		a.RunID = runID.String
-	}
+	a.GoalID = goalID.String
+	a.TaskID = taskID.String
+	a.RunID = runID.String
 	a.Evicted = evicted != 0
 	if a.CreatedAt, err = parseTime(createdRaw); err != nil {
 		return Artifact{}, err
@@ -543,10 +531,8 @@ func scanResearchSpec(sc rowScanner) (ResearchSpecRecord, error) {
 		return ResearchSpecRecord{}, err
 	}
 	sp.SnapshotMode = domain.SnapshotMode(mode)
-	if strings.TrimSpace(envRaw) != "" && strings.TrimSpace(envRaw) != "{}" {
-		if err := json.Unmarshal([]byte(envRaw), &sp.Env); err != nil {
-			return ResearchSpecRecord{}, fmt.Errorf("unmarshal env_fingerprint: %w", err)
-		}
+	if err := unmarshalEnvFingerprint(envRaw, &sp.Env); err != nil {
+		return ResearchSpecRecord{}, fmt.Errorf("unmarshal env_fingerprint: %w", err)
 	}
 	if sp.Datasets, err = unmarshalJSONSlice[domain.DatasetRef](dsRaw); err != nil {
 		return ResearchSpecRecord{}, fmt.Errorf("unmarshal dataset_refs: %w", err)
@@ -715,19 +701,13 @@ func scanResearchRun(sc rowScanner) (ResearchRunRecord, error) {
 	if err != nil {
 		return ResearchRunRecord{}, err
 	}
-	if taskID.Valid {
-		r.TaskID = taskID.String
-	}
-	if concArtifactID.Valid {
-		r.ConclusionArtifactID = concArtifactID.String
-	}
+	r.TaskID = taskID.String
+	r.ConclusionArtifactID = concArtifactID.String
 	r.Status = domain.ResearchRunStatus(status)
 	r.IsBaseline = isBaseline != 0
 	r.ExitCode = intPtrFromNull(exitCode)
-	if strings.TrimSpace(envRaw) != "" && strings.TrimSpace(envRaw) != "{}" {
-		if err := json.Unmarshal([]byte(envRaw), &r.Env); err != nil {
-			return ResearchRunRecord{}, fmt.Errorf("unmarshal run env_fingerprint: %w", err)
-		}
+	if err := unmarshalEnvFingerprint(envRaw, &r.Env); err != nil {
+		return ResearchRunRecord{}, fmt.Errorf("unmarshal run env_fingerprint: %w", err)
 	}
 	if r.AnomalyFlags, err = unmarshalJSONSlice[domain.AnomalyFlag](flagsRaw); err != nil {
 		return ResearchRunRecord{}, fmt.Errorf("unmarshal anomaly_flags: %w", err)
@@ -782,7 +762,7 @@ func (s *Store) RecordMetricsBatch(ctx context.Context, items []MetricRecord) ([
 			if !item.IsNaN {
 				val = sql.NullFloat64{Float64: item.Value, Valid: true}
 			}
-			recStr := formatTimeOrNow(item.RecordedAt, func() time.Time { return now })
+			recStr := formatTimeOrDefault(item.RecordedAt, now)
 			res, execErr := stmt.ExecContext(ctx,
 				item.RunID, nullableString(item.ArtifactID), item.Name, item.Step,
 				val, boolToInt(item.IsNaN), item.Unit, string(item.Source), recStr,
@@ -855,9 +835,7 @@ func scanMetric(sc rowScanner) (MetricRecord, error) {
 	if err != nil {
 		return MetricRecord{}, err
 	}
-	if artID.Valid {
-		m.ArtifactID = artID.String
-	}
+	m.ArtifactID = artID.String
 	m.IsNaN = isNaN != 0
 	if val.Valid && !m.IsNaN {
 		m.Value = val.Float64
@@ -867,4 +845,12 @@ func scanMetric(sc rowScanner) (MetricRecord, error) {
 		return MetricRecord{}, err
 	}
 	return m, nil
+}
+
+func unmarshalEnvFingerprint(raw string, dst *domain.EnvFingerprint) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return nil
+	}
+	return json.Unmarshal([]byte(trimmed), dst)
 }

@@ -278,14 +278,21 @@ func (c ChartSpec) EffectiveMode() ChartRenderMode {
 	return RenderModeNative
 }
 
+func validateVersionHeader(version uint8, schemaVersion string, sentinel error) error {
+	if version != Version1 {
+		return fmt.Errorf("%w: unsupported version %d", sentinel, version)
+	}
+	if schemaVersion != SchemaVersion {
+		return fmt.Errorf("%w: unsupported schema_version %q", sentinel, schemaVersion)
+	}
+	return nil
+}
+
 // Validate verifies versioned ChartSpec invariants. Either at least one native
 // series or a verified PNG/SVG ArtifactFallback must be present.
 func (c ChartSpec) Validate() error {
-	if c.Version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidChartSpec, c.Version)
-	}
-	if c.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", ErrInvalidChartSpec, c.SchemaVersion)
+	if err := validateVersionHeader(c.Version, c.SchemaVersion, ErrInvalidChartSpec); err != nil {
+		return err
 	}
 	if strings.TrimSpace(c.ID) == "" {
 		return fmt.Errorf("%w: chart id is required", ErrInvalidChartSpec)

@@ -78,6 +78,7 @@ func signalProcessTarget(
 	canGroup := target.pgid > 0 && target.pgid != selfPGID && target.pgid != selfPID
 	canPID := target.pid > 0 && target.pid != selfPID
 
+	fallbackPGID := 0
 	if canGroup {
 		err := ops.kill(-target.pgid, hard)
 		if err == nil {
@@ -90,21 +91,9 @@ func signalProcessTarget(
 		// group container still exists solely for zombie/exiting processes. Fall
 		// back to direct PID signaling so any live child is terminated while
 		// dead/zombie targets complete cleanly without spurious EPERM errors.
-		if !canPID {
-			return processTarget{}, false, nil
+		if !ops.isESRCH(err) {
+			fallbackPGID = target.pgid
 		}
-		pidErr := ops.kill(target.pid, hard)
-		if pidErr == nil {
-			nextPGID := target.pgid
-			if ops.isESRCH(err) {
-				nextPGID = 0
-			}
-			return processTarget{pid: target.pid, pgid: nextPGID}, true, nil
-		}
-		if ops.isESRCH(pidErr) || ops.isEPERM(pidErr) {
-			return processTarget{}, false, nil
-		}
-		return processTarget{}, false, pidErr
 	}
 
 	if !canPID {
@@ -112,7 +101,7 @@ func signalProcessTarget(
 	}
 	pidErr := ops.kill(target.pid, hard)
 	if pidErr == nil {
-		return processTarget{pid: target.pid, pgid: 0}, true, nil
+		return processTarget{pid: target.pid, pgid: fallbackPGID}, true, nil
 	}
 	if ops.isESRCH(pidErr) || ops.isEPERM(pidErr) {
 		return processTarget{}, false, nil

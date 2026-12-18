@@ -50,30 +50,7 @@ type PruneResult struct {
 	VacuumCalls    int   `json:"vacuum_calls"`
 }
 
-// CheckpointTruncate executes a controlled PRAGMA wal_checkpoint(TRUNCATE)
-// under the single-writer lock.
-func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error) {
-	if err := ctx.Err(); err != nil {
-		return CheckpointResult{}, err
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if s.closed {
-		return CheckpointResult{}, ErrClosed
-	}
-
-	var res CheckpointResult
-	if err := s.writer.QueryRowContext(
-		ctx, "PRAGMA wal_checkpoint(TRUNCATE);",
-	).Scan(&res.Busy, &res.LogFrames, &res.Checkpointed); err != nil {
-		return CheckpointResult{}, fmt.Errorf("wal_checkpoint(TRUNCATE): %w", err)
-	}
-	return res, nil
-}
-
-// IncrementalVacuum reclaims up to pages freelist pages via
-// PRAGMA incremental_vacuum(N) (or all freelist pages when pages <= 0).
-func (s *Store) IncrementalVacuum(ctx context.Context, pages int) error {
+func (s *Store) withWriterLocked(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -82,15 +59,37 @@ func (s *Store) IncrementalVacuum(ctx context.Context, pages int) error {
 	if s.closed {
 		return ErrClosed
 	}
+	return fn()
+}
 
-	stmt := "PRAGMA incremental_vacuum;"
-	if pages > 0 {
-		stmt = fmt.Sprintf("PRAGMA incremental_vacuum(%d);", pages)
-	}
-	if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
-		return fmt.Errorf("exec %q: %w", stmt, err)
-	}
-	return nil
+// CheckpointTruncate executes a controlled PRAGMA wal_checkpoint(TRUNCATE)
+// under the single-writer lock.
+func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error) {
+	var res CheckpointResult
+	err := s.withWriterLocked(ctx, func() error {
+		if err := s.writer.QueryRowContext(
+			ctx, "PRAGMA wal_checkpoint(TRUNCATE);",
+		).Scan(&res.Busy, &res.LogFrames, &res.Checkpointed); err != nil {
+			return fmt.Errorf("wal_checkpoint(TRUNCATE): %w", err)
+		}
+		return nil
+	})
+	return res, err
+}
+
+// IncrementalVacuum reclaims up to pages freelist pages via
+// PRAGMA incremental_vacuum(N) (or all freelist pages when pages <= 0).
+func (s *Store) IncrementalVacuum(ctx context.Context, pages int) error {
+	return s.withWriterLocked(ctx, func() error {
+		stmt := "PRAGMA incremental_vacuum;"
+		if pages > 0 {
+			stmt = fmt.Sprintf("PRAGMA incremental_vacuum(%d);", pages)
+		}
+		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("exec %q: %w", stmt, err)
+		}
+		return nil
+	})
 }
 
 // PruneRetention deletes expired rows from events and metrics in bounded
@@ -111,40 +110,16 @@ func (s *Store) PruneRetention(ctx context.Context, opts PruneOptions) (PruneRes
 
 	var res PruneResult
 	if !opts.EventsBefore.IsZero() {
-		cutoff := formatTime(opts.EventsBefore)
-		deleted, batches, err := s.pruneTableBatched(
-			ctx,
-			`DELETE FROM events
-			 WHERE event_id IN (
-			     SELECT event_id FROM events
-			     WHERE created_at < ?
-			     ORDER BY event_id ASC
-			     LIMIT ?
-			 )`,
-			cutoff, batchSize, opts.MaxBatches,
-		)
-		res.EventsDeleted = deleted
-		res.EventBatches = batches
+		deleted, batches, err := s.pruneExpiredRows(ctx, "events", "event_id", "created_at", opts.EventsBefore, batchSize, opts.MaxBatches)
+		res.EventsDeleted, res.EventBatches = deleted, batches
 		if err != nil {
 			return res, fmt.Errorf("prune events: %w", err)
 		}
 	}
 
 	if !opts.MetricsBefore.IsZero() {
-		cutoff := formatTime(opts.MetricsBefore)
-		deleted, batches, err := s.pruneTableBatched(
-			ctx,
-			`DELETE FROM metrics
-			 WHERE metric_id IN (
-			     SELECT metric_id FROM metrics
-			     WHERE recorded_at < ?
-			     ORDER BY metric_id ASC
-			     LIMIT ?
-			 )`,
-			cutoff, batchSize, opts.MaxBatches,
-		)
-		res.MetricsDeleted = deleted
-		res.MetricBatches = batches
+		deleted, batches, err := s.pruneExpiredRows(ctx, "metrics", "metric_id", "recorded_at", opts.MetricsBefore, batchSize, opts.MaxBatches)
+		res.MetricsDeleted, res.MetricBatches = deleted, batches
 		if err != nil {
 			return res, fmt.Errorf("prune metrics: %w", err)
 		}
@@ -157,6 +132,19 @@ func (s *Store) PruneRetention(ctx context.Context, opts PruneOptions) (PruneRes
 		res.VacuumCalls++
 	}
 	return res, nil
+}
+
+func (s *Store) pruneExpiredRows(
+	ctx context.Context,
+	table, pkCol, timeCol string,
+	before time.Time,
+	batchSize, maxBatches int,
+) (int64, int, error) {
+	deleteSQL := fmt.Sprintf(
+		`DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s < ? ORDER BY %s ASC LIMIT ?)`,
+		table, pkCol, pkCol, table, timeCol, pkCol,
+	)
+	return s.pruneTableBatched(ctx, deleteSQL, formatTime(before), batchSize, maxBatches)
 }
 
 func (s *Store) pruneTableBatched(

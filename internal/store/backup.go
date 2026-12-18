@@ -176,28 +176,30 @@ func VerifyBackup(ctx context.Context, backupPath string) (BackupVerification, e
 	return ver, nil
 }
 
+func querySingleStrings(ctx context.Context, db *sql.DB, query string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 func verifySQLiteDB(ctx context.Context, db *sql.DB, absPath string) (BackupVerification, error) {
-	rows, err := db.QueryContext(ctx, "PRAGMA integrity_check;")
+	results, err := querySingleStrings(ctx, db, "PRAGMA integrity_check;")
 	if err != nil {
 		return BackupVerification{}, fmt.Errorf("%w: integrity_check: %v",
 			ErrRestoreVerificationFailed, err)
 	}
-	var results []string
-	for rows.Next() {
-		var line string
-		if scanErr := rows.Scan(&line); scanErr != nil {
-			_ = rows.Close()
-			return BackupVerification{}, fmt.Errorf("%w: scan integrity_check: %v",
-				ErrRestoreVerificationFailed, scanErr)
-		}
-		results = append(results, line)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return BackupVerification{}, fmt.Errorf("%w: integrity_check rows: %v",
-			ErrRestoreVerificationFailed, err)
-	}
-	_ = rows.Close()
 	if len(results) != 1 || !strings.EqualFold(results[0], "ok") {
 		return BackupVerification{}, fmt.Errorf("%w: integrity_check failed: %v",
 			ErrRestoreVerificationFailed, results)
@@ -220,29 +222,17 @@ func verifySQLiteDB(ctx context.Context, db *sql.DB, absPath string) (BackupVeri
 			ErrRestoreVerificationFailed)
 	}
 
-	tblRows, err := db.QueryContext(
-		ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
+	tableNames, err := querySingleStrings(
+		ctx, db, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
 	)
 	if err != nil {
 		return BackupVerification{}, fmt.Errorf("%w: inspect tables: %v",
 			ErrRestoreVerificationFailed, err)
 	}
-	foundTables := make(map[string]bool)
-	for tblRows.Next() {
-		var name string
-		if scanErr := tblRows.Scan(&name); scanErr != nil {
-			_ = tblRows.Close()
-			return BackupVerification{}, fmt.Errorf("%w: scan table name: %v",
-				ErrRestoreVerificationFailed, scanErr)
-		}
+	foundTables := make(map[string]bool, len(tableNames))
+	for _, name := range tableNames {
 		foundTables[name] = true
 	}
-	if err := tblRows.Err(); err != nil {
-		_ = tblRows.Close()
-		return BackupVerification{}, fmt.Errorf("%w: table rows: %v",
-			ErrRestoreVerificationFailed, err)
-	}
-	_ = tblRows.Close()
 
 	for _, want := range expectedCoreTables {
 		if !foundTables[want] {
@@ -327,45 +317,26 @@ func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult,
 	}
 
 	prevPath := absTarget + ".pre-restore.bak"
-	prevWAL := prevPath + "-wal"
-	prevSHM := prevPath + "-shm"
-	_ = os.Remove(prevPath)
-	_ = os.Remove(prevWAL)
-	_ = os.Remove(prevSHM)
-
-	hadPrev := false
-	hadPrevWAL := false
-	hadPrevSHM := false
-	if _, statErr := os.Stat(absTarget); statErr == nil {
-		if err := os.Rename(absTarget, prevPath); err != nil {
-			return RestoreResult{}, fmt.Errorf("stash existing target db: %w", err)
+	stashed := make([]string, 0, 3)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(prevPath + suffix)
+		src := absTarget + suffix
+		if _, statErr := os.Stat(src); statErr != nil {
+			continue
 		}
-		hadPrev = true
-	}
-	if _, statErr := os.Stat(absTarget + "-wal"); statErr == nil {
-		if err := os.Rename(absTarget+"-wal", prevWAL); err == nil {
-			hadPrevWAL = true
-		} else {
-			_ = os.Remove(absTarget + "-wal")
+		if err := os.Rename(src, prevPath+suffix); err != nil {
+			if suffix == "" {
+				return RestoreResult{}, fmt.Errorf("stash existing target db: %w", err)
+			}
+			_ = os.Remove(src)
+			continue
 		}
-	}
-	if _, statErr := os.Stat(absTarget + "-shm"); statErr == nil {
-		if err := os.Rename(absTarget+"-shm", prevSHM); err == nil {
-			hadPrevSHM = true
-		} else {
-			_ = os.Remove(absTarget + "-shm")
-		}
+		stashed = append(stashed, suffix)
 	}
 
 	rollbackPrev := func() {
-		if hadPrev {
-			_ = os.Rename(prevPath, absTarget)
-		}
-		if hadPrevWAL {
-			_ = os.Rename(prevWAL, absTarget+"-wal")
-		}
-		if hadPrevSHM {
-			_ = os.Rename(prevSHM, absTarget+"-shm")
+		for _, suffix := range stashed {
+			_ = os.Rename(prevPath+suffix, absTarget+suffix)
 		}
 	}
 
@@ -385,14 +356,8 @@ func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult,
 			ErrRestoreVerificationFailed)
 	}
 
-	if hadPrev {
-		_ = os.Remove(prevPath)
-	}
-	if hadPrevWAL {
-		_ = os.Remove(prevWAL)
-	}
-	if hadPrevSHM {
-		_ = os.Remove(prevSHM)
+	for _, suffix := range stashed {
+		_ = os.Remove(prevPath + suffix)
 	}
 
 	return RestoreResult{

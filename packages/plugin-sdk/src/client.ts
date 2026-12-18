@@ -316,34 +316,29 @@ export class PluginHostClient {
       if (!(err instanceof JsonRpcError) || err.code !== RPC_ERROR_CODES.MESSAGE_TOO_LARGE) {
         this.log("error", "failed to write rpc error frame", {
           code,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorMessage(err),
         });
         return;
       }
     }
-    try {
-      this.writeFrame({
-        jsonrpc: JSONRPC_VERSION,
-        id,
-        error: {
-          code: RPC_ERROR_CODES.MESSAGE_TOO_LARGE,
-          message: `response exceeds max ${this.maxMessageBytes} bytes`,
-        },
-      });
-    } catch {
-      if (this.closed) {
-        return;
-      }
+    const fallbacks = [`response exceeds max ${this.maxMessageBytes} bytes`, "too large"];
+    for (let i = 0; i < fallbacks.length; i += 1) {
       try {
         this.writeFrame({
           jsonrpc: JSONRPC_VERSION,
           id,
-          error: { code: RPC_ERROR_CODES.MESSAGE_TOO_LARGE, message: "too large" },
+          error: { code: RPC_ERROR_CODES.MESSAGE_TOO_LARGE, message: fallbacks[i]! },
         });
+        return;
       } catch (fallbackErr) {
-        this.log("error", "failed to write compact rpc error frame", {
-          error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
-        });
+        if (this.closed) {
+          return;
+        }
+        if (i === fallbacks.length - 1) {
+          this.log("error", "failed to write compact rpc error frame", {
+            error: errorMessage(fallbackErr),
+          });
+        }
       }
     }
   }
@@ -471,7 +466,7 @@ export class PluginHostClient {
         } catch (err) {
           this.log("error", "notification handler failed", {
             method: req.method,
-            error: err instanceof Error ? err.message : String(err),
+            error: errorMessage(err),
           });
         }
       }
@@ -493,9 +488,8 @@ export class PluginHostClient {
       result = await handler(req.params);
     } catch (err) {
       const code = err instanceof JsonRpcError ? err.code : RPC_ERROR_CODES.INTERNAL_ERROR;
-      const message = err instanceof Error ? err.message : String(err);
       const data = err instanceof JsonRpcError ? err.data : undefined;
-      this.writeErrorFrame(req.id, code, message, data);
+      this.writeErrorFrame(req.id, code, errorMessage(err), data);
       return;
     }
 
@@ -513,8 +507,7 @@ export class PluginHostClient {
         return;
       }
       const code = err instanceof JsonRpcError ? err.code : RPC_ERROR_CODES.INTERNAL_ERROR;
-      const message = err instanceof Error ? err.message : String(err);
-      this.writeErrorFrame(req.id, code, message);
+      this.writeErrorFrame(req.id, code, errorMessage(err));
     }
   }
 
@@ -557,4 +550,8 @@ export class PluginHostClient {
       timedOut,
     };
   }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

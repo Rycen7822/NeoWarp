@@ -288,6 +288,14 @@ export function validateChartSpec(spec: ChartSpec): void {
   }
 }
 
+function validateViewPayload<K extends DeclarativeViewKind>(kind: K, payload: ViewPayloadMap[K]): void {
+  if (kind === "Table") {
+    validatePageInfo((payload as TableSpec).pagination);
+  } else if (kind === "Chart") {
+    validateChartSpec(payload as ChartSpec);
+  }
+}
+
 export function createViewEnvelope<K extends DeclarativeViewKind>(opts: {
   readonly viewId: string;
   readonly kind: K;
@@ -303,33 +311,16 @@ export function createViewEnvelope<K extends DeclarativeViewKind>(opts: {
   if (!Number.isInteger(revision) || revision < 1) {
     throw new RangeError(`snapshot revision must be >= 1, got ${revision}`);
   }
-  if (opts.kind === "Table") {
-    validatePageInfo((opts.payload as TableSpec).pagination);
-  } else if (opts.kind === "Chart") {
-    validateChartSpec(opts.payload as ChartSpec);
-  }
-  const env: {
-    apiVersion: PluginApiVersion;
-    viewId: string;
-    kind: K;
-    revision: number;
-    payload: ViewPayloadMap[K];
-    title?: string;
-    readOnly?: boolean;
-  } = {
+  validateViewPayload(opts.kind, opts.payload);
+  return {
     apiVersion: PLUGIN_API_VERSION,
     viewId: opts.viewId,
     kind: opts.kind,
     revision,
     payload: opts.payload,
+    ...(opts.title !== undefined ? { title: opts.title } : {}),
+    ...(opts.readOnly !== undefined ? { readOnly: opts.readOnly } : {}),
   };
-  if (opts.title !== undefined) {
-    env.title = opts.title;
-  }
-  if (opts.readOnly !== undefined) {
-    env.readOnly = opts.readOnly;
-  }
-  return env;
 }
 
 export function createViewPatch<K extends DeclarativeViewKind>(
@@ -337,31 +328,16 @@ export function createViewPatch<K extends DeclarativeViewKind>(
   payload: ViewPayloadMap[K],
   title?: string,
 ): ViewPatch<K> {
-  if (current.kind === "Table") {
-    validatePageInfo((payload as TableSpec).pagination);
-  } else if (current.kind === "Chart") {
-    validateChartSpec(payload as ChartSpec);
-  }
-  const patch: {
-    apiVersion: PluginApiVersion;
-    viewId: string;
-    kind: K;
-    baseRevision: number;
-    revision: number;
-    payload: ViewPayloadMap[K];
-    title?: string;
-  } = {
+  validateViewPayload(current.kind, payload);
+  return {
     apiVersion: PLUGIN_API_VERSION,
     viewId: current.viewId,
     kind: current.kind,
     baseRevision: current.revision,
     revision: current.revision + 1,
     payload,
+    ...(title !== undefined ? { title } : {}),
   };
-  if (title !== undefined) {
-    patch.title = title;
-  }
-  return patch;
 }
 
 export function applyViewPatch<K extends DeclarativeViewKind>(
@@ -396,29 +372,16 @@ export function applyViewPatch<K extends DeclarativeViewKind>(
       }
     }
   }
-  const next: {
-    apiVersion: PluginApiVersion;
-    viewId: string;
-    kind: K;
-    revision: number;
-    payload: ViewPayloadMap[K];
-    title?: string;
-    readOnly?: boolean;
-  } = {
+  const nextTitle = patch.title ?? current.title;
+  return {
     apiVersion: current.apiVersion,
     viewId: current.viewId,
     kind: current.kind,
     revision: patch.revision,
     payload: patch.payload,
+    ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+    ...(current.readOnly !== undefined ? { readOnly: current.readOnly } : {}),
   };
-  const nextTitle = patch.title ?? current.title;
-  if (nextTitle !== undefined) {
-    next.title = nextTitle;
-  }
-  if (current.readOnly !== undefined) {
-    next.readOnly = current.readOnly;
-  }
-  return next;
 }
 
 function makeViewBuilder<K extends DeclarativeViewKind>(kind: K) {

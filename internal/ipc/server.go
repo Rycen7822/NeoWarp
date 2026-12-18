@@ -345,13 +345,17 @@ func (s *Server) UnsubscribeConn(ctx context.Context, topic string) error {
 	s.connsMu.Lock()
 	defer s.connsMu.Unlock()
 	delete(sc.topics, topic)
+	s.removeTopicSubLocked(topic, sc)
+	return nil
+}
+
+func (s *Server) removeTopicSubLocked(topic string, sc *serverConn) {
 	if subs, exists := s.topics[topic]; exists {
 		delete(subs, sc)
 		if len(subs) == 0 {
 			delete(s.topics, topic)
 		}
 	}
-	return nil
 }
 
 // NotifyTopic sends a JSON-RPC 2.0 notification only to connections subscribed
@@ -402,6 +406,16 @@ func connFromContext(ctx context.Context) (*serverConn, bool) {
 	return sc, ok && sc != nil
 }
 
+func (s *Server) snapshotConns() []*serverConn {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	targets := make([]*serverConn, 0, len(s.conns))
+	for c := range s.conns {
+		targets = append(targets, c)
+	}
+	return targets
+}
+
 // BroadcastNotification sends a JSON-RPC 2.0 notification to every attached
 // client connection.
 func (s *Server) BroadcastNotification(method string, params any) error {
@@ -409,14 +423,7 @@ func (s *Server) BroadcastNotification(method string, params any) error {
 	if err != nil {
 		return err
 	}
-	s.connsMu.Lock()
-	targets := make([]*serverConn, 0, len(s.conns))
-	for c := range s.conns {
-		targets = append(targets, c)
-	}
-	s.connsMu.Unlock()
-
-	for _, c := range targets {
+	for _, c := range s.snapshotConns() {
 		s.enqueueNotification(c, frame)
 	}
 	return nil
@@ -424,14 +431,7 @@ func (s *Server) BroadcastNotification(method string, params any) error {
 
 // CloseConnections closes all currently attached client connections.
 func (s *Server) CloseConnections() {
-	s.connsMu.Lock()
-	targets := make([]*serverConn, 0, len(s.conns))
-	for c := range s.conns {
-		targets = append(targets, c)
-	}
-	s.connsMu.Unlock()
-
-	for _, c := range targets {
+	for _, c := range s.snapshotConns() {
 		c.close()
 	}
 }
@@ -450,12 +450,7 @@ func (s *Server) removeConn(sc *serverConn) {
 	s.connsMu.Lock()
 	delete(s.conns, sc)
 	for topic := range sc.topics {
-		if subs, ok := s.topics[topic]; ok {
-			delete(subs, sc)
-			if len(subs) == 0 {
-				delete(s.topics, topic)
-			}
-		}
+		s.removeTopicSubLocked(topic, sc)
 	}
 	sc.topics = nil
 	s.connsMu.Unlock()
@@ -588,25 +583,27 @@ type writeDeadliner interface {
 	SetWriteDeadline(time.Time) error
 }
 
-func (s *Server) writeRawFrame(sc *serverConn, frame []byte) error {
+func (s *Server) withWriteDeadline(sc *serverConn, fn func() error) error {
 	sc.writeMu.Lock()
 	defer sc.writeMu.Unlock()
 	if dl, ok := sc.rw.(writeDeadliner); ok && s.cfg.WriteTimeout > 0 {
 		_ = dl.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
 		defer func() { _ = dl.SetWriteDeadline(time.Time{}) }()
 	}
-	_, err := sc.rw.Write(frame)
-	return err
+	return fn()
+}
+
+func (s *Server) writeRawFrame(sc *serverConn, frame []byte) error {
+	return s.withWriteDeadline(sc, func() error {
+		_, err := sc.rw.Write(frame)
+		return err
+	})
 }
 
 func (s *Server) writeMessage(sc *serverConn, msg any) error {
-	sc.writeMu.Lock()
-	defer sc.writeMu.Unlock()
-	if dl, ok := sc.rw.(writeDeadliner); ok && s.cfg.WriteTimeout > 0 {
-		_ = dl.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
-		defer func() { _ = dl.SetWriteDeadline(time.Time{}) }()
-	}
-	return rpcv1.WriteMessageBounded(sc.rw, msg, s.cfg.MaxMessageBytes)
+	return s.withWriteDeadline(sc, func() error {
+		return rpcv1.WriteMessageBounded(sc.rw, msg, s.cfg.MaxMessageBytes)
+	})
 }
 
 func mapRPCError(err error) (int, string, any) {

@@ -22,8 +22,8 @@ func (s *Store) CreateGoal(ctx context.Context, g domain.Goal) error {
 		return fmt.Errorf("marshal acceptance_criteria: %w", err)
 	}
 	now := s.now()
-	createdAt := formatTimeOrNow(g.CreatedAt, func() time.Time { return now })
-	updatedAt := formatTimeOrNow(g.UpdatedAt, func() time.Time { return now })
+	createdAt := formatTimeOrDefault(g.CreatedAt, now)
+	updatedAt := formatTimeOrDefault(g.UpdatedAt, now)
 
 	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
 		_, execErr := tx.ExecContext(ctx, `
@@ -160,8 +160,7 @@ func (s *Store) RecordOperation(
 		return Operation{}, false, err
 	}
 
-	now := s.now()
-	createdAt := formatTimeOrNow(req.CreatedAt, func() time.Time { return now })
+	createdAt := formatTimeOrDefault(req.CreatedAt, s.now())
 
 	var out Operation
 	var created bool
@@ -374,8 +373,8 @@ func (s *Store) CreateTask(ctx context.Context, t TaskRecord) error {
 		return err
 	}
 	now := s.now()
-	createdAt := formatTimeOrNow(t.CreatedAt, func() time.Time { return now })
-	updatedAt := formatTimeOrNow(t.UpdatedAt, func() time.Time { return now })
+	createdAt := formatTimeOrDefault(t.CreatedAt, now)
+	updatedAt := formatTimeOrDefault(t.UpdatedAt, now)
 
 	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
 		_, execErr := tx.ExecContext(ctx, `
@@ -534,12 +533,10 @@ func (s *Store) ClaimTaskTx(ctx context.Context, req ClaimTaskRequest) (ClaimTas
 		if updErr != nil {
 			return fmt.Errorf("update claimed task: %w", updErr)
 		}
-		affected, raErr := updRes.RowsAffected()
-		if raErr != nil {
-			return raErr
-		}
-		if affected != 1 {
-			return fmt.Errorf("%w: task %q could not be claimed", ErrTaskNotClaimable, req.TaskID)
+		if err := requireRowsAffected(
+			updRes, fmt.Errorf("%w: task %q could not be claimed", ErrTaskNotClaimable, req.TaskID),
+		); err != nil {
+			return err
 		}
 
 		primaryResourceID := req.ResourceID
@@ -842,12 +839,10 @@ func (s *Store) UpdateTaskWithFence(
 		if execErr != nil {
 			return fmt.Errorf("fenced update task %q: %w", req.TaskID, execErr)
 		}
-		n, raErr := res.RowsAffected()
-		if raErr != nil {
-			return raErr
-		}
-		if n == 0 {
-			return fmt.Errorf("%w: task_id=%q fence=%d", ErrStaleFence, req.TaskID, req.FenceToken)
+		if err := requireRowsAffected(
+			res, fmt.Errorf("%w: task_id=%q fence=%d", ErrStaleFence, req.TaskID, req.FenceToken),
+		); err != nil {
+			return err
 		}
 		updated = cur
 		return nil
@@ -915,12 +910,10 @@ func (s *Store) TransitionTask(
 		if execErr != nil {
 			return fmt.Errorf("transition task %q: %w", req.TaskID, execErr)
 		}
-		n, raErr := res.RowsAffected()
-		if raErr != nil {
-			return raErr
-		}
-		if n == 0 {
-			return fmt.Errorf("%w: task %q CAS failed", ErrStaleFence, req.TaskID)
+		if err := requireRowsAffected(
+			res, fmt.Errorf("%w: task %q CAS failed", ErrStaleFence, req.TaskID),
+		); err != nil {
+			return err
 		}
 		updated = cur
 		return nil
@@ -954,9 +947,7 @@ func scanTask(sc rowScanner) (TaskRecord, error) {
 	}
 	rec.State = domain.TaskState(state)
 	rec.FenceToken = uint64(fence)
-	if opID.Valid {
-		rec.OperationID = opID.String
-	}
+	rec.OperationID = opID.String
 	if rec.LeaseDeadline, err = parseTimePtr(leaseDeadlineRaw); err != nil {
 		return TaskRecord{}, err
 	}
@@ -1049,9 +1040,7 @@ func scanTaskAttempt(sc rowScanner) (TaskAttempt, error) {
 	if err != nil {
 		return TaskAttempt{}, err
 	}
-	if opID.Valid {
-		a.OperationID = opID.String
-	}
+	a.OperationID = opID.String
 	a.FenceToken = uint64(fence)
 	a.ExitCode = intPtrFromNull(exitCode)
 	if a.StartedAt, err = parseTime(startedRaw); err != nil {
@@ -1171,14 +1160,7 @@ func (s *Store) RenewLease(
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrStaleFence
-		}
-		return nil
+		return requireRowsAffected(res, ErrStaleFence)
 	})
 }
 
@@ -1231,14 +1213,7 @@ func (s *Store) UpdateLeaseState(
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
+		return requireRowsAffected(res, ErrNotFound)
 	})
 }
 
@@ -1310,8 +1285,8 @@ func (s *Store) InsertOutbox(ctx context.Context, o OutboxEntry) (OutboxEntry, e
 		return OutboxEntry{}, err
 	}
 	now := s.now()
-	createdAt := formatTimeOrNow(o.CreatedAt, func() time.Time { return now })
-	updatedAt := formatTimeOrNow(o.UpdatedAt, func() time.Time { return now })
+	createdAt := formatTimeOrDefault(o.CreatedAt, now)
+	updatedAt := formatTimeOrDefault(o.UpdatedAt, now)
 
 	var inserted OutboxEntry
 	err = s.withWriterTx(ctx, func(tx *sql.Tx) error {
@@ -1405,9 +1380,7 @@ func scanOutbox(sc rowScanner) (OutboxEntry, error) {
 	if err != nil {
 		return OutboxEntry{}, err
 	}
-	if taskID.Valid {
-		o.TaskID = taskID.String
-	}
+	o.TaskID = taskID.String
 	o.FenceToken = uint64(fence)
 	o.Status = OutboxStatus(status)
 	if o.DispatchedAt, err = parseTimePtr(dispRaw); err != nil {
@@ -1542,12 +1515,8 @@ func scanEvent(sc rowScanner) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
-	if goalID.Valid {
-		ev.GoalID = goalID.String
-	}
-	if taskID.Valid {
-		ev.TaskID = taskID.String
-	}
+	ev.GoalID = goalID.String
+	ev.TaskID = taskID.String
 	ev.Redacted = redacted != 0
 	if ev.CreatedAt, err = parseTime(createdRaw); err != nil {
 		return Event{}, err

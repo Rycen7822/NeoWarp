@@ -396,10 +396,7 @@ func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, err
 		if err != nil {
 			return nil, err
 		}
-		if list == nil {
-			list = []bots.Bot{}
-		}
-		return map[string]any{"bots": list, "suspended": d.botsSuspended.Load()}, nil
+		return map[string]any{"bots": nonNilSlice(list), "suspended": d.botsSuspended.Load()}, nil
 	})
 }
 
@@ -529,10 +526,7 @@ func (d *Daemon) handleBotItemList(ctx context.Context, raw json.RawMessage) (an
 		if err != nil {
 			return nil, err
 		}
-		if list == nil {
-			list = []items.Item{}
-		}
-		return map[string]any{"items": list}, nil
+		return map[string]any{"items": nonNilSlice(list)}, nil
 	})
 }
 
@@ -990,10 +984,7 @@ func (d *Daemon) handleBotOrchInbox(ctx context.Context, raw json.RawMessage) (a
 		if err != nil {
 			return nil, err
 		}
-		if msgs == nil {
-			msgs = []control.Message{}
-		}
-		return map[string]any{"messages": msgs}, nil
+		return map[string]any{"messages": nonNilSlice(msgs)}, nil
 	})
 }
 
@@ -1065,10 +1056,7 @@ func (d *Daemon) handleBotOrchGateList(ctx context.Context, raw json.RawMessage)
 		if err != nil {
 			return nil, err
 		}
-		if gates == nil {
-			gates = []control.DecisionGate{}
-		}
-		return map[string]any{"gates": gates}, nil
+		return map[string]any{"gates": nonNilSlice(gates)}, nil
 	})
 }
 
@@ -1200,10 +1188,7 @@ func (d *Daemon) handleBotGroupList(ctx context.Context, _ json.RawMessage) (any
 		if err != nil {
 			return nil, err
 		}
-		if list == nil {
-			list = []groups.Group{}
-		}
-		return map[string]any{"groups": list}, nil
+		return map[string]any{"groups": nonNilSlice(list)}, nil
 	})
 }
 
@@ -1412,10 +1397,7 @@ func (d *Daemon) handleBotSkillProposalList(ctx context.Context, raw json.RawMes
 			if err != nil {
 				return nil, err
 			}
-			if list == nil {
-				list = []maintenance.SkillProposal{}
-			}
-			return map[string]any{"proposals": list}, nil
+			return map[string]any{"proposals": nonNilSlice(list)}, nil
 		}
 		var where []string
 		var args []any
@@ -1460,18 +1442,28 @@ func (d *Daemon) handleBotSkillProposalList(ctx context.Context, raw json.RawMes
 	})
 }
 
-func (d *Daemon) handleBotSkillProposalApprove(ctx context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) withLockedSkillProposal(
+	ctx context.Context,
+	raw json.RawMessage,
+	fn func(svc *botsService, proposalID string) (any, error),
+) (any, error) {
 	var params struct {
 		ProposalID string `json:"proposal_id"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ProposalID) == "" {
 		return nil, invalidParamsErr(errors.New("proposal_id is required"))
 	}
+	proposalID := strings.TrimSpace(params.ProposalID)
 	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
 		svc.proposalMu.Lock()
 		defer svc.proposalMu.Unlock()
+		return fn(svc, proposalID)
+	})
+}
 
-		prop, err := svc.proposals.Get(ctx, strings.TrimSpace(params.ProposalID))
+func (d *Daemon) handleBotSkillProposalApprove(ctx context.Context, raw json.RawMessage) (any, error) {
+	return d.withLockedSkillProposal(ctx, raw, func(svc *botsService, proposalID string) (any, error) {
+		prop, err := svc.proposals.Get(ctx, proposalID)
 		if err != nil {
 			return nil, err
 		}
@@ -1492,17 +1484,8 @@ func (d *Daemon) handleBotSkillProposalApprove(ctx context.Context, raw json.Raw
 }
 
 func (d *Daemon) handleBotSkillProposalReject(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ProposalID string `json:"proposal_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ProposalID) == "" {
-		return nil, invalidParamsErr(errors.New("proposal_id is required"))
-	}
-	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
-		svc.proposalMu.Lock()
-		defer svc.proposalMu.Unlock()
-
-		updated, err := svc.proposals.RejectProposal(ctx, strings.TrimSpace(params.ProposalID))
+	return d.withLockedSkillProposal(ctx, raw, func(svc *botsService, proposalID string) (any, error) {
+		updated, err := svc.proposals.RejectProposal(ctx, proposalID)
 		if err != nil {
 			return nil, err
 		}

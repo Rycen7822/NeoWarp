@@ -258,11 +258,8 @@ type ExperimentSyncSpec struct {
 // Validate checks sync provider, URI scheme, embedded-credential safety, and
 // external read-only dataset protection.
 func (s ExperimentSyncSpec) Validate() error {
-	if s.Version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidAdapterSpec, s.Version)
-	}
-	if s.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", ErrInvalidAdapterSpec, s.SchemaVersion)
+	if err := validateVersionHeader(s.Version, s.SchemaVersion, ErrInvalidAdapterSpec); err != nil {
+		return err
 	}
 	if !s.Provider.Valid() {
 		return fmt.Errorf("%w: unsupported sync provider %q", ErrInvalidAdapterSpec, s.Provider)
@@ -343,11 +340,8 @@ type PDFReadRequest struct {
 
 // Validate checks PDF path safety, page range bounds, and handoff rules.
 func (r PDFReadRequest) Validate() error {
-	if r.Version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidAdapterSpec, r.Version)
-	}
-	if r.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", ErrInvalidAdapterSpec, r.SchemaVersion)
+	if err := validateVersionHeader(r.Version, r.SchemaVersion, ErrInvalidAdapterSpec); err != nil {
+		return err
 	}
 	if !r.Mode.Valid() {
 		return fmt.Errorf("%w: unsupported pdf mode %q", ErrInvalidAdapterSpec, r.Mode)

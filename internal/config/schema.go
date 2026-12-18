@@ -350,6 +350,20 @@ func boolOrDefault(v *bool, def bool) bool {
 	return *v
 }
 
+func intInRange(v, minVal, maxVal, def int) int {
+	if v < minVal || v > maxVal {
+		return def
+	}
+	return v
+}
+
+func clampIntPtr(v *int, minVal, maxVal, def int) int {
+	if v == nil {
+		return def
+	}
+	return min(max(*v, minVal), maxVal)
+}
+
 // BoolPtr returns a newly allocated pointer to v.
 func BoolPtr(v bool) *bool { return &v }
 
@@ -464,16 +478,7 @@ func (s Settings) EffectiveNewTabPlacement() NewTabPlacement {
 
 // EffectiveTerminalPadding returns the uniform terminal viewport padding in DIPs (default 6).
 func (s Settings) EffectiveTerminalPadding() int {
-	if s.TerminalPadding == nil {
-		return DefaultTerminalPadding
-	}
-	if *s.TerminalPadding < 0 {
-		return 0
-	}
-	if *s.TerminalPadding > 24 {
-		return 24
-	}
-	return *s.TerminalPadding
+	return clampIntPtr(s.TerminalPadding, 0, 24, DefaultTerminalPadding)
 }
 
 // EffectiveEditorLineNumbers returns the code preview line-number mode (default absolute).
@@ -494,16 +499,7 @@ func (s Settings) EffectiveReviewDiffLayout() DiffLayout {
 
 // EffectiveAutoCollapseDiffLines returns the auto-collapse diff line threshold (default 1000).
 func (s Settings) EffectiveAutoCollapseDiffLines() int {
-	if s.AutoCollapseDiffLines == nil {
-		return DefaultAutoCollapseDiffLines
-	}
-	if *s.AutoCollapseDiffLines < 0 {
-		return 0
-	}
-	if *s.AutoCollapseDiffLines > 10000 {
-		return 10000
-	}
-	return *s.AutoCollapseDiffLines
+	return clampIntPtr(s.AutoCollapseDiffLines, 0, 10000, DefaultAutoCollapseDiffLines)
 }
 
 func isNonFiniteFloat32(v float32) bool {
@@ -521,18 +517,12 @@ func (s Settings) EffectiveScrollMultiplier() float32 {
 
 // EffectiveScrollbackMiB returns the per-terminal scrollback cap in MiB (default 4).
 func (s Settings) EffectiveScrollbackMiB() int {
-	if s.ScrollbackMiB < 1 || s.ScrollbackMiB > 16 {
-		return DefaultScrollbackMiB
-	}
-	return s.ScrollbackMiB
+	return intInRange(s.ScrollbackMiB, 1, 16, DefaultScrollbackMiB)
 }
 
 // EffectiveUndoCloseMax returns the bounded undo-close stack depth (default 20).
 func (s Settings) EffectiveUndoCloseMax() int {
-	if s.UndoCloseMax < 1 || s.UndoCloseMax > 50 {
-		return DefaultUndoCloseMax
-	}
-	return s.UndoCloseMax
+	return intInRange(s.UndoCloseMax, 1, 50, DefaultUndoCloseMax)
 }
 
 // EffectiveWorkingDirMode returns the new-session working directory mode (default previous).
@@ -561,34 +551,22 @@ func (s Settings) EffectiveClipboardPolicy() ClipboardPolicy {
 
 // EffectiveCustomWindowCols returns the custom startup column count (default 120).
 func (s Settings) EffectiveCustomWindowCols() int {
-	if s.CustomWindowCols < 40 || s.CustomWindowCols > 300 {
-		return DefaultCustomWindowCols
-	}
-	return s.CustomWindowCols
+	return intInRange(s.CustomWindowCols, 40, 300, DefaultCustomWindowCols)
 }
 
 // EffectiveCustomWindowRows returns the custom startup row count (default 40).
 func (s Settings) EffectiveCustomWindowRows() int {
-	if s.CustomWindowRows < 15 || s.CustomWindowRows > 120 {
-		return DefaultCustomWindowRows
-	}
-	return s.CustomWindowRows
+	return intInRange(s.CustomWindowRows, 15, 120, DefaultCustomWindowRows)
 }
 
 // EffectiveWindowOpacity returns the window opacity percentage (50..100, default 100).
 func (s Settings) EffectiveWindowOpacity() int {
-	if s.WindowOpacity < 50 || s.WindowOpacity > 100 {
-		return DefaultWindowOpacity
-	}
-	return s.WindowOpacity
+	return intInRange(s.WindowOpacity, 50, 100, DefaultWindowOpacity)
 }
 
 // EffectiveUIZoom returns the global UI zoom percentage (50..350, default 100).
 func (s Settings) EffectiveUIZoom() int {
-	if s.UIZoom < 50 || s.UIZoom > 350 {
-		return DefaultUIZoom
-	}
-	return s.UIZoom
+	return intInRange(s.UIZoom, 50, 350, DefaultUIZoom)
 }
 
 // UIZoomFactor returns the global UI zoom multiplier (default 1.0).
@@ -641,13 +619,7 @@ func (s Settings) EffectiveChatFontScale() int {
 	if s.ChatFontScale <= 0 {
 		return DefaultChatFontScale
 	}
-	if s.ChatFontScale < MinChatFontScale {
-		return MinChatFontScale
-	}
-	if s.ChatFontScale > MaxChatFontScale {
-		return MaxChatFontScale
-	}
-	return s.ChatFontScale
+	return min(max(s.ChatFontScale, MinChatFontScale), MaxChatFontScale)
 }
 
 // DefaultSettings returns a fresh v1 Settings value with Campbell theme,

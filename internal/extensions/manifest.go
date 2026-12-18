@@ -206,53 +206,28 @@ func ResolveIsolationPolicy(manifest PluginManifest, origin PluginOrigin) Isolat
 	if requested == "" {
 		requested = rpcv1.IsolationDedicated
 	}
-
-	if origin != OriginBuiltIn {
+	dedicated := func(forced bool, reason string) IsolationDecision {
 		return IsolationDecision{
 			Requested: requested,
 			Effective: rpcv1.IsolationDedicated,
 			HostGroup: dedicatedHostKey(manifest.ID),
-			Forced:    requested == rpcv1.IsolationShared,
-			Reason:    "third-party plugin requires dedicated process isolation",
+			Forced:    forced,
+			Reason:    reason,
 		}
 	}
-	if manifest.SSE {
-		return IsolationDecision{
-			Requested: requested,
-			Effective: rpcv1.IsolationDedicated,
-			HostGroup: dedicatedHostKey(manifest.ID),
-			Forced:    requested == rpcv1.IsolationShared,
-			Reason:    "plugin declares sse capability/protocol",
-		}
-	}
-	if manifest.MCP {
-		return IsolationDecision{
-			Requested: requested,
-			Effective: rpcv1.IsolationDedicated,
-			HostGroup: dedicatedHostKey(manifest.ID),
-			Forced:    requested == rpcv1.IsolationShared,
-			Reason:    "plugin declares mcp capability/protocol",
-		}
-	}
-	if manifest.LongLivedConnections {
-		return IsolationDecision{
-			Requested: requested,
-			Effective: rpcv1.IsolationDedicated,
-			HostGroup: dedicatedHostKey(manifest.ID),
-			Forced:    requested == rpcv1.IsolationShared,
-			Reason:    "plugin declares long_lived_connections",
-		}
-	}
-	if manifest.SpawnsSubprocesses {
-		return IsolationDecision{
-			Requested: requested,
-			Effective: rpcv1.IsolationDedicated,
-			HostGroup: dedicatedHostKey(manifest.ID),
-			Forced:    requested == rpcv1.IsolationShared,
-			Reason:    "plugin declares spawns_subprocesses",
-		}
-	}
-	if requested == rpcv1.IsolationShared {
+	forcedIfShared := requested == rpcv1.IsolationShared
+	switch {
+	case origin != OriginBuiltIn:
+		return dedicated(forcedIfShared, "third-party plugin requires dedicated process isolation")
+	case manifest.SSE:
+		return dedicated(forcedIfShared, "plugin declares sse capability/protocol")
+	case manifest.MCP:
+		return dedicated(forcedIfShared, "plugin declares mcp capability/protocol")
+	case manifest.LongLivedConnections:
+		return dedicated(forcedIfShared, "plugin declares long_lived_connections")
+	case manifest.SpawnsSubprocesses:
+		return dedicated(forcedIfShared, "plugin declares spawns_subprocesses")
+	case requested == rpcv1.IsolationShared:
 		return IsolationDecision{
 			Requested: requested,
 			Effective: rpcv1.IsolationShared,
@@ -260,13 +235,8 @@ func ResolveIsolationPolicy(manifest PluginManifest, origin PluginOrigin) Isolat
 			Forced:    false,
 			Reason:    "built-in lightweight plugin eligible for shared host group",
 		}
-	}
-	return IsolationDecision{
-		Requested: requested,
-		Effective: rpcv1.IsolationDedicated,
-		HostGroup: dedicatedHostKey(manifest.ID),
-		Forced:    false,
-		Reason:    "dedicated isolation requested or default",
+	default:
+		return dedicated(false, "dedicated isolation requested or default")
 	}
 }
 

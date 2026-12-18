@@ -269,7 +269,7 @@ func (r *FileReporter) writeSanitizedReport(ctx context.Context, report CrashRep
 		fileName = r.nextCrashID("crash", r.now().UTC())
 	}
 	targetPath := filepath.Join(r.crashDir, fileName+".json")
-	if err := atomicWriteDiagFile(targetPath, raw, 0o600); err != nil {
+	if err := pathguard.WriteFileAtomic(targetPath, raw, 0o600); err != nil {
 		return "", fmt.Errorf("diag: write crash report %s: %w", targetPath, err)
 	}
 	return targetPath, nil
@@ -322,10 +322,6 @@ func sanitizeFileToken(id string) string {
 	return cleaned
 }
 
-func atomicWriteDiagFile(targetPath string, data []byte, perm os.FileMode) error {
-	return pathguard.WriteFileAtomic(targetPath, data, perm)
-}
-
 func scrubBinaryFileInPlace(path string, sanitizer Sanitizer, environ []string) error {
 	ss, ok := sanitizer.(*SecretSanitizer)
 	if !ok {
@@ -339,5 +335,5 @@ func scrubBinaryFileInPlace(path string, sanitizer Sanitizer, environ []string) 
 	if ss.ScrubBytesInPlace(data, extra...) == 0 {
 		return nil
 	}
-	return atomicWriteDiagFile(path, data, 0o600)
+	return pathguard.WriteFileAtomic(path, data, 0o600)
 }

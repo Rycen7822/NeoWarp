@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -425,15 +424,29 @@ func (d *Daemon) openOrGetLiveSession(
 	svc.liveMu.Unlock()
 
 	if pid := strings.TrimSpace(live.SessionID()); pid != "" && pid != in.Session.ProviderSessionID {
-		now := chatjournal.FormatTime(time.Now().UTC())
-		_, _ = svc.db.ExecContext(
-			ctx,
-			`UPDATE chat_sessions SET provider_session_id = ?, updated_at = ?
-			 WHERE id = ? AND closed_at IS NULL AND claim_status != 'closed'`,
-			pid, now, sessID,
-		)
+		updateProviderSessionID(ctx, svc, sessID, pid)
 	}
 	return live, entry, nil
+}
+
+func currentLiveSession(svc *chatService, sessionID string) (adapters.LiveSession, *liveSessionEntry) {
+	svc.liveMu.Lock()
+	entry := svc.liveSessions[sessionID]
+	var live adapters.LiveSession
+	if entry != nil {
+		live = entry.session
+	}
+	svc.liveMu.Unlock()
+	return live, entry
+}
+
+func updateProviderSessionID(ctx context.Context, svc *chatService, sessionID, pid string) {
+	_, _ = svc.db.ExecContext(
+		ctx,
+		`UPDATE chat_sessions SET provider_session_id = ?, updated_at = ?
+		 WHERE id = ? AND closed_at IS NULL AND claim_status != 'closed'`,
+		pid, chatjournal.FormatTime(time.Now().UTC()), sessionID,
+	)
 }
 
 func (d *Daemon) currentLivePermissionMode(
@@ -544,36 +557,10 @@ func (d *Daemon) handleLiveAdapterEvent(
 		}}, true)
 
 	case adapters.EventTextDelta:
-		if ev.Delta == "" {
-			return
-		}
-		turn.mu.Lock()
-		turn.active = true
-		if turn.assistantItemID == "" {
-			turn.assistantItemID = newDaemonID("asst")
-		}
-		turn.textBuf.WriteString(ev.Delta)
-		itemID := turn.assistantItemID
-		tid := turn.turnID
-		epoch := turn.epoch
-		turn.mu.Unlock()
-		_ = d.PublishChatDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindMessage, "assistant", tid, ev.Delta)
+		d.handleLiveTextDelta(ctx, sessionID, turn, ev.Delta, false)
 
 	case adapters.EventThinkingDelta:
-		if ev.Delta == "" {
-			return
-		}
-		turn.mu.Lock()
-		turn.active = true
-		if turn.reasoningItemID == "" {
-			turn.reasoningItemID = newDaemonID("think")
-		}
-		turn.reasoningBuf.WriteString(ev.Delta)
-		itemID := turn.reasoningItemID
-		tid := turn.turnID
-		epoch := turn.epoch
-		turn.mu.Unlock()
-		_ = d.PublishChatDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindMessage, "reasoning", tid, ev.Delta)
+		d.handleLiveTextDelta(ctx, sessionID, turn, ev.Delta, true)
 
 	case adapters.EventToolStart, adapters.EventToolUpdate, adapters.EventToolEnd:
 		d.handleLiveToolEvent(ctx, sessionID, turn, ev)
@@ -604,6 +591,34 @@ func (d *Daemon) handleLiveAdapterEvent(
 			d.recordLiveTurnFailure(ctx, svc, sessionID, turn, detail)
 		}
 	}
+}
+
+func (d *Daemon) handleLiveTextDelta(ctx context.Context, sessionID string, turn *liveTurnState, delta string, reasoning bool) {
+	if delta == "" {
+		return
+	}
+	role := "assistant"
+	turn.mu.Lock()
+	turn.active = true
+	var itemID string
+	if reasoning {
+		role = "reasoning"
+		if turn.reasoningItemID == "" {
+			turn.reasoningItemID = newDaemonID("think")
+		}
+		turn.reasoningBuf.WriteString(delta)
+		itemID = turn.reasoningItemID
+	} else {
+		if turn.assistantItemID == "" {
+			turn.assistantItemID = newDaemonID("asst")
+		}
+		turn.textBuf.WriteString(delta)
+		itemID = turn.assistantItemID
+	}
+	tid := turn.turnID
+	epoch := turn.epoch
+	turn.mu.Unlock()
+	_ = d.PublishChatDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindMessage, role, tid, delta)
 }
 
 func (d *Daemon) handleLiveToolEvent(ctx context.Context, sessionID string, turn *liveTurnState, ev adapters.SessionEvent) {
@@ -724,23 +739,11 @@ func (d *Daemon) completeLiveTurn(ctx context.Context, svc *chatService, session
 	if strings.TrimSpace(fullText) != "" {
 		d.persistChatItem(ctx, svc, sessionID, epoch, itemID, tid, chatjournal.ItemKindMessage, "assistant", "completed", fullText)
 	}
-	d.clearActiveTurnState(ctx, svc, sessionID)
+	_ = d.clearActiveTurnState(ctx, svc, sessionID)
 
-	svc.liveMu.Lock()
-	entry := svc.liveSessions[sessionID]
-	var live adapters.LiveSession
-	if entry != nil {
-		live = entry.session
-	}
-	svc.liveMu.Unlock()
-	if live != nil {
+	if live, _ := currentLiveSession(svc, sessionID); live != nil {
 		if pid := strings.TrimSpace(live.SessionID()); pid != "" {
-			_, _ = svc.db.ExecContext(
-				ctx,
-				`UPDATE chat_sessions SET provider_session_id = ?, updated_at = ?
-				 WHERE id = ? AND closed_at IS NULL AND claim_status != 'closed'`,
-				pid, chatjournal.FormatTime(time.Now().UTC()), sessionID,
-			)
+			updateProviderSessionID(ctx, svc, sessionID, pid)
 		}
 	}
 
@@ -774,7 +777,7 @@ func (d *Daemon) recordLiveTurnFailure(ctx context.Context, svc *chatService, se
 
 	errItemID := newDaemonID("err")
 	d.persistChatItem(ctx, svc, sessionID, epoch, errItemID, tid, chatjournal.ItemKindStatus, "system", "failed", reason)
-	d.clearActiveTurnState(ctx, svc, sessionID)
+	_ = d.clearActiveTurnState(ctx, svc, sessionID)
 	if ctx.Err() != nil || d.isChatSessionClosed(svc, sessionID) {
 		return
 	}
@@ -804,7 +807,7 @@ func (d *Daemon) persistChatItem(
 		return
 	}
 	sess, err := svc.journal.GetSession(ctx, sessionID)
-	if err != nil || sess.ClosedAt != nil || sess.ClaimStatus == "closed" {
+	if err != nil || isSessionRecordClosed(sess) {
 		return
 	}
 	st, err := svc.journal.GetState(ctx, sessionID)
@@ -814,7 +817,6 @@ func (d *Daemon) persistChatItem(
 	if epoch == "" {
 		epoch = st.Epoch
 	}
-	payloadRaw, _ := json.Marshal(map[string]any{"text": text})
 	nextSeq := st.LastSequence + 1
 	_ = svc.journal.UpsertItem(ctx, chatjournal.Item{
 		SessionID:      sessionID,
@@ -827,16 +829,17 @@ func (d *Daemon) persistChatItem(
 		Kind:           kind,
 		Role:           role,
 		LifecycleState: lifecycle,
-		PayloadJSON:    string(payloadRaw),
+		PayloadJSON:    encodeTextPayload(text),
 	})
 }
 
-func (d *Daemon) clearActiveTurnState(ctx context.Context, svc *chatService, sessionID string) {
-	_, _ = svc.db.ExecContext(
+func (d *Daemon) clearActiveTurnState(ctx context.Context, svc *chatService, sessionID string) error {
+	_, err := svc.db.ExecContext(
 		ctx,
 		`UPDATE chat_state SET active_turn_item_id = '', last_activity_at = ? WHERE session_id = ?`,
 		chatjournal.FormatTime(time.Now().UTC()), sessionID,
 	)
+	return err
 }
 
 func (d *Daemon) emitChatWireBatch(sessionID, epoch string, items []chatjournal.WireItem, running bool) {
@@ -855,14 +858,7 @@ func (d *Daemon) emitChatWireBatch(sessionID, epoch string, items []chatjournal.
 }
 
 func (d *Daemon) interruptLiveChatSession(ctx context.Context, svc *chatService, sessionID string) {
-	svc.liveMu.Lock()
-	entry := svc.liveSessions[sessionID]
-	var live adapters.LiveSession
-	if entry != nil {
-		live = entry.session
-	}
-	svc.liveMu.Unlock()
-	if live != nil {
+	if live, _ := currentLiveSession(svc, sessionID); live != nil {
 		_ = live.Interrupt(ctx)
 	}
 }

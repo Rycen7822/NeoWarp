@@ -408,25 +408,25 @@ func (w *StreamWriter) flushOversizedPEMLocked() error {
 		BytesRedacted:  int64(len(pemPart)),
 		UTF8Sanitized:  !utf8.Valid(pemPart),
 	}
-	mergeAuditStats(&w.stats, st)
-	if w.aggregator != nil {
-		w.aggregator.Record(st)
-	}
+	w.recordStatsLocked(st)
 	_, err := w.dst.Write([]byte("[REDACTED:PRIVATE_KEY]\n"))
 	return err
 }
 
-func (w *StreamWriter) recordSuppressedPEMLocked(line []byte) {
-	st := AuditStats{
-		Source:        w.source,
-		BytesScanned:  int64(len(line)),
-		BytesRedacted: int64(len(line)),
-		UTF8Sanitized: !utf8.Valid(line),
-	}
+func (w *StreamWriter) recordStatsLocked(st AuditStats) {
 	mergeAuditStats(&w.stats, st)
 	if w.aggregator != nil {
 		w.aggregator.Record(st)
 	}
+}
+
+func (w *StreamWriter) recordSuppressedPEMLocked(line []byte) {
+	w.recordStatsLocked(AuditStats{
+		Source:        w.source,
+		BytesScanned:  int64(len(line)),
+		BytesRedacted: int64(len(line)),
+		UTF8Sanitized: !utf8.Valid(line),
+	})
 }
 
 func (w *StreamWriter) emitRedactedLocked(raw []byte) error {
@@ -434,10 +434,7 @@ func (w *StreamWriter) emitRedactedLocked(raw []byte) error {
 	if err != nil {
 		return err
 	}
-	mergeAuditStats(&w.stats, res.Stats)
-	if w.aggregator != nil {
-		w.aggregator.Record(res.Stats)
-	}
+	w.recordStatsLocked(res.Stats)
 	if len(res.Data) == 0 {
 		return nil
 	}
@@ -485,16 +482,8 @@ func (p *Pipeline) RedactJSON(
 
 	dec := json.NewDecoder(bytes.NewReader(sanitized))
 	dec.UseNumber()
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
-		res, rErr := p.RedactBytes(ctx, source, rawJSON)
-		if rErr != nil {
-			return nil, AuditStats{}, rErr
-		}
-		return res.Data, res.Stats, nil
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+	var parsed, trailing any
+	if err := dec.Decode(&parsed); err != nil || !errors.Is(dec.Decode(&trailing), io.EOF) {
 		res, rErr := p.RedactBytes(ctx, source, rawJSON)
 		if rErr != nil {
 			return nil, AuditStats{}, rErr
@@ -586,21 +575,11 @@ func (p *Pipeline) RedactEventPayload(
 			val := fields[k]
 			if isSensitiveStructuredKey(k) && strings.TrimSpace(val) != "" && !p.isAlreadyRedactedText(val) {
 				redFields[rkRes.Text] = string(p.placeholder)
-				if !utf8.ValidString(val) {
-					total.UTF8Sanitized = true
-				}
-				total.BytesScanned += int64(len(val))
-				total.BytesRedacted += int64(len(val))
-				total.PatternMatches++
-				total.TotalMatches++
-				if total.MatchesByRule == nil {
-					total.MatchesByRule = make(map[string]int)
-				}
 				ruleKey := "event_sensitive_key"
 				if rkRes.Stats.TotalMatches == 0 {
 					ruleKey = "event_key:" + strings.ToLower(strings.TrimSpace(rkRes.Text))
 				}
-				total.MatchesByRule[ruleKey]++
+				recordSensitiveRedaction(&total, len(val), !utf8.ValidString(val), ruleKey)
 				continue
 			}
 			res, rErr := p.RedactString(ctx, SourceEvent, val)
@@ -679,18 +658,11 @@ func (p *Pipeline) redactValueLocked(
 		return val, nil
 	case string:
 		if forceSensitive && strings.TrimSpace(val) != "" && !p.isAlreadyRedactedText(val) {
-			stats.BytesScanned += int64(len(val))
-			stats.BytesRedacted += int64(len(val))
-			stats.PatternMatches++
-			stats.TotalMatches++
-			if stats.MatchesByRule == nil {
-				stats.MatchesByRule = make(map[string]int)
-			}
 			ruleKey := "structured_sensitive_key"
 			if keyHint != "" {
 				ruleKey = "structured_key:" + strings.ToLower(strings.TrimSpace(keyHint))
 			}
-			stats.MatchesByRule[ruleKey]++
+			recordSensitiveRedaction(stats, len(val), false, ruleKey)
 			return string(p.placeholder), nil
 		}
 		res, err := p.RedactString(ctx, source, val)
@@ -701,14 +673,7 @@ func (p *Pipeline) redactValueLocked(
 		return res.Text, nil
 	case []byte:
 		if forceSensitive && len(bytes.TrimSpace(val)) > 0 && !p.isAlreadyRedactedText(string(val)) {
-			stats.BytesScanned += int64(len(val))
-			stats.BytesRedacted += int64(len(val))
-			stats.PatternMatches++
-			stats.TotalMatches++
-			if stats.MatchesByRule == nil {
-				stats.MatchesByRule = make(map[string]int)
-			}
-			stats.MatchesByRule["structured_sensitive_key"]++
+			recordSensitiveRedaction(stats, len(val), false, "structured_sensitive_key")
 			return append([]byte(nil), p.placeholder...), nil
 		}
 		res, err := p.RedactBytes(ctx, source, val)
@@ -718,78 +683,82 @@ func (p *Pipeline) redactValueLocked(
 		mergeAuditStats(stats, res.Stats)
 		return res.Data, nil
 	case map[string]any:
-		out := make(map[string]any, len(val))
-		keys := make([]string, 0, len(val))
-		for k := range val {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			rkRes, err := p.RedactString(ctx, source, k)
-			if err != nil {
-				return nil, err
-			}
-			mergeAuditStats(stats, rkRes.Stats)
-			childSensitive := forceSensitive || isSensitiveStructuredKey(k)
-			safeHint := ""
-			if rkRes.Stats.TotalMatches == 0 {
-				safeHint = rkRes.Text
-			}
-			rv, err := p.redactValueLocked(ctx, source, val[k], childSensitive, safeHint, stats)
-			if err != nil {
-				return nil, err
-			}
-			out[rkRes.Text] = rv
-		}
-		return out, nil
+		return redactStructuredMap(p, ctx, source, val, forceSensitive, stats)
 	case map[string]string:
-		out := make(map[string]string, len(val))
-		keys := make([]string, 0, len(val))
-		for k := range val {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			rkRes, err := p.RedactString(ctx, source, k)
-			if err != nil {
-				return nil, err
-			}
-			mergeAuditStats(stats, rkRes.Stats)
-			childSensitive := forceSensitive || isSensitiveStructuredKey(k)
-			safeHint := ""
-			if rkRes.Stats.TotalMatches == 0 {
-				safeHint = rkRes.Text
-			}
-			rv, err := p.redactValueLocked(ctx, source, val[k], childSensitive, safeHint, stats)
-			if err != nil {
-				return nil, err
-			}
-			out[rkRes.Text] = rv.(string)
-		}
-		return out, nil
+		return redactStructuredMap(p, ctx, source, val, forceSensitive, stats)
 	case []any:
-		out := make([]any, len(val))
-		for i, elem := range val {
-			rv, err := p.redactValueLocked(ctx, source, elem, forceSensitive, keyHint, stats)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = rv
-		}
-		return out, nil
+		return redactStructuredSlice(p, ctx, source, val, forceSensitive, keyHint, stats)
 	case []string:
-		out := make([]string, len(val))
-		for i, elem := range val {
-			rv, err := p.redactValueLocked(ctx, source, elem, forceSensitive, keyHint, stats)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = rv.(string)
-		}
-		return out, nil
+		return redactStructuredSlice(p, ctx, source, val, forceSensitive, keyHint, stats)
 	default:
 		return val, nil
 	}
+}
+
+func recordSensitiveRedaction(stats *AuditStats, byteLen int, utf8Invalid bool, ruleKey string) {
+	if utf8Invalid {
+		stats.UTF8Sanitized = true
+	}
+	stats.BytesScanned += int64(byteLen)
+	stats.BytesRedacted += int64(byteLen)
+	stats.PatternMatches++
+	stats.TotalMatches++
+	if stats.MatchesByRule == nil {
+		stats.MatchesByRule = make(map[string]int)
+	}
+	stats.MatchesByRule[ruleKey]++
+}
+
+func redactStructuredMap[V any](
+	p *Pipeline, ctx context.Context, source SourceKind,
+	in map[string]V, forceSensitive bool, stats *AuditStats,
+) (map[string]V, error) {
+	out := make(map[string]V, len(in))
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		rkRes, err := p.RedactString(ctx, source, k)
+		if err != nil {
+			return nil, err
+		}
+		mergeAuditStats(stats, rkRes.Stats)
+		childSensitive := forceSensitive || isSensitiveStructuredKey(k)
+		safeHint := ""
+		if rkRes.Stats.TotalMatches == 0 {
+			safeHint = rkRes.Text
+		}
+		rv, err := p.redactValueLocked(ctx, source, in[k], childSensitive, safeHint, stats)
+		if err != nil {
+			return nil, err
+		}
+		if rv == nil {
+			var zero V
+			out[rkRes.Text] = zero
+		} else {
+			out[rkRes.Text] = rv.(V)
+		}
+	}
+	return out, nil
+}
+
+func redactStructuredSlice[V any](
+	p *Pipeline, ctx context.Context, source SourceKind,
+	in []V, forceSensitive bool, keyHint string, stats *AuditStats,
+) ([]V, error) {
+	out := make([]V, len(in))
+	for i, elem := range in {
+		rv, err := p.redactValueLocked(ctx, source, elem, forceSensitive, keyHint, stats)
+		if err != nil {
+			return nil, err
+		}
+		if rv != nil {
+			out[i] = rv.(V)
+		}
+	}
+	return out, nil
 }
 
 func (p *Pipeline) isAlreadyRedactedText(s string) bool {

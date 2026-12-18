@@ -263,11 +263,8 @@ type ComparisonTableWindow struct {
 
 // Validate checks virtualized window bounds, column contracts, and row integrity.
 func (w ComparisonTableWindow) Validate() error {
-	if w.Version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidComparisonTable, w.Version)
-	}
-	if w.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", ErrInvalidComparisonTable, w.SchemaVersion)
+	if err := validateVersionHeader(w.Version, w.SchemaVersion, ErrInvalidComparisonTable); err != nil {
+		return err
 	}
 	if strings.TrimSpace(w.TableID) == "" {
 		return fmt.Errorf("%w: table_id is required", ErrInvalidComparisonTable)
@@ -411,11 +408,8 @@ func ComputeResearchKPIs(counters ResearchKPICounters, computedAt time.Time) (Re
 
 // Validate verifies all 5 KPIs are finite and within their canonical domains.
 func (r ResearchKPIReport) Validate() error {
-	if r.Version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidResearchKPI, r.Version)
-	}
-	if r.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", ErrInvalidResearchKPI, r.SchemaVersion)
+	if err := validateVersionHeader(r.Version, r.SchemaVersion, ErrInvalidResearchKPI); err != nil {
+		return err
 	}
 	if !isUnitRatio(r.BaselineReproductionRate) {
 		return fmt.Errorf("%w: baseline_reproduction_rate must be in [0,1]", ErrInvalidResearchKPI)

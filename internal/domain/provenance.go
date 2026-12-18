@@ -959,17 +959,15 @@ func (g *ProvenanceGraph) PreservedNonSuccessRuns() []ProvenanceRun {
 
 // OutgoingEvidence returns all EvidenceLinks originating from ref.
 func (g *ProvenanceGraph) OutgoingEvidence(ref NodeRef) []EvidenceLink {
-	ids := g.outgoing[ref]
-	out := make([]EvidenceLink, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, g.links[id])
-	}
-	return out
+	return g.collectLinks(g.outgoing[ref])
 }
 
 // IncomingEvidence returns all EvidenceLinks pointing to ref.
 func (g *ProvenanceGraph) IncomingEvidence(ref NodeRef) []EvidenceLink {
-	ids := g.incoming[ref]
+	return g.collectLinks(g.incoming[ref])
+}
+
+func (g *ProvenanceGraph) collectLinks(ids []string) []EvidenceLink {
 	out := make([]EvidenceLink, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, g.links[id])

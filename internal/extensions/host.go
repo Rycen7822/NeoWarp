@@ -336,12 +336,7 @@ func (h *Host) activateCold(
 
 	rt, err := h.runtime.ResolveForActivation(actCtx)
 	if err != nil {
-		h.mu.Lock()
-		if rec.state == StateActivating {
-			rec.state = prevState
-			rec.lastErr = err.Error()
-		}
-		h.mu.Unlock()
+		h.failActivation(rec, prevState, err)
 		return nil, err
 	}
 
@@ -350,24 +345,14 @@ func (h *Host) activateCold(
 	proc, err := h.acquireHostProcess(actCtx, rt, reg)
 	if err != nil {
 		verLease.Release()
-		h.mu.Lock()
-		if rec.state == StateActivating {
-			rec.state = StateCrashed
-			rec.lastErr = err.Error()
-		}
-		h.mu.Unlock()
+		h.failActivation(rec, StateCrashed, err)
 		return nil, err
 	}
 
 	if err := h.handshakePlugin(actCtx, proc, reg); err != nil {
 		verLease.Release()
 		h.detachPluginFromProcess(actCtx, proc, reg.Manifest.ID)
-		h.mu.Lock()
-		if rec.state == StateActivating {
-			rec.state = StateCrashed
-			rec.lastErr = err.Error()
-		}
-		h.mu.Unlock()
+		h.failActivation(rec, StateCrashed, err)
 		return nil, err
 	}
 
@@ -630,19 +615,9 @@ func (h *Host) Invoke(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	reg, ok := h.registry.Get(pluginID)
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrPluginNotFound, pluginID)
-	}
-	if params != nil {
-		encoded, err := json.Marshal(params)
-		if err != nil {
-			return err
-		}
-		if len(encoded) > reg.Manifest.Limits.QueueBytes {
-			return fmt.Errorf("%w: payload %d > %d",
-				ErrQueueLimitExceeded, len(encoded), reg.Manifest.Limits.QueueBytes)
-		}
+	reg, err := h.checkPluginPayloadLimit(pluginID, params)
+	if err != nil {
+		return err
 	}
 
 	h.mu.Lock()
@@ -684,19 +659,8 @@ func (h *Host) InvokeCommand(
 // NotifyPlugin sends a JSON-RPC 2.0 notification to an active plugin without
 // awaiting a response, enforcing manifest queueBytes limits.
 func (h *Host) NotifyPlugin(pluginID, method string, params any) error {
-	reg, ok := h.registry.Get(pluginID)
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrPluginNotFound, pluginID)
-	}
-	if params != nil {
-		encoded, err := json.Marshal(params)
-		if err != nil {
-			return err
-		}
-		if len(encoded) > reg.Manifest.Limits.QueueBytes {
-			return fmt.Errorf("%w: payload %d > %d",
-				ErrQueueLimitExceeded, len(encoded), reg.Manifest.Limits.QueueBytes)
-		}
+	if _, err := h.checkPluginPayloadLimit(pluginID, params); err != nil {
+		return err
 	}
 
 	h.mu.Lock()
@@ -1027,6 +991,44 @@ func (h *Host) handleInboundPluginCall(
 	return h.proxy.Dispatch(ctx, manifest, method, params)
 }
 
+func (h *Host) failActivation(rec *pluginRecord, targetState LifecycleState, err error) {
+	h.mu.Lock()
+	if rec.state == StateActivating {
+		rec.state = targetState
+		rec.lastErr = err.Error()
+	}
+	h.mu.Unlock()
+}
+
+func (h *Host) checkPluginPayloadLimit(pluginID string, params any) (RegisteredPlugin, error) {
+	reg, ok := h.registry.Get(pluginID)
+	if !ok {
+		return RegisteredPlugin{}, fmt.Errorf("%w: %s", ErrPluginNotFound, pluginID)
+	}
+	if params != nil {
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			return RegisteredPlugin{}, err
+		}
+		if len(encoded) > reg.Manifest.Limits.QueueBytes {
+			return RegisteredPlugin{}, fmt.Errorf("%w: payload %d > %d",
+				ErrQueueLimitExceeded, len(encoded), reg.Manifest.Limits.QueueBytes)
+		}
+	}
+	return reg, nil
+}
+
+func wrapPluginCall(shared bool, pluginID, method string, params any) (string, any) {
+	if !shared {
+		return method, params
+	}
+	return methodSharedDispatch, map[string]any{
+		"pluginId": pluginID,
+		"method":   method,
+		"params":   params,
+	}
+}
+
 func (h *Host) callPlugin(
 	ctx context.Context,
 	proc *nodeHostProcess,
@@ -1035,15 +1037,8 @@ func (h *Host) callPlugin(
 	params any,
 	outResult any,
 ) error {
-	if !proc.shared {
-		return proc.conn.Call(ctx, method, params, outResult)
-	}
-	env := map[string]any{
-		"pluginId": pluginID,
-		"method":   method,
-		"params":   params,
-	}
-	return proc.conn.Call(ctx, methodSharedDispatch, env, outResult)
+	m, p := wrapPluginCall(proc.shared, pluginID, method, params)
+	return proc.conn.Call(ctx, m, p, outResult)
 }
 
 func (h *Host) notifyPlugin(
@@ -1052,15 +1047,8 @@ func (h *Host) notifyPlugin(
 	method string,
 	params any,
 ) error {
-	if !proc.shared {
-		return proc.conn.Notify(method, params)
-	}
-	env := map[string]any{
-		"pluginId": pluginID,
-		"method":   method,
-		"params":   params,
-	}
-	return proc.conn.Notify(methodSharedDispatch, env)
+	m, p := wrapPluginCall(proc.shared, pluginID, method, params)
+	return proc.conn.Notify(m, p)
 }
 
 func (h *Host) drainStderr(proc *nodeHostProcess, r io.ReadCloser) {

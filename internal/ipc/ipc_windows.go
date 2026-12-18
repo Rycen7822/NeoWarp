@@ -330,9 +330,7 @@ func (l *NamedPipeListener) Accept() (net.Conn, error) {
 			[]windows.Handle{connectEv, l.closeEvent}, false, windows.INFINITE,
 		)
 		if werr != nil || ev == windows.WAIT_OBJECT_0+1 {
-			_ = windows.CancelIoEx(h, ov)
-			var n uint32
-			_ = windows.GetOverlappedResult(h, ov, &n, true)
+			_, _ = cancelOverlapped(h, ov)
 			_ = windows.CloseHandle(h)
 			return nil, net.ErrClosed
 		}
@@ -518,55 +516,52 @@ func newWinPipeConn(h windows.Handle, pipeName string, serverSide bool) (*winPip
 }
 
 func (c *winPipeConn) Read(p []byte) (int, error) {
-	c.readMu.Lock()
-	defer c.readMu.Unlock()
-	if c.closed.Load() {
-		return 0, net.ErrClosed
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	timeoutMs, expired := deadlineTimeoutMs(c.readDeadline.Load())
-	if expired {
-		return 0, os.ErrDeadlineExceeded
-	}
-	if err := windows.ResetEvent(c.readEvent); err != nil {
-		return 0, err
-	}
-	*c.readOv = windows.Overlapped{HEvent: c.readEvent}
-	var pinner runtime.Pinner
-	pinner.Pin(c.readOv)
-	pinner.Pin(&p[0])
-	defer pinner.Unpin()
-	var n uint32
-	err := windows.ReadFile(c.handle, p, &n, c.readOv)
-	return c.finishOverlapped(c.readOv, c.readEvent, n, err, timeoutMs, true)
+	return c.doOverlappedIO(&c.readMu, &c.readDeadline, c.readEvent, c.readOv, p, true, windows.ReadFile)
 }
 
 func (c *winPipeConn) Write(p []byte) (int, error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	return c.doOverlappedIO(&c.writeMu, &c.writeDeadline, c.writeEvent, c.writeOv, p, false, windows.WriteFile)
+}
+
+func (c *winPipeConn) doOverlappedIO(
+	mu *sync.Mutex,
+	deadline *atomic.Int64,
+	ioEvent windows.Handle,
+	ov *windows.Overlapped,
+	p []byte,
+	isRead bool,
+	ioFn func(windows.Handle, []byte, *uint32, *windows.Overlapped) error,
+) (int, error) {
+	mu.Lock()
+	defer mu.Unlock()
 	if c.closed.Load() {
 		return 0, net.ErrClosed
 	}
 	if len(p) == 0 {
 		return 0, nil
 	}
-	timeoutMs, expired := deadlineTimeoutMs(c.writeDeadline.Load())
+	timeoutMs, expired := deadlineTimeoutMs(deadline.Load())
 	if expired {
 		return 0, os.ErrDeadlineExceeded
 	}
-	if err := windows.ResetEvent(c.writeEvent); err != nil {
+	if err := windows.ResetEvent(ioEvent); err != nil {
 		return 0, err
 	}
-	*c.writeOv = windows.Overlapped{HEvent: c.writeEvent}
+	*ov = windows.Overlapped{HEvent: ioEvent}
 	var pinner runtime.Pinner
-	pinner.Pin(c.writeOv)
+	pinner.Pin(ov)
 	pinner.Pin(&p[0])
 	defer pinner.Unpin()
 	var n uint32
-	err := windows.WriteFile(c.handle, p, &n, c.writeOv)
-	return c.finishOverlapped(c.writeOv, c.writeEvent, n, err, timeoutMs, false)
+	err := ioFn(c.handle, p, &n, ov)
+	return c.finishOverlapped(ov, ioEvent, n, err, timeoutMs, isRead)
+}
+
+func cancelOverlapped(h windows.Handle, ov *windows.Overlapped) (uint32, error) {
+	_ = windows.CancelIoEx(h, ov)
+	var n uint32
+	err := windows.GetOverlappedResult(h, ov, &n, true)
+	return n, err
 }
 
 func (c *winPipeConn) finishOverlapped(
@@ -594,9 +589,7 @@ func (c *winPipeConn) finishOverlapped(
 		[]windows.Handle{ioEvent, c.closeEvent}, false, timeoutMs,
 	)
 	if werr != nil {
-		_ = windows.CancelIoEx(c.handle, ov)
-		var n uint32
-		_ = windows.GetOverlappedResult(c.handle, ov, &n, true)
+		n, _ := cancelOverlapped(c.handle, ov)
 		return int(n), werr
 	}
 	switch ev {
@@ -610,22 +603,16 @@ func (c *winPipeConn) finishOverlapped(
 		}
 		return int(n), nil
 	case windows.WAIT_OBJECT_0 + 1:
-		_ = windows.CancelIoEx(c.handle, ov)
-		var n uint32
-		_ = windows.GetOverlappedResult(c.handle, ov, &n, true)
+		_, _ = cancelOverlapped(c.handle, ov)
 		return 0, net.ErrClosed
 	case winWaitTimeout:
-		_ = windows.CancelIoEx(c.handle, ov)
-		var n uint32
-		gerr := windows.GetOverlappedResult(c.handle, ov, &n, true)
+		n, gerr := cancelOverlapped(c.handle, ov)
 		if gerr == nil && n > 0 {
 			return int(n), nil
 		}
 		return 0, os.ErrDeadlineExceeded
 	default:
-		_ = windows.CancelIoEx(c.handle, ov)
-		var n uint32
-		_ = windows.GetOverlappedResult(c.handle, ov, &n, true)
+		_, _ = cancelOverlapped(c.handle, ov)
 		return 0, net.ErrClosed
 	}
 }
@@ -665,22 +652,21 @@ func (c *winPipeConn) SetDeadline(t time.Time) error {
 	return nil
 }
 
-func (c *winPipeConn) SetReadDeadline(t time.Time) error {
+func storeDeadline(dst *atomic.Int64, t time.Time) error {
 	if t.IsZero() {
-		c.readDeadline.Store(0)
+		dst.Store(0)
 	} else {
-		c.readDeadline.Store(t.UnixNano())
+		dst.Store(t.UnixNano())
 	}
 	return nil
 }
 
+func (c *winPipeConn) SetReadDeadline(t time.Time) error {
+	return storeDeadline(&c.readDeadline, t)
+}
+
 func (c *winPipeConn) SetWriteDeadline(t time.Time) error {
-	if t.IsZero() {
-		c.writeDeadline.Store(0)
-	} else {
-		c.writeDeadline.Store(t.UnixNano())
-	}
-	return nil
+	return storeDeadline(&c.writeDeadline, t)
 }
 
 func deadlineTimeoutMs(ns int64) (uint32, bool) {
