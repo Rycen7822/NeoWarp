@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -83,7 +84,7 @@ type ProvenanceNavState struct {
 // by a fresh immutable domain.ProvenanceGraph.
 func NewProvenanceNavState(tokens kit.Tokens) *ProvenanceNavState {
 	return &ProvenanceNavState{
-		tokens:      resolveTokensOrDefault(tokens),
+		tokens:      kit.ResolveTokensOrDefault(tokens),
 		graph:       domain.NewProvenanceGraph(),
 		questions:   make(map[string]domain.ProvenanceQuestion),
 		hypotheses:  make(map[string]domain.ProvenanceHypothesis),
@@ -109,53 +110,52 @@ func (pn *ProvenanceNavState) Graph() *domain.ProvenanceGraph {
 	return pn.graph
 }
 
-// SetTokens updates the theme tokens for the provenance navigator.
-func (pn *ProvenanceNavState) SetTokens(tokens kit.Tokens) {
-	pn.mu.Lock()
-	if pn.closed {
-		pn.mu.Unlock()
-		return
-	}
-	pn.tokens = resolveTokensOrDefault(tokens)
-	pn.mu.Unlock()
-	pn.bump()
-}
-
-// AddQuestion appends an immutable ResearchQuestion root node.
-func (pn *ProvenanceNavState) AddQuestion(q domain.ProvenanceQuestion) error {
+func (pn *ProvenanceNavState) mutate(fn func() error) error {
 	pn.mu.Lock()
 	if pn.closed {
 		pn.mu.Unlock()
 		return nil
 	}
-	if err := pn.graph.AddQuestion(q); err != nil {
+	if err := fn(); err != nil {
 		pn.mu.Unlock()
 		return err
 	}
-	pn.questions[q.ID] = q
 	pn.mu.Unlock()
 	pn.bump()
 	return nil
+}
+
+// SetTokens updates the theme tokens for the provenance navigator.
+func (pn *ProvenanceNavState) SetTokens(tokens kit.Tokens) {
+	_ = pn.mutate(func() error {
+		pn.tokens = kit.ResolveTokensOrDefault(tokens)
+		return nil
+	})
+}
+
+// AddQuestion appends an immutable ResearchQuestion root node.
+func (pn *ProvenanceNavState) AddQuestion(q domain.ProvenanceQuestion) error {
+	return pn.mutate(func() error {
+		if err := pn.graph.AddQuestion(q); err != nil {
+			return err
+		}
+		pn.questions[q.ID] = q
+		return nil
+	})
 }
 
 // AddHypothesis appends an immutable ProvenanceHypothesis with frozen
 // AcceptanceCriteria.
 func (pn *ProvenanceNavState) AddHypothesis(h domain.ProvenanceHypothesis) error {
-	pn.mu.Lock()
-	if pn.closed {
-		pn.mu.Unlock()
+	return pn.mutate(func() error {
+		if err := pn.graph.AddHypothesis(h); err != nil {
+			return err
+		}
+		stored, _ := pn.graph.Hypothesis(h.ID)
+		pn.hypotheses[h.ID] = stored
+		pn.hypsByQ[h.QuestionID] = appendUniqueSorted(pn.hypsByQ[h.QuestionID], h.ID)
 		return nil
-	}
-	if err := pn.graph.AddHypothesis(h); err != nil {
-		pn.mu.Unlock()
-		return err
-	}
-	stored, _ := pn.graph.Hypothesis(h.ID)
-	pn.hypotheses[h.ID] = stored
-	pn.hypsByQ[h.QuestionID] = appendUniqueSorted(pn.hypsByQ[h.QuestionID], h.ID)
-	pn.mu.Unlock()
-	pn.bump()
-	return nil
+	})
 }
 
 // AttemptMutateAcceptanceCriteria enforces the Vibe Research contract: original
@@ -235,46 +235,34 @@ func (pn *ProvenanceNavState) OpenChildHypothesisFromDiscovery(
 
 // AddExperimentSpec appends an immutable ProvenanceExperimentSpec.
 func (pn *ProvenanceNavState) AddExperimentSpec(spec domain.ProvenanceExperimentSpec) error {
-	pn.mu.Lock()
-	if pn.closed {
-		pn.mu.Unlock()
+	return pn.mutate(func() error {
+		if err := pn.graph.AddExperimentSpec(spec); err != nil {
+			return err
+		}
+		pn.specs[spec.ID] = spec
+		pn.specsByHyp[spec.HypothesisID] = appendUniqueSorted(pn.specsByHyp[spec.HypothesisID], spec.ID)
 		return nil
-	}
-	if err := pn.graph.AddExperimentSpec(spec); err != nil {
-		pn.mu.Unlock()
-		return err
-	}
-	pn.specs[spec.ID] = spec
-	pn.specsByHyp[spec.HypothesisID] = appendUniqueSorted(pn.specsByHyp[spec.HypothesisID], spec.ID)
-	pn.mu.Unlock()
-	pn.bump()
-	return nil
+	})
 }
 
 // AddRun appends an immutable ProvenanceRun (preserving failed, negative, and
 // interrupted runs permanently) along with its metrics and artifacts.
 func (pn *ProvenanceNavState) AddRun(run domain.ProvenanceRun) error {
-	pn.mu.Lock()
-	if pn.closed {
-		pn.mu.Unlock()
+	return pn.mutate(func() error {
+		if err := pn.graph.AddRun(run); err != nil {
+			return err
+		}
+		stored, _ := pn.graph.Run(run.ID)
+		pn.runs[stored.ID] = stored
+		pn.runsBySpec[stored.ExperimentSpecID] = appendUniqueSorted(pn.runsBySpec[stored.ExperimentSpecID], stored.ID)
+		for _, m := range stored.Metrics {
+			pn.metrics[m.ID] = m
+		}
+		for _, a := range stored.Artifacts {
+			pn.artifacts[a.ID] = a
+		}
 		return nil
-	}
-	if err := pn.graph.AddRun(run); err != nil {
-		pn.mu.Unlock()
-		return err
-	}
-	stored, _ := pn.graph.Run(run.ID)
-	pn.runs[stored.ID] = stored
-	pn.runsBySpec[stored.ExperimentSpecID] = appendUniqueSorted(pn.runsBySpec[stored.ExperimentSpecID], stored.ID)
-	for _, m := range stored.Metrics {
-		pn.metrics[m.ID] = m
-	}
-	for _, a := range stored.Artifacts {
-		pn.artifacts[a.ID] = a
-	}
-	pn.mu.Unlock()
-	pn.bump()
-	return nil
+	})
 }
 
 // AttemptDeleteRun always fails with domain.ErrRunPreservedPermanently.
@@ -297,56 +285,35 @@ func (pn *ProvenanceNavState) AttemptDeleteRun(runID string) error {
 // AddConclusion appends an immutable ProvenanceConclusion maintaining strict
 // separation of ExperimentalObservations and ModelInterpretations.
 func (pn *ProvenanceNavState) AddConclusion(c domain.ProvenanceConclusion) error {
-	pn.mu.Lock()
-	if pn.closed {
-		pn.mu.Unlock()
+	return pn.mutate(func() error {
+		if err := pn.graph.AddConclusion(c); err != nil {
+			return err
+		}
+		pn.conclusions[c.ID] = c
+		pn.concsByHyp[c.HypothesisID] = appendUniqueSorted(pn.concsByHyp[c.HypothesisID], c.ID)
+		for _, rid := range c.RunIDs {
+			pn.concsByRun[rid] = appendUniqueSorted(pn.concsByRun[rid], c.ID)
+		}
 		return nil
-	}
-	if err := pn.graph.AddConclusion(c); err != nil {
-		pn.mu.Unlock()
-		return err
-	}
-	pn.conclusions[c.ID] = c
-	pn.concsByHyp[c.HypothesisID] = appendUniqueSorted(pn.concsByHyp[c.HypothesisID], c.ID)
-	for _, rid := range c.RunIDs {
-		pn.concsByRun[rid] = appendUniqueSorted(pn.concsByRun[rid], c.ID)
-	}
-	pn.mu.Unlock()
-	pn.bump()
-	return nil
+	})
 }
 
 // AddLiterature appends an immutable LiteratureRef node.
 func (pn *ProvenanceNavState) AddLiterature(lit domain.LiteratureRef) error {
-	pn.mu.Lock()
-	if pn.closed {
-		pn.mu.Unlock()
+	return pn.mutate(func() error {
+		if err := pn.graph.AddLiterature(lit); err != nil {
+			return err
+		}
+		pn.literature[lit.ID] = lit
 		return nil
-	}
-	if err := pn.graph.AddLiterature(lit); err != nil {
-		pn.mu.Unlock()
-		return err
-	}
-	pn.literature[lit.ID] = lit
-	pn.mu.Unlock()
-	pn.bump()
-	return nil
+	})
 }
 
 // AddEvidenceLink appends a bidirectional EvidenceLink between any two nodes.
 func (pn *ProvenanceNavState) AddEvidenceLink(link domain.EvidenceLink) error {
-	pn.mu.Lock()
-	if pn.closed {
-		pn.mu.Unlock()
-		return nil
-	}
-	if err := pn.graph.AddEvidenceLink(link); err != nil {
-		pn.mu.Unlock()
-		return err
-	}
-	pn.mu.Unlock()
-	pn.bump()
-	return nil
+	return pn.mutate(func() error {
+		return pn.graph.AddEvidenceLink(link)
+	})
 }
 
 // Select focuses any node in the provenance/evidence graph and computes its
@@ -614,151 +581,133 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 		state = NewProvenanceNavState(kit.Tokens{})
 	}
 
-	root := ui.Column().Label("Provenance & Evidence Navigator").Style(s.Dynamic(func() s.Attr {
+	return renderSurfacePanel("Provenance & Evidence Navigator", state.revision, func() kit.Tokens {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.tokens
+	}, false, func() {
 		_ = state.revision.Get()
 		state.mu.Lock()
 		t := state.tokens
+		var sel *ProvenanceSelection
+		if state.selection != nil {
+			cp := *state.selection
+			sel = &cp
+		}
+		notice := state.notice
+		noticeErr := state.noticeIsErr
 		state.mu.Unlock()
+
 		r := t.Ruler
 		p := t.Palette
-		return s.Of(
-			s.Width(s.Fill),
-			s.Gap(float32(r.PanelRadius)),
-			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+
+		ui.Text("Provenance & Literature Navigator").Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
 		)
-	}))
 
-	root.Children(func() {
-		ui.Dynamic(func() {
-			_ = state.revision.Get()
-			state.mu.Lock()
-			t := state.tokens
-			var sel *ProvenanceSelection
-			if state.selection != nil {
-				cp := *state.selection
-				sel = &cp
+		if notice != "" {
+			tone := kit.BadgeSuccess
+			if noticeErr {
+				tone = kit.BadgeWarning
 			}
-			notice := state.notice
-			noticeErr := state.noticeIsErr
-			state.mu.Unlock()
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   notice,
+				Tone:   tone,
+			})
+		}
 
-			r := t.Ruler
-			p := t.Palette
+		if sel == nil {
+			ui.Text("Select a ResearchQuestion, Hypothesis, ExperimentSpec, Run, or Conclusion").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			return
+		}
 
-			ui.Text("Provenance & Literature Navigator").Style(
+		ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   string(sel.Selected.Kind),
+				Tone:   kit.BadgeAccent,
+			})
+			ui.Text(sel.Title).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
+		})
+		if sel.Detail != "" {
+			ui.Text(sel.Detail).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+		}
 
-			if notice != "" {
-				tone := kit.BadgeSuccess
-				if noticeErr {
-					tone = kit.BadgeWarning
-				}
-				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   notice,
-					Tone:   tone,
-				})
-			}
+		renderLinkStrip(state, t, "Upstream Lineage", sel.Upstream)
+		renderLinkStrip(state, t, "Downstream Links", sel.Downstream)
 
-			if sel == nil {
-				ui.Text("Select a ResearchQuestion, Hypothesis, ExperimentSpec, Run, or Conclusion").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-				return
-			}
-
-			ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
-				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   string(sel.Selected.Kind),
-					Tone:   kit.BadgeAccent,
-				})
-				ui.Text(sel.Title).Style(
+		if len(sel.HypothesisChain) > 0 {
+			ui.Column().Label("Hypothesis Lineage").Style(
+				s.Width(s.Fill),
+				s.Gap(float32(r.ControlRadius)),
+				s.Padding(float32(r.PanelRadius)),
+				s.Radius(float32(r.ControlRadius)),
+				s.Background(kit.Color(p.Surface2)),
+			).Children(func() {
+				ui.Text("Hypothesis Ancestry (Frozen Criteria)").Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(p.TextMain)),
 				)
+				for _, hyp := range sel.HypothesisChain {
+					h := hyp
+					ui.Text(fmt.Sprintf("%s: %s (%d frozen criteria)",
+						h.ID, h.Statement, len(h.AcceptanceCriteria))).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				}
 			})
-			if sel.Detail != "" {
-				ui.Text(sel.Detail).Style(
+		}
+
+		if len(sel.OutgoingEvidence) > 0 || len(sel.IncomingEvidence) > 0 {
+			ui.Column().Label("Literature & Evidence Links").Style(
+				s.Width(s.Fill),
+				s.Gap(float32(r.ControlRadius)),
+				s.Padding(float32(r.PanelRadius)),
+				s.Radius(float32(r.ControlRadius)),
+				s.Background(kit.Color(p.Surface2)),
+			).Children(func() {
+				ui.Text("Bidirectional Evidence & Literature").Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
 				)
-			}
-
-			renderLinkStrip(state, t, "Upstream Lineage", sel.Upstream)
-			renderLinkStrip(state, t, "Downstream Links", sel.Downstream)
-
-			if len(sel.HypothesisChain) > 0 {
-				ui.Column().Label("Hypothesis Lineage").Style(
-					s.Width(s.Fill),
-					s.Gap(float32(r.ControlRadius)),
-					s.Padding(float32(r.PanelRadius)),
-					s.Radius(float32(r.ControlRadius)),
-					s.Background(kit.Color(p.Surface2)),
-				).Children(func() {
-					ui.Text("Hypothesis Ancestry (Frozen Criteria)").Style(
+				for _, e := range sel.OutgoingEvidence {
+					ui.Text(fmt.Sprintf("-> [%s] %s", e.Link.Relation, e.PeerLabel)).Style(
 						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Semibold),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
-					for _, hyp := range sel.HypothesisChain {
-						h := hyp
-						ui.Text(fmt.Sprintf("%s: %s (%d frozen criteria)",
-							h.ID, h.Statement, len(h.AcceptanceCriteria))).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
-					}
-				})
-			}
-
-			if len(sel.OutgoingEvidence) > 0 || len(sel.IncomingEvidence) > 0 {
-				ui.Column().Label("Literature & Evidence Links").Style(
-					s.Width(s.Fill),
-					s.Gap(float32(r.ControlRadius)),
-					s.Padding(float32(r.PanelRadius)),
-					s.Radius(float32(r.ControlRadius)),
-					s.Background(kit.Color(p.Surface2)),
-				).Children(func() {
-					ui.Text("Bidirectional Evidence & Literature").Style(
+				}
+				for _, e := range sel.IncomingEvidence {
+					ui.Text(fmt.Sprintf("<- [%s] %s", e.Link.Relation, e.PeerLabel)).Style(
 						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
+						s.TextColor(kit.Color(p.TextSub)),
 					)
-					for _, e := range sel.OutgoingEvidence {
-						ui.Text(fmt.Sprintf("-> [%s] %s", e.Link.Relation, e.PeerLabel)).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextMain)),
-						)
-					}
-					for _, e := range sel.IncomingEvidence {
-						ui.Text(fmt.Sprintf("<- [%s] %s", e.Link.Relation, e.PeerLabel)).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
-					}
-				})
-			}
+				}
+			})
+		}
 
-			if len(sel.ObservationPanel.Observations) > 0 || len(sel.InterpretPanel.Interpretations) > 0 {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(float32(r.PanelRadius))).Children(func() {
-					renderObservationPanel(t, sel.ObservationPanel)
-					renderInterpretationPanel(t, sel.InterpretPanel)
-				})
-			}
-		})
+		if len(sel.ObservationPanel.Observations) > 0 || len(sel.InterpretPanel.Interpretations) > 0 {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(float32(r.PanelRadius))).Children(func() {
+				renderObservationPanel(t, sel.ObservationPanel)
+				renderInterpretationPanel(t, sel.InterpretPanel)
+			})
+		}
 	})
-
-	return root
 }
 
 func renderLinkStrip(state *ProvenanceNavState, t kit.Tokens, title string, refs []domain.NodeRef) {
@@ -782,10 +731,16 @@ func renderLinkStrip(state *ProvenanceNavState, t kit.Tokens, title string, refs
 	})
 }
 
-func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
+func renderProvenanceSubpanel(
+	t kit.Tokens,
+	label, badgeText, title string,
+	badgeTone kit.BadgeTone,
+	borderColor theme.RGBA,
+	body func(),
+) {
 	r := t.Ruler
 	p := t.Palette
-	ui.Column().Label("ExperimentalObservation Panel").Style(
+	ui.Column().Label(label).Style(
 		s.Grow(1),
 		s.MinWidth(0),
 		s.Gap(float32(r.ControlRadius)),
@@ -793,59 +748,54 @@ func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 		s.Radius(float32(r.ControlRadius)),
 		s.Background(kit.Color(p.Raw.Background)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.StatusGreen)),
+		s.BorderColor(kit.Color(borderColor)),
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: "EMPIRICAL FACT", Tone: kit.BadgeSuccess})
-			ui.Text(model.Title).Style(
+			kit.Badge(kit.BadgeProps{Tokens: t, Text: badgeText, Tone: badgeTone})
+			ui.Text(title).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 		})
-		for _, obs := range model.Observations {
-			ui.Text(fmt.Sprintf("[%s | %s | run=%s] %s", obs.ID, obs.SourceKind, obs.RunID, obs.Fact)).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-		}
+		body()
 	})
 }
 
-func renderInterpretationPanel(t kit.Tokens, model InterpretationPanelModel) {
-	r := t.Ruler
+func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 	p := t.Palette
-	ui.Column().Label("ModelInterpretation Panel").Style(
-		s.Grow(1),
-		s.MinWidth(0),
-		s.Gap(float32(r.ControlRadius)),
-		s.Padding(float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Raw.Accent)),
-	).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: "MODEL INTERPRETATION", Tone: kit.BadgeAccent})
-			ui.Text(model.Title).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-		})
-		for _, interp := range model.Interpretations {
-			kit.TabularText(
-				fmt.Sprintf("[%s | %s | conf=%.0f%%] %s",
-					interp.ID, interp.Author, interp.Confidence*100, interp.Claim),
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-			ui.Text(interp.Reasoning).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
-		}
-	})
+	renderProvenanceSubpanel(
+		t, "ExperimentalObservation Panel", "EMPIRICAL FACT", model.Title, kit.BadgeSuccess, p.StatusGreen,
+		func() {
+			for _, obs := range model.Observations {
+				ui.Text(fmt.Sprintf("[%s | %s | run=%s] %s", obs.ID, obs.SourceKind, obs.RunID, obs.Fact)).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+			}
+		},
+	)
+}
+
+func renderInterpretationPanel(t kit.Tokens, model InterpretationPanelModel) {
+	p := t.Palette
+	renderProvenanceSubpanel(
+		t, "ModelInterpretation Panel", "MODEL INTERPRETATION", model.Title, kit.BadgeAccent, p.Raw.Accent,
+		func() {
+			for _, interp := range model.Interpretations {
+				kit.TabularText(
+					fmt.Sprintf("[%s | %s | conf=%.0f%%] %s",
+						interp.ID, interp.Author, interp.Confidence*100, interp.Claim),
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+				ui.Text(interp.Reasoning).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			}
+		},
+	)
 }
 
 func appendUniqueSorted(slice []string, item string) []string {

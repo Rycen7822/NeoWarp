@@ -166,7 +166,7 @@ func Panel(props Props) {
 					return fmt.Sprintf("%d hidden", hidden)
 				},
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(compactTextSize(t)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextHint)),
 				)
 			})
@@ -205,7 +205,7 @@ func Panel(props Props) {
 				})
 				ui.Text(state.Error.Get).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(compactTextSize(t)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.StatusError)),
 					s.Grow(1),
 					s.MinWidth(0),
@@ -213,25 +213,22 @@ func Panel(props Props) {
 			})
 		})
 
-		rowsFn := func() []Row {
-			return state.VisibleRows()
-		}
 		keyOf := func(row Row) string { return row.Key }
 
-		ui.Show(func() bool { return len(rowsFn()) == 0 }, func() {
+		ui.Show(func() bool { return len(state.VisibleRows()) == 0 }, func() {
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Padding(gapMd*2, gapMd),
 			).Children(func() {
 				ui.Text(emptyText).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(compactTextSize(t)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
 		})
 
-		list := ui.List(rowsFn, keyOf, func(row Row, lr ui.ListRow) {
+		list := ui.List(state.VisibleRows, keyOf, func(row Row, lr ui.ListRow) {
 			if row.Kind == RowProject {
 				renderProjectRow(t, state, row, props, smallIconSz, iconSz)
 			} else {
@@ -327,7 +324,7 @@ func renderProjectRow(
 				kit.TabularText(
 					strconv.Itoa(row.SessionCount),
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(compactTextSize(t)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
@@ -428,7 +425,7 @@ func renderSessionRow(
 					).Children(func() {
 						ui.Text(row.Subtitle).Style(
 							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(compactTextSize(t)),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.SingleLine(true),
 							s.Grow(1),
@@ -442,7 +439,7 @@ func renderSessionRow(
 							kit.TabularText(
 								row.RelativeAge,
 								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(compactTextSize(t)),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
 								s.TextColor(kit.Color(ageColor)),
 							)
 						}
@@ -459,8 +456,27 @@ func renderSessionRow(
 	})
 }
 
-func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, onClick func()) {
+func iconButtonStyle(t kit.Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) s.Attr {
 	r := t.Ruler
+	p := t.Palette
+	hover := make([]s.Attr, 0, len(hoverAttrs)+1)
+	hover = append(hover, s.Background(kit.Color(p.Surface2)))
+	hover = append(hover, hoverAttrs...)
+	return s.Of(
+		s.Width(float32(r.IconButtonSize)),
+		s.Height(float32(r.IconButtonSize)),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(float32(r.ControlRadius)),
+		s.Background(bg),
+		s.TextColor(kit.Color(fg)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(hover...),
+		s.NoShrink(true),
+	)
+}
+
+func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, onClick func()) {
 	p := t.Palette
 	fg := p.TextHint
 	if pinned {
@@ -471,18 +487,7 @@ func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, on
 		Role(ui.RoleButton).
 		Label(label).
 		Checked(pinned).
-		Style(
-			s.Width(float32(r.IconButtonSize)),
-			s.Height(float32(r.IconButtonSize)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(s.Transparent),
-			s.TextColor(kit.Color(fg)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
-			s.NoShrink(true),
-		).
+		Style(iconButtonStyle(t, s.Transparent, fg, s.TextColor(kit.Color(p.TextMain)))).
 		OnClick(onClick).
 		Children(func() {
 			renderLocalIcon("pin", iconSz)
@@ -496,7 +501,6 @@ func renderHeaderToggleButton(
 	onClick func(),
 	renderIcon func(),
 ) {
-	r := t.Ruler
 	p := t.Palette
 	ui.Row().
 		Focusable().
@@ -510,42 +514,18 @@ func renderHeaderToggleButton(
 				bg = kit.Color(p.Surface2)
 				fg = p.TextMain
 			}
-			return s.Of(
-				s.Width(float32(r.IconButtonSize)),
-				s.Height(float32(r.IconButtonSize)),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(bg),
-				s.TextColor(kit.Color(fg)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
-				s.NoShrink(true),
-			)
+			return iconButtonStyle(t, bg, fg)
 		})).
 		OnClick(onClick).
 		Children(renderIcon)
 }
 
 func renderHeaderActionButton(t kit.Tokens, label string, onClick func(), renderIcon func()) {
-	r := t.Ruler
-	p := t.Palette
 	ui.Row().
 		Focusable().
 		Role(ui.RoleButton).
 		Label(label).
-		Style(
-			s.Width(float32(r.IconButtonSize)),
-			s.Height(float32(r.IconButtonSize)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(s.Transparent),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-			s.NoShrink(true),
-		).
+		Style(iconButtonStyle(t, s.Transparent, t.Palette.TextSub)).
 		OnClick(onClick).
 		Children(renderIcon)
 }
@@ -555,8 +535,4 @@ func providerIconColor(p theme.DerivedPalette, row Row) theme.RGBA {
 		return p.StatusGreen
 	}
 	return p.TextSub
-}
-
-func compactTextSize(t kit.Tokens) float32 {
-	return kit.CompactFontSize(t.UIFont)
 }

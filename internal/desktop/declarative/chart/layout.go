@@ -460,16 +460,8 @@ func ComputeLayout(
 			}
 			var cur []PointF
 			for pi, pt := range s.Points {
-				if pt.NonFinite || pt.Y == nil {
-					if len(cur) > 0 {
-						ls.Segments = append(ls.Segments, LineSegmentLayout{Points: cur})
-						cur = nil
-					}
-					continue
-				}
-				fx := xMapper.at(pt.X)
-				fy := yMapper.at(*pt.Y)
-				if math.IsNaN(float64(fx)) || math.IsNaN(float64(fy)) {
+				fx, fy, ok := mapSeriesPoint(pt, xMapper, yMapper)
+				if !ok {
 					if len(cur) > 0 {
 						ls.Segments = append(ls.Segments, LineSegmentLayout{Points: cur})
 						cur = nil
@@ -495,12 +487,8 @@ func ComputeLayout(
 			barSeriesOrd++
 
 			for pi, pt := range s.Points {
-				if pt.NonFinite || pt.Y == nil {
-					continue
-				}
-				fx := xMapper.at(pt.X)
-				fy := yMapper.at(*pt.Y)
-				if math.IsNaN(float64(fx)) || math.IsNaN(float64(fy)) {
+				fx, fy, ok := mapSeriesPoint(pt, xMapper, yMapper)
+				if !ok {
 					continue
 				}
 				cx := mapX(layout.PlotRect, fx) + slotCenterOffset
@@ -533,12 +521,8 @@ func ComputeLayout(
 
 		case researchv1.SeriesScatter:
 			for pi, pt := range s.Points {
-				if pt.NonFinite || pt.Y == nil {
-					continue
-				}
-				fx := xMapper.at(pt.X)
-				fy := yMapper.at(*pt.Y)
-				if math.IsNaN(float64(fx)) || math.IsNaN(float64(fy)) {
+				fx, fy, ok := mapSeriesPoint(pt, xMapper, yMapper)
+				if !ok {
 					continue
 				}
 				center := PointF{X: mapX(layout.PlotRect, fx), Y: mapY(layout.PlotRect, fy)}
@@ -1006,6 +990,18 @@ func formatTooltipLines(t HitTarget, xLabel, yLabel string) []string {
 		lines = append(lines, fmt.Sprintf("\u0394 baseline: %s%s", sign, FormatTickValue(val, t.Unit)))
 	}
 	return lines
+}
+
+func mapSeriesPoint(pt researchv1.ChartPoint, xMapper, yMapper axisMapper) (float32, float32, bool) {
+	if pt.NonFinite || pt.Y == nil {
+		return 0, 0, false
+	}
+	fx := xMapper.at(pt.X)
+	fy := yMapper.at(*pt.Y)
+	if math.IsNaN(float64(fx)) || math.IsNaN(float64(fy)) {
+		return 0, 0, false
+	}
+	return fx, fy, true
 }
 
 func mapX(plot RectF, f float32) float32 {

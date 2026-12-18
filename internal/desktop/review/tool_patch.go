@@ -156,21 +156,17 @@ func newConfiguredDiffState(
 	wrap bool,
 	layout editor.DiffLayout,
 ) *editor.DiffState {
-	t := kit.ResolveTokens(tokens)
-	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
-	return &editor.DiffState{
-		Layout:          layout,
-		Editable:        false,
-		Inline:          editor.DiffInlineWordAlt,
-		Indicators:      editor.DiffBars,
-		ContextLines:    git.DefaultContextLines,
-		Wrap:            wrap,
-		FitContent:      true,
-		Font:            DiffViewFont(t),
-		LineHeight:      normTerm.LineHeight,
-		Theme:           BuildDiffEditorTheme(t),
-		RenderSeparator: renderDiffSeparator(t),
+	ds := &editor.DiffState{
+		Layout:       layout,
+		Editable:     false,
+		Inline:       editor.DiffInlineWordAlt,
+		Indicators:   editor.DiffBars,
+		ContextLines: git.DefaultContextLines,
+		Wrap:         wrap,
+		FitContent:   true,
 	}
+	applyThemeToDiffState(ds, tokens)
+	return ds
 }
 
 func applyThemeToDiffState(ds *editor.DiffState, tokens kit.Tokens) {

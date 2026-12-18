@@ -28,11 +28,16 @@ type ChartColors struct {
 	WarningBadge   theme.RGBA
 }
 
+func resolvePalette(p theme.DerivedPalette) theme.DerivedPalette {
+	if p.Raw.Background.A == 0 && p.Raw.Foreground.A == 0 {
+		return theme.Default().Palette()
+	}
+	return p
+}
+
 // ResolveChartColors derives all chart chrome colors strictly from palette.
 func ResolveChartColors(p theme.DerivedPalette) ChartColors {
-	if p.Raw.Background.A == 0 && p.Raw.Foreground.A == 0 {
-		p = theme.Default().Palette()
-	}
+	p = resolvePalette(p)
 	return ChartColors{
 		Background:     p.Surface1,
 		PlotBackground: p.Raw.Background.Solid(),
@@ -56,9 +61,7 @@ func ResolveChartColors(p theme.DerivedPalette) ChartColors {
 // SeriesPalette returns the ordered cyclic series palette derived strictly from
 // theme.DerivedPalette (accent, semantic status, and ANSI palette banks).
 func SeriesPalette(p theme.DerivedPalette) []theme.RGBA {
-	if p.Raw.Background.A == 0 && p.Raw.Foreground.A == 0 {
-		p = theme.Default().Palette()
-	}
+	p = resolvePalette(p)
 	return []theme.RGBA{
 		p.Raw.Accent.Solid(),
 		p.Raw.ANSI.Bright.Cyan.Solid(),
@@ -74,9 +77,7 @@ func SeriesPalette(p theme.DerivedPalette) []theme.RGBA {
 // ResolveSeriesColor maps an optional protocol ColorToken (or cyclic series
 // index) strictly to a theme.DerivedPalette color.
 func ResolveSeriesColor(p theme.DerivedPalette, token string, seriesIdx int) theme.RGBA {
-	if p.Raw.Background.A == 0 && p.Raw.Foreground.A == 0 {
-		p = theme.Default().Palette()
-	}
+	p = resolvePalette(p)
 	key := strings.ToLower(strings.TrimSpace(token))
 	key = strings.ReplaceAll(key, "-", "_")
 

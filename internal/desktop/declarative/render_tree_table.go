@@ -5,6 +5,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -98,31 +99,13 @@ func renderTreeNode(rc RenderContext, t kit.Tokens, node viewsv1.TreeNode, depth
 			if expanded {
 				chev = icons.ChevronDown
 			}
-			ui.Row().Style(
-				s.Width(glyph),
-				s.Height(glyph),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.NoShrink(true),
-			).Children(func() {
-				icons.Render(chev, glyph)
-			})
+			renderTreeGlyph(chev, glyph, p.TextSub)
 		} else {
 			ui.Box().Style(s.Width(glyph), s.Height(glyph), s.NoShrink(true))
 		}
 
 		if node.Icon != "" {
-			ui.Row().Style(
-				s.Width(glyph),
-				s.Height(glyph),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.NoShrink(true),
-			).Children(func() {
-				icons.Render(node.Icon, glyph)
-			})
+			renderTreeGlyph(node.Icon, glyph, p.TextSub)
 		}
 
 		ui.Text(node.Label).Style(
@@ -148,6 +131,19 @@ func renderTreeNode(rc RenderContext, t kit.Tokens, node viewsv1.TreeNode, depth
 			renderTreeNode(rc, t, child, depth+1)
 		}
 	}
+}
+
+func renderTreeGlyph(iconName string, glyph float32, color theme.RGBA) {
+	ui.Row().Style(
+		s.Width(glyph),
+		s.Height(glyph),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.TextColor(kit.Color(color)),
+		s.NoShrink(true),
+	).Children(func() {
+		icons.Render(iconName, glyph)
+	})
 }
 
 func renderTableView(rc RenderContext) ui.Element {
@@ -317,25 +313,13 @@ func tableColumnCellStyle(col viewsv1.TableColumn) s.Attr {
 	if col.Numeric {
 		justify = s.End
 	}
+	sizing := s.Of(s.Grow(1), s.MinWidth(tableMinColumnWidthPX))
 	if col.WidthPx > 0 {
-		w := float32(col.WidthPx)
-		if w < tableMinColumnWidthPX {
-			w = tableMinColumnWidthPX
-		}
-		if w > tableMaxColumnWidthPX {
-			w = tableMaxColumnWidthPX
-		}
-		return s.Of(
-			s.Width(w),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Justify(justify),
-			s.Overflow(s.ClipX),
-		)
+		w := min(max(float32(col.WidthPx), tableMinColumnWidthPX), tableMaxColumnWidthPX)
+		sizing = s.Of(s.Width(w), s.NoShrink(true))
 	}
 	return s.Of(
-		s.Grow(1),
-		s.MinWidth(tableMinColumnWidthPX),
+		sizing,
 		s.Align(s.Center),
 		s.Justify(justify),
 		s.Overflow(s.ClipX),

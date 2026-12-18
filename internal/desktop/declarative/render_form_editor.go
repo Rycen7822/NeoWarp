@@ -126,8 +126,7 @@ func renderFormField(
 			s.TextColor(kit.Color(p.TextMain)),
 		)
 
-		switch field.Kind {
-		case viewsv1.FieldBoolean:
+		if field.Kind == viewsv1.FieldBoolean {
 			sig := ui.NewSignal(false)
 			if rc.Controller != nil {
 				sig = rc.Controller.formBoolSignal(field.ID)
@@ -136,53 +135,37 @@ func renderFormField(
 			if disabled {
 				cb.Disabled(true)
 			}
-
-		case viewsv1.FieldMultiline:
+		} else {
 			sig := ui.NewSignal("")
 			if rc.Controller != nil {
 				sig = rc.Controller.formTextSignal(field.ID)
 			}
-			ta := ui.TextArea(sig).
-				Placeholder(field.Placeholder)
-			ta.Label(field.Label).Style(baseInputStyle, s.MinHeight(formMultilineMinHeightPX))
-			if disabled {
-				ta.Disabled(true)
-			}
-
-		case viewsv1.FieldSelect:
-			sig := ui.NewSignal("")
-			if rc.Controller != nil {
-				sig = rc.Controller.formTextSignal(field.ID)
-			}
-			opts := field.Options
-			if len(opts) == 0 {
-				opts = []string{sig.Peek()}
-			}
-			sel := ui.Select(sig, opts).Label(field.Label).Style(baseInputStyle)
-			if disabled {
-				sel.Disabled(true)
-			}
-
-		case viewsv1.FieldNumber:
-			sig := ui.NewSignal("")
-			if rc.Controller != nil {
-				sig = rc.Controller.formTextSignal(field.ID)
-			}
-			inp := ui.TextInput(sig).Placeholder(field.Placeholder)
-			inp.Label(field.Label).Style(baseInputStyle, kit.TabularStyle())
-			if disabled {
-				inp.Disabled(true)
-			}
-
-		default:
-			sig := ui.NewSignal("")
-			if rc.Controller != nil {
-				sig = rc.Controller.formTextSignal(field.ID)
-			}
-			inp := ui.TextInput(sig).Placeholder(field.Placeholder)
-			inp.Label(field.Label).Style(baseInputStyle)
-			if disabled {
-				inp.Disabled(true)
+			switch field.Kind {
+			case viewsv1.FieldMultiline:
+				ta := ui.TextArea(sig).Placeholder(field.Placeholder)
+				ta.Label(field.Label).Style(baseInputStyle, s.MinHeight(formMultilineMinHeightPX))
+				if disabled {
+					ta.Disabled(true)
+				}
+			case viewsv1.FieldSelect:
+				opts := field.Options
+				if len(opts) == 0 {
+					opts = []string{sig.Peek()}
+				}
+				sel := ui.Select(sig, opts).Label(field.Label).Style(baseInputStyle)
+				if disabled {
+					sel.Disabled(true)
+				}
+			default:
+				inp := ui.TextInput(sig).Placeholder(field.Placeholder)
+				if field.Kind == viewsv1.FieldNumber {
+					inp.Label(field.Label).Style(baseInputStyle, kit.TabularStyle())
+				} else {
+					inp.Label(field.Label).Style(baseInputStyle)
+				}
+				if disabled {
+					inp.Disabled(true)
+				}
 			}
 		}
 
@@ -249,16 +232,10 @@ func renderEditorView(rc RenderContext) ui.Element {
 		if spec.InitialContent != nil {
 			content = *spec.InitialContent
 		}
-		buf := editor.NewBuffer(content)
-		if lang := resolveEditorLanguage(spec.Path, spec.Language); lang != nil {
-			buf.SetLanguage(lang)
-		}
-		edState = &editor.State{
-			Buffer:   buf,
-			ReadOnly: spec.ReadOnly || rc.Envelope.ReadOnly || rc.Frozen,
-			Label:    "Declarative Editor " + spec.Path,
-		}
-		applyEditorTheme(edState, t)
+		edState = newEditorState(
+			spec.Path, spec.Language, content,
+			spec.ReadOnly || rc.Envelope.ReadOnly || rc.Frozen, t,
+		)
 	}
 
 	root := ui.Column().Label("Declarative Editor View").Style(
@@ -381,6 +358,21 @@ func renderEditorDiagnosticsBar(t kit.Tokens, diags []viewsv1.EditorDiagnostic) 
 			})
 		}
 	})
+}
+
+func newEditorState(path, language, content string, readOnly bool, tokens kit.Tokens) *editor.State {
+	buf := editor.NewBuffer(content)
+	if lang := resolveEditorLanguage(path, language); lang != nil {
+		buf.SetLanguage(lang)
+	}
+	st := &editor.State{
+		Buffer:   buf,
+		ReadOnly: readOnly,
+		SoftWrap: false,
+		Label:    "Declarative Editor " + path,
+	}
+	applyEditorTheme(st, tokens)
+	return st
 }
 
 func applyEditorTheme(st *editor.State, tokens kit.Tokens) {

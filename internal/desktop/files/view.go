@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -82,12 +83,7 @@ func Panel(props PanelProps) ui.Element {
 				Label:        title + " header",
 				Leading: func() {
 					folderSVG, _ := IconSVG(CategoryFolder, true)
-					ui.Icon(folderSVG).Style(
-						s.Width(glyphSize),
-						s.Height(glyphSize),
-						s.NoShrink(true),
-						s.TextColor(kit.Color(CategoryColor(p, CategoryFolder))),
-					)
+					renderRowIcon(folderSVG, glyphSize, CategoryColor(p, CategoryFolder))
 				},
 				Actions: func() {
 					renderHeaderActionButton(t, btnSize, glyphSize, "Copy path", icons.Copy, func() {
@@ -138,18 +134,8 @@ func Panel(props PanelProps) ui.Element {
 				).OnClick(func() {
 					model.Select("")
 				}).Children(func() {
-					ui.Icon(chevSVG).Style(
-						s.Width(chevronSizeDIP),
-						s.Height(chevronSizeDIP),
-						s.NoShrink(true),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
-					ui.Icon(folderSVG).Style(
-						s.Width(fileIconSizeDIP),
-						s.Height(fileIconSizeDIP),
-						s.NoShrink(true),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					renderRowIcon(chevSVG, chevronSizeDIP, p.TextSub)
+					renderRowIcon(folderSVG, fileIconSizeDIP, p.TextSub)
 					ui.Text(rootName).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(t.UIFont.Size+1),
@@ -264,12 +250,7 @@ func renderTreeRow(
 				chevName = icons.ChevronDown
 			}
 			chevSVG, _ := icons.Lookup(chevName)
-			ui.Icon(chevSVG).Style(
-				s.Width(chevronSizeDIP),
-				s.Height(chevronSizeDIP),
-				s.NoShrink(true),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			renderRowIcon(chevSVG, chevronSizeDIP, p.TextSub)
 		} else {
 			ui.Box().Style(
 				s.Width(chevronSizeDIP),
@@ -278,12 +259,7 @@ func renderTreeRow(
 			)
 		}
 
-		ui.Icon(svg).Style(
-			s.Width(fileIconSizeDIP),
-			s.Height(fileIconSizeDIP),
-			s.NoShrink(true),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		renderRowIcon(svg, fileIconSizeDIP, p.TextSub)
 
 		ui.Text(row.Name).Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -294,6 +270,15 @@ func renderTreeRow(
 			s.MinWidth(0),
 		)
 	})
+}
+
+func renderRowIcon(svg *ui.SVG, size float32, color theme.RGBA) {
+	ui.Icon(svg).Style(
+		s.Width(size),
+		s.Height(size),
+		s.NoShrink(true),
+		s.TextColor(kit.Color(color)),
+	)
 }
 
 func renderHeaderActionButton(

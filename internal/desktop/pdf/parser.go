@@ -112,14 +112,9 @@ func extractPageCount(data []byte, maxPages int) int {
 		}
 	}
 	if bestCount > 0 {
-		if bestCount > maxPages {
-			return maxPages
-		}
-		return bestCount
+		return min(bestCount, maxPages)
 	}
-
-	leaves := len(rePageLeaf.FindAllIndex(data, maxPages))
-	return leaves
+	return len(rePageLeaf.FindAllIndex(data, maxPages))
 }
 
 func extractInfoString(data []byte, key string) string {
@@ -321,8 +316,6 @@ func readPDFLiteralString(src []byte, maxBytes int) (string, int) {
 				buf.WriteByte('\r')
 			case 't':
 				buf.WriteByte('\t')
-			case '(', ')', '\\':
-				buf.WriteByte(esc)
 			default:
 				buf.WriteByte(esc)
 			}

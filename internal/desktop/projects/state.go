@@ -2,6 +2,7 @@ package projects
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 	"time"
@@ -348,11 +349,7 @@ func cloneCatalog(in domain.Catalog) domain.Catalog {
 				cs.Identity = &idCopy
 			}
 			if len(s.Environment) > 0 {
-				envCopy := make(map[string]string, len(s.Environment))
-				for k, v := range s.Environment {
-					envCopy[k] = v
-				}
-				cs.Environment = envCopy
+				cs.Environment = maps.Clone(s.Environment)
 			}
 			cp.Sessions[j] = cs
 		}

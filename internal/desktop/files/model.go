@@ -14,6 +14,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -67,7 +68,7 @@ func (OSDirReader) ReadDir(ctx context.Context, hostDir string) ([]DirEntry, err
 			return nil, err
 		}
 	}
-	if _, _, isWSLUNC := parseWSLUNC(hostDir); isWSLUNC {
+	if _, isWSLUNC := wspath.ParseWSLUNC(hostDir); isWSLUNC {
 		return nil, fmt.Errorf("%w: %q", ErrWSLDirectScanForbidden, hostDir)
 	}
 	entries, err := os.ReadDir(hostDir)
@@ -164,7 +165,6 @@ type treeNode struct {
 	fullPath string
 	name     string
 	isDir    bool
-	size     int64
 	category FileCategory
 	loaded   bool
 	expanded bool
@@ -211,9 +211,13 @@ func NewTreeModel(cfg TreeConfig) *TreeModel {
 	if reader == nil {
 		reader = OSDirReader{}
 	}
+	mapper := cfg.Mapper
+	if mapper == nil {
+		mapper = DefaultPathMapper(host)
+	}
 	return &TreeModel{
 		host:        host,
-		mapper:      resolveMapper(host, cfg.Mapper),
+		mapper:      mapper,
 		reader:      reader,
 		watcher:     cfg.Watcher,
 		onCopy:      cfg.OnCopy,
@@ -313,7 +317,6 @@ func (m *TreeModel) buildStaticChildren(parentRel, parentFull string, items []St
 			fullPath: full,
 			name:     name,
 			isDir:    it.IsDir,
-			size:     it.Size,
 			category: ClassifyFile(name, it.IsDir),
 			loaded:   it.IsDir && (it.Expanded || len(it.Children) > 0),
 			expanded: it.IsDir && it.Expanded,
@@ -898,7 +901,6 @@ func (m *TreeModel) mergeChildNodes(
 			continue
 		}
 		if existing, ok := prevByName[name]; ok && existing.isDir == ent.IsDir {
-			existing.size = ent.Size
 			out = append(out, existing)
 			continue
 		}
@@ -907,7 +909,6 @@ func (m *TreeModel) mergeChildNodes(
 			fullPath: joinHostPath(parentFull, name, m.host.Kind),
 			name:     name,
 			isDir:    ent.IsDir,
-			size:     ent.Size,
 			category: ClassifyFile(name, ent.IsDir),
 		})
 	}
@@ -989,12 +990,13 @@ func (m *TreeModel) normalizeHostPath(raw string) (string, error) {
 		}
 		return path.Clean(linuxPath), nil
 	default:
-		if workspace.ClassifyPath(p) == workspace.PathWindowsNative {
+		switch workspace.ClassifyPath(p) {
+		case workspace.PathWindowsNative:
 			return cleanWindowsPath(p), nil
-		}
-		if workspace.ClassifyPath(p) == workspace.PathWindowsExtendedUNC &&
-			len(p) >= 7 && (p[4]|0x20) >= 'a' && (p[4]|0x20) <= 'z' && p[5] == ':' {
-			return cleanWindowsPath(p[4:]), nil
+		case workspace.PathWindowsExtendedUNC:
+			if len(p) >= 7 && (p[4]|0x20) >= 'a' && (p[4]|0x20) <= 'z' && p[5] == ':' {
+				return cleanWindowsPath(p[4:]), nil
+			}
 		}
 		return filepath.Clean(p), nil
 	}

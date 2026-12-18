@@ -86,6 +86,18 @@ func (s *Service) Inspect(
 	}
 	defer cancel()
 
+	insp, err := s.loadInspection(runCtx, rawPath, expectedSHA256)
+	if err != nil {
+		return nil, err
+	}
+	s.setActiveDoc(insp)
+	return cloneInspection(insp), nil
+}
+
+func (s *Service) loadInspection(
+	runCtx context.Context,
+	rawPath, expectedSHA256 string,
+) (*Inspection, error) {
 	absPath, err := ResolveSafePDFPath(rawPath, s.workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -94,12 +106,7 @@ func (s *Service) Inspect(
 	if err != nil {
 		return nil, err
 	}
-	insp, err := InspectBytes(runCtx, absPath, raw, digest, s.limits)
-	if err != nil {
-		return nil, err
-	}
-	s.setActiveDoc(insp)
-	return cloneInspection(insp), nil
+	return InspectBytes(runCtx, absPath, raw, digest, s.limits)
 }
 
 // ExtractExcerpt validates req, inspects the PDF on demand under bounded limits,
@@ -123,15 +130,7 @@ func (s *Service) ExtractExcerpt(
 	}
 	defer cancel()
 
-	absPath, err := ResolveSafePDFPath(req.Path, s.workspaceRoot)
-	if err != nil {
-		return researchv1.PDFExcerptResult{}, err
-	}
-	raw, _, digest, err := ReadBoundedPDFFile(absPath, s.limits.MaxFileBytes, req.SHA256)
-	if err != nil {
-		return researchv1.PDFExcerptResult{}, err
-	}
-	insp, err := InspectBytes(runCtx, absPath, raw, digest, s.limits)
+	insp, err := s.loadInspection(runCtx, req.Path, req.SHA256)
 	if err != nil {
 		return researchv1.PDFExcerptResult{}, err
 	}

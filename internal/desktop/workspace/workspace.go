@@ -176,7 +176,6 @@ type Workspace struct {
 	mgr    *session.TabManager
 
 	mu            sync.RWMutex
-	th            theme.Theme
 	palette       theme.DerivedPalette
 	ruler         theme.LayoutRuler
 	termTheme     *mygoterm.Theme
@@ -233,7 +232,6 @@ func New(cfg Config) *Workspace {
 	}
 	w := &Workspace{
 		cfg:           cfg,
-		th:            cfg.Theme,
 		palette:       pal,
 		ruler:         ruler,
 		termTheme:     BuildTerminalTheme(pal),
@@ -396,10 +394,7 @@ func (w *Workspace) FocusPane(paneID string) error {
 	if err := w.mgr.FocusPane(paneID); err != nil {
 		return err
 	}
-	w.focusMountedPane(paneID)
-	if prev != paneID && w.cfg.OnFocusChange != nil {
-		w.cfg.OnFocusChange(paneID)
-	}
+	w.finishFocusChange(prev, paneID)
 	return nil
 }
 
@@ -410,11 +405,15 @@ func (w *Workspace) FocusDirection(dir session.FocusDirection) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	w.finishFocusChange(prev, paneID)
+	return paneID, nil
+}
+
+func (w *Workspace) finishFocusChange(prev, paneID string) {
 	w.focusMountedPane(paneID)
 	if prev != paneID && w.cfg.OnFocusChange != nil {
 		w.cfg.OnFocusChange(paneID)
 	}
-	return paneID, nil
 }
 
 // FocusActivePane focuses the active tab's focused pane (Warp input box when
@@ -642,17 +641,7 @@ func (w *Workspace) SetPaneCover(paneID string, render func() ui.Element) bool {
 // ClearPaneCover removes any active overlay cover from paneID and immediately
 // restores rendering of the underlying live Terminal view.
 func (w *Workspace) ClearPaneCover(paneID string) {
-	if paneID == "" {
-		return
-	}
-	w.coverMu.Lock()
-	_, existed := w.paneCovers[paneID]
-	delete(w.paneCovers, paneID)
-	w.coverMu.Unlock()
-	if existed {
-		if w.cfg.OnPaneCoverCleared != nil {
-			w.cfg.OnPaneCoverCleared(paneID)
-		}
+	if w.deletePaneCover(paneID) {
 		w.bumpTree()
 	}
 }
@@ -675,9 +664,9 @@ func (w *Workspace) paneCoverFor(paneID string) func() ui.Element {
 	return fn
 }
 
-func (w *Workspace) deletePaneCover(paneID string) {
+func (w *Workspace) deletePaneCover(paneID string) bool {
 	if paneID == "" {
-		return
+		return false
 	}
 	w.coverMu.Lock()
 	_, existed := w.paneCovers[paneID]
@@ -686,6 +675,7 @@ func (w *Workspace) deletePaneCover(paneID string) {
 	if existed && w.cfg.OnPaneCoverCleared != nil {
 		w.cfg.OnPaneCoverCleared(paneID)
 	}
+	return existed
 }
 
 func (w *Workspace) prunePaneCovers(keep map[string]struct{}) {
@@ -769,7 +759,6 @@ func (w *Workspace) SetTheme(th theme.Theme) {
 	pal, ruler := ResolvePaletteAndRuler(th)
 	tt := BuildTerminalTheme(pal)
 	w.mu.Lock()
-	w.th = th
 	w.palette = pal
 	w.ruler = ruler
 	w.termTheme = tt
@@ -829,7 +818,7 @@ func (w *Workspace) Close() error {
 		w.overlayTimer = nil
 	}
 	w.overlayTimerMu.Unlock()
-	w.disposeAllPaneInputs()
+	w.prunePaneInputs(nil)
 	w.prunePaneCovers(nil)
 	return w.mgr.CloseAll()
 }

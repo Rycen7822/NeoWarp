@@ -195,18 +195,26 @@ func FetchWorktreeSnapshot(
 		return snap
 	}
 	snap.Status = status
-	var diffs []workspace.FileDiff
-	if comp == CompareMergeBase && strings.TrimSpace(baseRef) != "" {
-		diffs, err = svc.DiffMergeBase(ctx, snap.RepoRoot, strings.TrimSpace(baseRef))
-	} else {
-		diffs, err = svc.DiffWorktree(ctx, snap.RepoRoot)
-	}
+	diffs, err := fetchWorktreeDiffs(ctx, svc, snap.RepoRoot, comp, baseRef)
 	if err != nil {
 		snap.Err = err
 		return snap
 	}
 	snap.Diffs = diffs
 	return snap
+}
+
+func fetchWorktreeDiffs(
+	ctx context.Context,
+	svc workspace.GitService,
+	repoRoot string,
+	comp ComparisonMode,
+	baseRef string,
+) ([]workspace.FileDiff, error) {
+	if comp == CompareMergeBase && strings.TrimSpace(baseRef) != "" {
+		return svc.DiffMergeBase(ctx, repoRoot, strings.TrimSpace(baseRef))
+	}
+	return svc.DiffWorktree(ctx, repoRoot)
 }
 
 // ApplyWorktreeSnapshot applies a previously fetched WorktreeSnapshot on the UI
@@ -229,16 +237,26 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 // Tokens returns the current resolved design-system tokens.
 func (st *PanelState) Tokens() kit.Tokens { return st.tokens }
 
+func (st *PanelState) forEachDiffState(fn func(*editor.DiffState)) {
+	for _, c := range st.worktree.cards {
+		if c.diffState != nil {
+			fn(c.diffState)
+		}
+	}
+	for _, c := range st.toolEdits.cards {
+		if c.diffState != nil {
+			fn(c.diffState)
+		}
+	}
+}
+
 // SetTokens updates the theme/font tokens and re-themes every mounted DiffState
 // across both views.
 func (st *PanelState) SetTokens(tokens kit.Tokens) {
 	st.tokens = kit.ResolveTokens(tokens)
-	for _, c := range st.worktree.cards {
-		applyThemeToDiffState(c.diffState, st.tokens)
-	}
-	for _, c := range st.toolEdits.cards {
-		applyThemeToDiffState(c.diffState, st.tokens)
-	}
+	st.forEachDiffState(func(ds *editor.DiffState) {
+		applyThemeToDiffState(ds, st.tokens)
+	})
 	st.bump()
 }
 
@@ -370,12 +388,7 @@ func (st *PanelState) LoadWorktree(ctx context.Context, svc workspace.GitService
 	}
 	st.worktree.status = status
 
-	var diffs []workspace.FileDiff
-	if st.compMode.Peek() == CompareMergeBase && st.worktree.baseRef != "" {
-		diffs, err = svc.DiffMergeBase(ctx, st.repoRoot, st.worktree.baseRef)
-	} else {
-		diffs, err = svc.DiffWorktree(ctx, st.repoRoot)
-	}
+	diffs, err := fetchWorktreeDiffs(ctx, svc, st.repoRoot, st.compMode.Peek(), st.worktree.baseRef)
 	if err != nil {
 		st.SetWorktreeError(err)
 		return err
@@ -597,16 +610,9 @@ func (st *PanelState) WrapLines() bool { return st.wrapLines.Peek() }
 // SetWrapLines sets line wrapping across all mounted DiffStates.
 func (st *PanelState) SetWrapLines(wrap bool) {
 	st.wrapLines.Set(wrap)
-	for _, c := range st.worktree.cards {
-		if c.diffState != nil {
-			c.diffState.Wrap = wrap
-		}
-	}
-	for _, c := range st.toolEdits.cards {
-		if c.diffState != nil {
-			c.diffState.Wrap = wrap
-		}
-	}
+	st.forEachDiffState(func(ds *editor.DiffState) {
+		ds.Wrap = wrap
+	})
 	st.bump()
 }
 
@@ -623,16 +629,9 @@ func (st *PanelState) DiffLayout() editor.DiffLayout { return st.diffLayout.Peek
 // SetDiffLayout switches all DiffStates between DiffUnified and DiffSplit.
 func (st *PanelState) SetDiffLayout(layout editor.DiffLayout) {
 	st.diffLayout.Set(layout)
-	for _, c := range st.worktree.cards {
-		if c.diffState != nil {
-			c.diffState.Layout = layout
-		}
-	}
-	for _, c := range st.toolEdits.cards {
-		if c.diffState != nil {
-			c.diffState.Layout = layout
-		}
-	}
+	st.forEachDiffState(func(ds *editor.DiffState) {
+		ds.Layout = layout
+	})
 	st.bump()
 }
 

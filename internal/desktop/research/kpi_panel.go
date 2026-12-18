@@ -46,7 +46,7 @@ type KPIDashboardState struct {
 // NewKPIDashboardState constructs a reactive 5-KPI dashboard state.
 func NewKPIDashboardState(tokens kit.Tokens) *KPIDashboardState {
 	return &KPIDashboardState{
-		tokens:   resolveTokensOrDefault(tokens),
+		tokens:   kit.ResolveTokensOrDefault(tokens),
 		revision: ui.NewSignal[uint64](1),
 	}
 }
@@ -58,7 +58,7 @@ func (kd *KPIDashboardState) SetTokens(tokens kit.Tokens) {
 		kd.mu.Unlock()
 		return
 	}
-	kd.tokens = resolveTokensOrDefault(tokens)
+	kd.tokens = kit.ResolveTokensOrDefault(tokens)
 	kd.mu.Unlock()
 	kd.bump()
 }
@@ -210,87 +210,69 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 		state = NewKPIDashboardState(kit.Tokens{})
 	}
 
-	root := ui.Column().Label("Research KPIs Dashboard").Style(s.Dynamic(func() s.Attr {
+	return renderSurfacePanel("Research KPIs Dashboard", state.revision, func() kit.Tokens {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.tokens
+	}, false, func() {
 		_ = state.revision.Get()
 		state.mu.Lock()
 		t := state.tokens
+		hasData := state.hasData
+		cards := append([]KPICard(nil), state.cards...)
 		state.mu.Unlock()
+
 		r := t.Ruler
 		p := t.Palette
-		return s.Of(
-			s.Width(s.Fill),
-			s.Gap(float32(r.PanelRadius)),
-			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+
+		ui.Text("Research KPIs").Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
 		)
-	}))
 
-	root.Children(func() {
-		ui.Dynamic(func() {
-			_ = state.revision.Get()
-			state.mu.Lock()
-			t := state.tokens
-			hasData := state.hasData
-			cards := append([]KPICard(nil), state.cards...)
-			state.mu.Unlock()
-
-			r := t.Ruler
-			p := t.Palette
-
-			ui.Text("Research KPIs").Style(
+		if !hasData || len(cards) == 0 {
+			ui.Text("No KPI telemetry recorded yet").Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
+				s.TextColor(kit.Color(p.TextSub)),
 			)
+			return
+		}
 
-			if !hasData || len(cards) == 0 {
-				ui.Text("No KPI telemetry recorded yet").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-				return
-			}
-
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Wrap(true),
-				s.Gap(float32(r.PanelRadius)),
-			).Children(func() {
-				for _, card := range cards {
-					c := card
-					ui.Column().Label("KPI "+string(c.Key)).Style(
-						s.MinWidth(170),
-						s.Grow(1),
-						s.Gap(float32(r.ControlRadius)),
-						s.Padding(float32(r.PanelRadius)),
-						s.Radius(float32(r.ControlRadius)),
-						s.Background(kit.Color(p.Surface2)),
-						s.BorderWidth(float32(r.PanelSeparatorWidth)),
-						s.BorderColor(kit.Color(p.Outline)),
-					).Children(func() {
-						ui.Text(c.Title).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
-						kit.Badge(kit.BadgeProps{
-							Tokens:  t,
-							Text:    c.ValueText,
-							Tone:    c.Tone,
-							Tabular: true,
-						})
-						kit.TabularText(
-							c.DetailText,
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextHint)),
-						)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Gap(float32(r.PanelRadius)),
+		).Children(func() {
+			for _, card := range cards {
+				c := card
+				ui.Column().Label("KPI "+string(c.Key)).Style(
+					s.MinWidth(170),
+					s.Grow(1),
+					s.Gap(float32(r.ControlRadius)),
+					s.Padding(float32(r.PanelRadius)),
+					s.Radius(float32(r.ControlRadius)),
+					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(float32(r.PanelSeparatorWidth)),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					ui.Text(c.Title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					kit.Badge(kit.BadgeProps{
+						Tokens:  t,
+						Text:    c.ValueText,
+						Tone:    c.Tone,
+						Tabular: true,
 					})
-				}
-			})
+					kit.TabularText(
+						c.DetailText,
+						kit.ApplyUIFont(t.UIFont),
+						s.TextColor(kit.Color(p.TextHint)),
+					)
+				})
+			}
 		})
 	})
-
-	return root
 }

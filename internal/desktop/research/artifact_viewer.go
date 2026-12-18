@@ -201,18 +201,17 @@ type ArtifactViewerConfig struct {
 // ArtifactViewerState owns bounded PNG/SVG artifact caches and the active
 // reproducible command bundle with deterministic Release().
 type ArtifactViewerState struct {
-	mu          sync.Mutex
-	tokens      kit.Tokens
-	limits      ArtifactLimits
-	onCopy      func(string) error
-	cache       map[string]*CachedArtifact
-	order       []string
-	activeID    string
-	repro       *ReproCommandBundle
-	lastError   string
-	copyStatus  string
-	closed      bool
-	releasedSum int64
+	mu         sync.Mutex
+	tokens     kit.Tokens
+	limits     ArtifactLimits
+	onCopy     func(string) error
+	cache      map[string]*CachedArtifact
+	order      []string
+	activeID   string
+	repro      *ReproCommandBundle
+	lastError  string
+	copyStatus string
+	closed     bool
 
 	revision *ui.Signal[uint64]
 }
@@ -220,7 +219,7 @@ type ArtifactViewerState struct {
 // NewArtifactViewerState constructs an ArtifactViewerState.
 func NewArtifactViewerState(cfg ArtifactViewerConfig) *ArtifactViewerState {
 	return &ArtifactViewerState{
-		tokens:   resolveTokensOrDefault(cfg.Tokens),
+		tokens:   kit.ResolveTokensOrDefault(cfg.Tokens),
 		limits:   resolveArtifactLimits(cfg.Limits),
 		onCopy:   cfg.OnCopy,
 		cache:    make(map[string]*CachedArtifact),
@@ -235,7 +234,7 @@ func (av *ArtifactViewerState) SetTokens(tokens kit.Tokens) {
 		av.mu.Unlock()
 		return
 	}
-	av.tokens = resolveTokensOrDefault(tokens)
+	av.tokens = kit.ResolveTokensOrDefault(tokens)
 	av.mu.Unlock()
 	av.bump()
 }
@@ -327,7 +326,7 @@ func (av *ArtifactViewerState) LoadArtifactBytes(ref domain.ArtifactRef, raw []b
 		return nil, nil
 	}
 	if prev, ok := av.cache[entry.ArtifactID]; ok {
-		av.releasedSum += prev.release()
+		prev.release()
 	} else {
 		av.order = append(av.order, entry.ArtifactID)
 	}
@@ -342,7 +341,7 @@ func (av *ArtifactViewerState) LoadArtifactBytes(ref domain.ArtifactRef, raw []b
 			continue
 		}
 		if old, ok := av.cache[evictID]; ok {
-			av.releasedSum += old.release()
+			old.release()
 			delete(av.cache, evictID)
 		}
 	}
@@ -454,7 +453,6 @@ func (av *ArtifactViewerState) Release(permanent bool) int64 {
 	}
 	av.order = nil
 	av.activeID = ""
-	av.releasedSum += released
 	if permanent {
 		av.closed = true
 		av.repro = nil
@@ -477,153 +475,135 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 		state = NewArtifactViewerState(ArtifactViewerConfig{})
 	}
 
-	root := ui.Column().Label("Artifact & Reproducibility Panel").Style(s.Dynamic(func() s.Attr {
+	return renderSurfacePanel("Artifact & Reproducibility Panel", state.revision, func() kit.Tokens {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.tokens
+	}, false, func() {
 		_ = state.revision.Get()
 		state.mu.Lock()
 		t := state.tokens
+		art := state.cache[state.activeID]
+		repro := state.repro
+		lastErr := state.lastError
+		copyStatus := state.copyStatus
 		state.mu.Unlock()
+
 		r := t.Ruler
 		p := t.Palette
-		return s.Of(
+
+		ui.Text("Artifact Viewer & Reproducibility").Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
+
+		if lastErr != "" {
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   lastErr,
+				Tone:   kit.BadgeError,
+			})
+		}
+
+		ui.Column().Label("Artifact Preview Card").Style(
 			s.Width(s.Fill),
-			s.Gap(float32(r.PanelRadius)),
+			s.Gap(float32(r.ControlRadius)),
 			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface1)),
+			s.Radius(float32(r.ControlRadius)),
+			s.Background(kit.Color(p.Raw.Background)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-		)
-	}))
-
-	root.Children(func() {
-		ui.Dynamic(func() {
-			_ = state.revision.Get()
-			state.mu.Lock()
-			t := state.tokens
-			art := state.cache[state.activeID]
-			repro := state.repro
-			lastErr := state.lastError
-			copyStatus := state.copyStatus
-			state.mu.Unlock()
-
-			r := t.Ruler
-			p := t.Palette
-
-			ui.Text("Artifact Viewer & Reproducibility").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-
-			if lastErr != "" {
-				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   lastErr,
-					Tone:   kit.BadgeError,
-				})
-			}
-
-			ui.Column().Label("Artifact Preview Card").Style(
-				s.Width(s.Fill),
-				s.Gap(float32(r.ControlRadius)),
-				s.Padding(float32(r.PanelRadius)),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Raw.Background)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
-				if art == nil {
-					ui.Text("No PNG/SVG artifact selected").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
-				} else {
-					ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
-						kit.Badge(kit.BadgeProps{
-							Tokens: t,
-							Text:   strings.ToUpper(string(art.Format)),
-							Tone:   kit.BadgeAccent,
-						})
-						kit.TabularText(
-							fmt.Sprintf("%s  |  %dx%d px  |  %d bytes", art.ArtifactID, art.WidthPx, art.HeightPx, art.FileBytes),
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextMain)),
-						)
-					})
-					if art.Bitmap != nil {
-						ui.Image(art.Bitmap).Label("Artifact PNG "+art.ArtifactID).Style(
-							s.Width(min(float32(art.WidthPx), 480)),
-							s.Height(min(float32(art.HeightPx), 280)),
-						)
-					} else if art.SVG != nil {
-						ui.Image(art.SVG).Label("Artifact SVG "+art.ArtifactID).Style(
-							s.Width(min(float32(max(art.WidthPx, 120)), 480)),
-							s.Height(min(float32(max(art.HeightPx, 80)), 280)),
-						)
-					}
-					kit.TabularText(
-						fmt.Sprintf("SHA-256: %s", art.SHA256),
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
-				}
-			})
-
-			ui.Column().Label("Reproducible Command Panel").Style(
-				s.Width(s.Fill),
-				s.Gap(float32(r.ControlRadius)),
-				s.Padding(float32(r.PanelRadius)),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface2)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
-				if repro == nil {
-					ui.Text("Select a run to inspect snapshot ref and environment fingerprint").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
-					return
-				}
-				ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.PanelRadius))).Children(func() {
-					ui.Text("Reproduce Run "+repro.RunID).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
-					if repro.SnapshotRef != "" {
-						kit.Badge(kit.BadgeProps{
-							Tokens: t,
-							Text:   repro.SnapshotRef,
-							Tone:   kit.BadgeSuccess,
-						})
-					}
-					ui.Spacer()
-					ui.Button("Copy Repro Command").OnClick(func() {
-						_, _ = state.CopyReproCommand()
-					})
-				})
-				kit.TabularText(
-					fmt.Sprintf("Interpreter: %s  |  Freeze: %s", repro.Env.InterpreterPath, repro.Env.PackagesFreezeHash),
+		).Children(func() {
+			if art == nil {
+				ui.Text("No PNG/SVG artifact selected").Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
-				ui.Text(repro.CopyableScript).Style(
-					kit.ApplyTerminalFont(t.TerminalFont),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				if copyStatus != "" {
+			} else {
+				ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
 					kit.Badge(kit.BadgeProps{
 						Tokens: t,
-						Text:   copyStatus,
+						Text:   strings.ToUpper(string(art.Format)),
+						Tone:   kit.BadgeAccent,
+					})
+					kit.TabularText(
+						fmt.Sprintf("%s  |  %dx%d px  |  %d bytes", art.ArtifactID, art.WidthPx, art.HeightPx, art.FileBytes),
+						kit.ApplyUIFont(t.UIFont),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				})
+				if art.Bitmap != nil {
+					ui.Image(art.Bitmap).Label("Artifact PNG "+art.ArtifactID).Style(
+						s.Width(min(float32(art.WidthPx), 480)),
+						s.Height(min(float32(art.HeightPx), 280)),
+					)
+				} else if art.SVG != nil {
+					ui.Image(art.SVG).Label("Artifact SVG "+art.ArtifactID).Style(
+						s.Width(min(float32(max(art.WidthPx, 120)), 480)),
+						s.Height(min(float32(max(art.HeightPx, 80)), 280)),
+					)
+				}
+				kit.TabularText(
+					fmt.Sprintf("SHA-256: %s", art.SHA256),
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			}
+		})
+
+		ui.Column().Label("Reproducible Command Panel").Style(
+			s.Width(s.Fill),
+			s.Gap(float32(r.ControlRadius)),
+			s.Padding(float32(r.PanelRadius)),
+			s.Radius(float32(r.ControlRadius)),
+			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			if repro == nil {
+				ui.Text("Select a run to inspect snapshot ref and environment fingerprint").Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+				return
+			}
+			ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.PanelRadius))).Children(func() {
+				ui.Text("Reproduce Run "+repro.RunID).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+				if repro.SnapshotRef != "" {
+					kit.Badge(kit.BadgeProps{
+						Tokens: t,
+						Text:   repro.SnapshotRef,
 						Tone:   kit.BadgeSuccess,
 					})
 				}
+				ui.Spacer()
+				ui.Button("Copy Repro Command").OnClick(func() {
+					_, _ = state.CopyReproCommand()
+				})
 			})
+			kit.TabularText(
+				fmt.Sprintf("Interpreter: %s  |  Freeze: %s", repro.Env.InterpreterPath, repro.Env.PackagesFreezeHash),
+				kit.ApplyUIFont(t.UIFont),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			ui.Text(repro.CopyableScript).Style(
+				kit.ApplyTerminalFont(t.TerminalFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			if copyStatus != "" {
+				kit.Badge(kit.BadgeProps{
+					Tokens: t,
+					Text:   copyStatus,
+					Tone:   kit.BadgeSuccess,
+				})
+			}
 		})
 	})
-
-	return root
 }
 
 func detectArtifactImageFormat(kind, path string) (researchv1.ArtifactImageFormat, error) {

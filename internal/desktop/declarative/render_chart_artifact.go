@@ -29,19 +29,74 @@ func renderChartView(rc RenderContext, custom ChartRendererFunc) ui.Element {
 func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
+	gap := float32(t.Ruler.PanelRadius)
+
+	return renderSurfaceCard(t, "Declarative Chart Fallback Card", func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(gap),
+		).Children(func() {
+			title := spec.Title
+			if title == "" {
+				title = "Chart"
+			}
+			ui.Text(title).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   strings.ToUpper(string(spec.Type)),
+				Tone:   kit.BadgeAccent,
+			})
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   "Native Summary",
+				Tone:   kit.BadgeMuted,
+			})
+		})
+
+		axisDesc := fmt.Sprintf(
+			"X: %s  \u00b7  Y: %s",
+			formatAxisLabel(spec.XAxis, "x"),
+			formatAxisLabel(spec.YAxis, "y"),
+		)
+		ui.Text(axisDesc).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+
+		if len(spec.Series) == 0 {
+			ui.Text("No data series").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			return
+		}
+		for _, series := range spec.Series {
+			renderChartSeriesSummaryRow(t, series)
+		}
+	})
+}
+
+func renderSurfaceCard(t kit.Tokens, label string, body func()) ui.Element {
+	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius) * 2
 	gap := float32(r.PanelRadius)
 
-	card := ui.Column().Label("Declarative Chart Fallback Card").Style(
+	root := ui.Column().Label(label).Style(
 		s.Width(s.Fill),
 		s.Padding(pad),
 		s.Gap(gap),
 		s.Background(kit.Color(p.Raw.Background)),
 	)
-
-	card.Children(func() {
-		box := ui.Column().Style(
+	root.Children(func() {
+		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Padding(pad),
 			s.Gap(gap),
@@ -49,60 +104,9 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.Radius(float32(r.ControlRadius)),
-		)
-		box.Children(func() {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(gap),
-			).Children(func() {
-				title := spec.Title
-				if title == "" {
-					title = "Chart"
-				}
-				ui.Text(title).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.Grow(1),
-					s.MinWidth(0),
-				)
-				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   strings.ToUpper(string(spec.Type)),
-					Tone:   kit.BadgeAccent,
-				})
-				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   "Native Summary",
-					Tone:   kit.BadgeMuted,
-				})
-			})
-
-			axisDesc := fmt.Sprintf(
-				"X: %s  \u00b7  Y: %s",
-				formatAxisLabel(spec.XAxis, "x"),
-				formatAxisLabel(spec.YAxis, "y"),
-			)
-			ui.Text(axisDesc).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
-
-			if len(spec.Series) == 0 {
-				ui.Text("No data series").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-				return
-			}
-			for _, series := range spec.Series {
-				renderChartSeriesSummaryRow(t, series)
-			}
-		})
+		).Children(body)
 	})
-
-	return card
+	return root
 }
 
 func renderChartSeriesSummaryRow(t kit.Tokens, series viewsv1.ChartSeries) {
@@ -191,123 +195,103 @@ func renderArtifactView(rc RenderContext) ui.Element {
 	pad := float32(r.PanelRadius) * 2
 	gap := float32(r.PanelRadius)
 
-	root := ui.Column().Label("Declarative Artifact View").Style(
-		s.Width(s.Fill),
-		s.Padding(pad),
-		s.Gap(gap),
-		s.Background(kit.Color(p.Raw.Background)),
-	)
-
-	root.Children(func() {
-		card := ui.Column().Style(
+	return renderSurfaceCard(t, "Declarative Artifact View", func() {
+		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Padding(pad),
+			s.Align(s.Center),
 			s.Gap(gap),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)),
-		)
-		card.Children(func() {
+		).Children(func() {
+			ui.Row().Style(
+				s.Align(s.Center),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoShrink(true),
+			).Children(func() {
+				icons.Render(artifactIconName(spec.Kind), float32(r.IconGlyphSize))
+			})
+
+			title := spec.Title
+			if title == "" {
+				title = spec.ArtifactID
+			}
+			if title == "" {
+				title = "Artifact"
+			}
+			ui.Text(title).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.SingleLine(true),
+			)
+
+			if spec.Kind != "" {
+				kit.Badge(kit.BadgeProps{
+					Tokens: t,
+					Text:   strings.ToUpper(string(spec.Kind)),
+					Tone:   artifactBadgeTone(spec.Kind),
+				})
+			}
+			if spec.MimeType != "" {
+				kit.Badge(kit.BadgeProps{
+					Tokens: t,
+					Text:   spec.MimeType,
+					Tone:   kit.BadgeMuted,
+				})
+			}
+		})
+
+		if spec.Path != "" {
+			renderArtifactMetaRow(t, "Path", kit.ElidePathStart(spec.Path, 60), false)
+		}
+		renderArtifactMetaRow(t, "Size", formatArtifactBytes(spec.SizeBytes), true)
+		if spec.SHA256 != "" {
+			digest := spec.SHA256
+			if len(digest) > 16 {
+				digest = digest[:16] + "\u2026"
+			}
+			renderArtifactMetaRow(t, "SHA256", digest, true)
+		}
+		if spec.RunID != "" {
+			renderArtifactMetaRow(t, "Run", spec.RunID, true)
+		}
+
+		if spec.Kind == viewsv1.ArtifactImage || spec.Kind == viewsv1.ArtifactSVG {
+			previewBanner := ui.Row().Label("Artifact visual metadata").Style(
+				s.Width(s.Fill),
+				s.Padding(gap, pad),
+				s.Align(s.Center),
+				s.Gap(gap),
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.Radius(float32(r.ControlRadius)),
+			)
+			previewBanner.Children(func() {
+				kindLabel := "Static image artifact"
+				if spec.Kind == viewsv1.ArtifactSVG {
+					kindLabel = "Vector SVG artifact"
+				}
+				ui.Text(kindLabel).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			})
+		}
+
+		if rc.Controller != nil {
+			specCopy := spec
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(gap),
 			).Children(func() {
-				ui.Row().Style(
-					s.Align(s.Center),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoShrink(true),
-				).Children(func() {
-					icons.Render(artifactIconName(spec.Kind), float32(r.IconGlyphSize))
+				renderActionButton(t, "Open Artifact", "Open artifact safely", true, func() {
+					rc.Controller.OpenArtifact(specCopy)
 				})
-
-				title := spec.Title
-				if title == "" {
-					title = spec.ArtifactID
-				}
-				if title == "" {
-					title = "Artifact"
-				}
-				ui.Text(title).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.Grow(1),
-					s.MinWidth(0),
-					s.SingleLine(true),
-				)
-
-				if spec.Kind != "" {
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   strings.ToUpper(string(spec.Kind)),
-						Tone:   artifactBadgeTone(spec.Kind),
-					})
-				}
-				if spec.MimeType != "" {
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   spec.MimeType,
-						Tone:   kit.BadgeMuted,
-					})
-				}
 			})
-
-			if spec.Path != "" {
-				renderArtifactMetaRow(t, "Path", kit.ElidePathStart(spec.Path, 60), false)
-			}
-			renderArtifactMetaRow(t, "Size", formatArtifactBytes(spec.SizeBytes), true)
-			if spec.SHA256 != "" {
-				digest := spec.SHA256
-				if len(digest) > 16 {
-					digest = digest[:16] + "\u2026"
-				}
-				renderArtifactMetaRow(t, "SHA256", digest, true)
-			}
-			if spec.RunID != "" {
-				renderArtifactMetaRow(t, "Run", spec.RunID, true)
-			}
-
-			if spec.Kind == viewsv1.ArtifactImage || spec.Kind == viewsv1.ArtifactSVG {
-				previewBanner := ui.Row().Label("Artifact visual metadata").Style(
-					s.Width(s.Fill),
-					s.Padding(gap, pad),
-					s.Align(s.Center),
-					s.Gap(gap),
-					s.Background(kit.Color(p.Surface2)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Radius(float32(r.ControlRadius)),
-				)
-				previewBanner.Children(func() {
-					kindLabel := "Static image artifact"
-					if spec.Kind == viewsv1.ArtifactSVG {
-						kindLabel = "Vector SVG artifact"
-					}
-					ui.Text(kindLabel).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
-				})
-			}
-
-			if rc.Controller != nil {
-				specCopy := spec
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(gap),
-				).Children(func() {
-					renderActionButton(t, "Open Artifact", "Open artifact safely", true, func() {
-						rc.Controller.OpenArtifact(specCopy)
-					})
-				})
-			}
-		})
+		}
 	})
-
-	return root
 }
 
 func renderArtifactMetaRow(t kit.Tokens, key, val string, tabular bool) {

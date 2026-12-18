@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
 const (
@@ -135,13 +136,8 @@ func ValidatePDFPath(rawPath string) error {
 		}
 	}
 
-	if workspace.ClassifyPath(trimmed) == workspace.PathWindowsUNC {
-		if !strings.HasPrefix(lower, `\\wsl$\`) &&
-			!strings.HasPrefix(lower, `\\wsl.localhost\`) &&
-			!strings.HasPrefix(lower, "//wsl$/") &&
-			!strings.HasPrefix(lower, "//wsl.localhost/") {
-			return fmt.Errorf("%w: non-WSL UNC path %q rejected", ErrUnsafePath, rawPath)
-		}
+	if workspace.ClassifyPath(trimmed) == workspace.PathWindowsUNC && !wspath.IsWSLUNC(trimmed) {
+		return fmt.Errorf("%w: non-WSL UNC path %q rejected", ErrUnsafePath, rawPath)
 	}
 
 	if !strings.HasSuffix(lower, ".pdf") {
@@ -294,7 +290,7 @@ func hasURIScheme(s string) bool {
 	scheme := s[:colon]
 	for i := 0; i < len(scheme); i++ {
 		c := scheme[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isAlpha := isASCIILetter(c)
 		isRest := isAlpha || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
 		if (i == 0 && !isAlpha) || (i > 0 && !isRest) {
 			return false

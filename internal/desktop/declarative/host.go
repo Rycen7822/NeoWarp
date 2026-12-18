@@ -5,6 +5,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -144,19 +145,7 @@ func renderDegradedBanner(ctrl *ViewController) {
 			tone = kit.BadgeError
 		}
 
-		padV := float32(r.PanelRadius)
-		padH := float32(r.PanelRadius) * 2
-		banner := ui.Row().Role(ui.RoleAlert).Label("Degraded view banner").Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(float32(r.PanelRadius)),
-			s.Padding(padV, padH),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(accentBorder)),
-			s.NoShrink(true),
-		)
-		banner.Children(func() {
+		renderHostBanner(t, true, "Degraded view banner", p.Surface2, accentBorder, func() {
 			ui.Row().Style(
 				s.Align(s.Center),
 				s.TextColor(kit.Color(accentBorder)),
@@ -186,7 +175,7 @@ func renderDegradedBanner(ctrl *ViewController) {
 				renderActionButton(t, "Retry", "Retry view", false, ctrl.TriggerRetry)
 			}
 			if fb.CanForceStop {
-				renderDangerButton(t, "Force Stop", "Force stop plugin", ctrl.TriggerForceStop)
+				renderButton(t, "Force Stop", "Force stop plugin", buttonDanger, ctrl.TriggerForceStop)
 			}
 		})
 	})
@@ -201,21 +190,8 @@ func renderDraftConflictBanner(ctrl *ViewController) {
 		}
 		t := ctrl.Tokens()
 		p := t.Palette
-		r := t.Ruler
-		padV := float32(r.PanelRadius)
-		padH := float32(r.PanelRadius) * 2
 
-		banner := ui.Row().Role(ui.RoleStatus).Label("Local draft conflict banner").Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(float32(r.PanelRadius)),
-			s.Padding(padV, padH),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.StatusWarning)),
-			s.NoShrink(true),
-		)
-		banner.Children(func() {
+		renderHostBanner(t, false, "Local draft conflict banner", p.Surface1, p.StatusWarning, func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
 				Text:   "Draft Protected",
@@ -237,6 +213,32 @@ func renderDraftConflictBanner(ctrl *ViewController) {
 			})
 		})
 	})
+}
+
+func renderHostBanner(
+	t kit.Tokens,
+	isAlert bool,
+	label string,
+	bg, borderColor theme.RGBA,
+	body func(),
+) {
+	r := t.Ruler
+	padV := float32(r.PanelRadius)
+	padH := float32(r.PanelRadius) * 2
+	role := ui.RoleStatus
+	if isAlert {
+		role = ui.RoleAlert
+	}
+	ui.Row().Role(role).Label(label).Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(padV),
+		s.Padding(padV, padH),
+		s.Background(kit.Color(bg)),
+		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(borderColor)),
+		s.NoShrink(true),
+	).Children(body)
 }
 
 func renderHostBody(ctrl *ViewController, reg *Registry) {
@@ -308,18 +310,39 @@ func renderCompactIconButton(t kit.Tokens, label, iconName string, onClick func(
 	})
 }
 
+type buttonVariant uint8
+
+const (
+	buttonDefault buttonVariant = iota
+	buttonPrimary
+	buttonDanger
+)
+
 func renderActionButton(t kit.Tokens, text, label string, primary bool, onClick func()) {
+	variant := buttonDefault
+	if primary {
+		variant = buttonPrimary
+	}
+	renderButton(t, text, label, variant, onClick)
+}
+
+func renderButton(t kit.Tokens, text, label string, variant buttonVariant, onClick func()) {
 	r := t.Ruler
 	p := t.Palette
 	bg := kit.Color(p.Surface1)
 	border := kit.Color(p.Outline)
 	fg := kit.Color(p.TextMain)
 	hoverBg := kit.Color(p.Surface2)
-	if primary {
+	switch variant {
+	case buttonPrimary:
 		bg = kit.Color(p.Raw.Accent.Solid())
-		border = kit.Color(p.Raw.Accent.Solid())
+		border = bg
 		fg = kit.Color(p.AccentText)
 		hoverBg = kit.Color(p.AccentHover)
+	case buttonDanger:
+		border = kit.Color(p.StatusError)
+		fg = kit.Color(p.StatusError)
+		hoverBg = kit.Color(p.Surface3)
 	}
 	btn := ui.Row().
 		Focusable().
@@ -343,36 +366,6 @@ func renderActionButton(t kit.Tokens, text, label string, primary bool, onClick 
 		ui.Text(text).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.TextColor(fg),
-			s.NoWrap(true),
-		)
-	})
-}
-
-func renderDangerButton(t kit.Tokens, text, label string, onClick func()) {
-	r := t.Ruler
-	p := t.Palette
-	btn := ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Height(float32(r.IconButtonSize)),
-			s.Padding(0, float32(r.PanelRadius)+float32(r.ControlRadius)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.StatusError)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
-			s.NoShrink(true),
-		).
-		OnClick(onClick)
-	btn.Children(func() {
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(p.StatusError)),
 			s.NoWrap(true),
 		)
 	})

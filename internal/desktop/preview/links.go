@@ -123,7 +123,7 @@ func ResolveLink(
 	if err != nil {
 		return ResolvedLink{}, err
 	}
-	if err := rejectUnsafeRawToken(cleanedRaw); err != nil {
+	if err := ValidatePathSafety(cleanedRaw); err != nil {
 		return ResolvedLink{}, err
 	}
 
@@ -141,7 +141,7 @@ func ResolveLink(
 		return ResolvedLink{}, fmt.Errorf("%w: disallowed URI scheme in %q", ErrUnsafeLink, raw)
 	}
 
-	if err := rejectUnsafeRawToken(pathPart); err != nil {
+	if err := ValidatePathSafety(pathPart); err != nil {
 		return ResolvedLink{}, err
 	}
 
@@ -232,10 +232,7 @@ func HandleClick(link ResolvedLink, modifiers ui.Modifiers, opts ...ClickOption)
 		return action, nil
 
 	case ActionOpenExternal:
-		target := link.NativePath
-		if target == "" {
-			target = link.HostPath
-		}
+		target := resolveTargetPath(link)
 		if err := ValidateExternalOpenPath(target); err != nil {
 			return ActionNone, err
 		}
@@ -348,10 +345,6 @@ func stripLinkWrappers(raw string) (string, error) {
 		return "", fmt.Errorf("%w: empty link after trimming", ErrInvalidLink)
 	}
 	return s, nil
-}
-
-func rejectUnsafeRawToken(s string) error {
-	return ValidatePathSafety(s)
 }
 
 func hasDangerousScheme(s string) bool {
@@ -494,9 +487,9 @@ func resolveHostAndNativePaths(
 	host workspace.Host,
 	mapper workspace.PathMapper,
 ) (hostPath, nativePath string, err error) {
+	kind := workspace.ClassifyPath(rawPath)
 	switch host.Kind {
 	case workspace.HostWSL:
-		kind := workspace.ClassifyPath(rawPath)
 		switch kind {
 		case workspace.PathLinux, workspace.PathWindowsUNC, workspace.PathWindowsExtendedUNC:
 			hostPath, err = mapper.ToLinux(rawPath)
@@ -520,7 +513,6 @@ func resolveHostAndNativePaths(
 		return hostPath, nativePath, nil
 
 	case workspace.HostRemote:
-		kind := workspace.ClassifyPath(rawPath)
 		switch kind {
 		case workspace.PathLinux:
 			hostPath = path.Clean(rawPath)
@@ -535,7 +527,6 @@ func resolveHostAndNativePaths(
 		return hostPath, "", nil
 
 	default:
-		kind := workspace.ClassifyPath(rawPath)
 		switch kind {
 		case workspace.PathWindowsUNC:
 			return "", "", fmt.Errorf("%w: remote UNC share %q rejected on local host", ErrUnsafeLink, rawPath)
@@ -569,15 +560,16 @@ func joinLocalRelative(cwd, rel string) (string, error) {
 	if cwd == "" {
 		return "", fmt.Errorf("%w: relative path %q requires non-empty cwd", ErrInvalidLink, rel)
 	}
-	if workspace.ClassifyPath(cwd) == workspace.PathWindowsNative {
+	switch workspace.ClassifyPath(cwd) {
+	case workspace.PathWindowsNative:
 		joined := strings.TrimRight(strings.ReplaceAll(cwd, `\`, "/"), "/") + "/" +
 			strings.ReplaceAll(rel, `\`, "/")
 		return cleanWindowsDrivePath(joined), nil
-	}
-	if workspace.ClassifyPath(cwd) == workspace.PathLinux {
+	case workspace.PathLinux:
 		return path.Clean(path.Join(cwd, strings.ReplaceAll(rel, `\`, "/"))), nil
+	default:
+		return filepath.Clean(filepath.Join(cwd, rel)), nil
 	}
-	return filepath.Clean(filepath.Join(cwd, rel)), nil
 }
 
 func cleanWindowsDrivePath(p string) string {

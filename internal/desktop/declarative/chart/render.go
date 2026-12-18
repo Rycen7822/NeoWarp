@@ -491,16 +491,14 @@ func renderArtifactFallbackCard(
 				s.TextColor(kit.Color(layout.Colors.SubText)),
 			)
 		})
+		imgStyle := s.Of(
+			s.Width(min(float32(fb.WidthPx), layout.Width)),
+			s.Height(min(float32(fb.HeightPx), layout.Height)),
+		)
 		if bmp != nil {
-			ui.Image(bmp).Label(fb.AltText).Style(
-				s.Width(min(float32(fb.WidthPx), layout.Width)),
-				s.Height(min(float32(fb.HeightPx), layout.Height)),
-			)
+			ui.Image(bmp).Label(fb.AltText).Style(imgStyle)
 		} else if svgDoc != nil {
-			ui.Image(svgDoc).Label(fb.AltText).Style(
-				s.Width(min(float32(fb.WidthPx), layout.Width)),
-				s.Height(min(float32(fb.HeightPx), layout.Height)),
-			)
+			ui.Image(svgDoc).Label(fb.AltText).Style(imgStyle)
 		} else if fb.AltText != "" {
 			ui.Text(fb.AltText).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -571,8 +569,7 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		for _, seg := range ls.Segments {
 			if len(seg.Points) == 1 {
 				pt := seg.Points[0]
-				r := defaultPointRadiusDIP
-				p.Fill(ui.Rect{X: ox + pt.X - r, Y: oy + pt.Y - r, W: r * 2, H: r * 2}, col, r)
+				fillCircle(p, ox+pt.X, oy+pt.Y, defaultPointRadiusDIP, col)
 				continue
 			}
 			poly := make([][2]float32, len(seg.Points))
@@ -584,12 +581,7 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 	}
 
 	for _, sp := range layout.Scatter {
-		r := sp.Radius
-		p.Fill(
-			ui.Rect{X: ox + sp.Center.X - r, Y: oy + sp.Center.Y - r, W: r * 2, H: r * 2},
-			kit.Color(sp.Color),
-			r,
-		)
+		fillCircle(p, ox+sp.Center.X, oy+sp.Center.Y, sp.Radius, kit.Color(sp.Color))
 	}
 
 	if hover != nil {
@@ -598,9 +590,12 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		crossCol := kit.Color(layout.Colors.Crosshair)
 		p.Line(cx, oy+plot.Y, cx, oy+plot.Y+plot.H, 1, crossCol)
 		p.Line(ox+plot.X, cy, ox+plot.X+plot.W, cy, 1, crossCol)
-		hr := defaultPointRadiusDIP + 2
-		p.Fill(ui.Rect{X: cx - hr, Y: cy - hr, W: hr * 2, H: hr * 2}, kit.Color(hover.Target.Color), hr)
+		fillCircle(p, cx, cy, defaultPointRadiusDIP+2, kit.Color(hover.Target.Color))
 	}
+}
+
+func fillCircle(p *ui.Painter, cx, cy, r float32, c s.Color) {
+	p.Fill(ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}, c, r)
 }
 
 func paintDashedLine(p *ui.Painter, x0, y0, x1, y1, width float32, c s.Color) {

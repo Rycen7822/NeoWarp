@@ -363,21 +363,14 @@ func buildDeclarativeDiffState(spec viewsv1.DiffSpec, tokens kit.Tokens) *editor
 	if strings.TrimSpace(spec.UnifiedDiff) == "" {
 		return nil
 	}
-	t := kit.ResolveTokens(tokens)
-	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
 	ds := &editor.DiffState{
 		Layout:     editor.DiffUnified,
 		Editable:   false,
 		Inline:     editor.DiffInlineWordAlt,
 		Indicators: editor.DiffBars,
 		FitContent: true,
-		Font: editor.Font{
-			Family: normTerm.Family,
-			Size:   normTerm.Size,
-		},
-		LineHeight: normTerm.LineHeight,
-		Theme:      BuildDiffEditorTheme(t),
 	}
+	applyDiffTheme(ds, tokens)
 
 	if files, err := editor.ParsePatch(spec.UnifiedDiff); err == nil && len(files) > 0 {
 		fp := files[0]

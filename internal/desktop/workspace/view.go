@@ -72,12 +72,7 @@ func (w *Workspace) renderActiveTab() {
 			return
 		}
 		w.pruneSplitSignals(tab.Root)
-		keep := make(map[string]struct{})
-		for _, t := range w.mgr.Tabs() {
-			visitLeaves(t.Root, func(leaf *terminal.PaneNode) {
-				keep[leaf.ID] = struct{}{}
-			})
-		}
+		keep := w.collectLivePaneIDs()
 		w.prunePaneInputs(keep)
 		w.prunePaneCovers(keep)
 		multiPane := !tab.Root.IsLeaf()
@@ -279,22 +274,10 @@ func (w *Workspace) renderSplitPaneHeader(
 	pal theme.DerivedPalette,
 	ruler theme.LayoutRuler,
 ) {
-	headerH := float32(ruler.PanelHeaderHeight)
-	if headerH <= 0 {
-		headerH = 34
-	}
-	sep := float32(ruler.PanelSeparatorWidth)
-	if sep <= 0 {
-		sep = 1
-	}
-	btnSz := float32(ruler.IconButtonSize)
-	if btnSz <= 0 {
-		btnSz = 24
-	}
-	iconSz := float32(ruler.IconGlyphSize) - 2
-	if iconSz <= 0 {
-		iconSz = 14
-	}
+	headerH := positiveOr(float32(ruler.PanelHeaderHeight), 34)
+	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
+	btnSz := positiveOr(float32(ruler.IconButtonSize), 24)
+	iconSz := positiveOr(float32(ruler.IconGlyphSize)-2, 14)
 
 	ui.Row().Role(ui.RoleBanner).Label("Pane header "+paneID).Style(
 		s.Position(s.Relative),
@@ -337,35 +320,48 @@ func (w *Workspace) renderSplitPaneHeader(
 			s.Gap(2),
 			s.NoShrink(true),
 		).Children(func() {
-			ui.ButtonBase().Label("Pane menu "+paneID).OnClick(func() {
-				_ = w.FocusPane(paneID)
-				st.menuOpen.Set(!st.menuOpen.Peek())
-			}).Style(
-				s.Size(btnSz),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(float32(ruler.ControlRadius)),
-				s.TextColor(ToStyleColor(pal.TextSub)),
-				s.Hover(s.Background(ToStyleColor(pal.Surface2))),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-				icons.Render(icons.MoreVertical, iconSz-1)
-			})
-			ui.ButtonBase().Label("Close pane "+paneID).OnClick(func() {
-				_ = w.ClosePane(paneID)
-			}).Style(
-				s.Size(btnSz),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(float32(ruler.ControlRadius)),
-				s.TextColor(ToStyleColor(pal.TextSub)),
-				s.Hover(s.Background(ToStyleColor(pal.Surface2))),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-				icons.Render(icons.Close, iconSz-2)
-			})
+			renderPaneHeaderIconButton(
+				"Pane menu "+paneID, icons.MoreVertical, btnSz, iconSz-1, pal, ruler,
+				func() {
+					_ = w.FocusPane(paneID)
+					st.menuOpen.Set(!st.menuOpen.Peek())
+				},
+			)
+			renderPaneHeaderIconButton(
+				"Close pane "+paneID, icons.Close, btnSz, iconSz-2, pal, ruler,
+				func() {
+					_ = w.ClosePane(paneID)
+				},
+			)
 		})
 	})
+}
+
+func renderPaneHeaderIconButton(
+	label, iconName string,
+	btnSz, iconSz float32,
+	pal theme.DerivedPalette,
+	ruler theme.LayoutRuler,
+	onClick func(),
+) {
+	ui.ButtonBase().Label(label).OnClick(onClick).Style(
+		s.Size(btnSz),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(float32(ruler.ControlRadius)),
+		s.TextColor(ToStyleColor(pal.TextSub)),
+		s.Hover(s.Background(ToStyleColor(pal.Surface2))),
+		s.Cursor(s.CursorPointer),
+	).Children(func() {
+		icons.Render(iconName, iconSz)
+	})
+}
+
+func positiveOr(v, fallback float32) float32 {
+	if v > 0 {
+		return v
+	}
+	return fallback
 }
 
 func (w *Workspace) activePaneID() string {

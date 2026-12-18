@@ -126,7 +126,7 @@ func (b *MarkdownStreamBuffer) AppendChunk(chunk viewsv1.StreamChunk) error {
 		return err
 	}
 	wantSeq := b.cursor.NextSeq()
-	if chunk.StreamID == b.streamIDLocked() && chunk.Kind == b.kindLocked() {
+	if chunk.StreamID == b.streamID && chunk.Kind == b.streamKind {
 		if chunk.ChunkSeq < wantSeq {
 			b.duplicateCount++
 			b.mu.Unlock()
@@ -177,14 +177,6 @@ func (b *MarkdownStreamBuffer) publishSignals(mdText string, closed bool, ver ui
 	b.doneSig.Set(closed)
 	b.versionSig.Set(ver)
 	b.sigMu.Unlock()
-}
-
-func (b *MarkdownStreamBuffer) streamIDLocked() string {
-	return b.streamID
-}
-
-func (b *MarkdownStreamBuffer) kindLocked() viewsv1.StreamKind {
-	return b.streamKind
 }
 
 // MarkdownSignal returns the markdown.Stream-compatible reactive text signal
@@ -344,17 +336,14 @@ func (b *MarkdownStreamBuffer) checkActiveOversizeLocked() {
 	if !b.activeDowngrade {
 		b.activeDowngrade = true
 		b.downgradedCount++
+		kind := "paragraph"
 		if b.activeInFence {
-			b.activeReason = fmt.Sprintf(
-				"oversize code block (>%d bytes) downgraded to plain bounded text",
-				b.maxBlockBytes,
-			)
-		} else {
-			b.activeReason = fmt.Sprintf(
-				"oversize paragraph (>%d bytes) downgraded to plain bounded text",
-				b.maxBlockBytes,
-			)
+			kind = "code block"
 		}
+		b.activeReason = fmt.Sprintf(
+			"oversize %s (>%d bytes) downgraded to plain bounded text",
+			kind, b.maxBlockBytes,
+		)
 	}
 	if b.activeBlock.Len() > 0 {
 		if b.activeBlock.Len() >= b.maxBlockBytes {

@@ -58,7 +58,6 @@ func FileRow(props FileRowProps) ui.Element {
 
 	pad := float32(r.PanelRadius)
 	gapSm := float32(r.ControlRadius)
-	btnSize := float32(r.IconButtonSize)
 	glyphSize := float32(r.IconGlyphSize)
 	pathFontSize := kit.NormalizeUIFont(t.UIFont).Size + 1
 	headerTextColor := p.TextOn(p.Surface2, theme.TextTierMain)
@@ -73,27 +72,7 @@ func FileRow(props FileRowProps) ui.Element {
 	)
 
 	row.Children(func() {
-		chevronBtn := ui.Row().
-			Focusable().
-			Role(ui.RoleButton).
-			Label("Toggle "+labelKey).
-			Style(
-				s.Width(btnSize),
-				s.Height(btnSize),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(s.Transparent),
-				s.TextColor(kit.Color(headerTextColor)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface3))),
-				s.Pressed(s.Background(kit.Color(p.Raw.Background))),
-				s.NoShrink(true),
-			)
-		if props.OnToggle != nil {
-			chevronBtn.OnClick(props.OnToggle)
-		}
-		chevronBtn.Children(func() {
+		renderFileRowButton(t, "Toggle "+labelKey, "", headerTextColor, props.OnToggle, func() {
 			ui.Dynamic(func() {
 				iconName := icons.ChevronRight
 				if expandedFn() {
@@ -152,16 +131,27 @@ func renderFileRowIconButton(
 	fg theme.RGBA,
 	onClick func(),
 ) {
+	glyphSize := float32(t.Ruler.IconGlyphSize)
+	renderFileRowButton(t, label, label, fg, onClick, func() {
+		icons.Render(iconName, glyphSize)
+	})
+}
+
+func renderFileRowButton(
+	t kit.Tokens,
+	label, tooltip string,
+	fg theme.RGBA,
+	onClick func(),
+	content func(),
+) {
 	r := t.Ruler
 	p := t.Palette
 	btnSize := float32(r.IconButtonSize)
-	glyphSize := float32(r.IconGlyphSize)
 
 	btn := ui.Row().
 		Focusable().
 		Role(ui.RoleButton).
 		Label(label).
-		Tooltip(label).
 		Style(
 			s.Width(btnSize),
 			s.Height(btnSize),
@@ -174,9 +164,12 @@ func renderFileRowIconButton(
 			s.Hover(s.Background(kit.Color(p.Surface3))),
 			s.Pressed(s.Background(kit.Color(p.Raw.Background))),
 			s.NoShrink(true),
-		).
-		OnClick(onClick)
-	btn.Children(func() {
-		icons.Render(iconName, glyphSize)
-	})
+		)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(content)
 }

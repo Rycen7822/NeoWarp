@@ -127,7 +127,7 @@ type TableState struct {
 
 // NewTableState creates a virtualized experiment comparison table state.
 func NewTableState(cfg TableConfig) *TableState {
-	toks := resolveTokensOrDefault(cfg.Tokens)
+	toks := kit.ResolveTokensOrDefault(cfg.Tokens)
 	id := strings.TrimSpace(cfg.TableID)
 	if id == "" {
 		id = defaultTableID
@@ -153,7 +153,7 @@ func (ts *TableState) SetTokens(tokens kit.Tokens) {
 		ts.mu.Unlock()
 		return
 	}
-	ts.tokens = resolveTokensOrDefault(tokens)
+	ts.tokens = kit.ResolveTokensOrDefault(tokens)
 	ts.mu.Unlock()
 	ts.bump()
 }
@@ -640,48 +640,17 @@ func (ts *TableState) bump() {
 // negative, interrupted, NaN/Inf, and data-leak flagged runs.
 func BuildRowBadges(row researchv1.ComparisonRow) []RowBadge {
 	var badges []RowBadge
-	if row.IsBaseline {
-		badges = append(badges, RowBadge{
-			Kind: BadgeBaseline,
-			Text: string(BadgeBaseline),
-			Tone: kit.BadgeAccent,
-		})
+	add := func(cond bool, kind BadgeKind, tone kit.BadgeTone) {
+		if cond {
+			badges = append(badges, RowBadge{Kind: kind, Text: string(kind), Tone: tone})
+		}
 	}
-	if row.Flags.Failed || row.Status == researchv1.RunStatusFailed {
-		badges = append(badges, RowBadge{
-			Kind: BadgeFailed,
-			Text: string(BadgeFailed),
-			Tone: kit.BadgeError,
-		})
-	}
-	if row.Flags.NegativeResult || row.Status == researchv1.RunStatusNegative {
-		badges = append(badges, RowBadge{
-			Kind: BadgeNegative,
-			Text: string(BadgeNegative),
-			Tone: kit.BadgeWarning,
-		})
-	}
-	if row.Flags.Interrupted || row.Status == researchv1.RunStatusInterrupted {
-		badges = append(badges, RowBadge{
-			Kind: BadgeInterrupted,
-			Text: string(BadgeInterrupted),
-			Tone: kit.BadgeWarning,
-		})
-	}
-	if row.Flags.HasNaN || rowHasNonFiniteCell(row) {
-		badges = append(badges, RowBadge{
-			Kind: BadgeNaNInf,
-			Text: string(BadgeNaNInf),
-			Tone: kit.BadgeError,
-		})
-	}
-	if row.Flags.DataLeakSuspected {
-		badges = append(badges, RowBadge{
-			Kind: BadgeDataLeak,
-			Text: string(BadgeDataLeak),
-			Tone: kit.BadgeError,
-		})
-	}
+	add(row.IsBaseline, BadgeBaseline, kit.BadgeAccent)
+	add(row.Flags.Failed || row.Status == researchv1.RunStatusFailed, BadgeFailed, kit.BadgeError)
+	add(row.Flags.NegativeResult || row.Status == researchv1.RunStatusNegative, BadgeNegative, kit.BadgeWarning)
+	add(row.Flags.Interrupted || row.Status == researchv1.RunStatusInterrupted, BadgeInterrupted, kit.BadgeWarning)
+	add(row.Flags.HasNaN || rowHasNonFiniteCell(row), BadgeNaNInf, kit.BadgeError)
+	add(row.Flags.DataLeakSuspected, BadgeDataLeak, kit.BadgeError)
 	return badges
 }
 
@@ -724,21 +693,10 @@ func FormatCellDisplay(colKey string, cell researchv1.MetricCell, isBaseline boo
 	}
 	if cell.BaselineDelta != nil {
 		d := *cell.BaselineDelta
-		sign := "+"
-		absD := d
-		if d < 0 {
-			sign = "\u2212"
-			absD = -d
-		}
+		sign, absD := splitSign(d)
 		deltaStr := sign + formatTabularNumber(absD, "")
 		if cell.BaselineDeltaPct != nil {
-			pct := *cell.BaselineDeltaPct
-			pSign := "+"
-			absP := pct
-			if pct < 0 {
-				pSign = "\u2212"
-				absP = -pct
-			}
+			pSign, absP := splitSign(*cell.BaselineDeltaPct)
 			deltaStr = fmt.Sprintf("%s (%s%.1f%%)", deltaStr, pSign, absP)
 		}
 		disp.DeltaText = deltaStr
@@ -778,178 +736,160 @@ func RenderTable(state *TableState) ui.Element {
 		state = NewTableState(TableConfig{})
 	}
 
-	root := ui.Column().Label("Experiment Comparison Table").Style(s.Dynamic(func() s.Attr {
+	return renderSurfacePanel("Experiment Comparison Table", state.revision, func() kit.Tokens {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.tokens
+	}, true, func() {
 		_ = state.revision.Get()
 		state.mu.Lock()
 		t := state.tokens
+		cols := append([]researchv1.ComparisonColumn(nil), state.columns...)
+		total := len(state.filteredIdx)
+		baselineID := state.baselineRunID
+		state.ensureWindowLocked()
+		start, end := state.cachedStart, state.cachedEnd
+		visible := append([]VisibleRowView(nil), state.cachedWindow...)
 		state.mu.Unlock()
+
 		r := t.Ruler
 		p := t.Palette
-		return s.Of(
+
+		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Gap(float32(r.ControlRadius)),
-			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-		)
-	}))
-
-	root.Children(func() {
-		ui.Dynamic(func() {
-			_ = state.revision.Get()
-			state.mu.Lock()
-			t := state.tokens
-			cols := append([]researchv1.ComparisonColumn(nil), state.columns...)
-			total := len(state.filteredIdx)
-			baselineID := state.baselineRunID
-			state.ensureWindowLocked()
-			start, end := state.cachedStart, state.cachedEnd
-			visible := append([]VisibleRowView(nil), state.cachedWindow...)
-			state.mu.Unlock()
-
-			r := t.Ruler
-			p := t.Palette
-
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(float32(r.PanelRadius)),
-			).Children(func() {
-				ui.Text("Experiments").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				kit.TabularText(
-					fmt.Sprintf("Showing %d\u2013%d of %d rows", start, end, total),
-					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-				if baselineID != "" {
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   "Baseline: " + baselineID,
-						Tone:   kit.BadgeAccent,
-					})
-				}
-			})
-
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Gap(float32(r.PanelRadius)),
-				s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
-				s.Background(kit.Color(p.Surface2)),
-				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
-				ui.Text("Run").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Width(130),
-				)
-				for _, col := range cols {
-					headerText := col.Label
-					if col.Unit != "" {
-						headerText = fmt.Sprintf("%s (%s)", col.Label, col.Unit)
-					}
-					ui.Text(headerText).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.Width(120),
-					)
-				}
-				ui.Text("Flags").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Grow(1),
-				)
-			})
-
-			for _, rv := range visible {
-				rowView := rv
-				rowBg := p.Raw.Background
-				if rowView.IsSelected {
-					rowBg = p.Surface3
-				}
-				ui.Row().Label("Row "+rowView.Row.RunID).Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(float32(r.PanelRadius)),
-					s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
-					s.Background(kit.Color(rowBg)),
-					s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-					s.BorderColor(kit.Color(p.Outline)),
-				).OnClick(func() {
-					state.SelectRow(rowView.Row.RunID)
-				}).Children(func() {
-					kit.TabularText(
-						rowView.Row.RunID,
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.Width(130),
-					)
-					for _, col := range cols {
-						cd, ok := rowView.Cells[col.Key]
-						if !ok {
-							kit.TabularText(
-								"\u2014",
-								kit.ApplyUIFont(t.UIFont),
-								s.TextColor(kit.Color(p.TextHint)),
-								s.Width(120),
-							)
-							continue
-						}
-						bg, fg := DeltaColors(p, cd.DeltaTone)
-						ui.Column().Style(
-							s.Width(120),
-							s.Padding(2, 4),
-							s.Radius(float32(r.ControlRadius)),
-							s.Background(kit.Color(bg)),
-						).Children(func() {
-							valCol := p.TextMain
-							if cd.IsNonFinite {
-								valCol = p.StatusError
-							}
-							kit.TabularText(
-								cd.ValueText,
-								kit.ApplyUIFont(t.UIFont),
-								s.TextColor(kit.Color(valCol)),
-							)
-							if cd.DeltaText != "" {
-								kit.TabularText(
-									cd.DeltaText,
-									kit.ApplyUIFont(t.UIFont),
-									s.TextColor(kit.Color(fg)),
-								)
-							}
-						})
-					}
-					ui.Row().Style(
-						s.Grow(1),
-						s.Wrap(true),
-						s.Gap(float32(r.ControlRadius)),
-						s.Align(s.Center),
-					).Children(func() {
-						for _, b := range rowView.Badges {
-							kit.Badge(kit.BadgeProps{
-								Tokens:  t,
-								Text:    b.Text,
-								Tone:    b.Tone,
-								Tabular: true,
-							})
-						}
-					})
+			s.Align(s.Center),
+			s.Gap(float32(r.PanelRadius)),
+		).Children(func() {
+			ui.Text("Experiments").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			kit.TabularText(
+				fmt.Sprintf("Showing %d\u2013%d of %d rows", start, end, total),
+				kit.ApplyUIFont(t.UIFont),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			if baselineID != "" {
+				kit.Badge(kit.BadgeProps{
+					Tokens: t,
+					Text:   "Baseline: " + baselineID,
+					Tone:   kit.BadgeAccent,
 				})
 			}
 		})
-	})
 
-	return root
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Gap(float32(r.PanelRadius)),
+			s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
+			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Text("Run").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Width(130),
+			)
+			for _, col := range cols {
+				headerText := col.Label
+				if col.Unit != "" {
+					headerText = fmt.Sprintf("%s (%s)", col.Label, col.Unit)
+				}
+				ui.Text(headerText).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.Width(120),
+				)
+			}
+			ui.Text("Flags").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Grow(1),
+			)
+		})
+
+		for _, rv := range visible {
+			rowView := rv
+			rowBg := p.Raw.Background
+			if rowView.IsSelected {
+				rowBg = p.Surface3
+			}
+			ui.Row().Label("Row "+rowView.Row.RunID).Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(float32(r.PanelRadius)),
+				s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
+				s.Background(kit.Color(rowBg)),
+				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).OnClick(func() {
+				state.SelectRow(rowView.Row.RunID)
+			}).Children(func() {
+				kit.TabularText(
+					rowView.Row.RunID,
+					kit.ApplyUIFont(t.UIFont),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.Width(130),
+				)
+				for _, col := range cols {
+					cd, ok := rowView.Cells[col.Key]
+					if !ok {
+						kit.TabularText(
+							"\u2014",
+							kit.ApplyUIFont(t.UIFont),
+							s.TextColor(kit.Color(p.TextHint)),
+							s.Width(120),
+						)
+						continue
+					}
+					bg, fg := DeltaColors(p, cd.DeltaTone)
+					ui.Column().Style(
+						s.Width(120),
+						s.Padding(2, 4),
+						s.Radius(float32(r.ControlRadius)),
+						s.Background(kit.Color(bg)),
+					).Children(func() {
+						valCol := p.TextMain
+						if cd.IsNonFinite {
+							valCol = p.StatusError
+						}
+						kit.TabularText(
+							cd.ValueText,
+							kit.ApplyUIFont(t.UIFont),
+							s.TextColor(kit.Color(valCol)),
+						)
+						if cd.DeltaText != "" {
+							kit.TabularText(
+								cd.DeltaText,
+								kit.ApplyUIFont(t.UIFont),
+								s.TextColor(kit.Color(fg)),
+							)
+						}
+					})
+				}
+				ui.Row().Style(
+					s.Grow(1),
+					s.Wrap(true),
+					s.Gap(float32(r.ControlRadius)),
+					s.Align(s.Center),
+				).Children(func() {
+					for _, b := range rowView.Badges {
+						kit.Badge(kit.BadgeProps{
+							Tokens:  t,
+							Text:    b.Text,
+							Tone:    b.Tone,
+							Tabular: true,
+						})
+					}
+				})
+			})
+		}
+	})
 }
 
 func normalizeViewport(v ViewportMetrics) ViewportMetrics {
@@ -1077,6 +1017,9 @@ func isFiniteVal(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-func resolveTokensOrDefault(tokens kit.Tokens) kit.Tokens {
-	return kit.ResolveTokensOrDefault(tokens)
+func splitSign(v float64) (string, float64) {
+	if v < 0 {
+		return "\u2212", -v
+	}
+	return "+", v
 }

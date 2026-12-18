@@ -60,7 +60,7 @@ type WorkbenchState struct {
 // NewWorkbenchState initializes the Vibe Research Workbench with zero
 // background goroutines or timers.
 func NewWorkbenchState(cfg WorkbenchConfig) *WorkbenchState {
-	toks := resolveTokensOrDefault(cfg.Tokens)
+	toks := kit.ResolveTokensOrDefault(cfg.Tokens)
 	title := cfg.Title
 	if title == "" {
 		title = "Vibe Research Workbench"
@@ -102,7 +102,7 @@ func (wb *WorkbenchState) Section() Section {
 
 // SetTokens propagates updated theme tokens to every research workbench subview.
 func (wb *WorkbenchState) SetTokens(tokens kit.Tokens) {
-	toks := resolveTokensOrDefault(tokens)
+	toks := kit.ResolveTokensOrDefault(tokens)
 	wb.mu.Lock()
 	if wb.closed {
 		wb.mu.Unlock()
@@ -300,4 +300,36 @@ func renderSectionChip(
 	}).OnClick(func() {
 		state.SetSection(target)
 	})
+}
+
+func renderSurfacePanel(
+	label string,
+	rev *ui.Signal[uint64],
+	getTokens func() kit.Tokens,
+	tightGap bool,
+	body func(),
+) ui.Element {
+	root := ui.Column().Label(label).Style(s.Dynamic(func() s.Attr {
+		_ = rev.Get()
+		t := getTokens()
+		r := t.Ruler
+		p := t.Palette
+		gap := float32(r.PanelRadius)
+		if tightGap {
+			gap = float32(r.ControlRadius)
+		}
+		return s.Of(
+			s.Width(s.Fill),
+			s.Gap(gap),
+			s.Padding(float32(r.PanelRadius)),
+			s.Radius(float32(r.PanelRadius)),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(p.Outline)),
+		)
+	}))
+	root.Children(func() {
+		ui.Dynamic(body)
+	})
+	return root
 }

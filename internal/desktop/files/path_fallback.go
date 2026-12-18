@@ -59,11 +59,11 @@ func (m fallbackPathMapper) ToLinux(p string) (string, error) {
 		case workspace.PathLinux:
 			return path.Clean(p), nil
 		case workspace.PathWindowsUNC, workspace.PathWindowsExtendedUNC:
-			distro, linuxPath, ok := parseWSLUNC(p)
-			if !ok || !strings.EqualFold(distro, m.host.Distro) {
+			unc, ok := wspath.ParseWSLUNC(p)
+			if !ok || !strings.EqualFold(unc.Distro, m.host.Distro) {
 				return "", workspace.ErrForeignPath
 			}
-			return linuxPath, nil
+			return unc.LinuxPath, nil
 		default:
 			return "", workspace.ErrForeignPath
 		}
@@ -85,19 +85,4 @@ func (m fallbackPathMapper) ClipboardForm(p string) string {
 	default:
 		return p
 	}
-}
-
-func parseWSLUNC(raw string) (distro, linuxPath string, ok bool) {
-	unc, ok := wspath.ParseWSLUNC(raw)
-	if !ok {
-		return "", "", false
-	}
-	return unc.Distro, unc.LinuxPath, true
-}
-
-func resolveMapper(host workspace.Host, mapper workspace.PathMapper) workspace.PathMapper {
-	if mapper != nil {
-		return mapper
-	}
-	return DefaultPathMapper(host)
 }

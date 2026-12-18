@@ -196,19 +196,6 @@ func (w *Workspace) prunePaneInputs(keep map[string]struct{}) {
 	}
 }
 
-func (w *Workspace) disposeAllPaneInputs() {
-	w.inputMu.Lock()
-	all := make([]*paneInputState, 0, len(w.paneInputs))
-	for id, st := range w.paneInputs {
-		all = append(all, st)
-		delete(w.paneInputs, id)
-	}
-	w.inputMu.Unlock()
-	for _, st := range all {
-		st.dispose()
-	}
-}
-
 func (st *paneInputState) stopHideTimerLocked() {
 	if st.hideTimer != nil {
 		st.hideTimer.Stop()
@@ -232,6 +219,11 @@ func (st *paneInputState) finishSendLocked(seq uint64) {
 		st.sendCancel = nil
 		st.pendingSends = nil
 	}
+}
+
+func (st *paneInputState) clearInput() {
+	st.setEditorText("")
+	st.resetHistoryCursor()
 }
 
 func (st *paneInputState) resetHistoryCursor() {
@@ -619,8 +611,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		if ev.Mods == 0 {
 			cmd := st.ed.Buffer.String()
 			if strings.TrimSpace(cmd) == "" {
-				st.setEditorText("")
-				st.resetHistoryCursor()
+				st.clearInput()
 				return true
 			}
 			if w.SubmitCommand(st.paneID, cmd) {
@@ -677,8 +668,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 			ps, hasPS := w.mgr.PanePrompt(st.paneID)
 			running := hasPS && ps.Phase == session.PromptPhaseRunning
 			if !canceledSend && (term == nil || !term.HasPendingInput()) && !running && st.ed.Buffer.Len() > 0 {
-				st.setEditorText("")
-				st.resetHistoryCursor()
+				st.clearInput()
 				return true
 			}
 			if term != nil {
@@ -699,8 +689,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 
 	case ui.KeyU:
 		if ev.Mods == ui.Ctrl {
-			st.setEditorText("")
-			st.resetHistoryCursor()
+			st.clearInput()
 			return true
 		}
 
@@ -796,10 +785,7 @@ func (w *Workspace) renderWarpInputDock(
 	pal theme.DerivedPalette,
 	ruler theme.LayoutRuler,
 ) {
-	sep := float32(ruler.PanelSeparatorWidth)
-	if sep <= 0 {
-		sep = 1
-	}
+	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
 
 	ui.Show(func() bool {
 		return w.isWarpDockVisible(st)
@@ -974,45 +960,31 @@ func (w *Workspace) renderWarpPromptChips(
 						}
 					},
 					func() {
+						renderStat := func(text string, col theme.RGBA, tabular bool) {
+							attrs := []s.Attr{
+								s.Font(tf.Family),
+								s.FontSize(chipFontSz),
+								s.FontWeight(s.Semibold),
+								s.TextColor(ToStyleColor(col)),
+								s.NoWrap(true),
+							}
+							if tabular {
+								attrs = append(attrs, s.FontFeatures("tnum"))
+							}
+							ui.Text(text).Style(attrs...)
+						}
 						ui.Box().Style(s.TextColor(ToStyleColor(pal.TextSub)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.File, iconSz)
 						})
-						ui.Text(fmt.Sprintf("%d", git.Files)).Style(
-							s.Font(tf.Family),
-							s.FontSize(chipFontSz),
-							s.FontWeight(s.Semibold),
-							s.FontFeatures("tnum"),
-							s.TextColor(ToStyleColor(pal.TextSub)),
-							s.NoWrap(true),
-						)
+						renderStat(fmt.Sprintf("%d", git.Files), pal.TextSub, true)
 						if git.Added > 0 || git.Deleted > 0 {
-							ui.Text(" \u2022 ").Style(
-								s.Font(tf.Family),
-								s.FontSize(chipFontSz),
-								s.FontWeight(s.Semibold),
-								s.TextColor(ToStyleColor(pal.TextSub)),
-								s.NoWrap(true),
-							)
+							renderStat(" \u2022 ", pal.TextSub, false)
 						}
 						if git.Added > 0 {
-							ui.Text(fmt.Sprintf("+%d", git.Added)).Style(
-								s.Font(tf.Family),
-								s.FontSize(chipFontSz),
-								s.FontWeight(s.Semibold),
-								s.FontFeatures("tnum"),
-								s.TextColor(ToStyleColor(addCol)),
-								s.NoWrap(true),
-							)
+							renderStat(fmt.Sprintf("+%d", git.Added), addCol, true)
 						}
 						if git.Deleted > 0 {
-							ui.Text(fmt.Sprintf("\u2212%d", git.Deleted)).Style(
-								s.Font(tf.Family),
-								s.FontSize(chipFontSz),
-								s.FontWeight(s.Semibold),
-								s.FontFeatures("tnum"),
-								s.TextColor(ToStyleColor(delCol)),
-								s.NoWrap(true),
-							)
+							renderStat(fmt.Sprintf("\u2212%d", git.Deleted), delCol, true)
 						}
 					},
 				)
@@ -1054,18 +1026,9 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 	pal theme.DerivedPalette,
 	ruler theme.LayoutRuler,
 ) {
-	sep := float32(ruler.PanelSeparatorWidth)
-	if sep <= 0 {
-		sep = 1
-	}
-	rad := float32(ruler.PanelRadius)
-	if rad <= 0 {
-		rad = 6
-	}
-	ctrlRad := float32(ruler.ControlRadius)
-	if ctrlRad <= 0 {
-		ctrlRad = 4
-	}
+	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
+	rad := positiveOr(float32(ruler.PanelRadius), 6)
+	ctrlRad := positiveOr(float32(ruler.ControlRadius), 4)
 	uf := w.uiFontSpec()
 
 	ui.Show(st.menuOpen.Get, func() {
@@ -1091,45 +1054,39 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 			s.BorderWidth(sep),
 			s.BorderColor(ToStyleColor(pal.Outline)),
 		).Children(func() {
-			splitRightLabel := "Split Right"
-			splitDownLabel := "Split Down"
-			clearLabel := "Clear Terminal"
-			copyDirLabel := "Copy Working Directory"
-			closeLabel := "Close Pane"
-			if w.isZhCN() {
-				splitRightLabel = "向右分屏"
-				splitDownLabel = "向下分屏"
-				clearLabel = "清空终端"
-				copyDirLabel = "复制工作目录"
-				closeLabel = "关闭窗格"
+			zh := w.isZhCN()
+			addItem := func(en, cn string, fn func()) {
+				label := en
+				if zh {
+					label = cn
+				}
+				renderPaneMenuItem(pal, uf, ctrlRad, label, func() {
+					st.menuOpen.Set(false)
+					fn()
+				})
 			}
-			renderPaneMenuItem(pal, uf, ctrlRad, splitRightLabel, func() {
-				st.menuOpen.Set(false)
+			addItem("Split Right", "向右分屏", func() {
 				if w.cfg.OnSplitPane != nil {
 					w.cfg.OnSplitPane(paneID, terminal.SplitHorizontal)
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, splitDownLabel, func() {
-				st.menuOpen.Set(false)
+			addItem("Split Down", "向下分屏", func() {
 				if w.cfg.OnSplitPane != nil {
 					w.cfg.OnSplitPane(paneID, terminal.SplitVertical)
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, clearLabel, func() {
-				st.menuOpen.Set(false)
+			addItem("Clear Terminal", "清空终端", func() {
 				if term := w.TerminalForPane(paneID); term != nil {
 					term.ClearScreen()
 					term.ClearScrollback()
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, copyDirLabel, func() {
-				st.menuOpen.Set(false)
+			addItem("Copy Working Directory", "复制工作目录", func() {
 				if w.cfg.OnCopyPath != nil {
 					w.cfg.OnCopyPath(w.livePaneCWD(paneID))
 				}
 			})
-			renderPaneMenuItem(pal, uf, ctrlRad, closeLabel, func() {
-				st.menuOpen.Set(false)
+			addItem("Close Pane", "关闭窗格", func() {
 				_ = w.ClosePane(paneID)
 			})
 		})

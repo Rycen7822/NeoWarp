@@ -137,10 +137,8 @@ func (d *DecodedImage) Release() int64 {
 // DecodeBoundedImage validates PNG, JPEG, GIF, or WebP headers and caps before
 // allocating pixel buffers, honoring ctx cancellation throughout.
 func DecodeBoundedImage(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 	lim := resolveImageLimits(limits)
 	if len(data) == 0 {
@@ -161,66 +159,34 @@ func DecodeBoundedImage(ctx context.Context, data []byte, limits ImageLimits) (*
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedImageFormat, format)
 	}
 
-	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, fmt.Errorf("%w: invalid dimensions %dx%d", ErrCorruptImage, cfg.Width, cfg.Height)
+	if _, err := validateImageBounds(cfg.Width, cfg.Height, lim, false); err != nil {
+		return nil, err
 	}
-	if cfg.Width > lim.MaxWidth || cfg.Height > lim.MaxHeight {
-		return nil, fmt.Errorf(
-			"%w: %dx%d exceeds %dx%d",
-			ErrImageDimensionLimit, cfg.Width, cfg.Height, lim.MaxWidth, lim.MaxHeight,
-		)
-	}
-	decodedBytes, ok := checkedRGBABytes(cfg.Width, cfg.Height)
-	if !ok || decodedBytes > lim.MaxDecodedBytes {
-		return nil, fmt.Errorf(
-			"%w: %dx%d requires %d bytes > limit %d",
-			ErrImageMemoryLimit, cfg.Width, cfg.Height, decodedBytes, lim.MaxDecodedBytes,
-		)
-	}
-
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCorruptImage, err)
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return nil, fmt.Errorf("%w: empty decoded bounds", ErrCorruptImage)
-	}
-	if w > lim.MaxWidth || h > lim.MaxHeight {
-		return nil, fmt.Errorf(
-			"%w: decoded %dx%d exceeds %dx%d",
-			ErrImageDimensionLimit, w, h, lim.MaxWidth, lim.MaxHeight,
-		)
-	}
-	actualBytes, ok := checkedRGBABytes(w, h)
-	if !ok || actualBytes > lim.MaxDecodedBytes {
-		return nil, fmt.Errorf(
-			"%w: decoded %dx%d requires %d bytes > limit %d",
-			ErrImageMemoryLimit, w, h, actualBytes, lim.MaxDecodedBytes,
-		)
+	actualBytes, err := validateImageBounds(w, h, lim, true)
+	if err != nil {
+		return nil, err
 	}
 
 	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
 
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			rgba.Pix = nil
-			return nil, err
-		}
+	if err := checkContext(ctx); err != nil {
+		rgba.Pix = nil
+		return nil, err
 	}
 
 	bm := ui.NewBitmap(rgba)
@@ -234,6 +200,33 @@ func DecodeBoundedImage(ctx context.Context, data []byte, limits ImageLimits) (*
 	}, nil
 }
 
+func validateImageBounds(w, h int, lim ImageLimits, decoded bool) (int64, error) {
+	prefix := ""
+	if decoded {
+		prefix = "decoded "
+	}
+	if w <= 0 || h <= 0 {
+		if decoded {
+			return 0, fmt.Errorf("%w: empty decoded bounds", ErrCorruptImage)
+		}
+		return 0, fmt.Errorf("%w: invalid dimensions %dx%d", ErrCorruptImage, w, h)
+	}
+	if w > lim.MaxWidth || h > lim.MaxHeight {
+		return 0, fmt.Errorf(
+			"%w: %s%dx%d exceeds %dx%d",
+			ErrImageDimensionLimit, prefix, w, h, lim.MaxWidth, lim.MaxHeight,
+		)
+	}
+	decodedBytes, ok := checkedRGBABytes(w, h)
+	if !ok || decodedBytes > lim.MaxDecodedBytes {
+		return 0, fmt.Errorf(
+			"%w: %s%dx%d requires %d bytes > limit %d",
+			ErrImageMemoryLimit, prefix, w, h, decodedBytes, lim.MaxDecodedBytes,
+		)
+	}
+	return decodedBytes, nil
+}
+
 // DecodeBoundedImageFile reads nativePath up to limits.MaxFileBytes+1 and
 // decodes it under limits.
 func DecodeBoundedImageFile(
@@ -241,10 +234,8 @@ func DecodeBoundedImageFile(
 	nativePath string,
 	limits ImageLimits,
 ) (*DecodedImage, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 	lim := resolveImageLimits(limits)
 

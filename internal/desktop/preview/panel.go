@@ -80,8 +80,6 @@ type PanelConfig struct {
 // PanelState owns the reactive state, editor buffer, bounded image buffer,
 // async decode cancellation, zoom scale, and word-wrap toggle for the right preview pane.
 type PanelState struct {
-	tokens       kit.Tokens
-	host         workspace.Host
 	workspace    workspace.Workspace
 	mapper       workspace.PathMapper
 	lspManager   workspace.LSPManager
@@ -94,8 +92,6 @@ type PanelState struct {
 	onClose      func()
 	baseFontSize float32
 	baseFontFam  string
-	baseLineH    float32
-	editorTheme  *editor.Theme
 	editorState  *editor.State
 
 	mu           sync.Mutex
@@ -120,7 +116,6 @@ type PanelState struct {
 
 	modeSig     *ui.Signal[PreviewMode]
 	pathSig     *ui.Signal[string]
-	zoomSig     *ui.Signal[float32]
 	wrapSig     *ui.Signal[bool]
 	metaSig     *ui.Signal[string]
 	truncSig    *ui.Signal[bool]
@@ -163,11 +158,13 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		Label:      "File preview editor",
 	}
 
+	mapper := cfg.Mapper
+	if mapper == nil {
+		mapper = files.DefaultPathMapper(host)
+	}
 	return &PanelState{
-		tokens:       t,
-		host:         host,
 		workspace:    cfg.Workspace,
-		mapper:       resolvePanelMapper(host, cfg.Mapper),
+		mapper:       mapper,
 		lspManager:   cfg.LSP,
 		maxTextBytes: maxText,
 		imageLimits:  imgLim,
@@ -178,28 +175,18 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		onClose:      cfg.OnClose,
 		baseFontSize: baseFontSize,
 		baseFontFam:  t.TerminalFont.Family,
-		baseLineH:    t.TerminalFont.LineHeight,
-		editorTheme:  edTh,
 		editorState:  edState,
 		mode:         ModeEmpty,
 		readOnly:     true,
 		zoomScale:    ZoomDefault,
 		modeSig:      ui.NewSignal(ModeEmpty),
 		pathSig:      ui.NewSignal(""),
-		zoomSig:      ui.NewSignal(ZoomDefault),
 		wrapSig:      ui.NewSignal(false),
 		metaSig:      ui.NewSignal(""),
 		truncSig:     ui.NewSignal(false),
 		errSig:       ui.NewSignal[*PreviewError](nil),
 		imageSrcSig:  ui.NewSignal[ui.ImageSource](nil),
 	}
-}
-
-func resolvePanelMapper(host workspace.Host, m workspace.PathMapper) workspace.PathMapper {
-	if m != nil {
-		return m
-	}
-	return files.DefaultPathMapper(host)
 }
 
 func resolveEditorAppearance(t kit.Tokens) (float32, *editor.Theme) {
@@ -225,11 +212,8 @@ func (ps *PanelState) SetTokens(tokens kit.Tokens) {
 	baseFontSize, edTh := resolveEditorAppearance(t)
 
 	ps.mu.Lock()
-	ps.tokens = t
 	ps.baseFontSize = baseFontSize
 	ps.baseFontFam = t.TerminalFont.Family
-	ps.baseLineH = t.TerminalFont.LineHeight
-	ps.editorTheme = edTh
 	zoom := ps.zoomScale
 	ps.mu.Unlock()
 
@@ -588,7 +572,6 @@ func (ps *PanelState) SetZoom(scale float32) float32 {
 		Size:   ps.baseFontSize * clamped,
 	}
 	ps.editorState.Refresh()
-	ps.zoomSig.Set(clamped)
 	return clamped
 }
 
@@ -935,39 +918,33 @@ func Panel(props PanelProps) ui.Element {
 					})
 
 				case ModeLoading:
-					ui.Box().Label("Preview loading").Style(
-						s.Grow(1),
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-					).Children(func() {
-						ui.Text("Loading preview...").Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
-					})
+					renderCenteredNotice(t, "Preview loading", "Loading preview...", p.TextSub)
 
 				case ModeError:
 					renderErrorCard(t, st.errSig.Get())
 
 				default:
-					ui.Box().Label("Preview empty").Style(
-						s.Grow(1),
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-					).Children(func() {
-						ui.Text("Select a file to preview").Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextHint)),
-						)
-					})
+					renderCenteredNotice(t, "Preview empty", "Select a file to preview", p.TextHint)
 				}
 			})
 		})
 	})
 
 	return root
+}
+
+func renderCenteredNotice(t kit.Tokens, label, text string, fg theme.RGBA) {
+	ui.Box().Label(label).Style(
+		s.Grow(1),
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+	).Children(func() {
+		ui.Text(text).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.TextColor(kit.Color(fg)),
+		)
+	})
 }
 
 func renderErrorCard(t kit.Tokens, pErr *PreviewError) {

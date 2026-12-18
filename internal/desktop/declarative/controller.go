@@ -69,7 +69,6 @@ type editorLocalState struct {
 	dirty       bool
 	focused     bool
 	path        string
-	language    string
 }
 
 // ViewController owns the reactive state, last known valid snapshot, Go-local
@@ -100,7 +99,6 @@ type ViewController struct {
 
 	retryCount     int
 	forceStopCount int
-	stopped        bool
 
 	tick       uint64
 	renderTick *ui.Signal[uint64]
@@ -302,7 +300,6 @@ func (c *ViewController) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 	c.spec = spec
 	c.status = viewsv1.StatusReady
 	c.fallback = viewsv1.FallbackControls{Status: viewsv1.StatusReady}
-	c.stopped = false
 	c.pending = nil
 
 	updates, err := c.syncKindStateLocked(envCopy.Kind, spec, !sameView)
@@ -572,7 +569,6 @@ func (c *ViewController) TriggerForceStop() {
 	viewID := c.envelope.ViewID
 	cb := c.callbacks.OnForceStop
 	c.forceStopCount++
-	c.stopped = true
 	c.fallback.CanForceStop = false
 	next := c.bumpTickLocked()
 	c.mu.Unlock()
@@ -1205,21 +1201,9 @@ func (c *ViewController) syncFormStateLocked(spec viewsv1.FormSpec) []func() {
 }
 
 func (c *ViewController) newEditorLocalLocked(path, language string, readOnly bool) *editorLocalState {
-	buf := editor.NewBuffer("")
-	if lang := resolveEditorLanguage(path, language); lang != nil {
-		buf.SetLanguage(lang)
-	}
-	st := &editor.State{
-		Buffer:   buf,
-		ReadOnly: readOnly,
-		SoftWrap: false,
-		Label:    "Declarative Editor " + path,
-	}
-	applyEditorTheme(st, c.tokens)
 	return &editorLocalState{
-		state:    st,
-		path:     path,
-		language: language,
+		state: newEditorState(path, language, "", readOnly, c.tokens),
+		path:  path,
 	}
 }
 
@@ -1229,7 +1213,6 @@ func (c *ViewController) syncEditorStateLocked(spec viewsv1.EditorSpec) {
 	}
 	el := c.editorLocal
 	el.path = spec.Path
-	el.language = spec.Language
 	el.state.ReadOnly = spec.ReadOnly || c.envelope.ReadOnly || c.isFrozenLocked()
 	if lang := resolveEditorLanguage(spec.Path, spec.Language); lang != nil {
 		el.state.Buffer.SetLanguage(lang)

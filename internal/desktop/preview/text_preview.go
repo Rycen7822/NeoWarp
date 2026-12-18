@@ -43,10 +43,8 @@ func LoadBoundedText(
 	maxBytes int64,
 	filePath string,
 ) (TextLoadResult, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return TextLoadResult{}, err
-		}
+	if err := checkContext(ctx); err != nil {
+		return TextLoadResult{}, err
 	}
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxTextPreviewBytes
@@ -57,10 +55,8 @@ func LoadBoundedText(
 	if err != nil {
 		return TextLoadResult{}, err
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return TextLoadResult{}, err
-		}
+	if err := checkContext(ctx); err != nil {
+		return TextLoadResult{}, err
 	}
 
 	probeLen := min(len(buf), binaryProbeBytes)
@@ -113,6 +109,13 @@ func LoadBoundedTextFile(
 		total = info.Size()
 	}
 	return LoadBoundedText(ctx, f, total, maxBytes, nativePath)
+}
+
+func checkContext(ctx context.Context) error {
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func trimUTF8Boundary(b []byte) []byte {
