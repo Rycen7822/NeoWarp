@@ -447,11 +447,10 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.postUI(sh.focusActiveTerminal)
 		},
 		OnUpdateSettings: func(fontScale int, width chatui.ContentWidth) {
-			sh.mutateSettings(func(st *config.Settings) {
+			sh.mutateChatSettings(func(st *config.Settings) {
 				st.ChatFontScale = chatui.ClampFontScale(fontScale)
 				st.ChatContentWidth = string(width)
 			})
-			sh.syncChatSessionsFromSettings(sh.Settings())
 		},
 		OnSetPermissionMode: func(mode chatui.PermissionMode) {
 			if sess != nil {

@@ -192,7 +192,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}
 	sh.wb = wb
-	if repoRoot != "" && sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil {
+	if repoRoot != "" && sh.usesLiveLocalWorkspace() {
 		sh.refreshGitAsync(repoRoot, "")
 	}
 	return nil
@@ -232,20 +232,7 @@ func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
 
 func (sh *Shell) syncGitStatusUI(paneID string) {
 	sh.wb.toolbeltState.SetGitStatus(sh.wb.reviewState.RepoStatus())
-	if sh.workspace != nil {
-		if paneID == "" {
-			paneID = sh.workspace.ActivePaneID()
-		}
-		if paneID != "" {
-			branch, filesCount, added, deleted := sh.gitDiffSummary()
-			sh.workspace.SetPaneGitInfo(paneID, deskws.PaneGitInfo{
-				Branch:  branch,
-				Files:   filesCount,
-				Added:   added,
-				Deleted: deleted,
-			})
-		}
-	}
+	sh.syncActivePaneGitInfo(paneID)
 	if sh.gitDiffRev != nil {
 		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
 	}
@@ -330,18 +317,24 @@ func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar
 // LeftPane returns the currently active left sidebar view (LeftFiles or LeftProjects).
 func (sh *Shell) LeftPane() LeftPane { return sh.wb.leftPane.Peek() }
 
-// OpenLeftPane expands the shared left sidebar and selects pane without altering width.
-func (sh *Shell) OpenLeftPane(pane LeftPane) {
+func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 	if pane == LeftBots {
 		if !sh.BotsEnabled() {
-			return
+			return false
 		}
 		if sh.ensureBotsModule() != nil {
 			sh.bumpBots()
 		}
 	}
 	sh.wb.leftPane.Set(pane)
-	sh.wb.leftSidebar.SetOpen(true)
+	return true
+}
+
+// OpenLeftPane expands the shared left sidebar and selects pane without altering width.
+func (sh *Shell) OpenLeftPane(pane LeftPane) {
+	if sh.selectLeftPane(pane) {
+		sh.wb.leftSidebar.SetOpen(true)
+	}
 }
 
 // ToggleLeftPane switches to pane (opening if closed) or collapses when already showing pane.
@@ -676,15 +669,7 @@ func (sh *Shell) leftPaneIconTab(tokens kit.Tokens, label, iconName string, targ
 	sh.renderTitleIconAction(tokens, label, func() bool {
 		return sh.wb.leftPane.Get() == target
 	}, func() {
-		if target == LeftBots {
-			if !sh.BotsEnabled() {
-				return
-			}
-			if sh.ensureBotsModule() != nil {
-				sh.bumpBots()
-			}
-		}
-		sh.wb.leftPane.Set(target)
+		sh.selectLeftPane(target)
 	}, func() {
 		icons.Render(iconName, iconSz)
 	})

@@ -269,11 +269,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	}
 
 	resolvedTheme, warnings, _ := ResolveTheme(settings.Theme)
-	tokens := kit.TokensFromTheme(resolvedTheme, settings.UIFont, settings.TerminalFont)
-	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
-	kit.ApplyUIFontTheme(uiTheme, tokens.UIFont)
-	termTheme := theme.ToTerminalTheme(tokens.Palette)
-	editorTheme := theme.ToEditorTheme(tokens.Palette, uiTheme)
+	tb := buildThemeBundle(resolvedTheme, settings)
 
 	mode := cfg.InitialMode
 	if mode == "" {
@@ -303,18 +299,18 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		keymap:        km,
 		resolvedTheme: resolvedTheme,
 		themeWarnings: warnings,
-		tokens:        tokens,
-		uiTheme:       uiTheme,
-		termTheme:     termTheme,
-		editorTheme:   editorTheme,
+		tokens:        tb.tokens,
+		uiTheme:       tb.uiTheme,
+		termTheme:     tb.termTheme,
+		editorTheme:   tb.editorTheme,
 		tr:            i18n.NewTranslator(settings.Locale),
-		editorState:   &editor.State{Buffer: editor.NewBuffer(editorText), Theme: editorTheme},
+		editorState:   &editor.State{Buffer: editor.NewBuffer(editorText), Theme: tb.editorTheme},
 		diffState: &editor.DiffState{
 			Old:      editor.NewBuffer(diffOld),
 			New:      editor.NewBuffer(diffNew),
 			Layout:   editor.DiffSplit,
 			Editable: false,
-			Theme:    editorTheme,
+			Theme:    tb.editorTheme,
 		},
 		inspectorURI:               "internal/desktop/shell.go",
 		mode:                       ui.NewSignal(mode),
@@ -452,8 +448,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnPaneCoverCleared: func(paneID string) {
 			sh.handlePaneCoverCleared(paneID)
 		},
-		TerminalFont: kit.ToTerminalFont(tokens.TerminalFont),
-		UIFont:       tokens.UIFont,
+		TerminalFont: kit.ToTerminalFont(tb.tokens.TerminalFont),
+		UIFont:       tb.tokens.UIFont,
 		Locale:       settings.Locale,
 		NoBlink:      !settings.CursorBlinkEnabled(),
 		Prefs:        &prefs,
@@ -484,6 +480,25 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	return sh, nil
 }
 
+type shellThemeBundle struct {
+	tokens      kit.Tokens
+	uiTheme     *ui.Theme
+	termTheme   *terminal.Theme
+	editorTheme *editor.Theme
+}
+
+func buildThemeBundle(resolved *theme.ResolvedTheme, st config.Settings) shellThemeBundle {
+	tokens := kit.TokensFromTheme(resolved, st.UIFont, st.TerminalFont)
+	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
+	kit.ApplyUIFontTheme(uiTheme, tokens.UIFont)
+	return shellThemeBundle{
+		tokens:      tokens,
+		uiTheme:     uiTheme,
+		termTheme:   theme.ToTerminalTheme(tokens.Palette),
+		editorTheme: theme.ToEditorTheme(tokens.Palette, uiTheme),
+	}
+}
+
 func absIfSet(p string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
@@ -493,6 +508,39 @@ func absIfSet(p string) string {
 		return abs
 	}
 	return trimmed
+}
+
+func resolveDataDir(configured string) string {
+	if dir := absIfSet(configured); dir != "" {
+		return dir
+	}
+	if resolved, err := config.ResolveDataDir(); err == nil {
+		return absIfSet(resolved)
+	}
+	return ""
+}
+
+func (sh *Shell) usesLiveLocalWorkspace() bool {
+	return sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil
+}
+
+func (sh *Shell) syncActivePaneGitInfo(paneID string) {
+	if sh.workspace == nil {
+		return
+	}
+	if paneID == "" {
+		paneID = sh.workspace.ActivePaneID()
+	}
+	if paneID == "" {
+		return
+	}
+	branch, filesCount, added, deleted := sh.gitDiffSummary()
+	sh.workspace.SetPaneGitInfo(paneID, workspace.PaneGitInfo{
+		Branch:  branch,
+		Files:   filesCount,
+		Added:   added,
+		Deleted: deleted,
+	})
 }
 
 func resolveInitialDir(configured string) string {
@@ -559,18 +607,12 @@ func (sh *Shell) syncActiveTabMetadata() {
 	}
 	if cwd != "" && cwd != sh.activeCWD.Peek() {
 		sh.activeCWD.Set(cwd)
-		if sh.wb != nil && sh.cfg.ConnFactory == nil && sh.cfg.TerminalConn == nil && sh.cfg.Terminal == nil {
+		if sh.wb != nil && sh.usesLiveLocalWorkspace() {
 			_ = sh.SetWorkspaceRoot(context.Background(), cwd)
 			sh.refreshGitAsync(cwd, tab.ActivePaneID)
 		}
 	} else if sh.wb != nil && tab.ActivePaneID != "" {
-		branch, filesCount, added, deleted := sh.gitDiffSummary()
-		sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{
-			Branch:  branch,
-			Files:   filesCount,
-			Added:   added,
-			Deleted: deleted,
-		})
+		sh.syncActivePaneGitInfo(tab.ActivePaneID)
 	}
 	sh.bumpTabs()
 }
@@ -696,37 +738,31 @@ func (sh *Shell) defaultLaunchSpec() termcontract.SessionLaunchSpec {
 	return spec
 }
 
+type startupShellTarget struct {
+	kind termcontract.ShellKind
+	bin  string
+}
+
+var startupShellTargets = map[string]startupShellTarget{
+	"pwsh":       {kind: termcontract.ShellPwsh, bin: "pwsh"},
+	"powershell": {kind: termcontract.ShellPwsh, bin: "powershell"},
+	"bash":       {kind: termcontract.ShellBash, bin: "bash"},
+	"zsh":        {kind: termcontract.ShellZsh, bin: "zsh"},
+	"fish":       {kind: termcontract.ShellFish, bin: "fish"},
+}
+
 func applyConfiguredStartupShell(spec *termcontract.SessionLaunchSpec, shellName, customPath string) {
-	switch strings.ToLower(strings.TrimSpace(shellName)) {
-	case "", "default":
+	name := strings.ToLower(strings.TrimSpace(shellName))
+	if target, ok := startupShellTargets[name]; ok {
+		spec.Shell = target.kind
+		if p, err := exec.LookPath(target.bin); err == nil {
+			spec.Command = []string{p}
+		}
 		return
-	case "pwsh":
-		spec.Shell = termcontract.ShellPwsh
-		if p, err := exec.LookPath("pwsh"); err == nil {
-			spec.Command = []string{p}
-		}
-	case "powershell":
-		spec.Shell = termcontract.ShellPwsh
-		if p, err := exec.LookPath("powershell"); err == nil {
-			spec.Command = []string{p}
-		}
+	}
+	switch name {
 	case "cmd":
 		spec.Command = []string{"cmd.exe"}
-	case "bash":
-		spec.Shell = termcontract.ShellBash
-		if p, err := exec.LookPath("bash"); err == nil {
-			spec.Command = []string{p}
-		}
-	case "zsh":
-		spec.Shell = termcontract.ShellZsh
-		if p, err := exec.LookPath("zsh"); err == nil {
-			spec.Command = []string{p}
-		}
-	case "fish":
-		spec.Shell = termcontract.ShellFish
-		if p, err := exec.LookPath("fish"); err == nil {
-			spec.Command = []string{p}
-		}
 	case "custom":
 		if customPath != "" {
 			spec.Command = []string{customPath}
@@ -930,14 +966,14 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	sh.settings.Theme = ref
 	sh.resolvedTheme = resolved
 	sh.themeWarnings = warnings
-	sh.tokens = kit.TokensFromTheme(resolved, sh.settings.UIFont, sh.settings.TerminalFont)
-	sh.uiTheme = theme.ToUIThemeWithRuler(sh.tokens.Palette, sh.tokens.Ruler)
-	kit.ApplyUIFontTheme(sh.uiTheme, sh.tokens.UIFont)
-	sh.termTheme = theme.ToTerminalTheme(sh.tokens.Palette)
-	sh.editorTheme = theme.ToEditorTheme(sh.tokens.Palette, sh.uiTheme)
-	sh.editorState.Theme = sh.editorTheme
-	sh.diffState.Theme = sh.editorTheme
-	tokensCopy := sh.tokens
+	tb := buildThemeBundle(resolved, sh.settings)
+	sh.tokens = tb.tokens
+	sh.uiTheme = tb.uiTheme
+	sh.termTheme = tb.termTheme
+	sh.editorTheme = tb.editorTheme
+	sh.editorState.Theme = tb.editorTheme
+	sh.diffState.Theme = tb.editorTheme
+	tokensCopy := tb.tokens
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 
@@ -1413,12 +1449,7 @@ func Run(cfg ShellConfig) error {
 		return err
 	}
 
-	dataDir := absIfSet(cfg.DataDir)
-	if dataDir == "" {
-		if resolved, err := config.ResolveDataDir(); err == nil {
-			dataDir = absIfSet(resolved)
-		}
-	}
+	dataDir := resolveDataDir(cfg.DataDir)
 	cfg.DataDir = dataDir
 
 	reporter := cfg.CrashReporter
@@ -1677,17 +1708,7 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 				ui.Untrack(func() struct{} {
 					if activeChat != "" {
 						if mode == ModeSplit && insp != PaneChat {
-							ui.SplitPercent(
-								sh.splitPercent,
-								func() { sh.renderChatTabPane(tokens, activeChat) },
-								func() { sh.renderInspectorPane(tokens) },
-							).Limits(ui.SplitLimits{
-								FirstMin:  240,
-								SecondMin: 320,
-							}).Style(
-								s.Width(s.Fill),
-								s.Height(s.Fill),
-							)
+							sh.renderMainSplit(tokens, func() { sh.renderChatTabPane(tokens, activeChat) })
 							return struct{}{}
 						}
 						sh.renderChatTabPane(tokens, activeChat)
@@ -1701,23 +1722,27 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 					case ModeDiff:
 						sh.renderDiffPane()
 					default:
-						ui.SplitPercent(
-							sh.splitPercent,
-							func() { sh.renderTerminalPane(tokens) },
-							func() { sh.renderInspectorPane(tokens) },
-						).Limits(ui.SplitLimits{
-							FirstMin:  240,
-							SecondMin: 320,
-						}).Style(
-							s.Width(s.Fill),
-							s.Height(s.Fill),
-						)
+						sh.renderMainSplit(tokens, func() { sh.renderTerminalPane(tokens) })
 					}
 					return struct{}{}
 				})
 			})
 		})
 	})
+}
+
+func (sh *Shell) renderMainSplit(tokens kit.Tokens, first func()) {
+	ui.SplitPercent(
+		sh.splitPercent,
+		first,
+		func() { sh.renderInspectorPane(tokens) },
+	).Limits(ui.SplitLimits{
+		FirstMin:  240,
+		SecondMin: 320,
+	}).Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+	)
 }
 
 func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
@@ -1780,28 +1805,15 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		AfterNewTab: func() {
 			r := tokens.Ruler
-			p := tokens.Palette
 			ui.ButtonBase().Label("New Tab Menu").OnClick(func() {
 				sh.newMenuOpen.Set(!sh.newMenuOpen.Peek())
 			}).Style(s.Dynamic(func() s.Attr {
-				bg := s.Transparent
-				fg := p.TextSub
-				if sh.newMenuOpen.Get() {
-					bg = kit.Color(p.Surface2)
-					fg = p.TextMain
-				}
-				return s.Of(
+				return titleBarActionStyle(
+					tokens,
+					sh.newMenuOpen.Get(),
 					s.Width(16),
 					s.Height(float32(r.IconButtonSize)),
-					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Radius(float32(r.ControlRadius)),
-					s.Background(bg),
-					s.TextColor(kit.Color(fg)),
-					s.Hover(s.Background(kit.Color(p.Surface2))),
-					s.Pressed(s.Background(kit.Color(p.Surface3))),
-					s.Cursor(s.CursorPointer),
-					s.NoShrink(true),
 				)
 			})).Children(func() {
 				icons.Render(icons.ChevronDown, smallIcon-3)
@@ -1861,6 +1873,30 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 	})
 }
 
+func titleBarActionStyle(tokens kit.Tokens, active bool, extra ...s.Attr) s.Attr {
+	p := tokens.Palette
+	r := tokens.Ruler
+	bg := s.Transparent
+	fg := p.TextSub
+	if active {
+		bg = kit.Color(p.Surface2)
+		fg = p.TextMain
+	}
+	attrs := make([]s.Attr, 0, len(extra)+8)
+	attrs = append(attrs, extra...)
+	attrs = append(attrs,
+		s.Align(s.Center),
+		s.Radius(float32(r.ControlRadius)),
+		s.Background(bg),
+		s.TextColor(kit.Color(fg)),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Pressed(s.Background(kit.Color(p.Surface3))),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+	)
+	return s.Of(attrs...)
+}
+
 func (sh *Shell) renderTitleIconAction(
 	tokens kit.Tokens,
 	label string,
@@ -1868,34 +1904,15 @@ func (sh *Shell) renderTitleIconAction(
 	onClick func(),
 	content func(),
 ) {
-	r := tokens.Ruler
-	p := tokens.Palette
-	btnSize := float32(r.IconButtonSize)
+	btnSize := float32(tokens.Ruler.IconButtonSize)
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(s.Dynamic(func() s.Attr {
-		bg := s.Transparent
-		fg := p.TextSub
-		if activeFn != nil && activeFn() {
-			bg = kit.Color(p.Surface2)
-			fg = p.TextMain
-		}
-		return s.Of(
-			s.Size(btnSize),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.TextColor(kit.Color(fg)),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-			s.Pressed(s.Background(kit.Color(p.Surface3))),
-			s.Cursor(s.CursorPointer),
-			s.NoShrink(true),
-		)
+		active := activeFn != nil && activeFn()
+		return titleBarActionStyle(tokens, active, s.Size(btnSize), s.Justify(s.Center))
 	})).Children(content)
 }
 
 func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 	r := tokens.Ruler
-	p := tokens.Palette
 	iconSz := float32(r.IconGlyphSize) - 2
 	ui.ButtonBase().Label("Toggle Git Review").OnClick(func() {
 		sh.newMenuOpen.Set(false)
@@ -1903,25 +1920,7 @@ func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 		sh.ToggleGitReview()
 	}).Style(s.Dynamic(func() s.Attr {
 		active := sh.mode.Get() == ModeSplit && sh.inspector.Get() == PaneReview
-		bg := s.Transparent
-		fg := p.TextSub
-		if active {
-			bg = kit.Color(p.Surface2)
-			fg = p.TextMain
-		}
-		return s.Of(
-			s.Height(float32(r.IconButtonSize)),
-			s.Padding(0, 6),
-			s.Align(s.Center),
-			s.Gap(5),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.TextColor(kit.Color(fg)),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-			s.Pressed(s.Background(kit.Color(p.Surface3))),
-			s.Cursor(s.CursorPointer),
-			s.NoShrink(true),
-		)
+		return titleBarActionStyle(tokens, active, s.Height(float32(r.IconButtonSize)), s.Padding(0, 6), s.Gap(5))
 	})).Children(func() {
 		icons.Render(icons.GitDiff, iconSz)
 		ui.Dynamic(func() {
@@ -2169,7 +2168,8 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 		s.MinHeight(0),
 	).Children(func() {
 		sh.renderFindBar(tokens)
-		if sh.workspace != nil {
+		switch {
+		case sh.workspace != nil:
 			ui.Box().Style(
 				s.Grow(1),
 				s.Width(s.Fill),
@@ -2177,29 +2177,21 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 			).Children(func() {
 				sh.workspace.View()
 			})
-			if sh.wb != nil {
-				sh.renderToolbelt(tokens)
-			}
-			return
-		}
-		if sh.legacyTerm == nil {
+		case sh.legacyTerm == nil:
 			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() {
 				ui.Text(sh.tr.T(i18n.KeySplitsTerminalUnavailable)).Style(
 					s.TextColor(s.Palette.TextMuted),
 				)
 			})
-			if sh.wb != nil {
-				sh.renderToolbelt(tokens)
-			}
-			return
+		default:
+			tv := terminal.View(sh.legacyTerm).Style(
+				s.Grow(1),
+				s.Width(s.Fill),
+				s.MinHeight(0),
+			)
+			sh.focusTerm = func() { tv.Focus() }
+			ui.OnCleanup(func() { sh.focusTerm = nil })
 		}
-		tv := terminal.View(sh.legacyTerm).Style(
-			s.Grow(1),
-			s.Width(s.Fill),
-			s.MinHeight(0),
-		)
-		sh.focusTerm = func() { tv.Focus() }
-		ui.OnCleanup(func() { sh.focusTerm = nil })
 		if sh.wb != nil {
 			sh.renderToolbelt(tokens)
 		}

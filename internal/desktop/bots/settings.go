@@ -20,16 +20,9 @@ type SettingsProps struct {
 // Memory Upkeep (Tidy-Up & Skill Learning), Soul, Memory + History/Undo,
 // Tools (MCP + OAuth), Skills (own + linked), and Pause/Delete.
 func SettingsView(props SettingsProps) ui.Element {
-	t := kit.ResolveTokensOrDefault(props.Tokens)
+	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-	mod := props.Module
-	if mod == nil {
-		mod = NewModule(nil)
-	}
-	unbind := mod.BindContext(ui.Current())
-	ui.OnCleanup(unbind)
+	pad := float32(t.Ruler.PanelRadius)
 
 	initData := mod.State.Settings.Peek()
 	confirmDelete := ui.NewSignal(false)
@@ -82,7 +75,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				if page == "root" {
 					backLbl = "Done"
 				}
-				actionChip(t, backLbl, "Back from bot settings", false, false, func() {
+				actionChip(t, backLbl, "Back from bot settings", chipNeutral, func() {
 					confirmDelete.Set(false)
 					if page != "root" {
 						mod.State.SettingsPage.Set("root")
@@ -126,7 +119,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				case "tools":
 					renderSettingsToolsPage(t, mod, data)
 				case "skills":
-					renderSettingsSkillsPage(t, mod, data)
+					renderSettingsSkillsPage(t, data)
 				default:
 					renderSettingsRootPage(t, mod, rollback, data, confirmDelete)
 				}
@@ -234,9 +227,7 @@ func sameEditableSettings(a, b BotSettingsData) bool {
 
 func updateBotSettings(mod *Module, rollback *settingsRollbackState, mutate func(*BotSettingsData)) {
 	rollback.apply(mod, "save", mutate, func(next BotSettingsData) {
-		if mod.Actions != nil {
-			mod.Actions.SaveBotSettings(next)
-		}
+		mod.actions().SaveBotSettings(next)
 	})
 }
 
@@ -324,28 +315,24 @@ func renderSettingsRootPage(
 		if data.Paused {
 			pauseLbl = "Resume bot"
 		}
-		actionChip(t, pauseLbl, "Toggle pause bot", false, false, func() {
+		actionChip(t, pauseLbl, "Toggle pause bot", chipNeutral, func() {
 			rollback.apply(mod, "pause", func(next *BotSettingsData) {
 				next.Paused = !next.Paused
 			}, func(next BotSettingsData) {
-				if mod.Actions != nil {
-					mod.Actions.ToggleBotPaused(next.BotID, next.Paused)
-				}
+				mod.actions().ToggleBotPaused(next.BotID, next.Paused)
 			})
 		})
 		ui.Spacer()
 		ui.Show(confirmDelete, func() {
-			actionChip(t, "Confirm delete", "Confirm delete bot", false, true, func() {
+			actionChip(t, "Confirm delete", "Confirm delete bot", chipDanger, func() {
 				confirmDelete.Set(false)
-				if mod.Actions != nil {
-					mod.Actions.DeleteBot(data.BotID)
-				}
+				mod.actions().DeleteBot(data.BotID)
 			})
-			actionChip(t, "Cancel", "Cancel delete bot", false, false, func() {
+			actionChip(t, "Cancel", "Cancel delete bot", chipNeutral, func() {
 				confirmDelete.Set(false)
 			})
 		}, func() {
-			actionChip(t, "Delete bot", "Delete bot", false, true, func() {
+			actionChip(t, "Delete bot", "Delete bot", chipDanger, func() {
 				confirmDelete.Set(true)
 			})
 		})
@@ -364,9 +351,9 @@ func renderSettingsAgentPage(
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Text("Agent CLI").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 		ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-			for _, ag := range []string{"codex", "pi", "agy", "claude"} {
+			for _, ag := range botAgentChoices {
 				choice := ag
-				actionChip(t, choice, "Select agent "+choice, data.Agent == choice, false, func() {
+				actionChip(t, choice, "Select agent "+choice, chipTone(data.Agent == choice), func() {
 					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 						next.Agent = choice
 					})
@@ -377,7 +364,7 @@ func renderSettingsAgentPage(
 		ui.TextInput(modelSig).Placeholder("Leave blank for CLI default").Label("Bot model").Style(
 			botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Surface1), 5)...,
 		)
-		actionChip(t, "Save model", "Save bot model", true, false, func() {
+		actionChip(t, "Save model", "Save bot model", chipPrimary, func() {
 			updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 				next.Model = strings.TrimSpace(modelSig.Peek())
 				modelSig.Set(next.Model)
@@ -394,7 +381,7 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 		ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
 			for _, mode := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
 				m := mode
-				actionChip(t, m, "Permission "+m, data.PermissionMode == m, false, func() {
+				actionChip(t, m, "Permission "+m, chipTone(data.PermissionMode == m), func() {
 					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 						next.PermissionMode = m
 					})
@@ -442,7 +429,7 @@ func renderSettingsCLIHomesPage(
 		field("CODEX_HOME", "Codex home override", "Default CLI home", codexSig)
 		field("PI_CODING_AGENT_DIR", "Pi agent dir override", "Default Pi dir", piSig)
 		field("Antigravity --gemini-dir", "Gemini dir override", "Default Antigravity dir", gemSig)
-		actionChip(t, "Save overrides", "Save CLI home overrides", true, false, func() {
+		actionChip(t, "Save overrides", "Save CLI home overrides", chipPrimary, func() {
 			updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 				next.CodexHome = strings.TrimSpace(codexSig.Peek())
 				next.PiAgentDir = strings.TrimSpace(piSig.Peek())
@@ -463,7 +450,7 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 		ui.TextArea(soulSig).Lines(6, 14).Label("Soul editor").Style(
 			botsInputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), kit.Color(p.Surface1), 6)...,
 		)
-		actionChip(t, "Save Soul", "Save soul text", true, false, func() {
+		actionChip(t, "Save Soul", "Save soul text", chipPrimary, func() {
 			updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 				next.SoulText = soulSig.Peek()
 			})
@@ -499,10 +486,8 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 					)
 				})
 				if e.CanUndo {
-					actionChip(t, "Undo", "Undo memory "+e.ID, false, false, func() {
-						if mod.Actions != nil {
-							mod.Actions.UndoMemoryEntry(data.BotID, e.ID)
-						}
+					actionChip(t, "Undo", "Undo memory "+e.ID, chipNeutral, func() {
+						mod.actions().UndoMemoryEntry(data.BotID, e.ID)
 					})
 				}
 			})
@@ -540,23 +525,19 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 				}
 				kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
 				if strings.EqualFold(tool.AuthKind, "oauth") {
-					actionChip(t, "Connect", "Connect OAuth "+tool.ID, true, false, func() {
-						if mod.Actions != nil {
-							mod.Actions.ConnectToolOAuth(data.BotID, tool.ID)
-						}
+					actionChip(t, "Connect", "Connect OAuth "+tool.ID, chipPrimary, func() {
+						mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
 					})
 				}
-				actionChip(t, "Remove", "Remove tool "+tool.ID, false, true, func() {
-					if mod.Actions != nil {
-						mod.Actions.RemoveTool(data.BotID, tool.ID)
-					}
+				actionChip(t, "Remove", "Remove tool "+tool.ID, chipDanger, func() {
+					mod.actions().RemoveTool(data.BotID, tool.ID)
 				})
 			})
 		}
 	})
 }
 
-func renderSettingsSkillsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
+func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 	p := t.Palette
 	renderGroup := func(title string, skills []BotSkillEntry) {
 		ui.Text(title).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Semibold), s.TextColor(kit.Color(p.TextMain)))

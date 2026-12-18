@@ -264,66 +264,31 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 									})
 								})
 								if expanded {
-									subActive := cur == sec
-									subBg := s.Transparent
-									subFg := kit.Color(p.TextSub)
-									subHover := kit.Color(p.Surface1)
-									if subActive {
-										subBg = kit.Color(p.Raw.Accent)
-										subFg = kit.Color(p.Raw.Background)
-										subHover = kit.Color(p.AccentHover)
-									}
-									ui.ButtonBase().Label(item.subLabel).OnClick(func() {
-										sh.selectSettingsSection(sec)
-									}).Style(
-										s.Width(s.Fill),
-										s.Height(38),
-										s.Padding(0, 14, 0, 28),
-										s.Align(s.Center),
+									renderSettingsNavButton(
+										tokens,
+										item.subLabel,
+										sh.st(item.subLabel, item.subLabelZh),
+										cur == sec,
+										38,
+										28,
 										s.Justify(s.Start),
-										s.Radius(rad),
-										s.Background(subBg),
-										s.Hover(s.Background(subHover)),
-										s.Cursor(s.CursorPointer),
-									).Children(func() {
-										ui.Text(sh.st(item.subLabel, item.subLabelZh)).Style(
-											kit.ApplyUIFont(tokens.UIFont),
-											s.FontSize(max(tokens.UIFont.Size-1, 10)),
-											s.TextColor(subFg),
-											s.NoWrap(true),
-										)
-									})
+										max(tokens.UIFont.Size-1, 10),
+										func() { sh.selectSettingsSection(sec) },
+									)
 								}
 								continue
 							}
-							active := cur == sec
-							bg := s.Transparent
-							fg := kit.Color(p.TextSub)
-							hoverBg := kit.Color(p.Surface1)
-							if active {
-								bg = kit.Color(p.Raw.Accent)
-								fg = kit.Color(p.Raw.Background)
-								hoverBg = kit.Color(p.AccentHover)
-							}
-							ui.ButtonBase().Label(item.label).OnClick(func() {
-								sh.selectSettingsSection(sec)
-							}).Style(
-								s.Width(s.Fill),
-								s.Height(40),
-								s.Padding(0, 14),
-								s.Align(s.Center),
+							renderSettingsNavButton(
+								tokens,
+								item.label,
+								displayLabel,
+								cur == sec,
+								40,
+								14,
 								s.Justify(s.SpaceBetween),
-								s.Radius(rad),
-								s.Background(bg),
-								s.Hover(s.Background(hoverBg)),
-								s.Cursor(s.CursorPointer),
-							).Children(func() {
-								ui.Text(displayLabel).Style(
-									kit.ApplyUIFont(tokens.UIFont),
-									s.TextColor(fg),
-									s.NoWrap(true),
-								)
-							})
+								0,
+								func() { sh.selectSettingsSection(sec) },
+							)
 						}
 						return struct{}{}
 					})
@@ -399,16 +364,52 @@ func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 	})
 }
 
+func renderSettingsNavButton(
+	tokens kit.Tokens,
+	a11yLabel, display string,
+	active bool,
+	height, padLeft float32,
+	justifyAttr s.Attr,
+	fontSize float32,
+	onClick func(),
+) {
+	p := tokens.Palette
+	bg := s.Transparent
+	fg := kit.Color(p.TextSub)
+	hoverBg := kit.Color(p.Surface1)
+	if active {
+		bg = kit.Color(p.Raw.Accent)
+		fg = kit.Color(p.Raw.Background)
+		hoverBg = kit.Color(p.AccentHover)
+	}
+	ui.ButtonBase().Label(a11yLabel).OnClick(onClick).Style(
+		s.Width(s.Fill),
+		s.Height(height),
+		s.Padding(0, 14, 0, padLeft),
+		s.Align(s.Center),
+		justifyAttr,
+		s.Radius(float32(tokens.Ruler.ControlRadius)),
+		s.Background(bg),
+		s.Hover(s.Background(hoverBg)),
+		s.Cursor(s.CursorPointer),
+	).Children(func() {
+		attrs := []s.Attr{
+			kit.ApplyUIFont(tokens.UIFont),
+			s.TextColor(fg),
+			s.NoWrap(true),
+		}
+		if fontSize > 0 {
+			attrs = append(attrs, s.FontSize(fontSize))
+		}
+		ui.Text(display).Style(attrs...)
+	})
+}
+
 func (sh *Shell) openSettingsFile() {
 	if sh.wb == nil {
 		return
 	}
-	dir := absIfSet(sh.cfg.DataDir)
-	if dir == "" {
-		if resolved, err := config.ResolveDataDir(); err == nil {
-			dir = absIfSet(resolved)
-		}
-	}
+	dir := resolveDataDir(sh.cfg.DataDir)
 	if dir == "" {
 		return
 	}
@@ -671,11 +672,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 		sh.st("Zoom", "页面缩放"),
 		sh.st("Scales the entire interface (layout, buttons, icons, and text) across all windows.", "等比缩放整个界面（页面布局、按钮、图标与文字），默认 100%。"),
 		func() {
-			renderSettingsSelect(tokens, "Zoom selector", 136, strconv.Itoa(curZoomPct), zoomOpts, func(v string) {
-				if pct, err := strconv.Atoi(v); err == nil {
-					sh.setUIZoomPercent(pct)
-				}
-			})
+			renderSettingsSelect(tokens, "Zoom selector", 136, strconv.Itoa(curZoomPct), zoomOpts, intSelectHandler(sh.setUIZoomPercent))
 			sh.renderSettingsChoice(tokens, sh.st("Reset to default", "恢复默认"), false, sh.resetUIZoom)
 		},
 	)
@@ -842,11 +839,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			{value: "600", label: sh.st("SemiBold", "半粗")},
 			{value: "700", label: sh.st("Bold", "粗体")},
 		},
-		func(v string) {
-			if wv, err := strconv.Atoi(v); err == nil {
-				sh.setTerminalFontWeight(wv)
-			}
-		},
+		intSelectHandler(sh.setTerminalFontWeight),
 	)
 	renderSettingsRow(
 		tokens,
@@ -994,11 +987,7 @@ func (sh *Shell) renderSettingsAppearanceSection(tokens kit.Tokens) {
 			{value: "12", label: sh.st("12 px (Comfortable)", "12 px（宽松）")},
 			{value: "16", label: sh.st("16 px (Spacious)", "16 px（加宽）")},
 		},
-		func(v string) {
-			if pv, err := strconv.Atoi(v); err == nil {
-				sh.setTerminalPadding(pv)
-			}
-		},
+		intSelectHandler(sh.setTerminalPadding),
 	)
 }
 
@@ -1112,11 +1101,7 @@ func (sh *Shell) renderSettingsCodeSection(tokens kit.Tokens) {
 			{value: "5000", label: "5000"},
 			{value: "10000", label: "10000"},
 		},
-		func(v string) {
-			if nv, err := strconv.Atoi(v); err == nil {
-				sh.setAutoCollapseDiffLines(nv)
-			}
-		},
+		intSelectHandler(sh.setAutoCollapseDiffLines),
 	)
 }
 
@@ -1172,11 +1157,7 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 			{value: "8", label: "8 MiB"},
 			{value: "16", label: "16 MiB"},
 		},
-		func(v string) {
-			if mv, err := strconv.Atoi(v); err == nil {
-				sh.setScrollbackMiB(mv)
-			}
-		},
+		intSelectHandler(sh.setScrollbackMiB),
 	)
 	renderSettingsSelectRow(
 		tokens,
@@ -1841,16 +1822,26 @@ func (sh *Shell) renderSettingsInputApplyRow(
 	})
 }
 
+func intSelectHandler(fn func(int)) func(string) {
+	return func(v string) {
+		if n, err := strconv.Atoi(v); err == nil {
+			fn(n)
+		}
+	}
+}
+
+func renderSettingsErrorText(tokens kit.Tokens, msg string) {
+	ui.Text(msg).Style(
+		kit.ApplyUIFont(tokens.UIFont),
+		s.FontSize(max(tokens.UIFont.Size-1, 10)),
+		s.TextColor(kit.Color(tokens.Palette.Raw.ANSI.Normal.Red)),
+	)
+}
+
 func renderSettingsDynamicError(tokens kit.Tokens, sig *ui.Signal[string]) {
-	p := tokens.Palette
 	ui.Dynamic(func() {
-		errMsg := sig.Get()
-		if errMsg != "" {
-			ui.Text(errMsg).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(max(tokens.UIFont.Size-1, 10)),
-				s.TextColor(kit.Color(p.Raw.ANSI.Normal.Red)),
-			)
+		if errMsg := sig.Get(); errMsg != "" {
+			renderSettingsErrorText(tokens, errMsg)
 		}
 	})
 }

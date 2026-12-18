@@ -1,6 +1,8 @@
 package toolbelt
 
 import (
+	"cmp"
+
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -44,30 +46,12 @@ func Toolbelt(props Props) {
 		state = NewState()
 	}
 
-	barLabel := props.Label
-	if barLabel == "" {
-		barLabel = "CLI toolbelt"
-	}
-	richLabel := props.RichInputLabel
-	if richLabel == "" {
-		richLabel = "Rich Input"
-	}
-	placeholder := props.Placeholder
-	if placeholder == "" {
-		placeholder = "Compose multiline prompt... (Ctrl+Enter to send)"
-	}
-	sendLabel := props.SendLabel
-	if sendLabel == "" {
-		sendLabel = "Send"
-	}
-	clearLabel := props.ClearLabel
-	if clearLabel == "" {
-		clearLabel = "Clear"
-	}
-	closeLabel := props.CloseLabel
-	if closeLabel == "" {
-		closeLabel = "Hide Rich Input"
-	}
+	barLabel := cmp.Or(props.Label, "CLI toolbelt")
+	richLabel := cmp.Or(props.RichInputLabel, "Rich Input")
+	placeholder := cmp.Or(props.Placeholder, "Compose multiline prompt... (Ctrl+Enter to send)")
+	sendLabel := cmp.Or(props.SendLabel, "Send")
+	clearLabel := cmp.Or(props.ClearLabel, "Clear")
+	closeLabel := cmp.Or(props.CloseLabel, "Hide Rich Input")
 
 	uiTheme := theme.ToUIThemeWithRuler(p, r)
 	editorTheme := theme.ToEditorTheme(p, uiTheme)
@@ -76,16 +60,7 @@ func Toolbelt(props Props) {
 	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
 
 	if state.Editor == nil {
-		state.Editor = &editor.State{
-			Buffer:          editor.NewBuffer(""),
-			SoftWrap:        true,
-			LineNumbers:     editor.LineNumbersOff,
-			NoFolding:       true,
-			NoIndentGuides:  true,
-			NoScrollPastEnd: true,
-			NoActiveLine:    true,
-			Label:           "Rich input draft",
-		}
+		state.Editor = newDraftEditorState()
 	}
 	if state.Editor.Buffer == nil {
 		state.Editor.Buffer = editor.NewBuffer("")
@@ -226,15 +201,9 @@ func Toolbelt(props Props) {
 	})
 }
 
-func renderRichInputChip(
-	t kit.Tokens,
-	label string,
-	iconSz float32,
-	onClick func(),
-) {
+func renderToolbeltButton(t kit.Tokens, label string, gap float32, onClick func(), children func()) {
 	r := t.Ruler
 	p := t.Palette
-	gapSm := float32(r.ControlRadius)
 	gapMd := float32(r.PanelRadius)
 
 	ui.Row().
@@ -244,7 +213,7 @@ func renderRichInputChip(
 		Style(
 			s.Height(26),
 			s.Align(s.Center),
-			s.Gap(gapSm+2),
+			s.Gap(gap),
 			s.Padding(0, gapMd+2),
 			s.Radius(float32(r.ControlRadius)),
 			s.Background(kit.Color(p.Surface1)),
@@ -256,20 +225,31 @@ func renderRichInputChip(
 			s.NoShrink(true),
 		).
 		OnClick(onClick).
-		Children(func() {
-			icons.Render(icons.FileCode, iconSz)
-			ui.Text(label).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.NoWrap(true),
-			)
-			ui.Text("Ctrl G").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextHint)),
-				s.NoWrap(true),
-			)
-		})
+		Children(children)
+}
+
+func renderRichInputChip(
+	t kit.Tokens,
+	label string,
+	iconSz float32,
+	onClick func(),
+) {
+	p := t.Palette
+	gapSm := float32(t.Ruler.ControlRadius)
+	renderToolbeltButton(t, label, gapSm+2, onClick, func() {
+		icons.Render(icons.FileCode, iconSz)
+		ui.Text(label).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.NoWrap(true),
+		)
+		ui.Text("Ctrl G").Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextHint)),
+			s.NoWrap(true),
+		)
+	})
 }
 
 func renderGitStatusBar(
@@ -343,34 +323,10 @@ func renderGitStatusBar(
 }
 
 func renderActionButton(t kit.Tokens, label string, onClick func()) {
-	r := t.Ruler
-	p := t.Palette
-	gapSm := float32(r.ControlRadius)
-	gapMd := float32(r.PanelRadius)
-
-	ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Height(26),
-			s.Align(s.Center),
-			s.Gap(gapSm),
-			s.Padding(0, gapMd+2),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
-			s.NoShrink(true),
-		).
-		OnClick(onClick).
-		Children(func() {
-			ui.Text(label).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.NoWrap(true),
-			)
-		})
+	renderToolbeltButton(t, label, float32(t.Ruler.ControlRadius), onClick, func() {
+		ui.Text(label).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.NoWrap(true),
+		)
+	})
 }

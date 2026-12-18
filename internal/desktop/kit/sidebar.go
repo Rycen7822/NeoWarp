@@ -1,6 +1,8 @@
 package kit
 
 import (
+	"cmp"
+
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -168,21 +170,22 @@ func ResizableSidebar(props ResizableSidebarProps) {
 		state = NewSidebarState(r, true, float32(r.SidebarDefaultWidth))
 	}
 
-	sidebarLabel := props.Label
-	if sidebarLabel == "" {
-		sidebarLabel = "Sidebar"
-	}
-	handleLabel := props.HandleLabel
-	if handleLabel == "" {
-		handleLabel = "Resize sidebar"
-	}
+	sidebarLabel := cmp.Or(props.Label, "Sidebar")
+	handleLabel := cmp.Or(props.HandleLabel, "Resize sidebar")
 
-	clampCurrent := func(w float32) float32 {
-		var cw float32
+	containerW := func() float32 {
 		if props.ContainerWidth != nil {
-			cw = props.ContainerWidth()
+			return props.ContainerWidth()
 		}
-		return ClampSidebarWidth(w, r, props.MinWidth, props.MaxWidth, cw, props.MinMainWidth)
+		return 0
+	}
+	clampCurrent := func(w float32) float32 {
+		return ClampSidebarWidth(w, r, props.MinWidth, props.MaxWidth, containerW(), props.MinMainWidth)
+	}
+	dragWidth := func(start, delta float32) float32 {
+		return SidebarDragWidth(
+			start, delta, props.Side, r, props.MinWidth, props.MaxWidth, containerW(), props.MinMainWidth,
+		)
 	}
 
 	ui.Show(state.Open, func() {
@@ -251,15 +254,7 @@ func ResizableSidebar(props ResizableSidebarProps) {
 				default:
 					return false
 				}
-				var cw float32
-				if props.ContainerWidth != nil {
-					cw = props.ContainerWidth()
-				}
-				next := SidebarDragWidth(
-					state.Width.Peek(), delta, props.Side, r,
-					props.MinWidth, props.MaxWidth, cw, props.MinMainWidth,
-				)
-				applyWidth(next)
+				applyWidth(dragWidth(state.Width.Peek(), delta))
 				return true
 			})
 
@@ -294,21 +289,7 @@ func ResizableSidebar(props ResizableSidebarProps) {
 						if !dragging {
 							return
 						}
-						var cw float32
-						if props.ContainerWidth != nil {
-							cw = props.ContainerWidth()
-						}
-						next := SidebarDragWidth(
-							dragStartWidth,
-							ev.Window.X-dragStartX,
-							props.Side,
-							r,
-							props.MinWidth,
-							props.MaxWidth,
-							cw,
-							props.MinMainWidth,
-						)
-						applyWidth(next)
+						applyWidth(dragWidth(dragStartWidth, ev.Window.X-dragStartX))
 					case ui.PointerRelease, ui.PointerCancel:
 						if dragging {
 							dragging = false

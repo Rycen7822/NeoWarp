@@ -196,6 +196,17 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 						})
 
 						if isEditing {
+							finishEdit := func() {
+								sh.settingsKBEditErr.Set("")
+								sh.settingsKBEditAction.Set("")
+							}
+							applyEdit := func(chord string) {
+								if err := sh.UpdateKeybinding(act, chord); err != nil {
+									sh.settingsKBEditErr.Set(err.Error())
+									return
+								}
+								finishEdit()
+							}
 							ui.Column().Style(
 								s.Width(s.Fill),
 								s.Padding(6, 14, 10, 14),
@@ -219,37 +230,19 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 											s.TextColor(kit.Color(p.TextMain)),
 										)
 									sh.renderSettingsChoice(tokens, sh.st("Save", "保存"), true, func() {
-										if err := sh.UpdateKeybinding(act, sh.settingsKBEditInput.Peek()); err != nil {
-											sh.settingsKBEditErr.Set(err.Error())
-											return
-										}
-										sh.settingsKBEditErr.Set("")
-										sh.settingsKBEditAction.Set("")
+										applyEdit(sh.settingsKBEditInput.Peek())
 									})
 									sh.renderSettingsChoice(tokens, sh.st("Clear", "解绑"), false, func() {
-										if err := sh.UpdateKeybinding(act, ""); err != nil {
-											sh.settingsKBEditErr.Set(err.Error())
-											return
-										}
-										sh.settingsKBEditErr.Set("")
-										sh.settingsKBEditAction.Set("")
+										applyEdit("")
 									})
 									sh.renderSettingsChoice(tokens, sh.st("Default", "默认"), false, func() {
 										sh.ResetKeybinding(act)
-										sh.settingsKBEditErr.Set("")
-										sh.settingsKBEditAction.Set("")
+										finishEdit()
 									})
-									sh.renderSettingsChoice(tokens, sh.st("Cancel", "取消"), false, func() {
-										sh.settingsKBEditErr.Set("")
-										sh.settingsKBEditAction.Set("")
-									})
+									sh.renderSettingsChoice(tokens, sh.st("Cancel", "取消"), false, finishEdit)
 								})
 								if editErr != "" {
-									ui.Text(editErr).Style(
-										kit.ApplyUIFont(tokens.UIFont),
-										s.FontSize(max(tokens.UIFont.Size-1, 10)),
-										s.TextColor(kit.Color(p.Raw.ANSI.Normal.Red)),
-									)
+									renderSettingsErrorText(tokens, editErr)
 								}
 							})
 						}

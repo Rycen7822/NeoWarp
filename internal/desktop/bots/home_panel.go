@@ -21,16 +21,9 @@ type HomePanelProps struct {
 // cap 5 + Show N more, incl. SKILL.md proposals), Work Items + detail view,
 // Up Next Look-Around suggestions, and Upcoming automations.
 func HomePanelView(props HomePanelProps) ui.Element {
-	t := kit.ResolveTokensOrDefault(props.Tokens)
+	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-	mod := props.Module
-	if mod == nil {
-		mod = NewModule(nil)
-	}
-	unbind := mod.BindContext(ui.Current())
-	ui.OnCleanup(unbind)
+	pad := float32(t.Ruler.PanelRadius)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Bot home panel").Style(
 		s.Width(s.Fill),
@@ -140,7 +133,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeWarning})
 		}
 		ui.Spacer()
-		actionChip(t, "Settings", "Open bot settings", false, false, func() {
+		actionChip(t, "Settings", "Open bot settings", chipNeutral, func() {
 			mod.State.SettingsPage.Set("root")
 			mod.State.SettingsOpen.Set(true)
 		})
@@ -284,10 +277,8 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 				for _, opt := range row.QuickOptions {
 					choice := opt
-					actionChip(t, choice.Label, "Quick reply "+choice.Label, choice.Recommended, false, func() {
-						if mod.Actions != nil {
-							mod.Actions.ReplyWorkItem(row.BotID, row.ItemID, choice.Label)
-						}
+					actionChip(t, choice.Label, "Quick reply "+choice.Label, chipTone(choice.Recommended), func() {
+						mod.actions().ReplyWorkItem(row.BotID, row.ItemID, choice.Label)
 					})
 				}
 			})
@@ -295,24 +286,18 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			if row.Approval && row.ApprovalID != "" {
-				actionChip(t, "Allow once", "Allow "+row.Key, true, false, func() {
-					if mod.Actions != nil {
-						mod.Actions.ApproveNeed(row.BotID, row.ApprovalID)
-					}
+				actionChip(t, "Allow once", "Allow "+row.Key, chipPrimary, func() {
+					mod.actions().ApproveNeed(row.BotID, row.ApprovalID)
 				})
-				actionChip(t, "Deny", "Deny "+row.Key, false, true, func() {
-					if mod.Actions != nil {
-						mod.Actions.DenyNeed(row.BotID, row.ApprovalID)
-					}
+				actionChip(t, "Deny", "Deny "+row.Key, chipDanger, func() {
+					mod.actions().DenyNeed(row.BotID, row.ApprovalID)
 				})
 			}
-			actionChip(t, "Open", "Open need "+row.Key, false, false, func() {
+			actionChip(t, "Open", "Open need "+row.Key, chipNeutral, func() {
 				if row.ItemID != "" {
 					mod.State.ActiveItemID.Set(row.ItemID)
 				}
-				if mod.Actions != nil {
-					mod.Actions.OpenNeed(row)
-				}
+				mod.actions().OpenNeed(row)
 			})
 		})
 	})
@@ -351,19 +336,15 @@ func renderSkillProposalDetail(t kit.Tokens, mod *Module, row NeedRow) {
 			if expanded {
 				diffLbl = "Hide diff"
 			}
-			actionChip(t, diffLbl, "Toggle proposal diff "+row.ProposalID, false, false, func() {
+			actionChip(t, diffLbl, "Toggle proposal diff "+row.ProposalID, chipNeutral, func() {
 				mod.State.ExpandedProposals.Toggle(row.ProposalID)
 			})
 		}
-		actionChip(t, "Approve", "Approve skill "+row.ProposalID, true, false, func() {
-			if mod.Actions != nil {
-				mod.Actions.ApproveSkillProposal(row.BotID, row.ProposalID)
-			}
+		actionChip(t, "Approve", "Approve skill "+row.ProposalID, chipPrimary, func() {
+			mod.actions().ApproveSkillProposal(row.BotID, row.ProposalID)
 		})
-		actionChip(t, "Reject", "Reject skill "+row.ProposalID, false, true, func() {
-			if mod.Actions != nil {
-				mod.Actions.RejectSkillProposal(row.BotID, row.ProposalID)
-			}
+		actionChip(t, "Reject", "Reject skill "+row.ProposalID, chipDanger, func() {
+			mod.actions().RejectSkillProposal(row.BotID, row.ProposalID)
 		})
 	})
 }
@@ -438,7 +419,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 	pad := float32(r.PanelRadius)
 
 	botsPanelHeader(t, func() {
-		actionChip(t, "Back", "Back to bot home", false, false, func() {
+		actionChip(t, "Back", "Back to bot home", chipNeutral, func() {
 			mod.State.ActiveItemID.Set("")
 		})
 		ui.Text(fmt.Sprintf("#%d %s", item.Number, item.Title)).Style(
@@ -469,10 +450,8 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 				for _, lk := range item.Links {
 					chip := lk
-					actionChip(t, chip.Kind+": "+chip.Label, "Open link "+chip.Label, false, false, func() {
-						if mod.Actions != nil {
-							mod.Actions.OpenLinkChip(item.BotID, chip)
-						}
+					actionChip(t, chip.Kind+": "+chip.Label, "Open link "+chip.Label, chipNeutral, func() {
+						mod.actions().OpenLinkChip(item.BotID, chip)
 					})
 				}
 			})
@@ -489,10 +468,8 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 					for _, opt := range q.Options {
 						choice := opt
-						actionChip(t, choice.Label, "Reply "+choice.Label, choice.Recommended, false, func() {
-							if mod.Actions != nil {
-								mod.Actions.ReplyWorkItem(item.BotID, item.ID, choice.Label)
-							}
+						actionChip(t, choice.Label, "Reply "+choice.Label, chipTone(choice.Recommended), func() {
+							mod.actions().ReplyWorkItem(item.BotID, item.ID, choice.Label)
 						})
 					}
 				})
@@ -507,10 +484,8 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 			)
 			for _, dur := range []string{"1h", "1d", "3d"} {
 				d := dur
-				actionChip(t, d, "Snooze "+d, false, false, func() {
-					if mod.Actions != nil {
-						mod.Actions.SnoozeWorkItem(item.BotID, item.ID, d)
-					}
+				actionChip(t, d, "Snooze "+d, chipNeutral, func() {
+					mod.actions().SnoozeWorkItem(item.BotID, item.ID, d)
 				})
 			}
 		})
@@ -531,10 +506,8 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 			ui.Spacer()
-			actionChip(t, "Look now", "Trigger look around", false, false, func() {
-				if mod.Actions != nil {
-					mod.Actions.TriggerLookNow(botID)
-				}
+			actionChip(t, "Look now", "Trigger look around", chipNeutral, func() {
+				mod.actions().TriggerLookNow(botID)
 			})
 		})
 
@@ -554,15 +527,11 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 					)
 				}
 				ui.Row().Style(s.Gap(6)).Children(func() {
-					actionChip(t, "Start", "Start suggestion "+sug.ID, true, false, func() {
-						if mod.Actions != nil {
-							mod.Actions.StartUpNext(botID, sug.ID)
-						}
+					actionChip(t, "Start", "Start suggestion "+sug.ID, chipPrimary, func() {
+						mod.actions().StartUpNext(botID, sug.ID)
 					})
-					actionChip(t, "Dismiss", "Dismiss suggestion "+sug.ID, false, false, func() {
-						if mod.Actions != nil {
-							mod.Actions.DismissUpNext(botID, sug.ID)
-						}
+					actionChip(t, "Dismiss", "Dismiss suggestion "+sug.ID, chipNeutral, func() {
+						mod.actions().DismissUpNext(botID, sug.ID)
 					})
 				})
 			})
@@ -603,10 +572,8 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 				if au.Paused {
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeMuted})
 				}
-				actionChip(t, "Run now", "Run automation "+au.ID, false, false, func() {
-					if mod.Actions != nil {
-						mod.Actions.RunAutomationNow(botID, au.ID)
-					}
+				actionChip(t, "Run now", "Run automation "+au.ID, chipNeutral, func() {
+					mod.actions().RunAutomationNow(botID, au.ID)
 				})
 			})
 		}

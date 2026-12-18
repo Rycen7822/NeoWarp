@@ -18,16 +18,9 @@ type ChiefOfStaffProps struct {
 // ChiefOfStaffView renders the cross-bot unified Needs you section (approvals
 // first, never folded) and the 4-bucket digest (Now, Today, Being handled, Done).
 func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
-	t := kit.ResolveTokensOrDefault(props.Tokens)
+	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-	mod := props.Module
-	if mod == nil {
-		mod = NewModule(nil)
-	}
-	unbind := mod.BindContext(ui.Current())
-	ui.OnCleanup(unbind)
+	pad := float32(t.Ruler.PanelRadius)
 	expandedSig := ui.NewSignal(false)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Chief of Staff view").Style(
@@ -46,7 +39,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 			ui.Spacer()
-			actionChip(t, "Back", "Close Chief of Staff", false, false, func() {
+			actionChip(t, "Back", "Close Chief of Staff", chipNeutral, func() {
 				mod.State.ChiefOfStaffOpen.Set(false)
 			})
 		})
@@ -87,7 +80,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 						if expandedSig.Peek() {
 							lbl = "Show less"
 						}
-						actionChip(t, lbl, "Toggle Chief of Staff needs", false, false, func() {
+						actionChip(t, lbl, "Toggle Chief of Staff needs", chipNeutral, func() {
 							expandedSig.Set(!expandedSig.Peek())
 						})
 					}
@@ -149,9 +142,7 @@ func renderDigestBucket(
 						mod.State.ActiveItemID.Set(item.ItemID)
 					}
 				}
-				if mod.Actions != nil {
-					mod.Actions.OpenDigestEntry(item)
-				}
+				mod.actions().OpenDigestEntry(item)
 			})
 			row.Children(func() {
 				if item.BotName != "" {

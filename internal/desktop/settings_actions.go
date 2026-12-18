@@ -56,8 +56,19 @@ func (sh *Shell) mutateSettings(fn func(*config.Settings)) config.Settings {
 	return settingsCopy
 }
 
+func validOrDefault[T interface{ Valid() bool }](v, def T) T {
+	if !v.Valid() {
+		return def
+	}
+	return v
+}
+
 func (sh *Shell) mutateWorkspaceSettings(fn func(*config.Settings)) {
 	sh.syncWorkspacePrefs(sh.mutateSettings(fn))
+}
+
+func (sh *Shell) mutateChatSettings(fn func(*config.Settings)) {
+	sh.syncChatSessionsFromSettings(sh.mutateSettings(fn))
 }
 
 func (sh *Shell) mutateSanitizerSettings(fn func(*config.Settings)) {
@@ -260,9 +271,7 @@ func (sh *Shell) resetTerminalLineHeight() {
 }
 
 func (sh *Shell) setInputPosition(pos config.InputPosition) {
-	if !pos.Valid() {
-		pos = config.InputPositionBottom
-	}
+	pos = validOrDefault(pos, config.InputPositionBottom)
 	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.InputPosition = pos
 	})
@@ -296,9 +305,7 @@ func (sh *Shell) toggleTerminalFontLigatures() {
 }
 
 func (sh *Shell) setCursorType(style config.CursorStyle) {
-	if !style.Valid() {
-		style = config.CursorBlock
-	}
+	style = validOrDefault(style, config.CursorBlock)
 	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.CursorType = style
 	})
@@ -318,9 +325,7 @@ func (sh *Shell) toggleShowTabIndicators() {
 }
 
 func (sh *Shell) setTabClosePosition(pos config.TabClosePosition) {
-	if !pos.Valid() {
-		pos = config.TabCloseRight
-	}
+	pos = validOrDefault(pos, config.TabCloseRight)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.TabClosePosition = pos
 	})
@@ -328,9 +333,7 @@ func (sh *Shell) setTabClosePosition(pos config.TabClosePosition) {
 }
 
 func (sh *Shell) setNewTabPlacement(placement config.NewTabPlacement) {
-	if !placement.Valid() {
-		placement = config.NewTabAfterAll
-	}
+	placement = validOrDefault(placement, config.NewTabAfterAll)
 	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.NewTabPlacement = placement
 	})
@@ -350,9 +353,7 @@ func (sh *Shell) toggleOpenFilesExternally() {
 }
 
 func (sh *Shell) setEditorLineNumbers(mode config.EditorLineNumbers) {
-	if !mode.Valid() {
-		mode = config.LineNumbersAbsolute
-	}
+	mode = validOrDefault(mode, config.LineNumbersAbsolute)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.EditorLineNumbers = mode
 	})
@@ -380,9 +381,7 @@ func (sh *Shell) toggleReviewWordWrap() {
 }
 
 func (sh *Shell) setReviewDiffLayout(layout config.DiffLayout) {
-	if !layout.Valid() {
-		layout = config.DiffLayoutUnified
-	}
+	layout = validOrDefault(layout, config.DiffLayoutUnified)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.ReviewDiffLayout = layout
 	})
@@ -439,9 +438,7 @@ func (sh *Shell) applyCustomShellPath(path string) {
 }
 
 func (sh *Shell) setWorkingDirMode(mode config.WorkingDirMode) {
-	if !mode.Valid() {
-		mode = config.WorkingDirPrevious
-	}
+	mode = validOrDefault(mode, config.WorkingDirPrevious)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.WorkingDirMode = mode
 	})
@@ -480,9 +477,7 @@ func (sh *Shell) toggleMiddleClickPaste() {
 }
 
 func (sh *Shell) setRightClickAction(action config.RightClickAction) {
-	if !action.Valid() {
-		action = config.RightClickContextMenu
-	}
+	action = validOrDefault(action, config.RightClickContextMenu)
 	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.RightClickAction = action
 	})
@@ -495,9 +490,7 @@ func (sh *Shell) toggleCopyOnSelect() {
 }
 
 func (sh *Shell) setClipboardPolicy(policy config.ClipboardPolicy) {
-	if !policy.Valid() {
-		policy = config.ClipboardWriteOnly
-	}
+	policy = validOrDefault(policy, config.ClipboardWriteOnly)
 	sh.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.ClipboardPolicy = policy
 	})
@@ -643,9 +636,7 @@ func (sh *Shell) openExternalURL(url string) {
 }
 
 func (sh *Shell) setGraphicsBackend(backend config.GraphicsBackend) {
-	if !backend.Valid() {
-		backend = config.GraphicsBackendAuto
-	}
+	backend = validOrDefault(backend, config.GraphicsBackendAuto)
 	sh.settingsGraphicsChanged.Set(true)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.GraphicsBackend = backend
@@ -661,17 +652,15 @@ func (sh *Shell) togglePreferLowPowerGPU() {
 
 func (sh *Shell) setChatDefaultAgent(agent string) {
 	clean := strings.TrimSpace(agent)
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateChatSettings(func(s *config.Settings) {
 		s.ChatDefaultAgent = clean
 	})
-	sh.syncChatSessionsFromSettings(st)
 }
 
 func (sh *Shell) toggleChatQueueFollowUps() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateChatSettings(func(s *config.Settings) {
 		s.ChatQueueFollowUps = config.BoolPtr(!s.ChatQueueFollowUpsEnabled())
 	})
-	sh.syncChatSessionsFromSettings(st)
 }
 
 func (sh *Shell) setChatContentWidth(width string) {
@@ -680,18 +669,16 @@ func (sh *Shell) setChatContentWidth(width string) {
 	default:
 		width = config.ChatContentWidthDefault
 	}
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateChatSettings(func(s *config.Settings) {
 		s.ChatContentWidth = width
 	})
-	sh.syncChatSessionsFromSettings(st)
 }
 
 func (sh *Shell) adjustChatFontScale(delta int) {
-	st := sh.mutateSettings(func(s *config.Settings) {
+	sh.mutateChatSettings(func(s *config.Settings) {
 		cur := s.EffectiveChatFontScale()
 		s.ChatFontScale = chatui.ClampFontScale(cur + delta)
 	})
-	sh.syncChatSessionsFromSettings(st)
 }
 
 func (sh *Shell) toggleBotsEnabled() {

@@ -1,6 +1,7 @@
 package approvals
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -46,77 +47,55 @@ func Panel(props Props) ui.Element {
 	unbind := state.BindContext(ui.Current())
 	ui.OnCleanup(unbind)
 
-	title := props.Title
-	if title == "" {
-		title = "Approvals"
-	}
-	approveLabel := props.ApproveLabel
-	if approveLabel == "" {
-		approveLabel = "Approve"
-	}
-	denyLabel := props.DenyLabel
-	if denyLabel == "" {
-		denyLabel = "Deny"
-	}
-	revokeLabel := props.RevokeLabel
-	if revokeLabel == "" {
-		revokeLabel = "Revoke"
-	}
-	emptyMsg := props.EmptyMessage
-	if emptyMsg == "" {
-		emptyMsg = "No pending L2/L3 approvals."
-	}
-	operator := strings.TrimSpace(props.Operator)
-	if operator == "" {
-		operator = "operator"
+	title := cmp.Or(props.Title, "Approvals")
+	approveLabel := cmp.Or(props.ApproveLabel, "Approve")
+	denyLabel := cmp.Or(props.DenyLabel, "Deny")
+	revokeLabel := cmp.Or(props.RevokeLabel, "Revoke")
+	emptyMsg := cmp.Or(props.EmptyMessage, "No pending L2/L3 approvals.")
+	operator := cmp.Or(strings.TrimSpace(props.Operator), "operator")
+
+	runAction := func(id, errPrefix string, exec func() (string, error), cb func(string)) {
+		if props.Engine != nil {
+			notice, err := exec()
+			if err != nil {
+				state.SetNotice(errPrefix + err.Error())
+				state.SyncFromEngine(props.Engine)
+				return
+			}
+			state.SetNotice(notice)
+			state.SyncFromEngine(props.Engine)
+		}
+		if cb != nil {
+			cb(id)
+		}
 	}
 
 	handleApprove := func(reqID string) {
-		if props.Engine != nil {
-			grant, err := props.Engine.Approve(reqID, policy.ApproveOptions{
-				ApprovedBy: operator,
-			})
+		runAction(reqID, "Approve failed: ", func() (string, error) {
+			grant, err := props.Engine.Approve(reqID, policy.ApproveOptions{ApprovedBy: operator})
 			if err != nil {
-				state.SetNotice("Approve failed: " + err.Error())
-				state.SyncFromEngine(props.Engine)
-				return
+				return "", err
 			}
-			state.SetNotice("Approved " + reqID + " (" + grant.GrantID + ")")
-			state.SyncFromEngine(props.Engine)
-		}
-		if props.OnApprove != nil {
-			props.OnApprove(reqID)
-		}
+			return "Approved " + reqID + " (" + grant.GrantID + ")", nil
+		}, props.OnApprove)
 	}
 
 	handleDeny := func(reqID string) {
-		if props.Engine != nil {
+		runAction(reqID, "Deny failed: ", func() (string, error) {
 			if err := props.Engine.Deny(reqID, operator, "denied in approval panel"); err != nil {
-				state.SetNotice("Deny failed: " + err.Error())
-				state.SyncFromEngine(props.Engine)
-				return
+				return "", err
 			}
-			state.SetNotice("Denied " + reqID)
-			state.SyncFromEngine(props.Engine)
-		}
-		if props.OnDeny != nil {
-			props.OnDeny(reqID)
-		}
+			return "Denied " + reqID, nil
+		}, props.OnDeny)
 	}
 
 	handleRevoke := func(grantID string) {
-		if props.Engine != nil {
+		runAction(grantID, "Revoke failed: ", func() (string, error) {
 			if err := props.Engine.RevokeGrant(grantID, operator, "revoked in approval panel"); err != nil {
-				state.SetNotice("Revoke failed: " + err.Error())
-				state.SyncFromEngine(props.Engine)
-				return
+				return "", err
 			}
-			state.SetNotice("Revoked " + grantID)
-			state.SyncFromEngine(props.Engine)
-		}
-		if props.OnRevoke != nil {
-			props.OnRevoke(grantID)
-		}
+			return "Revoked " + grantID, nil
+		}, props.OnRevoke)
 	}
 
 	gapSm := float32(r.ControlRadius)

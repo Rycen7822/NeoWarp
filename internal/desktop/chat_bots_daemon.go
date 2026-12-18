@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
@@ -92,8 +90,29 @@ func newShellDaemonBotActions(sh *Shell) *shellDaemonBotActions {
 	return &shellDaemonBotActions{sh: sh}
 }
 
+func (a *shellDaemonBotActions) ready() bool {
+	return a.sh != nil && a.sh.wb != nil && a.sh.wb.ade != nil
+}
+
+func (a *shellDaemonBotActions) runDaemonAction(errPrefix string, fn func(context.Context, *ipc.Client) error) {
+	if !a.ready() {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err == nil {
+			err = fn(ctx, client)
+		}
+		if err != nil {
+			a.setBotNotice(errPrefix + err.Error())
+		}
+	}()
+}
+
 func (a *shellDaemonBotActions) CreateBot(req botsui.CreateBotRequest) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil {
+	if !a.ready() {
 		return
 	}
 	reqCopy := req
@@ -262,7 +281,7 @@ func (a *shellDaemonBotActions) failKickoff(
 }
 
 func (a *shellDaemonBotActions) OpenBotHome(botID string) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
+	if !a.ready() || !a.sh.BotsEnabled() {
 		return
 	}
 	cleanID := strings.TrimSpace(botID)
@@ -273,24 +292,17 @@ func (a *shellDaemonBotActions) OpenBotHome(botID string) {
 }
 
 func (a *shellDaemonBotActions) OpenChiefOfStaff() {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
+	if !a.ready() || !a.sh.BotsEnabled() {
 		return
 	}
 	go a.refreshChiefOfStaff()
 }
 
 func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(data.BotID) == "" {
+	if strings.TrimSpace(data.BotID) == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.setBotNotice("Save failed: " + err.Error())
-			return
-		}
+	a.runDaemonAction("Save failed: ", func(ctx context.Context, client *ipc.Client) error {
 		overrides := map[string]string{}
 		if v := strings.TrimSpace(data.CodexHome); v != "" {
 			overrides["codex"] = v
@@ -317,58 +329,43 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 		}
 		var updated daemonBotRecord
 		if err := client.Call(ctx, rpcv1.MethodBotUpdate, params, &updated); err != nil {
-			a.setBotNotice("Save failed: " + err.Error())
-			return
+			return err
 		}
 		if updated.Folder != "" && strings.TrimSpace(data.SoulText) != "" {
 			_ = pathguard.WriteFileAtomic(filepath.Join(updated.Folder, "SOUL.md"), []byte(data.SoulText), 0o600)
 		}
 		a.refreshBotsAndDetails(ctx, client, updated.ID)
 		a.setBotNotice("Saved settings for " + updated.Name)
-	}()
+		return nil
+	})
 }
 
 func (a *shellDaemonBotActions) ToggleBotPaused(botID string, paused bool) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(botID) == "" {
+	if strings.TrimSpace(botID) == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.setBotNotice("Pause toggle failed: " + err.Error())
-			return
-		}
+	a.runDaemonAction("Pause toggle failed: ", func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotUpdate, map[string]any{
 			"bot_id": botID,
 			"paused": paused,
 		}, nil); err != nil {
-			a.setBotNotice("Pause toggle failed: " + err.Error())
-			return
+			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
-	}()
+		return nil
+	})
 }
 
 func (a *shellDaemonBotActions) DeleteBot(botID string) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(botID) == "" {
+	if strings.TrimSpace(botID) == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.setBotNotice("Delete failed: " + err.Error())
-			return
-		}
+	a.runDaemonAction("Delete failed: ", func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotDelete, map[string]any{
 			"bot_id":       botID,
 			"remove_files": true,
 		}, nil); err != nil {
-			a.setBotNotice("Delete failed: " + err.Error())
-			return
+			return err
 		}
 		summaries, _ := a.fetchBotSummaries(ctx, client)
 		nextID := ""
@@ -398,31 +395,24 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 				return
 			}
 			mod.State.Bots.Set(summaries)
-			if len(summaries) == 0 {
-				mod.State.SelectedBotID.Set("")
+			mod.State.SelectedBotID.Set(nextID)
+			if nextID != "" && nextDetails.hasRec {
+				mod.State.Settings.Set(buildBotSettingsData(nextDetails.rec))
+				mod.State.WorkItems.Set(nextDetails.itemsView)
+				mod.State.NeedsYou.Set(nextDetails.needs)
+			} else {
 				mod.State.Settings.Set(botsui.BotSettingsData{})
 				mod.State.WorkItems.Set(nil)
 				mod.State.NeedsYou.Set(nil)
-				mod.State.ActiveItemID.Set("")
-			} else {
-				mod.State.SelectedBotID.Set(nextID)
-				if nextDetails.hasRec {
-					mod.State.Settings.Set(buildBotSettingsData(nextDetails.rec))
-					mod.State.WorkItems.Set(nextDetails.itemsView)
-					mod.State.NeedsYou.Set(nextDetails.needs)
-				} else {
-					mod.State.Settings.Set(botsui.BotSettingsData{})
-					mod.State.WorkItems.Set(nil)
-					mod.State.NeedsYou.Set(nil)
-				}
-				mod.State.ActiveItemID.Set("")
 			}
+			mod.State.ActiveItemID.Set("")
 			mod.State.SettingsOpen.Set(false)
 			mod.State.SettingsPage.Set("root")
 			mod.State.Notice.Set("Bot deleted")
 			a.sh.bumpBots()
 		})
-	}()
+		return nil
+	})
 }
 
 func (a *shellDaemonBotActions) ApproveSkillProposal(botID, proposalID string) {
@@ -434,23 +424,16 @@ func (a *shellDaemonBotActions) RejectSkillProposal(botID, proposalID string) {
 }
 
 func (a *shellDaemonBotActions) decideSkillProposal(botID, proposalID, method string) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(proposalID) == "" {
+	if strings.TrimSpace(proposalID) == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.setBotNotice("Proposal action failed: " + err.Error())
-			return
-		}
+	a.runDaemonAction("Proposal action failed: ", func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, method, map[string]any{"proposal_id": proposalID}, nil); err != nil {
-			a.setBotNotice("Proposal action failed: " + err.Error())
-			return
+			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
-	}()
+		return nil
+	})
 }
 
 func (a *shellDaemonBotActions) ApproveNeed(botID, approvalID string) {
@@ -462,17 +445,10 @@ func (a *shellDaemonBotActions) DenyNeed(botID, approvalID string) {
 }
 
 func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision string, singleUse bool) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(approvalID) == "" {
+	if strings.TrimSpace(approvalID) == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.setBotNotice("Approval action failed: " + err.Error())
-			return
-		}
+	a.runDaemonAction("Approval action failed: ", func(ctx context.Context, client *ipc.Client) error {
 		params := map[string]any{
 			"request_id": approvalID,
 			"decision":   decision,
@@ -482,52 +458,38 @@ func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision 
 			params["single_use"] = true
 		}
 		if err := client.Call(ctx, rpcv1.MethodApprovalResolve, params, nil); err != nil {
-			a.setBotNotice("Approval action failed: " + err.Error())
-			return
+			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
 		if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State.ChiefOfStaffOpen.Peek() {
 			a.refreshChiefOfStaffWithClient(ctx, client)
 		}
-	}()
+		return nil
+	})
 }
 
 func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(itemID) == "" {
+	if strings.TrimSpace(itemID) == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.setBotNotice("Reply failed: " + err.Error())
-			return
-		}
+	a.runDaemonAction("Reply failed: ", func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotItemComment, map[string]any{
 			"item_uid": itemID,
 			"text":     strings.TrimSpace(answer),
 			"actor":    map[string]any{"kind": "owner", "id": "owner"},
 		}, nil); err != nil {
-			a.setBotNotice("Reply failed: " + err.Error())
-			return
+			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
-	}()
+		return nil
+	})
 }
 
 func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(itemID) == "" {
+	if strings.TrimSpace(itemID) == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.setBotNotice("Snooze failed: " + err.Error())
-			return
-		}
+	a.runDaemonAction("Snooze failed: ", func(ctx context.Context, client *ipc.Client) error {
 		var shown struct {
 			Item struct {
 				Version int64 `json:"version"`
@@ -544,11 +506,11 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 			params["expected_version"] = shown.Item.Version
 		}
 		if err := client.Call(ctx, rpcv1.MethodBotItemSnooze, params, nil); err != nil {
-			a.setBotNotice("Snooze failed: " + err.Error())
-			return
+			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
-	}()
+		return nil
+	})
 }
 
 func parseSnoozeDuration(raw string) time.Duration {
@@ -573,7 +535,7 @@ func parseSnoozeDuration(raw string) time.Duration {
 }
 
 func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
+	if !a.ready() || !a.sh.BotsEnabled() {
 		return
 	}
 	if !a.sh.wb.ade.DaemonConnected() && !hasPersistedBotDirs(a.sh.effectiveDataDir()) {
@@ -631,7 +593,7 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 }
 
 func (a *shellDaemonBotActions) hydrateBotDetails(botID string) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
+	if !a.ready() || !a.sh.BotsEnabled() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -682,16 +644,7 @@ func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc
 			SnoozedUntil: it.SnoozedUntil,
 		})
 		if it.Status == "needs-you" {
-			out.needs = append(out.needs, botsui.NeedRow{
-				Key:        "item:" + it.UID,
-				BotID:      it.BotID,
-				BotName:    out.rec.Name,
-				Kind:       botsui.NeedItem,
-				Title:      it.Title,
-				Detail:     it.Description,
-				ItemID:     it.UID,
-				ItemNumber: it.Number,
-			})
+			out.needs = append(out.needs, needRowFromItem(it, out.rec.Name))
 		}
 	}
 	for _, p := range propListRes.Proposals {
@@ -718,6 +671,19 @@ func (a *shellDaemonBotActions) fetchPendingApprovals(ctx context.Context, clien
 		return nil
 	}
 	return res.Approvals
+}
+
+func needRowFromItem(it daemonBotItem, botName string) botsui.NeedRow {
+	return botsui.NeedRow{
+		Key:        "item:" + it.UID,
+		BotID:      it.BotID,
+		BotName:    botName,
+		Kind:       botsui.NeedItem,
+		Title:      it.Title,
+		Detail:     it.Description,
+		ItemID:     it.UID,
+		ItemNumber: it.Number,
+	}
 }
 
 func needRowFromApproval(p daemonPendingApproval, botName string) botsui.NeedRow {
@@ -766,7 +732,7 @@ func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, clien
 }
 
 func (a *shellDaemonBotActions) refreshChiefOfStaff() {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
+	if !a.ready() || !a.sh.BotsEnabled() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -806,16 +772,7 @@ func (a *shellDaemonBotActions) refreshChiefOfStaffWithClient(ctx context.Contex
 		}
 		switch it.Status {
 		case "needs-you":
-			digest.Needs = append(digest.Needs, botsui.NeedRow{
-				Key:        "item:" + it.UID,
-				BotID:      it.BotID,
-				BotName:    name,
-				Kind:       botsui.NeedItem,
-				Title:      it.Title,
-				Detail:     it.Description,
-				ItemID:     it.UID,
-				ItemNumber: it.Number,
-			})
+			digest.Needs = append(digest.Needs, needRowFromItem(it, name))
 			digest.Now = append(digest.Now, entry)
 		case "in-progress":
 			digest.BeingHandled = append(digest.BeingHandled, entry)
@@ -835,13 +792,20 @@ func (a *shellDaemonBotActions) refreshChiefOfStaffWithClient(ctx context.Contex
 	})
 }
 
-func (a *shellDaemonBotActions) listExistingSlugs(ctx context.Context, client *ipc.Client) map[string]bool {
-	out := make(map[string]bool)
+func (a *shellDaemonBotActions) listBots(ctx context.Context, client *ipc.Client) ([]daemonBotRecord, error) {
 	var res struct {
 		Bots []daemonBotRecord `json:"bots"`
 	}
-	if err := client.Call(ctx, rpcv1.MethodBotList, map[string]any{}, &res); err == nil {
-		for _, b := range res.Bots {
+	if err := client.Call(ctx, rpcv1.MethodBotList, map[string]any{}, &res); err != nil {
+		return nil, err
+	}
+	return res.Bots, nil
+}
+
+func (a *shellDaemonBotActions) listExistingSlugs(ctx context.Context, client *ipc.Client) map[string]bool {
+	out := make(map[string]bool)
+	if bots, err := a.listBots(ctx, client); err == nil {
+		for _, b := range bots {
 			out[b.Slug] = true
 		}
 	}
@@ -849,14 +813,12 @@ func (a *shellDaemonBotActions) listExistingSlugs(ctx context.Context, client *i
 }
 
 func (a *shellDaemonBotActions) fetchBotSummaries(ctx context.Context, client *ipc.Client) ([]botsui.BotSummary, error) {
-	var res struct {
-		Bots []daemonBotRecord `json:"bots"`
-	}
-	if err := client.Call(ctx, rpcv1.MethodBotList, map[string]any{}, &res); err != nil {
+	bots, err := a.listBots(ctx, client)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]botsui.BotSummary, 0, len(res.Bots))
-	for _, b := range res.Bots {
+	out := make([]botsui.BotSummary, 0, len(bots))
+	for _, b := range bots {
 		out = append(out, botSummaryFromRecord(b))
 	}
 	return out, nil
@@ -978,13 +940,13 @@ func hasPersistedBotDirs(dataDir string) bool {
 }
 
 func (sh *Shell) effectiveDataDir() string {
-	if d := strings.TrimSpace(sh.cfg.DataDir); d != "" {
-		return d
+	return resolveDataDir(sh.cfg.DataDir)
+}
+
+func (sh *Shell) postChatUI(sess *chatui.SessionState, update func()) {
+	if !sess.Post(update) {
+		sh.postUI(update)
 	}
-	if resolved, err := config.ResolveDataDir(); err == nil {
-		return strings.TrimSpace(resolved)
-	}
-	return ""
 }
 
 func (sh *Shell) effectiveChatWorkspaceDir() string {
@@ -1013,18 +975,7 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var page struct {
-		HasMoreBefore  bool  `json:"has_more_before"`
-		BeforeSequence int64 `json:"before_sequence"`
-		Items          []struct {
-			ItemID         string `json:"item_id"`
-			TurnItemID     string `json:"turn_item_id"`
-			Kind           string `json:"kind"`
-			Role           string `json:"role"`
-			LifecycleState string `json:"lifecycle_state"`
-			PayloadJSON    string `json:"payload_json"`
-		} `json:"items"`
-	}
+	var page chatHistoryPage
 	if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": sess.SessionID}, &page); err != nil {
 		return
 	}
@@ -1033,22 +984,9 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	}
 	rows := make([]*chatui.MessageRow, 0, len(page.Items))
 	for _, it := range page.Items {
-		var p struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal([]byte(it.PayloadJSON), &p)
-		role := chatui.RoleAssistant
-		switch it.Role {
-		case "user":
-			role = chatui.RoleUser
-		case "system":
-			role = chatui.RoleSystem
-		case "tool":
-			role = chatui.RoleTool
-		case "reasoning":
-			role = chatui.RoleReasoning
-		}
-		row := chatui.NewMessageRow(it.ItemID, it.TurnItemID, role, p.Text, false)
+		row := chatui.NewMessageRow(
+			it.ItemID, it.TurnItemID, chatRoleFromWire(it.Kind, it.Role), extractJSONTextField(it.PayloadJSON), false,
+		)
 		if it.LifecycleState == "failed" {
 			row.ReportsFailure = true
 		}
@@ -1058,12 +996,9 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	if page.BeforeSequence > 0 {
 		cursor = fmt.Sprintf("%d", page.BeforeSequence)
 	}
-	update := func() {
+	sh.postChatUI(sess, func() {
 		sess.PrependHistory(rows, page.HasMoreBefore, cursor)
-	}
-	if !sess.Post(update) {
-		sh.postUI(update)
-	}
+	})
 }
 
 func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendPayload) {
@@ -1173,14 +1108,11 @@ func ensureRemoteChatSession(ctx context.Context, client *ipc.Client, sessionID,
 }
 
 func (sh *Shell) failChatSendUI(sess *chatui.SessionState, msg string) {
-	update := func() {
+	sh.postChatUI(sess, func() {
 		sess.Busy.Set(false)
 		sess.ActivityLine.Set("")
 		sess.Notice.Set(msg)
-	}
-	if !sess.Post(update) {
-		sh.postUI(update)
-	}
+	})
 }
 
 func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) string {
@@ -1200,13 +1132,9 @@ func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, ses
 	}
 	items := make([]chatui.QueuedMessage, 0, len(qRes.Cards))
 	for _, c := range qRes.Cards {
-		var p struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal([]byte(c.PayloadJSON), &p)
 		items = append(items, chatui.QueuedMessage{
 			ID:           c.MessageID,
-			Text:         p.Text,
+			Text:         extractJSONTextField(c.PayloadJSON),
 			TargetAgent:  c.TargetAgent,
 			DeliveryMode: chatui.DeliveryMode(c.DeliveryMode),
 			State:        c.State,
@@ -1214,19 +1142,16 @@ func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, ses
 		})
 	}
 	rev := strings.TrimSpace(qRes.QueueRevision)
-	update := func() {
+	sh.postChatUI(sess, func() {
 		sess.Queue.Set(items)
 		if sess.QueueRevision != nil {
 			sess.QueueRevision.Set(rev)
 		}
-	}
-	if !sess.Post(update) {
-		sh.postUI(update)
-	}
+	})
 	return rev
 }
 
-func (sh *Shell) sendAllQueuedChatAsync(sess *chatui.SessionState) {
+func (sh *Shell) runChatQueueRPC(sess *chatui.SessionState, fn func(context.Context, *ipc.Client) error) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
@@ -1234,10 +1159,19 @@ func (sh *Shell) sendAllQueuedChatAsync(sess *chatui.SessionState) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err == nil {
+			err = fn(ctx, client)
+		}
 		if err != nil {
 			sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
 			return
 		}
+		sh.refreshChatQueueUI(ctx, client, sess)
+	}()
+}
+
+func (sh *Shell) sendAllQueuedChatAsync(sess *chatui.SessionState) {
+	sh.runChatQueueRPC(sess, func(ctx context.Context, client *ipc.Client) error {
 		rev := ""
 		if sess.QueueRevision != nil {
 			rev = strings.TrimSpace(sess.QueueRevision.Peek())
@@ -1247,20 +1181,15 @@ func (sh *Shell) sendAllQueuedChatAsync(sess *chatui.SessionState) {
 				QueueRevision string `json:"queue_revision"`
 			}
 			if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes); err != nil {
-				sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
-				return
+				return err
 			}
 			rev = strings.TrimSpace(qRes.QueueRevision)
 		}
-		if err := client.Call(ctx, rpcv1.MethodChatQueueSendAll, map[string]any{
+		return client.Call(ctx, rpcv1.MethodChatQueueSendAll, map[string]any{
 			"session_id":        sess.SessionID,
 			"expected_revision": rev,
-		}, nil); err != nil {
-			sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
-			return
-		}
-		sh.refreshChatQueueUI(ctx, client, sess)
-	}()
+		}, nil)
+	})
 }
 
 func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {
@@ -1281,23 +1210,9 @@ func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {
 }
 
 func (sh *Shell) chatQueueActionAsync(sess *chatui.SessionState, method string, params map[string]any) {
-	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
-			return
-		}
-		if err := client.Call(ctx, method, params, nil); err != nil {
-			sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
-			return
-		}
-		sh.refreshChatQueueUI(ctx, client, sess)
-	}()
+	sh.runChatQueueRPC(sess, func(ctx context.Context, client *ipc.Client) error {
+		return client.Call(ctx, method, params, nil)
+	})
 }
 
 func (sh *Shell) rewindChatSessionAsync(sess *chatui.SessionState, messageID string) {
@@ -1318,11 +1233,8 @@ func (sh *Shell) rewindChatSessionAsync(sess *chatui.SessionState, messageID str
 			sh.failChatSendUI(sess, "Rewind failed: "+err.Error())
 			return
 		}
-		update := func() {
+		sh.postChatUI(sess, func() {
 			sess.RemoveRowsAfter(messageID, false)
-		}
-		if !sess.Post(update) {
-			sh.postUI(update)
-		}
+		})
 	}()
 }

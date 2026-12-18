@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"cmp"
 	"fmt"
 
 	s "github.com/egoist/mygo/style"
@@ -169,34 +170,13 @@ func FindBar(props FindBarProps) {
 		state = NewFindBarState()
 	}
 
-	barLabel := props.Label
-	if barLabel == "" {
-		barLabel = "Find"
-	}
-	placeholder := props.Placeholder
-	if placeholder == "" {
-		placeholder = "Find..."
-	}
-	caseLabel := props.CaseLabel
-	if caseLabel == "" {
-		caseLabel = "Match case"
-	}
-	regexLabel := props.RegexLabel
-	if regexLabel == "" {
-		regexLabel = "Use regex"
-	}
-	prevLabel := props.PrevLabel
-	if prevLabel == "" {
-		prevLabel = "Prev"
-	}
-	nextLabel := props.NextLabel
-	if nextLabel == "" {
-		nextLabel = "Next"
-	}
-	closeLabel := props.CloseLabel
-	if closeLabel == "" {
-		closeLabel = "Close"
-	}
+	barLabel := cmp.Or(props.Label, "Find")
+	placeholder := cmp.Or(props.Placeholder, "Find...")
+	caseLabel := cmp.Or(props.CaseLabel, "Match case")
+	regexLabel := cmp.Or(props.RegexLabel, "Use regex")
+	prevLabel := cmp.Or(props.PrevLabel, "Prev")
+	nextLabel := cmp.Or(props.NextLabel, "Next")
+	closeLabel := cmp.Or(props.CloseLabel, "Close")
 
 	var focusInput func()
 	openFind := func() {
@@ -227,21 +207,8 @@ func FindBar(props FindBarProps) {
 		case key == ui.KeyEscape && mods == 0:
 			closeFind()
 			return true
-		case key == ui.KeyEnter && (mods == 0 || mods == ui.Shift):
-			if mods&ui.Shift != 0 {
-				invokePrev()
-			} else {
-				invokeNext()
-			}
-			return true
-		case key == ui.KeyF3 && (mods == 0 || mods == ui.Shift):
-			if mods&ui.Shift != 0 {
-				invokePrev()
-			} else {
-				invokeNext()
-			}
-			return true
-		case key == ui.KeyG && (mods == ui.Cmd || mods == ui.Cmd|ui.Shift):
+		case (key == ui.KeyEnter || key == ui.KeyF3) && (mods == 0 || mods == ui.Shift),
+			key == ui.KeyG && (mods == ui.Cmd || mods == ui.Cmd|ui.Shift):
 			if mods&ui.Shift != 0 {
 				invokePrev()
 			} else {

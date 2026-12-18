@@ -1435,6 +1435,26 @@ func (h *ADEHost) ForEachChatSession(fn func(*chatui.SessionState)) {
 	}
 }
 
+func (h *ADEHost) clearChatMapsLocked() {
+	h.chatSessions = nil
+	h.chatDecoders = nil
+	h.chatResyncInFlight = nil
+}
+
+func (h *ADEHost) stopIdleDaemonLocked(removed bool) func() {
+	if !removed || h.botsEnabled || h.botsMod != nil {
+		return nil
+	}
+	flightCancel := h.cancelDaemonFlightLocked()
+	client, proc := h.detachDaemonLocked(false)
+	return func() {
+		if flightCancel != nil {
+			flightCancel()
+		}
+		_ = closeDetachedDaemon(context.Background(), client, proc)
+	}
+}
+
 // CloseChatSession removes id from the active chat session map and shuts down
 // an idle on-demand neowarpd daemon if no chat sessions or bots remain active.
 func (h *ADEHost) CloseChatSession(id string) {
@@ -1447,28 +1467,16 @@ func (h *ADEHost) CloseChatSession(id string) {
 			delete(h.chatDecoders, cleanID)
 			delete(h.chatResyncInFlight, cleanID)
 			if len(h.chatSessions) == 0 {
-				h.chatSessions = nil
-				h.chatDecoders = nil
-				h.chatResyncInFlight = nil
+				h.clearChatMapsLocked()
 				removedLast = true
 			}
 		}
 	}
-	shouldStopDaemon := removedLast && !h.botsEnabled && h.botsMod == nil
-	var flightCancel context.CancelFunc
-	var client *ipc.Client
-	var proc io.Closer
-	if shouldStopDaemon {
-		flightCancel = h.cancelDaemonFlightLocked()
-		client, proc = h.detachDaemonLocked(false)
-	}
+	stopDaemon := h.stopIdleDaemonLocked(removedLast)
 	h.mu.Unlock()
 
-	if flightCancel != nil {
-		flightCancel()
-	}
-	if shouldStopDaemon {
-		_ = closeDetachedDaemon(context.Background(), client, proc)
+	if stopDaemon != nil {
+		stopDaemon()
 	}
 }
 
@@ -1477,24 +1485,12 @@ func (h *ADEHost) CloseChatSession(id string) {
 func (h *ADEHost) CloseAllChatSessions() {
 	h.mu.Lock()
 	hadSessions := len(h.chatSessions) > 0
-	h.chatSessions = nil
-	h.chatDecoders = nil
-	h.chatResyncInFlight = nil
-	shouldStopDaemon := hadSessions && !h.botsEnabled && h.botsMod == nil
-	var flightCancel context.CancelFunc
-	var client *ipc.Client
-	var proc io.Closer
-	if shouldStopDaemon {
-		flightCancel = h.cancelDaemonFlightLocked()
-		client, proc = h.detachDaemonLocked(false)
-	}
+	h.clearChatMapsLocked()
+	stopDaemon := h.stopIdleDaemonLocked(hadSessions)
 	h.mu.Unlock()
 
-	if flightCancel != nil {
-		flightCancel()
-	}
-	if shouldStopDaemon {
-		_ = closeDetachedDaemon(context.Background(), client, proc)
+	if stopDaemon != nil {
+		stopDaemon()
 	}
 }
 
@@ -1823,9 +1819,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	botsMod := h.botsMod
 	h.botsMod = nil
 	h.botsEnabled = false
-	h.chatSessions = nil
-	h.chatDecoders = nil
-	h.chatResyncInFlight = nil
+	h.clearChatMapsLocked()
 	keepAlive := respectKeepDaemonAlive && h.keepDaemonAlive && wasBots
 	client, proc := h.detachDaemonLocked(keepAlive)
 	h.mu.Unlock()
@@ -2024,6 +2018,46 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	h.applyWireEventToChatSession(sess, decoded)
 }
 
+type chatHistoryItem struct {
+	ItemID         string           `json:"item_id"`
+	TurnItemID     string           `json:"turn_item_id"`
+	Kind           journal.ItemKind `json:"kind"`
+	Role           string           `json:"role"`
+	LifecycleState string           `json:"lifecycle_state"`
+	PayloadJSON    string           `json:"payload_json"`
+}
+
+type chatHistoryPage struct {
+	HasMoreBefore  bool              `json:"has_more_before"`
+	BeforeSequence int64             `json:"before_sequence"`
+	Items          []chatHistoryItem `json:"items"`
+}
+
+func extractJSONTextField(raw string) string {
+	var p struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal([]byte(raw), &p)
+	return p.Text
+}
+
+func appendWireChatRow(
+	sess *chatui.SessionState,
+	itemID, turnItemID string,
+	kind journal.ItemKind,
+	role, body, lifecycleState string,
+) {
+	streaming := lifecycleState == "running"
+	row := chatui.NewMessageRow(itemID, turnItemID, chatRoleFromWire(kind, role), body, streaming)
+	if lifecycleState == "failed" {
+		row.ReportsFailure = true
+	}
+	applied := sess.AppendRow(row)
+	if !streaming && applied != nil {
+		applied.MarkDone()
+	}
+}
+
 func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.SessionState, client *ipc.Client) {
 	defer func() {
 		h.mu.Lock()
@@ -2035,16 +2069,7 @@ func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.Sessi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var page struct {
-		Items []struct {
-			ItemID         string           `json:"item_id"`
-			TurnItemID     string           `json:"turn_item_id"`
-			Kind           journal.ItemKind `json:"kind"`
-			Role           string           `json:"role"`
-			LifecycleState string           `json:"lifecycle_state"`
-			PayloadJSON    string           `json:"payload_json"`
-		} `json:"items"`
-	}
+	var page chatHistoryPage
 	if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": sessID}, &page); err != nil {
 		return
 	}
@@ -2053,23 +2078,11 @@ func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.Sessi
 	}
 	update := func() {
 		for _, it := range page.Items {
-			var p struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal([]byte(it.PayloadJSON), &p)
-			if p.Text == "" && sess.Row(it.ItemID) != nil {
+			text := extractJSONTextField(it.PayloadJSON)
+			if text == "" && sess.Row(it.ItemID) != nil {
 				continue
 			}
-			role := chatRoleFromWire(it.Kind, it.Role)
-			streaming := it.LifecycleState == "running"
-			row := chatui.NewMessageRow(it.ItemID, it.TurnItemID, role, p.Text, streaming)
-			if it.LifecycleState == "failed" {
-				row.ReportsFailure = true
-			}
-			applied := sess.AppendRow(row)
-			if !streaming && applied != nil {
-				applied.MarkDone()
-			}
+			appendWireChatRow(sess, it.ItemID, it.TurnItemID, it.Kind, it.Role, text, it.LifecycleState)
 		}
 	}
 	h.applyChatSessionUpdate(sess, update)
@@ -2108,7 +2121,6 @@ func (h *ADEHost) applyChatSessionUpdate(sess *chatui.SessionState, update func(
 func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
 	update := func() {
 		for _, it := range ev.Items {
-			role := chatRoleFromWire(it.Kind, it.Role)
 			body := it.Text
 			if it.Kind == journal.ItemKindToolCall && it.OutputHead != "" {
 				if body != "" {
@@ -2117,15 +2129,7 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 					body = it.OutputHead
 				}
 			}
-			streaming := it.LifecycleState == "running"
-			row := chatui.NewMessageRow(it.ItemID, it.TurnItemID, role, body, streaming)
-			if it.LifecycleState == "failed" {
-				row.ReportsFailure = true
-			}
-			applied := sess.AppendRow(row)
-			if !streaming && applied != nil {
-				applied.MarkDone()
-			}
+			appendWireChatRow(sess, it.ItemID, it.TurnItemID, it.Kind, it.Role, body, it.LifecycleState)
 			if it.Kind == journal.ItemKindStatus && it.LifecycleState == "failed" && body != "" {
 				sess.Notice.Set(body)
 			}

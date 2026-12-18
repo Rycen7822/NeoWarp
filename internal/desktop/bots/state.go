@@ -164,21 +164,9 @@ func ComputeNeedsYouFold(
 	}
 
 	visible := slices.Clone(ordered[:capShown])
-	if focusedKey != "" {
-		hasFocused := false
-		for _, v := range visible {
-			if v.Key == focusedKey {
-				hasFocused = true
-				break
-			}
-		}
-		if !hasFocused {
-			for _, r := range ordered[capShown:] {
-				if r.Key == focusedKey {
-					visible = append(visible, r)
-					break
-				}
-			}
+	if focusedKey != "" && !slices.ContainsFunc(visible, func(r NeedRow) bool { return r.Key == focusedKey }) {
+		if idx := slices.IndexFunc(ordered[capShown:], func(r NeedRow) bool { return r.Key == focusedKey }); idx >= 0 {
+			visible = append(visible, ordered[capShown+idx])
 		}
 	}
 	return NeedsYouFoldResult{
@@ -782,11 +770,8 @@ func (m *Module) BindContext(c *ui.Context) func() {
 	return func() {
 		once.Do(func() {
 			m.mu.Lock()
-			for i, b := range m.bindings {
-				if b == binding {
-					m.bindings = append(m.bindings[:i], m.bindings[i+1:]...)
-					break
-				}
+			if idx := slices.Index(m.bindings, binding); idx >= 0 {
+				m.bindings = slices.Delete(m.bindings, idx, idx+1)
 			}
 			m.mounted.Store(len(m.bindings) > 0)
 			m.mu.Unlock()
@@ -888,17 +873,55 @@ func FormatElapsed(startedAt, endAt time.Time) string {
 	return fmt.Sprintf("%dh %dm", sec/3600, (sec%3600)/60)
 }
 
-func actionChip(t kit.Tokens, label, accessLabel string, primary, danger bool, onClick func()) ui.Element {
+var (
+	noopActions     BotActions = &CallbackActions{}
+	botAgentChoices            = []string{"codex", "pi", "agy", "claude"}
+)
+
+func (m *Module) actions() BotActions {
+	if m == nil || m.Actions == nil {
+		return noopActions
+	}
+	return m.Actions
+}
+
+func bindView(tokens kit.Tokens, mod *Module) (kit.Tokens, *Module) {
+	t := kit.ResolveTokensOrDefault(tokens)
+	if mod == nil {
+		mod = NewModule(nil)
+	}
+	unbind := mod.BindContext(ui.Current())
+	ui.OnCleanup(unbind)
+	return t, mod
+}
+
+type chipVariant uint8
+
+const (
+	chipNeutral chipVariant = iota
+	chipPrimary
+	chipDanger
+)
+
+func chipTone(primary bool) chipVariant {
+	if primary {
+		return chipPrimary
+	}
+	return chipNeutral
+}
+
+func actionChip(t kit.Tokens, label, accessLabel string, variant chipVariant, onClick func()) ui.Element {
 	p := t.Palette
 	r := t.Ruler
 	bg := p.Surface2
 	fg := p.TextMain
 	border := p.Outline
-	if primary {
+	switch variant {
+	case chipPrimary:
 		bg = p.Raw.Accent
 		fg = p.AccentText
 		border = p.Raw.Accent
-	} else if danger {
+	case chipDanger:
 		fg = p.StatusError
 		border = p.StatusError
 	}

@@ -19,17 +19,9 @@ type SidebarProps struct {
 // SidebarView renders the nested Bot -> Chats / Local Groups -> Workers tree
 // with live counters, usage-limit badges, 6-state worker dots, and elapsed times.
 func SidebarView(props SidebarProps) ui.Element {
-	t := kit.ResolveTokensOrDefault(props.Tokens)
+	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-	mod := props.Module
-	if mod == nil {
-		mod = NewModule(nil)
-	}
-
-	unbind := mod.BindContext(ui.Current())
-	ui.OnCleanup(unbind)
+	pad := float32(t.Ruler.PanelRadius)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Bots sidebar").Style(
 		s.Width(s.Fill),
@@ -50,17 +42,13 @@ func SidebarView(props SidebarProps) ui.Element {
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 			ui.Spacer()
-			actionChip(t, "Digest", "Open Chief of Staff", false, false, func() {
+			actionChip(t, "Digest", "Open Chief of Staff", chipNeutral, func() {
 				mod.State.ChiefOfStaffOpen.Set(true)
-				if mod.Actions != nil {
-					mod.Actions.OpenChiefOfStaff()
-				}
+				mod.actions().OpenChiefOfStaff()
 			})
-			actionChip(t, "+ New", "Create new bot", true, false, func() {
+			actionChip(t, "+ New", "Create new bot", chipPrimary, func() {
 				mod.State.WizardOpen.Set(true)
-				if mod.Actions != nil {
-					mod.Actions.OpenNewBotWizard()
-				}
+				mod.actions().OpenNewBotWizard()
 			})
 		})
 
@@ -129,9 +117,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					mod.State.SettingsPage.Set("root")
 					mod.State.ActiveItemID.Set("")
 				}
-				if mod.Actions != nil {
-					mod.Actions.OpenBotHome(bot.ID)
-				}
+				mod.actions().OpenBotHome(bot.ID)
 			})
 			nameBtn.Children(func() {
 				ui.Text(bot.Name).Style(
@@ -175,9 +161,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					t, mod, bot.ID, "Chat "+chatNode.Title, "", chatNode.Title,
 					chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
 					func() {
-						if mod.Actions != nil {
-							mod.Actions.OpenChat(bot.ID, chatNode.ID)
-						}
+						mod.actions().OpenChat(bot.ID, chatNode.ID)
 					},
 				)
 			}
@@ -187,9 +171,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					t, mod, bot.ID, "Group "+groupNode.Name, "Group", groupNode.Name,
 					groupNode.NeedsYou, 0, groupNode.Workers,
 					func() {
-						if mod.Actions != nil {
-							mod.Actions.OpenGroup(bot.ID, groupNode.ID)
-						}
+						mod.actions().OpenGroup(bot.ID, groupNode.ID)
 					},
 				)
 			}
@@ -264,9 +246,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 			s.Cursor(s.CursorPointer),
 		)
 		openTerm.OnClick(func() {
-			if mod.Actions != nil {
-				mod.Actions.OpenWorkerTerminal(botID, w.ID)
-			}
+			mod.actions().OpenWorkerTerminal(botID, w.ID)
 		})
 		openTerm.Children(func() {
 			ui.Text(w.Title).Style(
@@ -296,9 +276,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 				s.Hover(s.Background(kit.Color(p.Surface2))),
 			)
 			diffBtn.OnClick(func() {
-				if mod.Actions != nil {
-					mod.Actions.OpenWorkerDiff(botID, w.ID)
-				}
+				mod.actions().OpenWorkerDiff(botID, w.ID)
 			})
 			diffBtn.Children(func() {
 				icons.Render(icons.GitDiff, 12)

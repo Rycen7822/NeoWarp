@@ -21,16 +21,9 @@ type WizardProps struct {
 // selectable skills / Import Plan card) and the 3-step first-run kickoff progress
 // bar (Create bot -> Start Agent -> First message) with retry support.
 func CreationWizardView(props WizardProps) ui.Element {
-	t := kit.ResolveTokensOrDefault(props.Tokens)
+	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-	mod := props.Module
-	if mod == nil {
-		mod = NewModule(nil)
-	}
-	unbind := mod.BindContext(ui.Current())
-	ui.OnCleanup(unbind)
+	pad := float32(t.Ruler.PanelRadius)
 	templates := props.Templates
 	if len(templates) == 0 {
 		templates = BuiltInTemplates()
@@ -65,7 +58,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 					s.TextColor(kit.Color(p.TextMain)),
 				)
 				ui.Spacer()
-				actionChip(t, "Close", "Close new bot wizard", false, false, func() {
+				actionChip(t, "Close", "Close new bot wizard", chipNeutral, func() {
 					mod.State.WizardOpen.Set(false)
 					mod.State.ResetWizardDraft()
 				})
@@ -82,7 +75,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 					{"import", "Import Plan"},
 				} {
 					choice := m
-					actionChip(t, choice.label, "Wizard mode "+choice.id, curMode == choice.id, false, func() {
+					actionChip(t, choice.label, "Wizard mode "+choice.id, chipTone(curMode == choice.id), func() {
 						modeSig.Set(choice.id)
 						if choice.id == "template" && strings.TrimSpace(nameSig.Peek()) == "" {
 							curID := selectedTpl.Peek()
@@ -112,9 +105,9 @@ func CreationWizardView(props WizardProps) ui.Element {
 			ui.Text("Agent CLI").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
 			curAgent := agentSig.Get()
 			ui.Row().Style(s.Gap(6)).Children(func() {
-				for _, ag := range []string{"codex", "pi", "agy", "claude"} {
+				for _, ag := range botAgentChoices {
 					a := ag
-					actionChip(t, a, "Wizard agent "+a, curAgent == a, false, func() {
+					actionChip(t, a, "Wizard agent "+a, chipTone(curAgent == a), func() {
 						agentSig.Set(a)
 					})
 				}
@@ -134,7 +127,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 			}
 
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
-				actionChip(t, "Create Bot", "Submit new bot", true, false, func() {
+				actionChip(t, "Create Bot", "Submit new bot", chipPrimary, func() {
 					botName := strings.TrimSpace(nameSig.Peek())
 					if botName == "" {
 						errSig.Set("Please enter a bot name.")
@@ -169,9 +162,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 						SelectedSkills: skills,
 						ImportSource:   importSrc,
 					}
-					if mod.Actions != nil {
-						mod.Actions.CreateBot(req)
-					}
+					mod.actions().CreateBot(req)
 				})
 			})
 		})
@@ -214,7 +205,7 @@ func renderTemplatePicker(
 	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 		for _, tpl := range templates {
 			item := tpl
-			actionChip(t, item.Name, "Template "+item.ID, curID == item.ID, false, func() {
+			actionChip(t, item.Name, "Template "+item.ID, chipTone(curID == item.ID), func() {
 				selectedTpl.Set(item.ID)
 				applyBotTemplate(item, nameSig, agentSig, purposeSig, selectedSkills)
 			})
@@ -274,7 +265,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: plan.SourceKind, Tone: kit.BadgeAccent})
 			ui.Text(plan.ProposedName).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 			ui.Spacer()
-			actionChip(t, "Use name", "Use imported bot name", false, false, func() {
+			actionChip(t, "Use name", "Use imported bot name", chipNeutral, func() {
 				nameSig.Set(plan.ProposedName)
 			})
 		})
@@ -339,12 +330,10 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 				s.TextColor(kit.Color(p.StatusError)),
 			)
 			ui.Row().Style(s.Gap(6)).Children(func() {
-				actionChip(t, "Retry", "Retry bot kickoff", true, false, func() {
-					if mod.Actions != nil {
-						mod.Actions.RetryKickoff(kick.BotID)
-					}
+				actionChip(t, "Retry", "Retry bot kickoff", chipPrimary, func() {
+					mod.actions().RetryKickoff(kick.BotID)
 				})
-				actionChip(t, "Close", "Dismiss kickoff error", false, false, func() {
+				actionChip(t, "Close", "Dismiss kickoff error", chipNeutral, func() {
 					mod.State.Kickoff.Set(KickoffState{})
 					mod.State.WizardOpen.Set(false)
 				})

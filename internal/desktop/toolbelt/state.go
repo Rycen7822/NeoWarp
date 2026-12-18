@@ -113,6 +113,19 @@ type State struct {
 	Editor        *editor.State
 }
 
+func newDraftEditorState() *editor.State {
+	return &editor.State{
+		Buffer:          editor.NewBuffer(""),
+		SoftWrap:        true,
+		LineNumbers:     editor.LineNumbersOff,
+		NoFolding:       true,
+		NoIndentGuides:  true,
+		NoScrollPastEnd: true,
+		NoActiveLine:    true,
+		Label:           "Rich input draft",
+	}
+}
+
 // NewState constructs an inactive Toolbelt State with an empty native ui/editor buffer.
 func NewState() *State {
 	return &State{
@@ -120,16 +133,7 @@ func NewState() *State {
 		RichInputOpen: ui.NewSignal(false),
 		GitStatus:     ui.NewSignalFunc(workspace.RepoStatus{}, nil),
 		HasGitStatus:  ui.NewSignal(false),
-		Editor: &editor.State{
-			Buffer:          editor.NewBuffer(""),
-			SoftWrap:        true,
-			LineNumbers:     editor.LineNumbersOff,
-			NoFolding:       true,
-			NoIndentGuides:  true,
-			NoScrollPastEnd: true,
-			NoActiveLine:    true,
-			Label:           "Rich input draft",
-		},
+		Editor:        newDraftEditorState(),
 	}
 }
 
