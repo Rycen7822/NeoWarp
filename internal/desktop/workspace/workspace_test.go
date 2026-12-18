@@ -707,6 +707,16 @@ func TestResolveForegroundPTYDirFallback(t *testing.T) {
 	if info, err := os.Stat(gotFile); err != nil || !info.IsDir() {
 		t.Fatalf("resolveForegroundPTYDir(file) = %q, want existing dir (err=%v)", gotFile, err)
 	}
+
+	t.Setenv("USERPROFILE", filePath)
+	t.Setenv("HOME", filePath)
+	gotBrokenHome := resolveForegroundPTYDir(missing)
+	if gotBrokenHome == filePath {
+		t.Fatalf("resolveForegroundPTYDir must reject non-dir UserHomeDir %q", filePath)
+	}
+	if info, err := os.Stat(gotBrokenHome); err != nil || !info.IsDir() {
+		t.Fatalf("resolveForegroundPTYDir(broken home) = %q, want existing dir (err=%v)", gotBrokenHome, err)
+	}
 }
 
 func TestWorkspacePaneCoverSuspendsRestoresAndCleansUp(t *testing.T) {
@@ -841,5 +851,77 @@ func TestWorkspacePaneCoverSuspendsRestoresAndCleansUp(t *testing.T) {
 	tt.Frame()
 	if after := mygoterm.NativeHandleStats(); after != base {
 		t.Fatalf("native handle leak after pane cover test: before=%+v after=%+v", base, after)
+	}
+}
+
+func TestWorkspaceCoverGuardsCallbackAndImmediateInputPrune(t *testing.T) {
+	loadGhostty(t)
+	var cleared []string
+	ws := New(Config{
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			return newTestPipeConn(), nil
+		},
+		OnPaneCoverCleared: func(paneID string) {
+			cleared = append(cleared, paneID)
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p1 := tab.ActivePaneID
+	if !ws.HasLivePane(p1) || ws.HasLivePane("nonexistent-pane") {
+		t.Fatalf("HasLivePane unexpected: p1=%v bogus=%v", ws.HasLivePane(p1), ws.HasLivePane("nonexistent-pane"))
+	}
+	if ok := ws.SetPaneCover("nonexistent-pane", func() ui.Element { return ui.Text("x") }); ok {
+		t.Fatal("SetPaneCover must reject nonexistent paneID")
+	}
+	if ws.HasPaneCover("nonexistent-pane") {
+		t.Fatal("nonexistent paneID must not be stored in paneCovers")
+	}
+	if len(cleared) != 1 || cleared[0] != "nonexistent-pane" {
+		t.Fatalf("SetPaneCover rejection must notify OnPaneCoverCleared, got %v", cleared)
+	}
+
+	if ok := ws.SetPaneCover(p1, func() ui.Element { return ui.Text("ok") }); !ok {
+		t.Fatal("SetPaneCover must succeed for live pane")
+	}
+	ws.ClearPaneCover(p1)
+	if len(cleared) != 2 || cleared[1] != p1 {
+		t.Fatalf("ClearPaneCover must invoke OnPaneCoverCleared(%q), got %v", p1, cleared)
+	}
+
+	splitTab, err := ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	p2 := splitTab.ActivePaneID
+	_ = ws.PaneInputEditor(p2)
+	if err := ws.ClosePane(p2); err != nil {
+		t.Fatalf("ClosePane: %v", err)
+	}
+	ws.inputMu.Lock()
+	_, p2StillCached := ws.paneInputs[p2]
+	ws.inputMu.Unlock()
+	if p2StillCached {
+		t.Fatalf("ClosePane must immediately prune paneInputs for %q", p2)
+	}
+
+	tab2, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab 2: %v", err)
+	}
+	p3 := tab2.ActivePaneID
+	_ = ws.PaneInputEditor(p3)
+	if err := ws.CloseTab(tab2.ID); err != nil {
+		t.Fatalf("CloseTab: %v", err)
+	}
+	ws.inputMu.Lock()
+	_, p3StillCached := ws.paneInputs[p3]
+	ws.inputMu.Unlock()
+	if p3StillCached {
+		t.Fatalf("CloseTab must immediately prune paneInputs for %q", p3)
 	}
 }

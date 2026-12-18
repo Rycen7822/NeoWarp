@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
@@ -23,6 +24,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	wscontract "github.com/Rycen7822/NeoWarp/internal/workspace"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -1381,4 +1383,100 @@ func TestShellPaneCoverAndSplitChatCleanup(t *testing.T) {
 		t.Fatalf("clearAllTerminalChatCovers leaked cover session: ids=%v", sh.ADE().ChatSessionIDs())
 	}
 	assertReactiveClean(t, tt)
+}
+
+type blockingGitService struct {
+	started  chan struct{}
+	release  chan struct{}
+	canceled chan struct{}
+	once     sync.Once
+}
+
+func (g *blockingGitService) Status(ctx context.Context, _ string) (wscontract.RepoStatus, error) {
+	g.once.Do(func() { close(g.started) })
+	select {
+	case <-ctx.Done():
+		close(g.canceled)
+		return wscontract.RepoStatus{}, ctx.Err()
+	case <-g.release:
+		return wscontract.RepoStatus{Branch: "main"}, nil
+	}
+}
+
+func (g *blockingGitService) DiffWorktree(_ context.Context, _ string) ([]wscontract.FileDiff, error) {
+	return nil, nil
+}
+
+func (g *blockingGitService) DiffMergeBase(_ context.Context, _, _ string) ([]wscontract.FileDiff, error) {
+	return nil, nil
+}
+
+func (g *blockingGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func TestShellPathBInspectorSplitChatAndCloseCancelsRefreshGit(t *testing.T) {
+	loadGhosttyForTest(t)
+	gitSvc := &blockingGitService{
+		started:  make(chan struct{}),
+		release:  make(chan struct{}),
+		canceled: make(chan struct{}),
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	tt.Frame()
+
+	sh.SetInspector(PaneChat)
+	tt.Frame()
+	if sh.SplitChatSession() != nil || len(sh.ADE().ChatSessionIDs()) != 0 || !sh.ADEDiagnostics().BasicModeClean {
+		t.Fatalf("SetInspector(PaneChat) outside ModeSplit leaked session: ids=%v diag=%+v",
+			sh.ADE().ChatSessionIDs(), sh.ADEDiagnostics())
+	}
+
+	sh.OpenSplitChat("Sidekick")
+	tt.Frame()
+	if sh.SplitChatSession() == nil {
+		t.Fatal("expected split chat session open")
+	}
+	sh.ToggleGitReview()
+	tt.Frame()
+	if sh.SplitChatSession() != nil || len(sh.ADE().ChatSessionIDs()) != 0 {
+		t.Fatalf("openInspectorPane away from PaneChat leaked split chat: ids=%v", sh.ADE().ChatSessionIDs())
+	}
+
+	select {
+	case <-gitSvc.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for refreshGitAsync to start")
+	}
+
+	revBeforeClose := sh.gitDiffRev.Peek()
+	tt.Close()
+	if err := sh.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-gitSvc.canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shell.Close must cancel in-flight refreshGitAsync context")
+	}
+
+	ranAfterClose := false
+	sh.postUI(func() { ranAfterClose = true })
+	if ranAfterClose {
+		t.Fatal("postUI must not execute callbacks after Shell.Close / unmount")
+	}
+	if sh.gitDiffRev.Peek() != revBeforeClose {
+		t.Fatalf("gitDiffRev mutated after Close: before=%d after=%d", revBeforeClose, sh.gitDiffRev.Peek())
+	}
 }

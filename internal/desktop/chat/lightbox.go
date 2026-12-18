@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -21,15 +22,20 @@ const (
 // LightboxImage describes an attachment or inline image opened in the native
 // modal preview lightbox.
 type LightboxImage struct {
-	Title    string
-	Path     string
-	Source   ui.ImageSource
-	NaturalW float32
-	NaturalH float32
+	AttachmentID string
+	Title        string
+	Path         string
+	Source       ui.ImageSource
+	NaturalW     float32
+	NaturalH     float32
 }
 
-// ClampLightboxZoom clamps z into [MinLightboxZoom, MaxLightboxZoom].
+// ClampLightboxZoom clamps z into [MinLightboxZoom, MaxLightboxZoom],
+// falling back to 1.0 when z is NaN or infinite.
 func ClampLightboxZoom(z float32) float32 {
+	if math.IsNaN(float64(z)) || math.IsInf(float64(z), 0) {
+		return 1.0
+	}
 	if z < MinLightboxZoom {
 		return MinLightboxZoom
 	}

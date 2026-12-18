@@ -195,7 +195,7 @@ func HandleComposerKey(
 	picker *PickerState,
 ) ComposerKeyResult {
 	if picker != nil && picker.Open.Peek() {
-		if res, ok := handlePickerKey(picker, key, mods, caretRune); ok {
+		if res, ok := handlePickerKey(picker, key, mods, text, caretRune); ok {
 			return res
 		}
 	}
@@ -328,16 +328,7 @@ func HandleComposerPaste(
 		return true
 	}
 	if files, err := data.Files(); err == nil && len(files) > 0 && strings.TrimSpace(pastedText) == "" {
-		if actions != nil {
-			actions.AttachFiles(files)
-		}
-		for _, fp := range files {
-			state.AddAttachment(Attachment{
-				ID:   state.NextAttachmentID("file"),
-				Name: baseName(fp),
-				Path: fp,
-			})
-		}
+		attachDroppedFiles(state, actions, "file", files)
 		return true
 	}
 	return false

@@ -155,6 +155,7 @@ func handlePickerKey(
 	p *PickerState,
 	key ui.Key,
 	mods ui.Modifiers,
+	text string,
 	caretRune int,
 ) (ComposerKeyResult, bool) {
 	if mods != 0 {
@@ -181,12 +182,23 @@ func handlePickerKey(
 		p.SelectedIndex.Set(idx)
 		return ComposerKeyResult{Action: ComposerKeyHandled}, true
 	case ui.KeyTab, ui.KeyEnter:
+		start := p.TriggerStart.Peek()
+		if caretRune <= start {
+			p.Close()
+			return ComposerKeyResult{Action: ComposerKeyHandled}, true
+		}
+		if text != "" {
+			mode, trigStart, _, ok := DetectPickerTrigger(text, caretRune)
+			if !ok || mode != p.Mode.Peek() || trigStart != start {
+				p.Close()
+				return ComposerKeyResult{Action: ComposerKeyHandled}, true
+			}
+		}
 		idx := p.SelectedIndex.Peek()
 		if idx < 0 || idx >= len(items) {
 			idx = 0
 		}
 		chosen := items[idx]
-		start := p.TriggerStart.Peek()
 		p.Close()
 		return ComposerKeyResult{
 			Action:       ComposerKeyPickerAccept,

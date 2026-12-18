@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
@@ -104,27 +105,50 @@ func SelectRailTicks(entries []OutlineEntry, activeIdx, maxTicks int) []int {
 		}
 		return out
 	}
-	picked := make(map[int]bool, maxTicks+1)
-	picked[0] = true
-	picked[n-1] = true
-	if activeIdx >= 0 && activeIdx < n {
-		picked[activeIdx] = true
+	if maxTicks == 1 {
+		if activeIdx >= 0 && activeIdx < n {
+			return []int{activeIdx}
+		}
+		return []int{0}
 	}
-	step := float64(n-1) / float64(max(maxTicks-1, 1))
+	out := make([]int, 0, maxTicks)
+	seen := make(map[int]bool, maxTicks)
+	step := float64(n-1) / float64(maxTicks-1)
 	for i := 0; i < maxTicks; i++ {
 		idx := int(float64(i)*step + 0.5)
 		if idx >= n {
 			idx = n - 1
 		}
-		picked[idx] = true
+		if !seen[idx] {
+			seen[idx] = true
+			out = append(out, idx)
+		}
 	}
-	out := make([]int, 0, len(picked))
-	for i := 0; i < n; i++ {
-		if picked[i] {
-			out = append(out, i)
+	if activeIdx >= 0 && activeIdx < n && !seen[activeIdx] {
+		if len(out) < maxTicks {
+			out = append(out, activeIdx)
+			slices.Sort(out)
+		} else if len(out) >= 3 {
+			bestPos := 1
+			bestDist := absInt(out[1] - activeIdx)
+			for pos := 2; pos < len(out)-1; pos++ {
+				if d := absInt(out[pos] - activeIdx); d < bestDist {
+					bestDist = d
+					bestPos = pos
+				}
+			}
+			out[bestPos] = activeIdx
+			slices.Sort(out)
 		}
 	}
 	return out
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // RenderMessageRail mounts the right-edge MessageRail that auto-hides below
@@ -176,6 +200,18 @@ func RenderMessageRail(
 		}
 	})
 
+	ui.Watch(func() bool {
+		return len(EffectiveOutline(state)) > ShortChatRailThreshold
+	}, func(longMode, _ bool) {
+		if longMode {
+			if previewOpen.Peek() {
+				previewOpen.Set(false)
+			}
+		} else if jumpListOpen.Peek() {
+			jumpListOpen.Set(false)
+		}
+	})
+
 	ui.Show(showRail, func() {
 		rail := ui.Column().Role(ui.RoleRegion).Label("Message rail").Focusable().Style(
 			chatSurfaceAttrs(
@@ -205,8 +241,10 @@ func RenderMessageRail(
 			if next, ok := RailStepIndex(ev.Key, cur, len(entries)); ok {
 				focusedIdx.Set(next)
 				if len(entries) > ShortChatRailThreshold {
+					previewOpen.Set(false)
 					jumpListOpen.Set(true)
 				} else {
+					jumpListOpen.Set(false)
 					previewOpen.Set(true)
 				}
 				return true
@@ -254,9 +292,11 @@ func RenderMessageRail(
 					tick.OnClick(func() {
 						focusedIdx.Set(tickIdx)
 						if longMode {
+							previewOpen.Set(false)
 							jumpListOpen.Set(true)
 							return
 						}
+						jumpListOpen.Set(false)
 						previewOpen.Set(true)
 						jumpTo(ent)
 					})
@@ -270,7 +310,11 @@ func RenderMessageRail(
 						s.Hover(s.Background(kit.Color(p.Surface2))),
 					)
 					searchBtn.OnClick(func() {
-						jumpListOpen.Set(!jumpListOpen.Peek())
+						next := !jumpListOpen.Peek()
+						if next {
+							previewOpen.Set(false)
+						}
+						jumpListOpen.Set(next)
 					})
 					searchBtn.Children(func() {
 						icons.Render(icons.Search, 11)

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -366,5 +367,279 @@ func TestStartTwoPhaseFindAsyncAndGenerationGuard(t *testing.T) {
 	if final.Phase != "complete" || final.Query != "needlex" || final.Total != 1 || final.Matches[0].MessageID != "old-2" {
 		t.Fatalf("expected q2 complete with old-2 match, got %+v", final)
 	}
+	assertReactiveClean(t, tt)
+}
+
+func TestChatStateFindLightboxRailAndPickerRegressions(t *testing.T) {
+	if got := ClampLightboxZoom(float32(math.NaN())); got != 1.0 {
+		t.Fatalf("ClampLightboxZoom(NaN) = %v, want 1.0", got)
+	}
+	if got := ClampLightboxZoom(float32(math.Inf(1))); got != 1.0 {
+		t.Fatalf("ClampLightboxZoom(+Inf) = %v, want 1.0", got)
+	}
+	if got := ClampLightboxZoom(float32(math.Inf(-1))); got != 1.0 {
+		t.Fatalf("ClampLightboxZoom(-Inf) = %v, want 1.0", got)
+	}
+
+	state := NewSessionState("s-reg", "Regressions")
+	state.QueueRevision.Set("rev-42")
+	if got := state.QueueRevision.Peek(); got != "rev-42" {
+		t.Fatalf("QueueRevision = %q, want rev-42", got)
+	}
+	if !HasQueueTray(nil, QueuePauseState{Paused: true, Reason: "limit"}) {
+		t.Fatal("HasQueueTray must be true for paused empty queue")
+	}
+	if HasQueueTray(nil, QueuePauseState{}) {
+		t.Fatal("HasQueueTray must be false for unpaused empty queue")
+	}
+
+	state.Find.Result.Set(FindResult{
+		Query:       "x",
+		Phase:       "complete",
+		Total:       3,
+		ActiveIndex: -1,
+		Matches: []FindMatch{
+			{MessageID: "m0", GlobalIndex: 0},
+			{MessageID: "m1", GlobalIndex: 1},
+			{MessageID: "m2", GlobalIndex: 2},
+		},
+	})
+	mPrev, ok := StepFindMatch(state, nil, -1)
+	if !ok || mPrev.MessageID != "m2" || state.Find.Result.Peek().ActiveIndex != 2 {
+		t.Fatalf("StepFindMatch(-1) from -1 = (%+v, ok=%v, idx=%d), want m2/2",
+			mPrev, ok, state.Find.Result.Peek().ActiveIndex)
+	}
+
+	entries := make([]OutlineEntry, 40)
+	for i := range entries {
+		entries[i] = OutlineEntry{MessageID: fmt.Sprintf("o-%d", i), Sequence: int64(i + 1), Role: RoleUser}
+	}
+	ticks := SelectRailTicks(entries, 1, 24)
+	if len(ticks) > 24 || ticks[0] != 0 || ticks[len(ticks)-1] != 39 {
+		t.Fatalf("SelectRailTicks(40, 1, 24) = %v (len=%d)", ticks, len(ticks))
+	}
+	foundActive := false
+	for i, idx := range ticks {
+		if idx == 1 {
+			foundActive = true
+		}
+		if i > 0 && idx <= ticks[i-1] {
+			t.Fatalf("SelectRailTicks not strictly sorted: %v", ticks)
+		}
+	}
+	if !foundActive {
+		t.Fatalf("SelectRailTicks omitted activeIdx=1: %v", ticks)
+	}
+	if got1 := SelectRailTicks(entries, 5, 1); len(got1) != 1 || got1[0] != 5 {
+		t.Fatalf("SelectRailTicks(maxTicks=1) = %v, want [5]", got1)
+	}
+	if got2 := SelectRailTicks(entries, 5, 2); len(got2) != 2 || got2[0] != 0 || got2[1] != 39 {
+		t.Fatalf("SelectRailTicks(maxTicks=2) = %v, want [0 39]", got2)
+	}
+
+	picker := NewPickerState()
+	SyncPickerFromText(picker, "hello @main", 11, func(_ PickerMode, _ string) []PickerItem {
+		return []PickerItem{{ID: "f1", Kind: "file", Label: "main.go", InsertText: "@main.go"}}
+	})
+	resCaretBefore := HandleComposerKey(ui.KeyEnter, 0, "hello @main", 3, false, true, state.History, picker)
+	if resCaretBefore.Action != ComposerKeyHandled || picker.Open.Peek() {
+		t.Fatalf("caret before TriggerStart must close picker without accept, got %+v open=%v",
+			resCaretBefore, picker.Open.Peek())
+	}
+
+	state.AppendRow(NewMessageRow("msg-1", "t1", RoleUser, "first needle", false))
+	state.AppendRow(NewMessageRow("msg-2", "t1", RoleAssistant, "second needle", false))
+	state.Outline.Set([]OutlineEntry{
+		{MessageID: "msg-1", Sequence: 1, Role: RoleUser, Title: "first"},
+		{MessageID: "msg-2", Sequence: 2, Role: RoleUser, Title: "second"},
+	})
+	state.ToggleFind(true)
+	RunTwoPhaseFind(state, nil, "needle", "")
+	state.RemoveRowsAfter("msg-1", false)
+	afterRewind := state.Find.Result.Peek()
+	if afterRewind.Total != 1 || len(afterRewind.Matches) != 1 || afterRewind.Matches[0].MessageID != "msg-1" {
+		t.Fatalf("RemoveRowsAfter left stale find matches: %+v", afterRewind)
+	}
+	if len(state.Outline.Peek()) != 1 || state.Outline.Peek()[0].MessageID != "msg-1" {
+		t.Fatalf("RemoveRowsAfter left stale outline: %+v", state.Outline.Peek())
+	}
+
+	state.PrependHistory([]*MessageRow{NewMessageRow("hist-1", "t0", RoleUser, "older", false)}, false, "")
+	autoRow := state.AppendRow(NewMessageRow("", "t2", RoleAssistant, "auto generated", false))
+	if autoRow == nil || autoRow.ID == "msg-1" || autoRow.ID == "hist-1" || len(state.Rows.Peek()) != 3 {
+		t.Fatalf("empty-ID AppendRow collided or overwrote row: row=%+v len=%d", autoRow, len(state.Rows.Peek()))
+	}
+	state.Clear()
+	if len(state.Rows.Peek()) != 0 || state.Find.Result.Peek().Total != 0 || len(state.Outline.Peek()) != 0 {
+		t.Fatalf("Clear did not reset rows/find/outline: rows=%d find=%+v outline=%d",
+			len(state.Rows.Peek()), state.Find.Result.Peek(), len(state.Outline.Peek()))
+	}
+
+	conc := NewSessionState("s-conc", "Concurrency")
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := range 25 {
+				id := fmt.Sprintf("w%d-%d", worker, i)
+				conc.AppendRow(NewMessageRow(id, "t1", RoleAssistant, "x", false))
+				if r := conc.Row(id); r != nil {
+					r.AppendText("!")
+				}
+				if i%5 == 0 {
+					conc.PrependHistory([]*MessageRow{
+						NewMessageRow(fmt.Sprintf("h%d-%d", worker, i), "t0", RoleUser, "h", false),
+					}, true, id)
+				}
+				if i%7 == 0 {
+					rows := conc.Rows.Peek()
+					if len(rows) > 1 && rows[0] != nil {
+						conc.RemoveRowsAfter(rows[0].ID, false)
+					}
+				}
+				attID := conc.NextAttachmentID("a")
+				conc.AddAttachment(Attachment{ID: attID, Name: attID + ".png"})
+				conc.RemoveAttachment(attID)
+			}
+		}(g)
+	}
+	wg.Wait()
+	finalRows := conc.Rows.Peek()
+	seen := make(map[string]bool, len(finalRows))
+	for _, r := range finalRows {
+		if r == nil || seen[r.ID] || conc.Row(r.ID) != r {
+			t.Fatalf("Rows<->rowByID desync after concurrent mutations: row=%v", r)
+		}
+		seen[r.ID] = true
+	}
+}
+
+func TestChatMountedRailQueueEditLightboxFindCancelAndDropOwnership(t *testing.T) {
+	state := NewSessionState("s-mounted-reg", "Mounted Regressions")
+	gate := make(chan struct{})
+	var droppedByActions [][]string
+	actions := &CallbackActions{
+		OnSearchHistory: func(_, _ string) []FindMatch {
+			<-gate
+			return []FindMatch{{MessageID: "wf-1", TurnID: "turn-folded", Sequence: 1, Occurrence: 0}}
+		},
+		OnAttachFiles: func(paths []string) {
+			droppedByActions = append(droppedByActions, paths)
+			for _, p := range paths {
+				state.AddAttachment(Attachment{ID: state.NextAttachmentID("act"), Name: baseName(p), Path: p})
+			}
+		},
+	}
+
+	wRow := NewMessageRow("wf-1", "turn-folded", RoleTool, "hidden secretwork", false)
+	aRow := NewMessageRow("af-1", "turn-folded", RoleAssistant, "done", false)
+	aRow.EndsAnswer = true
+	state.AppendRow(wRow)
+	state.AppendRow(aRow)
+	state.SettledTurns.Add("turn-folded")
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 920, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	state.ToggleFind(true)
+	StartTwoPhaseFind(state, actions, "nomatchlocal", "")
+	state.ToggleFind(false)
+	tt.Frame()
+	close(gate)
+	for range 15 {
+		time.Sleep(5 * time.Millisecond)
+		tt.Frame()
+	}
+	if state.Find.Result.Peek().Phase == "complete" || state.ExpandedTurns.PeekHas("turn-folded") {
+		t.Fatalf("closed find applied stale async phase-2 result: res=%+v expanded=%v",
+			state.Find.Result.Peek(), state.ExpandedTurns.PeekHas("turn-folded"))
+	}
+
+	shortEnts := make([]OutlineEntry, 4)
+	for i := range shortEnts {
+		shortEnts[i] = OutlineEntry{MessageID: fmt.Sprintf("r-%d", i+1), Sequence: int64(i + 1), Role: RoleUser, Title: "Short"}
+	}
+	state.Outline.Set(shortEnts)
+	tt.Frame()
+	if err := tt.Focus("Message rail"); err != nil {
+		t.Fatalf("focus rail: %v", err)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+
+	longEnts := make([]OutlineEntry, 15)
+	for i := range longEnts {
+		longEnts[i] = OutlineEntry{MessageID: fmt.Sprintf("r-%d", i+1), Sequence: int64(i + 1), Role: RoleUser, Title: "Long"}
+	}
+	state.Outline.Set(longEnts)
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	_, hasPrev := tt.Find("Rail preview")
+	_, hasJump := tt.Find("Rail jump list")
+	if hasPrev && hasJump {
+		t.Fatal("Rail preview and Rail jump list must not be open simultaneously")
+	}
+
+	state.Queue.Set([]QueuedMessage{{ID: "q-edit", Text: "orig", DeliveryMode: DeliveryQueue}})
+	tt.Frame()
+	if err := tt.Click("Edit queued q-edit"); err != nil {
+		t.Fatalf("click Edit queued q-edit: %v", err)
+	}
+	tt.Frame()
+	state.Queue.Set(nil)
+	tt.Frame()
+	state.Queue.Set([]QueuedMessage{{ID: "q-edit", Text: "fresh", DeliveryMode: DeliveryQueue}})
+	tt.Frame()
+	if _, stillEditing := tt.Find("Edit queued message"); stillEditing {
+		t.Fatal("stale editingID remained open after queued item drained")
+	}
+
+	state.AddAttachment(Attachment{ID: "att-lb", Name: "pic.png", Path: "pic.png", MimeType: "image/png"})
+	tt.Frame()
+	if err := tt.Click("Preview pic.png"); err != nil {
+		t.Fatalf("click Preview pic.png: %v", err)
+	}
+	tt.Frame()
+	if state.Lightbox.Peek() == nil {
+		t.Fatal("expected lightbox open")
+	}
+	state.RemoveAttachment("att-lb")
+	tt.Frame()
+	if state.Lightbox.Peek() != nil {
+		t.Fatal("RemoveAttachment must close lightbox previewing removed attachment")
+	}
+
+	state.AddAttachment(Attachment{ID: "att-sub", Name: "pic2.png", Path: "pic2.png", MimeType: "image/png"})
+	tt.Frame()
+	if err := tt.Click("Preview pic2.png"); err != nil {
+		t.Fatalf("click Preview pic2.png: %v", err)
+	}
+	tt.Frame()
+	state.Draft.Set("send me")
+	tt.Frame()
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus Message input: %v", err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if state.Lightbox.Peek() != nil {
+		t.Fatal("submitting draft must close attachment lightbox")
+	}
+
+	attachDroppedFiles(state, actions, "drop", []string{"D:/dev/one.txt"})
+	if got := len(state.Attachments.Peek()); got != 1 || len(droppedByActions) != 1 {
+		t.Fatalf("OnAttachFiles single-ownership violated: atts=%d calls=%d", got, len(droppedByActions))
+	}
+	state.ClearAttachments()
+	attachDroppedFiles(state, &CallbackActions{}, "drop", []string{"D:/dev/two.txt"})
+	if got := len(state.Attachments.Peek()); got != 1 {
+		t.Fatalf("nil OnAttachFiles fallback must add 1 attachment, got %d", got)
+	}
+
 	assertReactiveClean(t, tt)
 }

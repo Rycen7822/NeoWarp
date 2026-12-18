@@ -369,7 +369,9 @@ func (w *Workspace) CloseTab(tabID string) error {
 	if err := w.mgr.CloseTab(tabID); err != nil {
 		return err
 	}
-	w.prunePaneCovers(w.collectLivePaneIDs())
+	keep := w.collectLivePaneIDs()
+	w.prunePaneCovers(keep)
+	w.prunePaneInputs(keep)
 	return nil
 }
 
@@ -589,24 +591,52 @@ func (w *Workspace) ClosePane(paneID string) error {
 		return err
 	}
 	w.deletePaneCover(paneID)
+	w.prunePaneInputs(w.collectLivePaneIDs())
 	return nil
+}
+
+// HasLivePane reports whether paneID is an existing leaf pane in any open tab.
+func (w *Workspace) HasLivePane(paneID string) bool {
+	if paneID == "" || w.mgr == nil {
+		return false
+	}
+	found := false
+	for _, t := range w.mgr.Tabs() {
+		visitLeaves(t.Root, func(leaf *terminal.PaneNode) {
+			if leaf.ID == paneID {
+				found = true
+			}
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // SetPaneCover mounts a generic overlay render callback over paneID, suspending
 // rendering of the underlying Terminal view while keeping its live PTY intact.
-// Passing a nil render callback clears any active cover for paneID.
-func (w *Workspace) SetPaneCover(paneID string, render func() ui.Element) {
+// Passing a nil render callback clears any active cover for paneID. Returns
+// false without installing a cover if paneID does not match a live pane.
+func (w *Workspace) SetPaneCover(paneID string, render func() ui.Element) bool {
 	if paneID == "" {
-		return
+		return false
 	}
 	if render == nil {
 		w.ClearPaneCover(paneID)
-		return
+		return false
+	}
+	if !w.HasLivePane(paneID) {
+		if w.cfg.OnPaneCoverCleared != nil {
+			w.cfg.OnPaneCoverCleared(paneID)
+		}
+		return false
 	}
 	w.coverMu.Lock()
 	w.paneCovers[paneID] = render
 	w.coverMu.Unlock()
 	w.bumpTree()
+	return true
 }
 
 // ClearPaneCover removes any active overlay cover from paneID and immediately
@@ -620,6 +650,9 @@ func (w *Workspace) ClearPaneCover(paneID string) {
 	delete(w.paneCovers, paneID)
 	w.coverMu.Unlock()
 	if existed {
+		if w.cfg.OnPaneCoverCleared != nil {
+			w.cfg.OnPaneCoverCleared(paneID)
+		}
 		w.bumpTree()
 	}
 }
@@ -1078,11 +1111,16 @@ func (w *Workspace) flushOverlayUI() {
 }
 
 func (w *Workspace) postUI(fn func()) {
-	if fn == nil {
+	if fn == nil || w.closed.Load() {
 		return
 	}
 	if b := w.uiCtx.Load(); b != nil && b.ctx != nil {
-		b.ctx.Post(fn)
+		b.ctx.Post(func() {
+			if w.closed.Load() {
+				return
+			}
+			fn()
+		})
 		return
 	}
 	fn()

@@ -181,8 +181,16 @@ func FetchWorktreeSnapshot(
 		snap.Err = fmt.Errorf("review: nil GitService")
 		return snap
 	}
+	if err := ctx.Err(); err != nil {
+		snap.Err = err
+		return snap
+	}
 	status, err := svc.Status(ctx, snap.RepoRoot)
 	if err != nil {
+		snap.Err = err
+		return snap
+	}
+	if err := ctx.Err(); err != nil {
 		snap.Err = err
 		return snap
 	}

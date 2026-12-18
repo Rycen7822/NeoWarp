@@ -114,17 +114,28 @@ func (c *oscTeeConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
 	return nil
 }
 
+func isExistingDir(path string) bool {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return false
+	}
+	info, err := os.Stat(clean)
+	return err == nil && info.IsDir()
+}
+
 func resolveForegroundPTYDir(cwd string) string {
-	if clean := strings.TrimSpace(cwd); clean != "" {
-		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+	if clean := strings.TrimSpace(cwd); isExistingDir(clean) {
+		return clean
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if clean := strings.TrimSpace(home); isExistingDir(clean) {
 			return clean
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return home
-	}
-	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
-		return wd
+	if wd, err := os.Getwd(); err == nil {
+		if clean := strings.TrimSpace(wd); isExistingDir(clean) {
+			return clean
+		}
 	}
 	return ""
 }

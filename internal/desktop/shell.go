@@ -210,6 +210,9 @@ type Shell struct {
 	uiCtx                      atomic.Pointer[shellUICtxBinding]
 
 	win          *mygo.Window
+	lifeCtx      context.Context
+	lifeCancel   context.CancelFunc
+	closed       atomic.Bool
 	forceClose   atomic.Bool
 	unsubOSTheme func()
 }
@@ -287,11 +290,15 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		diffNew = defaultDiffNewSample
 	}
 
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+
 	sh := &Shell{
 		cfg:           cfg,
 		store:         cfg.ConfigStore,
 		crashReporter: cfg.CrashReporter,
 		bootstrapper:  termshell.NewBootstrapper(cfg.BootstrapDir),
+		lifeCtx:       lifeCtx,
+		lifeCancel:    lifeCancel,
 		settings:      settings,
 		keymap:        km,
 		resolvedTheme: resolvedTheme,
@@ -350,6 +357,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	}
 
 	if err := sh.initWorkbench(ctx); err != nil {
+		sh.closed.Store(true)
+		lifeCancel()
 		return nil, err
 	}
 	sh.syncSanitizerSettings()
@@ -464,6 +473,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	if !restored {
 		spec := sh.defaultLaunchSpec()
 		if _, err := sh.workspace.OpenTab(ctx, spec); err != nil {
+			sh.closed.Store(true)
+			lifeCancel()
 			_ = sh.workspace.Close()
 			return nil, fmt.Errorf("open initial terminal tab: %w", err)
 		}
@@ -498,14 +509,17 @@ func resolveInitialDir(configured string) string {
 }
 
 func (sh *Shell) postUI(fn func()) {
-	if fn == nil {
+	if fn == nil || sh.closed.Load() {
 		return
 	}
 	if b := sh.uiCtx.Load(); b != nil && b.ctx != nil {
-		b.ctx.Post(fn)
-		return
+		b.ctx.Post(func() {
+			if sh.closed.Load() {
+				return
+			}
+			fn()
+		})
 	}
-	fn()
 }
 
 func (sh *Shell) copyToClipboard(text string) {
@@ -748,6 +762,10 @@ func detectDefaultLocalShell() termcontract.ShellKind {
 // Close persists workspace layout (when configured) and releases all workspace
 // tabs, native FFI handles, foreground Job Objects, and scrollback budgets.
 func (sh *Shell) Close() error {
+	sh.closed.Store(true)
+	if sh.lifeCancel != nil {
+		sh.lifeCancel()
+	}
 	sh.mu.Lock()
 	unsub := sh.unsubOSTheme
 	sh.unsubOSTheme = nil
@@ -868,6 +886,9 @@ func (sh *Shell) Mode() ViewMode { return sh.mode.Peek() }
 // SetMode switches the active top-level view mode, detaching terminal views
 // immediately when hidden behind a non-terminal mode.
 func (sh *Shell) SetMode(mode ViewMode) {
+	if mode == ModeSplit && sh.inspector.Peek() == PaneChat {
+		sh.ensureSplitChatSession("")
+	}
 	sh.mode.Set(mode)
 	if mode != ModeSplit {
 		sh.releaseSplitChatSession()
@@ -883,7 +904,9 @@ func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
 // SetInspector switches the secondary pane in ModeSplit.
 func (sh *Shell) SetInspector(pane InspectorPane) {
 	if pane == PaneChat {
-		sh.ensureSplitChatSession("")
+		if sh.mode.Peek() == ModeSplit {
+			sh.ensureSplitChatSession("")
+		}
 	} else {
 		sh.releaseSplitChatSession()
 	}

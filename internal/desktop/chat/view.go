@@ -101,7 +101,10 @@ func ChatView(props ChatViewProps) ui.Element {
 	})
 	fitMemo := ui.NewMemo(func() DockFitResult {
 		sz := rootSize.Get()
-		queueLen := len(state.Queue.Get())
+		queueItems := state.Queue.Get()
+		queuePause := state.QueuePause.Get()
+		queueLen := len(queueItems)
+		hasQueue := HasQueueTray(queueItems, queuePause)
 		attLen := len(state.Attachments.Get())
 		hasPrompt := state.ActivePrompt.Get() != nil && state.ActiveSubagentID.Get() == ""
 		trayH := float32(0)
@@ -121,12 +124,16 @@ func ChatView(props ChatViewProps) ui.Element {
 		if attLen > 0 {
 			attH = 52
 		}
+		queueNatural := float32(0)
+		if hasQueue {
+			queueNatural = float32(min(queueLen, 4)*34 + 34)
+		}
 		return ComputeDockFit(DockFitInput{
 			ContainerHeight:  sz.Height,
 			HeaderHeight:     float32(r.PanelHeaderHeight),
 			MinTranscriptPX:  160,
-			HasQueue:         queueLen > 0,
-			QueueNaturalPX:   float32(min(queueLen, 4)*34 + 34),
+			HasQueue:         hasQueue,
+			QueueNaturalPX:   queueNatural,
 			QueueCollapsedPX: 36,
 			HasAttachments:   attLen > 0,
 			HasPromptCard:    hasPrompt,
@@ -458,17 +465,24 @@ func chatTextInput(
 }
 
 func attachDroppedFiles(state *SessionState, actions ChatActions, prefix string, paths []string) {
-	if len(paths) == 0 {
+	if state == nil || len(paths) == 0 {
 		return
 	}
 	if actions != nil {
-		actions.AttachFiles(paths)
+		if cb, ok := actions.(*CallbackActions); !ok || cb.OnAttachFiles != nil {
+			actions.AttachFiles(paths)
+			return
+		}
 	}
 	for _, fp := range paths {
+		clean := strings.TrimSpace(fp)
+		if clean == "" {
+			continue
+		}
 		state.AddAttachment(Attachment{
 			ID:   state.NextAttachmentID(prefix),
-			Name: baseName(fp),
-			Path: fp,
+			Name: baseName(clean),
+			Path: clean,
 		})
 	}
 }

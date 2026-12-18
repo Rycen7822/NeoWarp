@@ -201,6 +201,7 @@ type MessageRow struct {
 	Metadata     *ui.Signal[string]
 	OpenUISource *ui.Signal[string]
 
+	textMu   sync.Mutex
 	openuiMu sync.Mutex
 	openuiRT map[int]*openui.Runtime
 }
@@ -242,7 +243,9 @@ func (r *MessageRow) AppendText(delta string) {
 	if r == nil || delta == "" {
 		return
 	}
+	r.textMu.Lock()
 	r.Text.Set(r.Text.Peek() + delta)
+	r.textMu.Unlock()
 }
 
 // MarkDone transitions an actively streaming row to finished static rendering.
@@ -741,6 +744,7 @@ type SessionState struct {
 	SelectionQuote   *ui.Signal[*SelectionQuote]
 	Queue            *ui.Signal[[]QueuedMessage]
 	QueuePause       *ui.Signal[QueuePauseState]
+	QueueRevision    *ui.Signal[string]
 	PlanSteps        *ui.Signal[[]PlanStep]
 	ThreadGoal       *ui.Signal[string]
 	ActivePrompt     *ui.Signal[*PromptRequest]
@@ -764,8 +768,12 @@ type SessionState struct {
 	Find    *FindState
 
 	mu           sync.RWMutex
+	rows         []*MessageRow
 	rowByID      map[string]*MessageRow
+	promptMu     sync.Mutex
 	promptCard   *PromptCardState
+	unmountedMu  sync.Mutex
+	rowSeq       atomic.Int64
 	attachSeq    atomic.Uint64
 	uiCtx        atomic.Pointer[uiCtxBinding]
 	listRef      atomic.Pointer[ui.ListElement[*MessageRow, string]]
@@ -807,6 +815,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		SelectionQuote:   ui.NewSignal[*SelectionQuote](nil),
 		Queue:            ui.NewSignalFunc[[]QueuedMessage](nil, nil),
 		QueuePause:       ui.NewSignal(QueuePauseState{}),
+		QueueRevision:    ui.NewSignal(""),
 		PlanSteps:        ui.NewSignalFunc[[]PlanStep](nil, nil),
 		ThreadGoal:       ui.NewSignal(""),
 		ActivePrompt:     ui.NewSignal[*PromptRequest](nil),
@@ -835,11 +844,23 @@ func NewSessionState(sessionID, title string) *SessionState {
 // a cleanup callback that clears only this binding via CompareAndSwap.
 func (s *SessionState) BindContext(c *ui.Context) func() {
 	binding := &uiCtxBinding{ctx: c}
+	s.unmountedMu.Lock()
 	s.uiCtx.Store(binding)
+	s.unmountedMu.Unlock()
 	s.mountSeq.Add(1)
 	return func() {
 		s.uiCtx.CompareAndSwap(binding, nil)
 	}
+}
+
+func (s *SessionState) runSerialized(fn func()) {
+	if s.HasMountedContext() {
+		fn()
+		return
+	}
+	s.unmountedMu.Lock()
+	defer s.unmountedMu.Unlock()
+	fn()
 }
 
 // Post dispatches fn onto the currently mounted MyGo UI context if present.
@@ -878,8 +899,8 @@ func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
 	if s == nil || req == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
 	if s.promptCard != nil && s.promptCard.Request == req {
 		return s.promptCard
 	}
@@ -981,38 +1002,48 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 	if s == nil || row == nil {
 		return nil
 	}
-	if strings.TrimSpace(row.ID) == "" {
-		row.ID = fmt.Sprintf("msg-%d", len(s.Rows.Peek())+1)
-	}
-	s.mu.Lock()
-	if existing, ok := s.rowByID[row.ID]; ok {
-		existing.OutlivesTurn = row.OutlivesTurn
-		existing.ExplainsTurn = row.ExplainsTurn
-		existing.ReportsFailure = row.ReportsFailure
-		existing.EndsAnswer = row.EndsAnswer
-		existing.HasReceipt = row.HasReceipt
-		existing.Receipt = row.Receipt
-		existing.TurnSummary = row.TurnSummary
-		s.mu.Unlock()
-		existing.Text.Set(row.Text.Peek())
-		existing.Done.Set(row.Done.Peek())
-		existing.Streaming.Set(row.Streaming.Peek())
-		existing.Tools.Set(row.Tools.Peek())
-		existing.Metadata.Set(row.Metadata.Peek())
-		if existing.OpenUISource != nil && row.OpenUISource != nil {
-			existing.OpenUISource.Set(row.OpenUISource.Peek())
+	var out *MessageRow
+	s.runSerialized(func() {
+		s.mu.Lock()
+		if strings.TrimSpace(row.ID) == "" {
+			for {
+				candidate := fmt.Sprintf("msg-%d", s.rowSeq.Add(1))
+				if _, exists := s.rowByID[candidate]; !exists {
+					row.ID = candidate
+					break
+				}
+			}
 		}
-		return existing
-	}
-	s.rowByID[row.ID] = row
-	s.mu.Unlock()
-
-	cur := s.Rows.Peek()
-	next := make([]*MessageRow, len(cur)+1)
-	copy(next, cur)
-	next[len(cur)] = row
-	s.Rows.Set(next)
-	return row
+		if existing, ok := s.rowByID[row.ID]; ok {
+			existing.OutlivesTurn = row.OutlivesTurn
+			existing.ExplainsTurn = row.ExplainsTurn
+			existing.ReportsFailure = row.ReportsFailure
+			existing.EndsAnswer = row.EndsAnswer
+			existing.HasReceipt = row.HasReceipt
+			existing.Receipt = row.Receipt
+			existing.TurnSummary = row.TurnSummary
+			s.mu.Unlock()
+			existing.textMu.Lock()
+			existing.Text.Set(row.Text.Peek())
+			existing.textMu.Unlock()
+			existing.Done.Set(row.Done.Peek())
+			existing.Streaming.Set(row.Streaming.Peek())
+			existing.Tools.Set(row.Tools.Peek())
+			existing.Metadata.Set(row.Metadata.Peek())
+			if existing.OpenUISource != nil && row.OpenUISource != nil {
+				existing.OpenUISource.Set(row.OpenUISource.Peek())
+			}
+			out = existing
+			return
+		}
+		s.rowByID[row.ID] = row
+		s.rows = append(s.rows, row)
+		next := slices.Clone(s.rows)
+		s.mu.Unlock()
+		s.Rows.Set(next)
+		out = row
+	})
+	return out
 }
 
 // PrependHistory prepends older history rows while preserving existing row
@@ -1021,61 +1052,169 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 	if s == nil {
 		return 0
 	}
-	s.mu.Lock()
-	var added []*MessageRow
-	for _, r := range older {
-		if r == nil || r.ID == "" {
-			continue
+	addedCount := 0
+	s.runSerialized(func() {
+		s.mu.Lock()
+		var added []*MessageRow
+		for _, r := range older {
+			if r == nil || r.ID == "" {
+				continue
+			}
+			if _, exists := s.rowByID[r.ID]; exists {
+				continue
+			}
+			s.rowByID[r.ID] = r
+			added = append(added, r)
 		}
-		if _, exists := s.rowByID[r.ID]; exists {
-			continue
+		addedCount = len(added)
+		var next []*MessageRow
+		if addedCount > 0 {
+			merged := make([]*MessageRow, 0, addedCount+len(s.rows))
+			merged = append(merged, added...)
+			merged = append(merged, s.rows...)
+			s.rows = merged
+			next = slices.Clone(s.rows)
 		}
-		s.rowByID[r.ID] = r
-		added = append(added, r)
-	}
-	s.mu.Unlock()
+		s.mu.Unlock()
 
-	if len(added) > 0 {
-		cur := s.Rows.Peek()
-		next := make([]*MessageRow, 0, len(added)+len(cur))
-		next = append(next, added...)
-		next = append(next, cur...)
-		s.Rows.Set(next)
-	}
-	s.HasOlderHistory.Set(hasMore)
-	s.OlderCursor.Set(nextCursor)
-	s.LoadingOlder.Set(false)
-	return len(added)
+		if addedCount > 0 {
+			s.Rows.Set(next)
+		}
+		s.HasOlderHistory.Set(hasMore)
+		s.OlderCursor.Set(nextCursor)
+		s.LoadingOlder.Set(false)
+	})
+	return addedCount
 }
 
 // RemoveRowsAfter removes all transcript rows after messageID (inclusive when
-// includeTarget is true), simulating a journal rewind.
+// includeTarget is true), simulating a journal rewind and pruning stale find
+// and outline entries.
 func (s *SessionState) RemoveRowsAfter(messageID string, includeTarget bool) {
 	if s == nil {
 		return
 	}
-	cur := s.Rows.Peek()
-	cut := len(cur)
-	for i, r := range cur {
-		if r.ID == messageID {
-			if includeTarget {
-				cut = i
-			} else {
-				cut = i + 1
+	s.runSerialized(func() {
+		s.mu.Lock()
+		cut := len(s.rows)
+		for i, r := range s.rows {
+			if r.ID == messageID {
+				if includeTarget {
+					cut = i
+				} else {
+					cut = i + 1
+				}
+				break
 			}
-			break
 		}
-	}
-	if cut >= len(cur) {
+		if cut >= len(s.rows) {
+			s.mu.Unlock()
+			return
+		}
+		removedIDs := make(map[string]bool, len(s.rows)-cut)
+		for _, removed := range s.rows[cut:] {
+			delete(s.rowByID, removed.ID)
+			removedIDs[removed.ID] = true
+		}
+		s.rows = slices.Clone(s.rows[:cut])
+		kept := slices.Clone(s.rows)
+		s.mu.Unlock()
+		s.Rows.Set(kept)
+		s.pruneFindAndOutline(removedIDs, false)
+	})
+}
+
+// Clear removes all transcript rows and invalidates find matches and outline entries.
+func (s *SessionState) Clear() {
+	if s == nil {
 		return
 	}
-	kept := slices.Clone(cur[:cut])
-	s.mu.Lock()
-	for _, removed := range cur[cut:] {
-		delete(s.rowByID, removed.ID)
+	s.runSerialized(func() {
+		s.mu.Lock()
+		removedIDs := make(map[string]bool, len(s.rows))
+		for _, r := range s.rows {
+			removedIDs[r.ID] = true
+		}
+		s.rows = nil
+		clear(s.rowByID)
+		s.mu.Unlock()
+		s.Rows.Set(nil)
+		s.pruneFindAndOutline(removedIDs, true)
+	})
+}
+
+func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll bool) {
+	if s.Find != nil {
+		s.Find.invalidate()
+		res := s.Find.Result.Peek()
+		if clearAll {
+			if len(res.Matches) > 0 || res.Total > 0 || res.ActiveIndex != -1 {
+				res.Matches = nil
+				res.Total = 0
+				res.ActiveIndex = -1
+				res.Phase = "complete"
+				s.Find.Result.Set(res)
+			}
+		} else if len(res.Matches) > 0 {
+			oldActiveID := ""
+			oldActiveOcc := -1
+			if res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
+				oldActiveID = res.Matches[res.ActiveIndex].MessageID
+				oldActiveOcc = res.Matches[res.ActiveIndex].Occurrence
+			}
+			keptMatches := make([]FindMatch, 0, len(res.Matches))
+			newActive := -1
+			for _, m := range res.Matches {
+				if removedIDs[m.MessageID] {
+					continue
+				}
+				m.GlobalIndex = len(keptMatches)
+				if newActive < 0 && m.MessageID == oldActiveID && m.Occurrence == oldActiveOcc {
+					newActive = len(keptMatches)
+				}
+				keptMatches = append(keptMatches, m)
+			}
+			if len(keptMatches) != len(res.Matches) {
+				if len(keptMatches) == 0 {
+					newActive = -1
+				} else if newActive < 0 {
+					if res.ActiveIndex >= len(keptMatches) {
+						newActive = len(keptMatches) - 1
+					} else if res.ActiveIndex >= 0 {
+						newActive = res.ActiveIndex
+					} else {
+						newActive = 0
+					}
+				}
+				res.Matches = keptMatches
+				res.Total = len(keptMatches)
+				res.ActiveIndex = newActive
+				s.Find.Result.Set(res)
+			}
+		}
 	}
-	s.mu.Unlock()
-	s.Rows.Set(kept)
+	if s.Outline != nil {
+		if clearAll {
+			if len(s.Outline.Peek()) > 0 {
+				s.Outline.Set(nil)
+			}
+		} else if outline := s.Outline.Peek(); len(outline) > 0 {
+			keptOutline := make([]OutlineEntry, 0, len(outline))
+			for _, ent := range outline {
+				if !removedIDs[ent.MessageID] {
+					keptOutline = append(keptOutline, ent)
+				}
+			}
+			if len(keptOutline) != len(outline) {
+				s.Outline.Set(keptOutline)
+			}
+		}
+	}
+	if s.ActiveOutlineID != nil {
+		if activeOut := s.ActiveOutlineID.Peek(); activeOut != "" && (clearAll || removedIDs[activeOut]) {
+			s.ActiveOutlineID.Set("")
+		}
+	}
 }
 
 // SetReplyTarget attaches a reply reference to the composer.
@@ -1115,26 +1254,48 @@ func (s *SessionState) AddAttachment(att Attachment) {
 	if s == nil {
 		return
 	}
-	cur := s.Attachments.Peek()
-	next := make([]Attachment, len(cur)+1)
-	copy(next, cur)
-	next[len(cur)] = att
-	s.Attachments.Set(next)
+	s.runSerialized(func() {
+		cur := s.Attachments.Peek()
+		next := make([]Attachment, len(cur)+1)
+		copy(next, cur)
+		next[len(cur)] = att
+		s.Attachments.Set(next)
+	})
 }
 
-// RemoveAttachment deletes an attachment by ID from the composer draft.
+// RemoveAttachment deletes an attachment by ID from the composer draft and
+// closes the image lightbox if it is currently previewing that attachment.
 func (s *SessionState) RemoveAttachment(id string) {
 	if s == nil {
 		return
 	}
-	cur := s.Attachments.Peek()
-	next := make([]Attachment, 0, len(cur))
-	for _, a := range cur {
-		if a.ID != id {
-			next = append(next, a)
+	s.runSerialized(func() {
+		cur := s.Attachments.Peek()
+		next := make([]Attachment, 0, len(cur))
+		for _, a := range cur {
+			if a.ID != id {
+				next = append(next, a)
+			}
 		}
+		s.Attachments.Set(next)
+		if lb := s.Lightbox.Peek(); lb != nil && lb.AttachmentID != "" && lb.AttachmentID == id {
+			s.CloseLightbox()
+		}
+	})
+}
+
+// ClearAttachments removes all composer draft attachments and closes any
+// attachment-backed lightbox preview.
+func (s *SessionState) ClearAttachments() {
+	if s == nil {
+		return
 	}
-	s.Attachments.Set(next)
+	s.runSerialized(func() {
+		s.Attachments.Set(nil)
+		if lb := s.Lightbox.Peek(); lb != nil && lb.AttachmentID != "" {
+			s.CloseLightbox()
+		}
+	})
 }
 
 // OpenSubagent opens the subagent drill-down sheet for workerID while keeping
@@ -1187,12 +1348,22 @@ func (s *SessionState) ResetLightboxZoom() {
 	s.LightboxZoom.Set(1.0)
 }
 
-// ToggleFind toggles the inline Ctrl+F transcript find bar.
+// ToggleFind toggles the inline Ctrl+F transcript find bar, cancelling any
+// in-flight asynchronous search when closing.
 func (s *SessionState) ToggleFind(open bool) {
 	if s == nil || s.Find == nil {
 		return
 	}
+	if !open {
+		s.Find.invalidate()
+	}
 	s.Find.Open.Set(open)
+}
+
+// CloseFind closes the inline Ctrl+F transcript find bar and cancels any
+// in-flight asynchronous history search.
+func (s *SessionState) CloseFind() {
+	s.ToggleFind(false)
 }
 
 // FormatDuration renders compact turn durations (e.g. "4s", "1m 12s").

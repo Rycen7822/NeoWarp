@@ -199,17 +199,27 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 }
 
 func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
-	if sh.wb == nil || strings.TrimSpace(targetDir) == "" {
+	if sh.closed.Load() || sh.wb == nil || strings.TrimSpace(targetDir) == "" {
 		return
 	}
 	revState := sh.wb.reviewState
 	gitSvc := sh.wb.gitService
 	comp := revState.ComparisonMode()
 	baseRef := revState.BaseRef()
+	ctx := sh.lifeCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	go func() {
-		snap := review.FetchWorktreeSnapshot(context.Background(), targetDir, comp, baseRef, gitSvc)
+		if ctx.Err() != nil || sh.closed.Load() {
+			return
+		}
+		snap := review.FetchWorktreeSnapshot(ctx, targetDir, comp, baseRef, gitSvc)
+		if ctx.Err() != nil || sh.closed.Load() {
+			return
+		}
 		sh.postUI(func() {
-			if sh.wb == nil || sh.wb.reviewState != revState {
+			if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState != revState {
 				return
 			}
 			if !revState.ApplyWorktreeSnapshot(snap) {
@@ -242,6 +252,9 @@ func (sh *Shell) syncGitStatusUI(paneID string) {
 }
 
 func (sh *Shell) openInspectorPane(pane InspectorPane) {
+	if pane != PaneChat {
+		sh.releaseSplitChatSession()
+	}
 	sh.inspector.Set(pane)
 	if sh.mode.Peek() != ModeSplit {
 		sh.mode.Set(ModeSplit)

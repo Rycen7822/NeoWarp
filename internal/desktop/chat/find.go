@@ -1,8 +1,10 @@
 package chat
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unicode/utf8"
 
@@ -41,6 +43,45 @@ type FindState struct {
 	AnchorRowID *ui.Signal[string]
 	Result      *ui.Signal[FindResult]
 	gen         atomic.Uint64
+	mu          sync.Mutex
+	cancel      context.CancelFunc
+}
+
+func (f *FindState) cancelPending() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	cancel := f.cancel
+	f.cancel = nil
+	f.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (f *FindState) invalidate() uint64 {
+	if f == nil {
+		return 0
+	}
+	f.cancelPending()
+	return f.gen.Add(1)
+}
+
+func (f *FindState) nextGenWithCancel() (uint64, context.Context) {
+	if f == nil {
+		return 0, context.Background()
+	}
+	f.mu.Lock()
+	old := f.cancel
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancel = cancel
+	gen := f.gen.Add(1)
+	f.mu.Unlock()
+	if old != nil {
+		old()
+	}
+	return gen, ctx
 }
 
 // NewFindState creates an initialized closed FindState.
@@ -107,7 +148,7 @@ func ScanRowMatches(row *MessageRow, query string) []FindMatch {
 func resetEmptyFind(state *SessionState, q string) FindResult {
 	res := FindResult{Query: q, Phase: "complete", ActiveIndex: -1}
 	if state != nil && state.Find != nil {
-		state.Find.gen.Add(1)
+		state.Find.invalidate()
 		state.Find.Result.Set(res)
 	}
 	return res
@@ -140,7 +181,7 @@ func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID s
 		return resetEmptyFind(state, q)
 	}
 	if state.Find != nil {
-		state.Find.gen.Add(1)
+		state.Find.invalidate()
 	}
 
 	rows := state.Rows.Peek()
@@ -171,8 +212,9 @@ func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID
 		return resetEmptyFind(state, q)
 	}
 	var gen uint64
+	findCtx := context.Background()
 	if state.Find != nil {
-		gen = state.Find.gen.Add(1)
+		gen, findCtx = state.Find.nextGenWithCancel()
 	}
 	rows := state.Rows.Peek()
 	firstAnchorHit := scanAnchorPhase(rows, q, anchorID)
@@ -196,9 +238,16 @@ func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID
 		return applyMergedFind(state, actions, rows, historyHits, q, firstAnchorHit)
 	}
 	go func() {
+		if findCtx.Err() != nil {
+			return
+		}
 		historyHits := actions.SearchHistory(q, anchorID)
+		if findCtx.Err() != nil {
+			return
+		}
 		state.Post(func() {
-			if state.Find == nil || state.Find.gen.Load() != gen {
+			if state.Find == nil || findCtx.Err() != nil ||
+				!state.Find.Open.Peek() || state.Find.gen.Load() != gen {
 				return
 			}
 			applyMergedFind(state, actions, state.Rows.Peek(), historyHits, q, firstAnchorHit)
@@ -296,9 +345,18 @@ func StepFindMatch(state *SessionState, actions ChatActions, delta int) (FindMat
 		return FindMatch{}, false
 	}
 	n := len(res.Matches)
-	next := (res.ActiveIndex + delta) % n
-	if next < 0 {
-		next += n
+	var next int
+	if res.ActiveIndex < 0 || res.ActiveIndex >= n {
+		if delta < 0 {
+			next = n - 1
+		} else {
+			next = 0
+		}
+	} else {
+		next = (res.ActiveIndex + delta) % n
+		if next < 0 {
+			next += n
+		}
 	}
 	res.ActiveIndex = next
 	state.Find.Result.Set(res)
@@ -359,7 +417,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 		bar.OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
 			case ui.KeyEscape:
-				state.Find.Open.Set(false)
+				state.CloseFind()
 				return true
 			case ui.KeyEnter:
 				delta := 1
@@ -404,7 +462,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 				StepFindMatch(state, actions, 1)
 			})
 			codeHeaderAction(t, icons.Close, "", "Close find bar", func() {
-				state.Find.Open.Set(false)
+				state.CloseFind()
 			})
 		})
 	})

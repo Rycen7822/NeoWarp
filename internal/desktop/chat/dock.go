@@ -392,6 +392,12 @@ func renderComposerTrays(
 	renderQueueTray(t, state, actions, fitSig)
 }
 
+// HasQueueTray reports whether the queued-messages tray should occupy layout
+// space in the dock (either pending items exist or the queue is paused).
+func HasQueueTray(items []QueuedMessage, pause QueuePauseState) bool {
+	return len(items) > 0 || pause.Paused
+}
+
 func renderQueueTray(
 	t kit.Tokens,
 	state *SessionState,
@@ -403,10 +409,28 @@ func renderQueueTray(
 	editingID := ui.NewSignal("")
 	editBuf := ui.NewSignal("")
 
+	ui.Watch(func() bool {
+		cur := editingID.Get()
+		if cur == "" {
+			return false
+		}
+		for _, it := range state.Queue.Get() {
+			if it.ID == cur {
+				return false
+			}
+		}
+		return true
+	}, func(missing, _ bool) {
+		if missing {
+			editingID.Set("")
+			editBuf.Set("")
+		}
+	})
+
 	ui.Dynamic(func() {
 		items := state.Queue.Get()
 		pause := state.QueuePause.Get()
-		if len(items) == 0 && !pause.Paused {
+		if !HasQueueTray(items, pause) {
 			return
 		}
 		collapsed := fitSig.Get().QueueCollapsed
@@ -485,6 +509,7 @@ func renderQueueTray(
 							})
 							promptActionButton(t, "Cancel", "Cancel queued edit", false, false, func() {
 								editingID.Set("")
+								editBuf.Set("")
 							})
 						})
 					})
@@ -628,7 +653,7 @@ func renderComposerCard(
 			PlanMode:       state.PlanMode.Peek(),
 		}
 		state.Draft.Set("")
-		state.Attachments.Set(nil)
+		state.ClearAttachments()
 		state.ReplyTarget.Set(nil)
 		state.SelectionQuote.Set(nil)
 		state.Picker.Close()
@@ -687,6 +712,10 @@ func renderComposerCard(
 				ta.SetTextSelection(n, n)
 				return true
 			case ComposerKeyPickerAccept:
+				if res.ReplaceEnd < res.ReplaceStart {
+					state.Picker.Close()
+					return true
+				}
 				ins := res.AcceptedItem.InsertText
 				if ins == "" {
 					ins = res.AcceptedItem.Label
@@ -749,8 +778,8 @@ func renderComposerCard(
 		start := state.Picker.TriggerStart.Peek()
 		a, b := ta.TextSelection()
 		end := max(a, b)
-		if end < start {
-			end = start
+		if end <= start {
+			return
 		}
 		ta.ReplaceText(start, end, ins+" ")
 	})
@@ -911,9 +940,10 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 						)
 						prevBtn.OnClick(func() {
 							state.OpenLightbox(&LightboxImage{
-								Title:  att.Name,
-								Path:   att.Path,
-								Source: att.Thumb,
+								AttachmentID: att.ID,
+								Title:        att.Name,
+								Path:         att.Path,
+								Source:       att.Thumb,
 							})
 						})
 						prevBtn.Children(func() {
