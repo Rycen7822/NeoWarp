@@ -84,13 +84,7 @@ func ClampFontScale(pct int) int {
 	if pct == 0 {
 		return DefaultFontScale
 	}
-	if pct < MinFontScale {
-		return MinFontScale
-	}
-	if pct > MaxFontScale {
-		return MaxFontScale
-	}
-	return pct
+	return min(max(pct, MinFontScale), MaxFontScale)
 }
 
 // Role identifies the logical speaker/kind of a transcript row.
@@ -1146,52 +1140,7 @@ func (s *SessionState) Clear() {
 func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll bool) {
 	if s.Find != nil {
 		s.Find.invalidate()
-		res := s.Find.Result.Peek()
-		if clearAll {
-			if len(res.Matches) > 0 || res.Total > 0 || res.ActiveIndex != -1 {
-				res.Matches = nil
-				res.Total = 0
-				res.ActiveIndex = -1
-				res.Phase = "complete"
-				s.Find.Result.Set(res)
-			}
-		} else if len(res.Matches) > 0 {
-			oldActiveID := ""
-			oldActiveOcc := -1
-			if res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
-				oldActiveID = res.Matches[res.ActiveIndex].MessageID
-				oldActiveOcc = res.Matches[res.ActiveIndex].Occurrence
-			}
-			keptMatches := make([]FindMatch, 0, len(res.Matches))
-			newActive := -1
-			for _, m := range res.Matches {
-				if removedIDs[m.MessageID] {
-					continue
-				}
-				m.GlobalIndex = len(keptMatches)
-				if newActive < 0 && m.MessageID == oldActiveID && m.Occurrence == oldActiveOcc {
-					newActive = len(keptMatches)
-				}
-				keptMatches = append(keptMatches, m)
-			}
-			if len(keptMatches) != len(res.Matches) {
-				if len(keptMatches) == 0 {
-					newActive = -1
-				} else if newActive < 0 {
-					if res.ActiveIndex >= len(keptMatches) {
-						newActive = len(keptMatches) - 1
-					} else if res.ActiveIndex >= 0 {
-						newActive = res.ActiveIndex
-					} else {
-						newActive = 0
-					}
-				}
-				res.Matches = keptMatches
-				res.Total = len(keptMatches)
-				res.ActiveIndex = newActive
-				s.Find.Result.Set(res)
-			}
-		}
+		pruneFindResult(s.Find, removedIDs, clearAll)
 	}
 	if s.Outline != nil {
 		if clearAll {
@@ -1199,14 +1148,11 @@ func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll 
 				s.Outline.Set(nil)
 			}
 		} else if outline := s.Outline.Peek(); len(outline) > 0 {
-			keptOutline := make([]OutlineEntry, 0, len(outline))
-			for _, ent := range outline {
-				if !removedIDs[ent.MessageID] {
-					keptOutline = append(keptOutline, ent)
-				}
-			}
-			if len(keptOutline) != len(outline) {
-				s.Outline.Set(keptOutline)
+			kept := slices.DeleteFunc(slices.Clone(outline), func(ent OutlineEntry) bool {
+				return removedIDs[ent.MessageID]
+			})
+			if len(kept) != len(outline) {
+				s.Outline.Set(kept)
 			}
 		}
 	}
@@ -1215,6 +1161,52 @@ func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll 
 			s.ActiveOutlineID.Set("")
 		}
 	}
+}
+
+func pruneFindResult(find *FindState, removedIDs map[string]bool, clearAll bool) {
+	res := find.Result.Peek()
+	if clearAll {
+		if len(res.Matches) > 0 || res.Total > 0 || res.ActiveIndex != -1 {
+			res.Matches = nil
+			res.Total = 0
+			res.ActiveIndex = -1
+			res.Phase = "complete"
+			find.Result.Set(res)
+		}
+		return
+	}
+	if len(res.Matches) == 0 {
+		return
+	}
+	oldActiveID, oldActiveOcc := "", -1
+	if res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
+		oldActiveID = res.Matches[res.ActiveIndex].MessageID
+		oldActiveOcc = res.Matches[res.ActiveIndex].Occurrence
+	}
+	kept := make([]FindMatch, 0, len(res.Matches))
+	newActive := -1
+	for _, m := range res.Matches {
+		if removedIDs[m.MessageID] {
+			continue
+		}
+		m.GlobalIndex = len(kept)
+		if newActive < 0 && m.MessageID == oldActiveID && m.Occurrence == oldActiveOcc {
+			newActive = len(kept)
+		}
+		kept = append(kept, m)
+	}
+	if len(kept) == len(res.Matches) {
+		return
+	}
+	if len(kept) == 0 {
+		newActive = -1
+	} else if newActive < 0 {
+		newActive = max(0, min(res.ActiveIndex, len(kept)-1))
+	}
+	res.Matches = kept
+	res.Total = len(kept)
+	res.ActiveIndex = newActive
+	find.Result.Set(res)
 }
 
 // SetReplyTarget attaches a reply reference to the composer.
@@ -1270,13 +1262,9 @@ func (s *SessionState) RemoveAttachment(id string) {
 		return
 	}
 	s.runSerialized(func() {
-		cur := s.Attachments.Peek()
-		next := make([]Attachment, 0, len(cur))
-		for _, a := range cur {
-			if a.ID != id {
-				next = append(next, a)
-			}
-		}
+		next := slices.DeleteFunc(slices.Clone(s.Attachments.Peek()), func(a Attachment) bool {
+			return a.ID == id
+		})
 		s.Attachments.Set(next)
 		if lb := s.Lightbox.Peek(); lb != nil && lb.AttachmentID != "" && lb.AttachmentID == id {
 			s.CloseLightbox()

@@ -68,12 +68,7 @@ func (p *PickerState) Close() {
 // @ or / trigger token if present.
 func DetectPickerTrigger(text string, caretRune int) (PickerMode, int, string, bool) {
 	runes := []rune(text)
-	if caretRune < 0 {
-		caretRune = 0
-	}
-	if caretRune > len(runes) {
-		caretRune = len(runes)
-	}
+	caretRune = min(max(caretRune, 0), len(runes))
 	start := caretRune
 	for start > 0 && !unicode.IsSpace(runes[start-1]) {
 		start--
@@ -234,14 +229,16 @@ func RenderPickerOverlay(
 			MatchWidth: true,
 		}, func(panel ui.Element) {
 			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().Style(
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Radius(float32(r.PanelRadius)),
-				s.Padding(float32(r.ControlRadius)),
-				s.MaxHeight(240),
-				s.Overflow(s.Scroll),
-				s.Gap(2),
+				chatSurfaceAttrs(
+					t,
+					kit.Color(p.Surface1),
+					kit.Color(p.Outline),
+					float32(r.PanelRadius),
+					s.Padding(float32(r.ControlRadius)),
+					s.MaxHeight(240),
+					s.Overflow(s.Scroll),
+					s.Gap(2),
+				)...,
 			)
 			ui.Dynamic(func() {
 				items := picker.Items.Get()
@@ -284,12 +281,7 @@ func RenderPickerOverlay(
 						)
 						if item.Detail != "" {
 							ui.Spacer()
-							ui.Text(item.Detail).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.TextColor(kit.Color(p.TextSub)),
-								s.SingleLine(true),
-							)
+							compactText(t, item.Detail, kit.Color(p.TextSub), s.SingleLine(true))
 						}
 					})
 				}

@@ -172,6 +172,16 @@ func applyMergedFind(
 	return res
 }
 
+func anchorFindResult(q string, hit *FindMatch) FindResult {
+	res := FindResult{Query: q, Phase: "anchor", ActiveIndex: -1}
+	if hit != nil {
+		res.Total = 1
+		res.ActiveIndex = 0
+		res.Matches = []FindMatch{*hit}
+	}
+	return res
+}
+
 // RunTwoPhaseFind runs Orca's two-phase transcript search synchronously:
 // Phase 1 scans anchor-first (wrapping around) to pick the nearest hit quickly;
 // Phase 2 aggregates full counts across all loaded rows plus host-backed history.
@@ -187,13 +197,7 @@ func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID s
 	rows := state.Rows.Peek()
 	firstAnchorHit := scanAnchorPhase(rows, q, anchorID)
 	if firstAnchorHit != nil && state.Find != nil {
-		state.Find.Result.Set(FindResult{
-			Query:       q,
-			Phase:       "anchor",
-			Total:       1,
-			ActiveIndex: 0,
-			Matches:     []FindMatch{*firstAnchorHit},
-		})
+		state.Find.Result.Set(anchorFindResult(q, firstAnchorHit))
 	}
 
 	var historyHits []FindMatch
@@ -218,12 +222,7 @@ func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID
 	}
 	rows := state.Rows.Peek()
 	firstAnchorHit := scanAnchorPhase(rows, q, anchorID)
-	anchorRes := FindResult{Query: q, Phase: "anchor", ActiveIndex: -1}
-	if firstAnchorHit != nil {
-		anchorRes.Total = 1
-		anchorRes.ActiveIndex = 0
-		anchorRes.Matches = []FindMatch{*firstAnchorHit}
-	}
+	anchorRes := anchorFindResult(q, firstAnchorHit)
 	if state.Find != nil {
 		state.Find.Result.Set(anchorRes)
 	}
@@ -280,11 +279,16 @@ func scanAnchorPhase(rows []*MessageRow, q, anchorID string) *FindMatch {
 	return nil
 }
 
+type findMatchKey struct {
+	id  string
+	occ int
+}
+
 func mergeFindPhase(rows []*MessageRow, historyHits []FindMatch, q string, firstAnchorHit *FindMatch) FindResult {
 	var all []FindMatch
-	seenIdx := make(map[string]int)
+	seenIdx := make(map[findMatchKey]int, len(historyHits))
 	for _, hm := range historyHits {
-		key := fmt.Sprintf("%s#%d", hm.MessageID, hm.Occurrence)
+		key := findMatchKey{id: hm.MessageID, occ: hm.Occurrence}
 		if _, exists := seenIdx[key]; exists {
 			continue
 		}
@@ -293,7 +297,7 @@ func mergeFindPhase(rows []*MessageRow, historyHits []FindMatch, q string, first
 	}
 	for _, r := range rows {
 		for _, m := range ScanRowMatches(r, q) {
-			key := fmt.Sprintf("%s#%d", m.MessageID, m.Occurrence)
+			key := findMatchKey{id: m.MessageID, occ: m.Occurrence}
 			if idx, exists := seenIdx[key]; exists {
 				if all[idx].ToolRunKey == "" {
 					all[idx].ToolRunKey = m.ToolRunKey
@@ -349,14 +353,9 @@ func StepFindMatch(state *SessionState, actions ChatActions, delta int) (FindMat
 	if res.ActiveIndex < 0 || res.ActiveIndex >= n {
 		if delta < 0 {
 			next = n - 1
-		} else {
-			next = 0
 		}
 	} else {
-		next = (res.ActiveIndex + delta) % n
-		if next < 0 {
-			next += n
-		}
+		next = ((res.ActiveIndex+delta)%n + n) % n
 	}
 	res.ActiveIndex = next
 	state.Find.Result.Set(res)
@@ -405,14 +404,14 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 
 	ui.Show(state.Find.Open, func() {
 		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(
-			s.Width(s.Fill),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(6, pad*2),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.Outline)),
+			headerBarAttrs(
+				t,
+				kit.Color(p.Surface1),
+				kit.Color(p.Outline),
+				s.NoShrink(true),
+				s.Gap(6),
+				s.Padding(6, pad*2),
+			)...,
 		)
 		bar.OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
@@ -453,7 +452,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 					return "No matches"
 				}
 				return fmt.Sprintf("%d / %d", res.ActiveIndex+1, res.Total)
-			}, kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
+			}, compactTextAttrs(t, kit.Color(p.TextSub))...)
 
 			codeHeaderAction(t, icons.ChevronUp, "Prev", "Previous match", func() {
 				StepFindMatch(state, actions, -1)

@@ -26,10 +26,7 @@ func ClampHistoryPageLimit(limit int) int {
 	if limit <= 0 {
 		return DefaultHistoryPageItems
 	}
-	if limit > MaxHistoryPageItems {
-		return MaxHistoryPageItems
-	}
-	return limit
+	return min(limit, MaxHistoryPageItems)
 }
 
 // ShouldShowJumpToLatest implements the 48px detachment threshold semantics.

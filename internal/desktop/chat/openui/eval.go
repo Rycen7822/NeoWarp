@@ -1,7 +1,9 @@
 package openui
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"reflect"
@@ -304,15 +306,12 @@ type pendingDefault struct {
 	val any
 }
 
-func (rt *Runtime) bindDocumentQuiet(doc *Document) {
-	if rt == nil || doc == nil {
-		return
-	}
+func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pendingDefault, bool) {
 	var updates []pendingDefault
 	rt.mu.Lock()
-	if rt.doc == doc {
+	if skipIfSame && rt.doc == doc {
 		rt.mu.Unlock()
-		return
+		return nil, false
 	}
 	rt.doc = doc
 	for k, def := range doc.StateDefaults {
@@ -327,6 +326,17 @@ func (rt *Runtime) bindDocumentQuiet(doc *Document) {
 		}
 	}
 	rt.mu.Unlock()
+	return updates, true
+}
+
+func (rt *Runtime) bindDocumentQuiet(doc *Document) {
+	if rt == nil || doc == nil {
+		return
+	}
+	updates, ok := rt.applyDocumentDefaults(doc, true)
+	if !ok {
+		return
+	}
 	for _, u := range updates {
 		u.sig.OwnedWrite().Set(u.val)
 	}
@@ -338,21 +348,7 @@ func (rt *Runtime) SyncDocument(doc *Document) {
 	if rt == nil || doc == nil {
 		return
 	}
-	var updates []pendingDefault
-	rt.mu.Lock()
-	rt.doc = doc
-	for k, def := range doc.StateDefaults {
-		rt.defaults[k] = def
-		sig, exists := rt.signals[k]
-		if !exists {
-			rt.signals[k] = ui.NewSignalFunc[any](def, nil)
-			continue
-		}
-		if !rt.userTouched[k] && !reflect.DeepEqual(sig.Peek(), def) {
-			updates = append(updates, pendingDefault{sig: sig, val: def})
-		}
-	}
-	rt.mu.Unlock()
+	updates, _ := rt.applyDocumentDefaults(doc, false)
 	for _, u := range updates {
 		u.sig.Set(u.val)
 	}
@@ -404,10 +400,13 @@ func (rt *Runtime) recordToolCall(tool string, args map[string]any) {
 	rt.toolCalls = append(rt.toolCalls, rec)
 }
 
+func evalToolTarget(doc *Document, rt *Runtime, id string, toolExpr, argsExpr Expr) (string, map[string]any) {
+	ev := newDocEvalContext(doc, rt, false, nil)
+	return toStringJS(ev.evalExpr(toolExpr, id, false)), toMapAny(ev.evalExpr(argsExpr, id, false))
+}
+
 func (rt *Runtime) execQuery(doc *Document, tools ToolHandler, name string, qd *QueryDef, force bool) (executed, succeeded bool) {
-	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
-	toolName := toStringJS(ev.evalExpr(qd.ToolExpr, name, false))
-	argsMap := toMapAny(ev.evalExpr(qd.ArgsExpr, name, false))
+	toolName, argsMap := evalToolTarget(doc, rt, name, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
 	if !force {
 		rt.mu.RLock()
@@ -443,12 +442,12 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
-	order := topoOrderQueries(doc)
+	order, depsByQuery := topoOrderQueries(doc)
 	blocked := make(map[string]bool, len(doc.Queries))
 	anyChanged := false
 	for _, name := range order {
 		qd := doc.Queries[name]
-		if qd == nil || rt.queryBlockedByDep(doc, qd, blocked) {
+		if qd == nil || rt.queryBlockedByDep(name, depsByQuery[name], blocked) {
 			blocked[name] = true
 			continue
 		}
@@ -498,9 +497,9 @@ func collectQueryDeps(doc *Document, qd *QueryDef) []string {
 	return deps
 }
 
-func topoOrderQueries(doc *Document) []string {
+func topoOrderQueries(doc *Document) ([]string, map[string][]string) {
 	if doc == nil || len(doc.Queries) == 0 {
-		return nil
+		return nil, nil
 	}
 	orderIdx := make(map[string]int, len(doc.Queries))
 	queryNames := make([]string, 0, len(doc.Queries))
@@ -510,10 +509,12 @@ func topoOrderQueries(doc *Document) []string {
 			queryNames = append(queryNames, name)
 		}
 	}
+	depsByQuery := make(map[string][]string, len(queryNames))
 	inDegree := make(map[string]int, len(queryNames))
 	dependents := make(map[string][]string, len(queryNames))
 	for _, name := range queryNames {
 		deps := collectQueryDeps(doc, doc.Queries[name])
+		depsByQuery[name] = deps
 		inDegree[name] = len(deps)
 		for _, dep := range deps {
 			dependents[dep] = append(dependents[dep], name)
@@ -543,12 +544,12 @@ func topoOrderQueries(doc *Document) []string {
 			}
 		}
 	}
-	return ordered
+	return ordered, depsByQuery
 }
 
-func (rt *Runtime) queryBlockedByDep(doc *Document, qd *QueryDef, blocked map[string]bool) bool {
-	for _, dep := range collectQueryDeps(doc, qd) {
-		if dep == qd.ID || blocked[dep] {
+func (rt *Runtime) queryBlockedByDep(queryID string, deps []string, blocked map[string]bool) bool {
+	for _, dep := range deps {
+		if dep == queryID || blocked[dep] {
 			return true
 		}
 		rt.mu.RLock()
@@ -567,6 +568,17 @@ func (rt *Runtime) queryBlockedByDep(doc *Document, qd *QueryDef, blocked map[st
 func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent func(ActionEvent)) {
 	if rt == nil || plan == nil {
 		return
+	}
+	emit := func(typ, msg string, params map[string]any) {
+		if onEvent != nil {
+			onEvent(ActionEvent{
+				Type:                 typ,
+				HumanFriendlyMessage: msg,
+				Params:               params,
+				FormName:             formName,
+				FormState:            rt.FormStateSnapshot(formName),
+			})
+		}
 	}
 	for _, step := range plan.Actions {
 		switch step.Action {
@@ -614,15 +626,7 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 			if len(args) >= 2 {
 				params = map[string]any{"context": args[1]}
 			}
-			if onEvent != nil {
-				onEvent(ActionEvent{
-					Type:                 "continue_conversation",
-					HumanFriendlyMessage: msg,
-					Params:               params,
-					FormName:             formName,
-					FormState:            rt.FormStateSnapshot(formName),
-				})
-			}
+			emit("continue_conversation", msg, params)
 
 		case "OpenUrl":
 			args := rt.evalActionStepArgs(step)
@@ -630,18 +634,8 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 			if len(args) >= 1 {
 				u = toStringJS(args[0])
 			}
-			safeURL, allowed := validateOpenURL(u)
-			if !allowed {
-				continue
-			}
-			if onEvent != nil {
-				onEvent(ActionEvent{
-					Type:                 "open_url",
-					HumanFriendlyMessage: "",
-					Params:               map[string]any{"url": safeURL},
-					FormName:             formName,
-					FormState:            rt.FormStateSnapshot(formName),
-				})
+			if safeURL, allowed := validateOpenURL(u); allowed {
+				emit("open_url", "", map[string]any{"url": safeURL})
 			}
 
 		default:
@@ -655,19 +649,8 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 			if !ok {
 				continue
 			}
-			args := rt.evalActionStepArgs(step)
-			params, valid := buildCustomActionParams(spec, args)
-			if !valid {
-				continue
-			}
-			if onEvent != nil {
-				onEvent(ActionEvent{
-					Type:                 spec.Name,
-					HumanFriendlyMessage: "",
-					Params:               params,
-					FormName:             formName,
-					FormState:            rt.FormStateSnapshot(formName),
-				})
+			if params, valid := buildCustomActionParams(spec, rt.evalActionStepArgs(step)); valid {
+				emit(spec.Name, "", params)
 			}
 		}
 	}
@@ -680,11 +663,7 @@ func (rt *Runtime) newStepEvalContext(locals map[string]any) *evalContext {
 	if doc == nil {
 		return nil
 	}
-	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
-	if len(locals) > 0 {
-		ev.locals = cloneLocals(locals)
-	}
-	return ev
+	return newDocEvalContext(doc, rt, false, locals)
 }
 
 func (rt *Runtime) evalStepExpr(expr Expr, locals map[string]any) (any, bool) {
@@ -737,9 +716,7 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 		rt.bumpQueryRevision()
 		return false
 	}
-	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
-	toolName := toStringJS(ev.evalExpr(md.ToolExpr, target, false))
-	argsMap := toMapAny(ev.evalExpr(md.ArgsExpr, target, false))
+	toolName, argsMap := evalToolTarget(doc, rt, target, md.ToolExpr, md.ArgsExpr)
 	rt.recordToolCall(toolName, argsMap)
 	res, err := tools(toolName, argsMap)
 	rt.mu.Lock()
@@ -843,6 +820,14 @@ func validateOpenURL(raw string) (string, bool) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+func newDocEvalContext(doc *Document, rt *Runtime, streaming bool, locals map[string]any) *evalContext {
+	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, streaming, rt)
+	if len(locals) > 0 {
+		ev.locals = cloneLocals(locals)
+	}
+	return ev
 }
 
 func newEvalContext(
@@ -955,20 +940,12 @@ func evaluateParsedStatements(
 	ev := newEvalContext(lib, stmts, order, streaming, rt)
 
 	for _, qd := range ev.queries {
-		for _, ref := range collectExprRefs(qd.ToolExpr) {
-			ev.markReachable(ref)
-		}
-		for _, ref := range collectExprRefs(qd.ArgsExpr) {
-			ev.markReachable(ref)
-		}
+		ev.markExprReachable(qd.ToolExpr)
+		ev.markExprReachable(qd.ArgsExpr)
 	}
 	for _, md := range ev.mutations {
-		for _, ref := range collectExprRefs(md.ToolExpr) {
-			ev.markReachable(ref)
-		}
-		for _, ref := range collectExprRefs(md.ArgsExpr) {
-			ev.markReachable(ref)
-		}
+		ev.markExprReachable(md.ToolExpr)
+		ev.markExprReachable(md.ArgsExpr)
 	}
 
 	entryName, fallback := ev.resolveEntry()
@@ -1006,11 +983,7 @@ func evaluateParsedStatements(
 		}
 	}
 
-	unresolved := make([]string, 0, len(ev.unresolved))
-	for name := range ev.unresolved {
-		unresolved = append(unresolved, name)
-	}
-	slices.Sort(unresolved)
+	unresolved := slices.Sorted(maps.Keys(ev.unresolved))
 	slices.Sort(orphans)
 
 	return &Document{
@@ -1049,6 +1022,12 @@ func (e *evalContext) resolveEntry() (name string, fallback bool) {
 	return "", false
 }
 
+func (e *evalContext) markExprReachable(expr Expr) {
+	for _, ref := range collectExprRefs(expr) {
+		e.markReachable(ref)
+	}
+}
+
 func (e *evalContext) markReachable(name string) {
 	if e.reached[name] {
 		return
@@ -1058,9 +1037,7 @@ func (e *evalContext) markReachable(name string) {
 		return
 	}
 	e.reached[name] = true
-	for _, ref := range collectExprRefs(st.Expr) {
-		e.markReachable(ref)
-	}
+	e.markExprReachable(st.Expr)
 }
 
 type omittedValue struct{}
@@ -1607,11 +1584,7 @@ func cloneLocals(src map[string]any) map[string]any {
 	if len(src) == 0 {
 		return nil
 	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
+	return maps.Clone(src)
 }
 
 func (e *evalContext) validatePropValue(
@@ -1748,9 +1721,9 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 			return arr[len(arr)-1]
 		}
 		return nil
-	case "Sum":
+	case "Sum", "Avg":
 		arr, ok := argAt(0).([]any)
-		if !ok {
+		if !ok || len(arr) == 0 {
 			return float64(0)
 		}
 		var sum float64
@@ -1759,51 +1732,27 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 				return float64(0)
 			}
 			sum += toNumber(el)
+		}
+		if call.Name == "Avg" {
+			return sanitizeFiniteFloat(sum / float64(len(arr)))
 		}
 		return sanitizeFiniteFloat(sum)
-	case "Avg":
+	case "Min", "Max":
 		arr, ok := argAt(0).([]any)
 		if !ok || len(arr) == 0 {
 			return float64(0)
 		}
-		var sum float64
-		for _, el := range arr {
-			if !e.step(stmtID) {
-				return float64(0)
-			}
-			sum += toNumber(el)
-		}
-		return sanitizeFiniteFloat(sum / float64(len(arr)))
-	case "Min":
-		arr, ok := argAt(0).([]any)
-		if !ok || len(arr) == 0 {
-			return float64(0)
-		}
-		m := toNumber(arr[0])
+		wantMax := call.Name == "Max"
+		best := toNumber(arr[0])
 		for _, el := range arr[1:] {
 			if !e.step(stmtID) {
 				return float64(0)
 			}
-			if n := toNumber(el); n < m {
-				m = n
+			if n := toNumber(el); (wantMax && n > best) || (!wantMax && n < best) {
+				best = n
 			}
 		}
-		return m
-	case "Max":
-		arr, ok := argAt(0).([]any)
-		if !ok || len(arr) == 0 {
-			return float64(0)
-		}
-		m := toNumber(arr[0])
-		for _, el := range arr[1:] {
-			if !e.step(stmtID) {
-				return float64(0)
-			}
-			if n := toNumber(el); n > m {
-				m = n
-			}
-		}
-		return m
+		return best
 	case "Filter":
 		return e.evalFilter(argAt(0), argAt(1), argAt(2), argAt(3), stmtID)
 	case "Sort":
@@ -2009,17 +1958,9 @@ func compareSortValues(a, b any) int {
 	na, aNum := strictParseNumber(a)
 	nb, bNum := strictParseNumber(b)
 	if aNum && bNum {
-		if na < nb {
-			return -1
-		}
-		if na > nb {
-			return 1
-		}
-		return 0
+		return cmp.Compare(na, nb)
 	}
-	sa := concatStringJS(a)
-	sb := concatStringJS(b)
-	return localeCompare(sa, sb)
+	return localeCompare(concatStringJS(a), concatStringJS(b))
 }
 
 func strictParseNumber(v any) (float64, bool) {
@@ -2041,34 +1982,25 @@ func localeCompare(a, b string) int {
 	ra, rb := []rune(a), []rune(b)
 	n := min(len(ra), len(rb))
 	for i := 0; i < n; i++ {
-		ba, bb := baseFoldRune(ra[i]), baseFoldRune(rb[i])
-		if ba != bb {
-			if ba < bb {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(baseFoldRune(ra[i]), baseFoldRune(rb[i])); c != 0 {
+			return c
 		}
 	}
-	if len(ra) != len(rb) {
-		if len(ra) < len(rb) {
-			return -1
-		}
-		return 1
+	if c := cmp.Compare(len(ra), len(rb)); c != 0 {
+		return c
 	}
 	for i := 0; i < n; i++ {
-		if ra[i] != rb[i] {
-			la, lb := unicode.IsLower(ra[i]), unicode.IsLower(rb[i])
-			if la != lb {
-				if la {
-					return -1
-				}
-				return 1
-			}
-			if ra[i] < rb[i] {
+		if ra[i] == rb[i] {
+			continue
+		}
+		la, lb := unicode.IsLower(ra[i]), unicode.IsLower(rb[i])
+		if la != lb {
+			if la {
 				return -1
 			}
 			return 1
 		}
+		return cmp.Compare(ra[i], rb[i])
 	}
 	return 0
 }
@@ -2351,6 +2283,15 @@ type summarizeBudget struct {
 	exceeded bool
 }
 
+func (b *summarizeBudget) charge(n int) bool {
+	b.bytes += n
+	if b.bytes > maxSummarizeBytes {
+		b.exceeded = true
+		return false
+	}
+	return true
+}
+
 func summarizeValue(v any) any {
 	return summarizeValueBudget(v, 0, &summarizeBudget{})
 }
@@ -2367,9 +2308,7 @@ func summarizeValueBudget(v any, depth int, b *summarizeBudget) any {
 	depth++
 	switch x := v.(type) {
 	case *ComponentNode:
-		b.bytes += len(x.Type) + 32
-		if b.bytes > maxSummarizeBytes {
-			b.exceeded = true
+		if !b.charge(len(x.Type) + 32) {
 			return nil
 		}
 		keys := make([]string, 0, len(x.Props))
@@ -2381,12 +2320,7 @@ func summarizeValueBudget(v any, depth int, b *summarizeBudget) any {
 		slices.Sort(keys)
 		props := make(map[string]any, len(keys))
 		for _, k := range keys {
-			if b.exceeded {
-				break
-			}
-			b.bytes += len(k) + 4
-			if b.bytes > maxSummarizeBytes {
-				b.exceeded = true
+			if b.exceeded || !b.charge(len(k)+4) {
 				break
 			}
 			sv := summarizeValueBudget(x.Props[k], depth, b)
@@ -2397,21 +2331,14 @@ func summarizeValueBudget(v any, depth int, b *summarizeBudget) any {
 		}
 		return map[string]any{"type": x.Type, "props": props}
 	case BindingRef:
-		b.bytes += len(x.Var) + 18
-		if b.bytes > maxSummarizeBytes {
-			b.exceeded = true
+		if !b.charge(len(x.Var) + 18) {
 			return nil
 		}
 		return map[string]any{"$binding": x.Var}
 	case *ActionPlan:
 		steps := make([]map[string]any, 0, min(len(x.Actions), maxSummarizeNodes))
 		for _, st := range x.Actions {
-			if b.exceeded {
-				break
-			}
-			b.bytes += len(st.Action) + 24
-			if b.bytes > maxSummarizeBytes {
-				b.exceeded = true
+			if b.exceeded || !b.charge(len(st.Action)+24) {
 				break
 			}
 			args := make([]any, 0, min(len(st.Args), maxSummarizeNodes))
@@ -2442,19 +2369,9 @@ func summarizeValueBudget(v any, depth int, b *summarizeBudget) any {
 		}
 		return out
 	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		out := make(map[string]any, len(keys))
-		for _, k := range keys {
-			if b.exceeded {
-				break
-			}
-			b.bytes += len(k) + 4
-			if b.bytes > maxSummarizeBytes {
-				b.exceeded = true
+		out := make(map[string]any, len(x))
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			if b.exceeded || !b.charge(len(k)+4) {
 				break
 			}
 			sv := summarizeValueBudget(x[k], depth, b)
@@ -2465,9 +2382,7 @@ func summarizeValueBudget(v any, depth int, b *summarizeBudget) any {
 		}
 		return out
 	case string:
-		b.bytes += len(x) + 4
-		if b.bytes > maxSummarizeBytes {
-			b.exceeded = true
+		if !b.charge(len(x) + 4) {
 			return nil
 		}
 		return x

@@ -162,12 +162,7 @@ func renderAssistantMessageRow(
 		}
 
 		ui.Show(func() bool { return row.Metadata.Get() != "" }, func() {
-			ui.Text(row.Metadata.Get).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextHint)),
-				s.Padding(0, pad/2),
-			)
+			compactText(t, row.Metadata.Get, kit.Color(p.TextHint), s.Padding(0, pad/2))
 		})
 
 		ui.Show(row.Done, func() {
@@ -193,11 +188,9 @@ func renderSetDisclosure(
 	})
 	co := ui.CollapsibleBase(open)
 	co.Trigger.Label(a11yLabel).Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(4, float32(r.PanelRadius)),
@@ -215,11 +208,7 @@ func renderSetDisclosure(
 		}, func() {
 			icons.Render(icons.ChevronRight, 12)
 		})
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		compactText(t, text, kit.Color(p.TextSub))
 	})
 	if panel != nil {
 		co.Panel(panel)
@@ -271,26 +260,16 @@ func renderSingleToolBlock(
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blk.ID).Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			s.Width(s.Fill),
 			s.Padding(6, float32(r.PanelRadius)),
 			s.Gap(4),
 		)...,
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text(headline).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.Grow(1),
-				s.MinWidth(0),
-				s.SingleLine(true),
-			)
+			compactText(t, headline, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			if blk.Path != "" && actions != nil {
 				openBtn := ui.Row().Role(ui.RoleButton).Label("Open "+blk.Path).Focusable().Style(
 					s.Padding(2, 6),
@@ -300,12 +279,7 @@ func renderSingleToolBlock(
 				)
 				openBtn.OnClick(func() { actions.OpenFile(blk.Path, blk.Line) })
 				openBtn.Children(func() {
-					ui.Text(blk.Path).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.Raw.Accent.Solid())),
-						s.SingleLine(true),
-					)
+					compactText(t, blk.Path, kit.Color(p.Raw.Accent.Solid()), s.SingleLine(true))
 				})
 			}
 			if blk.Additions > 0 || blk.Deletions > 0 {
@@ -322,7 +296,7 @@ func renderSingleToolBlock(
 		}
 
 		if blk.DiffPatch != "" {
-			renderInlineDiffCard(t, state, blk.Path, blk.DiffPatch)
+			renderInlineDiffCard(t, blk.Path, blk.DiffPatch)
 		}
 		if blk.ViewedImage != "" {
 			imgPath := blk.ViewedImage
@@ -348,11 +322,9 @@ func renderTurnDiffRollup(
 	co := ui.CollapsibleBase(row.DiffOpen)
 
 	co.Trigger.Label("Turn diff rollup").Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(6),
@@ -365,12 +337,7 @@ func renderTurnDiffRollup(
 		row.DiffOpen.Set(!row.DiffOpen.Peek())
 	}).Children(func() {
 		icons.Render(icons.GitDiff, 14)
-		ui.Text(fmt.Sprintf("%s changed", pluralCount(len(sum.Files), "file", "files"))).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+		compactText(t, fmt.Sprintf("%s changed", pluralCount(len(sum.Files), "file", "files")), kit.Color(p.TextMain), s.FontWeight(s.Medium))
 		ui.Spacer()
 		kit.DiffStatsBadge(t, sum.TotalAdditions, sum.TotalDeletions)
 	})
@@ -381,14 +348,7 @@ func renderTurnDiffRollup(
 			file := f
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(file.Path).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.Grow(1),
-						s.MinWidth(0),
-						s.SingleLine(true),
-					)
+					compactText(t, file.Path, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					kit.DiffStatsBadge(t, file.Additions, file.Deletions)
 					if actions != nil && file.Path != "" {
 						codeHeaderAction(t, icons.ExternalLink, "Open", "Open "+file.Path, func() {
@@ -407,23 +367,21 @@ func renderTurnDiffRollup(
 					}
 				})
 				if file.Patch != "" {
-					renderInlineDiffCard(t, state, file.Path, file.Patch)
+					renderInlineDiffCard(t, file.Path, file.Patch)
 				}
 			})
 		}
 	})
 }
 
-func renderInlineDiffCard(t kit.Tokens, state *SessionState, path, patch string) {
+func renderInlineDiffCard(t kit.Tokens, path, patch string) {
 	p := t.Palette
 	r := t.Ruler
 	ds := buildInlineDiffState(t, path, patch)
 	box := ui.Box().Label("Inline diff " + path).Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Raw.Background),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			s.Width(s.Fill),
 			s.MaxHeight(InlineDiffMaxHeightPX),
 			s.Overflow(s.Scroll),

@@ -297,38 +297,26 @@ func renderChatCodeBlock(
 	}
 
 	box := ui.Column().Role(ui.RoleGroup).Label("Code block " + langLabel).Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			s.Width(s.Fill),
 			s.Overflow(s.Clip),
 		)...,
 	)
 	box.Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(float32(r.ControlRadius)),
-			s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.Outline)),
+			headerBarAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.Outline),
+				s.Gap(float32(r.ControlRadius)),
+				s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
+			)...,
 		).Children(func() {
-			ui.Text(langLabel).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.SingleLine(true),
-			)
+			compactText(t, langLabel, kit.Color(p.TextSub), s.SingleLine(true))
 			if hasFile {
-				ui.Text(filePath).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextHint)),
-					s.SingleLine(true),
-				)
+				compactText(t, filePath, kit.Color(p.TextHint), s.SingleLine(true))
 			}
 			ui.Spacer()
 			if hasFile && actions != nil {
@@ -362,10 +350,11 @@ func renderChatCodeBlock(
 	})
 }
 
-func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()) {
+func ghostActionButton(t kit.Tokens, label string, onClick func(), content func(), extra ...s.Attr) ui.Element {
 	p := t.Palette
 	r := t.Ruler
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
+	attrs := make([]s.Attr, 0, 7+len(extra))
+	attrs = append(attrs,
 		s.Align(s.Center),
 		s.Gap(4),
 		s.Padding(2, 6),
@@ -374,8 +363,14 @@ func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()
 		s.TextColor(kit.Color(p.TextSub)),
 		s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
 	)
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(append(attrs, extra...)...)
 	btn.OnClick(onClick)
-	btn.Children(func() {
+	btn.Children(content)
+	return btn
+}
+
+func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()) {
+	ghostActionButton(t, label, onClick, func() {
 		icons.Render(iconName, 12)
 		ui.Text(text).Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -386,19 +381,7 @@ func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()
 }
 
 func codeHeaderCopyAction(t kit.Tokens, copied *ui.Signal[bool], onClick func()) {
-	p := t.Palette
-	r := t.Ruler
-	btn := ui.Row().Role(ui.RoleButton).Label("Copy code").Focusable().Style(
-		s.Align(s.Center),
-		s.Gap(4),
-		s.Padding(2, 6),
-		s.Radius(float32(r.ControlRadius)),
-		s.Cursor(s.CursorPointer),
-		s.TextColor(kit.Color(p.TextSub)),
-		s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
-	)
-	btn.OnClick(onClick)
-	btn.Children(func() {
+	ghostActionButton(t, "Copy code", onClick, func() {
 		ui.Show(copied, func() {
 			icons.Render(icons.Check, 12)
 		}, func() {
@@ -493,24 +476,14 @@ func SplitOpenUISegments(raw string) []BodySegment {
 	otherTicks := 0
 	var quote byte
 
-	flushMD := func() {
-		if len(mdBuf) == 0 {
+	flush := func(buf *[]string, kind BodySegmentKind) {
+		if len(*buf) == 0 {
 			return
 		}
-		joined := strings.TrimSpace(strings.Join(mdBuf, "\n"))
-		mdBuf = mdBuf[:0]
+		joined := strings.TrimSpace(strings.Join(*buf, "\n"))
+		*buf = (*buf)[:0]
 		if joined != "" {
-			segs = append(segs, BodySegment{Kind: BodySegmentMarkdown, Text: joined})
-		}
-	}
-	flushOUI := func() {
-		if len(ouiBuf) == 0 {
-			return
-		}
-		joined := strings.TrimSpace(strings.Join(ouiBuf, "\n"))
-		ouiBuf = ouiBuf[:0]
-		if joined != "" {
-			segs = append(segs, BodySegment{Kind: BodySegmentOpenUI, Text: joined})
+			segs = append(segs, BodySegment{Kind: kind, Text: joined})
 		}
 	}
 
@@ -520,7 +493,7 @@ func SplitOpenUISegments(raw string) []BodySegment {
 				if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= openTicks && strings.TrimSpace(rest) == "" {
 					inOpenUI = false
 					openTicks = 0
-					flushOUI()
+					flush(&ouiBuf, BodySegmentOpenUI)
 					continue
 				}
 			}
@@ -545,7 +518,7 @@ func SplitOpenUISegments(raw string) []BodySegment {
 				inlineCode = strings.TrimSpace(restTrim[sp+1:])
 			}
 			if strings.ToLower(tag) == "openui" {
-				flushMD()
+				flush(&mdBuf, BodySegmentMarkdown)
 				inOpenUI = true
 				openTicks = ticks
 				quote = 0
@@ -563,9 +536,9 @@ func SplitOpenUISegments(raw string) []BodySegment {
 		mdBuf = append(mdBuf, ln)
 	}
 	if inOpenUI {
-		flushOUI()
+		flush(&ouiBuf, BodySegmentOpenUI)
 	}
-	flushMD()
+	flush(&mdBuf, BodySegmentMarkdown)
 	return segs
 }
 
@@ -605,6 +578,48 @@ func renderOpenUIDoc(
 	})
 }
 
+var chatOpenUILib = sync.OnceValue(openui.DefaultNeoWarpLibrary)
+
+func renderMessageSegments(
+	t kit.Tokens,
+	opts *markdown.Options,
+	row *MessageRow,
+	raw string,
+	streaming bool,
+	onOpenUI func(openui.ActionEvent),
+) {
+	if raw == "" {
+		return
+	}
+	lib := chatOpenUILib()
+	ouiIdx := 0
+	for _, bseg := range SplitOpenUISegments(raw) {
+		if bseg.Kind == BodySegmentOpenUI {
+			slot := ouiIdx
+			ouiIdx++
+			var doc *openui.Document
+			if streaming {
+				doc = openui.NewStreamParser(lib).WriteChunk(bseg.Text)
+			} else {
+				doc = openui.ParseBatch(lib, bseg.Text)
+			}
+			renderOpenUIDoc(t, doc, row, slot, onOpenUI)
+			continue
+		}
+		if streaming {
+			markdown.View(bseg.Text, opts).Style(s.Width(s.Fill))
+			continue
+		}
+		for _, seg := range declarative.DowngradeOversizeMarkdown(bseg.Text, DefaultOversizeParagraphBytes) {
+			if seg.Kind == declarative.SegmentPlainDowngraded {
+				renderDowngradedBlock(t, seg)
+			} else {
+				markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
+			}
+		}
+	}
+}
+
 // RenderMessageContent renders a message row's Markdown text together with any
 // embedded ```openui blocks or structured OpenUISource natively via openui.
 func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActions, row *MessageRow) {
@@ -617,53 +632,19 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 		}
 	}
 	hasStreamingOpenUI := ui.NewMemo(func() bool {
-		if !row.Streaming.Get() {
-			return false
-		}
-		return containsOpenUIFence(row.Text.Get())
+		return row.Streaming.Get() && containsOpenUIFence(row.Text.Get())
 	})
 	ui.Show(row.Streaming, func() {
 		ui.Show(hasStreamingOpenUI, func() {
 			ui.Dynamic(func() {
-				segs := SplitOpenUISegments(row.Text.Get())
-				ouiIdx := 0
-				for _, seg := range segs {
-					if seg.Kind == BodySegmentOpenUI {
-						slot := ouiIdx
-						ouiIdx++
-						sp := openui.NewStreamParser(openui.DefaultNeoWarpLibrary())
-						renderOpenUIDoc(t, sp.WriteChunk(seg.Text), row, slot, onOpenUI)
-						continue
-					}
-					markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
-				}
+				renderMessageSegments(t, opts, row, row.Text.Get(), true, onOpenUI)
 			})
 		}, func() {
 			markdown.Stream(row.Text, row.Done, opts).Style(s.Width(s.Fill))
 		})
 	}, func() {
 		ui.Dynamic(func() {
-			raw := row.Text.Get()
-			if raw != "" {
-				bodySegs := SplitOpenUISegments(raw)
-				ouiIdx := 0
-				for _, bseg := range bodySegs {
-					if bseg.Kind == BodySegmentOpenUI {
-						slot := ouiIdx
-						ouiIdx++
-						renderOpenUIDoc(t, openui.ParseBatch(openui.DefaultNeoWarpLibrary(), bseg.Text), row, slot, onOpenUI)
-						continue
-					}
-					segs := declarative.DowngradeOversizeMarkdown(bseg.Text, DefaultOversizeParagraphBytes)
-					for _, seg := range segs {
-						if seg.Kind == declarative.SegmentPlainDowngraded {
-							renderDowngradedBlock(t, seg)
-						} else {
-							markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
-						}
-					}
-				}
-			}
+			renderMessageSegments(t, opts, row, row.Text.Get(), false, onOpenUI)
 		})
 	})
 
@@ -673,7 +654,7 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 			if src == "" {
 				return
 			}
-			renderOpenUIDoc(t, openui.ParseBatch(openui.DefaultNeoWarpLibrary(), src), row, -1, onOpenUI)
+			renderOpenUIDoc(t, openui.ParseBatch(chatOpenUILib(), src), row, -1, onOpenUI)
 		})
 	}
 }

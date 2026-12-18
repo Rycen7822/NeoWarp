@@ -75,13 +75,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			s.Height(s.Fill),
 			s.MinHeight(0),
 			s.Padding(0, float32(r.PanelRadius)*2),
-			s.Dynamic(func() s.Attr {
-				maxW := ContentWidthPX(state.ContentWidth.Get())
-				if maxW <= 0 {
-					return s.MaxWidth(s.Percent(100))
-				}
-				return s.MaxWidth(maxW)
-			}),
+			contentWidthMaxAttr(state),
 		)
 
 		col.Children(func() {
@@ -103,16 +97,12 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					sentinelVisible.Set(false)
 				})
 				sentinel.Children(func() {
-					ui.Text(func() string {
+					compactText(t, func() string {
 						if state.LoadingOlder.Get() {
 							return "Loading earlier messages..."
 						}
 						return "Load earlier messages"
-					}).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					}, kit.Color(p.TextSub))
 				})
 			})
 
@@ -151,12 +141,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					s.Padding(4, 2),
 					s.NoShrink(true),
 				).Children(func() {
-					ui.Text(state.ActivityLine.Get).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.SingleLine(true),
-					)
+					compactText(t, state.ActivityLine.Get, kit.Color(p.TextSub), s.SingleLine(true))
 				})
 			})
 
@@ -165,28 +150,25 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			})
 			ui.Show(showJump, func() {
 				jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Focusable().Style(
-					s.Position(s.Absolute),
-					s.Bottom(12),
-					s.Right(16),
-					s.ZIndex(5),
-					s.Align(s.Center),
-					s.Gap(4),
-					s.Padding(6, 10),
-					s.Radius(14),
-					s.Background(kit.Color(p.Surface2)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface3))),
+					chatSurfaceAttrs(
+						t,
+						kit.Color(p.Surface2),
+						kit.Color(p.Outline),
+						14,
+						s.Position(s.Absolute),
+						s.Bottom(12),
+						s.Right(16),
+						s.ZIndex(5),
+						s.Align(s.Center),
+						s.Gap(4),
+						s.Padding(6, 10),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(kit.Color(p.Surface3))),
+					)...,
 				)
 				jumpBtn.OnClick(func() { list.ScrollToEnd() })
 				jumpBtn.Children(func() {
-					ui.Text("Jump to latest").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
+					compactText(t, "Jump to latest", kit.Color(p.TextMain), s.FontWeight(s.Medium))
 					icons.Render(icons.ChevronDown, 12)
 				})
 			})

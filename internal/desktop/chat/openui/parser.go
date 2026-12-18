@@ -1,6 +1,7 @@
 package openui
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -170,10 +171,7 @@ func isStatementStartLine(line string) bool {
 	if i >= len(trimmed) || !isIdentStart(trimmed[i]) {
 		return false
 	}
-	i++
-	for i < len(trimmed) && isIdentPart(trimmed[i]) {
-		i++
-	}
+	i = scanIdentEnd(trimmed, i+1)
 	for i < len(trimmed) && (trimmed[i] == ' ' || trimmed[i] == '\t') {
 		i++
 	}
@@ -452,18 +450,12 @@ func SplitStatements(prepared string, eof bool) (completed []string, pending str
 		if quote != 0 || len(bracketStack) > 0 || ternaryOpen > 0 || ternaryAwaitColon > 0 || ternaryNeedOperand {
 			continue
 		}
-		if !eof {
-			ch, ok := nextNonEmptyFirst(i + 1)
-			if !ok {
-				break
-			}
-			if ch == '?' {
-				continue
-			}
-		} else if i+1 < len(lines) {
-			if ch, ok := nextNonEmptyFirst(i + 1); ok && ch == '?' {
-				continue
-			}
+		ch, ok := nextNonEmptyFirst(i + 1)
+		if !ok && !eof {
+			break
+		}
+		if ok && ch == '?' {
+			continue
 		}
 		completed = append(completed, strings.Join(buf, "\n"))
 		buf = nil
@@ -588,20 +580,14 @@ func lexStatement(src string) []token {
 			continue
 		}
 		if ch == '$' && i+1 < n && isIdentStart(src[i+1]) {
-			j := i + 2
-			for j < n && isIdentPart(src[j]) {
-				j++
-			}
+			j := scanIdentEnd(src, i+2)
 			out = append(out, token{kind: tokState, lit: src[i:j]})
 			prevWasValue = true
 			i = j
 			continue
 		}
 		if ch == '@' && i+1 < n && isIdentStart(src[i+1]) {
-			j := i + 2
-			for j < n && isIdentPart(src[j]) {
-				j++
-			}
+			j := scanIdentEnd(src, i+2)
 			out = append(out, token{kind: tokFunc, lit: src[i+1 : j]})
 			prevWasValue = false
 			i = j
@@ -616,10 +602,7 @@ func lexStatement(src string) []token {
 			continue
 		}
 		if isIdentStart(ch) {
-			j := i + 1
-			for j < n && isIdentPart(src[j]) {
-				j++
-			}
+			j := scanIdentEnd(src, i+1)
 			word := src[i:j]
 			switch word {
 			case "true":
@@ -803,6 +786,13 @@ func isIdentStart(b byte) bool {
 
 func isIdentPart(b byte) bool {
 	return isIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+func scanIdentEnd(src string, start int) int {
+	for start < len(src) && isIdentPart(src[start]) {
+		start++
+	}
+	return start
 }
 
 const maxParseDepth = 128
@@ -1279,12 +1269,7 @@ func SerializeTree(root *ComponentNode, lib *LibrarySpec, stateDefaults map[stri
 	s.buf.WriteString("root = ")
 	s.writeValue(root, 0)
 	if len(stateDefaults) > 0 && !s.exceeded {
-		keys := make([]string, 0, len(stateDefaults))
-		for k := range stateDefaults {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
+		for _, k := range slices.Sorted(maps.Keys(stateDefaults)) {
 			if s.exceeded || s.buf.Len()+len(k)+4 >= maxSerializeBytes-serializeHeadroom {
 				s.exceeded = true
 				break
@@ -1369,11 +1354,7 @@ func (s *treeSerializer) writeValue(v any, depth int) {
 		}
 		s.buf.WriteString(q)
 	case bool:
-		if x {
-			s.buf.WriteString("true")
-		} else {
-			s.buf.WriteString("false")
-		}
+		s.buf.WriteString(strconv.FormatBool(x))
 	case float64:
 		s.buf.WriteString(formatNumberJS(sanitizeFiniteFloat(x)))
 	case []any:
@@ -1389,13 +1370,8 @@ func (s *treeSerializer) writeValue(v any, depth int) {
 		}
 		s.buf.WriteByte(']')
 	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
 		s.buf.WriteByte('{')
-		for i, k := range keys {
+		for i, k := range slices.Sorted(maps.Keys(x)) {
 			if s.exceeded {
 				break
 			}

@@ -85,13 +85,7 @@ func (s *PromptCardState) CurrentQuestion() (PromptQuestion, int, bool) {
 	if s == nil || s.Request == nil || len(s.Request.Questions) == 0 {
 		return PromptQuestion{}, -1, false
 	}
-	idx := s.StepIndex.Peek()
-	if idx < 0 {
-		idx = 0
-	}
-	if idx >= len(s.Request.Questions) {
-		idx = len(s.Request.Questions) - 1
-	}
+	idx := min(max(s.StepIndex.Peek(), 0), len(s.Request.Questions)-1)
 	return s.Request.Questions[idx], idx, true
 }
 
@@ -236,17 +230,15 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 		state.FocusedOption.Set(cur)
 		return PromptKeyOutcome{Handled: true}
 
-	case ui.KeyLeft:
+	case ui.KeyLeft, ui.KeyRight:
 		if editingText {
 			return PromptKeyOutcome{}
 		}
-		return PromptKeyOutcome{Handled: state.Step(-1)}
-
-	case ui.KeyRight:
-		if editingText {
-			return PromptKeyOutcome{}
+		delta := 1
+		if k.Key == ui.KeyLeft {
+			delta = -1
 		}
-		return PromptKeyOutcome{Handled: state.Step(1)}
+		return PromptKeyOutcome{Handled: state.Step(delta)}
 
 	case ui.KeyEnter:
 		if strings.TrimSpace(state.DeclineFeedback.Peek()) != "" {
@@ -281,23 +273,29 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 	return PromptKeyOutcome{}
 }
 
+type buttonTone uint8
+
+const (
+	buttonSecondary buttonTone = iota
+	buttonPrimary
+	buttonDanger
+)
+
 type approvalActionSpec struct {
-	text        string
-	label       string
-	decision    string
-	scope       string
-	primary     bool
-	destructive bool
+	text     string
+	label    string
+	decision string
+	scope    string
+	tone     buttonTone
 }
 
 func approvalActionsFor(req *PromptRequest, hasFeedback bool) []approvalActionSpec {
 	if hasFeedback {
 		return []approvalActionSpec{{
-			text:        "Decline with feedback (Enter)",
-			label:       "Decline prompt",
-			decision:    "deny",
-			primary:     true,
-			destructive: true,
+			text:     "Decline with feedback (Enter)",
+			label:    "Decline prompt",
+			decision: "deny",
+			tone:     buttonDanger,
 		}}
 	}
 	out := []approvalActionSpec{{
@@ -305,7 +303,7 @@ func approvalActionsFor(req *PromptRequest, hasFeedback bool) []approvalActionSp
 		label:    "Allow once",
 		decision: "allow",
 		scope:    "allow_once",
-		primary:  true,
+		tone:     buttonPrimary,
 	}}
 	nextDigit := 2
 	if req != nil && req.AllowSession {
@@ -327,10 +325,10 @@ func approvalActionsFor(req *PromptRequest, hasFeedback bool) []approvalActionSp
 		nextDigit++
 	}
 	out = append(out, approvalActionSpec{
-		text:        fmt.Sprintf("%d Decline", nextDigit),
-		label:       "Decline prompt",
-		decision:    "deny",
-		destructive: true,
+		text:     fmt.Sprintf("%d Decline", nextDigit),
+		label:    "Decline prompt",
+		decision: "deny",
+		tone:     buttonDanger,
 	})
 	return out
 }
@@ -416,15 +414,9 @@ func RenderPromptCard(
 				s.MinWidth(0),
 				s.SingleLine(true),
 			)
-			toggle := ui.Row().Role(ui.RoleButton).Label("Toggle prompt card").Focusable().Style(
-				s.Padding(2, 6),
-				s.Radius(float32(r.ControlRadius)),
-				s.Cursor(s.CursorPointer),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Hover(s.Background(kit.Color(p.Surface3))),
-			)
-			toggle.OnClick(func() { cardState.Collapsed.Set(!cardState.Collapsed.Peek()) })
-			toggle.Children(func() {
+			ghostActionButton(t, "Toggle prompt card", func() {
+				cardState.Collapsed.Set(!cardState.Collapsed.Peek())
+			}, func() {
 				ui.Text(func() string {
 					if cardState.Collapsed.Get() {
 						return "Expand"
@@ -505,7 +497,7 @@ func renderApprovalPromptControls(
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(float32(r.ControlRadius))).Children(func() {
 			for _, spec := range acts {
 				act := spec
-				promptActionButton(t, act.text, act.label, act.primary, act.destructive, func() {
+				promptActionButton(t, act.text, act.label, act.tone, func() {
 					if onResolve != nil {
 						onResolve(cs.BuildResolution(act.decision, act.scope))
 					}
@@ -606,11 +598,7 @@ func renderQuestionWizardBody(
 						s.TextColor(kit.Color(p.TextMain)),
 					)
 					if opt.Description != "" {
-						ui.Text(opt.Description).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
+						compactText(t, opt.Description, kit.Color(p.TextSub))
 					}
 				})
 				if opt.Recommended {
@@ -635,17 +623,17 @@ func renderQuestionWizardBody(
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
 			if stepIdx > 0 {
-				promptActionButton(t, "Back", "Previous question", false, false, func() {
+				promptActionButton(t, "Back", "Previous question", buttonSecondary, func() {
 					cs.Step(-1)
 				})
 			}
 			ui.Spacer()
 			if stepIdx+1 < len(req.Questions) {
-				promptActionButton(t, "Next", "Next question", true, false, func() {
+				promptActionButton(t, "Next", "Next question", buttonPrimary, func() {
 					cs.Step(1)
 				})
 			} else {
-				promptActionButton(t, "Submit", "Submit answer", true, false, func() {
+				promptActionButton(t, "Submit", "Submit answer", buttonPrimary, func() {
 					if onResolve != nil {
 						onResolve(cs.BuildResolution("answer", ""))
 					}
@@ -655,10 +643,19 @@ func renderQuestionWizardBody(
 	})
 }
 
+func resolveSessionPrompt(state *SessionState, actions ChatActions) func(PromptResolution) {
+	return func(res PromptResolution) {
+		state.ActivePrompt.Set(nil)
+		if actions != nil {
+			actions.ResolvePrompt(res)
+		}
+	}
+}
+
 func promptActionButton(
 	t kit.Tokens,
 	text, label string,
-	primary, destructive bool,
+	tone buttonTone,
 	onClick func(),
 ) {
 	p := t.Palette
@@ -666,12 +663,12 @@ func promptActionButton(
 	bg := p.Surface2
 	fg := p.TextMain
 	border := p.Outline
-	if primary && !destructive {
+	switch tone {
+	case buttonPrimary:
 		bg = p.Raw.Accent
 		fg = p.AccentText
 		border = p.Raw.Accent
-	} else if destructive {
-		bg = p.Surface2
+	case buttonDanger:
 		fg = p.StatusError
 		border = p.StatusError
 	}
@@ -706,11 +703,9 @@ func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 	p := t.Palette
 	r := t.Ruler
 	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt " + receipt.ID).Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(float32(r.ControlRadius)),
@@ -731,11 +726,7 @@ func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 			if !receipt.Timestamp.IsZero() {
 				meta += " \u00b7 " + receipt.Timestamp.Format("15:04")
 			}
-			ui.Text(meta).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			compactText(t, meta, kit.Color(p.TextSub))
 		})
 	})
 }

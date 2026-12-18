@@ -1,10 +1,34 @@
 package openui
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 )
+
+func appendParsedChunk(stmts map[string]*Statement, order *[]string, chunk string) bool {
+	closed, neededClose := ImplicitClose(chunk)
+	st, ok := ParseStatement(closed)
+	if !ok {
+		return neededClose
+	}
+	if _, exists := stmts[st.Name]; !exists {
+		*order = append(*order, st.Name)
+	}
+	stmts[st.Name] = st
+	return neededClose
+}
+
+func appendParseFailedIfEmpty(doc *Document, prepared string, stmtCount int) {
+	if prepared != "" && stmtCount == 0 {
+		doc.Errors = append(doc.Errors, Diagnostic{
+			Source:  "parser",
+			Code:    "parse-failed",
+			Message: "Response contained text but yielded no OpenUI statements",
+		})
+	}
+}
 
 // ParseBatch parses and evaluates a complete OpenUI Lang 1.0 program at once.
 func ParseBatch(lib *LibrarySpec, source string) *Document {
@@ -18,44 +42,29 @@ func ParseBatch(lib *LibrarySpec, source string) *Document {
 	var order []string
 	incomplete := false
 	for _, ch := range chunks {
-		closed, neededClose := ImplicitClose(ch)
-		if neededClose {
+		if appendParsedChunk(stmts, &order, ch) {
 			incomplete = true
 		}
-		st, ok := ParseStatement(closed)
-		if !ok {
-			continue
-		}
-		if _, exists := stmts[st.Name]; !exists {
-			order = append(order, st.Name)
-		}
-		stmts[st.Name] = st
 	}
 
 	doc := evaluateParsedStatements(lib, stmts, order, incomplete, false, nil)
-	if prepared != "" && len(stmts) == 0 {
-		doc.Errors = append(doc.Errors, Diagnostic{
-			Source:  "parser",
-			Code:    "parse-failed",
-			Message: "Response contained text but yielded no OpenUI statements",
-		})
-	}
+	appendParseFailedIfEmpty(doc, prepared, len(stmts))
 	return doc
 }
 
 // StreamParser incrementally parses chunked OpenUI Lang 1.0 streams while
 // guaranteeing that WriteChunk(...) + End() equals ParseBatch byte for byte.
 type StreamParser struct {
-	mu               sync.Mutex
-	lib              *LibrarySpec
-	raw              strings.Builder
-	lastPrepared     string
-	completedCount   int
-	completedStmts   map[string]*Statement
-	completedOrder   []string
-	ended            bool
-	snapshot         *Document
-	cachedIncomplete bool
+	mu                  sync.Mutex
+	lib                 *LibrarySpec
+	raw                 strings.Builder
+	lastPrepared        string
+	completedCount      int
+	completedStmts      map[string]*Statement
+	completedOrder      []string
+	completedIncomplete bool
+	ended               bool
+	snapshot            *Document
 }
 
 // NewStreamParser initializes an incremental OpenUI Lang 1.0 stream parser.
@@ -69,6 +78,13 @@ func NewStreamParser(lib *LibrarySpec) *StreamParser {
 	}
 }
 
+func (sp *StreamParser) resetCompletedLocked() {
+	sp.completedCount = 0
+	clear(sp.completedStmts)
+	sp.completedOrder = nil
+	sp.completedIncomplete = false
+}
+
 // WriteChunk appends delta to the stream and incrementally updates the snapshot.
 func (sp *StreamParser) WriteChunk(delta string) *Document {
 	sp.mu.Lock()
@@ -76,9 +92,7 @@ func (sp *StreamParser) WriteChunk(delta string) *Document {
 	if sp.ended {
 		sp.raw.Reset()
 		sp.lastPrepared = ""
-		sp.completedCount = 0
-		clear(sp.completedStmts)
-		sp.completedOrder = nil
+		sp.resetCompletedLocked()
 		sp.ended = false
 	}
 	sp.raw.WriteString(delta)
@@ -109,47 +123,24 @@ func (sp *StreamParser) Snapshot() *Document {
 func (sp *StreamParser) recomputeLocked(eof bool) *Document {
 	prepared := PrepareSource(sp.raw.String())
 	if sp.lastPrepared != "" && !strings.HasPrefix(prepared, sp.lastPrepared) {
-		sp.completedCount = 0
-		clear(sp.completedStmts)
-		sp.completedOrder = nil
+		sp.resetCompletedLocked()
 	}
 	sp.lastPrepared = prepared
 
 	completed, pending := SplitStatements(prepared, eof)
 	if len(completed) < sp.completedCount {
-		sp.completedCount = 0
-		clear(sp.completedStmts)
-		sp.completedOrder = nil
+		sp.resetCompletedLocked()
 	}
 
-	incomplete := false
 	for i := sp.completedCount; i < len(completed); i++ {
-		closed, neededClose := ImplicitClose(completed[i])
-		if neededClose {
-			incomplete = true
+		if appendParsedChunk(sp.completedStmts, &sp.completedOrder, completed[i]) {
+			sp.completedIncomplete = true
 		}
-		st, ok := ParseStatement(closed)
-		if !ok {
-			continue
-		}
-		if _, exists := sp.completedStmts[st.Name]; !exists {
-			sp.completedOrder = append(sp.completedOrder, st.Name)
-		}
-		sp.completedStmts[st.Name] = st
 	}
 	sp.completedCount = len(completed)
-	if eof {
-		for _, ch := range completed {
-			if _, needed := ImplicitClose(ch); needed {
-				incomplete = true
-			}
-		}
-	}
+	incomplete := sp.completedIncomplete
 
-	mergedStmts := make(map[string]*Statement, len(sp.completedStmts)+1)
-	for k, v := range sp.completedStmts {
-		mergedStmts[k] = v
-	}
+	mergedStmts := maps.Clone(sp.completedStmts)
 	mergedOrder := slices.Clone(sp.completedOrder)
 
 	if pending != "" {
@@ -169,13 +160,8 @@ func (sp *StreamParser) recomputeLocked(eof bool) *Document {
 	}
 
 	doc := evaluateParsedStatements(sp.lib, mergedStmts, mergedOrder, incomplete, !eof, nil)
-	if eof && prepared != "" && len(mergedStmts) == 0 {
-		doc.Errors = append(doc.Errors, Diagnostic{
-			Source:  "parser",
-			Code:    "parse-failed",
-			Message: "Response contained text but yielded no OpenUI statements",
-		})
+	if eof {
+		appendParseFailedIfEmpty(doc, prepared, len(mergedStmts))
 	}
-	sp.cachedIncomplete = incomplete
 	return doc
 }

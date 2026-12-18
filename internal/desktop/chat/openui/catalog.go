@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // PropSpec describes a single positional property or parameter in a LibrarySpec.
@@ -447,183 +448,63 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add := func(name string, props ...PropSpec) {
 		lib.Components[name] = &ComponentSpec{Name: name, Props: props}
 	}
+	reqStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string", Required: true} }
+	optStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string"} }
+	optNum := func(name string) PropSpec { return PropSpec{Name: name, Type: "number"} }
+	enumProp := func(name string, vals ...string) PropSpec { return PropSpec{Name: name, Type: "string", Enum: vals} }
+	reqArr := func(name string, items *PropSpec) PropSpec {
+		return PropSpec{Name: name, Type: "array", Required: true, Items: items}
+	}
+	optArr := func(name string, items *PropSpec) PropSpec { return PropSpec{Name: name, Type: "array", Items: items} }
+	bindStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string", Bindable: true} }
+	bindBool := func(name string) PropSpec { return PropSpec{Name: name, Type: "boolean", Bindable: true} }
+	actionSlot := func(name string) PropSpec { return PropSpec{Name: name, Type: "any", IsActionSlot: true} }
+	compArr := func(name string, allowed ...string) PropSpec {
+		return reqArr(name, &PropSpec{Type: "any", ComponentSlot: true, AllowedComponents: allowed})
+	}
+	statProps := []PropSpec{reqStr("label"), {Name: "value", Type: "any", Required: true}, optStr("delta")}
+	inputProps := []PropSpec{reqStr("name"), optStr("placeholder"), bindStr("value"), {Name: "rules", Type: "object"}}
+	boolCtrlProps := []PropSpec{reqStr("name"), optStr("label"), bindBool("checked")}
 
-	add("Stack",
-		PropSpec{Name: "children", Type: "array", Required: true, Items: anyChild},
-		PropSpec{Name: "direction", Type: "string", Enum: []string{"row", "column"}},
-		PropSpec{Name: "gap", Type: "number"},
-	)
-	add("Row",
-		PropSpec{Name: "children", Type: "array", Required: true, Items: anyChild},
-		PropSpec{Name: "gap", Type: "number"},
-	)
-	add("Column",
-		PropSpec{Name: "children", Type: "array", Required: true, Items: anyChild},
-		PropSpec{Name: "gap", Type: "number"},
-	)
-	add("Grid",
-		PropSpec{Name: "children", Type: "array", Required: true, Items: anyChild},
-		PropSpec{Name: "columns", Type: "number"},
-		PropSpec{Name: "gap", Type: "number"},
-	)
-	add("Card",
-		PropSpec{Name: "title", Type: "string", Required: true},
-		PropSpec{Name: "children", Type: "array", Items: anyChild},
-		PropSpec{Name: "subtitle", Type: "string"},
-	)
-	add("Header",
-		PropSpec{Name: "title", Type: "string", Required: true},
-		PropSpec{Name: "subtitle", Type: "string"},
-	)
-	add("Tabs",
-		PropSpec{Name: "items", Type: "array", Required: true, Items: anyChild},
-		PropSpec{Name: "value", Type: "string", Bindable: true},
-	)
-	add("TabItem",
-		PropSpec{Name: "value", Type: "string", Required: true},
-		PropSpec{Name: "label", Type: "string", Required: true},
-		PropSpec{Name: "children", Type: "array", Items: anyChild},
-	)
-	add("Divider",
-		PropSpec{Name: "label", Type: "string"},
-	)
-	add("Collapsible",
-		PropSpec{Name: "title", Type: "string", Required: true},
-		PropSpec{Name: "children", Type: "array", Items: anyChild},
-		PropSpec{Name: "open", Type: "boolean", Bindable: true},
-	)
-	add("Text",
-		PropSpec{Name: "text", Type: "string", Required: true},
-		PropSpec{Name: "variant", Type: "string", Enum: []string{"body", "heading", "muted", "code"}},
-	)
-	add("TextContent",
-		PropSpec{Name: "text", Type: "string", Required: true},
-	)
-	add("Heading",
-		PropSpec{Name: "text", Type: "string", Required: true},
-		PropSpec{Name: "level", Type: "number"},
-	)
-	add("Markdown",
-		PropSpec{Name: "content", Type: "string", Required: true},
-	)
-	add("Badge",
-		PropSpec{Name: "text", Type: "string", Required: true},
-		PropSpec{Name: "tone", Type: "string", Enum: []string{"neutral", "muted", "accent", "success", "warning", "error", "gray", "green", "red"}},
-	)
-	add("Tag",
-		PropSpec{Name: "text", Type: "string", Required: true},
-		PropSpec{Name: "color", Type: "string", Enum: []string{"gray", "green", "red", "accent", "warning"}},
-	)
-	add("Alert",
-		PropSpec{Name: "title", Type: "string", Required: true},
-		PropSpec{Name: "message", Type: "string"},
-		PropSpec{Name: "tone", Type: "string", Enum: []string{"info", "success", "warning", "error"}},
-	)
-	add("Stat",
-		PropSpec{Name: "label", Type: "string", Required: true},
-		PropSpec{Name: "value", Type: "any", Required: true},
-		PropSpec{Name: "delta", Type: "string"},
-	)
-	add("KPI",
-		PropSpec{Name: "label", Type: "string", Required: true},
-		PropSpec{Name: "value", Type: "any", Required: true},
-		PropSpec{Name: "delta", Type: "string"},
-	)
-	add("Metric",
-		PropSpec{Name: "label", Type: "string", Required: true},
-		PropSpec{Name: "value", Type: "number", Required: true},
-	)
-	add("Table",
-		PropSpec{Name: "columns", Type: "array", Required: true, Items: &PropSpec{Type: "any", ComponentSlot: true, AllowedComponents: []string{"Col"}}},
-	)
-	add("Col",
-		PropSpec{Name: "label", Type: "string", Required: true},
-		PropSpec{Name: "data", Type: "array"},
-	)
-	add("List",
-		PropSpec{Name: "items", Type: "array", Required: true},
-	)
-	add("Code",
-		PropSpec{Name: "code", Type: "string", Required: true},
-		PropSpec{Name: "language", Type: "string"},
-	)
-	add("Diff",
-		PropSpec{Name: "path", Type: "string", Required: true},
-		PropSpec{Name: "patch", Type: "string", Required: true},
-	)
-	add("Chart",
-		PropSpec{Name: "title", Type: "string", Required: true},
-		PropSpec{Name: "type", Type: "string", Enum: []string{"bar", "line", "scatter"}},
-		PropSpec{Name: "labels", Type: "array"},
-		PropSpec{Name: "series", Type: "array"},
-	)
-	add("BarChart",
-		PropSpec{Name: "labels", Type: "array", Required: true},
-		PropSpec{Name: "series", Type: "array", Required: true},
-		PropSpec{Name: "title", Type: "string"},
-	)
-	add("LineChart",
-		PropSpec{Name: "labels", Type: "array", Required: true},
-		PropSpec{Name: "series", Type: "array", Required: true},
-		PropSpec{Name: "title", Type: "string"},
-	)
-	add("Series",
-		PropSpec{Name: "name", Type: "string", Required: true},
-		PropSpec{Name: "values", Type: "array", Required: true},
-	)
-	add("Button",
-		PropSpec{Name: "label", Type: "string", Required: true},
-		PropSpec{Name: "action", Type: "any", IsActionSlot: true},
-		PropSpec{Name: "variant", Type: "string", Enum: []string{"primary", "secondary", "danger"}},
-		PropSpec{Name: "share", Type: "any", IsActionSlot: true},
-	)
-	add("Buttons",
-		PropSpec{Name: "children", Type: "array", Required: true, Items: anyChild},
-	)
-	add("Form",
-		PropSpec{Name: "name", Type: "string", Required: true},
-		PropSpec{Name: "children", Type: "array", Required: true, Items: anyChild},
-	)
-	add("FormControl",
-		PropSpec{Name: "label", Type: "string", Required: true},
-		PropSpec{Name: "child", Type: "any", Required: true, ComponentSlot: true},
-	)
-	add("Input",
-		PropSpec{Name: "name", Type: "string", Required: true},
-		PropSpec{Name: "placeholder", Type: "string"},
-		PropSpec{Name: "value", Type: "string", Bindable: true},
-		PropSpec{Name: "rules", Type: "object"},
-	)
-	add("TextArea",
-		PropSpec{Name: "name", Type: "string", Required: true},
-		PropSpec{Name: "placeholder", Type: "string"},
-		PropSpec{Name: "value", Type: "string", Bindable: true},
-		PropSpec{Name: "rules", Type: "object"},
-	)
-	add("Select",
-		PropSpec{Name: "name", Type: "string", Required: true},
-		PropSpec{
-			Name:     "items",
-			Type:     "array",
-			Required: true,
-			Items:    &PropSpec{Type: "any", ComponentSlot: true, AllowedComponents: []string{"SelectItem"}},
-		},
-		PropSpec{Name: "value", Type: "string", Bindable: true},
-	)
-	add("SelectItem",
-		PropSpec{Name: "value", Type: "string", Required: true},
-		PropSpec{Name: "label", Type: "string", Required: true},
-	)
-	add("Checkbox",
-		PropSpec{Name: "name", Type: "string", Required: true},
-		PropSpec{Name: "label", Type: "string"},
-		PropSpec{Name: "checked", Type: "boolean", Bindable: true},
-	)
-	add("Toggle",
-		PropSpec{Name: "name", Type: "string", Required: true},
-		PropSpec{Name: "label", Type: "string"},
-		PropSpec{Name: "checked", Type: "boolean", Bindable: true},
-	)
+	add("Stack", reqArr("children", anyChild), enumProp("direction", "row", "column"), optNum("gap"))
+	add("Row", reqArr("children", anyChild), optNum("gap"))
+	add("Column", reqArr("children", anyChild), optNum("gap"))
+	add("Grid", reqArr("children", anyChild), optNum("columns"), optNum("gap"))
+	add("Card", reqStr("title"), optArr("children", anyChild), optStr("subtitle"))
+	add("Header", reqStr("title"), optStr("subtitle"))
+	add("Tabs", reqArr("items", anyChild), bindStr("value"))
+	add("TabItem", reqStr("value"), reqStr("label"), optArr("children", anyChild))
+	add("Divider", optStr("label"))
+	add("Collapsible", reqStr("title"), optArr("children", anyChild), bindBool("open"))
+	add("Text", reqStr("text"), enumProp("variant", "body", "heading", "muted", "code"))
+	add("TextContent", reqStr("text"))
+	add("Heading", reqStr("text"), optNum("level"))
+	add("Markdown", reqStr("content"))
+	add("Badge", reqStr("text"), enumProp("tone", "neutral", "muted", "accent", "success", "warning", "error", "gray", "green", "red"))
+	add("Tag", reqStr("text"), enumProp("color", "gray", "green", "red", "accent", "warning"))
+	add("Alert", reqStr("title"), optStr("message"), enumProp("tone", "info", "success", "warning", "error"))
+	add("Stat", statProps...)
+	add("KPI", statProps...)
+	add("Metric", reqStr("label"), PropSpec{Name: "value", Type: "number", Required: true})
+	add("Table", compArr("columns", "Col"))
+	add("Col", reqStr("label"), optArr("data", nil))
+	add("List", reqArr("items", nil))
+	add("Code", reqStr("code"), optStr("language"))
+	add("Diff", reqStr("path"), reqStr("patch"))
+	add("Chart", reqStr("title"), enumProp("type", "bar", "line", "scatter"), optArr("labels", nil), optArr("series", nil))
+	add("BarChart", reqArr("labels", nil), reqArr("series", nil), optStr("title"))
+	add("LineChart", reqArr("labels", nil), reqArr("series", nil), optStr("title"))
+	add("Series", reqStr("name"), reqArr("values", nil))
+	add("Button", reqStr("label"), actionSlot("action"), enumProp("variant", "primary", "secondary", "danger"), actionSlot("share"))
+	add("Buttons", reqArr("children", anyChild))
+	add("Form", reqStr("name"), reqArr("children", anyChild))
+	add("FormControl", reqStr("label"), PropSpec{Name: "child", Type: "any", Required: true, ComponentSlot: true})
+	add("Input", inputProps...)
+	add("TextArea", inputProps...)
+	add("Select", reqStr("name"), compArr("items", "SelectItem"), bindStr("value"))
+	add("SelectItem", reqStr("value"), reqStr("label"))
+	add("Checkbox", boolCtrlProps...)
+	add("Toggle", boolCtrlProps...)
 	return lib
 }
 
@@ -632,6 +513,11 @@ var (
 	parseFloatRe   = regexp.MustCompile(`^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)`)
 )
 
+func ruleBool(rules map[string]any, key string) bool {
+	b, _ := rules[key].(bool)
+	return b
+}
+
 // ValidateField validates value against OpenUI Lang 1.0 form validation rules
 // (required, email, url, numeric, minLength, maxLength, min, max, pattern).
 func ValidateField(rules map[string]any, value any) (bool, string) {
@@ -639,56 +525,46 @@ func ValidateField(rules map[string]any, value any) (bool, string) {
 		return true, ""
 	}
 	empty := isEmptyValidationValue(value)
-	if req, ok := rules["required"].(bool); ok && req {
-		if empty {
-			return false, "This field is required"
-		}
+	if ruleBool(rules, "required") && empty {
+		return false, "This field is required"
 	}
 	if empty {
 		return true, ""
 	}
 	strVal := toStringJS(value)
-	if em, ok := rules["email"].(bool); ok && em {
-		if !emailRuleRegex.MatchString(strVal) {
-			return false, "Enter a valid email address"
-		}
+	if ruleBool(rules, "email") && !emailRuleRegex.MatchString(strVal) {
+		return false, "Enter a valid email address"
 	}
-	if uFlag, ok := rules["url"].(bool); ok && uFlag {
+	if ruleBool(rules, "url") {
 		u, err := url.Parse(strVal)
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return false, "Enter a valid URL"
 		}
 	}
-	if numFlag, ok := rules["numeric"].(bool); ok && numFlag {
+	if ruleBool(rules, "numeric") {
 		if _, ok := jsParseFloat(value); !ok {
 			return false, "Enter a numeric value"
 		}
 	}
-	if minLen, ok := ruleNumber(rules["minLength"]); ok {
-		if float64(len([]rune(strVal))) < minLen {
-			return false, fmt.Sprintf("Must be at least %.0f characters", minLen)
-		}
+	runeLen := float64(utf8.RuneCountInString(strVal))
+	if minLen, ok := ruleNumber(rules["minLength"]); ok && runeLen < minLen {
+		return false, fmt.Sprintf("Must be at least %.0f characters", minLen)
 	}
-	if maxLen, ok := ruleNumber(rules["maxLength"]); ok {
-		if float64(len([]rune(strVal))) > maxLen {
-			return false, fmt.Sprintf("Must be at most %.0f characters", maxLen)
-		}
+	if maxLen, ok := ruleNumber(rules["maxLength"]); ok && runeLen > maxLen {
+		return false, fmt.Sprintf("Must be at most %.0f characters", maxLen)
 	}
 	if minVal, ok := ruleNumber(rules["min"]); ok {
-		n, ok := jsParseFloat(value)
-		if !ok || n < minVal {
+		if n, ok := jsParseFloat(value); !ok || n < minVal {
 			return false, fmt.Sprintf("Must be at least %v", minVal)
 		}
 	}
 	if maxVal, ok := ruleNumber(rules["max"]); ok {
-		n, ok := jsParseFloat(value)
-		if !ok || n > maxVal {
+		if n, ok := jsParseFloat(value); !ok || n > maxVal {
 			return false, fmt.Sprintf("Must be at most %v", maxVal)
 		}
 	}
 	if pat, ok := rules["pattern"].(string); ok && pat != "" {
-		re, err := regexp.Compile(pat)
-		if err == nil && !re.MatchString(strVal) {
+		if re, err := regexp.Compile(pat); err == nil && !re.MatchString(strVal) {
 			return false, "Value does not match required pattern"
 		}
 	}
@@ -723,24 +599,21 @@ func ruleNumber(v any) (float64, bool) {
 }
 
 func jsParseFloat(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, !math.IsNaN(x)
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
-	case string:
-		trimmed := strings.TrimSpace(x)
-		if trimmed == "" {
-			return 0, false
-		}
-		m := parseFloatRe.FindString(trimmed)
-		if m == "" {
-			return 0, false
-		}
-		f, err := strconv.ParseFloat(m, 64)
-		return f, err == nil && !math.IsNaN(f)
+	if n, ok := ruleNumber(v); ok {
+		return n, true
 	}
-	return 0, false
+	str, ok := v.(string)
+	if !ok {
+		return 0, false
+	}
+	trimmed := strings.TrimSpace(str)
+	if trimmed == "" {
+		return 0, false
+	}
+	m := parseFloatRe.FindString(trimmed)
+	if m == "" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(m, 64)
+	return f, err == nil && !math.IsNaN(f)
 }

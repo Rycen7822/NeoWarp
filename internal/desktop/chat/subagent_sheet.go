@@ -81,12 +81,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		pill.OnClick(func() { open.Set(!open.Peek()) })
 		pill.Children(func() {
 			icons.Render(icons.Agent, 13)
-			ui.Text(pillLabel).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			compactText(t, pillLabel, kit.Color(p.TextMain), s.FontWeight(s.Medium))
 		})
 
 		ui.Show(open, func() {
@@ -103,12 +98,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					)...,
 				)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text("Workers & Background Tasks").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
+					compactText(t, "Workers & Background Tasks", kit.Color(p.TextMain), s.FontWeight(s.Semibold))
 					ui.Spacer()
 					codeHeaderAction(t, icons.Stop, "Stop all", "Stop all workers", func() {
 						open.Set(false)
@@ -139,13 +129,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 							state.OpenSubagent(w.ID)
 						})
 						openRow.Children(func() {
-							ui.Text(w.Name).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.FontWeight(s.Medium),
-								s.TextColor(kit.Color(p.TextMain)),
-								s.SingleLine(true),
-							)
+							compactText(t, w.Name, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.SingleLine(true))
 							tone := kit.BadgeMuted
 							if w.NeedsAttention || w.Status == "needs-you" {
 								tone = kit.BadgeWarning
@@ -249,13 +233,13 @@ func RenderSubagentSheet(
 
 			sheet.Children(func() {
 				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(6),
-					s.Padding(6, pad),
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-					s.BorderColor(kit.Color(p.Outline)),
+					headerBarAttrs(
+						t,
+						kit.Color(p.Surface1),
+						kit.Color(p.Outline),
+						s.Gap(6),
+						s.Padding(6, pad),
+					)...,
 				).Children(func() {
 					codeHeaderAction(t, icons.ChevronLeft, "Main agent", "Back to main agent", func() {
 						state.CloseSubagent()
@@ -304,22 +288,17 @@ func RenderSubagentSheet(
 						bannerName = peer.Name
 					}
 					ui.Row().Role(ui.RoleStatus).Label("Cross-agent attention banner").Style(
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Gap(8),
-						s.Padding(5, pad),
-						s.Background(kit.Color(p.Surface2)),
-						s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-						s.BorderColor(kit.Color(p.StatusWarning)),
+						headerBarAttrs(
+							t,
+							kit.Color(p.Surface2),
+							kit.Color(p.StatusWarning),
+							s.Gap(8),
+							s.Padding(5, pad),
+						)...,
 					).Children(func() {
-						ui.Text(bannerName+" needs you").Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.FontWeight(s.Medium),
-							s.TextColor(kit.Color(p.StatusWarning)),
-						)
+						compactText(t, bannerName+" needs you", kit.Color(p.StatusWarning), s.FontWeight(s.Medium))
 						ui.Spacer()
-						promptActionButton(t, "Show", "Show "+bannerName, true, false, func() {
+						promptActionButton(t, "Show", "Show "+bannerName, buttonPrimary, func() {
 							if hasPeer {
 								state.OpenSubagent(peer.ID)
 							} else {
@@ -361,12 +340,7 @@ func RenderSubagentSheet(
 								return capH
 							}
 							return 220
-						}, func(res PromptResolution) {
-							state.ActivePrompt.Set(nil)
-							if actions != nil {
-								actions.ResolvePrompt(res)
-							}
-						})
+						}, resolveSessionPrompt(state, actions))
 					})
 				})
 			})
@@ -401,25 +375,19 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 	)
 	root.Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(4, float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.Outline)),
+			headerBarAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.Outline),
+				s.NoShrink(true),
+				s.Gap(8),
+				s.Padding(4, float32(r.PanelRadius)),
+			)...,
 		).Children(func() {
 			icons.Render(icons.Terminal, 14)
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Live PTY Cover", Tone: kit.BadgeAccent})
-			ui.Text(termLabel).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Grow(1),
-				s.SingleLine(true),
-			)
-			promptActionButton(t, "Show terminal", "Show underlying terminal", false, false, func() {
+			compactText(t, termLabel, kit.Color(p.TextSub), s.Grow(1), s.SingleLine(true))
+			promptActionButton(t, "Show terminal", "Show underlying terminal", buttonSecondary, func() {
 				if props.OnShowTerminal != nil {
 					props.OnShowTerminal()
 				}

@@ -103,42 +103,31 @@ func GroupToolBlocks(rowID string, blocks []ToolBlock) []ToolSegment {
 	return out
 }
 
+func pickVerb(live bool, prog, past string) string {
+	if live {
+		return prog
+	}
+	return past
+}
+
 // ToolVerb returns a humanized progressive or past verb for a tool name.
 func ToolVerb(name string, status ToolStatus) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	live := status == ToolStatusRunning
 	switch {
 	case strings.Contains(lower, "read") || strings.Contains(lower, "view"):
-		if live {
-			return "Reading"
-		}
-		return "Read"
+		return pickVerb(live, "Reading", "Read")
 	case strings.Contains(lower, "edit") || strings.Contains(lower, "write") || strings.Contains(lower, "patch"):
-		if live {
-			return "Editing"
-		}
-		return "Edited"
+		return pickVerb(live, "Editing", "Edited")
 	case strings.Contains(lower, "search") || strings.Contains(lower, "grep") || strings.Contains(lower, "find"):
-		if live {
-			return "Searching"
-		}
-		return "Searched"
+		return pickVerb(live, "Searching", "Searched")
 	case strings.Contains(lower, "bash") || strings.Contains(lower, "shell") || strings.Contains(lower, "exec") ||
 		strings.Contains(lower, "run") || strings.Contains(lower, "cmd"):
-		if live {
-			return "Running"
-		}
-		return "Ran"
+		return pickVerb(live, "Running", "Ran")
 	case lower == "thinking" || lower == "reasoning":
-		if live {
-			return "Thinking"
-		}
-		return "Thought"
+		return pickVerb(live, "Thinking", "Thought")
 	default:
-		if live {
-			return "Running"
-		}
-		return "Ran"
+		return pickVerb(live, "Running", "Ran")
 	}
 }
 
@@ -315,8 +304,7 @@ func turnAnswerRows(rows []*MessageRow) map[int]bool {
 	return answers
 }
 
-func setToMap(set *ui.Set[string]) map[string]bool {
-	keys := set.Keys()
+func keysToSet(keys []string) map[string]bool {
 	out := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		out[k] = true
@@ -324,13 +312,12 @@ func setToMap(set *ui.Set[string]) map[string]bool {
 	return out
 }
 
+func setToMap(set *ui.Set[string]) map[string]bool {
+	return keysToSet(set.Keys())
+}
+
 func peekSetToMap(set *ui.Set[string]) map[string]bool {
-	keys := set.PeekKeys()
-	out := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		out[k] = true
-	}
-	return out
+	return keysToSet(set.PeekKeys())
 }
 
 // VisibleRowIndex returns the index of messageID inside the folded visible row

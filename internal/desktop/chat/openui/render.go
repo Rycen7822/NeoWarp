@@ -2,6 +2,7 @@ package openui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -129,20 +130,8 @@ func (rc *renderCtx) renderRoot() {
 	}
 	rc.runPass(func() {
 		if st, ok := rc.doc.Statements[rc.doc.EntryName]; ok && st != nil && st.Expr != nil {
-			if !isDirectComponentExpr(rc.doc, st.Expr) {
-				deps := collectReactiveDeps(rc.doc, st.Expr)
-				if !deps.empty() {
-					expr := st.Expr
-					entry := rc.doc.EntryName
-					ui.Dynamic(func() {
-						rc.runPass(func() {
-							rc.trackDeps(deps)
-							val := rc.evalLive(expr, entry, nil)
-							rc.renderDynamicValue(val, "")
-						})
-					})
-					return
-				}
+			if !isDirectComponentExpr(rc.doc, st.Expr) && rc.renderReactiveExpr(st.Expr, rc.doc.EntryName, "", nil) {
+				return
 			}
 		}
 		if rc.doc.Root != nil {
@@ -160,25 +149,38 @@ func (rc *renderCtx) trackDeps(deps reactiveDeps) {
 	}
 }
 
+func (rc *renderCtx) renderDynamicDeps(deps reactiveDeps, fn func()) {
+	ui.Dynamic(func() {
+		rc.runPass(func() {
+			rc.trackDeps(deps)
+			fn()
+		})
+	})
+}
+
+func (rc *renderCtx) renderReactiveExpr(expr Expr, stmtID, formName string, locals map[string]any) bool {
+	deps := collectReactiveDeps(rc.doc, expr)
+	if deps.empty() {
+		return false
+	}
+	rc.renderDynamicDeps(deps, func() {
+		rc.renderDynamicValue(rc.evalLive(expr, stmtID, locals), formName)
+	})
+	return true
+}
+
 func (rc *renderCtx) evalLive(expr Expr, stmtID string, locals map[string]any) any {
 	if rc.doc == nil || expr == nil {
 		return nil
 	}
-	ev := newEvalContext(rc.doc.Library, rc.doc.Statements, rc.doc.Order, rc.doc.Streaming, rc.rt)
-	if len(locals) > 0 {
-		ev.locals = cloneLocals(locals)
-	}
-	return ev.evalExpr(expr, stmtID, true)
+	return newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, locals).evalExpr(expr, stmtID, true)
 }
 
 func (rc *renderCtx) evalComponentLive(call *CallExpr, stmtID string, locals map[string]any) *ComponentNode {
 	if rc.doc == nil || call == nil {
 		return nil
 	}
-	ev := newEvalContext(rc.doc.Library, rc.doc.Statements, rc.doc.Order, rc.doc.Streaming, rc.rt)
-	if len(locals) > 0 {
-		ev.locals = cloneLocals(locals)
-	}
+	ev := newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, locals)
 	if cn, ok := ev.evalComponentCall(call, stmtID, true).(*ComponentNode); ok {
 		return cn
 	}
@@ -288,29 +290,11 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 		rc.renderGridNode(node, formName)
 
 	case "Card":
-		ui.Column().Role(ui.RoleGroup).Label("Card "+propString(node, "title")).Style(
-			s.Width(s.Fill),
-			s.Padding(pad),
-			s.Gap(pad),
-			s.Radius(pad),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+		ui.Column().Role(ui.RoleGroup).Label("Card " + propString(node, "title")).Style(
+			openuiSurfaceAttrs(t, kit.Color(p.Surface1), kit.Color(p.Outline), pad, s.Width(s.Fill), s.Padding(pad), s.Gap(pad))...,
 		).Children(func() {
-			rc.optionalReactiveText(
-				node,
-				"title",
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-			rc.optionalReactiveText(
-				node,
-				"subtitle",
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			rc.optionalReactiveText(node, "title", openuiTextAttrs(t, kit.Color(p.TextMain), s.FontWeight(s.Semibold))...)
+			rc.optionalReactiveText(node, "subtitle", openuiCompactTextAttrs(t, kit.Color(p.TextSub))...)
 			rc.renderChildrenProp(node, "children", formName)
 		})
 
@@ -320,18 +304,9 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 				node,
 				"title",
 				propString(node, "title"),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(t.UIFont.Size+3),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
+				openuiTextAttrs(t, kit.Color(p.TextMain), s.FontSize(t.UIFont.Size+3), s.FontWeight(s.Semibold))...,
 			)
-			rc.optionalReactiveText(
-				node,
-				"subtitle",
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			rc.optionalReactiveText(node, "subtitle", openuiCompactTextAttrs(t, kit.Color(p.TextSub))...)
 		})
 
 	case "Tabs":
@@ -342,7 +317,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 
 	case "Text", "TextContent":
 		variant := propString(node, "variant")
-		attrs := []s.Attr{kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextMain))}
+		attrs := openuiTextAttrs(t, kit.Color(p.TextMain))
 		switch variant {
 		case "heading":
 			attrs = append(attrs, s.FontSize(t.UIFont.Size+2), s.FontWeight(s.Semibold))
@@ -360,45 +335,21 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 			node,
 			"text",
 			propString(node, "text"),
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(t.UIFont.Size+delta),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
+			openuiTextAttrs(t, kit.Color(p.TextMain), s.FontSize(t.UIFont.Size+delta), s.FontWeight(s.Semibold))...,
 		)
 
 	case "Stat", "KPI", "Metric":
 		ui.Column().Role(ui.RoleGroup).Style(
-			s.Padding(pad),
-			s.Gap(2),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			openuiCardAttrs(t, kit.Color(p.Surface2), s.Padding(pad), s.Gap(2))...,
 		).Children(func() {
-			rc.reactiveText(
-				node,
-				"label",
-				propString(node, "label"),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			rc.reactiveText(node, "label", propString(node, "label"), openuiCompactTextAttrs(t, kit.Color(p.TextSub))...)
 			rc.reactiveTabularText(
 				node,
 				"value",
 				toStringJS(node.Props["value"]),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(t.UIFont.Size+4),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
+				openuiTextAttrs(t, kit.Color(p.TextMain), s.FontSize(t.UIFont.Size+4), s.FontWeight(s.Semibold))...,
 			)
-			rc.optionalReactiveText(
-				node,
-				"delta",
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.StatusGreen)),
-			)
+			rc.optionalReactiveText(node, "delta", openuiCompactTextAttrs(t, kit.Color(p.StatusGreen))...)
 		})
 
 	case "Form":
@@ -413,10 +364,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 				node,
 				"label",
 				propString(node, "label"),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextSub)),
+				openuiCompactTextAttrs(t, kit.Color(p.TextSub), s.FontWeight(s.Medium))...,
 			)
 			rc.renderChildrenProp(node, "child", formName)
 		})
@@ -441,16 +389,11 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 func (rc *renderCtx) renderReactiveLeaf(node *ComponentNode, formName string) {
 	if node.rawExpr != nil {
 		if deps := collectReactiveDeps(rc.doc, node.rawExpr); !deps.empty() {
-			call := node.rawExpr
-			stmtID := node.StatementID
-			locals := node.locals
-			ui.Dynamic(func() {
-				rc.runPass(func() {
-					rc.trackDeps(deps)
-					if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
-						rc.renderLeafStatic(fresh, formName)
-					}
-				})
+			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+			rc.renderDynamicDeps(deps, func() {
+				if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
+					rc.renderLeafStatic(fresh, formName)
+				}
 			})
 			return
 		}
@@ -477,11 +420,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(pad)).Children(func() {
 			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(kit.Color(p.Outline)))
 			if lbl := propString(node, "label"); lbl != "" {
-				ui.Text(lbl).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				ui.Text(lbl).Style(openuiCompactTextAttrs(t, kit.Color(p.TextSub))...)
 				ui.Box().Style(s.Grow(1), s.Height(1), s.Background(kit.Color(p.Outline)))
 			}
 		})
@@ -514,21 +453,11 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 			border = p.StatusError
 		}
 		ui.Column().Role(ui.RoleStatus).Style(
-			s.Width(s.Fill),
-			s.Padding(pad),
-			s.Gap(4),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(border)),
+			openuiSurfaceAttrs(t, kit.Color(p.Surface2), kit.Color(border), float32(r.ControlRadius), s.Width(s.Fill), s.Padding(pad), s.Gap(4))...,
 		).Children(func() {
-			ui.Text(propString(node, "title")).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			ui.Text(propString(node, "title")).Style(openuiTextAttrs(t, kit.Color(p.TextMain), s.FontWeight(s.Semibold))...)
 			if msg := propString(node, "message"); msg != "" {
-				ui.Text(msg).Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextSub)))
+				ui.Text(msg).Style(openuiTextAttrs(t, kit.Color(p.TextSub))...)
 			}
 		})
 
@@ -540,12 +469,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 
 	case "Code":
 		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(pad),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			openuiCardAttrs(t, kit.Color(p.Surface1), s.Width(s.Fill), s.Padding(pad))...,
 		).Children(func() {
 			ui.Text(propString(node, "code")).Style(
 				kit.ApplyTerminalFont(t.TerminalFont),
@@ -584,17 +508,7 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 		rc.renderDynamicValue(node.Props[propName], formName)
 		return
 	}
-	deps := collectReactiveDeps(rc.doc, chExpr)
-	if !deps.empty() {
-		expr := chExpr
-		stmtID := node.StatementID
-		locals := node.locals
-		ui.Dynamic(func() {
-			rc.runPass(func() {
-				rc.trackDeps(deps)
-				rc.renderDynamicValue(rc.evalLive(expr, stmtID, locals), formName)
-			})
-		})
+	if rc.renderReactiveExpr(chExpr, node.StatementID, formName, node.locals) {
 		return
 	}
 	rc.renderDynamicValue(node.Props[propName], formName)
@@ -604,25 +518,10 @@ func (rc *renderCtx) renderChildExpr(elExpr Expr, parentStmtID, formName string,
 	if rc.limitReached {
 		return
 	}
-	if isDirectComponentExpr(rc.doc, elExpr) {
-		val := rc.evalLive(elExpr, parentStmtID, locals)
-		rc.renderDynamicValue(val, formName)
+	if !isDirectComponentExpr(rc.doc, elExpr) && rc.renderReactiveExpr(elExpr, parentStmtID, formName, locals) {
 		return
 	}
-	deps := collectReactiveDeps(rc.doc, elExpr)
-	if !deps.empty() {
-		expr := elExpr
-		ui.Dynamic(func() {
-			rc.runPass(func() {
-				rc.trackDeps(deps)
-				val := rc.evalLive(expr, parentStmtID, locals)
-				rc.renderDynamicValue(val, formName)
-			})
-		})
-		return
-	}
-	val := rc.evalLive(elExpr, parentStmtID, locals)
-	rc.renderDynamicValue(val, formName)
+	rc.renderDynamicValue(rc.evalLive(elExpr, parentStmtID, locals), formName)
 }
 
 func (rc *renderCtx) renderDynamicValue(val any, formName string) {
@@ -910,17 +809,10 @@ func (rc *renderCtx) renderListNode(node *ComponentNode, formName string) {
 
 func renderDiffNode(t kit.Tokens, node *ComponentNode) {
 	p := t.Palette
-	r := t.Ruler
 	path := propString(node, "path")
 	patch := propString(node, "patch")
-	box := ui.Box().Label("OpenUI diff "+path).Style(
-		s.Width(s.Fill),
-		s.MaxHeight(360),
-		s.Overflow(s.Scroll),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+	box := ui.Box().Label("OpenUI diff " + path).Style(
+		openuiCardAttrs(t, kit.Color(p.Raw.Background), s.Width(s.Fill), s.MaxHeight(360), s.Overflow(s.Scroll))...,
 	)
 	box.Children(func() {
 		if files, err := editor.ParsePatch(patch); err == nil && len(files) > 0 {
@@ -1026,7 +918,6 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi bool) {
 	t := rc.t
 	p := t.Palette
-	r := t.Ruler
 	name := propString(node, "name")
 	placeholder := propString(node, "placeholder")
 	compType := "input"
@@ -1049,16 +940,14 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-		styleAttrs := []s.Attr{
+		styleAttrs := openuiCardAttrs(
+			t,
+			kit.Color(p.Raw.Background),
 			kit.ApplyUIFont(t.UIFont),
 			s.Width(s.Fill),
 			s.Padding(5, 8),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Raw.Background)),
 			s.TextColor(kit.Color(p.TextMain)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-		}
+		)
 		if multi {
 			ta := ui.TextArea(valSig).Lines(2, 6).Placeholder(placeholder)
 			ta.Label(name).OnChange(onEdit)
@@ -1069,11 +958,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 			in.Style(styleAttrs...)
 		}
 		ui.Show(func() bool { return errSig.Get() != "" }, func() {
-			ui.Text(errSig.Get).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.StatusError)),
-			)
+			ui.Text(errSig.Get).Style(openuiCompactTextAttrs(t, kit.Color(p.StatusError))...)
 		})
 	})
 }
@@ -1146,13 +1031,15 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 		border = p.StatusError
 	}
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
-		s.Align(s.Center),
-		s.Padding(5, 12),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(bg)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(border)),
-		s.Cursor(s.CursorPointer),
+		openuiSurfaceAttrs(
+			t,
+			kit.Color(bg),
+			kit.Color(border),
+			float32(r.ControlRadius),
+			s.Align(s.Center),
+			s.Padding(5, 12),
+			s.Cursor(s.CursorPointer),
+		)...,
 	)
 	btn.OnClick(func() {
 		if plan, ok := node.Props["action"].(*ActionPlan); ok {
@@ -1174,22 +1061,49 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 		}, formName, rc.onAction)
 	})
 	btn.Children(func() {
-		rc.reactiveText(
-			node,
-			"label",
-			label,
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(fg)),
-			s.NoWrap(true),
-		)
+		rc.reactiveText(node, "label", label, openuiTextAttrs(t, kit.Color(fg), s.FontWeight(s.Medium), s.NoWrap(true))...)
 	})
+}
+
+func openuiSurfaceAttrs(t kit.Tokens, bg, border s.Color, radius float32, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 4+len(extra))
+	attrs = append(attrs,
+		s.Radius(radius),
+		s.Background(bg),
+		s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+		s.BorderColor(border),
+	)
+	return append(attrs, extra...)
+}
+
+func openuiCardAttrs(t kit.Tokens, bg s.Color, extra ...s.Attr) []s.Attr {
+	return openuiSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), float32(t.Ruler.ControlRadius), extra...)
+}
+
+func openuiTextAttrs(t kit.Tokens, color s.Color, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 2+len(extra))
+	attrs = append(attrs, kit.ApplyUIFont(t.UIFont), s.TextColor(color))
+	return append(attrs, extra...)
+}
+
+func openuiCompactTextAttrs(t kit.Tokens, color s.Color, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 3+len(extra))
+	attrs = append(attrs,
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(kit.CompactFontSize(t.UIFont)),
+		s.TextColor(color),
+	)
+	return append(attrs, extra...)
+}
+
+func isDirectComponentCall(call *CallExpr) bool {
+	return !call.IsFunc && call.Name != "Action" && call.Name != "Query" && call.Name != "Mutation"
 }
 
 func isDirectComponentExpr(doc *Document, expr Expr) bool {
 	switch x := expr.(type) {
 	case *CallExpr:
-		return !x.IsFunc && x.Name != "Action" && x.Name != "Query" && x.Name != "Mutation"
+		return isDirectComponentCall(x)
 	case *RefExpr:
 		if doc == nil || strings.HasPrefix(x.Name, "$") {
 			return false
@@ -1199,7 +1113,7 @@ func isDirectComponentExpr(doc *Document, expr Expr) bool {
 			return false
 		}
 		call, ok := st.Expr.(*CallExpr)
-		return ok && !call.IsFunc && call.Name != "Action" && call.Name != "Query" && call.Name != "Mutation"
+		return ok && isDirectComponentCall(call)
 	}
 	return false
 }
@@ -1265,12 +1179,7 @@ func collectReactiveDeps(doc *Document, expr Expr) reactiveDeps {
 	}
 	walkExpr(expr, 0, pre)
 
-	vars := make([]string, 0, len(varSet))
-	for v := range varSet {
-		vars = append(vars, v)
-	}
-	slices.Sort(vars)
-	return reactiveDeps{vars: vars, hasQueryOrMut: hasQM}
+	return reactiveDeps{vars: slices.Sorted(maps.Keys(varSet)), hasQueryOrMut: hasQM}
 }
 
 func renderErrorBadge(t kit.Tokens, msg string) {

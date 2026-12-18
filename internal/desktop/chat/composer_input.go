@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	s "github.com/egoist/mygo/style"
@@ -201,30 +200,19 @@ func HandleComposerKey(
 	}
 
 	if key == ui.KeyEnter {
-		if mods == ui.Shift {
+		switch mods {
+		case ui.Shift:
 			return ComposerKeyResult{Action: ComposerKeyInsertNewline}
-		}
-		if mods == 0 {
-			mode := DeliverySend
-			if busy {
-				if queueFollowUps {
-					mode = DeliveryQueue
-				} else {
-					mode = DeliverySteer
-				}
+		case 0:
+			return ComposerKeyResult{
+				Action:       ComposerKeySubmit,
+				DeliveryMode: resolveDeliveryMode(busy, queueFollowUps, false),
 			}
-			return ComposerKeyResult{Action: ComposerKeySubmit, DeliveryMode: mode}
-		}
-		if mods == ui.Ctrl || mods == ui.Cmd {
-			mode := DeliverySend
-			if busy {
-				if queueFollowUps {
-					mode = DeliverySteer
-				} else {
-					mode = DeliveryQueue
-				}
+		case ui.Ctrl, ui.Cmd:
+			return ComposerKeyResult{
+				Action:       ComposerKeySubmit,
+				DeliveryMode: resolveDeliveryMode(busy, queueFollowUps, true),
 			}
-			return ComposerKeyResult{Action: ComposerKeySubmit, DeliveryMode: mode}
 		}
 	}
 
@@ -374,6 +362,12 @@ func CopyMessageMarkdown(c *ui.Context, markdownText string) {
 	c.Clipboard().SetData(transfer.New(item))
 }
 
-func runeCount(s string) int {
-	return utf8.RuneCountInString(s)
+func resolveDeliveryMode(busy, queueFollowUps, invert bool) DeliveryMode {
+	if !busy {
+		return DeliverySend
+	}
+	if queueFollowUps != invert {
+		return DeliveryQueue
+	}
+	return DeliverySteer
 }

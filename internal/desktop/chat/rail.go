@@ -171,12 +171,25 @@ func RenderMessageRail(
 	jumpListOpen := ui.NewSignal(false)
 	searchQuery := ui.NewSignal("")
 
+	outline := ui.NewMemoFunc(func() []OutlineEntry {
+		return EffectiveOutline(state)
+	}, nil)
+
 	showRail := ui.NewMemo(func() bool {
 		if containerWidth != nil && containerWidth.Get() < MessageRailMinWidthPX {
 			return false
 		}
-		return len(EffectiveOutline(state)) > 0
+		return len(outline.Get()) > 0
 	})
+
+	openOverlay := func(longMode bool) {
+		previewOpen.Set(!longMode)
+		jumpListOpen.Set(longMode)
+	}
+	closeOverlays := func() {
+		previewOpen.Set(false)
+		jumpListOpen.Set(false)
+	}
 
 	jumpTo := func(ent OutlineEntry) {
 		state.ActiveOutlineID.Set(ent.MessageID)
@@ -189,8 +202,7 @@ func RenderMessageRail(
 		if activeID == "" {
 			return
 		}
-		entries := ui.Untrack(func() []OutlineEntry { return EffectiveOutline(state) })
-		for i, e := range entries {
+		for i, e := range outline.Peek() {
 			if e.MessageID == activeID {
 				if focusedIdx.Peek() != i {
 					focusedIdx.Set(i)
@@ -201,7 +213,7 @@ func RenderMessageRail(
 	})
 
 	ui.Watch(func() bool {
-		return len(EffectiveOutline(state)) > ShortChatRailThreshold
+		return len(outline.Get()) > ShortChatRailThreshold
 	}, func(longMode, _ bool) {
 		if longMode {
 			if previewOpen.Peek() {
@@ -233,31 +245,23 @@ func RenderMessageRail(
 		)
 
 		rail.OnKey(func(ev ui.KeyEvent) bool {
-			entries := ui.Untrack(func() []OutlineEntry { return EffectiveOutline(state) })
+			entries := outline.Peek()
 			if len(entries) == 0 {
 				return false
 			}
 			cur := min(max(focusedIdx.Peek(), 0), len(entries)-1)
 			if next, ok := RailStepIndex(ev.Key, cur, len(entries)); ok {
 				focusedIdx.Set(next)
-				if len(entries) > ShortChatRailThreshold {
-					previewOpen.Set(false)
-					jumpListOpen.Set(true)
-				} else {
-					jumpListOpen.Set(false)
-					previewOpen.Set(true)
-				}
+				openOverlay(len(entries) > ShortChatRailThreshold)
 				return true
 			}
 			switch ev.Key {
 			case ui.KeyEnter:
 				jumpTo(entries[cur])
-				previewOpen.Set(false)
-				jumpListOpen.Set(false)
+				closeOverlays()
 				return true
 			case ui.KeyEscape:
-				previewOpen.Set(false)
-				jumpListOpen.Set(false)
+				closeOverlays()
 				return true
 			}
 			return false
@@ -265,7 +269,7 @@ func RenderMessageRail(
 
 		rail.Children(func() {
 			ui.Dynamic(func() {
-				entries := EffectiveOutline(state)
+				entries := outline.Get()
 				if len(entries) == 0 {
 					return
 				}
@@ -291,14 +295,10 @@ func RenderMessageRail(
 					tickIdx := idx
 					tick.OnClick(func() {
 						focusedIdx.Set(tickIdx)
-						if longMode {
-							previewOpen.Set(false)
-							jumpListOpen.Set(true)
-							return
+						openOverlay(longMode)
+						if !longMode {
+							jumpTo(ent)
 						}
-						jumpListOpen.Set(false)
-						previewOpen.Set(true)
-						jumpTo(ent)
 					})
 				}
 
@@ -329,17 +329,13 @@ func RenderMessageRail(
 					chatPopoverAttrs(t, 8, 4, s.MaxWidth(240))...,
 				)
 				ui.Dynamic(func() {
-					entries := EffectiveOutline(state)
+					entries := outline.Get()
 					if len(entries) == 0 {
 						return
 					}
 					idx := min(max(focusedIdx.Get(), 0), len(entries)-1)
 					ent := entries[idx]
-					ui.Text(fmt.Sprintf("%d / %d", idx+1, len(entries))).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextHint)),
-					)
+					compactText(t, fmt.Sprintf("%d / %d", idx+1, len(entries)), kit.Color(p.TextHint))
 					ui.Text(ent.Title).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontWeight(s.Medium),
@@ -369,7 +365,7 @@ func RenderMessageRail(
 				ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(3)).Children(func() {
 					ui.Dynamic(func() {
 						q := strings.ToLower(strings.TrimSpace(searchQuery.Get()))
-						entries := EffectiveOutline(state)
+						entries := outline.Get()
 						for i, e := range entries {
 							ent := e
 							if q != "" && !strings.Contains(strings.ToLower(ent.Title+" "+ent.Preview), q) {
@@ -391,20 +387,8 @@ func RenderMessageRail(
 								jumpTo(ent)
 							})
 							btn.Children(func() {
-								kit.TabularText(
-									fmt.Sprintf("#%d", i+1),
-									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(kit.CompactFontSize(t.UIFont)),
-									s.TextColor(kit.Color(p.TextHint)),
-								)
-								ui.Text(ent.Title).Style(
-									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(kit.CompactFontSize(t.UIFont)),
-									s.TextColor(kit.Color(p.TextMain)),
-									s.Grow(1),
-									s.MinWidth(0),
-									s.SingleLine(true),
-								)
+								kit.TabularText(fmt.Sprintf("#%d", i+1), compactTextAttrs(t, kit.Color(p.TextHint))...)
+								compactText(t, ent.Title, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 							})
 						}
 					})

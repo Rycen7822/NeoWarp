@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -199,13 +200,7 @@ func RenderDock(
 		col := ui.Column().Style(
 			s.Width(s.Fill),
 			s.Gap(6),
-			s.Dynamic(func() s.Attr {
-				maxW := ContentWidthPX(state.ContentWidth.Get())
-				if maxW <= 0 {
-					return s.MaxWidth(s.Percent(100))
-				}
-				return s.MaxWidth(maxW)
-			}),
+			contentWidthMaxAttr(state),
 		)
 
 		col.Children(func() {
@@ -218,12 +213,7 @@ func RenderDock(
 				cs := state.PromptCardStateFor(req)
 				RenderPromptCard(t, cs, func() float32 {
 					return fitSig.Get().CardScrollMaxHeight
-				}, func(res PromptResolution) {
-					state.ActivePrompt.Set(nil)
-					if actions != nil {
-						actions.ResolvePrompt(res)
-					}
-				})
+				}, resolveSessionPrompt(state, actions))
 			})
 
 			renderUsageLimitDock(t, state, actions)
@@ -265,23 +255,16 @@ func renderUsageLimitDock(t kit.Tokens, state *SessionState, actions ChatActions
 			if u.ResetHint != "" {
 				msg += " \u00b7 " + u.ResetHint
 			}
-			ui.Text(msg).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.Grow(1),
-				s.MinWidth(0),
-				s.SingleLine(true),
-			)
+			compactText(t, msg, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			if u.CanContinue {
-				promptActionButton(t, "Continue", "Continue interrupted chat", true, false, func() {
+				promptActionButton(t, "Continue", "Continue interrupted chat", buttonPrimary, func() {
 					if actions != nil {
 						actions.ContinueInterrupted()
 					}
 				})
 			}
 			if u.CanSwitchAgent {
-				promptActionButton(t, "Switch agent", "Switch agent", false, false, func() {
+				promptActionButton(t, "Switch agent", "Switch agent", buttonSecondary, func() {
 					if actions != nil {
 						actions.SwitchAgent()
 					}
@@ -307,11 +290,9 @@ func renderComposerTrays(
 			return
 		}
 		ui.Row().Role(ui.RoleStatus).Label("Thread goal banner").Style(
-			chatSurfaceAttrs(
+			chatCardAttrs(
 				t,
 				kit.Color(p.Surface1),
-				kit.Color(p.Outline),
-				float32(r.ControlRadius),
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(6),
@@ -319,14 +300,7 @@ func renderComposerTrays(
 			)...,
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Goal", Tone: kit.BadgeAccent})
-			ui.Text(goal).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.Grow(1),
-				s.MinWidth(0),
-				s.SingleLine(true),
-			)
+			compactText(t, goal, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			codeHeaderAction(t, icons.Close, "Clear", "Clear thread goal", func() {
 				state.ThreadGoal.Set("")
 				if actions != nil {
@@ -349,11 +323,9 @@ func renderComposerTrays(
 		}
 		co := ui.CollapsibleBase(planOpen)
 		co.Trigger.Label("Plan progress").Style(
-			chatSurfaceAttrs(
+			chatCardAttrs(
 				t,
 				kit.Color(p.Surface1),
-				kit.Color(p.Outline),
-				float32(r.ControlRadius),
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(6),
@@ -362,12 +334,7 @@ func renderComposerTrays(
 			)...,
 		).Children(func() {
 			ui.Show(planOpen, func() { icons.Render(icons.ChevronDown, 12) }, func() { icons.Render(icons.ChevronRight, 12) })
-			ui.Text(fmt.Sprintf("Plan (%d/%d)", doneCount, len(steps))).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			compactText(t, fmt.Sprintf("Plan (%d/%d)", doneCount, len(steps)), kit.Color(p.TextMain), s.FontWeight(s.Medium))
 		})
 		co.Panel(func(panel ui.Element) {
 			panel.Style(s.Width(s.Fill), s.Padding(4, float32(r.PanelRadius)), s.Gap(2))
@@ -379,11 +346,7 @@ func renderComposerTrays(
 					} else if st.Status == "in-progress" {
 						mark = "\u25cf"
 					}
-					ui.Text(mark+" "+st.Title).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					compactText(t, mark+" "+st.Title, kit.Color(p.TextSub))
 				})
 			}
 		})
@@ -435,11 +398,9 @@ func renderQueueTray(
 		}
 		collapsed := fitSig.Get().QueueCollapsed
 		ui.Column().Role(ui.RoleRegion).Label("Queued messages").Style(
-			chatSurfaceAttrs(
+			chatCardAttrs(
 				t,
 				kit.Color(p.Surface1),
-				kit.Color(p.Outline),
-				float32(r.ControlRadius),
 				s.Width(s.Fill),
 				s.Gap(4),
 				s.Padding(6, float32(r.PanelRadius)),
@@ -499,7 +460,7 @@ func renderQueueTray(
 							s.Radius(float32(r.ControlRadius)),
 						)
 						ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-							promptActionButton(t, "Save", "Save queued edit", true, false, func() {
+							promptActionButton(t, "Save", "Save queued edit", buttonPrimary, func() {
 								txt := editBuf.Peek()
 								editingID.Set("")
 								updateQueuedItem(state, item.ID, txt)
@@ -507,7 +468,7 @@ func renderQueueTray(
 									actions.EditQueued(item.ID, txt)
 								}
 							})
-							promptActionButton(t, "Cancel", "Cancel queued edit", false, false, func() {
+							promptActionButton(t, "Cancel", "Cancel queued edit", buttonSecondary, func() {
 								editingID.Set("")
 								editBuf.Set("")
 							})
@@ -523,14 +484,7 @@ func renderQueueTray(
 					s.Radius(float32(r.ControlRadius)),
 					s.Background(kit.Color(p.Surface2)),
 				).Children(func() {
-					ui.Text(item.Text).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.Grow(1),
-						s.MinWidth(0),
-						s.SingleLine(true),
-					)
+					compactText(t, item.Text, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					if idx > 0 {
 						codeHeaderAction(t, icons.ChevronUp, "", "Move queued up "+item.ID, func() {
 							moveQueuedItem(state, item.ID, -1)
@@ -588,13 +542,9 @@ func moveQueuedItem(state *SessionState, id string, delta int) {
 }
 
 func removeQueuedItem(state *SessionState, id string) {
-	cur := state.Queue.Peek()
-	next := make([]QueuedMessage, 0, len(cur))
-	for _, it := range cur {
-		if it.ID != id {
-			next = append(next, it)
-		}
-	}
+	next := slices.DeleteFunc(slices.Clone(state.Queue.Peek()), func(it QueuedMessage) bool {
+		return it.ID == id
+	})
 	state.Queue.Set(next)
 }
 
@@ -630,14 +580,7 @@ func renderComposerCard(
 			return
 		}
 		if mode == "" {
-			mode = DeliverySend
-			if state.Busy.Peek() {
-				if state.QueueFollowUps.Peek() {
-					mode = DeliveryQueue
-				} else {
-					mode = DeliverySteer
-				}
-			}
+			mode = resolveDeliveryMode(state.Busy.Peek(), state.QueueFollowUps.Peek(), false)
 		}
 		state.History.Push(txt)
 		payload := SendPayload{
@@ -708,7 +651,7 @@ func renderComposerCard(
 				k.SetText(res.RecalledText)
 				recalledVersion = state.Draft.Version()
 				recallingHistory = false
-				n := runeCount(res.RecalledText)
+				n := utf8.RuneCountInString(res.RecalledText)
 				ta.SetTextSelection(n, n)
 				return true
 			case ComposerKeyPickerAccept:
@@ -716,11 +659,7 @@ func renderComposerCard(
 					state.Picker.Close()
 					return true
 				}
-				ins := res.AcceptedItem.InsertText
-				if ins == "" {
-					ins = res.AcceptedItem.Label
-				}
-				ta.ReplaceText(res.ReplaceStart, res.ReplaceEnd, ins+" ")
+				insertPickerItem(ta, res.ReplaceStart, res.ReplaceEnd, res.AcceptedItem)
 				return true
 			default:
 				return false
@@ -771,18 +710,22 @@ func renderComposerCard(
 		if ta == nil {
 			return
 		}
-		ins := item.InsertText
-		if ins == "" {
-			ins = item.Label
-		}
 		start := state.Picker.TriggerStart.Peek()
 		a, b := ta.TextSelection()
 		end := max(a, b)
 		if end <= start {
 			return
 		}
-		ta.ReplaceText(start, end, ins+" ")
+		insertPickerItem(ta, start, end, item)
 	})
+}
+
+func insertPickerItem(ta *ui.TextAreaElement, start, end int, item PickerItem) {
+	ins := item.InsertText
+	if ins == "" {
+		ins = item.Label
+	}
+	ta.ReplaceText(start, end, ins+" ")
 }
 
 func renderReplyStrip(t kit.Tokens, state *SessionState) {
@@ -810,13 +753,7 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 			s.Radius(float32(r.ControlRadius)),
 			s.Background(kit.Color(p.Surface2)),
 		).Children(func() {
-			ui.Text("Replying to "+who).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.NoWrap(true),
-			)
+			compactText(t, "Replying to "+who, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.NoWrap(true))
 			if available && target.Linked {
 				jump := ui.Row().Role(ui.RoleButton).Label("Jump to replied message").Focusable().Style(
 					s.Grow(1),
@@ -825,35 +762,16 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 				)
 				jump.OnClick(func() { state.RevealRow(target.MessageID) })
 				jump.Children(func() {
-					ui.Text(snippet).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.SingleLine(true),
-					)
+					compactText(t, snippet, kit.Color(p.TextSub), s.SingleLine(true))
 				})
 			} else if !available {
 				text := "Message unavailable"
 				if snippet != "" {
 					text += " \u00b7 " + snippet
 				}
-				ui.Text(text).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextHint)),
-					s.Grow(1),
-					s.MinWidth(0),
-					s.SingleLine(true),
-				)
+				compactText(t, text, kit.Color(p.TextHint), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			} else {
-				ui.Text(snippet).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Grow(1),
-					s.MinWidth(0),
-					s.SingleLine(true),
-				)
+				compactText(t, snippet, kit.Color(p.TextSub), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			}
 			codeHeaderAction(t, icons.Close, "", "Cancel reply", func() {
 				state.ClearReplyTarget()
@@ -879,11 +797,9 @@ func renderSelectionQuoteChip(t kit.Tokens, state *SessionState) {
 			}
 		}
 		ui.Row().Role(ui.RoleGroup).Label("Selection quote").Style(
-			chatSurfaceAttrs(
+			chatCardAttrs(
 				t,
 				kit.Color(p.Surface2),
-				kit.Color(p.Outline),
-				float32(r.ControlRadius),
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(6),
@@ -922,11 +838,9 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 				att := a
 				num := i + 1
 				chip := ui.Row().Style(
-					chatSurfaceAttrs(
+					chatCardAttrs(
 						t,
 						kit.Color(p.Surface2),
-						kit.Color(p.Outline),
-						float32(r.ControlRadius),
 						s.Align(s.Center),
 						s.Gap(4),
 						s.Padding(4, 6),
@@ -960,12 +874,7 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 					} else {
 						icons.Render(icons.File, 14)
 					}
-					ui.Text(fmt.Sprintf("#%d %s", num, att.Name)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.SingleLine(true),
-					)
+					compactText(t, fmt.Sprintf("#%d %s", num, att.Name), kit.Color(p.TextMain), s.SingleLine(true))
 					codeHeaderAction(t, icons.Close, "", "Remove attachment "+att.ID, func() {
 						state.RemoveAttachment(att.ID)
 					})
@@ -977,13 +886,10 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 
 func toolbarMenuButton(t kit.Tokens, label string, onClick func(), content func()) ui.Element {
 	p := t.Palette
-	r := t.Ruler
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Surface2),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			s.Align(s.Center),
 			s.Gap(4),
 			s.Padding(3, 8),
@@ -1007,11 +913,7 @@ func popoverMenuRow(t kit.Tokens, a11yLabel, text string, onClick func()) {
 	)
 	row.OnClick(onClick)
 	row.Children(func() {
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+		compactText(t, text, kit.Color(p.TextMain))
 	})
 }
 
@@ -1030,14 +932,9 @@ func renderComposerToolbar(
 		permBtn := toolbarMenuButton(t, "Permission mode picker", func() {
 			permOpen.Set(!permOpen.Peek())
 		}, func() {
-			ui.Text(func() string {
+			compactText(t, func() string {
 				return PermissionLabel(state.PermissionMode.Get())
-			}).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.NoWrap(true),
-			)
+			}, kit.Color(p.TextMain), s.NoWrap(true))
 			icons.Render(icons.ChevronDown, 12)
 		})
 		ui.Show(permOpen, func() {
@@ -1085,17 +982,12 @@ func renderComposerToolbar(
 			}
 		})
 		planChip.Children(func() {
-			ui.Text(func() string {
+			compactText(t, func() string {
 				if state.PlanMode.Get() {
 					return "Plan: On"
 				}
 				return "Plan"
-			}).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.NoWrap(true),
-			)
+			}, kit.Color(p.TextMain), s.NoWrap(true))
 		})
 
 		ui.Spacer()
@@ -1103,7 +995,7 @@ func renderComposerToolbar(
 		modelBtn := toolbarMenuButton(t, "Model selector", func() {
 			modelOpen.Set(!modelOpen.Peek())
 		}, func() {
-			ui.Text(func() string {
+			compactText(t, func() string {
 				lbl := state.ModelLabel.Get()
 				if eff := state.Effort.Get(); eff != "" {
 					lbl += " \u00b7 " + eff
@@ -1112,12 +1004,7 @@ func renderComposerToolbar(
 					lbl += " \u00b7 Fast"
 				}
 				return lbl
-			}).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.NoWrap(true),
-			)
+			}, kit.Color(p.TextMain), s.NoWrap(true))
 		})
 		ui.Show(modelOpen, func() {
 			ui.AttachTo(modelBtn, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 4}, func(panel ui.Element) {
@@ -1182,7 +1069,7 @@ func renderComposerToolbar(
 		ui.Dynamic(func() {
 			busy := state.Busy.Get()
 			if busy {
-				promptActionButton(t, "Stop", "Stop generation", false, true, func() {
+				promptActionButton(t, "Stop", "Stop generation", buttonDanger, func() {
 					if actions != nil {
 						actions.Stop()
 					}
@@ -1191,12 +1078,12 @@ func renderComposerToolbar(
 				if !state.QueueFollowUps.Get() {
 					lbl = "Steer"
 				}
-				promptActionButton(t, lbl, "Submit follow-up", true, false, func() {
+				promptActionButton(t, lbl, "Submit follow-up", buttonPrimary, func() {
 					submitDraft("")
 				})
 				return
 			}
-			promptActionButton(t, "Send", "Send message", true, false, func() {
+			promptActionButton(t, "Send", "Send message", buttonPrimary, func() {
 				submitDraft(DeliverySend)
 			})
 		})
@@ -1212,13 +1099,7 @@ func renderContextUsageRing(t kit.Tokens, state *SessionState) {
 		if usage == nil {
 			return
 		}
-		pct := usage.Percentage
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 100 {
-			pct = 100
-		}
+		pct := min(max(usage.Percentage, 0), 100)
 		ringColor := kit.Color(p.Raw.Accent.Solid())
 		if usage.Critical || pct >= 85 {
 			ringColor = kit.Color(p.StatusWarning)
@@ -1249,28 +1130,20 @@ func renderContextUsageRing(t kit.Tokens, state *SessionState) {
 		ui.Show(open, func() {
 			ui.AttachTo(ring, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6}, func(panel ui.Element) {
 				panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 4, s.MinWidth(200))...)
-				ui.Text(fmt.Sprintf("Context: %d / %d (%.0f%%)", usage.UsedTokens, usage.WindowTokens, pct)).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+				compactText(
+					t,
+					fmt.Sprintf("Context: %d / %d (%.0f%%)", usage.UsedTokens, usage.WindowTokens, pct),
+					kit.Color(p.TextMain),
 					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.TextMain)),
 				)
 				for _, cat := range usage.Categories {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text(cat.Name).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-							s.Grow(1),
-						)
+						compactText(t, cat.Name, kit.Color(p.TextSub), s.Grow(1))
 						val := fmt.Sprintf("%.0f%%", cat.Percentage)
 						if cat.Deferred {
 							val = fmt.Sprintf("%d tok", cat.Tokens)
 						}
-						kit.TabularText(val, kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
+						kit.TabularText(val, compactTextAttrs(t, kit.Color(p.TextSub))...)
 					})
 				}
 			})

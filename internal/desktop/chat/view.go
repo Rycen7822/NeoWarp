@@ -182,27 +182,22 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 	settingsOpen := ui.NewSignal(false)
 
 	ui.Row().Role(ui.RoleRegion).Label("Chat header").Style(
-		s.Width(s.Fill),
-		s.Height(kit.HeaderHeight(r)),
-		s.NoShrink(true),
-		s.Align(s.Center),
-		s.Gap(8),
-		s.Padding(0, float32(r.PanelRadius)*2),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-		s.BorderColor(kit.Color(p.Outline)),
+		headerBarAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			s.Height(kit.HeaderHeight(r)),
+			s.NoShrink(true),
+			s.Gap(8),
+			s.Padding(0, float32(r.PanelRadius)*2),
+		)...,
 	).Children(func() {
 		ui.Dynamic(func() {
 			botName := strings.TrimSpace(state.BotHomeName.Get())
 			if botName != "" {
 				kit.Badge(kit.BadgeProps{Tokens: t, Text: botName, Tone: kit.BadgeAccent})
 				if summary := strings.TrimSpace(state.BotHomeSummary.Get()); summary != "" {
-					ui.Text(summary).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.SingleLine(true),
-					)
+					compactText(t, summary, kit.Color(p.TextSub), s.SingleLine(true))
 				}
 				return
 			}
@@ -239,26 +234,17 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 			}
 		})
 
-		gearBtn := ui.Row().Role(ui.RoleButton).Label("Chat settings").Focusable().Style(
-			s.Align(s.Center),
-			s.Padding(4, 6),
-			s.Radius(float32(r.ControlRadius)),
-			s.Cursor(s.CursorPointer),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
-		)
-		gearBtn.OnClick(func() { settingsOpen.Set(!settingsOpen.Peek()) })
-		gearBtn.Children(func() { icons.Render(icons.Settings, 14) })
+		gearBtn := ghostActionButton(t, "Chat settings", func() {
+			settingsOpen.Set(!settingsOpen.Peek())
+		}, func() {
+			icons.Render(icons.Settings, 14)
+		}, s.Padding(4, 6), s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))))
 
 		ui.Show(settingsOpen, func() {
 			ui.AttachTo(gearBtn, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4}, func(panel ui.Element) {
 				panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 8, s.MinWidth(220))...)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Text("Font scale").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					compactText(t, "Font scale", kit.Color(p.TextSub))
 					ui.Spacer()
 					adjustScale := func(next int) {
 						clamped := ClampFontScale(next)
@@ -272,7 +258,7 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 					})
 					kit.TabularText(func() string {
 						return fmt.Sprintf("%d%%", state.FontScale.Get())
-					}, kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextMain)))
+					}, compactTextAttrs(t, kit.Color(p.TextMain))...)
 					codeHeaderAction(t, icons.Plus, "", "Increase font scale", func() {
 						adjustScale(state.FontScale.Peek() + 5)
 					})
@@ -332,38 +318,35 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 		}
 
 		ui.Column().Role(ui.RoleStatus).Label("Restart recovery banner").KeepFocus().Style(
-			s.Width(s.Fill),
-			s.NoShrink(true),
-			s.Padding(6, pad*2),
-			s.Gap(6),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.StatusWarning)),
+			headerBarAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.StatusWarning),
+				s.NoShrink(true),
+				s.Padding(6, pad*2),
+				s.Gap(6),
+			)...,
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				icons.Render(icons.Refresh, 14)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text(fmt.Sprintf("%s interrupted before restart", pluralCount(len(banner.Sessions), "chat", "chats"))).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
+					compactText(
+						t,
+						fmt.Sprintf("%s interrupted before restart", pluralCount(len(banner.Sessions), "chat", "chats")),
+						kit.Color(p.TextMain),
 						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
 					)
-					ui.Text("Resuming won't send your prompts again.").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					compactText(t, "Resuming won't send your prompts again.", kit.Color(p.TextSub))
 				})
 				if len(resumableIDs) > 0 {
-					promptActionButton(t, "Resume", "Resume interrupted chats", true, false, func() {
+					promptActionButton(t, "Resume", "Resume interrupted chats", buttonPrimary, func() {
 						if actions != nil {
 							actions.ResumeRecovery(resumableIDs)
 						}
 					})
 				}
 				if needsYouCount > 0 {
-					promptActionButton(t, fmt.Sprintf("Needs you (%d)", needsYouCount), "Open needs you chat", false, false, func() {
+					promptActionButton(t, fmt.Sprintf("Needs you (%d)", needsYouCount), "Open needs you chat", buttonSecondary, func() {
 						if actions != nil {
 							actions.OpenRecoverySession(firstNeedsYou)
 						}
@@ -396,13 +379,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 							s.Radius(float32(r.ControlRadius)),
 							s.Background(kit.Color(p.Surface1)),
 						).Children(func() {
-							ui.Text(item.Title).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.TextColor(kit.Color(p.TextMain)),
-								s.Grow(1),
-								s.SingleLine(true),
-							)
+							compactText(t, item.Title, kit.Color(p.TextMain), s.Grow(1), s.SingleLine(true))
 							kit.Badge(kit.BadgeProps{Tokens: t, Text: item.Status, Tone: kit.BadgeMuted})
 							codeHeaderAction(t, icons.ExternalLink, "Open", "Open recovery "+item.SessionID, func() {
 								if actions != nil {
@@ -428,16 +405,48 @@ func chatSurfaceAttrs(t kit.Tokens, bg, border s.Color, radius float32, extra ..
 	return append(attrs, extra...)
 }
 
+func chatCardAttrs(t kit.Tokens, bg s.Color, extra ...s.Attr) []s.Attr {
+	return chatSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), float32(t.Ruler.ControlRadius), extra...)
+}
+
 func chatPopoverAttrs(t kit.Tokens, pad, gap float32, extra ...s.Attr) []s.Attr {
-	p := t.Palette
-	r := t.Ruler
-	return chatSurfaceAttrs(
-		t,
-		kit.Color(p.Surface1),
-		kit.Color(p.Outline),
-		float32(r.ControlRadius),
-		append([]s.Attr{s.Padding(pad), s.Gap(gap)}, extra...)...,
+	return chatCardAttrs(t, kit.Color(t.Palette.Surface1), append([]s.Attr{s.Padding(pad), s.Gap(gap)}, extra...)...)
+}
+
+func headerBarAttrs(t kit.Tokens, bg, border s.Color, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 5+len(extra))
+	attrs = append(attrs,
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Background(bg),
+		s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
+		s.BorderColor(border),
 	)
+	return append(attrs, extra...)
+}
+
+func compactTextAttrs(t kit.Tokens, color s.Color, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 3+len(extra))
+	attrs = append(attrs,
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(kit.CompactFontSize(t.UIFont)),
+		s.TextColor(color),
+	)
+	return append(attrs, extra...)
+}
+
+func compactText[V ui.StringValue](t kit.Tokens, text V, color s.Color, extra ...s.Attr) ui.Element {
+	return ui.Text(text).Style(compactTextAttrs(t, color, extra...)...)
+}
+
+func contentWidthMaxAttr(state *SessionState) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		maxW := ContentWidthPX(state.ContentWidth.Get())
+		if maxW <= 0 {
+			return s.MaxWidth(s.Percent(100))
+		}
+		return s.MaxWidth(maxW)
+	})
 }
 
 func chatTextInput(
@@ -447,14 +456,11 @@ func chatTextInput(
 	extra ...s.Attr,
 ) *ui.TextInputElement {
 	p := t.Palette
-	r := t.Ruler
 	in := ui.TextInput(sig).Placeholder(placeholder)
 	in.Label(label).Style(
-		chatSurfaceAttrs(
+		chatCardAttrs(
 			t,
 			kit.Color(p.Raw.Background),
-			kit.Color(p.Outline),
-			float32(r.ControlRadius),
 			append([]s.Attr{
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextMain)),

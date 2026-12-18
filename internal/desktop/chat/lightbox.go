@@ -36,13 +36,7 @@ func ClampLightboxZoom(z float32) float32 {
 	if math.IsNaN(float64(z)) || math.IsInf(float64(z), 0) {
 		return 1.0
 	}
-	if z < MinLightboxZoom {
-		return MinLightboxZoom
-	}
-	if z > MaxLightboxZoom {
-		return MaxLightboxZoom
-	}
-	return z
+	return min(max(z, MinLightboxZoom), MaxLightboxZoom)
 }
 
 // RenderImageLightbox mounts the native modal image preview overlay with zoom
@@ -87,14 +81,14 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		})
 		overlay.Children(func() {
 			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(6, pad),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
+				chatCardAttrs(
+					t,
+					kit.Color(p.Surface1),
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(6, pad),
+				)...,
 			).Children(func() {
 				title := img.Title
 				if title == "" {
@@ -115,7 +109,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				})
 				kit.TabularText(func() string {
 					return fmt.Sprintf("%d%%", int(state.LightboxZoom.Get()*100+0.5))
-				}, kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextMain)))
+				}, compactTextAttrs(t, kit.Color(p.TextMain))...)
 				codeHeaderAction(t, icons.Plus, "Zoom in", "Lightbox zoom in", func() {
 					state.ZoomLightbox(StepLightboxZoom)
 				})
@@ -128,16 +122,16 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			})
 
 			canvas := ui.Box().Style(
-				s.Width(s.Fill),
-				s.Grow(1),
-				s.MinHeight(0),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Overflow(s.Scroll),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
+				chatCardAttrs(
+					t,
+					kit.Color(p.Surface1),
+					s.Width(s.Fill),
+					s.Grow(1),
+					s.MinHeight(0),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Overflow(s.Scroll),
+				)...,
 			)
 			canvas.Children(func() {
 				baseW := img.NaturalW
