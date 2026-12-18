@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ type cliTargetConfig struct {
 	Socket  string
 	DataDir string
 	Timeout time.Duration
+	JSON    bool
 }
 
 func isControlPlaneSubcommand(args []string) bool {
@@ -38,6 +40,10 @@ func isControlPlaneSubcommand(args []string) bool {
 				arg == "--data-dir" || arg == "-data-dir" ||
 				arg == "--timeout" || arg == "-timeout") && i+1 < len(args) {
 				i++
+			} else if (arg == "--json" || arg == "-json") && i+1 < len(args) {
+				if _, err := strconv.ParseBool(args[i+1]); err == nil {
+					i++
+				}
 			}
 			continue
 		}
@@ -76,7 +82,7 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	client, err := dialAndHelloControlPlane(ctx, target)
+	client, err := dialAndHelloControlPlane(ctx, target, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "neowarpd connect failed: %v\n", err)
 		return 1
@@ -91,7 +97,9 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 	var pretty any
 	if len(result) > 0 && json.Unmarshal(result, &pretty) == nil {
 		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
+		if target.JSON {
+			enc.SetIndent("", "  ")
+		}
 		_ = enc.Encode(pretty)
 		return 0
 	}
@@ -100,7 +108,7 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 }
 
 func extractGlobalTargetFlags(args []string) (cliTargetConfig, []string, error) {
-	var target cliTargetConfig
+	target := cliTargetConfig{JSON: true}
 	var rest []string
 	i := 0
 	for i < len(args) {
@@ -123,6 +131,22 @@ func extractGlobalTargetFlags(args []string) (cliTargetConfig, []string, error) 
 				return cliTargetConfig{}, nil, err
 			}
 		case "json":
+			if hasEq {
+				b, err := strconv.ParseBool(val)
+				if err != nil {
+					return cliTargetConfig{}, nil, fmt.Errorf("invalid --json value %q: %w", val, err)
+				}
+				target.JSON = b
+			} else if i+1 < len(args) {
+				if b, err := strconv.ParseBool(args[i+1]); err == nil {
+					target.JSON = b
+					i++
+				} else {
+					target.JSON = true
+				}
+			} else {
+				target.JSON = true
+			}
 		default:
 			return cliTargetConfig{}, nil, fmt.Errorf("unknown global flag %s", arg)
 		}
@@ -162,8 +186,7 @@ func bindTargetFlags(fs *flag.FlagSet, target *cliTargetConfig) {
 	fs.StringVar(&target.Socket, "socket", target.Socket, "Unix domain socket path override")
 	fs.StringVar(&target.DataDir, "data-dir", target.DataDir, "persistent daemon data directory")
 	fs.DurationVar(&target.Timeout, "timeout", target.Timeout, "RPC request timeout")
-	var jsonOut bool
-	fs.BoolVar(&jsonOut, "json", true, "emit JSON output")
+	fs.BoolVar(&target.JSON, "json", target.JSON, "emit JSON output")
 }
 
 func parseSubFlags(name string, args []string, target *cliTargetConfig, stderr io.Writer, setup func(*flag.FlagSet)) ([]string, error) {
@@ -189,8 +212,15 @@ func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 			break
 		}
 		if strings.HasPrefix(arg, "-") && arg != "-" {
-			flags = append(flags, arg)
 			name, _, hasEq := splitFlagToken(arg)
+			if name == "json" && !hasEq && i+1 < len(args) {
+				if _, err := strconv.ParseBool(args[i+1]); err == nil {
+					flags = append(flags, arg+"="+args[i+1])
+					i++
+					continue
+				}
+			}
+			flags = append(flags, arg)
 			if !hasEq {
 				if f := fs.Lookup(name); f != nil {
 					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
@@ -208,10 +238,10 @@ func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 	return append(flags, pos...)
 }
 
-func dialAndHelloControlPlane(ctx context.Context, target cliTargetConfig) (*ipc.Client, error) {
+func dialAndHelloControlPlane(ctx context.Context, target cliTargetConfig, stderr io.Writer) (*ipc.Client, error) {
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {
-		client, err := dialControlPlaneClient(ctx, target)
+		client, err := dialControlPlaneClient(ctx, target, stderr)
 		if err != nil {
 			lastErr = err
 		} else {
@@ -234,12 +264,24 @@ func dialAndHelloControlPlane(ctx context.Context, target cliTargetConfig) (*ipc
 	return nil, lastErr
 }
 
-func dialControlPlaneClient(ctx context.Context, target cliTargetConfig) (*ipc.Client, error) {
+func dialControlPlaneClient(ctx context.Context, target cliTargetConfig, stderr io.Writer) (*ipc.Client, error) {
 	ep, err := resolveCLIEndpoint(target)
 	if err != nil {
 		return nil, err
 	}
-	return ipc.Dial(ctx, ep, ipc.ClientConfig{})
+	cfg := ipc.ClientConfig{}
+	if stderr != nil {
+		cfg.OnNotification = func(method string, params json.RawMessage) {
+			if method != methodBotOrchKeepalive {
+				return
+			}
+			var ev control.KeepaliveEvent
+			if json.Unmarshal(params, &ev) == nil && ev.Keepalive {
+				_, _ = fmt.Fprintf(stderr, "neowarpd: waiting (%ds elapsed)\n", ev.ElapsedMS/1000)
+			}
+		}
+	}
+	return ipc.Dial(ctx, ep, cfg)
 }
 
 func resolveCLIEndpoint(target cliTargetConfig) (ipc.Endpoint, error) {
@@ -396,12 +438,16 @@ func buildBotCall(sub string, args []string, target *cliTargetConfig, stderr io.
 		}); err != nil {
 			return "", nil, err
 		}
+		initKind, err := resolveCLIInitiator(initiator)
+		if err != nil {
+			return "", nil, err
+		}
 		return rpcv1.MethodBotUIAction, control.UIActionRequest{
 			Kind:      control.UIActionBotChatsOpen,
 			BotID:     botID,
 			ChatID:    chatID,
 			Focus:     focus,
-			Initiator: resolveCLIInitiator(initiator),
+			Initiator: initKind,
 		}, nil
 	case "item":
 		if len(args) == 0 {
@@ -721,6 +767,16 @@ func buildOrchestrationCall(sub string, args []string, target *cliTargetConfig, 
 		}); err != nil {
 			return "", nil, err
 		}
+		if wait {
+			if waitTimeout > 0 {
+				minTimeout := waitTimeout + 15*time.Second
+				if target.Timeout < minTimeout {
+					target.Timeout = minTimeout
+				}
+			} else if target.Timeout <= 0 {
+				target.Timeout = 30 * time.Minute
+			}
+		}
 		return rpcv1.MethodBotOrchCheck, map[string]any{
 			"run_id": runID, "mailbox_handle": mailbox, "peek": peek, "all": all,
 			"wait": wait, "timeout_ms": waitTimeout.Milliseconds(), "limit": limit, "request_id": reqID,
@@ -817,15 +873,33 @@ func buildOrchestrationCall(sub string, args []string, target *cliTargetConfig, 
 	}
 }
 
-func resolveCLIInitiator(explicit string) policy.InitiatorKind {
+func isBotProcessEnv() bool {
+	return strings.TrimSpace(os.Getenv("NEOWARP_BOT_CLI")) != "" ||
+		strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID")) != "" ||
+		strings.TrimSpace(os.Getenv("NEOWARP_WORKER_ID")) != "" ||
+		strings.TrimSpace(os.Getenv("NEOWARP_BOT_DISPATCH_ID")) != ""
+}
+
+func resolveCLIInitiator(explicit string) (policy.InitiatorKind, error) {
+	botEnv := isBotProcessEnv()
 	raw := strings.TrimSpace(explicit)
 	if raw == "" {
 		raw = strings.TrimSpace(os.Getenv("NEOWARP_BOT_INITIATOR"))
 	}
-	if raw == "" {
-		return policy.InitiatorPerson
+	if raw != "" {
+		kind := policy.InitiatorKind(raw)
+		if !kind.Valid() {
+			return "", fmt.Errorf("invalid initiator %q", raw)
+		}
+		if botEnv && kind == policy.InitiatorPerson {
+			return "", errors.New("bot/worker subprocess cannot claim initiator \"person\"")
+		}
+		return kind, nil
 	}
-	return policy.InitiatorKind(raw)
+	if strings.TrimSpace(os.Getenv("NEOWARP_BOT_CLI")) != "" {
+		return policy.InitiatorHandoff, nil
+	}
+	return policy.InitiatorEvent, nil
 }
 
 func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
@@ -852,6 +926,10 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 		if strings.TrimSpace(pathArg) == "" {
 			return "", nil, errors.New("file open requires a file path")
 		}
+		initKind, err := resolveCLIInitiator(initiator)
+		if err != nil {
+			return "", nil, err
+		}
 		return rpcv1.MethodBotUIAction, control.UIActionRequest{
 			Kind:         control.UIActionFileOpen,
 			BotID:        botID,
@@ -860,7 +938,7 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 			Line:         line,
 			Column:       col,
 			Focus:        focus,
-			Initiator:    resolveCLIInitiator(initiator),
+			Initiator:    initKind,
 		}, nil
 	case "diff":
 		var pathArg, botID, root, initiator string
@@ -882,6 +960,10 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 		if strings.TrimSpace(pathArg) == "" {
 			return "", nil, errors.New("file diff requires a file path")
 		}
+		initKind, err := resolveCLIInitiator(initiator)
+		if err != nil {
+			return "", nil, err
+		}
 		return rpcv1.MethodBotUIAction, control.UIActionRequest{
 			Kind:         control.UIActionFileDiff,
 			BotID:        botID,
@@ -889,7 +971,7 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 			Path:         pathArg,
 			Staged:       staged,
 			Focus:        focus,
-			Initiator:    resolveCLIInitiator(initiator),
+			Initiator:    initKind,
 		}, nil
 	case "open-changed":
 		var botID, root, mode, initiator string
@@ -903,13 +985,17 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 		}); err != nil {
 			return "", nil, err
 		}
+		initKind, err := resolveCLIInitiator(initiator)
+		if err != nil {
+			return "", nil, err
+		}
 		return rpcv1.MethodBotUIAction, control.UIActionRequest{
 			Kind:         control.UIActionFileOpenChanged,
 			BotID:        botID,
 			WorktreeRoot: root,
 			Mode:         mode,
 			Focus:        focus,
-			Initiator:    resolveCLIInitiator(initiator),
+			Initiator:    initKind,
 		}, nil
 	default:
 		return "", nil, fmt.Errorf("unknown file subcommand %q (want open|diff|open-changed)", sub)

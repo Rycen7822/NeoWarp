@@ -1212,3 +1212,263 @@ func TestADEHostBotsDisabledBasicModeClean(t *testing.T) {
 		t.Fatalf("expected BasicModeClean=true after DeactivateAllOptional, got %+v", d)
 	}
 }
+
+func TestADEHostEnsureDaemonRunningRaceAndDisableBotsGen(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-ensure-race`}
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-test"})
+	srv.Register(rpcv1.MethodBotRuntimeSuspend, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"suspended": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	var spawnCount atomic.Int32
+	spawnEntered := make(chan struct{})
+	releaseSpawn := make(chan struct{})
+	var procPtr atomic.Pointer[fakeDaemonProc]
+	var daemonUp atomic.Bool
+
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir: dataDir,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			if spawnCount.Add(1) == 1 {
+				close(spawnEntered)
+				<-releaseSpawn
+			}
+			daemonUp.Store(true)
+			p := newFakeDaemonProc(func() { daemonUp.Store(false) })
+			procPtr.Store(p)
+			return p, nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			if !daemonUp.Load() {
+				return nil, errors.New("not ready")
+			}
+			cSide, sSide := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(ctx, sSide)
+			}()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(ctx) }()
+
+	_ = ade.EnableBots(nil)
+	ctx1, cancel1 := context.WithCancel(ctx)
+	errCh1 := make(chan error, 1)
+	go func() {
+		_, e := ade.EnsureDaemonRunning(ctx1, &ep)
+		errCh1 <- e
+	}()
+	<-spawnEntered
+
+	errCh2 := make(chan error, 1)
+	cliCh2 := make(chan *ipc.Client, 1)
+	go func() {
+		c, e := ade.EnsureDaemonRunning(ctx, &ep)
+		cliCh2 <- c
+		errCh2 <- e
+	}()
+	time.Sleep(20 * time.Millisecond)
+
+	cancel1()
+	if err1 := <-errCh1; !errors.Is(err1, context.Canceled) {
+		t.Fatalf("canceled caller1 err = %v, want context.Canceled", err1)
+	}
+	close(releaseSpawn)
+
+	if err2 := <-errCh2; err2 != nil {
+		t.Fatalf("caller2 EnsureDaemonRunning err = %v", err2)
+	}
+	if c2 := <-cliCh2; c2 == nil {
+		t.Fatal("caller2 expected non-nil client")
+	}
+	if spawnCount.Load() != 1 {
+		t.Fatalf("spawnCount = %d, want 1", spawnCount.Load())
+	}
+	if p := procPtr.Load(); p == nil || p.closed.Load() {
+		t.Fatal("spawned daemon must remain open while caller2 succeeded")
+	}
+	if err := ade.DisableBots(ctx); err != nil {
+		t.Fatalf("DisableBots: %v", err)
+	}
+
+	spawnEntered2 := make(chan struct{})
+	releaseSpawn2 := make(chan struct{})
+	var proc2 atomic.Pointer[fakeDaemonProc]
+	ade2, err := NewADEHost(ADEHostConfig{
+		DataDir: dataDir,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			close(spawnEntered2)
+			<-releaseSpawn2
+			p := newFakeDaemonProc(nil)
+			proc2.Store(p)
+			return p, nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, _ ipc.ClientConfig) (*ipc.Client, error) {
+			return nil, errors.New("not running")
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost ade2: %v", err)
+	}
+	defer func() { _ = ade2.Close(ctx) }()
+
+	_ = ade2.EnableBots(nil)
+	inFlightErr := make(chan error, 1)
+	go func() {
+		_, e := ade2.EnsureDaemonRunning(ctx, &ep)
+		inFlightErr <- e
+	}()
+	<-spawnEntered2
+	if err := ade2.DisableBots(ctx); err != nil {
+		t.Fatalf("DisableBots during in-flight spawn: %v", err)
+	}
+	close(releaseSpawn2)
+	if err := <-inFlightErr; !errors.Is(err, ErrDeactivated) {
+		t.Fatalf("in-flight EnsureDaemonRunning after DisableBots = %v, want ErrDeactivated", err)
+	}
+	if p := proc2.Load(); p == nil || !p.closed.Load() {
+		t.Fatal("expected late-returned spawned process to be closed immediately")
+	}
+	if d := ade2.Diagnostics(); !d.BasicModeClean || d.DaemonConnected || d.BotsDaemonSpawned {
+		t.Fatalf("expected BasicModeClean=true after DisableBots race, got %+v", d)
+	}
+}
+
+func TestADEHostDisableBotsErrKeepAliveAndBotsBridge(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-bridge-test`}
+
+	var suspendShouldFail atomic.Bool
+	var keepAliveCalls atomic.Int32
+	var lastKeepAlive atomic.Bool
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-test"})
+	srv.Register(rpcv1.MethodBotRuntimeSuspend, func(_ context.Context, _ json.RawMessage) (any, error) {
+		if suspendShouldFail.Load() {
+			return nil, &rpcv1.Error{Code: rpcv1.CodeInternalError, Message: "suspend boom"}
+		}
+		return map[string]any{"suspended": true}, nil
+	})
+	srv.Register(methodBotRuntimeKeepAlive, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			KeepAlive bool `json:"keep_alive"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		keepAliveCalls.Add(1)
+		lastKeepAlive.Store(p.KeepAlive)
+		return map[string]any{"keep_alive": p.KeepAlive}, nil
+	})
+	srv.Register(rpcv1.MethodDaemonShutdown, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBotList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"bots": []map[string]any{
+				{"id": "bot-1", "slug": "ops", "name": "Ops", "agent": "codex", "permission_mode": "ask", "paused": false},
+			},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodBotGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"id": "bot-1", "name": "Ops", "agent": "codex"}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionSend, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"message_id": "msg-glue-1"}, nil
+	})
+	srv.Register(rpcv1.MethodBotItemSet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"uid": "item-1", "version": 3, "status": "done"}, nil
+	})
+	defer srv.CloseConnections()
+
+	var daemonUp atomic.Bool
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir:       dataDir,
+		WorkspaceRoot: wsDir,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			daemonUp.Store(true)
+			return newFakeDaemonProc(func() { daemonUp.Store(false) }), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			if !daemonUp.Load() {
+				return nil, errors.New("not running")
+			}
+			cSide, sSide := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(ctx, sSide)
+			}()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(ctx) }()
+
+	if d := ade.Diagnostics(); !d.BasicModeClean {
+		t.Fatalf("NewADEHost with BotsBridge must remain BasicModeClean, got %+v", d)
+	}
+
+	manifest := extensions.PluginManifest{
+		ID:           "local.glue",
+		Version:      "1.0.0",
+		APIVersion:   rpcv1.APIVersion,
+		Runtime:      rpcv1.RuntimeNode,
+		Entry:        "index.mjs",
+		Activation:   []string{"command:local.glue"},
+		Capabilities: []rpcv1.Capability{rpcv1.CapBotsRead, rpcv1.CapBotsDeliver},
+		Lifecycle:    rpcv1.LifecycleConfig{Group: "glue", IdleTimeoutMs: 5000},
+		Limits:       rpcv1.LimitsConfig{ConcurrentRequests: 4, QueueBytes: 65536},
+	}
+
+	if _, err := ade.ExtensionHost().Proxy().Dispatch(ctx, manifest, rpcv1.MethodHostBotsList, nil); err == nil {
+		t.Fatal("host.bots.list must fail while bots are disabled")
+	}
+
+	_ = ade.EnableBots(nil)
+	if _, err := ade.EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+	ade.SetBotsKeepDaemonAlive(true)
+	if keepAliveCalls.Load() != 1 || !lastKeepAlive.Load() {
+		t.Fatalf("SetBotsKeepDaemonAlive(true) mid-session did not push keep_alive RPC: calls=%d val=%v",
+			keepAliveCalls.Load(), lastKeepAlive.Load())
+	}
+
+	listOut, err := ade.ExtensionHost().Proxy().Dispatch(ctx, manifest, rpcv1.MethodHostBotsList, nil)
+	if err != nil {
+		t.Fatalf("host.bots.list via ADEHost proxy: %v", err)
+	}
+	if got := listOut.(extensions.BotsListResult); len(got.Bots) != 1 || got.Bots[0].ID != "bot-1" {
+		t.Fatalf("unexpected BotsListResult: %+v", got)
+	}
+	delOut, err := ade.ExtensionHost().Proxy().Dispatch(
+		ctx, manifest, rpcv1.MethodHostBotsDeliverMessage,
+		json.RawMessage(`{"botId":"bot-1","text":"hi"}`),
+	)
+	if err != nil || !delOut.(extensions.BotDeliverMessageResult).Accepted {
+		t.Fatalf("host.bots.deliverMessage via ADEHost proxy: out=%+v err=%v", delOut, err)
+	}
+	updOut, err := ade.ExtensionHost().Proxy().Dispatch(
+		ctx, manifest, rpcv1.MethodHostBotsItemUpdate,
+		json.RawMessage(`{"itemUid":"item-1","status":"done"}`),
+	)
+	if err != nil || !updOut.(extensions.BotItemUpdateResult).Updated {
+		t.Fatalf("host.bots.itemUpdate via ADEHost proxy: out=%+v err=%v", updOut, err)
+	}
+
+	suspendShouldFail.Store(true)
+	if err := ade.DisableBots(ctx); err == nil {
+		t.Fatal("expected DisableBots to surface bot.runtime.suspend error")
+	}
+	if d := ade.Diagnostics(); !d.BasicModeClean || d.DaemonConnected || d.BotsActive {
+		t.Fatalf("DisableBots must still clean local state on suspend RPC error, got %+v", d)
+	}
+}

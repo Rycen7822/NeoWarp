@@ -186,9 +186,7 @@ func (sh *Shell) OpenSplitChat(title string) *chatui.SessionState {
 	return sess
 }
 
-// CloseSplitChat closes the right-hand PaneChat split and releases its
-// SessionState when no other tab or terminal cover holds it.
-func (sh *Shell) CloseSplitChat() {
+func (sh *Shell) releaseSplitChatSession() {
 	sh.mu.Lock()
 	sessID := sh.splitChatID
 	sh.splitChatID = ""
@@ -196,6 +194,12 @@ func (sh *Shell) CloseSplitChat() {
 	if sessID != "" {
 		sh.releaseChatSessionIfUnused(sessID)
 	}
+}
+
+// CloseSplitChat closes the right-hand PaneChat split and releases its
+// SessionState when no other tab or terminal cover holds it.
+func (sh *Shell) CloseSplitChat() {
+	sh.releaseSplitChatSession()
 	if sh.inspector != nil && sh.inspector.Peek() == PaneChat {
 		sh.inspector.Set(PaneEditor)
 	}
@@ -299,6 +303,24 @@ func (sh *Shell) ActivePaneHasChatCover() bool {
 	return sh.HasTerminalChatCover(sh.workspace.ActivePaneID())
 }
 
+func (sh *Shell) handlePaneCoverCleared(paneID string) {
+	cleanID := strings.TrimSpace(paneID)
+	if cleanID == "" {
+		return
+	}
+	sh.mu.Lock()
+	var sessID string
+	if sess, ok := sh.paneCovers[cleanID]; ok && sess != nil {
+		sessID = sess.SessionID
+	}
+	delete(sh.paneCovers, cleanID)
+	sh.mu.Unlock()
+	if sessID == "" {
+		sessID = "cover-" + cleanID
+	}
+	sh.releaseChatSessionIfUnused(sessID)
+}
+
 func (sh *Shell) clearAllTerminalChatCovers() {
 	sh.mu.Lock()
 	if len(sh.paneCovers) == 0 {
@@ -306,8 +328,14 @@ func (sh *Shell) clearAllTerminalChatCovers() {
 		return
 	}
 	paneIDs := make([]string, 0, len(sh.paneCovers))
-	for paneID := range sh.paneCovers {
+	sessIDs := make([]string, 0, len(sh.paneCovers))
+	for paneID, sess := range sh.paneCovers {
 		paneIDs = append(paneIDs, paneID)
+		if sess != nil && sess.SessionID != "" {
+			sessIDs = append(sessIDs, sess.SessionID)
+		} else {
+			sessIDs = append(sessIDs, "cover-"+paneID)
+		}
 	}
 	sh.paneCovers = nil
 	sh.mu.Unlock()
@@ -316,6 +344,9 @@ func (sh *Shell) clearAllTerminalChatCovers() {
 		for _, paneID := range paneIDs {
 			sh.workspace.ClearPaneCover(paneID)
 		}
+	}
+	for _, sessID := range sessIDs {
+		sh.releaseChatSessionIfUnused(sessID)
 	}
 }
 
@@ -436,14 +467,7 @@ func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {
 func (sh *Shell) renderSplitChatPane(tokens kit.Tokens) {
 	sess := sh.SplitChatSession()
 	if sess == nil {
-		const fallbackID = "split-chat-default"
-		sh.mu.Lock()
-		if sh.splitChatID == "" {
-			sh.splitChatID = fallbackID
-		}
-		targetID := sh.splitChatID
-		sh.mu.Unlock()
-		sess = sh.wb.ade.OpenChatSession(targetID, sh.tr.T(i18n.KeyChatTitle))
+		return
 	}
 	sh.renderClosableInspectorWithClose(tokens, sh.tr.T(i18n.KeyChatTitle), icons.Agent, sh.CloseSplitChat, func() {
 		chatui.ChatView(chatui.ChatViewProps{

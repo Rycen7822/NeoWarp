@@ -31,6 +31,7 @@ func parseFlags(args []string, stderr io.Writer) (Config, error) {
 	fs.StringVar(&cfg.Socket, "socket", "", "Unix domain socket path override")
 	fs.StringVar(&cfg.DataDir, "data-dir", "", "persistent daemon data directory")
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", 30*time.Second, "auto-exit timeout when idle (0 disables)")
+	fs.BoolVar(&cfg.KeepAlive, "keep-alive", false, "suppress idle auto-exit until disabled via RPC")
 	fs.BoolVar(&cfg.Check, "check", false, "run headless self-check and exit")
 
 	if err := fs.Parse(args); err != nil {

@@ -440,6 +440,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 				sh.wb.toolbeltState.Deactivate()
 			}
 		},
+		OnPaneCoverCleared: func(paneID string) {
+			sh.handlePaneCoverCleared(paneID)
+		},
 		TerminalFont: kit.ToTerminalFont(tokens.TerminalFont),
 		UIFont:       tokens.UIFont,
 		Locale:       settings.Locale,
@@ -866,6 +869,9 @@ func (sh *Shell) Mode() ViewMode { return sh.mode.Peek() }
 // immediately when hidden behind a non-terminal mode.
 func (sh *Shell) SetMode(mode ViewMode) {
 	sh.mode.Set(mode)
+	if mode != ModeSplit {
+		sh.releaseSplitChatSession()
+	}
 	if sh.workspace != nil && mode != ModeSplit && mode != ModeTerminal {
 		sh.workspace.DetachActiveTab()
 	}
@@ -878,6 +884,8 @@ func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
 func (sh *Shell) SetInspector(pane InspectorPane) {
 	if pane == PaneChat {
 		sh.ensureSplitChatSession("")
+	} else {
+		sh.releaseSplitChatSession()
 	}
 	sh.inspector.Set(pane)
 }
@@ -2545,7 +2553,7 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		}
 	case "workbench.preview":
 		sh.settingsActive.Set(false)
-		sh.inspector.Set(PanePreview)
+		sh.SetInspector(PanePreview)
 		if sh.mode.Peek() != ModeSplit {
 			sh.mode.Set(ModeSplit)
 		}

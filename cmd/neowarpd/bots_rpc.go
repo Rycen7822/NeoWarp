@@ -22,6 +22,11 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+const (
+	methodBotRuntimeKeepAlive = "bot.runtime.keep_alive"
+	methodBotOrchKeepalive    = "bot.orchestration.check.keepalive"
+)
+
 type botsService struct {
 	db          *sql.DB
 	manager     *bots.Manager
@@ -193,6 +198,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.server.Register(rpcv1.MethodBotUpdate, d.handleBotUpdate)
 	d.server.Register(rpcv1.MethodBotDelete, d.handleBotDelete)
 	d.server.Register(rpcv1.MethodBotRuntimeSuspend, d.handleBotRuntimeSuspend)
+	d.server.Register(methodBotRuntimeKeepAlive, d.handleBotRuntimeKeepAlive)
 
 	d.server.Register(rpcv1.MethodBotItemAdd, d.handleBotItemAdd)
 	d.server.Register(rpcv1.MethodBotItemList, d.handleBotItemList)
@@ -264,6 +270,22 @@ func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessag
 		"revoked_owners":      revokedOwners,
 		"relay_was_listening": wasListening,
 	}, nil
+}
+
+func (d *Daemon) handleBotRuntimeKeepAlive(_ context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		KeepAlive bool `json:"keep_alive"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, invalidParamsErr(err)
+		}
+	}
+	d.keepAlive.Store(params.KeepAlive)
+	if !params.KeepAlive && d.engine != nil && d.server != nil {
+		d.engine.SetAttachedClients(d.server.AttachedClients())
+	}
+	return map[string]any{"keep_alive": params.KeepAlive}, nil
 }
 
 func (d *Daemon) handleBotCreate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -341,6 +363,9 @@ func (d *Daemon) handleBotGet(ctx context.Context, raw json.RawMessage) (any, er
 }
 
 func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		BotID                string            `json:"bot_id"`
 		Name                 *string           `json:"name,omitempty"`
@@ -378,6 +403,9 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any,
 }
 
 func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		BotID       string `json:"bot_id"`
 		RemoveFiles bool   `json:"remove_files,omitempty"`
@@ -405,6 +433,9 @@ func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any,
 }
 
 func (d *Daemon) handleBotItemAdd(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		BotID       string            `json:"bot_id"`
 		Title       string            `json:"title"`
@@ -500,6 +531,9 @@ func (d *Daemon) handleBotItemShow(ctx context.Context, raw json.RawMessage) (an
 }
 
 func (d *Daemon) handleBotItemSet(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		ItemUID         string              `json:"item_uid"`
 		ExpectedVersion int64               `json:"expected_version,omitempty"`
@@ -550,6 +584,9 @@ func (d *Daemon) handleBotItemSet(ctx context.Context, raw json.RawMessage) (any
 }
 
 func (d *Daemon) handleBotItemComment(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		ItemUID   string      `json:"item_uid"`
 		Text      string      `json:"text"`
@@ -580,6 +617,9 @@ func (d *Daemon) handleBotItemComment(ctx context.Context, raw json.RawMessage) 
 }
 
 func (d *Daemon) handleBotItemDone(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		ItemUID         string      `json:"item_uid"`
 		ExpectedVersion int64       `json:"expected_version,omitempty"`
@@ -603,6 +643,9 @@ func (d *Daemon) handleBotItemDone(ctx context.Context, raw json.RawMessage) (an
 }
 
 func (d *Daemon) handleBotItemCancel(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		ItemUID         string      `json:"item_uid"`
 		ExpectedVersion int64       `json:"expected_version,omitempty"`
@@ -625,6 +668,9 @@ func (d *Daemon) handleBotItemCancel(ctx context.Context, raw json.RawMessage) (
 }
 
 func (d *Daemon) handleBotItemLink(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		ItemUID string            `json:"item_uid"`
 		Links   []items.LinkInput `json:"links"`
@@ -964,6 +1010,7 @@ func (d *Daemon) handleBotOrchCheck(ctx context.Context, raw json.RawMessage) (a
 		Types             []string `json:"types,omitempty"`
 		Wait              bool     `json:"wait,omitempty"`
 		TimeoutMs         int64    `json:"timeout_ms,omitempty"`
+		KeepaliveMs       int64    `json:"keepalive_ms,omitempty"`
 		Limit             int      `json:"limit,omitempty"`
 		CallerFingerprint string   `json:"caller_fingerprint,omitempty"`
 		RequestID         string   `json:"request_id,omitempty"`
@@ -975,7 +1022,27 @@ func (d *Daemon) handleBotOrchCheck(ctx context.Context, raw json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
-	res, err := svc.orch.Check(ctx, control.CheckRequest{
+	checkCtx := ctx
+	if !params.Wait {
+		var cancel context.CancelFunc
+		checkCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	} else if params.TimeoutMs > 0 {
+		var cancel context.CancelFunc
+		checkCtx, cancel = context.WithTimeout(ctx, time.Duration(params.TimeoutMs)*time.Millisecond+5*time.Second)
+		defer cancel()
+	}
+	var onKeepalive func(control.KeepaliveEvent)
+	if params.Wait && d.server != nil {
+		topic := "orch-keepalive:" + newDaemonID("chk")
+		if d.server.SubscribeConn(ctx, topic) == nil {
+			defer func() { _ = d.server.UnsubscribeConn(ctx, topic) }()
+			onKeepalive = func(ev control.KeepaliveEvent) {
+				_ = d.server.NotifyTopic(topic, methodBotOrchKeepalive, ev)
+			}
+		}
+	}
+	res, err := svc.orch.Check(checkCtx, control.CheckRequest{
 		RunID:             params.RunID,
 		MailboxHandle:     params.MailboxHandle,
 		Peek:              params.Peek,
@@ -983,6 +1050,8 @@ func (d *Daemon) handleBotOrchCheck(ctx context.Context, raw json.RawMessage) (a
 		Types:             params.Types,
 		Wait:              params.Wait,
 		Timeout:           time.Duration(params.TimeoutMs) * time.Millisecond,
+		KeepaliveInterval: time.Duration(params.KeepaliveMs) * time.Millisecond,
+		OnKeepalive:       onKeepalive,
 		Limit:             params.Limit,
 		CallerFingerprint: params.CallerFingerprint,
 		RequestID:         params.RequestID,
@@ -1091,6 +1160,9 @@ func (d *Daemon) handleBotOrchGateCreate(ctx context.Context, raw json.RawMessag
 }
 
 func (d *Daemon) handleBotOrchGateResolve(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		GateID            string `json:"gate_id"`
 		Resolution        string `json:"resolution"`
@@ -1155,6 +1227,9 @@ func (d *Daemon) handleBotOrchApprove(ctx context.Context, raw json.RawMessage) 
 }
 
 func (d *Daemon) handleBotOrchDeny(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	return d.dispatchWorkerApproval(ctx, raw, false)
 }
 
@@ -1174,6 +1249,16 @@ func (d *Daemon) dispatchWorkerApproval(ctx context.Context, raw json.RawMessage
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
+	}
+	if params.Initiator == "" {
+		params.Initiator = policy.InitiatorHandoff
+	} else if !params.Initiator.Valid() {
+		return nil, invalidParamsErr(errors.New("invalid initiator"))
+	} else if params.Initiator == policy.InitiatorPerson {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodeCapabilityDenied,
+			Message: "worker approval cannot claim person initiator",
+		}
 	}
 	svc, err := d.ensureBotsService(ctx)
 	if err != nil {
@@ -1213,6 +1298,30 @@ func (d *Daemon) handleBotUIAction(ctx context.Context, raw json.RawMessage) (an
 	var req control.UIActionRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, invalidParamsErr(err)
+	}
+	if req.Initiator == "" {
+		req.Initiator = policy.InitiatorEvent
+	} else if !req.Initiator.Valid() {
+		return nil, invalidParamsErr(errors.New("invalid initiator"))
+	}
+	if req.Initiator == policy.InitiatorPerson {
+		if strings.TrimSpace(req.BotID) != "" ||
+			strings.TrimSpace(req.SessionID) != "" ||
+			strings.TrimSpace(req.WorktreeSelector) != "" {
+			return nil, &rpcv1.Error{
+				Code:    rpcv1.CodeCapabilityDenied,
+				Message: "bot/worker UI action cannot claim person initiator",
+			}
+		}
+		isFS := req.Kind == control.UIActionFileOpen ||
+			req.Kind == control.UIActionFileDiff ||
+			req.Kind == control.UIActionFileOpenChanged
+		if isFS && strings.TrimSpace(req.WorktreeRoot) == "" {
+			return nil, &rpcv1.Error{
+				Code:    rpcv1.CodeCapabilityDenied,
+				Message: "worktree_root is required for file UI actions",
+			}
+		}
 	}
 	svc, err := d.ensureBotsService(ctx)
 	if err != nil {
@@ -1483,6 +1592,9 @@ func (d *Daemon) handleBotSkillProposalList(ctx context.Context, raw json.RawMes
 }
 
 func (d *Daemon) handleBotSkillProposalApprove(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		ProposalID string `json:"proposal_id"`
 	}
@@ -1516,6 +1628,9 @@ func (d *Daemon) handleBotSkillProposalApprove(ctx context.Context, raw json.Raw
 }
 
 func (d *Daemon) handleBotSkillProposalReject(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.requireBotsActive(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		ProposalID string `json:"proposal_id"`
 	}

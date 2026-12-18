@@ -43,6 +43,12 @@ func (p *testPipeConn) Write(b []byte) (int, error) {
 	return p.written.Write(b)
 }
 
+func (p *testPipeConn) writtenString() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.written.String()
+}
+
 func (p *testPipeConn) Close() error {
 	select {
 	case <-p.closed:
@@ -769,7 +775,7 @@ func TestWorkspacePaneCoverSuspendsRestoresAndCleansUp(t *testing.T) {
 	var written string
 	for time.Now().Before(deadline) {
 		connsMu.Lock()
-		written = conns[0].written.String()
+		written = conns[0].writtenString()
 		connsMu.Unlock()
 		if strings.Contains(written, "echo alive") {
 			break

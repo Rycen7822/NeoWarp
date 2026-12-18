@@ -149,6 +149,8 @@ type Config struct {
 	OnCommandSubmitted func(paneID, cmd, cwd string)
 	// OnCommandFinished notifies the shell when a running command returns to prompt (OSC 133;D/A).
 	OnCommandFinished func(paneID string)
+	// OnPaneCoverCleared notifies the shell when closing a pane or tab removes an active pane cover.
+	OnPaneCoverCleared func(paneID string)
 	// TerminalFont overrides the default terminal monospace font.
 	TerminalFont mygoterm.Font
 	// UIFont overrides the UI font used for split headers and menus.
@@ -645,22 +647,36 @@ func (w *Workspace) deletePaneCover(paneID string) {
 		return
 	}
 	w.coverMu.Lock()
+	_, existed := w.paneCovers[paneID]
 	delete(w.paneCovers, paneID)
 	w.coverMu.Unlock()
+	if existed && w.cfg.OnPaneCoverCleared != nil {
+		w.cfg.OnPaneCoverCleared(paneID)
+	}
 }
 
 func (w *Workspace) prunePaneCovers(keep map[string]struct{}) {
+	var removed []string
 	w.coverMu.Lock()
 	if len(keep) == 0 {
+		for id := range w.paneCovers {
+			removed = append(removed, id)
+		}
 		clear(w.paneCovers)
 	} else {
 		for id := range w.paneCovers {
 			if _, ok := keep[id]; !ok {
+				removed = append(removed, id)
 				delete(w.paneCovers, id)
 			}
 		}
 	}
 	w.coverMu.Unlock()
+	if w.cfg.OnPaneCoverCleared != nil {
+		for _, id := range removed {
+			w.cfg.OnPaneCoverCleared(id)
+		}
+	}
 }
 
 func (w *Workspace) collectLivePaneIDs() map[string]struct{} {

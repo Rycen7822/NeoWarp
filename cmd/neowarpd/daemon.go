@@ -23,6 +23,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
 	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
@@ -46,6 +47,7 @@ type Config struct {
 	Socket      string
 	DataDir     string
 	IdleTimeout time.Duration
+	KeepAlive   bool
 	Check       bool
 }
 
@@ -62,17 +64,18 @@ type CheckReport struct {
 }
 
 type daemonOptions struct {
-	Dispatcher    scheduler.TaskDispatcher
-	Canceller     scheduler.CancelSignaler
-	Inspector     journal.ProcessInspector
-	RedactConfig  redact.Config
-	StoreOptions  store.OpenOptions
-	RepoRoot      string
-	OnReady       func(d *Daemon)
-	UIExecutor    control.UIActionExecutor
-	AutoApproveUI func() bool
-	CatalogProbe  catalog.Probe
-	RelayConfig   *relay.RelayConfig
+	Dispatcher     scheduler.TaskDispatcher
+	Canceller      scheduler.CancelSignaler
+	Inspector      journal.ProcessInspector
+	RedactConfig   redact.Config
+	StoreOptions   store.OpenOptions
+	RepoRoot       string
+	OnReady        func(d *Daemon)
+	UIExecutor     control.UIActionExecutor
+	AutoApproveUI  func() bool
+	CatalogProbe   catalog.Probe
+	RelayConfig    *relay.RelayConfig
+	RevertProvider func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
 }
 
 // Daemon wires the headless durable scheduler runtime to the local JSON-RPC 2.0 server.
@@ -91,6 +94,7 @@ type Daemon struct {
 	chatSvc       *chatService
 	botsSvc       *botsService
 	botsSuspended atomic.Bool
+	keepAlive     atomic.Bool
 }
 
 func resolveDataDir(explicit string) (string, error) {
@@ -199,6 +203,7 @@ func newDaemonWithOptions(
 		logger:   logger,
 		cancelFn: cancel,
 	}
+	d.keepAlive.Store(cfg.KeepAlive)
 
 	rt, err := scheduler.NewRuntime(ctx, scheduler.RuntimeConfig{
 		DataDir:      dataDir,
@@ -212,6 +217,9 @@ func newDaemonWithOptions(
 			Canceller:   opts.Canceller,
 			Inspector:   opts.Inspector,
 			OnIdleExit: func() {
+				if d.keepAlive.Load() {
+					return
+				}
 				logger.Info("idle timeout reached with zero active tasks and zero clients; exiting")
 				if d.cancelFn != nil {
 					d.cancelFn()
@@ -232,7 +240,7 @@ func newDaemonWithOptions(
 		ServerName:         "neowarpd",
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,
 		MaxConcurrentCalls: rpcv1.DefaultConcurrentRequests,
-		DefaultCallTimeout: 30 * time.Second,
+		DefaultCallTimeout: 30 * time.Minute,
 		Logger:             logger,
 		OnClientChange: func(n int) {
 			d.engine.SetAttachedClients(n)

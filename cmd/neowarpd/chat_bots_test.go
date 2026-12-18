@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"log/slog"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots"
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
@@ -21,10 +23,12 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/internal/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -300,14 +304,36 @@ func TestChatRPCsAndTopicSubscriptionFiltering(t *testing.T) {
 		t.Fatalf("unexpected catalog models: %+v", modelsEntry)
 	}
 
+	err = subCli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id": "sess-1", "target_agent": "pi",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("expected CodeCapabilityDenied switching ask session to pi without approval support, got %v", err)
+	}
+	err = subCli.Call(ctx, rpcv1.MethodChatQueueEdit, map[string]any{
+		"session_id": "sess-1", "message_id": "q-1",
+		"target_agent": "pi", "permission_mode": "auto",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("expected CodeCapabilityDenied widening permission on queue edit, got %v", err)
+	}
 	var handoffRes map[string]any
 	if err := subCli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
-		"session_id": "sess-1", "target_agent": "pi",
+		"session_id": "sess-1", "target_agent": "claude",
 	}, &handoffRes); err != nil {
-		t.Fatalf("chat.session.handoff: %v", err)
+		t.Fatalf("chat.session.handoff to claude: %v", err)
 	}
-	if handoffRes["target_agent"] != "pi" {
+	if handoffRes["target_agent"] != "claude" || handoffRes["divider_item_id"] == "" {
 		t.Fatalf("unexpected handoff result: %+v", handoffRes)
+	}
+	var restoreRes map[string]any
+	if err := subCli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id": "sess-1", "target_agent": "codex",
+	}, &restoreRes); err != nil {
+		t.Fatalf("chat.session.handoff restore codex: %v", err)
+	}
+	if restoreRes["restored_original"] != true {
+		t.Fatalf("expected restored_original=true on claude->codex revert, got %+v", restoreRes)
 	}
 
 	var forkRes handoff.ForkResult
@@ -460,6 +486,23 @@ func TestChatRPCsAndTopicSubscriptionFiltering(t *testing.T) {
 	}
 	if err := subCli.Call(ctx, rpcv1.MethodChatSessionClose, map[string]any{"session_id": "sess-1"}, nil); err != nil {
 		t.Fatalf("chat.session.close: %v", err)
+	}
+	for _, tc := range []struct {
+		method string
+		params map[string]any
+	}{
+		{rpcv1.MethodChatSessionSend, map[string]any{"session_id": "sess-1", "text": "after close"}},
+		{rpcv1.MethodChatSessionSteer, map[string]any{"session_id": "sess-1", "text": "after close"}},
+		{rpcv1.MethodChatSessionStop, map[string]any{"session_id": "sess-1"}},
+		{rpcv1.MethodChatSessionRewind, map[string]any{"session_id": "sess-1", "item_id": "m-1"}},
+		{rpcv1.MethodChatSessionFork, map[string]any{"source_session_id": "sess-1", "through_item_id": "m-1"}},
+		{rpcv1.MethodChatSessionHandoff, map[string]any{"session_id": "sess-1", "target_agent": "claude"}},
+		{rpcv1.MethodChatQueueResume, map[string]any{"session_id": "sess-1"}},
+	} {
+		err = subCli.Call(ctx, tc.method, tc.params, nil)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeOperationConflict {
+			t.Fatalf("%s on closed session = %v, want CodeOperationConflict", tc.method, err)
+		}
 	}
 }
 
@@ -847,5 +890,206 @@ func TestConsoleCLISubcommandsOverLocalIPC(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for daemon exit")
+	}
+}
+
+func TestBotsRPCGuardsKeepaliveRewindAndCLISpoofing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var revertCalls int
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			RevertProvider: func(_ context.Context, _ checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error) {
+				revertCalls++
+				if revertCalls == 1 {
+					return checkpoints.RewindProviderOutcome{OK: false, RefusalReason: "provider-refused"}, nil
+				}
+				return checkpoints.RewindProviderOutcome{OK: true}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	var keepaliveCount int
+	var kaMu sync.Mutex
+	cli := attachTestIPCClient(t, ctx, d, func(method string, _ json.RawMessage) {
+		if method == methodBotOrchKeepalive {
+			kaMu.Lock()
+			keepaliveCount++
+			kaMu.Unlock()
+		}
+	})
+
+	var rpcErr *rpcv1.Error
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil); err != nil {
+		t.Fatalf("suspend: %v", err)
+	}
+	for _, tc := range []struct {
+		method string
+		params map[string]any
+	}{
+		{rpcv1.MethodBotUpdate, map[string]any{"bot_id": "b1", "name": "x"}},
+		{rpcv1.MethodBotDelete, map[string]any{"bot_id": "b1"}},
+		{rpcv1.MethodBotItemAdd, map[string]any{"bot_id": "b1", "title": "x"}},
+		{rpcv1.MethodBotItemSet, map[string]any{"item_uid": "i1", "note": "x"}},
+		{rpcv1.MethodBotItemComment, map[string]any{"item_uid": "i1", "text": "x"}},
+		{rpcv1.MethodBotItemDone, map[string]any{"item_uid": "i1"}},
+		{rpcv1.MethodBotItemCancel, map[string]any{"item_uid": "i1", "reason": "x"}},
+		{rpcv1.MethodBotItemLink, map[string]any{"item_uid": "i1", "links": []any{}}},
+		{rpcv1.MethodBotOrchGateResolve, map[string]any{"gate_id": "g1", "resolution": "ok"}},
+		{rpcv1.MethodBotOrchDeny, map[string]any{"bot_id": "b1", "dispatch_id": "d1", "approval_id": "a1", "reason": "no"}},
+		{rpcv1.MethodBotSkillProposalApprove, map[string]any{"proposal_id": "p1"}},
+		{rpcv1.MethodBotSkillProposalReject, map[string]any{"proposal_id": "p1"}},
+	} {
+		err = cli.Call(ctx, tc.method, tc.params, nil)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodePluginUnavailable {
+			t.Fatalf("%s while suspended = %v, want CodePluginUnavailable", tc.method, err)
+		}
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": false}, nil); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodBotOrchApprove, map[string]any{
+		"bot_id": "b1", "dispatch_id": "d1", "approval_id": "a1", "reason": "spoof", "initiator": "person",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("approve with initiator=person = %v, want CodeCapabilityDenied", err)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotUIAction, control.UIActionRequest{
+		Kind: control.UIActionFileOpen, BotID: "b1", WorktreeRoot: t.TempDir(), Path: "a.go", Initiator: policy.InitiatorPerson,
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("bot.ui.action with bot_id and initiator=person = %v, want CodeCapabilityDenied", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "rew-sess", "workspace_dir": t.TempDir(), "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create rewind session: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "rew-sess", "message_id": "m-rew-1", "text": "turn 1",
+	}, nil); err != nil {
+		t.Fatalf("send m-rew-1: %v", err)
+	}
+	var rewRes1 checkpoints.RewindResult
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionRewind, map[string]any{
+		"session_id": "rew-sess", "item_id": "m-rew-1", "operation_id": "op-rew-1",
+	}, &rewRes1); err != nil || rewRes1.Phase != checkpoints.PhaseRefused {
+		t.Fatalf("first rewind should reflect RevertProvider refusal, got res=%+v err=%v", rewRes1, err)
+	}
+	var rewRes2 checkpoints.RewindResult
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionRewind, map[string]any{
+		"session_id": "rew-sess", "item_id": "m-rew-1", "operation_id": "op-rew-2",
+	}, &rewRes2); err != nil || rewRes2.Phase != checkpoints.PhaseCompleted {
+		t.Fatalf("second rewind should complete, got res=%+v err=%v", rewRes2, err)
+	}
+
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{"slug": "ka-bot", "agent": "codex"}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	var run control.Run
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchRunCreate, map[string]any{"bot_id": bot.ID, "objective": "wait"}, &run); err != nil {
+		t.Fatalf("runCreate: %v", err)
+	}
+	var chk control.CheckResult
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchCheck, map[string]any{
+		"run_id": run.ID, "wait": true, "timeout_ms": 80, "keepalive_ms": 15,
+	}, &chk); err != nil || !chk.TimedOut {
+		t.Fatalf("check wait = (%+v, %v), want TimedOut=true", chk, err)
+	}
+	kaMu.Lock()
+	gotKA := keepaliveCount
+	kaMu.Unlock()
+	if gotKA == 0 {
+		t.Fatal("expected at least 1 bot.orchestration.check.keepalive notification while waiting")
+	}
+
+	target := cliTargetConfig{JSON: true}
+	var errBuf bytes.Buffer
+	_, _, err = buildOrchestrationCall("check", []string{"--run", "r1", "--wait", "--wait-timeout", "45s"}, &target, &errBuf)
+	if err != nil {
+		t.Fatalf("buildOrchestrationCall check --wait 45s: %v", err)
+	}
+	if target.Timeout <= 45*time.Second {
+		t.Fatalf("expected target.Timeout > 45s for --wait-timeout 45s, got %v", target.Timeout)
+	}
+
+	parsedTarget, rest, err := extractGlobalTargetFlags([]string{"--json", "false", "bot", "list"})
+	if err != nil || parsedTarget.JSON || len(rest) != 2 || rest[0] != "bot" {
+		t.Fatalf("extractGlobalTargetFlags(--json false): target=%+v rest=%v err=%v", parsedTarget, rest, err)
+	}
+	if !isControlPlaneSubcommand([]string{"--json", "false", "bot", "list"}) {
+		t.Fatal("isControlPlaneSubcommand must skip --json false value")
+	}
+
+	t.Setenv("NEOWARP_BOT_CLI", "")
+	t.Setenv("NEOWARP_BOT_INITIATOR", "")
+	if gotInit, ierr := resolveCLIInitiator(""); ierr != nil || gotInit != policy.InitiatorEvent {
+		t.Fatalf("default CLI initiator = (%q, %v), want event", gotInit, ierr)
+	}
+	t.Setenv("NEOWARP_BOT_CLI", "neowarpd")
+	if gotInit, ierr := resolveCLIInitiator(""); ierr != nil || gotInit != policy.InitiatorHandoff {
+		t.Fatalf("bot CLI initiator = (%q, %v), want handoff", gotInit, ierr)
+	}
+	if _, ierr := resolveCLIInitiator("person"); ierr == nil {
+		t.Fatal("bot CLI must reject --initiator person")
+	}
+
+	dir2 := t.TempDir()
+	ep2, err := ipc.DefaultEndpoint(dir2)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint: %v", err)
+	}
+	dCtx, dCancel := context.WithCancel(ctx)
+	defer dCancel()
+	ready := make(chan struct{})
+	dErr := make(chan error, 1)
+	go func() {
+		dErr <- runDaemonWithOptions(dCtx, Config{DataDir: dir2, IdleTimeout: 0}, bytes.NewReader(nil), io.Discard, io.Discard, daemonOptions{
+			OnReady: func(*Daemon) { close(ready) },
+		})
+	}()
+	<-ready
+	time.Sleep(40 * time.Millisecond)
+	t.Setenv("NEOWARP_IPC_ENDPOINT", ep2.Address)
+
+	var compactOut, compactErr bytes.Buffer
+	if code := runCLI([]string{"bot", "list", "--json", "false"}, bytes.NewReader(nil), &compactOut, &compactErr); code != 0 {
+		t.Fatalf("compact bot list exited %d: %s", code, compactErr.String())
+	}
+	if strings.Contains(strings.TrimSpace(compactOut.String()), "\n") {
+		t.Fatalf("expected compact single-line JSON with --json false, got %q", compactOut.String())
+	}
+	dCancel()
+	<-dErr
+
+	kaCfg, err := parseFlags([]string{"-keep-alive"}, io.Discard)
+	if err != nil || !kaCfg.KeepAlive || kaCfg.IdleTimeout <= 0 {
+		t.Fatalf("parseFlags(-keep-alive) = (%+v, %v), want KeepAlive=true and positive IdleTimeout", kaCfg, err)
+	}
+	kaDaemon, err := newDaemonWithOptions(ctx, Config{DataDir: t.TempDir(), IdleTimeout: 30 * time.Second, KeepAlive: true}, nil, nil, daemonOptions{})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions(-keep-alive): %v", err)
+	}
+	defer kaDaemon.Close()
+	if !kaDaemon.keepAlive.Load() {
+		t.Fatal("expected d.keepAlive initialized from Config.KeepAlive")
+	}
+	if _, err := kaDaemon.handleBotRuntimeKeepAlive(ctx, json.RawMessage(`{"keep_alive":false}`)); err != nil {
+		t.Fatalf("handleBotRuntimeKeepAlive(false): %v", err)
+	}
+	if kaDaemon.keepAlive.Load() {
+		t.Fatal("expected d.keepAlive to become false after RPC update")
 	}
 }

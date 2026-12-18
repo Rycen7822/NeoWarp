@@ -1299,3 +1299,86 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestShellPaneCoverAndSplitChatCleanup(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.inspector.Set(PaneChat)
+	sh.mode.Set(ModeSplit)
+	tt.Frame()
+	if sh.SplitChatSession() != nil || len(sh.ADE().ChatSessionIDs()) != 0 {
+		t.Fatalf("renderSplitChatPane must not create chat session during render, ids=%v", sh.ADE().ChatSessionIDs())
+	}
+
+	sh.SetInspector(PaneChat)
+	tt.Frame()
+	if sh.SplitChatSession() == nil || len(sh.ADE().ChatSessionIDs()) != 1 {
+		t.Fatalf("expected split chat session created by SetInspector(PaneChat)")
+	}
+	sh.SetInspector(PaneEditor)
+	tt.Frame()
+	if sh.SplitChatSession() != nil || len(sh.ADE().ChatSessionIDs()) != 0 {
+		t.Fatalf("SetInspector away from PaneChat leaked session: ids=%v", sh.ADE().ChatSessionIDs())
+	}
+
+	sh.SetInspector(PaneChat)
+	tt.Frame()
+	sh.SetMode(ModeTerminal)
+	tt.Frame()
+	if sh.SplitChatSession() != nil || len(sh.ADE().ChatSessionIDs()) != 0 {
+		t.Fatalf("SetMode(ModeTerminal) leaked split chat session: ids=%v", sh.ADE().ChatSessionIDs())
+	}
+
+	if _, err := sh.SplitActivePane(ctx, termcontract.SplitHorizontal); err != nil {
+		t.Fatalf("SplitActivePane: %v", err)
+	}
+	splitPaneID := sh.Workspace().ActivePaneID()
+	sh.SetTerminalChatCover(splitPaneID, true)
+	tt.Frame()
+	if err := sh.CloseActivePane(); err != nil {
+		t.Fatalf("CloseActivePane: %v", err)
+	}
+	tt.Frame()
+	if len(sh.ADE().ChatSessionIDs()) != 0 {
+		t.Fatalf("CloseActivePane leaked terminal cover session: ids=%v", sh.ADE().ChatSessionIDs())
+	}
+
+	tab2, err := sh.NewTab(ctx)
+	if err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	sh.SetTerminalChatCover(tab2.ActivePaneID, true)
+	tt.Frame()
+	if err := sh.CloseTab(tab2.ID); err != nil {
+		t.Fatalf("CloseTab: %v", err)
+	}
+	tt.Frame()
+	if len(sh.ADE().ChatSessionIDs()) != 0 {
+		t.Fatalf("CloseTab leaked terminal cover session: ids=%v", sh.ADE().ChatSessionIDs())
+	}
+
+	p1 := sh.Workspace().ActivePaneID()
+	sh.SetTerminalChatCover(p1, true)
+	tt.Frame()
+	sh.clearAllTerminalChatCovers()
+	tt.Frame()
+	if len(sh.ADE().ChatSessionIDs()) != 0 {
+		t.Fatalf("clearAllTerminalChatCovers leaked cover session: ids=%v", sh.ADE().ChatSessionIDs())
+	}
+	assertReactiveClean(t, tt)
+}
