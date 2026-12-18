@@ -641,3 +641,133 @@ func TestBotsMultiViewMountSuspendRaceAndSettingsPreserveEdits(t *testing.T) {
 	}
 	assertBotsReactiveClean(t, ttEdit)
 }
+
+func TestHomePanelEmptySelectionHidesDeletedBotItems(t *testing.T) {
+	mod := NewModule(nil)
+	mod.State.SelectedBotID.Set("")
+	mod.State.ActiveItemID.Set("ghost-item-1")
+	mod.State.NeedsYou.Set([]NeedRow{
+		{Key: "ghost-need", BotID: "bot-deleted", Kind: NeedItem, Title: "Deleted Bot Need", ItemID: "ghost-item-1"},
+	})
+	mod.State.WorkItems.Set([]WorkItemView{
+		{ID: "ghost-item-1", BotID: "bot-deleted", Number: 7, Title: "Deleted Bot Work Item", Status: "in-progress"},
+	})
+	mod.State.UpNext.Set([]UpNextSuggestion{
+		{ID: "ghost-sug", BotID: "bot-deleted", Title: "Deleted Bot Suggestion"},
+	})
+	mod.State.Upcoming.Set([]UpcomingAutomation{
+		{ID: "ghost-auto", BotID: "bot-deleted", Name: "Deleted Bot Cron"},
+	})
+
+	if got := filterForBot(mod.State.WorkItems.Peek(), "   ", func(it WorkItemView) string { return it.BotID }); got != nil {
+		t.Fatalf("expected nil for whitespace botID, got %+v", got)
+	}
+
+	tt := ui.NewTester(func() {
+		HomePanelView(HomePanelProps{Tokens: testBotsTokens(), Module: mod})
+	}, 600, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, leaked := range []string{
+		"Deleted Bot Need",
+		"Deleted Bot Work Item",
+		"Deleted Bot Suggestion",
+		"Deleted Bot Cron",
+	} {
+		if tt.HasText(leaked) {
+			t.Fatalf("empty selection leaked deleted-bot text %q, texts=%v", leaked, tt.Texts())
+		}
+	}
+	if !tt.HasText("Nothing waiting on you.") {
+		t.Fatalf("expected empty Needs you state, texts=%v", tt.Texts())
+	}
+	assertBotsReactiveClean(t, tt)
+}
+
+func TestBotSettingsRollsBackOptimisticStateOnRPCFailure(t *testing.T) {
+	failToggle := true
+	var mod *Module
+	mod = NewModule(&CallbackActions{
+		OnToggleBotPaused: func(_ string, _ bool) {
+			if failToggle {
+				mod.State.Notice.Set("Pause toggle failed: simulated RPC error")
+			}
+		},
+		OnSaveBotSettings: func(_ BotSettingsData) {},
+	})
+	mod.State.SettingsOpen.Set(true)
+	mod.State.Settings.Set(BotSettingsData{
+		BotID:                "bot-1",
+		Name:                 "Reviewer",
+		Agent:                "codex",
+		Model:                "gpt-5",
+		PermissionMode:       "ask",
+		AllowWorkerApprovals: false,
+		Paused:               false,
+	})
+
+	tt := ui.NewTester(func() {
+		SettingsView(SettingsProps{Tokens: testBotsTokens(), Module: mod})
+	}, 600, 960)
+	defer tt.Close()
+	tt.Frame()
+
+	for attempt := range 2 {
+		if err := tt.Click("Toggle pause bot"); err != nil {
+			t.Fatalf("attempt %d click Toggle pause bot: %v", attempt, err)
+		}
+		tt.Frame()
+		if mod.State.Settings.Peek().Paused {
+			t.Fatalf("attempt %d: expected Paused rolled back to false on RPC failure", attempt)
+		}
+		if !tt.HasText("Pause bot") {
+			t.Fatalf("attempt %d: expected Pause bot label after rollback, texts=%v", attempt, tt.Texts())
+		}
+	}
+
+	failToggle = false
+	if err := tt.Click("Toggle pause bot"); err != nil {
+		t.Fatalf("click Toggle pause bot on success: %v", err)
+	}
+	tt.Frame()
+	if !mod.State.Settings.Peek().Paused || !tt.HasText("Resume bot") {
+		t.Fatalf("expected Paused=true after successful toggle, paused=%v texts=%v",
+			mod.State.Settings.Peek().Paused, tt.Texts())
+	}
+
+	if err := tt.Click("Allow worker approvals (L1/L2 single-use only)"); err != nil {
+		t.Fatalf("toggle allow_worker_approvals: %v", err)
+	}
+	tt.Frame()
+	if !mod.State.Settings.Peek().AllowWorkerApprovals {
+		t.Fatal("expected optimistic AllowWorkerApprovals=true before async failure")
+	}
+
+	if !mod.Post(func() { mod.State.Notice.Set("Save failed: rpc error") }) {
+		t.Fatal("expected SettingsView mounted context for async notice")
+	}
+	tt.Frame()
+	if mod.State.Settings.Peek().AllowWorkerApprovals {
+		t.Fatal("expected AllowWorkerApprovals rolled back to false after async Save failed notice")
+	}
+
+	if err := tt.Click("Allow worker approvals (L1/L2 single-use only)"); err != nil {
+		t.Fatalf("re-toggle allow_worker_approvals: %v", err)
+	}
+	tt.Frame()
+	confirmed := mod.State.Settings.Peek()
+	if !mod.Post(func() { mod.State.Settings.Set(confirmed) }) {
+		t.Fatal("expected mounted context for authoritative refresh")
+	}
+	tt.Frame()
+	if !mod.Post(func() { mod.State.Notice.Set("Save failed: stale unrelated error") }) {
+		t.Fatal("expected mounted context for unrelated notice")
+	}
+	tt.Frame()
+	if !mod.State.Settings.Peek().AllowWorkerApprovals {
+		t.Fatal("late failure notice must not roll back already-refreshed settings")
+	}
+
+	assertBotsReactiveClean(t, tt)
+}

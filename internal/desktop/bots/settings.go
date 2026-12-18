@@ -39,8 +39,10 @@ func SettingsView(props SettingsProps) ui.Element {
 	gemSig := ui.NewSignal(initData.GeminiDir)
 	soulSig := ui.NewSignal(initData.SoulText)
 	lastSynced := initData
+	rollback := &settingsRollbackState{}
 
 	ui.WatchFunc(mod.State.Settings.Get, func(data, _ BotSettingsData) {
+		rollback.onSettingsChanged(data)
 		if data.BotID != lastSynced.BotID {
 			modelSig.Set(data.Model)
 			codexSig.Set(data.CodexHome)
@@ -58,6 +60,10 @@ func SettingsView(props SettingsProps) ui.Element {
 		syncDraftField(soulSig, lastSynced.SoulText, data.SoulText)
 		lastSynced = data
 	}, nil)
+
+	ui.Watch(mod.State.Notice.Get, func(notice, _ string) {
+		rollback.maybeRollback(mod, notice)
+	})
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Bot settings view").Style(
 		s.Width(s.Fill),
@@ -108,13 +114,13 @@ func SettingsView(props SettingsProps) ui.Element {
 			body.Children(func() {
 				switch page {
 				case "agent":
-					renderSettingsAgentPage(t, mod, data, modelSig)
+					renderSettingsAgentPage(t, mod, rollback, data, modelSig)
 				case "permissions":
-					renderSettingsPermissionsPage(t, mod, data)
+					renderSettingsPermissionsPage(t, mod, rollback, data)
 				case "cli-homes":
-					renderSettingsCLIHomesPage(t, mod, codexSig, piSig, gemSig)
+					renderSettingsCLIHomesPage(t, mod, rollback, codexSig, piSig, gemSig)
 				case "soul":
-					renderSettingsSoulPage(t, mod, soulSig)
+					renderSettingsSoulPage(t, mod, rollback, soulSig)
 				case "memory":
 					renderSettingsMemoryPage(t, mod, data)
 				case "tools":
@@ -122,7 +128,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				case "skills":
 					renderSettingsSkillsPage(t, mod, data)
 				default:
-					renderSettingsRootPage(t, mod, data, confirmDelete)
+					renderSettingsRootPage(t, mod, rollback, data, confirmDelete)
 				}
 			})
 		})
@@ -137,20 +143,114 @@ func syncDraftField(sig *ui.Signal[string], prev, cur string) {
 	}
 }
 
-func updateBotSettings(mod *Module, mutate func(*BotSettingsData)) {
-	next := mod.State.Settings.Peek()
+type settingsRollbackState struct {
+	active            bool
+	expectingOwnFlush bool
+	botID             string
+	kind              string
+	prev              BotSettingsData
+	next              BotSettingsData
+}
+
+func (r *settingsRollbackState) apply(
+	mod *Module,
+	kind string,
+	mutate func(*BotSettingsData),
+	dispatch func(BotSettingsData),
+) {
+	prev := mod.State.Settings.Peek()
+	next := prev
 	mutate(&next)
+	r.active = true
+	r.expectingOwnFlush = true
+	r.botID = prev.BotID
+	r.kind = kind
+	r.prev = prev
+	r.next = next
+	if isSettingsFailureNotice(kind, mod.State.Notice.Peek()) {
+		mod.State.Notice.Set("")
+	}
 	mod.State.Settings.Set(next)
-	if mod.Actions != nil {
-		mod.Actions.SaveBotSettings(next)
+	if dispatch != nil {
+		dispatch(next)
+	}
+	r.maybeRollback(mod, mod.State.Notice.Peek())
+}
+
+func (r *settingsRollbackState) onSettingsChanged(data BotSettingsData) {
+	if !r.active {
+		return
+	}
+	if r.expectingOwnFlush && sameEditableSettings(data, r.next) {
+		r.expectingOwnFlush = false
+		return
+	}
+	r.active = false
+	r.expectingOwnFlush = false
+}
+
+func (r *settingsRollbackState) maybeRollback(mod *Module, notice string) {
+	if !r.active || !isSettingsFailureNotice(r.kind, notice) {
+		return
+	}
+	cur := mod.State.Settings.Peek()
+	r.active = false
+	r.expectingOwnFlush = false
+	if cur.BotID != r.botID {
+		return
+	}
+	mod.State.Settings.Set(r.prev)
+}
+
+func isSettingsFailureNotice(kind, notice string) bool {
+	n := strings.TrimSpace(notice)
+	switch kind {
+	case "pause":
+		return strings.HasPrefix(n, "Pause toggle failed:")
+	case "save":
+		return strings.HasPrefix(n, "Save failed:")
+	default:
+		return false
 	}
 }
 
-func settingsToggle(mod *Module, initial bool, label string, apply func(*BotSettingsData, bool)) {
+func sameEditableSettings(a, b BotSettingsData) bool {
+	return a.BotID == b.BotID &&
+		a.Name == b.Name &&
+		a.Agent == b.Agent &&
+		a.Model == b.Model &&
+		a.PermissionMode == b.PermissionMode &&
+		a.CodexHome == b.CodexHome &&
+		a.PiAgentDir == b.PiAgentDir &&
+		a.GeminiDir == b.GeminiDir &&
+		a.AllowWorkerApprovals == b.AllowWorkerApprovals &&
+		a.LookAroundEnabled == b.LookAroundEnabled &&
+		a.LookAroundSchedule == b.LookAroundSchedule &&
+		a.TidyUpEnabled == b.TidyUpEnabled &&
+		a.SkillLearningEnabled == b.SkillLearningEnabled &&
+		a.SoulText == b.SoulText &&
+		a.Paused == b.Paused
+}
+
+func updateBotSettings(mod *Module, rollback *settingsRollbackState, mutate func(*BotSettingsData)) {
+	rollback.apply(mod, "save", mutate, func(next BotSettingsData) {
+		if mod.Actions != nil {
+			mod.Actions.SaveBotSettings(next)
+		}
+	})
+}
+
+func settingsToggle(
+	mod *Module,
+	rollback *settingsRollbackState,
+	initial bool,
+	label string,
+	apply func(*BotSettingsData, bool),
+) {
 	sig := ui.NewSignal(initial)
 	ui.Toggle(sig, label).OnChange(func() {
 		v := sig.Peek()
-		updateBotSettings(mod, func(next *BotSettingsData) {
+		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 			apply(next, v)
 		})
 	})
@@ -159,6 +259,7 @@ func settingsToggle(mod *Module, initial bool, label string, apply func(*BotSett
 func renderSettingsRootPage(
 	t kit.Tokens,
 	mod *Module,
+	rollback *settingsRollbackState,
 	data BotSettingsData,
 	confirmDelete *ui.Signal[bool],
 ) {
@@ -185,16 +286,16 @@ func renderSettingsRootPage(
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(p.TextMain)),
 		)
-		settingsToggle(mod, data.AllowWorkerApprovals, "Allow worker approvals (L1/L2 single-use only)", func(d *BotSettingsData, v bool) {
+		settingsToggle(mod, rollback, data.AllowWorkerApprovals, "Allow worker approvals (L1/L2 single-use only)", func(d *BotSettingsData, v bool) {
 			d.AllowWorkerApprovals = v
 		})
-		settingsToggle(mod, data.LookAroundEnabled, "Look-Around (read-only periodic scan)", func(d *BotSettingsData, v bool) {
+		settingsToggle(mod, rollback, data.LookAroundEnabled, "Look-Around (read-only periodic scan)", func(d *BotSettingsData, v bool) {
 			d.LookAroundEnabled = v
 		})
-		settingsToggle(mod, data.TidyUpEnabled, "Nightly Memory Tidy-Up (tool-free JSON ops)", func(d *BotSettingsData, v bool) {
+		settingsToggle(mod, rollback, data.TidyUpEnabled, "Nightly Memory Tidy-Up (tool-free JSON ops)", func(d *BotSettingsData, v bool) {
 			d.TidyUpEnabled = v
 		})
-		settingsToggle(mod, data.SkillLearningEnabled, "Auto-draft SKILL.md proposals (Needs you approval)", func(d *BotSettingsData, v bool) {
+		settingsToggle(mod, rollback, data.SkillLearningEnabled, "Auto-draft SKILL.md proposals (Needs you approval)", func(d *BotSettingsData, v bool) {
 			d.SkillLearningEnabled = v
 		})
 	})
@@ -224,12 +325,13 @@ func renderSettingsRootPage(
 			pauseLbl = "Resume bot"
 		}
 		actionChip(t, pauseLbl, "Toggle pause bot", false, false, func() {
-			next := mod.State.Settings.Peek()
-			next.Paused = !next.Paused
-			mod.State.Settings.Set(next)
-			if mod.Actions != nil {
-				mod.Actions.ToggleBotPaused(next.BotID, next.Paused)
-			}
+			rollback.apply(mod, "pause", func(next *BotSettingsData) {
+				next.Paused = !next.Paused
+			}, func(next BotSettingsData) {
+				if mod.Actions != nil {
+					mod.Actions.ToggleBotPaused(next.BotID, next.Paused)
+				}
+			})
 		})
 		ui.Spacer()
 		ui.Show(confirmDelete, func() {
@@ -250,7 +352,13 @@ func renderSettingsRootPage(
 	})
 }
 
-func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData, modelSig *ui.Signal[string]) {
+func renderSettingsAgentPage(
+	t kit.Tokens,
+	mod *Module,
+	rollback *settingsRollbackState,
+	data BotSettingsData,
+	modelSig *ui.Signal[string],
+) {
 	p := t.Palette
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -259,7 +367,7 @@ func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData, mo
 			for _, ag := range []string{"codex", "pi", "agy", "claude"} {
 				choice := ag
 				actionChip(t, choice, "Select agent "+choice, data.Agent == choice, false, func() {
-					updateBotSettings(mod, func(next *BotSettingsData) {
+					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 						next.Agent = choice
 					})
 				})
@@ -270,7 +378,7 @@ func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData, mo
 			botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Surface1), 5)...,
 		)
 		actionChip(t, "Save model", "Save bot model", true, false, func() {
-			updateBotSettings(mod, func(next *BotSettingsData) {
+			updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 				next.Model = strings.TrimSpace(modelSig.Peek())
 				modelSig.Set(next.Model)
 			})
@@ -278,7 +386,7 @@ func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData, mo
 	})
 }
 
-func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
+func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settingsRollbackState, data BotSettingsData) {
 	p := t.Palette
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -287,15 +395,21 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, data BotSettingsDa
 			for _, mode := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
 				m := mode
 				actionChip(t, m, "Permission "+m, data.PermissionMode == m, false, func() {
-					updateBotSettings(mod, func(next *BotSettingsData) {
+					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 						next.PermissionMode = m
 					})
 				})
 			}
 		})
-		settingsToggle(mod, data.AllowWorkerApprovals, "Allow bot to approve own workers (L1/L2 allow-once only)", func(d *BotSettingsData, v bool) {
-			d.AllowWorkerApprovals = v
-		})
+		settingsToggle(
+			mod,
+			rollback,
+			data.AllowWorkerApprovals,
+			"Allow bot to approve own workers (L1/L2 allow-once only)",
+			func(d *BotSettingsData, v bool) {
+				d.AllowWorkerApprovals = v
+			},
+		)
 		ui.Text("Human questions and Level L3 actions always require explicit owner approval.").Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -304,7 +418,12 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, data BotSettingsDa
 	})
 }
 
-func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, codexSig, piSig, gemSig *ui.Signal[string]) {
+func renderSettingsCLIHomesPage(
+	t kit.Tokens,
+	mod *Module,
+	rollback *settingsRollbackState,
+	codexSig, piSig, gemSig *ui.Signal[string],
+) {
 	p := t.Palette
 
 	field := func(lbl, access, ph string, sig *ui.Signal[string]) {
@@ -324,7 +443,7 @@ func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, codexSig, piSig, gemS
 		field("PI_CODING_AGENT_DIR", "Pi agent dir override", "Default Pi dir", piSig)
 		field("Antigravity --gemini-dir", "Gemini dir override", "Default Antigravity dir", gemSig)
 		actionChip(t, "Save overrides", "Save CLI home overrides", true, false, func() {
-			updateBotSettings(mod, func(next *BotSettingsData) {
+			updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 				next.CodexHome = strings.TrimSpace(codexSig.Peek())
 				next.PiAgentDir = strings.TrimSpace(piSig.Peek())
 				next.GeminiDir = strings.TrimSpace(gemSig.Peek())
@@ -336,7 +455,7 @@ func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, codexSig, piSig, gemS
 	})
 }
 
-func renderSettingsSoulPage(t kit.Tokens, mod *Module, soulSig *ui.Signal[string]) {
+func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbackState, soulSig *ui.Signal[string]) {
 	p := t.Palette
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -345,7 +464,7 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, soulSig *ui.Signal[string
 			botsInputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), kit.Color(p.Surface1), 6)...,
 		)
 		actionChip(t, "Save Soul", "Save soul text", true, false, func() {
-			updateBotSettings(mod, func(next *BotSettingsData) {
+			updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 				next.SoulText = soulSig.Peek()
 			})
 		})

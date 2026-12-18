@@ -51,7 +51,12 @@ func HomePanelView(props HomePanelProps) ui.Element {
 				return
 			}
 			if activeItemID := mod.State.ActiveItemID.Get(); activeItemID != "" {
-				for _, it := range mod.State.WorkItems.Get() {
+				items := filterForBot(
+					mod.State.WorkItems.Get(),
+					mod.State.SelectedBotID.Get(),
+					func(it WorkItemView) string { return it.BotID },
+				)
+				for _, it := range items {
 					if it.ID == activeItemID {
 						renderWorkItemDetail(t, mod, it)
 						return
@@ -609,8 +614,9 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 }
 
 func filterForBot[T any](items []T, botID string, itemBotID func(T) string) []T {
+	botID = strings.TrimSpace(botID)
 	if botID == "" {
-		return items
+		return nil
 	}
 	out := make([]T, 0, len(items))
 	for _, it := range items {

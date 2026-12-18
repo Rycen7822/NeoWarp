@@ -3,6 +3,8 @@ package approvals
 import (
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -44,12 +46,19 @@ type GrantItem struct {
 	ExpiresAt        time.Time
 }
 
+type uiBinding struct {
+	ctx *ui.Context
+}
+
 // State holds the reactive MyGo signals backing the native Approval Panel.
 type State struct {
 	Pending      *ui.Signal[[]RequestItem]
 	ActiveGrants *ui.Signal[[]GrantItem]
 	SelectedID   *ui.Signal[string]
 	LastNotice   *ui.Signal[string]
+
+	mu      sync.Mutex
+	binding atomic.Pointer[uiBinding]
 }
 
 // NewState initializes an empty reactive Approval Panel state.
@@ -62,8 +71,52 @@ func NewState() *State {
 	}
 }
 
+// BindContext installs an independent per-mount UI context binding for c and
+// returns a cleanup callback that clears only this binding via CompareAndSwap.
+func (s *State) BindContext(c *ui.Context) func() {
+	if s == nil {
+		return func() {}
+	}
+	b := &uiBinding{ctx: c}
+	s.binding.Store(b)
+	return func() {
+		s.binding.CompareAndSwap(b, nil)
+	}
+}
+
+// Post dispatches fn onto the currently mounted MyGo UI context if present.
+func (s *State) Post(fn func()) bool {
+	if s == nil || fn == nil {
+		return false
+	}
+	b := s.binding.Load()
+	if b == nil || b.ctx == nil || *b.ctx == (ui.Context{}) {
+		return false
+	}
+	b.ctx.Post(fn)
+	return true
+}
+
+// HasMountedContext reports whether a live mount binding is currently attached.
+func (s *State) HasMountedContext() bool {
+	if s == nil {
+		return false
+	}
+	b := s.binding.Load()
+	return b != nil && b.ctx != nil
+}
+
 // SetPending replaces the pending approval list and maintains a valid selection.
 func (s *State) SetPending(items []RequestItem) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setPendingLocked(items)
+}
+
+func (s *State) setPendingLocked(items []RequestItem) {
 	cp := make([]RequestItem, len(items))
 	for i, it := range items {
 		it.TargetPaths = append([]string(nil), it.TargetPaths...)
@@ -89,18 +142,57 @@ func (s *State) SetPending(items []RequestItem) {
 
 // SetActiveGrants replaces the active approval grant list.
 func (s *State) SetActiveGrants(grants []GrantItem) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setActiveGrantsLocked(grants)
+}
+
+func (s *State) setActiveGrantsLocked(grants []GrantItem) {
 	cp := append([]GrantItem(nil), grants...)
 	s.ActiveGrants.Set(cp)
 }
 
 // SelectRequest selects a pending request by ID if present.
 func (s *State) SelectRequest(requestID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.SelectedID.Set(strings.TrimSpace(requestID))
 }
 
 // SetNotice sets a transient status banner message.
 func (s *State) SetNotice(msg string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.LastNotice.Set(strings.TrimSpace(msg))
+}
+
+// Clear resets Pending, ActiveGrants, SelectedID, and LastNotice, marshaling
+// signal writes onto the mounted UI thread when mounted.
+func (s *State) Clear() {
+	if s == nil {
+		return
+	}
+	if s.Post(s.clearLocked) {
+		return
+	}
+	s.clearLocked()
+}
+
+func (s *State) clearLocked() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setPendingLocked(nil)
+	s.setActiveGrantsLocked(nil)
+	s.LastNotice.Set("")
 }
 
 // SelectedRequest returns the currently selected pending item, falling back to
@@ -120,11 +212,20 @@ func (s *State) SelectedRequest() (RequestItem, bool) {
 }
 
 // SyncFromEngine refreshes Pending and ActiveGrants snapshots from a live
-// headless policy.Engine.
+// headless policy.Engine, marshaling signal writes onto the mounted UI thread.
 func (s *State) SyncFromEngine(eng *policy.Engine) {
-	if eng == nil {
+	if s == nil || eng == nil {
 		return
 	}
+	if s.Post(func() { s.syncFromEngineLocked(eng) }) {
+		return
+	}
+	s.syncFromEngineLocked(eng)
+}
+
+func (s *State) syncFromEngineLocked(eng *policy.Engine) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	pending := eng.PendingApprovals()
 	reqItems := make([]RequestItem, 0, len(pending))
 	for _, p := range pending {
@@ -152,7 +253,7 @@ func (s *State) SyncFromEngine(eng *policy.Engine) {
 			RequestedAt:         p.CreatedAt,
 		})
 	}
-	s.SetPending(reqItems)
+	s.setPendingLocked(reqItems)
 
 	grants := eng.ActiveGrants("")
 	grantItems := make([]GrantItem, 0, len(grants))
@@ -169,7 +270,7 @@ func (s *State) SyncFromEngine(eng *policy.Engine) {
 			ExpiresAt:        g.ExpiresAt,
 		})
 	}
-	s.SetActiveGrants(grantItems)
+	s.setActiveGrantsLocked(grantItems)
 }
 
 // RiskBadgeTone maps a policy.Level to a semantic kit.BadgeTone.

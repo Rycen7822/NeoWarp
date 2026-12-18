@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -291,6 +292,200 @@ func TestApprovalPanelLightThemeAndInvalidationFormatting(t *testing.T) {
 	}
 	if !tt.HasText("Grant invalidated: target path escaped approved worktree root") {
 		t.Fatalf("expected path escape invalidation warning, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestApprovalStateBindContextCASAndCrossThreadSyncAndClear(t *testing.T) {
+	st := NewState()
+	var sameCtx ui.Context
+	unbind1 := st.BindContext(&sameCtx)
+	if !st.HasMountedContext() {
+		t.Fatal("expected mounted context after BindContext")
+	}
+	unbind2 := st.BindContext(&sameCtx)
+	unbind1()
+	if !st.HasMountedContext() {
+		t.Fatal("stale cleanup from prior mount must not clear newer mount binding")
+	}
+	unbind2()
+	if st.HasMountedContext() {
+		t.Fatal("expected unmounted context after active binding cleanup")
+	}
+
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	cfg := policy.DefaultEngineConfig()
+	cfg.Now = func() time.Time { return now }
+	eng, err := policy.NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	_, err = eng.EvaluateWithPreview(context.Background(), policy.ActionRequest{
+		RequestID:    "req-conc-1",
+		RunID:        "run-conc",
+		StepID:       "step-1",
+		Action:       policy.ActionNetworkPull,
+		WorktreeRoot: `D:\dev\NeoWarp\.work\wt-conc`,
+		PlanDigest:   "plan-conc",
+		PlanMaxLevel: policy.LevelL2,
+		RequestedAt:  now,
+	}, nil, policy.ApprovalPreview{Summary: "Pull branch"})
+	if err != nil {
+		t.Fatalf("EvaluateWithPreview: %v", err)
+	}
+
+	tt := ui.NewTester(func() {
+		Panel(Props{
+			Tokens: testTokens(theme.CampbellInput()),
+			State:  st,
+			Engine: eng,
+		})
+	}, 800, 600)
+	tt.Frame()
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				st.SyncFromEngine(eng)
+			}
+		}()
+	}
+	for range 6 {
+		tt.Frame()
+		time.Sleep(time.Millisecond)
+	}
+	wg.Wait()
+	tt.Frame()
+
+	if got := len(st.Pending.Peek()); got != 1 {
+		t.Fatalf("expected 1 pending item after mounted cross-thread sync, got %d", got)
+	}
+	assertReactiveClean(t, tt)
+
+	done := make(chan struct{})
+	go func() {
+		st.Clear()
+		close(done)
+	}()
+	<-done
+	tt.Frame()
+
+	if len(st.Pending.Peek()) != 0 || len(st.ActiveGrants.Peek()) != 0 ||
+		st.SelectedID.Peek() != "" || st.LastNotice.Peek() != "" {
+		t.Fatalf("expected Clear to reset all signals, got pending=%d grants=%d sel=%q notice=%q",
+			len(st.Pending.Peek()), len(st.ActiveGrants.Peek()), st.SelectedID.Peek(), st.LastNotice.Peek())
+	}
+	assertReactiveClean(t, tt)
+
+	tt.Close()
+	if st.HasMountedContext() {
+		t.Fatal("expected unmounted context after Tester.Close")
+	}
+	st.SyncFromEngine(eng)
+	if got := len(st.Pending.Peek()); got != 1 {
+		t.Fatalf("expected unmounted SyncFromEngine to update immediately, got %d", got)
+	}
+	st.Clear()
+	if got := len(st.Pending.Peek()); got != 0 {
+		t.Fatalf("expected unmounted Clear to reset immediately, got %d", got)
+	}
+}
+
+func TestApprovalPanelEngineErrorSyncsStaleRowsAndSkipsCallback(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	wt := `D:\dev\NeoWarp\.work\wt-stale`
+	ctx := context.Background()
+
+	cfg := policy.DefaultEngineConfig()
+	cfg.Now = func() time.Time { return now }
+	eng, err := policy.NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	for _, reqID := range []string{"req-stale-1", "req-stale-2"} {
+		_, err = eng.EvaluateWithPreview(ctx, policy.ActionRequest{
+			RequestID:    reqID,
+			RunID:        "run-stale",
+			StepID:       "step-" + reqID,
+			Action:       policy.ActionNetworkPull,
+			WorktreeRoot: wt,
+			PlanDigest:   "plan-" + reqID,
+			PlanMaxLevel: policy.LevelL2,
+			RequestedAt:  now,
+		}, nil, policy.ApprovalPreview{Summary: "Pull " + reqID})
+		if err != nil {
+			t.Fatalf("EvaluateWithPreview %s: %v", reqID, err)
+		}
+	}
+
+	st := NewState()
+	st.SyncFromEngine(eng)
+
+	var approved, denied, revoked int
+	tt := ui.NewTester(func() {
+		Panel(Props{
+			Tokens:    testTokens(theme.CampbellInput()),
+			State:     st,
+			Engine:    eng,
+			Operator:  "panel-op",
+			OnApprove: func(string) { approved++ },
+			OnDeny:    func(string) { denied++ },
+			OnRevoke:  func(string) { revoked++ },
+		})
+	}, 960, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, err := eng.Approve("req-stale-1", policy.ApproveOptions{ApprovedBy: "external-op"}); err != nil {
+		t.Fatalf("external Approve: %v", err)
+	}
+	if err := tt.Click("Approve"); err != nil {
+		t.Fatalf("click stale Approve: %v", err)
+	}
+	if approved != 0 {
+		t.Fatalf("OnApprove must not fire on engine error, got %d", approved)
+	}
+	if !strings.HasPrefix(st.LastNotice.Peek(), "Approve failed:") {
+		t.Fatalf("expected Approve failed notice, got %q", st.LastNotice.Peek())
+	}
+	if got := st.Pending.Peek(); len(got) != 1 || got[0].RequestID != "req-stale-2" {
+		t.Fatalf("expected stale req-stale-1 synced out, got %+v", got)
+	}
+
+	if err := eng.Deny("req-stale-2", "external-op", "already denied"); err != nil {
+		t.Fatalf("external Deny: %v", err)
+	}
+	if err := tt.Click("Deny"); err != nil {
+		t.Fatalf("click stale Deny: %v", err)
+	}
+	if denied != 0 {
+		t.Fatalf("OnDeny must not fire on engine error, got %d", denied)
+	}
+	if !strings.HasPrefix(st.LastNotice.Peek(), "Deny failed:") {
+		t.Fatalf("expected Deny failed notice, got %q", st.LastNotice.Peek())
+	}
+	if got := len(st.Pending.Peek()); got != 0 {
+		t.Fatalf("expected stale req-stale-2 synced out, got %d pending", got)
+	}
+
+	st.SetActiveGrants([]GrantItem{
+		{GrantID: "grant-missing", RunID: "run-stale", ApprovedBy: "old-op", GrantedLevel: policy.LevelL2},
+	})
+	tt.Frame()
+	if err := tt.Click("Revoke grant-missing"); err != nil {
+		t.Fatalf("click stale Revoke: %v", err)
+	}
+	if revoked != 0 {
+		t.Fatalf("OnRevoke must not fire on engine error, got %d", revoked)
+	}
+	if !strings.HasPrefix(st.LastNotice.Peek(), "Revoke failed:") {
+		t.Fatalf("expected Revoke failed notice, got %q", st.LastNotice.Peek())
+	}
+	if got := st.ActiveGrants.Peek(); len(got) != 1 || got[0].GrantID == "grant-missing" {
+		t.Fatalf("expected stale grant-missing synced out to live engine grants, got %+v", got)
 	}
 	assertReactiveClean(t, tt)
 }

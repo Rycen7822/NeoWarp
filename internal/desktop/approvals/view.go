@@ -43,6 +43,8 @@ func Panel(props Props) ui.Element {
 	if state == nil {
 		state = NewState()
 	}
+	unbind := state.BindContext(ui.Current())
+	ui.OnCleanup(unbind)
 
 	title := props.Title
 	if title == "" {
@@ -76,10 +78,11 @@ func Panel(props Props) ui.Element {
 			})
 			if err != nil {
 				state.SetNotice("Approve failed: " + err.Error())
-			} else {
-				state.SetNotice("Approved " + reqID + " (" + grant.GrantID + ")")
 				state.SyncFromEngine(props.Engine)
+				return
 			}
+			state.SetNotice("Approved " + reqID + " (" + grant.GrantID + ")")
+			state.SyncFromEngine(props.Engine)
 		}
 		if props.OnApprove != nil {
 			props.OnApprove(reqID)
@@ -90,10 +93,11 @@ func Panel(props Props) ui.Element {
 		if props.Engine != nil {
 			if err := props.Engine.Deny(reqID, operator, "denied in approval panel"); err != nil {
 				state.SetNotice("Deny failed: " + err.Error())
-			} else {
-				state.SetNotice("Denied " + reqID)
 				state.SyncFromEngine(props.Engine)
+				return
 			}
+			state.SetNotice("Denied " + reqID)
+			state.SyncFromEngine(props.Engine)
 		}
 		if props.OnDeny != nil {
 			props.OnDeny(reqID)
@@ -104,10 +108,11 @@ func Panel(props Props) ui.Element {
 		if props.Engine != nil {
 			if err := props.Engine.RevokeGrant(grantID, operator, "revoked in approval panel"); err != nil {
 				state.SetNotice("Revoke failed: " + err.Error())
-			} else {
-				state.SetNotice("Revoked " + grantID)
 				state.SyncFromEngine(props.Engine)
+				return
 			}
+			state.SetNotice("Revoked " + grantID)
+			state.SyncFromEngine(props.Engine)
 		}
 		if props.OnRevoke != nil {
 			props.OnRevoke(grantID)
