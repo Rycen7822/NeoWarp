@@ -15,7 +15,6 @@ var (
 	ErrInvalidCommitSHA               = errors.New("integrationsv1: invalid head_commit_sha (must be 40 or 64 lowercase hex)")
 	ErrInvalidEntity                  = errors.New("integrationsv1: invalid external entity")
 	ErrInvalidGitHubBinding           = errors.New("integrationsv1: invalid github binding")
-	ErrCommitSHAMismatch              = errors.New("integrationsv1: head_commit_sha mismatch")
 	ErrInvalidOperation               = errors.New("integrationsv1: invalid operation record")
 	ErrDuplicateCheckRequired         = errors.New("integrationsv1: duplicate check required before create")
 	ErrDuplicateAlreadyExists         = errors.New("integrationsv1: duplicate external entity already exists")

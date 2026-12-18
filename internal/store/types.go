@@ -45,13 +45,6 @@ type RecordOperationRequest struct {
 	CreatedAt        time.Time
 }
 
-// OperationFilter scopes ListOperations queries.
-type OperationFilter struct {
-	State domain.OperationState
-	Kind  string
-	Limit int
-}
-
 // TaskRecord extends domain.Task with SQLite-persisted scheduling columns.
 type TaskRecord struct {
 	domain.Task
@@ -368,15 +361,6 @@ type Approval struct {
 	DecidedAt      *time.Time     `json:"decided_at,omitempty"`
 }
 
-// ApprovalFilter scopes ListApprovals queries.
-type ApprovalFilter struct {
-	GoalID    string
-	TaskID    string
-	Status    ApprovalStatus
-	RiskLevel RiskLevel
-	Limit     int
-}
-
 // Artifact represents a row in the artifacts table.
 type Artifact struct {
 	ArtifactID      string    `json:"artifact_id"`
@@ -424,14 +408,6 @@ type ResearchSpecRecord struct {
 	CreatedAt             time.Time             `json:"created_at"`
 }
 
-// ResearchSpecFilter scopes ListResearchSpecs queries.
-type ResearchSpecFilter struct {
-	GoalID       string
-	QuestionID   string
-	HypothesisID string
-	Limit        int
-}
-
 // ResearchRunRecord represents a row in the research_runs table with strictly
 // separated ExperimentalObservation and ModelInterpretation fields.
 type ResearchRunRecord struct {
@@ -451,15 +427,6 @@ type ResearchRunRecord struct {
 	ReproduceCommand        string                   `json:"reproduce_command,omitempty"`
 	StartedAt               time.Time                `json:"started_at"`
 	FinishedAt              *time.Time               `json:"finished_at,omitempty"`
-}
-
-// ResearchRunFilter scopes ListResearchRuns queries.
-type ResearchRunFilter struct {
-	SpecID       string
-	TaskID       string
-	Status       domain.ResearchRunStatus
-	BaselineOnly bool
-	Limit        int
 }
 
 // MetricRecord extends domain.MetricSample with its SQLite primary key.

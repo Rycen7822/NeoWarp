@@ -15,10 +15,7 @@
 //     dataset manifest contracts (path + SHA-256 manifest checksum only)
 //     and bounded checkpoint garbage collection defaulting to best + last
 //     with immutable audit events.
-//   - Optional sci-adapter contracts: native cell notebook with isolated
-//     kernel lifecycle (forbidding arbitrary HTML/JS widgets) and external
-//     Jupyter handoff, MLflow/DVC sync adapter, and on-demand PDF / system
-//     reader handoff.
+//   - On-demand PDF / system reader handoff contracts.
 package researchv1
 
 // Version1 is the frozen wire version for researchv1 contracts.

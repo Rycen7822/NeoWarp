@@ -127,11 +127,6 @@ func (s *Store) UpdateSession(ctx context.Context, sess SessionRecord) error {
 	)
 }
 
-// DeleteSession deletes a session by session_id.
-func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
-	return s.execRequireRow(ctx, `DELETE FROM sessions WHERE session_id = ?`, sessionID)
-}
-
 const selectSessionSQL = `
 	SELECT session_id, workspace_id, goal_id, task_id, provider,
 	       protocol_tier, host_kind, host_id, cwd, provider_session_id,
@@ -208,30 +203,6 @@ func (s *Store) GetApproval(ctx context.Context, approvalID string) (Approval, e
 	return queryOne(ctx, s, selectApprovalSQL+` WHERE approval_id = ?`, scanApproval, approvalID)
 }
 
-// ListApprovals queries approvals filtered by goal, task, status, or risk level.
-func (s *Store) ListApprovals(ctx context.Context, filter ApprovalFilter) ([]Approval, error) {
-	var conds []string
-	var args []any
-	if filter.GoalID != "" {
-		conds = append(conds, "goal_id = ?")
-		args = append(args, filter.GoalID)
-	}
-	if filter.TaskID != "" {
-		conds = append(conds, "task_id = ?")
-		args = append(args, filter.TaskID)
-	}
-	if filter.Status != "" {
-		conds = append(conds, "status = ?")
-		args = append(args, string(filter.Status))
-	}
-	if filter.RiskLevel != "" {
-		conds = append(conds, "risk_level = ?")
-		args = append(args, string(filter.RiskLevel))
-	}
-	query, args := buildFilteredQuery(selectApprovalSQL, conds, "created_at ASC, approval_id ASC", filter.Limit, args)
-	return queryAll(ctx, s, "list approvals", query, scanApproval, args...)
-}
-
 // ResolveApproval transitions a pending approval to a final decision status.
 func (s *Store) ResolveApproval(
 	ctx context.Context,
@@ -267,11 +238,6 @@ func (s *Store) ResolveApproval(
 		)
 		return err
 	})
-}
-
-// DeleteApproval deletes an approval by approval_id.
-func (s *Store) DeleteApproval(ctx context.Context, approvalID string) error {
-	return s.execRequireRow(ctx, `DELETE FROM approvals WHERE approval_id = ?`, approvalID)
 }
 
 const selectApprovalSQL = `
@@ -339,11 +305,6 @@ func (s *Store) CreateArtifact(ctx context.Context, a Artifact) error {
 		)
 		return err
 	})
-}
-
-// GetArtifact reads an artifact record by artifact_id.
-func (s *Store) GetArtifact(ctx context.Context, artifactID string) (Artifact, error) {
-	return queryOne(ctx, s, selectArtifactSQL+` WHERE artifact_id = ?`, scanArtifact, artifactID)
 }
 
 // ListArtifacts queries artifacts filtered by goal, task, run, kind, and eviction state.
@@ -483,33 +444,6 @@ func (s *Store) GetResearchSpec(ctx context.Context, specID string) (ResearchSpe
 	return queryOne(ctx, s, selectResearchSpecSQL+` WHERE spec_id = ?`, scanResearchSpec, specID)
 }
 
-// ListResearchSpecs queries research specs filtered by goal, question, or hypothesis.
-func (s *Store) ListResearchSpecs(
-	ctx context.Context, filter ResearchSpecFilter,
-) ([]ResearchSpecRecord, error) {
-	var conds []string
-	var args []any
-	if filter.GoalID != "" {
-		conds = append(conds, "goal_id = ?")
-		args = append(args, filter.GoalID)
-	}
-	if filter.QuestionID != "" {
-		conds = append(conds, "question_id = ?")
-		args = append(args, filter.QuestionID)
-	}
-	if filter.HypothesisID != "" {
-		conds = append(conds, "hypothesis_id = ?")
-		args = append(args, filter.HypothesisID)
-	}
-	query, args := buildFilteredQuery(selectResearchSpecSQL, conds, "created_at ASC, spec_id ASC", filter.Limit, args)
-	return queryAll(ctx, s, "list research specs", query, scanResearchSpec, args...)
-}
-
-// DeleteResearchSpec deletes a research spec by spec_id.
-func (s *Store) DeleteResearchSpec(ctx context.Context, specID string) error {
-	return s.execRequireRow(ctx, `DELETE FROM research_specs WHERE spec_id = ?`, specID)
-}
-
 const selectResearchSpecSQL = `
 	SELECT spec_id, goal_id, question_id, question_text, hypothesis_id,
 	       hypothesis_statement, baseline_ref, controlled_variable,
@@ -594,62 +528,6 @@ func (s *Store) GetResearchRun(ctx context.Context, runID string) (ResearchRunRe
 	return queryOne(ctx, s, selectResearchRunSQL+` WHERE run_id = ?`, scanResearchRun, runID)
 }
 
-// ListResearchRuns queries research runs filtered by spec, task, status, or baseline flag.
-func (s *Store) ListResearchRuns(
-	ctx context.Context, filter ResearchRunFilter,
-) ([]ResearchRunRecord, error) {
-	var conds []string
-	var args []any
-	if filter.SpecID != "" {
-		conds = append(conds, "spec_id = ?")
-		args = append(args, filter.SpecID)
-	}
-	if filter.TaskID != "" {
-		conds = append(conds, "task_id = ?")
-		args = append(args, filter.TaskID)
-	}
-	if filter.Status != "" {
-		conds = append(conds, "status = ?")
-		args = append(args, string(filter.Status))
-	}
-	if filter.BaselineOnly {
-		conds = append(conds, "is_baseline = 1")
-	}
-	query, args := buildFilteredQuery(selectResearchRunSQL, conds, "started_at ASC, run_id ASC", filter.Limit, args)
-	return queryAll(ctx, s, "list research runs", query, scanResearchRun, args...)
-}
-
-// UpdateResearchRun updates status, exit code, anomaly flags, conclusion, and finish time.
-func (s *Store) UpdateResearchRun(ctx context.Context, r ResearchRunRecord) error {
-	if strings.TrimSpace(r.RunID) == "" {
-		return fmt.Errorf("%w: run_id is required", ErrInvalidArgument)
-	}
-	if !r.Status.Valid() {
-		return fmt.Errorf("%w: invalid research run status %q", ErrInvalidArgument, r.Status)
-	}
-	for _, f := range r.AnomalyFlags {
-		if !f.Valid() {
-			return fmt.Errorf("%w: invalid anomaly flag %q", ErrInvalidArgument, f)
-		}
-	}
-	flagsJSON, err := marshalJSONSlice(r.AnomalyFlags)
-	if err != nil {
-		return fmt.Errorf("marshal anomaly_flags: %w", err)
-	}
-	return s.execRequireRow(ctx, `
-		UPDATE research_runs
-		SET status = ?, is_baseline = ?, exit_code = ?, anomaly_flags_json = ?,
-		    conclusion_id = ?, conclusion_artifact_id = ?,
-		    experimental_observation = ?, model_interpretation = ?,
-		    reproduce_command = ?, finished_at = ?
-		WHERE run_id = ?`,
-		string(r.Status), boolToInt(r.IsBaseline), nullableInt(r.ExitCode), flagsJSON,
-		r.ConclusionID, nullableString(r.ConclusionArtifactID),
-		r.ExperimentalObservation, r.ModelInterpretation,
-		r.ReproduceCommand, formatTimePtr(r.FinishedAt), r.RunID,
-	)
-}
-
 // RecordResearchConclusion binds a conclusion, referenced artifact, and
 // strictly separate experimental_observation and model_interpretation onto a run.
 func (s *Store) RecordResearchConclusion(
@@ -672,11 +550,6 @@ func (s *Store) RecordResearchConclusion(
 		WHERE run_id = ?`,
 		conclusionID, artifactID, observation, interpretation, runID,
 	)
-}
-
-// DeleteResearchRun deletes a research run by run_id.
-func (s *Store) DeleteResearchRun(ctx context.Context, runID string) error {
-	return s.execRequireRow(ctx, `DELETE FROM research_runs WHERE run_id = ?`, runID)
 }
 
 const selectResearchRunSQL = `
@@ -719,16 +592,6 @@ func scanResearchRun(sc rowScanner) (ResearchRunRecord, error) {
 		return ResearchRunRecord{}, err
 	}
 	return r, nil
-}
-
-// RecordMetric inserts one structured experiment metric observation, explicitly
-// preserving NaN/Inf values via is_nan=1 and SQL NULL value.
-func (s *Store) RecordMetric(ctx context.Context, m MetricRecord) (MetricRecord, error) {
-	items, err := s.RecordMetricsBatch(ctx, []MetricRecord{m})
-	if err != nil {
-		return MetricRecord{}, err
-	}
-	return items[0], nil
 }
 
 // RecordMetricsBatch inserts a batch of structured metrics inside a single write tx.

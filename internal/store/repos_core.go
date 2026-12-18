@@ -68,28 +68,6 @@ func (s *Store) ListGoals(ctx context.Context, filter GoalFilter) ([]domain.Goal
 	return queryAll(ctx, s, "list goals", query, scanGoal, args...)
 }
 
-// UpdateGoal updates mutable fields of an existing goal.
-func (s *Store) UpdateGoal(ctx context.Context, g domain.Goal) error {
-	if err := g.Validate(); err != nil {
-		return err
-	}
-	criteriaJSON, err := marshalJSONSlice(g.AcceptanceCriteria)
-	if err != nil {
-		return fmt.Errorf("marshal acceptance_criteria: %w", err)
-	}
-	updatedAt := formatTimeOrNow(g.UpdatedAt, s.now)
-	return s.execRequireRow(ctx, `
-		UPDATE goals
-		SET workspace_id = ?, title = ?, description = ?, state = ?,
-		    acceptance_criteria_json = ?, cost_usd_budget = ?, token_budget = ?,
-		    turn_budget = ?, wall_clock_budget_ms = ?, updated_at = ?
-		WHERE goal_id = ?`,
-		g.WorkspaceID, g.Title, g.Description, string(g.State),
-		criteriaJSON, g.Budgets.CostUSDBudget, g.Budgets.TokenBudget,
-		g.Budgets.TurnBudget, g.Budgets.WallClockBudgetMs, updatedAt, g.GoalID,
-	)
-}
-
 // UpdateGoalState transitions a goal's state.
 func (s *Store) UpdateGoalState(ctx context.Context, goalID string, state domain.GoalState) error {
 	if !state.Valid() {
@@ -99,11 +77,6 @@ func (s *Store) UpdateGoalState(ctx context.Context, goalID string, state domain
 		ctx, `UPDATE goals SET state = ?, updated_at = ? WHERE goal_id = ?`,
 		string(state), formatTime(s.now()), goalID,
 	)
-}
-
-// DeleteGoal removes a goal (and cascading child rows per schema FKs).
-func (s *Store) DeleteGoal(ctx context.Context, goalID string) error {
-	return s.execRequireRow(ctx, `DELETE FROM goals WHERE goal_id = ?`, goalID)
 }
 
 func scanGoal(sc rowScanner) (domain.Goal, error) {
@@ -259,22 +232,6 @@ func (s *Store) GetOperation(ctx context.Context, operationID string) (Operation
 	return queryOne(ctx, s, selectOperationSQL+` WHERE operation_id = ?`, scanOperation, operationID)
 }
 
-// ListOperations queries operations filtered by state and/or kind.
-func (s *Store) ListOperations(ctx context.Context, filter OperationFilter) ([]Operation, error) {
-	var conds []string
-	var args []any
-	if filter.State != "" {
-		conds = append(conds, "state = ?")
-		args = append(args, string(filter.State))
-	}
-	if filter.Kind != "" {
-		conds = append(conds, "kind = ?")
-		args = append(args, filter.Kind)
-	}
-	query, args := buildFilteredQuery(selectOperationSQL, conds, "id ASC", filter.Limit, args)
-	return queryAll(ctx, s, "list operations", query, scanOperation, args...)
-}
-
 // UpdateOperationState updates an operation's lifecycle state and outcome fields.
 func (s *Store) UpdateOperationState(
 	ctx context.Context,
@@ -426,11 +383,6 @@ func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskRecord,
 	}
 	query, args := buildFilteredQuery(selectTaskSQL, conds, "created_at ASC, task_id ASC", filter.Limit, args)
 	return queryAll(ctx, s, "list tasks", query, scanTask, args...)
-}
-
-// DeleteTask deletes a task by task_id.
-func (s *Store) DeleteTask(ctx context.Context, taskID string) error {
-	return s.execRequireRow(ctx, `DELETE FROM tasks WHERE task_id = ?`, taskID)
 }
 
 // ClaimTaskTx atomically claims a queued task inside a single SQLite write
@@ -969,30 +921,6 @@ func scanTask(sc rowScanner) (TaskRecord, error) {
 	return rec, nil
 }
 
-// CreateTaskAttempt inserts a new attempt record for a task.
-func (s *Store) CreateTaskAttempt(ctx context.Context, a TaskAttempt) error {
-	if strings.TrimSpace(a.AttemptID) == "" || strings.TrimSpace(a.TaskID) == "" || a.Attempt < 1 {
-		return fmt.Errorf("%w: attempt_id, task_id, and attempt>=1 are required", ErrInvalidArgument)
-	}
-	if strings.TrimSpace(a.State) == "" {
-		return fmt.Errorf("%w: attempt state is required", ErrInvalidArgument)
-	}
-	startedAt := formatTimeOrNow(a.StartedAt, s.now)
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO task_attempts (
-				attempt_id, task_id, attempt, operation_id, fence_token,
-				runner_job_id, runner_pid, process_start_time, state,
-				exit_code, error_message, started_at, finished_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			a.AttemptID, a.TaskID, a.Attempt, nullableString(a.OperationID), int64(a.FenceToken),
-			a.RunnerJobID, a.RunnerPID, a.ProcessStartTime, a.State,
-			nullableInt(a.ExitCode), a.ErrorMessage, startedAt, formatTimePtr(a.FinishedAt),
-		)
-		return err
-	})
-}
-
 const selectTaskAttemptSQL = `
 	SELECT attempt_id, task_id, attempt, operation_id, fence_token,
 	       runner_job_id, runner_pid, process_start_time, state,
@@ -1050,47 +978,6 @@ func scanTaskAttempt(sc rowScanner) (TaskAttempt, error) {
 		return TaskAttempt{}, err
 	}
 	return a, nil
-}
-
-// CreateLease inserts an exclusive resource/task lease. Overlapping active or
-// frozen leases for the same resource_id return ErrLeaseConflict.
-func (s *Store) CreateLease(ctx context.Context, l Lease) error {
-	if strings.TrimSpace(l.LeaseID) == "" || strings.TrimSpace(l.ResourceID) == "" ||
-		strings.TrimSpace(l.ResourceKind) == "" || strings.TrimSpace(l.TaskID) == "" ||
-		strings.TrimSpace(l.Owner) == "" {
-		return fmt.Errorf("%w: lease_id, resource_id, resource_kind, task_id, owner required",
-			ErrInvalidArgument)
-	}
-	if l.FenceToken < 1 {
-		return fmt.Errorf("%w: lease fence_token must be >= 1", ErrInvalidArgument)
-	}
-	state := l.State
-	if state == "" {
-		state = LeaseActive
-	}
-	if !state.Valid() {
-		return fmt.Errorf("%w: invalid lease state %q", ErrInvalidArgument, state)
-	}
-	if l.DeadlineAt.IsZero() {
-		return fmt.Errorf("%w: lease deadline_at is required", ErrInvalidArgument)
-	}
-	acquiredAt := formatTimeOrNow(l.AcquiredAt, s.now)
-
-	return s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO leases (
-				lease_id, resource_id, resource_kind, task_id, owner,
-				fence_token, state, acquired_at, deadline_at, released_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			l.LeaseID, l.ResourceID, l.ResourceKind, l.TaskID, l.Owner,
-			int64(l.FenceToken), string(state), acquiredAt,
-			formatTime(l.DeadlineAt), formatTimePtr(l.ReleasedAt),
-		)
-		if isUniqueConstraintErr(err) {
-			return fmt.Errorf("%w: resource %q", ErrLeaseConflict, l.ResourceID)
-		}
-		return err
-	})
 }
 
 const selectLeaseSQL = `
@@ -1264,60 +1151,6 @@ func scanLease(sc rowScanner) (Lease, error) {
 		return Lease{}, err
 	}
 	return l, nil
-}
-
-// InsertOutbox appends a transactional outbox entry.
-func (s *Store) InsertOutbox(ctx context.Context, o OutboxEntry) (OutboxEntry, error) {
-	if strings.TrimSpace(o.OperationID) == "" || strings.TrimSpace(o.Target) == "" ||
-		strings.TrimSpace(o.Action) == "" {
-		return OutboxEntry{}, fmt.Errorf("%w: operation_id, target, action are required",
-			ErrInvalidArgument)
-	}
-	status := o.Status
-	if status == "" {
-		status = OutboxPending
-	}
-	if !status.Valid() {
-		return OutboxEntry{}, fmt.Errorf("%w: invalid outbox status %q", ErrInvalidArgument, status)
-	}
-	payloadJSON, err := normalizeJSONObject(o.PayloadJSON)
-	if err != nil {
-		return OutboxEntry{}, err
-	}
-	now := s.now()
-	createdAt := formatTimeOrDefault(o.CreatedAt, now)
-	updatedAt := formatTimeOrDefault(o.UpdatedAt, now)
-
-	var inserted OutboxEntry
-	err = s.withWriterTx(ctx, func(tx *sql.Tx) error {
-		res, execErr := tx.ExecContext(ctx, `
-			INSERT INTO outbox (
-				task_id, operation_id, fence_token, target, action,
-				payload_json, status, dispatched_at, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			nullableString(o.TaskID), o.OperationID, int64(o.FenceToken), o.Target, o.Action,
-			payloadJSON, string(status), formatTimePtr(o.DispatchedAt), createdAt, updatedAt,
-		)
-		if execErr != nil {
-			return execErr
-		}
-		id, idErr := res.LastInsertId()
-		if idErr != nil {
-			return idErr
-		}
-		inserted = o
-		inserted.OutboxID = id
-		inserted.PayloadJSON = payloadJSON
-		inserted.Status = status
-		if inserted.CreatedAt, err = parseTime(createdAt); err != nil {
-			return err
-		}
-		if inserted.UpdatedAt, err = parseTime(updatedAt); err != nil {
-			return err
-		}
-		return nil
-	})
-	return inserted, err
 }
 
 const selectOutboxSQL = `

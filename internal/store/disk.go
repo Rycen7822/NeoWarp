@@ -114,17 +114,6 @@ func (s *Store) Warnings() []Warning {
 	return out
 }
 
-// SetDiskSpaceChecker replaces the free-space checker and minimum free-byte
-// threshold at runtime (useful for tests and dynamic reconfiguration).
-func (s *Store) SetDiskSpaceChecker(checker DiskSpaceChecker, minFreeBytes uint64) {
-	s.warnMu.Lock()
-	defer s.warnMu.Unlock()
-	if checker != nil {
-		s.diskChecker = checker
-	}
-	s.minFreeDiskBytes = minFreeBytes
-}
-
 func (s *Store) emitWarning(w Warning) {
 	s.warnMu.Lock()
 	if len(s.warnings) >= maxStoredWarnings {
