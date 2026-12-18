@@ -1,4 +1,4 @@
-import { assert, choice, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type WarpAct =
@@ -144,8 +144,8 @@ export const workspaceWarpOscTest = test<WarpAct, WarpState, { ws: typeof wsWarp
   },
   reply(w, sent, raw) {
     const r = raw as WarpReply;
-    if (sent.action.op === "ws_submit_during_paste" && !r.ok) {
-      knownBug("AUDIT-WARP-1-warp-submit-dropped-during-paste", { issue: "tear-audit-2026-12-18" });
+    if (sent.action.op === "ws_submit_during_paste") {
+      assert(r.ok, "warp-submit-not-dropped-during-paste", `ws_submit_during_paste failed: ${r.error}`);
     }
     const edOpsInRound = w.state.roundOps.filter(
       (o) => o === "ed_key" || o === "ed_set_draft" || o === "submit_cmd",
@@ -159,13 +159,10 @@ export const workspaceWarpOscTest = test<WarpAct, WarpState, { ws: typeof wsWarp
         w.state.clearedWithCtrlU = false;
       } else if (sent.action.op === "ed_key" && sent.action.key === "ctrl_u" && w.state.inHistoryNav) {
         w.state.clearedWithCtrlU = true;
-      } else if (
-        sent.action.op === "ed_key" &&
-        sent.action.key === "down" &&
-        w.state.clearedWithCtrlU &&
-        r.handled
-      ) {
-        knownBug("AUDIT-WARP-2-ctrl-u-does-not-reset-history-cursor", { issue: "tear-audit-2026-12-18" });
+      } else if (sent.action.op === "ed_key" && sent.action.key === "down" && w.state.clearedWithCtrlU) {
+        assert(!r.handled, "ctrl-u-resets-history-cursor", "Down after Ctrl+U revived history cursor");
+        w.state.inHistoryNav = false;
+        w.state.clearedWithCtrlU = false;
       } else if (
         sent.action.op === "submit_cmd" ||
         (sent.action.op === "ed_key" && (sent.action.key === "enter" || sent.action.key === "ctrl_c"))
@@ -195,9 +192,7 @@ export const workspaceWarpOscTest = test<WarpAct, WarpState, { ws: typeof wsWarp
       assert(!s.editorCanUndo, "reset-clears-undo-stack", `editorCanUndo=true after ${w.state.lastKeyOp}`);
     }
     assert(s.reactiveWarnings === 0, "ui-reactive-clean", `reactive warnings=${s.reactiveWarnings}`);
-    if (s.qBulkInterleaved) {
-      knownBug("AUDIT-IQ-1-input-queue-bulk-interleave", { issue: "tear-audit-2026-12-18" });
-    }
+    assert(!s.qBulkInterleaved, "input-queue-bulk-no-interleave", "bulk input interleaved with concurrent normal input");
     assert(
       !s.qPasteNestingErr,
       "bracketed-paste-no-nesting-err",
@@ -352,7 +347,6 @@ export const workspaceTextIndexTest = test<TIAct, TIState, { ti: typeof tiHost }
   reply(w, sent, raw) {
     const r = raw as TIReply;
     const isSingle = w.state.roundOps.length === 1;
-    const isRenameDenied = !r.ok && (r.error ?? "").includes("Access is denied");
 
     if (sent.action.op === "corrupt_cache") {
       if (isSingle && r.ok) {
@@ -365,17 +359,11 @@ export const workspaceTextIndexTest = test<TIAct, TIState, { ti: typeof tiHost }
       w.state.cacheCorrupted = false;
     }
     if (sent.action.op === "dual_index_rebuild") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-TI-2-windows-concurrent-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "dual-index-rebuild-succeeds", `concurrent dual index rebuild failed: ${r.error}`);
       w.state.cacheCorrupted = false;
     }
     if (sent.action.op === "check_ignore_dir_child") {
       assert(r.ok, "check-ignore-ok", `check_ignore_dir_child error: ${r.error}`);
-      if (Boolean(r.ignoreDirMatchedDir) && !r.ignoreDirMatchedChild) {
-        knownBug("AUDIT-TI-1-ignore-dir-rule-misses-child", { issue: "tear-audit-2026-12-18" });
-      }
       assert(
         Boolean(r.ignoreDirMatchedDir) && Boolean(r.ignoreDirMatchedChild),
         "ignore-dir-rule-matches-child-file",
@@ -383,9 +371,6 @@ export const workspaceTextIndexTest = test<TIAct, TIState, { ti: typeof tiHost }
       );
     }
     if (sent.action.op === "reopen_and_load") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-TI-2-windows-concurrent-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "reopen-load-succeeds", `reopen_and_load failed: ${r.error}`);
       if (isSingle && w.state.cacheCorrupted) {
         assert(
@@ -401,19 +386,10 @@ export const workspaceTextIndexTest = test<TIAct, TIState, { ti: typeof tiHost }
       }
     }
     if (sent.action.op === "load_or_build") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-TI-2-windows-concurrent-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "load-or-build-succeeds", `load_or_build failed: ${r.error}`);
       if (r.rebuilt || r.recoveredCorrupt) w.state.cacheCorrupted = false;
       if (isSingle) {
         if (w.state.loadedOnce && !w.state.mutatedSinceLoad) {
-          const overLimit =
-            w.snapshots.ti.diskTextFiles > w.snapshots.ti.maxIndexedFiles ||
-            w.snapshots.ti.diskTextBytes > w.snapshots.ti.maxTotalBytes;
-          if (r.rebuilt && overLimit) {
-            knownBug("AUDIT-TI-3-over-limit-always-rebuilds", { issue: "tear-audit-2026-12-18" });
-          }
           assert(
             Boolean(r.loadedFromCache) && !r.rebuilt,
             "unchanged-workspace-uses-cache",
@@ -425,9 +401,6 @@ export const workspaceTextIndexTest = test<TIAct, TIState, { ti: typeof tiHost }
       }
     }
     if (sent.action.op === "rebuild") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-TI-2-windows-concurrent-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "rebuild-succeeds", `rebuild failed: ${r.error}`);
       w.state.cacheCorrupted = false;
       if (isSingle) {
@@ -436,9 +409,6 @@ export const workspaceTextIndexTest = test<TIAct, TIState, { ti: typeof tiHost }
       }
     }
     if (sent.action.op === "search") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-TI-2-windows-concurrent-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "search-succeeds", `search failed: ${r.error}`);
       assert(!r.exceedsLimit, "search-respects-max-matches", "search exceeded maxMatches/maxPerFile");
       w.state.cacheCorrupted = false;
@@ -577,27 +547,17 @@ export const workspaceSessionsTest = test<SessAct, SessState, { sess: typeof ses
   reply(w, sent, raw) {
     const r = raw as SessReply;
     const isSingle = w.state.roundOps.length === 1;
-    const isRenameDenied = !r.ok && (r.error ?? "").includes("Access is denied");
 
     if (sent.action.op === "toggle_proj_pin") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-PG-1-writefileatomic-windows-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "store-toggle-proj-no-error", `ToggleProjectPin failed: ${r.error}`);
       if (sent.action.projectId === "p1") w.state.p1Toggles++;
       if (sent.action.projectId === "p2") w.state.p2Toggles++;
     }
     if (sent.action.op === "toggle_sess_pin") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-PG-1-writefileatomic-windows-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "store-toggle-sess-no-error", `ToggleSessionPin failed: ${r.error}`);
       if (sent.action.sessionId === "s1") w.state.s1Toggles++;
     }
     if (sent.action.op === "set_show_history") {
-      if (isRenameDenied) {
-        knownBug("AUDIT-PG-1-writefileatomic-windows-rename-denied", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok, "store-set-show-history-no-error", `SetShowHistory failed: ${r.error}`);
     }
     if (sent.action.op === "import_020") {
@@ -642,13 +602,13 @@ export const workspaceSessionsTest = test<SessAct, SessState, { sess: typeof ses
     const s = w.snapshots.sess;
     assert(s.storeLoadOk, "store-catalog-valid-json", `Store.Load failed: ${s.storeLoadErr}`);
     assert(s.sourceShaUnchanged, "source-020-never-mutated", "source 0.2.0 file hash changed");
-    if (
-      s.p1Pinned !== (w.state.p1Toggles % 2 === 1) ||
-      s.p2Pinned !== (w.state.p2Toggles % 2 === 1) ||
-      s.s1Pinned !== (w.state.s1Toggles % 2 === 1)
-    ) {
-      knownBug("AUDIT-SESS-1-sessions-store-concurrent-lost-update", { issue: "tear-audit-2026-12-18" });
-    }
+    assert(
+      s.p1Pinned === (w.state.p1Toggles % 2 === 1) &&
+        s.p2Pinned === (w.state.p2Toggles % 2 === 1) &&
+        s.s1Pinned === (w.state.s1Toggles % 2 === 1),
+      "sessions-store-concurrent-updates-preserved",
+      `pin drift p1=${s.p1Pinned}(${w.state.p1Toggles}) p2=${s.p2Pinned}(${w.state.p2Toggles}) s1=${s.s1Pinned}(${w.state.s1Toggles})`,
+    );
     assert(
       !s.readerPassedPartial,
       "transcript-reader-never-consumes-partial-line",

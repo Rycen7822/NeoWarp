@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"path"
 	"runtime"
 	"strings"
 	"time"
@@ -52,19 +53,126 @@ type Host struct {
 func (h Host) IsLocal() bool { return h.Distro == "" }
 
 // SamePath compares two paths under the host's path rules: on a Windows local
-// host separators are unified, trailing separators ignored, and ASCII case
-// folded; elsewhere paths compare exactly after trimming trailing '/'.
+// host extended prefixes are stripped, separators unified, paths cleaned, and
+// ASCII case folded; on WSL hosts UNC paths for the same distro match their
+// Linux equivalents; elsewhere paths compare exactly while preserving root '/'.
 func (h Host) SamePath(a, b string) bool {
-	return samePath(a, b, h.IsLocal() && runtime.GOOS == "windows")
+	if a == "" || b == "" {
+		return a == b
+	}
+	if h.Distro != "" {
+		return samePath(unwrapWSLDomainPath(a, h.Distro), unwrapWSLDomainPath(b, h.Distro), false)
+	}
+	return samePath(a, b, runtime.GOOS == "windows")
 }
 
 func samePath(a, b string, windows bool) bool {
-	if windows {
-		a = strings.TrimRight(strings.ReplaceAll(a, "/", `\`), `\`)
-		b = strings.TrimRight(strings.ReplaceAll(b, "/", `\`), `\`)
-		return equalFoldASCII(a, b)
+	if a == "" || b == "" {
+		return a == b
 	}
-	return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+	if windows {
+		return equalFoldASCII(normalizeWinDomainPath(a), normalizeWinDomainPath(b))
+	}
+	return normalizePOSIXDomainPath(a) == normalizePOSIXDomainPath(b)
+}
+
+func normalizePOSIXDomainPath(p string) string {
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p)
+	}
+	return strings.TrimRight(p, "/")
+}
+
+func normalizeWinDomainPath(p string) string {
+	p = stripDomainWinExtendedPrefix(p)
+	p = strings.ReplaceAll(p, "/", `\`)
+	if len(p) >= 2 && isDomainASCIILetter(p[0]) && p[1] == ':' && (len(p) == 2 || p[2] == '\\') {
+		drive := p[:2]
+		rest := ""
+		if len(p) > 2 {
+			rest = strings.ReplaceAll(p[2:], `\`, "/")
+		}
+		cleaned := path.Clean("/" + rest)
+		if cleaned == "/" {
+			return drive + `\`
+		}
+		return drive + strings.ReplaceAll(cleaned, "/", `\`)
+	}
+	if strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, `\\\`) {
+		body := strings.ReplaceAll(p[2:], `\`, "/")
+		if host, rest, ok := strings.Cut(body, "/"); ok && host != "" {
+			if share, sub, hasSub := strings.Cut(rest, "/"); share != "" {
+				if !hasSub || sub == "" {
+					return `\\` + host + `\` + share
+				}
+				cleaned := path.Clean("/" + sub)
+				if cleaned == "/" {
+					return `\\` + host + `\` + share
+				}
+				return `\\` + host + `\` + share + strings.ReplaceAll(cleaned, "/", `\`)
+			}
+		}
+		trimmed := strings.TrimRight(p, `\`)
+		if trimmed == "" {
+			return `\`
+		}
+		return trimmed
+	}
+	if strings.HasPrefix(p, `\`) {
+		cleaned := path.Clean(strings.ReplaceAll(p, `\`, "/"))
+		return strings.ReplaceAll(cleaned, "/", `\`)
+	}
+	return strings.TrimRight(p, `\`)
+}
+
+func stripDomainWinExtendedPrefix(p string) string {
+	if len(p) < 4 || !isDomainSlash(p[0]) || !isDomainSlash(p[1]) || (p[2] != '?' && p[2] != '.') || !isDomainSlash(p[3]) {
+		return p
+	}
+	rest := p[4:]
+	if len(rest) >= 4 && strings.EqualFold(rest[:3], "UNC") && isDomainSlash(rest[3]) {
+		return `\\` + rest[4:]
+	}
+	if isDomainWSLHostPrefix(rest) {
+		return `\\` + rest
+	}
+	if len(rest) >= 2 && isDomainASCIILetter(rest[0]) && rest[1] == ':' && (len(rest) == 2 || isDomainSlash(rest[2])) {
+		return rest
+	}
+	return p
+}
+
+func unwrapWSLDomainPath(p, distro string) string {
+	u := stripDomainWinExtendedPrefix(p)
+	if len(u) < 2 || !isDomainSlash(u[0]) || !isDomainSlash(u[1]) || (len(u) > 2 && isDomainSlash(u[2])) {
+		return p
+	}
+	body := strings.ReplaceAll(u[2:], `\`, "/")
+	host, rest, ok := strings.Cut(body, "/")
+	if !ok || (!strings.EqualFold(host, "wsl.localhost") && !strings.EqualFold(host, "wsl$")) || rest == "" {
+		return p
+	}
+	share, sub, _ := strings.Cut(rest, "/")
+	if share == "" || !strings.EqualFold(share, distro) {
+		return p
+	}
+	if sub == "" {
+		return "/"
+	}
+	return path.Clean("/" + sub)
+}
+
+func isDomainSlash(b byte) bool { return b == '\\' || b == '/' }
+
+func isDomainASCIILetter(b byte) bool { return (b|0x20) >= 'a' && (b|0x20) <= 'z' }
+
+func isDomainWSLHostPrefix(s string) bool {
+	for _, h := range [...]string{"wsl.localhost", "wsl$"} {
+		if len(s) >= len(h) && strings.EqualFold(s[:len(h)], h) && (len(s) == len(h) || isDomainSlash(s[len(h)])) {
+			return true
+		}
+	}
+	return false
 }
 
 func equalFoldASCII(a, b string) bool {

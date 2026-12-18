@@ -126,6 +126,8 @@ type tabRecord struct {
 // materialization, global scrollback budget accounting, bounded UndoCloseStack,
 // binary SplitTree management, and per-pane OSC 133 prompt state tracking.
 type TabManager struct {
+	viewMu       sync.Mutex
+	visMu        sync.RWMutex
 	mu           sync.RWMutex
 	tabs         []*tabRecord
 	tabIndex     map[string]*tabRecord
@@ -183,6 +185,9 @@ func NewTabManager(factory SessionFactory, opts ...ManagerOption) *TabManager {
 		if opt != nil {
 			opt(m)
 		}
+	}
+	if bm, ok := m.budget.(*BudgetManager); ok {
+		bm.EnableExplicitProtection()
 	}
 	return m
 }
@@ -346,9 +351,11 @@ func (m *TabManager) OpenTabWithTitle(
 	norm := m.normalizeSpec(spec)
 	m.beginPendingSession(norm.SessionID)
 	defer m.discardPendingSession(norm.SessionID)
+	m.setSessionProtected(norm.SessionID, true)
 
 	handle, grantedSpec, err := m.materializeSession(ctx, norm)
 	if err != nil {
+		m.setSessionProtected(norm.SessionID, false)
 		return terminal.TabState{}, err
 	}
 
@@ -357,11 +364,11 @@ func (m *TabManager) OpenTabWithTitle(
 	tab := newTabRecord(tabID, paneID, grantedSpec, title, handle)
 	tab.visible = true
 
-	var toHide []terminal.SessionHandle
+	m.visMu.Lock()
 	m.mu.Lock()
 	if prev, ok := m.tabIndex[m.activeID]; ok {
 		prev.visible = false
-		toHide = collectHandlesLocked(prev)
+		m.setTabProtectedLocked(prev, false)
 	}
 	inserted := false
 	if m.insertAfterCurrent && m.activeID != "" {
@@ -382,13 +389,15 @@ func (m *TabManager) OpenTabWithTitle(
 	m.tabIndex[tabID] = tab
 	m.indexTabLocked(tab)
 	m.activeID = tabID
+	m.setTabProtectedLocked(tab, true)
 	m.drainPendingLocked(grantedSpec.SessionID, tab, tab.panes[paneID])
+	newPair := makePaneHandlePair(tab.panes[paneID])
 	snap := snapshotTabLocked(tab)
 	m.mu.Unlock()
+	m.visMu.Unlock()
 
-	hideHandles(toHide)
-	handle.SetVisible(true)
-	handle.SetFocused(true)
+	m.syncViewState()
+	m.touchHandles([]paneHandlePair{newPair}, paneID)
 	m.syncHandleScrollback(grantedSpec.SessionID, handle)
 	m.notify(ChangeStructure)
 	return snap, nil
@@ -512,109 +521,183 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		paneID string
 		spec   terminal.SessionLaunchSpec
 	}
-
-	m.mu.Lock()
-	target, ok := m.tabIndex[tabID]
-	if !ok {
-		m.mu.Unlock()
-		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
-	}
-	prevTab := m.tabIndex[m.activeID]
-
-	var dormant []pendingPane
-	for _, leaf := range target.tree.Leaves() {
-		if p := target.panes[leaf.ID]; p != nil && p.handle == nil {
-			dormant = append(dormant, pendingPane{
-				paneID: p.id,
-				spec:   cloneLaunchSpec(p.spec),
-			})
-		}
-	}
-
-	if prevTab == target && len(dormant) == 0 {
-		target.visible = true
-		activePaneID := target.tree.ActivePaneID()
-		handles := collectPaneHandlesLocked(target)
-		m.mu.Unlock()
-		showHandles(handles, activePaneID)
-		m.touchHandles(handles, activePaneID)
-		return nil
-	}
-	m.mu.Unlock()
-
 	type createdPane struct {
 		paneID string
 		spec   terminal.SessionLaunchSpec
 		handle terminal.SessionHandle
 	}
 	releaseCreated := func(items []createdPane) {
+		if len(items) == 0 {
+			return
+		}
+		pairs := make([]paneHandlePair, 0, len(items))
 		for _, c := range items {
-			_ = c.handle.Close()
-			m.budget.Release(c.spec.SessionID)
+			m.setSessionProtected(c.spec.SessionID, false)
+			m.discardPendingSession(c.spec.SessionID)
+			pairs = append(pairs, paneHandlePair{
+				paneID:    c.paneID,
+				sessionID: c.spec.SessionID,
+				handle:    c.handle,
+			})
 		}
-	}
-	created := make([]createdPane, 0, len(dormant))
-	for _, item := range dormant {
-		handle, grantedSpec, err := m.materializeSession(ctx, item.spec)
-		if err != nil {
-			releaseCreated(created)
-			return err
-		}
-		created = append(created, createdPane{
-			paneID: item.paneID,
-			spec:   grantedSpec,
-			handle: handle,
-		})
+		_ = m.closePaneHandles(pairs)
+		m.restoreActiveTabBudget()
 	}
 
-	var toHide []terminal.SessionHandle
-	var toShow []paneHandlePair
-	var activePaneID string
-	var orphaned []createdPane
+	var mounted []createdPane
+	for {
+		m.visMu.Lock()
+		m.mu.Lock()
+		target, ok := m.tabIndex[tabID]
+		if !ok {
+			m.mu.Unlock()
+			m.visMu.Unlock()
+			return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+		}
+		prevTab := m.tabIndex[m.activeID]
 
-	m.mu.Lock()
-	target, ok = m.tabIndex[tabID]
-	if !ok {
+		var dormant []pendingPane
+		for _, leaf := range target.tree.Leaves() {
+			if p := target.panes[leaf.ID]; p != nil && p.handle == nil {
+				spec := cloneLaunchSpec(p.spec)
+				spec.SessionID = m.nextID("sess")
+				dormant = append(dormant, pendingPane{
+					paneID: p.id,
+					spec:   spec,
+				})
+			}
+		}
+
+		if len(dormant) == 0 {
+			if prevTab != nil && prevTab != target {
+				prevTab.visible = false
+				m.setTabProtectedLocked(prevTab, false)
+			}
+			m.activeID = tabID
+			target.visible = true
+			m.setTabProtectedLocked(target, true)
+			activePaneID := target.tree.ActivePaneID()
+			handles := collectPaneHandlesLocked(target)
+			changed := prevTab != target || len(mounted) > 0
+			m.mu.Unlock()
+			m.visMu.Unlock()
+
+			m.syncViewState()
+			m.touchHandles(handles, activePaneID)
+			for _, c := range mounted {
+				m.syncHandleScrollback(c.spec.SessionID, c.handle)
+			}
+			if changed {
+				m.notify(ChangeStructure)
+			}
+			return nil
+		}
 		m.mu.Unlock()
-		releaseCreated(created)
-		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
-	}
-	for _, c := range created {
-		p, exists := target.panes[c.paneID]
-		if !exists || p.handle != nil {
-			orphaned = append(orphaned, c)
+		m.visMu.Unlock()
+
+		created := make([]createdPane, 0, len(dormant))
+		for _, item := range dormant {
+			m.beginPendingSession(item.spec.SessionID)
+			m.setSessionProtected(item.spec.SessionID, true)
+			handle, grantedSpec, err := m.materializeSession(ctx, item.spec)
+			if err != nil {
+				m.setSessionProtected(item.spec.SessionID, false)
+				m.discardPendingSession(item.spec.SessionID)
+				releaseCreated(created)
+				if len(mounted) > 0 {
+					m.visMu.Lock()
+					m.mu.Lock()
+					if t := m.tabIndex[tabID]; t != nil && !t.visible {
+						m.setTabProtectedLocked(t, false)
+					}
+					m.mu.Unlock()
+					m.visMu.Unlock()
+					for _, c := range mounted {
+						m.syncHandleScrollback(c.spec.SessionID, c.handle)
+					}
+				}
+				return err
+			}
+			created = append(created, createdPane{
+				paneID: item.paneID,
+				spec:   grantedSpec,
+				handle: handle,
+			})
+		}
+
+		var orphaned []createdPane
+		var stillDormant bool
+		var activePaneID string
+		var toShow []paneHandlePair
+
+		m.visMu.Lock()
+		m.mu.Lock()
+		target, ok = m.tabIndex[tabID]
+		if !ok {
+			m.mu.Unlock()
+			m.visMu.Unlock()
+			releaseCreated(created)
+			return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+		}
+		for _, c := range created {
+			p, exists := target.panes[c.paneID]
+			if !exists || p.handle != nil {
+				orphaned = append(orphaned, c)
+				continue
+			}
+			p.spec = c.spec
+			if p.sessionID != "" && p.sessionID != c.spec.SessionID {
+				delete(target.bySession, p.sessionID)
+				delete(m.sessionIndex, p.sessionID)
+			}
+			p.sessionID = c.spec.SessionID
+			p.handle = c.handle
+			target.tree.SetLeafSessionID(p.id, c.spec.SessionID)
+			p.promptMu.Lock()
+			p.prompt.SessionID = c.spec.SessionID
+			p.prompt.Dormant = false
+			p.promptMu.Unlock()
+			target.bySession[c.spec.SessionID] = p
+			m.sessionIndex[c.spec.SessionID] = target
+			m.drainPendingLocked(c.spec.SessionID, target, p)
+			mounted = append(mounted, c)
+		}
+		for _, leaf := range target.tree.Leaves() {
+			if p := target.panes[leaf.ID]; p != nil && p.handle == nil {
+				stillDormant = true
+				break
+			}
+		}
+		if stillDormant {
+			if !target.visible {
+				m.setTabProtectedLocked(target, false)
+			}
+			m.mu.Unlock()
+			m.visMu.Unlock()
+			releaseCreated(orphaned)
 			continue
 		}
-		p.spec = c.spec
-		if p.sessionID != "" && p.sessionID != c.spec.SessionID {
-			delete(target.bySession, p.sessionID)
-			delete(m.sessionIndex, p.sessionID)
+		if prev := m.tabIndex[m.activeID]; prev != nil && prev != target {
+			prev.visible = false
+			m.setTabProtectedLocked(prev, false)
 		}
-		p.sessionID = c.spec.SessionID
-		p.handle = c.handle
-		p.promptMu.Lock()
-		p.prompt.SessionID = c.spec.SessionID
-		p.prompt.Dormant = false
-		p.promptMu.Unlock()
-		target.bySession[c.spec.SessionID] = p
-		m.sessionIndex[c.spec.SessionID] = target
-	}
-	if prev := m.tabIndex[m.activeID]; prev != nil && prev != target {
-		prev.visible = false
-		toHide = collectHandlesLocked(prev)
-	}
-	m.activeID = tabID
-	target.visible = true
-	activePaneID = target.tree.ActivePaneID()
-	toShow = collectPaneHandlesLocked(target)
-	m.mu.Unlock()
+		m.activeID = tabID
+		target.visible = true
+		m.setTabProtectedLocked(target, true)
+		activePaneID = target.tree.ActivePaneID()
+		toShow = collectPaneHandlesLocked(target)
+		m.mu.Unlock()
+		m.visMu.Unlock()
 
-	releaseCreated(orphaned)
-	hideHandles(toHide)
-	showHandles(toShow, activePaneID)
-	m.touchHandles(toShow, activePaneID)
-	m.notify(ChangeStructure)
-	return nil
+		releaseCreated(orphaned)
+		m.syncViewState()
+		m.touchHandles(toShow, activePaneID)
+		for _, c := range mounted {
+			m.syncHandleScrollback(c.spec.SessionID, c.handle)
+		}
+		m.notify(ChangeStructure)
+		return nil
+	}
 }
 
 // CloseTab closes tabID, pushes its restoration record onto UndoCloseStack,
@@ -625,10 +708,12 @@ func (m *TabManager) CloseTab(tabID string) error {
 	var nextActiveID string
 	var closedRecord terminal.ClosedTabRecord
 
+	m.visMu.Lock()
 	m.mu.Lock()
 	tab, ok := m.tabIndex[tabID]
 	if !ok {
 		m.mu.Unlock()
+		m.visMu.Unlock()
 		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
 	}
 
@@ -641,32 +726,33 @@ func (m *TabManager) CloseTab(tabID string) error {
 	}
 	if idx < 0 {
 		m.mu.Unlock()
+		m.visMu.Unlock()
 		return fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
 	}
 
 	closedRecord = buildClosedTabRecordLocked(tab, m.now())
 	toClose = collectPaneHandlesLocked(tab)
 	tab.visible = false
+	m.setTabProtectedLocked(tab, false)
 
 	delete(m.tabIndex, tabID)
 	m.unindexTabLocked(tab)
 	m.tabs = append(m.tabs[:idx], m.tabs[idx+1:]...)
 
 	wasActive := m.activeID == tabID
+	nextIdx := idx
 	if wasActive {
-		if len(m.tabs) == 0 {
-			m.activeID = ""
-		} else {
-			nextIdx := idx
+		m.activeID = ""
+		if len(m.tabs) > 0 {
 			if nextIdx >= len(m.tabs) {
 				nextIdx = len(m.tabs) - 1
 			}
 			nextActiveID = m.tabs[nextIdx].id
-			m.activeID = ""
 		}
 	}
 	recordUndo := m.undoEnabled
 	m.mu.Unlock()
+	m.visMu.Unlock()
 
 	if recordUndo {
 		m.undo.Push(closedRecord)
@@ -674,10 +760,32 @@ func (m *TabManager) CloseTab(tabID string) error {
 
 	closeErr := m.closePaneHandles(toClose)
 
-	if wasActive && nextActiveID != "" {
-		if err := m.SelectTab(nextActiveID); err != nil && closeErr == nil {
-			closeErr = err
+	if wasActive {
+		for nextActiveID != "" {
+			err := m.SelectTab(nextActiveID)
+			if err == nil {
+				return closeErr
+			}
+			if !errors.Is(err, ErrTabNotFound) {
+				if closeErr == nil {
+					closeErr = err
+				}
+				return closeErr
+			}
+			m.mu.RLock()
+			if m.activeID != "" || len(m.tabs) == 0 {
+				m.mu.RUnlock()
+				return closeErr
+			}
+			pick := nextIdx
+			if pick >= len(m.tabs) {
+				pick = len(m.tabs) - 1
+			}
+			nextActiveID = m.tabs[pick].id
+			m.mu.RUnlock()
 		}
+		m.syncViewState()
+		m.notify(ChangeStructure)
 		return closeErr
 	}
 
@@ -722,82 +830,105 @@ func (m *TabManager) SplitPane(
 		return terminal.TabState{}, fmt.Errorf("%w: %q", ErrInvalidSplitDirection, dir)
 	}
 
-	m.mu.RLock()
-	tab, target := m.findPaneLocked(paneID)
-	if tab == nil || target == nil {
-		m.mu.RUnlock()
-		return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
-	}
-	tabID := tab.id
-	isDormant := target.handle == nil && !tab.visible
-	inherited := inheritLaunchSpec(spec, target)
-	m.mu.RUnlock()
-
-	norm := m.normalizeSpec(inherited)
 	var handle terminal.SessionHandle
 	var grantedSpec terminal.SessionLaunchSpec
-	if isDormant {
-		grantedSpec = norm
-	} else {
-		m.beginPendingSession(norm.SessionID)
-		defer m.discardPendingSession(norm.SessionID)
+	var materialized bool
 
-		var err error
-		handle, grantedSpec, err = m.materializeSession(ctx, norm)
-		if err != nil {
+	for {
+		m.mu.RLock()
+		tab, target := m.findPaneLocked(paneID)
+		if tab == nil || target == nil {
+			m.mu.RUnlock()
+			if handle != nil {
+				m.setSessionProtected(grantedSpec.SessionID, false)
+				m.discardPendingSession(grantedSpec.SessionID)
+				_ = m.closePaneHandles([]paneHandlePair{{sessionID: grantedSpec.SessionID, handle: handle}})
+			}
+			return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+		}
+		tabID := tab.id
+		tabWasVisible := tab.visible
+		needsMaterialize := tab.visible || target.handle != nil
+		inherited := inheritLaunchSpec(spec, target)
+		m.mu.RUnlock()
+
+		if needsMaterialize && !materialized {
+			norm := m.normalizeSpec(inherited)
+			m.beginPendingSession(norm.SessionID)
+			if tabWasVisible {
+				m.setSessionProtected(norm.SessionID, true)
+			}
+			h, gSpec, err := m.materializeSession(ctx, norm)
+			if err != nil {
+				m.setSessionProtected(norm.SessionID, false)
+				m.discardPendingSession(norm.SessionID)
+				return terminal.TabState{}, err
+			}
+			handle = h
+			grantedSpec = gSpec
+			materialized = true
+		} else if !materialized {
+			grantedSpec = m.normalizeSpec(inherited)
+		}
+
+		splitID := m.nextID("split")
+		newPaneID := m.nextID("pane")
+
+		m.visMu.Lock()
+		m.mu.Lock()
+		tab, target = m.findPaneLocked(paneID)
+		if tab == nil || tab.id != tabID || target == nil {
+			m.mu.Unlock()
+			m.visMu.Unlock()
+			if handle != nil {
+				m.setSessionProtected(grantedSpec.SessionID, false)
+				m.discardPendingSession(grantedSpec.SessionID)
+				_ = m.closePaneHandles([]paneHandlePair{{sessionID: grantedSpec.SessionID, handle: handle}})
+			}
+			return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+		}
+		if handle == nil && (tab.visible || target.handle != nil) {
+			m.mu.Unlock()
+			m.visMu.Unlock()
+			continue
+		}
+		if err := tab.tree.Split(paneID, dir, splitID, newPaneID, grantedSpec.SessionID, DefaultSplitRatio); err != nil {
+			m.mu.Unlock()
+			m.visMu.Unlock()
+			if handle != nil {
+				m.setSessionProtected(grantedSpec.SessionID, false)
+				m.discardPendingSession(grantedSpec.SessionID)
+				_ = m.closePaneHandles([]paneHandlePair{{sessionID: grantedSpec.SessionID, handle: handle}})
+			}
 			return terminal.TabState{}, err
 		}
-	}
-
-	splitID := m.nextID("split")
-	newPaneID := m.nextID("pane")
-
-	var prevFocused terminal.SessionHandle
-	var tabVisible bool
-
-	m.mu.Lock()
-	tab, target = m.findPaneLocked(paneID)
-	if tab == nil || tab.id != tabID || target == nil {
-		m.mu.Unlock()
+		newPane := newPaneRecord(newPaneID, grantedSpec, handle)
+		tab.panes[newPaneID] = newPane
+		tab.bySession[grantedSpec.SessionID] = newPane
+		m.paneIndex[newPaneID] = tab
+		m.sessionIndex[grantedSpec.SessionID] = tab
 		if handle != nil {
-			_ = handle.Close()
-			m.budget.Release(grantedSpec.SessionID)
+			m.drainPendingLocked(grantedSpec.SessionID, tab, newPane)
+			m.setSessionProtected(grantedSpec.SessionID, tab.visible)
 		}
-		return terminal.TabState{}, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
-	}
-	if oldActive := tab.panes[tab.tree.ActivePaneID()]; oldActive != nil && oldActive.handle != nil {
-		prevFocused = oldActive.handle
-	}
-	if err := tab.tree.Split(paneID, dir, splitID, newPaneID, grantedSpec.SessionID, DefaultSplitRatio); err != nil {
+		tabVisible := tab.visible
+		newPair := makePaneHandlePair(newPane)
+		snap := snapshotTabLocked(tab)
 		m.mu.Unlock()
-		if handle != nil {
-			_ = handle.Close()
-			m.budget.Release(grantedSpec.SessionID)
-		}
-		return terminal.TabState{}, err
-	}
-	newPane := newPaneRecord(newPaneID, grantedSpec, handle)
-	tab.panes[newPaneID] = newPane
-	tab.bySession[grantedSpec.SessionID] = newPane
-	m.paneIndex[newPaneID] = tab
-	m.sessionIndex[grantedSpec.SessionID] = tab
-	if !isDormant {
-		m.drainPendingLocked(grantedSpec.SessionID, tab, newPane)
-	}
-	tabVisible = tab.visible
-	snap := snapshotTabLocked(tab)
-	m.mu.Unlock()
+		m.visMu.Unlock()
 
-	if prevFocused != nil {
-		prevFocused.SetFocused(false)
+		m.syncViewState()
+		if handle != nil {
+			if tabVisible {
+				m.touchHandles([]paneHandlePair{newPair}, newPaneID)
+			} else {
+				m.restoreActiveTabBudget()
+			}
+			m.syncHandleScrollback(grantedSpec.SessionID, handle)
+		}
+		m.notify(ChangeStructure)
+		return snap, nil
 	}
-	if handle != nil {
-		handle.SetVisible(tabVisible)
-		handle.SetFocused(tabVisible)
-		m.syncHandleScrollback(grantedSpec.SessionID, handle)
-	}
-	m.notify(ChangeStructure)
-	return snap, nil
 }
 
 // FocusPane moves focus to leaf paneID (selecting its owning tab if inactive).
@@ -821,8 +952,8 @@ func (m *TabManager) FocusPane(paneID string) error {
 		return m.SelectTab(tabID)
 	}
 
-	var prevHandle, nextHandle terminal.SessionHandle
 	var nextPair paneHandlePair
+	hasHandle := false
 	m.mu.Lock()
 	tab = m.tabIndex[tabID]
 	if tab == nil {
@@ -836,21 +967,19 @@ func (m *TabManager) FocusPane(paneID string) error {
 			m.mu.Unlock()
 			return err
 		}
-		if old := tab.panes[oldPaneID]; old != nil {
-			prevHandle = old.handle
-		}
 	}
 	if cur := tab.panes[paneID]; cur != nil && cur.handle != nil {
-		nextHandle = cur.handle
 		nextPair = makePaneHandlePair(cur)
+		hasHandle = true
 	}
+	stillActiveVisible := m.activeID == tabID && tab.visible && !m.isTabDormantLocked(tab)
 	m.mu.Unlock()
 
-	if prevHandle != nil {
-		prevHandle.SetFocused(false)
+	if !stillActiveVisible {
+		return m.SelectTab(tabID)
 	}
-	if nextHandle != nil {
-		nextHandle.SetFocused(true)
+	m.syncViewState()
+	if hasHandle {
 		m.touchHandles([]paneHandlePair{nextPair}, paneID)
 	}
 	if changed {
@@ -904,15 +1033,18 @@ func (m *TabManager) ResizeSplit(nodeID string, ratio float32) error {
 // ClosePane closes leaf paneID and promotes its sibling. If paneID is the last
 // pane in its tab, ClosePane delegates to CloseTab.
 func (m *TabManager) ClosePane(paneID string) error {
+	m.visMu.Lock()
 	m.mu.Lock()
 	tab, target := m.findPaneLocked(paneID)
 	if tab == nil || target == nil {
 		m.mu.Unlock()
+		m.visMu.Unlock()
 		return fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
 	}
 	if tab.tree.LeafCount() <= 1 {
 		tabID := tab.id
 		m.mu.Unlock()
+		m.visMu.Unlock()
 		return m.CloseTab(tabID)
 	}
 
@@ -920,32 +1052,29 @@ func (m *TabManager) ClosePane(paneID string) error {
 	closedSessionID := target.sessionID
 	if _, _, _, err := tab.tree.Close(paneID); err != nil {
 		m.mu.Unlock()
+		m.visMu.Unlock()
 		return err
 	}
 	delete(tab.panes, paneID)
 	delete(tab.bySession, closedSessionID)
 	delete(m.paneIndex, paneID)
 	delete(m.sessionIndex, closedSessionID)
+	m.setSessionProtected(closedSessionID, false)
 
-	var newActiveHandle terminal.SessionHandle
 	var activePaneID string
 	var visibleHandles []paneHandlePair
 	if tab.visible {
 		activePaneID = tab.tree.ActivePaneID()
-		if cur := tab.panes[activePaneID]; cur != nil {
-			newActiveHandle = cur.handle
-		}
 		visibleHandles = collectPaneHandlesLocked(tab)
 	}
 	m.mu.Unlock()
+	m.visMu.Unlock()
 
 	var closeErr error
 	if closedHandle != nil {
 		closeErr = m.closePaneHandles([]paneHandlePair{{sessionID: closedSessionID, handle: closedHandle}})
 	}
-	if newActiveHandle != nil {
-		newActiveHandle.SetFocused(true)
-	}
+	m.syncViewState()
 	if len(visibleHandles) > 0 {
 		m.touchHandles(visibleHandles, activePaneID)
 	}
@@ -1194,7 +1323,7 @@ func (m *TabManager) applyTitleLocked(tab *tabRecord, pane *paneRecord, title st
 	pane.title = title
 	pane.prompt.Title = title
 	pane.promptMu.Unlock()
-	if title != "" && tab.tree.ActivePaneID() == pane.id && tab.title != title {
+	if !tab.explicit && title != "" && tab.tree.ActivePaneID() == pane.id && tab.title != title {
 		tab.title = title
 		changed = true
 	}
@@ -1227,24 +1356,27 @@ func cloneOSC133Event(ev terminal.OSC133Event) terminal.OSC133Event {
 // DetachActiveTab marks the active tab's materialized sessions invisible and
 // unfocused (triggering DetachView in the desktop layer) without closing them.
 func (m *TabManager) DetachActiveTab() {
+	m.visMu.Lock()
 	m.mu.Lock()
 	tab := m.tabIndex[m.activeID]
-	var handles []terminal.SessionHandle
 	if tab != nil {
 		tab.visible = false
-		handles = collectHandlesLocked(tab)
+		m.setTabProtectedLocked(tab, false)
 	}
 	m.mu.Unlock()
-	hideHandles(handles)
+	m.visMu.Unlock()
+	m.syncViewState()
 }
 
 // CloseAll closes all materialized sessions across every tab, releases all
 // scrollback budget reservations, and clears the tab list.
 func (m *TabManager) CloseAll() error {
+	m.visMu.Lock()
 	m.mu.Lock()
 	var toClose []paneHandlePair
 	for _, tab := range m.tabs {
 		tab.visible = false
+		m.setTabProtectedLocked(tab, false)
 		toClose = append(toClose, collectPaneHandlesLocked(tab)...)
 	}
 	m.tabs = nil
@@ -1253,6 +1385,7 @@ func (m *TabManager) CloseAll() error {
 	m.sessionIndex = make(map[string]*tabRecord)
 	m.activeID = ""
 	m.mu.Unlock()
+	m.visMu.Unlock()
 
 	firstErr := m.closePaneHandles(toClose)
 	m.notify(ChangeStructure)
@@ -1304,21 +1437,42 @@ func (m *TabManager) materializeSession(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	m.visMu.RLock()
 	granted, err := m.budget.Reserve(spec.SessionID, spec.Budget.PerTerminalScrollbackBytes)
+	m.visMu.RUnlock()
 	if err != nil {
 		return nil, terminal.SessionLaunchSpec{}, err
 	}
 	spec.Budget.PerTerminalScrollbackBytes = granted
 	handle, err := m.factory(ctx, spec)
 	if err != nil {
+		m.setSessionProtected(spec.SessionID, false)
 		m.budget.Release(spec.SessionID)
+		m.restoreActiveTabBudget()
 		return nil, terminal.SessionLaunchSpec{}, err
 	}
 	if handle == nil {
+		m.setSessionProtected(spec.SessionID, false)
 		m.budget.Release(spec.SessionID)
+		m.restoreActiveTabBudget()
 		return nil, terminal.SessionLaunchSpec{}, errors.New("session: factory returned nil SessionHandle")
 	}
 	return handle, spec, nil
+}
+
+func (m *TabManager) restoreActiveTabBudget() {
+	m.mu.RLock()
+	tab := m.tabIndex[m.activeID]
+	if tab == nil || !tab.visible {
+		m.mu.RUnlock()
+		return
+	}
+	activePaneID := tab.tree.ActivePaneID()
+	handles := collectPaneHandlesLocked(tab)
+	m.mu.RUnlock()
+	if len(handles) > 0 {
+		m.touchHandles(handles, activePaneID)
+	}
 }
 
 func newTabRecord(
@@ -1543,6 +1697,95 @@ func (m *TabManager) syncHandleScrollback(sessionID string, handle terminal.Sess
 	}
 }
 
+func (m *TabManager) setSessionProtected(sessionID string, protected bool) {
+	if bm, ok := m.budget.(*BudgetManager); ok && sessionID != "" {
+		bm.SetProtected(sessionID, protected)
+	}
+}
+
+func (m *TabManager) setTabProtectedLocked(tab *tabRecord, protected bool) {
+	if tab == nil {
+		return
+	}
+	bm, ok := m.budget.(*BudgetManager)
+	if !ok {
+		return
+	}
+	for _, p := range tab.panes {
+		if p.sessionID != "" {
+			bm.SetProtected(p.sessionID, protected)
+		}
+	}
+}
+
+func (m *TabManager) isLiveSession(sessionID string, handle terminal.SessionHandle) (live bool, visible bool) {
+	if sessionID == "" {
+		return false, false
+	}
+	m.mu.RLock()
+	tab := m.sessionIndex[sessionID]
+	if tab != nil {
+		if p, ok := tab.bySession[sessionID]; ok && p.handle != nil && (handle == nil || p.handle == handle) {
+			live = true
+			visible = tab.visible
+		}
+	}
+	m.mu.RUnlock()
+	return live, visible
+}
+
+func (m *TabManager) syncViewState() {
+	m.viewMu.Lock()
+	defer m.viewMu.Unlock()
+
+	type viewTarget struct {
+		handle  terminal.SessionHandle
+		focused bool
+	}
+
+	m.mu.RLock()
+	var toHide []terminal.SessionHandle
+	var toShow []viewTarget
+	for _, tab := range m.tabs {
+		vis := tab.visible
+		activePaneID := ""
+		if vis {
+			activePaneID = tab.tree.ActivePaneID()
+		}
+		for _, leaf := range tab.tree.Leaves() {
+			p := tab.panes[leaf.ID]
+			if p == nil || p.handle == nil {
+				continue
+			}
+			if vis {
+				toShow = append(toShow, viewTarget{
+					handle:  p.handle,
+					focused: leaf.ID == activePaneID,
+				})
+			} else {
+				toHide = append(toHide, p.handle)
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, h := range toHide {
+		h.SetFocused(false)
+		h.SetVisible(false)
+	}
+	for _, t := range toShow {
+		if !t.focused {
+			t.handle.SetFocused(false)
+		}
+		t.handle.SetVisible(true)
+	}
+	for _, t := range toShow {
+		if t.focused {
+			t.handle.SetFocused(true)
+		}
+	}
+}
+
 func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string) {
 	if m.budget == nil || len(handles) == 0 {
 		return
@@ -1552,7 +1795,9 @@ func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string)
 	if !isBM {
 		if canTouch {
 			for _, ph := range handles {
-				toucher.Touch(ph.sessionID)
+				if live, _ := m.isLiveSession(ph.sessionID, ph.handle); live {
+					toucher.Touch(ph.sessionID)
+				}
 			}
 		}
 		return
@@ -1565,6 +1810,21 @@ func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string)
 			}
 		}
 		return total
+	}
+	reserveIfLive := func(ph paneHandlePair) {
+		m.visMu.RLock()
+		live, vis := m.isLiveSession(ph.sessionID, ph.handle)
+		if !live || !vis {
+			m.visMu.RUnlock()
+			return
+		}
+		_, _ = bm.Reserve(ph.sessionID, ph.scrollbackBytes)
+		m.visMu.RUnlock()
+		if stillLive, _ := m.isLiveSession(ph.sessionID, ph.handle); !stillLive {
+			bm.Release(ph.sessionID)
+			return
+		}
+		syncHandleWithBudget(bm, ph.sessionID, ph.handle)
 	}
 
 	cfg := bm.Config()
@@ -1591,25 +1851,38 @@ func (m *TabManager) touchHandles(handles []paneHandlePair, activePaneID string)
 	}
 
 	for _, ph := range reserved {
-		bm.Touch(ph.sessionID)
+		if live, _ := m.isLiveSession(ph.sessionID, ph.handle); live {
+			bm.Touch(ph.sessionID)
+		}
 	}
 	if activePair != nil {
 		if bm.ReservedFor(activePair.sessionID) > 0 {
-			bm.Touch(activePair.sessionID)
+			if live, _ := m.isLiveSession(activePair.sessionID, activePair.handle); live {
+				bm.Touch(activePair.sessionID)
+			}
 		} else {
-			_, _ = bm.Reserve(activePair.sessionID, activePair.scrollbackBytes)
-			syncHandleWithBudget(bm, activePair.sessionID, activePair.handle)
+			reserveIfLive(*activePair)
 		}
 	}
 	for _, ph := range evicted {
+		live, vis := m.isLiveSession(ph.sessionID, ph.handle)
+		if !live || !vis {
+			continue
+		}
 		want := ph.scrollbackBytes
 		if want <= 0 {
 			want = cfg.PerTerminalScrollbackBytes
 		}
 		if sumTabReserved()+int64(want) <= globalLimit {
-			_, _ = bm.Reserve(ph.sessionID, ph.scrollbackBytes)
+			reserveIfLive(ph)
+		} else {
+			syncHandleWithBudget(bm, ph.sessionID, ph.handle)
 		}
-		syncHandleWithBudget(bm, ph.sessionID, ph.handle)
+	}
+	if activePair != nil && len(evicted) > 0 {
+		if live, _ := m.isLiveSession(activePair.sessionID, activePair.handle); live {
+			bm.Touch(activePair.sessionID)
+		}
 	}
 }
 
@@ -1652,16 +1925,6 @@ type paneHandlePair struct {
 	handle          terminal.SessionHandle
 }
 
-func collectHandlesLocked(tab *tabRecord) []terminal.SessionHandle {
-	var out []terminal.SessionHandle
-	for _, leaf := range tab.tree.Leaves() {
-		if p := tab.panes[leaf.ID]; p != nil && p.handle != nil {
-			out = append(out, p.handle)
-		}
-	}
-	return out
-}
-
 func makePaneHandlePair(p *paneRecord) paneHandlePair {
 	return paneHandlePair{
 		paneID:          p.id,
@@ -1683,27 +1946,20 @@ func collectPaneHandlesLocked(tab *tabRecord) []paneHandlePair {
 
 func (m *TabManager) closePaneHandles(handles []paneHandlePair) error {
 	var firstErr error
-	for _, ph := range handles {
-		ph.handle.SetFocused(false)
-		ph.handle.SetVisible(false)
-		if err := ph.handle.Close(); err != nil && firstErr == nil {
-			firstErr = err
+	if len(handles) > 0 {
+		m.viewMu.Lock()
+		for _, ph := range handles {
+			ph.handle.SetFocused(false)
+			ph.handle.SetVisible(false)
+			if err := ph.handle.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
+		m.viewMu.Unlock()
+	}
+	for _, ph := range handles {
+		m.setSessionProtected(ph.sessionID, false)
 		m.budget.Release(ph.sessionID)
 	}
 	return firstErr
-}
-
-func hideHandles(handles []terminal.SessionHandle) {
-	for _, h := range handles {
-		h.SetFocused(false)
-		h.SetVisible(false)
-	}
-}
-
-func showHandles(handles []paneHandlePair, activePaneID string) {
-	for _, ph := range handles {
-		ph.handle.SetVisible(true)
-		ph.handle.SetFocused(ph.paneID == activePaneID)
-	}
 }

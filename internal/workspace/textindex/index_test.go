@@ -251,3 +251,56 @@ func TestGitIgnoreEscapedBangIsLiteral(t *testing.T) {
 		t.Fatalf("expected only kept.txt to match, got %+v", res.Matches)
 	}
 }
+
+func TestIgnoreMatcherDirRuleMatchesChildren(t *testing.T) {
+	m := &IgnoreMatcher{}
+	m.ParseLines("", "ignored/\n")
+	if !m.Match("ignored", true) {
+		t.Fatal("expected ignored/ to match directory")
+	}
+	if !m.Match("ignored/file.txt", false) {
+		t.Fatal("expected ignored/ to match child file")
+	}
+	if !m.Match("a/ignored/sub/file.txt", false) {
+		t.Fatal("expected ignored/ to match nested child file")
+	}
+	if m.Match("ignored", false) {
+		t.Fatal("expected ignored/ not to match regular file named ignored")
+	}
+}
+
+func TestLoadOrBuildCacheFreshWhenOverMaxIndexedFiles(t *testing.T) {
+	ws := t.TempDir()
+	cacheDir := t.TempDir()
+	for _, name := range []string{"f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt", "f6.txt"} {
+		writeTestFile(t, ws, name, []byte("alpha_token "+name+"\n"))
+	}
+
+	ctx := context.Background()
+	idx, err := Open(ws, Options{CacheDir: cacheDir, MaxIndexedFiles: 4})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	s1, err := idx.LoadOrBuild(ctx)
+	if err != nil || !s1.Rebuilt || s1.IndexedFiles != 4 {
+		t.Fatalf("initial build = (%+v, %v), want rebuilt 4 files", s1, err)
+	}
+
+	idx2, err := Open(ws, Options{CacheDir: cacheDir, MaxIndexedFiles: 4})
+	if err != nil {
+		t.Fatalf("Open2: %v", err)
+	}
+	s2, err := idx2.LoadOrBuild(ctx)
+	if err != nil || !s2.LoadedFromCache || s2.Rebuilt {
+		t.Fatalf("unchanged over-limit reload = (%+v, %v), want cache hit", s2, err)
+	}
+
+	idx3, err := Open(ws, Options{CacheDir: cacheDir, MaxIndexedFiles: 5})
+	if err != nil {
+		t.Fatalf("Open3: %v", err)
+	}
+	s3, err := idx3.LoadOrBuild(ctx)
+	if err != nil || !s3.Rebuilt || s3.RecoveredCorrupt || s3.IndexedFiles != 5 {
+		t.Fatalf("options-changed reload = (%+v, %v), want clean rebuild of 5 files", s3, err)
+	}
+}

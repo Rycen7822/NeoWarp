@@ -192,3 +192,18 @@ func TestStartInJobSuspendedAssignAndGrandchildTermination(t *testing.T) {
 		t.Fatalf("expected child (%d) and grandchild (%d) terminated", jpTree.PID(), grandchildPID)
 	}
 }
+
+func TestPrepareDetachedHidesWindow(t *testing.T) {
+	cmd := exec.Command("cmd.exe", "/c", "echo hi")
+	PrepareDetached(cmd)
+	if cmd.SysProcAttr == nil {
+		t.Fatal("PrepareDetached did not initialize SysProcAttr")
+	}
+	if !cmd.SysProcAttr.HideWindow {
+		t.Fatal("PrepareDetached must set HideWindow=true")
+	}
+	wantFlags := winCreateNewProcessGroup | createNoWindow
+	if cmd.SysProcAttr.CreationFlags&wantFlags != wantFlags {
+		t.Fatalf("CreationFlags = 0x%x, want bits 0x%x", cmd.SysProcAttr.CreationFlags, wantFlags)
+	}
+}

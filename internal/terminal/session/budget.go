@@ -92,6 +92,8 @@ type BudgetManager struct {
 	policy       OverflowPolicy
 	onEvict      func(evictedSessionID string, freedBytes int)
 	isProtected  func(sessionID string) bool
+	useExplicit  bool
+	protected    map[string]bool
 	reservations map[string]reservation
 	used         int64
 	nextSeq      uint64
@@ -137,6 +139,7 @@ func NewBudgetManager(cfg terminal.BudgetConfig, opts ...BudgetOption) *BudgetMa
 		cfg:          norm,
 		maxPerTerm:   norm.PerTerminalScrollbackBytes,
 		policy:       OverflowReject,
+		protected:    make(map[string]bool),
 		reservations: make(map[string]reservation),
 	}
 	for _, opt := range opts {
@@ -201,6 +204,30 @@ func (m *BudgetManager) SetDefaultPerTerminalScrollback(bytes int) {
 	m.mu.Unlock()
 }
 
+// EnableExplicitProtection switches eviction protection to the in-lock
+// SetProtected map instead of invoking the unlocked isProtected callback.
+func (m *BudgetManager) EnableExplicitProtection() {
+	m.mu.Lock()
+	m.useExplicit = true
+	m.mu.Unlock()
+}
+
+// SetProtected sets or clears explicit eviction protection for sessionID under
+// the budget lock so LRU eviction avoids unlock TOCTOU windows.
+func (m *BudgetManager) SetProtected(sessionID string, protected bool) {
+	if sessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	m.useExplicit = true
+	if protected {
+		m.protected[sessionID] = true
+	} else {
+		delete(m.protected, sessionID)
+	}
+	m.mu.Unlock()
+}
+
 // Touch refreshes sessionID's LRU recency so recently viewed sessions are kept
 // ahead of idle background sessions during OverflowEvictLRU.
 func (m *BudgetManager) Touch(sessionID string) {
@@ -254,7 +281,7 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 				}
 				want = int(headroom)
 			case OverflowEvictLRU:
-				if m.isProtected != nil && !checkedProt {
+				if !m.useExplicit && m.isProtected != nil && !checkedProt {
 					ids := make([]string, 0, len(m.reservations))
 					for id, r := range m.reservations {
 						if id != sessionID && r.bytes > 0 {
@@ -324,7 +351,9 @@ func (m *BudgetManager) selectEvictionVictimsLocked(
 			continue
 		}
 		prot := false
-		if protected != nil {
+		if m.useExplicit {
+			prot = m.protected[id]
+		} else if protected != nil {
 			p, seen := protected[id]
 			prot = !seen || p
 		}
@@ -376,6 +405,7 @@ func (m *BudgetManager) Release(sessionID string) {
 		return
 	}
 	m.mu.Lock()
+	delete(m.protected, sessionID)
 	if r, ok := m.reservations[sessionID]; ok {
 		delete(m.reservations, sessionID)
 		m.used -= int64(r.bytes)

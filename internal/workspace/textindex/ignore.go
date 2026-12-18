@@ -96,9 +96,6 @@ func (m *IgnoreMatcher) Match(relSlash string, isDir bool) bool {
 	}
 	ignored := false
 	for _, r := range m.rules {
-		if r.dirOnly && !isDir {
-			continue
-		}
 		target := relSlash
 		if r.baseDir != "" {
 			prefix := r.baseDir + "/"
@@ -107,11 +104,34 @@ func (m *IgnoreMatcher) Match(relSlash string, isDir bool) bool {
 			}
 			target = strings.TrimPrefix(relSlash, prefix)
 		}
+		if r.dirOnly {
+			if matchDirRule(r, target, isDir) {
+				ignored = !r.negated
+			}
+			continue
+		}
 		if matchIgnoreRule(r, target) {
 			ignored = !r.negated
 		}
 	}
 	return ignored
+}
+
+func matchDirRule(r ignoreRule, target string, isDir bool) bool {
+	if isDir && matchIgnoreRule(r, target) {
+		return true
+	}
+	for i := strings.IndexByte(target, '/'); i >= 0; {
+		if matchIgnoreRule(r, target[:i]) {
+			return true
+		}
+		next := strings.IndexByte(target[i+1:], '/')
+		if next < 0 {
+			break
+		}
+		i += 1 + next
+	}
+	return false
 }
 
 func matchIgnoreRule(r ignoreRule, rel string) bool {

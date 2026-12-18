@@ -405,7 +405,7 @@ func EncodeWarpPowerShellCommand(branch, cmd string) []byte {
 // mode's echo-free PowerShell framing when active.
 func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	sess := w.SessionForPane(paneID)
-	if sess == nil || sess.Terminal() == nil {
+	if sess == nil || sess.Closed() || sess.Terminal() == nil {
 		return false
 	}
 	st := w.inputStateFor(paneID)
@@ -421,9 +421,7 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	}
 	st.mu.Unlock()
 
-	st.recordHistory(cmd)
 	branch := st.gitInfo.Peek().Branch
-
 	spec := sess.Spec()
 	ps, hasPS := w.mgr.PanePrompt(paneID)
 	useWarpFrame := w.InputMode() == config.InputModeWarp &&
@@ -434,9 +432,6 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	low := strings.ToLower(trimmed)
 	isClear := low == "cls" || low == "clear" || low == "clear-host"
 
-	if w.cfg.OnCommandSubmitted != nil {
-		w.cfg.OnCommandSubmitted(paneID, cmd, w.livePaneCWD(paneID))
-	}
 	var payload []byte
 	if useWarpFrame {
 		payload = EncodeWarpPowerShellCommand(branch, cmd)
@@ -444,13 +439,17 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 		payload = []byte(cmd + "\r")
 	}
 	st.mu.Lock()
-	if st.closed {
+	if st.closed || sess.Closed() {
 		st.mu.Unlock()
 		return false
 	}
-	if len(payload) <= warpChunkedSendThreshold && !st.sendActive {
+	if len(payload) <= warpChunkedSendThreshold && !st.sendActive && !term.HasPendingInput() {
 		st.mu.Unlock()
+		beforeDrop := term.Diagnostics().InputDroppedBytes
 		term.Send(payload)
+		if sess.Closed() || term.Diagnostics().InputDroppedBytes > beforeDrop {
+			return false
+		}
 		if isClear {
 			term.ClearScrollback()
 		}
@@ -496,6 +495,10 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 		} else {
 			st.mu.Unlock()
 		}
+	}
+	st.recordHistory(cmd)
+	if w.cfg.OnCommandSubmitted != nil {
+		w.cfg.OnCommandSubmitted(paneID, cmd, w.livePaneCWD(paneID))
 	}
 	w.armLongRunningTimer(paneID, st)
 	return true
@@ -615,9 +618,13 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 	case ui.KeyEnter:
 		if ev.Mods == 0 {
 			cmd := st.ed.Buffer.String()
-			st.setEditorText("")
-			if strings.TrimSpace(cmd) != "" {
-				w.SubmitCommand(st.paneID, cmd)
+			if strings.TrimSpace(cmd) == "" {
+				st.setEditorText("")
+				st.resetHistoryCursor()
+				return true
+			}
+			if w.SubmitCommand(st.paneID, cmd) {
+				st.setEditorText("")
 			}
 			return true
 		}
@@ -693,6 +700,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 	case ui.KeyU:
 		if ev.Mods == ui.Ctrl {
 			st.setEditorText("")
+			st.resetHistoryCursor()
 			return true
 		}
 

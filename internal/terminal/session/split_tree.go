@@ -100,6 +100,13 @@ func NewSplitTree(rootPaneID, sessionID string) *SplitTree {
 	}
 }
 
+// SetLeafSessionID updates the SessionID stored on leaf paneID if present.
+func (t *SplitTree) SetLeafSessionID(paneID, sessionID string) {
+	if leaf := t.findLeafNode(t.root, paneID); leaf != nil {
+		leaf.SessionID = sessionID
+	}
+}
+
 // NewSplitTreeFromRoot reconstructs a SplitTree from a PaneNode hierarchy,
 // clamping all internal split ratios into [0.1, 0.9] and ensuring ActivePaneID
 // points to an existing leaf.

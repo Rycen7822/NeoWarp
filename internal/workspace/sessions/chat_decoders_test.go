@@ -100,6 +100,19 @@ func TestAntigravityDecoderAndDiscovery(t *testing.T) {
 	if gotID := AntigravityConversationIDFromPath(fullPath); gotID != "conv-42" {
 		t.Fatalf("AntigravityConversationIDFromPath = %q, want conv-42", gotID)
 	}
+
+	outsideLogs := filepath.Join(root, "outside", ".system_generated", "logs")
+	if err := os.MkdirAll(outsideLogs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideLogs, "transcript_full.jsonl"), []byte(userLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, badID := range []string{"../outside", `..\outside`, ".", "..", "a/b", `a\b`, "C:outside", "conv\x00x", "conv\nx", ""} {
+		if p, ok := DiscoverAntigravityTranscript(root, badID); ok {
+			t.Fatalf("DiscoverAntigravityTranscript(%q) unexpectedly succeeded with %q", badID, p)
+		}
+	}
 }
 
 func TestMultiAgentDecodersAndStreamingLimits(t *testing.T) {

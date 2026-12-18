@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const (
@@ -486,14 +488,25 @@ func (r *IncrementalChatReader) appendPart(part []byte) {
 
 // DiscoverAntigravityTranscript locates the transcript JSONL file for sessionID under rootDir.
 func DiscoverAntigravityTranscript(rootDir, sessionID string) (string, bool) {
-	rootDir = strings.TrimSpace(rootDir)
-	sessionID = strings.TrimSpace(sessionID)
-	if rootDir == "" || sessionID == "" {
+	if hasControlChars(sessionID) {
 		return "", false
 	}
-	logsDir := filepath.Join(rootDir, "brain", sessionID, antigravitySystemDir, antigravityLogsDir)
+	rootDir = strings.TrimSpace(rootDir)
+	sessionID = strings.TrimSpace(sessionID)
+	if rootDir == "" || !isValidAntigravitySessionID(sessionID) {
+		return "", false
+	}
+	brainRoot := filepath.Clean(filepath.Join(rootDir, "brain"))
+	sessionDir := filepath.Clean(filepath.Join(brainRoot, sessionID))
+	if !pathguard.IsStrictlyWithinRoot(brainRoot, sessionDir) {
+		return "", false
+	}
+	logsDir := filepath.Join(sessionDir, antigravitySystemDir, antigravityLogsDir)
 	for _, name := range []string{antigravityFileFull, antigravityFileShort} {
 		cand := filepath.Join(logsDir, name)
+		if !pathguard.IsStrictlyWithinRoot(brainRoot, cand) {
+			continue
+		}
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 			return cand, true
 		}
@@ -514,9 +527,33 @@ func DiscoverAntigravityTranscript(rootDir, sessionID string) (string, bool) {
 			continue
 		}
 		sort.Slice(names, func(i, j int) bool { return compareNatural(names[i], names[j]) < 0 })
-		return filepath.Join(chunksDir, names[len(names)-1]), true
+		cand := filepath.Join(chunksDir, names[len(names)-1])
+		if pathguard.IsStrictlyWithinRoot(brainRoot, cand) {
+			return cand, true
+		}
 	}
 	return "", false
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidAntigravitySessionID(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	for _, r := range id {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == ':' {
+			return false
+		}
+	}
+	return strings.TrimRight(id, ". ") == id
 }
 
 func findLastNewlineEnd(f *os.File, end int64) (int64, error) {

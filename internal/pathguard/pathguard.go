@@ -63,16 +63,30 @@ func IsSymlinkOrReparsePoint(info os.FileInfo) bool {
 }
 
 // IsStrictlyWithinRoot reports whether candidate lies strictly inside
-// canonicalRoot (rejecting equal root, "..", or cross-volume Windows paths).
+// canonicalRoot (rejecting equal root, "..", control characters, Windows
+// trailing spaces/dots, or cross-volume Windows paths).
 func IsStrictlyWithinRoot(canonicalRoot, candidate string) bool {
+	if canonicalRoot == "" || candidate == "" {
+		return false
+	}
+	if strings.ContainsAny(canonicalRoot, "\x00\r\n") || strings.ContainsAny(candidate, "\x00\r\n") {
+		return false
+	}
+	normRoot := canonicalRoot
+	normCand := candidate
 	if runtime.GOOS == "windows" {
-		rootVol := filepath.VolumeName(canonicalRoot)
-		candVol := filepath.VolumeName(candidate)
+		normRoot = stripWinExtendedPrefix(normRoot)
+		normCand = stripWinExtendedPrefix(normCand)
+		rootVol := filepath.VolumeName(normRoot)
+		candVol := filepath.VolumeName(normCand)
 		if !strings.EqualFold(rootVol, candVol) {
 			return false
 		}
+		if hasUnsafeWindowsTrailingSegment(normCand[len(candVol):]) {
+			return false
+		}
 	}
-	rel, err := filepath.Rel(canonicalRoot, candidate)
+	rel, err := filepath.Rel(normRoot, normCand)
 	if err != nil {
 		return false
 	}
@@ -82,5 +96,47 @@ func IsStrictlyWithinRoot(canonicalRoot, candidate string) bool {
 	if strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}
-	return !filepath.IsAbs(rel)
+	if filepath.IsAbs(rel) {
+		return false
+	}
+	if runtime.GOOS == "windows" && hasUnsafeWindowsRelSegment(rel) {
+		return false
+	}
+	return true
+}
+
+func stripWinExtendedPrefix(p string) string {
+	if len(p) < 4 {
+		return p
+	}
+	if (p[0] != '\\' && p[0] != '/') || (p[1] != '\\' && p[1] != '/') || p[2] != '?' || (p[3] != '\\' && p[3] != '/') {
+		return p
+	}
+	rest := p[4:]
+	if len(rest) >= 4 && strings.EqualFold(rest[:3], "UNC") && (rest[3] == '\\' || rest[3] == '/') {
+		return `\\` + rest[4:]
+	}
+	return rest
+}
+
+func hasUnsafeWindowsTrailingSegment(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '\\' || r == '/' }) {
+		if seg == "." || seg == ".." {
+			continue
+		}
+		if strings.TrimRight(seg, ". ") != seg {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnsafeWindowsRelSegment(rel string) bool {
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		trimmed := strings.TrimRight(seg, ". ")
+		if trimmed == "" || trimmed == "." || trimmed == ".." || trimmed != seg {
+			return true
+		}
+	}
+	return false
 }

@@ -77,11 +77,15 @@ func ConvertWindowsPathToWSL(input string) string {
 	if input == "" {
 		return ""
 	}
+	if linuxPath, ok := unwrapWSLUNCPath(input); ok {
+		return linuxPath
+	}
 	p := input
-	if strings.HasPrefix(p, `\\?\UNC\`) || strings.HasPrefix(p, `\\?\unc\`) {
-		p = `\\` + p[len(`\\?\UNC\`):]
-	} else if strings.HasPrefix(p, `\\?\`) {
-		p = p[len(`\\?\`):]
+	if len(p) >= 8 && isSlashByte(p[0]) && isSlashByte(p[1]) && (p[2] == '?' || p[2] == '.') && isSlashByte(p[3]) &&
+		strings.EqualFold(p[4:7], "UNC") && isSlashByte(p[7]) {
+		p = `\\` + p[8:]
+	} else if len(p) >= 4 && isSlashByte(p[0]) && isSlashByte(p[1]) && (p[2] == '?' || p[2] == '.') && isSlashByte(p[3]) {
+		p = p[4:]
 	}
 
 	if linuxPath, ok := unwrapWSLUNCPath(p); ok {
@@ -93,18 +97,23 @@ func ConvertWindowsPathToWSL(input string) string {
 		drive := strings.ToLower(p[:1])
 		rest := ""
 		if len(p) > 2 {
-			rest = strings.TrimLeft(strings.ReplaceAll(p[2:], `\`, "/"), "/")
+			rest = strings.ReplaceAll(p[2:], `\`, "/")
 		}
-		if rest == "" {
+		cleaned := path.Clean("/" + rest)
+		if cleaned == "/" {
 			return "/mnt/" + drive
 		}
-		return "/mnt/" + drive + "/" + rest
+		return "/mnt/" + drive + cleaned
 	}
 
 	if strings.HasPrefix(p, "/") {
 		return p
 	}
 	return strings.ReplaceAll(p, `\`, "/")
+}
+
+func isSlashByte(c byte) bool {
+	return c == '\\' || c == '/'
 }
 
 func unwrapWSLUNCPath(p string) (string, bool) {
@@ -232,10 +241,19 @@ func normalizeDecodedOSC7Path(decoded string, hostTarget terminal.HostTarget) st
 	}
 
 	if strings.HasPrefix(slashPath, "//") && len(slashPath) > 2 && slashPath[2] != '/' {
-		trimmed := strings.TrimRight(slashPath[2:], "/")
-		parts := strings.Split(trimmed, "/")
-		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
-			return `\\` + strings.Join(parts, `\`)
+		body := slashPath[2:]
+		if uncHost, afterHost, ok := strings.Cut(body, "/"); ok && uncHost != "" {
+			afterHost = strings.TrimLeft(afterHost, "/")
+			if afterHost != "" {
+				share, rest, _ := strings.Cut(afterHost, "/")
+				if share != "" {
+					cleaned := path.Clean("/" + rest)
+					if cleaned == "/" {
+						return `\\` + uncHost + `\` + share
+					}
+					return `\\` + uncHost + `\` + share + strings.ReplaceAll(cleaned, "/", `\`)
+				}
+			}
 		}
 	}
 

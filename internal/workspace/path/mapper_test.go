@@ -284,3 +284,35 @@ func TestValidateRelPath(t *testing.T) {
 		}
 	}
 }
+
+func TestWSLUNCDeviceAndMixedSlashIsolation(t *testing.T) {
+	winLocal := mustMapper(t, workspace.Host{Kind: workspace.HostLocal, ID: "local"}, "windows")
+	wsl := mustMapper(t, workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"}, "windows")
+
+	wslPaths := []string{
+		`\\?\wsl.localhost\Ubuntu\home\me\repo`,
+		`\\.\wsl$\Ubuntu\home\me\repo`,
+		`\\.\UNC\wsl$\Ubuntu\home\me\repo`,
+		`\\?/UNC/wsl.localhost/Ubuntu/home/me/repo`,
+		`//?\UNC\wsl.localhost\Ubuntu\home\me\repo`,
+		`\\./UNC/wsl$/Ubuntu/home/me/repo`,
+	}
+	for _, p := range wslPaths {
+		if !IsWSLUNC(p) {
+			t.Errorf("IsWSLUNC(%q) = false, want true", p)
+		}
+		parsed, ok := ParseWSLUNC(p)
+		if !ok || parsed.LinuxPath != "/home/me/repo" || parsed.Distro != "Ubuntu" {
+			t.Errorf("ParseWSLUNC(%q) = (%+v, %v), want Ubuntu /home/me/repo", p, parsed, ok)
+		}
+		if norm, err := winLocal.Normalize(p); !errors.Is(err, workspace.ErrForeignPath) {
+			t.Errorf("winLocal.Normalize(%q) = (%q, %v), want ErrForeignPath", p, norm, err)
+		}
+		if got, err := wsl.ToLinux(p); err != nil || got != "/home/me/repo" {
+			t.Errorf("wsl.ToLinux(%q) = (%q, %v), want /home/me/repo", p, got, err)
+		}
+	}
+	if got, err := winLocal.Normalize(`\\?/C:/Users/me/repo`); err != nil || got != `C:\Users\me\repo` {
+		t.Errorf("winLocal.Normalize(mixed drive) = (%q, %v), want C:\\Users\\me\\repo", got, err)
+	}
+}

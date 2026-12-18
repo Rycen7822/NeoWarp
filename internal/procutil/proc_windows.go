@@ -30,10 +30,8 @@ func PrepareDetached(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	flags := winCreateNewProcessGroup | createNoWindow
+	HideWindow(cmd)
+	flags := winCreateNewProcessGroup
 	if CanBreakawayFromCurrentJob() {
 		flags |= winCreateBreakawayFromJob
 	}

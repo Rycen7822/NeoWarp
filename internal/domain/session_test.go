@@ -17,14 +17,32 @@ func TestSamePathHostRules(t *testing.T) {
 		{`/home/me/app/`, `/home/me/app`, false, true},
 		{`/home/me/App`, `/home/me/app`, false, false},
 		{`/home/me/app`, `\home\me\app`, false, false},
+		{`/`, ``, false, false},
+		{`\`, ``, true, false},
+		{`/`, `///`, false, true},
+		{`C:\dev\repo`, `\\?\C:\dev\repo`, true, true},
+		{`\\Server\Share\Dir\`, `\\?\UNC\server\share\dir`, true, true},
 	}
 	for _, tc := range cases {
 		if got := samePath(tc.a, tc.b, tc.windows); got != tc.want {
 			t.Errorf("samePath(%q, %q, windows=%v) = %v, want %v", tc.a, tc.b, tc.windows, got, tc.want)
 		}
 	}
-	if (Host{Distro: "Ubuntu"}).SamePath("/home/A", "/home/a") {
+	wsl := Host{Distro: "Ubuntu"}
+	if wsl.SamePath("/home/A", "/home/a") {
 		t.Error("WSL host folded case")
+	}
+	if wsl.SamePath("/", "") {
+		t.Error("WSL host matched root with empty string")
+	}
+	if !wsl.SamePath("/home/me/repo", `\\wsl.localhost\Ubuntu\home\me\repo`) {
+		t.Error("WSL host did not match UNC equivalent")
+	}
+	if !wsl.SamePath("/home/me/repo", `\\?\UNC\wsl$\ubuntu\home\me\repo\`) {
+		t.Error("WSL host did not match extended UNC equivalent")
+	}
+	if wsl.SamePath("/home/me/repo", `\\wsl.localhost\Debian\home\me\repo`) {
+		t.Error("WSL host matched different distro")
 	}
 }
 

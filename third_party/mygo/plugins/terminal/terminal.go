@@ -2215,7 +2215,7 @@ func (q *inputQueue) pushNormal(p []byte) bool {
 		q.mu.Unlock()
 		return false
 	}
-	if q.streamActive {
+	if q.streamActive || q.bulkActive {
 		q.droppedCount++
 		q.droppedBytes += uint64(len(p))
 		q.mu.Unlock()

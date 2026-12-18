@@ -14,19 +14,46 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const (
 	cacheMagic     = "NWTIDX01"
-	cacheVersion   = uint32(1)
+	cacheVersion   = uint32(2)
 	headerBytes    = 8 + 4 + 4 + 4
 	maxCacheBytes  = 256 << 20
 	maxPostingList = 1_000_000
 )
+
+var (
+	errCacheOptionsChanged = errors.New("textindex: cache options changed")
+	cacheLocksMu           sync.Mutex
+	cacheLocks             = make(map[string]*sync.Mutex)
+)
+
+func cacheLockFor(cachePath string) *sync.Mutex {
+	key := filepath.Clean(cachePath)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	cacheLocksMu.Lock()
+	mu := cacheLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		cacheLocks[key] = mu
+	}
+	cacheLocksMu.Unlock()
+	return mu
+}
 
 // Default indexing and search bounds.
 const (
@@ -308,7 +335,7 @@ func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (Build
 	}
 
 	if !idx.loaded {
-		files, postings, err := readCacheFile(idx.cachePath, idx.root)
+		files, postings, err := readCacheFile(idx.cachePath, idx.root, idx.opts)
 		switch {
 		case err == nil:
 			idx.files = files
@@ -336,15 +363,21 @@ func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (Build
 			}
 			return idx.rebuildLocked(ctx, false)
 
-		case errors.Is(err, os.ErrNotExist):
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, errCacheOptionsChanged):
 			return idx.rebuildLocked(ctx, false)
 
 		case errors.Is(err, ErrCorruptCache):
+			cacheMu := cacheLockFor(idx.cachePath)
+			cacheMu.Lock()
 			_ = os.Remove(idx.cachePath)
+			cacheMu.Unlock()
 			return idx.rebuildLocked(ctx, true)
 
 		default:
+			cacheMu := cacheLockFor(idx.cachePath)
+			cacheMu.Lock()
 			_ = os.Remove(idx.cachePath)
+			cacheMu.Unlock()
 			return idx.rebuildLocked(ctx, true)
 		}
 	}
@@ -374,28 +407,34 @@ func (idx *Index) isManifestFreshLocked(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	byPath := make(map[string]IndexedFile, len(idx.files))
-	for _, f := range idx.files {
-		byPath[f.RelPath] = f
-	}
-	seenIndexed := 0
+	selected := 0
+	var totalBytes int64
 	for _, cand := range walked {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if prev, ok := byPath[cand.RelPath]; ok {
-			if prev.Size != cand.Size || prev.ModTimeNano != cand.ModTimeNano {
-				return false, nil
-			}
-			seenIndexed++
+		if selected >= idx.opts.maxIndexedFiles {
+			break
+		}
+		if totalBytes+cand.Size > idx.opts.maxTotalBytes {
 			continue
 		}
-		data, readErr := readBoundedFile(filepath.Join(idx.root, filepath.FromSlash(cand.RelPath)), binarySniffBytes)
-		if readErr == nil && !isBinaryData(data) {
-			return false, nil
+		if selected < len(idx.files) && idx.files[selected].RelPath == cand.RelPath {
+			if idx.files[selected].Size != cand.Size || idx.files[selected].ModTimeNano != cand.ModTimeNano {
+				return false, nil
+			}
+			totalBytes += cand.Size
+			selected++
+			continue
 		}
+		absPath := filepath.Join(idx.root, filepath.FromSlash(cand.RelPath))
+		data, readErr := readSniffBytes(absPath, binarySniffBytes)
+		if readErr != nil || isBinaryData(data) {
+			continue
+		}
+		return false, nil
 	}
-	return seenIndexed == len(idx.files), nil
+	return selected == len(idx.files), nil
 }
 
 func (idx *Index) rebuildLocked(ctx context.Context, recoveredCorrupt bool) (BuildStats, error) {
@@ -435,7 +474,7 @@ func (idx *Index) rebuildLocked(ctx context.Context, recoveredCorrupt bool) (Bui
 		addTrigrams(postings, fileID, data)
 	}
 
-	if err := writeCacheFileAtomic(idx.cachePath, idx.root, files, postings); err != nil {
+	if err := writeCacheFileAtomic(idx.cachePath, idx.root, idx.opts, files, postings); err != nil {
 		return BuildStats{}, err
 	}
 
@@ -625,6 +664,15 @@ func intersectSortedUint32(a, b []uint32) []uint32 {
 	return out
 }
 
+func readSniffBytes(absPath string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
 func readBoundedFile(absPath string, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(absPath)
 	if err != nil {
@@ -694,10 +742,11 @@ func scanFileMatches(
 
 func writeCacheFileAtomic(
 	cachePath, workspaceRoot string,
+	opts normalizedOptions,
 	files []IndexedFile,
 	postings map[trigram][]uint32,
 ) error {
-	payload, err := encodePayload(workspaceRoot, files, postings)
+	payload, err := encodePayload(workspaceRoot, opts, files, postings)
 	if err != nil {
 		return err
 	}
@@ -713,40 +762,31 @@ func writeCacheFileAtomic(
 	_ = binary.Write(&frame, binary.LittleEndian, crc32.ChecksumIEEE(payload))
 	frame.Write(payload)
 
-	tmpFile, err := os.CreateTemp(filepath.Dir(cachePath), ".textindex-*.tmp")
-	if err != nil {
-		return fmt.Errorf("textindex: create temp cache: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(frame.Bytes()); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("textindex: write temp cache: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("textindex: close temp cache: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, cachePath); err != nil {
+	cacheMu := cacheLockFor(cachePath)
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if err := pathguard.WriteFileAtomic(cachePath, frame.Bytes(), 0o644); err != nil {
 		return fmt.Errorf("textindex: commit cache file: %w", err)
 	}
-	cleanup = false
 	return nil
 }
 
 func encodePayload(
 	workspaceRoot string,
+	opts normalizedOptions,
 	files []IndexedFile,
 	postings map[trigram][]uint32,
 ) ([]byte, error) {
 	var buf bytes.Buffer
 	writeString(&buf, workspaceRoot)
+	_ = binary.Write(&buf, binary.LittleEndian, opts.maxFileBytes)
+	_ = binary.Write(&buf, binary.LittleEndian, opts.maxTotalBytes)
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(opts.maxIndexedFiles))
+	var respectByte uint8
+	if opts.respectGitIgnore {
+		respectByte = 1
+	}
+	_ = binary.Write(&buf, binary.LittleEndian, respectByte)
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(files)))
 	for _, f := range files {
 		writeString(&buf, f.RelPath)
@@ -776,8 +816,12 @@ func encodePayload(
 
 func readCacheFile(
 	cachePath, expectedRoot string,
+	expectedOpts normalizedOptions,
 ) ([]IndexedFile, map[trigram][]uint32, error) {
+	cacheMu := cacheLockFor(cachePath)
+	cacheMu.Lock()
 	data, err := os.ReadFile(cachePath)
+	cacheMu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -800,12 +844,13 @@ func readCacheFile(
 	if crc32.ChecksumIEEE(payload) != wantCRC {
 		return nil, nil, fmt.Errorf("%w: crc32 checksum mismatch", ErrCorruptCache)
 	}
-	return decodePayload(payload, expectedRoot)
+	return decodePayload(payload, expectedRoot, expectedOpts)
 }
 
 func decodePayload(
 	payload []byte,
 	expectedRoot string,
+	expectedOpts normalizedOptions,
 ) ([]IndexedFile, map[trigram][]uint32, error) {
 	r := bytes.NewReader(payload)
 	storedRoot, err := readString(r)
@@ -814,6 +859,28 @@ func decodePayload(
 	}
 	if filepath.Clean(storedRoot) != filepath.Clean(expectedRoot) {
 		return nil, nil, fmt.Errorf("%w: workspace root mismatch", ErrCorruptCache)
+	}
+
+	var storedMaxFile, storedMaxTotal int64
+	var storedMaxFiles uint32
+	var storedRespect uint8
+	if err := binary.Read(r, binary.LittleEndian, &storedMaxFile); err != nil {
+		return nil, nil, fmt.Errorf("%w: maxFileBytes: %v", ErrCorruptCache, err)
+	}
+	if err := binary.Read(r, binary.LittleEndian, &storedMaxTotal); err != nil {
+		return nil, nil, fmt.Errorf("%w: maxTotalBytes: %v", ErrCorruptCache, err)
+	}
+	if err := binary.Read(r, binary.LittleEndian, &storedMaxFiles); err != nil {
+		return nil, nil, fmt.Errorf("%w: maxIndexedFiles: %v", ErrCorruptCache, err)
+	}
+	if err := binary.Read(r, binary.LittleEndian, &storedRespect); err != nil {
+		return nil, nil, fmt.Errorf("%w: respectGitIgnore: %v", ErrCorruptCache, err)
+	}
+	if storedMaxFile != expectedOpts.maxFileBytes ||
+		storedMaxTotal != expectedOpts.maxTotalBytes ||
+		int(storedMaxFiles) != expectedOpts.maxIndexedFiles ||
+		(storedRespect != 0) != expectedOpts.respectGitIgnore {
+		return nil, nil, errCacheOptionsChanged
 	}
 
 	var fileCount uint32

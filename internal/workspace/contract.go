@@ -90,7 +90,7 @@ const (
 // ClassifyPath reports the syntactic kind of p without touching the file system.
 func ClassifyPath(p string) PathKind {
 	switch {
-	case strings.HasPrefix(p, `\\?\`), strings.HasPrefix(p, `\\.\`), strings.HasPrefix(p, `//?/`), strings.HasPrefix(p, `//./`):
+	case hasExtendedWinPrefix(p):
 		return PathWindowsExtendedUNC
 	case strings.HasPrefix(p, `\\`), strings.HasPrefix(p, `//`) && len(p) > 2 && p[2] != '/':
 		return PathWindowsUNC
@@ -101,6 +101,12 @@ func ClassifyPath(p string) PathKind {
 	}
 	return PathOther
 }
+
+func hasExtendedWinPrefix(p string) bool {
+	return len(p) >= 4 && isPathSlash(p[0]) && isPathSlash(p[1]) && (p[2] == '?' || p[2] == '.') && isPathSlash(p[3])
+}
+
+func isPathSlash(b byte) bool { return b == '\\' || b == '/' }
 
 func isASCIILetter(b byte) bool { return (b|0x20) >= 'a' && (b|0x20) <= 'z' }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
@@ -257,4 +258,33 @@ func TestWarpInputHistoryByteBudgetResetAndChunkedSend(t *testing.T) {
 			t.Fatalf("chunked large command dropped %d bytes", d.InputDroppedBytes)
 		}
 	})
+}
+
+func TestWarpCtrlUResetsHistoryCursor(t *testing.T) {
+	loadGhostty(t)
+	ws := New(Config{InputMode: config.InputModeWarp, ConnFactory: pipeConnFactory})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	paneID := tab.ActivePaneID
+	if !ws.SubmitCommand(paneID, "echo first") {
+		t.Fatal("SubmitCommand failed")
+	}
+	ed := ws.PaneInputEditor(paneID)
+	ed.Buffer.Reset("draft")
+	if !ed.OnInput(editor.InputEvent{Kind: editor.InputKeyDown, Key: ui.KeyUp}) {
+		t.Fatal("Up should navigate history")
+	}
+	if !ed.OnInput(editor.InputEvent{Kind: editor.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyU}) {
+		t.Fatal("Ctrl+U should clear editor")
+	}
+	if ed.OnInput(editor.InputEvent{Kind: editor.InputKeyDown, Key: ui.KeyDown}) {
+		t.Fatal("Down after Ctrl+U must not revive history cursor")
+	}
+	if got := ed.Buffer.String(); got != "" {
+		t.Fatalf("editor after Ctrl+U + Down = %q, want empty", got)
+	}
 }

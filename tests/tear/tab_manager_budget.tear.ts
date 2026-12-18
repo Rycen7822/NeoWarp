@@ -1,4 +1,4 @@
-import { assert, choice, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type Act =
@@ -88,7 +88,6 @@ interface State {
   detached: boolean;
   lastStep: number;
   roundOps: string[];
-  anyFailFactoryInRound: boolean;
   tabsBefore: number;
 }
 
@@ -107,7 +106,6 @@ export default test<Act, State, { tb: typeof tbHost }>({
     detached: false,
     lastStep: -1,
     roundOps: [],
-    anyFailFactoryInRound: false,
     tabsBefore: 0,
   }),
   choices(w): Choice<Act>[] {
@@ -165,7 +163,6 @@ export default test<Act, State, { tb: typeof tbHost }>({
     if (w.step !== w.state.lastStep) {
       w.state.lastStep = w.step;
       w.state.roundOps = [];
-      w.state.anyFailFactoryInRound = false;
       w.state.tabsBefore = w.snapshots.tb.tabs.length;
       if (w.state.tabsBefore === 0 || w.snapshots.tb.activeTabId === "") {
         w.state.hadActive = false;
@@ -181,9 +178,6 @@ export default test<Act, State, { tb: typeof tbHost }>({
       a.op === "undo_close_tab"
     ) {
       w.state.detached = false;
-    }
-    if ((a.op === "open_tab" || a.op === "select_tab") && a.failFactory) {
-      w.state.anyFailFactoryInRound = true;
     }
     w.hosts.tb.send(a);
   },
@@ -204,14 +198,12 @@ export default test<Act, State, { tb: typeof tbHost }>({
 
     const addedBgOnly =
       w.state.roundOps.includes("open_bg_tab") || w.state.roundOps.includes("restore_tabs");
+    const closeOps = w.state.roundOps.filter((o) => o === "close_tab" || o === "close_pane").length;
     if (s.tabs.length === 0) {
       assert(s.activeTabId === "", "empty-tabs-empty-active", `activeTabId=${s.activeTabId} with 0 tabs`);
-    } else if (w.state.hadActive && !w.state.detached && !(addedBgOnly && w.state.tabsBefore <= 1)) {
-      if (s.activeTabId === "") {
-        knownBug("AUDIT-TM-5-close-tab-dangling-empty-active", { issue: "tear-audit-2026-12-18" });
-      }
+    } else if (w.state.hadActive && !w.state.detached && !(addedBgOnly && w.state.tabsBefore <= closeOps)) {
       assert(
-        s.tabs.some((t) => t.id === s.activeTabId),
+        s.activeTabId !== "" && s.tabs.some((t) => t.id === s.activeTabId),
         "active-tab-exists",
         `activeTabId=${s.activeTabId} not found in tabs`,
       );
@@ -253,37 +245,40 @@ export default test<Act, State, { tb: typeof tbHost }>({
       for (const sp of tab.splitNodes) {
         assert(sp.ratio >= 0.1 - 1e-5 && sp.ratio <= 0.9 + 1e-5, "split-ratio-clamped", `ratio=${sp.ratio}`);
       }
-      if (tab.explicitTitle && tab.title !== tab.explicitTitle) {
-        knownBug("AUDIT-TM-3-explicit-title-clobbered-by-osc", { issue: "tear-audit-2026-12-18" });
+      if (tab.explicitTitle) {
+        assert(
+          tab.title === tab.explicitTitle,
+          "explicit-title-preserved",
+          `tab ${tab.id} title=${tab.title} clobbered explicitTitle=${tab.explicitTitle}`,
+        );
       }
 
       for (const pane of tab.panes) {
-        if (tab.visible && pane.dormant) {
-          knownBug("AUDIT-TM-4-split-dormant-race-visible-tab", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          !(tab.visible && pane.dormant),
+          "visible-tab-never-has-dormant-pane",
+          `visible tab ${tab.id} contains dormant pane ${pane.paneId}`,
+        );
         if (!pane.dormant) {
           assert(!pane.handleClosed, "live-pane-not-closed", `live pane ${pane.paneId} handle is closed`);
-          if (pane.handleVisible !== tab.visible) {
-            knownBug("AUDIT-TM-1-tab-manager-visibility-race", { issue: "tear-audit-2026-12-18" });
-          }
+          assert(
+            pane.handleVisible === tab.visible,
+            "handle-visibility-matches-tab",
+            `pane ${pane.paneId} handleVisible=${pane.handleVisible} != tab.visible=${tab.visible}`,
+          );
           if (pane.handleFocused) {
             focusedHandles++;
-            if (!(tab.visible && tab.activePaneId === pane.paneId)) {
-              knownBug("AUDIT-TM-1-tab-manager-focus-race", { issue: "tear-audit-2026-12-18" });
-            }
-          }
-          if (pane.scrollbackLimit !== pane.reservedBytes) {
-            if (w.state.anyFailFactoryInRound) {
-              knownBug("AUDIT-TM-7-select-tab-double-materialize-budget-release", {
-                issue: "tear-audit-2026-12-18",
-              });
-            }
             assert(
-              false,
-              "scrollback-limit-matches-budget",
-              `pane ${pane.paneId} scrollbackLimit=${pane.scrollbackLimit} != reserved=${pane.reservedBytes}`,
+              tab.visible && tab.activePaneId === pane.paneId,
+              "focused-handle-is-active-pane",
+              `pane ${pane.paneId} focused while tab.visible=${tab.visible} activePaneId=${tab.activePaneId}`,
             );
           }
+          assert(
+            pane.scrollbackLimit === pane.reservedBytes,
+            "scrollback-limit-matches-budget",
+            `pane ${pane.paneId} scrollbackLimit=${pane.scrollbackLimit} != reserved=${pane.reservedBytes}`,
+          );
           if (!evictedSessions.has(pane.sessionId)) {
             assert(
               pane.reservedBytes > 0,
@@ -291,19 +286,11 @@ export default test<Act, State, { tb: typeof tbHost }>({
               `live pane ${pane.paneId} has reserved=0 despite never being evicted`,
             );
           }
-          if (tab.visible && tab.activePaneId === pane.paneId && pane.reservedBytes === 0) {
-            if (evictedSessions.has(pane.sessionId)) {
-              knownBug("AUDIT-TM-6-open-or-split-evicted-before-mount", {
-                issue: "tear-audit-2026-12-18",
-              });
-            } else {
-              assert(
-                false,
-                "active-pane-lost-budget-without-eviction",
-                `visible active pane ${pane.paneId} has reserved=0 without eviction`,
-              );
-            }
-          }
+          assert(
+            !(tab.visible && tab.activePaneId === pane.paneId && pane.reservedBytes === 0),
+            "active-pane-keeps-scrollback-budget",
+            `visible active pane ${pane.paneId} has reserved=0`,
+          );
         }
         totalLiveReserved += pane.reservedBytes;
         if (pane.reservedBytes > 0) {
@@ -312,16 +299,20 @@ export default test<Act, State, { tb: typeof tbHost }>({
       }
     }
 
-    if ((visibleTabs.length === 1 && focusedHandles !== 1) || (visibleTabs.length === 0 && focusedHandles !== 0)) {
-      knownBug("AUDIT-TM-1-tab-manager-focus-race", { issue: "tear-audit-2026-12-18" });
-    }
+    assert(
+      (visibleTabs.length === 1 && focusedHandles === 1) || (visibleTabs.length === 0 && focusedHandles === 0),
+      "single-focused-handle-matches-visible-tab",
+      `visibleTabs=${visibleTabs.length} focusedHandles=${focusedHandles}`,
+    );
 
     for (const h of s.allHandles) {
       if (!h.inTabs) {
         assert(h.closed, "removed-handle-closed", `orphaned session ${h.sessionId} handle not closed`);
-        if (h.reservedBytes !== 0) {
-          knownBug("AUDIT-TM-2-touch-handles-zombie-budget-leak", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          h.reservedBytes === 0,
+          "removed-handle-releases-budget",
+          `orphaned session ${h.sessionId} retained reservedBytes=${h.reservedBytes}`,
+        );
       }
     }
 
@@ -342,9 +333,11 @@ export default test<Act, State, { tb: typeof tbHost }>({
     );
 
     for (const ev of s.evictions) {
-      if (ev.wasVisible && ev.bgWithBytes > 0) {
-        knownBug("AUDIT-TM-6-eviction-protection-toctou-race", { issue: "tear-audit-2026-12-18" });
-      }
+      assert(
+        !(ev.wasVisible && ev.bgWithBytes > 0),
+        "visible-session-not-evicted-before-bg",
+        `evicted visible session ${ev.sessionId} while ${ev.bgWithBytes} background sessions held budget`,
+      );
     }
 
     assert(s.undoLen <= s.undoCap, "undo-stack-bounded", `undoLen=${s.undoLen} > cap=${s.undoCap}`);

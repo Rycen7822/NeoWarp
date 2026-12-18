@@ -222,3 +222,37 @@ func TestOSCParserAbortOversizeAndResetRecovery(t *testing.T) {
 		t.Fatalf("osc133 = %+v, want [prompt_start, command_executed]", osc133)
 	}
 }
+
+func TestConvertWindowsPathToWSLEdgeCasesAndOSC7UNCClean(t *testing.T) {
+	wslCases := []struct {
+		in   string
+		want string
+	}{
+		{`\\?\Unc\wsl.localhost\Ubuntu\home\me`, `/home/me`},
+		{`\\.\UNC\wsl$\Ubuntu\home\me`, `/home/me`},
+		{`C:\dev\a\..\b`, `/mnt/c/dev/b`},
+		{`C:\dev\\sub\`, `/mnt/c/dev/sub`},
+		{`C:\`, `/mnt/c`},
+	}
+	for _, tc := range wslCases {
+		if got := ConvertWindowsPathToWSL(tc.in); got != tc.want {
+			t.Errorf("ConvertWindowsPathToWSL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	oscCases := []struct {
+		uri    string
+		target terminal.HostTarget
+		want   string
+	}{
+		{"file://localhost//server/share/a/../b", terminal.HostLocal, `\\server\share\b`},
+		{"file://localhost//server/share//sub", terminal.HostLocal, `\\server\share\sub`},
+		{"file://localhost/C:/foo/../bar", terminal.HostWSL, `/mnt/c/bar`},
+	}
+	for _, tc := range oscCases {
+		_, got, ok := NormalizeOSC7Path(tc.uri, tc.target)
+		if !ok || got != tc.want {
+			t.Errorf("NormalizeOSC7Path(%q, %s) = (%q, %v), want %q", tc.uri, tc.target, got, ok, tc.want)
+		}
+	}
+}

@@ -71,7 +71,7 @@ func (m *Mapper) ToNative(p string) (string, error) {
 
 	switch m.host.Kind {
 	case workspace.HostLocal:
-		if _, ok := ParseWSLUNC(p); ok {
+		if IsWSLUNC(p) {
 			return "", fmt.Errorf("%w: wsl path on local host", workspace.ErrForeignPath)
 		}
 		if m.isWindowsLocal() {
@@ -164,11 +164,18 @@ func (m *Mapper) Normalize(p string) (string, error) {
 	case workspace.HostWSL, workspace.HostRemote:
 		return m.ToLinux(p)
 	case workspace.HostLocal:
-		if _, ok := ParseWSLUNC(p); ok {
+		if IsWSLUNC(p) {
 			return "", fmt.Errorf("%w: wsl path on local host", workspace.ErrForeignPath)
 		}
 		if m.isWindowsLocal() {
-			return normalizeWindowsPath(p)
+			norm, err := normalizeWindowsPath(p)
+			if err != nil {
+				return "", err
+			}
+			if IsWSLUNC(norm) {
+				return "", fmt.Errorf("%w: wsl path on local host", workspace.ErrForeignPath)
+			}
+			return norm, nil
 		}
 		if workspace.ClassifyPath(p) != workspace.PathLinux {
 			return "", fmt.Errorf("%w: expected absolute unix path: %q", workspace.ErrForeignPath, p)
@@ -326,57 +333,58 @@ func ParseWSLUNC(p string) (WSLUNC, bool) {
 // IsWSLUNC reports whether p is a Windows UNC or extended-length device path
 // targeting the WSL filesystem bridge (\\wsl$\ or \\wsl.localhost\).
 func IsWSLUNC(p string) bool {
-	if p == "" {
+	if p == "" || hasNUL(p) {
 		return false
 	}
-	norm := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
-	prefixes := []string{
-		`\\wsl$\`,
-		`\\wsl.localhost\`,
-		`\\?\unc\wsl$\`,
-		`\\?\unc\wsl.localhost\`,
-		`\\.\unc\wsl$\`,
-		`\\.\unc\wsl.localhost\`,
-		`\\?\wsl$\`,
-		`\\?\wsl.localhost\`,
-		`\\.\wsl$\`,
-		`\\.\wsl.localhost\`,
+	body, ok := unwrapUNCBody(p)
+	if !ok {
+		return false
 	}
-	for _, pref := range prefixes {
-		if strings.HasPrefix(norm, pref) {
-			return true
-		}
+	slashBody := strings.ReplaceAll(body, `\`, "/")
+	host := slashBody
+	if i := strings.IndexByte(slashBody, '/'); i >= 0 {
+		host = slashBody[:i]
 	}
-	return norm == `\\wsl$` ||
-		norm == `\\wsl.localhost` ||
-		norm == `\\?\unc\wsl$` ||
-		norm == `\\?\unc\wsl.localhost`
+	return isWSLHost(host)
 }
 
 func isWSLHost(host string) bool {
 	return strings.EqualFold(host, "wsl.localhost") || strings.EqualFold(host, "wsl$")
 }
 
-func parseUNCComponents(p string) (host, share, rest string, ok bool) {
-	var body string
+func isWSLHostPrefix(s string) bool {
+	for _, h := range [...]string{"wsl.localhost", "wsl$"} {
+		if len(s) >= len(h) && strings.EqualFold(s[:len(h)], h) && (len(s) == len(h) || isSlash(s[len(h)])) {
+			return true
+		}
+	}
+	return false
+}
+
+func unwrapUNCBody(p string) (string, bool) {
 	switch {
 	case hasExtendedPrefix(p):
 		after := p[4:]
-		if len(after) < 4 || !strings.EqualFold(after[:3], "UNC") || (after[3] != '\\' && after[3] != '/') {
-			return "", "", "", false
+		if len(after) >= 4 && strings.EqualFold(after[:3], "UNC") && isSlash(after[3]) {
+			return after[4:], true
 		}
-		body = after[4:]
-	case strings.HasPrefix(p, `\\`):
-		if strings.HasPrefix(p, `\\\`) {
-			return "", "", "", false
+		if isWSLHostPrefix(after) {
+			return after, true
 		}
-		body = p[2:]
-	case strings.HasPrefix(p, "//"):
-		if len(p) <= 2 || p[2] == '/' {
-			return "", "", "", false
+		return "", false
+	case len(p) >= 2 && isSlash(p[0]) && isSlash(p[1]):
+		if len(p) > 2 && isSlash(p[2]) {
+			return "", false
 		}
-		body = p[2:]
+		return p[2:], true
 	default:
+		return "", false
+	}
+}
+
+func parseUNCComponents(p string) (host, share, rest string, ok bool) {
+	body, ok := unwrapUNCBody(p)
+	if !ok {
 		return "", "", "", false
 	}
 
@@ -584,10 +592,11 @@ func cleanLinuxPath(p string) string {
 }
 
 func hasExtendedPrefix(p string) bool {
-	return strings.HasPrefix(p, `\\?\`) ||
-		strings.HasPrefix(p, `\\.\`) ||
-		strings.HasPrefix(p, "//?/") ||
-		strings.HasPrefix(p, "//./")
+	return len(p) >= 4 && isSlash(p[0]) && isSlash(p[1]) && (p[2] == '?' || p[2] == '.') && isSlash(p[3])
+}
+
+func isSlash(b byte) bool {
+	return b == '\\' || b == '/'
 }
 
 func isDrivePrefix(p string) bool {
