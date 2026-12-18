@@ -87,7 +87,7 @@ export class GoHostClient {
   }
 }
 
-let sharedClient: GoHostClient | null = null;
+const clientsByTarget = new Map<string, GoHostClient>();
 
 function ensureGoHostBinary(): string {
   const explicit = process.env.TEAR_GOHOST_BIN?.trim();
@@ -103,11 +103,13 @@ function ensureGoHostBinary(): string {
   );
 }
 
-function getSharedClient(): GoHostClient {
-  if (!sharedClient) {
-    sharedClient = new GoHostClient(ensureGoHostBinary());
+function getClientForTarget(target: string): GoHostClient {
+  let client = clientsByTarget.get(target);
+  if (!client) {
+    client = new GoHostClient(ensureGoHostBinary());
+    clientsByTarget.set(target, client);
   }
-  return sharedClient;
+  return client;
 }
 
 export function createGoHost<Act, Reply, Snap>(
@@ -115,7 +117,7 @@ export function createGoHost<Act, Reply, Snap>(
 ): Host<GoHostClient, Act, Reply, Snap> {
   return host<GoHostClient, Act, Reply, Snap>({
     open: async (ctx: HostCtx) => {
-      const client = getSharedClient();
+      const client = getClientForTarget(target);
       await client.request({
         op: "open",
         target,
