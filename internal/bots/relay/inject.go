@@ -149,28 +149,41 @@ func ReadCodexConfigTOMLOwnership(configTOML string) CodexTOMLOwnership {
 	return out
 }
 
+type tomlQuoteScanner struct {
+	quote   byte
+	escaped bool
+}
+
+func (q *tomlQuoteScanner) consume(c byte) (inQuote, emit bool) {
+	if q.quote == 0 {
+		if c == '"' || c == '\'' {
+			q.quote = c
+			return true, false
+		}
+		return false, false
+	}
+	if q.quote == '"' && !q.escaped && c == '\\' {
+		q.escaped = true
+		return true, false
+	}
+	if !q.escaped && c == q.quote {
+		q.quote = 0
+		return true, false
+	}
+	q.escaped = false
+	return true, true
+}
+
 func parseTOMLPathSegments(raw string) []string {
 	var segs []string
 	var cur strings.Builder
-	var quote byte
-	escaped := false
+	var qs tomlQuoteScanner
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
-		if quote != 0 {
-			if quote == '"' && !escaped && c == '\\' {
-				escaped = true
-				continue
+		if inQ, emit := qs.consume(c); inQ {
+			if emit {
+				cur.WriteByte(c)
 			}
-			if !escaped && c == quote {
-				quote = 0
-				continue
-			}
-			escaped = false
-			cur.WriteByte(c)
-			continue
-		}
-		if c == '"' || c == '\'' {
-			quote = c
 			continue
 		}
 		if c == '.' {
@@ -187,28 +200,14 @@ func parseTOMLPathSegments(raw string) []string {
 }
 
 func splitTOMLKeyValue(line string) (string, string, bool) {
-	var quote byte
-	escaped := false
+	var qs tomlQuoteScanner
 	for i := 0; i < len(line); i++ {
 		c := line[i]
-		if quote != 0 {
-			if quote == '"' && !escaped && c == '\\' {
-				escaped = true
-				continue
-			}
-			if !escaped && c == quote {
-				quote = 0
-				continue
-			}
-			escaped = false
+		if inQ, _ := qs.consume(c); inQ {
 			continue
 		}
 		if c == '#' {
 			return "", "", false
-		}
-		if c == '"' || c == '\'' {
-			quote = c
-			continue
 		}
 		if c == '=' {
 			lhs := strings.TrimSpace(line[:i])
@@ -256,25 +255,13 @@ func parseTOMLInlineTable(rhs string) ([]tomlInlineEntry, bool) {
 
 func findTOMLInlineTableEnd(s string) int {
 	depth := 0
-	var quote byte
-	escaped := false
+	var qs tomlQuoteScanner
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if quote != 0 {
-			if quote == '"' && !escaped && c == '\\' {
-				escaped = true
-				continue
-			}
-			if !escaped && c == quote {
-				quote = 0
-				continue
-			}
-			escaped = false
+		if inQ, _ := qs.consume(c); inQ {
 			continue
 		}
 		switch c {
-		case '"', '\'':
-			quote = c
 		case '{', '[':
 			depth++
 		case '}', ']':
@@ -290,26 +277,14 @@ func findTOMLInlineTableEnd(s string) int {
 func splitTOMLTopLevel(body string, sep byte) []string {
 	var parts []string
 	depth := 0
-	var quote byte
-	escaped := false
+	var qs tomlQuoteScanner
 	start := 0
 	for i := 0; i < len(body); i++ {
 		c := body[i]
-		if quote != 0 {
-			if quote == '"' && !escaped && c == '\\' {
-				escaped = true
-				continue
-			}
-			if !escaped && c == quote {
-				quote = 0
-				continue
-			}
-			escaped = false
+		if inQ, _ := qs.consume(c); inQ {
 			continue
 		}
 		switch c {
-		case '"', '\'':
-			quote = c
 		case '{', '[':
 			depth++
 		case '}', ']':
@@ -706,16 +681,14 @@ func BuildACPMCPServers(agent string, servers []adapters.MCPServerSpec, botID st
 		cp := adapters.MCPServerSpec{
 			Name:    srv.Name,
 			URL:     srv.URL,
-			Headers: cloneStringMap(srv.Headers),
 			Command: srv.Command,
 			Args:    append([]string(nil), srv.Args...),
-			Env:     cloneStringMap(srv.Env),
 		}
-		if len(srv.Headers) == 0 {
-			cp.Headers = nil
+		if len(srv.Headers) > 0 {
+			cp.Headers = cloneStringMap(srv.Headers)
 		}
-		if len(srv.Env) == 0 {
-			cp.Env = nil
+		if len(srv.Env) > 0 {
+			cp.Env = cloneStringMap(srv.Env)
 		}
 		if isAgy {
 			cp.Name = ScopeAntigravityServerName(cp, botID)

@@ -89,6 +89,7 @@ var (
 		"sign off", "signs off", "signed off",
 		"go with", "goes with", "went with",
 	}
+	salvageByFromTerms = append([]string{"go-ahead", "ok", "sign-off"}, salvageVerbs...)
 
 	salvageStopWords = map[string]struct{}{
 		"the": {}, "and": {}, "for": {}, "with": {}, "that": {}, "this": {}, "from": {},
@@ -318,6 +319,40 @@ func ParseTidyUpOps(reply string) ([]json.RawMessage, bool) {
 // Invalid, hash-mismatched, protected, undated, owner-decision, secret-bearing, or
 // over-budget operations are skipped individually without aborting valid ops.
 func CheckTidyUpOps(memory string, rawOps []json.RawMessage, exempt func(string) bool) (TidyUpPlan, []string) {
+	c := newTidyUpChecker(memory, exempt)
+	var skipped []string
+	for i, raw := range rawOps {
+		var op TidyUpOp
+		if err := json.Unmarshal(raw, &op); err != nil {
+			skipped = append(skipped, fmt.Sprintf("op %d: is not an op NeoWarp knows", i+1))
+			continue
+		}
+		if why := c.applyOp(op); why != "" {
+			name := op.Op
+			if name == "" {
+				name = "op"
+			}
+			skipped = append(skipped, fmt.Sprintf("%s %d: %s", name, i+1, why))
+		}
+	}
+	return c.finish(), skipped
+}
+
+type tidyUpChecker struct {
+	snapshot []MemorySnapshotLine
+	byRef    map[string]MemorySnapshotLine
+	byIdx    map[string]int
+	groups   map[string][]MemorySnapshotLine
+	exempt   func(string) bool
+	plan     TidyUpPlan
+	lossCap  int
+	lost     int
+	used     map[string]bool
+	removed  []MemorySnapshotLine
+	keeps    []MemorySnapshotLine
+}
+
+func newTidyUpChecker(memory string, exempt func(string) bool) *tidyUpChecker {
 	if exempt == nil {
 		exempt = func(string) bool { return false }
 	}
@@ -331,262 +366,240 @@ func CheckTidyUpOps(memory string, rawOps []json.RawMessage, exempt func(string)
 		k := tidyFactKey(s.Raw)
 		groups[k] = append(groups[k], s)
 	}
-	groupOf := func(s MemorySnapshotLine) []MemorySnapshotLine {
-		if g := groups[tidyFactKey(s.Raw)]; len(g) > 0 {
-			return g
-		}
-		return []MemorySnapshotLine{s}
-	}
-	ownerOnly := func(s MemorySnapshotLine) bool {
-		return s.Fact.Date == "" || IsProtectedMemoryLine(s.Fact.Text)
-	}
-	ownerFixed := func(s MemorySnapshotLine) bool {
-		for _, m := range groupOf(s) {
-			if ownerOnly(m) {
-				return true
-			}
-		}
-		return false
-	}
-	fixed := func(s MemorySnapshotLine) bool {
-		for _, m := range groupOf(s) {
-			if ownerOnly(m) || exempt(m.Fact.Text) {
-				return true
-			}
-		}
-		return false
-	}
-
-	plan := TidyUpPlan{
-		Topics:  make(map[string][]string),
-		Filed:   make(map[string]bool),
-		Merged:  make(map[string]bool),
-		Retired: make(map[string]string),
-		Groups:  make(map[string][]string),
-	}
 	lossCap := int(math.Floor(float64(len(snapshot)) * TidyUpOpsMaxLoss))
 	if lossCap < 1 {
 		lossCap = 1
 	}
-	lost := 0
-	used := make(map[string]bool)
-	var removed []MemorySnapshotLine
-	var keeps []MemorySnapshotLine
-	var skipped []string
+	return &tidyUpChecker{
+		snapshot: snapshot,
+		byRef:    byRef,
+		byIdx:    byIdx,
+		groups:   groups,
+		exempt:   exempt,
+		plan: TidyUpPlan{
+			Topics:  make(map[string][]string),
+			Filed:   make(map[string]bool),
+			Merged:  make(map[string]bool),
+			Retired: make(map[string]string),
+			Groups:  make(map[string][]string),
+		},
+		lossCap: lossCap,
+		used:    make(map[string]bool),
+	}
+}
 
-	take := func(lines []MemorySnapshotLine) {
-		for _, l := range lines {
-			used[l.Ref] = true
-			removed = append(removed, l)
+func isOwnerOnlyLine(s MemorySnapshotLine) bool {
+	return s.Fact.Date == "" || IsProtectedMemoryLine(s.Fact.Text)
+}
+
+func (c *tidyUpChecker) groupOf(s MemorySnapshotLine) []MemorySnapshotLine {
+	if g := c.groups[tidyFactKey(s.Raw)]; len(g) > 0 {
+		return g
+	}
+	return []MemorySnapshotLine{s}
+}
+
+func (c *tidyUpChecker) take(lines []MemorySnapshotLine) {
+	for _, l := range lines {
+		c.used[l.Ref] = true
+		c.removed = append(c.removed, l)
+	}
+}
+
+func (c *tidyUpChecker) resolveNamed(refs []string) ([]MemorySnapshotLine, string) {
+	seenRef := make(map[string]bool, len(refs))
+	var picked []MemorySnapshotLine
+	for _, rawRef := range refs {
+		ref := strings.TrimSpace(rawRef)
+		if seenRef[ref] {
+			return nil, "names a line twice"
+		}
+		seenRef[ref] = true
+		s, ok := c.byRef[ref]
+		if !ok {
+			return nil, "names a line MEMORY.md no longer has"
+		}
+		picked = append(picked, s)
+	}
+	seenFound := make(map[string]bool)
+	var found []MemorySnapshotLine
+	for _, p := range picked {
+		for _, m := range c.groupOf(p) {
+			if !seenFound[m.Ref] {
+				seenFound[m.Ref] = true
+				found = append(found, m)
+			}
 		}
 	}
-
-	resolveNamed := func(refs []string) ([]MemorySnapshotLine, string) {
-		seenRef := make(map[string]bool, len(refs))
-		var picked []MemorySnapshotLine
-		for _, rawRef := range refs {
-			ref := strings.TrimSpace(rawRef)
-			if seenRef[ref] {
-				return nil, "names a line twice"
-			}
-			seenRef[ref] = true
-			s, ok := byRef[ref]
-			if !ok {
-				return nil, "names a line MEMORY.md no longer has"
-			}
-			picked = append(picked, s)
-		}
-		seenFound := make(map[string]bool)
-		var found []MemorySnapshotLine
-		for _, p := range picked {
-			for _, m := range groupOf(p) {
-				if !seenFound[m.Ref] {
-					seenFound[m.Ref] = true
-					found = append(found, m)
-				}
-			}
-		}
-		for _, l := range found {
-			if used[l.Ref] {
-				return nil, "names a line an earlier op took"
-			}
-		}
-		for _, l := range found {
-			for _, m := range groupOf(l) {
-				if exempt(m.Fact.Text) {
-					return nil, TidyUpKeepSkip
-				}
-			}
-		}
-		for _, l := range found {
-			if fixed(l) {
-				return nil, "names your owner's rule or an undated line, which only your owner changes"
-			}
-		}
-		for _, p := range picked {
-			if len(groupOf(p)) > 1 {
-				return nil, "names a line MEMORY.md states more than once; only your owner tidies those"
-			}
-		}
-		for _, l := range found {
-			if looksLikeSecretLine(l.Raw) || (l.After != "" && looksLikeSecretLine(l.After)) {
-				return nil, "names a line that looks like a secret, or sits under one; only your owner moves it"
-			}
-		}
-		return found, ""
-	}
-
-	applyOp := func(op TidyUpOp) string {
-		switch op.Op {
-		case "demote":
-			topic := strings.TrimSpace(op.Topic)
-			if topic == TidyUpArchiveTopic || !reTidyTopicName.MatchString(topic) {
-				return "names a topic NeoWarp cannot write"
-			}
-			var lines []MemorySnapshotLine
-			if len(op.Range) > 0 {
-				if len(op.Range) != 2 {
-					return "names a malformed range"
-				}
-				from, okFrom := byIdx[strings.TrimSpace(op.Range[0])]
-				to, okTo := byIdx[strings.TrimSpace(op.Range[1])]
-				if !okFrom || !okTo || to < from {
-					return "names a range MEMORY.md no longer has"
-				}
-				collect := func(stays func(MemorySnapshotLine) bool) []MemorySnapshotLine {
-					var res []MemorySnapshotLine
-					seen := make(map[string]bool)
-					for _, s := range snapshot[from : to+1] {
-						if stays(s) || len(groupOf(s)) != 1 || looksLikeSecretLine(s.Raw) ||
-							(s.After != "" && looksLikeSecretLine(s.After)) {
-							continue
-						}
-						if !used[s.Ref] && !seen[s.Ref] {
-							seen[s.Ref] = true
-							res = append(res, s)
-						}
-					}
-					return res
-				}
-				lines = collect(fixed)
-				if len(lines) == 0 && len(collect(ownerFixed)) > 0 {
-					return TidyUpKeepSkip
-				}
-			} else {
-				var errMsg string
-				lines, errMsg = resolveNamed(op.Lines)
-				if errMsg != "" {
-					return errMsg
-				}
-			}
-			if len(lines) == 0 {
-				return "moves nothing"
-			}
-			take(lines)
-			for _, l := range lines {
-				plan.Topics[topic] = append(plan.Topics[topic], strings.TrimRight(l.Raw, " \t\r"))
-				plan.Filed[tidyFactKey(l.Raw)] = true
-			}
-			return ""
-
-		case "retire":
-			if !isValidRetireReason(op.Reason) || strings.TrimSpace(op.Line) == "" {
-				return "is not an op NeoWarp knows"
-			}
-			found, errMsg := resolveNamed([]string{op.Line})
-			if errMsg != "" {
-				return errMsg
-			}
-			if lost+len(found) > lossCap {
-				return "takes out more lines than one tidy-up may"
-			}
-			take(found)
-			for _, l := range found {
-				plan.Retired[tidyFactKey(l.Raw)] = op.Reason
-			}
-			lost += len(found)
-			return ""
-
-		case "merge":
-			if len(op.Lines) < 2 || len(op.Lines) > 8 || strings.TrimSpace(op.Keep) == "" {
-				return "is not an op NeoWarp knows"
-			}
-			found, errMsg := resolveNamed(op.Lines)
-			if errMsg != "" {
-				return errMsg
-			}
-			keepRef := strings.TrimSpace(op.Keep)
-			kept, ok := byRef[keepRef]
-			inLines := false
-			for _, r := range op.Lines {
-				if strings.TrimSpace(r) == keepRef {
-					inLines = true
-					break
-				}
-			}
-			if !ok || !inLines {
-				return "keeps a line it does not name"
-			}
-			keptKey := tidyFactKey(kept.Raw)
-			var going []MemorySnapshotLine
-			for _, l := range found {
-				if tidyFactKey(l.Raw) != keptKey {
-					going = append(going, l)
-				}
-			}
-			if len(going) == 0 {
-				return "merges fewer than two different lines"
-			}
-			if lost+len(going) > lossCap {
-				return "takes out more lines than one tidy-up may"
-			}
-			for _, m := range groupOf(kept) {
-				keeps = append(keeps, m)
-				used[m.Ref] = true
-			}
-			take(going)
-			lost += len(going)
-			for _, l := range going {
-				plan.Merged[tidyFactKey(l.Raw)] = true
-			}
-			plan.Merges++
-			return ""
-
-		default:
-			return "is not an op NeoWarp knows"
+	for _, l := range found {
+		if c.used[l.Ref] {
+			return nil, "names a line an earlier op took"
 		}
 	}
-
-	for i, raw := range rawOps {
-		var op TidyUpOp
-		if err := json.Unmarshal(raw, &op); err != nil {
-			skipped = append(skipped, fmt.Sprintf("op %d: is not an op NeoWarp knows", i+1))
-			continue
+	for _, l := range found {
+		if c.exempt(l.Fact.Text) {
+			return nil, TidyUpKeepSkip
 		}
-		if why := applyOp(op); why != "" {
-			name := op.Op
-			if name == "" {
-				name = "op"
+	}
+	for _, l := range found {
+		if isOwnerOnlyLine(l) {
+			return nil, "names your owner's rule or an undated line, which only your owner changes"
+		}
+	}
+	for _, p := range picked {
+		if len(c.groupOf(p)) > 1 {
+			return nil, "names a line MEMORY.md states more than once; only your owner tidies those"
+		}
+	}
+	for _, l := range found {
+		if lineOrAnchorHasSecret(l.Raw, l.After) {
+			return nil, "names a line that looks like a secret, or sits under one; only your owner moves it"
+		}
+	}
+	return found, ""
+}
+
+func (c *tidyUpChecker) applyOp(op TidyUpOp) string {
+	switch op.Op {
+	case "demote":
+		return c.applyDemote(op)
+	case "retire":
+		return c.applyRetire(op)
+	case "merge":
+		return c.applyMerge(op)
+	default:
+		return "is not an op NeoWarp knows"
+	}
+}
+
+func (c *tidyUpChecker) applyDemote(op TidyUpOp) string {
+	topic := strings.TrimSpace(op.Topic)
+	if topic == TidyUpArchiveTopic || !reTidyTopicName.MatchString(topic) {
+		return "names a topic NeoWarp cannot write"
+	}
+	var lines []MemorySnapshotLine
+	if len(op.Range) > 0 {
+		if len(op.Range) != 2 {
+			return "names a malformed range"
+		}
+		from, okFrom := c.byIdx[strings.TrimSpace(op.Range[0])]
+		to, okTo := c.byIdx[strings.TrimSpace(op.Range[1])]
+		if !okFrom || !okTo || to < from {
+			return "names a range MEMORY.md no longer has"
+		}
+		seen := make(map[string]bool)
+		skippedByExempt := false
+		for _, s := range c.snapshot[from : to+1] {
+			if len(c.groupOf(s)) != 1 || isOwnerOnlyLine(s) || lineOrAnchorHasSecret(s.Raw, s.After) || c.used[s.Ref] || seen[s.Ref] {
+				continue
 			}
-			skipped = append(skipped, fmt.Sprintf("%s %d: %s", name, i+1, why))
+			seen[s.Ref] = true
+			if c.exempt(s.Fact.Text) {
+				skippedByExempt = true
+				continue
+			}
+			lines = append(lines, s)
+		}
+		if len(lines) == 0 && skippedByExempt {
+			return TidyUpKeepSkip
+		}
+	} else {
+		var errMsg string
+		lines, errMsg = c.resolveNamed(op.Lines)
+		if errMsg != "" {
+			return errMsg
 		}
 	}
+	if len(lines) == 0 {
+		return "moves nothing"
+	}
+	c.take(lines)
+	for _, l := range lines {
+		c.plan.Topics[topic] = append(c.plan.Topics[topic], strings.TrimRight(l.Raw, " \t\r"))
+		c.plan.Filed[tidyFactKey(l.Raw)] = true
+	}
+	return ""
+}
 
-	plan.Change = home.MemoryChange{
-		Removed: make([]home.MemoryLine, 0, len(removed)),
+func (c *tidyUpChecker) applyRetire(op TidyUpOp) string {
+	if !isValidRetireReason(op.Reason) || strings.TrimSpace(op.Line) == "" {
+		return "is not an op NeoWarp knows"
 	}
-	for _, l := range removed {
-		plan.Change.Removed = append(plan.Change.Removed, home.MemoryLine{Line: l.Raw, After: l.After})
+	found, errMsg := c.resolveNamed([]string{op.Line})
+	if errMsg != "" {
+		return errMsg
 	}
-	allTouched := make([]string, 0, len(removed)+len(keeps))
-	for _, l := range removed {
+	if c.lost+len(found) > c.lossCap {
+		return "takes out more lines than one tidy-up may"
+	}
+	c.take(found)
+	for _, l := range found {
+		c.plan.Retired[tidyFactKey(l.Raw)] = op.Reason
+	}
+	c.lost += len(found)
+	return ""
+}
+
+func (c *tidyUpChecker) applyMerge(op TidyUpOp) string {
+	if len(op.Lines) < 2 || len(op.Lines) > 8 || strings.TrimSpace(op.Keep) == "" {
+		return "is not an op NeoWarp knows"
+	}
+	found, errMsg := c.resolveNamed(op.Lines)
+	if errMsg != "" {
+		return errMsg
+	}
+	keepRef := strings.TrimSpace(op.Keep)
+	kept, ok := c.byRef[keepRef]
+	inLines := false
+	for _, r := range op.Lines {
+		if strings.TrimSpace(r) == keepRef {
+			inLines = true
+			break
+		}
+	}
+	if !ok || !inLines {
+		return "keeps a line it does not name"
+	}
+	keptKey := tidyFactKey(kept.Raw)
+	var going []MemorySnapshotLine
+	for _, l := range found {
+		if tidyFactKey(l.Raw) != keptKey {
+			going = append(going, l)
+		}
+	}
+	if len(going) == 0 {
+		return "merges fewer than two different lines"
+	}
+	if c.lost+len(going) > c.lossCap {
+		return "takes out more lines than one tidy-up may"
+	}
+	for _, m := range c.groupOf(kept) {
+		c.keeps = append(c.keeps, m)
+		c.used[m.Ref] = true
+	}
+	c.take(going)
+	c.lost += len(going)
+	for _, l := range going {
+		c.plan.Merged[tidyFactKey(l.Raw)] = true
+	}
+	c.plan.Merges++
+	return ""
+}
+
+func (c *tidyUpChecker) finish() TidyUpPlan {
+	c.plan.Change = home.MemoryChange{
+		Removed: make([]home.MemoryLine, 0, len(c.removed)),
+	}
+	allTouched := make([]string, 0, len(c.removed)+len(c.keeps))
+	for _, l := range c.removed {
+		c.plan.Change.Removed = append(c.plan.Change.Removed, home.MemoryLine{Line: l.Raw, After: l.After})
 		allTouched = append(allTouched, l.Raw)
 	}
-	for _, l := range keeps {
+	for _, l := range c.keeps {
 		allTouched = append(allTouched, l.Raw)
 	}
-	plan.Groups = buildLineGroups(allTouched)
-	return plan, skipped
+	c.plan.Groups = buildLineGroups(allTouched)
+	return c.plan
 }
 
 // TidyUpApplyRequest supplies inputs for ApplyTidyUpOps.
@@ -673,7 +686,7 @@ func ApplyTidyUpOps(
 			return ErrTidyUpMemoryChanged
 		}
 		for _, rem := range plan.Change.Removed {
-			if looksLikeSecretLine(rem.Line) || (rem.After != "" && looksLikeSecretLine(rem.After)) {
+			if lineOrAnchorHasSecret(rem.Line, rem.After) {
 				return ErrTidyUpMemoryChanged
 			}
 		}
@@ -742,7 +755,7 @@ func ApplyTidyUpOps(
 			return err
 		}
 
-		historyID, err := recordTidyUpHistory(ctx, db, nowFn, req.BotID, actual)
+		historyID, err := home.AppendMemoryHistory(ctx, db, nowFn, req.BotID, home.MemoryAuthor{Kind: "tidy-up"}, actual, true)
 		if err != nil {
 			return err
 		}
@@ -911,8 +924,8 @@ func ParseSalvageAnswer(text string, count int) ([]int, bool) {
 	return out, true
 }
 
-func looksLikeSecretLine(line string) bool {
-	return home.MatchesSecretRedactor(line)
+func lineOrAnchorHasSecret(line, after string) bool {
+	return home.MatchesSecretRedactor(line) || (after != "" && home.MatchesSecretRedactor(after))
 }
 
 func lineHash4(raw string) string {
@@ -1079,48 +1092,6 @@ func appendTidyUpTopicText(name string, existing *string, lines []string) (strin
 	return strings.TrimRight(*existing, " \t\r\n") + "\n" + strings.Join(adding, "\n") + "\n", true
 }
 
-func recordTidyUpHistory(
-	ctx context.Context,
-	db *sql.DB,
-	nowFn func() time.Time,
-	botID string,
-	change home.MemoryChange,
-) (string, error) {
-	id := newShortMaintID("mh")
-	if db == nil {
-		return id, nil
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	var maxVer int64
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT COALESCE(MAX(version), 0) FROM bot_memory_history WHERE bot_id = ?`,
-		botID,
-	).Scan(&maxVer); err != nil {
-		_ = tx.Rollback()
-		return "", err
-	}
-	authorRaw, _ := json.Marshal(home.MemoryAuthor{Kind: "tidy-up"})
-	changeRaw, _ := json.Marshal(change)
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO bot_memory_history (
-			id, bot_id, version, author_kind, author_json, change_json, undoable, created_at
-		) VALUES (?, ?, ?, 'tidy-up', ?, ?, 1, ?)`,
-		id, botID, maxVer+1, string(authorRaw), string(changeRaw),
-		nowFn().UTC().Format(tsFormat),
-	); err != nil {
-		_ = tx.Rollback()
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return id, nil
-}
-
 type termHit struct {
 	term  string
 	start int
@@ -1180,11 +1151,9 @@ func matchesOwnerVerbWithinClause(after string) bool {
 		}
 	}
 	clause := after[:clauseEnd]
-	for _, v := range salvageVerbs {
-		for _, hit := range findWholeTerms(clause, []string{v}, false) {
-			if len([]rune(clause[:hit.start])) <= 20 {
-				return true
-			}
+	for _, hit := range findWholeTerms(clause, salvageVerbs, false) {
+		if utf8.RuneCountInString(clause[:hit.start]) <= 20 {
+			return true
 		}
 	}
 	return false
@@ -1244,8 +1213,7 @@ func matchesByFromOwner(before string) bool {
 		return false
 	}
 	head := strings.TrimRight(trimmed[:prepCut], " \t")
-	targets := append([]string{"go-ahead", "ok", "sign-off"}, salvageVerbs...)
-	for _, term := range targets {
+	for _, term := range salvageByFromTerms {
 		if strings.HasSuffix(head, term) {
 			start := len(head) - len(term)
 			if start == 0 {

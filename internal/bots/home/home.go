@@ -346,10 +346,6 @@ func MatchesSecretRedactor(val string) bool {
 	return err == nil && res.Stats.TotalMatches > 0
 }
 
-func lockHomePath(folder string) func() {
-	return pathguard.LockPath(folder)
-}
-
 // StarterSoul returns the default SOUL.md scaffold for a new bot.
 func StarterSoul(name string) string {
 	return fmt.Sprintf(
@@ -363,13 +359,7 @@ func ExtractSoulSummary(soul string) string {
 	var para []string
 	for _, raw := range strings.Split(strings.ReplaceAll(soul, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(raw)
-		if line == "" {
-			if len(para) > 0 {
-				break
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "#") {
+		if line == "" || strings.HasPrefix(line, "#") {
 			if len(para) > 0 {
 				break
 			}

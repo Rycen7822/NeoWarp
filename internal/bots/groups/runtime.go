@@ -3,6 +3,7 @@ package groups
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -191,10 +192,7 @@ func (r *Runtime) SendOwnerMessage(ctx context.Context, req SendOwnerMessageRequ
 			},
 			CreatedAt: msg.CreatedAt,
 		}
-		if err := r.store.RegisterPendingOpGroup(ctx, handoff.OperationID, group.ID, msg.ID); err != nil {
-			return SendResult{}, err
-		}
-		if err := r.store.EnqueuePending(ctx, handoff); err != nil {
+		if err := r.enqueuePendingLocked(ctx, msg.ID, handoff); err != nil {
 			return SendResult{}, err
 		}
 		queued = append(queued, handoff)
@@ -222,7 +220,7 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 		return HandoffResult{}, err
 	}
 	speakerID := strings.TrimSpace(req.SpeakerBotID)
-	if speakerID == "" || !containsString(group.MemberBotIDs, speakerID) {
+	if speakerID == "" || !slices.Contains(group.MemberBotIDs, speakerID) {
 		return HandoffResult{}, ErrSpeakerNotActiveMember
 	}
 	speakerActive := false
@@ -258,7 +256,7 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 		currentHop = chainState.ParentHop
 		chain = append([]string(nil), chainState.ChainBotIDs...)
 	}
-	if req.SpeakerBotID != "" && !containsString(chain, req.SpeakerBotID) {
+	if req.SpeakerBotID != "" && !slices.Contains(chain, req.SpeakerBotID) {
 		chain = append(chain, req.SpeakerBotID)
 	}
 	visited := make(map[string]bool, len(chain)+len(chainState.PriorSpeakers)+len(chainState.WokenBotIDs)+1)
@@ -360,10 +358,7 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 			},
 			CreatedAt: msg.CreatedAt,
 		}
-		if err := r.store.RegisterPendingOpGroup(ctx, pending.OperationID, group.ID, msg.ID); err != nil {
-			return HandoffResult{}, err
-		}
-		if err := r.store.EnqueuePending(ctx, pending); err != nil {
+		if err := r.enqueuePendingLocked(ctx, msg.ID, pending); err != nil {
 			return HandoffResult{}, err
 		}
 		woken = append(woken, pending)
@@ -444,7 +439,7 @@ func (r *Runtime) ResumePending(ctx context.Context, groupID string) (int, error
 			continue
 		}
 		member, exists := memberByID[h.BotID]
-		if !containsString(group.MemberBotIDs, h.BotID) || !exists {
+		if !slices.Contains(group.MemberBotIDs, h.BotID) || !exists {
 			_ = r.store.DeletePending(ctx, h.OperationID)
 			continue
 		}
@@ -468,6 +463,13 @@ func (r *Runtime) ResumePending(ctx context.Context, groupID string) (int, error
 		dispatched++
 	}
 	return dispatched, nil
+}
+
+func (r *Runtime) enqueuePendingLocked(ctx context.Context, msgID string, handoff PendingHandoff) error {
+	if err := r.store.RegisterPendingOpGroup(ctx, handoff.OperationID, handoff.GroupID, msgID); err != nil {
+		return err
+	}
+	return r.store.EnqueuePending(ctx, handoff)
 }
 
 func (r *Runtime) dispatchQueuedLocked(ctx context.Context, group Group, msg Message, items []PendingHandoff) error {

@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 var rePRNumber = regexp.MustCompile(`#(\d+)$`)
@@ -70,7 +72,7 @@ func FormatJournalLines(entry JournalEntry) []string {
 // AppendMonthlyJournal deterministically and idempotently appends closed item
 // lines to <folder>/memory/journal/YYYY-MM.md without invoking any LLM.
 func AppendMonthlyJournal(folder string, entries []JournalEntry) (int, error) {
-	unlock := lockHomePath(folder)
+	unlock := pathguard.LockPath(folder)
 	defer unlock()
 
 	byMonth := make(map[string][]string)

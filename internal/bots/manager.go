@@ -16,7 +16,15 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 )
 
-const tsFormat = "2006-01-02T15:04:05.000000000Z"
+const (
+	tsFormat        = "2006-01-02T15:04:05.000000000Z"
+	botSelectPrefix = `
+		SELECT id, slug, name, agent, model, effort, permission_mode, folder,
+		       allow_worker_approvals, cli_home_overrides_json, paused,
+		       look_around_enabled, tidy_up_enabled, skill_learning_enabled,
+		       template_id, created_at, updated_at
+		FROM bots`
+)
 
 var (
 	// ErrBotNotFound indicates the requested bot ID or slug does not exist.
@@ -226,14 +234,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 
 // Get loads a bot by exact ID or slug.
 func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
-	row := m.db.QueryRowContext(ctx, `
-		SELECT id, slug, name, agent, model, effort, permission_mode, folder,
-		       allow_worker_approvals, cli_home_overrides_json, paused,
-		       look_around_enabled, tidy_up_enabled, skill_learning_enabled,
-		       template_id, created_at, updated_at
-		FROM bots
-		WHERE id = ? OR slug = ?
-		LIMIT 1`, idOrSlug, idOrSlug)
+	row := m.db.QueryRowContext(ctx, botSelectPrefix+` WHERE id = ? OR slug = ? LIMIT 1`, idOrSlug, idOrSlug)
 	bot, err := scanBot(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Bot{}, ErrBotNotFound
@@ -243,13 +244,7 @@ func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
 
 // List returns all registered bots ordered by updated_at DESC, id ASC.
 func (m *Manager) List(ctx context.Context) ([]Bot, error) {
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, slug, name, agent, model, effort, permission_mode, folder,
-		       allow_worker_approvals, cli_home_overrides_json, paused,
-		       look_around_enabled, tidy_up_enabled, skill_learning_enabled,
-		       template_id, created_at, updated_at
-		FROM bots
-		ORDER BY updated_at DESC, id ASC`)
+	rows, err := m.db.QueryContext(ctx, botSelectPrefix+` ORDER BY updated_at DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -269,20 +264,11 @@ func (m *Manager) List(ctx context.Context) ([]Bot, error) {
 // ownership, updates SQLite, and refreshes managed AGENTS.md/CLAUDE.md/bot.json
 // without overwriting user-owned SOUL.md or MEMORY.md.
 func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (Bot, error) {
-	canonicalID, err := m.resolveBotID(ctx, botID)
+	bot, unlock, err := m.lockOwnedBot(ctx, botID)
 	if err != nil {
 		return Bot{}, err
 	}
-	unlock := m.lockBot(canonicalID)
 	defer unlock()
-
-	bot, err := m.Get(ctx, canonicalID)
-	if err != nil {
-		return Bot{}, err
-	}
-	if err := home.AssertBotOwnsHome(bot.Folder, bot.ID); err != nil {
-		return Bot{}, err
-	}
 
 	if req.Name != nil {
 		trimmed := strings.TrimSpace(*req.Name)
@@ -358,20 +344,11 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 
 // SyncSkills synchronizes a bot's skills/ directory to agent CLI skill folders.
 func (m *Manager) SyncSkills(ctx context.Context, botID, platform string) (home.SkillSyncResult, error) {
-	canonicalID, err := m.resolveBotID(ctx, botID)
+	bot, unlock, err := m.lockOwnedBot(ctx, botID)
 	if err != nil {
 		return home.SkillSyncResult{}, err
 	}
-	unlock := m.lockBot(canonicalID)
 	defer unlock()
-
-	bot, err := m.Get(ctx, canonicalID)
-	if err != nil {
-		return home.SkillSyncResult{}, err
-	}
-	if err := home.AssertBotOwnsHome(bot.Folder, bot.ID); err != nil {
-		return home.SkillSyncResult{}, err
-	}
 	return home.SyncOwnSkills(bot.Folder, home.SkillSyncOptions{
 		Agent:    bot.Agent,
 		Platform: platform,
@@ -382,20 +359,11 @@ func (m *Manager) SyncSkills(ctx context.Context, botID, platform string) (home.
 // removing the SQLite record (cascading child tables) and optionally removes
 // the bot's local folder on disk.
 func (m *Manager) Delete(ctx context.Context, botID string, removeFiles bool) error {
-	canonicalID, err := m.resolveBotID(ctx, botID)
+	bot, unlock, err := m.lockOwnedBot(ctx, botID)
 	if err != nil {
 		return err
 	}
-	unlock := m.lockBot(canonicalID)
 	defer unlock()
-
-	bot, err := m.Get(ctx, canonicalID)
-	if err != nil {
-		return err
-	}
-	if err := home.AssertBotOwnsHome(bot.Folder, bot.ID); err != nil {
-		return err
-	}
 	res, err := m.db.ExecContext(ctx, `DELETE FROM bots WHERE id = ?`, bot.ID)
 	if err != nil {
 		return err
@@ -422,6 +390,24 @@ func (b Bot) homeConfig() home.BotConfig {
 		CLIHomeOverrides:     cloneStringMap(b.CLIHomeOverrides),
 		TemplateID:           b.TemplateID,
 	}
+}
+
+func (m *Manager) lockOwnedBot(ctx context.Context, idOrSlug string) (Bot, func(), error) {
+	canonicalID, err := m.resolveBotID(ctx, idOrSlug)
+	if err != nil {
+		return Bot{}, nil, err
+	}
+	unlock := m.lockBot(canonicalID)
+	bot, err := m.Get(ctx, canonicalID)
+	if err != nil {
+		unlock()
+		return Bot{}, nil, err
+	}
+	if err := home.AssertBotOwnsHome(bot.Folder, bot.ID); err != nil {
+		unlock()
+		return Bot{}, nil, err
+	}
+	return bot, unlock, nil
 }
 
 func (m *Manager) resolveBotID(ctx context.Context, idOrSlug string) (string, error) {

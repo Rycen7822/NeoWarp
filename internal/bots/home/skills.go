@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const skillCopyManifestFile = ".neowarp-skill-copies.json"
@@ -87,7 +89,7 @@ func BotOwnSkillFolders(homeDir string) ([]string, error) {
 // link directly to skills/ (falling back to managed copies when symlinks lack
 // OS privilege).
 func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, error) {
-	unlock := lockHomePath(homeDir)
+	unlock := pathguard.LockPath(homeDir)
 	defer unlock()
 
 	platform := opts.Platform

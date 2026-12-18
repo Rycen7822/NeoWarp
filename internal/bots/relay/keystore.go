@@ -202,36 +202,19 @@ func (s *CredentialStore) PutHeadersWithOptions(
 		if err != nil {
 			return nil, err
 		}
-		_, unparsed := file.unparsed[id]
-		existingEnv, hasEnv := file.envelopes[id]
-		unreadable := unparsed
-		changedExisting := false
-		if unparsed && !opts.ReplaceUnreadable {
-			return nil, ErrCredentialUnreadable
+		existing, unreadable, err := s.openSlotForUpdate(absDir, id, file, opts.ReplaceUnreadable)
+		if err != nil {
+			return nil, err
 		}
-		if hasEnv {
-			existing, openErr := s.openEnvelope(absDir, id, existingEnv)
-			if openErr != nil {
-				if errors.Is(openErr, ErrKeystoreUnavailable) {
-					return nil, openErr
-				}
-				if !opts.ReplaceUnreadable {
-					return nil, openErr
-				}
-				unreadable = true
-			} else if opts.ReplaceUnreadable {
-				return nil, ErrCredentialRaced
-			} else if existing.Kind == CredentialKindOAuth {
+		changedExisting := unreadable
+		if existing != nil {
+			if existing.Kind == CredentialKindOAuth {
 				return nil, ErrCredentialManagedByOAuth
-			} else {
-				changedExisting = existing.URL != toolURL || !maps.Equal(existing.Headers, headers)
 			}
-		} else if opts.ReplaceUnreadable && !unreadable {
-			return nil, ErrCredentialRaced
+			changedExisting = existing.URL != toolURL || !maps.Equal(existing.Headers, headers)
 		}
 		if unreadable {
 			delete(file.unparsed, id)
-			changedExisting = true
 		}
 		entry := CredentialEntry{
 			Kind:    CredentialKindHeaders,
@@ -285,33 +268,16 @@ func (s *CredentialStore) CommitOAuthWithOptions(
 		if err != nil {
 			return nil, err
 		}
-		_, unparsed := file.unparsed[id]
-		existingEnv, hasEnv := file.envelopes[id]
-		unreadable := unparsed
-		if unparsed && !opts.ReplaceUnreadable {
-			return nil, ErrCredentialUnreadable
+		opened, unreadable, err := s.openSlotForUpdate(absDir, id, file, opts.ReplaceUnreadable)
+		if err != nil {
+			return nil, err
 		}
-
 		var current *OAuthEntry
-		if hasEnv {
-			opened, openErr := s.openEnvelope(absDir, id, existingEnv)
-			if openErr != nil {
-				if errors.Is(openErr, ErrKeystoreUnavailable) {
-					return nil, openErr
-				}
-				if !opts.ReplaceUnreadable {
-					return nil, openErr
-				}
-				unreadable = true
-			} else if opts.ReplaceUnreadable {
-				return nil, ErrCredentialRaced
-			} else if opened.Kind != CredentialKindOAuth {
+		if opened != nil {
+			if opened.Kind != CredentialKindOAuth {
 				return nil, ErrCredentialNotOAuth
-			} else {
-				current = toOAuthEntry(opened)
 			}
-		} else if opts.ReplaceUnreadable && !unreadable {
-			return nil, ErrCredentialRaced
+			current = toOAuthEntry(opened)
 		}
 		if opts.ReplaceUnreadable && !s.sealer.Available() {
 			return nil, ErrKeystoreUnavailable
@@ -324,7 +290,7 @@ func (s *CredentialStore) CommitOAuthWithOptions(
 		}
 
 		if next == nil {
-			if !hasEnv && !unparsed {
+			if opened == nil && !unreadable {
 				return nil, nil
 			}
 			delete(file.envelopes, id)
@@ -534,6 +500,35 @@ func ToolsFileURL(botDir, credentialID string) (string, error) {
 	return "", nil
 }
 
+func (s *CredentialStore) openSlotForUpdate(
+	absDir, id string,
+	file *storedCredentialsFile,
+	replaceUnreadable bool,
+) (*CredentialEntry, bool, error) {
+	_, unparsed := file.unparsed[id]
+	if unparsed && !replaceUnreadable {
+		return nil, false, ErrCredentialUnreadable
+	}
+	existingEnv, hasEnv := file.envelopes[id]
+	if !hasEnv {
+		if replaceUnreadable && !unparsed {
+			return nil, false, ErrCredentialRaced
+		}
+		return nil, unparsed, nil
+	}
+	opened, openErr := s.openEnvelope(absDir, id, existingEnv)
+	if openErr != nil {
+		if errors.Is(openErr, ErrKeystoreUnavailable) || !replaceUnreadable {
+			return nil, false, openErr
+		}
+		return nil, true, nil
+	}
+	if replaceUnreadable {
+		return nil, false, ErrCredentialRaced
+	}
+	return opened, false, nil
+}
+
 func (s *CredentialStore) openVerified(botDir, id, expectedURL string) (*CredentialEntry, error) {
 	absDir, err := normalizeBotDir(botDir)
 	if err != nil {
@@ -662,12 +657,8 @@ func (s *CredentialStore) readFile(path string) ([]byte, *storedCredentialsFile,
 
 func (s *CredentialStore) publishFile(path string, expectedRaw []byte, file *storedCredentialsFile) error {
 	if len(file.envelopes) == 0 && len(file.unparsed) == 0 {
-		cur, err := os.ReadFile(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := verifyExpectedRaw(path, expectedRaw); err != nil {
 			return err
-		}
-		if string(cur) != string(expectedRaw) {
-			return ErrCredentialRaced
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -693,6 +684,13 @@ func (s *CredentialStore) publishFile(path string, expectedRaw []byte, file *sto
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	if err := verifyExpectedRaw(path, expectedRaw); err != nil {
+		return err
+	}
+	return writeAtomicSecretFile(path, serialized)
+}
+
+func verifyExpectedRaw(path string, expectedRaw []byte) error {
 	cur, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -700,7 +698,7 @@ func (s *CredentialStore) publishFile(path string, expectedRaw []byte, file *sto
 	if (expectedRaw == nil && err == nil) || (expectedRaw != nil && string(cur) != string(expectedRaw)) {
 		return ErrCredentialRaced
 	}
-	return writeAtomicSecretFile(path, serialized)
+	return nil
 }
 
 func writeAtomicSecretFile(path string, content []byte) error {
@@ -839,11 +837,7 @@ func cloneStringMap(m map[string]string) map[string]string {
 	if len(m) == 0 {
 		return map[string]string{}
 	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(m)
 }
 
 func cloneOAuthRecord(r OAuthRecord) OAuthRecord {

@@ -138,7 +138,7 @@ func (s *SkillProposalStore) DraftProposal(ctx context.Context, req DraftSkillPr
 	if summary == "" {
 		return SkillProposal{}, fmt.Errorf("%w: summary is required", ErrInvalidSkillProposal)
 	}
-	if looksLikeSecretLine(summary) {
+	if home.MatchesSecretRedactor(summary) {
 		return SkillProposal{}, ErrSkillContainsSecret
 	}
 	op := req.Operation
@@ -249,7 +249,7 @@ func (s *SkillProposalStore) AnalyzeOwnerHistoryForProposals(
 				continue
 			}
 			text := strings.TrimSpace(line.Text)
-			if text == "" || looksLikeSecretLine(text) || !reWorkflowCue.MatchString(text) {
+			if text == "" || home.MatchesSecretRedactor(text) || !reWorkflowCue.MatchString(text) {
 				continue
 			}
 			slug := deriveWorkflowSlug(text)
@@ -531,7 +531,7 @@ func sanitizeSkillMarkdown(skillName, summary, content string) (string, error) {
 	if len(trimmed) > MaxSkillContentBytes {
 		return "", fmt.Errorf("%w: content exceeds %d bytes", ErrInvalidSkillProposal, MaxSkillContentBytes)
 	}
-	if looksLikeSecretLine(summary) || looksLikeSecretLine(trimmed) {
+	if home.MatchesSecretRedactor(summary) || home.MatchesSecretRedactor(trimmed) {
 		return "", ErrSkillContainsSecret
 	}
 

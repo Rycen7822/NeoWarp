@@ -14,11 +14,13 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
@@ -55,7 +57,6 @@ var (
 )
 
 var (
-	reSafeSlug      = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 	reSkillDocExt   = regexp.MustCompile(`(?i)\.(?:md|markdown|txt)$`)
 	autoLoadedSkill = map[string]bool{
 		"claude.md": true,
@@ -186,15 +187,11 @@ func IsSafeSkillDocument(relPath string) bool {
 	return reSkillDocExt.MatchString(base)
 }
 
-func isSafeSlug(s string) bool {
-	return reSafeSlug.MatchString(s) && !pathguard.IsWindowsReservedName(s)
-}
-
 // SanitizeSkillMD rebuilds a SKILL.md document keeping ONLY frontmatter name
 // (matching expectedName) and optional plain-string description, dropping all
 // privilege/tool/hook keys and rejecting YAML aliases, anchors, or duplicate keys.
 func SanitizeSkillMD(text, expectedName string) (string, []string, bool) {
-	if !isSafeSlug(expectedName) {
+	if home.ValidateSlug(expectedName) != nil {
 		return "", nil, false
 	}
 	norm := strings.ReplaceAll(text, "\r\n", "\n")
@@ -324,8 +321,8 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 		skillNames = append([]string(nil), opts.IncludeSkills...)
 	}
 	sort.Strings(skillNames)
-	for _, skillName := range dedupeSorted(skillNames) {
-		if !isSafeSlug(skillName) {
+	for _, skillName := range slices.Compact(skillNames) {
+		if home.ValidateSlug(skillName) != nil {
 			notIncluded = append(notIncluded, skillName)
 			continue
 		}
@@ -359,8 +356,8 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 	if len(opts.IncludeMemoryTopics) > 0 {
 		topics := append([]string(nil), opts.IncludeMemoryTopics...)
 		sort.Strings(topics)
-		for _, topic := range dedupeSorted(topics) {
-			if !isSafeSlug(topic) {
+		for _, topic := range slices.Compact(topics) {
+			if home.ValidateSlug(topic) != nil {
 				notIncluded = append(notIncluded, "memory/"+topic+".md")
 				continue
 			}
@@ -674,7 +671,7 @@ func verifyDeclaredPackageParts(destRoot string, bot BotPackageV1, files []Trans
 	}
 	seenSkills := make(map[string]bool, len(bot.Skills))
 	for _, s := range bot.Skills {
-		if !isSafeSlug(s.Name) || seenSkills[s.Name] {
+		if home.ValidateSlug(s.Name) != nil || seenSkills[s.Name] {
 			return ErrPackageInvalid
 		}
 		seenSkills[s.Name] = true
@@ -768,7 +765,7 @@ func validatePackageRelPath(rel string) (string, error) {
 	}
 	if strings.HasPrefix(rel, "memory/") && strings.HasSuffix(rel, ".md") {
 		topic := strings.TrimSuffix(strings.TrimPrefix(rel, "memory/"), ".md")
-		if isSafeSlug(topic) && !strings.Contains(topic, "/") {
+		if home.ValidateSlug(topic) == nil && !strings.Contains(topic, "/") {
 			return "memory", nil
 		}
 		return "", ErrPackagePathDisallowed
@@ -776,7 +773,7 @@ func validatePackageRelPath(rel string) (string, error) {
 	if strings.HasPrefix(rel, "skills/") {
 		rest := strings.TrimPrefix(rel, "skills/")
 		skillName, inner, ok := strings.Cut(rest, "/")
-		if ok && isSafeSlug(skillName) && IsSafeSkillDocument(inner) {
+		if ok && home.ValidateSlug(skillName) == nil && IsSafeSkillDocument(inner) {
 			return "skill:" + skillName, nil
 		}
 	}

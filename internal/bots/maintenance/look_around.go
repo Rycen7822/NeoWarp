@@ -206,49 +206,32 @@ func UnwrapShell(command string) string {
 // UnwrapCodexPowerShell extracts the inner script from a Codex Windows PowerShell
 // launcher (`<system powershell/pwsh> -NoProfile [-NonInteractive] -Command <script>`).
 func UnwrapCodexPowerShell(command string) (string, bool) {
-	trimmed := TrimBlanks(command)
-	exe, rest, ok := consumeShlexWord(trimmed)
+	exe, rest, ok := consumeShlexWord(TrimBlanks(command))
 	if !ok || !reSystemPowerShell.MatchString(strings.ToLower(exe)) {
 		return "", false
 	}
-	rest, ok = consumeBlankPrefix(rest)
+	flag, rest, ok := consumeSpacedFlag(rest)
+	if !ok || !strings.EqualFold(flag, "-NoProfile") {
+		return "", false
+	}
+	flag, rest, ok = consumeSpacedFlag(rest)
 	if !ok {
 		return "", false
 	}
-	flag1, rest, ok := consumePlainFlag(rest)
-	if !ok || !strings.EqualFold(flag1, "-NoProfile") {
-		return "", false
-	}
-	rest, ok = consumeBlankPrefix(rest)
-	if !ok {
-		return "", false
-	}
-	nextFlag, afterNext, ok := consumePlainFlag(rest)
-	if !ok {
-		return "", false
-	}
-	if strings.EqualFold(nextFlag, "-NonInteractive") {
-		rest, ok = consumeBlankPrefix(afterNext)
-		if !ok {
-			return "", false
-		}
-		nextFlag, afterNext, ok = consumePlainFlag(rest)
+	if strings.EqualFold(flag, "-NonInteractive") {
+		flag, rest, ok = consumeSpacedFlag(rest)
 		if !ok {
 			return "", false
 		}
 	}
-	if !strings.EqualFold(nextFlag, "-Command") {
+	if !strings.EqualFold(flag, "-Command") {
 		return "", false
 	}
-	scriptPart, ok := consumeBlankPrefix(afterNext)
+	scriptPart, ok := consumeBlankPrefix(rest)
 	if !ok {
 		return "", false
 	}
-	script, ok := parseShlexWord(scriptPart)
-	if !ok {
-		return "", false
-	}
-	return script, true
+	return parseShlexWord(scriptPart)
 }
 
 // CodexCommandShells returns the shell grammars a Codex command must satisfy on goos.
@@ -408,11 +391,7 @@ func partRefusal(part string, shell LookAroundShell, isWindows bool) string {
 	for i := 1; i < len(parsed); i++ {
 		rest[i-1] = parsed[i].text
 	}
-	allowedPaths, exists := lookAroundReadCommands[program]
-	if !exists {
-		return notARead(fmt.Sprintf(`"%s" isn't a read`, summarizeSubcommand(program, rest)))
-	}
-	matchedPath := matchCommandPath(allowedPaths, rest)
+	matchedPath := matchCommandPath(lookAroundReadCommands[program], rest)
 	if matchedPath == nil {
 		return notARead(fmt.Sprintf(`"%s" isn't a read`, summarizeSubcommand(program, rest)))
 	}
@@ -870,13 +849,17 @@ func consumeBlankPrefix(s string) (string, bool) {
 	return s[i:], i > 0
 }
 
-func consumePlainFlag(s string) (string, string, bool) {
+func consumeSpacedFlag(s string) (string, string, bool) {
+	rest, ok := consumeBlankPrefix(s)
+	if !ok {
+		return "", "", false
+	}
 	end := 0
-	for end < len(s) && s[end] != ' ' && s[end] != '\t' {
+	for end < len(rest) && rest[end] != ' ' && rest[end] != '\t' {
 		end++
 	}
 	if end == 0 {
 		return "", "", false
 	}
-	return s[:end], s[end:], true
+	return rest[:end], rest[end:], true
 }

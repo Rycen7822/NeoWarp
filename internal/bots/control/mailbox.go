@@ -493,21 +493,6 @@ func (o *Orchestrator) Ack(ctx context.Context, deliveryID string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	var status string
-	err := o.db.QueryRowContext(ctx, `
-		SELECT status FROM bot_orchestration_deliveries WHERE id = ?`, deliveryID).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrDeliveryNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if status == "fenced" {
-		return ErrDeliveryFenced
-	}
-	if status == "acknowledged" {
-		return nil
-	}
 	res, err := o.db.ExecContext(ctx, `
 		UPDATE bot_orchestration_deliveries
 		SET status = 'acknowledged', acknowledged_at = ?
@@ -517,21 +502,22 @@ func (o *Orchestrator) Ack(ctx context.Context, deliveryID string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		var curStatus string
-		if qerr := o.db.QueryRowContext(ctx, `
-			SELECT status FROM bot_orchestration_deliveries WHERE id = ?`, deliveryID).Scan(&curStatus); qerr != nil {
-			if errors.Is(qerr, sql.ErrNoRows) {
-				return ErrDeliveryNotFound
-			}
-			return qerr
-		}
-		if curStatus == "acknowledged" {
-			return nil
-		}
-		return ErrDeliveryFenced
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
 	}
-	return nil
+	var status string
+	err = o.db.QueryRowContext(ctx, `
+		SELECT status FROM bot_orchestration_deliveries WHERE id = ?`, deliveryID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDeliveryNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == "acknowledged" {
+		return nil
+	}
+	return ErrDeliveryFenced
 }
 
 // Reply sends a threaded reply back to the sender of req.MessageID.

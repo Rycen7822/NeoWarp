@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,16 +139,11 @@ func NormalizeLinkKind(raw string) (LinkKind, error) {
 // canonical "owner/repo#N", repo slug, and PR number.
 func ParsePRRef(raw string) (canonical, repo string, number int, ok bool) {
 	trimmed := strings.TrimSpace(raw)
-	if m := rePRRef.FindStringSubmatch(trimmed); len(m) == 3 {
-		var n int
-		if _, err := fmt.Sscanf(m[2], "%d", &n); err == nil && n > 0 {
-			return fmt.Sprintf("%s#%d", m[1], n), m[1], n, true
-		}
-	}
-	if m := rePRURL.FindStringSubmatch(trimmed); len(m) == 3 {
-		var n int
-		if _, err := fmt.Sscanf(m[2], "%d", &n); err == nil && n > 0 {
-			return fmt.Sprintf("%s#%d", m[1], n), m[1], n, true
+	for _, re := range [...]*regexp.Regexp{rePRRef, rePRURL} {
+		if m := re.FindStringSubmatch(trimmed); len(m) == 3 {
+			if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
+				return fmt.Sprintf("%s#%d", m[1], n), m[1], n, true
+			}
 		}
 	}
 	return "", "", 0, false

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -232,7 +233,7 @@ func (s *Store) CreateGroup(ctx context.Context, req CreateGroupRequest) (Group,
 	}
 	members := dedupeStrings(req.MemberBotIDs)
 	mode := normalizeReplyMode(req.ReplyMode)
-	if mode.Kind == ReplyModeBot && !containsString(members, mode.BotID) {
+	if mode.Kind == ReplyModeBot && !slices.Contains(members, mode.BotID) {
 		return Group{}, ErrReplyBotNotMember
 	}
 
@@ -333,71 +334,40 @@ func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 
 // UpdateGroup mutates name, members, topic, or reply mode, bumping Revision.
 func (s *Store) UpdateGroup(ctx context.Context, groupID string, req UpdateGroupRequest) (Group, error) {
-	unlock := s.lockGroup(groupID)
-	defer unlock()
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Group{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	g, err := scanGroupRow(tx.QueryRowContext(ctx, groupSelectPrefix+` WHERE id = ?`, groupID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Group{}, ErrGroupNotFound
-	}
-	if err != nil {
-		return Group{}, err
-	}
-	prevMeta, hadMeta := s.hydrateGroupMetaFrom(ctx, tx, &g)
-	if req.ExpectedRevision > 0 && g.Revision != req.ExpectedRevision {
-		return Group{}, ErrRevisionConflict
-	}
-	if req.Name != nil {
-		trimmed := strings.TrimSpace(*req.Name)
-		if trimmed == "" {
-			return Group{}, fmt.Errorf("%w: name cannot be empty", ErrInvalidGroup)
+	return s.updateGroupTx(ctx, groupID, func(g *Group) error {
+		if req.ExpectedRevision > 0 && g.Revision != req.ExpectedRevision {
+			return ErrRevisionConflict
 		}
-		g.Name = trimmed
-	}
-	if req.ReplaceBots {
-		g.MemberBotIDs = dedupeStrings(req.MemberBotIDs)
-	}
-	if req.Topic != nil {
-		g.Topic = strings.TrimSpace(*req.Topic)
-	}
-	if req.ReplyMode != nil {
-		g.ReplyMode = normalizeReplyMode(*req.ReplyMode)
-	}
-	if g.ReplyMode.Kind == ReplyModeBot && !containsString(g.MemberBotIDs, g.ReplyMode.BotID) {
-		return Group{}, ErrReplyBotNotMember
-	}
-	g.Revision++
-	g.UpdatedAt = s.nowFn().UTC()
-	ts := g.UpdatedAt.Format(tsFormat)
-
-	if err := saveGroupMetaTx(ctx, tx, g, prevMeta, hadMeta, ts); err != nil {
-		return Group{}, err
-	}
-	membersRaw, _ := json.Marshal(g.MemberBotIDs)
-	_, err = tx.ExecContext(ctx, `
-		UPDATE bot_groups
-		SET name = ?, member_bot_ids_json = ?, topic = ?, updated_at = ?
-		WHERE id = ?`,
-		g.Name, string(membersRaw), g.Topic, ts, g.ID,
-	)
-	if err != nil {
-		return Group{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Group{}, err
-	}
-	if g.Folder != "" {
-		if err := writeGroupFolderMeta(g.Folder, g); err != nil {
-			return Group{}, err
+		if req.Name != nil {
+			trimmed := strings.TrimSpace(*req.Name)
+			if trimmed == "" {
+				return fmt.Errorf("%w: name cannot be empty", ErrInvalidGroup)
+			}
+			g.Name = trimmed
 		}
-	}
-	return g, nil
+		if req.ReplaceBots {
+			g.MemberBotIDs = dedupeStrings(req.MemberBotIDs)
+		}
+		if req.Topic != nil {
+			g.Topic = strings.TrimSpace(*req.Topic)
+		}
+		if req.ReplyMode != nil {
+			g.ReplyMode = normalizeReplyMode(*req.ReplyMode)
+		}
+		if g.ReplyMode.Kind == ReplyModeBot && !slices.Contains(g.MemberBotIDs, g.ReplyMode.BotID) {
+			return ErrReplyBotNotMember
+		}
+		return nil
+	}, func(tx *sql.Tx, g Group, ts string) error {
+		membersRaw, _ := json.Marshal(g.MemberBotIDs)
+		_, err := tx.ExecContext(ctx, `
+			UPDATE bot_groups
+			SET name = ?, member_bot_ids_json = ?, topic = ?, updated_at = ?
+			WHERE id = ?`,
+			g.Name, string(membersRaw), g.Topic, ts, g.ID,
+		)
+		return err
+	})
 }
 
 // DeleteGroup removes a local group from SQLite (cascading messages, operations,
@@ -762,7 +732,7 @@ func (s *Store) LoadMentionChainState(
 			continue
 		}
 		if doc.RootSequence != rootSeq &&
-			!(doc.RootSequence == 0 && sourceOperationID != "" && containsString(doc.WokenOps, sourceOperationID)) {
+			!(doc.RootSequence == 0 && sourceOperationID != "" && slices.Contains(doc.WokenOps, sourceOperationID)) {
 			continue
 		}
 		st.PriorCount++
@@ -777,7 +747,7 @@ func (s *Store) LoadMentionChainState(
 				addWoken(op[idx+1:])
 			}
 		}
-		if !st.HasParent && sourceOperationID != "" && containsString(doc.WokenOps, sourceOperationID) {
+		if !st.HasParent && sourceOperationID != "" && slices.Contains(doc.WokenOps, sourceOperationID) {
 			st.HasParent = true
 			st.ParentHop = doc.Hop + 1
 			st.ChainBotIDs = append([]string(nil), doc.ChainBotIDs...)
@@ -852,6 +822,47 @@ func (s *Store) CancelPendingForGroup(ctx context.Context, groupID, botID string
 // AdvanceStopWatermark updates stopped-through sequence watermark(s) for groupID,
 // bumps Revision, persists folder metadata, and records a durable system stop row.
 func (s *Store) AdvanceStopWatermark(ctx context.Context, groupID, botID string, throughSeq int64) (Group, error) {
+	return s.updateGroupTx(ctx, groupID, func(g *Group) error {
+		applyStopWatermark(g, botID, throughSeq)
+		return nil
+	}, func(tx *sql.Tx, g Group, ts string) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE bot_groups SET updated_at = ? WHERE id = ?`, ts, g.ID); err != nil {
+			return err
+		}
+		payloadRaw, err := json.Marshal(map[string]any{
+			"kind":             "stop",
+			"through_sequence": throughSeq,
+			"bot_id":           botID,
+			"revision":         g.Revision,
+		})
+		if err != nil {
+			return err
+		}
+		msgID := newShortGroupID("gm")
+		opID := newShortGroupID("gstop")
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO bot_group_messages (
+				id, group_id, thread_id, sender_kind, sender_id, body, mentions_json, payload_json, created_at
+			) VALUES (?, ?, '', 'system', 'owner', ?, '[]', ?, ?)`,
+			msgID, g.ID, fmt.Sprintf("Stopped group through sequence %d", throughSeq), string(payloadRaw), ts,
+		); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO bot_group_operations (operation_id, group_id, message_id, created_at)
+			VALUES (?, ?, ?, ?)`,
+			opID, g.ID, msgID, ts,
+		)
+		return err
+	})
+}
+
+func (s *Store) updateGroupTx(
+	ctx context.Context,
+	groupID string,
+	apply func(g *Group) error,
+	persist func(tx *sql.Tx, g Group, ts string) error,
+) (Group, error) {
 	unlock := s.lockGroup(groupID)
 	defer unlock()
 
@@ -869,7 +880,9 @@ func (s *Store) AdvanceStopWatermark(ctx context.Context, groupID, botID string,
 		return Group{}, err
 	}
 	prevMeta, hadMeta := s.hydrateGroupMetaFrom(ctx, tx, &g)
-	applyStopWatermark(&g, botID, throughSeq)
+	if err := apply(&g); err != nil {
+		return Group{}, err
+	}
 	g.Revision++
 	g.UpdatedAt = s.nowFn().UTC()
 	ts := g.UpdatedAt.Format(tsFormat)
@@ -877,33 +890,7 @@ func (s *Store) AdvanceStopWatermark(ctx context.Context, groupID, botID string,
 	if err := saveGroupMetaTx(ctx, tx, g, prevMeta, hadMeta, ts); err != nil {
 		return Group{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE bot_groups SET updated_at = ? WHERE id = ?`, ts, g.ID); err != nil {
-		return Group{}, err
-	}
-	payloadRaw, err := json.Marshal(map[string]any{
-		"kind":             "stop",
-		"through_sequence": throughSeq,
-		"bot_id":           botID,
-		"revision":         g.Revision,
-	})
-	if err != nil {
-		return Group{}, err
-	}
-	msgID := newShortGroupID("gm")
-	opID := newShortGroupID("gstop")
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO bot_group_messages (
-			id, group_id, thread_id, sender_kind, sender_id, body, mentions_json, payload_json, created_at
-		) VALUES (?, ?, '', 'system', 'owner', ?, '[]', ?, ?)`,
-		msgID, g.ID, fmt.Sprintf("Stopped group through sequence %d", throughSeq), string(payloadRaw), ts,
-	); err != nil {
-		return Group{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO bot_group_operations (operation_id, group_id, message_id, created_at)
-		VALUES (?, ?, ?, ?)`,
-		opID, g.ID, msgID, ts,
-	); err != nil {
+	if err := persist(tx, g, ts); err != nil {
 		return Group{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1030,41 +1017,39 @@ func (s *Store) hydrateGroupMetaFrom(ctx context.Context, q groupQuerier, g *Gro
 	return prevMetaRaw, hadMeta
 }
 
-func saveGroupMetaTx(ctx context.Context, tx *sql.Tx, g Group, prevMetaRaw string, hadMeta bool, ts string) error {
-	meta := groupFolderMeta{
+func groupMetaOf(g Group) groupFolderMeta {
+	return groupFolderMeta{
 		ID:             g.ID,
 		Slug:           g.Slug,
 		ReplyMode:      normalizeReplyMode(g.ReplyMode),
 		Revision:       g.Revision,
 		StoppedThrough: g.StoppedThrough,
 	}
-	raw, err := json.Marshal(meta)
+}
+
+func saveGroupMetaTx(ctx context.Context, tx *sql.Tx, g Group, prevMetaRaw string, hadMeta bool, ts string) error {
+	raw, err := json.Marshal(groupMetaOf(g))
 	if err != nil {
 		return err
 	}
 	opID := opPrefixMeta + g.ID
+	var res sql.Result
 	if hadMeta {
-		res, uerr := tx.ExecContext(ctx, `
+		res, err = tx.ExecContext(ctx, `
 			UPDATE bot_group_operations
 			SET message_id = ?, created_at = ?
 			WHERE operation_id = ? AND message_id = ?`,
 			string(raw), ts, opID, prevMetaRaw,
 		)
-		if uerr != nil {
-			return uerr
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrRevisionConflict
-		}
-		return nil
+	} else {
+		res, err = tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
+			VALUES (?, ?, ?, ?)`,
+			opID, g.ID, string(raw), ts,
+		)
 	}
-	res, ierr := tx.ExecContext(ctx, `
-		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
-		VALUES (?, ?, ?, ?)`,
-		opID, g.ID, string(raw), ts,
-	)
-	if ierr != nil {
-		return ierr
+	if err != nil {
+		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrRevisionConflict
@@ -1088,14 +1073,7 @@ func applyStopWatermark(g *Group, botID string, throughSeq int64) {
 }
 
 func writeGroupFolderMeta(folder string, g Group) error {
-	meta := groupFolderMeta{
-		ID:             g.ID,
-		Slug:           g.Slug,
-		ReplyMode:      normalizeReplyMode(g.ReplyMode),
-		Revision:       g.Revision,
-		StoppedThrough: g.StoppedThrough,
-	}
-	raw, err := json.MarshalIndent(meta, "", "  ")
+	raw, err := json.MarshalIndent(groupMetaOf(g), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -1126,15 +1104,6 @@ func dedupeStrings(in []string) []string {
 		out = append(out, t)
 	}
 	return out
-}
-
-func containsString(list []string, target string) bool {
-	for _, s := range list {
-		if s == target {
-			return true
-		}
-	}
-	return false
 }
 
 type groupRowScanner interface {

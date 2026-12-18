@@ -742,15 +742,9 @@ func (r *MemoryRecord) ReconcileAfterTurn(ctx context.Context, req ReconcileRequ
 		return ReconcileResult{}, err
 	}
 
-	memPath := filepath.Join(req.Folder, "MEMORY.md")
-	raw, err := os.ReadFile(memPath)
+	memPath, current, err := readAndInitMemoryLocked(st, req.Folder)
 	if err != nil {
 		return ReconcileResult{}, err
-	}
-	current := string(raw)
-	if !st.initialized {
-		st.text = current
-		st.initialized = true
 	}
 	before := st.text
 	normalized := stripUnclosedFences(current)
@@ -832,15 +826,9 @@ func (r *MemoryRecord) Forget(
 		return false, "", err
 	}
 
-	memPath := filepath.Join(folder, "MEMORY.md")
-	raw, err := os.ReadFile(memPath)
+	memPath, current, err := readAndInitMemoryLocked(st, folder)
 	if err != nil {
 		return false, "", err
-	}
-	current := string(raw)
-	if !st.initialized {
-		st.text = current
-		st.initialized = true
 	}
 	next, dropped := DropMemoryFact(current, fact)
 	if dropped == 0 {
@@ -913,15 +901,9 @@ func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string
 		}
 	}
 
-	memPath := filepath.Join(folder, "MEMORY.md")
-	raw, err := os.ReadFile(memPath)
+	memPath, current, err := readAndInitMemoryLocked(st, folder)
 	if err != nil {
 		return false, err
-	}
-	current := string(raw)
-	if !st.initialized {
-		st.text = current
-		st.initialized = true
 	}
 	presentKeys := factKeySet(current)
 
@@ -967,7 +949,9 @@ func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	undoID, err := r.insertHistoryRow(ctx, tx, botID, st.version, MemoryAuthor{Kind: "undo", OfID: historyID}, actual, false)
+	undoID, err := insertHistoryRow(
+		ctx, tx, botID, st.version, MemoryAuthor{Kind: "undo", OfID: historyID}, actual, false, r.nowFn().UTC(),
+	)
 	if err != nil {
 		return false, err
 	}
@@ -990,14 +974,72 @@ func (r *MemoryRecord) ListHistory(ctx context.Context, botID string) ([]MemoryH
 	return r.listHistory(ctx, botID)
 }
 
-func (r *MemoryRecord) maxPersistedVersion(ctx context.Context, botID string) (int64, error) {
+type historyRowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func queryMaxHistoryVersion(ctx context.Context, q historyRowQuerier, botID string) (int64, error) {
 	var maxVer int64
-	err := r.db.QueryRowContext(
+	err := q.QueryRowContext(
 		ctx,
 		`SELECT COALESCE(MAX(version), 0) FROM bot_memory_history WHERE bot_id = ?`,
 		botID,
 	).Scan(&maxVer)
 	return maxVer, err
+}
+
+func readAndInitMemoryLocked(st *botMemoryState, folder string) (string, string, error) {
+	memPath := filepath.Join(folder, "MEMORY.md")
+	raw, err := os.ReadFile(memPath)
+	if err != nil {
+		return "", "", err
+	}
+	current := string(raw)
+	if !st.initialized {
+		st.text = current
+		st.initialized = true
+	}
+	return memPath, current, nil
+}
+
+// AppendMemoryHistory transactionally allocates the next monotonic version and
+// inserts a bot_memory_history row compatible with MemoryRecord.Undo.
+func AppendMemoryHistory(
+	ctx context.Context,
+	db *sql.DB,
+	nowFn func() time.Time,
+	botID string,
+	author MemoryAuthor,
+	change MemoryChange,
+	undoable bool,
+) (string, error) {
+	if db == nil {
+		return newShortID("mh"), nil
+	}
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	maxVer, err := queryMaxHistoryVersion(ctx, tx, botID)
+	if err != nil {
+		return "", err
+	}
+	id, err := insertHistoryRow(ctx, tx, botID, maxVer+1, author, change, undoable, nowFn().UTC())
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (r *MemoryRecord) maxPersistedVersion(ctx context.Context, botID string) (int64, error) {
+	return queryMaxHistoryVersion(ctx, r.db, botID)
 }
 
 func (r *MemoryRecord) ensureVersionLoadedLocked(ctx context.Context, botID string, st *botMemoryState) error {
@@ -1084,7 +1126,7 @@ type historyExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func (r *MemoryRecord) insertHistoryRow(
+func insertHistoryRow(
 	ctx context.Context,
 	exec historyExecer,
 	botID string,
@@ -1092,6 +1134,7 @@ func (r *MemoryRecord) insertHistoryRow(
 	author MemoryAuthor,
 	change MemoryChange,
 	undoable bool,
+	now time.Time,
 ) (string, error) {
 	id := newShortID("mh")
 	authorRaw, _ := json.Marshal(author)
@@ -1105,7 +1148,7 @@ func (r *MemoryRecord) insertHistoryRow(
 			id, bot_id, version, author_kind, author_json, change_json, undoable, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, botID, version, author.Kind, string(authorRaw), string(changeRaw),
-		undoInt, r.nowFn().UTC().Format(memoryTSFormat),
+		undoInt, now.UTC().Format(memoryTSFormat),
 	)
 	return id, err
 }
@@ -1121,7 +1164,7 @@ func (r *MemoryRecord) appendHistory(
 	if r.db == nil {
 		return newShortID("mh"), nil
 	}
-	return r.insertHistoryRow(ctx, r.db, botID, version, author, change, undoable)
+	return insertHistoryRow(ctx, r.db, botID, version, author, change, undoable, r.nowFn().UTC())
 }
 
 func (r *MemoryRecord) listHistory(ctx context.Context, botID string) ([]MemoryHistoryEntry, error) {
@@ -1175,57 +1218,39 @@ func parseFenceLine(line string) (byte, int, string, bool) {
 	return tok[0], len(tok), strings.TrimSpace(line[loc[3]:]), true
 }
 
-func computeFencedLines(lines []string) []bool {
+func scanFences(lines []string) ([]bool, int, byte, int) {
 	fenced := make([]bool, len(lines))
-	inFence := false
-	fenceChar := byte(0)
-	fenceLen := 0
-	for i, line := range lines {
-		if ch, width, trailing, ok := parseFenceLine(line); ok {
-			if !inFence {
-				inFence = true
-				fenceChar = ch
-				fenceLen = width
-				fenced[i] = true
-				continue
-			}
-			if ch == fenceChar && width >= fenceLen && trailing == "" {
-				fenced[i] = true
-				inFence = false
-				continue
-			}
-		}
-		fenced[i] = inFence
-	}
-	return fenced
-}
-
-func unclosedFenceState(lines []string) (int, byte, int, bool) {
-	inFence := false
 	openIdx := -1
 	fenceChar := byte(0)
 	fenceLen := 0
 	for i, line := range lines {
 		if ch, width, trailing, ok := parseFenceLine(line); ok {
-			if !inFence {
-				inFence = true
+			if openIdx < 0 {
 				openIdx = i
 				fenceChar = ch
 				fenceLen = width
+				fenced[i] = true
 				continue
 			}
 			if ch == fenceChar && width >= fenceLen && trailing == "" {
-				inFence = false
+				fenced[i] = true
 				openIdx = -1
+				continue
 			}
 		}
+		fenced[i] = openIdx >= 0
 	}
-	return openIdx, fenceChar, fenceLen, inFence
+	return fenced, openIdx, fenceChar, fenceLen
+}
+
+func computeFencedLines(lines []string) []bool {
+	fenced, _, _, _ := scanFences(lines)
+	return fenced
 }
 
 func closeUnclosedFenceLines(lines []string) []string {
-	_, ch, width, open := unclosedFenceState(lines)
-	if !open {
+	_, openIdx, ch, width := scanFences(lines)
+	if openIdx < 0 {
 		return lines
 	}
 	closing := strings.Repeat(string(ch), width)
@@ -1242,8 +1267,8 @@ func stripUnclosedFences(text string) string {
 	lines := splitNormalizedLines(text)
 	changed := false
 	for {
-		openIdx, _, _, open := unclosedFenceState(lines)
-		if !open {
+		_, openIdx, _, _ := scanFences(lines)
+		if openIdx < 0 {
 			break
 		}
 		lines = append(lines[:openIdx], lines[openIdx+1:]...)

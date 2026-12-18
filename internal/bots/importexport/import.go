@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -305,7 +306,7 @@ func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 	}
 
 	sort.Strings(plan.RefusedPaths)
-	plan.RefusedPaths = dedupeSorted(plan.RefusedPaths)
+	plan.RefusedPaths = slices.Compact(plan.RefusedPaths)
 	if len(plan.RefusedPaths) > 0 || plan.LeftOutLines > 0 {
 		plan.Items = append(plan.Items, ImportPlanItem{
 			Group: "stays",
@@ -597,17 +598,4 @@ func firstNonBlank(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func dedupeSorted(sorted []string) []string {
-	if len(sorted) <= 1 {
-		return sorted
-	}
-	out := sorted[:0]
-	for _, s := range sorted {
-		if len(out) == 0 || out[len(out)-1] != s {
-			out = append(out, s)
-		}
-	}
-	return out
 }

@@ -5,6 +5,7 @@
 package groups
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"unicode"
@@ -281,17 +282,17 @@ func ExtractReplyHandoffs(
 }
 
 func blankQuotedRoomHistory(buf []byte, blankRange func(int, int)) {
-	const openTag = "<quoted_room_history>"
-	const closeTag = "</quoted_room_history>"
+	openTag := []byte("<quoted_room_history>")
+	closeTag := []byte("</quoted_room_history>")
 	pos := 0
 	for pos < len(buf) {
-		idx := strings.Index(string(buf[pos:]), openTag)
+		idx := bytes.Index(buf[pos:], openTag)
 		if idx < 0 {
 			break
 		}
 		start := pos + idx
 		afterOpen := start + len(openTag)
-		endIdx := strings.Index(string(buf[afterOpen:]), closeTag)
+		endIdx := bytes.Index(buf[afterOpen:], closeTag)
 		if endIdx < 0 {
 			blankRange(start, len(buf))
 			break
@@ -410,43 +411,34 @@ func blankInlineMarkdownAndQuotes(buf []byte, blankRange func(int, int)) {
 	}
 }
 
-func parseOpeningFence(line []byte) (byte, int) {
+func scanFencePrefix(line []byte) (byte, int, int) {
 	i := skipUpToThreeSpaces(line)
 	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
-		return 0, 0
+		return 0, 0, 0
 	}
 	ch := line[i]
 	count := 0
 	for i+count < len(line) && line[i+count] == ch {
 		count++
 	}
+	return ch, count, i + count
+}
+
+func parseOpeningFence(line []byte) (byte, int) {
+	ch, count, end := scanFencePrefix(line)
 	if count < 3 {
 		return 0, 0
 	}
-	if ch == '`' {
-		for j := i + count; j < len(line); j++ {
-			if line[j] == '`' {
-				return 0, 0
-			}
-		}
+	if ch == '`' && bytes.IndexByte(line[end:], '`') >= 0 {
+		return 0, 0
 	}
 	return ch, count
 }
 
 func parseClosingFence(line []byte) (byte, int) {
-	i := skipUpToThreeSpaces(line)
-	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
+	ch, count, end := scanFencePrefix(line)
+	if count == 0 || !isBlankBytes(line[end:]) {
 		return 0, 0
-	}
-	ch := line[i]
-	count := 0
-	for i+count < len(line) && line[i+count] == ch {
-		count++
-	}
-	for j := i + count; j < len(line); j++ {
-		if line[j] != ' ' && line[j] != '\t' {
-			return 0, 0
-		}
 	}
 	return ch, count
 }

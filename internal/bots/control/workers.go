@@ -618,9 +618,25 @@ func (o *Orchestrator) SettleFailedWorkerTurn(ctx context.Context, req FailedTur
 
 // WorkerKeepOpen sets keep_open=1 and cancels any scheduled auto_release_at.
 func (o *Orchestrator) WorkerKeepOpen(ctx context.Context, dispatchID, callerFP, requestID string) (WorkerDispatch, error) {
-	return o.updateWorkerStateIdempotent(
-		ctx, dispatchID, callerFP, requestID, "worker-keep-open", "keep_open = 1, auto_release_at = NULL",
-	)
+	id := normalizeDispatchID(dispatchID)
+	hash := PayloadDigest(map[string]string{"dispatch": id})
+	disp, _, err := RunIdempotent(ctx, o.db, o.nowFn, callerFP, requestID, "worker-keep-open", hash, func() (WorkerDispatch, error) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+
+		res, err := o.db.ExecContext(ctx, `
+			UPDATE bot_worker_dispatches
+			SET keep_open = 1, auto_release_at = NULL, updated_at = ?
+			WHERE dispatch_id = ?`, o.nowFn().UTC().Format(tsFormat), id)
+		if err != nil {
+			return WorkerDispatch{}, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return WorkerDispatch{}, ErrWorkerNotFound
+		}
+		return o.WorkerShow(ctx, id)
+	})
+	return disp, err
 }
 
 // WorkerRelease archives output into bot_worker_archives so WorkerRead still
@@ -848,31 +864,6 @@ func (o *Orchestrator) WorkerAbandon(ctx context.Context, dispatchID, callerFP, 
 			SET state = 'abandoned', auto_release_at = NULL, updated_at = ?
 			WHERE dispatch_id = ?`, o.nowFn().UTC().Format(tsFormat), id); err != nil {
 			return WorkerDispatch{}, err
-		}
-		return o.WorkerShow(ctx, id)
-	})
-	return disp, err
-}
-
-func (o *Orchestrator) updateWorkerStateIdempotent(
-	ctx context.Context,
-	dispatchID, callerFP, requestID, method, setClause string,
-) (WorkerDispatch, error) {
-	id := normalizeDispatchID(dispatchID)
-	hash := PayloadDigest(map[string]string{"dispatch": id})
-	disp, _, err := RunIdempotent(ctx, o.db, o.nowFn, callerFP, requestID, method, hash, func() (WorkerDispatch, error) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-
-		res, err := o.db.ExecContext(ctx, `
-			UPDATE bot_worker_dispatches
-			SET `+setClause+`, updated_at = ?
-			WHERE dispatch_id = ?`, o.nowFn().UTC().Format(tsFormat), id)
-		if err != nil {
-			return WorkerDispatch{}, err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return WorkerDispatch{}, ErrWorkerNotFound
 		}
 		return o.WorkerShow(ctx, id)
 	})
