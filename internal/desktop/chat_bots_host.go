@@ -12,6 +12,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -408,6 +409,12 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 
 func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) chatui.ChatActions {
 	return &chatui.CallbackActions{
+		OnSend: func(payload chatui.SendPayload) {
+			sh.sendChatPayload(sess, payload)
+		},
+		OnStop: func() {
+			sh.stopChatSessionAsync(sess)
+		},
 		OnOpenFile: func(path string, _ int) {
 			_ = sh.OpenBotFilePreview(path, true)
 		},
@@ -432,6 +439,79 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				st.ChatContentWidth = string(width)
 			})
 			sh.syncChatSessionsFromSettings(sh.Settings())
+		},
+		OnSetPermissionMode: func(mode chatui.PermissionMode) {
+			if sess != nil {
+				sess.PermissionMode.Set(mode)
+			}
+		},
+		OnSetPlanMode: func(on bool) {
+			if sess != nil {
+				sess.PlanMode.Set(on)
+			}
+		},
+		OnSetModel: func(agentID, modelID, effort string, fast bool) {
+			if sess == nil {
+				return
+			}
+			if strings.TrimSpace(agentID) != "" {
+				sess.AgentID.Set(agentID)
+				sess.AgentLabel.Set(agentID)
+			}
+			if strings.TrimSpace(modelID) != "" {
+				sess.ModelID.Set(modelID)
+				sess.ModelLabel.Set(modelID)
+			}
+			if strings.TrimSpace(effort) != "" {
+				sess.Effort.Set(effort)
+			}
+			sess.FastMode.Set(fast)
+		},
+		OnSendAllQueued: func() {
+			if sess != nil {
+				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueSendAll, map[string]any{"session_id": sess.SessionID})
+			}
+		},
+		OnResumeQueue: func() {
+			if sess != nil {
+				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueResume, map[string]any{"session_id": sess.SessionID})
+			}
+		},
+		OnEditQueued: func(id, text string) {
+			if sess != nil {
+				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueEdit, map[string]any{
+					"session_id": sess.SessionID,
+					"message_id": id,
+					"text":       text,
+				})
+			}
+		},
+		OnRemoveQueued: func(id string) {
+			if sess != nil {
+				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueRemove, map[string]any{
+					"session_id": sess.SessionID,
+					"message_id": id,
+				})
+			}
+		},
+		OnRewindToMessage: func(messageID string) {
+			sh.rewindChatSessionAsync(sess, messageID)
+		},
+		OnAttachFiles: func(paths []string) {
+			if sess == nil {
+				return
+			}
+			for _, p := range paths {
+				clean := strings.TrimSpace(p)
+				if clean == "" {
+					continue
+				}
+				sess.AddAttachment(chatui.Attachment{
+					ID:   sess.NextAttachmentID("file"),
+					Name: clean,
+					Path: clean,
+				})
+			}
 		},
 		OnHandOff: func() {
 			if sess != nil {
@@ -483,6 +563,9 @@ func (sh *Shell) SetBotsEnabled(enabled bool) error {
 	})
 	if enabled {
 		sh.botsEnabledSig.Set(true)
+		if sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.DaemonConnected() {
+			_ = sh.ensureBotsModule()
+		}
 		sh.bumpBots()
 		return nil
 	}
@@ -582,9 +665,20 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 		for _, b := range mod.State.Bots.Peek() {
 			if b.ID == cleanBot {
 				sess.BotHomeName.Set(b.Name)
+				if strings.TrimSpace(b.Agent) != "" {
+					sess.AgentID.Set(b.Agent)
+					sess.AgentLabel.Set(b.Agent)
+				}
+				if strings.TrimSpace(b.Model) != "" {
+					sess.ModelID.Set(b.Model)
+					sess.ModelLabel.Set(b.Model)
+				}
 				break
 			}
 		}
+	}
+	if sh.wb.ade.DaemonConnected() && len(sess.Rows.Peek()) == 0 {
+		go sh.hydrateChatHistoryAsync(sess)
 	}
 
 	entries := sh.chatTabs.Peek()
@@ -748,7 +842,7 @@ func (a *shellBotActions) OpenDigestEntry(entry botsui.DigestEntry) {
 func (sh *Shell) buildBotActions() botsui.BotActions {
 	base := sh.cfg.BotsActions
 	if base == nil {
-		base = &botsui.CallbackActions{}
+		base = newShellDaemonBotActions(sh)
 	}
 	return &shellBotActions{BotActions: base, sh: sh}
 }
@@ -757,6 +851,11 @@ func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens) {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
 		return
+	}
+	if sa, ok := mod.Actions.(*shellBotActions); ok {
+		if da, ok := sa.BotActions.(*shellDaemonBotActions); ok {
+			da.maybeHydrateFromDisk()
+		}
 	}
 	botsui.SidebarView(botsui.SidebarProps{
 		Tokens: tokens,

@@ -90,6 +90,7 @@ func TestMigrationsCreateAllCoreAndChatTablesIdempotently(t *testing.T) {
 		"bots",
 		"bot_sessions",
 		"bot_items",
+		"bot_item_counters",
 		"bot_item_events",
 		"bot_item_links",
 		"bot_memory_history",

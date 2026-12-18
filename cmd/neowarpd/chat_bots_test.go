@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/items"
 	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
@@ -1091,5 +1092,165 @@ func TestBotsRPCGuardsKeepaliveRewindAndCLISpoofing(t *testing.T) {
 	}
 	if kaDaemon.keepAlive.Load() {
 		t.Fatal("expected d.keepAlive to become false after RPC update")
+	}
+}
+
+type fakeChatAdapter struct {
+	openErr error
+	mu      sync.Mutex
+	opened  int
+	last    *fakeLiveSession
+}
+
+func (f *fakeChatAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "fake", Provider: "codex"}
+}
+
+func (f *fakeChatAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{DefaultModel: "fake-model", Models: []catalog.ModelInfo{{ID: "fake-model", DisplayName: "Fake"}}}, nil
+}
+
+func (f *fakeChatAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.opened++
+	if f.openErr != nil {
+		return nil, f.openErr
+	}
+	ls := &fakeLiveSession{onEvent: cfg.OnEvent, sid: "prov-sess-1"}
+	f.last = ls
+	return ls, nil
+}
+
+type fakeLiveSession struct {
+	mu          sync.Mutex
+	sid         string
+	onEvent     func(adapters.SessionEvent)
+	sent        []adapters.PromptRequest
+	interrupted int
+	closed      int
+}
+
+func (s *fakeLiveSession) SessionID() string { return s.sid }
+
+func (s *fakeLiveSession) Send(_ context.Context, req adapters.PromptRequest) error {
+	s.mu.Lock()
+	s.sent = append(s.sent, req)
+	onEv := s.onEvent
+	s.mu.Unlock()
+	if onEv != nil {
+		onEv(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-1"})
+		onEv(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-1", Delta: "hello "})
+		onEv(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-1", Delta: "back"})
+		onEv(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-1"})
+	}
+	return nil
+}
+
+func (s *fakeLiveSession) Interrupt(_ context.Context) error {
+	s.mu.Lock()
+	s.interrupted++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fakeLiveSession) SetModel(_ context.Context, _, _ string) error { return nil }
+func (s *fakeLiveSession) SetPermissionMode(_ context.Context, _ adapters.PermissionMode) error {
+	return nil
+}
+
+func (s *fakeLiveSession) Close(_ context.Context) error {
+	s.mu.Lock()
+	s.closed++
+	s.mu.Unlock()
+	return nil
+}
+
+func TestChatLiveAdapterDispatchStreamAndLifecycle(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	adp := &fakeChatAdapter{}
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			AdapterFactory:     func(string) (adapters.Adapter, error) { return adp, nil },
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	evCh := make(chan chatjournal.WireEvent, 32)
+	cli := attachTestIPCClient(t, ctx, d, func(method string, params json.RawMessage) {
+		if method != rpcv1.MethodChatEvent {
+			return
+		}
+		var n struct {
+			Event chatjournal.WireEvent `json:"event"`
+		}
+		if json.Unmarshal(params, &n) == nil {
+			evCh <- n.Event
+		}
+	})
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":            "live-1",
+		"workspace_dir": t.TempDir(),
+		"provider_kind": "codex",
+		"title":         "Live Chat",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "live-1"}, nil); err != nil {
+		t.Fatalf("chat.subscribe: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "live-1",
+		"message_id": "u-1",
+		"text":       "ping",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send: %v", err)
+	}
+
+	deadline := time.After(3 * time.Second)
+	gotCompleted := false
+	for !gotCompleted {
+		select {
+		case ev := <-evCh:
+			for _, it := range ev.Items {
+				if it.Role == "assistant" && it.LifecycleState == "completed" && it.Text == "hello back" {
+					gotCompleted = true
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for completed assistant event from live adapter")
+		}
+	}
+
+	var page chatjournal.HistoryPage
+	if err := cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "live-1"}, &page); err != nil {
+		t.Fatalf("chat.history.page: %v", err)
+	}
+	if len(page.Items) != 2 || page.Items[1].Role != "assistant" || !strings.Contains(page.Items[1].PayloadJSON, "hello back") {
+		t.Fatalf("expected user + persisted assistant item, got %+v", page.Items)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": "live-1"}, nil); err != nil {
+		t.Fatalf("chat.session.stop: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionClose, map[string]any{"session_id": "live-1"}, nil); err != nil {
+		t.Fatalf("chat.session.close: %v", err)
+	}
+	adp.mu.Lock()
+	ls := adp.last
+	adp.mu.Unlock()
+	if ls == nil || ls.interrupted != 1 || ls.closed != 1 {
+		t.Fatalf("expected live session interrupted=1 closed=1, got %+v", ls)
 	}
 }

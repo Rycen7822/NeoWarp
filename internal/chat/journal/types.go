@@ -50,62 +50,62 @@ const (
 
 // Session represents a row in chat_sessions.
 type Session struct {
-	ID                  string
-	WorkspaceDir        string
-	ProviderKind        string
-	ProviderSessionID   string
-	AdoptedNativeID     string
-	AccountHome         string
-	RuntimeFence        int64
-	ClaimStatus         string
-	OwnerPID            int
-	OwnerStartedAt      int64
-	LeaseExpiresAt      string
-	ForkedFromSessionID string
-	ForkedThroughItemID string
-	ProviderHandoffJSON string
-	Title               string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	ClosedAt            *time.Time
+	ID                  string     `json:"id"`
+	WorkspaceDir        string     `json:"workspace_dir"`
+	ProviderKind        string     `json:"provider_kind"`
+	ProviderSessionID   string     `json:"provider_session_id,omitempty"`
+	AdoptedNativeID     string     `json:"adopted_native_id,omitempty"`
+	AccountHome         string     `json:"account_home,omitempty"`
+	RuntimeFence        int64      `json:"runtime_fence"`
+	ClaimStatus         string     `json:"claim_status"`
+	OwnerPID            int        `json:"owner_pid,omitempty"`
+	OwnerStartedAt      int64      `json:"owner_started_at,omitempty"`
+	LeaseExpiresAt      string     `json:"lease_expires_at,omitempty"`
+	ForkedFromSessionID string     `json:"forked_from_session_id,omitempty"`
+	ForkedThroughItemID string     `json:"forked_through_item_id,omitempty"`
+	ProviderHandoffJSON string     `json:"provider_handoff_json,omitempty"`
+	Title               string     `json:"title,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+	ClosedAt            *time.Time `json:"closed_at,omitempty"`
 }
 
 // State represents a row in chat_state.
 type State struct {
-	SessionID        string
-	Epoch            string
-	LastSequence     int64
-	RetainedSequence int64
-	HighestFence     int64
-	ContextBoundary  int64
-	QueueRevision    int64
-	QueuePauseJSON   string
-	ActiveTurnItemID string
-	InteractionMode  string
-	PermissionMode   string
-	ThreadGoalJSON   string
-	ContextUsageJSON string
-	LastActivityAt   string
+	SessionID        string `json:"session_id"`
+	Epoch            string `json:"epoch"`
+	LastSequence     int64  `json:"last_sequence"`
+	RetainedSequence int64  `json:"retained_sequence"`
+	HighestFence     int64  `json:"highest_fence"`
+	ContextBoundary  int64  `json:"context_boundary"`
+	QueueRevision    int64  `json:"queue_revision"`
+	QueuePauseJSON   string `json:"queue_pause_json,omitempty"`
+	ActiveTurnItemID string `json:"active_turn_item_id,omitempty"`
+	InteractionMode  string `json:"interaction_mode,omitempty"`
+	PermissionMode   string `json:"permission_mode,omitempty"`
+	ThreadGoalJSON   string `json:"thread_goal_json,omitempty"`
+	ContextUsageJSON string `json:"context_usage_json,omitempty"`
+	LastActivityAt   string `json:"last_activity_at,omitempty"`
 }
 
 // Item represents a canonical row in chat_items.
 type Item struct {
-	SessionID         string
-	Epoch             string
-	ItemID            string
-	Ordinal           int64
-	Revision          int64
-	Sequence          int64
-	TurnItemID        string
-	Kind              ItemKind
-	Role              string
-	ProducerAgentID   string
-	ProducerParentRef string
-	LifecycleState    string
-	PayloadJSON       string
-	OutputBlob        []byte
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	SessionID         string    `json:"session_id"`
+	Epoch             string    `json:"epoch"`
+	ItemID            string    `json:"item_id"`
+	Ordinal           int64     `json:"ordinal"`
+	Revision          int64     `json:"revision"`
+	Sequence          int64     `json:"sequence"`
+	TurnItemID        string    `json:"turn_item_id,omitempty"`
+	Kind              ItemKind  `json:"kind"`
+	Role              string    `json:"role,omitempty"`
+	ProducerAgentID   string    `json:"producer_agent_id,omitempty"`
+	ProducerParentRef string    `json:"producer_parent_ref,omitempty"`
+	LifecycleState    string    `json:"lifecycle_state,omitempty"`
+	PayloadJSON       string    `json:"payload_json,omitempty"`
+	OutputBlob        []byte    `json:"output_blob,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // TextTail represents a row in chat_text_tail.

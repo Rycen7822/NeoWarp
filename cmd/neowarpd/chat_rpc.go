@@ -48,11 +48,17 @@ type chatService struct {
 	streamMu     sync.Mutex
 	streams      map[string]*chatSessionStream
 	liveMu       sync.Mutex
+	liveOpenMu   sync.Mutex
 	liveSessions map[string]adapters.LiveSession
+	liveTurns    map[string]*liveTurnState
+	liveCtx      context.Context
+	liveCancel   context.CancelFunc
+	liveWG       sync.WaitGroup
 	sendMu       sync.Mutex
 }
 
 func (s *chatService) Close() {
+	closeAllLiveChatSessions(s)
 	s.streamMu.Lock()
 	streams := make([]*chatSessionStream, 0, len(s.streams))
 	for _, st := range s.streams {
@@ -100,6 +106,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 	if err != nil {
 		return nil, err
 	}
+	liveCtx, liveCancel := context.WithCancel(context.Background())
 	d.chatSvc = &chatService{
 		db:           db,
 		journal:      js,
@@ -109,6 +116,9 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 		rewinder:     rw,
 		streams:      make(map[string]*chatSessionStream),
 		liveSessions: make(map[string]adapters.LiveSession),
+		liveTurns:    make(map[string]*liveTurnState),
+		liveCtx:      liveCtx,
+		liveCancel:   liveCancel,
 	}
 	return d.chatSvc, nil
 }
@@ -454,6 +464,7 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 			st.coalescer.Close()
 		}
 		svc.streamMu.Unlock()
+		d.closeLiveChatSession(ctx, svc, sessionID)
 		return map[string]any{"ok": true, "session_id": sessionID}, nil
 	})
 }
@@ -481,6 +492,10 @@ func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forc
 		Stopping               bool                    `json:"stopping,omitempty"`
 		SteerIntoTurnItemID    string                  `json:"steer_into_turn_item_id,omitempty"`
 		ForceQueue             bool                    `json:"force_queue,omitempty"`
+		Model                  string                  `json:"model,omitempty"`
+		Effort                 string                  `json:"effort,omitempty"`
+		Fast                   *bool                   `json:"fast,omitempty"`
+		PlanMode               *bool                   `json:"plan_mode,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id is required"))
@@ -555,6 +570,18 @@ func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forc
 			}); err != nil {
 				return nil, err
 			}
+			d.startLiveChatDispatch(svc, liveDispatchInput{
+				Session:        sess,
+				Epoch:          state.Epoch,
+				MessageID:      msgID,
+				Text:           params.Text,
+				PermissionMode: res.EffectiveMode,
+				Model:          params.Model,
+				Effort:         params.Effort,
+				Fast:           params.Fast,
+				PlanMode:       params.PlanMode,
+				Steer:          mode == delivery.ModeSteer,
+			})
 		}
 		return map[string]any{
 			"session_id": sess.ID,
@@ -576,6 +603,7 @@ func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage)
 			return nil, err
 		}
 		d.FlushChatStream(sessionID)
+		d.interruptLiveChatSession(ctx, svc, sessionID)
 		if _, err := svc.db.ExecContext(ctx, `
 		UPDATE chat_state SET active_turn_item_id = '', last_activity_at = ?
 		WHERE session_id = ?`, chatjournal.FormatTime(time.Now().UTC()), sessionID); err != nil {
@@ -899,6 +927,13 @@ func (d *Daemon) withChatQueueMutationTx(
 	svc.sendMu.Lock()
 	defer svc.sendMu.Unlock()
 
+	sess, err := svc.journal.GetSession(ctx, sessionID)
+	if err != nil {
+		return "", mapChatError(err)
+	}
+	if err := requireOpenChatSession(sess); err != nil {
+		return "", err
+	}
 	epoch, err := resolveChatEpoch(ctx, svc, sessionID, explicitEpoch)
 	if err != nil {
 		return "", mapChatError(err)
@@ -1111,9 +1146,10 @@ func (d *Daemon) handleChatModelsList(ctx context.Context, raw json.RawMessage) 
 			AgentKind:  strings.TrimSpace(params.AgentKind),
 			InputStamp: strings.TrimSpace(params.InputStamp),
 		}
-		entry, err := svc.catalog.GetOrProbe(ctx, scope, d.opts.CatalogProbe)
+		probe := d.effectiveCatalogProbe()
+		entry, err := svc.catalog.GetOrProbe(ctx, scope, probe)
 		if err != nil {
-			if errors.Is(err, catalog.ErrInvalidArgument) && d.opts.CatalogProbe == nil {
+			if errors.Is(err, catalog.ErrInvalidArgument) && probe == nil {
 				return catalog.Entry{
 					ScopeKey:  scope.ScopeKey,
 					AgentKind: scope.AgentKind,

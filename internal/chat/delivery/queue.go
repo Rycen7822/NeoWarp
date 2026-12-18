@@ -356,6 +356,10 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 		if err != nil {
 			return err
 		}
+		queuedCards, err := countActiveQueueCardsTx(ctx, tx, req.SessionID, req.Epoch)
+		if err != nil {
+			return err
+		}
 		pause := parsePauseState(pauseRaw)
 		now := m.nowFn()
 		hasLease, err := hasActiveEditLeaseTx(ctx, tx, req.SessionID, req.Epoch, now)
@@ -389,7 +393,8 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 			return nil
 		}
 
-		busy := activeTurn != "" || pendingPrompts > 0 || inFlight > 0 || pause.IsPaused() || hasLease || req.Stopping
+		busy := activeTurn != "" || pendingPrompts > 0 || inFlight > 0 ||
+			queuedCards > 0 || pause.IsPaused() || hasLease || req.Stopping
 		if req.ForceQueue || busy {
 			pos, err := insertQueueCardTx(ctx, tx, QueueCard{
 				SessionID:    req.SessionID,
@@ -1201,6 +1206,17 @@ func insertPendingSubmissionTx(
 		sessionID, epoch, messageID, nextAttempt, nullableText(queuedMsgID), nullableText(steerTurnID), payloadJSON, ts, ts,
 	)
 	return nextAttempt, err
+}
+
+func countActiveQueueCardsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string) (int, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM chat_queue_cards
+		WHERE session_id = ? AND epoch = ? AND state IN ('waiting', 'editing')`,
+		sessionID, epoch,
+	).Scan(&n)
+	return n, err
 }
 
 func insertQueueCardTx(ctx context.Context, tx *sql.Tx, card QueueCard) (float64, error) {

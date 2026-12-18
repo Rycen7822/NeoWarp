@@ -773,8 +773,15 @@ func (o *Orchestrator) WorkerStop(ctx context.Context, dispatchID, callerFP, req
 	disp, _, err := RunIdempotent(ctx, o.db, o.nowFn, callerFP, requestID, "worker-stop", hash, func() (WorkerDispatch, error) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		if _, err := o.WorkerShow(ctx, id); err != nil {
+		disp, err := o.WorkerShow(ctx, id)
+		if err != nil {
 			return WorkerDispatch{}, err
+		}
+		if disp.State == WorkerStateStopped {
+			return disp, nil
+		}
+		if !isStoppableWorkerState(disp.State) {
+			return WorkerDispatch{}, fmt.Errorf("%w: dispatch:%s state=%s", ErrWorkerAlreadySettled, id, disp.State)
 		}
 		o.archiveFromControllerIfMissing(ctx, id)
 		state := WorkerStateStopped
@@ -800,9 +807,31 @@ func (o *Orchestrator) WorkerStop(ctx context.Context, dispatchID, callerFP, req
 
 // WorkerAbandon fences a dispatch as abandoned with no process or filesystem action.
 func (o *Orchestrator) WorkerAbandon(ctx context.Context, dispatchID, callerFP, requestID string) (WorkerDispatch, error) {
-	return o.updateWorkerStateIdempotent(
-		ctx, dispatchID, callerFP, requestID, "worker-abandon", "state = 'abandoned', auto_release_at = NULL",
-	)
+	id := normalizeDispatchID(dispatchID)
+	hash := PayloadDigest(map[string]string{"dispatch": id})
+	disp, _, err := RunIdempotent(ctx, o.db, o.nowFn, callerFP, requestID, "worker-abandon", hash, func() (WorkerDispatch, error) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+
+		cur, err := o.WorkerShow(ctx, id)
+		if err != nil {
+			return WorkerDispatch{}, err
+		}
+		if cur.State == WorkerStateAbandoned {
+			return cur, nil
+		}
+		if !isStoppableWorkerState(cur.State) {
+			return WorkerDispatch{}, fmt.Errorf("%w: dispatch:%s state=%s", ErrWorkerAlreadySettled, id, cur.State)
+		}
+		if _, err := o.db.ExecContext(ctx, `
+			UPDATE bot_worker_dispatches
+			SET state = 'abandoned', auto_release_at = NULL, updated_at = ?
+			WHERE dispatch_id = ?`, o.nowFn().UTC().Format(tsFormat), id); err != nil {
+			return WorkerDispatch{}, err
+		}
+		return o.WorkerShow(ctx, id)
+	})
+	return disp, err
 }
 
 func (o *Orchestrator) updateWorkerStateIdempotent(
@@ -916,6 +945,10 @@ func isDispatchReleased(d WorkerDispatch) bool {
 
 func isSettleableWorkerState(s WorkerState) bool {
 	return s == WorkerStateStarting || s == WorkerStateReady || s == WorkerStateStartUnknown
+}
+
+func isStoppableWorkerState(s WorkerState) bool {
+	return isSettleableWorkerState(s) || s == WorkerStateStopping || s == WorkerStateStopUnknown
 }
 
 func isValidArchiveKind(k ArchiveKind) bool {

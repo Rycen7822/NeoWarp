@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
 	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
@@ -64,18 +65,20 @@ type CheckReport struct {
 }
 
 type daemonOptions struct {
-	Dispatcher     scheduler.TaskDispatcher
-	Canceller      scheduler.CancelSignaler
-	Inspector      journal.ProcessInspector
-	RedactConfig   redact.Config
-	StoreOptions   store.OpenOptions
-	RepoRoot       string
-	OnReady        func(d *Daemon)
-	UIExecutor     control.UIActionExecutor
-	AutoApproveUI  func() bool
-	CatalogProbe   catalog.Probe
-	RelayConfig    *relay.RelayConfig
-	RevertProvider func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
+	Dispatcher         scheduler.TaskDispatcher
+	Canceller          scheduler.CancelSignaler
+	Inspector          journal.ProcessInspector
+	RedactConfig       redact.Config
+	StoreOptions       store.OpenOptions
+	RepoRoot           string
+	OnReady            func(d *Daemon)
+	UIExecutor         control.UIActionExecutor
+	AutoApproveUI      func() bool
+	CatalogProbe       catalog.Probe
+	RelayConfig        *relay.RelayConfig
+	RevertProvider     func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
+	EnableLiveAdapters bool
+	AdapterFactory     func(providerKind string) (adapters.Adapter, error)
 }
 
 // Daemon wires the headless durable scheduler runtime to the local JSON-RPC 2.0 server.

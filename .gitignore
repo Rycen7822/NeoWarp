@@ -38,6 +38,7 @@ pnpm-debug.log*
 *.sqlite-wal
 *.sqlite-shm
 frame_capture_*.png
+.tear-failures/
 
 # Editor, OS, and local tooling state.
 .DS_Store

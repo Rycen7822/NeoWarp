@@ -9,9 +9,11 @@
   "scripts": {
     "typecheck": "pnpm -r --if-present run typecheck",
     "build": "pnpm -r --if-present run build",
-    "test": "pnpm -r --if-present run test"
+    "test": "pnpm -r --if-present run test",
+    "test:tear": "node tests/tear/run.mjs"
   },
   "devDependencies": {
+    "@anomaly/tear": "^0.4.0",
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"

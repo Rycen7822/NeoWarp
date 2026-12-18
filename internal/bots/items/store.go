@@ -385,8 +385,8 @@ func (s *Store) Add(ctx context.Context, req AddRequest) (Item, error) {
 	uid := newUID("item")
 
 	if err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var nextNum int
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(number), 0) + 1 FROM bot_items`).Scan(&nextNum); err != nil {
+		nextNum, err := allocateItemNumberTx(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -419,6 +419,27 @@ func (s *Store) Add(ctx context.Context, req AddRequest) (Item, error) {
 		return Item{}, err
 	}
 	return s.Get(ctx, uid)
+}
+
+func allocateItemNumberTx(ctx context.Context, tx *sql.Tx) (int, error) {
+	var maxExisting int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(number), 0) FROM bot_items`).Scan(&maxExisting); err != nil {
+		return 0, err
+	}
+	var lastCounter int
+	err := tx.QueryRowContext(ctx, `SELECT last_number FROM bot_item_counters WHERE id = 1`).Scan(&lastCounter)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	nextNum := max(maxExisting, lastCounter) + 1
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO bot_item_counters (id, last_number) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET last_number = MAX(last_number, excluded.last_number)`,
+		nextNum,
+	); err != nil {
+		return 0, err
+	}
+	return nextNum, nil
 }
 
 // Get loads one item by UID.

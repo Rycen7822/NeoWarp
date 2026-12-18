@@ -71,7 +71,9 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func runDaemon(parentCtx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) error {
-	return runDaemonWithOptions(parentCtx, cfg, stdin, stdout, stderr, daemonOptions{})
+	return runDaemonWithOptions(parentCtx, cfg, stdin, stdout, stderr, daemonOptions{
+		EnableLiveAdapters: os.Getenv("NEOWARP_DISABLE_LIVE_ADAPTERS") != "1",
+	})
 }
 
 func runDaemonWithOptions(

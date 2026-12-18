@@ -827,8 +827,9 @@ func (r *MemoryRecord) Forget(
 	if err := writeAtomicText(memPath, next); err != nil {
 		return false, "", err
 	}
+	nextBase, _ := DropMemoryFact(st.text, fact)
 	st.version++
-	st.text = next
+	st.text = nextBase
 	r.noteRemovedLocked(st, change.Removed)
 	if author.Kind == "" {
 		author.Kind = "forget"
@@ -893,6 +894,10 @@ func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string
 		return false, err
 	}
 	current := string(raw)
+	if !st.initialized {
+		st.text = current
+		st.initialized = true
+	}
 	presentKeys := factKeySet(current)
 
 	var liveAdded []MemoryLine
@@ -928,7 +933,7 @@ func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string
 		return false, err
 	}
 	st.version++
-	st.text = next
+	st.text = ApplyMemoryChange(st.text, inverse)
 	if len(actual.Removed) > 0 {
 		r.noteRemovedLocked(st, actual.Removed)
 	}

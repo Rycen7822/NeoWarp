@@ -40,6 +40,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 	nameSig := ui.NewSignal("")
 	agentSig := ui.NewSignal("codex")
 	purposeSig := ui.NewSignal("")
+	errSig := ui.NewSignal("")
 	selectedTpl := ui.NewSignal(templates[0].ID)
 	var initSkills []string
 	for _, sk := range templates[0].Skills {
@@ -128,16 +129,28 @@ func CreationWizardView(props WizardProps) ui.Element {
 				botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Raw.Background), 5)...,
 			)
 
+			if errMsg := errSig.Get(); errMsg != "" {
+				ui.Text(errMsg).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(p.StatusError)),
+				)
+			}
+
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
 				actionChip(t, "Create Bot", "Submit new bot", true, false, func() {
 					botName := strings.TrimSpace(nameSig.Peek())
 					if botName == "" {
+						errSig.Set("Please enter a bot name.")
 						return
 					}
+					errSig.Set("")
 					var skills []string
+					templateID := ""
 					if modeSig.Peek() == "template" {
+						templateID = selectedTpl.Peek()
 						for _, tpl := range templates {
-							if tpl.ID == selectedTpl.Peek() {
+							if tpl.ID == templateID {
 								for _, sk := range tpl.Skills {
 									if selectedSkills.PeekHas(sk.Name) {
 										skills = append(skills, sk.Name)
@@ -155,7 +168,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 						Mode:           modeSig.Peek(),
 						Name:           botName,
 						Agent:          agentSig.Peek(),
-						TemplateID:     selectedTpl.Peek(),
+						TemplateID:     templateID,
 						Purpose:        strings.TrimSpace(purposeSig.Peek()),
 						SelectedSkills: skills,
 						ImportSource:   importSrc,
@@ -329,10 +342,16 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.StatusError)),
 			)
-			actionChip(t, "Retry", "Retry bot kickoff", true, false, func() {
-				if mod.Actions != nil {
-					mod.Actions.RetryKickoff(kick.BotID)
-				}
+			ui.Row().Style(s.Gap(6)).Children(func() {
+				actionChip(t, "Retry", "Retry bot kickoff", true, false, func() {
+					if mod.Actions != nil {
+						mod.Actions.RetryKickoff(kick.BotID)
+					}
+				})
+				actionChip(t, "Close", "Dismiss kickoff error", false, false, func() {
+					mod.State.Kickoff.Set(KickoffState{})
+					mod.State.WizardOpen.Set(false)
+				})
 			})
 		}
 	})
