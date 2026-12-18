@@ -1,4 +1,4 @@
-import { assert, choice, g, generated, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, g, generated, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type Act =
@@ -218,7 +218,7 @@ export const openuiBoundsAndSpecTest = test<Act, { ops: number }, { openui: type
       choice<Act>(
         {
           op: "check_split_fence_md",
-          rawMd: "Intro\n```openui\nroot = Markdown(\"```go\\nfmt.Println(1)\\n```\")\n```\nOutro",
+          rawMd: "Intro\n```openui\nroot = Markdown(\"```go\nfmt.Println(1)\n```\")\n```\nOutro",
         },
         1,
       ),
@@ -236,9 +236,6 @@ export const openuiBoundsAndSpecTest = test<Act, { ops: number }, { openui: type
     const r = raw as Reply;
     assert(!r.panicked, "no-panic", `${sent.action.op} panicked: ${r.panic ?? ""}`);
     assert(r.ok, "action-ok", `${sent.action.op} failed: ${r.error ?? ""}`);
-    if (sent.action.op === "check_round_extreme" && r.jsonMarshalOk === false) {
-      knownBug("BUG-OUI-6-round-extreme-nan-inf", { issue: "tear-audit-2026-12-18" });
-    }
     assert(
       r.jsonMarshalOk !== false,
       "json-marshal-safe",
@@ -249,39 +246,45 @@ export const openuiBoundsAndSpecTest = test<Act, { ops: number }, { openui: type
         assert(r.streamMatches === true, "stream-equals-batch", `StreamParser != ParseBatch: ${r.error ?? ""}`);
         break;
       case "check_left_deep_sum":
-        if (!(r.rootText === String(sent.action.depth) || (r.errorCount ?? 0) > 0)) {
-          knownBug("BUG-OUI-3-left-deep-sum-no-silent-zero", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          r.rootText === String(sent.action.depth) || (r.errorCount ?? 0) > 0,
+          "left-deep-sum-no-silent-zero",
+          `Left-deep sum silently returned ${JSON.stringify(r.rootText)} with 0 errors`,
+        );
         break;
       case "check_dag_blowup":
-        if (!((r.summaryBytes ?? 0) <= 512 * 1024 && (r.serializeBytes ?? 0) <= 512 * 1024)) {
-          knownBug("BUG-OUI-2-dag-node-count-bounded", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          (r.summaryBytes ?? 0) <= 512 * 1024 && (r.serializeBytes ?? 0) <= 512 * 1024,
+          "dag-node-count-bounded",
+          `DAG exceeded bounds: summaryBytes=${r.summaryBytes} serializeBytes=${r.serializeBytes}`,
+        );
         break;
       case "check_string_blowup":
-        if (!((r.summaryBytes ?? 0) <= 1024 * 1024)) {
-          knownBug("BUG-OUI-1-string-concat-bounded", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          (r.summaryBytes ?? 0) <= 1024 * 1024,
+          "string-concat-bounded",
+          `String concat exceeded bounds: summaryBytes=${r.summaryBytes}`,
+        );
         break;
       case "check_mathtree_blowup":
-        if ((r.mathElements ?? 0) > 10000 || (r.summaryBytes ?? 0) > 512 * 1024) {
-          knownBug("BUG-OUI-10-mathtree-respects-budget", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          (r.mathElements ?? 0) <= 10000 && (r.summaryBytes ?? 0) <= 512 * 1024,
+          "mathtree-respects-budget",
+          `applyMathTree exceeded budget: elements=${r.mathElements} summaryBytes=${r.summaryBytes}`,
+        );
         break;
       case "check_split_fence_md":
-        if (r.openuiSegValid !== true) {
-          knownBug("BUG-OUI-8-split-openui-fence-safe", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(r.openuiSegValid === true, "split-openui-fence-safe", "SplitOpenUISegments broke nested fence");
         break;
       case "check_split_newline_esc":
-        if (r.rootText !== "ok") {
-          knownBug("BUG-OUI-7-split-newline-escape", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          r.rootText === "ok" && (r.errorCount ?? 0) === 0,
+          "split-newline-escape",
+          `Expected rootText="ok" with 0 errors, got ${JSON.stringify(r.rootText)} errs=${r.errorCount}`,
+        );
         break;
       case "check_sync_deadlock":
-        if (r.deadlocked) {
-          knownBug("BUG-OUI-4-sync-document-no-deadlock", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(!r.deadlocked, "sync-document-no-deadlock", "RenderDocument + SyncDocument deadlocked");
         break;
       case "check_query_rerun_fail":
         assert(
@@ -291,9 +294,7 @@ export const openuiBoundsAndSpecTest = test<Act, { ops: number }, { openui: type
         );
         break;
       case "check_query_dep_order":
-        if (r.staleQueryUsed) {
-          knownBug("BUG-OUI-9-query-dep-order-no-stale-call", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(!r.staleQueryUsed, "query-dep-order-no-stale-call", "Dependent query ran with stale upstream value");
         break;
     }
   },

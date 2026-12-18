@@ -33,12 +33,42 @@ func (d reactiveDeps) empty() bool {
 	return len(d.vars) == 0 && !d.hasQueryOrMut
 }
 
+const maxRenderNodes = 2000
+
 type renderCtx struct {
-	t        kit.Tokens
-	mdOpts   *markdown.Options
-	rt       *Runtime
-	doc      *Document
-	onAction func(ActionEvent)
+	t             kit.Tokens
+	mdOpts        *markdown.Options
+	rt            *Runtime
+	doc           *Document
+	onAction      func(ActionEvent)
+	renderedNodes int
+	limitReached  bool
+	active        bool
+}
+
+func (rc *renderCtx) runPass(fn func()) {
+	if rc.active {
+		fn()
+		return
+	}
+	rc.renderedNodes = 0
+	rc.limitReached = false
+	rc.active = true
+	defer func() { rc.active = false }()
+	fn()
+}
+
+func (rc *renderCtx) claimRenderNode() bool {
+	if rc.limitReached {
+		return false
+	}
+	rc.renderedNodes++
+	if rc.renderedNodes > maxRenderNodes {
+		rc.limitReached = true
+		renderErrorBadge(rc.t, "OpenUI render node budget exceeded")
+		return false
+	}
+	return true
 }
 
 // RenderDocument mounts an OpenUI Document natively onto MyGo primitives,
@@ -97,24 +127,28 @@ func (rc *renderCtx) renderRoot() {
 	if rc.doc == nil {
 		return
 	}
-	if st, ok := rc.doc.Statements[rc.doc.EntryName]; ok && st != nil && st.Expr != nil {
-		if !isDirectComponentExpr(rc.doc, st.Expr) {
-			deps := collectReactiveDeps(rc.doc, st.Expr)
-			if !deps.empty() {
-				expr := st.Expr
-				entry := rc.doc.EntryName
-				ui.Dynamic(func() {
-					rc.trackDeps(deps)
-					val := rc.evalLive(expr, entry, nil)
-					rc.renderDynamicValue(val, "")
-				})
-				return
+	rc.runPass(func() {
+		if st, ok := rc.doc.Statements[rc.doc.EntryName]; ok && st != nil && st.Expr != nil {
+			if !isDirectComponentExpr(rc.doc, st.Expr) {
+				deps := collectReactiveDeps(rc.doc, st.Expr)
+				if !deps.empty() {
+					expr := st.Expr
+					entry := rc.doc.EntryName
+					ui.Dynamic(func() {
+						rc.runPass(func() {
+							rc.trackDeps(deps)
+							val := rc.evalLive(expr, entry, nil)
+							rc.renderDynamicValue(val, "")
+						})
+					})
+					return
+				}
 			}
 		}
-	}
-	if rc.doc.Root != nil {
-		rc.renderNodeSafe(rc.doc.Root, "")
-	}
+		if rc.doc.Root != nil {
+			rc.renderNodeSafe(rc.doc.Root, "")
+		}
+	})
 }
 
 func (rc *renderCtx) trackDeps(deps reactiveDeps) {
@@ -218,7 +252,7 @@ func (rc *renderCtx) optionalReactiveText(node *ComponentNode, propName string, 
 }
 
 func (rc *renderCtx) renderNodeSafe(node *ComponentNode, formName string) {
-	if node == nil {
+	if node == nil || !rc.claimRenderNode() {
 		return
 	}
 	defer func() {
@@ -411,10 +445,12 @@ func (rc *renderCtx) renderReactiveLeaf(node *ComponentNode, formName string) {
 			stmtID := node.StatementID
 			locals := node.locals
 			ui.Dynamic(func() {
-				rc.trackDeps(deps)
-				if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
-					rc.renderLeafStatic(fresh, formName)
-				}
+				rc.runPass(func() {
+					rc.trackDeps(deps)
+					if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
+						rc.renderLeafStatic(fresh, formName)
+					}
+				})
 			})
 			return
 		}
@@ -497,7 +533,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		})
 
 	case "Table":
-		renderTableNode(t, node)
+		rc.renderTableNode(node)
 
 	case "List":
 		rc.renderListNode(node, formName)
@@ -526,6 +562,9 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 }
 
 func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName string) {
+	if rc.limitReached {
+		return
+	}
 	chExpr := rc.propExpr(node, propName)
 	if chExpr == nil {
 		rc.renderDynamicValue(node.Props[propName], formName)
@@ -534,6 +573,9 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 	unwrapped := unwrapRefToArray(rc.doc, chExpr)
 	if arr, ok := unwrapped.(*ArrayExpr); ok {
 		for _, elExpr := range arr.Elements {
+			if rc.limitReached {
+				break
+			}
 			rc.renderChildExpr(elExpr, node.StatementID, formName, node.locals)
 		}
 		return
@@ -548,8 +590,10 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 		stmtID := node.StatementID
 		locals := node.locals
 		ui.Dynamic(func() {
-			rc.trackDeps(deps)
-			rc.renderDynamicValue(rc.evalLive(expr, stmtID, locals), formName)
+			rc.runPass(func() {
+				rc.trackDeps(deps)
+				rc.renderDynamicValue(rc.evalLive(expr, stmtID, locals), formName)
+			})
 		})
 		return
 	}
@@ -557,6 +601,9 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 }
 
 func (rc *renderCtx) renderChildExpr(elExpr Expr, parentStmtID, formName string, locals map[string]any) {
+	if rc.limitReached {
+		return
+	}
 	if isDirectComponentExpr(rc.doc, elExpr) {
 		val := rc.evalLive(elExpr, parentStmtID, locals)
 		rc.renderDynamicValue(val, formName)
@@ -566,9 +613,11 @@ func (rc *renderCtx) renderChildExpr(elExpr Expr, parentStmtID, formName string,
 	if !deps.empty() {
 		expr := elExpr
 		ui.Dynamic(func() {
-			rc.trackDeps(deps)
-			val := rc.evalLive(expr, parentStmtID, locals)
-			rc.renderDynamicValue(val, formName)
+			rc.runPass(func() {
+				rc.trackDeps(deps)
+				val := rc.evalLive(expr, parentStmtID, locals)
+				rc.renderDynamicValue(val, formName)
+			})
 		})
 		return
 	}
@@ -577,11 +626,17 @@ func (rc *renderCtx) renderChildExpr(elExpr Expr, parentStmtID, formName string,
 }
 
 func (rc *renderCtx) renderDynamicValue(val any, formName string) {
+	if rc.limitReached {
+		return
+	}
 	switch x := val.(type) {
 	case *ComponentNode:
 		rc.renderNodeSafe(x, formName)
 	case []any:
 		for _, el := range x {
+			if rc.limitReached {
+				break
+			}
 			if cn, ok := el.(*ComponentNode); ok {
 				rc.renderNodeSafe(cn, formName)
 			}
@@ -632,12 +687,18 @@ func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool
 	})
 }
 
-func renderGridCells(count, cols int, gap float32, renderCell func(idx int)) {
+func (rc *renderCtx) renderGridCells(count, cols int, gap float32, renderCell func(idx int)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 		for i := 0; i < count; i += cols {
+			if rc.limitReached {
+				break
+			}
 			end := min(i+cols, count)
 			ui.Row().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 				for idx := i; idx < end; idx++ {
+					if rc.limitReached {
+						break
+					}
 					cellIdx := idx
 					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						renderCell(cellIdx)
@@ -653,13 +714,13 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 	gap := propFloat32(node, "gap", float32(rc.t.Ruler.PanelRadius))
 	chExpr := unwrapRefToArray(rc.doc, rc.propExpr(node, "children"))
 	if arr, ok := chExpr.(*ArrayExpr); ok {
-		renderGridCells(len(arr.Elements), cols, gap, func(idx int) {
+		rc.renderGridCells(len(arr.Elements), cols, gap, func(idx int) {
 			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals)
 		})
 		return
 	}
 	children := toNodeSlice(node.Props["children"])
-	renderGridCells(len(children), cols, gap, func(idx int) {
+	rc.renderGridCells(len(children), cols, gap, func(idx int) {
 		rc.renderNodeSafe(children[idx], formName)
 	})
 }
@@ -716,6 +777,9 @@ func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(r.PanelRadius))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			for _, it := range items {
+				if !rc.claimRenderNode() {
+					break
+				}
 				val := propString(it, "value")
 				lbl := propString(it, "label")
 				rc.renderChoiceChip(
@@ -730,18 +794,21 @@ func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
 			}
 		})
 		ui.Dynamic(func() {
-			cur := active.Get()
-			for _, it := range items {
-				if propString(it, "value") == cur {
-					rc.renderChildrenProp(it, "children", formName)
-					break
+			rc.runPass(func() {
+				cur := active.Get()
+				for _, it := range items {
+					if propString(it, "value") == cur {
+						rc.renderChildrenProp(it, "children", formName)
+						break
+					}
 				}
-			}
+			})
 		})
 	})
 }
 
-func renderTableNode(t kit.Tokens, node *ComponentNode) {
+func (rc *renderCtx) renderTableNode(node *ComponentNode) {
+	t := rc.t
 	p := t.Palette
 	r := t.Ruler
 	cols := toNodeSlice(node.Props["columns"])
@@ -782,6 +849,9 @@ func renderTableNode(t kit.Tokens, node *ComponentNode) {
 			}
 		})
 		for ri := 0; ri < rowCount; ri++ {
+			if !rc.claimRenderNode() {
+				break
+			}
 			bg := p.Raw.Background
 			if ri%2 == 1 {
 				bg = p.Surface1
@@ -818,11 +888,17 @@ func (rc *renderCtx) renderListNode(node *ComponentNode, formName string) {
 	p := t.Palette
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		for _, item := range arr {
+			if rc.limitReached {
+				break
+			}
 			if cn, ok := item.(*ComponentNode); ok {
 				rc.renderNodeSafe(cn, formName)
 				continue
 			}
 			if item != nil {
+				if !rc.claimRenderNode() {
+					break
+				}
 				ui.Text("\u2022 "+toStringJS(item)).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.TextColor(kit.Color(p.TextMain)),
@@ -1009,6 +1085,9 @@ func (rc *renderCtx) renderSelectNode(node *ComponentNode, formName string) {
 
 	ui.Row().Role(ui.RoleGroup).Label("Select "+name).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 		for _, it := range items {
+			if !rc.claimRenderNode() {
+				break
+			}
 			val := propString(it, "value")
 			lbl := propString(it, "label")
 			rc.renderChoiceChip(

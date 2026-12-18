@@ -1031,3 +1031,212 @@ func TestOpenUISecurityAndParserEvalHardening(t *testing.T) {
 		t.Fatalf("expected @Set with omitted normalized to nil, got %#v", got)
 	}
 }
+
+func TestRuntimeSyncDocumentDoesNotDeadlockMountedSignal(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	doc1 := ParseBatch(lib, "$x = \"v1\"\n$y = \"init\"\nroot = Stack([Text(\"Val: \" + $x), Text(\"Y: \" + $y)])")
+	doc2 := ParseBatch(lib, "$x = \"v2\"\n$y = \"next\"\nroot = Stack([Text(\"Val: \" + $x), Text(\"Y: \" + $y)])")
+	rt := NewRuntime(nil)
+	rt.SyncDocument(doc1)
+
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	tokens := kit.ResolveTokens(kit.Tokens{Palette: pal, Ruler: theme.DefaultLayoutRuler()})
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  tokens,
+			Doc:     doc1,
+			Runtime: rt,
+		})
+	}, 480, 320)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("Val: v1") || !tt.HasText("Y: init") {
+		t.Fatalf("expected initial state rendered, texts=%v", tt.Texts())
+	}
+
+	rt.SetState("$y", "user-edited")
+	rt.SyncDocument(doc2)
+	tt.Frame()
+	if !tt.HasText("Val: v2") {
+		t.Fatalf("expected untouched $x updated to v2, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Y: user-edited") {
+		t.Fatalf("expected user-touched $y preserved across SyncDocument, texts=%v", tt.Texts())
+	}
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUIBudgetsDoSAndEvalBoundaries(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+
+	strLines := make([]string, 0, 20)
+	strLines = append(strLines, `s0 = "0123456789abcdef"`)
+	for i := 1; i <= 18; i++ {
+		strLines = append(strLines, fmt.Sprintf("s%d = s%d + s%d", i, i-1, i-1))
+	}
+	strLines = append(strLines, "root = Text(s18)")
+	strDoc := ParseBatch(lib, strings.Join(strLines, "\n"))
+	if !hasDiagCode(strDoc.Errors, "string-budget-exceeded") {
+		t.Fatalf("expected string-budget-exceeded diagnostic, got %+v", strDoc.Errors)
+	}
+	strSum, err := json.Marshal(strDoc.Summarize())
+	if err != nil || len(strSum) > 512*1024 {
+		t.Fatalf("expected bounded JSON summary for string DoS, err=%v len=%d", err, len(strSum))
+	}
+
+	dagLines := make([]string, 0, 18)
+	dagLines = append(dagLines, `n0 = Text("x")`)
+	for i := 1; i <= 16; i++ {
+		dagLines = append(dagLines, fmt.Sprintf("n%d = Stack([n%d, n%d])", i, i-1, i-1))
+	}
+	dagLines = append(dagLines, "root = n16")
+	dagDoc := ParseBatch(lib, strings.Join(dagLines, "\n"))
+	dagSum, err := json.Marshal(dagDoc.Summarize())
+	if err != nil || len(dagSum) > 512*1024 {
+		t.Fatalf("expected bounded Summarize for DAG, err=%v len=%d", err, len(dagSum))
+	}
+	dagSer := SerializeTree(dagDoc.Root, lib, dagDoc.StateDefaults)
+	if len(dagSer) > 512*1024 {
+		t.Fatalf("expected bounded SerializeTree for DAG, len=%d", len(dagSer))
+	}
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	tokens := kit.ResolveTokens(kit.Tokens{Palette: pal, Ruler: theme.DefaultLayoutRuler()})
+	rtDag := NewRuntime(nil)
+	rtDag.SyncDocument(dagDoc)
+	ttDag := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: dagDoc, Runtime: rtDag})
+	}, 640, 480)
+	defer ttDag.Close()
+	ttDag.Frame()
+	if !ttDag.HasText("OpenUI render node budget exceeded") {
+		t.Fatalf("expected DAG render to cap at node budget, texts_len=%d", len(ttDag.Texts()))
+	}
+	assertOpenUIReactiveClean(t, ttDag)
+
+	mathLines := make([]string, 0, 19)
+	mathLines = append(mathLines, "v0 = [-1]")
+	for i := 1; i <= 16; i++ {
+		mathLines = append(mathLines, fmt.Sprintf("v%d = [v%d, v%d]", i, i-1, i-1))
+	}
+	mathLines = append(mathLines, "res = @Abs(v16)", "root = List(res)")
+	mathDoc := ParseBatch(lib, strings.Join(mathLines, "\n"))
+	if !hasDiagCode(mathDoc.Errors, "eval-budget-exceeded") {
+		t.Fatalf("expected eval-budget-exceeded for @Abs DAG, got %+v", mathDoc.Errors)
+	}
+
+	ones := make([]string, 200)
+	for i := range ones {
+		ones[i] = "1"
+	}
+	deepSumSrc := fmt.Sprintf("total = %s\nroot = Stat(\"Sum\", total)", strings.Join(ones, " + "))
+	deepSumDoc := ParseBatch(lib, deepSumSrc)
+	if !hasDiagCode(deepSumDoc.Errors, "eval-depth-exceeded") {
+		t.Fatalf("expected eval-depth-exceeded for depth-200 left-deep sum, got %+v", deepSumDoc.Errors)
+	}
+
+	for _, tc := range []struct {
+		src  string
+		want float64
+	}{
+		{`root = Stat("R", @Round(1.5, 400))`, 1.5},
+		{`root = Stat("R", @Round(1.5, -400))`, 0},
+		{`root = Stat("R", @Round(1234, -2))`, 1200},
+	} {
+		rd := ParseBatch(lib, tc.src)
+		if _, err := json.Marshal(rd.Summarize()); err != nil {
+			t.Fatalf("Round summary marshal failed for %s: %v", tc.src, err)
+		}
+		if rd.Root == nil || rd.Root.Props["value"] != tc.want {
+			t.Fatalf("%s: got %#v want %v", tc.src, rd.Root.Props["value"], tc.want)
+		}
+	}
+
+	escSrc := "a = \"foo\\\n\"\nroot = Text(\"ok\")"
+	escBatch := ParseBatch(lib, escSrc)
+	if escBatch.Root == nil || propString(escBatch.Root, "text") != "ok" || len(escBatch.Errors) != 0 {
+		t.Fatalf("expected escaped newline string to terminate cleanly, root=%+v errs=%+v", escBatch.Root, escBatch.Errors)
+	}
+	sp := NewStreamParser(lib)
+	for _, ch := range []string{"a = \"foo\\", "\n\"\n", "root = Text(\"ok\")"} {
+		sp.WriteChunk(ch)
+	}
+	escStream := sp.End()
+	if !reflect.DeepEqual(normalizeJSONValue(t, escStream.Summarize()), normalizeJSONValue(t, escBatch.Summarize())) {
+		t.Fatalf("stream != batch for trailing-backslash-newline string")
+	}
+}
+
+func TestOpenUIQueryTopologicalOrderAndCycles(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		`$id = "1"`,
+		`q2 = Query("fetchDetail", {id: $id, key: q1}, "none")`,
+		`q1 = Query("fetchKey", {id: $id}, "init")`,
+		`root = Text(q2)`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+	var calls []string
+	failKey := false
+	rt := NewRuntime(func(tool string, args map[string]any) (any, error) {
+		if tool == "fetchKey" {
+			id := fmt.Sprintf("%v", args["id"])
+			calls = append(calls, "fetchKey:"+id)
+			if failKey {
+				return nil, errors.New("upstream error")
+			}
+			return "k-" + id, nil
+		}
+		if tool == "fetchDetail" {
+			id := fmt.Sprintf("%v", args["id"])
+			key := fmt.Sprintf("%v", args["key"])
+			calls = append(calls, "fetchDetail:"+id+":"+key)
+			if key != "k-"+id {
+				t.Errorf("stale dependency call: id=%s key=%s", id, key)
+			}
+			return "detail-" + id + "-" + key, nil
+		}
+		return nil, nil
+	})
+	rt.SyncDocument(doc)
+	rt.SetState("$id", "2")
+	wantCalls := []string{"fetchKey:1", "fetchDetail:1:k-1", "fetchKey:2", "fetchDetail:2:k-2"}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("query call order mismatch: got=%v want=%v", calls, wantCalls)
+	}
+
+	failKey = true
+	rt.SetState("$id", "3")
+	if len(calls) != 5 || calls[4] != "fetchKey:3" {
+		t.Fatalf("expected downstream q2 blocked when upstream q1 fails, calls=%v", calls)
+	}
+	evalDoc := rt.EvaluateCurrent()
+	if propString(evalDoc.Root, "text") != "detail-2-k-2" {
+		t.Fatalf("expected latest successful result retained after failed re-run, got %q", propString(evalDoc.Root, "text"))
+	}
+
+	cycleSrc := strings.Join([]string{
+		`qa = Query("tA", {b: qb}, "defA")`,
+		`qb = Query("tB", {a: qa}, "defB")`,
+		`qok = Query("tOK", {}, "defOK")`,
+		`root = Stack([Text(qa), Text(qok)])`,
+	}, "\n")
+	cycleDoc := ParseBatch(lib, cycleSrc)
+	var cycleCalls []string
+	rtCycle := NewRuntime(func(tool string, _ map[string]any) (any, error) {
+		cycleCalls = append(cycleCalls, tool)
+		return "ok", nil
+	})
+	rtCycle.SyncDocument(cycleDoc)
+	if !reflect.DeepEqual(cycleCalls, []string{"tOK"}) {
+		t.Fatalf("expected only non-cyclic query to run, got calls=%v", cycleCalls)
+	}
+}
+
+func hasDiagCode(diags []Diagnostic, code string) bool {
+	for _, d := range diags {
+		if d.Code == code {
+			return true
+		}
+	}
+	return false
+}

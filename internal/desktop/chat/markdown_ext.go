@@ -431,6 +431,49 @@ type BodySegment struct {
 	Text string
 }
 
+func parseBacktickFence(line string) (ticks int, rest string, ok bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	for ticks < len(trimmed) && trimmed[ticks] == '`' {
+		ticks++
+	}
+	if ticks < 3 {
+		return 0, "", false
+	}
+	rest = trimmed[ticks:]
+	if strings.Contains(rest, "```") {
+		return 0, "", false
+	}
+	return ticks, rest, true
+}
+
+func advanceOpenUIQuote(line string, quote byte) byte {
+	esc := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if quote != 0 {
+			if esc {
+				esc = false
+				continue
+			}
+			if ch == '\\' {
+				esc = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '#' || (ch == '/' && i+1 < len(line) && line[i+1] == '/') {
+			break
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+		}
+	}
+	return quote
+}
+
 // SplitOpenUISegments splits raw assistant text around fenced ```openui blocks
 // (skipping ```openui-js) so Markdown and native OpenUI views render inline.
 func SplitOpenUISegments(raw string) []BodySegment {
@@ -446,6 +489,9 @@ func SplitOpenUISegments(raw string) []BodySegment {
 	var ouiBuf []string
 	inOpenUI := false
 	inOtherFence := false
+	openTicks := 0
+	otherTicks := 0
+	var quote byte
 
 	flushMD := func() {
 		if len(mdBuf) == 0 {
@@ -469,31 +515,48 @@ func SplitOpenUISegments(raw string) []BodySegment {
 	}
 
 	for _, ln := range lines {
-		trim := strings.TrimSpace(ln)
 		if inOpenUI {
-			if strings.HasPrefix(trim, "```") {
-				inOpenUI = false
-				flushOUI()
-			} else {
-				ouiBuf = append(ouiBuf, ln)
+			if quote == 0 {
+				if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= openTicks && strings.TrimSpace(rest) == "" {
+					inOpenUI = false
+					openTicks = 0
+					flushOUI()
+					continue
+				}
 			}
+			ouiBuf = append(ouiBuf, ln)
+			quote = advanceOpenUIQuote(ln, quote)
 			continue
 		}
 		if inOtherFence {
 			mdBuf = append(mdBuf, ln)
-			if strings.HasPrefix(trim, "```") {
+			if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= otherTicks && strings.TrimSpace(rest) == "" {
 				inOtherFence = false
+				otherTicks = 0
 			}
 			continue
 		}
-		if strings.HasPrefix(trim, "```") {
-			tag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trim, "```")))
-			if tag == "openui" || strings.HasPrefix(tag, "openui ") {
+		if ticks, rest, ok := parseBacktickFence(ln); ok {
+			restTrim := strings.TrimSpace(rest)
+			tag := restTrim
+			inlineCode := ""
+			if sp := strings.IndexAny(restTrim, " \t"); sp >= 0 {
+				tag = restTrim[:sp]
+				inlineCode = strings.TrimSpace(restTrim[sp+1:])
+			}
+			if strings.ToLower(tag) == "openui" {
 				flushMD()
 				inOpenUI = true
+				openTicks = ticks
+				quote = 0
+				if inlineCode != "" {
+					ouiBuf = append(ouiBuf, inlineCode)
+					quote = advanceOpenUIQuote(inlineCode, 0)
+				}
 				continue
 			}
 			inOtherFence = true
+			otherTicks = ticks
 			mdBuf = append(mdBuf, ln)
 			continue
 		}

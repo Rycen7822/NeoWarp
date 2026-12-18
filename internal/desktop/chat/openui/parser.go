@@ -1,7 +1,6 @@
 package openui
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -426,6 +425,7 @@ func SplitStatements(prepared string, eof bool) (completed []string, pending str
 				}
 			}
 		}
+		esc = false
 	}
 
 	nextNonEmptyFirst := func(from int) (byte, bool) {
@@ -1256,40 +1256,71 @@ func collectExprRefs(expr Expr) []string {
 	return refs
 }
 
+const (
+	maxSerializeNodes = 5000
+	maxSerializeBytes = 512 * 1024
+	serializeHeadroom = 1024
+)
+
+type treeSerializer struct {
+	lib      *LibrarySpec
+	buf      strings.Builder
+	nodes    int
+	exceeded bool
+}
+
 // SerializeTree serializes an evaluated component tree back into OpenUI Lang
 // source text per spec section 9.2 for round-trip conformance.
 func SerializeTree(root *ComponentNode, lib *LibrarySpec, stateDefaults map[string]any) string {
 	if root == nil {
 		return ""
 	}
-	var lines []string
-	lines = append(lines, "root = "+serializeValue(root, lib))
-	if len(stateDefaults) > 0 {
+	s := &treeSerializer{lib: lib}
+	s.buf.WriteString("root = ")
+	s.writeValue(root, 0)
+	if len(stateDefaults) > 0 && !s.exceeded {
 		keys := make([]string, 0, len(stateDefaults))
 		for k := range stateDefaults {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			lines = append(lines, fmt.Sprintf("%s = %s", k, serializeValue(stateDefaults[k], lib)))
+			if s.exceeded || s.buf.Len()+len(k)+4 >= maxSerializeBytes-serializeHeadroom {
+				s.exceeded = true
+				break
+			}
+			s.buf.WriteByte('\n')
+			s.buf.WriteString(k)
+			s.buf.WriteString(" = ")
+			s.writeValue(stateDefaults[k], 0)
 		}
 	}
-	return strings.Join(lines, "\n")
+	return s.buf.String()
 }
 
 func serializeValue(v any, lib *LibrarySpec) string {
-	return serializeValueDepth(v, lib, 0)
+	s := &treeSerializer{lib: lib}
+	s.writeValue(v, 0)
+	return s.buf.String()
 }
 
-func serializeValueDepth(v any, lib *LibrarySpec, depth int) string {
-	if v == nil || depth >= maxParseDepth {
-		return "null"
+func (s *treeSerializer) writeValue(v any, depth int) {
+	if v == nil || depth >= maxParseDepth || s.exceeded {
+		s.buf.WriteString("null")
+		return
+	}
+	s.nodes++
+	if s.nodes > maxSerializeNodes || s.buf.Len() >= maxSerializeBytes-serializeHeadroom {
+		s.exceeded = true
+		s.buf.WriteString("null")
+		return
 	}
 	depth++
 	switch x := v.(type) {
 	case *ComponentNode:
-		var args []string
-		if spec, ok := lib.LookupComponent(x.Type); ok {
+		s.buf.WriteString(x.Type)
+		s.buf.WriteByte('(')
+		if spec, ok := s.lib.LookupComponent(x.Type); ok {
 			lastNonNull := -1
 			vals := make([]any, len(spec.Props))
 			for i, p := range spec.Props {
@@ -1301,68 +1332,114 @@ func serializeValueDepth(v any, lib *LibrarySpec, depth int) string {
 				}
 			}
 			for i := 0; i <= lastNonNull; i++ {
-				args = append(args, serializeValueDepth(vals[i], lib, depth))
+				if s.exceeded {
+					break
+				}
+				if i > 0 {
+					s.buf.WriteString(", ")
+				}
+				s.writeValue(vals[i], depth)
 			}
 		}
-		return fmt.Sprintf("%s(%s)", x.Type, strings.Join(args, ", "))
+		s.buf.WriteByte(')')
 	case BindingRef:
-		return x.Var
+		s.buf.WriteString(x.Var)
 	case *ActionPlan:
 		if len(x.Actions) == 1 {
-			return serializeActionStepDepth(x.Actions[0], lib, depth)
+			s.writeActionStep(x.Actions[0], depth)
+			return
 		}
-		parts := make([]string, 0, len(x.Actions))
-		for _, st := range x.Actions {
-			parts = append(parts, serializeActionStepDepth(st, lib, depth))
+		s.buf.WriteString("Action([")
+		for i, st := range x.Actions {
+			if s.exceeded {
+				break
+			}
+			if i > 0 {
+				s.buf.WriteString(", ")
+			}
+			s.writeActionStep(st, depth)
 		}
-		return "Action([" + strings.Join(parts, ", ") + "])"
+		s.buf.WriteString("])")
 	case string:
-		return strconv.Quote(x)
+		q := strconv.Quote(x)
+		if s.buf.Len()+len(q) > maxSerializeBytes-serializeHeadroom {
+			s.exceeded = true
+			s.buf.WriteString(`""`)
+			return
+		}
+		s.buf.WriteString(q)
 	case bool:
 		if x {
-			return "true"
+			s.buf.WriteString("true")
+		} else {
+			s.buf.WriteString("false")
 		}
-		return "false"
 	case float64:
-		return formatNumberJS(x)
+		s.buf.WriteString(formatNumberJS(sanitizeFiniteFloat(x)))
 	case []any:
-		parts := make([]string, len(x))
+		s.buf.WriteByte('[')
 		for i, el := range x {
-			parts[i] = serializeValueDepth(el, lib, depth)
+			if s.exceeded {
+				break
+			}
+			if i > 0 {
+				s.buf.WriteString(", ")
+			}
+			s.writeValue(el, depth)
 		}
-		return "[" + strings.Join(parts, ", ") + "]"
+		s.buf.WriteByte(']')
 	case map[string]any:
 		keys := make([]string, 0, len(x))
 		for k := range x {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		parts := make([]string, 0, len(keys))
-		for _, k := range keys {
+		s.buf.WriteByte('{')
+		for i, k := range keys {
+			if s.exceeded {
+				break
+			}
+			if i > 0 {
+				s.buf.WriteString(", ")
+			}
 			keyText := k
 			if !isValidIdentString(k) {
 				keyText = strconv.Quote(k)
 			}
-			parts = append(parts, fmt.Sprintf("%s: %s", keyText, serializeValueDepth(x[k], lib, depth)))
+			if s.buf.Len()+len(keyText)+2 > maxSerializeBytes-serializeHeadroom {
+				s.exceeded = true
+				break
+			}
+			s.buf.WriteString(keyText)
+			s.buf.WriteString(": ")
+			s.writeValue(x[k], depth)
 		}
-		return "{" + strings.Join(parts, ", ") + "}"
+		s.buf.WriteByte('}')
 	default:
-		return "null"
+		s.buf.WriteString("null")
 	}
 }
 
-func serializeActionStepDepth(st ActionStep, lib *LibrarySpec, depth int) string {
-	parts := make([]string, len(st.Args))
+func (s *treeSerializer) writeActionStep(st ActionStep, depth int) {
+	s.buf.WriteByte('@')
+	s.buf.WriteString(st.Action)
+	s.buf.WriteByte('(')
 	for i, a := range st.Args {
+		if s.exceeded {
+			break
+		}
+		if i > 0 {
+			s.buf.WriteString(", ")
+		}
 		if i == 0 && (st.Action == "Set" || st.Action == "Reset" || st.Action == "Run") {
 			if name, ok := a.(string); ok {
-				parts[i] = name
+				s.buf.WriteString(name)
 				continue
 			}
 		}
-		parts[i] = serializeValueDepth(a, lib, depth)
+		s.writeValue(a, depth)
 	}
-	return fmt.Sprintf("@%s(%s)", st.Action, strings.Join(parts, ", "))
+	s.buf.WriteByte(')')
 }
 
 func isValidIdentString(s string) bool {

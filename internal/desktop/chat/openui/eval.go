@@ -299,13 +299,14 @@ func (rt *Runtime) ToolCalls() []ToolCallRecord {
 	return slices.Clone(rt.toolCalls)
 }
 
+type pendingDefault struct {
+	sig *ui.Signal[any]
+	val any
+}
+
 func (rt *Runtime) bindDocumentQuiet(doc *Document) {
 	if rt == nil || doc == nil {
 		return
-	}
-	type pendingDefault struct {
-		sig *ui.Signal[any]
-		val any
 	}
 	var updates []pendingDefault
 	rt.mu.Lock()
@@ -337,19 +338,24 @@ func (rt *Runtime) SyncDocument(doc *Document) {
 	if rt == nil || doc == nil {
 		return
 	}
+	var updates []pendingDefault
 	rt.mu.Lock()
 	rt.doc = doc
 	for k, def := range doc.StateDefaults {
 		rt.defaults[k] = def
 		sig, exists := rt.signals[k]
 		if !exists {
-			sig = ui.NewSignalFunc[any](def, nil)
-			rt.signals[k] = sig
-		} else if !rt.userTouched[k] {
-			sig.Set(def)
+			rt.signals[k] = ui.NewSignalFunc[any](def, nil)
+			continue
+		}
+		if !rt.userTouched[k] && !reflect.DeepEqual(sig.Peek(), def) {
+			updates = append(updates, pendingDefault{sig: sig, val: def})
 		}
 	}
 	rt.mu.Unlock()
+	for _, u := range updates {
+		u.sig.Set(u.val)
+	}
 	rt.docRev.Set(rt.docRev.Peek() + 1)
 	rt.bumpRevision()
 	if !doc.Streaming {
@@ -437,24 +443,24 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
+	order := topoOrderQueries(doc)
+	blocked := make(map[string]bool, len(doc.Queries))
 	anyChanged := false
-	for range len(doc.Queries) + 1 {
-		progressed := false
-		for _, name := range doc.Order {
-			qd, ok := doc.Queries[name]
-			if !ok || rt.queryBlockedByDep(doc, qd) {
-				continue
-			}
-			ran, succeeded := rt.execQuery(doc, tools, name, qd, false)
-			if ran {
-				anyChanged = true
-				if succeeded {
-					progressed = true
-				}
-			}
+	for _, name := range order {
+		qd := doc.Queries[name]
+		if qd == nil || rt.queryBlockedByDep(doc, qd, blocked) {
+			blocked[name] = true
+			continue
 		}
-		if !progressed {
-			break
+		ran, _ := rt.execQuery(doc, tools, name, qd, false)
+		if ran {
+			anyChanged = true
+		}
+		rt.mu.RLock()
+		ready := rt.queryLoaded[name] && !rt.queryFailed[name]
+		rt.mu.RUnlock()
+		if !ready {
+			blocked[name] = true
 		}
 	}
 	if anyChanged {
@@ -462,35 +468,93 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	}
 }
 
-func (rt *Runtime) queryBlockedByDep(doc *Document, qd *QueryDef) bool {
+func collectQueryDeps(doc *Document, qd *QueryDef) []string {
 	refs := append(collectExprRefs(qd.ToolExpr), collectExprRefs(qd.ArgsExpr)...)
 	visited := make(map[string]bool)
-	var check func(name string) bool
-	check = func(name string) bool {
+	depSet := make(map[string]bool)
+	var deps []string
+	var walk func(name string)
+	walk = func(name string) {
 		if visited[name] {
-			return false
+			return
 		}
 		visited[name] = true
 		if _, isQ := doc.Queries[name]; isQ {
-			if name == qd.ID {
-				return true
+			if !depSet[name] {
+				depSet[name] = true
+				deps = append(deps, name)
 			}
-			rt.mu.RLock()
-			ok := rt.queryLoaded[name] && !rt.queryFailed[name]
-			rt.mu.RUnlock()
-			return !ok
+			return
 		}
-		if st, ok := doc.Statements[name]; ok {
+		if st, ok := doc.Statements[name]; ok && st != nil {
 			for _, sub := range collectExprRefs(st.Expr) {
-				if check(sub) {
-					return true
-				}
+				walk(sub)
 			}
 		}
-		return false
 	}
 	for _, r := range refs {
-		if check(r) {
+		walk(r)
+	}
+	return deps
+}
+
+func topoOrderQueries(doc *Document) []string {
+	if doc == nil || len(doc.Queries) == 0 {
+		return nil
+	}
+	orderIdx := make(map[string]int, len(doc.Queries))
+	queryNames := make([]string, 0, len(doc.Queries))
+	for _, name := range doc.Order {
+		if _, ok := doc.Queries[name]; ok {
+			orderIdx[name] = len(queryNames)
+			queryNames = append(queryNames, name)
+		}
+	}
+	inDegree := make(map[string]int, len(queryNames))
+	dependents := make(map[string][]string, len(queryNames))
+	for _, name := range queryNames {
+		deps := collectQueryDeps(doc, doc.Queries[name])
+		inDegree[name] = len(deps)
+		for _, dep := range deps {
+			dependents[dep] = append(dependents[dep], name)
+		}
+	}
+	ready := make([]string, 0, len(queryNames))
+	for _, name := range queryNames {
+		if inDegree[name] == 0 {
+			ready = append(ready, name)
+		}
+	}
+	ordered := make([]string, 0, len(queryNames))
+	for len(ready) > 0 {
+		bestPos := 0
+		for i := 1; i < len(ready); i++ {
+			if orderIdx[ready[i]] < orderIdx[ready[bestPos]] {
+				bestPos = i
+			}
+		}
+		cur := ready[bestPos]
+		ready = append(ready[:bestPos], ready[bestPos+1:]...)
+		ordered = append(ordered, cur)
+		for _, dep := range dependents[cur] {
+			inDegree[dep]--
+			if inDegree[dep] == 0 {
+				ready = append(ready, dep)
+			}
+		}
+	}
+	return ordered
+}
+
+func (rt *Runtime) queryBlockedByDep(doc *Document, qd *QueryDef, blocked map[string]bool) bool {
+	for _, dep := range collectQueryDeps(doc, qd) {
+		if dep == qd.ID || blocked[dep] {
+			return true
+		}
+		rt.mu.RLock()
+		ok := rt.queryLoaded[dep] && !rt.queryFailed[dep]
+		rt.mu.RUnlock()
+		if !ok {
 			return true
 		}
 	}
@@ -732,6 +796,10 @@ const (
 	maxEvalSteps           = 10000
 	maxEachIterations      = 1000
 	maxEachTotalIterations = 5000
+	maxStringBytes         = 256 * 1024
+	maxTotalStringBytes    = 2 * 1024 * 1024
+	maxSummarizeNodes      = 5000
+	maxSummarizeBytes      = 256 * 1024
 )
 
 type stmtMemoKey struct {
@@ -757,6 +825,7 @@ type evalContext struct {
 	depth          int
 	steps          int
 	eachIters      int
+	stringBytes    int
 	budgetExceeded bool
 }
 
@@ -1061,14 +1130,42 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 	return val
 }
 
-func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
-	if expr == nil || e.depth >= maxEvalDepth || e.budgetExceeded {
-		return nil
+func (e *evalContext) step(stmtID string) bool {
+	if e.budgetExceeded {
+		return false
 	}
 	e.steps++
 	if e.steps > maxEvalSteps {
 		e.budgetExceeded = true
 		e.addDiag("eval", "eval-budget-exceeded", stmtID, "", "", "Evaluation step budget exceeded")
+		return false
+	}
+	return true
+}
+
+func (e *evalContext) chargeString(n int, stmtID string) bool {
+	if e.budgetExceeded {
+		return false
+	}
+	if n > maxStringBytes || e.stringBytes+n > maxTotalStringBytes {
+		e.budgetExceeded = true
+		e.addDiag("eval", "string-budget-exceeded", stmtID, "", "", "String byte budget exceeded")
+		return false
+	}
+	e.stringBytes += n
+	return true
+}
+
+func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
+	if expr == nil || e.budgetExceeded {
+		return nil
+	}
+	if e.depth >= maxEvalDepth {
+		e.budgetExceeded = true
+		e.addDiag("eval", "eval-depth-exceeded", stmtID, "", "", "Evaluation depth limit exceeded")
+		return nil
+	}
+	if !e.step(stmtID) {
 		return nil
 	}
 	e.depth++
@@ -1092,7 +1189,13 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 	case *ArrayExpr:
 		out := make([]any, 0, len(x.Elements))
 		for _, el := range x.Elements {
+			if e.budgetExceeded {
+				break
+			}
 			val := e.evalExpr(el, stmtID, true)
+			if e.budgetExceeded {
+				break
+			}
 			if val == omitted {
 				continue
 			}
@@ -1103,6 +1206,9 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 	case *ObjectExpr:
 		out := make(map[string]any, len(x.Entries))
 		for _, ent := range x.Entries {
+			if e.budgetExceeded {
+				break
+			}
 			out[ent.Key] = e.evalValue(ent.Value, stmtID)
 		}
 		return out
@@ -1113,7 +1219,7 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 		case "!":
 			return !toBool(val)
 		case "-":
-			n := -toNumber(val)
+			n := sanitizeFiniteFloat(-toNumber(val))
 			if n == 0 {
 				return float64(0)
 			}
@@ -1133,7 +1239,7 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 
 	case *MemberExpr:
 		target := e.evalExpr(x.Target, stmtID, false)
-		return evalMemberAccess(target, x.Field)
+		return e.evalMemberAccess(target, x.Field, stmtID)
 
 	case *IndexExpr:
 		target := e.evalExpr(x.Target, stmtID, false)
@@ -1182,31 +1288,42 @@ func (e *evalContext) evalBinary(x *BinaryExpr, stmtID string) any {
 		return e.evalExpr(x.Right, stmtID, false)
 	}
 	l := e.evalValue(x.Left, stmtID)
+	if e.budgetExceeded {
+		return nil
+	}
 	r := e.evalValue(x.Right, stmtID)
+	if e.budgetExceeded {
+		return nil
+	}
 	switch x.Op {
 	case "+":
 		_, ls := l.(string)
 		_, rs := r.(string)
 		if ls || rs {
-			return concatStringJS(l) + concatStringJS(r)
+			leftStr := concatStringJS(l)
+			rightStr := concatStringJS(r)
+			if !e.chargeString(len(leftStr)+len(rightStr), stmtID) {
+				return ""
+			}
+			return leftStr + rightStr
 		}
-		return toNumber(l) + toNumber(r)
+		return sanitizeFiniteFloat(toNumber(l) + toNumber(r))
 	case "-":
-		return toNumber(l) - toNumber(r)
+		return sanitizeFiniteFloat(toNumber(l) - toNumber(r))
 	case "*":
-		return toNumber(l) * toNumber(r)
+		return sanitizeFiniteFloat(toNumber(l) * toNumber(r))
 	case "/":
 		d := toNumber(r)
 		if d == 0 {
 			return float64(0)
 		}
-		return toNumber(l) / d
+		return sanitizeFiniteFloat(toNumber(l) / d)
 	case "%":
 		d := toNumber(r)
 		if d == 0 {
 			return float64(0)
 		}
-		return math.Mod(toNumber(l), d)
+		return sanitizeFiniteFloat(math.Mod(toNumber(l), d))
 	default:
 		if res, ok := evalComparison(x.Op, l, r); ok {
 			return res
@@ -1638,9 +1755,12 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 		}
 		var sum float64
 		for _, el := range arr {
+			if !e.step(stmtID) {
+				return float64(0)
+			}
 			sum += toNumber(el)
 		}
-		return sum
+		return sanitizeFiniteFloat(sum)
 	case "Avg":
 		arr, ok := argAt(0).([]any)
 		if !ok || len(arr) == 0 {
@@ -1648,9 +1768,12 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 		}
 		var sum float64
 		for _, el := range arr {
+			if !e.step(stmtID) {
+				return float64(0)
+			}
 			sum += toNumber(el)
 		}
-		return sum / float64(len(arr))
+		return sanitizeFiniteFloat(sum / float64(len(arr)))
 	case "Min":
 		arr, ok := argAt(0).([]any)
 		if !ok || len(arr) == 0 {
@@ -1658,6 +1781,9 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 		}
 		m := toNumber(arr[0])
 		for _, el := range arr[1:] {
+			if !e.step(stmtID) {
+				return float64(0)
+			}
 			if n := toNumber(el); n < m {
 				m = n
 			}
@@ -1670,33 +1796,49 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 		}
 		m := toNumber(arr[0])
 		for _, el := range arr[1:] {
+			if !e.step(stmtID) {
+				return float64(0)
+			}
 			if n := toNumber(el); n > m {
 				m = n
 			}
 		}
 		return m
 	case "Filter":
-		return evalFilter(argAt(0), argAt(1), argAt(2), argAt(3))
+		return e.evalFilter(argAt(0), argAt(1), argAt(2), argAt(3), stmtID)
 	case "Sort":
-		return evalSort(argAt(0), argAt(1), argAt(2))
+		return e.evalSort(argAt(0), argAt(1), argAt(2), stmtID)
 	case "Round":
 		dec := 0
 		if len(args) >= 2 && args[1] != nil {
-			dec = int(toNumber(args[1]))
+			d := math.Trunc(toNumber(args[1]))
+			if d > 15 {
+				d = 15
+			} else if d < -15 {
+				d = -15
+			}
+			dec = int(d)
 		}
 		pow := math.Pow10(dec)
-		return applyMathTree(argAt(0), func(n float64) float64 {
-			if dec == 0 {
-				return math.Floor(n + 0.5)
+		return e.applyMathTree(argAt(0), stmtID, func(n float64) float64 {
+			if math.IsNaN(n) || math.IsInf(n, 0) {
+				return 0
 			}
-			return math.Floor(n*pow+0.5) / pow
+			if dec == 0 {
+				return sanitizeFiniteFloat(math.Floor(n + 0.5))
+			}
+			scaled := n * pow
+			if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
+				return n
+			}
+			return sanitizeFiniteFloat(math.Floor(scaled+0.5) / pow)
 		})
 	case "Abs":
-		return applyMathTree(argAt(0), math.Abs)
+		return e.applyMathTree(argAt(0), stmtID, math.Abs)
 	case "Floor":
-		return applyMathTree(argAt(0), math.Floor)
+		return e.applyMathTree(argAt(0), stmtID, math.Floor)
 	case "Ceil":
-		return applyMathTree(argAt(0), math.Ceil)
+		return e.applyMathTree(argAt(0), stmtID, math.Ceil)
 	}
 	return nil
 }
@@ -1743,33 +1885,53 @@ func (e *evalContext) evalEach(call *CallExpr, stmtID string) any {
 	return out
 }
 
-func applyMathTree(v any, fn func(float64) float64) any {
+func (e *evalContext) applyMathTree(v any, stmtID string, fn func(float64) float64) any {
+	if !e.step(stmtID) {
+		return nil
+	}
+	if e.depth >= maxEvalDepth {
+		e.budgetExceeded = true
+		e.addDiag("eval", "eval-depth-exceeded", stmtID, "", "", "Evaluation depth limit exceeded")
+		return nil
+	}
 	if arr, ok := v.([]any); ok {
-		out := make([]any, len(arr))
-		for i, el := range arr {
-			out[i] = applyMathTree(el, fn)
+		e.depth++
+		defer func() { e.depth-- }()
+		out := make([]any, 0, min(len(arr), maxEvalSteps))
+		for _, el := range arr {
+			if e.budgetExceeded {
+				break
+			}
+			res := e.applyMathTree(el, stmtID, fn)
+			if e.budgetExceeded {
+				break
+			}
+			out = append(out, res)
 		}
 		return out
 	}
-	res := fn(toNumber(v))
+	res := sanitizeFiniteFloat(fn(toNumber(v)))
 	if res == 0 {
 		return float64(0)
 	}
 	return res
 }
 
-func getDotField(v any, field string) any {
+func (e *evalContext) getDotField(v any, field, stmtID string) any {
 	if field == "" {
 		return v
 	}
 	cur := v
 	for _, part := range strings.Split(field, ".") {
-		cur = evalMemberAccess(cur, part)
+		if e.budgetExceeded {
+			return nil
+		}
+		cur = e.evalMemberAccess(cur, part, stmtID)
 	}
 	return cur
 }
 
-func evalFilter(listVal, fieldVal, opVal, target any) []any {
+func (e *evalContext) evalFilter(listVal, fieldVal, opVal, target any, stmtID string) []any {
 	arr, ok := listVal.([]any)
 	if !ok {
 		return []any{}
@@ -1784,9 +1946,15 @@ func evalFilter(listVal, fieldVal, opVal, target any) []any {
 			op = s
 		}
 	}
-	out := make([]any, 0, len(arr))
+	out := make([]any, 0, min(len(arr), maxEvalSteps))
 	for _, el := range arr {
-		fv := getDotField(el, field)
+		if !e.step(stmtID) {
+			break
+		}
+		fv := e.getDotField(el, field, stmtID)
+		if e.budgetExceeded {
+			break
+		}
 		match := false
 		if op == "contains" {
 			match = strings.Contains(concatStringJS(fv), concatStringJS(target))
@@ -1800,10 +1968,15 @@ func evalFilter(listVal, fieldVal, opVal, target any) []any {
 	return out
 }
 
-func evalSort(listVal, fieldVal, dirVal any) any {
+func (e *evalContext) evalSort(listVal, fieldVal, dirVal any, stmtID string) any {
 	arr, ok := listVal.([]any)
 	if !ok {
 		return listVal
+	}
+	if len(arr) > maxEvalSteps {
+		e.budgetExceeded = true
+		e.addDiag("eval", "eval-budget-exceeded", stmtID, "", "", "Evaluation step budget exceeded")
+		return []any{}
 	}
 	field := ""
 	if fieldVal != nil {
@@ -1815,8 +1988,14 @@ func evalSort(listVal, fieldVal, dirVal any) any {
 	}
 	out := slices.Clone(arr)
 	slices.SortStableFunc(out, func(a, b any) int {
-		va := getDotField(a, field)
-		vb := getDotField(b, field)
+		if !e.step(stmtID) {
+			return 0
+		}
+		va := e.getDotField(a, field, stmtID)
+		vb := e.getDotField(b, field, stmtID)
+		if e.budgetExceeded {
+			return 0
+		}
 		cmp := compareSortValues(va, vb)
 		if desc {
 			return -cmp
@@ -1918,7 +2097,7 @@ func baseFoldRune(r rune) rune {
 	}
 }
 
-func evalMemberAccess(target any, field string) any {
+func (e *evalContext) evalMemberAccess(target any, field, stmtID string) any {
 	if target == nil {
 		return nil
 	}
@@ -1929,18 +2108,23 @@ func evalMemberAccess(target any, field string) any {
 		if field == "length" {
 			return float64(len(x))
 		}
-		out := make([]any, len(x))
-		for i, el := range x {
+		out := make([]any, 0, min(len(x), maxEvalSteps))
+		for _, el := range x {
+			if !e.step(stmtID) {
+				break
+			}
+			var val any
 			switch item := el.(type) {
 			case map[string]any:
-				out[i] = item[field]
+				val = item[field]
 			case []any:
 				if field == "length" {
-					out[i] = float64(len(item))
+					val = float64(len(item))
 				} else if idx, err := strconv.Atoi(field); err == nil && idx >= 0 && idx < len(item) {
-					out[i] = item[idx]
+					val = item[idx]
 				}
 			}
+			out = append(out, val)
 		}
 		return out
 	case *ComponentNode:
@@ -1968,16 +2152,20 @@ func evalIndexAccess(target any, idx any) any {
 	}
 }
 
+func sanitizeFiniteFloat(f float64) float64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return f
+}
+
 func toNumber(v any) float64 {
 	if v == nil {
 		return 0
 	}
 	switch x := v.(type) {
 	case float64:
-		if math.IsNaN(x) {
-			return 0
-		}
-		return x
+		return sanitizeFiniteFloat(x)
 	case int:
 		return float64(x)
 	case bool:
@@ -1991,10 +2179,10 @@ func toNumber(v any) float64 {
 			return 0
 		}
 		f, err := strconv.ParseFloat(t, 64)
-		if err != nil || math.IsNaN(f) {
+		if err != nil {
 			return 0
 		}
-		return f
+		return sanitizeFiniteFloat(f)
 	default:
 		return 0
 	}
@@ -2030,6 +2218,12 @@ func toStringJS(v any) string {
 		return "false"
 	case float64:
 		return formatNumberJS(x)
+	case []any:
+		return "[Array]"
+	case map[string]any:
+		return "[Object]"
+	case *ComponentNode:
+		return "[" + x.Type + "]"
 	default:
 		return fmt.Sprintf("%v", v)
 	}
@@ -2122,9 +2316,16 @@ func (d *Document) Summarize() map[string]any {
 		}
 		errs = append(errs, entry)
 	}
+	budget := &summarizeBudget{}
 	var rootSummary any
 	if d.Root != nil {
-		rootSummary = summarizeValue(d.Root)
+		rootSummary = summarizeValueBudget(d.Root, 0, budget)
+	}
+	stateSummary := d.StateDefaults
+	if len(d.StateDefaults) > 0 {
+		if m, ok := summarizeValueBudget(d.StateDefaults, 0, budget).(map[string]any); ok {
+			stateSummary = m
+		}
 	}
 	unresolved := d.Unresolved
 	if unresolved == nil {
@@ -2140,54 +2341,141 @@ func (d *Document) Summarize() map[string]any {
 		"unresolved": unresolved,
 		"orphans":    orphans,
 		"incomplete": d.Incomplete,
-		"state":      d.StateDefaults,
+		"state":      stateSummary,
 	}
 }
 
-func summarizeValue(v any) any {
-	return summarizeValueDepth(v, 0)
+type summarizeBudget struct {
+	nodes    int
+	bytes    int
+	exceeded bool
 }
 
-func summarizeValueDepth(v any, depth int) any {
-	if depth >= maxEvalDepth {
+func summarizeValue(v any) any {
+	return summarizeValueBudget(v, 0, &summarizeBudget{})
+}
+
+func summarizeValueBudget(v any, depth int, b *summarizeBudget) any {
+	if depth >= maxEvalDepth || b.exceeded {
+		return nil
+	}
+	b.nodes++
+	if b.nodes > maxSummarizeNodes {
+		b.exceeded = true
 		return nil
 	}
 	depth++
 	switch x := v.(type) {
 	case *ComponentNode:
-		props := make(map[string]any, len(x.Props))
+		b.bytes += len(x.Type) + 32
+		if b.bytes > maxSummarizeBytes {
+			b.exceeded = true
+			return nil
+		}
+		keys := make([]string, 0, len(x.Props))
 		for k, pv := range x.Props {
-			if pv == nil {
-				continue
+			if pv != nil {
+				keys = append(keys, k)
 			}
-			props[k] = summarizeValueDepth(pv, depth)
+		}
+		slices.Sort(keys)
+		props := make(map[string]any, len(keys))
+		for _, k := range keys {
+			if b.exceeded {
+				break
+			}
+			b.bytes += len(k) + 4
+			if b.bytes > maxSummarizeBytes {
+				b.exceeded = true
+				break
+			}
+			sv := summarizeValueBudget(x.Props[k], depth, b)
+			if b.exceeded {
+				break
+			}
+			props[k] = sv
 		}
 		return map[string]any{"type": x.Type, "props": props}
 	case BindingRef:
+		b.bytes += len(x.Var) + 18
+		if b.bytes > maxSummarizeBytes {
+			b.exceeded = true
+			return nil
+		}
 		return map[string]any{"$binding": x.Var}
 	case *ActionPlan:
-		steps := make([]map[string]any, len(x.Actions))
-		for i, st := range x.Actions {
-			args := make([]any, len(st.Args))
-			for j, a := range st.Args {
-				args[j] = summarizeValueDepth(a, depth)
+		steps := make([]map[string]any, 0, min(len(x.Actions), maxSummarizeNodes))
+		for _, st := range x.Actions {
+			if b.exceeded {
+				break
 			}
-			steps[i] = map[string]any{"action": st.Action, "args": args}
+			b.bytes += len(st.Action) + 24
+			if b.bytes > maxSummarizeBytes {
+				b.exceeded = true
+				break
+			}
+			args := make([]any, 0, min(len(st.Args), maxSummarizeNodes))
+			for _, a := range st.Args {
+				if b.exceeded {
+					break
+				}
+				sv := summarizeValueBudget(a, depth, b)
+				if b.exceeded {
+					break
+				}
+				args = append(args, sv)
+			}
+			steps = append(steps, map[string]any{"action": st.Action, "args": args})
 		}
 		return map[string]any{"actions": steps}
 	case []any:
-		out := make([]any, len(x))
-		for i, el := range x {
-			out[i] = summarizeValueDepth(el, depth)
+		out := make([]any, 0, min(len(x), maxSummarizeNodes))
+		for _, el := range x {
+			if b.exceeded {
+				break
+			}
+			sv := summarizeValueBudget(el, depth, b)
+			if b.exceeded {
+				break
+			}
+			out = append(out, sv)
 		}
 		return out
 	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, mv := range x {
-			out[k] = summarizeValueDepth(mv, depth)
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		out := make(map[string]any, len(keys))
+		for _, k := range keys {
+			if b.exceeded {
+				break
+			}
+			b.bytes += len(k) + 4
+			if b.bytes > maxSummarizeBytes {
+				b.exceeded = true
+				break
+			}
+			sv := summarizeValueBudget(x[k], depth, b)
+			if b.exceeded {
+				break
+			}
+			out[k] = sv
 		}
 		return out
+	case string:
+		b.bytes += len(x) + 4
+		if b.bytes > maxSummarizeBytes {
+			b.exceeded = true
+			return nil
+		}
+		return x
+	case float64:
+		b.bytes += 16
+		return sanitizeFiniteFloat(x)
 	default:
+		b.bytes += 8
 		return v
 	}
 }
