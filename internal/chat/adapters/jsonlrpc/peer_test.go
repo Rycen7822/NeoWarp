@@ -190,3 +190,63 @@ func TestPeerMultiChunkOversizePrefixCapAndImmediateEOFReply(t *testing.T) {
 		_ = cli.Close()
 	}
 }
+
+func TestNewPeerPausedStartAndCloseBeforeStart(t *testing.T) {
+	var seen atomic.Int32
+	delivered := make(chan struct{}, 1)
+	rA, wB := io.Pipe()
+	rB, wA := io.Pipe()
+	defer func() {
+		_ = rB.Close()
+		_ = wB.Close()
+	}()
+
+	var peer *Peer
+	peer = NewPeerPaused(rA, wA, duplexCloser{r: rA, w: wA}, Config{
+		OnRawLine: func(_ []byte) bool {
+			if peer == nil {
+				t.Error("callback observed nil peer before assignment")
+			}
+			seen.Add(1)
+			select {
+			case delivered <- struct{}{}:
+			default:
+			}
+			return true
+		},
+	})
+	go func() {
+		_, _ = wB.Write([]byte("{\"ok\":true}\n"))
+	}()
+	time.Sleep(25 * time.Millisecond)
+	if seen.Load() != 0 {
+		t.Fatalf("NewPeerPaused dispatched %d lines before Start()", seen.Load())
+	}
+	peer.Start()
+	select {
+	case <-delivered:
+	case <-time.After(time.Second):
+		t.Fatal("Start() did not dispatch queued line")
+	}
+	_ = peer.Close()
+
+	var onCloseCalled atomic.Bool
+	rC, wD := io.Pipe()
+	rD, wC := io.Pipe()
+	defer func() {
+		_ = rD.Close()
+		_ = wD.Close()
+	}()
+	unstarted := NewPeerPaused(rC, wC, duplexCloser{r: rC, w: wC}, Config{
+		OnClose: func(_ error) { onCloseCalled.Store(true) },
+	})
+	_ = unstarted.Close()
+	select {
+	case <-unstarted.Done():
+	case <-time.After(time.Second):
+		t.Fatal("Close() before Start() did not close Done()")
+	}
+	if !onCloseCalled.Load() {
+		t.Fatal("Close() before Start() did not invoke OnClose")
+	}
+}

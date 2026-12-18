@@ -63,10 +63,11 @@ var (
 	piLifecycleOnly = map[string]bool{
 		"turn_end": true, "agent_end": true, "compaction_end": true, "auto_compaction_end": true,
 	}
-	reSkippedType     = regexp.MustCompile(`^\{"type":"([a-z_]+)"`)
-	reSkippedToolHead = regexp.MustCompile(`^\{"type":"tool_execution_(?:start|update|end)","toolCallId":"([^"\\]+)","toolName":"([^"\\]+)"`)
-	reSkippedMsgHead  = regexp.MustCompile(`^\{"type":"message_(?:start|end)","message":\{"role":"([A-Za-z]+)"`)
-	reSkippedRetryEnd = regexp.MustCompile(`^\{"type":"auto_retry_end","success":(true|false)[,}]`)
+	reSkippedType     = regexp.MustCompile(`(?:^|[{,\s])"type"\s*:\s*"([a-z_]+)"`)
+	reSkippedToolID   = regexp.MustCompile(`(?:^|[{,\s])"toolCallId"\s*:\s*"([^"\\]+)"`)
+	reSkippedToolName = regexp.MustCompile(`(?:^|[{,\s])"toolName"\s*:\s*"([^"\\]+)"`)
+	reSkippedRole     = regexp.MustCompile(`(?:^|[{,\s])"message"\s*:\s*\{\s*"role"\s*:\s*"([A-Za-z]+)"`)
+	reSkippedRetryEnd = regexp.MustCompile(`(?:^|[{,\s])"success"\s*:\s*(true|false)(?:[,}\s]|$)`)
 )
 
 // SkippedEventResult holds salvaged lifecycle metadata from an oversized Pi NDJSON line.
@@ -82,7 +83,11 @@ type SkippedEventResult struct {
 // SalvageSkippedEvent extracts lifecycle headers from an oversized Pi RPC line
 // prefix so active turns never stall when a large payload exceeds MaxLineBytes.
 func SalvageSkippedEvent(prefix string) (SkippedEventResult, bool) {
-	tm := reSkippedType.FindStringSubmatch(prefix)
+	trimmed := strings.TrimSpace(prefix)
+	if !strings.HasPrefix(trimmed, "{") {
+		return SkippedEventResult{}, false
+	}
+	tm := reSkippedType.FindStringSubmatch(trimmed)
 	if len(tm) != 2 {
 		return SkippedEventResult{}, false
 	}
@@ -90,15 +95,26 @@ func SalvageSkippedEvent(prefix string) (SkippedEventResult, bool) {
 	if piLifecycleOnly[typ] {
 		return SkippedEventResult{Type: typ, ContentLost: false}, true
 	}
-	if m := reSkippedToolHead.FindStringSubmatch(prefix); len(m) == 3 {
-		return SkippedEventResult{Type: typ, ToolCallID: m[1], ToolName: m[2], ContentLost: true}, true
+	if typ == "tool_execution_start" || typ == "tool_execution_update" || typ == "tool_execution_end" {
+		idM := reSkippedToolID.FindStringSubmatch(trimmed)
+		nameM := reSkippedToolName.FindStringSubmatch(trimmed)
+		if len(idM) == 2 && len(nameM) == 2 {
+			return SkippedEventResult{Type: typ, ToolCallID: idM[1], ToolName: nameM[1], ContentLost: true}, true
+		}
+		return SkippedEventResult{}, false
 	}
-	if m := reSkippedMsgHead.FindStringSubmatch(prefix); len(m) == 2 {
-		return SkippedEventResult{Type: typ, Role: m[1], ContentLost: true}, true
+	if typ == "message_start" || typ == "message_end" {
+		if m := reSkippedRole.FindStringSubmatch(trimmed); len(m) == 2 {
+			return SkippedEventResult{Type: typ, Role: m[1], ContentLost: true}, true
+		}
+		return SkippedEventResult{}, false
 	}
-	if m := reSkippedRetryEnd.FindStringSubmatch(prefix); len(m) == 2 {
-		ok := m[1] == "true"
-		return SkippedEventResult{Type: typ, RetryOK: &ok, ContentLost: true}, true
+	if typ == "auto_retry_end" {
+		if m := reSkippedRetryEnd.FindStringSubmatch(trimmed); len(m) == 2 {
+			ok := m[1] == "true"
+			return SkippedEventResult{Type: typ, RetryOK: &ok, ContentLost: true}, true
+		}
+		return SkippedEventResult{}, false
 	}
 	if typ == "message_update" || typ == "auto_retry_start" {
 		return SkippedEventResult{Type: typ, ContentLost: true}, true
@@ -269,6 +285,8 @@ type Session struct {
 	cancel     context.CancelFunc
 	nextCmdID  atomic.Int64
 	pending    *jsonlrpc.PendingTable[piResponse]
+	closing    atomic.Bool
+	lostOnce   sync.Once
 
 	mu        sync.Mutex
 	sessionID string
@@ -381,13 +399,15 @@ func OpenWithStream(
 		cancel:     sessCancel,
 		pending:    jsonlrpc.NewPendingTable[piResponse](),
 	}
-	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine:      s.handleRawLine,
 		OnOversizeLine: s.handleOversizeLine,
 		OnClose:        s.onPeerClose,
 	})
+	s.peer.Start()
 	state, err := s.GetState(ctx)
 	if err != nil {
+		s.closing.Store(true)
 		sessCancel()
 		_ = s.peer.Close()
 		return nil, err
@@ -546,6 +566,7 @@ func (s *Session) Compact(ctx context.Context) error {
 
 // Close closes the Pi RPC peer, cleans up any temp system-prompt file, and stops the process tree.
 func (s *Session) Close(_ context.Context) error {
+	s.closing.Store(true)
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -557,11 +578,24 @@ func (s *Session) Close(_ context.Context) error {
 	return err
 }
 
-func (s *Session) onPeerClose(_ error) {
+func (s *Session) onPeerClose(err error) {
 	if s.cancel != nil {
 		s.cancel()
 	}
 	s.pending.CloseAll()
+	if !s.closing.Load() && s.cfg.OnEvent != nil {
+		s.lostOnce.Do(func() {
+			detail := "pi stream closed unexpectedly"
+			if err != nil {
+				detail = err.Error()
+			}
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventSessionLost,
+				SessionID: s.SessionID(),
+				Detail:    detail,
+			})
+		})
+	}
 }
 
 func (s *Session) handleRawLine(line []byte) bool {
@@ -643,7 +677,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 			RawOutput: head.Result,
 			IsError:   head.IsError,
 		})
-	case "turn_end", "agent_end":
+	case "agent_end":
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventTurnCompleted,
 			SessionID: s.SessionID(),
@@ -661,7 +695,7 @@ func (s *Session) handleOversizeLine(prefix string, _ int) {
 		return
 	}
 	switch salvaged.Type {
-	case "turn_end", "agent_end":
+	case "agent_end":
 		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID()})
 	case "tool_execution_end":
 		s.cfg.OnEvent(adapters.SessionEvent{

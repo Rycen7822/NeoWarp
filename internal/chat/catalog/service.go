@@ -14,9 +14,18 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
 )
 
+type entrySource uint8
+
+const (
+	sourceUnknown entrySource = iota
+	sourceProbed
+	sourceLiveMerge
+)
+
 type cachedEntry struct {
-	entry Entry
-	seq   uint64
+	entry  Entry
+	seq    uint64
+	source entrySource
 }
 
 type probeFlight struct {
@@ -165,6 +174,9 @@ func (s *Service) executeProbeFlight(
 		if !completed && f.err == nil {
 			f.err = errors.New("catalog: probe aborted")
 		}
+		if f.err != nil && ctx.Err() != nil {
+			f.leaderCanceled = true
+		}
 		s.mu.Lock()
 		if cur, ok := s.flights[scope.ScopeKey]; ok && cur == f {
 			delete(s.flights, scope.ScopeKey)
@@ -200,6 +212,17 @@ func (s *Service) executeProbeFlight(
 	release()
 
 	now := s.nowFn()
+	unavailReason := strings.TrimSpace(res.UnavailableReason)
+	if errors.Is(probeErr, ErrProbeUnavailable) {
+		if unavailReason == "" {
+			unavailReason = probeErr.Error()
+		}
+		probeErr = nil
+	}
+
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancelPersist()
+
 	if probeErr != nil {
 		if errors.Is(probeErr, context.Canceled) || errors.Is(probeErr, context.DeadlineExceeded) {
 			f.leaderCanceled = ctx.Err() != nil
@@ -210,15 +233,13 @@ func (s *Service) executeProbeFlight(
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 
-		latest, hasLatest, loadErr := s.loadEntry(ctx, scope.ScopeKey)
-		concurrentWrite := s.scopeWrittenSinceLocked(scope.ScopeKey, startSeq)
-		if loadErr == nil && hasLatest && (f.superseded.Load() ||
-			(concurrentWrite && (latest.InputStamp != scope.InputStamp || latest.Status == StatusReady))) {
-			if latest.Status == StatusReady || latest.InputStamp != scope.InputStamp {
-				f.entry = latest
-				completed = true
-				return latest, nil
-			}
+		latest, hasLatest, loadErr := s.loadEntryLocked(persistCtx, scope.ScopeKey)
+		concurrentWrite, _ := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
+		if loadErr == nil && hasLatest && concurrentWrite &&
+			(latest.Status == StatusReady || latest.InputStamp != scope.InputStamp) {
+			f.entry = latest
+			completed = true
+			return latest, nil
 		}
 		if f.superseded.Load() {
 			entry := s.buildFailureEntry(scope, probeErr, now, 1)
@@ -227,7 +248,7 @@ func (s *Service) executeProbeFlight(
 			return entry, nil
 		}
 		entry := s.recordFailure(scope, probeErr, now)
-		if err := s.persistEntryLocked(ctx, entry); err != nil {
+		if err := s.persistEntryLocked(persistCtx, entry, sourceProbed); err != nil {
 			f.err = err
 			completed = true
 			return Entry{}, err
@@ -237,14 +258,14 @@ func (s *Service) executeProbeFlight(
 		return entry, nil
 	}
 
-	if res.UnavailableReason != "" {
+	if unavailReason != "" {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 
-		latest, hasLatest, loadErr := s.loadEntry(ctx, scope.ScopeKey)
-		concurrentWrite := s.scopeWrittenSinceLocked(scope.ScopeKey, startSeq)
-		if loadErr == nil && hasLatest && (f.superseded.Load() ||
-			(concurrentWrite && (latest.InputStamp != scope.InputStamp || latest.Status == StatusReady))) {
+		latest, hasLatest, loadErr := s.loadEntryLocked(persistCtx, scope.ScopeKey)
+		concurrentWrite, writeSrc := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
+		if loadErr == nil && hasLatest && concurrentWrite && writeSrc == sourceProbed &&
+			(f.superseded.Load() || latest.InputStamp != scope.InputStamp || latest.Status == StatusReady) {
 			f.entry = latest
 			completed = true
 			return latest, nil
@@ -254,7 +275,7 @@ func (s *Service) executeProbeFlight(
 			AgentKind:         scope.AgentKind,
 			InputStamp:        scope.InputStamp,
 			Status:            StatusUnavailable,
-			UnavailableReason: res.UnavailableReason,
+			UnavailableReason: unavailReason,
 			RetryAfter:        now.Add(MinFailureBackoff),
 			UpdatedAt:         now,
 		}
@@ -266,7 +287,7 @@ func (s *Service) executeProbeFlight(
 		s.mu.Lock()
 		delete(s.failureStreak, scope.ScopeKey)
 		s.mu.Unlock()
-		if err := s.persistEntryLocked(ctx, entry); err != nil {
+		if err := s.persistEntryLocked(persistCtx, entry, sourceProbed); err != nil {
 			f.err = err
 			completed = true
 			return Entry{}, err
@@ -279,16 +300,16 @@ func (s *Service) executeProbeFlight(
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	latest, hasLatest, err := s.loadEntry(ctx, scope.ScopeKey)
+	latest, hasLatest, err := s.loadEntryLocked(persistCtx, scope.ScopeKey)
 	if err != nil {
 		f.err = err
 		completed = true
 		return Entry{}, err
 	}
-	concurrentWrite := s.scopeWrittenSinceLocked(scope.ScopeKey, startSeq)
+	concurrentWrite, _ := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
 	if f.superseded.Load() || (hasLatest && concurrentWrite &&
 		latest.InputStamp != "" && latest.InputStamp != scope.InputStamp) {
-		if hasLatest {
+		if hasLatest && concurrentWrite {
 			f.entry = latest
 			completed = true
 			return latest, nil
@@ -340,7 +361,7 @@ func (s *Service) executeProbeFlight(
 		OfflineFallback: offline,
 		UpdatedAt:       now,
 	}
-	if err := s.persistEntryLocked(ctx, entry); err != nil {
+	if err := s.persistEntryLocked(persistCtx, entry, sourceProbed); err != nil {
 		f.err = err
 		completed = true
 		return Entry{}, err
@@ -350,12 +371,18 @@ func (s *Service) executeProbeFlight(
 	return entry, nil
 }
 
-func (s *Service) scopeWrittenSinceLocked(scopeKey string, startSeq uint64) bool {
+func (s *Service) concurrentWriteInfoLocked(scopeKey string, startSeq uint64) (bool, entrySource) {
 	s.mu.Lock()
 	ce, ok := s.entries[scopeKey]
 	lastEvict := s.lastEvictSeq
 	s.mu.Unlock()
-	return (ok && ce.seq > startSeq) || lastEvict > startSeq
+	if ok && ce.seq > startSeq {
+		return true, ce.source
+	}
+	if lastEvict > startSeq {
+		return true, sourceUnknown
+	}
+	return false, sourceUnknown
 }
 
 // MergeLiveModels merges models observed in an active Chat session without
@@ -367,7 +394,7 @@ func (s *Service) MergeLiveModels(ctx context.Context, scope Scope, live []Model
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	existing, hasExisting, err := s.loadEntry(ctx, scope.ScopeKey)
+	existing, hasExisting, err := s.loadEntryLocked(ctx, scope.ScopeKey)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -379,7 +406,8 @@ func (s *Service) MergeLiveModels(ctx context.Context, scope Scope, live []Model
 	var merged []ModelInfo
 	var defaultModel string
 	stamp := scope.InputStamp
-	if hasExisting && existing.Status == StatusReady {
+	sameStamp := scope.InputStamp == "" || existing.InputStamp == scope.InputStamp
+	if hasExisting && existing.Status == StatusReady && sameStamp {
 		merged = mergeModelSets(existing.Models, live)
 		defaultModel = existing.DefaultModel
 		if stamp == "" {
@@ -397,7 +425,7 @@ func (s *Service) MergeLiveModels(ctx context.Context, scope Scope, live []Model
 		Status:       StatusReady,
 		UpdatedAt:    now,
 	}
-	if err := s.persistEntryLocked(ctx, entry); err != nil {
+	if err := s.persistEntryLocked(ctx, entry, sourceLiveMerge); err != nil {
 		return Entry{}, err
 	}
 	return entry, nil
@@ -463,6 +491,19 @@ func (s *Service) loadEntry(ctx context.Context, scopeKey string) (Entry, bool, 
 	}
 	s.mu.Unlock()
 
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.loadEntryLocked(ctx, scopeKey)
+}
+
+func (s *Service) loadEntryLocked(ctx context.Context, scopeKey string) (Entry, bool, error) {
+	s.mu.Lock()
+	if cached, ok := s.entries[scopeKey]; ok {
+		s.mu.Unlock()
+		return cached.entry, true, nil
+	}
+	s.mu.Unlock()
+
 	var agentKind, stamp, modelsRaw, statusRaw, updatedRaw string
 	var retryRaw sql.NullString
 	err := s.db.QueryRowContext(ctx, `
@@ -496,11 +537,14 @@ func (s *Service) loadEntry(ctx context.Context, scopeKey string) (Entry, bool, 
 		return cached.entry, true, nil
 	}
 	s.entries[scopeKey] = cachedEntry{entry: entry}
+	if len(s.entries) > s.maxPersisted {
+		s.evictMemoryLocked(scopeKey, 0)
+	}
 	s.mu.Unlock()
 	return entry, true, nil
 }
 
-func (s *Service) persistEntryLocked(ctx context.Context, entry Entry) error {
+func (s *Service) persistEntryLocked(ctx context.Context, entry Entry, source entrySource) error {
 	doc := storedModelsDoc{
 		Models:            entry.Models,
 		DefaultModel:      entry.DefaultModel,
@@ -557,7 +601,7 @@ func (s *Service) persistEntryLocked(ctx context.Context, entry Entry) error {
 	seq := s.writeSeq
 
 	s.mu.Lock()
-	s.entries[entry.ScopeKey] = cachedEntry{entry: entry, seq: seq}
+	s.entries[entry.ScopeKey] = cachedEntry{entry: entry, seq: seq, source: source}
 	if len(s.entries) > s.maxPersisted {
 		s.evictMemoryLocked(entry.ScopeKey, seq)
 	}
@@ -582,7 +626,9 @@ func (s *Service) evictMemoryLocked(keepKey string, seq uint64) {
 			}
 		}
 		delete(s.entries, oldestKey)
-		s.lastEvictSeq = seq
+		if seq > 0 {
+			s.lastEvictSeq = seq
+		}
 	}
 }
 

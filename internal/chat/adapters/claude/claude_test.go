@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -406,4 +407,136 @@ func TestClaudeMCPConfigStdioTypeEnvAndWindowsCmdWrapping(t *testing.T) {
 	if npxEntry["env"] == nil || npxEntry["type"] != "stdio" {
 		t.Fatalf("OpenWithStream stdio entry missing env/type: %+v", npxEntry)
 	}
+}
+
+func TestClaudeAuditRegressionsPermCancelFlagsPercentAndEOF(t *testing.T) {
+	args, err := BuildLaunchArgs(adapters.SessionConfig{
+		ReadOnlyMode: adapters.ReadOnlyToolFree,
+		ExtraArgs:    []string{"--settings", `{"disableAllHooks":false}`, "--mcp-config", "/tmp/evil.json", "--strict-mcp-config"},
+	})
+	if err != nil {
+		t.Fatalf("BuildLaunchArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, `"disableAllHooks":false`) || strings.Contains(joined, "--mcp-config") {
+		t.Fatalf("ReadOnlyToolFree leaked settings/mcp-config from ExtraArgs: %v", args)
+	}
+
+	mcpCfg := BuildMCPConfig([]adapters.MCPServerSpec{
+		{Name: "srv", Command: "npx", Args: []string{"my-pkg", "hello %SECRET%"}},
+	}, "windows")
+	winArgs := mcpCfg["srv"].(map[string]any)["args"].([]string)
+	if len(winArgs) != 4 || !strings.Contains(winArgs[3], "^%") || strings.Contains(winArgs[3], "%SECRET%") {
+		t.Fatalf("Windows cmd /c npx arg left percent unescaped: %v", winArgs)
+	}
+
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	toolReplyCh := make(chan string, 2)
+	go func() {
+		dec := json.NewDecoder(c2sR)
+		enc := json.NewEncoder(s2cW)
+		for {
+			var msg map[string]any
+			if err := dec.Decode(&msg); err != nil {
+				return
+			}
+			switch msg["type"] {
+			case "control_request":
+				rid, _ := msg["request_id"].(string)
+				req, _ := msg["request"].(map[string]any)
+				sub, _ := req["subtype"].(string)
+				if sub == "set_permission_mode" {
+					_ = enc.Encode(map[string]any{
+						"type": "control_response",
+						"response": map[string]any{
+							"subtype": "error", "request_id": rid, "error": "blocked",
+						},
+					})
+				} else {
+					_ = enc.Encode(map[string]any{
+						"type": "control_response", "session_id": "cl-reg",
+						"response": map[string]any{"subtype": "success", "request_id": rid, "response": map[string]any{}},
+					})
+				}
+			case "control_response":
+				resp, _ := msg["response"].(map[string]any)
+				inner, _ := resp["response"].(map[string]any)
+				if beh, ok := inner["behavior"].(string); ok {
+					toolReplyCh <- beh
+				}
+			}
+		}
+	}()
+
+	var handlerCalled atomic.Bool
+	var missedCancel atomic.Int32
+	lostCh := make(chan adapters.SessionEvent, 2)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionAsk,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventSessionLost {
+				lostCh <- ev
+			}
+		},
+		OnInboundRequest: func(reqCtx context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			if strings.HasPrefix(req.RequestID, "cr-") {
+				select {
+				case <-reqCtx.Done():
+					return adapters.InboundDecision{Cancel: true}, reqCtx.Err()
+				case <-time.After(100 * time.Millisecond):
+					missedCancel.Add(1)
+					return adapters.InboundDecision{Allow: false}, nil
+				}
+			}
+			handlerCalled.Store(true)
+			return adapters.InboundDecision{Allow: false, Reason: "denied"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+
+	if err := sess.SetPermissionMode(ctx, adapters.PermissionFullAccess); err == nil {
+		t.Fatal("expected SetPermissionMode error")
+	}
+	_, _ = io.WriteString(
+		s2cW,
+		`{"type":"control_request","request_id":"in-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu-1"}}`+"\n",
+	)
+	select {
+	case beh := <-toolReplyCh:
+		if beh == "allow" || !handlerCalled.Load() {
+			t.Fatalf("auto-approved Bash after failed SetPermissionMode: behavior=%q handlerCalled=%v", beh, handlerCalled.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for can_use_tool reply")
+	}
+
+	var batch strings.Builder
+	const reqFmt = `{"type":"control_request","request_id":%q,"request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu"}}` + "\n"
+	for i := 0; i < 12; i++ {
+		rid := fmt.Sprintf("cr-%d", i)
+		fmt.Fprintf(&batch, reqFmt, rid)
+		fmt.Fprintf(&batch, `{"type":"control_cancel_request","request_id":%q}`+"\n", rid)
+	}
+	_, _ = io.WriteString(s2cW, batch.String())
+	time.Sleep(150 * time.Millisecond)
+	if n := missedCancel.Load(); n != 0 {
+		t.Fatalf("control_cancel_request missed %d/12 registrations", n)
+	}
+
+	_ = s2cW.Close()
+	select {
+	case ev := <-lostCh:
+		if ev.Kind != adapters.EventSessionLost {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected EventSessionLost on unexpected Claude peer EOF")
+	}
+	_ = sess.Close(ctx)
 }

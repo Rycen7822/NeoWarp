@@ -52,6 +52,10 @@ func PrepareWSLCommand(spec WSLSpec, hostEnv []string) (PreparedWSL, error) {
 		if err := validateWSLProgram(spec.Program); err != nil {
 			return PreparedWSL{}, err
 		}
+	} else if spec.Shell != "" {
+		if err := validateWSLProgram(spec.Shell); err != nil {
+			return PreparedWSL{}, err
+		}
 	}
 
 	wslExe := winJoin(windowsSystemRoot(hostEnv), "System32", "wsl.exe")
@@ -109,11 +113,10 @@ func isWSLWindowsMountPath(p string) bool {
 
 func validateWSLProgram(program string) error {
 	trimmed := strings.TrimSpace(program)
-	if trimmed == "" || strings.ContainsAny(trimmed, ";&|<>$`\r\n=") {
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.ContainsAny(trimmed, ";&|<>$`\r\n=") {
 		return ErrInvalidWSLProgram
 	}
-	fields := strings.Fields(trimmed)
-	if len(fields) > 1 && strings.HasPrefix(fields[1], "-") {
+	if len(strings.Fields(trimmed)) != 1 {
 		return ErrInvalidWSLProgram
 	}
 	return nil
@@ -157,9 +160,21 @@ func buildWSLExecArgs(distro, user string, guestArgv []string) []string {
 	return append(args, guestArgv...)
 }
 
+func isReservedWSLEnvKey(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "PATH", "HOME", "TMP", "TEMP", "WSLENV", "WSL_UTF8":
+		return true
+	default:
+		return false
+	}
+}
+
 func buildWSLHostEnv(hostEnv []string, extra map[string]string) []string {
 	overrides := make(map[string]string, len(extra)+2)
 	for k, v := range extra {
+		if isReservedWSLEnvKey(k) {
+			continue
+		}
 		overrides[k] = v
 	}
 	overrides["WSL_UTF8"] = "1"
@@ -176,11 +191,10 @@ func buildWSLHostEnv(hostEnv []string, extra map[string]string) []string {
 		if slash := strings.IndexByte(name, '/'); slash >= 0 {
 			name = name[:slash]
 		}
-		upper := strings.ToUpper(name)
-		switch upper {
-		case "PATH", "HOME", "TMP", "TEMP":
+		if isReservedWSLEnvKey(name) {
 			return
 		}
+		upper := strings.ToUpper(name)
 		if _, dup := seen[upper]; dup {
 			return
 		}

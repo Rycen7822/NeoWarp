@@ -386,3 +386,151 @@ func TestCodexProbeWithPeerConfigReadLocalCatalogAndUnsupportedFallback(t *testi
 	runCase(nil, map[string]any{"model_catalog_json": "/tmp/custom-models.json"}, false)
 	runCase(&jsonlrpc.RPCError{Code: -32601, Message: "method not found"}, nil, true)
 }
+
+func TestCodexAuditRegressionsTurnIDUserInputPermRaceAndEOF(t *testing.T) {
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	var steerCalled atomic.Bool
+	srv1 := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OmitJSONRPCVersion: true,
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "thread/start":
+				return map[string]any{"thread": map[string]any{"id": "thr-nil"}}, nil
+			case "turn/start":
+				return map[string]any{"turn": map[string]any{"id": "turn-1"}}, nil
+			case "turn/steer":
+				steerCalled.Store(true)
+				return nil, &jsonlrpc.RPCError{Code: CodeInvalidParams, Message: "no active turn"}
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv1.Close() }()
+
+	sess1, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{CWD: t.TempDir()}, "windows")
+	if err != nil {
+		t.Fatalf("OpenWithStream(nil OnEvent): %v", err)
+	}
+	defer func() { _ = sess1.Close(ctx) }()
+
+	if err := sess1.Send(ctx, adapters.PromptRequest{Text: "first"}); err != nil {
+		t.Fatalf("Send(1): %v", err)
+	}
+	_ = srv1.Notify("turn/completed", map[string]any{"turnId": "turn-1"})
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		sess1.mu.Lock()
+		tid := sess1.turnID
+		sess1.mu.Unlock()
+		if tid == "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := sess1.Send(ctx, adapters.PromptRequest{Text: "second", Steer: true}); err != nil {
+		t.Fatalf("Send(2): %v", err)
+	}
+	if steerCalled.Load() {
+		t.Fatal("OnEvent==nil ignored turn/completed and sent turn/steer to stale turn")
+	}
+
+	c2sR2, c2sW2 := io.Pipe()
+	s2cR2, s2cW2 := io.Pipe()
+	defer func() { _ = c2sR2.Close(); _ = c2sW2.Close(); _ = s2cR2.Close(); _ = s2cW2.Close() }()
+
+	resumeEntered := make(chan struct{})
+	resumeRelease := make(chan struct{})
+	var lastSandbox atomic.Value
+	srv2 := jsonlrpc.NewPeer(c2sR2, s2cW2, pipeCloser{r: c2sR2, w: s2cW2}, jsonlrpc.Config{
+		OmitJSONRPCVersion: true,
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "thread/start":
+				return map[string]any{"thread": map[string]any{"id": "thr-2"}}, nil
+			case "thread/resume":
+				close(resumeEntered)
+				<-resumeRelease
+				return nil, &jsonlrpc.RPCError{Code: -32000, Message: "reopen failed"}
+			case "turn/start":
+				var p struct {
+					SandboxPolicy struct {
+						Type string `json:"type"`
+					} `json:"sandboxPolicy"`
+				}
+				_ = json.Unmarshal(params, &p)
+				lastSandbox.Store(p.SandboxPolicy.Type)
+				return map[string]any{"turn": map[string]any{"id": "t2"}}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+
+	var sawUserInteraction atomic.Bool
+	lostCh := make(chan adapters.SessionEvent, 2)
+	sess2, err := OpenWithStream(ctx, s2cR2, c2sW2, nil, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		PermissionMode: adapters.PermissionAsk,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventSessionLost {
+				lostCh <- ev
+			}
+		},
+		OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			if req.Method == "item/tool/requestUserInput" && req.RequiresUserInteraction {
+				sawUserInteraction.Store(true)
+			}
+			return adapters.InboundDecision{
+				Allow:        true,
+				FormResponse: map[string]any{"q1": map[string]any{"answers": []string{"yes"}}},
+			}, nil
+		},
+	}, "windows")
+	if err != nil {
+		_ = srv2.Close()
+		t.Fatalf("OpenWithStream(2): %v", err)
+	}
+
+	var uiOut map[string]any
+	if err := srv2.Call(ctx, "item/tool/requestUserInput", map[string]any{"questions": []any{}}, &uiOut); err != nil {
+		t.Fatalf("item/tool/requestUserInput failed: %v", err)
+	}
+	if !sawUserInteraction.Load() || uiOut["answers"] == nil {
+		t.Fatalf("unexpected requestUserInput reply: saw=%v out=%+v", sawUserInteraction.Load(), uiOut)
+	}
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- sess2.SetPermissionMode(ctx, adapters.PermissionAuto) }()
+	<-resumeEntered
+	if err := sess2.SetPermissionMode(ctx, adapters.PermissionFullAccess); err != nil {
+		close(resumeRelease)
+		<-errCh
+		t.Fatalf("concurrent SetPermissionMode(full-access): %v", err)
+	}
+	close(resumeRelease)
+	if <-errCh == nil {
+		t.Fatal("expected failing Auto reopen error")
+	}
+	if err := sess2.Send(ctx, adapters.PromptRequest{Text: "check"}); err != nil {
+		t.Fatalf("Send after concurrent mode switch: %v", err)
+	}
+	if got, _ := lastSandbox.Load().(string); got != "dangerFullAccess" {
+		t.Fatalf("failed Auto reopen clobbered FullAccess: got sandboxPolicy=%q", got)
+	}
+
+	_ = srv2.Close()
+	select {
+	case ev := <-lostCh:
+		if ev.Kind != adapters.EventSessionLost {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected EventSessionLost on unexpected Codex peer EOF")
+	}
+	_ = sess2.Close(ctx)
+}

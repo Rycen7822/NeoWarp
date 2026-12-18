@@ -337,14 +337,14 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	}()
 
 	for round := 0; round < MaxToolRounds; round++ {
-		pending, err := s.executeSingleRun(runCtx)
+		pending, runID, err := s.executeSingleRun(runCtx)
 		if err != nil {
 			return scrubError(err, s.authToken)
 		}
 		if len(pending) == 0 {
 			return nil
 		}
-		if err := s.resolvePendingToolCalls(runCtx, pending); err != nil {
+		if err := s.resolvePendingToolCalls(runCtx, runID, pending); err != nil {
 			return scrubError(err, s.authToken)
 		}
 	}
@@ -397,7 +397,7 @@ func (s *Session) Close(_ context.Context) error {
 	return nil
 }
 
-func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, error) {
+func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, string, error) {
 	s.mu.Lock()
 	threadID := s.threadID
 	model := s.model
@@ -437,12 +437,12 @@ func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, error) {
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return nil, runID, err
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return nil, err
+		return nil, runID, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
@@ -450,23 +450,24 @@ func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, error) {
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, runID, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, ErrRedirectRefused
+		return nil, runID, ErrRedirectRefused
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		detail := strings.TrimSpace(scrubString(string(errSnippet), s.authToken))
 		if detail != "" {
-			return nil, fmt.Errorf("agui: HTTP %d: %s", resp.StatusCode, detail)
+			return nil, runID, fmt.Errorf("agui: HTTP %d: %s", resp.StatusCode, detail)
 		}
-		return nil, fmt.Errorf("agui: HTTP %d", resp.StatusCode)
+		return nil, runID, fmt.Errorf("agui: HTTP %d", resp.StatusCode)
 	}
 
-	return s.consumeSSE(ctx, resp.Body, threadID, runID)
+	pending, err := s.consumeSSE(ctx, resp.Body, threadID, runID)
+	return pending, runID, err
 }
 
 type sseRunState struct {
@@ -649,10 +650,12 @@ func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID s
 	}
 
 	var pending []ToolCall
+	seenPending := make(map[string]bool, len(st.pendingIDs))
 	for _, id := range st.pendingIDs {
-		if st.toolResults[id] {
+		if id == "" || st.toolResults[id] || seenPending[id] {
 			continue
 		}
+		seenPending[id] = true
 		if tc := st.toolByID[id]; tc != nil {
 			pending = append(pending, *tc)
 		} else {
@@ -752,7 +755,7 @@ func (s *Session) executePendingToolCall(
 	return out, false, nil
 }
 
-func (s *Session) resolvePendingToolCalls(ctx context.Context, pending []ToolCall) error {
+func (s *Session) resolvePendingToolCalls(ctx context.Context, runID string, pending []ToolCall) error {
 	s.mu.Lock()
 	mode := s.mode
 	threadID := s.threadID
@@ -764,12 +767,14 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, pending []ToolCal
 		}
 	}
 
-	for _, tc := range pending {
+	for i, tc := range pending {
 		if err := ctx.Err(); err != nil {
+			s.appendCanceledToolResults(threadID, runID, pending[i:], emit)
 			return err
 		}
 		resultText, isErr, err := s.executePendingToolCall(ctx, mode, tc)
 		if err != nil {
+			s.appendCanceledToolResults(threadID, runID, pending[i:], emit)
 			return err
 		}
 
@@ -777,6 +782,7 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, pending []ToolCal
 		emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: threadID,
+			TurnID:    runID,
 			ItemID:    tc.ID,
 			ToolName:  tc.Name,
 			RawOutput: rawOut,
@@ -790,6 +796,32 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, pending []ToolCal
 		})
 	}
 	return nil
+}
+
+func (s *Session) appendCanceledToolResults(
+	threadID, runID string,
+	remaining []ToolCall,
+	emit func(adapters.SessionEvent),
+) {
+	const canceledText = "tool execution canceled"
+	rawOut, _ := json.Marshal(canceledText)
+	for _, tc := range remaining {
+		emit(adapters.SessionEvent{
+			Kind:      adapters.EventToolEnd,
+			SessionID: threadID,
+			TurnID:    runID,
+			ItemID:    tc.ID,
+			ToolName:  tc.Name,
+			RawOutput: rawOut,
+			IsError:   true,
+		})
+		s.appendMessage(Message{
+			ID:         "tool-" + randomID(),
+			Role:       "tool",
+			ToolCallID: tc.ID,
+			Content:    canceledText,
+		})
+	}
 }
 
 func (s *Session) appendMessage(msg Message) {

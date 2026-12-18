@@ -174,7 +174,7 @@ func (c *DeltaCoalescer) Flush(key string) bool {
 
 	c.mu.Lock()
 	st, ok := c.streams[key]
-	if !ok || !st.dirty {
+	if c.disposed || !ok || !st.dirty {
 		c.mu.Unlock()
 		return true
 	}
@@ -252,6 +252,8 @@ func (c *DeltaCoalescer) Snapshot(key string) (DeltaSnapshot, bool) {
 
 // Close stops timers and clears all retained buffers.
 func (c *DeltaCoalescer) Close() {
+	c.emitMu.Lock()
+	defer c.emitMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.disposed = true
@@ -297,7 +299,13 @@ func (c *DeltaCoalescer) evictIfFullLocked(incomingKey string) bool {
 	if c.disposed {
 		return false
 	}
+	if _, exists := c.streams[incomingKey]; exists {
+		return true
+	}
 	for c.evictableCountLocked() >= c.maxStreams {
+		if _, exists := c.streams[incomingKey]; exists {
+			return true
+		}
 		oldest, ok := c.oldestEvictableLocked()
 		if !ok {
 			return true

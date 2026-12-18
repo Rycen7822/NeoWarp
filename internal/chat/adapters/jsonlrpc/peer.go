@@ -112,6 +112,7 @@ type Peer struct {
 
 	mu      sync.Mutex
 	cond    *sync.Cond
+	started bool
 	paused  bool
 	closed  bool
 	pending map[string]chan callResult
@@ -120,8 +121,9 @@ type Peer struct {
 	reqWG   sync.WaitGroup
 }
 
-// NewPeer starts reading NDJSON frames from r and writing to w until EOF or Close.
-func NewPeer(r io.Reader, w io.Writer, closer io.Closer, cfg Config) *Peer {
+// NewPeerPaused constructs a Peer without launching its read loop until Start
+// is called, allowing callers to store the Peer reference before callbacks run.
+func NewPeerPaused(r io.Reader, w io.Writer, closer io.Closer, cfg Config) *Peer {
 	if cfg.MaxLineBytes <= 0 {
 		cfg.MaxLineBytes = DefaultMaxLineBytes
 	}
@@ -140,7 +142,29 @@ func NewPeer(r io.Reader, w io.Writer, closer io.Closer, cfg Config) *Peer {
 		done:    make(chan struct{}),
 	}
 	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+// Start launches the peer's background read loop once if not already started or closed.
+func (p *Peer) Start() {
+	p.mu.Lock()
+	if p.started {
+		p.mu.Unlock()
+		return
+	}
+	p.started = true
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return
+	}
 	go p.readLoop()
+}
+
+// NewPeer starts reading NDJSON frames from r and writing to w until EOF or Close.
+func NewPeer(r io.Reader, w io.Writer, closer io.Closer, cfg Config) *Peer {
+	p := NewPeerPaused(r, w, closer, cfg)
+	p.Start()
 	return p
 }
 
@@ -284,6 +308,14 @@ func (p *Peer) Close() error {
 	already := p.closed
 	p.closed = true
 	p.paused = false
+	notStarted := !p.started
+	if notStarted {
+		p.started = true
+		for k, ch := range p.pending {
+			close(ch)
+			delete(p.pending, k)
+		}
+	}
 	p.cond.Broadcast()
 	p.mu.Unlock()
 
@@ -291,6 +323,12 @@ func (p *Peer) Close() error {
 	var closeErr error
 	if !already && p.closer != nil {
 		closeErr = p.closer.Close()
+	}
+	if notStarted {
+		close(p.done)
+		if p.cfg.OnClose != nil {
+			p.cfg.OnClose(nil)
+		}
 	}
 	return closeErr
 }

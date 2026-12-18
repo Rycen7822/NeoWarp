@@ -781,16 +781,22 @@ func (t *catTarget) Act(ctx context.Context, raw json.RawMessage) (any, error) {
 			close(release)
 			r := <-resCh
 			if r.err != nil {
-				return catReply{OK: false, Error: r.err.Error()}, nil
+				return catReply{OK: false, Error: r.err.Error(), Probed: true}, nil
 			}
-			return catReply{OK: true, Status: string(r.e.Status), ModelIDs: catModelIDs(r.e.Models)}, nil
+			return catReply{OK: true, Status: string(r.e.Status), ModelIDs: catModelIDs(r.e.Models), Probed: true}, nil
+		case r := <-resCh:
+			close(release)
+			if r.err != nil {
+				return catReply{OK: false, Error: r.err.Error(), Probed: false}, nil
+			}
+			return catReply{OK: true, Status: string(r.e.Status), Probed: false}, nil
 		case <-time.After(150 * time.Millisecond):
 			close(release)
 			r := <-resCh
 			if r.err != nil {
-				return catReply{OK: false, Error: r.err.Error()}, nil
+				return catReply{OK: false, Error: r.err.Error(), Probed: false}, nil
 			}
-			return catReply{OK: true, Status: string(r.e.Status)}, nil
+			return catReply{OK: true, Status: string(r.e.Status), Probed: false}, nil
 		}
 
 	case "race_superseded_returns_stale":

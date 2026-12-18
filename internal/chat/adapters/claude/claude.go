@@ -55,7 +55,7 @@ var (
 		"disallowedTools": true, "disallowed-tools": true, "replay-user-messages": true,
 		"include-partial-messages": true, "setting-sources": true, "system-prompt": true,
 		"system-prompt-file": true, "append-system-prompt": true, "append-system-prompt-file": true,
-		"tools": true,
+		"tools": true, "settings": true, "mcp-config": true, "strict-mcp-config": true,
 	}
 	claudeShortFlags = map[string]string{
 		"-m": "model", "-d": "debug", "-p": "print",
@@ -95,7 +95,7 @@ func IsBlockedBuiltInCommand(prompt string) bool {
 	return claudeBlockedCommands[strings.ToLower(fields[0])]
 }
 
-// FilterLaunchArgs strips all 31 host-owned Claude CLI flags while retaining
+// FilterLaunchArgs strips all host-owned Claude CLI flags while retaining
 // repeatable --add-dir values and safe passthrough options.
 func FilterLaunchArgs(tokens []string) (extra []string, addDirs []string, err error) {
 	seen := make(map[string]bool)
@@ -320,18 +320,27 @@ type controlReply struct {
 	Error    string          `json:"error,omitempty"`
 }
 
+type inboundCancel struct {
+	cancel context.CancelFunc
+}
+
 // Session manages one pure-Go Claude Code stream-json NDJSON process.
 type Session struct {
-	peer       *jsonlrpc.Peer
-	proc       *procutil.JobProcess
-	cfg        adapters.SessionConfig
-	nextCtrlID atomic.Int64
-	pending    *jsonlrpc.PendingTable[controlReply]
+	peer          *jsonlrpc.Peer
+	proc          *procutil.JobProcess
+	cfg           adapters.SessionConfig
+	sessionCtx    context.Context
+	sessionCancel context.CancelFunc
+	nextCtrlID    atomic.Int64
+	pending       *jsonlrpc.PendingTable[controlReply]
+	closing       atomic.Bool
+	lostOnce      sync.Once
+	permMu        sync.Mutex
 
 	mu        sync.Mutex
 	sessionID string
 	mode      adapters.PermissionMode
-	inbound   map[string]context.CancelFunc
+	inbound   map[string]*inboundCancel
 }
 
 // Open spawns Claude Code in stream-json mode and completes the initialize control handshake.
@@ -379,18 +388,22 @@ func OpenWithStream(
 	if mode == "" {
 		mode = adapters.PermissionAsk
 	}
+	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &Session{
-		proc:      proc,
-		cfg:       cfg,
-		sessionID: cfg.SessionID,
-		mode:      mode,
-		pending:   jsonlrpc.NewPendingTable[controlReply](),
-		inbound:   make(map[string]context.CancelFunc),
+		proc:          proc,
+		cfg:           cfg,
+		sessionCtx:    sessCtx,
+		sessionCancel: sessCancel,
+		sessionID:     cfg.SessionID,
+		mode:          mode,
+		pending:       jsonlrpc.NewPendingTable[controlReply](),
+		inbound:       make(map[string]*inboundCancel),
 	}
-	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine: s.handleRawLine,
 		OnClose:   s.onPeerClose,
 	})
+	s.peer.Start()
 
 	initReq := map[string]any{}
 	if cfg.ReadOnlyMode != adapters.ReadOnlyNone {
@@ -404,6 +417,8 @@ func OpenWithStream(
 		}
 	}
 	if _, err := s.ControlRequest(ctx, "initialize", initReq); err != nil {
+		s.closing.Store(true)
+		sessCancel()
 		_ = s.peer.Close()
 		return nil, err
 	}
@@ -451,7 +466,7 @@ func wrapStdioCommand(command string, args []string, goos string) (string, []str
 		out = append(out, "/c", command)
 		for _, a := range args {
 			if a == "" || strings.ContainsAny(a, " \t\r\n\"") {
-				out = append(out, a)
+				out = append(out, strings.ReplaceAll(a, "%", "^%"))
 			} else {
 				out = append(out, reCmdSpecial.ReplaceAllString(a, "^^^$0"))
 			}
@@ -536,28 +551,52 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
 		return ErrReadOnlyModeLocked
 	}
+	s.permMu.Lock()
+	defer s.permMu.Unlock()
+	if _, err := s.ControlRequest(ctx, "set_permission_mode", map[string]any{"mode": mapClaudeMode(mode)}); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	s.mode = mode
 	s.mu.Unlock()
-	_, err := s.ControlRequest(ctx, "set_permission_mode", map[string]any{"mode": mapClaudeMode(mode)})
-	return err
+	return nil
 }
 
 // Close closes the NDJSON peer and terminates the Claude child process tree.
 func (s *Session) Close(_ context.Context) error {
+	s.closing.Store(true)
+	if s.sessionCancel != nil {
+		s.sessionCancel()
+	}
 	err := s.peer.Close()
 	procspawn.StopProcess(s.proc)
 	return err
 }
 
-func (s *Session) onPeerClose(_ error) {
+func (s *Session) onPeerClose(err error) {
+	if s.sessionCancel != nil {
+		s.sessionCancel()
+	}
 	s.pending.CloseAll()
 	s.mu.Lock()
-	for k, cancel := range s.inbound {
-		cancel()
+	for k, entry := range s.inbound {
+		entry.cancel()
 		delete(s.inbound, k)
 	}
 	s.mu.Unlock()
+	if !s.closing.Load() && s.cfg.OnEvent != nil {
+		s.lostOnce.Do(func() {
+			detail := "claude stream closed unexpectedly"
+			if err != nil {
+				detail = err.Error()
+			}
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventSessionLost,
+				SessionID: s.SessionID(),
+				Detail:    detail,
+			})
+		})
+	}
 }
 
 func (s *Session) handleRawLine(line []byte) bool {
@@ -597,11 +636,24 @@ func (s *Session) handleRawLine(line []byte) bool {
 			})
 		}
 	case "control_request":
-		go s.handleInboundControl(env.RequestID, env.Request)
+		parent := s.sessionCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		reqCtx, cancel := context.WithCancel(parent)
+		entry := &inboundCancel{cancel: cancel}
+		s.mu.Lock()
+		if old, exists := s.inbound[env.RequestID]; exists {
+			old.cancel()
+		}
+		s.inbound[env.RequestID] = entry
+		mode := s.mode
+		s.mu.Unlock()
+		go s.handleInboundControl(reqCtx, entry, env.RequestID, env.Request, mode)
 	case "control_cancel_request":
 		s.mu.Lock()
-		if cancel, ok := s.inbound[env.RequestID]; ok {
-			cancel()
+		if entry, ok := s.inbound[env.RequestID]; ok {
+			entry.cancel()
 			delete(s.inbound, env.RequestID)
 		}
 		s.mu.Unlock()
@@ -677,24 +729,29 @@ func denyToolReply(toolUseID, message string) map[string]any {
 	}
 }
 
-func (s *Session) handleInboundControl(requestID string, rawReq json.RawMessage) {
+func (s *Session) handleInboundControl(
+	reqCtx context.Context,
+	entry *inboundCancel,
+	requestID string,
+	rawReq json.RawMessage,
+	mode adapters.PermissionMode,
+) {
+	defer func() {
+		entry.cancel()
+		s.mu.Lock()
+		if cur, ok := s.inbound[requestID]; ok && cur == entry {
+			delete(s.inbound, requestID)
+		}
+		s.mu.Unlock()
+	}()
+	if reqCtx.Err() != nil {
+		return
+	}
 	var head inboundControlHead
 	if err := json.Unmarshal(rawReq, &head); err != nil {
 		s.sendControlSuccess(requestID, map[string]any{"behavior": "deny", "message": "invalid control request"})
 		return
 	}
-
-	reqCtx, cancel := context.WithCancel(context.Background())
-	s.mu.Lock()
-	s.inbound[requestID] = cancel
-	mode := s.mode
-	s.mu.Unlock()
-	defer func() {
-		cancel()
-		s.mu.Lock()
-		delete(s.inbound, requestID)
-		s.mu.Unlock()
-	}()
 
 	switch head.Subtype {
 	case "hook_callback":
@@ -711,6 +768,9 @@ func (s *Session) handleInboundControl(requestID string, rawReq json.RawMessage)
 			RequiresUserInteraction: true,
 			Payload:                 rawReq,
 		})
+		if reqCtx.Err() != nil {
+			return
+		}
 		if err != nil || !dec.Allow || dec.Cancel {
 			s.sendControlSuccess(requestID, map[string]any{"action": "decline"})
 			return

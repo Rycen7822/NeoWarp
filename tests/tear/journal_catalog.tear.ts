@@ -1,4 +1,4 @@
-import { assert, choice, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type TAAct =
@@ -290,9 +290,6 @@ export const journalCoalescerTest = test<CoalAct, CoalState, { coal: typeof coal
   check(w) {
     const s = w.snapshots.coal;
     assert(s.obsRegressions === 0, "observed-bytes-monotonic", `obsRegressions=${s.obsRegressions}`);
-    if (s.emittedAfterClose > 0) {
-      knownBug("AUDIT-DC-1-no-emit-after-close", { issue: "tear-audit-2026-12-18" });
-    }
     assert(s.emittedAfterClose === 0, "no-emit-after-close", `emittedAfterClose=${s.emittedAfterClose}`);
     assert(
       s.totalRetained <= s.maxTotalCap,
@@ -326,9 +323,6 @@ export const journalCoalescerTest = test<CoalAct, CoalState, { coal: typeof coal
         !s.closed &&
         !s.evictFail);
     if (sameNewKeyConcurrent && !s.closed && !s.evictFail) {
-      if (unprotected.length !== s.maxStreamsCap) {
-        knownBug("AUDIT-DC-2-no-double-evict-same-key", { issue: "tear-audit-2026-12-18" });
-      }
       assert(
         unprotected.length === s.maxStreamsCap,
         "no-double-evict-on-concurrent-same-key-append",
@@ -472,9 +466,6 @@ export const catalogServiceTest = test<CatAct, CatState, { cat: typeof catHost }
       assert(r.ok, "input-stamp-deterministic-and-sensitive", r.error ?? "input stamp failed");
     }
     if (sent.action.op === "get_or_probe" && sent.action.outcome === "err_unavail" && r.probed && single) {
-      if (r.unavailableReason !== "signedOut") {
-        knownBug("AUDIT-CAT-2-err-probe-unavailable-preserves-reason", { issue: "tear-audit-2026-12-18" });
-      }
       assert(
         r.unavailableReason === "signedOut",
         "err-probe-unavailable-preserves-reason",
@@ -482,21 +473,12 @@ export const catalogServiceTest = test<CatAct, CatState, { cat: typeof catHost }
       );
     }
     if (sent.action.op === "race_leader_cancel_before_persist" && single) {
-      if (!r.ok || r.followerErr) {
-        knownBug("AUDIT-CAT-1-leader-cancel-must-not-fail-follower", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.ok && !r.followerErr, "leader-cancel-before-persist-must-not-fail-follower", r.followerErr ?? "");
     }
-    if (sent.action.op === "race_merge_live_vs_unavail" && single) {
-      if (r.status !== "unavailable") {
-        knownBug("AUDIT-CAT-3-merge-live-must-not-drop-unavailable", { issue: "tear-audit-2026-12-18" });
-      }
+    if (sent.action.op === "race_merge_live_vs_unavail" && r.probed && single) {
       assert(r.status === "unavailable", "concurrent-merge-live-must-not-drop-probe-unavailable", `got ${r.status}`);
     }
     if (sent.action.op === "race_superseded_returns_stale" && single) {
-      if (r.status === "error") {
-        knownBug("AUDIT-CAT-5-superseded-probe-must-not-return-stale-error", { issue: "tear-audit-2026-12-18" });
-      }
       assert(r.status !== "error", "superseded-successful-probe-must-not-return-stale-error", "stale error");
     }
     if (sent.action.op === "get_or_probe" && single && r.ok) {
@@ -523,9 +505,6 @@ export const catalogServiceTest = test<CatAct, CatState, { cat: typeof catHost }
         before.inputStamp !== sent.action.stamp &&
         before.modelIds.includes("m1")
       ) {
-        if (r.inputStamp === sent.action.stamp && (r.modelIds ?? []).includes("m1")) {
-          knownBug("AUDIT-CAT-4-merge-live-stale-models-under-new-stamp", { issue: "tear-audit-2026-12-18" });
-        }
         assert(
           !(r.inputStamp === sent.action.stamp && (r.modelIds ?? []).includes("m1")),
           "merge-live-must-not-stamp-old-models-under-new-stamp",

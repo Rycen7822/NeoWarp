@@ -339,7 +339,14 @@ func managedWorkspaceHeader(agent string) string {
 }
 
 func mergeWorkspaceInstructionText(existing *string, rawText, agent string) string {
-	clean := reSpoofedManagedBlock.ReplaceAllString(rawText, "")
+	clean := rawText
+	for {
+		next := reSpoofedManagedBlock.ReplaceAllString(clean, "")
+		if next == clean {
+			break
+		}
+		clean = next
+	}
 	header := managedWorkspaceHeader(agent)
 	if existing == nil || strings.HasPrefix(*existing, header) {
 		return header + "\n\n" + clean + "\n"

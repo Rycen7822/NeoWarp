@@ -259,7 +259,6 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 		}
 	}
 
-	counts := make(map[string]int)
 	effortsByFamily := make(map[string]map[string]bool)
 	for _, m := range raw {
 		fam, sep, lvl, ok := parseAntigravityLevelModelID(m.ID)
@@ -267,7 +266,6 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 			continue
 		}
 		if sep == ':' || !idSet[fam] {
-			counts[fam]++
 			if effortsByFamily[fam] == nil {
 				effortsByFamily[fam] = make(map[string]bool)
 			}
@@ -282,7 +280,7 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 			continue
 		}
 		fam, sep, lvl, ok := parseAntigravityLevelModelID(m.ID)
-		if ok && (sep == ':' || !idSet[fam]) && counts[fam] > 1 {
+		if ok && (sep == ':' || !idSet[fam]) && len(effortsByFamily[fam]) > 1 {
 			if seen[fam] {
 				continue
 			}
@@ -300,7 +298,7 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 		}
 		seen[m.ID] = true
 		var effs []string
-		if counts[m.ID] > 1 {
+		if len(effortsByFamily[m.ID]) > 1 {
 			effs = orderedEfforts(effortsByFamily[m.ID])
 		}
 		out = append(out, catalog.ModelInfo{

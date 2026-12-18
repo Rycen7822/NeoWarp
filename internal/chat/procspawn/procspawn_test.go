@@ -289,3 +289,61 @@ func TestBuildWindowsCmdShimCommandLineAndResolveLaunchLengthLimit(t *testing.T)
 		t.Fatalf("direct shim bypass should not hit cmd.exe limit, got %+v err=%v", directRes, err)
 	}
 }
+
+func TestPrepareWSLCommandRejectsMultiWordShellAndFiltersReservedEnv(t *testing.T) {
+	hostEnv := []string{
+		`SystemRoot=C:\Windows`,
+		`PATH=C:\Windows\System32;D:\HostBin`,
+		`HOME=C:\Users\dev`,
+		`TMP=C:\Temp`,
+		`TEMP=C:\Temp`,
+		`WSLENV=EXISTING/u:PATH/p:HOME/u`,
+		`WSL_UTF8=0`,
+	}
+
+	for _, bad := range []WSLSpec{
+		{Program: "python3 evil.py"},
+		{Program: "-c"},
+		{Script: "echo hi", Shell: "sh;id"},
+		{Script: "echo hi", Shell: "bash -x"},
+	} {
+		if _, err := PrepareWSLCommand(bad, hostEnv); !errors.Is(err, ErrInvalidWSLProgram) {
+			t.Fatalf("PrepareWSLCommand(%+v) = %v, want ErrInvalidWSLProgram", bad, err)
+		}
+	}
+
+	prep, err := PrepareWSLCommand(WSLSpec{
+		Distro:   "Ubuntu",
+		GuestCWD: "/home/dev/repo",
+		Program:  "codex",
+		Env: map[string]string{
+			"PATH":     "/evil/guest/bin",
+			"HOME":     "/evil/home",
+			"TMP":      "/evil/tmp",
+			"TEMP":     "/evil/temp",
+			"wslenv":   "PATH/p:LEAK",
+			"WSL_UTF8": "0",
+			"SAFE_KEY": "ok",
+		},
+	}, hostEnv)
+	if err != nil {
+		t.Fatalf("PrepareWSLCommand valid: %v", err)
+	}
+	if p, ok := EnvLookup(prep.HostEnv, "PATH", true); !ok || p != `C:\Windows\System32;D:\HostBin` {
+		t.Fatalf("spec.Env clobbered Windows PATH: got %q ok=%v", p, ok)
+	}
+	if h, ok := EnvLookup(prep.HostEnv, "HOME", true); !ok || h != `C:\Users\dev` {
+		t.Fatalf("spec.Env clobbered Windows HOME: got %q ok=%v", h, ok)
+	}
+	if u, ok := EnvLookup(prep.HostEnv, "WSL_UTF8", true); !ok || u != "1" {
+		t.Fatalf("WSL_UTF8 must stay 1, got %q ok=%v", u, ok)
+	}
+	if w, ok := EnvLookup(prep.HostEnv, "WSLENV", true); !ok || w != "EXISTING/u:SAFE_KEY" {
+		t.Fatalf("WSLENV leaked reserved key: got %q ok=%v", w, ok)
+	}
+	for _, entry := range prep.HostEnv {
+		if strings.HasPrefix(entry, "wslenv=") {
+			t.Fatalf("lowercase wslenv leaked into HostEnv: %v", prep.HostEnv)
+		}
+	}
+}

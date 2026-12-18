@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
@@ -114,6 +115,9 @@ type Session struct {
 	toolFree    bool
 	tempDir     string
 	releaseInst func()
+	closing     atomic.Bool
+	lostOnce    sync.Once
+	permMu      sync.Mutex
 	mu          sync.Mutex
 	sessionID   string
 	mode        adapters.PermissionMode
@@ -335,21 +339,25 @@ func OpenWithStream(
 		tempDir:  tempDir,
 		mode:     mode,
 	}
-	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnNotification: s.handleNotification,
 		OnRequest:      s.handleClientRequest,
+		OnClose:        s.onPeerClose,
 		OnCallTimeout: func(id int64, _ string) {
 			_ = s.peer.Notify("$/cancel_request", map[string]any{"requestId": id})
 		},
 	})
+	s.peer.Start()
 
 	initResp, err := Initialize(ctx, s.peer, spec)
 	if err != nil {
+		s.closing.Store(true)
 		_ = s.peer.Close()
 		return nil, err
 	}
 
 	if err := s.openOrResumeSession(ctx, initResp); err != nil {
+		s.closing.Store(true)
 		_ = s.peer.Close()
 		return nil, err
 	}
@@ -459,7 +467,7 @@ func (s *Session) SessionID() string {
 	return s.sessionID
 }
 
-// Send dispatches an ACP session/prompt (applying agy slash-command escaping when needed).
+// Send dispatches an ACP session/prompt (escaping injected context parts for agy).
 func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	blocks := make([]map[string]any, 0, len(req.Parts)+1)
 	for _, p := range req.Parts {
@@ -478,25 +486,34 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		}
 	}
 	if req.Text != "" {
-		txt := req.Text
-		if s.spec.Agent == "antigravity" {
-			txt = EscapeAntigravityContextCommands(txt)
-		}
-		blocks = append(blocks, map[string]any{"type": "text", "text": txt})
+		blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
+	}
+	sessID := s.SessionID()
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventTurnStarted,
+			SessionID: sessID,
+		})
+	}
+	var resp struct {
+		StopReason string `json:"stopReason"`
 	}
 	err := s.peer.Call(ctx, "session/prompt", map[string]any{
-		"sessionId": s.SessionID(),
+		"sessionId": sessID,
 		"prompt":    blocks,
-	}, nil)
+	}, &resp)
 	if err != nil {
-		if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), s.SessionID()) && s.cfg.OnEvent != nil {
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventSessionLost,
-				SessionID: s.SessionID(),
-				Detail:    err.Error(),
-			})
+		if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID) {
+			s.emitSessionLost(err.Error())
 		}
 		return classifyACPError(err)
+	}
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:       adapters.EventTurnCompleted,
+			SessionID:  s.SessionID(),
+			StopReason: resp.StopReason,
+		})
 	}
 	return nil
 }
@@ -522,20 +539,25 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	if s.toolFree {
 		return errors.New("acp: cannot widen permission mode in tool-free run")
 	}
+	s.permMu.Lock()
+	defer s.permMu.Unlock()
+	if val, ok := s.spec.PermissionValues[mode]; ok && val != "" {
+		if err := s.peer.Call(ctx, "session/set_mode", map[string]any{
+			"sessionId": s.SessionID(),
+			"modeId":    val,
+		}, nil); err != nil {
+			return classifyACPError(err)
+		}
+	}
 	s.mu.Lock()
 	s.mode = mode
 	s.mu.Unlock()
-	if val, ok := s.spec.PermissionValues[mode]; ok && val != "" {
-		return classifyACPError(s.peer.Call(ctx, "session/set_mode", map[string]any{
-			"sessionId": s.SessionID(),
-			"modeId":    val,
-		}, nil))
-	}
 	return nil
 }
 
 // Close closes the ACP peer, terminates the child process tree, and removes any temp directory.
 func (s *Session) Close(_ context.Context) error {
+	s.closing.Store(true)
 	var err error
 	s.closedOnce.Do(func() {
 		err = s.peer.Close()
@@ -548,6 +570,29 @@ func (s *Session) Close(_ context.Context) error {
 		}
 	})
 	return err
+}
+
+func (s *Session) emitSessionLost(detail string) {
+	if s.cfg.OnEvent == nil {
+		return
+	}
+	s.lostOnce.Do(func() {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventSessionLost,
+			SessionID: s.SessionID(),
+			Detail:    detail,
+		})
+	})
+}
+
+func (s *Session) onPeerClose(err error) {
+	if !s.closing.Load() {
+		detail := "acp stream closed unexpectedly"
+		if err != nil {
+			detail = err.Error()
+		}
+		s.emitSessionLost(detail)
+	}
 }
 
 func (s *Session) handleNotification(method string, params json.RawMessage) {
@@ -599,11 +644,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	case "agent_message_chunk":
 		if u.Content.Text != "" {
 			if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(u.Content.Text, s.SessionID()) {
-				s.cfg.OnEvent(adapters.SessionEvent{
-					Kind:      adapters.EventSessionLost,
-					SessionID: s.SessionID(),
-					Detail:    u.Content.Text,
-				})
+				s.emitSessionLost(u.Content.Text)
 				return
 			}
 			s.cfg.OnEvent(adapters.SessionEvent{

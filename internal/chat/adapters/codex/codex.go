@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
@@ -412,10 +413,13 @@ type Session struct {
 	cfg       adapters.SessionConfig
 	goos      string
 	threadCfg map[string]any
+	closing   atomic.Bool
+	lostOnce  sync.Once
 	mu        sync.Mutex
 	id        string
 	turnID    string
 	mode      adapters.PermissionMode
+	modeGen   uint64
 	model     string
 	effort    string
 }
@@ -495,13 +499,16 @@ func OpenWithStream(
 		model:  cfg.Model,
 		effort: cfg.Effort,
 	}
-	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OmitJSONRPCVersion: true,
 		OnNotification:     s.handleNotification,
 		OnRequest:          s.handleServerRequest,
+		OnClose:            s.onPeerClose,
 	})
+	s.peer.Start()
 
 	if _, err := Initialize(ctx, s.peer); err != nil {
+		s.closing.Store(true)
 		_ = s.peer.Close()
 		return nil, err
 	}
@@ -510,6 +517,7 @@ func OpenWithStream(
 	if cfg.ReadOnlyMode != adapters.ReadOnlyNone {
 		off, err := DisableAllMCPServers(ctx, s.peer, cfg.CWD)
 		if err != nil {
+			s.closing.Store(true)
 			_ = s.peer.Close()
 			return nil, err
 		}
@@ -545,12 +553,14 @@ func OpenWithStream(
 	s.threadCfg = threadCfg
 
 	if cfg.SessionID != "" {
-		if err := s.resumeThread(ctx, cfg.SessionID, threadCfg); err != nil {
+		if err := s.resumeThreadWithMode(ctx, cfg.SessionID, mode, threadCfg); err != nil {
+			s.closing.Store(true)
 			_ = s.peer.Close()
 			return nil, err
 		}
 	} else {
 		if err := s.startThread(ctx, threadCfg); err != nil {
+			s.closing.Store(true)
 			_ = s.peer.Close()
 			return nil, err
 		}
@@ -612,12 +622,17 @@ func (s *Session) startThread(ctx context.Context, threadCfg map[string]any) err
 	return nil
 }
 
-func (s *Session) resumeThread(ctx context.Context, threadID string, threadCfg map[string]any) error {
+func (s *Session) resumeThreadWithMode(
+	ctx context.Context,
+	threadID string,
+	mode adapters.PermissionMode,
+	threadCfg map[string]any,
+) error {
 	params := map[string]any{
 		"threadId":     threadID,
 		"excludeTurns": true,
 	}
-	applyThreadPolicy(params, s.mode, threadCfg)
+	applyThreadPolicy(params, mode, threadCfg)
 	unarchived := false
 	for attempt := 0; attempt < 3; attempt++ {
 		var resp codexThreadResp
@@ -766,17 +781,24 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	s.mu.Lock()
 	prev := s.mode
 	threadID := s.id
-	s.mode = mode
+	if !NeedsThreadReopenOnPermissionChange(s.goos, prev, mode) || threadID == "" {
+		s.mode = mode
+		s.modeGen++
+		s.mu.Unlock()
+		return nil
+	}
+	gen := s.modeGen
 	s.mu.Unlock()
 
-	if NeedsThreadReopenOnPermissionChange(s.goos, prev, mode) && threadID != "" {
-		if err := s.resumeThread(ctx, threadID, s.threadCfg); err != nil {
-			s.mu.Lock()
-			s.mode = prev
-			s.mu.Unlock()
-			return err
-		}
+	if err := s.resumeThreadWithMode(ctx, threadID, mode, s.threadCfg); err != nil {
+		return err
 	}
+	s.mu.Lock()
+	if s.modeGen == gen {
+		s.mode = mode
+		s.modeGen++
+	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -809,13 +831,30 @@ func (s *Session) Revert(ctx context.Context, turnID string) error {
 
 // Close closes the JSON-RPC peer and terminates the dedicated Codex process tree.
 func (s *Session) Close(_ context.Context) error {
+	s.closing.Store(true)
 	err := s.peer.Close()
 	procspawn.StopProcess(s.proc)
 	return err
 }
 
+func (s *Session) onPeerClose(err error) {
+	if !s.closing.Load() && s.cfg.OnEvent != nil {
+		s.lostOnce.Do(func() {
+			detail := "codex stream closed unexpectedly"
+			if err != nil {
+				detail = err.Error()
+			}
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventSessionLost,
+				SessionID: s.SessionID(),
+				Detail:    detail,
+			})
+		})
+	}
+}
+
 func (s *Session) handleNotification(method string, params json.RawMessage) {
-	if s.cfg.OnEvent == nil {
+	if s.cfg.OnEvent == nil && method != "turn/started" && method != "turn/completed" {
 		return
 	}
 	var payload map[string]any
@@ -823,6 +862,11 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	str := func(k string) string {
 		v, _ := payload[k].(string)
 		return v
+	}
+	emit := func(ev adapters.SessionEvent) {
+		if s.cfg.OnEvent != nil {
+			s.cfg.OnEvent(ev)
+		}
 	}
 
 	switch method {
@@ -836,43 +880,43 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			s.turnID = turnID
 		}
 		s.mu.Unlock()
-		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: s.SessionID(), TurnID: turnID})
+		emit(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: s.SessionID(), TurnID: turnID})
 	case "turn/completed":
 		s.mu.Lock()
 		turnID := s.turnID
 		s.turnID = ""
 		s.mu.Unlock()
-		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID(), TurnID: turnID})
+		emit(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID(), TurnID: turnID})
 	case "item/agentMessage/delta":
-		s.cfg.OnEvent(adapters.SessionEvent{
+		emit(adapters.SessionEvent{
 			Kind:      adapters.EventTextDelta,
 			SessionID: s.SessionID(),
 			ItemID:    str("itemId"),
 			Delta:     str("delta"),
 		})
 	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/plan/delta":
-		s.cfg.OnEvent(adapters.SessionEvent{
+		emit(adapters.SessionEvent{
 			Kind:      adapters.EventThinkingDelta,
 			SessionID: s.SessionID(),
 			ItemID:    str("itemId"),
 			Delta:     str("delta"),
 		})
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
-		s.cfg.OnEvent(adapters.SessionEvent{
+		emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolUpdate,
 			SessionID: s.SessionID(),
 			ItemID:    str("itemId"),
 			Delta:     str("delta"),
 		})
 	case "item/started":
-		s.cfg.OnEvent(adapters.SessionEvent{
+		emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolStart,
 			SessionID: s.SessionID(),
 			ItemID:    str("itemId"),
 			RawInput:  params,
 		})
 	case "item/completed":
-		s.cfg.OnEvent(adapters.SessionEvent{
+		emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: s.SessionID(),
 			ItemID:    str("itemId"),
@@ -880,7 +924,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		})
 	case "thread/tokenUsage/updated":
 		if usage := extractCodexTokenUsage(params); usage != nil {
-			s.cfg.OnEvent(adapters.SessionEvent{
+			emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
 				Usage:     usage,
@@ -934,11 +978,13 @@ func (s *Session) handleServerRequest(
 		return declineServerRequest(method, "blocked in read-only session")
 	}
 	if s.cfg.OnInboundRequest != nil {
+		requiresHuman := method == "item/tool/requestUserInput" || method == "mcpServer/elicitation/request"
 		dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
-			RequestID: strings.TrimSpace(string(id)),
-			Kind:      "codex_server_request",
-			Method:    method,
-			Payload:   params,
+			RequestID:               strings.TrimSpace(string(id)),
+			Kind:                    "codex_server_request",
+			Method:                  method,
+			RequiresUserInteraction: requiresHuman,
+			Payload:                 params,
 		})
 		if err != nil {
 			return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: err.Error()}
@@ -954,6 +1000,17 @@ func (s *Session) handleServerRequest(
 				return map[string]any{"action": "accept", "content": dec.FormResponse}, nil
 			}
 			return map[string]any{"action": "decline", "content": nil}, nil
+		case "item/tool/requestUserInput":
+			if dec.Allow && !dec.Cancel {
+				if len(dec.FormResponse) > 0 {
+					if _, hasAnswers := dec.FormResponse["answers"]; hasAnswers {
+						return dec.FormResponse, nil
+					}
+					return map[string]any{"answers": dec.FormResponse}, nil
+				}
+				return map[string]any{"answers": map[string]any{}}, nil
+			}
+			return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: "user declined input request"}
 		}
 	}
 	return declineServerRequest(method, "unsupported server request: "+method)

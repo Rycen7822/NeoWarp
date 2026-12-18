@@ -447,6 +447,10 @@ func (d *Daemon) completeLiveTurn(ctx context.Context, svc *chatService, session
 func (d *Daemon) recordLiveTurnFailure(ctx context.Context, svc *chatService, sessionID string, turn *liveTurnState, reason string) {
 	d.FlushChatStream(sessionID)
 	turn.mu.Lock()
+	if turn.finished {
+		turn.mu.Unlock()
+		return
+	}
 	turn.finished = true
 	epoch := turn.epoch
 	tid := turn.turnID

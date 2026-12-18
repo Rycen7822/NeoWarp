@@ -394,3 +394,170 @@ func TestServiceConcurrentGetOrProbeSingleFlightAndStaleOverwrite(t *testing.T) 
 		t.Fatalf("failed concurrent probe overwrote freshly persisted StatusReady: %+v err=%v", afterLive, err)
 	}
 }
+
+func TestServiceAuditRegressionsUnavailableCancelMergeSupersedeAndLoad(t *testing.T) {
+	ctx := context.Background()
+	db := openCatalogTestDB(t)
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		Now:            nowFn,
+		PersistenceTTL: DefaultPersistenceTTL,
+		MaxPersisted:   2,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	unavailScope := Scope{ScopeKey: "claude:unavail", AccountKey: "a1", AgentKind: "claude", InputStamp: "stA"}
+	if _, err := svc.GetOrProbe(ctx, unavailScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		return ProbeResult{}, errors.New("boom")
+	})); err != nil {
+		t.Fatalf("seed transient failure: %v", err)
+	}
+	advance(MinFailureBackoff + time.Second)
+	uEnt, err := svc.GetOrProbe(ctx, unavailScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		return ProbeResult{UnavailableReason: "signedOut"}, ErrProbeUnavailable
+	}))
+	if err != nil || uEnt.Status != StatusUnavailable || uEnt.UnavailableReason != "signedOut" {
+		t.Fatalf("ErrProbeUnavailable must preserve UnavailableReason=signedOut, got (%+v, %v)", uEnt, err)
+	}
+	advance(MinFailureBackoff + time.Second)
+	afterReset, err := svc.GetOrProbe(ctx, unavailScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		return ProbeResult{}, errors.New("boom-again")
+	}))
+	if err != nil || afterReset.RetryAfter.Sub(nowFn()) != MinFailureBackoff {
+		t.Fatalf("ErrProbeUnavailable must reset failureStreak, got backoff=%v err=%v", afterReset.RetryAfter.Sub(nowFn()), err)
+	}
+
+	leaderCtx, leaderCancel := context.WithCancel(ctx)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	cancelScope := Scope{ScopeKey: "codex:cancel", AccountKey: "a2", AgentKind: "codex", InputStamp: "stA"}
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, lErr := svc.GetOrProbe(leaderCtx, cancelScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+			close(entered)
+			<-release
+			leaderCancel()
+			return ProbeResult{Models: []ModelInfo{{ID: "m-ok"}}}, nil
+		}))
+		leaderDone <- lErr
+	}()
+	<-entered
+	followerCh := make(chan error, 1)
+	go func() {
+		ent, fErr := svc.GetOrProbe(ctx, cancelScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+			return ProbeResult{Models: []ModelInfo{{ID: "m-ok"}}}, nil
+		}))
+		if fErr == nil && ent.Status != StatusReady {
+			fErr = fmt.Errorf("unexpected follower status %s", ent.Status)
+		}
+		followerCh <- fErr
+	}()
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	<-leaderDone
+	if fErr := <-followerCh; fErr != nil {
+		t.Fatalf("uncanceled follower failed after leader cancel before persist: %v", fErr)
+	}
+
+	raceScope := Scope{ScopeKey: "codex:live-unavail", AccountKey: "a3", AgentKind: "codex", InputStamp: "stA"}
+	uEntered := make(chan struct{})
+	uRelease := make(chan struct{})
+	uResCh := make(chan Entry, 1)
+	go func() {
+		ent, _ := svc.GetOrProbe(ctx, raceScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+			close(uEntered)
+			<-uRelease
+			return ProbeResult{UnavailableReason: "signedOut"}, nil
+		}))
+		uResCh <- ent
+	}()
+	<-uEntered
+	if _, err := svc.MergeLiveModels(ctx, raceScope, []ModelInfo{{ID: "live-m"}}); err != nil {
+		t.Fatalf("MergeLiveModels during unavailable probe: %v", err)
+	}
+	close(uRelease)
+	if got := <-uResCh; got.Status != StatusUnavailable {
+		t.Fatalf("concurrent MergeLiveModels clobbered probe-confirmed StatusUnavailable: %+v", got)
+	}
+
+	stampScope := Scope{ScopeKey: "codex:stamp", AccountKey: "a4", AgentKind: "codex", InputStamp: "stA"}
+	if _, err := svc.GetOrProbe(ctx, stampScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		return ProbeResult{Models: []ModelInfo{{ID: "m1"}, {ID: "m2"}}}, nil
+	})); err != nil {
+		t.Fatalf("seed stA: %v", err)
+	}
+	stampScopeB := stampScope
+	stampScopeB.InputStamp = "stB"
+	mergedB, err := svc.MergeLiveModels(ctx, stampScopeB, []ModelInfo{{ID: "live-b"}})
+	if err != nil {
+		t.Fatalf("MergeLiveModels stB: %v", err)
+	}
+	for _, m := range mergedB.Models {
+		if m.ID == "m1" || m.ID == "m2" {
+			t.Fatalf("MergeLiveModels carried stale stA models into stB: %+v", mergedB)
+		}
+	}
+
+	supScope := Scope{ScopeKey: "codex:sup", AccountKey: "a5", AgentKind: "codex", InputStamp: "stA"}
+	if _, err := svc.GetOrProbe(ctx, supScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		return ProbeResult{}, errors.New("old-err")
+	})); err != nil {
+		t.Fatalf("seed sup err: %v", err)
+	}
+	advance(MinFailureBackoff + time.Second)
+	f1In, f1Rel := make(chan struct{}), make(chan struct{})
+	f2In, f2Rel := make(chan struct{}), make(chan struct{})
+	f1Res := make(chan Entry, 1)
+	go func() {
+		ent, _ := svc.GetOrProbe(ctx, supScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+			close(f1In)
+			<-f1Rel
+			return ProbeResult{Models: []ModelInfo{{ID: "m-stA"}}}, nil
+		}))
+		f1Res <- ent
+	}()
+	<-f1In
+	supScopeB := supScope
+	supScopeB.InputStamp = "stB"
+	f2Done := make(chan error, 1)
+	go func() {
+		_, f2Err := svc.GetOrProbe(ctx, supScopeB, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+			close(f2In)
+			<-f2Rel
+			return ProbeResult{Models: []ModelInfo{{ID: "m-stB"}}}, nil
+		}))
+		f2Done <- f2Err
+	}()
+	<-f2In
+	close(f1Rel)
+	gotSup := <-f1Res
+	close(f2Rel)
+	if f2Err := <-f2Done; f2Err != nil {
+		t.Fatalf("f2 probe err: %v", f2Err)
+	}
+	if gotSup.Status == StatusError {
+		t.Fatalf("superseded successful probe returned stale StatusError: %+v", gotSup)
+	}
+
+	svc.mu.Lock()
+	memCount := len(svc.entries)
+	svc.mu.Unlock()
+	if memCount > svc.maxPersisted {
+		t.Fatalf("in-memory catalog entries=%d exceeded maxPersisted=%d", memCount, svc.maxPersisted)
+	}
+}

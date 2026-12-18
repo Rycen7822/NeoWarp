@@ -186,8 +186,14 @@ func TestPiSessionCompactionWaitOversizeRecoveryAndProbeAutoCancel(t *testing.T)
 	_ = srv.SendRaw(map[string]any{"type": "turn_end"})
 	select {
 	case <-turnEnd:
+		t.Fatal("intermediate turn_end must not emit EventTurnCompleted")
+	case <-time.After(30 * time.Millisecond):
+	}
+	_ = srv.SendRaw(map[string]any{"type": "agent_end"})
+	select {
+	case <-turnEnd:
 	case <-time.After(time.Second):
-		t.Fatal("expected turn_end event")
+		t.Fatal("expected agent_end EventTurnCompleted")
 	}
 
 	pC2SR, pC2SW := io.Pipe()
@@ -370,4 +376,85 @@ func TestPiExtensionDialogCancelsOnSessionCloseAndPeerClose(t *testing.T) {
 
 	runCase(true)
 	runCase(false)
+}
+
+func TestPiAuditRegressionsAgentEndSalvageAndEOF(t *testing.T) {
+	prefix := `{"id":"e1","type":"turn_end","payload":"` + strings.Repeat("a", 200)
+	if res, ok := SalvageSkippedEvent(prefix); !ok || res.Type != "turn_end" || res.ContentLost {
+		t.Fatalf("SalvageSkippedEvent failed for non-leading type key: (%+v, %v)", res, ok)
+	}
+	spaced := `{ "id" : "e2", "type" : "agent_end", "rest": 1`
+	if res, ok := SalvageSkippedEvent(spaced); !ok || res.Type != "agent_end" {
+		t.Fatalf("SalvageSkippedEvent failed for spaced JSON: (%+v, %v)", res, ok)
+	}
+
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	go func() {
+		dec := json.NewDecoder(c2sR)
+		enc := json.NewEncoder(s2cW)
+		for {
+			var msg struct {
+				ID   string `json:"id"`
+				Type string `json:"type"`
+			}
+			if err := dec.Decode(&msg); err != nil {
+				return
+			}
+			switch msg.Type {
+			case "get_state":
+				_ = enc.Encode(map[string]any{
+					"id": msg.ID, "type": "response", "command": "get_state",
+					"success": true, "data": map[string]any{"sessionId": "pi-reg"},
+				})
+			case "prompt":
+				_ = enc.Encode(map[string]any{"id": msg.ID, "type": "response", "command": "prompt", "success": true})
+				_ = enc.Encode(map[string]any{"type": "tool_execution_start", "toolCallId": "tc1", "toolName": "bash"})
+				_ = enc.Encode(map[string]any{"type": "turn_end"})
+				_ = enc.Encode(map[string]any{"type": "tool_execution_end", "toolCallId": "tc1", "toolName": "bash"})
+				_ = enc.Encode(map[string]any{"type": "turn_end"})
+				_ = enc.Encode(map[string]any{"type": "agent_end"})
+				_ = s2cW.Close()
+				return
+			}
+		}
+	}()
+
+	var completedCount atomic.Int32
+	completedCh := make(chan struct{}, 4)
+	lostCh := make(chan adapters.SessionEvent, 2)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTurnCompleted {
+				completedCount.Add(1)
+				completedCh <- struct{}{}
+			} else if ev.Kind == adapters.EventSessionLost {
+				lostCh <- ev
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "go"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-completedCh:
+	case <-time.After(time.Second):
+		t.Fatal("missing agent_end EventTurnCompleted")
+	}
+	select {
+	case <-lostCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected EventSessionLost on unexpected Pi peer EOF")
+	}
+	if n := completedCount.Load(); n != 1 {
+		t.Fatalf("expected exactly 1 EventTurnCompleted for multi-step turn, got %d", n)
+	}
+	_ = sess.Close(ctx)
 }

@@ -355,3 +355,127 @@ func TestAGUIToolsArrayProbeTrimAndServerToolResultOrdering(t *testing.T) {
 		}
 	}
 }
+
+func TestAGUIAuditRegressionsPendingDedupTurnIDAndCancelHistory(t *testing.T) {
+	var round atomic.Int32
+	var modeMu sync.Mutex
+	serverMode := "dup"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			ThreadID string `json:"threadId"`
+			RunID    string `json:"runId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&input)
+		modeMu.Lock()
+		m := serverMode
+		modeMu.Unlock()
+		n := round.Add(1)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		writeSSEEvent(w, map[string]any{"type": "RUN_STARTED", "threadId": input.ThreadID, "runId": input.RunID})
+		if m == "dup" && n == 1 {
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-dup", "toolCallName": "read_file"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_END", "toolCallId": "tc-dup"})
+			writeSSEEvent(w, map[string]any{
+				"type":     "RUN_FINISHED",
+				"threadId": input.ThreadID,
+				"runId":    input.RunID,
+				"outcome":  map[string]any{"type": "success", "pendingToolCallIds": []string{"tc-dup", "tc-dup"}},
+			})
+			return
+		}
+		if m == "two_cancel" && n == 1 {
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-1", "toolCallName": "step_one"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_END", "toolCallId": "tc-1"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-2", "toolCallName": "step_two"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_END", "toolCallId": "tc-2"})
+			writeSSEEvent(w, map[string]any{
+				"type":     "RUN_FINISHED",
+				"threadId": input.ThreadID,
+				"runId":    input.RunID,
+				"outcome":  map[string]any{"type": "success", "pendingToolCallIds": []string{"tc-1", "tc-2"}},
+			})
+			return
+		}
+		writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-ok", "delta": "done"})
+		writeSSEEvent(w, map[string]any{"type": "RUN_FINISHED", "threadId": input.ThreadID, "runId": input.RunID})
+	}))
+	defer srv.Close()
+
+	var execMu sync.Mutex
+	execCounts := map[string]int{}
+	var sess *Session
+	adapter := &Adapter{
+		Endpoint: srv.URL,
+		Tools:    []ToolDefinition{{Name: "read_file"}, {Name: "step_one"}, {Name: "step_two"}},
+		ToolExecutor: func(_ context.Context, call ToolCall) (string, error) {
+			execMu.Lock()
+			execCounts[call.ID]++
+			execMu.Unlock()
+			if call.ID == "tc-1" && sess != nil {
+				_ = sess.Interrupt(context.Background())
+			}
+			return "ok:" + call.ID, nil
+		},
+	}
+
+	var evMu sync.Mutex
+	var missingTurnID int
+	live, err := adapter.Open(context.Background(), adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventToolEnd && strings.TrimSpace(ev.TurnID) == "" {
+				evMu.Lock()
+				missingTurnID++
+				evMu.Unlock()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	sess = live.(*Session)
+
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "dup"}); err != nil {
+		t.Fatalf("Send(dup): %v", err)
+	}
+	execMu.Lock()
+	dupCount := execCounts["tc-dup"]
+	execMu.Unlock()
+	if dupCount != 1 {
+		t.Fatalf("duplicate pendingToolCallIds executed %d times, want 1", dupCount)
+	}
+
+	round.Store(0)
+	modeMu.Lock()
+	serverMode = "two_cancel"
+	modeMu.Unlock()
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "cancel"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on mid-tool interrupt, got %v", err)
+	}
+
+	evMu.Lock()
+	missing := missingTurnID
+	evMu.Unlock()
+	if missing != 0 {
+		t.Fatalf("observed %d EventToolEnd events with empty TurnID", missing)
+	}
+
+	msgs := sess.Messages()
+	for i, m := range msgs {
+		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
+			continue
+		}
+		answered := map[string]int{}
+		for j := i + 1; j < len(msgs) && msgs[j].Role == "tool"; j++ {
+			answered[msgs[j].ToolCallID]++
+		}
+		for _, tc := range m.ToolCalls {
+			if answered[tc.ID] != 1 {
+				t.Fatalf("tool call %s answered %d times in messages: %+v", tc.ID, answered[tc.ID], msgs)
+			}
+		}
+	}
+}
