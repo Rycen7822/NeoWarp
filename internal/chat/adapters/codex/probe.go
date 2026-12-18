@@ -120,7 +120,7 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	}
 	defer func() { _ = piped.Close() }()
 
-	peer := jsonlrpc.NewPeer(piped.Stdout, piped.Stdin, multiCloser{piped.Stdin, piped.Stdout}, jsonlrpc.Config{
+	peer := jsonlrpc.NewPeer(piped.Stdout, piped.Stdin, jsonlrpc.StreamCloser(piped.Stdout, piped.Stdin), jsonlrpc.Config{
 		OmitJSONRPCVersion: true,
 	})
 	defer func() { _ = peer.Close() }()

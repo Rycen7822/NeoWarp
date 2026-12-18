@@ -45,7 +45,14 @@ type coalescedStream struct {
 	emittedBytes  int
 	truncated     bool
 	dirty         bool
-	unemitted     bool
+}
+
+func (st *coalescedStream) snapshot() DeltaSnapshot {
+	return DeltaSnapshot{
+		Text:          st.buf.String(),
+		ObservedBytes: st.observedBytes,
+		Truncated:     st.truncated,
+	}
 }
 
 // DeltaCoalescer batches high-frequency token deltas across up to 256 streams
@@ -155,7 +162,6 @@ func (c *DeltaCoalescer) Append(key, delta string) bool {
 		c.totalBytes += st.buf.Len() - prevBytes
 	}
 	st.dirty = true
-	st.unemitted = true
 	c.scheduleLocked()
 	c.mu.Unlock()
 	return true
@@ -174,15 +180,10 @@ func (c *DeltaCoalescer) Flush(key string) bool {
 	}
 	if st.observedBytes <= st.emittedBytes {
 		st.dirty = false
-		st.unemitted = false
 		c.mu.Unlock()
 		return true
 	}
-	snap := DeltaSnapshot{
-		Text:          st.buf.String(),
-		ObservedBytes: st.observedBytes,
-		Truncated:     st.truncated,
-	}
+	snap := st.snapshot()
 	c.mu.Unlock()
 
 	if !c.emit(key, snap) {
@@ -196,7 +197,6 @@ func (c *DeltaCoalescer) Flush(key string) bool {
 		}
 		if cur.observedBytes == snap.ObservedBytes {
 			cur.dirty = false
-			cur.unemitted = false
 		}
 	}
 	c.mu.Unlock()
@@ -247,11 +247,7 @@ func (c *DeltaCoalescer) Snapshot(key string) (DeltaSnapshot, bool) {
 	if !ok {
 		return DeltaSnapshot{}, false
 	}
-	return DeltaSnapshot{
-		Text:          st.buf.String(),
-		ObservedBytes: st.observedBytes,
-		Truncated:     st.truncated,
-	}, true
+	return st.snapshot(), true
 }
 
 // Close stops timers and clears all retained buffers.
@@ -307,12 +303,8 @@ func (c *DeltaCoalescer) evictIfFullLocked(incomingKey string) bool {
 			return true
 		}
 		st := c.streams[oldest]
-		if (st.dirty || st.unemitted) && st.observedBytes > st.emittedBytes {
-			snap := DeltaSnapshot{
-				Text:          st.buf.String(),
-				ObservedBytes: st.observedBytes,
-				Truncated:     st.truncated,
-			}
+		if st.dirty && st.observedBytes > st.emittedBytes {
+			snap := st.snapshot()
 			c.mu.Unlock()
 			emitted := c.onEvict(oldest, snap)
 			c.mu.Lock()

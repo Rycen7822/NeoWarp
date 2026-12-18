@@ -237,18 +237,6 @@ func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 		Memories:  make(map[string]string),
 	}
 
-	readRel := func(rel string) (SafeReadResult, bool) {
-		res, rErr := ReadSafeImportFile(canonicalRoot, rel)
-		if rErr != nil {
-			if errors.Is(rErr, ErrImportRefused) || errors.Is(rErr, ErrImportSymlinkRefused) {
-				plan.RefusedPaths = append(plan.RefusedPaths, rel)
-			}
-			return SafeReadResult{}, false
-		}
-		plan.LeftOutLines += res.LeftOutLines
-		return res, true
-	}
-
 	if entries, err := os.ReadDir(canonicalRoot); err == nil {
 		for _, e := range entries {
 			if CheckImportReadRefusal(e.Name()) != "" {
@@ -259,7 +247,7 @@ func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 
 	var soulParts []string
 	for _, rel := range []string{"SOUL.md", "IDENTITY.md", "AGENTS.md", "CLAUDE.md"} {
-		if res, ok := readRel(rel); ok && strings.TrimSpace(res.Text) != "" {
+		if res, ok := plan.readRel(rel); ok && strings.TrimSpace(res.Text) != "" {
 			soulParts = append(soulParts, strings.TrimSpace(res.Text))
 			if rel == "SOUL.md" {
 				break
@@ -277,12 +265,12 @@ func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 	}
 
 	for _, rel := range []string{"MEMORY.md", "USER.md", "memories/MEMORY.md", "memories/USER.md"} {
-		if res, ok := readRel(rel); ok && strings.TrimSpace(res.Text) != "" {
+		if res, ok := plan.readRel(rel); ok && strings.TrimSpace(res.Text) != "" {
 			plan.Memories[rel] = res.Text
 		}
 	}
 	for _, memDir := range []string{"memory", "memories"} {
-		plan.collectMemoryFiles(canonicalRoot, memDir, readRel)
+		plan.collectMemoryFiles(memDir)
 	}
 	if len(plan.Memories) > 0 {
 		plan.Items = append(plan.Items, ImportPlanItem{
@@ -295,7 +283,7 @@ func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 
 	bundled := readBundledSkillNames(canonicalRoot)
 	for _, skillRoot := range []string{"skills", ".agents/skills", ".claude/skills"} {
-		plan.collectSkills(canonicalRoot, skillRoot, bundled, readRel)
+		plan.collectSkills(skillRoot, bundled)
 	}
 	if len(plan.Skills) > 0 {
 		plan.Items = append(plan.Items, ImportPlanItem{
@@ -306,7 +294,7 @@ func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 		})
 	}
 
-	plan.collectSchedules(canonicalRoot)
+	plan.collectSchedules()
 	if len(plan.Schedules) > 0 {
 		plan.Items = append(plan.Items, ImportPlanItem{
 			Group: "changed",
@@ -328,11 +316,20 @@ func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 	return plan, nil
 }
 
-func (p *ImportPlan) collectMemoryFiles(
-	canonicalRoot, memDir string,
-	readRel func(string) (SafeReadResult, bool),
-) {
-	dirPath, err := resolveContainedNoSymlink(canonicalRoot, memDir)
+func (p *ImportPlan) readRel(rel string) (SafeReadResult, bool) {
+	res, err := ReadSafeImportFile(p.SourceDir, rel)
+	if err != nil {
+		if errors.Is(err, ErrImportRefused) || errors.Is(err, ErrImportSymlinkRefused) {
+			p.RefusedPaths = append(p.RefusedPaths, rel)
+		}
+		return SafeReadResult{}, false
+	}
+	p.LeftOutLines += res.LeftOutLines
+	return res, true
+}
+
+func (p *ImportPlan) collectMemoryFiles(memDir string) {
+	dirPath, err := resolveContainedNoSymlink(p.SourceDir, memDir)
 	if err != nil {
 		return
 	}
@@ -351,18 +348,14 @@ func (p *ImportPlan) collectMemoryFiles(
 		if _, exists := p.Memories[rel]; exists {
 			continue
 		}
-		if res, ok := readRel(rel); ok && strings.TrimSpace(res.Text) != "" {
+		if res, ok := p.readRel(rel); ok && strings.TrimSpace(res.Text) != "" {
 			p.Memories[rel] = res.Text
 		}
 	}
 }
 
-func (p *ImportPlan) collectSkills(
-	canonicalRoot, skillRoot string,
-	bundled map[string]bool,
-	readRel func(string) (SafeReadResult, bool),
-) {
-	dirPath, err := resolveContainedNoSymlink(canonicalRoot, skillRoot)
+func (p *ImportPlan) collectSkills(skillRoot string, bundled map[string]bool) {
+	dirPath, err := resolveContainedNoSymlink(p.SourceDir, skillRoot)
 	if err != nil {
 		return
 	}
@@ -380,18 +373,18 @@ func (p *ImportPlan) collectSkills(
 		}
 		skillRel := skillRoot + "/" + e.Name()
 		skillMdRel := skillRel + "/SKILL.md"
-		mdRes, ok := readRel(skillMdRel)
+		mdRes, ok := p.readRel(skillMdRel)
 		if !ok {
 			continue
 		}
 		files := map[string]string{"SKILL.md": mdRes.Text}
-		if subDir, err := resolveContainedNoSymlink(canonicalRoot, skillRel); err == nil {
+		if subDir, err := resolveContainedNoSymlink(p.SourceDir, skillRel); err == nil {
 			if subEntries, err := os.ReadDir(subDir); err == nil {
 				for _, se := range subEntries {
 					if se.IsDir() || se.Name() == "SKILL.md" || !IsSafeSkillDocument(se.Name()) {
 						continue
 					}
-					if docRes, ok := readRel(skillRel + "/" + se.Name()); ok {
+					if docRes, ok := p.readRel(skillRel + "/" + se.Name()); ok {
 						files[se.Name()] = docRes.Text
 					}
 				}
@@ -402,16 +395,11 @@ func (p *ImportPlan) collectSkills(
 	}
 }
 
-func (p *ImportPlan) collectSchedules(canonicalRoot string) {
-	rel := "cron/jobs.json"
-	res, err := ReadSafeImportFile(canonicalRoot, rel)
-	if err != nil {
-		if errors.Is(err, ErrImportRefused) || errors.Is(err, ErrImportSymlinkRefused) {
-			p.RefusedPaths = append(p.RefusedPaths, rel)
-		}
+func (p *ImportPlan) collectSchedules() {
+	res, ok := p.readRel("cron/jobs.json")
+	if !ok {
 		return
 	}
-	p.LeftOutLines += res.LeftOutLines
 	var raw any
 	if json.Unmarshal([]byte(res.Text), &raw) != nil {
 		return
@@ -516,29 +504,51 @@ func resolveContainedNoSymlink(canonicalRoot, cleanRel string) (string, error) {
 	return resolved, nil
 }
 
-func readCappedRedactedText(absPath, relPath string) (SafeReadResult, error) {
+var (
+	errRegularFileIsDir  = errors.New("target is a directory")
+	errRegularFileTooBig = errors.New("file exceeds size limit")
+)
+
+func readBoundedRegularFile(absPath string, maxBytes int64) ([]byte, int64, error) {
 	info, err := os.Lstat(absPath)
 	if err != nil {
-		return SafeReadResult{}, err
+		return nil, 0, err
 	}
 	if info.IsDir() {
-		return SafeReadResult{}, errors.New("bots/importexport: target is a directory")
+		return nil, 0, errRegularFileIsDir
 	}
-	if info.Size() > MaxImportReadBytes {
-		return SafeReadResult{}, fmt.Errorf("%w: %s (%d bytes)", ErrImportFileTooLarge, relPath, info.Size())
+	if info.Size() > maxBytes {
+		return nil, info.Size(), errRegularFileTooBig
 	}
 	f, err := os.Open(absPath)
 	if err != nil {
-		return SafeReadResult{}, err
+		return nil, 0, err
 	}
 	defer func() { _ = f.Close() }()
 
-	raw, err := io.ReadAll(io.LimitReader(f, MaxImportReadBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, 0, errRegularFileTooBig
+	}
+	return raw, info.Size(), nil
+}
+
+func readCappedRedactedText(absPath, relPath string) (SafeReadResult, error) {
+	raw, size, err := readBoundedRegularFile(absPath, MaxImportReadBytes)
+	if errors.Is(err, errRegularFileIsDir) {
+		return SafeReadResult{}, errors.New("bots/importexport: target is a directory")
+	}
+	if errors.Is(err, errRegularFileTooBig) {
+		if size > 0 {
+			return SafeReadResult{}, fmt.Errorf("%w: %s (%d bytes)", ErrImportFileTooLarge, relPath, size)
+		}
+		return SafeReadResult{}, fmt.Errorf("%w: %s", ErrImportFileTooLarge, relPath)
+	}
 	if err != nil {
 		return SafeReadResult{}, err
-	}
-	if len(raw) > MaxImportReadBytes {
-		return SafeReadResult{}, fmt.Errorf("%w: %s", ErrImportFileTooLarge, relPath)
 	}
 	if bytes.IndexByte(raw, 0) >= 0 {
 		return SafeReadResult{}, fmt.Errorf("%w: %s", ErrImportBinaryFile, relPath)

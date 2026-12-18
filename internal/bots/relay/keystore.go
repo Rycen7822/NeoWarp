@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -173,54 +174,43 @@ func (s *CredentialStore) PutHeaders(botDir, id, toolURL string, headers map[str
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(toolURL) == "" {
 		return errors.New("bots/relay: credential id and tool url are required")
 	}
-	var endedID string
-	defer func() {
-		if endedID != "" {
-			s.emitEnded(absDir, endedID)
+	return s.withBotLock(absDir, func(path string) ([]string, error) {
+		raw, file, err := s.readFile(path)
+		if err != nil {
+			return nil, err
 		}
-	}()
-	unlock := s.lockBot(absDir)
-	defer unlock()
-
-	path, err := s.CredentialsPath(absDir)
-	if err != nil {
-		return err
-	}
-	raw, file, err := s.readFile(path)
-	if err != nil {
-		return err
-	}
-	if _, unparsed := file.unparsed[id]; unparsed {
-		return ErrCredentialUnreadable
-	}
-	changedExisting := false
-	if existingEnv, ok := file.envelopes[id]; ok {
-		existing, openErr := s.openEnvelope(absDir, id, existingEnv)
-		if openErr != nil {
-			return openErr
+		if _, unparsed := file.unparsed[id]; unparsed {
+			return nil, ErrCredentialUnreadable
 		}
-		if existing.Kind == CredentialKindOAuth {
-			return ErrCredentialManagedByOAuth
+		changedExisting := false
+		if existingEnv, ok := file.envelopes[id]; ok {
+			existing, openErr := s.openEnvelope(absDir, id, existingEnv)
+			if openErr != nil {
+				return nil, openErr
+			}
+			if existing.Kind == CredentialKindOAuth {
+				return nil, ErrCredentialManagedByOAuth
+			}
+			changedExisting = existing.URL != toolURL || !maps.Equal(existing.Headers, headers)
 		}
-		changedExisting = existing.URL != toolURL || !stringMapsEqual(existing.Headers, headers)
-	}
-	entry := CredentialEntry{
-		Kind:    CredentialKindHeaders,
-		URL:     toolURL,
-		Headers: cloneStringMap(headers),
-	}
-	sealed, err := s.sealEnvelope(absDir, id, entry)
-	if err != nil {
-		return err
-	}
-	file.envelopes[id] = sealed
-	if err := s.publishFile(path, raw, file); err != nil {
-		return err
-	}
-	if changedExisting {
-		endedID = id
-	}
-	return nil
+		entry := CredentialEntry{
+			Kind:    CredentialKindHeaders,
+			URL:     toolURL,
+			Headers: cloneStringMap(headers),
+		}
+		sealed, err := s.sealEnvelope(absDir, id, entry)
+		if err != nil {
+			return nil, err
+		}
+		file.envelopes[id] = sealed
+		if err := s.publishFile(path, raw, file); err != nil {
+			return nil, err
+		}
+		if changedExisting {
+			return []string{id}, nil
+		}
+		return nil, nil
+	})
 }
 
 // CommitOAuth atomically updates or deletes an OAuth credential slot under the
@@ -238,99 +228,82 @@ func (s *CredentialStore) CommitOAuth(
 	if strings.TrimSpace(id) == "" {
 		return nil, errors.New("bots/relay: credential id is required")
 	}
-	var endedID string
-	defer func() {
-		if endedID != "" {
-			s.emitEnded(absDir, endedID)
+	var result *OAuthEntry
+	err = s.withBotLock(absDir, func(path string) ([]string, error) {
+		raw, file, err := s.readFile(path)
+		if err != nil {
+			return nil, err
 		}
-	}()
-	unlock := s.lockBot(absDir)
-	defer unlock()
+		if _, unparsed := file.unparsed[id]; unparsed {
+			return nil, ErrCredentialUnreadable
+		}
 
-	path, err := s.CredentialsPath(absDir)
-	if err != nil {
-		return nil, err
-	}
-	raw, file, err := s.readFile(path)
-	if err != nil {
-		return nil, err
-	}
-	if _, unparsed := file.unparsed[id]; unparsed {
-		return nil, ErrCredentialUnreadable
-	}
+		var current *OAuthEntry
+		if existingEnv, ok := file.envelopes[id]; ok {
+			opened, openErr := s.openEnvelope(absDir, id, existingEnv)
+			if openErr != nil {
+				return nil, openErr
+			}
+			if opened.Kind != CredentialKindOAuth {
+				return nil, ErrCredentialNotOAuth
+			}
+			current = toOAuthEntry(opened)
+		}
 
-	var current *OAuthEntry
-	if existingEnv, ok := file.envelopes[id]; ok {
-		opened, openErr := s.openEnvelope(absDir, id, existingEnv)
-		if openErr != nil {
-			return nil, openErr
+		next, changed, err := change(current)
+		if err != nil || !changed {
+			result = current
+			return nil, err
 		}
-		if opened.Kind != CredentialKindOAuth {
-			return nil, ErrCredentialNotOAuth
-		}
-		rec := OAuthRecord{Resource: opened.URL}
-		if opened.OAuth != nil {
-			rec = cloneOAuthRecord(*opened.OAuth)
-		}
-		current = &OAuthEntry{
-			URL:      opened.URL,
-			Grant:    opened.Grant,
-			Revision: opened.Revision,
-			Record:   rec,
-		}
-	}
 
-	next, changed, err := change(current)
-	if err != nil || !changed {
-		return current, err
-	}
-
-	if next == nil {
-		if _, ok := file.envelopes[id]; !ok {
-			return nil, nil
+		if next == nil {
+			if _, ok := file.envelopes[id]; !ok {
+				return nil, nil
+			}
+			delete(file.envelopes, id)
+			if err := s.publishFile(path, raw, file); err != nil {
+				return nil, err
+			}
+			return []string{id}, nil
 		}
-		delete(file.envelopes, id)
+
+		if !s.sealer.Available() {
+			return nil, ErrKeystoreUnavailable
+		}
+		rev := 1
+		if current != nil {
+			if statusOnly {
+				rev = current.Revision
+			} else {
+				rev = current.Revision + 1
+			}
+		}
+		recCopy := cloneOAuthRecord(next.Record)
+		entry := CredentialEntry{
+			Kind:     CredentialKindOAuth,
+			URL:      next.URL,
+			Grant:    next.Grant,
+			Revision: rev,
+			OAuth:    &recCopy,
+		}
+		sealed, err := s.sealEnvelope(absDir, id, entry)
+		if err != nil {
+			return nil, err
+		}
+		file.envelopes[id] = sealed
 		if err := s.publishFile(path, raw, file); err != nil {
 			return nil, err
 		}
-		endedID = id
-		return nil, nil
-	}
-
-	if !s.sealer.Available() {
-		return nil, ErrKeystoreUnavailable
-	}
-	rev := 1
-	if current != nil {
-		if statusOnly {
-			rev = current.Revision
-		} else {
-			rev = current.Revision + 1
+		out := *next
+		out.Revision = rev
+		out.Record = recCopy
+		result = &out
+		if current != nil && (next.Grant != current.Grant || next.URL != current.URL) {
+			return []string{id}, nil
 		}
-	}
-	recCopy := cloneOAuthRecord(next.Record)
-	entry := CredentialEntry{
-		Kind:     CredentialKindOAuth,
-		URL:      next.URL,
-		Grant:    next.Grant,
-		Revision: rev,
-		OAuth:    &recCopy,
-	}
-	sealed, err := s.sealEnvelope(absDir, id, entry)
-	if err != nil {
-		return nil, err
-	}
-	file.envelopes[id] = sealed
-	if err := s.publishFile(path, raw, file); err != nil {
-		return nil, err
-	}
-	if current != nil && (next.Grant != current.Grant || next.URL != current.URL) {
-		endedID = id
-	}
-	out := *next
-	out.Revision = rev
-	out.Record = recCopy
-	return &out, nil
+		return nil, nil
+	})
+	return result, err
 }
 
 // GetHeaders opens and verifies a static-header credential against botDir, id, and expectedURL.
@@ -357,16 +330,7 @@ func (s *CredentialStore) GetOAuth(botDir, id, expectedURL string) (*OAuthEntry,
 	if entry.Kind != CredentialKindOAuth {
 		return nil, ErrCredentialNotOAuth
 	}
-	rec := OAuthRecord{Resource: entry.URL}
-	if entry.OAuth != nil {
-		rec = cloneOAuthRecord(*entry.OAuth)
-	}
-	return &OAuthEntry{
-		URL:      entry.URL,
-		Grant:    entry.Grant,
-		Revision: entry.Revision,
-		Record:   rec,
-	}, nil
+	return toOAuthEntry(entry), nil
 }
 
 // GetAny opens and verifies any v2 credential slot against botDir, id, and expectedURL.
@@ -395,36 +359,24 @@ func (s *CredentialStore) Delete(botDir, id string) error {
 	if err != nil {
 		return err
 	}
-	var endedID string
-	defer func() {
-		if endedID != "" {
-			s.emitEnded(absDir, endedID)
+	return s.withBotLock(absDir, func(path string) ([]string, error) {
+		raw, file, err := s.readFile(path)
+		if err != nil {
+			return nil, err
 		}
-	}()
-	unlock := s.lockBot(absDir)
-	defer unlock()
-
-	path, err := s.CredentialsPath(absDir)
-	if err != nil {
-		return err
-	}
-	raw, file, err := s.readFile(path)
-	if err != nil {
-		return err
-	}
-	env, ok := file.envelopes[id]
-	if !ok {
-		return nil
-	}
-	if _, openErr := s.openEnvelope(absDir, id, env); openErr != nil {
-		return nil
-	}
-	delete(file.envelopes, id)
-	if err := s.publishFile(path, raw, file); err != nil {
-		return err
-	}
-	endedID = id
-	return nil
+		env, ok := file.envelopes[id]
+		if !ok {
+			return nil, nil
+		}
+		if _, openErr := s.openEnvelope(absDir, id, env); openErr != nil {
+			return nil, nil
+		}
+		delete(file.envelopes, id)
+		if err := s.publishFile(path, raw, file); err != nil {
+			return nil, err
+		}
+		return []string{id}, nil
+	})
 }
 
 // ForgetBot deletes the entire credentials file for botDir and fires ended callbacks.
@@ -433,30 +385,18 @@ func (s *CredentialStore) ForgetBot(botDir string) error {
 	if err != nil {
 		return err
 	}
-	var endedIDs []string
-	defer func() {
-		for _, id := range endedIDs {
-			s.emitEnded(absDir, id)
+	return s.withBotLock(absDir, func(path string) ([]string, error) {
+		var ids []string
+		if _, file, readErr := s.readFile(path); readErr == nil {
+			for id := range file.envelopes {
+				ids = append(ids, id)
+			}
 		}
-	}()
-	unlock := s.lockBot(absDir)
-	defer unlock()
-
-	path, err := s.CredentialsPath(absDir)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	if _, file, readErr := s.readFile(path); readErr == nil {
-		for id := range file.envelopes {
-			ids = append(ids, id)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	endedIDs = ids
-	return nil
+		return ids, nil
+	})
 }
 
 // ToolsFileURL reads <botDir>/tools.json (rejecting plaintext secrets) and returns
@@ -698,6 +638,24 @@ func writeAtomicSecretFile(path string, content []byte) error {
 	return nil
 }
 
+func (s *CredentialStore) withBotLock(absDir string, fn func(path string) ([]string, error)) error {
+	unlock := s.lockBot(absDir)
+	endedIDs, err := func() ([]string, error) {
+		defer unlock()
+		path, pathErr := s.CredentialsPath(absDir)
+		if pathErr != nil {
+			return nil, pathErr
+		}
+		return fn(path)
+	}()
+	for _, id := range endedIDs {
+		if id != "" {
+			s.emitEnded(absDir, id)
+		}
+	}
+	return err
+}
+
 func (s *CredentialStore) lockBot(absDir string) func() {
 	key := canonicalBotDirKey(absDir)
 	s.mu.Lock()
@@ -744,16 +702,17 @@ func sameBotDir(a, b string) bool {
 	return canonicalBotDirKey(a) == canonicalBotDirKey(b)
 }
 
-func stringMapsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
+func toOAuthEntry(entry *CredentialEntry) *OAuthEntry {
+	rec := OAuthRecord{Resource: entry.URL}
+	if entry.OAuth != nil {
+		rec = cloneOAuthRecord(*entry.OAuth)
 	}
-	for k, va := range a {
-		if vb, ok := b[k]; !ok || va != vb {
-			return false
-		}
+	return &OAuthEntry{
+		URL:      entry.URL,
+		Grant:    entry.Grant,
+		Revision: entry.Revision,
+		Record:   rec,
 	}
-	return true
 }
 
 func isEnvelopeString(s string) bool {

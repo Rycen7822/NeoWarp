@@ -288,24 +288,11 @@ func (o *Orchestrator) RunCreate(
 
 // RunShow fetches one orchestration run by ID.
 func (o *Orchestrator) RunShow(ctx context.Context, runID string) (Run, error) {
-	var r Run
-	var sess sql.NullString
-	var createdRaw, updatedRaw string
-	err := o.db.QueryRowContext(ctx, `
-		SELECT id, bot_id, objective, coordinator_session_id, consumer_generation, status, created_at, updated_at
-		FROM bot_orchestration_runs WHERE id = ?`, runID).Scan(
-		&r.ID, &r.BotID, &r.Objective, &sess, &r.ConsumerGeneration, &r.Status, &createdRaw, &updatedRaw,
-	)
+	r, err := scanRunRow(o.db.QueryRowContext(ctx, runSelectPrefix+` WHERE id = ?`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, ErrRunNotFound
 	}
-	if err != nil {
-		return Run{}, err
-	}
-	r.CoordinatorSessionID = sess.String
-	r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
-	r.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
-	return r, nil
+	return r, err
 }
 
 // RunList lists orchestration runs for botID (or all bots if botID is empty).
@@ -313,9 +300,7 @@ func (o *Orchestrator) RunList(ctx context.Context, botID string, limit int) ([]
 	if limit <= 0 {
 		limit = DefaultInboxLimit
 	}
-	query := `
-		SELECT id, bot_id, objective, coordinator_session_id, consumer_generation, status, created_at, updated_at
-		FROM bot_orchestration_runs`
+	query := runSelectPrefix
 	var args []any
 	if strings.TrimSpace(botID) != "" {
 		query += ` WHERE bot_id = ?`
@@ -331,17 +316,10 @@ func (o *Orchestrator) RunList(ctx context.Context, botID string, limit int) ([]
 	defer rows.Close()
 	var out []Run
 	for rows.Next() {
-		var r Run
-		var sess sql.NullString
-		var createdRaw, updatedRaw string
-		if err := rows.Scan(
-			&r.ID, &r.BotID, &r.Objective, &sess, &r.ConsumerGeneration, &r.Status, &createdRaw, &updatedRaw,
-		); err != nil {
+		r, err := scanRunRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		r.CoordinatorSessionID = sess.String
-		r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
-		r.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -941,13 +919,33 @@ func (o *Orchestrator) notifyMailbox(handle string) {
 	o.mu.Unlock()
 }
 
-const msgSelectPrefix = `
-	SELECT sequence, id, run_id, from_handle, to_handle, subject, body, type,
-	       priority, thread_id, payload_json, read, created_at, delivered_at
-	FROM bot_orchestration_messages`
+const (
+	runSelectPrefix = `
+		SELECT id, bot_id, objective, coordinator_session_id, consumer_generation, status, created_at, updated_at
+		FROM bot_orchestration_runs`
+	msgSelectPrefix = `
+		SELECT sequence, id, run_id, from_handle, to_handle, subject, body, type,
+		       priority, thread_id, payload_json, read, created_at, delivered_at
+		FROM bot_orchestration_messages`
+)
 
 type rowScan interface {
 	Scan(dest ...any) error
+}
+
+func scanRunRow(sc rowScan) (Run, error) {
+	var r Run
+	var sess sql.NullString
+	var createdRaw, updatedRaw string
+	if err := sc.Scan(
+		&r.ID, &r.BotID, &r.Objective, &sess, &r.ConsumerGeneration, &r.Status, &createdRaw, &updatedRaw,
+	); err != nil {
+		return Run{}, err
+	}
+	r.CoordinatorSessionID = sess.String
+	r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	r.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+	return r, nil
 }
 
 func scanMessageRow(sc rowScan) (Message, error) {

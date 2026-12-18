@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
@@ -660,8 +661,8 @@ func ApplyTidyUpOps(
 		return TidyUpApplyResult{}, err
 	}
 	memPath := filepath.Join(root, "MEMORY.md")
-	if info, lerr := os.Lstat(memPath); lerr == nil && pathguard.IsSymlinkOrReparsePoint(info) {
-		return TidyUpApplyResult{}, fmt.Errorf("%w: MEMORY.md is a symlink", pathguard.ErrTraversal)
+	if err := rejectSymlink(memPath, "MEMORY.md"); err != nil {
+		return TidyUpApplyResult{}, err
 	}
 	liveBytes, err := os.ReadFile(memPath)
 	if err != nil {
@@ -688,8 +689,8 @@ func ApplyTidyUpOps(
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
 		return TidyUpApplyResult{}, err
 	}
-	if info, lerr := os.Lstat(memDir); lerr == nil && pathguard.IsSymlinkOrReparsePoint(info) {
-		return TidyUpApplyResult{}, fmt.Errorf("%w: memory directory is a symlink", pathguard.ErrTraversal)
+	if err := rejectSymlink(memDir, "memory directory"); err != nil {
+		return TidyUpApplyResult{}, err
 	}
 
 	topicNames := make([]string, 0, len(filesToWrite))
@@ -702,8 +703,8 @@ func ApplyTidyUpOps(
 		if !pathguard.IsStrictlyWithinRoot(root, target) {
 			return TidyUpApplyResult{}, fmt.Errorf("%w: %s", pathguard.ErrTraversal, name)
 		}
-		if info, lerr := os.Lstat(target); lerr == nil && pathguard.IsSymlinkOrReparsePoint(info) {
-			return TidyUpApplyResult{}, fmt.Errorf("%w: %s is a symlink", pathguard.ErrTraversal, name)
+		if err := rejectSymlink(target, name); err != nil {
+			return TidyUpApplyResult{}, err
 		}
 		var existing *string
 		if raw, rerr := os.ReadFile(target); rerr == nil {
@@ -768,14 +769,10 @@ type SalvageJournalLine struct {
 // attribution phrases like "approved by <owner>" / "per <owner>", quoted owner
 // directives, "<owner>'s call/decision", or "owner rule:").
 func NewSalvageDetector(ownerNames []string) func(string) bool {
-	var whoTerms []string
-	whoTerms = append(whoTerms, "owner")
-	var namedTerms []string
+	whoTerms := []string{"owner"}
 	for _, n := range ownerNames {
-		t := strings.TrimSpace(strings.ToLower(n))
-		if t != "" {
+		if t := strings.TrimSpace(strings.ToLower(n)); t != "" {
 			whoTerms = append(whoTerms, t)
-			namedTerms = append(namedTerms, t)
 		}
 	}
 	return func(text string) bool {
@@ -1132,13 +1129,13 @@ func findWholeTerms(text string, terms []string, skipCodeOwner bool) []termHit {
 			end := start + len(term)
 			offset = start + 1
 			if start > 0 {
-				prevRune, _ := lastRune(text[:start])
+				prevRune, _ := utf8.DecodeLastRuneInString(text[:start])
 				if isWordEdgeRune(prevRune) {
 					continue
 				}
 			}
 			if end < len(text) {
-				nextRune, _ := firstRune(text[end:])
+				nextRune, _ := utf8.DecodeRuneInString(text[end:])
 				if isWordEdgeRune(nextRune) {
 					continue
 				}
@@ -1183,7 +1180,7 @@ func matchesOwnerColonDirective(after string, isNamedOwner bool) bool {
 	if isNamedOwner {
 		return true
 	}
-	r, _ := firstRune(rest)
+	r, _ := utf8.DecodeRuneInString(rest)
 	return r == '"' || r == '\'' || r == '\u2018' || r == '\u201c'
 }
 
@@ -1198,7 +1195,7 @@ func matchesOwnerPossessive(after string) bool {
 			if end == len(rest) {
 				return true
 			}
-			r, _ := firstRune(rest[end:])
+			r, _ := utf8.DecodeRuneInString(rest[end:])
 			if !isWordEdgeRune(r) {
 				return true
 			}
@@ -1232,7 +1229,7 @@ func matchesByFromOwner(before string) bool {
 			if start == 0 {
 				return true
 			}
-			r, _ := lastRune(head[:start])
+			r, _ := utf8.DecodeLastRuneInString(head[:start])
 			if !isWordEdgeRune(r) {
 				return true
 			}
@@ -1253,7 +1250,7 @@ func matchesPerOwner(before string) bool {
 	if start == 0 {
 		return true
 	}
-	r, _ := lastRune(trimmed[:start])
+	r, _ := utf8.DecodeLastRuneInString(trimmed[:start])
 	return !isWordEdgeRune(r)
 }
 
@@ -1316,21 +1313,6 @@ func salvageWordSimilarity(a, b map[string]bool) float64 {
 		denom = len(b)
 	}
 	return float64(shared) / float64(denom)
-}
-
-func firstRune(s string) (rune, int) {
-	for _, r := range s {
-		return r, len(string(r))
-	}
-	return 0, 0
-}
-
-func lastRune(s string) (rune, int) {
-	var last rune
-	for _, r := range s {
-		last = r
-	}
-	return last, len(string(last))
 }
 
 func newShortMaintID(prefix string) string {

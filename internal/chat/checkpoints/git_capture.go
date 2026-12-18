@@ -74,6 +74,17 @@ func prepareWSLGitCommand(distro string, req GitExecRequest, hostEnv []string) (
 	}, hostEnv)
 }
 
+func buildPreparedWSLCommand(ctx context.Context, prepared procspawn.PreparedWSL) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, prepared.Program, prepared.Args...)
+	procutil.HideWindow(cmd)
+	cmd.Dir = prepared.HostDir
+	cmd.Env = prepared.HostEnv
+	if prepared.Stdin != "" {
+		cmd.Stdin = strings.NewReader(prepared.Stdin)
+	}
+	return cmd
+}
+
 func (r localGitRunner) Run(ctx context.Context, req GitExecRequest) (GitExecResult, error) {
 	var cmd *exec.Cmd
 	if r.wslDistro != "" {
@@ -81,19 +92,13 @@ func (r localGitRunner) Run(ctx context.Context, req GitExecRequest) (GitExecRes
 		if err != nil {
 			return GitExecResult{}, err
 		}
-		cmd = exec.CommandContext(ctx, prepared.Program, prepared.Args...)
-		procutil.HideWindow(cmd)
-		cmd.Dir = prepared.HostDir
-		cmd.Env = prepared.HostEnv
-		if prepared.Stdin != "" {
-			cmd.Stdin = strings.NewReader(prepared.Stdin)
-		}
+		cmd = buildPreparedWSLCommand(ctx, prepared)
 	} else {
 		cmd = exec.CommandContext(ctx, "git", req.Args...)
 		procutil.HideWindow(cmd)
 		cmd.Dir = req.Dir
 		if len(req.Env) > 0 {
-			cmd.Env = mergeEnvCaseAware(os.Environ(), req.Env)
+			cmd.Env = procspawn.OverlayEnv(os.Environ(), req.Env, nil, runtime.GOOS == "windows")
 		}
 		if req.Stdin != "" {
 			cmd.Stdin = strings.NewReader(req.Stdin)
@@ -168,31 +173,29 @@ func CaptureGitCheckpoint(
 	autocrlf := isAutocrlfActive(lastNullConfigValue(cfgOut, "core.autocrlf"))
 	lfsFilters := listLfsFilterNames(cfgOut)
 
+	var commitOID string
+	cleanHeadUsed := false
 	if repo.headExists && !autocrlf {
 		if cleanHead, ok := checkCleanHead(ctx, target, lfsFilters); ok {
-			commitOID, err := captureCleanHeadCommit(ctx, target, checkpointRef, cleanHead, lfsFilters)
+			commitOID, err = captureCleanHeadCommit(ctx, target, checkpointRef, cleanHead, lfsFilters)
 			if err != nil {
 				return CaptureResult{}, err
 			}
-			if opts.IncludeSubmodules {
-				if err := capturePopulatedSubmodules(ctx, target, repo.topLevel, checkpointRef); err != nil {
-					return CaptureResult{}, err
-				}
-			}
-			return CaptureResult{CommitOID: commitOID, GitCommonDir: repo.gitCommonDir, CleanHead: true}, nil
+			cleanHeadUsed = true
 		}
 	}
-
-	commitOID, err := capturePrivateIndex(ctx, target, repo, checkpointRef, cfgOut, autocrlf, lfsFilters)
-	if err != nil {
-		return CaptureResult{}, err
+	if !cleanHeadUsed {
+		commitOID, err = capturePrivateIndex(ctx, target, repo, checkpointRef, cfgOut, autocrlf, lfsFilters)
+		if err != nil {
+			return CaptureResult{}, err
+		}
 	}
 	if opts.IncludeSubmodules {
 		if err := capturePopulatedSubmodules(ctx, target, repo.topLevel, checkpointRef); err != nil {
 			return CaptureResult{}, err
 		}
 	}
-	return CaptureResult{CommitOID: commitOID, GitCommonDir: repo.gitCommonDir}, nil
+	return CaptureResult{CommitOID: commitOID, GitCommonDir: repo.gitCommonDir, CleanHead: cleanHeadUsed}, nil
 }
 
 type repoProbe struct {
@@ -244,9 +247,11 @@ func readCaptureConfig(ctx context.Context, target GitTarget) (string, error) {
 }
 
 func checkCleanHead(ctx context.Context, target GitTarget, lfsFilters []string) (string, bool) {
-	args := []string{"-c", "core.fsmonitor=false"}
-	args = append(args, disableLfsFilterArgs(lfsFilters)...)
-	args = append(args, "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules=none")
+	args := concatArgs(
+		[]string{"-c", "core.fsmonitor=false"},
+		disableLfsFilterArgs(lfsFilters),
+		[]string{"status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules=none"},
+	)
 	res, err := runGit(ctx, target, args, map[string]string{"GIT_OPTIONAL_LOCKS": "0"}, "", true)
 	if err != nil || res.ExitCode != 0 {
 		return "", false
@@ -274,8 +279,7 @@ func checkCleanHead(ctx context.Context, target GitTarget, lfsFilters []string) 
 }
 
 func hasFlaggedIndexEntries(ctx context.Context, target GitTarget) bool {
-	args := append([]string(nil), checkpointIndexConfig...)
-	args = append(args, "ls-files", "-v", "-z")
+	args := concatArgs(checkpointIndexConfig, []string{"ls-files", "-v", "-z"})
 	res, err := runGit(ctx, target, args, map[string]string{"GIT_OPTIONAL_LOCKS": "0"}, "", true)
 	if err != nil || res.ExitCode != 0 {
 		return true
@@ -335,6 +339,7 @@ func capturePrivateIndex(
 
 	privateLfs := joinRepoPath(target.WSLDistro, privateObjects, "lfs")
 	lfsStorageCfg := []string{"-c", "lfs.storage=" + privateLfs}
+	baseArgs := concatArgs(checkpointIndexConfig, lfsStorageCfg, disableLfsFilterArgs(lfsFilters))
 	commitEnv := checkpointIdentityEnv()
 	commitEnv["GIT_INDEX_FILE"] = tempIndexPath
 	commitEnv["GIT_OBJECT_DIRECTORY"] = privateObjects
@@ -356,25 +361,19 @@ func capturePrivateIndex(
 			if target.WSLDistro == "" {
 				_ = os.Remove(tempIndexPath)
 			}
-			readArgs := append([]string(nil), checkpointIndexConfig...)
-			readArgs = append(readArgs, lfsStorageCfg...)
-			readArgs = append(readArgs, disableLfsFilterArgs(lfsFilters)...)
+			var readTail []string
 			if sparseCheckout {
-				readArgs = append(readArgs, "-c", "index.sparse=true", "read-tree", "--reset", "HEAD")
+				readTail = []string{"-c", "index.sparse=true", "read-tree", "--reset", "HEAD"}
 			} else {
-				readArgs = append(readArgs, "read-tree", "HEAD")
+				readTail = []string{"read-tree", "HEAD"}
 			}
-			if _, err := runGit(ctx, target, readArgs, commitEnv, "", false); err != nil {
+			if _, err := runGit(ctx, target, concatArgs(baseArgs, readTail), commitEnv, "", false); err != nil {
 				return "", err
 			}
 		}
 	}
 
-	addArgs := append([]string(nil), checkpointIndexConfig...)
-	addArgs = append(addArgs, checkpointLongPathsArgs(target.WSLDistro)...)
-	addArgs = append(addArgs, lfsStorageCfg...)
-	addArgs = append(addArgs, disableLfsFilterArgs(lfsFilters)...)
-	addArgs = append(addArgs, "add", "-A")
+	addArgs := concatArgs(baseArgs, checkpointLongPathsArgs(target.WSLDistro), []string{"add", "-A"})
 	if sparseCheckout {
 		addArgs = append(addArgs, "--sparse")
 	}
@@ -383,11 +382,7 @@ func capturePrivateIndex(
 		return "", err
 	}
 
-	wtArgs := append([]string(nil), checkpointIndexConfig...)
-	wtArgs = append(wtArgs, lfsStorageCfg...)
-	wtArgs = append(wtArgs, disableLfsFilterArgs(lfsFilters)...)
-	wtArgs = append(wtArgs, "write-tree")
-	wtRes, err := runGit(ctx, target, wtArgs, commitEnv, "", false)
+	wtRes, err := runGit(ctx, target, concatArgs(baseArgs, []string{"write-tree"}), commitEnv, "", false)
 	if err != nil {
 		return "", err
 	}
@@ -439,9 +434,7 @@ func seedPrivateIndex(
 	if err := copyRegularFile(userIndexPath, tempIndexPath, 0o600); err != nil {
 		return false
 	}
-	args := append([]string(nil), checkpointIndexConfig...)
-	args = append(args, disableLfsFilterArgs(lfsFilters)...)
-	args = append(args, "read-tree", "--reset", "HEAD")
+	args := concatArgs(checkpointIndexConfig, disableLfsFilterArgs(lfsFilters), []string{"read-tree", "--reset", "HEAD"})
 	if _, err := runGit(ctx, target, args, env, "", false); err != nil {
 		return false
 	}
@@ -611,20 +604,31 @@ func allocateCaptureTemp(
 	if err != nil {
 		return "", "", func() {}, err
 	}
-	tmpIdxFile, err := os.CreateTemp(gitCommonDir, "neowarp-checkpoint-index-*")
+	tempIndexPath, cleanupIdx, err := reserveLocalTempIndex(gitCommonDir, "neowarp-checkpoint-index-*")
 	if err != nil {
 		_ = os.RemoveAll(privateObjects)
 		return "", "", func() {}, err
 	}
-	tempIndexPath = tmpIdxFile.Name()
-	_ = tmpIdxFile.Close()
-	_ = os.Remove(tempIndexPath)
 	cleanup = func() {
-		_ = os.Remove(tempIndexPath)
-		_ = os.Remove(tempIndexPath + ".lock")
+		cleanupIdx()
 		_ = os.RemoveAll(privateObjects)
 	}
 	return privateObjects, tempIndexPath, cleanup, nil
+}
+
+func reserveLocalTempIndex(dir, pattern string) (string, func(), error) {
+	tmpIdxFile, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", func() {}, err
+	}
+	idxPath := tmpIdxFile.Name()
+	_ = tmpIdxFile.Close()
+	_ = os.Remove(idxPath)
+	cleanup := func() {
+		_ = os.Remove(idxPath)
+		_ = os.Remove(idxPath + ".lock")
+	}
+	return idxPath, cleanup, nil
 }
 
 func publishPrivateObjectsForTarget(ctx context.Context, target GitTarget, privateObjects, sharedObjects string) error {
@@ -675,13 +679,7 @@ func runWSLScript(ctx context.Context, distro, guestCWD, script string, args ...
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, prepared.Program, prepared.Args...)
-	procutil.HideWindow(cmd)
-	cmd.Dir = prepared.HostDir
-	cmd.Env = prepared.HostEnv
-	if prepared.Stdin != "" {
-		cmd.Stdin = strings.NewReader(prepared.Stdin)
-	}
+	cmd := buildPreparedWSLCommand(ctx, prepared)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -886,27 +884,14 @@ func copyRegularFile(src, dst string, mode os.FileMode) error {
 	return closeErr
 }
 
-func mergeEnvCaseAware(base []string, overrides map[string]string) []string {
-	out := make([]string, 0, len(base)+len(overrides))
-	for _, entry := range base {
-		k, _, ok := strings.Cut(entry, "=")
-		if !ok {
-			out = append(out, entry)
-			continue
-		}
-		replaced := false
-		for okKey := range overrides {
-			if (runtime.GOOS == "windows" && strings.EqualFold(k, okKey)) || k == okKey {
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			out = append(out, entry)
-		}
+func concatArgs(slices ...[]string) []string {
+	total := 0
+	for _, s := range slices {
+		total += len(s)
 	}
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
+	out := make([]string, 0, total)
+	for _, s := range slices {
+		out = append(out, s...)
 	}
 	return out
 }

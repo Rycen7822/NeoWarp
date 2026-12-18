@@ -296,13 +296,15 @@ func renderChatCodeBlock(
 		langLabel = "code"
 	}
 
-	box := ui.Column().Role(ui.RoleGroup).Label("Code block "+langLabel).Style(
-		s.Width(s.Fill),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Overflow(s.Clip),
+	box := ui.Column().Role(ui.RoleGroup).Label("Code block " + langLabel).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			s.Width(s.Fill),
+			s.Overflow(s.Clip),
+		)...,
 	)
 	box.Children(func() {
 		ui.Row().Style(
@@ -522,6 +524,24 @@ func RenderMarkdownBody(t kit.Tokens, opts *markdown.Options, row *MessageRow) {
 	RenderMessageContent(t, opts, nil, row)
 }
 
+func renderOpenUIDoc(
+	t kit.Tokens,
+	doc *openui.Document,
+	row *MessageRow,
+	slot int,
+	onAction func(openui.ActionEvent),
+) {
+	if doc == nil || doc.Root == nil {
+		return
+	}
+	openui.RenderDocument(openui.RenderProps{
+		Tokens:   t,
+		Doc:      doc,
+		Runtime:  row.openuiRuntime(slot),
+		OnAction: onAction,
+	})
+}
+
 // RenderMessageContent renders a message row's Markdown text together with any
 // embedded ```openui blocks or structured OpenUISource natively via openui.
 func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActions, row *MessageRow) {
@@ -549,15 +569,7 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 						slot := ouiIdx
 						ouiIdx++
 						sp := openui.NewStreamParser(openui.DefaultNeoWarpLibrary())
-						doc := sp.WriteChunk(seg.Text)
-						if doc != nil && doc.Root != nil {
-							openui.RenderDocument(openui.RenderProps{
-								Tokens:   t,
-								Doc:      doc,
-								Runtime:  row.openuiRuntime(slot),
-								OnAction: onOpenUI,
-							})
-						}
+						renderOpenUIDoc(t, sp.WriteChunk(seg.Text), row, slot, onOpenUI)
 						continue
 					}
 					markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
@@ -576,15 +588,7 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 					if bseg.Kind == BodySegmentOpenUI {
 						slot := ouiIdx
 						ouiIdx++
-						doc := openui.ParseBatch(openui.DefaultNeoWarpLibrary(), bseg.Text)
-						if doc != nil && doc.Root != nil {
-							openui.RenderDocument(openui.RenderProps{
-								Tokens:   t,
-								Doc:      doc,
-								Runtime:  row.openuiRuntime(slot),
-								OnAction: onOpenUI,
-							})
-						}
+						renderOpenUIDoc(t, openui.ParseBatch(openui.DefaultNeoWarpLibrary(), bseg.Text), row, slot, onOpenUI)
 						continue
 					}
 					segs := declarative.DowngradeOversizeMarkdown(bseg.Text, DefaultOversizeParagraphBytes)
@@ -606,15 +610,7 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 			if src == "" {
 				return
 			}
-			doc := openui.ParseBatch(openui.DefaultNeoWarpLibrary(), src)
-			if doc != nil && doc.Root != nil {
-				openui.RenderDocument(openui.RenderProps{
-					Tokens:   t,
-					Doc:      doc,
-					Runtime:  row.openuiRuntime(-1),
-					OnAction: onOpenUI,
-				})
-			}
+			renderOpenUIDoc(t, openui.ParseBatch(openui.DefaultNeoWarpLibrary(), src), row, -1, onOpenUI)
 		})
 	}
 }
@@ -623,13 +619,15 @@ func renderDowngradedBlock(t kit.Tokens, seg declarative.MarkdownSegment) {
 	p := t.Palette
 	r := t.Ruler
 	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(float32(r.PanelRadius)),
-		s.Gap(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.StatusWarning)),
-		s.Radius(float32(r.ControlRadius)),
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.StatusWarning),
+			float32(r.ControlRadius),
+			s.Width(s.Fill),
+			s.Padding(float32(r.PanelRadius)),
+			s.Gap(float32(r.ControlRadius)),
+		)...,
 	).Children(func() {
 		kit.Badge(kit.BadgeProps{
 			Tokens: t,

@@ -304,13 +304,9 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 	textFiles := make(map[string]string)
 	var notIncluded []string
 
-	soulBytes, err := readContainedFileBytes(canonicalRoot, BotPackageSoulPath, MaxArchiveSingleFileBytes)
+	soulText, err := readContainedUTF8(canonicalRoot, BotPackageSoulPath, MaxArchiveSingleFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("bots/importexport: read SOUL.md: %w", err)
-	}
-	soulText, ok := decodePlainUTF8(soulBytes)
-	if !ok {
-		return nil, fmt.Errorf("%w: SOUL.md is not valid UTF-8 text", ErrPackageInvalid)
 	}
 	soulClean := WithoutHiddenCharacters(soulText)
 	files[BotPackageSoulPath] = []byte(soulClean)
@@ -332,13 +328,8 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 			notIncluded = append(notIncluded, skillName)
 			continue
 		}
-		mdBytes, mdErr := readContainedFileBytes(canonicalRoot, "skills/"+skillName+"/SKILL.md", MaxArchiveSingleFileBytes)
+		mdText, mdErr := readContainedUTF8(canonicalRoot, "skills/"+skillName+"/SKILL.md", MaxArchiveSingleFileBytes)
 		if mdErr != nil {
-			notIncluded = append(notIncluded, skillName)
-			continue
-		}
-		mdText, ok := decodePlainUTF8(mdBytes)
-		if !ok {
 			notIncluded = append(notIncluded, skillName)
 			continue
 		}
@@ -368,13 +359,8 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 				continue
 			}
 			rel := "memory/" + topic + ".md"
-			raw, mErr := readContainedFileBytes(canonicalRoot, rel, MaxArchiveSingleFileBytes)
+			txt, mErr := readContainedUTF8(canonicalRoot, rel, MaxArchiveSingleFileBytes)
 			if mErr != nil {
-				notIncluded = append(notIncluded, rel)
-				continue
-			}
-			txt, ok := decodePlainUTF8(raw)
-			if !ok {
 				notIncluded = append(notIncluded, rel)
 				continue
 			}
@@ -915,29 +901,26 @@ func readContainedFileBytes(canonicalRoot, rel string, maxBytes int64) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Lstat(target)
-	if err != nil {
-		return nil, err
-	}
-	if info.IsDir() {
+	raw, _, err := readBoundedRegularFile(target, maxBytes)
+	if errors.Is(err, errRegularFileIsDir) {
 		return nil, ErrPackageInvalid
 	}
-	if info.Size() > maxBytes {
+	if errors.Is(err, errRegularFileTooBig) {
 		return nil, ErrPackageLimitExceeded
 	}
-	f, err := os.Open(target)
+	return raw, err
+}
+
+func readContainedUTF8(canonicalRoot, rel string, maxBytes int64) (string, error) {
+	raw, err := readContainedFileBytes(canonicalRoot, rel, maxBytes)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	defer func() { _ = f.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
+	txt, ok := decodePlainUTF8(raw)
+	if !ok {
+		return "", fmt.Errorf("%w: %s is not valid UTF-8 text", ErrPackageInvalid, rel)
 	}
-	if int64(len(raw)) > maxBytes {
-		return nil, ErrPackageLimitExceeded
-	}
-	return raw, nil
+	return txt, nil
 }
 
 func discoverBotSkillNames(canonicalRoot string) []string {
@@ -994,13 +977,8 @@ func collectExportSkillDocs(
 			*notIncluded = append(*notIncluded, innerRel+" in "+skillName)
 			continue
 		}
-		raw, readErr := readContainedFileBytes(canonicalRoot, fullRel, MaxArchiveSingleFileBytes)
+		txt, readErr := readContainedUTF8(canonicalRoot, fullRel, MaxArchiveSingleFileBytes)
 		if readErr != nil {
-			*notIncluded = append(*notIncluded, innerRel+" in "+skillName)
-			continue
-		}
-		txt, ok := decodePlainUTF8(raw)
-		if !ok {
 			*notIncluded = append(*notIncluded, innerRel+" in "+skillName)
 			continue
 		}

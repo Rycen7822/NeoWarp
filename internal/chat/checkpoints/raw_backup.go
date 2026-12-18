@@ -308,17 +308,9 @@ func (b *RawWorkspaceBackup) rollbackEntry(entry *backupEntry) error {
 }
 
 func resolveContainedPath(baseDir, relPath string) (string, string, string, error) {
-	if strings.ContainsAny(relPath, "\x00\r\n") {
-		return "", "", "", fmt.Errorf("%w: control bytes in %q", ErrUnsafePath, relPath)
-	}
-	normRel := strings.ReplaceAll(strings.TrimSpace(relPath), `\`, "/")
-	if normRel == "" || strings.HasPrefix(normRel, "/") {
-		return "", "", "", fmt.Errorf("%w: invalid rel path %q", ErrUnsafePath, relPath)
-	}
-	for _, seg := range strings.Split(normRel, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", "", "", fmt.Errorf("%w: unsafe segment in %q", ErrUnsafePath, relPath)
-		}
+	normRel, err := normalizeRestoreRelPath(relPath)
+	if err != nil {
+		return "", "", "", err
 	}
 	canonBase, err := pathguard.ResolveRootDir(baseDir, "workspace")
 	if err != nil {

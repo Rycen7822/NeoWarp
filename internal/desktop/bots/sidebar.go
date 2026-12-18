@@ -87,21 +87,14 @@ func SidebarView(props SidebarProps) ui.Element {
 
 func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bool) {
 	p := t.Palette
-	r := t.Ruler
 	collapsed := mod.State.CollapsedBots.Has(bot.ID)
 	bg := p.Raw.Background
 	if selected {
 		bg = p.Surface2
 	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Bot "+bot.Name).Style(
-		s.Width(s.Fill),
-		s.Gap(4),
-		s.Padding(6),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(bg)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+	ui.Column().Role(ui.RoleGroup).Label("Bot " + bot.Name).Style(
+		botsCardAttrs(t, s.Gap(4), s.Padding(6), s.Background(kit.Color(bg)))...,
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle bot "+bot.Name).Focusable().Style(
@@ -177,20 +170,45 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 
 		ui.Column().Style(s.Width(s.Fill), s.Padding(2, 0, 0, 14), s.Gap(3)).Children(func() {
 			for _, ch := range bot.Chats {
-				renderBotChatRow(t, mod, bot.ID, ch)
+				chatNode := ch
+				renderBotBranchRow(
+					t, mod, bot.ID, "Chat "+chatNode.Title, "", chatNode.Title,
+					chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
+					func() {
+						if mod.Actions != nil {
+							mod.Actions.OpenChat(bot.ID, chatNode.ID)
+						}
+					},
+				)
 			}
 			for _, grp := range bot.Groups {
-				renderBotGroupRow(t, mod, bot.ID, grp)
+				groupNode := grp
+				renderBotBranchRow(
+					t, mod, bot.ID, "Group "+groupNode.Name, "Group", groupNode.Name,
+					groupNode.NeedsYou, 0, groupNode.Workers,
+					func() {
+						if mod.Actions != nil {
+							mod.Actions.OpenGroup(bot.ID, groupNode.ID)
+						}
+					},
+				)
 			}
 		})
 	})
 }
 
-func renderBotChatRow(t kit.Tokens, mod *Module, botID string, ch BotChatNode) {
+func renderBotBranchRow(
+	t kit.Tokens,
+	mod *Module,
+	botID, a11yLabel, prefixBadge, title string,
+	needsYou, running int,
+	workers []BotWorkerNode,
+	onClick func(),
+) {
 	p := t.Palette
 	r := t.Ruler
 	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-		row := ui.Row().Role(ui.RoleButton).Label("Chat "+ch.Title).Focusable().Style(
+		row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(6),
@@ -199,13 +217,12 @@ func renderBotChatRow(t kit.Tokens, mod *Module, botID string, ch BotChatNode) {
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.Surface3))),
 		)
-		row.OnClick(func() {
-			if mod.Actions != nil {
-				mod.Actions.OpenChat(botID, ch.ID)
-			}
-		})
+		row.OnClick(onClick)
 		row.Children(func() {
-			ui.Text(ch.Title).Style(
+			if prefixBadge != "" {
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: prefixBadge, Tone: kit.BadgeMuted})
+			}
+			ui.Text(title).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -213,54 +230,15 @@ func renderBotChatRow(t kit.Tokens, mod *Module, botID string, ch BotChatNode) {
 				s.MinWidth(0),
 				s.SingleLine(true),
 			)
-			if ch.NeedsYou > 0 {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", ch.NeedsYou), Tone: kit.BadgeWarning})
+			if needsYou > 0 {
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", needsYou), Tone: kit.BadgeWarning})
 			}
-			if ch.Running > 0 {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", ch.Running), Tone: kit.BadgeAccent})
-			}
-		})
-
-		for _, w := range ch.Workers {
-			renderWorkerRow(t, mod, botID, w)
-		}
-	})
-}
-
-func renderBotGroupRow(t kit.Tokens, mod *Module, botID string, grp BotGroupNode) {
-	p := t.Palette
-	r := t.Ruler
-	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-		row := ui.Row().Role(ui.RoleButton).Label("Group "+grp.Name).Focusable().Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(3, 6),
-			s.Radius(float32(r.ControlRadius)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
-		)
-		row.OnClick(func() {
-			if mod.Actions != nil {
-				mod.Actions.OpenGroup(botID, grp.ID)
-			}
-		})
-		row.Children(func() {
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Group", Tone: kit.BadgeMuted})
-			ui.Text(grp.Name).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.Grow(1),
-				s.MinWidth(0),
-				s.SingleLine(true),
-			)
-			if grp.NeedsYou > 0 {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", grp.NeedsYou), Tone: kit.BadgeWarning})
+			if running > 0 {
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", running), Tone: kit.BadgeAccent})
 			}
 		})
 
-		for _, w := range grp.Workers {
+		for _, w := range workers {
 			renderWorkerRow(t, mod, botID, w)
 		}
 	})
@@ -331,28 +309,24 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 
 func renderWorkerStateDot(t kit.Tokens, st WorkerState) {
 	p := t.Palette
+	attrs := []s.Attr{s.Width(8), s.Height(8), s.Radius(4)}
 	switch st {
 	case WorkerRunning:
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(kit.Color(p.Raw.Accent)))
+		attrs = append(attrs, s.Background(kit.Color(p.Raw.Accent)))
 	case WorkerNeedsYou:
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(kit.Color(p.StatusWarning)))
+		attrs = append(attrs, s.Background(kit.Color(p.StatusWarning)))
 	case WorkerAskingBot:
-		ui.Box().Style(
-			s.Width(8),
-			s.Height(8),
-			s.Radius(4),
-			s.BorderWidth(1.5),
-			s.BorderColor(kit.Color(p.Raw.Accent)),
-		)
+		attrs = append(attrs, s.BorderWidth(1.5), s.BorderColor(kit.Color(p.Raw.Accent)))
 	case WorkerUnreachable:
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(kit.Color(p.TextHint)))
+		attrs = append(attrs, s.Background(kit.Color(p.TextHint)))
 	case WorkerDone:
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(kit.Color(p.StatusGreen)))
+		attrs = append(attrs, s.Background(kit.Color(p.StatusGreen)))
 	case WorkerFailed:
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(kit.Color(p.StatusError)))
+		attrs = append(attrs, s.Background(kit.Color(p.StatusError)))
 	default:
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(kit.Color(p.TextSub)))
+		attrs = append(attrs, s.Background(kit.Color(p.TextSub)))
 	}
+	ui.Box().Style(attrs...)
 }
 
 func workerMetaText(mod *Module, w BotWorkerNode) string {

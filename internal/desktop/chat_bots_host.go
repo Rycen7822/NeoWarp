@@ -45,15 +45,22 @@ func (sh *Shell) ChatTabIDs() []string {
 	return out
 }
 
+func findChatTab(entries []chatTabEntry, tabID string) (chatTabEntry, int, bool) {
+	for i, entry := range entries {
+		if entry.ID == tabID {
+			return entry, i, true
+		}
+	}
+	return chatTabEntry{}, -1, false
+}
+
 // ChatSessionForTab returns the SessionState bound to tabID without creating one.
 func (sh *Shell) ChatSessionForTab(tabID string) *chatui.SessionState {
 	if sh.wb == nil || sh.wb.ade == nil || sh.chatTabs == nil {
 		return nil
 	}
-	for _, entry := range sh.chatTabs.Peek() {
-		if entry.ID == tabID {
-			return sh.wb.ade.ChatSession(entry.SessionID)
-		}
+	if entry, _, ok := findChatTab(sh.chatTabs.Peek(), tabID); ok {
+		return sh.wb.ade.ChatSession(entry.SessionID)
 	}
 	return nil
 }
@@ -86,14 +93,7 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 	if sh.chatTabs == nil || strings.TrimSpace(tabID) == "" {
 		return false
 	}
-	found := false
-	for _, entry := range sh.chatTabs.Peek() {
-		if entry.ID == tabID {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if _, _, ok := findChatTab(sh.chatTabs.Peek(), tabID); !ok {
 		return false
 	}
 	sh.settingsActive.Set(false)
@@ -103,6 +103,17 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 	}
 	sh.bumpTabs()
 	return true
+}
+
+func (sh *Shell) leaveActiveChatTab() {
+	wasChat := sh.ActiveChatTabID() != ""
+	sh.settingsActive.Set(false)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	if wasChat {
+		sh.reattachActiveTerminalTab()
+	}
 }
 
 func (sh *Shell) reattachActiveTerminalTab() {
@@ -121,16 +132,8 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 		return false
 	}
 	entries := sh.chatTabs.Peek()
-	idx := -1
-	var removed chatTabEntry
-	for i, entry := range entries {
-		if entry.ID == tabID {
-			idx = i
-			removed = entry
-			break
-		}
-	}
-	if idx < 0 {
+	removed, idx, ok := findChatTab(entries, tabID)
+	if !ok {
 		return false
 	}
 	next := make([]chatTabEntry, 0, len(entries)-1)
@@ -175,12 +178,7 @@ func (sh *Shell) OpenSplitChat(title string) *chatui.SessionState {
 	if sess == nil {
 		return nil
 	}
-	wasChat := sh.ActiveChatTabID() != ""
-	sh.settingsActive.Set(false)
-	sh.activeChatTab.Set("")
-	if wasChat {
-		sh.reattachActiveTerminalTab()
-	}
+	sh.leaveActiveChatTab()
 	sh.openInspectorPane(PaneChat)
 	sh.bumpTabs()
 	return sess
@@ -243,25 +241,11 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 	}
 	if !enabled {
 		sh.workspace.ClearPaneCover(cleanID)
-		sh.mu.Lock()
-		var sessID string
-		if sess, ok := sh.paneCovers[cleanID]; ok && sess != nil {
-			sessID = sess.SessionID
-		}
-		delete(sh.paneCovers, cleanID)
-		sh.mu.Unlock()
-		if sessID != "" {
-			sh.releaseChatSessionIfUnused(sessID)
-		}
+		sh.releasePaneCoverSession(cleanID, false)
 		return false
 	}
 
-	wasChat := sh.ActiveChatTabID() != ""
-	sh.settingsActive.Set(false)
-	sh.activeChatTab.Set("")
-	if wasChat {
-		sh.reattachActiveTerminalTab()
-	}
+	sh.leaveActiveChatTab()
 	sessID := "cover-" + cleanID
 	sess := sh.openConfiguredChatSession(sessID, sh.tr.T(i18n.KeyChatTitle))
 	sh.mu.Lock()
@@ -303,11 +287,7 @@ func (sh *Shell) ActivePaneHasChatCover() bool {
 	return sh.HasTerminalChatCover(sh.workspace.ActivePaneID())
 }
 
-func (sh *Shell) handlePaneCoverCleared(paneID string) {
-	cleanID := strings.TrimSpace(paneID)
-	if cleanID == "" {
-		return
-	}
+func (sh *Shell) releasePaneCoverSession(cleanID string, fallbackToCoverID bool) {
 	sh.mu.Lock()
 	var sessID string
 	if sess, ok := sh.paneCovers[cleanID]; ok && sess != nil {
@@ -315,10 +295,20 @@ func (sh *Shell) handlePaneCoverCleared(paneID string) {
 	}
 	delete(sh.paneCovers, cleanID)
 	sh.mu.Unlock()
-	if sessID == "" {
+	if sessID == "" && fallbackToCoverID {
 		sessID = "cover-" + cleanID
 	}
-	sh.releaseChatSessionIfUnused(sessID)
+	if sessID != "" {
+		sh.releaseChatSessionIfUnused(sessID)
+	}
+}
+
+func (sh *Shell) handlePaneCoverCleared(paneID string) {
+	cleanID := strings.TrimSpace(paneID)
+	if cleanID == "" {
+		return
+	}
+	sh.releasePaneCoverSession(cleanID, true)
 }
 
 func (sh *Shell) clearAllTerminalChatCovers() {
@@ -431,8 +421,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			if coverPaneID != "" {
 				sh.SetTerminalChatCover(coverPaneID, false)
 			} else if sh.ActiveChatTabID() != "" {
-				sh.activeChatTab.Set("")
-				sh.reattachActiveTerminalTab()
+				sh.leaveActiveChatTab()
 				sh.bumpTabs()
 			}
 			sh.postUI(sh.focusActiveTerminal)
@@ -599,14 +588,7 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 	}
 
 	entries := sh.chatTabs.Peek()
-	exists := false
-	for _, e := range entries {
-		if e.ID == tabID {
-			exists = true
-			break
-		}
-	}
-	if !exists {
+	if _, _, exists := findChatTab(entries, tabID); !exists {
 		next := append([]chatTabEntry(nil), entries...)
 		next = append(next, chatTabEntry{ID: tabID, SessionID: sessID, Title: cleanTitle})
 		sh.chatTabs.Set(next)
@@ -699,169 +681,76 @@ func (sh *Shell) activeWorkspaceRoot() string {
 	return ""
 }
 
-func (sh *Shell) buildBotActions() botsui.BotActions {
-	custom := sh.cfg.BotsActions
-	return &botsui.CallbackActions{
-		OnOpenBotHome: func(botID string) {
-			sh.OpenBotHomePane(botID)
-			if custom != nil {
-				custom.OpenBotHome(botID)
-			}
-		},
-		OnOpenChat: func(botID, chatID string) {
-			sh.OpenBotChatTab(botID, chatID, chatID, true)
-			if custom != nil {
-				custom.OpenChat(botID, chatID)
-			}
-		},
-		OnOpenGroup: func(botID, groupID string) {
-			sh.OpenBotChatTab(botID, "group-"+groupID, "Group "+groupID, true)
-			if custom != nil {
-				custom.OpenGroup(botID, groupID)
-			}
-		},
-		OnOpenWorkerTerminal: func(botID, workerID string) {
-			_, _ = sh.OpenBotWorkerTerminal(botID, workerID, "", true)
-			if custom != nil {
-				custom.OpenWorkerTerminal(botID, workerID)
-			}
-		},
-		OnOpenWorkerDiff: func(botID, workerID string) {
-			sh.OpenBotDiffReview(botID, workerID, true)
-			if custom != nil {
-				custom.OpenWorkerDiff(botID, workerID)
-			}
-		},
-		OnOpenNewBotWizard: func() {
-			sh.bumpBots()
-			if custom != nil {
-				custom.OpenNewBotWizard()
-			}
-		},
-		OnOpenChiefOfStaff: func() {
-			sh.OpenChiefOfStaffPane()
-			if custom != nil {
-				custom.OpenChiefOfStaff()
-			}
-		},
-		OnOpenLinkChip: func(botID string, chip botsui.ItemLinkChip) {
-			switch strings.ToLower(strings.TrimSpace(chip.Kind)) {
-			case "file":
-				_ = sh.OpenBotFilePreview(chip.Target, true)
-			case "diff":
-				sh.OpenBotDiffReview(botID, chip.Target, true)
-			}
-			if custom != nil {
-				custom.OpenLinkChip(botID, chip)
-			}
-		},
-		OnApproveNeed: func(botID, approvalID string) {
-			if custom != nil {
-				custom.ApproveNeed(botID, approvalID)
-			}
-		},
-		OnDenyNeed: func(botID, approvalID string) {
-			if custom != nil {
-				custom.DenyNeed(botID, approvalID)
-			}
-		},
-		OnOpenNeed: func(row botsui.NeedRow) {
-			if row.BotID != "" {
-				sh.OpenBotHomePane(row.BotID)
-			}
-			if custom != nil {
-				custom.OpenNeed(row)
-			}
-		},
-		OnApproveSkillProposal: func(botID, proposalID string) {
-			if custom != nil {
-				custom.ApproveSkillProposal(botID, proposalID)
-			}
-		},
-		OnRejectSkillProposal: func(botID, proposalID string) {
-			if custom != nil {
-				custom.RejectSkillProposal(botID, proposalID)
-			}
-		},
-		OnReplyWorkItem: func(botID, itemID, answer string) {
-			if custom != nil {
-				custom.ReplyWorkItem(botID, itemID, answer)
-			}
-		},
-		OnSnoozeWorkItem: func(botID, itemID, duration string) {
-			if custom != nil {
-				custom.SnoozeWorkItem(botID, itemID, duration)
-			}
-		},
-		OnStartUpNext: func(botID, suggestionID string) {
-			if custom != nil {
-				custom.StartUpNext(botID, suggestionID)
-			}
-		},
-		OnDismissUpNext: func(botID, suggestionID string) {
-			if custom != nil {
-				custom.DismissUpNext(botID, suggestionID)
-			}
-		},
-		OnTriggerLookNow: func(botID string) {
-			if custom != nil {
-				custom.TriggerLookNow(botID)
-			}
-		},
-		OnRunAutomationNow: func(botID, automationID string) {
-			if custom != nil {
-				custom.RunAutomationNow(botID, automationID)
-			}
-		},
-		OnSaveBotSettings: func(data botsui.BotSettingsData) {
-			if custom != nil {
-				custom.SaveBotSettings(data)
-			}
-		},
-		OnUndoMemoryEntry: func(botID, entryID string) {
-			if custom != nil {
-				custom.UndoMemoryEntry(botID, entryID)
-			}
-		},
-		OnConnectToolOAuth: func(botID, toolID string) {
-			if custom != nil {
-				custom.ConnectToolOAuth(botID, toolID)
-			}
-		},
-		OnRemoveTool: func(botID, toolID string) {
-			if custom != nil {
-				custom.RemoveTool(botID, toolID)
-			}
-		},
-		OnToggleBotPaused: func(botID string, paused bool) {
-			if custom != nil {
-				custom.ToggleBotPaused(botID, paused)
-			}
-		},
-		OnDeleteBot: func(botID string) {
-			if custom != nil {
-				custom.DeleteBot(botID)
-			}
-		},
-		OnCreateBot: func(req botsui.CreateBotRequest) {
-			if custom != nil {
-				custom.CreateBot(req)
-			}
-		},
-		OnRetryKickoff: func(botID string) {
-			if custom != nil {
-				custom.RetryKickoff(botID)
-			}
-		},
-		OnOpenDigestEntry: func(entry botsui.DigestEntry) {
-			if entry.BotID != "" {
-				sh.OpenBotHomePane(entry.BotID)
-			}
-			if custom != nil {
-				custom.OpenDigestEntry(entry)
-			}
-		},
+type shellBotActions struct {
+	botsui.BotActions
+	sh *Shell
+}
+
+func (a *shellBotActions) OpenBotHome(botID string) {
+	a.sh.OpenBotHomePane(botID)
+	a.BotActions.OpenBotHome(botID)
+}
+
+func (a *shellBotActions) OpenChat(botID, chatID string) {
+	a.sh.OpenBotChatTab(botID, chatID, chatID, true)
+	a.BotActions.OpenChat(botID, chatID)
+}
+
+func (a *shellBotActions) OpenGroup(botID, groupID string) {
+	a.sh.OpenBotChatTab(botID, "group-"+groupID, "Group "+groupID, true)
+	a.BotActions.OpenGroup(botID, groupID)
+}
+
+func (a *shellBotActions) OpenWorkerTerminal(botID, workerID string) {
+	_, _ = a.sh.OpenBotWorkerTerminal(botID, workerID, "", true)
+	a.BotActions.OpenWorkerTerminal(botID, workerID)
+}
+
+func (a *shellBotActions) OpenWorkerDiff(botID, workerID string) {
+	a.sh.OpenBotDiffReview(botID, workerID, true)
+	a.BotActions.OpenWorkerDiff(botID, workerID)
+}
+
+func (a *shellBotActions) OpenNewBotWizard() {
+	a.sh.bumpBots()
+	a.BotActions.OpenNewBotWizard()
+}
+
+func (a *shellBotActions) OpenChiefOfStaff() {
+	a.sh.OpenChiefOfStaffPane()
+	a.BotActions.OpenChiefOfStaff()
+}
+
+func (a *shellBotActions) OpenLinkChip(botID string, chip botsui.ItemLinkChip) {
+	switch strings.ToLower(strings.TrimSpace(chip.Kind)) {
+	case "file":
+		_ = a.sh.OpenBotFilePreview(chip.Target, true)
+	case "diff":
+		a.sh.OpenBotDiffReview(botID, chip.Target, true)
 	}
+	a.BotActions.OpenLinkChip(botID, chip)
+}
+
+func (a *shellBotActions) OpenNeed(row botsui.NeedRow) {
+	if row.BotID != "" {
+		a.sh.OpenBotHomePane(row.BotID)
+	}
+	a.BotActions.OpenNeed(row)
+}
+
+func (a *shellBotActions) OpenDigestEntry(entry botsui.DigestEntry) {
+	if entry.BotID != "" {
+		a.sh.OpenBotHomePane(entry.BotID)
+	}
+	a.BotActions.OpenDigestEntry(entry)
+}
+
+func (sh *Shell) buildBotActions() botsui.BotActions {
+	base := sh.cfg.BotsActions
+	if base == nil {
+		base = &botsui.CallbackActions{}
+	}
+	return &shellBotActions{BotActions: base, sh: sh}
 }
 
 func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens) {

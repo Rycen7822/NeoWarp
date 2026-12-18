@@ -332,20 +332,30 @@ func (d *Daemon) ensureLazyDBLocked(ctx context.Context) (*sql.DB, error) {
 	return db, nil
 }
 
+func (d *Daemon) registerScheduler(method string, h ipc.HandlerFunc) {
+	d.server.Register(method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		res, err := h(ctx, raw)
+		if err != nil {
+			return nil, mapSchedulerError(err)
+		}
+		return res, nil
+	})
+}
+
 func (d *Daemon) registerMethods() {
 	d.server.Register(rpcv1.MethodDaemonStatus, d.handleDaemonStatus)
 	d.server.Register(rpcv1.MethodDaemonDrain, d.handleDaemonDrain)
 	d.server.Register(rpcv1.MethodDaemonShutdown, d.handleDaemonShutdown)
-	d.server.Register(rpcv1.MethodGoalCreate, d.handleGoalCreate)
-	d.server.Register(rpcv1.MethodGoalGet, d.handleGoalGet)
-	d.server.Register(rpcv1.MethodGoalList, d.handleGoalList)
-	d.server.Register(rpcv1.MethodGoalCancel, d.handleGoalCancel)
-	d.server.Register(rpcv1.MethodTaskCreate, d.handleTaskCreate)
-	d.server.Register(rpcv1.MethodTaskGet, d.handleTaskGet)
-	d.server.Register(rpcv1.MethodTaskList, d.handleTaskList)
-	d.server.Register(rpcv1.MethodTaskCancel, d.handleTaskCancel)
-	d.server.Register(rpcv1.MethodTaskTransition, d.handleTaskTransition)
-	d.server.Register(rpcv1.MethodEventNotify, d.handleEventNotify)
+	d.registerScheduler(rpcv1.MethodGoalCreate, d.handleGoalCreate)
+	d.registerScheduler(rpcv1.MethodGoalGet, d.handleGoalGet)
+	d.registerScheduler(rpcv1.MethodGoalList, d.handleGoalList)
+	d.registerScheduler(rpcv1.MethodGoalCancel, d.handleGoalCancel)
+	d.registerScheduler(rpcv1.MethodTaskCreate, d.handleTaskCreate)
+	d.registerScheduler(rpcv1.MethodTaskGet, d.handleTaskGet)
+	d.registerScheduler(rpcv1.MethodTaskList, d.handleTaskList)
+	d.registerScheduler(rpcv1.MethodTaskCancel, d.handleTaskCancel)
+	d.registerScheduler(rpcv1.MethodTaskTransition, d.handleTaskTransition)
+	d.registerScheduler(rpcv1.MethodEventNotify, d.handleEventNotify)
 	d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 	d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
 	d.registerChatMethods()
@@ -377,10 +387,8 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 	var params struct {
 		TimeoutMs int64 `json:"timeout_ms,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
 	}
 	timeout := 5 * time.Second
 	if params.TimeoutMs > 0 {
@@ -410,54 +418,40 @@ func (d *Daemon) handleGoalCreate(ctx context.Context, raw json.RawMessage) (any
 	if err := json.Unmarshal(raw, &g); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	created, err := d.engine.CreateGoal(ctx, g)
-	if err != nil {
-		return nil, mapSchedulerError(err)
-	}
-	return created, nil
+	return d.engine.CreateGoal(ctx, g)
 }
 
 func (d *Daemon) handleGoalGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		GoalID string `json:"goal_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || params.GoalID == "" {
-		return nil, invalidParamsErr(errors.New("goal_id is required"))
-	}
-	g, err := d.engine.GetGoal(ctx, params.GoalID)
+	goalID, err := decodeGoalID(raw)
 	if err != nil {
-		return nil, mapSchedulerError(err)
+		return nil, err
 	}
-	return g, nil
+	return d.engine.GetGoal(ctx, goalID)
 }
 
 func (d *Daemon) handleGoalList(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		WorkspaceID string `json:"workspace_id,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
 	}
 	goals, err := d.engine.ListGoals(ctx, params.WorkspaceID)
 	if err != nil {
-		return nil, mapSchedulerError(err)
+		return nil, err
 	}
 	return map[string]any{"goals": goals}, nil
 }
 
 func (d *Daemon) handleGoalCancel(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		GoalID string `json:"goal_id"`
+	goalID, err := decodeGoalID(raw)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(raw, &params); err != nil || params.GoalID == "" {
-		return nil, invalidParamsErr(errors.New("goal_id is required"))
+	if err := d.engine.CancelGoal(ctx, goalID); err != nil {
+		return nil, err
 	}
-	if err := d.engine.CancelGoal(ctx, params.GoalID); err != nil {
-		return nil, mapSchedulerError(err)
-	}
-	return map[string]any{"ok": true, "goal_id": params.GoalID}, nil
+	return map[string]any{"ok": true, "goal_id": goalID}, nil
 }
 
 func (d *Daemon) handleTaskCreate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -465,25 +459,15 @@ func (d *Daemon) handleTaskCreate(ctx context.Context, raw json.RawMessage) (any
 	if err := json.Unmarshal(raw, &t); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	created, err := d.engine.CreateTask(ctx, t, nil)
-	if err != nil {
-		return nil, mapSchedulerError(err)
-	}
-	return created, nil
+	return d.engine.CreateTask(ctx, t, nil)
 }
 
 func (d *Daemon) handleTaskGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		TaskID string `json:"task_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || params.TaskID == "" {
-		return nil, invalidParamsErr(errors.New("task_id is required"))
-	}
-	t, err := d.engine.GetTask(ctx, params.TaskID)
+	taskID, err := decodeTaskID(raw)
 	if err != nil {
-		return nil, mapSchedulerError(err)
+		return nil, err
 	}
-	return t, nil
+	return d.engine.GetTask(ctx, taskID)
 }
 
 func (d *Daemon) handleTaskList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -491,33 +475,25 @@ func (d *Daemon) handleTaskList(ctx context.Context, raw json.RawMessage) (any, 
 		GoalID string             `json:"goal_id,omitempty"`
 		States []domain.TaskState `json:"states,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
 	}
 	tasks, err := d.engine.ListTasks(ctx, scheduler.TaskFilter{
 		GoalID: params.GoalID,
 		States: params.States,
 	})
 	if err != nil {
-		return nil, mapSchedulerError(err)
+		return nil, err
 	}
 	return map[string]any{"tasks": tasks}, nil
 }
 
 func (d *Daemon) handleTaskCancel(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		TaskID string `json:"task_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || params.TaskID == "" {
-		return nil, invalidParamsErr(errors.New("task_id is required"))
-	}
-	t, err := d.engine.CancelTask(ctx, params.TaskID)
+	taskID, err := decodeTaskID(raw)
 	if err != nil {
-		return nil, mapSchedulerError(err)
+		return nil, err
 	}
-	return t, nil
+	return d.engine.CancelTask(ctx, taskID)
 }
 
 func (d *Daemon) handleTaskTransition(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -534,54 +510,45 @@ func (d *Daemon) handleTaskTransition(ctx context.Context, raw json.RawMessage) 
 
 	cur, err := d.engine.GetTask(ctx, params.TaskID)
 	if err != nil {
-		return nil, mapSchedulerError(err)
+		return nil, err
 	}
 
-	var t domain.Task
 	if cur.State == domain.TaskOutcomeUnknown {
-		t, err = d.engine.ResolveOutcomeUnknown(ctx, params.TaskID, params.FenceToken, params.ToState)
-		if err != nil {
-			return nil, mapSchedulerError(err)
-		}
-		return t, nil
+		return d.engine.ResolveOutcomeUnknown(ctx, params.TaskID, params.FenceToken, params.ToState)
 	}
 
 	switch params.ToState {
 	case domain.TaskWaitingInput:
-		t, err = d.engine.ReportTaskWaitingInput(ctx, params.TaskID, params.FenceToken)
+		return d.engine.ReportTaskWaitingInput(ctx, params.TaskID, params.FenceToken)
 	case domain.TaskRunning:
-		t, err = d.engine.ReportTaskResumed(ctx, params.TaskID, params.FenceToken)
+		return d.engine.ReportTaskResumed(ctx, params.TaskID, params.FenceToken)
 	case domain.TaskVerifying:
-		t, err = d.engine.ReportTaskVerifying(ctx, params.TaskID, params.FenceToken, params.ResultRef)
+		return d.engine.ReportTaskVerifying(ctx, params.TaskID, params.FenceToken, params.ResultRef)
 	case domain.TaskSucceeded:
-		t, err = d.engine.ReportTaskSucceeded(ctx, params.TaskID, params.FenceToken, params.ResultRef)
+		return d.engine.ReportTaskSucceeded(ctx, params.TaskID, params.FenceToken, params.ResultRef)
 	case domain.TaskRetryWait:
-		t, err = d.engine.ReportTaskRetryWait(
+		return d.engine.ReportTaskRetryWait(
 			ctx, params.TaskID, params.FenceToken, time.Duration(params.RetryAfterMs)*time.Millisecond,
 		)
 	case domain.TaskFailed:
-		t, err = d.engine.ReportTaskFailed(ctx, params.TaskID, params.FenceToken)
+		return d.engine.ReportTaskFailed(ctx, params.TaskID, params.FenceToken)
 	case domain.TaskOutcomeUnknown:
-		t, err = d.engine.ReportTaskOutcomeUnknown(ctx, params.TaskID, params.FenceToken)
+		return d.engine.ReportTaskOutcomeUnknown(ctx, params.TaskID, params.FenceToken)
 	case domain.TaskCancelling:
 		if params.FenceToken > 0 {
 			if ferr := cur.CheckFence(params.FenceToken); ferr != nil {
 				return nil, ferr
 			}
 		}
-		t, err = d.engine.CancelTask(ctx, params.TaskID)
+		return d.engine.CancelTask(ctx, params.TaskID)
 	case domain.TaskCancelled:
-		t, err = d.engine.ConfirmTaskCancelled(ctx, params.TaskID, params.FenceToken)
+		return d.engine.ConfirmTaskCancelled(ctx, params.TaskID, params.FenceToken)
 	default:
 		return nil, &rpcv1.Error{
 			Code:    rpcv1.CodeInvalidStateTransition,
 			Message: fmt.Sprintf("unsupported transition target %q", params.ToState),
 		}
 	}
-	if err != nil {
-		return nil, mapSchedulerError(err)
-	}
-	return t, nil
 }
 
 func (d *Daemon) handleEventNotify(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -626,7 +593,7 @@ func (d *Daemon) handleEventNotify(ctx context.Context, raw json.RawMessage) (an
 		PayloadJSON:   payloadJSON,
 	})
 	if err != nil {
-		return nil, mapSchedulerError(err)
+		return nil, err
 	}
 	d.logger.Info(
 		"event recorded",
@@ -677,6 +644,36 @@ func (d *Daemon) handleApprovalResolve(_ context.Context, raw json.RawMessage) (
 	default:
 		return nil, invalidParamsErr(errors.New("decision must be approve or deny"))
 	}
+}
+
+func decodeOptionalParams(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return invalidParamsErr(err)
+	}
+	return nil
+}
+
+func decodeGoalID(raw json.RawMessage) (string, error) {
+	var params struct {
+		GoalID string `json:"goal_id"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || params.GoalID == "" {
+		return "", invalidParamsErr(errors.New("goal_id is required"))
+	}
+	return params.GoalID, nil
+}
+
+func decodeTaskID(raw json.RawMessage) (string, error) {
+	var params struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || params.TaskID == "" {
+		return "", invalidParamsErr(errors.New("task_id is required"))
+	}
+	return params.TaskID, nil
 }
 
 func invalidParamsErr(err error) *rpcv1.Error {

@@ -38,17 +38,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 	)
 
 	root.Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Height(kit.HeaderHeight(r)),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(0, pad*2),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
+		botsPanelHeader(t, func() {
 			icons.Render(icons.Agent, 14)
 			ui.Text("Chief of Staff").Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -122,7 +112,6 @@ func renderDigestBucket(
 	tone kit.BadgeTone,
 ) {
 	p := t.Palette
-	r := t.Ruler
 	ui.Column().Role(ui.RoleGroup).Label("Digest "+title).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			ui.Text(title).Style(
@@ -142,17 +131,15 @@ func renderDigestBucket(
 		}
 		for _, ent := range entries {
 			item := ent
-			row := ui.Row().Role(ui.RoleButton).Label("Digest entry "+item.Title).Focusable().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(6, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+			row := ui.Row().Role(ui.RoleButton).Label("Digest entry " + item.Title).Focusable().Style(
+				botsCardAttrs(
+					t,
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(6, 8),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(kit.Color(p.Surface2))),
+				)...,
 			)
 			row.OnClick(func() {
 				if item.BotID != "" {

@@ -71,6 +71,33 @@ type callResult struct {
 	err    *RPCError
 }
 
+type multiCloser []io.Closer
+
+func (m multiCloser) Close() error {
+	var first error
+	for _, c := range m {
+		if c != nil {
+			if err := c.Close(); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+// StreamCloser returns an io.Closer that closes w first and then r if r
+// implements io.Closer, ignoring nil closers and returning the first error.
+func StreamCloser(r io.Reader, w io.Closer) io.Closer {
+	rc, ok := r.(io.Closer)
+	if !ok || rc == nil {
+		return w
+	}
+	if w == nil {
+		return rc
+	}
+	return multiCloser{w, rc}
+}
+
 // Peer manages bidirectional NDJSON / JSON-RPC 2.0 I/O over an arbitrary pipe pair.
 type Peer struct {
 	cfg     Config

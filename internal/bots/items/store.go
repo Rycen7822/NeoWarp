@@ -384,44 +384,38 @@ func (s *Store) Add(ctx context.Context, req AddRequest) (Item, error) {
 	ts := now.Format(tsFormat)
 	uid := newUID("item")
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Item{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var nextNum int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(number), 0) + 1 FROM bot_items`).Scan(&nextNum); err != nil {
-		return Item{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO bot_items (
-			uid, bot_id, number, version, title, description, done_means, status,
-			urgency, canceled_by_owner, last_event_id, last_activity_at, created_at, updated_at
-		) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
-		uid, req.BotID, nextNum, title, req.Description, req.DoneMeans,
-		string(status), string(urgency), ts, ts, ts,
-	); err != nil {
-		return Item{}, err
-	}
-
-	data := map[string]any{"title": title, "status": string(status)}
-	if strings.EqualFold(strings.TrimSpace(req.Status), "planned") {
-		data["phase"] = "planned"
-	}
-	evID, err := insertEventTx(ctx, tx, uid, "created", normalizeActor(req.Actor), data, req.QueueMail, ts)
-	if err != nil {
-		return Item{}, err
-	}
-	for _, l := range normLinks {
-		if err := upsertLinkTx(ctx, tx, uid, l, evID, ts); err != nil {
-			return Item{}, err
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var nextNum int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(number), 0) + 1 FROM bot_items`).Scan(&nextNum); err != nil {
+			return err
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE bot_items SET last_event_id = ? WHERE uid = ?`, evID, uid); err != nil {
-		return Item{}, err
-	}
-	if err := tx.Commit(); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO bot_items (
+				uid, bot_id, number, version, title, description, done_means, status,
+				urgency, canceled_by_owner, last_event_id, last_activity_at, created_at, updated_at
+			) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
+			uid, req.BotID, nextNum, title, req.Description, req.DoneMeans,
+			string(status), string(urgency), ts, ts, ts,
+		); err != nil {
+			return err
+		}
+
+		data := map[string]any{"title": title, "status": string(status)}
+		if strings.EqualFold(strings.TrimSpace(req.Status), "planned") {
+			data["phase"] = "planned"
+		}
+		evID, err := insertEventTx(ctx, tx, uid, "created", normalizeActor(req.Actor), data, req.QueueMail, ts)
+		if err != nil {
+			return err
+		}
+		for _, l := range normLinks {
+			if err := upsertLinkTx(ctx, tx, uid, l, evID, ts); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE bot_items SET last_event_id = ? WHERE uid = ?`, evID, uid)
+		return err
+	}); err != nil {
 		return Item{}, err
 	}
 	return s.Get(ctx, uid)
@@ -429,22 +423,12 @@ func (s *Store) Add(ctx context.Context, req AddRequest) (Item, error) {
 
 // Get loads one item by UID.
 func (s *Store) Get(ctx context.Context, uid string) (Item, error) {
-	row := s.db.QueryRowContext(ctx, itemSelectPrefix+` WHERE uid = ?`, uid)
-	item, err := scanItem(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Item{}, ErrNotFound
-	}
-	return item, err
+	return queryItem(ctx, s.db, "uid = ?", uid)
 }
 
 // GetByNumber loads one item by monotonic number.
 func (s *Store) GetByNumber(ctx context.Context, number int) (Item, error) {
-	row := s.db.QueryRowContext(ctx, itemSelectPrefix+` WHERE number = ?`, number)
-	item, err := scanItem(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Item{}, ErrNotFound
-	}
-	return item, err
+	return queryItem(ctx, s.db, "number = ?", number)
 }
 
 // List returns matching items ordered by updated_at DESC, number DESC.
@@ -452,7 +436,7 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Item, error) {
 	var where []string
 	var args []any
 	if f.BotID != "" {
-		where = append(where, "i.bot_id = ?")
+		where = append(where, "bot_id = ?")
 		args = append(args, f.BotID)
 	}
 	if len(f.Statuses) > 0 {
@@ -461,15 +445,15 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Item, error) {
 			placeholders[idx] = "?"
 			args = append(args, string(st))
 		}
-		where = append(where, fmt.Sprintf("i.status IN (%s)", strings.Join(placeholders, ",")))
+		where = append(where, fmt.Sprintf("status IN (%s)", strings.Join(placeholders, ",")))
 	} else if !f.IncludeClosed {
-		where = append(where, "i.status IN ('in-progress', 'needs-you', 'waiting')")
+		where = append(where, "status IN ('in-progress', 'needs-you', 'waiting')")
 	}
 	if ref := strings.TrimSpace(f.LinkRef); ref != "" {
 		if canonical, _, _, ok := ParsePRRef(ref); ok {
 			ref = canonical
 		}
-		where = append(where, "EXISTS (SELECT 1 FROM bot_item_links l WHERE l.item_uid = i.uid AND LOWER(l.ref) = LOWER(?))")
+		where = append(where, "EXISTS (SELECT 1 FROM bot_item_links l WHERE l.item_uid = bot_items.uid AND LOWER(l.ref) = LOWER(?))")
 		args = append(args, ref)
 	}
 
@@ -480,16 +464,11 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Item, error) {
 	if limit > MaxListPageSize {
 		limit = MaxListPageSize
 	}
-	query := `
-		SELECT i.uid, i.bot_id, i.number, i.version, i.title, i.description, i.done_means,
-		       i.status, i.urgency, i.snoozed_until, i.canceled_by_owner, i.wait_event_id,
-		       i.question_event_id, i.last_event_id, i.last_activity_at, i.created_at,
-		       i.updated_at, i.closed_at
-		FROM bot_items i`
+	query := itemSelectPrefix
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	query += " ORDER BY i.updated_at DESC, i.number DESC LIMIT ?"
+	query += " ORDER BY updated_at DESC, number DESC LIMIT ?"
 	args = append(args, limit)
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -606,198 +585,179 @@ func (s *Store) Set(ctx context.Context, req SetRequest) (Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Item{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		cur, err = queryItem(ctx, tx, "uid = ?", req.ItemUID)
+		if err != nil {
+			return err
+		}
+		if (req.ExpectedVersion > 0 && cur.Version != req.ExpectedVersion) || (ranGuard && cur.Version != preGuardVersion) {
+			return fmt.Errorf("%w: have=%d want=%d", ErrVersionConflict, cur.Version, preGuardVersion)
+		}
 
-	cur, err = scanItem(tx.QueryRowContext(ctx, itemSelectPrefix+` WHERE uid = ?`, req.ItemUID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Item{}, ErrNotFound
-	}
-	if err != nil {
-		return Item{}, err
-	}
-	if (req.ExpectedVersion > 0 && cur.Version != req.ExpectedVersion) || (ranGuard && cur.Version != preGuardVersion) {
-		return Item{}, fmt.Errorf("%w: have=%d want=%d", ErrVersionConflict, cur.Version, preGuardVersion)
-	}
-
-	actor := normalizeActor(req.Actor)
-	reopening := !cur.Status.IsOpen() && targetStatus.IsOpen()
-	if !cur.Status.IsOpen() && !reopening {
-		return Item{}, ErrItemClosed
-	}
-	if cur.Status == StatusCanceled && cur.CanceledByOwner && reopening && actor.Kind != "owner" {
-		return Item{}, ErrCanceledByOwner
-	}
-	if cur.Status == StatusNeedsYou && targetStatus == StatusWaiting {
-		return Item{}, fmt.Errorf("%w: needs-you cannot move directly to waiting", ErrForbiddenTransition)
-	}
-	isWaitingTransition := targetStatus == StatusWaiting &&
-		(cur.Status != StatusWaiting || req.Status != nil || strings.TrimSpace(req.Note) != "")
-	isNeedsYouTransition := targetStatus == StatusNeedsYou &&
-		(cur.Status != StatusNeedsYou || req.Status != nil || len(req.Asks) > 0)
-	if isWaitingTransition {
-		note := strings.TrimSpace(req.Note)
-		if note == "" || len([]rune(note)) > MaxWaitNoteLen {
-			return Item{}, fmt.Errorf("%w: waiting requires --note (1..%d chars)", ErrInvalidArgument, MaxWaitNoteLen)
+		actor := normalizeActor(req.Actor)
+		reopening := !cur.Status.IsOpen() && targetStatus.IsOpen()
+		if !cur.Status.IsOpen() && !reopening {
+			return ErrItemClosed
 		}
-	}
-	if targetStatus == StatusCanceled && strings.TrimSpace(req.Reason) == "" {
-		return Item{}, fmt.Errorf("%w: cancel requires --reason", ErrInvalidArgument)
-	}
-
-	nextTitle := cur.Title
-	if req.Title != nil {
-		trimmed := strings.TrimSpace(*req.Title)
-		if trimmed == "" || len([]rune(trimmed)) > MaxTitleLen {
-			return Item{}, fmt.Errorf("%w: title must be 1..%d characters", ErrInvalidArgument, MaxTitleLen)
+		if cur.Status == StatusCanceled && cur.CanceledByOwner && reopening && actor.Kind != "owner" {
+			return ErrCanceledByOwner
 		}
-		nextTitle = trimmed
-	}
-	nextDesc := cur.Description
-	if req.Description != nil {
-		if len([]rune(*req.Description)) > MaxDescriptionLen {
-			return Item{}, fmt.Errorf("%w: description exceeds %d characters", ErrInvalidArgument, MaxDescriptionLen)
+		if cur.Status == StatusNeedsYou && targetStatus == StatusWaiting {
+			return fmt.Errorf("%w: needs-you cannot move directly to waiting", ErrForbiddenTransition)
 		}
-		nextDesc = *req.Description
-	}
-	nextDoneMeans := cur.DoneMeans
-	if req.DoneMeans != nil {
-		if len([]rune(*req.DoneMeans)) > MaxDoneMeansLen {
-			return Item{}, fmt.Errorf("%w: done_means exceeds %d characters", ErrInvalidArgument, MaxDoneMeansLen)
-		}
-		nextDoneMeans = *req.DoneMeans
-	}
-	nextUrgency := cur.Urgency
-	if req.Urgency != nil {
-		if !isValidUrgency(*req.Urgency) {
-			return Item{}, fmt.Errorf("%w: invalid urgency %q", ErrInvalidArgument, *req.Urgency)
-		}
-		nextUrgency = *req.Urgency
-	}
-
-	now := s.nowFn().UTC()
-	ts := now.Format(tsFormat)
-	evKind := "updated"
-	data := map[string]any{
-		"from_status": string(cur.Status),
-		"to_status":   string(targetStatus),
-	}
-	if req.Comment != "" {
-		data["comment"] = req.Comment
-	}
-	if req.Note != "" {
-		data["note"] = strings.TrimSpace(req.Note)
-	}
-	if req.WaitWhy != "" {
-		data["why"] = req.WaitWhy
-	}
-	if req.Reason != "" {
-		data["reason"] = strings.TrimSpace(req.Reason)
-	}
-	if req.Force {
-		data["forced"] = true
-	}
-	if len(req.Asks) > 0 {
-		data["asks"] = req.Asks
-	}
-	switch targetStatus {
-	case StatusWaiting:
+		isWaitingTransition := targetStatus == StatusWaiting &&
+			(cur.Status != StatusWaiting || req.Status != nil || strings.TrimSpace(req.Note) != "")
+		isNeedsYouTransition := targetStatus == StatusNeedsYou &&
+			(cur.Status != StatusNeedsYou || req.Status != nil || len(req.Asks) > 0)
 		if isWaitingTransition {
-			evKind = "waiting"
+			note := strings.TrimSpace(req.Note)
+			if note == "" || len([]rune(note)) > MaxWaitNoteLen {
+				return fmt.Errorf("%w: waiting requires --note (1..%d chars)", ErrInvalidArgument, MaxWaitNoteLen)
+			}
 		}
-	case StatusNeedsYou:
+		if targetStatus == StatusCanceled && strings.TrimSpace(req.Reason) == "" {
+			return fmt.Errorf("%w: cancel requires --reason", ErrInvalidArgument)
+		}
+
+		nextTitle := cur.Title
+		if req.Title != nil {
+			trimmed := strings.TrimSpace(*req.Title)
+			if trimmed == "" || len([]rune(trimmed)) > MaxTitleLen {
+				return fmt.Errorf("%w: title must be 1..%d characters", ErrInvalidArgument, MaxTitleLen)
+			}
+			nextTitle = trimmed
+		}
+		nextDesc := cur.Description
+		if req.Description != nil {
+			if len([]rune(*req.Description)) > MaxDescriptionLen {
+				return fmt.Errorf("%w: description exceeds %d characters", ErrInvalidArgument, MaxDescriptionLen)
+			}
+			nextDesc = *req.Description
+		}
+		nextDoneMeans := cur.DoneMeans
+		if req.DoneMeans != nil {
+			if len([]rune(*req.DoneMeans)) > MaxDoneMeansLen {
+				return fmt.Errorf("%w: done_means exceeds %d characters", ErrInvalidArgument, MaxDoneMeansLen)
+			}
+			nextDoneMeans = *req.DoneMeans
+		}
+		nextUrgency := cur.Urgency
+		if req.Urgency != nil {
+			if !isValidUrgency(*req.Urgency) {
+				return fmt.Errorf("%w: invalid urgency %q", ErrInvalidArgument, *req.Urgency)
+			}
+			nextUrgency = *req.Urgency
+		}
+
+		now := s.nowFn().UTC()
+		ts := now.Format(tsFormat)
+		evKind := "updated"
+		data := map[string]any{
+			"from_status": string(cur.Status),
+			"to_status":   string(targetStatus),
+		}
+		if req.Comment != "" {
+			data["comment"] = req.Comment
+		}
+		if req.Note != "" {
+			data["note"] = strings.TrimSpace(req.Note)
+		}
+		if req.WaitWhy != "" {
+			data["why"] = req.WaitWhy
+		}
+		if req.Reason != "" {
+			data["reason"] = strings.TrimSpace(req.Reason)
+		}
+		if req.Force {
+			data["forced"] = true
+		}
+		if len(req.Asks) > 0 {
+			data["asks"] = req.Asks
+		}
+		switch targetStatus {
+		case StatusWaiting:
+			if isWaitingTransition {
+				evKind = "waiting"
+			}
+		case StatusNeedsYou:
+			if isNeedsYouTransition {
+				evKind = "needs_you"
+			}
+		case StatusDone:
+			evKind = "done"
+		case StatusCanceled:
+			evKind = "canceled"
+		default:
+			if reopening {
+				evKind = "reopened"
+			}
+		}
+
+		evID, err := insertEventTx(ctx, tx, cur.UID, evKind, actor, data, req.QueueMail, ts)
+		if err != nil {
+			return err
+		}
+
+		waitEventID := nullableInt64Arg(cur.WaitEventID)
+		if isWaitingTransition {
+			waitEventID = evID
+		} else if targetStatus != cur.Status {
+			waitEventID = nil
+		}
+
+		questionEventID := nullableInt64Arg(cur.QuestionEventID)
 		if isNeedsYouTransition {
-			evKind = "needs_you"
+			questionEventID = evID
+		} else if targetStatus != cur.Status {
+			questionEventID = nil
 		}
-	case StatusDone:
-		evKind = "done"
-	case StatusCanceled:
-		evKind = "canceled"
-	default:
-		if reopening {
-			evKind = "reopened"
+
+		snoozedUntil := nullableTimeArg(cur.SnoozedUntil)
+		if req.ClearSnooze || isNeedsYouTransition || targetStatus == StatusDone || targetStatus == StatusCanceled {
+			snoozedUntil = nil
 		}
-	}
 
-	evID, err := insertEventTx(ctx, tx, cur.UID, evKind, actor, data, req.QueueMail, ts)
-	if err != nil {
-		return Item{}, err
-	}
-
-	var waitEventID any
-	if cur.WaitEventID != nil {
-		waitEventID = *cur.WaitEventID
-	}
-	if isWaitingTransition {
-		waitEventID = evID
-	} else if targetStatus != cur.Status {
-		waitEventID = nil
-	}
-
-	var questionEventID any
-	if cur.QuestionEventID != nil {
-		questionEventID = *cur.QuestionEventID
-	}
-	if isNeedsYouTransition {
-		questionEventID = evID
-	} else if targetStatus != cur.Status {
-		questionEventID = nil
-	}
-
-	var snoozedUntil any
-	if cur.SnoozedUntil != nil {
-		snoozedUntil = cur.SnoozedUntil.UTC().Format(tsFormat)
-	}
-	if req.ClearSnooze || isNeedsYouTransition || targetStatus == StatusDone || targetStatus == StatusCanceled {
-		snoozedUntil = nil
-	}
-
-	var closedAt any
-	if cur.ClosedAt != nil {
-		closedAt = cur.ClosedAt.UTC().Format(tsFormat)
-	}
-	canceledByOwner := boolToInt(cur.CanceledByOwner)
-	if targetStatus == StatusDone || targetStatus == StatusCanceled {
-		closedAt = ts
-		if targetStatus == StatusCanceled && actor.Kind == "owner" {
-			canceledByOwner = 1
+		closedAt := nullableTimeArg(cur.ClosedAt)
+		canceledByOwner := boolToInt(cur.CanceledByOwner)
+		if targetStatus == StatusDone || targetStatus == StatusCanceled {
+			closedAt = ts
+			if targetStatus == StatusCanceled && actor.Kind == "owner" {
+				canceledByOwner = 1
+			}
+		} else if reopening {
+			closedAt = nil
+			canceledByOwner = 0
 		}
-	} else if reopening {
-		closedAt = nil
-		canceledByOwner = 0
-	}
 
-	res, err := tx.ExecContext(ctx, `
-		UPDATE bot_items
-		SET version = version + 1,
-		    title = ?,
-		    description = ?,
-		    done_means = ?,
-		    status = ?,
-		    urgency = ?,
-		    snoozed_until = ?,
-		    canceled_by_owner = ?,
-		    wait_event_id = ?,
-		    question_event_id = ?,
-		    last_event_id = ?,
-		    last_activity_at = ?,
-		    updated_at = ?,
-		    closed_at = ?
-		WHERE uid = ? AND version = ?`,
-		nextTitle, nextDesc, nextDoneMeans, string(targetStatus), string(nextUrgency),
-		snoozedUntil, canceledByOwner, waitEventID, questionEventID,
-		evID, ts, ts, closedAt, cur.UID, cur.Version,
-	)
-	if err != nil {
-		return Item{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return Item{}, ErrVersionConflict
-	}
-	if err := tx.Commit(); err != nil {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE bot_items
+			SET version = version + 1,
+			    title = ?,
+			    description = ?,
+			    done_means = ?,
+			    status = ?,
+			    urgency = ?,
+			    snoozed_until = ?,
+			    canceled_by_owner = ?,
+			    wait_event_id = ?,
+			    question_event_id = ?,
+			    last_event_id = ?,
+			    last_activity_at = ?,
+			    updated_at = ?,
+			    closed_at = ?
+			WHERE uid = ? AND version = ?`,
+			nextTitle, nextDesc, nextDoneMeans, string(targetStatus), string(nextUrgency),
+			snoozedUntil, canceledByOwner, waitEventID, questionEventID,
+			evID, ts, ts, closedAt, cur.UID, cur.Version,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrVersionConflict
+		}
+		return nil
+	}); err != nil {
 		return Item{}, err
 	}
 	return s.Get(ctx, cur.UID)
@@ -840,49 +800,44 @@ func (s *Store) Snooze(ctx context.Context, itemUID string, until time.Time, exp
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Item{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	var curUID string
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		cur, err := queryItem(ctx, tx, "uid = ?", itemUID)
+		if err != nil {
+			return err
+		}
+		if !cur.Status.IsOpen() {
+			return ErrItemClosed
+		}
+		if expectedVersion > 0 && cur.Version != expectedVersion {
+			return fmt.Errorf("%w: have=%d want=%d", ErrVersionConflict, cur.Version, expectedVersion)
+		}
 
-	cur, err := scanItem(tx.QueryRowContext(ctx, itemSelectPrefix+` WHERE uid = ?`, itemUID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Item{}, ErrNotFound
-	}
-	if err != nil {
+		now := s.nowFn().UTC()
+		ts := now.Format(tsFormat)
+		untilStr := until.UTC().Format(tsFormat)
+		evID, err := insertEventTx(ctx, tx, cur.UID, "snoozed", normalizeActor(actor), map[string]any{"until": untilStr}, false, ts)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE bot_items
+			SET version = version + 1, snoozed_until = ?, last_event_id = ?, updated_at = ?
+			WHERE uid = ? AND version = ?`,
+			untilStr, evID, ts, cur.UID, cur.Version,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrVersionConflict
+		}
+		curUID = cur.UID
+		return nil
+	}); err != nil {
 		return Item{}, err
 	}
-	if !cur.Status.IsOpen() {
-		return Item{}, ErrItemClosed
-	}
-	if expectedVersion > 0 && cur.Version != expectedVersion {
-		return Item{}, fmt.Errorf("%w: have=%d want=%d", ErrVersionConflict, cur.Version, expectedVersion)
-	}
-
-	now := s.nowFn().UTC()
-	ts := now.Format(tsFormat)
-	untilStr := until.UTC().Format(tsFormat)
-	evID, err := insertEventTx(ctx, tx, cur.UID, "snoozed", normalizeActor(actor), map[string]any{"until": untilStr}, false, ts)
-	if err != nil {
-		return Item{}, err
-	}
-	res, err := tx.ExecContext(ctx, `
-		UPDATE bot_items
-		SET version = version + 1, snoozed_until = ?, last_event_id = ?, updated_at = ?
-		WHERE uid = ? AND version = ?`,
-		untilStr, evID, ts, cur.UID, cur.Version,
-	)
-	if err != nil {
-		return Item{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return Item{}, ErrVersionConflict
-	}
-	if err := tx.Commit(); err != nil {
-		return Item{}, err
-	}
-	return s.Get(ctx, cur.UID)
+	return s.Get(ctx, curUID)
 }
 
 // Comment records a timeline comment on an item in any status. An owner reply
@@ -895,62 +850,55 @@ func (s *Store) Comment(ctx context.Context, req CommentRequest) (ItemEvent, err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return ItemEvent{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	var curUID string
+	var evID int64
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		cur, err := queryItem(ctx, tx, "uid = ?", req.ItemUID)
+		if err != nil {
+			return err
+		}
 
-	cur, err := scanItem(tx.QueryRowContext(ctx, itemSelectPrefix+` WHERE uid = ?`, req.ItemUID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return ItemEvent{}, ErrNotFound
-	}
-	if err != nil {
-		return ItemEvent{}, err
-	}
+		now := s.nowFn().UTC()
+		ts := now.Format(tsFormat)
+		actor := normalizeActor(req.Actor)
+		data := map[string]any{"text": text}
+		if req.Why != "" {
+			data["why"] = req.Why
+		}
+		if len(req.Files) > 0 {
+			data["files"] = req.Files
+		}
+		queueMail := req.QueueMail || (actor.Kind == "owner" && cur.Status == StatusNeedsYou)
+		evID, err = insertEventTx(ctx, tx, cur.UID, "comment", actor, data, queueMail, ts)
+		if err != nil {
+			return err
+		}
 
-	now := s.nowFn().UTC()
-	ts := now.Format(tsFormat)
-	actor := normalizeActor(req.Actor)
-	data := map[string]any{"text": text}
-	if req.Why != "" {
-		data["why"] = req.Why
-	}
-	if len(req.Files) > 0 {
-		data["files"] = req.Files
-	}
-	queueMail := req.QueueMail || (actor.Kind == "owner" && cur.Status == StatusNeedsYou)
-	evID, err := insertEventTx(ctx, tx, cur.UID, "comment", actor, data, queueMail, ts)
-	if err != nil {
+		nextStatus := cur.Status
+		qEvID := nullableInt64Arg(cur.QuestionEventID)
+		if actor.Kind == "owner" && cur.Status == StatusNeedsYou {
+			nextStatus = StatusInProgress
+			qEvID = nil
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE bot_items
+			SET version = version + 1,
+			    status = ?,
+			    question_event_id = ?,
+			    last_event_id = ?,
+			    last_activity_at = ?,
+			    updated_at = ?
+			WHERE uid = ?`,
+			string(nextStatus), qEvID, evID, ts, ts, cur.UID,
+		); err != nil {
+			return err
+		}
+		curUID = cur.UID
+		return nil
+	}); err != nil {
 		return ItemEvent{}, err
 	}
-
-	nextStatus := cur.Status
-	var qEvID any
-	if cur.QuestionEventID != nil {
-		qEvID = *cur.QuestionEventID
-	}
-	if actor.Kind == "owner" && cur.Status == StatusNeedsYou {
-		nextStatus = StatusInProgress
-		qEvID = nil
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE bot_items
-		SET version = version + 1,
-		    status = ?,
-		    question_event_id = ?,
-		    last_event_id = ?,
-		    last_activity_at = ?,
-		    updated_at = ?
-		WHERE uid = ?`,
-		string(nextStatus), qEvID, evID, ts, ts, cur.UID,
-	); err != nil {
-		return ItemEvent{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return ItemEvent{}, err
-	}
-	events, err := s.ListEvents(ctx, cur.UID, evID-1, 1)
+	events, err := s.ListEvents(ctx, curUID, evID-1, 1)
 	if err != nil || len(events) == 0 {
 		return ItemEvent{}, err
 	}
@@ -970,61 +918,53 @@ func (s *Store) Link(ctx context.Context, itemUID string, links []LinkInput, act
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	cur, err := scanItem(tx.QueryRowContext(ctx, itemSelectPrefix+` WHERE uid = ?`, itemUID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	now := s.nowFn().UTC()
-	ts := now.Format(tsFormat)
-	hasWorker := false
-	refs := make([]string, 0, len(normLinks))
-	for _, l := range normLinks {
-		if l.Kind == LinkKindWorker {
-			hasWorker = true
+	var curUID string
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		cur, err := queryItem(ctx, tx, "uid = ?", itemUID)
+		if err != nil {
+			return err
 		}
-		refs = append(refs, fmt.Sprintf("%s:%s", l.Kind, l.Ref))
-	}
-	evID, err := insertEventTx(ctx, tx, cur.UID, "linked", normalizeActor(actor), map[string]any{"links": refs}, false, ts)
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range normLinks {
-		if err := upsertLinkTx(ctx, tx, cur.UID, l, evID, ts); err != nil {
-			return nil, err
-		}
-	}
 
-	nextStatus := cur.Status
-	var waitEvID any
-	if cur.WaitEventID != nil {
-		waitEvID = *cur.WaitEventID
-	}
-	if hasWorker && cur.Status == StatusWaiting {
-		nextStatus = StatusInProgress
-		waitEvID = nil
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE bot_items
-		SET version = version + 1, status = ?, wait_event_id = ?, last_event_id = ?, updated_at = ?
-		WHERE uid = ?`,
-		string(nextStatus), waitEvID, evID, ts, cur.UID,
-	); err != nil {
+		now := s.nowFn().UTC()
+		ts := now.Format(tsFormat)
+		hasWorker := false
+		refs := make([]string, 0, len(normLinks))
+		for _, l := range normLinks {
+			if l.Kind == LinkKindWorker {
+				hasWorker = true
+			}
+			refs = append(refs, fmt.Sprintf("%s:%s", l.Kind, l.Ref))
+		}
+		evID, err := insertEventTx(ctx, tx, cur.UID, "linked", normalizeActor(actor), map[string]any{"links": refs}, false, ts)
+		if err != nil {
+			return err
+		}
+		for _, l := range normLinks {
+			if err := upsertLinkTx(ctx, tx, cur.UID, l, evID, ts); err != nil {
+				return err
+			}
+		}
+
+		nextStatus := cur.Status
+		waitEvID := nullableInt64Arg(cur.WaitEventID)
+		if hasWorker && cur.Status == StatusWaiting {
+			nextStatus = StatusInProgress
+			waitEvID = nil
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE bot_items
+			SET version = version + 1, status = ?, wait_event_id = ?, last_event_id = ?, updated_at = ?
+			WHERE uid = ?`,
+			string(nextStatus), waitEvID, evID, ts, cur.UID,
+		); err != nil {
+			return err
+		}
+		curUID = cur.UID
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return s.ListLinks(ctx, cur.UID)
+	return s.ListLinks(ctx, curUID)
 }
 
 // OwedMail returns a bounded page of undelivered item mail events strictly after afterEventID.
@@ -1165,6 +1105,70 @@ const itemSelectPrefix = `
 	       last_event_id, last_activity_at, created_at, updated_at, closed_at
 	FROM bot_items`
 
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (s *Store) withTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func queryItem(ctx context.Context, q rowQuerier, where string, arg any) (Item, error) {
+	item, err := scanItem(q.QueryRowContext(ctx, itemSelectPrefix+" WHERE "+where, arg))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Item{}, ErrNotFound
+	}
+	return item, err
+}
+
+func nullableStringArg(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
+func nullableInt64Arg(p *int64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func nullableTimeArg(p *time.Time) any {
+	if p == nil {
+		return nil
+	}
+	return p.UTC().Format(tsFormat)
+}
+
+func parseOptionalTimePtr(ns sql.NullString) *time.Time {
+	if !ns.Valid || ns.String == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, ns.String)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+func parseOptionalInt64Ptr(ni sql.NullInt64) *int64 {
+	if !ni.Valid {
+		return nil
+	}
+	v := ni.Int64
+	return &v
+}
+
 type scanner interface {
 	Scan(dest ...any) error
 }
@@ -1186,27 +1190,13 @@ func scanItem(sc scanner) (Item, error) {
 	it.Status = ItemStatus(statusRaw)
 	it.Urgency = Urgency(urgencyRaw)
 	it.CanceledByOwner = canceledInt == 1
-	if snoozedRaw.Valid && snoozedRaw.String != "" {
-		if t, perr := time.Parse(time.RFC3339Nano, snoozedRaw.String); perr == nil {
-			it.SnoozedUntil = &t
-		}
-	}
-	if waitEv.Valid {
-		v := waitEv.Int64
-		it.WaitEventID = &v
-	}
-	if qEv.Valid {
-		v := qEv.Int64
-		it.QuestionEventID = &v
-	}
+	it.SnoozedUntil = parseOptionalTimePtr(snoozedRaw)
+	it.WaitEventID = parseOptionalInt64Ptr(waitEv)
+	it.QuestionEventID = parseOptionalInt64Ptr(qEv)
 	it.LastActivityAt, _ = time.Parse(time.RFC3339Nano, lastActRaw)
 	it.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 	it.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
-	if closedRaw.Valid && closedRaw.String != "" {
-		if t, perr := time.Parse(time.RFC3339Nano, closedRaw.String); perr == nil {
-			it.ClosedAt = &t
-		}
-	}
+	it.ClosedAt = parseOptionalTimePtr(closedRaw)
 	return it, nil
 }
 

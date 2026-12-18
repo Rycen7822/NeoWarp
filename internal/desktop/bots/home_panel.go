@@ -65,9 +65,54 @@ func HomePanelView(props HomePanelProps) ui.Element {
 	return root
 }
 
-func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
+func botsPanelHeader(t kit.Tokens, children func()) {
 	p := t.Palette
 	r := t.Ruler
+	pad := float32(r.PanelRadius)
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(kit.HeaderHeight(r)),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(0, pad*2),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(children)
+}
+
+func botsCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
+	p := t.Palette
+	r := t.Ruler
+	attrs := make([]s.Attr, 0, 5+len(extra))
+	attrs = append(attrs,
+		s.Width(s.Fill),
+		s.Radius(float32(r.ControlRadius)),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline)),
+	)
+	return append(attrs, extra...)
+}
+
+func botsInputAttrs(t kit.Tokens, font s.Attr, bg s.Color, padY float32) []s.Attr {
+	p := t.Palette
+	r := t.Ruler
+	return []s.Attr{
+		font,
+		s.Width(s.Fill),
+		s.Padding(padY, 8),
+		s.Radius(float32(r.ControlRadius)),
+		s.Background(bg),
+		s.TextColor(kit.Color(p.TextMain)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline)),
+	}
+}
+
+func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
+	p := t.Palette
 	botID := mod.State.SelectedBotID.Get()
 	botName := "Bot Home"
 	paused := false
@@ -79,17 +124,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
 		}
 	}
 
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(kit.HeaderHeight(r)),
-		s.NoShrink(true),
-		s.Align(s.Center),
-		s.Gap(8),
-		s.Padding(0, pad*2),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-		s.BorderColor(kit.Color(p.Outline)),
-	).Children(func() {
+	botsPanelHeader(t, func() {
 		icons.Render(icons.Agent, 14)
 		ui.Text(botName).Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -125,7 +160,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
 func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 	p := t.Palette
 	r := t.Ruler
-	allRows := filterNeedsForBot(mod.State.NeedsYou.Get(), botID)
+	allRows := filterForBot(mod.State.NeedsYou.Get(), botID, func(r NeedRow) string { return r.BotID })
 	expanded := mod.State.NeedsExpanded.Get()
 	fold := ComputeNeedsYouFold(allRows, expanded, "", false)
 
@@ -191,20 +226,12 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
-	border := p.Outline
+	cardAttrs := []s.Attr{s.Padding(pad), s.Gap(6)}
 	if row.Approval {
-		border = p.StatusWarning
+		cardAttrs = append(cardAttrs, s.BorderColor(kit.Color(p.StatusWarning)))
 	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Need "+row.Key).Style(
-		s.Width(s.Fill),
-		s.Padding(pad),
-		s.Gap(6),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(border)),
-	).Children(func() {
+	ui.Column().Role(ui.RoleGroup).Label("Need " + row.Key).Style(botsCardAttrs(t, cardAttrs...)...).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			switch row.Kind {
 			case NeedApproval:
@@ -338,8 +365,7 @@ func renderSkillProposalDetail(t kit.Tokens, mod *Module, row NeedRow) {
 
 func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 	p := t.Palette
-	r := t.Ruler
-	items := filterItemsForBot(mod.State.WorkItems.Get(), botID)
+	items := filterForBot(mod.State.WorkItems.Get(), botID, func(it WorkItemView) string { return it.BotID })
 
 	groups := []struct {
 		status string
@@ -368,17 +394,15 @@ func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 			)
 			for _, it := range matched {
 				item := it
-				row := ui.Row().Role(ui.RoleButton).Label("Item "+item.Title).Focusable().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(6),
-					s.Padding(6, 8),
-					s.Radius(float32(r.ControlRadius)),
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface2))),
+				row := ui.Row().Role(ui.RoleButton).Label("Item " + item.Title).Focusable().Style(
+					botsCardAttrs(
+						t,
+						s.Align(s.Center),
+						s.Gap(6),
+						s.Padding(6, 8),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(kit.Color(p.Surface2))),
+					)...,
 				)
 				row.OnClick(func() {
 					mod.State.ActiveItemID.Set(item.ID)
@@ -408,17 +432,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
 
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(kit.HeaderHeight(r)),
-		s.NoShrink(true),
-		s.Align(s.Center),
-		s.Gap(8),
-		s.Padding(0, pad*2),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-		s.BorderColor(kit.Color(p.Outline)),
-	).Children(func() {
+	botsPanelHeader(t, func() {
 		actionChip(t, "Back", "Back to bot home", false, false, func() {
 			mod.State.ActiveItemID.Set("")
 		})
@@ -461,15 +475,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 
 		for _, ask := range item.Asks {
 			q := ask
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(pad),
-				s.Gap(6),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
+			ui.Column().Style(botsCardAttrs(t, s.Padding(pad), s.Gap(6))...).Children(func() {
 				ui.Text(q.Question).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Medium),
@@ -510,7 +516,7 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
-	all := filterUpNextForBot(mod.State.UpNext.Get(), botID)
+	all := filterForBot(mod.State.UpNext.Get(), botID, func(sg UpNextSuggestion) string { return sg.BotID })
 
 	ui.Column().Role(ui.RoleGroup).Label("Up Next section").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -529,15 +535,7 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 
 		for _, sg := range all {
 			sug := sg
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(pad),
-				s.Gap(4),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
+			ui.Column().Style(botsCardAttrs(t, s.Padding(pad), s.Gap(4))...).Children(func() {
 				ui.Text(sug.Title).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Medium),
@@ -569,8 +567,7 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 
 func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 	p := t.Palette
-	r := t.Ruler
-	all := filterUpcomingForBot(mod.State.Upcoming.Get(), botID)
+	all := filterForBot(mod.State.Upcoming.Get(), botID, func(a UpcomingAutomation) string { return a.BotID })
 	if len(all) == 0 {
 		return
 	}
@@ -583,16 +580,7 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 		)
 		for _, auto := range all {
 			au := auto
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(6, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
+			ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(6), s.Padding(6, 8))...).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(au.Name).Style(
 						kit.ApplyUIFont(t.UIFont),
@@ -620,53 +608,14 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 	})
 }
 
-func filterNeedsForBot(rows []NeedRow, botID string) []NeedRow {
-	if botID == "" {
-		return rows
-	}
-	out := make([]NeedRow, 0, len(rows))
-	for _, r := range rows {
-		if r.BotID == "" || r.BotID == botID {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func filterItemsForBot(items []WorkItemView, botID string) []WorkItemView {
+func filterForBot[T any](items []T, botID string, itemBotID func(T) string) []T {
 	if botID == "" {
 		return items
 	}
-	out := make([]WorkItemView, 0, len(items))
+	out := make([]T, 0, len(items))
 	for _, it := range items {
-		if it.BotID == "" || it.BotID == botID {
+		if id := itemBotID(it); id == "" || id == botID {
 			out = append(out, it)
-		}
-	}
-	return out
-}
-
-func filterUpNextForBot(list []UpNextSuggestion, botID string) []UpNextSuggestion {
-	if botID == "" {
-		return list
-	}
-	out := make([]UpNextSuggestion, 0, len(list))
-	for _, sg := range list {
-		if sg.BotID == "" || sg.BotID == botID {
-			out = append(out, sg)
-		}
-	}
-	return out
-}
-
-func filterUpcomingForBot(list []UpcomingAutomation, botID string) []UpcomingAutomation {
-	if botID == "" {
-		return list
-	}
-	out := make([]UpcomingAutomation, 0, len(list))
-	for _, a := range list {
-		if a.BotID == "" || a.BotID == botID {
-			out = append(out, a)
 		}
 	}
 	return out

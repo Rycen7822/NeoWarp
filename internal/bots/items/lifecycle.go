@@ -132,53 +132,31 @@ func ReconcileUsageLimits(
 		}
 		note := FormatUsageLimitWaitNote(liveSessions, stops, now)
 
-		if c.status == StatusInProgress && note != "" {
-			st := string(StatusWaiting)
-			_, serr := store.Set(ctx, SetRequest{
-				ItemUID:         c.uid,
-				ExpectedVersion: c.version,
-				Status:          &st,
-				Note:            note,
-				WaitWhy:         usageLimitWaitWhy,
-				Actor:           Actor{Kind: "system", ID: "usage-limit"},
-			})
-			if serr == nil {
-				moved = append(moved, c.uid)
-			} else if !errors.Is(serr, ErrVersionConflict) {
-				return moved, serr
-			}
+		var targetStatus ItemStatus
+		var waitWhy string
+		switch {
+		case c.status == StatusInProgress && note != "":
+			targetStatus, waitWhy = StatusWaiting, usageLimitWaitWhy
+		case c.status == StatusWaiting && isUsageWait && note == "":
+			targetStatus = StatusInProgress
+		case c.status == StatusWaiting && isUsageWait && note != curNote:
+			targetStatus, waitWhy = StatusWaiting, usageLimitWaitWhy
+		default:
 			continue
 		}
-		if c.status == StatusWaiting && isUsageWait {
-			if note == "" {
-				st := string(StatusInProgress)
-				_, serr := store.Set(ctx, SetRequest{
-					ItemUID:         c.uid,
-					ExpectedVersion: c.version,
-					Status:          &st,
-					Actor:           Actor{Kind: "system", ID: "usage-limit"},
-				})
-				if serr == nil {
-					moved = append(moved, c.uid)
-				} else if !errors.Is(serr, ErrVersionConflict) {
-					return moved, serr
-				}
-			} else if note != curNote {
-				st := string(StatusWaiting)
-				_, serr := store.Set(ctx, SetRequest{
-					ItemUID:         c.uid,
-					ExpectedVersion: c.version,
-					Status:          &st,
-					Note:            note,
-					WaitWhy:         usageLimitWaitWhy,
-					Actor:           Actor{Kind: "system", ID: "usage-limit"},
-				})
-				if serr == nil {
-					moved = append(moved, c.uid)
-				} else if !errors.Is(serr, ErrVersionConflict) {
-					return moved, serr
-				}
-			}
+		st := string(targetStatus)
+		_, serr := store.Set(ctx, SetRequest{
+			ItemUID:         c.uid,
+			ExpectedVersion: c.version,
+			Status:          &st,
+			Note:            note,
+			WaitWhy:         waitWhy,
+			Actor:           Actor{Kind: "system", ID: "usage-limit"},
+		})
+		if serr == nil {
+			moved = append(moved, c.uid)
+		} else if !errors.Is(serr, ErrVersionConflict) {
+			return moved, serr
 		}
 	}
 	return moved, nil
@@ -392,7 +370,7 @@ func inspectWaitEvent(ctx context.Context, db *sql.DB, waitEventID sql.NullInt64
 }
 
 func liveWorkerSessionsForItem(ctx context.Context, db *sql.DB, itemUID string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `
+	return queryStrings(ctx, db, `
 		SELECT DISTINCT COALESCE(d.chat_session_id, '')
 		FROM bot_worker_dispatches d
 		WHERE (
@@ -402,19 +380,6 @@ func liveWorkerSessionsForItem(ctx context.Context, db *sql.DB, itemUID string) 
 			)
 		)
 		AND d.state IN ('starting', 'ready', 'start_unknown')`, itemUID, itemUID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var sessions []string
-	for rows.Next() {
-		var sid string
-		if err := rows.Scan(&sid); err != nil {
-			return nil, err
-		}
-		sessions = append(sessions, sid)
-	}
-	return sessions, rows.Err()
 }
 
 func hasActiveWaitAutomationOrWorker(ctx context.Context, db *sql.DB, itemUID string) bool {

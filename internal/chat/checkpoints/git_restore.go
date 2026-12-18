@@ -83,29 +83,26 @@ func RestoreGitCheckpoint(
 	scratchEnv := map[string]string{
 		"GIT_INDEX_FILE": scratchIndex,
 	}
-	indexArgs := append([]string(nil), checkpointIndexConfig...)
-	indexArgs = append(indexArgs, disableLfsFilterArgs(lfsFilters)...)
-	worktreeArgs := append([]string(nil), indexArgs...)
-	worktreeArgs = append(worktreeArgs, checkpointLongPathsArgs(target.WSLDistro)...)
-	worktreeArgs = append(worktreeArgs, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false")
+	indexArgs := concatArgs(checkpointIndexConfig, disableLfsFilterArgs(lfsFilters))
+	worktreeArgs := concatArgs(
+		indexArgs,
+		checkpointLongPathsArgs(target.WSLDistro),
+		[]string{"-c", "core.autocrlf=false", "-c", "core.safecrlf=false"},
+	)
 
-	readArgs := append([]string(nil), indexArgs...)
+	var readTail []string
 	if sparseCheckout {
-		readArgs = append(readArgs, "-c", "index.sparse=true", "-c", "advice.sparseIndexExpanded=false", "read-tree", "--reset", commitOID)
+		readTail = []string{"-c", "index.sparse=true", "-c", "advice.sparseIndexExpanded=false", "read-tree", "--reset", commitOID}
 	} else {
-		readArgs = append(readArgs, "read-tree", commitOID)
+		readTail = []string{"read-tree", commitOID}
 	}
-	if _, err := runGit(ctx, target, readArgs, scratchEnv, "", false); err != nil {
+	if _, err := runGit(ctx, target, concatArgs(indexArgs, readTail), scratchEnv, "", false); err != nil {
 		return false, err
 	}
 
-	refreshArgs := append([]string(nil), worktreeArgs...)
-	refreshArgs = append(refreshArgs, "update-index", "-q", "--refresh")
-	_, _ = runGit(ctx, target, refreshArgs, scratchEnv, "", true)
+	_, _ = runGit(ctx, target, concatArgs(worktreeArgs, []string{"update-index", "-q", "--refresh"}), scratchEnv, "", true)
 
-	diffArgs := append([]string(nil), worktreeArgs...)
-	diffArgs = append(diffArgs, "diff-files", "--raw", "-z", "--", ".")
-	diffRes, err := runGit(ctx, target, diffArgs, scratchEnv, "", true)
+	diffRes, err := runGit(ctx, target, concatArgs(worktreeArgs, []string{"diff-files", "--raw", "-z", "--", "."}), scratchEnv, "", true)
 	if err != nil {
 		return false, err
 	}
@@ -125,12 +122,11 @@ func RestoreGitCheckpoint(
 				return false, err
 			}
 		}
-		restoreArgs := append([]string(nil), worktreeArgs...)
-		restoreArgs = append(restoreArgs,
+		restoreArgs := concatArgs(worktreeArgs, []string{
 			"restore", "--no-recurse-submodules",
 			"--source", commitOID,
 			"--worktree", "--staged",
-		)
+		})
 		if !sparseCheckout {
 			restoreArgs = append(restoreArgs, "--ignore-skip-worktree-bits")
 		}
@@ -146,9 +142,11 @@ func RestoreGitCheckpoint(
 		}
 	}
 
-	otherArgs := append([]string(nil), worktreeArgs...)
-	otherArgs = append(otherArgs, "ls-files", "--full-name", "--others", "--exclude-standard", "-z", "--", ".")
-	otherRes, err := runGit(ctx, target, otherArgs, scratchEnv, "", false)
+	otherRes, err := runGit(
+		ctx, target,
+		concatArgs(worktreeArgs, []string{"ls-files", "--full-name", "--others", "--exclude-standard", "-z", "--", "."}),
+		scratchEnv, "", false,
+	)
 	if err != nil {
 		return false, err
 	}
@@ -169,7 +167,7 @@ func RestoreGitCheckpoint(
 					return false, err
 				}
 			} else if target.WSLDistro != "" {
-				if err := validateRestoreRelPath(rel); err != nil {
+				if _, err := normalizeRestoreRelPath(rel); err != nil {
 					return false, err
 				}
 				wslRemovals = append(wslRemovals, rel)
@@ -278,34 +276,23 @@ func allocateRestoreIndex(ctx context.Context, target GitTarget, gitCommonDir st
 		}
 		return path.Join(dir, "index"), cleanup, nil
 	}
-	tmpIdxFile, err := os.CreateTemp(gitCommonDir, "neowarp-restore-index-*")
-	if err != nil {
-		return "", func() {}, err
-	}
-	scratchIndex := tmpIdxFile.Name()
-	_ = tmpIdxFile.Close()
-	_ = os.Remove(scratchIndex)
-	cleanup := func() {
-		_ = os.Remove(scratchIndex)
-		_ = os.Remove(scratchIndex + ".lock")
-	}
-	return scratchIndex, cleanup, nil
+	return reserveLocalTempIndex(gitCommonDir, "neowarp-restore-index-*")
 }
 
-func validateRestoreRelPath(relPath string) error {
+func normalizeRestoreRelPath(relPath string) (string, error) {
 	if strings.ContainsAny(relPath, "\x00\r\n") {
-		return fmt.Errorf("%w: control bytes in %q", ErrUnsafePath, relPath)
+		return "", fmt.Errorf("%w: control bytes in %q", ErrUnsafePath, relPath)
 	}
 	norm := strings.ReplaceAll(strings.TrimSpace(relPath), `\`, "/")
 	if norm == "" || strings.HasPrefix(norm, "/") {
-		return fmt.Errorf("%w: invalid rel path %q", ErrUnsafePath, relPath)
+		return "", fmt.Errorf("%w: invalid rel path %q", ErrUnsafePath, relPath)
 	}
 	for _, seg := range strings.Split(norm, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return fmt.Errorf("%w: unsafe segment in %q", ErrUnsafePath, relPath)
+			return "", fmt.Errorf("%w: unsafe segment in %q", ErrUnsafePath, relPath)
 		}
 	}
-	return nil
+	return norm, nil
 }
 
 func isTimeoutErr(err error) bool {

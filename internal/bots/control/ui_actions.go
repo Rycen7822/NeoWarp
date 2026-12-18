@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -290,9 +289,6 @@ func (c *UIActionController) recordAudit(
 	initiator policy.InitiatorKind,
 	riskLevel, decision, reason string,
 ) {
-	if c.db == nil {
-		return
-	}
 	detail := map[string]any{
 		"kind":       req.Kind,
 		"path":       req.Path,
@@ -301,18 +297,7 @@ func (c *UIActionController) recordAudit(
 		"offer_kind": req.OfferKind,
 		"reason":     reason,
 	}
-	raw, _ := json.Marshal(detail)
-	var botArg any
-	if strings.TrimSpace(req.BotID) != "" {
-		botArg = req.BotID
-	}
-	_, _ = c.db.ExecContext(ctx, `
-		INSERT INTO bot_audit_events (
-			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		botArg, req.SessionID, string(initiator), string(req.Kind), riskLevel,
-		decision, string(raw), c.nowFn().UTC().Format(tsFormat),
-	)
+	insertAuditEvent(ctx, c.db, c.nowFn, req.BotID, req.SessionID, initiator, string(req.Kind), riskLevel, decision, detail)
 }
 
 func normalizeAndValidateUIAction(req UIActionRequest) (UIActionRequest, error) {

@@ -46,13 +46,15 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 		s.Padding(4, 0),
 	).Children(func() {
 		bubble := ui.Column().Style(
-			s.MaxWidth(s.Percent(86)),
-			s.Padding(pad),
-			s.Gap(float32(r.ControlRadius)),
-			s.Radius(pad),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.Outline),
+				pad,
+				s.MaxWidth(s.Percent(86)),
+				s.Padding(pad),
+				s.Gap(float32(r.ControlRadius)),
+			)...,
 		)
 		bubble.Children(func() {
 			ui.Dynamic(func() {
@@ -174,50 +176,63 @@ func renderAssistantMessageRow(
 	})
 }
 
-func renderTurnFoldDisclosure(t kit.Tokens, state *SessionState, info TurnFoldInfo) {
+func renderSetDisclosure(
+	t kit.Tokens,
+	state *SessionState,
+	set *ui.Set[string],
+	key, a11yLabel, text string,
+	panel func(ui.Element),
+) {
 	p := t.Palette
 	r := t.Ruler
-	open := ui.NewSignal(state.ExpandedTurns.PeekHas(info.TurnID))
-	ui.Watch(func() bool { return state.ExpandedTurns.Has(info.TurnID) }, func(v, _ bool) {
+	open := ui.NewSignal(set.PeekHas(key))
+	ui.Watch(func() bool { return set.Has(key) }, func(v, _ bool) {
 		if open.Peek() != v {
 			open.Set(v)
 		}
 	})
 	co := ui.CollapsibleBase(open)
-
-	durText := "Worked"
-	if info.Summary != nil && info.Summary.Duration > 0 {
-		durText = "Worked for " + FormatDuration(info.Summary.Duration)
-	}
-	label := fmt.Sprintf("%s (%d steps)", durText, info.HiddenCount)
-
-	co.Trigger.Label(label).Style(
-		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(4, float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+	co.Trigger.Label(a11yLabel).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(4, float32(r.PanelRadius)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
+		)...,
 	).OnClick(func() {
 		state.HoldPlace()
 		next := !open.Peek()
 		open.Set(next)
-		state.ExpandedTurns.Set(info.TurnID, next)
+		set.Set(key, next)
 	}).Children(func() {
 		ui.Show(open, func() {
 			icons.Render(icons.ChevronDown, 12)
 		}, func() {
 			icons.Render(icons.ChevronRight, 12)
 		})
-		ui.Text(label).Style(
+		ui.Text(text).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 	})
+	if panel != nil {
+		co.Panel(panel)
+	}
+}
+
+func renderTurnFoldDisclosure(t kit.Tokens, state *SessionState, info TurnFoldInfo) {
+	durText := "Worked"
+	if info.Summary != nil && info.Summary.Duration > 0 {
+		durText = "Worked for " + FormatDuration(info.Summary.Duration)
+	}
+	label := fmt.Sprintf("%s (%d steps)", durText, info.HiddenCount)
+	renderSetDisclosure(t, state, state.ExpandedTurns, info.TurnID, label, label, nil)
 }
 
 func renderGroupedToolRun(
@@ -226,45 +241,7 @@ func renderGroupedToolRun(
 	actions ChatActions,
 	seg ToolSegment,
 ) {
-	p := t.Palette
-	r := t.Ruler
-	open := ui.NewSignal(state.ExpandedToolRuns.PeekHas(seg.RunKey))
-	ui.Watch(func() bool { return state.ExpandedToolRuns.Has(seg.RunKey) }, func(v, _ bool) {
-		if open.Peek() != v {
-			open.Set(v)
-		}
-	})
-	co := ui.CollapsibleBase(open)
-
-	co.Trigger.Label("Tool run "+seg.Summary).Style(
-		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(4, float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
-	).OnClick(func() {
-		state.HoldPlace()
-		next := !open.Peek()
-		open.Set(next)
-		state.ExpandedToolRuns.Set(seg.RunKey, next)
-	}).Children(func() {
-		ui.Show(open, func() {
-			icons.Render(icons.ChevronDown, 12)
-		}, func() {
-			icons.Render(icons.ChevronRight, 12)
-		})
-		ui.Text(seg.Summary).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
-	})
-
-	co.Panel(func(panel ui.Element) {
+	renderSetDisclosure(t, state, state.ExpandedToolRuns, seg.RunKey, "Tool run "+seg.Summary, seg.Summary, func(panel ui.Element) {
 		panel.Style(
 			s.Width(s.Fill),
 			s.Padding(4, 0, 4, 16),
@@ -293,14 +270,16 @@ func renderSingleToolBlock(
 		headline = verb
 	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Tool block "+blk.ID).Style(
-		s.Width(s.Fill),
-		s.Padding(6, float32(r.PanelRadius)),
-		s.Gap(4),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blk.ID).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			s.Width(s.Fill),
+			s.Padding(6, float32(r.PanelRadius)),
+			s.Gap(4),
+		)...,
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			ui.Text(headline).Style(
@@ -369,16 +348,18 @@ func renderTurnDiffRollup(
 	co := ui.CollapsibleBase(row.DiffOpen)
 
 	co.Trigger.Label("Turn diff rollup").Style(
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(6, float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(6, float32(r.PanelRadius)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
+		)...,
 	).OnClick(func() {
 		state.HoldPlace()
 		row.DiffOpen.Set(!row.DiffOpen.Peek())
@@ -437,14 +418,16 @@ func renderInlineDiffCard(t kit.Tokens, state *SessionState, path, patch string)
 	p := t.Palette
 	r := t.Ruler
 	ds := buildInlineDiffState(t, path, patch)
-	box := ui.Box().Label("Inline diff "+path).Style(
-		s.Width(s.Fill),
-		s.MaxHeight(InlineDiffMaxHeightPX),
-		s.Overflow(s.Scroll),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+	box := ui.Box().Label("Inline diff " + path).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Raw.Background),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			s.Width(s.Fill),
+			s.MaxHeight(InlineDiffMaxHeightPX),
+			s.Overflow(s.Scroll),
+		)...,
 	)
 	box.Children(func() {
 		if ds != nil {

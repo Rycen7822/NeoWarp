@@ -28,6 +28,26 @@ type cliTargetConfig struct {
 	JSON    bool
 }
 
+func isTargetValueFlag(name string) bool {
+	switch name {
+	case "pipe", "socket", "data-dir", "timeout":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseOptionalBoolNext(args []string, i int) (bool, bool) {
+	if i+1 >= len(args) {
+		return false, false
+	}
+	b, err := strconv.ParseBool(args[i+1])
+	if err != nil {
+		return false, false
+	}
+	return b, true
+}
+
 func isControlPlaneSubcommand(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -35,14 +55,14 @@ func isControlPlaneSubcommand(args []string) bool {
 			return false
 		}
 		if strings.HasPrefix(arg, "-") {
-			if (arg == "--pipe" || arg == "-pipe" ||
-				arg == "--socket" || arg == "-socket" ||
-				arg == "--data-dir" || arg == "-data-dir" ||
-				arg == "--timeout" || arg == "-timeout") && i+1 < len(args) {
-				i++
-			} else if (arg == "--json" || arg == "-json") && i+1 < len(args) {
-				if _, err := strconv.ParseBool(args[i+1]); err == nil {
+			name, _, hasEq := splitFlagToken(arg)
+			if !hasEq {
+				if isTargetValueFlag(name) && i+1 < len(args) {
 					i++
+				} else if name == "json" {
+					if _, consumed := parseOptionalBoolNext(args, i); consumed {
+						i++
+					}
 				}
 			}
 			continue
@@ -110,16 +130,15 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 func extractGlobalTargetFlags(args []string) (cliTargetConfig, []string, error) {
 	target := cliTargetConfig{JSON: true}
 	var rest []string
-	i := 0
-	for i < len(args) {
+	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "-") {
 			rest = append(rest, args[i:]...)
 			break
 		}
 		name, val, hasEq := splitFlagToken(arg)
-		switch name {
-		case "pipe", "socket", "data-dir", "timeout":
+		switch {
+		case isTargetValueFlag(name):
 			if !hasEq {
 				if i+1 >= len(args) {
 					return cliTargetConfig{}, nil, fmt.Errorf("missing value for %s", arg)
@@ -130,27 +149,22 @@ func extractGlobalTargetFlags(args []string) (cliTargetConfig, []string, error) 
 			if err := applyTargetFlag(&target, name, val); err != nil {
 				return cliTargetConfig{}, nil, err
 			}
-		case "json":
+		case name == "json":
 			if hasEq {
 				b, err := strconv.ParseBool(val)
 				if err != nil {
 					return cliTargetConfig{}, nil, fmt.Errorf("invalid --json value %q: %w", val, err)
 				}
 				target.JSON = b
-			} else if i+1 < len(args) {
-				if b, err := strconv.ParseBool(args[i+1]); err == nil {
-					target.JSON = b
-					i++
-				} else {
-					target.JSON = true
-				}
+			} else if b, consumed := parseOptionalBoolNext(args, i); consumed {
+				target.JSON = b
+				i++
 			} else {
 				target.JSON = true
 			}
 		default:
 			return cliTargetConfig{}, nil, fmt.Errorf("unknown global flag %s", arg)
 		}
-		i++
 	}
 	return target, rest, nil
 }
@@ -203,6 +217,30 @@ func parseSubFlags(name string, args []string, target *cliTargetConfig, stderr i
 	return fs.Args(), nil
 }
 
+func parseSubFlagsWithID(
+	name string,
+	args []string,
+	target *cliTargetConfig,
+	stderr io.Writer,
+	idFlag, idUsage string,
+	id *string,
+	setup func(*flag.FlagSet),
+) error {
+	pos, err := parseSubFlags(name, args, target, stderr, func(fs *flag.FlagSet) {
+		fs.StringVar(id, idFlag, "", idUsage)
+		if setup != nil {
+			setup(fs)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if *id == "" && len(pos) > 0 {
+		*id = pos[0]
+	}
+	return nil
+}
+
 func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
@@ -213,8 +251,8 @@ func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 		}
 		if strings.HasPrefix(arg, "-") && arg != "-" {
 			name, _, hasEq := splitFlagToken(arg)
-			if name == "json" && !hasEq && i+1 < len(args) {
-				if _, err := strconv.ParseBool(args[i+1]); err == nil {
+			if name == "json" && !hasEq {
+				if _, consumed := parseOptionalBoolNext(args, i); consumed {
 					flags = append(flags, arg+"="+args[i+1])
 					i++
 					continue
@@ -357,33 +395,25 @@ func buildBotCall(sub string, args []string, target *cliTargetConfig, stderr io.
 		return rpcv1.MethodBotList, map[string]any{}, nil
 	case "get":
 		var botID string
-		pos, err := parseSubFlags("bot get", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&botID, "bot", "", "bot id or slug")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID("bot get", args, target, stderr, "bot", "bot id or slug", &botID, nil); err != nil {
 			return "", nil, err
-		}
-		if botID == "" && len(pos) > 0 {
-			botID = pos[0]
 		}
 		return rpcv1.MethodBotGet, map[string]any{"bot_id": botID}, nil
 	case "update":
 		var botID, name, agent, model, perm string
 		var paused, setPaused bool
-		pos, err := parseSubFlags("bot update", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&botID, "bot", "", "bot id or slug")
-			fs.StringVar(&name, "name", "", "display name")
-			fs.StringVar(&agent, "agent", "", "agent kind")
-			fs.StringVar(&model, "model", "", "default model")
-			fs.StringVar(&perm, "permission-mode", "", "permission mode")
-			fs.BoolVar(&paused, "paused", false, "pause bot")
-			fs.BoolVar(&setPaused, "set-paused", false, "apply --paused value")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"bot update", args, target, stderr, "bot", "bot id or slug", &botID,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&name, "name", "", "display name")
+				fs.StringVar(&agent, "agent", "", "agent kind")
+				fs.StringVar(&model, "model", "", "default model")
+				fs.StringVar(&perm, "permission-mode", "", "permission mode")
+				fs.BoolVar(&paused, "paused", false, "pause bot")
+				fs.BoolVar(&setPaused, "set-paused", false, "apply --paused value")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if botID == "" && len(pos) > 0 {
-			botID = pos[0]
 		}
 		payload := map[string]any{"bot_id": botID}
 		if name != "" {
@@ -405,15 +435,13 @@ func buildBotCall(sub string, args []string, target *cliTargetConfig, stderr io.
 	case "delete":
 		var botID string
 		var removeFiles bool
-		pos, err := parseSubFlags("bot delete", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&botID, "bot", "", "bot id or slug")
-			fs.BoolVar(&removeFiles, "remove-files", false, "delete local bot folder")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"bot delete", args, target, stderr, "bot", "bot id or slug", &botID,
+			func(fs *flag.FlagSet) {
+				fs.BoolVar(&removeFiles, "remove-files", false, "delete local bot folder")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if botID == "" && len(pos) > 0 {
-			botID = pos[0]
 		}
 		return rpcv1.MethodBotDelete, map[string]any{"bot_id": botID, "remove_files": removeFiles}, nil
 	case "suspend":
@@ -493,35 +521,27 @@ func buildBotItemCall(sub string, args []string, target *cliTargetConfig, stderr
 		}, nil
 	case "show":
 		var uid string
-		pos, err := parseSubFlags("bot item show", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&uid, "item", "", "item uid")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID("bot item show", args, target, stderr, "item", "item uid", &uid, nil); err != nil {
 			return "", nil, err
-		}
-		if uid == "" && len(pos) > 0 {
-			uid = pos[0]
 		}
 		return rpcv1.MethodBotItemShow, map[string]any{"item_uid": uid}, nil
 	case "set":
 		var uid, status, title, note, comment, reason string
 		var expectedVer int64
 		var force bool
-		pos, err := parseSubFlags("bot item set", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&uid, "item", "", "item uid")
-			fs.StringVar(&status, "status", "", "target status")
-			fs.StringVar(&title, "title", "", "new title")
-			fs.StringVar(&note, "note", "", "waiting note")
-			fs.StringVar(&comment, "comment", "", "comment text")
-			fs.StringVar(&reason, "reason", "", "reason")
-			fs.Int64Var(&expectedVer, "expected-version", 0, "optimistic lock version")
-			fs.BoolVar(&force, "force", false, "bypass close guard with reason")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"bot item set", args, target, stderr, "item", "item uid", &uid,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&status, "status", "", "target status")
+				fs.StringVar(&title, "title", "", "new title")
+				fs.StringVar(&note, "note", "", "waiting note")
+				fs.StringVar(&comment, "comment", "", "comment text")
+				fs.StringVar(&reason, "reason", "", "reason")
+				fs.Int64Var(&expectedVer, "expected-version", 0, "optimistic lock version")
+				fs.BoolVar(&force, "force", false, "bypass close guard with reason")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if uid == "" && len(pos) > 0 {
-			uid = pos[0]
 		}
 		payload := map[string]any{
 			"item_uid": uid, "expected_version": expectedVer,
@@ -536,34 +556,30 @@ func buildBotItemCall(sub string, args []string, target *cliTargetConfig, stderr
 		return rpcv1.MethodBotItemSet, payload, nil
 	case "comment":
 		var uid, text, why string
-		pos, err := parseSubFlags("bot item comment", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&uid, "item", "", "item uid")
-			fs.StringVar(&text, "text", "", "comment text")
-			fs.StringVar(&why, "why", "", "context")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"bot item comment", args, target, stderr, "item", "item uid", &uid,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&text, "text", "", "comment text")
+				fs.StringVar(&why, "why", "", "context")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if uid == "" && len(pos) > 0 {
-			uid = pos[0]
 		}
 		return rpcv1.MethodBotItemComment, map[string]any{"item_uid": uid, "text": text, "why": why}, nil
 	case "done":
 		var uid, note, reason string
 		var expectedVer int64
 		var force bool
-		pos, err := parseSubFlags("bot item done", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&uid, "item", "", "item uid")
-			fs.StringVar(&note, "note", "", "completion note")
-			fs.StringVar(&reason, "reason", "", "force reason")
-			fs.Int64Var(&expectedVer, "expected-version", 0, "expected version")
-			fs.BoolVar(&force, "force", false, "bypass close guard")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"bot item done", args, target, stderr, "item", "item uid", &uid,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&note, "note", "", "completion note")
+				fs.StringVar(&reason, "reason", "", "force reason")
+				fs.Int64Var(&expectedVer, "expected-version", 0, "expected version")
+				fs.BoolVar(&force, "force", false, "bypass close guard")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if uid == "" && len(pos) > 0 {
-			uid = pos[0]
 		}
 		return rpcv1.MethodBotItemDone, map[string]any{
 			"item_uid": uid, "expected_version": expectedVer, "note": note, "reason": reason, "force": force,
@@ -572,34 +588,30 @@ func buildBotItemCall(sub string, args []string, target *cliTargetConfig, stderr
 		var uid, reason string
 		var expectedVer int64
 		var force bool
-		pos, err := parseSubFlags("bot item cancel", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&uid, "item", "", "item uid")
-			fs.StringVar(&reason, "reason", "", "cancellation reason")
-			fs.Int64Var(&expectedVer, "expected-version", 0, "expected version")
-			fs.BoolVar(&force, "force", false, "bypass close guard")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"bot item cancel", args, target, stderr, "item", "item uid", &uid,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&reason, "reason", "", "cancellation reason")
+				fs.Int64Var(&expectedVer, "expected-version", 0, "expected version")
+				fs.BoolVar(&force, "force", false, "bypass close guard")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if uid == "" && len(pos) > 0 {
-			uid = pos[0]
 		}
 		return rpcv1.MethodBotItemCancel, map[string]any{
 			"item_uid": uid, "expected_version": expectedVer, "reason": reason, "force": force,
 		}, nil
 	case "link":
 		var uid, kind, ref, label string
-		pos, err := parseSubFlags("bot item link", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&uid, "item", "", "item uid")
-			fs.StringVar(&kind, "kind", "", "link kind")
-			fs.StringVar(&ref, "ref", "", "link reference")
-			fs.StringVar(&label, "label", "", "link label")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"bot item link", args, target, stderr, "item", "item uid", &uid,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&kind, "kind", "", "link kind")
+				fs.StringVar(&ref, "ref", "", "link reference")
+				fs.StringVar(&label, "label", "", "link label")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if uid == "" && len(pos) > 0 {
-			uid = pos[0]
 		}
 		return rpcv1.MethodBotItemLink, map[string]any{
 			"item_uid": uid,
@@ -634,30 +646,22 @@ func buildWorkerCall(sub string, args []string, target *cliTargetConfig, stderr 
 		}, nil
 	case "show":
 		var id string
-		pos, err := parseSubFlags("worker show", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&id, "dispatch", "", "dispatch id")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID("worker show", args, target, stderr, "dispatch", "dispatch id", &id, nil); err != nil {
 			return "", nil, err
-		}
-		if id == "" && len(pos) > 0 {
-			id = pos[0]
 		}
 		return rpcv1.MethodBotOrchWorkerShow, map[string]any{"dispatch_id": id}, nil
 	case "read":
 		var id, source string
 		var cursor, limit int
-		pos, err := parseSubFlags("worker read", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&id, "dispatch", "", "dispatch id")
-			fs.StringVar(&source, "source", "auto", "auto|transcript|terminal")
-			fs.IntVar(&cursor, "cursor", 0, "byte offset")
-			fs.IntVar(&limit, "limit", 32768, "max bytes")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"worker read", args, target, stderr, "dispatch", "dispatch id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&source, "source", "auto", "auto|transcript|terminal")
+				fs.IntVar(&cursor, "cursor", 0, "byte offset")
+				fs.IntVar(&limit, "limit", 32768, "max bytes")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if id == "" && len(pos) > 0 {
-			id = pos[0]
 		}
 		return rpcv1.MethodBotOrchWorkerRead, map[string]any{
 			"dispatch_id": id, "source": source, "cursor": cursor, "limit": limit,
@@ -673,15 +677,13 @@ func buildWorkerCall(sub string, args []string, target *cliTargetConfig, stderr 
 		return rpcv1.MethodBotOrchWorkerList, map[string]any{"bot_id": botID, "run_id": runID}, nil
 	case "stop", "abandon", "release", "keep-open":
 		var id, reqID string
-		pos, err := parseSubFlags("worker "+sub, args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&id, "dispatch", "", "dispatch id")
-			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"worker "+sub, args, target, stderr, "dispatch", "dispatch id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if id == "" && len(pos) > 0 {
-			id = pos[0]
 		}
 		methodMap := map[string]string{
 			"stop":      rpcv1.MethodBotOrchWorkerStop,
@@ -692,18 +694,16 @@ func buildWorkerCall(sub string, args []string, target *cliTargetConfig, stderr 
 		return methodMap[sub], map[string]any{"dispatch_id": id, "request_id": reqID}, nil
 	case "done":
 		var id, outcome, subject, body, reqID string
-		pos, err := parseSubFlags("worker done", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&id, "dispatch", "", "dispatch id")
-			fs.StringVar(&outcome, "outcome", "succeeded", "succeeded|failed")
-			fs.StringVar(&subject, "subject", "", "report subject")
-			fs.StringVar(&body, "body", "", "non-empty settlement report")
-			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
-		})
-		if err != nil {
+		if err := parseSubFlagsWithID(
+			"worker done", args, target, stderr, "dispatch", "dispatch id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&outcome, "outcome", "succeeded", "succeeded|failed")
+				fs.StringVar(&subject, "subject", "", "report subject")
+				fs.StringVar(&body, "body", "", "non-empty settlement report")
+				fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+			},
+		); err != nil {
 			return "", nil, err
-		}
-		if id == "" && len(pos) > 0 {
-			id = pos[0]
 		}
 		return rpcv1.MethodBotOrchWorkerDone, map[string]any{
 			"dispatch_id": id, "outcome": outcome, "subject": subject, "body": body, "request_id": reqID,
@@ -903,101 +903,59 @@ func resolveCLIInitiator(explicit string) (policy.InitiatorKind, error) {
 }
 
 func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	var req control.UIActionRequest
+	var initiator string
+	var requirePath bool
+	var extraFlags func(*flag.FlagSet)
+
 	switch sub {
 	case "open":
-		var pathArg, botID, root, initiator string
-		var line, col int
-		var focus bool
-		pos, err := parseSubFlags("file open", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&pathArg, "path", "", "file path")
-			fs.StringVar(&botID, "bot", "", "bot id")
-			fs.StringVar(&root, "worktree-root", "", "worktree root directory")
-			fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
-			fs.IntVar(&line, "line", 0, "1-based line")
-			fs.IntVar(&col, "column", 0, "1-based column")
-			fs.BoolVar(&focus, "focus", false, "focus opened tab (default false)")
-		})
-		if err != nil {
-			return "", nil, err
+		req.Kind = control.UIActionFileOpen
+		requirePath = true
+		extraFlags = func(fs *flag.FlagSet) {
+			fs.IntVar(&req.Line, "line", 0, "1-based line")
+			fs.IntVar(&req.Column, "column", 0, "1-based column")
 		}
-		if pathArg == "" && len(pos) > 0 {
-			pathArg = pos[0]
-		}
-		if strings.TrimSpace(pathArg) == "" {
-			return "", nil, errors.New("file open requires a file path")
-		}
-		initKind, err := resolveCLIInitiator(initiator)
-		if err != nil {
-			return "", nil, err
-		}
-		return rpcv1.MethodBotUIAction, control.UIActionRequest{
-			Kind:         control.UIActionFileOpen,
-			BotID:        botID,
-			WorktreeRoot: root,
-			Path:         pathArg,
-			Line:         line,
-			Column:       col,
-			Focus:        focus,
-			Initiator:    initKind,
-		}, nil
 	case "diff":
-		var pathArg, botID, root, initiator string
-		var staged, focus bool
-		pos, err := parseSubFlags("file diff", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&pathArg, "path", "", "file path")
-			fs.StringVar(&botID, "bot", "", "bot id")
-			fs.StringVar(&root, "worktree-root", "", "worktree root directory")
-			fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
-			fs.BoolVar(&staged, "staged", false, "show staged diff")
-			fs.BoolVar(&focus, "focus", false, "focus diff tab (default false)")
-		})
-		if err != nil {
-			return "", nil, err
+		req.Kind = control.UIActionFileDiff
+		requirePath = true
+		extraFlags = func(fs *flag.FlagSet) {
+			fs.BoolVar(&req.Staged, "staged", false, "show staged diff")
 		}
-		if pathArg == "" && len(pos) > 0 {
-			pathArg = pos[0]
-		}
-		if strings.TrimSpace(pathArg) == "" {
-			return "", nil, errors.New("file diff requires a file path")
-		}
-		initKind, err := resolveCLIInitiator(initiator)
-		if err != nil {
-			return "", nil, err
-		}
-		return rpcv1.MethodBotUIAction, control.UIActionRequest{
-			Kind:         control.UIActionFileDiff,
-			BotID:        botID,
-			WorktreeRoot: root,
-			Path:         pathArg,
-			Staged:       staged,
-			Focus:        focus,
-			Initiator:    initKind,
-		}, nil
 	case "open-changed":
-		var botID, root, mode, initiator string
-		var focus bool
-		if _, err := parseSubFlags("file open-changed", args, target, stderr, func(fs *flag.FlagSet) {
-			fs.StringVar(&botID, "bot", "", "bot id")
-			fs.StringVar(&root, "worktree-root", "", "worktree root directory")
-			fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
-			fs.StringVar(&mode, "mode", "diff", "edit|diff|both")
-			fs.BoolVar(&focus, "focus", false, "focus opened tabs (default false)")
-		}); err != nil {
-			return "", nil, err
+		req.Kind = control.UIActionFileOpenChanged
+		extraFlags = func(fs *flag.FlagSet) {
+			fs.StringVar(&req.Mode, "mode", "diff", "edit|diff|both")
 		}
-		initKind, err := resolveCLIInitiator(initiator)
-		if err != nil {
-			return "", nil, err
-		}
-		return rpcv1.MethodBotUIAction, control.UIActionRequest{
-			Kind:         control.UIActionFileOpenChanged,
-			BotID:        botID,
-			WorktreeRoot: root,
-			Mode:         mode,
-			Focus:        focus,
-			Initiator:    initKind,
-		}, nil
 	default:
 		return "", nil, fmt.Errorf("unknown file subcommand %q (want open|diff|open-changed)", sub)
 	}
+
+	pos, err := parseSubFlags("file "+sub, args, target, stderr, func(fs *flag.FlagSet) {
+		if requirePath {
+			fs.StringVar(&req.Path, "path", "", "file path")
+		}
+		fs.StringVar(&req.BotID, "bot", "", "bot id")
+		fs.StringVar(&req.WorktreeRoot, "worktree-root", "", "worktree root directory")
+		fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
+		extraFlags(fs)
+		fs.BoolVar(&req.Focus, "focus", false, "focus opened tab (default false)")
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if requirePath {
+		if req.Path == "" && len(pos) > 0 {
+			req.Path = pos[0]
+		}
+		if strings.TrimSpace(req.Path) == "" {
+			return "", nil, fmt.Errorf("file %s requires a file path", sub)
+		}
+	}
+	initKind, err := resolveCLIInitiator(initiator)
+	if err != nil {
+		return "", nil, err
+	}
+	req.Initiator = initKind
+	return rpcv1.MethodBotUIAction, req, nil
 }

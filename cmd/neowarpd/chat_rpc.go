@@ -8,13 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
-	"github.com/Rycen7822/NeoWarp/internal/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
@@ -43,7 +41,6 @@ type chatService struct {
 	db          *sql.DB
 	journal     *chatjournal.Store
 	delivery    *delivery.Manager
-	attachments *attachments.Store
 	catalog     *catalog.Service
 	checkpoints *checkpoints.Service
 	rewinder    *checkpoints.RewindOrchestrator
@@ -91,13 +88,6 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 	if err != nil {
 		return nil, err
 	}
-	att, err := attachments.NewStore(attachments.StoreOptions{
-		RootDir: filepath.Join(d.cfg.DataDir, "chat-attachments"),
-		DB:      db,
-	})
-	if err != nil {
-		return nil, err
-	}
 	cat, err := catalog.NewService(catalog.ServiceOptions{DB: db})
 	if err != nil {
 		return nil, err
@@ -114,7 +104,6 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 		db:           db,
 		journal:      js,
 		delivery:     dm,
-		attachments:  att,
 		catalog:      cat,
 		checkpoints:  cpSvc,
 		rewinder:     rw,
@@ -122,6 +111,58 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 		liveSessions: make(map[string]adapters.LiveSession),
 	}
 	return d.chatSvc, nil
+}
+
+func (d *Daemon) withChatService(ctx context.Context, fn func(*chatService) (any, error)) (any, error) {
+	svc, err := d.ensureChatService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := fn(svc)
+	if err != nil {
+		return nil, mapChatError(err)
+	}
+	return res, nil
+}
+
+func (d *Daemon) withOpenChatSession(
+	ctx context.Context,
+	sessionID string,
+	fn func(*chatService, chatjournal.Session) (any, error),
+) (any, error) {
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		svc.sendMu.Lock()
+		defer svc.sendMu.Unlock()
+		sess, err := svc.journal.GetSession(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireOpenChatSession(sess); err != nil {
+			return nil, err
+		}
+		return fn(svc, sess)
+	})
+}
+
+func decodeSessionID(raw json.RawMessage) (string, error) {
+	var params struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
+		return "", invalidParamsErr(errors.New("session_id is required"))
+	}
+	return params.SessionID, nil
+}
+
+func decodeSessionEpoch(raw json.RawMessage) (string, string, error) {
+	var params struct {
+		SessionID string `json:"session_id"`
+		Epoch     string `json:"epoch,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
+		return "", "", invalidParamsErr(errors.New("session_id is required"))
+	}
+	return params.SessionID, params.Epoch, nil
 }
 
 func (d *Daemon) registerChatMethods() {
@@ -277,30 +318,28 @@ func (d *Daemon) handleChatSessionCreate(ctx context.Context, raw json.RawMessag
 	if strings.TrimSpace(params.Epoch) == "" {
 		params.Epoch = "epoch-1"
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	sess := chatjournal.Session{
-		ID:                strings.TrimSpace(params.ID),
-		WorkspaceDir:      strings.TrimSpace(params.WorkspaceDir),
-		ProviderKind:      strings.TrimSpace(params.ProviderKind),
-		ProviderSessionID: strings.TrimSpace(params.ProviderSessionID),
-		AccountHome:       strings.TrimSpace(params.AccountHome),
-		Title:             strings.TrimSpace(params.Title),
-	}
-	if err := svc.journal.CreateSession(ctx, sess, strings.TrimSpace(params.Epoch)); err != nil {
-		return nil, mapChatError(err)
-	}
-	created, err := svc.journal.GetSession(ctx, sess.ID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	state, err := svc.journal.GetState(ctx, sess.ID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return map[string]any{"session": created, "state": state}, nil
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		sess := chatjournal.Session{
+			ID:                strings.TrimSpace(params.ID),
+			WorkspaceDir:      strings.TrimSpace(params.WorkspaceDir),
+			ProviderKind:      strings.TrimSpace(params.ProviderKind),
+			ProviderSessionID: strings.TrimSpace(params.ProviderSessionID),
+			AccountHome:       strings.TrimSpace(params.AccountHome),
+			Title:             strings.TrimSpace(params.Title),
+		}
+		if err := svc.journal.CreateSession(ctx, sess, strings.TrimSpace(params.Epoch)); err != nil {
+			return nil, err
+		}
+		created, err := svc.journal.GetSession(ctx, sess.ID)
+		if err != nil {
+			return nil, err
+		}
+		state, err := svc.journal.GetState(ctx, sess.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session": created, "state": state}, nil
+	})
 }
 
 func (d *Daemon) handleChatSessionList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -309,126 +348,114 @@ func (d *Daemon) handleChatSessionList(ctx context.Context, raw json.RawMessage)
 		IncludeClosed bool   `json:"include_closed,omitempty"`
 		Limit         int    `json:"limit,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
+	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
-	limit := params.Limit
-	if limit <= 0 || limit > 200 {
-		limit = 100
-	}
-	var where []string
-	var args []any
-	if ws := strings.TrimSpace(params.WorkspaceDir); ws != "" {
-		where = append(where, "workspace_dir = ?")
-		args = append(args, ws)
-	}
-	if !params.IncludeClosed {
-		where = append(where, "closed_at IS NULL")
-	}
-	query := `
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		limit := params.Limit
+		if limit <= 0 || limit > 200 {
+			limit = 100
+		}
+		var where []string
+		var args []any
+		if ws := strings.TrimSpace(params.WorkspaceDir); ws != "" {
+			where = append(where, "workspace_dir = ?")
+			args = append(args, ws)
+		}
+		if !params.IncludeClosed {
+			where = append(where, "closed_at IS NULL")
+		}
+		query := `
 		SELECT id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
 		       account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
 		       lease_expires_at, forked_from_session_id, forked_through_item_id,
 		       provider_handoff_json, title, created_at, updated_at, closed_at
 		FROM chat_sessions`
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
-	}
-	query += " ORDER BY updated_at DESC, id ASC LIMIT ?"
-	args = append(args, limit)
+		if len(where) > 0 {
+			query += " WHERE " + strings.Join(where, " AND ")
+		}
+		query += " ORDER BY updated_at DESC, id ASC LIMIT ?"
+		args = append(args, limit)
 
-	rows, err := svc.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	sessions := []chatjournal.Session{}
-	for rows.Next() {
-		var out chatjournal.Session
-		var forkedFrom, closedAt sql.NullString
-		var createdRaw, updatedRaw string
-		if err := rows.Scan(
-			&out.ID, &out.WorkspaceDir, &out.ProviderKind, &out.ProviderSessionID, &out.AdoptedNativeID,
-			&out.AccountHome, &out.RuntimeFence, &out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt,
-			&out.LeaseExpiresAt, &forkedFrom, &out.ForkedThroughItemID,
-			&out.ProviderHandoffJSON, &out.Title, &createdRaw, &updatedRaw, &closedAt,
-		); err != nil {
-			_ = rows.Close()
+		rows, err := svc.db.QueryContext(ctx, query, args...)
+		if err != nil {
 			return nil, err
 		}
-		out.ForkedFromSessionID = forkedFrom.String
-		out.CreatedAt = chatjournal.ParseTime(createdRaw)
-		out.UpdatedAt = chatjournal.ParseTime(updatedRaw)
-		if closedAt.Valid && closedAt.String != "" {
-			t := chatjournal.ParseTime(closedAt.String)
-			out.ClosedAt = &t
+		sessions := []chatjournal.Session{}
+		for rows.Next() {
+			var out chatjournal.Session
+			var forkedFrom, closedAt sql.NullString
+			var createdRaw, updatedRaw string
+			if err := rows.Scan(
+				&out.ID, &out.WorkspaceDir, &out.ProviderKind, &out.ProviderSessionID, &out.AdoptedNativeID,
+				&out.AccountHome, &out.RuntimeFence, &out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt,
+				&out.LeaseExpiresAt, &forkedFrom, &out.ForkedThroughItemID,
+				&out.ProviderHandoffJSON, &out.Title, &createdRaw, &updatedRaw, &closedAt,
+			); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out.ForkedFromSessionID = forkedFrom.String
+			out.CreatedAt = chatjournal.ParseTime(createdRaw)
+			out.UpdatedAt = chatjournal.ParseTime(updatedRaw)
+			if closedAt.Valid && closedAt.String != "" {
+				t := chatjournal.ParseTime(closedAt.String)
+				out.ClosedAt = &t
+			}
+			sessions = append(sessions, out)
 		}
-		sessions = append(sessions, out)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	return map[string]any{"sessions": sessions}, nil
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		return map[string]any{"sessions": sessions}, nil
+	})
 }
 
 func (d *Daemon) handleChatSessionGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	svc, err := d.ensureChatService(ctx)
+	sessionID, err := decodeSessionID(raw)
 	if err != nil {
 		return nil, err
 	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	state, err := svc.journal.GetState(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return map[string]any{"session": sess, "state": state}, nil
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		svc.sendMu.Lock()
+		defer svc.sendMu.Unlock()
+		sess, err := svc.journal.GetSession(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		state, err := svc.journal.GetState(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session": sess, "state": state}, nil
+	})
 }
 
 func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	svc, err := d.ensureChatService(ctx)
+	sessionID, err := decodeSessionID(raw)
 	if err != nil {
 		return nil, err
 	}
-	d.FlushChatStream(params.SessionID)
-	now := chatjournal.FormatTime(time.Now().UTC())
-	res, err := svc.db.ExecContext(ctx, `
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		d.FlushChatStream(sessionID)
+		now := chatjournal.FormatTime(time.Now().UTC())
+		res, err := svc.db.ExecContext(ctx, `
 		UPDATE chat_sessions SET claim_status = 'closed', closed_at = ?, updated_at = ?
-		WHERE id = ?`, now, now, params.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, mapChatError(chatjournal.ErrNotFound)
-	}
-	svc.streamMu.Lock()
-	if st, ok := svc.streams[params.SessionID]; ok {
-		delete(svc.streams, params.SessionID)
-		st.coalescer.Close()
-	}
-	svc.streamMu.Unlock()
-	return map[string]any{"ok": true, "session_id": params.SessionID}, nil
+		WHERE id = ?`, now, now, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, chatjournal.ErrNotFound
+		}
+		svc.streamMu.Lock()
+		if st, ok := svc.streams[sessionID]; ok {
+			delete(svc.streams, sessionID)
+			st.coalescer.Close()
+		}
+		svc.streamMu.Unlock()
+		return map[string]any{"ok": true, "session_id": sessionID}, nil
+	})
 }
 
 func (d *Daemon) handleChatSessionSend(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -458,134 +485,110 @@ func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forc
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id is required"))
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	state, err := svc.journal.GetState(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	msgID := strings.TrimSpace(params.MessageID)
-	if msgID == "" {
-		msgID = newDaemonID("msg")
-	}
-	payloadJSON := strings.TrimSpace(params.PayloadJSON)
-	if payloadJSON == "" {
-		if strings.TrimSpace(params.Text) == "" {
-			return nil, invalidParamsErr(errors.New("text or payload_json is required"))
+	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, sess chatjournal.Session) (any, error) {
+		state, err := svc.journal.GetState(ctx, params.SessionID)
+		if err != nil {
+			return nil, err
 		}
-		b, _ := json.Marshal(map[string]any{"text": params.Text})
-		payloadJSON = string(b)
-	}
-	mode := params.Mode
-	if forceSteer {
-		mode = delivery.ModeSteer
-	}
-	if mode == "" {
-		mode = delivery.ModeQueue
-	}
-	steerTurn := params.SteerIntoTurnItemID
-	if forceSteer && steerTurn == "" {
-		steerTurn = state.ActiveTurnItemID
-	}
-	targetAgent := strings.TrimSpace(params.TargetAgent)
-	targetSupportsApproval := agentSupportsApproval(targetAgent)
-	if params.TargetSupportsApproval != nil {
-		targetSupportsApproval = *params.TargetSupportsApproval
-	}
-	res, err := svc.delivery.AdmitSend(ctx, delivery.SendRequest{
-		SessionID:              sess.ID,
-		Epoch:                  state.Epoch,
-		MessageID:              msgID,
-		Text:                   params.Text,
-		PayloadJSON:            payloadJSON,
-		Mode:                   mode,
-		TargetAgent:            targetAgent,
-		CurrentAgent:           sess.ProviderKind,
-		RequestedPermission:    params.RequestedPermission,
-		TargetSupportsApproval: targetSupportsApproval,
-		OptionsJSON:            params.OptionsJSON,
-		ChildReady:             params.ChildReady,
-		Stopping:               params.Stopping,
-		SteerIntoTurnItemID:    steerTurn,
-		ForceQueue:             params.ForceQueue,
+		msgID := strings.TrimSpace(params.MessageID)
+		if msgID == "" {
+			msgID = newDaemonID("msg")
+		}
+		payloadJSON := strings.TrimSpace(params.PayloadJSON)
+		if payloadJSON == "" {
+			if strings.TrimSpace(params.Text) == "" {
+				return nil, invalidParamsErr(errors.New("text or payload_json is required"))
+			}
+			b, _ := json.Marshal(map[string]any{"text": params.Text})
+			payloadJSON = string(b)
+		}
+		mode := params.Mode
+		if forceSteer {
+			mode = delivery.ModeSteer
+		}
+		if mode == "" {
+			mode = delivery.ModeQueue
+		}
+		steerTurn := params.SteerIntoTurnItemID
+		if forceSteer && steerTurn == "" {
+			steerTurn = state.ActiveTurnItemID
+		}
+		targetAgent := strings.TrimSpace(params.TargetAgent)
+		targetSupportsApproval := agentSupportsApproval(targetAgent)
+		if params.TargetSupportsApproval != nil {
+			targetSupportsApproval = *params.TargetSupportsApproval
+		}
+		res, err := svc.delivery.AdmitSend(ctx, delivery.SendRequest{
+			SessionID:              sess.ID,
+			Epoch:                  state.Epoch,
+			MessageID:              msgID,
+			Text:                   params.Text,
+			PayloadJSON:            payloadJSON,
+			Mode:                   mode,
+			TargetAgent:            targetAgent,
+			CurrentAgent:           sess.ProviderKind,
+			RequestedPermission:    params.RequestedPermission,
+			TargetSupportsApproval: targetSupportsApproval,
+			OptionsJSON:            params.OptionsJSON,
+			ChildReady:             params.ChildReady,
+			Stopping:               params.Stopping,
+			SteerIntoTurnItemID:    steerTurn,
+			ForceQueue:             params.ForceQueue,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if res.Outcome == delivery.AdmissionImmediate {
+			nextSeq := state.LastSequence + 1
+			if err := svc.journal.UpsertItem(ctx, chatjournal.Item{
+				SessionID:      sess.ID,
+				Epoch:          state.Epoch,
+				ItemID:         msgID,
+				Ordinal:        nextSeq,
+				Revision:       1,
+				Sequence:       nextSeq,
+				TurnItemID:     res.SteerTurnItemID,
+				Kind:           chatjournal.ItemKindMessage,
+				Role:           "user",
+				LifecycleState: "completed",
+				PayloadJSON:    payloadJSON,
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{
+			"session_id": sess.ID,
+			"epoch":      state.Epoch,
+			"message_id": msgID,
+			"admission":  res,
+		}, nil
 	})
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if res.Outcome == delivery.AdmissionImmediate {
-		nextSeq := state.LastSequence + 1
-		if err := svc.journal.UpsertItem(ctx, chatjournal.Item{
-			SessionID:      sess.ID,
-			Epoch:          state.Epoch,
-			ItemID:         msgID,
-			Ordinal:        nextSeq,
-			Revision:       1,
-			Sequence:       nextSeq,
-			TurnItemID:     res.SteerTurnItemID,
-			Kind:           chatjournal.ItemKindMessage,
-			Role:           "user",
-			LifecycleState: "completed",
-			PayloadJSON:    payloadJSON,
-		}); err != nil {
-			return nil, mapChatError(err)
-		}
-	}
-	return map[string]any{
-		"session_id": sess.ID,
-		"epoch":      state.Epoch,
-		"message_id": msgID,
-		"admission":  res,
-	}, nil
 }
 
 func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	svc, err := d.ensureChatService(ctx)
+	sessionID, err := decodeSessionID(raw)
 	if err != nil {
 		return nil, err
 	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	state, err := svc.journal.GetState(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	d.FlushChatStream(params.SessionID)
-	if _, err := svc.db.ExecContext(ctx, `
+	return d.withOpenChatSession(ctx, sessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		state, err := svc.journal.GetState(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		d.FlushChatStream(sessionID)
+		if _, err := svc.db.ExecContext(ctx, `
 		UPDATE chat_state SET active_turn_item_id = '', last_activity_at = ?
-		WHERE session_id = ?`, chatjournal.FormatTime(time.Now().UTC()), params.SessionID); err != nil {
-		return nil, err
-	}
-	if err := svc.delivery.SetPause(ctx, params.SessionID, delivery.PauseEntry{
-		Reason:   delivery.PauseStopped,
-		Sequence: state.LastSequence,
-	}); err != nil {
-		return nil, mapChatError(err)
-	}
-	return map[string]any{"ok": true, "session_id": params.SessionID, "paused": string(delivery.PauseStopped)}, nil
+		WHERE session_id = ?`, chatjournal.FormatTime(time.Now().UTC()), sessionID); err != nil {
+			return nil, err
+		}
+		if err := svc.delivery.SetPause(ctx, sessionID, delivery.PauseEntry{
+			Reason:   delivery.PauseStopped,
+			Sequence: state.LastSequence,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "session_id": sessionID, "paused": string(delivery.PauseStopped)}, nil
+	})
 }
 
 func (d *Daemon) handleChatSessionRewind(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -602,44 +605,29 @@ func (d *Daemon) handleChatSessionRewind(ctx context.Context, raw json.RawMessag
 		strings.TrimSpace(params.ItemID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id and item_id are required"))
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	opID := strings.TrimSpace(params.OperationID)
-	if opID == "" {
-		opID = newDaemonID("rew")
-	}
-	callerKey := strings.TrimSpace(params.CallerKey)
-	if callerKey == "" {
-		callerKey = "rpc"
-	}
-	d.FlushChatStream(params.SessionID)
-	res, err := svc.rewinder.ExecuteRewind(ctx, checkpoints.RewindRequest{
-		OperationID:   opID,
-		CallerKey:     callerKey,
-		SessionID:     params.SessionID,
-		ItemID:        params.ItemID,
-		ExpectedEpoch: params.ExpectedEpoch,
-		RestoreFiles:  params.RestoreFiles,
-	}, checkpoints.RewindHooks{
-		RevertProvider: func(rctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error) {
-			return d.revertChatProvider(rctx, svc, rec)
-		},
+	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		opID := strings.TrimSpace(params.OperationID)
+		if opID == "" {
+			opID = newDaemonID("rew")
+		}
+		callerKey := strings.TrimSpace(params.CallerKey)
+		if callerKey == "" {
+			callerKey = "rpc"
+		}
+		d.FlushChatStream(params.SessionID)
+		return svc.rewinder.ExecuteRewind(ctx, checkpoints.RewindRequest{
+			OperationID:   opID,
+			CallerKey:     callerKey,
+			SessionID:     params.SessionID,
+			ItemID:        params.ItemID,
+			ExpectedEpoch: params.ExpectedEpoch,
+			RestoreFiles:  params.RestoreFiles,
+		}, checkpoints.RewindHooks{
+			RevertProvider: func(rctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error) {
+				return d.revertChatProvider(rctx, svc, rec)
+			},
+		})
 	})
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return res, nil
 }
 
 func (d *Daemon) revertChatProvider(
@@ -707,40 +695,25 @@ func (d *Daemon) handleChatSessionFork(ctx context.Context, raw json.RawMessage)
 		strings.TrimSpace(params.ThroughItemID) == "" {
 		return nil, invalidParamsErr(errors.New("source_session_id and through_item_id are required"))
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SourceSessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	newID := strings.TrimSpace(params.NewSessionID)
-	if newID == "" {
-		newID = newDaemonID("chat")
-	}
-	tier := params.PreferredTier
-	if tier == "" {
-		tier = handoff.ForkTierPortable
-	}
-	res, err := handoff.ExecuteFork(ctx, svc.db, nil, handoff.ForkRequest{
-		SourceSessionID: params.SourceSessionID,
-		NewSessionID:    newID,
-		ThroughItemID:   params.ThroughItemID,
-		Capability: handoff.ForkCapability{
-			Preferred:             tier,
-			AllowPortableFallback: true,
-		},
+	return d.withOpenChatSession(ctx, params.SourceSessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		newID := strings.TrimSpace(params.NewSessionID)
+		if newID == "" {
+			newID = newDaemonID("chat")
+		}
+		tier := params.PreferredTier
+		if tier == "" {
+			tier = handoff.ForkTierPortable
+		}
+		return handoff.ExecuteFork(ctx, svc.db, nil, handoff.ForkRequest{
+			SourceSessionID: params.SourceSessionID,
+			NewSessionID:    newID,
+			ThroughItemID:   params.ThroughItemID,
+			Capability: handoff.ForkCapability{
+				Preferred:             tier,
+				AllowPortableFallback: true,
+			},
+		})
 	})
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return res, nil
 }
 
 func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -758,61 +731,50 @@ func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessa
 		strings.TrimSpace(params.TargetAgent) == "" {
 		return nil, invalidParamsErr(errors.New("session_id and target_agent are required"))
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	state, err := svc.journal.GetState(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	targetAgent := strings.TrimSpace(params.TargetAgent)
-	supportsApproval := agentSupportsApproval(targetAgent)
-	if params.TargetSupportsApproval != nil {
-		supportsApproval = *params.TargetSupportsApproval
-	}
-	sw, err := handoff.PrepareHarnessSwitch(ctx, svc.db, nil, handoff.HarnessSwitchRequest{
-		SessionID:              params.SessionID,
-		TargetProvider:         targetAgent,
-		TargetModel:            strings.TrimSpace(params.TargetModel),
-		RequestedPermission:    params.RequestedPermission,
-		TargetSupportsApproval: supportsApproval,
-	})
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	autoResumed, err := svc.delivery.AutoResumeUsageLimitOnAgentSwitch(
-		ctx, params.SessionID, sw.FromProvider, sw.ToProvider, state.LastSequence,
-	)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if params.Commit {
-		if err := handoff.CommitHarnessSwitch(
-			ctx, svc.db, nil, params.SessionID, strings.TrimSpace(params.NewProviderSessionID),
-		); err != nil {
-			return nil, mapChatError(err)
+	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		state, err := svc.journal.GetState(ctx, params.SessionID)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return map[string]any{
-		"session_id":        params.SessionID,
-		"from_agent":        sw.FromProvider,
-		"target_agent":      sw.ToProvider,
-		"effective_mode":    sw.EffectiveMode,
-		"restored_original": sw.RestoredOriginal,
-		"divider_item_id":   sw.DividerItemID,
-		"context_required":  sw.ContextRequired,
-		"auto_resumed":      autoResumed,
-	}, nil
+		targetAgent := strings.TrimSpace(params.TargetAgent)
+		supportsApproval := agentSupportsApproval(targetAgent)
+		if params.TargetSupportsApproval != nil {
+			supportsApproval = *params.TargetSupportsApproval
+		}
+		sw, err := handoff.PrepareHarnessSwitch(ctx, svc.db, nil, handoff.HarnessSwitchRequest{
+			SessionID:              params.SessionID,
+			TargetProvider:         targetAgent,
+			TargetModel:            strings.TrimSpace(params.TargetModel),
+			RequestedPermission:    params.RequestedPermission,
+			TargetSupportsApproval: supportsApproval,
+		})
+		if err != nil {
+			return nil, err
+		}
+		autoResumed, err := svc.delivery.AutoResumeUsageLimitOnAgentSwitch(
+			ctx, params.SessionID, sw.FromProvider, sw.ToProvider, state.LastSequence,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if params.Commit {
+			if err := handoff.CommitHarnessSwitch(
+				ctx, svc.db, nil, params.SessionID, strings.TrimSpace(params.NewProviderSessionID),
+			); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{
+			"session_id":        params.SessionID,
+			"from_agent":        sw.FromProvider,
+			"target_agent":      sw.ToProvider,
+			"effective_mode":    sw.EffectiveMode,
+			"restored_original": sw.RestoredOriginal,
+			"divider_item_id":   sw.DividerItemID,
+			"context_required":  sw.ContextRequired,
+			"auto_resumed":      autoResumed,
+		}, nil
+	})
 }
 
 func (d *Daemon) handleChatHistoryPage(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -826,52 +788,41 @@ func (d *Daemon) handleChatHistoryPage(ctx context.Context, raw json.RawMessage)
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id is required"))
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	page, err := svc.journal.ReadHistoryPage(ctx, params.SessionID, chatjournal.HistoryPageRequest{
-		Epoch:          params.Epoch,
-		BeforeSequence: params.BeforeSequence,
-		Limit:          params.Limit,
-		BudgetBytes:    params.BudgetBytes,
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		return svc.journal.ReadHistoryPage(ctx, params.SessionID, chatjournal.HistoryPageRequest{
+			Epoch:          params.Epoch,
+			BeforeSequence: params.BeforeSequence,
+			Limit:          params.Limit,
+			BudgetBytes:    params.BudgetBytes,
+		})
 	})
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return page, nil
 }
 
 func (d *Daemon) handleChatQueueList(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
-		Epoch     string `json:"epoch,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	svc, err := d.ensureChatService(ctx)
+	sessionID, explicitEpoch, err := decodeSessionEpoch(raw)
 	if err != nil {
 		return nil, err
 	}
-	epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	cards, err := listQueueCards(ctx, svc.db, params.SessionID, epoch)
-	if err != nil {
-		return nil, err
-	}
-	rev, err := svc.delivery.QueueRevision(ctx, params.SessionID, epoch)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return map[string]any{
-		"session_id":     params.SessionID,
-		"epoch":          epoch,
-		"queue_revision": rev,
-		"cards":          cards,
-	}, nil
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		epoch, err := resolveChatEpoch(ctx, svc, sessionID, explicitEpoch)
+		if err != nil {
+			return nil, err
+		}
+		cards, err := queryQueueCards(ctx, svc.db, sessionID, epoch)
+		if err != nil {
+			return nil, err
+		}
+		rev, err := svc.delivery.QueueRevision(ctx, sessionID, epoch)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"session_id":     sessionID,
+			"epoch":          epoch,
+			"queue_revision": rev,
+			"cards":          cards,
+		}, nil
+	})
 }
 
 func (d *Daemon) handleChatQueueEdit(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -894,58 +845,90 @@ func (d *Daemon) handleChatQueueEdit(ctx context.Context, raw json.RawMessage) (
 		strings.TrimSpace(params.MessageID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id and message_id are required"))
 	}
+	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		payloadPtr := params.PayloadJSON
+		if payloadPtr == nil && params.Text != nil {
+			b, _ := json.Marshal(map[string]any{"text": *params.Text})
+			encoded := string(b)
+			payloadPtr = &encoded
+		}
+		supportsApproval := true
+		if params.TargetSupportsApproval != nil {
+			supportsApproval = *params.TargetSupportsApproval
+		} else if params.TargetAgent != nil && strings.TrimSpace(*params.TargetAgent) != "" {
+			supportsApproval = agentSupportsApproval(strings.TrimSpace(*params.TargetAgent))
+		}
+		res, err := svc.delivery.EditQueuedCard(ctx, delivery.EditQueuedCardRequest{
+			SessionID:              params.SessionID,
+			Epoch:                  epoch,
+			MessageID:              params.MessageID,
+			OwnerID:                params.OwnerID,
+			CallerKey:              params.CallerKey,
+			EditID:                 params.EditID,
+			PayloadJSON:            payloadPtr,
+			TargetAgent:            params.TargetAgent,
+			OptionsJSON:            params.OptionsJSON,
+			RequestedPermission:    params.RequestedPermission,
+			TargetSupportsApproval: supportsApproval,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":             true,
+			"message_id":     params.MessageID,
+			"queue_revision": res.QueueRevision,
+			"effective_mode": res.EffectiveMode,
+		}, nil
+	})
+}
+
+func (d *Daemon) withChatQueueMutationTx(
+	ctx context.Context,
+	sessionID, explicitEpoch, leaseMessageID string,
+	fn func(tx *sql.Tx, epoch string) error,
+) (string, error) {
 	svc, err := d.ensureChatService(ctx)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	svc.sendMu.Lock()
 	defer svc.sendMu.Unlock()
 
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
+	epoch, err := resolveChatEpoch(ctx, svc, sessionID, explicitEpoch)
 	if err != nil {
-		return nil, mapChatError(err)
+		return "", mapChatError(err)
 	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
+	tx, err := svc.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, mapChatError(err)
+		return "", err
 	}
-	payloadPtr := params.PayloadJSON
-	if payloadPtr == nil && params.Text != nil {
-		b, _ := json.Marshal(map[string]any{"text": *params.Text})
-		encoded := string(b)
-		payloadPtr = &encoded
+	defer func() { _ = tx.Rollback() }()
+
+	now := chatjournal.FormatTime(time.Now().UTC())
+	if err := purgeExpiredQueueEditLeasesTx(ctx, tx, sessionID, epoch, now); err != nil {
+		return "", err
 	}
-	supportsApproval := true
-	if params.TargetSupportsApproval != nil {
-		supportsApproval = *params.TargetSupportsApproval
-	} else if params.TargetAgent != nil && strings.TrimSpace(*params.TargetAgent) != "" {
-		supportsApproval = agentSupportsApproval(strings.TrimSpace(*params.TargetAgent))
+	if blocked, err := hasActiveEditLeaseTx(ctx, tx, sessionID, epoch, leaseMessageID, now); err != nil {
+		return "", err
+	} else if blocked {
+		return "", mapChatError(delivery.ErrQueueEditLeaseActive)
 	}
-	res, err := svc.delivery.EditQueuedCard(ctx, delivery.EditQueuedCardRequest{
-		SessionID:              params.SessionID,
-		Epoch:                  epoch,
-		MessageID:              params.MessageID,
-		OwnerID:                params.OwnerID,
-		CallerKey:              params.CallerKey,
-		EditID:                 params.EditID,
-		PayloadJSON:            payloadPtr,
-		TargetAgent:            params.TargetAgent,
-		OptionsJSON:            params.OptionsJSON,
-		RequestedPermission:    params.RequestedPermission,
-		TargetSupportsApproval: supportsApproval,
-	})
+	if err := fn(tx, epoch); err != nil {
+		return "", mapChatError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	rev, err := svc.delivery.QueueRevision(ctx, sessionID, epoch)
 	if err != nil {
-		return nil, mapChatError(err)
+		return "", mapChatError(err)
 	}
-	return map[string]any{
-		"ok":             true,
-		"message_id":     params.MessageID,
-		"queue_revision": res.QueueRevision,
-		"effective_mode": res.EffectiveMode,
-	}, nil
+	return rev, nil
 }
 
 func (d *Daemon) handleChatQueueReorder(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -959,77 +942,52 @@ func (d *Daemon) handleChatQueueReorder(ctx context.Context, raw json.RawMessage
 		len(params.MessageIDs) == 0 {
 		return nil, invalidParamsErr(errors.New("session_id and message_ids are required"))
 	}
-	svc, err := d.ensureChatService(ctx)
+	rev, err := d.withChatQueueMutationTx(
+		ctx, params.SessionID, params.Epoch, "",
+		func(tx *sql.Tx, epoch string) error {
+			existing, err := queryQueueCards(ctx, tx, params.SessionID, epoch)
+			if err != nil {
+				return err
+			}
+			present := make(map[string]struct{}, len(existing))
+			for _, c := range existing {
+				present[c.MessageID] = struct{}{}
+			}
+			ordered := make([]string, 0, len(existing))
+			seen := make(map[string]struct{}, len(existing))
+			for _, id := range params.MessageIDs {
+				if _, ok := present[id]; !ok {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				ordered = append(ordered, id)
+			}
+			for _, c := range existing {
+				if _, dup := seen[c.MessageID]; !dup {
+					ordered = append(ordered, c.MessageID)
+				}
+			}
+			for i, id := range ordered {
+				res, err := tx.ExecContext(ctx, `
+					UPDATE chat_queue_cards SET position = ?
+					WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
+					float64(i+1), params.SessionID, epoch, id,
+				)
+				if err != nil {
+					return err
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					return delivery.ErrNotFound
+				}
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-
-	epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	tx, err := svc.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	now := chatjournal.FormatTime(time.Now().UTC())
-	if err := purgeExpiredQueueEditLeasesTx(ctx, tx, params.SessionID, epoch, now); err != nil {
-		return nil, err
-	}
-	if blocked, err := hasAnyActiveEditLeaseTx(ctx, tx, params.SessionID, epoch, now); err != nil {
-		return nil, err
-	} else if blocked {
-		return nil, mapChatError(delivery.ErrQueueEditLeaseActive)
-	}
-
-	existing, err := listQueueCardsTx(ctx, tx, params.SessionID, epoch)
-	if err != nil {
-		return nil, err
-	}
-	present := make(map[string]struct{}, len(existing))
-	for _, c := range existing {
-		present[c.MessageID] = struct{}{}
-	}
-	ordered := make([]string, 0, len(existing))
-	seen := make(map[string]struct{}, len(existing))
-	for _, id := range params.MessageIDs {
-		if _, ok := present[id]; !ok {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		ordered = append(ordered, id)
-	}
-	for _, c := range existing {
-		if _, dup := seen[c.MessageID]; !dup {
-			ordered = append(ordered, c.MessageID)
-		}
-	}
-	for i, id := range ordered {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE chat_queue_cards SET position = ?
-			WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
-			float64(i+1), params.SessionID, epoch, id,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil, mapChatError(delivery.ErrNotFound)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	rev, err := svc.delivery.QueueRevision(ctx, params.SessionID, epoch)
-	if err != nil {
-		return nil, mapChatError(err)
 	}
 	return map[string]any{"ok": true, "queue_revision": rev}, nil
 }
@@ -1045,50 +1003,24 @@ func (d *Daemon) handleChatQueueRemove(ctx context.Context, raw json.RawMessage)
 		strings.TrimSpace(params.MessageID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id and message_id are required"))
 	}
-	svc, err := d.ensureChatService(ctx)
+	rev, err := d.withChatQueueMutationTx(
+		ctx, params.SessionID, params.Epoch, params.MessageID,
+		func(tx *sql.Tx, epoch string) error {
+			res, err := tx.ExecContext(ctx, `
+				DELETE FROM chat_queue_cards
+				WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
+				params.SessionID, epoch, params.MessageID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return delivery.ErrNotFound
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-
-	epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	tx, err := svc.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	now := chatjournal.FormatTime(time.Now().UTC())
-	if err := purgeExpiredQueueEditLeasesTx(ctx, tx, params.SessionID, epoch, now); err != nil {
-		return nil, err
-	}
-	if blocked, err := hasConflictingEditLeaseTx(
-		ctx, tx, params.SessionID, epoch, params.MessageID, "", "", "", now,
-	); err != nil {
-		return nil, err
-	} else if blocked {
-		return nil, mapChatError(delivery.ErrQueueEditLeaseActive)
-	}
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM chat_queue_cards
-		WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
-		params.SessionID, epoch, params.MessageID)
-	if err != nil {
-		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, mapChatError(delivery.ErrNotFound)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	rev, err := svc.delivery.QueueRevision(ctx, params.SessionID, epoch)
-	if err != nil {
-		return nil, mapChatError(err)
 	}
 	return map[string]any{"ok": true, "message_id": params.MessageID, "queue_revision": rev}, nil
 }
@@ -1109,82 +1041,53 @@ func (d *Daemon) handleChatQueueSendAll(ctx context.Context, raw json.RawMessage
 		strings.TrimSpace(params.ExpectedRevision) == "" {
 		return nil, invalidParamsErr(errors.New("session_id and expected_revision are required"))
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	opID := strings.TrimSpace(params.ClientOpID)
-	if opID == "" {
-		opID = newDaemonID("sendall")
-	}
-	res, err := svc.delivery.SendAll(ctx, delivery.SendAllRequest{
-		SessionID:           params.SessionID,
-		Epoch:               epoch,
-		ClientOpID:          opID,
-		ExpectedRevision:    params.ExpectedRevision,
-		MessageIDs:          params.MessageIDs,
-		LiveTurnItemID:      params.LiveTurnItemID,
-		CurrentAgent:        sess.ProviderKind,
-		ChildReady:          params.ChildReady,
-		Stopping:            params.Stopping,
-		TargetApprovalCheck: agentSupportsApproval,
+	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, sess chatjournal.Session) (any, error) {
+		epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		opID := strings.TrimSpace(params.ClientOpID)
+		if opID == "" {
+			opID = newDaemonID("sendall")
+		}
+		return svc.delivery.SendAll(ctx, delivery.SendAllRequest{
+			SessionID:           params.SessionID,
+			Epoch:               epoch,
+			ClientOpID:          opID,
+			ExpectedRevision:    params.ExpectedRevision,
+			MessageIDs:          params.MessageIDs,
+			LiveTurnItemID:      params.LiveTurnItemID,
+			CurrentAgent:        sess.ProviderKind,
+			ChildReady:          params.ChildReady,
+			Stopping:            params.Stopping,
+			TargetApprovalCheck: agentSupportsApproval,
+		})
 	})
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return res, nil
 }
 
 func (d *Daemon) handleChatQueueResume(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
-		Epoch     string `json:"epoch,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	svc, err := d.ensureChatService(ctx)
+	sessionID, explicitEpoch, err := decodeSessionEpoch(raw)
 	if err != nil {
 		return nil, err
 	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-	sess, err := svc.journal.GetSession(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return nil, err
-	}
-	state, err := svc.journal.GetState(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	epoch := params.Epoch
-	if epoch == "" {
-		epoch = state.Epoch
-	}
-	if err := svc.delivery.ResumeQueue(ctx, params.SessionID, epoch, state.LastSequence); err != nil {
-		return nil, mapChatError(err)
-	}
-	rev, err := svc.delivery.QueueRevision(ctx, params.SessionID, epoch)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	return map[string]any{"ok": true, "session_id": params.SessionID, "queue_revision": rev}, nil
+	return d.withOpenChatSession(ctx, sessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		state, err := svc.journal.GetState(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		epoch := explicitEpoch
+		if epoch == "" {
+			epoch = state.Epoch
+		}
+		if err := svc.delivery.ResumeQueue(ctx, sessionID, epoch, state.LastSequence); err != nil {
+			return nil, err
+		}
+		rev, err := svc.delivery.QueueRevision(ctx, sessionID, epoch)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "session_id": sessionID, "queue_revision": rev}, nil
+	})
 }
 
 func (d *Daemon) handleChatModelsList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1197,93 +1100,85 @@ func (d *Daemon) handleChatModelsList(ctx context.Context, raw json.RawMessage) 
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.AgentKind) == "" {
 		return nil, invalidParamsErr(errors.New("agent_kind is required"))
 	}
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	scopeKey := strings.TrimSpace(params.ScopeKey)
-	if scopeKey == "" {
-		scopeKey = strings.TrimSpace(params.AgentKind)
-	}
-	scope := catalog.Scope{
-		ScopeKey:   scopeKey,
-		AccountKey: strings.TrimSpace(params.AccountKey),
-		AgentKind:  strings.TrimSpace(params.AgentKind),
-		InputStamp: strings.TrimSpace(params.InputStamp),
-	}
-	entry, err := svc.catalog.GetOrProbe(ctx, scope, d.opts.CatalogProbe)
-	if err != nil {
-		if errors.Is(err, catalog.ErrInvalidArgument) && d.opts.CatalogProbe == nil {
-			return catalog.Entry{
-				ScopeKey:  scope.ScopeKey,
-				AgentKind: scope.AgentKind,
-				Status:    catalog.StatusUnavailable,
-				Models:    []catalog.ModelInfo{},
-			}, nil
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		scopeKey := strings.TrimSpace(params.ScopeKey)
+		if scopeKey == "" {
+			scopeKey = strings.TrimSpace(params.AgentKind)
 		}
-		return nil, mapChatError(err)
-	}
-	return entry, nil
+		scope := catalog.Scope{
+			ScopeKey:   scopeKey,
+			AccountKey: strings.TrimSpace(params.AccountKey),
+			AgentKind:  strings.TrimSpace(params.AgentKind),
+			InputStamp: strings.TrimSpace(params.InputStamp),
+		}
+		entry, err := svc.catalog.GetOrProbe(ctx, scope, d.opts.CatalogProbe)
+		if err != nil {
+			if errors.Is(err, catalog.ErrInvalidArgument) && d.opts.CatalogProbe == nil {
+				return catalog.Entry{
+					ScopeKey:  scope.ScopeKey,
+					AgentKind: scope.AgentKind,
+					Status:    catalog.StatusUnavailable,
+					Models:    []catalog.ModelInfo{},
+				}, nil
+			}
+			return nil, err
+		}
+		return entry, nil
+	})
 }
 
 func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	svc, err := d.ensureChatService(ctx)
+	sessionID, err := decodeSessionID(raw)
 	if err != nil {
 		return nil, err
 	}
-	state, err := svc.journal.GetState(ctx, params.SessionID)
-	if err != nil {
-		return nil, mapChatError(err)
-	}
-	topic := chatTopic(params.SessionID)
-	if err := d.server.SubscribeConn(ctx, topic); err != nil {
-		if errors.Is(err, ipc.ErrNoConnInContext) {
-			return nil, invalidParamsErr(err)
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		state, err := svc.journal.GetState(ctx, sessionID)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	svc.streamMu.Lock()
-	if st, ok := svc.streams[params.SessionID]; ok {
-		st.mu.Lock()
-		st.encoder = chatjournal.NewTextAppendEncoder(chatjournal.TextAppendCaps{
-			TextAppend:       true,
-			ToolOutputAppend: true,
-		})
-		st.mu.Unlock()
-	}
-	svc.streamMu.Unlock()
-	return map[string]any{
-		"ok":                 true,
-		"session_id":         params.SessionID,
-		"topic":              topic,
-		"epoch":              state.Epoch,
-		"last_sequence":      state.LastSequence,
-		"text_append":        true,
-		"tool_output_append": true,
-	}, nil
+		topic := chatTopic(sessionID)
+		if err := d.server.SubscribeConn(ctx, topic); err != nil {
+			if errors.Is(err, ipc.ErrNoConnInContext) {
+				return nil, invalidParamsErr(err)
+			}
+			return nil, err
+		}
+		svc.streamMu.Lock()
+		if st, ok := svc.streams[sessionID]; ok {
+			st.mu.Lock()
+			st.encoder = chatjournal.NewTextAppendEncoder(chatjournal.TextAppendCaps{
+				TextAppend:       true,
+				ToolOutputAppend: true,
+			})
+			st.mu.Unlock()
+		}
+		svc.streamMu.Unlock()
+		return map[string]any{
+			"ok":                 true,
+			"session_id":         sessionID,
+			"topic":              topic,
+			"epoch":              state.Epoch,
+			"last_sequence":      state.LastSequence,
+			"text_append":        true,
+			"tool_output_append": true,
+		}, nil
+	})
 }
 
 func (d *Daemon) handleChatUnsubscribe(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		SessionID string `json:"session_id"`
+	sessionID, err := decodeSessionID(raw)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	topic := chatTopic(params.SessionID)
+	topic := chatTopic(sessionID)
 	if err := d.server.UnsubscribeConn(ctx, topic); err != nil {
 		if errors.Is(err, ipc.ErrNoConnInContext) {
 			return nil, invalidParamsErr(err)
 		}
 		return nil, err
 	}
-	return map[string]any{"ok": true, "session_id": params.SessionID, "topic": topic}, nil
+	return map[string]any{"ok": true, "session_id": sessionID, "topic": topic}, nil
 }
 
 func resolveChatEpoch(ctx context.Context, svc *chatService, sessionID, explicit string) (string, error) {
@@ -1295,14 +1190,6 @@ func resolveChatEpoch(ctx context.Context, svc *chatService, sessionID, explicit
 		return "", err
 	}
 	return st.Epoch, nil
-}
-
-func listQueueCards(ctx context.Context, db *sql.DB, sessionID, epoch string) ([]delivery.QueueCard, error) {
-	return queryQueueCards(ctx, db, sessionID, epoch)
-}
-
-func listQueueCardsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]delivery.QueueCard, error) {
-	return queryQueueCards(ctx, tx, sessionID, epoch)
 }
 
 type sqlQuerier interface {
@@ -1358,36 +1245,15 @@ func purgeExpiredQueueEditLeasesTx(ctx context.Context, tx *sql.Tx, sessionID, e
 	return err
 }
 
-func hasAnyActiveEditLeaseTx(ctx context.Context, tx *sql.Tx, sessionID, epoch, now string) (bool, error) {
-	var n int
-	err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM chat_edit_leases
-		WHERE session_id = ? AND epoch = ? AND expires_at > ?`,
-		sessionID, epoch, now,
-	).Scan(&n)
-	return n > 0, err
-}
-
-func hasConflictingEditLeaseTx(
-	ctx context.Context,
-	tx *sql.Tx,
-	sessionID, epoch, messageID, ownerID, callerKey, editID, now string,
-) (bool, error) {
-	var n int
-	if ownerID != "" && callerKey != "" && editID != "" {
-		err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM chat_edit_leases
-			WHERE session_id = ? AND epoch = ? AND message_id = ? AND expires_at > ?
-			  AND NOT (owner_id = ? AND caller_key = ? AND edit_id = ?)`,
-			sessionID, epoch, messageID, now, ownerID, callerKey, editID,
-		).Scan(&n)
-		return n > 0, err
+func hasActiveEditLeaseTx(ctx context.Context, tx *sql.Tx, sessionID, epoch, messageID, now string) (bool, error) {
+	query := `SELECT COUNT(*) FROM chat_edit_leases WHERE session_id = ? AND epoch = ? AND expires_at > ?`
+	args := []any{sessionID, epoch, now}
+	if messageID != "" {
+		query += ` AND message_id = ?`
+		args = append(args, messageID)
 	}
-	err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM chat_edit_leases
-		WHERE session_id = ? AND epoch = ? AND message_id = ? AND expires_at > ?`,
-		sessionID, epoch, messageID, now,
-	).Scan(&n)
+	var n int
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&n)
 	return n > 0, err
 }
 

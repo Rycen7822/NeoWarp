@@ -178,20 +178,22 @@ func RenderMessageRail(
 
 	ui.Show(showRail, func() {
 		rail := ui.Column().Role(ui.RoleRegion).Label("Message rail").Focusable().Style(
-			s.Position(s.Absolute),
-			s.Top(12),
-			s.Bottom(12),
-			s.Right(6),
-			s.ZIndex(4),
-			s.Width(28),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Gap(4),
-			s.Padding(6, 4),
-			s.Radius(10),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface1),
+				kit.Color(p.Outline),
+				10,
+				s.Position(s.Absolute),
+				s.Top(12),
+				s.Bottom(12),
+				s.Right(6),
+				s.ZIndex(4),
+				s.Width(28),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(4),
+				s.Padding(6, 4),
+			)...,
 		)
 
 		rail.OnKey(func(ev ui.KeyEvent) bool {
@@ -280,13 +282,7 @@ func RenderMessageRail(
 		ui.Show(previewOpen, func() {
 			ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
 				panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().Style(
-					s.MaxWidth(240),
-					s.Padding(8),
-					s.Gap(4),
-					s.Radius(float32(r.ControlRadius)),
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
+					chatPopoverAttrs(t, 8, 4, s.MaxWidth(240))...,
 				)
 				ui.Dynamic(func() {
 					entries := EffectiveOutline(state)
@@ -318,26 +314,10 @@ func RenderMessageRail(
 					}
 					return false
 				}).Style(
-					s.Width(280),
-					s.MaxHeight(300),
-					s.Padding(8),
-					s.Gap(6),
-					s.Radius(float32(r.ControlRadius)),
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
+					chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300))...,
 				)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.TextInput(searchQuery).Placeholder("Filter messages...").Label("Filter rail messages").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.Grow(1),
-						s.Padding(4, 6),
-						s.Radius(float32(r.ControlRadius)),
-						s.Background(kit.Color(p.Raw.Background)),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.BorderWidth(float32(r.PanelSeparatorWidth)),
-						s.BorderColor(kit.Color(p.Outline)),
-					)
+					chatTextInput(t, searchQuery, "Filter messages...", "Filter rail messages", s.Grow(1), s.Padding(4, 6))
 					codeHeaderAction(t, icons.Close, "", "Close jump list", func() {
 						jumpListOpen.Set(false)
 					})

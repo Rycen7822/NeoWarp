@@ -346,13 +346,8 @@ func (s *PRWatchStore) Register(ctx context.Context, botID, itemUID, prRef, disp
 	expStr := exp.Format(tsFormat)
 	id := newUID("prw")
 
-	var itemArg, dispArg any
-	if strings.TrimSpace(itemUID) != "" {
-		itemArg = itemUID
-	}
-	if strings.TrimSpace(dispatchID) != "" {
-		dispArg = dispatchID
-	}
+	itemArg := nullableStringArg(itemUID)
+	dispArg := nullableStringArg(dispatchID)
 
 	unlock := s.lockWatch(id)
 	defer unlock()
@@ -483,10 +478,7 @@ func (s *PRWatchStore) lockWatch(watchID string) func() {
 }
 
 func (s *PRWatchStore) saveDecisionLocked(ctx context.Context, w PRWatchRecord) error {
-	var expArg any
-	if w.ExpiresAt != nil {
-		expArg = w.ExpiresAt.UTC().Format(tsFormat)
-	}
+	expArg := nullableTimeArg(w.ExpiresAt)
 	var draftArg any
 	if w.Draft != nil {
 		draftArg = boolToInt(*w.Draft)
@@ -545,13 +537,9 @@ func (s *PRWatchStore) getLocked(ctx context.Context, watchID string) (PRWatchRe
 	if lastEventRaw != "" {
 		w.LastEventAt, _ = time.Parse(time.RFC3339Nano, lastEventRaw)
 	}
-	if expRaw.Valid && expRaw.String != "" {
-		if t, perr := time.Parse(time.RFC3339Nano, expRaw.String); perr == nil {
-			w.ExpiresAt = &t
-			if w.HumanAt.IsZero() {
-				w.HumanAt = t.Add(-PRWatchInactivityCutoff)
-			}
-		}
+	w.ExpiresAt = parseOptionalTimePtr(expRaw)
+	if w.ExpiresAt != nil && w.HumanAt.IsZero() {
+		w.HumanAt = w.ExpiresAt.Add(-PRWatchInactivityCutoff)
 	}
 	if w.Status == "paused" && w.PausedReason == "" {
 		if w.HumanTakeover {

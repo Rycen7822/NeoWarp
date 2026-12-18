@@ -248,6 +248,7 @@ func DecodeAntigravityRecord(rec map[string]any) (string, *ChatMessage) {
 	content := asString(rec["content"])
 	ts, hasTS := parseTimestampMs(rec["created_at"])
 	recordID := "step:" + step
+	meta := transcriptMeta{id: recordID, ts: ts, hasTS: hasTS}
 
 	if (source == "USER_EXPLICIT" || source == "USER") && (typ == "USER_INPUT" || typ == "REQUEST") {
 		raw, hasRaw := ExtractAntigravityUserRequest(content)
@@ -262,25 +263,12 @@ func DecodeAntigravityRecord(rec map[string]any) (string, *ChatMessage) {
 		if text == "" {
 			text = raw
 		}
-		return recordID, &ChatMessage{
-			ID:           recordID,
-			Role:         ChatRoleUser,
-			Blocks:       []ChatBlock{{Type: ChatBlockText, Text: text}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return recordID, meta.textMsg(ChatRoleUser, text)
 	}
 	if source == "MODEL" && typ == "PLANNER_RESPONSE" && strings.TrimSpace(content) != "" {
-		return recordID, &ChatMessage{
-			ID:           recordID,
-			Role:         ChatRoleAssistant,
-			Blocks:       []ChatBlock{{Type: ChatBlockText, Text: content}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-			Model:        trimStr(rec["model"]),
-		}
+		out := meta.textMsg(ChatRoleAssistant, content)
+		out.Model = trimStr(rec["model"])
+		return recordID, out
 	}
 	return "", nil
 }
@@ -458,22 +446,12 @@ func DecodePiLine(line, fallbackID string) *ChatMessage {
 		if typ == "branch_summary" && summary == "" {
 			return nil
 		}
-		if typ == "compaction" && summary == "" {
-			summary = compactionStatusText
-		}
 		ts, hasTS := parseTimestampMs(rec["timestamp"])
-		id := trimStr(rec["id"])
-		if id == "" {
-			id = fallbackID
+		meta := transcriptMeta{id: idOrFallback(rec["id"], fallbackID), ts: ts, hasTS: hasTS}
+		if typ == "compaction" {
+			return meta.compactionMsg(summary)
 		}
-		return &ChatMessage{
-			ID:           id,
-			Role:         ChatRoleSystem,
-			Blocks:       []ChatBlock{{Type: ChatBlockText, Text: summary, Presentation: typ}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.msg(ChatRoleSystem, ChatBlock{Type: ChatBlockText, Text: summary, Presentation: typ})
 	}
 	if msg := asMap(rec["message"]); msg != nil && asString(msg["role"]) == "system" {
 		return nil
@@ -494,21 +472,11 @@ func decodeOmpRecord(rec map[string]any, fallbackID string) *ChatMessage {
 	if typ != "message" && typ != "custom_message" && typ != "compaction" {
 		return nil
 	}
-	id := trimStr(rec["id"])
-	if id == "" {
-		id = fallbackID
-	}
 	ts, hasTS := parseTimestampMs(rec["timestamp"])
+	meta := transcriptMeta{id: idOrFallback(rec["id"], fallbackID), ts: ts, hasTS: hasTS}
 
 	if typ == "compaction" {
-		return &ChatMessage{
-			ID:           id,
-			Role:         ChatRoleSystem,
-			Blocks:       []ChatBlock{{Type: ChatBlockText, Text: compactionStatusText, Presentation: "compaction"}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.compactionMsg(compactionStatusText)
 	}
 	if typ == "custom_message" {
 		if !isTrue(rec["display"]) {
@@ -518,14 +486,7 @@ func decodeOmpRecord(rec map[string]any, fallbackID string) *ChatMessage {
 		if len(blocks) == 0 {
 			return nil
 		}
-		return &ChatMessage{
-			ID:           id,
-			Role:         ChatRoleSystem,
-			Blocks:       blocks,
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.msg(ChatRoleSystem, blocks...)
 	}
 
 	msg := asMap(rec["message"])
@@ -534,30 +495,15 @@ func decodeOmpRecord(rec map[string]any, fallbackID string) *ChatMessage {
 	}
 	role := trimStr(msg["role"])
 	if role == "toolResult" {
-		callID := trimStr(msg["toolCallId"])
-		return &ChatMessage{
-			ID:   id,
-			Role: ChatRoleTool,
-			Blocks: []ChatBlock{{
-				Type:    ChatBlockToolResult,
-				Output:  toolResultText(msg["content"]),
-				CallID:  callID,
-				IsError: isTrue(msg["isError"]),
-			}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.msg(ChatRoleTool, ChatBlock{
+			Type:    ChatBlockToolResult,
+			Output:  toolResultText(msg["content"]),
+			CallID:  trimStr(msg["toolCallId"]),
+			IsError: isTrue(msg["isError"]),
+		})
 	}
 	if role == "bashExecution" || role == "pythonExecution" {
-		return &ChatMessage{
-			ID:           id,
-			Role:         ChatRoleTool,
-			Blocks:       ompExecutionBlocks(role, msg),
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.msg(ChatRoleTool, ompExecutionBlocks(role, msg)...)
 	}
 	if role == "fileMention" {
 		paths := ompFileMentionPaths(msg["files"])
@@ -567,14 +513,7 @@ func decodeOmpRecord(rec map[string]any, fallbackID string) *ChatMessage {
 		for i := range paths {
 			paths[i] = "@" + paths[i]
 		}
-		return &ChatMessage{
-			ID:           id,
-			Role:         ChatRoleSystem,
-			Blocks:       []ChatBlock{{Type: ChatBlockText, Text: strings.Join(paths, "\n")}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.textMsg(ChatRoleSystem, strings.Join(paths, "\n"))
 	}
 	if (role == "custom" || role == "hookMessage") && !isTrue(msg["display"]) {
 		return nil
@@ -582,38 +521,17 @@ func decodeOmpRecord(rec map[string]any, fallbackID string) *ChatMessage {
 	blocks := ompContentBlocks(msg["content"])
 	if len(blocks) == 0 {
 		if role == "assistant" && asString(msg["stopReason"]) == "aborted" {
-			return &ChatMessage{
-				ID:           id,
-				Role:         ChatRoleSystem,
-				Blocks:       []ChatBlock{{Type: ChatBlockText, Text: interruptedStatusText}},
-				TimestampMs:  ts,
-				HasTimestamp: hasTS,
-				Source:       ChatSourceTranscript,
-			}
+			return meta.textMsg(ChatRoleSystem, interruptedStatusText)
 		}
 		return nil
 	}
 	if role == "developer" && hasOmpTodoReminder(blocks) {
-		return &ChatMessage{
-			ID:           id,
-			Role:         ChatRoleSystem,
-			Blocks:       []ChatBlock{{Type: ChatBlockText, Text: "", Presentation: "reply-boundary"}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.msg(ChatRoleSystem, ChatBlock{Type: ChatBlockText, Text: "", Presentation: "reply-boundary"})
 	}
 	if role == "assistant" {
-		out := &ChatMessage{
-			ID:           id,
-			Role:         ChatRoleAssistant,
-			Blocks:       blocks,
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-			Model:        trimStr(msg["model"]),
-			Provider:     trimStr(msg["provider"]),
-		}
+		out := meta.msg(ChatRoleAssistant, blocks...)
+		out.Model = trimStr(msg["model"])
+		out.Provider = trimStr(msg["provider"])
 		stopReason := asString(msg["stopReason"])
 		if stopReason != "aborted" && stopReason != "error" {
 			out.Usage = ompTokenUsage(msg["usage"])
@@ -624,14 +542,7 @@ func decodeOmpRecord(rec map[string]any, fallbackID string) *ChatMessage {
 	if role == "user" {
 		chatRole = ChatRoleUser
 	}
-	return &ChatMessage{
-		ID:           id,
-		Role:         chatRole,
-		Blocks:       blocks,
-		TimestampMs:  ts,
-		HasTimestamp: hasTS,
-		Source:       ChatSourceTranscript,
-	}
+	return meta.msg(chatRole, blocks...)
 }
 
 // DecodeCodexLine decodes one Codex rollout JSONL line into a ChatMessage.
@@ -643,10 +554,7 @@ func DecodeCodexLine(line, fallbackID string) *ChatMessage {
 	ts, hasTS := parseTimestampMs(rec["timestamp"])
 	payload := asMap(rec["payload"])
 	if payload == nil {
-		id := trimStr(rec["id"])
-		if id == "" {
-			id = fallbackID
-		}
+		meta := transcriptMeta{id: idOrFallback(rec["id"], fallbackID), ts: ts, hasTS: hasTS}
 		if asString(rec["type"]) == "message" {
 			role := codexRole(asString(rec["role"]))
 			if role == "" {
@@ -656,25 +564,19 @@ func DecodeCodexLine(line, fallbackID string) *ChatMessage {
 			if len(blocks) == 0 {
 				return nil
 			}
-			return &ChatMessage{
-				ID: id, Role: role, Blocks: blocks,
-				TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-			}
+			return meta.msg(role, blocks...)
 		}
-		return codexResponseItem(rec, id, ts, hasTS)
+		return codexResponseItem(rec, meta)
 	}
-	baseID := trimStr(payload["id"])
-	if baseID == "" {
-		baseID = fallbackID
-	}
+	meta := transcriptMeta{id: idOrFallback(payload["id"], fallbackID), ts: ts, hasTS: hasTS}
 	switch asString(rec["type"]) {
 	case "response_item":
 		if asString(payload["type"]) == "image_generation_call" && isNumber(rec["ordinal"]) {
 			return nil
 		}
-		return codexResponseItem(payload, baseID, ts, hasTS)
+		return codexResponseItem(payload, meta)
 	case "event_msg":
-		return codexEventMessage(payload, baseID, ts, hasTS)
+		return codexEventMessage(payload, meta)
 	default:
 		return nil
 	}
@@ -691,22 +593,13 @@ func DecodeClaudeLine(line, fallbackID string) *ChatMessage {
 	}
 	roleStr := asString(rec["type"])
 	ts, hasTS := parseTimestampMs(rec["timestamp"])
-	recID := trimStr(rec["uuid"])
-	if recID == "" {
-		recID = fallbackID
-	}
+	meta := transcriptMeta{id: idOrFallback(rec["uuid"], fallbackID), ts: ts, hasTS: hasTS}
 	parentID := trimStr(rec["parentUuid"])
 
 	if roleStr == "system" && asString(rec["subtype"]) == "compact_boundary" && !isTrue(rec["isSidechain"]) {
-		return &ChatMessage{
-			ID:           recID,
-			ParentID:     parentID,
-			Role:         ChatRoleSystem,
-			Blocks:       []ChatBlock{{Type: ChatBlockText, Text: compactionStatusText, Presentation: "compaction"}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		out := meta.compactionMsg(compactionStatusText)
+		out.ParentID = parentID
+		return out
 	}
 	if roleStr != "user" && roleStr != "assistant" {
 		return nil
@@ -739,23 +632,11 @@ func DecodeClaudeLine(line, fallbackID string) *ChatMessage {
 			return nil
 		}
 	}
-	id := trimStr(rec["uuid"])
-	if id == "" {
-		id = trimStr(msg["id"])
-	}
-	if id == "" {
-		id = fallbackID
-	}
-	return &ChatMessage{
-		ID:           id,
-		ParentID:     parentID,
-		Role:         claudeResolvedRole(roleStr, blocks, msg["content"]),
-		Blocks:       blocks,
-		TimestampMs:  ts,
-		HasTimestamp: hasTS,
-		Source:       ChatSourceTranscript,
-		Model:        trimStr(msg["model"]),
-	}
+	meta.id = idOrFallback(firstTrimStr(rec["uuid"], msg["id"]), fallbackID)
+	out := meta.msg(claudeResolvedRole(roleStr, blocks, msg["content"]), blocks...)
+	out.ParentID = parentID
+	out.Model = trimStr(msg["model"])
+	return out
 }
 
 // DecodeCopilotLine decodes one GitHub Copilot CLI events.jsonl line.
@@ -773,10 +654,7 @@ func DecodeCopilotLine(line, fallbackID string) *ChatMessage {
 		return nil
 	}
 	ts, hasTS := parseTimestampMs(rec["timestamp"])
-	id := fallbackID
-	if rid := trimStr(rec["id"]); rid != "" {
-		id = fallbackID + ":" + rid
-	}
+	meta := transcriptMeta{id: prefixedID(fallbackID, rec["id"]), ts: ts, hasTS: hasTS}
 	switch typ {
 	case "user.message":
 		src := strings.ToLower(trimStr(data["source"]))
@@ -787,10 +665,7 @@ func DecodeCopilotLine(line, fallbackID string) *ChatMessage {
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleUser, Blocks: []ChatBlock{{Type: ChatBlockText, Text: text}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.textMsg(ChatRoleUser, text)
 	case "assistant.message":
 		var blocks []ChatBlock
 		if text := asString(data["content"]); strings.TrimSpace(text) != "" {
@@ -801,13 +676,9 @@ func DecodeCopilotLine(line, fallbackID string) *ChatMessage {
 			if req == nil {
 				continue
 			}
-			name := trimStr(req["name"])
-			if name == "" {
-				name = "tool"
-			}
 			blocks = append(blocks, ChatBlock{
 				Type:   ChatBlockToolCall,
-				Name:   name,
+				Name:   idOrFallback(req["name"], "tool"),
 				Input:  maybeParseJSON(req["arguments"]),
 				CallID: trimStr(req["toolCallId"]),
 			})
@@ -815,11 +686,9 @@ func DecodeCopilotLine(line, fallbackID string) *ChatMessage {
 		if len(blocks) == 0 {
 			return nil
 		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleAssistant, Blocks: blocks,
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-			Model: trimStr(data["model"]),
-		}
+		out := meta.msg(ChatRoleAssistant, blocks...)
+		out.Model = trimStr(data["model"])
+		return out
 	case "tool.execution_complete":
 		resMap := asMap(data["result"])
 		errMap := asMap(data["error"])
@@ -836,19 +705,12 @@ func DecodeCopilotLine(line, fallbackID string) *ChatMessage {
 		if output == "" && !isErr {
 			return nil
 		}
-		return &ChatMessage{
-			ID:   id,
-			Role: ChatRoleTool,
-			Blocks: []ChatBlock{{
-				Type:    ChatBlockToolResult,
-				Output:  output,
-				CallID:  trimStr(data["toolCallId"]),
-				IsError: isErr,
-			}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		return meta.msg(ChatRoleTool, ChatBlock{
+			Type:    ChatBlockToolResult,
+			Output:  output,
+			CallID:  trimStr(data["toolCallId"]),
+			IsError: isErr,
+		})
 	default:
 		return nil
 	}
@@ -878,93 +740,45 @@ func DecodeGrokLine(line, fallbackID string) *ChatMessage {
 		body = msg
 	}
 	ts, hasTS := parseTimestampMs(rec["timestamp"])
-	id := fallbackID
-	if rid := trimStr(rec["id"]); rid != "" {
-		id = fallbackID + ":" + rid
-	}
+	meta := transcriptMeta{id: prefixedID(fallbackID, rec["id"]), ts: ts, hasTS: hasTS}
 	switch typ {
 	case "user", "assistant":
 		if typ == "user" && (trimStr(rec["synthetic_reason"]) != "" || isGrokBootstrapContext(body["content"])) {
 			return nil
 		}
 		blocks := contentBlocks(body["content"])
+		role := ChatRoleUser
 		if typ == "assistant" {
+			role = ChatRoleAssistant
 			blocks = append(blocks, grokToolCallBlocks(body["tool_calls"])...)
-			if len(blocks) == 0 {
-				return nil
-			}
-			return &ChatMessage{
-				ID: id, Role: ChatRoleAssistant, Blocks: blocks,
-				TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-			}
 		}
 		if len(blocks) == 0 {
 			return nil
 		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleUser, Blocks: blocks,
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.msg(role, blocks...)
 	case "reasoning":
 		text := trimStr(rec["text"])
 		if text == "" {
 			text = codexSummaryText(rec["summary"])
 		}
 		if text == "" {
-			if cm := asMap(rec["content"]); cm != nil {
-				text = trimStr(cm["text"])
-			}
+			text = trimStr(asMap(rec["content"])["text"])
 		}
 		if text == "" {
 			return nil
 		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleReasoning, Blocks: []ChatBlock{{Type: ChatBlockText, Text: text}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.textMsg(ChatRoleReasoning, text)
 	case "backend_tool_call", "tool_call":
-		name := trimStr(asMap(rec["kind"])["tool_type"])
-		if name == "" {
-			name = trimStr(rec["name"])
-		}
-		if name == "" {
-			name = trimStr(rec["tool"])
-		}
-		if name == "" {
-			name = "tool"
-		}
-		input := rec["kind"]
-		if input == nil {
-			input = rec["arguments"]
-		}
-		if input == nil {
-			input = rec["input"]
-		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleAssistant,
-			Blocks:      []ChatBlock{{Type: ChatBlockToolCall, Name: name, Input: input}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		name := firstTrimStr(asMap(rec["kind"])["tool_type"], rec["name"], rec["tool"], "tool")
+		input := firstNonNil(rec["kind"], rec["arguments"], rec["input"])
+		return meta.msg(ChatRoleAssistant, ChatBlock{Type: ChatBlockToolCall, Name: name, Input: input})
 	case "tool_result":
-		rawOut := rec["content"]
-		if rawOut == nil {
-			rawOut = rec["output"]
-		}
-		if rawOut == nil {
-			rawOut = rec["result"]
-		}
-		return &ChatMessage{
-			ID:   id,
-			Role: ChatRoleTool,
-			Blocks: []ChatBlock{{
-				Type:    ChatBlockToolResult,
-				Output:  toolResultText(rawOut),
-				IsError: isTrue(rec["is_error"]) || isTrue(rec["isError"]),
-			}},
-			TimestampMs:  ts,
-			HasTimestamp: hasTS,
-			Source:       ChatSourceTranscript,
-		}
+		rawOut := firstNonNil(rec["content"], rec["output"], rec["result"])
+		return meta.msg(ChatRoleTool, ChatBlock{
+			Type:    ChatBlockToolResult,
+			Output:  toolResultText(rawOut),
+			IsError: isTrue(rec["is_error"]) || isTrue(rec["isError"]),
+		})
 	default:
 		return nil
 	}
@@ -976,23 +790,15 @@ func DecodeOpenCodeLine(line, fallbackID string) *ChatMessage {
 	if rec == nil {
 		return nil
 	}
-	roleStr := trimStr(rec["role"])
-	if roleStr == "" {
-		if info := asMap(rec["info"]); info != nil {
-			roleStr = trimStr(info["role"])
-		}
-	}
+	roleStr := firstTrimStr(rec["role"], asMap(rec["info"])["role"])
 	if roleStr != "user" && roleStr != "assistant" && roleStr != "tool" {
 		return nil
-	}
-	id := trimStr(rec["id"])
-	if id == "" {
-		id = fallbackID
 	}
 	ts, hasTS := parseTimestampMs(rec["timestamp"])
 	if !hasTS {
 		ts, hasTS = parseTimestampMs(rec["created_at"])
 	}
+	meta := transcriptMeta{id: idOrFallback(rec["id"], fallbackID), ts: ts, hasTS: hasTS}
 	blocks := contentBlocks(rec["parts"])
 	if len(blocks) == 0 {
 		blocks = contentBlocks(rec["content"])
@@ -1005,11 +811,9 @@ func DecodeOpenCodeLine(line, fallbackID string) *ChatMessage {
 	if len(blocks) == 0 {
 		return nil
 	}
-	return &ChatMessage{
-		ID: id, Role: ChatRole(roleStr), Blocks: blocks,
-		TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		Model: trimStr(rec["model"]),
-	}
+	out := meta.msg(ChatRole(roleStr), blocks...)
+	out.Model = trimStr(rec["model"])
+	return out
 }
 
 func codexRole(role string) ChatRole {
@@ -1023,7 +827,7 @@ func codexRole(role string) ChatRole {
 	}
 }
 
-func codexResponseItem(payload map[string]any, id string, ts int64, hasTS bool) *ChatMessage {
+func codexResponseItem(payload map[string]any, meta transcriptMeta) *ChatMessage {
 	switch asString(payload["type"]) {
 	case "message":
 		role := codexRole(asString(payload["role"]))
@@ -1034,10 +838,7 @@ func codexResponseItem(payload map[string]any, id string, ts int64, hasTS bool) 
 		if len(blocks) == 0 {
 			return nil
 		}
-		return &ChatMessage{
-			ID: id, Role: role, Blocks: blocks,
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.msg(role, blocks...)
 	case "reasoning":
 		text := trimStr(payload["text"])
 		if text == "" {
@@ -1046,123 +847,69 @@ func codexResponseItem(payload map[string]any, id string, ts int64, hasTS bool) 
 		if text == "" {
 			return nil
 		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleReasoning, Blocks: []ChatBlock{{Type: ChatBlockText, Text: text}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.textMsg(ChatRoleReasoning, text)
 	case "function_call", "local_shell_call", "custom_tool_call":
-		name := trimStr(payload["name"])
-		if name == "" {
-			name = "tool"
-		}
-		input := payload["arguments"]
-		if input == nil {
-			input = payload["input"]
-		}
-		if input == nil {
-			input = payload["action"]
-		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleAssistant,
-			Blocks: []ChatBlock{{
-				Type: ChatBlockToolCall, Name: name, Input: input, CallID: trimStr(payload["call_id"]),
-			}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		name := idOrFallback(payload["name"], "tool")
+		input := firstNonNil(payload["arguments"], payload["input"], payload["action"])
+		return meta.msg(ChatRoleAssistant, ChatBlock{
+			Type: ChatBlockToolCall, Name: name, Input: input, CallID: trimStr(payload["call_id"]),
+		})
 	case "function_call_output", "custom_tool_call_output":
 		outMap := asMap(payload["output"])
 		rawOut := payload["output"]
 		isErr := false
 		if outMap != nil {
 			isErr = isFalse(outMap["success"]) || isTrue(outMap["is_error"])
-			if outMap["content"] != nil {
-				rawOut = outMap["content"]
-			} else if outMap["output"] != nil {
-				rawOut = outMap["output"]
-			}
+			rawOut = firstNonNil(outMap["content"], outMap["output"], rawOut)
 		}
-		return &ChatMessage{
-			ID:   id,
-			Role: ChatRoleTool,
-			Blocks: []ChatBlock{{
-				Type:    ChatBlockToolResult,
-				Output:  toolResultText(rawOut),
-				CallID:  trimStr(payload["call_id"]),
-				IsError: isErr,
-			}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.msg(ChatRoleTool, ChatBlock{
+			Type:    ChatBlockToolResult,
+			Output:  toolResultText(rawOut),
+			CallID:  trimStr(payload["call_id"]),
+			IsError: isErr,
+		})
 	default:
 		return nil
 	}
 }
 
-func codexEventMessage(payload map[string]any, id string, ts int64, hasTS bool) *ChatMessage {
-	switch asString(payload["type"]) {
+func codexEventMessage(payload map[string]any, meta transcriptMeta) *ChatMessage {
+	typ := asString(payload["type"])
+	switch typ {
 	case "turn_aborted":
-		return &ChatMessage{
-			ID: id, Role: ChatRoleSystem,
-			Blocks:      []ChatBlock{{Type: ChatBlockText, Text: interruptedStatusText}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.textMsg(ChatRoleSystem, interruptedStatusText)
 	case "context_compacted":
-		return &ChatMessage{
-			ID: id, Role: ChatRoleSystem,
-			Blocks:      []ChatBlock{{Type: ChatBlockText, Text: compactionStatusText, Presentation: "compaction"}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
-	case "user_message":
+		return meta.compactionMsg(compactionStatusText)
+	case "user_message", "agent_message":
 		text := trimStr(payload["message"])
 		if text == "" {
 			return nil
 		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleUser, Blocks: []ChatBlock{{Type: ChatBlockText, Text: text}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
+		role := ChatRoleUser
+		if typ == "agent_message" {
+			role = ChatRoleAssistant
 		}
-	case "agent_message":
-		text := trimStr(payload["message"])
-		if text == "" {
-			return nil
-		}
-		return &ChatMessage{
-			ID: id, Role: ChatRoleAssistant, Blocks: []ChatBlock{{Type: ChatBlockText, Text: text}},
-			TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-		}
+		return meta.textMsg(role, text)
 	case "item_completed":
 		item := asMap(payload["item"])
 		if item == nil {
 			return nil
 		}
-		itemID := trimStr(item["id"])
-		if itemID == "" {
-			itemID = id
-		}
-		switch asString(item["type"]) {
+		itemMeta := transcriptMeta{id: idOrFallback(item["id"], meta.id), ts: meta.ts, hasTS: meta.hasTS}
+		itemType := asString(item["type"])
+		switch itemType {
 		case "ContextCompaction":
-			return &ChatMessage{
-				ID: itemID, Role: ChatRoleSystem,
-				Blocks:      []ChatBlock{{Type: ChatBlockText, Text: compactionStatusText, Presentation: "compaction"}},
-				TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-			}
-		case "UserMessage", "user_message":
+			return itemMeta.compactionMsg(compactionStatusText)
+		case "UserMessage", "user_message", "AgentMessage", "agent_message":
 			blocks := codexTurnBlocks(item["content"])
 			if len(blocks) == 0 {
 				return nil
 			}
-			return &ChatMessage{
-				ID: itemID, Role: ChatRoleUser, Blocks: blocks,
-				TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
+			role := ChatRoleUser
+			if itemType == "AgentMessage" || itemType == "agent_message" {
+				role = ChatRoleAssistant
 			}
-		case "AgentMessage", "agent_message":
-			blocks := codexTurnBlocks(item["content"])
-			if len(blocks) == 0 {
-				return nil
-			}
-			return &ChatMessage{
-				ID: itemID, Role: ChatRoleAssistant, Blocks: blocks,
-				TimestampMs: ts, HasTimestamp: hasTS, Source: ChatSourceTranscript,
-			}
+			return itemMeta.msg(role, blocks...)
 		}
 	}
 	return nil
@@ -1181,11 +928,7 @@ func codexTurnBlocks(content any) []ChatBlock {
 				blocks = append(blocks, ChatBlock{Type: ChatBlockText, Text: text})
 			}
 		case "image", "Image", "input_image":
-			url := trimStr(item["image_url"])
-			if url == "" {
-				url = trimStr(item["url"])
-			}
-			if url != "" {
+			if url := firstTrimStr(item["image_url"], item["url"]); url != "" {
 				blocks = append(blocks, ChatBlock{Type: ChatBlockImageRef, URL: url})
 			}
 		case "local_image", "LocalImage":
@@ -1218,9 +961,7 @@ func codexSummaryText(raw any) string {
 	var parts []string
 	for _, entry := range asSlice(raw) {
 		if m := asMap(entry); m != nil {
-			if t := trimStr(m["text"]); t != "" {
-				parts = append(parts, t)
-			} else if t := trimStr(m["summary_text"]); t != "" {
+			if t := firstTrimStr(m["text"], m["summary_text"]); t != "" {
 				parts = append(parts, t)
 			}
 		} else if t := trimStr(entry); t != "" {
@@ -1357,24 +1098,15 @@ func contentBlocks(content any) []ChatBlock {
 				out = append(out, ChatBlock{Type: ChatBlockText, Text: t})
 			}
 		case "thinking":
-			t := trimStr(m["thinking"])
-			if t == "" {
-				t = trimStr(m["text"])
-			}
-			if t != "" {
+			if t := firstTrimStr(m["thinking"], m["text"]); t != "" {
 				out = append(out, ChatBlock{Type: ChatBlockText, Text: t})
 			}
 		case "tool_use", "toolCall":
-			name := trimStr(m["name"])
-			if name == "" {
-				name = "tool"
-			}
-			input := m["input"]
-			if input == nil {
-				input = m["arguments"]
-			}
 			out = append(out, ChatBlock{
-				Type: ChatBlockToolCall, Name: name, Input: input, CallID: trimStr(m["id"]),
+				Type:   ChatBlockToolCall,
+				Name:   idOrFallback(m["name"], "tool"),
+				Input:  firstNonNil(m["input"], m["arguments"]),
+				CallID: trimStr(m["id"]),
 			})
 		case "tool_result":
 			out = append(out, ChatBlock{
@@ -1384,19 +1116,13 @@ func contentBlocks(content any) []ChatBlock {
 				IsError: isTrue(m["is_error"]),
 			})
 		case "image", "input_image":
-			url := trimStr(m["url"])
-			if url == "" {
-				url = trimStr(m["image_url"])
-			}
+			url := firstTrimStr(m["url"], m["image_url"])
 			if url == "" {
 				if src := asMap(m["source"]); src != nil {
 					url = trimStr(src["url"])
 					if url == "" && asString(src["type"]) == "base64" {
 						if data := trimStr(src["data"]); data != "" {
-							media := trimStr(src["media_type"])
-							if media == "" {
-								media = "image/png"
-							}
+							media := idOrFallback(src["media_type"], "image/png")
 							url = "data:" + media + ";base64," + data
 						}
 					}
@@ -1435,27 +1161,16 @@ func ompContentBlocks(content any) []ChatBlock {
 				out = append(out, ChatBlock{Type: ChatBlockText, Text: t})
 			}
 		case "thinking":
-			t := trimStr(m["thinking"])
-			if t == "" {
-				t = trimStr(m["text"])
-			}
-			if t != "" {
+			if t := firstTrimStr(m["thinking"], m["text"]); t != "" {
 				out = append(out, ChatBlock{Type: ChatBlockText, Text: t})
 			}
 		case "toolCall":
-			name := trimStr(m["name"])
-			if name == "" {
-				name = "tool"
-			}
 			out = append(out, ChatBlock{
-				Type: ChatBlockToolCall, Name: name, Input: m["arguments"], CallID: trimStr(m["id"]),
+				Type: ChatBlockToolCall, Name: idOrFallback(m["name"], "tool"), Input: m["arguments"], CallID: trimStr(m["id"]),
 			})
 		case "image":
 			if data := trimStr(m["data"]); data != "" && !strings.HasPrefix(data, "blob:") {
-				mime := trimStr(m["mimeType"])
-				if mime == "" {
-					mime = "image/png"
-				}
+				mime := idOrFallback(m["mimeType"], "image/png")
 				out = append(out, ChatBlock{Type: ChatBlockImageRef, URL: "data:" + mime + ";base64," + data})
 			}
 		}
@@ -1475,10 +1190,7 @@ func ompCustomMessageBlocks(rec map[string]any) []ChatBlock {
 		if note == "" {
 			continue
 		}
-		src := trimStr(entry["advisor"])
-		if src == "" {
-			src = "Advisor"
-		}
+		src := idOrFallback(entry["advisor"], "Advisor")
 		sev := trimStr(entry["severity"])
 		if sev != "" {
 			lines = append(lines, fmt.Sprintf("%s (%s): %s", src, sev, note))
@@ -1547,20 +1259,8 @@ func grokToolCallBlocks(raw any) []ChatBlock {
 		if m == nil {
 			continue
 		}
-		name := trimStr(m["name"])
-		if name == "" {
-			name = trimStr(m["tool"])
-		}
-		if name == "" {
-			name = "tool"
-		}
-		input := m["arguments"]
-		if input == nil {
-			input = m["input"]
-		}
-		if input == nil {
-			input = m["args"]
-		}
+		name := firstTrimStr(m["name"], m["tool"], "tool")
+		input := firstNonNil(m["arguments"], m["input"], m["args"])
 		out = append(out, ChatBlock{Type: ChatBlockToolCall, Name: name, Input: maybeParseJSON(input)})
 	}
 	return out
@@ -1765,6 +1465,66 @@ func nonNegInt64(v any) int64 {
 		return n
 	}
 	return 0
+}
+
+type transcriptMeta struct {
+	id    string
+	ts    int64
+	hasTS bool
+}
+
+func (m transcriptMeta) msg(role ChatRole, blocks ...ChatBlock) *ChatMessage {
+	return &ChatMessage{
+		ID:           m.id,
+		Role:         role,
+		Blocks:       blocks,
+		TimestampMs:  m.ts,
+		HasTimestamp: m.hasTS,
+		Source:       ChatSourceTranscript,
+	}
+}
+
+func (m transcriptMeta) textMsg(role ChatRole, text string) *ChatMessage {
+	return m.msg(role, ChatBlock{Type: ChatBlockText, Text: text})
+}
+
+func (m transcriptMeta) compactionMsg(summary string) *ChatMessage {
+	if summary == "" {
+		summary = compactionStatusText
+	}
+	return m.msg(ChatRoleSystem, ChatBlock{Type: ChatBlockText, Text: summary, Presentation: "compaction"})
+}
+
+func idOrFallback(v any, fallback string) string {
+	if s := trimStr(v); s != "" {
+		return s
+	}
+	return fallback
+}
+
+func prefixedID(fallback string, v any) string {
+	if rid := trimStr(v); rid != "" {
+		return fallback + ":" + rid
+	}
+	return fallback
+}
+
+func firstTrimStr(vals ...any) string {
+	for _, v := range vals {
+		if s := trimStr(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func firstNonNil(vals ...any) any {
+	for _, v := range vals {
+		if v != nil {
+			return v
+		}
+	}
+	return nil
 }
 
 func trimStr(v any) string {

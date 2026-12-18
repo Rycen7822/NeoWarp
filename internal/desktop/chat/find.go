@@ -104,20 +104,40 @@ func ScanRowMatches(row *MessageRow, query string) []FindMatch {
 	return out
 }
 
+func resetEmptyFind(state *SessionState, q string) FindResult {
+	res := FindResult{Query: q, Phase: "complete", ActiveIndex: -1}
+	if state != nil && state.Find != nil {
+		state.Find.gen.Add(1)
+		state.Find.Result.Set(res)
+	}
+	return res
+}
+
+func applyMergedFind(
+	state *SessionState,
+	actions ChatActions,
+	rows []*MessageRow,
+	historyHits []FindMatch,
+	q string,
+	firstAnchorHit *FindMatch,
+) FindResult {
+	res := mergeFindPhase(rows, historyHits, q, firstAnchorHit)
+	if state.Find != nil {
+		state.Find.Result.Set(res)
+	}
+	if res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
+		RevealFindMatch(state, actions, res.Matches[res.ActiveIndex])
+	}
+	return res
+}
+
 // RunTwoPhaseFind runs Orca's two-phase transcript search synchronously:
 // Phase 1 scans anchor-first (wrapping around) to pick the nearest hit quickly;
 // Phase 2 aggregates full counts across all loaded rows plus host-backed history.
 func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID string) FindResult {
 	q := strings.TrimSpace(query)
 	if state == nil || q == "" {
-		if state != nil && state.Find != nil {
-			state.Find.gen.Add(1)
-		}
-		res := FindResult{Query: q, Phase: "complete", ActiveIndex: -1}
-		if state != nil && state.Find != nil {
-			state.Find.Result.Set(res)
-		}
-		return res
+		return resetEmptyFind(state, q)
 	}
 	if state.Find != nil {
 		state.Find.gen.Add(1)
@@ -139,14 +159,7 @@ func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID s
 	if actions != nil {
 		historyHits = actions.SearchHistory(q, anchorID)
 	}
-	res := mergeFindPhase(rows, historyHits, q, firstAnchorHit)
-	if state.Find != nil {
-		state.Find.Result.Set(res)
-	}
-	if res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
-		RevealFindMatch(state, actions, res.Matches[res.ActiveIndex])
-	}
-	return res
+	return applyMergedFind(state, actions, rows, historyHits, q, firstAnchorHit)
 }
 
 // StartTwoPhaseFind runs Phase 1 anchor search immediately on the UI thread and
@@ -155,14 +168,7 @@ func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID s
 func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID string) FindResult {
 	q := strings.TrimSpace(query)
 	if state == nil || q == "" {
-		if state != nil && state.Find != nil {
-			state.Find.gen.Add(1)
-		}
-		res := FindResult{Query: q, Phase: "complete", ActiveIndex: -1}
-		if state != nil && state.Find != nil {
-			state.Find.Result.Set(res)
-		}
-		return res
+		return resetEmptyFind(state, q)
 	}
 	var gen uint64
 	if state.Find != nil {
@@ -187,14 +193,7 @@ func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID
 		if actions != nil {
 			historyHits = actions.SearchHistory(q, anchorID)
 		}
-		res := mergeFindPhase(rows, historyHits, q, firstAnchorHit)
-		if state.Find != nil {
-			state.Find.Result.Set(res)
-		}
-		if res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
-			RevealFindMatch(state, actions, res.Matches[res.ActiveIndex])
-		}
-		return res
+		return applyMergedFind(state, actions, rows, historyHits, q, firstAnchorHit)
 	}
 	go func() {
 		historyHits := actions.SearchHistory(q, anchorID)
@@ -202,12 +201,7 @@ func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID
 			if state.Find == nil || state.Find.gen.Load() != gen {
 				return
 			}
-			curRows := state.Rows.Peek()
-			res := mergeFindPhase(curRows, historyHits, q, firstAnchorHit)
-			state.Find.Result.Set(res)
-			if res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
-				RevealFindMatch(state, actions, res.Matches[res.ActiveIndex])
-			}
+			applyMergedFind(state, actions, state.Rows.Peek(), historyHits, q, firstAnchorHit)
 		})
 	}()
 	return anchorRes
@@ -379,21 +373,18 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 		})
 		bar.Children(func() {
 			icons.Render(icons.Search, 14)
-			in := ui.TextInput(state.Find.Query).Placeholder("Find in full chat history...")
-			in.Label("Find in chat").OnChange(func() {
-				StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
-			})
-			in.Style(
-				kit.ApplyUIFont(t.UIFont),
+			in := chatTextInput(
+				t,
+				state.Find.Query,
+				"Find in full chat history...",
+				"Find in chat",
 				s.Grow(1),
 				s.MinWidth(140),
 				s.Padding(4, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Raw.Background)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
 			)
+			in.OnChange(func() {
+				StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
+			})
 
 			kit.TabularText(func() string {
 				res := state.Find.Result.Get()

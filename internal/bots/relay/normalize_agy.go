@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -268,10 +269,8 @@ func ExtractToolsListRequestIDs(body []byte) map[string]bool {
 	if !bytes.Contains(body, []byte("tools/list")) && !bytes.Contains(body, []byte(`tools\/list`)) {
 		return nil
 	}
-	var payload any
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	if err := dec.Decode(&payload); err != nil {
+	payload, err := decodeJSONUseNumber(body)
+	if err != nil {
 		return nil
 	}
 	var entries []any
@@ -338,10 +337,7 @@ func NormalizeToolsListMessage(msg any, matchingIDs map[string]bool) (any, bool)
 		if !changed {
 			return entry, false
 		}
-		cp := make(map[string]any, len(m))
-		for k, v := range m {
-			cp[k] = v
-		}
+		cp := maps.Clone(m)
 		cp["result"] = nextRes
 		return cp, true
 	}
@@ -390,10 +386,7 @@ func normalizeToolsListResult(res any) (any, bool) {
 				nextTools = make([]any, len(tools))
 				copy(nextTools, tools)
 			}
-			tCopy := make(map[string]any, len(tool))
-			for k, v := range tool {
-				tCopy[k] = v
-			}
+			tCopy := maps.Clone(tool)
 			tCopy["inputSchema"] = nextSchema
 			nextTools[i] = tCopy
 		}
@@ -401,10 +394,7 @@ func normalizeToolsListResult(res any) (any, bool) {
 	if nextTools == nil {
 		return res, false
 	}
-	out := make(map[string]any, len(obj))
-	for k, v := range obj {
-		out[k] = v
-	}
+	out := maps.Clone(obj)
 	out["tools"] = nextTools
 	return out, true
 }
@@ -424,11 +414,7 @@ func normalizeSchemaNode(value any, depth int) (any, bool) {
 	changed := false
 	ensureCopy := func() map[string]any {
 		if !changed {
-			cp := make(map[string]any, len(obj)+1)
-			for k, v := range obj {
-				cp[k] = v
-			}
-			out = cp
+			out = maps.Clone(obj)
 			changed = true
 		}
 		return out
@@ -492,9 +478,9 @@ func normalizeSchemaNode(value any, depth int) (any, bool) {
 		next, ch := normalizeSchemaNode(it, depth+1)
 		nextObj, isObj := next.(map[string]any)
 		if isObj && !hasSchemaConstraintKey(nextObj) {
-			filled := make(map[string]any, len(nextObj)+1)
-			for k, v := range nextObj {
-				filled[k] = v
+			filled := maps.Clone(nextObj)
+			if filled == nil {
+				filled = make(map[string]any, 1)
 			}
 			filled["type"] = "string"
 			ensureCopy()["items"] = filled
@@ -529,10 +515,7 @@ func normalizeSchemaMap(m map[string]any, keyword string, depth int) (map[string
 	var out map[string]any
 	ensureCopy := func() map[string]any {
 		if out == nil {
-			out = make(map[string]any, len(m))
-			for k, v := range m {
-				out[k] = v
-			}
+			out = maps.Clone(m)
 		}
 		return out
 	}
@@ -614,9 +597,9 @@ func fallbackItemsFromTuple(tuple any) (map[string]any, bool) {
 		if hasSchemaConstraintKey(only) {
 			return only, true
 		}
-		cp := make(map[string]any, len(only)+1)
-		for k, v := range only {
-			cp[k] = v
+		cp := maps.Clone(only)
+		if cp == nil {
+			cp = make(map[string]any, 1)
 		}
 		cp["type"] = "string"
 		return cp, true
@@ -833,10 +816,7 @@ func streamNormalizedJSON(
 		raw := buf.Bytes()
 		payload := raw
 		if mayNeedSchemaNormalization(raw) {
-			var parsed any
-			dec := json.NewDecoder(bytes.NewReader(raw))
-			dec.UseNumber()
-			if err := dec.Decode(&parsed); err == nil {
+			if parsed, err := decodeJSONUseNumber(raw); err == nil {
 				if norm, changed := NormalizeToolsListMessage(parsed, ids); changed {
 					if encoded, mErr := json.Marshal(norm); mErr == nil {
 						payload = encoded
@@ -1110,10 +1090,8 @@ func normalizeSSEEvent(raw []byte, remaining map[string]bool, stripBOM bool) []b
 		return raw
 	}
 	dataPayload := []byte(strings.Join(dataLines, "\n"))
-	var parsed any
-	dec := json.NewDecoder(bytes.NewReader(dataPayload))
-	dec.UseNumber()
-	if err := dec.Decode(&parsed); err != nil {
+	parsed, err := decodeJSONUseNumber(dataPayload)
+	if err != nil {
 		return raw
 	}
 	matched := takeMatchedRPCIDs(parsed, remaining)

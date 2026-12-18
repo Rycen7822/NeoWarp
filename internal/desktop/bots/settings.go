@@ -51,21 +51,11 @@ func SettingsView(props SettingsProps) ui.Element {
 			lastSynced = data
 			return
 		}
-		if modelSig.Peek() == lastSynced.Model && data.Model != lastSynced.Model {
-			modelSig.Set(data.Model)
-		}
-		if codexSig.Peek() == lastSynced.CodexHome && data.CodexHome != lastSynced.CodexHome {
-			codexSig.Set(data.CodexHome)
-		}
-		if piSig.Peek() == lastSynced.PiAgentDir && data.PiAgentDir != lastSynced.PiAgentDir {
-			piSig.Set(data.PiAgentDir)
-		}
-		if gemSig.Peek() == lastSynced.GeminiDir && data.GeminiDir != lastSynced.GeminiDir {
-			gemSig.Set(data.GeminiDir)
-		}
-		if soulSig.Peek() == lastSynced.SoulText && data.SoulText != lastSynced.SoulText {
-			soulSig.Set(data.SoulText)
-		}
+		syncDraftField(modelSig, lastSynced.Model, data.Model)
+		syncDraftField(codexSig, lastSynced.CodexHome, data.CodexHome)
+		syncDraftField(piSig, lastSynced.PiAgentDir, data.PiAgentDir)
+		syncDraftField(gemSig, lastSynced.GeminiDir, data.GeminiDir)
+		syncDraftField(soulSig, lastSynced.SoulText, data.SoulText)
 		lastSynced = data
 	}, nil)
 
@@ -81,17 +71,7 @@ func SettingsView(props SettingsProps) ui.Element {
 			page := mod.State.SettingsPage.Get()
 			data := mod.State.Settings.Get()
 
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Height(kit.HeaderHeight(r)),
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(0, pad*2),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
+			botsPanelHeader(t, func() {
 				backLbl := "Back"
 				if page == "root" {
 					backLbl = "Done"
@@ -151,6 +131,31 @@ func SettingsView(props SettingsProps) ui.Element {
 	return root
 }
 
+func syncDraftField(sig *ui.Signal[string], prev, cur string) {
+	if sig.Peek() == prev && cur != prev {
+		sig.Set(cur)
+	}
+}
+
+func updateBotSettings(mod *Module, mutate func(*BotSettingsData)) {
+	next := mod.State.Settings.Peek()
+	mutate(&next)
+	mod.State.Settings.Set(next)
+	if mod.Actions != nil {
+		mod.Actions.SaveBotSettings(next)
+	}
+}
+
+func settingsToggle(mod *Module, initial bool, label string, apply func(*BotSettingsData, bool)) {
+	sig := ui.NewSignal(initial)
+	ui.Toggle(sig, label).OnChange(func() {
+		v := sig.Peek()
+		updateBotSettings(mod, func(next *BotSettingsData) {
+			apply(next, v)
+		})
+	})
+}
+
 func renderSettingsRootPage(
 	t kit.Tokens,
 	mod *Module,
@@ -158,15 +163,7 @@ func renderSettingsRootPage(
 	confirmDelete *ui.Signal[bool],
 ) {
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-
-	save := func(next BotSettingsData) {
-		mod.State.Settings.Set(next)
-		if mod.Actions != nil {
-			mod.Actions.SaveBotSettings(next)
-		}
-	}
+	pad := float32(t.Ruler.PanelRadius)
 
 	settingsRow(t, "Agent & Model", strings.TrimSpace(data.Agent+" / "+data.Model), func() {
 		mod.State.SettingsPage.Set("agent")
@@ -182,44 +179,23 @@ func renderSettingsRootPage(
 		mod.State.SettingsPage.Set("cli-homes")
 	})
 
-	lookSig := ui.NewSignal(data.LookAroundEnabled)
-	tidySig := ui.NewSignal(data.TidyUpEnabled)
-	learnSig := ui.NewSignal(data.SkillLearningEnabled)
-	workerApprSig := ui.NewSignal(data.AllowWorkerApprovals)
-
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(pad),
-		s.Gap(8),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-	).Children(func() {
+	ui.Column().Style(botsCardAttrs(t, s.Padding(pad), s.Gap(8))...).Children(func() {
 		ui.Text("Autonomy & Upkeep").Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(p.TextMain)),
 		)
-		ui.Toggle(workerApprSig, "Allow worker approvals (L1/L2 single-use only)").OnChange(func() {
-			next := mod.State.Settings.Peek()
-			next.AllowWorkerApprovals = workerApprSig.Peek()
-			save(next)
+		settingsToggle(mod, data.AllowWorkerApprovals, "Allow worker approvals (L1/L2 single-use only)", func(d *BotSettingsData, v bool) {
+			d.AllowWorkerApprovals = v
 		})
-		ui.Toggle(lookSig, "Look-Around (read-only periodic scan)").OnChange(func() {
-			next := mod.State.Settings.Peek()
-			next.LookAroundEnabled = lookSig.Peek()
-			save(next)
+		settingsToggle(mod, data.LookAroundEnabled, "Look-Around (read-only periodic scan)", func(d *BotSettingsData, v bool) {
+			d.LookAroundEnabled = v
 		})
-		ui.Toggle(tidySig, "Nightly Memory Tidy-Up (tool-free JSON ops)").OnChange(func() {
-			next := mod.State.Settings.Peek()
-			next.TidyUpEnabled = tidySig.Peek()
-			save(next)
+		settingsToggle(mod, data.TidyUpEnabled, "Nightly Memory Tidy-Up (tool-free JSON ops)", func(d *BotSettingsData, v bool) {
+			d.TidyUpEnabled = v
 		})
-		ui.Toggle(learnSig, "Auto-draft SKILL.md proposals (Needs you approval)").OnChange(func() {
-			next := mod.State.Settings.Peek()
-			next.SkillLearningEnabled = learnSig.Peek()
-			save(next)
+		settingsToggle(mod, data.SkillLearningEnabled, "Auto-draft SKILL.md proposals (Needs you approval)", func(d *BotSettingsData, v bool) {
+			d.SkillLearningEnabled = v
 		})
 	})
 
@@ -276,7 +252,6 @@ func renderSettingsRootPage(
 
 func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData, modelSig *ui.Signal[string]) {
 	p := t.Palette
-	r := t.Ruler
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Text("Agent CLI").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
@@ -284,41 +259,27 @@ func renderSettingsAgentPage(t kit.Tokens, mod *Module, data BotSettingsData, mo
 			for _, ag := range []string{"codex", "pi", "agy", "claude"} {
 				choice := ag
 				actionChip(t, choice, "Select agent "+choice, data.Agent == choice, false, func() {
-					next := mod.State.Settings.Peek()
-					next.Agent = choice
-					mod.State.Settings.Set(next)
-					if mod.Actions != nil {
-						mod.Actions.SaveBotSettings(next)
-					}
+					updateBotSettings(mod, func(next *BotSettingsData) {
+						next.Agent = choice
+					})
 				})
 			}
 		})
 		ui.Text("Model override").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 		ui.TextInput(modelSig).Placeholder("Leave blank for CLI default").Label("Bot model").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.Width(s.Fill),
-			s.Padding(5, 8),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Surface1), 5)...,
 		)
 		actionChip(t, "Save model", "Save bot model", true, false, func() {
-			next := mod.State.Settings.Peek()
-			next.Model = strings.TrimSpace(modelSig.Peek())
-			modelSig.Set(next.Model)
-			mod.State.Settings.Set(next)
-			if mod.Actions != nil {
-				mod.Actions.SaveBotSettings(next)
-			}
+			updateBotSettings(mod, func(next *BotSettingsData) {
+				next.Model = strings.TrimSpace(modelSig.Peek())
+				modelSig.Set(next.Model)
+			})
 		})
 	})
 }
 
 func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 	p := t.Palette
-	allowSig := ui.NewSignal(data.AllowWorkerApprovals)
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Text("Execution Permission Mode").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
@@ -326,22 +287,14 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, data BotSettingsDa
 			for _, mode := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
 				m := mode
 				actionChip(t, m, "Permission "+m, data.PermissionMode == m, false, func() {
-					next := mod.State.Settings.Peek()
-					next.PermissionMode = m
-					mod.State.Settings.Set(next)
-					if mod.Actions != nil {
-						mod.Actions.SaveBotSettings(next)
-					}
+					updateBotSettings(mod, func(next *BotSettingsData) {
+						next.PermissionMode = m
+					})
 				})
 			}
 		})
-		ui.Toggle(allowSig, "Allow bot to approve own workers (L1/L2 allow-once only)").OnChange(func() {
-			next := mod.State.Settings.Peek()
-			next.AllowWorkerApprovals = allowSig.Peek()
-			mod.State.Settings.Set(next)
-			if mod.Actions != nil {
-				mod.Actions.SaveBotSettings(next)
-			}
+		settingsToggle(mod, data.AllowWorkerApprovals, "Allow bot to approve own workers (L1/L2 allow-once only)", func(d *BotSettingsData, v bool) {
+			d.AllowWorkerApprovals = v
 		})
 		ui.Text("Human questions and Level L3 actions always require explicit owner approval.").Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -353,19 +306,11 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, data BotSettingsDa
 
 func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, codexSig, piSig, gemSig *ui.Signal[string]) {
 	p := t.Palette
-	r := t.Ruler
 
 	field := func(lbl, access, ph string, sig *ui.Signal[string]) {
 		ui.Text(lbl).Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
 		ui.TextInput(sig).Placeholder(ph).Label(access).Style(
-			kit.ApplyTerminalFont(t.TerminalFont),
-			s.Width(s.Fill),
-			s.Padding(5, 8),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			botsInputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), kit.Color(p.Surface1), 5)...,
 		)
 	}
 
@@ -379,65 +324,41 @@ func renderSettingsCLIHomesPage(t kit.Tokens, mod *Module, codexSig, piSig, gemS
 		field("PI_CODING_AGENT_DIR", "Pi agent dir override", "Default Pi dir", piSig)
 		field("Antigravity --gemini-dir", "Gemini dir override", "Default Antigravity dir", gemSig)
 		actionChip(t, "Save overrides", "Save CLI home overrides", true, false, func() {
-			next := mod.State.Settings.Peek()
-			next.CodexHome = strings.TrimSpace(codexSig.Peek())
-			next.PiAgentDir = strings.TrimSpace(piSig.Peek())
-			next.GeminiDir = strings.TrimSpace(gemSig.Peek())
-			codexSig.Set(next.CodexHome)
-			piSig.Set(next.PiAgentDir)
-			gemSig.Set(next.GeminiDir)
-			mod.State.Settings.Set(next)
-			if mod.Actions != nil {
-				mod.Actions.SaveBotSettings(next)
-			}
+			updateBotSettings(mod, func(next *BotSettingsData) {
+				next.CodexHome = strings.TrimSpace(codexSig.Peek())
+				next.PiAgentDir = strings.TrimSpace(piSig.Peek())
+				next.GeminiDir = strings.TrimSpace(gemSig.Peek())
+				codexSig.Set(next.CodexHome)
+				piSig.Set(next.PiAgentDir)
+				gemSig.Set(next.GeminiDir)
+			})
 		})
 	})
 }
 
 func renderSettingsSoulPage(t kit.Tokens, mod *Module, soulSig *ui.Signal[string]) {
 	p := t.Palette
-	r := t.Ruler
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Text("SOUL.md quick edit").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 		ui.TextArea(soulSig).Lines(6, 14).Label("Soul editor").Style(
-			kit.ApplyTerminalFont(t.TerminalFont),
-			s.Width(s.Fill),
-			s.Padding(6, 8),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			botsInputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), kit.Color(p.Surface1), 6)...,
 		)
 		actionChip(t, "Save Soul", "Save soul text", true, false, func() {
-			next := mod.State.Settings.Peek()
-			next.SoulText = soulSig.Peek()
-			mod.State.Settings.Set(next)
-			if mod.Actions != nil {
-				mod.Actions.SaveBotSettings(next)
-			}
+			updateBotSettings(mod, func(next *BotSettingsData) {
+				next.SoulText = soulSig.Peek()
+			})
 		})
 	})
 }
 
 func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
+	pad := float32(t.Ruler.PanelRadius)
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Text("MEMORY.md").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Semibold), s.TextColor(kit.Color(p.TextMain)))
-		ui.Box().Style(
-			s.Width(s.Fill),
-			s.MaxHeight(160),
-			s.Overflow(s.Scroll),
-			s.Padding(pad),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
+		ui.Box().Style(botsCardAttrs(t, s.MaxHeight(160), s.Overflow(s.Scroll), s.Padding(pad))...).Children(func() {
 			txt := data.MemoryText
 			if strings.TrimSpace(txt) == "" {
 				txt = "(Empty MEMORY.md)"
@@ -448,16 +369,7 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 		ui.Text("Memory History").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Semibold), s.TextColor(kit.Color(p.TextMain)))
 		for _, ent := range data.MemoryHistory {
 			e := ent
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(5, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
+			ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(6), s.Padding(5, 8))...).Children(func() {
 				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("v%d", e.Version), Tone: kit.BadgeMuted})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(e.Summary).Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextMain)), s.SingleLine(true))
@@ -481,7 +393,6 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 
 func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 	p := t.Palette
-	r := t.Ruler
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		if len(data.Tools) == 0 {
 			ui.Text("No MCP tools configured.").Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextSub)))
@@ -489,16 +400,7 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 		}
 		for _, tl := range data.Tools {
 			tool := tl
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(6, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
+			ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(6), s.Padding(6, 8))...).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(tool.Name).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 					ui.Text(tool.URL).Style(
@@ -537,7 +439,6 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 
 func renderSettingsSkillsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 	p := t.Palette
-	r := t.Ruler
 	renderGroup := func(title string, skills []BotSkillEntry) {
 		ui.Text(title).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Semibold), s.TextColor(kit.Color(p.TextMain)))
 		if len(skills) == 0 {
@@ -545,16 +446,7 @@ func renderSettingsSkillsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			return
 		}
 		for _, sk := range skills {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(5, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
+			ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(6), s.Padding(5, 8))...).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(sk.Name).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 					if sk.Description != "" {
@@ -581,18 +473,15 @@ func renderSettingsSkillsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 
 func settingsRow(t kit.Tokens, title, value string, onClick func()) {
 	p := t.Palette
-	r := t.Ruler
-	row := ui.Row().Role(ui.RoleButton).Label("Settings "+title).Focusable().Style(
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Gap(8),
-		s.Padding(7, 10),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+	row := ui.Row().Role(ui.RoleButton).Label("Settings " + title).Focusable().Style(
+		botsCardAttrs(
+			t,
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(7, 10),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
+		)...,
 	)
 	row.OnClick(onClick)
 	row.Children(func() {

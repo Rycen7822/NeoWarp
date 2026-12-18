@@ -276,28 +276,38 @@ func (g *CloseGuard) coalescedFetchPR(ctx context.Context, ref string) (*LivePRI
 	return call.info, call.err
 }
 
-func (g *CloseGuard) collectLinkedRefs(ctx context.Context, itemUID string, kind LinkKind) ([]string, error) {
-	rows, err := g.db.QueryContext(ctx, `
-		SELECT ref FROM bot_item_links WHERE item_uid = ? AND kind = ? ORDER BY created_at ASC, ref ASC`,
-		itemUID, string(kind),
-	)
+func queryStrings(ctx context.Context, db *sql.DB, query string, args ...any) ([]string, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var refs []string
+	var out []string
 	for rows.Next() {
-		var r string
-		if err := rows.Scan(&r); err != nil {
+		var s string
+		if err := rows.Scan(&s); err != nil {
 			return nil, err
 		}
-		refs = append(refs, r)
+		out = append(out, s)
 	}
-	return refs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (g *CloseGuard) collectLinkedRefs(ctx context.Context, itemUID string, kind LinkKind) ([]string, error) {
+	return queryStrings(ctx, g.db, `
+		SELECT ref FROM bot_item_links WHERE item_uid = ? AND kind = ? ORDER BY created_at ASC, ref ASC`,
+		itemUID, string(kind),
+	)
 }
 
 func (g *CloseGuard) collectLiveWorkers(ctx context.Context, itemUID string) ([]string, error) {
-	rows, err := g.db.QueryContext(ctx, `
+	out, err := queryStrings(ctx, g.db, `
 		SELECT DISTINCT d.dispatch_id
 		FROM bot_worker_dispatches d
 		WHERE (
@@ -311,22 +321,9 @@ func (g *CloseGuard) collectLiveWorkers(ctx context.Context, itemUID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	seen := make(map[string]struct{})
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
+	seen := make(map[string]struct{}, len(out))
+	for _, id := range out {
 		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 
 	linked, err := g.collectLinkedRefs(ctx, itemUID, LinkKindWorker)
@@ -350,7 +347,7 @@ func (g *CloseGuard) collectLiveWorkers(ctx context.Context, itemUID string) ([]
 }
 
 func (g *CloseGuard) collectActiveSchedules(ctx context.Context, itemUID string) ([]string, error) {
-	rows, err := g.db.QueryContext(ctx, `
+	return queryStrings(ctx, g.db, `
 		SELECT DISTINCT s.id
 		FROM bot_schedules s
 		WHERE (
@@ -361,17 +358,4 @@ func (g *CloseGuard) collectActiveSchedules(ctx context.Context, itemUID string)
 		)
 		AND s.enabled = 1
 		ORDER BY s.id ASC`, itemUID, itemUID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
 }

@@ -50,13 +50,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 	selectedSkills := ui.NewSet(initSkills...)
 
 	root := ui.Column().Role(ui.RoleDialog).Label("New bot wizard").Style(
-		s.Width(s.Fill),
-		s.Padding(pad*1.5),
-		s.Gap(pad),
-		s.Radius(pad),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+		botsCardAttrs(t, s.Padding(pad*1.5), s.Gap(pad), s.Radius(pad))...,
 	)
 
 	root.Children(func() {
@@ -97,17 +91,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 							curID := selectedTpl.Peek()
 							for _, tpl := range templates {
 								if tpl.ID == curID {
-									nameSig.Set(tpl.Name)
-									if tpl.Agent != "" {
-										agentSig.Set(tpl.Agent)
-									}
-									purposeSig.Set(tpl.SoulPrompt)
-									selectedSkills.Clear()
-									for _, sk := range tpl.Skills {
-										if sk.Enabled {
-											selectedSkills.Add(sk.Name)
-										}
-									}
+									applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
 									break
 								}
 							}
@@ -125,14 +109,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 
 			ui.Text("Bot Name").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
 			ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer").Label("Wizard bot name").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.Width(s.Fill),
-				s.Padding(5, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Raw.Background)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
+				botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Raw.Background), 5)...,
 			)
 
 			ui.Text("Agent CLI").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
@@ -148,14 +125,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 
 			ui.Text("Purpose / Soul").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
 			ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?").Label("Wizard purpose").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.Width(s.Fill),
-				s.Padding(5, 8),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Raw.Background)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
+				botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Raw.Background), 5)...,
 			)
 
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
@@ -201,6 +171,24 @@ func CreationWizardView(props WizardProps) ui.Element {
 	return root
 }
 
+func applyBotTemplate(
+	tpl BotTemplate,
+	nameSig, agentSig, purposeSig *ui.Signal[string],
+	selectedSkills *ui.Set[string],
+) {
+	nameSig.Set(tpl.Name)
+	if tpl.Agent != "" {
+		agentSig.Set(tpl.Agent)
+	}
+	purposeSig.Set(tpl.SoulPrompt)
+	selectedSkills.Clear()
+	for _, sk := range tpl.Skills {
+		if sk.Enabled {
+			selectedSkills.Add(sk.Name)
+		}
+	}
+}
+
 func renderTemplatePicker(
 	t kit.Tokens,
 	templates []BotTemplate,
@@ -219,17 +207,7 @@ func renderTemplatePicker(
 			item := tpl
 			actionChip(t, item.Name, "Template "+item.ID, curID == item.ID, false, func() {
 				selectedTpl.Set(item.ID)
-				nameSig.Set(item.Name)
-				if item.Agent != "" {
-					agentSig.Set(item.Agent)
-				}
-				purposeSig.Set(item.SoulPrompt)
-				selectedSkills.Clear()
-				for _, sk := range item.Skills {
-					if sk.Enabled {
-						selectedSkills.Add(sk.Name)
-					}
-				}
+				applyBotTemplate(item, nameSig, agentSig, purposeSig, selectedSkills)
 			})
 		}
 	})
@@ -272,7 +250,6 @@ func renderTemplatePicker(
 
 func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Signal[string]) {
 	p := t.Palette
-	r := t.Ruler
 	if plan == nil {
 		ui.Text("No external import source selected.").Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -282,13 +259,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 		return
 	}
 	ui.Column().Role(ui.RoleGroup).Label("Import plan preview").Style(
-		s.Width(s.Fill),
-		s.Padding(8),
-		s.Gap(4),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface2)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+		botsCardAttrs(t, s.Padding(8), s.Gap(4), s.Background(kit.Color(p.Surface2)))...,
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: plan.SourceKind, Tone: kit.BadgeAccent})

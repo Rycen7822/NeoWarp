@@ -314,13 +314,14 @@ func (s *SkillProposalStore) AnalyzeOwnerHistoryForProposals(
 	return drafted, nil
 }
 
+const skillProposalSelectPrefix = `
+	SELECT id, bot_id, skill_name, summary, content_md, evidence_json,
+	       status, COALESCE(item_uid, ''), created_at, COALESCE(decided_at, '')
+	FROM bot_skill_proposals`
+
 // Get loads a single skill proposal by ID.
 func (s *SkillProposalStore) Get(ctx context.Context, proposalID string) (SkillProposal, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, bot_id, skill_name, summary, content_md, evidence_json,
-		       status, COALESCE(item_uid, ''), created_at, COALESCE(decided_at, '')
-		FROM bot_skill_proposals
-		WHERE id = ?`, proposalID)
+	row := s.db.QueryRowContext(ctx, skillProposalSelectPrefix+` WHERE id = ?`, proposalID)
 	prop, err := scanSkillProposal(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SkillProposal{}, ErrProposalNotFound
@@ -330,25 +331,14 @@ func (s *SkillProposalStore) Get(ctx context.Context, proposalID string) (SkillP
 
 // ListPending returns pending skill proposals (for botID when non-empty, or across all bots).
 func (s *SkillProposalStore) ListPending(ctx context.Context, botID string) ([]SkillProposal, error) {
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	query := skillProposalSelectPrefix + ` WHERE status = 'pending'`
+	var args []any
 	if strings.TrimSpace(botID) != "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, bot_id, skill_name, summary, content_md, evidence_json,
-			       status, COALESCE(item_uid, ''), created_at, COALESCE(decided_at, '')
-			FROM bot_skill_proposals
-			WHERE bot_id = ? AND status = 'pending'
-			ORDER BY created_at DESC, rowid DESC`, botID)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, bot_id, skill_name, summary, content_md, evidence_json,
-			       status, COALESCE(item_uid, ''), created_at, COALESCE(decided_at, '')
-			FROM bot_skill_proposals
-			WHERE status = 'pending'
-			ORDER BY created_at DESC, rowid DESC`)
+		query = skillProposalSelectPrefix + ` WHERE bot_id = ? AND status = 'pending'`
+		args = append(args, botID)
 	}
+	query += ` ORDER BY created_at DESC, rowid DESC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -388,16 +378,16 @@ func (s *SkillProposalStore) ApproveProposal(ctx context.Context, proposalID, bo
 	}
 
 	skillsDir := filepath.Join(root, "skills")
-	if info, lerr := os.Lstat(skillsDir); lerr == nil && pathguard.IsSymlinkOrReparsePoint(info) {
-		return SkillProposal{}, fmt.Errorf("%w: skills directory is a symlink", pathguard.ErrTraversal)
+	if err := rejectSymlink(skillsDir, "skills directory"); err != nil {
+		return SkillProposal{}, err
 	}
 	skillDir := filepath.Join(skillsDir, prop.SkillName)
 	skillMD := filepath.Join(skillDir, "SKILL.md")
 	if !pathguard.IsStrictlyWithinRoot(root, skillDir) || !pathguard.IsStrictlyWithinRoot(root, skillMD) {
 		return SkillProposal{}, fmt.Errorf("%w: %s", pathguard.ErrTraversal, prop.SkillName)
 	}
-	if info, lerr := os.Lstat(skillDir); lerr == nil && pathguard.IsSymlinkOrReparsePoint(info) {
-		return SkillProposal{}, fmt.Errorf("%w: skill directory is a symlink", pathguard.ErrTraversal)
+	if err := rejectSymlink(skillDir, "skill directory"); err != nil {
+		return SkillProposal{}, err
 	}
 
 	var cleanMD string
@@ -437,8 +427,8 @@ func (s *SkillProposalStore) ApproveProposal(ctx context.Context, proposalID, bo
 		if err := os.MkdirAll(skillDir, 0o700); err != nil {
 			return SkillProposal{}, err
 		}
-		if info, lerr := os.Lstat(skillMD); lerr == nil && pathguard.IsSymlinkOrReparsePoint(info) {
-			return SkillProposal{}, fmt.Errorf("%w: SKILL.md is a symlink", pathguard.ErrTraversal)
+		if err := rejectSymlink(skillMD, "SKILL.md"); err != nil {
+			return SkillProposal{}, err
 		}
 		if err := pathguard.WriteFileAtomic(skillMD, []byte(cleanMD), 0o600); err != nil {
 			return SkillProposal{}, err
@@ -446,17 +436,11 @@ func (s *SkillProposalStore) ApproveProposal(ctx context.Context, proposalID, bo
 		prop.ContentMD = cleanMD
 	}
 
-	detailRaw, _ := json.Marshal(map[string]any{
+	s.recordAudit(ctx, tx, now, prop.BotID, "skill_proposal.approve", "applied", map[string]any{
 		"proposal_id": prop.ID,
 		"skill_name":  prop.SkillName,
 		"operation":   prop.Operation,
 	})
-	_, _ = tx.ExecContext(ctx, `
-		INSERT INTO bot_audit_events (
-			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
-		) VALUES (?, '', 'person', 'skill_proposal.approve', 'L1', 'applied', ?, ?)`,
-		prop.BotID, string(detailRaw), now.Format(tsFormat),
-	)
 	if err := tx.Commit(); err != nil {
 		return SkillProposal{}, err
 	}
@@ -489,21 +473,38 @@ func (s *SkillProposalStore) RejectProposal(ctx context.Context, proposalID stri
 	}
 	prop.Status = "rejected"
 	prop.DecidedAt = &now
-	s.recordAudit(ctx, prop.BotID, "skill_proposal.reject", "rejected", map[string]any{
+	s.recordAudit(ctx, s.db, now, prop.BotID, "skill_proposal.reject", "rejected", map[string]any{
 		"proposal_id": prop.ID,
 		"skill_name":  prop.SkillName,
 	})
 	return prop, nil
 }
 
-func (s *SkillProposalStore) recordAudit(ctx context.Context, botID, action, decision string, detail map[string]any) {
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (s *SkillProposalStore) recordAudit(
+	ctx context.Context,
+	exec sqlExecer,
+	now time.Time,
+	botID, action, decision string,
+	detail map[string]any,
+) {
 	raw, _ := json.Marshal(detail)
-	_, _ = s.db.ExecContext(ctx, `
+	_, _ = exec.ExecContext(ctx, `
 		INSERT INTO bot_audit_events (
 			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
 		) VALUES (?, '', 'person', ?, 'L1', ?, ?, ?)`,
-		botID, action, decision, string(raw), s.nowFn().UTC().Format(tsFormat),
+		botID, action, decision, string(raw), now.UTC().Format(tsFormat),
 	)
+}
+
+func rejectSymlink(path, label string) error {
+	if info, err := os.Lstat(path); err == nil && pathguard.IsSymlinkOrReparsePoint(info) {
+		return fmt.Errorf("%w: %s is a symlink", pathguard.ErrTraversal, label)
+	}
+	return nil
 }
 
 func sanitizeSkillMarkdown(skillName, summary, content string) (string, error) {

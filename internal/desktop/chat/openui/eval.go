@@ -380,6 +380,11 @@ func (rt *Runtime) bumpRevision() {
 	rt.rev.Set(rt.rev.Peek() + 1)
 }
 
+func (rt *Runtime) bumpQueryRevision() {
+	rt.queryRev.Set(rt.queryRev.Peek() + 1)
+	rt.bumpRevision()
+}
+
 func (rt *Runtime) recordToolCall(tool string, args map[string]any) {
 	rec := ToolCallRecord{Tool: tool, Args: args}
 	rt.mu.Lock()
@@ -393,6 +398,37 @@ func (rt *Runtime) recordToolCall(tool string, args map[string]any) {
 	rt.toolCalls = append(rt.toolCalls, rec)
 }
 
+func (rt *Runtime) execQuery(doc *Document, tools ToolHandler, name string, qd *QueryDef, force bool) (executed, succeeded bool) {
+	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
+	toolName := toStringJS(ev.evalExpr(qd.ToolExpr, name, false))
+	argsMap := toMapAny(ev.evalExpr(qd.ArgsExpr, name, false))
+	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
+	if !force {
+		rt.mu.RLock()
+		prevSig := rt.queryLastArg[name]
+		loaded := rt.queryLoaded[name]
+		failed := rt.queryFailed[name]
+		rt.mu.RUnlock()
+		if (loaded || failed) && prevSig == sig {
+			return false, false
+		}
+	}
+	rt.recordToolCall(toolName, argsMap)
+	res, err := tools(toolName, argsMap)
+	rt.mu.Lock()
+	rt.queryLastArg[name] = sig
+	if err != nil {
+		rt.queryFailed[name] = true
+	} else {
+		rt.queryResults[name] = res
+		rt.queryLoaded[name] = true
+		rt.queryFailed[name] = false
+		succeeded = true
+	}
+	rt.mu.Unlock()
+	return true, succeeded
+}
+
 func (rt *Runtime) runQueriesIfNeeded() {
 	rt.mu.RLock()
 	doc := rt.doc
@@ -401,53 +437,28 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
-	if !doc.Streaming {
-		anyChanged := false
-		for range len(doc.Queries) + 1 {
-			progressed := false
-			for _, name := range doc.Order {
-				qd, ok := doc.Queries[name]
-				if !ok {
-					continue
-				}
-				if rt.queryBlockedByDep(doc, qd) {
-					continue
-				}
-				ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
-				toolName := toStringJS(ev.evalExpr(qd.ToolExpr, name, false))
-				argsMap := toMapAny(ev.evalExpr(qd.ArgsExpr, name, false))
-				sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
-				rt.mu.RLock()
-				prevSig := rt.queryLastArg[name]
-				loaded := rt.queryLoaded[name]
-				failed := rt.queryFailed[name]
-				rt.mu.RUnlock()
-				if (loaded || failed) && prevSig == sig {
-					continue
-				}
-				rt.recordToolCall(toolName, argsMap)
-				res, err := tools(toolName, argsMap)
-				rt.mu.Lock()
-				rt.queryLastArg[name] = sig
-				if err != nil {
-					rt.queryFailed[name] = true
-				} else {
-					rt.queryResults[name] = res
-					rt.queryLoaded[name] = true
-					rt.queryFailed[name] = false
+	anyChanged := false
+	for range len(doc.Queries) + 1 {
+		progressed := false
+		for _, name := range doc.Order {
+			qd, ok := doc.Queries[name]
+			if !ok || rt.queryBlockedByDep(doc, qd) {
+				continue
+			}
+			ran, succeeded := rt.execQuery(doc, tools, name, qd, false)
+			if ran {
+				anyChanged = true
+				if succeeded {
 					progressed = true
 				}
-				anyChanged = true
-				rt.mu.Unlock()
-			}
-			if !progressed {
-				break
 			}
 		}
-		if anyChanged {
-			rt.queryRev.Set(rt.queryRev.Peek() + 1)
-			rt.bumpRevision()
+		if !progressed {
+			break
 		}
+	}
+	if anyChanged {
+		rt.bumpQueryRevision()
 	}
 }
 
@@ -500,15 +511,8 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 				if varName, ok := step.Args[0].(string); ok && strings.HasPrefix(varName, "$") {
 					val := step.Args[1]
 					if len(step.RawExprs) >= 2 {
-						rt.mu.RLock()
-						doc := rt.doc
-						rt.mu.RUnlock()
-						if doc != nil {
-							ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
-							if len(step.locals) > 0 {
-								ev.locals = cloneLocals(step.locals)
-							}
-							val = ev.evalExpr(step.RawExprs[1], "", false)
+						if live, ok := rt.evalStepExpr(step.RawExprs[1], step.locals); ok {
+							val = live
 						}
 					}
 					if val == omitted {
@@ -605,27 +609,39 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 	}
 }
 
-func (rt *Runtime) evalActionStepArgs(step ActionStep) []any {
-	if len(step.RawExprs) == 0 {
-		return step.Args
-	}
+func (rt *Runtime) newStepEvalContext(locals map[string]any) *evalContext {
 	rt.mu.RLock()
 	doc := rt.doc
 	rt.mu.RUnlock()
 	if doc == nil {
-		return step.Args
+		return nil
 	}
 	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
-	if len(step.locals) > 0 {
-		ev.locals = cloneLocals(step.locals)
+	if len(locals) > 0 {
+		ev.locals = cloneLocals(locals)
+	}
+	return ev
+}
+
+func (rt *Runtime) evalStepExpr(expr Expr, locals map[string]any) (any, bool) {
+	ev := rt.newStepEvalContext(locals)
+	if ev == nil {
+		return nil, false
+	}
+	return ev.evalValue(expr, ""), true
+}
+
+func (rt *Runtime) evalActionStepArgs(step ActionStep) []any {
+	if len(step.RawExprs) == 0 {
+		return step.Args
+	}
+	ev := rt.newStepEvalContext(step.locals)
+	if ev == nil {
+		return step.Args
 	}
 	out := make([]any, len(step.RawExprs))
 	for i, ex := range step.RawExprs {
-		val := ev.evalExpr(ex, "", false)
-		if val == omitted {
-			val = nil
-		}
-		out[i] = val
+		out[i] = ev.evalValue(ex, "")
 	}
 	return out
 }
@@ -642,24 +658,8 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 		if tools == nil {
 			return true
 		}
-		ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
-		toolName := toStringJS(ev.evalExpr(qd.ToolExpr, target, false))
-		argsMap := toMapAny(ev.evalExpr(qd.ArgsExpr, target, false))
-		sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
-		rt.recordToolCall(toolName, argsMap)
-		res, err := tools(toolName, argsMap)
-		rt.mu.Lock()
-		rt.queryLastArg[target] = sig
-		if err == nil {
-			rt.queryResults[target] = res
-			rt.queryLoaded[target] = true
-			rt.queryFailed[target] = false
-		} else {
-			rt.queryFailed[target] = true
-		}
-		rt.mu.Unlock()
-		rt.queryRev.Set(rt.queryRev.Peek() + 1)
-		rt.bumpRevision()
+		rt.execQuery(doc, tools, target, qd, true)
+		rt.bumpQueryRevision()
 		return true
 	}
 	md, isM := doc.Mutations[target]
@@ -670,8 +670,7 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 		rt.mu.Lock()
 		rt.mutResults[target] = mutationResult{status: "error", errMsg: "tool not found"}
 		rt.mu.Unlock()
-		rt.queryRev.Set(rt.queryRev.Peek() + 1)
-		rt.bumpRevision()
+		rt.bumpQueryRevision()
 		return false
 	}
 	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, false, rt)
@@ -683,15 +682,27 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 	if err != nil {
 		rt.mutResults[target] = mutationResult{status: "error", errMsg: err.Error()}
 		rt.mu.Unlock()
-		rt.queryRev.Set(rt.queryRev.Peek() + 1)
-		rt.bumpRevision()
+		rt.bumpQueryRevision()
 		return false
 	}
 	rt.mutResults[target] = mutationResult{status: "success", data: res}
 	rt.mu.Unlock()
-	rt.queryRev.Set(rt.queryRev.Peek() + 1)
-	rt.bumpRevision()
+	rt.bumpQueryRevision()
 	return true
+}
+
+func applyPropFallback(dst map[string]any, ps PropSpec, onMissingRequired func()) bool {
+	if ps.HasDefault {
+		dst[ps.Name] = ps.Default
+		return false
+	}
+	if ps.Required {
+		if onMissingRequired != nil {
+			onMissingRequired()
+		}
+		return true
+	}
+	return false
 }
 
 func buildCustomActionParams(spec *ActionSpec, args []any) (map[string]any, bool) {
@@ -703,11 +714,7 @@ func buildCustomActionParams(spec *ActionSpec, args []any) (map[string]any, bool
 			val = args[i]
 		}
 		if !hasArg || val == nil {
-			if ps.HasDefault {
-				params[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(params, ps, nil) {
 				return nil, false
 			}
 			continue
@@ -840,6 +847,25 @@ func newEvalContext(
 	return ev
 }
 
+func (e *evalContext) addDiag(source, code, stmtID, component, path, message string) {
+	e.errors = append(e.errors, Diagnostic{
+		Source:      source,
+		Code:        code,
+		StatementID: stmtID,
+		Component:   component,
+		Path:        path,
+		Message:     message,
+	})
+}
+
+func (e *evalContext) evalValue(expr Expr, stmtID string) any {
+	val := e.evalExpr(expr, stmtID, false)
+	if val == omitted {
+		return nil
+	}
+	return val
+}
+
 func (e *evalContext) evalStateDefault(expr Expr, stmtID string) any {
 	if call, ok := expr.(*CallExpr); ok && call.IsFunc {
 		if !isBuiltinFunc(call.Name) {
@@ -892,19 +918,10 @@ func evaluateParsedStatements(
 				Message:  fmt.Sprintf("No root statement; using %s as entry", entryName),
 			})
 		} else if rootNode == nil && !streaming {
-			ev.errors = append(ev.errors, Diagnostic{
-				Source:      "parser",
-				Code:        "no-root",
-				StatementID: entryName,
-				Message:     "Entry statement did not evaluate to a component",
-			})
+			ev.addDiag("parser", "no-root", entryName, "", "", "Entry statement did not evaluate to a component")
 		}
 	} else if !streaming && len(stmts) > 0 {
-		ev.errors = append(ev.errors, Diagnostic{
-			Source:  "parser",
-			Code:    "no-root",
-			Message: "No root entry found",
-		})
+		ev.addDiag("parser", "no-root", "", "", "", "No root entry found")
 	}
 
 	var orphans []string
@@ -924,8 +941,8 @@ func evaluateParsedStatements(
 	for name := range ev.unresolved {
 		unresolved = append(unresolved, name)
 	}
-	sortStringsASCII(unresolved)
-	sortStringsASCII(orphans)
+	slices.Sort(unresolved)
+	slices.Sort(orphans)
 
 	return &Document{
 		Library:       ev.lib,
@@ -1051,12 +1068,7 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 	e.steps++
 	if e.steps > maxEvalSteps {
 		e.budgetExceeded = true
-		e.errors = append(e.errors, Diagnostic{
-			Source:      "eval",
-			Code:        "eval-budget-exceeded",
-			StatementID: stmtID,
-			Message:     "Evaluation step budget exceeded",
-		})
+		e.addDiag("eval", "eval-budget-exceeded", stmtID, "", "", "Evaluation step budget exceeded")
 		return nil
 	}
 	e.depth++
@@ -1091,19 +1103,12 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 	case *ObjectExpr:
 		out := make(map[string]any, len(x.Entries))
 		for _, ent := range x.Entries {
-			val := e.evalExpr(ent.Value, stmtID, false)
-			if val == omitted {
-				val = nil
-			}
-			out[ent.Key] = val
+			out[ent.Key] = e.evalValue(ent.Value, stmtID)
 		}
 		return out
 
 	case *UnaryExpr:
-		val := e.evalExpr(x.Operand, stmtID, false)
-		if val == omitted {
-			val = nil
-		}
+		val := e.evalValue(x.Operand, stmtID)
 		switch x.Op {
 		case "!":
 			return !toBool(val)
@@ -1176,14 +1181,8 @@ func (e *evalContext) evalBinary(x *BinaryExpr, stmtID string) any {
 		}
 		return e.evalExpr(x.Right, stmtID, false)
 	}
-	l := e.evalExpr(x.Left, stmtID, false)
-	r := e.evalExpr(x.Right, stmtID, false)
-	if l == omitted {
-		l = nil
-	}
-	if r == omitted {
-		r = nil
-	}
+	l := e.evalValue(x.Left, stmtID)
+	r := e.evalValue(x.Right, stmtID)
 	switch x.Op {
 	case "+":
 		_, ls := l.(string)
@@ -1208,20 +1207,31 @@ func (e *evalContext) evalBinary(x *BinaryExpr, stmtID string) any {
 			return float64(0)
 		}
 		return math.Mod(toNumber(l), d)
-	case "==":
-		return looseEqual(l, r)
-	case "!=":
-		return !looseEqual(l, r)
-	case ">":
-		return toNumber(l) > toNumber(r)
-	case "<":
-		return toNumber(l) < toNumber(r)
-	case ">=":
-		return toNumber(l) >= toNumber(r)
-	case "<=":
-		return toNumber(l) <= toNumber(r)
+	default:
+		if res, ok := evalComparison(x.Op, l, r); ok {
+			return res
+		}
 	}
 	return nil
+}
+
+func evalComparison(op string, l, r any) (bool, bool) {
+	switch op {
+	case "==":
+		return looseEqual(l, r), true
+	case "!=":
+		return !looseEqual(l, r), true
+	case ">":
+		return toNumber(l) > toNumber(r), true
+	case "<":
+		return toNumber(l) < toNumber(r), true
+	case ">=":
+		return toNumber(l) >= toNumber(r), true
+	case "<=":
+		return toNumber(l) <= toNumber(r), true
+	default:
+		return false, false
+	}
 }
 
 func (e *evalContext) evalCall(call *CallExpr, stmtID string, valuePos bool) any {
@@ -1229,13 +1239,7 @@ func (e *evalContext) evalCall(call *CallExpr, stmtID string, valuePos bool) any
 		switch call.Name {
 		case "Query", "Mutation":
 			if valuePos {
-				e.errors = append(e.errors, Diagnostic{
-					Source:      "parser",
-					Code:        "inline-reserved",
-					StatementID: stmtID,
-					Component:   call.Name,
-					Message:     call.Name + " is only valid as a top-level statement",
-				})
+				e.addDiag("parser", "inline-reserved", stmtID, call.Name, "", call.Name+" is only valid as a top-level statement")
 				return omitted
 			}
 			return nil
@@ -1261,12 +1265,7 @@ func (e *evalContext) evalCall(call *CallExpr, stmtID string, valuePos bool) any
 	if actSpec, ok := e.lib.LookupAction(call.Name); ok {
 		return e.evalCustomAction(actSpec, call, stmtID)
 	}
-	e.errors = append(e.errors, Diagnostic{
-		Source:      "parser",
-		Code:        "unknown-function",
-		StatementID: stmtID,
-		Message:     "Unknown function @" + call.Name,
-	})
+	e.addDiag("parser", "unknown-function", stmtID, "", "", "Unknown function @"+call.Name)
 	return nil
 }
 
@@ -1303,11 +1302,7 @@ func (e *evalContext) evalBuiltinAction(call *CallExpr, stmtID string) *ActionPl
 			}
 		}
 		if len(call.Args) >= 2 {
-			val := e.evalExpr(call.Args[1], stmtID, false)
-			if val == omitted {
-				val = nil
-			}
-			step.Args = append(step.Args, val)
+			step.Args = append(step.Args, e.evalValue(call.Args[1], stmtID))
 		}
 	case "Reset", "Run":
 		for _, arg := range call.Args {
@@ -1319,11 +1314,7 @@ func (e *evalContext) evalBuiltinAction(call *CallExpr, stmtID string) *ActionPl
 		}
 	default:
 		for _, arg := range call.Args {
-			val := e.evalExpr(arg, stmtID, false)
-			if val == omitted {
-				val = nil
-			}
-			step.Args = append(step.Args, val)
+			step.Args = append(step.Args, e.evalValue(arg, stmtID))
 		}
 	}
 	return &ActionPlan{Actions: []ActionStep{step}}
@@ -1331,39 +1322,21 @@ func (e *evalContext) evalBuiltinAction(call *CallExpr, stmtID string) *ActionPl
 
 func (e *evalContext) evalCustomAction(spec *ActionSpec, call *CallExpr, stmtID string) *ActionPlan {
 	if len(call.Args) > len(spec.Params) {
-		e.errors = append(e.errors, Diagnostic{
-			Source:      "parser",
-			Code:        "excess-args",
-			StatementID: stmtID,
-			Message:     fmt.Sprintf("Excess arguments to @%s", spec.Name),
-		})
+		e.addDiag("parser", "excess-args", stmtID, "", "", fmt.Sprintf("Excess arguments to @%s", spec.Name))
 	}
 	step := ActionStep{Action: spec.Name, RawExprs: call.Args, locals: cloneLocals(e.locals)}
 	for i, ps := range spec.Params {
 		if i >= len(call.Args) {
 			if ps.Required && !ps.HasDefault && !e.streaming {
-				e.errors = append(e.errors, Diagnostic{
-					Source:      "parser",
-					Code:        "missing-required",
-					StatementID: stmtID,
-					Path:        "/" + ps.Name,
-					Message:     fmt.Sprintf("Missing required arg %q for @%s", ps.Name, spec.Name),
-				})
+				e.addDiag("parser", "missing-required", stmtID, "", "/"+ps.Name,
+					fmt.Sprintf("Missing required arg %q for @%s", ps.Name, spec.Name))
 			}
 			continue
 		}
-		val := e.evalExpr(call.Args[i], stmtID, false)
-		if val == omitted {
-			val = nil
-		}
+		val := e.evalValue(call.Args[i], stmtID)
 		if _, isLit := call.Args[i].(*LiteralExpr); isLit && val != nil && !valueMatchesType(val, ps, e.streaming) {
-			e.errors = append(e.errors, Diagnostic{
-				Source:      "parser",
-				Code:        "type-mismatch",
-				StatementID: stmtID,
-				Path:        "/" + ps.Name,
-				Message:     fmt.Sprintf("Invalid arg %q for @%s", ps.Name, spec.Name),
-			})
+			e.addDiag("parser", "type-mismatch", stmtID, "", "/"+ps.Name,
+				fmt.Sprintf("Invalid arg %q for @%s", ps.Name, spec.Name))
 		}
 		step.Args = append(step.Args, val)
 	}
@@ -1372,80 +1345,45 @@ func (e *evalContext) evalCustomAction(spec *ActionSpec, call *CallExpr, stmtID 
 
 func (e *evalContext) evalCustomFunction(spec *FunctionSpec, call *CallExpr, stmtID string) any {
 	if len(call.Args) > len(spec.Params) && !e.streaming {
-		e.errors = append(e.errors, Diagnostic{
-			Source:      "parser",
-			Code:        "excess-args",
-			StatementID: stmtID,
-			Message:     fmt.Sprintf("Excess arguments to @%s", spec.Name),
-		})
+		e.addDiag("parser", "excess-args", stmtID, "", "", fmt.Sprintf("Excess arguments to @%s", spec.Name))
 	}
 	argMap := make(map[string]any, len(spec.Params))
 	for i, ps := range spec.Params {
 		if i >= len(call.Args) {
-			if ps.HasDefault {
-				argMap[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(argMap, ps, func() {
 				if !e.streaming {
-					e.errors = append(e.errors, Diagnostic{
-						Source:      "parser",
-						Code:        "missing-required",
-						StatementID: stmtID,
-						Path:        "/" + ps.Name,
-						Message:     fmt.Sprintf("Missing required arg %q for @%s", ps.Name, spec.Name),
-					})
+					e.addDiag("parser", "missing-required", stmtID, "", "/"+ps.Name,
+						fmt.Sprintf("Missing required arg %q for @%s", ps.Name, spec.Name))
 				}
+			}) {
 				return nil
 			}
 			continue
 		}
 		argExpr := call.Args[i]
-		val := e.evalExpr(argExpr, stmtID, false)
-		if val == omitted {
-			val = nil
-		}
+		val := e.evalValue(argExpr, stmtID)
 		_, isLit := argExpr.(*LiteralExpr)
 		if val == nil {
-			if ps.HasDefault {
-				argMap[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(argMap, ps, func() {
 				if isLit && !e.streaming {
-					e.errors = append(e.errors, Diagnostic{
-						Source:      "parser",
-						Code:        "null-required",
-						StatementID: stmtID,
-						Path:        "/" + ps.Name,
-						Message:     fmt.Sprintf("Null required arg %q for @%s", ps.Name, spec.Name),
-					})
+					e.addDiag("parser", "null-required", stmtID, "", "/"+ps.Name,
+						fmt.Sprintf("Null required arg %q for @%s", ps.Name, spec.Name))
 				}
+			}) {
 				return nil
 			}
 			continue
 		}
 		if !valueMatchesType(val, ps, e.streaming) {
 			if !e.streaming {
-				code := "runtime-error"
-				source := "runtime"
+				code, source := "runtime-error", "runtime"
 				if isLit {
-					code = "type-mismatch"
-					source = "parser"
+					code, source = "type-mismatch", "parser"
 				}
-				e.errors = append(e.errors, Diagnostic{
-					Source:      source,
-					Code:        code,
-					StatementID: stmtID,
-					Path:        "/" + ps.Name,
-					Message:     fmt.Sprintf("Type mismatch on arg %q for @%s", ps.Name, spec.Name),
-				})
+				e.addDiag(source, code, stmtID, "", "/"+ps.Name,
+					fmt.Sprintf("Type mismatch on arg %q for @%s", ps.Name, spec.Name))
 			}
-			if ps.HasDefault {
-				argMap[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(argMap, ps, nil) {
 				return nil
 			}
 			continue
@@ -1458,12 +1396,7 @@ func (e *evalContext) evalCustomFunction(spec *FunctionSpec, call *CallExpr, stm
 	res, err := spec.Fn(argMap)
 	if err != nil {
 		if !e.streaming {
-			e.errors = append(e.errors, Diagnostic{
-				Source:      "runtime",
-				Code:        "runtime-error",
-				StatementID: stmtID,
-				Message:     err.Error(),
-			})
+			e.addDiag("runtime", "runtime-error", stmtID, "", "", err.Error())
 		}
 		return nil
 	}
@@ -1488,33 +1421,18 @@ func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos 
 	}
 
 	if len(call.Args) > len(spec.Props) {
-		e.errors = append(e.errors, Diagnostic{
-			Source:      "parser",
-			Code:        "excess-args",
-			StatementID: stmtID,
-			Component:   spec.Name,
-			Message:     fmt.Sprintf("Too many arguments for %s", spec.Name),
-		})
+		e.addDiag("parser", "excess-args", stmtID, spec.Name, "", fmt.Sprintf("Too many arguments for %s", spec.Name))
 	}
 
 	props := make(map[string]any, len(spec.Props))
 	for i, ps := range spec.Props {
 		if i >= len(call.Args) {
-			if ps.HasDefault {
-				props[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(props, ps, func() {
 				if !e.streaming {
-					e.errors = append(e.errors, Diagnostic{
-						Source:      "parser",
-						Code:        "missing-required",
-						StatementID: stmtID,
-						Component:   spec.Name,
-						Path:        "/" + ps.Name,
-						Message:     fmt.Sprintf("missing required field \"/%s\"", ps.Name),
-					})
+					e.addDiag("parser", "missing-required", stmtID, spec.Name, "/"+ps.Name,
+						fmt.Sprintf("missing required field \"/%s\"", ps.Name))
 				}
+			}) {
 				return omitted
 			}
 			continue
@@ -1531,32 +1449,19 @@ func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos 
 
 		val := e.evalExpr(argExpr, stmtID, true)
 		if val == omitted {
-			if ps.HasDefault {
-				props[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(props, ps, nil) {
 				return omitted
 			}
 			continue
 		}
 		if val == nil {
-			if ps.HasDefault {
-				props[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(props, ps, func() {
 				_, isLit := argExpr.(*LiteralExpr)
 				if !e.streaming && isLit {
-					e.errors = append(e.errors, Diagnostic{
-						Source:      "parser",
-						Code:        "null-required",
-						StatementID: stmtID,
-						Component:   spec.Name,
-						Path:        "/" + ps.Name,
-						Message:     fmt.Sprintf("null required field \"/%s\"", ps.Name),
-					})
+					e.addDiag("parser", "null-required", stmtID, spec.Name, "/"+ps.Name,
+						fmt.Sprintf("null required field \"/%s\"", ps.Name))
 				}
+			}) {
 				return omitted
 			}
 			continue
@@ -1564,11 +1469,7 @@ func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos 
 
 		validated, valid := e.validatePropValue(val, ps, stmtID, spec.Name)
 		if !valid {
-			if ps.HasDefault {
-				props[ps.Name] = ps.Default
-				continue
-			}
-			if ps.Required {
+			if applyPropFallback(props, ps, nil) {
 				return omitted
 			}
 			continue
@@ -1608,14 +1509,8 @@ func (e *evalContext) validatePropValue(
 	if ps.Type == "array" {
 		arr, ok := val.([]any)
 		if !ok {
-			e.errors = append(e.errors, Diagnostic{
-				Source:      "parser",
-				Code:        "type-mismatch",
-				StatementID: stmtID,
-				Component:   compName,
-				Path:        "/" + ps.Name,
-				Message:     fmt.Sprintf("Expected array for %s.%s", compName, ps.Name),
-			})
+			e.addDiag("parser", "type-mismatch", stmtID, compName, "/"+ps.Name,
+				fmt.Sprintf("Expected array for %s.%s", compName, ps.Name))
 			return nil, false
 		}
 		if ps.Items != nil && ps.Items.ComponentSlot {
@@ -1627,25 +1522,13 @@ func (e *evalContext) validatePropValue(
 				}
 				cn, ok := el.(*ComponentNode)
 				if !ok {
-					e.errors = append(e.errors, Diagnostic{
-						Source:      "parser",
-						Code:        "type-mismatch",
-						StatementID: stmtID,
-						Component:   compName,
-						Path:        "/" + ps.Name,
-						Message:     fmt.Sprintf("Expected component in %s.%s", compName, ps.Name),
-					})
+					e.addDiag("parser", "type-mismatch", stmtID, compName, "/"+ps.Name,
+						fmt.Sprintf("Expected component in %s.%s", compName, ps.Name))
 					continue
 				}
 				if len(ps.Items.AllowedComponents) > 0 && !slices.Contains(ps.Items.AllowedComponents, cn.Type) {
-					e.errors = append(e.errors, Diagnostic{
-						Source:      "parser",
-						Code:        "type-mismatch",
-						StatementID: stmtID,
-						Component:   compName,
-						Path:        "/" + ps.Name,
-						Message:     fmt.Sprintf("Component %s not allowed in %s.%s", cn.Type, compName, ps.Name),
-					})
+					e.addDiag("parser", "type-mismatch", stmtID, compName, "/"+ps.Name,
+						fmt.Sprintf("Component %s not allowed in %s.%s", cn.Type, compName, ps.Name))
 					continue
 				}
 				filtered = append(filtered, cn)
@@ -1656,14 +1539,8 @@ func (e *evalContext) validatePropValue(
 	}
 
 	if !valueMatchesType(val, ps, e.streaming) {
-		e.errors = append(e.errors, Diagnostic{
-			Source:      "parser",
-			Code:        "type-mismatch",
-			StatementID: stmtID,
-			Component:   compName,
-			Path:        "/" + ps.Name,
-			Message:     fmt.Sprintf("Type mismatch for %s.%s", compName, ps.Name),
-		})
+		e.addDiag("parser", "type-mismatch", stmtID, compName, "/"+ps.Name,
+			fmt.Sprintf("Type mismatch for %s.%s", compName, ps.Name))
 		return nil, false
 	}
 	return val, true
@@ -1729,11 +1606,7 @@ func (e *evalContext) evalBuiltin(call *CallExpr, stmtID string) any {
 	}
 	args := make([]any, len(call.Args))
 	for i, a := range call.Args {
-		v := e.evalExpr(a, stmtID, false)
-		if v == omitted {
-			v = nil
-		}
-		args[i] = v
+		args[i] = e.evalValue(a, stmtID)
 	}
 	argAt := func(i int) any {
 		if i < len(args) {
@@ -1839,12 +1712,7 @@ func (e *evalContext) evalEach(call *CallExpr, stmtID string) any {
 	}
 	if len(arr) > maxEachIterations {
 		e.budgetExceeded = true
-		e.errors = append(e.errors, Diagnostic{
-			Source:      "eval",
-			Code:        "each-budget-exceeded",
-			StatementID: stmtID,
-			Message:     "Each iteration budget exceeded",
-		})
+		e.addDiag("eval", "each-budget-exceeded", stmtID, "", "", "Each iteration budget exceeded")
 		return []any{}
 	}
 	varName := toStringJS(e.evalExpr(call.Args[1], stmtID, false))
@@ -1858,12 +1726,7 @@ func (e *evalContext) evalEach(call *CallExpr, stmtID string) any {
 		e.eachIters++
 		if e.eachIters > maxEachTotalIterations {
 			e.budgetExceeded = true
-			e.errors = append(e.errors, Diagnostic{
-				Source:      "eval",
-				Code:        "each-budget-exceeded",
-				StatementID: stmtID,
-				Message:     "Each cumulative iteration budget exceeded",
-			})
+			e.addDiag("eval", "each-budget-exceeded", stmtID, "", "", "Each cumulative iteration budget exceeded")
 			break
 		}
 		e.locals[varName] = el
@@ -1925,21 +1788,10 @@ func evalFilter(listVal, fieldVal, opVal, target any) []any {
 	for _, el := range arr {
 		fv := getDotField(el, field)
 		match := false
-		switch op {
-		case "==":
-			match = looseEqual(fv, target)
-		case "!=":
-			match = !looseEqual(fv, target)
-		case ">":
-			match = toNumber(fv) > toNumber(target)
-		case "<":
-			match = toNumber(fv) < toNumber(target)
-		case ">=":
-			match = toNumber(fv) >= toNumber(target)
-		case "<=":
-			match = toNumber(fv) <= toNumber(target)
-		case "contains":
+		if op == "contains" {
 			match = strings.Contains(concatStringJS(fv), concatStringJS(target))
+		} else {
+			match, _ = evalComparison(op, fv, target)
 		}
 		if match {
 			out = append(out, el)

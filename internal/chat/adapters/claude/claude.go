@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"runtime"
@@ -325,26 +326,12 @@ type Session struct {
 	proc       *procutil.JobProcess
 	cfg        adapters.SessionConfig
 	nextCtrlID atomic.Int64
+	pending    *jsonlrpc.PendingTable[controlReply]
 
 	mu        sync.Mutex
 	sessionID string
 	mode      adapters.PermissionMode
-	pending   map[string]chan controlReply
 	inbound   map[string]context.CancelFunc
-}
-
-type multiCloser []io.Closer
-
-func (m multiCloser) Close() error {
-	var first error
-	for _, c := range m {
-		if c != nil {
-			if err := c.Close(); err != nil && first == nil {
-				first = err
-			}
-		}
-	}
-	return first
 }
 
 // Open spawns Claude Code in stream-json mode and completes the initialize control handshake.
@@ -397,14 +384,10 @@ func OpenWithStream(
 		cfg:       cfg,
 		sessionID: cfg.SessionID,
 		mode:      mode,
-		pending:   make(map[string]chan controlReply),
+		pending:   jsonlrpc.NewPendingTable[controlReply](),
 		inbound:   make(map[string]context.CancelFunc),
 	}
-	var closer io.Closer = w
-	if rc, ok := r.(io.Closer); ok {
-		closer = multiCloser{w, rc}
-	}
-	s.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine: s.handleRawLine,
 		OnClose:   s.onPeerClose,
 	})
@@ -441,7 +424,7 @@ func BuildMCPConfig(servers []adapters.MCPServerSpec, goos string) map[string]an
 				"url":  srv.URL,
 			}
 			if len(srv.Headers) > 0 {
-				entry["headers"] = cloneStringMap(srv.Headers)
+				entry["headers"] = maps.Clone(srv.Headers)
 			}
 			out[srv.Name] = entry
 			continue
@@ -454,7 +437,7 @@ func BuildMCPConfig(servers []adapters.MCPServerSpec, goos string) map[string]an
 				"args":    args,
 			}
 			if len(srv.Env) > 0 {
-				entry["env"] = cloneStringMap(srv.Env)
+				entry["env"] = maps.Clone(srv.Env)
 			}
 			out[srv.Name] = entry
 		}
@@ -480,14 +463,6 @@ func wrapStdioCommand(command string, args []string, goos string) (string, []str
 	return command, cp
 }
 
-func cloneStringMap(src map[string]string) map[string]string {
-	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
-}
-
 // SessionID returns the observed Claude session_id.
 func (s *Session) SessionID() string {
 	s.mu.Lock()
@@ -506,51 +481,23 @@ func (s *Session) ControlRequest(ctx context.Context, subtype string, fields map
 		defer cancel()
 	}
 	reqID := "ctrl-" + strconv.FormatInt(s.nextCtrlID.Add(1), 10)
-	ch := make(chan controlReply, 1)
-
-	s.mu.Lock()
-	s.pending[reqID] = ch
-	s.mu.Unlock()
-
 	reqBody := make(map[string]any, len(fields)+1)
 	for k, v := range fields {
 		reqBody[k] = v
 	}
 	reqBody["subtype"] = subtype
 
-	err := s.peer.SendRaw(map[string]any{
-		"type":       "control_request",
-		"request_id": reqID,
-		"request":    reqBody,
+	rep, err := s.pending.Await(ctx, s.peer, reqID, func() error {
+		return s.peer.SendRaw(map[string]any{
+			"type":       "control_request",
+			"request_id": reqID,
+			"request":    reqBody,
+		})
 	})
 	if err != nil {
-		s.mu.Lock()
-		delete(s.pending, reqID)
-		s.mu.Unlock()
 		return nil, err
 	}
-
-	select {
-	case rep, ok := <-ch:
-		if !ok {
-			return nil, jsonlrpc.ErrPeerClosed
-		}
-		return decodeControlReply(subtype, rep)
-	case <-ctx.Done():
-		s.mu.Lock()
-		delete(s.pending, reqID)
-		s.mu.Unlock()
-		return nil, ctx.Err()
-	case <-s.peer.Done():
-		select {
-		case rep, ok := <-ch:
-			if ok {
-				return decodeControlReply(subtype, rep)
-			}
-		default:
-		}
-		return nil, jsonlrpc.ErrPeerClosed
-	}
+	return decodeControlReply(subtype, rep)
 }
 
 func decodeControlReply(subtype string, rep controlReply) (json.RawMessage, error) {
@@ -599,20 +546,13 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 // Close closes the NDJSON peer and terminates the Claude child process tree.
 func (s *Session) Close(_ context.Context) error {
 	err := s.peer.Close()
-	if s.proc != nil {
-		_ = s.proc.Terminate()
-		_ = s.proc.Wait()
-		_ = s.proc.Close()
-	}
+	procspawn.StopProcess(s.proc)
 	return err
 }
 
 func (s *Session) onPeerClose(_ error) {
+	s.pending.CloseAll()
 	s.mu.Lock()
-	for k, ch := range s.pending {
-		close(ch)
-		delete(s.pending, k)
-	}
 	for k, cancel := range s.inbound {
 		cancel()
 		delete(s.inbound, k)
@@ -650,13 +590,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Error     string          `json:"error"`
 		}
 		if json.Unmarshal(env.Response, &resp) == nil && resp.RequestID != "" {
-			s.mu.Lock()
-			ch := s.pending[resp.RequestID]
-			delete(s.pending, resp.RequestID)
-			s.mu.Unlock()
-			if ch != nil {
-				ch <- controlReply{Subtype: resp.Subtype, Response: resp.Response, Error: resp.Error}
-			}
+			s.pending.Resolve(resp.RequestID, controlReply{
+				Subtype:  resp.Subtype,
+				Response: resp.Response,
+				Error:    resp.Error,
+			})
 		}
 	case "control_request":
 		go s.handleInboundControl(env.RequestID, env.Request)
@@ -711,15 +649,36 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 	}
 }
 
-func (s *Session) handleInboundControl(requestID string, rawReq json.RawMessage) {
-	var head struct {
-		Subtype                 string           `json:"subtype"`
-		ToolName                string           `json:"tool_name"`
-		ToolUseID               string           `json:"tool_use_id"`
-		Input                   json.RawMessage  `json:"input"`
-		PermissionSuggestions   []map[string]any `json:"permission_suggestions"`
-		RequiresUserInteraction bool             `json:"requiresUserInteraction"`
+type inboundControlHead struct {
+	Subtype                 string           `json:"subtype"`
+	ToolName                string           `json:"tool_name"`
+	ToolUseID               string           `json:"tool_use_id"`
+	Input                   json.RawMessage  `json:"input"`
+	PermissionSuggestions   []map[string]any `json:"permission_suggestions"`
+	RequiresUserInteraction bool             `json:"requiresUserInteraction"`
+}
+
+func preToolUseReply(decision, reason string) map[string]any {
+	out := map[string]any{
+		"hookEventName":      "PreToolUse",
+		"permissionDecision": decision,
 	}
+	if reason != "" {
+		out["permissionDecisionReason"] = reason
+	}
+	return map[string]any{"hookSpecificOutput": out}
+}
+
+func denyToolReply(toolUseID, message string) map[string]any {
+	return map[string]any{
+		"behavior":  "deny",
+		"message":   message,
+		"toolUseID": toolUseID,
+	}
+}
+
+func (s *Session) handleInboundControl(requestID string, rawReq json.RawMessage) {
+	var head inboundControlHead
 	if err := json.Unmarshal(rawReq, &head); err != nil {
 		s.sendControlSuccess(requestID, map[string]any{"behavior": "deny", "message": "invalid control request"})
 		return
@@ -739,37 +698,7 @@ func (s *Session) handleInboundControl(requestID string, rawReq json.RawMessage)
 
 	switch head.Subtype {
 	case "hook_callback":
-		if s.cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
-			s.sendControlSuccess(requestID, map[string]any{
-				"hookSpecificOutput": map[string]any{
-					"hookEventName":            "PreToolUse",
-					"permissionDecision":       "deny",
-					"permissionDecisionReason": "blocked by tool-free policy",
-				},
-			})
-			return
-		}
-		if s.cfg.ReadOnlyMode == adapters.ReadOnlyLookAround {
-			toolName := extractHookToolName(head.ToolName, head.Input)
-			if claudeLookAroundAllowedTools[toolName] {
-				s.sendControlSuccess(requestID, map[string]any{
-					"hookSpecificOutput": map[string]any{
-						"hookEventName":      "PreToolUse",
-						"permissionDecision": "allow",
-					},
-				})
-				return
-			}
-			s.sendControlSuccess(requestID, map[string]any{
-				"hookSpecificOutput": map[string]any{
-					"hookEventName":            "PreToolUse",
-					"permissionDecision":       "deny",
-					"permissionDecisionReason": "blocked by look-around read-only policy",
-				},
-			})
-			return
-		}
-		s.sendControlSuccess(requestID, map[string]any{})
+		s.handleHookCallback(requestID, head)
 	case "elicitation":
 		if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone || s.cfg.OnInboundRequest == nil {
 			s.sendControlSuccess(requestID, map[string]any{"action": "decline"})
@@ -788,82 +717,95 @@ func (s *Session) handleInboundControl(requestID string, rawReq json.RawMessage)
 		}
 		s.sendControlSuccess(requestID, map[string]any{"action": "accept", "content": dec.FormResponse})
 	case "can_use_tool":
-		if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
-			s.sendControlSuccess(requestID, map[string]any{
-				"behavior":  "deny",
-				"message":   "tool confirmation denied in read-only run",
-				"toolUseID": head.ToolUseID,
-			})
-			return
-		}
-		needsHuman := NeedsUserInteraction(head.ToolName, head.RequiresUserInteraction)
-		if mode == adapters.PermissionFullAccess && head.ToolName != "" && !needsHuman {
-			s.sendControlSuccess(requestID, map[string]any{
-				"behavior":     "allow",
-				"updatedInput": decodeRawOrEmpty(head.Input),
-				"toolUseID":    head.ToolUseID,
-			})
-			return
-		}
-		if s.cfg.OnInboundRequest == nil {
-			s.sendControlSuccess(requestID, map[string]any{
-				"behavior":  "deny",
-				"message":   "no approval handler installed",
-				"toolUseID": head.ToolUseID,
-			})
-			return
-		}
-		dec, err := s.cfg.OnInboundRequest(reqCtx, adapters.InboundRequest{
-			RequestID:               requestID,
-			Kind:                    "can_use_tool",
-			Method:                  "can_use_tool",
-			ToolName:                head.ToolName,
-			ToolUseID:               head.ToolUseID,
-			RequiresUserInteraction: needsHuman,
-			Payload:                 rawReq,
-		})
-		if reqCtx.Err() != nil {
-			return
-		}
-		if err != nil || !dec.Allow || dec.Cancel {
-			msg := dec.Reason
-			if msg == "" {
-				msg = "denied by user"
-			}
-			s.sendControlSuccess(requestID, map[string]any{
-				"behavior":  "deny",
-				"message":   msg,
-				"toolUseID": head.ToolUseID,
-			})
-			return
-		}
-		if head.ToolName == "ExitPlanMode" {
-			targetMode := mapClaudeMode(mode)
-			go func() {
-				_, _ = s.ControlRequest(context.Background(), "set_permission_mode", map[string]any{"mode": targetMode})
-			}()
-		}
-		reply := map[string]any{
-			"behavior":     "allow",
-			"updatedInput": decodeUpdatedInput(dec.UpdatedInput, head.Input),
-			"toolUseID":    head.ToolUseID,
-		}
-		if dec.AllowForSession && len(head.PermissionSuggestions) > 0 {
-			rewritten := make([]map[string]any, len(head.PermissionSuggestions))
-			for i, sug := range head.PermissionSuggestions {
-				cp := make(map[string]any, len(sug)+1)
-				for k, v := range sug {
-					cp[k] = v
-				}
-				cp["destination"] = "session"
-				rewritten[i] = cp
-			}
-			reply["updatedPermissions"] = rewritten
-		}
-		s.sendControlSuccess(requestID, reply)
+		s.handleCanUseTool(reqCtx, requestID, rawReq, head, mode)
 	default:
 		s.sendControlSuccess(requestID, map[string]any{})
 	}
+}
+
+func (s *Session) handleHookCallback(requestID string, head inboundControlHead) {
+	if s.cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
+		s.sendControlSuccess(requestID, preToolUseReply("deny", "blocked by tool-free policy"))
+		return
+	}
+	if s.cfg.ReadOnlyMode == adapters.ReadOnlyLookAround {
+		toolName := extractHookToolName(head.ToolName, head.Input)
+		if claudeLookAroundAllowedTools[toolName] {
+			s.sendControlSuccess(requestID, preToolUseReply("allow", ""))
+			return
+		}
+		s.sendControlSuccess(requestID, preToolUseReply("deny", "blocked by look-around read-only policy"))
+		return
+	}
+	s.sendControlSuccess(requestID, map[string]any{})
+}
+
+func (s *Session) handleCanUseTool(
+	reqCtx context.Context,
+	requestID string,
+	rawReq json.RawMessage,
+	head inboundControlHead,
+	mode adapters.PermissionMode,
+) {
+	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
+		s.sendControlSuccess(requestID, denyToolReply(head.ToolUseID, "tool confirmation denied in read-only run"))
+		return
+	}
+	needsHuman := NeedsUserInteraction(head.ToolName, head.RequiresUserInteraction)
+	if mode == adapters.PermissionFullAccess && head.ToolName != "" && !needsHuman {
+		s.sendControlSuccess(requestID, map[string]any{
+			"behavior":     "allow",
+			"updatedInput": decodeRawOrEmpty(head.Input),
+			"toolUseID":    head.ToolUseID,
+		})
+		return
+	}
+	if s.cfg.OnInboundRequest == nil {
+		s.sendControlSuccess(requestID, denyToolReply(head.ToolUseID, "no approval handler installed"))
+		return
+	}
+	dec, err := s.cfg.OnInboundRequest(reqCtx, adapters.InboundRequest{
+		RequestID:               requestID,
+		Kind:                    "can_use_tool",
+		Method:                  "can_use_tool",
+		ToolName:                head.ToolName,
+		ToolUseID:               head.ToolUseID,
+		RequiresUserInteraction: needsHuman,
+		Payload:                 rawReq,
+	})
+	if reqCtx.Err() != nil {
+		return
+	}
+	if err != nil || !dec.Allow || dec.Cancel {
+		msg := dec.Reason
+		if msg == "" {
+			msg = "denied by user"
+		}
+		s.sendControlSuccess(requestID, denyToolReply(head.ToolUseID, msg))
+		return
+	}
+	if head.ToolName == "ExitPlanMode" {
+		targetMode := mapClaudeMode(mode)
+		go func() {
+			_, _ = s.ControlRequest(context.Background(), "set_permission_mode", map[string]any{"mode": targetMode})
+		}()
+	}
+	reply := map[string]any{
+		"behavior":     "allow",
+		"updatedInput": decodeUpdatedInput(dec.UpdatedInput, head.Input),
+		"toolUseID":    head.ToolUseID,
+	}
+	if dec.AllowForSession && len(head.PermissionSuggestions) > 0 {
+		rewritten := make([]map[string]any, len(head.PermissionSuggestions))
+		for i, sug := range head.PermissionSuggestions {
+			cp := make(map[string]any, len(sug)+1)
+			maps.Copy(cp, sug)
+			cp["destination"] = "session"
+			rewritten[i] = cp
+		}
+		reply["updatedPermissions"] = rewritten
+	}
+	s.sendControlSuccess(requestID, reply)
 }
 
 func (s *Session) sendControlSuccess(requestID string, payload map[string]any) {

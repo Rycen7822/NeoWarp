@@ -75,19 +75,7 @@ func ChatView(props ChatViewProps) ui.Element {
 	root.OnFileDragOver(func(over bool) { dragOver.Set(over) })
 	root.OnFileDrop(func(paths []string) {
 		dragOver.Set(false)
-		if len(paths) == 0 {
-			return
-		}
-		if props.Actions != nil {
-			props.Actions.AttachFiles(paths)
-		}
-		for _, fp := range paths {
-			state.AddAttachment(Attachment{
-				ID:   state.NextAttachmentID("drop"),
-				Name: baseName(fp),
-				Path: fp,
-			})
-		}
+		attachDroppedFiles(state, props.Actions, "drop", paths)
 	})
 	root.OnDataDrop(transfer.DropOptions{Formats: []transfer.Format{transfer.PNG, transfer.FileList}}, func(d transfer.Drop) {
 		dragOver.Set(false)
@@ -95,17 +83,8 @@ func ChatView(props ChatViewProps) ui.Element {
 			attachDecodedImage(state, props.Actions, pngBytes)
 			return
 		}
-		if files, err := d.Data.Files(); err == nil && len(files) > 0 {
-			if props.Actions != nil {
-				props.Actions.AttachFiles(files)
-			}
-			for _, fp := range files {
-				state.AddAttachment(Attachment{
-					ID:   state.NextAttachmentID("dropdata"),
-					Name: baseName(fp),
-					Path: fp,
-				})
-			}
+		if files, err := d.Data.Files(); err == nil {
+			attachDroppedFiles(state, props.Actions, "dropdata", files)
 		}
 	})
 
@@ -266,15 +245,7 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 
 		ui.Show(settingsOpen, func() {
 			ui.AttachTo(gearBtn, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4}, func(panel ui.Element) {
-				panel.KeepFocus().Style(
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Radius(float32(r.ControlRadius)),
-					s.Padding(8),
-					s.Gap(8),
-					s.MinWidth(220),
-				)
+				panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 8, s.MinWidth(220))...)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 					ui.Text("Font scale").Style(
 						kit.ApplyUIFont(t.UIFont),
@@ -437,4 +408,67 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 			}
 		})
 	})
+}
+
+func chatSurfaceAttrs(t kit.Tokens, bg, border s.Color, radius float32, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 4+len(extra))
+	attrs = append(attrs,
+		s.Background(bg),
+		s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+		s.BorderColor(border),
+		s.Radius(radius),
+	)
+	return append(attrs, extra...)
+}
+
+func chatPopoverAttrs(t kit.Tokens, pad, gap float32, extra ...s.Attr) []s.Attr {
+	p := t.Palette
+	r := t.Ruler
+	return chatSurfaceAttrs(
+		t,
+		kit.Color(p.Surface1),
+		kit.Color(p.Outline),
+		float32(r.ControlRadius),
+		append([]s.Attr{s.Padding(pad), s.Gap(gap)}, extra...)...,
+	)
+}
+
+func chatTextInput(
+	t kit.Tokens,
+	sig *ui.Signal[string],
+	placeholder, label string,
+	extra ...s.Attr,
+) *ui.TextInputElement {
+	p := t.Palette
+	r := t.Ruler
+	in := ui.TextInput(sig).Placeholder(placeholder)
+	in.Label(label).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Raw.Background),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			append([]s.Attr{
+				kit.ApplyUIFont(t.UIFont),
+				s.TextColor(kit.Color(p.TextMain)),
+			}, extra...)...,
+		)...,
+	)
+	return in
+}
+
+func attachDroppedFiles(state *SessionState, actions ChatActions, prefix string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if actions != nil {
+		actions.AttachFiles(paths)
+	}
+	for _, fp := range paths {
+		state.AddAttachment(Attachment{
+			ID:   state.NextAttachmentID(prefix),
+			Name: baseName(fp),
+			Path: fp,
+		})
+	}
 }

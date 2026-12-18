@@ -249,14 +249,16 @@ func renderUsageLimitDock(t kit.Tokens, state *SessionState, actions ChatActions
 			badge = "Usage limit"
 		}
 		ui.Row().Role(ui.RoleStatus).Label("Usage limit or interrupted dock").Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(6, float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.StatusWarning)),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface1),
+				kit.Color(p.StatusWarning),
+				float32(r.ControlRadius),
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Padding(6, float32(r.PanelRadius)),
+			)...,
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: badge, Tone: tone})
 			msg := u.Reason
@@ -305,14 +307,16 @@ func renderComposerTrays(
 			return
 		}
 		ui.Row().Role(ui.RoleStatus).Label("Thread goal banner").Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(4, float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface1),
+				kit.Color(p.Outline),
+				float32(r.ControlRadius),
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(4, float32(r.PanelRadius)),
+			)...,
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Goal", Tone: kit.BadgeAccent})
 			ui.Text(goal).Style(
@@ -345,15 +349,17 @@ func renderComposerTrays(
 		}
 		co := ui.CollapsibleBase(planOpen)
 		co.Trigger.Label("Plan progress").Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(4, float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Cursor(s.CursorPointer),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface1),
+				kit.Color(p.Outline),
+				float32(r.ControlRadius),
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(4, float32(r.PanelRadius)),
+				s.Cursor(s.CursorPointer),
+			)...,
 		).Children(func() {
 			ui.Show(planOpen, func() { icons.Render(icons.ChevronDown, 12) }, func() { icons.Render(icons.ChevronRight, 12) })
 			ui.Text(fmt.Sprintf("Plan (%d/%d)", doneCount, len(steps))).Style(
@@ -405,13 +411,15 @@ func renderQueueTray(
 		}
 		collapsed := fitSig.Get().QueueCollapsed
 		ui.Column().Role(ui.RoleRegion).Label("Queued messages").Style(
-			s.Width(s.Fill),
-			s.Gap(4),
-			s.Padding(6, float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface1),
+				kit.Color(p.Outline),
+				float32(r.ControlRadius),
+				s.Width(s.Fill),
+				s.Gap(4),
+				s.Padding(6, float32(r.PanelRadius)),
+			)...,
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				kit.Badge(kit.BadgeProps{
@@ -577,14 +585,16 @@ func renderComposerCard(
 	pad := float32(r.PanelRadius)
 
 	composerBox := ui.Column().Role(ui.RoleGroup).Label("Chat composer").Style(
-		s.Width(s.Fill),
-		s.NoShrink(true),
-		s.Padding(pad),
-		s.Gap(6),
-		s.Radius(pad),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			pad,
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Padding(pad),
+			s.Gap(6),
+		)...,
 	)
 
 	var ta *ui.TextAreaElement
@@ -840,14 +850,16 @@ func renderSelectionQuoteChip(t kit.Tokens, state *SessionState) {
 			}
 		}
 		ui.Row().Role(ui.RoleGroup).Label("Selection quote").Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(4, float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.Outline),
+				float32(r.ControlRadius),
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(4, float32(r.PanelRadius)),
+			)...,
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: loc, Tone: kit.BadgeAccent})
 			ui.Text(firstSnippetLines(q.Text, 1)).Style(
@@ -881,13 +893,15 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 				att := a
 				num := i + 1
 				chip := ui.Row().Style(
-					s.Align(s.Center),
-					s.Gap(4),
-					s.Padding(4, 6),
-					s.Radius(float32(r.ControlRadius)),
-					s.Background(kit.Color(p.Surface2)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
+					chatSurfaceAttrs(
+						t,
+						kit.Color(p.Surface2),
+						kit.Color(p.Outline),
+						float32(r.ControlRadius),
+						s.Align(s.Center),
+						s.Gap(4),
+						s.Padding(4, 6),
+					)...,
 				)
 				chip.Children(func() {
 					if att.Thumb != nil || strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
@@ -931,6 +945,46 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 	})
 }
 
+func toolbarMenuButton(t kit.Tokens, label string, onClick func(), content func()) ui.Element {
+	p := t.Palette
+	r := t.Ruler
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface2),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			s.Align(s.Center),
+			s.Gap(4),
+			s.Padding(3, 8),
+			s.Cursor(s.CursorPointer),
+		)...,
+	)
+	btn.OnClick(onClick)
+	btn.Children(content)
+	return btn
+}
+
+func popoverMenuRow(t kit.Tokens, a11yLabel, text string, onClick func()) {
+	p := t.Palette
+	r := t.Ruler
+	row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(
+		s.Width(s.Fill),
+		s.Padding(4, 8),
+		s.Radius(float32(r.ControlRadius)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+	)
+	row.OnClick(onClick)
+	row.Children(func() {
+		ui.Text(text).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
+	})
+}
+
 func renderComposerToolbar(
 	t kit.Tokens,
 	state *SessionState,
@@ -943,18 +997,9 @@ func renderComposerToolbar(
 	modelOpen := ui.NewSignal(false)
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-		permBtn := ui.Row().Role(ui.RoleButton).Label("Permission mode picker").Focusable().Style(
-			s.Align(s.Center),
-			s.Gap(4),
-			s.Padding(3, 8),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Cursor(s.CursorPointer),
-		)
-		permBtn.OnClick(func() { permOpen.Set(!permOpen.Peek()) })
-		permBtn.Children(func() {
+		permBtn := toolbarMenuButton(t, "Permission mode picker", func() {
+			permOpen.Set(!permOpen.Peek())
+		}, func() {
 			ui.Text(func() string {
 				return PermissionLabel(state.PermissionMode.Get())
 			}).Style(
@@ -967,37 +1012,15 @@ func renderComposerToolbar(
 		})
 		ui.Show(permOpen, func() {
 			ui.AttachTo(permBtn, ui.Placement{Side: ui.SideTop, Offset: 4}, func(panel ui.Element) {
-				panel.KeepFocus().Style(
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Radius(float32(r.ControlRadius)),
-					s.Padding(4),
-					s.Gap(2),
-					s.MinWidth(150),
-				)
+				panel.KeepFocus().Style(chatPopoverAttrs(t, 4, 2, s.MinWidth(150))...)
 				for _, m := range AllPermissionModes() {
 					mode := m
-					row := ui.Row().Role(ui.RoleButton).Label("Permission "+string(mode)).KeepFocus().Style(
-						s.Width(s.Fill),
-						s.Padding(4, 8),
-						s.Radius(float32(r.ControlRadius)),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.Surface2))),
-					)
-					row.OnClick(func() {
+					popoverMenuRow(t, "Permission "+string(mode), PermissionLabel(mode), func() {
 						state.PermissionMode.Set(mode)
 						permOpen.Set(false)
 						if actions != nil {
 							actions.SetPermissionMode(mode)
 						}
-					})
-					row.Children(func() {
-						ui.Text(PermissionLabel(mode)).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextMain)),
-						)
 					})
 				}
 			})
@@ -1047,18 +1070,9 @@ func renderComposerToolbar(
 
 		ui.Spacer()
 
-		modelBtn := ui.Row().Role(ui.RoleButton).Label("Model selector").Focusable().Style(
-			s.Align(s.Center),
-			s.Gap(4),
-			s.Padding(3, 8),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Cursor(s.CursorPointer),
-		)
-		modelBtn.OnClick(func() { modelOpen.Set(!modelOpen.Peek()) })
-		modelBtn.Children(func() {
+		modelBtn := toolbarMenuButton(t, "Model selector", func() {
+			modelOpen.Set(!modelOpen.Peek())
+		}, func() {
 			ui.Text(func() string {
 				lbl := state.ModelLabel.Get()
 				if eff := state.Effort.Get(); eff != "" {
@@ -1077,26 +1091,11 @@ func renderComposerToolbar(
 		})
 		ui.Show(modelOpen, func() {
 			ui.AttachTo(modelBtn, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 4}, func(panel ui.Element) {
-				panel.KeepFocus().Style(
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Radius(float32(r.ControlRadius)),
-					s.Padding(6),
-					s.Gap(4),
-					s.MinWidth(220),
-				)
+				panel.KeepFocus().Style(chatPopoverAttrs(t, 6, 4, s.MinWidth(220))...)
 				ui.Dynamic(func() {
 					for _, mc := range state.Models.Get() {
 						choice := mc
-						row := ui.Row().Role(ui.RoleButton).Label("Model "+choice.ModelLabel).KeepFocus().Style(
-							s.Width(s.Fill),
-							s.Padding(4, 8),
-							s.Radius(float32(r.ControlRadius)),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(kit.Color(p.Surface2))),
-						)
-						row.OnClick(func() {
+						popoverMenuRow(t, "Model "+choice.ModelLabel, choice.ModelLabel, func() {
 							state.AgentID.Set(choice.AgentID)
 							state.AgentLabel.Set(choice.AgentLabel)
 							state.ModelID.Set(choice.ModelID)
@@ -1105,13 +1104,6 @@ func renderComposerToolbar(
 							if actions != nil {
 								actions.SetModel(choice.AgentID, choice.ModelID, state.Effort.Peek(), state.FastMode.Peek())
 							}
-						})
-						row.Children(func() {
-							ui.Text(choice.ModelLabel).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.TextColor(kit.Color(p.TextMain)),
-							)
 						})
 					}
 				})
@@ -1183,7 +1175,6 @@ func renderComposerToolbar(
 
 func renderContextUsageRing(t kit.Tokens, state *SessionState) {
 	p := t.Palette
-	r := t.Ruler
 	open := ui.NewSignal(false)
 
 	ui.Dynamic(func() {
@@ -1227,15 +1218,7 @@ func renderContextUsageRing(t kit.Tokens, state *SessionState) {
 
 		ui.Show(open, func() {
 			ui.AttachTo(ring, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6}, func(panel ui.Element) {
-				panel.KeepFocus().Style(
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Radius(float32(r.ControlRadius)),
-					s.Padding(8),
-					s.Gap(4),
-					s.MinWidth(200),
-				)
+				panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 4, s.MinWidth(200))...)
 				ui.Text(fmt.Sprintf("Context: %d / %d (%.0f%%)", usage.UsedTokens, usage.WindowTokens, pct)).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),

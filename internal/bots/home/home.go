@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const (
@@ -312,30 +314,5 @@ func writeExclusiveIfMissing(path, text string) error {
 }
 
 func writeAtomicText(path, text string) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-	}
-	if err := f.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := f.WriteString(text); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return pathguard.WriteFileAtomic(path, []byte(text), 0o600)
 }

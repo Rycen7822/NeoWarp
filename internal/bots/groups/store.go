@@ -23,6 +23,14 @@ const (
 	opPrefixGroup     = "__rt:opgrp:"
 	opPrefixHandedOff = "__rt:handedoff:"
 	opPrefixMailed    = "__rt:mailed:"
+
+	groupSelectPrefix = `
+		SELECT id, name, member_bot_ids_json, topic, created_at, updated_at
+		FROM bot_groups`
+	groupMsgSelectPrefix = `
+		SELECT sequence, id, group_id, thread_id, sender_kind, sender_id,
+		       body, mentions_json, payload_json, created_at
+		FROM bot_group_messages`
 )
 
 var (
@@ -248,10 +256,7 @@ func (s *Store) CreateGroup(ctx context.Context, req CreateGroupRequest) (Group,
 
 // GetGroup loads a local group by ID and hydrates its folder metadata and stop watermarks.
 func (s *Store) GetGroup(ctx context.Context, groupID string) (Group, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, member_bot_ids_json, topic, created_at, updated_at
-		FROM bot_groups
-		WHERE id = ?`, groupID)
+	row := s.db.QueryRowContext(ctx, groupSelectPrefix+` WHERE id = ?`, groupID)
 	g, err := scanGroupRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Group{}, ErrGroupNotFound
@@ -265,10 +270,7 @@ func (s *Store) GetGroup(ctx context.Context, groupID string) (Group, error) {
 
 // ListGroups returns all local groups ordered by updated_at DESC, id ASC.
 func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, member_bot_ids_json, topic, created_at, updated_at
-		FROM bot_groups
-		ORDER BY updated_at DESC, id ASC`)
+	rows, err := s.db.QueryContext(ctx, groupSelectPrefix+` ORDER BY updated_at DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -456,10 +458,7 @@ func (s *Store) ListMessages(ctx context.Context, groupID, threadID string, afte
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT sequence, id, group_id, thread_id, sender_kind, sender_id,
-		       body, mentions_json, payload_json, created_at
-		FROM bot_group_messages
+	rows, err := s.db.QueryContext(ctx, groupMsgSelectPrefix+`
 		WHERE group_id = ? AND thread_id = ? AND sequence > ?
 		ORDER BY sequence ASC
 		LIMIT ?`, groupID, threadID, afterSeq, limit)
@@ -480,19 +479,14 @@ func (s *Store) ListMessages(ctx context.Context, groupID, threadID string, afte
 
 // LatestSequence returns the highest message sequence in groupID (optionally filtered by threadID).
 func (s *Store) LatestSequence(ctx context.Context, groupID, threadID string) (int64, error) {
-	var seq int64
-	var err error
+	query := `SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages WHERE group_id = ?`
+	args := []any{groupID}
 	if threadID != "" {
-		err = s.db.QueryRowContext(ctx, `
-			SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages
-			WHERE group_id = ? AND thread_id = ?`, groupID, threadID,
-		).Scan(&seq)
-	} else {
-		err = s.db.QueryRowContext(ctx, `
-			SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages
-			WHERE group_id = ?`, groupID,
-		).Scan(&seq)
+		query += ` AND thread_id = ?`
+		args = append(args, threadID)
 	}
+	var seq int64
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&seq)
 	return seq, err
 }
 
@@ -519,22 +513,16 @@ func (s *Store) EnqueuePending(ctx context.Context, handoff PendingHandoff) erro
 
 // ListPending returns queued pending handoffs for groupID (or all groups when groupID is empty).
 func (s *Store) ListPending(ctx context.Context, groupID string) ([]PendingHandoff, error) {
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	query := `
+		SELECT operation_id, group_id, bot_id, context_json, created_at
+		FROM bot_group_pending`
+	var args []any
 	if groupID != "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT operation_id, group_id, bot_id, context_json, created_at
-			FROM bot_group_pending
-			WHERE group_id = ?
-			ORDER BY created_at ASC, rowid ASC`, groupID)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT operation_id, group_id, bot_id, context_json, created_at
-			FROM bot_group_pending
-			ORDER BY created_at ASC, rowid ASC`)
+		query += ` WHERE group_id = ?`
+		args = append(args, groupID)
 	}
+	query += ` ORDER BY created_at ASC, rowid ASC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -559,6 +547,14 @@ func (s *Store) DeletePending(ctx context.Context, operationID string) error {
 	return err
 }
 
+func (s *Store) insertOpMarker(ctx context.Context, opID, groupID, messageID string) (sql.Result, error) {
+	return s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
+		VALUES (?, ?, ?, ?)`,
+		opID, groupID, messageID, s.nowFn().UTC().Format(tsFormat),
+	)
+}
+
 // RegisterPendingOpGroup persists the group ownership of a pending handoff operation_id
 // so mailed deduplication can resolve group_id even after DeletePending removes the queue row.
 func (s *Store) RegisterPendingOpGroup(ctx context.Context, operationID, groupID, messageID string) error {
@@ -568,11 +564,7 @@ func (s *Store) RegisterPendingOpGroup(ctx context.Context, operationID, groupID
 	if messageID == "" {
 		messageID = operationID
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
-		VALUES (?, ?, ?, ?)`,
-		opPrefixGroup+operationID, groupID, messageID, s.nowFn().UTC().Format(tsFormat),
-	)
+	_, err := s.insertOpMarker(ctx, opPrefixGroup+operationID, groupID, messageID)
 	return err
 }
 
@@ -587,11 +579,7 @@ func (s *Store) RecordMailed(ctx context.Context, groupID, sourceOperationID, ta
 	if groupID == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
-		VALUES (?, ?, ?, ?)`,
-		opPrefixMailed+sourceOperationID+"\x1f"+targetBotID, groupID, targetBotID, s.nowFn().UTC().Format(tsFormat),
-	)
+	_, err := s.insertOpMarker(ctx, opPrefixMailed+sourceOperationID+"\x1f"+targetBotID, groupID, targetBotID)
 	return err
 }
 
@@ -634,11 +622,7 @@ func (s *Store) MarkHandedOff(ctx context.Context, groupID, dedupeKey, messageID
 	if messageID == "" {
 		messageID = dedupeKey
 	}
-	res, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
-		VALUES (?, ?, ?, ?)`,
-		opPrefixHandedOff+dedupeKey, groupID, messageID, s.nowFn().UTC().Format(tsFormat),
-	)
+	res, err := s.insertOpMarker(ctx, opPrefixHandedOff+dedupeKey, groupID, messageID)
 	if err != nil {
 		return false, err
 	}
@@ -752,11 +736,13 @@ func (s *Store) CancelPendingForGroup(ctx context.Context, groupID, botID string
 			canceled = append(canceled, h)
 		}
 	}
-	if botID == "" {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM bot_group_pending WHERE group_id = ?`, groupID)
-	} else {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM bot_group_pending WHERE group_id = ? AND bot_id = ?`, groupID, botID)
+	query := `DELETE FROM bot_group_pending WHERE group_id = ?`
+	args := []any{groupID}
+	if botID != "" {
+		query += ` AND bot_id = ?`
+		args = append(args, botID)
 	}
+	_, err = s.db.ExecContext(ctx, query, args...)
 	return canceled, err
 }
 
@@ -767,18 +753,7 @@ func (s *Store) AdvanceStopWatermark(ctx context.Context, groupID, botID string,
 	if err != nil {
 		return Group{}, err
 	}
-	if g.StoppedThrough == nil {
-		g.StoppedThrough = make(map[string]int64)
-	}
-	targets := g.MemberBotIDs
-	if botID != "" {
-		targets = []string{botID}
-	}
-	for _, id := range targets {
-		if throughSeq > g.StoppedThrough[id] {
-			g.StoppedThrough[id] = throughSeq
-		}
-	}
+	applyStopWatermark(&g, botID, throughSeq)
 	g.Revision++
 	g.UpdatedAt = s.nowFn().UTC()
 
@@ -870,14 +845,21 @@ func (s *Store) hydrateGroupMeta(ctx context.Context, g *Group) {
 		if doc.Revision > g.Revision {
 			g.Revision = doc.Revision
 		}
-		targets := g.MemberBotIDs
-		if doc.BotID != "" {
-			targets = []string{doc.BotID}
-		}
-		for _, id := range targets {
-			if doc.ThroughSequence > g.StoppedThrough[id] {
-				g.StoppedThrough[id] = doc.ThroughSequence
-			}
+		applyStopWatermark(g, doc.BotID, doc.ThroughSequence)
+	}
+}
+
+func applyStopWatermark(g *Group, botID string, throughSeq int64) {
+	if g.StoppedThrough == nil {
+		g.StoppedThrough = make(map[string]int64)
+	}
+	targets := g.MemberBotIDs
+	if botID != "" {
+		targets = []string{botID}
+	}
+	for _, id := range targets {
+		if throughSeq > g.StoppedThrough[id] {
+			g.StoppedThrough[id] = throughSeq
 		}
 	}
 }
@@ -967,11 +949,7 @@ func scanMessageRow(s groupRowScanner) (Message, error) {
 }
 
 func getMessageTx(ctx context.Context, tx *sql.Tx, msgID string) (Message, error) {
-	row := tx.QueryRowContext(ctx, `
-		SELECT sequence, id, group_id, thread_id, sender_kind, sender_id,
-		       body, mentions_json, payload_json, created_at
-		FROM bot_group_messages
-		WHERE id = ?`, msgID)
+	row := tx.QueryRowContext(ctx, groupMsgSelectPrefix+` WHERE id = ?`, msgID)
 	return scanMessageRow(row)
 }
 

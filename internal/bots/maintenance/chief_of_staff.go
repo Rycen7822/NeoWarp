@@ -281,8 +281,45 @@ func (c *ChiefOfStaff) activeBotNames(ctx context.Context) (map[string]string, e
 	return out, rows.Err()
 }
 
+func (c *ChiefOfStaff) queryNeedsYouRows(
+	ctx context.Context,
+	kind NeedsYouKind,
+	titlePrefix string,
+	summaryLimit int,
+	query string,
+	args ...any,
+) ([]NeedsYouEntry, error) {
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NeedsYouEntry
+	for rows.Next() {
+		var id, botID, botName, urgency, title, summary, tsRaw string
+		if err := rows.Scan(&id, &botID, &botName, &urgency, &title, &summary, &tsRaw); err != nil {
+			return nil, err
+		}
+		if summaryLimit > 0 {
+			summary = truncateRunes(summary, summaryLimit)
+		}
+		ts, _ := time.Parse(time.RFC3339Nano, tsRaw)
+		out = append(out, NeedsYouEntry{
+			Kind:      kind,
+			ID:        id,
+			BotID:     botID,
+			BotName:   botName,
+			Urgency:   urgency,
+			Title:     titlePrefix + title,
+			Summary:   summary,
+			CreatedAt: ts,
+		})
+	}
+	return out, rows.Err()
+}
+
 func (c *ChiefOfStaff) queryUnreadEscalations(ctx context.Context) ([]NeedsYouEntry, error) {
-	rows, err := c.db.QueryContext(ctx, `
+	return c.queryNeedsYouRows(ctx, NeedsYouEscalation, "", 200, `
 		SELECT m.id, r.bot_id, b.name, m.priority, m.subject, m.body, m.created_at
 		FROM bot_orchestration_messages m
 		JOIN bot_orchestration_runs r ON r.id = m.run_id
@@ -292,33 +329,10 @@ func (c *ChiefOfStaff) queryUnreadEscalations(ctx context.Context) ([]NeedsYouEn
 		  AND m.read = 0
 		  AND m.type IN ('escalation', 'decision_gate', 'question')
 		ORDER BY m.sequence ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NeedsYouEntry
-	for rows.Next() {
-		var id, botID, botName, priority, subject, body, createdRaw string
-		if err := rows.Scan(&id, &botID, &botName, &priority, &subject, &body, &createdRaw); err != nil {
-			return nil, err
-		}
-		ts, _ := time.Parse(time.RFC3339Nano, createdRaw)
-		out = append(out, NeedsYouEntry{
-			Kind:      NeedsYouEscalation,
-			ID:        id,
-			BotID:     botID,
-			BotName:   botName,
-			Urgency:   priority,
-			Title:     subject,
-			Summary:   truncateRunes(body, 200),
-			CreatedAt: ts,
-		})
-	}
-	return out, rows.Err()
 }
 
 func (c *ChiefOfStaff) queryNeedsYouItems(ctx context.Context, now time.Time) ([]NeedsYouEntry, error) {
-	rows, err := c.db.QueryContext(ctx, `
+	return c.queryNeedsYouRows(ctx, NeedsYouItem, "", 200, `
 		SELECT i.uid, i.bot_id, b.name, i.urgency, i.title, i.description, i.updated_at
 		FROM bot_items i
 		JOIN bots b ON b.id = i.bot_id
@@ -326,61 +340,15 @@ func (c *ChiefOfStaff) queryNeedsYouItems(ctx context.Context, now time.Time) ([
 		  AND i.status = 'needs-you'
 		  AND (i.snoozed_until IS NULL OR i.snoozed_until = '' OR i.snoozed_until <= ?)
 		ORDER BY i.updated_at ASC, i.uid ASC`, now.Format(tsFormat))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NeedsYouEntry
-	for rows.Next() {
-		var uid, botID, botName, urgency, title, desc, tsRaw string
-		if err := rows.Scan(&uid, &botID, &botName, &urgency, &title, &desc, &tsRaw); err != nil {
-			return nil, err
-		}
-		ts, _ := time.Parse(time.RFC3339Nano, tsRaw)
-		out = append(out, NeedsYouEntry{
-			Kind:      NeedsYouItem,
-			ID:        uid,
-			BotID:     botID,
-			BotName:   botName,
-			Urgency:   urgency,
-			Title:     title,
-			Summary:   truncateRunes(desc, 200),
-			CreatedAt: ts,
-		})
-	}
-	return out, rows.Err()
 }
 
 func (c *ChiefOfStaff) queryPendingProposals(ctx context.Context) ([]NeedsYouEntry, error) {
-	rows, err := c.db.QueryContext(ctx, `
-		SELECT p.id, p.bot_id, b.name, p.skill_name, p.summary, p.created_at
+	return c.queryNeedsYouRows(ctx, NeedsYouSkillProposal, "Skill proposal: ", 0, `
+		SELECT p.id, p.bot_id, b.name, 'normal', p.skill_name, p.summary, p.created_at
 		FROM bot_skill_proposals p
 		JOIN bots b ON b.id = p.bot_id
 		WHERE b.paused = 0 AND p.status = 'pending'
 		ORDER BY p.created_at ASC, p.id ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NeedsYouEntry
-	for rows.Next() {
-		var id, botID, botName, skillName, summary, createdRaw string
-		if err := rows.Scan(&id, &botID, &botName, &skillName, &summary, &createdRaw); err != nil {
-			return nil, err
-		}
-		ts, _ := time.Parse(time.RFC3339Nano, createdRaw)
-		out = append(out, NeedsYouEntry{
-			Kind:      NeedsYouSkillProposal,
-			ID:        id,
-			BotID:     botID,
-			BotName:   botName,
-			Urgency:   "normal",
-			Title:     "Skill proposal: " + skillName,
-			Summary:   summary,
-			CreatedAt: ts,
-		})
-	}
-	return out, rows.Err()
 }
 
 func (c *ChiefOfStaff) queryDueSchedulesToday(ctx context.Context, now time.Time) ([]DigestEntry, error) {

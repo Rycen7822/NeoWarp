@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 )
@@ -248,7 +249,19 @@ func (o *Orchestrator) recordAudit(
 	action, riskLevel, decision string,
 	detail map[string]any,
 ) {
-	if o.db == nil {
+	insertAuditEvent(ctx, o.db, o.nowFn, botID, sessionID, initiator, action, riskLevel, decision, detail)
+}
+
+func insertAuditEvent(
+	ctx context.Context,
+	db *sql.DB,
+	nowFn func() time.Time,
+	botID, sessionID string,
+	initiator policy.InitiatorKind,
+	action, riskLevel, decision string,
+	detail map[string]any,
+) {
+	if db == nil {
 		return
 	}
 	effInit := initiator.Effective()
@@ -260,12 +273,12 @@ func (o *Orchestrator) recordAudit(
 	if strings.TrimSpace(botID) != "" {
 		botArg = botID
 	}
-	_, _ = o.db.ExecContext(ctx, `
+	_, _ = db.ExecContext(ctx, `
 		INSERT INTO bot_audit_events (
 			bot_id, session_id, initiator_kind, action, risk_level, decision, detail_json, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		botArg, sessionID, string(effInit), action, riskLevel, decision,
-		string(raw), o.nowFn().UTC().Format(tsFormat),
+		string(raw), nowFn().UTC().Format(tsFormat),
 	)
 }
 

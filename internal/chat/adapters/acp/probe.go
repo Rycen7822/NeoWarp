@@ -84,7 +84,7 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	defer func() { _ = piped.Close() }()
 
 	var peer *jsonlrpc.Peer
-	peer = jsonlrpc.NewPeer(piped.Stdout, piped.Stdin, multiCloser{piped.Stdin, piped.Stdout}, jsonlrpc.Config{
+	peer = jsonlrpc.NewPeer(piped.Stdout, piped.Stdin, jsonlrpc.StreamCloser(piped.Stdout, piped.Stdin), jsonlrpc.Config{
 		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
 			return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "probe rejects " + method}
 		},

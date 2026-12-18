@@ -283,10 +283,7 @@ func (dh *DeclarativeHost) applyWithStagedChart(
 		defer func() {
 			if staged != nil {
 				dh.mu.Lock()
-				dh.stagedChart = nil
-				dh.stagedViewID = ""
-				dh.stagedRevision = 0
-				dh.stagedPayload = nil
+				dh.clearStagedChartLocked()
 				dh.mu.Unlock()
 				staged.Close()
 			}
@@ -395,16 +392,20 @@ func (dh *DeclarativeHost) buildStagedChartState(viewID string, payload []byte) 
 	return cs, nil
 }
 
+func (dh *DeclarativeHost) clearStagedChartLocked() {
+	dh.stagedChart = nil
+	dh.stagedViewID = ""
+	dh.stagedRevision = 0
+	dh.stagedPayload = nil
+}
+
 func (dh *DeclarativeHost) promoteStagedChart(cs *chart.ChartState, viewID string, rev uint64) {
 	dh.mu.Lock()
 	old := dh.chartState
 	dh.chartState = cs
 	dh.chartViewID = viewID
 	dh.chartRevision = rev
-	dh.stagedChart = nil
-	dh.stagedViewID = ""
-	dh.stagedRevision = 0
-	dh.stagedPayload = nil
+	dh.clearStagedChartLocked()
 	dh.mu.Unlock()
 	if old != nil && old != cs {
 		old.Close()
@@ -834,6 +835,37 @@ func (h *ADEHost) ConnectDaemon(ctx context.Context, ep *ipc.Endpoint) (*ipc.Cli
 	return h.connectDaemonWithGen(ctx, ep, false, 0, 0)
 }
 
+func (h *ADEHost) daemonFlightErrLocked(deactGen, daemonGen uint64) error {
+	if h.closed {
+		return ipc.ErrClientClosed
+	}
+	if h.deactivateGen != deactGen || h.daemonGen != daemonGen {
+		return ErrDeactivated
+	}
+	return nil
+}
+
+func (h *ADEHost) cancelDaemonFlightLocked() context.CancelFunc {
+	h.daemonGen++
+	if h.daemonFlight == nil {
+		return nil
+	}
+	cancel := h.daemonFlight.cancel
+	h.daemonFlight = nil
+	return cancel
+}
+
+func resolveDaemonEndpoint(ep *ipc.Endpoint, dataDir string) (ipc.Endpoint, error) {
+	if ep != nil {
+		return *ep, nil
+	}
+	target, err := ipc.DefaultEndpoint(dataDir)
+	if err != nil {
+		return ipc.Endpoint{}, fmt.Errorf("desktop: resolve daemon ipc endpoint: %w", err)
+	}
+	return target, nil
+}
+
 func (h *ADEHost) connectDaemonWithGen(
 	ctx context.Context,
 	ep *ipc.Endpoint,
@@ -844,13 +876,14 @@ func (h *ADEHost) connectDaemonWithGen(
 		ctx = context.Background()
 	}
 	h.mu.Lock()
-	if h.closed {
+	if hasExpected {
+		if err := h.daemonFlightErrLocked(expectedDeactGen, expectedDaemonGen); err != nil {
+			h.mu.Unlock()
+			return nil, err
+		}
+	} else if h.closed {
 		h.mu.Unlock()
 		return nil, ipc.ErrClientClosed
-	}
-	if hasExpected && (h.deactivateGen != expectedDeactGen || h.daemonGen != expectedDaemonGen) {
-		h.mu.Unlock()
-		return nil, ErrDeactivated
 	}
 	if h.daemonClient != nil {
 		c := h.daemonClient
@@ -876,15 +909,9 @@ func (h *ADEHost) connectDaemonWithGen(
 		h.handleDaemonNotification(method, params)
 	}
 
-	var target ipc.Endpoint
-	if ep != nil {
-		target = *ep
-	} else {
-		var err error
-		target, err = ipc.DefaultEndpoint(dataDir)
-		if err != nil {
-			return nil, fmt.Errorf("desktop: resolve daemon ipc endpoint: %w", err)
-		}
+	target, err := resolveDaemonEndpoint(ep, dataDir)
+	if err != nil {
+		return nil, err
 	}
 	if dialer == nil {
 		dialer = ipc.Dial
@@ -895,15 +922,10 @@ func (h *ADEHost) connectDaemonWithGen(
 	}
 
 	h.mu.Lock()
-	if h.closed {
+	if err := h.daemonFlightErrLocked(gen, dGen); err != nil {
 		h.mu.Unlock()
 		_ = client.Close()
-		return nil, ipc.ErrClientClosed
-	}
-	if h.deactivateGen != gen || h.daemonGen != dGen {
-		h.mu.Unlock()
-		_ = client.Close()
-		return nil, ErrDeactivated
+		return nil, err
 	}
 	if h.daemonClient != nil {
 		existing := h.daemonClient
@@ -951,11 +973,7 @@ func (h *ADEHost) SetBotsKeepDaemonAlive(keep bool) {
 	h.keepDaemonAlive = keep
 	client := h.daemonClient
 	h.mu.Unlock()
-	if client != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = client.Call(ctx, methodBotRuntimeKeepAlive, map[string]any{"keep_alive": keep}, nil)
-		cancel()
-	}
+	_ = callDaemonBounded(nil, client, methodBotRuntimeKeepAlive, map[string]any{"keep_alive": keep})
 }
 
 // BotsKeepDaemonAlive reports whether an on-demand spawned neowarpd is kept
@@ -985,16 +1003,10 @@ func (h *ADEHost) EnsureDaemonRunning(ctx context.Context, ep *ipc.Endpoint) (*i
 		h.mu.Unlock()
 		return c, nil
 	}
-	var target ipc.Endpoint
-	if ep != nil {
-		target = *ep
-	} else {
-		var err error
-		target, err = ipc.DefaultEndpoint(h.dataDir)
-		if err != nil {
-			h.mu.Unlock()
-			return nil, fmt.Errorf("desktop: resolve daemon ipc endpoint: %w", err)
-		}
+	target, err := resolveDaemonEndpoint(ep, h.dataDir)
+	if err != nil {
+		h.mu.Unlock()
+		return nil, err
 	}
 
 	flight := h.daemonFlight
@@ -1025,13 +1037,9 @@ func (h *ADEHost) EnsureDaemonRunning(ctx context.Context, ep *ipc.Endpoint) (*i
 			return nil, flight.err
 		}
 		h.mu.Lock()
-		if h.closed {
+		if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen); err != nil {
 			h.mu.Unlock()
-			return nil, ipc.ErrClientClosed
-		}
-		if h.daemonGen != flight.gen || h.deactivateGen != flight.deactGen {
-			h.mu.Unlock()
-			return nil, ErrDeactivated
+			return nil, err
 		}
 		c := h.daemonClient
 		h.mu.Unlock()
@@ -1098,14 +1106,9 @@ func (h *ADEHost) runDaemonStartFlight(
 	}
 
 	h.mu.Lock()
-	if h.closed {
+	if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen); err != nil {
 		h.mu.Unlock()
-		h.finishDaemonFlight(flight, nil, ipc.ErrClientClosed)
-		return
-	}
-	if h.daemonGen != flight.gen || h.deactivateGen != flight.deactGen {
-		h.mu.Unlock()
-		h.finishDaemonFlight(flight, nil, ErrDeactivated)
+		h.finishDaemonFlight(flight, nil, err)
 		return
 	}
 	alreadySpawned := h.daemonProc != nil
@@ -1119,20 +1122,12 @@ func (h *ADEHost) runDaemonStartFlight(
 			return
 		}
 		h.mu.Lock()
-		if h.closed {
+		if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen); err != nil {
 			h.mu.Unlock()
 			if proc != nil {
 				_ = proc.Close()
 			}
-			h.finishDaemonFlight(flight, nil, ipc.ErrClientClosed)
-			return
-		}
-		if h.daemonGen != flight.gen || h.deactivateGen != flight.deactGen {
-			h.mu.Unlock()
-			if proc != nil {
-				_ = proc.Close()
-			}
-			h.finishDaemonFlight(flight, nil, ErrDeactivated)
+			h.finishDaemonFlight(flight, nil, err)
 			return
 		}
 		if h.daemonProc == nil {
@@ -1421,11 +1416,7 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 	shouldStopDaemon := len(h.chatSessions) == 0
 	var flightCancel context.CancelFunc
 	if shouldStopDaemon {
-		h.daemonGen++
-		if h.daemonFlight != nil {
-			flightCancel = h.daemonFlight.cancel
-			h.daemonFlight = nil
-		}
+		flightCancel = h.cancelDaemonFlightLocked()
 	}
 	h.mu.Unlock()
 
@@ -1434,12 +1425,8 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 	}
 
 	var errs []error
-	if client != nil {
-		rpcCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
-		if err := client.Call(rpcCtx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil); err != nil {
-			errs = append(errs, err)
-		}
-		cancel()
+	if err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}); err != nil {
+		errs = append(errs, err)
 	}
 	if mod != nil {
 		mod.Suspend()
@@ -1460,10 +1447,8 @@ func (h *ADEHost) shutdownAndCloseDaemon(ctx context.Context) error {
 	h.mu.Unlock()
 
 	var errs []error
-	if proc != nil && client != nil {
-		rpcCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
-		_ = client.Call(rpcCtx, rpcv1.MethodDaemonShutdown, nil, nil)
-		cancel()
+	if proc != nil {
+		_ = callDaemonBounded(ctx, client, rpcv1.MethodDaemonShutdown, nil)
 	}
 	if err := h.DisconnectDaemon(); err != nil {
 		errs = append(errs, err)
@@ -1474,6 +1459,15 @@ func (h *ADEHost) shutdownAndCloseDaemon(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func callDaemonBounded(ctx context.Context, client *ipc.Client, method string, params any) error {
+	if client == nil {
+		return nil
+	}
+	rpcCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
+	defer cancel()
+	return client.Call(rpcCtx, method, params, nil)
 }
 
 func boundedRPCCtx(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -1611,12 +1605,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 
 	h.mu.Lock()
 	h.deactivateGen++
-	h.daemonGen++
-	var flightCancel context.CancelFunc
-	if h.daemonFlight != nil {
-		flightCancel = h.daemonFlight.cancel
-		h.daemonFlight = nil
-	}
+	flightCancel := h.cancelDaemonFlightLocked()
 	allLeases := h.pluginLeases
 	h.pluginLeases = make(map[string][]*extensions.RuntimeLease)
 	decl := h.declHost
@@ -1640,10 +1629,8 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	}
 
 	var errs []error
-	if wasBots && !keepAlive && client != nil {
-		rpcCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
-		_ = client.Call(rpcCtx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil)
-		cancel()
+	if wasBots && !keepAlive {
+		_ = callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true})
 	}
 	if botsMod != nil {
 		botsMod.Suspend()
@@ -1803,15 +1790,19 @@ func (b *adeBotsBridge) requireActive() error {
 	return nil
 }
 
+func (b *adeBotsBridge) requireClient(ctx context.Context) (*ipc.Client, error) {
+	if err := b.requireActive(); err != nil {
+		return nil, err
+	}
+	return b.host.EnsureDaemonRunning(ctx, nil)
+}
+
 func (b *adeBotsBridge) ListBots(
 	ctx context.Context,
 	_ string,
 	req extensions.BotsListRequest,
 ) (extensions.BotsListResult, error) {
-	if err := b.requireActive(); err != nil {
-		return extensions.BotsListResult{}, err
-	}
-	client, err := b.host.EnsureDaemonRunning(ctx, nil)
+	client, err := b.requireClient(ctx)
 	if err != nil {
 		return extensions.BotsListResult{}, err
 	}
@@ -1850,10 +1841,7 @@ func (b *adeBotsBridge) DeliverBotMessage(
 	_ string,
 	req extensions.BotDeliverMessageRequest,
 ) (extensions.BotDeliverMessageResult, error) {
-	if err := b.requireActive(); err != nil {
-		return extensions.BotDeliverMessageResult{}, err
-	}
-	client, err := b.host.EnsureDaemonRunning(ctx, nil)
+	client, err := b.requireClient(ctx)
 	if err != nil {
 		return extensions.BotDeliverMessageResult{}, err
 	}
@@ -1914,10 +1902,7 @@ func (b *adeBotsBridge) UpdateBotItem(
 	_ string,
 	req extensions.BotItemUpdateRequest,
 ) (extensions.BotItemUpdateResult, error) {
-	if err := b.requireActive(); err != nil {
-		return extensions.BotItemUpdateResult{}, err
-	}
-	client, err := b.host.EnsureDaemonRunning(ctx, nil)
+	client, err := b.requireClient(ctx)
 	if err != nil {
 		return extensions.BotItemUpdateResult{}, err
 	}

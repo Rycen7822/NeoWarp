@@ -46,6 +46,20 @@ func NewStore(opts StoreOptions) (*Store, error) {
 	}, nil
 }
 
+func (s *Store) withWriteTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // CreateSession inserts a chat_sessions row and initializes its chat_state row.
 func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch string) error {
 	if strings.TrimSpace(sess.ID) == "" || strings.TrimSpace(sess.WorkspaceDir) == "" ||
@@ -63,38 +77,28 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch st
 		sess.ClaimStatus = "idle"
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_sessions (
+				id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
+				account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
+				lease_expires_at, forked_from_session_id, forked_through_item_id,
+				provider_handoff_json, title, created_at, updated_at, closed_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sess.ID, sess.WorkspaceDir, sess.ProviderKind, sess.ProviderSessionID, sess.AdoptedNativeID,
+			sess.AccountHome, sess.RuntimeFence, sess.ClaimStatus, sess.OwnerPID, sess.OwnerStartedAt,
+			sess.LeaseExpiresAt, nullableText(sess.ForkedFromSessionID), sess.ForkedThroughItemID,
+			sess.ProviderHandoffJSON, sess.Title, FormatTime(sess.CreatedAt), FormatTime(sess.UpdatedAt),
+			nullableTime(sess.ClosedAt),
+		); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_state (session_id, epoch, last_activity_at) VALUES (?, ?, ?)`,
+			sess.ID, initialEpoch, FormatTime(sess.UpdatedAt),
+		)
 		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO chat_sessions (
-			id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
-			account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
-			lease_expires_at, forked_from_session_id, forked_through_item_id,
-			provider_handoff_json, title, created_at, updated_at, closed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sess.ID, sess.WorkspaceDir, sess.ProviderKind, sess.ProviderSessionID, sess.AdoptedNativeID,
-		sess.AccountHome, sess.RuntimeFence, sess.ClaimStatus, sess.OwnerPID, sess.OwnerStartedAt,
-		sess.LeaseExpiresAt, nullableText(sess.ForkedFromSessionID), sess.ForkedThroughItemID,
-		sess.ProviderHandoffJSON, sess.Title, FormatTime(sess.CreatedAt), FormatTime(sess.UpdatedAt),
-		nullableTime(sess.ClosedAt),
-	)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO chat_state (session_id, epoch, last_activity_at) VALUES (?, ?, ?)`,
-		sess.ID, initialEpoch, FormatTime(sess.UpdatedAt),
-	)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // GetSession returns the chat_sessions row for sessionID.
@@ -254,54 +258,44 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 		item.Revision = 1
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_items (
+				session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+				kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+				payload_json, output_blob, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
+				ordinal = excluded.ordinal,
+				revision = excluded.revision,
+				sequence = excluded.sequence,
+				turn_item_id = excluded.turn_item_id,
+				kind = excluded.kind,
+				role = excluded.role,
+				producer_agent_id = excluded.producer_agent_id,
+				producer_parent_ref = excluded.producer_parent_ref,
+				lifecycle_state = excluded.lifecycle_state,
+				payload_json = excluded.payload_json,
+				output_blob = excluded.output_blob,
+				updated_at = excluded.updated_at`,
+			item.SessionID, item.Epoch, item.ItemID, item.Ordinal, item.Revision, item.Sequence,
+			nullableText(item.TurnItemID), string(item.Kind), item.Role,
+			nullableText(item.ProducerAgentID), nullableText(item.ProducerParentRef),
+			item.LifecycleState, item.PayloadJSON, item.OutputBlob,
+			FormatTime(item.CreatedAt), FormatTime(item.UpdatedAt),
+		); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			UPDATE chat_state
+			SET epoch = CASE WHEN epoch = '' THEN ? ELSE epoch END,
+			    last_sequence = MAX(last_sequence, ?),
+			    last_activity_at = ?
+			WHERE session_id = ?`,
+			item.Epoch, item.Sequence, FormatTime(item.UpdatedAt), item.SessionID,
+		)
 		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO chat_items (
-			session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
-			kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
-			payload_json, output_blob, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
-			ordinal = excluded.ordinal,
-			revision = excluded.revision,
-			sequence = excluded.sequence,
-			turn_item_id = excluded.turn_item_id,
-			kind = excluded.kind,
-			role = excluded.role,
-			producer_agent_id = excluded.producer_agent_id,
-			producer_parent_ref = excluded.producer_parent_ref,
-			lifecycle_state = excluded.lifecycle_state,
-			payload_json = excluded.payload_json,
-			output_blob = excluded.output_blob,
-			updated_at = excluded.updated_at`,
-		item.SessionID, item.Epoch, item.ItemID, item.Ordinal, item.Revision, item.Sequence,
-		nullableText(item.TurnItemID), string(item.Kind), item.Role,
-		nullableText(item.ProducerAgentID), nullableText(item.ProducerParentRef),
-		item.LifecycleState, item.PayloadJSON, item.OutputBlob,
-		FormatTime(item.CreatedAt), FormatTime(item.UpdatedAt),
-	)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `
-		UPDATE chat_state
-		SET epoch = CASE WHEN epoch = '' THEN ? ELSE epoch END,
-		    last_sequence = MAX(last_sequence, ?),
-		    last_activity_at = ?
-		WHERE session_id = ?`,
-		item.Epoch, item.Sequence, FormatTime(item.UpdatedAt), item.SessionID,
-	)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // DeleteItem removes a chat_items row and records a tombstone for forward catch-up.
@@ -309,31 +303,23 @@ func (s *Store) DeleteItem(ctx context.Context, sessionID, epoch, itemID string,
 	if revision <= 0 {
 		revision = 1
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM chat_items WHERE session_id = ? AND epoch = ? AND item_id = ?`,
+			sessionID, epoch, itemID,
+		); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_item_tombstones (session_id, epoch, item_id, revision, sequence)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
+				revision = MAX(revision, excluded.revision),
+				sequence = MAX(sequence, excluded.sequence)`,
+			sessionID, epoch, itemID, revision, sequence,
+		)
 		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM chat_items WHERE session_id = ? AND epoch = ? AND item_id = ?`,
-		sessionID, epoch, itemID,
-	); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO chat_item_tombstones (session_id, epoch, item_id, revision, sequence)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
-			revision = MAX(revision, excluded.revision),
-			sequence = MAX(sequence, excluded.sequence)`,
-		sessionID, epoch, itemID, revision, sequence,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // AppendTextTail appends a streaming delta row into chat_text_tail.

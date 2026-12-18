@@ -471,20 +471,6 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	return sess, nil
 }
 
-type multiCloser []io.Closer
-
-func (m multiCloser) Close() error {
-	var first error
-	for _, c := range m {
-		if c != nil {
-			if err := c.Close(); err != nil && first == nil {
-				first = err
-			}
-		}
-	}
-	return first
-}
-
 // OpenWithStream attaches a Codex Session to an existing NDJSON stream pair.
 func OpenWithStream(
 	ctx context.Context,
@@ -509,11 +495,7 @@ func OpenWithStream(
 		model:  cfg.Model,
 		effort: cfg.Effort,
 	}
-	var closer io.Closer = w
-	if rc, ok := r.(io.Closer); ok {
-		closer = multiCloser{w, rc}
-	}
-	s.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OmitJSONRPCVersion: true,
 		OnNotification:     s.handleNotification,
 		OnRequest:          s.handleServerRequest,
@@ -576,17 +558,41 @@ func OpenWithStream(
 	return s, nil
 }
 
-func (s *Session) startThread(ctx context.Context, threadCfg map[string]any) error {
-	pol := PermissionPolicy(s.mode)
-	params := map[string]any{
-		"threadSource":   "user",
-		"cwd":            s.cfg.CWD,
-		"approvalPolicy": pol.ApprovalPolicy,
-		"sandbox":        pol.Sandbox,
+type codexThreadResp struct {
+	Thread struct {
+		ID string `json:"id"`
+	} `json:"thread"`
+	ThreadID string `json:"threadId"`
+}
+
+func (r codexThreadResp) resolvedID(fallback string) string {
+	if r.Thread.ID != "" {
+		return r.Thread.ID
 	}
+	if r.ThreadID != "" {
+		return r.ThreadID
+	}
+	return fallback
+}
+
+func applyThreadPolicy(params map[string]any, mode adapters.PermissionMode, threadCfg map[string]any) {
+	pol := PermissionPolicy(mode)
+	params["approvalPolicy"] = pol.ApprovalPolicy
+	params["sandbox"] = pol.Sandbox
 	if pol.ApprovalsReviewer != "" {
 		params["approvalsReviewer"] = pol.ApprovalsReviewer
 	}
+	if len(threadCfg) > 0 {
+		params["config"] = threadCfg
+	}
+}
+
+func (s *Session) startThread(ctx context.Context, threadCfg map[string]any) error {
+	params := map[string]any{
+		"threadSource": "user",
+		"cwd":          s.cfg.CWD,
+	}
+	applyThreadPolicy(params, s.mode, threadCfg)
 	if s.model != "" {
 		params["model"] = s.model
 	}
@@ -596,60 +602,29 @@ func (s *Session) startThread(ctx context.Context, threadCfg map[string]any) err
 	if s.cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
 		params["ephemeral"] = true
 	}
-	if len(threadCfg) > 0 {
-		params["config"] = threadCfg
-	}
-	var resp struct {
-		Thread struct {
-			ID string `json:"id"`
-		} `json:"thread"`
-		ThreadID string `json:"threadId"`
-	}
+	var resp codexThreadResp
 	if err := s.peer.Call(ctx, "thread/start", params, &resp); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	if resp.Thread.ID != "" {
-		s.id = resp.Thread.ID
-	} else {
-		s.id = resp.ThreadID
-	}
+	s.id = resp.resolvedID("")
 	s.mu.Unlock()
 	return nil
 }
 
 func (s *Session) resumeThread(ctx context.Context, threadID string, threadCfg map[string]any) error {
-	pol := PermissionPolicy(s.mode)
 	params := map[string]any{
-		"threadId":       threadID,
-		"excludeTurns":   true,
-		"approvalPolicy": pol.ApprovalPolicy,
-		"sandbox":        pol.Sandbox,
+		"threadId":     threadID,
+		"excludeTurns": true,
 	}
-	if pol.ApprovalsReviewer != "" {
-		params["approvalsReviewer"] = pol.ApprovalsReviewer
-	}
-	if len(threadCfg) > 0 {
-		params["config"] = threadCfg
-	}
+	applyThreadPolicy(params, s.mode, threadCfg)
 	unarchived := false
 	for attempt := 0; attempt < 3; attempt++ {
-		var resp struct {
-			Thread struct {
-				ID string `json:"id"`
-			} `json:"thread"`
-			ThreadID string `json:"threadId"`
-		}
+		var resp codexThreadResp
 		err := s.peer.Call(ctx, "thread/resume", params, &resp)
 		if err == nil {
 			s.mu.Lock()
-			if resp.Thread.ID != "" {
-				s.id = resp.Thread.ID
-			} else if resp.ThreadID != "" {
-				s.id = resp.ThreadID
-			} else {
-				s.id = threadID
-			}
+			s.id = resp.resolvedID(threadID)
 			s.mu.Unlock()
 			return nil
 		}
@@ -835,11 +810,7 @@ func (s *Session) Revert(ctx context.Context, turnID string) error {
 // Close closes the JSON-RPC peer and terminates the dedicated Codex process tree.
 func (s *Session) Close(_ context.Context) error {
 	err := s.peer.Close()
-	if s.proc != nil {
-		_ = s.proc.Terminate()
-		_ = s.proc.Wait()
-		_ = s.proc.Close()
-	}
+	procspawn.StopProcess(s.proc)
 	return err
 }
 
@@ -942,6 +913,17 @@ func extractCodexTokenUsage(params json.RawMessage) *adapters.TokenUsage {
 	}
 }
 
+func declineServerRequest(method, defaultErrMsg string) (any, *jsonlrpc.RPCError) {
+	switch method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		return map[string]any{"decision": "decline"}, nil
+	case "mcpServer/elicitation/request":
+		return map[string]any{"action": "decline", "content": nil}, nil
+	default:
+		return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: defaultErrMsg}
+	}
+}
+
 func (s *Session) handleServerRequest(
 	ctx context.Context,
 	id json.RawMessage,
@@ -949,14 +931,7 @@ func (s *Session) handleServerRequest(
 	params json.RawMessage,
 ) (any, *jsonlrpc.RPCError) {
 	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
-		switch method {
-		case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-			return map[string]any{"decision": "decline"}, nil
-		case "mcpServer/elicitation/request":
-			return map[string]any{"action": "decline", "content": nil}, nil
-		default:
-			return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: "blocked in read-only session"}
-		}
+		return declineServerRequest(method, "blocked in read-only session")
 	}
 	if s.cfg.OnInboundRequest != nil {
 		dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
@@ -981,14 +956,7 @@ func (s *Session) handleServerRequest(
 			return map[string]any{"action": "decline", "content": nil}, nil
 		}
 	}
-	switch method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		return map[string]any{"decision": "decline"}, nil
-	case "mcpServer/elicitation/request":
-		return map[string]any{"action": "decline", "content": nil}, nil
-	default:
-		return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: "unsupported server request: " + method}
-	}
+	return declineServerRequest(method, "unsupported server request: "+method)
 }
 
 func buildCodexInput(req adapters.PromptRequest) []map[string]any {

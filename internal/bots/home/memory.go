@@ -33,6 +33,8 @@ const (
 	MaxRemovedRing = 256
 	// MaxConcurrentWriterPeers caps concurrent peer chats inspected at turn end.
 	MaxConcurrentWriterPeers = 8
+
+	memoryTSFormat = "2006-01-02T15:04:05.000000000Z"
 )
 
 var (
@@ -124,10 +126,7 @@ func ApplyMemoryChange(text string, change MemoryChange) string {
 	if change.Empty() {
 		return text
 	}
-	eol := "\n"
-	if strings.Contains(text, "\r\n") {
-		eol = "\r\n"
-	}
+	eol := detectEOL(text)
 	lines := splitNormalizedLines(text)
 	fenced := computeFencedLines(lines)
 	dropKeys := make(map[string]struct{}, len(change.Removed))
@@ -175,10 +174,7 @@ func DropMemoryFact(text, fact string) (string, int) {
 		return text, 0
 	}
 	wantKey := normalizeFactKey(want.Text)
-	eol := "\n"
-	if strings.Contains(text, "\r\n") {
-		eol = "\r\n"
-	}
+	eol := detectEOL(text)
 	lines := splitNormalizedLines(text)
 	fenced := computeFencedLines(lines)
 	kept := make([]string, 0, len(lines))
@@ -221,10 +217,7 @@ func DefuseSourceSeparator(text string) string {
 // TagMemoryChanges defuses forged attribution on changed lines and appends
 // SourceSeparator + label on newly added facts when label is non-empty.
 func TagMemoryChanges(before, after, label string) string {
-	eol := "\n"
-	if strings.Contains(after, "\r\n") {
-		eol = "\r\n"
-	}
+	eol := detectEOL(after)
 	beforeLines := splitNormalizedLines(before)
 	beforeFenced := computeFencedLines(beforeLines)
 	earlierCounts := make(map[string]int)
@@ -489,27 +482,22 @@ func buildMemoryDeltaNotice(agent, had, now string, forceFull bool) string {
 
 func renderMemoryChangeBlock(agent string, diff MemoryChange) string {
 	var sections []string
-	if len(diff.Added) > 0 {
-		lines := make([]string, len(diff.Added))
-		for i, l := range diff.Added {
+	for _, part := range []struct {
+		label string
+		items []MemoryLine
+	}{
+		{label: "Added:\n", items: diff.Added},
+		{label: "Removed:\n", items: diff.Removed},
+	} {
+		if len(part.items) == 0 {
+			continue
+		}
+		lines := make([]string, len(part.items))
+		for i, l := range part.items {
 			lines[i] = l.Line
 		}
-		body := strings.Join(lines, "\n")
-		if strings.EqualFold(agent, "codex") {
-			body = strings.ReplaceAll(body, "$", `\u0024`)
-		}
-		sections = append(sections, "Added:\n"+FenceQuotedText(body))
-	}
-	if len(diff.Removed) > 0 {
-		lines := make([]string, len(diff.Removed))
-		for i, l := range diff.Removed {
-			lines[i] = l.Line
-		}
-		body := strings.Join(lines, "\n")
-		if strings.EqualFold(agent, "codex") {
-			body = strings.ReplaceAll(body, "$", `\u0024`)
-		}
-		sections = append(sections, "Removed:\n"+FenceQuotedText(body))
+		body := escapeCodexDollar(agent, strings.Join(lines, "\n"))
+		sections = append(sections, part.label+FenceQuotedText(body))
 	}
 	return strings.Join(sections, "\n")
 }
@@ -697,12 +685,7 @@ func (r *MemoryRecord) ApplyTidyUpBaseline(botID, nextText string, retiredLines 
 	if wasLoaded {
 		bumped := false
 		if r.db != nil {
-			var maxVer int64
-			if err := r.db.QueryRowContext(
-				context.Background(),
-				`SELECT COALESCE(MAX(version), 0) FROM bot_memory_history WHERE bot_id = ?`,
-				botID,
-			).Scan(&maxVer); err == nil && maxVer > st.version {
+			if maxVer, err := r.maxPersistedVersion(context.Background(), botID); err == nil && maxVer > st.version {
 				st.version = maxVer
 				bumped = true
 			}
@@ -953,23 +936,14 @@ func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string
 	if err != nil {
 		return false, err
 	}
-	undoID := newShortID("mh")
-	authorRaw, _ := json.Marshal(MemoryAuthor{Kind: "undo", OfID: historyID})
-	changeRaw, _ := json.Marshal(actual)
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO bot_memory_history (
-			id, bot_id, version, author_kind, author_json, change_json, undoable, created_at
-		) VALUES (?, ?, ?, 'undo', ?, ?, 0, ?)`,
-		undoID, botID, st.version, string(authorRaw), string(changeRaw),
-		r.nowFn().UTC().Format("2006-01-02T15:04:05.000000000Z"),
-	); err != nil {
-		_ = tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
+	undoID, err := r.insertHistoryRow(ctx, tx, botID, st.version, MemoryAuthor{Kind: "undo", OfID: historyID}, actual, false)
+	if err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE bot_memory_history SET undone_by_id = ? WHERE id = ?`, undoID, historyID,
 	); err != nil {
-		_ = tx.Rollback()
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -986,6 +960,16 @@ func (r *MemoryRecord) ListHistory(ctx context.Context, botID string) ([]MemoryH
 	return r.listHistory(ctx, botID)
 }
 
+func (r *MemoryRecord) maxPersistedVersion(ctx context.Context, botID string) (int64, error) {
+	var maxVer int64
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT COALESCE(MAX(version), 0) FROM bot_memory_history WHERE bot_id = ?`,
+		botID,
+	).Scan(&maxVer)
+	return maxVer, err
+}
+
 func (r *MemoryRecord) ensureVersionLoadedLocked(ctx context.Context, botID string, st *botMemoryState) error {
 	if st.versionLoaded {
 		return nil
@@ -994,12 +978,7 @@ func (r *MemoryRecord) ensureVersionLoadedLocked(ctx context.Context, botID stri
 	if r.db == nil {
 		return nil
 	}
-	var maxVer int64
-	err := r.db.QueryRowContext(
-		ctx,
-		`SELECT COALESCE(MAX(version), 0) FROM bot_memory_history WHERE bot_id = ?`,
-		botID,
-	).Scan(&maxVer)
+	maxVer, err := r.maxPersistedVersion(ctx, botID)
 	if err != nil {
 		st.versionLoaded = false
 		return err
@@ -1071,6 +1050,36 @@ func (r *MemoryRecord) removedSinceLocked(st *botMemoryState, sinceVersion int64
 	return readded
 }
 
+type historyExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (r *MemoryRecord) insertHistoryRow(
+	ctx context.Context,
+	exec historyExecer,
+	botID string,
+	version int64,
+	author MemoryAuthor,
+	change MemoryChange,
+	undoable bool,
+) (string, error) {
+	id := newShortID("mh")
+	authorRaw, _ := json.Marshal(author)
+	changeRaw, _ := json.Marshal(change)
+	undoInt := 0
+	if undoable {
+		undoInt = 1
+	}
+	_, err := exec.ExecContext(ctx, `
+		INSERT INTO bot_memory_history (
+			id, bot_id, version, author_kind, author_json, change_json, undoable, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, botID, version, author.Kind, string(authorRaw), string(changeRaw),
+		undoInt, r.nowFn().UTC().Format(memoryTSFormat),
+	)
+	return id, err
+}
+
 func (r *MemoryRecord) appendHistory(
 	ctx context.Context,
 	botID string,
@@ -1079,24 +1088,10 @@ func (r *MemoryRecord) appendHistory(
 	change MemoryChange,
 	undoable bool,
 ) (string, error) {
-	id := newShortID("mh")
 	if r.db == nil {
-		return id, nil
+		return newShortID("mh"), nil
 	}
-	authorRaw, _ := json.Marshal(author)
-	changeRaw, _ := json.Marshal(change)
-	undoInt := 0
-	if undoable {
-		undoInt = 1
-	}
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO bot_memory_history (
-			id, bot_id, version, author_kind, author_json, change_json, undoable, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, botID, version, author.Kind, string(authorRaw), string(changeRaw),
-		undoInt, r.nowFn().UTC().Format("2006-01-02T15:04:05.000000000Z"),
-	)
-	return id, err
+	return r.insertHistoryRow(ctx, r.db, botID, version, author, change, undoable)
 }
 
 func (r *MemoryRecord) listHistory(ctx context.Context, botID string) ([]MemoryHistoryEntry, error) {
@@ -1128,6 +1123,13 @@ func (r *MemoryRecord) listHistory(ctx context.Context, botID string) ([]MemoryH
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func detectEOL(text string) string {
+	if strings.Contains(text, "\r\n") {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 func splitNormalizedLines(text string) []string {

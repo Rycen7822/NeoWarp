@@ -363,14 +363,16 @@ func RenderPromptCard(
 	req := cardState.Request
 	pad := float32(r.PanelRadius)
 
-	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card "+req.ID).Focusable().Style(
-		s.Width(s.Fill),
-		s.NoShrink(true),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Raw.Accent)),
-		s.Radius(pad),
-		s.Overflow(s.Clip),
+	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card " + req.ID).Focusable().Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Raw.Accent),
+			pad,
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Overflow(s.Clip),
+		)...,
 	)
 	card.OnKey(func(k ui.KeyEvent) bool {
 		out := HandlePromptKey(cardState, k)
@@ -484,22 +486,18 @@ func renderApprovalPromptControls(
 	cs *PromptCardState,
 	onResolve func(PromptResolution),
 ) {
-	p := t.Palette
 	r := t.Ruler
 	req := cs.Request
 
-	fb := ui.TextInput(cs.DeclineFeedback).Placeholder("Optional feedback to decline...")
-	fb.OnFocus(func(on bool) { cs.EditingText.Set(on) })
-	fb.Label("Decline feedback").Style(
-		kit.ApplyUIFont(t.UIFont),
+	fb := chatTextInput(
+		t,
+		cs.DeclineFeedback,
+		"Optional feedback to decline...",
+		"Decline feedback",
 		s.Width(s.Fill),
 		s.Padding(4, float32(r.PanelRadius)),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.TextColor(kit.Color(p.TextMain)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Radius(float32(r.ControlRadius)),
 	)
+	fb.OnFocus(func(on bool) { cs.EditingText.Set(on) })
 
 	ui.Dynamic(func() {
 		hasFeedback := cs.HasDeclineFeedback()
@@ -581,15 +579,17 @@ func renderQuestionWizardBody(
 				border = p.Raw.Accent
 			}
 			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(float32(r.ControlRadius)),
-				s.Padding(6, float32(r.PanelRadius)),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(rowBg)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(border)),
-				s.Cursor(s.CursorPointer),
+				chatSurfaceAttrs(
+					t,
+					kit.Color(rowBg),
+					kit.Color(border),
+					float32(r.ControlRadius),
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(float32(r.ControlRadius)),
+					s.Padding(6, float32(r.PanelRadius)),
+					s.Cursor(s.CursorPointer),
+				)...,
 			)
 			optRow.OnClick(func() { cs.PickOption(optIdx) })
 			optRow.Children(func() {
@@ -621,18 +621,15 @@ func renderQuestionWizardBody(
 
 		if q.FreeText {
 			if sig := cs.CustomAnswers[q.ID]; sig != nil {
-				in := ui.TextInput(sig).Placeholder("Type custom answer...")
-				in.OnFocus(func(on bool) { cs.EditingText.Set(on) })
-				in.Label("Custom answer").Style(
-					kit.ApplyUIFont(t.UIFont),
+				in := chatTextInput(
+					t,
+					sig,
+					"Type custom answer...",
+					"Custom answer",
 					s.Width(s.Fill),
 					s.Padding(4, float32(r.PanelRadius)),
-					s.Background(kit.Color(p.Raw.Background)),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Radius(float32(r.ControlRadius)),
 				)
+				in.OnFocus(func(on bool) { cs.EditingText.Set(on) })
 			}
 		}
 
@@ -679,13 +676,15 @@ func promptActionButton(
 		border = p.StatusError
 	}
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
-		s.Align(s.Center),
-		s.Padding(4, float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(bg)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(border)),
-		s.Cursor(s.CursorPointer),
+		chatSurfaceAttrs(
+			t,
+			kit.Color(bg),
+			kit.Color(border),
+			float32(r.ControlRadius),
+			s.Align(s.Center),
+			s.Padding(4, float32(r.PanelRadius)),
+			s.Cursor(s.CursorPointer),
+		)...,
 	)
 	btn.OnClick(onClick)
 	btn.Children(func() {
@@ -706,15 +705,17 @@ func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 	}
 	p := t.Palette
 	r := t.Ruler
-	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt "+receipt.ID).Style(
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Gap(float32(r.ControlRadius)),
-		s.Padding(6, float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt " + receipt.ID).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			float32(r.ControlRadius),
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(float32(r.ControlRadius)),
+			s.Padding(6, float32(r.PanelRadius)),
+		)...,
 	).Children(func() {
 		icons.Render(icons.Check, 14)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {

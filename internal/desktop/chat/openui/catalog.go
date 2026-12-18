@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -111,16 +112,8 @@ func (l *LibrarySpec) AvailableComponentNames() []string {
 	for name := range l.Components {
 		out = append(out, name)
 	}
-	sortStringsASCII(out)
+	slices.Sort(out)
 	return out
-}
-
-func sortStringsASCII(ss []string) {
-	for i := 1; i < len(ss); i++ {
-		for j := i; j > 0 && ss[j] < ss[j-1]; j-- {
-			ss[j], ss[j-1] = ss[j-1], ss[j]
-		}
-	}
 }
 
 type orderedKV struct {
@@ -246,6 +239,34 @@ func ParseLibrarySpecJSON(data []byte) (*LibrarySpec, error) {
 	return lib, nil
 }
 
+func parseOrderedProps(
+	rawProps json.RawMessage,
+	required []string,
+	bindable map[string]bool,
+	compNames map[string]bool,
+) ([]PropSpec, error) {
+	if len(rawProps) == 0 {
+		return nil, nil
+	}
+	reqSet := make(map[string]bool, len(required))
+	for _, r := range required {
+		reqSet[r] = true
+	}
+	props, err := parseOrderedObject(rawProps)
+	if err != nil {
+		return nil, err
+	}
+	var out []PropSpec
+	for _, pkv := range props {
+		ps := parsePropSchema(pkv.Key, pkv.Raw, reqSet[pkv.Key], compNames)
+		if bindable[pkv.Key] {
+			ps.Bindable = true
+		}
+		out = append(out, ps)
+	}
+	return out, nil
+}
+
 func parseComponentDef(
 	name string,
 	raw json.RawMessage,
@@ -260,29 +281,15 @@ func parseComponentDef(
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	reqSet := make(map[string]bool, len(obj.Required))
-	for _, r := range obj.Required {
-		reqSet[r] = true
+	props, err := parseOrderedProps(obj.Properties, obj.Required, parseBindableProps(signature), compNames)
+	if err != nil {
+		return nil, err
 	}
-	bindableProps := parseBindableProps(signature)
-	cs := &ComponentSpec{
+	return &ComponentSpec{
 		Name:        name,
 		Description: obj.Description,
-	}
-	if len(obj.Properties) > 0 {
-		props, err := parseOrderedObject(obj.Properties)
-		if err != nil {
-			return nil, err
-		}
-		for _, pkv := range props {
-			ps := parsePropSchema(pkv.Key, pkv.Raw, reqSet[pkv.Key], compNames)
-			if bindableProps[pkv.Key] {
-				ps.Bindable = true
-			}
-			cs.Props = append(cs.Props, ps)
-		}
-	}
-	return cs, nil
+		Props:       props,
+	}, nil
 }
 
 func parseBindableProps(sig string) map[string]bool {
@@ -322,25 +329,16 @@ func parseFunctionDef(name string, raw json.RawMessage, compNames map[string]boo
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	reqSet := make(map[string]bool, len(obj.Params.Required))
-	for _, r := range obj.Params.Required {
-		reqSet[r] = true
+	params, err := parseOrderedProps(obj.Params.Properties, obj.Params.Required, nil, compNames)
+	if err != nil {
+		return nil, err
 	}
-	fs := &FunctionSpec{
+	return &FunctionSpec{
 		Name:        name,
 		Description: obj.Description,
+		Params:      params,
 		ReturnType:  obj.Returns.Type,
-	}
-	if len(obj.Params.Properties) > 0 {
-		props, err := parseOrderedObject(obj.Params.Properties)
-		if err != nil {
-			return nil, err
-		}
-		for _, pkv := range props {
-			fs.Params = append(fs.Params, parsePropSchema(pkv.Key, pkv.Raw, reqSet[pkv.Key], compNames))
-		}
-	}
-	return fs, nil
+	}, nil
 }
 
 func parseActionDef(name string, raw json.RawMessage, compNames map[string]bool) (*ActionSpec, error) {
@@ -354,24 +352,15 @@ func parseActionDef(name string, raw json.RawMessage, compNames map[string]bool)
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	reqSet := make(map[string]bool, len(obj.Params.Required))
-	for _, r := range obj.Params.Required {
-		reqSet[r] = true
+	params, err := parseOrderedProps(obj.Params.Properties, obj.Params.Required, nil, compNames)
+	if err != nil {
+		return nil, err
 	}
-	as := &ActionSpec{
+	return &ActionSpec{
 		Name:        name,
 		Description: obj.Description,
-	}
-	if len(obj.Params.Properties) > 0 {
-		props, err := parseOrderedObject(obj.Params.Properties)
-		if err != nil {
-			return nil, err
-		}
-		for _, pkv := range props {
-			as.Params = append(as.Params, parsePropSchema(pkv.Key, pkv.Raw, reqSet[pkv.Key], compNames))
-		}
-	}
-	return as, nil
+		Params:      params,
+	}, nil
 }
 
 func parsePropSchema(name string, raw json.RawMessage, required bool, compNames map[string]bool) PropSpec {

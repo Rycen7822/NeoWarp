@@ -268,24 +268,10 @@ type Session struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	nextCmdID  atomic.Int64
+	pending    *jsonlrpc.PendingTable[piResponse]
 
 	mu        sync.Mutex
 	sessionID string
-	pending   map[string]chan piResponse
-}
-
-type multiCloser []io.Closer
-
-func (m multiCloser) Close() error {
-	var first error
-	for _, c := range m {
-		if c != nil {
-			if err := c.Close(); err != nil && first == nil {
-				first = err
-			}
-		}
-	}
-	return first
 }
 
 // Open spawns a Pi RPC process and queries initial state.
@@ -301,19 +287,34 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		cfg.CLIVersion = probeCLIVersion(ctx, cmdName)
 	}
 
-	var tempPrompt string
+	var (
+		tempPrompt string
+		piped      *procspawn.PipedProcess
+		committed  bool
+	)
+	defer func() {
+		if committed {
+			return
+		}
+		if piped != nil {
+			_ = piped.Close()
+		}
+		if tempPrompt != "" {
+			_ = os.Remove(tempPrompt)
+		}
+	}()
+
 	if strings.TrimSpace(cfg.Instructions) != "" {
 		f, err := os.CreateTemp("", "neowarp-pi-prompt-*.md")
 		if err != nil {
 			return nil, err
 		}
-		if _, err := f.WriteString(cfg.Instructions); err != nil {
-			_ = f.Close()
-			_ = os.Remove(f.Name())
-			return nil, err
-		}
-		_ = f.Close()
 		tempPrompt = f.Name()
+		_, writeErr := f.WriteString(cfg.Instructions)
+		_ = f.Close()
+		if writeErr != nil {
+			return nil, writeErr
+		}
 	}
 
 	var sessionFlag, sessionTarget string
@@ -322,9 +323,6 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	} else if cfg.SessionID != "" {
 		flag, err := ResolveSessionFileMode(cfg.SessionID, cfg.CWD, runtime.GOOS)
 		if err != nil {
-			if tempPrompt != "" {
-				_ = os.Remove(tempPrompt)
-			}
 			return nil, err
 		}
 		sessionFlag, sessionTarget = flag, cfg.SessionID
@@ -332,9 +330,6 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 
 	args, err := BuildLaunchArgs(cfg, tempPrompt, sessionFlag, sessionTarget)
 	if err != nil {
-		if tempPrompt != "" {
-			_ = os.Remove(tempPrompt)
-		}
 		return nil, err
 	}
 
@@ -346,7 +341,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		env["PI_CODING_AGENT_DIR"] = cfg.AccountHome
 	}
 
-	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+	piped, err = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
 		Program:     cmdName,
 		Args:        args,
 		Dir:         cfg.CWD,
@@ -354,20 +349,14 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		EnvToDelete: cfg.EnvToDelete,
 	})
 	if err != nil {
-		if tempPrompt != "" {
-			_ = os.Remove(tempPrompt)
-		}
 		return nil, err
 	}
 
 	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, cfg, tempPrompt)
 	if err != nil {
-		_ = piped.Close()
-		if tempPrompt != "" {
-			_ = os.Remove(tempPrompt)
-		}
 		return nil, err
 	}
+	committed = true
 	return sess, nil
 }
 
@@ -390,13 +379,9 @@ func OpenWithStream(
 		tempPrompt: tempPrompt,
 		ctx:        sessCtx,
 		cancel:     sessCancel,
-		pending:    make(map[string]chan piResponse),
+		pending:    jsonlrpc.NewPendingTable[piResponse](),
 	}
-	var closer io.Closer = w
-	if rc, ok := r.(io.Closer); ok {
-		closer = multiCloser{w, rc}
-	}
-	s.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine:      s.handleRawLine,
 		OnOversizeLine: s.handleOversizeLine,
 		OnClose:        s.onPeerClose,
@@ -433,46 +418,20 @@ func (s *Session) Command(ctx context.Context, cmdType string, fields map[string
 		return err
 	}
 	id := "pi-" + strconv.FormatInt(s.nextCmdID.Add(1), 10)
-	ch := make(chan piResponse, 1)
-
-	s.mu.Lock()
-	s.pending[id] = ch
-	s.mu.Unlock()
-
 	msg := make(map[string]any, len(fields)+2)
 	for k, v := range fields {
 		msg[k] = v
 	}
 	msg["id"] = id
 	msg["type"] = cmdType
-	if err := s.peer.SendRaw(msg); err != nil {
-		s.mu.Lock()
-		delete(s.pending, id)
-		s.mu.Unlock()
+
+	resp, err := s.pending.Await(ctx, s.peer, id, func() error {
+		return s.peer.SendRaw(msg)
+	})
+	if err != nil {
 		return err
 	}
-
-	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return jsonlrpc.ErrPeerClosed
-		}
-		return decodePiResponse(cmdType, resp, out)
-	case <-ctx.Done():
-		s.mu.Lock()
-		delete(s.pending, id)
-		s.mu.Unlock()
-		return ctx.Err()
-	case <-s.peer.Done():
-		select {
-		case resp, ok := <-ch:
-			if ok {
-				return decodePiResponse(cmdType, resp, out)
-			}
-		default:
-		}
-		return jsonlrpc.ErrPeerClosed
-	}
+	return decodePiResponse(cmdType, resp, out)
 }
 
 func decodePiResponse(cmdType string, resp piResponse, out any) error {
@@ -591,11 +550,7 @@ func (s *Session) Close(_ context.Context) error {
 		s.cancel()
 	}
 	err := s.peer.Close()
-	if s.proc != nil {
-		_ = s.proc.Terminate()
-		_ = s.proc.Wait()
-		_ = s.proc.Close()
-	}
+	procspawn.StopProcess(s.proc)
 	if s.tempPrompt != "" {
 		_ = os.Remove(s.tempPrompt)
 	}
@@ -606,12 +561,7 @@ func (s *Session) onPeerClose(_ error) {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	s.mu.Lock()
-	for k, ch := range s.pending {
-		close(ch)
-		delete(s.pending, k)
-	}
-	s.mu.Unlock()
+	s.pending.CloseAll()
 }
 
 func (s *Session) handleRawLine(line []byte) bool {
@@ -637,20 +587,14 @@ func (s *Session) handleRawLine(line []byte) bool {
 	}
 
 	if head.Type == "response" && head.ID != "" {
-		s.mu.Lock()
-		ch := s.pending[head.ID]
-		delete(s.pending, head.ID)
-		s.mu.Unlock()
-		if ch != nil {
-			ch <- piResponse{
-				ID:      head.ID,
-				Type:    head.Type,
-				Command: head.Command,
-				Success: head.Success,
-				Data:    head.Data,
-				Error:   head.Error,
-			}
-		}
+		s.pending.Resolve(head.ID, piResponse{
+			ID:      head.ID,
+			Type:    head.Type,
+			Command: head.Command,
+			Success: head.Success,
+			Data:    head.Data,
+			Error:   head.Error,
+		})
 		return true
 	}
 

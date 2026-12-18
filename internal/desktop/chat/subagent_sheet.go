@@ -62,19 +62,21 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		}
 
 		pill := ui.Row().Role(ui.RoleButton).Label("Worker dock roster").Focusable().Style(
-			s.Position(s.Absolute),
-			s.Bottom(12),
-			s.Left(16),
-			s.ZIndex(6),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(5, 10),
-			s.Radius(14),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.Outline),
+				14,
+				s.Position(s.Absolute),
+				s.Bottom(12),
+				s.Left(16),
+				s.ZIndex(6),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(5, 10),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(kit.Color(p.Surface3))),
+			)...,
 		)
 		pill.OnClick(func() { open.Set(!open.Peek()) })
 		pill.Children(func() {
@@ -90,13 +92,15 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		ui.Show(open, func() {
 			ui.AttachTo(pill, ui.Placement{Side: ui.SideTop, Offset: 6}, func(panel ui.Element) {
 				panel.Style(
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Radius(float32(r.PanelRadius)),
-					s.Padding(8),
-					s.Gap(6),
-					s.MinWidth(260),
+					chatSurfaceAttrs(
+						t,
+						kit.Color(p.Surface1),
+						kit.Color(p.Outline),
+						float32(r.PanelRadius),
+						s.Padding(8),
+						s.Gap(6),
+						s.MinWidth(260),
+					)...,
 				)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Text("Workers & Background Tasks").Style(

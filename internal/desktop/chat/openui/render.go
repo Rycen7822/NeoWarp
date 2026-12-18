@@ -2,6 +2,7 @@ package openui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
@@ -169,42 +170,51 @@ func (rc *renderCtx) propExpr(node *ComponentNode, propName string) Expr {
 	return nil
 }
 
-func (rc *renderCtx) reactiveText(node *ComponentNode, propName, fallback string, style ...s.Attr) {
-	if ex := rc.propExpr(node, propName); ex != nil {
-		if deps := collectReactiveDeps(rc.doc, ex); !deps.empty() {
-			stmtID := node.StatementID
-			locals := node.locals
-			ui.Text(func() string {
-				rc.trackDeps(deps)
-				val := rc.evalLive(ex, stmtID, locals)
-				if val == nil || val == omitted {
-					return ""
-				}
-				return toStringJS(val)
-			}).Style(style...)
-			return
+func (rc *renderCtx) reactiveStringGetter(node *ComponentNode, propName string) func() string {
+	ex := rc.propExpr(node, propName)
+	if ex == nil {
+		return nil
+	}
+	deps := collectReactiveDeps(rc.doc, ex)
+	if deps.empty() {
+		return nil
+	}
+	stmtID := node.StatementID
+	locals := node.locals
+	return func() string {
+		rc.trackDeps(deps)
+		val := rc.evalLive(ex, stmtID, locals)
+		if val == nil || val == omitted {
+			return ""
 		}
+		return toStringJS(val)
+	}
+}
+
+func (rc *renderCtx) reactiveText(node *ComponentNode, propName, fallback string, style ...s.Attr) {
+	if getter := rc.reactiveStringGetter(node, propName); getter != nil {
+		ui.Text(getter).Style(style...)
+		return
 	}
 	ui.Text(fallback).Style(style...)
 }
 
 func (rc *renderCtx) reactiveTabularText(node *ComponentNode, propName, fallback string, style ...s.Attr) {
-	if ex := rc.propExpr(node, propName); ex != nil {
-		if deps := collectReactiveDeps(rc.doc, ex); !deps.empty() {
-			stmtID := node.StatementID
-			locals := node.locals
-			kit.TabularText(func() string {
-				rc.trackDeps(deps)
-				val := rc.evalLive(ex, stmtID, locals)
-				if val == nil || val == omitted {
-					return ""
-				}
-				return toStringJS(val)
-			}, style...)
-			return
-		}
+	if getter := rc.reactiveStringGetter(node, propName); getter != nil {
+		kit.TabularText(getter, style...)
+		return
 	}
 	kit.TabularText(fallback, style...)
+}
+
+func (rc *renderCtx) optionalReactiveText(node *ComponentNode, propName string, style ...s.Attr) {
+	if getter := rc.reactiveStringGetter(node, propName); getter != nil {
+		ui.Text(getter).Style(style...)
+		return
+	}
+	if val := propString(node, propName); val != "" {
+		ui.Text(val).Style(style...)
+	}
 }
 
 func (rc *renderCtx) renderNodeSafe(node *ComponentNode, formName string) {
@@ -253,30 +263,20 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			titleEx := rc.propExpr(node, "title")
-			titleVal := propString(node, "title")
-			if titleVal != "" || (titleEx != nil && !collectReactiveDeps(rc.doc, titleEx).empty()) {
-				rc.reactiveText(
-					node,
-					"title",
-					titleVal,
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-			}
-			subEx := rc.propExpr(node, "subtitle")
-			subVal := propString(node, "subtitle")
-			if subVal != "" || (subEx != nil && !collectReactiveDeps(rc.doc, subEx).empty()) {
-				rc.reactiveText(
-					node,
-					"subtitle",
-					subVal,
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			}
+			rc.optionalReactiveText(
+				node,
+				"title",
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			rc.optionalReactiveText(
+				node,
+				"subtitle",
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
 			rc.renderChildrenProp(node, "children", formName)
 		})
 
@@ -291,18 +291,13 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
-			subEx := rc.propExpr(node, "subtitle")
-			subVal := propString(node, "subtitle")
-			if subVal != "" || (subEx != nil && !collectReactiveDeps(rc.doc, subEx).empty()) {
-				rc.reactiveText(
-					node,
-					"subtitle",
-					subVal,
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			}
+			rc.optionalReactiveText(
+				node,
+				"subtitle",
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
 		})
 
 	case "Tabs":
@@ -363,18 +358,13 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
-			deltaEx := rc.propExpr(node, "delta")
-			deltaVal := propString(node, "delta")
-			if deltaVal != "" || (deltaEx != nil && !collectReactiveDeps(rc.doc, deltaEx).empty()) {
-				rc.reactiveText(
-					node,
-					"delta",
-					deltaVal,
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.StatusGreen)),
-				)
-			}
+			rc.optionalReactiveText(
+				node,
+				"delta",
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.StatusGreen)),
+			)
 		})
 
 	case "Form":
@@ -599,39 +589,78 @@ func (rc *renderCtx) renderDynamicValue(val any, formName string) {
 	}
 }
 
+func bindPropSignal[T comparable](rt *Runtime, raw any, conv func(any) T) (*ui.Signal[T], func(T)) {
+	sig := ui.NewSignal(conv(resolveBoundVal(rt, raw)))
+	br, bound := raw.(BindingRef)
+	if bound {
+		stateSig := rt.Signal(br.Var)
+		ui.Watch(
+			func() T { return conv(stateSig.Get()) },
+			func(v, _ T) {
+				if sig.Peek() != v {
+					sig.Set(v)
+				}
+			},
+		)
+	}
+	writeBack := func(v T) {
+		if bound {
+			rt.SetState(br.Var, v)
+		}
+	}
+	return sig, writeBack
+}
+
+func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool, onClick func()) {
+	t := rc.t
+	p := t.Palette
+	r := t.Ruler
+	btn := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
+		s.Padding(4, 10),
+		s.Radius(float32(r.ControlRadius)),
+		s.Cursor(s.CursorPointer),
+		s.Dynamic(func() s.Attr {
+			if active() {
+				return s.Of(s.Background(kit.Color(p.Raw.Accent)), s.TextColor(kit.Color(p.AccentText)))
+			}
+			return s.Of(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain)))
+		}),
+	)
+	btn.OnClick(onClick)
+	btn.Children(func() {
+		ui.Text(text).Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)))
+	})
+}
+
+func renderGridCells(count, cols int, gap float32, renderCell func(idx int)) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
+		for i := 0; i < count; i += cols {
+			end := min(i+cols, count)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
+				for idx := i; idx < end; idx++ {
+					cellIdx := idx
+					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						renderCell(cellIdx)
+					})
+				}
+			})
+		}
+	})
+}
+
 func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 	cols := max(int(propFloat32(node, "columns", 2)), 1)
 	gap := propFloat32(node, "gap", float32(rc.t.Ruler.PanelRadius))
 	chExpr := unwrapRefToArray(rc.doc, rc.propExpr(node, "children"))
 	if arr, ok := chExpr.(*ArrayExpr); ok {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
-			for i := 0; i < len(arr.Elements); i += cols {
-				end := min(i+cols, len(arr.Elements))
-				ui.Row().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
-					for _, el := range arr.Elements[i:end] {
-						cellExpr := el
-						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-							rc.renderChildExpr(cellExpr, node.StatementID, formName, node.locals)
-						})
-					}
-				})
-			}
+		renderGridCells(len(arr.Elements), cols, gap, func(idx int) {
+			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals)
 		})
 		return
 	}
 	children := toNodeSlice(node.Props["children"])
-	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
-		for i := 0; i < len(children); i += cols {
-			end := min(i+cols, len(children))
-			ui.Row().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
-				for _, child := range children[i:end] {
-					cNode := child
-					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						rc.renderNodeSafe(cNode, formName)
-					})
-				}
-			})
-		}
+	renderGridCells(len(children), cols, gap, func(idx int) {
+		rc.renderNodeSafe(children[idx], formName)
 	})
 }
 
@@ -640,18 +669,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
-	openSig := ui.NewSignal(toBool(resolveBoundVal(rc.rt, node.Props["open"])))
-	if br, ok := node.Props["open"].(BindingRef); ok {
-		stateSig := rc.rt.Signal(br.Var)
-		ui.Watch(
-			func() bool { return toBool(stateSig.Get()) },
-			func(v, _ bool) {
-				if openSig.Peek() != v {
-					openSig.Set(v)
-				}
-			},
-		)
-	}
+	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
 	co := ui.CollapsibleBase(openSig)
 	co.Trigger.Label(propString(node, "title")).Style(
 		s.Width(s.Fill),
@@ -664,9 +682,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 	).OnClick(func() {
 		next := !openSig.Peek()
 		openSig.Set(next)
-		if br, ok := node.Props["open"].(BindingRef); ok {
-			rc.rt.SetState(br.Var, next)
-		}
+		writeOpen(next)
 	}).Children(func() {
 		ui.Show(openSig, func() { icons.Render(icons.ChevronDown, 12) }, func() { icons.Render(icons.ChevronRight, 12) })
 		rc.reactiveText(
@@ -685,60 +701,32 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 }
 
 func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
-	t := rc.t
-	p := t.Palette
-	r := t.Ruler
+	r := rc.t.Ruler
 	items := toNodeSlice(node.Props["items"])
 	if len(items) == 0 {
 		return
 	}
-	initVal := concatStringJS(resolveBoundVal(rc.rt, node.Props["value"]))
-	if initVal == "" {
-		initVal = propString(items[0], "value")
-	}
-	active := ui.NewSignal(initVal)
-	if br, ok := node.Props["value"].(BindingRef); ok {
-		stateSig := rc.rt.Signal(br.Var)
-		ui.Watch(
-			func() string {
-				v := concatStringJS(stateSig.Get())
-				if v == "" {
-					return propString(items[0], "value")
-				}
-				return v
-			},
-			func(v, _ string) {
-				if active.Peek() != v {
-					active.Set(v)
-				}
-			},
-		)
-	}
+	firstVal := propString(items[0], "value")
+	active, writeActive := bindPropSignal(rc.rt, node.Props["value"], func(raw any) string {
+		if v := concatStringJS(raw); v != "" {
+			return v
+		}
+		return firstVal
+	})
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(r.PanelRadius))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			for _, it := range items {
 				val := propString(it, "value")
 				lbl := propString(it, "label")
-				btn := ui.Row().Role(ui.RoleButton).Label("Tab "+lbl).Focusable().Style(
-					s.Padding(4, 10),
-					s.Radius(float32(r.ControlRadius)),
-					s.Cursor(s.CursorPointer),
-					s.Dynamic(func() s.Attr {
-						if active.Get() == val {
-							return s.Of(s.Background(kit.Color(p.Raw.Accent)), s.TextColor(kit.Color(p.AccentText)))
-						}
-						return s.Of(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain)))
-					}),
+				rc.renderChoiceChip(
+					"Tab "+lbl,
+					lbl,
+					func() bool { return active.Get() == val },
+					func() {
+						active.Set(val)
+						writeActive(val)
+					},
 				)
-				btn.OnClick(func() {
-					active.Set(val)
-					if br, ok := node.Props["value"].(BindingRef); ok {
-						rc.rt.SetState(br.Var, val)
-					}
-				})
-				btn.Children(func() {
-					ui.Text(lbl).Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)))
-				})
 			}
 		})
 		ui.Dynamic(func() {
@@ -969,22 +957,9 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 	if multi {
 		compType = "textarea"
 	}
-	initVal := concatStringJS(resolveBoundVal(rc.rt, node.Props["value"]))
-	valSig := ui.NewSignal(initVal)
+	valSig, writeVal := bindPropSignal(rc.rt, node.Props["value"], concatStringJS)
 	errSig := ui.NewSignal("")
 	rules, _ := node.Props["rules"].(map[string]any)
-
-	if br, ok := node.Props["value"].(BindingRef); ok {
-		stateSig := rc.rt.Signal(br.Var)
-		ui.Watch(
-			func() string { return concatStringJS(stateSig.Get()) },
-			func(v, _ string) {
-				if valSig.Peek() != v {
-					valSig.Set(v)
-				}
-			},
-		)
-	}
 
 	onEdit := func() {
 		v := valSig.Peek()
@@ -994,9 +969,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 			errSig.Set("")
 		}
 		rc.rt.SetFormField(formName, name, v, compType)
-		if br, ok := node.Props["value"].(BindingRef); ok {
-			rc.rt.SetState(br.Var, v)
-		}
+		writeVal(v)
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -1030,50 +1003,24 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 }
 
 func (rc *renderCtx) renderSelectNode(node *ComponentNode, formName string) {
-	t := rc.t
-	p := t.Palette
-	r := t.Ruler
 	name := propString(node, "name")
 	items := toNodeSlice(node.Props["items"])
-	curSig := ui.NewSignal(concatStringJS(resolveBoundVal(rc.rt, node.Props["value"])))
-
-	if br, ok := node.Props["value"].(BindingRef); ok {
-		stateSig := rc.rt.Signal(br.Var)
-		ui.Watch(
-			func() string { return concatStringJS(stateSig.Get()) },
-			func(v, _ string) {
-				if curSig.Peek() != v {
-					curSig.Set(v)
-				}
-			},
-		)
-	}
+	curSig, writeCur := bindPropSignal(rc.rt, node.Props["value"], concatStringJS)
 
 	ui.Row().Role(ui.RoleGroup).Label("Select "+name).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 		for _, it := range items {
 			val := propString(it, "value")
 			lbl := propString(it, "label")
-			btn := ui.Row().Role(ui.RoleButton).Label(lbl).Focusable().Style(
-				s.Padding(4, 10),
-				s.Radius(float32(r.ControlRadius)),
-				s.Cursor(s.CursorPointer),
-				s.Dynamic(func() s.Attr {
-					if curSig.Get() == val {
-						return s.Of(s.Background(kit.Color(p.Raw.Accent)), s.TextColor(kit.Color(p.AccentText)))
-					}
-					return s.Of(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain)))
-				}),
+			rc.renderChoiceChip(
+				lbl,
+				lbl,
+				func() bool { return curSig.Get() == val },
+				func() {
+					curSig.Set(val)
+					rc.rt.SetFormField(formName, name, val, "select")
+					writeCur(val)
+				},
 			)
-			btn.OnClick(func() {
-				curSig.Set(val)
-				rc.rt.SetFormField(formName, name, val, "select")
-				if br, ok := node.Props["value"].(BindingRef); ok {
-					rc.rt.SetState(br.Var, val)
-				}
-			})
-			btn.Children(func() {
-				ui.Text(lbl).Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)))
-			})
 		}
 	})
 }
@@ -1084,18 +1031,7 @@ func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string,
 	if label == "" {
 		label = name
 	}
-	checkedSig := ui.NewSignal(toBool(resolveBoundVal(rc.rt, node.Props["checked"])))
-	if br, ok := node.Props["checked"].(BindingRef); ok {
-		stateSig := rc.rt.Signal(br.Var)
-		ui.Watch(
-			func() bool { return toBool(stateSig.Get()) },
-			func(v, _ bool) {
-				if checkedSig.Peek() != v {
-					checkedSig.Set(v)
-				}
-			},
-		)
-	}
+	checkedSig, writeChecked := bindPropSignal(rc.rt, node.Props["checked"], toBool)
 	onToggle := func() {
 		v := checkedSig.Peek()
 		comp := "checkbox"
@@ -1103,9 +1039,7 @@ func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string,
 			comp = "toggle"
 		}
 		rc.rt.SetFormField(formName, name, v, comp)
-		if br, ok := node.Props["checked"].(BindingRef); ok {
-			rc.rt.SetState(br.Var, v)
-		}
+		writeChecked(v)
 	}
 	if isToggle {
 		ui.Toggle(checkedSig, label).OnChange(onToggle)
@@ -1210,82 +1144,53 @@ func collectReactiveDeps(doc *Document, expr Expr) reactiveDeps {
 	visited := make(map[string]bool)
 	hasQM := false
 
-	var walk func(e Expr, depth int)
-	walk = func(e Expr, depth int) {
-		if e == nil || depth >= maxParseDepth {
-			return
-		}
-		depth++
+	var pre func(e Expr, depth int) bool
+	pre = func(e Expr, depth int) bool {
 		switch x := e.(type) {
 		case *RefExpr:
 			if strings.HasPrefix(x.Name, "$") {
 				varSet[x.Name] = true
-				return
+				return false
 			}
 			if doc == nil {
-				return
+				return false
 			}
 			if doc.Queries[x.Name] != nil || doc.Mutations[x.Name] != nil {
 				hasQM = true
-				return
+				return false
 			}
 			if visited[x.Name] {
-				return
+				return false
 			}
 			visited[x.Name] = true
 			if st, ok := doc.Statements[x.Name]; ok && st != nil {
-				walk(st.Expr, depth)
+				walkExpr(st.Expr, depth, pre)
 			}
-		case *BindAssignExpr:
-			walk(x.Value, depth)
-		case *ArrayExpr:
-			for _, el := range x.Elements {
-				walk(el, depth)
-			}
-		case *ObjectExpr:
-			for _, ent := range x.Entries {
-				walk(ent.Value, depth)
-			}
-		case *UnaryExpr:
-			walk(x.Operand, depth)
-		case *BinaryExpr:
-			walk(x.Left, depth)
-			walk(x.Right, depth)
-		case *TernaryExpr:
-			walk(x.Cond, depth)
-			walk(x.Then, depth)
-			walk(x.Else, depth)
-		case *MemberExpr:
-			walk(x.Target, depth)
-		case *IndexExpr:
-			walk(x.Target, depth)
-			walk(x.Index, depth)
+			return false
 		case *CallExpr:
 			if x.Name == "Action" {
-				return
+				return false
 			}
 			if x.IsFunc {
 				if isBuiltinAction(x.Name) {
-					return
+					return false
 				}
 				if doc != nil && doc.Library != nil {
 					if _, isAct := doc.Library.LookupAction(x.Name); isAct {
-						return
+						return false
 					}
 				}
 			}
-			for _, a := range x.Args {
-				walk(a, depth)
-			}
 		}
+		return true
 	}
-	walk(expr, 0)
+	walkExpr(expr, 0, pre)
 
 	vars := make([]string, 0, len(varSet))
 	for v := range varSet {
 		vars = append(vars, v)
 	}
-	sortStringsASCII(vars)
+	slices.Sort(vars)
 	return reactiveDeps{vars: vars, hasQueryOrMut: hasQM}
 }
 

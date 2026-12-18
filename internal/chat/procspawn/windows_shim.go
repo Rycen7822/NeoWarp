@@ -532,6 +532,16 @@ func resolveLaunch(
 	return ResolvedLaunch{Program: program, Args: args, Dir: spec.Dir, Env: env}, nil
 }
 
+// StopProcess terminates proc's job tree, waits for exit, and releases its handles.
+func StopProcess(proc *procutil.JobProcess) {
+	if proc == nil {
+		return
+	}
+	_ = proc.Terminate()
+	_ = proc.Wait()
+	_ = proc.Close()
+}
+
 // PipedProcess pairs a started JobProcess with direct OS stdin/stdout pipes.
 type PipedProcess struct {
 	Process *procutil.JobProcess

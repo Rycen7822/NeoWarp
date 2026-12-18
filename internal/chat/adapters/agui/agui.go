@@ -221,43 +221,26 @@ func (a *Adapter) ProbeModels(ctx context.Context, _ catalog.Scope) (catalog.Pro
 	if err != nil {
 		return catalog.ProbeResult{}, scrubError(err, authToken)
 	}
+	type wireModel struct {
+		ID            string   `json:"id"`
+		DisplayName   string   `json:"displayName"`
+		Name          string   `json:"name"`
+		Efforts       []string `json:"efforts"`
+		ContextWindow int      `json:"contextWindow"`
+	}
 	var doc struct {
-		DefaultModel string `json:"defaultModel"`
-		Models       []struct {
-			ID            string   `json:"id"`
-			DisplayName   string   `json:"displayName"`
-			Name          string   `json:"name"`
-			Efforts       []string `json:"efforts"`
-			ContextWindow int      `json:"contextWindow"`
-		} `json:"models"`
-		Data []struct {
-			ID            string   `json:"id"`
-			DisplayName   string   `json:"displayName"`
-			Name          string   `json:"name"`
-			Efforts       []string `json:"efforts"`
-			ContextWindow int      `json:"contextWindow"`
-		} `json:"data"`
+		DefaultModel string      `json:"defaultModel"`
+		Models       []wireModel `json:"models"`
+		Data         []wireModel `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return catalog.ProbeResult{}, errors.New("agui: invalid /models JSON response")
 	}
+	rawModels := make([]wireModel, 0, len(doc.Models)+len(doc.Data))
+	rawModels = append(rawModels, doc.Models...)
+	rawModels = append(rawModels, doc.Data...)
 	var models []catalog.ModelInfo
-	for _, m := range doc.Models {
-		if m.ID == "" {
-			continue
-		}
-		name := m.DisplayName
-		if name == "" {
-			name = m.Name
-		}
-		models = append(models, catalog.ModelInfo{
-			ID:            m.ID,
-			DisplayName:   name,
-			Efforts:       append([]string(nil), m.Efforts...),
-			ContextWindow: m.ContextWindow,
-		})
-	}
-	for _, m := range doc.Data {
+	for _, m := range rawModels {
 		if m.ID == "" {
 			continue
 		}
@@ -486,23 +469,154 @@ func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, error) {
 	return s.consumeSSE(ctx, resp.Body, threadID, runID)
 }
 
+type sseRunState struct {
+	threadID          string
+	runID             string
+	authToken         string
+	emit              func(adapters.SessionEvent)
+	textBuilder       strings.Builder
+	assistantID       string
+	toolOrder         []string
+	toolByID          map[string]*ToolCall
+	toolResults       map[string]bool
+	serverToolResults []Message
+	pendingIDs        []string
+	finishedSeen      bool
+}
+
+func (st *sseRunState) applyEvent(ev map[string]any) error {
+	evType, _ := ev["type"].(string)
+	switch evType {
+	case "RUN_STARTED":
+		st.emit(adapters.SessionEvent{
+			Kind:      adapters.EventTurnStarted,
+			SessionID: st.threadID,
+			TurnID:    firstNonEmpty(strField(ev, "runId"), st.runID),
+		})
+	case "TEXT_MESSAGE_START":
+		if mid := strField(ev, "messageId"); mid != "" {
+			st.assistantID = mid
+		}
+	case "TEXT_MESSAGE_CONTENT":
+		delta := strField(ev, "delta")
+		if delta != "" {
+			st.textBuilder.WriteString(delta)
+			st.emit(adapters.SessionEvent{
+				Kind:      adapters.EventTextDelta,
+				SessionID: st.threadID,
+				TurnID:    st.runID,
+				ItemID:    firstNonEmpty(strField(ev, "messageId"), st.assistantID),
+				Delta:     delta,
+			})
+		}
+	case "REASONING_MESSAGE_CONTENT", "THINKING_TEXT_MESSAGE_CONTENT":
+		delta := strField(ev, "delta")
+		if delta != "" {
+			st.emit(adapters.SessionEvent{
+				Kind:      adapters.EventThinkingDelta,
+				SessionID: st.threadID,
+				TurnID:    st.runID,
+				ItemID:    strField(ev, "messageId"),
+				Delta:     delta,
+			})
+		}
+	case "TOOL_CALL_START":
+		tcID := strField(ev, "toolCallId")
+		tcName := strField(ev, "toolCallName")
+		if tcID != "" {
+			if _, exists := st.toolByID[tcID]; !exists {
+				st.toolOrder = append(st.toolOrder, tcID)
+				st.toolByID[tcID] = &ToolCall{ID: tcID, Name: tcName}
+			}
+			st.emit(adapters.SessionEvent{
+				Kind:      adapters.EventToolStart,
+				SessionID: st.threadID,
+				TurnID:    st.runID,
+				ItemID:    tcID,
+				ToolName:  tcName,
+			})
+		}
+	case "TOOL_CALL_ARGS":
+		tcID := strField(ev, "toolCallId")
+		delta := strField(ev, "delta")
+		if tc := st.toolByID[tcID]; tc != nil && delta != "" {
+			tc.Arguments += delta
+			st.emit(adapters.SessionEvent{
+				Kind:      adapters.EventToolUpdate,
+				SessionID: st.threadID,
+				TurnID:    st.runID,
+				ItemID:    tcID,
+				ToolName:  tc.Name,
+				Delta:     delta,
+			})
+		}
+	case "TOOL_CALL_RESULT":
+		tcID := strField(ev, "toolCallId")
+		content := strField(ev, "content")
+		if tcID != "" {
+			st.toolResults[tcID] = true
+			var rawOut json.RawMessage
+			if content != "" {
+				rawOut, _ = json.Marshal(content)
+			}
+			name := ""
+			if tc := st.toolByID[tcID]; tc != nil {
+				name = tc.Name
+			}
+			st.emit(adapters.SessionEvent{
+				Kind:      adapters.EventToolEnd,
+				SessionID: st.threadID,
+				TurnID:    st.runID,
+				ItemID:    tcID,
+				ToolName:  name,
+				RawOutput: rawOut,
+			})
+			st.serverToolResults = append(st.serverToolResults, Message{
+				ID:         firstNonEmpty(strField(ev, "messageId"), "tool-"+randomID()),
+				Role:       "tool",
+				ToolCallID: tcID,
+				Content:    content,
+			})
+		}
+	case "RUN_ERROR":
+		msg := scrubString(firstNonEmpty(strField(ev, "message"), "AG-UI run failed"), st.authToken)
+		st.emit(adapters.SessionEvent{
+			Kind:      adapters.EventError,
+			SessionID: st.threadID,
+			TurnID:    st.runID,
+			IsError:   true,
+			Detail:    msg,
+		})
+		return errors.New("agui: " + msg)
+	case "RUN_FINISHED":
+		st.finishedSeen = true
+		if usage := extractUsage(ev); usage != nil {
+			st.emit(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: st.threadID,
+				TurnID:    st.runID,
+				Usage:     usage,
+			})
+		}
+		st.pendingIDs = extractPendingToolCallIDs(ev)
+	}
+	return nil
+}
+
 func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID string) ([]ToolCall, error) {
 	reader := bufio.NewReaderSize(r, 16*1024)
-	var (
-		textBuilder       strings.Builder
-		assistantID       string
-		toolOrder         []string
-		toolByID          = make(map[string]*ToolCall)
-		toolResults       = make(map[string]bool)
-		serverToolResults []Message
-		pendingIDs        []string
-		finishedSeen      bool
-	)
-
 	emit := func(ev adapters.SessionEvent) {
 		if s.cfg.OnEvent != nil {
 			s.cfg.OnEvent(ev)
 		}
+	}
+	st := &sseRunState{
+		threadID:    threadID,
+		runID:       runID,
+		authToken:   s.authToken,
+		emit:        emit,
+		toolByID:    make(map[string]*ToolCall),
+		toolResults: make(map[string]bool),
 	}
 
 	for {
@@ -516,120 +630,8 @@ func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID s
 		if len(data) > 0 {
 			var ev map[string]any
 			if json.Unmarshal(data, &ev) == nil {
-				evType, _ := ev["type"].(string)
-				switch evType {
-				case "RUN_STARTED":
-					emit(adapters.SessionEvent{
-						Kind:      adapters.EventTurnStarted,
-						SessionID: threadID,
-						TurnID:    firstNonEmpty(strField(ev, "runId"), runID),
-					})
-				case "TEXT_MESSAGE_START":
-					if mid := strField(ev, "messageId"); mid != "" {
-						assistantID = mid
-					}
-				case "TEXT_MESSAGE_CONTENT":
-					delta := strField(ev, "delta")
-					if delta != "" {
-						textBuilder.WriteString(delta)
-						emit(adapters.SessionEvent{
-							Kind:      adapters.EventTextDelta,
-							SessionID: threadID,
-							TurnID:    runID,
-							ItemID:    firstNonEmpty(strField(ev, "messageId"), assistantID),
-							Delta:     delta,
-						})
-					}
-				case "REASONING_MESSAGE_CONTENT", "THINKING_TEXT_MESSAGE_CONTENT":
-					delta := strField(ev, "delta")
-					if delta != "" {
-						emit(adapters.SessionEvent{
-							Kind:      adapters.EventThinkingDelta,
-							SessionID: threadID,
-							TurnID:    runID,
-							ItemID:    strField(ev, "messageId"),
-							Delta:     delta,
-						})
-					}
-				case "TOOL_CALL_START":
-					tcID := strField(ev, "toolCallId")
-					tcName := strField(ev, "toolCallName")
-					if tcID != "" {
-						if _, exists := toolByID[tcID]; !exists {
-							toolOrder = append(toolOrder, tcID)
-							toolByID[tcID] = &ToolCall{ID: tcID, Name: tcName}
-						}
-						emit(adapters.SessionEvent{
-							Kind:      adapters.EventToolStart,
-							SessionID: threadID,
-							TurnID:    runID,
-							ItemID:    tcID,
-							ToolName:  tcName,
-						})
-					}
-				case "TOOL_CALL_ARGS":
-					tcID := strField(ev, "toolCallId")
-					delta := strField(ev, "delta")
-					if tc := toolByID[tcID]; tc != nil && delta != "" {
-						tc.Arguments += delta
-						emit(adapters.SessionEvent{
-							Kind:      adapters.EventToolUpdate,
-							SessionID: threadID,
-							TurnID:    runID,
-							ItemID:    tcID,
-							ToolName:  tc.Name,
-							Delta:     delta,
-						})
-					}
-				case "TOOL_CALL_RESULT":
-					tcID := strField(ev, "toolCallId")
-					content := strField(ev, "content")
-					if tcID != "" {
-						toolResults[tcID] = true
-						var rawOut json.RawMessage
-						if content != "" {
-							rawOut, _ = json.Marshal(content)
-						}
-						name := ""
-						if tc := toolByID[tcID]; tc != nil {
-							name = tc.Name
-						}
-						emit(adapters.SessionEvent{
-							Kind:      adapters.EventToolEnd,
-							SessionID: threadID,
-							TurnID:    runID,
-							ItemID:    tcID,
-							ToolName:  name,
-							RawOutput: rawOut,
-						})
-						serverToolResults = append(serverToolResults, Message{
-							ID:         firstNonEmpty(strField(ev, "messageId"), "tool-"+randomID()),
-							Role:       "tool",
-							ToolCallID: tcID,
-							Content:    content,
-						})
-					}
-				case "RUN_ERROR":
-					msg := scrubString(firstNonEmpty(strField(ev, "message"), "AG-UI run failed"), s.authToken)
-					emit(adapters.SessionEvent{
-						Kind:      adapters.EventError,
-						SessionID: threadID,
-						TurnID:    runID,
-						IsError:   true,
-						Detail:    msg,
-					})
-					return nil, errors.New("agui: " + msg)
-				case "RUN_FINISHED":
-					finishedSeen = true
-					if usage := extractUsage(ev); usage != nil {
-						emit(adapters.SessionEvent{
-							Kind:      adapters.EventUsage,
-							SessionID: threadID,
-							TurnID:    runID,
-							Usage:     usage,
-						})
-					}
-					pendingIDs = extractPendingToolCallIDs(ev)
+				if err := st.applyEvent(ev); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -638,20 +640,20 @@ func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID s
 		}
 	}
 
-	if !finishedSeen {
+	if !st.finishedSeen {
 		return nil, ErrStreamTruncated
 	}
-	s.recordAssistantTurn(assistantID, textBuilder.String(), toolOrder, toolByID)
-	for _, msg := range serverToolResults {
+	s.recordAssistantTurn(st.assistantID, st.textBuilder.String(), st.toolOrder, st.toolByID)
+	for _, msg := range st.serverToolResults {
 		s.appendMessage(msg)
 	}
 
 	var pending []ToolCall
-	for _, id := range pendingIDs {
-		if toolResults[id] {
+	for _, id := range st.pendingIDs {
+		if st.toolResults[id] {
 			continue
 		}
-		if tc := toolByID[id]; tc != nil {
+		if tc := st.toolByID[id]; tc != nil {
 			pending = append(pending, *tc)
 		} else {
 			pending = append(pending, ToolCall{ID: id})
@@ -698,6 +700,58 @@ func (s *Session) recordAssistantTurn(assistantID, text string, toolOrder []stri
 	})
 }
 
+func (s *Session) executePendingToolCall(
+	ctx context.Context,
+	mode adapters.PermissionMode,
+	tc ToolCall,
+) (string, bool, error) {
+	if s.cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
+		return "tool execution denied in tool-free mode", true, nil
+	}
+	approved := mode == adapters.PermissionFullAccess && s.cfg.ReadOnlyMode == adapters.ReadOnlyNone
+	if !approved {
+		if s.cfg.OnInboundRequest == nil {
+			return "no approval handler installed", true, nil
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"toolCallId": tc.ID,
+			"toolName":   tc.Name,
+			"arguments":  tc.Arguments,
+		})
+		dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
+			RequestID: tc.ID,
+			Kind:      "tool_call",
+			Method:    "agui/pending_tool_call",
+			ToolName:  tc.Name,
+			ToolUseID: tc.ID,
+			Payload:   payload,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", false, ctx.Err()
+			}
+			return scrubString(err.Error(), s.authToken), true, nil
+		}
+		if !dec.Allow || dec.Cancel {
+			if dec.Reason != "" {
+				return dec.Reason, true, nil
+			}
+			return "denied by approval policy", true, nil
+		}
+	}
+	if s.toolExecutor == nil {
+		return "no tool executor configured", true, nil
+	}
+	out, execErr := s.toolExecutor(ctx, tc)
+	if execErr != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		return scrubString(execErr.Error(), s.authToken), true, nil
+	}
+	return out, false, nil
+}
+
 func (s *Session) resolvePendingToolCalls(ctx context.Context, pending []ToolCall) error {
 	s.mu.Lock()
 	mode := s.mode
@@ -714,61 +768,9 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, pending []ToolCal
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var resultText string
-		isErr := false
-		if s.cfg.ReadOnlyMode == adapters.ReadOnlyToolFree {
-			resultText = "tool execution denied in tool-free mode"
-			isErr = true
-		} else {
-			approved := mode == adapters.PermissionFullAccess && s.cfg.ReadOnlyMode == adapters.ReadOnlyNone
-			denyReason := "denied by approval policy"
-			if !approved {
-				if s.cfg.OnInboundRequest == nil {
-					denyReason = "no approval handler installed"
-				} else {
-					payload, _ := json.Marshal(map[string]any{
-						"toolCallId": tc.ID,
-						"toolName":   tc.Name,
-						"arguments":  tc.Arguments,
-					})
-					dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
-						RequestID: tc.ID,
-						Kind:      "tool_call",
-						Method:    "agui/pending_tool_call",
-						ToolName:  tc.Name,
-						ToolUseID: tc.ID,
-						Payload:   payload,
-					})
-					if err != nil {
-						if ctx.Err() != nil {
-							return ctx.Err()
-						}
-						denyReason = scrubString(err.Error(), s.authToken)
-					} else if dec.Allow && !dec.Cancel {
-						approved = true
-					} else if dec.Reason != "" {
-						denyReason = dec.Reason
-					}
-				}
-			}
-			if !approved {
-				resultText = denyReason
-				isErr = true
-			} else if s.toolExecutor == nil {
-				resultText = "no tool executor configured"
-				isErr = true
-			} else {
-				out, execErr := s.toolExecutor(ctx, tc)
-				if execErr != nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					resultText = scrubString(execErr.Error(), s.authToken)
-					isErr = true
-				} else {
-					resultText = out
-				}
-			}
+		resultText, isErr, err := s.executePendingToolCall(ctx, mode, tc)
+		if err != nil {
+			return err
 		}
 
 		rawOut, _ := json.Marshal(resultText)

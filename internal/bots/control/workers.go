@@ -470,12 +470,7 @@ func (o *Orchestrator) SettleWorkerDone(ctx context.Context, req WorkerDoneReque
 				if !isValidArchiveKind(kind) {
 					kind = ArchiveStructuredJournal
 				}
-				if _, err := tx.ExecContext(ctx, `
-				INSERT INTO bot_worker_archives (dispatch_id, kind, content, created_at)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT (dispatch_id) DO UPDATE SET kind = excluded.kind, content = excluded.content`,
-					id, string(kind), req.ArchiveContent, ts,
-				); err != nil {
+				if err := upsertWorkerArchive(ctx, tx, id, kind, req.ArchiveContent, ts); err != nil {
 					return WorkerSettlement{}, err
 				}
 			}
@@ -603,25 +598,9 @@ func (o *Orchestrator) SettleFailedWorkerTurn(ctx context.Context, req FailedTur
 
 // WorkerKeepOpen sets keep_open=1 and cancels any scheduled auto_release_at.
 func (o *Orchestrator) WorkerKeepOpen(ctx context.Context, dispatchID, callerFP, requestID string) (WorkerDispatch, error) {
-	id := normalizeDispatchID(dispatchID)
-	hash := PayloadDigest(map[string]string{"dispatch": id})
-	disp, _, err := RunIdempotent(ctx, o.db, o.nowFn, callerFP, requestID, "worker-keep-open", hash, func() (WorkerDispatch, error) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-
-		res, err := o.db.ExecContext(ctx, `
-			UPDATE bot_worker_dispatches
-			SET keep_open = 1, auto_release_at = NULL, updated_at = ?
-			WHERE dispatch_id = ?`, o.nowFn().UTC().Format(tsFormat), id)
-		if err != nil {
-			return WorkerDispatch{}, err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return WorkerDispatch{}, ErrWorkerNotFound
-		}
-		return o.WorkerShow(ctx, id)
-	})
-	return disp, err
+	return o.updateWorkerStateIdempotent(
+		ctx, dispatchID, callerFP, requestID, "worker-keep-open", "keep_open = 1, auto_release_at = NULL",
+	)
 }
 
 // WorkerRelease archives output into bot_worker_archives so WorkerRead still
@@ -756,29 +735,33 @@ func (o *Orchestrator) WorkerRead(ctx context.Context, req WorkerReadRequest) (W
 		cursor = 0
 	}
 
+	var (
+		kind     ArchiveKind
+		content  string
+		archived bool
+	)
 	if o.controller != nil && isSettleableWorkerState(disp.State) {
-		if kind, content, rerr := o.controller.ReadOutput(ctx, id, source); rerr == nil && content != "" {
-			slice, next, eof := sliceContent(content, cursor, limit)
-			return WorkerReadResult{
-				DispatchID: id, Source: source, Kind: kind,
-				Archived: false, Content: slice, NextCursor: next, EOF: eof,
-			}, nil
+		if k, c, rerr := o.controller.ReadOutput(ctx, id, source); rerr == nil && c != "" {
+			kind, content = k, c
 		}
 	}
-
-	var kindRaw, content string
-	err = o.db.QueryRowContext(ctx, `
-		SELECT kind, content FROM bot_worker_archives WHERE dispatch_id = ?`, id).Scan(&kindRaw, &content)
-	if errors.Is(err, sql.ErrNoRows) {
-		return WorkerReadResult{}, ErrWorkerOutputUnavailable
-	}
-	if err != nil {
-		return WorkerReadResult{}, err
+	if content == "" {
+		var kindRaw string
+		err = o.db.QueryRowContext(ctx, `
+			SELECT kind, content FROM bot_worker_archives WHERE dispatch_id = ?`, id).Scan(&kindRaw, &content)
+		if errors.Is(err, sql.ErrNoRows) {
+			return WorkerReadResult{}, ErrWorkerOutputUnavailable
+		}
+		if err != nil {
+			return WorkerReadResult{}, err
+		}
+		kind = ArchiveKind(kindRaw)
+		archived = true
 	}
 	slice, next, eof := sliceContent(content, cursor, limit)
 	return WorkerReadResult{
-		DispatchID: id, Source: source, Kind: ArchiveKind(kindRaw),
-		Archived: true, Content: slice, NextCursor: next, EOF: eof,
+		DispatchID: id, Source: source, Kind: kind,
+		Archived: archived, Content: slice, NextCursor: next, EOF: eof,
 	}, nil
 }
 
@@ -817,14 +800,24 @@ func (o *Orchestrator) WorkerStop(ctx context.Context, dispatchID, callerFP, req
 
 // WorkerAbandon fences a dispatch as abandoned with no process or filesystem action.
 func (o *Orchestrator) WorkerAbandon(ctx context.Context, dispatchID, callerFP, requestID string) (WorkerDispatch, error) {
+	return o.updateWorkerStateIdempotent(
+		ctx, dispatchID, callerFP, requestID, "worker-abandon", "state = 'abandoned', auto_release_at = NULL",
+	)
+}
+
+func (o *Orchestrator) updateWorkerStateIdempotent(
+	ctx context.Context,
+	dispatchID, callerFP, requestID, method, setClause string,
+) (WorkerDispatch, error) {
 	id := normalizeDispatchID(dispatchID)
 	hash := PayloadDigest(map[string]string{"dispatch": id})
-	disp, _, err := RunIdempotent(ctx, o.db, o.nowFn, callerFP, requestID, "worker-abandon", hash, func() (WorkerDispatch, error) {
+	disp, _, err := RunIdempotent(ctx, o.db, o.nowFn, callerFP, requestID, method, hash, func() (WorkerDispatch, error) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
+
 		res, err := o.db.ExecContext(ctx, `
 			UPDATE bot_worker_dispatches
-			SET state = 'abandoned', auto_release_at = NULL, updated_at = ?
+			SET `+setClause+`, updated_at = ?
 			WHERE dispatch_id = ?`, o.nowFn().UTC().Format(tsFormat), id)
 		if err != nil {
 			return WorkerDispatch{}, err
@@ -853,13 +846,21 @@ func (o *Orchestrator) archiveFromControllerIfMissing(ctx context.Context, dispa
 	if !isValidArchiveKind(kind) {
 		kind = ArchiveTerminalTail
 	}
-	_, err = o.db.ExecContext(ctx, `
+	return upsertWorkerArchive(ctx, o.db, dispatchID, kind, content, o.nowFn().UTC().Format(tsFormat)) == nil
+}
+
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func upsertWorkerArchive(ctx context.Context, exec sqlExecer, dispatchID string, kind ArchiveKind, content, ts string) error {
+	_, err := exec.ExecContext(ctx, `
 		INSERT INTO bot_worker_archives (dispatch_id, kind, content, created_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT (dispatch_id) DO UPDATE SET kind = excluded.kind, content = excluded.content`,
-		dispatchID, string(kind), content, o.nowFn().UTC().Format(tsFormat),
+		dispatchID, string(kind), content, ts,
 	)
-	return err == nil
+	return err
 }
 
 const workerSelectPrefix = `

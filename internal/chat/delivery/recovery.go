@@ -105,37 +105,140 @@ func (m *Manager) RecoverOnRestart(
 		return RecoveryReport{}, fmt.Errorf("%w: session_id and epoch required", ErrInvalidArgument)
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	tx, err := m.db.BeginTx(ctx, nil)
+	var report RecoveryReport
+	err := m.withTx(ctx, func(tx *sql.Tx) error {
+		nowRaw := journal.FormatTime(m.nowFn())
+
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM chat_edit_leases WHERE session_id = ? AND epoch = ?`,
+			sessionID, epoch,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_queue_cards SET state = 'waiting'
+			WHERE session_id = ? AND epoch = ? AND state = 'editing'`,
+			sessionID, epoch,
+		); err != nil {
+			return err
+		}
+
+		pendings, err := loadPendingSubmissionsTx(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+
+		for _, p := range pendings {
+			if p.queuedMessageID != "" {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE chat_submissions SET current = 0, updated_at = ?
+					WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
+					nowRaw, sessionID, epoch, p.messageID,
+				); err != nil {
+					return err
+				}
+				restoreIDs, payloads := extractMergedQueueCards(p.queuedMessageID, p.payloadJSON)
+				for i, cardID := range restoreIDs {
+					res, err := tx.ExecContext(ctx, `
+						UPDATE chat_queue_cards SET state = 'waiting'
+						WHERE session_id = ? AND epoch = ? AND message_id = ?`,
+						sessionID, epoch, cardID,
+					)
+					if err != nil {
+						return err
+					}
+					if affected, _ := res.RowsAffected(); affected == 0 {
+						body := p.payloadJSON
+						if i < len(payloads) && len(payloads[i]) > 0 {
+							body = string(payloads[i])
+						}
+						if _, err := insertQueueCardTx(ctx, tx, QueueCard{
+							SessionID:    sessionID,
+							Epoch:        epoch,
+							MessageID:    cardID,
+							State:        "waiting",
+							DeliveryMode: ModeQueue,
+							OptionsJSON:  "{}",
+							PayloadJSON:  body,
+						}); err != nil {
+							return err
+						}
+					}
+					report.ReturnedQueueIDs = append(report.ReturnedQueueIDs, cardID)
+				}
+				continue
+			}
+
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_submissions SET dispatch_state = 'unknown', updated_at = ?
+				WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
+				nowRaw, sessionID, epoch, p.messageID,
+			); err != nil {
+				return err
+			}
+			report.UnknownSubmissionIDs = append(report.UnknownSubmissionIDs, p.messageID)
+		}
+
+		if len(report.ReturnedQueueIDs) > 0 {
+			var lastSeq int64
+			var pauseRaw string
+			if err := tx.QueryRowContext(ctx, `
+				SELECT last_sequence, queue_pause_json FROM chat_state WHERE session_id = ?`, sessionID,
+			).Scan(&lastSeq, &pauseRaw); err != nil {
+				return err
+			}
+			ps := parsePauseState(pauseRaw)
+			ps.Pauses = upsertPause(ps.Pauses, PauseEntry{
+				Reason:   PauseRestarted,
+				Sequence: lastSeq,
+			})
+			if err := savePauseStateTx(ctx, tx, sessionID, ps); err != nil {
+				return err
+			}
+		}
+
+		turns, err := loadRunningTurnsTx(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+
+		for _, t := range turns {
+			verdict := TurnVerdictFromEvidence(evidence, replaced, turnFence, t.updatedAt)
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_items SET lifecycle_state = ?, updated_at = ?
+				WHERE session_id = ? AND epoch = ? AND item_id = ?`,
+				verdict.State, nowRaw, sessionID, epoch, t.itemID,
+			); err != nil {
+				return err
+			}
+			if verdict.State == "interrupted" {
+				report.InterruptedTurnIDs = append(report.InterruptedTurnIDs, t.itemID)
+			} else {
+				report.UnverifiableTurnIDs = append(report.UnverifiableTurnIDs, t.itemID)
+			}
+		}
+		if len(turns) > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_state SET active_turn_item_id = '' WHERE session_id = ?`, sessionID,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return RecoveryReport{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	return report, nil
+}
 
-	now := m.nowFn()
-	nowRaw := journal.FormatTime(now)
-	var report RecoveryReport
+type pendingSubmissionRow struct {
+	messageID       string
+	queuedMessageID string
+	payloadJSON     string
+}
 
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM chat_edit_leases WHERE session_id = ? AND epoch = ?`,
-		sessionID, epoch,
-	); err != nil {
-		return RecoveryReport{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE chat_queue_cards SET state = 'waiting'
-		WHERE session_id = ? AND epoch = ? AND state = 'editing'`,
-		sessionID, epoch,
-	); err != nil {
-		return RecoveryReport{}, err
-	}
-
-	type pendingRow struct {
-		messageID       string
-		queuedMessageID string
-		payloadJSON     string
-	}
+func loadPendingSubmissionsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]pendingSubmissionRow, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT message_id, COALESCE(queued_message_id, ''), payload_json
 		FROM chat_submissions
@@ -143,144 +246,44 @@ func (m *Manager) RecoverOnRestart(
 		sessionID, epoch,
 	)
 	if err != nil {
-		return RecoveryReport{}, err
+		return nil, err
 	}
-	var pendings []pendingRow
+	defer rows.Close()
+	var pendings []pendingSubmissionRow
 	for rows.Next() {
-		var r pendingRow
+		var r pendingSubmissionRow
 		if err := rows.Scan(&r.messageID, &r.queuedMessageID, &r.payloadJSON); err != nil {
-			_ = rows.Close()
-			return RecoveryReport{}, err
+			return nil, err
 		}
 		pendings = append(pendings, r)
 	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return RecoveryReport{}, err
-	}
+	return pendings, rows.Err()
+}
 
-	for _, p := range pendings {
-		if p.queuedMessageID != "" {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE chat_submissions SET current = 0, updated_at = ?
-				WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
-				nowRaw, sessionID, epoch, p.messageID,
-			); err != nil {
-				return RecoveryReport{}, err
-			}
-			restoreIDs, payloads := extractMergedQueueCards(p.queuedMessageID, p.payloadJSON)
-			for i, cardID := range restoreIDs {
-				res, err := tx.ExecContext(ctx, `
-					UPDATE chat_queue_cards SET state = 'waiting'
-					WHERE session_id = ? AND epoch = ? AND message_id = ?`,
-					sessionID, epoch, cardID,
-				)
-				if err != nil {
-					return RecoveryReport{}, err
-				}
-				if affected, _ := res.RowsAffected(); affected == 0 {
-					body := p.payloadJSON
-					if i < len(payloads) && len(payloads[i]) > 0 {
-						body = string(payloads[i])
-					}
-					if _, err := insertQueueCardTx(ctx, tx, QueueCard{
-						SessionID:    sessionID,
-						Epoch:        epoch,
-						MessageID:    cardID,
-						State:        "waiting",
-						DeliveryMode: ModeQueue,
-						OptionsJSON:  "{}",
-						PayloadJSON:  body,
-					}); err != nil {
-						return RecoveryReport{}, err
-					}
-				}
-				report.ReturnedQueueIDs = append(report.ReturnedQueueIDs, cardID)
-			}
-			continue
-		}
+type runningTurnRow struct {
+	itemID    string
+	updatedAt time.Time
+}
 
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE chat_submissions SET dispatch_state = 'unknown', updated_at = ?
-			WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
-			nowRaw, sessionID, epoch, p.messageID,
-		); err != nil {
-			return RecoveryReport{}, err
-		}
-		report.UnknownSubmissionIDs = append(report.UnknownSubmissionIDs, p.messageID)
-	}
-
-	if len(report.ReturnedQueueIDs) > 0 {
-		var lastSeq int64
-		var pauseRaw string
-		if err := tx.QueryRowContext(ctx, `
-			SELECT last_sequence, queue_pause_json FROM chat_state WHERE session_id = ?`, sessionID,
-		).Scan(&lastSeq, &pauseRaw); err != nil {
-			return RecoveryReport{}, err
-		}
-		ps := parsePauseState(pauseRaw)
-		ps.Pauses = upsertPause(ps.Pauses, PauseEntry{
-			Reason:   PauseRestarted,
-			Sequence: lastSeq,
-		})
-		if err := savePauseStateTx(ctx, tx, sessionID, ps); err != nil {
-			return RecoveryReport{}, err
-		}
-	}
-
-	turnRows, err := tx.QueryContext(ctx, `
+func loadRunningTurnsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]runningTurnRow, error) {
+	rows, err := tx.QueryContext(ctx, `
 		SELECT item_id, updated_at FROM chat_items
 		WHERE session_id = ? AND epoch = ? AND kind = 'turn' AND lifecycle_state = 'running'`,
 		sessionID, epoch,
 	)
 	if err != nil {
-		return RecoveryReport{}, err
+		return nil, err
 	}
-	type runningTurn struct {
-		itemID    string
-		updatedAt time.Time
-	}
-	var turns []runningTurn
-	for turnRows.Next() {
+	defer rows.Close()
+	var turns []runningTurnRow
+	for rows.Next() {
 		var id, upd string
-		if err := turnRows.Scan(&id, &upd); err != nil {
-			_ = turnRows.Close()
-			return RecoveryReport{}, err
+		if err := rows.Scan(&id, &upd); err != nil {
+			return nil, err
 		}
-		turns = append(turns, runningTurn{itemID: id, updatedAt: journal.ParseTime(upd)})
+		turns = append(turns, runningTurnRow{itemID: id, updatedAt: journal.ParseTime(upd)})
 	}
-	_ = turnRows.Close()
-	if err := turnRows.Err(); err != nil {
-		return RecoveryReport{}, err
-	}
-
-	for _, t := range turns {
-		verdict := TurnVerdictFromEvidence(evidence, replaced, turnFence, t.updatedAt)
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE chat_items SET lifecycle_state = ?, updated_at = ?
-			WHERE session_id = ? AND epoch = ? AND item_id = ?`,
-			verdict.State, nowRaw, sessionID, epoch, t.itemID,
-		); err != nil {
-			return RecoveryReport{}, err
-		}
-		if verdict.State == "interrupted" {
-			report.InterruptedTurnIDs = append(report.InterruptedTurnIDs, t.itemID)
-		} else {
-			report.UnverifiableTurnIDs = append(report.UnverifiableTurnIDs, t.itemID)
-		}
-	}
-	if len(turns) > 0 {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE chat_state SET active_turn_item_id = '' WHERE session_id = ?`, sessionID,
-		); err != nil {
-			return RecoveryReport{}, err
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return RecoveryReport{}, err
-	}
-	return report, nil
+	return turns, rows.Err()
 }
 
 // ThreadGoal represents the structured thread goal persisted in chat_state.thread_goal_json.
@@ -305,23 +308,18 @@ func (m *Manager) SubmitThreadGoal(ctx context.Context, sessionID, epoch, messag
 	}
 	raw, _ := json.Marshal(goal)
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := m.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := insertPendingSubmissionTx(ctx, tx, sessionID, epoch, messageID, "", "", string(raw), m.nowFn()); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET thread_goal_json = ? WHERE session_id = ?`, string(raw), sessionID,
+		)
+		return err
+	}); err != nil {
 		return ThreadGoal{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := insertPendingSubmissionTx(ctx, tx, sessionID, epoch, messageID, "", "", string(raw), m.nowFn()); err != nil {
-		return ThreadGoal{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE chat_state SET thread_goal_json = ? WHERE session_id = ?`, string(raw), sessionID,
-	); err != nil {
-		return ThreadGoal{}, err
-	}
-	return goal, tx.Commit()
+	return goal, nil
 }
 
 // ReconcileThreadGoal settles a submitted Thread Goal: explicit provider rejection
@@ -333,68 +331,59 @@ func (m *Manager) ReconcileThreadGoal(
 	if dispatchState != "accepted" && dispatchState != "rejected" && dispatchState != "unknown" {
 		return nil, fmt.Errorf("%w: invalid dispatch state %q", ErrInvalidArgument, dispatchState)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var rej any
-	if rejectionJSON != "" {
-		rej = rejectionJSON
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE chat_submissions
-		SET dispatch_state = ?, rejection_json = ?, updated_at = ?
-		WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
-		dispatchState, rej, journal.FormatTime(m.nowFn()), sessionID, epoch, messageID,
-	); err != nil {
-		return nil, err
-	}
-
-	var curRaw string
-	err = tx.QueryRowContext(ctx, `SELECT thread_goal_json FROM chat_state WHERE session_id = ?`, sessionID).Scan(&curRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if curRaw == "" {
-		return nil, tx.Commit()
-	}
-	var goal ThreadGoal
-	if err := json.Unmarshal([]byte(curRaw), &goal); err != nil || goal.MessageID != messageID {
-		return nil, tx.Commit()
-	}
-
-	if dispatchState == "rejected" {
-		if _, err := tx.ExecContext(ctx, `UPDATE chat_state SET thread_goal_json = '' WHERE session_id = ?`, sessionID); err != nil {
-			return nil, err
+	var out *ThreadGoal
+	err := m.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_submissions
+			SET dispatch_state = ?, rejection_json = ?, updated_at = ?
+			WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
+			dispatchState, nullableText(rejectionJSON), journal.FormatTime(m.nowFn()), sessionID, epoch, messageID,
+		); err != nil {
+			return err
 		}
-		return nil, tx.Commit()
-	}
-	if dispatchState == "accepted" {
-		goal.Status = "active"
-	} else {
-		goal.Status = "pending_reconcile"
-	}
-	encoded, _ := json.Marshal(goal)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE chat_state SET thread_goal_json = ? WHERE session_id = ?`, string(encoded), sessionID,
-	); err != nil {
+
+		var curRaw string
+		err := tx.QueryRowContext(ctx, `SELECT thread_goal_json FROM chat_state WHERE session_id = ?`, sessionID).Scan(&curRaw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if curRaw == "" {
+			return nil
+		}
+		var goal ThreadGoal
+		if err := json.Unmarshal([]byte(curRaw), &goal); err != nil || goal.MessageID != messageID {
+			return nil
+		}
+
+		if dispatchState == "rejected" {
+			_, err := tx.ExecContext(ctx, `UPDATE chat_state SET thread_goal_json = '' WHERE session_id = ?`, sessionID)
+			return err
+		}
+		if dispatchState == "accepted" {
+			goal.Status = "active"
+		} else {
+			goal.Status = "pending_reconcile"
+		}
+		encoded, _ := json.Marshal(goal)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET thread_goal_json = ? WHERE session_id = ?`, string(encoded), sessionID,
+		); err != nil {
+			return err
+		}
+		out = &goal
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return &goal, tx.Commit()
+	return out, nil
 }
 
 func extractMergedQueueCards(fallbackID, payloadJSON string) ([]string, []json.RawMessage) {
-	var doc struct {
-		MergedMessageIDs []string          `json:"merged_message_ids"`
-		Payloads         []json.RawMessage `json:"payloads"`
-	}
+	var doc mergedQueuePayload
 	if err := json.Unmarshal([]byte(payloadJSON), &doc); err == nil && len(doc.MergedMessageIDs) > 0 {
 		return doc.MergedMessageIDs, doc.Payloads
 	}

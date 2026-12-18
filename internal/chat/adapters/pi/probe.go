@@ -54,12 +54,8 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 
 // ProbeWithStream queries get_state and get_available_models over an open Pi RPC stream.
 func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalog.ProbeResult, error) {
-	sess := &Session{pending: make(map[string]chan piResponse)}
-	var closer io.Closer = w
-	if rc, ok := r.(io.Closer); ok {
-		closer = multiCloser{w, rc}
-	}
-	sess.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+	sess := &Session{pending: jsonlrpc.NewPendingTable[piResponse]()}
+	sess.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine: func(line []byte) bool {
 			var probe struct {
 				ID   string `json:"id"`

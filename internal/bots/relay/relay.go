@@ -60,29 +60,17 @@ var (
 		"upgrade":           true,
 	}
 	droppedRequestHeaders = map[string]bool{
-		"connection":        true,
-		"keep-alive":        true,
-		"te":                true,
-		"trailer":           true,
-		"transfer-encoding": true,
-		"upgrade":           true,
-		"host":              true,
-		"content-length":    true,
-		"expect":            true,
-		"accept-encoding":   true,
-		"authorization":     true,
-		"cookie":            true,
+		"host":            true,
+		"content-length":  true,
+		"expect":          true,
+		"accept-encoding": true,
+		"authorization":   true,
+		"cookie":          true,
 	}
 	droppedResponseHeaders = map[string]bool{
-		"connection":        true,
-		"keep-alive":        true,
-		"te":                true,
-		"trailer":           true,
-		"transfer-encoding": true,
-		"upgrade":           true,
-		"content-length":    true,
-		"content-encoding":  true,
-		"www-authenticate":  true,
+		"content-length":   true,
+		"content-encoding": true,
+		"www-authenticate": true,
 	}
 )
 
@@ -767,7 +755,8 @@ func (r *BotToolRelay) sendUpstream(
 	}
 	for name, vals := range req.Header {
 		low := strings.ToLower(name)
-		if droppedRequestHeaders[low] ||
+		if hopByHopHeaders[low] ||
+			droppedRequestHeaders[low] ||
 			strings.HasPrefix(low, "proxy-") ||
 			strings.HasPrefix(low, "sec-fetch-") ||
 			connNamed[low] ||
@@ -865,10 +854,8 @@ func writeJSONRPCErrorOrStatus(w http.ResponseWriter, req *http.Request, body []
 		writeJSONError(w, http.StatusMethodNotAllowed, msg)
 		return
 	}
-	var parsed any
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	if err := dec.Decode(&parsed); err != nil {
+	parsed, err := decodeJSONUseNumber(body)
+	if err != nil {
 		writeJSONPayload(w, http.StatusBadRequest, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      nil,
@@ -884,11 +871,19 @@ func writeJSONRPCErrorOrStatus(w http.ResponseWriter, req *http.Request, body []
 	writeJSONPayload(w, http.StatusOK, errs)
 }
 
-func jsonRPCErrorsForBody(body []byte, code int, msg string) any {
+func decodeJSONUseNumber(raw []byte) (any, error) {
 	var parsed any
-	dec := json.NewDecoder(bytes.NewReader(body))
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&parsed); err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+func jsonRPCErrorsForBody(body []byte, code int, msg string) any {
+	parsed, err := decodeJSONUseNumber(body)
+	if err != nil {
 		return nil
 	}
 	return jsonRPCErrorsForMessage(parsed, code, msg)
@@ -943,7 +938,7 @@ func writeUpstreamHeaders(w http.ResponseWriter, upstream *http.Response) {
 	connNamed := parseConnectionHeaders(upstream.Header.Values("Connection"))
 	for name, vals := range upstream.Header {
 		low := strings.ToLower(name)
-		if droppedResponseHeaders[low] || strings.HasPrefix(low, "proxy-") || connNamed[low] {
+		if hopByHopHeaders[low] || droppedResponseHeaders[low] || strings.HasPrefix(low, "proxy-") || connNamed[low] {
 			continue
 		}
 		for _, v := range vals {
@@ -1115,16 +1110,7 @@ func digestStrings(parts ...string) string {
 }
 
 func digestHeadersSession(toolURL string, headers map[string]string) string {
-	keys := make([]string, 0, len(headers))
-	for k := range headers {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	pairs := make([][2]string, 0, len(keys))
-	for _, k := range keys {
-		pairs = append(pairs, [2]string{k, headers[k]})
-	}
-	raw, _ := json.Marshal([]any{toolURL, pairs})
+	raw, _ := json.Marshal([]any{toolURL, sortedPairs(headers, false)})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

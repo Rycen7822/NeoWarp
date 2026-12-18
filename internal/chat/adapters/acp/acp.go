@@ -120,20 +120,6 @@ type Session struct {
 	closedOnce  sync.Once
 }
 
-type multiCloser []io.Closer
-
-func (m multiCloser) Close() error {
-	var first error
-	for _, c := range m {
-		if c != nil {
-			if err := c.Close(); err != nil && first == nil {
-				first = err
-			}
-		}
-	}
-	return first
-}
-
 // BuildLaunchArgs constructs the CLI argv for spec and cfg.
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
 	fullAccess := cfg.PermissionMode == adapters.PermissionFullAccess && cfg.ReadOnlyMode != adapters.ReadOnlyToolFree
@@ -242,7 +228,27 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	}
 
 	toolFree := cfg.ReadOnlyMode == adapters.ReadOnlyToolFree
-	var tempDir string
+	var (
+		tempDir    string
+		instLaunch *InstructionLaunch
+		piped      *procspawn.PipedProcess
+		committed  bool
+	)
+	defer func() {
+		if committed {
+			return
+		}
+		if piped != nil {
+			_ = piped.Close()
+		}
+		if instLaunch != nil && instLaunch.Release != nil {
+			instLaunch.Release()
+		}
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
+	}()
+
 	sessionCWD := cfg.CWD
 	if toolFree {
 		tempDir, err = cleanTempSubdir("neowarp-acp-toolfree-*")
@@ -256,13 +262,9 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 
 	env, envToDelete := BuildLaunchEnv(spec, cfg)
 
-	var instLaunch *InstructionLaunch
 	if ShouldDeliverInstructionsOnLaunch(spec, cfg) {
 		instLaunch, err = PrepareInstructionLaunch(spec, "", sessionCWD, cfg.Instructions, env)
 		if err != nil {
-			if tempDir != "" {
-				_ = os.RemoveAll(tempDir)
-			}
 			return nil, err
 		}
 		for k, v := range instLaunch.Env {
@@ -281,7 +283,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		launchArgs = append(launchArgs, instLaunch.Args...)
 	}
 
-	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+	piped, err = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
 		Program:     cmdName,
 		Args:        launchArgs,
 		Dir:         processDir,
@@ -289,24 +291,11 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		EnvToDelete: envToDelete,
 	})
 	if err != nil {
-		if instLaunch != nil && instLaunch.Release != nil {
-			instLaunch.Release()
-		}
-		if tempDir != "" {
-			_ = os.RemoveAll(tempDir)
-		}
 		return nil, err
 	}
 
 	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, spec, cfg, tempDir)
 	if err != nil {
-		_ = piped.Close()
-		if instLaunch != nil && instLaunch.Release != nil {
-			instLaunch.Release()
-		}
-		if tempDir != "" {
-			_ = os.RemoveAll(tempDir)
-		}
 		return nil, err
 	}
 	if instLaunch != nil {
@@ -316,6 +305,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 			sess.releaseInst = instLaunch.Release
 		}
 	}
+	committed = true
 	return sess, nil
 }
 
@@ -345,11 +335,7 @@ func OpenWithStream(
 		tempDir:  tempDir,
 		mode:     mode,
 	}
-	var closer io.Closer = w
-	if rc, ok := r.(io.Closer); ok {
-		closer = multiCloser{w, rc}
-	}
-	s.peer = jsonlrpc.NewPeer(r, w, closer, jsonlrpc.Config{
+	s.peer = jsonlrpc.NewPeer(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnNotification: s.handleNotification,
 		OnRequest:      s.handleClientRequest,
 		OnCallTimeout: func(id int64, _ string) {
@@ -553,11 +539,7 @@ func (s *Session) Close(_ context.Context) error {
 	var err error
 	s.closedOnce.Do(func() {
 		err = s.peer.Close()
-		if s.proc != nil {
-			_ = s.proc.Terminate()
-			_ = s.proc.Wait()
-			_ = s.proc.Close()
-		}
+		procspawn.StopProcess(s.proc)
 		if s.releaseInst != nil {
 			s.releaseInst()
 		}

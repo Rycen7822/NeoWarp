@@ -3,6 +3,7 @@ package openui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -898,7 +899,7 @@ func (p *exprParser) parseTernary() (Expr, bool) {
 	}
 	p.depth++
 	defer func() { p.depth-- }()
-	cond, ok := p.parseOr()
+	cond, ok := p.parseBinary(0)
 	if !ok {
 		return nil, false
 	}
@@ -919,108 +920,31 @@ func (p *exprParser) parseTernary() (Expr, bool) {
 	return &TernaryExpr{Cond: cond, Then: thenE, Else: elseE}, true
 }
 
-func (p *exprParser) parseOr() (Expr, bool) {
-	left, ok := p.parseAnd()
-	if !ok {
-		return nil, false
-	}
-	for p.matchOp("||") {
-		right, ok := p.parseAnd()
-		if !ok {
-			return nil, false
-		}
-		left = &BinaryExpr{Op: "||", Left: left, Right: right}
-	}
-	return left, true
+var binaryPrecedence = [][]string{
+	{"||"},
+	{"&&"},
+	{"==", "!="},
+	{">", "<", ">=", "<="},
+	{"+", "-"},
+	{"*", "/", "%"},
 }
 
-func (p *exprParser) parseAnd() (Expr, bool) {
-	left, ok := p.parseEquality()
+func (p *exprParser) parseBinary(tier int) (Expr, bool) {
+	if tier >= len(binaryPrecedence) {
+		return p.parseUnary()
+	}
+	left, ok := p.parseBinary(tier + 1)
 	if !ok {
 		return nil, false
 	}
-	for p.matchOp("&&") {
-		right, ok := p.parseEquality()
-		if !ok {
-			return nil, false
-		}
-		left = &BinaryExpr{Op: "&&", Left: left, Right: right}
-	}
-	return left, true
-}
-
-func (p *exprParser) parseEquality() (Expr, bool) {
-	left, ok := p.parseComparison()
-	if !ok {
-		return nil, false
-	}
+	ops := binaryPrecedence[tier]
 	for {
 		t := p.peek()
-		if t.kind != tokOp || (t.lit != "==" && t.lit != "!=") {
+		if t.kind != tokOp || !slices.Contains(ops, t.lit) {
 			break
 		}
 		p.next()
-		right, ok := p.parseComparison()
-		if !ok {
-			return nil, false
-		}
-		left = &BinaryExpr{Op: t.lit, Left: left, Right: right}
-	}
-	return left, true
-}
-
-func (p *exprParser) parseComparison() (Expr, bool) {
-	left, ok := p.parseAdditive()
-	if !ok {
-		return nil, false
-	}
-	for {
-		t := p.peek()
-		if t.kind != tokOp || (t.lit != ">" && t.lit != "<" && t.lit != ">=" && t.lit != "<=") {
-			break
-		}
-		p.next()
-		right, ok := p.parseAdditive()
-		if !ok {
-			return nil, false
-		}
-		left = &BinaryExpr{Op: t.lit, Left: left, Right: right}
-	}
-	return left, true
-}
-
-func (p *exprParser) parseAdditive() (Expr, bool) {
-	left, ok := p.parseMultiplicative()
-	if !ok {
-		return nil, false
-	}
-	for {
-		t := p.peek()
-		if t.kind != tokOp || (t.lit != "+" && t.lit != "-") {
-			break
-		}
-		p.next()
-		right, ok := p.parseMultiplicative()
-		if !ok {
-			return nil, false
-		}
-		left = &BinaryExpr{Op: t.lit, Left: left, Right: right}
-	}
-	return left, true
-}
-
-func (p *exprParser) parseMultiplicative() (Expr, bool) {
-	left, ok := p.parseUnary()
-	if !ok {
-		return nil, false
-	}
-	for {
-		t := p.peek()
-		if t.kind != tokOp || (t.lit != "*" && t.lit != "/" && t.lit != "%") {
-			break
-		}
-		p.next()
-		right, ok := p.parseUnary()
+		right, ok := p.parseBinary(tier + 1)
 		if !ok {
 			return nil, false
 		}
@@ -1213,11 +1137,17 @@ func MergePatch(baseSource, patchSource string) (string, []string) {
 	var order []string
 	byName := make(map[string]*entry)
 
-	insert := func(raw string) {
+	insert := func(raw string, allowDelete bool) {
 		closed, _ := ImplicitClose(raw)
 		st, ok := ParseStatement(closed)
 		if !ok {
 			return
+		}
+		if allowDelete {
+			if lit, isLit := st.Expr.(*LiteralExpr); isLit && lit.Value == nil {
+				delete(byName, st.Name)
+				return
+			}
 		}
 		if _, exists := byName[st.Name]; !exists {
 			order = append(order, st.Name)
@@ -1226,22 +1156,10 @@ func MergePatch(baseSource, patchSource string) (string, []string) {
 	}
 
 	for _, ch := range baseChunks {
-		insert(ch)
+		insert(ch, false)
 	}
 	for _, ch := range patchChunks {
-		closed, _ := ImplicitClose(ch)
-		st, ok := ParseStatement(closed)
-		if !ok {
-			continue
-		}
-		if lit, isLit := st.Expr.(*LiteralExpr); isLit && lit.Value == nil {
-			delete(byName, st.Name)
-			continue
-		}
-		if _, exists := byName[st.Name]; !exists {
-			order = append(order, st.Name)
-		}
-		byName[st.Name] = &entry{name: st.Name, raw: strings.TrimSpace(ch), stmt: st}
+		insert(ch, true)
 	}
 
 	if _, hasRoot := byName["root"]; hasRoot {
@@ -1284,49 +1202,57 @@ func MergePatch(baseSource, patchSource string) (string, []string) {
 	return strings.Join(lines, "\n"), keptNames
 }
 
+func walkExpr(e Expr, depth int, pre func(Expr, int) bool) {
+	if e == nil || depth >= maxParseDepth {
+		return
+	}
+	depth++
+	if pre != nil && !pre(e, depth) {
+		return
+	}
+	switch x := e.(type) {
+	case *ArrayExpr:
+		for _, el := range x.Elements {
+			walkExpr(el, depth, pre)
+		}
+	case *ObjectExpr:
+		for _, ent := range x.Entries {
+			walkExpr(ent.Value, depth, pre)
+		}
+	case *CallExpr:
+		for _, a := range x.Args {
+			walkExpr(a, depth, pre)
+		}
+	case *UnaryExpr:
+		walkExpr(x.Operand, depth, pre)
+	case *BinaryExpr:
+		walkExpr(x.Left, depth, pre)
+		walkExpr(x.Right, depth, pre)
+	case *TernaryExpr:
+		walkExpr(x.Cond, depth, pre)
+		walkExpr(x.Then, depth, pre)
+		walkExpr(x.Else, depth, pre)
+	case *MemberExpr:
+		walkExpr(x.Target, depth, pre)
+	case *IndexExpr:
+		walkExpr(x.Target, depth, pre)
+		walkExpr(x.Index, depth, pre)
+	case *BindAssignExpr:
+		walkExpr(x.Value, depth, pre)
+	}
+}
+
 func collectExprRefs(expr Expr) []string {
 	var refs []string
-	var visit func(e Expr, depth int)
-	visit = func(e Expr, depth int) {
-		if e == nil || depth >= maxParseDepth {
-			return
-		}
-		depth++
+	walkExpr(expr, 0, func(e Expr, _ int) bool {
 		switch x := e.(type) {
 		case *RefExpr:
 			refs = append(refs, x.Name)
-		case *ArrayExpr:
-			for _, el := range x.Elements {
-				visit(el, depth)
-			}
-		case *ObjectExpr:
-			for _, ent := range x.Entries {
-				visit(ent.Value, depth)
-			}
-		case *CallExpr:
-			for _, a := range x.Args {
-				visit(a, depth)
-			}
-		case *UnaryExpr:
-			visit(x.Operand, depth)
-		case *BinaryExpr:
-			visit(x.Left, depth)
-			visit(x.Right, depth)
-		case *TernaryExpr:
-			visit(x.Cond, depth)
-			visit(x.Then, depth)
-			visit(x.Else, depth)
-		case *MemberExpr:
-			visit(x.Target, depth)
-		case *IndexExpr:
-			visit(x.Target, depth)
-			visit(x.Index, depth)
 		case *BindAssignExpr:
 			refs = append(refs, x.Name)
-			visit(x.Value, depth)
 		}
-	}
-	visit(expr, 0)
+		return true
+	})
 	return refs
 }
 
@@ -1343,7 +1269,7 @@ func SerializeTree(root *ComponentNode, lib *LibrarySpec, stateDefaults map[stri
 		for k := range stateDefaults {
 			keys = append(keys, k)
 		}
-		sortStringsASCII(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			lines = append(lines, fmt.Sprintf("%s = %s", k, serializeValue(stateDefaults[k], lib)))
 		}
@@ -1410,7 +1336,7 @@ func serializeValueDepth(v any, lib *LibrarySpec, depth int) string {
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sortStringsASCII(keys)
+		slices.Sort(keys)
 		parts := make([]string, 0, len(keys))
 		for _, k := range keys {
 			keyText := k

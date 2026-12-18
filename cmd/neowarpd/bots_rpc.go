@@ -17,6 +17,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/items"
 	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -31,7 +32,6 @@ type botsService struct {
 	db          *sql.DB
 	manager     *bots.Manager
 	items       *items.Store
-	prWatch     *items.PRWatchStore
 	orch        *control.Orchestrator
 	uiCtrl      *control.UIActionController
 	relay       *relay.BotToolRelay
@@ -107,7 +107,6 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsService, error) {
 	}
 	mgr := bots.NewManager(db, filepath.Join(d.cfg.DataDir, "bots"), nil)
 	itemStore := items.NewStore(db, nil)
-	prStore := items.NewPRWatchStore(db, nil, nil)
 	orch := control.NewOrchestrator(
 		db,
 		nil,
@@ -144,7 +143,6 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsService, error) {
 		db:          db,
 		manager:     mgr,
 		items:       itemStore,
-		prWatch:     prStore,
 		orch:        orch,
 		uiCtrl:      uiCtrl,
 		relay:       relay.NewBotToolRelay(rcfg),
@@ -191,64 +189,106 @@ func (d *Daemon) requireBotsActive() error {
 	return nil
 }
 
+func (d *Daemon) registerActiveBot(method string, h ipc.HandlerFunc) {
+	d.server.Register(method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if err := d.requireBotsActive(); err != nil {
+			return nil, err
+		}
+		return h(ctx, raw)
+	})
+}
+
+func (d *Daemon) withBotsService(ctx context.Context, fn func(*botsService) (any, error)) (any, error) {
+	svc, err := d.ensureBotsService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := fn(svc)
+	if err != nil {
+		return nil, mapBotsError(err)
+	}
+	return res, nil
+}
+
+func workerActionHandler[R any](
+	d *Daemon,
+	fn func(*control.Orchestrator, context.Context, string, string, string) (R, error),
+) ipc.HandlerFunc {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var params struct {
+			DispatchID        string `json:"dispatch_id"`
+			CallerFingerprint string `json:"caller_fingerprint,omitempty"`
+			RequestID         string `json:"request_id,omitempty"`
+		}
+		if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.DispatchID) == "" {
+			return nil, invalidParamsErr(errors.New("dispatch_id is required"))
+		}
+		return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+			return fn(svc.orch, ctx, params.DispatchID, params.CallerFingerprint, params.RequestID)
+		})
+	}
+}
+
 func (d *Daemon) registerBotsMethods() {
-	d.server.Register(rpcv1.MethodBotCreate, d.handleBotCreate)
+	d.registerActiveBot(rpcv1.MethodBotCreate, d.handleBotCreate)
 	d.server.Register(rpcv1.MethodBotList, d.handleBotList)
 	d.server.Register(rpcv1.MethodBotGet, d.handleBotGet)
-	d.server.Register(rpcv1.MethodBotUpdate, d.handleBotUpdate)
-	d.server.Register(rpcv1.MethodBotDelete, d.handleBotDelete)
+	d.registerActiveBot(rpcv1.MethodBotUpdate, d.handleBotUpdate)
+	d.registerActiveBot(rpcv1.MethodBotDelete, d.handleBotDelete)
 	d.server.Register(rpcv1.MethodBotRuntimeSuspend, d.handleBotRuntimeSuspend)
 	d.server.Register(methodBotRuntimeKeepAlive, d.handleBotRuntimeKeepAlive)
 
-	d.server.Register(rpcv1.MethodBotItemAdd, d.handleBotItemAdd)
+	d.registerActiveBot(rpcv1.MethodBotItemAdd, d.handleBotItemAdd)
 	d.server.Register(rpcv1.MethodBotItemList, d.handleBotItemList)
 	d.server.Register(rpcv1.MethodBotItemShow, d.handleBotItemShow)
-	d.server.Register(rpcv1.MethodBotItemSet, d.handleBotItemSet)
-	d.server.Register(rpcv1.MethodBotItemComment, d.handleBotItemComment)
-	d.server.Register(rpcv1.MethodBotItemDone, d.handleBotItemDone)
-	d.server.Register(rpcv1.MethodBotItemCancel, d.handleBotItemCancel)
-	d.server.Register(rpcv1.MethodBotItemLink, d.handleBotItemLink)
+	d.registerActiveBot(rpcv1.MethodBotItemSet, d.handleBotItemSet)
+	d.registerActiveBot(rpcv1.MethodBotItemComment, d.handleBotItemComment)
+	d.registerActiveBot(rpcv1.MethodBotItemDone, d.handleBotItemDone)
+	d.registerActiveBot(rpcv1.MethodBotItemCancel, d.handleBotItemCancel)
+	d.registerActiveBot(rpcv1.MethodBotItemLink, d.handleBotItemLink)
 
-	d.server.Register(rpcv1.MethodBotOrchRunCreate, d.handleBotOrchRunCreate)
-	d.server.Register(rpcv1.MethodBotOrchWorkerStart, d.handleBotOrchWorkerStart)
+	d.registerActiveBot(rpcv1.MethodBotOrchRunCreate, d.handleBotOrchRunCreate)
+	d.registerActiveBot(rpcv1.MethodBotOrchWorkerStart, d.handleBotOrchWorkerStart)
 	d.server.Register(rpcv1.MethodBotOrchWorkerShow, d.handleBotOrchWorkerShow)
 	d.server.Register(rpcv1.MethodBotOrchWorkerRead, d.handleBotOrchWorkerRead)
 	d.server.Register(rpcv1.MethodBotOrchWorkerList, d.handleBotOrchWorkerList)
-	d.server.Register(rpcv1.MethodBotOrchWorkerStop, d.handleBotOrchWorkerStop)
-	d.server.Register(rpcv1.MethodBotOrchWorkerAbandon, d.handleBotOrchWorkerAbandon)
-	d.server.Register(rpcv1.MethodBotOrchWorkerRelease, d.handleBotOrchWorkerRelease)
-	d.server.Register(rpcv1.MethodBotOrchWorkerKeepOpen, d.handleBotOrchWorkerKeepOpen)
+	d.server.Register(rpcv1.MethodBotOrchWorkerStop, workerActionHandler(d, (*control.Orchestrator).WorkerStop))
+	d.server.Register(rpcv1.MethodBotOrchWorkerAbandon, workerActionHandler(d, (*control.Orchestrator).WorkerAbandon))
+	d.server.Register(rpcv1.MethodBotOrchWorkerRelease, workerActionHandler(d, (*control.Orchestrator).WorkerRelease))
+	d.server.Register(rpcv1.MethodBotOrchWorkerKeepOpen, workerActionHandler(d, (*control.Orchestrator).WorkerKeepOpen))
 	d.server.Register(rpcv1.MethodBotOrchWorkerDone, d.handleBotOrchWorkerDone)
-	d.server.Register(rpcv1.MethodBotOrchSend, d.handleBotOrchSend)
+	d.registerActiveBot(rpcv1.MethodBotOrchSend, d.handleBotOrchSend)
 	d.server.Register(rpcv1.MethodBotOrchCheck, d.handleBotOrchCheck)
-	d.server.Register(rpcv1.MethodBotOrchReply, d.handleBotOrchReply)
+	d.registerActiveBot(rpcv1.MethodBotOrchReply, d.handleBotOrchReply)
 	d.server.Register(rpcv1.MethodBotOrchInbox, d.handleBotOrchInbox)
-	d.server.Register(rpcv1.MethodBotOrchGateCreate, d.handleBotOrchGateCreate)
-	d.server.Register(rpcv1.MethodBotOrchGateResolve, d.handleBotOrchGateResolve)
+	d.registerActiveBot(rpcv1.MethodBotOrchGateCreate, d.handleBotOrchGateCreate)
+	d.registerActiveBot(rpcv1.MethodBotOrchGateResolve, d.handleBotOrchGateResolve)
 	d.server.Register(rpcv1.MethodBotOrchGateList, d.handleBotOrchGateList)
-	d.server.Register(rpcv1.MethodBotOrchApprove, d.handleBotOrchApprove)
-	d.server.Register(rpcv1.MethodBotOrchDeny, d.handleBotOrchDeny)
+	d.registerActiveBot(rpcv1.MethodBotOrchApprove, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		return d.dispatchWorkerApproval(ctx, raw, true)
+	})
+	d.registerActiveBot(rpcv1.MethodBotOrchDeny, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		return d.dispatchWorkerApproval(ctx, raw, false)
+	})
 
-	d.server.Register(rpcv1.MethodBotUIAction, d.handleBotUIAction)
+	d.registerActiveBot(rpcv1.MethodBotUIAction, d.handleBotUIAction)
 
-	d.server.Register(rpcv1.MethodBotGroupCreate, d.handleBotGroupCreate)
+	d.registerActiveBot(rpcv1.MethodBotGroupCreate, d.handleBotGroupCreate)
 	d.server.Register(rpcv1.MethodBotGroupList, d.handleBotGroupList)
-	d.server.Register(rpcv1.MethodBotGroupSend, d.handleBotGroupSend)
+	d.registerActiveBot(rpcv1.MethodBotGroupSend, d.handleBotGroupSend)
 	d.server.Register(rpcv1.MethodBotGroupStop, d.handleBotGroupStop)
 
 	d.server.Register(rpcv1.MethodBotSkillProposalList, d.handleBotSkillProposalList)
-	d.server.Register(rpcv1.MethodBotSkillProposalApprove, d.handleBotSkillProposalApprove)
-	d.server.Register(rpcv1.MethodBotSkillProposalReject, d.handleBotSkillProposalReject)
+	d.registerActiveBot(rpcv1.MethodBotSkillProposalApprove, d.handleBotSkillProposalApprove)
+	d.registerActiveBot(rpcv1.MethodBotSkillProposalReject, d.handleBotSkillProposalReject)
 }
 
 func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		Suspended *bool `json:"suspended,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
 	}
 	suspend := true
 	if params.Suspended != nil {
@@ -276,10 +316,8 @@ func (d *Daemon) handleBotRuntimeKeepAlive(_ context.Context, raw json.RawMessag
 	var params struct {
 		KeepAlive bool `json:"keep_alive"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
 	}
 	d.keepAlive.Store(params.KeepAlive)
 	if !params.KeepAlive && d.engine != nil && d.server != nil {
@@ -289,9 +327,6 @@ func (d *Daemon) handleBotRuntimeKeepAlive(_ context.Context, raw json.RawMessag
 }
 
 func (d *Daemon) handleBotCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		Slug                 string            `json:"slug"`
 		Name                 string            `json:"name,omitempty"`
@@ -307,41 +342,33 @@ func (d *Daemon) handleBotCreate(ctx context.Context, raw json.RawMessage) (any,
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	bot, err := svc.manager.Create(ctx, bots.CreateRequest{
-		Slug:                 params.Slug,
-		Name:                 params.Name,
-		Agent:                params.Agent,
-		Model:                params.Model,
-		Effort:               params.Effort,
-		PermissionMode:       params.PermissionMode,
-		AllowWorkerApprovals: params.AllowWorkerApprovals,
-		CLIHomeOverrides:     params.CLIHomeOverrides,
-		TemplateID:           params.TemplateID,
-		Soul:                 params.Soul,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.manager.Create(ctx, bots.CreateRequest{
+			Slug:                 params.Slug,
+			Name:                 params.Name,
+			Agent:                params.Agent,
+			Model:                params.Model,
+			Effort:               params.Effort,
+			PermissionMode:       params.PermissionMode,
+			AllowWorkerApprovals: params.AllowWorkerApprovals,
+			CLIHomeOverrides:     params.CLIHomeOverrides,
+			TemplateID:           params.TemplateID,
+			Soul:                 params.Soul,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return bot, nil
 }
 
 func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, error) {
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	list, err := svc.manager.List(ctx)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	if list == nil {
-		list = []bots.Bot{}
-	}
-	return map[string]any{"bots": list, "suspended": d.botsSuspended.Load()}, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		list, err := svc.manager.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if list == nil {
+			list = []bots.Bot{}
+		}
+		return map[string]any{"bots": list, "suspended": d.botsSuspended.Load()}, nil
+	})
 }
 
 func (d *Daemon) handleBotGet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -351,21 +378,12 @@ func (d *Daemon) handleBotGet(ctx context.Context, raw json.RawMessage) (any, er
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
 		return nil, invalidParamsErr(errors.New("bot_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	bot, err := svc.manager.Get(ctx, params.BotID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return bot, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.manager.Get(ctx, params.BotID)
+	})
 }
 
 func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		BotID                string            `json:"bot_id"`
 		Name                 *string           `json:"name,omitempty"`
@@ -381,31 +399,22 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any,
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
 		return nil, invalidParamsErr(errors.New("bot_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	updated, err := svc.manager.Update(ctx, params.BotID, bots.UpdateRequest{
-		Name:                 params.Name,
-		Agent:                params.Agent,
-		Model:                params.Model,
-		Effort:               params.Effort,
-		PermissionMode:       params.PermissionMode,
-		AllowWorkerApprovals: params.AllowWorkerApprovals,
-		CLIHomeOverrides:     params.CLIHomeOverrides,
-		ReplaceCLIOverrides:  params.ReplaceCLIOverrides,
-		Paused:               params.Paused,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.manager.Update(ctx, params.BotID, bots.UpdateRequest{
+			Name:                 params.Name,
+			Agent:                params.Agent,
+			Model:                params.Model,
+			Effort:               params.Effort,
+			PermissionMode:       params.PermissionMode,
+			AllowWorkerApprovals: params.AllowWorkerApprovals,
+			CLIHomeOverrides:     params.CLIHomeOverrides,
+			ReplaceCLIOverrides:  params.ReplaceCLIOverrides,
+			Paused:               params.Paused,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return updated, nil
 }
 
 func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		BotID       string `json:"bot_id"`
 		RemoveFiles bool   `json:"remove_files,omitempty"`
@@ -413,29 +422,24 @@ func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any,
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
 		return nil, invalidParamsErr(errors.New("bot_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	bot, err := svc.manager.Get(ctx, params.BotID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	svc.relay.Revoke(bot.ID)
-	svc.relay.RevokeHostMCP(bot.ID)
-	svc.relayMu.Lock()
-	delete(svc.relayOwners, bot.ID)
-	svc.relayMu.Unlock()
-	if err := svc.manager.Delete(ctx, bot.ID, params.RemoveFiles); err != nil {
-		return nil, mapBotsError(err)
-	}
-	return map[string]any{"ok": true, "bot_id": bot.ID}, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		bot, err := svc.manager.Get(ctx, params.BotID)
+		if err != nil {
+			return nil, err
+		}
+		svc.relay.Revoke(bot.ID)
+		svc.relay.RevokeHostMCP(bot.ID)
+		svc.relayMu.Lock()
+		delete(svc.relayOwners, bot.ID)
+		svc.relayMu.Unlock()
+		if err := svc.manager.Delete(ctx, bot.ID, params.RemoveFiles); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "bot_id": bot.ID}, nil
+	})
 }
 
 func (d *Daemon) handleBotItemAdd(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		BotID       string            `json:"bot_id"`
 		Title       string            `json:"title"`
@@ -450,25 +454,19 @@ func (d *Daemon) handleBotItemAdd(ctx context.Context, raw json.RawMessage) (any
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	item, err := svc.items.Add(ctx, items.AddRequest{
-		BotID:       params.BotID,
-		Title:       params.Title,
-		Description: params.Description,
-		DoneMeans:   params.DoneMeans,
-		Status:      params.Status,
-		Urgency:     params.Urgency,
-		Links:       params.Links,
-		Actor:       params.Actor,
-		QueueMail:   params.QueueMail,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.items.Add(ctx, items.AddRequest{
+			BotID:       params.BotID,
+			Title:       params.Title,
+			Description: params.Description,
+			DoneMeans:   params.DoneMeans,
+			Status:      params.Status,
+			Urgency:     params.Urgency,
+			Links:       params.Links,
+			Actor:       params.Actor,
+			QueueMail:   params.QueueMail,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return item, nil
 }
 
 func (d *Daemon) handleBotItemList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -479,29 +477,25 @@ func (d *Daemon) handleBotItemList(ctx context.Context, raw json.RawMessage) (an
 		LinkRef       string             `json:"link_ref,omitempty"`
 		Limit         int                `json:"limit,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
+	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
-	list, err := svc.items.List(ctx, items.ListFilter{
-		BotID:         params.BotID,
-		Statuses:      params.Statuses,
-		IncludeClosed: params.IncludeClosed,
-		LinkRef:       params.LinkRef,
-		Limit:         params.Limit,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		list, err := svc.items.List(ctx, items.ListFilter{
+			BotID:         params.BotID,
+			Statuses:      params.Statuses,
+			IncludeClosed: params.IncludeClosed,
+			LinkRef:       params.LinkRef,
+			Limit:         params.Limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if list == nil {
+			list = []items.Item{}
+		}
+		return map[string]any{"items": list}, nil
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	if list == nil {
-		list = []items.Item{}
-	}
-	return map[string]any{"items": list}, nil
 }
 
 func (d *Daemon) handleBotItemShow(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -511,29 +505,24 @@ func (d *Daemon) handleBotItemShow(ctx context.Context, raw json.RawMessage) (an
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	item, err := svc.items.Get(ctx, params.ItemUID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	events, err := svc.items.ListEvents(ctx, item.UID, 0, 100)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	links, err := svc.items.ListLinks(ctx, item.UID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return map[string]any{"item": item, "events": events, "links": links}, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		item, err := svc.items.Get(ctx, params.ItemUID)
+		if err != nil {
+			return nil, err
+		}
+		events, err := svc.items.ListEvents(ctx, item.UID, 0, 100)
+		if err != nil {
+			return nil, err
+		}
+		links, err := svc.items.ListLinks(ctx, item.UID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"item": item, "events": events, "links": links}, nil
+	})
 }
 
 func (d *Daemon) handleBotItemSet(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		ItemUID         string              `json:"item_uid"`
 		ExpectedVersion int64               `json:"expected_version,omitempty"`
@@ -555,38 +544,29 @@ func (d *Daemon) handleBotItemSet(ctx context.Context, raw json.RawMessage) (any
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	updated, err := svc.items.Set(ctx, items.SetRequest{
-		ItemUID:         params.ItemUID,
-		ExpectedVersion: params.ExpectedVersion,
-		Title:           params.Title,
-		Description:     params.Description,
-		DoneMeans:       params.DoneMeans,
-		Status:          params.Status,
-		Urgency:         params.Urgency,
-		Comment:         params.Comment,
-		Asks:            params.Asks,
-		Note:            params.Note,
-		WaitWhy:         params.WaitWhy,
-		Reason:          params.Reason,
-		Force:           params.Force,
-		ClearSnooze:     params.ClearSnooze,
-		Actor:           params.Actor,
-		QueueMail:       params.QueueMail,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.items.Set(ctx, items.SetRequest{
+			ItemUID:         params.ItemUID,
+			ExpectedVersion: params.ExpectedVersion,
+			Title:           params.Title,
+			Description:     params.Description,
+			DoneMeans:       params.DoneMeans,
+			Status:          params.Status,
+			Urgency:         params.Urgency,
+			Comment:         params.Comment,
+			Asks:            params.Asks,
+			Note:            params.Note,
+			WaitWhy:         params.WaitWhy,
+			Reason:          params.Reason,
+			Force:           params.Force,
+			ClearSnooze:     params.ClearSnooze,
+			Actor:           params.Actor,
+			QueueMail:       params.QueueMail,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return updated, nil
 }
 
 func (d *Daemon) handleBotItemComment(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		ItemUID   string      `json:"item_uid"`
 		Text      string      `json:"text"`
@@ -598,28 +578,19 @@ func (d *Daemon) handleBotItemComment(ctx context.Context, raw json.RawMessage) 
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ev, err := svc.items.Comment(ctx, items.CommentRequest{
-		ItemUID:   params.ItemUID,
-		Text:      params.Text,
-		Why:       params.Why,
-		Files:     params.Files,
-		Actor:     params.Actor,
-		QueueMail: params.QueueMail,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.items.Comment(ctx, items.CommentRequest{
+			ItemUID:   params.ItemUID,
+			Text:      params.Text,
+			Why:       params.Why,
+			Files:     params.Files,
+			Actor:     params.Actor,
+			QueueMail: params.QueueMail,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return ev, nil
 }
 
 func (d *Daemon) handleBotItemDone(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		ItemUID         string      `json:"item_uid"`
 		ExpectedVersion int64       `json:"expected_version,omitempty"`
@@ -631,21 +602,12 @@ func (d *Daemon) handleBotItemDone(ctx context.Context, raw json.RawMessage) (an
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	item, err := svc.items.Done(ctx, params.ItemUID, params.ExpectedVersion, params.Note, params.Reason, params.Force, params.Actor)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return item, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.items.Done(ctx, params.ItemUID, params.ExpectedVersion, params.Note, params.Reason, params.Force, params.Actor)
+	})
 }
 
 func (d *Daemon) handleBotItemCancel(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		ItemUID         string      `json:"item_uid"`
 		ExpectedVersion int64       `json:"expected_version,omitempty"`
@@ -656,21 +618,12 @@ func (d *Daemon) handleBotItemCancel(ctx context.Context, raw json.RawMessage) (
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	item, err := svc.items.Cancel(ctx, params.ItemUID, params.ExpectedVersion, params.Reason, params.Force, params.Actor)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return item, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.items.Cancel(ctx, params.ItemUID, params.ExpectedVersion, params.Reason, params.Force, params.Actor)
+	})
 }
 
 func (d *Daemon) handleBotItemLink(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		ItemUID string            `json:"item_uid"`
 		Links   []items.LinkInput `json:"links"`
@@ -679,21 +632,16 @@ func (d *Daemon) handleBotItemLink(ctx context.Context, raw json.RawMessage) (an
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	links, err := svc.items.Link(ctx, params.ItemUID, params.Links, params.Actor)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return map[string]any{"links": links}, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		links, err := svc.items.Link(ctx, params.ItemUID, params.Links, params.Actor)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"links": links}, nil
+	})
 }
 
 func (d *Daemon) handleBotOrchRunCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		BotID                string `json:"bot_id"`
 		Objective            string `json:"objective"`
@@ -704,23 +652,14 @@ func (d *Daemon) handleBotOrchRunCreate(ctx context.Context, raw json.RawMessage
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	run, err := svc.orch.RunCreate(
-		ctx, params.BotID, params.Objective, params.CoordinatorSessionID, params.CallerFingerprint, params.RequestID,
-	)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return run, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.RunCreate(
+			ctx, params.BotID, params.Objective, params.CoordinatorSessionID, params.CallerFingerprint, params.RequestID,
+		)
+	})
 }
 
 func (d *Daemon) handleBotOrchWorkerStart(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		RunID             string         `json:"run_id,omitempty"`
 		BotID             string         `json:"bot_id"`
@@ -740,30 +679,24 @@ func (d *Daemon) handleBotOrchWorkerStart(ctx context.Context, raw json.RawMessa
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	disp, err := svc.orch.WorkerStart(ctx, control.WorkerStartRequest{
-		RunID:             params.RunID,
-		BotID:             params.BotID,
-		ItemUID:           params.ItemUID,
-		ChatSessionID:     params.ChatSessionID,
-		Agent:             params.Agent,
-		Spec:              params.Spec,
-		WorktreeID:        params.WorktreeID,
-		CreateWorktree:    params.CreateWorktree,
-		BaseBranch:        params.BaseBranch,
-		Branch:            params.Branch,
-		KeepOpen:          params.KeepOpen,
-		StartOptions:      params.StartOptions,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.WorkerStart(ctx, control.WorkerStartRequest{
+			RunID:             params.RunID,
+			BotID:             params.BotID,
+			ItemUID:           params.ItemUID,
+			ChatSessionID:     params.ChatSessionID,
+			Agent:             params.Agent,
+			Spec:              params.Spec,
+			WorktreeID:        params.WorktreeID,
+			CreateWorktree:    params.CreateWorktree,
+			BaseBranch:        params.BaseBranch,
+			Branch:            params.Branch,
+			KeepOpen:          params.KeepOpen,
+			StartOptions:      params.StartOptions,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return disp, nil
 }
 
 func (d *Daemon) handleBotOrchWorkerShow(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -773,15 +706,9 @@ func (d *Daemon) handleBotOrchWorkerShow(ctx context.Context, raw json.RawMessag
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.DispatchID) == "" {
 		return nil, invalidParamsErr(errors.New("dispatch_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	disp, err := svc.orch.WorkerShow(ctx, params.DispatchID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return disp, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.WorkerShow(ctx, params.DispatchID)
+	})
 }
 
 func (d *Daemon) handleBotOrchWorkerRead(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -794,20 +721,14 @@ func (d *Daemon) handleBotOrchWorkerRead(ctx context.Context, raw json.RawMessag
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.DispatchID) == "" {
 		return nil, invalidParamsErr(errors.New("dispatch_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out, err := svc.orch.WorkerRead(ctx, control.WorkerReadRequest{
-		DispatchID: params.DispatchID,
-		Source:     params.Source,
-		Cursor:     params.Cursor,
-		Limit:      params.Limit,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.WorkerRead(ctx, control.WorkerReadRequest{
+			DispatchID: params.DispatchID,
+			Source:     params.Source,
+			Cursor:     params.Cursor,
+			Limit:      params.Limit,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return out, nil
 }
 
 func (d *Daemon) handleBotOrchWorkerList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -816,104 +737,20 @@ func (d *Daemon) handleBotOrchWorkerList(ctx context.Context, raw json.RawMessag
 		RunID  string                `json:"run_id,omitempty"`
 		States []control.WorkerState `json:"states,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		list, err := svc.orch.WorkerList(ctx, control.WorkerListFilter{
+			BotID:  params.BotID,
+			RunID:  params.RunID,
+			States: params.States,
+		})
+		if err != nil {
+			return nil, err
 		}
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	list, err := svc.orch.WorkerList(ctx, control.WorkerListFilter{
-		BotID:  params.BotID,
-		RunID:  params.RunID,
-		States: params.States,
+		return map[string]any{"workers": list}, nil
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return map[string]any{"workers": list}, nil
-}
-
-func (d *Daemon) handleBotOrchWorkerStop(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		DispatchID        string `json:"dispatch_id"`
-		CallerFingerprint string `json:"caller_fingerprint,omitempty"`
-		RequestID         string `json:"request_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.DispatchID) == "" {
-		return nil, invalidParamsErr(errors.New("dispatch_id is required"))
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	disp, err := svc.orch.WorkerStop(ctx, params.DispatchID, params.CallerFingerprint, params.RequestID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return disp, nil
-}
-
-func (d *Daemon) handleBotOrchWorkerAbandon(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		DispatchID        string `json:"dispatch_id"`
-		CallerFingerprint string `json:"caller_fingerprint,omitempty"`
-		RequestID         string `json:"request_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.DispatchID) == "" {
-		return nil, invalidParamsErr(errors.New("dispatch_id is required"))
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	disp, err := svc.orch.WorkerAbandon(ctx, params.DispatchID, params.CallerFingerprint, params.RequestID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return disp, nil
-}
-
-func (d *Daemon) handleBotOrchWorkerRelease(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		DispatchID        string `json:"dispatch_id"`
-		CallerFingerprint string `json:"caller_fingerprint,omitempty"`
-		RequestID         string `json:"request_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.DispatchID) == "" {
-		return nil, invalidParamsErr(errors.New("dispatch_id is required"))
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res, err := svc.orch.WorkerRelease(ctx, params.DispatchID, params.CallerFingerprint, params.RequestID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return res, nil
-}
-
-func (d *Daemon) handleBotOrchWorkerKeepOpen(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		DispatchID        string `json:"dispatch_id"`
-		CallerFingerprint string `json:"caller_fingerprint,omitempty"`
-		RequestID         string `json:"request_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.DispatchID) == "" {
-		return nil, invalidParamsErr(errors.New("dispatch_id is required"))
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	disp, err := svc.orch.WorkerKeepOpen(ctx, params.DispatchID, params.CallerFingerprint, params.RequestID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return disp, nil
 }
 
 func (d *Daemon) handleBotOrchWorkerDone(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -933,33 +770,24 @@ func (d *Daemon) handleBotOrchWorkerDone(ctx context.Context, raw json.RawMessag
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res, err := svc.orch.SettleWorkerDone(ctx, control.WorkerDoneRequest{
-		DispatchID:        params.DispatchID,
-		FromHandle:        params.FromHandle,
-		Outcome:           params.Outcome,
-		Subject:           params.Subject,
-		Body:              params.Body,
-		FilesModified:     params.FilesModified,
-		ReportPath:        params.ReportPath,
-		ArchiveKind:       params.ArchiveKind,
-		ArchiveContent:    params.ArchiveContent,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.SettleWorkerDone(ctx, control.WorkerDoneRequest{
+			DispatchID:        params.DispatchID,
+			FromHandle:        params.FromHandle,
+			Outcome:           params.Outcome,
+			Subject:           params.Subject,
+			Body:              params.Body,
+			FilesModified:     params.FilesModified,
+			ReportPath:        params.ReportPath,
+			ArchiveKind:       params.ArchiveKind,
+			ArchiveContent:    params.ArchiveContent,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return res, nil
 }
 
 func (d *Daemon) handleBotOrchSend(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		RunID             string               `json:"run_id"`
 		FromHandle        string               `json:"from_handle,omitempty"`
@@ -977,28 +805,22 @@ func (d *Daemon) handleBotOrchSend(ctx context.Context, raw json.RawMessage) (an
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	msg, err := svc.orch.Send(ctx, control.SendRequest{
-		RunID:             params.RunID,
-		FromHandle:        params.FromHandle,
-		ToHandle:          params.ToHandle,
-		Subject:           params.Subject,
-		Body:              params.Body,
-		Type:              params.Type,
-		Priority:          params.Priority,
-		ThreadID:          params.ThreadID,
-		Payload:           params.Payload,
-		Delivery:          params.Delivery,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.Send(ctx, control.SendRequest{
+			RunID:             params.RunID,
+			FromHandle:        params.FromHandle,
+			ToHandle:          params.ToHandle,
+			Subject:           params.Subject,
+			Body:              params.Body,
+			Type:              params.Type,
+			Priority:          params.Priority,
+			ThreadID:          params.ThreadID,
+			Payload:           params.Payload,
+			Delivery:          params.Delivery,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return msg, nil
 }
 
 func (d *Daemon) handleBotOrchCheck(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1018,54 +840,45 @@ func (d *Daemon) handleBotOrchCheck(ctx context.Context, raw json.RawMessage) (a
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	checkCtx := ctx
-	if !params.Wait {
-		var cancel context.CancelFunc
-		checkCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-	} else if params.TimeoutMs > 0 {
-		var cancel context.CancelFunc
-		checkCtx, cancel = context.WithTimeout(ctx, time.Duration(params.TimeoutMs)*time.Millisecond+5*time.Second)
-		defer cancel()
-	}
-	var onKeepalive func(control.KeepaliveEvent)
-	if params.Wait && d.server != nil {
-		topic := "orch-keepalive:" + newDaemonID("chk")
-		if d.server.SubscribeConn(ctx, topic) == nil {
-			defer func() { _ = d.server.UnsubscribeConn(ctx, topic) }()
-			onKeepalive = func(ev control.KeepaliveEvent) {
-				_ = d.server.NotifyTopic(topic, methodBotOrchKeepalive, ev)
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		checkCtx := ctx
+		if !params.Wait {
+			var cancel context.CancelFunc
+			checkCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+		} else if params.TimeoutMs > 0 {
+			var cancel context.CancelFunc
+			checkCtx, cancel = context.WithTimeout(ctx, time.Duration(params.TimeoutMs)*time.Millisecond+5*time.Second)
+			defer cancel()
+		}
+		var onKeepalive func(control.KeepaliveEvent)
+		if params.Wait && d.server != nil {
+			topic := "orch-keepalive:" + newDaemonID("chk")
+			if d.server.SubscribeConn(ctx, topic) == nil {
+				defer func() { _ = d.server.UnsubscribeConn(ctx, topic) }()
+				onKeepalive = func(ev control.KeepaliveEvent) {
+					_ = d.server.NotifyTopic(topic, methodBotOrchKeepalive, ev)
+				}
 			}
 		}
-	}
-	res, err := svc.orch.Check(checkCtx, control.CheckRequest{
-		RunID:             params.RunID,
-		MailboxHandle:     params.MailboxHandle,
-		Peek:              params.Peek,
-		All:               params.All,
-		Types:             params.Types,
-		Wait:              params.Wait,
-		Timeout:           time.Duration(params.TimeoutMs) * time.Millisecond,
-		KeepaliveInterval: time.Duration(params.KeepaliveMs) * time.Millisecond,
-		OnKeepalive:       onKeepalive,
-		Limit:             params.Limit,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
+		return svc.orch.Check(checkCtx, control.CheckRequest{
+			RunID:             params.RunID,
+			MailboxHandle:     params.MailboxHandle,
+			Peek:              params.Peek,
+			All:               params.All,
+			Types:             params.Types,
+			Wait:              params.Wait,
+			Timeout:           time.Duration(params.TimeoutMs) * time.Millisecond,
+			KeepaliveInterval: time.Duration(params.KeepaliveMs) * time.Millisecond,
+			OnKeepalive:       onKeepalive,
+			Limit:             params.Limit,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return res, nil
 }
 
 func (d *Daemon) handleBotOrchReply(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		MessageID         string `json:"message_id"`
 		FromHandle        string `json:"from_handle,omitempty"`
@@ -1076,21 +889,15 @@ func (d *Daemon) handleBotOrchReply(ctx context.Context, raw json.RawMessage) (a
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	msg, err := svc.orch.Reply(ctx, control.ReplyRequest{
-		MessageID:         params.MessageID,
-		FromHandle:        params.FromHandle,
-		Body:              params.Body,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.Reply(ctx, control.ReplyRequest{
+			MessageID:         params.MessageID,
+			FromHandle:        params.FromHandle,
+			Body:              params.Body,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return msg, nil
 }
 
 func (d *Daemon) handleBotOrchInbox(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1099,33 +906,26 @@ func (d *Daemon) handleBotOrchInbox(ctx context.Context, raw json.RawMessage) (a
 		MailboxHandle string `json:"mailbox_handle,omitempty"`
 		Limit         int    `json:"limit,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
+	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
-	msgs, err := svc.orch.Inbox(ctx, control.InboxFilter{
-		RunID:         params.RunID,
-		MailboxHandle: params.MailboxHandle,
-		Limit:         params.Limit,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		msgs, err := svc.orch.Inbox(ctx, control.InboxFilter{
+			RunID:         params.RunID,
+			MailboxHandle: params.MailboxHandle,
+			Limit:         params.Limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if msgs == nil {
+			msgs = []control.Message{}
+		}
+		return map[string]any{"messages": msgs}, nil
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	if msgs == nil {
-		msgs = []control.Message{}
-	}
-	return map[string]any{"messages": msgs}, nil
 }
 
 func (d *Daemon) handleBotOrchGateCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		RunID             string   `json:"run_id"`
 		TaskID            string   `json:"task_id,omitempty"`
@@ -1139,30 +939,21 @@ func (d *Daemon) handleBotOrchGateCreate(ctx context.Context, raw json.RawMessag
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	gate, err := svc.orch.GateCreate(ctx, control.GateCreateRequest{
-		RunID:             params.RunID,
-		TaskID:            params.TaskID,
-		FromHandle:        params.FromHandle,
-		ToHandle:          params.ToHandle,
-		Question:          params.Question,
-		Options:           params.Options,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.GateCreate(ctx, control.GateCreateRequest{
+			RunID:             params.RunID,
+			TaskID:            params.TaskID,
+			FromHandle:        params.FromHandle,
+			ToHandle:          params.ToHandle,
+			Question:          params.Question,
+			Options:           params.Options,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return gate, nil
 }
 
 func (d *Daemon) handleBotOrchGateResolve(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		GateID            string `json:"gate_id"`
 		Resolution        string `json:"resolution"`
@@ -1173,21 +964,15 @@ func (d *Daemon) handleBotOrchGateResolve(ctx context.Context, raw json.RawMessa
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	gate, err := svc.orch.GateResolve(ctx, control.GateResolveRequest{
-		GateID:            params.GateID,
-		Resolution:        params.Resolution,
-		ResolvedBy:        params.ResolvedBy,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.orch.GateResolve(ctx, control.GateResolveRequest{
+			GateID:            params.GateID,
+			Resolution:        params.Resolution,
+			ResolvedBy:        params.ResolvedBy,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return gate, nil
 }
 
 func (d *Daemon) handleBotOrchGateList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1196,41 +981,23 @@ func (d *Daemon) handleBotOrchGateList(ctx context.Context, raw json.RawMessage)
 		TaskID string `json:"task_id,omitempty"`
 		Status string `json:"status,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		gates, err := svc.orch.GateList(ctx, control.GateListFilter{
+			RunID:  params.RunID,
+			TaskID: params.TaskID,
+			Status: params.Status,
+		})
+		if err != nil {
+			return nil, err
 		}
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	gates, err := svc.orch.GateList(ctx, control.GateListFilter{
-		RunID:  params.RunID,
-		TaskID: params.TaskID,
-		Status: params.Status,
+		if gates == nil {
+			gates = []control.DecisionGate{}
+		}
+		return map[string]any{"gates": gates}, nil
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	if gates == nil {
-		gates = []control.DecisionGate{}
-	}
-	return map[string]any{"gates": gates}, nil
-}
-
-func (d *Daemon) handleBotOrchApprove(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
-	return d.dispatchWorkerApproval(ctx, raw, true)
-}
-
-func (d *Daemon) handleBotOrchDeny(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
-	return d.dispatchWorkerApproval(ctx, raw, false)
 }
 
 func (d *Daemon) dispatchWorkerApproval(ctx context.Context, raw json.RawMessage, approve bool) (any, error) {
@@ -1260,41 +1027,30 @@ func (d *Daemon) dispatchWorkerApproval(ctx context.Context, raw json.RawMessage
 			Message: "worker approval cannot claim person initiator",
 		}
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	req := control.WorkerApprovalDecisionRequest{
-		BotID:     params.BotID,
-		SessionID: params.SessionID,
-		Initiator: params.Initiator,
-		Prompt: control.WorkerApprovalPrompt{
-			ApprovalID:      params.ApprovalID,
-			DispatchID:      params.DispatchID,
-			Action:          params.Action,
-			IsHumanQuestion: params.IsHumanQuestion,
-		},
-		Scope:             params.Scope,
-		Reason:            params.Reason,
-		CallerFingerprint: params.CallerFingerprint,
-		RequestID:         params.RequestID,
-	}
-	var res control.WorkerApprovalResult
-	if approve {
-		res, err = svc.orch.ApproveWorkerPrompt(ctx, req)
-	} else {
-		res, err = svc.orch.DenyWorkerPrompt(ctx, req)
-	}
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return res, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		req := control.WorkerApprovalDecisionRequest{
+			BotID:     params.BotID,
+			SessionID: params.SessionID,
+			Initiator: params.Initiator,
+			Prompt: control.WorkerApprovalPrompt{
+				ApprovalID:      params.ApprovalID,
+				DispatchID:      params.DispatchID,
+				Action:          params.Action,
+				IsHumanQuestion: params.IsHumanQuestion,
+			},
+			Scope:             params.Scope,
+			Reason:            params.Reason,
+			CallerFingerprint: params.CallerFingerprint,
+			RequestID:         params.RequestID,
+		}
+		if approve {
+			return svc.orch.ApproveWorkerPrompt(ctx, req)
+		}
+		return svc.orch.DenyWorkerPrompt(ctx, req)
+	})
 }
 
 func (d *Daemon) handleBotUIAction(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var req control.UIActionRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, invalidParamsErr(err)
@@ -1323,21 +1079,12 @@ func (d *Daemon) handleBotUIAction(ctx context.Context, raw json.RawMessage) (an
 			}
 		}
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	outcome, err := svc.uiCtrl.Dispatch(ctx, req)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return outcome, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		return svc.uiCtrl.Dispatch(ctx, req)
+	})
 }
 
 func (d *Daemon) handleBotGroupCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		Slug         string           `json:"slug,omitempty"`
 		Name         string           `json:"name"`
@@ -1348,58 +1095,47 @@ func (d *Daemon) handleBotGroupCreate(ctx context.Context, raw json.RawMessage) 
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.Name) == "" {
 		return nil, invalidParamsErr(errors.New("name is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	members := make([]string, 0, len(params.MemberBotIDs))
-	seen := make(map[string]struct{}, len(params.MemberBotIDs))
-	for _, m := range params.MemberBotIDs {
-		bot, err := svc.manager.Get(ctx, strings.TrimSpace(m))
-		if err != nil {
-			return nil, mapBotsError(err)
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		members := make([]string, 0, len(params.MemberBotIDs))
+		seen := make(map[string]struct{}, len(params.MemberBotIDs))
+		for _, m := range params.MemberBotIDs {
+			bot, err := svc.manager.Get(ctx, strings.TrimSpace(m))
+			if err != nil {
+				return nil, err
+			}
+			if _, dup := seen[bot.ID]; !dup {
+				seen[bot.ID] = struct{}{}
+				members = append(members, bot.ID)
+			}
 		}
-		if _, dup := seen[bot.ID]; !dup {
-			seen[bot.ID] = struct{}{}
-			members = append(members, bot.ID)
+		slug := strings.TrimSpace(params.Slug)
+		if slug == "" {
+			slug = deriveGroupSlug(params.Name)
 		}
-	}
-	slug := strings.TrimSpace(params.Slug)
-	if slug == "" {
-		slug = deriveGroupSlug(params.Name)
-	}
-	grp, err := svc.groupsStore.CreateGroup(ctx, groups.CreateGroupRequest{
-		Slug:         slug,
-		Name:         strings.TrimSpace(params.Name),
-		MemberBotIDs: members,
-		Topic:        strings.TrimSpace(params.Topic),
-		ReplyMode:    params.ReplyMode,
+		return svc.groupsStore.CreateGroup(ctx, groups.CreateGroupRequest{
+			Slug:         slug,
+			Name:         strings.TrimSpace(params.Name),
+			MemberBotIDs: members,
+			Topic:        strings.TrimSpace(params.Topic),
+			ReplyMode:    params.ReplyMode,
+		})
 	})
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return grp, nil
 }
 
 func (d *Daemon) handleBotGroupList(ctx context.Context, _ json.RawMessage) (any, error) {
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	list, err := svc.groupsStore.ListGroups(ctx)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	if list == nil {
-		list = []groups.Group{}
-	}
-	return map[string]any{"groups": list}, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		list, err := svc.groupsStore.ListGroups(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if list == nil {
+			list = []groups.Group{}
+		}
+		return map[string]any{"groups": list}, nil
+	})
 }
 
 func (d *Daemon) handleBotGroupSend(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		GroupID           string `json:"group_id"`
 		ThreadID          string `json:"thread_id,omitempty"`
@@ -1419,39 +1155,38 @@ func (d *Daemon) handleBotGroupSend(ctx context.Context, raw json.RawMessage) (a
 		strings.TrimSpace(params.Body) == "" {
 		return nil, invalidParamsErr(errors.New("group_id and body are required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
 	senderKind := strings.TrimSpace(params.SenderKind)
 	if senderKind == "" {
 		senderKind = "owner"
 	}
-	switch senderKind {
-	case "owner":
-		res, err := svc.groupsRT.SendOwnerMessage(ctx, groups.SendOwnerMessageRequest{
-			GroupID:          strings.TrimSpace(params.GroupID),
-			ThreadID:         strings.TrimSpace(params.ThreadID),
-			OperationID:      strings.TrimSpace(params.OperationID),
-			MessageID:        strings.TrimSpace(params.MessageID),
-			ExpectedRevision: params.ExpectedRevision,
-			Body:             params.Body,
-			FollowUpCutIn:    params.FollowUpCutIn,
-		})
-		if err != nil {
-			return nil, mapBotsError(err)
-		}
-		return map[string]any{
-			"group_id":         res.Message.GroupID,
-			"message_id":       res.Message.ID,
-			"message":          res.Message,
-			"pending_handoffs": len(res.Queued),
-			"queued":           res.Queued,
-			"deduped":          res.Deduped,
-		}, nil
-	case "bot":
-		if strings.TrimSpace(params.SenderID) == "" {
-			return nil, invalidParamsErr(errors.New("sender_id is required for bot replies"))
+	if senderKind != "owner" && senderKind != "bot" {
+		return nil, invalidParamsErr(errors.New("sender_kind must be owner or bot"))
+	}
+	if senderKind == "bot" && strings.TrimSpace(params.SenderID) == "" {
+		return nil, invalidParamsErr(errors.New("sender_id is required for bot replies"))
+	}
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		if senderKind == "owner" {
+			res, err := svc.groupsRT.SendOwnerMessage(ctx, groups.SendOwnerMessageRequest{
+				GroupID:          strings.TrimSpace(params.GroupID),
+				ThreadID:         strings.TrimSpace(params.ThreadID),
+				OperationID:      strings.TrimSpace(params.OperationID),
+				MessageID:        strings.TrimSpace(params.MessageID),
+				ExpectedRevision: params.ExpectedRevision,
+				Body:             params.Body,
+				FollowUpCutIn:    params.FollowUpCutIn,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"group_id":         res.Message.GroupID,
+				"message_id":       res.Message.ID,
+				"message":          res.Message,
+				"pending_handoffs": len(res.Queued),
+				"queued":           res.Queued,
+				"deduped":          res.Deduped,
+			}, nil
 		}
 		res, err := svc.groupsRT.HandleBotReply(ctx, groups.BotReplyRequest{
 			GroupID:           strings.TrimSpace(params.GroupID),
@@ -1464,7 +1199,7 @@ func (d *Daemon) handleBotGroupSend(ctx context.Context, raw json.RawMessage) (a
 			ReplyText:         params.Body,
 		})
 		if err != nil {
-			return nil, mapBotsError(err)
+			return nil, err
 		}
 		return map[string]any{
 			"group_id":         res.Message.GroupID,
@@ -1474,9 +1209,7 @@ func (d *Daemon) handleBotGroupSend(ctx context.Context, raw json.RawMessage) (a
 			"woken":            res.Woken,
 			"stopped_by_owner": res.StoppedByOwner,
 		}, nil
-	default:
-		return nil, invalidParamsErr(errors.New("sender_kind must be owner or bot"))
-	}
+	})
 }
 
 func (d *Daemon) handleBotGroupStop(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1487,22 +1220,20 @@ func (d *Daemon) handleBotGroupStop(ctx context.Context, raw json.RawMessage) (a
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.GroupID) == "" {
 		return nil, invalidParamsErr(errors.New("group_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res, err := svc.groupsRT.Stop(ctx, strings.TrimSpace(params.GroupID), strings.TrimSpace(params.BotID))
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return map[string]any{
-		"ok":                 true,
-		"group_id":           strings.TrimSpace(params.GroupID),
-		"watermark_sequence": res.WatermarkSequence,
-		"revision":           res.Revision,
-		"canceled_pending":   len(res.CanceledPending),
-		"canceled_bots":      res.CanceledBots,
-	}, nil
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		res, err := svc.groupsRT.Stop(ctx, strings.TrimSpace(params.GroupID), strings.TrimSpace(params.BotID))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":                 true,
+			"group_id":           strings.TrimSpace(params.GroupID),
+			"watermark_sequence": res.WatermarkSequence,
+			"revision":           res.Revision,
+			"canceled_pending":   len(res.CanceledPending),
+			"canceled_bots":      res.CanceledBots,
+		}, nil
+	})
 }
 
 func deriveGroupSlug(name string) string {
@@ -1529,126 +1260,112 @@ func (d *Daemon) handleBotSkillProposalList(ctx context.Context, raw json.RawMes
 		BotID  string `json:"bot_id,omitempty"`
 		Status string `json:"status,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
+	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
-	status := strings.TrimSpace(params.Status)
-	if status == "" || status == "pending" {
-		list, err := svc.proposals.ListPending(ctx, params.BotID)
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		status := strings.TrimSpace(params.Status)
+		if status == "" || status == "pending" {
+			list, err := svc.proposals.ListPending(ctx, params.BotID)
+			if err != nil {
+				return nil, err
+			}
+			if list == nil {
+				list = []maintenance.SkillProposal{}
+			}
+			return map[string]any{"proposals": list}, nil
+		}
+		var where []string
+		var args []any
+		if b := strings.TrimSpace(params.BotID); b != "" {
+			where = append(where, "bot_id = ?")
+			args = append(args, b)
+		}
+		where = append(where, "status = ?")
+		args = append(args, status)
+		rows, err := svc.db.QueryContext(
+			ctx,
+			`SELECT id FROM bot_skill_proposals WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC, rowid DESC`,
+			args...,
+		)
 		if err != nil {
-			return nil, mapBotsError(err)
-		}
-		if list == nil {
-			list = []maintenance.SkillProposal{}
-		}
-		return map[string]any{"proposals": list}, nil
-	}
-	var where []string
-	var args []any
-	if b := strings.TrimSpace(params.BotID); b != "" {
-		where = append(where, "bot_id = ?")
-		args = append(args, b)
-	}
-	where = append(where, "status = ?")
-	args = append(args, status)
-	rows, err := svc.db.QueryContext(
-		ctx,
-		`SELECT id FROM bot_skill_proposals WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC, rowid DESC`,
-		args...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]maintenance.SkillProposal, 0, len(ids))
-	for _, id := range ids {
-		p, err := svc.proposals.Get(ctx, id)
-		if err != nil {
-			return nil, mapBotsError(err)
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			ids = append(ids, id)
 		}
-		out = append(out, p)
-	}
-	return map[string]any{"proposals": out}, nil
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		out := make([]maintenance.SkillProposal, 0, len(ids))
+		for _, id := range ids {
+			p, err := svc.proposals.Get(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, p)
+		}
+		return map[string]any{"proposals": out}, nil
+	})
 }
 
 func (d *Daemon) handleBotSkillProposalApprove(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		ProposalID string `json:"proposal_id"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ProposalID) == "" {
 		return nil, invalidParamsErr(errors.New("proposal_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svc.proposalMu.Lock()
-	defer svc.proposalMu.Unlock()
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		svc.proposalMu.Lock()
+		defer svc.proposalMu.Unlock()
 
-	prop, err := svc.proposals.Get(ctx, strings.TrimSpace(params.ProposalID))
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	bot, err := svc.manager.Get(ctx, prop.BotID)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	updated, err := svc.proposals.ApproveProposal(ctx, prop.ID, bot.Folder)
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	res := map[string]any{"proposal": updated}
-	if updated.Operation != maintenance.SkillOpRemove {
-		res["skill_path"] = filepath.Join(bot.Folder, "skills", updated.SkillName, "SKILL.md")
-	}
-	return res, nil
+		prop, err := svc.proposals.Get(ctx, strings.TrimSpace(params.ProposalID))
+		if err != nil {
+			return nil, err
+		}
+		bot, err := svc.manager.Get(ctx, prop.BotID)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := svc.proposals.ApproveProposal(ctx, prop.ID, bot.Folder)
+		if err != nil {
+			return nil, err
+		}
+		res := map[string]any{"proposal": updated}
+		if updated.Operation != maintenance.SkillOpRemove {
+			res["skill_path"] = filepath.Join(bot.Folder, "skills", updated.SkillName, "SKILL.md")
+		}
+		return res, nil
+	})
 }
 
 func (d *Daemon) handleBotSkillProposalReject(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := d.requireBotsActive(); err != nil {
-		return nil, err
-	}
 	var params struct {
 		ProposalID string `json:"proposal_id"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ProposalID) == "" {
 		return nil, invalidParamsErr(errors.New("proposal_id is required"))
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svc.proposalMu.Lock()
-	defer svc.proposalMu.Unlock()
+	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
+		svc.proposalMu.Lock()
+		defer svc.proposalMu.Unlock()
 
-	updated, err := svc.proposals.RejectProposal(ctx, strings.TrimSpace(params.ProposalID))
-	if err != nil {
-		return nil, mapBotsError(err)
-	}
-	return map[string]any{"proposal": updated}, nil
+		updated, err := svc.proposals.RejectProposal(ctx, strings.TrimSpace(params.ProposalID))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"proposal": updated}, nil
+	})
 }
 
 func mapBotsError(err error) error {

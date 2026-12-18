@@ -342,6 +342,20 @@ func (o *RewindOrchestrator) saveRewindRecord(ctx context.Context, rec RewindRec
 	return o.saveRewindRecordWithFP(ctx, rec, fp)
 }
 
+func (o *RewindOrchestrator) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	tx, err := o.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (o *RewindOrchestrator) saveRewindRecordWithFP(ctx context.Context, rec RewindRecord, fp string) error {
 	raw, err := json.Marshal(rec)
 	if err != nil {
@@ -353,49 +367,60 @@ func (o *RewindOrchestrator) saveRewindRecordWithFP(ctx context.Context, rec Rew
 		status = "rejected"
 		rejJSON = string(raw)
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	tx, err := o.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var curSessionID, curMethod, curFP string
-	err = tx.QueryRowContext(ctx, `
-		SELECT session_id, method, fingerprint
-		FROM chat_command_receipts
-		WHERE operation_id = ? AND caller_key = ?`,
-		rec.OperationID, rec.CallerKey,
-	).Scan(&curSessionID, &curMethod, &curFP)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO chat_command_receipts (
-				operation_id, caller_key, session_id, method, fingerprint,
-				status, result_json, rejection_json, accepted_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod, fp,
-			status, string(raw), rejJSON, rec.UpdatedAt,
-		); err != nil {
+	return o.withTx(ctx, func(tx *sql.Tx) error {
+		var curSessionID, curMethod, curFP string
+		err := tx.QueryRowContext(ctx, `
+			SELECT session_id, method, fingerprint
+			FROM chat_command_receipts
+			WHERE operation_id = ? AND caller_key = ?`,
+			rec.OperationID, rec.CallerKey,
+		).Scan(&curSessionID, &curMethod, &curFP)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err = tx.ExecContext(ctx, `
+				INSERT INTO chat_command_receipts (
+					operation_id, caller_key, session_id, method, fingerprint,
+					status, result_json, rejection_json, accepted_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod, fp,
+				status, string(raw), rejJSON, rec.UpdatedAt,
+			)
 			return err
 		}
-		return tx.Commit()
-	}
+		if err != nil {
+			return err
+		}
+		if curSessionID != rec.SessionID || curMethod != rewindReceiptMethod || curFP != fp {
+			return journal.ErrReceiptConflict
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE chat_command_receipts
+			SET status = ?, result_json = ?, rejection_json = ?, accepted_at = ?
+			WHERE operation_id = ? AND caller_key = ? AND session_id = ? AND method = ?`,
+			status, string(raw), rejJSON, rec.UpdatedAt, rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod,
+		)
+		return err
+	})
+}
+
+func loadRemovedItemIDsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string, targetOrdinal int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT item_id FROM chat_items
+		WHERE session_id = ? AND epoch = ? AND ordinal >= ?`,
+		sessionID, epoch, targetOrdinal,
+	)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if curSessionID != rec.SessionID || curMethod != rewindReceiptMethod || curFP != fp {
-		return journal.ErrReceiptConflict
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE chat_command_receipts
-		SET status = ?, result_json = ?, rejection_json = ?, accepted_at = ?
-		WHERE operation_id = ? AND caller_key = ? AND session_id = ? AND method = ?`,
-		status, string(raw), rejJSON, rec.UpdatedAt, rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return ids, rows.Err()
 }
 
 func (o *RewindOrchestrator) commitAtomicEpochCut(
@@ -414,93 +439,63 @@ func (o *RewindOrchestrator) commitAtomicEpochCut(
 		return RewindResult{}, err
 	}
 
-	o.mu.Lock()
-	tx, err := o.db.BeginTx(ctx, nil)
-	if err != nil {
-		o.mu.Unlock()
-		return RewindResult{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	removedRows, err := tx.QueryContext(ctx, `
-		SELECT item_id FROM chat_items
-		WHERE session_id = ? AND epoch = ? AND ordinal >= ?`,
-		rec.SessionID, rec.ExpectedEpoch, targetOrdinal,
-	)
-	if err != nil {
-		o.mu.Unlock()
-		return RewindResult{}, err
-	}
 	var removedItemIDs []string
-	for removedRows.Next() {
-		var id string
-		if err := removedRows.Scan(&id); err != nil {
-			_ = removedRows.Close()
-			o.mu.Unlock()
-			return RewindResult{}, err
+	if err := o.withTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		removedItemIDs, err = loadRemovedItemIDsTx(ctx, tx, rec.SessionID, rec.ExpectedEpoch, targetOrdinal)
+		if err != nil {
+			return err
 		}
-		removedItemIDs = append(removedItemIDs, id)
-	}
-	_ = removedRows.Close()
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO chat_items (
-			session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
-			kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
-			payload_json, output_blob, created_at, updated_at
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_items (
+				session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+				kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+				payload_json, output_blob, created_at, updated_at
+			)
+			SELECT session_id, ?, item_id, ordinal, revision, sequence, turn_item_id,
+			       kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+			       payload_json, output_blob, created_at, updated_at
+			FROM chat_items
+			WHERE session_id = ? AND epoch = ? AND ordinal < ?`,
+			newEpoch, rec.SessionID, rec.ExpectedEpoch, targetOrdinal,
+		); err != nil {
+			return err
+		}
+
+		var maxSeq int64
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(sequence), 0) FROM chat_items WHERE session_id = ? AND epoch = ?`,
+			rec.SessionID, newEpoch,
+		).Scan(&maxSeq); err != nil {
+			return err
+		}
+
+		res, err := tx.ExecContext(ctx, `
+			UPDATE chat_state
+			SET epoch = ?, last_sequence = ?, context_boundary = MIN(context_boundary, ?),
+			    queue_pause_json = '', queue_revision = queue_revision + 1,
+			    active_turn_item_id = '', last_activity_at = ?
+			WHERE session_id = ? AND epoch = ?`,
+			newEpoch, maxSeq, maxSeq, nowRaw, rec.SessionID, rec.ExpectedEpoch,
 		)
-		SELECT session_id, ?, item_id, ordinal, revision, sequence, turn_item_id,
-		       kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
-		       payload_json, output_blob, created_at, updated_at
-		FROM chat_items
-		WHERE session_id = ? AND epoch = ? AND ordinal < ?`,
-		newEpoch, rec.SessionID, rec.ExpectedEpoch, targetOrdinal,
-	); err != nil {
-		o.mu.Unlock()
-		return RewindResult{}, err
-	}
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrStaleEpoch
+		}
 
-	var maxSeq int64
-	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(sequence), 0) FROM chat_items WHERE session_id = ? AND epoch = ?`,
-		rec.SessionID, newEpoch,
-	).Scan(&maxSeq); err != nil {
-		o.mu.Unlock()
+		_, err = tx.ExecContext(ctx, `
+			UPDATE chat_command_receipts
+			SET status = 'accepted', result_json = ?, accepted_at = ?
+			WHERE operation_id = ? AND caller_key = ? AND session_id = ? AND method = ?`,
+			string(encodedRec), nowRaw, rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod,
+		)
+		return err
+	}); err != nil {
 		return RewindResult{}, err
 	}
-
-	res, err := tx.ExecContext(ctx, `
-		UPDATE chat_state
-		SET epoch = ?, last_sequence = ?, context_boundary = MIN(context_boundary, ?),
-		    queue_pause_json = '', queue_revision = queue_revision + 1,
-		    active_turn_item_id = '', last_activity_at = ?
-		WHERE session_id = ? AND epoch = ?`,
-		newEpoch, maxSeq, maxSeq, nowRaw, rec.SessionID, rec.ExpectedEpoch,
-	)
-	if err != nil {
-		o.mu.Unlock()
-		return RewindResult{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		o.mu.Unlock()
-		return RewindResult{}, ErrStaleEpoch
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE chat_command_receipts
-		SET status = 'accepted', result_json = ?, accepted_at = ?
-		WHERE operation_id = ? AND caller_key = ? AND session_id = ? AND method = ?`,
-		string(encodedRec), nowRaw, rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod,
-	); err != nil {
-		o.mu.Unlock()
-		return RewindResult{}, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		o.mu.Unlock()
-		return RewindResult{}, err
-	}
-	o.mu.Unlock()
 
 	if o.checkpoints != nil && len(removedItemIDs) > 0 {
 		_ = o.checkpoints.PruneAfterRewind(ctx, rec.SessionID, removedItemIDs)
