@@ -32,6 +32,8 @@ const (
 	CapGitWrite       Capability = "git.write"
 	CapNetwork        Capability = "network"
 	CapBrowserVerify  Capability = "browser.verify"
+	CapBotsRead       Capability = "bots.read"
+	CapBotsDeliver    Capability = "bots.deliver"
 )
 
 // AllCapabilities returns the canonical ordered list of v1 capabilities.
@@ -45,6 +47,8 @@ func AllCapabilities() []Capability {
 		CapGitWrite,
 		CapNetwork,
 		CapBrowserVerify,
+		CapBotsRead,
+		CapBotsDeliver,
 	}
 }
 
@@ -53,7 +57,7 @@ func (c Capability) Valid() bool {
 	switch c {
 	case CapWorkspaceRead, CapWorkspaceWrite, CapRunnerExecute,
 		CapArtifactsWrite, CapGitRead, CapGitWrite,
-		CapNetwork, CapBrowserVerify:
+		CapNetwork, CapBrowserVerify, CapBotsRead, CapBotsDeliver:
 		return true
 	}
 	return false

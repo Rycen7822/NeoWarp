@@ -83,5 +83,49 @@ test("PluginHostClient sends JSON-RPC on stdout and isolates logs to stderr", as
     (err: unknown) => err instanceof JsonRpcError && err.code === RPC_ERROR_CODES.MESSAGE_TOO_LARGE,
   );
 
+  const listPending = client.listBots({ includePaused: true });
+  const listReq = JSON.parse(stdoutLines[3] ?? "{}") as { id: number; method: string };
+  assert.equal(listReq.method, RPC_METHODS.HOST_BOTS_LIST);
+  hostToPlugin.write(
+    `${JSON.stringify({ jsonrpc: JSONRPC_VERSION, id: listReq.id, result: { bots: [] } })}\n`,
+  );
+  assert.deepEqual(await listPending, { bots: [] });
+
+  const deliverPending = client.deliverBotMessage({ botId: "bot-1", text: "hi" });
+  const deliverReq = JSON.parse(stdoutLines[4] ?? "{}") as { id: number; method: string };
+  assert.equal(deliverReq.method, RPC_METHODS.HOST_BOTS_DELIVER_MESSAGE);
+  hostToPlugin.write(
+    `${JSON.stringify({
+      jsonrpc: JSONRPC_VERSION,
+      id: deliverReq.id,
+      result: { botId: "bot-1", sessionId: "s1", messageId: "m1", accepted: true },
+    })}\n`,
+  );
+  assert.equal((await deliverPending).accepted, true);
+
+  const itemPending = client.updateBotItem({ itemUid: "item-1", status: "done" });
+  const itemReq = JSON.parse(stdoutLines[5] ?? "{}") as { id: number; method: string };
+  assert.equal(itemReq.method, RPC_METHODS.HOST_BOTS_ITEM_UPDATE);
+  hostToPlugin.write(
+    `${JSON.stringify({
+      jsonrpc: JSONRPC_VERSION,
+      id: itemReq.id,
+      result: { itemUid: "item-1", version: 2, status: "done", updated: true },
+    })}\n`,
+  );
+  assert.equal((await itemPending).updated, true);
+
+  const subPending = client.subscribeBots({ topics: ["items"] });
+  const subReq = JSON.parse(stdoutLines[6] ?? "{}") as { id: number; method: string };
+  assert.equal(subReq.method, RPC_METHODS.HOST_BOTS_SUBSCRIBE);
+  hostToPlugin.write(
+    `${JSON.stringify({
+      jsonrpc: JSONRPC_VERSION,
+      id: subReq.id,
+      result: { subscriptionId: "sub-1", topics: ["items"], active: true },
+    })}\n`,
+  );
+  assert.equal((await subPending).active, true);
+
   client.close();
 });

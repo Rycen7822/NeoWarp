@@ -43,7 +43,7 @@ test("isValidPluginManifest validates v1 plugin manifest contract", () => {
 });
 
 test("capabilities, plugin lifecycle transitions, and agent capability matrix match rpcv1", () => {
-  assert.equal(ALL_PLUGIN_CAPABILITIES.length, 8);
+  assert.equal(ALL_PLUGIN_CAPABILITIES.length, 10);
   assert.equal(ALL_PLUGIN_STATES.length, 6);
   assert.deepEqual(ALL_AGENT_PROTOCOL_TIERS, ["official_rpc", "acp_v1", "acp_preview", "pty"]);
 
@@ -55,6 +55,10 @@ test("capabilities, plugin lifecycle transitions, and agent capability matrix ma
 
   assert.equal(requiredCapabilityForMethod(RPC_METHODS.HOST_RUNNER_EXECUTE), "runner.execute");
   assert.equal(requiredCapabilityForMethod(RPC_METHODS.HOST_BROWSER_VERIFY), "browser.verify");
+  assert.equal(requiredCapabilityForMethod(RPC_METHODS.HOST_BOTS_LIST), "bots.read");
+  assert.equal(requiredCapabilityForMethod(RPC_METHODS.HOST_BOTS_SUBSCRIBE), "bots.read");
+  assert.equal(requiredCapabilityForMethod(RPC_METHODS.HOST_BOTS_DELIVER_MESSAGE), "bots.deliver");
+  assert.equal(requiredCapabilityForMethod(RPC_METHODS.HOST_BOTS_ITEM_UPDATE), "bots.deliver");
   assert.equal(requiredCapabilityForMethod(RPC_METHODS.PING), undefined);
 
   const caps: AgentCapabilities = {

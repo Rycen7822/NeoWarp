@@ -64,14 +64,88 @@ const (
 
 // Host capability proxy RPC methods (TS plugin -> Go host).
 const (
-	MethodHostWorkspaceRead  = "host.workspace.read"
-	MethodHostWorkspaceWrite = "host.workspace.write"
-	MethodHostRunnerExecute  = "host.runner.execute"
-	MethodHostArtifactWrite  = "host.artifact.write"
-	MethodHostGitRead        = "host.git.read"
-	MethodHostGitWrite       = "host.git.write"
-	MethodHostNetworkRequest = "host.network.request"
-	MethodHostBrowserVerify  = "host.browser.verify"
+	MethodHostWorkspaceRead      = "host.workspace.read"
+	MethodHostWorkspaceWrite     = "host.workspace.write"
+	MethodHostRunnerExecute      = "host.runner.execute"
+	MethodHostArtifactWrite      = "host.artifact.write"
+	MethodHostGitRead            = "host.git.read"
+	MethodHostGitWrite           = "host.git.write"
+	MethodHostNetworkRequest     = "host.network.request"
+	MethodHostBrowserVerify      = "host.browser.verify"
+	MethodHostBotsList           = "host.bots.list"
+	MethodHostBotsDeliverMessage = "host.bots.deliverMessage"
+	MethodHostBotsItemUpdate     = "host.bots.itemUpdate"
+	MethodHostBotsSubscribe      = "host.bots.subscribe"
+)
+
+// Native Chat daemon RPC methods.
+const (
+	MethodChatSessionCreate  = "chat.session.create"
+	MethodChatSessionList    = "chat.session.list"
+	MethodChatSessionGet     = "chat.session.get"
+	MethodChatSessionClose   = "chat.session.close"
+	MethodChatSessionSend    = "chat.session.send"
+	MethodChatSessionSteer   = "chat.session.steer"
+	MethodChatSessionStop    = "chat.session.stop"
+	MethodChatSessionRewind  = "chat.session.rewind"
+	MethodChatSessionFork    = "chat.session.fork"
+	MethodChatSessionHandoff = "chat.session.handoff"
+	MethodChatHistoryPage    = "chat.history.page"
+	MethodChatQueueList      = "chat.queue.list"
+	MethodChatQueueEdit      = "chat.queue.edit"
+	MethodChatQueueReorder   = "chat.queue.reorder"
+	MethodChatQueueRemove    = "chat.queue.remove"
+	MethodChatQueueSendAll   = "chat.queue.sendAll"
+	MethodChatQueueResume    = "chat.queue.resume"
+	MethodChatModelsList     = "chat.models.list"
+	MethodChatSubscribe      = "chat.subscribe"
+	MethodChatUnsubscribe    = "chat.unsubscribe"
+	MethodChatEvent          = "chat.event"
+)
+
+// Local Bots daemon RPC methods.
+const (
+	MethodBotCreate               = "bot.create"
+	MethodBotList                 = "bot.list"
+	MethodBotGet                  = "bot.get"
+	MethodBotUpdate               = "bot.update"
+	MethodBotDelete               = "bot.delete"
+	MethodBotRuntimeSuspend       = "bot.runtime.suspend"
+	MethodBotItemAdd              = "bot.item.add"
+	MethodBotItemList             = "bot.item.list"
+	MethodBotItemShow             = "bot.item.show"
+	MethodBotItemSet              = "bot.item.set"
+	MethodBotItemComment          = "bot.item.comment"
+	MethodBotItemDone             = "bot.item.done"
+	MethodBotItemCancel           = "bot.item.cancel"
+	MethodBotItemLink             = "bot.item.link"
+	MethodBotOrchRunCreate        = "bot.orchestration.runCreate"
+	MethodBotOrchWorkerStart      = "bot.orchestration.workerStart"
+	MethodBotOrchWorkerShow       = "bot.orchestration.workerShow"
+	MethodBotOrchWorkerRead       = "bot.orchestration.workerRead"
+	MethodBotOrchWorkerList       = "bot.orchestration.workerList"
+	MethodBotOrchWorkerStop       = "bot.orchestration.workerStop"
+	MethodBotOrchWorkerAbandon    = "bot.orchestration.workerAbandon"
+	MethodBotOrchWorkerRelease    = "bot.orchestration.workerRelease"
+	MethodBotOrchWorkerKeepOpen   = "bot.orchestration.workerKeepOpen"
+	MethodBotOrchWorkerDone       = "bot.orchestration.workerDone"
+	MethodBotOrchSend             = "bot.orchestration.send"
+	MethodBotOrchCheck            = "bot.orchestration.check"
+	MethodBotOrchReply            = "bot.orchestration.reply"
+	MethodBotOrchInbox            = "bot.orchestration.inbox"
+	MethodBotOrchGateCreate       = "bot.orchestration.gateCreate"
+	MethodBotOrchGateResolve      = "bot.orchestration.gateResolve"
+	MethodBotOrchGateList         = "bot.orchestration.gateList"
+	MethodBotOrchApprove          = "bot.orchestration.approve"
+	MethodBotOrchDeny             = "bot.orchestration.deny"
+	MethodBotUIAction             = "bot.ui.action"
+	MethodBotGroupCreate          = "bot.group.create"
+	MethodBotGroupList            = "bot.group.list"
+	MethodBotGroupSend            = "bot.group.send"
+	MethodBotGroupStop            = "bot.group.stop"
+	MethodBotSkillProposalList    = "bot.skill.proposal.list"
+	MethodBotSkillProposalApprove = "bot.skill.proposal.approve"
+	MethodBotSkillProposalReject  = "bot.skill.proposal.reject"
 )
 
 // RequiredCapability returns the manifest capability required to call a host
@@ -94,6 +168,10 @@ func RequiredCapability(method string) (Capability, bool) {
 		return CapNetwork, true
 	case MethodHostBrowserVerify:
 		return CapBrowserVerify, true
+	case MethodHostBotsList, MethodHostBotsSubscribe:
+		return CapBotsRead, true
+	case MethodHostBotsDeliverMessage, MethodHostBotsItemUpdate:
+		return CapBotsDeliver, true
 	}
 	return "", false
 }

@@ -20,6 +20,8 @@ export const ALL_PLUGIN_CAPABILITIES = [
   "git.write",
   "network",
   "browser.verify",
+  "bots.read",
+  "bots.deliver",
 ] as const;
 
 export type PluginCapability = (typeof ALL_PLUGIN_CAPABILITIES)[number];
@@ -395,6 +397,72 @@ export const RPC_METHODS = {
   HOST_GIT_WRITE: "host.git.write",
   HOST_NETWORK_REQUEST: "host.network.request",
   HOST_BROWSER_VERIFY: "host.browser.verify",
+  HOST_BOTS_LIST: "host.bots.list",
+  HOST_BOTS_DELIVER_MESSAGE: "host.bots.deliverMessage",
+  HOST_BOTS_ITEM_UPDATE: "host.bots.itemUpdate",
+  HOST_BOTS_SUBSCRIBE: "host.bots.subscribe",
+  CHAT_SESSION_CREATE: "chat.session.create",
+  CHAT_SESSION_LIST: "chat.session.list",
+  CHAT_SESSION_GET: "chat.session.get",
+  CHAT_SESSION_CLOSE: "chat.session.close",
+  CHAT_SESSION_SEND: "chat.session.send",
+  CHAT_SESSION_STEER: "chat.session.steer",
+  CHAT_SESSION_STOP: "chat.session.stop",
+  CHAT_SESSION_REWIND: "chat.session.rewind",
+  CHAT_SESSION_FORK: "chat.session.fork",
+  CHAT_SESSION_HANDOFF: "chat.session.handoff",
+  CHAT_HISTORY_PAGE: "chat.history.page",
+  CHAT_QUEUE_LIST: "chat.queue.list",
+  CHAT_QUEUE_EDIT: "chat.queue.edit",
+  CHAT_QUEUE_REORDER: "chat.queue.reorder",
+  CHAT_QUEUE_REMOVE: "chat.queue.remove",
+  CHAT_QUEUE_SEND_ALL: "chat.queue.sendAll",
+  CHAT_QUEUE_RESUME: "chat.queue.resume",
+  CHAT_MODELS_LIST: "chat.models.list",
+  CHAT_SUBSCRIBE: "chat.subscribe",
+  CHAT_UNSUBSCRIBE: "chat.unsubscribe",
+  CHAT_EVENT: "chat.event",
+  BOT_CREATE: "bot.create",
+  BOT_LIST: "bot.list",
+  BOT_GET: "bot.get",
+  BOT_UPDATE: "bot.update",
+  BOT_DELETE: "bot.delete",
+  BOT_RUNTIME_SUSPEND: "bot.runtime.suspend",
+  BOT_ITEM_ADD: "bot.item.add",
+  BOT_ITEM_LIST: "bot.item.list",
+  BOT_ITEM_SHOW: "bot.item.show",
+  BOT_ITEM_SET: "bot.item.set",
+  BOT_ITEM_COMMENT: "bot.item.comment",
+  BOT_ITEM_DONE: "bot.item.done",
+  BOT_ITEM_CANCEL: "bot.item.cancel",
+  BOT_ITEM_LINK: "bot.item.link",
+  BOT_ORCH_RUN_CREATE: "bot.orchestration.runCreate",
+  BOT_ORCH_WORKER_START: "bot.orchestration.workerStart",
+  BOT_ORCH_WORKER_SHOW: "bot.orchestration.workerShow",
+  BOT_ORCH_WORKER_READ: "bot.orchestration.workerRead",
+  BOT_ORCH_WORKER_LIST: "bot.orchestration.workerList",
+  BOT_ORCH_WORKER_STOP: "bot.orchestration.workerStop",
+  BOT_ORCH_WORKER_ABANDON: "bot.orchestration.workerAbandon",
+  BOT_ORCH_WORKER_RELEASE: "bot.orchestration.workerRelease",
+  BOT_ORCH_WORKER_KEEP_OPEN: "bot.orchestration.workerKeepOpen",
+  BOT_ORCH_WORKER_DONE: "bot.orchestration.workerDone",
+  BOT_ORCH_SEND: "bot.orchestration.send",
+  BOT_ORCH_CHECK: "bot.orchestration.check",
+  BOT_ORCH_REPLY: "bot.orchestration.reply",
+  BOT_ORCH_INBOX: "bot.orchestration.inbox",
+  BOT_ORCH_GATE_CREATE: "bot.orchestration.gateCreate",
+  BOT_ORCH_GATE_RESOLVE: "bot.orchestration.gateResolve",
+  BOT_ORCH_GATE_LIST: "bot.orchestration.gateList",
+  BOT_ORCH_APPROVE: "bot.orchestration.approve",
+  BOT_ORCH_DENY: "bot.orchestration.deny",
+  BOT_UI_ACTION: "bot.ui.action",
+  BOT_GROUP_CREATE: "bot.group.create",
+  BOT_GROUP_LIST: "bot.group.list",
+  BOT_GROUP_SEND: "bot.group.send",
+  BOT_GROUP_STOP: "bot.group.stop",
+  BOT_SKILL_PROPOSAL_LIST: "bot.skill.proposal.list",
+  BOT_SKILL_PROPOSAL_APPROVE: "bot.skill.proposal.approve",
+  BOT_SKILL_PROPOSAL_REJECT: "bot.skill.proposal.reject",
 } as const;
 
 const METHOD_CAPABILITIES: Readonly<Record<string, PluginCapability>> = {
@@ -406,7 +474,73 @@ const METHOD_CAPABILITIES: Readonly<Record<string, PluginCapability>> = {
   [RPC_METHODS.HOST_GIT_WRITE]: "git.write",
   [RPC_METHODS.HOST_NETWORK_REQUEST]: "network",
   [RPC_METHODS.HOST_BROWSER_VERIFY]: "browser.verify",
+  [RPC_METHODS.HOST_BOTS_LIST]: "bots.read",
+  [RPC_METHODS.HOST_BOTS_SUBSCRIBE]: "bots.read",
+  [RPC_METHODS.HOST_BOTS_DELIVER_MESSAGE]: "bots.deliver",
+  [RPC_METHODS.HOST_BOTS_ITEM_UPDATE]: "bots.deliver",
 };
+
+export type LocalBotTopic = "items" | "messages" | "workers" | "groups" | "proposals";
+
+export interface BotSummary {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly agent: string;
+  readonly permissionMode: string;
+  readonly paused: boolean;
+}
+
+export interface BotsListRequest {
+  readonly includePaused?: boolean;
+}
+
+export interface BotsListResult {
+  readonly bots: readonly BotSummary[];
+}
+
+export interface BotDeliverMessageRequest {
+  readonly botId: string;
+  readonly text: string;
+  readonly sessionId?: string;
+  readonly operationId?: string;
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+
+export interface BotDeliverMessageResult {
+  readonly botId: string;
+  readonly sessionId: string;
+  readonly messageId: string;
+  readonly accepted: boolean;
+}
+
+export interface BotItemUpdateRequest {
+  readonly itemUid: string;
+  readonly expectedVersion?: number;
+  readonly status?: string;
+  readonly title?: string;
+  readonly comment?: string;
+  readonly note?: string;
+  readonly reason?: string;
+}
+
+export interface BotItemUpdateResult {
+  readonly itemUid: string;
+  readonly version: number;
+  readonly status: string;
+  readonly updated: boolean;
+}
+
+export interface BotsSubscribeRequest {
+  readonly botIds?: readonly string[];
+  readonly topics?: readonly LocalBotTopic[];
+}
+
+export interface BotsSubscribeResult {
+  readonly subscriptionId: string;
+  readonly topics: readonly LocalBotTopic[];
+  readonly active: boolean;
+}
 
 export function requiredCapabilityForMethod(method: string): PluginCapability | undefined {
   return METHOD_CAPABILITIES[method];

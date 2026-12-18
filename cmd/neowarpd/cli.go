@@ -1,0 +1,917 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/bots/control"
+	"github.com/Rycen7822/NeoWarp/internal/bots/items"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+type cliTargetConfig struct {
+	Pipe    string
+	Socket  string
+	DataDir string
+	Timeout time.Duration
+}
+
+func isControlPlaneSubcommand(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false
+		}
+		if strings.HasPrefix(arg, "-") {
+			if (arg == "--pipe" || arg == "-pipe" ||
+				arg == "--socket" || arg == "-socket" ||
+				arg == "--data-dir" || arg == "-data-dir" ||
+				arg == "--timeout" || arg == "-timeout") && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		switch arg {
+		case "bot", "worker", "orchestration", "file":
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
+	target, rest, err := extractGlobalTargetFlags(args)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarpd cli error: %v\n", err)
+		return 2
+	}
+	if len(rest) == 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: neowarpd <bot|worker|orchestration|file> <subcommand> [flags]")
+		return 2
+	}
+	domainCmd := rest[0]
+	subArgs := rest[1:]
+	method, params, err := buildControlPlaneCall(domainCmd, subArgs, &target, stderr)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarpd %s error: %v\n", domainCmd, err)
+		return 2
+	}
+
+	timeout := target.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	client, err := dialAndHelloControlPlane(ctx, target)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarpd connect failed: %v\n", err)
+		return 1
+	}
+	defer func() { _ = client.Close() }()
+
+	var result json.RawMessage
+	if err := client.Call(ctx, method, params, &result); err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarpd %s failed: %v\n", method, err)
+		return 1
+	}
+	var pretty any
+	if len(result) > 0 && json.Unmarshal(result, &pretty) == nil {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(pretty)
+		return 0
+	}
+	_, _ = fmt.Fprintln(stdout, "{}")
+	return 0
+}
+
+func extractGlobalTargetFlags(args []string) (cliTargetConfig, []string, error) {
+	var target cliTargetConfig
+	var rest []string
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		name, val, hasEq := splitFlagToken(arg)
+		switch name {
+		case "pipe", "socket", "data-dir", "timeout":
+			if !hasEq {
+				if i+1 >= len(args) {
+					return cliTargetConfig{}, nil, fmt.Errorf("missing value for %s", arg)
+				}
+				i++
+				val = args[i]
+			}
+			if err := applyTargetFlag(&target, name, val); err != nil {
+				return cliTargetConfig{}, nil, err
+			}
+		case "json":
+		default:
+			return cliTargetConfig{}, nil, fmt.Errorf("unknown global flag %s", arg)
+		}
+		i++
+	}
+	return target, rest, nil
+}
+
+func applyTargetFlag(target *cliTargetConfig, name, val string) error {
+	switch name {
+	case "pipe":
+		target.Pipe = val
+	case "socket":
+		target.Socket = val
+	case "data-dir":
+		target.DataDir = val
+	case "timeout":
+		d, err := time.ParseDuration(val)
+		if err != nil {
+			return err
+		}
+		target.Timeout = d
+	}
+	return nil
+}
+
+func splitFlagToken(tok string) (name, val string, hasEq bool) {
+	trimmed := strings.TrimLeft(tok, "-")
+	if idx := strings.IndexByte(trimmed, '='); idx >= 0 {
+		return trimmed[:idx], trimmed[idx+1:], true
+	}
+	return trimmed, "", false
+}
+
+func bindTargetFlags(fs *flag.FlagSet, target *cliTargetConfig) {
+	fs.StringVar(&target.Pipe, "pipe", target.Pipe, "Windows named pipe path override")
+	fs.StringVar(&target.Socket, "socket", target.Socket, "Unix domain socket path override")
+	fs.StringVar(&target.DataDir, "data-dir", target.DataDir, "persistent daemon data directory")
+	fs.DurationVar(&target.Timeout, "timeout", target.Timeout, "RPC request timeout")
+	var jsonOut bool
+	fs.BoolVar(&jsonOut, "json", true, "emit JSON output")
+}
+
+func parseSubFlags(name string, args []string, target *cliTargetConfig, stderr io.Writer, setup func(*flag.FlagSet)) ([]string, error) {
+	fs := flag.NewFlagSet("neowarpd "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindTargetFlags(fs, target)
+	if setup != nil {
+		setup(fs)
+	}
+	reordered := reorderFlagsBeforePositionals(fs, args)
+	if err := fs.Parse(reordered); err != nil {
+		return nil, err
+	}
+	return fs.Args(), nil
+}
+
+func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			flags = append(flags, arg)
+			name, _, hasEq := splitFlagToken(arg)
+			if !hasEq {
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flags = append(flags, args[i])
+						}
+					}
+				}
+			}
+			continue
+		}
+		pos = append(pos, arg)
+	}
+	return append(flags, pos...)
+}
+
+func dialAndHelloControlPlane(ctx context.Context, target cliTargetConfig) (*ipc.Client, error) {
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		client, err := dialControlPlaneClient(ctx, target)
+		if err != nil {
+			lastErr = err
+		} else {
+			if _, herr := client.Hello(ctx, "neowarpd-cli", version); herr == nil {
+				return client, nil
+			} else {
+				_ = client.Close()
+				lastErr = herr
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	return nil, lastErr
+}
+
+func dialControlPlaneClient(ctx context.Context, target cliTargetConfig) (*ipc.Client, error) {
+	ep, err := resolveCLIEndpoint(target)
+	if err != nil {
+		return nil, err
+	}
+	return ipc.Dial(ctx, ep, ipc.ClientConfig{})
+}
+
+func resolveCLIEndpoint(target cliTargetConfig) (ipc.Endpoint, error) {
+	if strings.TrimSpace(target.Pipe) != "" {
+		return ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: strings.TrimSpace(target.Pipe)}, nil
+	}
+	if strings.TrimSpace(target.Socket) != "" {
+		return ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: strings.TrimSpace(target.Socket)}, nil
+	}
+	if envEP := strings.TrimSpace(os.Getenv("NEOWARP_IPC_ENDPOINT")); envEP != "" {
+		if strings.HasPrefix(envEP, `\\.\pipe\`) || runtime.GOOS == "windows" {
+			return ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: envEP}, nil
+		}
+		return ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: envEP}, nil
+	}
+	dataDir, err := resolveDataDir(target.DataDir)
+	if err != nil {
+		return ipc.Endpoint{}, err
+	}
+	return ipc.DefaultEndpoint(dataDir)
+}
+
+func buildControlPlaneCall(
+	domainCmd string,
+	args []string,
+	target *cliTargetConfig,
+	stderr io.Writer,
+) (string, any, error) {
+	if len(args) == 0 {
+		return "", nil, fmt.Errorf("missing subcommand for %s", domainCmd)
+	}
+	switch domainCmd {
+	case "bot":
+		return buildBotCall(args[0], args[1:], target, stderr)
+	case "worker":
+		return buildWorkerCall(args[0], args[1:], target, stderr)
+	case "orchestration":
+		return buildOrchestrationCall(args[0], args[1:], target, stderr)
+	case "file":
+		return buildFileCall(args[0], args[1:], target, stderr)
+	default:
+		return "", nil, fmt.Errorf("unsupported command %q", domainCmd)
+	}
+}
+
+func buildBotCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	switch sub {
+	case "create":
+		var slug, name, agent, model, effort, perm, tpl, soul string
+		var allowWorker bool
+		if _, err := parseSubFlags("bot create", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&slug, "slug", "", "bot slug")
+			fs.StringVar(&name, "name", "", "display name")
+			fs.StringVar(&agent, "agent", "", "agent kind")
+			fs.StringVar(&model, "model", "", "default model")
+			fs.StringVar(&effort, "effort", "", "default effort")
+			fs.StringVar(&perm, "permission-mode", "ask", "permission mode")
+			fs.StringVar(&tpl, "template", "", "starter template id")
+			fs.StringVar(&soul, "soul", "", "initial SOUL.md content")
+			fs.BoolVar(&allowWorker, "allow-worker-approvals", false, "allow worker approvals")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotCreate, map[string]any{
+			"slug": slug, "name": name, "agent": agent, "model": model, "effort": effort,
+			"permission_mode": perm, "template_id": tpl, "soul": soul,
+			"allow_worker_approvals": allowWorker,
+		}, nil
+	case "list":
+		if _, err := parseSubFlags("bot list", args, target, stderr, nil); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotList, map[string]any{}, nil
+	case "get":
+		var botID string
+		pos, err := parseSubFlags("bot get", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id or slug")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if botID == "" && len(pos) > 0 {
+			botID = pos[0]
+		}
+		return rpcv1.MethodBotGet, map[string]any{"bot_id": botID}, nil
+	case "update":
+		var botID, name, agent, model, perm string
+		var paused, setPaused bool
+		pos, err := parseSubFlags("bot update", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id or slug")
+			fs.StringVar(&name, "name", "", "display name")
+			fs.StringVar(&agent, "agent", "", "agent kind")
+			fs.StringVar(&model, "model", "", "default model")
+			fs.StringVar(&perm, "permission-mode", "", "permission mode")
+			fs.BoolVar(&paused, "paused", false, "pause bot")
+			fs.BoolVar(&setPaused, "set-paused", false, "apply --paused value")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if botID == "" && len(pos) > 0 {
+			botID = pos[0]
+		}
+		payload := map[string]any{"bot_id": botID}
+		if name != "" {
+			payload["name"] = name
+		}
+		if agent != "" {
+			payload["agent"] = agent
+		}
+		if model != "" {
+			payload["model"] = model
+		}
+		if perm != "" {
+			payload["permission_mode"] = perm
+		}
+		if setPaused || paused {
+			payload["paused"] = paused
+		}
+		return rpcv1.MethodBotUpdate, payload, nil
+	case "delete":
+		var botID string
+		var removeFiles bool
+		pos, err := parseSubFlags("bot delete", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id or slug")
+			fs.BoolVar(&removeFiles, "remove-files", false, "delete local bot folder")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if botID == "" && len(pos) > 0 {
+			botID = pos[0]
+		}
+		return rpcv1.MethodBotDelete, map[string]any{"bot_id": botID, "remove_files": removeFiles}, nil
+	case "suspend":
+		var resume bool
+		if _, err := parseSubFlags("bot suspend", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.BoolVar(&resume, "resume", false, "resume bots runtime instead of suspending")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": !resume}, nil
+	case "chats":
+		if len(args) == 0 || args[0] != "open" {
+			return "", nil, errors.New("usage: neowarpd bot chats open [--bot <id> --chat <id> --focus=false]")
+		}
+		var botID, chatID, initiator string
+		var focus bool
+		if _, err := parseSubFlags("bot chats open", args[1:], target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&chatID, "chat", "", "chat session id")
+			fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
+			fs.BoolVar(&focus, "focus", false, "focus opened chat tab")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotUIAction, control.UIActionRequest{
+			Kind:      control.UIActionBotChatsOpen,
+			BotID:     botID,
+			ChatID:    chatID,
+			Focus:     focus,
+			Initiator: resolveCLIInitiator(initiator),
+		}, nil
+	case "item":
+		if len(args) == 0 {
+			return "", nil, errors.New("missing bot item subcommand")
+		}
+		return buildBotItemCall(args[0], args[1:], target, stderr)
+	default:
+		return "", nil, fmt.Errorf("unknown bot subcommand %q", sub)
+	}
+}
+
+func buildBotItemCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	switch sub {
+	case "add":
+		var botID, title, desc, doneMeans, status, urgency string
+		if _, err := parseSubFlags("bot item add", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&title, "title", "", "item title")
+			fs.StringVar(&desc, "description", "", "item description")
+			fs.StringVar(&doneMeans, "done-means", "", "done criteria")
+			fs.StringVar(&status, "status", "in-progress", "initial status")
+			fs.StringVar(&urgency, "urgency", "normal", "urgency")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotItemAdd, map[string]any{
+			"bot_id": botID, "title": title, "description": desc,
+			"done_means": doneMeans, "status": status, "urgency": urgency,
+		}, nil
+	case "list":
+		var botID string
+		var includeClosed bool
+		var limit int
+		if _, err := parseSubFlags("bot item list", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.BoolVar(&includeClosed, "include-closed", false, "include closed items")
+			fs.IntVar(&limit, "limit", 50, "max items")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotItemList, map[string]any{
+			"bot_id": botID, "include_closed": includeClosed, "limit": limit,
+		}, nil
+	case "show":
+		var uid string
+		pos, err := parseSubFlags("bot item show", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&uid, "item", "", "item uid")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if uid == "" && len(pos) > 0 {
+			uid = pos[0]
+		}
+		return rpcv1.MethodBotItemShow, map[string]any{"item_uid": uid}, nil
+	case "set":
+		var uid, status, title, note, comment, reason string
+		var expectedVer int64
+		var force bool
+		pos, err := parseSubFlags("bot item set", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&uid, "item", "", "item uid")
+			fs.StringVar(&status, "status", "", "target status")
+			fs.StringVar(&title, "title", "", "new title")
+			fs.StringVar(&note, "note", "", "waiting note")
+			fs.StringVar(&comment, "comment", "", "comment text")
+			fs.StringVar(&reason, "reason", "", "reason")
+			fs.Int64Var(&expectedVer, "expected-version", 0, "optimistic lock version")
+			fs.BoolVar(&force, "force", false, "bypass close guard with reason")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if uid == "" && len(pos) > 0 {
+			uid = pos[0]
+		}
+		payload := map[string]any{
+			"item_uid": uid, "expected_version": expectedVer,
+			"note": note, "comment": comment, "reason": reason, "force": force,
+		}
+		if status != "" {
+			payload["status"] = status
+		}
+		if title != "" {
+			payload["title"] = title
+		}
+		return rpcv1.MethodBotItemSet, payload, nil
+	case "comment":
+		var uid, text, why string
+		pos, err := parseSubFlags("bot item comment", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&uid, "item", "", "item uid")
+			fs.StringVar(&text, "text", "", "comment text")
+			fs.StringVar(&why, "why", "", "context")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if uid == "" && len(pos) > 0 {
+			uid = pos[0]
+		}
+		return rpcv1.MethodBotItemComment, map[string]any{"item_uid": uid, "text": text, "why": why}, nil
+	case "done":
+		var uid, note, reason string
+		var expectedVer int64
+		var force bool
+		pos, err := parseSubFlags("bot item done", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&uid, "item", "", "item uid")
+			fs.StringVar(&note, "note", "", "completion note")
+			fs.StringVar(&reason, "reason", "", "force reason")
+			fs.Int64Var(&expectedVer, "expected-version", 0, "expected version")
+			fs.BoolVar(&force, "force", false, "bypass close guard")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if uid == "" && len(pos) > 0 {
+			uid = pos[0]
+		}
+		return rpcv1.MethodBotItemDone, map[string]any{
+			"item_uid": uid, "expected_version": expectedVer, "note": note, "reason": reason, "force": force,
+		}, nil
+	case "cancel":
+		var uid, reason string
+		var expectedVer int64
+		var force bool
+		pos, err := parseSubFlags("bot item cancel", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&uid, "item", "", "item uid")
+			fs.StringVar(&reason, "reason", "", "cancellation reason")
+			fs.Int64Var(&expectedVer, "expected-version", 0, "expected version")
+			fs.BoolVar(&force, "force", false, "bypass close guard")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if uid == "" && len(pos) > 0 {
+			uid = pos[0]
+		}
+		return rpcv1.MethodBotItemCancel, map[string]any{
+			"item_uid": uid, "expected_version": expectedVer, "reason": reason, "force": force,
+		}, nil
+	case "link":
+		var uid, kind, ref, label string
+		pos, err := parseSubFlags("bot item link", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&uid, "item", "", "item uid")
+			fs.StringVar(&kind, "kind", "", "link kind")
+			fs.StringVar(&ref, "ref", "", "link reference")
+			fs.StringVar(&label, "label", "", "link label")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if uid == "" && len(pos) > 0 {
+			uid = pos[0]
+		}
+		return rpcv1.MethodBotItemLink, map[string]any{
+			"item_uid": uid,
+			"links":    []items.LinkInput{{Kind: items.LinkKind(kind), Ref: ref, Label: label}},
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown bot item subcommand %q", sub)
+	}
+}
+
+func buildWorkerCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	switch sub {
+	case "start":
+		var botID, runID, itemUID, agent, spec, wtID, reqID string
+		var createWT, keepOpen bool
+		if _, err := parseSubFlags("worker start", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&runID, "run", "", "orchestration run id")
+			fs.StringVar(&itemUID, "item", "", "work item uid")
+			fs.StringVar(&agent, "agent", "", "worker agent")
+			fs.StringVar(&spec, "spec", "", "worker task spec")
+			fs.StringVar(&wtID, "worktree", "", "existing worktree id")
+			fs.BoolVar(&createWT, "create-worktree", false, "provision isolated background worktree")
+			fs.BoolVar(&keepOpen, "keep-open", false, "disable 2m auto-release")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchWorkerStart, map[string]any{
+			"bot_id": botID, "run_id": runID, "item_uid": itemUID, "agent": agent, "spec": spec,
+			"worktree_id": wtID, "create_worktree": createWT, "keep_open": keepOpen, "request_id": reqID,
+		}, nil
+	case "show":
+		var id string
+		pos, err := parseSubFlags("worker show", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "dispatch", "", "dispatch id")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if id == "" && len(pos) > 0 {
+			id = pos[0]
+		}
+		return rpcv1.MethodBotOrchWorkerShow, map[string]any{"dispatch_id": id}, nil
+	case "read":
+		var id, source string
+		var cursor, limit int
+		pos, err := parseSubFlags("worker read", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "dispatch", "", "dispatch id")
+			fs.StringVar(&source, "source", "auto", "auto|transcript|terminal")
+			fs.IntVar(&cursor, "cursor", 0, "byte offset")
+			fs.IntVar(&limit, "limit", 32768, "max bytes")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if id == "" && len(pos) > 0 {
+			id = pos[0]
+		}
+		return rpcv1.MethodBotOrchWorkerRead, map[string]any{
+			"dispatch_id": id, "source": source, "cursor": cursor, "limit": limit,
+		}, nil
+	case "list":
+		var botID, runID string
+		if _, err := parseSubFlags("worker list", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&runID, "run", "", "run id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchWorkerList, map[string]any{"bot_id": botID, "run_id": runID}, nil
+	case "stop", "abandon", "release", "keep-open":
+		var id, reqID string
+		pos, err := parseSubFlags("worker "+sub, args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "dispatch", "", "dispatch id")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if id == "" && len(pos) > 0 {
+			id = pos[0]
+		}
+		methodMap := map[string]string{
+			"stop":      rpcv1.MethodBotOrchWorkerStop,
+			"abandon":   rpcv1.MethodBotOrchWorkerAbandon,
+			"release":   rpcv1.MethodBotOrchWorkerRelease,
+			"keep-open": rpcv1.MethodBotOrchWorkerKeepOpen,
+		}
+		return methodMap[sub], map[string]any{"dispatch_id": id, "request_id": reqID}, nil
+	case "done":
+		var id, outcome, subject, body, reqID string
+		pos, err := parseSubFlags("worker done", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "dispatch", "", "dispatch id")
+			fs.StringVar(&outcome, "outcome", "succeeded", "succeeded|failed")
+			fs.StringVar(&subject, "subject", "", "report subject")
+			fs.StringVar(&body, "body", "", "non-empty settlement report")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if id == "" && len(pos) > 0 {
+			id = pos[0]
+		}
+		return rpcv1.MethodBotOrchWorkerDone, map[string]any{
+			"dispatch_id": id, "outcome": outcome, "subject": subject, "body": body, "request_id": reqID,
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown worker subcommand %q", sub)
+	}
+}
+
+func buildOrchestrationCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	if strings.HasPrefix(sub, "worker-") {
+		return buildWorkerCall(strings.TrimPrefix(sub, "worker-"), args, target, stderr)
+	}
+	switch sub {
+	case "run-create":
+		var botID, objective, sessID, reqID string
+		if _, err := parseSubFlags("orchestration run-create", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&objective, "objective", "", "run objective")
+			fs.StringVar(&sessID, "session", "", "coordinator chat session id")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchRunCreate, map[string]any{
+			"bot_id": botID, "objective": objective, "coordinator_session_id": sessID, "request_id": reqID,
+		}, nil
+	case "send":
+		var runID, from, to, subject, body, msgType, priority, deliveryMode, reqID string
+		if _, err := parseSubFlags("orchestration send", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&runID, "run", "", "run id")
+			fs.StringVar(&from, "from", "", "sender handle")
+			fs.StringVar(&to, "to", "", "recipient handle")
+			fs.StringVar(&subject, "subject", "", "message subject")
+			fs.StringVar(&body, "body", "", "message body")
+			fs.StringVar(&msgType, "type", "status", "message type")
+			fs.StringVar(&priority, "priority", "normal", "normal|high|urgent")
+			fs.StringVar(&deliveryMode, "delivery", "queue", "queue|immediate")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchSend, map[string]any{
+			"run_id": runID, "from_handle": from, "to_handle": to, "subject": subject, "body": body,
+			"type": msgType, "priority": priority, "delivery": deliveryMode, "request_id": reqID,
+		}, nil
+	case "check":
+		var runID, mailbox, reqID string
+		var peek, all, wait bool
+		var waitTimeout time.Duration
+		var limit int
+		if _, err := parseSubFlags("orchestration check", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&runID, "run", "", "run id")
+			fs.StringVar(&mailbox, "mailbox", "", "mailbox handle")
+			fs.BoolVar(&peek, "peek", false, "peek without consuming")
+			fs.BoolVar(&all, "all", false, "include read messages")
+			fs.BoolVar(&wait, "wait", false, "block until message arrives")
+			fs.DurationVar(&waitTimeout, "wait-timeout", 0, "wait timeout")
+			fs.IntVar(&limit, "limit", 50, "max messages")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchCheck, map[string]any{
+			"run_id": runID, "mailbox_handle": mailbox, "peek": peek, "all": all,
+			"wait": wait, "timeout_ms": waitTimeout.Milliseconds(), "limit": limit, "request_id": reqID,
+		}, nil
+	case "reply":
+		var msgID, from, body, reqID string
+		if _, err := parseSubFlags("orchestration reply", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&msgID, "message", "", "original message id")
+			fs.StringVar(&from, "from", "", "sender handle")
+			fs.StringVar(&body, "body", "", "reply body")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchReply, map[string]any{
+			"message_id": msgID, "from_handle": from, "body": body, "request_id": reqID,
+		}, nil
+	case "inbox":
+		var runID, mailbox string
+		var limit int
+		if _, err := parseSubFlags("orchestration inbox", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&runID, "run", "", "run id")
+			fs.StringVar(&mailbox, "mailbox", "", "mailbox handle")
+			fs.IntVar(&limit, "limit", 50, "max messages")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchInbox, map[string]any{
+			"run_id": runID, "mailbox_handle": mailbox, "limit": limit,
+		}, nil
+	case "gate-create":
+		var runID, taskID, from, to, question, reqID string
+		if _, err := parseSubFlags("orchestration gate-create", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&runID, "run", "", "run id")
+			fs.StringVar(&taskID, "task", "", "task id")
+			fs.StringVar(&from, "from", "", "sender handle")
+			fs.StringVar(&to, "to", "", "recipient handle")
+			fs.StringVar(&question, "question", "", "gate question")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchGateCreate, map[string]any{
+			"run_id": runID, "task_id": taskID, "from_handle": from, "to_handle": to,
+			"question": question, "request_id": reqID,
+		}, nil
+	case "gate-resolve":
+		var gateID, resolution, by, reqID string
+		if _, err := parseSubFlags("orchestration gate-resolve", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&gateID, "gate", "", "gate id")
+			fs.StringVar(&resolution, "resolution", "", "resolution text")
+			fs.StringVar(&by, "by", "", "resolver identity")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchGateResolve, map[string]any{
+			"gate_id": gateID, "resolution": resolution, "resolved_by": by, "request_id": reqID,
+		}, nil
+	case "gate-list":
+		var runID, taskID, status string
+		if _, err := parseSubFlags("orchestration gate-list", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&runID, "run", "", "run id")
+			fs.StringVar(&taskID, "task", "", "task id")
+			fs.StringVar(&status, "status", "", "open|resolved")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotOrchGateList, map[string]any{
+			"run_id": runID, "task_id": taskID, "status": status,
+		}, nil
+	case "approve", "deny":
+		var botID, dispatchID, approvalID, action, reason, reqID string
+		if _, err := parseSubFlags("orchestration "+sub, args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&dispatchID, "dispatch", "", "worker dispatch id")
+			fs.StringVar(&approvalID, "approval", "", "pending approval id")
+			fs.StringVar(&action, "action", "", "policy action kind")
+			fs.StringVar(&reason, "reason", "", "decision reason")
+			fs.StringVar(&reqID, "retry-request", "", "idempotency request id")
+		}); err != nil {
+			return "", nil, err
+		}
+		method := rpcv1.MethodBotOrchApprove
+		if sub == "deny" {
+			method = rpcv1.MethodBotOrchDeny
+		}
+		return method, map[string]any{
+			"bot_id": botID, "dispatch_id": dispatchID, "approval_id": approvalID,
+			"action": action, "reason": reason, "request_id": reqID,
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown orchestration subcommand %q", sub)
+	}
+}
+
+func resolveCLIInitiator(explicit string) policy.InitiatorKind {
+	raw := strings.TrimSpace(explicit)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("NEOWARP_BOT_INITIATOR"))
+	}
+	if raw == "" {
+		return policy.InitiatorPerson
+	}
+	return policy.InitiatorKind(raw)
+}
+
+func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	switch sub {
+	case "open":
+		var pathArg, botID, root, initiator string
+		var line, col int
+		var focus bool
+		pos, err := parseSubFlags("file open", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&pathArg, "path", "", "file path")
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&root, "worktree-root", "", "worktree root directory")
+			fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
+			fs.IntVar(&line, "line", 0, "1-based line")
+			fs.IntVar(&col, "column", 0, "1-based column")
+			fs.BoolVar(&focus, "focus", false, "focus opened tab (default false)")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if pathArg == "" && len(pos) > 0 {
+			pathArg = pos[0]
+		}
+		if strings.TrimSpace(pathArg) == "" {
+			return "", nil, errors.New("file open requires a file path")
+		}
+		return rpcv1.MethodBotUIAction, control.UIActionRequest{
+			Kind:         control.UIActionFileOpen,
+			BotID:        botID,
+			WorktreeRoot: root,
+			Path:         pathArg,
+			Line:         line,
+			Column:       col,
+			Focus:        focus,
+			Initiator:    resolveCLIInitiator(initiator),
+		}, nil
+	case "diff":
+		var pathArg, botID, root, initiator string
+		var staged, focus bool
+		pos, err := parseSubFlags("file diff", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&pathArg, "path", "", "file path")
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&root, "worktree-root", "", "worktree root directory")
+			fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
+			fs.BoolVar(&staged, "staged", false, "show staged diff")
+			fs.BoolVar(&focus, "focus", false, "focus diff tab (default false)")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if pathArg == "" && len(pos) > 0 {
+			pathArg = pos[0]
+		}
+		if strings.TrimSpace(pathArg) == "" {
+			return "", nil, errors.New("file diff requires a file path")
+		}
+		return rpcv1.MethodBotUIAction, control.UIActionRequest{
+			Kind:         control.UIActionFileDiff,
+			BotID:        botID,
+			WorktreeRoot: root,
+			Path:         pathArg,
+			Staged:       staged,
+			Focus:        focus,
+			Initiator:    resolveCLIInitiator(initiator),
+		}, nil
+	case "open-changed":
+		var botID, root, mode, initiator string
+		var focus bool
+		if _, err := parseSubFlags("file open-changed", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id")
+			fs.StringVar(&root, "worktree-root", "", "worktree root directory")
+			fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
+			fs.StringVar(&mode, "mode", "diff", "edit|diff|both")
+			fs.BoolVar(&focus, "focus", false, "focus opened tabs (default false)")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBotUIAction, control.UIActionRequest{
+			Kind:         control.UIActionFileOpenChanged,
+			BotID:        botID,
+			WorktreeRoot: root,
+			Mode:         mode,
+			Focus:        focus,
+			Initiator:    resolveCLIInitiator(initiator),
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown file subcommand %q (want open|diff|open-changed)", sub)
+	}
+}

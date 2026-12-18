@@ -40,6 +40,9 @@ func parseFlags(args []string, stderr io.Writer) (Config, error) {
 }
 
 func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if isControlPlaneSubcommand(args) {
+		return runControlPlaneCLI(args, stdout, stderr)
+	}
 	cfg, err := parseFlags(args, stderr)
 	if err != nil {
 		return 2

@@ -2,19 +2,27 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	_ "modernc.org/sqlite"
+
+	"github.com/Rycen7822/NeoWarp/internal/bots/control"
+	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
 	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
+	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
@@ -54,25 +62,35 @@ type CheckReport struct {
 }
 
 type daemonOptions struct {
-	Dispatcher   scheduler.TaskDispatcher
-	Canceller    scheduler.CancelSignaler
-	Inspector    journal.ProcessInspector
-	RedactConfig redact.Config
-	StoreOptions store.OpenOptions
-	RepoRoot     string
-	OnReady      func(d *Daemon)
+	Dispatcher    scheduler.TaskDispatcher
+	Canceller     scheduler.CancelSignaler
+	Inspector     journal.ProcessInspector
+	RedactConfig  redact.Config
+	StoreOptions  store.OpenOptions
+	RepoRoot      string
+	OnReady       func(d *Daemon)
+	UIExecutor    control.UIActionExecutor
+	AutoApproveUI func() bool
+	CatalogProbe  catalog.Probe
+	RelayConfig   *relay.RelayConfig
 }
 
 // Daemon wires the headless durable scheduler runtime to the local JSON-RPC 2.0 server.
 type Daemon struct {
-	cfg      Config
-	logger   *slog.Logger
-	runtime  *scheduler.Runtime
-	store    *scheduler.SQLiteSchedulerStore
-	engine   *scheduler.Engine
-	server   *ipc.Server
-	cancelFn context.CancelFunc
-	eventSeq atomic.Int64
+	cfg           Config
+	opts          daemonOptions
+	logger        *slog.Logger
+	runtime       *scheduler.Runtime
+	store         *scheduler.SQLiteSchedulerStore
+	engine        *scheduler.Engine
+	server        *ipc.Server
+	cancelFn      context.CancelFunc
+	eventSeq      atomic.Int64
+	svcMu         sync.Mutex
+	lazyDB        *sql.DB
+	chatSvc       *chatService
+	botsSvc       *botsService
+	botsSuspended atomic.Bool
 }
 
 func resolveDataDir(explicit string) (string, error) {
@@ -177,6 +195,7 @@ func newDaemonWithOptions(
 
 	d := &Daemon{
 		cfg:      cfg,
+		opts:     opts,
 		logger:   logger,
 		cancelFn: cancel,
 	}
@@ -238,9 +257,71 @@ func (d *Daemon) seedEventSeq(ctx context.Context) {
 }
 
 func (d *Daemon) Close() {
+	d.svcMu.Lock()
+	chatSvc := d.chatSvc
+	botsSvc := d.botsSvc
+	lazyDB := d.lazyDB
+	d.chatSvc = nil
+	d.botsSvc = nil
+	d.lazyDB = nil
+	d.svcMu.Unlock()
+
+	if chatSvc != nil {
+		chatSvc.Close()
+	}
+	if botsSvc != nil {
+		botsSvc.Close()
+	}
+	if lazyDB != nil {
+		_ = lazyDB.Close()
+	}
 	if d.runtime != nil {
 		_ = d.runtime.Close()
 	}
+}
+
+func (d *Daemon) ensureLazyDBLocked(ctx context.Context) (*sql.DB, error) {
+	if d.lazyDB != nil {
+		return d.lazyDB, nil
+	}
+	if d.runtime == nil || strings.TrimSpace(d.runtime.DBPath) == "" {
+		return nil, errors.New("neowarpd: database path unavailable")
+	}
+	absPath, err := filepath.Abs(d.runtime.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	slashPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "synchronous(FULL)")
+	dsn := (&url.URL{Scheme: "file", Path: slashPath, RawQuery: q.Encode()}).String()
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL;"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	d.lazyDB = db
+	return db, nil
 }
 
 func (d *Daemon) registerMethods() {
@@ -259,6 +340,8 @@ func (d *Daemon) registerMethods() {
 	d.server.Register(rpcv1.MethodEventNotify, d.handleEventNotify)
 	d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 	d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
+	d.registerChatMethods()
+	d.registerBotsMethods()
 }
 
 func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any, error) {

@@ -7,6 +7,14 @@ import {
   MAX_CONTROL_MESSAGE_BYTES,
   RPC_ERROR_CODES,
   RPC_METHODS,
+  type BotDeliverMessageRequest,
+  type BotDeliverMessageResult,
+  type BotItemUpdateRequest,
+  type BotItemUpdateResult,
+  type BotsListRequest,
+  type BotsListResult,
+  type BotsSubscribeRequest,
+  type BotsSubscribeResult,
   type JsonRpcId,
   type JsonRpcRequest,
   type JsonRpcResponse,
@@ -244,6 +252,29 @@ export class PluginHostClient {
 
   sendStreamChunk(chunk: StreamChunk): void {
     this.notify(RPC_METHODS.VIEW_STREAM_CHUNK, chunk);
+  }
+
+  listBots(req: BotsListRequest = {}, timeoutMs?: number): Promise<BotsListResult> {
+    return this.request<BotsListResult>(RPC_METHODS.HOST_BOTS_LIST, req, timeoutMs);
+  }
+
+  deliverBotMessage(
+    req: BotDeliverMessageRequest,
+    timeoutMs?: number,
+  ): Promise<BotDeliverMessageResult> {
+    return this.request<BotDeliverMessageResult>(
+      RPC_METHODS.HOST_BOTS_DELIVER_MESSAGE,
+      req,
+      timeoutMs,
+    );
+  }
+
+  updateBotItem(req: BotItemUpdateRequest, timeoutMs?: number): Promise<BotItemUpdateResult> {
+    return this.request<BotItemUpdateResult>(RPC_METHODS.HOST_BOTS_ITEM_UPDATE, req, timeoutMs);
+  }
+
+  subscribeBots(req: BotsSubscribeRequest = {}, timeoutMs?: number): Promise<BotsSubscribeResult> {
+    return this.request<BotsSubscribeResult>(RPC_METHODS.HOST_BOTS_SUBSCRIBE, req, timeoutMs);
   }
 
   private writeFrame(msg: JsonRpcRequest | JsonRpcResponse): void {

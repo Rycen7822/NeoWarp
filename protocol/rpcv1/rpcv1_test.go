@@ -74,8 +74,8 @@ func TestManifestValidation(t *testing.T) {
 
 func TestCapabilitiesAndMethodMapping(t *testing.T) {
 	caps := AllCapabilities()
-	if len(caps) != 8 {
-		t.Fatalf("len(AllCapabilities()) = %d, want 8", len(caps))
+	if len(caps) != 10 {
+		t.Fatalf("len(AllCapabilities()) = %d, want 10", len(caps))
 	}
 	for _, c := range caps {
 		if !c.Valid() {
@@ -87,14 +87,18 @@ func TestCapabilitiesAndMethodMapping(t *testing.T) {
 	}
 
 	mapped := map[string]Capability{
-		MethodHostWorkspaceRead:  CapWorkspaceRead,
-		MethodHostWorkspaceWrite: CapWorkspaceWrite,
-		MethodHostRunnerExecute:  CapRunnerExecute,
-		MethodHostArtifactWrite:  CapArtifactsWrite,
-		MethodHostGitRead:        CapGitRead,
-		MethodHostGitWrite:       CapGitWrite,
-		MethodHostNetworkRequest: CapNetwork,
-		MethodHostBrowserVerify:  CapBrowserVerify,
+		MethodHostWorkspaceRead:      CapWorkspaceRead,
+		MethodHostWorkspaceWrite:     CapWorkspaceWrite,
+		MethodHostRunnerExecute:      CapRunnerExecute,
+		MethodHostArtifactWrite:      CapArtifactsWrite,
+		MethodHostGitRead:            CapGitRead,
+		MethodHostGitWrite:           CapGitWrite,
+		MethodHostNetworkRequest:     CapNetwork,
+		MethodHostBrowserVerify:      CapBrowserVerify,
+		MethodHostBotsList:           CapBotsRead,
+		MethodHostBotsSubscribe:      CapBotsRead,
+		MethodHostBotsDeliverMessage: CapBotsDeliver,
+		MethodHostBotsItemUpdate:     CapBotsDeliver,
 	}
 	for method, want := range mapped {
 		got, ok := RequiredCapability(method)
