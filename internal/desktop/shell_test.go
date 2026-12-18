@@ -1038,3 +1038,264 @@ func assertReactiveClean(t *testing.T, tt *ui.Tester) {
 		t.Errorf("static reactive effects: %v", got)
 	}
 }
+
+func TestShellNativeChatTabsSplitAndTerminalCover(t *testing.T) {
+	loadGhosttyForTest(t)
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1440, 860)
+	defer tt.Close()
+	tt.Frame()
+	assertReactiveClean(t, tt)
+
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean || d.ChatActive || d.BotsActive {
+		t.Fatalf("expected clean baseline at startup, got %+v", d)
+	}
+	if sh.BotsEnabled() {
+		t.Fatal("expected BotsEnabled=false by default")
+	}
+
+	if activeTerm := sh.Workspace().ActiveTerminal(); activeTerm == nil || !activeTerm.Diagnostics().ViewAttached {
+		t.Fatal("expected active terminal view attached before opening Chat tab")
+	}
+
+	tabID := sh.OpenChatTab("Design Chat")
+	tt.Frame()
+	if tabID == "" || sh.ActiveChatTabID() != tabID {
+		t.Fatalf("ActiveChatTabID = %q, want %q", sh.ActiveChatTabID(), tabID)
+	}
+	if sh.ChatSessionForTab(tabID) == nil || !sh.ADEDiagnostics().ChatActive {
+		t.Fatal("expected active chat session bound to opened chat tab")
+	}
+	if activeTerm := sh.Workspace().ActiveTerminal(); activeTerm != nil && activeTerm.Diagnostics().ViewAttached {
+		t.Fatal("expected active terminal detached while native Chat tab is active")
+	}
+	if !tt.HasText("Design Chat") {
+		t.Fatal("expected opened chat tab title rendered in shell")
+	}
+	if !sh.CloseChatTab(tabID) {
+		t.Fatalf("CloseChatTab(%q) = false, want true", tabID)
+	}
+	tt.Frame()
+	if sh.ActiveChatTabID() != "" || sh.ADEDiagnostics().ChatActive {
+		t.Fatalf("expected chat tab closed and cleaned up, active=%q diag=%+v",
+			sh.ActiveChatTabID(), sh.ADEDiagnostics())
+	}
+	if activeTerm := sh.Workspace().ActiveTerminal(); activeTerm == nil || !activeTerm.Diagnostics().ViewAttached {
+		t.Fatal("expected active terminal view re-attached after closing Chat tab")
+	}
+
+	sh.SetInspector(PaneChat)
+	sh.SetMode(ModeSplit)
+	tt.Frame()
+	if sh.SplitChatSession() == nil {
+		t.Fatal("expected PaneChat fallback render to populate SplitChatSession")
+	}
+	if err := tt.Click("Close panel"); err != nil {
+		t.Fatalf("click Close panel on PaneChat: %v", err)
+	}
+	tt.Frame()
+	if sh.SplitChatSession() != nil || sh.ADEDiagnostics().ChatActive || !sh.ADEDiagnostics().BasicModeClean {
+		t.Fatalf("expected closing PaneChat to release split chat session, sess=%v diag=%+v",
+			sh.SplitChatSession() != nil, sh.ADEDiagnostics())
+	}
+
+	splitSess := sh.OpenSplitChat("Sidekick")
+	tt.Frame()
+	if splitSess == nil || sh.Mode() != ModeSplit || sh.Inspector() != PaneChat {
+		t.Fatalf("expected ModeSplit + PaneChat, mode=%q insp=%q sess=%v",
+			sh.Mode(), sh.Inspector(), splitSess != nil)
+	}
+	if sh.SplitChatSession() != splitSess {
+		t.Fatal("SplitChatSession mismatch")
+	}
+	sh.CloseSplitChat()
+	tt.Frame()
+	if sh.SplitChatSession() != nil || sh.ADEDiagnostics().ChatActive {
+		t.Fatalf("expected CloseSplitChat to release session, diag=%+v", sh.ADEDiagnostics())
+	}
+
+	sh.SetMode(ModeTerminal)
+	tt.Frame()
+	paneID := sh.Workspace().ActivePaneID()
+	if paneID == "" {
+		t.Fatal("expected non-empty active pane ID")
+	}
+	if !sh.handleTerminalKey(ui.Cmd|ui.Shift, ui.KeyJ) {
+		t.Fatal("expected Ctrl/Cmd+Shift+J handled by shell")
+	}
+	tt.Frame()
+	if !sh.HasTerminalChatCover(paneID) || !sh.Workspace().HasPaneCover(paneID) {
+		t.Fatalf("expected Path B TerminalChatOverlay active on pane %q", paneID)
+	}
+	if !tt.HasText("Live PTY Cover") || !tt.HasText("Show terminal") {
+		t.Fatal("expected TerminalChatOverlay banner rendered over terminal pane")
+	}
+
+	if !sh.handleTerminalKey(ui.Cmd|ui.Shift, ui.KeyJ) {
+		t.Fatal("expected second Ctrl/Cmd+Shift+J toggle handled")
+	}
+	tt.Frame()
+	if sh.HasTerminalChatCover(paneID) || sh.Workspace().HasPaneCover(paneID) {
+		t.Fatalf("expected Path B TerminalChatOverlay cleared on pane %q", paneID)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1440, 860)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.OpenLeftPane(LeftBots)
+	if sh.LeftPane() == LeftBots {
+		t.Fatal("LeftBots must not open while BotsEnabled is false")
+	}
+	if sh.OpenBotHomePane("bot-1") != nil {
+		t.Fatal("OpenBotHomePane must return nil while BotsEnabled is false")
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("expected BasicModeClean=true when BotsEnabled=false, got %+v", d)
+	}
+
+	sh.OpenSettings()
+	sh.selectSettingsSection(sectionADE)
+	tt.Frame()
+	if !tt.HasText("Native Chat") || !tt.HasText("Bots Plugin") {
+		t.Fatal("expected Native Chat and Bots Plugin headings in Settings > ADE & Plugins")
+	}
+
+	chatTab := sh.OpenChatTab("Settings Sync Chat")
+	sh.setChatDefaultAgent("codex")
+	sh.toggleChatQueueFollowUps()
+	sh.setChatContentWidth(config.ChatContentWidthWide)
+	sh.adjustChatFontScale(10)
+	tt.Frame()
+
+	gotSettings := sh.Settings()
+	if gotSettings.EffectiveChatDefaultAgent() != "codex" ||
+		gotSettings.ChatQueueFollowUpsEnabled() ||
+		gotSettings.EffectiveChatContentWidth() != config.ChatContentWidthWide ||
+		gotSettings.EffectiveChatFontScale() != 110 {
+		t.Fatalf("unexpected persisted chat settings: %+v", gotSettings)
+	}
+	if sess := sh.ChatSessionForTab(chatTab); sess == nil ||
+		sess.FontScale.Peek() != 110 ||
+		string(sess.ContentWidth.Peek()) != config.ChatContentWidthWide ||
+		sess.QueueFollowUps.Peek() {
+		t.Fatalf("expected chat settings propagated to open session")
+	}
+	sh.CloseChatTab(chatTab)
+
+	sh.toggleBotsEnabled()
+	sh.toggleBotsKeepDaemonAlive()
+	sh.toggleBotsAutoApproveUIActions()
+	tt.Frame()
+
+	loaded, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("reload settings: %v", err)
+	}
+	if !loaded.BotsEnabled || !loaded.BotsKeepDaemonAlive || !loaded.BotsAutoApproveUIActions {
+		t.Fatalf("expected bots settings persisted, got %+v", loaded)
+	}
+	if !sh.ADE().BotsKeepDaemonAlive() {
+		t.Fatal("expected BotsKeepDaemonAlive propagated to ADEHost")
+	}
+
+	sh.CloseSettings()
+	sh.OpenLeftPane(LeftBots)
+	tt.Frame()
+	if sh.LeftPane() != LeftBots || !tt.HasText("Bots") {
+		t.Fatalf("expected LeftBots sidebar active, pane=%q", sh.LeftPane())
+	}
+
+	mod := sh.OpenBotHomePane("bot-1")
+	tt.Frame()
+	if mod == nil || sh.Inspector() != PaneBotHome {
+		t.Fatalf("expected PaneBotHome open, mod=%v insp=%q", mod != nil, sh.Inspector())
+	}
+	sh.OpenChiefOfStaffPane()
+	tt.Frame()
+	if !tt.HasText("Chief of Staff") {
+		t.Fatal("expected Chief of Staff view inside PaneBotHome")
+	}
+
+	mod.State.WizardOpen.Set(true)
+	tt.Frame()
+	if !tt.HasText("Create New Bot") {
+		t.Fatal("expected CreationWizardView overlay rendered when WizardOpen=true")
+	}
+	mod.State.WizardOpen.Set(false)
+	tt.Frame()
+
+	activeTermTab := sh.Workspace().ActiveTabID()
+	bgChatTab := sh.OpenBotChatTab("bot-1", "thread-1", "Bot Thread", false)
+	if bgChatTab == "" || sh.ActiveChatTabID() != "" {
+		t.Fatalf("background OpenBotChatTab must not steal active tab, bg=%q active=%q",
+			bgChatTab, sh.ActiveChatTabID())
+	}
+	bgTermTab, err := sh.OpenBotWorkerTerminal("bot-1", "worker-1", wsDir, false)
+	if err != nil || bgTermTab == "" {
+		t.Fatalf("OpenBotWorkerTerminal(focus=false): tab=%q err=%v", bgTermTab, err)
+	}
+	if sh.Workspace().ActiveTabID() != activeTermTab {
+		t.Fatalf("background worker terminal stole active tab: got %q want %q",
+			sh.Workspace().ActiveTabID(), activeTermTab)
+	}
+	sh.CloseChatTab(bgChatTab)
+
+	if err := sh.SetBotsEnabled(false); err != nil {
+		t.Fatalf("SetBotsEnabled(false): %v", err)
+	}
+	tt.Frame()
+	if sh.BotsEnabled() {
+		t.Fatal("expected BotsEnabled=false after disabling")
+	}
+	if sh.LeftPane() != LeftFiles {
+		t.Fatalf("expected LeftPane switched back to LeftFiles, got %q", sh.LeftPane())
+	}
+	if sh.Inspector() == PaneBotHome {
+		t.Fatal("expected PaneBotHome closed after disabling Bots")
+	}
+	if sh.ADE().BotsModule() != nil {
+		t.Fatal("expected ADEHost BotsModule cleared after disabling Bots")
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("expected BasicModeClean=true after disabling Bots, got %+v", d)
+	}
+	assertReactiveClean(t, tt)
+}

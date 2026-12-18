@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -128,7 +130,9 @@ type ShellConfig struct {
 	PDFNativeViewer        pdf.NativeViewerHook
 	PDFSystemLauncher      pdf.SystemLauncherHook
 	DaemonDialer           DaemonDialFunc
+	DaemonSpawner          DaemonSpawnFunc
 	DaemonClientConfig     ipc.ClientConfig
+	BotsActions            botsui.BotActions
 }
 
 type shellUICtxBinding struct {
@@ -196,6 +200,13 @@ type Shell struct {
 	confirmCloseOpen           *ui.Signal[bool]
 	gitDiffRev                 *ui.Signal[uint64]
 	activeCWD                  *ui.Signal[string]
+	chatTabs                   *ui.Signal[[]chatTabEntry]
+	activeChatTab              *ui.Signal[string]
+	splitChatID                string
+	botsEnabledSig             *ui.Signal[bool]
+	botsRev                    *ui.Signal[uint64]
+	chatSeq                    atomic.Uint64
+	paneCovers                 map[string]*chatui.SessionState
 	uiCtx                      atomic.Pointer[shellUICtxBinding]
 
 	win          *mygo.Window
@@ -332,6 +343,10 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		confirmCloseOpen:           ui.NewSignal(false),
 		gitDiffRev:                 ui.NewSignal[uint64](0),
 		activeCWD:                  ui.NewSignal(initialDir),
+		chatTabs:                   ui.NewSignalFunc[[]chatTabEntry](nil, nil),
+		activeChatTab:              ui.NewSignal(""),
+		botsEnabledSig:             ui.NewSignal(settings.BotsEnabled),
+		botsRev:                    ui.NewSignal[uint64](0),
 	}
 
 	if err := sh.initWorkbench(ctx); err != nil {
@@ -740,6 +755,7 @@ func (sh *Shell) Close() error {
 	if sh.store != nil && sh.workspace != nil {
 		sh.saveLayoutSnapshot(context.Background())
 	}
+	sh.clearAllTerminalChatCovers()
 	sh.closeWorkbench()
 	if sh.workspace != nil {
 		return sh.workspace.Close()
@@ -859,7 +875,12 @@ func (sh *Shell) SetMode(mode ViewMode) {
 func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
 
 // SetInspector switches the secondary pane in ModeSplit.
-func (sh *Shell) SetInspector(pane InspectorPane) { sh.inspector.Set(pane) }
+func (sh *Shell) SetInspector(pane InspectorPane) {
+	if pane == PaneChat {
+		sh.ensureSplitChatSession("")
+	}
+	sh.inspector.Set(pane)
+}
 
 // OpenCommandPalette opens the modal command palette.
 func (sh *Shell) OpenCommandPalette() { sh.paletteState.OpenPalette() }
@@ -968,6 +989,9 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
 	tab, err := sh.workspace.OpenTab(ctx, sh.defaultLaunchSpec())
 	if err != nil {
 		return termcontract.TabState{}, err
@@ -981,6 +1005,9 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 func (sh *Shell) SelectTab(tabID string) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
+	}
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
 	}
 	if err := sh.workspace.SelectTab(tabID); err != nil {
 		return err
@@ -1008,6 +1035,9 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
 	tab, err := sh.workspace.UndoCloseTab(ctx)
 	if err != nil {
 		return termcontract.TabState{}, err
@@ -1024,6 +1054,10 @@ func (sh *Shell) SplitActivePane(
 ) (termcontract.TabState, error) {
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
+	}
+	if sh.activeChatTab != nil && sh.activeChatTab.Peek() != "" {
+		sh.activeChatTab.Set("")
+		sh.reattachActiveTerminalTab()
 	}
 	tab, ok := sh.workspace.Manager().Tab(sh.workspace.ActiveTabID())
 	if !ok {
@@ -1099,6 +1133,9 @@ func (sh *Shell) bumpChrome() {
 }
 
 func (sh *Shell) hasTerminalVisible() bool {
+	if sh.ActiveChatTabID() != "" || sh.ActivePaneHasChatCover() {
+		return false
+	}
 	m := sh.mode.Peek()
 	return m == ModeSplit || m == ModeTerminal
 }
@@ -1151,6 +1188,7 @@ var shellShortcuts = []shellShortcut{
 	{ui.Cmd, ui.KeyEqual, func(sh *Shell) { sh.adjustTerminalFontSize(1) }},
 	{ui.Cmd, ui.KeyMinus, func(sh *Shell) { sh.adjustTerminalFontSize(-1) }},
 	{ui.Cmd, ui.Key0, (*Shell).resetTerminalFontSize},
+	{ui.Cmd | ui.Shift, ui.KeyJ, func(sh *Shell) { sh.ToggleTerminalChatCover() }},
 }
 
 func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
@@ -1170,6 +1208,10 @@ func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
 func (sh *Shell) closeActiveTabOrSettings() {
 	if sh.SettingsActive() {
 		sh.CloseSettings()
+		return
+	}
+	if chatID := sh.ActiveChatTabID(); chatID != "" {
+		sh.CloseChatTab(chatID)
 		return
 	}
 	if sh.workspace == nil {
@@ -1482,6 +1524,7 @@ func (sh *Shell) renderShellRoot() {
 
 		sh.renderCommandPalette(tokens)
 		sh.renderConfirmCloseDialog(tokens)
+		sh.renderNewBotWizardOverlay(tokens)
 	})
 }
 
@@ -1598,7 +1641,27 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 		).Children(func() {
 			ui.Dynamic(func() {
 				mode := sh.mode.Get()
+				activeChat := sh.activeChatTab.Get()
+				insp := sh.inspector.Get()
 				ui.Untrack(func() struct{} {
+					if activeChat != "" {
+						if mode == ModeSplit && insp != PaneChat {
+							ui.SplitPercent(
+								sh.splitPercent,
+								func() { sh.renderChatTabPane(tokens, activeChat) },
+								func() { sh.renderInspectorPane(tokens) },
+							).Limits(ui.SplitLimits{
+								FirstMin:  240,
+								SecondMin: 320,
+							}).Style(
+								s.Width(s.Fill),
+								s.Height(s.Fill),
+							)
+							return struct{}{}
+						}
+						sh.renderChatTabPane(tokens, activeChat)
+						return struct{}{}
+					}
 					switch mode {
 					case ModeTerminal:
 						sh.renderTerminalPane(tokens)
@@ -1645,6 +1708,9 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			if sh.settingsOpen.Get() && sh.settingsActive.Get() {
 				return settingsTabID
 			}
+			if chatID := sh.activeChatTab.Get(); chatID != "" {
+				return chatID
+			}
 			if sh.workspace == nil {
 				return "legacy"
 			}
@@ -1670,6 +1736,10 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		RenderTabIcon: func(tab kit.TabItem) {
 			if tab.ID == settingsTabID {
+				return
+			}
+			if strings.HasPrefix(tab.ID, chatTabPrefix) {
+				icons.Render(icons.Agent, smallIcon)
 				return
 			}
 			icons.Render(icons.Terminal, smallIcon)
@@ -1716,7 +1786,12 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				sh.bumpTabs()
 				return
 			}
+			if strings.HasPrefix(id, chatTabPrefix) {
+				sh.ActivateChatTab(id)
+				return
+			}
 			sh.settingsActive.Set(false)
+			sh.activeChatTab.Set("")
 			_ = sh.SelectTab(id)
 		},
 		OnClose: func(id string) {
@@ -1724,11 +1799,16 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				sh.CloseSettings()
 				return
 			}
+			if strings.HasPrefix(id, chatTabPrefix) {
+				sh.CloseChatTab(id)
+				return
+			}
 			_ = sh.CloseTab(id)
 		},
 		OnNewTab: func() {
 			sh.newMenuOpen.Set(false)
 			sh.settingsActive.Set(false)
+			sh.activeChatTab.Set("")
 			_, _ = sh.NewTab(context.Background())
 		},
 		Trailing: func() {
@@ -1850,6 +1930,9 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 		if sh.settingsOpen.Peek() {
 			tabCount++
 		}
+		if sh.chatTabs != nil {
+			tabCount += len(sh.chatTabs.Peek())
+		}
 		if tabCount > 0 {
 			menuLeft = min(float32(44+tabCount*154), 640)
 		}
@@ -1870,6 +1953,15 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyTabsNew), sh.shortcutFor(config.ActionNewTab), func() {
 				sh.settingsActive.Set(false)
 				_, _ = sh.NewTab(context.Background())
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyChatNewTab), "", func() {
+				sh.OpenChatTab("")
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyChatSplitRight), "", func() {
+				sh.OpenSplitChat("")
+			})
+			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyChatToggleTerminalCover), "Ctrl+Shift+J", func() {
+				sh.ToggleTerminalChatCover()
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
 				sh.settingsActive.Set(false)
@@ -1969,6 +2061,7 @@ func renderMenuSeparator(tokens kit.Tokens) {
 func (sh *Shell) titleBarTabs() []kit.TabItem {
 	_ = sh.tabsRev.Get()
 	settingsOpen := sh.settingsOpen.Get()
+	chatEntries := sh.chatTabs.Get()
 	var items []kit.TabItem
 	if sh.workspace == nil {
 		items = []kit.TabItem{{
@@ -1978,7 +2071,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		}}
 	} else {
 		raw := sh.workspace.Tabs()
-		items = make([]kit.TabItem, 0, len(raw)+1)
+		items = make([]kit.TabItem, 0, len(raw)+len(chatEntries)+1)
 		for i, tab := range raw {
 			title := strings.TrimSpace(tab.Title)
 			if isGenericShellTitle(title) {
@@ -1990,6 +2083,13 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 				Closable: len(raw) > 1,
 			})
 		}
+	}
+	for _, c := range chatEntries {
+		items = append(items, kit.TabItem{
+			ID:       c.ID,
+			Title:    c.Title,
+			Closable: true,
+		})
 	}
 	if settingsOpen {
 		items = append(items, kit.TabItem{
@@ -2117,6 +2217,16 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 						})
 						return struct{}{}
 					}
+				case PaneChat:
+					if sh.wb != nil {
+						sh.renderSplitChatPane(tokens)
+						return struct{}{}
+					}
+				case PaneBotHome:
+					if sh.wb != nil && sh.BotsEnabled() {
+						sh.renderBotHomePane(tokens)
+						return struct{}{}
+					}
 				case PaneDiff:
 					sh.renderClosableInspector(tokens, sh.inspectorURI, icons.GitDiff, sh.renderDiffPane)
 					return struct{}{}
@@ -2131,6 +2241,17 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 func (sh *Shell) renderClosableInspector(
 	tokens kit.Tokens,
 	title, iconName string,
+	body func(),
+) {
+	sh.renderClosableInspectorWithClose(tokens, title, iconName, func() {
+		sh.SetMode(ModeTerminal)
+	}, body)
+}
+
+func (sh *Shell) renderClosableInspectorWithClose(
+	tokens kit.Tokens,
+	title, iconName string,
+	onClose func(),
 	body func(),
 ) {
 	iconSize := float32(tokens.Ruler.IconGlyphSize) - 2
@@ -2148,7 +2269,9 @@ func (sh *Shell) renderClosableInspector(
 			},
 			Actions: func() {
 				sh.renderTitleIconAction(tokens, "Close panel", nil, func() {
-					sh.SetMode(ModeTerminal)
+					if onClose != nil {
+						onClose()
+					}
 				}, func() {
 					icons.Render(icons.Close, iconSize-2)
 				})
@@ -2288,6 +2411,40 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Shortcut: sh.shortcutFor(config.ActionSettings),
 		},
 		{
+			ID:       "chat.new",
+			Title:    sh.tr.T(i18n.KeyChatNewTab),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTabs),
+			Keywords: "chat native agent conversation 对话 聊天",
+		},
+		{
+			ID:       "chat.split",
+			Title:    sh.tr.T(i18n.KeyChatSplitRight),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
+			Keywords: "chat split right btw 对话 分屏",
+		},
+		{
+			ID:       "chat.toggle_terminal_cover",
+			Title:    sh.tr.T(i18n.KeyChatToggleTerminalCover),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTerminal),
+			Keywords: "chat terminal cover overlay pty 终端 覆盖",
+			Shortcut: "Ctrl+Shift+J",
+			Disabled: sh.workspace == nil,
+		},
+		{
+			ID:       "bots.home",
+			Title:    sh.tr.T(i18n.KeyBotsHome),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
+			Keywords: "bots home assistant plugin 机器人 主页",
+			Disabled: !sh.BotsEnabled(),
+		},
+		{
+			ID:       "bots.chief_of_staff",
+			Title:    sh.tr.T(i18n.KeyBotsChiefOfStaff),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
+			Keywords: "bots chief of staff digest needs you 机器人 总管 简报",
+			Disabled: !sh.BotsEnabled(),
+		},
+		{
 			ID:       "ade.views",
 			Title:    sh.st("ADE: Declarative Views", "ADE: 声明式视图"),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
@@ -2395,6 +2552,16 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	case "workbench.review":
 		sh.settingsActive.Set(false)
 		sh.ToggleGitReview()
+	case "chat.new":
+		sh.OpenChatTab("")
+	case "chat.split":
+		sh.OpenSplitChat("")
+	case "chat.toggle_terminal_cover":
+		sh.ToggleTerminalChatCover()
+	case "bots.home":
+		sh.OpenBotHomePane("")
+	case "bots.chief_of_staff":
+		sh.OpenChiefOfStaffPane()
 	case "ade.views":
 		sh.settingsActive.Set(false)
 		sh.OpenDeclarativePane()

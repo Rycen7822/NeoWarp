@@ -13,6 +13,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	"github.com/egoist/mygo/ui"
 )
@@ -979,4 +981,234 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 		t.Fatalf("next frame re-opened ResearchWorkbench after partial teardown error: %+v", d)
 	}
 	assertReactiveClean(t, tt)
+}
+
+type fakeDaemonProc struct {
+	closed atomic.Bool
+	done   chan struct{}
+	onStop func()
+}
+
+func newFakeDaemonProc(onStop func()) *fakeDaemonProc {
+	return &fakeDaemonProc{done: make(chan struct{}), onStop: onStop}
+}
+
+func (f *fakeDaemonProc) Done() <-chan struct{} {
+	return f.done
+}
+
+func (f *fakeDaemonProc) Crash() {
+	if f.closed.CompareAndSwap(false, true) {
+		if f.onStop != nil {
+			f.onStop()
+		}
+		close(f.done)
+	}
+}
+
+func (f *fakeDaemonProc) Close() error {
+	f.Crash()
+	return nil
+}
+
+func TestADEHostBotsDisabledBasicModeClean(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	botDir := filepath.Join(dataDir, "bots", "planner")
+	if err := os.MkdirAll(botDir, 0o755); err != nil {
+		t.Fatalf("mkdir bots dir: %v", err)
+	}
+	soulPath := filepath.Join(botDir, "SOUL.md")
+	const soulContent = "# Planner Bot\nKeep disk data intact.\n"
+	if err := os.WriteFile(soulPath, []byte(soulContent), 0o600); err != nil {
+		t.Fatalf("write SOUL.md: %v", err)
+	}
+
+	var suspendCalls atomic.Int32
+	var suspendTrue atomic.Bool
+	var shutdownCalls atomic.Int32
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-test"})
+	srv.Register(rpcv1.MethodBotRuntimeSuspend, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Suspended bool `json:"suspended"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		suspendCalls.Add(1)
+		suspendTrue.Store(p.Suspended)
+		return map[string]any{"suspended": p.Suspended}, nil
+	})
+	srv.Register(rpcv1.MethodDaemonShutdown, func(_ context.Context, _ json.RawMessage) (any, error) {
+		shutdownCalls.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	var daemonUp atomic.Bool
+	var spawnCount atomic.Int32
+	var lastProc atomic.Pointer[fakeDaemonProc]
+
+	newTestHost := func(keepAlive bool) *ADEHost {
+		ade, err := NewADEHost(ADEHostConfig{
+			DataDir:             dataDir,
+			BotsKeepDaemonAlive: keepAlive,
+			DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+				spawnCount.Add(1)
+				daemonUp.Store(true)
+				p := newFakeDaemonProc(func() { daemonUp.Store(false) })
+				lastProc.Store(p)
+				return p, nil
+			},
+			DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+				if !daemonUp.Load() {
+					return nil, errors.New("daemon not running")
+				}
+				cSide, sSide := net.Pipe()
+				go func() {
+					_ = srv.ServeConn(ctx, sSide)
+				}()
+				return ipc.NewClient(cSide, cfg), nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewADEHost: %v", err)
+		}
+		return ade
+	}
+
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-bots-clean-test`}
+	ade := newTestHost(false)
+	defer func() { _ = ade.Close(ctx) }()
+
+	if d := ade.Diagnostics(); !d.BasicModeClean || d.OptionalProcesses != 0 ||
+		d.BotsActive || d.ChatActive || d.BotsDaemonSpawned || d.DaemonConnected {
+		t.Fatalf("startup diagnostics not clean: %+v", d)
+	}
+	if ade.BotsModule() != nil || spawnCount.Load() != 0 {
+		t.Fatalf("expected lazy bots module and 0 spawns at startup")
+	}
+
+	if mod := ade.EnableBots(nil); mod == nil {
+		t.Fatal("EnableBots returned nil")
+	}
+	if _, err := ade.EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+	if spawnCount.Load() != 1 {
+		t.Fatalf("spawnCount = %d, want 1", spawnCount.Load())
+	}
+	if d := ade.Diagnostics(); d.BasicModeClean || !d.BotsActive || !d.BotsDaemonSpawned ||
+		!d.DaemonConnected || d.OptionalProcesses != 1 {
+		t.Fatalf("expected active bots + spawned daemon diagnostics, got %+v", d)
+	}
+	proc1 := lastProc.Load()
+
+	if err := ade.DisableBots(ctx); err != nil {
+		t.Fatalf("DisableBots: %v", err)
+	}
+	if suspendCalls.Load() != 1 || !suspendTrue.Load() {
+		t.Fatalf("expected bot.runtime.suspend(true), calls=%d suspended=%v",
+			suspendCalls.Load(), suspendTrue.Load())
+	}
+	if shutdownCalls.Load() != 1 {
+		t.Fatalf("expected daemon.shutdown on DisableBots, got %d", shutdownCalls.Load())
+	}
+	if !proc1.closed.Load() {
+		t.Fatal("expected spawned daemon process handle closed on DisableBots")
+	}
+	if ade.BotsModule() != nil || ade.BotsEnabled() {
+		t.Fatal("expected BotsModule nil and BotsEnabled false after DisableBots")
+	}
+	if d := ade.Diagnostics(); !d.BasicModeClean || d.OptionalProcesses != 0 ||
+		d.BotsActive || d.BotsDaemonSpawned || d.DaemonConnected {
+		t.Fatalf("expected BasicModeClean=true after DisableBots, got %+v", d)
+	}
+	gotSoul, err := os.ReadFile(soulPath)
+	if err != nil || string(gotSoul) != soulContent {
+		t.Fatalf("expected disk bot files preserved after DisableBots, got err=%v content=%q", err, string(gotSoul))
+	}
+
+	ade.SetBotsKeepDaemonAlive(true)
+	_ = ade.EnableBots(nil)
+	if _, err := ade.EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning keepAlive disable check: %v", err)
+	}
+	procDisableKA := lastProc.Load()
+	if err := ade.DisableBots(ctx); err != nil {
+		t.Fatalf("DisableBots with BotsKeepDaemonAlive=true: %v", err)
+	}
+	if !procDisableKA.closed.Load() {
+		t.Fatal("expected DisableBots to stop daemon even when BotsKeepDaemonAlive=true")
+	}
+	if d := ade.Diagnostics(); !d.BasicModeClean || d.BotsDaemonSpawned || d.DaemonConnected {
+		t.Fatalf("expected BasicModeClean=true after DisableBots with keepAlive=true, got %+v", d)
+	}
+
+	_ = ade.EnableBots(nil)
+	if _, err := ade.EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning crash check: %v", err)
+	}
+	spawnsBeforeCrash := spawnCount.Load()
+	procCrash := lastProc.Load()
+	procCrash.Crash()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if d := ade.Diagnostics(); !d.BotsDaemonSpawned && !d.DaemonConnected {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d := ade.Diagnostics(); d.BotsDaemonSpawned || d.DaemonConnected {
+		t.Fatalf("expected unexpected daemon exit to clear daemonProc/client, got %+v", d)
+	}
+	if _, err := ade.EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning respawn after crash: %v", err)
+	}
+	if spawnCount.Load() != spawnsBeforeCrash+1 {
+		t.Fatalf("expected daemon respawn after crash, spawns=%d want=%d",
+			spawnCount.Load(), spawnsBeforeCrash+1)
+	}
+
+	proc2 := lastProc.Load()
+	prevShutdowns := shutdownCalls.Load()
+	if err := ade.Close(ctx); err != nil {
+		t.Fatalf("Close with BotsKeepDaemonAlive: %v", err)
+	}
+	if proc2.closed.Load() || shutdownCalls.Load() != prevShutdowns {
+		t.Fatalf("expected spawned daemon preserved when BotsKeepDaemonAlive=true, closed=%v shutdowns=%d",
+			proc2.closed.Load(), shutdownCalls.Load())
+	}
+	if ade.DaemonConnected() || ade.BotsModule() != nil {
+		t.Fatal("expected local client disconnected and bots module cleared on Close")
+	}
+	_ = proc2.Close()
+
+	adeShared := newTestHost(false)
+	defer func() { _ = adeShared.Close(ctx) }()
+	if sess := adeShared.OpenChatSession("chat-1", "Chat 1"); sess == nil {
+		t.Fatal("OpenChatSession returned nil")
+	}
+	_ = adeShared.EnableBots(nil)
+	if _, err := adeShared.EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning shared: %v", err)
+	}
+	proc3 := lastProc.Load()
+	if err := adeShared.DisableBots(ctx); err != nil {
+		t.Fatalf("DisableBots while chat active: %v", err)
+	}
+	if !adeShared.DaemonConnected() || proc3.closed.Load() {
+		t.Fatal("expected shared daemon preserved when Chat session is still active")
+	}
+	if adeShared.BotsEnabled() || adeShared.BotsModule() != nil {
+		t.Fatal("expected Bots disabled even while Chat keeps daemon alive")
+	}
+	if err := adeShared.DeactivateAllOptional(ctx); err != nil {
+		t.Fatalf("DeactivateAllOptional shared: %v", err)
+	}
+	if !proc3.closed.Load() {
+		t.Fatal("expected spawned daemon closed after DeactivateAllOptional")
+	}
+	if d := adeShared.Diagnostics(); !d.BasicModeClean || d.ChatActive || d.BotsActive || d.DaemonConnected {
+		t.Fatalf("expected BasicModeClean=true after DeactivateAllOptional, got %+v", d)
+	}
 }

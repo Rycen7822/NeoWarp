@@ -148,6 +148,9 @@ func TestCatalogCoversRequiredDomains(t *testing.T) {
 		KeyGitReviewTitle, KeyGitWorkingTreeView, KeyGitToolChangesView,
 		KeyProjectsTitle, KeyProjectsShowHidden72h,
 		KeyDiagTitle, KeyDiagMinidumpCaptured, KeyDiagSanitizedBadge,
+		KeyChatTitle, KeyChatNewTab, KeyChatToggleTerminalCover,
+		KeyBotsTitle, KeyBotsHome, KeyBotsChiefOfStaff,
+		KeySettingsChatHeading, KeySettingsBotsHeading, KeySettingsBotsEnabled,
 	}
 	for _, loc := range SupportedLocales() {
 		for _, k := range requiredKeys {

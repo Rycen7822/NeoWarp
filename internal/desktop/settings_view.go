@@ -87,7 +87,8 @@ var settingsNavItems = []settingsNavEntry{
 		label:   "ADE & Plugins",
 		labelZh: "ADE 与插件",
 		keywords: "ade plugins declarative views approvals research runtime deactivate " +
-			"插件 视图 审批 研究 停用",
+			"chat agent queue follow up width font scale bots daemon keep alive auto approve " +
+			"插件 视图 审批 研究 停用 对话 聊天 智能体 队列 宽度 缩放 机器人 守护进程",
 	},
 	{
 		id:      sectionPrivacy,
@@ -1380,6 +1381,94 @@ func (sh *Shell) renderSettingsFeaturesSection(tokens kit.Tokens) {
 }
 
 func (sh *Shell) renderSettingsADESection(tokens kit.Tokens) {
+	sh.mu.RLock()
+	st := sh.settings
+	sh.mu.RUnlock()
+
+	renderSettingsHeading(tokens, sh.tr.T(i18n.KeySettingsChatHeading))
+	renderSettingsSelectRow(
+		tokens,
+		sh.tr.T(i18n.KeySettingsChatDefaultAgent),
+		sh.tr.T(i18n.KeySettingsChatDefaultAgentDesc),
+		"Chat default agent",
+		200,
+		st.EffectiveChatDefaultAgent(),
+		[]settingsSelectOption{
+			{value: "", label: sh.tr.T(i18n.KeySettingsChatAgentAuto)},
+			{value: "codex", label: "Codex"},
+			{value: "pi", label: "Pi"},
+			{value: "agy", label: "AGY"},
+			{value: "claude", label: "Claude"},
+		},
+		sh.setChatDefaultAgent,
+	)
+	renderSettingsToggleRow(
+		tokens,
+		sh.tr.T(i18n.KeySettingsChatQueueFollowUps),
+		sh.tr.T(i18n.KeySettingsChatQueueFollowUpsDesc),
+		"Queue follow-up messages",
+		st.ChatQueueFollowUpsEnabled(),
+		sh.toggleChatQueueFollowUps,
+	)
+	curWidth := st.EffectiveChatContentWidth()
+	renderSettingsRow(
+		tokens,
+		sh.tr.T(i18n.KeySettingsChatContentWidth),
+		sh.tr.T(i18n.KeySettingsChatContentWidthDesc),
+		func() {
+			sh.renderSettingsChoice(tokens, sh.tr.T(i18n.KeySettingsChatWidthDefault), curWidth == config.ChatContentWidthDefault, func() {
+				sh.setChatContentWidth(config.ChatContentWidthDefault)
+			})
+			sh.renderSettingsChoice(tokens, sh.tr.T(i18n.KeySettingsChatWidthWide), curWidth == config.ChatContentWidthWide, func() {
+				sh.setChatContentWidth(config.ChatContentWidthWide)
+			})
+			sh.renderSettingsChoice(tokens, sh.tr.T(i18n.KeySettingsChatWidthFull), curWidth == config.ChatContentWidthFull, func() {
+				sh.setChatContentWidth(config.ChatContentWidthFull)
+			})
+		},
+	)
+	renderSettingsRow(
+		tokens,
+		sh.tr.T(i18n.KeySettingsChatFontScale),
+		sh.tr.T(i18n.KeySettingsChatFontScaleDesc),
+		func() {
+			sh.renderSettingsStepper(
+				tokens,
+				fmt.Sprintf("%d%%", st.EffectiveChatFontScale()),
+				func() { sh.adjustChatFontScale(-5) },
+				func() { sh.adjustChatFontScale(5) },
+			)
+		},
+	)
+
+	renderSettingsDivider(tokens)
+	renderSettingsHeading(tokens, sh.tr.T(i18n.KeySettingsBotsHeading))
+	renderSettingsToggleRow(
+		tokens,
+		sh.tr.T(i18n.KeySettingsBotsEnabled),
+		sh.tr.T(i18n.KeySettingsBotsEnabledDesc),
+		"Enable Bots plugin",
+		st.BotsEnabled,
+		sh.toggleBotsEnabled,
+	)
+	renderSettingsToggleRow(
+		tokens,
+		sh.tr.T(i18n.KeySettingsBotsKeepDaemonAlive),
+		sh.tr.T(i18n.KeySettingsBotsKeepDaemonAliveDesc),
+		"Keep background daemon alive",
+		st.BotsKeepDaemonAlive,
+		sh.toggleBotsKeepDaemonAlive,
+	)
+	renderSettingsToggleRow(
+		tokens,
+		sh.tr.T(i18n.KeySettingsBotsAutoApproveUI),
+		sh.tr.T(i18n.KeySettingsBotsAutoApproveUIDesc),
+		"Auto-approve Bot UI actions",
+		st.BotsAutoApproveUIActions,
+		sh.toggleBotsAutoApproveUIActions,
+	)
+
+	renderSettingsDivider(tokens)
 	diag := sh.ADEDiagnostics()
 	renderSettingsHeading(tokens, sh.st("On-Demand ADE Modules", "按需 ADE 模块"))
 	renderSettingsRow(

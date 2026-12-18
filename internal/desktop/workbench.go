@@ -35,16 +35,19 @@ type LeftPane string
 const (
 	LeftFiles    LeftPane = "files"
 	LeftProjects LeftPane = "projects"
+	LeftBots     LeftPane = "bots"
 )
 
 // Additional P1b right-hand workbench inspector panes alongside PaneEditor/PaneDiff,
-// plus on-demand ADE panes (Declarative, Approvals, Research).
+// plus on-demand ADE panes (Declarative, Approvals, Research, Chat, BotHome).
 const (
 	PanePreview     InspectorPane = "preview"
 	PaneReview      InspectorPane = "review"
 	PaneDeclarative InspectorPane = "declarative"
 	PaneApprovals   InspectorPane = "approvals"
 	PaneResearch    InspectorPane = "research"
+	PaneChat        InspectorPane = "chat"
+	PaneBotHome     InspectorPane = "bot_home"
 )
 
 type workbench struct {
@@ -175,7 +178,10 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		PDFNativeViewer:        sh.cfg.PDFNativeViewer,
 		PDFSystemLauncher:      sh.cfg.PDFSystemLauncher,
 		DaemonDialer:           sh.cfg.DaemonDialer,
+		DaemonSpawner:          sh.cfg.DaemonSpawner,
 		DaemonClientConfig:     sh.cfg.DaemonClientConfig,
+		BotsKeepDaemonAlive:    stCopy.BotsKeepDaemonAlive,
+		BotsActions:            sh.cfg.BotsActions,
 		OnCopy:                 wb.onCopyText,
 	})
 	if adeErr != nil {
@@ -313,6 +319,14 @@ func (sh *Shell) LeftPane() LeftPane { return sh.wb.leftPane.Peek() }
 
 // OpenLeftPane expands the shared left sidebar and selects pane without altering width.
 func (sh *Shell) OpenLeftPane(pane LeftPane) {
+	if pane == LeftBots {
+		if !sh.BotsEnabled() {
+			return
+		}
+		if sh.ensureBotsModule() != nil {
+			sh.bumpBots()
+		}
+	}
 	sh.wb.leftPane.Set(pane)
 	sh.wb.leftSidebar.SetOpen(true)
 }
@@ -397,11 +411,33 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return nil
 	}
+	sh.clearAllTerminalChatCovers()
+	wasChat := sh.ActiveChatTabID() != ""
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	if sh.chatTabs != nil {
+		sh.chatTabs.Set(nil)
+	}
+	sh.mu.Lock()
+	sh.splitChatID = ""
+	sh.mu.Unlock()
+	if wasChat {
+		sh.reattachActiveTerminalTab()
+	}
+	if sh.botsEnabledSig != nil {
+		sh.botsEnabledSig.Set(false)
+	}
+	if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftBots {
+		sh.wb.leftPane.Set(LeftFiles)
+	}
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
 	switch sh.inspector.Peek() {
-	case PaneDeclarative, PaneApprovals, PaneResearch:
+	case PaneDeclarative, PaneApprovals, PaneResearch, PaneChat, PaneBotHome:
 		sh.inspector.Set(PaneEditor)
 	}
+	sh.bumpBots()
+	sh.bumpTabs()
 	sh.bumpChrome()
 	return err
 }
@@ -563,11 +599,20 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 				).Children(func() {
 					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyFilesTitle), icons.FileCopy, LeftFiles)
 					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyProjectsTitle), icons.Folder, LeftProjects)
+					if sh.botsEnabledSig != nil {
+						ui.Show(sh.botsEnabledSig.Get, func() {
+							sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyBotsTitle), icons.Agent, LeftBots)
+						})
+					}
 					ui.Text(func() string {
-						if sh.wb.leftPane.Get() == LeftProjects {
+						switch sh.wb.leftPane.Get() {
+						case LeftProjects:
 							return sh.tr.T(i18n.KeyProjectsTitle)
+						case LeftBots:
+							return sh.tr.T(i18n.KeyBotsTitle)
+						default:
+							return sh.tr.T(i18n.KeyFilesTitle)
 						}
-						return sh.tr.T(i18n.KeyFilesTitle)
 					}).Style(
 						kit.ApplyUIFont(tokens.UIFont),
 						s.FontSize(tokens.UIFont.Size+1),
@@ -590,10 +635,18 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 				).Children(func() {
 					ui.Dynamic(func() {
 						pane := sh.wb.leftPane.Get()
+						botsOn := sh.botsEnabledSig != nil && sh.botsEnabledSig.Get()
 						ui.Untrack(func() struct{} {
-							if pane == LeftProjects {
+							switch pane {
+							case LeftProjects:
 								sh.renderProjectsPanel(tokens)
-							} else {
+							case LeftBots:
+								if botsOn {
+									sh.renderBotsSidebarPanel(tokens)
+								} else {
+									sh.renderFilesPanel(tokens)
+								}
+							default:
 								sh.renderFilesPanel(tokens)
 							}
 							return struct{}{}
@@ -610,6 +663,14 @@ func (sh *Shell) leftPaneIconTab(tokens kit.Tokens, label, iconName string, targ
 	sh.renderTitleIconAction(tokens, label, func() bool {
 		return sh.wb.leftPane.Get() == target
 	}, func() {
+		if target == LeftBots {
+			if !sh.BotsEnabled() {
+				return
+			}
+			if sh.ensureBotsModule() != nil {
+				sh.bumpBots()
+			}
+		}
 		sh.wb.leftPane.Set(target)
 	}, func() {
 		icons.Render(iconName, iconSz)

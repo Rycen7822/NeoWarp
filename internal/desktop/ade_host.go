@@ -5,12 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/approvals"
+	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -18,8 +26,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	"github.com/egoist/mygo/ui"
 )
@@ -31,6 +41,10 @@ var ErrDeactivated = errors.New("desktop: ade host deactivated while operation w
 
 // DaemonDialFunc connects an on-demand local JSON-RPC 2.0 client to neowarpd.
 type DaemonDialFunc func(ctx context.Context, ep ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error)
+
+// DaemonSpawnFunc launches an on-demand local neowarpd process without stealing
+// focus and returns an io.Closer handle that stops the spawned process.
+type DaemonSpawnFunc func(ctx context.Context, dataDir string, ep ipc.Endpoint) (io.Closer, error)
 
 // ADEHostConfig configures the on-demand desktop ADE module host.
 // Constructing an ADEHost spawns ZERO Node.js processes, ZERO neowarpd
@@ -64,7 +78,13 @@ type ADEHostConfig struct {
 
 	// DaemonDialer optionally overrides ipc.Dial for on-demand neowarpd IPC.
 	DaemonDialer       DaemonDialFunc
+	DaemonSpawner      DaemonSpawnFunc
 	DaemonClientConfig ipc.ClientConfig
+
+	// BotsKeepDaemonAlive preserves an on-demand spawned neowarpd across Close.
+	BotsKeepDaemonAlive bool
+	// BotsActions optionally supplies default UI action callbacks for the Bots module.
+	BotsActions botsui.BotActions
 
 	// OnCopy optionally handles clipboard copy requests from ADE panels.
 	OnCopy func(string) error
@@ -92,6 +112,10 @@ type ADEDiagnostics struct {
 	DeclarativeStreams int
 	ApprovalsPending   int
 	ApprovalsActive    bool
+	ChatActive         bool
+	ChatSessions       int
+	BotsActive         bool
+	BotsDaemonSpawned  bool
 }
 
 // DeclarativeHost wraps P2's declarative.Registry and ViewController with the
@@ -451,8 +475,14 @@ type ADEHost struct {
 	researchWB *research.WorkbenchState
 	pdfSvc     *pdf.Service
 
+	chatSessions    map[string]*chatui.SessionState
+	botsMod         *botsui.Module
+	botsEnabled     bool
+	keepDaemonAlive bool
+
 	daemonClient   *ipc.Client
 	daemonEndpoint ipc.Endpoint
+	daemonProc     io.Closer
 }
 
 // NewADEHost constructs the desktop ADE module host.
@@ -473,13 +503,14 @@ func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
 	}
 
 	return &ADEHost{
-		cfg:           cfg,
-		dataDir:       strings.TrimSpace(cfg.DataDir),
-		workspaceRoot: strings.TrimSpace(cfg.WorkspaceRoot),
-		tokens:        cfg.Tokens,
-		extHost:       extHost,
-		pluginLeases:  make(map[string][]*extensions.RuntimeLease),
-		policyEngine:  cfg.PolicyEngine,
+		cfg:             cfg,
+		dataDir:         strings.TrimSpace(cfg.DataDir),
+		workspaceRoot:   strings.TrimSpace(cfg.WorkspaceRoot),
+		tokens:          cfg.Tokens,
+		extHost:         extHost,
+		pluginLeases:    make(map[string][]*extensions.RuntimeLease),
+		policyEngine:    cfg.PolicyEngine,
+		keepDaemonAlive: cfg.BotsKeepDaemonAlive,
 	}, nil
 }
 
@@ -865,6 +896,427 @@ func (h *ADEHost) DisconnectDaemon() error {
 	return client.Close()
 }
 
+// SetBotsKeepDaemonAlive configures whether an on-demand spawned neowarpd
+// survives ADEHost.Close and DisableBots.
+func (h *ADEHost) SetBotsKeepDaemonAlive(keep bool) {
+	h.mu.Lock()
+	h.keepDaemonAlive = keep
+	h.mu.Unlock()
+}
+
+// BotsKeepDaemonAlive reports whether an on-demand spawned neowarpd is kept
+// alive across Close.
+func (h *ADEHost) BotsKeepDaemonAlive() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.keepDaemonAlive
+}
+
+// EnsureDaemonRunning connects to an existing local neowarpd or spawns one on
+// demand via procutil.HideWindow (never called automatically in basic mode).
+func (h *ADEHost) EnsureDaemonRunning(ctx context.Context, ep *ipc.Endpoint) (*ipc.Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, ipc.ErrClientClosed
+	}
+	if h.daemonClient != nil {
+		c := h.daemonClient
+		h.mu.Unlock()
+		return c, nil
+	}
+	gen := h.deactivateGen
+	dataDir := h.dataDir
+	spawner := h.cfg.DaemonSpawner
+	keepAlive := h.keepDaemonAlive
+	h.mu.Unlock()
+
+	var target ipc.Endpoint
+	if ep != nil {
+		target = *ep
+	} else {
+		var err error
+		target, err = ipc.DefaultEndpoint(dataDir)
+		if err != nil {
+			return nil, fmt.Errorf("desktop: resolve daemon ipc endpoint: %w", err)
+		}
+	}
+
+	if client, err := h.ConnectDaemon(ctx, &target); err == nil {
+		return client, nil
+	} else if errors.Is(err, ErrDeactivated) || errors.Is(err, ipc.ErrClientClosed) || ctx.Err() != nil {
+		return nil, err
+	}
+
+	if spawner == nil {
+		spawner = func(sctx context.Context, dir string, endpoint ipc.Endpoint) (io.Closer, error) {
+			return defaultSpawnDaemon(sctx, dir, endpoint, keepAlive)
+		}
+	}
+
+	var spawned io.Closer
+	h.mu.Lock()
+	alreadySpawned := h.daemonProc != nil
+	h.mu.Unlock()
+	if !alreadySpawned {
+		proc, err := spawner(ctx, dataDir, target)
+		if err != nil {
+			return nil, fmt.Errorf("desktop: spawn neowarpd: %w", err)
+		}
+		h.mu.Lock()
+		if h.closed {
+			h.mu.Unlock()
+			if proc != nil {
+				_ = proc.Close()
+			}
+			return nil, ipc.ErrClientClosed
+		}
+		if h.deactivateGen != gen {
+			h.mu.Unlock()
+			if proc != nil {
+				_ = proc.Close()
+			}
+			return nil, ErrDeactivated
+		}
+		if h.daemonProc == nil {
+			h.daemonProc = proc
+			spawned = proc
+			h.watchSpawnedDaemonLocked(proc)
+		} else if proc != nil {
+			h.mu.Unlock()
+			_ = proc.Close()
+			goto dialLoop
+		}
+		h.mu.Unlock()
+	}
+
+dialLoop:
+	var lastErr error
+	backoff := 20 * time.Millisecond
+	for attempt := 0; attempt < 25; attempt++ {
+		client, err := h.ConnectDaemon(ctx, &target)
+		if err == nil {
+			return client, nil
+		}
+		lastErr = err
+		if errors.Is(err, ErrDeactivated) || errors.Is(err, ipc.ErrClientClosed) || ctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			lastErr = ctx.Err()
+			goto dialFailed
+		case <-timer.C:
+		}
+		if backoff < 100*time.Millisecond {
+			backoff += 20 * time.Millisecond
+		}
+	}
+
+dialFailed:
+	if spawned != nil {
+		h.mu.Lock()
+		if h.daemonProc == spawned {
+			h.daemonProc = nil
+		}
+		h.mu.Unlock()
+		_ = spawned.Close()
+	}
+	return nil, lastErr
+}
+
+type daemonExitNotifier interface {
+	Done() <-chan struct{}
+}
+
+func (h *ADEHost) watchSpawnedDaemonLocked(proc io.Closer) {
+	notifier, ok := proc.(daemonExitNotifier)
+	if !ok {
+		return
+	}
+	doneCh := notifier.Done()
+	if doneCh == nil {
+		return
+	}
+	go func() {
+		<-doneCh
+		h.mu.Lock()
+		var staleClient *ipc.Client
+		if h.daemonProc == proc {
+			h.daemonProc = nil
+			staleClient = h.daemonClient
+			h.daemonClient = nil
+			h.daemonEndpoint = ipc.Endpoint{}
+		}
+		h.mu.Unlock()
+		if staleClient != nil {
+			_ = staleClient.Close()
+		}
+	}()
+}
+
+type spawnedDaemonHandle struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	once sync.Once
+}
+
+func (s *spawnedDaemonHandle) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
+}
+
+func (s *spawnedDaemonHandle) Close() error {
+	if s == nil || s.cmd == nil || s.cmd.Process == nil {
+		return nil
+	}
+	var err error
+	s.once.Do(func() {
+		select {
+		case <-s.done:
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+		err = s.cmd.Process.Kill()
+		<-s.done
+	})
+	return err
+}
+
+func defaultSpawnDaemon(_ context.Context, dataDir string, ep ipc.Endpoint, keepAlive bool) (io.Closer, error) {
+	bin, err := resolveDaemonBinary()
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, 6)
+	if strings.TrimSpace(dataDir) != "" {
+		args = append(args, "-data-dir", dataDir)
+	}
+	if strings.TrimSpace(ep.Address) != "" {
+		if ep.Kind == ipc.TransportNamedPipe {
+			args = append(args, "-pipe", ep.Address)
+		} else if ep.Kind == ipc.TransportUnixSocket {
+			args = append(args, "-socket", ep.Address)
+		}
+	}
+	if keepAlive {
+		args = append(args, "-idle-timeout", "0")
+	}
+	cmd := exec.Command(bin, args...)
+	procutil.HideWindow(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	return &spawnedDaemonHandle{cmd: cmd, done: done}, nil
+}
+
+func resolveDaemonBinary() (string, error) {
+	name := "neowarpd"
+	if runtime.GOOS == "windows" {
+		name = "neowarpd.exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(exe), name)
+		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+			return cand, nil
+		}
+	}
+	return exec.LookPath(name)
+}
+
+// OpenChatSession lazily creates or returns the reactive SessionState for id.
+func (h *ADEHost) OpenChatSession(id, title string) *chatui.SessionState {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		cleanID = "chat-default"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.chatSessions == nil {
+		h.chatSessions = make(map[string]*chatui.SessionState)
+	}
+	if existing, ok := h.chatSessions[cleanID]; ok && existing != nil {
+		return existing
+	}
+	st := chatui.NewSessionState(cleanID, title)
+	h.chatSessions[cleanID] = st
+	return st
+}
+
+// ChatSession returns the active SessionState for id without creating one.
+func (h *ADEHost) ChatSession(id string) *chatui.SessionState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.chatSessions == nil {
+		return nil
+	}
+	return h.chatSessions[strings.TrimSpace(id)]
+}
+
+// ChatSessionIDs returns sorted IDs of currently materialized chat sessions.
+func (h *ADEHost) ChatSessionIDs() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.chatSessions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(h.chatSessions))
+	for id := range h.chatSessions {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ForEachChatSession invokes fn for each currently materialized chat session.
+func (h *ADEHost) ForEachChatSession(fn func(*chatui.SessionState)) {
+	if fn == nil {
+		return
+	}
+	h.mu.Lock()
+	list := make([]*chatui.SessionState, 0, len(h.chatSessions))
+	for _, st := range h.chatSessions {
+		if st != nil {
+			list = append(list, st)
+		}
+	}
+	h.mu.Unlock()
+	for _, st := range list {
+		fn(st)
+	}
+}
+
+// CloseChatSession removes id from the active chat session map.
+func (h *ADEHost) CloseChatSession(id string) {
+	h.mu.Lock()
+	if h.chatSessions != nil {
+		delete(h.chatSessions, strings.TrimSpace(id))
+		if len(h.chatSessions) == 0 {
+			h.chatSessions = nil
+		}
+	}
+	h.mu.Unlock()
+}
+
+// CloseAllChatSessions clears all materialized chat session states.
+func (h *ADEHost) CloseAllChatSessions() {
+	h.mu.Lock()
+	h.chatSessions = nil
+	h.mu.Unlock()
+}
+
+// EnableBots lazily materializes the Bots UI Module with actions (or defaults)
+// without spawning neowarpd until an action explicitly requests it.
+func (h *ADEHost) EnableBots(actions botsui.BotActions) *botsui.Module {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if actions == nil {
+		actions = h.cfg.BotsActions
+	}
+	if h.botsMod == nil {
+		h.botsMod = botsui.NewModule(actions)
+	} else if actions != nil {
+		h.botsMod.Actions = actions
+	}
+	h.botsEnabled = true
+	return h.botsMod
+}
+
+// BotsModule returns the active Bots UI Module, or nil when Bots is disabled.
+func (h *ADEHost) BotsModule() *botsui.Module {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.botsEnabled {
+		return nil
+	}
+	return h.botsMod
+}
+
+// BotsEnabled reports whether the Bots plugin UI module is currently active.
+func (h *ADEHost) BotsEnabled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.botsEnabled
+}
+
+// DisableBots suspends the remote bot runtime via IPC (if connected), unmounts
+// the Bots UI module, shuts down and disconnects the daemon when no chat
+// sessions remain, and preserves all disk data.
+func (h *ADEHost) DisableBots(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.mu.Lock()
+	mod := h.botsMod
+	h.botsMod = nil
+	h.botsEnabled = false
+	client := h.daemonClient
+	shouldStopDaemon := len(h.chatSessions) == 0
+	h.mu.Unlock()
+
+	var errs []error
+	if client != nil {
+		rpcCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
+		_ = client.Call(rpcCtx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil)
+		cancel()
+	}
+	if mod != nil {
+		mod.Suspend()
+	}
+	if shouldStopDaemon {
+		if err := h.shutdownAndCloseDaemon(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (h *ADEHost) shutdownAndCloseDaemon(ctx context.Context) error {
+	h.mu.Lock()
+	client := h.daemonClient
+	proc := h.daemonProc
+	h.daemonProc = nil
+	h.mu.Unlock()
+
+	var errs []error
+	if proc != nil && client != nil {
+		rpcCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
+		_ = client.Call(rpcCtx, rpcv1.MethodDaemonShutdown, nil, nil)
+		cancel()
+	}
+	if err := h.DisconnectDaemon(); err != nil {
+		errs = append(errs, err)
+	}
+	if proc != nil {
+		if err := proc.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func boundedRPCCtx(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		return context.WithTimeout(context.Background(), d)
+	}
+	if _, hasDeadline := parent.Deadline(); hasDeadline {
+		return parent, func() {}
+	}
+	return context.WithTimeout(parent, d)
+}
+
 // SetTokens propagates theme token updates to any currently materialized
 // optional ADE surfaces without instantiating lazy modules.
 func (h *ADEHost) SetTokens(tokens kit.Tokens) {
@@ -911,6 +1363,10 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	rwb := h.researchWB
 	pdfSvc := h.pdfSvc
 	daemon := h.daemonClient
+	daemonProc := h.daemonProc
+	chatCount := len(h.chatSessions)
+	botsEnabled := h.botsEnabled
+	botsMod := h.botsMod
 	h.mu.Unlock()
 
 	var diag ADEDiagnostics
@@ -924,7 +1380,15 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 			}
 		}
 	}
-	diag.OptionalProcesses = diag.LiveNodeProcesses + diag.PythonKernels + diag.BrowserWorkers
+	diag.ChatSessions = chatCount
+	diag.ChatActive = chatCount > 0
+	diag.BotsActive = botsEnabled || botsMod != nil
+	diag.BotsDaemonSpawned = daemonProc != nil
+	spawnedCount := 0
+	if diag.BotsDaemonSpawned {
+		spawnedCount = 1
+	}
+	diag.OptionalProcesses = diag.LiveNodeProcesses + diag.PythonKernels + diag.BrowserWorkers + spawnedCount
 	diag.ResearchActive = rwb != nil && rwb.Active()
 	if pdfSvc != nil && !pdfSvc.Closed() {
 		diag.PDFActive = true
@@ -952,6 +1416,9 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 		!diag.ResearchActive &&
 		!diag.DaemonConnected &&
 		!diag.PDFActive &&
+		!diag.ChatActive &&
+		!diag.BotsActive &&
+		!diag.BotsDaemonSpawned &&
 		diag.DeclarativeStreams == 0
 
 	return diag
@@ -960,11 +1427,15 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 // DeactivateAllOptional tears down every active optional ADE module and returns
 // the desktop host cleanly to its zero-overhead baseline:
 //   - releases all active plugin leases and reaps all Node.js host processes
-//   - disconnects the on-demand neowarpd IPC client
+//   - suspends Bots, clears Chat sessions, and disconnects/shuts down neowarpd
 //   - closes the lazy ResearchWorkbench and releases viewport/artifact/chart memory
 //   - closes the lazy PDFService and releases retained PDF buffers
 //   - clears declarative streams and resets declarative view state
 func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
+	return h.deactivateAll(ctx, false)
+}
+
+func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -977,9 +1448,27 @@ func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
 	appState := h.approvalsState
 	h.approvalsActive = false
 	ext := h.extHost
+	wasBots := h.botsEnabled || h.botsMod != nil
+	botsMod := h.botsMod
+	h.botsMod = nil
+	h.botsEnabled = false
+	h.chatSessions = nil
+	keepAlive := respectKeepDaemonAlive && h.keepDaemonAlive && wasBots
+	client := h.daemonClient
+	if keepAlive {
+		h.daemonProc = nil
+	}
 	h.mu.Unlock()
 
 	var errs []error
+	if wasBots && !keepAlive && client != nil {
+		rpcCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
+		_ = client.Call(rpcCtx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil)
+		cancel()
+	}
+	if botsMod != nil {
+		botsMod.Suspend()
+	}
 	for _, leases := range allLeases {
 		for _, lease := range leases {
 			if err := lease.Release(ctx); err != nil {
@@ -1004,8 +1493,14 @@ func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
 		}
 	}
 
-	if err := h.DisconnectDaemon(); err != nil {
-		errs = append(errs, err)
+	if keepAlive {
+		if err := h.DisconnectDaemon(); err != nil {
+			errs = append(errs, err)
+		}
+	} else {
+		if err := h.shutdownAndCloseDaemon(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	h.CloseResearchWorkbench()
 	if err := h.ClosePDFService(); err != nil {
@@ -1024,7 +1519,7 @@ func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
 }
 
 // Close deactivates all optional ADE modules and permanently closes the
-// ExtensionHost, guaranteeing zero surviving Node.js or daemon resources.
+// ExtensionHost, preserving a spawned neowarpd only when BotsKeepDaemonAlive is set.
 func (h *ADEHost) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1040,7 +1535,7 @@ func (h *ADEHost) Close(ctx context.Context) error {
 	h.mu.Unlock()
 
 	var errs []error
-	if err := h.DeactivateAllOptional(ctx); err != nil {
+	if err := h.deactivateAll(ctx, true); err != nil {
 		errs = append(errs, err)
 	}
 	if ext != nil {

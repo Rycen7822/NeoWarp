@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
@@ -655,6 +656,60 @@ func (sh *Shell) togglePreferLowPowerGPU() {
 	sh.settingsGraphicsChanged.Set(true)
 	sh.mutateSettings(func(s *config.Settings) {
 		s.PreferLowPowerGPU = config.BoolPtr(!s.PreferLowPowerGPUEnabled())
+	})
+}
+
+func (sh *Shell) setChatDefaultAgent(agent string) {
+	clean := strings.TrimSpace(agent)
+	st := sh.mutateSettings(func(s *config.Settings) {
+		s.ChatDefaultAgent = clean
+	})
+	sh.syncChatSessionsFromSettings(st)
+}
+
+func (sh *Shell) toggleChatQueueFollowUps() {
+	st := sh.mutateSettings(func(s *config.Settings) {
+		s.ChatQueueFollowUps = config.BoolPtr(!s.ChatQueueFollowUpsEnabled())
+	})
+	sh.syncChatSessionsFromSettings(st)
+}
+
+func (sh *Shell) setChatContentWidth(width string) {
+	switch strings.TrimSpace(width) {
+	case config.ChatContentWidthDefault, config.ChatContentWidthWide, config.ChatContentWidthFull:
+	default:
+		width = config.ChatContentWidthDefault
+	}
+	st := sh.mutateSettings(func(s *config.Settings) {
+		s.ChatContentWidth = width
+	})
+	sh.syncChatSessionsFromSettings(st)
+}
+
+func (sh *Shell) adjustChatFontScale(delta int) {
+	st := sh.mutateSettings(func(s *config.Settings) {
+		cur := s.EffectiveChatFontScale()
+		s.ChatFontScale = chatui.ClampFontScale(cur + delta)
+	})
+	sh.syncChatSessionsFromSettings(st)
+}
+
+func (sh *Shell) toggleBotsEnabled() {
+	_ = sh.SetBotsEnabled(!sh.BotsEnabled())
+}
+
+func (sh *Shell) toggleBotsKeepDaemonAlive() {
+	st := sh.mutateSettings(func(s *config.Settings) {
+		s.BotsKeepDaemonAlive = !s.BotsKeepDaemonAlive
+	})
+	if sh.wb != nil && sh.wb.ade != nil {
+		sh.wb.ade.SetBotsKeepDaemonAlive(st.BotsKeepDaemonAlive)
+	}
+}
+
+func (sh *Shell) toggleBotsAutoApproveUIActions() {
+	sh.mutateSettings(func(s *config.Settings) {
+		s.BotsAutoApproveUIActions = !s.BotsAutoApproveUIActions
 	})
 }
 
