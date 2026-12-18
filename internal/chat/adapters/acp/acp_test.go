@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 )
 
 type pipeCloser struct {
@@ -265,5 +268,240 @@ func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
 		ReadOnlyMode: adapters.ReadOnlyLookAround,
 	}, ""); !errors.Is(err, ErrReadOnlyUnsupported) {
 		t.Fatalf("ACP OpenWithStream with ReadOnlyLookAround must fail closed, got %v", err)
+	}
+}
+
+func TestRegistry22CLIsParityInstructionsAndModelDiscovery(t *testing.T) {
+	specs := AllSpecs()
+	if len(specs) != 22 {
+		t.Fatalf("expected 22 ACP CLI specs, got %d", len(specs))
+	}
+	if err := ValidateRegistry(); err != nil {
+		t.Fatalf("ValidateRegistry: %v", err)
+	}
+
+	for alias, wantAgent := range map[string]string{
+		"agy":    "antigravity",
+		"auggie": "aug",
+		"mimo":   "mimo-code",
+	} {
+		got, ok := LookupSpec(alias)
+		if !ok || got.Agent != wantAgent {
+			t.Fatalf("LookupSpec(%q) = (%q, %v), want %q", alias, got.Agent, ok, wantAgent)
+		}
+	}
+
+	grokSpec, _ := LookupSpec("grok")
+	grokArgs := BuildLaunchArgs(grokSpec, adapters.SessionConfig{PermissionMode: adapters.PermissionFullAccess})
+	if !slices.Equal(grokArgs, []string{"agent", "--always-approve", "stdio"}) {
+		t.Fatalf("grok full-access args = %v, want [agent --always-approve stdio]", grokArgs)
+	}
+
+	ompSpec, _ := LookupSpec("omp")
+	ompArgs := BuildLaunchArgs(ompSpec, adapters.SessionConfig{Model: "anthropic/claude-opus"})
+	if !slices.Equal(ompArgs, []string{"acp", "--model", "anthropic/claude-opus"}) {
+		t.Fatalf("omp model args = %v", ompArgs)
+	}
+
+	checkSpec := func(agent, wantCmd string, wantArgs []string, wantDisc ModelDiscoveryMode, wantStrat InstructionStrategy) LaunchSpec {
+		t.Helper()
+		sp, ok := LookupSpec(agent)
+		if !ok {
+			t.Fatalf("missing spec %q", agent)
+		}
+		if sp.Command != wantCmd || !slices.Equal(sp.BaseArgs, wantArgs) ||
+			sp.ModelDiscovery != wantDisc || sp.Instructions.Strategy != wantStrat {
+			t.Fatalf("%s mismatch: cmd=%q args=%v disc=%q strat=%q",
+				agent, sp.Command, sp.BaseArgs, sp.ModelDiscovery, sp.Instructions.Strategy)
+		}
+		return sp
+	}
+
+	checkSpec("gemini", "gemini", []string{"--acp", "--approval-mode", "default"}, ModelDiscoveryUnavailable, InstructionWorkspaceFile)
+	checkSpec("droid", "droid", []string{"exec", "--output-format", "acp"}, ModelDiscoveryUnavailable, InstructionArgFilePair)
+	checkSpec("kiro", "kiro-cli", []string{"acp", "--agent-engine", "v3", "--auth-method", "cli"}, ModelDiscoveryCommand, InstructionSessionMeta)
+	checkSpec("cursor", "cursor-agent", []string{"--disable-auto-update", "acp"}, ModelDiscoveryInitialize, InstructionAroundSessionOpen)
+	checkSpec("cline", "cline", []string{"--acp"}, ModelDiscoveryUnavailable, InstructionWorkspaceFile)
+	checkSpec("devin", "devin", []string{"acp", "--process-model", "in-process"}, ModelDiscoverySession, InstructionWorkspaceFile)
+	checkSpec("codebuddy", "codebuddy", []string{"--acp"}, ModelDiscoveryUnavailable, InstructionWorkspaceFile)
+	dshSpec := checkSpec("dsh", "dsh", []string{"--profile", "acp"}, ModelDiscoverySession, InstructionPatchPlugin)
+	checkSpec("qoder-cn", "qoderclicn", []string{"--acp"}, ModelDiscoveryCommand, InstructionArgFilePair)
+	checkSpec("qwen-code", "qwen", []string{"--acp"}, ModelDiscoveryCommand, InstructionWorkspaceFile)
+	copilotSpec := checkSpec("copilot", "copilot", []string{"--acp"}, ModelDiscoverySession, InstructionEnvDirFile)
+	if !slices.Contains(copilotSpec.ScrubEnv, "COPILOT_ALLOW_ALL") || !slices.Contains(dshSpec.ScrubEnv, "DSH_PERMISSION_MODE") {
+		t.Fatalf("expected scrubbed env vars on copilot/dsh: copilot=%v dsh=%v", copilotSpec.ScrubEnv, dshSpec.ScrubEnv)
+	}
+
+	if (&Adapter{Agent: "cline"}).Descriptor().Capabilities.MCPInjection {
+		t.Fatal("cline Descriptor must report MCPInjection=false")
+	}
+	if (&Adapter{Agent: "devin"}).Descriptor().Capabilities.MCPInjection {
+		t.Fatal("devin Descriptor must report MCPInjection=false")
+	}
+	if (&Adapter{Agent: "aug"}).Descriptor().Capabilities.MCPInjection {
+		t.Fatal("aug Descriptor must report MCPInjection=false")
+	}
+
+	for _, unavail := range []string{"gemini", "droid", "cline", "codebuddy"} {
+		res, err := (&Adapter{Agent: unavail}).ProbeModels(context.Background(), catalog.Scope{})
+		if !errors.Is(err, catalog.ErrProbeUnavailable) || res.UnavailableReason == "" {
+			t.Fatalf("%s ProbeModels = (%+v, %v), want ErrProbeUnavailable with reason", unavail, res, err)
+		}
+	}
+
+	agySpec, _ := LookupSpec("antigravity")
+	if _, err := BuildSessionMetaForInstructions(agySpec, map[string]any{}, "stay concise"); !errors.Is(err, ErrInstructionsUnsupported) {
+		t.Fatalf("antigravity without systemPrompt.append capability must fail closed, got %v", err)
+	}
+	agyInitOK := map[string]any{
+		"agentCapabilities": map[string]any{
+			"_meta": map[string]any{
+				"antigravity": map[string]any{
+					"systemPrompt": map[string]any{"append": true},
+				},
+			},
+		},
+	}
+	agyMeta, err := BuildSessionMetaForInstructions(agySpec, agyInitOK, "stay concise")
+	if err != nil || agyMeta["antigravity"] == nil {
+		t.Fatalf("BuildSessionMetaForInstructions(antigravity) = (%+v, %v)", agyMeta, err)
+	}
+	grokMeta, err := BuildSessionMetaForInstructions(grokSpec, nil, "grok rules")
+	if err != nil || grokMeta["rules"] != "grok rules" {
+		t.Fatalf("BuildSessionMetaForInstructions(grok) = (%+v, %v)", grokMeta, err)
+	}
+	kiroSpec, _ := LookupSpec("kiro")
+	kiroMeta, err := BuildSessionMetaForInstructions(kiroSpec, nil, "kiro rules")
+	if err != nil || kiroMeta["kiro"] == nil {
+		t.Fatalf("BuildSessionMetaForInstructions(kiro) = (%+v, %v)", kiroMeta, err)
+	}
+
+	scratch := t.TempDir()
+	cwd := t.TempDir()
+
+	ompLaunch, err := PrepareInstructionLaunch(ompSpec, scratch, cwd, "omp rules", nil)
+	if err != nil || len(ompLaunch.Args) != 1 || !strings.HasPrefix(ompLaunch.Args[0], "--append-system-prompt=") {
+		t.Fatalf("omp instruction launch = (%+v, %v)", ompLaunch, err)
+	}
+	ompLaunch.Release()
+
+	ocSpec, _ := LookupSpec("opencode")
+	ocLaunch, err := PrepareInstructionLaunch(ocSpec, scratch, cwd, "oc rules", map[string]string{
+		"OPENCODE_CONFIG_CONTENT": `{"model":"gpt-5","instructions":["/existing.md"]}`,
+	})
+	if err != nil || !strings.Contains(ocLaunch.Env["OPENCODE_CONFIG_CONTENT"], "/existing.md") {
+		t.Fatalf("opencode inline config merge failed: (%+v, %v)", ocLaunch, err)
+	}
+	ocLaunch.Release()
+
+	copLaunch, err := PrepareInstructionLaunch(copilotSpec, scratch, cwd, "copilot rules", map[string]string{
+		"COPILOT_CUSTOM_INSTRUCTIONS_DIRS": "/prev",
+	})
+	if err != nil || !strings.HasPrefix(copLaunch.Env["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"], "/prev,") {
+		t.Fatalf("copilot env dir launch failed: (%+v, %v)", copLaunch, err)
+	}
+	copLaunch.Release()
+
+	gemSpec, _ := LookupSpec("gemini")
+	gemLaunch, err := PrepareInstructionLaunch(gemSpec, scratch, cwd, "gemini rules", nil)
+	if err != nil || gemLaunch.Env["GEMINI_CLI_TRUST_WORKSPACE"] != "true" {
+		t.Fatalf("gemini workspace instructions failed: (%+v, %v)", gemLaunch, err)
+	}
+	gemRaw, err := os.ReadFile(filepath.Join(cwd, "GEMINI.md"))
+	if err != nil || !strings.Contains(string(gemRaw), "gemini rules") || !strings.Contains(string(gemRaw), "NeoWarp writes this file") {
+		t.Fatalf("expected managed GEMINI.md written in cwd, err=%v raw=%q", err, string(gemRaw))
+	}
+
+	userCwd := t.TempDir()
+	userFile := filepath.Join(userCwd, "GEMINI.md")
+	if err := os.WriteFile(userFile, []byte("# User Notes\n\nKeep this untouched.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareInstructionLaunch(gemSpec, scratch, userCwd, "first <!-- neowarp:end --> rule", nil); err != nil {
+		t.Fatalf("PrepareInstructionLaunch on existing user GEMINI.md: %v", err)
+	}
+	if _, err := PrepareInstructionLaunch(gemSpec, scratch, userCwd, "second updated rule", nil); err != nil {
+		t.Fatalf("second PrepareInstructionLaunch on user GEMINI.md: %v", err)
+	}
+	preserved, err := os.ReadFile(userFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPreserved := string(preserved)
+	if !strings.Contains(gotPreserved, "# User Notes\n\nKeep this untouched.") ||
+		!strings.Contains(gotPreserved, "second updated rule") ||
+		strings.Contains(gotPreserved, "first") {
+		t.Fatalf("user workspace file not preserved/updated cleanly:\n%s", gotPreserved)
+	}
+
+	badUTF8Cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badUTF8Cwd, "GEMINI.md"), []byte{0xff, 0xfe, 0x00}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareInstructionLaunch(gemSpec, scratch, badUTF8Cwd, "rule", nil); !errors.Is(err, ErrInstructionsUnsupported) {
+		t.Fatalf("non-UTF-8 user workspace file must fail closed, got %v", err)
+	}
+
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"theme":"dark","instructions":["/inherited.md"]}`)
+	ocInherited, err := PrepareInstructionLaunch(ocSpec, scratch, cwd, "oc inherited rules", map[string]string{})
+	if err != nil || !strings.Contains(ocInherited.Env["OPENCODE_CONFIG_CONTENT"], "/inherited.md") ||
+		!strings.Contains(ocInherited.Env["OPENCODE_CONFIG_CONTENT"], `"theme":"dark"`) {
+		t.Fatalf("inherited OPENCODE_CONFIG_CONTENT not merged: (%+v, %v)", ocInherited, err)
+	}
+	ocInherited.Release()
+
+	t.Setenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "/from-os-env")
+	copInherited, err := PrepareInstructionLaunch(copilotSpec, scratch, cwd, "cop inherited", map[string]string{})
+	if err != nil || !strings.HasPrefix(copInherited.Env["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"], "/from-os-env,") {
+		t.Fatalf("inherited COPILOT_CUSTOM_INSTRUCTIONS_DIRS not merged: (%+v, %v)", copInherited, err)
+	}
+	copInherited.Release()
+
+	copEnv, copDel := BuildLaunchEnv(copilotSpec, adapters.SessionConfig{AccountHome: "/home/bot/.copilot"})
+	if copEnv["COPILOT_HOME"] != "/home/bot/.copilot" || !slices.Contains(copDel, "COPILOT_ALLOW_ALL") {
+		t.Fatalf("BuildLaunchEnv(copilot) = (%+v, %v)", copEnv, copDel)
+	}
+	kimiSpec, _ := LookupSpec("kimi")
+	if ShouldDeliverInstructionsOnLaunch(kimiSpec, adapters.SessionConfig{SessionID: "sess-1", Instructions: "rules"}) {
+		t.Fatal("kimi (EachStart=false) must skip launch instructions on resume")
+	}
+	if !ShouldDeliverInstructionsOnLaunch(kimiSpec, adapters.SessionConfig{Instructions: "rules"}) {
+		t.Fatal("kimi must deliver launch instructions on new session")
+	}
+	if !ShouldDeliverInstructionsOnLaunch(gemSpec, adapters.SessionConfig{SessionID: "sess-1", Instructions: "rules"}) {
+		t.Fatal("gemini (EachStart=true) must deliver launch instructions on resume")
+	}
+
+	dshLaunch, err := PrepareInstructionLaunch(dshSpec, scratch, cwd, "dsh {{literal}}", nil)
+	if err != nil || len(dshLaunch.Args) != 2 || dshLaunch.Args[0] != "--patch" {
+		t.Fatalf("dsh patch plugin launch failed: (%+v, %v)", dshLaunch, err)
+	}
+	dshLaunch.Release()
+
+	curSpec, _ := LookupSpec("cursor")
+	curLaunch, err := PrepareInstructionLaunch(curSpec, scratch, cwd, "cursor rules", nil)
+	if err != nil || curLaunch.Release == nil {
+		t.Fatalf("cursor around-session-open launch failed: (%+v, %v)", curLaunch, err)
+	}
+	curRulePath := filepath.Join(cwd, ".cursor", "rules", "neowarp-opening.mdc")
+	if _, err := os.Stat(curRulePath); err != nil {
+		t.Fatalf("expected cursor opening rule file written: %v", err)
+	}
+	curLaunch.Release()
+	if _, err := os.Stat(curRulePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected cursor opening rule removed on release: %v", err)
+	}
+
+	kiroRes, err := ParseCommandModelListing("kiro", `{"default_model":"auto","models":[{"model_id":"auto"},{"model_id":"claude-sonnet"}]}`)
+	if err != nil || len(kiroRes.Models) != 2 || kiroRes.DefaultModel != "auto" {
+		t.Fatalf("ParseCommandModelListing(kiro) = (%+v, %v)", kiroRes, err)
+	}
+	qoderRes, err := ParseCommandModelListing("qoder-cn", "MODEL\n-----\nAuto (auto)\nQwen3 Coder (qwen3-coder)\n")
+	if err != nil || len(qoderRes.Models) != 2 || qoderRes.DefaultModel != "auto" {
+		t.Fatalf("ParseCommandModelListing(qoder-cn) = (%+v, %v)", qoderRes, err)
+	}
+	ocRes, err := ParseCommandModelListing("opencode", "anthropic/claude-sonnet\nopenai/gpt-5\n")
+	if err != nil || len(ocRes.Models) != 2 {
+		t.Fatalf("ParseCommandModelListing(opencode) = (%+v, %v)", ocRes, err)
 	}
 }

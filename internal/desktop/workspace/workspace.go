@@ -189,6 +189,8 @@ type Workspace struct {
 	inputMu      sync.Mutex
 	paneInputs   map[string]*paneInputState
 	inputMode    *ui.Signal[config.InputMode]
+	coverMu      sync.RWMutex
+	paneCovers   map[string]func() ui.Element
 
 	treeRev        *ui.Signal[uint64]
 	overlayRev     *ui.Signal[uint64]
@@ -240,6 +242,7 @@ func New(cfg Config) *Workspace {
 		prefs:         prefs,
 		splitSignals:  make(map[string]*ui.Signal[float32]),
 		paneInputs:    make(map[string]*paneInputState),
+		paneCovers:    make(map[string]func() ui.Element),
 		inputMode:     ui.NewSignal(mode),
 		treeRev:       ui.NewSignal[uint64](0),
 		overlayRev:    ui.NewSignal[uint64](0),
@@ -360,7 +363,13 @@ func (w *Workspace) SelectTabContext(ctx context.Context, tabID string) error {
 }
 
 // CloseTab closes tabID, releases its native handles, Job Object, and scrollback budget.
-func (w *Workspace) CloseTab(tabID string) error { return w.mgr.CloseTab(tabID) }
+func (w *Workspace) CloseTab(tabID string) error {
+	if err := w.mgr.CloseTab(tabID); err != nil {
+		return err
+	}
+	w.prunePaneCovers(w.collectLivePaneIDs())
+	return nil
+}
 
 // UndoCloseTab reopens the most recently closed tab from the bounded undo stack.
 func (w *Workspace) UndoCloseTab(ctx context.Context) (terminal.TabState, error) {
@@ -573,7 +582,96 @@ func (w *Workspace) ResizeSplit(nodeID string, ratio float32) error {
 
 // ClosePane closes paneID, promotes its sibling, and releases its native
 // handles, Job Object, and scrollback budget.
-func (w *Workspace) ClosePane(paneID string) error { return w.mgr.ClosePane(paneID) }
+func (w *Workspace) ClosePane(paneID string) error {
+	if err := w.mgr.ClosePane(paneID); err != nil {
+		return err
+	}
+	w.deletePaneCover(paneID)
+	return nil
+}
+
+// SetPaneCover mounts a generic overlay render callback over paneID, suspending
+// rendering of the underlying Terminal view while keeping its live PTY intact.
+// Passing a nil render callback clears any active cover for paneID.
+func (w *Workspace) SetPaneCover(paneID string, render func() ui.Element) {
+	if paneID == "" {
+		return
+	}
+	if render == nil {
+		w.ClearPaneCover(paneID)
+		return
+	}
+	w.coverMu.Lock()
+	w.paneCovers[paneID] = render
+	w.coverMu.Unlock()
+	w.bumpTree()
+}
+
+// ClearPaneCover removes any active overlay cover from paneID and immediately
+// restores rendering of the underlying live Terminal view.
+func (w *Workspace) ClearPaneCover(paneID string) {
+	if paneID == "" {
+		return
+	}
+	w.coverMu.Lock()
+	_, existed := w.paneCovers[paneID]
+	delete(w.paneCovers, paneID)
+	w.coverMu.Unlock()
+	if existed {
+		w.bumpTree()
+	}
+}
+
+// HasPaneCover reports whether paneID currently has an active overlay cover.
+func (w *Workspace) HasPaneCover(paneID string) bool {
+	if paneID == "" {
+		return false
+	}
+	w.coverMu.RLock()
+	_, ok := w.paneCovers[paneID]
+	w.coverMu.RUnlock()
+	return ok
+}
+
+func (w *Workspace) paneCoverFor(paneID string) func() ui.Element {
+	w.coverMu.RLock()
+	fn := w.paneCovers[paneID]
+	w.coverMu.RUnlock()
+	return fn
+}
+
+func (w *Workspace) deletePaneCover(paneID string) {
+	if paneID == "" {
+		return
+	}
+	w.coverMu.Lock()
+	delete(w.paneCovers, paneID)
+	w.coverMu.Unlock()
+}
+
+func (w *Workspace) prunePaneCovers(keep map[string]struct{}) {
+	w.coverMu.Lock()
+	if len(keep) == 0 {
+		clear(w.paneCovers)
+	} else {
+		for id := range w.paneCovers {
+			if _, ok := keep[id]; !ok {
+				delete(w.paneCovers, id)
+			}
+		}
+	}
+	w.coverMu.Unlock()
+}
+
+func (w *Workspace) collectLivePaneIDs() map[string]struct{} {
+	keep := make(map[string]struct{})
+	for _, t := range w.mgr.Tabs() {
+		visitLeaves(t.Root, func(leaf *terminal.PaneNode) {
+			keep[leaf.ID] = struct{}{}
+		})
+	}
+	return keep
+}
 
 // HandleOSC133 updates per-pane OSC 133 prompt boundary and exit code state.
 func (w *Workspace) HandleOSC133(paneOrSessionID string, ev terminal.OSC133Event) bool {
@@ -683,6 +781,7 @@ func (w *Workspace) Close() error {
 	}
 	w.overlayTimerMu.Unlock()
 	w.disposeAllPaneInputs()
+	w.prunePaneCovers(nil)
 	return w.mgr.CloseAll()
 }
 
@@ -974,6 +1073,9 @@ func (w *Workspace) postUI(fn func()) {
 }
 
 func (w *Workspace) focusMountedPane(paneID string) {
+	if w.HasPaneCover(paneID) {
+		return
+	}
 	w.inputMu.Lock()
 	st := w.paneInputs[paneID]
 	w.inputMu.Unlock()

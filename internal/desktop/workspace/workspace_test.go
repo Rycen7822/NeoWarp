@@ -702,3 +702,138 @@ func TestResolveForegroundPTYDirFallback(t *testing.T) {
 		t.Fatalf("resolveForegroundPTYDir(file) = %q, want existing dir (err=%v)", gotFile, err)
 	}
 }
+
+func TestWorkspacePaneCoverSuspendsRestoresAndCleansUp(t *testing.T) {
+	loadGhostty(t)
+	base := mygoterm.NativeHandleStats()
+
+	var connsMu sync.Mutex
+	conns := make([]*testPipeConn, 0, 2)
+	ws := New(Config{
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			c := newTestPipeConn()
+			connsMu.Lock()
+			conns = append(conns, c)
+			connsMu.Unlock()
+			return c, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		CWD:  `D:\dev\repo`,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p1 := tab.ActivePaneID
+	origSess := ws.SessionForPane(p1)
+	if origSess == nil || origSess.Terminal() == nil {
+		t.Fatal("expected materialized terminal session for p1")
+	}
+
+	tt := ui.NewTester(ws.View, 800, 500)
+	defer tt.Close()
+	tt.Frame()
+
+	if ws.HasPaneCover(p1) {
+		t.Fatal("p1 should not have cover initially")
+	}
+	if ws.inputStateFor(p1).focusTerm == nil {
+		t.Fatal("expected terminal view mounted before cover")
+	}
+
+	coverRenders := 0
+	ws.SetPaneCover(p1, func() ui.Element {
+		coverRenders++
+		return ui.Text("Chat Cover Overlay").Label("ChatCoverNode")
+	})
+	tt.Frame()
+
+	if !ws.HasPaneCover(p1) || coverRenders == 0 {
+		t.Fatalf("expected active pane cover rendered: has=%v renders=%d", ws.HasPaneCover(p1), coverRenders)
+	}
+	if !tt.HasText("Chat Cover Overlay") {
+		t.Fatalf("expected Chat Cover Overlay mounted inside covered pane, texts=%v", tt.Texts())
+	}
+	if ws.inputStateFor(p1).focusTerm != nil {
+		t.Fatal("underlying terminal view must be unmounted while covered")
+	}
+	if ws.CreatedTerminalCount() != 1 || ws.SessionForPane(p1) != origSess || origSess.Terminal().Diagnostics().Closed {
+		t.Fatalf("live PTY/terminal session must stay intact while covered: created=%d diag=%+v",
+			ws.CreatedTerminalCount(), origSess.Terminal().Diagnostics())
+	}
+	origSess.Terminal().Send([]byte("echo alive\r"))
+	deadline := time.Now().Add(time.Second)
+	var written string
+	for time.Now().Before(deadline) {
+		connsMu.Lock()
+		written = conns[0].written.String()
+		connsMu.Unlock()
+		if strings.Contains(written, "echo alive") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(written, "echo alive") {
+		t.Fatalf("underlying PTY must remain live while covered, wrote=%q", written)
+	}
+
+	ws.ClearPaneCover(p1)
+	tt.Frame()
+
+	if ws.HasPaneCover(p1) {
+		t.Fatal("p1 cover should be cleared")
+	}
+	if tt.HasText("Chat Cover Overlay") {
+		t.Fatalf("cover element must unmount after ClearPaneCover, texts=%v", tt.Texts())
+	}
+	if ws.inputStateFor(p1).focusTerm == nil {
+		t.Fatal("underlying terminal view must remount after ClearPaneCover")
+	}
+	if ws.CreatedTerminalCount() != 1 || ws.SessionForPane(p1) != origSess {
+		t.Fatalf("ClearPaneCover must reuse existing live terminal, created=%d", ws.CreatedTerminalCount())
+	}
+
+	tab, err = ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	p2 := tab.ActivePaneID
+	ws.SetPaneCover(p2, func() ui.Element {
+		return ui.Text("Split Cover").Label("SplitCoverNode")
+	})
+	tt.Frame()
+	if !ws.HasPaneCover(p2) || !tt.HasText("Split Cover") {
+		t.Fatalf("expected p2 cover mounted, texts=%v", tt.Texts())
+	}
+	if err := ws.ClosePane(p2); err != nil {
+		t.Fatalf("ClosePane(p2): %v", err)
+	}
+	if ws.HasPaneCover(p2) {
+		t.Fatal("ClosePane must immediately clean up pane cover closure")
+	}
+	tt.Frame()
+
+	ws.SetPaneCover(p1, func() ui.Element {
+		return ui.Text("Tab Cover").Label("TabCoverNode")
+	})
+	tt.Frame()
+	if err := ws.CloseTab(tab.ID); err != nil {
+		t.Fatalf("CloseTab: %v", err)
+	}
+	if ws.HasPaneCover(p1) {
+		t.Fatal("CloseTab must clean up pane cover closures")
+	}
+	tt.Frame()
+
+	assertReactiveClean(t, tt)
+	if err := ws.Close(); err != nil {
+		t.Fatalf("ws.Close: %v", err)
+	}
+	tt.Frame()
+	if after := mygoterm.NativeHandleStats(); after != base {
+		t.Fatalf("native handle leak after pane cover test: before=%+v after=%+v", base, after)
+	}
+}

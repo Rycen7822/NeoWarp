@@ -99,23 +99,24 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 			RewindMode:       false,
 			ReadOnlyGate:     false,
 			ToolFreeMode:     true,
-			MCPInjection:     true,
+			MCPInjection:     !spec.BotToolsUnsupported,
 		},
 	}
 }
 
 // Session manages one live ACP JSON-RPC 2.0 connection and session.
 type Session struct {
-	spec       LaunchSpec
-	peer       *jsonlrpc.Peer
-	proc       *procutil.JobProcess
-	cfg        adapters.SessionConfig
-	toolFree   bool
-	tempDir    string
-	mu         sync.Mutex
-	sessionID  string
-	mode       adapters.PermissionMode
-	closedOnce sync.Once
+	spec        LaunchSpec
+	peer        *jsonlrpc.Peer
+	proc        *procutil.JobProcess
+	cfg         adapters.SessionConfig
+	toolFree    bool
+	tempDir     string
+	releaseInst func()
+	mu          sync.Mutex
+	sessionID   string
+	mode        adapters.PermissionMode
+	closedOnce  sync.Once
 }
 
 type multiCloser []io.Closer
@@ -137,9 +138,20 @@ func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
 	fullAccess := cfg.PermissionMode == adapters.PermissionFullAccess && cfg.ReadOnlyMode != adapters.ReadOnlyToolFree
 	args := make([]string, 0, len(cfg.PrefixArgs)+len(spec.BaseArgs)+len(cfg.ExtraArgs)+8)
 	args = append(args, cfg.PrefixArgs...)
-	args = append(args, spec.BaseArgs...)
-	if fullAccess && spec.FullAccessFlag != "" {
+	insertedFullAccess := false
+	for _, baseArg := range spec.BaseArgs {
+		if fullAccess && !insertedFullAccess && spec.FullAccessFlag != "" &&
+			spec.FullAccessBeforeArg != "" && baseArg == spec.FullAccessBeforeArg {
+			args = append(args, spec.FullAccessFlag)
+			insertedFullAccess = true
+		}
+		args = append(args, baseArg)
+	}
+	if fullAccess && !insertedFullAccess && spec.FullAccessFlag != "" {
 		args = append(args, spec.FullAccessFlag)
+	}
+	if spec.LaunchesWithModel && strings.TrimSpace(cfg.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(cfg.Model))
 	}
 	if spec.AddDirFlag != "" {
 		for _, d := range cfg.AdditionalDirs {
@@ -153,6 +165,34 @@ func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
 	}
 	args = append(args, cfg.ExtraArgs...)
 	return args
+}
+
+// BuildLaunchEnv computes the environment overlay (spec defaults, AccountHomeEnv,
+// and caller overrides) and environment variables to delete (spec.ScrubEnv plus caller deletions).
+func BuildLaunchEnv(spec LaunchSpec, cfg adapters.SessionConfig) (map[string]string, []string) {
+	env := make(map[string]string, len(spec.Env)+len(cfg.Env)+1)
+	for k, v := range spec.Env {
+		env[k] = v
+	}
+	if spec.AccountHomeEnv != "" && strings.TrimSpace(cfg.AccountHome) != "" {
+		env[spec.AccountHomeEnv] = strings.TrimSpace(cfg.AccountHome)
+	}
+	for k, v := range cfg.Env {
+		env[k] = v
+	}
+	envToDelete := make([]string, 0, len(spec.ScrubEnv)+len(cfg.EnvToDelete))
+	envToDelete = append(envToDelete, spec.ScrubEnv...)
+	envToDelete = append(envToDelete, cfg.EnvToDelete...)
+	return env, envToDelete
+}
+
+// ShouldDeliverInstructionsOnLaunch reports whether standing instructions should
+// be prepared for this launch, honoring ToolFree isolation and EachStart on resume.
+func ShouldDeliverInstructionsOnLaunch(spec LaunchSpec, cfg adapters.SessionConfig) bool {
+	if cfg.ReadOnlyMode == adapters.ReadOnlyToolFree || strings.TrimSpace(cfg.Instructions) == "" {
+		return false
+	}
+	return strings.TrimSpace(cfg.SessionID) == "" || spec.Instructions.EachStart
 }
 
 // Initialize runs the ACP initialize handshake, strictly disabling client fs and terminal RPCs.
@@ -213,27 +253,44 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		cfg.CWD = tempDir
 	}
 
-	env := make(map[string]string, len(spec.Env)+len(cfg.Env))
-	for k, v := range spec.Env {
-		env[k] = v
+	env, envToDelete := BuildLaunchEnv(spec, cfg)
+
+	var instLaunch *InstructionLaunch
+	if ShouldDeliverInstructionsOnLaunch(spec, cfg) {
+		instLaunch, err = PrepareInstructionLaunch(spec, "", sessionCWD, cfg.Instructions, env)
+		if err != nil {
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
+			}
+			return nil, err
+		}
+		for k, v := range instLaunch.Env {
+			env[k] = v
+		}
 	}
-	for k, v := range cfg.Env {
-		env[k] = v
-	}
-	fullEnv := procspawn.OverlayEnv(os.Environ(), env, cfg.EnvToDelete, runtime.GOOS == "windows")
+
+	fullEnv := procspawn.OverlayEnv(os.Environ(), env, envToDelete, runtime.GOOS == "windows")
 	processDir := sessionCWD
 	if spec.Agent == "antigravity" {
 		processDir = ResolveAntigravityProcessCwd(sessionCWD, fullEnv, runtime.GOOS)
 	}
 
+	launchArgs := BuildLaunchArgs(spec, cfg)
+	if instLaunch != nil && len(instLaunch.Args) > 0 {
+		launchArgs = append(launchArgs, instLaunch.Args...)
+	}
+
 	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
 		Program:     cmdName,
-		Args:        BuildLaunchArgs(spec, cfg),
+		Args:        launchArgs,
 		Dir:         processDir,
 		EnvOverlay:  env,
-		EnvToDelete: cfg.EnvToDelete,
+		EnvToDelete: envToDelete,
 	})
 	if err != nil {
+		if instLaunch != nil && instLaunch.Release != nil {
+			instLaunch.Release()
+		}
 		if tempDir != "" {
 			_ = os.RemoveAll(tempDir)
 		}
@@ -243,10 +300,20 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, spec, cfg, tempDir)
 	if err != nil {
 		_ = piped.Close()
+		if instLaunch != nil && instLaunch.Release != nil {
+			instLaunch.Release()
+		}
 		if tempDir != "" {
 			_ = os.RemoveAll(tempDir)
 		}
 		return nil, err
+	}
+	if instLaunch != nil {
+		if spec.Instructions.Strategy == InstructionAroundSessionOpen && instLaunch.Release != nil {
+			instLaunch.Release()
+		} else {
+			sess.releaseInst = instLaunch.Release
+		}
 	}
 	return sess, nil
 }
@@ -289,21 +356,22 @@ func OpenWithStream(
 		},
 	})
 
-	if _, err := Initialize(ctx, s.peer, spec); err != nil {
+	initResp, err := Initialize(ctx, s.peer, spec)
+	if err != nil {
 		_ = s.peer.Close()
 		return nil, err
 	}
 
-	if err := s.openOrResumeSession(ctx); err != nil {
+	if err := s.openOrResumeSession(ctx, initResp); err != nil {
 		_ = s.peer.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Session) openOrResumeSession(ctx context.Context) error {
+func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]any) error {
 	mcpServers := []map[string]any{}
-	if !s.toolFree {
+	if !s.toolFree && !s.spec.BotToolsUnsupported {
 		for _, m := range s.cfg.MCPServers {
 			entry := map[string]any{"name": m.Name}
 			if m.URL != "" {
@@ -332,13 +400,13 @@ func (s *Session) openOrResumeSession(ctx context.Context) error {
 		}
 	} else {
 		method = "session/new"
-		if s.spec.Agent == "antigravity" && strings.TrimSpace(s.cfg.Instructions) != "" {
-			params["_meta"] = map[string]any{
-				"antigravity": map[string]any{
-					"systemPrompt": map[string]any{
-						"append": s.cfg.Instructions,
-					},
-				},
+		if !s.toolFree && strings.TrimSpace(s.cfg.Instructions) != "" && s.spec.Instructions.Strategy == InstructionSessionMeta {
+			meta, merr := BuildSessionMetaForInstructions(s.spec, initResp, s.cfg.Instructions)
+			if merr != nil {
+				return merr
+			}
+			if len(meta) > 0 {
+				params["_meta"] = meta
 			}
 		}
 	}
@@ -465,6 +533,9 @@ func (s *Session) Close(_ context.Context) error {
 			_ = s.proc.Terminate()
 			_ = s.proc.Wait()
 			_ = s.proc.Close()
+		}
+		if s.releaseInst != nil {
+			s.releaseInst()
 		}
 		if s.tempDir != "" {
 			_ = os.RemoveAll(s.tempDir)

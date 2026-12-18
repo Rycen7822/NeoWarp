@@ -63,6 +63,7 @@ func (w *Workspace) renderActiveTab() {
 		if !ok || tab.Root == nil {
 			w.pruneSplitSignals(nil)
 			w.prunePaneInputs(nil)
+			w.prunePaneCovers(nil)
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Height(s.Fill),
@@ -78,6 +79,7 @@ func (w *Workspace) renderActiveTab() {
 			})
 		}
 		w.prunePaneInputs(keep)
+		w.prunePaneCovers(keep)
 		multiPane := !tab.Root.IsLeaf()
 		w.renderNode(tab.Root, multiPane, pal, ruler)
 	})
@@ -164,7 +166,7 @@ func (w *Workspace) renderLeafPane(
 	}
 
 	paneBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if sess != nil && sess.Terminal() != nil {
+		if sess != nil && sess.Terminal() != nil && !w.HasPaneCover(paneID) {
 			alt := sess.Terminal().AltScreen()
 			if alt != inputState.altScreen.Peek() {
 				ps, hasPS := w.mgr.PanePrompt(paneID)
@@ -191,7 +193,7 @@ func (w *Workspace) renderLeafPane(
 				p.Fill(r, ToStyleColor(pal.InactivePaneOverlay), 0)
 			}
 		}
-		if w.ShowPromptIndicator() {
+		if w.ShowPromptIndicator() && !w.HasPaneCover(paneID) {
 			if st, ok := w.mgr.PanePrompt(paneID); ok {
 				if col := PromptIndicatorColor(pal, st); col.A > 0 {
 					bar := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}
@@ -214,6 +216,22 @@ func (w *Workspace) renderLeafPane(
 	paneBox.Children(func() {
 		if multiPane {
 			w.renderSplitPaneHeader(paneID, inputState, pal, ruler)
+		}
+		if coverFn := w.paneCoverFor(paneID); coverFn != nil {
+			ui.Box().Label("Pane cover "+paneID).Style(
+				s.Grow(1),
+				s.Width(s.Fill),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Overflow(s.Clip),
+				s.Background(s.Palette.Background),
+			).Children(func() {
+				_ = coverFn()
+			})
+			if multiPane {
+				w.renderSplitPaneMenuPopover(paneID, inputState, pal, ruler)
+			}
+			return
 		}
 		if inputTop {
 			w.renderWarpInputDock(paneID, inputState, pal, ruler)

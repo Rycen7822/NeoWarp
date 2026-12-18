@@ -1,17 +1,28 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
+)
+
+var (
+	reANSIEscape        = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+	reParenModelListing = regexp.MustCompile(`^(.*\S)\s+\(([^()\s]+)\)$`)
+	reHeaderRuleLine    = regexp.MustCompile(`^-+$`)
 )
 
 // ProbeModels launches a short-lived ACP server in a private temp directory,
@@ -23,7 +34,20 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 		return catalog.ProbeResult{}, err
 	}
 	if spec.ModelDiscovery == ModelDiscoveryUnavailable {
-		return catalog.ProbeResult{UnavailableReason: "unsupported"}, catalog.ErrProbeUnavailable
+		reason := strings.TrimSpace(spec.ModelUnavailableReason)
+		if reason == "" {
+			reason = "unsupported"
+		}
+		return catalog.ProbeResult{UnavailableReason: reason}, catalog.ErrProbeUnavailable
+	}
+	if spec.ModelDiscovery == ModelDiscoveryCommand && len(spec.ModelListingArgs) > 0 {
+		res, cerr := probeModelsByCommand(ctx, spec, scope)
+		if cerr == nil && len(res.Models) > 0 {
+			return res, nil
+		}
+		if spec.Agent != "opencode" {
+			return catalog.ProbeResult{}, cerr
+		}
 	}
 
 	probeCtx := ctx
@@ -46,17 +70,15 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 		PermissionMode: adapters.PermissionAsk,
 		AccountHome:    strings.TrimSpace(scope.AccountKey),
 	}
-	env := make(map[string]string, len(spec.Env))
-	for k, v := range spec.Env {
-		env[k] = v
-	}
+	env, envToDelete := BuildLaunchEnv(spec, cfg)
 	args := BuildLaunchArgs(spec, cfg)
 
 	piped, err := procspawn.StartPiped(probeCtx, procspawn.LaunchSpec{
-		Program:    spec.Command,
-		Args:       args,
-		Dir:        tempDir,
-		EnvOverlay: env,
+		Program:     spec.Command,
+		Args:        args,
+		Dir:         tempDir,
+		EnvOverlay:  env,
+		EnvToDelete: envToDelete,
 	})
 	if err != nil {
 		return catalog.ProbeResult{}, err
@@ -105,11 +127,114 @@ func ProbeWithPeer(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec, cw
 		}
 		return catalog.ProbeResult{}, classified
 	}
-	if sid, _ := sessResp["sessionId"].(string); sid != "" {
-		_ = peer.Call(ctx, "session/delete", map[string]any{"sessionId": sid}, nil)
+	if !spec.KeepsEverySession {
+		if sid, _ := sessResp["sessionId"].(string); sid != "" {
+			_ = peer.Call(ctx, "session/delete", map[string]any{"sessionId": sid}, nil)
+		}
 	}
 	rawModels, defModel := extractACPModels(sessResp)
 	return finalizeACPProbeResult(spec, rawModels, defModel)
+}
+
+func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Scope) (catalog.ProbeResult, error) {
+	runCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(runCtx, spec.Command, spec.ModelListingArgs...)
+	procutil.HideWindow(cmd)
+	envOverlay, envToDelete := BuildLaunchEnv(spec, adapters.SessionConfig{
+		AccountHome: strings.TrimSpace(scope.AccountKey),
+	})
+	cmd.Env = procspawn.OverlayEnv(os.Environ(), envOverlay, envToDelete, runtime.GOOS == "windows")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return catalog.ProbeResult{}, err
+	}
+	return ParseCommandModelListing(spec.Agent, stdout.String())
+}
+
+// ParseCommandModelListing parses stdout from a CLI's command-based model listing
+// (kiro JSON, qwen-code/qoder-cn --list-models, or opencode/kilo/mimo-code models).
+func ParseCommandModelListing(agent, stdout string) (catalog.ProbeResult, error) {
+	switch agent {
+	case "kiro":
+		var doc struct {
+			Models []struct {
+				ModelID     string `json:"model_id"`
+				Description string `json:"description"`
+			} `json:"models"`
+			DefaultModel string `json:"default_model"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+			return catalog.ProbeResult{}, err
+		}
+		models := make([]catalog.ModelInfo, 0, len(doc.Models))
+		for _, m := range doc.Models {
+			if strings.TrimSpace(m.ModelID) == "" {
+				continue
+			}
+			models = append(models, catalog.ModelInfo{ID: m.ModelID, DisplayName: m.ModelID})
+		}
+		if len(models) == 0 {
+			return catalog.ProbeResult{}, errors.New("acp: kiro model listing returned no models")
+		}
+		return catalog.ProbeResult{Models: models, DefaultModel: doc.DefaultModel}, nil
+
+	case "qwen-code", "qoder-cn":
+		seen := make(map[string]bool)
+		var models []catalog.ModelInfo
+		var defModel string
+		for _, rawLine := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+			line := strings.TrimSpace(reANSIEscape.ReplaceAllString(rawLine, ""))
+			if line == "" || line == "MODEL" || reHeaderRuleLine.MatchString(line) {
+				continue
+			}
+			var id, label string
+			if m := reParenModelListing.FindStringSubmatch(line); len(m) == 3 {
+				label = strings.TrimSpace(m[1])
+				id = m[2]
+			} else if !strings.ContainsAny(line, " \t") && !strings.HasSuffix(line, ":") &&
+				!strings.HasSuffix(line, ".") && !strings.HasSuffix(line, ",") && !strings.HasSuffix(line, ";") {
+				id = line
+				label = line
+			}
+			if id == "" || strings.HasPrefix(id, "-") || strings.HasSuffix(id, "…") || seen[id] {
+				continue
+			}
+			seen[id] = true
+			if strings.EqualFold(id, "auto") && defModel == "" {
+				defModel = id
+			}
+			models = append(models, catalog.ModelInfo{ID: id, DisplayName: label})
+		}
+		if len(models) == 0 {
+			return catalog.ProbeResult{}, errors.New("acp: command model listing returned no models")
+		}
+		return catalog.ProbeResult{Models: models, DefaultModel: defModel}, nil
+
+	default:
+		seen := make(map[string]bool)
+		var models []catalog.ModelInfo
+		for _, rawLine := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+			line := strings.TrimSpace(reANSIEscape.ReplaceAllString(rawLine, ""))
+			if line == "" || strings.HasPrefix(line, "{") || strings.HasPrefix(line, "}") ||
+				strings.HasPrefix(line, `"`) || strings.ContainsAny(line, " \t") {
+				continue
+			}
+			if strings.ContainsRune(line, '/') && !seen[line] {
+				seen[line] = true
+				models = append(models, catalog.ModelInfo{ID: line, DisplayName: line})
+			}
+		}
+		if len(models) == 0 {
+			return catalog.ProbeResult{}, errors.New("acp: command model listing returned no models")
+		}
+		return catalog.ProbeResult{Models: models}, nil
+	}
 }
 
 func finalizeACPProbeResult(spec LaunchSpec, raw []RawModelEntry, defaultModel string) (catalog.ProbeResult, error) {
