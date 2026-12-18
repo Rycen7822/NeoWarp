@@ -334,7 +334,7 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 		switchesAgent := req.TargetAgent != "" && currentAgent != "" && req.TargetAgent != currentAgent
 		effectivePerm := currentPerm
 		if switchesAgent {
-			needsApproval := currentPerm == PermissionAsk || currentPerm == PermissionAcceptEdits || pendingPrompts > 0
+			needsApproval := sessionNeedsApproval(currentPerm, pendingPrompts)
 			effectivePerm, err = ValidateTargetSwitchPermission(
 				currentPerm, reqPerm, needsApproval, req.TargetSupportsApproval,
 			)
@@ -581,25 +581,17 @@ func (m *Manager) EditQueuedCard(ctx context.Context, req EditQueuedCardRequest)
 			card.OptionsJSON = *req.OptionsJSON
 		}
 
-		effectivePerm := currentPerm
-		targetChanged := req.TargetAgent != nil && card.TargetAgent != "" && card.TargetAgent != currentAgent
-		reqPerm := req.RequestedPermission
-		if reqPerm == "" {
-			reqPerm = extractPermissionFromOptions(card.OptionsJSON)
+		targetForValidation := ""
+		if req.TargetAgent != nil {
+			targetForValidation = card.TargetAgent
 		}
-		if targetChanged {
-			needsApproval := currentPerm == PermissionAsk || currentPerm == PermissionAcceptEdits || pendingPrompts > 0
-			effectivePerm, err = ValidateTargetSwitchPermission(
-				currentPerm, reqPerm, needsApproval, req.TargetSupportsApproval,
-			)
-			if err != nil {
-				return err
-			}
-		} else if reqPerm != "" {
-			effectivePerm, err = ValidateTargetSwitchPermission(currentPerm, reqPerm, false, true)
-			if err != nil {
-				return err
-			}
+		effectivePerm, err := validateCardPermissionTx(
+			currentPerm, currentAgent, targetForValidation, card.OptionsJSON,
+			req.RequestedPermission, pendingPrompts,
+			func(string) bool { return req.TargetSupportsApproval },
+		)
+		if err != nil {
+			return err
 		}
 		if err := updatePermissionModeTx(ctx, tx, req.SessionID, currentPerm, effectivePerm); err != nil {
 			return err
@@ -1031,11 +1023,8 @@ func updatePermissionModeTx(ctx context.Context, tx *sql.Tx, sessionID string, c
 	return err
 }
 
-func nullableText(v string) any {
-	if v == "" {
-		return nil
-	}
-	return v
+func sessionNeedsApproval(mode PermissionMode, pendingPrompts int) bool {
+	return mode == PermissionAsk || mode == PermissionAcceptEdits || pendingPrompts > 0
 }
 
 func loadSessionDeliveryState(ctx context.Context, tx *sql.Tx, sessionID string) (activeTurn, permMode, pauseJSON string, err error) {
@@ -1122,7 +1111,7 @@ func validateCardPermissionTx(
 	}
 	switchesAgent := targetAgent != "" && currentAgent != "" && targetAgent != currentAgent
 	if switchesAgent {
-		needsApproval := currentPerm == PermissionAsk || currentPerm == PermissionAcceptEdits || pendingPrompts > 0
+		needsApproval := sessionNeedsApproval(currentPerm, pendingPrompts)
 		targetOK := true
 		if supportsApproval != nil {
 			targetOK = supportsApproval(targetAgent)
@@ -1208,7 +1197,7 @@ func insertPendingSubmissionTx(
 			session_id, epoch, message_id, attempt_seq, current, dispatch_state,
 			queued_message_id, steer_turn_item_id, payload_json, created_at, updated_at
 		) VALUES (?, ?, ?, ?, 1, 'pending', ?, ?, ?, ?, ?)`,
-		sessionID, epoch, messageID, nextAttempt, nullableText(queuedMsgID), nullableText(steerTurnID), payloadJSON, ts, ts,
+		sessionID, epoch, messageID, nextAttempt, journal.NullableText(queuedMsgID), journal.NullableText(steerTurnID), payloadJSON, ts, ts,
 	)
 	return nextAttempt, err
 }
@@ -1246,7 +1235,7 @@ func insertQueueCardWithPositionTx(ctx context.Context, tx *sql.Tx, card QueueCa
 			hold_reason, target_agent, options_json, payload_json
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		card.SessionID, card.Epoch, card.MessageID, card.Position, card.State,
-		string(card.DeliveryMode), nullableText(card.HoldReason), card.TargetAgent, card.OptionsJSON, card.PayloadJSON,
+		string(card.DeliveryMode), journal.NullableText(card.HoldReason), card.TargetAgent, card.OptionsJSON, card.PayloadJSON,
 	)
 	return card.Position, err
 }
@@ -1386,24 +1375,24 @@ func upsertPause(existing []PauseEntry, next PauseEntry) []PauseEntry {
 }
 
 func filterSelectedCards(cards []QueueCard, ids []string) []QueueCard {
-	if len(ids) == 0 {
-		out := make([]QueueCard, 0, len(cards))
-		for _, c := range cards {
-			if c.State == "waiting" {
-				out = append(out, c)
+	var want map[string]struct{}
+	if len(ids) > 0 {
+		want = make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			want[id] = struct{}{}
+		}
+	}
+	out := make([]QueueCard, 0, len(cards))
+	for _, c := range cards {
+		if c.State != "waiting" {
+			continue
+		}
+		if want != nil {
+			if _, ok := want[c.MessageID]; !ok {
+				continue
 			}
 		}
-		return out
-	}
-	want := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		want[id] = struct{}{}
-	}
-	var out []QueueCard
-	for _, c := range cards {
-		if _, ok := want[c.MessageID]; ok && c.State == "waiting" {
-			out = append(out, c)
-		}
+		out = append(out, c)
 	}
 	return out
 }

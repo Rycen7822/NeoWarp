@@ -7,17 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
+	"maps"
 	"regexp"
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -38,9 +38,8 @@ var (
 )
 
 var (
-	reServerName   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	homeLocksMu    sync.Mutex
-	homeLocksByDir = make(map[string]*sync.Mutex)
+	reServerName       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	defaultCodexHomeMu sync.Mutex
 )
 
 var (
@@ -275,23 +274,12 @@ func WithCodexHomeLock(home string, fn func() error) error {
 		key = defaultCodexHome()
 	}
 	if key == "" {
-		key = "default"
-	} else {
-		key = filepath.Clean(key)
-		if runtime.GOOS == "windows" {
-			key = strings.ToLower(key)
-		}
+		defaultCodexHomeMu.Lock()
+		defer defaultCodexHomeMu.Unlock()
+		return fn()
 	}
-	homeLocksMu.Lock()
-	mu := homeLocksByDir[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		homeLocksByDir[key] = mu
-	}
-	homeLocksMu.Unlock()
-
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := pathguard.LockPath(key)
+	defer unlock()
 	return fn()
 }
 
@@ -413,8 +401,7 @@ type Session struct {
 	cfg       adapters.SessionConfig
 	goos      string
 	threadCfg map[string]any
-	closing   atomic.Bool
-	lostOnce  sync.Once
+	loss      adapters.LossGuard
 	mu        sync.Mutex
 	permMu    sync.Mutex
 	id        string
@@ -427,13 +414,7 @@ type Session struct {
 // Open spawns a dedicated Codex app-server process (never pooled on Windows),
 // runs the handshake, and opens or resumes a thread.
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
-	cmdName := strings.TrimSpace(cfg.Command)
-	if cmdName == "" {
-		cmdName = strings.TrimSpace(a.Command)
-	}
-	if cmdName == "" {
-		cmdName = "codex"
-	}
+	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "codex")
 	filtered, err := FilterLaunchArgs(cfg.ExtraArgs)
 	if err != nil {
 		return nil, err
@@ -444,9 +425,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	args = append(args, "app-server")
 
 	env := make(map[string]string, len(cfg.Env)+1)
-	for k, v := range cfg.Env {
-		env[k] = v
-	}
+	maps.Copy(env, cfg.Env)
 	if cfg.AccountHome != "" {
 		env["CODEX_HOME"] = cfg.AccountHome
 	}
@@ -506,23 +485,26 @@ func OpenWithStream(
 		OnClose:            s.onPeerClose,
 	})
 	s.peer.Start()
+	committed := false
+	defer func() {
+		if !committed {
+			s.loss.MarkClosing()
+			_ = s.peer.Close()
+		}
+	}()
 
 	if _, err := Initialize(ctx, s.peer); err != nil {
-		s.closing.Store(true)
-		_ = s.peer.Close()
 		return nil, err
 	}
 
 	threadCfg := ReadOnlyThreadConfig(cfg.ReadOnlyMode, goos)
+	if threadCfg == nil {
+		threadCfg = make(map[string]any)
+	}
 	if cfg.ReadOnlyMode != adapters.ReadOnlyNone {
 		off, err := DisableAllMCPServers(ctx, s.peer, cfg.CWD)
 		if err != nil {
-			s.closing.Store(true)
-			_ = s.peer.Close()
 			return nil, err
-		}
-		if threadCfg == nil {
-			threadCfg = make(map[string]any, len(off))
 		}
 		for k, v := range off {
 			threadCfg[k] = v
@@ -532,39 +514,28 @@ func OpenWithStream(
 			if srv.Name == "" || srv.URL == "" {
 				continue
 			}
-			if threadCfg == nil {
-				threadCfg = make(map[string]any)
-			}
 			threadCfg["mcp_servers."+srv.Name+".url"] = srv.URL
 			if len(srv.Headers) > 0 {
 				threadCfg["mcp_servers."+srv.Name+".http_headers"] = srv.Headers
 			}
 		}
 	}
-	if len(cfg.Env) > 0 {
-		if threadCfg == nil {
-			threadCfg = make(map[string]any)
-		}
-		for k, v := range cfg.Env {
-			threadCfg["shell_environment_policy.set."+k] = v
-		}
+	for k, v := range cfg.Env {
+		threadCfg["shell_environment_policy.set."+k] = v
 	}
 
 	s.threadCfg = threadCfg
 
 	if cfg.SessionID != "" {
 		if err := s.resumeThreadWithMode(ctx, cfg.SessionID, mode, threadCfg); err != nil {
-			s.closing.Store(true)
-			_ = s.peer.Close()
 			return nil, err
 		}
 	} else {
 		if err := s.startThread(ctx, threadCfg); err != nil {
-			s.closing.Store(true)
-			_ = s.peer.Close()
 			return nil, err
 		}
 	}
+	committed = true
 	return s, nil
 }
 
@@ -825,26 +796,14 @@ func (s *Session) Revert(ctx context.Context, turnID string) error {
 
 // Close closes the JSON-RPC peer and terminates the dedicated Codex process tree.
 func (s *Session) Close(_ context.Context) error {
-	s.closing.Store(true)
+	s.loss.MarkClosing()
 	err := s.peer.Close()
 	procspawn.StopProcess(s.proc)
 	return err
 }
 
 func (s *Session) onPeerClose(err error) {
-	if !s.closing.Load() && s.cfg.OnEvent != nil {
-		s.lostOnce.Do(func() {
-			detail := "codex stream closed unexpectedly"
-			if err != nil {
-				detail = err.Error()
-			}
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventSessionLost,
-				SessionID: s.SessionID(),
-				Detail:    detail,
-			})
-		})
-	}
+	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "codex stream closed unexpectedly", err)
 }
 
 func (s *Session) handleNotification(method string, params json.RawMessage) {

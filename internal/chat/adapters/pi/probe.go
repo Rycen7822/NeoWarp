@@ -3,7 +3,6 @@ package pi
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -29,10 +28,7 @@ func ProbeArgs(cliVersion string) []string {
 // ProbeModels launches a sessionless Pi RPC process, auto-cancels any extension
 // UI dialogs, and queries get_state + get_available_models.
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
-	cmdName := strings.TrimSpace(a.Command)
-	if cmdName == "" {
-		cmdName = "pi"
-	}
+	cmdName := adapters.ResolveCommand(a.Command, "pi")
 	ver := probeCLIVersion(ctx, cmdName)
 	env := map[string]string{}
 	if strings.TrimSpace(scope.AccountKey) != "" {
@@ -56,28 +52,12 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalog.ProbeResult, error) {
 	sess := &Session{pending: jsonlrpc.NewPendingTable[piResponse]()}
 	sess.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
-		OnRawLine: func(line []byte) bool {
-			var probe struct {
-				ID   string `json:"id"`
-				Type string `json:"type"`
-			}
-			if json.Unmarshal(line, &probe) == nil && probe.Type == "extension_ui_request" {
-				go func(id string) {
-					_ = sess.peer.SendRaw(map[string]any{
-						"type":      "extension_ui_response",
-						"id":        id,
-						"cancelled": true,
-					})
-				}(probe.ID)
-				return true
-			}
-			return sess.handleRawLine(line)
-		},
-		OnClose: sess.onPeerClose,
+		OnRawLine: sess.handleRawLine,
+		OnClose:   sess.onPeerClose,
 	})
 	sess.peer.Start()
 	defer func() {
-		sess.closing.Store(true)
+		sess.loss.MarkClosing()
 		_ = sess.peer.Close()
 	}()
 

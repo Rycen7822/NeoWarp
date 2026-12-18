@@ -342,7 +342,7 @@ func (m *Manager) ReconcileThreadGoal(
 			UPDATE chat_submissions
 			SET dispatch_state = ?, rejection_json = ?, updated_at = ?
 			WHERE session_id = ? AND epoch = ? AND message_id = ? AND current = 1`,
-			dispatchState, nullableText(rejectionJSON), journal.FormatTime(m.nowFn()), sessionID, epoch, messageID,
+			dispatchState, journal.NullableText(rejectionJSON), journal.FormatTime(m.nowFn()), sessionID, epoch, messageID,
 		); err != nil {
 			return err
 		}

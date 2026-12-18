@@ -154,13 +154,7 @@ func resolveWrapperTarget(wrapperPath string) string {
 				}
 			}
 		}
-		if stub := resolveJSStubTarget(wrapperPath); stub != "" {
-			return stub
-		}
-		if m := reJSStubTarget.FindStringSubmatch(text); len(m) == 2 {
-			return filepath.Clean(filepath.Join(dir, m[1]))
-		}
-		return ""
+		return matchJSStubTarget(wrapperPath, text)
 	}
 	if m := reCmdJSWrapper.FindStringSubmatch(text); len(m) == 2 {
 		return expandCmdDP0(m[1], dir)
@@ -172,22 +166,37 @@ func resolveWrapperTarget(wrapperPath string) string {
 			return cand
 		}
 	}
-	return resolveJSStubTarget(wrapperPath)
+	if isJSFile(wrapperPath) {
+		return matchJSStubTarget(wrapperPath, text)
+	}
+	return ""
+}
+
+func isJSFile(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".js", ".mjs", ".cjs":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchJSStubTarget(stubPath, text string) string {
+	if m := reJSStubTarget.FindStringSubmatch(text); len(m) == 2 {
+		return filepath.Clean(filepath.Join(filepath.Dir(stubPath), m[1]))
+	}
+	return ""
 }
 
 func resolveJSStubTarget(stubPath string) string {
-	ext := strings.ToLower(filepath.Ext(stubPath))
-	if ext != ".js" && ext != ".mjs" && ext != ".cjs" {
+	if !isJSFile(stubPath) {
 		return ""
 	}
 	text, ok := readSmallTextFile(stubPath, maxWrapperReadBytes)
 	if !ok {
 		return ""
 	}
-	if m := reJSStubTarget.FindStringSubmatch(text); len(m) == 2 {
-		return filepath.Clean(filepath.Join(filepath.Dir(stubPath), m[1]))
-	}
-	return ""
+	return matchJSStubTarget(stubPath, text)
 }
 
 func expandCmdDP0(token, wrapperDir string) string {

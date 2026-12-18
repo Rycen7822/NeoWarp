@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
@@ -147,14 +146,7 @@ func SanitizeFilename(name string) string {
 	if clean == "" || clean == PartFileName {
 		return "attachment.bin"
 	}
-	if len(clean) > 120 {
-		cut := 120
-		for cut > 0 && !utf8.RuneStart(clean[cut]) {
-			cut--
-		}
-		clean = clean[:cut]
-	}
-	return clean
+	return journal.TruncateUTF8(clean, 120)
 }
 
 // StartUpload allocates a UUID directory and .upload.part staging file under the
@@ -388,11 +380,7 @@ func (s *Store) Sweep(ctx context.Context) (SweepResult, error) {
 			}
 			continue
 		}
-		if err := os.RemoveAll(dir); err != nil {
-			return out, err
-		}
-		s.evictDedupByID(id)
-		if err := s.finishSweep(ctx, id); err != nil {
+		if err := s.removeSweptUpload(ctx, id, dir); err != nil {
 			return out, err
 		}
 		out.Removed = append(out.Removed, id)
@@ -440,16 +428,20 @@ func (s *Store) Sweep(ctx context.Context) (SweepResult, error) {
 		if !marked || s.isInFlight(id) {
 			continue
 		}
-		if err := os.RemoveAll(dir); err != nil {
-			return out, err
-		}
-		s.evictDedupByID(id)
-		if err := s.finishSweep(ctx, id); err != nil {
+		if err := s.removeSweptUpload(ctx, id, dir); err != nil {
 			return out, err
 		}
 		out.Removed = append(out.Removed, id)
 	}
 	return out, nil
+}
+
+func (s *Store) removeSweptUpload(ctx context.Context, id, dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	s.evictDedupByID(id)
+	return s.finishSweep(ctx, id)
 }
 
 func (s *Store) dropFailedUpload(up *activeUpload) {
@@ -509,14 +501,12 @@ func (s *Store) isBeingSwept(ctx context.Context, uploadID string) bool {
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM chat_attachment_sweeps WHERE upload_id = ?`, uploadID).Scan(&one)
-	return err == nil
+	return s.db.QueryRowContext(ctx, `SELECT 1 FROM chat_attachment_sweeps WHERE upload_id = ?`, uploadID).Scan(&one) == nil
 }
 
 func (s *Store) isBeingSweptTx(ctx context.Context, tx *sql.Tx, uploadID string) bool {
 	var one int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM chat_attachment_sweeps WHERE upload_id = ?`, uploadID).Scan(&one)
-	return err == nil
+	return tx.QueryRowContext(ctx, `SELECT 1 FROM chat_attachment_sweeps WHERE upload_id = ?`, uploadID).Scan(&one) == nil
 }
 
 func (s *Store) listBeingSwept(ctx context.Context) ([]string, error) {

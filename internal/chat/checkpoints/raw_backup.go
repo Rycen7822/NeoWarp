@@ -2,11 +2,8 @@ package checkpoints
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +30,6 @@ type backupEntry struct {
 	mode           os.FileMode
 	symlinkTarget  string
 	preFingerprint string
-	preSHA256      string
 }
 
 // RawWorkspaceBackup captures byte-for-byte backups of working-tree files prior to
@@ -128,14 +124,13 @@ func (b *RawWorkspaceBackup) CapturePath(baseDir, relPath string) error {
 		}
 		b.counter++
 		dst := filepath.Join(b.backupDir, fmt.Sprintf("blob-%d", b.counter))
-		sum, err := copyAndHashFile(hostPath, dst)
-		if err != nil {
+		if err := copyRegularFile(hostPath, dst, 0o600); err != nil {
 			return err
 		}
 		b.record(&backupEntry{
 			baseDir: canonBase, relPath: cleanRel, hostPath: hostPath,
 			kind: backupFile, backupPath: dst, mode: info.Mode().Perm(),
-			preFingerprint: fp, preSHA256: sum,
+			preFingerprint: fp,
 		})
 		return nil
 	}
@@ -275,35 +270,27 @@ func (b *RawWorkspaceBackup) rollbackEntry(entry *backupEntry) error {
 	if err := assertParentContained(entry.baseDir, entry.hostPath); err != nil {
 		return err
 	}
-	switch entry.kind {
-	case backupAbsent:
+	if entry.kind == backupAbsent {
 		return os.RemoveAll(entry.hostPath)
-	case backupMoved:
+	}
+	switch entry.kind {
+	case backupMoved, backupSymlink, backupFile:
 		if err := os.MkdirAll(filepath.Dir(entry.hostPath), 0o755); err != nil {
 			return err
 		}
 		if err := os.RemoveAll(entry.hostPath); err != nil {
 			return err
 		}
-		return os.Rename(entry.backupPath, entry.hostPath)
-	case backupSymlink:
-		if err := os.MkdirAll(filepath.Dir(entry.hostPath), 0o755); err != nil {
-			return err
-		}
-		if err := os.RemoveAll(entry.hostPath); err != nil {
-			return err
-		}
-		return os.Symlink(entry.symlinkTarget, entry.hostPath)
-	case backupFile:
-		if err := os.MkdirAll(filepath.Dir(entry.hostPath), 0o755); err != nil {
-			return err
-		}
-		if err := os.RemoveAll(entry.hostPath); err != nil {
-			return err
-		}
-		return copyRegularFile(entry.backupPath, entry.hostPath, entry.mode)
 	default:
 		return fmt.Errorf("checkpoints: unknown backup kind %q", entry.kind)
+	}
+	switch entry.kind {
+	case backupMoved:
+		return os.Rename(entry.backupPath, entry.hostPath)
+	case backupSymlink:
+		return os.Symlink(entry.symlinkTarget, entry.hostPath)
+	default:
+		return copyRegularFile(entry.backupPath, entry.hostPath, entry.mode)
 	}
 }
 
@@ -344,28 +331,6 @@ func assertParentContained(canonBase, hostPath string) error {
 
 func statFingerprint(info os.FileInfo) string {
 	return fmt.Sprintf("%d:%d:%d", info.Mode(), info.Size(), info.ModTime().UTC().UnixNano())
-}
-
-func copyAndHashFile(src, dst string) (string, error) {
-	in, err := os.Open(src)
-	if err != nil {
-		return "", err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(out, h), in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return "", copyErr
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func filesHaveSameBytes(a, b string) (bool, error) {

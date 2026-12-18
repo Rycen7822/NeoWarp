@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -197,15 +198,8 @@ func PrepareInstructionLaunch(
 		}, nil
 
 	case InstructionWorkspaceFile:
-		root, err := pathguard.ResolveRootDir(cwd, "acp workspace cwd")
+		target, err := resolveWorkspaceInstructionTarget(cwd, inst.Target)
 		if err != nil {
-			return nil, err
-		}
-		target := filepath.Join(root, filepath.FromSlash(inst.Target))
-		if !pathguard.IsStrictlyWithinRoot(root, target) {
-			return nil, fmt.Errorf("%w: %s escapes cwd", pathguard.ErrTraversal, inst.Target)
-		}
-		if err := ensureNoSymlinkPath(root, target); err != nil {
 			return nil, err
 		}
 		var existing *string
@@ -226,21 +220,12 @@ func PrepareInstructionLaunch(
 			return nil, err
 		}
 		extra := make(map[string]string, len(inst.ExtraEnv))
-		for k, v := range inst.ExtraEnv {
-			extra[k] = v
-		}
+		maps.Copy(extra, inst.ExtraEnv)
 		return &InstructionLaunch{Env: extra}, nil
 
 	case InstructionAroundSessionOpen:
-		root, err := pathguard.ResolveRootDir(cwd, "acp workspace cwd")
+		target, err := resolveWorkspaceInstructionTarget(cwd, inst.Target)
 		if err != nil {
-			return nil, err
-		}
-		target := filepath.Join(root, filepath.FromSlash(inst.Target))
-		if !pathguard.IsStrictlyWithinRoot(root, target) {
-			return nil, fmt.Errorf("%w: %s escapes cwd", pathguard.ErrTraversal, inst.Target)
-		}
-		if err := ensureNoSymlinkPath(root, target); err != nil {
 			return nil, err
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
@@ -300,13 +285,25 @@ func PrepareInstructionLaunch(
 	}
 }
 
+func resolveWorkspaceInstructionTarget(cwd, relTarget string) (string, error) {
+	root, err := pathguard.ResolveRootDir(cwd, "acp workspace cwd")
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(root, filepath.FromSlash(relTarget))
+	if !pathguard.IsStrictlyWithinRoot(root, target) {
+		return "", fmt.Errorf("%w: %s escapes cwd", pathguard.ErrTraversal, relTarget)
+	}
+	if err := ensureNoSymlinkPath(root, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
 func createScratchInstructionDir(base string) (string, func(), error) {
-	dir, err := os.MkdirTemp(base, "neowarp-acp-inst-*")
+	dir, err := cleanTempSubdir(base, "neowarp-acp-inst-*")
 	if err != nil {
 		return "", nil, err
-	}
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
 	}
 	return dir, func() { _ = os.RemoveAll(dir) }, nil
 }

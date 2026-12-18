@@ -121,24 +121,12 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 
 // Open validates the AG-UI endpoint and returns a live HTTP+SSE Session.
 func (a *Adapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
-	endpoint := strings.TrimSpace(a.Endpoint)
-	if endpoint == "" {
-		endpoint = strings.TrimSpace(cfg.Command)
-	}
+	endpoint := adapters.ResolveCommand(a.Endpoint, cfg.Command)
 	if err := validateEndpoint(endpoint); err != nil {
 		return nil, err
 	}
-	authHeader := strings.TrimSpace(a.AuthHeader)
-	if authHeader == "" {
-		authHeader = strings.TrimSpace(cfg.Env["AGUI_AUTH_HEADER"])
-	}
-	if authHeader == "" {
-		authHeader = DefaultAuthHeader
-	}
-	authToken := strings.TrimSpace(a.AuthToken)
-	if authToken == "" {
-		authToken = strings.TrimSpace(cfg.Env["AGUI_AUTH_TOKEN"])
-	}
+	authHeader := adapters.ResolveCommand(a.AuthHeader, cfg.Env["AGUI_AUTH_HEADER"], DefaultAuthHeader)
+	authToken := adapters.ResolveCommand(a.AuthToken, cfg.Env["AGUI_AUTH_TOKEN"])
 
 	mode := cfg.PermissionMode
 	if cfg.ReadOnlyMode != adapters.ReadOnlyNone || mode == "" {
@@ -604,18 +592,19 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 	return nil
 }
 
+func (s *Session) emit(ev adapters.SessionEvent) {
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(ev)
+	}
+}
+
 func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID string) ([]ToolCall, error) {
 	reader := bufio.NewReaderSize(r, 16*1024)
-	emit := func(ev adapters.SessionEvent) {
-		if s.cfg.OnEvent != nil {
-			s.cfg.OnEvent(ev)
-		}
-	}
 	st := &sseRunState{
 		threadID:    threadID,
 		runID:       runID,
 		authToken:   s.authToken,
-		emit:        emit,
+		emit:        s.emit,
 		toolByID:    make(map[string]*ToolCall),
 		toolResults: make(map[string]bool),
 	}
@@ -663,7 +652,7 @@ func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID s
 		}
 	}
 	if len(pending) == 0 {
-		emit(adapters.SessionEvent{
+		s.emit(adapters.SessionEvent{
 			Kind:       adapters.EventTurnCompleted,
 			SessionID:  threadID,
 			TurnID:     runID,
@@ -761,25 +750,19 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, runID string, pen
 	threadID := s.threadID
 	s.mu.Unlock()
 
-	emit := func(ev adapters.SessionEvent) {
-		if s.cfg.OnEvent != nil {
-			s.cfg.OnEvent(ev)
-		}
-	}
-
 	for i, tc := range pending {
 		if err := ctx.Err(); err != nil {
-			s.appendCanceledToolResults(threadID, runID, pending[i:], emit)
+			s.appendCanceledToolResults(threadID, runID, pending[i:])
 			return err
 		}
 		resultText, isErr, err := s.executePendingToolCall(ctx, mode, tc)
 		if err != nil {
-			s.appendCanceledToolResults(threadID, runID, pending[i:], emit)
+			s.appendCanceledToolResults(threadID, runID, pending[i:])
 			return err
 		}
 
 		rawOut, _ := json.Marshal(resultText)
-		emit(adapters.SessionEvent{
+		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: threadID,
 			TurnID:    runID,
@@ -801,12 +784,11 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, runID string, pen
 func (s *Session) appendCanceledToolResults(
 	threadID, runID string,
 	remaining []ToolCall,
-	emit func(adapters.SessionEvent),
 ) {
 	const canceledText = "tool execution canceled"
 	rawOut, _ := json.Marshal(canceledText)
 	for _, tc := range remaining {
-		emit(adapters.SessionEvent{
+		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: threadID,
 			TurnID:    runID,

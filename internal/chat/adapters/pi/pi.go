@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -285,8 +286,7 @@ type Session struct {
 	cancel     context.CancelFunc
 	nextCmdID  atomic.Int64
 	pending    *jsonlrpc.PendingTable[piResponse]
-	closing    atomic.Bool
-	lostOnce   sync.Once
+	loss       adapters.LossGuard
 
 	mu        sync.Mutex
 	sessionID string
@@ -294,13 +294,7 @@ type Session struct {
 
 // Open spawns a Pi RPC process and queries initial state.
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
-	cmdName := strings.TrimSpace(cfg.Command)
-	if cmdName == "" {
-		cmdName = strings.TrimSpace(a.Command)
-	}
-	if cmdName == "" {
-		cmdName = "pi"
-	}
+	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "pi")
 	if strings.TrimSpace(cfg.CLIVersion) == "" {
 		cfg.CLIVersion = probeCLIVersion(ctx, cmdName)
 	}
@@ -352,9 +346,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	}
 
 	env := make(map[string]string, len(cfg.Env)+1)
-	for k, v := range cfg.Env {
-		env[k] = v
-	}
+	maps.Copy(env, cfg.Env)
 	if cfg.AccountHome != "" {
 		env["PI_CODING_AGENT_DIR"] = cfg.AccountHome
 	}
@@ -407,7 +399,7 @@ func OpenWithStream(
 	s.peer.Start()
 	state, err := s.GetState(ctx)
 	if err != nil {
-		s.closing.Store(true)
+		s.loss.MarkClosing()
 		sessCancel()
 		_ = s.peer.Close()
 		return nil, err
@@ -439,9 +431,7 @@ func (s *Session) Command(ctx context.Context, cmdType string, fields map[string
 	}
 	id := "pi-" + strconv.FormatInt(s.nextCmdID.Add(1), 10)
 	msg := make(map[string]any, len(fields)+2)
-	for k, v := range fields {
-		msg[k] = v
-	}
+	maps.Copy(msg, fields)
 	msg["id"] = id
 	msg["type"] = cmdType
 
@@ -566,7 +556,7 @@ func (s *Session) Compact(ctx context.Context) error {
 
 // Close closes the Pi RPC peer, cleans up any temp system-prompt file, and stops the process tree.
 func (s *Session) Close(_ context.Context) error {
-	s.closing.Store(true)
+	s.loss.MarkClosing()
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -583,19 +573,7 @@ func (s *Session) onPeerClose(err error) {
 		s.cancel()
 	}
 	s.pending.CloseAll()
-	if !s.closing.Load() && s.cfg.OnEvent != nil {
-		s.lostOnce.Do(func() {
-			detail := "pi stream closed unexpectedly"
-			if err != nil {
-				detail = err.Error()
-			}
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventSessionLost,
-				SessionID: s.SessionID(),
-				Detail:    detail,
-			})
-		})
-	}
+	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "pi stream closed unexpectedly", err)
 }
 
 func (s *Session) handleRawLine(line []byte) bool {

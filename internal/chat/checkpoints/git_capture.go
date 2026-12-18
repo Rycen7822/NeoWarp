@@ -66,7 +66,7 @@ type localGitRunner struct {
 func prepareWSLGitCommand(distro string, req GitExecRequest, hostEnv []string) (procspawn.PreparedWSL, error) {
 	return procspawn.PrepareWSLCommand(procspawn.WSLSpec{
 		Distro:   distro,
-		GuestCWD: toWSLGuestPath(req.Dir, distro),
+		GuestCWD: toWSLGuestPath(req.Dir),
 		Program:  "git",
 		Args:     req.Args,
 		Env:      req.Env,
@@ -137,7 +137,7 @@ func runGit(ctx context.Context, target GitTarget, args []string, env map[string
 	runner := target.Runner
 	dir := target.CWD
 	if target.WSLDistro != "" {
-		dir = toWSLGuestPath(target.CWD, target.WSLDistro)
+		dir = toWSLGuestPath(target.CWD)
 	}
 	if runner == nil {
 		runner = localGitRunner{wslDistro: target.WSLDistro}
@@ -700,7 +700,7 @@ func joinRepoPath(wslDistro, base, elem string) string {
 	return filepath.Join(base, elem)
 }
 
-func toWSLGuestPath(p, distro string) string {
+func toWSLGuestPath(p string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
 		return ""

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -174,6 +176,54 @@ type Adapter interface {
 	Descriptor() rpcv1.AgentDescriptor
 	Open(ctx context.Context, cfg SessionConfig) (LiveSession, error)
 	ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error)
+}
+
+// ResolveCommand returns the first non-blank trimmed value from candidates.
+func ResolveCommand(candidates ...string) string {
+	for _, c := range candidates {
+		if trimmed := strings.TrimSpace(c); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// LossGuard coordinates intentional session shutdown against one-shot
+// EventSessionLost emission on unexpected stream closure.
+type LossGuard struct {
+	closing  atomic.Bool
+	lostOnce sync.Once
+}
+
+// MarkClosing suppresses EventSessionLost emission for subsequent peer closes.
+func (g *LossGuard) MarkClosing() {
+	g.closing.Store(true)
+}
+
+// EmitLost emits EventSessionLost at most once when onEvent is non-nil.
+func (g *LossGuard) EmitLost(onEvent func(SessionEvent), sessionID, detail string) {
+	if onEvent == nil {
+		return
+	}
+	g.lostOnce.Do(func() {
+		onEvent(SessionEvent{
+			Kind:      EventSessionLost,
+			SessionID: sessionID,
+			Detail:    detail,
+		})
+	})
+}
+
+// OnPeerClose emits EventSessionLost once unless MarkClosing was called first.
+func (g *LossGuard) OnPeerClose(onEvent func(SessionEvent), sessionID, fallbackDetail string, err error) {
+	if g.closing.Load() || onEvent == nil {
+		return
+	}
+	detail := fallbackDetail
+	if err != nil {
+		detail = err.Error()
+	}
+	g.EmitLost(onEvent, sessionID, detail)
 }
 
 // CompareVersions compares dot-separated semver strings (ignoring leading "v"

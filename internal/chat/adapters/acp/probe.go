@@ -57,7 +57,7 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 		}
 	}
 
-	tempDir, err := cleanTempSubdir("neowarp-acp-probe-*")
+	tempDir, err := cleanTempSubdir("", "neowarp-acp-probe-*")
 	if err != nil {
 		return catalog.ProbeResult{}, err
 	}

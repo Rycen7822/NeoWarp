@@ -141,6 +141,24 @@ func (s *textAppendState) baseFor(itemID string) (string, bool) {
 	return entry.text, true
 }
 
+func (s *textAppendState) resetForFrame(ev WireEvent) {
+	s.clear()
+	s.epoch = ev.Epoch
+	for _, item := range ev.Items {
+		s.note(item)
+	}
+}
+
+func (s *textAppendState) syncBatchFrame(ev WireEvent) {
+	if ev.Epoch != s.epoch {
+		s.clear()
+		s.epoch = ev.Epoch
+	}
+	for _, id := range ev.RemovedItemIDs {
+		s.remove(id)
+	}
+}
+
 func growingWireText(item WireItem, caps TextAppendCaps) (string, bool) {
 	if item.Shortened {
 		return "", false
@@ -196,23 +214,13 @@ func (e *TextAppendEncoder) Encode(ev WireEvent) WireEvent {
 		return ev
 	}
 	if ev.Type == WireEventSnapshot || ev.Type == WireEventReset {
-		e.state.clear()
-		e.state.epoch = ev.Epoch
-		for _, item := range ev.Items {
-			e.state.note(item)
-		}
+		e.state.resetForFrame(ev)
 		if !ev.TurnRunning && !hasRunningTurn(ev.Items) {
 			e.state.release(nil)
 		}
 		return ev
 	}
-	if ev.Epoch != e.state.epoch {
-		e.state.clear()
-		e.state.epoch = ev.Epoch
-	}
-	for _, id := range ev.RemovedItemIDs {
-		e.state.remove(id)
-	}
+	e.state.syncBatchFrame(ev)
 	out := ev
 	out.Items = make([]WireItem, len(ev.Items))
 	endedTurns := make(map[string]struct{})
@@ -257,20 +265,10 @@ func (d *TextAppendDecoder) Decode(ev WireEvent) (WireEvent, error) {
 		return ev, nil
 	}
 	if ev.Type == WireEventSnapshot || ev.Type == WireEventReset {
-		d.state.clear()
-		d.state.epoch = ev.Epoch
-		for _, item := range ev.Items {
-			d.state.note(item)
-		}
+		d.state.resetForFrame(ev)
 		return ev, nil
 	}
-	if ev.Epoch != d.state.epoch {
-		d.state.clear()
-		d.state.epoch = ev.Epoch
-	}
-	for _, id := range ev.RemovedItemIDs {
-		d.state.remove(id)
-	}
+	d.state.syncBatchFrame(ev)
 	out := ev
 	out.Items = make([]WireItem, len(ev.Items))
 	for i, item := range ev.Items {

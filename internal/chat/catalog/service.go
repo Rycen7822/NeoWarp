@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,22 +187,30 @@ func (s *Service) executeProbeFlight(
 		close(f.done)
 	}()
 
+	entry, err := s.runProbeFlight(ctx, scope, probe, f)
+	f.entry = entry
+	f.err = err
+	completed = true
+	return entry, err
+}
+
+func (s *Service) runProbeFlight(
+	ctx context.Context,
+	scope Scope,
+	probe Probe,
+	f *probeFlight,
+) (Entry, error) {
 	accountKey := scope.AccountKey
 	if accountKey == "" {
 		accountKey = scope.ScopeKey
 	}
 	release, err := s.admission.Acquire(ctx, accountKey)
 	if err != nil {
-		f.leaderCanceled = ctx.Err() != nil
-		f.err = err
-		completed = true
 		return Entry{}, err
 	}
+	defer release()
 	if rechecked, ok, loadErr := s.loadEntry(ctx, scope.ScopeKey); loadErr == nil && ok &&
 		s.entryFresh(rechecked, scope.InputStamp, s.nowFn()) {
-		release()
-		f.entry = rechecked
-		completed = true
 		return rechecked, nil
 	}
 
@@ -225,96 +235,101 @@ func (s *Service) executeProbeFlight(
 
 	if probeErr != nil {
 		if errors.Is(probeErr, context.Canceled) || errors.Is(probeErr, context.DeadlineExceeded) {
-			f.leaderCanceled = ctx.Err() != nil
-			f.err = probeErr
-			completed = true
 			return Entry{}, probeErr
 		}
-		s.writeMu.Lock()
-		defer s.writeMu.Unlock()
-
-		latest, hasLatest, loadErr := s.loadEntryLocked(persistCtx, scope.ScopeKey)
-		concurrentWrite, _ := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
-		if loadErr == nil && hasLatest && concurrentWrite &&
-			(latest.Status == StatusReady || latest.InputStamp != scope.InputStamp) {
-			f.entry = latest
-			completed = true
-			return latest, nil
-		}
-		if f.superseded.Load() {
-			entry := s.buildFailureEntry(scope, probeErr, now, 1)
-			f.entry = entry
-			completed = true
-			return entry, nil
-		}
-		entry := s.recordFailure(scope, probeErr, now)
-		if err := s.persistEntryLocked(persistCtx, entry, sourceProbed); err != nil {
-			f.err = err
-			completed = true
-			return Entry{}, err
-		}
-		f.entry = entry
-		completed = true
-		return entry, nil
+		return s.settleProbeError(persistCtx, scope, probeErr, startSeq, now, f)
 	}
-
 	if unavailReason != "" {
-		s.writeMu.Lock()
-		defer s.writeMu.Unlock()
-
-		latest, hasLatest, loadErr := s.loadEntryLocked(persistCtx, scope.ScopeKey)
-		concurrentWrite, writeSrc := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
-		if loadErr == nil && hasLatest && concurrentWrite && writeSrc == sourceProbed &&
-			(f.superseded.Load() || latest.InputStamp != scope.InputStamp || latest.Status == StatusReady) {
-			f.entry = latest
-			completed = true
-			return latest, nil
-		}
-		entry := Entry{
-			ScopeKey:          scope.ScopeKey,
-			AgentKind:         scope.AgentKind,
-			InputStamp:        scope.InputStamp,
-			Status:            StatusUnavailable,
-			UnavailableReason: unavailReason,
-			RetryAfter:        now.Add(MinFailureBackoff),
-			UpdatedAt:         now,
-		}
-		if f.superseded.Load() {
-			f.entry = entry
-			completed = true
-			return entry, nil
-		}
-		s.mu.Lock()
-		delete(s.failureStreak, scope.ScopeKey)
-		s.mu.Unlock()
-		if err := s.persistEntryLocked(persistCtx, entry, sourceProbed); err != nil {
-			f.err = err
-			completed = true
-			return Entry{}, err
-		}
-		f.entry = entry
-		completed = true
-		return entry, nil
+		return s.settleProbeUnavailable(persistCtx, scope, unavailReason, startSeq, now, f)
 	}
+	return s.settleProbeSuccess(persistCtx, scope, res, startSeq, now, f)
+}
 
+func (s *Service) settleProbeError(
+	ctx context.Context,
+	scope Scope,
+	probeErr error,
+	startSeq uint64,
+	now time.Time,
+	f *probeFlight,
+) (Entry, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	latest, hasLatest, err := s.loadEntryLocked(persistCtx, scope.ScopeKey)
+	latest, hasLatest, loadErr := s.loadEntryLocked(ctx, scope.ScopeKey)
+	concurrentWrite, _ := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
+	if loadErr == nil && hasLatest && concurrentWrite &&
+		(latest.Status == StatusReady || latest.InputStamp != scope.InputStamp) {
+		return latest, nil
+	}
+	if f.superseded.Load() {
+		return s.buildFailureEntry(scope, probeErr, now, 1), nil
+	}
+	entry := s.recordFailure(scope, probeErr, now)
+	if err := s.persistEntryLocked(ctx, entry, sourceProbed); err != nil {
+		return Entry{}, err
+	}
+	return entry, nil
+}
+
+func (s *Service) settleProbeUnavailable(
+	ctx context.Context,
+	scope Scope,
+	unavailReason string,
+	startSeq uint64,
+	now time.Time,
+	f *probeFlight,
+) (Entry, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	latest, hasLatest, loadErr := s.loadEntryLocked(ctx, scope.ScopeKey)
+	concurrentWrite, writeSrc := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
+	if loadErr == nil && hasLatest && concurrentWrite && writeSrc == sourceProbed &&
+		(f.superseded.Load() || latest.InputStamp != scope.InputStamp || latest.Status == StatusReady) {
+		return latest, nil
+	}
+	entry := Entry{
+		ScopeKey:          scope.ScopeKey,
+		AgentKind:         scope.AgentKind,
+		InputStamp:        scope.InputStamp,
+		Status:            StatusUnavailable,
+		UnavailableReason: unavailReason,
+		RetryAfter:        now.Add(MinFailureBackoff),
+		UpdatedAt:         now,
+	}
+	if f.superseded.Load() {
+		return entry, nil
+	}
+	s.clearFailureStreak(scope.ScopeKey)
+	if err := s.persistEntryLocked(ctx, entry, sourceProbed); err != nil {
+		return Entry{}, err
+	}
+	return entry, nil
+}
+
+func (s *Service) settleProbeSuccess(
+	ctx context.Context,
+	scope Scope,
+	res ProbeResult,
+	startSeq uint64,
+	now time.Time,
+	f *probeFlight,
+) (Entry, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	latest, hasLatest, err := s.loadEntryLocked(ctx, scope.ScopeKey)
 	if err != nil {
-		f.err = err
-		completed = true
 		return Entry{}, err
 	}
 	concurrentWrite, _ := s.concurrentWriteInfoLocked(scope.ScopeKey, startSeq)
 	if f.superseded.Load() || (hasLatest && concurrentWrite &&
 		latest.InputStamp != "" && latest.InputStamp != scope.InputStamp) {
 		if hasLatest && concurrentWrite {
-			f.entry = latest
-			completed = true
 			return latest, nil
 		}
-		entry := Entry{
+		return Entry{
 			ScopeKey:        scope.ScopeKey,
 			AgentKind:       scope.AgentKind,
 			InputStamp:      scope.InputStamp,
@@ -323,15 +338,10 @@ func (s *Service) executeProbeFlight(
 			Status:          StatusReady,
 			OfflineFallback: res.OfflineFallback,
 			UpdatedAt:       now,
-		}
-		f.entry = entry
-		completed = true
-		return entry, nil
+		}, nil
 	}
 
-	s.mu.Lock()
-	delete(s.failureStreak, scope.ScopeKey)
-	s.mu.Unlock()
+	s.clearFailureStreak(scope.ScopeKey)
 
 	models := cloneModels(res.Models)
 	defaultModel := res.DefaultModel
@@ -361,14 +371,16 @@ func (s *Service) executeProbeFlight(
 		OfflineFallback: offline,
 		UpdatedAt:       now,
 	}
-	if err := s.persistEntryLocked(persistCtx, entry, sourceProbed); err != nil {
-		f.err = err
-		completed = true
+	if err := s.persistEntryLocked(ctx, entry, sourceProbed); err != nil {
 		return Entry{}, err
 	}
-	f.entry = entry
-	completed = true
 	return entry, nil
+}
+
+func (s *Service) clearFailureStreak(scopeKey string) {
+	s.mu.Lock()
+	delete(s.failureStreak, scopeKey)
+	s.mu.Unlock()
 }
 
 func (s *Service) concurrentWriteInfoLocked(scopeKey string, startSeq uint64) (bool, entrySource) {
@@ -632,22 +644,19 @@ func (s *Service) evictMemoryLocked(keepKey string, seq uint64) {
 	}
 }
 
+func cloneModel(m ModelInfo) ModelInfo {
+	m.Efforts = slices.Clone(m.Efforts)
+	m.Metadata = maps.Clone(m.Metadata)
+	return m
+}
+
 func cloneModels(src []ModelInfo) []ModelInfo {
 	if len(src) == 0 {
 		return nil
 	}
 	out := make([]ModelInfo, len(src))
 	for i, m := range src {
-		out[i] = m
-		if len(m.Efforts) > 0 {
-			out[i].Efforts = append([]string(nil), m.Efforts...)
-		}
-		if len(m.Metadata) > 0 {
-			out[i].Metadata = make(map[string]string, len(m.Metadata))
-			for k, v := range m.Metadata {
-				out[i].Metadata[k] = v
-			}
-		}
+		out[i] = cloneModel(m)
 	}
 	return out
 }
@@ -659,11 +668,12 @@ func mergeModelSets(base, incoming []ModelInfo) []ModelInfo {
 		indexByID[m.ID] = i
 	}
 	for _, m := range incoming {
+		cloned := cloneModel(m)
 		if idx, exists := indexByID[m.ID]; exists {
-			out[idx] = cloneModels([]ModelInfo{m})[0]
+			out[idx] = cloned
 		} else {
 			indexByID[m.ID] = len(out)
-			out = append(out, cloneModels([]ModelInfo{m})[0])
+			out = append(out, cloned)
 		}
 	}
 	return out

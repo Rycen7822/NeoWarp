@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 // MaxRestoredPastes caps how many pasted file entries are validated per call.
@@ -21,12 +23,7 @@ type RestoredPaste struct {
 // NormalizeComparablePath strips Windows \\?\ and \\?\UNC\ extended-length
 // prefixes, cleans path separators, and case-folds on case-insensitive platforms.
 func NormalizeComparablePath(value string, caseInsensitive bool) string {
-	s := value
-	if len(s) >= 8 && strings.EqualFold(s[:8], `\\?\UNC\`) {
-		s = `\\` + s[8:]
-	} else if strings.HasPrefix(s, `\\?\`) {
-		s = s[4:]
-	}
+	s := pathguard.StripWinExtendedPrefix(value)
 	if caseInsensitive {
 		slash := strings.ReplaceAll(s, `\`, "/")
 		isUNC := strings.HasPrefix(slash, "//")

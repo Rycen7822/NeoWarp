@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
@@ -90,10 +91,7 @@ func ProbeArgs() []string {
 // ProbeModels launches an isolated short-lived Codex app-server and discovers
 // available models, efforts, default model, and offline-fallback status.
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
-	cmdName := strings.TrimSpace(a.Command)
-	if cmdName == "" {
-		cmdName = "codex"
-	}
+	cmdName := adapters.ResolveCommand(a.Command, "codex")
 	home := strings.TrimSpace(scope.AccountKey)
 	cacheHome := home
 	if cacheHome == "" {

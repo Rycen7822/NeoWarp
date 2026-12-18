@@ -333,18 +333,21 @@ func resultFromExistingReceipt(existing journal.CommandReceipt) (RewindResult, e
 	}
 	switch rec.Phase {
 	case PhaseCompleted:
-		restored := rec.FilesRestored != nil && *rec.FilesRestored
-		return RewindResult{
-			Phase:                   PhaseCompleted,
-			ItemID:                  rec.ItemID,
-			Epoch:                   rec.NewEpoch,
-			FilesRestored:           restored,
-			FilesRollbackIncomplete: rec.FilesRollbackIncomplete,
-		}, nil
+		return completedRewindResult(rec), nil
 	case PhaseRefused:
 		return RewindResult{Phase: PhaseRefused, RefusalReason: rec.RefusalReason}, nil
 	default:
 		return RewindResult{Phase: rec.Phase, RefusalReason: "outcome-unknown"}, ErrOutcomeUnknown
+	}
+}
+
+func completedRewindResult(rec RewindRecord) RewindResult {
+	return RewindResult{
+		Phase:                   PhaseCompleted,
+		ItemID:                  rec.ItemID,
+		Epoch:                   rec.NewEpoch,
+		FilesRestored:           rec.FilesRestored != nil && *rec.FilesRestored,
+		FilesRollbackIncomplete: rec.FilesRollbackIncomplete,
 	}
 }
 
@@ -511,14 +514,7 @@ func (o *RewindOrchestrator) commitAtomicEpochCut(
 	if o.checkpoints != nil && len(removedItemIDs) > 0 {
 		_ = o.checkpoints.PruneAfterRewind(ctx, rec.SessionID, removedItemIDs)
 	}
-	restored := rec.FilesRestored != nil && *rec.FilesRestored
-	return RewindResult{
-		Phase:                   PhaseCompleted,
-		ItemID:                  rec.ItemID,
-		Epoch:                   newEpoch,
-		FilesRestored:           restored,
-		FilesRollbackIncomplete: rec.FilesRollbackIncomplete,
-	}, nil
+	return completedRewindResult(rec), nil
 }
 
 func rewindFingerprint(sessionID, expectedEpoch, itemID string, restoreFiles bool) string {

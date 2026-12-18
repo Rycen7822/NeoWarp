@@ -4,7 +4,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -387,24 +386,10 @@ func appendWithinUTF8Limit(buf *strings.Builder, delta string, limit int, trunca
 		return
 	}
 	if avail >= len(StreamTruncationMarker) {
-		head := truncateUTF8Bytes(delta, avail-len(StreamTruncationMarker))
+		head := TruncateUTF8(delta, avail-len(StreamTruncationMarker))
 		buf.WriteString(head)
 		buf.WriteString(StreamTruncationMarker)
 		return
 	}
-	buf.WriteString(truncateUTF8Bytes(delta, avail))
-}
-
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	buf.WriteString(TruncateUTF8(delta, avail))
 }

@@ -294,7 +294,3 @@ func normalizeRestoreRelPath(relPath string) (string, error) {
 	}
 	return norm, nil
 }
-
-func isTimeoutErr(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded)
-}

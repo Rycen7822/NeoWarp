@@ -195,33 +195,28 @@ func (w *Watcher) DrainNow(ctx context.Context) error {
 		}
 	}
 
-	if w.family == "pi" {
-		if err := w.drainPiActiveBranch(replaced); err != nil {
-			return err
+	var drainErr error
+	switch {
+	case w.family == "pi":
+		drainErr = w.drainPiActiveBranch(replaced)
+	case !w.initialDone:
+		if drainErr = w.emitSnapshot(false); drainErr == nil {
+			w.initialDone = true
 		}
-		v := curVer
-		w.watchedVer = &v
-		return nil
+	case replaced:
+		drainErr = w.emitSnapshot(true)
+	default:
+		drainErr = w.drainAppends()
 	}
+	if drainErr != nil {
+		return drainErr
+	}
+	v := curVer
+	w.watchedVer = &v
+	return nil
+}
 
-	if !w.initialDone {
-		if err := w.emitSnapshot(false); err != nil {
-			return err
-		}
-		w.initialDone = true
-		v := curVer
-		w.watchedVer = &v
-		return nil
-	}
-	if replaced {
-		if err := w.emitSnapshot(true); err != nil {
-			return err
-		}
-		v := curVer
-		w.watchedVer = &v
-		return nil
-	}
-
+func (w *Watcher) drainAppends() error {
 	rem, err := w.reader.ReadAppends(func(batch []sessions.ChatMessage) {
 		if w.cfg.Callbacks.OnAppend != nil && len(batch) > 0 {
 			w.cfg.Callbacks.OnAppend(batch)
@@ -233,41 +228,37 @@ func (w *Watcher) DrainNow(ctx context.Context) error {
 	if len(rem) > 0 && w.cfg.Callbacks.OnAppend != nil {
 		w.cfg.Callbacks.OnAppend(rem)
 	}
-	v := curVer
-	w.watchedVer = &v
 	return nil
 }
 
 func (w *Watcher) emitSnapshot(isReplace bool) error {
+	var (
+		msgs         []sessions.ChatMessage
+		hasMore      bool
+		beforeOffset int64
+	)
 	if w.cfg.InitialLimit > 0 {
 		tail, err := sessions.ReadTranscriptTail(w.cfg.FilePath, w.cfg.InitialLimit, w.decode, false, 0)
 		if err != nil {
 			return err
 		}
 		w.reader.SeekTo(tail.ConsumedTo, tail.Boundary)
-		if isReplace {
-			if w.cfg.Callbacks.OnReplace != nil {
-				w.cfg.Callbacks.OnReplace(tail.Messages, tail.HasMore, tail.BeforeOffset)
-			}
-		} else if w.cfg.Callbacks.OnInitialSnapshot != nil {
-			w.cfg.Callbacks.OnInitialSnapshot(tail.Messages, tail.HasMore, tail.BeforeOffset)
+		msgs, hasMore, beforeOffset = tail.Messages, tail.HasMore, tail.BeforeOffset
+	} else {
+		rem, err := w.reader.ReadAppends(func(batch []sessions.ChatMessage) {
+			msgs = append(msgs, batch...)
+		})
+		if err != nil {
+			return err
 		}
-		return nil
+		msgs = append(msgs, rem...)
 	}
-	var all []sessions.ChatMessage
-	rem, err := w.reader.ReadAppends(func(batch []sessions.ChatMessage) {
-		all = append(all, batch...)
-	})
-	if err != nil {
-		return err
-	}
-	all = append(all, rem...)
 	if isReplace {
 		if w.cfg.Callbacks.OnReplace != nil {
-			w.cfg.Callbacks.OnReplace(all, false, 0)
+			w.cfg.Callbacks.OnReplace(msgs, hasMore, beforeOffset)
 		}
 	} else if w.cfg.Callbacks.OnInitialSnapshot != nil {
-		w.cfg.Callbacks.OnInitialSnapshot(all, false, 0)
+		w.cfg.Callbacks.OnInitialSnapshot(msgs, hasMore, beforeOffset)
 	}
 	return nil
 }
@@ -382,14 +373,18 @@ func (w *Watcher) runLoop(ctx context.Context) {
 		defer reconcileTicker.Stop()
 	}
 
+	drainTimer := func(t *time.Timer) {
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+	}
+
 	stopDebounce := func() {
 		if debounceTimer != nil {
-			if !debounceTimer.Stop() {
-				select {
-				case <-debounceTimer.C:
-				default:
-				}
-			}
+			drainTimer(debounceTimer)
 			debounceTimer = nil
 			debounceC = nil
 		}
@@ -415,12 +410,7 @@ func (w *Watcher) runLoop(ctx context.Context) {
 			debounceC = debounceTimer.C
 			return
 		}
-		if !debounceTimer.Stop() {
-			select {
-			case <-debounceTimer.C:
-			default:
-			}
-		}
+		drainTimer(debounceTimer)
 		debounceTimer.Reset(delay)
 	}
 

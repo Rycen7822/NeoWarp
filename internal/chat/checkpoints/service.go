@@ -213,7 +213,7 @@ func (s *Service) CaptureTurnBaseline(ctx context.Context, req CaptureRequest) (
 		case errors.Is(err, ErrNotGitRepo):
 			s.timeouts.Clear(lockKey)
 			row.Status = StatusMissing
-		case isTimeoutErr(err) || errors.Is(capCtx.Err(), context.DeadlineExceeded):
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(capCtx.Err(), context.DeadlineExceeded):
 			s.timeouts.NoteTimeout(lockKey, s.nowFn().UTC())
 			row.Status = StatusError
 		default:
@@ -258,63 +258,69 @@ func (s *Service) SaveRow(ctx context.Context, row CheckpointRow) error {
 			status = excluded.status,
 			captured_at = excluded.captured_at`,
 		row.SessionID, row.ItemID, row.CheckpointRef, row.CWD,
-		nullableStr(row.WSLDistro), nullableStr(row.GitCommonDir),
+		journal.NullableText(row.WSLDistro), journal.NullableText(row.GitCommonDir),
 		string(row.Status), journal.FormatTime(row.CapturedAt),
 	)
 	return err
 }
 
-// GetRow fetches a single chat_rewind_checkpoints row for (sessionID, itemID).
-func (s *Service) GetRow(ctx context.Context, sessionID, itemID string) (CheckpointRow, bool, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT session_id, item_id, checkpoint_ref, cwd, COALESCE(wsl_distro, ''),
-		       COALESCE(git_common_dir, ''), status, captured_at
-		FROM chat_rewind_checkpoints
-		WHERE session_id = ? AND item_id = ?`, sessionID, itemID)
-	var out CheckpointRow
-	var statusRaw, capRaw string
-	err := row.Scan(
-		&out.SessionID, &out.ItemID, &out.CheckpointRef, &out.CWD,
-		&out.WSLDistro, &out.GitCommonDir, &statusRaw, &capRaw,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CheckpointRow{}, false, nil
-	}
-	if err != nil {
-		return CheckpointRow{}, false, err
-	}
-	out.Status = Status(statusRaw)
-	out.CapturedAt = journal.ParseTime(capRaw)
-	return out, true, nil
+const checkpointRowSelect = `
+	SELECT session_id, item_id, checkpoint_ref, cwd, COALESCE(wsl_distro, ''),
+	       COALESCE(git_common_dir, ''), status, captured_at
+	FROM chat_rewind_checkpoints`
+
+type rowScanner interface {
+	Scan(dest ...any) error
 }
 
-// ListRows returns all checkpoint rows for sessionID ordered newest-first.
-func (s *Service) ListRows(ctx context.Context, sessionID string) ([]CheckpointRow, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT session_id, item_id, checkpoint_ref, cwd, COALESCE(wsl_distro, ''),
-		       COALESCE(git_common_dir, ''), status, captured_at
-		FROM chat_rewind_checkpoints
-		WHERE session_id = ?
-		ORDER BY captured_at DESC, item_id DESC`, sessionID)
+func scanCheckpointRow(s rowScanner) (CheckpointRow, error) {
+	var r CheckpointRow
+	var statusRaw, capRaw string
+	if err := s.Scan(
+		&r.SessionID, &r.ItemID, &r.CheckpointRef, &r.CWD,
+		&r.WSLDistro, &r.GitCommonDir, &statusRaw, &capRaw,
+	); err != nil {
+		return CheckpointRow{}, err
+	}
+	r.Status = Status(statusRaw)
+	r.CapturedAt = journal.ParseTime(capRaw)
+	return r, nil
+}
+
+func (s *Service) queryCheckpointRows(ctx context.Context, suffix string, args ...any) ([]CheckpointRow, error) {
+	rows, err := s.db.QueryContext(ctx, checkpointRowSelect+" "+suffix, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []CheckpointRow
 	for rows.Next() {
-		var r CheckpointRow
-		var statusRaw, capRaw string
-		if err := rows.Scan(
-			&r.SessionID, &r.ItemID, &r.CheckpointRef, &r.CWD,
-			&r.WSLDistro, &r.GitCommonDir, &statusRaw, &capRaw,
-		); err != nil {
+		r, err := scanCheckpointRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		r.Status = Status(statusRaw)
-		r.CapturedAt = journal.ParseTime(capRaw)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// GetRow fetches a single chat_rewind_checkpoints row for (sessionID, itemID).
+func (s *Service) GetRow(ctx context.Context, sessionID, itemID string) (CheckpointRow, bool, error) {
+	out, err := scanCheckpointRow(s.db.QueryRowContext(
+		ctx, checkpointRowSelect+" WHERE session_id = ? AND item_id = ?", sessionID, itemID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return CheckpointRow{}, false, nil
+	}
+	if err != nil {
+		return CheckpointRow{}, false, err
+	}
+	return out, true, nil
+}
+
+// ListRows returns all checkpoint rows for sessionID ordered newest-first.
+func (s *Service) ListRows(ctx context.Context, sessionID string) ([]CheckpointRow, error) {
+	return s.queryCheckpointRows(ctx, "WHERE session_id = ? ORDER BY captured_at DESC, item_id DESC", sessionID)
 }
 
 // CheckAvailability performs a read-only preflight check for restoring itemID's checkpoint.
@@ -374,19 +380,7 @@ func (s *Service) RestoreForRewind(
 		}
 	}
 
-	parent := s.backupParent
-	if parent == "" {
-		if row.WSLDistro != "" {
-			parent = wslHostPath(row.WSLDistro, row.GitCommonDir)
-			if parent == "" {
-				parent = os.TempDir()
-			}
-		} else if row.GitCommonDir != "" {
-			parent = row.GitCommonDir
-		} else {
-			parent = os.TempDir()
-		}
-	}
+	parent := s.resolveBackupParent(row)
 	backup, err := CreateRawBackup(parent, operationID)
 	if err != nil && s.backupParent == "" && parent != os.TempDir() {
 		backup, err = CreateRawBackup(os.TempDir(), operationID)
@@ -493,31 +487,8 @@ func (s *Service) DeleteSessionCheckpoints(ctx context.Context, sessionID string
 
 // DrainDeleting finishes cleanup for any rows left in status='deleting' after a crash.
 func (s *Service) DrainDeleting(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT session_id, item_id, checkpoint_ref, cwd, COALESCE(wsl_distro, ''),
-		       COALESCE(git_common_dir, ''), status, captured_at
-		FROM chat_rewind_checkpoints
-		WHERE status = ?
-		ORDER BY captured_at ASC`, string(StatusDeleting))
+	doomed, err := s.queryCheckpointRows(ctx, "WHERE status = ? ORDER BY captured_at ASC", string(StatusDeleting))
 	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var doomed []CheckpointRow
-	for rows.Next() {
-		var r CheckpointRow
-		var statusRaw, capRaw string
-		if err := rows.Scan(
-			&r.SessionID, &r.ItemID, &r.CheckpointRef, &r.CWD,
-			&r.WSLDistro, &r.GitCommonDir, &statusRaw, &capRaw,
-		); err != nil {
-			return err
-		}
-		r.Status = Status(statusRaw)
-		r.CapturedAt = journal.ParseTime(capRaw)
-		doomed = append(doomed, r)
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	return s.deleteRows(ctx, doomed)
@@ -619,6 +590,22 @@ func workspaceKey(cwd, wslDistro string) string {
 	return "\x00" + strings.ToLower(filepath.Clean(abs))
 }
 
+func (s *Service) resolveBackupParent(row CheckpointRow) string {
+	if s.backupParent != "" {
+		return s.backupParent
+	}
+	if row.WSLDistro != "" {
+		if parent := wslHostPath(row.WSLDistro, row.GitCommonDir); parent != "" {
+			return parent
+		}
+		return os.TempDir()
+	}
+	if row.GitCommonDir != "" {
+		return row.GitCommonDir
+	}
+	return os.TempDir()
+}
+
 func unavailableReasonForStatus(st Status) string {
 	switch st {
 	case StatusMissing:
@@ -628,11 +615,4 @@ func unavailableReasonForStatus(st Status) string {
 	default:
 		return "checkpoint-unavailable"
 	}
-}
-
-func nullableStr(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }

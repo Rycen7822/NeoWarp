@@ -79,9 +79,6 @@ func ResolveTranscriptPath(ctx context.Context, opts ResolveOptions) (string, er
 		if handled {
 			return resolved, nil
 		}
-		if wslDistro == "" && NeedsWSLHostResolution(hookPath) {
-			return "", nil
-		}
 	}
 
 	if wslDistro != "" {
@@ -189,21 +186,7 @@ func resolveInWSLDistro(ctx context.Context, family, distro string, opts Resolve
 		}
 		return "", nil
 	}
-	prov, ok := domainProviderForFamily(family)
-	if !ok {
-		return "", nil
-	}
-	q := sessions.Query{
-		Host:        domain.Host{Distro: distro},
-		Directory:   opts.CWD,
-		Home:        opts.Home,
-		Provider:    prov,
-		Environment: opts.Environment,
-		StartedAt:   opts.StartedAt,
-		Resuming:    true,
-		PathMapper:  opts.PathMapper,
-	}
-	return locateSessionTranscriptNative(q, opts.SessionID)
+	return resolveProviderTranscript(family, distro, opts)
 }
 
 func resolveLocalProviderPath(family string, opts ResolveOptions) (string, error) {
@@ -217,12 +200,16 @@ func resolveLocalProviderPath(family string, opts ResolveOptions) (string, error
 		}
 		return "", nil
 	}
+	return resolveProviderTranscript(family, "", opts)
+}
+
+func resolveProviderTranscript(family, distro string, opts ResolveOptions) (string, error) {
 	prov, ok := domainProviderForFamily(family)
 	if !ok {
 		return "", nil
 	}
 	q := sessions.Query{
-		Host:        domain.Host{},
+		Host:        domain.Host{Distro: distro},
 		Directory:   opts.CWD,
 		Home:        opts.Home,
 		Provider:    prov,

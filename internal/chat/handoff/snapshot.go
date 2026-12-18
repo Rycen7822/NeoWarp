@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
@@ -154,7 +153,7 @@ func WriteContinuationSnapshot(ctx context.Context, req SnapshotRequest) (Snapsh
 			}
 			excerptBuf.WriteString(header)
 			if len(text) > 512 {
-				excerptBuf.WriteString(truncateUTF8(text, 512))
+				excerptBuf.WriteString(journal.TruncateUTF8(text, 512))
 				excerptBuf.WriteString("...")
 			} else {
 				excerptBuf.WriteString(text)
@@ -382,18 +381,4 @@ func sweepStaleSpills(spillRoot string, now time.Time) error {
 		}
 	}
 	return nil
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	end := maxBytes
-	for end > 0 && !utf8.RuneStart(s[end]) {
-		end--
-	}
-	return s[:end]
 }

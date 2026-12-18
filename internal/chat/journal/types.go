@@ -6,6 +6,7 @@ package journal
 import (
 	"errors"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -207,4 +208,27 @@ func ParseTime(raw string) time.Time {
 		return t.UTC()
 	}
 	return time.Time{}
+}
+
+// NullableText returns nil when v is empty, or v otherwise, for nullable SQLite TEXT columns.
+func NullableText(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+// TruncateUTF8 shortens s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

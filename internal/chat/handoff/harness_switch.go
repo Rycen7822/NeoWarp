@@ -328,7 +328,7 @@ func BuildHarnessSwitchContextPack(
 		if usedBytes+sep+len(line) > budget {
 			truncated = true
 			if len(kept) == 0 && budget > 0 {
-				kept = append(kept, truncateUTF8(line, budget))
+				kept = append(kept, journal.TruncateUTF8(line, budget))
 				usedBytes = len(kept[0])
 			}
 			break

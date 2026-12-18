@@ -53,24 +53,17 @@ type AssembledSession struct {
 // cross-source turn-key deduplication where transcript(3) > hook(2) > scrape(1).
 func AssembleSession(input AssembleInput) AssembledSession {
 	ordered := make([]sessions.ChatMessage, 0, len(input.Sources.Transcript)+len(input.Sources.Hook)+len(input.Sources.Scrape))
-	for _, m := range input.Sources.Transcript {
-		if m.Source == "" {
-			m.Source = sessions.ChatSourceTranscript
+	appendSource := func(src sessions.ChatSource, msgs []sessions.ChatMessage) {
+		for _, m := range msgs {
+			if m.Source == "" {
+				m.Source = src
+			}
+			ordered = append(ordered, m)
 		}
-		ordered = append(ordered, m)
 	}
-	for _, m := range input.Sources.Hook {
-		if m.Source == "" {
-			m.Source = sessions.ChatSourceHook
-		}
-		ordered = append(ordered, m)
-	}
-	for _, m := range input.Sources.Scrape {
-		if m.Source == "" {
-			m.Source = sessions.ChatSourceScrape
-		}
-		ordered = append(ordered, m)
-	}
+	appendSource(sessions.ChatSourceTranscript, input.Sources.Transcript)
+	appendSource(sessions.ChatSourceHook, input.Sources.Hook)
+	appendSource(sessions.ChatSourceScrape, input.Sources.Scrape)
 
 	byID := make(map[string]sessions.ChatMessage, len(ordered))
 	byTurn := make(map[string]sessions.ChatMessage, len(ordered))

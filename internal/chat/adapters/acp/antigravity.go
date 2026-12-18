@@ -11,6 +11,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const (
@@ -78,7 +79,7 @@ func IsWindowsWSLUncPath(p, goos string) bool {
 	if goos != "windows" {
 		return false
 	}
-	s := stripWinLongPrefix(strings.TrimSpace(p))
+	s := pathguard.StripWinExtendedPrefix(strings.TrimSpace(p))
 	lower := strings.ToLower(strings.ReplaceAll(s, "/", `\`))
 	return strings.HasPrefix(lower, `\\wsl$\`) || strings.HasPrefix(lower, `\\wsl.localhost\`)
 }
@@ -106,7 +107,7 @@ func ResolveAntigravityProcessCwd(cwd string, env []string, goos string) string 
 		candidates = append(candidates, tmp)
 	}
 	for _, cand := range candidates {
-		stripped := stripWinLongPrefix(cand)
+		stripped := pathguard.StripWinExtendedPrefix(cand)
 		if !reWinDrivePrefix.MatchString(stripped) || IsWindowsWSLUncPath(stripped, goos) {
 			continue
 		}
@@ -115,19 +116,12 @@ func ResolveAntigravityProcessCwd(cwd string, env []string, goos string) string 
 		}
 	}
 	for _, cand := range candidates {
-		stripped := stripWinLongPrefix(cand)
+		stripped := pathguard.StripWinExtendedPrefix(cand)
 		if reWinDrivePrefix.MatchString(stripped) && !IsWindowsWSLUncPath(stripped, goos) {
 			return stripped
 		}
 	}
 	return cwd
-}
-
-func stripWinLongPrefix(p string) string {
-	if strings.HasPrefix(p, `\\?\UNC\`) {
-		return `\\` + p[len(`\\?\UNC\`):]
-	}
-	return strings.TrimPrefix(p, `\\?\`)
 }
 
 // EscapeAntigravityContextCommands inserts a zero-width space after a slash
@@ -367,8 +361,8 @@ func firstInt(m map[string]any, keys ...string) (int, bool) {
 	return 0, false
 }
 
-func cleanTempSubdir(prefix string) (string, error) {
-	dir, err := os.MkdirTemp("", prefix)
+func cleanTempSubdir(base, prefix string) (string, error) {
+	dir, err := os.MkdirTemp(base, prefix)
 	if err != nil {
 		return "", err
 	}

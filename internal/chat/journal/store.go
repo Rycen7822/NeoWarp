@@ -90,7 +90,7 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch st
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			sess.ID, sess.WorkspaceDir, sess.ProviderKind, sess.ProviderSessionID, sess.AdoptedNativeID,
 			sess.AccountHome, sess.RuntimeFence, sess.ClaimStatus, sess.OwnerPID, sess.OwnerStartedAt,
-			sess.LeaseExpiresAt, nullableText(sess.ForkedFromSessionID), sess.ForkedThroughItemID,
+			sess.LeaseExpiresAt, NullableText(sess.ForkedFromSessionID), sess.ForkedThroughItemID,
 			sess.ProviderHandoffJSON, sess.Title, FormatTime(sess.CreatedAt), FormatTime(sess.UpdatedAt),
 			nullableTime(sess.ClosedAt),
 		); err != nil {
@@ -184,7 +184,7 @@ func (s *Store) RecordCommandReceipt(ctx context.Context, rec CommandReceipt) (C
 			status, result_json, rejection_json, accepted_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.OperationID, rec.CallerKey, rec.SessionID, rec.Method, rec.Fingerprint,
-		rec.Status, nullableText(rec.ResultJSON), nullableText(rec.RejectionJSON),
+		rec.Status, NullableText(rec.ResultJSON), NullableText(rec.RejectionJSON),
 		FormatTime(rec.AcceptedAt),
 	)
 	if err != nil {
@@ -295,8 +295,8 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 				output_blob = excluded.output_blob,
 				updated_at = excluded.updated_at`,
 			item.SessionID, item.Epoch, item.ItemID, item.Ordinal, item.Revision, item.Sequence,
-			nullableText(item.TurnItemID), string(item.Kind), item.Role,
-			nullableText(item.ProducerAgentID), nullableText(item.ProducerParentRef),
+			NullableText(item.TurnItemID), string(item.Kind), item.Role,
+			NullableText(item.ProducerAgentID), NullableText(item.ProducerParentRef),
 			item.LifecycleState, item.PayloadJSON, item.OutputBlob,
 			FormatTime(item.CreatedAt), FormatTime(item.UpdatedAt),
 		); err != nil {
@@ -356,7 +356,7 @@ func (s *Store) AppendTextTail(ctx context.Context, tail TextTail) error {
 			turn_item_id = excluded.turn_item_id`,
 		tail.SessionID, tail.Epoch, tail.ItemID, tail.Seq, tail.DeltaText,
 		tail.SavedChars, tail.FoldedChars, tail.SavedHash, tail.Skeleton,
-		nullableText(tail.TurnItemID),
+		NullableText(tail.TurnItemID),
 	)
 	return err
 }
@@ -702,13 +702,6 @@ func groupBytes(items []Item) int {
 		total += len(it.ItemID) + len(it.PayloadJSON) + len(it.OutputBlob) + 64
 	}
 	return total
-}
-
-func nullableText(v string) any {
-	if v == "" {
-		return nil
-	}
-	return v
 }
 
 func nullableTime(t *time.Time) any {

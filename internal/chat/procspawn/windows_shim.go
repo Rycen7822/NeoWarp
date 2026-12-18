@@ -389,12 +389,11 @@ func QuoteWindowsCmdArgument(value string) string {
 	if quotes > 0 && quotes%2 == 0 && !reCmdActiveChars.MatchString(value) {
 		return QuoteWindowsArgumentLikeLibuv(value)
 	}
-	return quoteWindowsDoubled(value, true)
+	return quoteWindowsDoubled(value)
 }
 
-func quoteWindowsDoubled(value string, escapePercent bool) string {
-	needSpecial := strings.ContainsAny(value, `\"`) || (escapePercent && strings.ContainsRune(value, '%'))
-	if !needSpecial {
+func quoteWindowsDoubled(value string) string {
+	if !strings.ContainsAny(value, `\"%`) {
 		return `"` + value + `"`
 	}
 	var b strings.Builder
@@ -412,7 +411,7 @@ func quoteWindowsDoubled(value string, escapePercent bool) string {
 			backslashes = 0
 			continue
 		}
-		if escapePercent && ch == '%' {
+		if ch == '%' {
 			b.WriteString(strings.Repeat(`\`, backslashes*2))
 			b.WriteString(`"^%"`)
 			backslashes = 0

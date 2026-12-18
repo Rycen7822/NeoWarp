@@ -93,8 +93,7 @@ func ExecuteFork(ctx context.Context, db *sql.DB, nowFn func() time.Time, req Fo
 		return ForkResult{}, ErrNotFound
 	}
 	directTarget := directItems[directTargetIdx]
-	if directTarget.LifecycleState == "running" ||
-		(directState.ActiveTurnItemID != "" && directTarget.TurnItemID == directState.ActiveTurnItemID) {
+	if isItemInActiveTurn(directTarget, directState.ActiveTurnItemID) {
 		return ForkResult{}, ErrForkTurnActive
 	}
 	directRetained := directItems[:directTargetIdx+1]
@@ -106,58 +105,54 @@ func ExecuteFork(ctx context.Context, db *sql.DB, nowFn func() time.Time, req Fo
 	sess, items, targetIdx := directSess, directItems, directTargetIdx
 	tier := req.Capability.Preferred
 
+	fallbackOrErr := func(cause error) error {
+		if !req.Capability.AllowPortableFallback {
+			return cause
+		}
+		tier = ForkTierPortable
+		resolvedSessionID = req.SourceSessionID
+		usedAncestor = false
+		return nil
+	}
+
 	for tier != ForkTierPortable && isInheritedItem(items, sess.ForkedThroughItemID, targetIdx) && sess.ForkedFromSessionID != "" {
 		nextSessionID := sess.ForkedFromSessionID
 		if visited[nextSessionID] {
-			if !req.Capability.AllowPortableFallback {
-				return ForkResult{}, ErrNotFound
+			if err := fallbackOrErr(ErrNotFound); err != nil {
+				return ForkResult{}, err
 			}
-			tier = ForkTierPortable
-			resolvedSessionID = req.SourceSessionID
-			usedAncestor = false
 			break
 		}
 		visited[nextSessionID] = true
 
 		ancSess, ancState, ancItems, ancErr := loadForkSource(ctx, db, nextSessionID)
 		if ancErr != nil {
-			if errors.Is(ancErr, ErrNotFound) && req.Capability.AllowPortableFallback {
-				tier = ForkTierPortable
-				resolvedSessionID = req.SourceSessionID
-				usedAncestor = false
-				break
+			if !errors.Is(ancErr, ErrNotFound) {
+				return ForkResult{}, ancErr
 			}
-			return ForkResult{}, ancErr
+			if err := fallbackOrErr(ancErr); err != nil {
+				return ForkResult{}, err
+			}
+			break
 		}
 		if ancSess.ProviderKind != directSess.ProviderKind {
-			if !req.Capability.AllowPortableFallback {
-				return ForkResult{}, ErrForkUnsupported
+			if err := fallbackOrErr(ErrForkUnsupported); err != nil {
+				return ForkResult{}, err
 			}
-			tier = ForkTierPortable
-			resolvedSessionID = req.SourceSessionID
-			usedAncestor = false
 			break
 		}
 		ancTargetIdx := findItemIndex(ancItems, resolvedItemID)
 		if ancTargetIdx < 0 {
-			if req.Capability.AllowPortableFallback {
-				tier = ForkTierPortable
-				resolvedSessionID = req.SourceSessionID
-				usedAncestor = false
-				break
+			if err := fallbackOrErr(ErrNotFound); err != nil {
+				return ForkResult{}, err
 			}
-			return ForkResult{}, ErrNotFound
+			break
 		}
-		ancTarget := ancItems[ancTargetIdx]
-		if ancTarget.LifecycleState == "running" ||
-			(ancState.ActiveTurnItemID != "" && ancTarget.TurnItemID == ancState.ActiveTurnItemID) {
-			if req.Capability.AllowPortableFallback {
-				tier = ForkTierPortable
-				resolvedSessionID = req.SourceSessionID
-				usedAncestor = false
-				break
+		if isItemInActiveTurn(ancItems[ancTargetIdx], ancState.ActiveTurnItemID) {
+			if err := fallbackOrErr(ErrForkTurnActive); err != nil {
+				return ForkResult{}, err
 			}
-			return ForkResult{}, ErrForkTurnActive
+			break
 		}
 		sess, items, targetIdx = ancSess, ancItems, ancTargetIdx
 		resolvedSessionID = nextSessionID
@@ -169,50 +164,33 @@ func ExecuteFork(ctx context.Context, db *sql.DB, nowFn func() time.Time, req Fo
 		reachable := sess.ProviderSessionID != "" &&
 			(req.Capability.NativeCheckpointReach == nil || req.Capability.NativeCheckpointReach(resolvedItemID))
 		if !reachable {
-			if req.Capability.AllowPortableFallback {
-				tier = ForkTierPortable
-				resolvedSessionID = req.SourceSessionID
-				usedAncestor = false
-			} else {
-				return ForkResult{}, ErrForkUnsupported
+			if err := fallbackOrErr(ErrForkUnsupported); err != nil {
+				return ForkResult{}, err
 			}
 		}
 	}
-	if tier == ForkTierTip {
-		if !isLatest || sess.ProviderSessionID == "" {
-			if req.Capability.AllowPortableFallback {
-				tier = ForkTierPortable
-				resolvedSessionID = req.SourceSessionID
-				usedAncestor = false
-			} else if !isLatest {
-				return ForkResult{}, ErrForkTurnActive
-			} else {
-				return ForkResult{}, ErrForkContextUnconfirmed
-			}
+	if tier == ForkTierTip && (!isLatest || sess.ProviderSessionID == "") {
+		failErr := ErrForkContextUnconfirmed
+		if !isLatest {
+			failErr = ErrForkTurnActive
+		}
+		if err := fallbackOrErr(failErr); err != nil {
+			return ForkResult{}, err
 		}
 	}
 
 	var providerSessionID string
 	if tier != ForkTierPortable {
-		if req.NativeForkCopy != nil {
-			copiedID, copyErr := req.NativeForkCopy(ctx, resolvedSessionID, resolvedItemID, tier)
-			if copyErr != nil {
-				if req.Capability.AllowPortableFallback {
-					tier = ForkTierPortable
-					resolvedSessionID = req.SourceSessionID
-					usedAncestor = false
-				} else {
-					return ForkResult{}, copyErr
-				}
-			} else {
-				providerSessionID = copiedID
+		if req.NativeForkCopy == nil {
+			if err := fallbackOrErr(ErrForkUnsupported); err != nil {
+				return ForkResult{}, err
 			}
-		} else if req.Capability.AllowPortableFallback {
-			tier = ForkTierPortable
-			resolvedSessionID = req.SourceSessionID
-			usedAncestor = false
+		} else if copiedID, copyErr := req.NativeForkCopy(ctx, resolvedSessionID, resolvedItemID, tier); copyErr != nil {
+			if err := fallbackOrErr(copyErr); err != nil {
+				return ForkResult{}, err
+			}
 		} else {
-			return ForkResult{}, ErrForkUnsupported
+			providerSessionID = copiedID
 		}
 	}
 
@@ -315,7 +293,7 @@ func PrepareSideChat(
 		if it.Kind != journal.ItemKindMessage || it.Role != "assistant" {
 			continue
 		}
-		if it.LifecycleState == "running" || (state.ActiveTurnItemID != "" && it.TurnItemID == state.ActiveTurnItemID) {
+		if isItemInActiveTurn(it, state.ActiveTurnItemID) {
 			hasRunningReply = true
 			continue
 		}
@@ -386,6 +364,10 @@ func loadForkSource(ctx context.Context, db *sql.DB, sessionID string) (journal.
 		items = append(items, it)
 	}
 	return sess, state, items, rows.Err()
+}
+
+func isItemInActiveTurn(it journal.Item, activeTurnID string) bool {
+	return it.LifecycleState == "running" || (activeTurnID != "" && it.TurnItemID == activeTurnID)
 }
 
 func findItemIndex(items []journal.Item, itemID string) int {
@@ -475,8 +457,8 @@ func persistForkedSession(
 				payload_json, output_blob, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			newSessionID, newEpoch, it.ItemID, it.Ordinal, it.Revision, it.Sequence,
-			nullableString(it.TurnItemID), string(it.Kind), it.Role,
-			nullableString(it.ProducerAgentID), nullableString(it.ProducerParentRef),
+			journal.NullableText(it.TurnItemID), string(it.Kind), it.Role,
+			journal.NullableText(it.ProducerAgentID), journal.NullableText(it.ProducerParentRef),
 			it.LifecycleState, it.PayloadJSON, it.OutputBlob,
 			journal.FormatTime(it.CreatedAt), journal.FormatTime(it.UpdatedAt),
 		); err != nil {
@@ -484,13 +466,6 @@ func persistForkedSession(
 		}
 	}
 	return tx.Commit()
-}
-
-func nullableString(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }
 
 func extractPayloadText(payloadJSON string) string {

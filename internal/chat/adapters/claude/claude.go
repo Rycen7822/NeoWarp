@@ -333,8 +333,7 @@ type Session struct {
 	sessionCancel context.CancelFunc
 	nextCtrlID    atomic.Int64
 	pending       *jsonlrpc.PendingTable[controlReply]
-	closing       atomic.Bool
-	lostOnce      sync.Once
+	loss          adapters.LossGuard
 	permMu        sync.Mutex
 
 	mu        sync.Mutex
@@ -345,13 +344,7 @@ type Session struct {
 
 // Open spawns Claude Code in stream-json mode and completes the initialize control handshake.
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
-	cmdName := strings.TrimSpace(cfg.Command)
-	if cmdName == "" {
-		cmdName = strings.TrimSpace(a.Command)
-	}
-	if cmdName == "" {
-		cmdName = "claude"
-	}
+	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "claude")
 	args, err := BuildLaunchArgs(cfg)
 	if err != nil {
 		return nil, err
@@ -417,7 +410,7 @@ func OpenWithStream(
 		}
 	}
 	if _, err := s.ControlRequest(ctx, "initialize", initReq); err != nil {
-		s.closing.Store(true)
+		s.loss.MarkClosing()
 		sessCancel()
 		_ = s.peer.Close()
 		return nil, err
@@ -497,9 +490,7 @@ func (s *Session) ControlRequest(ctx context.Context, subtype string, fields map
 	}
 	reqID := "ctrl-" + strconv.FormatInt(s.nextCtrlID.Add(1), 10)
 	reqBody := make(map[string]any, len(fields)+1)
-	for k, v := range fields {
-		reqBody[k] = v
-	}
+	maps.Copy(reqBody, fields)
 	reqBody["subtype"] = subtype
 
 	rep, err := s.pending.Await(ctx, s.peer, reqID, func() error {
@@ -564,13 +555,19 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 
 // Close closes the NDJSON peer and terminates the Claude child process tree.
 func (s *Session) Close(_ context.Context) error {
-	s.closing.Store(true)
+	s.loss.MarkClosing()
 	if s.sessionCancel != nil {
 		s.sessionCancel()
 	}
 	err := s.peer.Close()
 	procspawn.StopProcess(s.proc)
 	return err
+}
+
+func (s *Session) emit(ev adapters.SessionEvent) {
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(ev)
+	}
 }
 
 func (s *Session) onPeerClose(err error) {
@@ -584,19 +581,7 @@ func (s *Session) onPeerClose(err error) {
 		delete(s.inbound, k)
 	}
 	s.mu.Unlock()
-	if !s.closing.Load() && s.cfg.OnEvent != nil {
-		s.lostOnce.Do(func() {
-			detail := "claude stream closed unexpectedly"
-			if err != nil {
-				detail = err.Error()
-			}
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventSessionLost,
-				SessionID: s.SessionID(),
-				Detail:    detail,
-			})
-		})
-	}
+	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "claude stream closed unexpectedly", err)
 }
 
 func (s *Session) handleRawLine(line []byte) bool {
@@ -660,13 +645,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 	case "stream_event":
 		s.handleStreamEvent(env.Event)
 	case "result":
-		if s.cfg.OnEvent != nil {
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:       adapters.EventTurnCompleted,
-				SessionID:  s.SessionID(),
-				StopReason: env.Subtype,
-			})
-		}
+		s.emit(adapters.SessionEvent{
+			Kind:       adapters.EventTurnCompleted,
+			SessionID:  s.SessionID(),
+			StopReason: env.Subtype,
+		})
 	}
 	return true
 }
@@ -687,13 +670,13 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 		return
 	}
 	if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
-		s.cfg.OnEvent(adapters.SessionEvent{
+		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventTextDelta,
 			SessionID: s.SessionID(),
 			Delta:     ev.Delta.Text,
 		})
 	} else if ev.Delta.Type == "thinking_delta" && ev.Delta.Thinking != "" {
-		s.cfg.OnEvent(adapters.SessionEvent{
+		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventThinkingDelta,
 			SessionID: s.SessionID(),
 			Delta:     ev.Delta.Thinking,

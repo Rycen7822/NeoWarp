@@ -27,10 +27,7 @@ func ProbeArgs() []string {
 // ProbeModels launches one-shot Claude stream-json and queries initialize +
 // list_models + get_settings before closing stdin.
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
-	cmdName := strings.TrimSpace(a.Command)
-	if cmdName == "" {
-		cmdName = "claude"
-	}
+	cmdName := adapters.ResolveCommand(a.Command, "claude")
 	cfg := adapters.SessionConfig{AccountHome: strings.TrimSpace(scope.AccountKey)}
 	env := BuildEnv(os.Environ(), cfg, runtime.GOOS)
 

@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
@@ -115,8 +115,7 @@ type Session struct {
 	toolFree    bool
 	tempDir     string
 	releaseInst func()
-	closing     atomic.Bool
-	lostOnce    sync.Once
+	loss        adapters.LossGuard
 	permMu      sync.Mutex
 	mu          sync.Mutex
 	sessionID   string
@@ -162,15 +161,11 @@ func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
 // and caller overrides) and environment variables to delete (spec.ScrubEnv plus caller deletions).
 func BuildLaunchEnv(spec LaunchSpec, cfg adapters.SessionConfig) (map[string]string, []string) {
 	env := make(map[string]string, len(spec.Env)+len(cfg.Env)+1)
-	for k, v := range spec.Env {
-		env[k] = v
-	}
+	maps.Copy(env, spec.Env)
 	if spec.AccountHomeEnv != "" && strings.TrimSpace(cfg.AccountHome) != "" {
 		env[spec.AccountHomeEnv] = strings.TrimSpace(cfg.AccountHome)
 	}
-	for k, v := range cfg.Env {
-		env[k] = v
-	}
+	maps.Copy(env, cfg.Env)
 	envToDelete := make([]string, 0, len(spec.ScrubEnv)+len(cfg.EnvToDelete))
 	envToDelete = append(envToDelete, spec.ScrubEnv...)
 	envToDelete = append(envToDelete, cfg.EnvToDelete...)
@@ -195,9 +190,7 @@ func Initialize(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec) (map[
 		},
 		"terminal": false,
 	}
-	for k, v := range spec.ClientCapabilities {
-		caps[k] = v
-	}
+	maps.Copy(caps, spec.ClientCapabilities)
 	var resp map[string]any
 	err := peer.Call(ctx, "initialize", map[string]any{
 		"protocolVersion":    1,
@@ -226,10 +219,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	if err != nil {
 		return nil, err
 	}
-	cmdName := strings.TrimSpace(cfg.Command)
-	if cmdName == "" {
-		cmdName = spec.Command
-	}
+	cmdName := adapters.ResolveCommand(cfg.Command, spec.Command)
 
 	toolFree := cfg.ReadOnlyMode == adapters.ReadOnlyToolFree
 	var (
@@ -255,7 +245,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 
 	sessionCWD := cfg.CWD
 	if toolFree {
-		tempDir, err = cleanTempSubdir("neowarp-acp-toolfree-*")
+		tempDir, err = cleanTempSubdir("", "neowarp-acp-toolfree-*")
 		if err != nil {
 			return nil, err
 		}
@@ -271,9 +261,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		if err != nil {
 			return nil, err
 		}
-		for k, v := range instLaunch.Env {
-			env[k] = v
-		}
+		maps.Copy(env, instLaunch.Env)
 	}
 
 	fullEnv := procspawn.OverlayEnv(os.Environ(), env, envToDelete, runtime.GOOS == "windows")
@@ -348,19 +336,23 @@ func OpenWithStream(
 		},
 	})
 	s.peer.Start()
+	committed := false
+	defer func() {
+		if !committed {
+			s.loss.MarkClosing()
+			_ = s.peer.Close()
+		}
+	}()
 
 	initResp, err := Initialize(ctx, s.peer, spec)
 	if err != nil {
-		s.closing.Store(true)
-		_ = s.peer.Close()
 		return nil, err
 	}
 
 	if err := s.openOrResumeSession(ctx, initResp); err != nil {
-		s.closing.Store(true)
-		_ = s.peer.Close()
 		return nil, err
 	}
+	committed = true
 	return s, nil
 }
 
@@ -489,12 +481,10 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
 	}
 	sessID := s.SessionID()
-	if s.cfg.OnEvent != nil {
-		s.cfg.OnEvent(adapters.SessionEvent{
-			Kind:      adapters.EventTurnStarted,
-			SessionID: sessID,
-		})
-	}
+	s.emit(adapters.SessionEvent{
+		Kind:      adapters.EventTurnStarted,
+		SessionID: sessID,
+	})
 	var resp struct {
 		StopReason string `json:"stopReason"`
 	}
@@ -508,13 +498,11 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		}
 		return classifyACPError(err)
 	}
-	if s.cfg.OnEvent != nil {
-		s.cfg.OnEvent(adapters.SessionEvent{
-			Kind:       adapters.EventTurnCompleted,
-			SessionID:  s.SessionID(),
-			StopReason: resp.StopReason,
-		})
-	}
+	s.emit(adapters.SessionEvent{
+		Kind:       adapters.EventTurnCompleted,
+		SessionID:  s.SessionID(),
+		StopReason: resp.StopReason,
+	})
 	return nil
 }
 
@@ -557,7 +545,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 
 // Close closes the ACP peer, terminates the child process tree, and removes any temp directory.
 func (s *Session) Close(_ context.Context) error {
-	s.closing.Store(true)
+	s.loss.MarkClosing()
 	var err error
 	s.closedOnce.Do(func() {
 		err = s.peer.Close()
@@ -572,27 +560,18 @@ func (s *Session) Close(_ context.Context) error {
 	return err
 }
 
-func (s *Session) emitSessionLost(detail string) {
-	if s.cfg.OnEvent == nil {
-		return
+func (s *Session) emit(ev adapters.SessionEvent) {
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(ev)
 	}
-	s.lostOnce.Do(func() {
-		s.cfg.OnEvent(adapters.SessionEvent{
-			Kind:      adapters.EventSessionLost,
-			SessionID: s.SessionID(),
-			Detail:    detail,
-		})
-	})
+}
+
+func (s *Session) emitSessionLost(detail string) {
+	s.loss.EmitLost(s.cfg.OnEvent, s.SessionID(), detail)
 }
 
 func (s *Session) onPeerClose(err error) {
-	if !s.closing.Load() {
-		detail := "acp stream closed unexpectedly"
-		if err != nil {
-			detail = err.Error()
-		}
-		s.emitSessionLost(detail)
-	}
+	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "acp stream closed unexpectedly", err)
 }
 
 func (s *Session) handleNotification(method string, params json.RawMessage) {
@@ -625,14 +604,12 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	u := payload.Update
 
 	if s.toolFree && IsToolWorkUpdate(u.SessionUpdate) {
-		if s.cfg.OnEvent != nil {
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventError,
-				SessionID: s.SessionID(),
-				Detail:    ErrToolFreeViolation.Error(),
-				IsError:   true,
-			})
-		}
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventError,
+			SessionID: s.SessionID(),
+			Detail:    ErrToolFreeViolation.Error(),
+			IsError:   true,
+		})
 		go func() { _ = s.Close(context.Background()) }()
 		return
 	}
@@ -708,7 +685,7 @@ func (s *Session) handleClientRequest(
 	}
 	if s.toolFree {
 		if method == "session/request_permission" {
-			return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil
+			return acpCancelledOutcome(), nil
 		}
 		return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: method + " is unavailable in tool-free mode"}
 	}
@@ -721,6 +698,14 @@ func (s *Session) handleClientRequest(
 	default:
 		return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "method not found: " + method}
 	}
+}
+
+func acpCancelledOutcome() map[string]any {
+	return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
+}
+
+func acpSelectedOutcome(optionID string) map[string]any {
+	return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}
 }
 
 func (s *Session) handlePermissionRequest(
@@ -738,13 +723,11 @@ func (s *Session) handlePermissionRequest(
 
 	if mode == adapters.PermissionFullAccess && s.spec.FullAccessAnswersReqs && warning == "" {
 		if optID := pickAllowOnceOption(params); optID != "" {
-			return map[string]any{
-				"outcome": map[string]any{"outcome": "selected", "optionId": optID},
-			}, nil
+			return acpSelectedOutcome(optID), nil
 		}
 	}
 	if s.cfg.OnInboundRequest == nil {
-		return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil
+		return acpCancelledOutcome(), nil
 	}
 	dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
 		RequestID:               strings.TrimSpace(string(id)),
@@ -755,18 +738,16 @@ func (s *Session) handlePermissionRequest(
 		Payload:                 params,
 	})
 	if err != nil || !dec.Allow || dec.Cancel {
-		return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil
+		return acpCancelledOutcome(), nil
 	}
 	optID := dec.OptionID
 	if optID == "" {
 		optID = pickAllowOnceOption(params)
 	}
 	if optID == "" {
-		return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil
+		return acpCancelledOutcome(), nil
 	}
-	return map[string]any{
-		"outcome": map[string]any{"outcome": "selected", "optionId": optID},
-	}, nil
+	return acpSelectedOutcome(optID), nil
 }
 
 func (s *Session) handleElicitationRequest(
