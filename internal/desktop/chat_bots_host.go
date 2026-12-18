@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
@@ -269,8 +270,13 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 	sh.paneCovers[cleanID] = sess
 	sh.mu.Unlock()
 
+	ctrl := newPaneTermBackController(sh, sess, cleanID, sess.AgentID.Peek())
+	if prev := sh.setPaneTermBack(cleanID, ctrl); prev != nil {
+		prev.Close()
+	}
+
 	termLabel := sh.paneCoverLabel(cleanID)
-	sh.workspace.SetPaneCover(cleanID, func() ui.Element {
+	if !sh.workspace.SetPaneCover(cleanID, func() ui.Element {
 		return chatui.TerminalChatOverlay(chatui.TerminalChatOverlayProps{
 			Tokens:        sh.Tokens(),
 			State:         sess,
@@ -281,8 +287,24 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 				sh.postUI(sh.focusActiveTerminal)
 			},
 		})
-	})
+	}) {
+		sh.releasePaneCoverSession(cleanID, false)
+		return false
+	}
+	ctrl.StartDiscovery(sh.lifeCtx, sh.workspace.PaneCWD(cleanID), sess.AgentID.Peek())
 	return true
+}
+
+func (sh *Shell) attachPaneTermBackTranscript(paneID, agent, transcriptPath string) error {
+	cleanID := strings.TrimSpace(paneID)
+	if cleanID == "" {
+		return fmt.Errorf("desktop: paneID is required")
+	}
+	ctrl := sh.paneTermBackFor(cleanID)
+	if ctrl == nil {
+		return fmt.Errorf("desktop: no active terminal chat cover for pane %q", cleanID)
+	}
+	return ctrl.AttachTranscript(sh.lifeCtx, transcriptPath, agent)
 }
 
 // HasTerminalChatCover reports whether paneID is currently covered by Chat.
@@ -302,6 +324,9 @@ func (sh *Shell) ActivePaneHasChatCover() bool {
 }
 
 func (sh *Shell) releasePaneCoverSession(cleanID string, fallbackToCoverID bool) {
+	if ctrl := sh.takePaneTermBack(cleanID); ctrl != nil {
+		ctrl.Close()
+	}
 	sh.mu.Lock()
 	var sessID string
 	if sess, ok := sh.paneCovers[cleanID]; ok && sess != nil {
@@ -326,6 +351,9 @@ func (sh *Shell) handlePaneCoverCleared(paneID string) {
 }
 
 func (sh *Shell) clearAllTerminalChatCovers() {
+	for _, ctrl := range sh.takeAllPaneTermBack() {
+		ctrl.Close()
+	}
 	sh.mu.Lock()
 	if len(sh.paneCovers) == 0 {
 		sh.mu.Unlock()
@@ -355,6 +383,11 @@ func (sh *Shell) clearAllTerminalChatCovers() {
 }
 
 func (sh *Shell) paneCoverLabel(paneID string) string {
+	if sh.workspace != nil {
+		if cwd := strings.TrimSpace(sh.workspace.PaneCWD(paneID)); cwd != "" {
+			return fmt.Sprintf("Live PTY (%s)", cwd)
+		}
+	}
 	if cwd := strings.TrimSpace(sh.activeCWD.Peek()); cwd != "" {
 		return fmt.Sprintf("Live PTY (%s)", cwd)
 	}
@@ -423,10 +456,63 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) chatui.ChatActions {
 	return &chatui.CallbackActions{
 		OnSend: func(payload chatui.SendPayload) {
+			if coverPaneID != "" {
+				if ctrl := sh.paneTermBackFor(coverPaneID); ctrl != nil && ctrl.Active() {
+					if strings.TrimSpace(payload.Text) == "" {
+						return
+					}
+					if ctrl.Send(context.Background(), payload.Text) {
+						if sess != nil {
+							if sess.Draft != nil {
+								sess.Draft.Set("")
+							}
+							sess.ClearAttachments()
+							sess.ClearReplyTarget()
+							sess.ClearSelectionQuote()
+							sess.Notice.Set("")
+							sess.Busy.Set(true)
+							sess.ActivityLine.Set("Sending…")
+							sess.ScrollToEnd()
+						}
+						return
+					}
+				}
+			}
 			sh.sendChatPayload(sess, payload)
 		},
 		OnStop: func() {
+			if coverPaneID != "" {
+				if ctrl := sh.paneTermBackFor(coverPaneID); ctrl != nil && ctrl.Active() {
+					if sess != nil {
+						sess.Busy.Set(false)
+						sess.ActivityLine.Set("")
+					}
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						defer cancel()
+						_ = ctrl.Stop(ctx)
+					}()
+					return
+				}
+			}
 			sh.stopChatSessionAsync(sess)
+		},
+		OnResolvePrompt: func(res chatui.PromptResolution) {
+			if coverPaneID == "" {
+				return
+			}
+			ctrl := sh.paneTermBackFor(coverPaneID)
+			if ctrl == nil || !ctrl.Active() {
+				return
+			}
+			dec := strings.ToLower(strings.TrimSpace(res.Decision))
+			if dec == "allow" || dec == "approve" {
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					_ = ctrl.Approve(ctx)
+				}()
+			}
 		},
 		OnOpenFile: func(path string, _ int) {
 			_ = sh.OpenBotFilePreview(path, true)
@@ -551,10 +637,11 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				})
 			}
 		},
+		OnSwitchAgent: func() {
+			sh.handoffChatSessionAsync(sess)
+		},
 		OnHandOff: func() {
-			if sess != nil {
-				sess.Notice.Set(sh.st("Handoff requested", "已请求会话接力"))
-			}
+			sh.handoffChatSessionAsync(sess)
 		},
 	}
 }

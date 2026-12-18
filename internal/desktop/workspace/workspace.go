@@ -433,6 +433,33 @@ func (w *Workspace) ActivePaneCWD() string {
 	return w.livePaneCWD(paneID)
 }
 
+// PaneCWD returns paneID's live working directory, falling back safely to empty.
+func (w *Workspace) PaneCWD(paneID string) string {
+	if w == nil || w.mgr == nil || paneID == "" || !w.HasLivePane(paneID) {
+		return ""
+	}
+	return w.livePaneCWD(paneID)
+}
+
+// WritePaneInput writes raw input bytes to paneID's live terminal PTY.
+func (w *Workspace) WritePaneInput(paneID, data string) error {
+	if w == nil || w.mgr == nil || paneID == "" {
+		return fmt.Errorf("workspace: pane %q unavailable", paneID)
+	}
+	sess := w.SessionForPane(paneID)
+	if sess == nil || sess.Closed() {
+		return fmt.Errorf("workspace: session for pane %q unavailable", paneID)
+	}
+	term := sess.Terminal()
+	if term == nil {
+		return fmt.Errorf("workspace: terminal for pane %q unavailable", paneID)
+	}
+	if data == "" {
+		return nil
+	}
+	return term.SendContext(context.Background(), []byte(data))
+}
+
 // InputMode returns the active terminal input mode (Warp or Shell).
 func (w *Workspace) InputMode() config.InputMode { return w.inputMode.Peek() }
 
