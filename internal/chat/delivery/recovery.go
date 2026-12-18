@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
@@ -166,6 +167,11 @@ func (m *Manager) RecoverOnRestart(
 					}
 					report.ReturnedQueueIDs = append(report.ReturnedQueueIDs, cardID)
 				}
+				splitRestored, err := rollbackSplitCardsTx(ctx, tx, sessionID, epoch, p.messageID)
+				if err != nil {
+					return err
+				}
+				report.ReturnedQueueIDs = append(report.ReturnedQueueIDs, splitRestored...)
 				continue
 			}
 
@@ -179,7 +185,7 @@ func (m *Manager) RecoverOnRestart(
 			report.UnknownSubmissionIDs = append(report.UnknownSubmissionIDs, p.messageID)
 		}
 
-		if len(report.ReturnedQueueIDs) > 0 {
+		if len(report.ReturnedQueueIDs) > 0 || len(report.UnknownSubmissionIDs) > 0 {
 			var lastSeq int64
 			var pauseRaw string
 			if err := tx.QueryRowContext(ctx, `
@@ -217,12 +223,11 @@ func (m *Manager) RecoverOnRestart(
 				report.UnverifiableTurnIDs = append(report.UnverifiableTurnIDs, t.itemID)
 			}
 		}
-		if len(turns) > 0 {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE chat_state SET active_turn_item_id = '' WHERE session_id = ?`, sessionID,
-			); err != nil {
-				return err
-			}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET active_turn_item_id = ''
+			WHERE session_id = ? AND epoch = ?`, sessionID, epoch,
+		); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -388,4 +393,69 @@ func extractMergedQueueCards(fallbackID, payloadJSON string) ([]string, []json.R
 		return doc.MergedMessageIDs, doc.Payloads
 	}
 	return []string{fallbackID}, nil
+}
+
+func rollbackSplitCardsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch, clientOpID string) ([]string, error) {
+	prefix := escapeLikePattern(clientOpID) + `:split:%`
+	rows, err := tx.QueryContext(ctx, `
+		SELECT message_id, payload_json
+		FROM chat_queue_cards
+		WHERE session_id = ? AND epoch = ? AND message_id LIKE ? ESCAPE '\'
+		ORDER BY position ASC, message_id ASC`,
+		sessionID, epoch, prefix,
+	)
+	if err != nil {
+		return nil, err
+	}
+	type splitCard struct {
+		messageID   string
+		payloadJSON string
+	}
+	var splits []splitCard
+	for rows.Next() {
+		var sc splitCard
+		if err := rows.Scan(&sc.messageID, &sc.payloadJSON); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		splits = append(splits, sc)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var restored []string
+	for _, sc := range splits {
+		origIDs, _ := extractMergedQueueCards("", sc.payloadJSON)
+		for _, origID := range origIDs {
+			if origID == "" {
+				continue
+			}
+			res, err := tx.ExecContext(ctx, `
+				UPDATE chat_queue_cards SET state = 'waiting'
+				WHERE session_id = ? AND epoch = ? AND message_id = ? AND state = 'withdrawn'`,
+				sessionID, epoch, origID,
+			)
+			if err != nil {
+				return nil, err
+			}
+			if affected, _ := res.RowsAffected(); affected > 0 {
+				restored = append(restored, origID)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM chat_queue_cards
+			WHERE session_id = ? AND epoch = ? AND message_id = ?`,
+			sessionID, epoch, sc.messageID,
+		); err != nil {
+			return nil, err
+		}
+	}
+	return restored, nil
+}
+
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 )
 
@@ -493,5 +494,204 @@ func TestPTYSendQueueSerializationCancelClearAndAgentKeys(t *testing.T) {
 	mu.Unlock()
 	if len(serialized) != 3 || serialized[0] != "active-burst" || serialized[1] != EnterKey || serialized[2] != "1" {
 		t.Fatalf("SendApproval interleaved with active burst: %q", serialized)
+	}
+}
+
+func TestPTYSendQueueMidChainCancelPreservesExclusiveSerialization(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var writes []string
+	h1Pasted := make(chan struct{}, 1)
+
+	q := NewPTYSendQueue(PTYWriterFunc(func(_ context.Context, _ string, data string) error {
+		mu.Lock()
+		writes = append(writes, data)
+		mu.Unlock()
+		if data == "first-msg" {
+			h1Pasted <- struct{}{}
+		}
+		return nil
+	}), 5*time.Millisecond, 60*time.Millisecond)
+
+	h1 := q.EnqueueMessage(ctx, "pty-mid", "first-msg", SendOptions{SubmitDelay: 80 * time.Millisecond})
+	h2 := q.EnqueueMessage(ctx, "pty-mid", "second-msg", SendOptions{SubmitDelay: 10 * time.Millisecond})
+	h3 := q.EnqueueMessage(ctx, "pty-mid", "third-msg", SendOptions{SubmitDelay: 10 * time.Millisecond})
+
+	<-h1Pasted
+	h2.Cancel(false)
+
+	out2, err2 := h2.Wait()
+	if err2 != nil || out2 != OutcomeNotSubmitted {
+		t.Fatalf("cancelled h2 = (%v, %v), want (not-submitted, nil)", out2, err2)
+	}
+	out1, err1 := h1.Wait()
+	out3, err3 := h3.Wait()
+	if err1 != nil || out1 != OutcomeSubmitted || err3 != nil || out3 != OutcomeSubmitted {
+		t.Fatalf("outcomes h1=(%v,%v) h3=(%v,%v)", out1, err1, out3, err3)
+	}
+
+	mu.Lock()
+	got := append([]string(nil), writes...)
+	mu.Unlock()
+	clr := BuildClearInput(MaxClearInputLines)
+	want := []string{clr, "first-msg", EnterKey, clr, "third-msg", EnterKey}
+	if len(got) != len(want) {
+		t.Fatalf("writes = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("writes[%d] = %q, want %q (all=%q)", i, got[i], want[i], got)
+		}
+	}
+
+	mu.Lock()
+	writes = nil
+	mu.Unlock()
+	hSlow := q.EnqueueMessage(ctx, "pty-mid", "first-msg", SendOptions{SubmitDelay: 80 * time.Millisecond})
+	<-h1Pasted
+	cancelCtx, cancel := context.WithCancel(ctx)
+	approvalErr := make(chan error, 1)
+	go func() {
+		approvalErr <- q.SendApproval(cancelCtx, "pty-mid", "codex")
+	}()
+	hAfter := q.EnqueueMessage(ctx, "pty-mid", "after-approval", SendOptions{SubmitDelay: 10 * time.Millisecond})
+	cancel()
+	if err := <-approvalErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled SendApproval err = %v, want context.Canceled", err)
+	}
+	if out, err := hSlow.Wait(); err != nil || out != OutcomeSubmitted {
+		t.Fatalf("hSlow = (%v, %v)", out, err)
+	}
+	if out, err := hAfter.Wait(); err != nil || out != OutcomeSubmitted {
+		t.Fatalf("hAfter = (%v, %v)", out, err)
+	}
+	mu.Lock()
+	got2 := append([]string(nil), writes...)
+	mu.Unlock()
+	want2 := []string{clr, "first-msg", EnterKey, clr, "after-approval", EnterKey}
+	if len(got2) != len(want2) {
+		t.Fatalf("after cancelled approval writes = %q, want %q", got2, want2)
+	}
+	for i := range want2 {
+		if got2[i] != want2[i] {
+			t.Fatalf("after cancelled approval writes[%d] = %q, want %q", i, got2[i], want2[i])
+		}
+	}
+}
+
+func TestAssembleSessionPreservesSameTurnRolesAndDeterministicOrder(t *testing.T) {
+	roleRes := AssembleSession(AssembleInput{
+		Agent:     "codex",
+		SessionID: "s-roles",
+		Sources: AssembleSources{
+			Transcript: []sessions.ChatMessage{
+				{
+					ID: "tr-u1", TurnID: "t1", Role: sessions.ChatRoleUser,
+					HasTimestamp: true, TimestampMs: 100,
+					Blocks: []sessions.ChatBlock{{Type: sessions.ChatBlockText, Text: "prompt"}},
+				},
+			},
+			Hook: []sessions.ChatMessage{
+				{
+					ID: "hk-a1", TurnID: "t1", Role: sessions.ChatRoleAssistant,
+					HasTimestamp: true, TimestampMs: 200,
+					Blocks: []sessions.ChatBlock{{Type: sessions.ChatBlockText, Text: "reply"}},
+				},
+			},
+			Scrape: []sessions.ChatMessage{
+				{
+					ID: "sc-a1", TurnID: "t1", Role: sessions.ChatRoleAssistant,
+					HasTimestamp: true, TimestampMs: 200,
+					Blocks: []sessions.ChatBlock{{Type: sessions.ChatBlockText, Text: "scrape"}},
+				},
+			},
+		},
+	})
+	if len(roleRes.Messages) != 2 || roleRes.Messages[0].ID != "tr-u1" || roleRes.Messages[1].ID != "hk-a1" {
+		t.Fatalf("same-turn cross-source roles = %+v, want [tr-u1, hk-a1]", roleRes.Messages)
+	}
+
+	sortInput := AssembleInput{
+		Agent:     "codex",
+		SessionID: "s-sort",
+		Sources: AssembleSources{
+			Transcript: []sessions.ChatMessage{
+				{ID: "m-ts200", TurnID: "t1", Role: sessions.ChatRoleUser, HasTimestamp: true, TimestampMs: 200},
+			},
+			Hook: []sessions.ChatMessage{
+				{ID: "m-nots", TurnID: "t2", Role: sessions.ChatRoleAssistant, HasTimestamp: false},
+			},
+			Scrape: []sessions.ChatMessage{
+				{ID: "m-ts100", TurnID: "t3", Role: sessions.ChatRoleAssistant, HasTimestamp: true, TimestampMs: 100},
+			},
+		},
+	}
+	first := AssembleSession(sortInput)
+	wantOrder := []string{"m-ts100", "m-ts200", "m-nots"}
+	for iter := 0; iter < 50; iter++ {
+		got := AssembleSession(sortInput)
+		if len(got.Messages) != len(wantOrder) {
+			t.Fatalf("iter %d len = %d, want %d", iter, len(got.Messages), len(wantOrder))
+		}
+		for i, wantID := range wantOrder {
+			if got.Messages[i].ID != wantID || got.Messages[i].ID != first.Messages[i].ID {
+				t.Fatalf("iter %d nondeterministic order: got=%+v want=%v", iter, got.Messages, wantOrder)
+			}
+		}
+	}
+}
+
+type stubWSLPathMapper struct {
+	root string
+}
+
+func (m stubWSLPathMapper) ToNative(p string) (string, error) {
+	rel := strings.TrimPrefix(strings.ReplaceAll(p, `\`, "/"), "/")
+	return filepath.Join(m.root, filepath.FromSlash(rel)), nil
+}
+
+func (m stubWSLPathMapper) ToLinux(p string) (string, error) { return p, nil }
+func (m stubWSLPathMapper) ClipboardForm(p string) string    { return p }
+
+var _ workspace.PathMapper = stubWSLPathMapper{}
+
+func TestResolveTranscriptPathStaleWSLHookFallsBackToSameDistroStore(t *testing.T) {
+	ctx := context.Background()
+	wslRoot := t.TempDir()
+	agyRoot := filepath.Join(wslRoot, "home", "u", ".gemini", "antigravity")
+	logDir := filepath.Join(agyRoot, "brain", "sess-wsl-1", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantTranscript := filepath.Join(logDir, "transcript_full.jsonl")
+	if err := os.WriteFile(wantTranscript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runningChecker := WSLRunningCheckerFunc(func(_ context.Context, distro string) (bool, error) {
+		return distro == "Ubuntu", nil
+	})
+	got, err := ResolveTranscriptPath(ctx, ResolveOptions{
+		Agent:              "antigravity",
+		SessionID:          "sess-wsl-1",
+		HookTranscriptPath: "/home/u/does-not-exist.jsonl",
+		WSLDistro:          "Ubuntu",
+		WSLChecker:         runningChecker,
+		PathMapper:         stubWSLPathMapper{root: wslRoot},
+		AntigravityRootDir: "/home/u/.gemini/antigravity",
+	})
+	if err != nil || got != wantTranscript {
+		t.Fatalf("stale WSL hook fallback = (%q, %v), want (%q, nil)", got, err, wantTranscript)
+	}
+
+	hostGot, hostErr := ResolveTranscriptPath(ctx, ResolveOptions{
+		Agent:              "antigravity",
+		SessionID:          "sess-wsl-1",
+		HookTranscriptPath: `\\wsl.localhost\Ubuntu\home\u\does-not-exist.jsonl`,
+		WSLChecker:         runningChecker,
+		AntigravityRootDir: agyRoot,
+	})
+	if hostErr != nil || hostGot != "" {
+		t.Fatalf("host lookup with WSL hook must not cross boundary: got=(%q, %v)", hostGot, hostErr)
 	}
 }

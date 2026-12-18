@@ -87,15 +87,24 @@ func AssembleSession(input AssembleInput) AssembledSession {
 	for id, m := range byID {
 		merged = append(merged, indexedMsg{msg: m, seq: seqByID[id]})
 	}
-	sort.SliceStable(merged, func(i, j int) bool {
+	sort.Slice(merged, func(i, j int) bool {
 		a, b := merged[i].msg, merged[j].msg
-		if a.HasTimestamp && b.HasTimestamp && a.TimestampMs != b.TimestampMs {
+		if a.HasTimestamp != b.HasTimestamp {
+			return a.HasTimestamp
+		}
+		if a.HasTimestamp && a.TimestampMs != b.TimestampMs {
 			return a.TimestampMs < b.TimestampMs
 		}
-		if a.HasOrder && b.HasOrder && a.TranscriptOrder != b.TranscriptOrder {
+		if a.HasOrder != b.HasOrder {
+			return a.HasOrder
+		}
+		if a.HasOrder && a.TranscriptOrder != b.TranscriptOrder {
 			return a.TranscriptOrder < b.TranscriptOrder
 		}
-		return merged[i].seq < merged[j].seq
+		if merged[i].seq != merged[j].seq {
+			return merged[i].seq < merged[j].seq
+		}
+		return a.ID < b.ID
 	})
 
 	msgs := make([]sessions.ChatMessage, len(merged))
@@ -166,7 +175,7 @@ func replaceMessage(
 
 func messageTurnKey(msg sessions.ChatMessage) string {
 	if msg.TurnID != "" {
-		return "turn:" + msg.TurnID
+		return fmt.Sprintf("turn:%s:%s", msg.TurnID, msg.Role)
 	}
 	var textParts []string
 	var nonText []string

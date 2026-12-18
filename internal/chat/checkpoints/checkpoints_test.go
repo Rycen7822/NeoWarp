@@ -784,3 +784,85 @@ func TestRestoreLsFilesFailureAndWSLTargetRouting(t *testing.T) {
 		t.Fatalf("unexpected prepared WSL args: %v", prep.Args)
 	}
 }
+
+func TestRecoverRewindEmptyExpectedEpochAndCancelCaptureCleanup(t *testing.T) {
+	ctx := context.Background()
+	db := openCheckpointTestDB(t)
+	now := time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.CreateSession(ctx, journal.Session{
+		ID: "s-empty-ep", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := jst.UpsertItem(ctx, journal.Item{
+			SessionID: "s-empty-ep", Epoch: "ep-1", ItemID: fmt.Sprintf("u%d", i),
+			Ordinal: int64(i), Sequence: int64(i), Kind: journal.ItemKindMessage,
+			Role: "user", PayloadJSON: fmt.Sprintf(`{"text":"u%d"}`, i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	orch, err := NewRewindOrchestrator(db, nil, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := RewindRequest{
+		OperationID:   "op-empty-ep",
+		CallerKey:     "ui",
+		SessionID:     "s-empty-ep",
+		ItemID:        "u2",
+		ExpectedEpoch: "",
+		RestoreFiles:  false,
+	}
+	res, err := orch.ExecuteRewind(ctx, req, RewindHooks{
+		RevertProvider: func(_ context.Context, _ RewindRecord) (RewindProviderOutcome, error) {
+			return RewindProviderOutcome{OutcomeUnknown: true}, nil
+		},
+	})
+	if !errors.Is(err, ErrOutcomeUnknown) || res.Phase != PhasePrepared {
+		t.Fatalf("ExecuteRewind unknown = (%+v, %v), want (prepared, ErrOutcomeUnknown)", res, err)
+	}
+
+	recRes, handled, err := orch.RecoverRewind(ctx, "s-empty-ep", RewindHooks{
+		RecoverProvider: func(_ context.Context, _ RewindRecord) (RewindProviderOutcome, error) {
+			return RewindProviderOutcome{OK: true}, nil
+		},
+	})
+	if err != nil || !handled || recRes.Phase != PhaseCompleted || recRes.Epoch == "ep-1" {
+		t.Fatalf("RecoverRewind empty epoch = (%+v, handled=%v, err=%v)", recRes, handled, err)
+	}
+	retry, err := orch.ExecuteRewind(ctx, req, RewindHooks{})
+	if err != nil || retry.Phase != PhaseCompleted || retry.Epoch != recRes.Epoch {
+		t.Fatalf("idempotent retry after empty-epoch recovery = (%+v, %v)", retry, err)
+	}
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancelRunner := &scriptRunner{
+		fn: func(req GitExecRequest) (GitExecResult, error) {
+			cancel()
+			return GitExecResult{}, context.Canceled
+		},
+	}
+	svc, err := NewService(ServiceOptions{DB: db, Now: clock, Runner: cancelRunner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CaptureTurnBaseline(cancelCtx, CaptureRequest{
+		SessionID: "s-empty-ep",
+		ItemID:    "u-cancel",
+		CWD:       t.TempDir(),
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CaptureTurnBaseline cancel err = %v, want context.Canceled", err)
+	}
+	if row, found, err := svc.GetRow(ctx, "s-empty-ep", "u-cancel"); err != nil || found {
+		t.Fatalf("cancelled CaptureTurnBaseline left row: found=%v row=%+v err=%v", found, row, err)
+	}
+}

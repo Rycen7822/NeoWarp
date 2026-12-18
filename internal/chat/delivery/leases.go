@@ -54,12 +54,14 @@ func (m *Manager) AcquireEditLease(
 		); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_queue_cards SET state = 'editing'
 			WHERE session_id = ? AND epoch = ? AND message_id = ? AND state = 'waiting'`,
 			sessionID, epoch, messageID,
-		)
-		return err
+		); err != nil {
+			return err
+		}
+		return restoreUnleasedEditingCardsTx(ctx, tx, sessionID, epoch, now)
 	})
 	return expiresAt, err
 }
@@ -116,23 +118,7 @@ func (m *Manager) ReleaseEditLease(ctx context.Context, sessionID, epoch string,
 		); err != nil {
 			return err
 		}
-		var remaining int
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM chat_edit_leases
-			WHERE session_id = ? AND epoch = ? AND message_id = ? AND expires_at > ?`,
-			sessionID, epoch, messageID, journal.FormatTime(m.nowFn()),
-		).Scan(&remaining); err != nil {
-			return err
-		}
-		if remaining == 0 {
-			_, err := tx.ExecContext(ctx, `
-				UPDATE chat_queue_cards SET state = 'waiting'
-				WHERE session_id = ? AND epoch = ? AND message_id = ? AND state = 'editing'`,
-				sessionID, epoch, messageID,
-			)
-			return err
-		}
-		return nil
+		return restoreUnleasedEditingCardsTx(ctx, tx, sessionID, epoch, m.nowFn())
 	})
 }
 
@@ -144,6 +130,10 @@ func purgeExpiredEditLeasesTx(ctx context.Context, tx *sql.Tx, sessionID, epoch 
 	); err != nil {
 		return err
 	}
+	return restoreUnleasedEditingCardsTx(ctx, tx, sessionID, epoch, now)
+}
+
+func restoreUnleasedEditingCardsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `
 		UPDATE chat_queue_cards SET state = 'waiting'
 		WHERE session_id = ? AND epoch = ? AND state = 'editing'
@@ -152,7 +142,8 @@ func purgeExpiredEditLeasesTx(ctx context.Context, tx *sql.Tx, sessionID, epoch 
 			WHERE l.session_id = chat_queue_cards.session_id
 			  AND l.epoch = chat_queue_cards.epoch
 			  AND l.message_id = chat_queue_cards.message_id
-		  )`, sessionID, epoch)
+			  AND l.expires_at > ?
+		  )`, sessionID, epoch, journal.FormatTime(now))
 	return err
 }
 

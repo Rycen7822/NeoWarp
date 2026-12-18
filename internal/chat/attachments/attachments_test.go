@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -273,5 +274,98 @@ func TestUploadIDTraversalContainment(t *testing.T) {
 	got, err := os.ReadFile(victimFile)
 	if err != nil || string(got) != "intact" {
 		t.Fatalf("outside victim was damaged by Sweep! got=%q err=%v", string(got), err)
+	}
+}
+
+func TestCommitAbortMutualExclusionAndDedupSweepSerialization(t *testing.T) {
+	ctx := context.Background()
+	_, st, now := openAttachmentTestStore(t)
+
+	renameEntered := make(chan struct{})
+	releaseRename := make(chan struct{})
+	origRename := st.renameFn
+	st.renameFn = func(oldPath, newPath string) error {
+		close(renameEntered)
+		<-releaseRename
+		return origRename(oldPath, newPath)
+	}
+
+	id, err := st.StartUpload("c-1", "concurrent.bin", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendChunk("c-1", id, 0, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+
+	type commitOut struct {
+		res CommitResult
+		err error
+	}
+	commitCh := make(chan commitOut, 1)
+	go func() {
+		res, err := st.CommitUpload(ctx, "c-1", id)
+		commitCh <- commitOut{res: res, err: err}
+	}()
+
+	<-renameEntered
+	if err := st.AbortUpload("c-1", id); !errors.Is(err, ErrUploadNotFound) {
+		t.Fatalf("AbortUpload during CommitUpload err = %v, want ErrUploadNotFound", err)
+	}
+	close(releaseRename)
+
+	out := <-commitCh
+	if out.err != nil {
+		t.Fatalf("CommitUpload failed after rejected AbortUpload: %v", out.err)
+	}
+	if _, err := os.Stat(out.res.Path); err != nil {
+		t.Fatalf("committed file missing on disk: %v", err)
+	}
+
+	st.renameFn = origRename
+	for iter := 0; iter < 10; iter++ {
+		payload := []byte(fmt.Sprintf("aged-payload-%d", iter))
+		first, err := st.UploadBytes(ctx, "c-1", "aged.bin", payload)
+		if err != nil {
+			t.Fatalf("seed upload %d: %v", iter, err)
+		}
+		eightDaysAgo := now.Add(-8 * 24 * time.Hour)
+		_ = os.Chtimes(first.Path, eightDaysAgo, eightDaysAgo)
+		_ = os.Chtimes(filepath.Dir(first.Path), eightDaysAgo, eightDaysAgo)
+
+		var wg sync.WaitGroup
+		var upRes CommitResult
+		var upErr, sweepErr, claimErr error
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			upRes, upErr = st.UploadBytes(ctx, "c-2", "dup.bin", payload)
+		}()
+		go func() {
+			defer wg.Done()
+			_, sweepErr = st.Sweep(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			claimErr = st.Claim(ctx, "s-1", []string{first.UploadID})
+		}()
+		wg.Wait()
+		if sweepErr != nil {
+			t.Fatalf("iter %d Sweep err: %v", iter, sweepErr)
+		}
+		if upErr != nil {
+			t.Fatalf("iter %d UploadBytes err: %v", iter, upErr)
+		}
+		if _, err := os.Stat(upRes.Path); err != nil {
+			t.Fatalf("iter %d committed/dedup upload missing after concurrent Sweep: res=%+v err=%v", iter, upRes, err)
+		}
+		if claimErr != nil && !errors.Is(claimErr, ErrAttachmentExpired) {
+			t.Fatalf("iter %d Claim unexpected err: %v", iter, claimErr)
+		}
+		if claimErr == nil {
+			if _, err := os.Stat(first.Path); err != nil {
+				t.Fatalf("iter %d claimed upload missing after concurrent Sweep: %v", iter, err)
+			}
+		}
 	}
 }

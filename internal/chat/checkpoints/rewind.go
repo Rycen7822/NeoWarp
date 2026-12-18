@@ -176,12 +176,15 @@ func (o *RewindOrchestrator) RecoverRewind(
 	sl.Lock()
 	defer sl.Unlock()
 
-	rec, found, err := o.LatestPendingRewind(ctx, sessionID)
+	rec, storedFP, found, err := o.latestPendingRewindWithFP(ctx, sessionID)
 	if err != nil || !found {
 		return RewindResult{}, false, err
 	}
 	if rec.Phase != PhasePrepared && rec.Phase != PhaseProviderSucceeded {
 		return RewindResult{}, false, nil
+	}
+	if storedFP == "" {
+		storedFP = rewindFingerprint(rec.SessionID, rec.ExpectedEpoch, rec.ItemID, rec.RestoreFiles)
 	}
 
 	if rec.Phase == PhasePrepared {
@@ -202,14 +205,14 @@ func (o *RewindOrchestrator) RecoverRewind(
 				rec.RefusalReason = "provider-refused"
 			}
 			rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
-			if err := o.saveRewindRecord(ctx, rec); err != nil {
+			if err := o.saveRewindRecordWithFP(ctx, rec, storedFP); err != nil {
 				return RewindResult{}, true, err
 			}
 			return RewindResult{Phase: PhaseRefused, RefusalReason: rec.RefusalReason}, true, nil
 		}
 		rec.Phase = PhaseProviderSucceeded
 		rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
-		if err := o.saveRewindRecord(ctx, rec); err != nil {
+		if err := o.saveRewindRecordWithFP(ctx, rec, storedFP); err != nil {
 			return RewindResult{}, true, err
 		}
 	}
@@ -218,7 +221,7 @@ func (o *RewindOrchestrator) RecoverRewind(
 		notRestored := false
 		rec.FilesRestored = &notRestored
 		rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
-		if err := o.saveRewindRecord(ctx, rec); err != nil {
+		if err := o.saveRewindRecordWithFP(ctx, rec, storedFP); err != nil {
 			return RewindResult{}, true, err
 		}
 	}
@@ -233,26 +236,34 @@ func (o *RewindOrchestrator) RecoverRewind(
 
 // LatestPendingRewind returns the newest persisted rewind record for sessionID if any.
 func (o *RewindOrchestrator) LatestPendingRewind(ctx context.Context, sessionID string) (RewindRecord, bool, error) {
+	rec, _, found, err := o.latestPendingRewindWithFP(ctx, sessionID)
+	return rec, found, err
+}
+
+func (o *RewindOrchestrator) latestPendingRewindWithFP(
+	ctx context.Context,
+	sessionID string,
+) (RewindRecord, string, bool, error) {
 	row := o.db.QueryRowContext(ctx, `
-		SELECT COALESCE(result_json, '')
+		SELECT COALESCE(result_json, ''), COALESCE(fingerprint, '')
 		FROM chat_command_receipts
 		WHERE session_id = ? AND method = ?
 		ORDER BY accepted_at DESC, rowid DESC LIMIT 1`,
 		sessionID, rewindReceiptMethod,
 	)
-	var raw string
-	err := row.Scan(&raw)
+	var raw, fp string
+	err := row.Scan(&raw, &fp)
 	if errors.Is(err, sql.ErrNoRows) || raw == "" {
-		return RewindRecord{}, false, nil
+		return RewindRecord{}, "", false, nil
 	}
 	if err != nil {
-		return RewindRecord{}, false, err
+		return RewindRecord{}, "", false, err
 	}
 	var rec RewindRecord
 	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
-		return RewindRecord{}, false, err
+		return RewindRecord{}, "", false, err
 	}
-	return rec, true, nil
+	return rec, fp, true, nil
 }
 
 func (o *RewindOrchestrator) preflightTarget(

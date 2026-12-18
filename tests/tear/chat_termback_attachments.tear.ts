@@ -1,4 +1,4 @@
-import { assert, choice, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type AttAct =
@@ -280,17 +280,17 @@ export const termbackWatcherDecodersTest = test<
 
 export const termbackPtyQueueTest = test<
   TermBackAct,
-  { midChainCancelled: boolean },
+  Record<string, never>,
   { tb: typeof tbPtyHost }
 >({
   id: "chat-termback-pty-queue",
   bug: "double-esc-codex",
   description:
-    "Verify PTYSendQueue per-PTY serialization (guarding BUG-03 mid-chain cancel), " +
+    "Verify PTYSendQueue per-PTY serialization (including mid-chain cancel), " +
     "Esc stop rules, and bracketed paste ESC sanitization",
   maxSteps: 10,
   hosts: { tb: tbPtyHost },
-  state: () => ({ midChainCancelled: false }),
+  state: () => ({}),
   choices(w): Choice<TermBackAct>[] {
     const s = w.snapshots.tb;
     const out: Choice<TermBackAct>[] = [
@@ -320,12 +320,9 @@ export const termbackPtyQueueTest = test<
     return out;
   },
   act(w, a) {
-    if (a.op === "pty_cancel" && a.slot === "h2") {
-      w.state.midChainCancelled = true;
-    }
     w.hosts.tb.send(a);
   },
-  reply(w, sent, raw) {
+  reply(_w, sent, raw) {
     const r = raw as TermBackReply;
     const act = sent.action;
     if (act.op === "pty_drain") {
@@ -333,13 +330,8 @@ export const termbackPtyQueueTest = test<
       const handleCount = r.submittedHandles?.length ?? 0;
       const expected = [...(r.submittedHandles ?? [])].sort().join("|");
       const actual = [...(r.submitted ?? [])].sort().join("|");
-      const broken = r.interleaved || subCount !== handleCount || expected !== actual;
-      if (broken && w.state.midChainCancelled) {
-        knownBug("BUG-03-pty-mid-chain-cancel-interleave", { issue: "tear-audit-2026-12-18" });
-      }
       assert(!r.interleaved, "pty-no-interleaved-writes", `interleaved: ${r.interleaveDetail ?? ""}`);
       assert(subCount === handleCount && expected === actual, "pty-submitted-matches-handles", "payload mismatch");
-      w.state.midChainCancelled = false;
     }
     if (act.op === "pty_send_stop") {
       if (act.agent === "opencode") {
@@ -353,9 +345,6 @@ export const termbackPtyQueueTest = test<
     }
   },
   check(w) {
-    if (w.snapshots.tb.interleaved && w.state.midChainCancelled) {
-      knownBug("BUG-03-pty-mid-chain-cancel-interleave", { issue: "tear-audit-2026-12-18" });
-    }
     assert(!w.snapshots.tb.interleaved, "pty-snapshot-not-interleaved", "PTYSendQueue interleaved writes");
   },
 });

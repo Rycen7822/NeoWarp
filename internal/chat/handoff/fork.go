@@ -84,101 +84,154 @@ func ExecuteFork(ctx context.Context, db *sql.DB, nowFn func() time.Time, req Fo
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
+	directSess, directState, directItems, err := loadForkSource(ctx, db, req.SourceSessionID)
+	if err != nil {
+		return ForkResult{}, err
+	}
+	directTargetIdx := findItemIndex(directItems, req.ThroughItemID)
+	if directTargetIdx < 0 {
+		return ForkResult{}, ErrNotFound
+	}
+	directTarget := directItems[directTargetIdx]
+	if directTarget.LifecycleState == "running" ||
+		(directState.ActiveTurnItemID != "" && directTarget.TurnItemID == directState.ActiveTurnItemID) {
+		return ForkResult{}, ErrForkTurnActive
+	}
+	directRetained := directItems[:directTargetIdx+1]
+
 	resolvedSessionID := req.SourceSessionID
 	resolvedItemID := req.ThroughItemID
 	usedAncestor := false
-	visited := make(map[string]bool)
+	visited := map[string]bool{req.SourceSessionID: true}
+	sess, items, targetIdx := directSess, directItems, directTargetIdx
+	tier := req.Capability.Preferred
 
-	for {
-		if visited[resolvedSessionID] {
+	for tier != ForkTierPortable && isInheritedItem(items, sess.ForkedThroughItemID, targetIdx) && sess.ForkedFromSessionID != "" {
+		nextSessionID := sess.ForkedFromSessionID
+		if visited[nextSessionID] {
+			if !req.Capability.AllowPortableFallback {
+				return ForkResult{}, ErrNotFound
+			}
+			tier = ForkTierPortable
+			resolvedSessionID = req.SourceSessionID
+			usedAncestor = false
+			break
+		}
+		visited[nextSessionID] = true
+
+		ancSess, ancState, ancItems, ancErr := loadForkSource(ctx, db, nextSessionID)
+		if ancErr != nil {
+			if errors.Is(ancErr, ErrNotFound) && req.Capability.AllowPortableFallback {
+				tier = ForkTierPortable
+				resolvedSessionID = req.SourceSessionID
+				usedAncestor = false
+				break
+			}
+			return ForkResult{}, ancErr
+		}
+		if ancSess.ProviderKind != directSess.ProviderKind {
+			if !req.Capability.AllowPortableFallback {
+				return ForkResult{}, ErrForkUnsupported
+			}
+			tier = ForkTierPortable
+			resolvedSessionID = req.SourceSessionID
+			usedAncestor = false
+			break
+		}
+		ancTargetIdx := findItemIndex(ancItems, resolvedItemID)
+		if ancTargetIdx < 0 {
+			if req.Capability.AllowPortableFallback {
+				tier = ForkTierPortable
+				resolvedSessionID = req.SourceSessionID
+				usedAncestor = false
+				break
+			}
 			return ForkResult{}, ErrNotFound
 		}
-		visited[resolvedSessionID] = true
-
-		sess, state, items, err := loadForkSource(ctx, db, resolvedSessionID)
-		if err != nil {
-			return ForkResult{}, err
-		}
-		targetIdx := findItemIndex(items, resolvedItemID)
-		if targetIdx < 0 {
-			return ForkResult{}, ErrNotFound
-		}
-		target := items[targetIdx]
-		if target.LifecycleState == "running" || (state.ActiveTurnItemID != "" && target.TurnItemID == state.ActiveTurnItemID) {
+		ancTarget := ancItems[ancTargetIdx]
+		if ancTarget.LifecycleState == "running" ||
+			(ancState.ActiveTurnItemID != "" && ancTarget.TurnItemID == ancState.ActiveTurnItemID) {
+			if req.Capability.AllowPortableFallback {
+				tier = ForkTierPortable
+				resolvedSessionID = req.SourceSessionID
+				usedAncestor = false
+				break
+			}
 			return ForkResult{}, ErrForkTurnActive
 		}
+		sess, items, targetIdx = ancSess, ancItems, ancTargetIdx
+		resolvedSessionID = nextSessionID
+		usedAncestor = true
+	}
 
-		isLatest := isLatestAssistantOrMessage(items, targetIdx)
-		inherited := isInheritedItem(items, sess.ForkedThroughItemID, targetIdx)
-		tier := req.Capability.Preferred
-
-		if tier != ForkTierPortable && inherited && sess.ForkedFromSessionID != "" {
-			resolvedSessionID = sess.ForkedFromSessionID
-			usedAncestor = true
-			continue
-		}
-
-		if tier == ForkTierCheckpoint {
-			reachable := sess.ProviderSessionID != "" &&
-				(req.Capability.NativeCheckpointReach == nil || req.Capability.NativeCheckpointReach(resolvedItemID))
-			if !reachable {
-				if req.Capability.AllowPortableFallback {
-					tier = ForkTierPortable
-				} else {
-					return ForkResult{}, ErrForkUnsupported
-				}
-			}
-		}
-		if tier == ForkTierTip {
-			if !isLatest || sess.ProviderSessionID == "" {
-				if req.Capability.AllowPortableFallback {
-					tier = ForkTierPortable
-				} else if !isLatest {
-					return ForkResult{}, ErrForkTurnActive
-				} else {
-					return ForkResult{}, ErrForkContextUnconfirmed
-				}
-			}
-		}
-
-		var providerSessionID string
-		if tier != ForkTierPortable {
-			if req.NativeForkCopy != nil {
-				copiedID, err := req.NativeForkCopy(ctx, resolvedSessionID, resolvedItemID, tier)
-				if err != nil {
-					if req.Capability.AllowPortableFallback {
-						tier = ForkTierPortable
-					} else {
-						return ForkResult{}, err
-					}
-				} else {
-					providerSessionID = copiedID
-				}
-			} else if req.Capability.AllowPortableFallback {
+	isLatest := isLatestAssistantOrMessage(items, targetIdx)
+	if tier == ForkTierCheckpoint {
+		reachable := sess.ProviderSessionID != "" &&
+			(req.Capability.NativeCheckpointReach == nil || req.Capability.NativeCheckpointReach(resolvedItemID))
+		if !reachable {
+			if req.Capability.AllowPortableFallback {
 				tier = ForkTierPortable
+				resolvedSessionID = req.SourceSessionID
+				usedAncestor = false
 			} else {
 				return ForkResult{}, ErrForkUnsupported
 			}
 		}
-
-		retained := items[:targetIdx+1]
-		err = persistForkedSession(
-			ctx, db, nowFn().UTC(), sess, state,
-			req.NewSessionID, resolvedSessionID, resolvedItemID, providerSessionID, retained,
-		)
-		if err != nil {
-			return ForkResult{}, err
-		}
-		return ForkResult{
-			NewSessionID:      req.NewSessionID,
-			ResolvedSourceID:  resolvedSessionID,
-			ResolvedThroughID: resolvedItemID,
-			Tier:              tier,
-			ProviderSessionID: providerSessionID,
-			CopiedItemCount:   len(retained),
-			UsedAncestorChain: usedAncestor,
-		}, nil
 	}
+	if tier == ForkTierTip {
+		if !isLatest || sess.ProviderSessionID == "" {
+			if req.Capability.AllowPortableFallback {
+				tier = ForkTierPortable
+				resolvedSessionID = req.SourceSessionID
+				usedAncestor = false
+			} else if !isLatest {
+				return ForkResult{}, ErrForkTurnActive
+			} else {
+				return ForkResult{}, ErrForkContextUnconfirmed
+			}
+		}
+	}
+
+	var providerSessionID string
+	if tier != ForkTierPortable {
+		if req.NativeForkCopy != nil {
+			copiedID, copyErr := req.NativeForkCopy(ctx, resolvedSessionID, resolvedItemID, tier)
+			if copyErr != nil {
+				if req.Capability.AllowPortableFallback {
+					tier = ForkTierPortable
+					resolvedSessionID = req.SourceSessionID
+					usedAncestor = false
+				} else {
+					return ForkResult{}, copyErr
+				}
+			} else {
+				providerSessionID = copiedID
+			}
+		} else if req.Capability.AllowPortableFallback {
+			tier = ForkTierPortable
+			resolvedSessionID = req.SourceSessionID
+			usedAncestor = false
+		} else {
+			return ForkResult{}, ErrForkUnsupported
+		}
+	}
+
+	err = persistForkedSession(
+		ctx, db, nowFn().UTC(), directSess, directState,
+		req.NewSessionID, resolvedSessionID, resolvedItemID, providerSessionID, directRetained,
+	)
+	if err != nil {
+		return ForkResult{}, err
+	}
+	return ForkResult{
+		NewSessionID:      req.NewSessionID,
+		ResolvedSourceID:  resolvedSessionID,
+		ResolvedThroughID: resolvedItemID,
+		Tier:              tier,
+		ProviderSessionID: providerSessionID,
+		CopiedItemCount:   len(directRetained),
+		UsedAncestorChain: usedAncestor,
+	}, nil
 }
 
 // SideChatCommand represents a parsed leading /btw or /side draft.

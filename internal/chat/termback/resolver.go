@@ -79,7 +79,7 @@ func ResolveTranscriptPath(ctx context.Context, opts ResolveOptions) (string, er
 		if handled {
 			return resolved, nil
 		}
-		if NeedsWSLHostResolution(hookPath) {
+		if wslDistro == "" && NeedsWSLHostResolution(hookPath) {
 			return "", nil
 		}
 	}
@@ -154,7 +154,7 @@ func resolveHookPath(
 	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 		return candidate, true, nil
 	}
-	if wslDistro != "" || NeedsWSLHostResolution(hookPath) {
+	if wslDistro == "" && NeedsWSLHostResolution(hookPath) {
 		return "", true, nil
 	}
 	return "", false, nil

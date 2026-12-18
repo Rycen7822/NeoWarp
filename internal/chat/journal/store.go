@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// ErrStaleEpoch indicates a write targeted an epoch older than chat_state.epoch.
+var ErrStaleEpoch = errors.New("journal: stale epoch")
+
 // Store provides serialized single-writer SQLite persistence and single-tx
 // history pagination over the v2 chat journal schema.
 type Store struct {
@@ -259,6 +262,19 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 	}
 
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		var curEpoch string
+		err := tx.QueryRowContext(ctx, `
+			SELECT epoch FROM chat_state WHERE session_id = ?`, item.SessionID,
+		).Scan(&curEpoch)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if curEpoch != "" && curEpoch != item.Epoch {
+			return ErrStaleEpoch
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO chat_items (
 				session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
@@ -286,13 +302,13 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 		); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			UPDATE chat_state
 			SET epoch = CASE WHEN epoch = '' THEN ? ELSE epoch END,
 			    last_sequence = MAX(last_sequence, ?),
 			    last_activity_at = ?
-			WHERE session_id = ?`,
-			item.Epoch, item.Sequence, FormatTime(item.UpdatedAt), item.SessionID,
+			WHERE session_id = ? AND (epoch = '' OR epoch = ?)`,
+			item.Epoch, item.Sequence, FormatTime(item.UpdatedAt), item.SessionID, item.Epoch,
 		)
 		return err
 	})
@@ -482,17 +498,18 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var epoch string
-	var lastSeq int64
+	var stateEpoch string
+	var stateLastSeq int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT epoch, last_sequence FROM chat_state WHERE session_id = ?`, sessionID,
-	).Scan(&epoch, &lastSeq)
+	).Scan(&stateEpoch, &stateLastSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HistoryPage{}, ErrNotFound
 	}
 	if err != nil {
 		return HistoryPage{}, err
 	}
+	epoch := stateEpoch
 	if req.Epoch != "" {
 		epoch = req.Epoch
 	}
@@ -500,6 +517,13 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 	allItems, err := queryEpochItems(ctx, tx, sessionID, epoch)
 	if err != nil {
 		return HistoryPage{}, err
+	}
+	headSeq := stateLastSeq
+	if epoch != stateEpoch {
+		headSeq = 0
+		if len(allItems) > 0 {
+			headSeq = allItems[len(allItems)-1].Sequence
+		}
 	}
 
 	var latestTurn *Item
@@ -547,7 +571,7 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 
 	return HistoryPage{
 		Epoch:          epoch,
-		HeadCursor:     Cursor{Epoch: epoch, Sequence: lastSeq},
+		HeadCursor:     Cursor{Epoch: epoch, Sequence: headSeq},
 		BeforeSequence: beforeSeq,
 		HasMoreBefore:  hasMore,
 		Items:          selected,

@@ -67,15 +67,16 @@ type SweepResult struct {
 }
 
 type activeUpload struct {
-	id        string
-	callerKey string
-	name      string
-	dir       string
-	partPath  string
-	file      *os.File
-	expected  int64
-	received  int64
-	hasher    hash.Hash
+	id         string
+	callerKey  string
+	name       string
+	dir        string
+	partPath   string
+	file       *os.File
+	expected   int64
+	received   int64
+	hasher     hash.Hash
+	committing bool
 }
 
 // Store manages per-upload UUID directories, content-hash deduplication,
@@ -87,6 +88,8 @@ type Store struct {
 	maxConc  int
 	renameFn func(oldPath, newPath string) error
 
+	sweepMu       sync.RWMutex
+	dbMu          sync.Mutex
 	mu            sync.Mutex
 	inFlight      map[string]*activeUpload
 	byContentHash map[string]CommitResult
@@ -212,7 +215,7 @@ func (s *Store) AppendChunk(callerKey, uploadID string, offset int64, data []byt
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	up, ok := s.inFlight[uploadID]
-	if !ok || up.callerKey != callerKey || up.file == nil {
+	if !ok || up.callerKey != callerKey || up.file == nil || up.committing {
 		return 0, ErrUploadNotFound
 	}
 	if offset != up.received {
@@ -236,7 +239,7 @@ func (s *Store) AppendChunk(callerKey, uploadID string, offset int64, data []byt
 func (s *Store) CommitUpload(ctx context.Context, callerKey, uploadID string) (CommitResult, error) {
 	s.mu.Lock()
 	up, ok := s.inFlight[uploadID]
-	if !ok || up.callerKey != callerKey || up.file == nil {
+	if !ok || up.callerKey != callerKey || up.file == nil || up.committing {
 		s.mu.Unlock()
 		return CommitResult{}, ErrUploadNotFound
 	}
@@ -244,6 +247,7 @@ func (s *Store) CommitUpload(ctx context.Context, callerKey, uploadID string) (C
 		s.mu.Unlock()
 		return CommitResult{}, ErrUploadIncomplete
 	}
+	up.committing = true
 	file := up.file
 	up.file = nil
 	contentHash := hex.EncodeToString(up.hasher.Sum(nil))
@@ -270,6 +274,9 @@ func (s *Store) CommitUpload(ctx context.Context, callerKey, uploadID string) (C
 		s.dropFailedUpload(up)
 		return CommitResult{}, err
 	}
+	now := s.nowFn()
+	_ = os.Chtimes(finalPath, now, now)
+	_ = os.Chtimes(up.dir, now, now)
 	res := CommitResult{
 		UploadID:    up.id,
 		Path:        finalPath,
@@ -288,7 +295,7 @@ func (s *Store) CommitUpload(ctx context.Context, callerKey, uploadID string) (C
 func (s *Store) AbortUpload(callerKey, uploadID string) error {
 	s.mu.Lock()
 	up, ok := s.inFlight[uploadID]
-	if !ok || up.callerKey != callerKey {
+	if !ok || up.callerKey != callerKey || up.committing {
 		s.mu.Unlock()
 		return ErrUploadNotFound
 	}
@@ -319,6 +326,8 @@ func (s *Store) UploadBytes(ctx context.Context, callerKey, name string, data []
 // Claim atomically records attachment claims for sessionID after verifying each
 // upload exists on disk and is not currently being swept.
 func (s *Store) Claim(ctx context.Context, sessionID string, uploadIDs []string) error {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -355,6 +364,8 @@ func (s *Store) ClaimTx(ctx context.Context, tx *sql.Tx, sessionID string, uploa
 // removes unclaimed committed uploads older than 7d, and removes abandoned
 // .upload.part directories older than 1h.
 func (s *Store) Sweep(ctx context.Context) (SweepResult, error) {
+	s.sweepMu.Lock()
+	defer s.sweepMu.Unlock()
 	var out SweepResult
 	if err := s.pruneMissingDiskClaims(ctx); err != nil {
 		return out, err
@@ -456,6 +467,8 @@ func (s *Store) isInFlight(uploadID string) bool {
 }
 
 func (s *Store) lookupDedup(ctx context.Context, hash string) (CommitResult, bool) {
+	s.sweepMu.RLock()
+	defer s.sweepMu.RUnlock()
 	s.mu.Lock()
 	existing, ok := s.byContentHash[hash]
 	s.mu.Unlock()
@@ -468,12 +481,16 @@ func (s *Store) lookupDedup(ctx context.Context, hash string) (CommitResult, boo
 	info, err := os.Stat(existing.Path)
 	if err != nil || !info.Mode().IsRegular() {
 		s.mu.Lock()
-		delete(s.byContentHash, hash)
+		if cur, still := s.byContentHash[hash]; still && cur.UploadID == existing.UploadID {
+			delete(s.byContentHash, hash)
+		}
 		s.mu.Unlock()
 		return CommitResult{}, false
 	}
 	now := s.nowFn()
-	_ = os.Chtimes(existing.Path, now, now)
+	if err := os.Chtimes(existing.Path, now, now); err != nil {
+		return CommitResult{}, false
+	}
 	_ = os.Chtimes(filepath.Dir(existing.Path), now, now)
 	return existing, true
 }
@@ -489,6 +506,8 @@ func (s *Store) evictDedupByID(uploadID string) {
 }
 
 func (s *Store) isBeingSwept(ctx context.Context, uploadID string) bool {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	var one int
 	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM chat_attachment_sweeps WHERE upload_id = ?`, uploadID).Scan(&one)
 	return err == nil
@@ -501,6 +520,8 @@ func (s *Store) isBeingSweptTx(ctx context.Context, tx *sql.Tx, uploadID string)
 }
 
 func (s *Store) listBeingSwept(ctx context.Context) ([]string, error) {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	rows, err := s.db.QueryContext(ctx, `SELECT upload_id FROM chat_attachment_sweeps`)
 	if err != nil {
 		return nil, err
@@ -518,6 +539,8 @@ func (s *Store) listBeingSwept(ctx context.Context) ([]string, error) {
 }
 
 func (s *Store) markUnclaimedForSweep(ctx context.Context, uploadID, nowRaw string) (bool, error) {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	res, err := s.db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO chat_attachment_sweeps (upload_id, started_at)
 		SELECT ?, ? WHERE NOT EXISTS (
@@ -532,11 +555,15 @@ func (s *Store) markUnclaimedForSweep(ctx context.Context, uploadID, nowRaw stri
 }
 
 func (s *Store) finishSweep(ctx context.Context, uploadID string) error {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `DELETE FROM chat_attachment_sweeps WHERE upload_id = ?`, uploadID)
 	return err
 }
 
 func (s *Store) pruneMissingDiskClaims(ctx context.Context) error {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	rows, err := s.db.QueryContext(ctx, `SELECT upload_id, session_id FROM chat_attachment_claims`)
 	if err != nil {
 		return err

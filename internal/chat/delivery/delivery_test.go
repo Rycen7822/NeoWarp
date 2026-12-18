@@ -523,3 +523,131 @@ func TestAdmitSendPermissionsPersistenceAndQueueSwitchValidation(t *testing.T) {
 		t.Fatalf("switch back after commit must not restore old handle: restored=%v err=%v", restoredAfterCommit, err)
 	}
 }
+
+func TestRecoveryUnknownBarrierPhantomTurnSplitRollbackAndLeaseSwitch(t *testing.T) {
+	ctx := context.Background()
+	db, mgr, _ := openDeliveryTestDB(t)
+
+	if _, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID: "s-1", Epoch: "ep-1", MessageID: "m-1", Text: "one", PayloadJSON: `{"text":"one"}`,
+	}); err != nil {
+		t.Fatalf("AdmitSend m-1: %v", err)
+	}
+	if _, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID: "s-1", Epoch: "ep-1", MessageID: "m-2", Text: "two", PayloadJSON: `{"text":"two"}`,
+	}); err != nil {
+		t.Fatalf("AdmitSend m-2: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE chat_state SET active_turn_item_id = 'turn-phantom' WHERE session_id = 's-1'`); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := mgr.RecoverOnRestart(ctx, "s-1", "ep-1", 1, nil, nil)
+	if err != nil || len(rep.UnknownSubmissionIDs) != 1 || rep.UnknownSubmissionIDs[0] != "m-1" {
+		t.Fatalf("RecoverOnRestart unknown = (%+v, %v)", rep, err)
+	}
+	var activeTurn, pauseRaw string
+	if err := db.QueryRow(`SELECT active_turn_item_id, queue_pause_json FROM chat_state WHERE session_id = 's-1'`).
+		Scan(&activeTurn, &pauseRaw); err != nil {
+		t.Fatal(err)
+	}
+	if activeTurn != "" {
+		t.Fatalf("phantom active_turn_item_id not cleared: %q", activeTurn)
+	}
+	if !parsePauseState(pauseRaw).HasReason(PauseRestarted) {
+		t.Fatalf("expected PauseRestarted when unknown submission exists, got %q", pauseRaw)
+	}
+
+	if err := mgr.ResumeQueue(ctx, "s-1", "ep-1", 1); err != nil {
+		t.Fatal(err)
+	}
+	if picked, err := mgr.PickNextQueued(ctx, "s-1", "ep-1"); err != nil || picked != nil {
+		t.Fatalf("PickNextQueued bypassed unknown submission: (%+v, %v)", picked, err)
+	}
+	admitBlocked, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID: "s-1", Epoch: "ep-1", MessageID: "m-3", Text: "three", PayloadJSON: `{"text":"three"}`,
+	})
+	if err != nil || admitBlocked.Outcome != AdmissionQueued {
+		t.Fatalf("AdmitSend during unknown submission = (%+v, %v), want queued", admitBlocked, err)
+	}
+	rev, err := mgr.QueueRevision(ctx, "s-1", "ep-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.SendAll(ctx, SendAllRequest{
+		SessionID: "s-1", Epoch: "ep-1", ClientOpID: "sa-blocked", ExpectedRevision: rev,
+	}); !errors.Is(err, ErrSendAllUnavailable) {
+		t.Fatalf("SendAll during unknown submission err = %v, want ErrSendAllUnavailable", err)
+	}
+
+	if _, err := db.Exec(`UPDATE chat_submissions SET dispatch_state = 'accepted' WHERE session_id = 's-1'`); err != nil {
+		t.Fatal(err)
+	}
+	key := EditLeaseKey{OwnerID: "o1", CallerKey: "ui", EditID: "e1"}
+	c2 := QueueCard{MessageID: "m-2", OptionsJSON: "{}", PayloadJSON: `{"text":"two"}`}
+	c3 := QueueCard{MessageID: "m-3", OptionsJSON: "{}", PayloadJSON: `{"text":"three"}`}
+	if _, err := mgr.AcquireEditLease(ctx, "s-1", "ep-1", key, "m-2", c2.Fingerprint()); err != nil {
+		t.Fatalf("AcquireEditLease(m-2): %v", err)
+	}
+	if _, err := mgr.AcquireEditLease(ctx, "s-1", "ep-1", key, "m-3", c3.Fingerprint()); err != nil {
+		t.Fatalf("AcquireEditLease(m-3): %v", err)
+	}
+	var m2State, m3State string
+	if err := db.QueryRow(`SELECT state FROM chat_queue_cards WHERE message_id = 'm-2'`).Scan(&m2State); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT state FROM chat_queue_cards WHERE message_id = 'm-3'`).Scan(&m3State); err != nil {
+		t.Fatal(err)
+	}
+	if m2State != "waiting" || m3State != "editing" {
+		t.Fatalf("lease card switch states: m-2=%q m-3=%q, want waiting/editing", m2State, m3State)
+	}
+	if err := mgr.ReleaseEditLease(ctx, "s-1", "ep-1", key, "m-3"); err != nil {
+		t.Fatalf("ReleaseEditLease(m-3): %v", err)
+	}
+
+	if _, err := db.Exec(`DELETE FROM chat_queue_cards WHERE session_id = 's-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID: "s-1", Epoch: "ep-1", MessageID: "sp-1", Text: "a", PayloadJSON: `{"text":"a"}`,
+		TargetAgent: "codex", TargetSupportsApproval: true, ForceQueue: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID: "s-1", Epoch: "ep-1", MessageID: "sp-2", Text: "b", PayloadJSON: `{"text":"b"}`,
+		TargetAgent: "antigravity", TargetSupportsApproval: true, ForceQueue: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	revSplit, err := mgr.QueueRevision(ctx, "s-1", "ep-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	splitRes, err := mgr.SendAll(ctx, SendAllRequest{
+		SessionID: "s-1", Epoch: "ep-1", ClientOpID: "sa-split", ExpectedRevision: revSplit,
+	})
+	if err != nil || len(splitRes.SplitCardIDs) != 1 {
+		t.Fatalf("SendAll multi-agent split = (%+v, %v)", splitRes, err)
+	}
+	if _, err := mgr.RecoverOnRestart(ctx, "s-1", "ep-1", 2, nil, nil); err != nil {
+		t.Fatalf("RecoverOnRestart after split: %v", err)
+	}
+	var heldCount, synthCount, waitingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_queue_cards WHERE session_id = 's-1' AND COALESCE(hold_reason, '') != ''`).
+		Scan(&heldCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_queue_cards WHERE session_id = 's-1' AND message_id LIKE 'sa-split:split:%'`).
+		Scan(&synthCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_queue_cards WHERE session_id = 's-1' AND state = 'waiting'`).
+		Scan(&waitingCount); err != nil {
+		t.Fatal(err)
+	}
+	if heldCount != 0 || synthCount != 0 || waitingCount != 2 {
+		t.Fatalf("split crash rollback state: held=%d synth=%d waiting=%d, want 0/0/2", heldCount, synthCount, waitingCount)
+	}
+}

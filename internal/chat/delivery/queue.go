@@ -477,6 +477,11 @@ func (m *Manager) PickNextQueuedWithApproval(
 		} else if held {
 			return ErrQueueEditLeaseActive
 		}
+		if inFlight, err := countInFlightSubmissions(ctx, tx, sessionID, epoch); err != nil {
+			return err
+		} else if inFlight > 0 {
+			return nil
+		}
 		_, permRaw, pauseRaw, err := loadSessionDeliveryState(ctx, tx, sessionID)
 		if err != nil {
 			return err
@@ -1167,7 +1172,7 @@ func countInFlightSubmissions(ctx context.Context, tx *sql.Tx, sessionID, epoch 
 	var n int
 	err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM chat_submissions
-		WHERE session_id = ? AND epoch = ? AND current = 1 AND dispatch_state = 'pending'`,
+		WHERE session_id = ? AND epoch = ? AND current = 1 AND dispatch_state IN ('pending', 'unknown')`,
 		sessionID, epoch,
 	).Scan(&n)
 	return n, err

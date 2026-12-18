@@ -90,9 +90,11 @@ type SendOptions struct {
 type SendHandle struct {
 	done      chan struct{}
 	cancelCh  chan struct{}
+	task      *ptyTask
 	mu        sync.Mutex
 	cancelled bool
 	keepInput bool
+	finished  bool
 	outcome   SubmissionOutcome
 	err       error
 }
@@ -108,7 +110,11 @@ func (h *SendHandle) Cancel(keepInput bool) {
 	h.cancelled = true
 	h.keepInput = keepInput
 	close(h.cancelCh)
+	task := h.task
 	h.mu.Unlock()
+	if task != nil {
+		task.cancelQueued(nil)
+	}
 }
 
 // Wait blocks until the enqueued send finishes or is cancelled, returning its outcome.
@@ -127,6 +133,11 @@ func (h *SendHandle) isCancelled() (bool, bool) {
 
 func (h *SendHandle) finish(outcome SubmissionOutcome, err error) {
 	h.mu.Lock()
+	if h.finished {
+		h.mu.Unlock()
+		return
+	}
+	h.finished = true
 	h.outcome = outcome
 	h.err = err
 	h.mu.Unlock()
@@ -142,11 +153,74 @@ type PTYSendQueue struct {
 	lanes             map[string]*ptyLane
 }
 
+type ptyTaskKind uint8
+
+const (
+	ptyTaskMessage ptyTaskKind = iota
+	ptyTaskStop
+	ptyTaskApproval
+)
+
+type ptyTaskState uint8
+
+const (
+	ptyTaskQueued ptyTaskState = iota
+	ptyTaskActive
+	ptyTaskCanceled
+)
+
+type ptyTask struct {
+	lane        *ptyLane
+	kind        ptyTaskKind
+	state       ptyTaskState
+	ctx         context.Context
+	ptyID       string
+	text        string
+	opts        SendOptions
+	clearDelay  time.Duration
+	submitDelay time.Duration
+	agent       string
+	handle      *SendHandle
+	doneCh      chan error
+	stopCtx     func() bool
+}
+
 type ptyLane struct {
 	mu      sync.Mutex
-	handles map[*SendHandle]struct{}
-	waiters int
-	tail    chan struct{}
+	running bool
+	active  *ptyTask
+	queue   []*ptyTask
+}
+
+func (t *ptyTask) cancelQueued(err error) bool {
+	lane := t.lane
+	if lane == nil {
+		return false
+	}
+	lane.mu.Lock()
+	if t.state != ptyTaskQueued {
+		lane.mu.Unlock()
+		return false
+	}
+	t.state = ptyTaskCanceled
+	stopCtx := t.stopCtx
+	t.stopCtx = nil
+	for i, queued := range lane.queue {
+		if queued == t {
+			copy(lane.queue[i:], lane.queue[i+1:])
+			lane.queue[len(lane.queue)-1] = nil
+			lane.queue = lane.queue[:len(lane.queue)-1]
+			break
+		}
+	}
+	lane.mu.Unlock()
+	if stopCtx != nil {
+		stopCtx()
+	}
+	if t.handle != nil {
+		t.handle.finish(OutcomeNotSubmitted, err)
+	}
+	return true
 }
 
 // NewPTYSendQueue creates a per-PTY serialized reverse-write queue.
@@ -173,6 +247,10 @@ func (q *PTYSendQueue) EnqueueMessage(ctx context.Context, ptyID, text string, o
 		cancelCh: make(chan struct{}),
 		outcome:  OutcomeNotSubmitted,
 	}
+	if err := ctx.Err(); err != nil {
+		h.finish(OutcomeNotSubmitted, err)
+		return h
+	}
 	clearDelay := opts.ClearConfirmDelay
 	if clearDelay == 0 {
 		clearDelay = q.clearConfirmDelay
@@ -182,74 +260,18 @@ func (q *PTYSendQueue) EnqueueMessage(ctx context.Context, ptyID, text string, o
 		submitDelay = q.submitDelay
 	}
 
-	prev, myDone, lane := q.reserveLane(ptyID, h)
-	go func() {
-		defer q.releaseLane(ptyID, lane, h, myDone)
-		if prev != nil {
-			select {
-			case <-prev:
-			case <-h.cancelCh:
-				h.finish(OutcomeNotSubmitted, nil)
-				return
-			case <-ctx.Done():
-				h.finish(OutcomeNotSubmitted, ctx.Err())
-				return
-			}
-		}
-		if cancelled, _ := h.isCancelled(); cancelled || ctx.Err() != nil {
-			h.finish(OutcomeNotSubmitted, ctx.Err())
-			return
-		}
-
-		clearBytes := BuildClearInput(MaxClearInputLines)
-		needClear := true
-		if opts.ClearInput != nil {
-			clearBytes = *opts.ClearInput
-			if clearBytes == "" {
-				needClear = false
-			}
-		} else if opts.ReadInputLine != nil {
-			if line, ok := opts.ReadInputLine(); ok && line == "" {
-				needClear = false
-			}
-		}
-
-		if needClear && clearBytes != "" {
-			if err := q.writer.Write(ctx, ptyID, clearBytes); err != nil {
-				h.finish(OutcomeNotSubmitted, err)
-				return
-			}
-			if !waitDelay(ctx, h.cancelCh, clearDelay) {
-				h.finish(OutcomeNotSubmitted, ctx.Err())
-				return
-			}
-		}
-
-		if cancelled, _ := h.isCancelled(); cancelled {
-			h.finish(OutcomeNotSubmitted, nil)
-			return
-		}
-
-		if err := q.writer.Write(ctx, ptyID, BuildPasteBytes(text)); err != nil {
-			h.finish(OutcomeUncertain, err)
-			return
-		}
-
-		if !waitDelay(ctx, h.cancelCh, submitDelay) {
-			_, keepInput := h.isCancelled()
-			if !keepInput {
-				_ = q.writer.Write(context.Background(), ptyID, BuildClearInput(MaxClearInputLines))
-			}
-			h.finish(OutcomeNotSubmitted, ctx.Err())
-			return
-		}
-
-		if err := q.writer.Write(ctx, ptyID, EnterKey); err != nil {
-			h.finish(OutcomeUncertain, err)
-			return
-		}
-		h.finish(OutcomeSubmitted, nil)
-	}()
+	task := &ptyTask{
+		kind:        ptyTaskMessage,
+		ctx:         ctx,
+		ptyID:       ptyID,
+		text:        text,
+		opts:        opts,
+		clearDelay:  clearDelay,
+		submitDelay: submitDelay,
+		handle:      h,
+	}
+	h.task = task
+	q.enqueueTask(ptyID, task, false)
 	return h
 }
 
@@ -261,16 +283,14 @@ func (q *PTYSendQueue) CancelAll(ptyID string, keepInput bool) {
 func (q *PTYSendQueue) cancelAllHandles(ptyID string, keepInput bool) []*SendHandle {
 	q.mu.Lock()
 	lane := q.lanes[ptyID]
-	q.mu.Unlock()
 	if lane == nil {
+		q.mu.Unlock()
 		return nil
 	}
 	lane.mu.Lock()
-	handles := make([]*SendHandle, 0, len(lane.handles))
-	for h := range lane.handles {
-		handles = append(handles, h)
-	}
+	handles := collectLaneHandlesLocked(lane)
 	lane.mu.Unlock()
+	q.mu.Unlock()
 	for _, h := range handles {
 		h.Cancel(keepInput)
 	}
@@ -280,96 +300,229 @@ func (q *PTYSendQueue) cancelAllHandles(ptyID string, keepInput bool) []*SendHan
 // SendStop cancels active sends, waits for their cleanup writes to finish, and writes the
 // agent-appropriate interrupt key sequence (never double-Esc on Claude/Codex).
 func (q *PTYSendQueue) SendStop(ctx context.Context, ptyID, agent string) error {
-	prev, myDone, lane, handles := q.reserveStopLane(ptyID)
-	defer q.releaseLane(ptyID, lane, nil, myDone)
+	task := &ptyTask{
+		kind:   ptyTaskStop,
+		ctx:    ctx,
+		ptyID:  ptyID,
+		agent:  agent,
+		doneCh: make(chan error, 1),
+	}
+	handles := q.enqueueTask(ptyID, task, true)
 	for _, h := range handles {
 		h.Cancel(false)
 	}
-	if prev != nil {
-		select {
-		case <-prev:
-		case <-ctx.Done():
+	return waitSyncTask(ctx, task)
+}
+
+// SendApproval writes the agent-appropriate approval accept keystroke ('\r' for OpenCode, '1' otherwise).
+func (q *PTYSendQueue) SendApproval(ctx context.Context, ptyID, agent string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	task := &ptyTask{
+		kind:   ptyTaskApproval,
+		ctx:    ctx,
+		ptyID:  ptyID,
+		agent:  agent,
+		doneCh: make(chan error, 1),
+	}
+	q.enqueueTask(ptyID, task, false)
+	return waitSyncTask(ctx, task)
+}
+
+func waitSyncTask(ctx context.Context, task *ptyTask) error {
+	select {
+	case err := <-task.doneCh:
+		return err
+	case <-ctx.Done():
+		if task.cancelQueued(ctx.Err()) {
 			return ctx.Err()
 		}
+		return <-task.doneCh
 	}
-	for _, key := range StopKeySequence(agent) {
-		if err := q.writer.Write(ctx, ptyID, key); err != nil {
+}
+
+func collectLaneHandlesLocked(lane *ptyLane) []*SendHandle {
+	handles := make([]*SendHandle, 0, len(lane.queue)+1)
+	if lane.active != nil && lane.active.handle != nil {
+		handles = append(handles, lane.active.handle)
+	}
+	for _, queued := range lane.queue {
+		if queued.handle != nil {
+			handles = append(handles, queued.handle)
+		}
+	}
+	return handles
+}
+
+func (q *PTYSendQueue) enqueueTask(ptyID string, task *ptyTask, collectExisting bool) []*SendHandle {
+	q.mu.Lock()
+	lane, ok := q.lanes[ptyID]
+	if !ok {
+		lane = &ptyLane{}
+		q.lanes[ptyID] = lane
+	}
+	lane.mu.Lock()
+	var handles []*SendHandle
+	if collectExisting {
+		handles = collectLaneHandlesLocked(lane)
+	}
+	task.lane = lane
+	task.state = ptyTaskQueued
+	if task.kind == ptyTaskMessage && task.ctx.Done() != nil {
+		task.stopCtx = context.AfterFunc(task.ctx, func() {
+			task.cancelQueued(task.ctx.Err())
+		})
+	}
+	lane.queue = append(lane.queue, task)
+	startWorker := !lane.running
+	if startWorker {
+		lane.running = true
+	}
+	lane.mu.Unlock()
+	q.mu.Unlock()
+	if startWorker {
+		go q.runLane(ptyID, lane)
+	}
+	return handles
+}
+
+func popLaneTaskLocked(lane *ptyLane) (*ptyTask, func() bool) {
+	task := lane.queue[0]
+	lane.queue[0] = nil
+	lane.queue = lane.queue[1:]
+	if len(lane.queue) == 0 {
+		lane.queue = nil
+	}
+	task.state = ptyTaskActive
+	stopCtx := task.stopCtx
+	task.stopCtx = nil
+	lane.active = task
+	return task, stopCtx
+}
+
+func (q *PTYSendQueue) runLane(ptyID string, lane *ptyLane) {
+	for {
+		lane.mu.Lock()
+		if len(lane.queue) == 0 {
+			lane.active = nil
+			lane.mu.Unlock()
+
+			q.mu.Lock()
+			lane.mu.Lock()
+			if len(lane.queue) == 0 {
+				lane.running = false
+				if q.lanes[ptyID] == lane {
+					delete(q.lanes, ptyID)
+				}
+				lane.mu.Unlock()
+				q.mu.Unlock()
+				return
+			}
+			task, stopCtx := popLaneTaskLocked(lane)
+			lane.mu.Unlock()
+			q.mu.Unlock()
+			q.executeTask(task, stopCtx)
+			continue
+		}
+		task, stopCtx := popLaneTaskLocked(lane)
+		lane.mu.Unlock()
+		q.executeTask(task, stopCtx)
+	}
+}
+
+func (q *PTYSendQueue) executeTask(task *ptyTask, stopCtx func() bool) {
+	if stopCtx != nil {
+		defer stopCtx()
+	}
+	switch task.kind {
+	case ptyTaskMessage:
+		q.executeMessageTask(task)
+	case ptyTaskStop:
+		task.doneCh <- q.executeStopTask(task)
+	case ptyTaskApproval:
+		task.doneCh <- q.executeApprovalTask(task)
+	}
+}
+
+func (q *PTYSendQueue) executeMessageTask(task *ptyTask) {
+	h := task.handle
+	ctx := task.ctx
+	ptyID := task.ptyID
+	opts := task.opts
+
+	if cancelled, _ := h.isCancelled(); cancelled || ctx.Err() != nil {
+		h.finish(OutcomeNotSubmitted, ctx.Err())
+		return
+	}
+
+	clearBytes := BuildClearInput(MaxClearInputLines)
+	needClear := true
+	if opts.ClearInput != nil {
+		clearBytes = *opts.ClearInput
+		if clearBytes == "" {
+			needClear = false
+		}
+	} else if opts.ReadInputLine != nil {
+		if line, ok := opts.ReadInputLine(); ok && line == "" {
+			needClear = false
+		}
+	}
+
+	if needClear && clearBytes != "" {
+		if err := q.writer.Write(ctx, ptyID, clearBytes); err != nil {
+			h.finish(OutcomeNotSubmitted, err)
+			return
+		}
+		if !waitDelay(ctx, h.cancelCh, task.clearDelay) {
+			h.finish(OutcomeNotSubmitted, ctx.Err())
+			return
+		}
+	}
+
+	if cancelled, _ := h.isCancelled(); cancelled {
+		h.finish(OutcomeNotSubmitted, nil)
+		return
+	}
+
+	if err := q.writer.Write(ctx, ptyID, BuildPasteBytes(task.text)); err != nil {
+		h.finish(OutcomeUncertain, err)
+		return
+	}
+
+	if !waitDelay(ctx, h.cancelCh, task.submitDelay) {
+		_, keepInput := h.isCancelled()
+		if !keepInput {
+			_ = q.writer.Write(context.Background(), ptyID, BuildClearInput(MaxClearInputLines))
+		}
+		h.finish(OutcomeNotSubmitted, ctx.Err())
+		return
+	}
+
+	if err := q.writer.Write(ctx, ptyID, EnterKey); err != nil {
+		h.finish(OutcomeUncertain, err)
+		return
+	}
+	h.finish(OutcomeSubmitted, nil)
+}
+
+func (q *PTYSendQueue) executeStopTask(task *ptyTask) error {
+	if err := task.ctx.Err(); err != nil {
+		return err
+	}
+	for _, key := range StopKeySequence(task.agent) {
+		if err := q.writer.Write(task.ctx, task.ptyID, key); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// SendApproval writes the agent-appropriate approval accept keystroke ('\r' for OpenCode, '1' otherwise).
-func (q *PTYSendQueue) SendApproval(ctx context.Context, ptyID, agent string) error {
-	prev, myDone, lane := q.reserveLane(ptyID, nil)
-	defer q.releaseLane(ptyID, lane, nil, myDone)
-	if prev != nil {
-		select {
-		case <-prev:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+func (q *PTYSendQueue) executeApprovalTask(task *ptyTask) error {
+	if err := task.ctx.Err(); err != nil {
+		return err
 	}
-	return q.writer.Write(ctx, ptyID, ApprovalAcceptKey(agent))
-}
-
-func (q *PTYSendQueue) reserveLane(ptyID string, h *SendHandle) (chan struct{}, chan struct{}, *ptyLane) {
-	q.mu.Lock()
-	lane, ok := q.lanes[ptyID]
-	if !ok {
-		lane = &ptyLane{handles: make(map[*SendHandle]struct{})}
-		q.lanes[ptyID] = lane
-	}
-	lane.mu.Lock()
-	prev := lane.tail
-	myDone := make(chan struct{})
-	lane.tail = myDone
-	lane.waiters++
-	if h != nil {
-		lane.handles[h] = struct{}{}
-	}
-	lane.mu.Unlock()
-	q.mu.Unlock()
-	return prev, myDone, lane
-}
-
-func (q *PTYSendQueue) reserveStopLane(ptyID string) (chan struct{}, chan struct{}, *ptyLane, []*SendHandle) {
-	q.mu.Lock()
-	lane, ok := q.lanes[ptyID]
-	if !ok {
-		lane = &ptyLane{handles: make(map[*SendHandle]struct{})}
-		q.lanes[ptyID] = lane
-	}
-	lane.mu.Lock()
-	handles := make([]*SendHandle, 0, len(lane.handles))
-	for h := range lane.handles {
-		handles = append(handles, h)
-	}
-	prev := lane.tail
-	myDone := make(chan struct{})
-	lane.tail = myDone
-	lane.waiters++
-	lane.mu.Unlock()
-	q.mu.Unlock()
-	return prev, myDone, lane, handles
-}
-
-func (q *PTYSendQueue) releaseLane(ptyID string, lane *ptyLane, h *SendHandle, myDone chan struct{}) {
-	close(myDone)
-	q.mu.Lock()
-	lane.mu.Lock()
-	if h != nil {
-		delete(lane.handles, h)
-	}
-	if lane.waiters > 0 {
-		lane.waiters--
-	}
-	if lane.waiters == 0 && len(lane.handles) == 0 && lane.tail == myDone {
-		delete(q.lanes, ptyID)
-	}
-	lane.mu.Unlock()
-	q.mu.Unlock()
+	return q.writer.Write(task.ctx, task.ptyID, ApprovalAcceptKey(task.agent))
 }
 
 func waitDelay(ctx context.Context, cancelCh <-chan struct{}, d time.Duration) bool {

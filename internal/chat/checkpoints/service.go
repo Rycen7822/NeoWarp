@@ -189,6 +189,9 @@ func (s *Service) CaptureTurnBaseline(ctx context.Context, req CaptureRequest) (
 	}
 
 	if err := s.SaveRow(ctx, row); err != nil {
+		if ctx.Err() != nil {
+			s.cleanupCapturingRow(ctx, req.SessionID, req.ItemID)
+		}
 		return row, err
 	}
 
@@ -203,6 +206,7 @@ func (s *Service) CaptureTurnBaseline(ctx context.Context, req CaptureRequest) (
 	)
 	if err != nil {
 		if ctx.Err() != nil {
+			s.cleanupCapturingRow(ctx, req.SessionID, req.ItemID)
 			return row, ctx.Err()
 		}
 		switch {
@@ -226,6 +230,9 @@ func (s *Service) CaptureTurnBaseline(ctx context.Context, req CaptureRequest) (
 	row.GitCommonDir = res.GitCommonDir
 	row.CapturedAt = s.nowFn().UTC()
 	if err := s.SaveRow(ctx, row); err != nil {
+		if ctx.Err() != nil {
+			s.cleanupCapturingRow(ctx, req.SessionID, req.ItemID)
+		}
 		return row, err
 	}
 	_ = s.PruneExcess(ctx, req.SessionID)
@@ -576,6 +583,18 @@ func (s *Service) deleteRows(ctx context.Context, rows []CheckpointRow) error {
 		}
 	}
 	return firstErr
+}
+
+func (s *Service) cleanupCapturingRow(ctx context.Context, sessionID, itemID string) {
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	_, _ = s.db.ExecContext(cleanCtx, `
+		DELETE FROM chat_rewind_checkpoints
+		WHERE session_id = ? AND item_id = ? AND status = ?`,
+		sessionID, itemID, string(StatusCapturing),
+	)
 }
 
 func (s *Service) workspaceMutex(key string) *sync.Mutex {

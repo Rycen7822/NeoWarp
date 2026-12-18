@@ -100,7 +100,8 @@ func WriteContinuationSnapshot(ctx context.Context, req SnapshotRequest) (Snapsh
 	_ = sweepStaleSpills(spillRoot, now)
 
 	nameSum := sha256.Sum256([]byte(req.SessionID))
-	finalPath := filepath.Join(root, hex.EncodeToString(nameSum[:])+".txt")
+	uniqueName := fmt.Sprintf("%s-%d-%s.txt", hex.EncodeToString(nameSum[:8]), now.UnixNano(), randomHexToken(8))
+	finalPath := filepath.Join(root, uniqueName)
 	partPath := finalPath + "." + randomHexToken(8) + ".part"
 
 	partFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -318,12 +319,30 @@ func BuildHandoffPrompt(mode HandoffMode, capturedText, snapshotPath string) str
 		sb.WriteByte('\n')
 	}
 	if capturedText != "" {
-		sb.WriteString("\n<<<HANDOFF_CONTEXT\n")
+		openMarker, closeMarker := handoffContextFence(capturedText)
+		sb.WriteByte('\n')
+		sb.WriteString(openMarker)
+		sb.WriteByte('\n')
 		sb.WriteString(capturedText)
-		sb.WriteString("\nHANDOFF_CONTEXT>>>\n")
+		sb.WriteByte('\n')
+		sb.WriteString(closeMarker)
+		sb.WriteByte('\n')
 	}
 	sb.WriteString("\n[End of carried-over conversation context. Continue assisting the user below.]")
 	return sb.String()
+}
+
+func handoffContextFence(text string) (string, string) {
+	if !strings.Contains(text, "<<<HANDOFF_CONTEXT") && !strings.Contains(text, "HANDOFF_CONTEXT>>>") {
+		return "<<<HANDOFF_CONTEXT", "HANDOFF_CONTEXT>>>"
+	}
+	for width := 4; ; width++ {
+		openMarker := strings.Repeat("<", width) + "_HANDOFF_CONTEXT"
+		closeMarker := "HANDOFF_CONTEXT_" + strings.Repeat(">", width)
+		if !strings.Contains(text, openMarker) && !strings.Contains(text, closeMarker) {
+			return openMarker, closeMarker
+		}
+	}
 }
 
 func writeSerializedSpill(spillRoot string, data []byte) (string, error) {
