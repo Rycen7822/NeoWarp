@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/store"
 )
 
 // Sentinel errors returned by SchedulerStore and Engine operations.
@@ -21,14 +22,14 @@ var (
 )
 
 // OutboxStatus matches the outbox.status CHECK constraint in 0001_init.sql.
-type OutboxStatus string
+type OutboxStatus = store.OutboxStatus
 
 const (
-	OutboxPending    OutboxStatus = "pending"
-	OutboxDispatched OutboxStatus = "dispatched"
-	OutboxReconciled OutboxStatus = "reconciled"
-	OutboxFailed     OutboxStatus = "failed"
-	OutboxCancelled  OutboxStatus = "cancelled"
+	OutboxPending    = store.OutboxPending
+	OutboxDispatched = store.OutboxDispatched
+	OutboxReconciled = store.OutboxReconciled
+	OutboxFailed     = store.OutboxFailed
+	OutboxCancelled  = store.OutboxCancelled
 )
 
 // OutboxEntry is a transactional dispatch intent persisted atomically with
@@ -48,28 +49,17 @@ type OutboxEntry struct {
 }
 
 // LeaseState matches the leases.state CHECK constraint in 0001_init.sql.
-type LeaseState string
+type LeaseState = store.LeaseState
 
 const (
-	LeaseActive   LeaseState = "active"
-	LeaseReleased LeaseState = "released"
-	LeaseExpired  LeaseState = "expired"
-	LeaseFrozen   LeaseState = "frozen"
+	LeaseActive   = store.LeaseActive
+	LeaseReleased = store.LeaseReleased
+	LeaseExpired  = store.LeaseExpired
+	LeaseFrozen   = store.LeaseFrozen
 )
 
 // Lease tracks exclusive resource ownership bound to a task's fence_token.
-type Lease struct {
-	LeaseID      string     `json:"lease_id"`
-	ResourceID   string     `json:"resource_id"`
-	ResourceKind string     `json:"resource_kind"`
-	TaskID       string     `json:"task_id"`
-	Owner        string     `json:"owner"`
-	FenceToken   uint64     `json:"fence_token"`
-	State        LeaseState `json:"state"`
-	AcquiredAt   time.Time  `json:"acquired_at"`
-	DeadlineAt   time.Time  `json:"deadline_at"`
-	ReleasedAt   *time.Time `json:"released_at,omitempty"`
-}
+type Lease = store.Lease
 
 // TaskFilter filters tasks returned by SchedulerStore.ListTasks.
 type TaskFilter struct {

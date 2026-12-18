@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf16"
+
+	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 )
 
 // RedactedPlaceholder replaces redacted secret values in text and env maps.
@@ -18,107 +20,28 @@ const (
 	minEnvSecretLen      = 4
 )
 
-var sensitiveEnvKeyFragments = []string{
-	"SECRET",
-	"TOKEN",
-	"PASSWORD",
-	"PASSWD",
-	"API_KEY",
-	"APIKEY",
-	"PRIVATE_KEY",
-	"ACCESS_KEY",
-	"AUTH",
-	"CREDENTIAL",
-	"COOKIE",
-	"BEARER",
-	"CSRF",
-	"SESSION",
-	"SIGNING_KEY",
-	"DATABASE_URL",
-	"CONN_STR",
-	"WEBHOOK",
-}
-
 type patternRule struct {
 	re          *regexp.Regexp
 	replacement string
 	scrubGroup  int
 }
 
-var tokenPatternRules = []patternRule{
-	{
-		re: regexp.MustCompile(
-			`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`,
-		),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re: regexp.MustCompile(
-			`(?i)\b(https?|postgres|postgresql|mysql|redis|amqp|mongodb(?:\+srv)?)://([^/\s:@]+):([^/\s@]+)@`,
-		),
-		replacement: "${1}://${2}:" + RedactedPlaceholder + "@",
-		scrubGroup:  3,
-	},
-	{
-		re: regexp.MustCompile(
-			`(?i)\b(` +
-				`ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|` +
-				`AZURE_OPENAI_API_KEY|DEEPSEEK_API_KEY|OPENROUTER_API_KEY|` +
-				`AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GITHUB_TOKEN|GH_TOKEN|` +
-				`GITLAB_TOKEN|HF_TOKEN|HUGGINGFACE_TOKEN|` +
-				`[A-Z0-9_]*(?:API_KEY|APIKEY|SECRET_KEY|SECRET|PRIVATE_KEY|ACCESS_KEY|` +
-				`AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|PASSWORD|PASSWD|CREDENTIAL|TOKEN)` +
-				`)("?\s*[=:]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;\[\]\{\}\)]+)`,
-		),
-		replacement: "${1}${2}" + RedactedPlaceholder,
-		scrubGroup:  3,
-	},
-	{
-		re:          regexp.MustCompile(`(?i)\b(Bearer|Basic)([ \t]+)([A-Za-z0-9._~+/=-]{6,})`),
-		replacement: "${1}${2}" + RedactedPlaceholder,
-		scrubGroup:  3,
-	},
-	{
-		re:          regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re:          regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re:          regexp.MustCompile(`glpat-[A-Za-z0-9_-]{8,}`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re:          regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re:          regexp.MustCompile(`AIza[0-9A-Za-z_-]{20,}`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re:          regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re:          regexp.MustCompile(`hf_[A-Za-z0-9]{16,}`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
-	{
-		re:          regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
-		replacement: RedactedPlaceholder,
-		scrubGroup:  0,
-	},
+var (
+	reTypedPlaceholder = regexp.MustCompile(`\[REDACTED(?::[A-Z0-9_]+)?\]`)
+	tokenPatternRules  = buildDiagPatternRules()
+)
+
+func buildDiagPatternRules() []patternRule {
+	src := redact.DefaultPatternRules()
+	out := make([]patternRule, 0, len(src))
+	for _, r := range src {
+		out = append(out, patternRule{
+			re:          r.Pattern,
+			replacement: reTypedPlaceholder.ReplaceAllString(r.Replacement, RedactedPlaceholder),
+			scrubGroup:  r.SecretGroup,
+		})
+	}
+	return out
 }
 
 // SecretSanitizer implements Sanitizer by redacting both exact registered
@@ -141,20 +64,6 @@ func NewSecretSanitizer(secrets ...string) *SecretSanitizer {
 	}
 	s.RegisterSecrets(secrets...)
 	return s
-}
-
-// RegisterSecret adds a single exact secret value to be redacted in UTF-8 and
-// UTF-16LE encodings. Very short strings (< 3 bytes) and the redaction marker
-// itself are ignored to prevent corrupting diagnostics.
-func (s *SecretSanitizer) RegisterSecret(value string) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.addSecretLocked(value, minExplicitSecretLen) {
-		s.rebuildOrderedLocked()
-	}
 }
 
 // RegisterSecrets adds multiple exact secret values to the sanitizer.
@@ -190,26 +99,6 @@ func (s *SecretSanitizer) RegisterEnvSecrets(environ []string) {
 		if !ok {
 			continue
 		}
-		if IsSensitiveEnvKey(k) {
-			if s.addSecretLocked(v, minEnvSecretLen) {
-				changed = true
-			}
-		}
-	}
-	if changed {
-		s.rebuildOrderedLocked()
-	}
-}
-
-// RegisterEnvMapSecrets registers sensitive values from an environment map.
-func (s *SecretSanitizer) RegisterEnvMapSecrets(env map[string]string) {
-	if s == nil || len(env) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	changed := false
-	for k, v := range env {
 		if IsSensitiveEnvKey(k) {
 			if s.addSecretLocked(v, minEnvSecretLen) {
 				changed = true
@@ -339,13 +228,7 @@ func (s *SecretSanitizer) snapshotSecrets(extra []string) []string {
 // IsSensitiveEnvKey reports whether an environment variable name likely holds
 // credentials, tokens, keys, or session secrets.
 func IsSensitiveEnvKey(key string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(key))
-	for _, frag := range sensitiveEnvKeyFragments {
-		if strings.Contains(upper, frag) {
-			return true
-		}
-	}
-	return false
+	return redact.IsSensitiveEnvKey(key)
 }
 
 // EncodeUTF16LE encodes s into little-endian UTF-16 bytes matching Windows
@@ -464,17 +347,6 @@ func (s *SecretSanitizer) ScrubBytesInPlace(data []byte, extraSecrets ...string)
 
 	hits += scrubUTF16LEPatternsInPlace(data)
 	return hits
-}
-
-// SanitizeEnv returns a new map with sensitive keys replaced by [REDACTED] and
-// all remaining values scrubbed through SanitizeText.
-func (s *SecretSanitizer) SanitizeEnv(env map[string]string) map[string]string {
-	if env == nil {
-		return nil
-	}
-	extra := extractSensitiveValuesFromMap(env)
-	secrets := s.snapshotSecrets(extra)
-	return sanitizeEnvWithSecrets(env, secrets)
 }
 
 func sanitizeEnvWithSecrets(env map[string]string, secrets []string) map[string]string {

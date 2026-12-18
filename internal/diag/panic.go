@@ -33,24 +33,6 @@ var ErrInvalidCrashKind = errors.New("diag: invalid crash kind")
 // ReporterOption customizes FileReporter construction.
 type ReporterOption func(*FileReporter)
 
-// WithCrashDir overrides the exact crash output directory instead of <dataDir>/crashes.
-func WithCrashDir(dir string) ReporterOption {
-	return func(r *FileReporter) {
-		if trimmed := strings.TrimSpace(dir); trimmed != "" {
-			r.crashDir = filepath.Clean(trimmed)
-		}
-	}
-}
-
-// WithSanitizer injects a custom Sanitizer implementation.
-func WithSanitizer(s Sanitizer) ReporterOption {
-	return func(r *FileReporter) {
-		if s != nil {
-			r.sanitizer = s
-		}
-	}
-}
-
 // WithAppVersion sets the application version recorded in crash reports.
 func WithAppVersion(version string) ReporterOption {
 	return func(r *FileReporter) {
@@ -112,8 +94,7 @@ type FileReporter struct {
 var _ Reporter = (*FileReporter)(nil)
 
 // NewFileReporter creates a FileReporter storing diagnostics under
-// <dataDir>/crashes/ (or DefaultCrashDir if dataDir is empty and WithCrashDir
-// is not supplied).
+// <dataDir>/crashes/ (or DefaultCrashDir if dataDir is empty).
 func NewFileReporter(dataDir string, opts ...ReporterOption) (*FileReporter, error) {
 	r := &FileReporter{
 		sanitizer:   NewSecretSanitizer(),

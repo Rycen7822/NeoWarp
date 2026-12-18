@@ -164,16 +164,6 @@ func (p *Pipeline) NewStderrWriter(dst io.Writer, agg *AuditAggregator) (*Stream
 	return p.NewStreamWriter(dst, SourceStderr, StreamWriterOptions{Aggregator: agg})
 }
 
-// NewExperimentLogWriter creates a streaming redactor tagged as SourceExperimentLog.
-func (p *Pipeline) NewExperimentLogWriter(dst io.Writer, agg *AuditAggregator) (*StreamWriter, error) {
-	return p.NewStreamWriter(dst, SourceExperimentLog, StreamWriterOptions{Aggregator: agg})
-}
-
-// NewCrashDumpWriter creates a streaming redactor tagged as SourceCrashDump.
-func (p *Pipeline) NewCrashDumpWriter(dst io.Writer, agg *AuditAggregator) (*StreamWriter, error) {
-	return p.NewStreamWriter(dst, SourceCrashDump, StreamWriterOptions{Aggregator: agg})
-}
-
 // Write buffers chunk and flushes complete safe segments after redaction.
 func (w *StreamWriter) Write(chunk []byte) (int, error) {
 	w.mu.Lock()
@@ -514,34 +504,6 @@ func (p *Pipeline) RedactJSON(
 	return out, stats, nil
 }
 
-// RedactAny recursively redacts structured Go values (maps, slices, strings,
-// and byte slices) before serialization or persistence.
-func (p *Pipeline) RedactAny(ctx context.Context, source SourceKind, value any) (any, AuditStats, error) {
-	if p == nil {
-		return nil, AuditStats{}, ErrNilPipeline
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, AuditStats{}, err
-		}
-	}
-	if !source.Valid() {
-		return nil, AuditStats{}, ErrInvalidSource
-	}
-	stats := AuditStats{
-		Source:        source,
-		MatchesByRule: make(map[string]int),
-	}
-	out, err := p.redactValueLocked(ctx, source, value, false, "", &stats)
-	if err != nil {
-		return nil, AuditStats{}, err
-	}
-	if len(stats.MatchesByRule) == 0 {
-		stats.MatchesByRule = nil
-	}
-	return out, stats, nil
-}
-
 // RedactEventPayload redacts both structured string fields and JSON payload for
 // an event before persistence into the SQLite events table.
 func (p *Pipeline) RedactEventPayload(
@@ -573,7 +535,7 @@ func (p *Pipeline) RedactEventPayload(
 			}
 			mergeAuditStats(&total, rkRes.Stats)
 			val := fields[k]
-			if isSensitiveStructuredKey(k) && strings.TrimSpace(val) != "" && !p.isAlreadyRedactedText(val) {
+			if IsSensitiveEnvKey(k) && strings.TrimSpace(val) != "" && !p.isAlreadyRedactedText(val) {
 				redFields[rkRes.Text] = string(p.placeholder)
 				ruleKey := "event_sensitive_key"
 				if rkRes.Stats.TotalMatches == 0 {
@@ -725,7 +687,7 @@ func redactStructuredMap[V any](
 			return nil, err
 		}
 		mergeAuditStats(stats, rkRes.Stats)
-		childSensitive := forceSensitive || isSensitiveStructuredKey(k)
+		childSensitive := forceSensitive || IsSensitiveEnvKey(k)
 		safeHint := ""
 		if rkRes.Stats.TotalMatches == 0 {
 			safeHint = rkRes.Text
@@ -764,19 +726,6 @@ func redactStructuredSlice[V any](
 func (p *Pipeline) isAlreadyRedactedText(s string) bool {
 	b := []byte(strings.TrimSpace(s))
 	return bytes.Equal(b, p.placeholder) || isRedactedToken(b)
-}
-
-func isSensitiveStructuredKey(key string) bool {
-	if IsSensitiveEnvKey(key) {
-		return true
-	}
-	lower := strings.ToLower(strings.TrimSpace(key))
-	switch lower {
-	case "authorization", "proxy-authorization", "x-api-key", "api-key",
-		"x-auth-token", "x-access-token", "cookie", "set-cookie", "jwt", "apikey":
-		return true
-	}
-	return false
 }
 
 func isPEMBeginLine(line []byte) bool {
@@ -823,6 +772,8 @@ var streamSecretPrefixes = [][]byte{
 	[]byte("ghs_"),
 	[]byte("ghr_"),
 	[]byte("github_pat_"),
+	[]byte("glpat-"),
+	[]byte("hf_"),
 	[]byte("AKIA"),
 	[]byte("ASIA"),
 	[]byte("AIza"),

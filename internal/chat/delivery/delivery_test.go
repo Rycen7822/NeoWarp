@@ -651,3 +651,56 @@ func TestRecoveryUnknownBarrierPhantomTurnSplitRollbackAndLeaseSwitch(t *testing
 		t.Fatalf("split crash rollback state: held=%d synth=%d waiting=%d, want 0/0/2", heldCount, synthCount, waitingCount)
 	}
 }
+
+func TestListReorderRemoveQueueAndLeaseExpiry(t *testing.T) {
+	ctx := context.Background()
+	_, mgr, now := openDeliveryTestDB(t)
+
+	empty, err := mgr.ListQueueCards(ctx, "s-1", "ep-1")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty ListQueueCards = (%#v, %v), want non-nil empty slice", empty, err)
+	}
+
+	for _, id := range []string{"q-1", "q-2"} {
+		if _, err := mgr.AdmitSend(ctx, SendRequest{
+			SessionID: "s-1", Epoch: "ep-1", MessageID: id,
+			Text: id, PayloadJSON: `{"text":"` + id + `"}`, ForceQueue: true,
+		}); err != nil {
+			t.Fatalf("AdmitSend(%s): %v", id, err)
+		}
+	}
+
+	cards, err := mgr.ListQueueCards(ctx, "s-1", "ep-1")
+	if err != nil || len(cards) != 2 || cards[0].MessageID != "q-1" || cards[1].MessageID != "q-2" {
+		t.Fatalf("ListQueueCards = (%+v, %v)", cards, err)
+	}
+
+	leaseKey := EditLeaseKey{OwnerID: "o1", CallerKey: "ui", EditID: "ed-1"}
+	if _, err := mgr.AcquireEditLease(ctx, "s-1", "ep-1", leaseKey, "q-1", cards[0].Fingerprint()); err != nil {
+		t.Fatalf("AcquireEditLease: %v", err)
+	}
+	if _, err := mgr.ReorderQueue(ctx, "s-1", "ep-1", []string{"q-2", "q-1"}); !errors.Is(err, ErrQueueEditLeaseActive) {
+		t.Fatalf("ReorderQueue under active lease = %v, want ErrQueueEditLeaseActive", err)
+	}
+	if _, err := mgr.RemoveQueuedCard(ctx, "s-1", "ep-1", "q-1"); !errors.Is(err, ErrQueueEditLeaseActive) {
+		t.Fatalf("RemoveQueuedCard under active lease = %v, want ErrQueueEditLeaseActive", err)
+	}
+
+	*now = now.Add(DefaultEditLeaseTTL + time.Second)
+	rev, err := mgr.ReorderQueue(ctx, "s-1", "ep-1", []string{"q-2", "q-1"})
+	if err != nil || rev == "" {
+		t.Fatalf("ReorderQueue after lease expiry = (%q, %v)", rev, err)
+	}
+	reordered, err := mgr.ListQueueCards(ctx, "s-1", "ep-1")
+	if err != nil || len(reordered) != 2 || reordered[0].MessageID != "q-2" || reordered[1].State != "waiting" {
+		t.Fatalf("after expired-lease reorder: (%+v, %v)", reordered, err)
+	}
+
+	rev2, err := mgr.RemoveQueuedCard(ctx, "s-1", "ep-1", "q-2")
+	if err != nil || rev2 == "" || rev2 == rev {
+		t.Fatalf("RemoveQueuedCard = (%q, %v), prev=%q", rev2, err, rev)
+	}
+	if _, err := mgr.RemoveQueuedCard(ctx, "s-1", "ep-1", "q-2"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RemoveQueuedCard missing = %v, want ErrNotFound", err)
+	}
+}

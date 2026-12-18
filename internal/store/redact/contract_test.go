@@ -217,3 +217,50 @@ func TestSecurityAuditRegressionsRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSensitiveEnvKeyAndDefaultPatternRules(t *testing.T) {
+	sensitive := []string{
+		"OPENAI_API_KEY", "SIGNING_KEY", "DB_CONN_STR", "SLACK_WEBHOOK_URL",
+		"CSRF_TOKEN", "DB_PASS", "DB_PWD", "SENTRY_DSN", "TLS_CERT", "apiKey",
+		"x-api-key", "JWT", "SSH_PRIVATE",
+	}
+	for _, k := range sensitive {
+		if !IsSensitiveEnvKey(k) {
+			t.Errorf("IsSensitiveEnvKey(%q) = false, want true", k)
+		}
+	}
+	benign := []string{
+		"", "PATH", "HOME", "PWD", "OLDPWD", "MONKEY", "KEYBOARD_LAYOUT",
+		"COMPASS_DIR", "CONCERT_MODE", "NEOWARP_MODE", "SAFE_PATH",
+	}
+	for _, k := range benign {
+		if IsSensitiveEnvKey(k) {
+			t.Errorf("IsSensitiveEnvKey(%q) = true, want false", k)
+		}
+	}
+
+	rules := DefaultPatternRules()
+	if len(rules) == 0 {
+		t.Fatal("DefaultPatternRules returned empty slice")
+	}
+	origName := rules[0].Name
+	rules[0].Name = "mutated"
+	if DefaultPatternRules()[0].Name != origName {
+		t.Fatal("DefaultPatternRules returned aliased slice")
+	}
+
+	p, err := NewPipeline(Config{})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	sample := "gl=glpat-CanaryGitLabToken123456 hf=hf_CanaryHuggingFace1234567890"
+	res, err := p.RedactString(context.Background(), SourceEvent, sample)
+	if err != nil {
+		t.Fatalf("RedactString: %v", err)
+	}
+	for _, secret := range []string{"glpat-CanaryGitLabToken123456", "hf_CanaryHuggingFace1234567890"} {
+		if strings.Contains(res.Text, secret) {
+			t.Fatalf("leaked %q in %q", secret, res.Text)
+		}
+	}
+}

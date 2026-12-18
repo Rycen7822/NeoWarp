@@ -1899,3 +1899,54 @@ func TestDaemonConcurrencyCLIDoubleDashSnoozeAutonomyAndSelectedSkills(t *testin
 		t.Fatalf("expected path=-dash-file.txt, got %+v", p2)
 	}
 }
+
+func TestDaemonDrainClosesLazyServicesAndReleasesSQLiteHandles(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dataDir := filepath.Join(t.TempDir(), "drain-data")
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":            "drain-sess",
+		"workspace_dir": t.TempDir(),
+		"provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	if d.lazyDB == nil || d.chatSvc == nil {
+		t.Fatal("expected lazyDB and chatSvc initialized after chat RPC")
+	}
+
+	var rep map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodDaemonDrain, map[string]any{"timeout_ms": 1000}, &rep); err != nil {
+		t.Fatalf("daemon.drain: %v", err)
+	}
+	if rep["writer_lock_released"] != true {
+		t.Fatalf("expected writer_lock_released=true, got %+v", rep)
+	}
+	if d.lazyDB != nil || d.chatSvc != nil || d.botsSvc != nil {
+		t.Fatal("expected lazyDB and lazy services cleared after daemon.drain")
+	}
+
+	var rpcErr *rpcv1.Error
+	err = cli.Call(ctx, rpcv1.MethodChatSessionList, map[string]any{}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodePluginDraining {
+		t.Fatalf("chat.session.list after drain = %v, want CodePluginDraining", err)
+	}
+	if err := os.RemoveAll(dataDir); err != nil {
+		t.Fatalf("os.RemoveAll(%s) after daemon.drain failed (leaked SQLite handles?): %v", dataDir, err)
+	}
+}

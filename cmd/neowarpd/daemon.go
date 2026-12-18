@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,8 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	_ "modernc.org/sqlite"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
@@ -93,6 +90,7 @@ type Daemon struct {
 	cancelFn      context.CancelFunc
 	eventSeq      atomic.Int64
 	svcMu         sync.Mutex
+	svcDraining   bool
 	lazyDB        *sql.DB
 	chatSvc       *chatService
 	botsSvc       *botsService
@@ -228,6 +226,10 @@ func newDaemonWithOptions(
 					d.cancelFn()
 				}
 			},
+			OnReleaseWriterLock: func() error {
+				d.closeLazyServices()
+				return nil
+			},
 		},
 	})
 	if err != nil {
@@ -267,11 +269,11 @@ func (d *Daemon) seedEventSeq(ctx context.Context) {
 	d.eventSeq.Store(maxSeq)
 }
 
-func (d *Daemon) Close() {
+func (d *Daemon) closeLazyServices() {
 	d.svcMu.Lock()
+	d.svcDraining = true
 	chatSvc := d.chatSvc
 	botsSvc := d.botsSvc
-	lazyDB := d.lazyDB
 	d.chatSvc = nil
 	d.botsSvc = nil
 	d.lazyDB = nil
@@ -283,52 +285,33 @@ func (d *Daemon) Close() {
 	if botsSvc != nil {
 		botsSvc.Close()
 	}
-	if lazyDB != nil {
-		_ = lazyDB.Close()
-	}
+}
+
+func (d *Daemon) Close() {
+	d.closeLazyServices()
 	if d.runtime != nil {
 		_ = d.runtime.Close()
 	}
 }
 
 func (d *Daemon) ensureLazyDBLocked(ctx context.Context) (*sql.DB, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if d.svcDraining || (d.engine != nil && d.engine.IsDraining()) {
+		return nil, mapSchedulerError(scheduler.ErrDraining)
+	}
 	if d.lazyDB != nil {
 		return d.lazyDB, nil
 	}
-	if d.runtime == nil || strings.TrimSpace(d.runtime.DBPath) == "" {
-		return nil, errors.New("neowarpd: database path unavailable")
+	if d.runtime == nil || d.runtime.DB == nil {
+		return nil, errors.New("neowarpd: database unavailable")
 	}
-	absPath, err := filepath.Abs(d.runtime.DBPath)
+	db, err := d.runtime.DB.WriterDB()
 	if err != nil {
-		return nil, err
-	}
-	slashPath := filepath.ToSlash(absPath)
-	if !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	q := url.Values{}
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "foreign_keys(ON)")
-	q.Add("_pragma", "synchronous(FULL)")
-	dsn := (&url.URL{Scheme: "file", Path: slashPath, RawQuery: q.Encode()}).String()
-
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL;"); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
-		_ = db.Close()
+		if errors.Is(err, store.ErrClosed) {
+			return nil, mapSchedulerError(scheduler.ErrDraining)
+		}
 		return nil, err
 	}
 	d.lazyDB = db
@@ -397,6 +380,7 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 	if params.TimeoutMs > 0 {
 		timeout = time.Duration(params.TimeoutMs) * time.Millisecond
 	}
+	d.closeLazyServices()
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	rep, err := d.engine.UpgradeDrain(dctx)

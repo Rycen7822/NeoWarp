@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -194,6 +195,13 @@ var defaultPatternRules = []PatternRule{
 		SecretGroup: 6,
 	},
 	{
+		Name:        "bearer_token",
+		Category:    CategoryAuthHeader,
+		Pattern:     regexp.MustCompile(`(?i)\b(bearer)([ \t]+)([A-Za-z0-9._~+/=-]{8,})`),
+		Replacement: "${1}${2}[REDACTED:AUTH_HEADER]",
+		SecretGroup: 3,
+	},
+	{
 		Name:     "api_key_header",
 		Category: CategoryAuthHeader,
 		Pattern: regexp.MustCompile(
@@ -231,6 +239,18 @@ var defaultPatternRules = []PatternRule{
 		Category:    CategoryToken,
 		Pattern:     regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
 		Replacement: "[REDACTED:GITHUB_TOKEN]",
+	},
+	{
+		Name:        "gitlab_token",
+		Category:    CategoryToken,
+		Pattern:     regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{8,}\b`),
+		Replacement: "[REDACTED:GITLAB_TOKEN]",
+	},
+	{
+		Name:        "huggingface_token",
+		Category:    CategoryToken,
+		Pattern:     regexp.MustCompile(`\bhf_[A-Za-z0-9]{16,}\b`),
+		Replacement: "[REDACTED:HF_TOKEN]",
 	},
 	{
 		Name:     "ai_provider_api_key",
@@ -275,13 +295,21 @@ var defaultPatternRules = []PatternRule{
 		Name:     "generic_secret_assignment",
 		Category: CategoryGenericSecret,
 		Pattern: regexp.MustCompile(
-			`(?i)(\\?["']?)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|` +
-				`client[_-]?secret|private[_-]?key|password|passwd|auth[_-]?token)` +
+			`(?i)(\\?["']?)\b((?:[A-Za-z0-9_]*[_-])?(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?key|` +
+				`signing[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|` +
+				`github[_-]?token|gh[_-]?token|gitlab[_-]?token|hf[_-]?token|huggingface[_-]?token|` +
+				`client[_-]?secret|private[_-]?key|password|passwd|credential))` +
 				`(\\?["']?\s*[:=]\s*\\?["']?)([^\s"';,}\\]{8,})(\\?["']?)`,
 		),
 		Replacement: "${1}${2}${3}[REDACTED:SECRET]${5}",
 		SecretGroup: 4,
 	},
+}
+
+// DefaultPatternRules returns a copy of the canonical built-in secret
+// detection rules shared across the redaction pipeline and crash diagnostics.
+func DefaultPatternRules() []PatternRule {
+	return append([]PatternRule(nil), defaultPatternRules...)
 }
 
 // NewPipeline constructs a validated UTF-8-safe redaction Pipeline.
@@ -366,24 +394,74 @@ func NewPipeline(cfg Config) (*Pipeline, error) {
 	}, nil
 }
 
+var sensitiveEnvKeySubstrings = []string{
+	"SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
+	"COOKIE", "SESSION", "DATABASE_URL", "CONN_STR", "WEBHOOK", "CSRF",
+	"BEARER", "SIGNATURE", "API_KEY", "APIKEY", "API-KEY",
+	"PRIVATE_KEY", "PRIVATE-KEY", "ACCESS_KEY", "ACCESS-KEY",
+	"SIGNING_KEY", "SIGNING-KEY",
+}
+
+var sensitiveEnvKeyTokens = map[string]struct{}{
+	"KEY":     {},
+	"PASS":    {},
+	"DSN":     {},
+	"CERT":    {},
+	"PRIVATE": {},
+	"JWT":     {},
+}
+
 // IsSensitiveEnvKey reports whether an environment variable name is likely to
 // hold credentials, tokens, keys, or passwords.
 func IsSensitiveEnvKey(key string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(key))
-	if upper == "" {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
 		return false
 	}
-	indicators := []string{
-		"TOKEN", "SECRET", "KEY", "PASS", "PWD", "CREDENTIAL", "AUTH",
-		"COOKIE", "SESSION", "DSN", "DATABASE_URL", "PRIVATE", "SIGNATURE",
-		"BEARER", "CERT",
-	}
-	for _, ind := range indicators {
+	upper := strings.ToUpper(trimmed)
+	for _, ind := range sensitiveEnvKeySubstrings {
 		if strings.Contains(upper, ind) {
 			return true
 		}
 	}
+	tokens := splitEnvKeyTokens(trimmed)
+	for _, tok := range tokens {
+		if _, ok := sensitiveEnvKeyTokens[tok]; ok {
+			return true
+		}
+		if tok == "PWD" && len(tokens) > 1 {
+			return true
+		}
+	}
 	return false
+}
+
+func splitEnvKeyTokens(s string) []string {
+	runes := []rune(s)
+	var out []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			out = append(out, strings.ToUpper(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return out
 }
 
 // RedactBytes sanitizes invalid UTF-8 sequences and redacts all injected env
@@ -573,6 +651,8 @@ var builtinRedactedTokens = map[string]struct{}{
 	"[REDACTED:AUTH_HEADER]":    {},
 	"[REDACTED:COOKIE]":         {},
 	"[REDACTED:GITHUB_TOKEN]":   {},
+	"[REDACTED:GITLAB_TOKEN]":   {},
+	"[REDACTED:HF_TOKEN]":       {},
 	"[REDACTED:API_KEY]":        {},
 	"[REDACTED:AWS_KEY]":        {},
 	"[REDACTED:GOOGLE_API_KEY]": {},

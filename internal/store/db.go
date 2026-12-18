@@ -274,6 +274,17 @@ func (s *Store) Path() string {
 	return s.path
 }
 
+// WriterDB returns the underlying single-writer SQLite pool while Store is open.
+// Store owns closing the pool; callers must not close it directly.
+func (s *Store) WriterDB() (*sql.DB, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	return s.writer, nil
+}
+
 // SchemaVersion queries the highest applied migration version from the database.
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	if err := s.checkOpen(); err != nil {

@@ -40,11 +40,9 @@ type CrashReport struct {
 }
 
 // Sanitizer redacts secrets (such as injected credentials, API tokens, and
-// sensitive environment values) from text, environment maps, and crash reports
-// before persistence.
+// sensitive environment values) from text and crash reports before persistence.
 type Sanitizer interface {
 	SanitizeText(input string) string
-	SanitizeEnv(env map[string]string) map[string]string
 	SanitizeReport(report CrashReport) CrashReport
 }
 

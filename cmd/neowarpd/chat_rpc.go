@@ -852,7 +852,7 @@ func (d *Daemon) handleChatQueueList(ctx context.Context, raw json.RawMessage) (
 		if err != nil {
 			return nil, err
 		}
-		cards, err := queryQueueCards(ctx, svc.db, sessionID, epoch)
+		cards, err := svc.delivery.ListQueueCards(ctx, sessionID, epoch)
 		if err != nil {
 			return nil, err
 		}
@@ -930,57 +930,6 @@ func (d *Daemon) handleChatQueueEdit(ctx context.Context, raw json.RawMessage) (
 	})
 }
 
-func (d *Daemon) withChatQueueMutationTx(
-	ctx context.Context,
-	sessionID, explicitEpoch, leaseMessageID string,
-	fn func(tx *sql.Tx, epoch string) error,
-) (string, error) {
-	svc, err := d.ensureChatService(ctx)
-	if err != nil {
-		return "", err
-	}
-	svc.sendMu.Lock()
-	defer svc.sendMu.Unlock()
-
-	sess, err := svc.journal.GetSession(ctx, sessionID)
-	if err != nil {
-		return "", mapChatError(err)
-	}
-	if err := requireOpenChatSession(sess); err != nil {
-		return "", err
-	}
-	epoch, err := resolveChatEpoch(ctx, svc, sessionID, explicitEpoch)
-	if err != nil {
-		return "", mapChatError(err)
-	}
-	tx, err := svc.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	now := chatjournal.FormatTime(time.Now().UTC())
-	if err := purgeExpiredQueueEditLeasesTx(ctx, tx, sessionID, epoch, now); err != nil {
-		return "", err
-	}
-	if blocked, err := hasActiveEditLeaseTx(ctx, tx, sessionID, epoch, leaseMessageID, now); err != nil {
-		return "", err
-	} else if blocked {
-		return "", mapChatError(delivery.ErrQueueEditLeaseActive)
-	}
-	if err := fn(tx, epoch); err != nil {
-		return "", mapChatError(err)
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	rev, err := svc.delivery.QueueRevision(ctx, sessionID, epoch)
-	if err != nil {
-		return "", mapChatError(err)
-	}
-	return rev, nil
-}
-
 func (d *Daemon) handleChatQueueReorder(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		SessionID  string   `json:"session_id"`
@@ -992,54 +941,17 @@ func (d *Daemon) handleChatQueueReorder(ctx context.Context, raw json.RawMessage
 		len(params.MessageIDs) == 0 {
 		return nil, invalidParamsErr(errors.New("session_id and message_ids are required"))
 	}
-	rev, err := d.withChatQueueMutationTx(
-		ctx, params.SessionID, params.Epoch, "",
-		func(tx *sql.Tx, epoch string) error {
-			existing, err := queryQueueCards(ctx, tx, params.SessionID, epoch)
-			if err != nil {
-				return err
-			}
-			present := make(map[string]struct{}, len(existing))
-			for _, c := range existing {
-				present[c.MessageID] = struct{}{}
-			}
-			ordered := make([]string, 0, len(existing))
-			seen := make(map[string]struct{}, len(existing))
-			for _, id := range params.MessageIDs {
-				if _, ok := present[id]; !ok {
-					continue
-				}
-				if _, dup := seen[id]; dup {
-					continue
-				}
-				seen[id] = struct{}{}
-				ordered = append(ordered, id)
-			}
-			for _, c := range existing {
-				if _, dup := seen[c.MessageID]; !dup {
-					ordered = append(ordered, c.MessageID)
-				}
-			}
-			for i, id := range ordered {
-				res, err := tx.ExecContext(ctx, `
-					UPDATE chat_queue_cards SET position = ?
-					WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
-					float64(i+1), params.SessionID, epoch, id,
-				)
-				if err != nil {
-					return err
-				}
-				if n, _ := res.RowsAffected(); n == 0 {
-					return delivery.ErrNotFound
-				}
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"ok": true, "queue_revision": rev}, nil
+	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		rev, err := svc.delivery.ReorderQueue(ctx, params.SessionID, epoch, params.MessageIDs)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "queue_revision": rev}, nil
+	})
 }
 
 func (d *Daemon) handleChatQueueRemove(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1053,26 +965,17 @@ func (d *Daemon) handleChatQueueRemove(ctx context.Context, raw json.RawMessage)
 		strings.TrimSpace(params.MessageID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id and message_id are required"))
 	}
-	rev, err := d.withChatQueueMutationTx(
-		ctx, params.SessionID, params.Epoch, params.MessageID,
-		func(tx *sql.Tx, epoch string) error {
-			res, err := tx.ExecContext(ctx, `
-				DELETE FROM chat_queue_cards
-				WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
-				params.SessionID, epoch, params.MessageID)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return delivery.ErrNotFound
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"ok": true, "message_id": params.MessageID, "queue_revision": rev}, nil
+	return d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+		epoch, err := resolveChatEpoch(ctx, svc, params.SessionID, params.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		rev, err := svc.delivery.RemoveQueuedCard(ctx, params.SessionID, epoch, params.MessageID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "message_id": params.MessageID, "queue_revision": rev}, nil
+	})
 }
 
 func (d *Daemon) handleChatQueueSendAll(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1241,71 +1144,6 @@ func resolveChatEpoch(ctx context.Context, svc *chatService, sessionID, explicit
 		return "", err
 	}
 	return st.Epoch, nil
-}
-
-type sqlQuerier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
-
-func queryQueueCards(ctx context.Context, q sqlQuerier, sessionID, epoch string) ([]delivery.QueueCard, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT session_id, epoch, message_id, position, state, delivery_mode,
-		       COALESCE(hold_reason, ''), COALESCE(target_agent, ''), options_json, payload_json
-		FROM chat_queue_cards
-		WHERE session_id = ? AND epoch = ? AND state IN ('waiting', 'editing')
-		ORDER BY position ASC, message_id ASC`, sessionID, epoch)
-	if err != nil {
-		return nil, err
-	}
-	cards := []delivery.QueueCard{}
-	for rows.Next() {
-		var c delivery.QueueCard
-		var modeRaw string
-		if err := rows.Scan(
-			&c.SessionID, &c.Epoch, &c.MessageID, &c.Position, &c.State, &modeRaw,
-			&c.HoldReason, &c.TargetAgent, &c.OptionsJSON, &c.PayloadJSON,
-		); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		c.DeliveryMode = delivery.Mode(modeRaw)
-		cards = append(cards, c)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	return cards, rows.Err()
-}
-
-func purgeExpiredQueueEditLeasesTx(ctx context.Context, tx *sql.Tx, sessionID, epoch, now string) error {
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM chat_edit_leases WHERE session_id = ? AND epoch = ? AND expires_at <= ?`,
-		sessionID, epoch, now,
-	); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `
-		UPDATE chat_queue_cards SET state = 'waiting'
-		WHERE session_id = ? AND epoch = ? AND state = 'editing'
-		  AND NOT EXISTS (
-			SELECT 1 FROM chat_edit_leases l
-			WHERE l.session_id = chat_queue_cards.session_id
-			  AND l.epoch = chat_queue_cards.epoch
-			  AND l.message_id = chat_queue_cards.message_id
-		  )`, sessionID, epoch)
-	return err
-}
-
-func hasActiveEditLeaseTx(ctx context.Context, tx *sql.Tx, sessionID, epoch, messageID, now string) (bool, error) {
-	query := `SELECT COUNT(*) FROM chat_edit_leases WHERE session_id = ? AND epoch = ? AND expires_at > ?`
-	args := []any{sessionID, epoch, now}
-	if messageID != "" {
-		query += ` AND message_id = ?`
-		args = append(args, messageID)
-	}
-	var n int
-	err := tx.QueryRowContext(ctx, query, args...).Scan(&n)
-	return n > 0, err
 }
 
 func encodeTextPayload(text string) string {

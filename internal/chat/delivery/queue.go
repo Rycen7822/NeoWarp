@@ -805,6 +805,134 @@ func (m *Manager) MarkHandoffCommitted(ctx context.Context, sessionID string) er
 	})
 }
 
+// ListQueueCards returns all waiting and editing cards ordered by queue position.
+func (m *Manager) ListQueueCards(ctx context.Context, sessionID, epoch string) ([]QueueCard, error) {
+	if sessionID == "" || epoch == "" {
+		return nil, fmt.Errorf("%w: session_id and epoch required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return loadActiveQueueCardsTx(ctx, tx, sessionID, epoch)
+}
+
+// ReorderQueue rewrites queue card positions after purging expired edit leases and
+// ensuring no active edit lease blocks the session epoch, returning the new queue revision.
+func (m *Manager) ReorderQueue(ctx context.Context, sessionID, epoch string, messageIDs []string) (string, error) {
+	if sessionID == "" || epoch == "" || len(messageIDs) == 0 {
+		return "", fmt.Errorf("%w: session_id, epoch, and message_ids required", ErrInvalidArgument)
+	}
+	var rev string
+	err := m.withTx(ctx, func(tx *sql.Tx) error {
+		now := m.nowFn()
+		if err := purgeExpiredEditLeasesTx(ctx, tx, sessionID, epoch, now); err != nil {
+			return err
+		}
+		if held, err := hasActiveEditLeaseTx(ctx, tx, sessionID, epoch, now); err != nil {
+			return err
+		} else if held {
+			return ErrQueueEditLeaseActive
+		}
+		existing, err := loadActiveQueueCardsTx(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+		present := make(map[string]struct{}, len(existing))
+		for _, c := range existing {
+			present[c.MessageID] = struct{}{}
+		}
+		ordered := make([]string, 0, len(existing))
+		seen := make(map[string]struct{}, len(existing))
+		for _, id := range messageIDs {
+			if _, ok := present[id]; !ok {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			ordered = append(ordered, id)
+		}
+		for _, c := range existing {
+			if _, dup := seen[c.MessageID]; !dup {
+				ordered = append(ordered, c.MessageID)
+			}
+		}
+		for i, id := range ordered {
+			res, err := tx.ExecContext(ctx, `
+				UPDATE chat_queue_cards SET position = ?
+				WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
+				float64(i+1), sessionID, epoch, id,
+			)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return ErrNotFound
+			}
+		}
+		_, _, pauseRaw, err := loadSessionDeliveryState(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		updated, err := loadActiveQueueCardsTx(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+		rev = ComputeQueueRevision(epoch, updated, parsePauseState(pauseRaw))
+		return nil
+	})
+	return rev, err
+}
+
+// RemoveQueuedCard deletes a waiting or editing card after purging expired edit leases and
+// ensuring the card is not actively leased, returning the new queue revision.
+func (m *Manager) RemoveQueuedCard(ctx context.Context, sessionID, epoch, messageID string) (string, error) {
+	if sessionID == "" || epoch == "" || messageID == "" {
+		return "", fmt.Errorf("%w: session_id, epoch, and message_id required", ErrInvalidArgument)
+	}
+	var rev string
+	err := m.withTx(ctx, func(tx *sql.Tx) error {
+		now := m.nowFn()
+		if err := purgeExpiredEditLeasesTx(ctx, tx, sessionID, epoch, now); err != nil {
+			return err
+		}
+		if blocked, err := hasConflictingEditLeaseTx(
+			ctx, tx, sessionID, epoch, messageID, "", "", "", journal.FormatTime(now),
+		); err != nil {
+			return err
+		} else if blocked {
+			return ErrQueueEditLeaseActive
+		}
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM chat_queue_cards
+			WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
+			sessionID, epoch, messageID,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		_, _, pauseRaw, err := loadSessionDeliveryState(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		updated, err := loadActiveQueueCardsTx(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+		rev = ComputeQueueRevision(epoch, updated, parsePauseState(pauseRaw))
+		return nil
+	})
+	return rev, err
+}
+
 // QueueRevision returns the current SHA-256 queue revision for SendAll CAS checks.
 func (m *Manager) QueueRevision(ctx context.Context, sessionID, epoch string) (string, error) {
 	m.mu.Lock()
@@ -1292,7 +1420,7 @@ func loadActiveQueueCardsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch st
 		return nil, err
 	}
 	defer rows.Close()
-	var out []QueueCard
+	out := []QueueCard{}
 	for rows.Next() {
 		c, err := scanQueueCard(rows)
 		if err != nil {

@@ -419,3 +419,28 @@ func TestSecretSanitizerCustomPatternsAndToggle(t *testing.T) {
 		t.Fatalf("disabled sanitizer should pass through text, got %q", got)
 	}
 }
+
+func TestDiagReusesCanonicalEnvSensitivityAndPatterns(t *testing.T) {
+	for _, k := range []string{"SIGNING_KEY", "DB_CONN_STR", "WEBHOOK_URL", "CSRF_SECRET", "SENTRY_DSN"} {
+		if !IsSensitiveEnvKey(k) {
+			t.Errorf("IsSensitiveEnvKey(%q) = false, want true", k)
+		}
+	}
+	for _, k := range []string{"MONKEY", "KEYBOARD_LAYOUT", "PWD", "PATH"} {
+		if IsSensitiveEnvKey(k) {
+			t.Errorf("IsSensitiveEnvKey(%q) = true, want false", k)
+		}
+	}
+
+	san := NewSecretSanitizer()
+	truncPEM := "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIAbcdefghijklmnopqrstuvwxyz1234567890\nnormal tail"
+	out := san.SanitizeText(truncPEM + "\ngl=glpat-DiagGitLabCanary12345 hf=hf_DiagHuggingFace123456789")
+	for _, leak := range []string{"MHcCAQEEIAbcdefghijklmnopqrstuvwxyz1234567890", "glpat-DiagGitLabCanary12345", "hf_DiagHuggingFace123456789"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("SanitizeText leaked %q in %q", leak, out)
+		}
+	}
+	if !strings.Contains(out, RedactedPlaceholder) || !strings.Contains(out, "normal tail") {
+		t.Fatalf("unexpected sanitized output: %q", out)
+	}
+}

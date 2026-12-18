@@ -495,14 +495,10 @@ func (s *SQLiteSchedulerStore) ClaimTask(ctx context.Context, req ClaimRequest) 
 		return ClaimResult{}, mapStoreErr(err, "task", req.TaskID)
 	}
 
-	leases := make([]Lease, len(claimRes.Leases))
-	for i, l := range claimRes.Leases {
-		leases[i] = fromStoreLease(l)
-	}
 	return ClaimResult{
 		Task:   claimRes.Task.Task,
 		Outbox: fromStoreOutbox(claimRes.Outbox),
-		Leases: leases,
+		Leases: claimRes.Leases,
 	}, nil
 }
 
@@ -562,7 +558,7 @@ func (s *SQLiteSchedulerStore) UpdateOutboxStatus(
 		}
 		dispatchedAt = &ts
 	}
-	if err := s.db.UpdateOutboxStatus(ctx, outboxID, store.OutboxStatus(status), dispatchedAt); err != nil {
+	if err := s.db.UpdateOutboxStatus(ctx, outboxID, status, dispatchedAt); err != nil {
 		return mapStoreErr(err, "outbox", fmt.Sprintf("%d", outboxID))
 	}
 	return nil
@@ -616,12 +612,8 @@ func (s *SQLiteSchedulerStore) ListTaskLeases(ctx context.Context, taskID string
 	if err != nil {
 		return nil, mapStoreErr(err, "lease", taskID)
 	}
-	out := make([]Lease, len(rows))
-	for i, r := range rows {
-		out[i] = fromStoreLease(r)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].LeaseID < out[j].LeaseID })
-	return out, nil
+	sort.Slice(rows, func(i, j int) bool { return rows[i].LeaseID < rows[j].LeaseID })
+	return rows, nil
 }
 
 func (s *SQLiteSchedulerStore) ListActiveLeases(ctx context.Context) ([]Lease, error) {
@@ -632,14 +624,12 @@ func (s *SQLiteSchedulerStore) ListActiveLeases(ctx context.Context) ([]Lease, e
 		return nil, nil
 	}
 	var out []Lease
-	for _, st := range []store.LeaseState{store.LeaseActive, store.LeaseFrozen} {
+	for _, st := range []LeaseState{LeaseActive, LeaseFrozen} {
 		rows, err := s.db.ListLeases(ctx, store.LeaseFilter{State: st})
 		if err != nil {
 			return nil, s.mapListErr(err, "lease", string(st))
 		}
-		for _, r := range rows {
-			out = append(out, fromStoreLease(r))
-		}
+		out = append(out, rows...)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LeaseID < out[j].LeaseID })
 	return out, nil
@@ -786,25 +776,10 @@ func fromStoreOutbox(o store.OutboxEntry) OutboxEntry {
 		Target:       o.Target,
 		Action:       o.Action,
 		PayloadJSON:  json.RawMessage(o.PayloadJSON),
-		Status:       OutboxStatus(o.Status),
+		Status:       o.Status,
 		DispatchedAt: cloneTimePtr(o.DispatchedAt),
 		CreatedAt:    o.CreatedAt,
 		UpdatedAt:    o.UpdatedAt,
-	}
-}
-
-func fromStoreLease(l store.Lease) Lease {
-	return Lease{
-		LeaseID:      l.LeaseID,
-		ResourceID:   l.ResourceID,
-		ResourceKind: l.ResourceKind,
-		TaskID:       l.TaskID,
-		Owner:        l.Owner,
-		FenceToken:   l.FenceToken,
-		State:        LeaseState(l.State),
-		AcquiredAt:   l.AcquiredAt,
-		DeadlineAt:   l.DeadlineAt,
-		ReleasedAt:   cloneTimePtr(l.ReleasedAt),
 	}
 }
 
