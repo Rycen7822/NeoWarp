@@ -4,16 +4,23 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/acp"
+	"github.com/Rycen7822/NeoWarp/internal/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
@@ -22,6 +29,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
+
+const maxChatAttachmentBytes int64 = 25 << 20
 
 type streamItemMeta struct {
 	kind       chatjournal.ItemKind
@@ -45,6 +54,7 @@ type chatService struct {
 	catalog     *catalog.Service
 	checkpoints *checkpoints.Service
 	rewinder    *checkpoints.RewindOrchestrator
+	attachments *attachments.Store
 
 	streamMu        sync.Mutex
 	streams         map[string]*chatSessionStream
@@ -109,14 +119,22 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 	if err != nil {
 		return nil, err
 	}
+	attStore, err := attachments.NewStore(attachments.StoreOptions{
+		RootDir: filepath.Join(d.cfg.DataDir, "chat-attachments"),
+		DB:      db,
+	})
+	if err != nil {
+		return nil, err
+	}
 	liveCtx, liveCancel := context.WithCancel(context.Background())
-	d.chatSvc = &chatService{
+	svc := &chatService{
 		db:              db,
 		journal:         js,
 		delivery:        dm,
 		catalog:         cat,
 		checkpoints:     cpSvc,
 		rewinder:        rw,
+		attachments:     attStore,
 		streams:         make(map[string]*chatSessionStream),
 		liveSessions:    make(map[string]*liveSessionEntry),
 		liveTurns:       make(map[string]*liveTurnState),
@@ -125,7 +143,15 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 		liveCtx:         liveCtx,
 		liveCancel:      liveCancel,
 	}
-	return d.chatSvc, nil
+	d.chatSvc = svc
+	svc.liveWG.Add(1)
+	go func() {
+		defer svc.liveWG.Done()
+		sweepCtx, cancel := context.WithTimeout(svc.liveCtx, 5*time.Second)
+		defer cancel()
+		_, _ = attStore.Sweep(sweepCtx)
+	}()
+	return svc, nil
 }
 
 func (d *Daemon) withChatService(ctx context.Context, fn func(*chatService) (any, error)) (any, error) {
@@ -203,6 +229,7 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatQueueSendAll, d.handleChatQueueSendAll)
 	d.server.Register(rpcv1.MethodChatQueueResume, d.handleChatQueueResume)
 	d.server.Register(rpcv1.MethodChatModelsList, d.handleChatModelsList)
+	d.server.Register(rpcv1.MethodChatAttachmentUpload, d.handleChatAttachmentUpload)
 	d.server.Register(rpcv1.MethodChatSubscribe, d.handleChatSubscribe)
 	d.server.Register(rpcv1.MethodChatUnsubscribe, d.handleChatUnsubscribe)
 }
@@ -492,23 +519,24 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 
 func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forceSteer bool) (any, error) {
 	var params struct {
-		SessionID              string                  `json:"session_id"`
-		MessageID              string                  `json:"message_id,omitempty"`
-		Text                   string                  `json:"text"`
-		PayloadJSON            string                  `json:"payload_json,omitempty"`
-		Mode                   delivery.Mode           `json:"mode,omitempty"`
-		TargetAgent            string                  `json:"target_agent,omitempty"`
-		RequestedPermission    delivery.PermissionMode `json:"permission_mode,omitempty"`
-		TargetSupportsApproval *bool                   `json:"target_supports_approval,omitempty"`
-		OptionsJSON            string                  `json:"options_json,omitempty"`
-		ChildReady             bool                    `json:"child_ready,omitempty"`
-		Stopping               bool                    `json:"stopping,omitempty"`
-		SteerIntoTurnItemID    string                  `json:"steer_into_turn_item_id,omitempty"`
-		ForceQueue             bool                    `json:"force_queue,omitempty"`
-		Model                  string                  `json:"model,omitempty"`
-		Effort                 string                  `json:"effort,omitempty"`
-		Fast                   *bool                   `json:"fast,omitempty"`
-		PlanMode               *bool                   `json:"plan_mode,omitempty"`
+		SessionID              string                    `json:"session_id"`
+		MessageID              string                    `json:"message_id,omitempty"`
+		Text                   string                    `json:"text"`
+		Attachments            []rpcv1.ChatAttachmentRef `json:"attachments,omitempty"`
+		PayloadJSON            string                    `json:"payload_json,omitempty"`
+		Mode                   delivery.Mode             `json:"mode,omitempty"`
+		TargetAgent            string                    `json:"target_agent,omitempty"`
+		RequestedPermission    delivery.PermissionMode   `json:"permission_mode,omitempty"`
+		TargetSupportsApproval *bool                     `json:"target_supports_approval,omitempty"`
+		OptionsJSON            string                    `json:"options_json,omitempty"`
+		ChildReady             bool                      `json:"child_ready,omitempty"`
+		Stopping               bool                      `json:"stopping,omitempty"`
+		SteerIntoTurnItemID    string                    `json:"steer_into_turn_item_id,omitempty"`
+		ForceQueue             bool                      `json:"force_queue,omitempty"`
+		Model                  string                    `json:"model,omitempty"`
+		Effort                 string                    `json:"effort,omitempty"`
+		Fast                   *bool                     `json:"fast,omitempty"`
+		PlanMode               *bool                     `json:"plan_mode,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
 		return nil, invalidParamsErr(errors.New("session_id is required"))
@@ -518,16 +546,20 @@ func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forc
 		if err != nil {
 			return nil, err
 		}
+		stagedAttachments, err := prepareChatAttachments(ctx, svc, sess.ID, params.Attachments)
+		if err != nil {
+			return nil, err
+		}
 		msgID := strings.TrimSpace(params.MessageID)
 		if msgID == "" {
 			msgID = newDaemonID("msg")
 		}
 		payloadJSON := strings.TrimSpace(params.PayloadJSON)
 		if payloadJSON == "" {
-			if strings.TrimSpace(params.Text) == "" {
-				return nil, invalidParamsErr(errors.New("text or payload_json is required"))
+			if strings.TrimSpace(params.Text) == "" && len(stagedAttachments) == 0 {
+				return nil, invalidParamsErr(errors.New("text, attachments, or payload_json is required"))
 			}
-			payloadJSON = encodeTextPayload(params.Text)
+			payloadJSON = encodeMessagePayload(params.Text, stagedAttachments)
 		}
 		mode := params.Mode
 		if forceSteer {
@@ -587,6 +619,7 @@ func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forc
 				Epoch:          state.Epoch,
 				MessageID:      msgID,
 				Text:           params.Text,
+				Attachments:    stagedAttachments,
 				PermissionMode: res.EffectiveMode,
 				Model:          params.Model,
 				Effort:         params.Effort,
@@ -1081,6 +1114,79 @@ func (d *Daemon) handleChatModelsList(ctx context.Context, raw json.RawMessage) 
 	})
 }
 
+func (d *Daemon) handleChatAttachmentUpload(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.ChatAttachmentUploadParams
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	dataB64 := strings.TrimSpace(params.DataBase64)
+	sourcePath := strings.TrimSpace(params.SourcePath)
+	if dataB64 == "" && sourcePath == "" {
+		return nil, invalidParamsErr(errors.New("data_base64 or source_path is required"))
+	}
+	if dataB64 != "" && sourcePath != "" {
+		return nil, invalidParamsErr(errors.New("provide either data_base64 or source_path, not both"))
+	}
+	var data []byte
+	name := strings.TrimSpace(params.Name)
+	if dataB64 != "" {
+		if int64(base64.StdEncoding.DecodedLen(len(dataB64))) > maxChatAttachmentBytes+3 {
+			return nil, mapChatError(attachments.ErrUploadSizeExceeded)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(dataB64)
+		if err != nil {
+			return nil, invalidParamsErr(fmt.Errorf("invalid data_base64: %w", err))
+		}
+		if int64(len(decoded)) > maxChatAttachmentBytes {
+			return nil, mapChatError(attachments.ErrUploadSizeExceeded)
+		}
+		data = decoded
+	} else {
+		rawBytes, err := readBoundedRegularFile(sourcePath, maxChatAttachmentBytes)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: fmt.Sprintf("source_path not found: %s", sourcePath)}
+			}
+			return nil, mapChatError(err)
+		}
+		data = rawBytes
+		if name == "" {
+			name = filepath.Base(sourcePath)
+		}
+	}
+	callerKey := strings.TrimSpace(params.SessionID)
+	if callerKey == "" {
+		callerKey = "daemon"
+	}
+	return d.withChatService(ctx, func(svc *chatService) (any, error) {
+		uploadID, err := svc.attachments.StartUpload(callerKey, name, int64(len(data)))
+		if err != nil {
+			return nil, err
+		}
+		if _, err := svc.attachments.AppendChunk(callerKey, uploadID, 0, data); err != nil {
+			_ = svc.attachments.AbortUpload(callerKey, uploadID)
+			return nil, err
+		}
+		res, err := svc.attachments.CommitUpload(ctx, callerKey, uploadID)
+		if err != nil {
+			_ = svc.attachments.AbortUpload(callerKey, uploadID)
+			return nil, err
+		}
+		ref := rpcv1.ChatAttachmentRef{
+			ID:        res.UploadID,
+			Name:      res.Name,
+			Path:      res.Path,
+			MimeType:  attachmentMIMEType(rpcv1.ChatAttachmentRef{Name: res.Name}, data),
+			SizeBytes: res.ByteLength,
+			SHA256:    res.ContentHash,
+		}
+		return rpcv1.ChatAttachmentUploadResult{
+			Attachment:   ref,
+			Deduplicated: res.Deduplicated,
+		}, nil
+	})
+}
+
 func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (any, error) {
 	sessionID, err := decodeSessionID(raw)
 	if err != nil {
@@ -1147,8 +1253,129 @@ func resolveChatEpoch(ctx context.Context, svc *chatService, sessionID, explicit
 }
 
 func encodeTextPayload(text string) string {
-	b, _ := json.Marshal(map[string]any{"text": text})
+	return encodeMessagePayload(text, nil)
+}
+
+func encodeMessagePayload(text string, atts []rpcv1.ChatAttachmentRef) string {
+	payload := map[string]any{"text": text}
+	if len(atts) > 0 {
+		payload["attachments"] = atts
+	}
+	b, _ := json.Marshal(payload)
 	return string(b)
+}
+
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: source_path must be a regular file", attachments.ErrInvalidArgument)
+	}
+	if info.Size() > maxBytes {
+		return nil, attachments.ErrUploadSizeExceeded
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, attachments.ErrUploadSizeExceeded
+	}
+	return data, nil
+}
+
+func attachmentMIMEType(ref rpcv1.ChatAttachmentRef, data []byte) string {
+	if mt := normalizeMIME(ref.MimeType); mt != "" {
+		return mt
+	}
+	name := strings.TrimSpace(ref.Name)
+	if name == "" {
+		name = filepath.Base(ref.Path)
+	}
+	if ext := filepath.Ext(name); ext != "" {
+		if mt := normalizeMIME(mime.TypeByExtension(ext)); mt != "" {
+			return mt
+		}
+	}
+	if len(data) > 0 {
+		return normalizeMIME(http.DetectContentType(data))
+	}
+	return ""
+}
+
+func normalizeMIME(raw string) string {
+	mt := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(mt, ';'); idx >= 0 {
+		mt = strings.TrimSpace(mt[:idx])
+	}
+	return strings.ToLower(mt)
+}
+
+func prepareChatAttachments(
+	ctx context.Context,
+	svc *chatService,
+	sessionID string,
+	raw []rpcv1.ChatAttachmentRef,
+) ([]rpcv1.ChatAttachmentRef, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	rootDir := ""
+	if svc.attachments != nil {
+		rootDir = svc.attachments.RootDir()
+	}
+	out := make([]rpcv1.ChatAttachmentRef, 0, len(raw))
+	var stagedIdx []int
+	var stagedPaths []string
+	var claimIDs []string
+	seenClaim := make(map[string]struct{})
+	for _, ref := range raw {
+		p := strings.TrimSpace(ref.Path)
+		if p == "" {
+			return nil, invalidParamsErr(errors.New("attachment path is required"))
+		}
+		ref.Path = p
+		ref.ID = strings.TrimSpace(ref.ID)
+		ref.Name = strings.TrimSpace(ref.Name)
+		if ref.Name == "" {
+			ref.Name = filepath.Base(p)
+		}
+		if rootDir != "" && attachments.IsInsidePasteFolder(rootDir, p) {
+			stagedIdx = append(stagedIdx, len(out))
+			stagedPaths = append(stagedPaths, p)
+			if ref.ID != "" {
+				if _, dup := seenClaim[ref.ID]; !dup {
+					seenClaim[ref.ID] = struct{}{}
+					claimIDs = append(claimIDs, ref.ID)
+				}
+			}
+		}
+		out = append(out, ref)
+	}
+	if len(stagedPaths) > 0 && svc.attachments != nil {
+		restored := attachments.RestorePastes(rootDir, stagedPaths)
+		if len(restored) != len(stagedPaths) {
+			return nil, invalidParamsErr(errors.New("too many attachments in a single message"))
+		}
+		for i, r := range restored {
+			if !r.Kept {
+				return nil, fmt.Errorf("%w: %s", attachments.ErrAttachmentExpired, out[stagedIdx[i]].Name)
+			}
+		}
+	}
+	if len(claimIDs) > 0 && svc.attachments != nil {
+		if err := svc.attachments.Claim(ctx, sessionID, claimIDs); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func isSessionRecordClosed(sess chatjournal.Session) bool {
@@ -1178,15 +1405,23 @@ func mapChatError(err error) error {
 	case errors.Is(err, chatjournal.ErrNotFound),
 		errors.Is(err, delivery.ErrNotFound),
 		errors.Is(err, handoff.ErrNotFound),
-		errors.Is(err, checkpoints.ErrInvalidTarget):
+		errors.Is(err, checkpoints.ErrInvalidTarget),
+		errors.Is(err, attachments.ErrUploadNotFound):
 		return &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, chatjournal.ErrInvalidArgument),
 		errors.Is(err, delivery.ErrInvalidArgument),
 		errors.Is(err, delivery.ErrInvalidPermissionMode),
 		errors.Is(err, checkpoints.ErrInvalidArgument),
 		errors.Is(err, handoff.ErrInvalidArgument),
-		errors.Is(err, catalog.ErrInvalidArgument):
+		errors.Is(err, catalog.ErrInvalidArgument),
+		errors.Is(err, attachments.ErrInvalidArgument),
+		errors.Is(err, attachments.ErrUploadOffsetMismatch),
+		errors.Is(err, attachments.ErrUploadIncomplete):
 		return &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	case errors.Is(err, attachments.ErrUploadSizeExceeded):
+		return &rpcv1.Error{Code: rpcv1.CodeMessageTooLarge, Message: err.Error()}
+	case errors.Is(err, attachments.ErrTooManyUploads):
+		return &rpcv1.Error{Code: rpcv1.CodeResourceExhausted, Message: err.Error()}
 	case errors.Is(err, delivery.ErrPermissionWidening),
 		errors.Is(err, delivery.ErrTargetLacksApprovals):
 		return &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: err.Error()}
@@ -1210,7 +1445,8 @@ func mapChatError(err error) error {
 		errors.Is(err, checkpoints.ErrCheckpointUnavailable),
 		errors.Is(err, handoff.ErrActiveTurnMustSettle),
 		errors.Is(err, handoff.ErrForkTurnActive),
-		errors.Is(err, handoff.ErrForkContextUnconfirmed):
+		errors.Is(err, handoff.ErrForkContextUnconfirmed),
+		errors.Is(err, attachments.ErrAttachmentExpired):
 		return &rpcv1.Error{Code: rpcv1.CodeOperationConflict, Message: err.Error()}
 	default:
 		return err

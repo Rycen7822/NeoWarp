@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/acp"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/agui"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/claude"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/codex"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
@@ -61,6 +64,7 @@ type liveDispatchInput struct {
 	Epoch          string
 	MessageID      string
 	Text           string
+	Attachments    []rpcv1.ChatAttachmentRef
 	PermissionMode delivery.PermissionMode
 	Model          string
 	Effort         string
@@ -93,6 +97,12 @@ func (d *Daemon) resolveChatAdapter(providerKind string) (adapters.Adapter, erro
 		return &pi.Adapter{}, nil
 	case "claude":
 		return &claude.Adapter{}, nil
+	case "agui":
+		return &agui.Adapter{
+			Endpoint:   strings.TrimSpace(os.Getenv("NEOWARP_AGUI_URL")),
+			AuthHeader: strings.TrimSpace(os.Getenv("AGUI_AUTH_HEADER")),
+			AuthToken:  strings.TrimSpace(os.Getenv("AGUI_AUTH_TOKEN")),
+		}, nil
 	default:
 		if _, ok := acp.LookupSpec(kind); ok {
 			return &acp.Adapter{Agent: kind}, nil
@@ -229,6 +239,7 @@ func (d *Daemon) runLiveChatDispatch(svc *chatService, in liveDispatchInput) {
 
 	promptReq := adapters.PromptRequest{
 		Text:     in.Text,
+		Parts:    attachmentsToContentParts(in.Attachments),
 		Model:    strings.TrimSpace(in.Model),
 		Effort:   strings.TrimSpace(in.Effort),
 		Fast:     in.Fast,
@@ -377,12 +388,15 @@ func (d *Daemon) openOrGetLiveSession(
 		cwd, _ = os.Getwd()
 	}
 	initialPerm := mapDeliveryPermToAdapter(wantProvider, in.PermissionMode)
+	cmd, env := liveSessionEndpointConfig(wantProvider, in.Session.AccountHome)
 	entry := &liveSessionEntry{
 		providerKind: wantProvider,
 		perm:         initialPerm,
 	}
 	live, err := adp.Open(ctx, adapters.SessionConfig{
+		Command:        cmd,
 		CWD:            cwd,
+		Env:            env,
 		SessionID:      strings.TrimSpace(in.Session.ProviderSessionID),
 		AccountHome:    strings.TrimSpace(in.Session.AccountHome),
 		PermissionMode: initialPerm,
@@ -912,4 +926,68 @@ func closeAllLiveChatSessions(svc *chatService) {
 		_ = live.Close(context.Background())
 	}
 	svc.liveWG.Wait()
+}
+
+func liveSessionEndpointConfig(providerKind, accountHome string) (string, map[string]string) {
+	if providerKind != "agui" {
+		return "", nil
+	}
+	acct := strings.TrimSpace(accountHome)
+	cmd := strings.TrimSpace(os.Getenv("NEOWARP_AGUI_URL"))
+	if strings.HasPrefix(strings.ToLower(acct), "http://") ||
+		strings.HasPrefix(strings.ToLower(acct), "https://") {
+		cmd = acct
+	}
+	var env map[string]string
+	if hdr := strings.TrimSpace(os.Getenv("AGUI_AUTH_HEADER")); hdr != "" {
+		env = map[string]string{"AGUI_AUTH_HEADER": hdr}
+	}
+	if tok := strings.TrimSpace(os.Getenv("AGUI_AUTH_TOKEN")); tok != "" {
+		if env == nil {
+			env = make(map[string]string, 1)
+		}
+		env["AGUI_AUTH_TOKEN"] = tok
+	}
+	return cmd, env
+}
+
+func attachmentsToContentParts(atts []rpcv1.ChatAttachmentRef) []adapters.ContentPart {
+	if len(atts) == 0 {
+		return nil
+	}
+	parts := make([]adapters.ContentPart, 0, len(atts))
+	for _, att := range atts {
+		p := strings.TrimSpace(att.Path)
+		if p == "" {
+			continue
+		}
+		mt := attachmentMIMEType(att, nil)
+		if strings.HasPrefix(mt, "image/") {
+			var encoded string
+			if raw, err := readBoundedRegularFile(p, maxChatAttachmentBytes); err == nil {
+				encoded = base64.StdEncoding.EncodeToString(raw)
+			}
+			parts = append(parts, adapters.ContentPart{
+				Type:     "image",
+				MIMEType: mt,
+				Data:     encoded,
+				FilePath: p,
+			})
+			continue
+		}
+		name := strings.TrimSpace(att.Name)
+		if name == "" {
+			name = filepath.Base(p)
+		}
+		parts = append(parts, adapters.ContentPart{
+			Type:     "file",
+			Text:     fmt.Sprintf("[attachment: %s] %s", name, p),
+			MIMEType: mt,
+			FilePath: p,
+		})
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return parts
 }
