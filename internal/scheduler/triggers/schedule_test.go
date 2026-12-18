@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
 )
@@ -391,5 +392,96 @@ func TestRRuleParsingNextAndBotRoutineCadence(t *testing.T) {
 		if _, _, err := ValidateBotRoutineCadence(bad, ref); !errors.Is(err, integrationsv1.ErrInvalidTriggerSpec) {
 			t.Fatalf("ValidateBotRoutineCadence(%q) = %v, want ErrInvalidTriggerSpec", bad, err)
 		}
+	}
+}
+
+func TestScheduleNextDSTSpringForwardAndFallBack(t *testing.T) {
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation America/New_York: %v", err)
+	}
+	spring1am := time.Date(2026, 3, 8, 6, 30, 0, 0, time.UTC).In(nyLoc)
+	springMidnight := time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC).In(nyLoc)
+	fallBack2nd1am := time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC).In(nyLoc)
+
+	cases := []struct {
+		name     string
+		expr     string
+		after    time.Time
+		wantTime time.Time
+	}{
+		{
+			name:     "cron_spring_forward_1am_2am_skipped",
+			expr:     "0 2 * * *",
+			after:    spring1am,
+			wantTime: time.Date(2026, 3, 9, 2, 0, 0, 0, nyLoc),
+		},
+		{
+			name:     "cron_spring_forward_midnight_230_skipped",
+			expr:     "30 2 * * *",
+			after:    springMidnight,
+			wantTime: time.Date(2026, 3, 9, 2, 30, 0, 0, nyLoc),
+		},
+		{
+			name:     "cron_spring_forward_1am_to_3am",
+			expr:     "0 3 * * *",
+			after:    spring1am,
+			wantTime: time.Date(2026, 3, 8, 3, 0, 0, 0, nyLoc),
+		},
+		{
+			name:     "rrule_minutely_spring_forward_byhour_2",
+			expr:     "RRULE:FREQ=MINUTELY;BYHOUR=2;BYMINUTE=0",
+			after:    spring1am,
+			wantTime: time.Date(2026, 3, 9, 2, 0, 0, 0, nyLoc),
+		},
+		{
+			name:     "rrule_daily_spring_forward_byhour_2",
+			expr:     "RRULE:FREQ=DAILY;BYHOUR=2;BYMINUTE=0",
+			after:    spring1am,
+			wantTime: time.Date(2026, 3, 9, 2, 0, 0, 0, nyLoc),
+		},
+		{
+			name:     "cron_fall_back_second_1am",
+			expr:     "*/15 * * * *",
+			after:    fallBack2nd1am,
+			wantTime: time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC).In(nyLoc),
+		},
+		{
+			name:     "rrule_minutely_fall_back_second_1am",
+			expr:     "RRULE:FREQ=MINUTELY;INTERVAL=15",
+			after:    fallBack2nd1am,
+			wantTime: time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC).In(nyLoc),
+		},
+		{
+			name:     "rrule_hourly_fall_back_second_1am",
+			expr:     "RRULE:FREQ=HOURLY;INTERVAL=1",
+			after:    fallBack2nd1am,
+			wantTime: time.Date(2026, 11, 1, 7, 15, 0, 0, time.UTC).In(nyLoc),
+		},
+		{
+			name:     "rrule_hourly_byminute_fall_back_second_1am",
+			expr:     "RRULE:FREQ=HOURLY;INTERVAL=1;BYMINUTE=30",
+			after:    fallBack2nd1am,
+			wantTime: time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC).In(nyLoc),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sched, err := ParseSchedule(tc.expr)
+			if err != nil {
+				t.Fatalf("ParseSchedule(%q): %v", tc.expr, err)
+			}
+			got, ok := sched.Next(tc.after)
+			if !ok {
+				t.Fatalf("Next(%v) returned ok=false", tc.after)
+			}
+			if !got.After(tc.after) {
+				t.Fatalf("Next(%v) = %v is not strictly after input", tc.after, got)
+			}
+			if !got.Equal(tc.wantTime) {
+				t.Fatalf("Next(%v) = %v, want %v", tc.after, got, tc.wantTime)
+			}
+		})
 	}
 }

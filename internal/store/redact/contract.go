@@ -156,11 +156,39 @@ var defaultPatternRules = []PatternRule{
 		Replacement: "[REDACTED:PRIVATE_KEY]",
 	},
 	{
+		Name:     "auth_header_digest_json",
+		Category: CategoryAuthHeader,
+		Pattern: regexp.MustCompile(
+			`(?i)("(?:authorization|proxy-authorization)"\s*:\s*"digest\s+)((?:\\.|[^"\\\r\n])+)"`,
+		),
+		Replacement: `${1}[REDACTED:AUTH_HEADER]"`,
+		SecretGroup: 2,
+	},
+	{
+		Name:     "auth_header_digest_escaped_json",
+		Category: CategoryAuthHeader,
+		Pattern: regexp.MustCompile(
+			`(?i)(\\"(?:authorization|proxy-authorization)\\"\s*:\s*\\"digest\s+)` +
+				`((?:\\\\\\"|\\\\|\\[^"]|[^"\\\r\n])+)\\"`,
+		),
+		Replacement: `${1}[REDACTED:AUTH_HEADER]\"`,
+		SecretGroup: 2,
+	},
+	{
+		Name:     "auth_header_digest",
+		Category: CategoryAuthHeader,
+		Pattern: regexp.MustCompile(
+			`(?i)\b(authorization|proxy-authorization)(\s*:\s*)(digest)(\s+)([^\r\n]+)`,
+		),
+		Replacement: "${1}${2}${3}${4}[REDACTED:AUTH_HEADER]",
+		SecretGroup: 5,
+	},
+	{
 		Name:     "auth_header_bearer_basic",
 		Category: CategoryAuthHeader,
 		Pattern: regexp.MustCompile(
-			`(?i)(["']?)\b(authorization|proxy-authorization)(["']?\s*:\s*["']?)` +
-				`(bearer|basic|token|digest)(\s+)([^\s"';,}]+)`,
+			`(?i)(\\?["']?)\b(authorization|proxy-authorization)(\\?["']?\s*:\s*\\?["']?)` +
+				`(bearer|basic|token)(\s+)([^\s"';,}\\]+)`,
 		),
 		Replacement: "${1}${2}${3}${4}${5}[REDACTED:AUTH_HEADER]",
 		SecretGroup: 6,
@@ -169,8 +197,8 @@ var defaultPatternRules = []PatternRule{
 		Name:     "api_key_header",
 		Category: CategoryAuthHeader,
 		Pattern: regexp.MustCompile(
-			`(?i)(["']?)\b(x-api-key|api-key|x-auth-token|x-access-token)(["']?\s*:\s*["']?)` +
-				`([^\s"';,}]+)`,
+			`(?i)(\\?["']?)\b(x-api-key|api-key|x-auth-token|x-access-token)(\\?["']?\s*:\s*\\?["']?)` +
+				`([^\s"';,}\\]+)`,
 		),
 		Replacement: "${1}${2}${3}[REDACTED:AUTH_HEADER]",
 		SecretGroup: 4,
@@ -178,8 +206,17 @@ var defaultPatternRules = []PatternRule{
 	{
 		Name:        "cookie_header_json",
 		Category:    CategoryAuthHeader,
-		Pattern:     regexp.MustCompile(`(?i)("(?:set-cookie|cookie)"\s*:\s*")([^"\r\n]+)"`),
+		Pattern:     regexp.MustCompile(`(?i)("(?:set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\\r\n])+)"`),
 		Replacement: `${1}[REDACTED:COOKIE]"`,
+		SecretGroup: 2,
+	},
+	{
+		Name:     "cookie_header_escaped_json",
+		Category: CategoryAuthHeader,
+		Pattern: regexp.MustCompile(
+			`(?i)(\\"(?:set-cookie|cookie)\\"\s*:\s*\\")((?:\\\\\\"|\\\\|\\[^"]|[^"\\\r\n])+)\\"`,
+		),
+		Replacement: `${1}[REDACTED:COOKIE]\"`,
 		SecretGroup: 2,
 	},
 	{
@@ -196,9 +233,11 @@ var defaultPatternRules = []PatternRule{
 		Replacement: "[REDACTED:GITHUB_TOKEN]",
 	},
 	{
-		Name:        "ai_provider_api_key",
-		Category:    CategoryAPIKey,
-		Pattern:     regexp.MustCompile(`\bsk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{20,}\b`),
+		Name:     "ai_provider_api_key",
+		Category: CategoryAPIKey,
+		Pattern: regexp.MustCompile(
+			`(?:sk-(?:proj-|ant-api\d+-)[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{20,}\b)`,
+		),
 		Replacement: "[REDACTED:API_KEY]",
 	},
 	{
@@ -222,7 +261,7 @@ var defaultPatternRules = []PatternRule{
 	{
 		Name:        "jwt_token",
 		Category:    CategoryToken,
-		Pattern:     regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`),
+		Pattern:     regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
 		Replacement: "[REDACTED:JWT]",
 	},
 	{
@@ -236,9 +275,9 @@ var defaultPatternRules = []PatternRule{
 		Name:     "generic_secret_assignment",
 		Category: CategoryGenericSecret,
 		Pattern: regexp.MustCompile(
-			`(?i)(["']?)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|` +
+			`(?i)(\\?["']?)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|` +
 				`client[_-]?secret|private[_-]?key|password|passwd|auth[_-]?token)` +
-				`(["']?\s*[:=]\s*["']?)([^\s"';,}]{8,})(["']?)`,
+				`(\\?["']?\s*[:=]\s*\\?["']?)([^\s"';,}\\]{8,})(\\?["']?)`,
 		),
 		Replacement: "${1}${2}${3}[REDACTED:SECRET]${5}",
 		SecretGroup: 4,
@@ -538,7 +577,22 @@ func isAlreadyRedactedMatch(work []byte, loc []int, secretGroup int, placeholder
 	return bytes.Equal(val, placeholder) || isRedactedToken(val)
 }
 
+var builtinRedactedTokens = map[string]struct{}{
+	DefaultPlaceholder:          {},
+	"[REDACTED:PRIVATE_KEY]":    {},
+	"[REDACTED:AUTH_HEADER]":    {},
+	"[REDACTED:COOKIE]":         {},
+	"[REDACTED:GITHUB_TOKEN]":   {},
+	"[REDACTED:API_KEY]":        {},
+	"[REDACTED:AWS_KEY]":        {},
+	"[REDACTED:GOOGLE_API_KEY]": {},
+	"[REDACTED:SLACK_TOKEN]":    {},
+	"[REDACTED:JWT]":            {},
+	"[REDACTED:URL_CRED]":       {},
+	"[REDACTED:SECRET]":         {},
+}
+
 func isRedactedToken(b []byte) bool {
-	return bytes.Equal(b, []byte(DefaultPlaceholder)) ||
-		(bytes.HasPrefix(b, []byte("[REDACTED:")) && bytes.HasSuffix(b, []byte("]")))
+	_, ok := builtinRedactedTokens[string(b)]
+	return ok
 }

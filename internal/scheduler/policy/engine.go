@@ -273,6 +273,31 @@ func (e *Engine) EvaluateWithPreview(
 	reqLevel := baseDec.RequiredLevel
 	initiator := req.Initiator.Effective()
 
+	if existing, ok := e.pending[req.RequestID]; ok {
+		switch existing.Status {
+		case ApprovalDenied:
+			dec := PolicyDecision{
+				Outcome:       DecisionDeny,
+				RequiredLevel: reqLevel,
+				ReasonCode:    "approval_denied",
+				Reason:        "approval request was previously denied",
+				DecidedAt:     ts,
+			}
+			e.recordEvalDecisionLocked(req, "", preview, dec, ts)
+			return dec, nil
+		case ApprovalHandled:
+			dec := PolicyDecision{
+				Outcome:       DecisionDeny,
+				RequiredLevel: reqLevel,
+				ReasonCode:    "approval_handled",
+				Reason:        "approval request was already handled out of band",
+				DecidedAt:     ts,
+			}
+			e.recordEvalDecisionLocked(req, "", preview, dec, ts)
+			return dec, nil
+		}
+	}
+
 	if grant != nil {
 		if vErr := grant.Validate(); vErr != nil {
 			code := "invalid_grant"
@@ -897,20 +922,25 @@ func (e *Engine) invalidateSingleGrantLocked(
 func (e *Engine) enqueuePendingLocked(
 	req ActionRequest, preview ApprovalPreview, dec PolicyDecision, ts time.Time,
 ) {
-	if existing, ok := e.pending[req.RequestID]; ok && existing.Status == ApprovalPending {
-		existing.ReasonCode = dec.ReasonCode
-		existing.Reason = dec.Reason
-		existing.InvalidationReasons = mergeReasons(existing.InvalidationReasons, dec.InvalidationReasons)
-		if preview.Summary != "" {
-			existing.Preview.Summary = preview.Summary
+	if existing, ok := e.pending[req.RequestID]; ok {
+		switch existing.Status {
+		case ApprovalDenied, ApprovalHandled:
+			return
+		case ApprovalPending:
+			existing.ReasonCode = dec.ReasonCode
+			existing.Reason = dec.Reason
+			existing.InvalidationReasons = mergeReasons(existing.InvalidationReasons, dec.InvalidationReasons)
+			if preview.Summary != "" {
+				existing.Preview.Summary = preview.Summary
+			}
+			if preview.CommandPreview != "" {
+				existing.Preview.CommandPreview = preview.CommandPreview
+			}
+			if preview.DiffPreview != "" {
+				existing.Preview.DiffPreview = preview.DiffPreview
+			}
+			return
 		}
-		if preview.CommandPreview != "" {
-			existing.Preview.CommandPreview = preview.CommandPreview
-		}
-		if preview.DiffPreview != "" {
-			existing.Preview.DiffPreview = preview.DiffPreview
-		}
-		return
 	}
 	var gitCopy *GitOpSpec
 	if req.GitOp != nil {

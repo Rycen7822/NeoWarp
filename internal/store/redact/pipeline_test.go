@@ -321,3 +321,214 @@ func TestStructuredJSONEventsExperimentLogsAndCrashDumps(t *testing.T) {
 		t.Fatalf("unexpected aggregator totals: total=%+v bySrc=%+v", agg.Total(), bySrc)
 	}
 }
+
+func TestRedactAuditRegressionsSpoofedEscapedDigestAndStreaming(t *testing.T) {
+	ctx := context.Background()
+	p, err := NewPipeline(Config{
+		InjectedEnv: map[string]string{
+			"DB_PASS": "pg,secret;998877",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	byteCases := []struct {
+		name        string
+		input       string
+		mustNotLeak []string
+		expectJSON  bool
+		viaJSON     bool
+		viaEvent    bool
+		eventField  string
+	}{
+		{
+			name:        "spoofed_redacted_json_key",
+			input:       `{"password":"[REDACTED:REAL_PW_9911]"}`,
+			mustNotLeak: []string{"REAL_PW_9911"},
+			expectJSON:  true,
+			viaJSON:     true,
+		},
+		{
+			name:        "spoofed_framed_json_key",
+			input:       `{"password":"[REDACTED:a]RAW_BYPASS_XYZ[REDACTED:b]"}`,
+			mustNotLeak: []string{"RAW_BYPASS_XYZ"},
+			expectJSON:  true,
+			viaJSON:     true,
+		},
+		{
+			name:        "spoofed_framed_event_field",
+			input:       "[REDACTED:a]RAW_EVENT_XYZ[REDACTED:b]",
+			mustNotLeak: []string{"RAW_EVENT_XYZ"},
+			viaEvent:    true,
+			eventField:  "api_key",
+		},
+		{
+			name:        "spoofed_redacted_cookie",
+			input:       `Cookie: [REDACTED:x]; session=REAL_COOKIE_SECRET_7766; end=]`,
+			mustNotLeak: []string{"REAL_COOKIE_SECRET_7766"},
+		},
+		{
+			name:        "escaped_json_auth_and_api_key",
+			input:       `err="{\"Authorization\": \"Bearer ESC_BEARER_5544\", \"x-api-key\": \"ESC_APIKEY_3322\"}"`,
+			mustNotLeak: []string{"ESC_BEARER_5544", "ESC_APIKEY_3322"},
+		},
+		{
+			name:        "cookie_json_with_escaped_quote",
+			input:       `{"Cookie": "a=\"1\"; session=COOKIE_AFTER_ESC_4433"}`,
+			mustNotLeak: []string{"COOKIE_AFTER_ESC_4433"},
+			expectJSON:  true,
+		},
+		{
+			name:        "digest_auth_header",
+			input:       `Authorization: Digest username="admin", realm="api", response="DIGEST_SECRET_889900"`,
+			mustNotLeak: []string{"DIGEST_SECRET_889900"},
+		},
+		{
+			name:        "digest_auth_json",
+			input:       `{"Authorization": "Digest username=\"admin\", response=\"DIGEST_JSON_7766\"", "ok": true}`,
+			mustNotLeak: []string{"DIGEST_JSON_7766"},
+			expectJSON:  true,
+		},
+	}
+
+	for _, tc := range byteCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out string
+			switch {
+			case tc.viaJSON:
+				b, _, err := p.RedactJSON(ctx, SourceEvent, []byte(tc.input))
+				if err != nil {
+					t.Fatalf("RedactJSON: %v", err)
+				}
+				out = string(b)
+			case tc.viaEvent:
+				res, err := p.RedactEventPayload(ctx, "auth.login", map[string]string{tc.eventField: tc.input}, nil)
+				if err != nil {
+					t.Fatalf("RedactEventPayload: %v", err)
+				}
+				out = res.Fields[tc.eventField]
+			default:
+				res, err := p.RedactBytes(ctx, SourceStdout, []byte(tc.input))
+				if err != nil {
+					t.Fatalf("RedactBytes: %v", err)
+				}
+				out = string(res.Data)
+			}
+			if tc.expectJSON && !json.Valid([]byte(out)) {
+				t.Fatalf("output is not valid JSON: %s", out)
+			}
+			for _, secret := range tc.mustNotLeak {
+				if strings.Contains(out, secret) {
+					t.Fatalf("leaked %q in %s", secret, out)
+				}
+			}
+		})
+	}
+
+	t.Run("stream_oversize_pem_suppresses_body_and_preserves_trailing", func(t *testing.T) {
+		var dst bytes.Buffer
+		sw, err := p.NewStreamWriter(&dst, SourceStdout, StreamWriterOptions{MaxBufferBytes: 256, OverlapBytes: 32})
+		if err != nil {
+			t.Fatalf("NewStreamWriter: %v", err)
+		}
+		var sb strings.Builder
+		sb.WriteString("-----BEGIN RSA PRIVATE KEY-----\n")
+		for i := 0; i < 6; i++ {
+			sb.WriteString(strings.Repeat("A", 64) + "\n")
+		}
+		sb.WriteString("MIIEPEMTAILSECRETMARKER6677ABCDEF0123456789\n")
+		sb.WriteString("-----END RSA PRIVATE KEY-----\n")
+		sb.WriteString("after-pem-safe-line\n")
+		raw := []byte(sb.String())
+		for i := 0; i < len(raw); i += 32 {
+			end := i + 32
+			if end > len(raw) {
+				end = len(raw)
+			}
+			if _, err := sw.Write(raw[i:end]); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+		}
+		if err := sw.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		out := dst.String()
+		for _, bad := range []string{"PEMTAILSECRETMARKER6677", "END RSA PRIVATE KEY", strings.Repeat("A", 32)} {
+			if strings.Contains(out, bad) {
+				t.Fatalf("oversize PEM leaked %q in %q", bad, out)
+			}
+		}
+		if !strings.Contains(out, "[REDACTED:PRIVATE_KEY]") || !strings.Contains(out, "after-pem-safe-line") {
+			t.Fatalf("unexpected oversize PEM output: %q", out)
+		}
+	})
+
+	streamCases := []struct {
+		name        string
+		maxBuf      int
+		overlap     int
+		chunkSize   int
+		payload     string
+		mustNotLeak []string
+	}{
+		{
+			name:        "newline_free_comma_semicolon_env_secret",
+			maxBuf:      128,
+			overlap:     32,
+			chunkSize:   256,
+			payload:     strings.Repeat("x", 92) + "pg,secret;998877" + strings.Repeat("y", 40),
+			mustNotLeak: []string{"pg,secret;998877", "secret;998877"},
+		},
+		{
+			name:        "newline_free_straddling_sk_proj_key",
+			maxBuf:      160,
+			overlap:     40,
+			chunkSize:   16,
+			payload:     strings.Repeat("x", 100) + "sk-" + "proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890abcd" + strings.Repeat("y", 40),
+			mustNotLeak: []string{"ABCDEFGHIJKLMNOPQRSTUVWXYZ123456", "sk-" + "proj-"},
+		},
+		{
+			name:      "newline_free_long_jwt_over_overlap",
+			maxBuf:    256,
+			overlap:   64,
+			chunkSize: 64,
+			payload: strings.Repeat("z", 120) +
+				"eyJ" + strings.Repeat("A", 40) + ".eyJ" + strings.Repeat("B", 50) +
+				"JWTPAYLOADSECRET1122." + strings.Repeat("C", 40) + strings.Repeat("w", 120),
+			mustNotLeak: []string{"JWTPAYLOADSECRET1122"},
+		},
+	}
+
+	for _, tc := range streamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var dst bytes.Buffer
+			sw, err := p.NewStreamWriter(&dst, SourceStdout, StreamWriterOptions{
+				MaxBufferBytes: tc.maxBuf,
+				OverlapBytes:   tc.overlap,
+			})
+			if err != nil {
+				t.Fatalf("NewStreamWriter: %v", err)
+			}
+			raw := []byte(tc.payload)
+			for i := 0; i < len(raw); i += tc.chunkSize {
+				end := i + tc.chunkSize
+				if end > len(raw) {
+					end = len(raw)
+				}
+				if _, err := sw.Write(raw[i:end]); err != nil {
+					t.Fatalf("Write: %v", err)
+				}
+			}
+			if err := sw.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			out := dst.String()
+			for _, bad := range tc.mustNotLeak {
+				if strings.Contains(out, bad) {
+					t.Fatalf("stream %s leaked %q in %q", tc.name, bad, out)
+				}
+			}
+		})
+	}
+}

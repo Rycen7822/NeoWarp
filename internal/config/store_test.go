@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -612,6 +613,48 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 			if loaded.EffectiveChatContentWidth() != tc.wantWidth || loaded.EffectiveChatFontScale() != tc.wantScale {
 				t.Fatalf("got width=%q scale=%d, want width=%q scale=%d",
 					loaded.EffectiveChatContentWidth(), loaded.EffectiveChatFontScale(), tc.wantWidth, tc.wantScale)
+			}
+		})
+	}
+}
+
+func TestFileStoreNormalizesNonFiniteFloatsOnSave(t *testing.T) {
+	ctx := context.Background()
+	def := DefaultSettings()
+	badFloats := []struct {
+		name string
+		val  float32
+	}{
+		{name: "nan", val: float32(math.NaN())},
+		{name: "pos_inf", val: float32(math.Inf(1))},
+		{name: "neg_inf", val: float32(math.Inf(-1))},
+	}
+
+	for _, tc := range badFloats {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := NewFileStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewFileStore: %v", err)
+			}
+			st := DefaultSettings()
+			st.MinimumContrast = tc.val
+			st.ScrollMultiplier = tc.val
+			st.UIFont.Size = tc.val
+			st.UIFont.LineHeight = tc.val
+			st.TerminalFont.Size = tc.val
+			st.TerminalFont.LineHeight = tc.val
+			if err := store.Save(ctx, st); err != nil {
+				t.Fatalf("Save(%s): %v", tc.name, err)
+			}
+			got, err := store.Load(ctx)
+			if err != nil {
+				t.Fatalf("Load(%s): %v", tc.name, err)
+			}
+			if got.MinimumContrast != 0 || got.ScrollMultiplier != DefaultScrollMultiplier ||
+				got.UIFont.Size != def.UIFont.Size || got.UIFont.LineHeight != def.UIFont.LineHeight ||
+				got.TerminalFont.Size != def.TerminalFont.Size ||
+				got.TerminalFont.LineHeight != def.TerminalFont.LineHeight {
+				t.Fatalf("non-finite floats not normalized: got=%+v", got)
 			}
 		})
 	}

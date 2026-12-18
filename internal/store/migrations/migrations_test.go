@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -481,9 +482,15 @@ func TestBotsMigrationConstraintsAndCascade(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert bot: %v", err)
 	}
-	var allowApprovals int
-	if err := db.QueryRow(`SELECT allow_worker_approvals FROM bots WHERE id = 'bot-1'`).Scan(&allowApprovals); err != nil || allowApprovals != 0 {
-		t.Fatalf("allow_worker_approvals default = (%d, %v), want 0", allowApprovals, err)
+	var allowApprovals, lookAround, tidyUp, skillLearning int
+	if err := db.QueryRow(
+		`SELECT allow_worker_approvals, look_around_enabled, tidy_up_enabled, skill_learning_enabled FROM bots WHERE id = 'bot-1'`,
+	).Scan(&allowApprovals, &lookAround, &tidyUp, &skillLearning); err != nil ||
+		allowApprovals != 0 || lookAround != 0 || tidyUp != 0 || skillLearning != 0 {
+		t.Fatalf("bot toggle defaults = (%d,%d,%d,%d,%v), want all 0", allowApprovals, lookAround, tidyUp, skillLearning, err)
+	}
+	if _, err := db.Exec(`UPDATE bots SET look_around_enabled = 2 WHERE id = 'bot-1'`); err == nil {
+		t.Fatal("expected CHECK constraint violation on look_around_enabled=2")
 	}
 	if _, err := db.Exec(
 		`INSERT INTO bot_sessions (bot_id, chat_session_id, is_home, kind, created_at)
@@ -546,6 +553,18 @@ func TestBotsMigrationConstraintsAndCascade(t *testing.T) {
 		t.Fatalf("insert bot_skill_proposal: %v", err)
 	}
 	if _, err := db.Exec(
+		`INSERT INTO bot_skill_proposals (id, bot_id, skill_name, summary, content_md, status, created_at)
+		 VALUES ('sp-dup', 'bot-1', 'lint-fix', 'Dup pending', '# Skill', 'pending', ?)`, now,
+	); err == nil {
+		t.Fatal("expected unique index violation on duplicate pending skill proposal")
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_skill_proposals (id, bot_id, skill_name, summary, content_md, status, created_at)
+		 VALUES ('sp-rej', 'bot-1', 'lint-fix', 'Rejected history', '# Skill', 'rejected', ?)`, now,
+	); err != nil {
+		t.Fatalf("non-pending duplicate skill_name must be allowed, got %v", err)
+	}
+	if _, err := db.Exec(
 		`INSERT INTO bot_audit_events (bot_id, initiator_kind, action, decision, created_at)
 		 VALUES ('bot-1', 'look_around', 'read_repo', 'allow', ?)`, now,
 	); err != nil {
@@ -592,4 +611,100 @@ func TestBotsMigrationConstraintsAndCascade(t *testing.T) {
 			t.Errorf("expected %s empty after bots cascade delete, got %d", tbl, count)
 		}
 	}
+}
+
+func TestMigrationsPreValidateAllChecksumsAndSerializeConcurrentApply(t *testing.T) {
+	t.Run("checksum_mismatch_prevalidated_before_mutating_db", func(t *testing.T) {
+		db := openTestSQLite(t)
+		all, err := migrations.All()
+		if err != nil || len(all) != migrations.LatestVersion {
+			t.Fatalf("All() = (%d, %v), want %d", len(all), err, migrations.LatestVersion)
+		}
+		if _, err := db.Exec(`CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			checksum TEXT NOT NULL,
+			applied_at TEXT NOT NULL
+		)`); err != nil {
+			t.Fatalf("create ledger: %v", err)
+		}
+		if _, err := db.Exec(all[0].SQL); err != nil {
+			t.Fatalf("exec v1: %v", err)
+		}
+		now := "2026-12-18T10:00:00Z"
+		if _, err := db.Exec(
+			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
+			all[0].Version, all[0].Name, all[0].Checksum, now,
+		); err != nil {
+			t.Fatalf("insert v1 ledger: %v", err)
+		}
+		last := all[len(all)-1]
+		if _, err := db.Exec(
+			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
+			last.Version, last.Name, "tampered_checksum", now,
+		); err != nil {
+			t.Fatalf("insert tampered latest ledger: %v", err)
+		}
+
+		if _, err := migrations.Apply(db); !errors.Is(err, migrations.ErrChecksumMismatch) {
+			t.Fatalf("Apply with tampered later checksum = %v, want ErrChecksumMismatch", err)
+		}
+		var rows int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&rows); err != nil {
+			t.Fatalf("count schema_migrations: %v", err)
+		}
+		if rows != 2 {
+			t.Fatalf("schema_migrations rows mutated before checksum failure: got %d, want 2", rows)
+		}
+	})
+
+	t.Run("concurrent_apply_on_fresh_db_is_serialized", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "concurrent.db")
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatalf("open sqlite: %v", err)
+		}
+		defer db.Close()
+		db.SetMaxOpenConns(4)
+		if _, err := db.Exec(`PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`); err != nil {
+			t.Fatalf("pragmas: %v", err)
+		}
+
+		const workers = 4
+		start := make(chan struct{})
+		errs := make(chan error, workers)
+		vers := make(chan int, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				v, aErr := migrations.Apply(db)
+				vers <- v
+				errs <- aErr
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		close(vers)
+		for aErr := range errs {
+			if aErr != nil {
+				t.Fatalf("concurrent Apply failed: %v", aErr)
+			}
+		}
+		for v := range vers {
+			if v != migrations.LatestVersion {
+				t.Fatalf("concurrent Apply version = %d, want %d", v, migrations.LatestVersion)
+			}
+		}
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
+			t.Fatalf("count schema_migrations: %v", err)
+		}
+		if count != migrations.LatestVersion {
+			t.Fatalf("schema_migrations count = %d, want %d", count, migrations.LatestVersion)
+		}
+	})
 }

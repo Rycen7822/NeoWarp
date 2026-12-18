@@ -6,6 +6,7 @@ package config
 import (
 	"context"
 	"errors"
+	"math"
 	"runtime"
 	"strings"
 )
@@ -505,9 +506,14 @@ func (s Settings) EffectiveAutoCollapseDiffLines() int {
 	return *s.AutoCollapseDiffLines
 }
 
+func isNonFiniteFloat32(v float32) bool {
+	f := float64(v)
+	return math.IsNaN(f) || math.IsInf(f, 0)
+}
+
 // EffectiveScrollMultiplier returns the mouse wheel scroll multiplier (default 3.0).
 func (s Settings) EffectiveScrollMultiplier() float32 {
-	if s.ScrollMultiplier < 1.0 || s.ScrollMultiplier > 10.0 {
+	if isNonFiniteFloat32(s.ScrollMultiplier) || s.ScrollMultiplier < 1.0 || s.ScrollMultiplier > 10.0 {
 		return DefaultScrollMultiplier
 	}
 	return s.ScrollMultiplier

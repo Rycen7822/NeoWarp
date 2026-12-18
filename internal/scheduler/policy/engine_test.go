@@ -757,3 +757,114 @@ func TestInitiatorGuardsAndFiveTierApprovalScopes(t *testing.T) {
 		t.Fatal("expected AuditLog to carry Initiator on evaluated records")
 	}
 }
+
+func TestEngineApproveL2InL3PlanAndTerminalDecisionNoResurrection(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	wt := `D:\dev\NeoWarp\.work\wt-policy-reg`
+	ctx := context.Background()
+
+	cfg := DefaultEngineConfig()
+	cfg.Now = func() time.Time { return now }
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	l2InL3 := ActionRequest{
+		RequestID:    "req-l2-in-l3",
+		RunID:        "run-plan-l3",
+		StepID:       "step-push",
+		Action:       ActionGitPushAutomationBranch,
+		WorktreeRoot: wt,
+		PlanDigest:   "plan-l3",
+		PlanMaxLevel: LevelL3,
+		RequestedAt:  now,
+	}
+	dec, err := eng.Evaluate(ctx, l2InL3, nil)
+	if err != nil || dec.Outcome != DecisionRequireApproval {
+		t.Fatalf("initial L2 in L3 plan = (%+v, %v), want require_approval", dec, err)
+	}
+	grant, err := eng.Approve(l2InL3.RequestID, ApproveOptions{
+		ApprovedBy: "reviewer",
+		Scope:      ApprovalScopeAllowOnce,
+	})
+	if err != nil || grant.GrantedLevel != LevelL2 || grant.PlanMaxLevel != LevelL3 {
+		t.Fatalf("Approve L2 in L3 plan = (%+v, %v)", grant, err)
+	}
+	reeval, err := eng.Evaluate(ctx, l2InL3, nil)
+	if err != nil || reeval.Outcome != DecisionAllow || reeval.MatchedGrantID != grant.GrantID {
+		t.Fatalf("re-eval freshly approved L2 in L3 plan = (%+v, %v), want allow", reeval, err)
+	}
+
+	l2SessionReq := l2InL3
+	l2SessionReq.RequestID = "req-l2-sess"
+	if _, err := eng.Evaluate(ctx, l2SessionReq, nil); err != nil {
+		t.Fatalf("Evaluate l2SessionReq: %v", err)
+	}
+	sessGrant, err := eng.Approve(l2SessionReq.RequestID, ApproveOptions{
+		ApprovedBy: "reviewer",
+		Scope:      ApprovalScopeAllowSession,
+	})
+	if err != nil {
+		t.Fatalf("Approve session L2 in L3 plan: %v", err)
+	}
+	l3Action := l2InL3
+	l3Action.RequestID = "req-l3-blocked"
+	l3Action.Action = ActionMergePR
+	l3Dec, err := eng.Evaluate(ctx, l3Action, &sessGrant)
+	if err != nil || l3Dec.Outcome != DecisionRequireApproval {
+		t.Fatalf("L2 grant must still reject L3 action, got (%+v, %v)", l3Dec, err)
+	}
+
+	terminalCases := []struct {
+		reqID      string
+		resolve    func(id string) error
+		wantStatus ApprovalStatus
+	}{
+		{
+			reqID: "req-term-denied",
+			resolve: func(id string) error {
+				return eng.Deny(id, "reviewer", "no")
+			},
+			wantStatus: ApprovalDenied,
+		},
+		{
+			reqID: "req-term-handled",
+			resolve: func(id string) error {
+				return eng.MarkHandled(id, "reviewer", "done")
+			},
+			wantStatus: ApprovalHandled,
+		},
+	}
+	for _, tc := range terminalCases {
+		req := ActionRequest{
+			RequestID:    tc.reqID,
+			RunID:        "run-term",
+			Initiator:    InitiatorSchedule,
+			Action:       ActionGitPushAutomationBranch,
+			WorktreeRoot: wt,
+			PlanDigest:   "plan-term",
+			PlanMaxLevel: LevelL2,
+			RequestedAt:  now,
+		}
+		if dec, err := eng.Evaluate(ctx, req, nil); err != nil || dec.Outcome != DecisionRequireApproval {
+			t.Fatalf("Evaluate %s = (%+v, %v), want require_approval", tc.reqID, dec, err)
+		}
+		if err := tc.resolve(tc.reqID); err != nil {
+			t.Fatalf("resolve %s: %v", tc.reqID, err)
+		}
+		dec2, err := eng.Evaluate(ctx, req, nil)
+		if err != nil || dec2.Outcome != DecisionDeny {
+			t.Fatalf("re-eval %s = (%+v, %v), want deny", tc.reqID, dec2, err)
+		}
+		rec, ok := eng.GetApproval(tc.reqID)
+		if !ok || rec.Status != tc.wantStatus {
+			t.Fatalf("GetApproval(%s) = (%+v, %v), want status %s", tc.reqID, rec, ok, tc.wantStatus)
+		}
+		for _, p := range eng.PendingApprovals() {
+			if p.RequestID == tc.reqID {
+				t.Fatalf("terminal request %s was resurrected into PendingApprovals", tc.reqID)
+			}
+		}
+	}
+}

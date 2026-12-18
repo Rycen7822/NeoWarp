@@ -362,3 +362,45 @@ func TestAdversarialGitAndWorktreeEscapeGuards(t *testing.T) {
 		t.Fatal("protected branch main must still exist after adversarial ExecGit attempts")
 	}
 }
+
+func TestRemoveWithCanceledContextPreservesStateAndAllowsCleanRetry(t *testing.T) {
+	repoDir, _ := initTestRepoWithRemote(t)
+	cfg := DefaultConfig(repoDir)
+	cfg.WorktreeBaseDir = filepath.Join(t.TempDir(), "wt-cancel")
+	mgr, err := NewManager(cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx := context.Background()
+	wt, err := mgr.Create(ctx, CreateRequest{GoalID: "goal-cancel", TaskID: "t1"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := mgr.Remove(canceledCtx, wt.ID, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Remove with canceled ctx = %v, want context.Canceled", err)
+	}
+	if len(mgr.List()) != 1 || mgr.SlotsInUse().AgentInUse != 1 {
+		t.Fatalf("canceled Remove must not detach worktree or slot: list=%d slots=%+v", len(mgr.List()), mgr.SlotsInUse())
+	}
+	if _, err := os.Stat(wt.Path); err != nil {
+		t.Fatalf("canceled Remove must not delete worktree dir: %v", err)
+	}
+	gitWTs, err := mgr.ListGitWorktrees(ctx)
+	if err != nil || len(gitWTs) != 2 {
+		t.Fatalf("expected primary + managed worktree after canceled Remove, got %d (%v)", len(gitWTs), err)
+	}
+
+	if err := mgr.Remove(ctx, wt.ID, true); err != nil {
+		t.Fatalf("retry Remove with active ctx: %v", err)
+	}
+	if len(mgr.List()) != 0 || mgr.SlotsInUse().AgentInUse != 0 {
+		t.Fatalf("after active Remove: list=%d slots=%+v", len(mgr.List()), mgr.SlotsInUse())
+	}
+	gitWTs, err = mgr.ListGitWorktrees(ctx)
+	if err != nil || len(gitWTs) != 1 {
+		t.Fatalf("expected only primary worktree after retry Remove, got %d (%v)", len(gitWTs), err)
+	}
+}

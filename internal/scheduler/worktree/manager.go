@@ -469,12 +469,17 @@ func (m *Manager) List() []Worktree {
 	return out
 }
 
+const removeCleanupTimeout = 15 * time.Second
+
 // Remove safely tears down a managed worktree, prunes stale Git worktree
 // metadata, optionally deletes its controlled automation branch, and releases
 // its agent concurrency slot.
 func (m *Manager) Remove(ctx context.Context, idOrPath string, deleteBranch bool) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	ent, err := m.detachEntry(idOrPath)
 	if err != nil {
@@ -486,8 +491,11 @@ func (m *Manager) Remove(ctx context.Context, idOrPath string, deleteBranch bool
 		return err
 	}
 
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeCleanupTimeout)
+	defer cancel()
+
 	var removeErr error
-	if _, err := runGitRaw(ctx, m.repoRoot, "worktree", "remove", "--force", ent.info.Path); err != nil {
+	if _, err := runGitRaw(cleanupCtx, m.repoRoot, "worktree", "remove", "--force", ent.info.Path); err != nil {
 		removeErr = err
 		if rmErr := os.RemoveAll(ent.info.Path); rmErr != nil {
 			removeErr = fmt.Errorf("%v; fallback remove: %w", removeErr, rmErr)
@@ -495,13 +503,13 @@ func (m *Manager) Remove(ctx context.Context, idOrPath string, deleteBranch bool
 			removeErr = nil
 		}
 	}
-	_, _ = runGitRaw(ctx, m.repoRoot, "worktree", "prune")
+	_, _ = runGitRaw(cleanupCtx, m.repoRoot, "worktree", "prune")
 
 	if deleteBranch && ent.info.Branch != "" {
 		if err := validateBranchGitOp(m.cfg.Guard, m.repoRoot, policy.GitOpDeleteBranch, ent.info.Branch); err != nil {
 			return err
 		}
-		if _, err := runGitRaw(ctx, m.repoRoot, "branch", "-D", ent.info.Branch); err != nil {
+		if _, err := runGitRaw(cleanupCtx, m.repoRoot, "branch", "-D", ent.info.Branch); err != nil {
 			if removeErr == nil {
 				removeErr = fmt.Errorf("worktree: delete branch %s: %w", ent.info.Branch, err)
 			}

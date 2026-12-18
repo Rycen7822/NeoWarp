@@ -471,8 +471,7 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 	if reqLevel.Exceeds(grant.GrantedLevel) ||
 		req.AddedHigherRiskStep ||
 		(req.PlanMaxLevel != "" && !req.PlanMaxLevel.Valid()) ||
-		(req.PlanMaxLevel.Valid() && req.PlanMaxLevel.Exceeds(grant.PlanMaxLevel)) ||
-		(req.PlanMaxLevel.Valid() && req.PlanMaxLevel.Exceeds(grant.GrantedLevel)) {
+		(req.PlanMaxLevel.Valid() && req.PlanMaxLevel.Exceeds(grant.PlanMaxLevel)) {
 		addReason(InvalidatePlanEscalation)
 	}
 

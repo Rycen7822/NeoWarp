@@ -406,22 +406,25 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if strings.TrimSpace(s.Theme.ID) == "" {
 		s.Theme.ID = defaults.Theme.ID
 	}
-	if s.UIFont.Size <= 0 {
+	if isNonFiniteFloat32(s.UIFont.Size) || s.UIFont.Size <= 0 {
 		s.UIFont.Size = defaults.UIFont.Size
 	}
 	if s.UIFont.Weight <= 0 {
 		s.UIFont.Weight = defaults.UIFont.Weight
 	}
+	if isNonFiniteFloat32(s.UIFont.LineHeight) || s.UIFont.LineHeight < 0 {
+		s.UIFont.LineHeight = defaults.UIFont.LineHeight
+	}
 	if strings.TrimSpace(s.TerminalFont.Family) == "" {
 		s.TerminalFont.Family = defaults.TerminalFont.Family
 	}
-	if s.TerminalFont.Size <= 0 {
+	if isNonFiniteFloat32(s.TerminalFont.Size) || s.TerminalFont.Size <= 0 {
 		s.TerminalFont.Size = defaults.TerminalFont.Size
 	}
 	if s.TerminalFont.Weight <= 0 {
 		s.TerminalFont.Weight = defaults.TerminalFont.Weight
 	}
-	if s.TerminalFont.LineHeight <= 0 {
+	if isNonFiniteFloat32(s.TerminalFont.LineHeight) || s.TerminalFont.LineHeight <= 0 {
 		s.TerminalFont.LineHeight = defaults.TerminalFont.LineHeight
 	}
 	if !s.InputMode.Valid() {
@@ -461,7 +464,7 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.GraphicsBackend != "" {
 		s.GraphicsBackend = s.EffectiveGraphicsBackend()
 	}
-	if s.MinimumContrast < 0 || s.MinimumContrast > 21 {
+	if isNonFiniteFloat32(s.MinimumContrast) || s.MinimumContrast < 0 || s.MinimumContrast > 21 {
 		s.MinimumContrast = 0
 	}
 	if s.ScrollMultiplier != 0 {

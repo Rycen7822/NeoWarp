@@ -104,11 +104,12 @@ type StreamWriter struct {
 	overlapBytes   int
 	aggregator     *AuditAggregator
 
-	mu     sync.Mutex
-	buf    []byte
-	inPEM  bool
-	closed bool
-	stats  AuditStats
+	mu             sync.Mutex
+	buf            []byte
+	inPEM          bool
+	suppressingPEM bool
+	closed         bool
+	stats          AuditStats
 }
 
 var _ io.WriteCloser = (*StreamWriter)(nil)
@@ -222,17 +223,37 @@ func (w *StreamWriter) drainLocked(flushAll bool) error {
 		return nil
 	}
 
-	if flushAll {
-		data := w.buf
-		w.buf = nil
-		w.inPEM = false
-		return w.emitRedactedLocked(data)
-	}
-
 	for {
 		nlIdx := bytes.IndexByte(w.buf, '\n')
 		if nlIdx < 0 {
 			break
+		}
+		if w.suppressingPEM {
+			lineEnd := nlIdx + 1
+			line := w.buf[:lineEnd]
+			if isPEMEndLine(line) {
+				endMarker := []byte("PRIVATE KEY-----")
+				if idx := bytes.Index(line, endMarker); idx >= 0 {
+					afterEnd := idx + len(endMarker)
+					if len(bytes.TrimSpace(line[afterEnd:])) > 0 {
+						w.recordSuppressedPEMLocked(line[:afterEnd])
+						w.buf = append(w.buf[:0], w.buf[afterEnd:]...)
+						w.suppressingPEM = false
+						continue
+					}
+				}
+				w.recordSuppressedPEMLocked(line)
+				w.buf = append(w.buf[:0], w.buf[lineEnd:]...)
+				w.suppressingPEM = false
+				continue
+			}
+			if isPEMBodyLine(line) {
+				w.recordSuppressedPEMLocked(line)
+				w.buf = append(w.buf[:0], w.buf[lineEnd:]...)
+				continue
+			}
+			w.suppressingPEM = false
+			continue
 		}
 		if !w.inPEM {
 			flushEnd := 0
@@ -308,16 +329,104 @@ func (w *StreamWriter) drainLocked(flushAll bool) error {
 		break
 	}
 
-	if len(w.buf) >= w.maxBufferBytes {
-		splitIdx := computeSafeSplitIndex(w.buf, w.overlapBytes)
-		if splitIdx > 0 {
-			chunk := append([]byte(nil), w.buf[:splitIdx]...)
-			w.buf = append(w.buf[:0], w.buf[splitIdx:]...)
-			w.inPEM = false
-			return w.emitRedactedLocked(chunk)
+	if flushAll {
+		data := w.buf
+		w.buf = nil
+		if w.suppressingPEM {
+			w.suppressingPEM = false
+			if len(data) == 0 {
+				return nil
+			}
+			if isPEMEndLine(data) || isPEMBodyLine(data) {
+				w.recordSuppressedPEMLocked(data)
+				return nil
+			}
+			return w.emitRedactedLocked(data)
+		}
+		w.inPEM = false
+		if len(data) == 0 {
+			return nil
+		}
+		return w.emitRedactedLocked(data)
+	}
+
+	if w.inPEM && len(w.buf) >= w.maxBufferBytes {
+		if err := w.flushOversizedPEMLocked(); err != nil {
+			return err
+		}
+	}
+
+	if w.suppressingPEM && len(w.buf) >= w.maxBufferBytes {
+		if !bytes.Contains(w.buf, []byte("-----END")) && isPEMBodyLine(w.buf) {
+			w.recordSuppressedPEMLocked(w.buf)
+			w.buf = w.buf[:0]
+			return nil
+		}
+		w.suppressingPEM = false
+	}
+
+	for !w.inPEM && !w.suppressingPEM && len(w.buf) >= w.maxBufferBytes {
+		splitIdx := w.pipeline.computeSafeSplitIndex(w.buf, w.overlapBytes)
+		if splitIdx <= 0 {
+			break
+		}
+		chunk := append([]byte(nil), w.buf[:splitIdx]...)
+		w.buf = append(w.buf[:0], w.buf[splitIdx:]...)
+		if err := w.emitRedactedLocked(chunk); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (w *StreamWriter) flushOversizedPEMLocked() error {
+	cut := bytes.LastIndexByte(w.buf, '\n') + 1
+	if cut <= 0 {
+		cut = len(w.buf)
+	}
+	chunk := append([]byte(nil), w.buf[:cut]...)
+	w.buf = append(w.buf[:0], w.buf[cut:]...)
+	w.inPEM = false
+	w.suppressingPEM = true
+
+	beginIdx := bytes.Index(chunk, []byte("-----BEGIN "))
+	if beginIdx < 0 {
+		return w.emitRedactedLocked(chunk)
+	}
+	if beginIdx > 0 {
+		if err := w.emitRedactedLocked(chunk[:beginIdx]); err != nil {
+			return err
+		}
+	}
+	pemPart := chunk[beginIdx:]
+	st := AuditStats{
+		Source:         w.source,
+		TotalMatches:   1,
+		PatternMatches: 1,
+		MatchesByRule:  map[string]int{"private_key_pem_block": 1},
+		BytesScanned:   int64(len(pemPart)),
+		BytesRedacted:  int64(len(pemPart)),
+		UTF8Sanitized:  !utf8.Valid(pemPart),
+	}
+	mergeAuditStats(&w.stats, st)
+	if w.aggregator != nil {
+		w.aggregator.Record(st)
+	}
+	_, err := w.dst.Write([]byte("[REDACTED:PRIVATE_KEY]\n"))
+	return err
+}
+
+func (w *StreamWriter) recordSuppressedPEMLocked(line []byte) {
+	st := AuditStats{
+		Source:        w.source,
+		BytesScanned:  int64(len(line)),
+		BytesRedacted: int64(len(line)),
+		UTF8Sanitized: !utf8.Valid(line),
+	}
+	mergeAuditStats(&w.stats, st)
+	if w.aggregator != nil {
+		w.aggregator.Record(st)
+	}
 }
 
 func (w *StreamWriter) emitRedactedLocked(raw []byte) error {
@@ -730,31 +839,144 @@ func isPEMBodyLine(line []byte) bool {
 	return true
 }
 
-func computeSafeSplitIndex(buf []byte, overlap int) int {
+type byteSpan struct {
+	start int
+	end   int
+}
+
+var streamSecretPrefixes = [][]byte{
+	[]byte("sk-proj-"),
+	[]byte("sk-ant-api"),
+	[]byte("eyJ"),
+	[]byte("ghp_"),
+	[]byte("gho_"),
+	[]byte("ghu_"),
+	[]byte("ghs_"),
+	[]byte("ghr_"),
+	[]byte("github_pat_"),
+	[]byte("AKIA"),
+	[]byte("ASIA"),
+	[]byte("AIza"),
+	[]byte("xoxb-"),
+	[]byte("xoxa-"),
+	[]byte("xoxp-"),
+	[]byte("xoxr-"),
+	[]byte("xoxs-"),
+	[]byte("-----BEGIN "),
+}
+
+func (p *Pipeline) findProtectedSpans(buf []byte) []byteSpan {
+	var spans []byteSpan
+	for _, entry := range p.envSecrets {
+		if len(entry.value) == 0 {
+			continue
+		}
+		pos := 0
+		for pos < len(buf) {
+			idx := bytes.Index(buf[pos:], entry.value)
+			if idx < 0 {
+				break
+			}
+			s := pos + idx
+			spans = append(spans, byteSpan{start: s, end: s + len(entry.value)})
+			pos = s + 1
+		}
+	}
+	for _, rule := range p.rules {
+		for _, loc := range rule.Pattern.FindAllIndex(buf, -1) {
+			if loc[1] > loc[0] {
+				spans = append(spans, byteSpan{start: loc[0], end: loc[1]})
+			}
+		}
+	}
+	return spans
+}
+
+func splitInsideSpan(idx int, spans []byteSpan) bool {
+	for _, sp := range spans {
+		if sp.start < idx && idx < sp.end {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pipeline) computeSafeSplitIndex(buf []byte, overlap int) int {
 	if len(buf) <= overlap {
 		return 0
 	}
+	spans := p.findProtectedSpans(buf)
 	target := len(buf) - overlap
+
+	for {
+		earliestStart := target
+		maxEndFromZero := 0
+		for _, sp := range spans {
+			if sp.start < target && target < sp.end {
+				if sp.start == 0 {
+					if sp.end > maxEndFromZero {
+						maxEndFromZero = sp.end
+					}
+				} else if sp.start < earliestStart {
+					earliestStart = sp.start
+				}
+			}
+		}
+		if earliestStart < target {
+			target = earliestStart
+			continue
+		}
+		if maxEndFromZero > 0 {
+			return alignRuneBoundary(buf, maxEndFromZero)
+		}
+		break
+	}
+
 	minSplit := len(buf) / 4
 	for i := target; i > minSplit; i-- {
+		if splitInsideSpan(i, spans) {
+			continue
+		}
 		switch buf[i-1] {
 		case '\r', '\n', ',', ';', '}', ']':
 			return i
 		}
 	}
-	for i := target; i > minSplit; i-- {
+	for i := target; i > 0; i-- {
+		if splitInsideSpan(i, spans) {
+			continue
+		}
 		if buf[i-1] == ' ' || buf[i-1] == '\t' {
 			if !precededBySecretIntroducer(buf[:i-1]) {
 				return i
 			}
 		}
 	}
-	for i := target; i > 0 && target-i < utf8.UTFMax; i-- {
+	searchStart := target - 128
+	if searchStart < 0 {
+		searchStart = 0
+	}
+	for _, pref := range streamSecretPrefixes {
+		if idx := bytes.Index(buf[searchStart:target], pref); idx >= 0 {
+			cand := searchStart + idx
+			if cand > 0 && !splitInsideSpan(cand, spans) {
+				return alignRuneBoundary(buf, cand)
+			}
+		}
+	}
+	return alignRuneBoundary(buf, target)
+}
+
+func alignRuneBoundary(buf []byte, idx int) int {
+	if idx >= len(buf) {
+		return len(buf)
+	}
+	for i := idx; i > 0 && idx-i < utf8.UTFMax; i-- {
 		if utf8.RuneStart(buf[i]) {
 			return i
 		}
 	}
-	return target
+	return idx
 }
 
 func precededBySecretIntroducer(prefix []byte) bool {

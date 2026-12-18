@@ -257,28 +257,92 @@ func (s Schedule) nextOccurrence(after time.Time, ignoreUntil bool) (time.Time, 
 		return time.Time{}, false
 	}
 	loc := after.Location()
-	t := time.Date(after.Year(), after.Month(), after.Day(), after.Hour(), after.Minute(), 0, 0, loc).Add(time.Minute)
+	t := nextMinuteStart(after)
 	limitYear := t.Year() + 8
-	for t.Year() <= limitYear {
+	for iter := 0; t.Year() <= limitYear && iter < maxScheduleIterations; iter++ {
 		if s.cron.months&(uint64(1)<<uint(t.Month())) == 0 {
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
+			t = advanceNextMonth(t, loc)
 			continue
 		}
 		if !s.cron.matchesDay(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			t = advanceNextDay(t, loc)
 			continue
 		}
 		if s.cron.hours&(uint64(1)<<uint(t.Hour())) == 0 {
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
+			t = advanceNextHour(t, loc)
 			continue
 		}
 		if s.cron.minutes&(uint64(1)<<uint(t.Minute())) == 0 {
 			t = t.Add(time.Minute)
 			continue
 		}
+		if !t.After(after) {
+			t = t.Add(time.Minute)
+			continue
+		}
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+const maxScheduleIterations = 5000000
+
+func nextMinuteStart(after time.Time) time.Time {
+	loc := after.Location()
+	t := after.Truncate(time.Minute).Add(time.Minute).In(loc)
+	if !t.After(after) {
+		t = after.Add(time.Minute).Truncate(time.Minute).In(loc)
+	}
+	return t
+}
+
+func sameCalendarDate(t time.Time, y int, m time.Month, d int) bool {
+	ty, tm, td := t.Date()
+	return ty == y && tm == m && td == d
+}
+
+func advanceNextHour(t time.Time, loc *time.Location) time.Time {
+	next := time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
+	if next.After(t) {
+		return next
+	}
+	step := time.Duration(60-t.Minute()) * time.Minute
+	if step <= 0 {
+		step = time.Hour
+	}
+	return t.Add(step).In(loc)
+}
+
+func advanceNextDay(t time.Time, loc *time.Location) time.Time {
+	y, m, d := t.Date()
+	next := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
+	if next.After(t) && !sameCalendarDate(next, y, m, d) {
+		return next
+	}
+	cur := next
+	if !cur.After(t) {
+		cur = t
+	}
+	for i := 0; i < 48 && sameCalendarDate(cur, y, m, d); i++ {
+		cur = advanceNextHour(cur, loc)
+	}
+	return cur
+}
+
+func advanceNextMonth(t time.Time, loc *time.Location) time.Time {
+	y, m, _ := t.Date()
+	next := time.Date(y, m+1, 1, 0, 0, 0, 0, loc)
+	if next.After(t) && (next.Year() != y || next.Month() != m) {
+		return next
+	}
+	cur := next
+	if !cur.After(t) {
+		cur = t
+	}
+	for i := 0; i < 48 && cur.Year() == y && cur.Month() == m; i++ {
+		cur = advanceNextHour(cur, loc)
+	}
+	return cur
 }
 
 func (c *cronSpec) matchesDay(t time.Time) bool {
@@ -507,28 +571,29 @@ func (r *rruleSpec) matchesHourAndMinute(hr, mn int) bool {
 
 func (r *rruleSpec) next(after time.Time, ignoreUntil bool) (time.Time, bool) {
 	loc := after.Location()
-	base := time.Date(after.Year(), after.Month(), after.Day(), after.Hour(), after.Minute(), 0, 0, loc)
+	base := after.Truncate(time.Minute).In(loc)
 	limitTime := base.AddDate(8, 0, 0)
 
 	switch r.freq {
 	case rruleMinutely:
 		step := time.Duration(r.interval) * time.Minute
 		t := base.Add(step)
-		for !t.After(limitTime) {
+		for iter := 0; !t.After(limitTime) && iter < maxScheduleIterations; iter++ {
 			if !r.withinUntil(t, loc, ignoreUntil) {
 				return time.Time{}, false
 			}
 			if r.interval == 1 {
 				if r.hasByDay && r.byDay&(1<<uint(t.Weekday())) == 0 {
-					t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+					t = advanceNextDay(t, loc)
 					continue
 				}
 				if r.hasByHour && r.byHour&(uint32(1)<<uint(t.Hour())) == 0 {
-					t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
+					t = advanceNextHour(t, loc)
 					continue
 				}
 			}
-			if (!r.hasByDay || r.byDay&(1<<uint(t.Weekday())) != 0) && r.matchesHourAndMinute(t.Hour(), t.Minute()) {
+			if t.After(after) && (!r.hasByDay || r.byDay&(1<<uint(t.Weekday())) != 0) &&
+				r.matchesHourAndMinute(t.Hour(), t.Minute()) {
 				return t, true
 			}
 			t = t.Add(step)
@@ -536,16 +601,16 @@ func (r *rruleSpec) next(after time.Time, ignoreUntil bool) (time.Time, bool) {
 		return time.Time{}, false
 
 	case rruleHourly:
-		hourStart := time.Date(after.Year(), after.Month(), after.Day(), after.Hour(), 0, 0, 0, loc)
+		hourStart := base.Add(-time.Duration(base.Minute()) * time.Minute)
 		step := time.Duration(r.interval) * time.Hour
-		for !hourStart.After(limitTime) {
+		for iter := 0; !hourStart.After(limitTime) && iter < maxScheduleIterations; iter++ {
 			if !ignoreUntil && r.hasUntil && hourStart.After(r.untilUpperBound(loc)) {
 				return time.Time{}, false
 			}
 			dayOK := !r.hasByDay || r.byDay&(1<<uint(hourStart.Weekday())) != 0
 			hourOK := !r.hasByHour || r.byHour&(uint32(1)<<uint(hourStart.Hour())) != 0
 			if dayOK && hourOK {
-				if cand, ok := r.firstMinuteInHour(hourStart, after.Minute(), base, loc, ignoreUntil); ok {
+				if cand, ok := r.firstMinuteInHour(hourStart, after.Minute(), after, loc, ignoreUntil); ok {
 					return cand, true
 				}
 			}
@@ -562,7 +627,7 @@ func (r *rruleSpec) next(after time.Time, ignoreUntil bool) (time.Time, bool) {
 			if r.hasByDay && r.byDay&(1<<uint(day.Weekday())) == 0 {
 				continue
 			}
-			if cand, ok := r.firstTimeInDay(day, after.Hour(), after.Minute(), base, loc, ignoreUntil); ok {
+			if cand, ok := r.firstTimeInDay(day, after.Hour(), after.Minute(), after, loc, ignoreUntil); ok {
 				return cand, true
 			}
 		}
@@ -584,7 +649,7 @@ func (r *rruleSpec) next(after time.Time, ignoreUntil bool) (time.Time, bool) {
 				} else if day.Weekday() != after.Weekday() {
 					continue
 				}
-				if cand, ok := r.firstTimeInDay(day, after.Hour(), after.Minute(), base, loc, ignoreUntil); ok {
+				if cand, ok := r.firstTimeInDay(day, after.Hour(), after.Minute(), after, loc, ignoreUntil); ok {
 					return cand, true
 				}
 			}
@@ -596,15 +661,17 @@ func (r *rruleSpec) next(after time.Time, ignoreUntil bool) (time.Time, bool) {
 func (r *rruleSpec) firstMinuteInHour(
 	hourStart time.Time,
 	defaultMin int,
-	base time.Time,
+	after time.Time,
 	loc *time.Location,
 	ignoreUntil bool,
 ) (time.Time, bool) {
 	if !r.hasByMinute {
-		cand := time.Date(
-			hourStart.Year(), hourStart.Month(), hourStart.Day(), hourStart.Hour(), defaultMin, 0, 0, loc,
-		)
-		if cand.After(base) && r.withinUntil(cand, loc, ignoreUntil) {
+		if defaultMin < hourStart.Minute() {
+			return time.Time{}, false
+		}
+		cand := hourStart.Add(time.Duration(defaultMin-hourStart.Minute()) * time.Minute)
+		if cand.Hour() == hourStart.Hour() && cand.Minute() == defaultMin &&
+			cand.After(after) && r.withinUntil(cand, loc, ignoreUntil) {
 			return cand, true
 		}
 		return time.Time{}, false
@@ -613,8 +680,11 @@ func (r *rruleSpec) firstMinuteInHour(
 		if r.byMinute&(uint64(1)<<uint(m)) == 0 {
 			continue
 		}
-		cand := time.Date(hourStart.Year(), hourStart.Month(), hourStart.Day(), hourStart.Hour(), m, 0, 0, loc)
-		if !cand.After(base) {
+		if m < hourStart.Minute() {
+			continue
+		}
+		cand := hourStart.Add(time.Duration(m-hourStart.Minute()) * time.Minute)
+		if cand.Hour() != hourStart.Hour() || cand.Minute() != m || !cand.After(after) {
 			continue
 		}
 		if !r.withinUntil(cand, loc, ignoreUntil) {
@@ -629,20 +699,26 @@ func (r *rruleSpec) firstTimeInDay(
 	day time.Time,
 	defaultHour int,
 	defaultMin int,
-	base time.Time,
+	after time.Time,
 	loc *time.Location,
 	ignoreUntil bool,
 ) (time.Time, bool) {
 	if !r.hasByHour {
 		hStart := time.Date(day.Year(), day.Month(), day.Day(), defaultHour, 0, 0, 0, loc)
-		return r.firstMinuteInHour(hStart, defaultMin, base, loc, ignoreUntil)
+		if hStart.Hour() != defaultHour {
+			return time.Time{}, false
+		}
+		return r.firstMinuteInHour(hStart, defaultMin, after, loc, ignoreUntil)
 	}
 	for h := 0; h < 24; h++ {
 		if r.byHour&(uint32(1)<<uint(h)) == 0 {
 			continue
 		}
 		hStart := time.Date(day.Year(), day.Month(), day.Day(), h, 0, 0, 0, loc)
-		if cand, ok := r.firstMinuteInHour(hStart, defaultMin, base, loc, ignoreUntil); ok {
+		if hStart.Hour() != h {
+			continue
+		}
+		if cand, ok := r.firstMinuteInHour(hStart, defaultMin, after, loc, ignoreUntil); ok {
 			return cand, true
 		}
 		if !ignoreUntil && r.hasUntil && hStart.After(r.untilUpperBound(loc)) {

@@ -3,6 +3,7 @@
 package migrations
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"embed"
@@ -17,7 +18,7 @@ import (
 )
 
 // LatestVersion is the highest migration version understood by this binary.
-const LatestVersion = 4
+const LatestVersion = 5
 
 // Files holds all embedded numbered SQL migration scripts.
 //
@@ -83,6 +84,23 @@ func Apply(db *sql.DB) (int, error) {
 		return 0, err
 	}
 
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("acquire migration conn: %w", err)
+	}
+	defer conn.Close()
+
+	if err := beginImmediateWithRetry(ctx, conn); err != nil {
+		return 0, fmt.Errorf("begin immediate migration tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		}
+	}()
+
 	const ensureLedger = `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version INTEGER PRIMARY KEY,
@@ -90,11 +108,11 @@ func Apply(db *sql.DB) (int, error) {
 			checksum TEXT NOT NULL,
 			applied_at TEXT NOT NULL
 		);`
-	if _, err := db.Exec(ensureLedger); err != nil {
+	if _, err := conn.ExecContext(ctx, ensureLedger); err != nil {
 		return 0, fmt.Errorf("ensure schema_migrations: %w", err)
 	}
 
-	applied, maxApplied, err := loadApplied(db)
+	applied, maxApplied, err := loadAppliedConn(ctx, conn)
 	if err != nil {
 		return 0, err
 	}
@@ -102,41 +120,73 @@ func Apply(db *sql.DB) (int, error) {
 		return maxApplied, fmt.Errorf("%w: db=%d binary=%d",
 			ErrUnknownSchemaVersion, maxApplied, LatestVersion)
 	}
+	for _, m := range list {
+		if existingSum, ok := applied[m.Version]; ok && existingSum != m.Checksum {
+			return maxApplied, fmt.Errorf("%w: version %d (%s)", ErrChecksumMismatch, m.Version, m.Name)
+		}
+	}
 
 	current := maxApplied
 	for _, m := range list {
-		if existingSum, ok := applied[m.Version]; ok {
-			if existingSum != m.Checksum {
-				return current, fmt.Errorf("%w: version %d (%s)", ErrChecksumMismatch, m.Version, m.Name)
-			}
+		if _, ok := applied[m.Version]; ok {
 			continue
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			return current, fmt.Errorf("begin migration %04d: %w", m.Version, err)
-		}
-		if _, err := tx.Exec(m.SQL); err != nil {
-			_ = tx.Rollback()
+		if _, err := conn.ExecContext(ctx, m.SQL); err != nil {
 			return current, fmt.Errorf("exec migration %s: %w", m.Name, err)
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		if _, err := tx.Exec(
+		if _, err := conn.ExecContext(
+			ctx,
 			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
 			m.Version, m.Name, m.Checksum, now,
 		); err != nil {
-			_ = tx.Rollback()
 			return current, fmt.Errorf("record migration %s: %w", m.Name, err)
 		}
-		if err := tx.Commit(); err != nil {
-			return current, fmt.Errorf("commit migration %s: %w", m.Name, err)
+		if m.Version > current {
+			current = m.Version
 		}
-		current = m.Version
 	}
+
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return current, fmt.Errorf("commit migrations: %w", err)
+	}
+	committed = true
 	return current, nil
 }
 
-func loadApplied(db *sql.DB) (map[int]string, int, error) {
-	rows, err := db.Query(`SELECT version, checksum FROM schema_migrations`)
+func beginImmediateWithRetry(ctx context.Context, conn *sql.Conn) error {
+	const maxAttempts = 40
+	delay := 5 * time.Millisecond
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isSQLiteBusyError(err) {
+			return err
+		}
+		time.Sleep(delay)
+		if delay < 100*time.Millisecond {
+			delay *= 2
+		}
+	}
+	return lastErr
+}
+
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "sqlite_busy") ||
+		strings.Contains(lower, "database is locked") ||
+		strings.Contains(lower, "database table is locked")
+}
+
+func loadAppliedConn(ctx context.Context, conn *sql.Conn) (map[int]string, int, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations`)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query schema_migrations: %w", err)
 	}
