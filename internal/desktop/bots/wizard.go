@@ -36,19 +36,14 @@ func CreationWizardView(props WizardProps) ui.Element {
 		templates = BuiltInTemplates()
 	}
 
-	modeSig := ui.NewSignal("blank")
-	nameSig := ui.NewSignal("")
-	agentSig := ui.NewSignal("codex")
-	purposeSig := ui.NewSignal("")
-	errSig := ui.NewSignal("")
-	selectedTpl := ui.NewSignal(templates[0].ID)
-	var initSkills []string
-	for _, sk := range templates[0].Skills {
-		if sk.Enabled {
-			initSkills = append(initSkills, sk.Name)
-		}
-	}
-	selectedSkills := ui.NewSet(initSkills...)
+	draft := mod.State.ensureWizardDraft(templates)
+	modeSig := draft.mode
+	nameSig := draft.name
+	agentSig := draft.agent
+	purposeSig := draft.purpose
+	errSig := draft.err
+	selectedTpl := draft.selectedTpl
+	selectedSkills := draft.selectedSkills
 
 	root := ui.Column().Role(ui.RoleDialog).Label("New bot wizard").Style(
 		botsCardAttrs(t, s.Padding(pad*1.5), s.Gap(pad), s.Radius(pad))...,
@@ -72,6 +67,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 				ui.Spacer()
 				actionChip(t, "Close", "Close new bot wizard", false, false, func() {
 					mod.State.WizardOpen.Set(false)
+					mod.State.ResetWizardDraft()
 				})
 			})
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,8 +29,32 @@ type daemonBotRecord struct {
 	PermissionMode       string            `json:"permission_mode"`
 	Folder               string            `json:"folder"`
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals"`
+	LookAroundEnabled    bool              `json:"look_around_enabled"`
+	TidyUpEnabled        bool              `json:"tidy_up_enabled"`
+	SkillLearningEnabled bool              `json:"skill_learning_enabled"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides"`
 	Paused               bool              `json:"paused"`
+}
+
+type daemonPendingApproval struct {
+	RequestID     string `json:"request_id"`
+	RunID         string `json:"run_id"`
+	StepID        string `json:"step_id"`
+	BotID         string `json:"bot_id"`
+	Action        string `json:"action"`
+	RequiredLevel string `json:"required_level"`
+	Reason        string `json:"reason"`
+	Preview       struct {
+		Summary        string `json:"summary"`
+		CommandPreview string `json:"command_preview"`
+	} `json:"preview"`
+}
+
+type daemonBotDetails struct {
+	rec       daemonBotRecord
+	hasRec    bool
+	itemsView []botsui.WorkItemView
+	needs     []botsui.NeedRow
 }
 
 type daemonBotItem struct {
@@ -59,6 +84,7 @@ type shellDaemonBotActions struct {
 
 	mu            sync.Mutex
 	lastCreateReq *botsui.CreateBotRequest
+	hydrating     bool
 	hydrated      bool
 }
 
@@ -138,6 +164,9 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 			"template_id": templateID,
 			"soul":        strings.TrimSpace(req.Purpose),
 		}
+		if len(req.SelectedSkills) > 0 {
+			params["selected_skills"] = append([]string(nil), req.SelectedSkills...)
+		}
 		createErr = client.Call(ctx, rpcv1.MethodBotCreate, params, &created)
 		if createErr == nil {
 			break
@@ -202,6 +231,7 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 			FirstMsg:     botsui.KickoffDone,
 		})
 		mod.State.WizardOpen.Set(false)
+		mod.State.ResetWizardDraft()
 		mod.State.Notice.Set(fmt.Sprintf("Created bot %s", created.Name))
 		a.sh.OpenBotHomePane(created.ID)
 		a.sh.bumpBots()
@@ -232,17 +262,18 @@ func (a *shellDaemonBotActions) failKickoff(
 }
 
 func (a *shellDaemonBotActions) OpenBotHome(botID string) {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(botID) == "" {
+	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
 		return
 	}
-	if !a.sh.wb.ade.DaemonConnected() {
+	cleanID := strings.TrimSpace(botID)
+	if cleanID == "" {
 		return
 	}
-	go a.hydrateBotDetails(strings.TrimSpace(botID))
+	go a.hydrateBotDetails(cleanID)
 }
 
 func (a *shellDaemonBotActions) OpenChiefOfStaff() {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.wb.ade.DaemonConnected() {
+	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
 		return
 	}
 	go a.refreshChiefOfStaff()
@@ -277,6 +308,9 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 			"model":                  strings.TrimSpace(data.Model),
 			"permission_mode":        strings.TrimSpace(data.PermissionMode),
 			"allow_worker_approvals": data.AllowWorkerApprovals,
+			"look_around_enabled":    data.LookAroundEnabled,
+			"tidy_up_enabled":        data.TidyUpEnabled,
+			"skill_learning_enabled": data.SkillLearningEnabled,
 			"cli_home_overrides":     overrides,
 			"replace_cli_overrides":  true,
 			"paused":                 data.Paused,
@@ -337,18 +371,51 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 			return
 		}
 		summaries, _ := a.fetchBotSummaries(ctx, client)
+		nextID := ""
+		if len(summaries) > 0 {
+			if mod := a.sh.wb.ade.BotsModule(); mod != nil {
+				curSelected := mod.State.SelectedBotID.Peek()
+				if curSelected != "" && curSelected != botID {
+					for _, s := range summaries {
+						if s.ID == curSelected {
+							nextID = curSelected
+							break
+						}
+					}
+				}
+			}
+			if nextID == "" {
+				nextID = summaries[0].ID
+			}
+		}
+		var nextDetails daemonBotDetails
+		if nextID != "" {
+			nextDetails = a.fetchBotDetails(ctx, client, nextID)
+		}
 		a.sh.postUI(func() {
 			mod := a.sh.wb.ade.BotsModule()
 			if mod == nil {
 				return
 			}
 			mod.State.Bots.Set(summaries)
-			if mod.State.SelectedBotID.Peek() == botID {
-				nextID := ""
-				if len(summaries) > 0 {
-					nextID = summaries[0].ID
-				}
+			if len(summaries) == 0 {
+				mod.State.SelectedBotID.Set("")
+				mod.State.Settings.Set(botsui.BotSettingsData{})
+				mod.State.WorkItems.Set(nil)
+				mod.State.NeedsYou.Set(nil)
+				mod.State.ActiveItemID.Set("")
+			} else {
 				mod.State.SelectedBotID.Set(nextID)
+				if nextDetails.hasRec {
+					mod.State.Settings.Set(buildBotSettingsData(nextDetails.rec))
+					mod.State.WorkItems.Set(nextDetails.itemsView)
+					mod.State.NeedsYou.Set(nextDetails.needs)
+				} else {
+					mod.State.Settings.Set(botsui.BotSettingsData{})
+					mod.State.WorkItems.Set(nil)
+					mod.State.NeedsYou.Set(nil)
+				}
+				mod.State.ActiveItemID.Set("")
 			}
 			mod.State.SettingsOpen.Set(false)
 			mod.State.SettingsPage.Set("root")
@@ -387,14 +454,14 @@ func (a *shellDaemonBotActions) decideSkillProposal(botID, proposalID, method st
 }
 
 func (a *shellDaemonBotActions) ApproveNeed(botID, approvalID string) {
-	a.resolveApprovalNeed(botID, approvalID, "allow_once")
+	a.resolveApprovalNeed(botID, approvalID, "approve", true)
 }
 
 func (a *shellDaemonBotActions) DenyNeed(botID, approvalID string) {
-	a.resolveApprovalNeed(botID, approvalID, "deny")
+	a.resolveApprovalNeed(botID, approvalID, "deny", false)
 }
 
-func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision string) {
+func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision string, singleUse bool) {
 	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || strings.TrimSpace(approvalID) == "" {
 		return
 	}
@@ -406,14 +473,22 @@ func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision 
 			a.setBotNotice("Approval action failed: " + err.Error())
 			return
 		}
-		if err := client.Call(ctx, rpcv1.MethodApprovalResolve, map[string]any{
+		params := map[string]any{
 			"request_id": approvalID,
 			"decision":   decision,
-		}, nil); err != nil {
+			"actor":      "owner",
+		}
+		if singleUse {
+			params["single_use"] = true
+		}
+		if err := client.Call(ctx, rpcv1.MethodApprovalResolve, params, nil); err != nil {
 			a.setBotNotice("Approval action failed: " + err.Error())
 			return
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
+		if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State.ChiefOfStaffOpen.Peek() {
+			a.refreshChiefOfStaffWithClient(ctx, client)
+		}
 	}()
 }
 
@@ -431,7 +506,7 @@ func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
 		}
 		if err := client.Call(ctx, rpcv1.MethodBotItemComment, map[string]any{
 			"item_uid": itemID,
-			"body":     strings.TrimSpace(answer),
+			"text":     strings.TrimSpace(answer),
 			"actor":    map[string]any{"kind": "owner", "id": "owner"},
 		}, nil); err != nil {
 			a.setBotNotice("Reply failed: " + err.Error())
@@ -453,12 +528,22 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 			a.setBotNotice("Snooze failed: " + err.Error())
 			return
 		}
-		if err := client.Call(ctx, rpcv1.MethodBotItemSet, map[string]any{
-			"item_uid": itemID,
-			"status":   "waiting",
-			"note":     "Snoozed " + strings.TrimSpace(duration),
-			"actor":    map[string]any{"kind": "owner", "id": "owner"},
-		}, nil); err != nil {
+		var shown struct {
+			Item struct {
+				Version int64 `json:"version"`
+			} `json:"item"`
+		}
+		_ = client.Call(ctx, rpcv1.MethodBotItemShow, map[string]any{"item_uid": itemID}, &shown)
+		until := time.Now().UTC().Add(parseSnoozeDuration(duration)).Format(time.RFC3339)
+		params := map[string]any{
+			"item_uid":      itemID,
+			"snoozed_until": until,
+			"actor":         map[string]any{"kind": "owner", "id": "owner"},
+		}
+		if shown.Item.Version > 0 {
+			params["expected_version"] = shown.Item.Version
+		}
+		if err := client.Call(ctx, rpcv1.MethodBotItemSnooze, params, nil); err != nil {
 			a.setBotNotice("Snooze failed: " + err.Error())
 			return
 		}
@@ -466,22 +551,52 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 	}()
 }
 
-func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
-	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil {
-		return
+func parseSnoozeDuration(raw string) time.Duration {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return time.Hour
 	}
-	a.mu.Lock()
-	if a.hydrated {
-		a.mu.Unlock()
-		return
+	if strings.HasSuffix(s, "d") {
+		if n, err := strconv.Atoi(strings.TrimSuffix(s, "d")); err == nil && n > 0 {
+			return time.Duration(n) * 24 * time.Hour
+		}
 	}
-	a.hydrated = true
-	a.mu.Unlock()
+	if strings.HasSuffix(s, "w") {
+		if n, err := strconv.Atoi(strings.TrimSuffix(s, "w")); err == nil && n > 0 {
+			return time.Duration(n) * 7 * 24 * time.Hour
+		}
+	}
+	if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return d
+	}
+	return time.Hour
+}
 
+func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
+	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
+		return
+	}
 	if !a.sh.wb.ade.DaemonConnected() && !hasPersistedBotDirs(a.sh.effectiveDataDir()) {
 		return
 	}
+	a.mu.Lock()
+	if a.hydrated || a.hydrating {
+		a.mu.Unlock()
+		return
+	}
+	a.hydrating = true
+	a.mu.Unlock()
+
 	go func() {
+		ok := false
+		defer func() {
+			a.mu.Lock()
+			a.hydrating = false
+			if ok {
+				a.hydrated = true
+			}
+			a.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
@@ -492,56 +607,71 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 		if err != nil {
 			return
 		}
+		ok = true
+		if len(summaries) > 0 {
+			targetID := ""
+			if mod := a.sh.wb.ade.BotsModule(); mod != nil {
+				targetID = mod.State.SelectedBotID.Peek()
+			}
+			if targetID == "" {
+				targetID = summaries[0].ID
+			}
+			a.refreshBotsAndDetails(ctx, client, targetID)
+			return
+		}
 		a.sh.postUI(func() {
 			mod := a.sh.wb.ade.BotsModule()
 			if mod == nil {
 				return
 			}
 			mod.State.Bots.Set(summaries)
-			if mod.State.SelectedBotID.Peek() == "" && len(summaries) > 0 {
-				mod.State.SelectedBotID.Set(summaries[0].ID)
-			}
 			a.sh.bumpBots()
 		})
 	}()
 }
 
 func (a *shellDaemonBotActions) hydrateBotDetails(botID string) {
+	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client := a.sh.wb.ade.DaemonClient()
-	if client == nil {
+	client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+	if err != nil {
 		return
 	}
 	a.refreshBotsAndDetails(ctx, client, botID)
 }
 
-func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, client *ipc.Client, botID string) {
-	summaries, _ := a.fetchBotSummaries(ctx, client)
-	var rec daemonBotRecord
-	hasRec := false
-	if strings.TrimSpace(botID) != "" {
-		if err := client.Call(ctx, rpcv1.MethodBotGet, map[string]any{"bot_id": botID}, &rec); err == nil {
-			hasRec = true
-		}
+func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc.Client, botID string) daemonBotDetails {
+	cleanBotID := strings.TrimSpace(botID)
+	if cleanBotID == "" {
+		return daemonBotDetails{}
+	}
+	var out daemonBotDetails
+	if err := client.Call(ctx, rpcv1.MethodBotGet, map[string]any{"bot_id": cleanBotID}, &out.rec); err == nil {
+		out.hasRec = true
 	}
 	var itemListRes struct {
 		Items []daemonBotItem `json:"items"`
 	}
-	if strings.TrimSpace(botID) != "" {
-		_ = client.Call(ctx, rpcv1.MethodBotItemList, map[string]any{"bot_id": botID, "limit": 100}, &itemListRes)
-	}
+	_ = client.Call(ctx, rpcv1.MethodBotItemList, map[string]any{"bot_id": cleanBotID, "limit": 100}, &itemListRes)
 	var propListRes struct {
 		Proposals []daemonSkillProposal `json:"proposals"`
 	}
-	if strings.TrimSpace(botID) != "" {
-		_ = client.Call(ctx, rpcv1.MethodBotSkillProposalList, map[string]any{"bot_id": botID, "status": "pending"}, &propListRes)
-	}
+	_ = client.Call(ctx, rpcv1.MethodBotSkillProposalList, map[string]any{"bot_id": cleanBotID, "status": "pending"}, &propListRes)
+	pendingApprovals := a.fetchPendingApprovals(ctx, client)
 
-	itemsView := make([]botsui.WorkItemView, 0, len(itemListRes.Items))
-	needs := make([]botsui.NeedRow, 0, len(itemListRes.Items)+len(propListRes.Proposals))
+	out.itemsView = make([]botsui.WorkItemView, 0, len(itemListRes.Items))
+	out.needs = make([]botsui.NeedRow, 0, len(itemListRes.Items)+len(propListRes.Proposals)+len(pendingApprovals))
+	for _, p := range pendingApprovals {
+		if strings.TrimSpace(p.BotID) != cleanBotID {
+			continue
+		}
+		out.needs = append(out.needs, needRowFromApproval(p, out.rec.Name))
+	}
 	for _, it := range itemListRes.Items {
-		itemsView = append(itemsView, botsui.WorkItemView{
+		out.itemsView = append(out.itemsView, botsui.WorkItemView{
 			ID:           it.UID,
 			BotID:        it.BotID,
 			Number:       it.Number,
@@ -552,10 +682,10 @@ func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, clien
 			SnoozedUntil: it.SnoozedUntil,
 		})
 		if it.Status == "needs-you" {
-			needs = append(needs, botsui.NeedRow{
+			out.needs = append(out.needs, botsui.NeedRow{
 				Key:        "item:" + it.UID,
 				BotID:      it.BotID,
-				BotName:    rec.Name,
+				BotName:    out.rec.Name,
 				Kind:       botsui.NeedItem,
 				Title:      it.Title,
 				Detail:     it.Description,
@@ -565,10 +695,10 @@ func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, clien
 		}
 	}
 	for _, p := range propListRes.Proposals {
-		needs = append(needs, botsui.NeedRow{
+		out.needs = append(out.needs, botsui.NeedRow{
 			Key:           "prop:" + p.ID,
 			BotID:         p.BotID,
-			BotName:       rec.Name,
+			BotName:       out.rec.Name,
 			Kind:          botsui.NeedSkillProposal,
 			Title:         "Skill proposal: " + p.SkillName,
 			Detail:        p.Summary,
@@ -577,6 +707,43 @@ func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, clien
 			ProposalDiff:  p.ContentMD,
 		})
 	}
+	return out
+}
+
+func (a *shellDaemonBotActions) fetchPendingApprovals(ctx context.Context, client *ipc.Client) []daemonPendingApproval {
+	var res struct {
+		Approvals []daemonPendingApproval `json:"approvals"`
+	}
+	if err := client.Call(ctx, rpcv1.MethodApprovalList, map[string]any{}, &res); err != nil {
+		return nil
+	}
+	return res.Approvals
+}
+
+func needRowFromApproval(p daemonPendingApproval, botName string) botsui.NeedRow {
+	title := strings.TrimSpace(p.Preview.Summary)
+	if title == "" {
+		title = strings.TrimSpace(p.Action)
+	}
+	if title == "" {
+		title = "Approval required"
+	}
+	return botsui.NeedRow{
+		Key:         "appr:" + p.RequestID,
+		BotID:       p.BotID,
+		BotName:     botName,
+		Kind:        botsui.NeedApproval,
+		Approval:    true,
+		Title:       title,
+		Detail:      strings.TrimSpace(p.Reason),
+		CommandChip: strings.TrimSpace(p.Preview.CommandPreview),
+		ApprovalID:  p.RequestID,
+	}
+}
+
+func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, client *ipc.Client, botID string) {
+	summaries, _ := a.fetchBotSummaries(ctx, client)
+	details := a.fetchBotDetails(ctx, client, botID)
 
 	a.sh.postUI(func() {
 		mod := a.sh.wb.ade.BotsModule()
@@ -586,22 +753,32 @@ func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, clien
 		if summaries != nil {
 			mod.State.Bots.Set(summaries)
 		}
-		if hasRec && (mod.State.SelectedBotID.Peek() == "" || mod.State.SelectedBotID.Peek() == rec.ID) {
-			mod.State.Settings.Set(buildBotSettingsData(rec))
-			mod.State.WorkItems.Set(itemsView)
-			mod.State.NeedsYou.Set(needs)
+		if details.hasRec && (mod.State.SelectedBotID.Peek() == "" || mod.State.SelectedBotID.Peek() == details.rec.ID) {
+			if mod.State.SelectedBotID.Peek() == "" {
+				mod.State.SelectedBotID.Set(details.rec.ID)
+			}
+			mod.State.Settings.Set(buildBotSettingsData(details.rec))
+			mod.State.WorkItems.Set(details.itemsView)
+			mod.State.NeedsYou.Set(details.needs)
 		}
 		a.sh.bumpBots()
 	})
 }
 
 func (a *shellDaemonBotActions) refreshChiefOfStaff() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	client := a.sh.wb.ade.DaemonClient()
-	if client == nil {
+	if a.sh == nil || a.sh.wb == nil || a.sh.wb.ade == nil || !a.sh.BotsEnabled() {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+	if err != nil {
+		return
+	}
+	a.refreshChiefOfStaffWithClient(ctx, client)
+}
+
+func (a *shellDaemonBotActions) refreshChiefOfStaffWithClient(ctx context.Context, client *ipc.Client) {
 	summaries, _ := a.fetchBotSummaries(ctx, client)
 	botNames := make(map[string]string, len(summaries))
 	for _, b := range summaries {
@@ -611,7 +788,12 @@ func (a *shellDaemonBotActions) refreshChiefOfStaff() {
 		Items []daemonBotItem `json:"items"`
 	}
 	_ = client.Call(ctx, rpcv1.MethodBotItemList, map[string]any{"include_closed": true, "limit": 100}, &itemListRes)
+	pendingApprovals := a.fetchPendingApprovals(ctx, client)
+
 	var digest botsui.ChiefOfStaffDigest
+	for _, p := range pendingApprovals {
+		digest.Needs = append(digest.Needs, needRowFromApproval(p, botNames[p.BotID]))
+	}
 	for _, it := range itemListRes.Items {
 		name := botNames[it.BotID]
 		entry := botsui.DigestEntry{
@@ -728,16 +910,19 @@ func buildBotSettingsData(b daemonBotRecord) botsui.BotSettingsData {
 		PiAgentDir:           b.CLIHomeOverrides["pi"],
 		GeminiDir:            b.CLIHomeOverrides["agy"],
 		AllowWorkerApprovals: b.AllowWorkerApprovals,
+		LookAroundEnabled:    b.LookAroundEnabled,
+		TidyUpEnabled:        b.TidyUpEnabled,
+		SkillLearningEnabled: b.SkillLearningEnabled,
 		SoulText:             soulText,
 		MemoryText:           memText,
 		Paused:               b.Paused,
 	}
 }
 
-func slugifyBotName(name, fallback string) string {
+func slugifyRaw(raw string) string {
 	var b strings.Builder
 	prevDash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			prevDash = false
@@ -746,14 +931,32 @@ func slugifyBotName(name, fallback string) string {
 			prevDash = true
 		}
 	}
-	slug := strings.Trim(b.String(), "-")
-	if slug != "" {
-		return slug
+	return strings.Trim(b.String(), "-")
+}
+
+func isWindowsReservedBotSlug(slug string) bool {
+	switch strings.ToUpper(slug) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
 	}
-	if clean := strings.Trim(strings.ToLower(strings.TrimSpace(fallback)), "-"); clean != "" {
-		return clean
+}
+
+func slugifyBotName(name, fallback string) string {
+	slug := slugifyRaw(name)
+	if slug == "" {
+		slug = slugifyRaw(fallback)
 	}
-	return "bot"
+	if slug == "" {
+		return "bot"
+	}
+	if isWindowsReservedBotSlug(slug) {
+		return slug + "-bot"
+	}
+	return slug
 }
 
 func nextUniqueSlug(base string, existing map[string]bool, attempt int) string {
@@ -991,9 +1194,10 @@ func (sh *Shell) failChatSendUI(sess *chatui.SessionState, msg string) {
 	}
 }
 
-func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) {
+func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) string {
 	var qRes struct {
-		Cards []struct {
+		QueueRevision string `json:"queue_revision"`
+		Cards         []struct {
 			MessageID    string `json:"message_id"`
 			State        string `json:"state"`
 			DeliveryMode string `json:"delivery_mode"`
@@ -1003,7 +1207,7 @@ func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, ses
 		} `json:"cards"`
 	}
 	if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes); err != nil {
-		return
+		return ""
 	}
 	items := make([]chatui.QueuedMessage, 0, len(qRes.Cards))
 	for _, c := range qRes.Cards {
@@ -1020,12 +1224,54 @@ func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, ses
 			HoldReason:   c.HoldReason,
 		})
 	}
+	rev := strings.TrimSpace(qRes.QueueRevision)
 	update := func() {
 		sess.Queue.Set(items)
+		if sess.QueueRevision != nil {
+			sess.QueueRevision.Set(rev)
+		}
 	}
 	if !sess.Post(update) {
 		sh.postUI(update)
 	}
+	return rev
+}
+
+func (sh *Shell) sendAllQueuedChatAsync(sess *chatui.SessionState) {
+	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err != nil {
+			sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
+			return
+		}
+		rev := ""
+		if sess.QueueRevision != nil {
+			rev = strings.TrimSpace(sess.QueueRevision.Peek())
+		}
+		if rev == "" {
+			var qRes struct {
+				QueueRevision string `json:"queue_revision"`
+			}
+			if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes); err != nil {
+				sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
+				return
+			}
+			rev = strings.TrimSpace(qRes.QueueRevision)
+		}
+		if err := client.Call(ctx, rpcv1.MethodChatQueueSendAll, map[string]any{
+			"session_id":        sess.SessionID,
+			"expected_revision": rev,
+		}, nil); err != nil {
+			sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
+			return
+		}
+		sh.refreshChatQueueUI(ctx, client, sess)
+	}()
 }
 
 func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {

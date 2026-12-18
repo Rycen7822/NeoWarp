@@ -1,4 +1,4 @@
-import { assert, choice, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
 import { createGoHost } from "./go_bridge";
 
 type ChatAct =
@@ -86,11 +86,11 @@ export const chatUiRewindFindTest = test<ChatAct, ChatState, { chat: typeof chat
     const r = raw as ChatReply;
     assert(!r.panicked, "no-panic", `${sent.action.op} panicked: ${r.panic ?? ""}`);
     assert(r.ok, "action-ok", `${sent.action.op} failed: ${r.error ?? ""}`);
-    if (sent.action.op === "append_row" && sent.action.emptyId && r.rowOverwritten) {
-      knownBug("BUG-CHAT-11-auto-id-no-collision", { issue: "tear-audit-2026-12-18" });
+    if (sent.action.op === "append_row" && sent.action.emptyId) {
+      assert(!r.rowOverwritten, "auto-id-no-collision", "Empty-ID AppendRow collided with an existing row");
     }
-    if (sent.action.op === "find_step" && r.jumpedMissingId) {
-      knownBug("BUG-CHAT-10-find-no-jump-rewound-row", { issue: "tear-audit-2026-12-18" });
+    if (sent.action.op === "find_step") {
+      assert(!r.jumpedMissingId, "find-no-jump-rewound-row", "StepFindMatch jumped to a deleted/rewound row");
     }
   },
   check(w) {
@@ -101,9 +101,11 @@ export const chatUiRewindFindTest = test<ChatAct, ChatState, { chat: typeof chat
       "find-index-in-bounds",
       `Find ActiveIndex=${snap.findActiveIdx} out of bounds for total=${snap.findTotal}`,
     );
-    if (snap.findHasDeletedMatch) {
-      knownBug("BUG-CHAT-10-find-invalidated-on-rewind", { issue: "tear-audit-2026-12-18" });
-    }
+    assert(
+      !snap.findHasDeletedMatch,
+      "find-invalidated-on-rewind",
+      "Find result still contains deleted/rewound match",
+    );
     if (w.state.initialListMounts > 0) {
       assert(
         snap.listMounts === w.state.initialListMounts,
@@ -185,9 +187,7 @@ interface PathBSnap {
   reactiveDetail?: string;
 }
 
-interface PathBState {
-  usedDirectWsClear: boolean;
-}
+type PathBState = Record<string, never>;
 
 const pathBHost = createGoHost<PathBAct, PathBReply, PathBSnap>("pathb_cover_panechat");
 
@@ -199,7 +199,7 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
   bug: "planted_cover_leak",
   maxSteps: 12,
   hosts: { shell: pathBHost },
-  state: () => ({ usedDirectWsClear: false }),
+  state: () => ({}),
   choices(w): Choice<PathBAct>[] {
     const snap = w.snapshots.shell;
     const out: Choice<PathBAct>[] = [
@@ -243,9 +243,6 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
     return out;
   },
   act(w, a) {
-    if (a.op === "ws_clear_cover_direct") {
-      w.state.usedDirectWsClear = true;
-    }
     w.hosts.shell.send(a);
   },
   reply(_w, sent, raw) {
@@ -268,9 +265,11 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
         }
         break;
       case "set_cover_nonexistent":
-        if (r.activePaneCovered) {
-          knownBug("BUG-PATHB-6-cover-rejects-nonexistent-pane", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          !r.activePaneCovered,
+          "cover-rejects-nonexistent-pane",
+          "SetTerminalChatCover accepted nonexistent pane",
+        );
         break;
       case "probe_cover_toggle_focus":
         assert(
@@ -281,48 +280,32 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
         );
         break;
       case "drop_file_in_chat":
-        if ((r.dropAttachmentsAfter ?? 0) - (r.dropAttachmentsBefore ?? 0) !== 1) {
-          knownBug("BUG-PATHB-1-drop-file-single-attachment", { issue: "tear-audit-2026-12-18" });
-        }
+        assert(
+          (r.dropAttachmentsAfter ?? 0) - (r.dropAttachmentsBefore ?? 0) === 1,
+          "drop-file-single-attachment",
+          `Dropping 1 file changed attachment count from ${r.dropAttachmentsBefore} to ${r.dropAttachmentsAfter}`,
+        );
         break;
     }
   },
   check(w) {
     const snap = w.snapshots.shell;
-    const realDeadLeaks = (snap.leakedDeadCovers ?? []).filter((id) => id !== "nonexistent-pane-999");
-    if ((snap.leakedDeadCovers ?? []).includes("nonexistent-pane-999")) {
-      knownBug("BUG-PATHB-6-nonexistent-cover-leaked", { issue: "tear-audit-2026-12-18" });
-    }
     assert(
-      realDeadLeaks.length === 0,
+      (snap.leakedDeadCovers ?? []).length === 0,
       "no-leaked-cover-on-dead-pane",
-      `Dead panes still have covers: ${JSON.stringify(realDeadLeaks)}`,
+      `Dead or nonexistent panes still have covers: ${JSON.stringify(snap.leakedDeadCovers)}`,
     );
-    if (!snap.coverWorkspaceAdeSynced) {
-      if (w.state.usedDirectWsClear) {
-        knownBug("BUG-PATHB-3-ws-clear-cover-notifies-host", { issue: "tear-audit-2026-12-18" });
-      } else {
-        assert(
-          false,
-          "cover-workspace-shell-ade-sync",
-          `Workspace covers ${JSON.stringify(snap.coveredLivePanes)} desynced from ADE ` +
-            `${JSON.stringify(snap.coverSessionsInAde)}`,
-        );
-      }
-    }
-    if (snap.splitChatLeaked) {
-      if (snap.mode !== "split" && snap.inspector === "chat") {
-        knownBug("BUG-PATHB-2-panechat-setinspector-outside-split", { issue: "tear-audit-2026-12-18" });
-      } else if (snap.mode === "split" && snap.inspector !== "chat") {
-        knownBug("BUG-PATHB-4-panechat-openinspectorpane-leak", { issue: "tear-audit-2026-12-18" });
-      } else {
-        assert(
-          false,
-          "no-leaked-panechat-session",
-          `PaneChat leaked while mode=${snap.mode} inspector=${snap.inspector}`,
-        );
-      }
-    }
+    assert(
+      snap.coverWorkspaceAdeSynced,
+      "cover-workspace-shell-ade-sync",
+      `Workspace covers ${JSON.stringify(snap.coveredLivePanes)} desynced from ADE ` +
+        `${JSON.stringify(snap.coverSessionsInAde)}`,
+    );
+    assert(
+      !snap.splitChatLeaked,
+      "no-leaked-panechat-session",
+      `PaneChat leaked while mode=${snap.mode} inspector=${snap.inspector}`,
+    );
     if (snap.shouldTermBeAttached) {
       assert(
         snap.activeTermAttached,
@@ -343,16 +326,10 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
           `chatSessions=${snap.adeChatSessions}`,
       );
     }
-    if (snap.reactiveErrors > 0) {
-      if ((snap.reactiveDetail ?? "").includes("workbench.go:240")) {
-        knownBug("BUG-PATHB-5-postui-after-close-refreshgit-race", { issue: "tear-audit-2026-12-18" });
-      } else {
-        assert(
-          false,
-          "shell-reactive-clean",
-          `Shell reactive errors: ${snap.reactiveDetail ?? snap.reactiveErrors}`,
-        );
-      }
-    }
+    assert(
+      snap.reactiveErrors === 0,
+      "shell-reactive-clean",
+      `Shell reactive errors: ${snap.reactiveDetail ?? snap.reactiveErrors}`,
+    );
   },
 });

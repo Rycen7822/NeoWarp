@@ -494,9 +494,15 @@ type ADEHost struct {
 
 	chatSessions        map[string]*chatui.SessionState
 	chatDecoders        map[string]*journal.TextAppendDecoder
+	chatResyncInFlight  map[string]bool
+	chatApplyMu         sync.Mutex
 	botsMod             *botsui.Module
 	botsEnabled         bool
 	botsDaemonSuspended bool
+	botsSuspendSynced   bool
+	botsToggleGen       uint64
+	botsSuspendedGen    uint64
+	botsSuspendMu       sync.Mutex
 	keepDaemonAlive     bool
 
 	daemonClient   *ipc.Client
@@ -838,11 +844,66 @@ func (h *ADEHost) ConnectDaemon(ctx context.Context, ep *ipc.Endpoint) (*ipc.Cli
 	return h.connectDaemonWithGen(ctx, ep, false, 0, 0)
 }
 
-func (h *ADEHost) daemonFlightErrLocked(deactGen, daemonGen uint64) error {
+func (h *ADEHost) daemonDemandActiveLocked() bool {
+	return h.botsEnabled || len(h.chatSessions) > 0
+}
+
+func (h *ADEHost) clearDaemonClientStateLocked() {
+	h.daemonClient = nil
+	h.daemonEndpoint = ipc.Endpoint{}
+	h.chatDecoders = nil
+	h.botsDaemonSuspended = false
+	h.botsSuspendSynced = false
+	h.botsSuspendedGen = 0
+}
+
+func (h *ADEHost) liveDaemonClientLocked() *ipc.Client {
+	if h.daemonClient == nil {
+		return nil
+	}
+	if h.daemonClient.Closed() {
+		h.clearDaemonClientStateLocked()
+		return nil
+	}
+	return h.daemonClient
+}
+
+func (h *ADEHost) detachDaemonLocked(keepProc bool) (*ipc.Client, io.Closer) {
+	client := h.daemonClient
+	h.clearDaemonClientStateLocked()
+	var proc io.Closer
+	if keepProc {
+		h.daemonProc = nil
+	} else {
+		proc = h.daemonProc
+		h.daemonProc = nil
+	}
+	return client, proc
+}
+
+func (h *ADEHost) watchDaemonClientLocked(client *ipc.Client) {
+	if client == nil {
+		return
+	}
+	doneCh := client.Done()
+	go func() {
+		<-doneCh
+		h.mu.Lock()
+		if h.daemonClient == client {
+			h.clearDaemonClientStateLocked()
+		}
+		h.mu.Unlock()
+	}()
+}
+
+func (h *ADEHost) daemonFlightErrLocked(deactGen, daemonGen uint64, requireDemand bool) error {
 	if h.closed {
 		return ipc.ErrClientClosed
 	}
 	if h.deactivateGen != deactGen || h.daemonGen != daemonGen {
+		return ErrDeactivated
+	}
+	if requireDemand && !h.daemonDemandActiveLocked() {
 		return ErrDeactivated
 	}
 	return nil
@@ -880,7 +941,7 @@ func (h *ADEHost) connectDaemonWithGen(
 	}
 	h.mu.Lock()
 	if hasExpected {
-		if err := h.daemonFlightErrLocked(expectedDeactGen, expectedDaemonGen); err != nil {
+		if err := h.daemonFlightErrLocked(expectedDeactGen, expectedDaemonGen, true); err != nil {
 			h.mu.Unlock()
 			return nil, err
 		}
@@ -888,12 +949,11 @@ func (h *ADEHost) connectDaemonWithGen(
 		h.mu.Unlock()
 		return nil, ipc.ErrClientClosed
 	}
-	if h.daemonClient != nil {
-		c := h.daemonClient
+	if c := h.liveDaemonClientLocked(); c != nil {
 		needUnsuspend := h.botsEnabled && h.botsDaemonSuspended
 		h.mu.Unlock()
 		if needUnsuspend {
-			h.unsuspendBotsDaemon(ctx, c)
+			_ = h.reconcileBotsSuspend(ctx, c)
 		}
 		return c, nil
 	}
@@ -927,21 +987,29 @@ func (h *ADEHost) connectDaemonWithGen(
 	if err != nil {
 		return nil, fmt.Errorf("desktop: dial neowarpd %s: %w", target.Address, err)
 	}
+	if client.Closed() {
+		_ = client.Close()
+		return nil, ipc.ErrClientClosed
+	}
 
 	h.mu.Lock()
-	if err := h.daemonFlightErrLocked(gen, dGen); err != nil {
+	if err := h.daemonFlightErrLocked(gen, dGen, hasExpected); err != nil {
 		h.mu.Unlock()
 		_ = client.Close()
 		return nil, err
 	}
-	if h.daemonClient != nil {
-		existing := h.daemonClient
+	if existing := h.liveDaemonClientLocked(); existing != nil {
 		h.mu.Unlock()
 		_ = client.Close()
 		return existing, nil
 	}
 	h.daemonClient = client
 	h.daemonEndpoint = target
+	h.chatDecoders = nil
+	h.botsDaemonSuspended = false
+	h.botsSuspendSynced = false
+	h.botsSuspendedGen = 0
+	h.watchDaemonClientLocked(client)
 	h.mu.Unlock()
 	return client, nil
 }
@@ -950,28 +1018,25 @@ func (h *ADEHost) connectDaemonWithGen(
 func (h *ADEHost) DaemonClient() *ipc.Client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.daemonClient
+	return h.liveDaemonClientLocked()
 }
 
 // DaemonConnected reports whether an on-demand neowarpd IPC client is connected.
 func (h *ADEHost) DaemonConnected() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.daemonClient != nil
+	return h.liveDaemonClientLocked() != nil
 }
 
 // DisconnectDaemon closes the on-demand neowarpd IPC client connection.
 func (h *ADEHost) DisconnectDaemon() error {
 	h.mu.Lock()
-	if h.daemonClient == nil {
-		h.mu.Unlock()
+	client := h.daemonClient
+	h.clearDaemonClientStateLocked()
+	h.mu.Unlock()
+	if client == nil {
 		return nil
 	}
-	client := h.daemonClient
-	h.daemonClient = nil
-	h.daemonEndpoint = ipc.Endpoint{}
-	h.chatDecoders = nil
-	h.mu.Unlock()
 	return client.Close()
 }
 
@@ -980,7 +1045,7 @@ func (h *ADEHost) DisconnectDaemon() error {
 func (h *ADEHost) SetBotsKeepDaemonAlive(keep bool) {
 	h.mu.Lock()
 	h.keepDaemonAlive = keep
-	client := h.daemonClient
+	client := h.liveDaemonClientLocked()
 	h.mu.Unlock()
 	_ = callDaemonBounded(nil, client, methodBotRuntimeKeepAlive, map[string]any{"keep_alive": keep})
 }
@@ -1007,12 +1072,15 @@ func (h *ADEHost) EnsureDaemonRunning(ctx context.Context, ep *ipc.Endpoint) (*i
 		h.mu.Unlock()
 		return nil, ipc.ErrClientClosed
 	}
-	if h.daemonClient != nil {
-		c := h.daemonClient
+	if !h.daemonDemandActiveLocked() {
+		h.mu.Unlock()
+		return nil, ErrDeactivated
+	}
+	if c := h.liveDaemonClientLocked(); c != nil {
 		needUnsuspend := h.botsEnabled && h.botsDaemonSuspended
 		h.mu.Unlock()
 		if needUnsuspend {
-			h.unsuspendBotsDaemon(ctx, c)
+			_ = h.reconcileBotsSuspend(ctx, c)
 		}
 		return c, nil
 	}
@@ -1050,18 +1118,18 @@ func (h *ADEHost) EnsureDaemonRunning(ctx context.Context, ep *ipc.Endpoint) (*i
 			return nil, flight.err
 		}
 		h.mu.Lock()
-		if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen); err != nil {
+		if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen, true); err != nil {
 			h.mu.Unlock()
 			return nil, err
 		}
-		c := h.daemonClient
+		c := h.liveDaemonClientLocked()
 		needUnsuspend := h.botsEnabled && h.botsDaemonSuspended
 		h.mu.Unlock()
 		if c == nil {
 			return nil, ErrDeactivated
 		}
 		if needUnsuspend {
-			h.unsuspendBotsDaemon(ctx, c)
+			_ = h.reconcileBotsSuspend(ctx, c)
 		}
 		return c, nil
 	case <-ctx.Done():
@@ -1123,7 +1191,7 @@ func (h *ADEHost) runDaemonStartFlight(
 	}
 
 	h.mu.Lock()
-	if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen); err != nil {
+	if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen, true); err != nil {
 		h.mu.Unlock()
 		h.finishDaemonFlight(flight, nil, err)
 		return
@@ -1139,7 +1207,7 @@ func (h *ADEHost) runDaemonStartFlight(
 			return
 		}
 		h.mu.Lock()
-		if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen); err != nil {
+		if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen, true); err != nil {
 			h.mu.Unlock()
 			if proc != nil {
 				_ = proc.Close()
@@ -1217,8 +1285,7 @@ func (h *ADEHost) watchSpawnedDaemonLocked(proc io.Closer) {
 		if h.daemonProc == proc {
 			h.daemonProc = nil
 			staleClient = h.daemonClient
-			h.daemonClient = nil
-			h.daemonEndpoint = ipc.Endpoint{}
+			h.clearDaemonClientStateLocked()
 		}
 		h.mu.Unlock()
 		if staleClient != nil {
@@ -1311,6 +1378,9 @@ func (h *ADEHost) OpenChatSession(id, title string) *chatui.SessionState {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return nil
+	}
 	if h.chatSessions == nil {
 		h.chatSessions = make(map[string]*chatui.SessionState)
 	}
@@ -1375,18 +1445,22 @@ func (h *ADEHost) CloseChatSession(id string) {
 		if _, exists := h.chatSessions[cleanID]; exists {
 			delete(h.chatSessions, cleanID)
 			delete(h.chatDecoders, cleanID)
+			delete(h.chatResyncInFlight, cleanID)
 			if len(h.chatSessions) == 0 {
 				h.chatSessions = nil
 				h.chatDecoders = nil
+				h.chatResyncInFlight = nil
 				removedLast = true
 			}
 		}
 	}
-	shouldStopDaemon := removedLast && !h.botsEnabled && h.botsMod == nil &&
-		(h.daemonClient != nil || h.daemonProc != nil || h.daemonFlight != nil)
+	shouldStopDaemon := removedLast && !h.botsEnabled && h.botsMod == nil
 	var flightCancel context.CancelFunc
+	var client *ipc.Client
+	var proc io.Closer
 	if shouldStopDaemon {
 		flightCancel = h.cancelDaemonFlightLocked()
+		client, proc = h.detachDaemonLocked(false)
 	}
 	h.mu.Unlock()
 
@@ -1394,7 +1468,7 @@ func (h *ADEHost) CloseChatSession(id string) {
 		flightCancel()
 	}
 	if shouldStopDaemon {
-		_ = h.shutdownAndCloseDaemon(context.Background())
+		_ = closeDetachedDaemon(context.Background(), client, proc)
 	}
 }
 
@@ -1405,11 +1479,14 @@ func (h *ADEHost) CloseAllChatSessions() {
 	hadSessions := len(h.chatSessions) > 0
 	h.chatSessions = nil
 	h.chatDecoders = nil
-	shouldStopDaemon := hadSessions && !h.botsEnabled && h.botsMod == nil &&
-		(h.daemonClient != nil || h.daemonProc != nil || h.daemonFlight != nil)
+	h.chatResyncInFlight = nil
+	shouldStopDaemon := hadSessions && !h.botsEnabled && h.botsMod == nil
 	var flightCancel context.CancelFunc
+	var client *ipc.Client
+	var proc io.Closer
 	if shouldStopDaemon {
 		flightCancel = h.cancelDaemonFlightLocked()
+		client, proc = h.detachDaemonLocked(false)
 	}
 	h.mu.Unlock()
 
@@ -1417,7 +1494,7 @@ func (h *ADEHost) CloseAllChatSessions() {
 		flightCancel()
 	}
 	if shouldStopDaemon {
-		_ = h.shutdownAndCloseDaemon(context.Background())
+		_ = closeDetachedDaemon(context.Background(), client, proc)
 	}
 }
 
@@ -1426,6 +1503,10 @@ func (h *ADEHost) CloseAllChatSessions() {
 // neowarpd client is already connected, it immediately unsuspends bots runtime.
 func (h *ADEHost) EnableBots(actions botsui.BotActions) *botsui.Module {
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
 	if actions == nil {
 		actions = h.cfg.BotsActions
 	}
@@ -1435,27 +1516,69 @@ func (h *ADEHost) EnableBots(actions botsui.BotActions) *botsui.Module {
 		h.botsMod.Actions = actions
 	}
 	h.botsEnabled = true
-	client := h.daemonClient
+	h.botsToggleGen++
+	client := h.liveDaemonClientLocked()
 	mod := h.botsMod
 	h.mu.Unlock()
 
 	if client != nil {
-		h.unsuspendBotsDaemon(context.Background(), client)
+		_ = h.reconcileBotsSuspend(context.Background(), client)
 	}
 	return mod
 }
 
-func (h *ADEHost) unsuspendBotsDaemon(ctx context.Context, client *ipc.Client) {
-	if client == nil {
-		return
+func (h *ADEHost) reconcileBotsSuspend(ctx context.Context, client *ipc.Client) error {
+	if client == nil || client.Closed() {
+		return nil
 	}
-	if err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": false}); err == nil {
+	h.botsSuspendMu.Lock()
+	defer h.botsSuspendMu.Unlock()
+
+	var lastErr error
+	for range 8 {
 		h.mu.Lock()
-		if h.daemonClient == client {
-			h.botsDaemonSuspended = false
+		curClient := h.liveDaemonClientLocked()
+		if curClient == nil || curClient != client {
+			h.mu.Unlock()
+			return lastErr
+		}
+		desiredSuspended := !h.botsEnabled
+		gen := h.botsToggleGen
+		if h.botsSuspendSynced && h.botsDaemonSuspended == desiredSuspended && h.botsSuspendedGen == gen {
+			h.mu.Unlock()
+			return nil
+		}
+		h.mu.Unlock()
+
+		err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{
+			"suspended": desiredSuspended,
+		})
+		h.mu.Lock()
+		stillSame := h.liveDaemonClientLocked() == client
+		changed := h.botsToggleGen != gen
+		if err == nil && stillSame {
+			h.botsDaemonSuspended = desiredSuspended
+			h.botsSuspendSynced = true
+			h.botsSuspendedGen = gen
+			if !changed {
+				h.mu.Unlock()
+				return nil
+			}
+			h.mu.Unlock()
+			continue
+		}
+		if err != nil {
+			if stillSame || !errors.Is(err, ipc.ErrClientClosed) {
+				lastErr = err
+			}
+		}
+		if !stillSame || !changed {
+			h.mu.Unlock()
+			return lastErr
 		}
 		h.mu.Unlock()
 	}
+	return lastErr
 }
 
 // BotsModule returns the active Bots UI Module, or nil when Bots is disabled.
@@ -1486,11 +1609,16 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 	mod := h.botsMod
 	h.botsMod = nil
 	h.botsEnabled = false
-	client := h.daemonClient
+	h.botsToggleGen++
 	shouldStopDaemon := len(h.chatSessions) == 0
 	var flightCancel context.CancelFunc
+	var client *ipc.Client
+	var proc io.Closer
 	if shouldStopDaemon {
 		flightCancel = h.cancelDaemonFlightLocked()
+		client, proc = h.detachDaemonLocked(false)
+	} else {
+		client = h.liveDaemonClientLocked()
 	}
 	h.mu.Unlock()
 
@@ -1499,40 +1627,37 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 	}
 
 	var errs []error
-	if err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}); err != nil {
-		errs = append(errs, err)
-	} else if client != nil && !shouldStopDaemon {
-		h.mu.Lock()
-		if !h.botsEnabled && h.daemonClient == client {
-			h.botsDaemonSuspended = true
+	if shouldStopDaemon {
+		if err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}); err != nil {
+			errs = append(errs, err)
 		}
-		h.mu.Unlock()
+		if mod != nil {
+			mod.Suspend()
+		}
+		if err := closeDetachedDaemon(ctx, client, proc); err != nil {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
+	}
+
+	if err := h.reconcileBotsSuspend(ctx, client); err != nil {
+		errs = append(errs, err)
 	}
 	if mod != nil {
 		mod.Suspend()
 	}
-	if shouldStopDaemon {
-		if err := h.shutdownAndCloseDaemon(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
 	return errors.Join(errs...)
 }
 
-func (h *ADEHost) shutdownAndCloseDaemon(ctx context.Context) error {
-	h.mu.Lock()
-	client := h.daemonClient
-	proc := h.daemonProc
-	h.daemonProc = nil
-	h.botsDaemonSuspended = false
-	h.mu.Unlock()
-
+func closeDetachedDaemon(ctx context.Context, client *ipc.Client, proc io.Closer) error {
 	var errs []error
 	if proc != nil {
 		_ = callDaemonBounded(ctx, client, rpcv1.MethodDaemonShutdown, nil)
 	}
-	if err := h.DisconnectDaemon(); err != nil {
-		errs = append(errs, err)
+	if client != nil {
+		if err := client.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if proc != nil {
 		if err := proc.Close(); err != nil {
@@ -1606,7 +1731,7 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	appActive := h.approvalsActive
 	rwb := h.researchWB
 	pdfSvc := h.pdfSvc
-	daemon := h.daemonClient
+	daemon := h.liveDaemonClientLocked()
 	daemonProc := h.daemonProc
 	chatCount := len(h.chatSessions)
 	botsEnabled := h.botsEnabled
@@ -1686,6 +1811,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 
 	h.mu.Lock()
 	h.deactivateGen++
+	h.botsToggleGen++
 	flightCancel := h.cancelDaemonFlightLocked()
 	allLeases := h.pluginLeases
 	h.pluginLeases = make(map[string][]*extensions.RuntimeLease)
@@ -1699,11 +1825,9 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	h.botsEnabled = false
 	h.chatSessions = nil
 	h.chatDecoders = nil
+	h.chatResyncInFlight = nil
 	keepAlive := respectKeepDaemonAlive && h.keepDaemonAlive && wasBots
-	client := h.daemonClient
-	if keepAlive {
-		h.daemonProc = nil
-	}
+	client, proc := h.detachDaemonLocked(keepAlive)
 	h.mu.Unlock()
 
 	if flightCancel != nil {
@@ -1741,14 +1865,8 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 		}
 	}
 
-	if keepAlive {
-		if err := h.DisconnectDaemon(); err != nil {
-			errs = append(errs, err)
-		}
-	} else {
-		if err := h.shutdownAndCloseDaemon(ctx); err != nil {
-			errs = append(errs, err)
-		}
+	if err := closeDetachedDaemon(ctx, client, proc); err != nil {
+		errs = append(errs, err)
 	}
 	h.CloseResearchWorkbench()
 	if err := h.ClosePDFService(); err != nil {
@@ -1758,9 +1876,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 		decl.ClearStreams()
 	}
 	if appState != nil {
-		appState.SetPending(nil)
-		appState.SetActiveGrants(nil)
-		appState.SetNotice("")
+		appState.Clear()
 	}
 
 	return errors.Join(errs...)
@@ -1888,27 +2004,111 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 		h.chatDecoders[sessID] = dec
 	}
 	decoded, err := dec.Decode(msg.Event)
-	h.mu.Unlock()
 	if err != nil {
-		decoded = msg.Event
+		delete(h.chatDecoders, sessID)
+		client := h.liveDaemonClientLocked()
+		shouldResync := client != nil && !h.chatResyncInFlight[sessID]
+		if shouldResync {
+			if h.chatResyncInFlight == nil {
+				h.chatResyncInFlight = make(map[string]bool)
+			}
+			h.chatResyncInFlight[sessID] = true
+		}
+		h.mu.Unlock()
+		if shouldResync {
+			go h.resyncChatSessionFromHistory(sessID, sess, client)
+		}
+		return
 	}
-	applyWireEventToChatSession(sess, decoded)
+	h.mu.Unlock()
+	h.applyWireEventToChatSession(sess, decoded)
 }
 
-func applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
+func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.SessionState, client *ipc.Client) {
+	defer func() {
+		h.mu.Lock()
+		delete(h.chatResyncInFlight, sessID)
+		h.mu.Unlock()
+	}()
+	if sess == nil || client == nil || client.Closed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var page struct {
+		Items []struct {
+			ItemID         string           `json:"item_id"`
+			TurnItemID     string           `json:"turn_item_id"`
+			Kind           journal.ItemKind `json:"kind"`
+			Role           string           `json:"role"`
+			LifecycleState string           `json:"lifecycle_state"`
+			PayloadJSON    string           `json:"payload_json"`
+		} `json:"items"`
+	}
+	if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": sessID}, &page); err != nil {
+		return
+	}
+	if len(page.Items) == 0 {
+		return
+	}
+	update := func() {
+		for _, it := range page.Items {
+			var p struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal([]byte(it.PayloadJSON), &p)
+			if p.Text == "" && sess.Row(it.ItemID) != nil {
+				continue
+			}
+			role := chatRoleFromWire(it.Kind, it.Role)
+			streaming := it.LifecycleState == "running"
+			row := chatui.NewMessageRow(it.ItemID, it.TurnItemID, role, p.Text, streaming)
+			if it.LifecycleState == "failed" {
+				row.ReportsFailure = true
+			}
+			applied := sess.AppendRow(row)
+			if !streaming && applied != nil {
+				applied.MarkDone()
+			}
+		}
+	}
+	h.applyChatSessionUpdate(sess, update)
+}
+
+func chatRoleFromWire(kind journal.ItemKind, role string) chatui.Role {
+	switch {
+	case kind == journal.ItemKindStatus || role == "system":
+		return chatui.RoleSystem
+	case kind == journal.ItemKindToolCall || role == "tool":
+		return chatui.RoleTool
+	case role == "reasoning":
+		return chatui.RoleReasoning
+	case role == "user":
+		return chatui.RoleUser
+	default:
+		return chatui.RoleAssistant
+	}
+}
+
+func (h *ADEHost) applyChatSessionUpdate(sess *chatui.SessionState, update func()) {
+	if sess == nil || update == nil {
+		return
+	}
+	if sess.Post(update) {
+		return
+	}
+	h.chatApplyMu.Lock()
+	defer h.chatApplyMu.Unlock()
+	if sess.Post(update) {
+		return
+	}
+	update()
+}
+
+func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
 	update := func() {
 		for _, it := range ev.Items {
-			role := chatui.RoleAssistant
-			switch {
-			case it.Kind == journal.ItemKindStatus || it.Role == "system":
-				role = chatui.RoleSystem
-			case it.Kind == journal.ItemKindToolCall || it.Role == "tool":
-				role = chatui.RoleTool
-			case it.Role == "reasoning":
-				role = chatui.RoleReasoning
-			case it.Role == "user":
-				role = chatui.RoleUser
-			}
+			role := chatRoleFromWire(it.Kind, it.Role)
 			body := it.Text
 			if it.Kind == journal.ItemKindToolCall && it.OutputHead != "" {
 				if body != "" {
@@ -1936,9 +2136,7 @@ func applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent
 		}
 		sess.ScrollToEnd()
 	}
-	if !sess.Post(update) {
-		update()
-	}
+	h.applyChatSessionUpdate(sess, update)
 }
 
 type adeBotsBridge struct {

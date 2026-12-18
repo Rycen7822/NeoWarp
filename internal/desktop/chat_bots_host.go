@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -79,7 +80,9 @@ func (sh *Shell) OpenChatTab(title string) string {
 	if cleanTitle == "" {
 		cleanTitle = fmt.Sprintf("%s %d", sh.tr.T(i18n.KeyChatTitle), seq)
 	}
-	sh.openConfiguredChatSession(sessID, cleanTitle)
+	if sh.openConfiguredChatSession(sessID, cleanTitle) == nil {
+		return ""
+	}
 
 	cur := append([]chatTabEntry(nil), sh.chatTabs.Peek()...)
 	cur = append(cur, chatTabEntry{ID: tabID, SessionID: sessID, Title: cleanTitle})
@@ -231,7 +234,11 @@ func (sh *Shell) ToggleTerminalChatCover() bool {
 	if paneID == "" {
 		return false
 	}
-	return sh.SetTerminalChatCover(paneID, !sh.workspace.HasPaneCover(paneID))
+	covered := sh.SetTerminalChatCover(paneID, !sh.workspace.HasPaneCover(paneID))
+	if !covered {
+		sh.postUI(sh.focusActiveTerminal)
+	}
+	return covered
 }
 
 // SetTerminalChatCover mounts or clears the Path B TerminalChatOverlay over paneID.
@@ -245,10 +252,16 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 		sh.releasePaneCoverSession(cleanID, false)
 		return false
 	}
+	if sh.wb == nil || sh.wb.ade == nil || !sh.workspace.HasLivePane(cleanID) {
+		return false
+	}
 
 	sh.leaveActiveChatTab()
 	sessID := "cover-" + cleanID
 	sess := sh.openConfiguredChatSession(sessID, sh.tr.T(i18n.KeyChatTitle))
+	if sess == nil {
+		return false
+	}
 	sh.mu.Lock()
 	if sh.paneCovers == nil {
 		sh.paneCovers = make(map[string]*chatui.SessionState)
@@ -468,9 +481,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sess.FastMode.Set(fast)
 		},
 		OnSendAllQueued: func() {
-			if sess != nil {
-				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueSendAll, map[string]any{"session_id": sess.SessionID})
-			}
+			sh.sendAllQueuedChatAsync(sess)
 		},
 		OnResumeQueue: func() {
 			if sess != nil {
@@ -486,6 +497,28 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				})
 			}
 		},
+		OnMoveQueued: func(_ string, _ int) {
+			if sess == nil {
+				return
+			}
+			cur := sess.Queue.Peek()
+			if len(cur) == 0 {
+				return
+			}
+			ids := make([]string, 0, len(cur))
+			for _, item := range cur {
+				if item.ID != "" {
+					ids = append(ids, item.ID)
+				}
+			}
+			if len(ids) == 0 {
+				return
+			}
+			sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueReorder, map[string]any{
+				"session_id":  sess.SessionID,
+				"message_ids": ids,
+			})
+		},
 		OnRemoveQueued: func(id string) {
 			if sess != nil {
 				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueRemove, map[string]any{
@@ -498,17 +531,23 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.rewindChatSessionAsync(sess, messageID)
 		},
 		OnAttachFiles: func(paths []string) {
-			if sess == nil {
+			if sess == nil || len(paths) == 0 {
 				return
 			}
+			seen := make(map[string]bool, len(paths))
 			for _, p := range paths {
 				clean := strings.TrimSpace(p)
-				if clean == "" {
+				if clean == "" || seen[clean] {
 					continue
+				}
+				seen[clean] = true
+				name := filepath.Base(clean)
+				if name == "" || name == "." || name == string(filepath.Separator) {
+					name = clean
 				}
 				sess.AddAttachment(chatui.Attachment{
 					ID:   sess.NextAttachmentID("file"),
-					Name: clean,
+					Name: name,
 					Path: clean,
 				})
 			}
@@ -661,6 +700,9 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 		cleanTitle = cleanChat
 	}
 	sess := sh.openConfiguredChatSession(sessID, cleanTitle)
+	if sess == nil {
+		return ""
+	}
 	if mod := sh.wb.ade.BotsModule(); mod != nil {
 		for _, b := range mod.State.Bots.Peek() {
 			if b.ID == cleanBot {
@@ -877,17 +919,23 @@ func (sh *Shell) renderBotHomePane(tokens kit.Tokens) {
 }
 
 func (sh *Shell) renderNewBotWizardOverlay(tokens kit.Tokens) {
-	if sh.botsEnabledSig == nil || sh.botsRev == nil {
+	if sh.botsEnabledSig == nil {
 		return
 	}
 	p := tokens.Palette
 	ui.Dynamic(func() {
-		_ = sh.botsRev.Get()
 		if !sh.botsEnabledSig.Get() || sh.wb == nil || sh.wb.ade == nil {
 			return
 		}
 		mod := sh.wb.ade.BotsModule()
-		if mod == nil || !mod.State.WizardOpen.Get() {
+		if mod == nil {
+			if sh.botsRev != nil {
+				_ = sh.botsRev.Get()
+			}
+			return
+		}
+		if !mod.State.WizardOpen.Get() {
+			mod.State.ResetWizardDraft()
 			return
 		}
 		ui.Untrack(func() struct{} {

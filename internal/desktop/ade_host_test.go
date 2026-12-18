@@ -19,10 +19,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/approvals"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/pdf"
@@ -1470,5 +1474,286 @@ func TestADEHostDisableBotsErrKeepAliveAndBotsBridge(t *testing.T) {
 	}
 	if d := ade.Diagnostics(); !d.BasicModeClean || d.DaemonConnected || d.BotsActive {
 		t.Fatalf("DisableBots must still clean local state on suspend RPC error, got %+v", d)
+	}
+}
+
+func TestADEHostStreamDecoderMismatchAndCrashReset(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-ade-stream-test"}
+
+	var resyncCalls atomic.Int32
+	var srvMu sync.Mutex
+	var srvConns []net.Conn
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-stream-test"})
+	srv.Register(rpcv1.MethodDaemonStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(rctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		_ = srv.SubscribeConn(rctx, "chat:"+p.SessionID)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		resyncCalls.Add(1)
+		return map[string]any{
+			"items": []map[string]any{{
+				"item_id":         "m1",
+				"kind":            string(journal.ItemKindMessage),
+				"role":            "assistant",
+				"lifecycle_state": "completed",
+				"payload_json":    `{"text":"Hello world [resynced]"}`,
+			}},
+		}, nil
+	})
+
+	var allowDial atomic.Bool
+	allowDial.Store(true)
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir: dataDir,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			if !allowDial.Load() {
+				return nil, io.EOF
+			}
+			c1, c2 := net.Pipe()
+			srvMu.Lock()
+			srvConns = append(srvConns, c2)
+			srvMu.Unlock()
+			go func() {
+				_ = srv.ServeConn(context.Background(), c2)
+			}()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(ctx) }()
+
+	sess := ade.OpenChatSession("c1", "Chat 1")
+	client, err := ade.ConnectDaemon(ctx, &ep)
+	if err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	if err := client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "c1"}, nil); err != nil {
+		t.Fatalf("chat.subscribe: %v", err)
+	}
+
+	enc := journal.NewTextAppendEncoder(journal.TextAppendCaps{TextAppend: true, ToolOutputAppend: true})
+	ev1 := enc.Encode(journal.WireEvent{
+		Type:  journal.WireEventBatch,
+		Epoch: "ep-1",
+		Items: []journal.WireItem{{
+			ItemID:         "m1",
+			Kind:           journal.ItemKindMessage,
+			Role:           "assistant",
+			LifecycleState: "running",
+			Text:           "Hello ",
+		}},
+		TurnRunning: true,
+	})
+	_ = srv.NotifyTopic("chat:c1", rpcv1.MethodChatEvent, map[string]any{"session_id": "c1", "event": ev1})
+	ev2 := enc.Encode(journal.WireEvent{
+		Type:  journal.WireEventBatch,
+		Epoch: "ep-1",
+		Items: []journal.WireItem{{
+			ItemID:         "m1",
+			Kind:           journal.ItemKindMessage,
+			Role:           "assistant",
+			LifecycleState: "running",
+			Text:           "Hello world",
+		}},
+		TurnRunning: true,
+	})
+	_ = srv.NotifyTopic("chat:c1", rpcv1.MethodChatEvent, map[string]any{"session_id": "c1", "event": ev2})
+	waitRowText := func(want string) string {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if r := sess.Row("m1"); r != nil && r.Text.Peek() == want {
+				return want
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if r := sess.Row("m1"); r != nil {
+			return r.Text.Peek()
+		}
+		return ""
+	}
+	if got := waitRowText("Hello world"); got != "Hello world" {
+		t.Fatalf("row m1 text = %q, want %q", got, "Hello world")
+	}
+
+	badEv := journal.WireEvent{
+		Type:  journal.WireEventBatch,
+		Epoch: "ep-1",
+		Items: []journal.WireItem{{
+			ItemID:         "m1",
+			Kind:           journal.ItemKindMessage,
+			Role:           "assistant",
+			LifecycleState: "running",
+			TextAppend:     &journal.TextAppend{From: 999, Text: "LOST"},
+		}},
+		TurnRunning: true,
+	}
+	_ = srv.NotifyTopic("chat:c1", rpcv1.MethodChatEvent, map[string]any{"session_id": "c1", "event": badEv})
+
+	if got := waitRowText("Hello world [resynced]"); got != "Hello world [resynced]" {
+		t.Fatalf("row m1 after mismatch/resync = %q, want resynced text", got)
+	}
+	if resyncCalls.Load() == 0 {
+		t.Fatal("expected async chat.history.page resync on decoder mismatch")
+	}
+
+	srvMu.Lock()
+	conns := srvConns
+	srvConns = nil
+	srvMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && ade.DaemonConnected() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ade.DaemonConnected() || ade.DaemonClient() != nil {
+		t.Fatal("expected external daemon disconnect to clear daemonClient")
+	}
+
+	client2, err := ade.ConnectDaemon(ctx, &ep)
+	if err != nil {
+		t.Fatalf("reconnect ConnectDaemon: %v", err)
+	}
+	_ = client2.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "c1"}, nil)
+	resyncBeforeStale := resyncCalls.Load()
+	staleEv := journal.WireEvent{
+		Type:  journal.WireEventBatch,
+		Epoch: "ep-1",
+		Items: []journal.WireItem{{
+			ItemID:         "m1",
+			Kind:           journal.ItemKindMessage,
+			Role:           "assistant",
+			LifecycleState: "running",
+			TextAppend:     &journal.TextAppend{From: len("Hello world"), Text: "STALE_STITCH"},
+		}},
+		TurnRunning: true,
+	}
+	_ = srv.NotifyTopic("chat:c1", rpcv1.MethodChatEvent, map[string]any{"session_id": "c1", "event": staleEv})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && resyncCalls.Load() == resyncBeforeStale {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if resyncCalls.Load() == resyncBeforeStale {
+		t.Fatal("expected post-crash stale TextAppend to mismatch and trigger resync")
+	}
+	if r := sess.Row("m1"); r == nil || strings.Contains(r.Text.Peek(), "STALE_STITCH") || r.Text.Peek() == "" {
+		t.Fatalf("post-crash append stitched onto stale base or wiped text: %v", r)
+	}
+}
+
+func TestADEHostSuspendRaceAndDemandAndClosedGuards(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-ade-suspend-test"}
+
+	var remoteSuspended atomic.Bool
+	suspendStarted := make(chan struct{})
+	releaseSuspend := make(chan struct{})
+	var firstSuspend atomic.Bool
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-suspend-test"})
+	srv.Register(rpcv1.MethodBotRuntimeSuspend, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Suspended bool `json:"suspended"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if p.Suspended && firstSuspend.CompareAndSwap(false, true) {
+			close(suspendStarted)
+			<-releaseSuspend
+		}
+		remoteSuspended.Store(p.Suspended)
+		return map[string]any{"suspended": p.Suspended}, nil
+	})
+	defer srv.CloseConnections()
+
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir: dataDir,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(context.Background(), c2)
+			}()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+
+	if _, err := ade.EnsureDaemonRunning(ctx, &ep); !errors.Is(err, ErrDeactivated) {
+		t.Fatalf("EnsureDaemonRunning with no bots/chat = %v, want ErrDeactivated", err)
+	}
+
+	_ = ade.OpenChatSession("c1", "Chat 1")
+	_ = ade.EnableBots(nil)
+	if _, err := ade.EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = ade.DisableBots(ctx)
+	}()
+	<-suspendStarted
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = ade.EnableBots(nil)
+	}()
+	time.Sleep(15 * time.Millisecond)
+	close(releaseSuspend)
+	wg.Wait()
+
+	if !ade.BotsEnabled() {
+		t.Fatal("expected BotsEnabled=true after concurrent DisableBots -> EnableBots")
+	}
+	if remoteSuspended.Load() {
+		t.Fatal("remote daemon stuck in suspended=true after concurrent DisableBots -> EnableBots")
+	}
+
+	appState := ade.ApprovalsState()
+	appState.SetPending([]approvals.RequestItem{{RequestID: "req-1", Summary: "Test"}})
+	tt := ui.NewTester(func() {
+		ade.RenderApprovalsPanel(kit.Tokens{}, "owner")
+	}, 480, 320)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := ade.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	tt.Frame()
+	if len(appState.Pending.Peek()) != 0 {
+		t.Fatalf("expected ApprovalsState cleared via Post on Close, got %d", len(appState.Pending.Peek()))
+	}
+	assertReactiveClean(t, tt)
+
+	if mod := ade.EnableBots(nil); mod != nil {
+		t.Fatal("EnableBots must return nil after ADEHost.Close")
+	}
+	if sess := ade.OpenChatSession("c-after", "Closed"); sess != nil {
+		t.Fatal("OpenChatSession must return nil after ADEHost.Close")
+	}
+	var dummy *chatui.SessionState
+	if ade.ChatSession("c-after") != dummy {
+		t.Fatal("closed ADEHost must not materialize chat sessions")
+	}
+	if d := ade.Diagnostics(); !d.BasicModeClean || d.BotsActive || d.ChatActive {
+		t.Fatalf("closed ADEHost must remain BasicModeClean, got %+v", d)
 	}
 }

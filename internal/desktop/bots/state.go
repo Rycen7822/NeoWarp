@@ -644,6 +644,16 @@ type uiCtxBinding struct {
 	ctx *ui.Context
 }
 
+type wizardDraftState struct {
+	mode           *ui.Signal[string]
+	name           *ui.Signal[string]
+	agent          *ui.Signal[string]
+	purpose        *ui.Signal[string]
+	err            *ui.Signal[string]
+	selectedTpl    *ui.Signal[string]
+	selectedSkills *ui.Set[string]
+}
+
 // State owns all reactive signals for the Bots plugin UI surfaces.
 type State struct {
 	Bots              *ui.Signal[[]BotSummary]
@@ -666,6 +676,47 @@ type State struct {
 	NowTick           *ui.Signal[time.Time]
 	Notice            *ui.Signal[string]
 	ExpandedProposals *ui.Set[string]
+
+	wizardMu    sync.Mutex
+	wizardDraft *wizardDraftState
+}
+
+func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
+	s.wizardMu.Lock()
+	defer s.wizardMu.Unlock()
+	if s.wizardDraft != nil {
+		return s.wizardDraft
+	}
+	tplID := ""
+	var initSkills []string
+	if len(templates) > 0 {
+		tplID = templates[0].ID
+		for _, sk := range templates[0].Skills {
+			if sk.Enabled {
+				initSkills = append(initSkills, sk.Name)
+			}
+		}
+	}
+	s.wizardDraft = &wizardDraftState{
+		mode:           ui.NewSignal("blank"),
+		name:           ui.NewSignal(""),
+		agent:          ui.NewSignal("codex"),
+		purpose:        ui.NewSignal(""),
+		err:            ui.NewSignal(""),
+		selectedTpl:    ui.NewSignal(tplID),
+		selectedSkills: ui.NewSet(initSkills...),
+	}
+	return s.wizardDraft
+}
+
+// ResetWizardDraft clears any in-progress New Bot wizard draft inputs.
+func (s *State) ResetWizardDraft() {
+	if s == nil {
+		return
+	}
+	s.wizardMu.Lock()
+	s.wizardDraft = nil
+	s.wizardMu.Unlock()
 }
 
 // NewState initializes a reactive Bots UI State with safe defaults.
@@ -806,6 +857,7 @@ func (m *Module) Suspend() {
 	closeOverlays := func() {
 		m.State.SettingsOpen.Set(false)
 		m.State.WizardOpen.Set(false)
+		m.State.ResetWizardDraft()
 		m.State.ChiefOfStaffOpen.Set(false)
 	}
 	if !m.Post(closeOverlays) {
