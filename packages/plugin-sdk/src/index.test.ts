@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   ALL_AGENT_PROTOCOL_TIERS,
@@ -90,4 +91,16 @@ test("capabilities, plugin lifecycle transitions, and agent capability matrix ma
     "usage",
     "checkpoint",
   ]);
+});
+
+test("RPC_METHODS stays in exact parity with protocol/rpcv1/methods.go", () => {
+  const goSrc = readFileSync(new URL("../../../protocol/rpcv1/methods.go", import.meta.url), "utf8");
+  const goMethods = [...goSrc.matchAll(/^\s*Method[A-Za-z0-9_]+\s*=\s*"([^"]+)"/gm)]
+    .map((m) => m[1]!)
+    .sort();
+  const tsMethods = Object.values(RPC_METHODS).sort();
+
+  assert.equal(new Set(tsMethods).size, tsMethods.length);
+  assert.equal(new Set(goMethods).size, goMethods.length);
+  assert.deepEqual(tsMethods, goMethods);
 });

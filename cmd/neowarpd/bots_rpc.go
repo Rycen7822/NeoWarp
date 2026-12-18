@@ -27,9 +27,8 @@ import (
 )
 
 const (
-	methodBotRuntimeKeepAlive = "bot.runtime.keep_alive"
-	methodBotOrchKeepalive    = "bot.orchestration.check.keepalive"
-	maxOrchCheckWaiters       = rpcv1.MaxConcurrentRequests / 2
+	methodBotOrchKeepalive = rpcv1.MethodBotOrchKeepalive
+	maxOrchCheckWaiters    = rpcv1.MaxConcurrentRequests / 2
 )
 
 type botsService struct {
@@ -242,7 +241,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.registerActiveBot(rpcv1.MethodBotUpdate, d.handleBotUpdate)
 	d.registerActiveBot(rpcv1.MethodBotDelete, d.handleBotDelete)
 	d.server.Register(rpcv1.MethodBotRuntimeSuspend, d.handleBotRuntimeSuspend)
-	d.server.Register(methodBotRuntimeKeepAlive, d.handleBotRuntimeKeepAlive)
+	d.server.Register(rpcv1.MethodBotRuntimeKeepAlive, d.handleBotRuntimeKeepAlive)
 
 	d.registerActiveBot(rpcv1.MethodBotItemAdd, d.handleBotItemAdd)
 	d.server.Register(rpcv1.MethodBotItemList, d.handleBotItemList)
@@ -291,9 +290,7 @@ func (d *Daemon) registerBotsMethods() {
 }
 
 func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		Suspended *bool `json:"suspended,omitempty"`
-	}
+	var params rpcv1.BotRuntimeSuspendParams
 	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
@@ -320,9 +317,7 @@ func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessag
 }
 
 func (d *Daemon) handleBotRuntimeKeepAlive(_ context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		KeepAlive bool `json:"keep_alive"`
-	}
+	var params rpcv1.BotRuntimeKeepAliveParams
 	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
@@ -334,22 +329,7 @@ func (d *Daemon) handleBotRuntimeKeepAlive(_ context.Context, raw json.RawMessag
 }
 
 func (d *Daemon) handleBotCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		Slug                 string            `json:"slug"`
-		Name                 string            `json:"name,omitempty"`
-		Agent                string            `json:"agent"`
-		Model                string            `json:"model,omitempty"`
-		Effort               string            `json:"effort,omitempty"`
-		PermissionMode       string            `json:"permission_mode,omitempty"`
-		AllowWorkerApprovals bool              `json:"allow_worker_approvals,omitempty"`
-		LookAroundEnabled    bool              `json:"look_around_enabled,omitempty"`
-		TidyUpEnabled        bool              `json:"tidy_up_enabled,omitempty"`
-		SkillLearningEnabled bool              `json:"skill_learning_enabled,omitempty"`
-		CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
-		TemplateID           string            `json:"template_id,omitempty"`
-		Soul                 string            `json:"soul,omitempty"`
-		SelectedSkills       []string          `json:"selected_skills,omitempty"`
-	}
+	var params rpcv1.BotCreateParams
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
@@ -401,9 +381,7 @@ func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, err
 }
 
 func (d *Daemon) handleBotGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		BotID string `json:"bot_id"`
-	}
+	var params rpcv1.BotIDParams
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
 		return nil, invalidParamsErr(errors.New("bot_id is required"))
 	}
@@ -413,21 +391,7 @@ func (d *Daemon) handleBotGet(ctx context.Context, raw json.RawMessage) (any, er
 }
 
 func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		BotID                string            `json:"bot_id"`
-		Name                 *string           `json:"name,omitempty"`
-		Agent                *string           `json:"agent,omitempty"`
-		Model                *string           `json:"model,omitempty"`
-		Effort               *string           `json:"effort,omitempty"`
-		PermissionMode       *string           `json:"permission_mode,omitempty"`
-		AllowWorkerApprovals *bool             `json:"allow_worker_approvals,omitempty"`
-		CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
-		ReplaceCLIOverrides  bool              `json:"replace_cli_overrides,omitempty"`
-		Paused               *bool             `json:"paused,omitempty"`
-		LookAroundEnabled    *bool             `json:"look_around_enabled,omitempty"`
-		TidyUpEnabled        *bool             `json:"tidy_up_enabled,omitempty"`
-		SkillLearningEnabled *bool             `json:"skill_learning_enabled,omitempty"`
-	}
+	var params rpcv1.BotUpdateParams
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
 		return nil, invalidParamsErr(errors.New("bot_id is required"))
 	}
@@ -450,10 +414,7 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any,
 }
 
 func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		BotID       string `json:"bot_id"`
-		RemoveFiles bool   `json:"remove_files,omitempty"`
-	}
+	var params rpcv1.BotDeleteParams
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.BotID) == "" {
 		return nil, invalidParamsErr(errors.New("bot_id is required"))
 	}
@@ -531,9 +492,7 @@ func (d *Daemon) handleBotItemList(ctx context.Context, raw json.RawMessage) (an
 }
 
 func (d *Daemon) handleBotItemShow(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ItemUID string `json:"item_uid"`
-	}
+	var params rpcv1.BotItemShowParams
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
@@ -598,13 +557,12 @@ func (d *Daemon) handleBotItemSet(ctx context.Context, raw json.RawMessage) (any
 	})
 }
 
+func toItemsActor(a rpcv1.BotActor) items.Actor {
+	return items.Actor{Kind: a.Kind, ID: a.ID, SessionID: a.SessionID}
+}
+
 func (d *Daemon) handleBotItemSnooze(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ItemUID         string      `json:"item_uid"`
-		SnoozedUntil    string      `json:"snoozed_until"`
-		ExpectedVersion int64       `json:"expected_version,omitempty"`
-		Actor           items.Actor `json:"actor,omitempty"`
-	}
+	var params rpcv1.BotItemSnoozeParams
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
@@ -617,19 +575,12 @@ func (d *Daemon) handleBotItemSnooze(ctx context.Context, raw json.RawMessage) (
 		return nil, invalidParamsErr(errors.New("snoozed_until must be an RFC3339 timestamp"))
 	}
 	return d.withBotsService(ctx, func(svc *botsService) (any, error) {
-		return svc.items.Snooze(ctx, params.ItemUID, until.UTC(), params.ExpectedVersion, params.Actor)
+		return svc.items.Snooze(ctx, params.ItemUID, until.UTC(), params.ExpectedVersion, toItemsActor(params.Actor))
 	})
 }
 
 func (d *Daemon) handleBotItemComment(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ItemUID   string      `json:"item_uid"`
-		Text      string      `json:"text"`
-		Why       string      `json:"why,omitempty"`
-		Files     []string    `json:"files,omitempty"`
-		Actor     items.Actor `json:"actor,omitempty"`
-		QueueMail bool        `json:"queue_mail,omitempty"`
-	}
+	var params rpcv1.BotItemCommentParams
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ItemUID) == "" {
 		return nil, invalidParamsErr(errors.New("item_uid is required"))
 	}
@@ -639,7 +590,7 @@ func (d *Daemon) handleBotItemComment(ctx context.Context, raw json.RawMessage) 
 			Text:      params.Text,
 			Why:       params.Why,
 			Files:     params.Files,
-			Actor:     params.Actor,
+			Actor:     toItemsActor(params.Actor),
 			QueueMail: params.QueueMail,
 		})
 	})
@@ -923,7 +874,7 @@ func (d *Daemon) handleBotOrchCheck(ctx context.Context, raw json.RawMessage) (a
 			if d.server.SubscribeConn(ctx, topic) == nil {
 				defer func() { _ = d.server.UnsubscribeConn(ctx, topic) }()
 				onKeepalive = func(ev control.KeepaliveEvent) {
-					_ = d.server.NotifyTopic(topic, methodBotOrchKeepalive, ev)
+					_ = d.server.NotifyTopic(topic, rpcv1.MethodBotOrchKeepalive, ev)
 				}
 			}
 		}
@@ -1383,10 +1334,7 @@ func renderStarterSkillMD(slug string) string {
 }
 
 func (d *Daemon) handleBotSkillProposalList(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		BotID  string `json:"bot_id,omitempty"`
-		Status string `json:"status,omitempty"`
-	}
+	var params rpcv1.BotSkillProposalListParams
 	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
@@ -1447,9 +1395,7 @@ func (d *Daemon) withLockedSkillProposal(
 	raw json.RawMessage,
 	fn func(svc *botsService, proposalID string) (any, error),
 ) (any, error) {
-	var params struct {
-		ProposalID string `json:"proposal_id"`
-	}
+	var params rpcv1.BotSkillProposalIDParams
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.ProposalID) == "" {
 		return nil, invalidParamsErr(errors.New("proposal_id is required"))
 	}

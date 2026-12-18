@@ -32,17 +32,15 @@ type CapabilityAuditEvent struct {
 // any call whose required capability is not declared in the calling plugin's
 // manifest.
 type CapabilityProxy struct {
-	mu          sync.RWMutex
-	handlers    map[string]HostCallHandler
-	extraGating map[string]rpcv1.Capability
-	onAudit     func(CapabilityAuditEvent)
+	mu       sync.RWMutex
+	handlers map[string]HostCallHandler
+	onAudit  func(CapabilityAuditEvent)
 }
 
 // NewCapabilityProxy creates an empty CapabilityProxy.
 func NewCapabilityProxy() *CapabilityProxy {
 	return &CapabilityProxy{
-		handlers:    make(map[string]HostCallHandler),
-		extraGating: make(map[string]rpcv1.Capability),
+		handlers: make(map[string]HostCallHandler),
 	}
 }
 
@@ -57,14 +55,6 @@ func (p *CapabilityProxy) Handle(method string, handler HostCallHandler) {
 	p.handlers[method] = handler
 }
 
-// RequireCapability binds an additional method to a required manifest capability
-// beyond the canonical rpcv1.RequiredCapability mapping.
-func (p *CapabilityProxy) RequireCapability(method string, capName rpcv1.Capability) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.extraGating[method] = capName
-}
-
 // SetAuditHook sets an optional callback invoked for every capability check.
 func (p *CapabilityProxy) SetAuditHook(fn func(CapabilityAuditEvent)) {
 	p.mu.Lock()
@@ -74,12 +64,6 @@ func (p *CapabilityProxy) SetAuditHook(fn func(CapabilityAuditEvent)) {
 
 // RequiredCapability returns the capability required to invoke method.
 func (p *CapabilityProxy) RequiredCapability(method string) (rpcv1.Capability, bool) {
-	p.mu.RLock()
-	extra, ok := p.extraGating[method]
-	p.mu.RUnlock()
-	if ok {
-		return extra, true
-	}
 	return rpcv1.RequiredCapability(method)
 }
 

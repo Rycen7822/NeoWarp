@@ -454,8 +454,6 @@ func (dh *DeclarativeHost) renderNativeChart(
 	})
 }
 
-const methodBotRuntimeKeepAlive = "bot.runtime.keep_alive"
-
 type daemonStartFlight struct {
 	done     chan struct{}
 	refs     int
@@ -478,10 +476,9 @@ type ADEHost struct {
 	deactivateGen uint64
 	daemonGen     uint64
 
-	extHost        *extensions.Host
-	botEvents      *extensions.BotEventRouter
-	pluginLeases   map[string][]*extensions.RuntimeLease
-	lastActLatency time.Duration
+	extHost      *extensions.Host
+	botEvents    *extensions.BotEventRouter
+	pluginLeases map[string][]*extensions.RuntimeLease
 
 	declHost *DeclarativeHost
 
@@ -581,12 +578,10 @@ func (h *ADEHost) ActivatePlugin(
 	ext := h.extHost
 	h.mu.Unlock()
 
-	start := time.Now()
 	lease, err := ext.Activate(ctx, pluginID)
 	if err != nil {
 		return nil, err
 	}
-	elapsed := time.Since(start)
 
 	h.mu.Lock()
 	if h.closed {
@@ -600,43 +595,8 @@ func (h *ADEHost) ActivatePlugin(
 		return nil, ErrDeactivated
 	}
 	h.pluginLeases[pluginID] = append(h.pluginLeases[pluginID], lease)
-	h.lastActLatency = elapsed
 	h.mu.Unlock()
 	return lease, nil
-}
-
-// LastPluginActivationLatency returns the wall-clock duration of the most
-// recent ActivatePlugin call.
-func (h *ADEHost) LastPluginActivationLatency() time.Duration {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.lastActLatency
-}
-
-// DeactivatePlugin releases all tracked RuntimeLeases for pluginID and ensures
-// its Node host process is terminated when RuntimeRefs reaches zero.
-func (h *ADEHost) DeactivatePlugin(ctx context.Context, pluginID string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	h.mu.Lock()
-	leases := h.pluginLeases[pluginID]
-	delete(h.pluginLeases, pluginID)
-	h.mu.Unlock()
-
-	var errs []error
-	for _, lease := range leases {
-		if err := lease.Release(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if st, err := h.extHost.Status(pluginID); err == nil && (st.RuntimeRefs > 0 || st.ProcessPID > 0) {
-		if err := h.extHost.Disable(ctx, pluginID); err != nil {
-			errs = append(errs, err)
-		}
-		_ = h.extHost.Enable(pluginID)
-	}
-	return errors.Join(errs...)
 }
 
 // DeclarativeHost lazily creates and returns the native DeclarativeHost with
@@ -686,38 +646,6 @@ func (h *ADEHost) SyncApprovals() error {
 	}
 	st := h.ApprovalsState()
 	st.SyncFromEngine(eng)
-	return nil
-}
-
-// ApproveRequest approves a pending policy request via policy.Engine and syncs
-// the ApprovalsPanel state.
-func (h *ADEHost) ApproveRequest(
-	requestID string,
-	opts policy.ApproveOptions,
-) (policy.ApprovalGrant, error) {
-	eng, err := h.PolicyEngine()
-	if err != nil {
-		return policy.ApprovalGrant{}, err
-	}
-	grant, err := eng.Approve(requestID, opts)
-	if err != nil {
-		return policy.ApprovalGrant{}, err
-	}
-	h.ApprovalsState().SyncFromEngine(eng)
-	return grant, nil
-}
-
-// DenyRequest denies a pending policy request via policy.Engine and syncs the
-// ApprovalsPanel state.
-func (h *ADEHost) DenyRequest(requestID, actor, reason string) error {
-	eng, err := h.PolicyEngine()
-	if err != nil {
-		return err
-	}
-	if err := eng.Deny(requestID, actor, reason); err != nil {
-		return err
-	}
-	h.ApprovalsState().SyncFromEngine(eng)
 	return nil
 }
 
@@ -796,15 +724,6 @@ func (h *ADEHost) PDFService() *pdf.Service {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.pdfSvc
-}
-
-// InspectPDF lazily opens PDFService and safely inspects a bounded local PDF.
-func (h *ADEHost) InspectPDF(
-	ctx context.Context,
-	rawPath string,
-	expectedSHA256 string,
-) (*pdf.Inspection, error) {
-	return h.OpenPDFService().Inspect(ctx, rawPath, expectedSHA256)
 }
 
 // ExtractPDFExcerpt lazily opens PDFService and extracts a bounded page excerpt.
@@ -1028,18 +947,6 @@ func (h *ADEHost) DaemonConnected() bool {
 	return h.liveDaemonClientLocked() != nil
 }
 
-// DisconnectDaemon closes the on-demand neowarpd IPC client connection.
-func (h *ADEHost) DisconnectDaemon() error {
-	h.mu.Lock()
-	client := h.daemonClient
-	h.clearDaemonClientStateLocked()
-	h.mu.Unlock()
-	if client == nil {
-		return nil
-	}
-	return client.Close()
-}
-
 // SetBotsKeepDaemonAlive configures whether an on-demand spawned neowarpd
 // survives ADEHost.Close and DisableBots.
 func (h *ADEHost) SetBotsKeepDaemonAlive(keep bool) {
@@ -1047,7 +954,7 @@ func (h *ADEHost) SetBotsKeepDaemonAlive(keep bool) {
 	h.keepDaemonAlive = keep
 	client := h.liveDaemonClientLocked()
 	h.mu.Unlock()
-	_ = callDaemonBounded(nil, client, methodBotRuntimeKeepAlive, map[string]any{"keep_alive": keep})
+	_ = callDaemonBounded(nil, client, rpcv1.MethodBotRuntimeKeepAlive, rpcv1.BotRuntimeKeepAliveParams{KeepAlive: keep})
 }
 
 // BotsKeepDaemonAlive reports whether an on-demand spawned neowarpd is kept
@@ -1480,20 +1387,6 @@ func (h *ADEHost) CloseChatSession(id string) {
 	}
 }
 
-// CloseAllChatSessions clears all materialized chat session states and shuts
-// down an idle on-demand neowarpd daemon if bots are disabled.
-func (h *ADEHost) CloseAllChatSessions() {
-	h.mu.Lock()
-	hadSessions := len(h.chatSessions) > 0
-	h.clearChatMapsLocked()
-	stopDaemon := h.stopIdleDaemonLocked(hadSessions)
-	h.mu.Unlock()
-
-	if stopDaemon != nil {
-		stopDaemon()
-	}
-}
-
 // EnableBots lazily materializes the Bots UI Module with actions (or defaults)
 // without spawning neowarpd until an action explicitly requests it. If a live
 // neowarpd client is already connected, it immediately unsuspends bots runtime.
@@ -1546,8 +1439,8 @@ func (h *ADEHost) reconcileBotsSuspend(ctx context.Context, client *ipc.Client) 
 		}
 		h.mu.Unlock()
 
-		err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{
-			"suspended": desiredSuspended,
+		err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, rpcv1.BotRuntimeSuspendParams{
+			Suspended: &desiredSuspended,
 		})
 		h.mu.Lock()
 		stillSame := h.liveDaemonClientLocked() == client
@@ -1624,7 +1517,10 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 
 	var errs []error
 	if shouldStopDaemon {
-		if err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}); err != nil {
+		suspend := true
+		if err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, rpcv1.BotRuntimeSuspendParams{
+			Suspended: &suspend,
+		}); err != nil {
 			errs = append(errs, err)
 		}
 		if mod != nil {
@@ -1830,7 +1726,10 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 
 	var errs []error
 	if wasBots && !keepAlive {
-		_ = callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true})
+		suspend := true
+		_ = callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, rpcv1.BotRuntimeSuspendParams{
+			Suspended: &suspend,
+		})
 	}
 	if botsMod != nil {
 		botsMod.Suspend()
@@ -1904,11 +1803,6 @@ func (h *ADEHost) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// BotEventRouter returns the host's local BotEventRouter used by host.bots.subscribe.
-func (h *ADEHost) BotEventRouter() *extensions.BotEventRouter {
-	return h.botEvents
-}
-
 // PublishBotEvent forwards a local bot runtime event to matching subscribed TS plugins.
 func (h *ADEHost) PublishBotEvent(topic, botID string, payload any) (int, error) {
 	if h.botEvents == nil {
@@ -1928,7 +1822,7 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 	if h.botEvents == nil {
 		return
 	}
-	if method == extensions.MethodHostBotsEvent {
+	if method == rpcv1.MethodHostBotsEvent {
 		var ev struct {
 			Topic   string `json:"topic"`
 			BotID   string `json:"botId"`
@@ -2177,17 +2071,8 @@ func (b *adeBotsBridge) ListBots(
 	if err != nil {
 		return extensions.BotsListResult{}, err
 	}
-	var rpcRes struct {
-		Bots []struct {
-			ID             string `json:"id"`
-			Slug           string `json:"slug"`
-			Name           string `json:"name"`
-			Agent          string `json:"agent"`
-			PermissionMode string `json:"permission_mode"`
-			Paused         bool   `json:"paused"`
-		} `json:"bots"`
-	}
-	if err := client.Call(ctx, rpcv1.MethodBotList, map[string]any{}, &rpcRes); err != nil {
+	var rpcRes rpcv1.BotListResult
+	if err := client.Call(ctx, rpcv1.MethodBotList, struct{}{}, &rpcRes); err != nil {
 		return extensions.BotsListResult{}, err
 	}
 	out := make([]extensions.BotSummary, 0, len(rpcRes.Bots))
@@ -2216,12 +2101,8 @@ func (b *adeBotsBridge) DeliverBotMessage(
 	if err != nil {
 		return extensions.BotDeliverMessageResult{}, err
 	}
-	var bot struct {
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		Agent string `json:"agent"`
-	}
-	if err := client.Call(ctx, rpcv1.MethodBotGet, map[string]any{"bot_id": req.BotID}, &bot); err != nil {
+	var bot rpcv1.BotRecord
+	if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: req.BotID}, &bot); err != nil {
 		return extensions.BotDeliverMessageResult{}, err
 	}
 	sessID := strings.TrimSpace(req.SessionID)
@@ -2296,11 +2177,7 @@ func (b *adeBotsBridge) UpdateBotItem(
 	if s := strings.TrimSpace(req.Reason); s != "" {
 		params["reason"] = s
 	}
-	var updated struct {
-		UID     string `json:"uid"`
-		Version int64  `json:"version"`
-		Status  string `json:"status"`
-	}
+	var updated rpcv1.BotItem
 	if err := client.Call(ctx, rpcv1.MethodBotItemSet, params, &updated); err != nil {
 		return extensions.BotItemUpdateResult{}, err
 	}

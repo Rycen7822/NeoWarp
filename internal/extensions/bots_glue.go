@@ -14,11 +14,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// MethodHostBotsEvent is the JSON-RPC notification method sent from the Go host
-// to subscribed plugins when a matching local bot runtime event occurs.
-const MethodHostBotsEvent = "host.bots.event"
-
-// BotEvent is the notification payload delivered via MethodHostBotsEvent.
+// BotEvent is the notification payload delivered via rpcv1.MethodHostBotsEvent.
 type BotEvent struct {
 	SubscriptionID string `json:"subscriptionId,omitempty"`
 	Topic          string `json:"topic"`
@@ -325,17 +321,6 @@ func (r *BotEventRouter) Subscribe(pluginID string, req BotsSubscribeRequest) (B
 	}, nil
 }
 
-// Unsubscribe removes pluginID's bot event subscription.
-func (r *BotEventRouter) Unsubscribe(pluginID string) {
-	pid := strings.TrimSpace(pluginID)
-	if pid == "" {
-		return
-	}
-	r.mu.Lock()
-	delete(r.subs, pid)
-	r.mu.Unlock()
-}
-
 // PublishBotEvent delivers a host.bots.event notification to every active
 // subscribed plugin holding CapBotsRead whose topic and botId filters match.
 func (r *BotEventRouter) PublishBotEvent(topic, botID string, payload any) (int, error) {
@@ -384,7 +369,7 @@ func (r *BotEventRouter) PublishBotEvent(topic, botID string, payload any) (int,
 			Payload:        payload,
 			Timestamp:      ts,
 		}
-		err := r.notifier.NotifyPlugin(sub.pluginID, MethodHostBotsEvent, ev)
+		err := r.notifier.NotifyPlugin(sub.pluginID, rpcv1.MethodHostBotsEvent, ev)
 		if err == nil {
 			delivered++
 			continue

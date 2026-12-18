@@ -286,7 +286,7 @@ func TestBotEventRouterSubscribeFilterCapCheckAndPrune(t *testing.T) {
 	notifier.mu.Lock()
 	if len(notifier.events) != 2 ||
 		notifier.events[0].pluginID != "local.sub-a" ||
-		notifier.events[0].method != MethodHostBotsEvent ||
+		notifier.events[0].method != rpcv1.MethodHostBotsEvent ||
 		notifier.events[0].event.SubscriptionID != subA.SubscriptionID ||
 		notifier.events[1].pluginID != "local.sub-b" {
 		notifier.mu.Unlock()

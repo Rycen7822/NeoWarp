@@ -6,8 +6,6 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
-
-	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 // LifecycleState is the host-side lifecycle state of a registered plugin
@@ -25,19 +23,6 @@ const (
 	StateDisabled    LifecycleState = "disabled"
 )
 
-// AllLifecycleStates returns all recognized plugin lifecycle states.
-func AllLifecycleStates() []LifecycleState {
-	return []LifecycleState{
-		StateRegistered,
-		StateActivating,
-		StateActive,
-		StateDraining,
-		StateDeactivated,
-		StateCrashed,
-		StateDisabled,
-	}
-}
-
 // Valid reports whether s is a recognized lifecycle state.
 func (s LifecycleState) Valid() bool {
 	switch s {
@@ -46,26 +31,6 @@ func (s LifecycleState) Valid() bool {
 		return true
 	}
 	return false
-}
-
-// ToRPCState maps the host lifecycle state to the wire rpcv1.PluginState.
-func (s LifecycleState) ToRPCState() rpcv1.PluginState {
-	switch s {
-	case StateRegistered:
-		return rpcv1.PluginInstalled
-	case StateActivating:
-		return rpcv1.PluginStarting
-	case StateActive:
-		return rpcv1.PluginActive
-	case StateDraining:
-		return rpcv1.PluginDraining
-	case StateCrashed:
-		return rpcv1.PluginFailed
-	case StateDeactivated, StateDisabled:
-		return rpcv1.PluginStopped
-	default:
-		return rpcv1.PluginStopped
-	}
 }
 
 // CanTransition reports whether moving a plugin from `from` to `to` is valid.
@@ -183,12 +148,6 @@ func (t *VersionRefTracker) Count(pluginID, version string) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.refs[key]
-}
-
-// CanRemove reports whether (pluginID, version) has zero VersionRefs and can be
-// safely deleted from disk.
-func (t *VersionRefTracker) CanRemove(pluginID, version string) bool {
-	return t.Count(pluginID, version) == 0
 }
 
 // RemoveVersionDir removes dirPath immediately if VersionRef == 0; otherwise

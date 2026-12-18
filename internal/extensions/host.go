@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -90,8 +93,8 @@ type nodeHostProcess struct {
 	dedicatedID string
 	cmd         *exec.Cmd
 	pid         int
-	tree        *processTree
-	conn        *rpcConn
+	job         *procutil.Job
+	conn        *ipc.Client
 	runnerFile  string
 	done        chan struct{}
 
@@ -180,19 +183,6 @@ func (h *Host) LiveProcessCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.procs)
-}
-
-// LiveProcessPIDs returns the PIDs of all currently live Node host processes.
-func (h *Host) LiveProcessPIDs() []int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	pids := make([]int, 0, len(h.procs))
-	for _, proc := range h.procs {
-		if proc.pid > 0 {
-			pids = append(pids, proc.pid)
-		}
-	}
-	return pids
 }
 
 // GroupRuntimeRefs returns the total RuntimeRef count across all plugins
@@ -480,7 +470,7 @@ func (h *Host) spawnNodeProcessLocked(
 		extraEnv["NEOWARP_PLUGIN_ID"] = reg.Manifest.ID
 	}
 	cmd.Env = BuildCleanNodeEnv(baseEnv, extraEnv)
-	prepareProcessCmd(cmd)
+	procutil.PrepareProcessGroup(cmd)
 
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
@@ -517,11 +507,11 @@ func (h *Host) spawnNodeProcessLocked(
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
 
-	tree, err := newProcessTree()
+	job, err := procutil.NewJob()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("extensions: %w", err)
 	}
-	onErr = append(onErr, func() { _ = tree.Close() })
+	onErr = append(onErr, func() { _ = job.Terminate(1) })
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("extensions: start node (%s): %w", rt.BinaryPath, err)
@@ -529,7 +519,7 @@ func (h *Host) spawnNodeProcessLocked(
 	closeChildPipes()
 
 	pid := cmd.Process.Pid
-	if err := tree.Attach(pid); err != nil {
+	if err := job.AssignProcess(pid); err != nil && !errors.Is(err, procutil.ErrJobClosed) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return nil, fmt.Errorf("extensions: attach process tree (%d): %w", pid, err)
@@ -543,7 +533,7 @@ func (h *Host) spawnNodeProcessLocked(
 		shared:     isShared,
 		cmd:        cmd,
 		pid:        pid,
-		tree:       tree,
+		job:        job,
 		runnerFile: runnerFile,
 		done:       make(chan struct{}),
 		stderrDone: make(chan struct{}),
@@ -555,10 +545,19 @@ func (h *Host) spawnNodeProcessLocked(
 		proc.dedicatedID = reg.Manifest.ID
 	}
 
-	proc.conn = newRPCConn(stdoutR, stdinW, rpcConnOptions{
+	var pipeConn *ipc.StdioConn
+	pipeConn = ipc.NewStdioConnWithClose(stdoutR, stdinW, func() error {
+		return errors.Join(pipeConn.CloseWrite(), stdoutR.Close())
+	})
+	proc.conn = ipc.NewClient(pipeConn, ipc.ClientConfig{
 		MaxMessageBytes: h.maxMessageBytes,
-		OnRequest: func(ctx context.Context, req rpcv1.Request) (any, error) {
-			return h.handleInboundPluginCall(ctx, proc, req)
+		OnRequest: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			res, err := h.handleInboundPluginCall(ctx, proc, method, params)
+			if err != nil {
+				code, msg := mapToRPCError(err)
+				return nil, &rpcv1.Error{Code: code, Message: msg}
+			}
+			return res, nil
 		},
 	})
 
@@ -860,7 +859,7 @@ func (h *Host) terminateProcess(ctx context.Context, proc *nodeHostProcess) {
 	if proc == nil {
 		return
 	}
-	proc.conn.CloseInput()
+	_ = proc.conn.CloseWrite()
 
 	grace := h.killGrace
 	if deadline, ok := ctx.Deadline(); ok {
@@ -875,7 +874,7 @@ func (h *Host) terminateProcess(ctx context.Context, proc *nodeHostProcess) {
 	select {
 	case <-proc.done:
 	case <-timer.C:
-		_ = proc.tree.Kill()
+		_ = proc.job.Terminate(1)
 		<-proc.done
 	}
 }
@@ -886,7 +885,7 @@ func (h *Host) watchProcess(proc *nodeHostProcess) {
 
 	waitErr := proc.cmd.Wait()
 
-	_ = proc.tree.Kill()
+	_ = proc.job.Terminate(1)
 	<-proc.stderrDone
 	cleanupRunnerFile(proc.runnerFile)
 
@@ -901,13 +900,15 @@ func (h *Host) watchProcess(proc *nodeHostProcess) {
 	proc.mu.Unlock()
 
 	if wasClosing {
-		proc.conn.Close(io.EOF)
+		_ = proc.conn.Close()
+		proc.conn.Wait()
 		return
 	}
 
 	crashErr := fmt.Errorf("%w: process pid=%d exited unexpectedly: %v",
 		ErrPluginCrashed, proc.pid, waitErr)
-	proc.conn.Close(crashErr)
+	_ = proc.conn.CloseWithError(crashErr)
+	proc.conn.Wait()
 
 	var crashedPlugins []string
 	var verLeases []*VersionLease
@@ -950,14 +951,15 @@ func (h *Host) watchProcess(proc *nodeHostProcess) {
 func (h *Host) handleInboundPluginCall(
 	ctx context.Context,
 	proc *nodeHostProcess,
-	req rpcv1.Request,
+	reqMethod string,
+	reqParams json.RawMessage,
 ) (any, error) {
 	var pluginID string
 	var method string
 	var params json.RawMessage
 
 	if proc.shared {
-		if req.Method != methodSharedProxy {
+		if reqMethod != methodSharedProxy {
 			return nil, fmt.Errorf("%w: shared host must call via %s",
 				ErrCapabilityDenied, methodSharedProxy)
 		}
@@ -966,7 +968,7 @@ func (h *Host) handleInboundPluginCall(
 			Method   string          `json:"method"`
 			Params   json.RawMessage `json:"params"`
 		}
-		if err := json.Unmarshal(req.Params, &env); err != nil {
+		if err := json.Unmarshal(reqParams, &env); err != nil {
 			return nil, &rpcv1.Error{
 				Code:    rpcv1.CodeInvalidParams,
 				Message: fmt.Sprintf("invalid shared proxy params: %v", err),
@@ -977,8 +979,8 @@ func (h *Host) handleInboundPluginCall(
 		params = env.Params
 	} else {
 		pluginID = proc.dedicatedID
-		method = req.Method
-		params = req.Params
+		method = reqMethod
+		params = reqParams
 	}
 
 	proc.mu.Lock()
@@ -1048,7 +1050,7 @@ func (h *Host) notifyPlugin(
 	params any,
 ) error {
 	m, p := wrapPluginCall(proc.shared, pluginID, method, params)
-	return proc.conn.Notify(m, p)
+	return proc.conn.Notify(context.Background(), m, p)
 }
 
 func (h *Host) drainStderr(proc *nodeHostProcess, r io.ReadCloser) {

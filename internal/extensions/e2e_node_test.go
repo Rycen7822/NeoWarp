@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -28,7 +29,7 @@ func waitForProcessDead(t *testing.T, pid int, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if !IsProcessAlive(pid) {
+		if !procutil.IsProcessAlive(pid) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -735,10 +736,14 @@ func TestRPCConnOversizedResponseReturnsCompactError(t *testing.T) {
 	peerToHostR, peerToHostW := io.Pipe()
 	hostToPeerR, hostToPeerW := io.Pipe()
 
-	conn := newRPCConn(peerToHostR, hostToPeerW, rpcConnOptions{
+	var pipeConn *ipc.StdioConn
+	pipeConn = ipc.NewStdioConnWithClose(peerToHostR, hostToPeerW, func() error {
+		return errors.Join(pipeConn.CloseWrite(), peerToHostR.Close())
+	})
+	conn := ipc.NewClient(pipeConn, ipc.ClientConfig{
 		MaxMessageBytes: 256,
-		OnRequest: func(_ context.Context, req rpcv1.Request) (any, error) {
-			switch req.Method {
+		OnRequest: func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			switch method {
 			case "host.bigResult":
 				return map[string]string{"blob": strings.Repeat("x", 512)}, nil
 			case "host.bigError":
@@ -751,7 +756,8 @@ func TestRPCConnOversizedResponseReturnsCompactError(t *testing.T) {
 	defer func() {
 		_ = peerToHostW.Close()
 		_ = hostToPeerR.Close()
-		conn.Close(io.EOF)
+		_ = conn.Close()
+		conn.Wait()
 	}()
 
 	peerReader := bufio.NewReader(hostToPeerR)

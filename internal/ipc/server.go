@@ -519,14 +519,18 @@ func (s *Server) sendErrorWithData(sc *serverConn, id *rpcv1.ID, code int, messa
 }
 
 func (s *Server) sendCompactTooLarge(sc *serverConn, id *rpcv1.ID) {
+	writeCompactTooLarge(func(msg any) error { return s.writeMessage(sc, msg) }, id)
+}
+
+func writeCompactTooLarge(writeFn func(any) error, id *rpcv1.ID) {
 	resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, rpcv1.ErrMessageTooLarge.Error(), nil)
 	if err == nil {
-		if werr := s.writeMessage(sc, resp); !errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+		if werr := writeFn(resp); !errors.Is(werr, rpcv1.ErrMessageTooLarge) {
 			return
 		}
 	}
 	if resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, "too large", nil); err == nil {
-		_ = s.writeMessage(sc, resp)
+		_ = writeFn(resp)
 	}
 }
 

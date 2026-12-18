@@ -70,7 +70,7 @@ func TestDaemonBotActionsRPCContractsAndHydration(t *testing.T) {
 	}
 
 	var mu sync.Mutex
-	botsMap := map[string]daemonBotRecord{
+	botsMap := map[string]rpcv1.BotRecord{
 		"bot-seed": {
 			ID:                "bot-seed",
 			Slug:              "seed-bot",
@@ -99,16 +99,14 @@ func TestDaemonBotActionsRPCContractsAndHydration(t *testing.T) {
 	srv.Register(rpcv1.MethodBotList, func(_ context.Context, _ json.RawMessage) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		out := make([]daemonBotRecord, 0, len(botsMap))
+		out := make([]rpcv1.BotRecord, 0, len(botsMap))
 		for _, b := range botsMap {
 			out = append(out, b)
 		}
-		return map[string]any{"bots": out}, nil
+		return rpcv1.BotListResult{Bots: out}, nil
 	})
 	srv.Register(rpcv1.MethodBotGet, func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct {
-			BotID string `json:"bot_id"`
-		}
+		var p rpcv1.BotIDParams
 		_ = json.Unmarshal(raw, &p)
 		mu.Lock()
 		rec, ok := botsMap[p.BotID]
@@ -119,17 +117,12 @@ func TestDaemonBotActionsRPCContractsAndHydration(t *testing.T) {
 		return rec, nil
 	})
 	srv.Register(rpcv1.MethodBotCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct {
-			Slug           string   `json:"slug"`
-			Name           string   `json:"name"`
-			Agent          string   `json:"agent"`
-			SelectedSkills []string `json:"selected_skills"`
-		}
+		var p rpcv1.BotCreateParams
 		_ = json.Unmarshal(raw, &p)
 		mu.Lock()
 		createdSlug = p.Slug
 		createdSkills = append([]string(nil), p.SelectedSkills...)
-		rec := daemonBotRecord{ID: "bot-new", Slug: p.Slug, Name: p.Name, Agent: p.Agent}
+		rec := rpcv1.BotRecord{ID: "bot-new", Slug: p.Slug, Name: p.Name, Agent: p.Agent}
 		botsMap[rec.ID] = rec
 		mu.Unlock()
 		return rec, nil
@@ -138,18 +131,12 @@ func TestDaemonBotActionsRPCContractsAndHydration(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	})
 	srv.Register(rpcv1.MethodBotUpdate, func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct {
-			BotID                string `json:"bot_id"`
-			Name                 string `json:"name"`
-			LookAroundEnabled    *bool  `json:"look_around_enabled"`
-			TidyUpEnabled        *bool  `json:"tidy_up_enabled"`
-			SkillLearningEnabled *bool  `json:"skill_learning_enabled"`
-		}
+		var p rpcv1.BotUpdateParams
 		_ = json.Unmarshal(raw, &p)
 		mu.Lock()
 		rec := botsMap[p.BotID]
-		if p.Name != "" {
-			rec.Name = p.Name
+		if p.Name != nil && *p.Name != "" {
+			rec.Name = *p.Name
 		}
 		if p.LookAroundEnabled != nil {
 			rec.LookAroundEnabled = *p.LookAroundEnabled
@@ -165,9 +152,7 @@ func TestDaemonBotActionsRPCContractsAndHydration(t *testing.T) {
 		return rec, nil
 	})
 	srv.Register(rpcv1.MethodBotDelete, func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct {
-			BotID string `json:"bot_id"`
-		}
+		var p rpcv1.BotDeleteParams
 		_ = json.Unmarshal(raw, &p)
 		mu.Lock()
 		delete(botsMap, p.BotID)
@@ -175,10 +160,10 @@ func TestDaemonBotActionsRPCContractsAndHydration(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	})
 	srv.Register(rpcv1.MethodBotItemList, func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"items": []daemonBotItem{}}, nil
+		return rpcv1.BotItemListResult{Items: []rpcv1.BotItem{}}, nil
 	})
 	srv.Register(rpcv1.MethodBotItemShow, func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"item": map[string]any{"uid": "it-1", "version": 4}}, nil
+		return rpcv1.BotItemShowResult{Item: rpcv1.BotItem{UID: "it-1", Version: 4}}, nil
 	})
 	srv.Register(rpcv1.MethodBotItemComment, func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p map[string]any
@@ -200,7 +185,7 @@ func TestDaemonBotActionsRPCContractsAndHydration(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	})
 	srv.Register(rpcv1.MethodBotSkillProposalList, func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"proposals": []daemonSkillProposal{}}, nil
+		return rpcv1.BotSkillProposalListResult{Proposals: []rpcv1.SkillProposal{}}, nil
 	})
 	srv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{

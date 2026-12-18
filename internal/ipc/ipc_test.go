@@ -1,6 +1,7 @@
 package ipc
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -833,5 +834,76 @@ func TestClientDoneAndClosedLifecycle(t *testing.T) {
 	}
 	if err := cli2.Close(); err != nil {
 		t.Fatalf("second Close must be idempotent: %v", err)
+	}
+}
+
+func TestClientBidirectionalHalfCloseAndMalformedFrames(t *testing.T) {
+	peerToHostR, peerToHostW := io.Pipe()
+	hostToPeerR, hostToPeerW := io.Pipe()
+	var pipeConn *StdioConn
+	pipeConn = NewStdioConnWithClose(peerToHostR, hostToPeerW, func() error {
+		return errors.Join(pipeConn.CloseWrite(), peerToHostR.Close())
+	})
+
+	cli := NewClient(pipeConn, ClientConfig{
+		MaxMessageBytes: 256,
+		OnRequest: func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			if method == "host.ping" {
+				return map[string]bool{"ok": true}, nil
+			}
+			return nil, &rpcv1.Error{Code: rpcv1.CodeMethodNotFound, Message: method}
+		},
+	})
+	defer func() {
+		_ = peerToHostW.Close()
+		_ = hostToPeerR.Close()
+		_ = cli.Close()
+		cli.Wait()
+	}()
+
+	peerReader := bufio.NewReader(hostToPeerR)
+	readResp := func() rpcv1.Response {
+		t.Helper()
+		raw, err := rpcv1.ReadMessage(peerReader, 256)
+		if err != nil {
+			t.Fatalf("ReadMessage: %v", err)
+		}
+		var resp rpcv1.Response
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		return resp
+	}
+
+	if _, err := peerToHostW.Write([]byte("{not-json\n")); err != nil {
+		t.Fatalf("write invalid json: %v", err)
+	}
+	if resp := readResp(); resp.Error == nil || resp.Error.Code != rpcv1.CodeParseError {
+		t.Fatalf("expected CodeParseError, got %+v", resp)
+	}
+
+	if _, err := peerToHostW.Write([]byte(`{"jsonrpc":"2.0","method":"` + strings.Repeat("a", 300) + "\"}\n")); err != nil {
+		t.Fatalf("write oversized frame: %v", err)
+	}
+	if resp := readResp(); resp.Error == nil || resp.Error.Code != rpcv1.CodeMessageTooLarge {
+		t.Fatalf("expected CodeMessageTooLarge, got %+v", resp)
+	}
+
+	req, _ := rpcv1.NewRequest(rpcv1.IntID(7), "host.ping", nil)
+	if err := rpcv1.WriteMessageBounded(peerToHostW, req, 256); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	if resp := readResp(); resp.Error != nil || resp.ID == nil || resp.ID.String() != "7" {
+		t.Fatalf("unexpected host.ping response: %+v", resp)
+	}
+
+	if err := cli.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	if _, err := rpcv1.ReadMessage(peerReader, 256); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF on peer stdout after CloseWrite, got %v", err)
+	}
+	if cli.Closed() {
+		t.Fatal("CloseWrite must leave client open while inbound stream drains")
 	}
 }

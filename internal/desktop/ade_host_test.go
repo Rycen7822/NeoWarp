@@ -33,6 +33,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -580,7 +581,7 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	if err := ade.ExtensionHost().InvokeCommand(ctx, pluginID, "ade.ping", nil, &cmdOut); err != nil {
 		t.Fatalf("InvokeCommand: %v", err)
 	}
-	if !cmdOut.OK || cmdOut.PID <= 0 || !extensions.IsProcessAlive(cmdOut.PID) {
+	if !cmdOut.OK || cmdOut.PID <= 0 || !procutil.IsProcessAlive(cmdOut.PID) {
 		t.Fatalf("unexpected live plugin response: %+v", cmdOut)
 	}
 	if d := sh.ADEDiagnostics(); d.LiveNodeProcesses != 1 || d.OptionalProcesses != 1 || d.ActiveRuntimeRefs != 1 {
@@ -628,7 +629,7 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	tt.Frame()
 	assertReactiveClean(t, tt)
 
-	if extensions.IsProcessAlive(cmdOut.PID) {
+	if procutil.IsProcessAlive(cmdOut.PID) {
 		t.Fatalf("Node plugin PID %d is still alive after DeactivateAllOptional", cmdOut.PID)
 	}
 	if got := ade.ExtensionHost().LiveProcessCount(); got != 0 {
@@ -1362,10 +1363,8 @@ func TestADEHostDisableBotsErrKeepAliveAndBotsBridge(t *testing.T) {
 		}
 		return map[string]any{"suspended": true}, nil
 	})
-	srv.Register(methodBotRuntimeKeepAlive, func(_ context.Context, raw json.RawMessage) (any, error) {
-		var p struct {
-			KeepAlive bool `json:"keep_alive"`
-		}
+	srv.Register(rpcv1.MethodBotRuntimeKeepAlive, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.BotRuntimeKeepAliveParams
 		_ = json.Unmarshal(raw, &p)
 		keepAliveCalls.Add(1)
 		lastKeepAlive.Store(p.KeepAlive)

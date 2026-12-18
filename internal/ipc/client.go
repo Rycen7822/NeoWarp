@@ -13,10 +13,11 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// ClientConfig configures a local JSON-RPC 2.0 client.
+// ClientConfig configures a local JSON-RPC 2.0 client or bidirectional peer.
 type ClientConfig struct {
 	MaxMessageBytes int
 	OnNotification  func(method string, params json.RawMessage)
+	OnRequest       func(ctx context.Context, method string, params json.RawMessage) (any, error)
 }
 
 func (c ClientConfig) withDefaults() ClientConfig {
@@ -40,6 +41,11 @@ type Client struct {
 
 	nextID atomic.Uint64
 
+	reqCtx    context.Context
+	reqCancel context.CancelFunc
+	handlerWG sync.WaitGroup
+	readDone  chan struct{}
+
 	mu       sync.Mutex
 	pending  map[string]chan rpcv1.Response
 	closed   bool
@@ -51,11 +57,15 @@ type Client struct {
 
 // NewClient wraps an open local IPC stream as a JSON-RPC 2.0 client.
 func NewClient(rw io.ReadWriteCloser, cfg ClientConfig) *Client {
+	reqCtx, reqCancel := context.WithCancel(context.Background())
 	c := &Client{
-		cfg:     cfg.withDefaults(),
-		rw:      rw,
-		pending: make(map[string]chan rpcv1.Response),
-		done:    make(chan struct{}),
+		cfg:       cfg.withDefaults(),
+		rw:        rw,
+		reqCtx:    reqCtx,
+		reqCancel: reqCancel,
+		readDone:  make(chan struct{}),
+		pending:   make(map[string]chan rpcv1.Response),
+		done:      make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -74,6 +84,12 @@ func (c *Client) Hello(ctx context.Context, clientName, version string) (rpcv1.H
 
 // Call invokes a JSON-RPC 2.0 method and decodes its result into out if non-nil.
 func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	id := rpcv1.IntID(c.nextID.Add(1))
 	req, err := rpcv1.NewRequest(id, method, params)
 	if err != nil {
@@ -86,7 +102,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return ErrClientClosed
+		return c.closedError()
 	}
 	c.pending[key] = respCh
 	c.mu.Unlock()
@@ -101,15 +117,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		if !ok {
 			return c.closedError()
 		}
-		if resp.Error != nil {
-			return resp.Error
-		}
-		if out != nil && len(resp.Result) > 0 {
-			if err := json.Unmarshal(resp.Result, out); err != nil {
-				return fmt.Errorf("ipc: decode result for %s: %w", method, err)
-			}
-		}
-		return nil
+		return decodeCallResponse(method, resp, out)
 	case <-ctx.Done():
 		c.removePending(key)
 		if note, nerr := rpcv1.NewNotification(rpcv1.MethodCancelRequest, rpcv1.CancelRequestParams{ID: id}); nerr == nil {
@@ -117,17 +125,38 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		}
 		return ctx.Err()
 	case <-c.done:
+		select {
+		case resp, ok := <-respCh:
+			if ok {
+				return decodeCallResponse(method, resp, out)
+			}
+		default:
+		}
 		return c.closedError()
 	}
 }
 
+func decodeCallResponse(method string, resp rpcv1.Response, out any) error {
+	if resp.Error != nil {
+		return resp.Error
+	}
+	if out != nil && len(resp.Result) > 0 {
+		if err := json.Unmarshal(resp.Result, out); err != nil {
+			return fmt.Errorf("ipc: decode result for %s: %w", method, err)
+		}
+	}
+	return nil
+}
+
 // Notify sends a JSON-RPC 2.0 notification (no response expected).
 func (c *Client) Notify(ctx context.Context, method string, params any) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if c.Closed() {
-		return ErrClientClosed
+		return c.closedError()
 	}
 	note, err := rpcv1.NewNotification(method, params)
 	if err != nil {
@@ -156,13 +185,40 @@ func (c *Client) Closed() bool {
 	return c.closed
 }
 
+// CloseWrite half-closes the underlying transport's write side if supported
+// (for example, closing child stdin while continuing to drain stdout).
+func (c *Client) CloseWrite() error {
+	if c == nil || c.rw == nil {
+		return nil
+	}
+	cw, ok := c.rw.(interface{ CloseWrite() error })
+	if !ok {
+		return nil
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return cw.CloseWrite()
+}
+
 // Close closes the underlying transport and wakes all pending callers.
 func (c *Client) Close() error {
+	return c.CloseWithError(nil)
+}
+
+// CloseWithError closes the transport and records reason as the error returned
+// to pending and subsequent calls when non-nil.
+func (c *Client) CloseWithError(reason error) error {
 	if c == nil {
 		return nil
 	}
+	if c.reqCancel != nil {
+		c.reqCancel()
+	}
 	c.mu.Lock()
 	c.closed = true
+	if reason != nil && (c.readErr == nil || errors.Is(c.readErr, io.EOF)) {
+		c.readErr = reason
+	}
 	needCloseRW := !c.rwClosed
 	c.rwClosed = true
 	c.mu.Unlock()
@@ -174,6 +230,17 @@ func (c *Client) Close() error {
 	return err
 }
 
+// Wait blocks until the read loop and any in-flight OnRequest handlers exit.
+func (c *Client) Wait() {
+	if c == nil {
+		return
+	}
+	if c.readDone != nil {
+		<-c.readDone
+	}
+	c.handlerWG.Wait()
+}
+
 func (c *Client) markDone() {
 	c.doneOnce.Do(func() {
 		close(c.done)
@@ -183,7 +250,44 @@ func (c *Client) markDone() {
 func (c *Client) writeMsg(msg any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.Closed() {
+		return c.closedError()
+	}
 	return rpcv1.WriteMessageBounded(c.rw, msg, c.cfg.MaxMessageBytes)
+}
+
+func (c *Client) writeErrorResponse(id *rpcv1.ID, code int, msg string, data any) {
+	resp, err := rpcv1.NewErrorResponse(id, code, msg, data)
+	if err != nil {
+		resp, err = rpcv1.NewErrorResponse(id, code, msg, nil)
+		if err != nil {
+			return
+		}
+	}
+	if werr := c.writeMsg(resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+		writeCompactTooLarge(c.writeMsg, id)
+	}
+}
+
+func (c *Client) dispatchRequest(req rpcv1.Request) {
+	c.handlerWG.Add(1)
+	go func() {
+		defer c.handlerWG.Done()
+		res, err := c.cfg.OnRequest(c.reqCtx, req.Method, req.Params)
+		if err != nil {
+			code, msg, data := mapRPCError(err)
+			c.writeErrorResponse(req.ID, code, msg, data)
+			return
+		}
+		resp, respErr := rpcv1.NewResultResponse(*req.ID, res)
+		if respErr != nil {
+			c.writeErrorResponse(req.ID, rpcv1.CodeInternalError, respErr.Error(), nil)
+			return
+		}
+		if werr := c.writeMsg(resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+			writeCompactTooLarge(c.writeMsg, req.ID)
+		}
+	}()
 }
 
 func (c *Client) removePending(key string) {
@@ -204,6 +308,9 @@ func (c *Client) closedError() error {
 
 func (c *Client) readLoop() {
 	defer func() {
+		if c.reqCancel != nil {
+			c.reqCancel()
+		}
 		c.mu.Lock()
 		c.closed = true
 		needCloseRW := !c.rwClosed
@@ -217,14 +324,21 @@ func (c *Client) readLoop() {
 			_ = c.rw.Close()
 		}
 		c.markDone()
+		close(c.readDone)
 	}()
 
 	reader := bufio.NewReaderSize(c.rw, 64<<10)
 	for {
 		raw, err := rpcv1.ReadMessage(reader, c.cfg.MaxMessageBytes)
 		if err != nil {
+			if c.cfg.OnRequest != nil && errors.Is(err, rpcv1.ErrMessageTooLarge) {
+				c.writeErrorResponse(nil, rpcv1.CodeMessageTooLarge, err.Error(), nil)
+				continue
+			}
 			c.mu.Lock()
-			c.readErr = err
+			if c.readErr == nil {
+				c.readErr = err
+			}
 			c.mu.Unlock()
 			return
 		}
@@ -233,8 +347,26 @@ func (c *Client) readLoop() {
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
 		}
-		if json.Unmarshal(raw, &probe) == nil && probe.Method != "" {
-			if c.cfg.OnNotification != nil {
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			if c.cfg.OnRequest != nil {
+				c.writeErrorResponse(nil, rpcv1.CodeParseError, "invalid json-rpc frame", nil)
+			}
+			continue
+		}
+		if probe.Method != "" {
+			if c.cfg.OnRequest != nil {
+				var req rpcv1.Request
+				if json.Unmarshal(raw, &req) != nil {
+					continue
+				}
+				if req.IsNotification() {
+					if c.cfg.OnNotification != nil {
+						c.cfg.OnNotification(req.Method, req.Params)
+					}
+				} else {
+					c.dispatchRequest(req)
+				}
+			} else if c.cfg.OnNotification != nil {
 				c.cfg.OnNotification(probe.Method, probe.Params)
 			}
 			continue

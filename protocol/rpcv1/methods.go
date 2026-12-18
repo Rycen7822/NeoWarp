@@ -76,6 +76,7 @@ const (
 	MethodHostBotsDeliverMessage = "host.bots.deliverMessage"
 	MethodHostBotsItemUpdate     = "host.bots.itemUpdate"
 	MethodHostBotsSubscribe      = "host.bots.subscribe"
+	MethodHostBotsEvent          = "host.bots.event"
 )
 
 // Native Chat daemon RPC methods.
@@ -111,6 +112,7 @@ const (
 	MethodBotUpdate               = "bot.update"
 	MethodBotDelete               = "bot.delete"
 	MethodBotRuntimeSuspend       = "bot.runtime.suspend"
+	MethodBotRuntimeKeepAlive     = "bot.runtime.keep_alive"
 	MethodBotItemAdd              = "bot.item.add"
 	MethodBotItemList             = "bot.item.list"
 	MethodBotItemShow             = "bot.item.show"
@@ -132,6 +134,7 @@ const (
 	MethodBotOrchWorkerDone       = "bot.orchestration.workerDone"
 	MethodBotOrchSend             = "bot.orchestration.send"
 	MethodBotOrchCheck            = "bot.orchestration.check"
+	MethodBotOrchKeepalive        = "bot.orchestration.check.keepalive"
 	MethodBotOrchReply            = "bot.orchestration.reply"
 	MethodBotOrchInbox            = "bot.orchestration.inbox"
 	MethodBotOrchGateCreate       = "bot.orchestration.gateCreate"
@@ -213,10 +216,4 @@ type PluginInitParams struct {
 	PluginID        string `json:"pluginId"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
 	MaxMessageBytes int    `json:"maxMessageBytes"`
-}
-
-// PluginHealthResult reports plugin readiness and runtime reference count.
-type PluginHealthResult struct {
-	State      PluginState `json:"state"`
-	ActiveRefs int         `json:"activeRefs"`
 }

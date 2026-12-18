@@ -11,10 +11,11 @@ import (
 // Callers must ensure only protocol frames are written to out; all diagnostic
 // logs belong on stderr.
 type StdioConn struct {
-	in        io.Reader
-	out       io.Writer
-	closeOnce sync.Once
-	closeFn   func() error
+	in             io.Reader
+	out            io.Writer
+	closeWriteOnce sync.Once
+	closeOnce      sync.Once
+	closeFn        func() error
 }
 
 // NewStdioConn wraps in and out as a protocol-only stdio transport.
@@ -35,6 +36,18 @@ func (s *StdioConn) Read(p []byte) (int, error) {
 // Write writes protocol bytes to the output stream.
 func (s *StdioConn) Write(p []byte) (int, error) {
 	return s.out.Write(p)
+}
+
+// CloseWrite closes the output stream once when it implements io.Closer,
+// allowing half-close EOF signaling without interrupting inbound reads.
+func (s *StdioConn) CloseWrite() error {
+	var err error
+	s.closeWriteOnce.Do(func() {
+		if c, ok := s.out.(io.Closer); ok {
+			err = c.Close()
+		}
+	})
+	return err
 }
 
 // Close invokes the configured close hook at most once.
