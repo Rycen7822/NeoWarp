@@ -490,3 +490,39 @@ func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
+
+func TestScanBotTextCatchesSecretAssignmentsAndBearerLines(t *testing.T) {
+	samples := []string{
+		"token: shortval123",
+		"secret: my-local-secret",
+		"Authorization: Bearer abc.def.ghi",
+		"api_key=dev_short_key",
+		"password = hunter2",
+	}
+	for _, s := range samples {
+		flags := ScanBotText(s)
+		found := false
+		for _, fl := range flags {
+			if fl.Kind == FlagSecret {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("ScanBotText(%q) must flag FlagSecret, got %+v", s, flags)
+		}
+	}
+
+	botDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(botDir, "SOUL.md"), []byte("bearer supersecret99\n"), 0o600); err != nil {
+		t.Fatalf("write SOUL.md: %v", err)
+	}
+	outArchive := filepath.Join(t.TempDir(), "blocked-line.tar.gz")
+	if _, err := ExportBotPackage(ExportOptions{
+		BotDir:      botDir,
+		ArchivePath: outArchive,
+		Name:        "BlockedLine",
+	}); !errors.Is(err, ErrExportBlockedBySecret) {
+		t.Fatalf("expected ErrExportBlockedBySecret for bearer line, got %v", err)
+	}
+}

@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -188,4 +192,243 @@ func TestBotsHostHandlersCapabilityGatingAndValidation(t *testing.T) {
 	if len(audits) < 10 {
 		t.Fatalf("expected audit trail for capability checks, got %d", len(audits))
 	}
+}
+
+type stubPluginNotifier struct {
+	mu       sync.Mutex
+	events   []notifiedEvent
+	inactive map[string]bool
+}
+
+type notifiedEvent struct {
+	pluginID string
+	method   string
+	event    BotEvent
+}
+
+func (s *stubPluginNotifier) NotifyPlugin(pluginID, method string, params any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inactive[pluginID] {
+		return ErrPluginNotActive
+	}
+	ev, _ := params.(BotEvent)
+	s.events = append(s.events, notifiedEvent{pluginID: pluginID, method: method, event: ev})
+	return nil
+}
+
+func TestBotEventRouterSubscribeFilterCapCheckAndPrune(t *testing.T) {
+	tmp := t.TempDir()
+	reg := NewRegistry()
+
+	writeManifest := func(id string, caps string) {
+		dir := filepath.Join(tmp, id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.mjs"), []byte("export {};\n"), 0o644); err != nil {
+			t.Fatalf("write entry: %v", err)
+		}
+		raw := `{"id":"` + id + `","version":"1.0.0","apiVersion":"1","runtime":"node","entry":"index.mjs",` +
+			`"activation":["*"],"capabilities":` + caps + `,` +
+			`"lifecycle":{"group":"local-glue","idleTimeoutMs":30000,"isolation":"shared"},` +
+			`"limits":{"concurrentRequests":4,"queueBytes":65536}}`
+		if err := os.WriteFile(filepath.Join(dir, ManifestFileName), []byte(raw), 0o644); err != nil {
+			t.Fatalf("write manifest: %v", err)
+		}
+		if _, err := reg.RegisterFromDir(dir, OriginBuiltIn); err != nil {
+			t.Fatalf("RegisterFromDir %s: %v", id, err)
+		}
+	}
+
+	writeManifest("local.sub-a", `["bots.read"]`)
+	writeManifest("local.sub-b", `["bots.read"]`)
+	writeManifest("local.nocap", `["workspace.read"]`)
+
+	notifier := &stubPluginNotifier{inactive: map[string]bool{}}
+	router := NewBotEventRouterWithNotifier(notifier, reg)
+
+	if _, err := router.Subscribe("local.nocap", BotsSubscribeRequest{Topics: []string{"items"}}); !errors.Is(err, ErrCapabilityDenied) {
+		t.Fatalf("expected ErrCapabilityDenied for plugin without CapBotsRead, got %v", err)
+	}
+
+	subA, err := router.Subscribe("local.sub-a", BotsSubscribeRequest{
+		BotIDs: []string{"bot-1"},
+		Topics: []string{"items", "workers"},
+	})
+	if err != nil || !subA.Active {
+		t.Fatalf("Subscribe sub-a failed: (%+v, %v)", subA, err)
+	}
+	subB, err := router.Subscribe("local.sub-b", BotsSubscribeRequest{
+		Topics: []string{"messages"},
+	})
+	if err != nil || !subB.Active {
+		t.Fatalf("Subscribe sub-b failed: (%+v, %v)", subB, err)
+	}
+
+	if _, err := router.PublishBotEvent("slack", "bot-1", nil); err == nil {
+		t.Fatal("expected error for unsupported bot topic")
+	}
+
+	delivered, err := router.PublishBotEvent("items", "bot-1", map[string]string{"itemUid": "it-1"})
+	if err != nil || delivered != 1 {
+		t.Fatalf("PublishBotEvent items bot-1 = (%d, %v), want (1, nil)", delivered, err)
+	}
+	delivered, err = router.PublishBotEvent("items", "bot-2", map[string]string{"itemUid": "it-2"})
+	if err != nil || delivered != 0 {
+		t.Fatalf("PublishBotEvent items bot-2 = (%d, %v), want (0, nil)", delivered, err)
+	}
+	delivered, err = router.PublishBotEvent("messages", "bot-2", map[string]string{"text": "hi"})
+	if err != nil || delivered != 1 {
+		t.Fatalf("PublishBotEvent messages bot-2 = (%d, %v), want (1, nil)", delivered, err)
+	}
+
+	notifier.mu.Lock()
+	if len(notifier.events) != 2 ||
+		notifier.events[0].pluginID != "local.sub-a" ||
+		notifier.events[0].method != MethodHostBotsEvent ||
+		notifier.events[0].event.SubscriptionID != subA.SubscriptionID ||
+		notifier.events[1].pluginID != "local.sub-b" {
+		notifier.mu.Unlock()
+		t.Fatalf("unexpected delivered events: %+v", notifier.events)
+	}
+	notifier.inactive["local.sub-a"] = true
+	notifier.mu.Unlock()
+
+	delivered, err = router.PublishBotEvent("workers", "bot-1", map[string]string{"worker": "w1"})
+	if err != nil || delivered != 0 {
+		t.Fatalf("inactive plugin should not receive events and should be pruned: (%d, %v)", delivered, err)
+	}
+
+	notifier.mu.Lock()
+	notifier.inactive["local.sub-a"] = false
+	notifier.mu.Unlock()
+	delivered, err = router.PublishBotEvent("workers", "bot-1", map[string]string{"worker": "w2"})
+	if err != nil || delivered != 0 {
+		t.Fatalf("pruned subscription should remain inactive until re-subscribe: (%d, %v)", delivered, err)
+	}
+}
+
+func TestE2EHostNotifyPluginAndBotsEventForwarding(t *testing.T) {
+	nodeBin := requireLocalNode(t)
+	tmp := t.TempDir()
+	pluginDir := filepath.Join(tmp, "bots-glue-plugin")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir plugin: %v", err)
+	}
+	manifest := `{
+		"id": "builtin.bots-glue-test",
+		"version": "1.0.0",
+		"apiVersion": "1",
+		"runtime": "node",
+		"entry": "index.mjs",
+		"activation": ["*"],
+		"capabilities": ["bots.read"],
+		"lifecycle": {"group": "local-glue-test", "idleTimeoutMs": 5000, "isolation": "shared"},
+		"limits": {"concurrentRequests": 4, "queueBytes": 65536}
+	}`
+	entryJS := `const received = [];
+export function activate(ctx) {
+  ctx.onRequest("host.bots.event", async (params) => {
+    received.push(params);
+  });
+  ctx.onRequest("plugin.command.invoke", async (params) => {
+    if (params?.command === "subscribe") {
+      return await ctx.callHost("host.bots.subscribe", params.args || {});
+    }
+    if (params?.command === "events") {
+      return { events: received };
+    }
+    throw new Error("unknown command: " + params?.command);
+  });
+  return { ok: true };
+}
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, ManifestFileName), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "index.mjs"), []byte(entryJS), 0o644); err != nil {
+		t.Fatalf("write entry: %v", err)
+	}
+
+	rt, err := NewRuntimeManager(RuntimeManagerOptions{AllowSystemNode: true, SystemNodePath: nodeBin})
+	if err != nil {
+		t.Fatalf("NewRuntimeManager: %v", err)
+	}
+	proxy := NewCapabilityProxy()
+	host, err := NewHost(HostOptions{Runtime: rt, Proxy: proxy})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+	defer func() { _ = host.Close(context.Background()) }()
+
+	if _, err := host.Registry().RegisterFromDir(pluginDir, OriginBuiltIn); err != nil {
+		t.Fatalf("RegisterFromDir: %v", err)
+	}
+
+	router := NewBotEventRouter(host)
+	bridge := &routerBotsBridge{router: router}
+	if err := RegisterBotsHostHandlers(proxy, bridge); err != nil {
+		t.Fatalf("RegisterBotsHostHandlers: %v", err)
+	}
+
+	ctx := context.Background()
+	lease, err := host.Activate(ctx, "builtin.bots-glue-test")
+	if err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	defer func() { _ = lease.Release(ctx) }()
+
+	var subRes BotsSubscribeResult
+	if err := host.InvokeCommand(ctx, "builtin.bots-glue-test", "subscribe", map[string]any{
+		"botIds": []string{"bot-42"},
+		"topics": []string{"items"},
+	}, &subRes); err != nil {
+		t.Fatalf("subscribe command: %v", err)
+	}
+	if !subRes.Active || subRes.SubscriptionID == "" {
+		t.Fatalf("unexpected subscribe result: %+v", subRes)
+	}
+
+	delivered, err := router.PublishBotEvent("items", "bot-42", map[string]any{"status": "done"})
+	if err != nil || delivered != 1 {
+		t.Fatalf("PublishBotEvent = (%d, %v), want (1, nil)", delivered, err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var evResp struct {
+		Events []BotEvent `json:"events"`
+	}
+	for time.Now().Before(deadline) {
+		if err := host.InvokeCommand(ctx, "builtin.bots-glue-test", "events", nil, &evResp); err != nil {
+			t.Fatalf("events command: %v", err)
+		}
+		if len(evResp.Events) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(evResp.Events) != 1 || evResp.Events[0].Topic != "items" || evResp.Events[0].BotID != "bot-42" {
+		t.Fatalf("expected 1 forwarded host.bots.event in plugin, got %+v", evResp.Events)
+	}
+}
+
+type routerBotsBridge struct {
+	router *BotEventRouter
+}
+
+func (b *routerBotsBridge) ListBots(context.Context, string, BotsListRequest) (BotsListResult, error) {
+	return BotsListResult{Bots: []BotSummary{}}, nil
+}
+
+func (b *routerBotsBridge) DeliverBotMessage(context.Context, string, BotDeliverMessageRequest) (BotDeliverMessageResult, error) {
+	return BotDeliverMessageResult{}, nil
+}
+
+func (b *routerBotsBridge) UpdateBotItem(context.Context, string, BotItemUpdateRequest) (BotItemUpdateResult, error) {
+	return BotItemUpdateResult{}, nil
+}
+
+func (b *routerBotsBridge) SubscribeBots(_ context.Context, pluginID string, req BotsSubscribeRequest) (BotsSubscribeResult, error) {
+	return b.router.Subscribe(pluginID, req)
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
 var (
@@ -143,16 +141,28 @@ func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Sc
 		runCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(runCtx, spec.Command, spec.ModelListingArgs...)
-	procutil.HideWindow(cmd)
 	envOverlay, envToDelete := BuildLaunchEnv(spec, adapters.SessionConfig{
 		AccountHome: strings.TrimSpace(scope.AccountKey),
 	})
-	cmd.Env = procspawn.OverlayEnv(os.Environ(), envOverlay, envToDelete, runtime.GOOS == "windows")
 	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
+	jp, err := procspawn.Start(runCtx, procspawn.LaunchSpec{
+		Program:     spec.Command,
+		Args:        spec.ModelListingArgs,
+		EnvOverlay:  envOverlay,
+		EnvToDelete: envToDelete,
+		Stdout:      &stdout,
+	})
+	if err != nil {
 		return catalog.ProbeResult{}, err
+	}
+	stopWatch := context.AfterFunc(runCtx, func() {
+		_ = jp.Terminate()
+	})
+	waitErr := jp.Wait()
+	stopWatch()
+	_ = jp.Close()
+	if waitErr != nil {
+		return catalog.ProbeResult{}, waitErr
 	}
 	return ParseCommandModelListing(spec.Agent, stdout.String())
 }

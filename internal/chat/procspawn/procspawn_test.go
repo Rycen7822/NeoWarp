@@ -230,3 +230,62 @@ func TestPrepareWSLCommandHygieneAndSpillover(t *testing.T) {
 		t.Fatalf("FilterWSLPathExcludingWindowsMounts = %q", filtered)
 	}
 }
+
+func TestBuildWindowsCmdShimCommandLineAndResolveLaunchLengthLimit(t *testing.T) {
+	okArg := strings.Repeat("a", MaxWindowsCmdLineChars-100)
+	tail, err := BuildWindowsCmdShimCommandLine(`C:\tool.cmd`, []string{okArg})
+	if err != nil {
+		t.Fatalf("expected <= MaxWindowsCmdLineChars to succeed, got %v", err)
+	}
+	if len(tail) > MaxWindowsCmdLineChars {
+		t.Fatalf("unexpected tail length %d > %d", len(tail), MaxWindowsCmdLineChars)
+	}
+
+	tooLongArg := strings.Repeat("a", MaxWindowsCmdLineChars)
+	if _, err := BuildWindowsCmdShimCommandLine(`C:\tool.cmd`, []string{tooLongArg}); !errors.Is(err, ErrCmdLineTooLong) {
+		t.Fatalf("expected ErrCmdLineTooLong from BuildWindowsCmdShimCommandLine, got %v", err)
+	}
+
+	files := map[string]string{
+		`D:\bin\custom.cmd`:       "@echo off\r\necho custom\r\n",
+		`D:\bin\codex.cmd`:        "@echo off\r\n\"%~dp0\\bin\\tool.exe\" %*\r\n",
+		`D:\bin\bin\tool.exe`:     "MZ",
+		`D:\sys\System32\cmd.exe`: "MZ",
+	}
+	isFile := func(p string) bool {
+		for k := range files {
+			if strings.EqualFold(k, p) {
+				return true
+			}
+		}
+		return false
+	}
+	readFile := func(p string) ([]byte, error) {
+		for k, v := range files {
+			if strings.EqualFold(k, p) {
+				return []byte(v), nil
+			}
+		}
+		return nil, os.ErrNotExist
+	}
+	env := []string{`Path=D:\bin`, `SystemRoot=D:\sys`}
+
+	prefixLen := len(`"D:\sys\System32\cmd.exe" `)
+	nearLimitArg := strings.Repeat("b", MaxWindowsCmdLineChars-prefixLen-len(`/d /v:off /s /c ""D:\bin\custom.cmd" ""`)+1)
+	if _, err := resolveLaunch(LaunchSpec{
+		Program: "custom",
+		Args:    []string{nearLimitArg},
+		BaseEnv: env,
+	}, "windows", isFile, readFile); !errors.Is(err, ErrCmdLineTooLong) {
+		t.Fatalf("expected ErrCmdLineTooLong for oversized cmd fallback VerbatimCmdLine, got %v", err)
+	}
+
+	directRes, err := resolveLaunch(LaunchSpec{
+		Program: "codex",
+		Args:    []string{tooLongArg},
+		BaseEnv: env,
+	}, "windows", isFile, readFile)
+	if err != nil || directRes.ViaCmdFallback {
+		t.Fatalf("direct shim bypass should not hit cmd.exe limit, got %+v err=%v", directRes, err)
+	}
+}

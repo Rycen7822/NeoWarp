@@ -472,3 +472,239 @@ func TestServerTopicSubscriptionRoutingAndDisconnectCleanup(t *testing.T) {
 			srv.TopicSubscribers("chat:s2"), srv.TopicSubscribers("chat:shared"))
 	}
 }
+
+func TestNotifyTopicSlowSubscriberIsolatedAndClosed(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		ServerName:      "test-slow-sub",
+		NotifyQueueSize: 4,
+		WriteTimeout:    500 * time.Millisecond,
+	})
+	srv.Register("test.sub", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Topic string `json:"topic"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, srv.SubscribeConn(ctx, p.Topic)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srvSlow, cliSlowSide := newInMemoryStreamPair()
+	srvFast, cliFastSide := newInMemoryStreamPair()
+	doneSlow := make(chan error, 1)
+	doneFast := make(chan error, 1)
+	go func() { doneSlow <- srv.ServeConn(ctx, srvSlow) }()
+	go func() { doneFast <- srv.ServeConn(ctx, srvFast) }()
+
+	slowGate := make(chan struct{})
+	defer func() {
+		select {
+		case <-slowGate:
+		default:
+			close(slowGate)
+		}
+	}()
+	slowStarted := make(chan struct{}, 1)
+	cliSlow := NewClient(cliSlowSide, ClientConfig{
+		OnNotification: func(string, json.RawMessage) {
+			select {
+			case slowStarted <- struct{}{}:
+			default:
+			}
+			<-slowGate
+		},
+	})
+	defer cliSlow.Close()
+
+	fastCh := make(chan string, 16)
+	cliFast := NewClient(cliFastSide, ClientConfig{
+		OnNotification: func(_ string, raw json.RawMessage) {
+			var p struct {
+				Tag string `json:"tag"`
+			}
+			if json.Unmarshal(raw, &p) == nil {
+				fastCh <- p.Tag
+			}
+		},
+	})
+	defer cliFast.Close()
+
+	if err := cliSlow.Call(ctx, "test.sub", map[string]string{"topic": "chat:s1"}, nil); err != nil {
+		t.Fatalf("cliSlow sub: %v", err)
+	}
+	if err := cliFast.Call(ctx, "test.sub", map[string]string{"topic": "chat:s1"}, nil); err != nil {
+		t.Fatalf("cliFast sub: %v", err)
+	}
+
+	if err := srv.NotifyTopic("chat:s1", rpcv1.MethodEventNotify, map[string]string{"tag": "first"}); err != nil {
+		t.Fatalf("NotifyTopic first: %v", err)
+	}
+	select {
+	case <-slowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow subscriber never received initial notification")
+	}
+	select {
+	case tag := <-fastCh:
+		if tag != "first" {
+			t.Fatalf("fast subscriber got %q, want %q", tag, "first")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("fast subscriber stalled on initial notification")
+	}
+
+	const burst = 6
+	for i := 0; i < burst; i++ {
+		notifyDone := make(chan error, 1)
+		go func() {
+			notifyDone <- srv.NotifyTopic("chat:s1", rpcv1.MethodEventNotify, map[string]string{"tag": "burst"})
+		}()
+		select {
+		case err := <-notifyDone:
+			if err != nil {
+				t.Fatalf("NotifyTopic burst #%d failed: %v", i, err)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatalf("NotifyTopic burst #%d stalled on slow subscriber", i)
+		}
+		select {
+		case tag := <-fastCh:
+			if tag != "burst" {
+				t.Fatalf("fast subscriber got %q, want %q", tag, "burst")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("fast subscriber stalled on burst #%d while slow subscriber blocked", i)
+		}
+	}
+
+	select {
+	case <-doneSlow:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow subscriber ServeConn was not closed after queue overflow")
+	}
+	close(slowGate)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.TopicSubscribers("chat:s1") != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := srv.TopicSubscribers("chat:s1"); got != 1 {
+		t.Fatalf("TopicSubscribers = %d, want 1 after slow subscriber eviction", got)
+	}
+
+	_ = cliFast.Close()
+	select {
+	case <-doneFast:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fast subscriber ServeConn did not exit after client close")
+	}
+}
+
+func growGoroutineStack(depth int) int {
+	if depth <= 0 {
+		return 1
+	}
+	var pad [128]byte
+	pad[0] = byte(depth)
+	return int(pad[0]) + growGoroutineStack(depth-1)
+}
+
+func TestLocalIPCOverlappedConcurrencyAndStackGrowth(t *testing.T) {
+	ep, err := DefaultEndpoint(t.TempDir())
+	if err != nil {
+		t.Fatalf("DefaultEndpoint: %v", err)
+	}
+	ln, err := Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen(%v): %v", ep, err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	srv := NewServer(ServerConfig{ServerName: "ipc-stress"})
+	srv.Register("stress.echo", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		_ = growGoroutineStack(48)
+		return map[string]any{"payload": json.RawMessage(raw)}, nil
+	})
+	srv.Register("stress.sub", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, srv.SubscribeConn(ctx, "stress:topic")
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(ctx, ln) }()
+
+	const clients = 4
+	const callsPerClient = 25
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+	recordErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		errMu.Unlock()
+	}
+
+	for c := 0; c < clients; c++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			var notes atomic.Int32
+			cli, err := Dial(ctx, ln.Endpoint(), ClientConfig{
+				OnNotification: func(string, json.RawMessage) {
+					_ = growGoroutineStack(32)
+					notes.Add(1)
+				},
+			})
+			if err != nil {
+				recordErr(err)
+				return
+			}
+			defer func() { _ = cli.Close() }()
+			if err := cli.Call(ctx, "stress.sub", nil, nil); err != nil {
+				recordErr(err)
+				return
+			}
+			for i := 0; i < callsPerClient; i++ {
+				_ = growGoroutineStack(48)
+				var out struct {
+					Payload struct {
+						Client int `json:"client"`
+						Seq    int `json:"seq"`
+					} `json:"payload"`
+				}
+				if err := cli.Call(ctx, "stress.echo", map[string]int{"client": id, "seq": i}, &out); err != nil {
+					recordErr(err)
+					return
+				}
+				if out.Payload.Client != id || out.Payload.Seq != i {
+					recordErr(errors.New("echo payload mismatch"))
+					return
+				}
+				_ = srv.NotifyTopic("stress:topic", rpcv1.MethodEventNotify, map[string]int{"seq": i})
+			}
+		}(c)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		t.Fatalf("concurrent local IPC stress failed: %v", firstErr)
+	}
+
+	cancel()
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not stop after cancel")
+	}
+}

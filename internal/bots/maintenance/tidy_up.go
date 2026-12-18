@@ -728,8 +728,11 @@ func ApplyTidyUpOps(
 		return TidyUpApplyResult{}, err
 	}
 	if req.Record != nil {
-		req.Record.ForgetBot(req.BotID)
-		req.Record.SeedBaseline(req.BotID, nextText)
+		retired := make([]string, 0, len(actual.Removed))
+		for _, l := range actual.Removed {
+			retired = append(retired, l.Line)
+		}
+		req.Record.ApplyTidyUpBaseline(req.BotID, nextText, retired)
 	}
 
 	demoted := make(map[string][]string, len(plan.Topics))

@@ -550,6 +550,23 @@ func TestBotsMigrationConstraintsAndCascade(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert bot_audit_event: %v", err)
 	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_pr_watches (
+			id, bot_id, repo_slug, pr_number, status, awaiting_push, draft,
+			paused_reason, human_at, last_event_at, created_at, updated_at
+		) VALUES ('prw-1', 'bot-1', 'org/repo', 12, 'watching', 1, 0, '', ?, ?, ?, ?)`,
+		now, now, now, now,
+	); err != nil {
+		t.Fatalf("insert bot_pr_watch: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO bot_pr_watches (
+			id, bot_id, repo_slug, pr_number, status, draft, created_at, updated_at
+		) VALUES ('prw-bad', 'bot-1', 'org/repo', 13, 'watching', 2, ?, ?)`,
+		now, now,
+	); err == nil {
+		t.Fatal("expected CHECK constraint violation on invalid bot_pr_watches.draft=2")
+	}
 
 	if _, err := db.Exec(`DELETE FROM bots WHERE id = 'bot-1'`); err != nil {
 		t.Fatalf("delete bot cascade: %v", err)
@@ -563,6 +580,7 @@ func TestBotsMigrationConstraintsAndCascade(t *testing.T) {
 		"bot_orchestration_runs",
 		"bot_worker_dispatches",
 		"bot_worker_archives",
+		"bot_pr_watches",
 		"bot_audit_events",
 	} {
 		var count int

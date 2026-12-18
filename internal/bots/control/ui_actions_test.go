@@ -155,4 +155,22 @@ func TestUIActionControllerDefaultsAutoApproveAndUnattendedL3Fuse(t *testing.T) 
 	if err != nil || auditCount == 0 {
 		t.Fatalf("expected schedule initiator audit row in bot_audit_events, count=%d err=%v", auditCount, err)
 	}
+
+	for _, initKind := range []policy.InitiatorKind{
+		policy.InitiatorSchedule,
+		policy.InitiatorEvent,
+		policy.InitiatorHandoff,
+		policy.InitiatorLookAround,
+	} {
+		for _, req := range []UIActionRequest{
+			{Kind: UIActionFileOpen, BotID: "bot-1", Initiator: initKind, Path: "outside.go"},
+			{Kind: UIActionFileDiff, BotID: "bot-1", Initiator: initKind, Path: "outside.go"},
+			{Kind: UIActionFileOpenChanged, BotID: "bot-1", Initiator: initKind, Mode: "diff"},
+		} {
+			out, derr := uiCtrl.Dispatch(ctx, req)
+			if !errors.Is(derr, ErrUIActionDenied) || out.Status != UIStatusDenied {
+				t.Fatalf("non-person %s %s with empty WorktreeRoot must deny, got (%+v, %v)", initKind, req.Kind, out, derr)
+			}
+		}
+	}
 }

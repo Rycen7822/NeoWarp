@@ -5,10 +5,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
+
+// MethodHostBotsEvent is the JSON-RPC notification method sent from the Go host
+// to subscribed plugins when a matching local bot runtime event occurs.
+const MethodHostBotsEvent = "host.bots.event"
+
+// BotEvent is the notification payload delivered via MethodHostBotsEvent.
+type BotEvent struct {
+	SubscriptionID string `json:"subscriptionId,omitempty"`
+	Topic          string `json:"topic"`
+	BotID          string `json:"botId,omitempty"`
+	Payload        any    `json:"payload,omitempty"`
+	Timestamp      string `json:"timestamp,omitempty"`
+}
+
+// PluginNotifier delivers JSON-RPC notifications to an active plugin process.
+type PluginNotifier interface {
+	NotifyPlugin(pluginID, method string, params any) error
+}
 
 // BotSummary is the read-only local bot descriptor exposed to TS glue plugins.
 type BotSummary struct {
@@ -211,4 +233,173 @@ func normalizeLocalBotTopics(raw []string) ([]string, error) {
 
 func invalidHostParams(err error) *rpcv1.Error {
 	return &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+}
+
+type botSubscription struct {
+	id       string
+	pluginID string
+	topics   map[string]struct{}
+	botIDs   map[string]struct{}
+}
+
+// BotEventRouter tracks host.bots.subscribe plugin subscriptions and delivers
+// matching host.bots.event notifications to active plugins holding CapBotsRead.
+type BotEventRouter struct {
+	notifier PluginNotifier
+	registry *Registry
+	mu       sync.RWMutex
+	subs     map[string]*botSubscription
+	seq      atomic.Uint64
+}
+
+// NewBotEventRouter constructs a BotEventRouter backed by host.
+func NewBotEventRouter(host *Host) *BotEventRouter {
+	if host == nil {
+		return &BotEventRouter{subs: make(map[string]*botSubscription)}
+	}
+	return NewBotEventRouterWithNotifier(host, host.Registry())
+}
+
+// NewBotEventRouterWithNotifier constructs a BotEventRouter using notifier and
+// an optional plugin manifest registry for CapBotsRead enforcement.
+func NewBotEventRouterWithNotifier(notifier PluginNotifier, registry *Registry) *BotEventRouter {
+	return &BotEventRouter{
+		notifier: notifier,
+		registry: registry,
+		subs:     make(map[string]*botSubscription),
+	}
+}
+
+// Subscribe registers or updates pluginID's local bot event subscription.
+func (r *BotEventRouter) Subscribe(pluginID string, req BotsSubscribeRequest) (BotsSubscribeResult, error) {
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return BotsSubscribeResult{}, invalidHostParams(errors.New("pluginId is required"))
+	}
+	if r.registry != nil {
+		reg, ok := r.registry.Get(pid)
+		if !ok {
+			return BotsSubscribeResult{}, fmt.Errorf("%w: %s", ErrPluginNotFound, pid)
+		}
+		if !reg.Manifest.HasCapability(rpcv1.CapBotsRead) {
+			return BotsSubscribeResult{}, fmt.Errorf(
+				"%w: plugin %q lacks capability %q",
+				ErrCapabilityDenied, pid, rpcv1.CapBotsRead,
+			)
+		}
+	}
+	normTopics, err := normalizeLocalBotTopics(req.Topics)
+	if err != nil {
+		return BotsSubscribeResult{}, invalidHostParams(err)
+	}
+	topicSet := make(map[string]struct{}, len(normTopics))
+	for _, t := range normTopics {
+		topicSet[t] = struct{}{}
+	}
+	var botSet map[string]struct{}
+	for _, id := range req.BotIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if botSet == nil {
+			botSet = make(map[string]struct{})
+		}
+		botSet[trimmed] = struct{}{}
+	}
+
+	subID := "bot-sub-" + strconv.FormatUint(r.seq.Add(1), 10)
+	r.mu.Lock()
+	r.subs[pid] = &botSubscription{
+		id:       subID,
+		pluginID: pid,
+		topics:   topicSet,
+		botIDs:   botSet,
+	}
+	r.mu.Unlock()
+
+	return BotsSubscribeResult{
+		SubscriptionID: subID,
+		Topics:         normTopics,
+		Active:         true,
+	}, nil
+}
+
+// Unsubscribe removes pluginID's bot event subscription.
+func (r *BotEventRouter) Unsubscribe(pluginID string) {
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.subs, pid)
+	r.mu.Unlock()
+}
+
+// PublishBotEvent delivers a host.bots.event notification to every active
+// subscribed plugin holding CapBotsRead whose topic and botId filters match.
+func (r *BotEventRouter) PublishBotEvent(topic, botID string, payload any) (int, error) {
+	normTopic := strings.ToLower(strings.TrimSpace(topic))
+	if _, ok := allowedLocalBotTopics[normTopic]; !ok {
+		return 0, fmt.Errorf("unsupported local bot topic %q", topic)
+	}
+	trimmedBot := strings.TrimSpace(botID)
+
+	r.mu.RLock()
+	targets := make([]*botSubscription, 0, len(r.subs))
+	for _, sub := range r.subs {
+		if _, ok := sub.topics[normTopic]; !ok {
+			continue
+		}
+		if len(sub.botIDs) > 0 {
+			if _, ok := sub.botIDs[trimmedBot]; !ok {
+				continue
+			}
+		}
+		targets = append(targets, sub)
+	}
+	r.mu.RUnlock()
+
+	if r.notifier == nil || len(targets) == 0 {
+		return 0, nil
+	}
+
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+	delivered := 0
+	for _, sub := range targets {
+		if r.registry != nil {
+			reg, ok := r.registry.Get(sub.pluginID)
+			if !ok {
+				r.pruneSubscription(sub.pluginID, sub.id)
+				continue
+			}
+			if !reg.Manifest.HasCapability(rpcv1.CapBotsRead) {
+				continue
+			}
+		}
+		ev := BotEvent{
+			SubscriptionID: sub.id,
+			Topic:          normTopic,
+			BotID:          trimmedBot,
+			Payload:        payload,
+			Timestamp:      ts,
+		}
+		err := r.notifier.NotifyPlugin(sub.pluginID, MethodHostBotsEvent, ev)
+		if err == nil {
+			delivered++
+			continue
+		}
+		if errors.Is(err, ErrPluginNotActive) || errors.Is(err, ErrPluginNotFound) || errors.Is(err, ErrHostClosed) {
+			r.pruneSubscription(sub.pluginID, sub.id)
+		}
+	}
+	return delivered, nil
+}
+
+func (r *BotEventRouter) pruneSubscription(pluginID, subID string) {
+	r.mu.Lock()
+	if cur, ok := r.subs[pluginID]; ok && cur.id == subID {
+		delete(r.subs, pluginID)
+	}
+	r.mu.Unlock()
 }

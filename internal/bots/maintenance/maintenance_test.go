@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -696,4 +697,95 @@ func TestChiefOfStaffNeedsYouAndDigest(t *testing.T) {
 		t.Fatalf("unexpected digest counts: now=%d today=%d being_handled=%d done=%d",
 			len(digest.Now), len(digest.Today), len(digest.BeingHandled), len(digest.Done))
 	}
+}
+
+func TestApplyTidyUpOpsPreservesReaddGuardAndConcurrentIsolation(t *testing.T) {
+	ctx := context.Background()
+	db := openMaintenanceTestDB(t)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	mgr := bots.NewManager(db, filepath.Join(t.TempDir(), "bots"), nowFn)
+	bot, err := mgr.Create(ctx, bots.CreateRequest{Slug: "tidy-race", Name: "TidyRace", Agent: "codex"})
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+
+	initialMem := strings.Join([]string{
+		"# Memory",
+		"",
+		"- 2026-12-01 — Keep standing rule",
+		"- 2026-12-02 — Forget this line early",
+		"- 2026-12-03 — Fact: retire PR #101 failure",
+		"- 2026-12-04 — Fact: keep DB port 5432",
+		"- 2026-12-05 — Fact: keep build cache local",
+		"- 2026-12-06 — Fact: keep test timeout 30s",
+		"",
+	}, "\n")
+	memPath := filepath.Join(bot.Folder, "MEMORY.md")
+	if err := os.WriteFile(memPath, []byte(initialMem), 0o600); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+
+	memRec := home.NewMemoryRecord(db, nowFn)
+	memRec.SeedBaseline(bot.ID, initialMem)
+	staleStart := memRec.Version(bot.ID)
+	forgotten, _, err := memRec.Forget(ctx, bot.ID, bot.Folder, "Forget this line early", home.MemoryAuthor{Kind: "owner"})
+	if err != nil || !forgotten {
+		t.Fatalf("Forget failed: forgotten=%v err=%v", forgotten, err)
+	}
+
+	afterForgetBytes, err := os.ReadFile(memPath)
+	if err != nil {
+		t.Fatalf("read MEMORY.md: %v", err)
+	}
+	afterForget := string(afterForgetBytes)
+	snap := BuildMemorySnapshot(afterForget)
+	opsPayload := []TidyUpOp{{Op: "retire", Line: snap[1].Ref, Reason: "done"}}
+	rawJSON, _ := json.Marshal(opsPayload)
+
+	res, err := ApplyTidyUpOps(ctx, db, nowFn, TidyUpApplyRequest{
+		BotID:  bot.ID,
+		Folder: bot.Folder,
+		Memory: afterForget,
+		Reply:  "```json\n" + string(rawJSON) + "\n```",
+		Today:  "2026-12-18",
+		Record: memRec,
+	})
+	if err != nil || res.RetiredCount != 1 {
+		t.Fatalf("ApplyTidyUpOps failed: res=%+v err=%v", res, err)
+	}
+
+	staleReadd := res.MemoryText + "- 2026-12-02 — Forget this line early\n- 2026-12-03 — Fact: retire PR #101 failure\n"
+	if err := os.WriteFile(memPath, []byte(staleReadd), 0o600); err != nil {
+		t.Fatalf("write stale readd: %v", err)
+	}
+	recRes, err := memRec.ReconcileAfterTurn(ctx, home.ReconcileRequest{
+		BotID:            bot.ID,
+		Folder:           bot.Folder,
+		SessionID:        "stale-peer",
+		TurnStartVersion: staleStart,
+	})
+	if err != nil {
+		t.Fatalf("ReconcileAfterTurn: %v", err)
+	}
+	if strings.Contains(recRes.Text, "Forget this line early") || strings.Contains(recRes.Text, "retire PR #101 failure") {
+		t.Fatalf("readdGuard must strip both forgotten and tidied lines:\n%s", recRes.Text)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = memRec.ReconcileAfterTurn(ctx, home.ReconcileRequest{
+				BotID: bot.ID, Folder: bot.Folder, SessionID: "conc", TurnStartVersion: recRes.Version,
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			_ = memRec.ApplyTidyUpBaseline(bot.ID, res.MemoryText, nil)
+		}()
+	}
+	wg.Wait()
 }

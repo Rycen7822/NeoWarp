@@ -42,6 +42,7 @@ type DeltaCoalescerOptions struct {
 type coalescedStream struct {
 	buf           strings.Builder
 	observedBytes int
+	emittedBytes  int
 	truncated     bool
 	dirty         bool
 	unemitted     bool
@@ -50,6 +51,7 @@ type coalescedStream struct {
 // DeltaCoalescer batches high-frequency token deltas across up to 256 streams
 // with UTF-8 safe byte truncation and explicit FlushAll lifecycle barriers.
 type DeltaCoalescer struct {
+	emitMu      sync.Mutex
 	mu          sync.Mutex
 	emit        func(key string, snap DeltaSnapshot) bool
 	onEvict     func(key string, snap DeltaSnapshot) bool
@@ -161,9 +163,18 @@ func (c *DeltaCoalescer) Append(key, delta string) bool {
 
 // Flush immediately emits any buffered text for key.
 func (c *DeltaCoalescer) Flush(key string) bool {
+	c.emitMu.Lock()
+	defer c.emitMu.Unlock()
+
 	c.mu.Lock()
 	st, ok := c.streams[key]
 	if !ok || !st.dirty {
+		c.mu.Unlock()
+		return true
+	}
+	if st.observedBytes <= st.emittedBytes {
+		st.dirty = false
+		st.unemitted = false
 		c.mu.Unlock()
 		return true
 	}
@@ -179,9 +190,14 @@ func (c *DeltaCoalescer) Flush(key string) bool {
 	}
 
 	c.mu.Lock()
-	if cur, exists := c.streams[key]; exists && cur == st && cur.observedBytes == snap.ObservedBytes {
-		cur.dirty = false
-		cur.unemitted = false
+	if cur, exists := c.streams[key]; exists && cur == st {
+		if snap.ObservedBytes > cur.emittedBytes {
+			cur.emittedBytes = snap.ObservedBytes
+		}
+		if cur.observedBytes == snap.ObservedBytes {
+			cur.dirty = false
+			cur.unemitted = false
+		}
 	}
 	c.mu.Unlock()
 	return true
@@ -275,13 +291,23 @@ func (c *DeltaCoalescer) evictIfFullLocked(incomingKey string) bool {
 	if c.isProtected != nil && c.isProtected(incomingKey) {
 		return true
 	}
+	if c.evictableCountLocked() < c.maxStreams {
+		return true
+	}
+	c.mu.Unlock()
+	c.emitMu.Lock()
+	defer c.emitMu.Unlock()
+	c.mu.Lock()
+	if c.disposed {
+		return false
+	}
 	for c.evictableCountLocked() >= c.maxStreams {
 		oldest, ok := c.oldestEvictableLocked()
 		if !ok {
 			return true
 		}
 		st := c.streams[oldest]
-		if st.dirty || st.unemitted {
+		if (st.dirty || st.unemitted) && st.observedBytes > st.emittedBytes {
 			snap := DeltaSnapshot{
 				Text:          st.buf.String(),
 				ObservedBytes: st.observedBytes,
@@ -293,8 +319,12 @@ func (c *DeltaCoalescer) evictIfFullLocked(incomingKey string) bool {
 			if !emitted || c.disposed {
 				return false
 			}
-			if cur, exists := c.streams[oldest]; !exists || cur != st || cur.observedBytes != snap.ObservedBytes {
+			cur, exists := c.streams[oldest]
+			if !exists || cur != st || cur.observedBytes != snap.ObservedBytes {
 				continue
+			}
+			if snap.ObservedBytes > cur.emittedBytes {
+				cur.emittedBytes = snap.ObservedBytes
 			}
 		}
 		c.deleteLocked(oldest)
@@ -352,20 +382,17 @@ func appendWithinUTF8Limit(buf *strings.Builder, delta string, limit int, trunca
 		return
 	}
 	*truncated = true
-	combined := buf.String() + delta
-	marker := StreamTruncationMarker
-	headCap := limit - len(marker)
-	if headCap < 0 {
-		headCap = 0
+	avail := limit - buf.Len()
+	if avail <= 0 {
+		return
 	}
-	head := truncateUTF8Bytes(combined, headCap)
-	rem := limit - len(head)
-	if rem < len(marker) {
-		marker = truncateUTF8Bytes(marker, rem)
+	if avail >= len(StreamTruncationMarker) {
+		head := truncateUTF8Bytes(delta, avail-len(StreamTruncationMarker))
+		buf.WriteString(head)
+		buf.WriteString(StreamTruncationMarker)
+		return
 	}
-	buf.Reset()
-	buf.WriteString(head)
-	buf.WriteString(marker)
+	buf.WriteString(truncateUTF8Bytes(delta, avail))
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {

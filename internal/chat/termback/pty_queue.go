@@ -145,6 +145,7 @@ type PTYSendQueue struct {
 type ptyLane struct {
 	mu      sync.Mutex
 	handles map[*SendHandle]struct{}
+	waiters int
 	tail    chan struct{}
 }
 
@@ -236,7 +237,7 @@ func (q *PTYSendQueue) EnqueueMessage(ctx context.Context, ptyID, text string, o
 
 		if !waitDelay(ctx, h.cancelCh, submitDelay) {
 			_, keepInput := h.isCancelled()
-			if !keepInput && (opts.ClearInput == nil || *opts.ClearInput != "") {
+			if !keepInput {
 				_ = q.writer.Write(context.Background(), ptyID, BuildClearInput(MaxClearInputLines))
 			}
 			h.finish(OutcomeNotSubmitted, ctx.Err())
@@ -279,10 +280,14 @@ func (q *PTYSendQueue) cancelAllHandles(ptyID string, keepInput bool) []*SendHan
 // SendStop cancels active sends, waits for their cleanup writes to finish, and writes the
 // agent-appropriate interrupt key sequence (never double-Esc on Claude/Codex).
 func (q *PTYSendQueue) SendStop(ctx context.Context, ptyID, agent string) error {
-	handles := q.cancelAllHandles(ptyID, false)
+	prev, myDone, lane, handles := q.reserveStopLane(ptyID)
+	defer q.releaseLane(ptyID, lane, nil, myDone)
 	for _, h := range handles {
+		h.Cancel(false)
+	}
+	if prev != nil {
 		select {
-		case <-h.done:
+		case <-prev:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -297,6 +302,15 @@ func (q *PTYSendQueue) SendStop(ctx context.Context, ptyID, agent string) error 
 
 // SendApproval writes the agent-appropriate approval accept keystroke ('\r' for OpenCode, '1' otherwise).
 func (q *PTYSendQueue) SendApproval(ctx context.Context, ptyID, agent string) error {
+	prev, myDone, lane := q.reserveLane(ptyID, nil)
+	defer q.releaseLane(ptyID, lane, nil, myDone)
+	if prev != nil {
+		select {
+		case <-prev:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return q.writer.Write(ctx, ptyID, ApprovalAcceptKey(agent))
 }
 
@@ -311,18 +325,47 @@ func (q *PTYSendQueue) reserveLane(ptyID string, h *SendHandle) (chan struct{}, 
 	prev := lane.tail
 	myDone := make(chan struct{})
 	lane.tail = myDone
-	lane.handles[h] = struct{}{}
+	lane.waiters++
+	if h != nil {
+		lane.handles[h] = struct{}{}
+	}
 	lane.mu.Unlock()
 	q.mu.Unlock()
 	return prev, myDone, lane
+}
+
+func (q *PTYSendQueue) reserveStopLane(ptyID string) (chan struct{}, chan struct{}, *ptyLane, []*SendHandle) {
+	q.mu.Lock()
+	lane, ok := q.lanes[ptyID]
+	if !ok {
+		lane = &ptyLane{handles: make(map[*SendHandle]struct{})}
+		q.lanes[ptyID] = lane
+	}
+	lane.mu.Lock()
+	handles := make([]*SendHandle, 0, len(lane.handles))
+	for h := range lane.handles {
+		handles = append(handles, h)
+	}
+	prev := lane.tail
+	myDone := make(chan struct{})
+	lane.tail = myDone
+	lane.waiters++
+	lane.mu.Unlock()
+	q.mu.Unlock()
+	return prev, myDone, lane, handles
 }
 
 func (q *PTYSendQueue) releaseLane(ptyID string, lane *ptyLane, h *SendHandle, myDone chan struct{}) {
 	close(myDone)
 	q.mu.Lock()
 	lane.mu.Lock()
-	delete(lane.handles, h)
-	if len(lane.handles) == 0 && lane.tail == myDone {
+	if h != nil {
+		delete(lane.handles, h)
+	}
+	if lane.waiters > 0 {
+		lane.waiters--
+	}
+	if lane.waiters == 0 && len(lane.handles) == 0 && lane.tail == myDone {
 		delete(q.lanes, ptyID)
 	}
 	lane.mu.Unlock()

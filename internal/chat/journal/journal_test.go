@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -333,5 +334,134 @@ func TestTextAppendEncoderDecoderAndResyncMismatch(t *testing.T) {
 	wireEvicted := enc.Encode(evictedUpdate)
 	if wireEvicted.Items[0].TextAppend != nil || wireEvicted.Items[0].Text != "ab" {
 		t.Fatalf("expected evicted LRU slot to send full text, got %+v", wireEvicted.Items[0])
+	}
+}
+
+func TestDeltaCoalescerConcurrentFlushOrderAndPrefixContinuity(t *testing.T) {
+	var mu sync.Mutex
+	var lastObs int
+	var orderViolated bool
+	blockEmit := make(chan struct{})
+	firstEmitStarted := make(chan struct{})
+	var once sync.Once
+
+	c := NewDeltaCoalescer(DeltaCoalescerOptions{
+		Window:           time.Hour,
+		MaxRetainedBytes: 128,
+		MaxTotalBytes:    256,
+		Schedule: func(_ time.Duration, _ func()) func() {
+			return func() {}
+		},
+		Emit: func(key string, snap DeltaSnapshot) bool {
+			if key == "race" {
+				once.Do(func() {
+					close(firstEmitStarted)
+					<-blockEmit
+				})
+				mu.Lock()
+				if snap.ObservedBytes < lastObs {
+					orderViolated = true
+				}
+				lastObs = snap.ObservedBytes
+				mu.Unlock()
+			}
+			return true
+		},
+	})
+	defer c.Close()
+
+	c.Append("race", "part1-")
+	done1 := make(chan bool, 1)
+	go func() {
+		done1 <- c.Flush("race")
+	}()
+	<-firstEmitStarted
+
+	c.Append("race", "part2-longer")
+	done2 := make(chan bool, 1)
+	go func() {
+		done2 <- c.FlushAll()
+	}()
+	time.Sleep(15 * time.Millisecond)
+	close(blockEmit)
+	if !<-done1 || !<-done2 {
+		t.Fatal("concurrent Flush/FlushAll failed")
+	}
+	mu.Lock()
+	violated := orderViolated
+	finalObs := lastObs
+	mu.Unlock()
+	if violated || finalObs != len("part1-part2-longer") {
+		t.Fatalf("out-of-order emission: violated=%v finalObs=%d", violated, finalObs)
+	}
+
+	var pfxEmits []DeltaSnapshot
+	c2 := NewDeltaCoalescer(DeltaCoalescerOptions{
+		Window:           time.Hour,
+		MaxRetainedBytes: 64,
+		MaxTotalBytes:    10,
+		Schedule: func(_ time.Duration, _ func()) func() {
+			return func() {}
+		},
+		Emit: func(_ string, snap DeltaSnapshot) bool {
+			pfxEmits = append(pfxEmits, snap)
+			return true
+		},
+	})
+	defer c2.Close()
+
+	if !c2.Append("s1", "0123456789") {
+		t.Fatal("initial append failed")
+	}
+	if !c2.Flush("s1") {
+		t.Fatal("initial flush failed")
+	}
+	if !c2.Append("s1", "overflow-ignored") {
+		t.Fatal("overflow append failed")
+	}
+	snap, ok := c2.Snapshot("s1")
+	if !ok || snap.Text != "0123456789" || !snap.Truncated {
+		t.Fatalf("availTotal=0 mutated prefix: %+v ok=%v", snap, ok)
+	}
+	if !c2.Flush("s1") {
+		t.Fatal("second flush failed")
+	}
+	caps := TextAppendCaps{TextAppend: true}
+	enc := NewTextAppendEncoder(caps)
+	dec := NewTextAppendDecoder(caps)
+	ev0 := enc.Encode(WireEvent{
+		Type:        WireEventBatch,
+		Epoch:       "ep-1",
+		TurnRunning: true,
+		Items:       []WireItem{{ItemID: "m1", Kind: ItemKindMessage, Role: "assistant", Text: pfxEmits[0].Text}},
+	})
+	if _, err := dec.Decode(ev0); err != nil {
+		t.Fatalf("decode ev0: %v", err)
+	}
+	ev1 := enc.Encode(WireEvent{
+		Type:        WireEventBatch,
+		Epoch:       "ep-1",
+		TurnRunning: true,
+		Items:       []WireItem{{ItemID: "m1", Kind: ItemKindMessage, Role: "assistant", Text: pfxEmits[1].Text}},
+	})
+	if ev1.Items[0].TextAppend == nil {
+		t.Fatalf("expected prefix continuity TextAppend, got %+v", ev1.Items[0])
+	}
+	if _, err := dec.Decode(ev1); err != nil {
+		t.Fatalf("decode ev1: %v", err)
+	}
+
+	c3 := NewDeltaCoalescer(DeltaCoalescerOptions{
+		Window:           time.Hour,
+		MaxRetainedBytes: 12,
+		MaxTotalBytes:    12,
+		Schedule:         func(_ time.Duration, _ func()) func() { return func() {} },
+	})
+	defer c3.Close()
+	c3.Append("s2", "abcdef")
+	c3.Append("s2", "ghijklmnop")
+	s3, ok := c3.Snapshot("s2")
+	if !ok || !s3.Truncated || s3.Text != "abcdefghijkl" {
+		t.Fatalf("small-limit truncate altered prefix: %+v ok=%v", s3, ok)
 	}
 }

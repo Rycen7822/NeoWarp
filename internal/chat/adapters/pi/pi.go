@@ -265,6 +265,8 @@ type Session struct {
 	proc       *procutil.JobProcess
 	cfg        adapters.SessionConfig
 	tempPrompt string
+	ctx        context.Context
+	cancel     context.CancelFunc
 	nextCmdID  atomic.Int64
 
 	mu        sync.Mutex
@@ -381,10 +383,13 @@ func OpenWithStream(
 	if cfg.PermissionMode != "" && cfg.PermissionMode != adapters.PermissionFullAccess {
 		return nil, ErrFullAccessOnly
 	}
+	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &Session{
 		proc:       proc,
 		cfg:        cfg,
 		tempPrompt: tempPrompt,
+		ctx:        sessCtx,
+		cancel:     sessCancel,
 		pending:    make(map[string]chan piResponse),
 	}
 	var closer io.Closer = w
@@ -398,6 +403,7 @@ func OpenWithStream(
 	})
 	state, err := s.GetState(ctx)
 	if err != nil {
+		sessCancel()
 		_ = s.peer.Close()
 		return nil, err
 	}
@@ -581,6 +587,9 @@ func (s *Session) Compact(ctx context.Context) error {
 
 // Close closes the Pi RPC peer, cleans up any temp system-prompt file, and stops the process tree.
 func (s *Session) Close(_ context.Context) error {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	err := s.peer.Close()
 	if s.proc != nil {
 		_ = s.proc.Terminate()
@@ -594,6 +603,9 @@ func (s *Session) Close(_ context.Context) error {
 }
 
 func (s *Session) onPeerClose(_ error) {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	s.mu.Lock()
 	for k, ch := range s.pending {
 		close(ch)
@@ -733,11 +745,18 @@ func (s *Session) handleExtensionDialog(id string, raw json.RawMessage) {
 		})
 		return
 	}
-	dec, err := s.cfg.OnInboundRequest(context.Background(), adapters.InboundRequest{
+	reqCtx := s.ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	dec, err := s.cfg.OnInboundRequest(reqCtx, adapters.InboundRequest{
 		RequestID: id,
 		Kind:      "extension_ui_request",
 		Payload:   raw,
 	})
+	if reqCtx.Err() != nil {
+		return
+	}
 	if err != nil || dec.Cancel {
 		_ = s.peer.SendRaw(map[string]any{
 			"type":      "extension_ui_response",

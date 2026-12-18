@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -376,5 +377,149 @@ func TestPauseUsageLimitSwitchHarnessRestoreAndCrashRecovery(t *testing.T) {
 	).Scan(&waitingCount)
 	if err != nil || waitingCount != 2 {
 		t.Fatalf("restored waiting cards = (%d, %v), want 2", waitingCount, err)
+	}
+}
+
+func TestAdmitSendPermissionsPersistenceAndQueueSwitchValidation(t *testing.T) {
+	ctx := context.Background()
+	db, mgr, _ := openDeliveryTestDB(t)
+
+	if _, err := db.Exec(`UPDATE chat_state SET permission_mode = 'auto' WHERE session_id = 's-1'`); err != nil {
+		t.Fatalf("set auto mode: %v", err)
+	}
+
+	if _, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID:              "s-1",
+		Epoch:                  "ep-1",
+		MessageID:              "m-no-cur",
+		Text:                   "switch",
+		PayloadJSON:            `{"text":"switch"}`,
+		TargetAgent:            "pi",
+		RequestedPermission:    PermissionFullAccess,
+		TargetSupportsApproval: true,
+	}); !errors.Is(err, ErrPermissionWidening) {
+		t.Fatalf("expected ErrPermissionWidening when CurrentAgent omitted, got %v", err)
+	}
+
+	tight, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID:           "s-1",
+		Epoch:               "ep-1",
+		MessageID:           "m-tight",
+		Text:                "tighten",
+		PayloadJSON:         `{"text":"tighten"}`,
+		RequestedPermission: PermissionAsk,
+	})
+	if err != nil || tight.EffectiveMode != PermissionAsk {
+		t.Fatalf("tightening AdmitSend = (%+v, %v)", tight, err)
+	}
+	var persistedPerm string
+	if err := db.QueryRow(`SELECT permission_mode FROM chat_state WHERE session_id = 's-1'`).Scan(&persistedPerm); err != nil {
+		t.Fatalf("query permission_mode: %v", err)
+	}
+	if persistedPerm != string(PermissionAsk) {
+		t.Fatalf("persisted permission_mode = %q, want ask", persistedPerm)
+	}
+	if _, err := db.Exec(`UPDATE chat_submissions SET dispatch_state = 'accepted' WHERE session_id = 's-1'`); err != nil {
+		t.Fatalf("accept m-tight: %v", err)
+	}
+
+	subsequent, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID:           "s-1",
+		Epoch:               "ep-1",
+		MessageID:           "m-subseq",
+		Text:                "try widen",
+		PayloadJSON:         `{"text":"try widen"}`,
+		RequestedPermission: PermissionFullAccess,
+	})
+	if err != nil || subsequent.EffectiveMode != PermissionAsk {
+		t.Fatalf("subsequent send must clamp to persisted ask, got (%+v, %v)", subsequent, err)
+	}
+	if _, err := db.Exec(`UPDATE chat_submissions SET dispatch_state = 'accepted' WHERE session_id = 's-1'`); err != nil {
+		t.Fatalf("accept m-subseq: %v", err)
+	}
+
+	if _, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID:   "s-1",
+		Epoch:       "ep-1",
+		MessageID:   "q-edit-1",
+		Text:        "queued",
+		PayloadJSON: `{"text":"queued"}`,
+		ForceQueue:  true,
+	}); err != nil {
+		t.Fatalf("queue q-edit-1: %v", err)
+	}
+
+	targetPi := "pi"
+	if _, err := mgr.EditQueuedCard(ctx, EditQueuedCardRequest{
+		SessionID:              "s-1",
+		Epoch:                  "ep-1",
+		MessageID:              "q-edit-1",
+		TargetAgent:            &targetPi,
+		TargetSupportsApproval: false,
+	}); !errors.Is(err, ErrTargetLacksApprovals) {
+		t.Fatalf("EditQueuedCard without approval support = %v, want ErrTargetLacksApprovals", err)
+	}
+
+	widenOpts := `{"permission_mode":"full-access"}`
+	if _, err := mgr.EditQueuedCard(ctx, EditQueuedCardRequest{
+		SessionID:              "s-1",
+		Epoch:                  "ep-1",
+		MessageID:              "q-edit-1",
+		TargetAgent:            &targetPi,
+		OptionsJSON:            &widenOpts,
+		TargetSupportsApproval: true,
+	}); !errors.Is(err, ErrPermissionWidening) {
+		t.Fatalf("EditQueuedCard widening options = %v, want ErrPermissionWidening", err)
+	}
+
+	okOpts := `{"permission_mode":"ask"}`
+	edited, err := mgr.EditQueuedCard(ctx, EditQueuedCardRequest{
+		SessionID:              "s-1",
+		Epoch:                  "ep-1",
+		MessageID:              "q-edit-1",
+		TargetAgent:            &targetPi,
+		OptionsJSON:            &okOpts,
+		TargetSupportsApproval: true,
+	})
+	if err != nil || edited.Card.TargetAgent != "pi" || edited.QueueRevision == "" {
+		t.Fatalf("EditQueuedCard valid switch = (%+v, %v)", edited, err)
+	}
+
+	if _, err := mgr.PickNextQueuedWithApproval(ctx, "s-1", "ep-1", func(string) bool {
+		return false
+	}); !errors.Is(err, ErrTargetLacksApprovals) {
+		t.Fatalf("PickNextQueuedWithApproval = %v, want ErrTargetLacksApprovals", err)
+	}
+
+	if _, err := mgr.SendAll(ctx, SendAllRequest{
+		SessionID:           "s-1",
+		Epoch:               "ep-1",
+		ClientOpID:          "op-check-all",
+		ExpectedRevision:    edited.QueueRevision,
+		TargetApprovalCheck: func(string) bool { return false },
+	}); !errors.Is(err, ErrTargetLacksApprovals) {
+		t.Fatalf("SendAll with failing TargetApprovalCheck = %v, want ErrTargetLacksApprovals", err)
+	}
+
+	if _, err := mgr.SwitchHarness(ctx, "s-1", "pi"); err != nil {
+		t.Fatalf("SwitchHarness: %v", err)
+	}
+	var rawHandoff string
+	if err := db.QueryRow(`SELECT provider_handoff_json FROM chat_sessions WHERE id = 's-1'`).Scan(&rawHandoff); err != nil {
+		t.Fatalf("read handoff json: %v", err)
+	}
+	var hs HandoffState
+	if err := json.Unmarshal([]byte(rawHandoff), &hs); err != nil {
+		t.Fatalf("unmarshal unified handoff json: %v", err)
+	}
+	if hs.FromProvider != "codex" || hs.ToProvider != "pi" || hs.PreviousSessionID != "codex-orig-1" || !hs.ContextRequired {
+		t.Fatalf("unexpected unified HandoffState: %+v raw=%s", hs, rawHandoff)
+	}
+	if err := mgr.MarkHandoffCommitted(ctx, "s-1"); err != nil {
+		t.Fatalf("MarkHandoffCommitted: %v", err)
+	}
+	restoredAfterCommit, err := mgr.SwitchHarness(ctx, "s-1", "codex")
+	if err != nil || restoredAfterCommit {
+		t.Fatalf("switch back after commit must not restore old handle: restored=%v err=%v", restoredAfterCommit, err)
 	}
 }

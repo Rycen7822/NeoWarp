@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -72,6 +73,10 @@ var (
 	claudeLookAroundAllowedTools = map[string]bool{
 		"Read": true, "Grep": true, "Glob": true, "LS": true,
 	}
+	windowsCmdShims = map[string]bool{
+		"npx": true, "npm": true, "pnpm": true, "pnpx": true, "yarn": true,
+	}
+	reCmdSpecial = regexp.MustCompile(`[&|<>^()%]`)
 )
 
 // NeedsUserInteraction reports whether toolName or requiresUserInteraction
@@ -411,31 +416,76 @@ func OpenWithStream(
 		}
 	}
 	if len(cfg.MCPServers) > 0 && cfg.ReadOnlyMode == adapters.ReadOnlyNone {
-		mcpMap := make(map[string]any, len(cfg.MCPServers))
-		for _, srv := range cfg.MCPServers {
-			if srv.Name == "" {
-				continue
-			}
-			entry := map[string]any{}
-			if srv.URL != "" {
-				entry["type"] = "http"
-				entry["url"] = srv.URL
-				if len(srv.Headers) > 0 {
-					entry["headers"] = srv.Headers
-				}
-			} else if srv.Command != "" {
-				entry["command"] = srv.Command
-				entry["args"] = srv.Args
-			}
-			mcpMap[srv.Name] = entry
+		if mcpMap := BuildMCPConfig(cfg.MCPServers, runtime.GOOS); len(mcpMap) > 0 {
+			initReq["mcpServers"] = mcpMap
 		}
-		initReq["mcpServers"] = mcpMap
 	}
 	if _, err := s.ControlRequest(ctx, "initialize", initReq); err != nil {
 		_ = s.peer.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// BuildMCPConfig formats servers for Claude Code's stream-json initialize
+// control_request mcpServers map, including stdio type, env, and Windows .cmd wrapping.
+func BuildMCPConfig(servers []adapters.MCPServerSpec, goos string) map[string]any {
+	out := make(map[string]any, len(servers))
+	for _, srv := range servers {
+		if strings.TrimSpace(srv.Name) == "" {
+			continue
+		}
+		if srv.URL != "" {
+			entry := map[string]any{
+				"type": "http",
+				"url":  srv.URL,
+			}
+			if len(srv.Headers) > 0 {
+				entry["headers"] = cloneStringMap(srv.Headers)
+			}
+			out[srv.Name] = entry
+			continue
+		}
+		if srv.Command != "" {
+			cmd, args := wrapStdioCommand(srv.Command, srv.Args, goos)
+			entry := map[string]any{
+				"type":    "stdio",
+				"command": cmd,
+				"args":    args,
+			}
+			if len(srv.Env) > 0 {
+				entry["env"] = cloneStringMap(srv.Env)
+			}
+			out[srv.Name] = entry
+		}
+	}
+	return out
+}
+
+func wrapStdioCommand(command string, args []string, goos string) (string, []string) {
+	if goos == "windows" && windowsCmdShims[strings.ToLower(strings.TrimSpace(command))] {
+		out := make([]string, 0, len(args)+2)
+		out = append(out, "/c", command)
+		for _, a := range args {
+			if a == "" || strings.ContainsAny(a, " \t\r\n\"") {
+				out = append(out, a)
+			} else {
+				out = append(out, reCmdSpecial.ReplaceAllString(a, "^^^$0"))
+			}
+		}
+		return "cmd", out
+	}
+	cp := make([]string, len(args))
+	copy(cp, args)
+	return command, cp
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
 }
 
 // SessionID returns the observed Claude session_id.

@@ -10,13 +10,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
 var (
@@ -56,17 +59,45 @@ func IsGitIndexLockedError(err error) bool {
 	return errors.Is(err, ErrGitIndexLocked) || reIndexLock.MatchString(err.Error())
 }
 
-type localGitRunner struct{}
+type localGitRunner struct {
+	wslDistro string
+}
 
-func (localGitRunner) Run(ctx context.Context, req GitExecRequest) (GitExecResult, error) {
-	cmd := exec.CommandContext(ctx, "git", req.Args...)
-	procutil.HideWindow(cmd)
-	cmd.Dir = req.Dir
-	if len(req.Env) > 0 {
-		cmd.Env = mergeEnvCaseAware(os.Environ(), req.Env)
-	}
-	if req.Stdin != "" {
-		cmd.Stdin = strings.NewReader(req.Stdin)
+func prepareWSLGitCommand(distro string, req GitExecRequest, hostEnv []string) (procspawn.PreparedWSL, error) {
+	return procspawn.PrepareWSLCommand(procspawn.WSLSpec{
+		Distro:   distro,
+		GuestCWD: toWSLGuestPath(req.Dir, distro),
+		Program:  "git",
+		Args:     req.Args,
+		Env:      req.Env,
+		Input:    req.Stdin,
+	}, hostEnv)
+}
+
+func (r localGitRunner) Run(ctx context.Context, req GitExecRequest) (GitExecResult, error) {
+	var cmd *exec.Cmd
+	if r.wslDistro != "" {
+		prepared, err := prepareWSLGitCommand(r.wslDistro, req, os.Environ())
+		if err != nil {
+			return GitExecResult{}, err
+		}
+		cmd = exec.CommandContext(ctx, prepared.Program, prepared.Args...)
+		procutil.HideWindow(cmd)
+		cmd.Dir = prepared.HostDir
+		cmd.Env = prepared.HostEnv
+		if prepared.Stdin != "" {
+			cmd.Stdin = strings.NewReader(prepared.Stdin)
+		}
+	} else {
+		cmd = exec.CommandContext(ctx, "git", req.Args...)
+		procutil.HideWindow(cmd)
+		cmd.Dir = req.Dir
+		if len(req.Env) > 0 {
+			cmd.Env = mergeEnvCaseAware(os.Environ(), req.Env)
+		}
+		if req.Stdin != "" {
+			cmd.Stdin = strings.NewReader(req.Stdin)
+		}
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -99,11 +130,15 @@ func (localGitRunner) Run(ctx context.Context, req GitExecRequest) (GitExecResul
 
 func runGit(ctx context.Context, target GitTarget, args []string, env map[string]string, stdin string, allowNonZero bool) (GitExecResult, error) {
 	runner := target.Runner
+	dir := target.CWD
+	if target.WSLDistro != "" {
+		dir = toWSLGuestPath(target.CWD, target.WSLDistro)
+	}
 	if runner == nil {
-		runner = localGitRunner{}
+		runner = localGitRunner{wslDistro: target.WSLDistro}
 	}
 	return runner.Run(ctx, GitExecRequest{
-		Dir:              target.CWD,
+		Dir:              dir,
 		Args:             args,
 		Env:              env,
 		Stdin:            stdin,
@@ -291,26 +326,14 @@ func capturePrivateIndex(
 	autocrlf bool,
 	lfsFilters []string,
 ) (string, error) {
-	sharedObjects := filepath.Join(repo.gitCommonDir, "objects")
-	privateObjects, err := os.MkdirTemp(sharedObjects, "tmp_objdir-neowarp-checkpoint-")
+	sharedObjects := joinRepoPath(target.WSLDistro, repo.gitCommonDir, "objects")
+	privateObjects, tempIndexPath, cleanupTmp, err := allocateCaptureTemp(ctx, target, repo.gitCommonDir, sharedObjects)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = os.RemoveAll(privateObjects) }()
+	defer cleanupTmp()
 
-	tmpIdxFile, err := os.CreateTemp(repo.gitCommonDir, "neowarp-checkpoint-index-*")
-	if err != nil {
-		return "", err
-	}
-	tempIndexPath := tmpIdxFile.Name()
-	_ = tmpIdxFile.Close()
-	_ = os.Remove(tempIndexPath)
-	defer func() {
-		_ = os.Remove(tempIndexPath)
-		_ = os.Remove(tempIndexPath + ".lock")
-	}()
-
-	privateLfs := filepath.Join(privateObjects, "lfs")
+	privateLfs := joinRepoPath(target.WSLDistro, privateObjects, "lfs")
 	lfsStorageCfg := []string{"-c", "lfs.storage=" + privateLfs}
 	commitEnv := checkpointIdentityEnv()
 	commitEnv["GIT_INDEX_FILE"] = tempIndexPath
@@ -326,11 +349,13 @@ func capturePrivateIndex(
 
 	if repo.headExists {
 		seeded := false
-		if !autocrlf {
+		if !autocrlf && target.WSLDistro == "" {
 			seeded = seedPrivateIndex(ctx, target, repo.indexPath, tempIndexPath, lfsFilters, commitEnv)
 		}
 		if !seeded {
-			_ = os.Remove(tempIndexPath)
+			if target.WSLDistro == "" {
+				_ = os.Remove(tempIndexPath)
+			}
 			readArgs := append([]string(nil), checkpointIndexConfig...)
 			readArgs = append(readArgs, lfsStorageCfg...)
 			readArgs = append(readArgs, disableLfsFilterArgs(lfsFilters)...)
@@ -384,7 +409,7 @@ func capturePrivateIndex(
 		return "", errors.New("checkpoints: git commit-tree returned empty oid")
 	}
 
-	if err := publishPrivateObjects(ctx, privateObjects, sharedObjects); err != nil {
+	if err := publishPrivateObjectsForTarget(ctx, target, privateObjects, sharedObjects); err != nil {
 		return "", err
 	}
 	if _, err := runGit(ctx, target, []string{"update-ref", checkpointRef, commitOID}, nil, "", false); err != nil {
@@ -533,12 +558,188 @@ func listPopulatedSubmodules(ctx context.Context, target GitTarget, topLevel str
 		if !ok || rel == "" {
 			continue
 		}
+		if target.WSLDistro != "" {
+			subDir := path.Join(topLevel, rel)
+			subTarget := target
+			subTarget.CWD = subDir
+			topRes, err := runGit(ctx, subTarget, []string{"rev-parse", "--show-toplevel"}, nil, "", true)
+			if err == nil && topRes.ExitCode == 0 {
+				subTop := strings.TrimSpace(topRes.Stdout)
+				if subTop != "" && subTop != topLevel {
+					out = append(out, subDir)
+				}
+			}
+			continue
+		}
 		subDir := filepath.Join(topLevel, filepath.FromSlash(rel))
 		if _, err := os.Stat(filepath.Join(subDir, ".git")); err == nil {
 			out = append(out, subDir)
 		}
 	}
 	return out, nil
+}
+
+func allocateCaptureTemp(
+	ctx context.Context,
+	target GitTarget,
+	gitCommonDir, sharedObjects string,
+) (privateObjects, tempIndexPath string, cleanup func(), err error) {
+	if target.WSLDistro != "" {
+		if target.Runner != nil {
+			stamp := fmt.Sprintf("%d", time.Now().UnixNano())
+			privateObjects = path.Join("/tmp", "neowarp-checkpoint-obj-"+stamp)
+			tempIndexPath = path.Join("/tmp", "neowarp-checkpoint-idx-"+stamp)
+			return privateObjects, tempIndexPath, func() {}, nil
+		}
+		script := `mkdir -p "$1" 2>/dev/null; base="$1"; [ -d "$base" ] || base="${TMPDIR:-/tmp}"; mktemp -d "$base/tmp_objdir-neowarp-checkpoint-XXXXXX"`
+		out, err := runWSLScript(ctx, target.WSLDistro, "", script, sharedObjects)
+		if err != nil {
+			return "", "", func() {}, err
+		}
+		privateObjects = strings.TrimSpace(out)
+		if privateObjects == "" {
+			return "", "", func() {}, errors.New("checkpoints: wsl mktemp returned empty path")
+		}
+		tempIndexPath = path.Join(privateObjects, "checkpoint-index")
+		cleanup = func() {
+			_, _ = runWSLScript(context.Background(), target.WSLDistro, "", `rm -rf -- "$1"`, privateObjects)
+		}
+		return privateObjects, tempIndexPath, cleanup, nil
+	}
+
+	privateObjects, err = os.MkdirTemp(sharedObjects, "tmp_objdir-neowarp-checkpoint-")
+	if err != nil {
+		return "", "", func() {}, err
+	}
+	tmpIdxFile, err := os.CreateTemp(gitCommonDir, "neowarp-checkpoint-index-*")
+	if err != nil {
+		_ = os.RemoveAll(privateObjects)
+		return "", "", func() {}, err
+	}
+	tempIndexPath = tmpIdxFile.Name()
+	_ = tmpIdxFile.Close()
+	_ = os.Remove(tempIndexPath)
+	cleanup = func() {
+		_ = os.Remove(tempIndexPath)
+		_ = os.Remove(tempIndexPath + ".lock")
+		_ = os.RemoveAll(privateObjects)
+	}
+	return privateObjects, tempIndexPath, cleanup, nil
+}
+
+func publishPrivateObjectsForTarget(ctx context.Context, target GitTarget, privateObjects, sharedObjects string) error {
+	if target.WSLDistro == "" {
+		return publishPrivateObjects(ctx, privateObjects, sharedObjects)
+	}
+	if target.Runner != nil {
+		return nil
+	}
+	script := `
+src="$1"; dst="$2"
+for d in "$src"/[0-9a-f][0-9a-f]; do
+	[ -d "$d" ] || continue
+	b=$(basename "$d")
+	mkdir -p "$dst/$b"
+	for f in "$d"/*; do
+		[ -f "$f" ] || continue
+		t="$dst/$b/$(basename "$f")"
+		[ -e "$t" ] || ln "$f" "$t" 2>/dev/null || mv "$f" "$t"
+	done
+done
+if [ -d "$src/pack" ]; then
+	mkdir -p "$dst/pack"
+	for p in "$src"/pack/pack-*.pack; do
+		[ -f "$p" ] || continue
+		base=${p%.pack}
+		[ -f "${base}.idx" ] || continue
+		for ext in .keep .promisor .rev .idx .pack; do
+			f="${base}${ext}"
+			[ -f "$f" ] || continue
+			t="$dst/pack/$(basename "$f")"
+			[ -e "$t" ] || ln "$f" "$t" 2>/dev/null || mv "$f" "$t"
+		done
+	done
+fi
+`
+	_, err := runWSLScript(ctx, target.WSLDistro, "", script, privateObjects, sharedObjects)
+	return err
+}
+
+func runWSLScript(ctx context.Context, distro, guestCWD, script string, args ...string) (string, error) {
+	prepared, err := procspawn.PrepareWSLCommand(procspawn.WSLSpec{
+		Distro:   distro,
+		GuestCWD: guestCWD,
+		Script:   script,
+		Args:     args,
+	}, os.Environ())
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, prepared.Program, prepared.Args...)
+	procutil.HideWindow(cmd)
+	cmd.Dir = prepared.HostDir
+	cmd.Env = prepared.HostEnv
+	if prepared.Stdin != "" {
+		cmd.Stdin = strings.NewReader(prepared.Stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("wsl %s helper failed: %s", distro, msg)
+	}
+	return stdout.String(), nil
+}
+
+func joinRepoPath(wslDistro, base, elem string) string {
+	if wslDistro != "" {
+		return path.Join(base, elem)
+	}
+	return filepath.Join(base, elem)
+}
+
+func toWSLGuestPath(p, distro string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if u, ok := wspath.ParseWSLUNC(trimmed); ok {
+		return u.LinuxPath
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		return path.Clean(trimmed)
+	}
+	if len(trimmed) >= 2 && trimmed[1] == ':' &&
+		((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) {
+		drive := strings.ToLower(trimmed[:1])
+		rest := strings.ReplaceAll(trimmed[2:], `\`, "/")
+		if !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return path.Clean("/mnt/" + drive + rest)
+	}
+	return strings.ReplaceAll(trimmed, `\`, "/")
+}
+
+func wslHostPath(distro, guestPath string) string {
+	if distro == "" || guestPath == "" {
+		return guestPath
+	}
+	if wspath.IsWSLUNC(guestPath) {
+		return guestPath
+	}
+	if strings.HasPrefix(guestPath, "/") {
+		cleaned := path.Clean(guestPath)
+		if cleaned == "/" {
+			return `\\wsl.localhost\` + distro + `\`
+		}
+		return `\\wsl.localhost\` + distro + strings.ReplaceAll(cleaned, "/", `\`)
+	}
+	return guestPath
 }
 
 func checkpointIdentityEnv() map[string]string {

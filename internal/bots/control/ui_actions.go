@@ -168,6 +168,13 @@ func (c *UIActionController) Dispatch(ctx context.Context, req UIActionRequest) 
 		c.recordAudit(ctx, norm, initiator, string(policy.LevelL0), "deny", "look_around_read_only_only")
 		return UIActionOutcome{Status: UIStatusDenied, Reason: "look_around permits only background file views"}, ErrUIActionDenied
 	}
+	if isFilesystemUIAction(norm.Kind) && initiator != policy.InitiatorPerson && norm.WorktreeRoot == "" {
+		c.recordAudit(ctx, norm, initiator, string(policy.LevelL0), "deny", "worktree_root_required")
+		return UIActionOutcome{
+			Status: UIStatusDenied,
+			Reason: "worktree_root is required for non-person file actions",
+		}, ErrUIActionDenied
+	}
 
 	effLevel, err := c.evaluateRiskLevel(ctx, norm, initiator)
 	if err != nil {
@@ -310,6 +317,7 @@ func (c *UIActionController) recordAudit(
 
 func normalizeAndValidateUIAction(req UIActionRequest) (UIActionRequest, error) {
 	out := req
+	out.WorktreeRoot = strings.TrimSpace(out.WorktreeRoot)
 	out.Path = strings.TrimSpace(out.Path)
 	out.ChatID = strings.TrimSpace(out.ChatID)
 	out.Mode = strings.ToLower(strings.TrimSpace(out.Mode))
@@ -345,6 +353,11 @@ func normalizeAndValidateUIAction(req UIActionRequest) (UIActionRequest, error) 
 		if out.Mode != "edit" && out.Mode != "diff" && out.Mode != "both" {
 			return out, fmt.Errorf("%w: invalid open-changed mode %q", ErrInvalidArgument, out.Mode)
 		}
+		if out.WorktreeRoot != "" {
+			if _, err := pathguard.ResolveRootDir(out.WorktreeRoot, "worktree_root"); err != nil {
+				return out, fmt.Errorf("%w: %v", ErrUIActionDenied, err)
+			}
+		}
 	case UIActionBotChatsOpen:
 		if out.ChatID == "" {
 			return out, fmt.Errorf("%w: bot.chats.open requires chat_id", ErrInvalidArgument)
@@ -357,6 +370,10 @@ func normalizeAndValidateUIAction(req UIActionRequest) (UIActionRequest, error) 
 		return out, fmt.Errorf("%w: unknown UI action kind %q", ErrInvalidArgument, out.Kind)
 	}
 	return out, nil
+}
+
+func isFilesystemUIAction(kind UIActionKind) bool {
+	return kind == UIActionFileOpen || kind == UIActionFileDiff || kind == UIActionFileOpenChanged
 }
 
 func checkPathWithinWorktree(worktreeRoot, targetPath string) error {

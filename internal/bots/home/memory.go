@@ -686,6 +686,45 @@ func (r *MemoryRecord) ForgetBot(botID string) {
 	r.mu.Unlock()
 }
 
+// ApplyTidyUpBaseline updates the in-memory baseline and readdGuard tombstones
+// in place under botID's existing state lock after a tidy-up commit.
+func (r *MemoryRecord) ApplyTidyUpBaseline(botID, nextText string, retiredLines []string) int64 {
+	st := r.botState(botID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	wasLoaded := st.versionLoaded
+	_ = r.ensureVersionLoadedLocked(context.Background(), botID, st)
+	if wasLoaded {
+		bumped := false
+		if r.db != nil {
+			var maxVer int64
+			if err := r.db.QueryRowContext(
+				context.Background(),
+				`SELECT COALESCE(MAX(version), 0) FROM bot_memory_history WHERE bot_id = ?`,
+				botID,
+			).Scan(&maxVer); err == nil && maxVer > st.version {
+				st.version = maxVer
+				bumped = true
+			}
+		}
+		if !bumped {
+			st.version++
+		}
+	} else if r.db == nil {
+		st.version++
+	}
+	st.text = nextText
+	st.initialized = true
+	if len(retiredLines) > 0 {
+		lines := make([]MemoryLine, 0, len(retiredLines))
+		for _, line := range retiredLines {
+			lines = append(lines, MemoryLine{Line: line})
+		}
+		r.noteRemovedLocked(st, lines)
+	}
+	return st.version
+}
+
 // ReconcileAfterTurn restores model-deleted facts, strips stale lines caught by
 // the 256-entry readdGuard ring, defuses forged attribution, tags non-owner lines,
 // persists bot_memory_history, and emits an "Updated memory" receipt on changes.

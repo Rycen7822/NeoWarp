@@ -310,3 +310,100 @@ func TestClaudeReadOnlyHookCallbackAndLockedPermissionMode(t *testing.T) {
 	runCase(adapters.ReadOnlyLookAround, "Bash", "deny")
 	runCase(adapters.ReadOnlyToolFree, "Read", "deny")
 }
+
+func TestClaudeMCPConfigStdioTypeEnvAndWindowsCmdWrapping(t *testing.T) {
+	specs := []adapters.MCPServerSpec{
+		{
+			Name:    "http-tool",
+			URL:     "http://127.0.0.1:9000/mcp",
+			Headers: map[string]string{"Authorization": "Bearer abc"},
+		},
+		{
+			Name:    "npx-tool",
+			Command: "npx",
+			Args:    []string{"-y", "pkg&name"},
+			Env:     map[string]string{"TOKEN": "xyz"},
+		},
+		{
+			Name:    "bin-tool",
+			Command: "/usr/local/bin/mcp-bin",
+		},
+	}
+
+	winCfg := BuildMCPConfig(specs, "windows")
+	npxWin, _ := winCfg["npx-tool"].(map[string]any)
+	if npxWin["type"] != "stdio" || npxWin["command"] != "cmd" {
+		t.Fatalf("Windows npx must wrap as cmd stdio, got %+v", npxWin)
+	}
+	winArgs, _ := npxWin["args"].([]string)
+	if len(winArgs) != 4 || winArgs[0] != "/c" || winArgs[1] != "npx" || winArgs[3] != "pkg^^^&name" {
+		t.Fatalf("unexpected Windows wrapped args: %+v", winArgs)
+	}
+	winEnv, _ := npxWin["env"].(map[string]string)
+	if winEnv["TOKEN"] != "xyz" {
+		t.Fatalf("expected env preserved in Windows stdio entry, got %+v", npxWin)
+	}
+	binWin, _ := winCfg["bin-tool"].(map[string]any)
+	binArgs, _ := binWin["args"].([]string)
+	if binWin["type"] != "stdio" || binArgs == nil || len(binArgs) != 0 {
+		t.Fatalf("expected non-nil empty args slice on stdio entry, got %+v", binWin)
+	}
+
+	linuxCfg := BuildMCPConfig(specs, "linux")
+	npxLinux, _ := linuxCfg["npx-tool"].(map[string]any)
+	if npxLinux["type"] != "stdio" || npxLinux["command"] != "npx" {
+		t.Fatalf("Linux npx should not wrap with cmd, got %+v", npxLinux)
+	}
+
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var initReq map[string]any
+	var mu sync.Mutex
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var env struct {
+				Type      string         `json:"type"`
+				RequestID string         `json:"request_id"`
+				Request   map[string]any `json:"request"`
+			}
+			_ = json.Unmarshal(line, &env)
+			if env.Type == "control_request" {
+				mu.Lock()
+				initReq = env.Request
+				mu.Unlock()
+				_ = srv.SendRaw(map[string]any{
+					"type":     "control_response",
+					"response": map[string]any{"subtype": "success", "request_id": env.RequestID, "response": map[string]any{}},
+				})
+			}
+			return true
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionAsk,
+		MCPServers:     specs,
+	})
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	mu.Lock()
+	mcpMap, _ := initReq["mcpServers"].(map[string]any)
+	mu.Unlock()
+	if len(mcpMap) != 3 {
+		t.Fatalf("expected 3 mcpServers in initialize, got %+v", initReq)
+	}
+	binEntry, _ := mcpMap["bin-tool"].(map[string]any)
+	if binEntry["type"] != "stdio" {
+		t.Fatalf("OpenWithStream stdio entry missing type=stdio: %+v", binEntry)
+	}
+	npxEntry, _ := mcpMap["npx-tool"].(map[string]any)
+	if npxEntry["env"] == nil || npxEntry["type"] != "stdio" {
+		t.Fatalf("OpenWithStream stdio entry missing env/type: %+v", npxEntry)
+	}
+}

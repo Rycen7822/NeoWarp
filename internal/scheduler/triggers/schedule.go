@@ -49,16 +49,43 @@ type cronSpec struct {
 	dowWild bool
 }
 
-// Schedule represents a parsed fixed-interval or 5-field cron schedule.
+type rruleFreq uint8
+
+const (
+	rruleMinutely rruleFreq = iota + 1
+	rruleHourly
+	rruleDaily
+	rruleWeekly
+)
+
+type rruleSpec struct {
+	freq          rruleFreq
+	interval      int
+	wkst          time.Weekday
+	byDay         uint8
+	hasByDay      bool
+	byHour        uint32
+	hasByHour     bool
+	byMinute      uint64
+	hasByMinute   bool
+	count         int
+	hasUntil      bool
+	until         time.Time
+	untilDateOnly bool
+	untilFloating bool
+}
+
+// Schedule represents a parsed fixed-interval, 5-field cron, or iCalendar RRULE schedule.
 type Schedule struct {
 	raw      string
 	interval time.Duration
 	cron     *cronSpec
+	rrule    *rruleSpec
 }
 
 // ParseSchedule parses a full 5-field cron expression (minute, hour, day-of-month,
-// month, day-of-week with ranges, lists, and steps), @hourly, @daily, @every <d>,
-// or a positive Go duration string.
+// month, day-of-week with ranges, lists, and steps), an iCalendar RRULE
+// (RRULE:... or FREQ=...), @hourly, @daily, @every <d>, or a positive Go duration string.
 func ParseSchedule(expr string) (Schedule, error) {
 	s := strings.TrimSpace(expr)
 	if s == "" {
@@ -80,6 +107,13 @@ func ParseSchedule(expr string) (Schedule, error) {
 	}
 	if d, err := time.ParseDuration(s); err == nil && d > 0 {
 		return Schedule{raw: s, interval: d}, nil
+	}
+	upper := strings.ToUpper(s)
+	if strings.HasPrefix(upper, "RRULE:") {
+		return parseRRuleSchedule(s, strings.TrimSpace(s[6:]))
+	}
+	if strings.Contains(upper, "FREQ=") {
+		return parseRRuleSchedule(s, s)
 	}
 	return parseCronSchedule(s, s)
 }
@@ -209,8 +243,15 @@ func parseCronRange(expr string, minVal, maxVal int, allowSevenAsZero, hasStep b
 
 // Next returns the next occurrence strictly after after.
 func (s Schedule) Next(after time.Time) (time.Time, bool) {
+	return s.nextOccurrence(after, false)
+}
+
+func (s Schedule) nextOccurrence(after time.Time, ignoreUntil bool) (time.Time, bool) {
 	if s.interval > 0 {
 		return after.Add(s.interval), true
+	}
+	if s.rrule != nil {
+		return s.rrule.next(after, ignoreUntil)
 	}
 	if s.cron == nil {
 		return time.Time{}, false
@@ -249,26 +290,388 @@ func (c *cronSpec) matchesDay(t time.Time) bool {
 	return domMatch && dowMatch
 }
 
+func parseRRuleSchedule(raw, body string) (Schedule, error) {
+	if body == "" {
+		return Schedule{}, fmt.Errorf("%w: empty RRULE expression %q", integrationsv1.ErrInvalidTriggerSpec, raw)
+	}
+	spec := &rruleSpec{
+		interval: 1,
+		wkst:     time.Monday,
+	}
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(body, ";") {
+		if part == "" {
+			return Schedule{}, fmt.Errorf("%w: empty RRULE parameter in %q", integrationsv1.ErrInvalidTriggerSpec, raw)
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			return Schedule{}, fmt.Errorf("%w: invalid RRULE token %q in %q", integrationsv1.ErrInvalidTriggerSpec, part, raw)
+		}
+		key := strings.ToUpper(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		if key == "" || val == "" {
+			return Schedule{}, fmt.Errorf("%w: invalid RRULE key/value in %q", integrationsv1.ErrInvalidTriggerSpec, raw)
+		}
+		if _, dup := seen[key]; dup {
+			return Schedule{}, fmt.Errorf("%w: duplicate RRULE parameter %s in %q", integrationsv1.ErrInvalidTriggerSpec, key, raw)
+		}
+		seen[key] = struct{}{}
+
+		switch key {
+		case "FREQ":
+			switch strings.ToUpper(val) {
+			case "MINUTELY":
+				spec.freq = rruleMinutely
+			case "HOURLY":
+				spec.freq = rruleHourly
+			case "DAILY":
+				spec.freq = rruleDaily
+			case "WEEKLY":
+				spec.freq = rruleWeekly
+			default:
+				return Schedule{}, fmt.Errorf("%w: unsupported RRULE FREQ %q", integrationsv1.ErrInvalidTriggerSpec, val)
+			}
+		case "INTERVAL":
+			n, err := strconv.Atoi(val)
+			if err != nil || n <= 0 || n > 100000 {
+				return Schedule{}, fmt.Errorf("%w: invalid RRULE INTERVAL %q", integrationsv1.ErrInvalidTriggerSpec, val)
+			}
+			spec.interval = n
+		case "BYDAY":
+			mask, err := parseRRuleByDay(val)
+			if err != nil {
+				return Schedule{}, fmt.Errorf("%w: invalid RRULE BYDAY %q: %v", integrationsv1.ErrInvalidTriggerSpec, val, err)
+			}
+			spec.byDay = mask
+			spec.hasByDay = true
+		case "BYHOUR":
+			mask, err := parseRRuleIntMask(val, 0, 23)
+			if err != nil {
+				return Schedule{}, fmt.Errorf("%w: invalid RRULE BYHOUR %q: %v", integrationsv1.ErrInvalidTriggerSpec, val, err)
+			}
+			spec.byHour = uint32(mask)
+			spec.hasByHour = true
+		case "BYMINUTE":
+			mask, err := parseRRuleIntMask(val, 0, 59)
+			if err != nil {
+				return Schedule{}, fmt.Errorf("%w: invalid RRULE BYMINUTE %q: %v", integrationsv1.ErrInvalidTriggerSpec, val, err)
+			}
+			spec.byMinute = mask
+			spec.hasByMinute = true
+		case "COUNT":
+			n, err := strconv.Atoi(val)
+			if err != nil || n <= 0 {
+				return Schedule{}, fmt.Errorf("%w: invalid RRULE COUNT %q", integrationsv1.ErrInvalidTriggerSpec, val)
+			}
+			spec.count = n
+		case "UNTIL":
+			until, dateOnly, floating, err := parseRRuleUntil(val)
+			if err != nil {
+				return Schedule{}, fmt.Errorf("%w: invalid RRULE UNTIL %q: %v", integrationsv1.ErrInvalidTriggerSpec, val, err)
+			}
+			spec.hasUntil = true
+			spec.until = until
+			spec.untilDateOnly = dateOnly
+			spec.untilFloating = floating
+		case "WKST":
+			wd, ok := parseRRuleWeekday(val)
+			if !ok {
+				return Schedule{}, fmt.Errorf("%w: invalid RRULE WKST %q", integrationsv1.ErrInvalidTriggerSpec, val)
+			}
+			spec.wkst = wd
+		default:
+			return Schedule{}, fmt.Errorf("%w: unsupported RRULE parameter %s", integrationsv1.ErrInvalidTriggerSpec, key)
+		}
+	}
+	if spec.freq == 0 {
+		return Schedule{}, fmt.Errorf("%w: missing RRULE FREQ in %q", integrationsv1.ErrInvalidTriggerSpec, raw)
+	}
+	if spec.count > 0 && spec.hasUntil {
+		return Schedule{}, fmt.Errorf("%w: RRULE cannot specify both COUNT and UNTIL in %q", integrationsv1.ErrInvalidTriggerSpec, raw)
+	}
+	sched := Schedule{raw: raw, rrule: spec}
+	if _, ok := sched.nextOccurrence(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), true); !ok {
+		return Schedule{}, fmt.Errorf("%w: schedule %q never matches a calendar date", integrationsv1.ErrInvalidTriggerSpec, raw)
+	}
+	return sched, nil
+}
+
+func parseRRuleWeekday(code string) (time.Weekday, bool) {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "SU":
+		return time.Sunday, true
+	case "MO":
+		return time.Monday, true
+	case "TU":
+		return time.Tuesday, true
+	case "WE":
+		return time.Wednesday, true
+	case "TH":
+		return time.Thursday, true
+	case "FR":
+		return time.Friday, true
+	case "SA":
+		return time.Saturday, true
+	default:
+		return 0, false
+	}
+}
+
+func parseRRuleByDay(val string) (uint8, error) {
+	var mask uint8
+	for _, item := range strings.Split(val, ",") {
+		wd, ok := parseRRuleWeekday(item)
+		if !ok {
+			return 0, fmt.Errorf("invalid weekday %q", item)
+		}
+		mask |= 1 << uint(wd)
+	}
+	if mask == 0 {
+		return 0, errors.New("empty BYDAY")
+	}
+	return mask, nil
+}
+
+func parseRRuleIntMask(val string, minVal, maxVal int) (uint64, error) {
+	var mask uint64
+	for _, item := range strings.Split(val, ",") {
+		s := strings.TrimSpace(item)
+		if s == "" {
+			return 0, errors.New("empty list item")
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n < minVal || n > maxVal {
+			return 0, fmt.Errorf("value %q out of range [%d,%d]", item, minVal, maxVal)
+		}
+		mask |= uint64(1) << uint(n)
+	}
+	if mask == 0 {
+		return 0, errors.New("empty mask")
+	}
+	return mask, nil
+}
+
+func parseRRuleUntil(val string) (time.Time, bool, bool, error) {
+	upper := strings.ToUpper(strings.TrimSpace(val))
+	if len(upper) == 8 {
+		t, err := time.ParseInLocation("20060102", upper, time.UTC)
+		if err != nil {
+			return time.Time{}, false, false, err
+		}
+		return t, true, true, nil
+	}
+	if strings.HasSuffix(upper, "Z") {
+		t, err := time.Parse("20060102T150405Z", upper)
+		if err != nil {
+			return time.Time{}, false, false, err
+		}
+		return t, false, false, nil
+	}
+	t, err := time.ParseInLocation("20060102T150405", upper, time.UTC)
+	if err != nil {
+		return time.Time{}, false, false, err
+	}
+	return t, false, true, nil
+}
+
+func (r *rruleSpec) untilUpperBound(loc *time.Location) time.Time {
+	limit := r.until
+	if r.untilFloating {
+		limit = time.Date(
+			r.until.Year(), r.until.Month(), r.until.Day(),
+			r.until.Hour(), r.until.Minute(), r.until.Second(), 0, loc,
+		)
+	}
+	if r.untilDateOnly {
+		return time.Date(limit.Year(), limit.Month(), limit.Day(), 23, 59, 59, 0, limit.Location())
+	}
+	return limit
+}
+
+func (r *rruleSpec) withinUntil(t time.Time, loc *time.Location, ignoreUntil bool) bool {
+	if ignoreUntil || !r.hasUntil {
+		return true
+	}
+	return !t.After(r.untilUpperBound(loc))
+}
+
+func (r *rruleSpec) matchesHourAndMinute(hr, mn int) bool {
+	if r.hasByHour && r.byHour&(uint32(1)<<uint(hr)) == 0 {
+		return false
+	}
+	if r.hasByMinute && r.byMinute&(uint64(1)<<uint(mn)) == 0 {
+		return false
+	}
+	return true
+}
+
+func (r *rruleSpec) next(after time.Time, ignoreUntil bool) (time.Time, bool) {
+	loc := after.Location()
+	base := time.Date(after.Year(), after.Month(), after.Day(), after.Hour(), after.Minute(), 0, 0, loc)
+	limitTime := base.AddDate(8, 0, 0)
+
+	switch r.freq {
+	case rruleMinutely:
+		step := time.Duration(r.interval) * time.Minute
+		t := base.Add(step)
+		for !t.After(limitTime) {
+			if !r.withinUntil(t, loc, ignoreUntil) {
+				return time.Time{}, false
+			}
+			if r.interval == 1 {
+				if r.hasByDay && r.byDay&(1<<uint(t.Weekday())) == 0 {
+					t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+					continue
+				}
+				if r.hasByHour && r.byHour&(uint32(1)<<uint(t.Hour())) == 0 {
+					t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
+					continue
+				}
+			}
+			if (!r.hasByDay || r.byDay&(1<<uint(t.Weekday())) != 0) && r.matchesHourAndMinute(t.Hour(), t.Minute()) {
+				return t, true
+			}
+			t = t.Add(step)
+		}
+		return time.Time{}, false
+
+	case rruleHourly:
+		hourStart := time.Date(after.Year(), after.Month(), after.Day(), after.Hour(), 0, 0, 0, loc)
+		step := time.Duration(r.interval) * time.Hour
+		for !hourStart.After(limitTime) {
+			if !ignoreUntil && r.hasUntil && hourStart.After(r.untilUpperBound(loc)) {
+				return time.Time{}, false
+			}
+			dayOK := !r.hasByDay || r.byDay&(1<<uint(hourStart.Weekday())) != 0
+			hourOK := !r.hasByHour || r.byHour&(uint32(1)<<uint(hourStart.Hour())) != 0
+			if dayOK && hourOK {
+				if cand, ok := r.firstMinuteInHour(hourStart, after.Minute(), base, loc, ignoreUntil); ok {
+					return cand, true
+				}
+			}
+			hourStart = hourStart.Add(step)
+		}
+		return time.Time{}, false
+
+	case rruleDaily:
+		for dayOff := 0; ; dayOff += r.interval {
+			day := time.Date(after.Year(), after.Month(), after.Day()+dayOff, 0, 0, 0, 0, loc)
+			if day.After(limitTime) || (!ignoreUntil && r.hasUntil && day.After(r.untilUpperBound(loc))) {
+				return time.Time{}, false
+			}
+			if r.hasByDay && r.byDay&(1<<uint(day.Weekday())) == 0 {
+				continue
+			}
+			if cand, ok := r.firstTimeInDay(day, after.Hour(), after.Minute(), base, loc, ignoreUntil); ok {
+				return cand, true
+			}
+		}
+
+	case rruleWeekly:
+		offset := (int(after.Weekday()) - int(r.wkst) + 7) % 7
+		weekStart := time.Date(after.Year(), after.Month(), after.Day()-offset, 0, 0, 0, 0, loc)
+		for weekOff := 0; ; weekOff += r.interval * 7 {
+			ws := time.Date(weekStart.Year(), weekStart.Month(), weekStart.Day()+weekOff, 0, 0, 0, 0, loc)
+			if ws.After(limitTime) || (!ignoreUntil && r.hasUntil && ws.After(r.untilUpperBound(loc))) {
+				return time.Time{}, false
+			}
+			for d := 0; d < 7; d++ {
+				day := time.Date(ws.Year(), ws.Month(), ws.Day()+d, 0, 0, 0, 0, loc)
+				if r.hasByDay {
+					if r.byDay&(1<<uint(day.Weekday())) == 0 {
+						continue
+					}
+				} else if day.Weekday() != after.Weekday() {
+					continue
+				}
+				if cand, ok := r.firstTimeInDay(day, after.Hour(), after.Minute(), base, loc, ignoreUntil); ok {
+					return cand, true
+				}
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+func (r *rruleSpec) firstMinuteInHour(
+	hourStart time.Time,
+	defaultMin int,
+	base time.Time,
+	loc *time.Location,
+	ignoreUntil bool,
+) (time.Time, bool) {
+	if !r.hasByMinute {
+		cand := time.Date(
+			hourStart.Year(), hourStart.Month(), hourStart.Day(), hourStart.Hour(), defaultMin, 0, 0, loc,
+		)
+		if cand.After(base) && r.withinUntil(cand, loc, ignoreUntil) {
+			return cand, true
+		}
+		return time.Time{}, false
+	}
+	for m := 0; m < 60; m++ {
+		if r.byMinute&(uint64(1)<<uint(m)) == 0 {
+			continue
+		}
+		cand := time.Date(hourStart.Year(), hourStart.Month(), hourStart.Day(), hourStart.Hour(), m, 0, 0, loc)
+		if !cand.After(base) {
+			continue
+		}
+		if !r.withinUntil(cand, loc, ignoreUntil) {
+			return time.Time{}, false
+		}
+		return cand, true
+	}
+	return time.Time{}, false
+}
+
+func (r *rruleSpec) firstTimeInDay(
+	day time.Time,
+	defaultHour int,
+	defaultMin int,
+	base time.Time,
+	loc *time.Location,
+	ignoreUntil bool,
+) (time.Time, bool) {
+	if !r.hasByHour {
+		hStart := time.Date(day.Year(), day.Month(), day.Day(), defaultHour, 0, 0, 0, loc)
+		return r.firstMinuteInHour(hStart, defaultMin, base, loc, ignoreUntil)
+	}
+	for h := 0; h < 24; h++ {
+		if r.byHour&(uint32(1)<<uint(h)) == 0 {
+			continue
+		}
+		hStart := time.Date(day.Year(), day.Month(), day.Day(), h, 0, 0, 0, loc)
+		if cand, ok := r.firstMinuteInHour(hStart, defaultMin, base, loc, ignoreUntil); ok {
+			return cand, true
+		}
+		if !ignoreUntil && r.hasUntil && hStart.After(r.untilUpperBound(loc)) {
+			return time.Time{}, false
+		}
+	}
+	return time.Time{}, false
+}
+
 // MinInterval returns the minimum gap between consecutive occurrences sampled
 // from ref (or a fixed UTC reference when ref is zero).
 func (s Schedule) MinInterval(ref time.Time) (time.Duration, bool) {
 	if s.interval > 0 {
 		return s.interval, true
 	}
-	if s.cron == nil {
+	if s.cron == nil && s.rrule == nil {
 		return 0, false
 	}
 	if ref.IsZero() {
 		ref = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	}
-	first, ok := s.Next(ref)
+	first, ok := s.nextOccurrence(ref, true)
 	if !ok {
 		return 0, false
 	}
 	prev := first
 	var minGap time.Duration
 	for i := 0; i < 512 && (i < 64 || prev.Sub(first) < 32*24*time.Hour); i++ {
-		next, hasNext := s.Next(prev)
+		next, hasNext := s.nextOccurrence(prev, true)
 		if !hasNext {
 			break
 		}
@@ -429,28 +832,12 @@ func (OnceSpec) Spread() time.Duration {
 //   - "@every <duration>" (e.g. "@every 5m")
 //   - "@hourly", "@daily"
 //   - full 5-field cron expressions (ranges, lists, steps)
+//   - iCalendar RRULE expressions (RRULE:... or FREQ=...)
 //   - raw Go duration string (e.g. "15m")
 func ParseScheduleInterval(expr string) (time.Duration, error) {
 	s := strings.TrimSpace(expr)
 	if s == "" {
 		return 0, fmt.Errorf("%w: empty schedule expression", integrationsv1.ErrInvalidTriggerSpec)
-	}
-	fields := strings.Fields(s)
-	if len(fields) == 5 {
-		if strings.HasPrefix(fields[0], "*/") &&
-			fields[1] == "*" && fields[2] == "*" && fields[3] == "*" && fields[4] == "*" {
-			mins, err := strconv.Atoi(strings.TrimPrefix(fields[0], "*/"))
-			if err == nil && mins > 0 && mins <= 1440 {
-				return time.Duration(mins) * time.Minute, nil
-			}
-		}
-		if fields[0] == "0" && strings.HasPrefix(fields[1], "*/") &&
-			fields[2] == "*" && fields[3] == "*" && fields[4] == "*" {
-			hours, err := strconv.Atoi(strings.TrimPrefix(fields[1], "*/"))
-			if err == nil && hours > 0 && hours <= 24 {
-				return time.Duration(hours) * time.Hour, nil
-			}
-		}
 	}
 	sched, err := ParseSchedule(s)
 	if err != nil {

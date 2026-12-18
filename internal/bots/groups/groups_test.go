@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -357,5 +358,177 @@ func TestGroupRuntimeMentionHandoffDuplicatePreventionAndOneClickStop(t *testing
 	if err != nil || len(surviving) != 2 {
 		t.Fatalf("FollowUpCutIn replay/conflict must not wipe live pending handoffs: got %d (%+v) err=%v",
 			len(surviving), surviving, err)
+	}
+}
+
+func TestGroupRuntimeMentionLoopBoundAndRestartPersistence(t *testing.T) {
+	ctx := context.Background()
+	db := openGroupsTestDB(t)
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	botMgr := bots.NewManager(db, filepath.Join(t.TempDir(), "bots"), nowFn)
+	var memberRefs []BotRef
+	var memberIDs []string
+	roster := make(map[string]BotRef)
+	for i := 0; i < MaxMentionChainHops+2; i++ {
+		slug := fmt.Sprintf("bot-%d", i)
+		name := fmt.Sprintf("Bot%d", i)
+		b, err := botMgr.Create(ctx, bots.CreateRequest{Slug: slug, Name: name, Agent: "codex"})
+		if err != nil {
+			t.Fatalf("create %s: %v", slug, err)
+		}
+		ref := BotRef{ID: b.ID, Name: b.Name}
+		memberRefs = append(memberRefs, ref)
+		memberIDs = append(memberIDs, b.ID)
+		roster[b.ID] = ref
+	}
+	lookup := func(_ context.Context, ids []string) ([]BotRef, error) {
+		out := make([]BotRef, 0, len(ids))
+		for _, id := range ids {
+			if ref, ok := roster[id]; ok {
+				out = append(out, ref)
+			}
+		}
+		return out, nil
+	}
+
+	store := NewStore(db, filepath.Join(t.TempDir(), "groups"), nowFn)
+	grp, err := store.CreateGroup(ctx, CreateGroupRequest{
+		Slug:         "loop-room",
+		Name:         "Loop Room",
+		MemberBotIDs: memberIDs,
+		ReplyMode:    ReplyMode{Kind: ReplyModeMention},
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+
+	deliv := &fakeDeliverer{}
+	rt1 := NewRuntime(store, lookup, deliv)
+
+	ownerCycle, err := rt1.SendOwnerMessage(ctx, SendOwnerMessageRequest{
+		GroupID:     grp.ID,
+		OperationID: "owner-cycle",
+		Body:        "@Bot0 start",
+	})
+	if err != nil || len(ownerCycle.Queued) != 1 {
+		t.Fatalf("SendOwnerMessage cycle: (%+v, %v)", ownerCycle, err)
+	}
+	h0, err := rt1.HandleBotReply(ctx, BotReplyRequest{
+		GroupID:           grp.ID,
+		OperationID:       "rep-0",
+		SourceOperationID: ownerCycle.Queued[0].OperationID,
+		RootMessageID:     ownerCycle.Message.ID,
+		RootSequence:      ownerCycle.Message.Sequence,
+		SpeakerBotID:      memberRefs[0].ID,
+		ReplyText:         "@Bot1 ping",
+	})
+	if err != nil || len(h0.Woken) != 1 || h0.Woken[0].BotID != memberRefs[1].ID {
+		t.Fatalf("Bot0 -> @Bot1 expected wake: (%+v, %v)", h0, err)
+	}
+	h1, err := rt1.HandleBotReply(ctx, BotReplyRequest{
+		GroupID:           grp.ID,
+		OperationID:       "rep-1",
+		SourceOperationID: h0.Woken[0].OperationID,
+		RootMessageID:     ownerCycle.Message.ID,
+		RootSequence:      ownerCycle.Message.Sequence,
+		SpeakerBotID:      memberRefs[1].ID,
+		ReplyText:         "@Bot0 pong",
+	})
+	if err != nil || len(h1.Woken) != 0 {
+		t.Fatalf("mutual @Bot0 cycle must be blocked, got woken=%+v err=%v", h1.Woken, err)
+	}
+
+	ownerChain, err := rt1.SendOwnerMessage(ctx, SendOwnerMessageRequest{
+		GroupID:     grp.ID,
+		OperationID: "owner-chain",
+		Body:        "@Bot0 begin chain",
+	})
+	if err != nil || len(ownerChain.Queued) != 1 {
+		t.Fatalf("SendOwnerMessage chain: (%+v, %v)", ownerChain, err)
+	}
+	curOp := ownerChain.Queued[0].OperationID
+	for hop := 0; hop < MaxMentionChainHops; hop++ {
+		nextBot := memberRefs[hop+1]
+		res, herr := rt1.HandleBotReply(ctx, BotReplyRequest{
+			GroupID:           grp.ID,
+			OperationID:       fmt.Sprintf("chain-rep-%d", hop),
+			SourceOperationID: curOp,
+			RootMessageID:     ownerChain.Message.ID,
+			RootSequence:      ownerChain.Message.Sequence,
+			SpeakerBotID:      memberRefs[hop].ID,
+			ReplyText:         fmt.Sprintf("passing to @%s", nextBot.Name),
+		})
+		if herr != nil || len(res.Woken) != 1 || res.Woken[0].BotID != nextBot.ID {
+			t.Fatalf("hop %d expected wake %s, got (%+v, %v)", hop, nextBot.ID, res, herr)
+		}
+		curOp = res.Woken[0].OperationID
+	}
+	capped, err := rt1.HandleBotReply(ctx, BotReplyRequest{
+		GroupID:           grp.ID,
+		OperationID:       "chain-rep-capped",
+		SourceOperationID: curOp,
+		RootMessageID:     ownerChain.Message.ID,
+		RootSequence:      ownerChain.Message.Sequence,
+		SpeakerBotID:      memberRefs[MaxMentionChainHops].ID,
+		ReplyText:         fmt.Sprintf("exceeding @%s", memberRefs[MaxMentionChainHops+1].Name),
+	})
+	if err != nil || len(capped.Woken) != 0 {
+		t.Fatalf("mention chain past MaxMentionChainHops=%d must stop, got woken=%+v err=%v",
+			MaxMentionChainHops, capped.Woken, err)
+	}
+
+	ownerRestart, err := rt1.SendOwnerMessage(ctx, SendOwnerMessageRequest{
+		GroupID:     grp.ID,
+		OperationID: "owner-restart",
+		Body:        "@Bot0 mail test",
+	})
+	if err != nil || len(ownerRestart.Queued) != 1 {
+		t.Fatalf("SendOwnerMessage restart: (%+v, %v)", ownerRestart, err)
+	}
+	rt1.NoteMailed(ownerRestart.Queued[0].OperationID, memberRefs[2].ID)
+
+	rt2 := NewRuntime(NewStore(db, filepath.Join(t.TempDir(), "groups2"), nowFn), lookup, deliv)
+	afterRestartMail, err := rt2.HandleBotReply(ctx, BotReplyRequest{
+		GroupID:           grp.ID,
+		OperationID:       "restart-mail-op-1",
+		SourceOperationID: ownerRestart.Queued[0].OperationID,
+		RootMessageID:     ownerRestart.Message.ID,
+		RootSequence:      ownerRestart.Message.Sequence,
+		SpeakerBotID:      memberRefs[0].ID,
+		ReplyText:         "Ask @Bot2 and @Bot1",
+	})
+	if err != nil || len(afterRestartMail.Woken) != 1 || afterRestartMail.Woken[0].BotID != memberRefs[1].ID {
+		t.Fatalf("persisted mailed must suppress @Bot2 after restart, got woken=%+v err=%v",
+			afterRestartMail.Woken, err)
+	}
+
+	rt3 := NewRuntime(NewStore(db, filepath.Join(t.TempDir(), "groups3"), nowFn), lookup, deliv)
+	dupAfterRestart, err := rt3.HandleBotReply(ctx, BotReplyRequest{
+		GroupID:           grp.ID,
+		OperationID:       "restart-mail-op-different",
+		SourceOperationID: ownerRestart.Queued[0].OperationID,
+		RootMessageID:     ownerRestart.Message.ID,
+		RootSequence:      ownerRestart.Message.Sequence,
+		SpeakerBotID:      memberRefs[0].ID,
+		ReplyText:         "Ask @Bot3 again",
+	})
+	if err != nil || len(dupAfterRestart.Woken) != 0 {
+		t.Fatalf("persisted handedOff must prevent duplicate handoff after restart, got woken=%+v err=%v",
+			dupAfterRestart.Woken, err)
+	}
+
+	for i := 0; i < maxRuntimeDedupEntries+50; i++ {
+		rt3.NoteMailed(fmt.Sprintf("bound-op-%d", i), memberRefs[0].ID)
+		rt3.recordHandedOffInMemory(fmt.Sprintf("bound-handoff-%d", i))
+	}
+	rt3.mu.Lock()
+	mailedLen := len(rt3.mailed)
+	handedOffLen := len(rt3.handedOff)
+	rt3.mu.Unlock()
+	if mailedLen > maxRuntimeDedupEntries || handedOffLen > maxRuntimeDedupEntries {
+		t.Fatalf("in-memory dedup caches exceeded bound %d: mailed=%d handedOff=%d",
+			maxRuntimeDedupEntries, mailedLen, handedOffLen)
 	}
 }

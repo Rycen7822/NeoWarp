@@ -369,13 +369,21 @@ func (s *Service) RestoreForRewind(
 
 	parent := s.backupParent
 	if parent == "" {
-		if row.GitCommonDir != "" {
+		if row.WSLDistro != "" {
+			parent = wslHostPath(row.WSLDistro, row.GitCommonDir)
+			if parent == "" {
+				parent = os.TempDir()
+			}
+		} else if row.GitCommonDir != "" {
 			parent = row.GitCommonDir
 		} else {
 			parent = os.TempDir()
 		}
 	}
 	backup, err := CreateRawBackup(parent, operationID)
+	if err != nil && s.backupParent == "" && parent != os.TempDir() {
+		backup, err = CreateRawBackup(os.TempDir(), operationID)
+	}
 	if err != nil {
 		return RestoreOutcome{OK: false, Reason: "restore-failed"}
 	}
@@ -541,13 +549,25 @@ func (s *Service) deleteRows(ctx context.Context, rows []CheckpointRow) error {
 	}
 	cleanCtx, cancel := context.WithTimeout(ctx, DefaultCleanupTimeout)
 	defer cancel()
-	for _, g := range groups {
-		_ = DeleteGitCheckpointRefs(cleanCtx, GitTarget{CWD: g.cwd, WSLDistro: g.wslDistro, Runner: s.runner}, g.refs)
+	failedGroups := make(map[string]bool)
+	var firstErr error
+	for k, g := range groups {
+		if err := DeleteGitCheckpointRefs(
+			cleanCtx, GitTarget{CWD: g.cwd, WSLDistro: g.wslDistro, Runner: s.runner}, g.refs,
+		); err != nil {
+			failedGroups[k] = true
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
 	}
 
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 	for _, r := range rows {
+		if r.Status != StatusMissing && failedGroups[workspaceKey(r.CWD, r.WSLDistro)] {
+			continue
+		}
 		if _, err := s.db.ExecContext(ctx, `
 			DELETE FROM chat_rewind_checkpoints WHERE session_id = ? AND item_id = ?`,
 			r.SessionID, r.ItemID,
@@ -555,7 +575,7 @@ func (s *Service) deleteRows(ctx context.Context, rows []CheckpointRow) error {
 			return err
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func (s *Service) workspaceMutex(key string) *sync.Mutex {

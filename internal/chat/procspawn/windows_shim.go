@@ -19,12 +19,15 @@ const (
 	disableCmdShimFlag = "NEOWARP_DISABLE_CMD_SHIM_RESOLUTION"
 	maxCmdShimBytes    = 64 * 1024
 	defaultWinPathExt  = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
+	// MaxWindowsCmdLineChars is cmd.exe's documented 8,191-character command line ceiling.
+	MaxWindowsCmdLineChars = 8191
 )
 
 // Sentinel errors returned by Windows command resolution and quoting helpers.
 var (
-	ErrCmdLineBreak = errors.New("procspawn: cmd.exe cannot receive an argument containing a line break")
-	ErrEmptyProgram = errors.New("procspawn: program is required")
+	ErrCmdLineBreak   = errors.New("procspawn: cmd.exe cannot receive an argument containing a line break")
+	ErrCmdLineTooLong = errors.New("procspawn: cmd.exe command line exceeds 8191 character limit")
+	ErrEmptyProgram   = errors.New("procspawn: program is required")
 )
 
 var (
@@ -447,7 +450,11 @@ func BuildWindowsCmdShimCommandLine(program string, args []string) (string, erro
 	for i, item := range all {
 		quoted[i] = QuoteWindowsCmdArgument(item)
 	}
-	return `/d /v:off /s /c "` + strings.Join(quoted, " ") + `"`, nil
+	tail := `/d /v:off /s /c "` + strings.Join(quoted, " ") + `"`
+	if len(tail) > MaxWindowsCmdLineChars {
+		return "", ErrCmdLineTooLong
+	}
+	return tail, nil
 }
 
 // ResolveLaunch prepares a cross-platform launch plan (strict PATH lookup,
@@ -507,10 +514,14 @@ func resolveLaunch(
 			return ResolvedLaunch{}, err
 		}
 		cmdExe := winJoin(windowsSystemRoot(env), "System32", "cmd.exe")
+		cmdLine := fmt.Sprintf(`"%s" %s`, cmdExe, tail)
+		if len(cmdLine) > MaxWindowsCmdLineChars {
+			return ResolvedLaunch{}, ErrCmdLineTooLong
+		}
 		env = withSiblingNodeOnPath(program, env, goos, isFile)
 		return ResolvedLaunch{
 			Program:         cmdExe,
-			VerbatimCmdLine: fmt.Sprintf(`"%s" %s`, cmdExe, tail),
+			VerbatimCmdLine: cmdLine,
 			Dir:             spec.Dir,
 			Env:             env,
 			ViaCmdFallback:  true,

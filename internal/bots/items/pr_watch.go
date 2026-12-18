@@ -311,22 +311,14 @@ func EvaluatePRWatchEvent(
 	return PRWatchDecision{Kind: "wake", Reason: string(ev.Event), Next: next, Changed: true}
 }
 
-type prWatchRuntimeState struct {
-	awaitingPush bool
-	draft        *bool
-	pausedReason PRWatchPauseReason
-	humanAt      time.Time
-	lastEventAt  time.Time
-}
-
 // PRWatchStore persists bot_pr_watches rows and runs pre-Draft gated event evaluation.
 type PRWatchStore struct {
 	db      *sql.DB
 	fetcher PRStateFetcher
 	nowFn   func() time.Time
 
-	mu      sync.Mutex
-	runtime map[string]prWatchRuntimeState
+	mu         sync.Mutex
+	watchLocks map[string]*sync.Mutex
 }
 
 // NewPRWatchStore creates a PRWatchStore backed by bot_pr_watches.
@@ -335,10 +327,10 @@ func NewPRWatchStore(db *sql.DB, fetcher PRStateFetcher, nowFn func() time.Time)
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	return &PRWatchStore{
-		db:      db,
-		fetcher: fetcher,
-		nowFn:   nowFn,
-		runtime: make(map[string]prWatchRuntimeState),
+		db:         db,
+		fetcher:    fetcher,
+		nowFn:      nowFn,
+		watchLocks: make(map[string]*sync.Mutex),
 	}
 }
 
@@ -362,43 +354,47 @@ func (s *PRWatchStore) Register(ctx context.Context, botID, itemUID, prRef, disp
 		dispArg = dispatchID
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock := s.lockWatch(id)
+	defer unlock()
 
 	if _, err := s.db.ExecContext(ctx, `
 		INSERT INTO bot_pr_watches (
 			id, bot_id, item_uid, repo_slug, pr_number, dispatch_id, status,
-			ci_rounds, comment_count, human_takeover, last_head_sha, expires_at,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, 'watching', 0, 0, 0, ?, ?, ?, ?)`,
-		id, botID, itemArg, repo, num, dispArg, strings.TrimSpace(headSHA), expStr, ts, ts,
+			ci_rounds, comment_count, human_takeover, last_head_sha,
+			awaiting_push, draft, paused_reason, human_at, last_event_at,
+			expires_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, 'watching', 0, 0, 0, ?, 0, NULL, '', ?, '', ?, ?, ?)`,
+		id, botID, itemArg, repo, num, dispArg, strings.TrimSpace(headSHA), ts, expStr, ts, ts,
 	); err != nil {
 		return PRWatchRecord{}, err
 	}
-	s.runtime[id] = prWatchRuntimeState{humanAt: now}
 	return s.getLocked(ctx, id)
 }
 
 // Get loads one PR watch by ID.
 func (s *PRWatchStore) Get(ctx context.Context, watchID string) (PRWatchRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock := s.lockWatch(watchID)
+	defer unlock()
 	return s.getLocked(ctx, watchID)
 }
 
 // SetAwaitingPush marks whether the watch expects a bot push on the next commit.
 func (s *PRWatchStore) SetAwaitingPush(watchID string, awaiting bool) {
-	s.mu.Lock()
-	rt := s.runtime[watchID]
-	rt.awaitingPush = awaiting
-	s.runtime[watchID] = rt
-	s.mu.Unlock()
+	unlock := s.lockWatch(watchID)
+	defer unlock()
+	if s.db == nil {
+		return
+	}
+	_, _ = s.db.Exec(
+		`UPDATE bot_pr_watches SET awaiting_push = ? WHERE id = ?`,
+		boolToInt(awaiting), watchID,
+	)
 }
 
 // Resume clears safety pause counters after human input and extends the 3-day cutoff.
 func (s *PRWatchStore) Resume(ctx context.Context, watchID string) (PRWatchRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock := s.lockWatch(watchID)
+	defer unlock()
 	w, err := s.getLocked(ctx, watchID)
 	if err != nil {
 		return PRWatchRecord{}, err
@@ -407,21 +403,17 @@ func (s *PRWatchStore) Resume(ctx context.Context, watchID string) (PRWatchRecor
 		return w, nil
 	}
 	now := s.nowFn().UTC()
+	ts := now.Format(tsFormat)
 	exp := now.Add(PRWatchInactivityCutoff)
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE bot_pr_watches
-		SET status = 'watching', ci_rounds = 0, comment_count = 0, human_takeover = 0,
-		    expires_at = ?, updated_at = ?
+		SET status = 'watching', paused_reason = '', ci_rounds = 0, comment_count = 0,
+		    human_takeover = 0, awaiting_push = 0, human_at = ?, expires_at = ?, updated_at = ?
 		WHERE id = ?`,
-		exp.Format(tsFormat), now.Format(tsFormat), watchID,
+		ts, exp.Format(tsFormat), ts, watchID,
 	); err != nil {
 		return PRWatchRecord{}, err
 	}
-	rt := s.runtime[watchID]
-	rt.pausedReason = ""
-	rt.awaitingPush = false
-	rt.humanAt = now
-	s.runtime[watchID] = rt
 	return s.getLocked(ctx, watchID)
 }
 
@@ -435,9 +427,10 @@ func (s *PRWatchStore) ProcessEvent(
 	settings PRWatchSettings,
 	isSingleOwner bool,
 ) (PRWatchDecision, error) {
-	s.mu.Lock()
+	unlock := s.lockWatch(watchID)
+	defer unlock()
+
 	watch, err := s.getLocked(ctx, watchID)
-	s.mu.Unlock()
 	if err != nil {
 		return PRWatchDecision{}, err
 	}
@@ -448,7 +441,7 @@ func (s *PRWatchStore) ProcessEvent(
 
 	if pre := PreDraftRejection(watch, ev, settings, isSingleOwner, now); pre != nil {
 		if pre.Changed {
-			if err := s.saveDecision(ctx, pre.Next); err != nil {
+			if err := s.saveDecisionLocked(ctx, pre.Next); err != nil {
 				return *pre, err
 			}
 		}
@@ -467,54 +460,66 @@ func (s *PRWatchStore) ProcessEvent(
 
 	dec := EvaluatePRWatchEvent(watch, ev, prIsDraft, settings, isSingleOwner, now)
 	if dec.Changed {
-		if err := s.saveDecision(ctx, dec.Next); err != nil {
+		if err := s.saveDecisionLocked(ctx, dec.Next); err != nil {
 			return dec, err
 		}
 	}
 	return dec, nil
 }
 
-func (s *PRWatchStore) saveDecision(ctx context.Context, w PRWatchRecord) error {
+func (s *PRWatchStore) lockWatch(watchID string) func() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.watchLocks == nil {
+		s.watchLocks = make(map[string]*sync.Mutex)
+	}
+	l := s.watchLocks[watchID]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.watchLocks[watchID] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func (s *PRWatchStore) saveDecisionLocked(ctx context.Context, w PRWatchRecord) error {
 	var expArg any
 	if w.ExpiresAt != nil {
 		expArg = w.ExpiresAt.UTC().Format(tsFormat)
 	}
+	var draftArg any
+	if w.Draft != nil {
+		draftArg = boolToInt(*w.Draft)
+	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE bot_pr_watches
-		SET status = ?, ci_rounds = ?, comment_count = ?, human_takeover = ?,
-		    last_head_sha = ?, expires_at = ?, updated_at = ?
+		SET status = ?, paused_reason = ?, ci_rounds = ?, comment_count = ?, human_takeover = ?,
+		    last_head_sha = ?, awaiting_push = ?, draft = ?, human_at = ?, last_event_at = ?,
+		    expires_at = ?, updated_at = ?
 		WHERE id = ?`,
-		w.Status, w.CIRounds, w.CommentCount, boolToInt(w.HumanTakeover),
-		w.LastHeadSHA, expArg, w.UpdatedAt.UTC().Format(tsFormat), w.ID,
+		w.Status, string(w.PausedReason), w.CIRounds, w.CommentCount, boolToInt(w.HumanTakeover),
+		w.LastHeadSHA, boolToInt(w.AwaitingPush), draftArg, formatOptionalTime(w.HumanAt),
+		formatOptionalTime(w.LastEventAt), expArg, w.UpdatedAt.UTC().Format(tsFormat), w.ID,
 	)
-	if err != nil {
-		return err
-	}
-	s.runtime[w.ID] = prWatchRuntimeState{
-		awaitingPush: w.AwaitingPush,
-		draft:        w.Draft,
-		pausedReason: w.PausedReason,
-		humanAt:      w.HumanAt,
-		lastEventAt:  w.LastEventAt,
-	}
-	return nil
+	return err
 }
 
 func (s *PRWatchStore) getLocked(ctx context.Context, watchID string) (PRWatchRecord, error) {
 	var w PRWatchRecord
 	var itemUID, dispatchID, expRaw sql.NullString
-	var createdRaw, updatedRaw string
-	var takeoverInt int
+	var pausedReason, humanAtRaw, lastEventRaw, createdRaw, updatedRaw string
+	var takeoverInt, awaitingInt int
+	var draftInt sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, bot_id, item_uid, repo_slug, pr_number, dispatch_id, status,
-		       ci_rounds, comment_count, human_takeover, last_head_sha, expires_at,
+		       paused_reason, ci_rounds, comment_count, human_takeover, last_head_sha,
+		       awaiting_push, draft, human_at, last_event_at, expires_at,
 		       created_at, updated_at
 		FROM bot_pr_watches
 		WHERE id = ?`, watchID).Scan(
 		&w.ID, &w.BotID, &itemUID, &w.RepoSlug, &w.PRNumber, &dispatchID, &w.Status,
-		&w.CIRounds, &w.CommentCount, &takeoverInt, &w.LastHeadSHA, &expRaw,
+		&pausedReason, &w.CIRounds, &w.CommentCount, &takeoverInt, &w.LastHeadSHA,
+		&awaitingInt, &draftInt, &humanAtRaw, &lastEventRaw, &expRaw,
 		&createdRaw, &updatedRaw,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -525,24 +530,30 @@ func (s *PRWatchStore) getLocked(ctx context.Context, watchID string) (PRWatchRe
 	}
 	w.ItemUID = itemUID.String
 	w.DispatchID = dispatchID.String
+	w.PausedReason = PRWatchPauseReason(pausedReason)
 	w.HumanTakeover = takeoverInt == 1
+	w.AwaitingPush = awaitingInt == 1
+	if draftInt.Valid {
+		d := draftInt.Int64 == 1
+		w.Draft = &d
+	}
 	w.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 	w.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+	if humanAtRaw != "" {
+		w.HumanAt, _ = time.Parse(time.RFC3339Nano, humanAtRaw)
+	}
+	if lastEventRaw != "" {
+		w.LastEventAt, _ = time.Parse(time.RFC3339Nano, lastEventRaw)
+	}
 	if expRaw.Valid && expRaw.String != "" {
 		if t, perr := time.Parse(time.RFC3339Nano, expRaw.String); perr == nil {
 			w.ExpiresAt = &t
-			w.HumanAt = t.Add(-PRWatchInactivityCutoff)
+			if w.HumanAt.IsZero() {
+				w.HumanAt = t.Add(-PRWatchInactivityCutoff)
+			}
 		}
 	}
-	if rt, ok := s.runtime[w.ID]; ok {
-		w.AwaitingPush = rt.awaitingPush
-		w.Draft = rt.draft
-		w.PausedReason = rt.pausedReason
-		if !rt.humanAt.IsZero() {
-			w.HumanAt = rt.humanAt
-		}
-		w.LastEventAt = rt.lastEventAt
-	} else if w.Status == "paused" {
+	if w.Status == "paused" && w.PausedReason == "" {
 		if w.HumanTakeover {
 			w.PausedReason = PRPauseHumanTakeover
 		} else if w.CIRounds >= PRWatchMaxCICycles {
@@ -554,6 +565,13 @@ func (s *PRWatchStore) getLocked(ctx context.Context, watchID string) (PRWatchRe
 		}
 	}
 	return w, nil
+}
+
+func formatOptionalTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(tsFormat)
 }
 
 func isPRCommentEvent(k PRWatchEventKind) bool {

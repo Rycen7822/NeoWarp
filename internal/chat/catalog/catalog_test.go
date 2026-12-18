@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -276,5 +278,119 @@ func TestServiceExpiryBackoffOfflineGuardLiveMergeAndLRU(t *testing.T) {
 	}
 	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_model_catalog`).Scan(&rowCount); err != nil || rowCount != 3 {
 		t.Fatalf("final LRU count = (%d, %v), want 3", rowCount, err)
+	}
+}
+
+func TestServiceConcurrentGetOrProbeSingleFlightAndStaleOverwrite(t *testing.T) {
+	ctx := context.Background()
+	db := openCatalogTestDB(t)
+	baseNow := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		Now:            func() time.Time { return baseNow },
+		PersistenceTTL: DefaultPersistenceTTL,
+		MaxPersisted:   16,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	sfScope := Scope{ScopeKey: "codex:sf", AccountKey: "acct-sf", AgentKind: "codex", InputStamp: "st-1"}
+	sfProbe := ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return ProbeResult{Models: []ModelInfo{{ID: "gpt-sf"}}}, nil
+	})
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ent, gErr := svc.GetOrProbe(ctx, sfScope, sfProbe)
+			if gErr != nil || ent.Status != StatusReady || len(ent.Models) != 1 || ent.Models[0].ID != "gpt-sf" {
+				errs <- fmt.Errorf("unexpected singleflight result: ent=%+v err=%v", ent, gErr)
+			}
+		}()
+	}
+	<-started
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatal(e)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("single-flight expected 1 probe call, got %d", calls.Load())
+	}
+
+	oldStarted := make(chan struct{})
+	oldRelease := make(chan struct{})
+	oldDone := make(chan Entry, 1)
+	oldErr := make(chan error, 1)
+	oldScope := Scope{ScopeKey: "claude:race", AccountKey: "acct-race", AgentKind: "claude", InputStamp: "st-old"}
+	go func() {
+		ent, gErr := svc.GetOrProbe(ctx, oldScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+			close(oldStarted)
+			<-oldRelease
+			return ProbeResult{}, errors.New("stale probe failed")
+		}))
+		oldDone <- ent
+		oldErr <- gErr
+	}()
+	<-oldStarted
+
+	newScope := Scope{ScopeKey: "claude:race", AccountKey: "acct-race", AgentKind: "claude", InputStamp: "st-new"}
+	newEnt, err := svc.GetOrProbe(ctx, newScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		return ProbeResult{Models: []ModelInfo{{ID: "claude-fresh"}}}, nil
+	}))
+	if err != nil || newEnt.Status != StatusReady || newEnt.InputStamp != "st-new" {
+		t.Fatalf("newer probe failed: (%+v, %v)", newEnt, err)
+	}
+	close(oldRelease)
+	<-oldDone
+	if gErr := <-oldErr; gErr != nil {
+		t.Fatalf("old probe unexpected error: %v", gErr)
+	}
+
+	checkEnt, err := svc.GetOrProbe(ctx, newScope, nil)
+	if err != nil || checkEnt.Status != StatusReady || checkEnt.InputStamp != "st-new" ||
+		len(checkEnt.Models) != 1 || checkEnt.Models[0].ID != "claude-fresh" {
+		t.Fatalf("stale failed probe overwrote newer InputStamp/StatusReady: %+v err=%v", checkEnt, err)
+	}
+
+	liveStarted := make(chan struct{})
+	liveRelease := make(chan struct{})
+	liveDone := make(chan error, 1)
+	liveScope := Scope{ScopeKey: "pi:live-race", AccountKey: "acct-live", AgentKind: "pi", InputStamp: "st-live"}
+	go func() {
+		_, gErr := svc.GetOrProbe(ctx, liveScope, ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+			close(liveStarted)
+			<-liveRelease
+			return ProbeResult{}, errors.New("transient failure")
+		}))
+		liveDone <- gErr
+	}()
+	<-liveStarted
+
+	merged, err := svc.MergeLiveModels(ctx, liveScope, []ModelInfo{{ID: "pi-live-model"}})
+	if err != nil || merged.Status != StatusReady {
+		t.Fatalf("MergeLiveModels failed: (%+v, %v)", merged, err)
+	}
+	close(liveRelease)
+	if gErr := <-liveDone; gErr != nil {
+		t.Fatalf("live race probe err: %v", gErr)
+	}
+	afterLive, err := svc.GetOrProbe(ctx, liveScope, nil)
+	if err != nil || afterLive.Status != StatusReady || len(afterLive.Models) != 1 || afterLive.Models[0].ID != "pi-live-model" {
+		t.Fatalf("failed concurrent probe overwrote freshly persisted StatusReady: %+v err=%v", afterLive, err)
 	}
 }

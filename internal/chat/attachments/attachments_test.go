@@ -233,3 +233,45 @@ func TestRestorePastesContainmentExtendedPrefixAndCap(t *testing.T) {
 		t.Fatalf("restored length = %d, want cap %d", len(capped), MaxRestoredPastes)
 	}
 }
+
+func TestUploadIDTraversalContainment(t *testing.T) {
+	ctx := context.Background()
+	db, st, _ := openAttachmentTestStore(t)
+
+	outsideDir := filepath.Join(filepath.Dir(st.RootDir()), "outside-victim")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatalf("mkdir outside: %v", err)
+	}
+	victimFile := filepath.Join(outsideDir, "keep.txt")
+	if err := os.WriteFile(victimFile, []byte("intact"), 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+
+	traversalIDs := []string{
+		"",
+		".",
+		"..",
+		"../outside-victim",
+		`..\outside-victim`,
+		"sub/dir",
+		`sub\dir`,
+		"C:evil",
+	}
+	for _, id := range traversalIDs {
+		if err := st.Claim(ctx, "s-1", []string{id}); !errors.Is(err, ErrAttachmentExpired) {
+			t.Fatalf("Claim(%q) err = %v, want ErrAttachmentExpired", id, err)
+		}
+	}
+
+	if _, err := db.Exec(`INSERT INTO chat_attachment_sweeps (upload_id, started_at) VALUES (?, ?)`,
+		"../outside-victim", journal.FormatTime(time.Now().UTC())); err != nil {
+		t.Fatalf("seed poisoned sweep row: %v", err)
+	}
+	if _, err := st.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep with poisoned sweep row: %v", err)
+	}
+	got, err := os.ReadFile(victimFile)
+	if err != nil || string(got) != "intact" {
+		t.Fatalf("outside victim was damaged by Sweep! got=%q err=%v", string(got), err)
+	}
+}

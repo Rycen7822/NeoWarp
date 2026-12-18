@@ -328,3 +328,61 @@ func TestCodexReadOnlyForcesAskModeAndHomeLockNormalizesDefault(t *testing.T) {
 		t.Fatal("second WithCodexHomeLock did not unblock after release")
 	}
 }
+
+func TestCodexProbeWithPeerConfigReadLocalCatalogAndUnsupportedFallback(t *testing.T) {
+	runCase := func(configReadErr *jsonlrpc.RPCError, configPayload map[string]any, wantOffline bool) {
+		t.Helper()
+		ctx := context.Background()
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+
+		srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+			OmitJSONRPCVersion: true,
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case "initialize":
+					return map[string]any{"userAgent": "codex-test/0.178.0"}, nil
+				case "account/read":
+					return map[string]any{"account": map[string]any{"type": "chatgpt"}, "requiresOpenaiAuth": true}, nil
+				case "config/read":
+					if configReadErr != nil {
+						return nil, configReadErr
+					}
+					return map[string]any{"config": configPayload}, nil
+				case "model/list":
+					return map[string]any{
+						"data": []map[string]any{
+							{"id": "gpt-custom", "model": "gpt-custom", "isDefault": true},
+						},
+					}, nil
+				default:
+					return nil, &jsonlrpc.RPCError{Code: -32601, Message: "unknown"}
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		homeDir := t.TempDir()
+		cachePath := filepath.Join(homeDir, "models_cache.json")
+		if err := os.WriteFile(cachePath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldTime := time.Now().Add(-10 * time.Minute)
+		_ = os.Chtimes(cachePath, oldTime, oldTime)
+		before := ReadModelsCacheStat(homeDir)
+
+		peer := jsonlrpc.NewPeer(s2cR, c2sW, pipeCloser{r: s2cR, w: c2sW}, jsonlrpc.Config{OmitJSONRPCVersion: true})
+		defer func() { _ = peer.Close() }()
+
+		res, err := ProbeWithPeer(ctx, peer, homeDir, before, time.Now())
+		if err != nil {
+			t.Fatalf("ProbeWithPeer: %v", err)
+		}
+		if res.OfflineFallback != wantOffline {
+			t.Fatalf("OfflineFallback = %v, want %v (res=%+v)", res.OfflineFallback, wantOffline, res)
+		}
+	}
+
+	runCase(nil, map[string]any{"model_catalog_json": "/tmp/custom-models.json"}, false)
+	runCase(&jsonlrpc.RPCError{Code: -32601, Message: "method not found"}, nil, true)
+}

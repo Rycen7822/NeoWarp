@@ -18,7 +18,12 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
-const tsFormat = "2006-01-02T15:04:05.000000000Z"
+const (
+	tsFormat          = "2006-01-02T15:04:05.000000000Z"
+	opPrefixGroup     = "__rt:opgrp:"
+	opPrefixHandedOff = "__rt:handedoff:"
+	opPrefixMailed    = "__rt:mailed:"
+)
 
 var (
 	// ErrGroupNotFound indicates the requested local bot group does not exist.
@@ -95,13 +100,24 @@ type AppendMessageRequest struct {
 
 // PendingContext carries the bounded room context stored in bot_group_pending.
 type PendingContext struct {
-	ThreadID          string `json:"thread_id,omitempty"`
-	RootMessageID     string `json:"root_message_id"`
-	RootSequence      int64  `json:"root_sequence"`
-	SourceMessageID   string `json:"source_message_id"`
-	SourceOperationID string `json:"source_operation_id,omitempty"`
-	RequesterBotID    string `json:"requester_bot_id,omitempty"`
-	Excerpt           string `json:"excerpt,omitempty"`
+	ThreadID          string   `json:"thread_id,omitempty"`
+	RootMessageID     string   `json:"root_message_id"`
+	RootSequence      int64    `json:"root_sequence"`
+	SourceMessageID   string   `json:"source_message_id"`
+	SourceOperationID string   `json:"source_operation_id,omitempty"`
+	RequesterBotID    string   `json:"requester_bot_id,omitempty"`
+	Excerpt           string   `json:"excerpt,omitempty"`
+	Hop               int      `json:"hop,omitempty"`
+	ChainBotIDs       []string `json:"chain_bot_ids,omitempty"`
+}
+
+// MentionChainState summarizes persisted ancestor chain and speaker history for a RootSequence.
+type MentionChainState struct {
+	HasParent     bool
+	ParentHop     int
+	ChainBotIDs   []string
+	PriorSpeakers []string
+	PriorCount    int
 }
 
 // PendingHandoff mirrors one queued turn row in bot_group_pending.
@@ -541,6 +557,186 @@ func (s *Store) ListPending(ctx context.Context, groupID string) ([]PendingHando
 func (s *Store) DeletePending(ctx context.Context, operationID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM bot_group_pending WHERE operation_id = ?`, operationID)
 	return err
+}
+
+// RegisterPendingOpGroup persists the group ownership of a pending handoff operation_id
+// so mailed deduplication can resolve group_id even after DeletePending removes the queue row.
+func (s *Store) RegisterPendingOpGroup(ctx context.Context, operationID, groupID, messageID string) error {
+	if s.db == nil || operationID == "" || groupID == "" {
+		return nil
+	}
+	if messageID == "" {
+		messageID = operationID
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
+		VALUES (?, ?, ?, ?)`,
+		opPrefixGroup+operationID, groupID, messageID, s.nowFn().UTC().Format(tsFormat),
+	)
+	return err
+}
+
+// RecordMailed persists a direct-mail deduplication marker for (sourceOperationID, targetBotID).
+func (s *Store) RecordMailed(ctx context.Context, groupID, sourceOperationID, targetBotID string) error {
+	if s.db == nil || sourceOperationID == "" || targetBotID == "" {
+		return nil
+	}
+	if groupID == "" {
+		groupID = s.resolveOpGroup(ctx, sourceOperationID)
+	}
+	if groupID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
+		VALUES (?, ?, ?, ?)`,
+		opPrefixMailed+sourceOperationID+"\x1f"+targetBotID, groupID, targetBotID, s.nowFn().UTC().Format(tsFormat),
+	)
+	return err
+}
+
+// ListMailed returns bot IDs durably recorded as already mailed for sourceOperationID.
+func (s *Store) ListMailed(ctx context.Context, sourceOperationID string) ([]string, error) {
+	if s.db == nil || sourceOperationID == "" {
+		return nil, nil
+	}
+	prefix := opPrefixMailed + sourceOperationID + "\x1f"
+	upper := opPrefixMailed + sourceOperationID + "\x20"
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT operation_id, message_id
+		FROM bot_group_operations
+		WHERE operation_id >= ? AND operation_id < ?`,
+		prefix, upper,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var opID, botID string
+		if serr := rows.Scan(&opID, &botID); serr != nil {
+			return nil, serr
+		}
+		if strings.HasPrefix(opID, prefix) && botID != "" {
+			out = append(out, botID)
+		}
+	}
+	return out, rows.Err()
+}
+
+// MarkHandedOff atomically records dedupeKey as handed off in SQLite, returning
+// true if it had already been recorded prior to this call.
+func (s *Store) MarkHandedOff(ctx context.Context, groupID, dedupeKey, messageID string) (bool, error) {
+	if s.db == nil || groupID == "" || dedupeKey == "" {
+		return false, nil
+	}
+	if messageID == "" {
+		messageID = dedupeKey
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO bot_group_operations (operation_id, group_id, message_id, created_at)
+		VALUES (?, ?, ?, ?)`,
+		opPrefixHandedOff+dedupeKey, groupID, messageID, s.nowFn().UTC().Format(tsFormat),
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 0, nil
+}
+
+// LoadMentionChainState inspects persisted pending contexts and bot replies under
+// (groupID, rootSeq) to determine the current hop count and visited speaker chain.
+func (s *Store) LoadMentionChainState(
+	ctx context.Context,
+	groupID string,
+	rootSeq int64,
+	sourceOperationID string,
+) (MentionChainState, error) {
+	var st MentionChainState
+	if s.db == nil {
+		return st, nil
+	}
+	if sourceOperationID != "" {
+		var ctxRaw string
+		err := s.db.QueryRowContext(ctx, `
+			SELECT context_json FROM bot_group_pending
+			WHERE operation_id = ? AND group_id = ?`,
+			sourceOperationID, groupID,
+		).Scan(&ctxRaw)
+		if err == nil {
+			var pctx PendingContext
+			if json.Unmarshal([]byte(ctxRaw), &pctx) == nil {
+				st.HasParent = true
+				st.ParentHop = pctx.Hop
+				st.ChainBotIDs = append([]string(nil), pctx.ChainBotIDs...)
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return st, err
+		}
+	}
+	if rootSeq <= 0 {
+		return st, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT sender_id, payload_json
+		FROM bot_group_messages
+		WHERE group_id = ? AND sender_kind = 'bot' AND sequence >= ?
+		ORDER BY sequence ASC`,
+		groupID, rootSeq,
+	)
+	if err != nil {
+		return st, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var senderID, payloadRaw string
+		if serr := rows.Scan(&senderID, &payloadRaw); serr != nil {
+			return st, serr
+		}
+		var doc struct {
+			RootSequence int64    `json:"root_sequence"`
+			Hop          int      `json:"hop"`
+			ChainBotIDs  []string `json:"chain_bot_ids"`
+			WokenOps     []string `json:"woken_ops"`
+		}
+		if json.Unmarshal([]byte(payloadRaw), &doc) != nil {
+			continue
+		}
+		if doc.RootSequence != rootSeq &&
+			!(doc.RootSequence == 0 && sourceOperationID != "" && containsString(doc.WokenOps, sourceOperationID)) {
+			continue
+		}
+		st.PriorCount++
+		if senderID != "" {
+			st.PriorSpeakers = append(st.PriorSpeakers, senderID)
+		}
+		if !st.HasParent && sourceOperationID != "" && containsString(doc.WokenOps, sourceOperationID) {
+			st.HasParent = true
+			st.ParentHop = doc.Hop + 1
+			st.ChainBotIDs = append([]string(nil), doc.ChainBotIDs...)
+		}
+	}
+	return st, rows.Err()
+}
+
+func (s *Store) resolveOpGroup(ctx context.Context, operationID string) string {
+	var groupID string
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT group_id FROM bot_group_pending WHERE operation_id = ?`, operationID,
+	).Scan(&groupID); err == nil && groupID != "" {
+		return groupID
+	}
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT group_id FROM bot_group_operations WHERE operation_id = ?`, opPrefixGroup+operationID,
+	).Scan(&groupID); err == nil && groupID != "" {
+		return groupID
+	}
+	return ""
 }
 
 // CancelPendingForGroup deletes all queued pending handoffs for groupID (or only

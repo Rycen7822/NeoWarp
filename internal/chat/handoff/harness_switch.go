@@ -28,13 +28,7 @@ var (
 )
 
 // ProviderHandoffRecord persists uncommitted harness-switch state in chat_sessions.provider_handoff_json.
-type ProviderHandoffRecord struct {
-	FromProvider      string `json:"from_provider"`
-	ToProvider        string `json:"to_provider"`
-	PreviousSessionID string `json:"previous_session_id,omitempty"`
-	SwitchedAtFence   int64  `json:"switched_at_fence"`
-	ContextRequired   bool   `json:"context_required"`
-}
+type ProviderHandoffRecord = delivery.HandoffState
 
 // HarnessSwitchRequest configures an in-pane agent switch with non-widening permissions.
 type HarnessSwitchRequest struct {
@@ -119,7 +113,7 @@ func PrepareHarnessSwitch(
 		_ = json.Unmarshal([]byte(handoffRaw), &prev)
 	}
 
-	if prev.ContextRequired && prev.FromProvider != "" && prev.FromProvider == req.TargetProvider {
+	if !prev.CommittedOnTarget && prev.ContextRequired && prev.FromProvider != "" && prev.FromProvider == req.TargetProvider {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_sessions
 			SET provider_kind = ?, provider_session_id = ?, provider_handoff_json = '', updated_at = ?
@@ -146,9 +140,27 @@ func PrepareHarnessSwitch(
 		}, nil
 	}
 
+	if curProvider == req.TargetProvider {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET permission_mode = ?, last_activity_at = ? WHERE session_id = ?`,
+			string(effectivePerm), nowRaw, req.SessionID,
+		); err != nil {
+			return HarnessSwitchResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return HarnessSwitchResult{}, err
+		}
+		return HarnessSwitchResult{
+			FromProvider:    curProvider,
+			ToProvider:      req.TargetProvider,
+			EffectiveMode:   effectivePerm,
+			ContextRequired: !prev.CommittedOnTarget && prev.ContextRequired,
+		}, nil
+	}
+
 	originProvider := curProvider
 	originSessionID := curProviderSessionID
-	if prev.ContextRequired && prev.FromProvider != "" {
+	if !prev.CommittedOnTarget && prev.ContextRequired && prev.FromProvider != "" {
 		originProvider = prev.FromProvider
 		originSessionID = prev.PreviousSessionID
 	}

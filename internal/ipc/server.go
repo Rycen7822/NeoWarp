@@ -31,12 +31,19 @@ type connContextKey struct{}
 // result or an error (including *rpcv1.Error for explicit error codes).
 type HandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
 
+const (
+	defaultNotifyQueueSize = 128
+	defaultWriteTimeout    = 5 * time.Second
+)
+
 // ServerConfig configures bounded JSON-RPC 2.0 control-plane serving.
 type ServerConfig struct {
 	ServerName         string
 	MaxMessageBytes    int
 	MaxConcurrentCalls int
 	DefaultCallTimeout time.Duration
+	NotifyQueueSize    int
+	WriteTimeout       time.Duration
 	Logger             *slog.Logger
 	OnClientChange     func(attached int)
 }
@@ -56,6 +63,12 @@ func (c ServerConfig) withDefaults() ServerConfig {
 	}
 	if c.DefaultCallTimeout <= 0 {
 		c.DefaultCallTimeout = 30 * time.Second
+	}
+	if c.NotifyQueueSize <= 0 {
+		c.NotifyQueueSize = defaultNotifyQueueSize
+	}
+	if c.WriteTimeout <= 0 {
+		c.WriteTimeout = defaultWriteTimeout
 	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -79,11 +92,22 @@ type Server struct {
 }
 
 type serverConn struct {
-	rw       io.ReadWriteCloser
-	writeMu  sync.Mutex
-	inMu     sync.Mutex
-	inflight map[string]context.CancelFunc
-	topics   map[string]struct{}
+	rw         io.ReadWriteCloser
+	writeMu    sync.Mutex
+	inMu       sync.Mutex
+	inflight   map[string]context.CancelFunc
+	topics     map[string]struct{}
+	notifyCh   chan any
+	done       chan struct{}
+	writerDone chan struct{}
+	closeOnce  sync.Once
+}
+
+func (sc *serverConn) close() {
+	sc.closeOnce.Do(func() {
+		close(sc.done)
+		_ = sc.rw.Close()
+	})
 }
 
 // NewServer constructs a bounded JSON-RPC 2.0 Server with built-in handshake,
@@ -152,27 +176,35 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // ServeConn serves one JSON-RPC 2.0 stream until EOF, error, or ctx cancel.
 func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 	sc := &serverConn{
-		rw:       rw,
-		inflight: make(map[string]context.CancelFunc),
-		topics:   make(map[string]struct{}),
+		rw:         rw,
+		inflight:   make(map[string]context.CancelFunc),
+		topics:     make(map[string]struct{}),
+		notifyCh:   make(chan any, s.cfg.NotifyQueueSize),
+		done:       make(chan struct{}),
+		writerDone: make(chan struct{}),
 	}
 	connCtx, connCancel := context.WithCancel(context.WithValue(ctx, connContextKey{}, sc))
-	defer connCancel()
-
-	s.addConn(sc)
-	defer func() {
-		s.removeConn(sc)
-		_ = rw.Close()
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		<-connCtx.Done()
+		sc.close()
 	}()
 
-	go func() {
-		<-connCtx.Done()
-		_ = rw.Close()
+	go s.runConnWriter(sc)
+
+	s.addConn(sc)
+	var connWG sync.WaitGroup
+	defer func() {
+		connCancel()
+		<-watchDone
+		connWG.Wait()
+		s.removeConn(sc)
+		sc.close()
+		<-sc.writerDone
 	}()
 
 	reader := bufio.NewReaderSize(rw, 64<<10)
-	var connWG sync.WaitGroup
-	defer connWG.Wait()
 
 	for {
 		raw, err := rpcv1.ReadMessage(reader, s.cfg.MaxMessageBytes)
@@ -236,7 +268,12 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 		connWG.Add(1)
 		go func(r rpcv1.Request, h HandlerFunc, cctx context.Context, cfn context.CancelFunc, key string) {
 			defer connWG.Done()
-			defer func() {
+			released := false
+			releaseSlot := func() {
+				if released {
+					return
+				}
+				released = true
 				cfn()
 				if key != "" {
 					sc.inMu.Lock()
@@ -244,9 +281,11 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 					sc.inMu.Unlock()
 				}
 				<-s.sem
-			}()
+			}
+			defer releaseSlot()
 
 			res, callErr := h(cctx, r.Params)
+			releaseSlot()
 			if r.IsNotification() {
 				return
 			}
@@ -337,7 +376,7 @@ func (s *Server) NotifyTopic(topic, method string, params any) error {
 		return err
 	}
 	for _, c := range targets {
-		_ = s.writeMessage(c, note)
+		s.enqueueNotification(c, note)
 	}
 	return nil
 }
@@ -376,7 +415,7 @@ func (s *Server) BroadcastNotification(method string, params any) error {
 	s.connsMu.Unlock()
 
 	for _, c := range targets {
-		_ = s.writeMessage(c, note)
+		s.enqueueNotification(c, note)
 	}
 	return nil
 }
@@ -391,7 +430,7 @@ func (s *Server) CloseConnections() {
 	s.connsMu.Unlock()
 
 	for _, c := range targets {
-		_ = c.rw.Close()
+		c.close()
 	}
 }
 
@@ -477,9 +516,51 @@ func (s *Server) sendErrorWithData(sc *serverConn, id *rpcv1.ID, code int, messa
 	_ = s.writeMessage(sc, resp)
 }
 
+func (s *Server) runConnWriter(sc *serverConn) {
+	defer close(sc.writerDone)
+	for {
+		select {
+		case <-sc.done:
+			return
+		default:
+		}
+		select {
+		case <-sc.done:
+			return
+		case note := <-sc.notifyCh:
+			if err := s.writeMessage(sc, note); err != nil {
+				sc.close()
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) enqueueNotification(sc *serverConn, note any) {
+	select {
+	case <-sc.done:
+		return
+	default:
+	}
+	select {
+	case sc.notifyCh <- note:
+	case <-sc.done:
+	default:
+		sc.close()
+	}
+}
+
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
 func (s *Server) writeMessage(sc *serverConn, msg any) error {
 	sc.writeMu.Lock()
 	defer sc.writeMu.Unlock()
+	if dl, ok := sc.rw.(writeDeadliner); ok && s.cfg.WriteTimeout > 0 {
+		_ = dl.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
+		defer func() { _ = dl.SetWriteDeadline(time.Time{}) }()
+	}
 	return rpcv1.WriteMessageBounded(sc.rw, msg, s.cfg.MaxMessageBytes)
 }
 

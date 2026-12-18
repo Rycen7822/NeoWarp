@@ -302,3 +302,72 @@ func TestPiLegacyImageCapEnforcedBelow151(t *testing.T) {
 	run("1.5.0", ErrLegacyImageTooLarge)
 	run("1.5.1", nil)
 }
+
+func TestPiExtensionDialogCancelsOnSessionCloseAndPeerClose(t *testing.T) {
+	runCase := func(closeBySession bool) {
+		t.Helper()
+		ctx := context.Background()
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+
+		var srv *jsonlrpc.Peer
+		srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+			OnRawLine: func(line []byte) bool {
+				var cmd map[string]any
+				_ = json.Unmarshal(line, &cmd)
+				if cmd["type"] == "get_state" {
+					id, _ := cmd["id"].(string)
+					_ = srv.SendRaw(map[string]any{
+						"id": id, "type": "response", "command": "get_state", "success": true,
+						"data": map[string]any{"sessionFile": "/tmp/p.jsonl"},
+					})
+				}
+				return true
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		started := make(chan struct{}, 1)
+		exited := make(chan error, 1)
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+			PermissionMode: adapters.PermissionFullAccess,
+			OnInboundRequest: func(reqCtx context.Context, _ adapters.InboundRequest) (adapters.InboundDecision, error) {
+				started <- struct{}{}
+				<-reqCtx.Done()
+				exited <- reqCtx.Err()
+				return adapters.InboundDecision{Cancel: true}, reqCtx.Err()
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream: %v", err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		_ = srv.SendRaw(map[string]any{
+			"type": "extension_ui_request", "id": "dlg-block", "method": "confirm", "title": "Block",
+		})
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for extension dialog handler")
+		}
+
+		if closeBySession {
+			_ = sess.Close(ctx)
+		} else {
+			_ = srv.Close()
+		}
+
+		select {
+		case gotErr := <-exited:
+			if !errors.Is(gotErr, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", gotErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("blocked extension dialog was not cancelled on close")
+		}
+	}
+
+	runCase(true)
+	runCase(false)
+}

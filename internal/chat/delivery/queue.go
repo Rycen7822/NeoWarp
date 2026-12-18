@@ -162,15 +162,16 @@ type SendAdmissionResult struct {
 
 // SendAllRequest merges queued cards into an idle batch or mid-turn live steer.
 type SendAllRequest struct {
-	SessionID        string
-	Epoch            string
-	ClientOpID       string
-	ExpectedRevision string
-	MessageIDs       []string
-	LiveTurnItemID   string
-	CurrentAgent     string
-	ChildReady       bool
-	Stopping         bool
+	SessionID           string
+	Epoch               string
+	ClientOpID          string
+	ExpectedRevision    string
+	MessageIDs          []string
+	LiveTurnItemID      string
+	CurrentAgent        string
+	ChildReady          bool
+	Stopping            bool
+	TargetApprovalCheck func(agent string) bool
 }
 
 // SendAllResult reports the write-ahead batch and any folded multi-agent split cards.
@@ -181,11 +182,36 @@ type SendAllResult struct {
 	SteeredTurnItemID   string
 }
 
-// HandoffState tracks A->B->A original handle restoration before a message commits on B.
+// HandoffState persists uncommitted harness-switch state in chat_sessions.provider_handoff_json.
 type HandoffState struct {
-	OriginalProvider  string `json:"original_provider,omitempty"`
-	OriginalSessionID string `json:"original_session_id,omitempty"`
+	FromProvider      string `json:"from_provider"`
+	ToProvider        string `json:"to_provider"`
+	PreviousSessionID string `json:"previous_session_id,omitempty"`
+	SwitchedAtFence   int64  `json:"switched_at_fence"`
+	ContextRequired   bool   `json:"context_required"`
 	CommittedOnTarget bool   `json:"committed_on_target,omitempty"`
+}
+
+// EditQueuedCardRequest configures a validated edit to a waiting or editing queue card.
+type EditQueuedCardRequest struct {
+	SessionID              string
+	Epoch                  string
+	MessageID              string
+	OwnerID                string
+	CallerKey              string
+	EditID                 string
+	PayloadJSON            *string
+	TargetAgent            *string
+	OptionsJSON            *string
+	RequestedPermission    PermissionMode
+	TargetSupportsApproval bool
+}
+
+// EditQueuedCardResult reports the updated queue card, effective mode, and queue revision.
+type EditQueuedCardResult struct {
+	Card          QueueCard
+	QueueRevision string
+	EffectiveMode PermissionMode
 }
 
 // Manager coordinates transactional chat queue, lease, pause, and recovery state.
@@ -297,6 +323,13 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 	if err != nil {
 		return SendAdmissionResult{}, err
 	}
+	currentAgent := strings.TrimSpace(req.CurrentAgent)
+	if currentAgent == "" {
+		currentAgent, err = loadSessionProviderKindTx(ctx, tx, req.SessionID)
+		if err != nil {
+			return SendAdmissionResult{}, err
+		}
+	}
 	currentPerm := PermissionMode(permRaw)
 	if !currentPerm.Valid() {
 		currentPerm = PermissionAsk
@@ -306,22 +339,35 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 		return SendAdmissionResult{}, err
 	}
 
-	switchesAgent := req.TargetAgent != "" && req.CurrentAgent != "" && req.TargetAgent != req.CurrentAgent
+	reqPerm := req.RequestedPermission
+	if reqPerm == "" {
+		reqPerm = extractPermissionFromOptions(req.OptionsJSON)
+	}
+	switchesAgent := req.TargetAgent != "" && currentAgent != "" && req.TargetAgent != currentAgent
 	effectivePerm := currentPerm
 	if switchesAgent {
 		needsApproval := currentPerm == PermissionAsk || currentPerm == PermissionAcceptEdits || pendingPrompts > 0
 		effectivePerm, err = ValidateTargetSwitchPermission(
-			currentPerm, req.RequestedPermission, needsApproval, req.TargetSupportsApproval,
+			currentPerm, reqPerm, needsApproval, req.TargetSupportsApproval,
 		)
 		if err != nil {
 			return SendAdmissionResult{}, err
 		}
-	} else if req.RequestedPermission != "" {
-		effectivePerm, err = ClampPermission(currentPerm, req.RequestedPermission)
+	} else if reqPerm != "" {
+		effectivePerm, err = ClampPermission(currentPerm, reqPerm)
 		if err != nil {
 			return SendAdmissionResult{}, err
 		}
 	}
+	if effectivePerm != currentPerm {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET permission_mode = ? WHERE session_id = ?`,
+			string(effectivePerm), req.SessionID,
+		); err != nil {
+			return SendAdmissionResult{}, err
+		}
+	}
+	optionsJSON := normalizeOptionsPermission(req.OptionsJSON, effectivePerm)
 
 	inFlight, err := countInFlightSubmissions(ctx, tx, req.SessionID, req.Epoch)
 	if err != nil {
@@ -371,7 +417,7 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 			State:        "waiting",
 			DeliveryMode: req.Mode,
 			TargetAgent:  req.TargetAgent,
-			OptionsJSON:  req.OptionsJSON,
+			OptionsJSON:  optionsJSON,
 			PayloadJSON:  req.PayloadJSON,
 		})
 		if err != nil {
@@ -423,6 +469,16 @@ func (m *Manager) MarkNotAnsweredBeforeStop(ctx context.Context, sessionID, epoc
 
 // PickNextQueued returns the head waiting card if no edit lease or pause boundary blocks it.
 func (m *Manager) PickNextQueued(ctx context.Context, sessionID, epoch string) (*QueueCard, error) {
+	return m.PickNextQueuedWithApproval(ctx, sessionID, epoch, nil)
+}
+
+// PickNextQueuedWithApproval returns the head waiting card after validating target-switch
+// permissions and approval capability via supportsApproval when provided.
+func (m *Manager) PickNextQueuedWithApproval(
+	ctx context.Context,
+	sessionID, epoch string,
+	supportsApproval func(agent string) bool,
+) (*QueueCard, error) {
 	var picked *QueueCard
 	err := m.withTx(ctx, func(tx *sql.Tx) error {
 		now := m.nowFn()
@@ -434,7 +490,16 @@ func (m *Manager) PickNextQueued(ctx context.Context, sessionID, epoch string) (
 		} else if held {
 			return ErrQueueEditLeaseActive
 		}
-		_, _, pauseRaw, err := loadSessionDeliveryState(ctx, tx, sessionID)
+		_, permRaw, pauseRaw, err := loadSessionDeliveryState(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		currentAgent, err := loadSessionProviderKindTx(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		currentPerm := normalizePermissionMode(permRaw)
+		pendingPrompts, err := countPendingPrompts(ctx, tx, sessionID, epoch)
 		if err != nil {
 			return err
 		}
@@ -451,6 +516,11 @@ func (m *Manager) PickNextQueued(ctx context.Context, sessionID, epoch string) (
 			if c.State != "waiting" || c.HoldReason != "" || cardHeldByPause(c, pause, clearMembers) {
 				return nil
 			}
+			if _, err := validateCardPermissionTx(
+				currentPerm, currentAgent, c.TargetAgent, c.OptionsJSON, "", pendingPrompts, supportsApproval,
+			); err != nil {
+				return err
+			}
 			out := c
 			picked = &out
 			return nil
@@ -458,6 +528,131 @@ func (m *Manager) PickNextQueued(ctx context.Context, sessionID, epoch string) (
 		return nil
 	})
 	return picked, err
+}
+
+// EditQueuedCard validates edit leases, target-switch permissions, and approval capability
+// before updating a queued card in chat_queue_cards.
+func (m *Manager) EditQueuedCard(ctx context.Context, req EditQueuedCardRequest) (EditQueuedCardResult, error) {
+	if req.SessionID == "" || req.Epoch == "" || req.MessageID == "" {
+		return EditQueuedCardResult{}, fmt.Errorf("%w: session_id, epoch, and message_id required", ErrInvalidArgument)
+	}
+	if req.PayloadJSON != nil && !json.Valid([]byte(*req.PayloadJSON)) {
+		return EditQueuedCardResult{}, fmt.Errorf("%w: payload_json must be valid JSON", ErrInvalidArgument)
+	}
+	if req.OptionsJSON != nil && !json.Valid([]byte(*req.OptionsJSON)) {
+		return EditQueuedCardResult{}, fmt.Errorf("%w: options_json must be valid JSON", ErrInvalidArgument)
+	}
+
+	var out EditQueuedCardResult
+	err := m.withTx(ctx, func(tx *sql.Tx) error {
+		now := m.nowFn()
+		nowRaw := journal.FormatTime(now)
+		if err := purgeExpiredEditLeasesTx(ctx, tx, req.SessionID, req.Epoch, now); err != nil {
+			return err
+		}
+		if blocked, err := hasConflictingEditLeaseTx(
+			ctx, tx, req.SessionID, req.Epoch, req.MessageID, req.OwnerID, req.CallerKey, req.EditID, nowRaw,
+		); err != nil {
+			return err
+		} else if blocked {
+			return ErrQueueEditLeaseActive
+		}
+
+		card, err := loadQueueCardTx(ctx, tx, req.SessionID, req.Epoch, req.MessageID)
+		if err != nil {
+			return err
+		}
+		if card.State != "waiting" && card.State != "editing" {
+			return ErrNotFound
+		}
+		_, permRaw, pauseRaw, err := loadSessionDeliveryState(ctx, tx, req.SessionID)
+		if err != nil {
+			return err
+		}
+		currentAgent, err := loadSessionProviderKindTx(ctx, tx, req.SessionID)
+		if err != nil {
+			return err
+		}
+		currentPerm := normalizePermissionMode(permRaw)
+		pendingPrompts, err := countPendingPrompts(ctx, tx, req.SessionID, req.Epoch)
+		if err != nil {
+			return err
+		}
+
+		if req.PayloadJSON != nil {
+			card.PayloadJSON = *req.PayloadJSON
+		}
+		if req.TargetAgent != nil {
+			card.TargetAgent = strings.TrimSpace(*req.TargetAgent)
+		}
+		if req.OptionsJSON != nil {
+			card.OptionsJSON = *req.OptionsJSON
+		}
+
+		effectivePerm := currentPerm
+		targetChanged := req.TargetAgent != nil && card.TargetAgent != "" && card.TargetAgent != currentAgent
+		reqPerm := req.RequestedPermission
+		if reqPerm == "" {
+			reqPerm = extractPermissionFromOptions(card.OptionsJSON)
+		}
+		if targetChanged {
+			needsApproval := currentPerm == PermissionAsk || currentPerm == PermissionAcceptEdits || pendingPrompts > 0
+			effectivePerm, err = ValidateTargetSwitchPermission(
+				currentPerm, reqPerm, needsApproval, req.TargetSupportsApproval,
+			)
+			if err != nil {
+				return err
+			}
+		} else if reqPerm != "" {
+			effectivePerm, err = ValidateTargetSwitchPermission(currentPerm, reqPerm, false, true)
+			if err != nil {
+				return err
+			}
+		}
+		if effectivePerm != currentPerm {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_state SET permission_mode = ? WHERE session_id = ?`,
+				string(effectivePerm), req.SessionID,
+			); err != nil {
+				return err
+			}
+		}
+		card.OptionsJSON = normalizeOptionsPermission(card.OptionsJSON, effectivePerm)
+
+		res, err := tx.ExecContext(ctx, `
+			UPDATE chat_queue_cards
+			SET payload_json = ?, target_agent = ?, options_json = ?
+			WHERE session_id = ? AND epoch = ? AND message_id = ? AND state IN ('waiting', 'editing')`,
+			card.PayloadJSON, card.TargetAgent, card.OptionsJSON, req.SessionID, req.Epoch, req.MessageID,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if req.OwnerID != "" && req.CallerKey != "" && req.EditID != "" {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_edit_leases SET card_fingerprint = ?
+				WHERE session_id = ? AND epoch = ? AND owner_id = ? AND caller_key = ?
+				  AND edit_id = ? AND message_id = ?`,
+				card.Fingerprint(), req.SessionID, req.Epoch, req.OwnerID, req.CallerKey, req.EditID, req.MessageID,
+			); err != nil {
+				return err
+			}
+		}
+		cards, err := loadActiveQueueCardsTx(ctx, tx, req.SessionID, req.Epoch)
+		if err != nil {
+			return err
+		}
+		out = EditQueuedCardResult{
+			Card:          card,
+			QueueRevision: ComputeQueueRevision(req.Epoch, cards, parsePauseState(pauseRaw)),
+			EffectiveMode: effectivePerm,
+		}
+		return nil
+	})
+	return out, err
 }
 
 // SetPause records a stopped, failed (optionally usageLimit), or restarted pause boundary.
@@ -553,10 +748,11 @@ func (m *Manager) SwitchHarness(ctx context.Context, sessionID, targetAgent stri
 	}
 	err = m.withTx(ctx, func(tx *sql.Tx) error {
 		var curProvider, curProviderSessionID, handoffRaw string
+		var runtimeFence int64
 		err := tx.QueryRowContext(ctx, `
-			SELECT provider_kind, provider_session_id, provider_handoff_json
+			SELECT provider_kind, provider_session_id, provider_handoff_json, runtime_fence
 			FROM chat_sessions WHERE id = ?`, sessionID,
-		).Scan(&curProvider, &curProviderSessionID, &handoffRaw)
+		).Scan(&curProvider, &curProviderSessionID, &handoffRaw, &runtimeFence)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -568,21 +764,28 @@ func (m *Manager) SwitchHarness(ctx context.Context, sessionID, targetAgent stri
 			_ = json.Unmarshal([]byte(handoffRaw), &hs)
 		}
 		now := journal.FormatTime(m.nowFn())
-		if !hs.CommittedOnTarget && hs.OriginalProvider != "" && hs.OriginalProvider == targetAgent {
+		if !hs.CommittedOnTarget && hs.ContextRequired && hs.FromProvider != "" && hs.FromProvider == targetAgent {
 			restoredOriginal = true
 			_, err = tx.ExecContext(ctx, `
 				UPDATE chat_sessions
 				SET provider_kind = ?, provider_session_id = ?, provider_handoff_json = '', updated_at = ?
 				WHERE id = ?`,
-				hs.OriginalProvider, hs.OriginalSessionID, now, sessionID,
+				hs.FromProvider, hs.PreviousSessionID, now, sessionID,
 			)
 			return err
 		}
-		if hs.OriginalProvider == "" || hs.CommittedOnTarget {
-			hs = HandoffState{
-				OriginalProvider:  curProvider,
-				OriginalSessionID: curProviderSessionID,
-			}
+		originProvider := curProvider
+		originSessionID := curProviderSessionID
+		if !hs.CommittedOnTarget && hs.ContextRequired && hs.FromProvider != "" {
+			originProvider = hs.FromProvider
+			originSessionID = hs.PreviousSessionID
+		}
+		hs = HandoffState{
+			FromProvider:      originProvider,
+			ToProvider:        targetAgent,
+			PreviousSessionID: originSessionID,
+			SwitchedAtFence:   runtimeFence,
+			ContextRequired:   true,
 		}
 		encoded, _ := json.Marshal(hs)
 		_, err = tx.ExecContext(ctx, `
@@ -613,6 +816,7 @@ func (m *Manager) MarkHandoffCommitted(ctx context.Context, sessionID string) er
 			return err
 		}
 		hs.CommittedOnTarget = true
+		hs.ContextRequired = false
 		encoded, _ := json.Marshal(hs)
 		_, err = tx.ExecContext(ctx, `
 			UPDATE chat_sessions SET provider_handoff_json = ?, updated_at = ? WHERE id = ?`,
@@ -677,10 +881,18 @@ func (m *Manager) SendAll(ctx context.Context, req SendAllRequest) (SendAllResul
 		return SendAllResult{}, ErrPendingPromptBlocksSendAll
 	}
 
-	activeTurn, _, pauseRaw, err := loadSessionDeliveryState(ctx, tx, req.SessionID)
+	activeTurn, permRaw, pauseRaw, err := loadSessionDeliveryState(ctx, tx, req.SessionID)
 	if err != nil {
 		return SendAllResult{}, err
 	}
+	currentAgent := strings.TrimSpace(req.CurrentAgent)
+	if currentAgent == "" {
+		currentAgent, err = loadSessionProviderKindTx(ctx, tx, req.SessionID)
+		if err != nil {
+			return SendAllResult{}, err
+		}
+	}
+	currentPerm := normalizePermissionMode(permRaw)
 	cards, err := loadActiveQueueCardsTx(ctx, tx, req.SessionID, req.Epoch)
 	if err != nil {
 		return SendAllResult{}, err
@@ -708,8 +920,22 @@ func (m *Manager) SendAll(ctx context.Context, req SendAllRequest) (SendAllResul
 		if len(runs) > 1 {
 			return SendAllResult{}, fmt.Errorf("%w: mid-turn send all requires a single agent/option group", ErrSendAllUnavailable)
 		}
-		if runs[0][0].TargetAgent != "" && req.CurrentAgent != "" && runs[0][0].TargetAgent != req.CurrentAgent {
+		if runs[0][0].TargetAgent != "" && currentAgent != "" && runs[0][0].TargetAgent != currentAgent {
 			return SendAllResult{}, fmt.Errorf("%w: cannot steer cross-agent group into active turn", ErrSendAllUnavailable)
+		}
+		effectivePerm, err := validateCardPermissionTx(
+			currentPerm, currentAgent, runs[0][0].TargetAgent, runs[0][0].OptionsJSON, "", 0, req.TargetApprovalCheck,
+		)
+		if err != nil {
+			return SendAllResult{}, err
+		}
+		if effectivePerm != currentPerm {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_state SET permission_mode = ? WHERE session_id = ?`,
+				string(effectivePerm), req.SessionID,
+			); err != nil {
+				return SendAllResult{}, err
+			}
 		}
 		for _, c := range runs[0] {
 			if payloadStartsWithSlash(c.PayloadJSON) {
@@ -717,7 +943,7 @@ func (m *Manager) SendAll(ctx context.Context, req SendAllRequest) (SendAllResul
 			}
 		}
 		mergedPayload := buildMergedPayload(runs[0])
-		_, err := insertPendingSubmissionTx(
+		_, err = insertPendingSubmissionTx(
 			ctx, tx, req.SessionID, req.Epoch, req.ClientOpID,
 			runs[0][0].MessageID, activeTurn, mergedPayload, now,
 		)
@@ -751,6 +977,20 @@ func (m *Manager) SendAll(ctx context.Context, req SendAllRequest) (SendAllResul
 	}
 
 	firstRun := runs[0]
+	effectivePerm, err := validateCardPermissionTx(
+		currentPerm, currentAgent, firstRun[0].TargetAgent, firstRun[0].OptionsJSON, "", 0, req.TargetApprovalCheck,
+	)
+	if err != nil {
+		return SendAllResult{}, err
+	}
+	if effectivePerm != currentPerm {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET permission_mode = ? WHERE session_id = ?`,
+			string(effectivePerm), req.SessionID,
+		); err != nil {
+			return SendAllResult{}, err
+		}
+	}
 	mergedPayload := buildMergedPayload(firstRun)
 	_, err = insertPendingSubmissionTx(
 		ctx, tx, req.SessionID, req.Epoch, req.ClientOpID,
@@ -812,6 +1052,115 @@ func loadSessionDeliveryState(ctx context.Context, tx *sql.Tx, sessionID string)
 		return "", "", "", ErrNotFound
 	}
 	return activeTurn, permMode, pauseJSON, err
+}
+
+func loadSessionProviderKindTx(ctx context.Context, tx *sql.Tx, sessionID string) (string, error) {
+	var providerKind string
+	err := tx.QueryRowContext(ctx, `
+		SELECT provider_kind FROM chat_sessions WHERE id = ?`, sessionID,
+	).Scan(&providerKind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return providerKind, err
+}
+
+func normalizePermissionMode(raw string) PermissionMode {
+	p := PermissionMode(raw)
+	if !p.Valid() {
+		return PermissionAsk
+	}
+	return p
+}
+
+func extractPermissionFromOptions(optionsJSON string) PermissionMode {
+	if strings.TrimSpace(optionsJSON) == "" || optionsJSON == "{}" {
+		return ""
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(optionsJSON), &doc); err != nil {
+		return ""
+	}
+	for _, key := range []string{"permission_mode", "permissionMode"} {
+		if raw, ok := doc[key].(string); ok && strings.TrimSpace(raw) != "" {
+			return PermissionMode(strings.TrimSpace(raw))
+		}
+	}
+	return ""
+}
+
+func normalizeOptionsPermission(optionsJSON string, mode PermissionMode) string {
+	if strings.TrimSpace(optionsJSON) == "" || optionsJSON == "{}" || !mode.Valid() {
+		return optionsJSON
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(optionsJSON), &doc); err != nil {
+		return optionsJSON
+	}
+	changed := false
+	for _, key := range []string{"permission_mode", "permissionMode"} {
+		if _, exists := doc[key]; exists {
+			doc[key] = string(mode)
+			changed = true
+		}
+	}
+	if !changed {
+		return optionsJSON
+	}
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return optionsJSON
+	}
+	return string(encoded)
+}
+
+func validateCardPermissionTx(
+	currentPerm PermissionMode,
+	currentAgent, targetAgent, optionsJSON string,
+	requested PermissionMode,
+	pendingPrompts int,
+	supportsApproval func(agent string) bool,
+) (PermissionMode, error) {
+	reqPerm := requested
+	if reqPerm == "" {
+		reqPerm = extractPermissionFromOptions(optionsJSON)
+	}
+	switchesAgent := targetAgent != "" && currentAgent != "" && targetAgent != currentAgent
+	if switchesAgent {
+		needsApproval := currentPerm == PermissionAsk || currentPerm == PermissionAcceptEdits || pendingPrompts > 0
+		targetOK := true
+		if supportsApproval != nil {
+			targetOK = supportsApproval(targetAgent)
+		}
+		return ValidateTargetSwitchPermission(currentPerm, reqPerm, needsApproval, targetOK)
+	}
+	if reqPerm != "" {
+		return ValidateTargetSwitchPermission(currentPerm, reqPerm, false, true)
+	}
+	return currentPerm, nil
+}
+
+func hasConflictingEditLeaseTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	sessionID, epoch, messageID, ownerID, callerKey, editID, now string,
+) (bool, error) {
+	var n int
+	if ownerID != "" && callerKey != "" && editID != "" {
+		err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM chat_edit_leases
+			WHERE session_id = ? AND epoch = ? AND message_id = ? AND expires_at > ?
+			  AND NOT (owner_id = ? AND caller_key = ? AND edit_id = ?)`,
+			sessionID, epoch, messageID, now, ownerID, callerKey, editID,
+		).Scan(&n)
+		return n > 0, err
+	}
+	err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM chat_edit_leases
+		WHERE session_id = ? AND epoch = ? AND message_id = ? AND expires_at > ?`,
+		sessionID, epoch, messageID, now,
+	).Scan(&n)
+	return n > 0, err
 }
 
 func countPendingPrompts(ctx context.Context, tx *sql.Tx, sessionID, epoch string) (int, error) {

@@ -3,10 +3,15 @@ package triggers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
 )
 
 func TestFullFiveFieldCronParsingAndNext(t *testing.T) {
@@ -78,6 +83,19 @@ func TestFullFiveFieldCronParsingAndNext(t *testing.T) {
 	}
 	if d, err := ParseScheduleInterval("0,30 * * * *"); err != nil || d != 30*time.Minute {
 		t.Fatalf("0,30 * * * * interval = (%v, %v), want 30m", d, err)
+	}
+	for _, tc := range []struct {
+		expr string
+		want time.Duration
+	}{
+		{expr: "*/25 * * * *", want: 10 * time.Minute},
+		{expr: "*/45 * * * *", want: 15 * time.Minute},
+		{expr: "*/70 * * * *", want: 60 * time.Minute},
+		{expr: "0 */15 * * *", want: 9 * time.Hour},
+	} {
+		if d, err := ParseScheduleInterval(tc.expr); err != nil || d != tc.want {
+			t.Fatalf("ParseScheduleInterval(%q) = (%v, %v), want %v", tc.expr, d, err, tc.want)
+		}
 	}
 }
 
@@ -232,7 +250,11 @@ func TestRunPrecheckPassFailTruncationAndTimeout(t *testing.T) {
 	passCmd := `echo "precheck-ok" & exit /b 0`
 	failCmd := `echo precheck-err 1>&2 & exit /b 7`
 	longCmd := `for /L %i in (1,1,40) do @echo line-%i-0123456789`
-	sleepCmd := `ping -n 30 127.0.0.1 >nul`
+	sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	sleepCmd := fmt.Sprintf(`"%s" -n 30 127.0.0.1 >nul`, filepath.Join(sysRoot, "System32", "ping.exe"))
 	if runtime.GOOS != "windows" {
 		passCmd = `echo "precheck-ok" && exit 0`
 		failCmd = `echo precheck-err 1>&2 && exit 7`
@@ -264,5 +286,110 @@ func TestRunPrecheckPassFailTruncationAndTimeout(t *testing.T) {
 	}
 	if elapsed > 5*time.Second {
 		t.Fatalf("timed-out precheck took too long to terminate process tree: %v", elapsed)
+	}
+}
+
+func TestRRuleParsingNextAndBotRoutineCadence(t *testing.T) {
+	ref := time.Date(2026, 3, 2, 8, 10, 0, 0, time.UTC)
+
+	minSched, err := ParseSchedule("RRULE:FREQ=MINUTELY;INTERVAL=25")
+	if err != nil {
+		t.Fatalf("ParseSchedule RRULE MINUTELY: %v", err)
+	}
+	next1, ok := minSched.Next(ref)
+	if !ok || !next1.Equal(ref.Add(25*time.Minute)) {
+		t.Fatalf("MINUTELY next1 = (%v, %v), want %v", next1, ok, ref.Add(25*time.Minute))
+	}
+	if d, err := ParseScheduleInterval("RRULE:FREQ=MINUTELY;INTERVAL=25"); err != nil || d != 25*time.Minute {
+		t.Fatalf("RRULE MINUTELY interval = (%v, %v), want 25m", d, err)
+	}
+
+	hourlySched, err := ParseSchedule("FREQ=HOURLY;INTERVAL=2;BYMINUTE=15,45")
+	if err != nil {
+		t.Fatalf("ParseSchedule RRULE HOURLY: %v", err)
+	}
+	hWant := []time.Time{
+		time.Date(2026, 3, 2, 8, 15, 0, 0, time.UTC),
+		time.Date(2026, 3, 2, 8, 45, 0, 0, time.UTC),
+		time.Date(2026, 3, 2, 10, 15, 0, 0, time.UTC),
+	}
+	cur := ref
+	for i, w := range hWant {
+		got, ok := hourlySched.Next(cur)
+		if !ok || !got.Equal(w) {
+			t.Fatalf("HOURLY occurrence %d = (%v, %v), want %v", i, got, ok, w)
+		}
+		cur = got
+	}
+	if d, ok := hourlySched.MinInterval(ref); !ok || d != 30*time.Minute {
+		t.Fatalf("HOURLY MinInterval = (%v, %v), want 30m", d, ok)
+	}
+
+	dailySched, err := ParseSchedule("RRULE:FREQ=DAILY;BYDAY=MO,WE;BYHOUR=9;BYMINUTE=0;COUNT=4")
+	if err != nil {
+		t.Fatalf("ParseSchedule RRULE DAILY: %v", err)
+	}
+	d1, ok := dailySched.Next(ref)
+	wantD1 := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	if !ok || !d1.Equal(wantD1) {
+		t.Fatalf("DAILY d1 = (%v, %v), want %v", d1, ok, wantD1)
+	}
+	d2, ok := dailySched.Next(d1)
+	wantD2 := time.Date(2026, 3, 4, 9, 0, 0, 0, time.UTC)
+	if !ok || !d2.Equal(wantD2) {
+		t.Fatalf("DAILY d2 = (%v, %v), want %v", d2, ok, wantD2)
+	}
+
+	weeklySched, err := ParseSchedule("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR;BYHOUR=9;BYMINUTE=0;UNTIL=20260317T000000Z")
+	if err != nil {
+		t.Fatalf("ParseSchedule RRULE WEEKLY: %v", err)
+	}
+	wWant := []time.Time{
+		time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC),
+		time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC),
+		time.Date(2026, 3, 16, 9, 0, 0, 0, time.UTC),
+	}
+	cur = ref
+	for i, w := range wWant {
+		got, ok := weeklySched.Next(cur)
+		if !ok || !got.Equal(w) {
+			t.Fatalf("WEEKLY occurrence %d = (%v, %v), want %v", i, got, ok, w)
+		}
+		cur = got
+	}
+	if got, ok := weeklySched.Next(cur); ok {
+		t.Fatalf("expected no occurrence past UNTIL, got %v", got)
+	}
+
+	if _, _, err := ValidateBotRoutineCadence("RRULE:FREQ=MINUTELY;INTERVAL=10", ref); !errors.Is(err, ErrRoutineCadenceTooShort) {
+		t.Fatalf("expected ErrRoutineCadenceTooShort for 10m RRULE, got %v", err)
+	}
+	if _, _, err := ValidateBotRoutineCadence("RRULE:FREQ=HOURLY;BYMINUTE=0,10", ref); !errors.Is(err, ErrRoutineCadenceTooShort) {
+		t.Fatalf("expected ErrRoutineCadenceTooShort for 10m BYMINUTE RRULE, got %v", err)
+	}
+	if _, gap, err := ValidateBotRoutineCadence("RRULE:FREQ=MINUTELY;INTERVAL=15", ref); err != nil || gap != 15*time.Minute {
+		t.Fatalf("expected 15m RRULE valid, got gap=%v err=%v", gap, err)
+	}
+
+	for _, bad := range []string{
+		"RRULE:",
+		"RRULE:INTERVAL=15",
+		"RRULE:FREQ=MONTHLY;INTERVAL=1",
+		"RRULE:FREQ=HOURLY;INTERVAL=0",
+		"RRULE:FREQ=HOURLY;FREQ=DAILY",
+		"RRULE:FREQ=HOURLY;UNKNOWN=1",
+		"RRULE:FREQ=WEEKLY;BYDAY=XX",
+		"RRULE:FREQ=DAILY;BYHOUR=25",
+		"RRULE:FREQ=DAILY;BYMINUTE=60",
+		"RRULE:FREQ=HOURLY;COUNT=0",
+		"RRULE:FREQ=HOURLY;UNTIL=bad",
+		"RRULE:FREQ=HOURLY;COUNT=2;UNTIL=20260401T000000Z",
+	} {
+		if _, err := ParseSchedule(bad); !errors.Is(err, integrationsv1.ErrInvalidTriggerSpec) {
+			t.Fatalf("ParseSchedule(%q) = %v, want ErrInvalidTriggerSpec", bad, err)
+		}
+		if _, _, err := ValidateBotRoutineCadence(bad, ref); !errors.Is(err, integrationsv1.ErrInvalidTriggerSpec) {
+			t.Fatalf("ValidateBotRoutineCadence(%q) = %v, want ErrInvalidTriggerSpec", bad, err)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 
@@ -369,18 +370,40 @@ func OpenWithStream(
 	return s, nil
 }
 
+func acpNameValuePairs(m map[string]string) []map[string]string {
+	if len(m) == 0 {
+		return []map[string]string{}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]map[string]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, map[string]string{"name": k, "value": m[k]})
+	}
+	return out
+}
+
 func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]any) error {
 	mcpServers := []map[string]any{}
 	if !s.toolFree && !s.spec.BotToolsUnsupported {
 		for _, m := range s.cfg.MCPServers {
+			if strings.TrimSpace(m.Name) == "" {
+				continue
+			}
 			entry := map[string]any{"name": m.Name}
 			if m.URL != "" {
 				entry["url"] = m.URL
 				entry["type"] = "http"
-			}
-			if m.Command != "" {
+				entry["headers"] = acpNameValuePairs(m.Headers)
+			} else if m.Command != "" {
 				entry["command"] = m.Command
-				entry["args"] = m.Args
+				args := make([]string, len(m.Args))
+				copy(args, m.Args)
+				entry["args"] = args
+				entry["env"] = acpNameValuePairs(m.Env)
 			}
 			mcpServers = append(mcpServers, entry)
 		}
@@ -428,7 +451,8 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	if s.cfg.Model != "" {
 		_ = s.SetModel(ctx, s.cfg.Model, s.cfg.Effort)
 	}
-	if modeVal, ok := s.spec.PermissionValues[s.mode]; ok && modeVal != "" && s.mode != adapters.PermissionFullAccess {
+	if modeVal, ok := s.spec.PermissionValues[s.mode]; ok && modeVal != "" &&
+		!(s.mode == adapters.PermissionFullAccess && s.spec.FullAccessFlag != "") {
 		_ = s.peer.Call(ctx, "session/set_mode", map[string]any{
 			"sessionId": s.SessionID(),
 			"modeId":    modeVal,

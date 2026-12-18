@@ -3,11 +3,13 @@ package home
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -427,4 +429,117 @@ func TestOwnSkillsWindowsAgyCopiesRecoveryAndPiFolders(t *testing.T) {
 	if _, err := os.Stat(customCopiedMD); err != nil {
 		t.Fatalf("expected user-modified copied skill preserved on disk, err=%v", err)
 	}
+}
+
+func TestAssertBotOwnsHomeRejectsMalformedJSONAndSkillsRejectSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bot.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatalf("write malformed bot.json: %v", err)
+	}
+	err := AssertBotOwnsHome(dir, "bot-1")
+	var syntaxErr *json.SyntaxError
+	if err == nil || !errors.As(err, &syntaxErr) {
+		t.Fatalf("AssertBotOwnsHome must fail closed on malformed bot.json, got %v", err)
+	}
+
+	outsideDir := t.TempDir()
+	outsideSkill := filepath.Join(outsideDir, "SKILL.md")
+	if err := os.WriteFile(outsideSkill, []byte("# Secret Outside Skill\n"), 0o600); err != nil {
+		t.Fatalf("write outside SKILL.md: %v", err)
+	}
+	homeDir := t.TempDir()
+	realSkillDir := filepath.Join(homeDir, "skills", "real-skill")
+	symSkillDir := filepath.Join(homeDir, "skills", "sym-md")
+	if err := os.MkdirAll(realSkillDir, 0o755); err != nil {
+		t.Fatalf("mkdir real-skill: %v", err)
+	}
+	if err := os.MkdirAll(symSkillDir, 0o755); err != nil {
+		t.Fatalf("mkdir sym-md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(realSkillDir, "SKILL.md"), []byte("# Real Skill\n"), 0o600); err != nil {
+		t.Fatalf("write real SKILL.md: %v", err)
+	}
+	if linkErr := os.Symlink(outsideSkill, filepath.Join(symSkillDir, "SKILL.md")); linkErr == nil {
+		dirs, derr := BotOwnSkillFolders(homeDir)
+		if derr != nil {
+			t.Fatalf("BotOwnSkillFolders: %v", derr)
+		}
+		if len(dirs) != 1 || filepath.Base(dirs[0]) != "real-skill" {
+			t.Fatalf("BotOwnSkillFolders must exclude symlinked SKILL.md, got %v", dirs)
+		}
+		syncRes, serr := SyncOwnSkills(homeDir, SkillSyncOptions{Agent: "antigravity", Platform: "windows"})
+		if serr != nil {
+			t.Fatalf("SyncOwnSkills: %v", serr)
+		}
+		if len(syncRes.CopiedSkills) != 1 || syncRes.CopiedSkills[0] != "real-skill" {
+			t.Fatalf("SyncOwnSkills copied unexpected skills: %+v", syncRes)
+		}
+	}
+}
+
+func TestApplyTidyUpBaselinePreservesReaddGuardAndLockIsolation(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsHomeTestDB(t)
+	folder, err := ReserveHome(t.TempDir(), "helper")
+	if err != nil {
+		t.Fatalf("ReserveHome: %v", err)
+	}
+	cfg := BotConfig{ID: "bot-1", Slug: "helper", Name: "Helper", Agent: "codex"}
+	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
+		t.Fatalf("WriteHome: %v", err)
+	}
+	memPath := filepath.Join(folder, "MEMORY.md")
+	initial := "# Memory\n\n- 2026-12-17 — Keep fact A\n- 2026-12-17 — Forget me B\n- 2026-12-17 — Retire me C\n"
+	if err := os.WriteFile(memPath, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+	rec := NewMemoryRecord(db, func() time.Time { return time.Date(2026, 12, 18, 7, 0, 0, 0, time.UTC) })
+	rec.SeedBaseline("bot-1", initial)
+
+	staleStart := rec.Version("bot-1")
+	ok, _, err := rec.Forget(ctx, "bot-1", folder, "Forget me B", MemoryAuthor{Kind: "owner"})
+	if err != nil || !ok {
+		t.Fatalf("Forget: ok=%v err=%v", ok, err)
+	}
+	nextText := "# Memory\n\n- 2026-12-17 — Keep fact A\n"
+	if err := os.WriteFile(memPath, []byte(nextText), 0o600); err != nil {
+		t.Fatalf("write tidied MEMORY.md: %v", err)
+	}
+	ver := rec.ApplyTidyUpBaseline("bot-1", nextText, []string{"- 2026-12-17 — Retire me C"})
+	if ver <= staleStart {
+		t.Fatalf("ApplyTidyUpBaseline version = %d, want > %d", ver, staleStart)
+	}
+
+	readded := nextText + "- 2026-12-17 — Forget me B\n- 2026-12-17 — Retire me C\n"
+	if err := os.WriteFile(memPath, []byte(readded), 0o600); err != nil {
+		t.Fatalf("write stale readd: %v", err)
+	}
+	res, err := rec.ReconcileAfterTurn(ctx, ReconcileRequest{
+		BotID:            "bot-1",
+		Folder:           folder,
+		SessionID:        "stale-turn",
+		TurnStartVersion: staleStart,
+	})
+	if err != nil {
+		t.Fatalf("ReconcileAfterTurn: %v", err)
+	}
+	if strings.Contains(res.Text, "Forget me B") || strings.Contains(res.Text, "Retire me C") {
+		t.Fatalf("readdGuard must block both forgotten and tidied lines:\n%s", res.Text)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = rec.ReconcileAfterTurn(ctx, ReconcileRequest{
+				BotID: "bot-1", Folder: folder, SessionID: "race-turn", TurnStartVersion: ver,
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			_ = rec.ApplyTidyUpBaseline("bot-1", nextText, nil)
+		}()
+	}
+	wg.Wait()
 }

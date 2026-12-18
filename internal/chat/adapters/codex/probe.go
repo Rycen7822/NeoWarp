@@ -156,6 +156,18 @@ func ProbeWithPeer(
 		accountKind = ClassifyAccountRead(accResp)
 	}
 
+	usesLocalCatalog := false
+	cfgCtx, cfgCancel := context.WithTimeout(ctx, 3*time.Second)
+	var cfgResp struct {
+		Config map[string]any `json:"config"`
+	}
+	if err := peer.Call(cfgCtx, "config/read", map[string]any{}, &cfgResp); err == nil && cfgResp.Config != nil {
+		if v, ok := cfgResp.Config["model_catalog_json"].(string); ok && strings.TrimSpace(v) != "" {
+			usesLocalCatalog = true
+		}
+	}
+	cfgCancel()
+
 	var models []catalog.ModelInfo
 	defaultModel := ""
 	cursor := ""
@@ -220,7 +232,7 @@ func ProbeWithPeer(
 	}
 
 	after := ReadModelsCacheStat(accountHome)
-	offline := IsOfflineBundledFallback(accountKind, false, cacheBefore, after, now)
+	offline := IsOfflineBundledFallback(accountKind, usesLocalCatalog, cacheBefore, after, now)
 	return catalog.ProbeResult{
 		Models:          models,
 		DefaultModel:    defaultModel,

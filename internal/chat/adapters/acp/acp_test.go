@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -503,5 +504,161 @@ func TestRegistry22CLIsParityInstructionsAndModelDiscovery(t *testing.T) {
 	ocRes, err := ParseCommandModelListing("opencode", "anthropic/claude-sonnet\nopenai/gpt-5\n")
 	if err != nil || len(ocRes.Models) != 2 {
 		t.Fatalf("ParseCommandModelListing(opencode) = (%+v, %v)", ocRes, err)
+	}
+}
+
+func TestACPMCPServersHeadersEnvArgsAndInitialSetMode(t *testing.T) {
+	ctx := context.Background()
+
+	runCase := func(agent string, fullAccess bool) (map[string]any, []string) {
+		t.Helper()
+		spec, ok := LookupSpec(agent)
+		if !ok {
+			t.Fatalf("missing spec %q", agent)
+		}
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+
+		var mu sync.Mutex
+		var newParams map[string]any
+		var setModes []string
+
+		srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+				var p map[string]any
+				_ = json.Unmarshal(params, &p)
+				switch method {
+				case "initialize":
+					return map[string]any{
+						"protocolVersion": 1,
+						"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+					}, nil
+				case "session/new":
+					mu.Lock()
+					newParams = p
+					mu.Unlock()
+					return map[string]any{"sessionId": "s-" + agent}, nil
+				case "session/set_mode":
+					if m, _ := p["modeId"].(string); m != "" {
+						mu.Lock()
+						setModes = append(setModes, m)
+						mu.Unlock()
+					}
+					return map[string]any{}, nil
+				default:
+					return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "unknown"}
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		mode := adapters.PermissionAsk
+		if fullAccess {
+			mode = adapters.PermissionFullAccess
+		}
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+			CWD:            t.TempDir(),
+			PermissionMode: mode,
+			MCPServers: []adapters.MCPServerSpec{
+				{
+					Name:    "http-srv",
+					URL:     "http://127.0.0.1:8080/mcp",
+					Headers: map[string]string{"Authorization": "Bearer tok"},
+				},
+				{
+					Name:    "stdio-srv",
+					Command: "node",
+					Env:     map[string]string{"API_KEY": "secret"},
+				},
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream(%s): %v", agent, err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		mu.Lock()
+		defer mu.Unlock()
+		return newParams, setModes
+	}
+
+	copilotParams, copilotModes := runCase("copilot", true)
+	if !slices.Equal(copilotModes, []string{"on"}) {
+		t.Fatalf("copilot full-access without FullAccessFlag must send session/set_mode on, got %v", copilotModes)
+	}
+	mcps, _ := copilotParams["mcpServers"].([]any)
+	if len(mcps) != 2 {
+		t.Fatalf("expected 2 mcpServers, got %+v", copilotParams["mcpServers"])
+	}
+	httpEntry, _ := mcps[0].(map[string]any)
+	httpHeaders, _ := httpEntry["headers"].([]any)
+	if len(httpHeaders) != 1 {
+		t.Fatalf("expected http headers array in ACP session/new, got %+v", httpEntry)
+	}
+	hdr0, _ := httpHeaders[0].(map[string]any)
+	if hdr0["name"] != "Authorization" || hdr0["value"] != "Bearer tok" {
+		t.Fatalf("unexpected http header entry: %+v", hdr0)
+	}
+	stdioEntry, _ := mcps[1].(map[string]any)
+	stdioArgs, hasArgs := stdioEntry["args"].([]any)
+	stdioEnv, _ := stdioEntry["env"].([]any)
+	if !hasArgs || stdioArgs == nil || len(stdioArgs) != 0 || len(stdioEnv) != 1 {
+		t.Fatalf("expected non-nil empty args [] and env array in ACP stdio entry, got %+v", stdioEntry)
+	}
+	env0, _ := stdioEnv[0].(map[string]any)
+	if env0["name"] != "API_KEY" || env0["value"] != "secret" {
+		t.Fatalf("unexpected stdio env entry: %+v", env0)
+	}
+
+	_, agyModes := runCase("antigravity", true)
+	if len(agyModes) != 0 {
+		t.Fatalf("antigravity full-access with FullAccessFlag must skip initial session/set_mode, got %v", agyModes)
+	}
+}
+
+func TestACPProbeModelsByCommandUsesProcspawn(t *testing.T) {
+	dir := t.TempDir()
+	var cmdPath string
+	var slowPath string
+	if runtime.GOOS == "windows" {
+		cmdPath = filepath.Join(dir, "fake-qwen.cmd")
+		script := "@echo off\r\necho Auto (auto)\r\necho Qwen3 Coder (qwen3-coder)\r\necho Home (%QWEN_HOME%)\r\n"
+		if err := os.WriteFile(cmdPath, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		slowPath = filepath.Join(dir, "slow-qwen.cmd")
+		slowScript := "@echo off\r\npowershell -NoProfile -Command \"Start-Sleep -Seconds 10\"\r\n"
+		if err := os.WriteFile(slowPath, []byte(slowScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		cmdPath = filepath.Join(dir, "fake-qwen.sh")
+		script := "#!/bin/sh\necho 'Auto (auto)'\necho 'Qwen3 Coder (qwen3-coder)'\n"
+		if err := os.WriteFile(cmdPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		slowPath = filepath.Join(dir, "slow-qwen.sh")
+		slowScript := "#!/bin/sh\nsleep 10\n"
+		if err := os.WriteFile(slowPath, []byte(slowScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := (&Adapter{Agent: "qwen-code", Command: cmdPath}).ProbeModels(context.Background(), catalog.Scope{
+		AccountKey: "custom-home",
+	})
+	if err != nil {
+		t.Fatalf("ProbeModels command via procspawn failed: %v", err)
+	}
+	if res.DefaultModel != "auto" || len(res.Models) < 2 {
+		t.Fatalf("unexpected ProbeModels result: %+v", res)
+	}
+
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = (&Adapter{Agent: "qwen-code", Command: slowPath}).ProbeModels(cancelCtx, catalog.Scope{})
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("expected fast cancellation from procspawn Job termination, err=%v elapsed=%v", err, time.Since(start))
 	}
 }

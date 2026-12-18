@@ -3,6 +3,7 @@ package items
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -126,5 +127,117 @@ func TestPRWatchPolicyPreDraftFailClosedCapsAndHumanTakeover(t *testing.T) {
 	}, PRWatchSettings{}, true)
 	if err != nil || staleDec.Kind != "drop" || staleDec.Reason != "inactive_cutoff" || fetchCalls != callsBeforeStale {
 		t.Fatalf("3d stale watch must drop before gh api: dec=%+v calls=%d/%d err=%v", staleDec, fetchCalls, callsBeforeStale, err)
+	}
+}
+
+func TestPRWatchRestartPersistenceAndConcurrentFetchSerialization(t *testing.T) {
+	ctx := context.Background()
+	db := openItemsTestDB(t)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+
+	fa := false
+	var blockMu sync.Mutex
+	var blockFetch bool
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	var startOnce sync.Once
+	fetcher := PRStateFetcherFunc(func(_ context.Context, prRef string) (*LivePRInfo, error) {
+		blockMu.Lock()
+		shouldBlock := blockFetch
+		blockMu.Unlock()
+		if shouldBlock {
+			startOnce.Do(func() { close(fetchStarted) })
+			<-releaseFetch
+		}
+		canonical, repo, num, _ := ParsePRRef(prRef)
+		return &LivePRInfo{Ref: canonical, Repo: repo, Number: num, State: "open", Draft: &fa, HeadSHA: "sha-1"}, nil
+	})
+
+	ws1 := NewPRWatchStore(db, fetcher, func() time.Time { return now })
+	watch, err := ws1.Register(ctx, "bot-1", "", "org/repo#99", "", "sha-1")
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	dec1, err := ws1.ProcessEvent(ctx, watch.ID, PRWatchEvent{
+		Event: PREventCIFailed, PRHeadSHA: "sha-1", OccurredAt: now.Add(time.Minute),
+	}, PRWatchSettings{}, true)
+	if err != nil || dec1.Kind != "wake" {
+		t.Fatalf("initial ProcessEvent failed: (%+v, %v)", dec1, err)
+	}
+
+	wsRestarted := NewPRWatchStore(db, fetcher, func() time.Time { return now.Add(2 * time.Minute) })
+	got, err := wsRestarted.Get(ctx, watch.ID)
+	if err != nil {
+		t.Fatalf("Get after restart: %v", err)
+	}
+	if !got.AwaitingPush || got.Draft == nil || *got.Draft || got.HumanAt.IsZero() || got.LastEventAt.IsZero() {
+		t.Fatalf("runtime fields lost on restart: %+v", got)
+	}
+
+	blockMu.Lock()
+	blockFetch = true
+	blockMu.Unlock()
+
+	var procErr error
+	var procDec PRWatchDecision
+	doneProc := make(chan struct{})
+	go func() {
+		defer close(doneProc)
+		procDec, procErr = wsRestarted.ProcessEvent(ctx, watch.ID, PRWatchEvent{
+			Event: PREventCIFailed, PRHeadSHA: "sha-1", OccurredAt: now.Add(2 * time.Minute),
+		}, PRWatchSettings{}, true)
+	}()
+
+	<-fetchStarted
+	setDone := make(chan struct{})
+	go func() {
+		defer close(setDone)
+		wsRestarted.SetAwaitingPush(watch.ID, false)
+	}()
+	resumeDone := make(chan struct{})
+	go func() {
+		defer close(resumeDone)
+		_, _ = wsRestarted.Resume(ctx, watch.ID)
+	}()
+	select {
+	case <-setDone:
+		t.Fatal("SetAwaitingPush must wait for in-flight ProcessEvent on the same watchID")
+	case <-resumeDone:
+		t.Fatal("Resume must wait for in-flight ProcessEvent on the same watchID")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(releaseFetch)
+	<-doneProc
+	<-setDone
+	<-resumeDone
+	if procErr != nil || procDec.Kind != "wake" {
+		t.Fatalf("concurrent ProcessEvent failed: (%+v, %v)", procDec, procErr)
+	}
+	afterConc, err := wsRestarted.Get(ctx, watch.ID)
+	if err != nil || afterConc.AwaitingPush || afterConc.CIRounds != 0 {
+		t.Fatalf("SetAwaitingPush/Resume must not be overwritten by in-flight ProcessEvent: (%+v, %v)", afterConc, err)
+	}
+
+	blockMu.Lock()
+	blockFetch = false
+	blockMu.Unlock()
+	for i := 0; i < 4; i++ {
+		if _, err := wsRestarted.ProcessEvent(ctx, watch.ID, PRWatchEvent{
+			Event: PREventCIFailed, PRHeadSHA: "sha-1", OccurredAt: now.Add(time.Duration(i+3) * time.Minute),
+		}, PRWatchSettings{}, true); err != nil {
+			t.Fatalf("CI cycle %d: %v", i+1, err)
+		}
+	}
+	wsRestarted2 := NewPRWatchStore(db, fetcher, func() time.Time { return now.Add(10 * time.Minute) })
+	paused, err := wsRestarted2.Get(ctx, watch.ID)
+	if err != nil || paused.Status != "paused" || paused.PausedReason != PRPauseCIConflictCap || paused.AwaitingPush {
+		t.Fatalf("paused_reason not persisted cleanly across restart: (%+v, %v)", paused, err)
+	}
+	if _, err := wsRestarted2.Resume(ctx, watch.ID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	resumed, err := wsRestarted2.Get(ctx, watch.ID)
+	if err != nil || resumed.Status != "watching" || resumed.PausedReason != "" || resumed.AwaitingPush {
+		t.Fatalf("Resume did not clear paused_reason/awaiting_push: (%+v, %v)", resumed, err)
 	}
 }

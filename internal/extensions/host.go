@@ -681,6 +681,40 @@ func (h *Host) InvokeCommand(
 	return h.Invoke(ctx, pluginID, rpcv1.MethodPluginInvokeCommand, payload, outResult)
 }
 
+// NotifyPlugin sends a JSON-RPC 2.0 notification to an active plugin without
+// awaiting a response, enforcing manifest queueBytes limits.
+func (h *Host) NotifyPlugin(pluginID, method string, params any) error {
+	reg, ok := h.registry.Get(pluginID)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrPluginNotFound, pluginID)
+	}
+	if params != nil {
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		if len(encoded) > reg.Manifest.Limits.QueueBytes {
+			return fmt.Errorf("%w: payload %d > %d",
+				ErrQueueLimitExceeded, len(encoded), reg.Manifest.Limits.QueueBytes)
+		}
+	}
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return ErrHostClosed
+	}
+	rec := h.plugins[pluginID]
+	if rec == nil || rec.state != StateActive || rec.proc == nil {
+		h.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrPluginNotActive, pluginID)
+	}
+	proc := rec.proc
+	h.mu.Unlock()
+
+	return h.notifyPlugin(proc, pluginID, method, params)
+}
+
 // Disable transitions pluginID to StateDisabled, draining and shutting down any
 // active runtime for that plugin. Disabled plugins cannot be activated until
 // Enable is called.
@@ -1010,6 +1044,23 @@ func (h *Host) callPlugin(
 		"params":   params,
 	}
 	return proc.conn.Call(ctx, methodSharedDispatch, env, outResult)
+}
+
+func (h *Host) notifyPlugin(
+	proc *nodeHostProcess,
+	pluginID string,
+	method string,
+	params any,
+) error {
+	if !proc.shared {
+		return proc.conn.Notify(method, params)
+	}
+	env := map[string]any{
+		"pluginId": pluginID,
+		"method":   method,
+		"params":   params,
+	}
+	return proc.conn.Notify(methodSharedDispatch, env)
 }
 
 func (h *Host) drainStderr(proc *nodeHostProcess, r io.ReadCloser) {

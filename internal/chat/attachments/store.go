@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 const (
@@ -337,7 +338,7 @@ func (s *Store) ClaimTx(ctx context.Context, tx *sql.Tx, sessionID string, uploa
 	}
 	nowRaw := journal.FormatTime(s.nowFn())
 	for _, id := range uploadIDs {
-		if id == "" || s.isBeingSweptTx(ctx, tx, id) || !s.uploadStoredOnDisk(id) {
+		if !validateUploadID(id) || s.isBeingSweptTx(ctx, tx, id) || !s.uploadStoredOnDisk(id) {
 			return fmt.Errorf("%w: %s", ErrAttachmentExpired, id)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -369,7 +370,14 @@ func (s *Store) Sweep(ctx context.Context) (SweepResult, error) {
 		if s.isInFlight(id) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(s.rootDir, id)); err != nil {
+		dir, ok := s.resolveUploadDir(id)
+		if !ok {
+			if err := s.finishSweep(ctx, id); err != nil {
+				return out, err
+			}
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
 			return out, err
 		}
 		s.evictDedupByID(id)
@@ -399,7 +407,10 @@ func (s *Store) Sweep(ctx context.Context) (SweepResult, error) {
 		if s.isInFlight(id) {
 			continue
 		}
-		dir := filepath.Join(s.rootDir, id)
+		dir, ok := s.resolveUploadDir(id)
+		if !ok {
+			continue
+		}
 		stored, modTime, err := inspectUploadDir(dir)
 		if err != nil {
 			continue
@@ -544,7 +555,12 @@ func (s *Store) pruneMissingDiskClaims(ctx context.Context) error {
 		if s.isInFlight(p.uploadID) {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(s.rootDir, p.uploadID)); errors.Is(err, os.ErrNotExist) {
+		dir, ok := s.resolveUploadDir(p.uploadID)
+		if !ok {
+			stale = append(stale, p)
+			continue
+		}
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 			stale = append(stale, p)
 		}
 	}
@@ -564,14 +580,48 @@ func (s *Store) pruneMissingDiskClaims(ctx context.Context) error {
 }
 
 func (s *Store) uploadStoredOnDisk(uploadID string) bool {
-	stored, _, err := inspectUploadDir(filepath.Join(s.rootDir, uploadID))
+	dir, ok := s.resolveUploadDir(uploadID)
+	if !ok {
+		return false
+	}
+	stored, _, err := inspectUploadDir(dir)
 	return err == nil && stored
 }
 
+func (s *Store) resolveUploadDir(uploadID string) (string, bool) {
+	if !validateUploadID(uploadID) {
+		return "", false
+	}
+	cleanRoot := filepath.Clean(s.rootDir)
+	joined := filepath.Clean(filepath.Join(cleanRoot, uploadID))
+	if !pathguard.IsStrictlyWithinRoot(cleanRoot, joined) {
+		return "", false
+	}
+	return joined, true
+}
+
+func validateUploadID(uploadID string) bool {
+	if uploadID == "" || uploadID == "." || uploadID == ".." {
+		return false
+	}
+	for _, r := range uploadID {
+		if r < 32 {
+			return false
+		}
+	}
+	if strings.ContainsAny(uploadID, `/\:`) {
+		return false
+	}
+	return filepath.Base(uploadID) == uploadID && filepath.Clean(uploadID) == uploadID
+}
+
 func inspectUploadDir(dir string) (stored bool, modTime time.Time, err error) {
-	info, err := os.Stat(dir)
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return false, time.Time{}, err
+	}
+	if pathguard.IsSymlinkOrReparsePoint(info) || !info.IsDir() {
+		return false, time.Time{}, ErrInvalidArgument
 	}
 	modTime = info.ModTime().UTC()
 	entries, err := os.ReadDir(dir)

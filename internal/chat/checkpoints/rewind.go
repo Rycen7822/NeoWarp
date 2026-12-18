@@ -68,6 +68,17 @@ func (o *RewindOrchestrator) ExecuteRewind(
 	sl := o.sessionMutex(req.SessionID)
 	sl.Lock()
 	defer sl.Unlock()
+
+	reqFP := rewindFingerprint(req.SessionID, req.ExpectedEpoch, req.ItemID, req.RestoreFiles)
+	if existing, found, err := o.lookupRewindReceipt(ctx, req.OperationID, req.CallerKey); err != nil {
+		return RewindResult{}, err
+	} else if found {
+		if existing.SessionID != req.SessionID || existing.Method != rewindReceiptMethod || existing.Fingerprint != reqFP {
+			return RewindResult{Phase: PhaseRefused, RefusalReason: "receipt-conflict"}, journal.ErrReceiptConflict
+		}
+		return resultFromExistingReceipt(existing)
+	}
+
 	if prev, found, err := o.LatestPendingRewind(ctx, req.SessionID); err != nil {
 		return RewindResult{}, err
 	} else if found && (prev.Phase == PhasePrepared || prev.Phase == PhaseProviderSucceeded) {
@@ -106,7 +117,7 @@ func (o *RewindOrchestrator) ExecuteRewind(
 		Phase:         PhasePrepared,
 		UpdatedAt:     journal.FormatTime(o.nowFn().UTC()),
 	}
-	if err := o.saveRewindRecord(ctx, rec); err != nil {
+	if err := o.saveRewindRecordWithFP(ctx, rec, reqFP); err != nil {
 		return RewindResult{}, err
 	}
 
@@ -125,14 +136,14 @@ func (o *RewindOrchestrator) ExecuteRewind(
 				rec.RefusalReason = "provider-refused"
 			}
 			rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
-			_ = o.saveRewindRecord(ctx, rec)
+			_ = o.saveRewindRecordWithFP(ctx, rec, reqFP)
 			return RewindResult{Phase: PhaseRefused, RefusalReason: rec.RefusalReason}, nil
 		}
 	}
 
 	rec.Phase = PhaseProviderSucceeded
 	rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
-	if err := o.saveRewindRecord(ctx, rec); err != nil {
+	if err := o.saveRewindRecordWithFP(ctx, rec, reqFP); err != nil {
 		return RewindResult{}, err
 	}
 
@@ -142,7 +153,7 @@ func (o *RewindOrchestrator) ExecuteRewind(
 		rec.FilesRestored = &restored
 		rec.FilesRollbackIncomplete = outcome.RollbackIncomplete
 		rec.UpdatedAt = journal.FormatTime(o.nowFn().UTC())
-		if err := o.saveRewindRecord(ctx, rec); err != nil {
+		if err := o.saveRewindRecordWithFP(ctx, rec, reqFP); err != nil {
 			return RewindResult{}, err
 		}
 	}
@@ -273,12 +284,69 @@ func (o *RewindOrchestrator) preflightTarget(
 	return curEpoch, ordinal, nil
 }
 
+func (o *RewindOrchestrator) lookupRewindReceipt(
+	ctx context.Context,
+	operationID, callerKey string,
+) (journal.CommandReceipt, bool, error) {
+	row := o.db.QueryRowContext(ctx, `
+		SELECT operation_id, caller_key, session_id, method, fingerprint,
+		       status, COALESCE(result_json, ''), COALESCE(rejection_json, ''), accepted_at
+		FROM chat_command_receipts
+		WHERE operation_id = ? AND caller_key = ?`,
+		operationID, callerKey,
+	)
+	var out journal.CommandReceipt
+	var acceptedRaw string
+	err := row.Scan(
+		&out.OperationID, &out.CallerKey, &out.SessionID, &out.Method, &out.Fingerprint,
+		&out.Status, &out.ResultJSON, &out.RejectionJSON, &acceptedRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return journal.CommandReceipt{}, false, nil
+	}
+	if err != nil {
+		return journal.CommandReceipt{}, false, err
+	}
+	out.AcceptedAt = journal.ParseTime(acceptedRaw)
+	return out, true, nil
+}
+
+func resultFromExistingReceipt(existing journal.CommandReceipt) (RewindResult, error) {
+	raw := existing.ResultJSON
+	if raw == "" {
+		raw = existing.RejectionJSON
+	}
+	var rec RewindRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		return RewindResult{}, err
+	}
+	switch rec.Phase {
+	case PhaseCompleted:
+		restored := rec.FilesRestored != nil && *rec.FilesRestored
+		return RewindResult{
+			Phase:                   PhaseCompleted,
+			ItemID:                  rec.ItemID,
+			Epoch:                   rec.NewEpoch,
+			FilesRestored:           restored,
+			FilesRollbackIncomplete: rec.FilesRollbackIncomplete,
+		}, nil
+	case PhaseRefused:
+		return RewindResult{Phase: PhaseRefused, RefusalReason: rec.RefusalReason}, nil
+	default:
+		return RewindResult{Phase: rec.Phase, RefusalReason: "outcome-unknown"}, ErrOutcomeUnknown
+	}
+}
+
 func (o *RewindOrchestrator) saveRewindRecord(ctx context.Context, rec RewindRecord) error {
+	fp := rewindFingerprint(rec.SessionID, rec.ExpectedEpoch, rec.ItemID, rec.RestoreFiles)
+	return o.saveRewindRecordWithFP(ctx, rec, fp)
+}
+
+func (o *RewindOrchestrator) saveRewindRecordWithFP(ctx context.Context, rec RewindRecord, fp string) error {
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
-	fp := rewindFingerprint(rec.SessionID, rec.ExpectedEpoch, rec.ItemID, rec.RestoreFiles)
 	status := "accepted"
 	var rejJSON any
 	if rec.Phase == PhaseRefused {
@@ -287,20 +355,47 @@ func (o *RewindOrchestrator) saveRewindRecord(ctx context.Context, rec RewindRec
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	_, err = o.db.ExecContext(ctx, `
-		INSERT INTO chat_command_receipts (
-			operation_id, caller_key, session_id, method, fingerprint,
-			status, result_json, rejection_json, accepted_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(operation_id, caller_key) DO UPDATE SET
-			status = excluded.status,
-			result_json = excluded.result_json,
-			rejection_json = excluded.rejection_json,
-			accepted_at = excluded.accepted_at`,
-		rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod, fp,
-		status, string(raw), rejJSON, rec.UpdatedAt,
-	)
-	return err
+	tx, err := o.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var curSessionID, curMethod, curFP string
+	err = tx.QueryRowContext(ctx, `
+		SELECT session_id, method, fingerprint
+		FROM chat_command_receipts
+		WHERE operation_id = ? AND caller_key = ?`,
+		rec.OperationID, rec.CallerKey,
+	).Scan(&curSessionID, &curMethod, &curFP)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_command_receipts (
+				operation_id, caller_key, session_id, method, fingerprint,
+				status, result_json, rejection_json, accepted_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod, fp,
+			status, string(raw), rejJSON, rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err != nil {
+		return err
+	}
+	if curSessionID != rec.SessionID || curMethod != rewindReceiptMethod || curFP != fp {
+		return journal.ErrReceiptConflict
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE chat_command_receipts
+		SET status = ?, result_json = ?, rejection_json = ?, accepted_at = ?
+		WHERE operation_id = ? AND caller_key = ? AND session_id = ? AND method = ?`,
+		status, string(raw), rejJSON, rec.UpdatedAt, rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (o *RewindOrchestrator) commitAtomicEpochCut(
@@ -377,6 +472,7 @@ func (o *RewindOrchestrator) commitAtomicEpochCut(
 	res, err := tx.ExecContext(ctx, `
 		UPDATE chat_state
 		SET epoch = ?, last_sequence = ?, context_boundary = MIN(context_boundary, ?),
+		    queue_pause_json = '', queue_revision = queue_revision + 1,
 		    active_turn_item_id = '', last_activity_at = ?
 		WHERE session_id = ? AND epoch = ?`,
 		newEpoch, maxSeq, maxSeq, nowRaw, rec.SessionID, rec.ExpectedEpoch,
@@ -393,8 +489,8 @@ func (o *RewindOrchestrator) commitAtomicEpochCut(
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE chat_command_receipts
 		SET status = 'accepted', result_json = ?, accepted_at = ?
-		WHERE operation_id = ? AND caller_key = ?`,
-		string(encodedRec), nowRaw, rec.OperationID, rec.CallerKey,
+		WHERE operation_id = ? AND caller_key = ? AND session_id = ? AND method = ?`,
+		string(encodedRec), nowRaw, rec.OperationID, rec.CallerKey, rec.SessionID, rewindReceiptMethod,
 	); err != nil {
 		o.mu.Unlock()
 		return RewindResult{}, err

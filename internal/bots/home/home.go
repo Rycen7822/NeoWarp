@@ -100,7 +100,7 @@ func AssertBotOwnsHome(folder, botID string) error {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
+		return fmt.Errorf("bots/home: parse bot.json: %w", err)
 	}
 	if doc.ID != "" && doc.ID != botID {
 		return fmt.Errorf("%w: folder=%s owner=%s want=%s", ErrHomeNotOwned, folder, doc.ID, botID)

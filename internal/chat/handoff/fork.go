@@ -396,13 +396,20 @@ func persistForkedSession(
 			maxSeq = it.Sequence
 		}
 	}
+	contextBoundary := srcState.ContextBoundary
+	if contextBoundary > maxSeq {
+		contextBoundary = maxSeq
+	}
+	if contextBoundary < 0 {
+		contextBoundary = 0
+	}
 	newEpoch := "ep-fork-1"
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO chat_state (
 			session_id, epoch, last_sequence, retained_sequence, highest_fence,
 			context_boundary, queue_revision, interaction_mode, permission_mode, last_activity_at
-		) VALUES (?, ?, ?, 0, 0, 0, 0, ?, ?, ?)`,
-		newSessionID, newEpoch, maxSeq, srcState.InteractionMode, srcState.PermissionMode, nowRaw,
+		) VALUES (?, ?, ?, 0, 0, ?, 0, ?, ?, ?)`,
+		newSessionID, newEpoch, maxSeq, contextBoundary, srcState.InteractionMode, srcState.PermissionMode, nowRaw,
 	); err != nil {
 		return err
 	}

@@ -547,3 +547,240 @@ func TestSubdirectoryCheckpointRestoreAndContextBoundaryClamp(t *testing.T) {
 		t.Fatalf("stale epoch commit err = %v, want ErrStaleEpoch", err)
 	}
 }
+
+type scriptRunner struct {
+	calls []GitExecRequest
+	fn    func(req GitExecRequest) (GitExecResult, error)
+}
+
+func (r *scriptRunner) Run(_ context.Context, req GitExecRequest) (GitExecResult, error) {
+	r.calls = append(r.calls, req)
+	return r.fn(req)
+}
+
+func TestRewindClearsQueuePauseIdempotentRetryAndConflict(t *testing.T) {
+	ctx := context.Background()
+	db := openCheckpointTestDB(t)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.CreateSession(ctx, journal.Session{
+		ID: "s-idem", WorkspaceDir: `D:\dev\NeoWarp`, ProviderKind: "codex",
+	}, "ep-0"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := jst.UpsertItem(ctx, journal.Item{
+			SessionID: "s-idem", Epoch: "ep-0", ItemID: fmt.Sprintf("i-%d", i),
+			Ordinal: int64(i), Sequence: int64(i), Kind: journal.ItemKindMessage,
+			Role: "user", PayloadJSON: fmt.Sprintf(`{"text":"m%d"}`, i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pauseSQL := `UPDATE chat_state SET queue_pause_json = '{"pauses":[{"reason":"stopped","sequence":2}]}' WHERE session_id = 's-idem'`
+	if _, err := db.Exec(pauseSQL); err != nil {
+		t.Fatal(err)
+	}
+
+	orch, err := NewRewindOrchestrator(db, nil, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := RewindRequest{
+		OperationID:   "op-idem-1",
+		CallerKey:     "ui",
+		SessionID:     "s-idem",
+		ItemID:        "i-2",
+		ExpectedEpoch: "ep-0",
+	}
+	first, err := orch.ExecuteRewind(ctx, req, RewindHooks{})
+	if err != nil || first.Phase != PhaseCompleted || first.Epoch == "ep-0" {
+		t.Fatalf("first ExecuteRewind = (%+v, %v)", first, err)
+	}
+
+	var pauseJSON string
+	if err := db.QueryRow(`SELECT queue_pause_json FROM chat_state WHERE session_id = 's-idem'`).Scan(&pauseJSON); err != nil {
+		t.Fatal(err)
+	}
+	if pauseJSON != "" {
+		t.Fatalf("rewind must clear queue_pause_json, got %q", pauseJSON)
+	}
+
+	retry, err := orch.ExecuteRewind(ctx, req, RewindHooks{})
+	if err != nil || retry.Phase != PhaseCompleted || retry.Epoch != first.Epoch {
+		t.Fatalf("idempotent retry = (%+v, %v), want settled %+v", retry, err, first)
+	}
+
+	conflictReq := req
+	conflictReq.ItemID = "i-1"
+	if _, err := orch.ExecuteRewind(ctx, conflictReq, RewindHooks{}); !errors.Is(err, journal.ErrReceiptConflict) {
+		t.Fatalf("conflicting receipt reuse = %v, want ErrReceiptConflict", err)
+	}
+}
+
+func TestDeleteRowsRetainsDeletingOnGitFailureAndDrainRetries(t *testing.T) {
+	ctx := context.Background()
+	db := openCheckpointTestDB(t)
+	now := time.Date(2026, 12, 18, 12, 30, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.CreateSession(ctx, journal.Session{
+		ID: "s-del", WorkspaceDir: `D:\dev\NeoWarp`, ProviderKind: "codex",
+	}, "ep-0"); err != nil {
+		t.Fatal(err)
+	}
+
+	failDelete := true
+	runner := &scriptRunner{
+		fn: func(req GitExecRequest) (GitExecResult, error) {
+			if failDelete && len(req.Args) > 0 && req.Args[0] == "update-ref" {
+				return GitExecResult{ExitCode: 1, Stderr: "lock held"}, errors.New("git update-ref failed")
+			}
+			return GitExecResult{}, nil
+		},
+	}
+	svc, err := NewService(ServiceOptions{DB: db, Now: clock, Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SaveRow(ctx, CheckpointRow{
+		SessionID:     "s-del",
+		ItemID:        "it-1",
+		CheckpointRef: TurnCheckpointRef("s-del", "it-1"),
+		CWD:           `D:\dev\NeoWarp`,
+		Status:        StatusReady,
+		CapturedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.DeleteSessionCheckpoints(ctx, "s-del"); err == nil {
+		t.Fatal("expected DeleteSessionCheckpoints error when git ref delete fails")
+	}
+	row, found, err := svc.GetRow(ctx, "s-del", "it-1")
+	if err != nil || !found || row.Status != StatusDeleting {
+		t.Fatalf("failed ref delete must keep row in deleting state: row=%+v found=%v err=%v", row, found, err)
+	}
+
+	failDelete = false
+	if err := svc.DrainDeleting(ctx); err != nil {
+		t.Fatalf("DrainDeleting retry failed: %v", err)
+	}
+	if _, found, err := svc.GetRow(ctx, "s-del", "it-1"); err != nil || found {
+		t.Fatalf("expected DrainDeleting to remove row, found=%v err=%v", found, err)
+	}
+}
+
+func TestRestoreLsFilesFailureAndWSLTargetRouting(t *testing.T) {
+	ctx := context.Background()
+	ref := TurnCheckpointRef("s-wsl", "item-1")
+
+	lsFailRunner := &scriptRunner{
+		fn: func(req GitExecRequest) (GitExecResult, error) {
+			if len(req.Args) == 0 {
+				return GitExecResult{}, nil
+			}
+			cmd := req.Args[0]
+			if cmd == "rev-parse" {
+				for _, a := range req.Args {
+					if a == "--git-common-dir" {
+						return GitExecResult{Stdout: "/home/me/repo/.git\n/home/me/repo/.git/index\n/home/me/repo\n"}, nil
+					}
+				}
+				return GitExecResult{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+			}
+			for _, a := range req.Args {
+				if a == "ls-files" {
+					return GitExecResult{ExitCode: 128, Stderr: "fatal: ls-files broken"}, errors.New("ls-files failed")
+				}
+				if a == "write-tree" {
+					return GitExecResult{Stdout: strings.Repeat("b", 40) + "\n"}, nil
+				}
+				if a == "commit-tree" {
+					return GitExecResult{Stdout: strings.Repeat("c", 40) + "\n"}, nil
+				}
+			}
+			return GitExecResult{}, nil
+		},
+	}
+
+	ok, err := RestoreGitCheckpoint(ctx, GitTarget{
+		CWD:       "/home/me/repo",
+		WSLDistro: "Ubuntu-24.04",
+		Runner:    lsFailRunner,
+	}, ref, RestoreOptions{})
+	if err == nil || ok {
+		t.Fatalf("RestoreGitCheckpoint must fail when ls-files --others fails, got ok=%v err=%v", ok, err)
+	}
+
+	capRunner := &scriptRunner{
+		fn: func(req GitExecRequest) (GitExecResult, error) {
+			if len(req.Args) > 0 && req.Args[0] == "rev-parse" {
+				for _, a := range req.Args {
+					if a == "--git-common-dir" {
+						return GitExecResult{Stdout: "/home/me/repo/.git\n/home/me/repo/.git/index\n/home/me/repo\n"}, nil
+					}
+				}
+				return GitExecResult{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+			}
+			for _, a := range req.Args {
+				if a == "status" {
+					return GitExecResult{ExitCode: 1}, nil
+				}
+				if a == "write-tree" {
+					return GitExecResult{Stdout: strings.Repeat("b", 40) + "\n"}, nil
+				}
+				if a == "commit-tree" {
+					return GitExecResult{Stdout: strings.Repeat("c", 40) + "\n"}, nil
+				}
+			}
+			return GitExecResult{}, nil
+		},
+	}
+
+	capRes, err := CaptureGitCheckpoint(ctx, GitTarget{
+		CWD:       `\\wsl.localhost\Ubuntu-24.04\home\me\repo`,
+		WSLDistro: "Ubuntu-24.04",
+		Runner:    capRunner,
+	}, ref, CaptureOptions{})
+	if err != nil || capRes.GitCommonDir != "/home/me/repo/.git" {
+		t.Fatalf("WSL CaptureGitCheckpoint = (%+v, %v)", capRes, err)
+	}
+	sawWSLIndex := false
+	for _, call := range capRunner.calls {
+		if call.Dir != "/home/me/repo" {
+			t.Fatalf("expected guest POSIX dir /home/me/repo, got %q", call.Dir)
+		}
+		if idx := call.Env["GIT_INDEX_FILE"]; strings.HasPrefix(idx, "/tmp/") {
+			sawWSLIndex = true
+		}
+	}
+	if !sawWSLIndex {
+		t.Fatal("expected WSL capture to use POSIX /tmp index path without host MkdirTemp")
+	}
+
+	prep, err := prepareWSLGitCommand("Ubuntu-24.04", GitExecRequest{
+		Dir:  "/home/me/repo",
+		Args: []string{"status"},
+		Env:  map[string]string{"GIT_INDEX_FILE": "/tmp/idx"},
+	}, []string{"SystemRoot=C:\\Windows"})
+	if err != nil {
+		t.Fatalf("prepareWSLGitCommand: %v", err)
+	}
+	if !strings.HasSuffix(strings.ToLower(prep.Program), "wsl.exe") {
+		t.Fatalf("expected wsl.exe program, got %q", prep.Program)
+	}
+	joinedArgs := strings.Join(prep.Args, " ")
+	if !strings.Contains(joinedArgs, "-d Ubuntu-24.04") || !strings.Contains(joinedArgs, "/home/me/repo") {
+		t.Fatalf("unexpected prepared WSL args: %v", prep.Args)
+	}
+}

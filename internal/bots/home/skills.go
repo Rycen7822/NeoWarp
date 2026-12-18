@@ -68,11 +68,11 @@ func BotOwnSkillFolders(homeDir string) ([]string, error) {
 		}
 		dir := filepath.Join(skillsRoot, e.Name())
 		linfo, lerr := os.Lstat(dir)
-		if lerr != nil || linfo.Mode()&os.ModeSymlink != 0 {
+		if lerr != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
 			continue
 		}
 		skillMD := filepath.Join(dir, "SKILL.md")
-		if fi, serr := os.Stat(skillMD); serr == nil && fi.Mode().IsRegular() {
+		if fi, serr := os.Lstat(skillMD); serr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() {
 			folders = append(folders, dir)
 		}
 	}

@@ -454,4 +454,44 @@ func TestPTYSendQueueSerializationCancelClearAndAgentKeys(t *testing.T) {
 	if len(stopSeq) < 2 || stopSeq[len(stopSeq)-2] != BuildClearInput(MaxClearInputLines) || stopSeq[len(stopSeq)-1] != EscapeKey {
 		t.Fatalf("SendStop must wait for clear write before Esc: %q", stopSeq)
 	}
+
+	mu.Lock()
+	writes = nil
+	mu.Unlock()
+	hEmptyClear := q.EnqueueMessage(ctx, "pty-1", "cancel-me-empty-clear", SendOptions{
+		ClearInput:  &emptyClear,
+		SubmitDelay: 200 * time.Millisecond,
+	})
+	<-bodyWritten
+	hEmptyClear.Cancel(false)
+	_, _ = hEmptyClear.Wait()
+	mu.Lock()
+	emptyClearWrites := append([]string(nil), writes...)
+	writes = nil
+	mu.Unlock()
+	if len(emptyClearWrites) != 2 || emptyClearWrites[1] != BuildClearInput(MaxClearInputLines) {
+		t.Fatalf("Cancel(false) with ClearInput='' must clear pasted draft: %q", emptyClearWrites)
+	}
+
+	hBurst := q.EnqueueMessage(ctx, "pty-1", "active-burst", SendOptions{
+		ClearInput:  &emptyClear,
+		SubmitDelay: 40 * time.Millisecond,
+	})
+	approvalDone := make(chan error, 1)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		approvalDone <- q.SendApproval(ctx, "pty-1", "codex")
+	}()
+	if _, err := hBurst.Wait(); err != nil {
+		t.Fatalf("burst wait: %v", err)
+	}
+	if err := <-approvalDone; err != nil {
+		t.Fatalf("SendApproval: %v", err)
+	}
+	mu.Lock()
+	serialized := append([]string(nil), writes...)
+	mu.Unlock()
+	if len(serialized) != 3 || serialized[0] != "active-burst" || serialized[1] != EnterKey || serialized[2] != "1" {
+		t.Fatalf("SendApproval interleaved with active burst: %q", serialized)
+	}
 }

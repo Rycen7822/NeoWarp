@@ -322,6 +322,36 @@ func TestForkThreeTierFallbackAncestorChainingAndBtwRules(t *testing.T) {
 	if err != nil || planWhileRunning.ThroughItemID != "a2" || planWhileRunning.OpenInSplitRight {
 		t.Fatalf("PrepareSideChat while newer reply running should pick latest finished a2, got %+v err=%v", planWhileRunning, err)
 	}
+
+	if _, err := db.Exec(`UPDATE chat_state SET context_boundary = 2 WHERE session_id = 'root-chat'`); err != nil {
+		t.Fatal(err)
+	}
+	forkBoundaryKeep, err := ExecuteFork(ctx, db, clock, ForkRequest{
+		SourceSessionID: "root-chat",
+		NewSessionID:    "fork-keep-boundary",
+		ThroughItemID:   "a2",
+		Capability:      ForkCapability{Preferred: ForkTierPortable},
+	})
+	if err != nil || forkBoundaryKeep.Tier != ForkTierPortable {
+		t.Fatalf("fork-keep-boundary = (%+v, %v)", forkBoundaryKeep, err)
+	}
+	stKeep, err := jst.GetState(ctx, "fork-keep-boundary")
+	if err != nil || stKeep.ContextBoundary != 2 {
+		t.Fatalf("forked context_boundary = %d, want 2 (err=%v)", stKeep.ContextBoundary, err)
+	}
+	forkBoundaryClamp, err := ExecuteFork(ctx, db, clock, ForkRequest{
+		SourceSessionID: "root-chat",
+		NewSessionID:    "fork-clamp-boundary",
+		ThroughItemID:   "u1",
+		Capability:      ForkCapability{Preferred: ForkTierPortable},
+	})
+	if err != nil || forkBoundaryClamp.Tier != ForkTierPortable {
+		t.Fatalf("fork-clamp-boundary = (%+v, %v)", forkBoundaryClamp, err)
+	}
+	stClamp, err := jst.GetState(ctx, "fork-clamp-boundary")
+	if err != nil || stClamp.ContextBoundary != 1 {
+		t.Fatalf("clamped forked context_boundary = %d, want 1 (err=%v)", stClamp.ContextBoundary, err)
+	}
 }
 
 func TestCrossAgentSnapshotSpillSweepAndInPaneHarnessSwitch(t *testing.T) {
@@ -473,5 +503,26 @@ func TestCrossAgentSnapshotSpillSweepAndInPaneHarnessSwitch(t *testing.T) {
 	sessCommitted, err := jst.GetSession(ctx, "s-switch")
 	if err != nil || sessCommitted.ProviderSessionID != "agy-new-99" || sessCommitted.ProviderHandoffJSON != "" {
 		t.Fatalf("committed session = %+v err=%v", sessCommitted, err)
+	}
+
+	noopRes, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-switch",
+		TargetProvider:         "antigravity",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: true,
+	})
+	if err != nil || noopRes.ContextRequired || noopRes.DividerItemID != "" {
+		t.Fatalf("no-op switch = (%+v, %v), want ContextRequired=false DividerItemID=''", noopRes, err)
+	}
+	sessAfterNoop, err := jst.GetSession(ctx, "s-switch")
+	if err != nil || sessAfterNoop.ProviderSessionID != "agy-new-99" || sessAfterNoop.ProviderHandoffJSON != "" {
+		t.Fatalf("no-op switch cleared provider_session_id: %+v err=%v", sessAfterNoop, err)
+	}
+	var selfDividers int
+	if err := db.QueryRow(`
+		SELECT COUNT(*) FROM chat_items
+		WHERE session_id = 's-switch' AND payload_json LIKE '%Switched from antigravity to antigravity%'`,
+	).Scan(&selfDividers); err != nil || selfDividers != 0 {
+		t.Fatalf("no-op switch inserted self-divider: count=%d err=%v", selfDividers, err)
 	}
 }

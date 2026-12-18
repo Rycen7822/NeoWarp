@@ -122,7 +122,7 @@ func ScanBotText(text string) []TextFlag {
 	var flags []TextFlag
 	for i, raw := range lines {
 		lineNo := i + 1
-		if blocks[i] != "" || reSecretShape.MatchString(raw) || hasSecretURL(raw) || matchesCoreRedactor(raw) {
+		if blocks[i] != "" || looksLikeSecretLine(raw) || reSecretLine.MatchString(raw) || hasSecretURL(raw) {
 			flags = append(flags, TextFlag{Line: lineNo, Kind: FlagSecret})
 		}
 		words := scanCommandWords(raw)
