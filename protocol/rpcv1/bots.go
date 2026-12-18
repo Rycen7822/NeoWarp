@@ -205,3 +205,207 @@ type ApprovalResolveParams struct {
 	Actor     string `json:"actor,omitempty"`
 	SingleUse bool   `json:"single_use,omitempty"`
 }
+
+// ChatAttachmentRef describes one staged or referenced chat attachment.
+type ChatAttachmentRef struct {
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Path      string `json:"path"`
+	MimeType  string `json:"mime_type,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+}
+
+// ChatAttachmentUploadParams specifies inputs for chat.attachment.upload.
+type ChatAttachmentUploadParams struct {
+	SessionID  string `json:"session_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	SourcePath string `json:"source_path,omitempty"`
+	DataBase64 string `json:"data_base64,omitempty"`
+}
+
+// ChatAttachmentUploadResult is the response payload for chat.attachment.upload.
+type ChatAttachmentUploadResult struct {
+	Attachment   ChatAttachmentRef `json:"attachment"`
+	Deduplicated bool              `json:"deduplicated,omitempty"`
+}
+
+// BotImportSource identifies one detected external bot directory for import.
+type BotImportSource struct {
+	App     string `json:"app"`
+	Label   string `json:"label"`
+	RootDir string `json:"root_dir"`
+}
+
+// BotImportDetectParams optionally overrides scan directories for bot.import.detect.
+type BotImportDetectParams struct {
+	HomeDir    string `json:"home_dir,omitempty"`
+	AppDataDir string `json:"app_data_dir,omitempty"`
+}
+
+// BotImportDetectResult lists detected external bot import sources.
+type BotImportDetectResult struct {
+	Sources []BotImportSource `json:"sources"`
+}
+
+// BotImportPlanParams selects one import source for dry-run inspection.
+type BotImportPlanParams struct {
+	App     string `json:"app"`
+	Label   string `json:"label,omitempty"`
+	RootDir string `json:"root_dir"`
+}
+
+// BotImportPlanResult summarizes sanitized items and refused secret files.
+type BotImportPlanResult struct {
+	SourceKind     string   `json:"source_kind"`
+	RootDir        string   `json:"root_dir"`
+	ProposedName   string   `json:"proposed_name"`
+	SoulPreview    string   `json:"soul_preview,omitempty"`
+	SkillsCount    int      `json:"skills_count"`
+	SchedulesCount int      `json:"schedules_count"`
+	RefusedSecrets []string `json:"refused_secrets,omitempty"`
+}
+
+// BotImportExecuteParams creates a bot from a detected external import source.
+type BotImportExecuteParams struct {
+	App     string `json:"app"`
+	RootDir string `json:"root_dir"`
+	Slug    string `json:"slug,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Agent   string `json:"agent,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+// BotImportExecuteResult summarizes a completed safe bot import.
+type BotImportExecuteResult struct {
+	Bot               BotRecord `json:"bot"`
+	SkillsImported    int       `json:"skills_imported"`
+	SchedulesImported int       `json:"schedules_imported"`
+	RefusedSecrets    []string  `json:"refused_secrets,omitempty"`
+}
+
+// BotExportPackageParams specifies inputs for bot.export.package.
+type BotExportPackageParams struct {
+	BotID         string `json:"bot_id"`
+	OutputPath    string `json:"output_path"`
+	IncludeMemory bool   `json:"include_memory,omitempty"`
+}
+
+// BotExportPackageResult summarizes a sanitized .tar.gz bot export archive.
+type BotExportPackageResult struct {
+	ArchivePath string   `json:"archive_path"`
+	SHA256      string   `json:"sha256"`
+	FileCount   int      `json:"file_count"`
+	Bytes       int64    `json:"bytes"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+// BotImportArchiveParams specifies inputs for bot.import.archive.
+type BotImportArchiveParams struct {
+	ArchivePath    string `json:"archive_path"`
+	Slug           string `json:"slug,omitempty"`
+	Name           string `json:"name,omitempty"`
+	Agent          string `json:"agent,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+}
+
+// BotImportArchiveResult summarizes an imported .tar.gz bot archive.
+type BotImportArchiveResult struct {
+	Bot               BotRecord `json:"bot"`
+	SkillsImported    int       `json:"skills_imported"`
+	SchedulesImported int       `json:"schedules_imported"`
+}
+
+// BotLookAroundRunParams triggers an on-demand or scheduled Look Around check.
+type BotLookAroundRunParams struct {
+	BotID     string `json:"bot_id"`
+	ToolName  string `json:"tool_name,omitempty"`
+	Command   string `json:"command,omitempty"`
+	ReplyText string `json:"reply_text,omitempty"`
+	Scheduled bool   `json:"scheduled,omitempty"`
+}
+
+// BotLookAroundRunResult reports the outcome of a Look Around check.
+type BotLookAroundRunResult struct {
+	BotID   string `json:"bot_id"`
+	Allowed bool   `json:"allowed"`
+	Quiet   bool   `json:"quiet,omitempty"`
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	RanAt   string `json:"ran_at"`
+}
+
+// BotTidyUpRunParams runs bounded memory tidy-up for a bot.
+type BotTidyUpRunParams struct {
+	BotID     string `json:"bot_id"`
+	ReplyText string `json:"reply_text,omitempty"`
+}
+
+// BotTidyUpRunResult reports the outcome of a memory tidy-up pass.
+type BotTidyUpRunResult struct {
+	BotID         string   `json:"bot_id"`
+	SnapshotLines int      `json:"snapshot_lines"`
+	AppliedOps    int      `json:"applied_ops"`
+	Errors        []string `json:"errors,omitempty"`
+	NewVersion    int64    `json:"new_version,omitempty"`
+}
+
+// BotChiefNeedsYou summarizes one Chief-of-Staff needs-you entry.
+type BotChiefNeedsYou struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	BotID   string `json:"bot_id"`
+	Summary string `json:"summary"`
+	Urgency string `json:"urgency,omitempty"`
+}
+
+// BotChiefEntry summarizes one Chief-of-Staff digest highlight.
+type BotChiefEntry struct {
+	Section string `json:"section"`
+	BotID   string `json:"bot_id"`
+	Summary string `json:"summary"`
+}
+
+// BotChiefDigestResult is the response payload for bot.chief_of_staff.digest.
+type BotChiefDigestResult struct {
+	GeneratedAt   string             `json:"generated_at"`
+	NeedsYouCount int                `json:"needs_you_count"`
+	NeedsYou      []BotChiefNeedsYou `json:"needs_you,omitempty"`
+	Highlights    []BotChiefEntry    `json:"highlights,omitempty"`
+}
+
+// BotScheduleRecord describes one registered bot routine schedule.
+type BotScheduleRecord struct {
+	TriggerID           string `json:"trigger_id"`
+	BotID               string `json:"bot_id"`
+	Name                string `json:"name"`
+	Schedule            string `json:"schedule"`
+	Enabled             bool   `json:"enabled"`
+	NextRunAt           string `json:"next_run_at,omitempty"`
+	ConsecutiveFailures int    `json:"consecutive_failures,omitempty"`
+	AutoDisabled        bool   `json:"auto_disabled,omitempty"`
+}
+
+// BotScheduleListParams filters bot.schedule.list queries.
+type BotScheduleListParams struct {
+	BotID string `json:"bot_id,omitempty"`
+}
+
+// BotScheduleListResult is the response payload for bot.schedule.list.
+type BotScheduleListResult struct {
+	Schedules []BotScheduleRecord `json:"schedules"`
+}
+
+// BotScheduleSetParams registers, updates, or removes one bot routine schedule.
+type BotScheduleSetParams struct {
+	TriggerID      string `json:"trigger_id"`
+	BotID          string `json:"bot_id"`
+	Name           string `json:"name,omitempty"`
+	Schedule       string `json:"schedule,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	OptInConfirmed bool   `json:"opt_in_confirmed,omitempty"`
+	ConfirmedBy    string `json:"confirmed_by,omitempty"`
+	Remove         bool   `json:"remove,omitempty"`
+}

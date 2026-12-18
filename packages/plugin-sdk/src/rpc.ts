@@ -420,6 +420,7 @@ export const RPC_METHODS = {
   CHAT_QUEUE_SEND_ALL: "chat.queue.sendAll",
   CHAT_QUEUE_RESUME: "chat.queue.resume",
   CHAT_MODELS_LIST: "chat.models.list",
+  CHAT_ATTACHMENT_UPLOAD: "chat.attachment.upload",
   CHAT_SUBSCRIBE: "chat.subscribe",
   CHAT_UNSUBSCRIBE: "chat.unsubscribe",
   CHAT_EVENT: "chat.event",
@@ -467,6 +468,16 @@ export const RPC_METHODS = {
   BOT_SKILL_PROPOSAL_LIST: "bot.skill.proposal.list",
   BOT_SKILL_PROPOSAL_APPROVE: "bot.skill.proposal.approve",
   BOT_SKILL_PROPOSAL_REJECT: "bot.skill.proposal.reject",
+  BOT_IMPORT_DETECT: "bot.import.detect",
+  BOT_IMPORT_PLAN: "bot.import.plan",
+  BOT_IMPORT_EXECUTE: "bot.import.execute",
+  BOT_EXPORT_PACKAGE: "bot.export.package",
+  BOT_IMPORT_ARCHIVE: "bot.import.archive",
+  BOT_LOOK_AROUND_RUN: "bot.look_around.run",
+  BOT_TIDY_UP_RUN: "bot.tidy_up.run",
+  BOT_CHIEF_OF_STAFF_DIGEST: "bot.chief_of_staff.digest",
+  BOT_SCHEDULE_LIST: "bot.schedule.list",
+  BOT_SCHEDULE_SET: "bot.schedule.set",
 } as const;
 
 const METHOD_CAPABILITIES: Readonly<Record<string, PluginCapability>> = {
