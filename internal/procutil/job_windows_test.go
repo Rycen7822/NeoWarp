@@ -3,11 +3,12 @@
 package procutil
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +18,50 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+const procutilTestHelperEnv = "NEOWARP_PROCUTIL_TEST_HELPER"
+
+func TestStartInJobHelperProcess(t *testing.T) {
+	mode := os.Getenv(procutilTestHelperEnv)
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "parent":
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "os.Executable: %v\n", err)
+			os.Exit(2)
+		}
+		gc := exec.Command(exe, "-test.run=^TestStartInJobHelperProcess$")
+		gc.Env = withEnvVar(os.Environ(), procutilTestHelperEnv, "grandchild")
+		HideWindow(gc)
+		if err := gc.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "start grandchild: %v\n", err)
+			os.Exit(3)
+		}
+		fmt.Println(gc.Process.Pid)
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
+	case "grandchild":
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
+	default:
+		os.Exit(4)
+	}
+}
+
+func withEnvVar(base []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if len(entry) >= len(prefix) && strings.EqualFold(entry[:len(prefix)], prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, prefix+val)
+}
 
 func TestWindowsJobObjectStructLayout(t *testing.T) {
 	if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
@@ -66,38 +111,65 @@ func TestStartInJobSuspendedAssignAndGrandchildTermination(t *testing.T) {
 		t.Fatalf("echo stdout = %q, want suspended-ok", got)
 	}
 
-	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
-	psCmd := `$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','ping -n 60 127.0.0.1 >nul' -WindowStyle Hidden -PassThru; ` +
-		`Set-Content -Path '` + pidFile + `' -Value $p.Id; ` +
-		`Start-Sleep -Seconds 60`
-	treeCmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psCmd)
-	jpTree, err := StartInJob(treeCmd, JobStartOptions{})
+	exe, err := os.Executable()
 	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	var treeStderr bytes.Buffer
+	treeCmd := exec.Command(exe, "-test.run=^TestStartInJobHelperProcess$")
+	treeCmd.Env = withEnvVar(os.Environ(), procutilTestHelperEnv, "parent")
+	treeCmd.Stdout = pw
+	treeCmd.Stderr = &treeStderr
+	jpTree, err := StartInJob(treeCmd, JobStartOptions{})
+	_ = pw.Close()
+	if err != nil {
+		_ = pr.Close()
 		t.Fatalf("StartInJob tree: %v", err)
 	}
 	defer func() { _ = jpTree.Close() }()
 
 	inJob, err := jpTree.Job.ContainsProcess(jpTree.PID())
 	if err != nil || !inJob {
+		_ = pr.Close()
 		t.Fatalf("expected child pid %d inside job, got inJob=%v err=%v", jpTree.PID(), inJob, err)
 	}
 
-	var grandchildPID int
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		raw, rerr := os.ReadFile(pidFile)
-		if rerr == nil {
-			if parsed, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && parsed > 0 {
-				grandchildPID = parsed
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
+	type pidRead struct {
+		line string
+		err  error
 	}
-	if grandchildPID <= 0 {
+	pidCh := make(chan pidRead, 1)
+	go func() {
+		line, rerr := bufio.NewReader(pr).ReadString('\n')
+		pidCh <- pidRead{line: line, err: rerr}
+	}()
+
+	var grandchildPID int
+	select {
+	case res := <-pidCh:
+		_ = pr.Close()
+		if res.err != nil {
+			_ = jpTree.Terminate()
+			_ = jpTree.Wait()
+			t.Fatalf("read grandchild PID: %v (stderr=%q)", res.err, treeStderr.String())
+		}
+		parsed, perr := strconv.Atoi(strings.TrimSpace(res.line))
+		if perr != nil || parsed <= 0 {
+			_ = jpTree.Terminate()
+			_ = jpTree.Wait()
+			t.Fatalf("invalid grandchild PID %q: %v (stderr=%q)", res.line, perr, treeStderr.String())
+		}
+		grandchildPID = parsed
+	case <-time.After(15 * time.Second):
 		_ = jpTree.Terminate()
 		_ = jpTree.Wait()
-		t.Fatal("timed out waiting for grandchild PID")
+		_ = pr.Close()
+		<-pidCh
+		t.Fatalf("timed out waiting for grandchild PID (stderr=%q)", treeStderr.String())
 	}
 
 	gcInJob, err := jpTree.Job.ContainsProcess(grandchildPID)

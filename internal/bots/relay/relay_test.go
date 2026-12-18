@@ -300,6 +300,8 @@ func TestBotToolRelaySecurityPoolsRevocationAndSessionPinning(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Do %s %s: %v", method, urlStr, err)
 		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
 		return resp
 	}
 
@@ -319,6 +321,7 @@ func TestBotToolRelaySecurityPoolsRevocationAndSessionPinning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empty Origin request: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, emptyOriginResp.Body)
 	_ = emptyOriginResp.Body.Close()
 	if emptyOriginResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("explicit empty Origin header must return 403, got %d", emptyOriginResp.StatusCode)
