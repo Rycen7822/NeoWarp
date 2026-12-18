@@ -934,17 +934,6 @@ func slugifyRaw(raw string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-func isWindowsReservedBotSlug(slug string) bool {
-	switch strings.ToUpper(slug) {
-	case "CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		return true
-	default:
-		return false
-	}
-}
-
 func slugifyBotName(name, fallback string) string {
 	slug := slugifyRaw(name)
 	if slug == "" {
@@ -953,7 +942,7 @@ func slugifyBotName(name, fallback string) string {
 	if slug == "" {
 		return "bot"
 	}
-	if isWindowsReservedBotSlug(slug) {
+	if pathguard.IsWindowsReservedName(slug) {
 		return slug + "-bot"
 	}
 	return slug

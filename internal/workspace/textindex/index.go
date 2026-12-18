@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -31,29 +30,7 @@ const (
 	maxPostingList = 1_000_000
 )
 
-var (
-	errCacheOptionsChanged = errors.New("textindex: cache options changed")
-	cacheLocksMu           sync.Mutex
-	cacheLocks             = make(map[string]*sync.Mutex)
-)
-
-func cacheLockFor(cachePath string) *sync.Mutex {
-	key := filepath.Clean(cachePath)
-	if abs, err := filepath.Abs(key); err == nil {
-		key = abs
-	}
-	if runtime.GOOS == "windows" {
-		key = strings.ToLower(key)
-	}
-	cacheLocksMu.Lock()
-	mu := cacheLocks[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		cacheLocks[key] = mu
-	}
-	cacheLocksMu.Unlock()
-	return mu
-}
+var errCacheOptionsChanged = errors.New("textindex: cache options changed")
 
 // Default indexing and search bounds.
 const (
@@ -367,17 +344,15 @@ func (idx *Index) loadOrBuildLocked(ctx context.Context, checkFresh bool) (Build
 			return idx.rebuildLocked(ctx, false)
 
 		case errors.Is(err, ErrCorruptCache):
-			cacheMu := cacheLockFor(idx.cachePath)
-			cacheMu.Lock()
+			unlock := pathguard.LockPath(idx.cachePath)
 			_ = os.Remove(idx.cachePath)
-			cacheMu.Unlock()
+			unlock()
 			return idx.rebuildLocked(ctx, true)
 
 		default:
-			cacheMu := cacheLockFor(idx.cachePath)
-			cacheMu.Lock()
+			unlock := pathguard.LockPath(idx.cachePath)
 			_ = os.Remove(idx.cachePath)
-			cacheMu.Unlock()
+			unlock()
 			return idx.rebuildLocked(ctx, true)
 		}
 	}
@@ -762,9 +737,8 @@ func writeCacheFileAtomic(
 	_ = binary.Write(&frame, binary.LittleEndian, crc32.ChecksumIEEE(payload))
 	frame.Write(payload)
 
-	cacheMu := cacheLockFor(cachePath)
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
+	unlock := pathguard.LockPath(cachePath)
+	defer unlock()
 	if err := pathguard.WriteFileAtomic(cachePath, frame.Bytes(), 0o644); err != nil {
 		return fmt.Errorf("textindex: commit cache file: %w", err)
 	}
@@ -818,10 +792,9 @@ func readCacheFile(
 	cachePath, expectedRoot string,
 	expectedOpts normalizedOptions,
 ) ([]IndexedFile, map[trigram][]uint32, error) {
-	cacheMu := cacheLockFor(cachePath)
-	cacheMu.Lock()
+	unlock := pathguard.LockPath(cachePath)
 	data, err := os.ReadFile(cachePath)
-	cacheMu.Unlock()
+	unlock()
 	if err != nil {
 		return nil, nil, err
 	}

@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
 // Provider is the CLI agent provider. Wire names match the constant values.
@@ -84,7 +86,7 @@ func normalizePOSIXDomainPath(p string) string {
 }
 
 func normalizeWinDomainPath(p string) string {
-	p = stripDomainWinExtendedPrefix(p)
+	p = pathguard.StripWinExtendedPrefix(p)
 	p = strings.ReplaceAll(p, "/", `\`)
 	if len(p) >= 2 && isDomainASCIILetter(p[0]) && p[1] == ':' && (len(p) == 2 || p[2] == '\\') {
 		drive := p[:2]
@@ -125,25 +127,8 @@ func normalizeWinDomainPath(p string) string {
 	return strings.TrimRight(p, `\`)
 }
 
-func stripDomainWinExtendedPrefix(p string) string {
-	if len(p) < 4 || !isDomainSlash(p[0]) || !isDomainSlash(p[1]) || (p[2] != '?' && p[2] != '.') || !isDomainSlash(p[3]) {
-		return p
-	}
-	rest := p[4:]
-	if len(rest) >= 4 && strings.EqualFold(rest[:3], "UNC") && isDomainSlash(rest[3]) {
-		return `\\` + rest[4:]
-	}
-	if isDomainWSLHostPrefix(rest) {
-		return `\\` + rest
-	}
-	if len(rest) >= 2 && isDomainASCIILetter(rest[0]) && rest[1] == ':' && (len(rest) == 2 || isDomainSlash(rest[2])) {
-		return rest
-	}
-	return p
-}
-
 func unwrapWSLDomainPath(p, distro string) string {
-	u := stripDomainWinExtendedPrefix(p)
+	u := pathguard.StripWinExtendedPrefix(p)
 	if len(u) < 2 || !isDomainSlash(u[0]) || !isDomainSlash(u[1]) || (len(u) > 2 && isDomainSlash(u[2])) {
 		return p
 	}
@@ -165,15 +150,6 @@ func unwrapWSLDomainPath(p, distro string) string {
 func isDomainSlash(b byte) bool { return b == '\\' || b == '/' }
 
 func isDomainASCIILetter(b byte) bool { return (b|0x20) >= 'a' && (b|0x20) <= 'z' }
-
-func isDomainWSLHostPrefix(s string) bool {
-	for _, h := range [...]string{"wsl.localhost", "wsl$"} {
-		if len(s) >= len(h) && strings.EqualFold(s[:len(h)], h) && (len(s) == len(h) || isDomainSlash(s[len(h)])) {
-			return true
-		}
-	}
-	return false
-}
 
 func equalFoldASCII(a, b string) bool {
 	if len(a) != len(b) {

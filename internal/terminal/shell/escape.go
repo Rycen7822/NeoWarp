@@ -6,6 +6,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
@@ -80,17 +81,7 @@ func ConvertWindowsPathToWSL(input string) string {
 	if linuxPath, ok := unwrapWSLUNCPath(input); ok {
 		return linuxPath
 	}
-	p := input
-	if len(p) >= 8 && isSlashByte(p[0]) && isSlashByte(p[1]) && (p[2] == '?' || p[2] == '.') && isSlashByte(p[3]) &&
-		strings.EqualFold(p[4:7], "UNC") && isSlashByte(p[7]) {
-		p = `\\` + p[8:]
-	} else if len(p) >= 4 && isSlashByte(p[0]) && isSlashByte(p[1]) && (p[2] == '?' || p[2] == '.') && isSlashByte(p[3]) {
-		p = p[4:]
-	}
-
-	if linuxPath, ok := unwrapWSLUNCPath(p); ok {
-		return linuxPath
-	}
+	p := pathguard.StripWinExtendedPrefix(input)
 
 	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' &&
 		(len(p) == 2 || p[2] == '\\' || p[2] == '/') {
@@ -110,10 +101,6 @@ func ConvertWindowsPathToWSL(input string) string {
 		return p
 	}
 	return strings.ReplaceAll(p, `\`, "/")
-}
-
-func isSlashByte(c byte) bool {
-	return c == '\\' || c == '/'
 }
 
 func unwrapWSLUNCPath(p string) (string, bool) {

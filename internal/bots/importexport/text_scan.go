@@ -4,14 +4,11 @@
 package importexport
 
 import (
-	"context"
-	"net/url"
 	"path"
 	"regexp"
 	"strings"
-	"unicode"
 
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
+	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 )
 
 // LeftOutSecretLine replaces any imported line that looks like it carries a secret.
@@ -64,11 +61,6 @@ var (
 	reFormValue  = regexp.MustCompile(`^[^=]*=[@<]`)
 	reSepPad     = regexp.MustCompile(`\|\|?|&&|;`)
 
-	secretParamWords = map[string]bool{
-		"key": true, "apikey": true, "token": true, "secret": true,
-		"password": true, "passwd": true, "pwd": true, "sig": true,
-		"signature": true, "auth": true, "credential": true, "credentials": true,
-	}
 	fetchTools = map[string]bool{
 		"curl": true, "wget": true, "irm": true, "iwr": true,
 		"invoke-restmethod": true, "invoke-webrequest": true,
@@ -81,8 +73,6 @@ var (
 	cmdSeparators = map[string]bool{
 		"|": true, "||": true, "&&": true, ";": true,
 	}
-
-	defaultRedactor, _ = redact.NewPipeline(redact.Config{})
 )
 
 // RedactBotText strips URL query/auth credentials, removes PEM key blocks, and
@@ -122,7 +112,7 @@ func ScanBotText(text string) []TextFlag {
 	var flags []TextFlag
 	for i, raw := range lines {
 		lineNo := i + 1
-		if blocks[i] != "" || looksLikeSecretLine(raw) || reSecretLine.MatchString(raw) || hasSecretURL(raw) {
+		if blocks[i] != "" || looksLikeSecretLine(raw) || reSecretLine.MatchString(raw) || home.TextContainsURLSecret(raw) {
 			flags = append(flags, TextFlag{Line: lineNo, Kind: FlagSecret})
 		}
 		words := scanCommandWords(raw)
@@ -245,15 +235,7 @@ func looksLikeSecretLine(line string) bool {
 	if reSecretLine.MatchString(splitIdentifierWords(line)) || reSecretShape.MatchString(line) {
 		return true
 	}
-	return matchesCoreRedactor(line)
-}
-
-func matchesCoreRedactor(line string) bool {
-	if defaultRedactor == nil || strings.TrimSpace(line) == "" {
-		return false
-	}
-	res, err := defaultRedactor.RedactString(context.Background(), redact.SourceEvent, line)
-	return err == nil && res.Stats.TotalMatches > 0
+	return home.MatchesSecretRedactor(line)
 }
 
 func isSecretURLUserinfo(scheme, userinfo string) bool {
@@ -275,83 +257,6 @@ func stripSecretURLUserinfo(line string) string {
 		}
 		return parts[1] + parts[3]
 	})
-}
-
-func hasURLUserinfo(line string) bool {
-	for _, parts := range reURLUserinfo.FindAllStringSubmatch(line, -1) {
-		if len(parts) >= 3 && isSecretURLUserinfo(parts[1], parts[2]) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasSecretURL(line string) bool {
-	return hasURLUserinfo(line) || hasSecretQueryParam(line)
-}
-
-func hasSecretQueryParam(line string) bool {
-	tokens := strings.FieldsFunc(line, func(r rune) bool {
-		return unicode.IsSpace(r) || r == '"' || r == '\'' || r == '`' || r == '<' || r == '>'
-	})
-	for _, word := range tokens {
-		scheme := strings.Index(word, "://")
-		if scheme <= 0 {
-			continue
-		}
-		qIdx := strings.IndexByte(word[scheme:], '?')
-		if qIdx < 0 {
-			continue
-		}
-		rawQuery := word[scheme+qIdx+1:]
-		if hash := strings.IndexByte(rawQuery, '#'); hash >= 0 {
-			rawQuery = rawQuery[:hash]
-		}
-		if queryHasSecretParam(rawQuery) {
-			return true
-		}
-	}
-	return false
-}
-
-func queryHasSecretParam(rawQuery string) bool {
-	trimmed := strings.TrimRight(rawQuery, ";.,)]}")
-	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
-		return r == '&' || r == ';'
-	}) {
-		if part == "" {
-			continue
-		}
-		k, v, hasEq := strings.Cut(part, "=")
-		if !hasEq {
-			continue
-		}
-		if unescV, err := url.QueryUnescape(v); err == nil {
-			v = unescV
-		}
-		if strings.TrimSpace(v) == "" {
-			continue
-		}
-		rawKey := k
-		if unescK, err := url.QueryUnescape(k); err == nil {
-			k = unescK
-		}
-		if isSecretQueryKey(k) || (k != rawKey && isSecretQueryKey(rawKey)) {
-			return true
-		}
-	}
-	return false
-}
-
-func isSecretQueryKey(name string) bool {
-	for _, part := range strings.FieldsFunc(strings.ToLower(splitIdentifierWords(name)), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		if secretParamWords[part] {
-			return true
-		}
-	}
-	return false
 }
 
 func scanCommandWords(line string) []string {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 var (
@@ -75,8 +76,8 @@ func IsStrictlyWithinRoot(canonicalRoot, candidate string) bool {
 	normRoot := canonicalRoot
 	normCand := candidate
 	if runtime.GOOS == "windows" {
-		normRoot = stripWinExtendedPrefix(normRoot)
-		normCand = stripWinExtendedPrefix(normCand)
+		normRoot = StripWinExtendedPrefix(normRoot)
+		normCand = StripWinExtendedPrefix(normCand)
 		rootVol := filepath.VolumeName(normRoot)
 		candVol := filepath.VolumeName(normCand)
 		if !strings.EqualFold(rootVol, candVol) {
@@ -105,18 +106,135 @@ func IsStrictlyWithinRoot(canonicalRoot, candidate string) bool {
 	return true
 }
 
-func stripWinExtendedPrefix(p string) string {
-	if len(p) < 4 {
-		return p
+// IsWindowsReservedName reports whether name matches a Windows reserved device
+// name (CON, PRN, AUX, NUL, COM1..9, LPT1..9), ignoring case, trailing spaces
+// before the first dot, and any file extension.
+func IsWindowsReservedName(name string) bool {
+	base := name
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
 	}
-	if (p[0] != '\\' && p[0] != '/') || (p[1] != '\\' && p[1] != '/') || p[2] != '?' || (p[3] != '\\' && p[3] != '/') {
+	switch strings.ToUpper(strings.TrimRight(base, " ")) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
+// HasWinExtendedPrefix reports whether p starts with a Windows extended-length
+// or device namespace prefix (\\?\, \\.\, //?/, //./, or mixed slash forms).
+func HasWinExtendedPrefix(p string) bool {
+	return len(p) >= 4 && isWinSlash(p[0]) && isWinSlash(p[1]) && (p[2] == '?' || p[2] == '.') && isWinSlash(p[3])
+}
+
+// StripWinExtendedPrefix strips a Windows extended-length or device namespace
+// prefix (\\?\, \\.\, //?/, //./, mixed slashes) for UNC paths, WSL UNC hosts
+// (wsl.localhost and wsl$, preserving the leading \\), and drive paths. Other
+// paths, including non-drive device namespaces, are returned unchanged.
+func StripWinExtendedPrefix(p string) string {
+	if !HasWinExtendedPrefix(p) {
 		return p
 	}
 	rest := p[4:]
-	if len(rest) >= 4 && strings.EqualFold(rest[:3], "UNC") && (rest[3] == '\\' || rest[3] == '/') {
+	if len(rest) >= 4 && strings.EqualFold(rest[:3], "UNC") && isWinSlash(rest[3]) {
 		return `\\` + rest[4:]
 	}
-	return rest
+	if isWSLHostPrefix(rest) {
+		return `\\` + rest
+	}
+	if len(rest) >= 2 && isASCIILetter(rest[0]) && rest[1] == ':' && (len(rest) == 2 || isWinSlash(rest[2])) {
+		return rest
+	}
+	return p
+}
+
+func isWinSlash(b byte) bool { return b == '\\' || b == '/' }
+
+func isASCIILetter(b byte) bool { return (b|0x20) >= 'a' && (b|0x20) <= 'z' }
+
+func isWSLHostPrefix(s string) bool {
+	for _, h := range [...]string{"wsl.localhost", "wsl$"} {
+		if len(s) >= len(h) && strings.EqualFold(s[:len(h)], h) && (len(s) == len(h) || isWinSlash(s[len(h)])) {
+			return true
+		}
+	}
+	return false
+}
+
+type pathLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	pathLocksMu sync.Mutex
+	pathLocks   = make(map[string]*pathLockEntry)
+)
+
+// LockPath acquires an in-process exclusive lock keyed by the canonicalized
+// form of path (Abs + EvalSymlinks fallback + Clean, case-folded on Windows)
+// and returns a one-shot unlock function.
+func LockPath(path string) func() {
+	key := canonicalLockKey(path)
+	pathLocksMu.Lock()
+	entry, ok := pathLocks[key]
+	if !ok {
+		entry = &pathLockEntry{}
+		pathLocks[key] = entry
+	}
+	entry.refs++
+	pathLocksMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			pathLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(pathLocks, key)
+			}
+			pathLocksMu.Unlock()
+		})
+	}
+}
+
+func canonicalLockKey(path string) string {
+	clean := filepath.Clean(path)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	clean = resolveExistingAncestor(clean)
+	if runtime.GOOS == "windows" {
+		clean = strings.ToLower(StripWinExtendedPrefix(clean))
+	}
+	return clean
+}
+
+func resolveExistingAncestor(p string) string {
+	if realPath, err := filepath.EvalSymlinks(p); err == nil {
+		return realPath
+	}
+	var tail []string
+	cur := p
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		if realParent, err := filepath.EvalSymlinks(parent); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				realParent = filepath.Join(realParent, tail[i])
+			}
+			return realParent
+		}
+		cur = parent
+	}
 }
 
 func hasUnsafeWindowsTrailingSegment(p string) bool {

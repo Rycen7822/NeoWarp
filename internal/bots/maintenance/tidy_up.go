@@ -13,18 +13,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 )
 
 const (
@@ -98,11 +95,6 @@ var (
 		"have": {}, "will": {}, "into": {}, "your": {}, "about": {}, "were": {}, "been": {},
 		"they": {}, "them": {}, "then": {}, "than": {}, "when": {}, "what": {}, "only": {},
 	}
-
-	tidySecretRedactor = mustDefaultRedactor()
-
-	tidyFolderLocksMu sync.Mutex
-	tidyFolderLocks   = make(map[string]*sync.Mutex)
 )
 
 // ChatJournalItem represents one persisted chat turn message evaluated by OwnerChatLines.
@@ -784,7 +776,7 @@ func ApplyTidyUpOps(
 			return TidyUpApplyResult{}, err
 		}
 	} else {
-		unlock := lockTidyFolder(root)
+		unlock := pathguard.LockPath(root)
 		err := runLocked()
 		unlock()
 		if err != nil {
@@ -792,22 +784,6 @@ func ApplyTidyUpOps(
 		}
 	}
 	return result, nil
-}
-
-func lockTidyFolder(root string) func() {
-	key := filepath.Clean(root)
-	if runtime.GOOS == "windows" {
-		key = strings.ToLower(key)
-	}
-	tidyFolderLocksMu.Lock()
-	l, ok := tidyFolderLocks[key]
-	if !ok {
-		l = &sync.Mutex{}
-		tidyFolderLocks[key] = l
-	}
-	tidyFolderLocksMu.Unlock()
-	l.Lock()
-	return l.Unlock
 }
 
 // SalvageLineHash computes the stable identity hash for a moved journal line.
@@ -935,20 +911,8 @@ func ParseSalvageAnswer(text string, count int) ([]int, bool) {
 	return out, true
 }
 
-func mustDefaultRedactor() *redact.Pipeline {
-	p, err := redact.NewPipeline(redact.Config{})
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
 func looksLikeSecretLine(line string) bool {
-	if strings.TrimSpace(line) == "" {
-		return false
-	}
-	res, err := tidySecretRedactor.RedactString(context.Background(), redact.SourceEvent, line)
-	return err == nil && res.Stats.TotalMatches > 0
+	return home.MatchesSecretRedactor(line)
 }
 
 func lineHash4(raw string) string {

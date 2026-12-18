@@ -679,3 +679,65 @@ func TestExportAndImportSecurityRegressions(t *testing.T) {
 		t.Fatalf("duplicate skill slug in bot.json must return ErrPackageInvalid, got %v", err)
 	}
 }
+
+func TestImportExportRejectsWindowsReservedNames(t *testing.T) {
+	for _, r := range []string{"nul", "con", "prn", "aux", "com1", "lpt9"} {
+		if _, _, ok := SanitizeSkillMD("---\nname: "+r+"\n---\nBody.\n", r); ok {
+			t.Fatalf("SanitizeSkillMD(%q) accepted reserved name", r)
+		}
+	}
+	for _, doc := range []string{"con.md", "nul/guide.md", "LPT1.txt"} {
+		if IsSafeSkillDocument(doc) {
+			t.Fatalf("IsSafeSkillDocument(%q) accepted reserved name", doc)
+		}
+	}
+	for _, tc := range []struct {
+		bot  BotPackageV1
+		path string
+		role string
+		data string
+	}{
+		{BotPackageV1{SchemaVersion: 1, Name: "W", Skills: []PackageSkillRef{{Name: "nul"}}}, "skills/nul/SKILL.md", "skill:nul", "---\nname: nul\n---\n"},
+		{BotPackageV1{SchemaVersion: 1, Name: "W", Memory: []PackageMemoryRef{{Topic: "con"}}}, "memory/con.md", "memory", "fact\n"},
+		{BotPackageV1{SchemaVersion: 1, Name: "W", Skills: []PackageSkillRef{{Name: "review"}}}, "skills/review/aux.md", "skill:review", "notes\n"},
+	} {
+		botBytes, _ := json.Marshal(tc.bot)
+		items := []struct {
+			path, role string
+			data       []byte
+		}{
+			{BotPackageManifestPath, "manifest", botBytes},
+			{BotPackageSoulPath, "soul", []byte("# Bot\n")},
+			{tc.path, tc.role, []byte(tc.data)},
+		}
+		var mf []TransportFileEntry
+		for _, it := range items {
+			mf = append(mf, TransportFileEntry{Path: it.path, Size: int64(len(it.data)), SHA256: sha256Hex(string(it.data)), Role: it.role})
+		}
+		mb, _ := json.Marshal(TransportManifest{SchemaVersion: 1, Kind: "bot", DisplayName: "W", Files: mf, BotDigest: computeBotDigest(mf)})
+		arch := writeCustomTarGz(t, func(tw *tar.Writer) {
+			_ = tw.WriteHeader(&tar.Header{Name: TransportManifestPath, Mode: 0o644, Size: int64(len(mb)), Typeflag: tar.TypeReg})
+			_, _ = tw.Write(mb)
+			for _, it := range items {
+				_ = tw.WriteHeader(&tar.Header{Name: it.path, Mode: 0o644, Size: int64(len(it.data)), Typeflag: tar.TypeReg})
+				_, _ = tw.Write(it.data)
+			}
+		})
+		dest := filepath.Join(t.TempDir(), "reserved")
+		if _, err := ImportBotPackageArchive(arch, dest, nil); !errors.Is(err, ErrPackagePathDisallowed) {
+			t.Fatalf("ImportBotPackageArchive(%s) = %v, want ErrPackagePathDisallowed", tc.path, err)
+		}
+		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("ImportBotPackageArchive(%s) left destDir behind", tc.path)
+		}
+	}
+	botDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(botDir, "SOUL.md"), []byte("# Clean\n"), 0o600)
+	res, err := ExportBotPackage(ExportOptions{
+		BotDir: botDir, ArchivePath: filepath.Join(t.TempDir(), "skip.tar.gz"), Name: "Clean",
+		IncludeSkills: []string{"nul"}, IncludeMemoryTopics: []string{"con"},
+	})
+	if err != nil || len(res.Bot.Skills) != 0 || len(res.Bot.Memory) != 0 {
+		t.Fatalf("ExportBotPackage(reserved) = (%+v, %v), want empty skills/memory", res, err)
+	}
+}

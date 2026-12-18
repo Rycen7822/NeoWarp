@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 )
 
@@ -352,34 +353,12 @@ func isWSLHost(host string) bool {
 	return strings.EqualFold(host, "wsl.localhost") || strings.EqualFold(host, "wsl$")
 }
 
-func isWSLHostPrefix(s string) bool {
-	for _, h := range [...]string{"wsl.localhost", "wsl$"} {
-		if len(s) >= len(h) && strings.EqualFold(s[:len(h)], h) && (len(s) == len(h) || isSlash(s[len(h)])) {
-			return true
-		}
-	}
-	return false
-}
-
 func unwrapUNCBody(p string) (string, bool) {
-	switch {
-	case hasExtendedPrefix(p):
-		after := p[4:]
-		if len(after) >= 4 && strings.EqualFold(after[:3], "UNC") && isSlash(after[3]) {
-			return after[4:], true
-		}
-		if isWSLHostPrefix(after) {
-			return after, true
-		}
-		return "", false
-	case len(p) >= 2 && isSlash(p[0]) && isSlash(p[1]):
-		if len(p) > 2 && isSlash(p[2]) {
-			return "", false
-		}
-		return p[2:], true
-	default:
+	u := pathguard.StripWinExtendedPrefix(p)
+	if pathguard.HasWinExtendedPrefix(u) || len(u) < 2 || !isSlash(u[0]) || !isSlash(u[1]) || (len(u) > 2 && isSlash(u[2])) {
 		return "", false
 	}
+	return u[2:], true
 }
 
 func parseUNCComponents(p string) (host, share, rest string, ok bool) {
@@ -417,9 +396,8 @@ func normalizeWindowsPath(p string) (string, error) {
 		if host, share, rest, ok := parseUNCComponents(p); ok {
 			return formatNormalizedUNC(host, share, rest), nil
 		}
-		after := p[4:]
-		if isDrivePrefix(after) {
-			return formatNormalizedDrive(after), nil
+		if stripped := pathguard.StripWinExtendedPrefix(p); isDrivePrefix(stripped) {
+			return formatNormalizedDrive(stripped), nil
 		}
 		return "", fmt.Errorf("%w: unsupported extended path %q", ErrInvalidPath, p)
 
@@ -589,10 +567,6 @@ func cleanLinuxPath(p string) string {
 		return "/" + cleaned
 	}
 	return cleaned
-}
-
-func hasExtendedPrefix(p string) bool {
-	return len(p) >= 4 && isSlash(p[0]) && isSlash(p[1]) && (p[2] == '?' || p[2] == '.') && isSlash(p[3])
 }
 
 func isSlash(b byte) bool {

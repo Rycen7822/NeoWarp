@@ -560,6 +560,7 @@ func TestHomeSecuritySlugMemoryAndConcurrencyRegressions(t *testing.T) {
 
 	for _, badJSON := range []string{
 		`{"servers":[{"name":"s","url":"https://alice:supersecretpass@mcp.example.com/v1"}]}`,
+		`{"servers":[{"name":"s","note":"Docs: [mcp](https://secret-token@mcp.example.com/v1)"}]}`,
 		`{"servers":[{"name":"s","url":"https://mcp.example.com/v1?api_key=sk-1234567890abcdef"}]}`,
 		`{"servers":[{"name":"s","url":"https://mcp.example.com/v1?sig=secretval99;x=1"}]}`,
 		`{"servers":[{"name":"s","command":"mcp","args":["--token=sk-1234567890abcdef"]}]}`,

@@ -13,9 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
-	"sync"
 	"unicode"
 
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
@@ -39,16 +37,13 @@ var (
 		`(?i)(?:api[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|` +
 			`client[_-]?secret|x[_-]?token|token|password|passwd|secret|cookie|authorization)`,
 	)
-	reCamelSplitHome      = regexp.MustCompile(`([a-z0-9])([A-Z])`)
-	toolsSecretQueryWords = map[string]bool{
+	reCamelSplitHome    = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	urlSecretQueryWords = map[string]bool{
 		"key": true, "apikey": true, "token": true, "secret": true,
 		"password": true, "passwd": true, "pwd": true, "sig": true,
 		"signature": true, "auth": true, "credential": true, "credentials": true,
 	}
-	toolsSecretRedactor, _ = redact.NewPipeline(redact.Config{})
-
-	homeLocksMu sync.Mutex
-	homeLocks   = make(map[string]*sync.Mutex)
+	defaultSecretRedactor, _ = redact.NewPipeline(redact.Config{})
 
 	// ErrInvalidSlug indicates a bot slug violates ^[a-z0-9]+(?:-[a-z0-9]+)*$.
 	ErrInvalidSlug = errors.New("bots/home: invalid bot slug")
@@ -83,25 +78,10 @@ type Template struct {
 // ValidateSlug checks slug against ^[a-z0-9]+(?:-[a-z0-9]+)*$ and rejects
 // Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9).
 func ValidateSlug(slug string) error {
-	if !reValidSlug.MatchString(slug) || isWindowsReservedName(slug) {
+	if !reValidSlug.MatchString(slug) || pathguard.IsWindowsReservedName(slug) {
 		return fmt.Errorf("%w: %q", ErrInvalidSlug, slug)
 	}
 	return nil
-}
-
-func isWindowsReservedName(name string) bool {
-	base := name
-	if dot := strings.IndexByte(base, '.'); dot >= 0 {
-		base = base[:dot]
-	}
-	switch strings.ToUpper(base) {
-	case "CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		return true
-	default:
-		return false
-	}
 }
 
 // ReserveHome exclusively creates <botsRoot>/<slug> so concurrent creators
@@ -231,7 +211,7 @@ func walkNoSecrets(key string, v any) error {
 			return nil
 		}
 		if reSecretKey.MatchString(key) || reSecretVal.MatchString(val) ||
-			hasFlagSecretAssignment(val) || hasToolsURLSecret(val) || matchesToolsRedactor(val) {
+			hasFlagSecretAssignment(val) || TextContainsURLSecret(val) || MatchesSecretRedactor(val) {
 			return fmt.Errorf("%w: field %q", ErrPlaintextSecret, key)
 		}
 	}
@@ -253,7 +233,9 @@ func hasFlagSecretAssignment(val string) bool {
 	return reSecretKey.MatchString(strings.TrimLeft(flagName, "-"))
 }
 
-func hasToolsURLSecret(val string) bool {
+// TextContainsURLSecret reports whether val contains a URL carrying embedded
+// userinfo credentials or a secret-like query parameter value.
+func TextContainsURLSecret(val string) bool {
 	if !strings.Contains(val, "://") {
 		return false
 	}
@@ -261,51 +243,59 @@ func hasToolsURLSecret(val string) bool {
 		return unicode.IsSpace(r) || r == '"' || r == '\'' || r == '`' || r == '<' || r == '>'
 	})
 	for _, tok := range tokens {
-		schemeIdx := strings.Index(tok, "://")
-		if schemeIdx <= 0 {
-			continue
-		}
-		if eqIdx := strings.LastIndexByte(tok[:schemeIdx], '='); eqIdx >= 0 {
-			tok = tok[eqIdx+1:]
-			schemeIdx = strings.Index(tok, "://")
+		for rem := tok; ; {
+			schemeIdx := strings.Index(rem, "://")
 			if schemeIdx <= 0 {
-				continue
+				break
 			}
-		}
-		scheme := strings.ToLower(tok[:schemeIdx])
-		rest := tok[schemeIdx+3:]
-		authEnd := strings.IndexAny(rest, "/?#")
-		authority := rest
-		if authEnd >= 0 {
-			authority = rest[:authEnd]
-		}
-		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-			userinfo := authority[:at]
-			if userinfo != "" && userinfo != ":" &&
-				(strings.Contains(userinfo, ":") || scheme == "http" || scheme == "https") {
+			start := schemeIdx
+			for start > 0 && isURLSchemeChar(rem[start-1]) {
+				start--
+			}
+			rest := rem[schemeIdx+3:]
+			if start < schemeIdx && isASCIILetterByte(rem[start]) && urlRestHasSecret(strings.ToLower(rem[start:schemeIdx]), rest) {
 				return true
 			}
-		}
-		if u, err := url.Parse(tok); err == nil && u.User != nil {
-			_, hasPass := u.User.Password()
-			if hasPass || (u.User.Username() != "" && (scheme == "http" || scheme == "https")) {
-				return true
-			}
-		}
-		if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
-			rawQuery := rest[qIdx+1:]
-			if hash := strings.IndexByte(rawQuery, '#'); hash >= 0 {
-				rawQuery = rawQuery[:hash]
-			}
-			if toolsQueryHasSecret(rawQuery) {
-				return true
-			}
+			rem = rest
 		}
 	}
 	return false
 }
 
-func toolsQueryHasSecret(rawQuery string) bool {
+func urlRestHasSecret(scheme, rest string) bool {
+	authEnd := strings.IndexAny(rest, "/?#")
+	authority := rest
+	if authEnd >= 0 {
+		authority = rest[:authEnd]
+	}
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		userinfo := authority[:at]
+		if userinfo != "" && userinfo != ":" &&
+			(strings.Contains(userinfo, ":") || scheme == "http" || scheme == "https") {
+			return true
+		}
+	}
+	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
+		rawQuery := rest[qIdx+1:]
+		if hash := strings.IndexByte(rawQuery, '#'); hash >= 0 {
+			rawQuery = rawQuery[:hash]
+		}
+		if urlQueryHasSecret(rawQuery) {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIILetterByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isURLSchemeChar(b byte) bool {
+	return isASCIILetterByte(b) || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+}
+
+func urlQueryHasSecret(rawQuery string) bool {
 	trimmed := strings.TrimRight(rawQuery, ";.,)]}")
 	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
 		return r == '&' || r == ';'
@@ -327,53 +317,37 @@ func toolsQueryHasSecret(rawQuery string) bool {
 		if unescK, err := url.QueryUnescape(k); err == nil {
 			k = unescK
 		}
-		if isToolsSecretQueryKey(k) || (k != rawKey && isToolsSecretQueryKey(rawKey)) {
+		if isSecretURLQueryKey(k) || (k != rawKey && isSecretURLQueryKey(rawKey)) {
 			return true
 		}
 	}
 	return false
 }
 
-func isToolsSecretQueryKey(name string) bool {
+func isSecretURLQueryKey(name string) bool {
 	expanded := reCamelSplitHome.ReplaceAllString(name, "$1 $2")
 	for _, part := range strings.FieldsFunc(strings.ToLower(expanded), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
-		if toolsSecretQueryWords[part] {
+		if urlSecretQueryWords[part] {
 			return true
 		}
 	}
 	return false
 }
 
-func matchesToolsRedactor(val string) bool {
-	if toolsSecretRedactor == nil || val == "" {
+// MatchesSecretRedactor reports whether NeoWarp's default secret redaction
+// pipeline detects any secret pattern in val.
+func MatchesSecretRedactor(val string) bool {
+	if defaultSecretRedactor == nil || strings.TrimSpace(val) == "" {
 		return false
 	}
-	res, err := toolsSecretRedactor.RedactString(context.Background(), redact.SourceEvent, val)
+	res, err := defaultSecretRedactor.RedactString(context.Background(), redact.SourceEvent, val)
 	return err == nil && res.Stats.TotalMatches > 0
 }
 
 func lockHomePath(folder string) func() {
-	clean := filepath.Clean(folder)
-	if abs, err := filepath.Abs(clean); err == nil {
-		clean = abs
-	}
-	if realPath, err := filepath.EvalSymlinks(clean); err == nil {
-		clean = realPath
-	}
-	if runtime.GOOS == "windows" {
-		clean = strings.ToLower(clean)
-	}
-	homeLocksMu.Lock()
-	l, ok := homeLocks[clean]
-	if !ok {
-		l = &sync.Mutex{}
-		homeLocks[clean] = l
-	}
-	homeLocksMu.Unlock()
-	l.Lock()
-	return l.Unlock
+	return pathguard.LockPath(folder)
 }
 
 // StarterSoul returns the default SOUL.md scaffold for a new bot.

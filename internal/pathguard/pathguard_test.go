@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -59,6 +60,12 @@ func TestIsStrictlyWithinRootGuards(t *testing.T) {
 		if !IsStrictlyWithinRoot(`\\?\UNC\server\share\repo`, `\\server\share\repo\sub\a.go`) {
 			t.Fatal("expected extended UNC root to accept matching UNC child")
 		}
+		if !IsStrictlyWithinRoot(`\\?\wsl.localhost\Ubuntu\repo`, `\\wsl.localhost\Ubuntu\repo\sub\a.go`) {
+			t.Fatal("expected extended WSL root to accept matching WSL child")
+		}
+		if !IsStrictlyWithinRoot(`\\.\`+root, child) {
+			t.Fatal("expected device-prefix root to accept matching child")
+		}
 	}
 }
 
@@ -102,5 +109,76 @@ func TestWriteFileAtomicConcurrentReadWrite(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Fatalf("concurrent WriteFileAtomic failed: %v", err)
+	}
+}
+
+func TestIsWindowsReservedNameAndStripWinExtendedPrefix(t *testing.T) {
+	for _, r := range []string{"con", "PRN", "aux.md", "Nul.txt", "COM1", "com9.log", "lpt1", "LPT9", "con .txt"} {
+		if !IsWindowsReservedName(r) {
+			t.Fatalf("IsWindowsReservedName(%q) = false, want true", r)
+		}
+	}
+	for _, ok := range []string{"", "con-bot", "com10", "lpt0", "nul-helper", "readme.md"} {
+		if IsWindowsReservedName(ok) {
+			t.Fatalf("IsWindowsReservedName(%q) = true, want false", ok)
+		}
+	}
+	stripCases := [][2]string{
+		{`\\?\C:\dev\repo`, `C:\dev\repo`},
+		{`\\.\D:\a\b`, `D:\a\b`},
+		{`\\?/C:/Users/me/repo`, `C:/Users/me/repo`},
+		{`\\?\UNC\server\share\dir`, `\\server\share\dir`},
+		{`\\.\unc\wsl$\Ubuntu\home\me`, `\\wsl$\Ubuntu\home\me`},
+		{`//?/UNC/wsl.localhost/Ubuntu/home`, `\\wsl.localhost/Ubuntu/home`},
+		{`\\?/UNC/wsl.localhost/Ubuntu/home`, `\\wsl.localhost/Ubuntu/home`},
+		{`\\?\wsl.localhost\Ubuntu\home\me`, `\\wsl.localhost\Ubuntu\home\me`},
+		{`\\.\wsl$\Ubuntu\home\me`, `\\wsl$\Ubuntu\home\me`},
+		{`\\.\pipe\neowarp-ipc`, `\\.\pipe\neowarp-ipc`},
+		{`\\?\Volume{1234}\file`, `\\?\Volume{1234}\file`},
+		{`C:\dev\repo`, `C:\dev\repo`},
+	}
+	for _, tc := range stripCases {
+		if got := StripWinExtendedPrefix(tc[0]); got != tc[1] {
+			t.Fatalf("StripWinExtendedPrefix(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
+	if !HasWinExtendedPrefix(`\\.\pipe\demo`) || !HasWinExtendedPrefix(`//?/C:/a`) || HasWinExtendedPrefix(`\\server\share`) {
+		t.Fatal("HasWinExtendedPrefix classification mismatch")
+	}
+}
+
+func TestLockPathSerializesAndReclaims(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "state.json")
+	aliases := []string{target, filepath.Join(dir, ".", "state.json")}
+	if runtime.GOOS == "windows" {
+		aliases = append(aliases, strings.ToUpper(target), `\\?\`+target)
+	}
+	var active, maxActive int32
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(lockTarget string) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				unlock := LockPath(lockTarget)
+				if cur := atomic.AddInt32(&active, 1); cur > atomic.LoadInt32(&maxActive) {
+					atomic.StoreInt32(&maxActive, cur)
+				}
+				atomic.AddInt32(&active, -1)
+				unlock()
+				unlock()
+			}
+		}(aliases[i%len(aliases)])
+	}
+	wg.Wait()
+	if got := atomic.LoadInt32(&maxActive); got != 1 {
+		t.Fatalf("LockPath allowed %d concurrent holders, want 1", got)
+	}
+	pathLocksMu.Lock()
+	remaining := len(pathLocks)
+	pathLocksMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("pathLocks retained %d idle entries after unlock, want 0", remaining)
 	}
 }

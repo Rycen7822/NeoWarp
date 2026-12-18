@@ -175,7 +175,7 @@ func IsSafeSkillDocument(relPath string) bool {
 		return false
 	}
 	for _, s := range segs {
-		if s == "" || s == "." || s == ".." || strings.HasPrefix(s, ".") {
+		if s == "" || s == "." || s == ".." || strings.HasPrefix(s, ".") || pathguard.IsWindowsReservedName(s) {
 			return false
 		}
 	}
@@ -186,11 +186,15 @@ func IsSafeSkillDocument(relPath string) bool {
 	return reSkillDocExt.MatchString(base)
 }
 
+func isSafeSlug(s string) bool {
+	return reSafeSlug.MatchString(s) && !pathguard.IsWindowsReservedName(s)
+}
+
 // SanitizeSkillMD rebuilds a SKILL.md document keeping ONLY frontmatter name
 // (matching expectedName) and optional plain-string description, dropping all
 // privilege/tool/hook keys and rejecting YAML aliases, anchors, or duplicate keys.
 func SanitizeSkillMD(text, expectedName string) (string, []string, bool) {
-	if !reSafeSlug.MatchString(expectedName) {
+	if !isSafeSlug(expectedName) {
 		return "", nil, false
 	}
 	norm := strings.ReplaceAll(text, "\r\n", "\n")
@@ -321,7 +325,7 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 	}
 	sort.Strings(skillNames)
 	for _, skillName := range dedupeSorted(skillNames) {
-		if !reSafeSlug.MatchString(skillName) {
+		if !isSafeSlug(skillName) {
 			notIncluded = append(notIncluded, skillName)
 			continue
 		}
@@ -356,7 +360,7 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 		topics := append([]string(nil), opts.IncludeMemoryTopics...)
 		sort.Strings(topics)
 		for _, topic := range dedupeSorted(topics) {
-			if !reSafeSlug.MatchString(topic) {
+			if !isSafeSlug(topic) {
 				notIncluded = append(notIncluded, "memory/"+topic+".md")
 				continue
 			}
@@ -670,7 +674,7 @@ func verifyDeclaredPackageParts(destRoot string, bot BotPackageV1, files []Trans
 	}
 	seenSkills := make(map[string]bool, len(bot.Skills))
 	for _, s := range bot.Skills {
-		if !reSafeSlug.MatchString(s.Name) || seenSkills[s.Name] {
+		if !isSafeSlug(s.Name) || seenSkills[s.Name] {
 			return ErrPackageInvalid
 		}
 		seenSkills[s.Name] = true
@@ -750,7 +754,7 @@ func validatePackageRelPath(rel string) (string, error) {
 		return "", ErrPackagePathDisallowed
 	}
 	for _, seg := range strings.Split(rel, "/") {
-		if seg == "" || seg == "." || seg == ".." {
+		if seg == "" || seg == "." || seg == ".." || pathguard.IsWindowsReservedName(seg) {
 			return "", ErrPackagePathDisallowed
 		}
 	}
@@ -764,7 +768,7 @@ func validatePackageRelPath(rel string) (string, error) {
 	}
 	if strings.HasPrefix(rel, "memory/") && strings.HasSuffix(rel, ".md") {
 		topic := strings.TrimSuffix(strings.TrimPrefix(rel, "memory/"), ".md")
-		if reSafeSlug.MatchString(topic) && !strings.Contains(topic, "/") {
+		if isSafeSlug(topic) && !strings.Contains(topic, "/") {
 			return "memory", nil
 		}
 		return "", ErrPackagePathDisallowed
@@ -772,7 +776,7 @@ func validatePackageRelPath(rel string) (string, error) {
 	if strings.HasPrefix(rel, "skills/") {
 		rest := strings.TrimPrefix(rel, "skills/")
 		skillName, inner, ok := strings.Cut(rest, "/")
-		if ok && reSafeSlug.MatchString(skillName) && IsSafeSkillDocument(inner) {
+		if ok && isSafeSlug(skillName) && IsSafeSkillDocument(inner) {
 			return "skill:" + skillName, nil
 		}
 	}

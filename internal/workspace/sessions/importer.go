@@ -10,10 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
@@ -117,9 +115,8 @@ func Import020(sourcePath, dataDir string, opts ImportOptions) (ImportResult, er
 
 	statePath := filepath.Join(absDest, ImportStateFileName)
 	catalogPath := filepath.Join(absDest, CatalogFileName)
-	storeMu := storeLockFor(catalogPath)
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	unlock := pathguard.LockPath(catalogPath)
+	defer unlock()
 	if prevState, err := readImportState(statePath); err == nil {
 		if prevFile, cerr := readCatalogFile(catalogPath); cerr == nil {
 			if prevState.SourceSHA256 == srcSHA || !opts.Force {
@@ -604,29 +601,6 @@ func HiddenSessionCount(catalog domain.Catalog, now time.Time, active map[string
 	return hidden
 }
 
-var (
-	storeLocksMu sync.Mutex
-	storeLocks   = make(map[string]*sync.Mutex)
-)
-
-func storeLockFor(catalogPath string) *sync.Mutex {
-	key := filepath.Clean(catalogPath)
-	if abs, err := filepath.Abs(key); err == nil {
-		key = abs
-	}
-	if runtime.GOOS == "windows" {
-		key = strings.ToLower(key)
-	}
-	storeLocksMu.Lock()
-	mu := storeLocks[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		storeLocks[key] = mu
-	}
-	storeLocksMu.Unlock()
-	return mu
-}
-
 // Store manages the ADE-isolated catalog.json and import_state.json.
 type Store struct {
 	dataDir string
@@ -661,33 +635,29 @@ func (s *Store) saveLocked(file CatalogFile) error {
 
 // Load reads catalog.json from dataDir, returning an empty CatalogFile if absent.
 func (s *Store) Load() (CatalogFile, error) {
-	mu := storeLockFor(s.catalogPath())
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := pathguard.LockPath(s.catalogPath())
+	defer unlock()
 	return s.loadLocked()
 }
 
 // Save atomically persists CatalogFile to catalog.json.
 func (s *Store) Save(file CatalogFile) error {
-	mu := storeLockFor(s.catalogPath())
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := pathguard.LockPath(s.catalogPath())
+	defer unlock()
 	return s.saveLocked(file)
 }
 
 // ImportState reads import_state.json if present.
 func (s *Store) ImportState() (ImportState, error) {
-	mu := storeLockFor(s.catalogPath())
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := pathguard.LockPath(s.catalogPath())
+	defer unlock()
 	return readImportState(filepath.Join(s.dataDir, ImportStateFileName))
 }
 
 // ToggleProjectPin flips Pinned on projectID and saves atomically.
 func (s *Store) ToggleProjectPin(projectID string) (CatalogFile, error) {
-	mu := storeLockFor(s.catalogPath())
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := pathguard.LockPath(s.catalogPath())
+	defer unlock()
 	doc, err := s.loadLocked()
 	if err != nil {
 		return CatalogFile{}, err
@@ -711,9 +681,8 @@ func (s *Store) ToggleProjectPin(projectID string) (CatalogFile, error) {
 
 // ToggleSessionPin flips Pinned on sessionID inside projectID and saves atomically.
 func (s *Store) ToggleSessionPin(projectID, sessionID string) (CatalogFile, error) {
-	mu := storeLockFor(s.catalogPath())
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := pathguard.LockPath(s.catalogPath())
+	defer unlock()
 	doc, err := s.loadLocked()
 	if err != nil {
 		return CatalogFile{}, err
@@ -742,9 +711,8 @@ func (s *Store) ToggleSessionPin(projectID, sessionID string) (CatalogFile, erro
 
 // SetShowHistory updates and persists the ShowHistory toggle.
 func (s *Store) SetShowHistory(show bool) (CatalogFile, error) {
-	mu := storeLockFor(s.catalogPath())
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := pathguard.LockPath(s.catalogPath())
+	defer unlock()
 	doc, err := s.loadLocked()
 	if err != nil {
 		return CatalogFile{}, err
