@@ -8,6 +8,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -103,12 +104,9 @@ func projectBadgeColor(raw string) s.Color {
 	return c
 }
 
-func badgeInkColor(bg s.Color) s.Color {
-	luma := (299*int(bg.R) + 587*int(bg.G) + 114*int(bg.B)) / 1000
-	if luma > 165 {
-		return s.RGBA(15, 17, 21, 0.94)
-	}
-	return s.RGBA(255, 255, 255, 0.96)
+func badgeInkColor(p theme.DerivedPalette, bg s.Color) s.Color {
+	bgRGBA := theme.RGBA{R: bg.R, G: bg.G, B: bg.B, A: 255}
+	return kit.Color(theme.PickContrastingColor(bgRGBA, p.Raw.Background, p.TextMain))
 }
 
 func loadAvatarBitmap(filePath string) *ui.Bitmap {
@@ -140,31 +138,31 @@ func loadAvatarBitmap(filePath string) *ui.Bitmap {
 	return bmp
 }
 
-// RenderProjectAvatar renders the 16x16 rounded 4px Orca-style project mark
+// RenderProjectAvatar renders the 18x18 rounded 5px Orca-style project mark
 // supporting colored letters monogram, lucide icon, emoji, or image file path.
 func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeColor string) ui.Element {
 	bg := projectBadgeColor(badgeColor)
-	ink := badgeInkColor(bg)
+	ink := badgeInkColor(t.Palette, bg)
 	kind := strings.ToLower(strings.TrimSpace(iconKind))
 	val := strings.TrimSpace(iconValue)
 
 	if kind == coreprojects.IconKindImage {
 		if bmp := loadAvatarBitmap(val); bmp != nil {
 			return ui.Box().Style(
-				s.Size(16),
-				s.Radius(4),
+				s.Size(18),
+				s.Radius(5),
 				s.Overflow(s.Clip),
 				s.NoShrink(true),
 			).Children(func() {
-				ui.Image(bmp).Style(s.Size(16), s.Radius(4))
+				ui.Image(bmp).Style(s.Size(18), s.Radius(5))
 			})
 		}
 	}
 
 	if kind == coreprojects.IconKindEmoji && val != "" {
 		return ui.Row().Style(
-			s.Size(16),
-			s.Radius(4),
+			s.Size(18),
+			s.Radius(5),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Background(kit.Color(t.Palette.Surface2)),
@@ -180,8 +178,8 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 
 	if kind == coreprojects.IconKindLucide {
 		return ui.Row().Style(
-			s.Size(16),
-			s.Radius(4),
+			s.Size(18),
+			s.Radius(5),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Background(bg),
@@ -199,13 +197,13 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 	if runes := []rune(letters); len(runes) > 2 {
 		letters = string(runes[:2])
 	}
-	fontSz := float32(9)
+	fontSz := float32(9.5)
 	if len([]rune(letters)) == 1 {
-		fontSz = 10
+		fontSz = 10.5
 	}
 	return ui.Row().Style(
-		s.Size(16),
-		s.Radius(4),
+		s.Size(18),
+		s.Radius(5),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Background(bg),

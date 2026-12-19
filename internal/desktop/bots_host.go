@@ -341,6 +341,17 @@ func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens, onCollapse func()) {
 		Tokens:     tokens,
 		Module:     mod,
 		OnCollapse: onCollapse,
+		ActiveSurface: func() bool {
+			return sh.mode != nil && sh.mode.Get() == ModeSplit &&
+				sh.inspector != nil && sh.inspector.Get() == PaneBotHome &&
+				!mod.State.ChiefOfStaffOpen.Get()
+		},
+		ActiveChatKey: func() string {
+			if sh.activeChatTab == nil {
+				return ""
+			}
+			return strings.TrimPrefix(sh.activeChatTab.Get(), chatTabPrefix)
+		},
 	})
 }
 
@@ -372,27 +383,31 @@ func (sh *Shell) renderNewBotWizardOverlay(tokens kit.Tokens) {
 			}
 			return
 		}
-		if !mod.State.WizardOpen.Get() {
-			mod.State.ResetWizardDraft()
-			return
-		}
 		ui.Untrack(func() struct{} {
-			ui.Box().Style(
-				s.Position(s.Absolute),
-				s.Top(0),
-				s.Right(0),
-				s.Bottom(0),
-				s.Left(0),
-				s.ZIndex(60),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Background(kit.Color(p.UnfocusedHeaderDim)),
-			).Children(func() {
-				ui.Box().Style(s.Width(540), s.MaxWidth(s.Percent(92))).Children(func() {
-					botsui.CreationWizardView(botsui.WizardProps{
-						Tokens: tokens,
-						Module: mod,
-					})
+			ui.Watch(mod.State.WizardOpen.Get, func(open, prev bool) {
+				if !open && prev {
+					mod.State.ResetWizardDraft()
+				}
+			})
+			ui.DialogBase(mod.State.WizardOpen, func(backdrop, panel ui.Element) {
+				backdrop.Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.ZIndex(60),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Padding(24),
+					s.Background(kit.DialogScrim(p)),
+				)
+				panel.Style(
+					s.Width(s.Fill),
+					s.MaxWidth(540),
+					s.MaxHeight(680),
+					s.Background(s.Transparent),
+				)
+				botsui.CreationWizardView(botsui.WizardProps{
+					Tokens: tokens,
+					Module: mod,
 				})
 			})
 			return struct{}{}

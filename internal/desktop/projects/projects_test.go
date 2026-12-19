@@ -537,3 +537,76 @@ func TestProjectsDialogsWSLRefusalNonGitAndNewWorkspace(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+func TestDialogsSingleFooterAutoFocusAndLightRender(t *testing.T) {
+	lightPal := theme.DefaultDeriver().Derive(theme.LightInput())
+	toks := kit.ResolveTokens(kit.Tokens{
+		Palette: lightPal,
+		Ruler:   theme.DefaultLayoutRuler(),
+	})
+	st := NewState()
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"}},
+		Projects: []rpcv1.Project{{
+			ID: "p-git", DisplayName: "NeoWarp", Kind: coreprojects.ProjectKindGit,
+			IconKind: coreprojects.IconKindLetters, IconValue: "NW",
+		}},
+		HostSetups: []rpcv1.ProjectHostSetup{{
+			ID: "hs-1", ProjectID: "p-git", EnvID: "local", RootPath: `D:\dev\NeoWarp`, DefaultBaseRef: "main",
+		}},
+	})
+	st.SetSSHCandidates([]rpcv1.SSHConfigCandidate{{
+		Alias:  "gpu-box",
+		Config: rpcv1.SSHConfig{Host: "10.0.0.5", User: "dev"},
+	}})
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(960), s.Height(720)).Children(func() {
+			Panel(Props{Tokens: toks, State: st})
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	st.OpenSSHHostDialog()
+	tt.Frame()
+	doneCount := 0
+	for _, txt := range tt.Texts() {
+		if txt == "Done" {
+			doneCount++
+		}
+	}
+	if doneCount != 1 {
+		t.Fatalf("SSH Import tab rendered %d Done buttons, want 1; texts=%v", doneCount, tt.Texts())
+	}
+	if err := tt.Click("Manual SSH host tab"); err != nil {
+		t.Fatalf("switch to manual SSH tab: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Done") {
+		t.Fatalf("SSH Manual tab must not render Done button alongside Cancel/Save; texts=%v", tt.Texts())
+	}
+	if !tt.Focused("SSH host address") {
+		t.Fatal("expected SSH Host input auto-focused on Manual tab")
+	}
+	st.CloseSSHHostDialog()
+	tt.Frame()
+
+	st.OpenAddProject("local", AddModeBrowse, "")
+	tt.Frame()
+	if !tt.Focused("Project directory path") {
+		t.Fatal("expected Add Project Directory path input auto-focused on open")
+	}
+	st.CloseAddProject()
+	tt.Frame()
+
+	st.OpenNewWorkspace("p-git", "local")
+	tt.Frame()
+	if !tt.Focused("Workspace name") {
+		t.Fatal("expected New Workspace name input auto-focused on open")
+	}
+	st.NewWorkspaceOpen.Set(false)
+	tt.Frame()
+
+	assertReactiveClean(t, tt)
+}

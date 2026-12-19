@@ -124,10 +124,15 @@ func CategoryColor(p theme.DerivedPalette, cat FileCategory) theme.RGBA {
 	case CategoryLog:
 		return p.TextHint
 	case CategoryTable:
-		return p.Raw.Accent
+		return p.UIAccentFill()
 	case CategoryArchive:
 		return p.StatusWarning
 	default:
 		return p.TextSub
 	}
+}
+
+// CategoryIconColor returns a WCAG non-text contrast-checked tint for cat on surface.
+func CategoryIconColor(p theme.DerivedPalette, cat FileCategory, surface theme.RGBA) theme.RGBA {
+	return theme.ForegroundColorWithMinimumContrast(CategoryColor(p, cat), surface, theme.MinContrastNonText)
 }

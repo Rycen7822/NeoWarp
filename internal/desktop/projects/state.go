@@ -68,6 +68,7 @@ type Row struct {
 	Hidden         bool
 	Collapsed      bool
 	ShowEnvBadge   bool
+	IsFirst        bool
 	WorkspaceCount int
 }
 
@@ -449,7 +450,7 @@ func (st *State) VisibleRows() []Row {
 	sortProjects(projects, sortMode, latestByProj)
 
 	rows := make([]Row, 0, len(projects)+len(snap.Workspaces)*2)
-	for _, proj := range projects {
+	for i, proj := range projects {
 		wsList := wsByProj[proj.ID]
 		collapsed := st.CollapsedProjects != nil && st.CollapsedProjects.Has(proj.ID)
 		rows = append(rows, Row{
@@ -463,6 +464,7 @@ func (st *State) VisibleRows() []Row {
 			Title:          proj.DisplayName,
 			Hidden:         isProjectHidden(proj),
 			Collapsed:      collapsed,
+			IsFirst:        i == 0,
 			WorkspaceCount: len(wsList),
 		})
 		if collapsed {
@@ -666,6 +668,7 @@ func buildStatusGroupedRows(
 			Kind:           RowStatusHeader,
 			Key:            "status:" + b.key,
 			Title:          b.title,
+			IsFirst:        len(rows) == 0,
 			WorkspaceCount: len(b.list),
 		})
 		for _, ws := range b.list {

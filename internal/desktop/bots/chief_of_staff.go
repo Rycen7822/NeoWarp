@@ -32,7 +32,9 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 
 	root.Children(func() {
 		botsPanelHeader(t, func() {
-			icons.Render(icons.Agent, 14)
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Agent, 14)
+			})
 			ui.Text("Chief of Staff").Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
@@ -154,10 +156,11 @@ func renderDigestBucket(
 				botsCardAttrs(
 					t,
 					s.Align(s.Center),
-					s.Gap(6),
-					s.Padding(6, 8),
+					s.Gap(8),
+					s.Padding(8, 10),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(kit.Color(p.Surface2))),
+					kit.FocusRing(t),
 				)...,
 			)
 			row.OnClick(func() {

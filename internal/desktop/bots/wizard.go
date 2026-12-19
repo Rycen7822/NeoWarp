@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -37,16 +38,31 @@ func CreationWizardView(props WizardProps) ui.Element {
 	selectedTpl := draft.selectedTpl
 	selectedSkills := draft.selectedSkills
 
+	closeWizard := func() {
+		mod.State.WizardOpen.Set(false)
+		mod.State.ResetWizardDraft()
+	}
+	focusedName := false
+
 	root := ui.Column().Role(ui.RoleDialog).Label("New bot wizard").Style(
 		s.Width(s.Fill),
+		s.MaxHeight(680),
 		s.Padding(16, 20),
 		s.Gap(12),
 		s.Radius(pad+4),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
 		s.BorderColor(kit.Color(p.Outline)),
-		s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: kit.Color(p.UnfocusedHeaderDim)}),
+		kit.DialogShadow(p),
+		s.Overflow(s.Clip),
 	)
+	root.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			closeWizard()
+			return true
+		}
+		return false
+	})
 
 	root.Children(func() {
 		ui.Dynamic(func() {
@@ -56,91 +72,101 @@ func CreationWizardView(props WizardProps) ui.Element {
 				return
 			}
 
-			closeWizard := func() {
-				mod.State.WizardOpen.Set(false)
-				mod.State.ResetWizardDraft()
-			}
 			kit.DialogHeader(t, icons.Agent, "Create New Bot", "Close new bot wizard", closeWizard)
 
-			curMode := modeSig.Get()
-			kit.SegmentedControl(kit.SegmentedProps{
-				Tokens:   t,
-				Label:    "Bot creation mode",
-				Selected: curMode,
-				Options: []kit.SegmentedOption{
-					{ID: "blank", Label: "Blank", A11y: "Wizard mode blank"},
-					{ID: "template", Label: "Starter Template", A11y: "Wizard mode template"},
-					{ID: "import", Label: "Import Plan", A11y: "Wizard mode import"},
-				},
-				OnSelect: func(id string) {
-					prevMode := modeSig.Peek()
-					modeSig.Set(id)
-					if id == "template" {
-						if prevMode != "template" && strings.TrimSpace(nameSig.Peek()) == "" {
-							curID := selectedTpl.Peek()
-							for _, tpl := range templates {
-								if tpl.ID == curID {
-									applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
-									break
-								}
-							}
-						}
-					} else if prevMode == "template" {
-						clearTemplateDefaults(templates, nameSig, purposeSig)
-					}
-				},
-			})
-
-			switch curMode {
-			case "template":
-				renderTemplatePicker(t, templates, selectedTpl, selectedSkills, nameSig, agentSig, purposeSig)
-			case "import":
-				renderImportPlanCard(t, mod.State.ImportPlan.Get(), nameSig)
-			}
-
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				kit.FieldLabel(t, "Bot name")
-				ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer").Label("Wizard bot name").Style(
-					kit.InputAttrs(t)...,
-				)
-			})
-
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				kit.FieldLabel(t, "Agent CLI")
-				curAgent := agentSig.Get()
-				opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
-				for _, ag := range botAgentChoices {
-					opts = append(opts, kit.SegmentedOption{
-						ID:    ag,
-						Label: botAgentDisplayName(ag),
-						A11y:  "Wizard agent " + ag,
-						Icon:  botAgentIconName(ag),
-					})
-				}
+			ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(12)).Children(func() {
+				curMode := modeSig.Get()
 				kit.SegmentedControl(kit.SegmentedProps{
 					Tokens:   t,
-					Label:    "Wizard agent CLI",
-					Selected: curAgent,
-					Compact:  true,
-					Options:  opts,
-					OnSelect: func(id string) { agentSig.Set(id) },
+					Label:    "Bot creation mode",
+					Selected: curMode,
+					Options: []kit.SegmentedOption{
+						{ID: "blank", Label: "Blank", A11y: "Wizard mode blank"},
+						{ID: "template", Label: "Starter Template", A11y: "Wizard mode template"},
+						{ID: "import", Label: "Import Plan", A11y: "Wizard mode import"},
+					},
+					OnSelect: func(id string) {
+						prevMode := modeSig.Peek()
+						modeSig.Set(id)
+						if id == "template" {
+							if prevMode != "template" && strings.TrimSpace(nameSig.Peek()) == "" {
+								curID := selectedTpl.Peek()
+								for _, tpl := range templates {
+									if tpl.ID == curID {
+										applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
+										break
+									}
+								}
+							}
+						} else if prevMode == "template" {
+							clearTemplateDefaults(templates, nameSig, purposeSig)
+						}
+					},
 				})
-			})
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				kit.FieldLabel(t, "Purpose / instructions")
-				ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?").Label("Wizard purpose").Style(
-					kit.InputAttrs(t)...,
-				)
-			})
+				switch curMode {
+				case "template":
+					renderTemplatePicker(t, templates, selectedTpl, selectedSkills, nameSig, agentSig, purposeSig)
+				case "import":
+					renderImportPlanCard(t, mod.State.ImportPlan.Get(), nameSig)
+				}
 
-			if errMsg := errSig.Get(); errMsg != "" {
-				ui.Text(errMsg).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.StatusError)),
-				)
-			}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					kit.FieldLabel(t, "Bot name")
+					nameIn := ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer")
+					nameIn.Label("Wizard bot name").Style(kit.InputAttrs(t)...)
+					nameIn.OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEscape && k.Mods == 0 {
+							closeWizard()
+							return true
+						}
+						return false
+					})
+					if !focusedName {
+						focusedName = true
+						nameIn.AutoFocus()
+					}
+				})
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					kit.FieldLabel(t, "Agent CLI")
+					curAgent := agentSig.Get()
+					opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
+					for _, ag := range botAgentChoices {
+						opts = append(opts, kit.SegmentedOption{
+							ID:    ag,
+							Label: botAgentDisplayName(ag),
+							A11y:  "Wizard agent " + ag,
+							Icon:  botAgentIconName(ag),
+						})
+					}
+					kit.SegmentedControl(kit.SegmentedProps{
+						Tokens:   t,
+						Label:    "Wizard agent CLI",
+						Selected: curAgent,
+						Compact:  true,
+						Options:  opts,
+						OnSelect: func(id string) { agentSig.Set(id) },
+					})
+				})
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					kit.FieldLabel(t, "Purpose / instructions")
+					purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?")
+					purposeIn.Label("Wizard purpose").Style(kit.InputAttrs(t)...)
+					purposeIn.OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEscape && k.Mods == 0 {
+							closeWizard()
+							return true
+						}
+						return false
+					})
+				})
+
+				if errMsg := errSig.Get(); errMsg != "" {
+					renderWizardErrorBanner(t, errMsg)
+				}
+			})
 
 			kit.DialogFooter(t, nil, func() {
 				kit.Button(kit.ButtonProps{
@@ -269,7 +295,6 @@ func renderTemplatePicker(
 	purposeSig *ui.Signal[string],
 ) {
 	p := t.Palette
-	r := t.Ruler
 	curID := selectedTpl.Get()
 
 	tplOpts := make([]kit.SegmentedOption, 0, len(templates))
@@ -280,21 +305,24 @@ func renderTemplatePicker(
 			A11y:  "Template " + tpl.ID,
 		})
 	}
-	kit.SegmentedControl(kit.SegmentedProps{
-		Tokens:   t,
-		Label:    "Starter template",
-		Selected: curID,
-		Compact:  true,
-		Options:  tplOpts,
-		OnSelect: func(id string) {
-			selectedTpl.Set(id)
-			for _, tpl := range templates {
-				if tpl.ID == id {
-					applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
-					break
+	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		kit.FieldLabel(t, "Template")
+		kit.SegmentedControl(kit.SegmentedProps{
+			Tokens:   t,
+			Label:    "Starter template",
+			Selected: curID,
+			Compact:  true,
+			Options:  tplOpts,
+			OnSelect: func(id string) {
+				selectedTpl.Set(id)
+				for _, tpl := range templates {
+					if tpl.ID == id {
+						applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
+						break
+					}
 				}
-			}
-		},
+			},
+		})
 	})
 
 	for _, tpl := range templates {
@@ -309,12 +337,7 @@ func renderTemplatePicker(
 		if len(tpl.Skills) > 0 {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Gap(6),
-				s.Radius(float32(r.ControlRadius)+2),
-				s.Background(kit.Color(p.Raw.Background)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
+				s.Gap(4),
 			).Children(func() {
 				kit.FieldLabel(t, "Included skills")
 				for _, sk := range tpl.Skills {
@@ -324,11 +347,13 @@ func renderTemplatePicker(
 						s.Width(s.Fill),
 						s.Align(s.Center),
 						s.Gap(8),
-						s.Padding(3, 4),
-						s.Radius(4),
+						s.Padding(4, 6),
+						s.Radius(5),
+						s.Background(s.Transparent),
+						s.BorderWidth(0),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.Surface2))),
-						kit.FocusRing(t),
+						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+						kit.FocusRingShadow(t),
 					)
 					row.OnClick(func() {
 						selectedSkills.Toggle(skill.Name)
@@ -337,8 +362,8 @@ func renderTemplatePicker(
 						boxBg := kit.Color(p.Surface2)
 						boxBorder := kit.Color(p.Outline)
 						if checked {
-							boxBg = kit.Color(p.Raw.Accent)
-							boxBorder = kit.Color(p.Raw.Accent)
+							boxBg = kit.AccentFill(p)
+							boxBorder = boxBg
 						}
 						ui.Box().Style(
 							s.Size(15),
@@ -348,7 +373,7 @@ func renderTemplatePicker(
 							s.Background(boxBg),
 							s.BorderWidth(1),
 							s.BorderColor(boxBorder),
-							s.TextColor(kit.Color(p.AccentText)),
+							s.TextColor(kit.AccentOnFill(p)),
 							s.NoShrink(true),
 						).Children(func() {
 							if checked {
@@ -373,31 +398,42 @@ func renderTemplatePicker(
 func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Signal[string]) {
 	p := t.Palette
 	if plan == nil {
-		ui.Row().Style(
+		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(8),
 			s.Padding(10, 12),
-			s.Radius(float32(t.Ruler.ControlRadius)+2),
-			s.Background(kit.Color(p.Raw.Background)),
-			s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			s.Gap(5),
+			s.Radius(8),
+			s.Background(kit.Color(p.TextMain).Alpha(0.045)),
+			s.BorderWidth(0),
 		).Children(func() {
-			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.File, 14)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.File, 14)
+				})
+				ui.Text("Import an existing bot configuration").Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
 			})
-			ui.Text("Open an existing bot folder or config to preview an import plan here.").Style(
+			ui.Text("Supports Orca, OpenBot, OpenClaw, and Hermes bot folders. Schedules import disabled and secret files are automatically excluded.").Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
-				s.Grow(1),
-				s.MinWidth(0),
 			)
 		})
 		return
 	}
 	ui.Column().Role(ui.RoleGroup).Label("Import plan preview").Style(
-		botsCardAttrs(t, s.Padding(8), s.Gap(4), s.Background(kit.Color(p.Surface2)))...,
+		s.Width(s.Fill),
+		s.Padding(10, 12),
+		s.Gap(4),
+		s.Radius(8),
+		s.Background(kit.Color(p.TextMain).Alpha(0.05)),
+		s.BorderWidth(0),
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: plan.SourceKind, Tone: kit.BadgeAccent})
@@ -462,11 +498,7 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 			})
 		}
 		if kick.ErrorText != "" {
-			ui.Text(kick.ErrorText).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.StatusError)),
-			)
+			renderWizardErrorBanner(t, kick.ErrorText)
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				actionChip(t, "Retry", "Retry bot kickoff", chipPrimary, func() {
 					mod.actions().RetryKickoff(kick.BotID)
@@ -477,5 +509,31 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 				})
 			})
 		}
+	})
+}
+
+func renderWizardErrorBanner(t kit.Tokens, msg string) {
+	p := t.Palette
+	r := t.Ruler
+	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
+	ui.Row().Role(ui.RoleAlert).Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(8, 10),
+		s.Radius(float32(r.ControlRadius)+2),
+		s.Background(kit.Color(p.StatusError).Alpha(0.12)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
+	).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Error, 14)
+		})
+		ui.Text(msg).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(errFg)),
+			s.Grow(1),
+		)
 	})
 }

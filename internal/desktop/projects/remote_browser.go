@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
@@ -76,6 +77,7 @@ func dlgErrorBanner(t kit.Tokens, msg string) {
 	}
 	p := t.Palette
 	r := t.Ruler
+	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 	ui.Row().Role(ui.RoleAlert).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
@@ -86,13 +88,13 @@ func dlgErrorBanner(t kit.Tokens, msg string) {
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
 	).Children(func() {
-		ui.Box().Style(s.TextColor(kit.Color(p.StatusError)), s.NoShrink(true)).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Error, 14)
 		})
 		ui.Text(msg).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.StatusError)),
+			s.TextColor(kit.Color(errFg)),
 			s.Grow(1),
 		)
 	})
@@ -272,6 +274,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 				}
 				return false
 			})
+			in.AutoFocus()
 			dlgChip(t, "Go", "Open remote directory path", dlgChipNeutral, func() {
 				loadDir(props.EnvID.Peek(), strings.TrimSpace(pathInput.Peek()))
 			})
@@ -303,6 +306,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 						s.Radius(float32(r.ControlRadius)),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(kit.Color(p.Surface3))),
+						kit.FocusRing(t),
 					).OnClick(func() {
 						loadDir(props.EnvID.Peek(), crumb.Path)
 					})
@@ -414,6 +418,7 @@ func renderRemoteDirRow(t kit.Tokens, name, accessLabel string, onClick func()) 
 		s.Radius(float32(r.ControlRadius)),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.Surface2))),
+		kit.FocusRing(t),
 	).OnClick(onClick)
 	row.Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {

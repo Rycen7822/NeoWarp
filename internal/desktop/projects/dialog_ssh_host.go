@@ -8,6 +8,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
@@ -43,6 +44,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 		statusSig := ui.NewSignal("").OwnedWrite()
 
 		var closed atomic.Bool
+		lastFocusedTab := ""
 		ui.OnCleanup(func() { closed.Store(true) })
 
 		refresh := func() {
@@ -57,6 +59,57 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 			if props.Actions.RefreshCatalog != nil {
 				props.Actions.RefreshCatalog(st.ShowHidden.Peek())
 			}
+		}
+
+		submitManual := func() {
+			if busySig.Peek() || props.Actions.UpsertSSHHost == nil {
+				return
+			}
+			host := strings.TrimSpace(hostSig.Peek())
+			if host == "" {
+				errSig.Set("Host is required.")
+				return
+			}
+			port := 0
+			if rawPort := strings.TrimSpace(portSig.Peek()); rawPort != "" {
+				parsed, convErr := strconv.Atoi(rawPort)
+				if convErr != nil || parsed < 1 || parsed > 65535 {
+					errSig.Set("Port must be a number between 1 and 65535.")
+					return
+				}
+				port = parsed
+			}
+			busySig.Set(true)
+			errSig.Set("")
+			statusSig.Set("")
+			params := rpcv1.EnvSSHUpsertParams{
+				Label: strings.TrimSpace(labelSig.Peek()),
+				SSHConfig: rpcv1.SSHConfig{
+					Host:         host,
+					User:         strings.TrimSpace(userSig.Peek()),
+					Port:         port,
+					IdentityFile: strings.TrimSpace(identitySig.Peek()),
+					ProxyJump:    strings.TrimSpace(proxyJumpSig.Peek()),
+				},
+			}
+			props.Actions.UpsertSSHHost(params, func(saved rpcv1.Environment, err error) {
+				if closed.Load() {
+					return
+				}
+				busySig.Set(false)
+				if err != nil {
+					errSig.Set(err.Error())
+					return
+				}
+				labelSig.Set("")
+				hostSig.Set("")
+				userSig.Set("")
+				portSig.Set("")
+				identitySig.Set("")
+				proxyJumpSig.Set("")
+				statusSig.Set("Saved SSH host " + EnvBadgeLabel(saved) + ".")
+				refresh()
+			})
 		}
 
 		dlgHeader(t, icons.Terminal, "SSH Hosts", "Close SSH hosts dialog", func() {
@@ -86,10 +139,11 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 					dlgErrorBanner(t, msg)
 				}
 				if note := statusSig.Get(); note != "" {
+					okFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText)
 					ui.Text(note).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.StatusGreen)),
+						s.TextColor(kit.Color(okFg)),
 					)
 				}
 			})
@@ -97,6 +151,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 			ui.Dynamic(func() {
 				curTab := tabSig.Get()
 				if curTab == "import" {
+					lastFocusedTab = "import"
 					candidates := st.SSHCandidates.Get()
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 						dlgSectionLabel(t, "Entries from ~/.ssh/config")
@@ -144,13 +199,12 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 					})
 
 					if len(candidates) == 0 {
-						ui.Column().Style(dlgCardAttrs(t, s.Padding(10))...).Children(func() {
-							ui.Text("No concrete Host entries found in ~/.ssh/config.").Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.TextColor(kit.Color(p.TextSub)),
-							)
-						})
+						ui.Text("No concrete Host entries found in ~/.ssh/config.").Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.Padding(4, 0),
+						)
 					} else {
 						ui.Column().Style(
 							s.Width(s.Fill),
@@ -160,7 +214,15 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 						).Children(func() {
 							for _, c := range candidates {
 								cand := c
-								ui.Row().Style(dlgCardAttrs(t, s.Align(s.Center), s.Padding(6, 8), s.Gap(8))...).Children(func() {
+								ui.Row().Style(
+									s.Width(s.Fill),
+									s.Align(s.Center),
+									s.Padding(8, 10),
+									s.Gap(8),
+									s.Radius(7),
+									s.Background(kit.Color(p.TextMain).Alpha(0.045)),
+									s.BorderWidth(0),
+								).Children(func() {
 									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 										ui.Text(cand.Alias).Style(
 											kit.ApplyUIFont(t.UIFont),
@@ -176,7 +238,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 									if cand.AlreadyAdded {
 										kit.Badge(kit.BadgeProps{Tokens: t, Text: "Added", Tone: kit.BadgeMuted})
 									} else {
-										dlgChip(t, "Import", "Import SSH host "+cand.Alias, dlgChipActive, func() {
+										dlgChip(t, "Import", "Import SSH host "+cand.Alias, dlgChipNeutral, func() {
 											if busySig.Peek() || props.Actions.ImportSSHConfig == nil {
 												return
 											}
@@ -207,87 +269,45 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 					return
 				}
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					dlgSectionLabel(t, "Label (optional)")
-					ui.TextInput(labelSig).Placeholder("e.g. prod-gpu").Label("SSH host label").Style(dlgInputAttrs(t)...)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						dlgSectionLabel(t, "Label (optional)")
+						ui.TextInput(labelSig).Placeholder("e.g. prod-gpu").Label("SSH host label").Style(dlgInputAttrs(t)...)
+					})
 
-					dlgSectionLabel(t, "Host")
-					ui.TextInput(hostSig).Placeholder("e.g. 10.0.0.12 or prod.example.com").Label("SSH host address").Style(
-						dlgInputAttrs(t)...,
-					)
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						dlgSectionLabel(t, "Host")
+						hostIn := ui.TextInput(hostSig).Placeholder("e.g. 10.0.0.12 or prod.example.com")
+						hostIn.Label("SSH host address").Style(dlgInputAttrs(t)...)
+						if lastFocusedTab != "manual" {
+							lastFocusedTab = "manual"
+							hostIn.AutoFocus()
+						}
+					})
 
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 							dlgSectionLabel(t, "User (optional)")
 							ui.TextInput(userSig).Placeholder("ubuntu").Label("SSH user").Style(dlgInputAttrs(t)...)
 						})
-						ui.Column().Style(s.Width(110), s.Gap(4)).Children(func() {
+						ui.Column().Style(s.Width(110), s.NoShrink(true), s.Gap(5)).Children(func() {
 							dlgSectionLabel(t, "Port")
 							ui.TextInput(portSig).Placeholder("22").Label("SSH port").Style(dlgInputAttrs(t)...)
 						})
 					})
 
-					dlgSectionLabel(t, "Identity File (optional)")
-					ui.TextInput(identitySig).Placeholder("~/.ssh/id_ed25519").Label("SSH identity file").Style(
-						dlgInputAttrs(t)...,
-					)
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						dlgSectionLabel(t, "Identity File (optional)")
+						ui.TextInput(identitySig).Placeholder("~/.ssh/id_ed25519").Label("SSH identity file").Style(
+							dlgInputAttrs(t)...,
+						)
+					})
 
-					dlgSectionLabel(t, "ProxyJump (optional)")
-					ui.TextInput(proxyJumpSig).Placeholder("bastion.example.com").Label("SSH proxy jump").Style(
-						dlgInputAttrs(t)...,
-					)
-
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
-						dlgChip(t, "Save SSH host", "Save SSH host", dlgChipPrimary, func() {
-							if busySig.Peek() || props.Actions.UpsertSSHHost == nil {
-								return
-							}
-							host := strings.TrimSpace(hostSig.Peek())
-							if host == "" {
-								errSig.Set("Host is required.")
-								return
-							}
-							port := 0
-							if rawPort := strings.TrimSpace(portSig.Peek()); rawPort != "" {
-								parsed, convErr := strconv.Atoi(rawPort)
-								if convErr != nil || parsed < 1 || parsed > 65535 {
-									errSig.Set("Port must be a number between 1 and 65535.")
-									return
-								}
-								port = parsed
-							}
-							busySig.Set(true)
-							errSig.Set("")
-							statusSig.Set("")
-							params := rpcv1.EnvSSHUpsertParams{
-								Label: strings.TrimSpace(labelSig.Peek()),
-								SSHConfig: rpcv1.SSHConfig{
-									Host:         host,
-									User:         strings.TrimSpace(userSig.Peek()),
-									Port:         port,
-									IdentityFile: strings.TrimSpace(identitySig.Peek()),
-									ProxyJump:    strings.TrimSpace(proxyJumpSig.Peek()),
-								},
-							}
-							props.Actions.UpsertSSHHost(params, func(saved rpcv1.Environment, err error) {
-								if closed.Load() {
-									return
-								}
-								busySig.Set(false)
-								if err != nil {
-									errSig.Set(err.Error())
-									return
-								}
-								labelSig.Set("")
-								hostSig.Set("")
-								userSig.Set("")
-								portSig.Set("")
-								identitySig.Set("")
-								proxyJumpSig.Set("")
-								statusSig.Set("Saved SSH host " + EnvBadgeLabel(saved) + ".")
-								refresh()
-							})
-						})
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						dlgSectionLabel(t, "ProxyJump (optional)")
+						ui.TextInput(proxyJumpSig).Placeholder("bastion.example.com").Label("SSH proxy jump").Style(
+							dlgInputAttrs(t)...,
+						)
 					})
 				})
 			})
@@ -305,15 +325,23 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 				}
 				ui.Column().Style(
 					s.Width(s.Fill),
-					s.Gap(4),
-					s.Padding(8, 0, 0, 0),
+					s.Gap(6),
+					s.Padding(10, 0, 0, 0),
 					s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
 					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
 					dlgSectionLabel(t, "Saved SSH Hosts")
 					for _, env := range saved {
 						item := env
-						ui.Row().Style(dlgCardAttrs(t, s.Align(s.Center), s.Padding(6, 8), s.Gap(8))...).Children(func() {
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Align(s.Center),
+							s.Padding(8, 10),
+							s.Gap(8),
+							s.Radius(7),
+							s.Background(kit.Color(p.TextMain).Alpha(0.045)),
+							s.BorderWidth(0),
+						).Children(func() {
 							ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 								ui.Text(EnvBadgeLabel(item)).Style(
 									kit.ApplyUIFont(t.UIFont),
@@ -350,6 +378,37 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 							})
 						})
 					}
+				})
+			})
+		})
+
+		ui.Dynamic(func() {
+			if tabSig.Get() == "manual" {
+				kit.DialogFooter(t, nil, func() {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    "Cancel",
+						Label:   "Cancel SSH host",
+						Variant: kit.ButtonGhost,
+						OnClick: func() { st.CloseSSHHostDialog() },
+					})
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    "Save SSH host",
+						Label:   "Save SSH host",
+						Variant: kit.ButtonPrimary,
+						OnClick: submitManual,
+					})
+				})
+				return
+			}
+			kit.DialogFooter(t, nil, func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Done",
+					Label:   "Done SSH hosts",
+					Variant: kit.ButtonSecondary,
+					OnClick: func() { st.CloseSSHHostDialog() },
 				})
 			})
 		})

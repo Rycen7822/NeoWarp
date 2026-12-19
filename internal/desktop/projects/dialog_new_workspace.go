@@ -7,6 +7,7 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
@@ -98,6 +99,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 		var branchGen atomic.Int64
 		var modelGen atomic.Int64
 		var closed atomic.Bool
+		focusedPrimary := false
 		ui.OnCleanup(func() { closed.Store(true) })
 
 		loadBranches := func(projectID, envID string) {
@@ -387,7 +389,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 				}
 				renderWorkspacePathSection(
 					t, *selProj, setup, gitModeSig, nameSig, baseRefSig,
-					branchOverrideSig, advancedOpenSig, branchesSig, branchesLoadingSig,
+					branchOverrideSig, advancedOpenSig, branchesSig, branchesLoadingSig, &focusedPrimary,
 				)
 			})
 
@@ -497,6 +499,7 @@ func renderWorkspacePathSection(
 	advancedOpenSig *ui.Signal[bool],
 	branchesSig *ui.Signal[[]string],
 	branchesLoadingSig *ui.Signal[bool],
+	focusedPrimary *bool,
 ) {
 	p := t.Palette
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
@@ -512,9 +515,12 @@ func renderWorkspacePathSection(
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				dlgSectionLabel(t, "Workspace name (optional)")
-				ui.TextInput(nameSig).Placeholder(CompactPathTail(setup.RootPath)).Label("Folder workspace name").Style(
-					dlgInputAttrs(t)...,
-				)
+				in := ui.TextInput(nameSig).Placeholder(CompactPathTail(setup.RootPath))
+				in.Label("Folder workspace name").Style(dlgInputAttrs(t)...)
+				if focusedPrimary != nil && !*focusedPrimary {
+					*focusedPrimary = true
+					in.AutoFocus()
+				}
 			})
 			return
 		}
@@ -549,7 +555,12 @@ func renderWorkspacePathSection(
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 				dlgSectionLabel(t, "Workspace name (optional)")
-				ui.TextInput(nameSig).Placeholder("Auto-generated if blank").Label("Workspace name").Style(dlgInputAttrs(t)...)
+				in := ui.TextInput(nameSig).Placeholder("Auto-generated if blank")
+				in.Label("Workspace name").Style(dlgInputAttrs(t)...)
+				if focusedPrimary != nil && !*focusedPrimary {
+					*focusedPrimary = true
+					in.AutoFocus()
+				}
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 				refLabel := "Base branch"
@@ -561,12 +572,7 @@ func renderWorkspacePathSection(
 					branches := branchesSig.Get()
 					curRef := baseRefSig.Get()
 					if branchesLoadingSig.Get() {
-						ui.Text("Loading branches...").Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-							s.Padding(6, 2),
-						)
+						renderLoadingFieldShell(t, "Loading branches...")
 						return
 					}
 					if len(branches) > 0 {
@@ -701,10 +707,11 @@ func renderWorkspaceHarnessSection(
 		}
 
 		if mErr := modelsErrSig.Get(); mErr != "" {
+			warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
 			ui.Text(mErr).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.StatusWarning)),
+				s.TextColor(kit.Color(warnFg)),
 			)
 		}
 
@@ -716,12 +723,7 @@ func renderWorkspaceHarnessSection(
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 				dlgSectionLabel(t, "Model")
 				if modelsLoadingSig.Get() {
-					ui.Text("Loading models...").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.Padding(6, 2),
-					)
+					renderLoadingFieldShell(t, "Loading models...")
 				} else {
 					modelOpts := make([]kit.SelectOption, 0, len(choices)+1)
 					modelOpts = append(modelOpts, kit.SelectOption{ID: "", Label: "Default", Subtitle: "Use CLI default model"})
@@ -778,7 +780,7 @@ func renderWorkspaceHarnessSection(
 			for _, ef := range efforts {
 				effOpts = append(effOpts, kit.SegmentedOption{
 					ID:    ef,
-					Label: ef,
+					Label: formatEffortLabel(ef),
 					A11y:  "Select effort " + ef,
 				})
 			}
@@ -795,6 +797,46 @@ func renderWorkspaceHarnessSection(
 			})
 		}
 	})
+}
+
+func renderLoadingFieldShell(t kit.Tokens, text string) {
+	p := t.Palette
+	r := t.Ruler
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(32),
+		s.Align(s.Center),
+		s.Padding(0, 10),
+		s.Radius(float32(r.ControlRadius)+2),
+		s.Background(kit.Color(p.Raw.Background)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.7)),
+		s.Opacity(0.75),
+	).Children(func() {
+		ui.Text(text).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.SingleLine(true),
+		)
+	})
+}
+
+func formatEffortLabel(ef string) string {
+	switch strings.ToLower(strings.TrimSpace(ef)) {
+	case "low":
+		return "Low"
+	case "medium":
+		return "Medium"
+	case "high":
+		return "High"
+	case "xhigh":
+		return "XHigh"
+	case "max":
+		return "Max"
+	default:
+		return ef
+	}
 }
 
 func resolveWorkspaceSelection(

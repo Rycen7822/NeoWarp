@@ -69,13 +69,18 @@ func renderPanelCloseButton(t kit.Tokens, onClose func()) {
 		return
 	}
 	p := t.Palette
-	btn := ui.Row().Role(ui.RoleButton).Label("Close panel").Focusable().Style(
+	btn := ui.Row().Role(ui.RoleButton).Label("Close panel").Tooltip("Close panel").Focusable().Style(
+		s.Size(26),
 		s.Align(s.Center),
-		s.Padding(4),
+		s.Justify(s.Center),
 		s.Radius(float32(t.Ruler.ControlRadius)),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
 		s.TextColor(kit.Color(p.TextSub)),
-		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
+		kit.FocusRingShadow(t),
+		s.NoShrink(true),
 	)
 	btn.OnClick(onClose)
 	btn.Children(func() {
@@ -91,14 +96,20 @@ func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 			return
 		}
 		ui.Row().Role(ui.RoleStatus).Label("Bot status notice").Style(
-			botsCardAttrs(
-				t,
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(6, 10),
-				s.Background(kit.Color(p.Surface2)),
-			)...,
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(8, 12),
+			s.Radius(7),
+			s.Background(kit.Color(p.TextMain).Alpha(0.05)),
+			s.BorderWidth(0),
 		).Children(func() {
+			ui.Box().Style(
+				s.Size(6),
+				s.Radius(3),
+				s.Background(kit.AccentFill(p)),
+				s.NoShrink(true),
+			)
 			ui.Text(msg).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -106,8 +117,13 @@ func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 				s.Grow(1),
 				s.MinWidth(0),
 			)
-			actionChip(t, "Dismiss", "Dismiss bot notice", chipNeutral, func() {
-				mod.State.Notice.Set("")
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    "Dismiss",
+				Label:   "Dismiss bot notice",
+				Variant: kit.ButtonGhost,
+				Compact: true,
+				OnClick: func() { mod.State.Notice.Set("") },
 			})
 		})
 	})
@@ -116,14 +132,13 @@ func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 func botsPanelHeader(t kit.Tokens, children func()) {
 	p := t.Palette
 	r := t.Ruler
-	pad := float32(r.PanelRadius)
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(kit.HeaderHeight(r)),
 		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Gap(8),
-		s.Padding(0, pad*2),
+		s.Padding(0, 12),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -136,7 +151,7 @@ func botsCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
 	attrs := make([]s.Attr, 0, 5+len(extra))
 	attrs = append(attrs,
 		s.Width(s.Fill),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(8),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -162,7 +177,9 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32, onClose func(
 	}
 
 	botsPanelHeader(t, func() {
-		icons.Render(icons.Agent, 14)
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Agent, 14)
+		})
 		ui.Text(botName).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontWeight(s.Semibold),
@@ -172,9 +189,18 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32, onClose func(
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeWarning})
 		}
 		ui.Spacer()
-		actionChip(t, "Settings", "Open bot settings", chipNeutral, func() {
-			mod.State.SettingsPage.Set("root")
-			mod.State.SettingsOpen.Set(true)
+		kit.Button(kit.ButtonProps{
+			Tokens:   t,
+			Text:     "Settings",
+			Label:    "Open bot settings",
+			Icon:     icons.Settings,
+			IconSize: 12,
+			Variant:  kit.ButtonGhost,
+			Compact:  true,
+			OnClick: func() {
+				mod.State.SettingsPage.Set("root")
+				mod.State.SettingsOpen.Set(true)
+			},
 		})
 		renderPanelCloseButton(t, onClose)
 	})
@@ -223,9 +249,15 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 		})
 
 		if len(fold.Visible) == 0 {
-			kit.EmptyState(kit.EmptyStateProps{
-				Tokens:      t,
-				Description: "Nothing waiting on you.",
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(2, 0)).Children(func() {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Check, 13)
+				})
+				ui.Text("Nothing waiting on you.").Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
 			})
 			return
 		}
@@ -244,6 +276,7 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 				s.Radius(float32(r.ControlRadius)),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(kit.Color(p.Surface2))),
+				kit.FocusRing(t),
 			)
 			btn.OnClick(func() {
 				mod.State.NeedsExpanded.Set(!mod.State.NeedsExpanded.Peek())
@@ -253,7 +286,7 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.Raw.Accent.Solid())),
+					s.TextColor(kit.AccentFill(p)),
 				)
 			})
 		}
@@ -425,9 +458,10 @@ func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 						t,
 						s.Align(s.Center),
 						s.Gap(6),
-						s.Padding(6, 8),
+						s.Padding(8, 10),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(kit.Color(p.Surface2))),
+						kit.FocusRing(t),
 					)...,
 				)
 				row.OnClick(func() {
@@ -551,6 +585,16 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 				mod.actions().TriggerLookNow(botID)
 			})
 		})
+
+		if len(all) == 0 {
+			ui.Text("No suggestions yet. Click Look now to scan.").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Padding(2, 0),
+			)
+			return
+		}
 
 		for _, sg := range all {
 			sug := sg

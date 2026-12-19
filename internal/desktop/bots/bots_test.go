@@ -771,3 +771,55 @@ func TestBotSettingsRollsBackOptimisticStateOnRPCFailure(t *testing.T) {
 
 	assertBotsReactiveClean(t, tt)
 }
+
+func TestWizardAutoFocusEscapeAndSettingsRootBackToHome(t *testing.T) {
+	lightToks := kit.ResolveTokens(kit.Tokens{
+		Palette: theme.DefaultDeriver().Derive(theme.LightInput()),
+		Ruler:   theme.DefaultLayoutRuler(),
+	})
+
+	mod := NewModule(nil)
+	mod.State.WizardOpen.Set(true)
+	ttWiz := ui.NewTester(func() {
+		CreationWizardView(WizardProps{Tokens: lightToks, Module: mod})
+	}, 640, 820)
+	defer ttWiz.Close()
+	ttWiz.Frame()
+
+	if !ttWiz.Focused("Wizard bot name") {
+		t.Fatal("expected Wizard bot name auto-focused on open")
+	}
+	ttWiz.Type("ReviewBot")
+	ttWiz.Key(0, ui.KeyEscape)
+	ttWiz.Frame()
+	if mod.State.WizardOpen.Peek() {
+		t.Fatal("expected Escape to close wizard")
+	}
+	assertBotsReactiveClean(t, ttWiz)
+
+	modHome := NewModule(nil)
+	modHome.State.SelectedBotID.Set("bot-1")
+	modHome.State.Bots.Set([]BotSummary{{ID: "bot-1", Name: "Scout"}})
+	modHome.State.Settings.Set(BotSettingsData{BotID: "bot-1", Name: "Scout", Agent: "codex", PermissionMode: "ask"})
+	modHome.State.SettingsOpen.Set(true)
+	closedPanel := false
+	ttHome := ui.NewTester(func() {
+		HomePanelView(HomePanelProps{
+			Tokens:  lightToks,
+			Module:  modHome,
+			OnClose: func() { closedPanel = true },
+		})
+	}, 420, 900)
+	defer ttHome.Close()
+	ttHome.Frame()
+
+	if err := ttHome.Click("Back to bot home"); err != nil {
+		t.Fatalf("click Back to bot home on Settings root: %v", err)
+	}
+	ttHome.Frame()
+	if modHome.State.SettingsOpen.Peek() || closedPanel {
+		t.Fatalf("expected SettingsOpen=false and panel still open, got open=%v closed=%v",
+			modHome.State.SettingsOpen.Peek(), closedPanel)
+	}
+	assertBotsReactiveClean(t, ttHome)
+}

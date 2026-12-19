@@ -15,7 +15,7 @@ import (
 const (
 	treeIndentDIP   float32 = 16
 	chevronSizeDIP  float32 = 12
-	fileIconSizeDIP float32 = 15
+	fileIconSizeDIP float32 = 14
 	rustRowHeight   float32 = 26
 )
 
@@ -67,7 +67,7 @@ func Panel(props PanelProps) ui.Element {
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(kit.Color(p.Surface1)),
 		s.Overflow(s.Clip),
 	)
 
@@ -124,10 +124,15 @@ func Panel(props PanelProps) ui.Element {
 				rootName = rootDir
 			}
 			selectedChild := model.selectedSig.Get()
+			hoverBg := kit.Color(p.TextMain).Alpha(0.05)
+			activeBg := kit.Color(p.TextMain).Alpha(0.10)
+			if p.Raw.IsLight {
+				activeBg = kit.Color(p.TextMain).Alpha(0.085)
+			}
 			ui.Untrack(func() struct{} {
 				bg := s.Transparent
 				if selectedChild == "" {
-					bg = kit.Color(p.Surface2)
+					bg = activeBg
 				}
 				chevSVG, _ := icons.Lookup(icons.ChevronDown)
 				folderSVG, _ := icons.Lookup(icons.Folder)
@@ -138,20 +143,21 @@ func Panel(props PanelProps) ui.Element {
 					s.Align(s.Center),
 					s.Gap(gapS+2),
 					s.Margin(gapM, gapM, 2, gapM),
-					s.Padding(0, gapM, 0, gapM),
+					s.Padding(0, gapM+2),
 					s.Radius(float32(r.ControlRadius)),
 					s.Background(bg),
-					s.Hover(s.Background(kit.Color(p.Surface2))),
+					s.BorderWidth(0),
+					s.Hover(s.Background(hoverBg)),
 					s.Cursor(s.CursorPointer),
 				).OnClick(func() {
 					model.Select("")
 				}).Children(func() {
 					renderRowIcon(chevSVG, chevronSizeDIP, p.TextSub)
-					renderRowIcon(folderSVG, fileIconSizeDIP, p.TextSub)
+					renderRowIcon(folderSVG, fileIconSizeDIP, CategoryIconColor(p, CategoryFolder, p.Surface1))
 					ui.Text(rootName).Style(
 						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(t.UIFont.Size+1),
-						s.FontWeight(s.Bold),
+						s.FontSize(t.UIFont.Size),
+						s.FontWeight(s.Semibold),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 						s.Grow(1),
@@ -162,6 +168,11 @@ func Panel(props PanelProps) ui.Element {
 			})
 		})
 
+		listHoverBg := kit.Color(p.TextMain).Alpha(0.05)
+		listSelBg := kit.Color(p.TextMain).Alpha(0.10)
+		if p.Raw.IsLight {
+			listSelBg = kit.Color(p.TextMain).Alpha(0.085)
+		}
 		list := ui.List(
 			model.rowsSig,
 			func(row VisibleRow) string { return row.Path },
@@ -175,11 +186,13 @@ func Panel(props PanelProps) ui.Element {
 			RowHeight(rowH).
 			Overscan(overscan).
 			Select(model.selectedSig).
-			SelectionColor(kit.Color(p.Surface2)).
+			SelectionColor(listSelBg).
 			SelectionTextColor(kit.Color(p.TextMain)).
 			RowStyle(s.Of(
 				s.Radius(float32(r.ControlRadius)),
-				s.Hover(s.Background(kit.Color(p.Surface1))),
+				s.Background(s.Transparent),
+				s.BorderWidth(0),
+				s.Hover(s.Background(listHoverBg)),
 			)).
 			RowLabel(func(row VisibleRow) string { return row.Name }).
 			OnActivate(func(row VisibleRow) {
@@ -197,7 +210,7 @@ func Panel(props PanelProps) ui.Element {
 				s.Width(s.Fill),
 				s.MinHeight(0),
 				s.Padding(0, gapM, gapM, gapM),
-				s.Background(kit.Color(p.Raw.Background)),
+				s.Background(kit.Color(p.Surface1)),
 			)
 
 		list.Role(ui.RoleTree)
@@ -226,6 +239,14 @@ func Panel(props PanelProps) ui.Element {
 	return root
 }
 
+func isHiddenFileName(name string) bool {
+	return strings.HasPrefix(name, ".") && name != "." && name != ".."
+}
+
+func dimmedEntryColor(p theme.DerivedPalette) theme.RGBA {
+	return theme.ForegroundColorWithMinimumContrast(p.TextHint, p.Surface1, theme.MinContrastNonText)
+}
+
 func renderTreeRow(
 	t kit.Tokens,
 	model *TreeModel,
@@ -236,13 +257,28 @@ func renderTreeRow(
 	p := t.Palette
 	indent := float32(row.Depth+1) * treeIndentDIP
 	svg, _ := IconSVG(row.Category, row.Expanded)
+	hidden := isHiddenFileName(row.Name)
+	chevCol := p.TextSub
+	iconCol := CategoryIconColor(p, row.Category, p.Surface1)
+	textCol := p.TextMain
+	weight := s.Regular
+	if row.IsDir {
+		weight = s.Medium
+	}
+	if hidden {
+		dim := dimmedEntryColor(p)
+		chevCol = dim
+		iconCol = dim
+		textCol = dim
+		weight = s.Regular
+	}
 
 	rowEl := ui.Row().Role(ui.RoleTreeItem).Style(
 		s.Width(s.Fill),
 		s.Height(rowH),
 		s.Align(s.Center),
 		s.Gap(gapS+2),
-		s.Padding(0, gapM, 0, gapM+indent),
+		s.Padding(0, gapM, 0, gapM+2+indent),
 		s.Cursor(s.CursorPointer),
 	)
 
@@ -262,7 +298,7 @@ func renderTreeRow(
 				chevName = icons.ChevronDown
 			}
 			chevSVG, _ := icons.Lookup(chevName)
-			renderRowIcon(chevSVG, chevronSizeDIP, p.TextSub)
+			renderRowIcon(chevSVG, chevronSizeDIP, chevCol)
 		} else {
 			ui.Box().Style(
 				s.Width(chevronSizeDIP),
@@ -271,12 +307,13 @@ func renderTreeRow(
 			)
 		}
 
-		renderRowIcon(svg, fileIconSizeDIP, p.TextSub)
+		renderRowIcon(svg, fileIconSizeDIP, iconCol)
 
 		ui.Text(row.Name).Style(
 			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(t.UIFont.Size+1),
-			s.TextColor(kit.Color(p.TextSub)),
+			s.FontSize(t.UIFont.Size),
+			s.FontWeight(weight),
+			s.TextColor(kit.Color(textCol)),
 			s.SingleLine(true),
 			s.Grow(1),
 			s.MinWidth(0),
