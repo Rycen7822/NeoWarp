@@ -112,9 +112,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	GitDiff: linearSVG(
-		`<path d="M8 2.75V8.75"/>` +
-			`<path d="M5 5.75H11"/>` +
-			`<path d="M5 12H11"/>`,
+		`<path d="M8 2.5V9.5"/>` +
+			`<path d="M4.5 6H11.5"/>` +
+			`<path d="M4.5 12.75H11.5"/>`,
 	),
 
 	GitCommit: linearSVG(
@@ -146,13 +146,13 @@ var canonicalSVGs = map[string]string{
 	),
 
 	Close: linearSVG(
-		`<path d="M4 4L12 12"/>` +
-			`<path d="M12 4L4 12"/>`,
+		`<path d="M3.5 3.5L12.5 12.5"/>` +
+			`<path d="M12.5 3.5L3.5 12.5"/>`,
 	),
 
 	Plus: linearSVG(
-		`<path d="M8 3.25V12.75"/>` +
-			`<path d="M3.25 8H12.75"/>`,
+		`<path d="M8 3V13"/>` +
+			`<path d="M3 8H13"/>`,
 	),
 
 	Search: linearSVG(
@@ -182,10 +182,10 @@ var canonicalSVGs = map[string]string{
 			`<line x1="10" y1="8.75" x2="10" y2="9.75"/>`,
 	),
 
-	ChevronRight: linearSVG(`<path d="M6 3.5L10.5 8L6 12.5"/>`),
-	ChevronDown:  linearSVG(`<path d="M3.5 6L8 10.5L12.5 6"/>`),
-	ChevronLeft:  linearSVG(`<path d="M10 3.5L5.5 8L10 12.5"/>`),
-	ChevronUp:    linearSVG(`<path d="M3.5 10L8 5.5L12.5 10"/>`),
+	ChevronRight: linearSVG(`<path d="M5 3L11 8L5 13"/>`),
+	ChevronDown:  linearSVG(`<path d="M3 5L8 11L13 5"/>`),
+	ChevronLeft:  linearSVG(`<path d="M11 3L5 8L11 13"/>`),
+	ChevronUp:    linearSVG(`<path d="M3 11L8 5L13 11"/>`),
 
 	Play: linearSVG(`<path d="M4.5 3.25L12.75 8L4.5 12.75V3.25Z"/>`),
 
@@ -238,9 +238,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	MoreVertical: linearSVG(
-		`<circle cx="8" cy="3.75" r="0.85"/>` +
-			`<circle cx="8" cy="8" r="0.85"/>` +
-			`<circle cx="8" cy="12.25" r="0.85"/>`,
+		`<circle cx="8" cy="3.25" r="1.15" fill="currentColor" stroke="none"/>` +
+			`<circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none"/>` +
+			`<circle cx="8" cy="12.75" r="1.15" fill="currentColor" stroke="none"/>`,
 	),
 
 	CollapseAll: linearSVG(
@@ -273,7 +273,7 @@ var canonicalSVGs = map[string]string{
 			`<path d="M5.5 8.25L3 10.5L5.5 12.75"/>`,
 	),
 
-	Minus: linearSVG(`<path d="M3.25 8H12.75"/>`),
+	Minus: linearSVG(`<path d="M3 8H13"/>`),
 
 	ProviderCodex: linearSVG(
 		`<polygon points="8,1.75 13.4,4.88 13.4,11.12 8,14.25 2.6,11.12 2.6,4.88"/>` +

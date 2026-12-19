@@ -146,7 +146,7 @@ func MonoMicroAttrs(t Tokens, text string) s.Attr {
 	}
 	return s.Of(
 		s.Font(fam),
-		s.FontSize(max(CompactFontSize(t.UIFont)-1, 10.5)),
+		s.FontSize(max(CompactFontSize(t.UIFont)-1, MicroFontMinSize)),
 		s.FontWeight(s.Medium),
 		s.FontFeatures(TabularFeature),
 	)
@@ -219,12 +219,20 @@ func Button(props ButtonProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	p := t.Palette
 	r := t.Ruler
-	padV, padH := float32(6), float32(12)
+	iconOnly := props.Text == "" && props.Icon != ""
+	padV, padH := float32(6), float32(14)
+	minH := ControlHeight
 	if props.Compact {
-		padV, padH = 4, 9
+		padV, padH = 4, 10
+		minH = ControlHeightCompact
 	}
-	if props.Text == "" && props.Icon != "" {
-		padV, padH = 5, 6
+	sizeAttr := s.Of(s.MinHeight(minH), s.Padding(padV, padH))
+	if iconOnly {
+		boxSz := ControlHeight
+		if props.Compact {
+			boxSz = IconButtonCompact
+		}
+		sizeAttr = s.Size(boxSz)
 	}
 	radius := RadiusSM
 	sep := float32(r.PanelSeparatorWidth)
@@ -276,7 +284,7 @@ func Button(props ButtonProps) ui.Element {
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Gap(5),
-		s.Padding(padV, padH),
+		sizeAttr,
 		s.Radius(radius),
 		s.Background(bg),
 		s.BorderWidth(sep),
@@ -326,7 +334,10 @@ func Button(props ButtonProps) ui.Element {
 		if props.Icon != "" {
 			sz := props.IconSize
 			if sz <= 0 {
-				sz = 13
+				sz = IconSizeControl
+				if props.Compact {
+					sz = 15
+				}
 			}
 			icons.Render(props.Icon, sz)
 		}
@@ -353,13 +364,20 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 	r := t.Ruler
 	sep := float32(r.PanelSeparatorWidth)
 	padV, padH := float32(4), float32(10)
+	trackMinH := ControlHeight
+	itemMinH := float32(28)
+	iconSz := float32(15)
 	if props.Compact {
-		padV, padH = 3, 7
+		padV, padH = 3, 8
+		trackMinH = ControlHeightCompact
+		itemMinH = 25
+		iconSz = IconSizeMicro
 	}
 	trackBg := Color(p.TextMain).Alpha(0.06)
 
 	track := ui.Row().Role(ui.RoleTabList).Label(props.Label).Style(
 		s.AlignSelf(s.Start),
+		s.MinHeight(trackMinH),
 		s.Align(s.Center),
 		s.Wrap(true),
 		s.Gap(2),
@@ -392,6 +410,7 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				weight = s.Medium
 			}
 			attrs := []s.Attr{
+				s.MinHeight(itemMinH),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Gap(5),
@@ -433,7 +452,7 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 			}
 			btn.Children(func() {
 				if item.Icon != "" {
-					icons.Render(item.Icon, 12)
+					icons.Render(item.Icon, iconSz)
 				}
 				ui.Text(item.Label).Style(
 					ApplyUIFont(t.UIFont),
@@ -549,6 +568,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 		attrs := []s.Attr{
 			s.Width(s.Fill),
 			s.MinWidth(0),
+			s.MinHeight(ControlHeight),
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(6, 10),
@@ -597,7 +617,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 	trigger.Children(func() {
 		if selectedIcon != "" {
 			ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(selectedIcon, 13)
+				icons.Render(selectedIcon, 15)
 			})
 		}
 		fg := p.TextSub
@@ -615,10 +635,10 @@ func SelectField(props SelectFieldProps) ui.Element {
 		ui.Box().Style(s.TextColor(Color(p.TextHint)), s.NoShrink(true)).Children(func() {
 			ui.Dynamic(func() {
 				if openSig.Get() {
-					icons.Render(icons.ChevronUp, 12)
+					icons.Render(icons.ChevronUp, IconSizeMicro)
 					return
 				}
-				icons.Render(icons.ChevronDown, 12)
+				icons.Render(icons.ChevronDown, IconSizeMicro)
 			})
 		})
 	})
@@ -697,7 +717,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 				s.Align(s.Center),
 				s.Gap(6),
 				s.Padding(0, 8),
-				s.Height(30),
+				s.Height(ControlHeight),
 				s.Radius(RadiusMD),
 				s.Background(Color(p.Raw.Background)),
 				s.BorderWidth(sep),
@@ -705,7 +725,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 				s.FocusWithin(s.BorderColor(AccentFill(p))),
 			).Children(func() {
 				ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Search, 12)
+					icons.Render(icons.Search, 15)
 				})
 				in = ui.TextInput(filterSig).Placeholder("Filter...")
 				in.Label("Filter "+props.Label).FocusRing(false).Style(
@@ -735,7 +755,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.MaxHeight(220),
+			s.MaxHeight(260),
 			s.Overflow(s.Scroll),
 			s.Gap(2),
 		).Children(func() {
@@ -754,9 +774,10 @@ func SelectField(props SelectFieldProps) ui.Element {
 						}
 						rowAttrs := []s.Attr{
 							s.Width(s.Fill),
+							s.MinHeight(32),
 							s.Align(s.Center),
 							s.Gap(8),
-							s.Padding(6, 8),
+							s.Padding(6, 10),
 							s.Radius(RadiusSM),
 							s.Background(bg),
 						}
@@ -778,7 +799,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 					row.Children(func() {
 						if item.Icon != "" {
 							ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-								icons.Render(item.Icon, 13)
+								icons.Render(item.Icon, 15)
 							})
 						}
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
@@ -796,7 +817,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 							if item.Subtitle != "" && item.Subtitle != item.Label {
 								ui.Text(item.Subtitle).Style(
 									ApplyUIFont(t.UIFont),
-									s.FontSize(max(CompactFontSize(t.UIFont)-1, 10)),
+									s.FontSize(max(CompactFontSize(t.UIFont)-1, MicroFontMinSize)),
 									s.TextColor(Color(p.TextSub)),
 									s.SingleLine(true),
 								)
@@ -804,7 +825,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 						})
 						if selected {
 							ui.Box().Style(s.TextColor(AccentFill(p)), s.NoShrink(true)).Children(func() {
-								icons.Render(icons.Check, 13)
+								icons.Render(icons.Check, 15)
 							})
 						}
 					})
@@ -871,28 +892,19 @@ func DialogHeader(t Tokens, iconName, title, closeLabel string, onClose func()) 
 	).Children(func() {
 		if iconName != "" {
 			ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, 16)
+				icons.Render(iconName, IconSizeChrome)
 			})
 		}
 		ui.Text(title).Style(
 			ApplyUIFont(t.UIFont),
-			s.FontSize(t.UIFont.Size+1),
+			s.FontSize(t.UIFont.Size+3),
 			s.FontWeight(s.Semibold),
 			s.TextColor(Color(p.TextMain)),
 			s.Grow(1),
 			s.MinWidth(0),
 			s.SingleLine(true),
 		)
-		Button(ButtonProps{
-			Tokens:    t,
-			Label:     closeLabel,
-			Icon:      icons.Close,
-			IconSize:  13,
-			Variant:   ButtonGhost,
-			Compact:   true,
-			KeepFocus: true,
-			OnClick:   onClose,
-		})
+		CloseButton(t, closeLabel, IconButtonDialog, onClose)
 	})
 }
 
@@ -920,7 +932,14 @@ func DialogFooter(t Tokens, left func(), right func()) {
 }
 
 func FieldLabel(t Tokens, text string) {
-	MicroLabel(t, text)
+	t = ResolveTokens(t)
+	ui.Text(text).Style(
+		ApplyUIFont(t.UIFont),
+		s.FontSize(CompactFontSize(t.UIFont)),
+		s.FontWeight(s.Medium),
+		s.TextColor(Color(t.Palette.TextSub)),
+		s.NoWrap(true),
+	)
 }
 
 func InputAttrs(t Tokens, extra ...s.Attr) []s.Attr {
@@ -936,6 +955,7 @@ func InputAttrs(t Tokens, extra ...s.Attr) []s.Attr {
 		s.FontSize(CompactFontSize(t.UIFont)),
 		s.Width(s.Fill),
 		s.MinWidth(0),
+		s.MinHeight(ControlHeight),
 		s.Padding(7, 10),
 		s.Radius(RadiusMD),
 		s.Background(bg),
@@ -965,7 +985,7 @@ func EmptyState(props EmptyStateProps) ui.Element {
 	col.Children(func() {
 		if props.Icon != "" {
 			ui.Box().Style(
-				s.Size(34),
+				s.Size(40),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Radius(RadiusLG),
@@ -974,7 +994,7 @@ func EmptyState(props EmptyStateProps) ui.Element {
 				s.BorderColor(Color(p.Outline)),
 				s.TextColor(Color(p.TextSub)),
 			).Children(func() {
-				icons.Render(props.Icon, 16)
+				icons.Render(props.Icon, 20)
 			})
 		}
 		if props.Title != "" {
@@ -1006,7 +1026,6 @@ func EmptyState(props EmptyStateProps) ui.Element {
 				Label:   props.ActionLabel,
 				Icon:    props.ActionIcon,
 				Variant: ButtonSecondary,
-				Compact: true,
 				OnClick: props.OnAction,
 			})
 		}

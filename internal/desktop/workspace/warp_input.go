@@ -35,8 +35,8 @@ const (
 	warpMaxVisibleLines      = 8
 	warpLongRunningDelay     = 180 * time.Millisecond
 	warpInputChipGap         = 6
-	warpInputChipPadV        = 3
-	warpInputChipPadH        = 8
+	warpInputChipPadV        = 5
+	warpInputChipPadH        = 10
 	warpInputChipIconGap     = 5
 	warpInputDockPadTop      = 8
 	warpInputDockPadSide     = 12
@@ -795,7 +795,7 @@ func (w *Workspace) renderWarpInputDock(
 	}, func() {
 		tf := w.terminalFontSpec()
 		toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec(), TerminalFont: tf}
-		iconSz := float32(12)
+		iconSz := kit.IconSizeMicro
 		lineH := max(tf.Size*tf.LineHeight, 22)
 
 		st.ed.Theme = buildWarpInputEditorTheme(pal)
@@ -1010,6 +1010,7 @@ func (w *Workspace) renderChipButton(
 	btn := ui.ButtonBase().Label(label).Tooltip(tip).Style(
 		s.MaxWidth(s.Fill),
 		s.MinWidth(0),
+		s.MinHeight(kit.IconButtonCompact),
 		s.Overflow(s.ClipX),
 		s.Align(s.Center),
 		s.Gap(warpInputChipIconGap),
@@ -1120,8 +1121,8 @@ func renderPaneMenuItem(
 	}
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
 		s.Width(s.Fill),
-		s.Height(28),
-		s.Padding(0, 8),
+		s.Height(32),
+		s.Padding(0, 10),
 		s.Gap(8),
 		s.Align(s.Center),
 		s.Justify(s.Start),
@@ -1132,7 +1133,7 @@ func renderPaneMenuItem(
 	).Children(func() {
 		if iconName != "" {
 			ui.Box().Style(s.TextColor(ToStyleColor(pal.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, 13)
+				icons.Render(iconName, 15)
 			})
 		}
 		ui.Text(label).Style(

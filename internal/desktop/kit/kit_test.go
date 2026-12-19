@@ -582,8 +582,8 @@ func TestTitleTabBarMetricsAndInteractions(t *testing.T) {
 	tabs.Set(many)
 	tt.Frame()
 	tt.Frame()
-	if r, ok := tt.Find("Tab 0"); !ok || r.W > 85 {
-		t.Fatalf("overflow tab width = %v (ok=%v), want <= 85", r.W, ok)
+	if r, ok := tt.Find("Tab 0"); !ok || r.W > 110 {
+		t.Fatalf("overflow tab width = %v (ok=%v), want <= 110", r.W, ok)
 	}
 	tabs.Set(many[:2])
 	tt.Frame()
@@ -1372,7 +1372,7 @@ func TestFactoryTokensMicroTypographyAndCompactSidebar(t *testing.T) {
 		})
 	}, 400, 260)
 	tt.Frame()
-	if !tt.HasText("MODEL & ACCESS") || !tt.HasText("界面语言") || !tt.HasText("BOT NAME") {
+	if !tt.HasText("MODEL & ACCESS") || !tt.HasText("界面语言") || !tt.HasText("bot name") {
 		t.Fatalf("MicroLabel/FieldLabel casing mismatch; texts=%v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
@@ -1401,4 +1401,40 @@ func TestFactoryTokensMicroTypographyAndCompactSidebar(t *testing.T) {
 		t.Fatalf("compact ResizableSidebar rect = %+v (ok=%v), want width 268", rect, ok)
 	}
 	assertReactiveClean(t, rt)
+}
+
+func TestKitSizingContracts(t *testing.T) {
+	if got := CompactFontSize(config.FontSpec{Size: 11}); got != MicroFontMinSize {
+		t.Fatalf("CompactFontSize(11) = %v, want %v", got, MicroFontMinSize)
+	}
+	toks := sampleCampbellTokens()
+	closeClicks := 0
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Gap(8), s.Padding(8)).Children(func() {
+			IconButton(IconButtonProps{Tokens: toks, Label: "Clamped icon", Size: 18, Icon: "plus"})
+			CloseButton(toks, "Default close", 0, func() { closeClicks++ })
+			CloseButton(toks, "Dialog close", IconButtonDialog, nil)
+			Button(ButtonProps{Tokens: toks, Label: "Icon std", Icon: "plus"})
+			Button(ButtonProps{Tokens: toks, Label: "Icon cmp", Icon: "plus", Compact: true})
+		})
+	}, 400, 120)
+	tt.Frame()
+
+	assertSquare := func(label string, want float32) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok || r.W != want || r.H != want {
+			t.Fatalf("%s rect = %+v (ok=%v), want %vx%v", label, r, ok, want, want)
+		}
+	}
+	assertSquare("Clamped icon", 26)
+	assertSquare("Default close", IconButtonStandard)
+	assertSquare("Dialog close", IconButtonDialog)
+	assertSquare("Icon std", ControlHeight)
+	assertSquare("Icon cmp", IconButtonCompact)
+
+	if err := tt.Click("Default close"); err != nil || closeClicks != 1 {
+		t.Fatalf("CloseButton click err=%v clicks=%d, want nil/1", err, closeClicks)
+	}
+	assertReactiveClean(t, tt)
 }

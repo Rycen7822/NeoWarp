@@ -147,7 +147,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 
 	customCaption := props.CustomControls != nil && props.CustomControls.Enabled
 	tabHeight := float32(r.TabBarHeight - r.PanelSeparatorWidth)
-	dotSize := float32(4)
+	dotSize := float32(6)
 
 	bar := ui.Row().DragWindow().Role(ui.RoleTabList).Label(barLabel)
 	if props.OnDoubleClick != nil {
@@ -253,7 +253,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		firstSel := ui.NewSelector[string](firstIDMemo)
 		const (
 			tabPreferredW = float32(184)
-			tabMinW       = float32(80)
+			tabMinW       = float32(104)
 			tabClusterGap = float32(4)
 		)
 		availW := ui.NewSignal[float32](0)
@@ -419,7 +419,7 @@ func renderTab(
 	r := t.Ruler
 	p := t.Palette
 	isActive := func() bool { return activeSel.Is(tabID) }
-	closeSize := float32(20)
+	closeSize := float32(26)
 
 	item := ui.Row().
 		Role(ui.RoleTab).
@@ -453,9 +453,9 @@ func renderTab(
 			}
 			padLeft, padRight := float32(12), float32(12)
 			if entry.item.Closable && props.OnClose != nil {
-				padLeft, padRight = 10, 30
+				padLeft, padRight = 10, 34
 				if props.CloseButtonOnLeft {
-					padLeft, padRight = 30, 10
+					padLeft, padRight = 34, 10
 				}
 			}
 			sep := float32(r.PanelSeparatorWidth)
@@ -525,8 +525,8 @@ func renderTab(
 					dotColor = dotColor.Alpha(0.8)
 				}
 				return s.Of(
-					s.Size(4),
-					s.Radius(RadiusXS),
+					s.Size(dotSize),
+					s.Radius(dotSize/2),
 					s.Background(dotColor),
 					s.NoShrink(true),
 				)
@@ -577,7 +577,7 @@ func renderTab(
 		ui.Show(func() bool { return entryMemo.Get().item.Dirty && !props.HideTabIndicators }, func() {
 			ui.Box().Style(
 				s.Size(dotSize),
-				s.Radius(RadiusXS),
+				s.Radius(dotSize/2),
 				s.Background(AccentFill(p)),
 				s.NoShrink(true),
 			)
@@ -593,9 +593,9 @@ func renderTab(
 				Role(ui.RoleButton).
 				Label(func() string { return "Close " + entryMemo.Get().item.Title }).
 				Style(s.Dynamic(func() s.Attr {
-					op := float32(0.55)
+					op := float32(0.75)
 					if isActive() {
-						op = 0.80
+						op = 0.88
 					}
 					return s.Of(
 						s.Position(s.Absolute),

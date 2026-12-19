@@ -371,7 +371,7 @@ func CommandPalette(props CommandPaletteProps) {
 
 	ui.DialogBase(state.Open, func(backdrop, panel ui.Element) {
 		modalWidth := float32(r.WindowMinWidth + r.PanelHeaderHeight*2)
-		rowHeight := float32(44)
+		rowHeight := float32(50)
 		topOffset := float32(r.TitleBarHeight) * 2
 		sep := float32(r.PanelSeparatorWidth)
 		panelBg := p.Surface1
@@ -499,7 +499,7 @@ func CommandPalette(props CommandPaletteProps) {
 			s.FocusWithin(s.BorderColor(AccentFill(p).Alpha(0.85))),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Search, 15)
+				icons.Render(icons.Search, 17)
 			})
 			in = ui.TextInput(state.Query).Placeholder(placeholder)
 			in.Label(label+" search").Role(ui.RoleComboBox).FocusRing(false).Style(
@@ -512,15 +512,9 @@ func CommandPalette(props CommandPaletteProps) {
 				s.BorderWidth(0),
 			)
 			ui.Show(func() bool { return state.Query.Get() != "" }, func() {
-				Button(ButtonProps{
-					Tokens:    t,
-					Label:     "Clear search",
-					Icon:      icons.Close,
-					IconSize:  12,
-					Variant:   ButtonGhost,
-					Compact:   true,
-					KeepFocus: true,
-					OnClick:   func() { state.Query.Set("") },
+				CloseButton(t, "Clear search", IconButtonStandard, func() {
+					state.Query.Set("")
+					in.Focus()
 				})
 			})
 			renderPaletteKeycap(t, "Esc", Color(kbdBg), sep)
@@ -647,7 +641,7 @@ func CommandPalette(props CommandPaletteProps) {
 
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(28),
+			s.Height(34),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
 			s.Padding(0, 14),
@@ -693,7 +687,7 @@ func renderPaletteKeycap(t Tokens, keyText string, bg s.Color, sep float32) {
 	p := t.Palette
 	ui.Text(keyText).Style(
 		MonoMicroAttrs(t, keyText),
-		s.Padding(1, 5),
+		s.Padding(2, 6),
 		s.Radius(RadiusXS),
 		s.Background(bg),
 		s.BorderWidth(sep),
@@ -709,7 +703,7 @@ func renderPaletteHint(t Tokens, keyText, caption string, bg s.Color, sep float3
 		renderPaletteKeycap(t, keyText, bg, sep)
 		ui.Text(caption).Style(
 			ApplyUIFont(t.UIFont),
-			s.FontSize(max(CompactFontSize(t.UIFont)-1, 10.5)),
+			s.FontSize(max(CompactFontSize(t.UIFont)-1, MicroFontMinSize)),
 			s.TextColor(Color(t.Palette.TextSub)),
 			s.NoWrap(true),
 		)

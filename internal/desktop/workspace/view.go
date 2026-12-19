@@ -271,7 +271,7 @@ func (w *Workspace) renderSplitPaneHeader(
 ) {
 	headerH := positiveOr(float32(ruler.PanelHeaderHeight), 34)
 	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
-	iconSz := positiveOr(float32(ruler.IconGlyphSize)-2, 14)
+	iconSz := kit.IconSizeControl
 	toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec(), TerminalFont: w.terminalFontSpec()}
 
 	ui.Row().Role(ui.RoleBanner).Label("Pane header "+paneID).Style(
@@ -295,25 +295,20 @@ func (w *Workspace) renderSplitPaneHeader(
 			s.Overflow(s.ClipX),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(ToStyleColor(pal.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Terminal, iconSz-1)
+				icons.Render(icons.Terminal, iconSz)
 			})
 			ui.Text(func() string {
 				if cwd := st.cwdSig.Get(); cwd != "" {
 					return cwd
 				}
 				return paneID
-			}).TruncateStart().Style(s.Dynamic(func() s.Attr {
-				txt := st.cwdSig.Get()
-				if txt == "" {
-					txt = paneID
-				}
-				return s.Of(
-					kit.MonoMicroAttrs(toks, txt),
-					s.TextColor(ToStyleColor(pal.TextSub)),
-					s.SingleLine(true),
-					s.MinWidth(0),
-				)
-			}))
+			}).TruncateStart().Style(
+				kit.ApplyUIFont(toks.UIFont),
+				s.FontSize(kit.CompactFontSize(toks.UIFont)),
+				s.TextColor(ToStyleColor(pal.TextSub)),
+				s.SingleLine(true),
+				s.MinWidth(0),
+			)
 		})
 
 		ui.Row().Style(
@@ -322,19 +317,17 @@ func (w *Workspace) renderSplitPaneHeader(
 			s.NoShrink(true),
 		).Children(func() {
 			kit.IconButton(kit.IconButtonProps{
-				Tokens: toks,
-				Label:  "Pane menu " + paneID,
+				Tokens:   toks,
+				Label:    "Pane menu " + paneID,
+				Icon:     icons.MoreVertical,
+				IconSize: iconSz,
 				OnClick: func() {
 					_ = w.FocusPane(paneID)
 					st.menuOpen.Set(!st.menuOpen.Peek())
 				},
-				Content: func() { icons.Render(icons.MoreVertical, iconSz-1) },
 			})
-			kit.IconButton(kit.IconButtonProps{
-				Tokens:  toks,
-				Label:   "Close pane " + paneID,
-				OnClick: func() { _ = w.ClosePane(paneID) },
-				Content: func() { icons.Render(icons.Close, iconSz-2) },
+			kit.CloseButton(toks, "Close pane "+paneID, kit.IconButtonStandard, func() {
+				_ = w.ClosePane(paneID)
 			})
 		})
 	})

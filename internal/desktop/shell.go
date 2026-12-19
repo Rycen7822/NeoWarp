@@ -1643,8 +1643,9 @@ func (sh *Shell) renderMainSplit(tokens kit.Tokens, first func()) {
 }
 
 func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
-	iconSize := float32(tokens.Ruler.IconGlyphSize)
-	smallIcon := iconSize - 2
+	iconSize := kit.IconSizeChrome
+	tabIcon := kit.IconSizeControl
+	microIcon := kit.IconSizeMicro
 	sh.mu.RLock()
 	closeLeft := sh.settings.EffectiveTabClosePosition() == config.TabCloseLeft
 	hideIndicators := !sh.settings.ShowTabIndicatorsEnabled()
@@ -1692,13 +1693,13 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				return
 			}
 			if strings.HasPrefix(tab.ID, chatTabPrefix) {
-				icons.Render(icons.Agent, smallIcon)
+				icons.Render(icons.Agent, tabIcon)
 				return
 			}
-			icons.Render(icons.Terminal, smallIcon)
+			icons.Render(icons.Terminal, tabIcon)
 		},
 		RenderNewTab: func() {
-			icons.Render(icons.Plus, smallIcon)
+			icons.Render(icons.Plus, tabIcon)
 		},
 		AfterNewTab: func() {
 			r := tokens.Ruler
@@ -1708,20 +1709,20 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				return titleBarActionStyle(
 					tokens,
 					sh.newMenuOpen.Get(),
-					s.Width(20),
+					s.Width(26),
 					s.Height(float32(r.IconButtonSize)),
 					s.Justify(s.Center),
 				)
 			}))
 			menuBtn.Children(func() {
-				icons.Render(icons.ChevronDown, smallIcon-3)
+				icons.Render(icons.ChevronDown, microIcon)
 			})
 			ui.PopoverBase(menuBtn, sh.newMenuOpen, func(panel ui.Element) {
 				sh.renderNewTabMenuContent(tokens, panel)
 			}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
 		},
 		RenderCloseTab: func() {
-			icons.Render(icons.Close, smallIcon-2)
+			icons.Render(icons.Close, microIcon)
 		},
 		OnSelect: func(id string) {
 			sh.newMenuOpen.Set(false)
@@ -1818,7 +1819,7 @@ func (sh *Shell) renderTitleIconAction(
 
 func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 	r := tokens.Ruler
-	iconSz := float32(r.IconGlyphSize) - 2
+	iconSz := kit.IconSizeControl
 	ui.ButtonBase().Label("Toggle Git Review").OnClick(func() {
 		sh.newMenuOpen.Set(false)
 		sh.settingsState.Active.Set(false)
@@ -1954,7 +1955,7 @@ func (sh *Shell) renderMenuItem(tokens kit.Tokens, iconName, label, shortcut str
 		}
 	}).Style(
 		s.Width(s.Fill),
-		s.Height(28),
+		s.Height(32),
 		s.Padding(0, 10),
 		s.Gap(10),
 		s.Align(s.Center),
@@ -1969,7 +1970,7 @@ func (sh *Shell) renderMenuItem(tokens kit.Tokens, iconName, label, shortcut str
 	).Children(func() {
 		if iconName != "" {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, 14)
+				icons.Render(iconName, 15)
 			})
 		}
 		ui.Text(label).Style(
@@ -2214,7 +2215,7 @@ func (sh *Shell) renderClosableInspectorWithClose(
 	onClose func(),
 	body func(),
 ) {
-	iconSize := float32(tokens.Ruler.IconGlyphSize) - 2
+	iconSize := kit.IconSizeControl
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -2228,12 +2229,10 @@ func (sh *Shell) renderClosableInspectorWithClose(
 				icons.Render(iconName, iconSize)
 			},
 			Actions: func() {
-				sh.renderTitleIconAction(tokens, "Close panel", nil, func() {
+				kit.CloseButton(tokens, "Close panel", kit.IconButtonStandard, func() {
 					if onClose != nil {
 						onClose()
 					}
-				}, func() {
-					icons.Render(icons.Close, iconSize-2)
 				})
 			},
 		})

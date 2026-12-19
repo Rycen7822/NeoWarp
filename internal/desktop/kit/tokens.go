@@ -10,6 +10,19 @@ const (
 	InputHistoryMaxItems      = 500
 	InputHistoryMaxBytes      = 4 << 20
 	InputHistoryMaxEntryBytes = 64 << 10
+
+	IconSizeMicro   float32 = 14
+	IconSizeControl float32 = 16
+	IconSizeChrome  float32 = 18
+
+	IconButtonCompact  float32 = 28
+	IconButtonStandard float32 = 30
+	IconButtonDialog   float32 = 32
+
+	ControlHeight        float32 = 34
+	ControlHeightCompact float32 = 30
+
+	MicroFontMinSize float32 = 12.0
 )
 
 // Tokens bundles the semantic palette, layout ruler, and independent font
@@ -135,8 +148,8 @@ func gapMedium(r theme.LayoutRuler) float32 {
 // CompactFontSize derives a secondary label font size from the UI font spec.
 func CompactFontSize(f config.FontSpec) float32 {
 	size := NormalizeUIFont(f).Size - 1
-	if size < UIFontMinSize {
-		return UIFontMinSize
+	if size < MicroFontMinSize {
+		return MicroFontMinSize
 	}
 	return size
 }

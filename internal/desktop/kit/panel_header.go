@@ -143,7 +143,7 @@ func PanelHeader(props PanelHeaderProps) ui.Element {
 		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Gap(gapMedium(r)),
-		s.Padding(0, gapMedium(r)),
+		s.Padding(0, 12, 0, 14),
 		s.Background(Color(bg)),
 		s.BorderWidth(0, 0, borderBottom, 0),
 		s.BorderColor(Color(p.Outline)),

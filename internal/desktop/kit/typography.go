@@ -16,7 +16,7 @@ const (
 	TabularFeature = "tnum"
 
 	// UI font bounds in logical DIPs.
-	UIFontMinSize float32 = 8.0
+	UIFontMinSize float32 = 11.0
 	UIFontMaxSize float32 = 40.0
 
 	// Terminal font bounds from fixtures/ui-reference/ui-tokens.json.

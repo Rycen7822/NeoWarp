@@ -1,10 +1,13 @@
 package kit
 
 import (
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+const minIconButtonSize float32 = 26
 
 type IconButtonProps struct {
 	Tokens     Tokens
@@ -12,6 +15,9 @@ type IconButtonProps struct {
 	Tooltip    string
 	Active     bool
 	Size       float32
+	Icon       string
+	IconSize   float32
+	KeepFocus  bool
 	Foreground theme.RGBA
 	HoverBg    theme.RGBA
 	PressedBg  theme.RGBA
@@ -44,7 +50,7 @@ func IconButtonStyle(t Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) 
 }
 
 // IconButton renders a focusable square icon button sized to LayoutRuler.IconButtonSize
-// (or Props.Size when > 0) with semantic hover and pressed feedback.
+// (or Props.Size when > 0, clamped to >= 26px) with semantic hover and pressed feedback.
 func IconButton(props IconButtonProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler
@@ -53,6 +59,9 @@ func IconButton(props IconButtonProps) ui.Element {
 	size := props.Size
 	if size <= 0 {
 		size = float32(r.IconButtonSize)
+	}
+	if size < minIconButtonSize {
+		size = minIconButtonSize
 	}
 	bg := s.Transparent
 	fg := p.TextSub
@@ -93,11 +102,42 @@ func IconButton(props IconButtonProps) ui.Element {
 	if props.Tooltip != "" {
 		btn.Tooltip(props.Tooltip)
 	}
+	if props.KeepFocus {
+		btn.KeepFocus()
+	}
 	if props.OnClick != nil {
 		btn.OnClick(props.OnClick)
 	}
 	if props.Content != nil {
 		btn.Children(props.Content)
+	} else if props.Icon != "" {
+		iconSz := props.IconSize
+		if iconSz <= 0 {
+			iconSz = IconSizeControl
+		}
+		btn.Children(func() {
+			icons.Render(props.Icon, iconSz)
+		})
 	}
 	return btn
+}
+
+// CloseButton renders a square IconButton at size (defaulting to
+// IconButtonStandard when <= 0) with a 16px Close icon.
+func CloseButton(t Tokens, label string, size float32, onClick func()) ui.Element {
+	if size <= 0 {
+		size = IconButtonStandard
+	}
+	if label == "" {
+		label = "Close"
+	}
+	return IconButton(IconButtonProps{
+		Tokens:   t,
+		Label:    label,
+		Tooltip:  label,
+		Size:     size,
+		Icon:     icons.Close,
+		IconSize: IconSizeControl,
+		OnClick:  onClick,
+	})
 }

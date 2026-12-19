@@ -37,7 +37,7 @@ const (
 	LeftBots      LeftPane = "bots"
 )
 
-const defaultWorkbenchSidebarWidth float32 = 272
+const defaultWorkbenchSidebarWidth float32 = 288
 
 const (
 	PanePreview     InspectorPane = "preview"
@@ -594,22 +594,8 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 						)
 					})
 					ui.Spacer()
-					ui.ButtonBase().Label("Close sidebar").Tooltip("Close sidebar").OnClick(func() {
+					kit.CloseButton(tokens, "Close sidebar", kit.IconButtonStandard, func() {
 						sh.wb.leftSidebar.SetOpen(false)
-					}).Style(
-						s.Size(26),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Radius(kit.RadiusSM),
-						s.Background(s.Transparent),
-						s.BorderWidth(0),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
-						kit.FocusRingShadow(tokens),
-						s.Cursor(s.CursorPointer),
-						s.NoShrink(true),
-					).Children(func() {
-						icons.Render(icons.Close, 13)
 					})
 				})
 
@@ -665,7 +651,7 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 		}
 		return s.Of(attrs...)
 	})).Children(func() {
-		icons.Render(iconName, 13)
+		icons.Render(iconName, 15)
 		ui.Text(title).Style(s.Dynamic(func() s.Attr {
 			active := sh.wb.leftPane.Get() == target
 			weight := s.Regular
@@ -756,8 +742,8 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 				sh.OpenCommandPalette()
 			}).Style(
 				s.Width(s.Fill),
-				s.Height(30),
-				s.Padding(0, 7, 0, 9),
+				s.Height(kit.ControlHeight),
+				s.Padding(0, 8, 0, 10),
 				s.Align(s.Center),
 				s.Gap(6),
 				s.Radius(kit.RadiusMD),
@@ -769,7 +755,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Search, 13)
+					icons.Render(icons.Search, 15)
 				})
 				ui.Text(sh.st("Search...", "搜索")).Style(
 					kit.ApplyUIFont(tokens.UIFont),
@@ -779,7 +765,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 				)
 				ui.Spacer()
 				ui.Row().Style(
-					s.Padding(2, 5),
+					s.Padding(2, 6),
 					s.Radius(kit.RadiusXS),
 					s.Background(kit.Color(p.TextMain).Alpha(0.055)),
 					s.BorderWidth(sep),
@@ -888,7 +874,7 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		sh.wb.botsCollapsed.Set(false)
 	}).Style(
 		s.Width(s.Fill),
-		s.Height(28),
+		s.Height(32),
 		s.NoShrink(true),
 		s.Padding(0, 10),
 		s.Align(s.Center),
@@ -901,7 +887,7 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.ChevronRight, 11)
+			icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 		})
 		kit.MicroLabel(tokens, sh.tr.T(i18n.KeyBotsTitle))
 	})

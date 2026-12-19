@@ -264,7 +264,7 @@ func FindBar(props FindBarProps) {
 					s.Grow(1),
 					s.MinWidth(inputMinW),
 					s.MaxWidth(inputMaxW),
-					s.Height(float32(r.IconButtonSize)),
+					s.Height(ControlHeight),
 					s.Align(s.Center),
 					s.Gap(6),
 					s.Padding(0, 8),
@@ -276,7 +276,7 @@ func FindBar(props FindBarProps) {
 				)
 			})).Children(func() {
 				ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Search, 13)
+					icons.Render(icons.Search, 15)
 				})
 				in = ui.TextInput(state.Query).Placeholder(placeholder)
 				in.Label(barLabel+" query").FocusRing(false).Style(
