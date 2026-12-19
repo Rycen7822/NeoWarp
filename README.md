@@ -12,9 +12,10 @@ on-demand **TypeScript** plugins.
   user shells/ConPTY — zero Node.js, Python, LSP, daemon, or browser processes.
 - **Process Isolation**:
   - `cmd/neowarp`: Interactive native desktop host.
-  - `cmd/neowarpd`: Single-writer persistent task scheduler (`SQLite WAL`).
-  - `cmd/neowarp-runner`: VT-free execution runner (local, static Linux WSL, remote).
+  - `cmd/neowarpd`: Single-writer persistent daemon (`SQLite WAL`, scheduler, chat & bots RPC).
+  - `cmd/neowarp-runner`: VT-free execution runner (local & static Linux WSL).
   - `cmd/neowarp-pty-runner`: On-demand isolated interactive PTY + Mirror runner.
+  - `cmd/neowarp-shim`: Stdlib-only Windows launcher and smooth-upgrade handoff shim.
 - **Visual Baseline**: Preserved Rust `v0.2.0` design tokens and 5-scene 150% DPI
   reference screenshots live in `fixtures/ui-reference/`.
 
@@ -23,40 +24,61 @@ on-demand **TypeScript** plugins.
 ```text
 cmd/
   neowarp/               Native desktop entrypoint
-  neowarpd/              Persistent scheduler entrypoint
-  neowarp-runner/        VT-free runner (local / static Linux WSL / remote)
-  neowarp-pty-runner/    Isolated persistent PTY + Mirror runner
+  neowarpd/              Persistent daemon RPC/CLI entrypoint
+  neowarp-runner/        VT-free runner entrypoint (delegates to internal/runner/novt)
+  neowarp-pty-runner/    Isolated persistent PTY + Mirror entrypoint
+  neowarp-shim/          Stdlib-only Windows launcher and upgrade handoff shim
 internal/
+  bots/                  Bot runtime, home/memory, items, groups, relay, maintenance, service
+  buildinfo/             Release version injection leaf
+  chat/                  Headless chat engine, CLI adapters, journal, handoff, termback
+  config/                Local JSON settings schema and persistence
+  desktop/               MyGo Native shell, settings, workspace, panels, and design system
+  diag/                  Crash diagnostics and minidump scrubbing
   domain/                Core goal, task, session, and research models
-  desktop/               MyGo Native views, adapters, and design system
-  terminal/              Terminal adapters, Shell Integration, ConPTY policy
-  workspace/             Host-scoped workspaces, paths, Git, files, env
-  scheduler/             Task state machines, DAG, leases, recovery, policy
-  store/                 SQLite WAL persistence, migrations, outbox, redaction
-  extensions/            On-demand TS plugin host, lifecycle, and JSON-RPC
-  runner/                Process trees, job journals, and multiplexed framing
-protocol/                Versioned RPC, runner, and declarative view schemas
-tests/                   Architecture boundary tests and Tear model suites
+  extensions/            On-demand TS plugin host, lifecycle, and JSON-RPC proxy
+  i18n/                  Localization catalogs
+  ipc/                   Local Named Pipe / Unix domain socket NDJSON JSON-RPC transport
+  pathguard/             OS path containment, symlink, and atomic rename safety
+  procutil/              Cross-platform process-tree job reaping and safe external open
+  redact/                Cross-cutting secret redaction pipeline
+  runner/                VT-free runner server (novt), PTY mirror, WSL launcher, journals
+  scheduler/             Task DAG, leases, broker/GPU discovery, policy, triggers, worktrees
+  store/                 SQLite WAL persistence, frozen migrations, backup, maintenance
+  terminal/              Shell integration, OSC parsing, session budget, SSH commands
+  workspace/             Host-scoped paths, Git diff/status, LSP, session discovery
+protocol/                Versioned RPC, runner, view, trigger, and research schemas
 packages/plugin-sdk/     TypeScript plugin SDK and manifest contracts
-plugins/                 Optional on-demand TypeScript plugins
+tests/
+  arch/                  Automated Go import-graph and AST boundary enforcement
+  chaos/                 Multi-subsystem resilience and security integration tests
+  tear/                  Model-based testing harness (gohost + specs/{bots,chat,desktop,runtime})
+packaging/windows/       Windows Inno Setup installer, portable builder, and contract tests
+scripts/ci/              Line-length, comment-ratchet, Ghostty manifest, and WebView gates
+docs/adr/                Architecture Decision Records (0001–0007)
+assets/                  Embedded shell bootstrap scripts, fonts, icons, and ConPTY binaries
+fixtures/                UI visual baseline tokens/screenshots and VT byte-stream fixtures
 third_party/mygo/        Pinned upstream MyGo baseline and manifest
-assets/                  Windows ConPTY redistributables and app icons
-fixtures/                UI visual baseline and pure byte-stream VT fixtures
-benchmarks/              Performance and resource regression benchmarks
 ```
 
 ## Development and Verification
 
-Prerequisites: Go `1.27.4+`, Node.js `26.13.0+`, pnpm `10.33.0+`.
+Prerequisites: Go `1.27.5+`, Node.js `26.15.0+`, pnpm `10.33.0+`.
 
 ```powershell
-# Go tests (import-graph boundaries + SQLite WAL/FK smoke test)
+# Go tests (unit, architecture boundaries, packaging, and chaos suites)
 go test -tags mygo_nowebview -p 2 -parallel 2 ./...
 
-# TypeScript workspace checks
+# CI static gates
+go run ./scripts/ci/check_line_length.go
+go run ./scripts/ci/check_comments.go
+go run ./scripts/ci/check_ghostty_manifest.go
+
+# TypeScript SDK and Tear model-based tests
 pnpm run typecheck
 pnpm run build
 pnpm run test
+pnpm run test:tear
 ```
 
 ## Licensing and Plugin Boundary
