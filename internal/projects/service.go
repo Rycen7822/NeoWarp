@@ -19,7 +19,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// Options configures the headless projects domain service.
 type Options struct {
 	DB                 *sql.DB
 	DataDir            string
@@ -31,8 +30,6 @@ type Options struct {
 	Now                func() time.Time
 }
 
-// Service manages runtime environments, projects, host setups, workspaces,
-// Git worktrees, and L3 chat session projections backed by SQLite.
 type Service struct {
 	db                 *sql.DB
 	dataDir            string
@@ -123,7 +120,6 @@ func (s *Service) ListEnvironments(ctx context.Context) (rpcv1.EnvListResult, er
 	}, nil
 }
 
-// UpsertSSHEnvironment validates and persists an SSH runtime environment.
 func (s *Service) UpsertSSHEnvironment(ctx context.Context, req rpcv1.EnvSSHUpsertParams) (Environment, error) {
 	if err := ValidateSSHConfig(req.SSHConfig); err != nil {
 		return Environment{}, err
@@ -167,7 +163,6 @@ func (s *Service) UpsertSSHEnvironment(ctx context.Context, req rpcv1.EnvSSHUpse
 	return s.getEnvironment(ctx, envID)
 }
 
-// DeleteSSHEnvironment removes a saved SSH runtime environment by env_id.
 func (s *Service) DeleteSSHEnvironment(ctx context.Context, req rpcv1.EnvSSHDeleteParams) (rpcv1.EnvSSHDeleteResult, error) {
 	envID := strings.TrimSpace(req.EnvID)
 	if envID == "" || envID == EnvLocalID || !strings.HasPrefix(envID, "ssh:") {
@@ -230,7 +225,6 @@ func (s *Service) ImportSSHConfig(
 	return rpcv1.EnvSSHImportConfigResult{Imported: imported}, nil
 }
 
-// BrowseDir lists entries inside req.Path on the requested runtime environment.
 func (s *Service) BrowseDir(ctx context.Context, req rpcv1.EnvBrowseDirParams) (rpcv1.EnvBrowseDirResult, error) {
 	env, err := s.resolveEnvironment(ctx, req.EnvID)
 	if err != nil {
@@ -239,8 +233,6 @@ func (s *Service) BrowseDir(ctx context.Context, req rpcv1.EnvBrowseDirParams) (
 	return s.browseDirForEnv(ctx, env, req.Path)
 }
 
-// Catalog returns environments, projects, host setups, workspaces, and per-workspace
-// Native Chat session summaries in one round trip.
 func (s *Service) Catalog(ctx context.Context, req rpcv1.ProjectCatalogParams) (CatalogSnapshot, error) {
 	if err := s.migrateLegacyIfEmpty(ctx); err != nil {
 		return CatalogSnapshot{}, err
@@ -276,8 +268,6 @@ func (s *Service) Catalog(ctx context.Context, req rpcv1.ProjectCatalogParams) (
 	}, nil
 }
 
-// InspectProject inspects a directory on an environment for Git status, existing
-// worktrees, and duplicate registration before adding it as a project.
 func (s *Service) InspectProject(
 	ctx context.Context,
 	req rpcv1.ProjectInspectParams,
@@ -340,8 +330,6 @@ func (s *Service) InspectProject(
 	return out, nil
 }
 
-// AddProject registers an existing, cloned, or newly created Git or plain folder
-// project and initializes its host setup and workspaces.
 func (s *Service) AddProject(ctx context.Context, req rpcv1.ProjectAddParams) (rpcv1.ProjectAddResult, error) {
 	env, err := s.resolveEnvironment(ctx, req.EnvID)
 	if err != nil {
@@ -785,7 +773,6 @@ func (s *Service) ListWorkspaceBranches(
 	return out, nil
 }
 
-// CreateWorkspace creates or reuses a main workspace, folder instance, or Git worktree.
 func (s *Service) CreateWorkspace(ctx context.Context, req rpcv1.WorkspaceCreateParams) (Workspace, error) {
 	proj, setup, env, err := s.resolveProjectHostSetup(ctx, req.ProjectID, req.EnvID)
 	if err != nil {
@@ -998,7 +985,6 @@ func (s *Service) CreateWorkspace(ctx context.Context, req rpcv1.WorkspaceCreate
 	}
 }
 
-// UpdateWorkspace updates workspace name, pin, unread, note, activity timestamp, or archive state.
 func (s *Service) UpdateWorkspace(ctx context.Context, req rpcv1.WorkspaceUpdateParams) (Workspace, error) {
 	wsID := strings.TrimSpace(req.WorkspaceID)
 	if wsID == "" {
@@ -1049,7 +1035,6 @@ func (s *Service) UpdateWorkspace(ctx context.Context, req rpcv1.WorkspaceUpdate
 	return cur, nil
 }
 
-// RemoveWorkspace removes a workspace record and optionally deletes its linked Git worktree.
 func (s *Service) RemoveWorkspace(
 	ctx context.Context,
 	req rpcv1.WorkspaceRemoveParams,

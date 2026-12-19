@@ -18,7 +18,6 @@ type RepoInspection struct {
 	Branch string `json:"branch,omitempty"`
 }
 
-// WorktreeInfo describes one worktree stanza from `git worktree list --porcelain`.
 type WorktreeInfo struct {
 	Path     string `json:"path"`
 	Head     string `json:"head,omitempty"`
@@ -29,14 +28,12 @@ type WorktreeInfo struct {
 	Prunable bool   `json:"prunable,omitempty"`
 }
 
-// BranchList summarizes local branches and the detected default base branch.
 type BranchList struct {
 	Current       string   `json:"current,omitempty"`
 	DefaultBranch string   `json:"default_branch,omitempty"`
 	Branches      []string `json:"branches"`
 }
 
-// AddWorktreeOptions configures creating or checking out a linked Git worktree.
 type AddWorktreeOptions struct {
 	Path         string
 	Branch       string
@@ -44,7 +41,6 @@ type AddWorktreeOptions struct {
 	CreateBranch bool
 }
 
-// InspectRepo detects whether dir belongs to a Git repository without modifying it.
 func (s *Service) InspectRepo(ctx context.Context, dir string) (RepoInspection, error) {
 	if err := validateSafeRoot(s.host, dir); err != nil {
 		return RepoInspection{}, err
@@ -95,7 +91,6 @@ func (s *Service) ListBranches(ctx context.Context, root string) (BranchList, er
 	return out, nil
 }
 
-// ListWorktrees parses `git worktree list --porcelain` for root.
 func (s *Service) ListWorktrees(ctx context.Context, root string) ([]WorktreeInfo, error) {
 	if err := validateSafeRoot(s.host, root); err != nil {
 		return nil, err
@@ -117,8 +112,6 @@ func (s *Service) ListWorktrees(ctx context.Context, root string) ([]WorktreeInf
 	return list, nil
 }
 
-// AddWorktree creates a linked Git worktree at opts.Path using RunnerExecutor for
-// non-local hosts or local exec with procutil.HideWindow.
 func (s *Service) AddWorktree(
 	ctx context.Context,
 	root string,
@@ -176,7 +169,6 @@ func (s *Service) AddWorktree(
 	}, nil
 }
 
-// RemoveWorktree removes a linked Git worktree via `git worktree remove`.
 func (s *Service) RemoveWorktree(
 	ctx context.Context,
 	root, worktreePath string,
@@ -203,7 +195,6 @@ func (s *Service) RemoveWorktree(
 	return nil
 }
 
-// Clone clones repoURL into targetPath using parentDir as working directory.
 func (s *Service) Clone(ctx context.Context, parentDir, repoURL, targetPath string) (string, error) {
 	if err := validateSafeRoot(s.host, parentDir); err != nil {
 		return "", err
@@ -224,7 +215,6 @@ func (s *Service) Clone(ctx context.Context, parentDir, repoURL, targetPath stri
 	return normalizeGitPath(s.host, targetPath), nil
 }
 
-// Init initializes a Git repository inside dir with an optional initial branch name.
 func (s *Service) Init(ctx context.Context, dir, defaultBranch string) error {
 	if err := validateSafeRoot(s.host, dir); err != nil {
 		return err
@@ -246,7 +236,6 @@ func (s *Service) Init(ctx context.Context, dir, defaultBranch string) error {
 	return nil
 }
 
-// ParseWorktreesPorcelain parses raw `git worktree list --porcelain` output.
 func ParseWorktreesPorcelain(raw []byte) []WorktreeInfo {
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")

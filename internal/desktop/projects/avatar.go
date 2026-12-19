@@ -240,7 +240,6 @@ func renderLucideProjectIcon(name string, size float32) ui.Element {
 	}
 }
 
-// RenderHarnessIcon renders the compact CLI harness icon for an L3 agent row.
 func RenderHarnessIcon(agent string, size float32) ui.Element {
 	switch strings.ToLower(strings.TrimSpace(agent)) {
 	case "codex":

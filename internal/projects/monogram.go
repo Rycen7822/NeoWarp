@@ -6,11 +6,8 @@ import (
 	"unicode"
 )
 
-// DefaultBadgeColor is the neutral fallback badge color matching Orca's palette.
 const DefaultBadgeColor = "#737373"
 
-// AutoPalette is the deterministic accent color cycle assigned oldest-first so
-// existing projects never drift when new projects are added.
 var AutoPalette = []string{
 	"#8b5cf6",
 	"#ec4899",
@@ -106,8 +103,6 @@ func NormalizeHexColor(raw string) (string, bool) {
 	return "#" + s, true
 }
 
-// PickBadgeColor selects the next stable palette color for a newly added project
-// based on existing projects ordered oldest-first so prior colors never drift.
 func PickBadgeColor(existing []Project) string {
 	ordered := append([]Project(nil), existing...)
 	sort.Slice(ordered, func(i, j int) bool {
@@ -134,8 +129,6 @@ func PickBadgeColor(existing []Project) string {
 	return bestColor
 }
 
-// AssignDefaultAppearance fills missing monogram letters and badge color using
-// oldest-first ordering over existing projects.
 func AssignDefaultAppearance(displayName string, existing []Project) (iconKind, iconValue, badgeColor string) {
 	if strings.TrimSpace(displayName) == "~" {
 		return IconKindLucide, "House", PickBadgeColor(existing)

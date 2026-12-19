@@ -30,7 +30,6 @@ type tabWorkspaceBinding struct {
 	WorkspaceDir string
 }
 
-// ProjectsState returns the reactive state for the Projects sidebar and dialogs.
 func (sh *Shell) ProjectsState() *projects.State {
 	if sh.wb == nil {
 		return nil
@@ -108,8 +107,6 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 	}()
 }
 
-// OpenChatTabForWorkspace opens a native Chat tab bound to (proj, ws, env) with
-// project color grouping and passes workspace_id + env_id to neowarpd.
 func (sh *Shell) OpenChatTabForWorkspace(
 	proj rpcv1.Project,
 	ws rpcv1.Workspace,
@@ -125,8 +122,6 @@ func (sh *Shell) OpenChatTabForWorkspace(
 	return sh.openBoundChatTab(sessID, title, proj, ws, env, agent, modelID, effort, permMode, false)
 }
 
-// OpenTerminalTabForWorkspace opens a Local, WSL 2, or SSH terminal tab bound to
-// (proj, ws, env), clustered by project color in the top tab bar.
 func (sh *Shell) OpenTerminalTabForWorkspace(
 	proj rpcv1.Project,
 	ws rpcv1.Workspace,

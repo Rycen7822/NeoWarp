@@ -26,12 +26,10 @@ type WSLDistroLister interface {
 	ListDistros(ctx context.Context) ([]wsl.DistroInfo, error)
 }
 
-// WSLEnvID returns the canonical runtime_environments ID for a WSL 2 distro.
 func WSLEnvID(distro string) string {
 	return "wsl:" + strings.TrimSpace(distro)
 }
 
-// ParseWSLEnvID extracts the WSL distro name from a "wsl:<distro>" environment ID.
 func ParseWSLEnvID(envID string) (string, bool) {
 	if !strings.HasPrefix(envID, "wsl:") {
 		return "", false

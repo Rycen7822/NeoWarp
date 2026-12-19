@@ -258,7 +258,6 @@ func ParseSSHConfig(r io.Reader) ([]SSHConfigCandidate, error) {
 	return out, nil
 }
 
-// RemoteBrowseDir lists entries under dirPath on an SSH host via non-interactive ssh -T.
 func RemoteBrowseDir(
 	ctx context.Context,
 	sshBinary string,

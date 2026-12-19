@@ -16,7 +16,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Grouping, sorting, dialog mode, and workspace launch surface constants.
 const (
 	GroupByProject = "project"
 	GroupByStatus  = "status"
@@ -33,12 +32,8 @@ const (
 	LaunchSurfaceTerminal = "terminal"
 )
 
-// ErrWSLWindowsDriveRefused reports that the user selected a Windows drive path
-// (for example C:\...) while picking a folder for a WSL environment.
 var ErrWSLWindowsDriveRefused = errors.New("projects: windows drive path refused for WSL environment")
 
-// RowKind differentiates L1 project rows, L2 worktree/folder cards, L3 agent
-// session rows, and status section headers inside the virtualized list.
 type RowKind uint8
 
 const (
@@ -76,8 +71,6 @@ type Row struct {
 	WorkspaceCount int
 }
 
-// CreateAndLaunchRequest combines workspace creation parameters with optional
-// Harness launch settings selected in the New Workspace Composer dialog.
 type CreateAndLaunchRequest struct {
 	Create         rpcv1.WorkspaceCreateParams
 	Harness        string
@@ -87,8 +80,6 @@ type CreateAndLaunchRequest struct {
 	PermissionMode string
 }
 
-// Actions connects the Projects sidebar and native dialogs to neowarpd RPCs,
-// native folder pickers, and desktop tab / sidebar orchestration.
 type Actions struct {
 	RefreshCatalog   func(includeHidden bool)
 	ListEnvironments func(cb func(rpcv1.EnvListResult, error))
@@ -120,7 +111,6 @@ type Actions struct {
 	ContinueInTerminal  func(projectID, workspaceID, sessionID string)
 }
 
-// Props configures the Orca-aligned Projects sidebar section and its dialogs.
 type Props struct {
 	Tokens      kit.Tokens
 	State       *State
@@ -129,7 +119,6 @@ type Props struct {
 	Collapsible bool
 }
 
-// State holds reactive UI state for the Projects sidebar and its native dialogs.
 type State struct {
 	Catalog             *ui.Signal[rpcv1.CatalogSnapshot]
 	SSHCandidates       *ui.Signal[[]rpcv1.SSHConfigCandidate]
@@ -156,7 +145,6 @@ type State struct {
 	Now func() time.Time
 }
 
-// NewState creates a fresh reactive State for the Projects sidebar and dialogs.
 func NewState() *State {
 	return &State{
 		Catalog:               ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
@@ -197,7 +185,6 @@ func (st *State) SetCatalog(snap rpcv1.CatalogSnapshot) {
 	st.Catalog.Set(cloneCatalogSnapshot(snap))
 }
 
-// SetSSHCandidates updates discovered ~/.ssh/config import candidates.
 func (st *State) SetSSHCandidates(candidates []rpcv1.SSHConfigCandidate) {
 	if st == nil || st.SSHCandidates == nil {
 		return
@@ -210,7 +197,6 @@ func (st *State) SetSSHCandidates(candidates []rpcv1.SSHConfigCandidate) {
 	st.SSHCandidates.Set(cp)
 }
 
-// SetActiveWorkspace highlights the active L2 workspace card.
 func (st *State) SetActiveWorkspace(workspaceID string) {
 	if st == nil || st.ActiveWorkspaceID == nil {
 		return
@@ -218,7 +204,6 @@ func (st *State) SetActiveWorkspace(workspaceID string) {
 	st.ActiveWorkspaceID.Set(workspaceID)
 }
 
-// SetActiveChatSession highlights the active L3 chat session row.
 func (st *State) SetActiveChatSession(sessionID string) {
 	if st == nil || st.ActiveChatSessionID == nil {
 		return
@@ -226,7 +211,6 @@ func (st *State) SetActiveChatSession(sessionID string) {
 	st.ActiveChatSessionID.Set(sessionID)
 }
 
-// OpenAddProject opens the Add Project dialog prefilled with envID, mode, and optional bindProjectID.
 func (st *State) OpenAddProject(envID, mode, bindProjectID string) {
 	if st == nil {
 		return
@@ -243,7 +227,6 @@ func (st *State) OpenAddProject(envID, mode, bindProjectID string) {
 	st.AddProjectOpen.Set(true)
 }
 
-// OpenNewWorkspace opens the New Workspace Composer prefilled with projectID and envID.
 func (st *State) OpenNewWorkspace(projectID, envID string) {
 	if st == nil {
 		return
@@ -253,7 +236,6 @@ func (st *State) OpenNewWorkspace(projectID, envID string) {
 	st.NewWorkspaceOpen.Set(true)
 }
 
-// OpenSSHHostDialog opens the SSH Host management and ~/.ssh/config import dialog.
 func (st *State) OpenSSHHostDialog() {
 	if st == nil || st.SSHHostDialogOpen == nil {
 		return
@@ -261,7 +243,6 @@ func (st *State) OpenSSHHostDialog() {
 	st.SSHHostDialogOpen.Set(true)
 }
 
-// ToggleProjectCollapsed collapses or expands one L1 project row.
 func (st *State) ToggleProjectCollapsed(projectID string) {
 	if st == nil || st.CollapsedProjects == nil || projectID == "" {
 		return
@@ -269,7 +250,6 @@ func (st *State) ToggleProjectCollapsed(projectID string) {
 	st.CollapsedProjects.Toggle(projectID)
 }
 
-// CollapseAllProjects collapses every currently loaded L1 project.
 func (st *State) CollapseAllProjects() {
 	if st == nil || st.Catalog == nil || st.CollapsedProjects == nil {
 		return
@@ -279,7 +259,6 @@ func (st *State) CollapseAllProjects() {
 	}
 }
 
-// ExpandAllProjects expands all L1 projects.
 func (st *State) ExpandAllProjects() {
 	if st == nil || st.CollapsedProjects == nil {
 		return
@@ -527,7 +506,6 @@ func (st *State) AttentionCount() int {
 	return len(st.ActivityRows())
 }
 
-// EnvBadgeLabel formats a compact environment label for L2 workspace cards.
 func EnvBadgeLabel(env rpcv1.Environment) string {
 	switch env.Kind {
 	case coreprojects.EnvKindWSL:
@@ -561,7 +539,6 @@ func EnvBadgeLabel(env rpcv1.Environment) string {
 	}
 }
 
-// CompactPathTail returns the concise trailing path label for plain folder projects.
 func CompactPathTail(dir string) string {
 	slash := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(dir), `\`, "/"), "/")
 	if slash == "" {
@@ -575,7 +552,6 @@ func CompactPathTail(dir string) string {
 	return parent + "/" + base
 }
 
-// RelativeTime formats a compact relative age from t to now.
 func RelativeTime(t, now time.Time) string {
 	if t.IsZero() {
 		return ""
