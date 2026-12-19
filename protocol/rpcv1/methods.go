@@ -157,6 +157,25 @@ const (
 	MethodBotScheduleSet          = "bot.schedule.set"
 )
 
+const (
+	MethodEnvList            = "env.list"
+	MethodEnvSSHUpsert       = "env.ssh.upsert"
+	MethodEnvSSHDelete       = "env.ssh.delete"
+	MethodEnvSSHImportConfig = "env.ssh.importConfig"
+	MethodEnvBrowseDir       = "env.browseDir"
+
+	MethodProjectCatalog = "project.catalog"
+	MethodProjectInspect = "project.inspect"
+	MethodProjectAdd     = "project.add"
+	MethodProjectUpdate  = "project.update"
+	MethodProjectRemove  = "project.remove"
+
+	MethodWorkspaceBranches = "workspace.branches"
+	MethodWorkspaceCreate   = "workspace.create"
+	MethodWorkspaceUpdate   = "workspace.update"
+	MethodWorkspaceRemove   = "workspace.remove"
+)
+
 // RequiredCapability returns the manifest capability required to call a host
 // proxy RPC method, or ("", false) if the method is not capability-gated.
 func RequiredCapability(method string) (Capability, bool) {

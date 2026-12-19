@@ -26,6 +26,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/projects"
 	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler"
@@ -95,6 +96,7 @@ type Daemon struct {
 	lazyDB        *sql.DB
 	chatSvc       *chat.Service
 	botsSvc       *botsservice.Service
+	projectsSvc   *projects.Service
 	botsSuspended atomic.Bool
 	keepAlive     atomic.Bool
 }
@@ -278,6 +280,7 @@ func (d *Daemon) closeLazyServices() {
 	botsSvc := d.botsSvc
 	d.chatSvc = nil
 	d.botsSvc = nil
+	d.projectsSvc = nil
 	d.lazyDB = nil
 	d.svcMu.Unlock()
 
@@ -355,6 +358,7 @@ func (d *Daemon) registerMethods() {
 	d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
 	d.registerChatMethods()
 	d.registerBotsMethods()
+	d.registerProjectsMethods()
 }
 
 func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any, error) {

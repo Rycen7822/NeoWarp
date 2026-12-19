@@ -109,6 +109,10 @@ func TestMigrationsCreateAllCoreAndChatTablesIdempotently(t *testing.T) {
 		"bot_schedules",
 		"bot_pr_watches",
 		"bot_audit_events",
+		"runtime_environments",
+		"projects",
+		"project_host_setups",
+		"workspaces",
 	}
 
 	got := make(map[string]bool)
@@ -707,4 +711,69 @@ func TestMigrationsPreValidateAllChecksumsAndSerializeConcurrentApply(t *testing
 			t.Fatalf("schema_migrations count = %d, want %d", count, migrations.LatestVersion)
 		}
 	})
+}
+
+func TestProjectsWorkspacesMigrationConstraintsAndCascade(t *testing.T) {
+	db := openTestSQLite(t)
+	if _, err := migrations.Apply(db); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	now := "2026-12-19T07:00:00Z"
+
+	if _, err := db.Exec(
+		`INSERT INTO runtime_environments (id, kind, label, created_at, updated_at)
+		 VALUES ('local', 'local', 'Local Windows', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert env: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO projects (id, display_name, kind, icon_kind, icon_value, badge_color, created_at, updated_at)
+		 VALUES ('p-1', 'NeoWarp', 'git', 'letters', 'NW', '#8b5cf6', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO project_host_setups (id, project_id, env_id, root_path, default_base_ref, created_at, updated_at)
+		 VALUES ('hs-1', 'p-1', 'local', 'D:\dev\NeoWarp', 'main', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert host_setup: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO project_host_setups (id, project_id, env_id, root_path, created_at, updated_at)
+		 VALUES ('hs-dup', 'p-1', 'local', 'D:\dev\Other', ?, ?)`, now, now,
+	); err == nil {
+		t.Fatal("expected UNIQUE(project_id, env_id) violation")
+	}
+	if _, err := db.Exec(
+		`INSERT INTO workspaces (id, project_id, host_setup_id, env_id, path, branch, is_main, last_activity_at, created_at)
+		 VALUES ('ws-1', 'p-1', 'hs-1', 'local', 'D:\dev\NeoWarp', 'main', 1, ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert workspace: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO chat_sessions (id, workspace_dir, provider_kind, created_at, updated_at)
+		 VALUES ('cs-ws-1', 'D:\dev\NeoWarp', 'codex', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("insert chat_session: %v", err)
+	}
+	var wsID, envID string
+	if err := db.QueryRow(`SELECT workspace_id, env_id FROM chat_sessions WHERE id = 'cs-ws-1'`).Scan(&wsID, &envID); err != nil {
+		t.Fatalf("select chat_session defaults: %v", err)
+	}
+	if wsID != "" || envID != "local" {
+		t.Fatalf("chat_sessions defaults = (%q, %q), want ('', 'local')", wsID, envID)
+	}
+
+	if _, err := db.Exec(`DELETE FROM projects WHERE id = 'p-1'`); err != nil {
+		t.Fatalf("delete project cascade: %v", err)
+	}
+	for _, tbl := range []string{"project_host_setups", "workspaces"} {
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + tbl).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", tbl, err)
+		}
+		if count != 0 {
+			t.Errorf("expected %s empty after project cascade delete, got %d", tbl, count)
+		}
+	}
 }

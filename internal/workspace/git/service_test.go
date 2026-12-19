@@ -612,3 +612,80 @@ func TestParseUnifiedDiffHunkEdgeCases(t *testing.T) {
 		t.Fatalf("counts = +%d -%d, want +1 -1 (must count literal ---/+++ lines in hunk)", d.Additions, d.Deletions)
 	}
 }
+
+func TestWorktreeInspectBranchesCloneAndInit(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLocalService()
+
+	plainDir := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(plainDir))
+	insp, err := svc.InspectRepo(ctx, plainDir)
+	if err != nil {
+		t.Fatalf("InspectRepo(plain): %v", err)
+	}
+	if insp.IsGit {
+		t.Fatalf("expected non-git dir, got %+v", insp)
+	}
+
+	initDir := filepath.Join(t.TempDir(), "fresh")
+	if err := os.MkdirAll(initDir, 0o755); err != nil {
+		t.Fatalf("mkdir initDir: %v", err)
+	}
+	if err := svc.Init(ctx, initDir, "main"); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	insp, err = svc.InspectRepo(ctx, initDir)
+	if err != nil || !insp.IsGit || insp.Branch != "main" {
+		t.Fatalf("InspectRepo(unborn) = (%+v, %v), want git on main", insp, err)
+	}
+
+	root := initTestRepo(t)
+	writeFixtureFile(t, root, "README.md", []byte("hello\n"))
+	runGitFixture(t, root, "add", ".")
+	runGitFixture(t, root, "commit", "-m", "initial")
+
+	wtDir := filepath.Join(t.TempDir(), "feat-wt")
+	wt, err := svc.AddWorktree(ctx, root, AddWorktreeOptions{
+		Path:         wtDir,
+		Branch:       "feat/worktree",
+		BaseRef:      "main",
+		CreateBranch: true,
+	})
+	if err != nil {
+		t.Fatalf("AddWorktree: %v", err)
+	}
+	if wt.Branch != "feat/worktree" {
+		t.Fatalf("AddWorktree branch = %q, want feat/worktree", wt.Branch)
+	}
+
+	branches, err := svc.ListBranches(ctx, root)
+	if err != nil {
+		t.Fatalf("ListBranches: %v", err)
+	}
+	if branches.DefaultBranch != "main" || !slices.Contains(branches.Branches, "feat/worktree") {
+		t.Fatalf("ListBranches = %+v", branches)
+	}
+
+	wts, err := svc.ListWorktrees(ctx, root)
+	if err != nil || len(wts) != 2 || !wts[0].IsMain || wts[1].IsMain {
+		t.Fatalf("ListWorktrees = (%+v, %v), want 2 worktrees with first main", wts, err)
+	}
+
+	if err := svc.RemoveWorktree(ctx, root, wtDir, false); err != nil {
+		t.Fatalf("RemoveWorktree: %v", err)
+	}
+	wtsAfter, err := svc.ListWorktrees(ctx, root)
+	if err != nil || len(wtsAfter) != 1 {
+		t.Fatalf("ListWorktrees after remove = (%+v, %v), want 1", wtsAfter, err)
+	}
+
+	cloneParent := t.TempDir()
+	cloneTarget := filepath.Join(cloneParent, "cloned")
+	cloned, err := svc.Clone(ctx, cloneParent, root, cloneTarget)
+	if err != nil || cloned == "" {
+		t.Fatalf("Clone = (%q, %v)", cloned, err)
+	}
+	if _, err := svc.Clone(ctx, cloneParent, "--upload-pack=evil", filepath.Join(cloneParent, "bad")); !errors.Is(err, ErrInvalidRef) {
+		t.Fatalf("Clone flag injection err = %v, want ErrInvalidRef", err)
+	}
+}

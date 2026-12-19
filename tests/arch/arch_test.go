@@ -94,6 +94,7 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/internal/chat",
 				modulePrefix + "/internal/bots",
 				modulePrefix + "/internal/bots/service",
+				modulePrefix + "/internal/projects",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -400,6 +401,12 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			name:     "bots service imports desktop",
 			pkg:      modulePrefix + "/internal/bots/service",
 			dep:      modulePrefix + "/internal/desktop",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "projects imports terminal",
+			pkg:      modulePrefix + "/internal/projects",
+			dep:      modulePrefix + "/internal/terminal/ssh",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{

@@ -68,16 +68,25 @@ func NewProbe(wslExe string, cmd CommandRunner) *Probe {
 	return &Probe{wslExe: wslExe, cmd: cmd}
 }
 
+// ListDistros returns all distributions reported by `wsl.exe --list --verbose`
+// without ever starting stopped distributions.
+func (p *Probe) ListDistros(ctx context.Context) ([]DistroInfo, error) {
+	raw, err := p.cmd.Run(ctx, p.wslExe, "--list", "--verbose")
+	if err != nil {
+		return nil, err
+	}
+	return ParseWSLListVerbose(raw), nil
+}
+
 // DistroState inspects distro state without starting it.
 func (p *Probe) DistroState(ctx context.Context, distro string) (runner.DistroState, error) {
 	if strings.TrimSpace(distro) == "" {
 		return runner.DistroUnknown, errors.New("wsl: empty distro name")
 	}
-	raw, err := p.cmd.Run(ctx, p.wslExe, "--list", "--verbose")
+	rows, err := p.ListDistros(ctx)
 	if err != nil {
 		return runner.DistroUnknown, err
 	}
-	rows := ParseWSLListVerbose(raw)
 	for _, row := range rows {
 		if !strings.EqualFold(row.Name, distro) {
 			continue
