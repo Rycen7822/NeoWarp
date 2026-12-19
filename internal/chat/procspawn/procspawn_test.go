@@ -3,6 +3,7 @@ package procspawn
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -146,6 +147,13 @@ func TestStrictWindowsPathBlocksCWDHijackAndEnvDedupAndSiblingNode(t *testing.T)
 	}
 	if _, ok := resolveWindowsPathExecutable("missing-tool", []string{`PATH=.`}, false, isFile); ok {
 		t.Fatal("relative PATH '.' must never resolve missing-tool")
+	}
+	if _, err := resolveLaunch(LaunchSpec{
+		Program: "missing-tool",
+		BaseEnv: []string{`PATH=.`, `SystemRoot=C:\Windows`},
+	}, "windows", isFile, func(string) ([]byte, error) { return nil, os.ErrNotExist }); !errors.Is(err, exec.ErrNotFound) ||
+		strings.Contains(err.Error(), "System32") {
+		t.Fatalf("missing bare program should return clean ErrNotFound without System32 fallback, got %v", err)
 	}
 
 	merged := OverlayEnv(

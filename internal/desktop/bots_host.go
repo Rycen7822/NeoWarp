@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
@@ -124,31 +125,45 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 	sessID := fmt.Sprintf("bot-%s-%s", cleanBot, cleanChat)
 	tabID := chatTabPrefix + sessID
 	cleanTitle := strings.TrimSpace(title)
-	if cleanTitle == "" {
-		cleanTitle = cleanChat
+	var bot *botsui.BotSummary
+	if mod := sh.wb.ade.BotsModule(); mod != nil {
+		for _, b := range mod.State.Bots.Peek() {
+			if b.ID == cleanBot {
+				copyBot := b
+				bot = &copyBot
+				break
+			}
+		}
+	}
+	if cleanTitle == "" || strings.EqualFold(cleanTitle, "default") {
+		if bot != nil && strings.TrimSpace(bot.Name) != "" {
+			cleanTitle = strings.TrimSpace(bot.Name)
+		} else {
+			cleanTitle = cleanChat
+		}
 	}
 	sess := sh.openConfiguredChatSession(sessID, cleanTitle)
 	if sess == nil {
 		return ""
 	}
-	if mod := sh.wb.ade.BotsModule(); mod != nil {
-		for _, b := range mod.State.Bots.Peek() {
-			if b.ID == cleanBot {
-				sess.BotHomeName.Set(b.Name)
-				if strings.TrimSpace(b.Agent) != "" {
-					sess.AgentID.Set(b.Agent)
-					sess.AgentLabel.Set(b.Agent)
-				}
-				if strings.TrimSpace(b.Model) != "" {
-					sess.ModelID.Set(b.Model)
-					sess.ModelLabel.Set(b.Model)
-				}
-				break
-			}
+	if bot != nil {
+		sess.BotHomeName.Set(bot.Name)
+		if strings.TrimSpace(bot.Agent) != "" {
+			sess.AgentID.Set(bot.Agent)
+			sess.AgentLabel.Set(chatui.AgentDisplayName(bot.Agent))
+		}
+		if strings.TrimSpace(bot.Model) != "" {
+			sess.ModelID.Set(bot.Model)
+			sess.ModelLabel.Set(bot.Model)
 		}
 	}
-	if sh.wb.ade.DaemonConnected() && len(sess.Rows.Peek()) == 0 {
-		go sh.hydrateChatHistoryAsync(sess)
+	if sh.wb.ade.DaemonConnected() {
+		if len(sess.Rows.Peek()) == 0 {
+			go sh.hydrateChatHistoryAsync(sess)
+		}
+		if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
+			sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
+		}
 	}
 
 	entries := sh.chatTabs.Peek()

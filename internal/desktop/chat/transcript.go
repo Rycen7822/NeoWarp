@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"strings"
+
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	s "github.com/egoist/mygo/style"
@@ -105,6 +107,12 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				})
 			})
 
+			ui.Show(func() bool {
+				return len(visibleRows.Get()) == 0
+			}, func() {
+				renderChatEmptyState(t, state, props.Actions)
+			})
+
 			list := ui.List(visibleRows, func(row *MessageRow) string {
 				return row.ID
 			}, func(row *MessageRow, _ ui.ListRow) {
@@ -175,4 +183,85 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 	})
 
 	return viewport
+}
+
+func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions) {
+	p := t.Palette
+	ui.Column().Role(ui.RoleRegion).Label("Chat empty state").Style(
+		s.Position(s.Absolute),
+		s.Top(0),
+		s.Right(0),
+		s.Bottom(0),
+		s.Left(0),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Padding(24),
+	).Children(func() {
+		ui.Column().Style(
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface1),
+				kit.Color(p.Outline),
+				14,
+				s.Width(s.Fill),
+				s.MaxWidth(480),
+				s.Align(s.Center),
+				s.Padding(24, 22),
+				s.Gap(12),
+			)...,
+		).Children(func() {
+			ui.Dynamic(func() {
+				curAgent := effectiveAgentID(state.AgentID.Get())
+				heading := strings.TrimSpace(state.BotHomeName.Get())
+				if heading == "" {
+					heading = strings.TrimSpace(state.Title.Get())
+				}
+				if heading == "" {
+					heading = "New Chat"
+				}
+				ui.Box().Style(
+					s.Width(40),
+					s.Height(40),
+					s.Radius(12),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(1),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					icons.Render(agentIconName(curAgent), 20)
+				})
+				ui.Text(heading).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(t.UIFont.Size+4),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+				modelLbl := strings.TrimSpace(state.ModelLabel.Get())
+				if modelLbl == "" {
+					modelLbl = "Default"
+				}
+				sub := AgentDisplayName(curAgent) + " \u00b7 " + modelLbl
+				if state.ModelsLoading.Get() {
+					sub = "Probing " + AgentDisplayName(curAgent) + " models..."
+				} else if errTxt := strings.TrimSpace(state.ModelsError.Get()); errTxt != "" {
+					sub = AgentDisplayName(curAgent) + " unavailable \u2014 pick another CLI below"
+				}
+				compactText(t, sub, kit.Color(p.TextSub))
+
+				ui.Row().Style(s.Wrap(true), s.Justify(s.Center), s.Gap(6), s.Margin(4, 0, 0, 0)).Children(func() {
+					renderAgentChoiceChips(t, state, actions, "Empty agent ", curAgent)
+					selectableChip(t, "Open model selector", "Choose model", icons.ChevronDown, false, func() {
+						openModelPicker(state, actions)
+					})
+				})
+			})
+
+			compactText(
+				t,
+				"Enter send \u00b7 Shift+Enter newline \u00b7 @ files \u00b7 / commands \u00b7 drop files",
+				kit.Color(p.TextHint),
+			)
+		})
+	})
 }

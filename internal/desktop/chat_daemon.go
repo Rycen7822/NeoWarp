@@ -9,14 +9,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 func (sh *Shell) postChatUI(sess *chatui.SessionState, update func()) {
-	if !sess.Post(update) {
-		sh.postUI(update)
+	if update == nil || sh.closed.Load() {
+		return
+	}
+	if sess != nil && sess.Post(update) {
+		return
+	}
+	if sh.uiCtx.Post(func() {
+		if !sh.closed.Load() {
+			update()
+		}
+	}) {
+		return
+	}
+	if sh.wb != nil && sh.wb.ade != nil {
+		sh.wb.ade.applyChatSessionUpdate(sess, update)
 	}
 }
 
@@ -446,5 +460,158 @@ func (sh *Shell) rewindChatSessionAsync(sess *chatui.SessionState, messageID str
 		sh.postChatUI(sess, func() {
 			sess.RemoveRowsAfter(messageID, false)
 		})
+	}()
+}
+
+func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string, force, ensureDaemon bool) {
+	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	agent := strings.ToLower(strings.TrimSpace(agentID))
+	if agent == "" {
+		agent = strings.ToLower(strings.TrimSpace(sh.effectiveChatAgent(sess)))
+	}
+	if !ensureDaemon && !sh.wb.ade.DaemonConnected() {
+		return
+	}
+	sh.postChatUI(sess, func() {
+		if sess.ModelsAgent.Peek() != agent {
+			sess.Models.Set(nil)
+		}
+		sess.ModelsAgent.Set(agent)
+		sess.ModelsLoading.Set(true)
+		sess.ModelsError.Set("")
+	})
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+
+		var client *ipc.Client
+		var err error
+		if ensureDaemon {
+			client, err = sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		} else {
+			client = sh.wb.ade.DaemonClient()
+			if client == nil {
+				err = errors.New("daemon not connected")
+			}
+		}
+		if err != nil {
+			sh.postChatUI(sess, func() {
+				if sess.ModelsAgent.Peek() != agent {
+					return
+				}
+				sess.ModelsLoading.Set(false)
+				sess.ModelsError.Set("Daemon unavailable: " + err.Error())
+			})
+			return
+		}
+
+		params := map[string]any{
+			"scope_key":  agent,
+			"agent_kind": agent,
+		}
+		if force {
+			params["input_stamp"] = fmt.Sprintf("refresh-%d", time.Now().UnixNano())
+		}
+		var entry catalog.Entry
+		callErr := client.Call(ctx, rpcv1.MethodChatModelsList, params, &entry)
+		sh.postChatUI(sess, func() {
+			if sess.ModelsAgent.Peek() != agent {
+				return
+			}
+			sess.ModelsLoading.Set(false)
+			if callErr != nil {
+				sess.ModelsError.Set(callErr.Error())
+				return
+			}
+			choices := make([]chatui.ModelChoice, 0, len(entry.Models))
+			agentLbl := chatui.AgentDisplayName(agent)
+			for _, m := range entry.Models {
+				if strings.TrimSpace(m.ID) == "" {
+					continue
+				}
+				disp := strings.TrimSpace(m.DisplayName)
+				if disp == "" {
+					disp = m.ID
+				}
+				choices = append(choices, chatui.ModelChoice{
+					AgentID:       agent,
+					AgentLabel:    agentLbl,
+					ModelID:       m.ID,
+					ModelLabel:    disp,
+					Efforts:       append([]string(nil), m.Efforts...),
+					DefaultEffort: m.DefaultEffort,
+					SupportsFast:  m.SupportsFast,
+				})
+			}
+			sess.Models.Set(choices)
+			if len(choices) == 0 {
+				reason := firstNonEmptyString(entry.ErrorDetail, entry.UnavailableReason)
+				if reason == "" {
+					reason = fmt.Sprintf("No models returned by %s CLI", agentLbl)
+				}
+				sess.ModelsError.Set(reason)
+				return
+			}
+			sess.ModelsError.Set("")
+			matched := findModelChoice(choices, sess.ModelID.Peek())
+			if matched == nil {
+				matched = findModelChoice(choices, entry.DefaultModel)
+			}
+			if matched != nil {
+				sess.ModelID.Set(matched.ModelID)
+				sess.ModelLabel.Set(matched.ModelLabel)
+				if strings.TrimSpace(sess.Effort.Peek()) == "" && matched.DefaultEffort != "" {
+					sess.Effort.Set(matched.DefaultEffort)
+				}
+			}
+		})
+	}()
+}
+
+func findModelChoice(choices []chatui.ModelChoice, id string) *chatui.ModelChoice {
+	needle := strings.TrimSpace(id)
+	if needle == "" {
+		return nil
+	}
+	for i := range choices {
+		if choices[i].ModelID == needle {
+			return &choices[i]
+		}
+	}
+	return nil
+}
+
+func (sh *Shell) syncChatSessionAgentAsync(sess *chatui.SessionState, targetAgent, targetModel string) {
+	if sess == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		return
+	}
+	permMode := string(sess.PermissionMode.Peek())
+	go func() {
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		params := map[string]any{
+			"session_id":      sess.SessionID,
+			"target_agent":    targetAgent,
+			"target_model":    targetModel,
+			"permission_mode": permMode,
+		}
+		var res map[string]any
+		err := client.Call(ctx, rpcv1.MethodChatSessionHandoff, params, &res)
+		if err != nil {
+			var rpcErr *rpcv1.Error
+			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
+				return
+			}
+			sh.postChatUI(sess, func() {
+				sess.Notice.Set("Switch agent note: " + err.Error())
+			})
+		}
 	}()
 }

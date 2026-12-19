@@ -13,6 +13,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -394,6 +395,9 @@ func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.Session
 	}
 	sess := sh.wb.ade.OpenChatSession(sessID, title)
 	sh.applySettingsToChatSession(sess, sh.Settings())
+	if sh.wb.ade.DaemonConnected() && len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
+		sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
+	}
 	return sess
 }
 
@@ -406,7 +410,7 @@ func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config
 	sess.QueueFollowUps.Set(st.ChatQueueFollowUpsEnabled())
 	if agent := st.EffectiveChatDefaultAgent(); agent != "" && sess.AgentID.Peek() == "" {
 		sess.AgentID.Set(agent)
-		sess.AgentLabel.Set(agent)
+		sess.AgentLabel.Set(chatui.AgentDisplayName(agent))
 	}
 }
 
@@ -541,18 +545,40 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			if sess == nil {
 				return
 			}
-			if strings.TrimSpace(agentID) != "" {
-				sess.AgentID.Set(agentID)
-				sess.AgentLabel.Set(agentID)
+			prevAgent := strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
+			nextAgent := strings.ToLower(strings.TrimSpace(agentID))
+			agentChanged := nextAgent != "" && nextAgent != prevAgent
+			if nextAgent != "" {
+				sess.AgentID.Set(nextAgent)
+				sess.AgentLabel.Set(chatui.AgentDisplayName(nextAgent))
 			}
-			if strings.TrimSpace(modelID) != "" {
-				sess.ModelID.Set(modelID)
-				sess.ModelLabel.Set(modelID)
+			trimmedModel := strings.TrimSpace(modelID)
+			if trimmedModel != "" {
+				sess.ModelID.Set(trimmedModel)
+				lbl := trimmedModel
+				for _, mc := range sess.Models.Peek() {
+					if mc.ModelID == trimmedModel && strings.TrimSpace(mc.ModelLabel) != "" {
+						lbl = mc.ModelLabel
+						break
+					}
+				}
+				sess.ModelLabel.Set(lbl)
+			} else {
+				sess.ModelID.Set("")
+				sess.ModelLabel.Set("Default")
 			}
-			if strings.TrimSpace(effort) != "" {
-				sess.Effort.Set(effort)
-			}
+			sess.Effort.Set(strings.TrimSpace(effort))
 			sess.FastMode.Set(fast)
+			if agentChanged {
+				sh.fetchChatModelsAsync(sess, nextAgent, false, true)
+				sh.syncChatSessionAgentAsync(sess, nextAgent, trimmedModel)
+			}
+		},
+		OnRefreshModels: func(agentID string, force bool) {
+			sh.fetchChatModelsAsync(sess, agentID, force, true)
+		},
+		OnPickAttachments: func() {
+			sh.pickChatAttachmentsAsync(sess)
 		},
 		OnSendAllQueued: func() {
 			sh.sendAllQueuedChatAsync(sess)
@@ -629,6 +655,28 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 		OnSwitchAgent: handoff,
 		OnHandOff:     handoff,
 	}
+}
+
+func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	win := sh.win
+	defaultDir := sh.effectiveChatWorkspaceDir()
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      win,
+			Title:       "Attach files",
+			DefaultPath: defaultDir,
+			Multiple:    true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sh.chatActionsFor(sess, "").AttachFiles(paths)
+		})
+	}()
 }
 
 func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {

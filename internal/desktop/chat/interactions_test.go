@@ -643,3 +643,79 @@ func TestChatMountedRailQueueEditLightboxFindCancelAndDropOwnership(t *testing.T
 
 	assertReactiveClean(t, tt)
 }
+
+func TestModelSelectorSwitchAndFailureCard(t *testing.T) {
+	state := NewSessionState("s-model-ui", "Model Chat")
+	state.AgentID.Set("agy")
+	state.AgentLabel.Set("Antigravity")
+
+	var refreshed []string
+	var chosenAgent, chosenModel, chosenEffort string
+	actions := &CallbackActions{
+		OnRefreshModels: func(agentID string, _ bool) {
+			refreshed = append(refreshed, agentID)
+		},
+		OnSetModel: func(agentID, modelID, effort string, _ bool) {
+			chosenAgent, chosenModel, chosenEffort = agentID, modelID, effort
+			if agentID == "pi" && modelID == "" {
+				state.ModelsAgent.Set("pi")
+				state.Models.Set([]ModelChoice{
+					{
+						AgentID:       "pi",
+						AgentLabel:    "Pi",
+						ModelID:       "anthropic/claude-sonnet-4",
+						ModelLabel:    "Claude Sonnet 4",
+						Efforts:       []string{"low", "medium", "high"},
+						DefaultEffort: "medium",
+					},
+				})
+			}
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 680)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, ok := tt.Find("Chat empty state"); !ok {
+		t.Fatal("expected empty state visible when transcript has 0 rows")
+	}
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) == 0 || refreshed[0] != "agy" {
+		t.Fatalf("expected RefreshModels('agy') on opening empty picker, got %v", refreshed)
+	}
+
+	if err := tt.Click("Agent pi"); err != nil {
+		t.Fatalf("click Agent pi: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Model Claude Sonnet 4"); err != nil {
+		t.Fatalf("click Model Claude Sonnet 4: %v", err)
+	}
+	tt.Frame()
+	if chosenAgent != "pi" || chosenModel != "anthropic/claude-sonnet-4" || chosenEffort != "medium" {
+		t.Fatalf("unexpected model choice: agent=%q model=%q effort=%q", chosenAgent, chosenModel, chosenEffort)
+	}
+
+	errRow := NewMessageRow("err-1", "t1", RoleSystem, "start agy adapter failed", false)
+	errRow.ReportsFailure = true
+	state.AppendRow(errRow)
+	tt.Frame()
+	if _, ok := tt.Find("Error message err-1"); !ok {
+		t.Fatal("expected ReportsFailure row rendered as Error message card")
+	}
+	if err := tt.Click("Switch model from error err-1"); err != nil {
+		t.Fatalf("click Switch model from error: %v", err)
+	}
+	tt.Frame()
+	if !state.ModelPickerOpen.Peek() {
+		t.Fatal("expected clicking Switch CLI / Model on error card to open model selector")
+	}
+	assertReactiveClean(t, tt)
+}

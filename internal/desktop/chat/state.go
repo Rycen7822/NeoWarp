@@ -381,12 +381,38 @@ type RecoveryBannerState struct {
 
 // ModelChoice describes one selectable agent/model entry in the composer.
 type ModelChoice struct {
-	AgentID      string
-	AgentLabel   string
-	ModelID      string
-	ModelLabel   string
-	Efforts      []string
-	SupportsFast bool
+	AgentID       string
+	AgentLabel    string
+	ModelID       string
+	ModelLabel    string
+	Efforts       []string
+	DefaultEffort string
+	SupportsFast  bool
+}
+
+// DefaultAgentChoices returns the ordered primary CLI harnesses selectable in chat.
+func DefaultAgentChoices() []string {
+	return []string{"codex", "pi", "agy", "claude"}
+}
+
+// AgentDisplayName returns a clean display label for a CLI harness identifier.
+func AgentDisplayName(agentID string) string {
+	switch strings.ToLower(strings.TrimSpace(agentID)) {
+	case "codex":
+		return "Codex"
+	case "pi":
+		return "Pi"
+	case "agy", "antigravity":
+		return "Antigravity"
+	case "claude":
+		return "Claude"
+	case "agui":
+		return "AG-UI"
+	case "":
+		return "Codex"
+	default:
+		return strings.TrimSpace(agentID)
+	}
 }
 
 // WorkerEntry represents a live subagent or background command in the roster.
@@ -442,6 +468,8 @@ type ChatActions interface {
 	SetPermissionMode(mode PermissionMode)
 	SetPlanMode(on bool)
 	SetModel(agentID, modelID, effort string, fast bool)
+	RefreshModels(agentID string, force bool)
+	PickAttachments()
 	ClearGoal()
 	SendAllQueued()
 	ResumeQueue()
@@ -478,6 +506,8 @@ type CallbackActions struct {
 	OnSetPermissionMode   func(PermissionMode)
 	OnSetPlanMode         func(bool)
 	OnSetModel            func(agentID, modelID, effort string, fast bool)
+	OnRefreshModels       func(agentID string, force bool)
+	OnPickAttachments     func()
 	OnClearGoal           func()
 	OnSendAllQueued       func()
 	OnResumeQueue         func()
@@ -570,6 +600,18 @@ func (a *CallbackActions) SetPlanMode(on bool) {
 func (a *CallbackActions) SetModel(agentID, modelID, effort string, fast bool) {
 	if a != nil && a.OnSetModel != nil {
 		a.OnSetModel(agentID, modelID, effort, fast)
+	}
+}
+
+func (a *CallbackActions) RefreshModels(agentID string, force bool) {
+	if a != nil && a.OnRefreshModels != nil {
+		a.OnRefreshModels(agentID, force)
+	}
+}
+
+func (a *CallbackActions) PickAttachments() {
+	if a != nil && a.OnPickAttachments != nil {
+		a.OnPickAttachments()
 	}
 }
 
@@ -746,6 +788,10 @@ type SessionState struct {
 	Busy             *ui.Signal[bool]
 	QueueFollowUps   *ui.Signal[bool]
 	Models           *ui.Signal[[]ModelChoice]
+	ModelsAgent      *ui.Signal[string]
+	ModelsLoading    *ui.Signal[bool]
+	ModelsError      *ui.Signal[string]
+	ModelPickerOpen  *ui.Signal[bool]
 	Notice           *ui.Signal[string]
 	Outline          *ui.Signal[[]OutlineEntry]
 	ActiveOutlineID  *ui.Signal[string]
@@ -781,7 +827,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		AgentLabel:       ui.NewSignal("Agent"),
 		ModelID:          ui.NewSignal(""),
 		ModelLabel:       ui.NewSignal("Default"),
-		Effort:           ui.NewSignal("medium"),
+		Effort:           ui.NewSignal(""),
 		FastMode:         ui.NewSignal(false),
 		PermissionMode:   ui.NewSignal(PermissionAsk),
 		PlanMode:         ui.NewSignal(false),
@@ -816,6 +862,10 @@ func NewSessionState(sessionID, title string) *SessionState {
 		Busy:             ui.NewSignal(false),
 		QueueFollowUps:   ui.NewSignal(true),
 		Models:           ui.NewSignalFunc[[]ModelChoice](nil, nil),
+		ModelsAgent:      ui.NewSignal(""),
+		ModelsLoading:    ui.NewSignal(false),
+		ModelsError:      ui.NewSignal(""),
+		ModelPickerOpen:  ui.NewSignal(false),
 		Notice:           ui.NewSignal(""),
 		Outline:          ui.NewSignalFunc[[]OutlineEntry](nil, nil),
 		ActiveOutlineID:  ui.NewSignal(""),

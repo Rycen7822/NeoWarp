@@ -179,7 +179,7 @@ func RenderMessageRail(
 		if containerWidth != nil && containerWidth.Get() < MessageRailMinWidthPX {
 			return false
 		}
-		return len(outline.Get()) > 0
+		return len(outline.Get()) >= 2
 	})
 
 	openOverlay := func(longMode bool) {
@@ -225,172 +225,175 @@ func RenderMessageRail(
 	})
 
 	ui.Show(showRail, func() {
-		rail := ui.Column().Role(ui.RoleRegion).Label("Message rail").Focusable().Style(
-			chatSurfaceAttrs(
-				t,
-				kit.Color(p.Surface1),
-				kit.Color(p.Outline),
-				10,
-				s.Position(s.Absolute),
-				s.Top(12),
-				s.Bottom(12),
-				s.Right(6),
-				s.ZIndex(4),
-				s.Width(28),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Gap(4),
-				s.Padding(6, 4),
-			)...,
+		railHost := ui.Column().Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Bottom(0),
+			s.Right(8),
+			s.ZIndex(4),
+			s.Justify(s.Center),
+			s.Align(s.End),
 		)
+		railHost.Children(func() {
+			rail := ui.Column().Role(ui.RoleRegion).Label("Message rail").Focusable().Style(
+				s.Width(24),
+				s.Align(s.End),
+				s.Justify(s.Center),
+				s.Gap(5),
+				s.Padding(8, 4),
+				s.Radius(10),
+				s.Background(s.Transparent),
+				s.Hover(s.Background(kit.Color(p.Surface1))),
+			)
 
-		rail.OnKey(func(ev ui.KeyEvent) bool {
-			entries := outline.Peek()
-			if len(entries) == 0 {
-				return false
-			}
-			cur := min(max(focusedIdx.Peek(), 0), len(entries)-1)
-			if next, ok := RailStepIndex(ev.Key, cur, len(entries)); ok {
-				focusedIdx.Set(next)
-				openOverlay(len(entries) > ShortChatRailThreshold)
-				return true
-			}
-			switch ev.Key {
-			case ui.KeyEnter:
-				jumpTo(entries[cur])
-				closeOverlays()
-				return true
-			case ui.KeyEscape:
-				closeOverlays()
-				return true
-			}
-			return false
-		})
-
-		rail.Children(func() {
-			ui.Dynamic(func() {
-				entries := outline.Get()
+			rail.OnKey(func(ev ui.KeyEvent) bool {
+				entries := outline.Peek()
 				if len(entries) == 0 {
-					return
+					return false
 				}
-				longMode := len(entries) > ShortChatRailThreshold
-				curIdx := min(max(focusedIdx.Get(), 0), len(entries)-1)
-				tickIndices := SelectRailTicks(entries, curIdx, MaxVisibleRailTicks)
-				for _, idx := range tickIndices {
-					ent := entries[idx]
-					isActive := idx == curIdx
-					w := float32(10)
-					bg := p.Outline
-					if isActive {
-						w = 16
-						bg = p.Raw.Accent
-					}
-					tick := ui.Box().Role(ui.RoleButton).Label("Rail tick "+ent.MessageID).Style(
-						s.Width(w),
-						s.Height(4),
-						s.Radius(2),
-						s.Background(kit.Color(bg)),
-						s.Cursor(s.CursorPointer),
-					)
-					tickIdx := idx
-					tick.OnClick(func() {
-						focusedIdx.Set(tickIdx)
-						openOverlay(longMode)
-						if !longMode {
-							jumpTo(ent)
-						}
-					})
+				cur := min(max(focusedIdx.Peek(), 0), len(entries)-1)
+				if next, ok := RailStepIndex(ev.Key, cur, len(entries)); ok {
+					focusedIdx.Set(next)
+					openOverlay(len(entries) > ShortChatRailThreshold)
+					return true
 				}
-
-				if longMode {
-					searchBtn := ui.Row().Role(ui.RoleButton).Label("Open message jump list").Style(
-						s.Padding(2),
-						s.Radius(4),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.Surface2))),
-					)
-					searchBtn.OnClick(func() {
-						next := !jumpListOpen.Peek()
-						if next {
-							previewOpen.Set(false)
-						}
-						jumpListOpen.Set(next)
-					})
-					searchBtn.Children(func() {
-						icons.Render(icons.Search, 11)
-					})
+				switch ev.Key {
+				case ui.KeyEnter:
+					jumpTo(entries[cur])
+					closeOverlays()
+					return true
+				case ui.KeyEscape:
+					closeOverlays()
+					return true
 				}
+				return false
 			})
-		})
 
-		ui.Show(previewOpen, func() {
-			ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
-				panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().Style(
-					chatPopoverAttrs(t, 8, 4, s.MaxWidth(240))...,
-				)
+			rail.Children(func() {
 				ui.Dynamic(func() {
 					entries := outline.Get()
 					if len(entries) == 0 {
 						return
 					}
-					idx := min(max(focusedIdx.Get(), 0), len(entries)-1)
-					ent := entries[idx]
-					compactText(t, fmt.Sprintf("%d / %d", idx+1, len(entries)), kit.Color(p.TextHint))
-					ui.Text(ent.Title).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
+					longMode := len(entries) > ShortChatRailThreshold
+					curIdx := min(max(focusedIdx.Get(), 0), len(entries)-1)
+					tickIndices := SelectRailTicks(entries, curIdx, MaxVisibleRailTicks)
+					for _, idx := range tickIndices {
+						ent := entries[idx]
+						isActive := idx == curIdx
+						w := float32(10)
+						bg := p.Outline
+						if isActive {
+							w = 16
+							bg = p.Raw.Accent
+						}
+						tick := ui.Box().Role(ui.RoleButton).Label("Rail tick "+ent.MessageID).Style(
+							s.Width(w),
+							s.Height(4),
+							s.Radius(2),
+							s.Background(kit.Color(bg)),
+							s.Cursor(s.CursorPointer),
+						)
+						tickIdx := idx
+						tick.OnClick(func() {
+							focusedIdx.Set(tickIdx)
+							openOverlay(longMode)
+							if !longMode {
+								jumpTo(ent)
+							}
+						})
+					}
+
+					if longMode {
+						searchBtn := ui.Row().Role(ui.RoleButton).Label("Open message jump list").Style(
+							s.Padding(2),
+							s.Radius(4),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(kit.Color(p.Surface2))),
+						)
+						searchBtn.OnClick(func() {
+							next := !jumpListOpen.Peek()
+							if next {
+								previewOpen.Set(false)
+							}
+							jumpListOpen.Set(next)
+						})
+						searchBtn.Children(func() {
+							icons.Render(icons.Search, 11)
+						})
+					}
 				})
 			})
-		})
 
-		ui.Show(jumpListOpen, func() {
-			ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
-				panel.Role(ui.RoleDialog).Label("Rail jump list").OnKey(func(ev ui.KeyEvent) bool {
-					if ev.Key == ui.KeyEscape {
-						jumpListOpen.Set(false)
-						return true
-					}
-					return false
-				}).Style(
-					chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300))...,
-				)
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-					chatTextInput(t, searchQuery, "Filter messages...", "Filter rail messages", s.Grow(1), s.Padding(4, 6))
-					codeHeaderAction(t, icons.Close, "", "Close jump list", func() {
-						jumpListOpen.Set(false)
+			ui.Show(previewOpen, func() {
+				ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
+					panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().Style(
+						chatPopoverAttrs(t, 8, 4, s.MaxWidth(240))...,
+					)
+					ui.Dynamic(func() {
+						entries := outline.Get()
+						if len(entries) == 0 {
+							return
+						}
+						idx := min(max(focusedIdx.Get(), 0), len(entries)-1)
+						ent := entries[idx]
+						compactText(t, fmt.Sprintf("%d / %d", idx+1, len(entries)), kit.Color(p.TextHint))
+						ui.Text(ent.Title).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontWeight(s.Medium),
+							s.TextColor(kit.Color(p.TextMain)),
+						)
 					})
 				})
-				ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(3)).Children(func() {
-					ui.Dynamic(func() {
-						q := strings.ToLower(strings.TrimSpace(searchQuery.Get()))
-						entries := outline.Get()
-						for i, e := range entries {
-							ent := e
-							if q != "" && !strings.Contains(strings.ToLower(ent.Title+" "+ent.Preview), q) {
-								continue
-							}
-							btn := ui.Row().Role(ui.RoleButton).Label("Jump "+ent.MessageID).Focusable().Style(
-								s.Width(s.Fill),
-								s.Align(s.Center),
-								s.Gap(6),
-								s.Padding(4, 6),
-								s.Radius(float32(r.ControlRadius)),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(kit.Color(p.Surface2))),
-							)
-							idx := i
-							btn.OnClick(func() {
-								focusedIdx.Set(idx)
-								jumpListOpen.Set(false)
-								jumpTo(ent)
-							})
-							btn.Children(func() {
-								kit.TabularText(fmt.Sprintf("#%d", i+1), compactTextAttrs(t, kit.Color(p.TextHint))...)
-								compactText(t, ent.Title, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-							})
+			})
+
+			ui.Show(jumpListOpen, func() {
+				ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
+					panel.Role(ui.RoleDialog).Label("Rail jump list").OnKey(func(ev ui.KeyEvent) bool {
+						if ev.Key == ui.KeyEscape {
+							jumpListOpen.Set(false)
+							return true
 						}
+						return false
+					}).Style(
+						chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300))...,
+					)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+						chatTextInput(t, searchQuery, "Filter messages...", "Filter rail messages", s.Grow(1), s.Padding(4, 6))
+						codeHeaderAction(t, icons.Close, "", "Close jump list", func() {
+							jumpListOpen.Set(false)
+						})
+					})
+					ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(3)).Children(func() {
+						ui.Dynamic(func() {
+							q := strings.ToLower(strings.TrimSpace(searchQuery.Get()))
+							entries := outline.Get()
+							for i, e := range entries {
+								ent := e
+								if q != "" && !strings.Contains(strings.ToLower(ent.Title+" "+ent.Preview), q) {
+									continue
+								}
+								btn := ui.Row().Role(ui.RoleButton).Label("Jump "+ent.MessageID).Focusable().Style(
+									s.Width(s.Fill),
+									s.Align(s.Center),
+									s.Gap(6),
+									s.Padding(4, 6),
+									s.Radius(float32(r.ControlRadius)),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(kit.Color(p.Surface2))),
+								)
+								idx := i
+								btn.OnClick(func() {
+									focusedIdx.Set(idx)
+									jumpListOpen.Set(false)
+									jumpTo(ent)
+								})
+								btn.Children(func() {
+									kit.TabularText(fmt.Sprintf("#%d", i+1), compactTextAttrs(t, kit.Color(p.TextHint))...)
+									compactText(t, ent.Title, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+								})
+							}
+						})
 					})
 				})
 			})

@@ -463,11 +463,11 @@ func resolveLaunch(
 	}
 
 	if IsBareWindowsExecutable(program) {
-		if resolved, ok := resolveWindowsPathExecutable(program, env, true, isFile); ok {
-			program = resolved
-		} else {
-			program = winJoin(windowsSystemRoot(env), "System32", program)
+		resolved, ok := resolveWindowsPathExecutable(program, env, true, isFile)
+		if !ok {
+			return ResolvedLaunch{}, fmt.Errorf("%w: %q not found in PATH", exec.ErrNotFound, program)
 		}
+		program = resolved
 	}
 
 	if IsCmdInterpretedProgram(program) {

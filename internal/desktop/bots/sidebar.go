@@ -133,6 +133,10 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				}
 			})
 
+			if ag := strings.TrimSpace(bot.Agent); ag != "" {
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: ag, Tone: kit.BadgeMuted})
+			}
+
 			if bot.NeedsYouCount > 0 {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
@@ -147,6 +151,25 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					Tone:   kit.BadgeAccent,
 				})
 			}
+
+			gearBtn := ui.Row().Role(ui.RoleButton).Label("Settings "+bot.Name).Focusable().Style(
+				s.Align(s.Center),
+				s.Padding(3),
+				s.Radius(float32(t.Ruler.ControlRadius)),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
+			)
+			gearBtn.OnClick(func() {
+				mod.State.SelectedBotID.Set(bot.ID)
+				mod.State.ChiefOfStaffOpen.Set(false)
+				mod.State.SettingsPage.Set("root")
+				mod.State.SettingsOpen.Set(true)
+				mod.actions().OpenBotHome(bot.ID)
+			})
+			gearBtn.Children(func() {
+				icons.Render(icons.Settings, 12)
+			})
 		})
 
 		if collapsed {

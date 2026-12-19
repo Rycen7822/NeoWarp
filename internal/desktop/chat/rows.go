@@ -38,21 +38,21 @@ func renderMessageRow(
 func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 	p := t.Palette
 	r := t.Ruler
-	pad := float32(r.PanelRadius)
 
 	ui.Column().Role(ui.RoleGroup).Label("User message "+row.ID).Style(
 		s.Width(s.Fill),
 		s.Align(s.End),
-		s.Padding(4, 0),
+		s.Padding(6, 0),
+		s.Gap(4),
 	).Children(func() {
 		bubble := ui.Column().Style(
 			chatSurfaceAttrs(
 				t,
 				kit.Color(p.Surface2),
 				kit.Color(p.Outline),
-				pad,
-				s.MaxWidth(s.Percent(86)),
-				s.Padding(pad),
+				12,
+				s.MaxWidth(s.Percent(82)),
+				s.Padding(10, 14),
 				s.Gap(float32(r.ControlRadius)),
 			)...,
 		)
@@ -101,9 +101,9 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 					})
 				}
 			})
-
-			renderMessageRowActions(t, state, row, nil)
 		})
+
+		renderMessageRowActions(t, state, row, nil)
 	})
 }
 
@@ -118,6 +118,11 @@ func renderAssistantMessageRow(
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
+
+	if row.ReportsFailure {
+		renderFailureMessageCard(t, state, actions, row)
+		return
+	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Message "+row.ID).Style(
 		s.Width(s.Fill),
@@ -430,6 +435,42 @@ func buildInlineDiffState(t kit.Tokens, path, patch string) *editor.DiffState {
 	return ds
 }
 
+func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatActions, row *MessageRow) {
+	p := t.Palette
+	c := ui.Current()
+	ui.Column().Role(ui.RoleStatus).Label("Error message " + row.ID).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.StatusError),
+			10,
+			s.Width(s.Fill),
+			s.Margin(4, 0),
+			s.Padding(10, 12),
+			s.Gap(6),
+		)...,
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			icons.Render(icons.Error, 14)
+			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Error", Tone: kit.BadgeError})
+			ui.Spacer()
+			codeHeaderAction(t, icons.Swap, "Switch CLI / Model", "Switch model from error "+row.ID, func() {
+				openModelPicker(state, actions)
+			})
+			codeHeaderAction(t, icons.Copy, "Copy", "Copy error "+row.ID, func() {
+				CopyMessageMarkdown(c, row.Text.Peek())
+				state.Notice.Set("Copied error details")
+			})
+		})
+		ui.Text(row.Text.Get).Style(
+			kit.ApplyTerminalFont(t.TerminalFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.Width(s.Fill),
+		)
+	})
+}
+
 func renderMessageRowActions(
 	t kit.Tokens,
 	state *SessionState,
@@ -437,10 +478,10 @@ func renderMessageRowActions(
 	actions ChatActions,
 ) {
 	c := ui.Current()
-	ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-		codeHeaderAction(t, icons.Copy, "Copy Markdown", "Copy Markdown "+row.ID, func() {
+	ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+		codeHeaderAction(t, icons.Copy, "Copy", "Copy Markdown "+row.ID, func() {
 			CopyMessageMarkdown(c, row.Text.Peek())
-			state.Notice.Set("Copied Markdown")
+			state.Notice.Set("Copied to clipboard")
 		})
 		codeHeaderAction(t, icons.Swap, "Reply", "Reply to "+row.ID, func() {
 			agentName := row.AgentLabel

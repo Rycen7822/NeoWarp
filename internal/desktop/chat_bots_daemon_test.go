@@ -563,3 +563,113 @@ func TestShellChatQueueWizardAndCoverGuards(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestChatModelCatalogAndAgentSwitchRPC(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+
+	var (
+		mu             sync.Mutex
+		listedAgents   []string
+		handoffTargets []string
+	)
+	srv := ipc.NewServer(ipc.ServerConfig{})
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			AgentKind string `json:"agent_kind"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		listedAgents = append(listedAgents, p.AgentKind)
+		mu.Unlock()
+		return map[string]any{
+			"scope_key":     p.AgentKind,
+			"agent_kind":    p.AgentKind,
+			"status":        "ready",
+			"default_model": "gpt-5.4",
+			"models": []map[string]any{
+				{
+					"id":             "gpt-5.4",
+					"display_name":   "GPT-5.4",
+					"efforts":        []string{"low", "medium", "high"},
+					"default_effort": "medium",
+				},
+			},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionHandoff, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			TargetAgent string `json:"target_agent"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		handoffTargets = append(handoffTargets, p.TargetAgent)
+		mu.Unlock()
+		return map[string]any{"target_agent": p.TargetAgent}, nil
+	})
+	defer srv.CloseConnections()
+
+	st := config.DefaultSettings()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: wsDir,
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(context.Background(), c2)
+			}()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 800)
+	defer tt.Close()
+
+	tabID := sh.OpenChatTab("Catalog Tab")
+	sess := sh.ChatSessionForTab(tabID)
+	tt.Frame()
+	actions := sh.chatActionsFor(sess, "")
+	actions.RefreshModels("codex", false)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if len(sess.Models.Peek()) == 1 && !sess.ModelsLoading.Peek() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := sess.Models.Peek(); len(got) != 1 || got[0].ModelID != "gpt-5.4" {
+		t.Fatalf("expected catalog models populated via RPC, got %+v err=%q", got, sess.ModelsError.Peek())
+	}
+	if sess.ModelID.Peek() != "gpt-5.4" || sess.Effort.Peek() != "medium" {
+		t.Fatalf("expected default model & effort selected, got model=%q effort=%q", sess.ModelID.Peek(), sess.Effort.Peek())
+	}
+
+	actions.SetModel("pi", "", "", false)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		mu.Lock()
+		hasHandoff := slices.Contains(handoffTargets, "pi")
+		hasList := slices.Contains(listedAgents, "pi")
+		mu.Unlock()
+		if hasHandoff && hasList {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	mu.Lock()
+	if !slices.Contains(handoffTargets, "pi") || !slices.Contains(listedAgents, "pi") {
+		t.Fatalf("expected agent switch to handoff & refresh models, handoff=%v listed=%v", handoffTargets, listedAgents)
+	}
+	mu.Unlock()
+	assertReactiveClean(t, tt)
+}

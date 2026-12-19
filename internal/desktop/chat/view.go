@@ -193,23 +193,42 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 	).Children(func() {
 		ui.Dynamic(func() {
 			botName := strings.TrimSpace(state.BotHomeName.Get())
+			title := strings.TrimSpace(state.Title.Get())
+			curAgent := effectiveAgentID(state.AgentID.Get())
+			icons.Render(agentIconName(curAgent), 15)
+			heading := title
 			if botName != "" {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: botName, Tone: kit.BadgeAccent})
-				if summary := strings.TrimSpace(state.BotHomeSummary.Get()); summary != "" {
-					compactText(t, summary, kit.Color(p.TextSub), s.SingleLine(true))
-				}
-				return
+				heading = botName
 			}
-			icons.Render(icons.Agent, 15)
-			ui.Text(state.Title.Get).Style(
+			if heading == "" {
+				heading = "Chat"
+			}
+			ui.Text(heading).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.SingleLine(true),
 			)
-			if lbl := strings.TrimSpace(state.AgentLabel.Get()); lbl != "" {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: kit.BadgeMuted})
+			if summary := strings.TrimSpace(state.BotHomeSummary.Get()); summary != "" {
+				compactText(t, summary, kit.Color(p.TextSub), s.SingleLine(true))
 			}
+			agentPill := ui.Row().Role(ui.RoleButton).Label("Active agent " + curAgent).Focusable().Style(
+				chatCardAttrs(
+					t,
+					kit.Color(p.Surface2),
+					s.Align(s.Center),
+					s.Gap(4),
+					s.Padding(2, 7),
+					s.Radius(10),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(kit.Color(p.Surface3))),
+				)...,
+			)
+			agentPill.OnClick(func() { openModelPicker(state, actions) })
+			agentPill.Children(func() {
+				compactText(t, AgentDisplayName(curAgent), kit.Color(p.TextSub), s.NoWrap(true))
+				icons.Render(icons.ChevronDown, 10)
+			})
 		})
 
 		ui.Spacer()
@@ -217,17 +236,12 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 		codeHeaderAction(t, icons.Search, "Find", "Toggle find in chat", func() {
 			state.ToggleFind(!state.Find.Open.Peek())
 		})
-		codeHeaderAction(t, icons.Swap, "Hand off", "Hand off to agent", func() {
-			if actions != nil {
-				actions.HandOff()
-			}
-		})
-		codeHeaderAction(t, icons.Terminal, "Continue in terminal", "Continue in terminal", func() {
+		codeHeaderAction(t, icons.Terminal, "Terminal", "Continue in terminal", func() {
 			if actions != nil {
 				actions.ContinueInTerminal()
 			}
 		})
-		codeHeaderAction(t, icons.Split, "Split Right", "Split Right", func() {
+		codeHeaderAction(t, icons.Split, "Split", "Split Right", func() {
 			if actions != nil {
 				actions.SplitRight()
 			}
@@ -286,6 +300,13 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 						})
 					}
 				})
+				if actions != nil {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kit.Color(p.Outline)))
+					popoverMenuRow(t, "Hand off to agent", "Hand off to next CLI", func() {
+						settingsOpen.Set(false)
+						actions.HandOff()
+					})
+				}
 			})
 		})
 	})
