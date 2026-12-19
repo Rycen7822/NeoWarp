@@ -4,6 +4,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,12 +13,53 @@ import (
 // TabItem describes one tab rendered inside TitleTabBar. It is a pure
 // comparable value type so MyGo's ui.For diffs tabs cleanly without re-mounts.
 type TabItem struct {
-	ID       string
-	Title    string
-	Subtitle string
-	Icon     string
-	Closable bool
-	Dirty    bool
+	ID         string
+	Title      string
+	Subtitle   string
+	Icon       string
+	Closable   bool
+	Dirty      bool
+	GroupID    string
+	GroupLabel string
+	GroupColor string
+}
+
+type tabEntry struct {
+	item       TabItem
+	groupStart bool
+	groupEnd   bool
+	clusterGap bool
+	groupColor s.Color
+	hasColor   bool
+}
+
+func parseHexColor(raw string) (s.Color, bool) {
+	hex := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	if len(hex) != 6 {
+		return s.Color{}, false
+	}
+	var nib [6]uint8
+	for i := 0; i < 6; i++ {
+		d, ok := hexNibble(hex[i])
+		if !ok {
+			return s.Color{}, false
+		}
+		nib[i] = d
+	}
+	return s.RGBA(nib[0]<<4|nib[1], nib[2]<<4|nib[3], nib[4]<<4|nib[5], 1), true
+}
+
+func hexNibble(ch byte) (uint8, bool) {
+	switch {
+	case ch >= '0' && ch <= '9':
+		return ch - '0', true
+	case ch >= 'a' && ch <= 'f':
+		return ch - 'a' + 10, true
+	case ch >= 'A' && ch <= 'F':
+		return ch - 'A' + 10, true
+	default:
+		return 0, false
+	}
 }
 
 // CustomWindowControls configures custom-drawn caption controls when the host
@@ -153,20 +195,42 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		}
 
 		type tabSnapshot struct {
-			order []string
-			byID  map[string]TabItem
+			order    []string
+			byID     map[string]tabEntry
+			gapCount int
 		}
 		snapMemo := ui.NewMemoFunc(func() tabSnapshot {
 			list := tabsFn()
 			order := make([]string, len(list))
-			byID := make(map[string]TabItem, len(list))
+			byID := make(map[string]tabEntry, len(list))
+			gapCount := 0
+			prevGID := ""
+			prevGrouped := false
 			for i, it := range list {
+				col, hasColor := parseHexColor(it.GroupColor)
+				gid := it.GroupID
+				groupStart := gid != "" && (i == 0 || prevGID != gid)
+				groupEnd := gid != "" && (i+1 == len(list) || list[i+1].GroupID != gid)
+				curGrouped := gid != "" && hasColor
+				clusterGap := i > 0 && ((curGrouped && gid != prevGID) || (prevGrouped && !curGrouped))
+				if clusterGap {
+					gapCount++
+				}
 				order[i] = it.ID
-				byID[it.ID] = it
+				byID[it.ID] = tabEntry{
+					item:       it,
+					groupStart: groupStart,
+					groupEnd:   groupEnd,
+					clusterGap: clusterGap,
+					groupColor: col,
+					hasColor:   hasColor,
+				}
+				prevGID = gid
+				prevGrouped = curGrouped
 			}
-			return tabSnapshot{order: order, byID: byID}
+			return tabSnapshot{order: order, byID: byID, gapCount: gapCount}
 		}, func(a, b tabSnapshot) bool {
-			return slices.Equal(a.order, b.order) && maps.Equal(a.byID, b.byID)
+			return a.gapCount == b.gapCount && slices.Equal(a.order, b.order) && maps.Equal(a.byID, b.byID)
 		})
 		orderMemo := ui.NewMemoFunc(func() []string {
 			return snapMemo.Get().order
@@ -184,6 +248,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		const (
 			tabPreferredW = float32(184)
 			tabMinW       = float32(80)
+			tabClusterGap = float32(4)
 		)
 		availW := ui.NewSignal[float32](0)
 		alive := true
@@ -193,7 +258,8 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		var newTabEl ui.Element
 
 		shouldScroll := ui.NewMemo(func() bool {
-			n := len(orderMemo.Get())
+			snap := snapMemo.Get()
+			n := len(snap.order)
 			if n <= 1 {
 				return false
 			}
@@ -201,7 +267,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			if avail <= 0 {
 				return false
 			}
-			return float32(n)*tabMinW > avail
+			return float32(n)*tabMinW+float32(snap.gapCount)*tabClusterGap > avail
 		})
 
 		leftGroup := ui.Row().Style(
@@ -246,14 +312,14 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 				)
 			})).Children(func() {
 				ui.For(orderMemo.Get, func(id string) string { return id }, func(tabID string) {
-					tabMemo := ui.NewMemo(func() TabItem {
+					entryMemo := ui.NewMemo(func() tabEntry {
 						return snapMemo.Get().byID[tabID]
 					})
 					renderTab(
 						t,
 						props,
 						tabID,
-						tabMemo,
+						entryMemo,
 						activeSel,
 						firstSel,
 						shouldScroll.Get,
@@ -261,6 +327,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 						tabMinW,
 						tabHeight,
 						dotSize,
+						tabClusterGap,
 					)
 				})
 			})
@@ -333,7 +400,7 @@ func renderTab(
 	t Tokens,
 	props TitleTabBarProps,
 	tabID string,
-	tabMemo *ui.Memo[TabItem],
+	entryMemo *ui.Memo[tabEntry],
 	activeSel *ui.Selector[string],
 	firstSel *ui.Selector[string],
 	scrollMode func() bool,
@@ -341,6 +408,7 @@ func renderTab(
 	minW float32,
 	tabHeight float32,
 	dotSize float32,
+	clusterGap float32,
 ) {
 	r := t.Ruler
 	p := t.Palette
@@ -353,9 +421,20 @@ func renderTab(
 
 	item := ui.Row().
 		Role(ui.RoleTab).
-		Label(func() string { return tabMemo.Get().Title }).
+		Label(func() string { return entryMemo.Get().item.Title }).
+		Tooltip(func() string {
+			it := entryMemo.Get().item
+			if it.GroupLabel == "" {
+				return ""
+			}
+			if it.Subtitle != "" {
+				return it.GroupLabel + " \u00b7 " + it.Subtitle
+			}
+			return it.GroupLabel
+		}).
 		AccessSelected(isActive).
 		Style(s.Dynamic(func() s.Attr {
+			entry := entryMemo.Get()
 			bg := s.Transparent
 			hoverBg := Color(p.Surface1)
 			if isActive() {
@@ -364,7 +443,11 @@ func renderTab(
 			}
 			sep := float32(r.PanelSeparatorWidth)
 			leftSep := float32(0)
-			if firstSel.Is(tabID) {
+			leftMargin := float32(0)
+			if entry.clusterGap {
+				leftMargin = clusterGap
+				leftSep = sep
+			} else if firstSel.Is(tabID) {
 				leftSep = sep
 			}
 			widthAttr := s.Of(s.Width(preferredW), s.MinWidth(minW), s.Shrink(1))
@@ -378,6 +461,7 @@ func renderTab(
 				s.Gap(gapSmall(r)),
 				s.Height(tabHeight),
 				widthAttr,
+				s.Margin(0, 0, 0, leftMargin),
 				s.Padding(0, padRight, 0, padLeft),
 				s.Radius(0),
 				s.Background(bg),
@@ -392,8 +476,48 @@ func renderTab(
 	}
 
 	item.Children(func() {
+		ui.Show(func() bool { return entryMemo.Get().hasColor }, func() {
+			ui.Box().IgnoreInput(true).Style(s.Dynamic(func() s.Attr {
+				entry := entryMemo.Get()
+				accent := entry.groupColor
+				if !isActive() {
+					accent = accent.Alpha(0.45)
+				}
+				rightInset := float32(0)
+				if entry.item.GroupID != "" && !entry.groupEnd {
+					rightInset = -float32(r.PanelSeparatorWidth)
+				}
+				return s.Of(
+					s.Position(s.Absolute),
+					s.Top(0),
+					s.Left(0),
+					s.Right(rightInset),
+					s.Height(2),
+					s.Background(accent),
+				)
+			}))
+		})
+
+		ui.Show(func() bool {
+			e := entryMemo.Get()
+			return e.groupStart && e.hasColor
+		}, func() {
+			ui.Box().IgnoreInput(true).Style(s.Dynamic(func() s.Attr {
+				dotColor := entryMemo.Get().groupColor
+				if !isActive() {
+					dotColor = dotColor.Alpha(0.8)
+				}
+				return s.Of(
+					s.Size(6),
+					s.Radius(3),
+					s.Background(dotColor),
+					s.NoShrink(true),
+				)
+			}))
+		})
+
 		if props.RenderTabIcon != nil {
-			iconMemo := ui.NewMemo(func() string { return tabMemo.Get().Icon })
+			iconMemo := ui.NewMemo(func() string { return entryMemo.Get().item.Icon })
 			ui.Box().Style(s.Dynamic(func() s.Attr {
 				fg := p.TextHint
 				if isActive() {
@@ -403,12 +527,12 @@ func renderTab(
 			})).Children(func() {
 				ui.Dynamic(func() {
 					_ = iconMemo.Get()
-					props.RenderTabIcon(ui.Untrack(func() TabItem { return tabMemo.Get() }))
+					props.RenderTabIcon(ui.Untrack(func() TabItem { return entryMemo.Get().item }))
 				})
 			})
 		}
 
-		ui.Text(func() string { return tabMemo.Get().Title }).Style(s.Dynamic(func() s.Attr {
+		ui.Text(func() string { return entryMemo.Get().item.Title }).Style(s.Dynamic(func() s.Attr {
 			fg := p.TextSub
 			if isActive() {
 				fg = p.TextMain
@@ -421,8 +545,8 @@ func renderTab(
 			)
 		}))
 
-		ui.Show(func() bool { return tabMemo.Get().Subtitle != "" }, func() {
-			ui.Text(func() string { return tabMemo.Get().Subtitle }).Style(
+		ui.Show(func() bool { return entryMemo.Get().item.Subtitle != "" }, func() {
+			ui.Text(func() string { return entryMemo.Get().item.Subtitle }).Style(
 				ApplyUIFont(t.UIFont),
 				s.FontSize(CompactFontSize(t.UIFont)),
 				s.TextColor(Color(p.TextHint)),
@@ -430,7 +554,7 @@ func renderTab(
 			)
 		})
 
-		ui.Show(func() bool { return tabMemo.Get().Dirty && !props.HideTabIndicators }, func() {
+		ui.Show(func() bool { return entryMemo.Get().item.Dirty && !props.HideTabIndicators }, func() {
 			ui.Box().Style(
 				s.Size(dotSize),
 				s.Radius(dotSize/2),
@@ -439,7 +563,7 @@ func renderTab(
 			)
 		})
 
-		ui.Show(func() bool { return tabMemo.Get().Closable && props.OnClose != nil }, func() {
+		ui.Show(func() bool { return entryMemo.Get().item.Closable && props.OnClose != nil }, func() {
 			closeTop := max((tabHeight-closeSize)/2, 0)
 			closePos := s.Right(6)
 			if props.CloseButtonOnLeft {
@@ -447,7 +571,7 @@ func renderTab(
 			}
 			closeBtn := ui.Row().
 				Role(ui.RoleButton).
-				Label(func() string { return "Close " + tabMemo.Get().Title }).
+				Label(func() string { return "Close " + entryMemo.Get().item.Title }).
 				Style(
 					s.Position(s.Absolute),
 					closePos,

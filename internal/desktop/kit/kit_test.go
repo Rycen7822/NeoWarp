@@ -1169,3 +1169,159 @@ func TestIconButtonMetricsAndClick(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestTitleTabBarProjectColorGrouping(t *testing.T) {
+	c, ok := parseHexColor("#7C6BF0")
+	if !ok || c.R != 0x7C || c.G != 0x6B || c.B != 0xF0 || c.A != 0xFF {
+		t.Fatalf("parseHexColor(#7C6BF0) = (%+v, %v), want 7C6BF0FF/true", c, ok)
+	}
+	c2, ok := parseHexColor("  22c55e ")
+	if !ok || c2.R != 0x22 || c2.G != 0xC5 || c2.B != 0x5E || c2.A != 0xFF {
+		t.Fatalf("parseHexColor(22c55e) = (%+v, %v), want 22C55EFF/true", c2, ok)
+	}
+	for _, bad := range []string{"", "#123", "#12345", "#12345678", "#GGGGGG", "##7C6BF0", "not-a-color"} {
+		if _, ok := parseHexColor(bad); ok {
+			t.Fatalf("parseHexColor(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	toks := sampleCampbellTokens()
+	tabs := ui.NewSignalFunc([]TabItem{
+		{ID: "u1", Title: "Shell", Closable: true},
+		{ID: "a1", Title: "Alpha 1", Closable: true, GroupID: "alpha", GroupLabel: "Alpha", GroupColor: "#7C6BF0"},
+		{ID: "a2", Title: "Alpha 2", Closable: true, GroupID: "alpha", GroupLabel: "Alpha", GroupColor: "7c6bf0"},
+		{ID: "b1", Title: "Beta 1", Closable: true, GroupID: "beta", GroupLabel: "Beta", GroupColor: "#22C55E"},
+		{ID: "bad", Title: "Bad Hex", Closable: true, GroupID: "bad", GroupLabel: "Bad", GroupColor: "not-hex"},
+		{ID: "cfg", Title: "Settings", Closable: true},
+	}, slices.Equal)
+	active := ui.NewSignal("a1")
+	var selectedID, closedID string
+
+	tt := ui.NewTester(func() {
+		TitleTabBar(TitleTabBarProps{
+			Tokens:   toks,
+			Tabs:     tabs.Get,
+			ActiveID: active.Get,
+			OnSelect: func(id string) {
+				selectedID = id
+				active.Set(id)
+			},
+			OnClose: func(id string) {
+				closedID = id
+			},
+		})
+	}, 1280, 120)
+	tt.Frame()
+
+	mustRect := func(label string) ui.Rect {
+		t.Helper()
+		r, found := tt.Find(label)
+		if !found {
+			t.Fatalf("tab %q not found", label)
+		}
+		return r
+	}
+	rU1 := mustRect("Shell")
+	rA1 := mustRect("Alpha 1")
+	rA2 := mustRect("Alpha 2")
+	rB1 := mustRect("Beta 1")
+	rBad := mustRect("Bad Hex")
+	rCfg := mustRect("Settings")
+
+	if gap := rA1.X - (rU1.X + rU1.W); gap != 4 {
+		t.Fatalf("gap Ungrouped->Alpha1 = %v, want 4", gap)
+	}
+	if gap := rA2.X - (rA1.X + rA1.W); gap != 0 {
+		t.Fatalf("gap Alpha1->Alpha2 = %v, want 0", gap)
+	}
+	if gap := rB1.X - (rA2.X + rA2.W); gap != 4 {
+		t.Fatalf("gap Alpha2->Beta1 = %v, want 4", gap)
+	}
+	if gap := rBad.X - (rB1.X + rB1.W); gap != 4 {
+		t.Fatalf("gap Beta1->BadHex = %v, want 4", gap)
+	}
+	if gap := rCfg.X - (rBad.X + rBad.W); gap != 0 {
+		t.Fatalf("gap BadHex->Settings = %v, want 0", gap)
+	}
+
+	img := tt.Image()
+	topPx := func(r ui.Rect) (uint8, uint8, uint8) {
+		px := img.RGBAAt(int(r.X+r.W/2), int(r.Y+1))
+		return px.R, px.G, px.B
+	}
+	hasPurpleDot := func(r ui.Rect) bool {
+		y := int(r.Y + r.H/2)
+		for x := int(r.X + 4); x < int(r.X+r.W-26); x++ {
+			px := img.RGBAAt(x, y)
+			if px.B > 150 && px.R > 75 && int(px.B) > int(px.G)+40 {
+				return true
+			}
+		}
+		return false
+	}
+
+	a1R, a1G, a1B := topPx(rA1)
+	if a1R != 0x7C || a1G != 0x6B || a1B != 0xF0 {
+		t.Fatalf("active Alpha 1 top bar = (%02X,%02X,%02X), want (7C,6B,F0)", a1R, a1G, a1B)
+	}
+	seamPx := img.RGBAAt(int(rA1.X+rA1.W-1), int(rA1.Y+1))
+	if seamPx.R != 0x7C || seamPx.G != 0x6B || seamPx.B != 0xF0 {
+		t.Fatalf("in-group seam pixel between Alpha 1 and Alpha 2 = (%02X,%02X,%02X), want seamless (7C,6B,F0)",
+			seamPx.R, seamPx.G, seamPx.B)
+	}
+	_, _, a2B := topPx(rA2)
+	if a2B <= 0x30 || a2B >= a1B {
+		t.Fatalf("inactive Alpha 2 top bar B=%d, want subtle tint between 48 and %d", a2B, a1B)
+	}
+	_, b1G, _ := topPx(rB1)
+	if b1G <= 0x30 {
+		t.Fatalf("inactive Beta 1 top bar G=%d, want visible green tint", b1G)
+	}
+	uR, uG, uB := topPx(rU1)
+	badR, badG, badB := topPx(rBad)
+	if uR != 0x0C || uG != 0x0C || uB != 0x0C {
+		t.Fatalf("ungrouped top bar = (%02X,%02X,%02X), want background (0C,0C,0C)", uR, uG, uB)
+	}
+	if badR != 0x0C || badG != 0x0C || badB != 0x0C {
+		t.Fatalf("invalid hex top bar = (%02X,%02X,%02X), want background (0C,0C,0C)", badR, badG, badB)
+	}
+
+	if !hasPurpleDot(rA1) {
+		t.Fatal("expected 6px group color dot on groupStart tab Alpha 1")
+	}
+	if hasPurpleDot(rA2) {
+		t.Fatal("did not expect group color dot on non-start tab Alpha 2")
+	}
+
+	if err := tt.Click("Beta 1"); err != nil {
+		t.Fatalf("click Beta 1: %v", err)
+	}
+	if selectedID != "b1" || active.Peek() != "b1" {
+		t.Fatalf("selectedID=%q active=%q, want b1", selectedID, active.Peek())
+	}
+
+	selectedID = ""
+	if err := tt.Click("Close Alpha 2"); err != nil {
+		t.Fatalf("click Close Alpha 2: %v", err)
+	}
+	if closedID != "a2" || selectedID != "" {
+		t.Fatalf("closedID=%q selectedID=%q, want a2/empty", closedID, selectedID)
+	}
+
+	tabs.Set([]TabItem{
+		{ID: "u1", Title: "Shell", Closable: true},
+		{ID: "a2", Title: "Alpha 2", Closable: true, GroupID: "alpha", GroupLabel: "Alpha", GroupColor: "#7C6BF0"},
+	})
+	tt.Frame()
+	img = tt.Image()
+	rU1 = mustRect("Shell")
+	rA2 = mustRect("Alpha 2")
+	if gap := rA2.X - (rU1.X + rU1.W); gap != 4 {
+		t.Fatalf("promoted groupStart Alpha 2 gap = %v, want 4", gap)
+	}
+	if !hasPurpleDot(rA2) {
+		t.Fatal("expected promoted groupStart tab Alpha 2 to render 6px color dot")
+	}
+
+	assertReactiveClean(t, tt)
+}
