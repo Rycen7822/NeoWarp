@@ -196,7 +196,7 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 	itemRadius := float32(r.ControlRadius) + 1
 	padV, padH := float32(4), float32(10)
 	if props.Compact {
-		padV, padH = 3, 8
+		padV, padH = 3, 7
 	}
 
 	track := ui.Row().Role(ui.RoleTabList).Label(props.Label).Style(

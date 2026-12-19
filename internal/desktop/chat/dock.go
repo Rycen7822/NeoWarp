@@ -1234,7 +1234,7 @@ func renderModelPickerPopover(
 ) {
 	p := t.Palette
 	r := t.Ruler
-	panel.KeepFocus().Style(chatPopoverAttrs(t, 10, 8, s.Width(340), s.Radius(10))...)
+	panel.KeepFocus().Style(chatPopoverAttrs(t, 10, 8, s.Width(376), s.Radius(10))...)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 		compactText(t, "CLI & Model", kit.Color(p.TextSub), s.FontWeight(s.Medium))
 		ui.Spacer()
