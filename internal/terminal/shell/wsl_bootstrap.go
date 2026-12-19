@@ -17,7 +17,6 @@ const (
 	// including the trailing carriage return (\r).
 	CanonicalTTYLimitDarwin = 1024
 
-	// DefaultWSLBinary is the Windows WSL executable name.
 	DefaultWSLBinary = "wsl.exe"
 )
 
@@ -143,8 +142,7 @@ type ZshInitPayload struct {
 	// BootstrapPathWSL is the converted Linux path to the staged script when direct source is used.
 	BootstrapPathWSL string
 	// UsedFallback is true when direct local-file sourcing could not be used.
-	UsedFallback bool
-	// FallbackReason records why UsedFallback is true.
+	UsedFallback   bool
 	FallbackReason FallbackReason
 }
 
@@ -154,8 +152,7 @@ type WSLCommandPlan struct {
 	// default shell detection (or explicit shell execution).
 	Argv []string
 	// Env contains the merged environment variables including formatted WSLENV.
-	Env []string
-	// WSLENV is the computed WSLENV value.
+	Env    []string
 	WSLENV string
 	// EarlyPromptState is the initial OSC 7 + OSC 133;A sequence for immediate
 	// directory and startup-state visibility.

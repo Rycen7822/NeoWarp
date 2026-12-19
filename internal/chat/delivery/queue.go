@@ -17,12 +17,10 @@ import (
 
 const (
 	// DefaultEditLeaseTTL is the head-of-line barrier duration for queued card edits.
-	DefaultEditLeaseTTL = 120 * time.Second
-	// NotAnsweredBeforeStopReason marks mid-turn steers interrupted by Stop.
+	DefaultEditLeaseTTL         = 120 * time.Second
 	NotAnsweredBeforeStopReason = "Not answered before Stop"
 )
 
-// Mode selects how an incoming user message prefers to be delivered.
 type Mode string
 
 const (
@@ -30,7 +28,6 @@ const (
 	ModeSteer Mode = "steer"
 )
 
-// AdmissionOutcome identifies whether AdmitSend created a write-ahead submission or queued card.
 type AdmissionOutcome string
 
 const (
@@ -38,7 +35,6 @@ const (
 	AdmissionQueued    AdmissionOutcome = "queued"
 )
 
-// PauseReason identifies one of the 4 automatic queue pause boundaries.
 type PauseReason string
 
 const (
@@ -49,33 +45,20 @@ const (
 )
 
 var (
-	// ErrInvalidArgument indicates a missing or invalid parameter.
-	ErrInvalidArgument = errors.New("delivery: invalid argument")
-	// ErrNotFound indicates a missing session, card, or submission.
-	ErrNotFound = errors.New("delivery: record not found")
-	// ErrSteerRejected indicates mid-turn steering preconditions were not met.
-	ErrSteerRejected = errors.New("delivery: mid-turn steer rejected")
-	// ErrEditLeaseGone indicates the target card no longer exists or is no longer editable.
-	ErrEditLeaseGone = errors.New("delivery: queued card gone")
-	// ErrEditLeaseChanged indicates the card payload changed since the caller read it.
-	ErrEditLeaseChanged = errors.New("delivery: queued card fingerprint changed")
-	// ErrEditLeaseExpired indicates an edit lease expired or does not exist.
-	ErrEditLeaseExpired = errors.New("delivery: edit lease expired")
-	// ErrQueueRevisionMismatch indicates SendAll saw a stale queue_revision hash.
-	ErrQueueRevisionMismatch = errors.New("delivery: queue revision mismatch")
-	// ErrQueueEditLeaseActive indicates an active edit lease blocks queue drain or SendAll.
-	ErrQueueEditLeaseActive = errors.New("delivery: active edit lease blocks delivery")
-	// ErrPendingPromptBlocksSendAll indicates unresolved approval/question items block SendAll.
+	ErrInvalidArgument            = errors.New("delivery: invalid argument")
+	ErrNotFound                   = errors.New("delivery: record not found")
+	ErrSteerRejected              = errors.New("delivery: mid-turn steer rejected")
+	ErrEditLeaseGone              = errors.New("delivery: queued card gone")
+	ErrEditLeaseChanged           = errors.New("delivery: queued card fingerprint changed")
+	ErrEditLeaseExpired           = errors.New("delivery: edit lease expired")
+	ErrQueueRevisionMismatch      = errors.New("delivery: queue revision mismatch")
+	ErrQueueEditLeaseActive       = errors.New("delivery: active edit lease blocks delivery")
 	ErrPendingPromptBlocksSendAll = errors.New("delivery: pending prompt blocks send all")
-	// ErrHeldCardBlocksSendAll indicates a held/blocked card prevents SendAll execution.
-	ErrHeldCardBlocksSendAll = errors.New("delivery: held card blocks send all")
-	// ErrSessionStopping indicates delivery cannot start while the session is stopping.
-	ErrSessionStopping = errors.New("delivery: session is stopping")
-	// ErrSendAllUnavailable indicates SendAll cannot execute on the current queue/turn state.
-	ErrSendAllUnavailable = errors.New("delivery: send all unavailable")
+	ErrHeldCardBlocksSendAll      = errors.New("delivery: held card blocks send all")
+	ErrSessionStopping            = errors.New("delivery: session is stopping")
+	ErrSendAllUnavailable         = errors.New("delivery: send all unavailable")
 )
 
-// QueueCard represents a row in chat_queue_cards.
 type QueueCard struct {
 	SessionID    string  `json:"session_id"`
 	Epoch        string  `json:"epoch"`
@@ -102,7 +85,6 @@ func (c QueueCard) Fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// PauseEntry records an active queue pause boundary.
 type PauseEntry struct {
 	Reason     PauseReason `json:"reason"`
 	Sequence   int64       `json:"sequence"`
@@ -110,13 +92,11 @@ type PauseEntry struct {
 	MessageIDs []string    `json:"message_ids,omitempty"`
 }
 
-// PauseState is serialized in chat_state.queue_pause_json.
 type PauseState struct {
 	ResumedSequence int64        `json:"resumed_sequence,omitempty"`
 	Pauses          []PauseEntry `json:"pauses,omitempty"`
 }
 
-// HasReason reports whether PauseState currently holds an active pause of reason.
 func (p PauseState) HasReason(reason PauseReason) bool {
 	for _, entry := range p.Pauses {
 		if entry.Reason == reason {
@@ -126,12 +106,10 @@ func (p PauseState) HasReason(reason PauseReason) bool {
 	return false
 }
 
-// IsPaused reports whether any pause boundary is active.
 func (p PauseState) IsPaused() bool {
 	return len(p.Pauses) > 0
 }
 
-// SendRequest describes a user or host message entering single-tx send admission.
 type SendRequest struct {
 	SessionID              string
 	Epoch                  string
@@ -150,7 +128,6 @@ type SendRequest struct {
 	ForceQueue             bool
 }
 
-// SendAdmissionResult reports whether a send was dispatched write-ahead or queued.
 type SendAdmissionResult struct {
 	Outcome         AdmissionOutcome
 	AttemptSeq      int64
@@ -160,7 +137,6 @@ type SendAdmissionResult struct {
 	SubmissionState string
 }
 
-// SendAllRequest merges queued cards into an idle batch or mid-turn live steer.
 type SendAllRequest struct {
 	SessionID           string
 	Epoch               string
@@ -174,7 +150,6 @@ type SendAllRequest struct {
 	TargetApprovalCheck func(agent string) bool
 }
 
-// SendAllResult reports the write-ahead batch and any folded multi-agent split cards.
 type SendAllResult struct {
 	SubmissionMessageID string
 	DispatchedIDs       []string
@@ -182,7 +157,6 @@ type SendAllResult struct {
 	SteeredTurnItemID   string
 }
 
-// HandoffState persists uncommitted harness-switch state in chat_sessions.provider_handoff_json.
 type HandoffState struct {
 	FromProvider      string `json:"from_provider"`
 	ToProvider        string `json:"to_provider"`
@@ -192,7 +166,6 @@ type HandoffState struct {
 	CommittedOnTarget bool   `json:"committed_on_target,omitempty"`
 }
 
-// EditQueuedCardRequest configures a validated edit to a waiting or editing queue card.
 type EditQueuedCardRequest struct {
 	SessionID              string
 	Epoch                  string
@@ -207,14 +180,12 @@ type EditQueuedCardRequest struct {
 	TargetSupportsApproval bool
 }
 
-// EditQueuedCardResult reports the updated queue card, effective mode, and queue revision.
 type EditQueuedCardResult struct {
 	Card          QueueCard
 	QueueRevision string
 	EffectiveMode PermissionMode
 }
 
-// Manager coordinates transactional chat queue, lease, pause, and recovery state.
 type Manager struct {
 	db       *sql.DB
 	nowFn    func() time.Time
@@ -222,14 +193,12 @@ type Manager struct {
 	mu       sync.Mutex
 }
 
-// ManagerOptions configures a delivery Manager.
 type ManagerOptions struct {
 	DB       *sql.DB
 	Now      func() time.Time
 	LeaseTTL time.Duration
 }
 
-// NewManager creates a Manager over an already-migrated v2 SQLite DB.
 func NewManager(opts ManagerOptions) (*Manager, error) {
 	if opts.DB == nil {
 		return nil, fmt.Errorf("%w: db is required", ErrInvalidArgument)
@@ -435,7 +404,6 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 	return out, nil
 }
 
-// MarkNotAnsweredBeforeStop records that a mid-turn steer was cut short by Stop.
 func (m *Manager) MarkNotAnsweredBeforeStop(ctx context.Context, sessionID, epoch, messageID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -634,7 +602,6 @@ func (m *Manager) EditQueuedCard(ctx context.Context, req EditQueuedCardRequest)
 	return out, err
 }
 
-// SetPause records a stopped, failed (optionally usageLimit), or restarted pause boundary.
 func (m *Manager) SetPause(ctx context.Context, sessionID string, entry PauseEntry) error {
 	return m.withTx(ctx, func(tx *sql.Tx) error {
 		_, _, pauseRaw, err := loadSessionDeliveryState(ctx, tx, sessionID)
@@ -933,7 +900,6 @@ func (m *Manager) RemoveQueuedCard(ctx context.Context, sessionID, epoch, messag
 	return rev, err
 }
 
-// QueueRevision returns the current SHA-256 queue revision for SendAll CAS checks.
 func (m *Manager) QueueRevision(ctx context.Context, sessionID, epoch string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

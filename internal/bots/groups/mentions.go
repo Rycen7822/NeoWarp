@@ -14,11 +14,9 @@ import (
 
 var (
 	// ErrAmbiguousMention indicates an @Name matched multiple members or clashed with @everyone.
-	ErrAmbiguousMention = errors.New("bots/groups: ambiguous @mention")
-	// ErrUnknownLeadingMention indicates a leading @word does not match any group member.
+	ErrAmbiguousMention      = errors.New("bots/groups: ambiguous @mention")
 	ErrUnknownLeadingMention = errors.New("bots/groups: leading @mention does not match a group member")
-	// ErrReplyBotNotMember indicates reply-mode=bot names a bot that is not in the group.
-	ErrReplyBotNotMember = errors.New("bots/groups: default reply bot is not a member of this group")
+	ErrReplyBotNotMember     = errors.New("bots/groups: default reply bot is not a member of this group")
 )
 
 // BotRef identifies a local bot member participating in a group room.
@@ -37,13 +35,11 @@ const (
 	ReplyModeAll     ReplyModeKind = "all"
 )
 
-// ReplyMode configures a group's unmentioned reply routing.
 type ReplyMode struct {
 	Kind  ReplyModeKind `json:"kind"`
 	BotID string        `json:"bot_id,omitempty"`
 }
 
-// MentionMatchKind classifies one parsed @token.
 type MentionMatchKind string
 
 const (
@@ -53,7 +49,6 @@ const (
 	MentionNone      MentionMatchKind = "none"
 )
 
-// Mention describes one resolved @mention span in message text.
 type Mention struct {
 	Start   int
 	End     int

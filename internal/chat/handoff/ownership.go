@@ -19,33 +19,24 @@ import (
 )
 
 const (
-	// DefaultLeaseTTL is the single-writer owner lease duration (30s).
-	DefaultLeaseTTL = 30 * time.Second
-	// DefaultLeaseRenewInterval is the heartbeat renewal cadence for live owners (10s).
+	DefaultLeaseTTL           = 30 * time.Second
 	DefaultLeaseRenewInterval = 10 * time.Second
-	// WriterProbeConcurrency bounds parallel live terminal writer liveness probes.
-	WriterProbeConcurrency = 8
-	maxForkOrigins         = 128
+	WriterProbeConcurrency    = 8
+	maxForkOrigins            = 128
 )
 
 var (
-	// ErrInvalidArgument indicates a missing or malformed input argument.
-	ErrInvalidArgument = errors.New("handoff: invalid argument")
-	// ErrNotFound indicates a missing chat session or target item.
-	ErrNotFound = errors.New("handoff: record not found")
-	// ErrFenceStale indicates the caller's expected runtime_fence is outdated.
-	ErrFenceStale = errors.New("handoff: runtime fence is stale")
-	// ErrOwnershipConflict indicates another active or unproven owner holds the session.
+	ErrInvalidArgument   = errors.New("handoff: invalid argument")
+	ErrNotFound          = errors.New("handoff: record not found")
+	ErrFenceStale        = errors.New("handoff: runtime fence is stale")
 	ErrOwnershipConflict = errors.New("handoff: session ownership conflict")
 	// ErrOwnershipUnknown indicates owner liveness cannot be proven exited (fail-closed).
 	ErrOwnershipUnknown = errors.New("handoff: session ownership unknown")
 	// ErrConversationOpenInTerminal indicates a live terminal CLI process still writes the session.
 	ErrConversationOpenInTerminal = errors.New("handoff: conversationOpenInTerminal")
-	// ErrSameIDResumeForbidden indicates Path A forbids resuming a chat's same provider ID in terminal.
-	ErrSameIDResumeForbidden = errors.New("handoff: same-id terminal resume is disabled; fork required")
+	ErrSameIDResumeForbidden      = errors.New("handoff: same-id terminal resume is disabled; fork required")
 )
 
-// OwnerVerdict classifies fail-closed liveness of a single-writer owner lease.
 type OwnerVerdict string
 
 const (
@@ -62,7 +53,6 @@ const (
 	OwnershipEarlier OwnershipRole = "earlier"
 )
 
-// OwnerObservation captures the persisted lease fields adjudicated fail-closed.
 type OwnerObservation struct {
 	ClaimStatus        string
 	OwnerPID           int
@@ -100,7 +90,6 @@ func SameIDTerminalResumeEnabled(_ string) bool {
 	return false
 }
 
-// ProviderSessionOwnership summarizes a structured chat's ownership claim on a provider session.
 type ProviderSessionOwnership struct {
 	SessionID         string
 	WorkspaceDir      string
@@ -110,20 +99,17 @@ type ProviderSessionOwnership struct {
 	Observation       OwnerObservation
 }
 
-// TerminalResumeBlocked reports whether opening holding in a terminal using the same ID is refused.
 func TerminalResumeBlocked(holding ProviderSessionOwnership) bool {
 	return !SameIDTerminalResumeEnabled(holding.Provider) ||
 		(holding.Role == OwnershipHead && PossiblyWriting(holding.Observation))
 }
 
-// ReserveRequest asks LeaseStore to atomically reserve ownership and advance runtime_fence.
 type ReserveRequest struct {
 	SessionID     string
 	ExpectedFence int64
 	DeathProven   bool
 }
 
-// LeaseReservation holds the newly minted runtime fence and spawn token from phase 1.
 type LeaseReservation struct {
 	SessionID  string
 	Fence      int64
@@ -131,7 +117,6 @@ type LeaseReservation struct {
 	ExpiresAt  time.Time
 }
 
-// LeaseStore manages two-phase single-writer leases over SQLite chat_sessions.
 type LeaseStore struct {
 	db       *sql.DB
 	nowFn    func() time.Time
@@ -140,7 +125,6 @@ type LeaseStore struct {
 	proven   map[string]bool
 }
 
-// NewLeaseStore creates a LeaseStore backed by a migrated v2 SQLite DB.
 func NewLeaseStore(db *sql.DB, nowFn func() time.Time, leaseTTL time.Duration) (*LeaseStore, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: db is required", ErrInvalidArgument)
@@ -159,7 +143,6 @@ func NewLeaseStore(db *sql.DB, nowFn func() time.Time, leaseTTL time.Duration) (
 	}, nil
 }
 
-// Observe returns the current fail-closed OwnerObservation for sessionID.
 func (s *LeaseStore) Observe(ctx context.Context, sessionID string) (OwnerObservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -331,7 +314,6 @@ func (s *LeaseStore) ReleaseOwner(ctx context.Context, sessionID string, fence i
 	return nil
 }
 
-// WriterTopology classifies how a terminal CLI writer's lifetime relates to its pane.
 type WriterTopology string
 
 const (
@@ -340,7 +322,6 @@ const (
 	TopologySharedServer WriterTopology = "shared-server"
 )
 
-// TerminalWriterCandidate represents one live terminal pane running a CLI conversation.
 type TerminalWriterCandidate struct {
 	PaneKey           string
 	PTYID             string
@@ -446,7 +427,6 @@ func AssertNoTerminalWriter(
 	return nil
 }
 
-// ForkOrigin records the source structured chat from which a terminal fork was opened.
 type ForkOrigin struct {
 	SessionID       string
 	WorkspaceDir    string
@@ -464,12 +444,10 @@ type ForkOriginStore struct {
 	order []string
 }
 
-// NewForkOriginStore creates an empty bounded ForkOriginStore.
 func NewForkOriginStore() *ForkOriginStore {
 	return &ForkOriginStore{items: make(map[string]*ForkOrigin)}
 }
 
-// Remember records a Chat->Terminal fork origin for (workspaceDir, forkedSessionID).
 func (f *ForkOriginStore) Remember(origin ForkOrigin) {
 	if origin.SessionID == "" || origin.ForkedSessionID == "" {
 		return
@@ -531,7 +509,6 @@ type TerminalToChatGate struct {
 	once    sync.Once
 }
 
-// NewTerminalToChatGate creates a pending createAfter adoption gate.
 func NewTerminalToChatGate() *TerminalToChatGate {
 	return &TerminalToChatGate{readyCh: make(chan bool, 1)}
 }
@@ -544,7 +521,6 @@ func (g *TerminalToChatGate) Release(proceed bool) {
 	})
 }
 
-// Wait blocks until the originating terminal confirms exit or ctx is cancelled.
 func (g *TerminalToChatGate) Wait(ctx context.Context) (bool, error) {
 	select {
 	case proceed, ok := <-g.readyCh:

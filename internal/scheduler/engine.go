@@ -109,7 +109,6 @@ type Engine struct {
 	writerReleased bool
 }
 
-// NewEngine creates a Scheduler Engine backed by store.
 func NewEngine(store SchedulerStore, cfg EngineConfig) *Engine {
 	c := cfg.withDefaults()
 	return &Engine{
@@ -193,7 +192,6 @@ func (e *Engine) CreateGoal(ctx context.Context, goal domain.Goal) (domain.Goal,
 	return goal, nil
 }
 
-// GetGoal returns a goal by ID.
 func (e *Engine) GetGoal(ctx context.Context, goalID string) (domain.Goal, error) {
 	return e.store.GetGoal(ctx, goalID)
 }
@@ -298,12 +296,10 @@ func (e *Engine) CreateTaskBatch(ctx context.Context, goalID string, tasks []dom
 	return created, nil
 }
 
-// GetTask returns a task by ID.
 func (e *Engine) GetTask(ctx context.Context, taskID string) (domain.Task, error) {
 	return e.store.GetTask(ctx, taskID)
 }
 
-// ListTasks lists tasks matching filter.
 func (e *Engine) ListTasks(ctx context.Context, filter TaskFilter) ([]domain.Task, error) {
 	return e.store.ListTasks(ctx, filter)
 }

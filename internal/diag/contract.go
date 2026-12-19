@@ -16,7 +16,6 @@ const (
 	CrashKindNativeAV CrashKind = "native_av"
 )
 
-// Valid reports whether k is a recognized CrashKind.
 func (k CrashKind) Valid() bool {
 	return k == CrashKindGoPanic || k == CrashKindNativeAV
 }

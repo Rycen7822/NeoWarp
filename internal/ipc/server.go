@@ -19,7 +19,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// Subscription routing sentinel errors.
 var (
 	ErrNoConnInContext = errors.New("ipc: no connection in context")
 	ErrEmptyTopic      = errors.New("ipc: empty subscription topic")
@@ -133,7 +132,6 @@ func (s *Server) Register(method string, handler HandlerFunc) {
 	s.handlers[method] = handler
 }
 
-// AttachedClients returns the current number of active IPC connections.
 func (s *Server) AttachedClients() int {
 	return int(s.attached.Load())
 }
@@ -332,7 +330,6 @@ func (s *Server) SubscribeConn(ctx context.Context, topic string) error {
 	return nil
 }
 
-// UnsubscribeConn removes the connection bound to ctx from topic notifications.
 func (s *Server) UnsubscribeConn(ctx context.Context, topic string) error {
 	sc, ok := connFromContext(ctx)
 	if !ok {
@@ -387,7 +384,6 @@ func (s *Server) NotifyTopic(topic, method string, params any) error {
 	return nil
 }
 
-// TopicSubscribers returns the number of active connections subscribed to topic.
 func (s *Server) TopicSubscribers(topic string) int {
 	topic = strings.TrimSpace(topic)
 	if topic == "" {
@@ -429,7 +425,6 @@ func (s *Server) BroadcastNotification(method string, params any) error {
 	return nil
 }
 
-// CloseConnections closes all currently attached client connections.
 func (s *Server) CloseConnections() {
 	for _, c := range s.snapshotConns() {
 		c.close()

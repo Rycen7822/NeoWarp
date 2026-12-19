@@ -30,11 +30,9 @@ const (
 var (
 	// ErrReceiptPayloadMismatch indicates a reused --retry-request ID had different method or payload.
 	ErrReceiptPayloadMismatch = errors.New("bots/control: retry-request payload mismatch")
-	// ErrReceiptInProgress indicates an identical --retry-request is currently executing.
-	ErrReceiptInProgress = errors.New("bots/control: retry-request already in progress")
+	ErrReceiptInProgress      = errors.New("bots/control: retry-request already in progress")
 )
 
-// RequestReceiptInfo describes one row inspected via ShowRequest.
 type RequestReceiptInfo struct {
 	CallerFingerprint string          `json:"caller_fingerprint"`
 	RequestID         string          `json:"request_id"`

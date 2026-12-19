@@ -12,15 +12,13 @@ import (
 type FindMatchState struct {
 	// Current is the 1-based active match index (0 when no match is selected).
 	Current int
-	// Total is the total number of matches found.
-	Total int
+	Total   int
 	// Searching indicates an asynchronous search scan is still running.
 	Searching bool
 	// Invalid indicates the current query failed validation (e.g. bad regex).
 	Invalid bool
 }
 
-// FindBarState owns the reactive UI state of a native FindBar.
 type FindBarState struct {
 	Open          *ui.Signal[bool]
 	Query         *ui.Signal[string]
@@ -29,7 +27,6 @@ type FindBarState struct {
 	Match         *ui.Signal[FindMatchState]
 }
 
-// NewFindBarState creates a closed FindBarState with empty query and toggles off.
 func NewFindBarState() *FindBarState {
 	return &FindBarState{
 		Open:          ui.NewSignal(false),
@@ -40,19 +37,16 @@ func NewFindBarState() *FindBarState {
 	}
 }
 
-// IsOpen reports whether the FindBar is open.
 func (st *FindBarState) IsOpen() bool {
 	return st != nil && st.Open != nil && st.Open.Peek()
 }
 
-// SetOpen shows or hides the FindBar.
 func (st *FindBarState) SetOpen(open bool) {
 	if st != nil && st.Open != nil {
 		st.Open.Set(open)
 	}
 }
 
-// Toggle opens a closed FindBar or closes an open FindBar.
 func (st *FindBarState) Toggle() bool {
 	if st == nil || st.Open == nil {
 		return false
@@ -62,14 +56,12 @@ func (st *FindBarState) Toggle() bool {
 	return next
 }
 
-// SetQuery updates the FindBar query text.
 func (st *FindBarState) SetQuery(q string) {
 	if st != nil && st.Query != nil {
 		st.Query.Set(q)
 	}
 }
 
-// ToggleCaseSensitive flips case-sensitive matching and returns the new value.
 func (st *FindBarState) ToggleCaseSensitive() bool {
 	if st == nil || st.CaseSensitive == nil {
 		return false
@@ -79,7 +71,6 @@ func (st *FindBarState) ToggleCaseSensitive() bool {
 	return next
 }
 
-// ToggleRegex flips regular expression matching and returns the new value.
 func (st *FindBarState) ToggleRegex() bool {
 	if st == nil || st.UseRegex == nil {
 		return false
@@ -89,7 +80,6 @@ func (st *FindBarState) ToggleRegex() bool {
 	return next
 }
 
-// SetMatch updates the displayed match status.
 func (st *FindBarState) SetMatch(m FindMatchState) {
 	if st != nil && st.Match != nil {
 		st.Match.Set(m)
@@ -122,7 +112,6 @@ func FormatFindMatchCounter(query string, m FindMatchState) string {
 	return fmt.Sprintf("%d/%d", cur, m.Total)
 }
 
-// FindBarProps configures the native NeoWarp FindBar primitive.
 type FindBarProps struct {
 	Tokens Tokens
 	State  *FindBarState
@@ -136,12 +125,10 @@ type FindBarProps struct {
 	NextLabel   string
 	CloseLabel  string
 
-	// Optional icon render callbacks.
 	RenderPrev  func()
 	RenderNext  func()
 	RenderClose func()
 
-	// Search lifecycle callbacks.
 	OnQueryChange func(query string, caseSensitive, useRegex bool)
 	OnNext        func()
 	OnPrev        func()

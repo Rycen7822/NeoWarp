@@ -24,7 +24,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
-// Sentinel errors returned by the sealed credential store and OS keyrings.
 var (
 	ErrKeystoreUnavailable      = errors.New("bots/relay: OS credential keystore unavailable")
 	ErrUnsealedNotAllowed       = errors.New("bots/relay: unsealed plaintext credential refused")
@@ -169,7 +168,6 @@ type CredentialWriteOptions struct {
 	ReplaceUnreadable bool
 }
 
-// CommitOAuthOptions configures an atomic CommitOAuthWithOptions update.
 type CommitOAuthOptions struct {
 	StatusOnly        bool
 	ReplaceUnreadable bool

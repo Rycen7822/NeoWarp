@@ -32,7 +32,6 @@ type MarkdownSegment struct {
 	BlockIndex       int
 }
 
-// StreamMetrics summarizes the runtime state of an append-only stream buffer.
 type StreamMetrics struct {
 	StreamID        string
 	Kind            viewsv1.StreamKind
@@ -237,7 +236,6 @@ func (b *MarkdownStreamBuffer) Downgraded() bool {
 	return b.downgradedCount > 0
 }
 
-// Metrics returns a snapshot of stream ordering, budget, and downgrade counters.
 func (b *MarkdownStreamBuffer) Metrics() StreamMetrics {
 	b.mu.RLock()
 	defer b.mu.RUnlock()

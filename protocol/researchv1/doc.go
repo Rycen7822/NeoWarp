@@ -18,8 +18,6 @@
 //   - On-demand PDF / system reader handoff contracts.
 package researchv1
 
-// Version1 is the frozen wire version for researchv1 contracts.
 const Version1 uint8 = 1
 
-// SchemaVersion is the canonical schema identifier carried by versioned payloads.
 const SchemaVersion = "research/v1"

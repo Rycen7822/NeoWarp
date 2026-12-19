@@ -7,7 +7,6 @@ import (
 	"hash/crc32"
 )
 
-// ErrInvalidPNG indicates the input bytes are not a valid PNG image.
 var ErrInvalidPNG = errors.New("bots/importexport: invalid PNG image")
 
 var (

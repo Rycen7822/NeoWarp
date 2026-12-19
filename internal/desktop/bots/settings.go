@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// SettingsProps configures the single-column Bot Settings drill-in view.
 type SettingsProps struct {
 	Tokens kit.Tokens
 	Module *Module

@@ -20,7 +20,6 @@ type DiffPaletteColors struct {
 	RemovedInline s.Color
 }
 
-// DiffColors converts the active theme.DerivedPalette.Diff into MyGo colors.
 func DiffColors(tokens kit.Tokens) DiffPaletteColors {
 	dp := kit.ResolveDiffPalette(tokens)
 	return DiffPaletteColors{
@@ -31,7 +30,6 @@ func DiffColors(tokens kit.Tokens) DiffPaletteColors {
 	}
 }
 
-// DiffViewFont builds the independent monospace editor.Font from tokens.
 func DiffViewFont(tokens kit.Tokens) editor.Font {
 	norm := kit.NormalizeTerminalFont(tokens.TerminalFont)
 	return editor.Font{

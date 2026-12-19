@@ -23,7 +23,6 @@ const (
 	MaxWindowsCmdLineChars = 8191
 )
 
-// Sentinel errors returned by Windows command resolution and quoting helpers.
 var (
 	ErrCmdLineBreak   = errors.New("procspawn: cmd.exe cannot receive an argument containing a line break")
 	ErrCmdLineTooLong = errors.New("procspawn: cmd.exe command line exceeds 8191 character limit")
@@ -62,7 +61,6 @@ var (
 	)
 )
 
-// ParsedCmdShim describes a verified npm/pnpm Windows .cmd wrapper target.
 type ParsedCmdShim struct {
 	Kind           string
 	Script         string
@@ -70,14 +68,12 @@ type ParsedCmdShim struct {
 	NodePathPrefix string
 }
 
-// CmdShimResolution is the resolved direct execution plan for a .cmd shim.
 type CmdShimResolution struct {
 	Program    string
 	PrefixArgs []string
 	Env        []string
 }
 
-// LaunchSpec configures a cross-platform CLI process launch.
 type LaunchSpec struct {
 	Program     string
 	Args        []string
@@ -91,8 +87,6 @@ type LaunchSpec struct {
 	JobOpts     procutil.JobStartOptions
 }
 
-// ResolvedLaunch holds the final resolved binary, argv, optional Windows
-// verbatim CmdLine, working directory, and cleaned environment.
 type ResolvedLaunch struct {
 	Program         string
 	Args            []string
@@ -262,14 +256,11 @@ func probeShimNode(dir string, env []string, isFile func(string) bool) (string, 
 	return "", false
 }
 
-// IsCmdInterpretedProgram reports whether program ends with .cmd or .bat.
 func IsCmdInterpretedProgram(program string) bool {
 	lower := strings.ToLower(program)
 	return strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat")
 }
 
-// IsBareWindowsExecutable reports whether program is a bare executable name
-// with no path separators, drive prefix, or NUL bytes.
 func IsBareWindowsExecutable(program string) bool {
 	return program != "" &&
 		!strings.ContainsAny(program, `/\:`) &&
@@ -523,7 +514,6 @@ func StopProcess(proc *procutil.JobProcess) {
 	_ = proc.Close()
 }
 
-// PipedProcess pairs a started JobProcess with direct OS stdin/stdout pipes.
 type PipedProcess struct {
 	Process *procutil.JobProcess
 	Stdin   io.WriteCloser
@@ -581,8 +571,6 @@ func Start(ctx context.Context, spec LaunchSpec) (*procutil.JobProcess, error) {
 	return procutil.StartInJob(cmd, spec.JobOpts)
 }
 
-// StartPiped resolves spec, attaches direct OS stdin/stdout pipes, and starts
-// the process inside a procutil Job Object.
 func StartPiped(ctx context.Context, spec LaunchSpec) (*PipedProcess, error) {
 	cmd, err := buildExecCmd(ctx, spec)
 	if err != nil {

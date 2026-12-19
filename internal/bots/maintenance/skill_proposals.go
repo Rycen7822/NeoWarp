@@ -27,16 +27,11 @@ const (
 )
 
 var (
-	// ErrInvalidSkillProposal indicates invalid skill name, summary, or content.
-	ErrInvalidSkillProposal = errors.New("bots/maintenance: invalid skill proposal")
-	// ErrProposalNotFound indicates the requested bot_skill_proposals row does not exist.
-	ErrProposalNotFound = errors.New("bots/maintenance: skill proposal not found")
-	// ErrProposalAlreadyDecided indicates the proposal is no longer pending.
-	ErrProposalAlreadyDecided = errors.New("bots/maintenance: skill proposal already decided")
-	// ErrSkillPermissionEscalation indicates a SKILL.md attempted to grant or escalate privileges.
+	ErrInvalidSkillProposal      = errors.New("bots/maintenance: invalid skill proposal")
+	ErrProposalNotFound          = errors.New("bots/maintenance: skill proposal not found")
+	ErrProposalAlreadyDecided    = errors.New("bots/maintenance: skill proposal already decided")
 	ErrSkillPermissionEscalation = errors.New("bots/maintenance: skill proposal cannot grant or escalate permissions")
-	// ErrSkillContainsSecret indicates a proposed SKILL.md contained a secret-like credential.
-	ErrSkillContainsSecret = errors.New("bots/maintenance: skill proposal contains secret-like value")
+	ErrSkillContainsSecret       = errors.New("bots/maintenance: skill proposal contains secret-like value")
 
 	reSlugNonAlnum  = regexp.MustCompile(`[^a-z0-9]+`)
 	reWorkflowCue   = regexp.MustCompile(`(?i)\b(?:always|whenever|steps?:|checklist|workflow|procedure|before|after|remember to)\b`)
@@ -88,7 +83,6 @@ type SkillProposal struct {
 	DecidedAt *time.Time      `json:"decided_at,omitempty"`
 }
 
-// DraftSkillProposalRequest supplies inputs to queue a new pending skill proposal.
 type DraftSkillProposalRequest struct {
 	BotID     string
 	SkillName string
@@ -106,7 +100,6 @@ type SkillProposalStore struct {
 	nowFn func() time.Time
 }
 
-// NewSkillProposalStore constructs a SkillProposalStore backed by db.
 func NewSkillProposalStore(db *sql.DB, nowFn func() time.Time) *SkillProposalStore {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -334,7 +327,6 @@ const skillProposalSelectPrefix = `
 	       status, COALESCE(item_uid, ''), created_at, COALESCE(decided_at, '')
 	FROM bot_skill_proposals`
 
-// Get loads a single skill proposal by ID.
 func (s *SkillProposalStore) Get(ctx context.Context, proposalID string) (SkillProposal, error) {
 	row := s.db.QueryRowContext(ctx, skillProposalSelectPrefix+` WHERE id = ?`, proposalID)
 	prop, err := scanSkillProposal(row)

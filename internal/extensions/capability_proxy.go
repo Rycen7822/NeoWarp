@@ -37,7 +37,6 @@ type CapabilityProxy struct {
 	onAudit  func(CapabilityAuditEvent)
 }
 
-// NewCapabilityProxy creates an empty CapabilityProxy.
 func NewCapabilityProxy() *CapabilityProxy {
 	return &CapabilityProxy{
 		handlers: make(map[string]HostCallHandler),
@@ -62,7 +61,6 @@ func (p *CapabilityProxy) SetAuditHook(fn func(CapabilityAuditEvent)) {
 	p.onAudit = fn
 }
 
-// RequiredCapability returns the capability required to invoke method.
 func (p *CapabilityProxy) RequiredCapability(method string) (rpcv1.Capability, bool) {
 	return rpcv1.RequiredCapability(method)
 }

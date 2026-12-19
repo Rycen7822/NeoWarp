@@ -465,7 +465,6 @@ type ChatActions interface {
 	SearchHistory(query, anchorID string) []FindMatch
 }
 
-// CallbackActions adapts optional callback functions to ChatActions.
 type CallbackActions struct {
 	OnSend                func(SendPayload)
 	OnStop                func()
@@ -702,7 +701,6 @@ func (a *CallbackActions) SearchHistory(query, anchorID string) []FindMatch {
 	return nil
 }
 
-// SessionState owns all reactive signals for a single native chat session.
 type SessionState struct {
 	SessionID string
 
@@ -772,7 +770,6 @@ type SessionState struct {
 	mountSeq     atomic.Uint64
 }
 
-// NewSessionState creates an initialized SessionState with safe defaults.
 func NewSessionState(sessionID, title string) *SessionState {
 	if strings.TrimSpace(title) == "" {
 		title = "Chat"
@@ -862,7 +859,6 @@ func (s *SessionState) Post(fn func()) bool {
 	return s.uiCtx.Post(fn)
 }
 
-// HasMountedContext reports whether a live mount binding is attached.
 func (s *SessionState) HasMountedContext() bool {
 	if s == nil {
 		return false
@@ -893,8 +889,6 @@ func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
 	return s.promptCard
 }
 
-// ListMountCount returns how many times this session's transcript ui.List has
-// mounted.
 func (s *SessionState) ListMountCount() uint64 {
 	if s == nil {
 		return 0
@@ -912,7 +906,6 @@ func (s *SessionState) HoldPlace() {
 	}
 }
 
-// ScrollToEnd jumps the bound transcript list to its latest message.
 func (s *SessionState) ScrollToEnd() {
 	if s == nil {
 		return
@@ -961,7 +954,6 @@ func (s *SessionState) RevealRow(messageID string) bool {
 	return true
 }
 
-// Row returns the stable *MessageRow for id if present.
 func (s *SessionState) Row(id string) *MessageRow {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1200,7 +1192,6 @@ func pruneFindResult(find *FindState, removedIDs map[string]bool, clearAll bool)
 	find.Result.Set(res)
 }
 
-// SetReplyTarget attaches a reply reference to the composer.
 func (s *SessionState) SetReplyTarget(target *ReplyTarget) {
 	if s == nil {
 		return
@@ -1208,7 +1199,6 @@ func (s *SessionState) SetReplyTarget(target *ReplyTarget) {
 	s.ReplyTarget.Set(target)
 }
 
-// ClearReplyTarget clears the active reply strip.
 func (s *SessionState) ClearReplyTarget() {
 	if s == nil {
 		return
@@ -1216,7 +1206,6 @@ func (s *SessionState) ClearReplyTarget() {
 	s.ReplyTarget.Set(nil)
 }
 
-// SetSelectionQuote attaches a preview/diff selection quote chip to the draft.
 func (s *SessionState) SetSelectionQuote(q *SelectionQuote) {
 	if s == nil {
 		return
@@ -1224,7 +1213,6 @@ func (s *SessionState) SetSelectionQuote(q *SelectionQuote) {
 	s.SelectionQuote.Set(q)
 }
 
-// ClearSelectionQuote clears the active selection quote chip.
 func (s *SessionState) ClearSelectionQuote() {
 	if s == nil {
 		return
@@ -1232,7 +1220,6 @@ func (s *SessionState) ClearSelectionQuote() {
 	s.SelectionQuote.Set(nil)
 }
 
-// AddAttachment appends an image or file attachment to the composer draft.
 func (s *SessionState) AddAttachment(att Attachment) {
 	if s == nil {
 		return
@@ -1303,7 +1290,6 @@ func (s *SessionState) OpenLightbox(img *LightboxImage) {
 	s.Lightbox.Set(img)
 }
 
-// CloseLightbox closes the native image preview modal.
 func (s *SessionState) CloseLightbox() {
 	if s == nil {
 		return

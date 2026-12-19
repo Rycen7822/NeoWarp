@@ -24,19 +24,16 @@ const (
 	DefaultSalvagePrefixBytes = 4096
 )
 
-// Peer transport sentinel errors.
 var (
 	ErrPeerClosed = errors.New("jsonlrpc: peer is closed")
 )
 
-// RPCError is a JSON-RPC 2.0 error object returned by a remote peer or local handler.
 type RPCError struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// Error implements error.
 func (e *RPCError) Error() string {
 	if e == nil {
 		return ""
@@ -44,7 +41,6 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("jsonrpc error %d: %s", e.Code, e.Message)
 }
 
-// Config configures a bounded NDJSON / JSON-RPC 2.0 Peer.
 type Config struct {
 	MaxLineBytes       int
 	SalvagePrefixBytes int
@@ -98,7 +94,6 @@ func StreamCloser(r io.Reader, w io.Closer) io.Closer {
 	return multiCloser{w, rc}
 }
 
-// Peer manages bidirectional NDJSON / JSON-RPC 2.0 I/O over an arbitrary pipe pair.
 type Peer struct {
 	cfg     Config
 	r       io.Reader
@@ -175,7 +170,6 @@ func (p *Peer) Pause() {
 	p.mu.Unlock()
 }
 
-// Resume lifts read backpressure applied by Pause.
 func (p *Peer) Resume() {
 	p.mu.Lock()
 	p.paused = false
@@ -221,7 +215,6 @@ func (p *Peer) SendBytes(raw []byte) error {
 	return err
 }
 
-// Notify sends a JSON-RPC 2.0 notification without an id.
 func (p *Peer) Notify(method string, params any) error {
 	msg := map[string]any{"method": method}
 	if !p.cfg.OmitJSONRPCVersion {
@@ -233,7 +226,6 @@ func (p *Peer) Notify(method string, params any) error {
 	return p.SendRaw(msg)
 }
 
-// Call invokes a JSON-RPC 2.0 method and decodes its result into out if non-nil.
 func (p *Peer) Call(ctx context.Context, method string, params any, out any) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -301,8 +293,6 @@ func decodeCallResult(method string, res callResult, out any) error {
 	return nil
 }
 
-// Close closes the underlying stream, wakes paused readers and pending callers,
-// and waits for active inbound request handlers to finish.
 func (p *Peer) Close() error {
 	p.mu.Lock()
 	already := p.closed

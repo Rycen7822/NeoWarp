@@ -15,8 +15,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// HostCallbacks wires user-initiated actions, pagination requests, artifact
-// opening, draft commits, and crash/timeout recovery controls back to the host.
 type HostCallbacks struct {
 	OnAction       func(action viewsv1.ViewAction)
 	OnPageRequest  func(viewID string, req viewsv1.PageRequest)
@@ -104,8 +102,6 @@ type ViewController struct {
 	renderTick *ui.Signal[uint64]
 }
 
-// NewViewController constructs a ViewController initialized with resolved
-// semantic tokens and host callbacks.
 func NewViewController(tokens kit.Tokens, callbacks HostCallbacks) *ViewController {
 	t := resolveDefaultTokens(tokens)
 	return &ViewController{
@@ -225,7 +221,6 @@ func DecodeViewSpec(kind viewsv1.ViewKind, payload json.RawMessage) (any, error)
 	}
 }
 
-// Tokens returns the resolved semantic design tokens.
 func (c *ViewController) Tokens() kit.Tokens {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -548,7 +543,6 @@ func (c *ViewController) Recover(env viewsv1.ViewEnvelope) error {
 	return c.ApplyEnvelope(env)
 }
 
-// TriggerRetry invokes the configured OnRetry callback for the active view.
 func (c *ViewController) TriggerRetry() {
 	c.mu.Lock()
 	viewID := c.envelope.ViewID
@@ -578,7 +572,6 @@ func (c *ViewController) TriggerForceStop() {
 	}
 }
 
-// TriggerAction emits a user-initiated ViewAction to the host callback.
 func (c *ViewController) TriggerAction(actionID string, payload any) {
 	if strings.TrimSpace(actionID) == "" {
 		return
@@ -625,7 +618,6 @@ func (c *ViewController) RequestPage(req viewsv1.PageRequest) {
 	cb(viewID, req)
 }
 
-// OpenArtifact invokes the safe artifact open hook when configured.
 func (c *ViewController) OpenArtifact(spec viewsv1.ArtifactSpec) {
 	c.mu.RLock()
 	viewID := c.envelope.ViewID
@@ -664,7 +656,6 @@ func (c *ViewController) SetFormFieldDraft(fieldID, value string) {
 	c.publishUpdates(next, []func(){func() { sig.Set(value) }})
 }
 
-// SetFormBoolDraft updates a Go-owned boolean Form field draft value.
 func (c *ViewController) SetFormBoolDraft(fieldID string, value bool) {
 	c.mu.Lock()
 	fl := c.ensureFormLocalLocked()
@@ -675,14 +666,12 @@ func (c *ViewController) SetFormBoolDraft(fieldID string, value bool) {
 	c.publishUpdates(next, []func(){func() { sig.Set(value) }})
 }
 
-// SetFormFocus records which Form field currently holds Go-owned keyboard focus.
 func (c *ViewController) SetFormFocus(fieldID string) {
 	c.mu.Lock()
 	c.ensureFormLocalLocked().focusedField = fieldID
 	c.mu.Unlock()
 }
 
-// FormFocus returns the Go-owned focused Form field ID.
 func (c *ViewController) FormFocus() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -692,14 +681,12 @@ func (c *ViewController) FormFocus() string {
 	return c.formLocal.focusedField
 }
 
-// SetFormSelection records Go-owned cursor/selection offsets for a Form field.
 func (c *ViewController) SetFormSelection(fieldID string, start, end int) {
 	c.mu.Lock()
 	c.ensureFormLocalLocked().selections[fieldID] = TextSelection{Start: start, End: end}
 	c.mu.Unlock()
 }
 
-// FormSelection returns the Go-owned cursor/selection offsets for a Form field.
 func (c *ViewController) FormSelection(fieldID string) TextSelection {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -709,7 +696,6 @@ func (c *ViewController) FormSelection(fieldID string) TextSelection {
 	return c.formLocal.selections[fieldID]
 }
 
-// FormFieldValue returns the current Go-owned string value for fieldID.
 func (c *ViewController) FormFieldValue(fieldID string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -810,7 +796,6 @@ func (c *ViewController) SetEditorDraft(content string) {
 	c.publishTick(next)
 }
 
-// EditorContent returns the current Go-owned Editor buffer text.
 func (c *ViewController) EditorContent() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -820,7 +805,6 @@ func (c *ViewController) EditorContent() string {
 	return c.editorLocal.state.Buffer.String()
 }
 
-// EditorState returns the persistent Go-owned *editor.State for KindEditor.
 func (c *ViewController) EditorState() *editor.State {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -830,7 +814,6 @@ func (c *ViewController) EditorState() *editor.State {
 	return c.editorLocal.state
 }
 
-// SetEditorFocus records Go-owned focus state on the Editor view.
 func (c *ViewController) SetEditorFocus(focused bool) {
 	c.mu.Lock()
 	if c.editorLocal != nil {
@@ -839,14 +822,12 @@ func (c *ViewController) SetEditorFocus(focused bool) {
 	c.mu.Unlock()
 }
 
-// EditorFocused reports whether the Editor view holds Go-owned focus.
 func (c *ViewController) EditorFocused() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.editorLocal != nil && c.editorLocal.focused
 }
 
-// SetEditorSelection updates Go-owned caret/selection offsets in the Editor.
 func (c *ViewController) SetEditorSelection(anchor, head int) {
 	c.mu.Lock()
 	var st *editor.State
@@ -859,7 +840,6 @@ func (c *ViewController) SetEditorSelection(anchor, head int) {
 	}
 }
 
-// EditorSelection returns the Go-owned primary caret/selection in the Editor.
 func (c *ViewController) EditorSelection() editor.Selection {
 	c.mu.RLock()
 	var st *editor.State
@@ -966,7 +946,6 @@ func (c *ViewController) AcceptPendingRemoteUpdate() error {
 	})
 }
 
-// IsTreeNodeExpanded reports Go-owned expansion state for a Tree node.
 func (c *ViewController) IsTreeNodeExpanded(nodeID string, defaultExpanded bool) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -976,7 +955,6 @@ func (c *ViewController) IsTreeNodeExpanded(nodeID string, defaultExpanded bool)
 	return defaultExpanded
 }
 
-// ToggleTreeNode flips Go-owned expansion state for nodeID.
 func (c *ViewController) ToggleTreeNode(nodeID string, defaultExpanded bool) bool {
 	c.mu.Lock()
 	cur := defaultExpanded
@@ -1002,7 +980,6 @@ func (c *ViewController) Envelope() viewsv1.ViewEnvelope {
 	return env
 }
 
-// Spec returns the decoded view specification for the current snapshot.
 func (c *ViewController) Spec() any {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1016,7 +993,6 @@ func (c *ViewController) Revision() uint64 {
 	return c.envelope.Revision
 }
 
-// Status returns the current host rendering status.
 func (c *ViewController) Status() viewsv1.ViewStatus {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1035,7 +1011,6 @@ func (c *ViewController) isFrozenLocked() bool {
 	return c.status == viewsv1.StatusTimedOut || c.status == viewsv1.StatusCrashed
 }
 
-// FallbackControls returns the active fallback banner controls.
 func (c *ViewController) FallbackControls() viewsv1.FallbackControls {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1056,28 +1031,24 @@ func (c *ViewController) PendingRemoteUpdate() *PendingRemoteUpdate {
 	return &cp
 }
 
-// DraftState computes the current Go-owned DraftState for Form or Editor views.
 func (c *ViewController) DraftState() viewsv1.DraftState {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.draftStateLocked()
 }
 
-// StreamBuffer returns the attached MarkdownStreamBuffer if one is active.
 func (c *ViewController) StreamBuffer() *MarkdownStreamBuffer {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.stream
 }
 
-// RetryCount returns how many times TriggerRetry has been invoked.
 func (c *ViewController) RetryCount() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.retryCount
 }
 
-// ForceStopCount returns how many times TriggerForceStop has been invoked.
 func (c *ViewController) ForceStopCount() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

@@ -31,20 +31,15 @@ const (
 )
 
 var (
-	// ErrRunNotFound indicates the requested orchestration run does not exist.
 	ErrRunNotFound = errors.New("bots/control: orchestration run not found")
 	// ErrMessageNotFound indicates the referenced message or decision gate does not exist.
-	ErrMessageNotFound = errors.New("bots/control: message not found")
-	// ErrDeliveryNotFound indicates the referenced mailbox delivery does not exist.
-	ErrDeliveryNotFound = errors.New("bots/control: delivery not found")
-	// ErrDeliveryFenced indicates the delivery belongs to a superseded consumer generation.
-	ErrDeliveryFenced = errors.New("bots/control: delivery fenced by newer generation")
-	// ErrGateAlreadyResolved indicates a decision gate was already resolved.
+	ErrMessageNotFound     = errors.New("bots/control: message not found")
+	ErrDeliveryNotFound    = errors.New("bots/control: delivery not found")
+	ErrDeliveryFenced      = errors.New("bots/control: delivery fenced by newer generation")
 	ErrGateAlreadyResolved = errors.New("bots/control: decision gate already resolved")
 	// ErrWorkerNotImmediate indicates --delivery immediate refused a busy or non-ready worker.
 	ErrWorkerNotImmediate = errors.New("bots/control: worker cannot accept immediate delivery")
-	// ErrInvalidArgument indicates invalid orchestration command parameters.
-	ErrInvalidArgument = errors.New("bots/control: invalid argument")
+	ErrInvalidArgument    = errors.New("bots/control: invalid argument")
 )
 
 // Run mirrors a bot_orchestration_runs row.
@@ -83,7 +78,6 @@ type KeepaliveEvent struct {
 	ElapsedMS int64 `json:"elapsed_ms"`
 }
 
-// SendRequest inserts one message into the FIFO orchestration mailbox.
 type SendRequest struct {
 	RunID             string
 	FromHandle        string
@@ -99,7 +93,6 @@ type SendRequest struct {
 	RequestID         string
 }
 
-// CheckRequest reads or waits on a mailbox handle.
 type CheckRequest struct {
 	RunID             string
 	MailboxHandle     string
@@ -115,7 +108,6 @@ type CheckRequest struct {
 	RequestID         string
 }
 
-// CheckResult returns the batch of messages and optional delivery receipt.
 type CheckResult struct {
 	DeliveryID         string    `json:"delivery_id,omitempty"`
 	ConsumerGeneration int64     `json:"consumer_generation,omitempty"`
@@ -123,7 +115,6 @@ type CheckResult struct {
 	TimedOut           bool      `json:"timed_out,omitempty"`
 }
 
-// ReplyRequest replies to an existing orchestration message.
 type ReplyRequest struct {
 	MessageID         string
 	FromHandle        string
@@ -154,7 +145,6 @@ type DecisionGate struct {
 	ResolvedAt time.Time `json:"resolved_at,omitempty"`
 }
 
-// GateCreateRequest opens a decision gate on a run.
 type GateCreateRequest struct {
 	RunID             string
 	TaskID            string
@@ -166,7 +156,6 @@ type GateCreateRequest struct {
 	RequestID         string
 }
 
-// GateResolveRequest resolves an open decision gate.
 type GateResolveRequest struct {
 	GateID            string
 	Resolution        string
@@ -175,7 +164,6 @@ type GateResolveRequest struct {
 	RequestID         string
 }
 
-// GateListFilter filters listed decision gates.
 type GateListFilter struct {
 	RunID  string
 	TaskID string
@@ -201,15 +189,12 @@ type Orchestrator struct {
 	waiters map[string]map[chan struct{}]struct{}
 }
 
-// OrchestratorOption configures optional Orchestrator collaborators.
 type OrchestratorOption func(*Orchestrator)
 
-// WithWorktreeProvisioner wires a Git worktree provisioner.
 func WithWorktreeProvisioner(p WorktreeProvisioner) OrchestratorOption {
 	return func(o *Orchestrator) { o.worktrees = p }
 }
 
-// WithWorkerController wires an active worker process controller.
 func WithWorkerController(c WorkerProcessController) OrchestratorOption {
 	return func(o *Orchestrator) { o.controller = c }
 }
@@ -224,7 +209,6 @@ func WithItemLinker(l ItemLinker) OrchestratorOption {
 	return func(o *Orchestrator) { o.itemLinker = l }
 }
 
-// NewOrchestrator creates an Orchestrator backed by db.
 func NewOrchestrator(db *sql.DB, nowFn func() time.Time, opts ...OrchestratorOption) *Orchestrator {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -242,7 +226,6 @@ func NewOrchestrator(db *sql.DB, nowFn func() time.Time, opts ...OrchestratorOpt
 	return o
 }
 
-// RunCreate creates an active orchestration run.
 func (o *Orchestrator) RunCreate(
 	ctx context.Context,
 	botID, objective, coordinatorSessionID, callerFP, requestID string,
@@ -274,7 +257,6 @@ func (o *Orchestrator) RunCreate(
 	return run, err
 }
 
-// RunShow fetches one orchestration run by ID.
 func (o *Orchestrator) RunShow(ctx context.Context, runID string) (Run, error) {
 	r, err := scanRunRow(o.db.QueryRowContext(ctx, runSelectPrefix+` WHERE id = ?`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -615,7 +597,6 @@ func (o *Orchestrator) GateResolve(ctx context.Context, req GateResolveRequest) 
 	return gate, err
 }
 
-// GateList lists decision gates matching f.
 func (o *Orchestrator) GateList(ctx context.Context, f GateListFilter) ([]DecisionGate, error) {
 	query := msgSelectPrefix + ` WHERE type = 'decision_gate'`
 	var args []any

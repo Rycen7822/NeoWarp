@@ -44,9 +44,7 @@ const (
 )
 
 var (
-	// ErrWorkerNotFound indicates the requested dispatch_id does not exist.
-	ErrWorkerNotFound = errors.New("bots/control: worker dispatch not found")
-	// ErrWorkerAlreadySettled indicates the worker dispatch is already settled or terminal.
+	ErrWorkerNotFound       = errors.New("bots/control: worker dispatch not found")
 	ErrWorkerAlreadySettled = errors.New("bots/control: worker already settled")
 	// ErrWorkerNotSettled indicates WorkerRelease was called before worker settlement.
 	ErrWorkerNotSettled = errors.New("bots/control: worker is not yet settled")
@@ -63,7 +61,6 @@ type WorktreeSpec struct {
 	Activate bool
 }
 
-// WorktreeInfo summarizes a provisioned worktree.
 type WorktreeInfo struct {
 	ID     string
 	Path   string
@@ -104,7 +101,6 @@ type WorkerDispatch struct {
 	UpdatedAt     time.Time      `json:"updated_at"`
 }
 
-// WorkerStartRequest spawns a supervised worker dispatch.
 type WorkerStartRequest struct {
 	RunID             string
 	BotID             string
@@ -122,7 +118,6 @@ type WorkerStartRequest struct {
 	RequestID         string
 }
 
-// WorkerListFilter scopes WorkerList queries.
 type WorkerListFilter struct {
 	BotID  string
 	RunID  string
@@ -144,7 +139,6 @@ type WorkerDoneRequest struct {
 	RequestID         string
 }
 
-// WorkerSettlement summarizes an atomic worker_done settlement.
 type WorkerSettlement struct {
 	Dispatch      WorkerDispatch `json:"dispatch"`
 	Message       Message        `json:"message"`
@@ -160,14 +154,12 @@ type FailedTurnRequest struct {
 	ErrorDetail string
 }
 
-// TurnFailureSettlementResult summarizes SettleFailedWorkerTurn outcome.
 type TurnFailureSettlementResult struct {
 	Action    string          `json:"action"`
 	MessageID string          `json:"message_id,omitempty"`
 	Dispatch  *WorkerDispatch `json:"dispatch,omitempty"`
 }
 
-// WorkerReadRequest reads bounded live or archived output for a worker dispatch.
 type WorkerReadRequest struct {
 	DispatchID string
 	Source     string
@@ -186,7 +178,6 @@ type WorkerReadResult struct {
 	EOF        bool        `json:"eof"`
 }
 
-// ReleaseResult summarizes WorkerRelease outcome.
 type ReleaseResult struct {
 	DispatchID string `json:"dispatch_id"`
 	Status     string `json:"status"`
@@ -323,7 +314,6 @@ func (o *Orchestrator) WorkerShow(ctx context.Context, dispatchID string) (Worke
 	return d, err
 }
 
-// WorkerList returns worker dispatches matching f.
 func (o *Orchestrator) WorkerList(ctx context.Context, f WorkerListFilter) ([]WorkerDispatch, error) {
 	var where []string
 	var args []any

@@ -22,7 +22,6 @@ const (
 	KPIHumanInterventions        KPIKey = "human_intervention_count"
 )
 
-// KPICard is the display model for one of the 5 research KPI dashboard cards.
 type KPICard struct {
 	Key        KPIKey
 	Title      string
@@ -43,7 +42,6 @@ type KPIDashboardState struct {
 	revision *ui.Signal[uint64]
 }
 
-// NewKPIDashboardState constructs a reactive 5-KPI dashboard state.
 func NewKPIDashboardState(tokens kit.Tokens) *KPIDashboardState {
 	return &KPIDashboardState{
 		tokens:   kit.ResolveTokensOrDefault(tokens),
@@ -51,7 +49,6 @@ func NewKPIDashboardState(tokens kit.Tokens) *KPIDashboardState {
 	}
 }
 
-// SetTokens updates the theme tokens used by the KPI dashboard.
 func (kd *KPIDashboardState) SetTokens(tokens kit.Tokens) {
 	kd.mu.Lock()
 	if kd.closed {
@@ -79,7 +76,6 @@ func (kd *KPIDashboardState) SetCounters(
 	return report, nil
 }
 
-// SetReport validates and installs a precomputed ResearchKPIReport.
 func (kd *KPIDashboardState) SetReport(report researchv1.ResearchKPIReport) error {
 	if err := report.Validate(); err != nil {
 		return err
@@ -98,14 +94,12 @@ func (kd *KPIDashboardState) SetReport(report researchv1.ResearchKPIReport) erro
 	return nil
 }
 
-// Report returns the latest validated ResearchKPIReport, if populated.
 func (kd *KPIDashboardState) Report() (researchv1.ResearchKPIReport, bool) {
 	kd.mu.Lock()
 	defer kd.mu.Unlock()
 	return kd.report, kd.hasData
 }
 
-// Cards returns the 5 formatted KPI cards for rendering or inspection.
 func (kd *KPIDashboardState) Cards() []KPICard {
 	kd.mu.Lock()
 	defer kd.mu.Unlock()

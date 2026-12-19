@@ -91,7 +91,6 @@ func (v NodeVersion) Compare(other NodeVersion) int {
 	)
 }
 
-// AtLeast reports whether v >= minVersion.
 func (v NodeVersion) AtLeast(minVersion NodeVersion) bool {
 	return v.Compare(minVersion) >= 0
 }
@@ -120,7 +119,6 @@ type RuntimeDownloadSpec struct {
 	ExpectedSHA256 string
 }
 
-// RuntimeManagerOptions configures RuntimeManager.
 type RuntimeManagerOptions struct {
 	// InstallDir holds managed Node.js installations verified by SHA-256.
 	InstallDir string
@@ -162,7 +160,6 @@ type managedRuntimeMeta struct {
 	ArchiveSHA256 string `json:"archiveSha256"`
 }
 
-// NewRuntimeManager constructs a RuntimeManager with safe defaults.
 func NewRuntimeManager(opts RuntimeManagerOptions) (*RuntimeManager, error) {
 	targetStr := opts.TargetVersion
 	if strings.TrimSpace(targetStr) == "" {
@@ -203,12 +200,10 @@ func NewRuntimeManager(opts RuntimeManagerOptions) (*RuntimeManager, error) {
 	}, nil
 }
 
-// TargetVersion returns the configured target LTS version.
 func (m *RuntimeManager) TargetVersion() NodeVersion {
 	return m.targetVersion
 }
 
-// MinVersion returns the minimum compatible Node version.
 func (m *RuntimeManager) MinVersion() NodeVersion {
 	return m.minVersion
 }

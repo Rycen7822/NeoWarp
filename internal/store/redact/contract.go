@@ -13,14 +13,12 @@ import (
 	"unicode/utf8"
 )
 
-// Default redaction placeholder and matching thresholds.
 const (
 	DefaultPlaceholder        = "[REDACTED]"
 	DefaultMinSensitiveEnvLen = 4
 	DefaultMinGenericEnvLen   = 8
 )
 
-// Redaction sentinel errors.
 var (
 	ErrInvalidSource      = errors.New("redact: invalid redaction source kind")
 	ErrInvalidConfig      = errors.New("redact: invalid redaction pipeline config")
@@ -38,7 +36,6 @@ const (
 	SourceEvent         SourceKind = "event"
 )
 
-// Valid reports whether s is a supported pre-persistence redaction source.
 func (s SourceKind) Valid() bool {
 	switch s {
 	case SourceStdout, SourceStderr, SourceExperimentLog, SourceCrashDump, SourceEvent:
@@ -105,7 +102,6 @@ type Redactor interface {
 	RedactEventFields(ctx context.Context, fields map[string]string) (map[string]string, AuditStats, error)
 }
 
-// Config configures a redaction Pipeline.
 type Config struct {
 	// InjectedEnv maps environment variable names to values injected into a job.
 	// Sensitive keys (TOKEN, KEY, SECRET, PASS, AUTH, etc.) are matched automatically.

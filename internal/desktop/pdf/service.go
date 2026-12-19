@@ -22,7 +22,6 @@ type NativeViewerHook func(
 // SystemLauncherHook overrides OS system-reader launch (useful in tests).
 type SystemLauncherHook func(ctx context.Context, spec SystemOpenSpec) error
 
-// ServiceConfig configures the zero-WebView PDF inspection & handoff Service.
 type ServiceConfig struct {
 	WorkspaceRoot  string
 	Limits         Limits
@@ -233,7 +232,6 @@ func (s *Service) Close() error {
 	return nil
 }
 
-// Closed reports whether Close has been called.
 func (s *Service) Closed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

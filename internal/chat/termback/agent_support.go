@@ -8,18 +8,14 @@ import (
 )
 
 const (
-	// EscapeKey is the raw ASCII Escape byte written to a TUI PTY.
 	EscapeKey = "\x1b"
-	// EnterKey is the raw carriage-return byte that submits a TUI prompt.
-	EnterKey = "\r"
+	EnterKey  = "\r"
 )
 
-// NormalizeAgent resolves CLI aliases to the canonical Path B transcript agent family.
 func NormalizeAgent(agent string) string {
 	return sessions.NormalizeTranscriptAgent(agent)
 }
 
-// IsSupportedAgent reports whether agent has a Path B transcript decoder.
 func IsSupportedAgent(agent string) bool {
 	return sessions.ChatDecoderForAgent(agent) != nil
 }
@@ -30,7 +26,6 @@ func StopSendsSecondEscape(agent string) bool {
 	return NormalizeAgent(agent) == "opencode"
 }
 
-// StopKeySequence returns the exact PTY keystrokes to stop an active TUI turn for agent.
 func StopKeySequence(agent string) []string {
 	if StopSendsSecondEscape(agent) {
 		return []string{EscapeKey, EscapeKey}
@@ -38,7 +33,6 @@ func StopKeySequence(agent string) []string {
 	return []string{EscapeKey}
 }
 
-// ApprovalAcceptKey returns the PTY keystroke that accepts a standard TUI approval prompt.
 func ApprovalAcceptKey(agent string) string {
 	if NormalizeAgent(agent) == "opencode" {
 		return EnterKey

@@ -158,7 +158,6 @@ func (a *RelayAdmission) AbortWhere(pred func(*RelayCall) bool, cause error) {
 	}
 }
 
-// ActiveCount returns the number of currently admitted calls in pool.
 func (a *RelayAdmission) ActiveCount(pool AdmissionPool) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()

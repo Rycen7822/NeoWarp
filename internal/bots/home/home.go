@@ -46,12 +46,10 @@ var (
 	defaultSecretRedactor, _ = redact.NewPipeline(redact.Config{})
 
 	// ErrInvalidSlug indicates a bot slug violates ^[a-z0-9]+(?:-[a-z0-9]+)*$.
-	ErrInvalidSlug = errors.New("bots/home: invalid bot slug")
-	// ErrHomeAlreadyExists indicates the bot home folder already exists.
+	ErrInvalidSlug       = errors.New("bots/home: invalid bot slug")
 	ErrHomeAlreadyExists = errors.New("bots/home: bot home already exists")
 	// ErrHomeNotOwned indicates bot.json in the target folder belongs to a different bot ID.
-	ErrHomeNotOwned = errors.New("bots/home: bot folder is owned by another bot")
-	// ErrPlaintextSecret indicates tools.json contains a forbidden plaintext secret.
+	ErrHomeNotOwned    = errors.New("bots/home: bot folder is owned by another bot")
 	ErrPlaintextSecret = errors.New("bots/home: plaintext secret forbidden in tools.json")
 )
 
@@ -346,7 +344,6 @@ func MatchesSecretRedactor(val string) bool {
 	return err == nil && res.Stats.TotalMatches > 0
 }
 
-// StarterSoul returns the default SOUL.md scaffold for a new bot.
 func StarterSoul(name string) string {
 	return fmt.Sprintf(
 		"# %s\n\nDescribe what %s helps your owner with here.\n\n## How I work\n\n- Keep updates concise and evidence-backed.\n",
@@ -370,7 +367,6 @@ func ExtractSoulSummary(soul string) string {
 	return strings.Join(para, " ")
 }
 
-// Templates returns NeoWarp's built-in starter bot templates.
 func Templates() []Template {
 	return []Template{
 		{
@@ -412,7 +408,6 @@ func Templates() []Template {
 	}
 }
 
-// FindTemplate locates a built-in template by ID.
 func FindTemplate(id string) (Template, bool) {
 	for _, tpl := range Templates() {
 		if tpl.ID == id {

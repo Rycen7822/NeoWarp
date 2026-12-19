@@ -26,7 +26,6 @@ func (sh *Shell) CloseFind() {
 	sh.focusActiveTerminal()
 }
 
-// ToggleFind opens or closes the native terminal FindBar.
 func (sh *Shell) ToggleFind() {
 	if sh.findState.IsOpen() {
 		sh.CloseFind()
@@ -61,12 +60,10 @@ func (sh *Shell) FindPrevious() {
 	sh.syncSearchStatus(term.SearchStatus())
 }
 
-// HandleSearchStatus updates the reactive search status from terminal OnSearch.
 func (sh *Shell) HandleSearchStatus(st terminal.SearchStatus) {
 	sh.syncSearchStatus(st)
 }
 
-// FindOpen reports whether the terminal FindBar is currently open.
 func (sh *Shell) FindOpen() bool {
 	return sh.findState.IsOpen()
 }

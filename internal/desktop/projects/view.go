@@ -18,7 +18,6 @@ type Props struct {
 	Tokens kit.Tokens
 	State  *State
 
-	// Optional localized labels.
 	Title        string
 	HeaderLabel  string
 	HistoryLabel string
@@ -26,7 +25,6 @@ type Props struct {
 	EmptyText    string
 	HideHeader   bool
 
-	// Callbacks.
 	OnResume           func(req ResumeRequest)
 	OnToggleProjectPin func(projectID string, pinned bool)
 	OnToggleSessionPin func(projectID, sessionID string, pinned bool)

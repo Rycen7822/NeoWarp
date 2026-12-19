@@ -19,7 +19,6 @@ const (
 	ChatSourceScrape     ChatSource = "scrape"
 )
 
-// ChatRole classifies the speaker role of a decoded transcript chat message.
 type ChatRole string
 
 const (
@@ -30,7 +29,6 @@ const (
 	ChatRoleSystem    ChatRole = "system"
 )
 
-// ChatBlockKind identifies a structured content block within a ChatMessage.
 type ChatBlockKind string
 
 const (
@@ -55,7 +53,6 @@ type ChatEditPatch struct {
 	Hunks    []ChatEditHunk `json:"hunks"`
 }
 
-// ChatBlock represents a single text, tool-call, tool-result, or image block.
 type ChatBlock struct {
 	Type         ChatBlockKind  `json:"type"`
 	Text         string         `json:"text,omitempty"`
@@ -71,7 +68,6 @@ type ChatBlock struct {
 	Alt          string         `json:"alt,omitempty"`
 }
 
-// ChatTokenUsage records optional per-message token accounting from transcripts.
 type ChatTokenUsage struct {
 	InputTokens              int64 `json:"input_tokens"`
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
@@ -96,7 +92,6 @@ type ChatMessage struct {
 	HasOrder        bool            `json:"has_order,omitempty"`
 }
 
-// LineDecoder decodes a single raw JSONL transcript line into a ChatMessage.
 type LineDecoder func(line, fallbackID string) *ChatMessage
 
 const (
@@ -116,12 +111,9 @@ const (
 var (
 	reOmpTodoReminder = regexp.MustCompile(`^<system-reminder>\nYou stopped with \d+ incomplete todo item\(s\):`)
 
-	// ErrPiDuplicateBranchID indicates a Pi JSONL tree contains duplicate entry IDs.
 	ErrPiDuplicateBranchID = errors.New("sessions: pi session has duplicate branch identities")
-	// ErrPiInvalidBranchID indicates a Pi v2+ JSONL entry lacks valid id/parentId metadata.
-	ErrPiInvalidBranchID = errors.New("sessions: pi session entry has no valid branch identity")
-	// ErrPiBranchCycle indicates a cycle in a Pi session's parentId chain.
-	ErrPiBranchCycle = errors.New("sessions: pi session branch contains a cycle")
+	ErrPiInvalidBranchID   = errors.New("sessions: pi session entry has no valid branch identity")
+	ErrPiBranchCycle       = errors.New("sessions: pi session branch contains a cycle")
 )
 
 // NormalizeTranscriptAgent maps CLI aliases to their canonical transcript family.
@@ -165,7 +157,6 @@ func ChatDecoderForAgent(agent string) LineDecoder {
 	}
 }
 
-// AntigravityConversationIDFromPath extracts the conversation ID from an agy transcript path.
 func AntigravityConversationIDFromPath(filePath string) string {
 	segs := splitPathSegments(filePath)
 	last := len(segs) - 1
@@ -219,7 +210,6 @@ func ExtractFirstCloserAntigravityUserRequest(content string) (string, bool) {
 	return trimmed, trimmed != ""
 }
 
-// DecodeAntigravityLine decodes one Antigravity (agy) transcript JSONL step.
 func DecodeAntigravityLine(line, _ string) *ChatMessage {
 	rec := parseJSONMap(line)
 	if rec == nil {
@@ -229,7 +219,6 @@ func DecodeAntigravityLine(line, _ string) *ChatMessage {
 	return msg
 }
 
-// DecodeAntigravityRecord decodes an already-parsed Antigravity transcript step map.
 func DecodeAntigravityRecord(rec map[string]any) (string, *ChatMessage) {
 	if rec == nil || trimStr(rec["type"]) == "SYSTEM_MESSAGE" {
 		return "", nil
@@ -289,7 +278,6 @@ type piBranchEntry struct {
 	lineOffset  int64
 }
 
-// NewPiActiveBranchCollector creates a Pi active-branch tree collector.
 func NewPiActiveBranchCollector() *PiActiveBranchCollector {
 	return &PiActiveBranchCollector{
 		version:       1,
@@ -454,7 +442,6 @@ func DecodePiLine(line, fallbackID string) *ChatMessage {
 	return decodeOmpRecord(rec, fallbackID)
 }
 
-// DecodeOmpLine decodes one OMP/Pi-compatible JSONL transcript record.
 func DecodeOmpLine(line, fallbackID string) *ChatMessage {
 	return decodeOmpRecord(parseJSONMap(line), fallbackID)
 }
@@ -540,7 +527,6 @@ func decodeOmpRecord(rec map[string]any, fallbackID string) *ChatMessage {
 	return meta.msg(chatRole, blocks...)
 }
 
-// DecodeCodexLine decodes one Codex rollout JSONL line into a ChatMessage.
 func DecodeCodexLine(line, fallbackID string) *ChatMessage {
 	rec := parseJSONMap(line)
 	if rec == nil {
@@ -577,7 +563,6 @@ func DecodeCodexLine(line, fallbackID string) *ChatMessage {
 	}
 }
 
-// DecodeClaudeLine decodes one Claude Code JSONL transcript line into a ChatMessage.
 func DecodeClaudeLine(line, fallbackID string) *ChatMessage {
 	rec := parseJSONMap(line)
 	if rec == nil {
@@ -634,7 +619,6 @@ func DecodeClaudeLine(line, fallbackID string) *ChatMessage {
 	return out
 }
 
-// DecodeCopilotLine decodes one GitHub Copilot CLI events.jsonl line.
 func DecodeCopilotLine(line, fallbackID string) *ChatMessage {
 	rec := parseJSONMap(line)
 	if rec == nil {
@@ -711,7 +695,6 @@ func DecodeCopilotLine(line, fallbackID string) *ChatMessage {
 	}
 }
 
-// DecodeGrokLine decodes one Grok CLI JSONL transcript line.
 func DecodeGrokLine(line, fallbackID string) *ChatMessage {
 	rec := parseJSONMap(line)
 	if rec == nil {
@@ -779,7 +762,6 @@ func DecodeGrokLine(line, fallbackID string) *ChatMessage {
 	}
 }
 
-// DecodeOpenCodeLine decodes one OpenCode JSONL message line.
 func DecodeOpenCodeLine(line, fallbackID string) *ChatMessage {
 	rec := parseJSONMap(line)
 	if rec == nil {

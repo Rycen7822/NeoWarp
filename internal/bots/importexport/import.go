@@ -19,7 +19,6 @@ import (
 // MaxImportReadBytes caps any single imported text file read at 512 KiB.
 const MaxImportReadBytes = 512 * 1024
 
-// Import sentinel errors.
 var (
 	ErrImportRefused        = errors.New("bots/importexport: file is on never-read refusal list")
 	ErrImportSymlinkRefused = errors.New("bots/importexport: symlink or reparse point refused on import")
@@ -86,7 +85,6 @@ type ImportPlanItem struct {
 	Why   string `json:"why"`
 }
 
-// ImportPlan is the structured confirmation plan produced by BuildImportPlan.
 type ImportPlan struct {
 	App          ImportApp          `json:"app"`
 	Name         string             `json:"name"`

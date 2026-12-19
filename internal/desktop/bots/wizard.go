@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// WizardProps configures the New Bot creation dialog and 3-step kickoff screen.
 type WizardProps struct {
 	Tokens    kit.Tokens
 	Module    *Module

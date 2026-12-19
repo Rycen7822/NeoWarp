@@ -16,7 +16,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
 
-// Supervisor errors.
 var (
 	ErrSupervisorClosed = errors.New("wsl: supervisor closed")
 	ErrLeaseReleased    = errors.New("wsl: lease already released")
@@ -157,7 +156,6 @@ func (l WSLLauncher) Launch(ctx context.Context, distro, runnerPath string) (Pro
 	return &execProcess{cmd: cmd, stdin: stdin, stdout: stdout}, nil
 }
 
-// SupervisorOptions configures a per-distro shared transport Supervisor.
 type SupervisorOptions struct {
 	Deployer            RunnerDeployer
 	Launcher            Launcher
@@ -238,7 +236,6 @@ type Lease struct {
 	once  sync.Once
 }
 
-// NewSupervisor creates a Supervisor with the given options.
 func NewSupervisor(opts SupervisorOptions) *Supervisor {
 	return &Supervisor{
 		opts:    opts.withDefaults(),
@@ -309,7 +306,6 @@ func (s *Supervisor) State(distro string) (TransportState, runner.LossCause) {
 	return entry.state, entry.lastLoss
 }
 
-// RefCount returns the active reference count for distro.
 func (s *Supervisor) RefCount(distro string) int {
 	entry := s.lookupEntry(distro)
 	if entry == nil {
@@ -362,7 +358,6 @@ func (s *Supervisor) releaseEntry(entry *distroEntry) error {
 	return nil
 }
 
-// Distro returns the distribution name of this lease.
 func (l *Lease) Distro() string { return l.entry.distro }
 
 // Hello returns the runner.hello handshake result for the current connection.
@@ -372,7 +367,6 @@ func (l *Lease) Hello() runnerv1.HelloResult {
 	return l.entry.hello
 }
 
-// State returns the current transport state of this distro.
 func (l *Lease) State() TransportState {
 	l.entry.mu.Lock()
 	defer l.entry.mu.Unlock()

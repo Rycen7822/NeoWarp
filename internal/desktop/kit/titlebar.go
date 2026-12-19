@@ -35,7 +35,6 @@ type CustomWindowControls struct {
 	RenderClose    func()
 }
 
-// TitleTabBarProps configures the NeoWarp title and tab bar primitive.
 type TitleTabBarProps struct {
 	Tokens Tokens
 	// Tabs returns the current ordered tab items (may read a ui.Signal).
@@ -46,7 +45,6 @@ type TitleTabBarProps struct {
 	// bar renders DerivedPalette.UnfocusedHeaderDim over its surface.
 	WindowFocused func() bool
 
-	// Optional chrome slots and icon render callbacks.
 	Leading        func()
 	AfterNewTab    func()
 	Trailing       func()
@@ -58,7 +56,6 @@ type TitleTabBarProps struct {
 	Label       string
 	NewTabLabel string
 
-	// Tab & window drag callbacks.
 	OnSelect      func(id string)
 	OnClose       func(id string)
 	OnNewTab      func()
@@ -72,10 +69,8 @@ type TitleTabBarProps struct {
 	// caption cutouts (useful when embedding the bar inside an inner container).
 	IgnoreTitleBarInsets bool
 
-	// CloseButtonOnLeft renders each tab's close button on the left edge.
 	CloseButtonOnLeft bool
 
-	// HideTabIndicators suppresses per-tab dirty/activity indicator dots.
 	HideTabIndicators bool
 }
 

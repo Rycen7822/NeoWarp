@@ -44,7 +44,6 @@ type MirrorClient struct {
 	closed         bool
 }
 
-// NewMirrorClient constructs a headless MirrorClient for sessionID.
 func NewMirrorClient(sessionID string, loadOpts core.LoadOptions, theme *core.Theme) (*MirrorClient, error) {
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: empty session_id", ErrInvalidParams)
@@ -509,7 +508,6 @@ func (c *RPCClient) Hello(ctx context.Context, clientName string) (runnerv1.Hell
 	return res, err
 }
 
-// OpenPTY opens a persistent PTY session on the runner.
 func (c *RPCClient) OpenPTY(ctx context.Context, params runnerv1.PTYOpenParams) (runnerv1.PTYOpenResult, error) {
 	var res runnerv1.PTYOpenResult
 	err := c.call(ctx, runnerv1.MethodPTYOpen, params, &res)
@@ -542,7 +540,6 @@ func (c *RPCClient) AttachPTY(ctx context.Context, sessionID string, ch uint16) 
 	return ms, nil
 }
 
-// DetachPTY detaches the Mirror stream on channel ch.
 func (c *RPCClient) DetachPTY(ctx context.Context, sessionID string, ch uint16) error {
 	err := c.call(ctx, runnerv1.MethodPTYDetach, runnerv1.PTYDetachParams{
 		SessionID: sessionID,

@@ -29,7 +29,6 @@ type TerminalSession struct {
 
 var _ terminal.SessionHandle = (*TerminalSession)(nil)
 
-// NewTerminalSession wraps a constructed MyGo terminal and optional ProcessJob.
 func NewTerminalSession(
 	id string,
 	spec terminal.SessionLaunchSpec,
@@ -44,13 +43,10 @@ func NewTerminalSession(
 	}
 }
 
-// ID returns the session identifier.
 func (s *TerminalSession) ID() string { return s.id }
 
-// Spec returns the launch specification used to create this session.
 func (s *TerminalSession) Spec() terminal.SessionLaunchSpec { return s.spec }
 
-// Terminal returns the underlying native MyGo Terminal.
 func (s *TerminalSession) Terminal() *mygoterm.Terminal { return s.term }
 
 // Job returns the foreground ProcessJob owning this session's child tree, or
@@ -66,7 +62,6 @@ func (s *TerminalSession) Diagnostics() mygoterm.Diagnostics {
 	return s.term.Diagnostics()
 }
 
-// SetScrollbackLimit updates the underlying terminal's scrollback cap in bytes.
 func (s *TerminalSession) SetScrollbackLimit(bytes int) {
 	s.SyncScrollback(func() int { return bytes })
 }
@@ -108,28 +103,24 @@ func (s *TerminalSession) SetVisible(visible bool) {
 	}
 }
 
-// SetFocused records whether this pane currently holds focus.
 func (s *TerminalSession) SetFocused(focused bool) {
 	s.mu.Lock()
 	s.focused = focused
 	s.mu.Unlock()
 }
 
-// Visible reports whether the session is currently visible.
 func (s *TerminalSession) Visible() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.visible
 }
 
-// Focused reports whether the session is currently focused.
 func (s *TerminalSession) Focused() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.focused
 }
 
-// Closed reports whether Close has been called.
 func (s *TerminalSession) Closed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

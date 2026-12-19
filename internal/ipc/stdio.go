@@ -18,22 +18,18 @@ type StdioConn struct {
 	closeFn        func() error
 }
 
-// NewStdioConn wraps in and out as a protocol-only stdio transport.
 func NewStdioConn(in io.Reader, out io.Writer) *StdioConn {
 	return &StdioConn{in: in, out: out}
 }
 
-// NewStdioConnWithClose wraps in and out with an optional close hook.
 func NewStdioConnWithClose(in io.Reader, out io.Writer, closeFn func() error) *StdioConn {
 	return &StdioConn{in: in, out: out, closeFn: closeFn}
 }
 
-// Read reads protocol bytes from the input stream.
 func (s *StdioConn) Read(p []byte) (int, error) {
 	return s.in.Read(p)
 }
 
-// Write writes protocol bytes to the output stream.
 func (s *StdioConn) Write(p []byte) (int, error) {
 	return s.out.Write(p)
 }

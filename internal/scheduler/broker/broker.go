@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// Additional broker runtime sentinel errors.
 var (
 	ErrLeaseNotFound    = errors.New("broker: lease not found")
 	ErrResourceBusy     = errors.New("broker: gpu resource is currently leased")
@@ -27,7 +26,6 @@ const (
 	SlotHeavyTestPipeline SlotClass = "heavy_test_pipeline"
 )
 
-// Valid reports whether c is a supported concurrency slot class.
 func (c SlotClass) Valid() bool {
 	return c == SlotSoftwareAgent || c == SlotHeavyTestPipeline
 }
@@ -42,7 +40,6 @@ type SlotLease struct {
 	AcquiredAt time.Time `json:"acquired_at"`
 }
 
-// Option configures a Broker instance.
 type Option func(*brokerConfig)
 
 type brokerConfig struct {
@@ -50,7 +47,6 @@ type brokerConfig struct {
 	clock  func() time.Time
 }
 
-// WithLimits sets custom concurrency limits for the Broker.
 func WithLimits(limits ConcurrencyLimits) Option {
 	return func(cfg *brokerConfig) {
 		cfg.limits = limits
@@ -504,7 +500,6 @@ func (b *Broker) ReleaseSlot(slotID string, fenceToken uint64) error {
 	return nil
 }
 
-// ActiveSlotCount returns the number of currently held slots for class.
 func (b *Broker) ActiveSlotCount(class SlotClass) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -539,7 +534,6 @@ func (b *Broker) RegisterBudget(
 	return enforcer, nil
 }
 
-// Budget retrieves the BudgetEnforcer registered for runID.
 func (b *Broker) Budget(runID string) (*BudgetEnforcer, bool) {
 	trimmedRun := strings.TrimSpace(runID)
 	b.mu.Lock()
@@ -548,7 +542,6 @@ func (b *Broker) Budget(runID string) (*BudgetEnforcer, bool) {
 	return e, ok
 }
 
-// RemoveBudget unregisters the BudgetEnforcer for runID.
 func (b *Broker) RemoveBudget(runID string) {
 	trimmedRun := strings.TrimSpace(runID)
 	b.mu.Lock()
@@ -565,7 +558,6 @@ func (b *Broker) CheckBudget(runID string) (BudgetEvaluation, error) {
 	return e.Check()
 }
 
-// RecordBudgetUsage applies usage delta to runID's registered BudgetEnforcer.
 func (b *Broker) RecordBudgetUsage(
 	runID string,
 	delta UsageDelta,

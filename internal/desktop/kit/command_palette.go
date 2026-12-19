@@ -23,21 +23,17 @@ type CommandItem struct {
 	Disabled bool
 }
 
-// ScoredCommand pairs a matched CommandItem with its fuzzy subsequence score.
 type ScoredCommand struct {
 	Item         CommandItem
 	Score        int
 	TitleMatched bool
 }
 
-// CommandPaletteState holds the reactive open state and filter query for a
-// modal CommandPalette.
 type CommandPaletteState struct {
 	Open  *ui.Signal[bool]
 	Query *ui.Signal[string]
 }
 
-// NewCommandPaletteState creates a closed CommandPaletteState.
 func NewCommandPaletteState() *CommandPaletteState {
 	return &CommandPaletteState{
 		Open:  ui.NewSignal(false),
@@ -45,7 +41,6 @@ func NewCommandPaletteState() *CommandPaletteState {
 	}
 }
 
-// IsOpen reports whether the palette modal is open.
 func (st *CommandPaletteState) IsOpen() bool {
 	return st != nil && st.Open != nil && st.Open.Peek()
 }

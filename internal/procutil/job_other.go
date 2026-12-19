@@ -15,7 +15,6 @@ type Job struct {
 	closed bool
 }
 
-// NewJob creates a fallback process-tree tracker.
 func NewJob() (*Job, error) {
 	return &Job{}, nil
 }
@@ -71,7 +70,6 @@ func (j *Job) Closed() bool {
 	return j.closed
 }
 
-// StartInJob starts cmd and binds it to a fallback Job tracker.
 func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	if cmd == nil {
 		return nil, ErrNilCmd
@@ -108,7 +106,6 @@ func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	}, nil
 }
 
-// Terminate stops tracked child processes.
 func (p *JobProcess) Terminate() error {
 	if p == nil {
 		return nil

@@ -247,9 +247,6 @@ export function mapNeoWarpToMLflow(
   };
 }
 
-/**
- * Reconstructs a NeoWarpRunBundle from an MLflowRunPayload deterministically.
- */
 export function mapMLflowToNeoWarp(payload: MLflowRunPayload): NeoWarpRunBundle {
   const paramMap = new Map(payload.params.map((p) => [p.key, p.value]));
   const tagMap = new Map(payload.tags.map((t) => [t.key, t.value]));

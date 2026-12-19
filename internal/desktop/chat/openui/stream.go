@@ -30,7 +30,6 @@ func appendParseFailedIfEmpty(doc *Document, prepared string, stmtCount int) {
 	}
 }
 
-// ParseBatch parses and evaluates a complete OpenUI Lang 1.0 program at once.
 func ParseBatch(lib *LibrarySpec, source string) *Document {
 	if lib == nil {
 		lib = DefaultNeoWarpLibrary()
@@ -67,7 +66,6 @@ type StreamParser struct {
 	snapshot            *Document
 }
 
-// NewStreamParser initializes an incremental OpenUI Lang 1.0 stream parser.
 func NewStreamParser(lib *LibrarySpec) *StreamParser {
 	if lib == nil {
 		lib = DefaultNeoWarpLibrary()
@@ -85,7 +83,6 @@ func (sp *StreamParser) resetCompletedLocked() {
 	sp.completedIncomplete = false
 }
 
-// WriteChunk appends delta to the stream and incrementally updates the snapshot.
 func (sp *StreamParser) WriteChunk(delta string) *Document {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -110,7 +107,6 @@ func (sp *StreamParser) End() *Document {
 	return sp.snapshot
 }
 
-// Snapshot returns the most recently parsed *Document.
 func (sp *StreamParser) Snapshot() *Document {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

@@ -27,16 +27,11 @@ const (
 )
 
 var (
-	// ErrBotNotFound indicates the requested bot ID or slug does not exist.
-	ErrBotNotFound = errors.New("bots: bot not found")
-	// ErrBotSlugExists indicates a bot with the requested slug is already registered.
-	ErrBotSlugExists = errors.New("bots: bot slug already exists")
-	// ErrInvalidAgent indicates an empty or invalid agent identifier was supplied.
-	ErrInvalidAgent = errors.New("bots: agent is required")
-	// ErrInvalidPermissionMode indicates an unsupported bot permission mode.
+	ErrBotNotFound           = errors.New("bots: bot not found")
+	ErrBotSlugExists         = errors.New("bots: bot slug already exists")
+	ErrInvalidAgent          = errors.New("bots: agent is required")
 	ErrInvalidPermissionMode = errors.New("bots: invalid permission mode")
-	// ErrUnknownTemplate indicates the requested starter template ID does not exist.
-	ErrUnknownTemplate = errors.New("bots: unknown template")
+	ErrUnknownTemplate       = errors.New("bots: unknown template")
 )
 
 // Bot mirrors a registered local bot stored in the SQLite bots table.
@@ -60,7 +55,6 @@ type Bot struct {
 	UpdatedAt            time.Time         `json:"updated_at"`
 }
 
-// CreateRequest specifies parameters for creating a new local bot.
 type CreateRequest struct {
 	Slug                 string
 	Name                 string
@@ -77,7 +71,6 @@ type CreateRequest struct {
 	Soul                 string
 }
 
-// UpdateRequest specifies mutable bot fields to update in place.
 type UpdateRequest struct {
 	Name                 *string
 	Agent                *string
@@ -105,7 +98,6 @@ type Manager struct {
 	locks map[string]*sync.Mutex
 }
 
-// NewManager constructs a Bot Manager backed by db and botsRoot.
 func NewManager(db *sql.DB, botsRoot string, nowFn func() time.Time) *Manager {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -119,7 +111,6 @@ func NewManager(db *sql.DB, botsRoot string, nowFn func() time.Time) *Manager {
 	}
 }
 
-// Memory returns the shared per-bot MemoryRecord coordinator for this Manager.
 func (m *Manager) Memory() *home.MemoryRecord {
 	return m.memory
 }
@@ -232,7 +223,6 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 	return bot, nil
 }
 
-// Get loads a bot by exact ID or slug.
 func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
 	row := m.db.QueryRowContext(ctx, botSelectPrefix+` WHERE id = ? OR slug = ? LIMIT 1`, idOrSlug, idOrSlug)
 	bot, err := scanBot(row)
@@ -342,7 +332,6 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 	return bot, nil
 }
 
-// SyncSkills synchronizes a bot's skills/ directory to agent CLI skill folders.
 func (m *Manager) SyncSkills(ctx context.Context, botID, platform string) (home.SkillSyncResult, error) {
 	bot, unlock, err := m.lockOwnedBot(ctx, botID)
 	if err != nil {
@@ -529,7 +518,6 @@ type AuditEvent struct {
 	CreatedAt     time.Time
 }
 
-// InsertAuditEvent writes an audit trail row to bot_audit_events.
 func InsertAuditEvent(ctx context.Context, exec AuditExecer, ev AuditEvent) {
 	if exec == nil {
 		return

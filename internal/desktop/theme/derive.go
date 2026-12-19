@@ -225,7 +225,6 @@ func TextTierOpacity(tier TextTier) uint8 {
 	}
 }
 
-// DefaultDeriver returns the canonical NeoWarp ADE theme derivation engine.
 func DefaultDeriver() Deriver {
 	return DeriverFunc(Derive)
 }
@@ -485,7 +484,6 @@ func NewTheme(input ThemeInput) *ResolvedTheme {
 	return NewThemeWithRuler(input, DefaultLayoutRuler())
 }
 
-// NewThemeWithRuler derives a ResolvedTheme from input and a custom ruler.
 func NewThemeWithRuler(input ThemeInput, ruler LayoutRuler) *ResolvedTheme {
 	return &ResolvedTheme{
 		palette: Derive(input),
@@ -493,19 +491,14 @@ func NewThemeWithRuler(input ThemeInput, ruler LayoutRuler) *ResolvedTheme {
 	}
 }
 
-// ID returns the canonical theme identifier.
 func (t *ResolvedTheme) ID() string { return t.palette.Raw.ID }
 
-// Name returns the human-readable display name.
 func (t *ResolvedTheme) Name() string { return t.palette.Raw.Name }
 
-// IsLight reports whether the theme uses light appearance details.
 func (t *ResolvedTheme) IsLight() bool { return t.palette.Raw.IsLight }
 
-// Palette returns the precomputed DerivedPalette.
 func (t *ResolvedTheme) Palette() DerivedPalette { return t.palette }
 
-// Ruler returns the theme's layout ruler dimensions.
 func (t *ResolvedTheme) Ruler() LayoutRuler { return t.ruler }
 
 // TextOn picks the WCAG-compliant foreground color on surface at tier.

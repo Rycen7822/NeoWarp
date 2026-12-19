@@ -47,7 +47,6 @@ type ArrayExpr struct {
 
 func (*ArrayExpr) exprNode() {}
 
-// ObjectEntry is one key-value pair inside an ObjectExpr.
 type ObjectEntry struct {
 	Key   string
 	Value Expr
@@ -77,7 +76,6 @@ type UnaryExpr struct {
 
 func (*UnaryExpr) exprNode() {}
 
-// BinaryExpr represents a binary operator expression.
 type BinaryExpr struct {
 	Op    string
 	Left  Expr
@@ -119,7 +117,6 @@ type BindAssignExpr struct {
 
 func (*BindAssignExpr) exprNode() {}
 
-// Statement represents a single parsed OpenUI Lang top-level statement.
 type Statement struct {
 	Name string
 	Kind StmtKind

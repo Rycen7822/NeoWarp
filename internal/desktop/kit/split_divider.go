@@ -5,7 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// SplitOrientation defines the visual axis of a SplitDivider.
 type SplitOrientation uint8
 
 const (

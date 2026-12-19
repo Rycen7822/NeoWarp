@@ -7,20 +7,17 @@ import (
 	"strings"
 )
 
-// RuntimeKind identifies the execution runtime for a plugin manifest.
 type RuntimeKind string
 
 const (
 	RuntimeNode RuntimeKind = "node"
 )
 
-// Valid reports whether r is a supported plugin runtime.
 func (r RuntimeKind) Valid() bool {
 	return r == RuntimeNode
 }
 
-// Capability names a host-mediated privilege declared in a plugin manifest
-// .
+// Capability names a host-mediated privilege declared in a plugin manifest.
 type Capability string
 
 const (
@@ -36,7 +33,6 @@ const (
 	CapBotsDeliver    Capability = "bots.deliver"
 )
 
-// AllCapabilities returns the canonical ordered list of v1 capabilities.
 func AllCapabilities() []Capability {
 	return []Capability{
 		CapWorkspaceRead,
@@ -52,7 +48,6 @@ func AllCapabilities() []Capability {
 	}
 }
 
-// Valid reports whether c is a recognized v1 capability.
 func (c Capability) Valid() bool {
 	switch c {
 	case CapWorkspaceRead, CapWorkspaceWrite, CapRunnerExecute,
@@ -63,7 +58,6 @@ func (c Capability) Valid() bool {
 	return false
 }
 
-// PluginState is the lifecycle state of a plugin process/instance.
 type PluginState string
 
 const (
@@ -75,7 +69,6 @@ const (
 	PluginFailed    PluginState = "failed"
 )
 
-// AllPluginStates returns the canonical list of plugin lifecycle states.
 func AllPluginStates() []PluginState {
 	return []PluginState{
 		PluginInstalled,
@@ -87,7 +80,6 @@ func AllPluginStates() []PluginState {
 	}
 }
 
-// Valid reports whether s is a recognized plugin lifecycle state.
 func (s PluginState) Valid() bool {
 	switch s {
 	case PluginInstalled, PluginStarting, PluginActive,
@@ -128,14 +120,12 @@ const (
 	IsolationDedicated IsolationMode = "dedicated"
 )
 
-// LifecycleConfig controls process grouping and idle reclamation.
 type LifecycleConfig struct {
 	Group         string        `json:"group"`
 	IdleTimeoutMs int           `json:"idleTimeoutMs"`
 	Isolation     IsolationMode `json:"isolation,omitempty"`
 }
 
-// LimitsConfig bounds in-flight requests and queued RPC bytes for a plugin.
 type LimitsConfig struct {
 	ConcurrentRequests int `json:"concurrentRequests"`
 	QueueBytes         int `json:"queueBytes"`
@@ -155,10 +145,8 @@ type Manifest struct {
 	Limits       LimitsConfig    `json:"limits"`
 }
 
-// ErrInvalidManifest is returned when a plugin manifest fails schema validation.
 var ErrInvalidManifest = errors.New("rpcv1: invalid plugin manifest")
 
-// Validate checks every field of m against the v1 manifest contract.
 func (m Manifest) Validate() error {
 	if strings.TrimSpace(m.ID) == "" {
 		return fmt.Errorf("%w: id is required", ErrInvalidManifest)
@@ -220,7 +208,6 @@ func (m Manifest) Validate() error {
 	return nil
 }
 
-// HasCapability reports whether m declares capName.
 func (m Manifest) HasCapability(capName Capability) bool {
 	for _, c := range m.Capabilities {
 		if c == capName {

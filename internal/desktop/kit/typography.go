@@ -122,8 +122,6 @@ func ApplyTerminalFont(spec config.FontSpec) s.Attr {
 	)
 }
 
-// ToTerminalFont converts an independent terminal config.FontSpec into a MyGo
-// plugins/terminal.Font configuration.
 func ToTerminalFont(spec config.FontSpec) terminal.Font {
 	norm := NormalizeTerminalFont(spec)
 	return terminal.Font{

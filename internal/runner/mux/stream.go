@@ -10,7 +10,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
 
-// Dynamic channel errors.
 var (
 	ErrChannelInUse  = errors.New("mux: dynamic channel already in use")
 	ErrQueueOverflow = errors.New("mux: channel receive queue overflow")

@@ -290,7 +290,6 @@ type BotTemplate struct {
 	Skills      []BotSkillEntry
 }
 
-// BuiltInTemplates returns NeoWarp's default starter Bot templates.
 func BuiltInTemplates() []BotTemplate {
 	return []BotTemplate{
 		{
@@ -379,7 +378,6 @@ type ChiefOfStaffDigest struct {
 	Done         []DigestEntry
 }
 
-// CreateBotRequest captures the New Bot wizard submission payload.
 type CreateBotRequest struct {
 	Mode           string
 	Name           string
@@ -426,7 +424,6 @@ type BotActions interface {
 	OpenDigestEntry(entry DigestEntry)
 }
 
-// CallbackActions adapts optional callback functions to BotActions.
 type CallbackActions struct {
 	OnOpenBotHome          func(botID string)
 	OnOpenChat             func(botID, chatID string)
@@ -636,7 +633,6 @@ type wizardDraftState struct {
 	selectedSkills *ui.Set[string]
 }
 
-// State owns all reactive signals for the Bots plugin UI surfaces.
 type State struct {
 	Bots              *ui.Signal[[]BotSummary]
 	SelectedBotID     *ui.Signal[string]
@@ -691,7 +687,6 @@ func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 	return s.wizardDraft
 }
 
-// ResetWizardDraft clears any in-progress New Bot wizard draft inputs.
 func (s *State) ResetWizardDraft() {
 	if s == nil {
 		return
@@ -701,7 +696,6 @@ func (s *State) ResetWizardDraft() {
 	s.wizardMu.Unlock()
 }
 
-// NewState initializes a reactive Bots UI State with safe defaults.
 func NewState() *State {
 	return &State{
 		Bots:              ui.NewSignalFunc[[]BotSummary](nil, nil),
@@ -738,7 +732,6 @@ type Module struct {
 	teardownFns []func()
 }
 
-// NewModule creates a decoupled Bots UI Module ready for lazy ADEHost mount.
 func NewModule(actions BotActions) *Module {
 	return &Module{
 		State:   NewState(),
@@ -773,7 +766,6 @@ func (m *Module) Post(fn func()) bool {
 	return m.uiCtx.Post(fn)
 }
 
-// IsMounted reports whether the Bots UI module currently holds a live UI binding.
 func (m *Module) IsMounted() bool {
 	return m != nil && m.uiCtx.Mounted()
 }

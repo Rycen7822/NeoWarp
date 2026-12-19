@@ -70,7 +70,6 @@ func EvaluateMaximizeHitTest(baseHit uintptr, clientX, clientY int32, bounds Rec
 	return baseHit
 }
 
-// SnapSubclassStats exposes runtime counters for diagnostics and tests.
 type SnapSubclassStats struct {
 	HitMaxCount  int32
 	NCMoveCount  int32

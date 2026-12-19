@@ -98,7 +98,6 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	return ProbeWithPeer(probeCtx, peer, spec, tempDir)
 }
 
-// ProbeWithPeer runs ACP model discovery against an already-open peer.
 func ProbeWithPeer(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec, cwd string) (catalog.ProbeResult, error) {
 	initResp, err := Initialize(ctx, peer, spec)
 	if err != nil {

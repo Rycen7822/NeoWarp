@@ -57,20 +57,17 @@ type ADEHostConfig struct {
 	WorkspaceRoot string
 	Tokens        kit.Tokens
 
-	// ExtensionHostOptions customizes the lazy TypeScript ExtensionHost.
 	ExtensionHostOptions extensions.HostOptions
 	// PluginDiscoveryRoots optionally registers static plugin manifests at
 	// startup (data-only; zero Node.js processes spawned).
 	PluginDiscoveryRoots []extensions.DiscoveryRoot
 
-	// DeclarativeCallbacks wires user interactions from declarative views.
 	DeclarativeCallbacks declarative.HostCallbacks
 
 	// PolicyEngine optionally supplies an existing L0-L3 policy engine.
 	// When nil, one is lazily initialized on first approvals access.
 	PolicyEngine *policy.Engine
 
-	// ResearchArtifactLimits optionally overrides Vibe Research artifact limits.
 	ResearchArtifactLimits research.ArtifactLimits
 
 	// PDF hooks and limits used only when PDFService is lazily opened.
@@ -85,10 +82,8 @@ type ADEHostConfig struct {
 
 	// BotsKeepDaemonAlive preserves an on-demand spawned neowarpd across Close.
 	BotsKeepDaemonAlive bool
-	// BotsActions optionally supplies default UI action callbacks for the Bots module.
-	BotsActions botsui.BotActions
+	BotsActions         botsui.BotActions
 
-	// OnCopy optionally handles clipboard copy requests from ADE panels.
 	OnCopy func(string) error
 }
 
@@ -159,24 +154,20 @@ func NewDeclarativeHost(tokens kit.Tokens, callbacks declarative.HostCallbacks) 
 	return dh
 }
 
-// Registry returns the declarative renderer registry with P4 native chart hook.
 func (dh *DeclarativeHost) Registry() *declarative.Registry { return dh.registry }
 
-// Controller returns the active declarative ViewController.
 func (dh *DeclarativeHost) Controller() *declarative.ViewController {
 	dh.mu.RLock()
 	defer dh.mu.RUnlock()
 	return dh.controller
 }
 
-// ChartState returns the P4 native chart.ChartState backing KindChart views.
 func (dh *DeclarativeHost) ChartState() *chart.ChartState {
 	dh.mu.RLock()
 	defer dh.mu.RUnlock()
 	return dh.chartState
 }
 
-// NativeChartRenderCount returns how many times the P4 native chart hook rendered.
 func (dh *DeclarativeHost) NativeChartRenderCount() int64 {
 	return dh.chartRenderCount.Load()
 }
@@ -237,7 +228,6 @@ func (dh *DeclarativeHost) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 	)
 }
 
-// ApplyEnvelopeJSON decodes and applies a ViewEnvelope JSON payload.
 func (dh *DeclarativeHost) ApplyEnvelopeJSON(raw []byte) error {
 	env, err := declarative.DecodeEnvelopeJSON(raw)
 	if err != nil {
@@ -347,7 +337,6 @@ func (dh *DeclarativeHost) ClearStreams() {
 	dh.viewRev.Update(func(v uint64) uint64 { return v + 1 })
 }
 
-// View renders the native declarative host panel inside a MyGo ui.View tree.
 func (dh *DeclarativeHost) View(onClose func()) ui.Element {
 	return ui.Box().Label("ADE Declarative Host").Children(func() {
 		ui.Dynamic(func() {
@@ -933,14 +922,12 @@ func (h *ADEHost) connectDaemonWithGen(
 	return client, nil
 }
 
-// DaemonClient returns the active on-demand neowarpd IPC client or nil.
 func (h *ADEHost) DaemonClient() *ipc.Client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.liveDaemonClientLocked()
 }
 
-// DaemonConnected reports whether an on-demand neowarpd IPC client is connected.
 func (h *ADEHost) DaemonConnected() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -957,8 +944,6 @@ func (h *ADEHost) SetBotsKeepDaemonAlive(keep bool) {
 	_ = callDaemonBounded(nil, client, rpcv1.MethodBotRuntimeKeepAlive, rpcv1.BotRuntimeKeepAliveParams{KeepAlive: keep})
 }
 
-// BotsKeepDaemonAlive reports whether an on-demand spawned neowarpd is kept
-// alive across Close.
 func (h *ADEHost) BotsKeepDaemonAlive() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1324,7 +1309,6 @@ func (h *ADEHost) ChatSessionIDs() []string {
 	return out
 }
 
-// ForEachChatSession invokes fn for each currently materialized chat session.
 func (h *ADEHost) ForEachChatSession(fn func(*chatui.SessionState)) {
 	if fn == nil {
 		return
@@ -1470,7 +1454,6 @@ func (h *ADEHost) reconcileBotsSuspend(ctx context.Context, client *ipc.Client) 
 	return lastErr
 }
 
-// BotsModule returns the active Bots UI Module, or nil when Bots is disabled.
 func (h *ADEHost) BotsModule() *botsui.Module {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1480,7 +1463,6 @@ func (h *ADEHost) BotsModule() *botsui.Module {
 	return h.botsMod
 }
 
-// BotsEnabled reports whether the Bots plugin UI module is currently active.
 func (h *ADEHost) BotsEnabled() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

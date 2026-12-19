@@ -24,11 +24,8 @@ var (
 	reStandaloneMarker    = regexp.MustCompile(`(?m)^<!-- neowarp:(begin|end) -->\r?$`)
 )
 
-// ErrInstructionsUnsupported indicates the ACP CLI or its initialize response
-// cannot accept standing instructions via its configured delivery strategy.
 var ErrInstructionsUnsupported = errors.New("acp: agent cannot accept standing instructions")
 
-// InstructionStrategy classifies how an ACP CLI receives standing system instructions.
 type InstructionStrategy string
 
 const (
@@ -42,7 +39,6 @@ const (
 	InstructionPatchPlugin       InstructionStrategy = "patch-plugin"
 )
 
-// InstructionSpec declaratively specifies how a LaunchSpec delivers standing instructions.
 type InstructionSpec struct {
 	Strategy        InstructionStrategy
 	EachStart       bool
@@ -51,8 +47,6 @@ type InstructionSpec struct {
 	RequiresInitCap bool
 }
 
-// InstructionLaunch holds CLI args, environment overrides, session metadata,
-// and cleanup hooks synthesized for one ACP launch with standing instructions.
 type InstructionLaunch struct {
 	Args        []string
 	Env         map[string]string

@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// SidebarSide chooses which edge of the workspace hosts a ResizableSidebar.
 type SidebarSide uint8
 
 const (
@@ -39,7 +38,6 @@ func NewSidebarState(ruler theme.LayoutRuler, open bool, initialWidth float32) *
 	}
 }
 
-// IsOpen reports whether the sidebar is currently expanded.
 func (st *SidebarState) IsOpen() bool {
 	if st == nil || st.Open == nil {
 		return false
@@ -141,7 +139,6 @@ func SidebarDragWidth(
 	)
 }
 
-// ResizableSidebarProps configures a shared left/right ResizableSidebar.
 type ResizableSidebarProps struct {
 	Tokens Tokens
 	State  *SidebarState

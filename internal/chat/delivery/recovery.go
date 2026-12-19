@@ -12,7 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
 )
 
-// DeathEvidenceKind distinguishes observed process exit from probe-discovered death.
 type DeathEvidenceKind string
 
 const (
@@ -20,7 +19,6 @@ const (
 	DeathProbeDead    DeathEvidenceKind = "probe-dead"
 )
 
-// DeathEvidence proves a previous runtime owner exited for an exact runtime fence.
 type DeathEvidence struct {
 	Kind              DeathEvidenceKind
 	OwnerFence        int64
@@ -35,7 +33,6 @@ type ReplacedRuntime struct {
 	LastProvenAliveAt time.Time
 }
 
-// TurnVerdict is the crash-recovery lifecycle verdict for an unfinished running turn.
 type TurnVerdict struct {
 	State       string
 	CompletedAt time.Time
@@ -83,7 +80,6 @@ func TurnVerdictFromEvidence(
 	return TurnVerdict{State: "unverifiable"}
 }
 
-// RecoveryReport summarizes crash-recovery reconciliation for a session epoch.
 type RecoveryReport struct {
 	ReturnedQueueIDs     []string
 	UnknownSubmissionIDs []string
@@ -291,7 +287,6 @@ func loadRunningTurnsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string
 	return turns, rows.Err()
 }
 
-// ThreadGoal represents the structured thread goal persisted in chat_state.thread_goal_json.
 type ThreadGoal struct {
 	MessageID string `json:"message_id"`
 	Text      string `json:"text"`

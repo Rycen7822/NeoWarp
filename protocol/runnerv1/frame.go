@@ -7,7 +7,6 @@ import (
 	"io"
 )
 
-// Version1 is the only protocol version defined by this package.
 const Version1 uint8 = 1
 
 // HeaderSize is the encoded header length in bytes.
@@ -16,13 +15,11 @@ const HeaderSize = 8
 // MaxFrameBytes is the largest payload accepted in a single frame.
 const MaxFrameBytes = 1 << 20
 
-// Channel numbering.
 const (
 	ChannelControl      uint16 = 0
 	ChannelFirstDynamic uint16 = 16
 )
 
-// Kind is the frame type.
 type Kind uint8
 
 const (
@@ -36,10 +33,8 @@ const (
 	KindClose
 )
 
-// Valid reports whether k is a defined kind.
 func (k Kind) Valid() bool { return k >= KindControl && k <= KindClose }
 
-// String returns the kind name.
 func (k Kind) String() string {
 	switch k {
 	case KindControl:
@@ -54,7 +49,6 @@ func (k Kind) String() string {
 	return fmt.Sprintf("Kind(%d)", uint8(k))
 }
 
-// Header is the fixed frame header.
 type Header struct {
 	Version uint8
 	Kind    Kind
@@ -69,7 +63,6 @@ type Frame struct {
 	Payload []byte
 }
 
-// Decode and encode errors.
 var (
 	ErrVersion   = errors.New("runnerv1: unsupported frame version")
 	ErrKind      = errors.New("runnerv1: invalid frame kind")
@@ -78,7 +71,6 @@ var (
 	ErrTruncated = errors.New("runnerv1: truncated frame")
 )
 
-// Validate checks the header invariants.
 func (h Header) Validate() error {
 	if h.Version != Version1 {
 		return fmt.Errorf("%w: %d", ErrVersion, h.Version)
@@ -95,7 +87,6 @@ func (h Header) Validate() error {
 	return nil
 }
 
-// DecodeHeader parses and validates a header from the first HeaderSize bytes of src.
 func DecodeHeader(src []byte) (Header, error) {
 	if len(src) < HeaderSize {
 		return Header{}, ErrTruncated
@@ -109,7 +100,6 @@ func DecodeHeader(src []byte) (Header, error) {
 	return h, h.Validate()
 }
 
-// Encode appends the encoded frame f to dst.
 func Encode(dst []byte, f Frame) ([]byte, error) {
 	if len(f.Payload) > MaxFrameBytes {
 		return dst, fmt.Errorf("%w: %d", ErrOversize, len(f.Payload))

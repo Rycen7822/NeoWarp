@@ -48,7 +48,6 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	return ProbeWithStream(ctx, piped.Stdout, piped.Stdin)
 }
 
-// ProbeWithStream queries get_state and get_available_models over an open Pi RPC stream.
 func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalog.ProbeResult, error) {
 	sess := &Session{pending: jsonlrpc.NewPendingTable[piResponse]()}
 	sess.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{

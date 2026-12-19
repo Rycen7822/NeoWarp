@@ -25,7 +25,6 @@ const (
 	ActionEvicted  DecisionAction = "evicted"
 )
 
-// Valid reports whether a is a recognized checkpoint GC decision action.
 func (a DecisionAction) Valid() bool {
 	return a == ActionRetained || a == ActionEvicted
 }
@@ -96,7 +95,6 @@ type MemoryAuditLog struct {
 	entries []AuditEntry
 }
 
-// NewMemoryAuditLog creates an empty in-memory audit log.
 func NewMemoryAuditLog() *MemoryAuditLog {
 	return &MemoryAuditLog{}
 }

@@ -22,7 +22,6 @@ const (
 	LaunchResume
 )
 
-// Resume and command errors.
 var (
 	ErrUnconfirmedIdentity = errors.New("sessions: session identity is unconfirmed; set an explicit ID or resume command")
 	ErrUnsupportedResume   = errors.New("sessions: resume requires an explicit resume command")

@@ -50,7 +50,6 @@ type ResumeRequest struct {
 	Err     error
 }
 
-// State owns the reactive UI state of the Projects sidebar.
 type State struct {
 	Catalog         *ui.Signal[domain.Catalog]
 	ShowHistory     *ui.Signal[bool]
@@ -63,7 +62,6 @@ type State struct {
 	Now func() time.Time
 }
 
-// NewState initializes a Projects State with catalog and initial showHistory setting.
 func NewState(catalog domain.Catalog, showHistory bool) *State {
 	return &State{
 		Catalog:         ui.NewSignalFunc(cloneCatalog(catalog), nil),
@@ -82,7 +80,6 @@ func (st *State) now() time.Time {
 	return time.Now().UTC()
 }
 
-// SetCatalog replaces the displayed catalog snapshot.
 func (st *State) SetCatalog(catalog domain.Catalog) {
 	if st == nil || st.Catalog == nil {
 		return
@@ -90,7 +87,6 @@ func (st *State) SetCatalog(catalog domain.Catalog) {
 	st.Catalog.Set(cloneCatalog(catalog))
 }
 
-// SetActiveSessions updates the set of currently running session IDs.
 func (st *State) SetActiveSessions(active map[string]bool) {
 	if st == nil || st.ActiveSessions == nil {
 		return
@@ -112,7 +108,6 @@ func (st *State) SetShowHistory(show bool) {
 	st.ShowHistory.Set(show)
 }
 
-// ToggleShowHistory flips ShowHistory and returns the new value.
 func (st *State) ToggleShowHistory() bool {
 	if st == nil || st.ShowHistory == nil {
 		return false
@@ -122,7 +117,6 @@ func (st *State) ToggleShowHistory() bool {
 	return next
 }
 
-// ToggleCollapsed collapses or expands projectID in the virtualized list.
 func (st *State) ToggleCollapsed(projectID string) {
 	if st == nil || st.Collapsed == nil || projectID == "" {
 		return
@@ -130,7 +124,6 @@ func (st *State) ToggleCollapsed(projectID string) {
 	st.Collapsed.Toggle(projectID)
 }
 
-// ToggleProjectPin flips Pinned on projectID inside State.Catalog and returns the new pin value.
 func (st *State) ToggleProjectPin(projectID string) (bool, bool) {
 	if st == nil || st.Catalog == nil {
 		return false, false
@@ -147,7 +140,6 @@ func (st *State) ToggleProjectPin(projectID string) (bool, bool) {
 	return false, false
 }
 
-// ToggleSessionPin flips Pinned on sessionID inside projectID and returns the new pin value.
 func (st *State) ToggleSessionPin(projectID, sessionID string) (bool, bool) {
 	if st == nil || st.Catalog == nil {
 		return false, false
@@ -293,7 +285,6 @@ func ProjectDisplayName(dir string) string {
 	return base
 }
 
-// HostBadgeText returns the badge label for a Local or WSL host.
 func HostBadgeText(host domain.Host) string {
 	if host.IsLocal() {
 		return "Local"
@@ -301,7 +292,6 @@ func HostBadgeText(host domain.Host) string {
 	return "WSL · " + host.Distro
 }
 
-// RelativeTime formats an elapsed duration compactly matching 0.2.0 ("Just now", "5m", "3h", "4d").
 func RelativeTime(lastUsed, now time.Time) string {
 	if lastUsed.IsZero() {
 		return ""

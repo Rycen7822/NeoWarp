@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Section selects the primary active view inside the Vibe Research Workbench.
 type Section string
 
 const (
@@ -21,14 +20,12 @@ const (
 	SectionKPIs        Section = "kpis"
 )
 
-// TeardownStats reports resources released during Deactivate() or Close().
 type TeardownStats struct {
 	ReleasedViewportRows int
 	ReleasedArtifactByte int64
 	ReleasedChartBytes   int64
 }
 
-// WorkbenchConfig configures a complete Vibe Research WorkbenchState.
 type WorkbenchConfig struct {
 	Title          string
 	Tokens         kit.Tokens
@@ -81,7 +78,6 @@ func NewWorkbenchState(cfg WorkbenchConfig) *WorkbenchState {
 	}
 }
 
-// SetSection switches the active workbench section.
 func (wb *WorkbenchState) SetSection(sec Section) {
 	wb.mu.Lock()
 	if wb.closed {
@@ -93,7 +89,6 @@ func (wb *WorkbenchState) SetSection(sec Section) {
 	wb.bump()
 }
 
-// Section returns the active workbench section.
 func (wb *WorkbenchState) Section() Section {
 	wb.mu.Lock()
 	defer wb.mu.Unlock()
@@ -126,7 +121,6 @@ func (wb *WorkbenchState) Active() bool {
 	return wb.active && !wb.closed
 }
 
-// Closed reports whether Close() has permanently torn down this workbench.
 func (wb *WorkbenchState) Closed() bool {
 	wb.mu.Lock()
 	defer wb.mu.Unlock()
@@ -155,9 +149,8 @@ func (wb *WorkbenchState) Deactivate() TeardownStats {
 	return stats
 }
 
-// Close permanently tears down the workbench, cancels its context, waits for
-// any tracked tasks, and frees all cached viewport/artifact/chart memory.
-// It is safe and idempotent to call multiple times.
+// Close permanently tears down the workbench and frees all cached
+// viewport/artifact/chart memory. It is safe and idempotent to call multiple times.
 func (wb *WorkbenchState) Close() TeardownStats {
 	wb.mu.Lock()
 	if wb.closed {
@@ -187,7 +180,6 @@ func (wb *WorkbenchState) bump() {
 	wb.revision.Update(func(v uint64) uint64 { return v + 1 })
 }
 
-// PanelProps configures the root Vibe Research Workbench panel.
 type PanelProps struct {
 	State *WorkbenchState
 	Label string

@@ -13,7 +13,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
 
-// ServerOptions configures ServeConn behavior for one client connection.
 type ServerOptions struct {
 	RunnerName string
 	QueueOpts  AttachmentOptions

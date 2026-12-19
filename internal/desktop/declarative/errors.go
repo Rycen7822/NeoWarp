@@ -8,8 +8,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 )
 
-// Sentinel errors returned by the declarative view host, registry, and
-// independent streaming channel.
 var (
 	// ErrRevisionConflict indicates an incoming ViewPatch had a baseRevision
 	// that did not match the controller's current snapshot revision.
@@ -25,14 +23,12 @@ var (
 	// ErrOutOfOrderChunk indicates a stream chunk had chunkSeq > nextSeq.
 	ErrOutOfOrderChunk = errors.New("declarative: out-of-order stream chunk")
 
-	// ErrRendererNotFound indicates no renderer is registered for a ViewKind.
 	ErrRendererNotFound = errors.New("declarative: renderer not registered")
 
 	// ErrViewFrozen indicates the view is frozen after a plugin timeout or crash
 	// and cannot accept incremental patches or stream chunks until recovered.
 	ErrViewFrozen = errors.New("declarative: view frozen in degraded snapshot")
 
-	// ErrUnsupportedSpec indicates a view payload could not be decoded for its kind.
 	ErrUnsupportedSpec = errors.New("declarative: unsupported or invalid view payload")
 )
 
@@ -53,8 +49,6 @@ func (e *RevisionConflictError) Error() string {
 	)
 }
 
-// Unwrap allows errors.Is matching against both ErrRevisionConflict and
-// viewsv1.ErrStaleRevision.
 func (e *RevisionConflictError) Unwrap() []error {
 	return []error{ErrRevisionConflict, viewsv1.ErrStaleRevision}
 }
@@ -88,7 +82,6 @@ func (e *DraftConflictError) Unwrap() []error {
 	return []error{ErrDraftConflict, viewsv1.ErrDraftProtected}
 }
 
-// StreamOrderError describes a duplicate or out-of-order stream chunk.
 type StreamOrderError struct {
 	StreamID  string
 	GotSeq    uint64

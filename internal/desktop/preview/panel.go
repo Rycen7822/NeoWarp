@@ -32,7 +32,6 @@ const (
 	defaultPreviewBaseFontDIP float32 = 13.0
 )
 
-// PreviewMode identifies the active body state of the right preview panel.
 type PreviewMode uint8
 
 const (
@@ -55,7 +54,6 @@ type PreviewError struct {
 // truncated >4 MiB file preview.
 var ErrLargeFileReadOnly = errors.New("preview: large truncated file is read-only")
 
-// PanelConfig configures a right-hand preview PanelState.
 type PanelConfig struct {
 	Tokens       kit.Tokens
 	Host         workspace.Host
@@ -123,7 +121,6 @@ type PanelState struct {
 	imageSrcSig *ui.Signal[ui.ImageSource]
 }
 
-// NewPanelState constructs an empty right preview panel state.
 func NewPanelState(cfg PanelConfig) *PanelState {
 	t := kit.ResolveTokens(cfg.Tokens)
 	host := cfg.Host
@@ -249,7 +246,6 @@ func (ps *PanelState) OpenTextFile(ctx context.Context, link ResolvedLink) error
 	})
 }
 
-// OpenTextBytes loads a bounded read-only text/code preview from in-memory bytes.
 func (ps *PanelState) OpenTextBytes(link ResolvedLink, data []byte, knownTotal int64) error {
 	return ps.openText(link, func() (TextLoadResult, error) {
 		return LoadBoundedText(context.Background(), bytes.NewReader(data), knownTotal, ps.maxTextBytes, link.HostPath)
@@ -575,22 +571,18 @@ func (ps *PanelState) SetZoom(scale float32) float32 {
 	return clamped
 }
 
-// ZoomIn increments the preview text zoom scale by ZoomStep.
 func (ps *PanelState) ZoomIn() float32 {
 	return ps.SetZoom(ps.ZoomScale() + ZoomStep)
 }
 
-// ZoomOut decrements the preview text zoom scale by ZoomStep.
 func (ps *PanelState) ZoomOut() float32 {
 	return ps.SetZoom(ps.ZoomScale() - ZoomStep)
 }
 
-// ResetZoom resets the preview text zoom scale to 1.0 (100%).
 func (ps *PanelState) ResetZoom() float32 {
 	return ps.SetZoom(ZoomDefault)
 }
 
-// ZoomScale returns the current independent text zoom multiplier.
 func (ps *PanelState) ZoomScale() float32 {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -602,7 +594,6 @@ func (ps *PanelState) EffectiveFontSize() float32 {
 	return ps.baseFontSize * ps.ZoomScale()
 }
 
-// SetWordWrap toggles soft line wrapping in the preview text editor.
 func (ps *PanelState) SetWordWrap(on bool) {
 	ps.mu.Lock()
 	ps.wordWrap = on
@@ -613,27 +604,23 @@ func (ps *PanelState) SetWordWrap(on bool) {
 	ps.wrapSig.Set(on)
 }
 
-// ToggleWordWrap flips word-wrap state and returns the new setting.
 func (ps *PanelState) ToggleWordWrap() bool {
 	next := !ps.WordWrap()
 	ps.SetWordWrap(next)
 	return next
 }
 
-// WordWrap reports whether preview editor soft wrapping is active.
 func (ps *PanelState) WordWrap() bool {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.wordWrap
 }
 
-// SetLineNumbers sets the line-number gutter mode for the preview text editor.
 func (ps *PanelState) SetLineNumbers(mode editor.LineNumbers) {
 	ps.editorState.LineNumbers = mode
 	ps.editorState.Refresh()
 }
 
-// LineNumbers returns the active preview editor line-number gutter mode.
 func (ps *PanelState) LineNumbers() editor.LineNumbers {
 	return ps.editorState.LineNumbers
 }
@@ -661,14 +648,12 @@ func (ps *PanelState) CopyPath() (string, error) {
 	return formatted, nil
 }
 
-// Mode returns the current PreviewMode.
 func (ps *PanelState) Mode() PreviewMode {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.mode
 }
 
-// Error returns the active in-panel error card details, if any.
 func (ps *PanelState) Error() *PreviewError {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -679,14 +664,12 @@ func (ps *PanelState) Error() *PreviewError {
 	return &cp
 }
 
-// Truncated reports whether the active text preview was degraded/truncated.
 func (ps *PanelState) Truncated() bool {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.truncated
 }
 
-// ReadOnly reports whether the preview editor is in read-only mode.
 func (ps *PanelState) ReadOnly() bool {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -712,24 +695,20 @@ func (ps *PanelState) ActiveDecodedBytes() int64 {
 	return ps.activeDecodedBytes.Load()
 }
 
-// ReleasedImageCount returns how many decoded image buffers have been explicitly released.
 func (ps *PanelState) ReleasedImageCount() int64 {
 	return ps.releasedImageCount.Load()
 }
 
-// CurrentImage returns the live DecodedImage (nil when not showing an image).
 func (ps *PanelState) CurrentImage() *DecodedImage {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.activeImage
 }
 
-// EditorState returns the underlying MyGo ui/editor.State.
 func (ps *PanelState) EditorState() *editor.State {
 	return ps.editorState
 }
 
-// PanelProps configures the right-hand Preview MyGo view.
 type PanelProps struct {
 	Tokens       kit.Tokens
 	State        *PanelState
@@ -738,7 +717,7 @@ type PanelProps struct {
 }
 
 // Panel renders the right-hand file/image preview panel with a ruler-sized
-// kit.PanelHeader, start-elided path, independent text zoom controls, word-wrap
+// header bar, start-elided path, independent text zoom controls, word-wrap
 // toggle, copy-path action, bounded editor, bounded image canvas, and graceful
 // in-panel error card.
 func Panel(props PanelProps) ui.Element {

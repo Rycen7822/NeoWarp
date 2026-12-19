@@ -10,14 +10,12 @@ import (
 // spilling a WSL script payload onto stdin.
 const MaxWSLCommandLineChars = 30000
 
-// WSL command validation sentinel errors.
 var (
 	ErrInvalidWSLCWD         = errors.New("procspawn: WSL cwd must be a guest POSIX path starting with /")
 	ErrInvalidWSLProgram     = errors.New("procspawn: WSL program must be a single binary without shell metacharacters")
 	ErrWSLScriptStdinOverlap = errors.New("procspawn: WSL script exceeds argv budget and cannot share stdin with input")
 )
 
-// WSLSpec describes a command or script to execute inside a WSL distribution.
 type WSLSpec struct {
 	Distro   string
 	User     string
@@ -30,8 +28,6 @@ type WSLSpec struct {
 	Input    string
 }
 
-// PreparedWSL holds the Windows-side wsl.exe invocation, local host working
-// directory, cleaned host environment, and optional stdin payload.
 type PreparedWSL struct {
 	Program string
 	Args    []string

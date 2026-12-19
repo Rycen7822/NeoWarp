@@ -9,7 +9,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
 )
 
-// EditLeaseKey identifies a caller's edit session on a queued card.
 type EditLeaseKey struct {
 	OwnerID   string
 	CallerKey string
@@ -66,7 +65,6 @@ func (m *Manager) AcquireEditLease(
 	return expiresAt, err
 }
 
-// RenewEditLease extends an unexpired edit lease by another TTL window.
 func (m *Manager) RenewEditLease(
 	ctx context.Context,
 	sessionID, epoch string,

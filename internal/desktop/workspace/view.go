@@ -116,8 +116,6 @@ func (w *Workspace) renderNode(
 		s.MinHeight(0),
 	)
 
-	// Persist user-dragged ratios back into the headless SplitTree (clamped to
-	// [0.1, 0.9]) without mutating signals inside reactive observers.
 	ui.Watch(pctSig.Get, func(pct, prev float32) {
 		if pct == prev {
 			return

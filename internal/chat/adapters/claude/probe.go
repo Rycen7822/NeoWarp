@@ -14,7 +14,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
 )
 
-// ProbeArgs returns the one-shot Claude stream-json flags used for model discovery.
 func ProbeArgs() []string {
 	return []string{
 		"-p",
@@ -44,7 +43,6 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	return ProbeWithStream(ctx, piped.Stdout, piped.Stdin)
 }
 
-// ProbeWithStream queries initialize, list_models, and get_settings over a Claude stream-json pipe pair.
 func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalog.ProbeResult, error) {
 	sess, err := OpenWithStream(ctx, r, w, nil, adapters.SessionConfig{})
 	if err != nil {

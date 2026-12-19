@@ -33,7 +33,6 @@ const (
 	ClockSkewTolerance = 2 * time.Second
 )
 
-// Discovery errors.
 var (
 	ErrDiscoveryLimitExceeded = errors.New("sessions: CLI session directory exceeds bounded identity lookup")
 	ErrInvalidStoreRoot       = errors.New("sessions: CLI data directory is not an absolute path")
@@ -60,7 +59,6 @@ type Query struct {
 	WindowsLocal *bool
 }
 
-// SameStore reports whether q and other inspect the same provider store root.
 func (q Query) SameStore(other Query) bool {
 	return q.Host == other.Host &&
 		q.Provider == other.Provider &&
@@ -319,9 +317,9 @@ func DiscoverSingleUnbound(q Query, bound []domain.Identity) (domain.Identity, e
 // session identity (Codex, Claude, Pi). If identity.Transcript is already set, it
 // is normalized and returned directly. Otherwise it performs a bounded discovery
 // lookup using domain.ResolveIdentity first; for legacy Pi records with a short
-// session ID (turns.rs:75-80), an unambiguous prefix match is accepted while any
-// ambiguity returns domain.ErrAmbiguousIdentity and no match returns
-// domain.ErrIdentityMissing (never latest).
+// session ID, an unambiguous prefix match is accepted while any ambiguity returns
+// domain.ErrAmbiguousIdentity and no match returns domain.ErrIdentityMissing
+// (never latest).
 func LocateTranscript(q Query, identity domain.Identity) (string, error) {
 	if q.Provider != domain.ProviderCodex &&
 		q.Provider != domain.ProviderClaude &&

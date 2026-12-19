@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// Budget enforcer sentinel errors.
 var (
 	ErrBudgetExceeded      = errors.New("broker: cost budget exceeded; human approval required")
 	ErrToolTimeoutExceeded = errors.New("broker: per-tool timeout exceeded")
@@ -26,7 +25,6 @@ type BudgetExceededError struct {
 	Budget     CostBudget       `json:"budget"`
 }
 
-// Error implements the error interface.
 func (e *BudgetExceededError) Error() string {
 	tiers := make([]string, len(e.Evaluation.BreachedTiers))
 	for i, t := range e.Evaluation.BreachedTiers {
@@ -78,7 +76,6 @@ type BudgetSnapshot struct {
 	Approvals          []BudgetApproval `json:"approvals,omitempty"`
 }
 
-// BudgetOption configures a BudgetEnforcer.
 type BudgetOption func(*budgetConfig)
 
 type budgetConfig struct {

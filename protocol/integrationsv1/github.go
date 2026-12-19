@@ -10,7 +10,6 @@ import (
 // HardMaxAutoReworkRounds caps auto-rework rounds regardless of user config.
 const HardMaxAutoReworkRounds = 10
 
-// GitHub and operation ledger sentinel errors.
 var (
 	ErrInvalidCommitSHA               = errors.New("integrationsv1: invalid head_commit_sha (must be 40 or 64 lowercase hex)")
 	ErrInvalidEntity                  = errors.New("integrationsv1: invalid external entity")
@@ -25,7 +24,6 @@ var (
 	ErrInvalidReworkRequest           = errors.New("integrationsv1: invalid auto-rework request")
 )
 
-// EntityKind identifies the type of external entity tracked by neowarpd.
 type EntityKind string
 
 const (
@@ -39,7 +37,6 @@ const (
 	EntityOSTrigger      EntityKind = "os_trigger"
 )
 
-// Valid reports whether k is a known external entity kind.
 func (k EntityKind) Valid() bool {
 	switch k {
 	case EntityGitHubPR, EntityGitHubReview, EntityGitHubCheckRun, EntityGitHubIssue,
@@ -49,7 +46,6 @@ func (k EntityKind) Valid() bool {
 	return false
 }
 
-// ExternalEntity links a NeoWarp workspace/run to an external resource.
 type ExternalEntity struct {
 	EntityID      string            `json:"entity_id"`
 	Kind          EntityKind        `json:"kind"`
@@ -112,7 +108,6 @@ func isValidRepoSlug(repo string) bool {
 		!strings.ContainsAny(repo, " \t\r\n")
 }
 
-// GitHubPRState is the lifecycle state of a GitHub pull request.
 type GitHubPRState string
 
 const (
@@ -121,7 +116,6 @@ const (
 	PRStateMerged GitHubPRState = "merged"
 )
 
-// Valid reports whether s is a known pull request state.
 func (s GitHubPRState) Valid() bool {
 	return s == PRStateOpen || s == PRStateClosed || s == PRStateMerged
 }
@@ -141,7 +135,6 @@ type GitHubPRBinding struct {
 	UpdatedAt     time.Time     `json:"updated_at"`
 }
 
-// Validate checks PR binding invariants including exact head_commit_sha.
 func (b GitHubPRBinding) Validate() error {
 	if !isValidRepoSlug(b.Repo) || b.PRNumber <= 0 ||
 		strings.TrimSpace(b.Branch) == "" || strings.TrimSpace(b.BaseBranch) == "" ||
@@ -157,12 +150,10 @@ func (b GitHubPRBinding) Validate() error {
 	return nil
 }
 
-// MatchesCommit reports whether b is bound to the exact given commit SHA.
 func (b GitHubPRBinding) MatchesCommit(headSHA string) bool {
 	return IsValidCommitSHA(b.HeadCommitSHA) && IsValidCommitSHA(headSHA) && b.HeadCommitSHA == headSHA
 }
 
-// GitHubReviewState is the normalized review decision state.
 type GitHubReviewState string
 
 const (
@@ -173,7 +164,6 @@ const (
 	ReviewPending          GitHubReviewState = "pending"
 )
 
-// Valid reports whether s is a known review state.
 func (s GitHubReviewState) Valid() bool {
 	switch s {
 	case ReviewApproved, ReviewChangesRequested, ReviewCommented, ReviewDismissed, ReviewPending:
@@ -194,7 +184,6 @@ type GitHubReviewBinding struct {
 	SubmittedAt   time.Time         `json:"submitted_at"`
 }
 
-// Validate checks review binding invariants.
 func (r GitHubReviewBinding) Validate() error {
 	if !isValidRepoSlug(r.Repo) || r.PRNumber <= 0 ||
 		strings.TrimSpace(r.ReviewID) == "" || strings.TrimSpace(r.Reviewer) == "" ||
@@ -207,12 +196,10 @@ func (r GitHubReviewBinding) Validate() error {
 	return nil
 }
 
-// AppliesTo reports whether this review targets the exact headSHA commit.
 func (r GitHubReviewBinding) AppliesTo(headSHA string) bool {
 	return IsValidCommitSHA(r.HeadCommitSHA) && IsValidCommitSHA(headSHA) && r.HeadCommitSHA == headSHA
 }
 
-// CheckStatus is the execution status of a GitHub CI check run.
 type CheckStatus string
 
 const (
@@ -221,12 +208,10 @@ const (
 	CheckStatusCompleted  CheckStatus = "completed"
 )
 
-// Valid reports whether s is a known check status.
 func (s CheckStatus) Valid() bool {
 	return s == CheckStatusQueued || s == CheckStatusInProgress || s == CheckStatusCompleted
 }
 
-// CheckConclusion is the terminal conclusion of a completed CI check run.
 type CheckConclusion string
 
 const (
@@ -241,7 +226,6 @@ const (
 	CheckConclusionStale          CheckConclusion = "stale"
 )
 
-// Valid reports whether c is a known check conclusion.
 func (c CheckConclusion) Valid() bool {
 	switch c {
 	case CheckConclusionNone, CheckConclusionSuccess, CheckConclusionFailure,
@@ -265,7 +249,6 @@ type GitHubCICheckBinding struct {
 	CompletedAt   *time.Time      `json:"completed_at,omitempty"`
 }
 
-// Validate checks CI check binding invariants.
 func (c GitHubCICheckBinding) Validate() error {
 	if !isValidRepoSlug(c.Repo) || strings.TrimSpace(c.CheckRunID) == "" ||
 		strings.TrimSpace(c.Name) == "" || !c.Status.Valid() || !c.Conclusion.Valid() {
@@ -280,7 +263,6 @@ func (c GitHubCICheckBinding) Validate() error {
 	return nil
 }
 
-// AppliesTo reports whether this check run targets the exact headSHA commit.
 func (c GitHubCICheckBinding) AppliesTo(headSHA string) bool {
 	return IsValidCommitSHA(c.HeadCommitSHA) && IsValidCommitSHA(headSHA) && c.HeadCommitSHA == headSHA
 }
@@ -290,7 +272,6 @@ func (c GitHubCICheckBinding) IsPassingFor(headSHA string) bool {
 	return c.AppliesTo(headSHA) && c.Status == CheckStatusCompleted && c.Conclusion == CheckConclusionSuccess
 }
 
-// OperationKind enumerates idempotent external write operations.
 type OperationKind string
 
 const (
@@ -302,7 +283,6 @@ const (
 	OpKindMergePR      OperationKind = "github.pr.merge"
 )
 
-// Valid reports whether k is a known operation kind.
 func (k OperationKind) Valid() bool {
 	switch k {
 	case OpKindCreatePR, OpKindUpdatePR, OpKindPostComment,
@@ -312,7 +292,6 @@ func (k OperationKind) Valid() bool {
 	return false
 }
 
-// OperationState is the durable ledger state of an external operation.
 type OperationState string
 
 const (
@@ -324,7 +303,6 @@ const (
 	OpStateOutcomeUnknown   OperationState = "outcome_unknown"
 )
 
-// Valid reports whether s is a known operation ledger state.
 func (s OperationState) Valid() bool {
 	switch s {
 	case OpStatePending, OpStateDuplicateChecked, OpStateInFlight,
@@ -343,7 +321,6 @@ type DuplicateCheckRecord struct {
 	MatchedURL        string    `json:"matched_url,omitempty"`
 }
 
-// OperationRecord is one row in the idempotent operations ledger.
 type OperationRecord struct {
 	OperationID    string               `json:"operation_id"`
 	IdempotencyKey string               `json:"idempotency_key"`
@@ -360,7 +337,6 @@ type OperationRecord struct {
 	UpdatedAt      time.Time            `json:"updated_at"`
 }
 
-// Validate checks operation ledger record invariants.
 func (o OperationRecord) Validate() error {
 	if strings.TrimSpace(o.OperationID) == "" || strings.TrimSpace(o.IdempotencyKey) == "" ||
 		!o.Kind.Valid() || !isValidRepoSlug(o.Repo) || !o.State.Valid() || o.Attempts < 0 {
@@ -408,7 +384,6 @@ type OperationLedger interface {
 	MarkResult(ctx context.Context, opID string, state OperationState, externalID, externalURL, errMsg string) error
 }
 
-// ReworkTrigger identifies why an automated rework round was requested.
 type ReworkTrigger string
 
 const (
@@ -417,12 +392,10 @@ const (
 	ReworkTriggerMergeConflict ReworkTrigger = "merge_conflict"
 )
 
-// Valid reports whether t is a known rework trigger.
 func (t ReworkTrigger) Valid() bool {
 	return t == ReworkTriggerCIFailure || t == ReworkTriggerReviewChanges || t == ReworkTriggerMergeConflict
 }
 
-// AutoReworkPolicy bounds automated rework rounds against PR feedback and CI.
 type AutoReworkPolicy struct {
 	Enabled                 bool            `json:"enabled"`
 	MaxRounds               int             `json:"max_rounds"`
@@ -433,7 +406,6 @@ type AutoReworkPolicy struct {
 	AllowedTriggers         []ReworkTrigger `json:"allowed_triggers"`
 }
 
-// DefaultAutoReworkPolicy returns the safe bounded auto-rework defaults.
 func DefaultAutoReworkPolicy() AutoReworkPolicy {
 	return AutoReworkPolicy{
 		Enabled:                 true,
@@ -449,7 +421,6 @@ func DefaultAutoReworkPolicy() AutoReworkPolicy {
 	}
 }
 
-// Validate checks that auto-rework remains bounded and SHA-bound.
 func (p AutoReworkPolicy) Validate() error {
 	if p.MaxRounds <= 0 || p.MaxRounds > HardMaxAutoReworkRounds {
 		return ErrInvalidAutoReworkPolicy
@@ -471,7 +442,6 @@ func (p AutoReworkPolicy) Validate() error {
 	return nil
 }
 
-// ReworkDenyReason explains why an auto-rework request was rejected or paused.
 type ReworkDenyReason string
 
 const (
@@ -485,7 +455,6 @@ const (
 	ReworkDenyCooldownActive    ReworkDenyReason = "cooldown_active"
 )
 
-// ReworkRequest carries inputs for evaluating one bounded auto-rework round.
 type ReworkRequest struct {
 	Trigger              ReworkTrigger `json:"trigger"`
 	PRHeadCommitSHA      string        `json:"pr_head_commit_sha"`
@@ -496,14 +465,12 @@ type ReworkRequest struct {
 	SinceLastRound       time.Duration `json:"since_last_round"`
 }
 
-// ReworkDecision is the outcome of evaluating AutoReworkPolicy.
 type ReworkDecision struct {
 	Allowed         bool             `json:"allowed"`
 	RequireApproval bool             `json:"require_approval"`
 	Reason          ReworkDenyReason `json:"reason,omitempty"`
 }
 
-// Evaluate determines whether an auto-rework round may proceed automatically.
 func (p AutoReworkPolicy) Evaluate(req ReworkRequest) (ReworkDecision, error) {
 	if err := p.Validate(); err != nil {
 		return ReworkDecision{}, err

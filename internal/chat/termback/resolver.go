@@ -14,14 +14,12 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 )
 
-// DiscoveryBackoffDelays defines the exact transcript discovery polling progression: 500ms -> 5s -> 30s.
 var DiscoveryBackoffDelays = [3]time.Duration{
 	500 * time.Millisecond,
 	5 * time.Second,
 	30 * time.Second,
 }
 
-// DiscoveryBackoff tracks the bounded 500ms -> 5s -> 30s discovery retry schedule.
 type DiscoveryBackoff struct {
 	step int
 }
@@ -37,10 +35,8 @@ func (b *DiscoveryBackoff) Next() time.Duration {
 	return DiscoveryBackoffDelays[idx]
 }
 
-// Reset restores the backoff schedule to 500ms.
 func (b *DiscoveryBackoff) Reset() { b.step = 0 }
 
-// ResolveOptions configures Path B transcript discovery while enforcing WSL/host isolation.
 type ResolveOptions struct {
 	Agent              string
 	SessionID          string

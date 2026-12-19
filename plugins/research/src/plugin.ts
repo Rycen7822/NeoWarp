@@ -68,9 +68,6 @@ function mapDomainError(err: unknown): JsonRpcError {
   );
 }
 
-/**
- * Minimal Vibe Research Plugin communicating over versioned JSON-RPC IPC.
- */
 export class ResearchPlugin {
   readonly store = new ResearchChainStore();
   private readonly client: PluginHostClient;

@@ -1,8 +1,3 @@
-# NeoWarp lightweight PowerShell integration (PS 5.1 + pwsh 7+).
-# Emits standard OSC 7 (cwd) and OSC 133 (A/B/C/D).
-# In Warp mode (NEOWARP_INPUT_MODE=warp), keeps the upper output area clean with
-# theme-adaptive command blocks and echo-free handoff from the bottom input box.
-
 if ($global:NeoWarpShellIntegrationLoaded) {
     return
 }

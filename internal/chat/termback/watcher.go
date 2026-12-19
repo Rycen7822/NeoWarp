@@ -17,15 +17,12 @@ import (
 )
 
 const (
-	// DefaultWatchDebounce is the quiet period coalescing rapid transcript writes (40ms).
 	DefaultWatchDebounce = 40 * time.Millisecond
-	// DefaultWatchMaxWait caps total coalescing delay from the first change event (250ms).
-	DefaultWatchMaxWait = 250 * time.Millisecond
+	DefaultWatchMaxWait  = 250 * time.Millisecond
 	// DefaultReconciliationInterval is the periodic reconciliation timer on local paths (1000ms).
 	DefaultReconciliationInterval = 1000 * time.Millisecond
 )
 
-// WatchCallbacks receives snapshot, incremental append, replacement, and unavailable events.
 type WatchCallbacks struct {
 	OnInitialSnapshot func(msgs []sessions.ChatMessage, hasMore bool, beforeOffset int64)
 	OnAppend          func(msgs []sessions.ChatMessage)
@@ -33,7 +30,6 @@ type WatchCallbacks struct {
 	OnUnavailable     func(err error)
 }
 
-// WatchConfig configures a Path B transcript Watcher.
 type WatchConfig struct {
 	Agent                  string
 	FilePath               string
@@ -70,7 +66,6 @@ type Watcher struct {
 	started     bool
 }
 
-// NewWatcher creates a Path B transcript Watcher for cfg.
 func NewWatcher(cfg WatchConfig) (*Watcher, error) {
 	if strings.TrimSpace(cfg.FilePath) == "" {
 		return nil, errors.New("termback: file path is required")
@@ -120,7 +115,6 @@ func NewWatcher(cfg WatchConfig) (*Watcher, error) {
 // Always false for WSL paths.
 func (w *Watcher) ReconciliationEnabled() bool { return w.reconcileOn }
 
-// Start begins asynchronous watching with 40ms/250ms debounce and local-only 1000ms reconciliation.
 func (w *Watcher) Start(ctx context.Context) error {
 	w.mu.Lock()
 	if w.started {
@@ -135,7 +129,6 @@ func (w *Watcher) Start(ctx context.Context) error {
 	return nil
 }
 
-// NotifyChange signals that the watched file may have changed.
 func (w *Watcher) NotifyChange() {
 	select {
 	case w.eventCh <- struct{}{}:

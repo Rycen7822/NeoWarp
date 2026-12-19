@@ -6,13 +6,11 @@ import (
 	"strings"
 )
 
-// Bounded defaults for independent append-only stream channels.
 const (
-	DefaultStreamMaxBytes = 8 << 20   // 8 MiB per stream
-	MaxStreamChunkBytes   = 256 << 10 // 256 KiB per chunk
+	DefaultStreamMaxBytes = 8 << 20
+	MaxStreamChunkBytes   = 256 << 10
 )
 
-// Stream validation sentinel errors.
 var (
 	ErrInvalidStreamChunk   = errors.New("viewsv1: invalid stream chunk")
 	ErrStreamOutOfOrder     = errors.New("viewsv1: stream chunk sequence out of order")
@@ -20,7 +18,6 @@ var (
 	ErrStreamBudgetExceeded = errors.New("viewsv1: stream byte budget exceeded")
 )
 
-// StreamKind identifies the append-only stream target.
 type StreamKind string
 
 const (
@@ -28,7 +25,6 @@ const (
 	StreamKindLog      StreamKind = "log"
 )
 
-// Valid reports whether k is a supported stream kind.
 func (k StreamKind) Valid() bool {
 	return k == StreamKindMarkdown || k == StreamKindLog
 }
@@ -45,7 +41,6 @@ type StreamChunk struct {
 	EOF        bool       `json:"eof,omitempty"`
 }
 
-// Validate checks per-chunk structural invariants.
 func (c StreamChunk) Validate() error {
 	if c.APIVersion != "" && c.APIVersion != APIVersion {
 		return fmt.Errorf("%w: apiVersion=%q, want %q", ErrInvalidStreamChunk, c.APIVersion, APIVersion)
@@ -94,8 +89,6 @@ func NewStreamCursor(streamID string, kind StreamKind, maxBytes int) (*StreamCur
 	}, nil
 }
 
-// Accept validates chunk against monotonic sequence, EOF, and byte budget
-// rules, then advances the cursor.
 func (s *StreamCursor) Accept(chunk StreamChunk) error {
 	if err := chunk.Validate(); err != nil {
 		return err
@@ -124,11 +117,8 @@ func (s *StreamCursor) Accept(chunk StreamChunk) error {
 	return nil
 }
 
-// NextSeq returns the next expected monotonic chunk sequence number.
 func (s *StreamCursor) NextSeq() uint64 { return s.nextSeq }
 
-// BytesUsed returns cumulative accepted payload bytes.
 func (s *StreamCursor) BytesUsed() int { return s.bytesUsed }
 
-// Closed reports whether an EOF chunk has been accepted.
 func (s *StreamCursor) Closed() bool { return s.closed }

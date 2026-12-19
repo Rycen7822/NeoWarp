@@ -8,12 +8,9 @@ import (
 )
 
 const (
-	// DefaultPerTerminalScrollbackBytes caps each terminal's scrollback at 4 MiB.
-	DefaultPerTerminalScrollbackBytes = 4 << 20
-	// MaxPerTerminalScrollbackBytes caps user-configured per-terminal scrollback at 16 MiB.
-	MaxPerTerminalScrollbackBytes = 16 << 20
-	// DefaultGlobalScrollbackBytes caps total scrollback across all live sessions at 256 MiB.
-	DefaultGlobalScrollbackBytes int64 = 256 << 20
+	DefaultPerTerminalScrollbackBytes       = 4 << 20
+	MaxPerTerminalScrollbackBytes           = 16 << 20
+	DefaultGlobalScrollbackBytes      int64 = 256 << 20
 	// DefaultImageLimitBytes disables Kitty graphics storage by default.
 	DefaultImageLimitBytes int64 = -1
 	// DefaultInputQueueBytes bounds pending normal/paste input per terminal at 1 MiB.
@@ -22,8 +19,6 @@ const (
 	DefaultQueryQueueBytes = 64 << 10
 )
 
-// ErrBudgetExceeded is returned when reserving scrollback would exceed the
-// configured global scrollback budget.
 var ErrBudgetExceeded = errors.New("terminal: global scrollback budget exceeded")
 
 // BudgetConfig defines memory and queue resource bounds for terminal sessions.
@@ -35,9 +30,6 @@ type BudgetConfig struct {
 	QueryQueueBytes            int   `json:"query_queue_bytes"`
 }
 
-// DefaultBudgetConfig returns the default budgets:
-// 4 MiB per-terminal scrollback, 256 MiB global scrollback, ImageLimit -1,
-// 1 MiB input queue, and 64 KiB reserved query queue.
 func DefaultBudgetConfig() BudgetConfig {
 	return BudgetConfig{
 		PerTerminalScrollbackBytes: DefaultPerTerminalScrollbackBytes,
@@ -62,9 +54,7 @@ type BudgetTracker interface {
 	// Reserve allocates scrollback budget for sessionID (defaulting to
 	// PerTerminalScrollbackBytes when requestedBytes <= 0).
 	Reserve(sessionID string, requestedBytes int) (grantedBytes int, err error)
-	// Release frees any scrollback reservation held by sessionID.
 	Release(sessionID string)
-	// Snapshot returns current active session count and reserved bytes.
 	Snapshot() BudgetSnapshot
 }
 
@@ -99,7 +89,6 @@ const (
 	HostWSL   HostTarget = "wsl"
 )
 
-// Valid reports whether h is a recognized HostTarget.
 func (h HostTarget) Valid() bool {
 	return h == HostLocal || h == HostWSL
 }
@@ -113,7 +102,6 @@ const (
 	ConPTYModeSystem  ConPTYMode = "system"
 )
 
-// ConPTYConfig configures Windows ConPTY backend selection.
 type ConPTYConfig struct {
 	Mode    ConPTYMode `json:"mode,omitempty"`
 	DLLPath string     `json:"dll_path,omitempty"`
@@ -210,7 +198,6 @@ type ShellBootstrapper interface {
 	PrepareLaunch(ctx context.Context, spec SessionLaunchSpec) (SessionLaunchSpec, error)
 }
 
-// SplitDirection defines the layout orientation of a binary pane split.
 type SplitDirection string
 
 const (
@@ -230,7 +217,6 @@ type PaneNode struct {
 	Second    *PaneNode      `json:"second,omitempty"`
 }
 
-// IsLeaf reports whether n represents a terminal leaf pane rather than a split.
 func (n *PaneNode) IsLeaf() bool {
 	return n != nil && n.First == nil && n.Second == nil
 }

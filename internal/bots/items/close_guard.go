@@ -39,10 +39,8 @@ type PRStateFetcher interface {
 	FetchPRState(ctx context.Context, prRef string) (*LivePRInfo, error)
 }
 
-// PRStateFetcherFunc adapts a plain function to PRStateFetcher.
 type PRStateFetcherFunc func(ctx context.Context, prRef string) (*LivePRInfo, error)
 
-// FetchPRState calls f(ctx, prRef).
 func (f PRStateFetcherFunc) FetchPRState(ctx context.Context, prRef string) (*LivePRInfo, error) {
 	return f(ctx, prRef)
 }
@@ -127,7 +125,6 @@ type OpenWorkReport struct {
 	ActiveSchedules []string `json:"active_schedules,omitempty"`
 }
 
-// Empty reports whether no open work blocks closing the item.
 func (r OpenWorkReport) Empty() bool {
 	return len(r.OpenPRs) == 0 && len(r.LiveWorkers) == 0 && len(r.ActiveSchedules) == 0
 }
@@ -139,7 +136,6 @@ type OpenWorkError struct {
 	Report     OpenWorkReport
 }
 
-// Error formats the actionable close refusal message.
 func (e *OpenWorkError) Error() string {
 	lines := []string{fmt.Sprintf("item #%d still has open work attached:", e.ItemNumber)}
 	for _, pr := range e.Report.OpenPRs {
@@ -155,7 +151,6 @@ func (e *OpenWorkError) Error() string {
 	return strings.Join(lines, "\n")
 }
 
-// Unwrap allows errors.Is(err, ErrOpenWorkBlocked).
 func (e *OpenWorkError) Unwrap() error {
 	return ErrOpenWorkBlocked
 }

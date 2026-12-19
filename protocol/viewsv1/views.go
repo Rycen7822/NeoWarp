@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// Protocol version, ownership markers, and bounded pagination defaults.
 const (
 	APIVersion = "1"
 
@@ -21,7 +20,6 @@ const (
 	DefaultMaxParagraph   = 64 << 10 // 64 KiB single-paragraph fallback threshold
 )
 
-// Sentinel errors for declarative view validation and optimistic concurrency.
 var (
 	ErrInvalidViewKind   = errors.New("viewsv1: invalid view kind")
 	ErrInvalidEnvelope   = errors.New("viewsv1: invalid view envelope")
@@ -32,7 +30,6 @@ var (
 	ErrInvalidChartType  = errors.New("viewsv1: unsupported chart type")
 )
 
-// ViewKind identifies one of the 8 native declarative view types.
 type ViewKind string
 
 const (
@@ -46,7 +43,6 @@ const (
 	KindArtifact ViewKind = "Artifact"
 )
 
-// AllViewKinds returns all 8 v1 declarative view kinds.
 func AllViewKinds() []ViewKind {
 	return []ViewKind{
 		KindTree,
@@ -60,7 +56,6 @@ func AllViewKinds() []ViewKind {
 	}
 }
 
-// Valid reports whether k is one of the 8 supported declarative view kinds.
 func (k ViewKind) Valid() bool {
 	switch k {
 	case KindTree, KindTable, KindForm, KindMarkdown,
@@ -76,7 +71,6 @@ func (k ViewKind) OwnsLocalDraft() bool {
 	return k == KindForm || k == KindEditor
 }
 
-// ViewStatus describes host rendering state including plugin failure fallback.
 type ViewStatus string
 
 const (
@@ -95,7 +89,6 @@ type FallbackControls struct {
 	Reason       string     `json:"reason,omitempty"`
 }
 
-// ViewEnvelope carries a complete declarative view snapshot.
 type ViewEnvelope struct {
 	APIVersion string          `json:"apiVersion"`
 	ViewID     string          `json:"viewId"`
@@ -106,7 +99,6 @@ type ViewEnvelope struct {
 	Payload    json.RawMessage `json:"payload"`
 }
 
-// Validate checks envelope invariants.
 func (v ViewEnvelope) Validate() error {
 	if v.APIVersion != APIVersion {
 		return fmt.Errorf("%w: apiVersion=%q, want %q", ErrInvalidEnvelope, v.APIVersion, APIVersion)
@@ -146,7 +138,6 @@ type DraftState struct {
 	DirtyFields map[string]bool
 }
 
-// HasDirtyField reports whether fieldID has an active Go-owned draft.
 func (d DraftState) HasDirtyField(fieldID string) bool {
 	return d.DirtyFields[fieldID]
 }
@@ -178,8 +169,6 @@ func ValidatePatch(current ViewEnvelope, patch ViewPatch, draft DraftState) erro
 	return CheckDraftProtection(patch.Kind, patch.Payload, draft)
 }
 
-// CheckDraftProtection ensures a plugin patch cannot overwrite Go-owned active
-// drafts on Form or Editor views.
 func CheckDraftProtection(kind ViewKind, payload json.RawMessage, draft DraftState) error {
 	if !kind.OwnsLocalDraft() {
 		return nil
@@ -216,7 +205,6 @@ func CheckDraftProtection(kind ViewKind, payload json.RawMessage, draft DraftSta
 	return nil
 }
 
-// ApplyPatch validates and produces the next ViewEnvelope revision.
 func ApplyPatch(current ViewEnvelope, patch ViewPatch, draft DraftState) (ViewEnvelope, error) {
 	if err := ValidatePatch(current, patch, draft); err != nil {
 		return current, err
@@ -230,7 +218,6 @@ func ApplyPatch(current ViewEnvelope, patch ViewPatch, draft DraftState) (ViewEn
 	return next, nil
 }
 
-// TreeNode is one node in a declarative Tree view.
 type TreeNode struct {
 	ID         string     `json:"id"`
 	Label      string     `json:"label"`
@@ -242,19 +229,16 @@ type TreeNode struct {
 	Children   []TreeNode `json:"children,omitempty"`
 }
 
-// TreeSpec is the payload for KindTree.
 type TreeSpec struct {
 	Nodes []TreeNode `json:"nodes"`
 }
 
-// PageInfo describes on-demand pagination state for large Table views.
 type PageInfo struct {
 	Offset int `json:"offset"`
 	Limit  int `json:"limit"`
 	Total  int `json:"total"`
 }
 
-// Validate enforces bounded non-negative pagination invariants.
 func (p PageInfo) Validate() error {
 	if p.Offset < 0 {
 		return fmt.Errorf("%w: negative offset %d", ErrInvalidPagination, p.Offset)
@@ -272,13 +256,11 @@ func (p PageInfo) Validate() error {
 	return nil
 }
 
-// PageRequest requests a page slice of a Table view from a plugin.
 type PageRequest struct {
 	Offset int `json:"offset"`
 	Limit  int `json:"limit"`
 }
 
-// TableColumn describes a virtualized Table column.
 type TableColumn struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
@@ -293,7 +275,6 @@ type TableRow struct {
 	ActionID string            `json:"actionId,omitempty"`
 }
 
-// TableSpec is the payload for KindTable.
 type TableSpec struct {
 	Columns    []TableColumn `json:"columns"`
 	Rows       []TableRow    `json:"rows"`
@@ -302,7 +283,6 @@ type TableSpec struct {
 	SortDesc   bool          `json:"sortDesc,omitempty"`
 }
 
-// FormFieldKind selects the native input primitive for a Form field.
 type FormFieldKind string
 
 const (
@@ -326,7 +306,6 @@ type FormField struct {
 	Options      []string      `json:"options,omitempty"`
 }
 
-// FormSpec is the payload for KindForm.
 type FormSpec struct {
 	FormID           string            `json:"formId"`
 	Fields           []FormField       `json:"fields"`
@@ -344,7 +323,6 @@ type MarkdownSpec struct {
 	MaxParagraphBytes int    `json:"maxParagraphBytes,omitempty"`
 }
 
-// DiffSpec is the payload for KindDiff.
 type DiffSpec struct {
 	Path        string `json:"path"`
 	BaseLabel   string `json:"baseLabel,omitempty"`
@@ -355,7 +333,6 @@ type DiffSpec struct {
 	Truncated   bool   `json:"truncated,omitempty"`
 }
 
-// EditorDiagnostic is a read-only diagnostic annotation on an Editor view.
 type EditorDiagnostic struct {
 	Line     int    `json:"line"`
 	Column   int    `json:"column,omitempty"`
@@ -374,8 +351,8 @@ type EditorSpec struct {
 	Diagnostics    []EditorDiagnostic `json:"diagnostics,omitempty"`
 }
 
-// ChartType restricts native Chart views to standard metric comparisons only
-// . Complex charts render as PNG/SVG via KindArtifact.
+// ChartType restricts native Chart views to standard metric comparisons only.
+// Complex charts render as PNG/SVG via KindArtifact.
 type ChartType string
 
 const (
@@ -384,12 +361,10 @@ const (
 	ChartScatter ChartType = "scatter"
 )
 
-// AllChartTypes returns the 3 allowed native chart kinds.
 func AllChartTypes() []ChartType {
 	return []ChartType{ChartLine, ChartBar, ChartScatter}
 }
 
-// Valid reports whether c is one of line, bar, or scatter.
 func (c ChartType) Valid() bool {
 	switch c {
 	case ChartLine, ChartBar, ChartScatter:
@@ -398,7 +373,6 @@ func (c ChartType) Valid() bool {
 	return false
 }
 
-// AxisSpec labels an X or Y axis on a native Chart.
 type AxisSpec struct {
 	Label string `json:"label"`
 	Unit  string `json:"unit,omitempty"`
@@ -411,14 +385,12 @@ type ChartPoint struct {
 	Label string  `json:"label,omitempty"`
 }
 
-// ChartSeries groups points for one baseline or experimental series.
 type ChartSeries struct {
 	Name   string       `json:"name"`
 	RunID  string       `json:"runId,omitempty"`
 	Points []ChartPoint `json:"points"`
 }
 
-// ChartSpec is the payload for KindChart (line, bar, or scatter only).
 type ChartSpec struct {
 	Type   ChartType     `json:"type"`
 	Title  string        `json:"title,omitempty"`
@@ -427,7 +399,6 @@ type ChartSpec struct {
 	Series []ChartSeries `json:"series"`
 }
 
-// Validate checks ChartSpec type restrictions and finite numeric points.
 func (c ChartSpec) Validate() error {
 	if !c.Type.Valid() {
 		return fmt.Errorf("%w: %q (allowed: line, bar, scatter)", ErrInvalidChartType, c.Type)
@@ -445,7 +416,6 @@ func (c ChartSpec) Validate() error {
 	return nil
 }
 
-// ArtifactKind classifies a static file rendered in an Artifact view.
 type ArtifactKind string
 
 const (

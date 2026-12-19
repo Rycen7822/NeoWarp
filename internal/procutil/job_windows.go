@@ -125,7 +125,6 @@ func (j *Job) AssignProcess(pid int) error {
 	return j.AssignHandle(uintptr(hProc))
 }
 
-// AssignHandle assigns an existing Windows process handle to this Job.
 func (j *Job) AssignHandle(processHandle uintptr) error {
 	if processHandle == 0 {
 		return ErrInvalidPID
@@ -208,7 +207,6 @@ func (j *Job) Closed() bool {
 	return j.closed
 }
 
-// ContainsProcess reports whether pid is currently assigned to this Job.
 func (j *Job) ContainsProcess(pid int) (bool, error) {
 	if pid <= 0 {
 		return false, ErrInvalidPID

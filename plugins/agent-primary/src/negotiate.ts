@@ -189,9 +189,6 @@ export function negotiateAgentProtocol(options: NegotiationOptions): Negotiation
   };
 }
 
-/**
- * Enforces capability gating before executing an adapter operation.
- */
 export function assertCapabilityEnabled(
   descriptor: AgentDescriptor,
   capability: AgentCapabilityName,

@@ -24,7 +24,6 @@ const (
 	OriginThirdParty PluginOrigin = "third_party"
 )
 
-// Valid reports whether o is a recognized plugin origin.
 func (o PluginOrigin) Valid() bool {
 	return o == OriginBuiltIn || o == OriginThirdParty
 }
@@ -251,7 +250,6 @@ type Registry struct {
 	plugins map[string]RegisteredPlugin
 }
 
-// NewRegistry creates an empty manifest registry.
 func NewRegistry() *Registry {
 	return &Registry{
 		plugins: make(map[string]RegisteredPlugin),
@@ -388,7 +386,6 @@ func (r *Registry) registerValidated(
 	return reg, nil
 }
 
-// Unregister removes pluginID from the registry.
 func (r *Registry) Unregister(pluginID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -399,7 +396,6 @@ func (r *Registry) Unregister(pluginID string) bool {
 	return true
 }
 
-// Get returns the registered plugin metadata for pluginID.
 func (r *Registry) Get(pluginID string) (RegisteredPlugin, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

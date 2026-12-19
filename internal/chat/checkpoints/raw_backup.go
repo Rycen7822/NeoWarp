@@ -65,10 +65,8 @@ func CreateRawBackup(parentDir, operationID string) (*RawWorkspaceBackup, error)
 	}, nil
 }
 
-// BackupDir returns the temporary directory storing backed-up bytes.
 func (b *RawWorkspaceBackup) BackupDir() string { return b.backupDir }
 
-// CapturePath backs up one repository-relative path before git restore overwrites it.
 func (b *RawWorkspaceBackup) CapturePath(baseDir, relPath string) error {
 	canonBase, hostPath, cleanRel, err := resolveContainedPath(baseDir, relPath)
 	if err != nil {
@@ -223,7 +221,6 @@ func (b *RawWorkspaceBackup) Rollback() (int, []error) {
 	return len(errs), errs
 }
 
-// Cleanup deletes the temporary backup directory.
 func (b *RawWorkspaceBackup) Cleanup() error {
 	if b == nil || b.backupDir == "" {
 		return nil

@@ -248,7 +248,6 @@ type BotEventRouter struct {
 	seq      atomic.Uint64
 }
 
-// NewBotEventRouter constructs a BotEventRouter backed by host.
 func NewBotEventRouter(host *Host) *BotEventRouter {
 	if host == nil {
 		return &BotEventRouter{subs: make(map[string]*botSubscription)}

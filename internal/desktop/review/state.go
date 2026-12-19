@@ -141,7 +141,6 @@ func (st *PanelState) bump() {
 	st.revision.Set(st.revision.Peek() + 1)
 }
 
-// RepoRoot returns the repository root displayed in the panel header.
 func (st *PanelState) RepoRoot() string { return st.repoRoot }
 
 // SetRepoRoot updates the tracked repository root in place (clearing stale
@@ -234,7 +233,6 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	return true
 }
 
-// Tokens returns the current resolved design-system tokens.
 func (st *PanelState) Tokens() kit.Tokens { return st.tokens }
 
 func (st *PanelState) forEachDiffState(fn func(*editor.DiffState)) {
@@ -275,13 +273,10 @@ func (st *PanelState) SetViewMode(mode ViewMode) {
 	st.viewMode.Set(mode)
 }
 
-// ComparisonMode returns the active Git worktree comparison mode.
 func (st *PanelState) ComparisonMode() ComparisonMode { return st.compMode.Peek() }
 
-// BaseRef returns the configured merge-base reference (e.g. "main").
 func (st *PanelState) BaseRef() string { return st.worktree.baseRef }
 
-// SetComparisonMode configures HEAD vs merge-base comparison for WorktreeTruth.
 func (st *PanelState) SetComparisonMode(mode ComparisonMode, baseRef string) {
 	if mode != CompareHead && mode != CompareMergeBase {
 		return
@@ -291,7 +286,6 @@ func (st *PanelState) SetComparisonMode(mode ComparisonMode, baseRef string) {
 	st.bump()
 }
 
-// RepoStatus returns the latest Git worktree repository status.
 func (st *PanelState) RepoStatus() workspace.RepoStatus { return st.worktree.status }
 
 // SetRepoStatus updates the Git worktree status metadata (never touches toolEdits).
@@ -301,7 +295,7 @@ func (st *PanelState) SetRepoStatus(status workspace.RepoStatus) {
 }
 
 // SetWorktreeDiffs replaces ONLY the Git worktree truth cards, evaluating
-// 0.2.0 diff_size_limits auto-collapse rules and preserving user toggle choices.
+// git.EvaluateDiffSize auto-collapse rules and preserving user toggle choices.
 func (st *PanelState) SetWorktreeDiffs(diffs []workspace.FileDiff) {
 	prev := make(map[string]*reviewCard, len(st.worktree.cards))
 	for _, c := range st.worktree.cards {
@@ -466,7 +460,6 @@ func (st *PanelState) SetToolSessionInfo(label string, limited bool) {
 	st.bump()
 }
 
-// ToolSessionLabel formats the capture disclaimer shown in ToolClaimedEdits mode.
 func (st *PanelState) ToolSessionLabel() string {
 	label := st.toolEdits.sessionLabel
 	if label == "" {
@@ -508,7 +501,6 @@ func (st *PanelState) ToolCards() []CardItem {
 	return snapshotCards(st.toolEdits.cards)
 }
 
-// ActiveCards returns the cards belonging to the currently active ViewMode.
 func (st *PanelState) ActiveCards() []CardItem {
 	if st.viewMode.Peek() == ViewToolClaimedEdits {
 		return st.ToolCards()
@@ -555,7 +547,6 @@ func (st *PanelState) findCard(mode ViewMode, id string) *reviewCard {
 	return nil
 }
 
-// CardDiffState returns the underlying editor.DiffState for a card in mode.
 func (st *PanelState) CardDiffState(mode ViewMode, id string) *editor.DiffState {
 	if c := st.findCard(mode, id); c != nil {
 		return c.diffState
@@ -563,7 +554,6 @@ func (st *PanelState) CardDiffState(mode ViewMode, id string) *editor.DiffState 
 	return nil
 }
 
-// ToggleCard flips the expanded state of card id in the active view.
 func (st *PanelState) ToggleCard(id string) bool {
 	c := st.findCard(st.viewMode.Peek(), id)
 	if c == nil {
@@ -575,7 +565,6 @@ func (st *PanelState) ToggleCard(id string) bool {
 	return next
 }
 
-// SetCardExpanded explicitly expands or collapses card id in the active view.
 func (st *PanelState) SetCardExpanded(id string, expanded bool) {
 	c := st.findCard(st.viewMode.Peek(), id)
 	if c == nil {
@@ -604,10 +593,8 @@ func (st *PanelState) ToggleAllActive() bool {
 	return next
 }
 
-// WrapLines reports whether diff lines wrap horizontally.
 func (st *PanelState) WrapLines() bool { return st.wrapLines.Peek() }
 
-// SetWrapLines sets line wrapping across all mounted DiffStates.
 func (st *PanelState) SetWrapLines(wrap bool) {
 	st.wrapLines.Set(wrap)
 	st.forEachDiffState(func(ds *editor.DiffState) {
@@ -616,17 +603,14 @@ func (st *PanelState) SetWrapLines(wrap bool) {
 	st.bump()
 }
 
-// ToggleWrapLines flips line wrapping and returns the new setting.
 func (st *PanelState) ToggleWrapLines() bool {
 	next := !st.wrapLines.Peek()
 	st.SetWrapLines(next)
 	return next
 }
 
-// DiffLayout returns the active editor.DiffLayout (unified or split).
 func (st *PanelState) DiffLayout() editor.DiffLayout { return st.diffLayout.Peek() }
 
-// SetDiffLayout switches all DiffStates between DiffUnified and DiffSplit.
 func (st *PanelState) SetDiffLayout(layout editor.DiffLayout) {
 	st.diffLayout.Set(layout)
 	st.forEachDiffState(func(ds *editor.DiffState) {

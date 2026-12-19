@@ -11,7 +11,6 @@ import (
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
-// ErrContainsNUL is returned when a shell argument or path contains a NUL byte.
 var ErrContainsNUL = errors.New("shell: value contains NUL byte")
 
 // EscapeSingleQuotedPOSIX escapes s for inclusion inside POSIX/Bash/Zsh single
@@ -44,7 +43,6 @@ func EscapeSingleQuotedFish(s string) (string, error) {
 	return s, nil
 }
 
-// QuoteFish returns s safely single-quoted for Fish shell.
 func QuoteFish(s string) (string, error) {
 	escaped, err := EscapeSingleQuotedFish(s)
 	if err != nil {

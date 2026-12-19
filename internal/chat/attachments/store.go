@@ -23,34 +23,24 @@ import (
 )
 
 const (
-	// MaxConcurrentUploads bounds simultaneously open upload sessions.
 	MaxConcurrentUploads = 8
-	// UnclaimedMaxAge is the retention window before unclaimed committed uploads are swept.
-	UnclaimedMaxAge = 7 * 24 * time.Hour
-	// AbandonedPartMaxAge is the retention window before unfinished .part uploads are swept.
-	AbandonedPartMaxAge = time.Hour
-	// PartFileName is the temporary staging filename inside each UUID upload directory.
-	PartFileName = ".upload.part"
+	UnclaimedMaxAge      = 7 * 24 * time.Hour
+	AbandonedPartMaxAge  = time.Hour
+	PartFileName         = ".upload.part"
 )
 
 var (
-	// ErrInvalidArgument indicates a missing or invalid input parameter.
 	ErrInvalidArgument = errors.New("attachments: invalid argument")
-	// ErrTooManyUploads indicates MaxConcurrentUploads is already active.
-	ErrTooManyUploads = errors.New("attachments: too many concurrent uploads")
+	ErrTooManyUploads  = errors.New("attachments: too many concurrent uploads")
 	// ErrUploadNotFound indicates an unknown or unowned upload session.
-	ErrUploadNotFound = errors.New("attachments: upload not found")
-	// ErrUploadOffsetMismatch indicates a chunk arrived out of sequence.
+	ErrUploadNotFound       = errors.New("attachments: upload not found")
 	ErrUploadOffsetMismatch = errors.New("attachments: chunk offset mismatch")
-	// ErrUploadSizeExceeded indicates a chunk exceeded the declared upload size.
-	ErrUploadSizeExceeded = errors.New("attachments: upload exceeded declared size")
-	// ErrUploadIncomplete indicates commit was called before all expected bytes arrived.
-	ErrUploadIncomplete = errors.New("attachments: upload is incomplete")
+	ErrUploadSizeExceeded   = errors.New("attachments: upload exceeded declared size")
+	ErrUploadIncomplete     = errors.New("attachments: upload is incomplete")
 	// ErrAttachmentExpired indicates a referenced attachment is missing or currently being swept.
 	ErrAttachmentExpired = errors.New("attachments: referenced attachment expired or unavailable")
 )
 
-// CommitResult describes a committed or content-deduplicated attachment upload.
 type CommitResult struct {
 	UploadID     string
 	Path         string
@@ -60,7 +50,6 @@ type CommitResult struct {
 	Deduplicated bool
 }
 
-// SweepResult summarizes directories deleted by a crash-safe GC sweep.
 type SweepResult struct {
 	Removed []string
 }
@@ -94,7 +83,6 @@ type Store struct {
 	byContentHash map[string]CommitResult
 }
 
-// StoreOptions configures an attachment Store.
 type StoreOptions struct {
 	RootDir       string
 	DB            *sql.DB
@@ -102,7 +90,6 @@ type StoreOptions struct {
 	MaxConcurrent int
 }
 
-// NewStore initializes a Store rooted at opts.RootDir backed by opts.DB.
 func NewStore(opts StoreOptions) (*Store, error) {
 	if strings.TrimSpace(opts.RootDir) == "" || opts.DB == nil {
 		return nil, fmt.Errorf("%w: root_dir and db are required", ErrInvalidArgument)
@@ -126,7 +113,6 @@ func NewStore(opts StoreOptions) (*Store, error) {
 	}, nil
 }
 
-// RootDir returns the cleaned attachment root directory.
 func (s *Store) RootDir() string {
 	return s.rootDir
 }
@@ -283,7 +269,6 @@ func (s *Store) CommitUpload(ctx context.Context, callerKey, uploadID string) (C
 	return res, nil
 }
 
-// AbortUpload cancels an in-flight upload and removes its temporary directory.
 func (s *Store) AbortUpload(callerKey, uploadID string) error {
 	s.mu.Lock()
 	up, ok := s.inFlight[uploadID]
@@ -302,7 +287,6 @@ func (s *Store) AbortUpload(callerKey, uploadID string) error {
 	return os.RemoveAll(up.dir)
 }
 
-// UploadBytes performs a single-shot start, append, and atomic commit.
 func (s *Store) UploadBytes(ctx context.Context, callerKey, name string, data []byte) (CommitResult, error) {
 	id, err := s.StartUpload(callerKey, name, int64(len(data)))
 	if err != nil {

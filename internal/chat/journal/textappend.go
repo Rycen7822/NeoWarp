@@ -12,7 +12,6 @@ const (
 	MaxTextAppendBases = 16
 )
 
-// TextAppendCaps negotiates streaming tail compression on subscribe.
 type TextAppendCaps struct {
 	TextAppend       bool `json:"text_append,omitempty"`
 	ToolOutputAppend bool `json:"tool_output_append,omitempty"`
@@ -24,7 +23,6 @@ type TextAppend struct {
 	Text string `json:"text"`
 }
 
-// WireItem represents a renderable journal item carried across subscription frames.
 type WireItem struct {
 	ItemID         string      `json:"item_id"`
 	Kind           ItemKind    `json:"kind"`
@@ -37,7 +35,6 @@ type WireItem struct {
 	TextAppend     *TextAppend `json:"text_append,omitempty"`
 }
 
-// WireEventType classifies subscription frames.
 type WireEventType string
 
 const (
@@ -202,7 +199,6 @@ type TextAppendEncoder struct {
 	state *textAppendState
 }
 
-// NewTextAppendEncoder creates a host-side compressor with caps.
 func NewTextAppendEncoder(caps TextAppendCaps) *TextAppendEncoder {
 	return &TextAppendEncoder{state: newTextAppendState(caps)}
 }
@@ -248,12 +244,10 @@ func (e *TextAppendEncoder) Encode(ev WireEvent) WireEvent {
 	return out
 }
 
-// TextAppendDecoder reconstructs full items from compressed subscription frames.
 type TextAppendDecoder struct {
 	state *textAppendState
 }
 
-// NewTextAppendDecoder creates a client-side decoder matching encoder caps.
 func NewTextAppendDecoder(caps TextAppendCaps) *TextAppendDecoder {
 	return &TextAppendDecoder{state: newTextAppendState(caps)}
 }

@@ -22,10 +22,8 @@ const (
 )
 
 var (
-	// ErrUnsupportedLanguage reports a language with no configured server spec.
 	ErrUnsupportedLanguage = errors.New("lsp: unsupported language")
-	// ErrInvalidServerSpec reports an invalid command specification (empty or NUL byte).
-	ErrInvalidServerSpec = errors.New("lsp: invalid server command spec")
+	ErrInvalidServerSpec   = errors.New("lsp: invalid server command spec")
 )
 
 // ServerSpec describes how to launch a language server using direct argv
@@ -54,7 +52,6 @@ func (s ServerSpec) Validate() error {
 	return nil
 }
 
-// DefaultServerSpecs returns the canonical on-demand language server specs.
 func DefaultServerSpecs() map[string]ServerSpec {
 	return map[string]ServerSpec{
 		"go": {
@@ -90,10 +87,8 @@ type Launcher interface {
 	Start(ctx context.Context, lang string, ws workspace.Workspace) (ServerInstance, error)
 }
 
-// LauncherFunc adapts a function to Launcher.
 type LauncherFunc func(ctx context.Context, lang string, ws workspace.Workspace) (ServerInstance, error)
 
-// Start implements Launcher.
 func (f LauncherFunc) Start(ctx context.Context, lang string, ws workspace.Workspace) (ServerInstance, error) {
 	return f(ctx, lang, ws)
 }
@@ -107,7 +102,6 @@ type StdioLauncher struct {
 	OnNotification  NotificationHandler
 }
 
-// Start launches the configured server for lang in ws.
 func (l *StdioLauncher) Start(ctx context.Context, lang string, ws workspace.Workspace) (ServerInstance, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -213,8 +207,6 @@ func (s *stdioServer) Close() error {
 	return firstErr
 }
 
-// Shutdown sends LSP shutdown + exit, closes pipes, and terminates the child
-// process if it does not exit within killGrace.
 func (s *stdioServer) Shutdown(ctx context.Context) error {
 	s.shutOnce.Do(func() {
 		if ctx == nil {

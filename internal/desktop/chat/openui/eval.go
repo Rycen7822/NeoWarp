@@ -56,7 +56,6 @@ type Diagnostic struct {
 	Hint        string `json:"hint,omitempty"`
 }
 
-// QueryDef records a parsed Query(...) statement.
 type QueryDef struct {
 	ID             string
 	ToolExpr       Expr
@@ -65,7 +64,6 @@ type QueryDef struct {
 	RefreshSeconds float64
 }
 
-// MutationDef records a parsed Mutation(...) statement.
 type MutationDef struct {
 	ID       string
 	ToolExpr Expr
@@ -142,7 +140,6 @@ type Runtime struct {
 	queryRev     *ui.Signal[uint64]
 }
 
-// NewRuntime creates a reactive OpenUI runtime backed by MyGo ui.Signals.
 func NewRuntime(tools ToolHandler) *Runtime {
 	return &Runtime{
 		signals:      make(map[string]*ui.Signal[any]),
@@ -162,7 +159,6 @@ func NewRuntime(tools ToolHandler) *Runtime {
 	}
 }
 
-// SetToolHandler replaces the tool resolver used by Query and Mutation runs.
 func (rt *Runtime) SetToolHandler(fn ToolHandler) {
 	rt.mu.Lock()
 	rt.tools = fn
@@ -184,7 +180,6 @@ func (rt *Runtime) QueryRevision() ui.Reader[uint64] {
 	return rt.queryRev
 }
 
-// CurrentDocument returns the currently bound Document.
 func (rt *Runtime) CurrentDocument() *Document {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
@@ -250,7 +245,6 @@ func (rt *Runtime) StateSnapshot() map[string]any {
 	return out
 }
 
-// SetFormField updates a form or page-level field value.
 func (rt *Runtime) SetFormField(formName, fieldName string, val any, componentType string) {
 	if componentType == "" {
 		componentType = "input"
@@ -359,8 +353,6 @@ func (rt *Runtime) SyncDocument(doc *Document) {
 	}
 }
 
-// EvaluateCurrent re-evaluates the bound document against live $state and
-// query/mutation values.
 func (rt *Runtime) EvaluateCurrent() *Document {
 	rt.mu.RLock()
 	doc := rt.doc

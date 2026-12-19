@@ -10,10 +10,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 )
 
-// MaxRestoredPastes caps how many pasted file entries are validated per call.
 const MaxRestoredPastes = 256
 
-// RestoredPaste reports whether a stored paste path passed realpath containment.
 type RestoredPaste struct {
 	Path   string `json:"path"`
 	Kept   bool   `json:"kept"`

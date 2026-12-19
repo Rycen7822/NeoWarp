@@ -13,7 +13,7 @@ import (
 )
 
 // ToolOperationSeparator delimits independent sequential tool operations inside
-// a single captured ToolChange.Diff (matching NeoWarp 0.2.0 last_turn.rs).
+// a single captured ToolChange.Diff.
 const ToolOperationSeparator = "@@ next tool operation @@"
 
 // BuildToolFilePatch converts a captured ToolChange diff into an

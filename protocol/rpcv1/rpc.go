@@ -11,25 +11,23 @@ import (
 	"strings"
 )
 
-// Protocol version and bounded control-plane limits.
 const (
 	JSONRPCVersion = "2.0"
 	APIVersion     = "1"
 
 	// MaxControlMessageBytes bounds any single JSON-RPC 2.0 control frame.
-	MaxControlMessageBytes = 4 << 20 // 4 MiB
+	MaxControlMessageBytes = 4 << 20
 
 	DefaultIdleTimeoutMs      = 30_000
 	DefaultConcurrentRequests = 4
-	DefaultQueueBytes         = 4 << 20 // 4 MiB
+	DefaultQueueBytes         = 4 << 20
 
 	MaxConcurrentRequests = 64
-	MaxQueueBytes         = 32 << 20 // 32 MiB
+	MaxQueueBytes         = 32 << 20
 	MaxCapabilities       = 32
 	MaxActivationEvents   = 64
 )
 
-// Standard JSON-RPC 2.0 and NeoWarp ADE application error codes.
 const (
 	CodeParseError     = -32700
 	CodeInvalidRequest = -32600
@@ -53,7 +51,6 @@ const (
 	CodeUnsupportedCapability  = -32014
 )
 
-// Sentinel errors returned by local framing and validation helpers.
 var (
 	ErrMessageTooLarge = errors.New("rpcv1: message exceeds max control bytes")
 	ErrInvalidEnvelope = errors.New("rpcv1: invalid json-rpc envelope")
@@ -69,23 +66,18 @@ type ID struct {
 	strVal string
 }
 
-// IntID constructs a numeric JSON-RPC request ID.
 func IntID(v uint64) ID {
 	return ID{set: true, numVal: v}
 }
 
-// StringID constructs a string JSON-RPC request ID.
 func StringID(v string) ID {
 	return ID{set: true, isStr: true, strVal: v}
 }
 
-// IsSet reports whether the ID is present (non-null).
 func (id ID) IsSet() bool { return id.set }
 
-// IsString reports whether the ID is a string identifier.
 func (id ID) IsString() bool { return id.set && id.isStr }
 
-// Uint64 returns the numeric value and true if id is a numeric ID.
 func (id ID) Uint64() (uint64, bool) {
 	if !id.set || id.isStr {
 		return 0, false
@@ -93,7 +85,6 @@ func (id ID) Uint64() (uint64, bool) {
 	return id.numVal, true
 }
 
-// String returns a human-readable representation of id.
 func (id ID) String() string {
 	if !id.set {
 		return ""
@@ -149,12 +140,10 @@ type Request struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
-// IsNotification reports whether r has no request ID.
 func (r Request) IsNotification() bool {
 	return r.ID == nil || !r.ID.IsSet()
 }
 
-// Validate checks JSON-RPC 2.0 request invariants.
 func (r Request) Validate() error {
 	if r.JSONRPC != JSONRPCVersion {
 		return fmt.Errorf("%w: jsonrpc=%q, want %q", ErrInvalidEnvelope, r.JSONRPC, JSONRPCVersion)
@@ -173,7 +162,6 @@ type Response struct {
 	Error   *Error          `json:"error,omitempty"`
 }
 
-// Validate checks JSON-RPC 2.0 response invariants.
 func (r Response) Validate() error {
 	if r.JSONRPC != JSONRPCVersion {
 		return fmt.Errorf("%w: jsonrpc=%q, want %q", ErrInvalidEnvelope, r.JSONRPC, JSONRPCVersion)
@@ -186,7 +174,6 @@ func (r Response) Validate() error {
 	return nil
 }
 
-// Error is a JSON-RPC 2.0 error object.
 type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
@@ -200,7 +187,6 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("rpc error %d: %s", e.Code, e.Message)
 }
 
-// NewRequest constructs a JSON-RPC 2.0 request with marshaled params.
 func NewRequest(id ID, method string, params any) (Request, error) {
 	if !id.IsSet() {
 		return Request{}, fmt.Errorf("%w: request requires id", ErrInvalidID)
@@ -221,7 +207,6 @@ func NewRequest(id ID, method string, params any) (Request, error) {
 	return req, nil
 }
 
-// NewNotification constructs a JSON-RPC 2.0 notification (no ID).
 func NewNotification(method string, params any) (Request, error) {
 	raw, err := marshalOptionalParams(params)
 	if err != nil {
@@ -238,7 +223,6 @@ func NewNotification(method string, params any) (Request, error) {
 	return req, nil
 }
 
-// NewResultResponse constructs a success JSON-RPC 2.0 response.
 func NewResultResponse(id ID, result any) (Response, error) {
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -251,7 +235,6 @@ func NewResultResponse(id ID, result any) (Response, error) {
 	}, nil
 }
 
-// NewErrorResponse constructs an error JSON-RPC 2.0 response.
 func NewErrorResponse(id *ID, code int, message string, data any) (Response, error) {
 	var raw json.RawMessage
 	if data != nil {
@@ -278,8 +261,6 @@ func WriteMessage(w io.Writer, msg any) error {
 	return WriteMessageBounded(w, msg, MaxControlMessageBytes)
 }
 
-// WriteMessageBounded writes a single NDJSON message if its encoded length
-// does not exceed maxBytes.
 func WriteMessageBounded(w io.Writer, msg any, maxBytes int) error {
 	if maxBytes <= 0 {
 		maxBytes = MaxControlMessageBytes

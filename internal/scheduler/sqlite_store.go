@@ -16,7 +16,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 )
 
-// SQLiteStoreOptions configures a SQLiteSchedulerStore adapter over *store.Store.
 type SQLiteStoreOptions struct {
 	// Redactor scrubs secrets before any event payload is persisted to SQLite.
 	// When nil, a default redact.Pipeline with built-in patterns is created.
@@ -86,12 +85,10 @@ func (s *SQLiteSchedulerStore) DB() *store.Store {
 	return s.db
 }
 
-// Redactor returns the active pre-persistence secret redaction pipeline.
 func (s *SQLiteSchedulerStore) Redactor() *redact.Pipeline {
 	return s.redactor
 }
 
-// Audit returns the non-sensitive redaction telemetry aggregator.
 func (s *SQLiteSchedulerStore) Audit() *redact.AuditAggregator {
 	return s.audit
 }

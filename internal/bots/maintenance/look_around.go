@@ -323,7 +323,6 @@ func LookAroundConnectorVerbAllowed(verb string, join, hasDownload bool) bool {
 	}
 }
 
-// LookAroundOrchestrationAllowed reports whether an orchestration RPC method is read-only.
 func LookAroundOrchestrationAllowed(method string) bool {
 	_, ok := ReadOrchestrationMethods[method]
 	return ok

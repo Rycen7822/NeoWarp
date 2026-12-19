@@ -26,7 +26,6 @@ type OAuthGrantResult struct {
 	Grant int
 }
 
-// OAuthRefreshResult is returned by an OAuthRefresher call.
 type OAuthRefreshResult struct {
 	Tokens OAuthTokens
 	Lost   string

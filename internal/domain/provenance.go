@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// Provenance contract errors.
 var (
 	ErrInvalidProvenance              = errors.New("domain: invalid provenance record")
 	ErrProvenanceImmutable            = errors.New("domain: provenance record is immutable")
@@ -30,7 +29,6 @@ const (
 	CompareEQ  CriterionComparator = "=="
 )
 
-// Valid reports whether c is a supported comparator.
 func (c CriterionComparator) Valid() bool {
 	switch c {
 	case CompareGTE, CompareGT, CompareLTE, CompareLT, CompareEQ:
@@ -49,7 +47,6 @@ type ProvenanceQuestion struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// Validate checks ProvenanceQuestion invariants.
 func (q ProvenanceQuestion) Validate() error {
 	if strings.TrimSpace(q.ID) == "" {
 		return fmt.Errorf("%w: research question id is required", ErrInvalidProvenance)
@@ -77,7 +74,6 @@ type AcceptanceCriterion struct {
 	Description string              `json:"description,omitempty"`
 }
 
-// Validate checks AcceptanceCriterion invariants.
 func (c AcceptanceCriterion) Validate() error {
 	if strings.TrimSpace(c.ID) == "" {
 		return fmt.Errorf("%w: acceptance criterion id is required", ErrInvalidProvenance)
@@ -109,7 +105,6 @@ type ProvenanceHypothesis struct {
 	CreatedAt          time.Time             `json:"created_at"`
 }
 
-// Validate checks ProvenanceHypothesis metadata and acceptance criteria.
 func (h ProvenanceHypothesis) Validate() error {
 	if strings.TrimSpace(h.ID) == "" {
 		return fmt.Errorf("%w: hypothesis id is required", ErrInvalidProvenance)
@@ -224,7 +219,6 @@ const (
 	RunOutcomeInterrupted RunOutcome = "interrupted"
 )
 
-// Valid reports whether o is a valid terminal run outcome.
 func (o RunOutcome) Valid() bool {
 	switch o {
 	case RunOutcomeSucceeded, RunOutcomeFailed, RunOutcomeNegative, RunOutcomeInterrupted:
@@ -281,7 +275,6 @@ type ArtifactRecord struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// Validate checks ArtifactRecord identity, checksum, and size.
 func (a ArtifactRecord) Validate() error {
 	if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.RunID) == "" || strings.TrimSpace(a.Kind) == "" {
 		return fmt.Errorf("%w: artifact requires id, run_id, and kind", ErrInvalidProvenance)
@@ -371,7 +364,6 @@ const (
 	ObservationSourceLog      ObservationSourceKind = "log"
 )
 
-// Valid reports whether k is a supported empirical observation source kind.
 func (k ObservationSourceKind) Valid() bool {
 	return k == ObservationSourceMetric || k == ObservationSourceArtifact || k == ObservationSourceLog
 }
@@ -421,7 +413,6 @@ const (
 	AuthorHuman InterpretationAuthor = "human"
 )
 
-// Valid reports whether a is a supported interpretation author.
 func (a InterpretationAuthor) Valid() bool {
 	return a == AuthorAgent || a == AuthorHuman
 }
@@ -475,7 +466,6 @@ const (
 	VerdictInconclusive ConclusionVerdict = "inconclusive"
 )
 
-// Valid reports whether v is a known verdict.
 func (v ConclusionVerdict) Valid() bool {
 	return v == VerdictSupported || v == VerdictRefuted || v == VerdictInconclusive
 }
@@ -601,7 +591,6 @@ const (
 	NodeLiterature     ProvenanceNodeKind = "literature"
 )
 
-// Valid reports whether k is a supported provenance node kind.
 func (k ProvenanceNodeKind) Valid() bool {
 	switch k {
 	case NodeQuestion, NodeHypothesis, NodeExperimentSpec, NodeRun,
@@ -630,7 +619,6 @@ const (
 	RelationReproduces  EvidenceRelation = "reproduces"
 )
 
-// Valid reports whether r is a supported evidence relation.
 func (r EvidenceRelation) Valid() bool {
 	switch r {
 	case RelationSupports, RelationRefutes, RelationCites,
@@ -701,7 +689,6 @@ type ProvenanceGraph struct {
 	incoming    map[NodeRef][]string
 }
 
-// NewProvenanceGraph allocates an empty immutable ProvenanceGraph.
 func NewProvenanceGraph() *ProvenanceGraph {
 	return &ProvenanceGraph{
 		questions:   make(map[string]ProvenanceQuestion),

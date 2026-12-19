@@ -327,7 +327,6 @@ type PRWatchStore struct {
 	watchLocks map[string]*sync.Mutex
 }
 
-// NewPRWatchStore creates a PRWatchStore backed by bot_pr_watches.
 func NewPRWatchStore(db *sql.DB, fetcher PRStateFetcher, nowFn func() time.Time) *PRWatchStore {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -340,7 +339,6 @@ func NewPRWatchStore(db *sql.DB, fetcher PRStateFetcher, nowFn func() time.Time)
 	}
 }
 
-// Register creates a new bot_pr_watches record.
 func (s *PRWatchStore) Register(ctx context.Context, botID, itemUID, prRef, dispatchID, headSHA string) (PRWatchRecord, error) {
 	_, repo, num, ok := ParsePRRef(prRef)
 	if !ok {
@@ -372,7 +370,6 @@ func (s *PRWatchStore) Register(ctx context.Context, botID, itemUID, prRef, disp
 	return s.getLocked(ctx, id)
 }
 
-// Get loads one PR watch by ID.
 func (s *PRWatchStore) Get(ctx context.Context, watchID string) (PRWatchRecord, error) {
 	unlock := s.lockWatch(watchID)
 	defer unlock()

@@ -31,19 +31,14 @@ const (
 )
 
 var (
-	// ErrImageFileTooLarge reports a compressed image exceeding MaxFileBytes.
-	ErrImageFileTooLarge = errors.New("preview: image file exceeds maximum size")
-	// ErrImageDimensionLimit reports an image whose width or height exceeds limits.
+	ErrImageFileTooLarge   = errors.New("preview: image file exceeds maximum size")
 	ErrImageDimensionLimit = errors.New("preview: image dimensions exceed limit")
-	// ErrImageMemoryLimit reports an image whose decoded RGBA buffer exceeds limits.
-	ErrImageMemoryLimit = errors.New("preview: decoded image exceeds memory budget")
-	// ErrCorruptImage reports a malformed or unreadable image payload.
-	ErrCorruptImage = errors.New("preview: corrupt or invalid image")
+	ErrImageMemoryLimit    = errors.New("preview: decoded image exceeds memory budget")
+	ErrCorruptImage        = errors.New("preview: corrupt or invalid image")
 	// ErrUnsupportedImageFormat reports an image format outside PNG/JPEG/GIF/WebP.
 	ErrUnsupportedImageFormat = errors.New("preview: unsupported image format")
 )
 
-// ImageLimits bounds compressed size, pixel dimensions, and decoded RGBA bytes.
 type ImageLimits struct {
 	MaxFileBytes    int64
 	MaxWidth        int
@@ -51,7 +46,6 @@ type ImageLimits struct {
 	MaxDecodedBytes int64
 }
 
-// DefaultImageLimits returns safe defaults for bounded desktop image previews.
 func DefaultImageLimits() ImageLimits {
 	return ImageLimits{
 		MaxFileBytes:    DefaultMaxImageFileBytes,
@@ -102,7 +96,6 @@ func (d *DecodedImage) Bitmap() *ui.Bitmap {
 	return d.bitmap
 }
 
-// HasLivePixels reports whether the decoded pixel buffer is still resident.
 func (d *DecodedImage) HasLivePixels() bool {
 	if d == nil || d.released.Load() {
 		return false

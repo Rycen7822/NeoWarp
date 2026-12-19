@@ -32,7 +32,6 @@ type DrainHandoffOptions struct {
 	Timeout       time.Duration
 }
 
-// DrainHandoffResult reports the outcome of a neowarpd drain handoff request.
 type DrainHandoffResult struct {
 	Protocol      string `json:"protocol"`
 	Status        string `json:"status"`

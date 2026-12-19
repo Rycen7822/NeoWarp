@@ -483,7 +483,6 @@ func (c *Client) CancelJob(ctx context.Context, jobID string, fenceToken uint64)
 	}, nil)
 }
 
-// JobStatus returns the current status of jobID.
 func (c *Client) JobStatus(ctx context.Context, jobID string, fenceToken uint64) (runnerv1.JobStatusResult, error) {
 	var res runnerv1.JobStatusResult
 	err := c.mux.Call(ctx, runnerv1.MethodJobStatus, runnerv1.JobRef{

@@ -26,7 +26,6 @@ type TurnDeliverer interface {
 // BotLookup resolves current local BotRef metadata (name, paused state) for member bot IDs.
 type BotLookup func(ctx context.Context, botIDs []string) ([]BotRef, error)
 
-// SendOwnerMessageRequest specifies an owner post into a local bot group.
 type SendOwnerMessageRequest struct {
 	GroupID          string
 	ThreadID         string
@@ -37,14 +36,12 @@ type SendOwnerMessageRequest struct {
 	FollowUpCutIn    bool
 }
 
-// SendResult reports the stored owner message and any queued/dispatched member handoffs.
 type SendResult struct {
 	Message Message
 	Deduped bool
 	Queued  []PendingHandoff
 }
 
-// BotReplyRequest supplies a completed member bot reply for @mention handoff chaining.
 type BotReplyRequest struct {
 	GroupID           string
 	ThreadID          string
@@ -56,14 +53,12 @@ type BotReplyRequest struct {
 	ReplyText         string
 }
 
-// HandoffResult reports the stored bot reply and any downstream bots woken by @mentions.
 type HandoffResult struct {
 	Message        Message
 	StoppedByOwner bool
 	Woken          []PendingHandoff
 }
 
-// StopResult summarizes the atomic one-click Stop outcome for a group.
 type StopResult struct {
 	WatermarkSequence int64
 	Revision          int64
@@ -98,7 +93,6 @@ func NewRuntime(store *Store, lookup BotLookup, deliverer TurnDeliverer) *Runtim
 	}
 }
 
-// Store returns the underlying local group Store.
 func (r *Runtime) Store() *Store {
 	return r.store
 }

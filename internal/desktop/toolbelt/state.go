@@ -20,7 +20,6 @@ type AgentSession struct {
 	Host      domain.Host
 }
 
-// DisplayName returns the user-facing agent badge title.
 func (a AgentSession) DisplayName() string {
 	if strings.TrimSpace(a.Title) != "" {
 		return a.Title
@@ -42,7 +41,6 @@ type GitSummary struct {
 	Clean       bool
 }
 
-// SummarizeGitStatus computes a compact GitSummary from workspace.RepoStatus.
 func SummarizeGitStatus(st workspace.RepoStatus) GitSummary {
 	branch := strings.TrimSpace(st.Branch)
 	if branch == "" {
@@ -83,7 +81,6 @@ func (g GitSummary) FormatAheadBehind() string {
 	return strings.Join(parts, " ")
 }
 
-// DirtyBadgeText returns the concise dirty/clean status label.
 func (g GitSummary) DirtyBadgeText() string {
 	if g.Clean {
 		return "Clean"
@@ -104,7 +101,6 @@ func IsSendShortcut(mods ui.Modifiers, key ui.Key) bool {
 	return key == ui.KeyEnter && (mods == ui.Ctrl || mods == ui.Cmd)
 }
 
-// State owns the reactive state of the bottom CLI Agent Toolbelt & Rich Input panel.
 type State struct {
 	Agent         *ui.Signal[AgentSession]
 	RichInputOpen *ui.Signal[bool]
@@ -126,7 +122,6 @@ func newDraftEditorState() *editor.State {
 	}
 }
 
-// NewState constructs an inactive Toolbelt State with an empty native ui/editor buffer.
 func NewState() *State {
 	return &State{
 		Agent:         ui.NewSignal(AgentSession{}),
@@ -137,12 +132,10 @@ func NewState() *State {
 	}
 }
 
-// IsAgentActive reports whether an external CLI Agent is currently active.
 func (st *State) IsAgentActive() bool {
 	return st != nil && st.Agent != nil && st.Agent.Peek().Active
 }
 
-// Activate shows the bottom Toolbelt for the given external CLI Agent.
 func (st *State) Activate(agent AgentSession) {
 	if st == nil || st.Agent == nil {
 		return
@@ -189,7 +182,6 @@ func (st *State) Deactivate() {
 	}
 }
 
-// IsRichInputOpen reports whether the multiline Rich Input drawer is expanded.
 func (st *State) IsRichInputOpen() bool {
 	return st != nil && st.IsAgentActive() && st.RichInputOpen != nil && st.RichInputOpen.Peek()
 }
@@ -220,7 +212,6 @@ func (st *State) ToggleRichInput() bool {
 	return next
 }
 
-// SetGitStatus updates the compact Git branch/dirty status bar.
 func (st *State) SetGitStatus(status workspace.RepoStatus) {
 	if st == nil {
 		return
@@ -248,7 +239,6 @@ func (st *State) ClearGitStatus() {
 	}
 }
 
-// DraftText returns the current multiline draft contents from the ui/editor buffer.
 func (st *State) DraftText() string {
 	if st == nil || st.Editor == nil || st.Editor.Buffer == nil {
 		return ""
@@ -256,7 +246,6 @@ func (st *State) DraftText() string {
 	return st.Editor.Buffer.String()
 }
 
-// SetDraftText replaces the ui/editor draft buffer text.
 func (st *State) SetDraftText(text string) {
 	if st == nil || st.Editor == nil {
 		return
@@ -268,7 +257,6 @@ func (st *State) SetDraftText(text string) {
 	st.Editor.Buffer.Set(text)
 }
 
-// ClearDraft empties the ui/editor draft buffer.
 func (st *State) ClearDraft() {
 	if st == nil || st.Editor == nil || st.Editor.Buffer == nil {
 		return

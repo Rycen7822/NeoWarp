@@ -19,7 +19,6 @@ const (
 	rustRowHeight   float32 = 26
 )
 
-// PanelProps configures the virtualized Files sidebar view.
 type PanelProps struct {
 	Tokens       kit.Tokens
 	Model        *TreeModel

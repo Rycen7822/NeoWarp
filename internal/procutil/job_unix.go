@@ -39,7 +39,6 @@ func defaultUnixReaperOps() unixReaperOps {
 	}
 }
 
-// NewJob creates a Unix process-tree tracker.
 func NewJob() (*Job, error) {
 	return &Job{
 		seen: make(map[processTarget]struct{}),

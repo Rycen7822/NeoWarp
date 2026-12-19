@@ -8,11 +8,8 @@ import (
 )
 
 const (
-	// BracketedPasteStart opens an xterm-style bracketed paste sequence.
-	BracketedPasteStart = "\x1b[200~"
-	// BracketedPasteEnd closes an xterm-style bracketed paste sequence.
-	BracketedPasteEnd = "\x1b[201~"
-	// UnframedInputMaxBytes is the maximum byte size sent unframed before bracketed paste wrapping.
+	BracketedPasteStart   = "\x1b[200~"
+	BracketedPasteEnd     = "\x1b[201~"
 	UnframedInputMaxBytes = 512
 	// ClearInputLineKey is Ctrl+U (delete backward to line start).
 	ClearInputLineKey = "\x15"
@@ -26,7 +23,6 @@ const (
 	DefaultSubmitDelay = 500 * time.Millisecond
 )
 
-// SubmissionOutcome classifies the final delivery result of an enqueued PTY message.
 type SubmissionOutcome string
 
 const (
@@ -35,15 +31,12 @@ const (
 	OutcomeUncertain    SubmissionOutcome = "uncertain"
 )
 
-// PTYWriter delivers raw byte strings to a live terminal PTY.
 type PTYWriter interface {
 	Write(ctx context.Context, ptyID, data string) error
 }
 
-// PTYWriterFunc adapts a function to PTYWriter.
 type PTYWriterFunc func(ctx context.Context, ptyID, data string) error
 
-// Write invokes f(ctx, ptyID, data).
 func (f PTYWriterFunc) Write(ctx context.Context, ptyID, data string) error {
 	return f(ctx, ptyID, data)
 }
@@ -66,7 +59,6 @@ func BuildPasteBytes(text string) string {
 	return BracketedPasteStart + norm + BracketedPasteEnd
 }
 
-// BuildClearInput constructs the bounded Ctrl+U / Ctrl+K burst clearing up to lineCount lines.
 func BuildClearInput(lineCount int) string {
 	if lineCount < 1 {
 		lineCount = 1
@@ -78,7 +70,6 @@ func BuildClearInput(lineCount int) string {
 	return strings.Repeat(ClearInputLineKey, reps) + strings.Repeat(ClearInputForwardKey, reps)
 }
 
-// SendOptions configures one serialized reverse-write message into a TUI PTY.
 type SendOptions struct {
 	ClearInput        *string
 	ReadInputLine     func() (string, bool)
@@ -86,7 +77,6 @@ type SendOptions struct {
 	SubmitDelay       time.Duration
 }
 
-// SendHandle tracks and controls one queued PTY message send.
 type SendHandle struct {
 	done      chan struct{}
 	cancelCh  chan struct{}
@@ -117,7 +107,6 @@ func (h *SendHandle) Cancel(keepInput bool) {
 	}
 }
 
-// Wait blocks until the enqueued send finishes or is cancelled, returning its outcome.
 func (h *SendHandle) Wait() (SubmissionOutcome, error) {
 	<-h.done
 	h.mu.Lock()
@@ -223,7 +212,6 @@ func (t *ptyTask) cancelQueued(err error) bool {
 	return true
 }
 
-// NewPTYSendQueue creates a per-PTY serialized reverse-write queue.
 func NewPTYSendQueue(writer PTYWriter, clearConfirmDelay, submitDelay time.Duration) *PTYSendQueue {
 	if clearConfirmDelay < 0 {
 		clearConfirmDelay = DefaultClearConfirmDelay
@@ -275,7 +263,6 @@ func (q *PTYSendQueue) EnqueueMessage(ctx context.Context, ptyID, text string, o
 	return h
 }
 
-// CancelAll cancels all queued or in-flight message sends on ptyID.
 func (q *PTYSendQueue) CancelAll(ptyID string, keepInput bool) {
 	_ = q.cancelAllHandles(ptyID, keepInput)
 }

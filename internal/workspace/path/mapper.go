@@ -13,7 +13,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 )
 
-// Path validation and containment errors.
 var (
 	ErrOutsideRoot = errors.New("workspace/path: path escapes repository root")
 	ErrInvalidPath = errors.New("workspace/path: invalid path")
@@ -53,7 +52,6 @@ func NewMapperForOS(host workspace.Host, localOS string) (*Mapper, error) {
 	return &Mapper{host: host, localOS: localOS}, nil
 }
 
-// Host returns the mapper's host identity.
 func (m *Mapper) Host() workspace.Host { return m.host }
 
 func (m *Mapper) isWindowsLocal() bool {

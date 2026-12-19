@@ -15,7 +15,6 @@ import (
 	"github.com/egoist/mygo/plugins/terminal/core"
 )
 
-// OpenOptions configures a persistent HostSession.
 type OpenOptions struct {
 	SessionID     string
 	OperationID   string
@@ -198,7 +197,6 @@ func (s *HostSession) nextEpoch() uint64 {
 	return s.epochSeq.Add(1)
 }
 
-// ID returns the session identifier.
 func (s *HostSession) ID() string { return s.id }
 
 // Identity returns the child process identity ({PID, StartTime}).

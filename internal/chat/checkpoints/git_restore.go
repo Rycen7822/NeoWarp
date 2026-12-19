@@ -11,13 +11,11 @@ import (
 	"time"
 )
 
-// HasGitCheckpointRef reports whether checkpointRef resolves to a valid commit in target.
 func HasGitCheckpointRef(ctx context.Context, target GitTarget, checkpointRef string) (bool, error) {
 	oid, err := resolveCheckpointCommit(ctx, target, checkpointRef)
 	return oid != "", err
 }
 
-// DeleteGitCheckpointRefs deletes hidden checkpoint refs from target's repository.
 func DeleteGitCheckpointRefs(ctx context.Context, target GitTarget, refs []string) error {
 	if len(refs) == 0 {
 		return nil

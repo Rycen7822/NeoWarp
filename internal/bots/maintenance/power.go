@@ -126,12 +126,10 @@ func (c *AwakeClock) Now() time.Time {
 	return c.createdWall.Add(c.awakeLocked(m))
 }
 
-// WallNow returns the current wall-clock timestamp.
 func (c *AwakeClock) WallNow() time.Time {
 	return c.wallNow().UTC()
 }
 
-// AwakeElapsed returns total awake duration since clock creation.
 func (c *AwakeClock) AwakeElapsed() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -294,12 +292,10 @@ func (p *BackgroundRunPower) WatchRun(limit time.Duration) *BackgroundRunWatch {
 	}
 }
 
-// AwakeFor returns how long the run has been executing while the host was awake.
 func (w *BackgroundRunWatch) AwakeFor() time.Duration {
 	return w.power.Clock.AwakeElapsed() - w.startAwake
 }
 
-// TimedOut reports whether awake execution time has reached the run limit.
 func (w *BackgroundRunWatch) TimedOut() bool {
 	return w.limit > 0 && w.AwakeFor() >= w.limit
 }
@@ -370,7 +366,6 @@ type RunGate struct {
 	admittedEpoch int64
 }
 
-// NewRunGate constructs a double-checked RunGate for a background run.
 func NewRunGate(power *BackgroundRunPower, watch *BackgroundRunWatch, scheduled bool, mayStart func() bool) *RunGate {
 	if mayStart == nil {
 		mayStart = func() bool { return true }

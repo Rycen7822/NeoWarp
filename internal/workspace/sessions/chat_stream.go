@@ -19,16 +19,13 @@ import (
 )
 
 const (
-	// MaxTranscriptRecordBytes caps any single Path B JSONL record at 2 MiB.
 	MaxTranscriptRecordBytes = 2 << 20
-	// DefaultAppendBatchLimit flushes incremental Path B messages in 40-message batches.
-	DefaultAppendBatchLimit = 40
+	DefaultAppendBatchLimit  = 40
 	// BoundaryFingerprintBytes is the trailing 64-byte slice compared to detect in-place rewrites.
 	BoundaryFingerprintBytes = 64
 	tailReadChunkBytes       = 64 << 10
 )
 
-// FileVersion captures the identity, size, and modification timestamp of a transcript file.
 type FileVersion struct {
 	Identity        string
 	Size            int64
@@ -54,7 +51,6 @@ func ReadFileVersion(filePath string) (FileVersion, error) {
 	}, nil
 }
 
-// FileVersionChanged reports whether any identity, size, or timestamp field changed.
 func FileVersionChanged(cur, prev FileVersion) bool {
 	return cur.Identity != prev.Identity ||
 		cur.Size != prev.Size ||
@@ -341,7 +337,6 @@ type IncrementalChatReader struct {
 	oversizedDropped int
 }
 
-// NewIncrementalChatReader creates a forward incremental JSONL chat reader.
 func NewIncrementalChatReader(filePath string, decode LineDecoder, maxLineBytes, batchSize int) *IncrementalChatReader {
 	if maxLineBytes <= 0 {
 		maxLineBytes = MaxTranscriptRecordBytes
@@ -357,7 +352,6 @@ func NewIncrementalChatReader(filePath string, decode LineDecoder, maxLineBytes,
 	}
 }
 
-// Offset returns the current consumed byte offset in the transcript file.
 func (r *IncrementalChatReader) Offset() int64 { return r.offset }
 
 // Boundary returns a copy of the current 64-byte trailing boundary fingerprint bytes.
@@ -365,7 +359,6 @@ func (r *IncrementalChatReader) Boundary() []byte {
 	return append([]byte(nil), r.boundary...)
 }
 
-// OversizedDropped returns how many lines exceeded maxLineBytes and were dropped.
 func (r *IncrementalChatReader) OversizedDropped() int { return r.oversizedDropped }
 
 // SeekTo positions the reader at an already-consumed tail offset and boundary.
@@ -474,7 +467,6 @@ func (r *IncrementalChatReader) appendPart(part []byte) {
 	r.pendingBuf = append(r.pendingBuf, part...)
 }
 
-// DiscoverAntigravityTranscript locates the transcript JSONL file for sessionID under rootDir.
 func DiscoverAntigravityTranscript(rootDir, sessionID string) (string, bool) {
 	if hasControlChars(sessionID) {
 		return "", false

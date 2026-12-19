@@ -14,7 +14,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// CreateSession inserts a durable Agent/PTY session record.
 func (s *Store) CreateSession(ctx context.Context, sess SessionRecord) error {
 	if strings.TrimSpace(sess.SessionID) == "" || strings.TrimSpace(sess.WorkspaceID) == "" ||
 		strings.TrimSpace(sess.Provider) == "" || strings.TrimSpace(sess.Cwd) == "" {
@@ -60,12 +59,10 @@ func (s *Store) CreateSession(ctx context.Context, sess SessionRecord) error {
 	})
 }
 
-// GetSession reads a session by session_id.
 func (s *Store) GetSession(ctx context.Context, sessionID string) (SessionRecord, error) {
 	return queryOne(ctx, s, selectSessionSQL+` WHERE session_id = ?`, scanSession, sessionID)
 }
 
-// ListSessions queries sessions filtered by workspace, goal, task, provider, or state.
 func (s *Store) ListSessions(ctx context.Context, filter SessionFilter) ([]SessionRecord, error) {
 	var conds []string
 	var args []any
@@ -93,7 +90,6 @@ func (s *Store) ListSessions(ctx context.Context, filter SessionFilter) ([]Sessi
 	return queryAll(ctx, s, "list sessions", query, scanSession, args...)
 }
 
-// UpdateSession updates mutable metadata and state of an existing session.
 func (s *Store) UpdateSession(ctx context.Context, sess SessionRecord) error {
 	if strings.TrimSpace(sess.SessionID) == "" {
 		return fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
@@ -198,7 +194,6 @@ func (s *Store) CreateApproval(ctx context.Context, a Approval) error {
 	})
 }
 
-// GetApproval reads an approval by approval_id.
 func (s *Store) GetApproval(ctx context.Context, approvalID string) (Approval, error) {
 	return queryOne(ctx, s, selectApprovalSQL+` WHERE approval_id = ?`, scanApproval, approvalID)
 }
@@ -273,7 +268,6 @@ func scanApproval(sc rowScanner) (Approval, error) {
 	return a, nil
 }
 
-// CreateArtifact inserts an artifact metadata record.
 func (s *Store) CreateArtifact(ctx context.Context, a Artifact) error {
 	if strings.TrimSpace(a.ArtifactID) == "" || strings.TrimSpace(a.Kind) == "" ||
 		strings.TrimSpace(a.RelPath) == "" || strings.TrimSpace(a.SHA256) == "" {
@@ -307,7 +301,6 @@ func (s *Store) CreateArtifact(ctx context.Context, a Artifact) error {
 	})
 }
 
-// ListArtifacts queries artifacts filtered by goal, task, run, kind, and eviction state.
 func (s *Store) ListArtifacts(ctx context.Context, filter ArtifactFilter) ([]Artifact, error) {
 	var conds []string
 	var args []any
@@ -372,7 +365,7 @@ func scanArtifact(sc rowScanner) (Artifact, error) {
 }
 
 // CreateResearchSpec inserts a reproducible Vibe Research ExperimentSpec.
-// Bare dirty_patch snapshots are explicitly rejected
+// Bare dirty_patch snapshots are explicitly rejected.
 func (s *Store) CreateResearchSpec(ctx context.Context, sp ResearchSpecRecord) error {
 	if strings.TrimSpace(sp.SpecID) == "" || strings.TrimSpace(sp.GoalID) == "" ||
 		strings.TrimSpace(sp.QuestionID) == "" || strings.TrimSpace(sp.QuestionText) == "" ||
@@ -439,7 +432,6 @@ func (s *Store) CreateResearchSpec(ctx context.Context, sp ResearchSpecRecord) e
 	})
 }
 
-// GetResearchSpec reads a research spec by spec_id.
 func (s *Store) GetResearchSpec(ctx context.Context, specID string) (ResearchSpecRecord, error) {
 	return queryOne(ctx, s, selectResearchSpecSQL+` WHERE spec_id = ?`, scanResearchSpec, specID)
 }
@@ -523,7 +515,6 @@ func (s *Store) CreateResearchRun(ctx context.Context, r ResearchRunRecord) erro
 	})
 }
 
-// GetResearchRun reads a research run by run_id.
 func (s *Store) GetResearchRun(ctx context.Context, runID string) (ResearchRunRecord, error) {
 	return queryOne(ctx, s, selectResearchRunSQL+` WHERE run_id = ?`, scanResearchRun, runID)
 }
@@ -657,7 +648,6 @@ const selectMetricSQL = `
 	SELECT metric_id, run_id, artifact_id, name, step, value, is_nan, unit, source, recorded_at
 	FROM metrics`
 
-// ListMetrics queries structured metrics filtered by run, name, source, and step range.
 func (s *Store) ListMetrics(ctx context.Context, filter MetricFilter) ([]MetricRecord, error) {
 	var conds []string
 	var args []any

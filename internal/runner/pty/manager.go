@@ -20,7 +20,6 @@ type ExitEvent struct {
 	ExitCode  *int
 }
 
-// ManagerOptions configures a persistent PTY Manager.
 type ManagerOptions struct {
 	Journal          runner.Journal
 	Inspector        journal.ProcessInspector
@@ -69,10 +68,8 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 }
 
-// Journal returns the underlying runner.Journal.
 func (m *Manager) Journal() runner.Journal { return m.journal }
 
-// DefaultAttachmentOptions returns the default per-client queue bounds.
 func (m *Manager) DefaultAttachmentOptions() AttachmentOptions { return m.defaultQueueOpts }
 
 // SubscribeExit registers fn to receive session/job exit notifications until
@@ -222,7 +219,6 @@ func (m *Manager) OpenSession(ctx context.Context, opts OpenOptions) (*HostSessi
 	return hs, nil
 }
 
-// GetSession returns the HostSession registered under sessionID.
 func (m *Manager) GetSession(sessionID string) (*HostSession, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

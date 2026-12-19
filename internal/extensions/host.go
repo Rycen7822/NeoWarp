@@ -29,7 +29,6 @@ const (
 	methodSharedProxy    = "host.shared.proxy"
 )
 
-// HostOptions configures the TypeScript plugin Host controller.
 type HostOptions struct {
 	Registry        *Registry
 	Runtime         *RuntimeManager
@@ -166,10 +165,8 @@ func NewHost(opts HostOptions) (*Host, error) {
 // Registry returns the manifest registry (data-only; zero Node spawns).
 func (h *Host) Registry() *Registry { return h.registry }
 
-// Runtime returns the Node runtime manager.
 func (h *Host) Runtime() *RuntimeManager { return h.runtime }
 
-// Proxy returns the capability manifest proxy.
 func (h *Host) Proxy() *CapabilityProxy { return h.proxy }
 
 // Versions returns the disk VersionRef tracker (strictly separated from RuntimeRef).

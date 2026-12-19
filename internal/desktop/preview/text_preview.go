@@ -23,7 +23,6 @@ const (
 // ErrBinaryFile indicates a non-text file containing NUL bytes in its header probe.
 var ErrBinaryFile = errors.New("preview: binary file cannot be shown in text editor")
 
-// TextLoadResult captures the bounded text payload and degradation metadata.
 type TextLoadResult struct {
 	Content        string
 	TotalBytes     int64
@@ -89,7 +88,6 @@ func LoadBoundedText(
 	}, nil
 }
 
-// LoadBoundedTextFile opens nativePath and reads a bounded UTF-8 text preview.
 func LoadBoundedTextFile(
 	ctx context.Context,
 	nativePath string,

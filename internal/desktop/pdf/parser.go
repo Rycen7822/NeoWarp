@@ -28,7 +28,6 @@ type Metadata struct {
 	SHA256     string `json:"sha256"`
 }
 
-// Inspection holds bounded metadata and extracted text streams for a PDF.
 type Inspection struct {
 	Path      string
 	Metadata  Metadata

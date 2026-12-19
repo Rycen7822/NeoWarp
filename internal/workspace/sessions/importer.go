@@ -20,20 +20,16 @@ import (
 )
 
 const (
-	// CatalogSchemaVersion is the persisted ADE catalog file version.
-	CatalogSchemaVersion = 1
-	// ImportStateSchemaVersion is the persisted 0.2.0 import manifest version.
+	CatalogSchemaVersion     = 1
 	ImportStateSchemaVersion = 1
 	// MaxImportBytes caps read size for 0.2.0 project_sessions.json imports.
 	MaxImportBytes = 16 << 20
 
-	// Canonical filenames inside NeoWarp ADE's isolated sessions data directory.
 	CatalogFileName     = "catalog.json"
 	ImportStateFileName = "import_state.json"
 	SourceCopyFileName  = "source_020_project_sessions.json"
 )
 
-// Importer and catalog errors.
 var (
 	ErrCorruptCatalog  = errors.New("sessions: corrupt or invalid 0.2.0 project_sessions.json")
 	ErrCatalogTooLarge = errors.New("sessions: 0.2.0 project_sessions.json exceeds size limit")
@@ -62,17 +58,14 @@ type CatalogFile struct {
 
 // ImportOptions configures one-way import from NeoWarp 0.2.0 project_sessions.json.
 type ImportOptions struct {
-	// ShowHistory sets the initial show-history toggle stored in the ADE catalog.
 	ShowHistory bool
 	// Force allows re-importing when source_sha256 differs from a prior import.
 	// When source_sha256 matches an existing valid import, import is always an
 	// idempotent no-op regardless of Force.
 	Force bool
-	// Now overrides the import timestamp for deterministic tests.
-	Now func() time.Time
+	Now   func() time.Time
 }
 
-// ImportResult reports the outcome of Import020.
 type ImportResult struct {
 	Catalog domain.Catalog
 	File    CatalogFile
@@ -608,7 +601,6 @@ type Store struct {
 	dataDir string
 }
 
-// NewStore creates a Store rooted at NeoWarp ADE's isolated dataDir.
 func NewStore(dataDir string) *Store {
 	return &Store{dataDir: dataDir}
 }
@@ -649,7 +641,6 @@ func (s *Store) Save(file CatalogFile) error {
 	return s.saveLocked(file)
 }
 
-// ImportState reads import_state.json if present.
 func (s *Store) ImportState() (ImportState, error) {
 	unlock := pathguard.LockPath(s.catalogPath())
 	defer unlock()
@@ -703,7 +694,6 @@ func (s *Store) ToggleSessionPin(projectID, sessionID string) (CatalogFile, erro
 	})
 }
 
-// SetShowHistory updates and persists the ShowHistory toggle.
 func (s *Store) SetShowHistory(show bool) (CatalogFile, error) {
 	return s.update(func(doc *CatalogFile) error {
 		doc.ShowHistory = show

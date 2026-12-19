@@ -24,17 +24,13 @@ import (
 )
 
 const (
-	// DefaultAuthHeader is the default HTTP header carrying the AG-UI token.
 	DefaultAuthHeader = "Authorization"
-	// MaxSSEEventBytes caps one buffered AG-UI SSE event payload at 4 MiB.
-	MaxSSEEventBytes = 4 * 1024 * 1024
+	MaxSSEEventBytes  = 4 * 1024 * 1024
 	// MaxToolRounds bounds consecutive pendingToolCallIds continuations in one turn.
-	MaxToolRounds = 64
-	// DefaultProbeTimeout bounds GET /models catalog discovery.
+	MaxToolRounds       = 64
 	DefaultProbeTimeout = 15 * time.Second
 )
 
-// AG-UI adapter sentinel errors.
 var (
 	ErrInvalidEndpoint    = errors.New("agui: endpoint must be an http or https URL")
 	ErrRedirectRefused    = errors.New("agui: upstream 3xx redirect refused")
@@ -52,7 +48,6 @@ type ToolDefinition struct {
 	Parameters  map[string]any `json:"parameters,omitempty"`
 }
 
-// ToolCall represents one pending tool invocation emitted by an AG-UI run.
 type ToolCall struct {
 	ID        string
 	Name      string
@@ -62,7 +57,6 @@ type ToolCall struct {
 // ToolExecutor executes an approved pending AG-UI tool call on the host side.
 type ToolExecutor func(ctx context.Context, call ToolCall) (output string, err error)
 
-// Message represents one entry in an AG-UI RunAgentInput.messages thread.
 type Message struct {
 	ID         string         `json:"id"`
 	Role       string         `json:"role"`
@@ -82,7 +76,6 @@ type wireToolFunction struct {
 	Arguments string `json:"arguments"`
 }
 
-// Adapter implements adapters.Adapter for an external AG-UI HTTP+SSE endpoint.
 type Adapter struct {
 	Endpoint     string
 	AuthHeader   string
@@ -92,7 +85,6 @@ type Adapter struct {
 	ToolExecutor ToolExecutor
 }
 
-// Descriptor returns the AG-UI adapter's protocol tier and capability matrix.
 func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	return rpcv1.AgentDescriptor{
 		AdapterID:           "agui-http",
@@ -119,7 +111,6 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	}
 }
 
-// Open validates the AG-UI endpoint and returns a live HTTP+SSE Session.
 func (a *Adapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
 	endpoint := adapters.ResolveCommand(a.Endpoint, cfg.Command)
 	if err := validateEndpoint(endpoint); err != nil {
@@ -253,7 +244,6 @@ func (a *Adapter) ProbeModels(ctx context.Context, _ catalog.Scope) (catalog.Pro
 	return catalog.ProbeResult{Models: models, DefaultModel: def}, nil
 }
 
-// Session manages one stateful AG-UI thread over HTTP POST + SSE.
 type Session struct {
 	endpoint     string
 	authHeader   string
@@ -274,7 +264,6 @@ type Session struct {
 	closed       bool
 }
 
-// SessionID returns the AG-UI threadId.
 func (s *Session) SessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -339,7 +328,6 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	return ErrToolRoundLimit
 }
 
-// Interrupt cancels the active AG-UI HTTP/SSE run if one is in progress.
 func (s *Session) Interrupt(_ context.Context) error {
 	s.mu.Lock()
 	cancel := s.activeCancel
@@ -361,7 +349,6 @@ func (s *Session) SetModel(_ context.Context, model, effort string) error {
 	return nil
 }
 
-// SetPermissionMode updates the approval policy for pending AG-UI tool calls.
 func (s *Session) SetPermissionMode(_ context.Context, mode adapters.PermissionMode) error {
 	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
 		return ErrReadOnlyModeLocked
@@ -372,7 +359,6 @@ func (s *Session) SetPermissionMode(_ context.Context, mode adapters.PermissionM
 	return nil
 }
 
-// Close cancels any active run and marks the AG-UI session closed.
 func (s *Session) Close(_ context.Context) error {
 	s.mu.Lock()
 	s.closed = true

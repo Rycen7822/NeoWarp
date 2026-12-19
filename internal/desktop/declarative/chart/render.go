@@ -39,7 +39,6 @@ type ChartState struct {
 	hoverSig *ui.Signal[uint64]
 }
 
-// NewChartState constructs a reactive ChartState initialized with tokens.
 func NewChartState(tokens kit.Tokens) *ChartState {
 	tokens = kit.ResolveTokensOrDefault(tokens)
 	return &ChartState{
@@ -64,7 +63,6 @@ func (cs *ChartState) SetTokens(tokens kit.Tokens) {
 	cs.bumpRevision()
 }
 
-// SetSpec validates and applies a ChartSpec with optional layout overrides.
 func (cs *ChartState) SetSpec(spec researchv1.ChartSpec, opts LayoutOptions) error {
 	cs.mu.Lock()
 	if cs.closed {
@@ -90,7 +88,6 @@ func (cs *ChartState) SetSpec(spec researchv1.ChartSpec, opts LayoutOptions) err
 	return nil
 }
 
-// Layout returns the latest computed ChartLayout and any validation error.
 func (cs *ChartState) Layout() (ChartLayout, error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -117,7 +114,6 @@ func (cs *ChartState) SetHoverAt(x, y float32) (HoverHit, bool) {
 	return hit, ok
 }
 
-// ClearHover dismisses the active hover/tooltip selection.
 func (cs *ChartState) ClearHover() {
 	cs.mu.Lock()
 	if cs.hover == nil {
@@ -129,7 +125,6 @@ func (cs *ChartState) ClearHover() {
 	cs.bumpHover()
 }
 
-// Hovered returns the currently hovered datum, if any.
 func (cs *ChartState) Hovered() (HoverHit, bool) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -194,7 +189,6 @@ func (cs *ChartState) LoadFallbackArtifact(raw []byte) error {
 	return nil
 }
 
-// CachedFallbackBytes reports decoded/retained fallback artifact bytes.
 func (cs *ChartState) CachedFallbackBytes() int64 {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -241,7 +235,6 @@ func (cs *ChartState) bumpHover() {
 	cs.hoverSig.Update(func(v uint64) uint64 { return v + 1 })
 }
 
-// Props configures the native MyGo chart view.
 type Props struct {
 	State *ChartState
 	Label string

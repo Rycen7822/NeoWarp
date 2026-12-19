@@ -205,7 +205,6 @@ func ListenUnix(socketPath string) (Listener, error) {
 	return &unixListener{Listener: ln, path: abs, cleanupDir: cleanupDir}, nil
 }
 
-// Dial connects a JSON-RPC 2.0 client to a local Unix domain socket.
 func Dial(ctx context.Context, ep Endpoint, cfg ClientConfig) (*Client, error) {
 	if ep.Kind == "" {
 		ep.Kind = TransportUnixSocket

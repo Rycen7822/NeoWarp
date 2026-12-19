@@ -8,8 +8,7 @@ import (
 	"sync/atomic"
 )
 
-// LifecycleState is the host-side lifecycle state of a registered plugin
-// :
+// LifecycleState is the host-side lifecycle state of a registered plugin:
 // registered -> activating -> active -> draining -> deactivated / crashed / disabled.
 type LifecycleState string
 
@@ -23,7 +22,6 @@ const (
 	StateDisabled    LifecycleState = "disabled"
 )
 
-// Valid reports whether s is a recognized lifecycle state.
 func (s LifecycleState) Valid() bool {
 	switch s {
 	case StateRegistered, StateActivating, StateActive, StateDraining,
@@ -33,7 +31,6 @@ func (s LifecycleState) Valid() bool {
 	return false
 }
 
-// CanTransition reports whether moving a plugin from `from` to `to` is valid.
 func CanTransition(from, to LifecycleState) bool {
 	switch from {
 	case StateRegistered:
@@ -85,7 +82,6 @@ type VersionLease struct {
 	released atomic.Bool
 }
 
-// Key returns the pinned (pluginID, version) pair.
 func (l *VersionLease) Key() VersionKey {
 	if l == nil {
 		return VersionKey{}
@@ -93,7 +89,6 @@ func (l *VersionLease) Key() VersionKey {
 	return l.key
 }
 
-// Owner returns the diagnostic owner label for this lease.
 func (l *VersionLease) Owner() string {
 	if l == nil {
 		return ""
@@ -121,7 +116,6 @@ type VersionRefTracker struct {
 	onAutoReclaimed func(VersionKey, string)
 }
 
-// NewVersionRefTracker creates a new VersionRef tracker.
 func NewVersionRefTracker() *VersionRefTracker {
 	return &VersionRefTracker{
 		refs:           make(map[VersionKey]int),
@@ -142,7 +136,6 @@ func (t *VersionRefTracker) Acquire(pluginID, version, owner string) *VersionLea
 	}
 }
 
-// Count returns the current VersionRef count for (pluginID, version).
 func (t *VersionRefTracker) Count(pluginID, version string) int {
 	key := VersionKey{PluginID: pluginID, Version: version}
 	t.mu.Lock()
@@ -224,7 +217,6 @@ type RuntimeLease struct {
 	released atomic.Bool
 }
 
-// PluginID returns the plugin ID held by this RuntimeLease.
 func (l *RuntimeLease) PluginID() string {
 	if l == nil {
 		return ""

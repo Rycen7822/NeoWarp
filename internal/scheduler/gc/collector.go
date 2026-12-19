@@ -16,7 +16,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 )
 
-// CollectorOption configures a bounded checkpoint Collector.
 type CollectorOption func(*Collector)
 
 // WithAuditSink attaches an immutable AuditSink to receive sweep and
@@ -43,7 +42,6 @@ type Collector struct {
 	eventSeq  atomic.Uint64
 }
 
-// NewCollector constructs a bounded checkpoint Collector.
 func NewCollector(opts ...CollectorOption) *Collector {
 	c := &Collector{}
 	for _, opt := range opts {

@@ -128,14 +128,12 @@ func (b *HostNormalizeBudget) stepDeadline() time.Duration {
 	return d
 }
 
-// Reserved returns the total bytes currently reserved across all active streams.
 func (b *HostNormalizeBudget) Reserved() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.reserved
 }
 
-// NewReservation creates a single-stream byte budget handle bound to b.
 func (b *HostNormalizeBudget) NewReservation() *BudgetReservation {
 	return &BudgetReservation{host: b}
 }
@@ -149,13 +147,11 @@ func (b *HostNormalizeBudget) wakeWaitersLocked() {
 	}
 }
 
-// BudgetReservation tracks one stream's reserved share of a HostNormalizeBudget.
 type BudgetReservation struct {
 	host *HostNormalizeBudget
 	held int
 }
 
-// Held returns the bytes currently reserved by this handle.
 func (r *BudgetReservation) Held() int {
 	return r.held
 }

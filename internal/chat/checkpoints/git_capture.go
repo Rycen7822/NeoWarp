@@ -39,19 +39,16 @@ var checkpointIndexConfig = []string{
 	"-c", "core.ignorestat=false",
 }
 
-// CheckpointScopeRefPrefix returns the per-session hidden ref prefix.
 func CheckpointScopeRefPrefix(sessionID string) string {
 	sum := sha256.Sum256([]byte(sessionID))
 	return CheckpointRefPrefix + "/" + hex.EncodeToString(sum[:])[:24] + "/"
 }
 
-// TurnCheckpointRef computes the deterministic hidden Git ref for (sessionID, itemID).
 func TurnCheckpointRef(sessionID, itemID string) string {
 	sum := sha256.Sum256([]byte(itemID))
 	return CheckpointScopeRefPrefix(sessionID) + "turn-" + hex.EncodeToString(sum[:])[:20]
 }
 
-// IsGitIndexLockedError reports whether err indicates a contended .git/index.lock.
 func IsGitIndexLockedError(err error) bool {
 	if err == nil {
 		return false

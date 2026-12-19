@@ -34,7 +34,6 @@ type RectF struct {
 	H float32
 }
 
-// Contains reports whether (px, py) lies within r.
 func (r RectF) Contains(px, py float32) bool {
 	return px >= r.X && px <= r.X+r.W && py >= r.Y && py <= r.Y+r.H
 }
@@ -55,7 +54,6 @@ type BaselineBand struct {
 	RunID    string
 }
 
-// Validate verifies BaselineBand invariants.
 func (b BaselineBand) Validate() error {
 	if strings.TrimSpace(b.ID) == "" {
 		return fmt.Errorf("%w: baseline band id is required", researchv1.ErrInvalidChartSpec)
@@ -72,7 +70,6 @@ func (b BaselineBand) Validate() error {
 	return nil
 }
 
-// LayoutOptions configures native chart geometry, tick density, and bands.
 type LayoutOptions struct {
 	Width         float32
 	Height        float32
@@ -84,7 +81,6 @@ type LayoutOptions struct {
 	ForceFallback bool
 }
 
-// TickLayout is one positioned, formatted tick mark along an axis.
 type TickLayout struct {
 	Value float64
 	At    float32 // fraction in [0, 1] along axis
@@ -92,7 +88,6 @@ type TickLayout struct {
 	Label string
 }
 
-// AxisLayout holds resolved domain, scale, and ticks for one axis.
 type AxisLayout struct {
 	Label      string
 	Unit       string
@@ -108,7 +103,6 @@ type LineSegmentLayout struct {
 	Points []PointF
 }
 
-// LineSeriesLayout holds geometry and theme color for a native line series.
 type LineSeriesLayout struct {
 	SeriesID string
 	Label    string
@@ -118,7 +112,6 @@ type LineSeriesLayout struct {
 	Segments []LineSegmentLayout
 }
 
-// BarItemLayout holds geometry and theme color for one bar mark.
 type BarItemLayout struct {
 	SeriesID   string
 	Label      string
@@ -130,7 +123,6 @@ type BarItemLayout struct {
 	Color      theme.RGBA
 }
 
-// ScatterPointLayout holds geometry and theme color for one scatter dot.
 type ScatterPointLayout struct {
 	SeriesID   string
 	Label      string
@@ -143,7 +135,6 @@ type ScatterPointLayout struct {
 	Color      theme.RGBA
 }
 
-// BaselineLineLayout positions a BaselineMarker across the plot area.
 type BaselineLineLayout struct {
 	researchv1.BaselineMarker
 	Start  PointF
@@ -152,7 +143,6 @@ type BaselineLineLayout struct {
 	Dashed bool
 }
 
-// BaselineBandLayout positions a shaded BaselineBand inside the plot area.
 type BaselineBandLayout struct {
 	ID       string
 	Label    string
@@ -164,7 +154,6 @@ type BaselineBandLayout struct {
 	Color    theme.RGBA
 }
 
-// LegendEntry pairs a series label with its theme-resolved swatch color.
 type LegendEntry struct {
 	SeriesID string
 	Label    string
@@ -173,7 +162,6 @@ type LegendEntry struct {
 	Color    theme.RGBA
 }
 
-// HitTarget indexes one rendered datum for hover/tooltip hit-testing.
 type HitTarget struct {
 	SeriesID      string
 	SeriesLabel   string
@@ -191,7 +179,6 @@ type HitTarget struct {
 	BaselineDelta *float64
 }
 
-// HoverHit is the result of hit-testing a pointer location on ChartLayout.
 type HoverHit struct {
 	Target       HitTarget
 	Distance     float32
@@ -199,7 +186,6 @@ type HoverHit struct {
 	TooltipLines []string
 }
 
-// ArtifactFallbackModel describes a static PNG/SVG fallback card.
 type ArtifactFallbackModel struct {
 	researchv1.ArtifactFallback
 }

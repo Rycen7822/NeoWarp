@@ -26,7 +26,6 @@ type MirrorFrame struct {
 	Full bool
 }
 
-// Mirror envelope layout limits.
 const (
 	MirrorFrameFixedBytes = 22
 	mirrorFixedBytes      = MirrorFrameFixedBytes
@@ -36,14 +35,12 @@ const (
 
 const mirrorFlagFull = 1 << 0
 
-// Mirror errors.
 var (
 	ErrMirrorInvalid = errors.New("runnerv1: invalid mirror frame")
 	ErrMirrorStale   = errors.New("runnerv1: stale mirror epoch")
 	ErrMirrorGap     = errors.New("runnerv1: mirror sequence gap")
 )
 
-// Validate checks per-frame invariants.
 func (m MirrorFrame) Validate() error {
 	switch {
 	case m.SessionID == "" || len(m.SessionID) > MaxSessionIDBytes:

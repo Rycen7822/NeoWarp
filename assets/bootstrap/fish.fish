@@ -1,5 +1,3 @@
-# NeoWarp lightweight non-intrusive Fish shell integration (OSC 7 + OSC 133).
-
 if set -q __neowarp_shell_integration_loaded
     return 0
 end

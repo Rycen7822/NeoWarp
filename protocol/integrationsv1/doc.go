@@ -16,5 +16,4 @@
 //     never auto-grants L3 destructive/merge/paid permissions.
 package integrationsv1
 
-// Version identifies this frozen wire contract version.
 const Version = "integrations.v1"

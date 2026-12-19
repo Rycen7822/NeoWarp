@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// TaskState enumerates all 13 states from the stateDiagram-v2.
 type TaskState string
 
 const (
@@ -50,7 +49,6 @@ func AllTaskStates() []TaskState {
 	}
 }
 
-// Valid reports whether s is one of the 13 task states.
 func (s TaskState) Valid() bool {
 	switch s {
 	case TaskQueued, TaskBlocked, TaskSkipped, TaskRunning,
@@ -62,7 +60,6 @@ func (s TaskState) Valid() bool {
 	return false
 }
 
-// IsTerminal reports whether state has no outgoing transitions in
 func IsTerminal(state TaskState) bool {
 	switch state {
 	case TaskSkipped, TaskFailed, TaskCancelled, TaskSucceeded:
@@ -71,8 +68,6 @@ func IsTerminal(state TaskState) bool {
 	return false
 }
 
-// CanTransition strictly implements every transition arrow in's
-// stateDiagram-v2 (25 allowed transitions across 13 states).
 func CanTransition(from, to TaskState) bool {
 	switch from {
 	case TaskQueued:
@@ -109,7 +104,6 @@ func CanTransition(from, to TaskState) bool {
 	return false
 }
 
-// Task and operation sentinel errors.
 var (
 	ErrInvalidTask              = errors.New("domain: invalid task")
 	ErrInvalidTaskTransition    = errors.New("domain: invalid task state transition")
@@ -127,7 +121,6 @@ type ResourceClaim struct {
 	Units      int    `json:"units,omitempty"`
 }
 
-// Task is the durable task record specified in
 type Task struct {
 	TaskID         string          `json:"task_id"`
 	GoalID         string          `json:"goal_id"`
@@ -149,7 +142,6 @@ type Task struct {
 	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
-// Validate checks Task field invariants.
 func (t Task) Validate() error {
 	if strings.TrimSpace(t.TaskID) == "" {
 		return fmt.Errorf("%w: task_id is required", ErrInvalidTask)
@@ -172,7 +164,6 @@ func (t Task) Validate() error {
 	return nil
 }
 
-// TransitionTo validates and applies a state transition according to
 func (t *Task) TransitionTo(next TaskState) error {
 	if !CanTransition(t.State, next) {
 		return fmt.Errorf("%w: %s -> %s", ErrInvalidTaskTransition, t.State, next)
@@ -207,7 +198,6 @@ const (
 	OperationUnknown    OperationState = "unknown"
 )
 
-// Valid reports whether s is a recognized OperationState.
 func (s OperationState) Valid() bool {
 	switch s {
 	case OperationPending, OperationDispatched, OperationSucceeded,
@@ -230,7 +220,6 @@ type OperationRecord struct {
 	UpdatedAt        time.Time      `json:"updated_at"`
 }
 
-// Validate checks OperationRecord invariants.
 func (r OperationRecord) Validate() error {
 	if strings.TrimSpace(r.OperationID) == "" {
 		return fmt.Errorf("%w: operation_id is required", ErrInvalidOperation)

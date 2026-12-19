@@ -14,7 +14,6 @@ import (
 // DefaultGrantTTL is the default approval grant lifetime when not specified.
 const DefaultGrantTTL = 30 * time.Minute
 
-// Stateful policy engine sentinel errors.
 var (
 	ErrInvalidEngineConfig = errors.New("policy: invalid engine configuration")
 	ErrApprovalNotFound    = errors.New("policy: approval request not found")

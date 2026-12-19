@@ -18,7 +18,6 @@ import (
 
 const maxStderrBytes = 64 << 10
 
-// Sentinel errors returned by the workspace Git service.
 var (
 	// ErrWSLDirectScanForbidden is returned whenever a caller supplies a
 	// Windows WSL UNC path (\\wsl$\, \\wsl.localhost\, or extended UNC form).
@@ -26,14 +25,10 @@ var (
 	ErrWSLDirectScanForbidden = errors.New(
 		"git: direct Windows UNC scan of WSL workspace is forbidden; delegate to in-WSL runner",
 	)
-	// ErrRunnerRequired is returned when a non-local host has no RunnerExecutor.
 	ErrRunnerRequired = errors.New("git: runner executor is required for WSL and remote hosts")
-	// ErrInvalidRoot is returned for empty or malformed repository roots.
-	ErrInvalidRoot = errors.New("git: invalid repository root")
-	// ErrInvalidRef is returned for invalid or flag-like refs and object specs.
-	ErrInvalidRef = errors.New("git: invalid git ref or object spec")
-	// ErrInvalidPath is returned for unsafe or non-relative repository paths.
-	ErrInvalidPath = errors.New("git: invalid repository-relative path")
+	ErrInvalidRoot    = errors.New("git: invalid repository root")
+	ErrInvalidRef     = errors.New("git: invalid git ref or object spec")
+	ErrInvalidPath    = errors.New("git: invalid repository-relative path")
 )
 
 // ExecRequest describes one argv-based command executed inside a workspace host.
@@ -60,10 +55,8 @@ type RunnerExecutor interface {
 	Exec(ctx context.Context, req ExecRequest) (ExecResult, error)
 }
 
-// RunnerExecutorFunc adapts a function to RunnerExecutor.
 type RunnerExecutorFunc func(ctx context.Context, req ExecRequest) (ExecResult, error)
 
-// Exec calls f(ctx, req).
 func (f RunnerExecutorFunc) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	return f(ctx, req)
 }

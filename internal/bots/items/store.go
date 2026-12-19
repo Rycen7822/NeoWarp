@@ -33,8 +33,7 @@ const (
 	// MaxWaitNoteLen bounds a single-line waiting note length.
 	MaxWaitNoteLen = 200
 	// MaxListPageSize caps rows returned by a single List call.
-	MaxListPageSize = 100
-	// DefaultListPageSize is the default List page size.
+	MaxListPageSize     = 100
 	DefaultListPageSize = 50
 )
 
@@ -61,7 +60,6 @@ const (
 	LinkKindWorker   LinkKind = "worker"
 )
 
-// Urgency enumerates item urgency levels.
 type Urgency string
 
 const (
@@ -71,20 +69,15 @@ const (
 )
 
 var (
-	// ErrNotFound indicates the requested item does not exist.
-	ErrNotFound = errors.New("bots/items: item not found")
-	// ErrVersionConflict indicates --expected-version did not match the item's current version.
+	ErrNotFound        = errors.New("bots/items: item not found")
 	ErrVersionConflict = errors.New("bots/items: item version conflict")
 	// ErrItemClosed indicates a closed item's fields cannot be modified without reopening.
-	ErrItemClosed = errors.New("bots/items: item is closed")
-	// ErrCanceledByOwner indicates a bot may not reopen an item canceled by its owner.
+	ErrItemClosed      = errors.New("bots/items: item is closed")
 	ErrCanceledByOwner = errors.New("bots/items: owner-canceled item cannot be reopened by bot")
 	// ErrForbiddenTransition indicates an invalid status transition such as needs-you -> waiting.
 	ErrForbiddenTransition = errors.New("bots/items: forbidden status transition")
-	// ErrOpenWorkBlocked indicates Close Guard refused closing an item with open work.
-	ErrOpenWorkBlocked = errors.New("bots/items: item still has open work")
-	// ErrInvalidArgument indicates malformed input or missing required flags.
-	ErrInvalidArgument = errors.New("bots/items: invalid argument")
+	ErrOpenWorkBlocked     = errors.New("bots/items: item still has open work")
+	ErrInvalidArgument     = errors.New("bots/items: invalid argument")
 
 	rePRRef = regexp.MustCompile(`^(?:pr:)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)$`)
 	rePRURL = regexp.MustCompile(`^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)(?:[/?#].*)?$`)
@@ -149,7 +142,6 @@ func ParsePRRef(raw string) (canonical, repo string, number int, ok bool) {
 	return "", "", 0, false
 }
 
-// Actor identifies who performed a work-item mutation.
 type Actor struct {
 	Kind      string `json:"kind"`
 	ID        string `json:"id,omitempty"`
@@ -184,7 +176,6 @@ type AskQuestion struct {
 	Multi       bool        `json:"multi,omitempty"`
 }
 
-// LinkInput specifies a link to attach to an item.
 type LinkInput struct {
 	Kind     LinkKind       `json:"kind"`
 	Ref      string         `json:"ref"`
@@ -247,7 +238,6 @@ type OwedMail struct {
 	Status  ItemStatus
 }
 
-// AddRequest creates a new Bot Work Item.
 type AddRequest struct {
 	BotID       string
 	Title       string
@@ -260,7 +250,6 @@ type AddRequest struct {
 	QueueMail   bool
 }
 
-// SetRequest updates fields and/or status on an existing Bot Work Item.
 type SetRequest struct {
 	ItemUID         string
 	ExpectedVersion int64
@@ -290,7 +279,6 @@ type CommentRequest struct {
 	QueueMail bool
 }
 
-// ListFilter scopes Store.List queries.
 type ListFilter struct {
 	BotID         string
 	Statuses      []ItemStatus
@@ -312,7 +300,6 @@ type Store struct {
 	drainAgain bool
 }
 
-// NewStore creates a Bot Work Items Store backed by db.
 func NewStore(db *sql.DB, nowFn func() time.Time) *Store {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -331,7 +318,6 @@ func (s *Store) SetCloseGuard(g *CloseGuard) {
 	s.mu.Unlock()
 }
 
-// CloseGuard returns the active CloseGuard configured on this Store.
 func (s *Store) CloseGuard() *CloseGuard {
 	s.mu.Lock()
 	g := s.guard
@@ -438,12 +424,10 @@ func allocateItemNumberTx(ctx context.Context, tx *sql.Tx) (int, error) {
 	return nextNum, nil
 }
 
-// Get loads one item by UID.
 func (s *Store) Get(ctx context.Context, uid string) (Item, error) {
 	return queryItem(ctx, s.db, "uid = ?", uid)
 }
 
-// GetByNumber loads one item by monotonic number.
 func (s *Store) GetByNumber(ctx context.Context, number int) (Item, error) {
 	return queryItem(ctx, s.db, "number = ?", number)
 }

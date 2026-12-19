@@ -111,9 +111,7 @@ type PanelHeaderProps struct {
 	// addition to native MyGo TruncateStart pixel elision.
 	PathMaxRunes int
 
-	// Leading renders an optional left-pinned icon or chevron control.
 	Leading func()
-	// Actions renders the right-pinned stats and action button slot.
 	Actions func()
 
 	// Elevated selects Surface2 (e.g. diff card headers) instead of Surface1.

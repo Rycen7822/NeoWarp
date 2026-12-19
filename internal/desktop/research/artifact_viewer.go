@@ -27,7 +27,6 @@ const (
 	defaultMaxCachedArtifacts            = 4
 )
 
-// Artifact viewer sentinel errors.
 var (
 	ErrUnsupportedArtifactFormat = errors.New("research: only static PNG and SVG artifacts are supported (zero WebView)")
 	ErrArtifactChecksumMismatch  = errors.New("research: artifact sha256 mismatch")
@@ -35,7 +34,6 @@ var (
 	ErrUnsafeArtifactPath        = errors.New("research: unsafe artifact path")
 )
 
-// ArtifactLimits bounds memory usage when decoding PNG/SVG artifacts.
 type ArtifactLimits struct {
 	MaxFileBytes    int64
 	MaxWidth        int
@@ -44,7 +42,6 @@ type ArtifactLimits struct {
 	MaxCached       int
 }
 
-// DefaultArtifactLimits returns bounded decoding limits for PNG/SVG artifacts.
 func DefaultArtifactLimits() ArtifactLimits {
 	return ArtifactLimits{
 		MaxFileBytes:    defaultMaxArtifactFileBytes,
@@ -75,7 +72,6 @@ func resolveArtifactLimits(l ArtifactLimits) ArtifactLimits {
 	return l
 }
 
-// CachedArtifact holds a decoded native PNG bitmap or SVG vector image.
 type CachedArtifact struct {
 	ArtifactID   string
 	RunID        string
@@ -191,7 +187,6 @@ func BuildReproCommand(run domain.ResearchRun, spec *domain.ExperimentSpec) (Rep
 	}, nil
 }
 
-// ArtifactViewerConfig configures ArtifactViewerState.
 type ArtifactViewerConfig struct {
 	Tokens kit.Tokens
 	Limits ArtifactLimits
@@ -216,7 +211,6 @@ type ArtifactViewerState struct {
 	revision *ui.Signal[uint64]
 }
 
-// NewArtifactViewerState constructs an ArtifactViewerState.
 func NewArtifactViewerState(cfg ArtifactViewerConfig) *ArtifactViewerState {
 	return &ArtifactViewerState{
 		tokens:   kit.ResolveTokensOrDefault(cfg.Tokens),
@@ -227,7 +221,6 @@ func NewArtifactViewerState(cfg ArtifactViewerConfig) *ArtifactViewerState {
 	}
 }
 
-// SetTokens updates the theme tokens for the artifact viewer.
 func (av *ArtifactViewerState) SetTokens(tokens kit.Tokens) {
 	av.mu.Lock()
 	if av.closed {
@@ -363,7 +356,6 @@ func (av *ArtifactViewerState) LoadArtifactFile(ref domain.ArtifactRef, diskPath
 	return av.LoadArtifactBytes(ref, raw)
 }
 
-// SetReproRun validates and installs the reproducible command bundle for a run.
 func (av *ArtifactViewerState) SetReproRun(run domain.ResearchRun, spec *domain.ExperimentSpec) (ReproCommandBundle, error) {
 	bundle, err := BuildReproCommand(run, spec)
 	av.mu.Lock()
@@ -386,8 +378,6 @@ func (av *ArtifactViewerState) SetReproRun(run domain.ResearchRun, spec *domain.
 	return bundle, nil
 }
 
-// CopyReproCommand invokes the configured clipboard callback with the active
-// reproducible command script.
 func (av *ArtifactViewerState) CopyReproCommand() (string, error) {
 	av.mu.Lock()
 	if av.repro == nil {
@@ -414,7 +404,6 @@ func (av *ArtifactViewerState) CopyReproCommand() (string, error) {
 	return script, nil
 }
 
-// ActiveArtifact returns the currently displayed CachedArtifact, if any.
 func (av *ArtifactViewerState) ActiveArtifact() (*CachedArtifact, bool) {
 	av.mu.Lock()
 	defer av.mu.Unlock()
@@ -422,7 +411,6 @@ func (av *ArtifactViewerState) ActiveArtifact() (*CachedArtifact, bool) {
 	return art, ok
 }
 
-// ReproBundle returns the active ReproCommandBundle, if set.
 func (av *ArtifactViewerState) ReproBundle() (ReproCommandBundle, bool) {
 	av.mu.Lock()
 	defer av.mu.Unlock()
@@ -432,7 +420,6 @@ func (av *ArtifactViewerState) ReproBundle() (ReproCommandBundle, bool) {
 	return *av.repro, true
 }
 
-// CachedBytes returns total decoded bytes currently retained by cached artifacts.
 func (av *ArtifactViewerState) CachedBytes() int64 {
 	av.mu.Lock()
 	defer av.mu.Unlock()

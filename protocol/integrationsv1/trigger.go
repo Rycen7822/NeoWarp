@@ -7,10 +7,8 @@ import (
 	"time"
 )
 
-// Minimum interval between OS wake/trigger invocations.
 const MinOSWakeFrequency = time.Minute
 
-// Opt-in OS wake/trigger sentinel errors.
 var (
 	ErrInvalidTriggerSpec      = errors.New("integrationsv1: invalid trigger specification")
 	ErrOSWakeOptInRequired     = errors.New("integrationsv1: OS wake/trigger requires explicit user opt-in")
@@ -19,7 +17,6 @@ var (
 	ErrTriggerCeilingForbidden = errors.New("integrationsv1: automated triggers cannot hold L3 permission ceiling")
 )
 
-// TriggerKind classifies how a scheduled or external event wakes neowarpd.
 type TriggerKind string
 
 const (
@@ -30,7 +27,6 @@ const (
 	TriggerFileWatch   TriggerKind = "file_watch"
 )
 
-// Valid reports whether k is a known trigger kind.
 func (k TriggerKind) Valid() bool {
 	switch k {
 	case TriggerManual, TriggerWebhook, TriggerSchedule, TriggerGitHubEvent, TriggerFileWatch:
@@ -49,7 +45,6 @@ const (
 	WakeWindowsTaskScheduler WakeMechanism = "windows_task_scheduler"
 )
 
-// Valid reports whether m is a known OS wake mechanism.
 func (m WakeMechanism) Valid() bool {
 	switch m {
 	case WakeNone, WakeSystemdTimer, WakeLaunchdAgent, WakeWindowsTaskScheduler:
@@ -72,7 +67,6 @@ type OSWakePolicy struct {
 	AllowOnBattery        bool          `json:"allow_on_battery"`
 }
 
-// DefaultOSWakePolicy returns the mandatory zero-startup-daemon default policy.
 func DefaultOSWakePolicy() OSWakePolicy {
 	return OSWakePolicy{
 		OptInConfirmed:        false,
@@ -84,7 +78,6 @@ func DefaultOSWakePolicy() OSWakePolicy {
 	}
 }
 
-// Validate enforces zero default startup daemon and explicit opt-in invariants.
 func (p OSWakePolicy) Validate() error {
 	if !p.WakeMechanism.Valid() || p.BackgroundDaemonCount < 0 {
 		return ErrInvalidTriggerSpec
@@ -113,7 +106,6 @@ func (p OSWakePolicy) Validate() error {
 	return nil
 }
 
-// TriggerSpec defines one opt-in wake/trigger rule registered with neowarpd.
 type TriggerSpec struct {
 	TriggerID         string       `json:"trigger_id"`
 	WorkspaceID       string       `json:"workspace_id"`
@@ -126,7 +118,6 @@ type TriggerSpec struct {
 	CreatedAt         time.Time    `json:"created_at"`
 }
 
-// Validate checks trigger registration safety invariants.
 func (s TriggerSpec) Validate() error {
 	if strings.TrimSpace(s.TriggerID) == "" || strings.TrimSpace(s.WorkspaceID) == "" || !s.Kind.Valid() {
 		return ErrInvalidTriggerSpec

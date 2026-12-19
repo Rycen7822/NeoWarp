@@ -9,7 +9,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 )
 
-// Options configures a workspace Git Service.
 type Options struct {
 	Host      workspace.Host
 	Runner    RunnerExecutor
@@ -28,7 +27,6 @@ type Service struct {
 
 var _ workspace.GitService = (*Service)(nil)
 
-// NewLocalService constructs a GitService targeting the local machine.
 func NewLocalService() *Service {
 	s, _ := NewService(Options{
 		Host: workspace.Host{Kind: workspace.HostLocal, ID: "local"},
@@ -36,7 +34,6 @@ func NewLocalService() *Service {
 	return s
 }
 
-// NewService validates host and runner configuration and returns a Service.
 func NewService(opts Options) (*Service, error) {
 	host := opts.Host
 	if host.Kind == "" && host.ID == "" {
@@ -60,13 +57,10 @@ func NewService(opts Options) (*Service, error) {
 	}, nil
 }
 
-// Host returns the workspace host bound to this service.
 func (s *Service) Host() workspace.Host { return s.host }
 
-// Limits returns the normalized diff size limits used by this service.
 func (s *Service) Limits() SizeLimits { return s.limits }
 
-// EvaluateCollapse classifies a FileDiff against the service's size limits.
 func (s *Service) EvaluateCollapse(diff workspace.FileDiff) CollapseDecision {
 	return EvaluateDiffSize(diff, s.limits)
 }

@@ -17,7 +17,6 @@ const (
 	defaultRepoPathMaxRunes         = 44
 )
 
-// PanelProps configures the Dual-View Git Review panel.
 type PanelProps struct {
 	State        *PanelState
 	Label        string

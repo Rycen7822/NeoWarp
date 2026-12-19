@@ -16,8 +16,7 @@ import (
 
 const (
 	// AntigravityMinVersion is the oldest compatible host agy ACP server release.
-	AntigravityMinVersion = "1.5.5"
-	// AgySkipPermissionsFlag is the exact full-access CLI flag for agy acp.
+	AntigravityMinVersion  = "1.5.5"
 	AgySkipPermissionsFlag = "--dangerously-skip-permissions"
 	// AntigravityServerName is the expected agentInfo.name from agy acp initialize.
 	AntigravityServerName = "Antigravity ACP Server"
@@ -74,7 +73,6 @@ func AntigravitySessionStoreArgs(geminiDir, appDataDir string) []string {
 	return []string{"--gemini-dir", g, "--app-data-dir", a}
 }
 
-// IsWindowsWSLUncPath reports whether p is a Windows WSL UNC path.
 func IsWindowsWSLUncPath(p, goos string) bool {
 	if goos != "windows" {
 		return false
@@ -237,7 +235,6 @@ func IsAntigravitySessionLost(msg, sessionID string) bool {
 			(strings.Contains(msg, "INVALID_ARGUMENT") || strings.Contains(msg, "400")))
 }
 
-// RawModelEntry represents one uncollapsed ACP model entry from session/new or initialize.
 type RawModelEntry struct {
 	ID   string
 	Name string

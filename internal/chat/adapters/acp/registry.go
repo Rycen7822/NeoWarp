@@ -11,7 +11,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 )
 
-// ModelDiscoveryMode specifies how an ACP CLI exposes its available models.
 type ModelDiscoveryMode string
 
 const (
@@ -21,7 +20,6 @@ const (
 	ModelDiscoveryUnavailable ModelDiscoveryMode = "unavailable"
 )
 
-// LaunchSpec declaratively defines how an ACP CLI is launched, configured, and adapted.
 type LaunchSpec struct {
 	Agent                  string
 	Command                string
@@ -518,8 +516,6 @@ func LookupSpec(agent string) (LaunchSpec, bool) {
 	return LaunchSpec{}, false
 }
 
-// ValidateSpec checks that a LaunchSpec declares complete command, model
-// discovery, and instruction delivery invariants.
 func ValidateSpec(spec LaunchSpec) error {
 	if strings.TrimSpace(spec.Agent) == "" || strings.TrimSpace(spec.Command) == "" || len(spec.BaseArgs) == 0 {
 		return fmt.Errorf("acp: spec %q missing agent, command, or base args", spec.Agent)
@@ -550,7 +546,6 @@ func ValidateSpec(spec LaunchSpec) error {
 	return nil
 }
 
-// ValidateRegistry validates all 22 ACP CLI specifications for uniqueness and completeness.
 func ValidateRegistry() error {
 	seen := make(map[string]bool, len(registrySpecs))
 	for _, spec := range registrySpecs {

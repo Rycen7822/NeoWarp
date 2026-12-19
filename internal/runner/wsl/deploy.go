@@ -20,7 +20,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 )
 
-// Deployment errors.
 var (
 	ErrInvalidArtifact  = errors.New("wsl: invalid runner artifact")
 	ErrChecksumMismatch = errors.New("wsl: runner artifact sha256 mismatch")
@@ -92,7 +91,6 @@ type RunnerDeployer interface {
 	Deploy(ctx context.Context, distro string) (string, error)
 }
 
-// DeployOptions configures a WSL Deployer.
 type DeployOptions struct {
 	WSLExe      string
 	Executor    DeployExecutor

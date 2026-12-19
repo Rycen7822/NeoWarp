@@ -61,7 +61,6 @@ func (b *ContextBinder) Post(fn func()) bool {
 	return true
 }
 
-// Mounted reports whether a non-nil mount context binding is currently attached.
 func (b *ContextBinder) Mounted() bool {
 	if b == nil {
 		return false
@@ -130,12 +129,10 @@ func (b *MultiContextBinder) Post(fn func()) bool {
 	return true
 }
 
-// Mounted reports whether any mount context binding is currently attached.
 func (b *MultiContextBinder) Mounted() bool {
 	return b != nil && b.mounted.Load()
 }
 
-// Clear drops all tracked mount context bindings immediately.
 func (b *MultiContextBinder) Clear() {
 	if b == nil {
 		return

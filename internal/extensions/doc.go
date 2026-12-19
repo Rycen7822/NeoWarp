@@ -1,6 +1,5 @@
 // Package extensions implements NeoWarp's TypeScript plugin host, Node.js
-// runtime manager, capability proxy, and lifecycle/isolation controller
-// .
+// runtime manager, capability proxy, and lifecycle/isolation controller.
 //
 // Core architectural invariants:
 //   - Manifest discovery and registration are strictly data-only and never

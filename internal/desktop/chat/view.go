@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ChatViewProps configures the top-level 5-area native MyGo ChatView.
 type ChatViewProps struct {
 	Tokens       kit.Tokens
 	State        *SessionState

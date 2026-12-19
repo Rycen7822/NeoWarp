@@ -14,28 +14,19 @@ const (
 	// SQLite TEXT ordering matches chronological order.
 	TimestampLayout = "2006-01-02T15:04:05.000000000Z"
 
-	// DefaultInitialLimit bounds the initial hydration page item count.
-	DefaultInitialLimit = 75
-	// DefaultPageLimit is the default backward history page item count.
-	DefaultPageLimit = 40
-	// MaxPageLimit caps any single history page request.
-	MaxPageLimit = 200
-	// DefaultPageBudgetBytes bounds serialized item bytes per history page.
+	DefaultInitialLimit    = 75
+	DefaultPageLimit       = 40
+	MaxPageLimit           = 200
 	DefaultPageBudgetBytes = 1 << 20
 )
 
 var (
-	// ErrNotFound indicates a missing session, state, item, or cache record.
-	ErrNotFound = errors.New("journal: record not found")
-	// ErrInvalidArgument indicates a caller violated a required invariant.
-	ErrInvalidArgument = errors.New("journal: invalid argument")
-	// ErrReceiptConflict indicates an existing command receipt has a different fingerprint.
-	ErrReceiptConflict = errors.New("journal: command receipt fingerprint mismatch")
-	// ErrTextAppendMismatch indicates a wire textAppend frame cannot attach to the reader's base.
+	ErrNotFound           = errors.New("journal: record not found")
+	ErrInvalidArgument    = errors.New("journal: invalid argument")
+	ErrReceiptConflict    = errors.New("journal: command receipt fingerprint mismatch")
 	ErrTextAppendMismatch = errors.New("journal: text append base mismatch; resync required")
 )
 
-// ItemKind identifies the canonical type of a chat_items row.
 type ItemKind string
 
 const (
@@ -49,7 +40,6 @@ const (
 	ItemKindBotCard  ItemKind = "bot-card"
 )
 
-// Session represents a row in chat_sessions.
 type Session struct {
 	ID                  string     `json:"id"`
 	WorkspaceDir        string     `json:"workspace_dir"`
@@ -71,7 +61,6 @@ type Session struct {
 	ClosedAt            *time.Time `json:"closed_at,omitempty"`
 }
 
-// State represents a row in chat_state.
 type State struct {
 	SessionID        string `json:"session_id"`
 	Epoch            string `json:"epoch"`
@@ -89,7 +78,6 @@ type State struct {
 	LastActivityAt   string `json:"last_activity_at,omitempty"`
 }
 
-// Item represents a canonical row in chat_items.
 type Item struct {
 	SessionID         string    `json:"session_id"`
 	Epoch             string    `json:"epoch"`
@@ -109,7 +97,6 @@ type Item struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
-// TextTail represents a row in chat_text_tail.
 type TextTail struct {
 	SessionID   string
 	Epoch       string
@@ -123,7 +110,6 @@ type TextTail struct {
 	TurnItemID  string
 }
 
-// Event represents a forward catch-up row in chat_events.
 type Event struct {
 	SessionID   string
 	Epoch       string
@@ -132,7 +118,6 @@ type Event struct {
 	SavedAt     time.Time
 }
 
-// CommandReceipt represents an idempotent IPC command receipt in chat_command_receipts.
 type CommandReceipt struct {
 	OperationID   string
 	CallerKey     string
@@ -145,7 +130,6 @@ type CommandReceipt struct {
 	AcceptedAt    time.Time
 }
 
-// OutlineCache represents a cached MessageRail outline in chat_outline_cache.
 type OutlineCache struct {
 	SessionID      string
 	Epoch          string
@@ -155,13 +139,11 @@ type OutlineCache struct {
 	OutlineJSON    string
 }
 
-// Cursor identifies a journal position within a session epoch.
 type Cursor struct {
 	Epoch    string `json:"epoch"`
 	Sequence int64  `json:"sequence"`
 }
 
-// HistoryPageRequest configures a single-transaction journal history read.
 type HistoryPageRequest struct {
 	Epoch          string
 	BeforeSequence int64
@@ -169,7 +151,6 @@ type HistoryPageRequest struct {
 	BudgetBytes    int
 }
 
-// SubagentRosterEntry summarizes a subagent discovered in the session epoch.
 type SubagentRosterEntry struct {
 	AgentID        string `json:"agent_id"`
 	ParentRef      string `json:"parent_ref,omitempty"`
@@ -177,7 +158,6 @@ type SubagentRosterEntry struct {
 	LifecycleState string `json:"lifecycle_state,omitempty"`
 }
 
-// HistoryPage is the single-transaction response for initial or upward paging.
 type HistoryPage struct {
 	Epoch          string                `json:"epoch"`
 	HeadCursor     Cursor                `json:"head_cursor"`
@@ -188,7 +168,6 @@ type HistoryPage struct {
 	SubagentRoster []SubagentRosterEntry `json:"subagent_roster,omitempty"`
 }
 
-// FormatTime renders t in TimestampLayout UTC.
 func FormatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -210,7 +189,6 @@ func ParseTime(raw string) time.Time {
 	return time.Time{}
 }
 
-// NullableText returns nil when v is empty, or v otherwise, for nullable SQLite TEXT columns.
 func NullableText(v string) any {
 	if v == "" {
 		return nil

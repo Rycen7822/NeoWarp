@@ -23,7 +23,6 @@ type ToolTracker struct {
 	limited     bool
 }
 
-// NewToolTracker creates an initialized ToolTracker.
 func NewToolTracker() *ToolTracker {
 	return &ToolTracker{
 		pending: make(map[string]pendingToolCall),

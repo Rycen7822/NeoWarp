@@ -230,7 +230,6 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $scriptDir '..\..')).ProviderPath
 $goArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'amd64' }
 
-# Verify UPSTREAM.json and mygo-plugin.json agree on pinned Ghostty hashes.
 Push-Location -LiteralPath $repoRoot
 try {
     & go run ./scripts/ci/check_ghostty_manifest.go
@@ -262,7 +261,6 @@ New-Item -ItemType Directory -Path $verDir -Force | Out-Null
 New-Item -ItemType Directory -Path $archSubDir -Force | Out-Null
 New-Item -ItemType Directory -Path $bootstrapOutDir -Force | Out-Null
 
-# Build shim + 4 Windows Go binaries + embedded static Linux neowarp-runner.
 $shimExe = Join-Path $resolvedStageDir 'neowarp.exe'
 $appExe = Join-Path $verDir 'neowarp.exe'
 $daemonExe = Join-Path $verDir 'neowarpd.exe'
@@ -285,7 +283,6 @@ Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-runner' `
 
 Assert-StaticLinuxElf -ElfPath $linuxRunnerBin
 
-# Run zero-WebView gate on all built Windows executables.
 $noWebViewScript = Join-Path $repoRoot 'scripts\ci\check_no_webview.ps1'
 foreach ($winBin in @($shimExe, $appExe, $daemonExe, $runnerExe, $ptyRunnerExe)) {
     & $noWebViewScript -BinaryPath $winBin
@@ -294,7 +291,6 @@ foreach ($winBin in @($shimExe, $appExe, $daemonExe, $runnerExe, $ptyRunnerExe))
     }
 }
 
-# Stage verified ghostty-vt.dll, MIT ConPTY runtime, icon, bootstrap scripts, and licenses.
 $stagedGhostty = Join-Path $verDir $ghostty.Name
 Copy-Item -LiteralPath $ghostty.Path -Destination $stagedGhostty -Force
 
@@ -337,7 +333,6 @@ foreach ($entry in $licenseMap) {
     Copy-Item -LiteralPath $entry.Src -Destination $entry.Dst -Force
 }
 
-# Re-verify staged ghostty-vt.dll digest after copy and write deterministic SHA256SUMS.txt.
 $stagedGhosttyHash = Get-LowerSha256 -FilePath $stagedGhostty
 if ($stagedGhosttyHash -ne $ghostty.Sha256) {
     throw "Staged ghostty-vt.dll hash mismatch after copy!"
@@ -356,7 +351,6 @@ foreach ($pf in $payloadFiles) {
 $sumsPath = Join-Path $verDir 'SHA256SUMS.txt'
 Write-Utf8NoBomLF -FilePath $sumsPath -Text (($sumLines -join "`n") + "`n")
 
-# Write {StageDir}\current.json with verified digests.
 $appExeHash = Get-LowerSha256 -FilePath $appExe
 $conptyHash = Get-LowerSha256 -FilePath $stagedConPTY
 $pointerObj = [ordered]@{
@@ -374,7 +368,6 @@ $pointerObj = [ordered]@{
 $currentJsonPath = Join-Path $resolvedStageDir 'current.json'
 Write-Utf8NoBomLF -FilePath $currentJsonPath -Text (($pointerObj | ConvertTo-Json -Depth 4) + "`n")
 
-# Smoke-test staged shim verification & version pass-through on native x64 host.
 if ($Arch -eq 'x64') {
     $shimInfo = (& $shimExe --shim-info --app-root $resolvedStageDir | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($shimInfo)) {

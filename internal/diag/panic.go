@@ -30,10 +30,8 @@ const (
 // ErrInvalidCrashKind is returned when WriteReport receives an unknown CrashKind.
 var ErrInvalidCrashKind = errors.New("diag: invalid crash kind")
 
-// ReporterOption customizes FileReporter construction.
 type ReporterOption func(*FileReporter)
 
-// WithAppVersion sets the application version recorded in crash reports.
 func WithAppVersion(version string) ReporterOption {
 	return func(r *FileReporter) {
 		r.appVersion = strings.TrimSpace(version)
@@ -125,12 +123,10 @@ func NewFileReporter(dataDir string, opts ...ReporterOption) (*FileReporter, err
 	return r, nil
 }
 
-// CrashDir returns the isolated directory where crash reports and minidumps are written.
 func (r *FileReporter) CrashDir() string {
 	return r.crashDir
 }
 
-// Sanitizer returns the active Sanitizer used by this reporter.
 func (r *FileReporter) Sanitizer() Sanitizer {
 	return r.sanitizer
 }

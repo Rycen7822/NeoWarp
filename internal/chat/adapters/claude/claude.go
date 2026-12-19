@@ -36,7 +36,6 @@ const (
 	MinAwaitInitializeVersion = "2.1.326"
 )
 
-// Claude adapter sentinel errors.
 var (
 	ErrBuiltInCommandBlocked = errors.New("claude: built-in /clear, /reset, and /new are blocked in structured chat")
 	ErrInvalidLaunchArg      = errors.New("claude: invalid launch argument")
@@ -86,7 +85,6 @@ func NeedsUserInteraction(toolName string, requiresUserInteraction bool) bool {
 	return claudeUserAnsweredTools[toolName] || requiresUserInteraction
 }
 
-// IsBlockedBuiltInCommand reports whether prompt begins with /clear, /reset, or /new.
 func IsBlockedBuiltInCommand(prompt string) bool {
 	fields := strings.Fields(strings.TrimSpace(prompt))
 	if len(fields) == 0 {
@@ -149,8 +147,6 @@ func FilterLaunchArgs(tokens []string) (extra []string, addDirs []string, err er
 	return extra, addDirs, nil
 }
 
-// BuildLaunchArgs constructs the pure-Go Claude stream-json CLI argv including
-// version-gated flags, rewind fork flags, and read-only/tool-free restrictions.
 func BuildLaunchArgs(cfg adapters.SessionConfig) ([]string, error) {
 	extra, extraDirs, err := FilterLaunchArgs(cfg.ExtraArgs)
 	if err != nil {
@@ -276,12 +272,10 @@ func BuildUserMessage(req adapters.PromptRequest, sessionID string) (map[string]
 	return msg, nil
 }
 
-// Adapter implements adapters.Adapter for pure-Go Claude Code stream-json.
 type Adapter struct {
 	Command string
 }
 
-// Descriptor returns the Claude adapter's protocol tier and capability matrix.
 func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	return rpcv1.AgentDescriptor{
 		AdapterID:           "claude-stream-json",
@@ -324,7 +318,6 @@ type inboundCancel struct {
 	cancel context.CancelFunc
 }
 
-// Session manages one pure-Go Claude Code stream-json NDJSON process.
 type Session struct {
 	peer          *jsonlrpc.Peer
 	proc          *procutil.JobProcess
@@ -342,7 +335,6 @@ type Session struct {
 	inbound   map[string]*inboundCancel
 }
 
-// Open spawns Claude Code in stream-json mode and completes the initialize control handshake.
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
 	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "claude")
 	args, err := BuildLaunchArgs(cfg)
@@ -369,7 +361,6 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	return sess, nil
 }
 
-// OpenWithStream attaches a Claude stream-json Session to an open NDJSON pipe pair.
 func OpenWithStream(
 	ctx context.Context,
 	r io.Reader,
@@ -471,7 +462,6 @@ func wrapStdioCommand(command string, args []string, goos string) (string, []str
 	return command, cp
 }
 
-// SessionID returns the observed Claude session_id.
 func (s *Session) SessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -522,13 +512,11 @@ func (s *Session) Send(_ context.Context, req adapters.PromptRequest) error {
 	return s.peer.SendRaw(msg)
 }
 
-// Interrupt sends Claude's interrupt control_request.
 func (s *Session) Interrupt(ctx context.Context) error {
 	_, err := s.ControlRequest(ctx, "interrupt", map[string]any{"cancelQueued": true})
 	return err
 }
 
-// SetModel invokes Claude's set_model control_request.
 func (s *Session) SetModel(ctx context.Context, model, _ string) error {
 	if strings.TrimSpace(model) == "" {
 		return nil
@@ -537,7 +525,6 @@ func (s *Session) SetModel(ctx context.Context, model, _ string) error {
 	return err
 }
 
-// SetPermissionMode invokes Claude's set_permission_mode control_request.
 func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.PermissionMode) error {
 	if s.cfg.ReadOnlyMode != adapters.ReadOnlyNone {
 		return ErrReadOnlyModeLocked
@@ -553,7 +540,6 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	return nil
 }
 
-// Close closes the NDJSON peer and terminates the Claude child process tree.
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
 	if s.sessionCancel != nil {

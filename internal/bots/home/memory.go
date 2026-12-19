@@ -46,9 +46,7 @@ var (
 	reFenceLine  = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
 	reMultiSpace = regexp.MustCompile(`\s+`)
 
-	// ErrHistoryNotFound indicates the requested bot_memory_history ID does not exist.
-	ErrHistoryNotFound = errors.New("bots/home: memory history entry not found")
-	// ErrHistoryNotUndoable indicates the history entry cannot be undone.
+	ErrHistoryNotFound    = errors.New("bots/home: memory history entry not found")
 	ErrHistoryNotUndoable = errors.New("bots/home: memory history entry is not undoable")
 )
 
@@ -67,13 +65,11 @@ type MemoryLine struct {
 	After string `json:"after,omitempty"`
 }
 
-// MemoryChange captures facts added and removed between two MEMORY.md snapshots.
 type MemoryChange struct {
 	Added   []MemoryLine `json:"added,omitempty"`
 	Removed []MemoryLine `json:"removed,omitempty"`
 }
 
-// Empty reports whether neither added nor removed facts are present.
 func (c MemoryChange) Empty() bool {
 	return len(c.Added) == 0 && len(c.Removed) == 0
 }
@@ -576,7 +572,6 @@ func buildTopicsDeltaNotice(agent string, had, now map[string]TopicSnapshot) str
 	return strings.Join(out, "\n")
 }
 
-// MemoryAuthor identifies who performed a recorded MEMORY.md mutation.
 type MemoryAuthor struct {
 	Kind      string `json:"kind"`
 	SessionID string `json:"session_id,omitempty"`
@@ -596,7 +591,6 @@ type MemoryHistoryEntry struct {
 	CreatedAt  time.Time    `json:"created_at"`
 }
 
-// ReconcileRequest supplies turn-end inputs for ReconcileAfterTurn.
 type ReconcileRequest struct {
 	BotID            string
 	Folder           string
@@ -606,7 +600,6 @@ type ReconcileRequest struct {
 	ConcurrentPeers  int
 }
 
-// ReconcileResult summarizes turn-end MEMORY.md reconciliation and chat receipt.
 type ReconcileResult struct {
 	Text        string
 	Version     int64

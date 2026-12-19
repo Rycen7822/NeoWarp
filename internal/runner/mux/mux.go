@@ -19,7 +19,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
 
-// Mux lifecycle and protocol errors.
 var (
 	ErrClosed            = errors.New("mux: connection closed")
 	ErrControlOversize   = errors.New("mux: control message exceeds MaxControlBytes")
@@ -27,7 +26,6 @@ var (
 	ErrInvalidResponseID = errors.New("mux: response missing id")
 )
 
-// Default mux limits.
 const (
 	DefaultMaxControlBytes       = runnerv1.MaxFrameBytes
 	DefaultMaxConcurrentRequests = 32
@@ -175,7 +173,6 @@ func New(rwc io.ReadWriteCloser, opts Options) *Mux {
 	}
 }
 
-// Handle registers a request handler for method.
 func (m *Mux) Handle(method string, fn HandlerFunc) {
 	m.handlerMu.Lock()
 	m.handlers[method] = fn
@@ -183,7 +180,6 @@ func (m *Mux) Handle(method string, fn HandlerFunc) {
 	m.handlerMu.Unlock()
 }
 
-// HandleStream registers a streaming request handler for method.
 func (m *Mux) HandleStream(method string, fn StreamHandlerFunc) {
 	m.handlerMu.Lock()
 	m.streamHandler[method] = fn
@@ -191,7 +187,6 @@ func (m *Mux) HandleStream(method string, fn StreamHandlerFunc) {
 	m.handlerMu.Unlock()
 }
 
-// HandleNotification registers a notification handler for method.
 func (m *Mux) HandleNotification(method string, fn NotificationFunc) {
 	m.handlerMu.Lock()
 	m.notifHandler[method] = fn

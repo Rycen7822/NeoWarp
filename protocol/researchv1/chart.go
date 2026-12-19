@@ -7,13 +7,11 @@ import (
 	"strings"
 )
 
-// Chart validation errors.
 var (
 	ErrInvalidChartSpec        = errors.New("researchv1: invalid chart spec")
 	ErrForbiddenWebViewContent = errors.New("researchv1: webview/html/js content is forbidden")
 )
 
-// SeriesKind selects a native chart series renderer (zero WebView).
 type SeriesKind string
 
 const (
@@ -22,7 +20,6 @@ const (
 	SeriesScatter SeriesKind = "scatter"
 )
 
-// Valid reports whether k is a supported native series kind.
 func (k SeriesKind) Valid() bool {
 	switch k {
 	case SeriesLine, SeriesBar, SeriesScatter:
@@ -31,7 +28,6 @@ func (k SeriesKind) Valid() bool {
 	return false
 }
 
-// AxisScale configures linear or logarithmic scaling on a chart axis.
 type AxisScale string
 
 const (
@@ -39,12 +35,10 @@ const (
 	AxisLog    AxisScale = "log"
 )
 
-// Valid reports whether s is a supported axis scale.
 func (s AxisScale) Valid() bool {
 	return s == AxisLinear || s == AxisLog
 }
 
-// MarkerAxis identifies which axis a BaselineMarker is anchored to.
 type MarkerAxis string
 
 const (
@@ -52,7 +46,6 @@ const (
 	MarkerAxisY MarkerAxis = "y"
 )
 
-// Valid reports whether a is a valid marker axis.
 func (a MarkerAxis) Valid() bool {
 	return a == MarkerAxisX || a == MarkerAxisY
 }
@@ -66,12 +59,10 @@ const (
 	ArtifactFormatSVG ArtifactImageFormat = "svg"
 )
 
-// Valid reports whether f is a permitted static image fallback format.
 func (f ArtifactImageFormat) Valid() bool {
 	return f == ArtifactFormatPNG || f == ArtifactFormatSVG
 }
 
-// ChartRenderMode identifies how the native client renders a ChartSpec.
 type ChartRenderMode string
 
 const (
@@ -79,7 +70,6 @@ const (
 	RenderModeArtifactFallback ChartRenderMode = "artifact_fallback"
 )
 
-// AxisSpec describes one native chart axis with label, unit, and optional bounds.
 type AxisSpec struct {
 	Label      string    `json:"label"`
 	Unit       string    `json:"unit,omitempty"`
@@ -89,7 +79,6 @@ type AxisSpec struct {
 	FormatHint string    `json:"format_hint,omitempty"`
 }
 
-// Validate checks axis invariants and rejects non-finite or inverted bounds.
 func (a AxisSpec) Validate() error {
 	if strings.TrimSpace(a.Label) == "" {
 		return fmt.Errorf("%w: axis label is required", ErrInvalidChartSpec)
@@ -125,7 +114,6 @@ type ChartPoint struct {
 	NonFinite bool     `json:"non_finite,omitempty"`
 }
 
-// Validate checks point finiteness and consistency with NonFinite.
 func (p ChartPoint) Validate() error {
 	if !isFinite(p.X) {
 		return fmt.Errorf("%w: point x must be finite", ErrInvalidChartSpec)
@@ -145,7 +133,6 @@ func (p ChartPoint) Validate() error {
 	return nil
 }
 
-// ChartSeries represents a single line, bar, or scatter series on a ChartSpec.
 type ChartSeries struct {
 	ID         string       `json:"id"`
 	Label      string       `json:"label"`
@@ -156,7 +143,6 @@ type ChartSeries struct {
 	Points     []ChartPoint `json:"points"`
 }
 
-// Validate checks series metadata and all contained points.
 func (s ChartSeries) Validate() error {
 	if strings.TrimSpace(s.ID) == "" {
 		return fmt.Errorf("%w: series id is required", ErrInvalidChartSpec)
@@ -186,7 +172,6 @@ type BaselineMarker struct {
 	IsPrimary bool       `json:"is_primary,omitempty"`
 }
 
-// Validate checks marker identifiers, axis, and value finiteness.
 func (m BaselineMarker) Validate() error {
 	if strings.TrimSpace(m.ID) == "" {
 		return fmt.Errorf("%w: baseline marker id is required", ErrInvalidChartSpec)
@@ -218,8 +203,6 @@ type ArtifactFallback struct {
 	Reason     string              `json:"reason,omitempty"`
 }
 
-// Validate enforces static PNG/SVG-only fallback rules and rejects WebView/HTML/JS
-// paths or invalid checksums.
 func (f ArtifactFallback) Validate() error {
 	if strings.TrimSpace(f.ArtifactID) == "" {
 		return fmt.Errorf("%w: artifact fallback id is required", ErrInvalidChartSpec)
@@ -270,7 +253,6 @@ type ChartSpec struct {
 	ArtifactFallback *ArtifactFallback `json:"artifact_fallback,omitempty"`
 }
 
-// EffectiveMode reports whether the chart renders natively or via static image fallback.
 func (c ChartSpec) EffectiveMode() ChartRenderMode {
 	if len(c.Series) == 0 && c.ArtifactFallback != nil {
 		return RenderModeArtifactFallback

@@ -15,10 +15,8 @@ import (
 )
 
 const (
-	// DefaultPrecheckTimeout is the default timeout for a --precheck command.
 	DefaultPrecheckTimeout = 60 * time.Second
-	// MaxPrecheckTimeout is the upper bound for a --precheck command timeout.
-	MaxPrecheckTimeout = 600 * time.Second
+	MaxPrecheckTimeout     = 600 * time.Second
 	// DefaultMaxPrecheckOutputBytes caps captured stdout/stderr tail per stream.
 	DefaultMaxPrecheckOutputBytes = 16000
 )

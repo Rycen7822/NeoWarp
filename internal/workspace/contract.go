@@ -20,7 +20,6 @@ const (
 	HostRemote HostKind = "remote"
 )
 
-// Valid reports whether k is one of the frozen host kinds.
 func (k HostKind) Valid() bool {
 	switch k {
 	case HostLocal, HostWSL, HostRemote:
@@ -44,10 +43,8 @@ type Host struct {
 	Distro string `json:"distro,omitempty"`
 }
 
-// ErrInvalidHost reports a Host that violates the contract.
 var ErrInvalidHost = errors.New("workspace: invalid host")
 
-// Validate checks the Host invariants.
 func (h Host) Validate() error {
 	switch {
 	case !h.Kind.Valid():
@@ -137,7 +134,6 @@ const (
 	WatchDirectory
 )
 
-// String returns the wire name of s.
 func (s WatchScope) String() string {
 	switch s {
 	case WatchRepository:
@@ -202,7 +198,6 @@ type ReviewContents struct {
 	Current string
 }
 
-// ErrReviewTooLarge and ErrReviewBinary report bounded-read rejections.
 var (
 	ErrReviewTooLarge = errors.New("workspace: file is too large to display")
 	ErrReviewBinary   = errors.New("workspace: binary file")

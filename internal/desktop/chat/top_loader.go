@@ -8,9 +8,8 @@ import (
 
 const (
 	// TopPrefetchThresholdPX starts prefetching older history within 600px of top.
-	TopPrefetchThresholdPX float32 = 600
-	// DefaultHistoryPageItems is the default backward history page size.
-	DefaultHistoryPageItems = 40
+	TopPrefetchThresholdPX  float32 = 600
+	DefaultHistoryPageItems         = 40
 	// MaxHistoryPageItems honors MyGo virtual.go's near=1000 anchor ceiling.
 	MaxHistoryPageItems = 200
 	// MaxAutoBackfillPages caps consecutive automatic backfills against loops.

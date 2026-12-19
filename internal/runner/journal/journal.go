@@ -24,8 +24,7 @@ var (
 	ErrInvalidRecord = errors.New("journal: invalid record")
 	// ErrCorruptJournal reports a corrupt record found before the trailing line during replay.
 	ErrCorruptJournal = errors.New("journal: corrupt committed record")
-	// ErrJournalClosed reports operations attempted after Close.
-	ErrJournalClosed = errors.New("journal: closed")
+	ErrJournalClosed  = errors.New("journal: closed")
 )
 
 // ProcessInspector queries the execution host for the live identity of a PID.
@@ -35,25 +34,20 @@ type ProcessInspector interface {
 	Lookup(ctx context.Context, pid int) (runner.ProcessIdentity, bool, error)
 }
 
-// ProcessInspectorFunc adapts a function to ProcessInspector.
 type ProcessInspectorFunc func(ctx context.Context, pid int) (runner.ProcessIdentity, bool, error)
 
-// Lookup invokes f(ctx, pid).
 func (f ProcessInspectorFunc) Lookup(ctx context.Context, pid int) (runner.ProcessIdentity, bool, error) {
 	return f(ctx, pid)
 }
 
-// OSProcessInspector returns the platform-native ProcessInspector.
 func OSProcessInspector() ProcessInspector {
 	return ProcessInspectorFunc(inspectOSProcess)
 }
 
-// InspectProcess returns the live OS ProcessIdentity for pid.
 func InspectProcess(ctx context.Context, pid int) (runner.ProcessIdentity, bool, error) {
 	return inspectOSProcess(ctx, pid)
 }
 
-// CurrentProcessIdentity returns the ProcessIdentity of the current process.
 func CurrentProcessIdentity() (runner.ProcessIdentity, error) {
 	id, alive, err := inspectOSProcess(context.Background(), os.Getpid())
 	if err != nil {
@@ -623,7 +617,6 @@ type MemoryJournal struct {
 
 var _ runner.Journal = (*MemoryJournal)(nil)
 
-// NewMemoryJournal returns an empty MemoryJournal.
 func NewMemoryJournal() *MemoryJournal {
 	return &MemoryJournal{index: newRecordIndex()}
 }
@@ -667,7 +660,6 @@ func (m *MemoryJournal) ListUnfinished(ctx context.Context) ([]runner.JournalRec
 	return m.index.listUnfinished(), nil
 }
 
-// Reconcile reconciles unfinished records in m using inspector.
 func (m *MemoryJournal) Reconcile(ctx context.Context, inspector ProcessInspector) (ReconcileReport, error) {
 	return Reconcile(ctx, m, inspector)
 }

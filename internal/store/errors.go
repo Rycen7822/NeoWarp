@@ -7,15 +7,9 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
 )
 
-// Sentinel errors returned by the SQLite storage engine and repositories.
 var (
-	// ErrClosed is returned when operations are attempted on a closed Store.
-	ErrClosed = errors.New("store: database is closed")
-
-	// ErrNotFound is returned when a requested entity does not exist.
-	ErrNotFound = errors.New("store: record not found")
-
-	// ErrInvalidArgument is returned when caller-supplied fields violate store invariants.
+	ErrClosed          = errors.New("store: database is closed")
+	ErrNotFound        = errors.New("store: record not found")
 	ErrInvalidArgument = errors.New("store: invalid argument")
 
 	// ErrStaleFence is returned when a fenced task or lease update fails CAS verification.
@@ -28,11 +22,8 @@ var (
 	// ErrTaskNotClaimable is returned by ClaimTaskTx when the target task is not queued.
 	ErrTaskNotClaimable = errors.New("store: task is not in queued state")
 
-	// ErrLeaseConflict is returned when an exclusive active/frozen resource lease already exists.
 	ErrLeaseConflict = errors.New("store: resource already holds an active or frozen lease")
-
-	// ErrLowDiskSpace is returned when free disk space drops below the configured threshold.
-	ErrLowDiskSpace = errors.New("store: insufficient free disk space")
+	ErrLowDiskSpace  = errors.New("store: insufficient free disk space")
 
 	// ErrUnsupportedSchemaVersion is returned when opening a DB created by a newer binary.
 	ErrUnsupportedSchemaVersion = migrations.ErrUnknownSchemaVersion
@@ -43,6 +34,5 @@ var (
 	// ErrBackupFailed is returned when a stop-write backup fails consistency checks.
 	ErrBackupFailed = errors.New("store: backup failed")
 
-	// ErrRestoreVerificationFailed is returned when a backup archive fails verification.
 	ErrRestoreVerificationFailed = errors.New("store: restore verification failed")
 )

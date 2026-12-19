@@ -45,7 +45,6 @@ type GrantItem struct {
 	ExpiresAt        time.Time
 }
 
-// State holds the reactive MyGo signals backing the native Approval Panel.
 type State struct {
 	Pending      *ui.Signal[[]RequestItem]
 	ActiveGrants *ui.Signal[[]GrantItem]
@@ -56,7 +55,6 @@ type State struct {
 	uiCtx       kit.ContextBinder
 }
 
-// NewState initializes an empty reactive Approval Panel state.
 func NewState() *State {
 	return &State{
 		Pending:      ui.NewSignalFunc([]RequestItem(nil), nil),
@@ -96,7 +94,6 @@ func (s *State) Post(fn func()) bool {
 	return s.uiCtx.Post(fn)
 }
 
-// HasMountedContext reports whether a live mount binding is currently attached.
 func (s *State) HasMountedContext() bool {
 	if s == nil {
 		return false
@@ -136,7 +133,6 @@ func (s *State) applyPending(items []RequestItem) {
 	}
 }
 
-// SetActiveGrants replaces the active approval grant list.
 func (s *State) SetActiveGrants(grants []GrantItem) {
 	if s == nil {
 		return
@@ -149,7 +145,6 @@ func (s *State) applyActiveGrants(grants []GrantItem) {
 	s.ActiveGrants.Set(cp)
 }
 
-// SelectRequest selects a pending request by ID if present.
 func (s *State) SelectRequest(requestID string) {
 	if s == nil {
 		return
@@ -157,7 +152,6 @@ func (s *State) SelectRequest(requestID string) {
 	s.runSerialized(func() { s.SelectedID.Set(strings.TrimSpace(requestID)) })
 }
 
-// SetNotice sets a transient status banner message.
 func (s *State) SetNotice(msg string) {
 	if s == nil {
 		return
@@ -265,7 +259,6 @@ func (s *State) syncFromEngine(eng *policy.Engine) {
 	})
 }
 
-// RiskBadgeTone maps a policy.Level to a semantic kit.BadgeTone.
 func RiskBadgeTone(level policy.Level) kit.BadgeTone {
 	switch level {
 	case policy.LevelL3:
@@ -279,7 +272,6 @@ func RiskBadgeTone(level policy.Level) kit.BadgeTone {
 	}
 }
 
-// RiskBadgeText formats a concise human-readable risk label.
 func RiskBadgeText(level policy.Level) string {
 	switch level {
 	case policy.LevelL3:
@@ -295,8 +287,6 @@ func RiskBadgeText(level policy.Level) string {
 	}
 }
 
-// FormatInvalidationWarning returns a clear operator-facing warning for an
-// approval grant invalidation reason.
 func FormatInvalidationWarning(reason policy.InvalidationReason) string {
 	switch reason {
 	case policy.InvalidatePlanEscalation:

@@ -9,10 +9,8 @@ var (
 	// ErrInvalidPID is returned when a non-positive PID or zero process handle
 	// is supplied to Job.AssignProcess or Job.AssignHandle.
 	ErrInvalidPID = errors.New("procutil: invalid process id")
-	// ErrJobClosed is returned when assigning to an already-closed Job.
-	ErrJobClosed = errors.New("procutil: job is closed")
-	// ErrNilCmd is returned when StartInJob receives a nil *exec.Cmd.
-	ErrNilCmd = errors.New("procutil: nil exec.Cmd")
+	ErrJobClosed  = errors.New("procutil: job is closed")
+	ErrNilCmd     = errors.New("procutil: nil exec.Cmd")
 )
 
 // JobStartOptions configures cross-platform process-tree launch via StartInJob.
@@ -42,7 +40,6 @@ func (p *JobProcess) PID() int {
 	return p.Cmd.Process.Pid
 }
 
-// Wait waits for the started command to exit.
 func (p *JobProcess) Wait() error {
 	if p == nil || p.Cmd == nil {
 		return ErrNilCmd

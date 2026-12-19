@@ -26,9 +26,7 @@ const (
 )
 
 var (
-	// ErrConnClosed is returned when calling or notifying on a closed LSP connection.
-	ErrConnClosed = errors.New("lsp: connection closed")
-	// ErrMessageTooLarge is returned when an incoming/outgoing frame exceeds MaxMessageBytes.
+	ErrConnClosed      = errors.New("lsp: connection closed")
 	ErrMessageTooLarge = errors.New("lsp: message exceeds maximum size")
 )
 
@@ -39,7 +37,6 @@ type RPCError struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// Error implements error.
 func (e *RPCError) Error() string {
 	if e == nil {
 		return ""
@@ -84,7 +81,6 @@ type JSONRPCConn struct {
 
 var _ workspace.LSPConn = (*JSONRPCConn)(nil)
 
-// JSONRPCConnOptions configures a JSONRPCConn.
 type JSONRPCConnOptions struct {
 	MaxMessageBytes int
 	OnNotification  NotificationHandler

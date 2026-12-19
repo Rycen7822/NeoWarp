@@ -12,7 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 )
 
-// CreateGoal inserts a new durable goal into the goals table.
 func (s *Store) CreateGoal(ctx context.Context, g domain.Goal) error {
 	if err := g.Validate(); err != nil {
 		return err
@@ -52,7 +51,6 @@ func (s *Store) GetGoal(ctx context.Context, goalID string) (domain.Goal, error)
 	return queryOne(ctx, s, selectGoalSQL+` WHERE goal_id = ?`, scanGoal, goalID)
 }
 
-// ListGoals queries goals filtered by workspace and/or state.
 func (s *Store) ListGoals(ctx context.Context, filter GoalFilter) ([]domain.Goal, error) {
 	var conds []string
 	var args []any
@@ -68,7 +66,6 @@ func (s *Store) ListGoals(ctx context.Context, filter GoalFilter) ([]domain.Goal
 	return queryAll(ctx, s, "list goals", query, scanGoal, args...)
 }
 
-// UpdateGoalState transitions a goal's state.
 func (s *Store) UpdateGoalState(ctx context.Context, goalID string, state domain.GoalState) error {
 	if !state.Valid() {
 		return fmt.Errorf("%w: invalid goal state %q", ErrInvalidArgument, state)
@@ -227,12 +224,10 @@ const selectOperationSQL = `
 	       external_entity_id, result_json, error_message, created_at, updated_at
 	FROM operations`
 
-// GetOperation reads an operation record by operation_id.
 func (s *Store) GetOperation(ctx context.Context, operationID string) (Operation, error) {
 	return queryOne(ctx, s, selectOperationSQL+` WHERE operation_id = ?`, scanOperation, operationID)
 }
 
-// UpdateOperationState updates an operation's lifecycle state and outcome fields.
 func (s *Store) UpdateOperationState(
 	ctx context.Context,
 	operationID string,
@@ -312,7 +307,6 @@ func resolveCanonicalPayload(
 	return string(raw), computedHash, nil
 }
 
-// CreateTask inserts a new durable task record.
 func (s *Store) CreateTask(ctx context.Context, t TaskRecord) error {
 	if err := t.Task.Validate(); err != nil {
 		return err
@@ -357,7 +351,6 @@ func (s *Store) GetTask(ctx context.Context, taskID string) (TaskRecord, error) 
 	return queryOne(ctx, s, selectTaskSQL+` WHERE task_id = ?`, scanTask, taskID)
 }
 
-// ListTasks queries tasks filtered by goal, state(s), and/or wakeup deadline.
 func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskRecord, error) {
 	var conds []string
 	var args []any
@@ -927,7 +920,6 @@ const selectTaskAttemptSQL = `
 	       exit_code, error_message, started_at, finished_at
 	FROM task_attempts`
 
-// GetTaskAttempt reads a single task attempt by attempt_id.
 func (s *Store) GetTaskAttempt(ctx context.Context, attemptID string) (TaskAttempt, error) {
 	return queryOne(ctx, s, selectTaskAttemptSQL+` WHERE attempt_id = ?`, scanTaskAttempt, attemptID)
 }
@@ -938,7 +930,6 @@ func (s *Store) ListTaskAttempts(ctx context.Context, taskID string) ([]TaskAtte
 	return queryAll(ctx, s, "list task attempts", query, scanTaskAttempt, taskID)
 }
 
-// UpdateTaskAttempt updates provenance and completion fields of a task attempt.
 func (s *Store) UpdateTaskAttempt(ctx context.Context, a TaskAttempt) error {
 	if strings.TrimSpace(a.AttemptID) == "" {
 		return fmt.Errorf("%w: attempt_id is required", ErrInvalidArgument)
@@ -985,12 +976,10 @@ const selectLeaseSQL = `
 	       fence_token, state, acquired_at, deadline_at, released_at
 	FROM leases`
 
-// GetLease reads a lease by lease_id.
 func (s *Store) GetLease(ctx context.Context, leaseID string) (Lease, error) {
 	return queryOne(ctx, s, selectLeaseSQL+` WHERE lease_id = ?`, scanLease, leaseID)
 }
 
-// ListLeases queries leases filtered by task, resource, state, or expiry.
 func (s *Store) ListLeases(ctx context.Context, filter LeaseFilter) ([]Lease, error) {
 	var conds []string
 	var args []any
@@ -1158,7 +1147,6 @@ const selectOutboxSQL = `
 	       payload_json, status, dispatched_at, created_at, updated_at
 	FROM outbox`
 
-// GetOutbox reads a single outbox entry by outbox_id.
 func (s *Store) GetOutbox(ctx context.Context, outboxID int64) (OutboxEntry, error) {
 	return queryOne(ctx, s, selectOutboxSQL+` WHERE outbox_id = ?`, scanOutbox, outboxID)
 }
@@ -1183,7 +1171,6 @@ func (s *Store) ListOutbox(ctx context.Context, filter OutboxFilter) ([]OutboxEn
 	return queryAll(ctx, s, "list outbox", query, scanOutbox, args...)
 }
 
-// UpdateOutboxStatus transitions an outbox entry's status.
 func (s *Store) UpdateOutboxStatus(
 	ctx context.Context, outboxID int64, status OutboxStatus, dispatchedAt *time.Time,
 ) error {

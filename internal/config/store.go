@@ -99,7 +99,6 @@ func NewDefaultFileStore() (*FileStore, error) {
 	return NewFileStore("")
 }
 
-// DataDir returns the root directory managed by this FileStore.
 func (s *FileStore) DataDir() string {
 	return s.dir
 }

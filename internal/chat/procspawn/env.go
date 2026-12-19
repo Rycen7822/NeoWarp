@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// EnvLookup returns the first matching value for key in an environ slice.
 func EnvLookup(env []string, key string, caseInsensitive bool) (string, bool) {
 	for _, entry := range env {
 		eq := strings.IndexByte(entry, '=')

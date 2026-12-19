@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// SidebarProps configures the left-sidebar Bots collapsible tree.
 type SidebarProps struct {
 	Tokens kit.Tokens
 	Module *Module

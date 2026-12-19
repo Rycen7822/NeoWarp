@@ -42,12 +42,9 @@ const (
 )
 
 var (
-	// ErrTidyUpMemoryChanged indicates live MEMORY.md diverged from the snapshot before apply.
 	ErrTidyUpMemoryChanged = errors.New("bots/maintenance: MEMORY.md changed before tidy-up apply")
-	// ErrTidyUpInvalidOps indicates the model reply did not contain a single valid JSON op array.
-	ErrTidyUpInvalidOps = errors.New("bots/maintenance: tidy-up reply did not contain one JSON array")
-	// ErrTidyUpAllSkipped indicates every operation in the tidy-up reply was skipped due to errors.
-	ErrTidyUpAllSkipped = errors.New("bots/maintenance: all tidy-up operations were skipped")
+	ErrTidyUpInvalidOps    = errors.New("bots/maintenance: tidy-up reply did not contain one JSON array")
+	ErrTidyUpAllSkipped    = errors.New("bots/maintenance: all tidy-up operations were skipped")
 
 	reTidyTopicName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 	reKindPrefix    = regexp.MustCompile(`(?i)^(rule|prefers|decided|lesson|fact)(?:\s*\(([^()]{1,40})\))?\s*:\s*`)
@@ -588,7 +585,6 @@ func (c *tidyUpChecker) finish() TidyUpPlan {
 	return c.plan
 }
 
-// TidyUpApplyRequest supplies inputs for ApplyTidyUpOps.
 type TidyUpApplyRequest struct {
 	BotID  string
 	Folder string
@@ -599,7 +595,6 @@ type TidyUpApplyRequest struct {
 	Record *home.MemoryRecord
 }
 
-// TidyUpApplyResult summarizes applied Tidy-Up writes and reversible history metadata.
 type TidyUpApplyResult struct {
 	HistoryID      string
 	MemoryText     string

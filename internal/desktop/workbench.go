@@ -35,8 +35,6 @@ const (
 	LeftBots     LeftPane = "bots"
 )
 
-// Additional P1b right-hand workbench inspector panes alongside PaneEditor/PaneDiff,
-// plus on-demand ADE panes (Declarative, Approvals, Research, Chat, BotHome).
 const (
 	PanePreview     InspectorPane = "preview"
 	PaneReview      InspectorPane = "review"
@@ -265,10 +263,8 @@ func (sh *Shell) closeWorkbench() {
 	}
 }
 
-// PathMapper returns the workspace host path mapper (Windows/UNC/Linux/Clipboard).
 func (sh *Shell) PathMapper() workspace.PathMapper { return sh.wb.mapper }
 
-// GitService returns the workspace GitService (local or WSL-delegated).
 func (sh *Shell) GitService() workspace.GitService { return sh.wb.gitService }
 
 // LSPManager returns the lazy refcounted LSP supervisor (zero startup servers).
@@ -277,10 +273,8 @@ func (sh *Shell) LSPManager() *wslsp.Manager { return sh.wb.lspMgr }
 // WSLSupervisor returns the lazy per-distro WSL runner supervisor.
 func (sh *Shell) WSLSupervisor() *wslrunner.Supervisor { return sh.wb.wslSup }
 
-// LeftSidebarState returns the shared left ResizableSidebar state (Files + Projects).
 func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar }
 
-// LeftPane returns the currently active left sidebar view (LeftFiles or LeftProjects).
 func (sh *Shell) LeftPane() LeftPane { return sh.wb.leftPane.Peek() }
 
 func (sh *Shell) selectLeftPane(pane LeftPane) bool {
@@ -345,13 +339,10 @@ func (sh *Shell) ToggleGitReview() {
 	}
 }
 
-// ToolbeltState returns the bottom on-demand CLI Agent Toolbelt & Rich Input state.
 func (sh *Shell) ToolbeltState() *toolbelt.State { return sh.wb.toolbeltState }
 
-// PreviewState returns the right-hand bounded text/image preview panel state.
 func (sh *Shell) PreviewState() *preview.PanelState { return sh.wb.previewState }
 
-// ReviewState returns the right-hand Dual-View Git Review panel state.
 func (sh *Shell) ReviewState() *review.PanelState { return sh.wb.reviewState }
 
 // ADE returns the on-demand desktop ADE module host (zero startup overhead).
@@ -419,7 +410,6 @@ func (sh *Shell) OpenResearchWorkbench() *research.WorkbenchState {
 	return rwb
 }
 
-// OpenDeclarativePane activates the right-hand Declarative Views pane.
 func (sh *Shell) OpenDeclarativePane() *DeclarativeHost {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return nil
@@ -429,7 +419,6 @@ func (sh *Shell) OpenDeclarativePane() *DeclarativeHost {
 	return dh
 }
 
-// OpenApprovalsPane activates the right-hand L2/L3 Approvals Panel pane.
 func (sh *Shell) OpenApprovalsPane() {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return

@@ -43,7 +43,6 @@ type RegisterRequest struct {
 	AllowOverwrite  bool
 }
 
-// RegistryOption configures a Registry instance.
 type RegistryOption func(*Registry)
 
 // WithHashBufferSize sets the bounded streaming hash buffer size in bytes.

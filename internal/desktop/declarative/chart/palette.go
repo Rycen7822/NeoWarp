@@ -35,7 +35,6 @@ func resolvePalette(p theme.DerivedPalette) theme.DerivedPalette {
 	return p
 }
 
-// ResolveChartColors derives all chart chrome colors strictly from palette.
 func ResolveChartColors(p theme.DerivedPalette) ChartColors {
 	p = resolvePalette(p)
 	return ChartColors{

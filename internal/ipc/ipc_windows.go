@@ -176,7 +176,6 @@ type NamedPipeListener struct {
 	inspectHandle windows.Handle
 }
 
-// Listen binds the Windows Named Pipe described by ep.
 func Listen(ep Endpoint) (Listener, error) {
 	if ep.Kind == "" {
 		ep.Kind = TransportNamedPipe
@@ -250,12 +249,10 @@ func createPipeInstance(pipeName string, first bool) (windows.Handle, string, er
 	return h, sddl, nil
 }
 
-// Endpoint returns the listener's Named Pipe endpoint metadata.
 func (l *NamedPipeListener) Endpoint() Endpoint {
 	return Endpoint{Kind: TransportNamedPipe, Address: l.pipeName}
 }
 
-// Addr returns the listener's local network address.
 func (l *NamedPipeListener) Addr() net.Addr {
 	return localAddr{network: string(TransportNamedPipe), address: l.pipeName}
 }
@@ -296,7 +293,6 @@ func (l *NamedPipeListener) releaseCloseEvent() {
 	}
 }
 
-// Accept waits for the next client connection on the Named Pipe.
 func (l *NamedPipeListener) Accept() (net.Conn, error) {
 	if !l.acquireCloseEvent() {
 		return nil, net.ErrClosed
@@ -415,7 +411,6 @@ func (l *NamedPipeListener) Close() error {
 	return nil
 }
 
-// Dial connects a JSON-RPC 2.0 client to a local Windows Named Pipe.
 func Dial(ctx context.Context, ep Endpoint, cfg ClientConfig) (*Client, error) {
 	if ep.Kind == "" {
 		ep.Kind = TransportNamedPipe

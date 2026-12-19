@@ -203,7 +203,6 @@ type TurnFoldInfo struct {
 	Summary     *TurnSummary
 }
 
-// TurnFoldResult holds Layer 2 settled-turn folding results.
 type TurnFoldResult struct {
 	FoldedRowIDs map[string]bool
 	AnchorsByRow map[string]TurnFoldInfo

@@ -17,14 +17,12 @@ func AttachMaximizeSnapSubclass(hwnd uintptr, bounds RectPx) (*MaximizeSnapSubcl
 	return nil, ErrSnapSubclassUnsupported
 }
 
-// SetBounds updates the stored rectangle on a stub handle.
 func (m *MaximizeSnapSubclass) SetBounds(r RectPx) {
 	if m != nil {
 		m.bounds = r
 	}
 }
 
-// Bounds returns the stored rectangle on a stub handle.
 func (m *MaximizeSnapSubclass) Bounds() RectPx {
 	if m == nil {
 		return RectPx{}

@@ -43,7 +43,6 @@ var nvidiaSMIQueryArgs = []string{
 	"--format=csv,noheader,nounits",
 }
 
-// Sentinel errors returned by GPU discovery helpers.
 var (
 	ErrInvalidDistroName = errors.New("gpu: invalid wsl distro name")
 	ErrEmptyProbeOutput  = errors.New("gpu: nvidia-smi returned empty output")
@@ -118,7 +117,6 @@ func (r execCommandRunner) Run(
 	return stdout.buf.Bytes(), nil
 }
 
-// Option configures a Discoverer.
 type Option func(*Discoverer)
 
 // WithCommandRunner injects a deterministic CommandRunner for testing.
@@ -176,7 +174,6 @@ type Discoverer struct {
 	probeTimeout time.Duration
 }
 
-// NewDiscoverer creates a Discoverer with optional command runner overrides.
 func NewDiscoverer(opts ...Option) *Discoverer {
 	d := &Discoverer{
 		nvidiaSMI:    defaultNvidiaSMI,
@@ -199,8 +196,7 @@ func NewDiscoverer(opts ...Option) *Discoverer {
 type DiscoverOptions struct {
 	// HostID identifies the shared physical workstation across Windows and WSL2.
 	// Empty defaults to broker.DefaultLocalHostID.
-	HostID string
-	// SkipWindows skips probing Windows nvidia-smi directly.
+	HostID      string
 	SkipWindows bool
 	// WSLDistros explicitly lists WSL2 distros to probe via wsl.exe -d <distro>.
 	WSLDistros []string
@@ -269,7 +265,6 @@ func (r DiscoveryResult) ResourceIDFor(
 	return "", false
 }
 
-// MappingByResourceID looks up a GPUResourceMapping by canonical resource_id.
 func (r DiscoveryResult) MappingByResourceID(
 	resourceID string,
 ) (broker.GPUResourceMapping, bool) {

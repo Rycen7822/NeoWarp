@@ -7,10 +7,8 @@ import (
 	"unicode/utf16"
 )
 
-// MaxDistroNameLen is the maximum accepted WSL distribution name length.
 const MaxDistroNameLen = 128
 
-// ErrInvalidDistroName indicates an invalid or unsafe WSL distribution name.
 var ErrInvalidDistroName = errors.New("runner: invalid WSL distro name")
 
 // ValidateDistroName rejects empty, flag-like, path-separator, control-char,

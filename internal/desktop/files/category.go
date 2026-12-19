@@ -24,7 +24,6 @@ const (
 	CategoryText    FileCategory = "text"
 )
 
-// AllCategories returns the canonical list of supported file tree categories.
 func AllCategories() []FileCategory {
 	return []FileCategory{
 		CategoryFolder,
@@ -39,8 +38,6 @@ func AllCategories() []FileCategory {
 	}
 }
 
-// ClassifyFile assigns a semantic FileCategory based on directory flag,
-// basename, and extension.
 func ClassifyFile(name string, isDir bool) FileCategory {
 	if isDir {
 		return CategoryFolder
@@ -106,7 +103,6 @@ func IconName(cat FileCategory, expanded bool) string {
 	}
 }
 
-// IconSVG resolves the cached MyGo *ui.SVG for cat via icons.Lookup.
 func IconSVG(cat FileCategory, expanded bool) (*ui.SVG, bool) {
 	return icons.Lookup(IconName(cat, expanded))
 }

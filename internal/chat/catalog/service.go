@@ -58,7 +58,6 @@ type Service struct {
 	flights       map[string]*probeFlight
 }
 
-// ServiceOptions configures a catalog Service.
 type ServiceOptions struct {
 	DB             *sql.DB
 	Admission      *Admission
@@ -67,7 +66,6 @@ type ServiceOptions struct {
 	MaxPersisted   int
 }
 
-// NewService creates a catalog Service backed by chat_model_catalog in opts.DB.
 func NewService(opts ServiceOptions) (*Service, error) {
 	if opts.DB == nil {
 		return nil, fmt.Errorf("%w: db is required", ErrInvalidArgument)

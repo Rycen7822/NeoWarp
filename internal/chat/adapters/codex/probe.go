@@ -23,7 +23,6 @@ type ModelsCacheStat struct {
 	Size    int64
 }
 
-// ReadModelsCacheStat stats CODEX_HOME/models_cache.json when present.
 func ReadModelsCacheStat(home string) *ModelsCacheStat {
 	if strings.TrimSpace(home) == "" {
 		return nil
@@ -35,7 +34,6 @@ func ReadModelsCacheStat(home string) *ModelsCacheStat {
 	return &ModelsCacheStat{ModTime: info.ModTime(), Size: info.Size()}
 }
 
-// ClassifyAccountRead classifies Codex's account/read response.
 func ClassifyAccountRead(resp map[string]any) string {
 	if resp == nil {
 		return "unknown"
@@ -78,7 +76,6 @@ func IsOfflineBundledFallback(accountKind string, usesLocalCatalog bool, before,
 	return !updated && now.Sub(after.ModTime) > modelsCacheTTL
 }
 
-// ProbeArgs returns the isolated short-lived app-server flags for model discovery.
 func ProbeArgs() []string {
 	return []string{
 		"-c", "project_root_markers=[]",
@@ -88,8 +85,6 @@ func ProbeArgs() []string {
 	}
 }
 
-// ProbeModels launches an isolated short-lived Codex app-server and discovers
-// available models, efforts, default model, and offline-fallback status.
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
 	cmdName := adapters.ResolveCommand(a.Command, "codex")
 	home := strings.TrimSpace(scope.AccountKey)
@@ -136,7 +131,6 @@ func defaultCodexHome() string {
 	return ""
 }
 
-// ProbeWithPeer queries account/read and paginated model/list on an open peer.
 func ProbeWithPeer(
 	ctx context.Context,
 	peer *jsonlrpc.Peer,

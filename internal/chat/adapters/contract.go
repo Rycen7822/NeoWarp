@@ -1,5 +1,3 @@
-// Package adapters defines the shared contract and version utilities for
-// NeoWarp's 4 pure-Go structured CLI chat adapters (Codex, Pi, ACP/agy, Claude).
 package adapters
 
 import (
@@ -14,7 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// PermissionMode defines the 5-level structured chat permission ladder.
 type PermissionMode string
 
 const (
@@ -34,7 +31,6 @@ const (
 	ReadOnlyToolFree   ReadOnlyMode = "tool-free"
 )
 
-// ContentPart represents one text or image block sent inside a user prompt.
 type ContentPart struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
@@ -43,7 +39,6 @@ type ContentPart struct {
 	FilePath string `json:"file_path,omitempty"`
 }
 
-// PromptRequest describes one user message, mid-turn steer, or queued follow-up.
 type PromptRequest struct {
 	Text     string        `json:"text,omitempty"`
 	Parts    []ContentPart `json:"parts,omitempty"`
@@ -55,7 +50,6 @@ type PromptRequest struct {
 	FollowUp bool          `json:"follow_up,omitempty"`
 }
 
-// EventKind classifies normalized structured events emitted by a LiveSession.
 type EventKind string
 
 const (
@@ -72,7 +66,6 @@ const (
 	EventSessionLost   EventKind = "session_lost"
 )
 
-// TokenUsage carries normalized context window and token usage metrics.
 type TokenUsage struct {
 	InputTokens      int64 `json:"input_tokens,omitempty"`
 	OutputTokens     int64 `json:"output_tokens,omitempty"`
@@ -83,7 +76,6 @@ type TokenUsage struct {
 	Stale            bool  `json:"stale,omitempty"`
 }
 
-// SessionEvent is one normalized event emitted by an adapter session.
 type SessionEvent struct {
 	Kind       EventKind       `json:"kind"`
 	SessionID  string          `json:"session_id,omitempty"`
@@ -112,7 +104,6 @@ type InboundRequest struct {
 	Payload                 json.RawMessage `json:"payload,omitempty"`
 }
 
-// InboundDecision is NeoWarp's answer to an InboundRequest.
 type InboundDecision struct {
 	Allow           bool            `json:"allow"`
 	AllowForSession bool            `json:"allow_for_session,omitempty"`
@@ -123,7 +114,6 @@ type InboundDecision struct {
 	FormResponse    map[string]any  `json:"form_response,omitempty"`
 }
 
-// MCPServerSpec describes one MCP server injected into a CLI session.
 type MCPServerSpec struct {
 	Name    string            `json:"name"`
 	URL     string            `json:"url,omitempty"`
@@ -133,7 +123,6 @@ type MCPServerSpec struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-// SessionConfig configures opening or resuming a structured CLI session.
 type SessionConfig struct {
 	Command          string
 	PrefixArgs       []string
@@ -161,7 +150,6 @@ type SessionConfig struct {
 	OnInboundRequest func(context.Context, InboundRequest) (InboundDecision, error)
 }
 
-// LiveSession represents an active structured conversation with one CLI process.
 type LiveSession interface {
 	SessionID() string
 	Send(ctx context.Context, req PromptRequest) error
@@ -171,7 +159,6 @@ type LiveSession interface {
 	Close(ctx context.Context) error
 }
 
-// Adapter is the common contract implemented by Codex, Pi, ACP, and Claude adapters.
 type Adapter interface {
 	Descriptor() rpcv1.AgentDescriptor
 	Open(ctx context.Context, cfg SessionConfig) (LiveSession, error)

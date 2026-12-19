@@ -25,7 +25,6 @@ const (
 	UIActionOfferProposal   UIActionKind = "offer.proposal"
 )
 
-// UIActionStatus reports how UIActionController handled a request.
 type UIActionStatus string
 
 const (
@@ -38,12 +37,10 @@ var (
 	// ErrRendererUnavailable indicates no desktop renderer is attached to open tabs.
 	ErrRendererUnavailable = errors.New("bots/control: desktop renderer unavailable")
 	// ErrUIActionDenied indicates policy.InitiatorKind or path guard denied the UI action.
-	ErrUIActionDenied = errors.New("bots/control: UI action denied by policy")
-	// ErrUnattendedL3Blocked indicates an unattended LevelL3 action is strictly blocked.
+	ErrUIActionDenied      = errors.New("bots/control: UI action denied by policy")
 	ErrUnattendedL3Blocked = errors.New("bots/control: unattended L3 action blocked even with auto-approve")
 )
 
-// UIActionRequest describes one controlled NeoWarp UI or proposal request.
 type UIActionRequest struct {
 	Kind             UIActionKind         `json:"kind"`
 	BotID            string               `json:"bot_id,omitempty"`
@@ -76,15 +73,12 @@ type ConfirmationCard struct {
 	Request UIActionRequest `json:"request"`
 }
 
-// UIActionReceipt is returned by a desktop UIActionExecutor upon execution.
 type UIActionReceipt struct {
 	TabID   string   `json:"tab_id,omitempty"`
 	Focused bool     `json:"focused"`
 	Opened  []string `json:"opened,omitempty"`
 }
 
-// UIActionOutcome reports the final decision, optional execution receipt, or
-// confirmation card from UIActionController.Dispatch.
 type UIActionOutcome struct {
 	Status       UIActionStatus    `json:"status"`
 	AutoApproved bool              `json:"auto_approved"`
@@ -99,15 +93,12 @@ type UIActionExecutor interface {
 	ExecuteUIAction(ctx context.Context, req UIActionRequest) (UIActionReceipt, error)
 }
 
-// UIActionExecutorFunc adapts a function to UIActionExecutor.
 type UIActionExecutorFunc func(ctx context.Context, req UIActionRequest) (UIActionReceipt, error)
 
-// ExecuteUIAction calls f(ctx, req).
 func (f UIActionExecutorFunc) ExecuteUIAction(ctx context.Context, req UIActionRequest) (UIActionReceipt, error) {
 	return f(ctx, req)
 }
 
-// UIActionConfig configures UIActionController behavior.
 type UIActionConfig struct {
 	AutoApproveUIActions func() bool
 	PolicyEngine         *policy.Engine
@@ -126,7 +117,6 @@ type UIActionController struct {
 	nowFn         func() time.Time
 }
 
-// NewUIActionController builds a UIActionController from cfg.
 func NewUIActionController(cfg UIActionConfig) *UIActionController {
 	autoFn := cfg.AutoApproveUIActions
 	if autoFn == nil {

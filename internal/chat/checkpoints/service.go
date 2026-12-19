@@ -30,7 +30,6 @@ type timeoutEntry struct {
 	lastAt time.Time
 }
 
-// NewTimeoutTracker creates a TimeoutTracker with the given cooldown (default 5m).
 func NewTimeoutTracker(cooldown time.Duration) *TimeoutTracker {
 	if cooldown <= 0 {
 		cooldown = TimeoutCooldown
@@ -58,7 +57,6 @@ func (t *TimeoutTracker) ShouldSkip(key string, now time.Time) bool {
 	return true
 }
 
-// NoteTimeout increments the consecutive timeout streak for key.
 func (t *TimeoutTracker) NoteTimeout(key string, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -78,7 +76,6 @@ func (t *TimeoutTracker) NoteTimeout(key string, now time.Time) {
 	t.order = append(t.order, key)
 }
 
-// Clear resets the timeout streak for key after a non-timeout attempt.
 func (t *TimeoutTracker) Clear(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -95,7 +92,6 @@ func (t *TimeoutTracker) removeOrder(key string) {
 	}
 }
 
-// ServiceOptions configures a SQLite-backed checkpoint Service.
 type ServiceOptions struct {
 	DB            *sql.DB
 	Now           func() time.Time
@@ -122,7 +118,6 @@ type Service struct {
 	ws   map[string]*sync.Mutex
 }
 
-// NewService creates a checkpoint Service over a migrated v2 SQLite DB.
 func NewService(opts ServiceOptions) (*Service, error) {
 	if opts.DB == nil {
 		return nil, fmt.Errorf("%w: db is required", ErrInvalidArgument)
@@ -147,7 +142,6 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}, nil
 }
 
-// CaptureRequest describes a pre-turn baseline checkpoint capture.
 type CaptureRequest struct {
 	SessionID         string
 	ItemID            string
@@ -239,7 +233,6 @@ func (s *Service) CaptureTurnBaseline(ctx context.Context, req CaptureRequest) (
 	return row, nil
 }
 
-// SaveRow inserts or updates a row in chat_rewind_checkpoints.
 func (s *Service) SaveRow(ctx context.Context, row CheckpointRow) error {
 	if row.CapturedAt.IsZero() {
 		row.CapturedAt = s.nowFn().UTC()
@@ -304,7 +297,6 @@ func (s *Service) queryCheckpointRows(ctx context.Context, suffix string, args .
 	return out, rows.Err()
 }
 
-// GetRow fetches a single chat_rewind_checkpoints row for (sessionID, itemID).
 func (s *Service) GetRow(ctx context.Context, sessionID, itemID string) (CheckpointRow, bool, error) {
 	out, err := scanCheckpointRow(s.db.QueryRowContext(
 		ctx, checkpointRowSelect+" WHERE session_id = ? AND item_id = ?", sessionID, itemID,
@@ -416,7 +408,6 @@ func (s *Service) RestoreForRewind(
 	}
 }
 
-// MarkStale transitions a checkpoint row to stale so it cannot be restored accidentally.
 func (s *Service) MarkStale(ctx context.Context, sessionID, itemID string) error {
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
@@ -454,7 +445,6 @@ func (s *Service) PruneExcess(ctx context.Context, sessionID string) error {
 	return s.deleteRows(ctx, toDelete)
 }
 
-// PruneAfterRewind removes checkpoint rows and Git refs belonging to discarded item IDs.
 func (s *Service) PruneAfterRewind(ctx context.Context, sessionID string, removedItemIDs []string) error {
 	if len(removedItemIDs) == 0 {
 		return nil
@@ -476,7 +466,6 @@ func (s *Service) PruneAfterRewind(ctx context.Context, sessionID string, remove
 	return s.deleteRows(ctx, doomed)
 }
 
-// DeleteSessionCheckpoints marks all checkpoint rows for sessionID deleting and removes their refs.
 func (s *Service) DeleteSessionCheckpoints(ctx context.Context, sessionID string) error {
 	rows, err := s.ListRows(ctx, sessionID)
 	if err != nil {

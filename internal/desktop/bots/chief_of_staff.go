@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ChiefOfStaffProps configures the cross-bot Chief of Staff digest view.
 type ChiefOfStaffProps struct {
 	Tokens kit.Tokens
 	Module *Module

@@ -22,22 +22,16 @@ type RenderContext struct {
 	Frozen     bool
 }
 
-// Renderer renders one declarative view kind into a native MyGo ui.Element.
 type Renderer interface {
 	Render(rc RenderContext) ui.Element
 }
 
-// RendererFunc adapts a plain function to the Renderer interface.
 type RendererFunc func(rc RenderContext) ui.Element
 
-// Render calls f(rc).
 func (f RendererFunc) Render(rc RenderContext) ui.Element {
 	return f(rc)
 }
 
-// ChartRendererFunc is the extension hook used by P4 research-ui to plug a
-// full interactive native chart renderer into KindChart without modifying the
-// declarative host package.
 type ChartRendererFunc func(rc RenderContext, spec viewsv1.ChartSpec) ui.Element
 
 // Registry maps each protocol/viewsv1.ViewKind to a native MyGo Renderer and
@@ -48,7 +42,6 @@ type Registry struct {
 	chartRenderer ChartRendererFunc
 }
 
-// NewRegistry creates an empty renderer registry.
 func NewRegistry() *Registry {
 	return &Registry{
 		renderers: make(map[viewsv1.ViewKind]Renderer, 8),
@@ -73,7 +66,6 @@ func DefaultRegistry() *Registry {
 	return reg
 }
 
-// Register binds a Renderer to a valid viewsv1.ViewKind.
 func (r *Registry) Register(kind viewsv1.ViewKind, renderer Renderer) error {
 	if !kind.Valid() {
 		return fmt.Errorf("%w: %q", viewsv1.ErrInvalidViewKind, kind)
@@ -87,7 +79,6 @@ func (r *Registry) Register(kind viewsv1.ViewKind, renderer Renderer) error {
 	return nil
 }
 
-// RegisterFunc binds a RendererFunc to a valid viewsv1.ViewKind.
 func (r *Registry) RegisterFunc(kind viewsv1.ViewKind, fn RendererFunc) error {
 	if fn == nil {
 		return fmt.Errorf("%w: nil renderer func for %q", ErrRendererNotFound, kind)
@@ -104,14 +95,12 @@ func (r *Registry) RegisterChartRenderer(fn ChartRendererFunc) {
 	r.mu.Unlock()
 }
 
-// ChartRenderer returns the currently installed custom ChartRendererFunc, if any.
 func (r *Registry) ChartRenderer() ChartRendererFunc {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.chartRenderer
 }
 
-// Lookup returns the Renderer registered for kind.
 func (r *Registry) Lookup(kind viewsv1.ViewKind) (Renderer, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -119,7 +108,6 @@ func (r *Registry) Lookup(kind viewsv1.ViewKind) (Renderer, bool) {
 	return ren, ok
 }
 
-// Has reports whether kind has a registered renderer.
 func (r *Registry) Has(kind viewsv1.ViewKind) bool {
 	_, ok := r.Lookup(kind)
 	return ok

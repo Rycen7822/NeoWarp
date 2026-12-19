@@ -25,7 +25,6 @@ import (
 )
 
 const (
-	// BotPackageSchemaVersion is the schema version of BotPackageV1.
 	BotPackageSchemaVersion = 1
 	// TransportManifestPath is always the first entry in a Bot package archive.
 	TransportManifestPath = "bot-package-manifest.json"
@@ -46,7 +45,6 @@ const (
 	MaxArchiveCompressedBytes = 16 * 1024 * 1024
 )
 
-// Package export and extraction sentinel errors.
 var (
 	ErrExportBlockedBySecret  = errors.New("bots/importexport: export blocked because secret was detected")
 	ErrPackageInvalid         = errors.New("bots/importexport: invalid bot package archive")
@@ -65,7 +63,6 @@ var (
 	}
 )
 
-// PackageSkillRef declares one skill included in BotPackageV1.
 type PackageSkillRef struct {
 	Name string `json:"name"`
 }
@@ -78,7 +75,6 @@ type PackageTool struct {
 	Args    []string `json:"args,omitempty"`
 }
 
-// PackageSchedule declares one schedule template inside BotPackageV1.
 type PackageSchedule struct {
 	Name     string `json:"name"`
 	Schedule string `json:"schedule"`
@@ -156,7 +152,6 @@ type ImportArchiveExpect struct {
 	ArchiveSHA256 string
 }
 
-// ImportedPackage is the verified output of ImportBotPackageArchive.
 type ImportedPackage struct {
 	Manifest        TransportManifest `json:"manifest"`
 	Bot             BotPackageV1      `json:"bot"`

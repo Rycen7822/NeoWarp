@@ -24,14 +24,12 @@ func SourcePriority(src sessions.ChatSource) int {
 	}
 }
 
-// AssembleSources groups transcript, hook, and scrape messages for one terminal session.
 type AssembleSources struct {
 	Transcript []sessions.ChatMessage
 	Hook       []sessions.ChatMessage
 	Scrape     []sessions.ChatMessage
 }
 
-// AssembleInput describes inputs to AssembleSession.
 type AssembleInput struct {
 	Agent     string
 	SessionID string
@@ -40,7 +38,6 @@ type AssembleInput struct {
 	Error     string
 }
 
-// AssembledSession is the merged, deduplicated Path B session timeline.
 type AssembledSession struct {
 	Agent     string
 	SessionID string

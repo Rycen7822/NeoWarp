@@ -103,7 +103,6 @@ func NewProvenanceNavState(tokens kit.Tokens) *ProvenanceNavState {
 	}
 }
 
-// Graph returns the underlying immutable domain.ProvenanceGraph.
 func (pn *ProvenanceNavState) Graph() *domain.ProvenanceGraph {
 	pn.mu.Lock()
 	defer pn.mu.Unlock()
@@ -125,7 +124,6 @@ func (pn *ProvenanceNavState) mutate(fn func() error) error {
 	return nil
 }
 
-// SetTokens updates the theme tokens for the provenance navigator.
 func (pn *ProvenanceNavState) SetTokens(tokens kit.Tokens) {
 	_ = pn.mutate(func() error {
 		pn.tokens = kit.ResolveTokensOrDefault(tokens)
@@ -133,7 +131,6 @@ func (pn *ProvenanceNavState) SetTokens(tokens kit.Tokens) {
 	})
 }
 
-// AddQuestion appends an immutable ResearchQuestion root node.
 func (pn *ProvenanceNavState) AddQuestion(q domain.ProvenanceQuestion) error {
 	return pn.mutate(func() error {
 		if err := pn.graph.AddQuestion(q); err != nil {
@@ -233,7 +230,6 @@ func (pn *ProvenanceNavState) OpenChildHypothesisFromDiscovery(
 	return stored, nil
 }
 
-// AddExperimentSpec appends an immutable ProvenanceExperimentSpec.
 func (pn *ProvenanceNavState) AddExperimentSpec(spec domain.ProvenanceExperimentSpec) error {
 	return pn.mutate(func() error {
 		if err := pn.graph.AddExperimentSpec(spec); err != nil {
@@ -298,7 +294,6 @@ func (pn *ProvenanceNavState) AddConclusion(c domain.ProvenanceConclusion) error
 	})
 }
 
-// AddLiterature appends an immutable LiteratureRef node.
 func (pn *ProvenanceNavState) AddLiterature(lit domain.LiteratureRef) error {
 	return pn.mutate(func() error {
 		if err := pn.graph.AddLiterature(lit); err != nil {
@@ -309,7 +304,6 @@ func (pn *ProvenanceNavState) AddLiterature(lit domain.LiteratureRef) error {
 	})
 }
 
-// AddEvidenceLink appends a bidirectional EvidenceLink between any two nodes.
 func (pn *ProvenanceNavState) AddEvidenceLink(link domain.EvidenceLink) error {
 	return pn.mutate(func() error {
 		return pn.graph.AddEvidenceLink(link)
@@ -337,7 +331,6 @@ func (pn *ProvenanceNavState) Select(ref domain.NodeRef) (ProvenanceSelection, e
 	return sel, nil
 }
 
-// Selection returns the currently selected provenance node view, if any.
 func (pn *ProvenanceNavState) Selection() (ProvenanceSelection, bool) {
 	pn.mu.Lock()
 	defer pn.mu.Unlock()

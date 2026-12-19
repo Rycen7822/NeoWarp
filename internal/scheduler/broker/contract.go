@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// Default concurrency limits enforced by the scheduler resource broker.
 const (
 	DefaultMaxSoftwareAgents            = 2
 	DefaultMaxHeavyTestPipelines        = 1
@@ -28,7 +27,6 @@ const (
 	UIWarningNVMLMessage       = "NVIDIA NVML GPU UUID unavailable; degraded to single host-level shared GPU slot"
 )
 
-// Broker contract sentinel errors.
 var (
 	ErrInvalidConcurrencyLimits = errors.New("broker: concurrency limits must be positive")
 	ErrInvalidCostBudget        = errors.New("broker: cost budget tiers, tool timeout, and max auto-repair rounds must be positive")
@@ -49,7 +47,6 @@ type ConcurrencyLimits struct {
 	MaxExperimentsPerPhysicalGPU int `json:"max_experiments_per_physical_gpu"`
 }
 
-// DefaultConcurrencyLimits returns the frozen default concurrency limits.
 func DefaultConcurrencyLimits() ConcurrencyLimits {
 	return ConcurrencyLimits{
 		MaxSoftwareAgents:            DefaultMaxSoftwareAgents,
@@ -77,7 +74,6 @@ const (
 	HostDomainRemote  HostDomain = "remote"
 )
 
-// Valid reports whether d is a known host domain.
 func (d HostDomain) Valid() bool {
 	switch d {
 	case HostDomainWindows, HostDomainWSL2, HostDomainLinux, HostDomainDarwin, HostDomainRemote:
@@ -156,7 +152,6 @@ func NormalizeNVMLUUID(raw string) (string, bool) {
 	}
 }
 
-// IsValidNVMLUUID reports whether raw is a valid NVIDIA NVML UUID.
 func IsValidNVMLUUID(raw string) bool {
 	_, ok := NormalizeNVMLUUID(raw)
 	return ok
@@ -379,7 +374,6 @@ const (
 	LeaseStateExpired  LeaseState = "expired"
 )
 
-// Valid reports whether s is a known lease state.
 func (s LeaseState) Valid() bool {
 	switch s {
 	case LeaseStateActive, LeaseStateFrozen, LeaseStateReleased, LeaseStateExpired:
@@ -469,7 +463,6 @@ type LeaseAcquireRequest struct {
 	DegradedMode     bool          `json:"degraded_mode"`
 }
 
-// Validate checks LeaseAcquireRequest invariants.
 func (r LeaseAcquireRequest) Validate() error {
 	if strings.TrimSpace(r.ResourceID) == "" || strings.TrimSpace(r.RunID) == "" ||
 		strings.TrimSpace(r.JobID) == "" || !r.HolderDomain.Valid() || r.TTL <= 0 {

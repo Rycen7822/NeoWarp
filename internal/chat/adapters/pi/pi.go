@@ -40,7 +40,6 @@ const (
 	SessionHeaderMaxBytes = 64 * 1024
 )
 
-// Pi adapter sentinel errors.
 var (
 	ErrFullAccessOnly          = errors.New("pi: structured chat supports full-access permission mode only")
 	ErrVersionTooOld           = errors.New("pi: CLI version below minimum required")
@@ -71,7 +70,6 @@ var (
 	reSkippedRetryEnd = regexp.MustCompile(`(?:^|[{,\s])"success"\s*:\s*(true|false)(?:[,}\s]|$)`)
 )
 
-// SkippedEventResult holds salvaged lifecycle metadata from an oversized Pi NDJSON line.
 type SkippedEventResult struct {
 	Type        string
 	ToolCallID  string
@@ -169,7 +167,6 @@ func normalizeRealPath(p string) string {
 	return clean
 }
 
-// BuildLaunchArgs validates version/permission gates and constructs Pi RPC argv.
 func BuildLaunchArgs(cfg adapters.SessionConfig, instructionsFile, sessionFlag, sessionTarget string) ([]string, error) {
 	if cfg.PermissionMode != "" && cfg.PermissionMode != adapters.PermissionFullAccess {
 		return nil, ErrFullAccessOnly
@@ -220,12 +217,10 @@ func BuildLaunchArgs(cfg adapters.SessionConfig, instructionsFile, sessionFlag, 
 	return args, nil
 }
 
-// Adapter implements adapters.Adapter for Pi (--mode rpc).
 type Adapter struct {
 	Command string
 }
 
-// Descriptor returns the Pi adapter's protocol tier and capability matrix.
 func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	return rpcv1.AgentDescriptor{
 		AdapterID:           "pi-rpc",
@@ -262,7 +257,6 @@ type piResponse struct {
 	Error   string          `json:"error,omitempty"`
 }
 
-// State captures Pi's get_state reply.
 type State struct {
 	SessionFile         string `json:"sessionFile"`
 	SessionID           string `json:"sessionId"`
@@ -276,7 +270,6 @@ type State struct {
 	} `json:"model"`
 }
 
-// Session manages one live Pi RPC process.
 type Session struct {
 	peer       *jsonlrpc.Peer
 	proc       *procutil.JobProcess
@@ -292,7 +285,6 @@ type Session struct {
 	sessionID string
 }
 
-// Open spawns a Pi RPC process and queries initial state.
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
 	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "pi")
 	if strings.TrimSpace(cfg.CLIVersion) == "" {
@@ -370,7 +362,6 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	return sess, nil
 }
 
-// OpenWithStream attaches a Pi Session to an existing NDJSON pipe pair.
 func OpenWithStream(
 	ctx context.Context,
 	r io.Reader,
@@ -421,7 +412,6 @@ func (s *Session) SessionID() string {
 	return s.sessionID
 }
 
-// Command sends one Pi RPC command envelope and awaits its response.
 func (s *Session) Command(ctx context.Context, cmdType string, fields map[string]any, out any) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -457,7 +447,6 @@ func decodePiResponse(cmdType string, resp piResponse, out any) error {
 	return nil
 }
 
-// GetState calls Pi's get_state RPC command.
 func (s *Session) GetState(ctx context.Context) (State, error) {
 	var st State
 	err := s.Command(ctx, "get_state", nil, &st)
@@ -515,7 +504,6 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	return s.Command(ctx, "prompt", fields, nil)
 }
 
-// Interrupt aborts the current Pi turn.
 func (s *Session) Interrupt(ctx context.Context) error {
 	return s.Command(ctx, "abort", nil, nil)
 }
@@ -549,7 +537,6 @@ func (s *Session) SetPermissionMode(_ context.Context, mode adapters.PermissionM
 	return nil
 }
 
-// Compact triggers Pi context compaction.
 func (s *Session) Compact(ctx context.Context) error {
 	return s.Command(ctx, "compact", nil, nil)
 }

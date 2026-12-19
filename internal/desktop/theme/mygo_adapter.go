@@ -30,7 +30,6 @@ func ToUITheme(p DerivedPalette) *ui.Theme {
 	return ToUIThemeWithRuler(p, DefaultLayoutRuler())
 }
 
-// ToUIThemeWithRuler converts DerivedPalette and ruler into a MyGo ui.Theme.
 func ToUIThemeWithRuler(p DerivedPalette, ruler LayoutRuler) *ui.Theme {
 	base := ui.DarkTheme()
 	if p.Raw.IsLight {

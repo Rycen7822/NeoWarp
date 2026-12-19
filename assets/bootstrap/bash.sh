@@ -1,5 +1,4 @@
 # shellcheck shell=bash
-# NeoWarp lightweight non-intrusive Bash shell integration (OSC 7 + OSC 133).
 
 if [[ -z "${BASH_VERSION:-}" || -n "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" ]]; then
     return 0

@@ -2,7 +2,6 @@ package runnerv1
 
 import "encoding/json"
 
-// JSONRPCVersion is the only accepted "jsonrpc" member value.
 const JSONRPCVersion = "2.0"
 
 // Request is a JSON-RPC 2.0 request, or a notification when ID is nil. IDs are
@@ -23,7 +22,6 @@ type Response struct {
 	Error   *Error          `json:"error,omitempty"`
 }
 
-// Error is a JSON-RPC 2.0 error object.
 type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
@@ -32,7 +30,6 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// Standard JSON-RPC codes and runner application codes.
 const (
 	CodeParseError     = -32700
 	CodeInvalidRequest = -32600
@@ -90,7 +87,6 @@ type HelloResult struct {
 	MaxFrameBytes   uint32   `json:"max_frame_bytes"`
 }
 
-// CancelParams names the request to cancel.
 type CancelParams struct {
 	ID uint64 `json:"id"`
 }
@@ -101,7 +97,6 @@ type WatchStartParams struct {
 	Scope string `json:"scope"`
 }
 
-// WatchStartResult returns the subscription handle.
 type WatchStartResult struct {
 	WatchID uint64 `json:"watch_id"`
 }
@@ -137,7 +132,6 @@ type FSReadResult struct {
 	CurrentBytes uint32 `json:"current_bytes"`
 }
 
-// GitStatusParams requests porcelain status of Root.
 type GitStatusParams struct {
 	Root string `json:"root"`
 }
@@ -150,7 +144,6 @@ type GitStatusEntry struct {
 	Worktree string `json:"worktree"`
 }
 
-// GitStatusResult is the repository status.
 type GitStatusResult struct {
 	Branch   string           `json:"branch,omitempty"`
 	Upstream string           `json:"upstream,omitempty"`
@@ -190,7 +183,6 @@ type JobStartParams struct {
 	StderrChannel uint16   `json:"stderr_channel,omitempty"`
 }
 
-// JobStartResult reports the started process identity.
 type JobStartResult struct {
 	PID              int    `json:"pid"`
 	ProcessStartTime uint64 `json:"process_start_time"`
@@ -212,7 +204,6 @@ type JobStatusResult struct {
 	ExitCode         *int   `json:"exit_code,omitempty"`
 }
 
-// JobExitedParams notifies job completion.
 type JobExitedParams struct {
 	JobID    string `json:"job_id"`
 	State    string `json:"state"`
@@ -229,7 +220,6 @@ type PTYOpenParams struct {
 	Rows      uint16   `json:"rows"`
 }
 
-// PTYOpenResult reports the session process identity.
 type PTYOpenResult struct {
 	PID              int    `json:"pid"`
 	ProcessStartTime uint64 `json:"process_start_time"`
@@ -242,7 +232,6 @@ type PTYAttachParams struct {
 	Channel   uint16 `json:"channel"`
 }
 
-// PTYAttachResult returns the new epoch.
 type PTYAttachResult struct {
 	Epoch uint64 `json:"epoch"`
 }
@@ -267,7 +256,6 @@ type PTYInputParams struct {
 	Data      string `json:"data"`
 }
 
-// PTYExitedParams notifies that the session process exited.
 type PTYExitedParams struct {
 	SessionID string `json:"session_id"`
 	ExitCode  *int   `json:"exit_code,omitempty"`

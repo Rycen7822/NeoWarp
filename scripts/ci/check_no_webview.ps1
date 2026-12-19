@@ -189,7 +189,6 @@ if ($rawBytes.Length -eq 0) {
 
 $violations = New-Object System.Collections.Generic.List[string]
 
-# 1. Static binary string scan (both ASCII/UTF-8 and UTF-16LE).
 $asciiText = [System.Text.Encoding]::ASCII.GetString($rawBytes)
 $utf16Text = [System.Text.Encoding]::Unicode.GetString($rawBytes)
 foreach ($pattern in $forbiddenBinaryPatterns) {
@@ -201,7 +200,6 @@ foreach ($pattern in $forbiddenBinaryPatterns) {
     }
 }
 
-# 2. PE import directory check (standard + delay-load).
 $peInfo = Get-PeImportedDlls -Bytes $rawBytes
 if (-not $peInfo.Valid) {
     $violations.Add("invalid Windows PE binary ($($peInfo.Reason)): $resolvedBinary")
@@ -217,7 +215,6 @@ if (-not $peInfo.Valid) {
 
 $runtimeChecked = 'skipped'
 
-# 3. Optional live process module & descendant process tree check.
 if ($ProcessId -gt 0) {
     $runtimeChecked = "pid:$ProcessId"
     $proc = Get-Process -Id $ProcessId -ErrorAction Stop
@@ -252,7 +249,6 @@ if ($ProcessId -gt 0) {
     }
 }
 
-# 4. Optional offline runtime module list file check.
 if (-not [string]::IsNullOrWhiteSpace($ModulesFile)) {
     if (-not (Test-Path -LiteralPath $ModulesFile -PathType Leaf)) {
         [Console]::Error.WriteLine("check_no_webview: FAIL: modules file not found: $ModulesFile")

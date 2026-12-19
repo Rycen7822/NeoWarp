@@ -16,7 +16,6 @@ import (
 // automated agent pushes and branch creation.
 const DefaultAutomationBranchPrefix = "neowarp/"
 
-// Policy and Git worktree guard sentinel errors.
 var (
 	ErrInvalidLevel               = errors.New("policy: invalid permission level")
 	ErrUnknownAction              = errors.New("policy: unknown action kind")
@@ -49,7 +48,6 @@ const (
 	LevelL3 Level = "L3"
 )
 
-// Valid reports whether l is one of L0, L1, L2, or L3.
 func (l Level) Valid() bool {
 	switch l {
 	case LevelL0, LevelL1, LevelL2, LevelL3:
@@ -74,12 +72,10 @@ func (l Level) Rank() int {
 	}
 }
 
-// Exceeds reports whether l is strictly higher risk than other.
 func (l Level) Exceeds(other Level) bool {
 	return l.Rank() > other.Rank()
 }
 
-// RequiresExplicitApproval reports whether l always requires explicit human approval.
 func (l Level) RequiresExplicitApproval() bool {
 	return l == LevelL3
 }
@@ -166,7 +162,6 @@ func (k InitiatorKind) Effective() InitiatorKind {
 	return k
 }
 
-// Valid reports whether k is one of the 6 supported concrete initiator kinds.
 func (k InitiatorKind) Valid() bool {
 	switch k {
 	case InitiatorPerson, InitiatorSchedule, InitiatorEvent,
@@ -192,7 +187,6 @@ const (
 	ApprovalScopeHandled      ApprovalScope = "handled"
 )
 
-// Valid reports whether s is one of the 5 supported approval scopes.
 func (s ApprovalScope) Valid() bool {
 	switch s {
 	case ApprovalScopeAllowOnce, ApprovalScopeAllowSession,
@@ -408,7 +402,6 @@ func DefaultPolicyConfig() PolicyConfig {
 	}
 }
 
-// Validate checks PolicyConfig safety invariants.
 func (c PolicyConfig) Validate() error {
 	if !c.AutoAllowCeiling.Valid() || c.AutoAllowCeiling.Exceeds(LevelL1) {
 		return ErrInvalidLevel

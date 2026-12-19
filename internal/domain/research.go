@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Vibe Research constants and defaults.
 const (
 	ExpRefPrefix          = "refs/neowarp/exp/"
 	CheckpointBestAndLast = "best+last"
@@ -17,7 +16,6 @@ const (
 	CheckpointNone        = "none"
 )
 
-// Sentinel errors for the first-class Vibe Research chain.
 var (
 	ErrInvalidResearchEntity    = errors.New("domain: invalid research entity")
 	ErrDirtyPatchRejected       = errors.New("domain: bare dirty patch rejected; use clean worktree or exp ref")
@@ -37,7 +35,6 @@ type ResearchQuestion struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// Validate checks ResearchQuestion invariants.
 func (q ResearchQuestion) Validate() error {
 	if strings.TrimSpace(q.QuestionID) == "" {
 		return fmt.Errorf("%w: question_id is required", ErrInvalidResearchEntity)
@@ -60,7 +57,6 @@ type Hypothesis struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// Validate checks Hypothesis invariants.
 func (h Hypothesis) Validate() error {
 	if strings.TrimSpace(h.HypothesisID) == "" {
 		return fmt.Errorf("%w: hypothesis_id is required", ErrInvalidResearchEntity)
@@ -146,7 +142,6 @@ type EnvFingerprint struct {
 	DriverVersion      string `json:"driver_version,omitempty"`
 }
 
-// Validate checks required environment provenance fields.
 func (e EnvFingerprint) Validate() error {
 	if strings.TrimSpace(e.InterpreterPath) == "" {
 		return fmt.Errorf("%w: env.interpreter_path is required", ErrInvalidResearchEntity)
@@ -239,7 +234,6 @@ type ExperimentSpec struct {
 	CreatedAt             time.Time        `json:"created_at"`
 }
 
-// Validate checks every mandatory ExperimentSpec contract clause.
 func (s ExperimentSpec) Validate() error {
 	if strings.TrimSpace(s.SpecID) == "" || strings.TrimSpace(s.GoalID) == "" {
 		return fmt.Errorf("%w: spec_id and goal_id are required", ErrInvalidResearchEntity)
@@ -286,7 +280,6 @@ const (
 	AnomalyDataLeakageFailed AnomalyFlag = "DataLeakageFailed"
 )
 
-// AllAnomalyFlags returns all 4 canonical anomaly flags.
 func AllAnomalyFlags() []AnomalyFlag {
 	return []AnomalyFlag{
 		AnomalyAbnormalExit,
@@ -296,7 +289,6 @@ func AllAnomalyFlags() []AnomalyFlag {
 	}
 }
 
-// Valid reports whether f is one of the 4 canonical anomaly flags.
 func (f AnomalyFlag) Valid() bool {
 	switch f {
 	case AnomalyAbnormalExit, AnomalyMissingFile, AnomalyNaNMetric, AnomalyDataLeakageFailed:
@@ -318,7 +310,6 @@ const (
 	RunNegative  ResearchRunStatus = "negative"
 )
 
-// Valid reports whether s is a recognized ResearchRunStatus.
 func (s ResearchRunStatus) Valid() bool {
 	switch s {
 	case RunQueued, RunRunning, RunSucceeded, RunFailed, RunAborted, RunNegative:
@@ -343,7 +334,6 @@ type ResearchRun struct {
 	FinishedAt       *time.Time        `json:"finished_at,omitempty"`
 }
 
-// Validate checks ResearchRun provenance invariants.
 func (r ResearchRun) Validate() error {
 	if strings.TrimSpace(r.RunID) == "" || strings.TrimSpace(r.SpecID) == "" {
 		return fmt.Errorf("%w: run_id and spec_id are required", ErrInvalidResearchEntity)
@@ -365,7 +355,6 @@ func (r ResearchRun) Validate() error {
 	return nil
 }
 
-// HasAnomaly reports whether flag is recorded on r.
 func (r ResearchRun) HasAnomaly(flag AnomalyFlag) bool {
 	for _, f := range r.AnomalyFlags {
 		if f == flag {
@@ -395,7 +384,6 @@ const (
 	MetricSourceStdoutRegex MetricSource = "stdout_regex"
 )
 
-// Valid reports whether s is a supported metric ingestion source.
 func (s MetricSource) Valid() bool {
 	switch s {
 	case MetricSourceJSONL, MetricSourceSummary, MetricSourceStdoutRegex:
@@ -437,7 +425,6 @@ func NewMetricSample(
 	}
 }
 
-// Validate checks MetricSample invariants.
 func (m MetricSample) Validate() error {
 	if strings.TrimSpace(m.RunID) == "" || strings.TrimSpace(m.Name) == "" {
 		return fmt.Errorf("%w: metric run_id and name are required", ErrInvalidResearchEntity)
@@ -464,7 +451,6 @@ type ArtifactRef struct {
 	SizeBytes  int64  `json:"size_bytes"`
 }
 
-// Validate checks ArtifactRef provenance fields.
 func (a ArtifactRef) Validate() error {
 	if strings.TrimSpace(a.ArtifactID) == "" || strings.TrimSpace(a.RunID) == "" {
 		return fmt.Errorf("%w: artifact_id and run_id are required", ErrInvalidResearchEntity)

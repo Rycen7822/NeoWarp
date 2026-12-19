@@ -20,19 +20,15 @@ import (
 )
 
 const (
-	// SnapshotMaxAge is the retention ceiling for immutable cross-agent snapshots (7 days).
-	SnapshotMaxAge = 7 * 24 * time.Hour
-	// SnapshotFolderMaxBytes caps total bytes stored across a snapshot directory (1 GiB).
+	SnapshotMaxAge               = 7 * 24 * time.Hour
 	SnapshotFolderMaxBytes int64 = 1 << 30
 	// SnapshotMinAge protects freshly written snapshots from size-cap eviction (1 hour).
-	SnapshotMinAge = time.Hour
-	// StaleSpillMaxAge is the age threshold after which orphaned .spill files are swept (1 hour).
+	SnapshotMinAge   = time.Hour
 	StaleSpillMaxAge = time.Hour
 	// DefaultSpillThresholdBytes routes oversized outputs/patches through .spill streaming (16 KiB).
 	DefaultSpillThresholdBytes = 16 << 10
 )
 
-// HandoffMode selects focused summary vs full transcript framing for cross-agent handoff.
 type HandoffMode string
 
 const (
@@ -40,7 +36,6 @@ const (
 	HandoffModeFull    HandoffMode = "full"
 )
 
-// SnapshotRequest describes an immutable cross-agent handoff snapshot export.
 type SnapshotRequest struct {
 	StateDir            string
 	SessionID           string
@@ -54,7 +49,6 @@ type SnapshotRequest struct {
 	Now                 func() time.Time
 }
 
-// SnapshotResult returns the published immutable snapshot path, target-domain path, and spill count.
 type SnapshotResult struct {
 	HostPath       string
 	TargetPath     string
@@ -66,7 +60,6 @@ type SnapshotResult struct {
 
 var spillSerializeMu sync.Mutex
 
-// SnapshotRoot returns the private snapshot directory rooted inside stateDir.
 func SnapshotRoot(stateDir string) string {
 	return filepath.Join(filepath.Clean(stateDir), "handoff-snapshots")
 }
@@ -293,7 +286,6 @@ func SweepSnapshots(root string, now time.Time, maxAge time.Duration, maxBytes i
 	return nil
 }
 
-// ToWSLLinuxPath converts a Windows WSL UNC path or Windows drive path to a WSL Linux path.
 func ToWSLLinuxPath(hostPath string) string {
 	if u, ok := wspath.ParseWSLUNC(hostPath); ok {
 		return u.LinuxPath

@@ -75,7 +75,6 @@ const (
 	PaneDiff   InspectorPane = "diff"
 )
 
-// ShellConfig configures the P1a native desktop shell.
 type ShellConfig struct {
 	// AppVersion stamps crash reports and startup diagnostics.
 	AppVersion string
@@ -107,11 +106,9 @@ type ShellConfig struct {
 	// TerminalConn attaches the first workspace session to a custom stream (tests).
 	TerminalConn io.ReadWriteCloser
 	// ConnFactory supplies custom streams for multi-tab / split tests or runners.
-	ConnFactory func(ctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error)
-	// TerminalCommand overrides the default shell command for new sessions.
+	ConnFactory     func(ctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error)
 	TerminalCommand []string
-	// TerminalDir sets the working directory of newly spawned sessions.
-	TerminalDir string
+	TerminalDir     string
 	// InitialMode sets the starting view mode (defaults to ModeSplit).
 	InitialMode ViewMode
 	// EditorText seeds the code editor buffer (uses a default sample when empty).
@@ -866,10 +863,8 @@ func (sh *Shell) Terminal() *terminal.Terminal {
 	return sh.legacyTerm
 }
 
-// EditorState returns the hosted ui/editor state.
 func (sh *Shell) EditorState() *editor.State { return sh.editorState }
 
-// DiffState returns the hosted editor.DiffView state.
 func (sh *Shell) DiffState() *editor.DiffState { return sh.diffState }
 
 // Settings returns a snapshot of the active local Settings.
@@ -879,20 +874,16 @@ func (sh *Shell) Settings() config.Settings {
 	return sh.settings
 }
 
-// Translator returns the active en/zh-CN i18n Translator.
 func (sh *Shell) Translator() *i18n.Translator { return sh.tr }
 
-// Tokens returns the active kit.Tokens bundle.
 func (sh *Shell) Tokens() kit.Tokens {
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
 	return sh.tokens
 }
 
-// CrashReporter returns the configured sanitized crash/minidump reporter.
 func (sh *Shell) CrashReporter() diag.Reporter { return sh.crashReporter }
 
-// Mode returns the currently active top-level view mode.
 func (sh *Shell) Mode() ViewMode { return sh.mode.Peek() }
 
 // SetMode switches the active top-level view mode, detaching terminal views
@@ -910,10 +901,8 @@ func (sh *Shell) SetMode(mode ViewMode) {
 	}
 }
 
-// Inspector returns the active secondary pane in ModeSplit.
 func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
 
-// SetInspector switches the secondary pane in ModeSplit.
 func (sh *Shell) SetInspector(pane InspectorPane) {
 	if pane == PaneChat {
 		if sh.mode.Peek() == ModeSplit {
@@ -925,13 +914,10 @@ func (sh *Shell) SetInspector(pane InspectorPane) {
 	sh.inspector.Set(pane)
 }
 
-// OpenCommandPalette opens the modal command palette.
 func (sh *Shell) OpenCommandPalette() { sh.paletteState.OpenPalette() }
 
-// CloseCommandPalette closes the modal command palette.
 func (sh *Shell) CloseCommandPalette() { sh.paletteState.ClosePalette() }
 
-// CommandPaletteOpen reports whether the command palette modal is open.
 func (sh *Shell) CommandPaletteOpen() bool { return sh.paletteState.IsOpen() }
 
 // SetTheme switches the active theme across UI chrome, kit tokens, workspace,
@@ -982,7 +968,6 @@ func (sh *Shell) SetLocale(loc config.Locale) {
 	sh.bumpChrome()
 }
 
-// InputMode returns the active terminal input mode (Warp or Shell PS1).
 func (sh *Shell) InputMode() config.InputMode {
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
@@ -1026,7 +1011,6 @@ func (sh *Shell) RunCommandInActivePane(cmd string) bool {
 	return false
 }
 
-// NewTab opens and activates a new terminal tab in the workspace.
 func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
@@ -1072,7 +1056,6 @@ func (sh *Shell) CloseTab(tabID string) error {
 	return nil
 }
 
-// UndoCloseTab reopens the most recently closed tab.
 func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error) {
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
@@ -1089,7 +1072,6 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	return tab, nil
 }
 
-// SplitActivePane splits the active tab's focused pane horizontally or vertically.
 func (sh *Shell) SplitActivePane(
 	ctx context.Context,
 	dir termcontract.SplitDirection,
@@ -1486,7 +1468,6 @@ func Run(cfg ShellConfig) error {
 	return nil
 }
 
-// View renders the P1a native desktop shell inside a MyGo ui.View tree.
 func (sh *Shell) View() {
 	c := ui.Current()
 	ui.OnCleanup(sh.uiCtx.Bind(c))

@@ -11,26 +11,18 @@ import (
 )
 
 const (
-	// MinSplitRatio is the lower clamp bound for binary split ratios.
-	MinSplitRatio float32 = 0.1
-	// MaxSplitRatio is the upper clamp bound for binary split ratios.
-	MaxSplitRatio float32 = 0.9
-	// DefaultSplitRatio is the initial 50/50 split ratio.
+	MinSplitRatio     float32 = 0.1
+	MaxSplitRatio     float32 = 0.9
 	DefaultSplitRatio float32 = 0.5
 )
 
 var (
-	// ErrPaneNotFound is returned when a referenced leaf pane ID does not exist.
-	ErrPaneNotFound = errors.New("session: pane not found")
-	// ErrSplitNodeNotFound is returned when a referenced internal split node ID does not exist.
-	ErrSplitNodeNotFound = errors.New("session: split node not found")
-	// ErrInvalidSplitDirection is returned for unrecognized SplitDirection values.
+	ErrPaneNotFound          = errors.New("session: pane not found")
+	ErrSplitNodeNotFound     = errors.New("session: split node not found")
 	ErrInvalidSplitDirection = errors.New("session: invalid split direction")
-	// ErrEmptySplitTree is returned when operating on a split tree with no panes.
-	ErrEmptySplitTree = errors.New("session: split tree is empty")
+	ErrEmptySplitTree        = errors.New("session: split tree is empty")
 )
 
-// FocusDirection selects how focus moves within a SplitTree.
 type FocusDirection string
 
 const (
@@ -86,7 +78,6 @@ type SplitTree struct {
 	activePaneID string
 }
 
-// NewSplitTree constructs a single-pane SplitTree with rootPaneID active.
 func NewSplitTree(rootPaneID, sessionID string) *SplitTree {
 	if rootPaneID == "" {
 		return &SplitTree{}
@@ -100,7 +91,6 @@ func NewSplitTree(rootPaneID, sessionID string) *SplitTree {
 	}
 }
 
-// SetLeafSessionID updates the SessionID stored on leaf paneID if present.
 func (t *SplitTree) SetLeafSessionID(paneID, sessionID string) {
 	if leaf := t.findLeafNode(t.root, paneID); leaf != nil {
 		leaf.SessionID = sessionID
@@ -172,12 +162,10 @@ func (t *SplitTree) Root() *terminal.PaneNode {
 	return cloneNode(t.root)
 }
 
-// ActivePaneID returns the currently focused leaf pane ID.
 func (t *SplitTree) ActivePaneID() string {
 	return t.activePaneID
 }
 
-// IsEmpty reports whether the split tree contains zero panes.
 func (t *SplitTree) IsEmpty() bool {
 	return t.root == nil
 }
@@ -277,7 +265,6 @@ func (t *SplitTree) Resize(nodeID string, ratio float32) error {
 	return nil
 }
 
-// Focus sets active focus to leaf paneID.
 func (t *SplitTree) Focus(paneID string) error {
 	if t.root == nil {
 		return ErrEmptySplitTree
@@ -308,7 +295,6 @@ func (t *SplitTree) FocusDir(dir FocusDirection) (string, error) {
 	return t.activePaneID, nil
 }
 
-// Neighbor resolves the target leaf pane ID from paneID in direction dir.
 func (t *SplitTree) Neighbor(paneID string, dir FocusDirection) (string, bool) {
 	if t.root == nil {
 		return "", false
@@ -498,7 +484,6 @@ func collectLeaves(n *terminal.PaneNode, out *[]*terminal.PaneNode) {
 	collectLeaves(n.Second, out)
 }
 
-// LeafCount returns the number of leaf panes in the tree.
 func (t *SplitTree) LeafCount() int {
 	return countLeaves(t.root)
 }
@@ -531,7 +516,6 @@ func (t *SplitTree) FindSplit(nodeID string) (*terminal.PaneNode, bool) {
 	return cloneNode(n), true
 }
 
-// FindBySession locates the leaf node carrying sessionID.
 func (t *SplitTree) FindBySession(sessionID string) (*terminal.PaneNode, bool) {
 	n := findLeafBySession(t.root, sessionID)
 	if n == nil {
@@ -601,7 +585,6 @@ type splitTreeSnapshotJSON struct {
 	Root         *terminal.PaneNode `json:"root,omitempty"`
 }
 
-// MarshalJSON serializes the complete binary split tree and active pane ID.
 func (t *SplitTree) MarshalJSON() ([]byte, error) {
 	return json.Marshal(splitTreeSnapshotJSON{
 		ActivePaneID: t.activePaneID,

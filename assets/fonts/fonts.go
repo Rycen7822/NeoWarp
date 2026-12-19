@@ -4,7 +4,6 @@ package fonts
 
 import _ "embed"
 
-// Embedded Hack font faces (Regular, Bold, Italic, BoldItalic).
 var (
 	//go:embed hack/Hack-Regular.ttf
 	HackRegular []byte

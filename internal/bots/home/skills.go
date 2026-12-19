@@ -19,13 +19,11 @@ import (
 
 const skillCopyManifestFile = ".neowarp-skill-copies.json"
 
-// SkillSyncOptions configures cross-CLI synchronization of a bot's skills/ folder.
 type SkillSyncOptions struct {
 	Agent    string
 	Platform string
 }
 
-// SkillSyncResult summarizes what SyncOwnSkills materialized or linked.
 type SkillSyncResult struct {
 	UsedCopyMode bool
 	CopiedSkills []string

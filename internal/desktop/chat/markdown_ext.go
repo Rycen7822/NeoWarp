@@ -39,7 +39,6 @@ type ImageLRU struct {
 	entries map[string]*list.Element
 }
 
-// NewImageLRU returns a bounded image cache attached to opts.
 func NewImageLRU(opts *markdown.Options, capacity int) *ImageLRU {
 	if capacity <= 0 {
 		capacity = DefaultImageLRUCapacity
@@ -52,7 +51,6 @@ func NewImageLRU(opts *markdown.Options, capacity int) *ImageLRU {
 	}
 }
 
-// BindOptions attaches or switches the markdown.Options target managed by c.
 func (c *ImageLRU) BindOptions(opts *markdown.Options) {
 	if c == nil {
 		return
@@ -118,7 +116,6 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 	return evicted
 }
 
-// Len returns the number of currently tracked URLs.
 func (c *ImageLRU) Len() int {
 	if c == nil {
 		return 0
@@ -408,7 +405,6 @@ const (
 	BodySegmentOpenUI
 )
 
-// BodySegment is one Markdown or OpenUI Lang block extracted from a message.
 type BodySegment struct {
 	Kind BodySegmentKind
 	Text string

@@ -27,7 +27,6 @@ const (
 	CodeMethodNotFound = -32601
 )
 
-// ACP adapter sentinel errors.
 var (
 	ErrUnknownAgent        = errors.New("acp: unknown ACP agent spec")
 	ErrAuthRequired        = errors.New("acp: authentication required")
@@ -42,13 +41,11 @@ func IsToolWorkUpdate(sessionUpdate string) bool {
 	return sessionUpdate == "tool_call" || sessionUpdate == "tool_call_update"
 }
 
-// Adapter implements adapters.Adapter for any ACP CLI in the declarative registry.
 type Adapter struct {
 	Agent   string
 	Command string
 }
 
-// Spec resolves this adapter's LaunchSpec from the declarative registry.
 func (a *Adapter) Spec() (LaunchSpec, error) {
 	agent := strings.TrimSpace(a.Agent)
 	if agent == "" {
@@ -64,7 +61,6 @@ func (a *Adapter) Spec() (LaunchSpec, error) {
 	return spec, nil
 }
 
-// Descriptor returns the ACP adapter's protocol tier and capability matrix.
 func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	spec, err := a.Spec()
 	provider := a.Agent
@@ -106,7 +102,6 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	}
 }
 
-// Session manages one live ACP JSON-RPC 2.0 connection and session.
 type Session struct {
 	spec        LaunchSpec
 	peer        *jsonlrpc.Peer
@@ -123,7 +118,6 @@ type Session struct {
 	closedOnce  sync.Once
 }
 
-// BuildLaunchArgs constructs the CLI argv for spec and cfg.
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
 	fullAccess := cfg.PermissionMode == adapters.PermissionFullAccess && cfg.ReadOnlyMode != adapters.ReadOnlyToolFree
 	args := make([]string, 0, len(cfg.PrefixArgs)+len(spec.BaseArgs)+len(cfg.ExtraArgs)+8)
@@ -210,7 +204,6 @@ func Initialize(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec) (map[
 	return resp, nil
 }
 
-// Open spawns an ACP CLI child process, negotiates initialize, and opens or resumes a session.
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
 	if cfg.ReadOnlyMode == adapters.ReadOnlyLookAround {
 		return nil, ErrReadOnlyUnsupported
@@ -301,7 +294,6 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	return sess, nil
 }
 
-// OpenWithStream attaches an ACP Session to an open JSON-RPC 2.0 pipe pair.
 func OpenWithStream(
 	ctx context.Context,
 	r io.Reader,
@@ -447,12 +439,10 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	return nil
 }
 
-// Authenticate invokes ACP authenticate with the chosen method ID.
 func (s *Session) Authenticate(ctx context.Context, methodID string) error {
 	return classifyACPError(s.peer.Call(ctx, "authenticate", map[string]any{"methodId": methodID}, nil))
 }
 
-// SessionID returns the active ACP sessionId.
 func (s *Session) SessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -506,12 +496,10 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	return nil
 }
 
-// Interrupt sends ACP session/cancel for the active session.
 func (s *Session) Interrupt(_ context.Context) error {
 	return s.peer.Notify("session/cancel", map[string]any{"sessionId": s.SessionID()})
 }
 
-// SetModel updates the ACP session model via session/set_model.
 func (s *Session) SetModel(ctx context.Context, model, _ string) error {
 	if strings.TrimSpace(model) == "" {
 		return nil

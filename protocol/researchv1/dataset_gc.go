@@ -11,13 +11,11 @@ import (
 	"time"
 )
 
-// Dataset manifest and checkpoint GC errors.
 var (
 	ErrInvalidDatasetManifest = errors.New("researchv1: invalid dataset manifest")
 	ErrInvalidCheckpointGC    = errors.New("researchv1: invalid checkpoint gc contract")
 )
 
-// External read-only dataset invariants.
 const (
 	DatasetAccessModeReadOnly      = "read_only"
 	DatasetMaterializationZeroCopy = "zero_copy"
@@ -32,7 +30,6 @@ type DatasetFileChecksum struct {
 	SHA256    string `json:"sha256"`
 }
 
-// Validate checks that RelPath is relative without traversal and SHA256 is valid.
 func (f DatasetFileChecksum) Validate() error {
 	if err := validateRelativeManifestPath(f.RelPath); err != nil {
 		return err
@@ -83,8 +80,6 @@ func ComputeManifestSHA256(entries []DatasetFileChecksum) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Validate enforces read-only, zero-copy, path safety, and manifest checksum
-// consistency.
 func (m DatasetManifest) Validate() error {
 	if err := validateVersionHeader(m.Version, m.SchemaVersion, ErrInvalidDatasetManifest); err != nil {
 		return err
@@ -137,7 +132,6 @@ func (m DatasetManifest) Validate() error {
 	return nil
 }
 
-// CheckpointRetentionMode defines how bounded checkpoint GC selects survivors.
 type CheckpointRetentionMode string
 
 const (
@@ -149,14 +143,12 @@ const (
 	RetentionBestKAndLast CheckpointRetentionMode = "best_k_and_last"
 )
 
-// Valid reports whether m is a supported checkpoint retention mode.
 func (m CheckpointRetentionMode) Valid() bool {
 	return m == RetentionBestAndLast || m == RetentionBestKAndLast
 }
 
-// Default bounded checkpoint GC limits.
 const (
-	DefaultCheckpointMaxTotalBytes int64 = 10 << 30 // 10 GiB
+	DefaultCheckpointMaxTotalBytes int64 = 10 << 30
 	DefaultCheckpointMaxCount      int   = 16
 )
 
@@ -174,7 +166,6 @@ type CheckpointGCPolicy struct {
 	ProtectPinned  bool                    `json:"protect_pinned"`
 }
 
-// DefaultCheckpointGCPolicy returns the default bounded `best + last` policy.
 func DefaultCheckpointGCPolicy(metricName string, higherIsBetter bool) CheckpointGCPolicy {
 	return CheckpointGCPolicy{
 		Mode:           RetentionBestAndLast,
@@ -188,7 +179,6 @@ func DefaultCheckpointGCPolicy(metricName string, higherIsBetter bool) Checkpoin
 	}
 }
 
-// Validate checks bounded retention limits and mode consistency.
 func (p CheckpointGCPolicy) Validate() error {
 	if !p.Mode.Valid() {
 		return fmt.Errorf("%w: unsupported mode %q", ErrInvalidCheckpointGC, p.Mode)
@@ -214,8 +204,6 @@ func (p CheckpointGCPolicy) Validate() error {
 	return nil
 }
 
-// CheckpointRecord represents one persisted training/experiment checkpoint
-// eligible for bounded GC evaluation.
 type CheckpointRecord struct {
 	CheckpointID string    `json:"checkpoint_id"`
 	RunID        string    `json:"run_id"`
@@ -228,7 +216,6 @@ type CheckpointRecord struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// Validate checks checkpoint identity, path safety, checksum, and size.
 func (r CheckpointRecord) Validate() error {
 	if strings.TrimSpace(r.CheckpointID) == "" {
 		return fmt.Errorf("%w: checkpoint_id is required", ErrInvalidCheckpointGC)
@@ -254,7 +241,6 @@ func (r CheckpointRecord) Validate() error {
 	return nil
 }
 
-// CheckpointGCPlan is the deterministic output of evaluating a CheckpointGCPolicy.
 type CheckpointGCPlan struct {
 	KeepIDs        []string `json:"keep_ids"`
 	PruneIDs       []string `json:"prune_ids"`

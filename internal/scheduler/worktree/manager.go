@@ -27,13 +27,10 @@ const (
 	// DefaultAutomationBranchPrefix is the controlled prefix enforced on
 	// automated agent worktree branches (e.g. neowarp/auto/<goal>/<task>).
 	DefaultAutomationBranchPrefix = "neowarp/auto/"
-	// DefaultMaxAgentSlots is the conservative default concurrent agent limit.
-	DefaultMaxAgentSlots = 2
-	// DefaultMaxHeavyTestSlots is the conservative default heavy test limit.
-	DefaultMaxHeavyTestSlots = 1
+	DefaultMaxAgentSlots          = 2
+	DefaultMaxHeavyTestSlots      = 1
 )
 
-// Worktree governance sentinel errors.
 var (
 	ErrInvalidConfig          = errors.New("worktree: invalid manager config")
 	ErrInvalidWorktreeRequest = errors.New("worktree: invalid worktree request")
@@ -67,7 +64,6 @@ type SlotLease struct {
 	once    sync.Once
 }
 
-// Kind returns the slot pool kind held by this lease.
 func (l *SlotLease) Kind() SlotKind {
 	if l == nil {
 		return ""
@@ -87,7 +83,6 @@ func (l *SlotLease) Release() {
 	})
 }
 
-// Config configures the Git worktree governance Manager.
 type Config struct {
 	// RepoRoot is the absolute path to the primary Git repository root.
 	RepoRoot string
@@ -104,8 +99,7 @@ type Config struct {
 	// WaitForSlot causes Create to wait until an agent slot is available
 	// instead of immediately failing with ErrSlotLimitReached.
 	WaitForSlot bool
-	// Guard configures the policy Git worktree safety guard.
-	Guard policy.GitWorktreeGuardConfig
+	Guard       policy.GitWorktreeGuardConfig
 }
 
 // DefaultConfig returns a hardened Config anchored at repoRoot.
@@ -237,7 +231,6 @@ func (m *Manager) Config() Config {
 	return m.cfg
 }
 
-// SlotsInUse returns current agent and heavy-test slot consumption.
 func (m *Manager) SlotsInUse() SlotUsage {
 	return SlotUsage{
 		AgentInUse:     len(m.agentSlots),

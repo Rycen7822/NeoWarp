@@ -32,7 +32,6 @@ const (
 	MaxOnceDeadline = 360 * 24 * time.Hour
 )
 
-// Bot routine safety and one-shot trigger sentinel errors.
 var (
 	ErrRoutineCadenceTooShort = errors.New("triggers: bot routine cadence below 15m minimum")
 	ErrRoutineLimitExceeded   = errors.New("triggers: enabled bot routine limit exceeded")

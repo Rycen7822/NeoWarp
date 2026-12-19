@@ -211,7 +211,6 @@ func (sh *Shell) CloseSplitChat() {
 	}
 }
 
-// SplitChatSession returns the SessionState hosted in PaneChat, if any.
 func (sh *Shell) SplitChatSession() *chatui.SessionState {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return nil
@@ -307,7 +306,6 @@ func (sh *Shell) attachPaneTermBackTranscript(paneID, agent, transcriptPath stri
 	return ctrl.AttachTranscript(sh.lifeCtx, transcriptPath, agent)
 }
 
-// HasTerminalChatCover reports whether paneID is currently covered by Chat.
 func (sh *Shell) HasTerminalChatCover(paneID string) bool {
 	if sh.workspace == nil || strings.TrimSpace(paneID) == "" {
 		return false
@@ -315,7 +313,6 @@ func (sh *Shell) HasTerminalChatCover(paneID string) bool {
 	return sh.workspace.HasPaneCover(paneID)
 }
 
-// ActivePaneHasChatCover reports whether the active terminal pane has a Path B cover.
 func (sh *Shell) ActivePaneHasChatCover() bool {
 	if sh.workspace == nil {
 		return false
@@ -672,7 +669,6 @@ func (sh *Shell) renderSplitChatPane(tokens kit.Tokens) {
 	})
 }
 
-// BotsEnabled reports whether the Bots plugin master toggle is currently on.
 func (sh *Shell) BotsEnabled() bool {
 	if sh.botsEnabledSig == nil {
 		return false

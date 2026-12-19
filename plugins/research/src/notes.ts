@@ -18,10 +18,6 @@ export class ConclusionValidationError extends Error {
 const FORBIDDEN_HTML_TAG_REGEX =
   /<\s*\/?\s*(?:html|head|body|script|style|iframe|div|span|table|thead|tbody|tr|td|th|img|svg|canvas|webview|object|embed)\b/i;
 
-/**
- * Strips or rejects raw HTML tags so research notes stay strictly plain-text
- * Markdown (zero WebView / zero embedded HTML).
- */
 export function containsForbiddenHtml(markdown: string): boolean {
   return FORBIDDEN_HTML_TAG_REGEX.test(markdown);
 }

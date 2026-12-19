@@ -44,8 +44,6 @@ func (l DockFitLevel) Tokens() string {
 	}
 }
 
-// DockFitInput provides the container and component height metrics consumed by
-// the pure-Go 6-level dock fit pass.
 type DockFitInput struct {
 	ContainerHeight  float32
 	HeaderHeight     float32
@@ -62,8 +60,6 @@ type DockFitInput struct {
 	ComposerCapped   float32
 }
 
-// DockFitResult holds the computed fallback level and height budgets for each
-// dock sub-region.
 type DockFitResult struct {
 	Level               DockFitLevel
 	Tokens              string

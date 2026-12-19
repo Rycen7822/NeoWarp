@@ -17,7 +17,6 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// RenderProps configures the zero-WebView native MyGo OpenUI renderer.
 type RenderProps struct {
 	Tokens   kit.Tokens
 	Doc      *Document

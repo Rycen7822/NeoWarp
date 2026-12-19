@@ -15,7 +15,6 @@ const (
 	QuietMarker = "NO_REPLY"
 )
 
-// PreambleInput holds the sections assembled into a bot session's opening preamble.
 type PreambleInput struct {
 	Name   string
 	Agent  string

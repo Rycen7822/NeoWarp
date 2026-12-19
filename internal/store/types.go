@@ -7,7 +7,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// GoalFilter scopes ListGoals queries.
 type GoalFilter struct {
 	WorkspaceID string
 	State       domain.GoalState
@@ -52,7 +51,6 @@ type TaskRecord struct {
 	NextWakeupAt *time.Time `json:"next_wakeup_at,omitempty"`
 }
 
-// TaskFilter scopes ListTasks queries.
 type TaskFilter struct {
 	GoalID       string
 	State        domain.TaskState
@@ -68,7 +66,6 @@ type LeaseClaim struct {
 	ResourceKind string
 }
 
-// ClaimTaskRequest specifies the parameters for an atomic ClaimTaskTx.
 type ClaimTaskRequest struct {
 	TaskID        string
 	LeaseOwner    string
@@ -130,7 +127,6 @@ type TaskTransitionRequest struct {
 	Now               time.Time
 }
 
-// TaskAttempt represents a row in task_attempts.
 type TaskAttempt struct {
 	AttemptID        string     `json:"attempt_id"`
 	TaskID           string     `json:"task_id"`
@@ -157,7 +153,6 @@ const (
 	LeaseFrozen   LeaseState = "frozen"
 )
 
-// Valid reports whether s is a valid LeaseState.
 func (s LeaseState) Valid() bool {
 	switch s {
 	case LeaseActive, LeaseReleased, LeaseExpired, LeaseFrozen:
@@ -180,7 +175,6 @@ type Lease struct {
 	ReleasedAt   *time.Time `json:"released_at,omitempty"`
 }
 
-// LeaseFilter scopes ListLeases queries.
 type LeaseFilter struct {
 	TaskID        string
 	ResourceID    string
@@ -200,7 +194,6 @@ const (
 	OutboxCancelled  OutboxStatus = "cancelled"
 )
 
-// Valid reports whether s is a valid OutboxStatus.
 func (s OutboxStatus) Valid() bool {
 	switch s {
 	case OutboxPending, OutboxDispatched, OutboxReconciled, OutboxFailed, OutboxCancelled:
@@ -209,7 +202,6 @@ func (s OutboxStatus) Valid() bool {
 	return false
 }
 
-// OutboxEntry represents a row in the transactional outbox table.
 type OutboxEntry struct {
 	OutboxID     int64        `json:"outbox_id"`
 	TaskID       string       `json:"task_id,omitempty"`
@@ -224,7 +216,6 @@ type OutboxEntry struct {
 	UpdatedAt    time.Time    `json:"updated_at"`
 }
 
-// OutboxFilter scopes ListOutbox queries.
 type OutboxFilter struct {
 	Status      OutboxStatus
 	TaskID      string
@@ -247,7 +238,6 @@ type Event struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-// EventFilter scopes ReadEventsSince queries.
 type EventFilter struct {
 	GoalID    string
 	TaskID    string
@@ -266,7 +256,6 @@ const (
 	SessionFailed    SessionState = "failed"
 )
 
-// Valid reports whether s is a valid SessionState.
 func (s SessionState) Valid() bool {
 	switch s {
 	case SessionActive, SessionSuspended, SessionClosed, SessionFailed:
@@ -275,7 +264,6 @@ func (s SessionState) Valid() bool {
 	return false
 }
 
-// SessionRecord represents a row in the sessions table.
 type SessionRecord struct {
 	SessionID         string                  `json:"session_id"`
 	WorkspaceID       string                  `json:"workspace_id"`
@@ -295,7 +283,6 @@ type SessionRecord struct {
 	UpdatedAt         time.Time               `json:"updated_at"`
 }
 
-// SessionFilter scopes ListSessions queries.
 type SessionFilter struct {
 	WorkspaceID string
 	GoalID      string
@@ -315,7 +302,6 @@ const (
 	RiskL3 RiskLevel = "L3"
 )
 
-// Valid reports whether r is one of L0, L1, L2, L3.
 func (r RiskLevel) Valid() bool {
 	switch r {
 	case RiskL0, RiskL1, RiskL2, RiskL3:
@@ -335,7 +321,6 @@ const (
 	ApprovalInvalidated ApprovalStatus = "invalidated"
 )
 
-// Valid reports whether s is a valid ApprovalStatus.
 func (s ApprovalStatus) Valid() bool {
 	switch s {
 	case ApprovalPending, ApprovalApproved, ApprovalRejected, ApprovalExpired, ApprovalInvalidated:
@@ -344,7 +329,6 @@ func (s ApprovalStatus) Valid() bool {
 	return false
 }
 
-// Approval represents a row in the approvals table.
 type Approval struct {
 	ApprovalID     string         `json:"approval_id"`
 	GoalID         string         `json:"goal_id"`
@@ -361,7 +345,6 @@ type Approval struct {
 	DecidedAt      *time.Time     `json:"decided_at,omitempty"`
 }
 
-// Artifact represents a row in the artifacts table.
 type Artifact struct {
 	ArtifactID      string    `json:"artifact_id"`
 	GoalID          string    `json:"goal_id,omitempty"`
@@ -377,7 +360,6 @@ type Artifact struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
-// ArtifactFilter scopes ListArtifacts queries.
 type ArtifactFilter struct {
 	GoalID         string
 	TaskID         string
@@ -387,7 +369,6 @@ type ArtifactFilter struct {
 	Limit          int
 }
 
-// ResearchSpecRecord represents a row in the research_specs table.
 type ResearchSpecRecord struct {
 	SpecID                string                `json:"spec_id"`
 	GoalID                string                `json:"goal_id"`
@@ -435,7 +416,6 @@ type MetricRecord struct {
 	domain.MetricSample
 }
 
-// MetricFilter scopes ListMetrics queries.
 type MetricFilter struct {
 	RunID   string
 	Name    string

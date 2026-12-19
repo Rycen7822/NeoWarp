@@ -23,7 +23,6 @@ const (
 	BadgeDiffRemove
 )
 
-// BadgeProps configures a compact pill/chip badge rendered from semantic tokens.
 type BadgeProps struct {
 	Tokens     Tokens
 	Text       string

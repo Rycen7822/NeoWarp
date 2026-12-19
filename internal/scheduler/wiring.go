@@ -50,10 +50,8 @@ type RuntimeConfig struct {
 	// RedactConfig configures the mandatory pre-persistence redaction pipeline.
 	RedactConfig redact.Config
 	// PolicyConfig overrides policy.DefaultEngineConfig when non-nil.
-	PolicyConfig *policy.EngineConfig
-	// BrokerOptions configures the GPU & 4-tier budget broker.
-	BrokerOptions []broker.Option
-	// GPUDiscovererOptions customizes the cross-host NVIDIA GPU discoverer.
+	PolicyConfig         *policy.EngineConfig
+	BrokerOptions        []broker.Option
 	GPUDiscovererOptions []gpu.Option
 	// DatasetOptions customizes datasets.OpenRegistry.
 	DatasetOptions []datasets.RegistryOption

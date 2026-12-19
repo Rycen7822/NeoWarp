@@ -1,13 +1,11 @@
 package rpcv1
 
-// Handshake and general control-plane RPC methods.
 const (
 	MethodHello         = "rpc.hello"
 	MethodPing          = "rpc.ping"
 	MethodCancelRequest = "$/cancelRequest"
 )
 
-// neowarpd control-plane RPC methods (Named Pipe / Unix socket / stdio).
 const (
 	MethodDaemonStatus             = "daemon.status"
 	MethodDaemonDrain              = "daemon.drain"
@@ -43,7 +41,6 @@ const (
 	MethodPluginRunTask       = "plugin.task.run"
 )
 
-// Declarative native view and append-only stream RPC methods.
 const (
 	MethodViewOpen        = "view.open"
 	MethodViewPatch       = "view.patch"
@@ -53,7 +50,6 @@ const (
 	MethodViewStreamChunk = "view.stream.chunk"
 )
 
-// Agent adapter RPC methods.
 const (
 	MethodAgentCapabilities  = "agent.capabilities"
 	MethodAgentSessionNew    = "agent.session.new"
@@ -79,7 +75,6 @@ const (
 	MethodHostBotsEvent          = "host.bots.event"
 )
 
-// Native Chat daemon RPC methods.
 const (
 	MethodChatSessionCreate    = "chat.session.create"
 	MethodChatSessionList      = "chat.session.list"
@@ -105,7 +100,6 @@ const (
 	MethodChatEvent            = "chat.event"
 )
 
-// Local Bots daemon RPC methods.
 const (
 	MethodBotCreate               = "bot.create"
 	MethodBotList                 = "bot.list"
@@ -191,14 +185,12 @@ func RequiredCapability(method string) (Capability, bool) {
 	return "", false
 }
 
-// HelloParams opens a control-plane connection.
 type HelloParams struct {
 	APIVersion string `json:"apiVersion"`
 	Client     string `json:"client"`
 	Version    string `json:"version,omitempty"`
 }
 
-// HelloResult confirms protocol compatibility and message limits.
 type HelloResult struct {
 	APIVersion      string `json:"apiVersion"`
 	Server          string `json:"server"`
@@ -206,12 +198,10 @@ type HelloResult struct {
 	MaxMessageBytes int    `json:"maxMessageBytes"`
 }
 
-// CancelRequestParams cancels an in-flight RPC by request ID.
 type CancelRequestParams struct {
 	ID ID `json:"id"`
 }
 
-// DaemonStatusResult reports neowarpd liveness and workload counters.
 type DaemonStatusResult struct {
 	PID           int    `json:"pid"`
 	SchemaVersion int    `json:"schemaVersion"`
@@ -221,7 +211,6 @@ type DaemonStatusResult struct {
 	DataDir       string `json:"dataDir,omitempty"`
 }
 
-// PluginInitParams passes host configuration when starting a plugin process.
 type PluginInitParams struct {
 	APIVersion      string `json:"apiVersion"`
 	PluginID        string `json:"pluginId"`

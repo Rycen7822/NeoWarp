@@ -37,7 +37,6 @@ import (
 
 var version = buildinfo.Version
 
-// Config holds parsed CLI configuration for neowarpd.
 type Config struct {
 	ShowVersion bool
 	Stdio       bool

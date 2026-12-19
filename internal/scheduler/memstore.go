@@ -29,7 +29,6 @@ type MemoryStore struct {
 
 var _ SchedulerStore = (*MemoryStore)(nil)
 
-// NewMemoryStore constructs an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		goals:       make(map[string]domain.Goal),

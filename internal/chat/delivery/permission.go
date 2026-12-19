@@ -8,7 +8,6 @@ import (
 	"fmt"
 )
 
-// PermissionMode is the canonical 5-tier chat execution permission level.
 type PermissionMode string
 
 const (
@@ -20,15 +19,11 @@ const (
 )
 
 var (
-	// ErrInvalidPermissionMode indicates an unrecognized permission mode string.
 	ErrInvalidPermissionMode = errors.New("delivery: invalid permission mode")
-	// ErrPermissionWidening indicates a target switch attempted to widen permissions.
-	ErrPermissionWidening = errors.New("delivery: agent switch cannot widen permission mode")
-	// ErrTargetLacksApprovals indicates switching to an agent without approval support while approvals are required.
-	ErrTargetLacksApprovals = errors.New("delivery: target agent lacks approval support required by session")
+	ErrPermissionWidening    = errors.New("delivery: agent switch cannot widen permission mode")
+	ErrTargetLacksApprovals  = errors.New("delivery: target agent lacks approval support required by session")
 )
 
-// Valid reports whether m is one of the 5 supported permission tiers.
 func (m PermissionMode) Valid() bool {
 	return m.Breadth() > 0
 }

@@ -107,10 +107,7 @@ export function isTerminalMCPTaskState(state: MCPTaskState): boolean {
   return state === "completed" || state === "failed" || state === "cancelled";
 }
 
-/**
- * Mirrors protocol/integrationsv1.CanTransitionMCPTask strictly.
- * Only neowarpd drives authoritative transitions.
- */
+/** Only neowarpd drives authoritative transitions. */
 export function canTransitionMCPTask(from: MCPTaskState, to: MCPTaskState): boolean {
   if (!isValidMCPTaskState(from) || !isValidMCPTaskState(to) || isTerminalMCPTaskState(from)) {
     return false;

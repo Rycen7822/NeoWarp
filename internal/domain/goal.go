@@ -19,7 +19,6 @@ const (
 	GoalCancelled GoalState = "cancelled"
 )
 
-// Valid reports whether s is a recognized GoalState.
 func (s GoalState) Valid() bool {
 	switch s {
 	case GoalActive, GoalPaused, GoalCompleted, GoalFailed, GoalCancelled:
@@ -28,7 +27,6 @@ func (s GoalState) Valid() bool {
 	return false
 }
 
-// IsTerminal reports whether s is a final goal state.
 func (s GoalState) IsTerminal() bool {
 	return s == GoalCompleted || s == GoalFailed || s == GoalCancelled
 }
@@ -89,8 +87,7 @@ func (b BudgetLimits) Exceeded(u BudgetUsage) (string, bool) {
 	return "", false
 }
 
-// Goal is a durable automation or research objective persisted in neowarpd
-// .
+// Goal is a durable automation or research objective persisted in neowarpd.
 type Goal struct {
 	GoalID             string       `json:"goal_id"`
 	WorkspaceID        string       `json:"workspace_id"`
@@ -103,7 +100,6 @@ type Goal struct {
 	UpdatedAt          time.Time    `json:"updated_at"`
 }
 
-// Validate checks Goal invariants.
 func (g Goal) Validate() error {
 	if strings.TrimSpace(g.GoalID) == "" {
 		return fmt.Errorf("%w: goal_id is required", ErrInvalidGoal)

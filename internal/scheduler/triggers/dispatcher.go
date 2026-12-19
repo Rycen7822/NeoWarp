@@ -12,7 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
 )
 
-// Sentinel errors specific to trigger dispatch and webhook deduplication.
 var (
 	ErrTriggerNotFound      = errors.New("triggers: trigger not found")
 	ErrTriggerDisabled      = errors.New("triggers: trigger is disabled")
@@ -37,7 +36,6 @@ type TriggerEvent struct {
 	MonotonicAt time.Duration              `json:"monotonic_at"`
 }
 
-// EventHandler handles dispatched trigger events.
 type EventHandler func(ctx context.Context, ev TriggerEvent) error
 
 // OSWakeAdapter installs/uninstalls optional OS-level wake timers only when
@@ -62,14 +60,12 @@ type WebhookDelivery struct {
 	ReceivedAt         time.Time `json:"received_at,omitempty"`
 }
 
-// WebhookResult reports the outcome of DispatchWebhook.
 type WebhookResult struct {
 	Accepted   bool   `json:"accepted"`
 	Duplicate  bool   `json:"duplicate"`
 	DeliveryID string `json:"delivery_id"`
 }
 
-// Option configures a Dispatcher.
 type Option func(*Dispatcher)
 
 // WithClock overrides the clock (useful for deterministic monotonic jump tests).
@@ -81,7 +77,6 @@ func WithClock(clock Clock) Option {
 	}
 }
 
-// WithHandler installs the event callback invoked when a trigger fires.
 func WithHandler(handler EventHandler) Option {
 	return func(d *Dispatcher) {
 		d.handler = handler

@@ -108,7 +108,6 @@ func (m *MaximizeSnapSubclass) SetBounds(r RectPx) {
 	m.mu.Unlock()
 }
 
-// Bounds returns the current maximize button hit-test rectangle.
 func (m *MaximizeSnapSubclass) Bounds() RectPx {
 	if m == nil {
 		return RectPx{}
@@ -119,7 +118,6 @@ func (m *MaximizeSnapSubclass) Bounds() RectPx {
 	return r
 }
 
-// Stats returns observed hit-test and non-client forwarding counters.
 func (m *MaximizeSnapSubclass) Stats() SnapSubclassStats {
 	if m == nil {
 		return SnapSubclassStats{Detached: true}

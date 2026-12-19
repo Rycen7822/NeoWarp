@@ -5,13 +5,11 @@ import (
 	"sync"
 )
 
-// PendingTable tracks in-flight request/response correlations keyed by ID.
 type PendingTable[T any] struct {
 	mu      sync.Mutex
 	entries map[string]chan T
 }
 
-// NewPendingTable creates an empty PendingTable.
 func NewPendingTable[T any]() *PendingTable[T] {
 	return &PendingTable[T]{entries: make(map[string]chan T)}
 }

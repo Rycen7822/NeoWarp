@@ -66,7 +66,6 @@ func NewSecretSanitizer(secrets ...string) *SecretSanitizer {
 	return s
 }
 
-// RegisterSecrets adds multiple exact secret values to the sanitizer.
 func (s *SecretSanitizer) RegisterSecrets(values ...string) {
 	if s == nil || len(values) == 0 {
 		return
@@ -110,7 +109,6 @@ func (s *SecretSanitizer) RegisterEnvSecrets(environ []string) {
 	}
 }
 
-// SetEnabled toggles secret redaction on or off for this sanitizer.
 func (s *SecretSanitizer) SetEnabled(enabled bool) {
 	if s == nil {
 		return
@@ -120,7 +118,6 @@ func (s *SecretSanitizer) SetEnabled(enabled bool) {
 	s.mu.Unlock()
 }
 
-// Enabled reports whether secret redaction is currently active.
 func (s *SecretSanitizer) Enabled() bool {
 	if s == nil {
 		return true

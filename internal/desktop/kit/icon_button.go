@@ -6,7 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// IconButtonProps configures a square ruler-sized icon button derived from Tokens.
 type IconButtonProps struct {
 	Tokens     Tokens
 	Label      string
@@ -20,7 +19,6 @@ type IconButtonProps struct {
 	Content    func()
 }
 
-// IconButtonStyle builds the base square icon button style attribute from Tokens.
 func IconButtonStyle(t Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) s.Attr {
 	t = ResolveTokens(t)
 	r := t.Ruler

@@ -32,16 +32,14 @@ const (
 
 var errCacheOptionsChanged = errors.New("textindex: cache options changed")
 
-// Default indexing and search bounds.
 const (
-	DefaultMaxFileBytes      int64 = 1 << 20   // 1 MiB per file
-	DefaultMaxTotalBytes     int64 = 128 << 20 // 128 MiB per workspace scan
+	DefaultMaxFileBytes      int64 = 1 << 20
+	DefaultMaxTotalBytes     int64 = 128 << 20
 	DefaultMaxIndexedFiles         = 50_000
 	DefaultMaxMatches              = 200
 	DefaultMaxMatchesPerFile       = 25
 )
 
-// Sentinel errors returned by textindex operations.
 var (
 	ErrInvalidWorkspace = errors.New("textindex: invalid workspace root")
 	ErrCorruptCache     = errors.New("textindex: corrupt cache file")
@@ -101,7 +99,6 @@ type normalizedOptions struct {
 	respectGitIgnore bool
 }
 
-// IndexedFile records metadata for one indexed text file.
 type IndexedFile struct {
 	RelPath     string
 	Size        int64
@@ -121,7 +118,6 @@ type BuildStats struct {
 	RecoveredCorrupt bool
 }
 
-// SearchOptions configures one text query against the index.
 type SearchOptions struct {
 	CaseSensitive     bool
 	MaxMatches        int
@@ -139,7 +135,6 @@ type Match struct {
 	LineText string
 }
 
-// SearchResult returns matches and diagnostics for one query.
 type SearchResult struct {
 	Matches        []Match
 	CandidateFiles int
@@ -196,10 +191,8 @@ func Open(workspaceRoot string, opts Options) (*Index, error) {
 	}, nil
 }
 
-// Root returns the cleaned absolute workspace root path.
 func (idx *Index) Root() string { return idx.root }
 
-// CacheFilePath returns the persisted cache file path for this workspace.
 func (idx *Index) CacheFilePath() string { return idx.cachePath }
 
 // LoadOrBuild loads the persisted cache if valid and fresh, or rebuilds on

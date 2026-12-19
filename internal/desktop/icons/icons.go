@@ -49,7 +49,6 @@ func Names() []string {
 	return out
 }
 
-// RawSVG returns the raw 16x16 linear SVG markup for name, if registered.
 func RawSVG(name string) (string, bool) {
 	raw, ok := canonicalSVGs[resolveName(name)]
 	return raw, ok
@@ -64,7 +63,6 @@ func Lookup(name string) (*ui.SVG, bool) {
 	return svg, ok
 }
 
-// Logo returns the parsed original NeoWarp geometric SVG mark.
 func Logo() *ui.SVG {
 	svg, _ := Lookup(NeoWarp)
 	return svg

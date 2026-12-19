@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Table and KPI validation errors.
 var (
 	ErrInvalidComparisonTable = errors.New("researchv1: invalid comparison table")
 	ErrInvalidResearchKPI     = errors.New("researchv1: invalid research kpi")
@@ -18,14 +17,12 @@ var (
 // aligned numeric experiment columns and cells.
 const NumberFormatTabular = "tnum"
 
-// Virtualized experiment comparison table sizing bounds.
 const (
 	TargetVirtualizedRowCapacity = 10000
 	DefaultTableWindowLimit      = 100
 	MaxTableWindowLimit          = 500
 )
 
-// ColumnKind classifies a comparison table column.
 type ColumnKind string
 
 const (
@@ -37,7 +34,6 @@ const (
 	ColumnTimestamp ColumnKind = "timestamp"
 )
 
-// Valid reports whether k is a supported column kind.
 func (k ColumnKind) Valid() bool {
 	switch k {
 	case ColumnText, ColumnMetric, ColumnDelta, ColumnStatus, ColumnFlag, ColumnTimestamp:
@@ -46,12 +42,10 @@ func (k ColumnKind) Valid() bool {
 	return false
 }
 
-// RequiresTabularNums reports whether columns of kind k must use "tnum".
 func (k ColumnKind) RequiresTabularNums() bool {
 	return k == ColumnMetric || k == ColumnDelta
 }
 
-// RunOutcomeStatus classifies a run's outcome in the comparison table.
 type RunOutcomeStatus string
 
 const (
@@ -62,7 +56,6 @@ const (
 	RunStatusInterrupted RunOutcomeStatus = "interrupted"
 )
 
-// Valid reports whether s is a known run outcome status.
 func (s RunOutcomeStatus) Valid() bool {
 	switch s {
 	case RunStatusRunning, RunStatusSucceeded, RunStatusFailed, RunStatusNegative, RunStatusInterrupted:
@@ -71,7 +64,6 @@ func (s RunOutcomeStatus) Valid() bool {
 	return false
 }
 
-// ComparisonColumn defines one column in the virtualized experiment table.
 type ComparisonColumn struct {
 	Key            string     `json:"key"`
 	Label          string     `json:"label"`
@@ -114,7 +106,6 @@ type RowFlags struct {
 	Notes             []string `json:"notes,omitempty"`
 }
 
-// Any reports whether any anomaly or non-success flag is active.
 func (f RowFlags) Any() bool {
 	return f.Failed || f.NegativeResult || f.HasNaN || f.DataLeakSuspected || f.Interrupted
 }
@@ -173,7 +164,6 @@ func NewMetricCell(value float64, unit string, baseline *float64, higherIsBetter
 	return cell
 }
 
-// Validate checks MetricCell numeric finiteness and "tnum" formatting hint.
 func (m MetricCell) Validate() error {
 	if m.FormatHint != NumberFormatTabular {
 		return fmt.Errorf("%w: metric cell must use format_hint=%q", ErrInvalidComparisonTable, NumberFormatTabular)
@@ -196,7 +186,6 @@ func (m MetricCell) Validate() error {
 	return nil
 }
 
-// ComparisonRow is one experiment run row inside a virtualized table window.
 type ComparisonRow struct {
 	RowIndex         int                   `json:"row_index"`
 	RunID            string                `json:"run_id"`
@@ -261,7 +250,6 @@ type ComparisonTableWindow struct {
 	Rows          []ComparisonRow    `json:"rows"`
 }
 
-// Validate checks virtualized window bounds, column contracts, and row integrity.
 func (w ComparisonTableWindow) Validate() error {
 	if err := validateVersionHeader(w.Version, w.SchemaVersion, ErrInvalidComparisonTable); err != nil {
 		return err
@@ -324,8 +312,6 @@ func (w ComparisonTableWindow) Validate() error {
 	return nil
 }
 
-// ResearchKPICounters stores the raw auditable counters used to compute the 5
-// canonical NeoWarp research KPIs.
 type ResearchKPICounters struct {
 	ReproducedBaselines    int     `json:"reproduced_baselines"`
 	AttemptedBaselines     int     `json:"attempted_baselines"`
@@ -339,7 +325,6 @@ type ResearchKPICounters struct {
 	HumanInterventionCount int     `json:"human_intervention_count"`
 }
 
-// Validate checks counter bounds and denominator invariants.
 func (c ResearchKPICounters) Validate() error {
 	switch {
 	case c.ReproducedBaselines < 0 || c.AttemptedBaselines < 0 || c.ReproducedBaselines > c.AttemptedBaselines:
@@ -360,7 +345,6 @@ func (c ResearchKPICounters) Validate() error {
 	return nil
 }
 
-// ResearchKPIReport captures the 5 frozen research quality and reliability KPIs.
 type ResearchKPIReport struct {
 	Version                       uint8               `json:"version"`
 	SchemaVersion                 string              `json:"schema_version"`
@@ -406,7 +390,6 @@ func ComputeResearchKPIs(counters ResearchKPICounters, computedAt time.Time) (Re
 	return report, nil
 }
 
-// Validate verifies all 5 KPIs are finite and within their canonical domains.
 func (r ResearchKPIReport) Validate() error {
 	if err := validateVersionHeader(r.Version, r.SchemaVersion, ErrInvalidResearchKPI); err != nil {
 		return err

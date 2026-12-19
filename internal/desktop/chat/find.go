@@ -27,7 +27,6 @@ type FindMatch struct {
 	Snippet     string
 }
 
-// FindResult holds the output of a two-phase transcript find query.
 type FindResult struct {
 	Query       string
 	Phase       string
@@ -36,7 +35,6 @@ type FindResult struct {
 	Matches     []FindMatch
 }
 
-// FindState owns reactive state for the inline Ctrl+F transcript find bar.
 type FindState struct {
 	Open        *ui.Signal[bool]
 	Query       *ui.Signal[string]
@@ -84,7 +82,6 @@ func (f *FindState) nextGenWithCancel() (uint64, context.Context) {
 	return gen, ctx
 }
 
-// NewFindState creates an initialized closed FindState.
 func NewFindState() *FindState {
 	return &FindState{
 		Open:        ui.NewSignal(false),
@@ -393,7 +390,6 @@ func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool
 	return false
 }
 
-// RenderFindBar mounts the inline Ctrl+F find bar above the transcript viewport.
 func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 	if state == nil || state.Find == nil {
 		return

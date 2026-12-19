@@ -15,8 +15,7 @@ import (
 var (
 	// ErrWorkerApprovalsDisabled indicates bots.allow_worker_approvals is off (default).
 	ErrWorkerApprovalsDisabled = errors.New("bots/control: allow_worker_approvals is disabled for this bot")
-	// ErrWorkerNotOwnedByBot indicates the calling bot does not own the target dispatch.
-	ErrWorkerNotOwnedByBot = errors.New("bots/control: worker dispatch does not belong to bot")
+	ErrWorkerNotOwnedByBot     = errors.New("bots/control: worker dispatch does not belong to bot")
 	// ErrHumanApprovalRequired indicates L3 actions and human questions require a person.
 	ErrHumanApprovalRequired = errors.New("bots/control: prompt requires explicit human approval")
 	// ErrStandingRuleForbidden indicates coordinator approvals may only issue single-use allow_once.
@@ -31,7 +30,6 @@ type WorkerApprovalPrompt struct {
 	IsHumanQuestion bool
 }
 
-// WorkerApprovalDecisionRequest carries inputs for ApproveWorkerPrompt / DenyWorkerPrompt.
 type WorkerApprovalDecisionRequest struct {
 	BotID             string
 	SessionID         string
@@ -43,7 +41,6 @@ type WorkerApprovalDecisionRequest struct {
 	RequestID         string
 }
 
-// WorkerApprovalResult records the outcome of a coordinator approval or denial.
 type WorkerApprovalResult struct {
 	ApprovalID string               `json:"approval_id"`
 	DispatchID string               `json:"dispatch_id"`

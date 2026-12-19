@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// TranscriptProps configures the virtualized native chat transcript list.
 type TranscriptProps struct {
 	Tokens       kit.Tokens
 	State        *SessionState

@@ -19,14 +19,12 @@ const (
 	maxUnixSocketPathLen = 72
 )
 
-// Sentinel errors returned by IPC listeners, dialers, and instance locks.
 var (
 	ErrInstanceAlreadyRunning = errors.New("ipc: another neowarpd instance is already running for this data directory")
 	ErrInvalidEndpoint        = errors.New("ipc: invalid endpoint")
 	ErrClientClosed           = errors.New("ipc: client closed")
 )
 
-// TransportKind identifies a supported local IPC transport.
 type TransportKind string
 
 const (
@@ -35,13 +33,11 @@ const (
 	TransportStdio      TransportKind = "stdio"
 )
 
-// Endpoint describes a local IPC address.
 type Endpoint struct {
 	Kind    TransportKind
 	Address string
 }
 
-// Listener extends net.Listener with transport metadata.
 type Listener interface {
 	net.Listener
 	Endpoint() Endpoint
@@ -139,7 +135,6 @@ func DefaultLockPath(dataDir string) (string, error) {
 	return filepath.Join(clean, "run", "neowarpd.lock"), nil
 }
 
-// DefaultEndpoint returns the platform-native local IPC endpoint for dataDir.
 func DefaultEndpoint(dataDir string) (Endpoint, error) {
 	if runtime.GOOS == "windows" {
 		pipe, err := DefaultPipeName(dataDir)

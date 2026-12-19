@@ -28,7 +28,6 @@ type RewindOrchestrator struct {
 	sessLocks   map[string]*sync.Mutex
 }
 
-// NewRewindOrchestrator creates a RewindOrchestrator over a v2 SQLite DB and checkpoint Service.
 func NewRewindOrchestrator(db *sql.DB, svc *Service, nowFn func() time.Time) (*RewindOrchestrator, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: db is required", ErrInvalidArgument)

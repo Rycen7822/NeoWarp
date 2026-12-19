@@ -22,7 +22,6 @@ const (
 	maxFinalReadBatches    = 16
 )
 
-// ObservationKind classifies an incremental transcript parser event.
 type ObservationKind uint8
 
 const (
@@ -32,7 +31,6 @@ const (
 	ObservationChange
 )
 
-// Observation is a single event emitted by TranscriptReader.Read / FinalRead.
 type Observation struct {
 	Kind   ObservationKind
 	Change domain.ToolChange
@@ -59,7 +57,6 @@ type TranscriptReader struct {
 	cursor   Cursor
 }
 
-// NewTranscriptReader constructs an incremental JSONL reader for path and provider.
 func NewTranscriptReader(path string, provider domain.Provider) *TranscriptReader {
 	return &TranscriptReader{
 		path:     path,

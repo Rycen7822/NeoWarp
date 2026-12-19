@@ -11,7 +11,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/store"
 )
 
-// Sentinel errors returned by SchedulerStore and Engine operations.
 var (
 	ErrNotFound            = errors.New("scheduler: not found")
 	ErrAlreadyExists       = errors.New("scheduler: already exists")

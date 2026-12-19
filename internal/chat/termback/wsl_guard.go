@@ -11,9 +11,7 @@ import (
 )
 
 var (
-	// ErrWSLDistroStopped indicates a WSL transcript path was blocked because its distro is stopped.
-	ErrWSLDistroStopped = errors.New("termback: wsl distribution is stopped or unavailable")
-	// ErrCrossBoundaryFallback indicates a lookup refused to cross the WSL/host filesystem boundary.
+	ErrWSLDistroStopped      = errors.New("termback: wsl distribution is stopped or unavailable")
 	ErrCrossBoundaryFallback = errors.New("termback: cross-boundary wsl/host fallback forbidden")
 )
 
@@ -23,15 +21,12 @@ type WSLRunningChecker interface {
 	IsDistroRunning(ctx context.Context, distro string) (bool, error)
 }
 
-// WSLRunningCheckerFunc adapts a function to WSLRunningChecker.
 type WSLRunningCheckerFunc func(ctx context.Context, distro string) (bool, error)
 
-// IsDistroRunning invokes f(ctx, distro).
 func (f WSLRunningCheckerFunc) IsDistroRunning(ctx context.Context, distro string) (bool, error) {
 	return f(ctx, distro)
 }
 
-// ExtractWSLDistro parses the WSL distribution name from a UNC path, if present.
 func ExtractWSLDistro(p string) (string, bool) {
 	u, ok := wspath.ParseWSLUNC(p)
 	if !ok || strings.TrimSpace(u.Distro) == "" {

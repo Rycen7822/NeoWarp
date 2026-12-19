@@ -9,7 +9,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 )
 
-// DefaultSSHBinary is the local OpenSSH client executable name.
 const DefaultSSHBinary = "ssh"
 
 var (

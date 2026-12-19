@@ -16,7 +16,6 @@ import (
 )
 
 var (
-	// ErrInvalidLink reports an empty or syntactically invalid file link.
 	ErrInvalidLink = errors.New("preview: invalid file link")
 	// ErrUnsafeLink reports a link containing control chars, shell metacharacters,
 	// dangerous URI schemes, or disallowed remote SMB UNC paths.
@@ -33,7 +32,6 @@ const (
 	TargetImage
 )
 
-// String returns a human-readable target kind name.
 func (k TargetKind) String() string {
 	switch k {
 	case TargetText:
@@ -60,7 +58,6 @@ type ResolvedLink struct {
 	Kind          TargetKind
 }
 
-// ClickAction describes what HandleClick decided to do for a link click.
 type ClickAction uint8
 
 const (
@@ -70,7 +67,6 @@ const (
 	ActionOpenExternal
 )
 
-// ClickConfig holds optional handlers and platform overrides for HandleClick.
 type ClickConfig struct {
 	PreviewOpener  func(ResolvedLink) error
 	ImageOpener    func(ResolvedLink) error
@@ -78,7 +74,6 @@ type ClickConfig struct {
 	GOOS           string
 }
 
-// ClickOption configures HandleClick.
 type ClickOption func(*ClickConfig)
 
 // WithPreviewOpener sets the callback invoked for plain left-click on text/Markdown links.
@@ -246,7 +241,6 @@ func HandleClick(link ResolvedLink, modifiers ui.Modifiers, opts ...ClickOption)
 	}
 }
 
-// ValidateLinkTarget validates a ResolvedLink before opening it internally or externally.
 func ValidateLinkTarget(link ResolvedLink) error {
 	if strings.TrimSpace(link.HostPath) == "" {
 		return fmt.Errorf("%w: empty host path", ErrInvalidLink)
@@ -288,8 +282,6 @@ func ValidatePathSafety(p string) error {
 	return nil
 }
 
-// ClassifyTargetKind classifies a file path into TargetMarkdown, TargetImage,
-// TargetText, or TargetOther.
 func ClassifyTargetKind(p string) TargetKind {
 	base := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")))
 	ext := strings.ToLower(path.Ext(base))

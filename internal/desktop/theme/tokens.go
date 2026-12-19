@@ -7,8 +7,7 @@ import "fmt"
 
 const (
 	// DefaultDarkThemeID is the canonical default dark theme (Windows Terminal Campbell).
-	DefaultDarkThemeID = "windows_terminal_campbell"
-	// DefaultLightThemeID is the canonical default light theme.
+	DefaultDarkThemeID  = "windows_terminal_campbell"
 	DefaultLightThemeID = "light"
 	// FallbackThemeID is used when a configured theme ID cannot be resolved.
 	FallbackThemeID = DefaultDarkThemeID
@@ -39,7 +38,6 @@ func (c RGBA) Solid() RGBA {
 	return c
 }
 
-// WithAlpha returns a copy of c with alpha set to a.
 func (c RGBA) WithAlpha(a uint8) RGBA {
 	c.A = a
 	return c
@@ -222,7 +220,6 @@ type DerivedPalette struct {
 	AccentOverlay RGBA `json:"accent_overlay"`
 	TextSelection RGBA `json:"text_selection"`
 
-	// Chrome borders and focus dimming overlays.
 	Outline             RGBA `json:"outline"`
 	InactivePaneOverlay RGBA `json:"inactive_pane_overlay"`
 	SplitPaneBorder     RGBA `json:"split_pane_border"`
@@ -237,7 +234,6 @@ type DerivedPalette struct {
 	// Diff holds the luminance-selected Codex CLI diff palette.
 	Diff DiffPalette `json:"diff"`
 
-	// Raw preserves the originating minimal theme input.
 	Raw ThemeInput `json:"raw"`
 }
 
@@ -257,10 +253,8 @@ type Deriver interface {
 	Derive(input ThemeInput) DerivedPalette
 }
 
-// DeriverFunc adapts a pure derivation function to the Deriver interface.
 type DeriverFunc func(input ThemeInput) DerivedPalette
 
-// Derive calls f(input).
 func (f DeriverFunc) Derive(input ThemeInput) DerivedPalette {
 	return f(input)
 }

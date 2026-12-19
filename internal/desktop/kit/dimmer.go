@@ -15,11 +15,8 @@ func DimmerColor(palette theme.DerivedPalette, active bool) s.Color {
 	return Color(palette.InactivePaneOverlay)
 }
 
-// InactivePaneDimmerProps configures an InactivePaneDimmer wrapper around a
-// split pane or panel container.
 type InactivePaneDimmerProps struct {
 	Tokens Tokens
-	// Active reports whether the wrapped pane currently holds focus.
 	Active func() bool
 	Label  string
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// Props configures the bottom on-demand CLI Agent Toolbelt & Rich Input panel.
 type Props struct {
 	Tokens kit.Tokens
 	State  *State
@@ -20,7 +19,6 @@ type Props struct {
 	// whenever an external CLI Agent is active.
 	BindShortcut bool
 
-	// Optional localized labels.
 	Label          string
 	RichInputLabel string
 	Placeholder    string
@@ -28,7 +26,6 @@ type Props struct {
 	ClearLabel     string
 	CloseLabel     string
 
-	// Callbacks.
 	OnSend          func(text string)
 	OnOpenGitReview func()
 	OnFocusTerminal func()

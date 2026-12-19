@@ -17,7 +17,6 @@ type GCSkip struct {
 	Reason  string `json:"reason"`
 }
 
-// GCResult summarizes CleanupOldVersions outcomes.
 type GCResult struct {
 	Kept    []string `json:"kept"`
 	Removed []string `json:"removed"`

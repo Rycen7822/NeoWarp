@@ -3,11 +3,8 @@ package theme
 import "strings"
 
 const (
-	// DarkThemeID is the canonical built-in dark theme identifier.
-	DarkThemeID = "dark"
-	// LightThemeID is the canonical built-in light theme identifier.
-	LightThemeID = DefaultLightThemeID
-	// CampbellThemeID is the canonical built-in Windows Terminal Campbell ID.
+	DarkThemeID     = "dark"
+	LightThemeID    = DefaultLightThemeID
 	CampbellThemeID = DefaultDarkThemeID
 )
 
@@ -117,13 +114,10 @@ func LightInput() ThemeInput {
 	}
 }
 
-// Campbell returns the resolved default Windows Terminal Campbell theme.
 func Campbell() *ResolvedTheme { return NewTheme(CampbellInput()) }
 
-// Dark returns the resolved built-in Dark theme.
 func Dark() *ResolvedTheme { return NewTheme(DarkInput()) }
 
-// Light returns the resolved built-in Light theme.
 func Light() *ResolvedTheme { return NewTheme(LightInput()) }
 
 // Default returns the canonical default theme (Windows Terminal Campbell).
@@ -138,7 +132,6 @@ func Builtins() []ThemeInput {
 	}
 }
 
-// BuiltinIDs returns the canonical IDs of all built-in themes.
 func BuiltinIDs() []string {
 	return []string{
 		CampbellThemeID,

@@ -29,7 +29,6 @@ const (
 	CodeDeclined = -32001
 )
 
-// Codex adapter sentinel errors.
 var (
 	ErrUnsupportedLaunchArg = errors.New("codex: unsupported launch argument")
 	ErrMCPDisableFailed     = errors.New("codex: unable to disable MCP servers for read-only run")
@@ -85,7 +84,6 @@ type ThreadPermissionPolicy struct {
 	ApprovalsReviewer string `json:"approvalsReviewer,omitempty"`
 }
 
-// PermissionPolicy maps a NeoWarp PermissionMode to Codex's exact thread policy.
 func PermissionPolicy(mode adapters.PermissionMode) ThreadPermissionPolicy {
 	switch mode {
 	case adapters.PermissionFullAccess:
@@ -200,7 +198,6 @@ func FilterLaunchArgs(tokens []string) ([]string, error) {
 	return args, nil
 }
 
-// ExtractArgMCPServerNames returns MCP server names overridden by user -c/--config flags.
 func ExtractArgMCPServerNames(tokens []string) []string {
 	seen := make(map[string]struct{})
 	var out []string
@@ -357,12 +354,10 @@ func readOriginLayerType(v any) string {
 	return typ
 }
 
-// Adapter implements adapters.Adapter for Codex app-server.
 type Adapter struct {
 	Command string
 }
 
-// Descriptor returns the Codex adapter's protocol tier and capability matrix.
 func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	return rpcv1.AgentDescriptor{
 		AdapterID:           "codex-app-server",
@@ -394,7 +389,6 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	}
 }
 
-// Session manages one dedicated Codex app-server process and thread.
 type Session struct {
 	peer      *jsonlrpc.Peer
 	proc      *procutil.JobProcess
@@ -454,7 +448,6 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	return sess, nil
 }
 
-// OpenWithStream attaches a Codex Session to an existing NDJSON stream pair.
 func OpenWithStream(
 	ctx context.Context,
 	r io.Reader,
@@ -639,14 +632,12 @@ func (s *Session) resumeThreadWithMode(
 	return fmt.Errorf("codex: thread/resume failed after retries for %s", threadID)
 }
 
-// SessionID returns the active Codex thread ID.
 func (s *Session) SessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.id
 }
 
-// Send dispatches a new turn or steers an active turn.
 func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	s.mu.Lock()
 	threadID := s.id
@@ -719,7 +710,6 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	return nil
 }
 
-// Interrupt interrupts the active Codex turn.
 func (s *Session) Interrupt(ctx context.Context) error {
 	s.mu.Lock()
 	threadID := s.id
@@ -767,7 +757,6 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	return nil
 }
 
-// GetGoal reads the thread goal via thread/goal/get.
 func (s *Session) GetGoal(ctx context.Context) (string, error) {
 	var resp struct {
 		Goal string `json:"goal"`
@@ -776,17 +765,14 @@ func (s *Session) GetGoal(ctx context.Context) (string, error) {
 	return resp.Goal, err
 }
 
-// SetGoal sets the thread goal via thread/goal/set.
 func (s *Session) SetGoal(ctx context.Context, goal string) error {
 	return s.peer.Call(ctx, "thread/goal/set", map[string]any{"threadId": s.SessionID(), "goal": goal}, nil)
 }
 
-// ClearGoal clears the thread goal via thread/goal/clear.
 func (s *Session) ClearGoal(ctx context.Context) error {
 	return s.peer.Call(ctx, "thread/goal/clear", map[string]any{"threadId": s.SessionID()}, nil)
 }
 
-// Revert rewinds the Codex thread back through turnID via thread/revert.
 func (s *Session) Revert(ctx context.Context, turnID string) error {
 	return s.peer.Call(ctx, "thread/revert", map[string]any{
 		"threadId": s.SessionID(),
@@ -794,7 +780,6 @@ func (s *Session) Revert(ctx context.Context, turnID string) error {
 	}, nil)
 }
 
-// Close closes the JSON-RPC peer and terminates the dedicated Codex process tree.
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
 	err := s.peer.Close()

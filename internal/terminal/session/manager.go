@@ -16,11 +16,8 @@ import (
 )
 
 var (
-	// ErrTabNotFound is returned when a referenced tab ID does not exist.
-	ErrTabNotFound = errors.New("session: tab not found")
-	// ErrUndoStackEmpty is returned when UndoCloseTab is called with no closed tabs.
-	ErrUndoStackEmpty = errors.New("session: undo-close stack is empty")
-	// ErrNoSessionFactory is returned when materializing a session without a factory.
+	ErrTabNotFound      = errors.New("session: tab not found")
+	ErrUndoStackEmpty   = errors.New("session: undo-close stack is empty")
 	ErrNoSessionFactory = errors.New("session: session factory not configured")
 )
 
@@ -66,10 +63,8 @@ const (
 // spec. TabManager never invokes SessionFactory while holding its internal lock.
 type SessionFactory func(ctx context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionHandle, error)
 
-// ManagerOption customizes TabManager construction.
 type ManagerOption func(*TabManager)
 
-// WithBudget attaches a custom BudgetManager (or any terminal.BudgetTracker).
 func WithBudget(b terminal.BudgetTracker) ManagerOption {
 	return func(m *TabManager) {
 		if b != nil {
@@ -85,7 +80,6 @@ func WithMaxUndo(maxUndo int) ManagerOption {
 	}
 }
 
-// WithClock overrides the wall clock used for timestamps (useful in tests).
 func WithClock(now func() time.Time) ManagerOption {
 	return func(m *TabManager) {
 		if now != nil {
@@ -94,7 +88,6 @@ func WithClock(now func() time.Time) ManagerOption {
 	}
 }
 
-// WithChangeListener registers a callback invoked after state mutations.
 func WithChangeListener(fn func(ChangeKind)) ManagerOption {
 	return func(m *TabManager) {
 		m.onChange = fn
@@ -168,7 +161,6 @@ type pendingSessionEvent struct {
 
 var _ terminal.TabController = (*TabManager)(nil)
 
-// NewTabManager constructs a headless TabManager backed by factory.
 func NewTabManager(factory SessionFactory, opts ...ManagerOption) *TabManager {
 	m := &TabManager{
 		tabIndex:     make(map[string]*tabRecord),
@@ -192,31 +184,26 @@ func NewTabManager(factory SessionFactory, opts ...ManagerOption) *TabManager {
 	return m
 }
 
-// Budget returns the underlying terminal.BudgetTracker.
 func (m *TabManager) Budget() terminal.BudgetTracker {
 	return m.budget
 }
 
-// UndoStack returns the bounded UndoCloseStack.
 func (m *TabManager) UndoStack() *UndoCloseStack {
 	return m.undo
 }
 
-// SetChangeListener sets or replaces the change observer callback.
 func (m *TabManager) SetChangeListener(fn func(ChangeKind)) {
 	m.mu.Lock()
 	m.onChange = fn
 	m.mu.Unlock()
 }
 
-// SetNewTabAfterCurrent configures whether new tabs insert after the active tab.
 func (m *TabManager) SetNewTabAfterCurrent(afterCurrent bool) {
 	m.mu.Lock()
 	m.insertAfterCurrent = afterCurrent
 	m.mu.Unlock()
 }
 
-// SetUndoCloseConfig toggles closed-tab recovery and updates stack capacity.
 func (m *TabManager) SetUndoCloseConfig(enabled bool, maxUndo int) {
 	m.mu.Lock()
 	m.undoEnabled = enabled
@@ -242,7 +229,6 @@ func (m *TabManager) notify(kind ChangeKind) {
 	}
 }
 
-// Tabs returns ordered snapshots of all tabs.
 func (m *TabManager) Tabs() []terminal.TabState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -253,7 +239,6 @@ func (m *TabManager) Tabs() []terminal.TabState {
 	return out
 }
 
-// Tab returns a snapshot of tabID if it exists.
 func (m *TabManager) Tab(tabID string) (terminal.TabState, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -264,7 +249,6 @@ func (m *TabManager) Tab(tabID string) (terminal.TabState, bool) {
 	return snapshotTabLocked(tab), true
 }
 
-// ActiveTabID returns the currently selected tab ID (empty if no tabs exist).
 func (m *TabManager) ActiveTabID() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -280,7 +264,6 @@ func (m *TabManager) IsTabDormant(tabID string) bool {
 	return ok && m.isTabDormantLocked(tab)
 }
 
-// SessionHandle returns the live SessionHandle for paneID if materialized.
 func (m *TabManager) SessionHandle(paneID string) (terminal.SessionHandle, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -290,7 +273,6 @@ func (m *TabManager) SessionHandle(paneID string) (terminal.SessionHandle, bool)
 	return nil, false
 }
 
-// SessionHandleBySessionID returns the live SessionHandle for sessionID if materialized.
 func (m *TabManager) SessionHandleBySessionID(sessionID string) (terminal.SessionHandle, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -326,7 +308,6 @@ func (m *TabManager) IsSessionVisible(sessionID string) bool {
 	return tab != nil && tab.visible
 }
 
-// PanePrompt returns the OSC 133 prompt and metadata snapshot for paneID.
 func (m *TabManager) PanePrompt(paneID string) (PanePromptState, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -509,7 +490,6 @@ func (m *TabManager) SelectTab(tabID string) error {
 	return m.SelectTabContext(context.Background(), tabID)
 }
 
-// SelectTabContext switches focus to tabID with context cancellation support.
 func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 	type pendingPane struct {
 		paneID string
@@ -960,7 +940,6 @@ func (m *TabManager) FocusPane(paneID string) error {
 	return nil
 }
 
-// FocusDirection moves pane focus within the active tab according to dir.
 func (m *TabManager) FocusDirection(dir FocusDirection) (string, error) {
 	m.mu.RLock()
 	tab := m.tabIndex[m.activeID]
@@ -1093,7 +1072,6 @@ func (m *TabManager) HandleTitle(paneOrSessionID, title string) bool {
 	})
 }
 
-// HandleProcessExit records a foreground shell exit code when a process ends.
 func (m *TabManager) HandleProcessExit(paneOrSessionID string, exitCode int) bool {
 	return m.dispatchPromptEvent(paneOrSessionID, pendingSessionEvent{
 		kind:     pendingEventExit,
@@ -1635,8 +1613,6 @@ func syncHandleWithBudget(bm *BudgetManager, sessionID string, handle terminal.S
 	}
 }
 
-// SyncSessionScrollback synchronizes sessionID's live handle scrollback limit
-// with its current budget reservation.
 func (m *TabManager) SyncSessionScrollback(sessionID string) {
 	if m.budget == nil || sessionID == "" {
 		return

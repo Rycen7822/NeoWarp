@@ -142,7 +142,6 @@ const (
 	AnswerMissing      CredentialAnswerKind = "missing"
 )
 
-// CredentialLookupRequest asks a CredentialResolver for upstream target info.
 type CredentialLookupRequest struct {
 	Folder       string
 	CredentialID string
@@ -176,7 +175,6 @@ type ProcessHandler func(
 // so sealed credentials can be cross-checked against tools.json.
 type ToolURLResolver func(botDir, credentialID string) (string, error)
 
-// RelayConfig configures a BotToolRelay instance.
 type RelayConfig struct {
 	Store           *CredentialStore
 	OAuth           *OAuthManager
@@ -195,7 +193,6 @@ type GrantOptions struct {
 	ExpectedHostRevocationGen *uint64
 }
 
-// GrantResult returns the loopback relay origin and bearer token for an owner.
 type GrantResult struct {
 	Origin string
 	Token  string
@@ -293,7 +290,6 @@ func NewBotToolRelay(cfg RelayConfig) *BotToolRelay {
 	return r
 }
 
-// Listening reports whether the loopback HTTP server is currently active.
 func (r *BotToolRelay) Listening() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

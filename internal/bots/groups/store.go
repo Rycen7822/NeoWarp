@@ -37,17 +37,13 @@ const (
 )
 
 var (
-	// ErrGroupNotFound indicates the requested local bot group does not exist.
 	ErrGroupNotFound = errors.New("bots/groups: group not found")
 	// ErrGroupExists indicates the hidden group-<slug> folder is already reserved.
 	ErrGroupExists = errors.New("bots/groups: group folder already exists")
 	// ErrInvalidGroup indicates missing required fields or an invalid slug.
-	ErrInvalidGroup = errors.New("bots/groups: invalid group configuration")
-	// ErrOperationConflict indicates an operation_id was reused for a different message payload.
-	ErrOperationConflict = errors.New("bots/groups: operation_id reused with conflicting payload")
-	// ErrRevisionConflict indicates an optimistic revision mismatch on send or update.
-	ErrRevisionConflict = errors.New("bots/groups: group revision changed")
-	// ErrSpeakerNotActiveMember indicates a bot reply speaker is not an active member of the group.
+	ErrInvalidGroup           = errors.New("bots/groups: invalid group configuration")
+	ErrOperationConflict      = errors.New("bots/groups: operation_id reused with conflicting payload")
+	ErrRevisionConflict       = errors.New("bots/groups: group revision changed")
 	ErrSpeakerNotActiveMember = errors.New("bots/groups: speaker is not an active member of this group")
 )
 
@@ -66,7 +62,6 @@ type Group struct {
 	UpdatedAt      time.Time        `json:"updated_at"`
 }
 
-// CreateGroupRequest specifies fields for creating a new local bot group.
 type CreateGroupRequest struct {
 	Slug         string
 	Name         string
@@ -75,7 +70,6 @@ type CreateGroupRequest struct {
 	ReplyMode    ReplyMode
 }
 
-// UpdateGroupRequest specifies mutable fields for an existing local bot group.
 type UpdateGroupRequest struct {
 	Name             *string
 	MemberBotIDs     []string
@@ -99,7 +93,6 @@ type Message struct {
 	CreatedAt  time.Time      `json:"created_at"`
 }
 
-// AppendMessageRequest supplies inputs for idempotent message insertion.
 type AppendMessageRequest struct {
 	OperationID string
 	MessageID   string
@@ -163,7 +156,6 @@ type Store struct {
 	groupLocks map[string]*sync.Mutex
 }
 
-// NewStore constructs a local Bot Group Store backed by db and groupsRoot.
 func NewStore(db *sql.DB, groupsRoot string, nowFn func() time.Time) *Store {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -522,7 +514,6 @@ func (s *Store) LatestSequence(ctx context.Context, groupID, threadID string) (i
 	return seq, err
 }
 
-// EnqueuePending persists a queued @mention handoff into bot_group_pending.
 func (s *Store) EnqueuePending(ctx context.Context, handoff PendingHandoff) error {
 	if handoff.OperationID == "" || handoff.GroupID == "" || handoff.BotID == "" {
 		return fmt.Errorf("%w: pending handoff requires operation_id, group_id, and bot_id", ErrInvalidGroup)
@@ -573,7 +564,6 @@ func (s *Store) ListPending(ctx context.Context, groupID string) ([]PendingHando
 	return out, rows.Err()
 }
 
-// DeletePending removes one delivered or canceled pending handoff row.
 func (s *Store) DeletePending(ctx context.Context, operationID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM bot_group_pending WHERE operation_id = ?`, operationID)
 	return err

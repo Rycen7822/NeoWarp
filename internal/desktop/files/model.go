@@ -19,23 +19,19 @@ import (
 )
 
 const (
-	// DefaultRowHeightDIP is the fixed logical row height for virtualized tree rows.
 	DefaultRowHeightDIP float32 = 24
 	// DefaultOverscanRows is the number of rows materialized beyond each viewport edge.
 	DefaultOverscanRows = 4
 )
 
 var (
-	// ErrInvalidRoot reports an empty or invalid root directory path.
-	ErrInvalidRoot = errors.New("files: invalid root path")
-	// ErrNodeNotFound reports a requested tree path that does not exist.
+	ErrInvalidRoot  = errors.New("files: invalid root path")
 	ErrNodeNotFound = errors.New("files: node not found")
 	// ErrWSLDirectScanForbidden rejects scanning \\wsl$ / \\wsl.localhost directly
 	// from the Windows GUI process; WSL hosts must inject an in-distro DirReader.
 	ErrWSLDirectScanForbidden = errors.New("files: direct \\\\wsl$ filesystem scan forbidden")
 )
 
-// DirEntry describes one direct child returned by a DirReader.
 type DirEntry struct {
 	Name  string
 	IsDir bool
@@ -48,10 +44,8 @@ type DirReader interface {
 	ReadDir(ctx context.Context, hostDir string) ([]DirEntry, error)
 }
 
-// DirReaderFunc adapts a function to DirReader.
 type DirReaderFunc func(ctx context.Context, hostDir string) ([]DirEntry, error)
 
-// ReadDir implements DirReader.
 func (f DirReaderFunc) ReadDir(ctx context.Context, hostDir string) ([]DirEntry, error) {
 	return f(ctx, hostDir)
 }
@@ -61,7 +55,6 @@ func (f DirReaderFunc) ReadDir(ctx context.Context, hostDir string) ([]DirEntry,
 // never fall back to cross-boundary DrvFs/9P scans.
 type OSDirReader struct{}
 
-// ReadDir reads direct children of hostDir using os.ReadDir.
 func (OSDirReader) ReadDir(ctx context.Context, hostDir string) ([]DirEntry, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -124,7 +117,6 @@ type WindowSlice struct {
 	Rows        []VisibleRow
 }
 
-// SyncAction describes how SyncFromOSC7 / SyncCWD updated the tree.
 type SyncAction uint8
 
 const (
@@ -133,7 +125,6 @@ const (
 	SyncRerooted
 )
 
-// SyncResult reports the outcome of an OSC 7 cwd synchronization.
 type SyncResult struct {
 	Action       SyncAction
 	Root         string
@@ -141,14 +132,12 @@ type SyncResult struct {
 	CWD          string
 }
 
-// RefreshStats tracks incremental vs full watcher refreshes for diagnostics/tests.
 type RefreshStats struct {
 	IncrementalRefreshes int
 	FullRefreshes        int
 	LastRefreshedDirs    []string
 }
 
-// TreeConfig configures a TreeModel.
 type TreeConfig struct {
 	Host    workspace.Host
 	Mapper  workspace.PathMapper
@@ -201,7 +190,6 @@ type TreeModel struct {
 	cwdSig      *ui.Signal[string]
 }
 
-// NewTreeModel constructs a TreeModel with safe defaults.
 func NewTreeModel(cfg TreeConfig) *TreeModel {
 	host := cfg.Host
 	if host.Kind == "" {
@@ -289,7 +277,6 @@ func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
 	return nil
 }
 
-// LoadStaticNodes populates the tree directly from an in-memory hierarchy.
 func (m *TreeModel) LoadStaticNodes(rawRoot string, children []StaticNode) error {
 	normRoot, err := m.normalizeHostPath(rawRoot)
 	if err != nil {
@@ -379,7 +366,6 @@ func (m *TreeModel) SetExpanded(ctx context.Context, relPath string, expanded bo
 	return nil
 }
 
-// ToggleExpand flips the expansion state of the directory at relPath.
 func (m *TreeModel) ToggleExpand(ctx context.Context, relPath string) (bool, error) {
 	rel := cleanRel(relPath)
 	m.mu.RLock()
@@ -400,7 +386,6 @@ func (m *TreeModel) ToggleExpand(ctx context.Context, relPath string) (bool, err
 	return next, nil
 }
 
-// Select sets the selected tree entry by relative path.
 func (m *TreeModel) Select(relPath string) {
 	rel := cleanRel(relPath)
 	m.mu.Lock()
@@ -428,15 +413,12 @@ func (m *TreeModel) Root() string {
 	return m.rootPath
 }
 
-// ActiveCWD returns the most recent OSC 7 working directory synced to the tree.
 func (m *TreeModel) ActiveCWD() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.cwd
 }
 
-// SyncFromOSC7 synchronizes the tree root and selection with an OSC 7 working
-// directory event emitted by the active terminal pane.
 func (m *TreeModel) SyncFromOSC7(ctx context.Context, ev terminal.OSC7Event) (SyncResult, error) {
 	if strings.TrimSpace(ev.Path) == "" {
 		return SyncResult{Action: SyncNoop}, nil
@@ -779,7 +761,7 @@ func (m *TreeModel) CopySelectedPath() (string, error) {
 }
 
 // CopyRelativePath passes a repository-relative path through ClipboardForm
-// (which leaves PathOther values untouched per BITTER_LESSON.md) and calls OnCopy.
+// (which leaves PathOther values untouched) and calls OnCopy.
 func (m *TreeModel) CopyRelativePath(relPath string) (string, error) {
 	rel := cleanRel(relPath)
 	if rel == "" {
@@ -804,7 +786,6 @@ func (m *TreeModel) copyFormatted(raw string) (string, error) {
 	return formatted, nil
 }
 
-// VisibleCount returns the total number of currently visible flattened rows.
 func (m *TreeModel) VisibleCount() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -864,7 +845,6 @@ func (m *TreeModel) VisibleWindow(
 	}
 }
 
-// Stats returns incremental/full watcher refresh statistics.
 func (m *TreeModel) Stats() RefreshStats {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

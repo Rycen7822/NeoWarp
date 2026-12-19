@@ -46,7 +46,6 @@ const (
 	BadgeDataLeak    BadgeKind = "DATA LEAK"
 )
 
-// RowBadge is one rendered semantic pill attached to an experiment row.
 type RowBadge struct {
 	Kind BadgeKind
 	Text string
@@ -64,7 +63,6 @@ type CellDisplay struct {
 	IsNonFinite bool
 }
 
-// VisibleRowView is the materialized viewport view for one visible row.
 type VisibleRowView struct {
 	Row        researchv1.ComparisonRow
 	Badges     []RowBadge
@@ -72,7 +70,6 @@ type VisibleRowView struct {
 	IsSelected bool
 }
 
-// ViewportMetrics describes the current virtualized table viewport geometry.
 type ViewportMetrics struct {
 	ScrollY        float32
 	ViewportHeight float32
@@ -88,7 +85,6 @@ type TableFilter struct {
 	OnlyAnomalies bool
 }
 
-// TableConfig configures a virtualized TableState.
 type TableConfig struct {
 	TableID       string
 	Tokens        kit.Tokens
@@ -125,7 +121,6 @@ type TableState struct {
 	revision *ui.Signal[uint64]
 }
 
-// NewTableState creates a virtualized experiment comparison table state.
 func NewTableState(cfg TableConfig) *TableState {
 	toks := kit.ResolveTokensOrDefault(cfg.Tokens)
 	id := strings.TrimSpace(cfg.TableID)
@@ -146,7 +141,6 @@ func NewTableState(cfg TableConfig) *TableState {
 	}
 }
 
-// SetTokens updates the theme tokens used by the table view.
 func (ts *TableState) SetTokens(tokens kit.Tokens) {
 	ts.mu.Lock()
 	if ts.closed {
@@ -282,7 +276,6 @@ func (ts *TableState) SetBaseline(runID string) {
 	}
 }
 
-// SelectRow marks runID as selected.
 func (ts *TableState) SelectRow(runID string) {
 	ts.mu.Lock()
 	if ts.closed {
@@ -299,7 +292,6 @@ func (ts *TableState) SelectRow(runID string) {
 	}
 }
 
-// SetSort sorts the virtualized row index by column key and direction.
 func (ts *TableState) SetSort(columnKey string, desc bool) {
 	ts.mu.Lock()
 	if ts.closed {
@@ -450,7 +442,6 @@ func (ts *TableState) VisibleWindow() (researchv1.ComparisonTableWindow, error) 
 	return win, nil
 }
 
-// CachedWindowLen reports how many rows are currently materialized in memory.
 func (ts *TableState) CachedWindowLen() int {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -713,7 +704,6 @@ func FormatCellDisplay(colKey string, cell researchv1.MetricCell, isBaseline boo
 	return disp
 }
 
-// DeltaColors resolves background and text colors strictly from DerivedPalette.
 func DeltaColors(p theme.DerivedPalette, tone DeltaTone) (bg, fg theme.RGBA) {
 	switch tone {
 	case DeltaToneImproved:

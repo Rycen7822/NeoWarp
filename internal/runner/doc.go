@@ -1,3 +1,3 @@
-// Package runner implements local, WSL, and remote execution adapters, process
-// tree management, job journals, and multiplexed framing.
+// Package runner defines execution contracts and implements GPU discovery,
+// job journals, multiplexed framing, persistent PTY hosting, and WSL adapters.
 package runner

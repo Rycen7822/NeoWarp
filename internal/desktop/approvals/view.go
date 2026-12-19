@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Props configures the native MyGo Approval Panel.
 type Props struct {
 	Tokens kit.Tokens
 	State  *State
@@ -21,14 +20,12 @@ type Props struct {
 	Engine   *policy.Engine
 	Operator string
 
-	// Optional localized labels.
 	Title        string
 	ApproveLabel string
 	DenyLabel    string
 	RevokeLabel  string
 	EmptyMessage string
 
-	// Callbacks fired when the user clicks Approve, Deny, or Revoke.
 	OnApprove func(requestID string)
 	OnDeny    func(requestID string)
 	OnRevoke  func(grantID string)

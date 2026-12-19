@@ -11,8 +11,8 @@ import (
 // Bounded diff and auto-collapse constants aligned with NeoWarp 0.2.0
 // app/src/code_review/diff_size_limits.rs and fixtures/ui-reference/ui-tokens.json.
 const (
-	MaxDiffBytes             = workspace.MaxReviewBytes // 4_375_000 bytes
-	MaxReasonableDiffBytes   = 2_187_500                // ~2.1875 MB
+	MaxDiffBytes             = workspace.MaxReviewBytes
+	MaxReasonableDiffBytes   = 2_187_500
 	MaxCharsPerLine          = 5000
 	AutoCollapseLinesDefault = 1000
 	AutoCollapseLinesMax     = 10000
@@ -71,7 +71,6 @@ type SizeLimits struct {
 	ContextLines            int
 }
 
-// DefaultSizeLimits returns the canonical NeoWarp 0.2.0 diff size limits.
 func DefaultSizeLimits() SizeLimits {
 	return SizeLimits{
 		MaxDiffBytes:            MaxDiffBytes,
@@ -84,9 +83,8 @@ func DefaultSizeLimits() SizeLimits {
 	}
 }
 
-// Normalize fills zero-valued limits with NeoWarp 0.2.0 defaults while
-// preserving an explicit AutoCollapseLines == 0 only when requested via
-// CollapseAllByDefault; negative AutoCollapseLines disables auto-collapse.
+// Normalize fills zero-valued limits with defaults; negative AutoCollapseLines
+// disables auto-collapse.
 func (l SizeLimits) Normalize() SizeLimits {
 	def := DefaultSizeLimits()
 	if l.MaxDiffBytes <= 0 {

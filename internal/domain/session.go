@@ -21,7 +21,6 @@ const (
 	ProviderCustom Provider = "custom"
 )
 
-// Valid reports whether p is a known provider.
 func (p Provider) Valid() bool {
 	switch p {
 	case ProviderCodex, ProviderClaude, ProviderPi, ProviderHermes, ProviderCustom:
@@ -30,7 +29,6 @@ func (p Provider) Valid() bool {
 	return false
 }
 
-// DisplayName returns the user-facing provider name.
 func (p Provider) DisplayName() string {
 	switch p {
 	case ProviderCodex:
@@ -51,7 +49,6 @@ type Host struct {
 	Distro string `json:"distro,omitempty"`
 }
 
-// IsLocal reports whether h is the local machine.
 func (h Host) IsLocal() bool { return h.Distro == "" }
 
 // SamePath compares two paths under the host's path rules: on a Windows local
@@ -311,7 +308,6 @@ func (c *Catalog) Session(id string) *Session {
 	return nil
 }
 
-// Tool change parser limits.
 const (
 	MaxDiffBytes   = 64 << 10
 	MaxPending     = 128

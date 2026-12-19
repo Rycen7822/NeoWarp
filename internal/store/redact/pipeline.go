@@ -20,7 +20,6 @@ const (
 	DefaultStreamOverlapBytes = 256
 )
 
-// Streaming pipeline sentinel errors.
 var (
 	ErrNilWriter    = errors.New("redact: destination io.Writer is nil")
 	ErrNilPipeline  = errors.New("redact: redaction pipeline is nil")

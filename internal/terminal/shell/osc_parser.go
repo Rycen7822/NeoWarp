@@ -26,10 +26,8 @@ const (
 	oscStateDropESC
 )
 
-// OSCParserOption configures an OSCParser instance.
 type OSCParserOption func(*OSCParser)
 
-// WithSessionID tags emitted OSC events with sessionID.
 func WithSessionID(sessionID string) OSCParserOption {
 	return func(p *OSCParser) {
 		p.sessionID = sessionID
@@ -43,7 +41,6 @@ func WithHostTarget(host terminal.HostTarget) OSCParserOption {
 	}
 }
 
-// WithClock overrides the timestamp source for emitted events.
 func WithClock(now func() time.Time) OSCParserOption {
 	return func(p *OSCParser) {
 		if now != nil {
@@ -52,7 +49,6 @@ func WithClock(now func() time.Time) OSCParserOption {
 	}
 }
 
-// WithMaxPayloadBytes configures the maximum buffered OSC payload length.
 func WithMaxPayloadBytes(limit int) OSCParserOption {
 	return func(p *OSCParser) {
 		if limit > 0 {
@@ -77,7 +73,6 @@ type OSCParser struct {
 
 var _ terminal.OSCStreamParser = (*OSCParser)(nil)
 
-// NewOSCParser creates a new streaming OSCParser with optional configuration.
 func NewOSCParser(opts ...OSCParserOption) *OSCParser {
 	p := &OSCParser{
 		now:        time.Now,
@@ -98,7 +93,6 @@ func (p *OSCParser) Reset() {
 	p.buf = p.buf[:0]
 }
 
-// Feed incrementally processes chunk bytes and dispatches complete OSC events.
 func (p *OSCParser) Feed(chunk []byte, hooks terminal.ShellIntegrationHooks) {
 	for i := 0; i < len(chunk); i++ {
 		if p.state == oscStateGround {

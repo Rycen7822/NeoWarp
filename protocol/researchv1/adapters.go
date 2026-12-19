@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// Optional sci-adapter contract errors.
 var (
 	ErrInvalidAdapterSpec = errors.New("researchv1: invalid sci-adapter spec")
 )
@@ -21,13 +20,10 @@ const (
 	PDFModeSystemReaderLaunch PDFMode = "system_reader_handoff"
 )
 
-// Valid reports whether m is a supported PDF handling mode.
 func (m PDFMode) Valid() bool {
 	return m == PDFModeOnDemandNative || m == PDFModeSystemReaderLaunch
 }
 
-// PDFReadRequest requests either bounded on-demand page extraction or external
-// system PDF reader handoff.
 type PDFReadRequest struct {
 	Version                   uint8   `json:"version"`
 	SchemaVersion             string  `json:"schema_version"`
@@ -39,7 +35,6 @@ type PDFReadRequest struct {
 	RequireExplicitUserAction bool    `json:"require_explicit_user_action,omitempty"`
 }
 
-// Validate checks PDF path safety, page range bounds, and handoff rules.
 func (r PDFReadRequest) Validate() error {
 	if err := validateVersionHeader(r.Version, r.SchemaVersion, ErrInvalidAdapterSpec); err != nil {
 		return err
@@ -76,7 +71,6 @@ type PDFExcerptResult struct {
 	PageRenders []ArtifactFallback `json:"page_renders,omitempty"`
 }
 
-// PDFAdapter defines the optional on-demand PDF and system reader handoff contract.
 type PDFAdapter interface {
 	ExtractExcerpt(ctx context.Context, req PDFReadRequest) (PDFExcerptResult, error)
 	OpenInSystemReader(ctx context.Context, req PDFReadRequest) error

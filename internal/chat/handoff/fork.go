@@ -21,28 +21,20 @@ const (
 )
 
 var (
-	// ErrForkUnsupported indicates the provider/host does not support forking.
-	ErrForkUnsupported = errors.New("handoff: fork unsupported")
-	// ErrForkTurnActive indicates the target reply belongs to an unfinished active turn.
-	ErrForkTurnActive = errors.New("handoff: can only fork a finished response")
-	// ErrForkContextUnconfirmed indicates a pending /clear or rewind blocks forking.
+	ErrForkUnsupported        = errors.New("handoff: fork unsupported")
+	ErrForkTurnActive         = errors.New("handoff: can only fork a finished response")
 	ErrForkContextUnconfirmed = errors.New("handoff: source has unconfirmed clear or rewind")
-	// ErrSideChatTextOnly indicates /btw or /side rejected non-text attachments or references.
-	ErrSideChatTextOnly = errors.New("handoff: side chats take plain text only")
-	// ErrSideChatNoReply indicates no finished reply exists to fork for /btw.
-	ErrSideChatNoReply = errors.New("handoff: side chat available after the first finished reply")
-	// ErrSideChatReplyRunning indicates the latest assistant reply is still streaming.
-	ErrSideChatReplyRunning = errors.New("handoff: side chat available when current reply finishes")
+	ErrSideChatTextOnly       = errors.New("handoff: side chats take plain text only")
+	ErrSideChatNoReply        = errors.New("handoff: side chat available after the first finished reply")
+	ErrSideChatReplyRunning   = errors.New("handoff: side chat available when current reply finishes")
 )
 
-// ForkCapability declares a provider's supported fork tiers.
 type ForkCapability struct {
 	Preferred             ForkTier
 	AllowPortableFallback bool
 	NativeCheckpointReach func(itemID string) bool
 }
 
-// ForkRequest specifies a /fork operation from SourceSessionID through ThroughItemID.
 type ForkRequest struct {
 	SourceSessionID  string
 	NewSessionID     string
@@ -53,7 +45,6 @@ type ForkRequest struct {
 	HasPendingRewind bool
 }
 
-// ForkResult describes the resolved tier, ancestor lineage, and persisted child session.
 type ForkResult struct {
 	NewSessionID      string
 	ResolvedSourceID  string
@@ -212,13 +203,11 @@ func ExecuteFork(ctx context.Context, db *sql.DB, nowFn func() time.Time, req Fo
 	}, nil
 }
 
-// SideChatCommand represents a parsed leading /btw or /side draft.
 type SideChatCommand struct {
 	Command  string
 	Question string
 }
 
-// ParseSideChatDraft parses a leading `/btw <question>` or `/side <question>` draft.
 func ParseSideChatDraft(draft string) (SideChatCommand, bool) {
 	trimmed := strings.TrimSpace(draft)
 	lower := strings.ToLower(trimmed)
@@ -236,7 +225,6 @@ func ParseSideChatDraft(draft string) (SideChatCommand, bool) {
 	return SideChatCommand{Command: cmd, Question: rest}, true
 }
 
-// SideChatDraftInput carries draft text and attachment/reference flags for /btw validation.
 type SideChatDraftInput struct {
 	Draft               string
 	ImageCount          int

@@ -59,7 +59,6 @@ type PromptCardState struct {
 	SelectionRev    *ui.Signal[int]
 }
 
-// NewPromptCardState initializes reactive wizard state for req.
 func NewPromptCardState(req *PromptRequest) *PromptCardState {
 	st := &PromptCardState{
 		Request:         req,
@@ -80,7 +79,6 @@ func NewPromptCardState(req *PromptRequest) *PromptCardState {
 	return st
 }
 
-// CurrentQuestion returns the active wizard question and its index.
 func (s *PromptCardState) CurrentQuestion() (PromptQuestion, int, bool) {
 	if s == nil || s.Request == nil || len(s.Request.Questions) == 0 {
 		return PromptQuestion{}, -1, false
@@ -89,7 +87,6 @@ func (s *PromptCardState) CurrentQuestion() (PromptQuestion, int, bool) {
 	return s.Request.Questions[idx], idx, true
 }
 
-// PickOption selects optionIndex on the current question step.
 func (s *PromptCardState) PickOption(optionIndex int) bool {
 	q, _, ok := s.CurrentQuestion()
 	if !ok || optionIndex < 0 || optionIndex >= len(q.Options) {
@@ -137,7 +134,6 @@ func (s *PromptCardState) HasDeclineFeedback() bool {
 	return strings.TrimSpace(s.DeclineFeedback.Get()) != ""
 }
 
-// BuildResolution compiles the current prompt selections into a PromptResolution.
 func (s *PromptCardState) BuildResolution(decision, scope string) PromptResolution {
 	res := PromptResolution{
 		Decision: decision,
@@ -164,7 +160,6 @@ func (s *PromptCardState) BuildResolution(decision, scope string) PromptResoluti
 	return res
 }
 
-// PromptKeyOutcome reports how HandlePromptKey acted on a key event.
 type PromptKeyOutcome struct {
 	Handled    bool
 	Resolved   bool

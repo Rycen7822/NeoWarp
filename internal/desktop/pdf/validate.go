@@ -17,13 +17,13 @@ import (
 
 const (
 	// DefaultMaxPDFBytes bounds the maximum raw PDF file size read on demand.
-	DefaultMaxPDFBytes int64 = 32 << 20 // 32 MiB
+	DefaultMaxPDFBytes int64 = 32 << 20
 	// DefaultMaxExcerptBytes bounds extracted UTF-8 text returned in one call.
-	DefaultMaxExcerptBytes = 256 << 10 // 256 KiB
+	DefaultMaxExcerptBytes = 256 << 10
 	// DefaultMaxStreamDecodeBytes caps a single FlateDecode stream expansion.
-	DefaultMaxStreamDecodeBytes int64 = 2 << 20 // 2 MiB
+	DefaultMaxStreamDecodeBytes int64 = 2 << 20
 	// DefaultMaxTotalDecodeBytes caps cumulative decompressed stream bytes.
-	DefaultMaxTotalDecodeBytes int64 = 8 << 20 // 8 MiB
+	DefaultMaxTotalDecodeBytes int64 = 8 << 20
 	// DefaultMaxPagesScanned caps the upper bound on PDF pages inspected.
 	DefaultMaxPagesScanned = 10000
 	// DefaultMaxMetadataValueRunes caps each extracted Info dictionary value.
@@ -36,20 +36,15 @@ var (
 	// ErrUnsafePath reports control bytes, shell metacharacters, or unsafe URIs.
 	ErrUnsafePath = errors.New("pdf: unsafe path rejected")
 	// ErrNotPDF reports a file lacking a valid %PDF- header.
-	ErrNotPDF = errors.New("pdf: file is not a valid PDF")
-	// ErrFileTooLarge reports a PDF file exceeding MaxFileBytes.
-	ErrFileTooLarge = errors.New("pdf: file exceeds maximum allowed size")
-	// ErrChecksumMismatch reports a SHA-256 digest mismatch against request.
-	ErrChecksumMismatch = errors.New("pdf: sha256 checksum mismatch")
-	// ErrServiceClosed reports an operation attempted after Service.Close.
-	ErrServiceClosed = errors.New("pdf: service is closed")
-	// ErrExplicitActionRequired reports an attempted handoff without user action.
+	ErrNotPDF                 = errors.New("pdf: file is not a valid PDF")
+	ErrFileTooLarge           = errors.New("pdf: file exceeds maximum allowed size")
+	ErrChecksumMismatch       = errors.New("pdf: sha256 checksum mismatch")
+	ErrServiceClosed          = errors.New("pdf: service is closed")
 	ErrExplicitActionRequired = errors.New("pdf: system reader handoff requires explicit user action")
 	// ErrInvalidPageRange reports an out-of-bounds or inverted page range.
 	ErrInvalidPageRange = errors.New("pdf: invalid page range")
 )
 
-// Limits bounds PDF file reads, decompression, metadata, and excerpt output.
 type Limits struct {
 	MaxFileBytes         int64
 	MaxExcerptBytes      int
@@ -58,7 +53,6 @@ type Limits struct {
 	MaxPagesScanned      int
 }
 
-// DefaultLimits returns conservative resource limits for bounded PDF inspection.
 func DefaultLimits() Limits {
 	return Limits{
 		MaxFileBytes:         DefaultMaxPDFBytes,

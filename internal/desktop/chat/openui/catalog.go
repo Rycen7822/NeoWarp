@@ -62,7 +62,6 @@ type LibrarySpec struct {
 	Actions    map[string]*ActionSpec
 }
 
-// LookupComponent returns the ComponentSpec for name if allowlisted.
 func (l *LibrarySpec) LookupComponent(name string) (*ComponentSpec, bool) {
 	if l == nil || l.Components == nil {
 		return nil, false
@@ -71,7 +70,6 @@ func (l *LibrarySpec) LookupComponent(name string) (*ComponentSpec, bool) {
 	return spec, ok
 }
 
-// LookupFunction returns the FunctionSpec for name if registered.
 func (l *LibrarySpec) LookupFunction(name string) (*FunctionSpec, bool) {
 	if l == nil || l.Functions == nil {
 		return nil, false
@@ -80,7 +78,6 @@ func (l *LibrarySpec) LookupFunction(name string) (*FunctionSpec, bool) {
 	return spec, ok
 }
 
-// LookupAction returns the ActionSpec for name if registered.
 func (l *LibrarySpec) LookupAction(name string) (*ActionSpec, bool) {
 	if l == nil || l.Actions == nil {
 		return nil, false

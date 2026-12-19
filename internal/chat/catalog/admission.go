@@ -23,14 +23,12 @@ type Admission struct {
 	accounts map[string]*accountSlotPool
 }
 
-// AdmissionOptions configures an Admission controller.
 type AdmissionOptions struct {
 	AccountSlots int
 	GlobalSlots  int
 	YieldAfter   time.Duration
 }
 
-// NewAdmission creates an Admission controller with safe defaults.
 func NewAdmission(opts AdmissionOptions) *Admission {
 	acc := opts.AccountSlots
 	if acc <= 0 {

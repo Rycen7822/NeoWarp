@@ -113,7 +113,6 @@ func (sh *Shell) st(en, zh string) string {
 	return en
 }
 
-// OpenSettings opens (or activates) the native Settings tab in the titlebar.
 func (sh *Shell) OpenSettings() {
 	sh.settingsOpen.Set(true)
 	sh.settingsActive.Set(true)
@@ -129,12 +128,10 @@ func (sh *Shell) CloseSettings() {
 	sh.postUI(sh.focusActiveTerminal)
 }
 
-// SettingsOpen reports whether the Settings tab is currently open in the tab bar.
 func (sh *Shell) SettingsOpen() bool {
 	return sh.settingsOpen.Peek()
 }
 
-// SettingsActive reports whether the Settings tab is currently selected.
 func (sh *Shell) SettingsActive() bool {
 	return sh.settingsOpen.Peek() && sh.settingsActive.Peek()
 }

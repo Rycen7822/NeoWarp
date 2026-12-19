@@ -34,8 +34,6 @@ var (
 	}
 )
 
-// InputStampSpec describes the local inputs that determine whether a cached CLI
-// model listing is still fresh without spawning the CLI.
 type InputStampSpec struct {
 	ExecutablePath string
 	ConfigPaths    []string

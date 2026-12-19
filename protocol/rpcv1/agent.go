@@ -27,7 +27,6 @@ func AllAgentProtocolTiers() []AgentProtocolTier {
 	}
 }
 
-// Valid reports whether t is a recognized protocol tier.
 func (t AgentProtocolTier) Valid() bool {
 	switch t {
 	case ProtocolTierOfficialRPC, ProtocolTierACPv1, ProtocolTierACPPreview, ProtocolTierPTY:
@@ -51,7 +50,6 @@ func (t AgentProtocolTier) Priority() int {
 	return 0
 }
 
-// Canonical Agent capability wire names.
 const (
 	AgentCapNewSession       = "new_session"
 	AgentCapResume           = "resume"
@@ -89,7 +87,6 @@ type AgentCapabilities struct {
 	MCPInjection     bool `json:"mcp_injection,omitempty"`
 }
 
-// Supports reports whether the named capability is enabled.
 func (c AgentCapabilities) Supports(name string) bool {
 	switch name {
 	case AgentCapNewSession:
@@ -172,8 +169,6 @@ func (c AgentCapabilities) DisabledExtended() []string {
 	return out
 }
 
-// AgentDescriptor advertises an adapter's negotiated protocol tier and
-// capability matrix.
 type AgentDescriptor struct {
 	AdapterID           string            `json:"adapter_id"`
 	Provider            string            `json:"provider"`
@@ -184,10 +179,8 @@ type AgentDescriptor struct {
 	PermissionModes     []string          `json:"permission_modes,omitempty"`
 }
 
-// ErrInvalidAgentDescriptor is returned when an AgentDescriptor is malformed.
 var ErrInvalidAgentDescriptor = errors.New("rpcv1: invalid agent descriptor")
 
-// Validate checks required descriptor fields and protocol tier coherence.
 func (d AgentDescriptor) Validate() error {
 	if strings.TrimSpace(d.AdapterID) == "" {
 		return fmt.Errorf("%w: adapter_id is required", ErrInvalidAgentDescriptor)

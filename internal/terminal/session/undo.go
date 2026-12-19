@@ -6,7 +6,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 )
 
-// DefaultMaxUndo bounds the undo-close stack to the 20 most recently closed tabs.
 const DefaultMaxUndo = 20
 
 // UndoCloseStack stores a bounded LIFO history of closed tabs so users can
@@ -42,7 +41,6 @@ func (s *UndoCloseStack) Push(rec terminal.ClosedTabRecord) {
 	s.mu.Unlock()
 }
 
-// Pop removes and returns the most recently closed tab record.
 func (s *UndoCloseStack) Pop() (terminal.ClosedTabRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -56,7 +54,6 @@ func (s *UndoCloseStack) Pop() (terminal.ClosedTabRecord, bool) {
 	return cloneClosedTabRecord(rec), true
 }
 
-// Peek returns the most recently closed tab record without removing it.
 func (s *UndoCloseStack) Peek() (terminal.ClosedTabRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -66,14 +63,12 @@ func (s *UndoCloseStack) Peek() (terminal.ClosedTabRecord, bool) {
 	return cloneClosedTabRecord(s.items[len(s.items)-1]), true
 }
 
-// Len returns the number of closed tabs currently stored.
 func (s *UndoCloseStack) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.items)
 }
 
-// Cap returns the configured maximum stack capacity.
 func (s *UndoCloseStack) Cap() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -96,7 +91,6 @@ func (s *UndoCloseStack) SetMaxSize(maxSize int) {
 	s.mu.Unlock()
 }
 
-// Clear empties all stored undo-close records.
 func (s *UndoCloseStack) Clear() {
 	s.mu.Lock()
 	clear(s.items)

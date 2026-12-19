@@ -27,10 +27,8 @@ type JobSpec struct {
 	Shell bool
 }
 
-// ErrInvalidJobSpec reports a JobSpec that violates the contract.
 var ErrInvalidJobSpec = errors.New("runner: invalid job spec")
 
-// Validate checks the JobSpec invariants.
 func (s JobSpec) Validate() error {
 	switch {
 	case s.OperationID == "":
@@ -78,7 +76,6 @@ const (
 	JobLost JobState = "lost"
 )
 
-// Terminal reports whether s is final.
 func (s JobState) Terminal() bool {
 	switch s {
 	case JobExited, JobFailed, JobCancelled, JobLost:
@@ -101,12 +98,10 @@ type JournalRecord struct {
 	State    JobState
 }
 
-// Identity returns the journaled process identity.
 func (r JournalRecord) Identity() ProcessIdentity {
 	return ProcessIdentity{PID: r.PID, StartTime: r.ProcessStartTime}
 }
 
-// Journal errors.
 var (
 	ErrJobNotFound = errors.New("runner: job not found")
 	// ErrStaleFence rejects an Append whose FenceToken is lower than the latest record of the same job.

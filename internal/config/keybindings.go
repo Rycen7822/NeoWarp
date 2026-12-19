@@ -24,7 +24,6 @@ const (
 	ActionSettings       = "app.settings"
 )
 
-// ErrInvalidChord is returned when a keybinding chord cannot be parsed.
 var ErrInvalidChord = errors.New("config: invalid keybinding chord")
 
 // ErrInvalidKeybinding is returned when a keybinding override has an empty action.

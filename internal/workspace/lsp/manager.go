@@ -13,12 +13,9 @@ import (
 )
 
 var (
-	// ErrInvalidLanguage is returned when Acquire is called with an empty language.
-	ErrInvalidLanguage = errors.New("lsp: empty language")
-	// ErrInvalidWorkspace is returned when Acquire is called with an invalid workspace.
+	ErrInvalidLanguage  = errors.New("lsp: empty language")
 	ErrInvalidWorkspace = errors.New("lsp: invalid workspace")
-	// ErrManagerClosed is returned when Acquire is called after Manager.Close.
-	ErrManagerClosed = errors.New("lsp: manager closed")
+	ErrManagerClosed    = errors.New("lsp: manager closed")
 )
 
 // ServerKey uniquely scopes a language server instance to (Language, WorkspaceID).
@@ -35,7 +32,6 @@ type ServerSnapshot struct {
 	Starting bool
 }
 
-// ManagerConfig configures an on-demand Manager.
 type ManagerConfig struct {
 	// Launcher spawns language servers lazily on first Acquire. Defaults to
 	// &StdioLauncher{} when nil.
@@ -325,7 +321,6 @@ func (m *Manager) ActiveCount() int {
 	return len(m.servers)
 }
 
-// RefCount returns the current active reference count for (lang, wsID).
 func (m *Manager) RefCount(lang string, wsID workspace.WorkspaceID) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

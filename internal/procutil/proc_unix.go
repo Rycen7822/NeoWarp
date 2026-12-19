@@ -31,7 +31,6 @@ func PrepareDetached(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setsid = true
 }
 
-// IsProcessAlive reports whether an OS process with pid is currently running.
 func IsProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false

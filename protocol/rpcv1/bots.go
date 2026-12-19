@@ -1,6 +1,5 @@
 package rpcv1
 
-// BotRecord is the wire DTO for a registered local bot returned by bot.* RPCs.
 type BotRecord struct {
 	ID                   string            `json:"id"`
 	Slug                 string            `json:"slug"`
@@ -19,7 +18,6 @@ type BotRecord struct {
 	TemplateID           string            `json:"template_id,omitempty"`
 }
 
-// BotItem is the wire DTO for a local bot work item returned by bot.item.* RPCs.
 type BotItem struct {
 	UID          string `json:"uid"`
 	BotID        string `json:"bot_id"`
@@ -33,15 +31,12 @@ type BotItem struct {
 	SnoozedUntil string `json:"snoozed_until,omitempty"`
 }
 
-// ApprovalPreview carries human-readable command and diff context for review.
 type ApprovalPreview struct {
 	Summary        string `json:"summary,omitempty"`
 	CommandPreview string `json:"command_preview,omitempty"`
 	DiffPreview    string `json:"diff_preview,omitempty"`
 }
 
-// PendingApproval is the wire DTO for an auditable approval request returned by
-// approval.list.
 type PendingApproval struct {
 	RequestID     string          `json:"request_id"`
 	RunID         string          `json:"run_id"`
@@ -54,7 +49,6 @@ type PendingApproval struct {
 	Status        string          `json:"status,omitempty"`
 }
 
-// SkillProposal is the wire DTO for a pending or decided skill proposal.
 type SkillProposal struct {
 	ID        string `json:"id"`
 	BotID     string `json:"bot_id"`
@@ -66,7 +60,6 @@ type SkillProposal struct {
 	ItemUID   string `json:"item_uid,omitempty"`
 }
 
-// BotActor identifies who performed a bot work-item mutation.
 type BotActor struct {
 	Kind      string `json:"kind"`
 	ID        string `json:"id,omitempty"`
@@ -78,7 +71,6 @@ type BotIDParams struct {
 	BotID string `json:"bot_id"`
 }
 
-// BotRuntimeSuspendParams toggles local bots runtime suspension.
 type BotRuntimeSuspendParams struct {
 	Suspended *bool `json:"suspended,omitempty"`
 }
@@ -88,7 +80,6 @@ type BotRuntimeKeepAliveParams struct {
 	KeepAlive bool `json:"keep_alive"`
 }
 
-// BotCreateParams specifies inputs for bot.create.
 type BotCreateParams struct {
 	Slug                 string            `json:"slug"`
 	Name                 string            `json:"name,omitempty"`
@@ -106,13 +97,11 @@ type BotCreateParams struct {
 	SelectedSkills       []string          `json:"selected_skills,omitempty"`
 }
 
-// BotListResult is the response payload for bot.list.
 type BotListResult struct {
 	Bots      []BotRecord `json:"bots"`
 	Suspended bool        `json:"suspended,omitempty"`
 }
 
-// BotUpdateParams specifies mutable bot fields for bot.update.
 type BotUpdateParams struct {
 	BotID                string            `json:"bot_id"`
 	Name                 *string           `json:"name,omitempty"`
@@ -129,13 +118,11 @@ type BotUpdateParams struct {
 	SkillLearningEnabled *bool             `json:"skill_learning_enabled,omitempty"`
 }
 
-// BotDeleteParams specifies inputs for bot.delete.
 type BotDeleteParams struct {
 	BotID       string `json:"bot_id"`
 	RemoveFiles bool   `json:"remove_files,omitempty"`
 }
 
-// BotItemListParams filters bot.item.list queries.
 type BotItemListParams struct {
 	BotID         string   `json:"bot_id,omitempty"`
 	Statuses      []string `json:"statuses,omitempty"`
@@ -144,22 +131,18 @@ type BotItemListParams struct {
 	Limit         int      `json:"limit,omitempty"`
 }
 
-// BotItemListResult is the response payload for bot.item.list.
 type BotItemListResult struct {
 	Items []BotItem `json:"items"`
 }
 
-// BotItemShowParams addresses a single bot work item for bot.item.show.
 type BotItemShowParams struct {
 	ItemUID string `json:"item_uid"`
 }
 
-// BotItemShowResult decodes the item object from bot.item.show.
 type BotItemShowResult struct {
 	Item BotItem `json:"item"`
 }
 
-// BotItemCommentParams specifies inputs for bot.item.comment.
 type BotItemCommentParams struct {
 	ItemUID   string   `json:"item_uid"`
 	Text      string   `json:"text"`
@@ -169,7 +152,6 @@ type BotItemCommentParams struct {
 	QueueMail bool     `json:"queue_mail,omitempty"`
 }
 
-// BotItemSnoozeParams specifies inputs for bot.item.snooze.
 type BotItemSnoozeParams struct {
 	ItemUID         string   `json:"item_uid"`
 	SnoozedUntil    string   `json:"snoozed_until"`
@@ -177,13 +159,11 @@ type BotItemSnoozeParams struct {
 	Actor           BotActor `json:"actor,omitempty"`
 }
 
-// BotSkillProposalListParams filters bot.skill.proposal.list queries.
 type BotSkillProposalListParams struct {
 	BotID  string `json:"bot_id,omitempty"`
 	Status string `json:"status,omitempty"`
 }
 
-// BotSkillProposalListResult is the response payload for bot.skill.proposal.list.
 type BotSkillProposalListResult struct {
 	Proposals []SkillProposal `json:"proposals"`
 }
@@ -193,12 +173,10 @@ type BotSkillProposalIDParams struct {
 	ProposalID string `json:"proposal_id"`
 }
 
-// ApprovalListResult is the response payload for approval.list.
 type ApprovalListResult struct {
 	Approvals []PendingApproval `json:"approvals"`
 }
 
-// ApprovalResolveParams specifies inputs for approval.resolve.
 type ApprovalResolveParams struct {
 	RequestID string `json:"request_id"`
 	Decision  string `json:"decision"`
@@ -206,7 +184,6 @@ type ApprovalResolveParams struct {
 	SingleUse bool   `json:"single_use,omitempty"`
 }
 
-// ChatAttachmentRef describes one staged or referenced chat attachment.
 type ChatAttachmentRef struct {
 	ID        string `json:"id,omitempty"`
 	Name      string `json:"name,omitempty"`
@@ -216,7 +193,6 @@ type ChatAttachmentRef struct {
 	SHA256    string `json:"sha256,omitempty"`
 }
 
-// ChatAttachmentUploadParams specifies inputs for chat.attachment.upload.
 type ChatAttachmentUploadParams struct {
 	SessionID  string `json:"session_id,omitempty"`
 	Name       string `json:"name,omitempty"`
@@ -224,38 +200,32 @@ type ChatAttachmentUploadParams struct {
 	DataBase64 string `json:"data_base64,omitempty"`
 }
 
-// ChatAttachmentUploadResult is the response payload for chat.attachment.upload.
 type ChatAttachmentUploadResult struct {
 	Attachment   ChatAttachmentRef `json:"attachment"`
 	Deduplicated bool              `json:"deduplicated,omitempty"`
 }
 
-// BotImportSource identifies one detected external bot directory for import.
 type BotImportSource struct {
 	App     string `json:"app"`
 	Label   string `json:"label"`
 	RootDir string `json:"root_dir"`
 }
 
-// BotImportDetectParams optionally overrides scan directories for bot.import.detect.
 type BotImportDetectParams struct {
 	HomeDir    string `json:"home_dir,omitempty"`
 	AppDataDir string `json:"app_data_dir,omitempty"`
 }
 
-// BotImportDetectResult lists detected external bot import sources.
 type BotImportDetectResult struct {
 	Sources []BotImportSource `json:"sources"`
 }
 
-// BotImportPlanParams selects one import source for dry-run inspection.
 type BotImportPlanParams struct {
 	App     string `json:"app"`
 	Label   string `json:"label,omitempty"`
 	RootDir string `json:"root_dir"`
 }
 
-// BotImportPlanResult summarizes sanitized items and refused secret files.
 type BotImportPlanResult struct {
 	SourceKind     string   `json:"source_kind"`
 	RootDir        string   `json:"root_dir"`
@@ -266,7 +236,6 @@ type BotImportPlanResult struct {
 	RefusedSecrets []string `json:"refused_secrets,omitempty"`
 }
 
-// BotImportExecuteParams creates a bot from a detected external import source.
 type BotImportExecuteParams struct {
 	App     string `json:"app"`
 	RootDir string `json:"root_dir"`
@@ -276,7 +245,6 @@ type BotImportExecuteParams struct {
 	Model   string `json:"model,omitempty"`
 }
 
-// BotImportExecuteResult summarizes a completed safe bot import.
 type BotImportExecuteResult struct {
 	Bot               BotRecord `json:"bot"`
 	SkillsImported    int       `json:"skills_imported"`
@@ -284,7 +252,6 @@ type BotImportExecuteResult struct {
 	RefusedSecrets    []string  `json:"refused_secrets,omitempty"`
 }
 
-// BotExportPackageParams specifies inputs for bot.export.package.
 type BotExportPackageParams struct {
 	BotID         string `json:"bot_id"`
 	OutputPath    string `json:"output_path"`
@@ -300,7 +267,6 @@ type BotExportPackageResult struct {
 	Warnings    []string `json:"warnings,omitempty"`
 }
 
-// BotImportArchiveParams specifies inputs for bot.import.archive.
 type BotImportArchiveParams struct {
 	ArchivePath    string `json:"archive_path"`
 	Slug           string `json:"slug,omitempty"`
@@ -317,7 +283,6 @@ type BotImportArchiveResult struct {
 	SchedulesImported int       `json:"schedules_imported"`
 }
 
-// BotLookAroundRunParams triggers an on-demand or scheduled Look Around check.
 type BotLookAroundRunParams struct {
 	BotID     string `json:"bot_id"`
 	ToolName  string `json:"tool_name,omitempty"`
@@ -326,7 +291,6 @@ type BotLookAroundRunParams struct {
 	Scheduled bool   `json:"scheduled,omitempty"`
 }
 
-// BotLookAroundRunResult reports the outcome of a Look Around check.
 type BotLookAroundRunResult struct {
 	BotID   string `json:"bot_id"`
 	Allowed bool   `json:"allowed"`
@@ -337,13 +301,11 @@ type BotLookAroundRunResult struct {
 	RanAt   string `json:"ran_at"`
 }
 
-// BotTidyUpRunParams runs bounded memory tidy-up for a bot.
 type BotTidyUpRunParams struct {
 	BotID     string `json:"bot_id"`
 	ReplyText string `json:"reply_text,omitempty"`
 }
 
-// BotTidyUpRunResult reports the outcome of a memory tidy-up pass.
 type BotTidyUpRunResult struct {
 	BotID         string   `json:"bot_id"`
 	SnapshotLines int      `json:"snapshot_lines"`
@@ -352,7 +314,6 @@ type BotTidyUpRunResult struct {
 	NewVersion    int64    `json:"new_version,omitempty"`
 }
 
-// BotChiefNeedsYou summarizes one Chief-of-Staff needs-you entry.
 type BotChiefNeedsYou struct {
 	ID      string `json:"id"`
 	Kind    string `json:"kind"`
@@ -361,14 +322,12 @@ type BotChiefNeedsYou struct {
 	Urgency string `json:"urgency,omitempty"`
 }
 
-// BotChiefEntry summarizes one Chief-of-Staff digest highlight.
 type BotChiefEntry struct {
 	Section string `json:"section"`
 	BotID   string `json:"bot_id"`
 	Summary string `json:"summary"`
 }
 
-// BotChiefDigestResult is the response payload for bot.chief_of_staff.digest.
 type BotChiefDigestResult struct {
 	GeneratedAt   string             `json:"generated_at"`
 	NeedsYouCount int                `json:"needs_you_count"`
@@ -376,7 +335,6 @@ type BotChiefDigestResult struct {
 	Highlights    []BotChiefEntry    `json:"highlights,omitempty"`
 }
 
-// BotScheduleRecord describes one registered bot routine schedule.
 type BotScheduleRecord struct {
 	TriggerID           string `json:"trigger_id"`
 	BotID               string `json:"bot_id"`
@@ -388,12 +346,10 @@ type BotScheduleRecord struct {
 	AutoDisabled        bool   `json:"auto_disabled,omitempty"`
 }
 
-// BotScheduleListParams filters bot.schedule.list queries.
 type BotScheduleListParams struct {
 	BotID string `json:"bot_id,omitempty"`
 }
 
-// BotScheduleListResult is the response payload for bot.schedule.list.
 type BotScheduleListResult struct {
 	Schedules []BotScheduleRecord `json:"schedules"`
 }

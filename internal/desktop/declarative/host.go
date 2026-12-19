@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// HostViewProps configures the native declarative view host panel.
 type HostViewProps struct {
 	Controller *ViewController
 	Registry   *Registry

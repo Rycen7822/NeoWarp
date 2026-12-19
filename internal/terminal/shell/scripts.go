@@ -70,7 +70,6 @@ func ScriptBytes(name string) ([]byte, error) {
 	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), nil
 }
 
-// ScriptNameForShell maps a ShellKind to its embedded bootstrap filename.
 func ScriptNameForShell(kind terminal.ShellKind) (string, bool) {
 	switch kind {
 	case terminal.ShellPwsh:
@@ -86,7 +85,6 @@ func ScriptNameForShell(kind terminal.ShellKind) (string, bool) {
 	}
 }
 
-// WSLZshInitScript returns the embedded WSL zsh fast-startup init script.
 func WSLZshInitScript() ([]byte, error) {
 	return ScriptBytes(ScriptNameWSLZshInit)
 }

@@ -22,7 +22,6 @@ type Bootstrapper struct {
 
 var _ terminal.ShellBootstrapper = (*Bootstrapper)(nil)
 
-// NewBootstrapper creates a ShellBootstrapper backed by stagedDir.
 func NewBootstrapper(stagedDir string) *Bootstrapper {
 	return &Bootstrapper{
 		WSL:       NewWSLBootstrapBuilder(stagedDir),

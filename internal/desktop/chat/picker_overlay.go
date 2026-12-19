@@ -41,7 +41,6 @@ type PickerState struct {
 	SelectedIndex *ui.Signal[int]
 }
 
-// NewPickerState constructs a closed PickerState.
 func NewPickerState() *PickerState {
 	return &PickerState{
 		Open:          ui.NewSignal(false),
