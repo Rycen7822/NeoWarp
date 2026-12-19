@@ -28,7 +28,7 @@
    - `GetForegroundWindow()` on the user's live desktop was polled throughout every run (`HOST_GUARD`): `fg_changed_during=False` across all 5 final captures.
    - Zero `agent-desktop --headed`, zero `agent-desktop close-app`, zero `SendInput`, and zero system clipboard mutations were used.
 2. **Zero C-Drive / Real-Profile Writes**:
-   - Every launch set `NEOWARP_BACKGROUND=1`, `WARP_INTEGRATION=1`, `NEOWARP_DATA_DIR=D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline\profiles\scene0X`, and `TEMP`/`TMP` under `D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline\tmp-runtime`.
+   - Every launch set `NEOWARP_BACKGROUND=1`, `WARP_INTEGRATION=1`, `NEOWARP_DATA_DIR=D:\dev\NeoWarp\.work\tmp\swarm\ui-baseline\profiles\scene0X`, and `TEMP`/`TMP` under `D:\dev\NeoWarp\.work\tmp\swarm\ui-baseline\tmp-runtime`.
    - Verified in source (`app/src/app_services/windows/{mod,registry,single_instance_manager}.rs`, `app/src/login_item/mod.rs`) that `NEOWARP_DATA_DIR` skips single-instance mutex/pipe and URI registry writes, and `WARP_INTEGRATION=1` skips login-item registration.
 3. **Clean Process Shutdown**:
    - Zero live user NeoWarp processes were running before, during, or after capture.
@@ -45,7 +45,7 @@
 
 ## 3. Captured Screenshots & Pixel Verification
 
-All 5 raw PNGs live in `.work/stages/p0a-mygo-spike/ui-reference/` and were verified both programmatically (2px-stride pixel audit + SHA-256) and via direct visual inspection.
+All 5 raw PNGs live in `fixtures/ui-reference/` and were verified both programmatically (2px-stride pixel audit + SHA-256) and via direct visual inspection.
 
 | Scene | File | Dimensions | Bytes | Opaque | Unique Colors | Key Pixel Checks (2px stride) | SHA-256 (first 16) |
 |---|---|---|---|---:|---:|---|---|
@@ -69,7 +69,7 @@ All 5 raw PNGs live in `.work/stages/p0a-mygo-spike/ui-reference/` and were veri
 
 ## 4. Exact Fixture Paths & Capture Commands
 
-Disposable fixtures, isolated profiles, and capture harness scripts reside solely under `D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline\`:
+Disposable fixtures, isolated profiles, and capture harness scripts reside solely under `D:\dev\NeoWarp\.work\tmp\swarm\ui-baseline\`:
 
 - Fixture Git repo: `.work/tmp/swarm/ui-baseline/fixture-repo/` (`main`, 3 modified files + clean `src/desktop/theme/sample.go`)
 - Local CLI mock shim: `.work/tmp/swarm/ui-baseline/bin/codex.ps1`
@@ -83,9 +83,9 @@ Disposable fixtures, isolated profiles, and capture harness scripts reside solel
   - Private-desktop worker: `.work/tmp/swarm/ui-baseline/scripts/capture-worker.ps1`
 
 ```powershell
-$out = 'D:\dev\NeoWarp-go\.work\stages\p0a-mygo-spike\ui-reference'
-$host = 'D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline\scripts\capture-host.ps1'
-$prof = 'D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline\profiles'
+$out = 'D:\dev\NeoWarp\fixtures\ui-reference'
+$host = 'D:\dev\NeoWarp\.work\tmp\swarm\ui-baseline\scripts\capture-host.ps1'
+$prof = 'D:\dev\NeoWarp\.work\tmp\swarm\ui-baseline\profiles'
 
 # Scene 1: Empty terminal
 & $host -SceneId 01-empty-terminal -ProfileDir "$prof\scene01" -OutputPng "$out\01-empty-terminal-150dpi.png" `
@@ -93,7 +93,7 @@ $prof = 'D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline\profiles'
 
 # Scene 2: 3-pane code preview (LaunchConfig split + open_file_editor URI + headless UIA Sidebar click)
 & $host -SceneId 02-three-pane-code-preview -ProfileDir "$prof\scene02" -OutputPng "$out\02-three-pane-code-preview-150dpi.png" `
-  -LaunchArgs 'neowarp://launch/scene02 "neowarp://action/open_file_editor?path=D%3A%5Cdev%5CNeoWarp-go%5C.work%5Ctmp%5Cswarm%5Cui-baseline%5Cfixture-repo%5Csrc%5Cdesktop%5Ctheme%5Csample.go"' `
+  -LaunchArgs 'neowarp://launch/scene02 "neowarp://action/open_file_editor?path=D%3A%5Cdev%5CNeoWarp%5C.work%5Ctmp%5Cswarm%5Cui-baseline%5Cfixture-repo%5Csrc%5Cdesktop%5Ctheme%5Csample.go"' `
   -ExtraConfigJson '{"initial_wait_sec":5,"actions":[{"type":"a11y_click_name","name":"Sidebar"},{"type":"sleep_ms","ms":1200},{"type":"click_logical","x":480,"y":200},{"type":"sleep_ms","ms":600}]}'
 
 # Scene 3: Git Review Diff (click header diff badge -> wait for #213A2B/#4A221D -> resize right panel to ~520px)
@@ -114,7 +114,7 @@ $prof = 'D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline\profiles'
 
 ## 5. Embedded Capture Manifest (`capture-spec.md` §4 Schema)
 
-*(Embedded here to respect strict P0a-W2 file ownership: only `*.png` and `capture-report.md` written inside `.work/stages/p0a-mygo-spike/ui-reference/`.)*
+*(Embedded here to keep `fixtures/ui-reference/` self-contained alongside `*.png` and `capture-report.md`.)*
 
 ```json
 {

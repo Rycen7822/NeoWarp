@@ -1,6 +1,9 @@
 package shell
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -254,5 +257,72 @@ func TestConvertWindowsPathToWSLEdgeCasesAndOSC7UNCClean(t *testing.T) {
 		if !ok || got != tc.want {
 			t.Errorf("NormalizeOSC7Path(%q, %s) = (%q, %v), want %q", tc.uri, tc.target, got, ok, tc.want)
 		}
+	}
+}
+
+func TestOSCParserTerminalBasicFixture(t *testing.T) {
+	fixtureDir := filepath.Join("..", "..", "..", "fixtures", "terminal")
+	rawBin, err := os.ReadFile(filepath.Join(fixtureDir, "osc7-osc133-sgr-basic.bin"))
+	if err != nil {
+		t.Fatalf("read fixture bin: %v", err)
+	}
+	rawExpected, err := os.ReadFile(filepath.Join(fixtureDir, "osc7-osc133-sgr-basic.expected.json"))
+	if err != nil {
+		t.Fatalf("read fixture expected json: %v", err)
+	}
+
+	var expected struct {
+		ExpectedOSC7URI      string `json:"expected_osc7_uri"`
+		ExpectedOSC133Events []struct {
+			Marker   string `json:"marker"`
+			Kind     string `json:"kind"`
+			ExitCode *int   `json:"exit_code"`
+		} `json:"expected_osc133_events"`
+	}
+	if err := json.Unmarshal(rawExpected, &expected); err != nil {
+		t.Fatalf("unmarshal fixture expected json: %v", err)
+	}
+
+	p := NewOSCParser(WithSessionID("fixture-basic"), WithHostTarget(terminal.HostWSL))
+	var osc7 []terminal.OSC7Event
+	var osc133 []terminal.OSC133Event
+	p.Feed(rawBin, terminal.ShellIntegrationHooks{
+		OnOSC7:   func(ev terminal.OSC7Event) { osc7 = append(osc7, ev) },
+		OnOSC133: func(ev terminal.OSC133Event) { osc133 = append(osc133, ev) },
+	})
+
+	if len(osc7) != 1 {
+		t.Fatalf("expected 1 OSC7 event, got %d: %+v", len(osc7), osc7)
+	}
+	if osc7[0].RawURI != expected.ExpectedOSC7URI {
+		t.Fatalf("osc7 raw_uri = %q, want %q", osc7[0].RawURI, expected.ExpectedOSC7URI)
+	}
+	if osc7[0].Host != "localhost" || osc7[0].Path != "/workspace/neowarp" {
+		t.Fatalf("osc7 host/path = (%q, %q), want (localhost, /workspace/neowarp)", osc7[0].Host, osc7[0].Path)
+	}
+
+	if len(expected.ExpectedOSC133Events) != 4 {
+		t.Fatalf("fixture expected_osc133_events len = %d, want 4", len(expected.ExpectedOSC133Events))
+	}
+	if len(osc133) < len(expected.ExpectedOSC133Events) {
+		t.Fatalf("expected at least %d OSC133 events, got %d: %+v", len(expected.ExpectedOSC133Events), len(osc133), osc133)
+	}
+	for i, want := range expected.ExpectedOSC133Events {
+		got := osc133[i]
+		if string(got.Kind) != want.Kind {
+			t.Fatalf("osc133[%d] (marker %s) kind = %q, want %q", i, want.Marker, got.Kind, want.Kind)
+		}
+		if want.ExitCode == nil {
+			if got.ExitCode != nil {
+				t.Fatalf("osc133[%d] (marker %s) exit_code = %d, want nil", i, want.Marker, *got.ExitCode)
+			}
+		} else if got.ExitCode == nil || *got.ExitCode != *want.ExitCode {
+			t.Fatalf("osc133[%d] (marker %s) exit_code = %v, want %d", i, want.Marker, got.ExitCode, *want.ExitCode)
+		}
+	}
+	if len(osc133) != 6 ||
+		osc133[4].Kind != terminal.OSC133PromptStart ||
+		osc133[5].Kind != terminal.OSC133CommandStart {
+		t.Fatalf("unexpected trailing prompt OSC133 events: %+v", osc133[4:])
 	}
 }

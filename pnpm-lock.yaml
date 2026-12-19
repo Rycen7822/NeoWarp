@@ -23,24 +23,6 @@ importers:
 
   packages/plugin-sdk: {}
 
-  plugins/agent-adapters: {}
-
-  plugins/agent-primary: {}
-
-  plugins/browser-worker: {}
-
-  plugins/cluster-slurm: {}
-
-  plugins/integrations-github: {}
-
-  plugins/mcp-tasks: {}
-
-  plugins/mlflow-dvc: {}
-
-  plugins/notebook-cell: {}
-
-  plugins/research: {}
-
 packages:
 
   '@anomaly/tear-cli-darwin-arm64@0.4.0':

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "total": 57,
+  "total": 54,
   "files": {
     "assets/bootstrap/bash.sh": 4,
     "assets/bootstrap/wsl_zsh_init.sh": 2,
@@ -39,9 +39,6 @@
     "internal/workspace/sessions/tool_changes.go": 1,
     "packaging/windows/build_installer.ps1": 2,
     "packaging/windows/neowarp-ade.iss": 1,
-    "plugins/agent-primary/src/loop.ts": 1,
-    "plugins/browser-worker/src/worker.ts": 1,
-    "plugins/research/src/metrics.ts": 1,
     "scripts/ci/check_no_webview.ps1": 2,
     "scripts/ci/check_no_webview_unix.sh": 1
   }

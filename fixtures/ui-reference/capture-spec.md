@@ -31,7 +31,7 @@ Configure the isolated test profile (`NEOWARP_DATA_DIR`) deterministically befor
 
 ## 2. The 5 Standard Reference Scenes (ADE §3.4)
 
-Output directory: `.work/stages/p0a-mygo-spike/ui-reference/` (10 raw PNGs + 1 `capture-manifest.json`).
+Output directory: `fixtures/ui-reference/` (captured reference PNGs + `ui-tokens.json` + `capture-report.md`).
 
 ### Scene 1: `01-empty-terminal`
 - **Files**: `01-empty-terminal-100dpi.png`, `01-empty-terminal-150dpi.png`
@@ -113,7 +113,7 @@ These rules strictly enforce `AGENTS.md`, `BITTER_LESSON.md`, `.work/tools/agent
    - NEVER call `agent-desktop close-app` against NeoWarp (verified on this host to kill Winit auxiliary windows while leaving the main window orphaned).
 5. **Zero C-Drive / Real-Profile Writes**:
    - All temp files, fixture repos, and isolated app data MUST live on `D:` under `.work/tmp/swarm/ui-baseline/` and `.work/runtime/swarm/ui-baseline/`.
-   - Never touch `%APPDATA%`, `%LOCALAPPDATA%`, `D:\dev\NeoWarp`, `~/.codex`, `~/.claude`, `~/.pi/agent`, or `~/.hermes`.
+   - Never touch `%APPDATA%`, `%LOCALAPPDATA%`, `references/warp/`, `~/.codex`, `~/.claude`, `~/.pi/agent`, or `~/.hermes`.
 
 ### Mode A: Headless Isolated Private Windows Desktop (Primary / Automated)
 Use when capturing without interrupting the user:
@@ -121,10 +121,10 @@ Use when capturing without interrupting the user:
 1. **Create Isolated Desktop**: Load `.work/tools/gui-probes/desktop.ps1` and create a dedicated private Windows desktop (`CreateDesktopW`) **without calling `SwitchDesktop`**.
 2. **Isolated Launch Env**:
    - `NEOWARP_BACKGROUND=1`
-   - `NEOWARP_DATA_DIR=D:\dev\NeoWarp-go\.work\runtime\swarm\ui-baseline`
+   - `NEOWARP_DATA_DIR=D:\dev\NeoWarp\.work\runtime\swarm\ui-baseline`
    - `WARP_INTEGRATION=1` (prevents URI-scheme / auto-start registry mutations)
-   - `TEMP=D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline`
-   - `TMP=D:\dev\NeoWarp-go\.work\tmp\swarm\ui-baseline`
+   - `TEMP=D:\dev\NeoWarp\.work\tmp\swarm\ui-baseline`
+   - `TMP=D:\dev\NeoWarp\.work\tmp\swarm\ui-baseline`
    - Pin the exact intended Rust `0.2.0` executable path (record binary path, size, and timestamp in `capture-manifest.json`).
 3. **Window Sizing & Capture**:
    - Set exact client/window logical bounds to `1280 × 800` (accounting for DPI scale factor per `BITTER_LESSON.md` — physical `1280 × 800` @ 100%, `1920 × 1200` @ 150%).
@@ -157,7 +157,7 @@ Per `.work/tools/gui-probes/README.md` and `BITTER_LESSON.md`:
   5. Scene 5 displays Settings nav rail and Appearance controls without blank/black regions.
 
 ### Required `capture-manifest.json` Schema (Written by P0a-W2 `ui-baseline`)
-Store alongside the PNGs at `.work/stages/p0a-mygo-spike/ui-reference/capture-manifest.json`:
+Store alongside the PNGs at `fixtures/ui-reference/capture-manifest.json` (or embedded in `fixtures/ui-reference/capture-report.md`):
 
 ```json
 {

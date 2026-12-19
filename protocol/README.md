@@ -14,8 +14,10 @@ This directory holds versioned schemas and Go contract packages (mirrored in
 - `rpcv1` (Go package `protocol/rpcv1`, frozen in P2-W0): versioned JSON-RPC 2.0
   control plane (`APIVersion = "1"`, bounded `MaxControlMessageBytes` = 4 MiB,
   NDJSON framing over stdio / Windows Named Pipe / Unix domain socket; zero
-  local HTTP server), plugin `Manifest`, 6-state `PluginState`, 8 manifest
-  `Capability` constants with host-proxy method gating, Agent 8-capability
+  local HTTP server), plugin `Manifest`, 6-state `PluginState`, 10 manifest
+  `Capability` constants (`workspace.read`, `workspace.write`, `runner.execute`,
+  `artifacts.write`, `git.read`, `git.write`, `network`, `browser.verify`,
+  `bots.read`, `bots.deliver`) with host-proxy method gating, Agent 8-capability
   matrix (`AgentCapabilities`) and 4 protocol tiers
   (`official_rpc | acp_v1 | acp_preview | pty`), and `neowarpd` control-plane
   RPC methods.
@@ -28,3 +30,13 @@ This directory holds versioned schemas and Go contract packages (mirrored in
   `BaseRevision`), `Table` pagination (`Offset`, `Limit`, `Total`), native
   `ChartSpec` limited to `line | bar | scatter`, and unknown-field JSON
   tolerance.
+- `integrationsv1` (Go package `protocol/integrationsv1`): opt-in OS
+  wake/trigger contracts (`TriggerSpec`, `OSWakePolicy`, `WakeMechanism`,
+  `OSTriggerManager`) enforcing zero default startup daemon (`WakeNone`,
+  `StartupDaemonEnabled == false`), mandatory local auth, and forbidden `L3`
+  automated permission ceilings.
+- `researchv1` (Go package `protocol/researchv1`): pure-stdlib headless
+  research and experimentation schemas (`ChartSpec` + `ArtifactFallback`,
+  `ComparisonTableWindow` + `ResearchKPIReport`, `DatasetManifest` +
+  `CheckpointGCPolicy`, and on-demand PDF / system reader handoff contracts)
+  with zero GUI, MyGo, terminal, or WebView dependencies.
