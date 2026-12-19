@@ -860,9 +860,6 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 				}
 			}
 			appendWireChatRow(sess, it.ItemID, it.TurnItemID, it.Kind, it.Role, body, it.LifecycleState)
-			if it.Kind == journal.ItemKindStatus && it.LifecycleState == "failed" && body != "" {
-				sess.Notice.Set(body)
-			}
 		}
 		sess.Busy.Set(ev.TurnRunning)
 		if !ev.TurnRunning {

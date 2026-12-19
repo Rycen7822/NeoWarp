@@ -536,7 +536,21 @@ type codexThreadResp struct {
 	Thread struct {
 		ID string `json:"id"`
 	} `json:"thread"`
-	ThreadID string `json:"threadId"`
+	ThreadID        string `json:"threadId"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoningEffort"`
+}
+
+func (r codexThreadResp) applyTo(s *Session, fallbackID string) {
+	s.mu.Lock()
+	s.id = r.resolvedID(fallbackID)
+	if s.model == "" && strings.TrimSpace(r.Model) != "" {
+		s.model = strings.TrimSpace(r.Model)
+	}
+	if s.effort == "" && strings.TrimSpace(r.ReasoningEffort) != "" {
+		s.effort = strings.TrimSpace(r.ReasoningEffort)
+	}
+	s.mu.Unlock()
 }
 
 func (r codexThreadResp) resolvedID(fallback string) string {
@@ -580,9 +594,7 @@ func (s *Session) startThread(ctx context.Context, threadCfg map[string]any) err
 	if err := s.peer.Call(ctx, "thread/start", params, &resp); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.id = resp.resolvedID("")
-	s.mu.Unlock()
+	resp.applyTo(s, "")
 	return nil
 }
 
@@ -602,9 +614,7 @@ func (s *Session) resumeThreadWithMode(
 		var resp codexThreadResp
 		err := s.peer.Call(ctx, "thread/resume", params, &resp)
 		if err == nil {
-			s.mu.Lock()
-			s.id = resp.resolvedID(threadID)
-			s.mu.Unlock()
+			resp.applyTo(s, threadID)
 			return nil
 		}
 		var rpcErr *jsonlrpc.RPCError
@@ -671,21 +681,38 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		return nil
 	}
 
-	collabMode := "default"
-	if (req.PlanMode != nil && *req.PlanMode) || (req.PlanMode == nil && s.cfg.PlanMode) {
-		collabMode = "plan"
-	}
+	isPlan := (req.PlanMode != nil && *req.PlanMode) || (req.PlanMode == nil && s.cfg.PlanMode)
 	params := map[string]any{
-		"threadId":          threadID,
-		"input":             input,
-		"sandboxPolicy":     TurnSandboxPolicy(mode, s.cfg.CWD),
-		"collaborationMode": collabMode,
+		"threadId":      threadID,
+		"input":         input,
+		"sandboxPolicy": TurnSandboxPolicy(mode, s.cfg.CWD),
 	}
 	if model != "" {
 		params["model"] = model
 	}
 	if effort != "" {
 		params["effort"] = effort
+	}
+	if isPlan || model != "" {
+		collabName := "default"
+		if isPlan {
+			collabName = "plan"
+		}
+		var effVal any
+		if effort != "" {
+			effVal = effort
+		}
+		settings := map[string]any{
+			"reasoning_effort":       effVal,
+			"developer_instructions": nil,
+		}
+		if model != "" {
+			settings["model"] = model
+		}
+		params["collaborationMode"] = map[string]any{
+			"mode":     collabName,
+			"settings": settings,
+		}
 	}
 	if (req.Fast != nil && *req.Fast) || (req.Fast == nil && s.cfg.Fast) {
 		params["serviceTier"] = "fast"

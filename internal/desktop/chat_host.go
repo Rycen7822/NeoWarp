@@ -546,8 +546,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prevAgent := strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
+			loadedAgent := strings.ToLower(strings.TrimSpace(sess.ModelsAgent.Peek()))
 			nextAgent := strings.ToLower(strings.TrimSpace(agentID))
-			agentChanged := nextAgent != "" && nextAgent != prevAgent
+			agentChanged := nextAgent != "" && (nextAgent != prevAgent || (loadedAgent != "" && nextAgent != loadedAgent))
 			if nextAgent != "" {
 				sess.AgentID.Set(nextAgent)
 				sess.AgentLabel.Set(chatui.AgentDisplayName(nextAgent))

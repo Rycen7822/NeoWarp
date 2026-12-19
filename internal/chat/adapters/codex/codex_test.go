@@ -199,10 +199,10 @@ func TestCodexHandshakeStreamingResumeReadOnlyMCPAndProbe(t *testing.T) {
 	}
 	mu.Lock()
 	sp, _ := gotTurnStart["sandboxPolicy"].(map[string]any)
-	cm := gotTurnStart["collaborationMode"]
+	cm, _ := gotTurnStart["collaborationMode"].(map[string]any)
 	st := gotTurnStart["serviceTier"]
 	mu.Unlock()
-	if sp["type"] != "dangerFullAccess" || cm != "plan" || st != "fast" {
+	if sp["type"] != "dangerFullAccess" || cm["mode"] != "plan" || st != "fast" {
 		t.Fatalf("turn/start payload mismatch: %+v", gotTurnStart)
 	}
 

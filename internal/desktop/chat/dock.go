@@ -1050,13 +1050,15 @@ func effectiveAgentID(raw string) string {
 
 func selectChatAgent(state *SessionState, actions ChatActions, agentID string) {
 	id := effectiveAgentID(agentID)
-	state.AgentID.Set(id)
-	state.AgentLabel.Set(AgentDisplayName(id))
 	state.ModelID.Set("")
 	state.ModelLabel.Set("Default")
 	state.Effort.Set("")
 	if actions != nil {
 		actions.SetModel(id, "", "", state.FastMode.Peek())
+	}
+	if strings.ToLower(strings.TrimSpace(state.AgentID.Peek())) != id {
+		state.AgentID.Set(id)
+		state.AgentLabel.Set(AgentDisplayName(id))
 	}
 }
 
@@ -1273,6 +1275,11 @@ func renderModelPickerPopover(
 	})
 
 	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kit.Color(p.Outline)))
+	ui.Watch(state.AgentID.Get, func(_, _ string) {
+		if modelFilter.Peek() != "" {
+			modelFilter.Set("")
+		}
+	})
 	chatTextInput(t, modelFilter, "Filter models...", "Filter models", s.Width(s.Fill), s.Padding(4, 8))
 
 	ui.Column().Style(s.Width(s.Fill), s.MaxHeight(240), s.Overflow(s.Scroll), s.Gap(2)).Children(func() {
