@@ -23,7 +23,6 @@ type SettingsProps struct {
 func SettingsView(props SettingsProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	pad := float32(t.Ruler.PanelRadius)
 
 	initData := mod.State.Settings.Peek()
 	confirmDelete := ui.NewSignal(false)
@@ -134,8 +133,8 @@ func SettingsView(props SettingsProps) ui.Element {
 				s.Width(s.Fill),
 				s.Grow(1),
 				s.MinHeight(0),
-				s.Padding(pad*1.5),
-				s.Gap(pad),
+				s.Padding(20, 22),
+				s.Gap(16),
 				s.Overflow(s.Scroll),
 			)
 			body.Children(func() {
@@ -265,17 +264,6 @@ func updateBotSettings(mod *Module, rollback *settingsRollbackState, mutate func
 	})
 }
 
-func settingsToggle(
-	t kit.Tokens,
-	mod *Module,
-	rollback *settingsRollbackState,
-	initial bool,
-	a11yLabel, title, desc string,
-	apply func(*BotSettingsData, bool),
-) {
-	settingsToggleRow(t, mod, rollback, initial, false, false, a11yLabel, title, desc, apply)
-}
-
 func settingsToggleRow(
 	t kit.Tokens,
 	mod *Module,
@@ -288,9 +276,12 @@ func settingsToggleRow(
 	r := t.Ruler
 	sep := float32(r.PanelSeparatorWidth)
 	trackBg := kit.Color(p.Surface3)
-	trackBorder := kit.Color(p.Outline).Alpha(0.55)
+	trackBorder := kit.Color(p.TextHint).Alpha(0.75)
 	thumbBg := kit.ControlThumb(p)
-	thumbBorder := kit.Color(p.Outline).Alpha(0.55)
+	thumbBorder := s.Transparent
+	if p.Raw.IsLight {
+		thumbBorder = kit.Color(p.TextHint).Alpha(0.75)
+	}
 	thumbAlign := s.Start
 	if initial {
 		trackBg = kit.AccentFill(p)
@@ -299,30 +290,21 @@ func settingsToggleRow(
 		thumbBorder = s.Transparent
 		thumbAlign = s.End
 	}
-	padV, padH := float32(8), float32(6)
+	padV, padH := float32(8), float32(8)
 	if grouped {
-		padV, padH = 9, 12
+		padV, padH = 9, 10
 	}
 	rowAttrs := []s.Attr{
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(12),
 		s.Padding(padV, padH),
+		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
+		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
 		kit.FocusRingShadow(t),
-	}
-	if groupedDivider {
-		rowAttrs = append(rowAttrs,
-			s.BorderWidth(0, 0, sep, 0),
-			s.BorderColor(kit.Color(p.Outline).Alpha(0.65)),
-		)
-	} else {
-		rowAttrs = append(rowAttrs, s.BorderWidth(0))
-		if !grouped {
-			rowAttrs = append(rowAttrs, s.Radius(6))
-		}
 	}
 	row := ui.Row().Role(ui.RoleToggleButton).Label(a11yLabel).Focusable().Style(rowAttrs...)
 	row.OnClick(func() {
@@ -369,14 +351,17 @@ func settingsToggleRow(
 			)
 		})
 	})
+	if grouped && groupedDivider {
+		botsRowDivider(t)
+	}
 }
 
 func settingsGroupCard(t kit.Tokens, heading string, content func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		if heading != "" {
-			kit.FieldLabel(t, heading)
+			kit.MicroLabel(t, heading)
 		}
-		ui.Column().Style(botsCardAttrs(t, s.Overflow(s.Clip))...).Children(content)
+		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(content)
 	})
 }
 
@@ -401,7 +386,7 @@ func renderSettingsRootPage(
 		permSummary += " \u00b7 worker approvals on"
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
 		settingsGroupCard(t, "Model & Access", func() {
 			settingsRow(t, "Agent & Model", agentSummary, false, func() {
 				mod.State.SettingsPage.Set("agent")
@@ -472,7 +457,7 @@ func renderSettingsRootPage(
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(12, 0, 4, 0),
+			s.Padding(16, 0, 4, 0),
 			s.BorderWidth(sep, 0, 0, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
@@ -587,20 +572,32 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 			})
 		})
 
-		settingsToggle(
-			t,
-			mod,
-			rollback,
-			data.AllowWorkerApprovals,
-			"Allow bot to approve own workers (L1/L2 allow-once only)",
-			"Allow bot to approve own workers",
-			"Single-use approval for standard worker actions only.",
-			func(d *BotSettingsData, v bool) {
-				d.AllowWorkerApprovals = v
-			},
-		)
+		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
+			settingsToggleRow(
+				t,
+				mod,
+				rollback,
+				data.AllowWorkerApprovals,
+				true,
+				false,
+				"Allow bot to approve own workers (L1/L2 allow-once only)",
+				"Allow bot to approve own workers",
+				"Single-use approval for standard worker actions only.",
+				func(d *BotSettingsData, v bool) {
+					d.AllowWorkerApprovals = v
+				},
+			)
+		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(2, 6)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(9, 12),
+			s.Radius(kit.RadiusMD),
+			s.Background(kit.Color(p.TextMain).Alpha(0.045)),
+			s.BorderWidth(0),
+		).Children(func() {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Warning, 13)
 			})
@@ -683,18 +680,20 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 
 func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			kit.FieldLabel(t, "MEMORY.md")
+	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			kit.MicroLabel(t, "MEMORY.md")
 			ui.Box().Style(
 				s.Width(s.Fill),
-				s.MaxHeight(160),
+				s.MaxHeight(180),
 				s.Overflow(s.Scroll),
-				s.Padding(10, 12),
-				s.Radius(8),
-				s.Background(kit.Color(p.TextMain).Alpha(0.045)),
-				s.BorderWidth(0),
+				s.Padding(12, 14),
+				s.Radius(kit.RadiusMD),
+				s.Background(kit.Color(p.Surface1)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
 				txt := data.MemoryText
 				if strings.TrimSpace(txt) == "" {
@@ -704,8 +703,8 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			})
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			kit.FieldLabel(t, "Memory History")
+		ui.Column().Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
+			kit.MicroLabel(t, "Memory History")
 			if len(data.MemoryHistory) == 0 {
 				kit.EmptyState(kit.EmptyStateProps{
 					Tokens:      t,
@@ -716,25 +715,57 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 				})
 				return
 			}
-			for _, ent := range data.MemoryHistory {
-				e := ent
-				ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(8), s.Padding(8, 10))...).Children(func() {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("v%d", e.Version), Tone: kit.BadgeMuted})
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(e.Summary).Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextMain)), s.SingleLine(true))
-						ui.Text(e.AuthorKind+" \u00b7 "+e.CreatedAt).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
-					})
-					if e.CanUndo {
-						actionChip(t, "Undo", "Undo memory "+e.ID, chipNeutral, func() {
-							mod.actions().UndoMemoryEntry(data.BotID, e.ID)
-						})
+			ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
+				for idx, ent := range data.MemoryHistory {
+					e := ent
+					meta := strings.TrimSpace(e.AuthorKind)
+					if ts := strings.TrimSpace(e.CreatedAt); ts != "" {
+						if meta != "" {
+							meta += " \u00b7 " + ts
+						} else {
+							meta = ts
+						}
 					}
-				})
-			}
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Padding(8, 10),
+						s.Radius(kit.RadiusSM),
+						s.Background(s.Transparent),
+					).Children(func() {
+						kit.Badge(kit.BadgeProps{
+							Tokens:  t,
+							Text:    fmt.Sprintf("v%d", e.Version),
+							Tone:    kit.BadgeMuted,
+							Tabular: true,
+						})
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(e.Summary).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.SingleLine(true),
+							)
+							if meta != "" {
+								ui.Text(meta).Style(
+									monoSummaryAttrs(t, meta),
+									s.TextColor(kit.Color(p.TextSub)),
+									s.SingleLine(true),
+								)
+							}
+						})
+						if e.CanUndo {
+							actionChip(t, "Undo", "Undo memory "+e.ID, chipNeutral, func() {
+								mod.actions().UndoMemoryEntry(data.BotID, e.ID)
+							})
+						}
+					})
+					if idx+1 < len(data.MemoryHistory) {
+						botsRowDivider(t)
+					}
+				}
+			})
 		})
 	})
 }
@@ -752,68 +783,107 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			})
 			return
 		}
-		for _, tl := range data.Tools {
-			tool := tl
-			ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(8), s.Padding(8, 10))...).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(tool.Name).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
-					ui.Text(tool.URL).Style(
-						kit.ApplyTerminalFont(t.TerminalFont),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.SingleLine(true),
-					)
-				})
-				tone := kit.BadgeMuted
-				lbl := tool.StatusLabel
-				if tool.Connected {
-					tone = kit.BadgeSuccess
-					if lbl == "" {
-						lbl = "Connected"
-					}
-				} else if lbl == "" {
-					lbl = "Disconnected"
-				}
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
-				if strings.EqualFold(tool.AuthKind, "oauth") {
-					actionChip(t, "Connect", "Connect OAuth "+tool.ID, chipPrimary, func() {
-						mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
+		kit.MicroLabel(t, "Connected tools")
+		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
+			for idx, tl := range data.Tools {
+				tool := tl
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(8, 10),
+					s.Radius(kit.RadiusSM),
+					s.Background(s.Transparent),
+				).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(tool.Name).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.FontWeight(s.Medium),
+							s.TextColor(kit.Color(p.TextMain)),
+						)
+						ui.Text(tool.URL).Style(
+							kit.MonoMicroAttrs(t, tool.URL),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.SingleLine(true),
+						)
 					})
-				}
-				actionChip(t, "Remove", "Remove tool "+tool.ID, chipDanger, func() {
-					mod.actions().RemoveTool(data.BotID, tool.ID)
+					tone := kit.BadgeMuted
+					lbl := tool.StatusLabel
+					if tool.Connected {
+						tone = kit.BadgeSuccess
+						if lbl == "" {
+							lbl = "Connected"
+						}
+					} else if lbl == "" {
+						lbl = "Disconnected"
+					}
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
+					if strings.EqualFold(tool.AuthKind, "oauth") {
+						actionChip(t, "Connect", "Connect OAuth "+tool.ID, chipPrimary, func() {
+							mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
+						})
+					}
+					actionChip(t, "Remove", "Remove tool "+tool.ID, chipDanger, func() {
+						mod.actions().RemoveTool(data.BotID, tool.ID)
+					})
 				})
-			})
-		}
+				if idx+1 < len(data.Tools) {
+					botsRowDivider(t)
+				}
+			}
+		})
 	})
 }
 
 func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 	p := t.Palette
-	renderGroup := func(title string, skills []BotSkillEntry) {
-		kit.FieldLabel(t, title)
-		if len(skills) == 0 {
-			ui.Text("None").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
-			return
+	renderGroup := func(title string, skills []BotSkillEntry, divider bool) {
+		colAttrs := []s.Attr{s.Width(s.Fill), s.Gap(8)}
+		if divider {
+			colAttrs = botsSectionDividerAttrs(t, 8)
 		}
-		for _, sk := range skills {
-			ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(8), s.Padding(8, 10))...).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(sk.Name).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
-					if sk.Description != "" {
-						ui.Text(sk.Description).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
+		ui.Column().Style(colAttrs...).Children(func() {
+			kit.MicroLabel(t, title)
+			if len(skills) == 0 {
+				ui.Text("None").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
+				return
+			}
+			ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
+				for idx, sk := range skills {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Padding(8, 10),
+						s.Radius(kit.RadiusSM),
+						s.Background(s.Transparent),
+					).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(sk.Name).Style(
+								kit.MonoMicroAttrs(t, sk.Name),
+								s.TextColor(kit.Color(p.TextMain)),
+							)
+							if sk.Description != "" {
+								ui.Text(sk.Description).Style(
+									kit.ApplyUIFont(t.UIFont),
+									s.FontSize(kit.CompactFontSize(t.UIFont)),
+									s.TextColor(kit.Color(p.TextSub)),
+								)
+							}
+						})
+						if sk.Linked {
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: "Linked", Tone: kit.BadgeMuted})
+						} else {
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: "Own", Tone: kit.BadgeAccent})
+						}
+					})
+					if idx+1 < len(skills) {
+						botsRowDivider(t)
 					}
-				})
-				if sk.Linked {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Linked", Tone: kit.BadgeMuted})
-				} else {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Own", Tone: kit.BadgeAccent})
 				}
 			})
-		}
+		})
 	}
 	if len(data.OwnSkills) == 0 && len(data.LinkedSkills) == 0 {
 		kit.EmptyState(kit.EmptyStateProps{
@@ -825,38 +895,31 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 		})
 		return
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		renderGroup("Own Skills", data.OwnSkills)
-		renderGroup("Linked Skills", data.LinkedSkills)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
+		renderGroup("Own Skills", data.OwnSkills, false)
+		renderGroup("Linked Skills", data.LinkedSkills, true)
 	})
 }
 
 func settingsRow(t kit.Tokens, title, value string, isLast bool, onClick func()) {
 	p := t.Palette
-	sep := float32(t.Ruler.PanelSeparatorWidth)
-	attrs := []s.Attr{
+	row := ui.Row().Role(ui.RoleButton).Label("Settings "+title).Focusable().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(8),
-		s.Padding(9, 12),
+		s.Padding(9, 10),
+		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
+		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
 		kit.FocusRingShadow(t),
-	}
-	if !isLast {
-		attrs = append(attrs,
-			s.BorderWidth(0, 0, sep, 0),
-			s.BorderColor(kit.Color(p.Outline).Alpha(0.65)),
-		)
-	} else {
-		attrs = append(attrs, s.BorderWidth(0))
-	}
-	row := ui.Row().Role(ui.RoleButton).Label("Settings " + title).Focusable().Style(attrs...)
+	)
 	row.OnClick(onClick)
 	row.Children(func() {
 		ui.Text(title).Style(
 			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.FontWeight(s.Medium),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Grow(1),
@@ -864,8 +927,7 @@ func settingsRow(t kit.Tokens, title, value string, isLast bool, onClick func())
 		)
 		if value != "" {
 			ui.Text(value).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				monoSummaryAttrs(t, value),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.NoWrap(true),
 			)
@@ -874,6 +936,9 @@ func settingsRow(t kit.Tokens, title, value string, isLast bool, onClick func())
 			icons.Render(icons.ChevronRight, 12)
 		})
 	})
+	if !isLast {
+		botsRowDivider(t)
+	}
 }
 
 func botPermDisplayName(mode string) string {

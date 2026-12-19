@@ -546,7 +546,15 @@ func TestDialogsSingleFooterAutoFocusAndLightRender(t *testing.T) {
 	})
 	st := NewState()
 	st.SetCatalog(rpcv1.CatalogSnapshot{
-		Environments: []rpcv1.Environment{{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"}},
+		Environments: []rpcv1.Environment{
+			{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"},
+			{
+				ID:        "ssh:prod-gpu",
+				Kind:      coreprojects.EnvKindSSH,
+				Label:     "prod-gpu",
+				SSHConfig: &rpcv1.SSHConfig{Host: "gpu.internal", User: "ops", Port: 2222},
+			},
+		},
 		Projects: []rpcv1.Project{{
 			ID: "p-git", DisplayName: "NeoWarp", Kind: coreprojects.ProjectKindGit,
 			IconKind: coreprojects.IconKindLetters, IconValue: "NW",
@@ -562,7 +570,43 @@ func TestDialogsSingleFooterAutoFocusAndLightRender(t *testing.T) {
 
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(960), s.Height(720)).Children(func() {
-			Panel(Props{Tokens: toks, State: st})
+			Panel(Props{
+				Tokens: toks,
+				State:  st,
+				Actions: Actions{
+					BrowseDir: func(envID, dirPath string, cb func(rpcv1.EnvBrowseDirResult, error)) {
+						if dirPath == "" || dirPath == "/home/ops" {
+							cb(rpcv1.EnvBrowseDirResult{
+								EnvID:  envID,
+								Path:   "/home/ops",
+								Parent: "/home",
+								Entries: []rpcv1.DirEntry{
+									{Name: "repo", Path: "/home/ops/repo", IsDir: true},
+								},
+							}, nil)
+							return
+						}
+						cb(rpcv1.EnvBrowseDirResult{
+							EnvID:  envID,
+							Path:   dirPath,
+							Parent: "/home/ops",
+						}, nil)
+					},
+					InspectProject: func(envID, dirPath string, cb func(rpcv1.ProjectInspectResult, error)) {
+						cb(rpcv1.ProjectInspectResult{
+							EnvID:         envID,
+							ResolvedPath:  dirPath,
+							IsGit:         true,
+							Branch:        "main",
+							SuggestedName: "repo",
+							Worktrees: []rpcv1.WorktreePreview{
+								{Path: dirPath, Branch: "main", IsMain: true},
+								{Path: dirPath + "-feat", Branch: "feat"},
+							},
+						}, nil)
+					},
+				},
+			})
 		})
 	}, 960, 720)
 	defer tt.Close()
@@ -570,6 +614,11 @@ func TestDialogsSingleFooterAutoFocusAndLightRender(t *testing.T) {
 
 	st.OpenSSHHostDialog()
 	tt.Frame()
+	for _, want := range []string{"SSH CONFIG CANDIDATES", "SAVED HOSTS", "dev@10.0.0.5", "ops@gpu.internal:2222"} {
+		if !tt.HasText(want) {
+			t.Fatalf("SSH Hosts dialog missing %q; texts=%v", want, tt.Texts())
+		}
+	}
 	doneCount := 0
 	for _, txt := range tt.Texts() {
 		if txt == "Done" {
@@ -596,6 +645,25 @@ func TestDialogsSingleFooterAutoFocusAndLightRender(t *testing.T) {
 	tt.Frame()
 	if !tt.Focused("Project directory path") {
 		t.Fatal("expected Add Project Directory path input auto-focused on open")
+	}
+	st.CloseAddProject()
+	tt.Frame()
+
+	st.OpenAddProject("ssh:prod-gpu", AddModeBrowse, "")
+	tt.Frame()
+	if !tt.HasText("REMOTE PATH") {
+		t.Fatalf("SSH remote browser missing REMOTE PATH label; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Open folder repo"); err != nil {
+		t.Fatalf("click remote folder repo: %v", err)
+	}
+	if err := tt.Click("Inspect folder"); err != nil {
+		t.Fatalf("click Inspect folder: %v", err)
+	}
+	for _, want := range []string{"Git repository", "Default branch: main", "2 worktrees"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Add Project Git inspection strip missing %q; texts=%v", want, tt.Texts())
+		}
 	}
 	st.CloseAddProject()
 	tt.Frame()

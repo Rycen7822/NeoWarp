@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -24,7 +25,6 @@ type HomePanelProps struct {
 func HomePanelView(props HomePanelProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	pad := float32(t.Ruler.PanelRadius)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Bot home panel").Style(
 		s.Width(s.Fill),
@@ -57,7 +57,7 @@ func HomePanelView(props HomePanelProps) ui.Element {
 					}
 				}
 			}
-			renderBotHomeOverview(t, mod, pad, props.OnClose)
+			renderBotHomeOverview(t, mod, props.OnClose)
 		})
 	})
 
@@ -73,7 +73,7 @@ func renderPanelCloseButton(t kit.Tokens, onClose func()) {
 		s.Size(26),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Radius(float32(t.Ruler.ControlRadius)),
+		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
@@ -100,13 +100,13 @@ func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 			s.Align(s.Center),
 			s.Gap(8),
 			s.Padding(8, 12),
-			s.Radius(7),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.TextMain).Alpha(0.05)),
 			s.BorderWidth(0),
 		).Children(func() {
 			ui.Box().Style(
 				s.Size(6),
-				s.Radius(3),
+				s.Radius(kit.RadiusXS),
 				s.Background(kit.AccentFill(p)),
 				s.NoShrink(true),
 			)
@@ -138,7 +138,7 @@ func botsPanelHeader(t kit.Tokens, children func()) {
 		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Gap(8),
-		s.Padding(0, 12),
+		s.Padding(0, 14),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -151,7 +151,7 @@ func botsCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
 	attrs := make([]s.Attr, 0, 5+len(extra))
 	attrs = append(attrs,
 		s.Width(s.Fill),
-		s.Radius(8),
+		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -159,11 +159,35 @@ func botsCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
 	return append(attrs, extra...)
 }
 
+func botsSectionDividerAttrs(t kit.Tokens, gap float32) []s.Attr {
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	return []s.Attr{
+		s.Width(s.Fill),
+		s.Gap(gap),
+		s.Padding(18, 0, 0, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	}
+}
+
+func botsRowDivider(t kit.Tokens) {
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	ui.Box().Style(s.Width(s.Fill), s.Padding(0, 10)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(sep), s.Background(kit.Color(p.Outline).Alpha(0.65)))
+	})
+}
+
+func monoSummaryAttrs(t kit.Tokens, text string) s.Attr {
+	return kit.MonoMicroAttrs(t, strings.ReplaceAll(text, "\u00b7", "."))
+}
+
 func botsInputAttrs(t kit.Tokens, font s.Attr, bg s.Color, padY float32) []s.Attr {
 	return kit.InputAttrs(t, font, s.Background(bg), s.Padding(padY, 8))
 }
 
-func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32, onClose func()) {
+func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 	p := t.Palette
 	botID := mod.State.SelectedBotID.Get()
 	botName := "Bot Home"
@@ -209,8 +233,8 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32, onClose func(
 		s.Width(s.Fill),
 		s.Grow(1),
 		s.MinHeight(0),
-		s.Padding(pad*1.5),
-		s.Gap(pad*1.5),
+		s.Padding(20, 22),
+		s.Gap(18),
 		s.Overflow(s.Scroll),
 	)
 	scroll.Children(func() {
@@ -224,26 +248,22 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32, onClose func(
 
 func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 	p := t.Palette
-	r := t.Ruler
 	allRows := filterForBot(mod.State.NeedsYou.Get(), botID, func(r NeedRow) string { return r.BotID })
 	expanded := mod.State.NeedsExpanded.Get()
 	fold := ComputeNeedsYouFold(allRows, expanded, "", false)
 
 	ui.Column().Role(ui.RoleGroup).Label("Needs you section").Style(
 		s.Width(s.Fill),
-		s.Gap(6),
+		s.Gap(8),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text("Needs you").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			kit.MicroLabel(t, "Needs you")
 			if len(fold.Ordered) > 0 {
 				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   fmt.Sprintf("%d", len(fold.Ordered)),
-					Tone:   kit.BadgeWarning,
+					Tokens:  t,
+					Text:    fmt.Sprintf("%d", len(fold.Ordered)),
+					Tone:    kit.BadgeWarning,
+					Tabular: true,
 				})
 			}
 		})
@@ -271,12 +291,16 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 			if expanded {
 				btnText = "Show less"
 			}
+			linkFg := theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Raw.Background, theme.MinContrastText)
 			btn := ui.Row().Role(ui.RoleButton).Label(btnText).Focusable().Style(
+				s.AlignSelf(s.Start),
 				s.Padding(4, 8),
-				s.Radius(float32(r.ControlRadius)),
+				s.Radius(kit.RadiusSM),
+				s.Background(s.Transparent),
+				s.BorderWidth(0),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
-				kit.FocusRing(t),
+				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+				kit.FocusRingShadow(t),
 			)
 			btn.OnClick(func() {
 				mod.State.NeedsExpanded.Set(!mod.State.NeedsExpanded.Peek())
@@ -286,7 +310,7 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.FontWeight(s.Medium),
-					s.TextColor(kit.AccentFill(p)),
+					s.TextColor(kit.Color(linkFg)),
 				)
 			})
 		}
@@ -295,9 +319,8 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 
 func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-	cardAttrs := []s.Attr{s.Padding(pad), s.Gap(6)}
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	cardAttrs := []s.Attr{s.Padding(12, 14), s.Gap(8)}
 	if row.Approval {
 		cardAttrs = append(cardAttrs, s.BorderColor(kit.Color(p.StatusWarning)))
 	}
@@ -335,9 +358,11 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 			ui.Text(row.CommandChip).Style(
 				kit.ApplyTerminalFont(t.TerminalFont),
 				s.TextColor(kit.Color(p.TextMain)),
-				s.Padding(4, 6),
-				s.Radius(float32(r.ControlRadius)),
+				s.Padding(6, 8),
+				s.Radius(kit.RadiusMD),
 				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
 			)
 		}
 
@@ -378,7 +403,7 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 
 func renderSkillProposalDetail(t kit.Tokens, mod *Module, row NeedRow) {
 	p := t.Palette
-	r := t.Ruler
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 	expanded := mod.State.ExpandedProposals.Has(row.ProposalID)
 
 	if row.ProposalEvidence != "" {
@@ -392,9 +417,11 @@ func renderSkillProposalDetail(t kit.Tokens, mod *Module, row NeedRow) {
 	if expanded && row.ProposalDiff != "" {
 		ui.Box().Style(
 			s.Width(s.Fill),
-			s.Padding(6),
-			s.Radius(float32(r.ControlRadius)),
+			s.Padding(8, 10),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			ui.Text(row.ProposalDiff).Style(
 				kit.ApplyTerminalFont(t.TerminalFont),
@@ -445,62 +472,87 @@ func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 		if len(matched) == 0 {
 			continue
 		}
-		ui.Column().Role(ui.RoleGroup).Label(g.title+" items").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(fmt.Sprintf("%s (%d)", g.title, len(matched))).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-			for _, it := range matched {
-				item := it
-				row := ui.Row().Role(ui.RoleButton).Label("Item " + item.Title).Focusable().Style(
-					botsCardAttrs(
-						t,
+		ui.Column().Role(ui.RoleGroup).Label(g.title + " items").Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				kit.MicroLabel(t, g.title)
+				kit.Badge(kit.BadgeProps{
+					Tokens:  t,
+					Text:    fmt.Sprintf("%d", len(matched)),
+					Tone:    kit.BadgeMuted,
+					Tabular: true,
+				})
+			})
+			ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
+				for idx, it := range matched {
+					item := it
+					row := ui.Row().Role(ui.RoleButton).Label("Item "+item.Title).Focusable().Style(
+						s.Width(s.Fill),
 						s.Align(s.Center),
-						s.Gap(6),
+						s.Gap(8),
 						s.Padding(8, 10),
+						s.Radius(kit.RadiusSM),
+						s.Background(s.Transparent),
+						s.BorderWidth(0),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.Surface2))),
-						kit.FocusRing(t),
-					)...,
-				)
-				row.OnClick(func() {
-					mod.State.ActiveItemID.Set(item.ID)
-				})
-				row.Children(func() {
-					if item.Number > 0 {
-						kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("#%d", item.Number), Tone: kit.BadgeMuted})
-					}
-					ui.Text(item.Title).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.Grow(1),
-						s.MinWidth(0),
-						s.SingleLine(true),
+						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+						kit.FocusRingShadow(t),
 					)
-					if item.SnoozedUntil != "" {
-						kit.Badge(kit.BadgeProps{Tokens: t, Text: "Snoozed", Tone: kit.BadgeMuted})
+					row.OnClick(func() {
+						mod.State.ActiveItemID.Set(item.ID)
+					})
+					row.Children(func() {
+						if item.Number > 0 {
+							kit.Badge(kit.BadgeProps{
+								Tokens:  t,
+								Text:    fmt.Sprintf("#%d", item.Number),
+								Tone:    kit.BadgeMuted,
+								Tabular: true,
+							})
+						}
+						ui.Text(item.Title).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.Grow(1),
+							s.MinWidth(0),
+							s.SingleLine(true),
+						)
+						if item.SnoozedUntil != "" {
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: "Snoozed", Tone: kit.BadgeMuted})
+						}
+					})
+					if idx+1 < len(matched) {
+						botsRowDivider(t)
 					}
-				})
-			}
+				}
+			})
 		})
 	}
 }
 
 func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 
 	botsPanelHeader(t, func() {
-		actionChip(t, "Back", "Back to bot home", chipNeutral, func() {
-			mod.State.ActiveItemID.Set("")
+		kit.Button(kit.ButtonProps{
+			Tokens:   t,
+			Text:     "Back",
+			Label:    "Back to bot home",
+			Icon:     icons.ChevronLeft,
+			IconSize: 12,
+			Variant:  kit.ButtonGhost,
+			Compact:  true,
+			OnClick: func() {
+				mod.State.ActiveItemID.Set("")
+			},
 		})
 		ui.Text(fmt.Sprintf("#%d %s", item.Number, item.Title)).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Grow(1),
+			s.MinWidth(0),
 			s.SingleLine(true),
 		)
 		kit.Badge(kit.BadgeProps{Tokens: t, Text: item.Status, Tone: kit.BadgeAccent})
@@ -509,8 +561,8 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 	ui.Column().Role(ui.RoleGroup).Label("Work item detail").Style(
 		s.Width(s.Fill),
 		s.Grow(1),
-		s.Padding(pad*1.5),
-		s.Gap(pad),
+		s.Padding(20, 22),
+		s.Gap(16),
 		s.Overflow(s.Scroll),
 	).Children(func() {
 		if item.Note != "" {
@@ -533,7 +585,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 
 		for _, ask := range item.Asks {
 			q := ask
-			ui.Column().Style(botsCardAttrs(t, s.Padding(pad), s.Gap(6))...).Children(func() {
+			ui.Column().Style(botsCardAttrs(t, s.Padding(12, 14), s.Gap(8))...).Children(func() {
 				ui.Text(q.Question).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Medium),
@@ -550,12 +602,15 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 			})
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text("Snooze:").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(14, 0, 0, 0),
+			s.BorderWidth(sep, 0, 0, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			kit.MicroLabel(t, "Snooze")
 			for _, dur := range []string{"1h", "1d", "3d"} {
 				d := dur
 				actionChip(t, d, "Snooze "+d, chipNeutral, func() {
@@ -568,17 +623,11 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 
 func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
 	all := filterForBot(mod.State.UpNext.Get(), botID, func(sg UpNextSuggestion) string { return sg.BotID })
 
-	ui.Column().Role(ui.RoleGroup).Label("Up Next section").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text("Up Next").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+	ui.Column().Role(ui.RoleGroup).Label("Up Next section").Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			kit.MicroLabel(t, "Up Next")
 			ui.Spacer()
 			actionChip(t, "Look now", "Trigger look around", chipNeutral, func() {
 				mod.State.Notice.Set("Running look-around scan...")
@@ -598,7 +647,7 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 
 		for _, sg := range all {
 			sug := sg
-			ui.Column().Style(botsCardAttrs(t, s.Padding(pad), s.Gap(4))...).Children(func() {
+			ui.Column().Style(botsCardAttrs(t, s.Padding(12, 14), s.Gap(6))...).Children(func() {
 				ui.Text(sug.Title).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Medium),
@@ -631,37 +680,48 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 		return
 	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Upcoming automations").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		ui.Text("Upcoming").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
-		for _, auto := range all {
-			au := auto
-			ui.Row().Style(botsCardAttrs(t, s.Align(s.Center), s.Gap(6), s.Padding(6, 8))...).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text(au.Name).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.SingleLine(true),
-					)
-					ui.Text(strings.TrimSpace(au.Schedule+" "+au.NextRunHint)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.SingleLine(true),
-					)
+	ui.Column().Role(ui.RoleGroup).Label("Upcoming automations").Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
+		kit.MicroLabel(t, "Upcoming")
+		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
+			for idx, auto := range all {
+				au := auto
+				sched := strings.TrimSpace(au.Schedule + " " + au.NextRunHint)
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(8, 10),
+					s.Radius(kit.RadiusSM),
+					s.Background(s.Transparent),
+				).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(au.Name).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.FontWeight(s.Medium),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.SingleLine(true),
+						)
+						if sched != "" {
+							ui.Text(sched).Style(
+								monoSummaryAttrs(t, sched),
+								s.TextColor(kit.Color(p.TextSub)),
+								s.SingleLine(true),
+							)
+						}
+					})
+					if au.Paused {
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeMuted})
+					}
+					actionChip(t, "Run now", "Run automation "+au.ID, chipNeutral, func() {
+						mod.actions().RunAutomationNow(botID, au.ID)
+					})
 				})
-				if au.Paused {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeMuted})
+				if idx+1 < len(all) {
+					botsRowDivider(t)
 				}
-				actionChip(t, "Run now", "Run automation "+au.ID, chipNeutral, func() {
-					mod.actions().RunAutomationNow(botID, au.ID)
-				})
-			})
-		}
+			}
+		})
 	})
 }
 

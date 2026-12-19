@@ -37,6 +37,8 @@ const (
 	LeftBots      LeftPane = "bots"
 )
 
+const defaultWorkbenchSidebarWidth float32 = 272
+
 const (
 	PanePreview     InspectorPane = "preview"
 	PaneReview      InspectorPane = "review"
@@ -100,7 +102,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	}
 	leftWidth := float32(layout.SidebarWidth)
 	if leftWidth <= 0 {
-		leftWidth = float32(tokens.Ruler.SidebarDefaultWidth)
+		leftWidth = defaultWorkbenchSidebarWidth
 	}
 
 	repoRoot := strings.TrimSpace(sh.cfg.TerminalDir)
@@ -545,6 +547,7 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 		Tokens:      tokens,
 		State:       sh.wb.leftSidebar,
 		Side:        kit.SidebarLeft,
+		MinWidth:    kit.SidebarCompactMinWidth,
 		Label:       "Workbench sidebar",
 		HandleLabel: "Resize workbench sidebar",
 		Content: func() {
@@ -597,7 +600,7 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 						s.Size(26),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Radius(float32(r.ControlRadius)),
+						s.Radius(kit.RadiusSM),
 						s.Background(s.Transparent),
 						s.BorderWidth(0),
 						s.TextColor(kit.Color(p.TextSub)),
@@ -635,7 +638,6 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 
 func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName string, target LeftPane) {
 	p := tokens.Palette
-	hoverBg := kit.Color(p.TextMain).Alpha(0.05)
 	ui.ButtonBase().Role(ui.RoleTab).Label(a11yLabel).OnClick(func() {
 		sh.selectLeftPane(target)
 	}).Style(s.Dynamic(func() s.Attr {
@@ -659,7 +661,7 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 			s.NoShrink(true),
 		}
 		if !active {
-			attrs = append(attrs, s.Hover(s.Background(hoverBg), s.TextColor(kit.Color(p.TextMain))))
+			attrs = append(attrs, s.Hover(s.TextColor(kit.Color(p.TextMain))))
 		}
 		return s.Of(attrs...)
 	})).Children(func() {
@@ -687,11 +689,11 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 			}
 			return s.Of(
 				s.Position(s.Absolute),
-				s.Left(4),
-				s.Right(4),
+				s.Left(0),
+				s.Right(0),
 				s.Bottom(0),
 				s.Height(2),
-				s.Radius(1),
+				s.Radius(0),
 				s.Background(indicator),
 			)
 		}))
@@ -734,6 +736,11 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 
 func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	searchBg := kit.Color(p.Raw.Background)
+	if p.Raw.IsLight {
+		searchBg = kit.ElevatedSurface(p)
+	}
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -742,7 +749,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 	).Children(func() {
 		ui.Box().Style(
 			s.Width(s.Fill),
-			s.Padding(8, 10, 6, 10),
+			s.Padding(10, 10, 8, 10),
 			s.NoShrink(true),
 		).Children(func() {
 			ui.ButtonBase().Label(sh.st("Search workspace", "搜索工作区")).OnClick(func() {
@@ -750,13 +757,14 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 			}).Style(
 				s.Width(s.Fill),
 				s.Height(30),
-				s.Padding(0, 9),
+				s.Padding(0, 7, 0, 9),
 				s.Align(s.Center),
 				s.Gap(6),
-				s.Radius(7),
-				s.Background(kit.Color(p.TextMain).Alpha(0.055)),
-				s.BorderWidth(0),
-				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.085))),
+				s.Radius(kit.RadiusMD),
+				s.Background(searchBg),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline).Alpha(0.75)),
+				s.Hover(s.Background(kit.Color(p.Surface2)), s.BorderColor(kit.Color(p.Outline))),
 				kit.FocusRingShadow(tokens),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
@@ -770,13 +778,21 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 					s.NoWrap(true),
 				)
 				ui.Spacer()
-				kit.TabularText(
-					"Ctrl+Shift+P",
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(10),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
-				)
+				ui.Row().Style(
+					s.Padding(2, 5),
+					s.Radius(kit.RadiusXS),
+					s.Background(kit.Color(p.TextMain).Alpha(0.055)),
+					s.BorderWidth(sep),
+					s.BorderColor(kit.Color(p.Outline).Alpha(0.5)),
+					s.Align(s.Center),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Text("Ctrl+Shift+P").Style(
+						kit.MonoMicroAttrs(tokens, "Ctrl+Shift+P"),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.NoWrap(true),
+					)
+				})
 			})
 		})
 
@@ -802,7 +818,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 					case botsCollapsed && !projCollapsed:
 						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 							sh.renderCollapsedBotsBar(tokens)
-							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(4, 0, 0, 0)).Children(func() {
+							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(14, 0, 0, 0)).Children(func() {
 								sh.renderProjectsPanel(tokens, true)
 							})
 						})
@@ -811,12 +827,16 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 								sh.renderCollapsibleBotsPane(tokens)
 							})
-							sh.renderProjectsPanel(tokens, true)
+							ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(14, 0, 0, 0)).Children(func() {
+								sh.renderProjectsPanel(tokens, true)
+							})
 						})
 					case botsCollapsed && projCollapsed:
 						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 							sh.renderCollapsedBotsBar(tokens)
-							sh.renderProjectsPanel(tokens, true)
+							ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 0, 0, 0)).Children(func() {
+								sh.renderProjectsPanel(tokens, true)
+							})
 						})
 					case botCount <= 3:
 						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
@@ -825,14 +845,15 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 								s.NoShrink(true),
 								s.MaxHeight(s.Percent(38)),
 								s.Overflow(s.Scroll),
-								s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
-								s.BorderColor(kit.Color(p.Outline).Alpha(0.45)),
+								s.Padding(0, 0, 6, 0),
+								s.BorderWidth(0, 0, sep, 0),
+								s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 							).Children(func() {
 								sh.renderBotsSidebarPanel(tokens, func() {
 									sh.wb.botsCollapsed.Set(true)
 								})
 							})
-							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(6, 0, 0, 0)).Children(func() {
+							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(14, 0, 0, 0)).Children(func() {
 								sh.renderProjectsPanel(tokens, true)
 							})
 						})
@@ -841,7 +862,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 							sh.wb.botsSplitPercent,
 							func() { sh.renderCollapsibleBotsPane(tokens) },
 							func() {
-								ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(6, 0, 0, 0)).Children(func() {
+								ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(14, 0, 0, 0)).Children(func() {
 									sh.renderProjectsPanel(tokens, true)
 								})
 							},
@@ -874,7 +895,7 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		s.Gap(6),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
-		s.BorderColor(kit.Color(p.Outline).Alpha(0.45)),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
 		kit.FocusRingShadow(tokens),
 		s.Cursor(s.CursorPointer),
@@ -882,12 +903,7 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.ChevronRight, 11)
 		})
-		ui.Text(sh.tr.T(i18n.KeyBotsTitle)).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		kit.MicroLabel(tokens, sh.tr.T(i18n.KeyBotsTitle))
 	})
 }
 
@@ -897,8 +913,9 @@ func (sh *Shell) renderCollapsibleBotsPane(tokens kit.Tokens) {
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinHeight(0),
+		s.Padding(0, 0, 6, 0),
 		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
-		s.BorderColor(kit.Color(p.Outline).Alpha(0.45)),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 	).Children(func() {
 		sh.renderBotsSidebarPanel(tokens, func() {
 			sh.wb.botsCollapsed.Set(true)

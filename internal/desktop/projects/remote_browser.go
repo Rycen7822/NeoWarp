@@ -51,7 +51,7 @@ func dlgInputAttrs(t kit.Tokens) []s.Attr {
 func dlgDivider(t kit.Tokens) {
 	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Height(float32(t.Ruler.PanelSeparatorWidth)),
+		s.Height(1),
 		s.Background(kit.Color(t.Palette.Outline)),
 		s.NoShrink(true),
 	)
@@ -59,13 +59,12 @@ func dlgDivider(t kit.Tokens) {
 
 func dlgCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
 	p := t.Palette
-	r := t.Ruler
 	attrs := make([]s.Attr, 0, 5+len(extra))
 	attrs = append(attrs,
 		s.Width(s.Fill),
-		s.Radius(float32(r.ControlRadius)+2),
+		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(p.Surface2)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderWidth(1),
 		s.BorderColor(kit.Color(p.Outline)),
 	)
 	return append(attrs, extra...)
@@ -76,16 +75,20 @@ func dlgErrorBanner(t kit.Tokens, msg string) {
 		return
 	}
 	p := t.Palette
-	r := t.Ruler
-	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
+	base := p.Surface1
+	if p.Raw.IsLight {
+		base = p.Raw.Background
+	}
+	errBg := theme.WithOpacity(p.StatusError, 12)
+	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, theme.Blend(base, errBg), theme.MinContrastText)
 	ui.Row().Role(ui.RoleAlert).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(8, 10),
-		s.Radius(float32(r.ControlRadius)+2),
-		s.Background(kit.Color(p.StatusError).Alpha(0.12)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(errBg)),
+		s.BorderWidth(1),
 		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
@@ -197,7 +200,6 @@ func splitDirCrumbs(raw string) []dirCrumb {
 
 func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 	p := t.Palette
-	r := t.Ruler
 	btnText := strings.TrimSpace(props.ButtonText)
 	if btnText == "" {
 		btnText = "Select this folder"
@@ -261,27 +263,30 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 	})
 
 	ui.Column().Role(ui.RoleGroup).Label("Remote directory browser").Style(
-		dlgCardAttrs(t, s.Padding(8), s.Gap(6))...,
+		dlgCardAttrs(t, s.Padding(10, 12), s.Gap(8))...,
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			in := ui.TextInput(pathInput).Placeholder("/home/user/projects")
-			in.Label("Remote directory path")
-			in.Style(append(dlgInputAttrs(t), s.Grow(1))...)
-			in.OnTextKey(func(k ui.TextKey) bool {
-				if k.Mods == 0 && k.Key == ui.KeyEnter {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			kit.MicroLabel(t, "Remote path")
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				in := ui.TextInput(pathInput).Placeholder("/home/user/projects")
+				in.Label("Remote directory path")
+				in.Style(append(dlgInputAttrs(t), s.Grow(1))...)
+				in.OnTextKey(func(k ui.TextKey) bool {
+					if k.Mods == 0 && k.Key == ui.KeyEnter {
+						loadDir(props.EnvID.Peek(), strings.TrimSpace(pathInput.Peek()))
+						return true
+					}
+					return false
+				})
+				in.AutoFocus()
+				dlgChip(t, "Go", "Open remote directory path", dlgChipNeutral, func() {
 					loadDir(props.EnvID.Peek(), strings.TrimSpace(pathInput.Peek()))
-					return true
-				}
-				return false
-			})
-			in.AutoFocus()
-			dlgChip(t, "Go", "Open remote directory path", dlgChipNeutral, func() {
-				loadDir(props.EnvID.Peek(), strings.TrimSpace(pathInput.Peek()))
-			})
-			dlgChip(t, "Up", "Go to parent directory", dlgChipNeutral, func() {
-				if par := strings.TrimSpace(parentPath.Peek()); par != "" {
-					loadDir(props.EnvID.Peek(), par)
-				}
+				})
+				dlgChip(t, "Up", "Go to parent directory", dlgChipNeutral, func() {
+					if par := strings.TrimSpace(parentPath.Peek()); par != "" {
+						loadDir(props.EnvID.Peek(), par)
+					}
+				})
 			})
 		})
 
@@ -296,14 +301,14 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 					crumb := c
 					if idx > 1 {
 						ui.Text("/").Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							kit.MonoMicroAttrs(t, "/"),
 							s.TextColor(kit.Color(p.TextHint)),
 						)
 					}
 					btn := ui.Box().Role(ui.RoleButton).Label("Breadcrumb "+crumb.Path).Focusable().Style(
 						s.Padding(2, 5),
-						s.Radius(float32(r.ControlRadius)),
+						s.Radius(kit.RadiusSM),
+						s.Background(s.Transparent),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(kit.Color(p.Surface3))),
 						kit.FocusRing(t),
@@ -312,8 +317,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 					})
 					btn.Children(func() {
 						ui.Text(crumb.Label).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							kit.MonoMicroAttrs(t, crumb.Label),
 							s.TextColor(kit.Color(p.TextSub)),
 						)
 					})
@@ -329,6 +333,10 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 			cur := currentPath.Get()
 			par := parentPath.Get()
 			dirs := entries.Get()
+			listBg := kit.Color(p.Raw.Background)
+			if p.Raw.IsLight {
+				listBg = kit.ElevatedSurface(p)
+			}
 
 			ui.Column().Style(
 				s.Width(s.Fill),
@@ -336,15 +344,14 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 				s.Overflow(s.Scroll),
 				s.Gap(2),
 				s.Padding(4),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Raw.Background)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.Radius(kit.RadiusMD),
+				s.Background(listBg),
+				s.BorderWidth(1),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
 				if isLoading {
 					ui.Text("Loading directories...").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						kit.MonoMicroAttrs(t, "Loading directories..."),
 						s.TextColor(kit.Color(p.TextSub)),
 						s.Padding(6),
 					)
@@ -359,7 +366,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 					ui.Text("No subdirectories").Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextHint)),
+						s.TextColor(kit.Color(p.TextSub)),
 						s.Padding(6),
 					)
 					return
@@ -380,14 +387,20 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 			if target == "" {
 				target = typed
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Padding(8, 0, 0, 0),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
 				ui.Text(target).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					kit.MonoMicroAttrs(t, target),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.Grow(1),
-					s.NoWrap(true),
-					s.Overflow(s.Clip),
+					s.MinWidth(0),
+					s.SingleLine(true),
 				)
 				dlgChip(t, btnText, btnText, dlgChipPrimary, func() {
 					chosen := strings.TrimSpace(currentPath.Peek())
@@ -409,15 +422,16 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 
 func renderRemoteDirRow(t kit.Tokens, name, accessLabel string, onClick func()) {
 	p := t.Palette
-	r := t.Ruler
 	row := ui.Row().Role(ui.RoleButton).Label(accessLabel).Focusable().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Padding(4, 6),
-		s.Radius(float32(r.ControlRadius)),
+		s.Padding(5, 8),
+		s.Radius(kit.RadiusSM),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
 		kit.FocusRing(t),
 	).OnClick(onClick)
 	row.Children(func() {
@@ -429,7 +443,8 @@ func renderRemoteDirRow(t kit.Tokens, name, accessLabel string, onClick func()) 
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Grow(1),
-			s.NoWrap(true),
+			s.MinWidth(0),
+			s.SingleLine(true),
 		)
 	})
 }

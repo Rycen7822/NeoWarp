@@ -138,8 +138,8 @@ func loadAvatarBitmap(filePath string) *ui.Bitmap {
 	return bmp
 }
 
-// RenderProjectAvatar renders the 18x18 rounded 5px Orca-style project mark
-// supporting colored letters monogram, lucide icon, emoji, or image file path.
+// RenderProjectAvatar renders the 18x18 RadiusSM project mark supporting
+// colored letters monogram, lucide icon, emoji, or image file path.
 func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeColor string) ui.Element {
 	bg := projectBadgeColor(badgeColor)
 	ink := badgeInkColor(t.Palette, bg)
@@ -150,11 +150,11 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 		if bmp := loadAvatarBitmap(val); bmp != nil {
 			return ui.Box().Style(
 				s.Size(18),
-				s.Radius(5),
+				s.Radius(kit.RadiusSM),
 				s.Overflow(s.Clip),
 				s.NoShrink(true),
 			).Children(func() {
-				ui.Image(bmp).Style(s.Size(18), s.Radius(5))
+				ui.Image(bmp).Style(s.Size(18), s.Radius(kit.RadiusSM))
 			})
 		}
 	}
@@ -162,7 +162,7 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 	if kind == coreprojects.IconKindEmoji && val != "" {
 		return ui.Row().Style(
 			s.Size(18),
-			s.Radius(5),
+			s.Radius(kit.RadiusSM),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Background(kit.Color(t.Palette.Surface2)),
@@ -179,7 +179,7 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 	if kind == coreprojects.IconKindLucide {
 		return ui.Row().Style(
 			s.Size(18),
-			s.Radius(5),
+			s.Radius(kit.RadiusSM),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Background(bg),
@@ -203,7 +203,7 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 	}
 	return ui.Row().Style(
 		s.Size(18),
-		s.Radius(5),
+		s.Radius(kit.RadiusSM),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Background(bg),

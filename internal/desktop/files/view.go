@@ -144,7 +144,7 @@ func Panel(props PanelProps) ui.Element {
 					s.Gap(gapS+2),
 					s.Margin(gapM, gapM, 2, gapM),
 					s.Padding(0, gapM+2),
-					s.Radius(float32(r.ControlRadius)),
+					s.Radius(kit.RadiusSM),
 					s.Background(bg),
 					s.BorderWidth(0),
 					s.Hover(s.Background(hoverBg)),
@@ -189,7 +189,7 @@ func Panel(props PanelProps) ui.Element {
 			SelectionColor(listSelBg).
 			SelectionTextColor(kit.Color(p.TextMain)).
 			RowStyle(s.Of(
-				s.Radius(float32(r.ControlRadius)),
+				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
 				s.Hover(s.Background(listHoverBg)),

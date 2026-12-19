@@ -23,7 +23,6 @@ type WizardProps struct {
 func CreationWizardView(props WizardProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	pad := float32(t.Ruler.PanelRadius)
 	templates := props.Templates
 	if len(templates) == 0 {
 		templates = BuiltInTemplates()
@@ -44,15 +43,19 @@ func CreationWizardView(props WizardProps) ui.Element {
 	}
 	focusedName := false
 
+	panelBg := kit.Color(p.Surface1)
+	if p.Raw.IsLight {
+		panelBg = kit.Color(p.Raw.Background)
+	}
 	root := ui.Column().Role(ui.RoleDialog).Label("New bot wizard").Style(
 		s.Width(s.Fill),
 		s.MaxHeight(680),
-		s.Padding(16, 20),
-		s.Gap(12),
-		s.Radius(pad+4),
-		s.Background(kit.Color(p.Surface1)),
+		s.Padding(18, 20),
+		s.Gap(14),
+		s.Radius(kit.RadiusLG),
+		s.Background(panelBg),
 		s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.BorderColor(kit.PopoverBorder(p)),
 		kit.DialogShadow(p),
 		s.Overflow(s.Clip),
 	)
@@ -74,7 +77,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 
 			kit.DialogHeader(t, icons.Agent, "Create New Bot", "Close new bot wizard", closeWizard)
 
-			ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
 				curMode := modeSig.Get()
 				kit.SegmentedControl(kit.SegmentedProps{
 					Tokens:   t,
@@ -347,8 +350,8 @@ func renderTemplatePicker(
 						s.Width(s.Fill),
 						s.Align(s.Center),
 						s.Gap(8),
-						s.Padding(4, 6),
-						s.Radius(5),
+						s.Padding(5, 8),
+						s.Radius(kit.RadiusSM),
 						s.Background(s.Transparent),
 						s.BorderWidth(0),
 						s.Cursor(s.CursorPointer),
@@ -359,19 +362,19 @@ func renderTemplatePicker(
 						selectedSkills.Toggle(skill.Name)
 					})
 					row.Children(func() {
-						boxBg := kit.Color(p.Surface2)
-						boxBorder := kit.Color(p.Outline)
+						boxBg := s.Transparent
+						boxBorder := kit.Color(p.TextSub)
 						if checked {
 							boxBg = kit.AccentFill(p)
 							boxBorder = boxBg
 						}
 						ui.Box().Style(
 							s.Size(15),
-							s.Radius(4),
+							s.Radius(kit.RadiusXS),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Background(boxBg),
-							s.BorderWidth(1),
+							s.BorderWidth(1.5),
 							s.BorderColor(boxBorder),
 							s.TextColor(kit.AccentOnFill(p)),
 							s.NoShrink(true),
@@ -380,10 +383,15 @@ func renderTemplatePicker(
 								icons.Render(icons.Check, 10)
 							}
 						})
-						ui.Text(skill.Name+" \u2014 "+skill.Description).Style(
+						ui.Text(skill.Name).Style(
+							kit.MonoMicroAttrs(t, skill.Name),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.NoWrap(true),
+						)
+						ui.Text(skill.Description).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextMain)),
+							s.TextColor(kit.Color(p.TextSub)),
 							s.Grow(1),
 							s.MinWidth(0),
 						)
@@ -400,9 +408,9 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 	if plan == nil {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Padding(10, 12),
+			s.Padding(12, 14),
 			s.Gap(5),
-			s.Radius(8),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.TextMain).Alpha(0.045)),
 			s.BorderWidth(0),
 		).Children(func() {
@@ -427,11 +435,12 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 		})
 		return
 	}
+	summary := fmt.Sprintf("%d skills \u00b7 %d schedules (imported disabled)", plan.SkillsCount, plan.SchedulesCount)
 	ui.Column().Role(ui.RoleGroup).Label("Import plan preview").Style(
 		s.Width(s.Fill),
-		s.Padding(10, 12),
-		s.Gap(4),
-		s.Radius(8),
+		s.Padding(12, 14),
+		s.Gap(6),
+		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(p.TextMain).Alpha(0.05)),
 		s.BorderWidth(0),
 	).Children(func() {
@@ -443,16 +452,16 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 				nameSig.Set(plan.ProposedName)
 			})
 		})
-		ui.Text(fmt.Sprintf("%d skills · %d schedules (imported disabled)", plan.SkillsCount, plan.SchedulesCount)).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
+		ui.Text(summary).Style(
+			monoSummaryAttrs(t, summary),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 		if len(plan.RefusedSecrets) > 0 {
+			warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
 			ui.Text("Refused secret files: "+strings.Join(plan.RefusedSecrets, ", ")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.StatusWarning)),
+				s.TextColor(kit.Color(warnFg)),
 			)
 		}
 	})
@@ -460,13 +469,16 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 
 func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 	p := t.Palette
-	r := t.Ruler
-	ui.Column().Role(ui.RoleStatus).Label("Bot kickoff progress").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Text("Starting "+kick.BotName).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	ui.Column().Role(ui.RoleStatus).Label("Bot kickoff progress").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			kit.MicroLabel(t, "Kickoff progress")
+			ui.Text("Starting "+kick.BotName).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+		})
 		steps := []struct {
 			label  string
 			status KickoffStepStatus
@@ -489,9 +501,11 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(8),
-				s.Padding(6, 8),
-				s.Radius(float32(r.ControlRadius)),
+				s.Padding(7, 10),
+				s.Radius(kit.RadiusSM),
 				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
 				ui.Text(st.label).Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextMain)), s.Grow(1))
 				kit.Badge(kit.BadgeProps{Tokens: t, Text: string(st.status), Tone: tone})
@@ -514,16 +528,16 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 
 func renderWizardErrorBanner(t kit.Tokens, msg string) {
 	p := t.Palette
-	r := t.Ruler
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 	ui.Row().Role(ui.RoleAlert).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(8),
-		s.Padding(8, 10),
-		s.Radius(float32(r.ControlRadius)+2),
+		s.Padding(9, 12),
+		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(p.StatusError).Alpha(0.12)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {

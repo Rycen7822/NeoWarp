@@ -217,7 +217,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 			st.NewWorkspaceOpen.Set(false)
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(16)).Children(func() {
 			ui.Dynamic(func() {
 				snap := st.Catalog.Get()
 				envs := dlgEnvList(snap)
@@ -248,8 +248,8 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 				_, hasSetup := findHostSetup(snap.HostSetups, curProjID, curEnvID)
 				readyEnvs, unconfiguredEnvs := partitionEnvsForProject(envs, snap.HostSetups, curProjID)
 
-				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 							dlgSectionLabel(t, "Project")
 							ui.Spacer()
@@ -303,7 +303,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 						}
 					})
 
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 							dlgSectionLabel(t, "Environment")
 							ui.Spacer()
@@ -379,18 +379,19 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 				}
 			})
 
-			dlgDivider(t)
-
 			ui.Dynamic(func() {
 				snap := st.Catalog.Get()
 				selProj, _, setup, hasSetup := resolveWorkspaceSelection(snap, projSig.Get(), envSig.Get())
 				if selProj == nil || !hasSetup {
 					return
 				}
-				renderWorkspacePathSection(
-					t, *selProj, setup, gitModeSig, nameSig, baseRefSig,
-					branchOverrideSig, advancedOpenSig, branchesSig, branchesLoadingSig, &focusedPrimary,
-				)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+					dlgDivider(t)
+					renderWorkspacePathSection(
+						t, *selProj, setup, gitModeSig, nameSig, baseRefSig,
+						branchOverrideSig, advancedOpenSig, branchesSig, branchesLoadingSig, &focusedPrimary,
+					)
+				})
 			})
 
 			dlgDivider(t)
@@ -502,18 +503,17 @@ func renderWorkspacePathSection(
 	focusedPrimary *bool,
 ) {
 	p := t.Palette
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		if proj.Kind == coreprojects.ProjectKindFolder {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				dlgSectionLabel(t, "Folder path")
 				ui.Text(setup.RootPath).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					kit.MonoMicroAttrs(t, setup.RootPath),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 				)
 			})
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				dlgSectionLabel(t, "Workspace name (optional)")
 				in := ui.TextInput(nameSig).Placeholder(CompactPathTail(setup.RootPath))
 				in.Label("Folder workspace name").Style(dlgInputAttrs(t)...)
@@ -543,17 +543,19 @@ func renderWorkspacePathSection(
 		})
 
 		if curMode == coreprojects.WorkspaceModeUseMain {
-			ui.Text(setup.RootPath).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.SingleLine(true),
-			)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				kit.MicroLabel(t, "Checkout path")
+				ui.Text(setup.RootPath).Style(
+					kit.MonoMicroAttrs(t, setup.RootPath),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+				)
+			})
 			return
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 				dlgSectionLabel(t, "Workspace name (optional)")
 				in := ui.TextInput(nameSig).Placeholder("Auto-generated if blank")
 				in.Label("Workspace name").Style(dlgInputAttrs(t)...)
@@ -562,7 +564,7 @@ func renderWorkspacePathSection(
 					in.AutoFocus()
 				}
 			})
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 				refLabel := "Base branch"
 				if curMode == coreprojects.WorkspaceModeReuseBranch {
 					refLabel = "Branch"
@@ -641,8 +643,8 @@ func renderWorkspaceHarnessSection(
 		curSurface = LaunchSurfaceTerminal
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			dlgSectionLabel(t, "Agent")
 			opts := make([]kit.SegmentedOption, 0, len(workspaceHarnessChoices))
 			for _, hc := range workspaceHarnessChoices {
@@ -678,8 +680,7 @@ func renderWorkspaceHarnessSection(
 			dlgSectionLabel(t, "Interface")
 			if isSSH {
 				ui.Text("Terminal CLI (SSH)").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					kit.MonoMicroAttrs(t, "Terminal CLI (SSH)"),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			} else {
@@ -707,7 +708,11 @@ func renderWorkspaceHarnessSection(
 		}
 
 		if mErr := modelsErrSig.Get(); mErr != "" {
-			warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
+			base := p.Surface1
+			if p.Raw.IsLight {
+				base = p.Raw.Background
+			}
+			warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, base, theme.MinContrastText)
 			ui.Text(mErr).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -719,8 +724,8 @@ func renderWorkspaceHarnessSection(
 		curModel := modelIDSig.Get()
 		curPerm := permSig.Get()
 
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 				dlgSectionLabel(t, "Model")
 				if modelsLoadingSig.Get() {
 					renderLoadingFieldShell(t, "Loading models...")
@@ -753,7 +758,7 @@ func renderWorkspaceHarnessSection(
 				}
 			})
 
-			ui.Column().Style(s.NoShrink(true), s.Gap(5)).Children(func() {
+			ui.Column().Style(s.NoShrink(true), s.Gap(6)).Children(func() {
 				dlgSectionLabel(t, "Permissions")
 				permOpts := make([]kit.SegmentedOption, 0, len(workspacePermissionChoices))
 				for _, pc := range workspacePermissionChoices {
@@ -801,21 +806,23 @@ func renderWorkspaceHarnessSection(
 
 func renderLoadingFieldShell(t kit.Tokens, text string) {
 	p := t.Palette
-	r := t.Ruler
+	bg := kit.Color(p.Raw.Background)
+	if p.Raw.IsLight {
+		bg = kit.ElevatedSurface(p)
+	}
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(32),
 		s.Align(s.Center),
 		s.Padding(0, 10),
-		s.Radius(float32(r.ControlRadius)+2),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.Radius(kit.RadiusMD),
+		s.Background(bg),
+		s.BorderWidth(1),
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.7)),
 		s.Opacity(0.75),
 	).Children(func() {
 		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			kit.MonoMicroAttrs(t, text),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.SingleLine(true),
 		)

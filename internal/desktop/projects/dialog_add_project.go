@@ -124,7 +124,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 			st.CloseAddProject()
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
 			ui.Dynamic(func() {
 				curMode := st.AddProjectMode.Get()
 				if curMode == "" {
@@ -148,7 +148,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 				})
 			})
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					dlgSectionLabel(t, "Environment")
 					ui.Spacer()
@@ -188,6 +188,8 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					})
 				})
 			})
+
+			dlgDivider(t)
 
 			ui.Dynamic(func() {
 				if wslDriveRefusedSig.Get() {
@@ -437,7 +439,7 @@ func renderAddProjectBrowseForm(
 			},
 		})
 	} else {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			dlgSectionLabel(t, "Directory path")
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				placeholder := `D:\path\to\project`
@@ -509,11 +511,7 @@ func renderAddProjectBrowseForm(
 
 	ui.Dynamic(func() {
 		if inspectingSig.Get() {
-			ui.Text("Inspecting directory...").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			renderLoadingFieldShell(t, "Inspecting directory...")
 			return
 		}
 
@@ -521,18 +519,13 @@ func renderAddProjectBrowseForm(
 		if insp == nil {
 			return
 		}
-		greenFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText)
+		greenFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface2, theme.MinContrastText)
 		ui.Column().Role(ui.RoleGroup).Label("Project inspection result").Style(
 			s.Width(s.Fill),
-			s.Gap(12),
+			s.Gap(14),
 		).Children(func() {
 			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(10, 12),
-				s.Gap(4),
-				s.Radius(8),
-				s.Background(kit.Color(p.TextMain).Alpha(0.05)),
-				s.BorderWidth(0),
+				dlgCardAttrs(t, s.Padding(10, 12), s.Gap(6))...,
 			).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					dotColor := kit.Color(p.TextSub)
@@ -544,8 +537,8 @@ func renderAddProjectBrowseForm(
 						statusFg = kit.Color(greenFg)
 					}
 					ui.Box().Style(
-						s.Size(7),
-						s.Radius(4),
+						s.Size(6),
+						s.Radius(kit.RadiusXS),
 						s.Background(dotColor),
 						s.NoShrink(true),
 					)
@@ -557,15 +550,15 @@ func renderAddProjectBrowseForm(
 						s.NoWrap(true),
 					)
 					if insp.IsGit && strings.TrimSpace(insp.Branch) != "" {
+						branchInfo := "Default branch: " + insp.Branch
 						ui.Text("\u00b7").Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.TextColor(kit.Color(p.TextHint)),
 							s.NoShrink(true),
 						)
-						ui.Text("Default branch: "+insp.Branch).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+						ui.Text(branchInfo).Style(
+							kit.MonoMicroAttrs(t, branchInfo),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.SingleLine(true),
 						)
@@ -580,8 +573,7 @@ func renderAddProjectBrowseForm(
 							wtLabel = fmt.Sprintf("%d worktrees", len(insp.Worktrees))
 						}
 						ui.Text(wtLabel).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							kit.MonoMicroAttrs(t, wtLabel),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.NoWrap(true),
 						)
@@ -590,8 +582,7 @@ func renderAddProjectBrowseForm(
 
 				if !strings.EqualFold(strings.TrimSpace(insp.ResolvedPath), strings.TrimSpace(pathSig.Peek())) {
 					ui.Text(insp.ResolvedPath).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						kit.MonoMicroAttrs(t, insp.ResolvedPath),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
@@ -605,7 +596,7 @@ func renderAddProjectBrowseForm(
 				}
 			})
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				dlgSectionLabel(t, "Project name")
 				ui.TextInput(nameSig).Placeholder(insp.SuggestedName).Label("Project display name").Style(dlgInputAttrs(t)...)
 			})
@@ -626,8 +617,8 @@ func renderAddProjectCloneForm(
 	closed *atomic.Bool,
 	lastFocusedMode *string,
 ) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			dlgSectionLabel(t, "Git repository URL")
 			urlIn := ui.TextInput(repoURLSig).Placeholder("https://github.com/org/repo.git")
 			urlIn.Label("Clone Git URL").Style(dlgInputAttrs(t)...)
@@ -641,7 +632,7 @@ func renderAddProjectCloneForm(
 			t, props, curEnv, isSSH, parentDirSig, sshPickerOpen, errSig, wslDriveRefusedSig, refusedPathSig, closed,
 		)
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			dlgSectionLabel(t, "Folder name (optional)")
 			ui.TextInput(nameSig).Placeholder("Derived from URL if blank").Label("Clone folder name").Style(
 				dlgInputAttrs(t)...,
@@ -663,8 +654,8 @@ func renderAddProjectCreateForm(
 	closed *atomic.Bool,
 	lastFocusedMode *string,
 ) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			dlgSectionLabel(t, "Project name")
 			nameIn := ui.TextInput(nameSig).Placeholder("my-project")
 			nameIn.Label("New project name").Style(dlgInputAttrs(t)...)
@@ -674,7 +665,7 @@ func renderAddProjectCreateForm(
 			}
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			dlgSectionLabel(t, "Project type")
 			ui.Dynamic(func() {
 				curKind := createKindSig.Get()
@@ -709,7 +700,7 @@ func renderParentDirField(
 	refusedPathSig *ui.Signal[string],
 	closed *atomic.Bool,
 ) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		dlgSectionLabel(t, "Target parent directory")
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			placeholder := `D:\dev`

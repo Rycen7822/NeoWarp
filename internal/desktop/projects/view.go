@@ -110,7 +110,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						s.Align(s.Center),
 						s.Gap(4),
 						s.Padding(2, 4),
-						s.Radius(4),
+						s.Radius(kit.RadiusSM),
 						s.Background(s.Transparent),
 						s.BorderWidth(0),
 						s.Cursor(s.CursorPointer),
@@ -130,22 +130,10 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 								icons.Render(icons.ChevronDown, 11)
 							})
 						})
-						ui.Text(title).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.FontWeight(s.Semibold),
-							s.TextColor(kit.Color(p.TextSub)),
-							s.SingleLine(true),
-						)
+						kit.MicroLabel(t, title, s.SingleLine(true))
 					})
 			} else {
-				ui.Text(title).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.SingleLine(true),
-				)
+				kit.MicroLabel(t, title, s.SingleLine(true))
 			}
 
 			ui.Row().
@@ -157,7 +145,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					s.Size(22),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Radius(4),
+					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
 					s.Cursor(s.CursorPointer),
@@ -203,7 +191,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						s.Size(22),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Radius(4),
+						s.Radius(kit.RadiusSM),
 						s.Background(s.Transparent),
 						s.BorderWidth(0),
 						s.Cursor(s.CursorPointer),
@@ -257,7 +245,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					s.Size(22),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Radius(4),
+					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
 					s.Cursor(s.CursorPointer),
@@ -305,7 +293,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Gap(3),
-						s.Radius(4),
+						s.Radius(kit.RadiusSM),
 						s.Background(bg),
 						s.BorderWidth(0),
 						s.TextColor(kit.Color(fg)),
@@ -324,15 +312,14 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						ui.Row().Style(
 							s.Padding(0, 4),
 							s.Height(14),
-							s.Radius(7),
+							s.Radius(kit.RadiusXS),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Background(kit.AccentFill(p)),
 							s.NoShrink(true),
 						).Children(func() {
-							kit.TabularText(
-								func() string { return strconv.Itoa(state.AttentionCount()) },
-								kit.ApplyUIFont(t.UIFont),
+							ui.Text(func() string { return strconv.Itoa(state.AttentionCount()) }).Style(
+								kit.MonoMicroAttrs(t, "0"),
 								s.FontSize(10),
 								s.FontWeight(s.Semibold),
 								s.TextColor(kit.AccentOnFill(p)),
@@ -350,7 +337,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					s.Size(22),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Radius(4),
+					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
 					s.Cursor(s.CursorPointer),
@@ -397,7 +384,7 @@ func renderStatusBanners(t kit.Tokens, state *State) {
 				s.Size(18),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(3),
+				s.Radius(kit.RadiusSM),
 				s.Cursor(s.CursorPointer),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
@@ -431,7 +418,7 @@ func renderStatusBanners(t kit.Tokens, state *State) {
 				s.Size(18),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(3),
+				s.Radius(kit.RadiusSM),
 				s.Cursor(s.CursorPointer),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
@@ -462,16 +449,9 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text("Activity").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				kit.TabularText(
-					func() string { return strconv.Itoa(state.AttentionCount()) },
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+				kit.MicroLabel(t, "Activity", s.TextColor(kit.Color(p.TextMain)))
+				ui.Text(func() string { return strconv.Itoa(state.AttentionCount()) }).Style(
+					kit.MonoMicroAttrs(t, "0"),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
@@ -483,7 +463,7 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 					s.Align(s.Center),
 					s.Gap(3),
 					s.Padding(2, 6),
-					s.Radius(4),
+					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -534,7 +514,7 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(6, 8),
-			s.Radius(6),
+			s.Radius(kit.RadiusSM),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.Cursor(s.CursorPointer),
@@ -566,18 +546,16 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 						s.MinWidth(0),
 					)
 					if row.RelativeAge != "" {
-						kit.TabularText(
-							row.RelativeAge,
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(10),
+						ui.Text(row.RelativeAge).Style(
+							kit.MonoMicroAttrs(t, row.RelativeAge),
 							s.TextColor(kit.Color(p.TextSub)),
+							s.NoWrap(true),
 						)
 					}
 				})
 				if row.Subtitle != "" {
 					ui.Text(row.Subtitle).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(10),
+						kit.MonoMicroAttrs(t, row.Subtitle),
 						s.TextColor(kit.Color(p.TextSub)),
 						s.SingleLine(true),
 					)
@@ -626,28 +604,22 @@ func renderProjectsList(t kit.Tokens, state *State, props Props) {
 
 func renderStatusHeaderRow(t kit.Tokens, row Row) {
 	p := t.Palette
-	topPad := float32(8)
+	topPad := float32(12)
 	if row.IsFirst {
 		topPad = 2
 	}
-	ui.Row().Style(
+	countText := strconv.Itoa(row.WorkspaceCount)
+	ui.Row().Label(row.Title).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Padding(topPad, 10, 4, 10),
 	).Children(func() {
-		ui.Text(row.Title).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(11),
-			s.FontWeight(s.Semibold),
+		kit.MicroLabel(t, row.Title, s.TextColor(kit.Color(p.TextHint)), s.SingleLine(true))
+		ui.Text(countText).Style(
+			kit.MonoMicroAttrs(t, countText),
 			s.TextColor(kit.Color(p.TextHint)),
-			s.SingleLine(true),
-		)
-		kit.TabularText(
-			strconv.Itoa(row.WorkspaceCount),
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(10),
-			s.TextColor(kit.Color(p.TextHint)),
+			s.NoWrap(true),
 		)
 	})
 }
@@ -727,7 +699,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 		})
 	}
 
-	topPad := float32(10)
+	topPad := float32(12)
 	if row.IsFirst {
 		topPad = 4
 	}
@@ -738,7 +710,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 			s.Align(s.Center),
 			s.Gap(4),
 			s.Padding(0, 4, 0, 6),
-			s.Radius(6),
+			s.Radius(kit.RadiusSM),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.Hover(s.Background(sidebarHoverWash(p))),
@@ -753,7 +725,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Height(s.Fill),
 					s.Align(s.Center),
 					s.Gap(7),
-					s.Radius(4),
+					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
 					kit.FocusRingShadow(t),
@@ -915,7 +887,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Width(s.Fill),
 					s.Padding(5, 8),
 					s.Gap(2),
-					s.Radius(6),
+					s.Radius(kit.RadiusSM),
 					s.Background(bg),
 					s.BorderWidth(0),
 					s.Cursor(s.CursorPointer),
@@ -968,11 +940,10 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Failed", Tone: kit.BadgeError})
 				default:
 					if row.RelativeAge != "" {
-						kit.TabularText(
-							row.RelativeAge,
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+						ui.Text(row.RelativeAge).Style(
+							kit.MonoMicroAttrs(t, row.RelativeAge),
 							s.TextColor(kit.Color(p.TextSub)),
+							s.NoWrap(true),
 						)
 					}
 				}
@@ -998,8 +969,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					}
 					if row.Subtitle != "" {
 						ui.Text(row.Subtitle).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(11),
+							kit.MonoMicroAttrs(t, row.Subtitle),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.SingleLine(true),
 							s.Grow(1),
@@ -1072,8 +1042,7 @@ func renderEnvMeta(t kit.Tokens, envKind, label string) {
 			})
 		}
 		ui.Text(label).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(11),
+			kit.MonoMicroAttrs(t, label),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.NoWrap(true),
 		)
@@ -1129,7 +1098,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 						s.Padding(0, 8, 0, 6),
 						s.Align(s.Center),
 						s.Gap(6),
-						s.Radius(5),
+						s.Radius(kit.RadiusSM),
 						s.Background(bg),
 						s.BorderWidth(0),
 						s.Cursor(s.CursorPointer),
@@ -1168,11 +1137,10 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 						)
 					}))
 					if row.RelativeAge != "" {
-						kit.TabularText(
-							row.RelativeAge,
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(10),
+						ui.Text(row.RelativeAge).Style(
+							kit.MonoMicroAttrs(t, row.RelativeAge),
 							s.TextColor(kit.Color(p.TextSub)),
+							s.NoWrap(true),
 						)
 					}
 				})
@@ -1229,7 +1197,7 @@ func compactHoverBtnStyle(t kit.Tokens) s.Attr {
 		s.Size(20),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Radius(4),
+		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),

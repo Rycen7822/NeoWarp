@@ -82,7 +82,7 @@ func SidebarView(props SidebarProps) ui.Element {
 					s.Align(s.Center),
 					s.Gap(4),
 					s.Padding(2, 4),
-					s.Radius(4),
+					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
 					s.Hover(s.Background(botSidebarHoverWash(p))),
@@ -92,20 +92,10 @@ func SidebarView(props SidebarProps) ui.Element {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						icons.Render(icons.ChevronDown, 11)
 					})
-					ui.Text("Bots").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					kit.MicroLabel(t, "Bots", s.SingleLine(true)).Label("Bots")
 				})
 			} else {
-				ui.Text("Bots").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				kit.MicroLabel(t, "Bots", s.SingleLine(true)).Label("Bots")
 			}
 			ui.Spacer()
 			sidebarIconBtn(t, "Open Chief of Staff", "Digest", icons.Inbox, func() {
@@ -159,7 +149,7 @@ func sidebarIconBtn(t kit.Tokens, label, tooltip, iconName string, onClick func(
 			s.Size(22),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Radius(4),
+			s.Radius(kit.RadiusSM),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.Cursor(s.CursorPointer),
@@ -197,7 +187,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			s.Align(s.Center),
 			s.Gap(5),
 			s.Padding(0, 6),
-			s.Radius(6),
+			s.Radius(kit.RadiusSM),
 			s.Background(rowBg),
 			s.BorderWidth(0),
 		}
@@ -209,7 +199,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.Size(18),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(4),
+				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -235,7 +225,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.Height(s.Fill),
 				s.Align(s.Center),
 				s.Gap(7),
-				s.Radius(4),
+				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
 				kit.FocusRingShadow(t),
@@ -255,7 +245,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			nameBtn.Children(func() {
 				ui.Box().Style(
 					s.Size(20),
-					s.Radius(5),
+					s.Radius(kit.RadiusSM),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Background(avatarBg),
@@ -283,16 +273,18 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 
 			if bot.NeedsYouCount > 0 {
 				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   fmt.Sprintf("%d needs you", bot.NeedsYouCount),
-					Tone:   kit.BadgeWarning,
+					Tokens:  t,
+					Text:    fmt.Sprintf("%d needs you", bot.NeedsYouCount),
+					Tone:    kit.BadgeWarning,
+					Tabular: true,
 				})
 			}
 			if bot.RunningCount > 0 {
 				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   fmt.Sprintf("%d running", bot.RunningCount),
-					Tone:   kit.BadgeAccent,
+					Tokens:  t,
+					Text:    fmt.Sprintf("%d running", bot.RunningCount),
+					Tone:    kit.BadgeAccent,
+					Tabular: true,
 				})
 			}
 
@@ -300,7 +292,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.Size(20),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(4),
+				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
 				s.Cursor(s.CursorPointer),
@@ -388,7 +380,7 @@ func renderBotBranchRow(
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(4, 6),
-			s.Radius(5),
+			s.Radius(kit.RadiusSM),
 			s.Background(rowBg),
 			s.BorderWidth(0),
 			s.TextColor(kit.Color(textFg)),
@@ -415,10 +407,10 @@ func renderBotBranchRow(
 				s.SingleLine(true),
 			)
 			if needsYou > 0 {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", needsYou), Tone: kit.BadgeWarning})
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", needsYou), Tone: kit.BadgeWarning, Tabular: true})
 			}
 			if running > 0 {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", running), Tone: kit.BadgeAccent})
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", running), Tone: kit.BadgeAccent, Tabular: true})
 			}
 		})
 
@@ -430,13 +422,12 @@ func renderBotBranchRow(
 
 func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 	p := t.Palette
-	r := t.Ruler
 	ui.Row().Role(ui.RoleGroup).Label("Worker "+w.Title).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(6),
 		s.Padding(3, 6, 3, 16),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(0),
 		s.Hover(s.Background(botSidebarHoverWash(p))),
@@ -447,7 +438,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 			s.MinWidth(0),
 			s.Align(s.Center),
 			s.Gap(6),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(kit.RadiusSM),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			kit.FocusRingShadow(t),
@@ -468,8 +459,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 			meta := workerMetaText(mod, w)
 			if meta != "" {
 				ui.Text(meta).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					kit.MonoMicroAttrs(t, meta),
 					s.TextColor(workerMetaColor(t, w.State)),
 					s.NoWrap(true),
 				)
@@ -479,7 +469,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 		if w.HasDiff {
 			diffBtn := ui.Row().Role(ui.RoleButton).Label("Diff "+w.Title).Focusable().Style(
 				s.Padding(2, 4),
-				s.Radius(float32(r.ControlRadius)),
+				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -499,7 +489,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 
 func renderWorkerStateDot(t kit.Tokens, st WorkerState) {
 	p := t.Palette
-	attrs := []s.Attr{s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true)}
+	attrs := []s.Attr{s.Size(7), s.Radius(kit.RadiusXS), s.NoShrink(true)}
 	switch st {
 	case WorkerRunning:
 		attrs = append(attrs, s.Background(kit.AccentFill(p)))
@@ -558,7 +548,7 @@ func workerMetaColor(t kit.Tokens, st WorkerState) s.Color {
 	case WorkerDone:
 		return kit.Color(theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText))
 	case WorkerRunning, WorkerAskingBot:
-		return kit.AccentFill(p)
+		return kit.Color(theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Surface1, theme.MinContrastText))
 	default:
 		return kit.Color(p.TextSub)
 	}
