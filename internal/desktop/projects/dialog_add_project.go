@@ -423,6 +423,19 @@ func renderAddProjectBrowseForm(
 				ui.TextInput(nameSig).Placeholder(insp.SuggestedName).Label("Project display name").Style(dlgInputAttrs(t)...)
 			})
 
+			submitExisting := func(kind string) {
+				if submittingSig.Peek() {
+					return
+				}
+				submitAdd(rpcv1.ProjectAddParams{
+					Mode:  coreprojects.AddModeExisting,
+					EnvID: curEnv.ID,
+					Path:  insp.ResolvedPath,
+					Name:  strings.TrimSpace(nameSig.Peek()),
+					Kind:  kind,
+				})
+			}
+
 			kit.DialogFooter(t, func() {
 				if !insp.IsGit {
 					kit.Button(kit.ButtonProps{
@@ -430,18 +443,7 @@ func renderAddProjectBrowseForm(
 						Text:    "Initialize Git",
 						Label:   "Initialize Git repository and add project",
 						Variant: kit.ButtonSecondary,
-						OnClick: func() {
-							if submittingSig.Peek() {
-								return
-							}
-							submitAdd(rpcv1.ProjectAddParams{
-								Mode:  coreprojects.AddModeExisting,
-								EnvID: curEnv.ID,
-								Path:  insp.ResolvedPath,
-								Name:  strings.TrimSpace(nameSig.Peek()),
-								Kind:  coreprojects.ProjectKindGit,
-							})
-						},
+						OnClick: func() { submitExisting(coreprojects.ProjectKindGit) },
 					})
 				}
 			}, func() {
@@ -458,18 +460,7 @@ func renderAddProjectBrowseForm(
 						Text:    "Add project",
 						Label:   "Confirm add Git project",
 						Variant: kit.ButtonPrimary,
-						OnClick: func() {
-							if submittingSig.Peek() {
-								return
-							}
-							submitAdd(rpcv1.ProjectAddParams{
-								Mode:  coreprojects.AddModeExisting,
-								EnvID: curEnv.ID,
-								Path:  insp.ResolvedPath,
-								Name:  strings.TrimSpace(nameSig.Peek()),
-								Kind:  coreprojects.ProjectKindGit,
-							})
-						},
+						OnClick: func() { submitExisting(coreprojects.ProjectKindGit) },
 					})
 					return
 				}
@@ -478,18 +469,7 @@ func renderAddProjectBrowseForm(
 					Text:    "Open as folder",
 					Label:   "Open as plain folder project",
 					Variant: kit.ButtonPrimary,
-					OnClick: func() {
-						if submittingSig.Peek() {
-							return
-						}
-						submitAdd(rpcv1.ProjectAddParams{
-							Mode:  coreprojects.AddModeExisting,
-							EnvID: curEnv.ID,
-							Path:  insp.ResolvedPath,
-							Name:  strings.TrimSpace(nameSig.Peek()),
-							Kind:  coreprojects.ProjectKindFolder,
-						})
-					},
+					OnClick: func() { submitExisting(coreprojects.ProjectKindFolder) },
 				})
 			})
 		})

@@ -145,18 +145,7 @@ func botsCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
 }
 
 func botsInputAttrs(t kit.Tokens, font s.Attr, bg s.Color, padY float32) []s.Attr {
-	p := t.Palette
-	r := t.Ruler
-	return []s.Attr{
-		font,
-		s.Width(s.Fill),
-		s.Padding(padY, 8),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(bg),
-		s.TextColor(kit.Color(p.TextMain)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-	}
+	return kit.InputAttrs(t, font, s.Background(bg), s.Padding(padY, 8))
 }
 
 func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32, onClose func()) {

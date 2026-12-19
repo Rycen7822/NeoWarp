@@ -653,39 +653,20 @@ func promptActionButton(
 	tone buttonTone,
 	onClick func(),
 ) {
-	p := t.Palette
-	r := t.Ruler
-	bg := p.Surface2
-	fg := p.TextMain
-	border := p.Outline
+	v := kit.ButtonSecondary
 	switch tone {
 	case buttonPrimary:
-		bg = p.Raw.Accent
-		fg = p.AccentText
-		border = p.Raw.Accent
+		v = kit.ButtonPrimary
 	case buttonDanger:
-		fg = p.StatusError
-		border = p.StatusError
+		v = kit.ButtonDanger
 	}
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
-		chatSurfaceAttrs(
-			t,
-			kit.Color(bg),
-			kit.Color(border),
-			float32(r.ControlRadius),
-			s.Align(s.Center),
-			s.Padding(4, float32(r.PanelRadius)),
-			s.Cursor(s.CursorPointer),
-		)...,
-	)
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(fg)),
-			s.NoWrap(true),
-		)
+	kit.Button(kit.ButtonProps{
+		Tokens:  t,
+		Text:    text,
+		Label:   label,
+		Variant: v,
+		Compact: true,
+		OnClick: onClick,
 	})
 }
 

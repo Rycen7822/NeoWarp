@@ -3,12 +3,10 @@ package bots
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -864,45 +862,21 @@ func chipTone(primary bool) chipVariant {
 }
 
 func actionChip(t kit.Tokens, label, accessLabel string, variant chipVariant, onClick func()) ui.Element {
-	p := t.Palette
-	r := t.Ruler
-	bg := p.Surface2
-	fg := p.TextMain
-	border := p.Outline
+	v := kit.ButtonSecondary
 	switch variant {
 	case chipPrimary:
-		bg = p.Raw.Accent
-		fg = p.AccentText
-		border = p.Raw.Accent
+		v = kit.ButtonPrimary
 	case chipDanger:
-		fg = p.StatusError
-		border = p.StatusError
+		v = kit.ButtonDanger
 	}
-	if strings.TrimSpace(accessLabel) == "" {
-		accessLabel = label
-	}
-	btn := ui.Row().Role(ui.RoleButton).Label(accessLabel).Focusable().Style(
-		s.Align(s.Center),
-		s.Gap(4),
-		s.Padding(3, 8),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(bg)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(border)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface3))),
-	)
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		ui.Text(label).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(fg)),
-			s.NoWrap(true),
-		)
+	return kit.Button(kit.ButtonProps{
+		Tokens:  t,
+		Text:    label,
+		Label:   accessLabel,
+		Variant: v,
+		Compact: true,
+		OnClick: onClick,
 	})
-	return btn
 }
 
 func pluralCount(n int, singular, plural string) string {

@@ -22,15 +22,6 @@ const (
 )
 
 func dlgChip(t kit.Tokens, label, accessLabel string, variant dlgChipVariant, onClick func()) ui.Element {
-	return dlgChipWithIcon(t, "", label, accessLabel, variant, onClick)
-}
-
-func dlgChipWithIcon(
-	t kit.Tokens,
-	iconName, label, accessLabel string,
-	variant dlgChipVariant,
-	onClick func(),
-) ui.Element {
 	v := kit.ButtonSecondary
 	switch variant {
 	case dlgChipPrimary, dlgChipActive:
@@ -42,7 +33,6 @@ func dlgChipWithIcon(
 		Tokens:  t,
 		Text:    label,
 		Label:   accessLabel,
-		Icon:    iconName,
 		Variant: v,
 		Compact: true,
 		OnClick: onClick,

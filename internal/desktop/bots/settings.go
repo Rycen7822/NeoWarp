@@ -438,16 +438,27 @@ func renderSettingsAgentPage(
 	p := t.Palette
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Text("Agent CLI").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
-		ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-			for _, ag := range botAgentChoices {
-				choice := ag
-				actionChip(t, choice, "Select agent "+choice, chipTone(data.Agent == choice), func() {
-					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-						next.Agent = choice
-					})
+		kit.FieldLabel(t, "Agent CLI")
+		opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
+		for _, ag := range botAgentChoices {
+			opts = append(opts, kit.SegmentedOption{
+				ID:    ag,
+				Label: botAgentDisplayName(ag),
+				A11y:  "Select agent " + ag,
+				Icon:  botAgentIconName(ag),
+			})
+		}
+		kit.SegmentedControl(kit.SegmentedProps{
+			Tokens:   t,
+			Label:    "Bot agent CLI",
+			Selected: data.Agent,
+			Compact:  true,
+			Options:  opts,
+			OnSelect: func(choice string) {
+				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+					next.Agent = choice
 				})
-			}
+			},
 		})
 		ui.Text("Model override").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 		ui.TextInput(modelSig).Placeholder("Leave blank for CLI default").Label("Bot model").Style(
@@ -466,16 +477,22 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 	p := t.Palette
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Text("Execution Permission Mode").Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
-		ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-			for _, mode := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
-				m := mode
-				actionChip(t, m, "Permission "+m, chipTone(data.PermissionMode == m), func() {
-					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-						next.PermissionMode = m
-					})
+		kit.FieldLabel(t, "Execution permission mode")
+		permOpts := make([]kit.SegmentedOption, 0, 5)
+		for _, m := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
+			permOpts = append(permOpts, kit.SegmentedOption{ID: m, Label: m, A11y: "Permission " + m})
+		}
+		kit.SegmentedControl(kit.SegmentedProps{
+			Tokens:   t,
+			Label:    "Bot permission mode",
+			Selected: data.PermissionMode,
+			Compact:  true,
+			Options:  permOpts,
+			OnSelect: func(m string) {
+				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+					next.PermissionMode = m
 				})
-			}
+			},
 		})
 		settingsToggle(
 			t,
