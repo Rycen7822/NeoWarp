@@ -201,7 +201,7 @@ func NewTreeModel(cfg TreeConfig) *TreeModel {
 	}
 	mapper := cfg.Mapper
 	if mapper == nil {
-		mapper = DefaultPathMapper(host)
+		mapper = wspath.DefaultPathMapper(host)
 	}
 	return &TreeModel{
 		host:        host,

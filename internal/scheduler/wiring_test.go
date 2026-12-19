@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/runner/gpu"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/broker"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/gc"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/gpu"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/worktree"
 	"github.com/Rycen7822/NeoWarp/internal/store"
 	"github.com/Rycen7822/NeoWarp/internal/store/datasets"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 )
 

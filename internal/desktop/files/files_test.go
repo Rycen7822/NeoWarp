@@ -17,6 +17,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -436,7 +437,7 @@ func (s *spyPathMapper) ClipboardForm(p string) string {
 
 func TestCopyPathHonorsPathMapperClipboardForm(t *testing.T) {
 	wslHost := workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"}
-	spy := &spyPathMapper{PathMapper: DefaultPathMapper(wslHost)}
+	spy := &spyPathMapper{PathMapper: wspath.DefaultPathMapper(wslHost)}
 
 	var copied []string
 	m := NewTreeModel(TreeConfig{

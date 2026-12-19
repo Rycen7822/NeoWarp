@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -45,6 +44,9 @@ type ServerConfig struct {
 	WriteTimeout       time.Duration
 	Logger             *slog.Logger
 	OnClientChange     func(attached int)
+	// ErrorMapper optionally maps application/domain errors to explicit JSON-RPC
+	// errors before mapRPCError falls back to CodeInternalError.
+	ErrorMapper func(error) *rpcv1.Error
 }
 
 func (c ServerConfig) withDefaults() ServerConfig {
@@ -288,7 +290,7 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 				return
 			}
 			if callErr != nil {
-				code, msg, data := mapRPCError(callErr)
+				code, msg, data := mapRPCError(callErr, s.cfg.ErrorMapper)
 				s.sendErrorWithData(sc, r.ID, code, msg, data)
 				return
 			}
@@ -605,29 +607,31 @@ func (s *Server) writeMessage(sc *serverConn, msg any) error {
 	})
 }
 
-func mapRPCError(err error) (int, string, any) {
+func mapRPCError(err error, mapper func(error) *rpcv1.Error) (int, string, any) {
 	var rpcErr *rpcv1.Error
 	if errors.As(err, &rpcErr) {
-		var data any
-		if len(rpcErr.Data) > 0 {
-			data = rpcErr.Data
-		}
-		return rpcErr.Code, rpcErr.Message, data
+		return rpcErrorParts(rpcErr)
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return rpcv1.CodeTimeout, err.Error(), nil
 	case errors.Is(err, context.Canceled):
 		return rpcv1.CodeCancelled, err.Error(), nil
-	case errors.Is(err, domain.ErrStaleFenceToken):
-		return rpcv1.CodeStaleFence, err.Error(), nil
-	case errors.Is(err, domain.ErrInvalidTaskTransition):
-		return rpcv1.CodeInvalidStateTransition, err.Error(), nil
-	case errors.Is(err, domain.ErrOperationPayloadMismatch):
-		return rpcv1.CodeOperationConflict, err.Error(), nil
 	case errors.Is(err, rpcv1.ErrMessageTooLarge):
 		return rpcv1.CodeMessageTooLarge, err.Error(), nil
-	default:
-		return rpcv1.CodeInternalError, err.Error(), nil
 	}
+	if mapper != nil {
+		if mapped := mapper(err); mapped != nil {
+			return rpcErrorParts(mapped)
+		}
+	}
+	return rpcv1.CodeInternalError, err.Error(), nil
+}
+
+func rpcErrorParts(rpcErr *rpcv1.Error) (int, string, any) {
+	var data any
+	if len(rpcErr.Data) > 0 {
+		data = rpcErr.Data
+	}
+	return rpcErr.Code, rpcErr.Message, data
 }

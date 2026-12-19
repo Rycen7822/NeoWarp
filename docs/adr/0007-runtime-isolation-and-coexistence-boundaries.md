@@ -45,7 +45,7 @@ start overhead.
      CLI stores.
 
 3. **Whole-host single-slot degraded GPU fallback
-   (`internal/runner/gpu/discovery.go`,
+   (`internal/scheduler/gpu/discovery.go`,
    `internal/scheduler/broker/contract.go`)**
    - Cross-host GPU discovery unifies Windows and WSL2 NVIDIA GPUs by
      canonical NVML UUID. If NVML UUID probing fails, is empty, or is

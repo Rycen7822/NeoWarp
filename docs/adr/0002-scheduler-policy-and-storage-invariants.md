@@ -16,7 +16,7 @@
    - Pending outbox entries always reconcile against the runner journal before re-dispatching to guarantee at-most-once side effects per fence token.
 4. **Missed schedule tick coalescing (`internal/scheduler/triggers/dispatcher.go`)**
    - After large monotonic clock jumps (e.g. OS sleep/wake), missed trigger intervals coalesce into a single fire rather than issuing a catch-up burst.
-5. **UTF-8 normalization and longest-first secret redaction (`internal/store/redact/contract.go`)**
+5. **UTF-8 normalization and longest-first secret redaction (`internal/redact/contract.go`)**
    - Input bytes are normalized for valid UTF-8 before literal/regex substitution so replacements never split multi-byte runes.
    - Injected environment secrets are sorted longest-first so shorter substring matches cannot leave unredacted tails of longer secrets.
 

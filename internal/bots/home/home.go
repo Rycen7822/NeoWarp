@@ -17,7 +17,7 @@ import (
 	"unicode"
 
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 )
 
 const (

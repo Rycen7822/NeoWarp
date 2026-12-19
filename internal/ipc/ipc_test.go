@@ -907,3 +907,79 @@ func TestClientBidirectionalHalfCloseAndMalformedFrames(t *testing.T) {
 		t.Fatal("CloseWrite must leave client open while inbound stream drains")
 	}
 }
+
+func TestServerErrorMapperHook(t *testing.T) {
+	errMapped := errors.New("custom mapped error")
+	errUnmapped := errors.New("unmapped internal error")
+	var mapperCalls atomic.Int32
+
+	srv := NewServer(ServerConfig{
+		ServerName: "test-error-mapper",
+		ErrorMapper: func(err error) *rpcv1.Error {
+			mapperCalls.Add(1)
+			if errors.Is(err, errMapped) {
+				return &rpcv1.Error{
+					Code:    rpcv1.CodeStaleFence,
+					Message: "mapped: " + err.Error(),
+					Data:    json.RawMessage(`{"reason":"stale"}`),
+				}
+			}
+			return nil
+		},
+	})
+	srv.Register("test.mapped", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return nil, errMapped
+	})
+	srv.Register("test.unmapped", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return nil, errUnmapped
+	})
+	srv.Register("test.explicit", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: "missing"}
+	})
+	srv.Register("test.canceled", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return nil, context.Canceled
+	})
+
+	srvSide, cliSide := newInMemoryStreamPair()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeConn(ctx, srvSide) }()
+
+	cli := NewClient(cliSide, ClientConfig{})
+	defer cli.Close()
+
+	var rpcErr *rpcv1.Error
+	err := cli.Call(ctx, "test.mapped", nil, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeStaleFence ||
+		rpcErr.Message != "mapped: custom mapped error" ||
+		string(rpcErr.Data) != `{"reason":"stale"}` {
+		t.Fatalf("mapped error = %#v, want CodeStaleFence with data", err)
+	}
+
+	err = cli.Call(ctx, "test.unmapped", nil, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeInternalError {
+		t.Fatalf("unmapped error = %#v, want CodeInternalError", err)
+	}
+
+	callsBefore := mapperCalls.Load()
+	err = cli.Call(ctx, "test.explicit", nil, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeNotFound {
+		t.Fatalf("explicit error = %#v, want CodeNotFound", err)
+	}
+	err = cli.Call(ctx, "test.canceled", nil, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCancelled {
+		t.Fatalf("canceled error = %#v, want CodeCancelled", err)
+	}
+	if mapperCalls.Load() != callsBefore {
+		t.Fatalf("ErrorMapper invoked for explicit/context errors: before=%d after=%d",
+			callsBefore, mapperCalls.Load())
+	}
+
+	_ = cli.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeConn did not exit")
+	}
+}

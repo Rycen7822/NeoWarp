@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop/files"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -111,7 +111,7 @@ func ResolveLink(
 		return ResolvedLink{}, err
 	}
 	if mapper == nil {
-		mapper = files.DefaultPathMapper(host)
+		mapper = wspath.DefaultPathMapper(host)
 	}
 
 	cleanedRaw, err := stripLinkWrappers(raw)

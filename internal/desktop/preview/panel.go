@@ -11,12 +11,12 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop/files"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/lsp"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -157,7 +157,7 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 
 	mapper := cfg.Mapper
 	if mapper == nil {
-		mapper = files.DefaultPathMapper(host)
+		mapper = wspath.DefaultPathMapper(host)
 	}
 	return &PanelState{
 		workspace:    cfg.Workspace,

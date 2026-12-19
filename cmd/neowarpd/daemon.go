@@ -24,6 +24,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/broker"
@@ -31,7 +32,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/internal/store"
 	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -249,6 +249,7 @@ func newDaemonWithOptions(
 		OnClientChange: func(n int) {
 			d.engine.SetAttachedClients(n)
 		},
+		ErrorMapper: mapDomainError,
 	})
 	d.registerMethods()
 	return d, nil
@@ -709,5 +710,18 @@ func mapSchedulerError(err error) error {
 		return &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: err.Error()}
 	default:
 		return err
+	}
+}
+
+func mapDomainError(err error) *rpcv1.Error {
+	switch {
+	case errors.Is(err, domain.ErrStaleFenceToken):
+		return &rpcv1.Error{Code: rpcv1.CodeStaleFence, Message: err.Error()}
+	case errors.Is(err, domain.ErrInvalidTaskTransition):
+		return &rpcv1.Error{Code: rpcv1.CodeInvalidStateTransition, Message: err.Error()}
+	case errors.Is(err, domain.ErrOperationPayloadMismatch):
+		return &rpcv1.Error{Code: rpcv1.CodeOperationConflict, Message: err.Error()}
+	default:
+		return nil
 	}
 }

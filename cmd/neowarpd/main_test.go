@@ -17,11 +17,11 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/runner"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler"
 	"github.com/Rycen7822/NeoWarp/internal/store"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

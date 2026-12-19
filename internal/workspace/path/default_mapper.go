@@ -1,15 +1,14 @@
-package files
+package path
 
 import (
 	"path"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
-	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
 )
 
 // DefaultPathMapper returns a lightweight workspace.PathMapper fallback for host
-// when no concrete internal/workspace/path mapper is injected.
+// when no concrete Mapper is injected.
 func DefaultPathMapper(host workspace.Host) workspace.PathMapper {
 	return fallbackPathMapper{host: host}
 }
@@ -59,7 +58,7 @@ func (m fallbackPathMapper) ToLinux(p string) (string, error) {
 		case workspace.PathLinux:
 			return path.Clean(p), nil
 		case workspace.PathWindowsUNC, workspace.PathWindowsExtendedUNC:
-			unc, ok := wspath.ParseWSLUNC(p)
+			unc, ok := ParseWSLUNC(p)
 			if !ok || !strings.EqualFold(unc.Distro, m.host.Distro) {
 				return "", workspace.ErrForeignPath
 			}

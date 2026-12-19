@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/triggers"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/worktree"
 	"github.com/Rycen7822/NeoWarp/internal/store"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
 )
 

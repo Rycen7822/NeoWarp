@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 )
 
 func main() {

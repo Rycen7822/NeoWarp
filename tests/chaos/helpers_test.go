@@ -3,6 +3,7 @@ package chaos_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -107,6 +108,18 @@ func newDaemonIPCServer(eng *scheduler.Engine, dataDir string) *ipc.Server {
 		Logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
 		OnClientChange: func(n int) {
 			eng.SetAttachedClients(n)
+		},
+		ErrorMapper: func(err error) *rpcv1.Error {
+			switch {
+			case errors.Is(err, domain.ErrStaleFenceToken):
+				return &rpcv1.Error{Code: rpcv1.CodeStaleFence, Message: err.Error()}
+			case errors.Is(err, domain.ErrInvalidTaskTransition):
+				return &rpcv1.Error{Code: rpcv1.CodeInvalidStateTransition, Message: err.Error()}
+			case errors.Is(err, domain.ErrOperationPayloadMismatch):
+				return &rpcv1.Error{Code: rpcv1.CodeOperationConflict, Message: err.Error()}
+			default:
+				return nil
+			}
 		},
 	})
 	srv.Register(rpcv1.MethodDaemonStatus, func(ctx context.Context, _ json.RawMessage) (any, error) {

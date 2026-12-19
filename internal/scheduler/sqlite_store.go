@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/store"
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
 )
 
 type SQLiteStoreOptions struct {

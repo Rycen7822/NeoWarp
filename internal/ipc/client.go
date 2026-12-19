@@ -275,7 +275,7 @@ func (c *Client) dispatchRequest(req rpcv1.Request) {
 		defer c.handlerWG.Done()
 		res, err := c.cfg.OnRequest(c.reqCtx, req.Method, req.Params)
 		if err != nil {
-			code, msg, data := mapRPCError(err)
+			code, msg, data := mapRPCError(err, nil)
 			c.writeErrorResponse(req.ID, code, msg, data)
 			return
 		}

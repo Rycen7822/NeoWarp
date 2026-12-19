@@ -87,6 +87,7 @@ func architectureRules() []boundaryRule {
 			Name: "headless-core-no-ui-terminal-or-webview",
 			TargetPrefixes: []string{
 				modulePrefix + "/internal/domain",
+				modulePrefix + "/internal/redact",
 				modulePrefix + "/internal/scheduler",
 				modulePrefix + "/internal/store",
 				modulePrefix + "/internal/workspace",
@@ -175,6 +176,28 @@ func architectureRules() []boundaryRule {
 					modulePrefix + "/internal/ipc",
 					modulePrefix + "/internal/desktop",
 					mygoPrefix,
+				},
+			},
+		},
+		{
+			Name: "ipc-no-domain",
+			TargetPrefixes: []string{
+				modulePrefix + "/internal/ipc",
+			},
+			Forbid: forbiddenSpec{
+				Prefix: []string{
+					modulePrefix + "/internal/domain",
+				},
+			},
+		},
+		{
+			Name: "runner-no-scheduler",
+			TargetPrefixes: []string{
+				modulePrefix + "/internal/runner",
+			},
+			Forbid: forbiddenSpec{
+				Prefix: []string{
+					modulePrefix + "/internal/scheduler",
 				},
 			},
 		},
@@ -556,6 +579,30 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			pkg:      modulePrefix + "/internal/i18n",
 			dep:      "database/sql",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "redact imports desktop",
+			pkg:      modulePrefix + "/internal/redact",
+			dep:      modulePrefix + "/internal/desktop",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "ipc imports domain",
+			pkg:      modulePrefix + "/internal/ipc",
+			dep:      modulePrefix + "/internal/domain",
+			wantRule: "ipc-no-domain",
+		},
+		{
+			name:     "runner imports scheduler",
+			pkg:      modulePrefix + "/internal/runner",
+			dep:      modulePrefix + "/internal/scheduler",
+			wantRule: "runner-no-scheduler",
+		},
+		{
+			name:     "runner subpackage imports scheduler broker",
+			pkg:      modulePrefix + "/internal/runner/journal",
+			dep:      modulePrefix + "/internal/scheduler/broker",
+			wantRule: "runner-no-scheduler",
 		},
 	}
 

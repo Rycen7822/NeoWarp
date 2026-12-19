@@ -9,7 +9,7 @@ import (
 	"sync"
 	"unicode/utf16"
 
-	"github.com/Rycen7822/NeoWarp/internal/store/redact"
+	"github.com/Rycen7822/NeoWarp/internal/redact"
 )
 
 // RedactedPlaceholder replaces redacted secret values in text and env maps.
