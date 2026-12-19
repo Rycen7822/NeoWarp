@@ -65,7 +65,7 @@ func FileRow(props FileRowProps) ui.Element {
 		s.Align(s.Center),
 		s.Gap(4),
 		s.Padding(5, 8),
-		s.Background(kit.Color(p.Surface2)),
+		s.Background(kit.Color(p.Surface1)),
 		s.NoShrink(true),
 	)
 
@@ -100,7 +100,7 @@ func FileRow(props FileRowProps) ui.Element {
 			s.Align(s.Center),
 			s.NoShrink(true),
 		).Children(func() {
-			renderCompactDiffStats(t, p.Surface2, props.Additions, props.Deletions)
+			renderCompactDiffStats(t, p.Surface1, props.Additions, props.Deletions)
 		})
 
 		copyPath := props.Path
@@ -147,11 +147,12 @@ func renderFileRowButton(
 		Tooltip:    tooltip,
 		Size:       btnSize,
 		Foreground: fg,
-		HoverBg:    t.Palette.Surface3,
-		PressedBg:  t.Palette.Raw.Background,
+		HoverBg:    t.Palette.Surface2,
+		PressedBg:  t.Palette.Surface3,
 		OnClick:    onClick,
 		Content:    content,
 	}).Style(
+		s.Radius(kit.RadiusSM),
 		s.Hover(s.TextColor(kit.Color(t.Palette.TextMain))),
 		kit.FocusRing(t),
 	)

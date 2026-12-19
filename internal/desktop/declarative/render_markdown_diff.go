@@ -23,7 +23,6 @@ const diffMaxBodyHeightPX float32 = 1000
 func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 	t := kit.ResolveTokens(tokens)
 	p := t.Palette
-	r := t.Ruler
 	uiFont := kit.NormalizeUIFont(t.UIFont)
 	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
 
@@ -90,7 +89,7 @@ func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 		Rule:                kit.Color(p.Outline),
 		CodeBlockBackground: kit.Color(p.Surface1),
 		CodeBlockBorder:     kit.Color(p.Outline),
-		CodeBlockRadius:     float32(r.ControlRadius) + 3,
+		CodeBlockRadius:     kit.RadiusMD,
 		CodeBlockPadding:    0.75,
 		CodeColors:          cc,
 		TableBorder:         kit.Color(p.Outline),
@@ -179,12 +178,12 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 
 	card := ui.Column().Label(fmt.Sprintf("Downgraded plain text chunk %d", idx)).Style(
 		s.Width(s.Fill),
-		s.Padding(pad),
+		s.Padding(10, 12),
 		s.Gap(float32(r.ControlRadius)),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(kit.Color(p.StatusWarning).Alpha(0.55)),
-		s.Radius(float32(r.ControlRadius)+1),
+		s.Radius(kit.RadiusMD),
 	)
 	card.Children(func() {
 		ui.Row().Style(
@@ -265,7 +264,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 			s.Background(kit.Color(p.Raw.Background)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Radius(kit.RadiusMD),
 			s.Overflow(s.Clip),
 		)
 		card.Children(func() {

@@ -65,10 +65,22 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 			formatAxisLabel(spec.XAxis, "x"),
 			formatAxisLabel(spec.YAxis, "y"),
 		)
-		ui.Text(axisDesc).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Wrap(true),
+			s.Gap(8),
+			s.Padding(0, 0, 8, 0),
+			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			kit.MicroLabel(t, "Axes")
+			kit.TabularText(
+				axisDesc,
+				kit.MonoMicroAttrs(t, axisDesc),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+		})
 
 		if len(spec.Series) == 0 {
 			ui.Text("No data series").Style(
@@ -103,7 +115,7 @@ func renderSurfaceCard(t kit.Tokens, label string, body func()) ui.Element {
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Radius(kit.RadiusMD),
 		).Children(body)
 	})
 	return root
@@ -114,13 +126,16 @@ func renderChartSeriesSummaryRow(t kit.Tokens, series viewsv1.ChartSeries) {
 	r := t.Ruler
 	minY, maxY, lastY, hasPts := chartSeriesYStats(series.Points)
 
+	ptsText := fmt.Sprintf("%d pts", len(series.Points))
 	row := ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(float32(r.PanelRadius)),
-		s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
+		s.Padding(6, 10),
 		s.Background(kit.Color(p.Surface2)),
-		s.Radius(float32(r.ControlRadius)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Radius(kit.RadiusSM),
 	)
 	row.Children(func() {
 		ui.Text(series.Name).Style(
@@ -140,14 +155,15 @@ func renderChartSeriesSummaryRow(t kit.Tokens, series viewsv1.ChartSeries) {
 			})
 		}
 		kit.TabularText(
-			fmt.Sprintf("%d pts", len(series.Points)),
-			kit.ApplyUIFont(t.UIFont),
+			ptsText,
+			kit.MonoMicroAttrs(t, ptsText),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 		if hasPts {
+			statsText := fmt.Sprintf("min %.4g  max %.4g  last %.4g", minY, maxY, lastY)
 			kit.TabularText(
-				fmt.Sprintf("min %.4g  max %.4g  last %.4g", minY, maxY, lastY),
-				kit.ApplyUIFont(t.UIFont),
+				statsText,
+				kit.MonoMicroAttrs(t, statsText),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 		}
@@ -200,6 +216,9 @@ func renderArtifactView(rc RenderContext) ui.Element {
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(gap),
+			s.Padding(0, 0, 8, 0),
+			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			ui.Row().Style(
 				s.Align(s.Center),
@@ -259,11 +278,13 @@ func renderArtifactView(rc RenderContext) ui.Element {
 		if spec.Kind == viewsv1.ArtifactImage || spec.Kind == viewsv1.ArtifactSVG {
 			previewBanner := ui.Row().Label("Artifact visual metadata").Style(
 				s.Width(s.Fill),
-				s.Padding(gap, pad),
+				s.Padding(8, pad),
 				s.Align(s.Center),
 				s.Gap(gap),
 				s.Background(kit.Color(p.Surface2)),
-				s.Radius(float32(r.ControlRadius)+1),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.Radius(kit.RadiusMD),
 			)
 			previewBanner.Children(func() {
 				kindLabel := "Static image artifact"
@@ -299,25 +320,22 @@ func renderArtifactMetaRow(t kit.Tokens, key, val string, tabular bool) {
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(float32(r.PanelRadius)),
+		s.Padding(4, 0),
+		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 	).Children(func() {
-		ui.Text(key).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Width(64),
-			s.NoShrink(true),
-		)
+		kit.MicroLabel(t, key, s.Width(72), s.NoShrink(true))
 		if tabular {
 			kit.TabularText(
 				val,
-				kit.ApplyUIFont(t.UIFont),
+				kit.MonoMicroAttrs(t, val),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.Grow(1),
 				s.MinWidth(0),
 			)
 		} else {
 			ui.Text(val).TruncateStart().Style(
-				kit.ApplyUIFont(t.UIFont),
+				kit.MonoMicroAttrs(t, val),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.SingleLine(true),
 				s.Grow(1),

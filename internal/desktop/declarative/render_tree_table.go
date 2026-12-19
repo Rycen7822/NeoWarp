@@ -73,7 +73,7 @@ func renderTreeNode(rc RenderContext, t kit.Tokens, node viewsv1.TreeNode, depth
 			s.Padding(float32(r.ControlRadius)/2, float32(r.PanelRadius), float32(r.ControlRadius)/2, indent),
 			s.Align(s.Center),
 			s.Gap(float32(r.ControlRadius)),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(kit.RadiusSM),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.Surface2))),
 			kit.FocusRing(t),
@@ -120,7 +120,7 @@ func renderTreeNode(rc RenderContext, t kit.Tokens, node viewsv1.TreeNode, depth
 		if node.Detail != "" {
 			kit.TabularText(
 				node.Detail,
-				kit.ApplyUIFont(t.UIFont),
+				kit.MonoMicroAttrs(t, node.Detail),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.NoShrink(true),
 			)
@@ -182,7 +182,7 @@ func renderTableView(rc RenderContext) ui.Element {
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Radius(kit.RadiusMD),
 			s.Overflow(s.Clip),
 		)
 		card.Children(func() {
@@ -198,8 +198,8 @@ func renderTableView(rc RenderContext) ui.Element {
 					)
 				})
 			} else {
-				for idx, row := range visibleRows {
-					renderTableDataRow(rc, t, spec.Columns, row, idx)
+				for _, row := range visibleRows {
+					renderTableDataRow(rc, t, spec.Columns, row)
 				}
 			}
 		})
@@ -238,13 +238,7 @@ func renderTableHeaderRow(t kit.Tokens, spec viewsv1.TableSpec) {
 			}
 			cell := ui.Row().Role(ui.RoleColumnHeader).Style(tableColumnCellStyle(col))
 			cell.Children(func() {
-				ui.Text(label).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.SingleLine(true),
-				)
+				kit.MicroLabel(t, label, s.SingleLine(true))
 			})
 		}
 	})
@@ -255,24 +249,18 @@ func renderTableDataRow(
 	t kit.Tokens,
 	cols []viewsv1.TableColumn,
 	row viewsv1.TableRow,
-	idx int,
 ) {
 	p := t.Palette
 	r := t.Ruler
 	padV := float32(r.ControlRadius) + float32(r.PanelSeparatorWidth)
 	padH := float32(r.PanelRadius)
 
-	bg := p.Raw.Background
-	if idx%2 == 1 {
-		bg = p.Surface1
-	}
-
 	el := ui.Row().Role(ui.RoleRow).Label("Table Row "+row.ID).Style(
 		s.Width(s.Fill),
 		s.Padding(padV, padH),
 		s.Gap(padH),
 		s.Align(s.Center),
-		s.Background(kit.Color(bg)),
+		s.Background(kit.Color(p.Raw.Background)),
 		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 		s.BorderColor(kit.Color(p.Outline)),
 		s.Hover(s.Background(kit.Color(p.Surface2))),
@@ -294,7 +282,7 @@ func renderTableDataRow(
 				if col.Numeric {
 					kit.TabularText(
 						val,
-						kit.ApplyUIFont(t.UIFont),
+						kit.MonoMicroAttrs(t, val),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
@@ -341,9 +329,10 @@ func renderTablePaginationBar(rc RenderContext, t kit.Tokens, page ClampedPage) 
 		s.NoShrink(true),
 	)
 	bar.Children(func() {
+		rangeText := FormatPageRange(page)
 		kit.TabularText(
-			FormatPageRange(page),
-			kit.ApplyUIFont(t.UIFont),
+			rangeText,
+			kit.MonoMicroAttrs(t, rangeText),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 		kit.Badge(kit.BadgeProps{

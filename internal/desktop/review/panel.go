@@ -96,8 +96,8 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 			s.Height(float32(t.Ruler.PanelHeaderHeight)),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(0, 8, 0, 12),
+			s.Gap(8),
+			s.Padding(0, 10, 0, 14),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
@@ -118,10 +118,10 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 				)
 			})
 			if summaryMeta != "" {
+				metaProbe := strings.ReplaceAll(summaryMeta, "\u00b7", ".")
 				kit.TabularText(
 					summaryMeta,
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					kit.MonoMicroAttrs(t, metaProbe),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			}
@@ -190,11 +190,10 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 				return
 			}
 			t := state.tokens
-			r := t.Ruler
 			baseRef := state.worktree.baseRef
 			ui.Row().Style(
 				s.Align(s.Center),
-				s.Gap(float32(r.ControlRadius)),
+				s.Gap(4),
 				s.NoShrink(true),
 			).Children(func() {
 				renderCompChip(t, "Compare HEAD", "HEAD", comp == CompareHead, func() {
@@ -213,7 +212,6 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 			mode := state.viewMode.Get()
 			wrap := state.wrapLines.Get()
 			t := state.tokens
-			r := t.Ruler
 
 			anyExpanded := false
 			for _, c := range state.cardsForMode(mode) {
@@ -228,7 +226,7 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 
 			ui.Row().Style(
 				s.Align(s.Center),
-				s.Gap(float32(r.ControlRadius)),
+				s.Gap(4),
 				s.NoShrink(true),
 			).Children(func() {
 				renderToolbarIconButton(t, "Refresh changes", icons.Refresh, false, func() {
@@ -251,10 +249,12 @@ func renderCompChip(t kit.Tokens, ariaLabel, text string, active bool, onClick f
 	r := t.Ruler
 	p := t.Palette
 	bg := s.Transparent
+	border := s.Transparent
 	fg := p.TextSub
 	weight := s.Regular
 	if active {
 		bg = kit.Color(p.Surface2)
+		border = kit.Color(p.Outline)
 		fg = p.TextMain
 		weight = s.Medium
 	}
@@ -268,8 +268,10 @@ func renderCompChip(t kit.Tokens, ariaLabel, text string, active bool, onClick f
 			s.Padding(0, 8),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)+1),
+			s.Radius(kit.RadiusSM),
 			s.Background(bg),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(border),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
 			s.NoShrink(true),
@@ -278,8 +280,7 @@ func renderCompChip(t kit.Tokens, ariaLabel, text string, active bool, onClick f
 		OnClick(onClick)
 	chip.Children(func() {
 		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			kit.MonoMicroAttrs(t, text),
 			s.FontWeight(weight),
 			s.TextColor(kit.Color(fg)),
 			s.NoWrap(true),
@@ -303,7 +304,7 @@ func renderToolbarIconButton(
 		Label:      label,
 		Tooltip:    label,
 		Active:     active,
-		Size:       28,
+		Size:       26,
 		Foreground: fg,
 		OnClick:    onClick,
 		Content:    func() { icons.Render(iconName, 14) },
@@ -322,6 +323,8 @@ func renderStatusBanner(state *PanelState) {
 		r := t.Ruler
 
 		if mode == ViewToolClaimedEdits {
+			noticeText := state.ToolSessionLabel()
+			noticeProbe := strings.ReplaceAll(noticeText, "\u00b7", ".")
 			ui.Row().Label("Tool capture notice").Style(
 				s.Width(s.Fill),
 				s.Padding(6, 12),
@@ -330,9 +333,8 @@ func renderStatusBanner(state *PanelState) {
 				s.BorderColor(kit.Color(p.Outline)),
 				s.NoShrink(true),
 			).Children(func() {
-				ui.Text(state.ToolSessionLabel()).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+				ui.Text(noticeText).Style(
+					kit.MonoMicroAttrs(t, noticeProbe),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 				)
@@ -419,7 +421,7 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 			s.Background(kit.Color(p.Raw.Background)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Radius(kit.RadiusMD),
 			s.Overflow(s.Clip),
 			s.NoShrink(true),
 		)
@@ -443,10 +445,9 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 
 			ui.Show(card.expanded, func() {
 				if !card.renderable || card.diffState == nil {
-					pad := float32(r.PanelRadius) + float32(r.ControlRadius)
 					ui.Row().Label("Card notice "+labelKey).Style(
 						s.Width(s.Fill),
-						s.Padding(pad),
+						s.Padding(10, 12),
 						s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
 						s.BorderColor(kit.Color(p.Outline)),
 					).Children(func() {

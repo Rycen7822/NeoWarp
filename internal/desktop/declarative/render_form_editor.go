@@ -46,6 +46,11 @@ func renderFormView(rc RenderContext) ui.Element {
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(float32(r.PanelRadius)),
+				s.Padding(6, 10),
+				s.Radius(kit.RadiusMD),
+				s.Background(kit.Color(p.Surface1)),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
@@ -54,6 +59,7 @@ func renderFormView(rc RenderContext) ui.Element {
 				})
 				ui.Text("Uncommitted changes are owned locally by Go").Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
@@ -98,11 +104,7 @@ func renderFormField(
 			if field.Required {
 				labelText += " *"
 			}
-			ui.Text(labelText).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			kit.MicroLabel(t, labelText)
 			if dirty {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
@@ -173,6 +175,7 @@ func renderFormField(
 }
 
 func renderFormFooter(rc RenderContext, t kit.Tokens, spec viewsv1.FormSpec, dirty bool) {
+	p := t.Palette
 	r := t.Ruler
 	submitLabel := spec.SubmitLabel
 	if submitLabel == "" {
@@ -183,7 +186,9 @@ func renderFormFooter(rc RenderContext, t kit.Tokens, spec viewsv1.FormSpec, dir
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(float32(r.PanelRadius)),
-		s.Padding(float32(r.PanelRadius), 0, 0, 0),
+		s.Padding(12, 0, 0, 0),
+		s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
 		s.NoShrink(true),
 	)
 	footer.Children(func() {
@@ -321,6 +326,7 @@ func renderEditorDiagnosticsBar(t kit.Tokens, diags []viewsv1.EditorDiagnostic) 
 		s.NoShrink(true),
 	)
 	bar.Children(func() {
+		kit.MicroLabel(t, "Diagnostics")
 		limit := min(len(diags), 5)
 		for i := 0; i < limit; i++ {
 			d := diags[i]

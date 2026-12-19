@@ -479,12 +479,21 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 
 		r := t.Ruler
 		p := t.Palette
+		sep := float32(r.PanelSeparatorWidth)
 
-		ui.Text("Artifact Viewer & Reproducibility").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Padding(0, 0, 8, 0),
+			s.BorderWidth(0, 0, sep, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Text("Artifact Viewer & Reproducibility").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+		})
 
 		if lastErr != "" {
 			kit.Badge(kit.BadgeProps{
@@ -501,22 +510,34 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 		} else {
+			metaText := fmt.Sprintf("%s  |  %dx%d px  |  %d bytes", art.ArtifactID, art.WidthPx, art.HeightPx, art.FileBytes)
 			ui.Column().Label("Artifact Preview Card").Style(
 				s.Width(s.Fill),
-				s.Gap(float32(r.ControlRadius)),
-				s.Padding(float32(r.PanelRadius)),
-				s.Radius(float32(r.ControlRadius)+1),
+				s.Gap(8),
+				s.Padding(10, 12),
+				s.Radius(kit.RadiusMD),
 				s.Background(kit.Color(p.Raw.Background)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Wrap(true),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(0, 0, 6, 0),
+					s.BorderWidth(0, 0, sep, 0),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					kit.MicroLabel(t, "Artifact Preview")
 					kit.Badge(kit.BadgeProps{
 						Tokens: t,
 						Text:   strings.ToUpper(string(art.Format)),
 						Tone:   kit.BadgeAccent,
 					})
 					kit.TabularText(
-						fmt.Sprintf("%s  |  %dx%d px  |  %d bytes", art.ArtifactID, art.WidthPx, art.HeightPx, art.FileBytes),
-						kit.ApplyUIFont(t.UIFont),
+						metaText,
+						kit.MonoMicroAttrs(t, metaText),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
 				})
@@ -531,12 +552,14 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 						s.Height(min(float32(max(art.HeightPx, 80)), 280)),
 					)
 				}
-				kit.TabularText(
-					fmt.Sprintf("SHA-256: %s", art.SHA256),
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+					kit.MicroLabel(t, "SHA-256")
+					kit.TabularText(
+						art.SHA256,
+						kit.MonoMicroAttrs(t, art.SHA256),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				})
 			})
 		}
 
@@ -550,15 +573,26 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 		}
 		ui.Column().Label("Reproducible Command Panel").Style(
 			s.Width(s.Fill),
-			s.Gap(6),
-			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)+1),
+			s.Gap(8),
+			s.Padding(10, 12),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("Reproduce Run "+repro.RunID).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Padding(0, 0, 6, 0),
+				s.BorderWidth(0, 0, sep, 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				kit.MicroLabel(t, "Reproduce Run")
+				kit.TabularText(
+					repro.RunID,
+					kit.MonoMicroAttrs(t, repro.RunID),
 					s.TextColor(kit.Color(p.TextMain)),
 				)
 				if repro.SnapshotRef != "" {
@@ -580,17 +614,31 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 					},
 				})
 			})
-			kit.TabularText(
-				fmt.Sprintf("Interpreter: %s  |  Freeze: %s", repro.Env.InterpreterPath, repro.Env.PackagesFreezeHash),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.MinWidth(140), s.Grow(1), s.Gap(2)).Children(func() {
+					kit.MicroLabel(t, "Interpreter")
+					ui.Text(repro.Env.InterpreterPath).TruncateStart().Style(
+						kit.MonoMicroAttrs(t, repro.Env.InterpreterPath),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+					)
+				})
+				ui.Column().Style(s.MinWidth(140), s.Grow(1), s.Gap(2)).Children(func() {
+					kit.MicroLabel(t, "Freeze Hash")
+					kit.TabularText(
+						repro.Env.PackagesFreezeHash,
+						kit.MonoMicroAttrs(t, repro.Env.PackagesFreezeHash),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				})
+			})
 			ui.Box().Style(
 				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Radius(float32(r.ControlRadius)+1),
+				s.Padding(10, 12),
+				s.Radius(kit.RadiusMD),
 				s.Background(kit.Color(p.Raw.Background)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
 				s.Overflow(s.Scroll),
 			).Children(func() {
 				ui.Text(repro.CopyableScript).Style(

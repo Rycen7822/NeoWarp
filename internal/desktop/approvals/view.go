@@ -121,8 +121,7 @@ func Panel(props Props) ui.Element {
 					renderHeaderCount(t, len(items), fmt.Sprintf("%d pending", len(items)), "Pending approvals count", pendingBadgeTone(items))
 					if len(items) == 0 && len(grants) == 0 {
 						ui.Text("\u00b7").Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							kit.MonoMicroAttrs(t, "\u00b7"),
 							s.TextColor(kit.Color(p.TextHint)),
 							s.NoWrap(true),
 						)
@@ -235,8 +234,7 @@ func renderHeaderCount(t kit.Tokens, count int, text, label string, tone kit.Bad
 	}
 	kit.TabularText(
 		text,
-		kit.ApplyUIFont(t.UIFont),
-		s.FontSize(kit.CompactFontSize(t.UIFont)),
+		kit.MonoMicroAttrs(t, text),
 		s.TextColor(kit.Color(t.Palette.TextSub)),
 	).Label(label)
 }
@@ -293,8 +291,8 @@ func renderPendingQueue(
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
 						s.Gap(gapMd),
-						s.Padding(7, gapMd),
-						s.Radius(float32(r.ControlRadius)+1),
+						s.Padding(6, 10),
+						s.Radius(kit.RadiusSM),
 						s.Background(bg),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06))),
@@ -326,8 +324,7 @@ func renderPendingQueue(
 							)
 							if it.StepID != "" {
 								ui.Text(it.StepID).Style(
-									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(kit.CompactFontSize(t.UIFont)),
+									kit.MonoMicroAttrs(t, it.StepID),
 									s.TextColor(kit.Color(p.TextSub)),
 									s.SingleLine(true),
 								)
@@ -354,8 +351,10 @@ func renderSelectedDetail(
 ) {
 	r := t.Ruler
 	p := t.Palette
+	sep := float32(r.PanelSeparatorWidth)
 	gapSm := float32(r.ControlRadius)
 	gapMd := float32(r.PanelRadius)
+	costText := FormatCostSummary(item.CumulativeCostUSD, item.EstimatedCostUSD)
 
 	ui.Column().
 		Role(ui.RoleRegion).
@@ -364,9 +363,9 @@ func renderSelectedDetail(
 			s.Width(s.Fill),
 			s.Gap(12),
 			s.Padding(14),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderWidth(sep),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.NoShrink(true),
 		).
@@ -390,32 +389,20 @@ func renderSelectedDetail(
 					)
 				})
 				kit.TabularText(
-					FormatCostSummary(item.CumulativeCostUSD, item.EstimatedCostUSD),
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					costText,
+					kit.MonoMicroAttrs(t, costText),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(gapSm)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 				if item.Summary != "" {
 					ui.Text(item.Summary).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
 				}
-				meta := "Run: " + item.RunID
-				if item.WorktreeRoot != "" {
-					meta += "  ·  Worktree: " + kit.ElidePathStart(item.WorktreeRoot, 48)
-				}
-				if item.TargetBranch != "" {
-					meta += "  ·  Branch: " + item.TargetBranch
-				}
-				ui.Text(meta).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				renderApprovalMetadataGrid(t, item)
 				if item.Level == policy.LevelL3 {
 					errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 					ui.Text("L3 actions require explicit single-use human approval.").Style(
@@ -475,11 +462,60 @@ func renderSelectedDetail(
 		})
 }
 
+func renderApprovalMetadataGrid(t kit.Tokens, item RequestItem) {
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+
+	type kv struct {
+		key   string
+		value string
+		elide bool
+	}
+	entries := []kv{{key: "Run", value: item.RunID}}
+	if item.StepID != "" {
+		entries = append(entries, kv{key: "Step", value: item.StepID})
+	}
+	if item.TargetBranch != "" {
+		entries = append(entries, kv{key: "Branch", value: item.TargetBranch})
+	}
+	if item.WorktreeRoot != "" {
+		entries = append(entries, kv{key: "Worktree", value: kit.ElidePathStart(item.WorktreeRoot, 48), elide: true})
+	}
+
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Wrap(true),
+		s.Gap(12),
+		s.Padding(8, 0, 0, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		for _, entry := range entries {
+			e := entry
+			ui.Column().Style(s.MinWidth(116), s.Grow(1), s.Gap(2)).Children(func() {
+				kit.MicroLabel(t, e.key)
+				if e.elide {
+					ui.Text(e.value).TruncateStart().Style(
+						kit.MonoMicroAttrs(t, e.value),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+					)
+				} else {
+					kit.TabularText(
+						e.value,
+						kit.MonoMicroAttrs(t, e.value),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				}
+			})
+		}
+	})
+}
+
 func renderInvalidationWarnings(t kit.Tokens, reasons []policy.InvalidationReason) {
 	r := t.Ruler
 	p := t.Palette
 	gapSm := float32(r.ControlRadius)
-	gapMd := float32(r.PanelRadius)
 
 	warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface2, theme.MinContrastText)
 	ui.Column().
@@ -488,9 +524,11 @@ func renderInvalidationWarnings(t kit.Tokens, reasons []policy.InvalidationReaso
 		Style(
 			s.Width(s.Fill),
 			s.Gap(gapSm),
-			s.Padding(gapMd),
-			s.Radius(float32(r.ControlRadius)+1),
+			s.Padding(10, 12),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(p.StatusWarning).Alpha(0.45)),
 		).
 		Children(func() {
 			ui.Text("Prior Approval Grant Invalidated").Style(
@@ -513,24 +551,20 @@ func renderCommandPreview(t kit.Tokens, cmdText string) {
 	r := t.Ruler
 	p := t.Palette
 	gapSm := float32(r.ControlRadius)
-	gapMd := float32(r.PanelRadius)
 
 	ui.Column().
 		Role(ui.RoleRegion).
 		Label("Command preview").
 		Style(s.Width(s.Fill), s.Gap(gapSm)).
 		Children(func() {
-			ui.Text("Command Preview").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			kit.MicroLabel(t, "Command Preview")
 			ui.Box().Style(
 				s.Width(s.Fill),
-				s.Padding(gapMd),
-				s.Radius(float32(r.ControlRadius)+1),
+				s.Padding(10, 12),
+				s.Radius(kit.RadiusMD),
 				s.Background(kit.Color(p.Raw.Background)),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
 				ui.Text(cmdText).Style(
 					kit.ApplyTerminalFont(t.TerminalFont),
@@ -552,17 +586,14 @@ func renderDiffPreview(t kit.Tokens, diffText string) {
 		Label("Diff preview").
 		Style(s.Width(s.Fill), s.Gap(gapSm)).
 		Children(func() {
-			ui.Text("Diff Preview").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			kit.MicroLabel(t, "Diff Preview")
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.MaxHeight(220),
-				s.Radius(float32(r.ControlRadius)+1),
+				s.Radius(kit.RadiusMD),
 				s.Background(kit.Color(p.Raw.Background)),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
 				s.Overflow(s.Scroll),
 			).Children(func() {
 				for _, line := range lines {
@@ -627,15 +658,18 @@ func renderActiveGrantsSection(
 			)
 			for _, grant := range grants {
 				g := grant
+				usesText := fmt.Sprintf("uses:%d", g.UsedCount)
 				ui.Row().
 					Style(
 						s.Width(s.Fill),
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
 						s.Gap(gapMd),
-						s.Padding(7, gapMd),
-						s.Radius(float32(r.ControlRadius)+1),
+						s.Padding(7, 10),
+						s.Radius(kit.RadiusSM),
 						s.Background(kit.Color(p.Surface1)),
+						s.BorderWidth(float32(r.PanelSeparatorWidth)),
+						s.BorderColor(kit.Color(p.Outline)),
 					).
 					Children(func() {
 						ui.Row().Style(
@@ -663,9 +697,8 @@ func renderActiveGrantsSection(
 								})
 							}
 							kit.TabularText(
-								fmt.Sprintf("uses:%d", g.UsedCount),
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								usesText,
+								kit.MonoMicroAttrs(t, usesText),
 								s.TextColor(kit.Color(p.TextSub)),
 							)
 						})

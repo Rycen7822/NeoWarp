@@ -746,7 +746,6 @@ func Panel(props PanelProps) ui.Element {
 		pathMax = 48
 	}
 
-	gapS := float32(r.ControlRadius)
 	gapM := float32(r.PanelRadius)
 
 	root := ui.Column().Role(ui.RoleRegion).Label(title).Style(
@@ -764,8 +763,8 @@ func Panel(props PanelProps) ui.Element {
 			s.Height(float32(r.PanelHeaderHeight)),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(0, 8, 0, 12),
+			s.Gap(8),
+			s.Padding(0, 10, 0, 14),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
@@ -827,8 +826,7 @@ func Panel(props PanelProps) ui.Element {
 							ui.Text(base).TruncateStart().Style(baseStyle)
 							if parent != "" {
 								ui.Text(parent).TruncateStart().Style(
-									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(kit.CompactFontSize(t.UIFont)),
+									kit.MonoMicroAttrs(t, parent),
 									s.TextColor(kit.Color(p.TextSub)),
 									s.SingleLine(true),
 									s.Grow(1),
@@ -841,7 +839,7 @@ func Panel(props PanelProps) ui.Element {
 				})
 			})
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
 					renderIconAction(t, 13, "Zoom out", icons.Minus, false, func() {
 						st.ZoomOut()
@@ -852,29 +850,30 @@ func Panel(props PanelProps) ui.Element {
 							return
 						}
 						ui.Untrack(func() struct{} {
+							zoomText := fmt.Sprintf("%.0f%%", z*100)
 							ui.Row().
 								Focusable().
 								Role(ui.RoleButton).
 								Label("Reset zoom").
 								Tooltip("Reset zoom to 100%").
 								Style(
-									s.Height(24),
-									s.Padding(0, 6),
+									s.Height(26),
+									s.Padding(0, 7),
 									s.Align(s.Center),
-									s.Radius(float32(r.ControlRadius)),
+									s.Justify(s.Center),
+									s.Radius(kit.RadiusSM),
 									s.Background(kit.Color(p.TextMain).Alpha(0.06)),
 									s.Cursor(s.CursorPointer),
 									s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.10))),
+									s.Pressed(s.Background(kit.Color(p.TextMain).Alpha(0.14))),
 									s.NoShrink(true),
 									kit.FocusRingShadow(t),
 								).
 								OnClick(func() { st.ResetZoom() }).
 								Children(func() {
 									kit.TabularText(
-										fmt.Sprintf("%.0f%%", z*100),
-										kit.ApplyUIFont(t.UIFont),
-										s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 11)),
-										s.FontWeight(s.Medium),
+										zoomText,
+										kit.MonoMicroAttrs(t, zoomText),
 										s.TextColor(kit.Color(p.TextMain)),
 									)
 								})
@@ -885,9 +884,9 @@ func Panel(props PanelProps) ui.Element {
 						st.ZoomIn()
 					})
 					ui.Box().Style(
-						s.Width(1),
-						s.Height(14),
-						s.Margin(0, 3),
+						s.Width(float32(r.PanelSeparatorWidth)),
+						s.Height(16),
+						s.Margin(0, 4),
 						s.Background(kit.Color(p.Outline)),
 						s.NoShrink(true),
 					)
@@ -951,9 +950,9 @@ func Panel(props PanelProps) ui.Element {
 						ui.Row().Label("Large file notice").Style(
 							s.Width(s.Fill),
 							s.Align(s.Center),
-							s.Gap(gapM),
-							s.Padding(gapS, gapM),
-							s.Background(kit.Color(p.Surface2)),
+							s.Gap(8),
+							s.Padding(6, 14),
+							s.Background(kit.Color(p.Surface1)),
 							s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 							s.BorderColor(kit.Color(p.Outline)),
 							s.NoShrink(true),
@@ -965,7 +964,7 @@ func Panel(props PanelProps) ui.Element {
 								Tabular: true,
 							})
 							ui.Text(func() string { return st.metaSig.Get() }).Style(
-								kit.ApplyUIFont(t.UIFont),
+								kit.MonoMicroAttrs(t, "0"),
 								s.TextColor(kit.Color(p.TextSub)),
 								s.SingleLine(true),
 							)
@@ -1073,10 +1072,10 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 	).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.MaxWidth(340),
+			s.MaxWidth(360),
 			s.Gap(8),
 			s.Padding(16),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.StatusError).Alpha(0.55)),
@@ -1103,9 +1102,9 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 				)
 			}
 			if filePath != "" {
-				ui.Text(kit.ElidePathStart(filePath, 56)).TruncateStart().Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+				elided := kit.ElidePathStart(filePath, 56)
+				ui.Text(elided).TruncateStart().Style(
+					kit.MonoMicroAttrs(t, elided),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 				)
@@ -1129,6 +1128,7 @@ func renderIconAction(t kit.Tokens, glyphSize float32, label, iconName string, a
 		OnClick:    onClick,
 		Content:    func() { icons.Render(iconName, glyphSize) },
 	}).Style(
+		s.Radius(kit.RadiusSM),
 		s.Hover(s.TextColor(kit.Color(t.Palette.TextMain))),
 		kit.FocusRing(t),
 	)

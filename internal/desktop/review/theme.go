@@ -59,18 +59,14 @@ func renderCompactDiffStats(t kit.Tokens, bg theme.RGBA, added, removed int) {
 		if added > 0 {
 			kit.TabularText(
 				kit.FormatDiffAddition(added),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
+				kit.MonoMicroAttrs(t, "+0"),
 				s.TextColor(kit.Color(addFg)),
 			)
 		}
 		if removed > 0 {
 			kit.TabularText(
 				kit.FormatDiffDeletion(removed),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
+				kit.MonoMicroAttrs(t, "+0"),
 				s.TextColor(kit.Color(delFg)),
 			)
 		}
@@ -120,8 +116,7 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 				labelText := fmt.Sprintf("Expand %d unmodified lines", ds.Lines)
 				kit.TabularText(
 					labelText,
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					kit.MonoMicroAttrs(t, labelText),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
@@ -141,6 +136,7 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 			ui.Text(hdr).Style(
 				kit.ApplyTerminalFont(t.TerminalFont),
 				s.FontSize(monoSize),
+				kit.TabularStyle(),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.SingleLine(true),
 			)

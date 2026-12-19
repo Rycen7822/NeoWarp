@@ -268,9 +268,9 @@ func View(props Props) ui.Element {
 		colors := ResolveChartColors(t.Palette)
 		return s.Of(
 			s.Width(s.Fill),
-			s.Gap(8),
-			s.Padding(12),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Gap(10),
+			s.Padding(14),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(colors.Background)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(colors.Border)),
@@ -379,12 +379,11 @@ func renderHeaderAndLegend(t kit.Tokens, layout ChartLayout) {
 					ui.Box().Style(
 						s.Width(legendSwatchDIP),
 						s.Height(legendSwatchDIP),
-						s.Radius(float32(r.ControlRadius)/2),
+						s.Radius(kit.RadiusXS),
 						s.Background(kit.Color(entry.Color)),
 					)
 					ui.Text(entry.Label).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						kit.MonoMicroAttrs(t, entry.Label),
 						s.TextColor(kit.Color(layout.Colors.SubText)),
 						s.NoWrap(true),
 					)
@@ -396,11 +395,14 @@ func renderHeaderAndLegend(t kit.Tokens, layout ChartLayout) {
 
 func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 	r := t.Ruler
+	sep := float32(r.PanelSeparatorWidth)
 	canvasBox := ui.Box().Label(layout.Title+" Canvas").Style(
 		s.Width(layout.Width),
 		s.Height(layout.Height),
 		s.Background(kit.Color(layout.Colors.PlotBackground)),
-		s.Radius(float32(r.ControlRadius)+1),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(layout.Colors.Border)),
+		s.Radius(kit.RadiusMD),
 	)
 
 	canvasBox.Draw(func(p *ui.Painter, box ui.Rect) {
@@ -417,14 +419,16 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Gap(float32(r.PanelRadius)),
+		s.Wrap(true),
+		s.Gap(8),
 	).Children(func() {
 		xDesc := formatAxisCaption(layout.XAxis)
 		yDesc := formatAxisCaption(layout.YAxis)
+		axisText := fmt.Sprintf("X: %s  |  Y: %s", xDesc, yDesc)
+		kit.MicroLabel(t, "Axes")
 		kit.TabularText(
-			fmt.Sprintf("X: %s  |  Y: %s", xDesc, yDesc),
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			axisText,
+			kit.MonoMicroAttrs(t, axisText),
 			s.TextColor(kit.Color(layout.Colors.TickText)),
 		)
 	})
@@ -437,9 +441,9 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 		}
 		ui.Column().Label("Chart Hover Tooltip").Style(
 			s.Padding(6, 10),
-			s.Radius(float32(r.ControlRadius)+1),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(layout.Colors.TooltipBg)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderWidth(sep),
 			s.BorderColor(kit.Color(layout.Colors.TooltipBorder)),
 			kit.PopoverShadow(t.Palette),
 			s.Gap(2),
@@ -453,8 +457,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 			for _, line := range hit.TooltipLines {
 				kit.TabularText(
 					line,
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					kit.MonoMicroAttrs(t, line),
 					s.TextColor(kit.Color(layout.Colors.SubText)),
 				)
 			}
@@ -473,14 +476,27 @@ func renderArtifactFallbackCard(
 		return
 	}
 	r := t.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	dimsText := fmt.Sprintf("%dx%d px  |  %d bytes", fb.WidthPx, fb.HeightPx, fb.ByteSize)
 	ui.Column().Label("Artifact Fallback Card").Style(
 		s.Width(s.Fill),
-		s.Gap(float32(r.ControlRadius)),
-		s.Padding(float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)+1),
+		s.Gap(8),
+		s.Padding(10, 12),
+		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(layout.Colors.PlotBackground)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(layout.Colors.Border)),
 	).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(0, 0, 6, 0),
+			s.BorderWidth(0, 0, sep, 0),
+			s.BorderColor(kit.Color(layout.Colors.Border)),
+		).Children(func() {
+			kit.MicroLabel(t, "Static Fallback")
 			kit.Badge(kit.BadgeProps{
 				Tokens:  t,
 				Text:    string(fb.Format),
@@ -488,8 +504,8 @@ func renderArtifactFallbackCard(
 				Tabular: true,
 			})
 			kit.TabularText(
-				fmt.Sprintf("%dx%d px  |  %d bytes", fb.WidthPx, fb.HeightPx, fb.ByteSize),
-				kit.ApplyUIFont(t.UIFont),
+				dimsText,
+				kit.MonoMicroAttrs(t, dimsText),
 				s.TextColor(kit.Color(layout.Colors.SubText)),
 			)
 		})
@@ -508,16 +524,24 @@ func renderArtifactFallbackCard(
 			)
 		}
 		if fb.Reason != "" {
-			ui.Text("Reason: "+fb.Reason).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(layout.Colors.SubText)),
-			)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+				kit.MicroLabel(t, "Reason")
+				ui.Text(fb.Reason).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(layout.Colors.SubText)),
+				)
+			})
 		}
-		kit.TabularText(
-			fmt.Sprintf("Path: %s  |  SHA-256: %s", fb.Path, fb.SHA256),
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(layout.Colors.TickText)),
-		)
+		metaText := fmt.Sprintf("%s  |  %s", fb.Path, fb.SHA256)
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+			kit.MicroLabel(t, "Artifact")
+			kit.TabularText(
+				metaText,
+				kit.MonoMicroAttrs(t, metaText),
+				s.TextColor(kit.Color(layout.Colors.TickText)),
+			)
+		})
 	})
 }
 

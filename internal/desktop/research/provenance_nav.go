@@ -592,12 +592,21 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 
 		r := t.Ruler
 		p := t.Palette
+		sep := float32(r.PanelSeparatorWidth)
 
-		ui.Text("Provenance & Literature Navigator").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Padding(0, 0, 8, 0),
+			s.BorderWidth(0, 0, sep, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Text("Provenance & Literature Navigator").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+		})
 
 		if notice != "" {
 			tone := kit.BadgeSuccess
@@ -619,24 +628,40 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			return
 		}
 
-		ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
-			kit.Badge(kit.BadgeProps{
-				Tokens: t,
-				Text:   string(sel.Selected.Kind),
-				Tone:   kit.BadgeAccent,
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Gap(12),
+			s.Padding(0, 0, 8, 0),
+			s.BorderWidth(0, 0, sep, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Column().Style(s.MinWidth(150), s.Grow(1), s.Gap(3)).Children(func() {
+				kit.MicroLabel(t, "Selected Node")
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					kit.Badge(kit.BadgeProps{
+						Tokens: t,
+						Text:   string(sel.Selected.Kind),
+						Tone:   kit.BadgeAccent,
+					})
+					ui.Text(sel.Title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				})
 			})
-			ui.Text(sel.Title).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			if sel.Detail != "" {
+				ui.Column().Style(s.MinWidth(150), s.Grow(1), s.Gap(3)).Children(func() {
+					kit.MicroLabel(t, "Summary")
+					ui.Text(sel.Detail).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				})
+			}
 		})
-		if sel.Detail != "" {
-			ui.Text(sel.Detail).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
-		}
 
 		renderLinkStrip(state, t, "Upstream Lineage", sel.Upstream)
 		renderLinkStrip(state, t, "Downstream Links", sel.Downstream)
@@ -644,23 +669,51 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 		if len(sel.HypothesisChain) > 0 {
 			ui.Column().Label("Hypothesis Lineage").Style(
 				s.Width(s.Fill),
-				s.Gap(float32(r.ControlRadius)),
-				s.Padding(float32(r.PanelRadius)),
-				s.Radius(float32(r.ControlRadius)),
+				s.Gap(6),
+				s.Padding(10, 12),
+				s.Radius(kit.RadiusMD),
 				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				ui.Text("Hypothesis Ancestry (Frozen Criteria)").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				for _, hyp := range sel.HypothesisChain {
+				kit.MicroLabel(t, "Hypothesis Ancestry (Frozen Criteria)")
+				for i, hyp := range sel.HypothesisChain {
 					h := hyp
-					ui.Text(fmt.Sprintf("%s: %s (%d frozen criteria)",
-						h.ID, h.Statement, len(h.AcceptanceCriteria))).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					topBorder := float32(0)
+					topPad := float32(0)
+					if i > 0 {
+						topBorder = sep
+						topPad = 6
+					}
+					criteriaText := fmt.Sprintf("%d frozen criteria", len(h.AcceptanceCriteria))
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Padding(topPad, 0, 0, 0),
+						s.BorderWidth(topBorder, 0, 0, 0),
+						s.BorderColor(kit.Color(p.Outline)),
+					).Children(func() {
+						kit.TabularText(
+							h.ID,
+							kit.MonoMicroAttrs(t, h.ID),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.NoShrink(true),
+						)
+						ui.Text(h.Statement).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+						kit.TabularText(
+							criteriaText,
+							kit.MonoMicroAttrs(t, criteriaText),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.NoShrink(true),
+						)
+					})
 				}
 			})
 		}
@@ -668,27 +721,49 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 		if len(sel.OutgoingEvidence) > 0 || len(sel.IncomingEvidence) > 0 {
 			ui.Column().Label("Literature & Evidence Links").Style(
 				s.Width(s.Fill),
-				s.Gap(float32(r.ControlRadius)),
-				s.Padding(float32(r.PanelRadius)),
-				s.Radius(float32(r.ControlRadius)),
+				s.Gap(6),
+				s.Padding(10, 12),
+				s.Radius(kit.RadiusMD),
 				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				ui.Text("Bidirectional Evidence & Literature").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
+				kit.MicroLabel(t, "Bidirectional Evidence & Literature")
 				for _, e := range sel.OutgoingEvidence {
-					ui.Text(fmt.Sprintf("-> [%s] %s", e.Link.Relation, e.PeerLabel)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
+					relTag := fmt.Sprintf("-> [%s]", e.Link.Relation)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						kit.TabularText(
+							relTag,
+							kit.MonoMicroAttrs(t, relTag),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.NoShrink(true),
+						)
+						ui.Text(e.PeerLabel).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+					})
 				}
 				for _, e := range sel.IncomingEvidence {
-					ui.Text(fmt.Sprintf("<- [%s] %s", e.Link.Relation, e.PeerLabel)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					relTag := fmt.Sprintf("<- [%s]", e.Link.Relation)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						kit.TabularText(
+							relTag,
+							kit.MonoMicroAttrs(t, relTag),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.NoShrink(true),
+						)
+						ui.Text(e.PeerLabel).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+					})
 				}
 			})
 		}
@@ -707,14 +782,8 @@ func renderLinkStrip(state *ProvenanceNavState, t kit.Tokens, title string, refs
 		return
 	}
 	r := t.Ruler
-	p := t.Palette
 	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
-		ui.Text(title+":").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		kit.MicroLabel(t, title)
 		for _, node := range refs {
 			target := node
 			kit.Button(kit.ButtonProps{
@@ -738,15 +807,26 @@ func renderProvenanceSubpanel(
 ) {
 	r := t.Ruler
 	p := t.Palette
+	sep := float32(r.PanelSeparatorWidth)
 	ui.Column().Label(label).Style(
 		s.Grow(1),
 		s.MinWidth(240),
-		s.Gap(float32(r.ControlRadius)),
-		s.Padding(float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)+1),
+		s.Gap(8),
+		s.Padding(10, 12),
+		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(p.Surface2)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
-		ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Align(s.Center),
+			s.Gap(float32(r.ControlRadius)),
+			s.Padding(0, 0, 6, 0),
+			s.BorderWidth(0, 0, sep, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: badgeText, Tone: badgeTone})
 			ui.Text(title).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -765,11 +845,19 @@ func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 		t, "ExperimentalObservation Panel", "EMPIRICAL FACT", model.Title, kit.BadgeSuccess,
 		func() {
 			for _, obs := range model.Observations {
-				ui.Text(fmt.Sprintf("[%s | %s | run=%s] %s", obs.ID, obs.SourceKind, obs.RunID, obs.Fact)).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
+				meta := fmt.Sprintf("[%s | %s | run=%s]", obs.ID, obs.SourceKind, obs.RunID)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					kit.TabularText(
+						meta,
+						kit.MonoMicroAttrs(t, meta),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					ui.Text(obs.Fact).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				})
 			}
 		},
 	)
@@ -781,18 +869,24 @@ func renderInterpretationPanel(t kit.Tokens, model InterpretationPanelModel) {
 		t, "ModelInterpretation Panel", "MODEL INTERPRETATION", model.Title, kit.BadgeAccent,
 		func() {
 			for _, interp := range model.Interpretations {
-				kit.TabularText(
-					fmt.Sprintf("[%s | %s | conf=%.0f%%] %s",
-						interp.ID, interp.Author, interp.Confidence*100, interp.Claim),
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				ui.Text(interp.Reasoning).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				meta := fmt.Sprintf("[%s | %s | conf=%.0f%%]", interp.ID, interp.Author, interp.Confidence*100)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					kit.TabularText(
+						meta,
+						kit.MonoMicroAttrs(t, meta),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					ui.Text(interp.Claim).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+					ui.Text(interp.Reasoning).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				})
 			}
 		},
 	)

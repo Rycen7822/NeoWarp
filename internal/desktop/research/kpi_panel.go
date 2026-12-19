@@ -219,12 +219,26 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 
 		r := t.Ruler
 		p := t.Palette
+		sep := float32(r.PanelSeparatorWidth)
 
-		ui.Text("Research KPIs").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(8),
+			s.Padding(0, 0, 8, 0),
+			s.BorderWidth(0, 0, sep, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Text("Research KPIs").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			if hasData && len(cards) > 0 {
+				kit.MicroLabel(t, fmt.Sprintf("%d metrics", len(cards)))
+			}
+		})
 
 		if !hasData || len(cards) == 0 {
 			ui.Text("No KPI telemetry recorded yet").Style(
@@ -243,19 +257,16 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 				c := card
 				valFg := kpiValueColor(p, c.Tone)
 				ui.Column().Label("KPI "+string(c.Key)).Style(
-					s.MinWidth(140),
+					s.MinWidth(148),
 					s.Grow(1),
 					s.Gap(4),
 					s.Padding(10, 12),
-					s.Radius(float32(r.ControlRadius)+1),
+					s.Radius(kit.RadiusMD),
 					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(sep),
+					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
-					ui.Text(c.Title).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					kit.MicroLabel(t, c.Title)
 					kit.TabularText(
 						c.ValueText,
 						kit.ApplyUIFont(t.UIFont),
@@ -265,8 +276,7 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 					)
 					kit.TabularText(
 						c.DetailText,
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						kit.MonoMicroAttrs(t, c.DetailText),
 						s.TextColor(kit.Color(p.TextSub)),
 					)
 				})

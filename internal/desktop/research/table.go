@@ -747,6 +747,8 @@ func RenderTable(state *TableState) ui.Element {
 
 		r := t.Ruler
 		p := t.Palette
+		sep := float32(r.PanelSeparatorWidth)
+		rangeText := fmt.Sprintf("Showing %d\u2013%d of %d rows", start, end, total)
 
 		ui.Row().Style(
 			s.Width(s.Fill),
@@ -760,9 +762,8 @@ func RenderTable(state *TableState) ui.Element {
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 			kit.TabularText(
-				fmt.Sprintf("Showing %d\u2013%d of %d rows", start, end, total),
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				rangeText,
+				kit.MonoMicroAttrs(t, rangeText),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 			if baselineID != "" {
@@ -776,46 +777,36 @@ func RenderTable(state *TableState) ui.Element {
 
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Radius(float32(r.ControlRadius)+1),
+			s.Radius(kit.RadiusMD),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.Background(kit.Color(p.Raw.Background)),
 			s.Overflow(s.Scroll),
 		).Children(func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
+				s.Align(s.Center),
 				s.Gap(8),
-				s.Padding(6, 10),
+				s.Padding(7, 10),
 				s.Background(kit.Color(p.Surface2)),
-				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+				s.BorderWidth(0, 0, sep, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				ui.Text("Run").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Width(130),
-					s.NoShrink(true),
-				)
+				kit.MicroLabel(t, "Run", s.Width(130), s.NoShrink(true))
 				for _, col := range cols {
 					headerText := col.Label
 					if col.Unit != "" {
 						headerText = fmt.Sprintf("%s (%s)", col.Label, col.Unit)
 					}
-					ui.Text(headerText).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextSub)),
+					ui.Row().Style(
 						s.Width(120),
 						s.NoShrink(true),
-					)
+						s.Justify(s.End),
+					).Children(func() {
+						kit.MicroLabel(t, headerText)
+					})
 				}
-				ui.Text("Flags").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Grow(1),
-				)
+				kit.MicroLabel(t, "Flags", s.Grow(1))
 			})
 
 			for _, rv := range visible {
@@ -828,9 +819,9 @@ func RenderTable(state *TableState) ui.Element {
 					s.Width(s.Fill),
 					s.Align(s.Center),
 					s.Gap(8),
-					s.Padding(6, 10),
+					s.Padding(7, 10),
 					s.Background(kit.Color(rowBg)),
-					s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+					s.BorderWidth(0, 0, sep, 0),
 					s.BorderColor(kit.Color(p.Outline)),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(kit.Color(p.Surface2))),
@@ -840,8 +831,7 @@ func RenderTable(state *TableState) ui.Element {
 				}).Children(func() {
 					kit.TabularText(
 						rowView.Row.RunID,
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						kit.MonoMicroAttrs(t, rowView.Row.RunID),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.Width(130),
 						s.NoShrink(true),
@@ -849,22 +839,26 @@ func RenderTable(state *TableState) ui.Element {
 					for _, col := range cols {
 						cd, ok := rowView.Cells[col.Key]
 						if !ok {
-							kit.TabularText(
-								"\u2014",
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.TextColor(kit.Color(p.TextHint)),
+							ui.Row().Style(
 								s.Width(120),
 								s.NoShrink(true),
-							)
+								s.Justify(s.End),
+							).Children(func() {
+								kit.TabularText(
+									"\u2014",
+									kit.MonoMicroAttrs(t, "\u2014"),
+									s.TextColor(kit.Color(p.TextHint)),
+								)
+							})
 							continue
 						}
 						bg, fg := DeltaColors(p, cd.DeltaTone)
 						ui.Column().Style(
 							s.Width(120),
 							s.NoShrink(true),
-							s.Padding(2, 5),
-							s.Radius(float32(r.ControlRadius)),
+							s.Align(s.End),
+							s.Padding(2, 6),
+							s.Radius(kit.RadiusSM),
 							s.Background(kit.Color(bg)),
 						).Children(func() {
 							valCol := p.TextMain
@@ -873,15 +867,13 @@ func RenderTable(state *TableState) ui.Element {
 							}
 							kit.TabularText(
 								cd.ValueText,
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								kit.MonoMicroAttrs(t, cd.ValueText),
 								s.TextColor(kit.Color(valCol)),
 							)
 							if cd.DeltaText != "" {
 								kit.TabularText(
 									cd.DeltaText,
-									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 11)),
+									kit.MonoMicroAttrs(t, cd.DeltaText),
 									s.TextColor(kit.Color(fg)),
 								)
 							}

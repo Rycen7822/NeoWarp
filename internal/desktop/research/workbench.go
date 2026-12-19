@@ -425,7 +425,7 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 					ui.Box().Style(
 						s.Width(s.Fill),
 						s.Height(2),
-						s.Radius(1),
+						s.Radius(0),
 						s.Background(indicator),
 					)
 				})
@@ -464,8 +464,8 @@ func renderSurfacePanel(
 		return s.Of(
 			s.Width(s.Fill),
 			s.Gap(gap),
-			s.Padding(12),
-			s.Radius(float32(r.ControlRadius)+3),
+			s.Padding(14),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),

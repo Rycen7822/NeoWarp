@@ -153,7 +153,7 @@ func renderMissingNotice(tokens kit.Tokens, msg string) ui.Element {
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(kit.Color(p.Outline)),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(kit.RadiusMD),
 	)
 	box.Children(func() {
 		ui.Text(msg).Style(
