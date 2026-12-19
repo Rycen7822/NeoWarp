@@ -166,10 +166,10 @@ func TestWorkspaceForegroundPTYJobObjectLifecycle(t *testing.T) {
 	}
 	job := sess.Job()
 	if job == nil {
-		t.Fatal("expected foreground PTY session to own a ProcessJob")
+		t.Fatal("expected foreground PTY session to own a procutil.Job")
 	}
 	if job.Closed() {
-		t.Fatal("ProcessJob prematurely closed while tab is open")
+		t.Fatal("procutil.Job prematurely closed while tab is open")
 	}
 	term := sess.Terminal()
 
@@ -177,7 +177,7 @@ func TestWorkspaceForegroundPTYJobObjectLifecycle(t *testing.T) {
 		t.Fatalf("CloseTab foreground PTY: %v", err)
 	}
 	if !job.Closed() {
-		t.Fatal("ProcessJob was not closed when tab closed")
+		t.Fatal("procutil.Job was not closed when tab closed")
 	}
 	if d := term.Diagnostics(); d.ActiveNativeHandles != 0 || !d.Closed {
 		t.Fatalf("foreground PTY terminal retained handles after CloseTab: %+v", d)

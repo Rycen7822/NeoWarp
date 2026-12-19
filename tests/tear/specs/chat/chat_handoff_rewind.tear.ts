@@ -1,5 +1,5 @@
 import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
-import { createGoHost } from "./go_bridge";
+import { createGoHost } from "../../go_bridge";
 
 type Act =
   | { op: "reserve_owner"; expectedFence: number; deathProven: boolean }

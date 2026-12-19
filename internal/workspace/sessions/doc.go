@@ -11,5 +11,5 @@
 //   - Literal CLI command recognition and exact session resume command building.
 //
 // This package is strictly headless and carries zero UI, terminal, or WebView
-// dependencies (verified by internal/archtest).
+// dependencies (verified by tests/arch).
 package sessions

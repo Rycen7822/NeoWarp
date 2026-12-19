@@ -5,20 +5,20 @@ import (
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
-	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 )
 
 // TerminalSession implements terminal.SessionHandle on top of a native MyGo
-// plugins/terminal instance and an optional foreground OS ProcessJob.
+// plugins/terminal instance and an optional foreground OS procutil.Job.
 // Hiding a session immediately calls Terminal.DetachView() so background tabs
 // never wake windows or hold native view encoders; closing calls Close() and
-// reaps the foreground ProcessJob.
+// reaps the foreground procutil.Job.
 type TerminalSession struct {
 	id   string
 	spec terminal.SessionLaunchSpec
 	term *mygoterm.Terminal
-	job  *session.ProcessJob
+	job  *procutil.Job
 
 	mu           sync.Mutex
 	scrollbackMu sync.Mutex
@@ -33,7 +33,7 @@ func NewTerminalSession(
 	id string,
 	spec terminal.SessionLaunchSpec,
 	term *mygoterm.Terminal,
-	job *session.ProcessJob,
+	job *procutil.Job,
 ) *TerminalSession {
 	return &TerminalSession{
 		id:   id,
@@ -49,9 +49,9 @@ func (s *TerminalSession) Spec() terminal.SessionLaunchSpec { return s.spec }
 
 func (s *TerminalSession) Terminal() *mygoterm.Terminal { return s.term }
 
-// Job returns the foreground ProcessJob owning this session's child tree, or
+// Job returns the foreground procutil.Job owning this session's child tree, or
 // nil when attached to a custom/runner transport.
-func (s *TerminalSession) Job() *session.ProcessJob { return s.job }
+func (s *TerminalSession) Job() *procutil.Job { return s.job }
 
 // Diagnostics returns live queue, scrollback, view cache, and native FFI handle
 // reference counts from the underlying MyGo Terminal.
@@ -142,7 +142,7 @@ func (s *TerminalSession) Resize(cols, rows int) error {
 
 // Close detaches any mounted view, closes the MyGo Terminal (releasing all
 // libghostty-vt FFI handles deterministically), and closes the foreground
-// ProcessJob to reap child process trees. Safe to call multiple times.
+// procutil.Job to reap child process trees. Safe to call multiple times.
 func (s *TerminalSession) Close() error {
 	s.mu.Lock()
 	if s.closed {

@@ -1,5 +1,5 @@
 import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
-import { createGoHost } from "./go_bridge";
+import { createGoHost } from "../../go_bridge";
 
 type WarpAct =
   | { op: "submit_cmd"; text?: string; sizeBytes?: number }

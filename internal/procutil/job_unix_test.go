@@ -1,6 +1,6 @@
-//go:build !windows
+//go:build linux || darwin || freebsd || openbsd || netbsd
 
-package session
+package procutil
 
 import (
 	"bufio"
@@ -25,10 +25,10 @@ func waitForUnixPIDGone(pid int, timeout time.Duration) bool {
 	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
-func TestUnixProcessJobLifecycle(t *testing.T) {
-	job, err := NewProcessJob()
+func TestUnixJobLifecycle(t *testing.T) {
+	job, err := NewJob()
 	if err != nil {
-		t.Fatalf("NewProcessJob: %v", err)
+		t.Fatalf("NewJob: %v", err)
 	}
 	if err := job.AssignProcess(0); !errors.Is(err, ErrInvalidPID) {
 		t.Fatalf("AssignProcess(0) = %v, want ErrInvalidPID", err)
@@ -44,10 +44,10 @@ func TestUnixProcessJobLifecycle(t *testing.T) {
 	}
 }
 
-func TestUnixProcessJobReapsChildAndGrandchildTree(t *testing.T) {
-	job, err := NewProcessJob()
+func TestUnixJobReapsChildAndGrandchildTree(t *testing.T) {
+	job, err := NewJob()
 	if err != nil {
-		t.Fatalf("NewProcessJob: %v", err)
+		t.Fatalf("NewJob: %v", err)
 	}
 	t.Cleanup(func() { _ = job.Close() })
 
@@ -85,14 +85,14 @@ func TestUnixProcessJobReapsChildAndGrandchildTree(t *testing.T) {
 	_ = cmd.Wait()
 
 	if !waitForUnixPIDGone(grandchildPID, 3*time.Second) {
-		t.Fatalf("grandchild PID %d survived ProcessJob.Close", grandchildPID)
+		t.Fatalf("grandchild PID %d survived Job.Close", grandchildPID)
 	}
 }
 
-func TestUnixProcessJobZombieGroupCloseSucceeds(t *testing.T) {
-	job, err := NewProcessJob()
+func TestUnixJobZombieGroupCloseSucceeds(t *testing.T) {
+	job, err := NewJob()
 	if err != nil {
-		t.Fatalf("NewProcessJob: %v", err)
+		t.Fatalf("NewJob: %v", err)
 	}
 	t.Cleanup(func() { _ = job.Close() })
 
@@ -117,8 +117,6 @@ func TestUnixProcessJobZombieGroupCloseSucceeds(t *testing.T) {
 	if err := job.AssignProcess(cmd.Process.Pid); err != nil {
 		t.Fatalf("AssignProcess(%d): %v", cmd.Process.Pid, err)
 	}
-	// Let the child exit without Wait() so it becomes an un-reaped zombie in its
-	// own PGID, matching the macOS XNU killpg1 EPERM window after PTY SIGHUP.
 	_ = stdin.Close()
 	_, _ = io.Copy(io.Discard, stdout)
 
@@ -130,10 +128,10 @@ func TestUnixProcessJobZombieGroupCloseSucceeds(t *testing.T) {
 	}
 }
 
-func TestUnixProcessJobSharedPGIDDoesNotSignalSelfGroup(t *testing.T) {
-	job, err := NewProcessJob()
+func TestUnixJobSharedPGIDDoesNotSignalSelfGroup(t *testing.T) {
+	job, err := NewJob()
 	if err != nil {
-		t.Fatalf("NewProcessJob: %v", err)
+		t.Fatalf("NewJob: %v", err)
 	}
 	t.Cleanup(func() { _ = job.Close() })
 
@@ -167,6 +165,6 @@ func TestUnixProcessJobSharedPGIDDoesNotSignalSelfGroup(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
-		t.Fatal("shared-pgid child survived ProcessJob.Close")
+		t.Fatal("shared-pgid child survived Job.Close")
 	}
 }

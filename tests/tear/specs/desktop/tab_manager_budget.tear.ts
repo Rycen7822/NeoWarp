@@ -1,5 +1,5 @@
 import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
-import { createGoHost } from "./go_bridge";
+import { createGoHost } from "../../go_bridge";
 
 type Act =
   | { op: "open_tab"; scrollMiB?: number; title?: string; slow?: boolean; failFactory?: boolean }

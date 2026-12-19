@@ -13,13 +13,13 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal/core"
 
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
-	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 )
 
 type managedPTYConn struct {
 	pty       *core.PTY
-	job       *session.ProcessJob
+	job       *procutil.Job
 	parser    terminal.OSCStreamParser
 	hooks     terminal.ShellIntegrationHooks
 	closeOnce sync.Once
@@ -144,7 +144,7 @@ func startForegroundPTY(
 	spec terminal.SessionLaunchSpec,
 	parser terminal.OSCStreamParser,
 	hooks terminal.ShellIntegrationHooks,
-) (*managedPTYConn, *session.ProcessJob, error) {
+) (*managedPTYConn, *procutil.Job, error) {
 	path, args, err := resolveShellCommand(spec.Command)
 	if err != nil {
 		return nil, nil, err
@@ -177,7 +177,7 @@ func startForegroundPTY(
 		return nil, nil, fmt.Errorf("workspace: start foreground PTY: %w", err)
 	}
 
-	job, err := session.NewProcessJob()
+	job, err := procutil.NewJob()
 	if err != nil {
 		_ = ptyProc.Close()
 		return nil, nil, fmt.Errorf("workspace: create foreground process job: %w", err)

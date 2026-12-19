@@ -1,5 +1,5 @@
 import { assert, choice, expect, test, type Choice } from "@anomaly/tear/mbt";
-import { createGoHost } from "./go_bridge";
+import { createGoHost } from "../../go_bridge";
 
 type FrameAct =
   | { op: "echo_fragmented"; chunkSize: 1 | 7 | 64; payload: 0 | 32; useCRLF: boolean }

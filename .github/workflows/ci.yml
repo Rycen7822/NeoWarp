@@ -198,7 +198,7 @@ jobs:
 
       - name: Go architecture import-boundary tests
         shell: bash
-        run: go test -tags mygo_nowebview -count=1 -v ./internal/archtest/...
+        run: go test -tags mygo_nowebview -count=1 -v ./tests/arch/...
 
       - name: Go test suite (no-WebView)
         shell: bash

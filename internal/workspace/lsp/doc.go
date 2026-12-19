@@ -2,7 +2,7 @@
 // supervisor implementing workspace.LSPManager.
 //
 // Invariants:
-//   - Zero MyGo UI, desktop, or terminal imports (enforced by internal/archtest).
+//   - Zero MyGo UI, desktop, or terminal imports (enforced by tests/arch).
 //   - Detecting workspace markers (e.g. pyproject.toml, go.mod, package.json)
 //     ONLY annotates language capability availability; it NEVER auto-starts a
 //     language server or Python runtime.

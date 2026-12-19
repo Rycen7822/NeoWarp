@@ -3,7 +3,7 @@
 // executor.
 //
 // Architectural invariants:
-//   - Zero UI or terminal imports (verified by internal/archtest).
+//   - Zero UI or terminal imports (verified by tests/arch).
 //   - All Git commands execute via explicit argv slices; never shell strings.
 //   - Windows UNC paths pointing into WSL (\\wsl$\, \\wsl.localhost\, and
 //     extended-length UNC equivalents) are explicitly rejected so WSL

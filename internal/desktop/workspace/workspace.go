@@ -16,6 +16,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 )
@@ -832,7 +833,7 @@ func (w *Workspace) createSession(
 	}
 
 	var conn io.ReadWriteCloser
-	var job *session.ProcessJob
+	var job *procutil.Job
 	if w.cfg.ConnFactory != nil {
 		rawConn, err := w.cfg.ConnFactory(ctx, spec)
 		if err != nil {

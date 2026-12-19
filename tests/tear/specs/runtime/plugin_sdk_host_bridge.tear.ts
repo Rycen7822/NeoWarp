@@ -1,7 +1,7 @@
 import { PassThrough } from "node:stream";
 import { assert, choice, expect, host, test, type Choice, type Host } from "@anomaly/tear/mbt";
-import { PluginHostClient } from "../../packages/plugin-sdk/src/client.ts";
-import { JsonRpcError, RPC_ERROR_CODES, RPC_METHODS } from "../../packages/plugin-sdk/src/rpc.ts";
+import { PluginHostClient } from "../../../../packages/plugin-sdk/src/client.ts";
+import { JsonRpcError, RPC_ERROR_CODES, RPC_METHODS } from "../../../../packages/plugin-sdk/src/rpc.ts";
 
 type SDKAct =
   | { op: "crlf_exact_max" }

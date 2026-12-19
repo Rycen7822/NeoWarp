@@ -13,7 +13,7 @@ browsers.
 
 1. **Headless native chat engine boundary (`internal/chat/doc.go`)**
    - `internal/chat` carries zero UI, terminal VT, or WebView dependencies
-     (enforced by `internal/archtest/arch_test.go`), matching the headless
+     (enforced by `tests/arch/arch_test.go`), matching the headless
      core isolation boundary in ADR 0001.
 
 2. **Canonical SQLite journal, pagination, and coalescer barrier

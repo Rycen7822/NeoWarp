@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "total": 54,
+  "total": 53,
   "files": {
     "assets/bootstrap/bash.sh": 4,
     "assets/bootstrap/wsl_zsh_init.sh": 2,
@@ -26,7 +26,6 @@
     "internal/scheduler/policy/contract.go": 2,
     "internal/scheduler/worktree/manager.go": 1,
     "internal/store/db.go": 1,
-    "internal/terminal/session/job_other_test.go": 1,
     "internal/terminal/shell/osc_parser.go": 1,
     "internal/terminal/shell/osc_parser_test.go": 1,
     "internal/terminal/shell/scripts.go": 1,

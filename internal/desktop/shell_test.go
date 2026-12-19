@@ -111,11 +111,20 @@ func TestDefaultTerminalOptionsAndCampbellTheme(t *testing.T) {
 
 func TestNoHardcodedRGBHexInDesktopShell(t *testing.T) {
 	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}\b`)
-	files := []string{
-		"theme.go", "shell.go", "findbar.go", "workbench.go",
-		"settings_view.go", "fonts.go", "ade_host.go",
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read internal/desktop dir: %v", err)
 	}
-	for _, name := range files {
+	scanned := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		scanned++
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -123,6 +132,9 @@ func TestNoHardcodedRGBHexInDesktopShell(t *testing.T) {
 		if m := hexRe.Find(data); m != nil {
 			t.Fatalf("%s contains hardcoded RGB hex literal %q; must derive via internal/desktop/theme", name, m)
 		}
+	}
+	if scanned == 0 {
+		t.Fatal("expected at least one non-test .go file in internal/desktop")
 	}
 }
 

@@ -35,8 +35,8 @@ internal/
   store/                 SQLite WAL persistence, migrations, outbox, redaction
   extensions/            On-demand TS plugin host, lifecycle, and JSON-RPC
   runner/                Process trees, job journals, and multiplexed framing
-  archtest/              Automated Go import-graph boundary enforcement
 protocol/                Versioned RPC, runner, and declarative view schemas
+tests/                   Architecture boundary tests and Tear model suites
 packages/plugin-sdk/     TypeScript plugin SDK and manifest contracts
 plugins/                 Optional on-demand TypeScript plugins
 third_party/mygo/        Pinned upstream MyGo baseline and manifest

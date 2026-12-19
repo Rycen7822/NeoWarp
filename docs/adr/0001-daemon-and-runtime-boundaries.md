@@ -22,4 +22,4 @@ NeoWarp runs a native desktop shell (`cmd/neowarp`), a background daemon (`cmd/n
 ## Consequences
 
 - Base terminal cold-start remains free of daemon/plugin/LSP process overhead.
-- Security and isolation invariants are centralized in architectural boundaries and enforced by `internal/archtest` and package tests.
+- Security and isolation invariants are centralized in architectural boundaries and enforced by `tests/arch` and package tests.

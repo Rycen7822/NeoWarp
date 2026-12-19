@@ -1,5 +1,5 @@
 import { assert, choice, test, type Choice } from "@anomaly/tear/mbt";
-import { createGoHost } from "./go_bridge";
+import { createGoHost } from "../../go_bridge";
 
 type Act =
   | { op: "create_bot"; slug: "alpha" | "beta"; agent: "codex" | "pi"; templateId?: string }
