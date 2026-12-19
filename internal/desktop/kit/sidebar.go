@@ -227,7 +227,7 @@ func ResizableSidebar(props ResizableSidebarProps) {
 				Style(s.Dynamic(func() s.Attr {
 					col := p.Outline
 					if hovered.Get() || state.Dragging.Get() {
-						col = p.Raw.Accent
+						col = p.UIAccentFill()
 					}
 					return s.Of(
 						s.Position(s.Relative),

@@ -34,15 +34,15 @@ const (
 	warpChunkedSendThreshold = 256 << 10
 	warpMaxVisibleLines      = 8
 	warpLongRunningDelay     = 180 * time.Millisecond
-	warpInputChipGap         = 8
-	warpInputChipPadV        = 2
-	warpInputChipPadH        = 6
-	warpInputChipIconGap     = 4
-	warpInputChipRadius      = 4
+	warpInputChipGap         = 6
+	warpInputChipPadV        = 3
+	warpInputChipPadH        = 8
+	warpInputChipIconGap     = 5
+	warpInputChipRadius      = 5
 	warpInputDockPadTop      = 8
 	warpInputDockPadSide     = 12
 	warpInputDockPadBot      = 10
-	warpMenuPopoverWidth     = 192
+	warpMenuPopoverWidth     = 208
 )
 
 // PaneGitInfo holds compact Git repository summary metadata shown in a pane's
@@ -119,6 +119,9 @@ func buildWarpInputEditorTheme(pal theme.DerivedPalette) *editor.Theme {
 	edTh := theme.ToEditorTheme(pal, uiTh)
 	edTh.Background = ToStyleColor(pal.Raw.Background)
 	edTh.ActiveLine = s.Transparent
+	if pal.Raw.IsLight {
+		edTh.Cursor = kit.AccentFill(pal)
+	}
 	return edTh
 }
 
@@ -793,7 +796,7 @@ func (w *Workspace) renderWarpInputDock(
 	}, func() {
 		tf := w.terminalFontSpec()
 		chipFontSz := max(tf.Size-2, 12)
-		iconSz := chipFontSz
+		iconSz := max(chipFontSz-1, 12)
 		lineH := max(tf.Size*tf.LineHeight, 22)
 
 		st.ed.Theme = buildWarpInputEditorTheme(pal)
@@ -886,7 +889,9 @@ func (w *Workspace) renderWarpPromptChips(
 	branchColor := theme.ForegroundColorWithMinimumContrast(
 		pal.StatusGreen, pal.Surface1, theme.MinContrastText,
 	)
-	addCol, delCol, _ := pal.DiffBadgeColors()
+	rawAdd, rawDel, _ := pal.DiffBadgeColors()
+	addCol := theme.ForegroundColorWithMinimumContrast(rawAdd, pal.Surface1, theme.MinContrastText)
+	delCol := theme.ForegroundColorWithMinimumContrast(rawDel, pal.Surface1, theme.MinContrastText)
 
 	ui.Row().
 		Role(ui.RoleGroup).
@@ -916,7 +921,7 @@ func (w *Workspace) renderWarpPromptChips(
 						ui.Text(displayPath).TruncateStart().Style(
 							s.Font(tf.Family),
 							s.FontSize(chipFontSz),
-							s.FontWeight(s.Semibold),
+							s.FontWeight(s.Medium),
 							s.TextColor(ToStyleColor(cwdColor)),
 							s.SingleLine(true),
 							s.MinWidth(0),
@@ -942,7 +947,7 @@ func (w *Workspace) renderWarpPromptChips(
 						ui.Text(truncateStartRunes(git.Branch, warpChipMaxRunes)).Style(
 							s.Font(tf.Family),
 							s.FontSize(chipFontSz),
-							s.FontWeight(s.Semibold),
+							s.FontWeight(s.Medium),
 							s.TextColor(ToStyleColor(branchColor)),
 							s.NoWrap(true),
 						)
@@ -965,7 +970,7 @@ func (w *Workspace) renderWarpPromptChips(
 							attrs := []s.Attr{
 								s.Font(tf.Family),
 								s.FontSize(chipFontSz),
-								s.FontWeight(s.Semibold),
+								s.FontWeight(s.Medium),
 								s.TextColor(ToStyleColor(col)),
 								s.NoWrap(true),
 							}
@@ -979,7 +984,7 @@ func (w *Workspace) renderWarpPromptChips(
 						})
 						renderStat(fmt.Sprintf("%d", git.Files), pal.TextSub, true)
 						if git.Added > 0 || git.Deleted > 0 {
-							renderStat(" \u2022 ", pal.TextSub, false)
+							renderStat("\u00b7", pal.TextHint, false)
 						}
 						if git.Added > 0 {
 							renderStat(fmt.Sprintf("+%d", git.Added), addCol, true)
@@ -996,7 +1001,7 @@ func (w *Workspace) renderWarpPromptChips(
 func (w *Workspace) renderChipButton(
 	label, tip string,
 	pal theme.DerivedPalette,
-	sep float32,
+	_ float32,
 	onClick func(),
 	content func(),
 ) {
@@ -1009,10 +1014,9 @@ func (w *Workspace) renderChipButton(
 		s.Padding(warpInputChipPadV, warpInputChipPadH),
 		s.Radius(warpInputChipRadius),
 		s.Background(ToStyleColor(pal.Surface1)),
-		s.BorderWidth(sep),
-		s.BorderColor(ToStyleColor(pal.Outline)),
 		s.Hover(s.Background(ToStyleColor(pal.Surface2))),
 		s.Pressed(s.Background(ToStyleColor(pal.Surface3))),
+		kit.FocusRingShadow(kit.Tokens{Palette: pal}),
 		s.Cursor(s.CursorPointer),
 	)
 	if onClick != nil {
@@ -1042,7 +1046,7 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 			s.Background(s.Transparent),
 		)
 
-		ui.Column().Role(ui.RoleMenu).Label("Pane actions "+paneID).Style(
+		menu := ui.Column().Role(ui.RoleMenu).Label("Pane actions "+paneID).Style(
 			s.Position(s.Absolute),
 			s.Right(8),
 			s.Top(float32(ruler.PanelHeaderHeight)+2),
@@ -1050,44 +1054,53 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 			s.ZIndex(35),
 			s.Padding(6),
 			s.Gap(2),
-			s.Radius(rad),
-			s.Background(ToStyleColor(pal.Surface1)),
+			s.Radius(rad+2),
+			s.Background(kit.ElevatedSurface(pal)),
 			s.BorderWidth(sep),
-			s.BorderColor(ToStyleColor(pal.Outline)),
-		).Children(func() {
+			s.BorderColor(kit.PopoverBorder(pal)),
+			kit.PopoverShadow(pal),
+		)
+		menu.OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+				st.menuOpen.Set(false)
+				return true
+			}
+			return false
+		})
+		menu.Children(func() {
 			zh := w.isZhCN()
-			addItem := func(en, cn string, fn func()) {
+			addItem := func(iconName, en, cn string, fn func()) {
 				label := en
 				if zh {
 					label = cn
 				}
-				renderPaneMenuItem(pal, uf, ctrlRad, label, func() {
+				renderPaneMenuItem(pal, uf, ctrlRad, iconName, label, func() {
 					st.menuOpen.Set(false)
 					fn()
 				})
 			}
-			addItem("Split Right", "向右分屏", func() {
+			addItem(icons.Split, "Split Right", "向右分屏", func() {
 				if w.cfg.OnSplitPane != nil {
 					w.cfg.OnSplitPane(paneID, terminal.SplitHorizontal)
 				}
 			})
-			addItem("Split Down", "向下分屏", func() {
+			addItem(icons.SplitVertical, "Split Down", "向下分屏", func() {
 				if w.cfg.OnSplitPane != nil {
 					w.cfg.OnSplitPane(paneID, terminal.SplitVertical)
 				}
 			})
-			addItem("Clear Terminal", "清空终端", func() {
+			addItem(icons.Refresh, "Clear Terminal", "清空终端", func() {
 				if term := w.TerminalForPane(paneID); term != nil {
 					term.ClearScreen()
 					term.ClearScrollback()
 				}
 			})
-			addItem("Copy Working Directory", "复制工作目录", func() {
+			addItem(icons.Copy, "Copy Working Directory", "复制工作目录", func() {
 				if w.cfg.OnCopyPath != nil {
 					w.cfg.OnCopyPath(w.livePaneCWD(paneID))
 				}
 			})
-			addItem("Close Pane", "关闭窗格", func() {
+			addItem(icons.Close, "Close Pane", "关闭窗格", func() {
 				_ = w.ClosePane(paneID)
 			})
 		})
@@ -1098,20 +1111,30 @@ func renderPaneMenuItem(
 	pal theme.DerivedPalette,
 	uf config.FontSpec,
 	rad float32,
-	label string,
+	iconName, label string,
 	onClick func(),
 ) {
+	hoverBg := ToStyleColor(pal.Surface3)
+	if pal.Raw.IsLight {
+		hoverBg = ToStyleColor(pal.Surface2)
+	}
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
 		s.Width(s.Fill),
-		s.Height(26),
+		s.Height(28),
 		s.Padding(0, 8),
+		s.Gap(8),
 		s.Align(s.Center),
 		s.Justify(s.Start),
 		s.Radius(rad),
 		s.Background(s.Transparent),
-		s.Hover(s.Background(ToStyleColor(pal.Surface2))),
+		s.Hover(s.Background(hoverBg)),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
+		if iconName != "" {
+			ui.Box().Style(s.TextColor(ToStyleColor(pal.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, 13)
+			})
+		}
 		ui.Text(label).Style(
 			s.FontSize(uf.Size),
 			s.TextColor(ToStyleColor(pal.TextMain)),

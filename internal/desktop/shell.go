@@ -440,7 +440,12 @@ type shellThemeBundle struct {
 
 func buildThemeBundle(resolved *theme.ResolvedTheme, st config.Settings) shellThemeBundle {
 	tokens := kit.TokensFromTheme(resolved, st.UIFont, st.TerminalFont)
+	tokens.Palette = theme.EnhanceLightUIText(tokens.Palette)
 	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
+	uiTheme.Accent = kit.AccentFill(tokens.Palette)
+	uiTheme.AccentText = kit.AccentOnFill(tokens.Palette)
+	uiTheme.Focus = kit.AccentFill(tokens.Palette)
+	uiTheme.Danger = kit.Color(tokens.Palette.UIDangerText(tokens.Palette.Surface2))
 	kit.ApplyUIFontTheme(uiTheme, tokens.UIFont)
 	return shellThemeBundle{
 		tokens:      tokens,
@@ -883,7 +888,12 @@ func (sh *Shell) SetInspector(pane InspectorPane) {
 	sh.inspector.Set(pane)
 }
 
-func (sh *Shell) OpenCommandPalette() { sh.paletteState.OpenPalette() }
+func (sh *Shell) OpenCommandPalette() {
+	if sh.newMenuOpen != nil {
+		sh.newMenuOpen.Set(false)
+	}
+	sh.paletteState.OpenPalette()
+}
 
 func (sh *Shell) CloseCommandPalette() { sh.paletteState.ClosePalette() }
 
@@ -1191,11 +1201,17 @@ var shellShortcuts = []shellShortcut{
 
 func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
 	if kit.IsFindShortcut(mods, key) {
+		if sh.newMenuOpen != nil {
+			sh.newMenuOpen.Set(false)
+		}
 		sh.OpenFind()
 		return true
 	}
 	for _, sc := range shellShortcuts {
 		if sc.mods == mods && sc.key == key {
+			if sh.newMenuOpen != nil {
+				sh.newMenuOpen.Set(false)
+			}
 			sc.run(sh)
 			return true
 		}
@@ -1466,12 +1482,20 @@ func (sh *Shell) renderShellRoot() {
 	).Children(func() {
 		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
 			if sh.hasTerminalVisible() && !sh.SettingsActive() {
+				if sh.newMenuOpen != nil {
+					sh.newMenuOpen.Set(false)
+				}
 				sh.OpenFind()
 			}
 		})
 		for _, sc := range shellShortcuts {
 			run := sc.run
-			ui.Shortcut(sc.mods, sc.key, func() { run(sh) })
+			ui.Shortcut(sc.mods, sc.key, func() {
+				if sh.newMenuOpen != nil {
+					sh.newMenuOpen.Set(false)
+				}
+				run(sh)
+			})
 		}
 
 		sh.renderTitleBar(tokens)
@@ -1506,32 +1530,19 @@ func (sh *Shell) renderShellRoot() {
 
 func (sh *Shell) renderConfirmCloseDialog(tokens kit.Tokens) {
 	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.PanelRadius)
-	ctrlRad := float32(r.ControlRadius)
 
 	ui.DialogBase(sh.confirmCloseOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Background(kit.Color(p.UnfocusedHeaderDim)),
-		)
-		panel.Label(sh.st("Confirm close", "确认关闭")).Style(
-			s.Width(360),
-			s.MaxWidth(s.Percent(90)),
-			s.Padding(20),
-			s.Gap(12),
-			s.Radius(rad),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.Color(p.Outline)),
-		)
-		ui.Text(sh.st("Close NeoWarp?", "确认关闭 NeoWarp？")).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(tokens.UIFont.Size+3),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
+		kit.StyleDialog(tokens, backdrop, panel, sh.st("Confirm close", "确认关闭"), 380)
+		closeDlg := func() {
+			sh.confirmCloseOpen.Set(false)
+			sh.postUI(sh.focusActiveTerminal)
+		}
+		kit.DialogHeader(
+			tokens,
+			icons.Warning,
+			sh.st("Close NeoWarp?", "确认关闭 NeoWarp？"),
+			sh.st("Close dialog", "关闭对话框"),
+			closeDlg,
 		)
 		ui.Text(sh.st(
 			"Active terminal sessions in this window will be closed.",
@@ -1540,58 +1551,29 @@ func (sh *Shell) renderConfirmCloseDialog(tokens kit.Tokens) {
 			kit.ApplyUIFont(tokens.UIFont),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Justify(s.End),
-			s.Gap(8),
-			s.Margin(4, 0, 0, 0),
-		).Children(func() {
-			ui.ButtonBase().Label(sh.st("Cancel", "取消")).OnClick(func() {
-				sh.confirmCloseOpen.Set(false)
-				sh.postUI(sh.focusActiveTerminal)
-			}).Style(
-				s.Height(30),
-				s.Padding(0, 14),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(ctrlRad),
-				s.Background(kit.Color(p.Surface2)),
-				s.BorderWidth(sep),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Hover(s.Background(kit.Color(p.Surface3))),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-				ui.Text(sh.st("Cancel", "取消")).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.NoWrap(true),
-				)
+		kit.DialogFooter(tokens, nil, func() {
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    sh.st("Cancel", "取消"),
+				Label:   sh.st("Cancel", "取消"),
+				Variant: kit.ButtonGhost,
+				OnClick: closeDlg,
 			})
-			ui.ButtonBase().Label(sh.st("Close Window", "确认关闭")).OnClick(func() {
-				sh.confirmCloseOpen.Set(false)
-				sh.forceClose.Store(true)
-				sh.mu.RLock()
-				win := sh.win
-				sh.mu.RUnlock()
-				if win != nil && !win.IsDestroyed() {
-					win.Close()
-				}
-			}).Style(
-				s.Height(30),
-				s.Padding(0, 14),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(ctrlRad),
-				s.Background(kit.Color(p.StatusError)),
-				s.Hover(s.Background(kit.Color(p.Raw.ANSI.Bright.Red))),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-				ui.Text(sh.st("Close", "关闭")).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(theme.RGBA{R: 255, G: 255, B: 255, A: 255})),
-					s.NoWrap(true),
-				)
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    sh.st("Close", "关闭"),
+				Label:   sh.st("Close Window", "确认关闭"),
+				Variant: kit.ButtonDanger,
+				OnClick: func() {
+					sh.confirmCloseOpen.Set(false)
+					sh.forceClose.Store(true)
+					sh.mu.RLock()
+					win := sh.win
+					sh.mu.RUnlock()
+					if win != nil && !win.IsDestroyed() {
+						win.Close()
+					}
+				},
 			})
 		})
 	})
@@ -1719,19 +1701,23 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		AfterNewTab: func() {
 			r := tokens.Ruler
-			ui.ButtonBase().Label("New Tab Menu").OnClick(func() {
+			menuBtn := ui.ButtonBase().Label("New Tab Menu").OnClick(func() {
 				sh.newMenuOpen.Set(!sh.newMenuOpen.Peek())
 			}).Style(s.Dynamic(func() s.Attr {
 				return titleBarActionStyle(
 					tokens,
 					sh.newMenuOpen.Get(),
-					s.Width(16),
+					s.Width(20),
 					s.Height(float32(r.IconButtonSize)),
 					s.Justify(s.Center),
 				)
-			})).Children(func() {
+			}))
+			menuBtn.Children(func() {
 				icons.Render(icons.ChevronDown, smallIcon-3)
 			})
+			ui.PopoverBase(menuBtn, sh.newMenuOpen, func(panel ui.Element) {
+				sh.renderNewTabMenuContent(tokens, panel)
+			}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
 		},
 		RenderCloseTab: func() {
 			icons.Render(icons.Close, smallIcon-2)
@@ -1775,6 +1761,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			sh.renderTitleIconAction(tokens, "Open Settings", func() bool {
 				return sh.settingsState.IsVisible()
 			}, func() {
+				sh.newMenuOpen.Set(false)
 				if sh.SettingsActive() {
 					sh.CloseSettings()
 					return
@@ -1796,15 +1783,18 @@ func titleBarActionStyle(tokens kit.Tokens, active bool, extra ...s.Attr) s.Attr
 		bg = kit.Color(p.Surface2)
 		fg = p.TextMain
 	}
-	attrs := make([]s.Attr, 0, len(extra)+8)
+	attrs := make([]s.Attr, 0, len(extra)+11)
 	attrs = append(attrs, extra...)
 	attrs = append(attrs,
 		s.Align(s.Center),
 		s.Radius(float32(r.ControlRadius)),
 		s.Background(bg),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(s.Transparent),
 		s.TextColor(kit.Color(fg)),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
 		s.Pressed(s.Background(kit.Color(p.Surface3))),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 	)
@@ -1834,7 +1824,7 @@ func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 		sh.ToggleGitReview()
 	}).Style(s.Dynamic(func() s.Attr {
 		active := sh.mode.Get() == ModeSplit && sh.inspector.Get() == PaneReview
-		return titleBarActionStyle(tokens, active, s.Height(float32(r.IconButtonSize)), s.Padding(0, 6), s.Gap(5))
+		return titleBarActionStyle(tokens, active, s.Height(float32(r.IconButtonSize)), s.Padding(0, 6), s.Gap(2))
 	})).Children(func() {
 		icons.Render(icons.GitDiff, iconSz)
 		ui.Dynamic(func() {
@@ -1850,12 +1840,7 @@ func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
-	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.PanelRadius)
-
+func (sh *Shell) renderNewTabMenuPopover(_ kit.Tokens) {
 	ui.Show(sh.newMenuOpen.Get, func() {
 		ui.ButtonBase().Label("Dismiss menu").OnClick(func() {
 			sh.newMenuOpen.Set(false)
@@ -1865,102 +1850,103 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 			s.ZIndex(40),
 			s.Background(s.Transparent),
 		)
-
-		menuLeft := float32(44)
-		tabCount := 1
-		if sh.workspace != nil {
-			tabCount = len(sh.workspace.Tabs())
-		}
-		if sh.settingsState.IsOpen() {
-			tabCount++
-		}
-		if sh.chatTabs != nil {
-			tabCount += len(sh.chatTabs.Peek())
-		}
-		if tabCount > 0 {
-			menuLeft = min(float32(44+tabCount*154), 640)
-		}
-
-		ui.Column().Role(ui.RoleMenu).Label("New tab menu").Style(
-			s.Position(s.Absolute),
-			s.Left(menuLeft),
-			s.Top(4),
-			s.Width(240),
-			s.ZIndex(50),
-			s.Padding(6),
-			s.Gap(2),
-			s.Radius(rad),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyTabsNew), sh.shortcutFor(config.ActionNewTab), func() {
-				sh.settingsState.Active.Set(false)
-				_, _ = sh.NewTab(context.Background())
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyChatNewTab), "", func() {
-				sh.OpenChatTab("")
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyChatSplitRight), "", func() {
-				sh.OpenSplitChat("")
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyChatToggleTerminalCover), "Ctrl+Shift+J", func() {
-				sh.ToggleTerminalChatCover()
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
-				sh.settingsState.Active.Set(false)
-				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
-				sh.settingsState.Active.Set(false)
-				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
-			})
-			renderMenuSeparator(tokens)
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyFilesTitle), "Ctrl+B", func() {
-				sh.settingsState.Active.Set(false)
-				sh.ToggleLeftPane(LeftFiles)
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyProjectsTitle), "", func() {
-				sh.settingsState.Active.Set(false)
-				sh.ToggleLeftPane(LeftProjects)
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyGitReviewTitle), "", func() {
-				sh.settingsState.Active.Set(false)
-				sh.ToggleGitReview()
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyFindTitle), sh.shortcutFor(config.ActionFindBar), func() {
-				sh.settingsState.Active.Set(false)
-				sh.OpenFind()
-			})
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyPaletteTitle), "Ctrl+Shift+P", func() {
-				sh.OpenCommandPalette()
-			})
-			if sh.wb != nil && sh.wb.ade != nil {
-				renderMenuSeparator(tokens)
-				sh.renderMenuItem(tokens, sh.st("ADE: Declarative Views", "ADE: 声明式视图"), "", func() {
-					sh.settingsState.Active.Set(false)
-					sh.OpenDeclarativePane()
-				})
-				sh.renderMenuItem(tokens, sh.st("ADE: Approvals Panel", "ADE: 审批面板"), "", func() {
-					sh.settingsState.Active.Set(false)
-					sh.OpenApprovalsPane()
-				})
-				sh.renderMenuItem(tokens, sh.st("ADE: Vibe Research", "ADE: 科研实验台"), "", func() {
-					sh.settingsState.Active.Set(false)
-					sh.OpenResearchWorkbench()
-				})
-			}
-			renderMenuSeparator(tokens)
-			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySettingsTitle), sh.shortcutFor(config.ActionSettings), func() {
-				sh.OpenSettings()
-			})
-		})
 	})
 }
 
-func (sh *Shell) renderMenuItem(tokens kit.Tokens, label, shortcut string, onClick func()) {
+func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 	p := tokens.Palette
 	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.PanelRadius)
+
+	panel.Role(ui.RoleMenu).Label("New tab menu").Style(
+		s.Width(296),
+		s.ZIndex(50),
+		s.Padding(6),
+		s.Gap(2),
+		s.Radius(rad+2),
+		s.Background(kit.ElevatedSurface(p)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.PopoverBorder(p)),
+		kit.PopoverShadow(p),
+	)
+	panel.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			sh.newMenuOpen.Set(false)
+			return true
+		}
+		return false
+	})
+
+	sh.renderMenuItem(tokens, icons.Plus, sh.tr.T(i18n.KeyTabsNew), sh.shortcutFor(config.ActionNewTab), func() {
+		sh.settingsState.Active.Set(false)
+		_, _ = sh.NewTab(context.Background())
+	})
+	sh.renderMenuItem(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
+		sh.OpenChatTab("")
+	})
+	sh.renderMenuItem(tokens, icons.Split, sh.tr.T(i18n.KeyChatSplitRight), "", func() {
+		sh.OpenSplitChat("")
+	})
+	sh.renderMenuItem(tokens, icons.Terminal, sh.st("Terminal Chat Cover", "终端对话浮层"), "Ctrl+Shift+J", func() {
+		sh.ToggleTerminalChatCover()
+	})
+	sh.renderMenuItem(tokens, icons.Split, sh.tr.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
+		sh.settingsState.Active.Set(false)
+		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+	})
+	sh.renderMenuItem(tokens, icons.SplitVertical, sh.tr.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
+		sh.settingsState.Active.Set(false)
+		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
+	})
+	renderMenuSeparator(tokens)
+	sh.renderMenuItem(tokens, icons.Folder, sh.tr.T(i18n.KeyFilesTitle), "Ctrl+B", func() {
+		sh.settingsState.Active.Set(false)
+		sh.ToggleLeftPane(LeftFiles)
+	})
+	sh.renderMenuItem(tokens, icons.Project, sh.tr.T(i18n.KeyProjectsTitle), "", func() {
+		sh.settingsState.Active.Set(false)
+		sh.ToggleLeftPane(LeftProjects)
+	})
+	sh.renderMenuItem(tokens, icons.GitDiff, sh.tr.T(i18n.KeyGitReviewTitle), "", func() {
+		sh.settingsState.Active.Set(false)
+		sh.ToggleGitReview()
+	})
+	sh.renderMenuItem(tokens, icons.Search, sh.tr.T(i18n.KeyFindTitle), sh.shortcutFor(config.ActionFindBar), func() {
+		sh.settingsState.Active.Set(false)
+		sh.OpenFind()
+	})
+	sh.renderMenuItem(tokens, icons.Terminal, sh.tr.T(i18n.KeyPaletteTitle), "Ctrl+Shift+P", func() {
+		sh.OpenCommandPalette()
+	})
+	if sh.wb != nil && sh.wb.ade != nil {
+		renderMenuSeparator(tokens)
+		sh.renderMenuItem(tokens, icons.CodeFile, sh.st("ADE: Declarative Views", "ADE: 声明式视图"), "", func() {
+			sh.settingsState.Active.Set(false)
+			sh.OpenDeclarativePane()
+		})
+		sh.renderMenuItem(tokens, icons.Check, sh.st("ADE: Approvals Panel", "ADE: 审批面板"), "", func() {
+			sh.settingsState.Active.Set(false)
+			sh.OpenApprovalsPane()
+		})
+		sh.renderMenuItem(tokens, icons.Play, sh.st("ADE: Vibe Research", "ADE: 科研实验台"), "", func() {
+			sh.settingsState.Active.Set(false)
+			sh.OpenResearchWorkbench()
+		})
+	}
+	renderMenuSeparator(tokens)
+	sh.renderMenuItem(tokens, icons.Settings, sh.tr.T(i18n.KeySettingsTitle), sh.shortcutFor(config.ActionSettings), func() {
+		sh.OpenSettings()
+	})
+}
+
+func (sh *Shell) renderMenuItem(tokens kit.Tokens, iconName, label, shortcut string, onClick func()) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	hoverBg := kit.Color(p.Surface3)
+	if p.Raw.IsLight {
+		hoverBg = kit.Color(p.Surface2)
+	}
 	ui.ButtonBase().Label(label).OnClick(func() {
 		sh.newMenuOpen.Set(false)
 		if onClick != nil {
@@ -1969,25 +1955,38 @@ func (sh *Shell) renderMenuItem(tokens kit.Tokens, label, shortcut string, onCli
 	}).Style(
 		s.Width(s.Fill),
 		s.Height(28),
-		s.Padding(0, 8),
+		s.Padding(0, 10),
+		s.Gap(10),
 		s.Align(s.Center),
-		s.Justify(s.SpaceBetween),
 		s.Radius(float32(r.ControlRadius)),
 		s.Background(s.Transparent),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(s.Transparent),
+		s.Hover(s.Background(hoverBg)),
+		s.Pressed(s.Background(kit.Color(p.Surface3))),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
+		if iconName != "" {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, 14)
+			})
+		}
 		ui.Text(label).Style(
 			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 			s.TextColor(kit.Color(p.TextMain)),
-			s.NoWrap(true),
+			s.SingleLine(true),
+			s.Grow(1),
+			s.MinWidth(0),
 		)
 		if shortcut != "" {
-			ui.Text(shortcut).Style(
+			kit.TabularText(
+				shortcut,
 				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(max(tokens.UIFont.Size-1, 10)),
-				s.TextColor(kit.Color(p.TextHint)),
-				s.NoWrap(true),
+				s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 10)),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoShrink(true),
 			)
 		}
 	})

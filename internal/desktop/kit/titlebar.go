@@ -172,6 +172,10 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		if customCaption {
 			padRight = gapSmall(r)
 		}
+		barBg := p.Raw.Background
+		if p.Raw.IsLight {
+			barBg = p.Surface1
+		}
 		return s.Of(
 			s.Position(s.Relative),
 			s.Width(s.Fill),
@@ -180,7 +184,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			s.Align(s.Center),
 			s.Gap(0),
 			s.Padding(0, padRight, 0, padLeft),
-			s.Background(Color(p.Raw.Background)),
+			s.Background(Color(barBg)),
 			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 			s.BorderColor(Color(p.Outline)),
 		)
@@ -415,11 +419,7 @@ func renderTab(
 	r := t.Ruler
 	p := t.Palette
 	isActive := func() bool { return activeSel.Is(tabID) }
-	closeSize := max(float32(r.IconGlyphSize), float32(r.IconButtonSize)-gapSmall(r))
-	padLeft, padRight := float32(10), float32(24)
-	if props.CloseButtonOnLeft {
-		padLeft, padRight = 24, 10
-	}
+	closeSize := float32(20)
 
 	item := ui.Row().
 		Role(ui.RoleTab).
@@ -439,9 +439,24 @@ func renderTab(
 			entry := entryMemo.Get()
 			bg := s.Transparent
 			hoverBg := Color(p.Surface1)
-			if isActive() {
-				bg = Color(p.Surface2)
+			if p.Raw.IsLight {
 				hoverBg = Color(p.Surface2)
+			}
+			if isActive() {
+				if p.Raw.IsLight {
+					bg = Color(p.Raw.Background)
+					hoverBg = Color(p.Raw.Background)
+				} else {
+					bg = Color(p.Surface2)
+					hoverBg = Color(p.Surface2)
+				}
+			}
+			padLeft, padRight := float32(12), float32(12)
+			if entry.item.Closable && props.OnClose != nil {
+				padLeft, padRight = 10, 30
+				if props.CloseButtonOnLeft {
+					padLeft, padRight = 30, 10
+				}
 			}
 			sep := float32(r.PanelSeparatorWidth)
 			leftSep := float32(0)
@@ -563,7 +578,7 @@ func renderTab(
 			ui.Box().Style(
 				s.Size(dotSize),
 				s.Radius(dotSize/2),
-				s.Background(Color(p.Raw.Accent)),
+				s.Background(AccentFill(p)),
 				s.NoShrink(true),
 			)
 		})
@@ -577,20 +592,27 @@ func renderTab(
 			closeBtn := ui.Row().
 				Role(ui.RoleButton).
 				Label(func() string { return "Close " + entryMemo.Get().item.Title }).
-				Style(
-					s.Position(s.Absolute),
-					closePos,
-					s.Top(closeTop),
-					s.Size(closeSize),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(float32(r.ControlRadius)),
-					s.Cursor(s.CursorPointer),
-					s.TextColor(Color(p.TextHint)),
-					s.Hover(s.Background(Color(p.ButtonHover)), s.TextColor(Color(p.TextMain))),
-					s.Pressed(s.Background(Color(p.ButtonActive))),
-					s.NoShrink(true),
-				).
+				Style(s.Dynamic(func() s.Attr {
+					op := float32(0.55)
+					if isActive() {
+						op = 0.80
+					}
+					return s.Of(
+						s.Position(s.Absolute),
+						closePos,
+						s.Top(closeTop),
+						s.Size(closeSize),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(float32(r.ControlRadius)),
+						s.Cursor(s.CursorPointer),
+						s.TextColor(Color(p.TextHint)),
+						s.Opacity(op),
+						s.Hover(s.Background(Color(p.ButtonHover)), s.TextColor(Color(p.TextMain)), s.Opacity(1)),
+						s.Pressed(s.Background(Color(p.ButtonActive)), s.Opacity(1)),
+						s.NoShrink(true),
+					)
+				})).
 				OnClick(func() { props.OnClose(tabID) })
 			closeBtn.Children(func() {
 				if props.RenderCloseTab != nil {
@@ -599,7 +621,6 @@ func renderTab(
 				}
 				ui.Text("\u00d7").Style(
 					ApplyUIFont(t.UIFont),
-					s.TextColor(Color(p.TextHint)),
 					s.NoWrap(true),
 				)
 			})
@@ -613,18 +634,31 @@ func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {
 	btnW := float32(r.TabBarHeight + r.PanelRadius)
 	btnH := float32(r.TabBarHeight - r.PanelSeparatorWidth)
 
-	captionBtn := func(label string, hoverBg, pressBg s.Color, isMax bool, onClick func(), content func()) {
+	captionBtn := func(
+		label string,
+		hoverBg, pressBg, hoverFg s.Color,
+		isMax bool,
+		onClick func(),
+		content func(),
+	) {
 		btn := ui.Row().Role(ui.RoleButton).Label(label)
 		if isMax {
 			btn.MaximizeButton()
+		}
+		hoverAttrs := []s.Attr{s.Background(hoverBg)}
+		pressAttrs := []s.Attr{s.Background(pressBg)}
+		if hoverFg.IsSet() {
+			hoverAttrs = append(hoverAttrs, s.TextColor(hoverFg))
+			pressAttrs = append(pressAttrs, s.TextColor(hoverFg))
 		}
 		btn.Style(
 			s.Width(btnW),
 			s.Height(btnH),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Hover(s.Background(hoverBg)),
-			s.Pressed(s.Background(pressBg)),
+			s.TextColor(Color(p.TextMain)),
+			s.Hover(hoverAttrs...),
+			s.Pressed(pressAttrs...),
 			s.NoShrink(true),
 		)
 		if onClick != nil {
@@ -634,15 +668,15 @@ func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {
 	}
 
 	ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		captionBtn("Minimize", Color(p.Surface2), Color(p.Surface3), false, ctl.OnMinimize, func() {
+		captionBtn("Minimize", Color(p.Surface2), Color(p.Surface3), s.Color{}, false, ctl.OnMinimize, func() {
 			if ctl.RenderMinimize != nil {
 				ctl.RenderMinimize()
 				return
 			}
-			ui.Text("\u2212").Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
+			ui.Text("\u2212").Style(ApplyUIFont(t.UIFont))
 		})
 
-		captionBtn("Maximize", Color(p.Surface2), Color(p.Surface3), true, ctl.OnMaximize, func() {
+		captionBtn("Maximize", Color(p.Surface2), Color(p.Surface3), s.Color{}, true, ctl.OnMaximize, func() {
 			if ctl.RenderMaximize != nil {
 				if ctl.Maximized != nil {
 					ui.Dynamic(func() {
@@ -659,15 +693,23 @@ func renderCustomWindowControls(t Tokens, ctl *CustomWindowControls) {
 				}
 				return "\u25a1"
 			}
-			ui.Text(glyph).Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
+			ui.Text(glyph).Style(ApplyUIFont(t.UIFont))
 		})
 
-		captionBtn("Close window", Color(p.StatusError), Color(p.StatusError), false, ctl.OnClose, func() {
-			if ctl.RenderClose != nil {
-				ctl.RenderClose()
-				return
-			}
-			ui.Text("\u00d7").Style(ApplyUIFont(t.UIFont), s.TextColor(Color(p.TextMain)))
-		})
+		captionBtn(
+			"Close window",
+			Color(p.StatusError),
+			Color(p.StatusError),
+			Color(p.UIOnDangerFill()),
+			false,
+			ctl.OnClose,
+			func() {
+				if ctl.RenderClose != nil {
+					ctl.RenderClose()
+					return
+				}
+				ui.Text("\u00d7").Style(ApplyUIFont(t.UIFont))
+			},
+		)
 	})
 }

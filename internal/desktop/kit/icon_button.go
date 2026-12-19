@@ -23,8 +23,8 @@ func IconButtonStyle(t Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) 
 	t = ResolveTokens(t)
 	r := t.Ruler
 	p := t.Palette
-	hover := make([]s.Attr, 0, len(hoverAttrs)+1)
-	hover = append(hover, s.Background(Color(p.Surface2)))
+	hover := make([]s.Attr, 0, len(hoverAttrs)+2)
+	hover = append(hover, s.Background(Color(p.Surface2)), s.TextColor(Color(p.TextMain)))
 	hover = append(hover, hoverAttrs...)
 	return s.Of(
 		s.Size(float32(r.IconButtonSize)),
@@ -32,10 +32,13 @@ func IconButtonStyle(t Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) 
 		s.Justify(s.Center),
 		s.Radius(float32(r.ControlRadius)),
 		s.Background(bg),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(s.Transparent),
 		s.TextColor(Color(fg)),
 		s.Cursor(s.CursorPointer),
 		s.Hover(hover...),
 		s.Pressed(s.Background(Color(p.Surface3))),
+		FocusRing(t),
 		s.NoShrink(true),
 	)
 }
@@ -75,10 +78,13 @@ func IconButton(props IconButtonProps) ui.Element {
 		s.Justify(s.Center),
 		s.Radius(float32(r.ControlRadius)),
 		s.Background(bg),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(s.Transparent),
 		s.TextColor(Color(fg)),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(Color(hoverBg))),
+		s.Hover(s.Background(Color(hoverBg)), s.TextColor(Color(p.TextMain))),
 		s.Pressed(s.Background(Color(pressedBg))),
+		FocusRing(t),
 		s.NoShrink(true),
 	)
 	if props.Label != "" {

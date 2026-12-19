@@ -33,24 +33,42 @@ type BadgeProps struct {
 	Label      string
 }
 
-func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, border, fg theme.RGBA) {
+func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, fg theme.RGBA) {
+	base := p.Surface2
 	switch tone {
 	case BadgeMuted:
-		return p.Surface1, p.Outline, p.TextSub
+		return p.Surface2, p.TextSub
 	case BadgeAccent:
-		return p.AccentOverlay, p.Raw.Accent, p.TextMain
+		accent := p.UIAccentFill()
+		bg = theme.WithOpacity(accent, 14)
+		fg = theme.ForegroundColorWithMinimumContrast(accent, theme.Blend(base, bg), theme.MinContrastText)
+		return bg, fg
 	case BadgeSuccess:
-		return p.Surface2, p.StatusGreen, p.StatusGreen
+		bg = theme.WithOpacity(p.StatusGreen, 16)
+		fg = theme.ForegroundColorWithMinimumContrast(p.StatusGreen, theme.Blend(base, bg), theme.MinContrastText)
+		return bg, fg
 	case BadgeWarning:
-		return p.Surface2, p.StatusWarning, p.StatusWarning
+		bg = theme.WithOpacity(p.StatusWarning, 16)
+		fg = theme.ForegroundColorWithMinimumContrast(p.StatusWarning, theme.Blend(base, bg), theme.MinContrastText)
+		return bg, fg
 	case BadgeError:
-		return p.Surface2, p.StatusError, p.StatusError
+		bg = theme.WithOpacity(p.StatusError, 16)
+		fg = theme.ForegroundColorWithMinimumContrast(p.StatusError, theme.Blend(base, bg), theme.MinContrastText)
+		return bg, fg
 	case BadgeDiffAdd:
-		return p.Diff.AddedLine, p.Diff.AddedInline, p.Raw.ANSI.Normal.Green
+		bg = p.Diff.AddedLine
+		fg = theme.ForegroundColorWithMinimumContrast(
+			p.Raw.ANSI.Normal.Green, theme.Blend(base, bg), theme.MinContrastText,
+		)
+		return bg, fg
 	case BadgeDiffRemove:
-		return p.Diff.RemovedLine, p.Diff.RemovedInline, p.Raw.ANSI.Normal.Red
+		bg = p.Diff.RemovedLine
+		fg = theme.ForegroundColorWithMinimumContrast(
+			p.Raw.ANSI.Normal.Red, theme.Blend(base, bg), theme.MinContrastText,
+		)
+		return bg, fg
 	default:
-		return p.Surface2, p.Outline, p.TextMain
+		return p.Surface2, p.TextMain
 	}
 }
 
@@ -59,18 +77,16 @@ func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, border, fg theme.R
 func Badge(props BadgeProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler
-	bg, border, fg := badgeColors(t.Palette, props.Tone)
-	padV := max(float32(r.ControlRadius)/2, float32(r.PanelSeparatorWidth))
-	padH := gapMedium(r)
+	bg, fg := badgeColors(t.Palette, props.Tone)
+	padV := max(float32(r.ControlRadius)/2, 2)
+	padH := gapMedium(r) + 1
 
 	el := ui.Row().Style(
 		s.Align(s.Center),
 		s.Gap(gapSmall(r)),
 		s.Padding(padV, padH),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(float32(r.ControlRadius)+1),
 		s.Background(Color(bg)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(Color(border)),
 		s.NoShrink(true),
 	)
 	if props.Label != "" {
@@ -79,6 +95,7 @@ func Badge(props BadgeProps) ui.Element {
 	textStyle := s.Of(
 		ApplyUIFont(t.UIFont),
 		s.FontSize(CompactFontSize(t.UIFont)),
+		s.FontWeight(s.Medium),
 		s.TextColor(Color(fg)),
 		s.NoWrap(true),
 	)
@@ -139,23 +156,29 @@ func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {
 	r := t.Ruler
 	p := t.Palette
 	padV := max(float32(r.ControlRadius)-float32(r.PanelSeparatorWidth), float32(r.PanelSeparatorWidth))
-	padH := gapMedium(r)
+	padH := gapSmall(r)
+	addFg := theme.ForegroundColorWithMinimumContrast(
+		p.Raw.ANSI.Normal.Green, p.Raw.Background, theme.MinContrastText,
+	)
+	delFg := theme.ForegroundColorWithMinimumContrast(
+		p.Raw.ANSI.Normal.Red, p.Raw.Background, theme.MinContrastText,
+	)
 
 	return ui.Row().Style(
 		s.Align(s.Center),
-		s.Gap(gapMedium(r)),
+		s.Gap(gapSmall(r)),
 		s.Padding(padV, padH),
 		s.NoShrink(true),
 	).Children(func() {
 		TabularText(
 			FormatDiffAddition(added),
 			ApplyUIFont(t.UIFont),
-			s.TextColor(Color(p.Raw.ANSI.Normal.Green)),
+			s.TextColor(Color(addFg)),
 		)
 		TabularText(
 			FormatDiffDeletion(removed),
 			ApplyUIFont(t.UIFont),
-			s.TextColor(Color(p.Raw.ANSI.Normal.Red)),
+			s.TextColor(Color(delFg)),
 		)
 	})
 }

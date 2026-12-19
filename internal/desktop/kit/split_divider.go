@@ -82,7 +82,7 @@ func SplitDivider(props SplitDividerProps) ui.Element {
 		Style(s.Dynamic(func() s.Attr {
 			col := p.SplitPaneBorder
 			if hovered.Get() || dragging.Get() {
-				col = p.Raw.Accent
+				col = p.UIAccentFill()
 			}
 			base := s.Of(
 				s.Position(s.Relative),

@@ -170,7 +170,7 @@ func (w *Workspace) renderLeafPane(
 		}
 		if multiPane {
 			if w.activePaneID() == paneID {
-				accent := ToStyleColor(pal.Raw.Accent)
+				accent := kit.AccentFill(pal)
 				for row := float32(0); row < activePaneTriangleSize; row++ {
 					p.Fill(ui.Rect{
 						X: r.X,
@@ -272,7 +272,7 @@ func (w *Workspace) renderSplitPaneHeader(
 	headerH := positiveOr(float32(ruler.PanelHeaderHeight), 34)
 	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
 	iconSz := positiveOr(float32(ruler.IconGlyphSize)-2, 14)
-	toks := kit.Tokens{Palette: pal, Ruler: ruler}
+	toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec()}
 
 	ui.Row().Role(ui.RoleBanner).Label("Pane header "+paneID).Style(
 		s.Position(s.Relative),

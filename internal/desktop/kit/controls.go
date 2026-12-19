@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -81,8 +82,53 @@ type EmptyStateProps struct {
 	Centered    bool
 }
 
+func AccentFill(p theme.DerivedPalette) s.Color {
+	return Color(p.UIAccentFill())
+}
+
+func AccentOnFill(p theme.DerivedPalette) s.Color {
+	return Color(p.UIAccentOnFill())
+}
+
+func ControlThumb(p theme.DerivedPalette) s.Color {
+	return Color(p.UIControlThumb())
+}
+
+func PopoverShadow(p theme.DerivedPalette) s.Attr {
+	if p.Raw.IsLight {
+		return s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: Color(p.UIPopoverShadowColor())})
+	}
+	return s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: Color(p.UIPopoverShadowColor())})
+}
+
+func DialogScrim(p theme.DerivedPalette) s.Color {
+	return Color(p.UIDialogScrim())
+}
+
+func DialogShadow(p theme.DerivedPalette) s.Attr {
+	if p.Raw.IsLight {
+		return s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: Color(p.UIDialogShadowColor())})
+	}
+	return s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: Color(p.UIDialogShadowColor())})
+}
+
+func ElevatedSurface(p theme.DerivedPalette) s.Color {
+	return Color(p.UIElevatedSurface())
+}
+
+func PopoverBorder(p theme.DerivedPalette) s.Color {
+	return Color(p.UIPopoverBorder())
+}
+
 func FocusRing(t Tokens) s.Attr {
-	return s.FocusVisible(s.BorderColor(Color(ResolveTokens(t).Palette.Raw.Accent)))
+	return s.FocusVisible(s.BorderColor(AccentFill(ResolveTokens(t).Palette)))
+}
+
+func FocusRingShadow(t Tokens) s.Attr {
+	return s.FocusVisible(s.Shadow(s.BoxShadow{
+		Spread: 1.5,
+		Color:  AccentFill(ResolveTokens(t).Palette),
+	}))
 }
 
 func Button(props ButtonProps) ui.Element {
@@ -99,28 +145,50 @@ func Button(props ButtonProps) ui.Element {
 	radius := float32(r.ControlRadius) + 2
 	sep := float32(r.PanelSeparatorWidth)
 
-	var bg, border, fg, hoverBg s.Color
+	var bg, border, fg, hoverBg, pressedBg s.Color
+	focusAttr := FocusRing(t)
 	switch props.Variant {
 	case ButtonPrimary:
-		bg = Color(p.Raw.Accent)
-		border = Color(p.Raw.Accent)
-		fg = Color(p.AccentText)
-		hoverBg = Color(p.Raw.Accent).Alpha(0.88)
+		bg = AccentFill(p)
+		border = AccentFill(p)
+		fg = AccentOnFill(p)
+		hoverBg = AccentFill(p).Alpha(0.88)
+		pressedBg = AccentFill(p).Alpha(0.78)
+		focusAttr = s.FocusVisible(
+			s.BorderColor(AccentOnFill(p)),
+			s.Shadow(s.BoxShadow{Spread: 2, Color: AccentFill(p).Alpha(0.45)}),
+		)
 	case ButtonGhost:
 		bg = s.Transparent
 		border = s.Transparent
 		fg = Color(p.TextSub)
 		hoverBg = Color(p.Surface2)
+		pressedBg = Color(p.Surface3)
 	case ButtonDanger:
-		bg = Color(p.Surface2)
-		border = Color(p.StatusError).Alpha(0.55)
-		fg = Color(p.StatusError)
+		dangerBg := p.Surface2
+		if p.Raw.IsLight {
+			dangerBg = p.Raw.Background
+		}
+		dangerFg := p.UIDangerText(dangerBg)
+		bg = Color(dangerBg)
+		border = Color(dangerFg).Alpha(0.55)
+		fg = Color(dangerFg)
 		hoverBg = Color(p.StatusError).Alpha(0.14)
+		pressedBg = Color(p.StatusError).Alpha(0.22)
 	default:
-		bg = Color(p.Surface2)
-		border = Color(p.Outline)
-		fg = Color(p.TextMain)
-		hoverBg = Color(p.Surface3)
+		if p.Raw.IsLight {
+			bg = Color(p.Raw.Background)
+			border = Color(p.Outline)
+			fg = Color(p.TextMain)
+			hoverBg = Color(p.Surface1)
+			pressedBg = Color(p.Surface2)
+		} else {
+			bg = Color(p.Surface2)
+			border = Color(p.Outline)
+			fg = Color(p.TextMain)
+			hoverBg = Color(p.Surface3)
+			pressedBg = Color(p.Neutral4)
+		}
 	}
 
 	attrs := []s.Attr{
@@ -134,7 +202,7 @@ func Button(props ButtonProps) ui.Element {
 		s.BorderColor(border),
 		s.TextColor(fg),
 		s.NoShrink(true),
-		FocusRing(t),
+		focusAttr,
 	}
 	if props.Disabled {
 		attrs = append(attrs, s.Opacity(0.45))
@@ -143,7 +211,12 @@ func Button(props ButtonProps) ui.Element {
 		if props.Variant == ButtonGhost {
 			hoverAttrs = append(hoverAttrs, s.TextColor(Color(p.TextMain)))
 		}
-		attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(hoverAttrs...))
+		attrs = append(
+			attrs,
+			s.Cursor(s.CursorPointer),
+			s.Hover(hoverAttrs...),
+			s.Pressed(s.Background(pressedBg)),
+		)
 	}
 
 	a11y := props.Label
@@ -154,9 +227,11 @@ func Button(props ButtonProps) ui.Element {
 	if props.Tooltip != "" {
 		el.Tooltip(props.Tooltip)
 	}
-	if props.KeepFocus {
+	if props.Disabled {
+		el.Disabled(true)
+	} else if props.KeepFocus {
 		el.KeepFocus()
-	} else if !props.Disabled {
+	} else {
 		el.Focusable()
 	}
 	if !props.Disabled && props.OnClick != nil {
@@ -191,23 +266,22 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	p := t.Palette
 	r := t.Ruler
-	sep := float32(r.PanelSeparatorWidth)
 	trackRadius := float32(r.ControlRadius) + 3
 	itemRadius := float32(r.ControlRadius) + 1
 	padV, padH := float32(4), float32(10)
 	if props.Compact {
 		padV, padH = 3, 7
 	}
+	trackBg := Color(p.TextMain).Alpha(0.06)
 
 	track := ui.Row().Role(ui.RoleTabList).Label(props.Label).Style(
+		s.AlignSelf(s.Start),
 		s.Align(s.Center),
 		s.Wrap(true),
 		s.Gap(2),
-		s.Padding(2),
+		s.Padding(3),
 		s.Radius(trackRadius),
-		s.Background(Color(p.Raw.Background)),
-		s.BorderWidth(sep),
-		s.BorderColor(Color(p.Outline)),
+		s.Background(trackBg),
 	)
 	track.Children(func() {
 		for _, opt := range props.Options {
@@ -219,12 +293,14 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 			}
 			bg := s.Transparent
 			fg := Color(p.TextSub)
-			border := s.Transparent
 			weight := s.Regular
 			if active {
-				bg = Color(p.Surface3)
+				if p.Raw.IsLight {
+					bg = Color(p.Raw.Background)
+				} else {
+					bg = Color(p.Neutral4)
+				}
 				fg = Color(p.TextMain)
-				border = Color(p.Outline)
 				weight = s.Medium
 			}
 			attrs := []s.Attr{
@@ -234,26 +310,39 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				s.Padding(padV, padH),
 				s.Radius(itemRadius),
 				s.Background(bg),
-				s.BorderWidth(sep),
-				s.BorderColor(border),
 				s.TextColor(fg),
 				s.NoShrink(true),
-				FocusRing(t),
+				FocusRingShadow(t),
+			}
+			if active {
+				attrs = append(attrs, s.Shadow(s.BoxShadow{
+					Y:     1,
+					Blur:  3,
+					Color: Color(p.UIControlShadowColor()),
+				}))
 			}
 			if item.Disabled {
 				attrs = append(attrs, s.Opacity(0.45))
 			} else if !active {
+				hoverBg := Color(p.Surface2)
+				pressedBg := Color(p.Neutral4)
+				if p.Raw.IsLight {
+					hoverBg = Color(p.Surface1)
+					pressedBg = Color(p.Surface3)
+				}
 				attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(
-					s.Background(Color(p.Surface2)),
+					s.Background(hoverBg),
 					s.TextColor(Color(p.TextMain)),
-				))
+				), s.Pressed(s.Background(pressedBg)))
 			} else {
 				attrs = append(attrs, s.Cursor(s.CursorPointer))
 			}
 			btn := ui.Row().Role(ui.RoleTab).Label(a11y).AccessSelected(active).Style(attrs...)
-			if props.KeepFocus {
+			if item.Disabled {
+				btn.Disabled(true)
+			} else if props.KeepFocus {
 				btn.KeepFocus()
-			} else if !item.Disabled {
+			} else {
 				btn.Focusable()
 			}
 			if !item.Disabled && props.OnSelect != nil {
@@ -276,6 +365,63 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 	return track
 }
 
+func filterSelectOptions(opts []SelectOption, rawQuery string) []SelectOption {
+	q := strings.ToLower(strings.TrimSpace(rawQuery))
+	if q == "" {
+		return opts
+	}
+	out := make([]SelectOption, 0, len(opts))
+	for _, opt := range opts {
+		if strings.Contains(strings.ToLower(opt.Label), q) ||
+			strings.Contains(strings.ToLower(opt.Subtitle), q) ||
+			strings.Contains(strings.ToLower(opt.ID), q) {
+			out = append(out, opt)
+		}
+	}
+	return out
+}
+
+func initialSelectHighlight(opts []SelectOption, selectedID string, fromEnd bool) int {
+	if fromEnd {
+		for i := len(opts) - 1; i >= 0; i-- {
+			if !opts[i].Disabled {
+				return i
+			}
+		}
+		return -1
+	}
+	for i, opt := range opts {
+		if !opt.Disabled && opt.ID == selectedID {
+			return i
+		}
+	}
+	for i, opt := range opts {
+		if !opt.Disabled {
+			return i
+		}
+	}
+	return -1
+}
+
+func moveSelectHighlight(opts []SelectOption, cur, delta int) int {
+	if len(opts) == 0 {
+		return -1
+	}
+	if cur < 0 || cur >= len(opts) || opts[cur].Disabled {
+		return initialSelectHighlight(opts, "", delta < 0)
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	for i := cur + step; i >= 0 && i < len(opts); i += step {
+		if !opts[i].Disabled {
+			return i
+		}
+	}
+	return cur
+}
+
 func SelectField(props SelectFieldProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	p := t.Palette
@@ -283,6 +429,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 	sep := float32(r.PanelSeparatorWidth)
 	openSig := ui.NewSignal(false).OwnedWrite()
 	filterSig := ui.NewSignal("").OwnedWrite()
+	highlightSig := ui.NewSignal(-1).OwnedWrite()
 
 	selectedLabel := props.Placeholder
 	selectedIcon := ""
@@ -299,29 +446,68 @@ func SelectField(props SelectFieldProps) ui.Element {
 		selectedLabel = "Select..."
 	}
 
-	triggerAttrs := []s.Attr{
-		s.Width(s.Fill),
-		s.MinWidth(0),
-		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(6, 10),
-		s.Radius(float32(r.ControlRadius) + 2),
-		s.Background(Color(p.Raw.Background)),
-		s.BorderWidth(sep),
-		s.BorderColor(Color(p.Outline)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(Color(p.Surface2))),
-		FocusRing(t),
-	}
-	if props.MaxWidth > 0 {
-		triggerAttrs = append(triggerAttrs, s.MaxWidth(props.MaxWidth))
+	openPopover := func(fromEnd bool) {
+		filterSig.Set("")
+		highlightSig.Set(initialSelectHighlight(props.Options, props.SelectedID, fromEnd))
+		openSig.Set(true)
 	}
 
-	trigger := ui.Row().Role(ui.RoleButton).Label(props.Label).Focusable().Style(triggerAttrs...)
+	trigger := ui.Row().Role(ui.RoleButton).Label(props.Label).Focusable().Style(s.Dynamic(func() s.Attr {
+		border := Color(p.Outline)
+		if openSig.Get() {
+			border = AccentFill(p)
+		}
+		hoverBg := Color(p.Surface2)
+		if p.Raw.IsLight {
+			hoverBg = Color(p.Surface1)
+		}
+		attrs := []s.Attr{
+			s.Width(s.Fill),
+			s.MinWidth(0),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(6, 10),
+			s.Radius(float32(r.ControlRadius) + 2),
+			s.Background(Color(p.Raw.Background)),
+			s.BorderWidth(sep),
+			s.BorderColor(border),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(hoverBg)),
+			FocusRing(t),
+		}
+		if props.MaxWidth > 0 {
+			attrs = append(attrs, s.MaxWidth(props.MaxWidth))
+		}
+		return s.Of(attrs...)
+	}))
 	trigger.OnClick(func() {
-		next := !openSig.Peek()
-		filterSig.Set("")
-		openSig.Set(next)
+		if openSig.Peek() {
+			openSig.Set(false)
+			return
+		}
+		openPopover(false)
+	})
+	trigger.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods != 0 {
+			return false
+		}
+		if openSig.Peek() {
+			if ev.Key == ui.KeyEscape {
+				openSig.Set(false)
+				return true
+			}
+			return false
+		}
+		switch ev.Key {
+		case ui.KeyDown, ui.KeyEnter, ui.KeySpace:
+			openPopover(false)
+			return true
+		case ui.KeyUp:
+			openPopover(true)
+			return true
+		default:
+			return false
+		}
 	})
 	trigger.Children(func() {
 		if selectedIcon != "" {
@@ -342,69 +528,144 @@ func SelectField(props SelectFieldProps) ui.Element {
 			s.MinWidth(0),
 		)
 		ui.Box().Style(s.TextColor(Color(p.TextHint)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.ChevronDown, 12)
+			ui.Dynamic(func() {
+				if openSig.Get() {
+					icons.Render(icons.ChevronUp, 12)
+					return
+				}
+				icons.Render(icons.ChevronDown, 12)
+			})
 		})
 	})
 
 	showFilter := props.Filterable || len(props.Options) > 8
-	ui.Show(openSig, func() {
-		placement := ui.Placement{
-			Side:       ui.SideBottom,
-			Align:      s.Start,
-			Offset:     4,
-			MatchWidth: props.PopoverW <= 0,
+	placement := ui.Placement{
+		Side:       ui.SideBottom,
+		Align:      s.Start,
+		Offset:     4,
+		MatchWidth: props.PopoverW <= 0,
+	}
+	ui.PopoverBase(trigger, openSig, func(panel ui.Element) {
+		panelAttrs := []s.Attr{
+			s.Padding(6),
+			s.Gap(4),
+			s.Radius(float32(r.PanelRadius) + 2),
+			s.Background(ElevatedSurface(p)),
+			s.BorderWidth(sep),
+			s.BorderColor(PopoverBorder(p)),
+			PopoverShadow(p),
+			s.ZIndex(60),
 		}
-		ui.AttachTo(trigger, placement, func(panel ui.Element) {
-			panelAttrs := []s.Attr{
-				s.Padding(6),
-				s.Gap(4),
-				s.Radius(float32(r.PanelRadius) + 2),
-				s.Background(Color(p.Surface1)),
+		if props.PopoverW > 0 {
+			panelAttrs = append(panelAttrs, s.Width(props.PopoverW))
+		}
+		panel.Role(ui.RoleListBox).Label(props.Label + " options").Focusable().FocusRing(false).Style(panelAttrs...)
+
+		ui.Watch(filterSig.Get, func(q, _ string) {
+			matched := filterSelectOptions(props.Options, q)
+			highlightSig.Set(initialSelectHighlight(matched, props.SelectedID, false))
+		})
+
+		handleKey := func(mods ui.Modifiers, key ui.Key) bool {
+			if mods != 0 {
+				return false
+			}
+			switch key {
+			case ui.KeyEscape:
+				openSig.Set(false)
+				return true
+			case ui.KeyDown:
+				matched := filterSelectOptions(props.Options, filterSig.Peek())
+				highlightSig.Set(moveSelectHighlight(matched, highlightSig.Peek(), 1))
+				return true
+			case ui.KeyUp:
+				matched := filterSelectOptions(props.Options, filterSig.Peek())
+				highlightSig.Set(moveSelectHighlight(matched, highlightSig.Peek(), -1))
+				return true
+			case ui.KeyEnter:
+				matched := filterSelectOptions(props.Options, filterSig.Peek())
+				idx := highlightSig.Peek()
+				if idx >= 0 && idx < len(matched) && !matched[idx].Disabled {
+					chosen := matched[idx].ID
+					openSig.Set(false)
+					if props.OnSelect != nil {
+						props.OnSelect(chosen)
+					}
+				}
+				return true
+			default:
+				return false
+			}
+		}
+
+		panel.OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Mods == 0 && ev.Key == ui.KeySpace && !showFilter {
+				return handleKey(0, ui.KeyEnter)
+			}
+			return handleKey(ev.Mods, ev.Key)
+		})
+
+		if showFilter {
+			var in *ui.TextInputElement
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(0, 8),
+				s.Height(30),
+				s.Radius(float32(r.ControlRadius)+2),
+				s.Background(Color(p.Raw.Background)),
 				s.BorderWidth(sep),
 				s.BorderColor(Color(p.Outline)),
-				s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.45)}),
-				s.ZIndex(60),
-			}
-			if props.PopoverW > 0 {
-				panelAttrs = append(panelAttrs, s.Width(props.PopoverW))
-			}
-			panel.Role(ui.RoleListBox).Label(props.Label + " options").KeepFocus().Style(panelAttrs...)
-
-			if showFilter {
-				in := ui.TextInput(filterSig).Placeholder("Filter...")
-				in.Label("Filter " + props.Label)
-				in.Style(InputAttrs(t, s.Padding(5, 8))...)
-				in.OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEscape {
-						openSig.Set(false)
-						return true
-					}
-					return false
-				})
-			}
-
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.MaxHeight(220),
-				s.Overflow(s.Scroll),
-				s.Gap(2),
+				s.FocusWithin(s.BorderColor(AccentFill(p))),
 			).Children(func() {
-				ui.Dynamic(func() {
-					q := strings.ToLower(strings.TrimSpace(filterSig.Get()))
-					matched := 0
-					for _, opt := range props.Options {
-						item := opt
-						if q != "" &&
-							!strings.Contains(strings.ToLower(item.Label), q) &&
-							!strings.Contains(strings.ToLower(item.Subtitle), q) &&
-							!strings.Contains(strings.ToLower(item.ID), q) {
-							continue
-						}
-						matched++
-						selected := item.ID == props.SelectedID
+				ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Search, 12)
+				})
+				in = ui.TextInput(filterSig).Placeholder("Filter...")
+				in.Label("Filter "+props.Label).FocusRing(false).Style(
+					ApplyUIFont(t.UIFont),
+					s.FontSize(CompactFontSize(t.UIFont)),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Background(s.Transparent),
+					s.TextColor(Color(p.TextMain)),
+					s.BorderWidth(0),
+				)
+			})
+			in.OnTextKey(func(k ui.TextKey) bool {
+				return handleKey(k.Mods, k.Key)
+			})
+			in.Focus()
+		} else {
+			panel.Focus()
+		}
+
+		hoverBg := Color(p.Surface3)
+		selBg := Color(p.Surface2)
+		if p.Raw.IsLight {
+			hoverBg = Color(p.Surface2)
+			selBg = Color(p.Surface1)
+		}
+
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.MaxHeight(220),
+			s.Overflow(s.Scroll),
+			s.Gap(2),
+		).Children(func() {
+			ui.Dynamic(func() {
+				matched := filterSelectOptions(props.Options, filterSig.Get())
+				for idx, opt := range matched {
+					rowIdx := idx
+					item := opt
+					selected := item.ID == props.SelectedID
+					row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(s.Dynamic(func() s.Attr {
 						bg := s.Transparent
-						if selected {
-							bg = Color(p.Surface2)
+						if highlightSig.Get() == rowIdx {
+							bg = hoverBg
+						} else if selected {
+							bg = selBg
 						}
 						rowAttrs := []s.Attr{
 							s.Width(s.Fill),
@@ -417,63 +678,63 @@ func SelectField(props SelectFieldProps) ui.Element {
 						if item.Disabled {
 							rowAttrs = append(rowAttrs, s.Opacity(0.45))
 						} else {
-							rowAttrs = append(rowAttrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(Color(p.Surface3))))
+							rowAttrs = append(rowAttrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverBg)))
 						}
-						row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(rowAttrs...)
-						if !item.Disabled {
-							row.OnClick(func() {
-								openSig.Set(false)
-								if props.OnSelect != nil {
-									props.OnSelect(item.ID)
-								}
-							})
-						}
-						row.Children(func() {
-							if item.Icon != "" {
-								ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-									icons.Render(item.Icon, 13)
-								})
-							}
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-								weight := s.Regular
-								if selected {
-									weight = s.Medium
-								}
-								ui.Text(item.Label).Style(
-									ApplyUIFont(t.UIFont),
-									s.FontSize(CompactFontSize(t.UIFont)),
-									s.FontWeight(weight),
-									s.TextColor(Color(p.TextMain)),
-									s.SingleLine(true),
-								)
-								if item.Subtitle != "" && item.Subtitle != item.Label {
-									ui.Text(item.Subtitle).Style(
-										ApplyUIFont(t.UIFont),
-										s.FontSize(max(CompactFontSize(t.UIFont)-1, 10)),
-										s.TextColor(Color(p.TextSub)),
-										s.SingleLine(true),
-									)
-								}
-							})
-							if selected {
-								ui.Box().Style(s.TextColor(Color(p.Raw.Accent)), s.NoShrink(true)).Children(func() {
-									icons.Render(icons.Check, 13)
-								})
+						return s.Of(rowAttrs...)
+					}))
+					if !item.Disabled {
+						row.OnClick(func() {
+							openSig.Set(false)
+							if props.OnSelect != nil {
+								props.OnSelect(item.ID)
 							}
 						})
 					}
-					if matched == 0 {
-						ui.Text("No matching options").Style(
-							ApplyUIFont(t.UIFont),
-							s.FontSize(CompactFontSize(t.UIFont)),
-							s.TextColor(Color(p.TextSub)),
-							s.Padding(8, 6),
-						)
-					}
-				})
+					row.Children(func() {
+						if item.Icon != "" {
+							ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+								icons.Render(item.Icon, 13)
+							})
+						}
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+							weight := s.Regular
+							if selected {
+								weight = s.Medium
+							}
+							ui.Text(item.Label).Style(
+								ApplyUIFont(t.UIFont),
+								s.FontSize(CompactFontSize(t.UIFont)),
+								s.FontWeight(weight),
+								s.TextColor(Color(p.TextMain)),
+								s.SingleLine(true),
+							)
+							if item.Subtitle != "" && item.Subtitle != item.Label {
+								ui.Text(item.Subtitle).Style(
+									ApplyUIFont(t.UIFont),
+									s.FontSize(max(CompactFontSize(t.UIFont)-1, 10)),
+									s.TextColor(Color(p.TextSub)),
+									s.SingleLine(true),
+								)
+							}
+						})
+						if selected {
+							ui.Box().Style(s.TextColor(AccentFill(p)), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.Check, 13)
+							})
+						}
+					})
+				}
+				if len(matched) == 0 {
+					ui.Text("No matching options").Style(
+						ApplyUIFont(t.UIFont),
+						s.FontSize(CompactFontSize(t.UIFont)),
+						s.TextColor(Color(p.TextSub)),
+						s.Padding(8, 6),
+					)
+				}
 			})
 		})
-	})
+	}, placement)
 
 	return trigger
 }
@@ -489,7 +750,7 @@ func StyleDialog(t Tokens, backdrop, panel ui.Element, label string, maxWidth fl
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(24),
-		s.Background(s.RGBA(0, 0, 0, 0.62)),
+		s.Background(DialogScrim(p)),
 	)
 	panel.Role(ui.RoleDialog).Label(label).Style(
 		s.Width(s.Fill),
@@ -500,8 +761,8 @@ func StyleDialog(t Tokens, backdrop, panel ui.Element, label string, maxWidth fl
 		s.Radius(float32(r.PanelRadius)+4),
 		s.Background(Color(p.Surface1)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(Color(p.Outline)),
-		s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.55)}),
+		s.BorderColor(PopoverBorder(p)),
+		DialogShadow(p),
 		s.Overflow(s.Clip),
 	)
 }
@@ -531,13 +792,14 @@ func DialogHeader(t Tokens, iconName, title, closeLabel string, onClose func()) 
 			s.SingleLine(true),
 		)
 		Button(ButtonProps{
-			Tokens:   t,
-			Label:    closeLabel,
-			Icon:     icons.Close,
-			IconSize: 13,
-			Variant:  ButtonGhost,
-			Compact:  true,
-			OnClick:  onClose,
+			Tokens:    t,
+			Label:     closeLabel,
+			Icon:      icons.Close,
+			IconSize:  13,
+			Variant:   ButtonGhost,
+			Compact:   true,
+			KeepFocus: true,
+			OnClick:   onClose,
 		})
 	})
 }
@@ -591,7 +853,7 @@ func InputAttrs(t Tokens, extra ...s.Attr) []s.Attr {
 		s.TextColor(Color(p.TextMain)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(Color(p.Outline)),
-		s.Focused(s.BorderColor(Color(p.Raw.Accent))),
+		s.Focused(s.BorderColor(AccentFill(p))),
 	}
 	return append(attrs, extra...)
 }
@@ -625,18 +887,26 @@ func EmptyState(props EmptyStateProps) ui.Element {
 			})
 		}
 		if props.Title != "" {
-			ui.Text(props.Title).Style(
+			titleAttrs := []s.Attr{
 				ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Medium),
 				s.TextColor(Color(p.TextMain)),
-			)
+			}
+			if props.Centered {
+				titleAttrs = append(titleAttrs, s.TextAlign(s.Center))
+			}
+			ui.Text(props.Title).Style(titleAttrs...)
 		}
 		if props.Description != "" {
-			ui.Text(props.Description).Style(
+			descAttrs := []s.Attr{
 				ApplyUIFont(t.UIFont),
 				s.FontSize(CompactFontSize(t.UIFont)),
 				s.TextColor(Color(p.TextSub)),
-			)
+			}
+			if props.Centered {
+				descAttrs = append(descAttrs, s.TextAlign(s.Center), s.MaxWidth(280))
+			}
+			ui.Text(props.Description).Style(descAttrs...)
 		}
 		if props.ActionText != "" && props.OnAction != nil {
 			Button(ButtonProps{

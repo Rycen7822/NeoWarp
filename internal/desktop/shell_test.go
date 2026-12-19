@@ -1490,3 +1490,40 @@ func TestShellPathBInspectorSplitChatAndCloseCancelsRefreshGit(t *testing.T) {
 		t.Fatalf("gitDiffRev mutated after Close: before=%d after=%d", revBeforeClose, sh.gitDiffRev.Peek())
 	}
 }
+
+func TestBuildThemeBundleDangerContrast(t *testing.T) {
+	st := config.DefaultSettings()
+	for _, resolved := range []*theme.ResolvedTheme{theme.Campbell(), theme.Dark(), theme.Light()} {
+		tb := buildThemeBundle(resolved, st)
+		d := tb.uiTheme.Danger
+		dangerRGBA := theme.RGBA{R: d.R, G: d.G, B: d.B, A: d.A}
+		f := tb.uiTheme.Focus
+		focusRGBA := theme.RGBA{R: f.R, G: f.G, B: f.B, A: f.A}
+		for _, surface := range []struct {
+			name string
+			bg   theme.RGBA
+		}{
+			{name: "Surface1", bg: tb.tokens.Palette.Surface1},
+			{name: "Surface2", bg: tb.tokens.Palette.Surface2},
+		} {
+			got := theme.ContrastRatio(theme.Blend(surface.bg, dangerRGBA), surface.bg)
+			if got < theme.MinContrastText {
+				t.Fatalf("%s uiTheme.Danger on %s contrast = %.2f, want >= %.1f",
+					resolved.ID(), surface.name, got, theme.MinContrastText)
+			}
+			focusCR := theme.ContrastRatio(theme.Blend(surface.bg, focusRGBA), surface.bg)
+			if focusCR < theme.MinContrastNonText {
+				t.Fatalf("%s uiTheme.Focus on %s contrast = %.2f, want >= %.1f",
+					resolved.ID(), surface.name, focusCR, theme.MinContrastNonText)
+			}
+		}
+		if resolved.IsLight() {
+			p := tb.tokens.Palette
+			hintRatio := theme.ContrastRatio(theme.Blend(p.Surface1, p.TextHint), p.Surface1)
+			if hintRatio < theme.MinContrastText {
+				t.Fatalf("%s Light TextHint on Surface1 contrast = %.2f, want >= %.1f",
+					resolved.ID(), hintRatio, theme.MinContrastText)
+			}
+		}
+	}
+}

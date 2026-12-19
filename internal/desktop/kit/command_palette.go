@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -370,26 +371,40 @@ func CommandPalette(props CommandPaletteProps) {
 
 	ui.DialogBase(state.Open, func(backdrop, panel ui.Element) {
 		modalWidth := float32(r.WindowMinWidth + r.PanelHeaderHeight*2)
-		rowHeight := float32(r.PanelHeaderHeight + r.ControlRadius*2)
-		listHeight := rowHeight * 6
+		rowHeight := float32(44)
 		topOffset := float32(r.TitleBarHeight) * 2
+		sep := float32(r.PanelSeparatorWidth)
+		panelBg := p.Surface1
+		footerBg := p.Raw.Background
+		rowSelBg := p.Surface2
+		rowHoverBg := p.Surface2
+		kbdBg := p.Surface2
+		if p.Raw.IsLight {
+			panelBg = p.Raw.Background
+			footerBg = p.Surface1
+			rowSelBg = p.Surface2
+			rowHoverBg = p.Surface1
+			kbdBg = p.Surface1
+		}
 
 		backdrop.Style(
 			s.Align(s.Center),
 			s.Justify(s.Start),
 			s.Padding(topOffset, gapMedium(r), gapMedium(r), gapMedium(r)),
-			s.Background(Color(p.UnfocusedHeaderDim)),
+			s.Background(DialogScrim(p)),
 		)
 
 		panel.Label(label).Style(
 			s.Width(modalWidth),
 			s.MaxWidth(s.Percent(92)),
-			s.Padding(gapMedium(r)),
-			s.Gap(gapSmall(r)),
-			s.Radius(float32(r.PanelRadius)),
-			s.Background(Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(Color(p.Outline)),
+			s.Padding(0),
+			s.Gap(0),
+			s.Radius(float32(r.PanelRadius)+4),
+			s.Background(Color(panelBg)),
+			s.BorderWidth(sep),
+			s.BorderColor(PopoverBorder(p)),
+			s.Overflow(s.Clip),
+			DialogShadow(p),
 		)
 
 		var filtered []ScoredCommand
@@ -471,18 +486,44 @@ func CommandPalette(props CommandPaletteProps) {
 			}
 		}
 
-		in := ui.TextInput(state.Query).Placeholder(placeholder)
-		in.Label(label+" search").Role(ui.RoleComboBox).Style(
-			ApplyUIFont(t.UIFont),
+		var in *ui.TextInputElement
+		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(float32(r.PanelHeaderHeight)),
-			s.Padding(0, gapMedium(r)),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(Color(p.Raw.Background)),
-			s.TextColor(Color(p.TextMain)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.Height(46),
+			s.Align(s.Center),
+			s.Gap(10),
+			s.Padding(0, 14),
+			s.Background(Color(panelBg)),
+			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(Color(p.Outline)),
-		)
+			s.FocusWithin(s.BorderColor(AccentFill(p).Alpha(0.85))),
+		).Children(func() {
+			ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Search, 15)
+			})
+			in = ui.TextInput(state.Query).Placeholder(placeholder)
+			in.Label(label+" search").Role(ui.RoleComboBox).FocusRing(false).Style(
+				ApplyUIFont(t.UIFont),
+				s.FontSize(t.UIFont.Size+1),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Background(s.Transparent),
+				s.TextColor(Color(p.TextMain)),
+				s.BorderWidth(0),
+			)
+			ui.Show(func() bool { return state.Query.Get() != "" }, func() {
+				Button(ButtonProps{
+					Tokens:    t,
+					Label:     "Clear search",
+					Icon:      icons.Close,
+					IconSize:  12,
+					Variant:   ButtonGhost,
+					Compact:   true,
+					KeepFocus: true,
+					OnClick:   func() { state.Query.Set("") },
+				})
+			})
+		})
 		in.OnTextKey(func(k ui.TextKey) bool {
 			return handleNavKey(k.Mods, k.Key)
 		})
@@ -492,69 +533,143 @@ func CommandPalette(props CommandPaletteProps) {
 			return handleNavKey(k.Mods, k.Key)
 		})
 
-		list = ui.List(shown, keyOf, func(it CommandItem, row ui.ListRow) {
-			row.Element().OnClick(func() { executeItem(it) }).Disabled(it.Disabled)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(it.Title).Style(s.Dynamic(func() s.Attr {
-					fg := p.TextMain
-					if it.Disabled {
-						fg = p.TextDisabled
-					} else if row.Selected() {
-						fg = p.AccentText
+		accentCol := AccentFill(p)
+		kbdFontSz := max(CompactFontSize(t.UIFont)-1, 10)
+		ui.Show(func() bool { return len(shown.Get()) > 0 }, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Padding(6)).Children(func() {
+				list = ui.List(shown, keyOf, func(it CommandItem, row ui.ListRow) {
+					row.Element().OnClick(func() { executeItem(it) }).Disabled(it.Disabled)
+					ui.Show(row.Selected, func() {
+						ui.Box().IgnoreInput(true).Style(
+							s.Position(s.Absolute),
+							s.Left(4),
+							s.Top((rowHeight-18)/2),
+							s.Width(3),
+							s.Height(18),
+							s.Radius(2),
+							s.Background(accentCol),
+						)
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+						ui.Text(it.Title).Style(s.Dynamic(func() s.Attr {
+							fg := Color(p.TextMain)
+							weight := s.Medium
+							if it.Disabled {
+								fg = Color(p.TextHint)
+								weight = s.Regular
+							} else if row.Selected() {
+								weight = s.Semibold
+							}
+							return s.Of(
+								ApplyUIFont(t.UIFont),
+								s.FontWeight(weight),
+								s.TextColor(fg),
+								s.SingleLine(true),
+							)
+						}))
+						if it.Subtitle != "" {
+							ui.Text(it.Subtitle).Style(s.Dynamic(func() s.Attr {
+								fg := Color(p.TextSub)
+								if it.Disabled {
+									fg = Color(p.TextHint)
+								}
+								return s.Of(
+									ApplyUIFont(t.UIFont),
+									s.FontSize(CompactFontSize(t.UIFont)),
+									s.TextColor(fg),
+									s.SingleLine(true),
+								)
+							}))
+						}
+					})
+					if it.Shortcut != "" {
+						TabularText(it.Shortcut, s.Dynamic(func() s.Attr {
+							fg := Color(p.TextSub)
+							bg := Color(kbdBg)
+							if row.Selected() {
+								fg = Color(p.TextMain)
+								if p.Raw.IsLight {
+									bg = Color(p.Raw.Background)
+								} else {
+									bg = Color(p.Surface3)
+								}
+							}
+							return s.Of(
+								ApplyUIFont(t.UIFont),
+								s.FontSize(kbdFontSz),
+								s.FontWeight(s.Medium),
+								s.Padding(2, 6),
+								s.Radius(float32(r.ControlRadius)),
+								s.Background(bg),
+								s.BorderWidth(sep),
+								s.BorderColor(Color(p.Outline)),
+								s.TextColor(fg),
+								s.NoShrink(true),
+							)
+						}))
 					}
+				}).
+					Select(chosenKey).
+					RowHeight(rowHeight).
+					RowLabel(func(it CommandItem) string { return it.Title }).
+					RowStyle(s.Of(
+						s.Position(s.Relative),
+						s.Direction(s.Horizontal),
+						s.Align(s.Center),
+						s.Gap(gapMedium(r)),
+						s.Padding(5, 10, 5, 14),
+						s.Radius(float32(r.ControlRadius)+2),
+						s.Hover(s.Background(Color(rowHoverBg))),
+						s.Checked(s.Background(Color(rowSelBg))),
+					))
+				list.KeepFocus()
+				list.Label(label + " results").Style(s.Dynamic(func() s.Attr {
+					visible := min(len(shown.Get()), 6)
 					return s.Of(
-						ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Medium),
-						s.TextColor(Color(fg)),
-						s.SingleLine(true),
+						s.Width(s.Fill),
+						s.Height(float32(visible)*rowHeight),
+						s.MinHeight(0),
+						s.Padding(0),
 					)
 				}))
-				if it.Subtitle != "" {
-					ui.Text(it.Subtitle).Style(s.Dynamic(func() s.Attr {
-						fg := p.TextSub
-						if it.Disabled {
-							fg = p.TextDisabled
-						} else if row.Selected() {
-							fg = p.AccentText
-						}
-						return s.Of(
-							ApplyUIFont(t.UIFont),
-							s.FontSize(CompactFontSize(t.UIFont)),
-							s.TextColor(Color(fg)),
-							s.SingleLine(true),
-						)
-					}))
-				}
 			})
-			if it.Shortcut != "" {
-				ShortcutBadge(t, it.Shortcut)
-			}
-		}).
-			Select(chosenKey).
-			RowHeight(rowHeight).
-			RowLabel(func(it CommandItem) string { return it.Title }).
-			RowStyle(s.Of(
-				s.Direction(s.Horizontal),
-				s.Align(s.Center),
-				s.Gap(gapMedium(r)),
-				s.Padding(gapSmall(r), gapMedium(r)),
-				s.Radius(float32(r.ControlRadius)),
-				s.Hover(s.Background(Color(p.Surface2))),
-				s.Checked(s.Background(Color(p.Raw.Accent)), s.TextColor(Color(p.AccentText))),
-			))
-		list.KeepFocus()
-		list.Label(label+" results").Style(
-			s.Width(s.Fill),
-			s.Height(listHeight),
-			s.MinHeight(0),
-			s.Padding(0),
-		)
+		}, func() {
+			list = nil
+			ui.Row().Role(ui.RoleStatus).Style(
+				s.Width(s.Fill),
+				s.Justify(s.Center),
+				s.Padding(22, gapMedium(r)),
+			).Children(func() {
+				ui.Text(emptyText).Style(
+					ApplyUIFont(t.UIFont),
+					s.TextColor(Color(p.TextSub)),
+				)
+			})
+		})
 
-		ui.Show(func() bool { return len(shown.Get()) == 0 }, func() {
-			ui.Text(emptyText).Role(ui.RoleStatus).Style(
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Height(28),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Padding(0, 14),
+			s.Background(Color(footerBg)),
+			s.BorderWidth(sep, 0, 0, 0),
+			s.BorderColor(Color(p.Outline)),
+			s.NoShrink(true),
+		).Children(func() {
+			TabularText(func() string {
+				n := len(shown.Get())
+				if n == 1 {
+					return "1 command"
+				}
+				return strconv.Itoa(n) + " commands"
+			}, ApplyUIFont(t.UIFont), s.FontSize(kbdFontSz), s.TextColor(Color(p.TextSub)))
+			ui.Text("\u2191\u2193 Navigate \u00b7 \u21b5 Open \u00b7 Esc Close").Style(
 				ApplyUIFont(t.UIFont),
-				s.Padding(gapMedium(r)),
-				s.TextColor(Color(p.TextHint)),
+				s.FontSize(kbdFontSz),
+				s.TextColor(Color(p.TextSub)),
+				s.NoWrap(true),
 			)
 		})
 

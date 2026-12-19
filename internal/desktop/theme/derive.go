@@ -245,6 +245,20 @@ func EnhanceDarkUIText(p DerivedPalette) DerivedPalette {
 	return p
 }
 
+// EnhanceLightUIText lifts light-theme UI secondary and hint tiers so icons,
+// chevrons, and muted captions clear WCAG contrast without altering Raw colors.
+func EnhanceLightUIText(p DerivedPalette) DerivedPalette {
+	if !p.Raw.IsLight || p.Raw.Background.A == 0 {
+		return p
+	}
+	base := PickBestForegroundColor(p.Raw.Background, p.Raw.Background, p.Raw.Foreground, MinContrastText)
+	p.TextMain = WithOpacity(base, 92)
+	p.TextSub = WithOpacity(base, 72)
+	p.TextHint = WithOpacity(base, 59)
+	p.TextDisabled = WithOpacity(base, 34)
+	return p
+}
+
 // Derive computes the complete DerivedPalette from a minimal ThemeInput
 // matching fixtures/ui-reference/ui-tokens.json.
 func Derive(input ThemeInput) DerivedPalette {
@@ -309,6 +323,93 @@ func (p DerivedPalette) TextOn(surface RGBA, tier TextTier) RGBA {
 // secondary button hover/clicked border rule in ui-tokens.json (#383838 on Campbell).
 func (p DerivedPalette) SecondaryHoverOrClickBorder() RGBA {
 	return Blend(p.Surface3, p.Outline)
+}
+
+// UIAccentFill returns a WCAG-legible primary accent fill for interactive chrome
+// without mutating Raw terminal or ANSI colors (softening neon light accents and
+// lifting Campbell blue to meet >=4.5:1 against white labels).
+func (p DerivedPalette) UIAccentFill() RGBA {
+	accent := p.Raw.Accent.Solid()
+	if p.Raw.IsLight && RelativeLuminance(accent) > 0.30 {
+		return RGB(0x09, 0x69, 0xDA)
+	}
+	if !p.Raw.IsLight && accent == RGB(0x3B, 0x78, 0xFF) {
+		return RGB(0x25, 0x63, 0xEB)
+	}
+	return accent
+}
+
+// UIAccentOnFill returns crisp high-contrast foreground text for UIAccentFill.
+func (p DerivedPalette) UIAccentOnFill() RGBA {
+	fill := p.UIAccentFill()
+	if ContrastRatio(fill, colorWhite) >= 4.0 {
+		return colorWhite
+	}
+	return PickContrastingColor(fill, colorBlack, colorWhite)
+}
+
+// UIControlThumb returns the light neutral thumb fill for toggle switches and sliders.
+func (p DerivedPalette) UIControlThumb() RGBA {
+	return colorWhite
+}
+
+// UIElevatedSurface returns the lifted surface fill for floating popovers and
+// menus so they visibly separate above Surface1 dialogs and panels.
+func (p DerivedPalette) UIElevatedSurface() RGBA {
+	if p.Raw.IsLight {
+		return p.Raw.Background
+	}
+	return p.Surface2
+}
+
+// UIPopoverBorder returns a crisp hairline border color for modals and popovers.
+func (p DerivedPalette) UIPopoverBorder() RGBA {
+	if p.Raw.IsLight {
+		return p.Outline
+	}
+	return p.SplitPaneBorder
+}
+
+// UIDialogScrim returns the modal backdrop scrim color for light or dark themes.
+func (p DerivedPalette) UIDialogScrim() RGBA {
+	if p.Raw.IsLight {
+		return WithOpacity(colorBlack, 38)
+	}
+	return WithOpacity(colorBlack, 62)
+}
+
+// UIPopoverShadowColor returns the elevation drop-shadow color for popovers.
+func (p DerivedPalette) UIPopoverShadowColor() RGBA {
+	if p.Raw.IsLight {
+		return WithOpacity(colorBlack, 16)
+	}
+	return WithOpacity(colorBlack, 45)
+}
+
+// UIDialogShadowColor returns the elevation drop-shadow color for modal dialogs.
+func (p DerivedPalette) UIDialogShadowColor() RGBA {
+	if p.Raw.IsLight {
+		return WithOpacity(colorBlack, 20)
+	}
+	return WithOpacity(colorBlack, 55)
+}
+
+// UIControlShadowColor returns a subtle lift shadow for active light-mode pills.
+func (p DerivedPalette) UIControlShadowColor() RGBA {
+	if p.Raw.IsLight {
+		return WithOpacity(colorBlack, 10)
+	}
+	return WithOpacity(colorBlack, 28)
+}
+
+// UIOnDangerFill returns crisp white foreground text/icons over solid danger fills.
+func (p DerivedPalette) UIOnDangerFill() RGBA {
+	return colorWhite
+}
+
+// UIDangerText returns StatusError shifted when needed to meet >=4.5:1 on bg.
+func (p DerivedPalette) UIDangerText(bg RGBA) RGBA {
+	return ForegroundColorWithMinimumContrast(p.StatusError, bg, MinContrastText)
 }
 
 // ForegroundOverlay returns theme.foreground at step opacity (1..7 -> 5/10/15/20/40/60/90%).

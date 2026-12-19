@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -243,28 +244,46 @@ func FindBar(props FindBarProps) {
 		bar.Children(func() {
 			inputMinW := float32(r.SidebarMinWidth) / 2
 			inputMaxW := float32(r.SidebarDefaultWidth)
+			sep := float32(r.PanelSeparatorWidth)
 
-			in := ui.TextInput(state.Query).Placeholder(placeholder)
-			in.Label(barLabel + " query")
-			in.Style(s.Dynamic(func() s.Attr {
-				borderCol := p.Outline
-				if state.Match.Get().Invalid {
-					borderCol = p.StatusError
+			var in *ui.TextInputElement
+			ui.Row().Style(s.Dynamic(func() s.Attr {
+				invalid := state.Match.Get().Invalid
+				borderCol := Color(p.Outline)
+				focusCol := AccentFill(p)
+				if invalid {
+					danger := Color(p.UIDangerText(p.Raw.Background))
+					borderCol = danger
+					focusCol = danger
 				}
 				return s.Of(
-					ApplyUIFont(t.UIFont),
 					s.Grow(1),
 					s.MinWidth(inputMinW),
 					s.MaxWidth(inputMaxW),
 					s.Height(float32(r.IconButtonSize)),
-					s.Padding(0, gapMedium(r)),
-					s.Radius(float32(r.ControlRadius)),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(0, 8),
+					s.Radius(float32(r.ControlRadius)+2),
 					s.Background(Color(p.Raw.Background)),
-					s.TextColor(Color(p.TextMain)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(Color(borderCol)),
+					s.BorderWidth(sep),
+					s.BorderColor(borderCol),
+					s.FocusWithin(s.BorderColor(focusCol)),
 				)
-			}))
+			})).Children(func() {
+				ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Search, 13)
+				})
+				in = ui.TextInput(state.Query).Placeholder(placeholder)
+				in.Label(barLabel+" query").FocusRing(false).Style(
+					ApplyUIFont(t.UIFont),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Background(s.Transparent),
+					s.TextColor(Color(p.TextMain)),
+					s.BorderWidth(0),
+				)
+			})
 			in.OnTextKey(func(k ui.TextKey) bool {
 				return handleKey(k.Mods, k.Key)
 			})
@@ -278,27 +297,30 @@ func FindBar(props FindBarProps) {
 				state.ToggleRegex()
 			})
 
-			counterMinW := float32(r.IconButtonSize) * 2
-			TabularText(func() string {
-				return FormatFindMatchCounter(state.Query.Get(), state.Match.Get())
-			}, s.Dynamic(func() s.Attr {
-				fg := p.TextSub
-				if state.Match.Get().Invalid {
-					fg = p.StatusError
-				}
-				return s.Of(
-					ApplyUIFont(t.UIFont),
-					s.FontSize(CompactFontSize(t.UIFont)),
-					s.MinWidth(counterMinW),
-					s.TextColor(Color(fg)),
-				)
-			})).Role(ui.RoleStatus)
+			ui.Show(func() bool { return state.Query.Get() != "" }, func() {
+				TabularText(func() string {
+					return FormatFindMatchCounter(state.Query.Get(), state.Match.Get())
+				}, s.Dynamic(func() s.Attr {
+					fg := p.TextSub
+					if state.Match.Get().Invalid {
+						fg = p.UIDangerText(p.Surface1)
+					}
+					return s.Of(
+						ApplyUIFont(t.UIFont),
+						s.FontSize(CompactFontSize(t.UIFont)),
+						s.Padding(0, 4),
+						s.MinWidth(32),
+						s.TextColor(Color(fg)),
+					)
+				})).Role(ui.RoleStatus)
+			})
 
 			noMatches := func() bool {
 				return state.Match.Get().Total <= 0
 			}
 			renderFindAction(t, prevLabel, noMatches, invokePrev, props.RenderPrev)
 			renderFindAction(t, nextLabel, noMatches, invokeNext, props.RenderNext)
+			ui.Spacer()
 			renderFindAction(t, closeLabel, nil, closeFind, props.RenderClose)
 		})
 	})
@@ -313,6 +335,7 @@ func renderFindToggle(
 ) {
 	r := t.Ruler
 	p := t.Palette
+	accent := AccentFill(p)
 	btn := ui.Row().
 		Focusable().
 		Role(ui.RoleButton).
@@ -320,12 +343,16 @@ func renderFindToggle(
 		Checked(active.Get).
 		Style(s.Dynamic(func() s.Attr {
 			bg := s.Transparent
-			border := Color(p.Outline)
-			fg := p.TextSub
+			fg := Color(p.TextSub)
+			hoverBg := Color(p.Surface2)
+			hoverFg := Color(p.TextMain)
+			pressedBg := Color(p.Surface3)
 			if active.Get() {
-				bg = Color(p.AccentOverlay)
-				border = Color(p.Raw.Accent)
-				fg = p.TextMain
+				bg = accent.Alpha(0.18)
+				fg = accent
+				hoverBg = accent.Alpha(0.26)
+				hoverFg = accent
+				pressedBg = accent.Alpha(0.32)
 			}
 			return s.Of(
 				s.MinWidth(float32(r.IconButtonSize)),
@@ -333,23 +360,30 @@ func renderFindToggle(
 				s.Padding(0, gapSmall(r)),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(float32(r.ControlRadius)),
+				s.Radius(float32(r.ControlRadius)+1),
 				s.Background(bg),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(border),
-				s.TextColor(Color(fg)),
+				s.TextColor(fg),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(Color(p.Surface2))),
+				s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
+				s.Pressed(s.Background(pressedBg)),
+				FocusRingShadow(t),
 				s.NoShrink(true),
 			)
 		})).
 		OnClick(onToggle)
 	btn.Children(func() {
-		ui.Text(glyph).Style(
-			ApplyUIFont(t.UIFont),
-			s.FontSize(CompactFontSize(t.UIFont)),
-			s.NoWrap(true),
-		)
+		ui.Text(glyph).Style(s.Dynamic(func() s.Attr {
+			weight := s.Regular
+			if active.Get() {
+				weight = s.Medium
+			}
+			return s.Of(
+				ApplyUIFont(t.UIFont),
+				s.FontSize(CompactFontSize(t.UIFont)),
+				s.FontWeight(weight),
+				s.NoWrap(true),
+			)
+		}))
 	})
 }
 
@@ -366,21 +400,34 @@ func renderFindAction(
 		Focusable().
 		Role(ui.RoleButton).
 		Label(label).
-		Style(
-			s.MinWidth(float32(r.IconButtonSize)),
-			s.Height(float32(r.IconButtonSize)),
-			s.Padding(0, gapMedium(r)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(Color(p.Outline)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(Color(p.Surface3))),
-			s.Pressed(s.Background(Color(p.Neutral4))),
-			s.NoShrink(true),
-		).
+		Style(s.Dynamic(func() s.Attr {
+			isOff := disabled != nil && disabled()
+			attrs := []s.Attr{
+				s.MinWidth(float32(r.IconButtonSize)),
+				s.Height(float32(r.IconButtonSize)),
+				s.Padding(0, gapSmall(r)),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Radius(float32(r.ControlRadius) + 1),
+				s.Background(s.Transparent),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(s.Transparent),
+				FocusRing(t),
+				s.NoShrink(true),
+			}
+			if isOff {
+				attrs = append(attrs, s.TextColor(Color(p.TextHint)), s.Opacity(0.75))
+			} else {
+				attrs = append(
+					attrs,
+					s.TextColor(Color(p.TextSub)),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(Color(p.Surface2)), s.TextColor(Color(p.TextMain))),
+					s.Pressed(s.Background(Color(p.Surface3))),
+				)
+			}
+			return s.Of(attrs...)
+		})).
 		OnClick(onClick)
 	if disabled != nil {
 		btn.Disabled(disabled)
@@ -393,7 +440,6 @@ func renderFindAction(
 		ui.Text(label).Style(
 			ApplyUIFont(t.UIFont),
 			s.FontSize(CompactFontSize(t.UIFont)),
-			s.TextColor(Color(p.TextMain)),
 			s.NoWrap(true),
 		)
 	})
