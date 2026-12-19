@@ -29,10 +29,9 @@ func BuildSystemOpenSpec(goos, absPDFPath string) (SystemOpenSpec, error) {
 	default:
 		return SystemOpenSpec{}, fmt.Errorf("%w: target %q must be an absolute path", ErrInvalidPath, absPDFPath)
 	}
-	return procutil.BuildOpenSpec(goos, absPDFPath), nil
+	return procutil.BuildOpenSpec(goos, absPDFPath)
 }
 
-// LaunchSystemReader launches the validated PDF using the OS default reader.
 func LaunchSystemReader(ctx context.Context, spec SystemOpenSpec) error {
 	return procutil.ExecuteOpen(ctx, spec)
 }

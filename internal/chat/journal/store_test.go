@@ -77,3 +77,108 @@ func TestUpsertItemRejectsStaleEpochAndOldEpochHeadCursorConsistent(t *testing.T
 		t.Fatalf("old-epoch HeadCursor = %+v (pageEpoch=%q), want ep-1@4", oldPage.HeadCursor, oldPage.Epoch)
 	}
 }
+
+func TestUpsertItemFlushesCoalescerBeforeLifecycleAndApprovalRows(t *testing.T) {
+	ctx := context.Background()
+	db := openJournalTestDB(t)
+	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	st, err := NewStore(StoreOptions{Writer: db, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.CreateSession(ctx, Session{
+		ID:           "s-flush",
+		WorkspaceDir: `D:\dev\NeoWarp`,
+		ProviderKind: "codex",
+	}, "ep-1"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	var events []string
+	var pendingItemID string
+	coalescer := NewDeltaCoalescer(DeltaCoalescerOptions{
+		Window:   time.Hour,
+		Schedule: func(_ time.Duration, _ func()) func() { return func() {} },
+		Emit: func(key string, snap DeltaSnapshot) bool {
+			page, perr := st.ReadHistoryPage(ctx, "s-flush", HistoryPageRequest{})
+			if perr != nil {
+				t.Errorf("ReadHistoryPage inside Emit: %v", perr)
+				return false
+			}
+			for _, it := range page.Items {
+				if pendingItemID != "" && it.ItemID == pendingItemID {
+					t.Errorf("lifecycle/approval item %q already committed before buffered delta flushed", it.ItemID)
+				}
+			}
+			events = append(events, fmt.Sprintf("flush:%s=%s", key, snap.Text))
+			return true
+		},
+	})
+	defer coalescer.Close()
+
+	st.SetBeforeUpsertHook(func(sessionID string) {
+		if sessionID == "s-flush" {
+			coalescer.FlushAll()
+		}
+	})
+
+	if !coalescer.Append("asst-1", "buffered-prefix") {
+		t.Fatal("coalescer.Append 1 failed")
+	}
+	pendingItemID = "asst-1"
+	if err := st.UpsertItem(ctx, Item{
+		SessionID:      "s-flush",
+		Epoch:          "ep-1",
+		ItemID:         "asst-1",
+		Ordinal:        1,
+		Sequence:       1,
+		Kind:           ItemKindMessage,
+		Role:           "assistant",
+		LifecycleState: "running",
+		PayloadJSON:    `{"text":"buffered-prefix"}`,
+	}); err != nil {
+		t.Fatalf("UpsertItem(running): %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("running streaming upsert must not flush coalescer, got %v", events)
+	}
+
+	pendingItemID = "appr-1"
+	if err := st.UpsertItem(ctx, Item{
+		SessionID:      "s-flush",
+		Epoch:          "ep-1",
+		ItemID:         "appr-1",
+		Ordinal:        2,
+		Sequence:       2,
+		Kind:           ItemKindApproval,
+		Role:           "system",
+		LifecycleState: "pending",
+		PayloadJSON:    `{"tool":"bash"}`,
+	}); err != nil {
+		t.Fatalf("UpsertItem(approval): %v", err)
+	}
+	if len(events) != 1 || events[0] != "flush:asst-1=buffered-prefix" {
+		t.Fatalf("approval upsert did not flush buffered delta first: %v", events)
+	}
+
+	if !coalescer.Append("asst-1", "-tail") {
+		t.Fatal("coalescer.Append 2 failed")
+	}
+	pendingItemID = "status-done"
+	if err := st.UpsertItem(ctx, Item{
+		SessionID:      "s-flush",
+		Epoch:          "ep-1",
+		ItemID:         "status-done",
+		Ordinal:        3,
+		Sequence:       3,
+		Kind:           ItemKindStatus,
+		Role:           "system",
+		LifecycleState: "completed",
+		PayloadJSON:    `{"text":"done"}`,
+	}); err != nil {
+		t.Fatalf("UpsertItem(status): %v", err)
+	}
+	if len(events) != 2 || events[1] != "flush:asst-1=buffered-prefix-tail" {
+		t.Fatalf("status lifecycle upsert did not flush buffered delta first: %v", events)
+	}
+}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
@@ -27,9 +28,9 @@ import (
 
 const (
 	warpChipMaxRunes         = 40
-	warpMaxHistory           = 500
-	warpMaxHistoryBytes      = 4 << 20
-	warpMaxHistoryEntryBytes = 64 << 10
+	warpMaxHistory           = kit.InputHistoryMaxItems
+	warpMaxHistoryBytes      = kit.InputHistoryMaxBytes
+	warpMaxHistoryEntryBytes = kit.InputHistoryMaxEntryBytes
 	warpChunkedSendThreshold = 256 << 10
 	warpMaxVisibleLines      = 8
 	warpLongRunningDelay     = 180 * time.Millisecond
@@ -45,7 +46,7 @@ const (
 )
 
 // PaneGitInfo holds compact Git repository summary metadata shown in a pane's
-// Rust-style Warp bottom prompt chips ([branch] and [files • +add -del]).
+// Warp bottom prompt chips ([branch] and [files • +add -del]).
 type PaneGitInfo struct {
 	Branch  string
 	Files   int

@@ -21,6 +21,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/pi"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
+	"github.com/Rycen7822/NeoWarp/internal/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -280,6 +281,13 @@ func (d *Daemon) runLiveChatDispatch(svc *chatService, in liveDispatchInput) {
 	turn.mu.Unlock()
 
 	d.setSubmissionDispatchState(ctx, svc, sessID, in.Epoch, in.MessageID, "accepted")
+	if strings.TrimSpace(in.Session.ProviderHandoffJSON) != "" {
+		var newProviderSessionID string
+		if live != nil {
+			newProviderSessionID = strings.TrimSpace(live.SessionID())
+		}
+		_ = handoff.CommitHarnessSwitch(ctx, svc.db, nil, sessID, newProviderSessionID)
+	}
 	if !in.Steer && !alreadyFinished && entry.lost.Load() && !d.isChatSessionClosed(svc, sessID) {
 		d.recordLiveTurnFailure(ctx, svc, sessID, turn, "agent process exited unexpectedly")
 	}

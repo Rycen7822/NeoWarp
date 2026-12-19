@@ -1,7 +1,7 @@
 // Package session implements headless multi-tab management, binary split trees,
 // global terminal scrollback budget accounting, bounded undo-close history,
 // per-pane OSC 133 prompt state tracking, and OS process-tree cleanup (Windows
-// Job Objects / Unix PGIDs). It carries zero MyGo UI imports.
+// Job Objects / Unix PGIDs).
 package session
 
 import (
@@ -13,7 +13,6 @@ import (
 )
 
 var (
-	// ErrEmptySessionID is returned when reserving budget with an empty session ID.
 	ErrEmptySessionID = errors.New("session: empty session ID")
 )
 
@@ -34,10 +33,8 @@ const (
 	OverflowEvictLRU
 )
 
-// BudgetOption customizes BudgetManager construction.
 type BudgetOption func(*BudgetManager)
 
-// WithOverflowPolicy configures how BudgetManager reacts to global budget overflow.
 func WithOverflowPolicy(policy OverflowPolicy) BudgetOption {
 	return func(m *BudgetManager) {
 		m.policy = policy
@@ -127,12 +124,10 @@ func NormalizeBudgetConfig(cfg terminal.BudgetConfig) terminal.BudgetConfig {
 	return cfg
 }
 
-// NewDefaultBudgetManager creates a BudgetManager with defaults.
 func NewDefaultBudgetManager(opts ...BudgetOption) *BudgetManager {
 	return NewBudgetManager(terminal.DefaultBudgetConfig(), opts...)
 }
 
-// NewBudgetManager creates a BudgetManager enforcing the normalized cfg limits.
 func NewBudgetManager(cfg terminal.BudgetConfig, opts ...BudgetOption) *BudgetManager {
 	norm := NormalizeBudgetConfig(cfg)
 	m := &BudgetManager{
@@ -156,7 +151,6 @@ func NewBudgetManager(cfg terminal.BudgetConfig, opts ...BudgetOption) *BudgetMa
 	return m
 }
 
-// Config returns the normalized resource budget configuration.
 func (m *BudgetManager) Config() terminal.BudgetConfig {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -390,7 +384,6 @@ func (m *BudgetManager) ReserveReplica(sessionID, replicaID string, requestedByt
 	return m.Reserve(replicaKey(sessionID, replicaID), requestedBytes)
 }
 
-// ReleaseReplica frees a runner/GUI mirror replica's scrollback reservation.
 func (m *BudgetManager) ReleaseReplica(sessionID, replicaID string) {
 	if sessionID == "" || replicaID == "" {
 		return
@@ -416,7 +409,6 @@ func (m *BudgetManager) Release(sessionID string) {
 	m.mu.Unlock()
 }
 
-// Snapshot returns current active session/replica count and reserved bytes.
 func (m *BudgetManager) Snapshot() terminal.BudgetSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -438,7 +430,6 @@ func (m *BudgetManager) Remaining() int64 {
 	return rem
 }
 
-// ReservedFor returns the scrollback bytes currently reserved for sessionID.
 func (m *BudgetManager) ReservedFor(sessionID string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

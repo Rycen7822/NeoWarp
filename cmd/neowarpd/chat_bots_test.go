@@ -1555,7 +1555,7 @@ func TestChatLiveSessionRecoverySteerCloseHandoffAndPerms(t *testing.T) {
 	}
 
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
-		"session_id": "s-life", "target_agent": "antigravity", "permission_mode": "ask", "commit": true,
+		"session_id": "s-life", "target_agent": "antigravity", "permission_mode": "ask",
 	}, nil); err != nil {
 		t.Fatalf("handoff codex->antigravity: %v", err)
 	}
@@ -1567,7 +1567,14 @@ func TestChatLiveSessionRecoverySteerCloseHandoffAndPerms(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("send after handoff: %v", err)
 	}
-	waitUntil(t, 2*time.Second, "antigravity reply after handoff", func() bool {
+	waitUntil(t, 2*time.Second, "antigravity reply and handoff commit", func() bool {
+		var got struct {
+			Session chatjournal.Session `json:"session"`
+		}
+		if cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-life"}, &got) != nil ||
+			got.Session.ProviderHandoffJSON != "" {
+			return false
+		}
 		var p chatjournal.HistoryPage
 		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-life"}, &p) != nil {
 			return false
@@ -1579,6 +1586,11 @@ func TestChatLiveSessionRecoverySteerCloseHandoffAndPerms(t *testing.T) {
 		}
 		return false
 	})
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id": "s-life", "target_agent": "antigravity", "permission_mode": "ask", "commit": true,
+	}, nil); err != nil {
+		t.Fatalf("post-acceptance handoff commit: %v", err)
+	}
 
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
 		"id": "s-reopen", "workspace_dir": ws, "provider_kind": "claude",

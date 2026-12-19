@@ -148,6 +148,36 @@ func architectureRules() []boundaryRule {
 				Contains: []string{"webview2", "webkit"},
 			},
 		},
+		{
+			Name: "terminal-session-no-mygo-or-desktop",
+			TargetPrefixes: []string{
+				modulePrefix + "/internal/terminal/session",
+			},
+			Forbid: forbiddenSpec{
+				Prefix: []string{
+					mygoPrefix,
+					modulePrefix + "/internal/desktop",
+				},
+			},
+		},
+		{
+			Name: "config-and-i18n-no-db-daemon-ipc-or-ui",
+			TargetPrefixes: []string{
+				modulePrefix + "/internal/config",
+				modulePrefix + "/internal/i18n",
+			},
+			Forbid: forbiddenSpec{
+				Prefix: []string{
+					"database/sql",
+					"modernc.org/sqlite",
+					modulePrefix + "/internal/store",
+					modulePrefix + "/cmd/neowarpd",
+					modulePrefix + "/internal/ipc",
+					modulePrefix + "/internal/desktop",
+					mygoPrefix,
+				},
+			},
+		},
 	}
 }
 
@@ -267,6 +297,20 @@ func TestDesktopNativeViewOnlyAST(t *testing.T) {
 	}
 	if scanned == 0 {
 		t.Fatal("AST native-view guard scanned zero desktop files")
+	}
+}
+
+func TestWriterDBNeverClosedOutsideStoreAST(t *testing.T) {
+	repoRoot := findRepoRoot(t)
+	scanned, violations, err := scanWriterDBCloseRepo(repoRoot)
+	if err != nil {
+		t.Fatalf("scan WriterDB close guards: %v", err)
+	}
+	for _, v := range violations {
+		t.Error(v)
+	}
+	if scanned == 0 {
+		t.Fatal("AST WriterDB close guard scanned zero files")
 	}
 }
 
@@ -447,6 +491,72 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			dep:      mygoPrefix + "/plugins/automation",
 			wantRule: "desktop-production-zero-webview-and-no-automation",
 		},
+		{
+			name:     "terminal session imports mygo root",
+			pkg:      modulePrefix + "/internal/terminal/session",
+			dep:      mygoPrefix,
+			wantRule: "terminal-session-no-mygo-or-desktop",
+		},
+		{
+			name:     "terminal session imports mygo ui",
+			pkg:      modulePrefix + "/internal/terminal/session",
+			dep:      mygoPrefix + "/ui",
+			wantRule: "terminal-session-no-mygo-or-desktop",
+		},
+		{
+			name:     "terminal session imports desktop",
+			pkg:      modulePrefix + "/internal/terminal/session",
+			dep:      modulePrefix + "/internal/desktop",
+			wantRule: "terminal-session-no-mygo-or-desktop",
+		},
+		{
+			name:     "config imports database/sql",
+			pkg:      modulePrefix + "/internal/config",
+			dep:      "database/sql",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "config imports modernc sqlite",
+			pkg:      modulePrefix + "/internal/config",
+			dep:      "modernc.org/sqlite",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "config imports store",
+			pkg:      modulePrefix + "/internal/config",
+			dep:      modulePrefix + "/internal/store",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "config imports neowarpd",
+			pkg:      modulePrefix + "/internal/config",
+			dep:      modulePrefix + "/cmd/neowarpd",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "config imports ipc",
+			pkg:      modulePrefix + "/internal/config",
+			dep:      modulePrefix + "/internal/ipc",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "i18n imports desktop",
+			pkg:      modulePrefix + "/internal/i18n",
+			dep:      modulePrefix + "/internal/desktop",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "i18n imports mygo ui",
+			pkg:      modulePrefix + "/internal/i18n",
+			dep:      mygoPrefix + "/ui",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
+		{
+			name:     "i18n imports database/sql",
+			pkg:      modulePrefix + "/internal/i18n",
+			dep:      "database/sql",
+			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
+		},
 	}
 
 	for _, tc := range forbiddenCases {
@@ -494,6 +604,26 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 				Deps: []string{
 					modulePrefix + "/internal/chat",
 					modulePrefix + "/internal/store",
+				},
+			},
+			{
+				ImportPath: modulePrefix + "/internal/terminal/session",
+				Deps: []string{
+					modulePrefix + "/internal/terminal",
+					modulePrefix + "/internal/config",
+					modulePrefix + "/internal/procutil",
+				},
+			},
+			{
+				ImportPath: modulePrefix + "/internal/config",
+				Deps: []string{
+					modulePrefix + "/internal/pathguard",
+				},
+			},
+			{
+				ImportPath: modulePrefix + "/internal/i18n",
+				Deps: []string{
+					modulePrefix + "/internal/config",
 				},
 			},
 		}
@@ -598,6 +728,192 @@ func bad() {
 	if scanned != 1 || len(vs) != 1 {
 		t.Fatalf("nested scan = (scanned=%d, violations=%v), want (1, 1)", scanned, vs)
 	}
+}
+
+func TestWriterDBCloseASTNegativeDiscrimination(t *testing.T) {
+	validSrc := []byte(`package daemon
+import "database/sql"
+type Store interface {
+	WriterDB() (*sql.DB, error)
+	Close() error
+}
+type Daemon struct {
+	store  Store
+	lazyDB *sql.DB
+}
+func (d *Daemon) init() (*sql.DB, error) {
+	db, err := d.store.WriterDB()
+	if err != nil {
+		return nil, err
+	}
+	d.lazyDB = db
+	return db, nil
+}
+func (d *Daemon) shutdown() {
+	d.lazyDB = nil
+	_ = d.store.Close()
+}
+func closeOwned(other *sql.DB) {
+	_ = other.Close()
+}
+`)
+	if vs := checkWriterDBCloseFiles(map[string][]byte{"ok.go": validSrc}); len(vs) != 0 {
+		t.Fatalf("expected zero violations for valid WriterDB usage, got: %v", vs)
+	}
+
+	cases := []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{
+			name: "direct chained close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package p
+func bad(s any) {
+	s.WriterDB().Close()
+}
+`),
+			},
+		},
+		{
+			name: "local single assign close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package p
+func bad(s any) {
+	db := s.WriterDB()
+	db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "local multi assign defer close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package p
+func bad(s any) {
+	db, err := s.WriterDB()
+	if err != nil {
+		return
+	}
+	defer db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "local alias closure close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package p
+func bad(s any) {
+	db, _ := s.WriterDB()
+	alias := db
+	defer func() { _ = alias.Close() }()
+}
+`),
+			},
+		},
+		{
+			name: "struct field closed in another method and file",
+			files: map[string][]byte{
+				"init.go": []byte(`package p
+type Daemon struct{ lazyDB any }
+func (d *Daemon) init(s any) {
+	db, _ := s.WriterDB()
+	d.lazyDB = db
+}
+`),
+				"stop.go": []byte(`package p
+func (d *Daemon) stop() {
+	_ = d.lazyDB.Close()
+}
+`),
+			},
+		},
+		{
+			name: "helper returning WriterDB closed by caller in sibling file",
+			files: map[string][]byte{
+				"db.go": []byte(`package p
+type Daemon struct{ lazyDB any }
+func (d *Daemon) getDB(s any) (any, error) {
+	db, err := s.WriterDB()
+	d.lazyDB = db
+	return db, err
+}
+`),
+				"caller.go": []byte(`package p
+func (d *Daemon) use(s any) {
+	db, _ := d.getDB(s)
+	_ = db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "composite literal struct field close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package p
+type holder struct{ db any }
+func bad(s any) {
+	db, _ := s.WriterDB()
+	h := &holder{db: db}
+	h.db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "package var assigned from WriterDB and closed elsewhere",
+			files: map[string][]byte{
+				"bad.go": []byte(`package p
+var sharedDB any
+func initDB(s any) {
+	sharedDB, _ = s.WriterDB()
+}
+func stopDB() {
+	sharedDB.Close()
+}
+`),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("rejects/"+tc.name, func(t *testing.T) {
+			vs := checkWriterDBCloseFiles(tc.files)
+			if len(vs) == 0 {
+				t.Fatalf("expected violation for %s, got none", tc.name)
+			}
+		})
+	}
+
+	t.Run("skips internal/store and test files during repo walk", func(t *testing.T) {
+		tmp := t.TempDir()
+		storeDir := filepath.Join(tmp, "internal", "store")
+		cmdDir := filepath.Join(tmp, "cmd", "app")
+		if err := os.MkdirAll(storeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(cmdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		badSrc := []byte("package p\nfunc f(s any) { db := s.WriterDB(); db.Close() }\n")
+		if err := os.WriteFile(filepath.Join(storeDir, "db.go"), badSrc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cmdDir, "app_test.go"), badSrc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cmdDir, "app.go"), badSrc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		scanned, vs, err := scanWriterDBCloseRepo(tmp)
+		if err != nil {
+			t.Fatalf("scanWriterDBCloseRepo: %v", err)
+		}
+		if scanned != 1 || len(vs) != 1 {
+			t.Fatalf("repo walk = (scanned=%d, violations=%v), want (1, 1)", scanned, vs)
+		}
+	})
 }
 
 func scanNativeDesktopDirs(dirs ...string) (int, []string, error) {
@@ -748,6 +1064,610 @@ func isWindowOptionsType(expr ast.Expr) bool {
 		return t.Name == "WindowOptions"
 	default:
 		return false
+	}
+}
+
+type structFieldKey struct {
+	typeName string
+	field    string
+}
+
+type pkgFuncKey struct {
+	recvType string
+	name     string
+}
+
+type writerDBPkgState struct {
+	structFieldTypes map[structFieldKey]string
+	pkgVarNames      map[string]bool
+	pkgVarTypes      map[string]string
+	taintedPkgVars   map[string]bool
+	taintedFields    map[structFieldKey]bool
+	taintedFuncs     map[pkgFuncKey]bool
+}
+
+type writerDBFuncState struct {
+	recvType        string
+	localTypes      map[string]string
+	localVars       map[string]bool
+	localTainted    map[string]bool
+	localSelTainted map[string]bool
+}
+
+func scanWriterDBCloseRepo(repoRoot string) (int, []string, error) {
+	byDir := make(map[string][]string)
+	err := filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			rel, err := filepath.Rel(repoRoot, path)
+			if err != nil {
+				return err
+			}
+			relSlash := filepath.ToSlash(rel)
+			if relSlash == "." {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") ||
+				name == "third_party" ||
+				name == "references" ||
+				name == "node_modules" ||
+				relSlash == "internal/store" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		byDir[dir] = append(byDir[dir], path)
+		return nil
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("walk %s: %w", repoRoot, err)
+	}
+
+	dirs := make([]string, 0, len(byDir))
+	for dir := range byDir {
+		dirs = append(dirs, dir)
+	}
+	slices.Sort(dirs)
+
+	var scanned int
+	var violations []string
+	for _, dir := range dirs {
+		paths := byDir[dir]
+		slices.Sort(paths)
+		pkgFiles := make(map[string][]byte, len(paths))
+		hasWriterDB := false
+		for _, path := range paths {
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return scanned, violations, err
+			}
+			scanned++
+			pkgFiles[path] = src
+			if bytes.Contains(src, []byte("WriterDB")) {
+				hasWriterDB = true
+			}
+		}
+		if !hasWriterDB {
+			continue
+		}
+		violations = append(violations, checkWriterDBCloseFiles(pkgFiles)...)
+	}
+	return scanned, violations, nil
+}
+
+func checkWriterDBCloseFiles(files map[string][]byte) []string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	fset := token.NewFileSet()
+	parsed := make([]*ast.File, 0, len(names))
+	for _, name := range names {
+		f, err := parser.ParseFile(fset, name, files[name], 0)
+		if err != nil {
+			return []string{fmt.Sprintf("parse %s: %v", name, err)}
+		}
+		parsed = append(parsed, f)
+	}
+
+	st := &writerDBPkgState{
+		structFieldTypes: make(map[structFieldKey]string),
+		pkgVarNames:      make(map[string]bool),
+		pkgVarTypes:      make(map[string]string),
+		taintedPkgVars:   make(map[string]bool),
+		taintedFields:    make(map[structFieldKey]bool),
+		taintedFuncs:     make(map[pkgFuncKey]bool),
+	}
+
+	for _, f := range parsed {
+		collectWriterDBPackageDecls(f, st)
+	}
+
+	fnStates := make(map[*ast.FuncDecl]*writerDBFuncState)
+	for _, f := range parsed {
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			fnStates[fn] = newWriterDBFuncState(fn)
+		}
+	}
+
+	for range 8 {
+		changed := false
+		for _, f := range parsed {
+			if propagatePkgVarTaint(f, st) {
+				changed = true
+			}
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				if propagateFuncTaint(fn, fnStates[fn], st) {
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	var violations []string
+	for _, f := range parsed {
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			fs := fnStates[fn]
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := unwrapParen(call.Fun).(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Close" {
+					return true
+				}
+				if st.isTaintedExpr(sel.X, fs) {
+					pos := fset.Position(call.Pos())
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: callers outside internal/store must not call Close() on WriterDB() pool",
+						pos.Filename, pos.Line,
+					))
+				}
+				return true
+			})
+		}
+	}
+	return violations
+}
+
+func collectWriterDBPackageDecls(f *ast.File, st *writerDBPkgState) {
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			switch s := spec.(type) {
+			case *ast.TypeSpec:
+				stType, ok := s.Type.(*ast.StructType)
+				if !ok || stType.Fields == nil {
+					continue
+				}
+				for _, field := range stType.Fields.List {
+					ft := exprTypeName(field.Type)
+					if ft == "" {
+						continue
+					}
+					for _, name := range field.Names {
+						st.structFieldTypes[structFieldKey{typeName: s.Name.Name, field: name.Name}] = ft
+					}
+				}
+			case *ast.ValueSpec:
+				if gd.Tok != token.VAR {
+					continue
+				}
+				vt := exprTypeName(s.Type)
+				for i, name := range s.Names {
+					if name.Name == "_" {
+						continue
+					}
+					st.pkgVarNames[name.Name] = true
+					if vt != "" {
+						st.pkgVarTypes[name.Name] = vt
+					} else if i < len(s.Values) {
+						if it := inferLiteralType(s.Values[i]); it != "" {
+							st.pkgVarTypes[name.Name] = it
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func newWriterDBFuncState(fn *ast.FuncDecl) *writerDBFuncState {
+	fs := &writerDBFuncState{
+		localTypes:      make(map[string]string),
+		localVars:       make(map[string]bool),
+		localTainted:    make(map[string]bool),
+		localSelTainted: make(map[string]bool),
+	}
+	if fn.Recv != nil && len(fn.Recv.List) > 0 {
+		recv := fn.Recv.List[0]
+		fs.recvType = exprTypeName(recv.Type)
+		for _, name := range recv.Names {
+			fs.localVars[name.Name] = true
+			if fs.recvType != "" {
+				fs.localTypes[name.Name] = fs.recvType
+			}
+		}
+	}
+	addFieldListTypes(fn.Type.Params, fs)
+	addFieldListTypes(fn.Type.Results, fs)
+	return fs
+}
+
+func addFieldListTypes(fl *ast.FieldList, fs *writerDBFuncState) {
+	if fl == nil {
+		return
+	}
+	for _, field := range fl.List {
+		ft := exprTypeName(field.Type)
+		for _, name := range field.Names {
+			fs.localVars[name.Name] = true
+			if ft != "" {
+				fs.localTypes[name.Name] = ft
+			}
+		}
+	}
+}
+
+func propagatePkgVarTaint(f *ast.File, st *writerDBPkgState) bool {
+	changed := false
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, rhs := range valueSpecBindings(vs) {
+				if rhs == nil || vs.Names[i].Name == "_" {
+					continue
+				}
+				if st.isTaintedExpr(rhs, nil) && !st.taintedPkgVars[vs.Names[i].Name] {
+					st.taintedPkgVars[vs.Names[i].Name] = true
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkgState) bool {
+	changed := false
+	recordCompLit := func(expr ast.Expr, lhsIdent string) {
+		lit := unwrapCompositeLit(expr)
+		if lit == nil {
+			return
+		}
+		litType := exprTypeName(lit.Type)
+		for _, elt := range lit.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := kv.Key.(*ast.Ident)
+			if !ok || !st.isTaintedExpr(kv.Value, fs) {
+				continue
+			}
+			if litType != "" {
+				fk := structFieldKey{typeName: litType, field: key.Name}
+				if !st.taintedFields[fk] {
+					st.taintedFields[fk] = true
+					changed = true
+				}
+			}
+			if lhsIdent != "" && lhsIdent != "_" {
+				selKey := lhsIdent + "." + key.Name
+				if !fs.localSelTainted[selKey] {
+					fs.localSelTainted[selKey] = true
+					changed = true
+				}
+			}
+		}
+	}
+
+	var walk func(n ast.Node, inClosure bool)
+	walk = func(n ast.Node, inClosure bool) {
+		if n == nil {
+			return
+		}
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			walk(node.Body, true)
+			return
+		case *ast.ValueSpec:
+			vt := exprTypeName(node.Type)
+			for _, name := range node.Names {
+				if name.Name != "_" {
+					fs.localVars[name.Name] = true
+					if vt != "" {
+						fs.localTypes[name.Name] = vt
+					}
+				}
+			}
+			for i, rhs := range valueSpecBindings(node) {
+				if rhs == nil {
+					continue
+				}
+				name := node.Names[i].Name
+				if it := inferLiteralType(rhs); it != "" && fs.localTypes[name] == "" {
+					fs.localTypes[name] = it
+				}
+				recordCompLit(rhs, name)
+				if name != "_" && st.isTaintedExpr(rhs, fs) && !fs.localTainted[name] {
+					fs.localTainted[name] = true
+					changed = true
+				}
+			}
+		case *ast.AssignStmt:
+			pairs := assignBindings(node)
+			for _, pair := range pairs {
+				lhsID, isID := pair.lhs.(*ast.Ident)
+				lhsName := ""
+				if isID {
+					lhsName = lhsID.Name
+					if node.Tok == token.DEFINE && lhsName != "_" {
+						fs.localVars[lhsName] = true
+					}
+					if it := inferLiteralType(pair.rhs); it != "" && lhsName != "_" {
+						fs.localTypes[lhsName] = it
+					}
+				}
+				recordCompLit(pair.rhs, lhsName)
+				if !st.isTaintedExpr(pair.rhs, fs) {
+					continue
+				}
+				switch target := pair.lhs.(type) {
+				case *ast.Ident:
+					if target.Name == "_" {
+						continue
+					}
+					if node.Tok != token.DEFINE && !fs.localVars[target.Name] && st.pkgVarNames[target.Name] {
+						if !st.taintedPkgVars[target.Name] {
+							st.taintedPkgVars[target.Name] = true
+							changed = true
+						}
+					} else if !fs.localTainted[target.Name] {
+						fs.localTainted[target.Name] = true
+						changed = true
+					}
+				case *ast.SelectorExpr:
+					if p := selectorPath(target); p != "" && !fs.localSelTainted[p] {
+						fs.localSelTainted[p] = true
+						changed = true
+					}
+					if recvT := st.inferExprType(target.X, fs); recvT != "" {
+						fk := structFieldKey{typeName: recvT, field: target.Sel.Name}
+						if !st.taintedFields[fk] {
+							st.taintedFields[fk] = true
+							changed = true
+						}
+					}
+				}
+			}
+		case *ast.CompositeLit:
+			recordCompLit(node, "")
+		case *ast.ReturnStmt:
+			if !inClosure && len(node.Results) >= 1 && st.isTaintedExpr(node.Results[0], fs) {
+				fk := pkgFuncKey{recvType: fs.recvType, name: fn.Name.Name}
+				if !st.taintedFuncs[fk] {
+					st.taintedFuncs[fk] = true
+					changed = true
+				}
+			}
+		}
+		ast.Inspect(n, func(child ast.Node) bool {
+			if child == nil || child == n {
+				return true
+			}
+			walk(child, inClosure)
+			return false
+		})
+	}
+	walk(fn.Body, false)
+	return changed
+}
+
+func (st *writerDBPkgState) isTaintedExpr(expr ast.Expr, fs *writerDBFuncState) bool {
+	switch e := unwrapParen(expr).(type) {
+	case *ast.CallExpr:
+		if isWriterDBCall(e) {
+			return true
+		}
+		switch fun := unwrapParen(e.Fun).(type) {
+		case *ast.SelectorExpr:
+			if recvT := st.inferExprType(fun.X, fs); recvT != "" {
+				return st.taintedFuncs[pkgFuncKey{recvType: recvT, name: fun.Sel.Name}]
+			}
+		case *ast.Ident:
+			return st.taintedFuncs[pkgFuncKey{name: fun.Name}]
+		}
+		return false
+	case *ast.Ident:
+		if fs != nil && fs.localTainted[e.Name] {
+			return true
+		}
+		if fs != nil && fs.localVars[e.Name] {
+			return false
+		}
+		return st.taintedPkgVars[e.Name]
+	case *ast.SelectorExpr:
+		if fs != nil {
+			if p := selectorPath(e); p != "" && fs.localSelTainted[p] {
+				return true
+			}
+		}
+		if recvT := st.inferExprType(e.X, fs); recvT != "" {
+			return st.taintedFields[structFieldKey{typeName: recvT, field: e.Sel.Name}]
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func (st *writerDBPkgState) inferExprType(expr ast.Expr, fs *writerDBFuncState) string {
+	switch e := unwrapParen(expr).(type) {
+	case *ast.Ident:
+		if fs != nil {
+			if t := fs.localTypes[e.Name]; t != "" {
+				return t
+			}
+			if fs.localVars[e.Name] {
+				return ""
+			}
+		}
+		return st.pkgVarTypes[e.Name]
+	case *ast.SelectorExpr:
+		recvT := st.inferExprType(e.X, fs)
+		if recvT == "" {
+			return ""
+		}
+		return st.structFieldTypes[structFieldKey{typeName: recvT, field: e.Sel.Name}]
+	default:
+		return inferLiteralType(e)
+	}
+}
+
+type assignPair struct {
+	lhs ast.Expr
+	rhs ast.Expr
+}
+
+func assignBindings(stmt *ast.AssignStmt) []assignPair {
+	if len(stmt.Rhs) == 1 && len(stmt.Lhs) >= 1 {
+		return []assignPair{{lhs: stmt.Lhs[0], rhs: stmt.Rhs[0]}}
+	}
+	if len(stmt.Rhs) == len(stmt.Lhs) {
+		out := make([]assignPair, len(stmt.Lhs))
+		for i := range stmt.Lhs {
+			out[i] = assignPair{lhs: stmt.Lhs[i], rhs: stmt.Rhs[i]}
+		}
+		return out
+	}
+	return nil
+}
+
+func valueSpecBindings(vs *ast.ValueSpec) []ast.Expr {
+	if len(vs.Values) == 1 && len(vs.Names) >= 1 {
+		out := make([]ast.Expr, len(vs.Names))
+		out[0] = vs.Values[0]
+		return out
+	}
+	if len(vs.Values) == len(vs.Names) {
+		return vs.Values
+	}
+	return nil
+}
+
+func isWriterDBCall(call *ast.CallExpr) bool {
+	switch fun := unwrapParen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		return fun.Sel.Name == "WriterDB"
+	case *ast.Ident:
+		return fun.Name == "WriterDB"
+	default:
+		return false
+	}
+}
+
+func unwrapParen(expr ast.Expr) ast.Expr {
+	for {
+		p, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = p.X
+	}
+}
+
+func unwrapCompositeLit(expr ast.Expr) *ast.CompositeLit {
+	e := unwrapParen(expr)
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		e = unwrapParen(u.X)
+	}
+	lit, _ := e.(*ast.CompositeLit)
+	return lit
+}
+
+func inferLiteralType(expr ast.Expr) string {
+	if lit := unwrapCompositeLit(expr); lit != nil {
+		return exprTypeName(lit.Type)
+	}
+	return ""
+}
+
+func exprTypeName(expr ast.Expr) string {
+	if expr == nil {
+		return ""
+	}
+	e := unwrapParen(expr)
+	for {
+		star, ok := e.(*ast.StarExpr)
+		if !ok {
+			break
+		}
+		e = unwrapParen(star.X)
+	}
+	switch t := e.(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.SelectorExpr:
+		if pkg, ok := t.X.(*ast.Ident); ok {
+			return pkg.Name + "." + t.Sel.Name
+		}
+		return t.Sel.Name
+	default:
+		return ""
+	}
+}
+
+func selectorPath(sel *ast.SelectorExpr) string {
+	var parts []string
+	cur := ast.Expr(sel)
+	for {
+		switch e := unwrapParen(cur).(type) {
+		case *ast.SelectorExpr:
+			parts = append(parts, e.Sel.Name)
+			cur = e.X
+		case *ast.Ident:
+			parts = append(parts, e.Name)
+			slices.Reverse(parts)
+			return strings.Join(parts, ".")
+		default:
+			return ""
+		}
 	}
 }
 

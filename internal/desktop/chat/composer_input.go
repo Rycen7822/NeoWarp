@@ -13,12 +13,10 @@ import (
 )
 
 const (
-	// DefaultMaxHistoryItems matches warp_input.go's 500-entry history cap.
-	DefaultMaxHistoryItems = 500
-	// DefaultMaxHistoryBytes matches warp_input.go's 4 MiB history byte cap.
-	DefaultMaxHistoryBytes = 4 << 20
+	DefaultMaxHistoryItems = kit.InputHistoryMaxItems
+	DefaultMaxHistoryBytes = kit.InputHistoryMaxBytes
 	// MaxHistoryEntryBytes caps any single recalled prompt entry at 64 KiB.
-	MaxHistoryEntryBytes = 64 << 10
+	MaxHistoryEntryBytes = kit.InputHistoryMaxEntryBytes
 	// AttachmentThumbMaxSidePX bounds decoded pasted image thumbnails to 128px.
 	AttachmentThumbMaxSidePX = 128
 )
@@ -35,7 +33,6 @@ type HistoryRing struct {
 	savedDraft string
 }
 
-// NewHistoryRing creates a bounded prompt history ring.
 func NewHistoryRing(maxItems, maxBytes int) *HistoryRing {
 	if maxItems <= 0 {
 		maxItems = DefaultMaxHistoryItems
@@ -116,7 +113,6 @@ func (h *HistoryRing) Down() (string, bool) {
 	return restored, true
 }
 
-// Browsing reports whether the user is currently navigating recalled history.
 func (h *HistoryRing) Browsing() bool {
 	if h == nil {
 		return false
@@ -126,7 +122,6 @@ func (h *HistoryRing) Browsing() bool {
 	return h.cursor >= 0
 }
 
-// ResetCursor exits history browsing mode.
 func (h *HistoryRing) ResetCursor() {
 	if h == nil {
 		return
@@ -137,7 +132,6 @@ func (h *HistoryRing) ResetCursor() {
 	h.mu.Unlock()
 }
 
-// Len returns the number of entries retained in the ring.
 func (h *HistoryRing) Len() int {
 	if h == nil {
 		return 0
@@ -147,7 +141,6 @@ func (h *HistoryRing) Len() int {
 	return len(h.entries)
 }
 
-// Bytes returns the cumulative byte length retained in the ring.
 func (h *HistoryRing) Bytes() int {
 	if h == nil {
 		return 0
@@ -157,7 +150,6 @@ func (h *HistoryRing) Bytes() int {
 	return h.totalBytes
 }
 
-// ComposerKeyAction is the resolved outcome of HandleComposerKey.
 type ComposerKeyAction uint8
 
 const (
@@ -169,7 +161,6 @@ const (
 	ComposerKeyPickerAccept
 )
 
-// ComposerKeyResult describes what the composer should perform for a key press.
 type ComposerKeyResult struct {
 	Action       ComposerKeyAction
 	DeliveryMode DeliveryMode

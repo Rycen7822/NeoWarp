@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
@@ -626,12 +628,28 @@ func (sh *Shell) copyVersionToClipboard() {
 	sh.settingsAboutCopied.Set(true)
 }
 
-func (sh *Shell) openExternalURL(url string) {
-	trimmed := strings.TrimSpace(url)
-	if !strings.HasPrefix(trimmed, "https://") {
+func buildExternalURLOpenSpec(goos, rawURL string) (procutil.OpenSpec, error) {
+	for _, r := range rawURL {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return procutil.OpenSpec{}, fmt.Errorf("invalid external URL: contains control character")
+		}
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return procutil.OpenSpec{}, fmt.Errorf("invalid external URL: %w", err)
+	}
+	if parsed.Scheme != "https" || parsed.Host == "" || parsed.Hostname() == "" {
+		return procutil.OpenSpec{}, fmt.Errorf("invalid external URL: requires https scheme and host")
+	}
+	return procutil.BuildOpenSpec(goos, parsed.String())
+}
+
+func (sh *Shell) openExternalURL(rawURL string) {
+	spec, err := buildExternalURLOpenSpec("", rawURL)
+	if err != nil {
 		return
 	}
-	spec := procutil.BuildOpenSpec("", trimmed)
 	_ = procutil.ExecuteOpen(context.Background(), spec)
 }
 

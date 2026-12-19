@@ -1,6 +1,5 @@
 // Package config defines the versioned local JSON settings schema and atomic
-// persistence interface for NeoWarp desktop mode. Basic terminal mode depends
-// exclusively on this local JSON store with zero SQLite or daemon coupling.
+// persistence interface for NeoWarp desktop mode.
 package config
 
 import (
@@ -15,12 +14,10 @@ const (
 	// SchemaVersion is the current version of the local JSON settings schema.
 	SchemaVersion = 1
 
-	// DefaultThemeID is the default Windows Terminal Campbell theme identifier.
 	DefaultThemeID = "windows_terminal_campbell"
 	// DefaultLightThemeID is the default light theme identifier for OS sync.
 	DefaultLightThemeID = "light"
 
-	// Default UI, terminal, window, and workspace constants.
 	DefaultUIFontSize              float32 = 15.0
 	DefaultFontWeight                      = 400
 	DefaultTerminalFontFamily              = "Hack"
@@ -55,7 +52,6 @@ const (
 	InputModeShell InputMode = "shell"
 )
 
-// Valid reports whether m is a supported terminal input mode.
 func (m InputMode) Valid() bool {
 	return m == InputModeWarp || m == InputModeShell
 }
@@ -68,7 +64,6 @@ const (
 	InputPositionTop    InputPosition = "top"
 )
 
-// Valid reports whether p is a supported Warp input dock position.
 func (p InputPosition) Valid() bool {
 	return p == InputPositionBottom || p == InputPositionTop
 }
@@ -82,7 +77,6 @@ const (
 	CursorUnderline CursorStyle = "underline"
 )
 
-// Valid reports whether c is a supported terminal cursor shape.
 func (c CursorStyle) Valid() bool {
 	return c == CursorBlock || c == CursorBar || c == CursorUnderline
 }
@@ -95,7 +89,6 @@ const (
 	TabCloseLeft  TabClosePosition = "left"
 )
 
-// Valid reports whether p is a supported tab close button position.
 func (p TabClosePosition) Valid() bool {
 	return p == TabCloseRight || p == TabCloseLeft
 }
@@ -108,7 +101,6 @@ const (
 	NewTabAfterCurrent NewTabPlacement = "after_current"
 )
 
-// Valid reports whether p is a supported new-tab insertion policy.
 func (p NewTabPlacement) Valid() bool {
 	return p == NewTabAfterAll || p == NewTabAfterCurrent
 }
@@ -122,7 +114,6 @@ const (
 	LineNumbersOff      EditorLineNumbers = "off"
 )
 
-// Valid reports whether m is a supported code editor line-number mode.
 func (m EditorLineNumbers) Valid() bool {
 	return m == LineNumbersAbsolute || m == LineNumbersRelative || m == LineNumbersOff
 }
@@ -135,7 +126,6 @@ const (
 	DiffLayoutSplit   DiffLayout = "split"
 )
 
-// Valid reports whether l is a supported Git Review diff layout.
 func (l DiffLayout) Valid() bool {
 	return l == DiffLayoutUnified || l == DiffLayoutSplit
 }
@@ -149,7 +139,6 @@ const (
 	WorkingDirCustom   WorkingDirMode = "custom"
 )
 
-// Valid reports whether m is a supported working-directory policy.
 func (m WorkingDirMode) Valid() bool {
 	return m == WorkingDirPrevious || m == WorkingDirHome || m == WorkingDirCustom
 }
@@ -164,7 +153,6 @@ const (
 	RightClickCopy        RightClickAction = "copy"
 )
 
-// Valid reports whether a is a supported terminal right-click action.
 func (a RightClickAction) Valid() bool {
 	return a == RightClickContextMenu || a == RightClickPaste ||
 		a == RightClickCopyOrPaste || a == RightClickCopy
@@ -179,7 +167,6 @@ const (
 	ClipboardReadWrite ClipboardPolicy = "read_write"
 )
 
-// Valid reports whether p is a supported OSC 52 clipboard policy.
 func (p ClipboardPolicy) Valid() bool {
 	return p == ClipboardWriteOnly || p == ClipboardDeny || p == ClipboardReadWrite
 }
@@ -195,7 +182,6 @@ const (
 	GraphicsBackendCPU           GraphicsBackend = "cpu"
 )
 
-// Valid reports whether b is a supported graphics backend identifier.
 func (b GraphicsBackend) Valid() bool {
 	switch b {
 	case GraphicsBackendAuto,
@@ -227,7 +213,6 @@ const (
 	LocaleZhCN Locale = "zh-CN"
 )
 
-// Valid reports whether l is a supported NeoWarp UI locale.
 func (l Locale) Valid() bool {
 	return l == LocaleEN || l == LocaleZhCN
 }
@@ -278,7 +263,7 @@ type WindowLayout struct {
 }
 
 // Settings is the root versioned local JSON configuration document for NeoWarp.
-// UIFont and TerminalFont are strictly independent
+// UIFont and TerminalFont are strictly independent.
 type Settings struct {
 	SchemaVersion            int               `json:"schema_version"`
 	Locale                   Locale            `json:"locale"`
@@ -364,10 +349,8 @@ func clampIntPtr(v *int, minVal, maxVal, def int) int {
 	return min(max(*v, minVal), maxVal)
 }
 
-// BoolPtr returns a newly allocated pointer to v.
 func BoolPtr(v bool) *bool { return &v }
 
-// IntPtr returns a newly allocated pointer to v.
 func IntPtr(v int) *int { return &v }
 
 // EffectiveInputMode returns InputModeWarp unless InputModeShell is explicitly set.

@@ -489,12 +489,40 @@ func TestCrossAgentSnapshotSpillSweepAndInPaneHarnessSwitch(t *testing.T) {
 		t.Fatalf("reverted session = %+v err=%v", sessAfterRevert, err)
 	}
 
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_submissions (
+			session_id, epoch, message_id, attempt_seq, current, dispatch_state, payload_json, created_at, updated_at
+		) VALUES ('s-switch', 'ep-1', 'pre-switch-msg', 1, 1, 'accepted', '{"text":"before"}', ?, ?)`,
+		journal.FormatTime(now), journal.FormatTime(now),
+	); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
 		SessionID:              "s-switch",
 		TargetProvider:         "antigravity",
 		RequestedPermission:    delivery.PermissionAsk,
 		TargetSupportsApproval: true,
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitHarnessSwitch(ctx, db, clock, "s-switch", "agy-new-99"); !errors.Is(err, ErrHandoffNotAccepted) {
+		t.Fatalf("premature CommitHarnessSwitch before target acceptance = %v, want ErrHandoffNotAccepted", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_submissions (
+			session_id, epoch, message_id, attempt_seq, current, dispatch_state, payload_json, created_at, updated_at
+		) VALUES ('s-switch', 'ep-1', 'post-switch-msg', 1, 1, 'pending', '{"text":"first on agy"}', ?, ?)`,
+		journal.FormatTime(now), journal.FormatTime(now),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitHarnessSwitch(ctx, db, clock, "s-switch", "agy-new-99"); !errors.Is(err, ErrHandoffNotAccepted) {
+		t.Fatalf("CommitHarnessSwitch with pending submission = %v, want ErrHandoffNotAccepted", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE chat_submissions SET dispatch_state = 'accepted'
+		WHERE session_id = 's-switch' AND epoch = 'ep-1' AND message_id = 'post-switch-msg' AND current = 1`,
+	); err != nil {
 		t.Fatal(err)
 	}
 	if err := CommitHarnessSwitch(ctx, db, clock, "s-switch", "agy-new-99"); err != nil {

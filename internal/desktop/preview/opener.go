@@ -47,7 +47,7 @@ func BuildExternalOpenSpec(goos, nativePath string) (ExternalOpenSpec, error) {
 	if err := ValidateExternalOpenPath(nativePath); err != nil {
 		return ExternalOpenSpec{}, err
 	}
-	return procutil.BuildOpenSpec(goos, nativePath), nil
+	return procutil.BuildOpenSpec(goos, nativePath)
 }
 
 // OpenWithOSDefault validates nativePath and launches the OS default handler

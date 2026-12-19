@@ -143,6 +143,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chatService, error) {
 		liveCtx:         liveCtx,
 		liveCancel:      liveCancel,
 	}
+	js.SetBeforeUpsertHook(svc.flushStream)
 	d.chatSvc = svc
 	svc.liveWG.Add(1)
 	go func() {
@@ -329,6 +330,15 @@ func (d *Daemon) PublishChatDelta(
 	return nil
 }
 
+func (s *chatService) flushStream(sessionID string) {
+	s.streamMu.Lock()
+	st := s.streams[sessionID]
+	s.streamMu.Unlock()
+	if st != nil {
+		st.coalescer.FlushAll()
+	}
+}
+
 // FlushChatStream synchronously flushes buffered deltas for sessionID before lifecycle transitions.
 func (d *Daemon) FlushChatStream(sessionID string) {
 	d.svcMu.Lock()
@@ -337,12 +347,7 @@ func (d *Daemon) FlushChatStream(sessionID string) {
 	if svc == nil {
 		return
 	}
-	svc.streamMu.Lock()
-	st := svc.streams[sessionID]
-	svc.streamMu.Unlock()
-	if st != nil {
-		st.coalescer.FlushAll()
-	}
+	svc.flushStream(sessionID)
 }
 
 func (d *Daemon) handleChatSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -801,12 +806,15 @@ func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessa
 		return nil, invalidParamsErr(errors.New("session_id and target_agent are required"))
 	}
 	var detachedLive adapters.LiveSession
-	res, err := d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, _ chatjournal.Session) (any, error) {
+	res, err := d.withOpenChatSession(ctx, params.SessionID, func(svc *chatService, sess chatjournal.Session) (any, error) {
 		state, err := svc.journal.GetState(ctx, params.SessionID)
 		if err != nil {
 			return nil, err
 		}
 		targetAgent := strings.TrimSpace(params.TargetAgent)
+		if params.Commit && strings.TrimSpace(sess.ProviderKind) != targetAgent {
+			return nil, handoff.ErrHandoffNotAccepted
+		}
 		supportsApproval := agentSupportsApproval(targetAgent)
 		if params.TargetSupportsApproval != nil {
 			supportsApproval = *params.TargetSupportsApproval
@@ -833,6 +841,7 @@ func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessa
 			); err != nil {
 				return nil, err
 			}
+			sw.ContextRequired = false
 		}
 		if !strings.EqualFold(strings.TrimSpace(sw.FromProvider), strings.TrimSpace(sw.ToProvider)) {
 			detachedLive = detachLiveChatSession(svc, params.SessionID, false)
@@ -1444,6 +1453,7 @@ func mapChatError(err error) error {
 		errors.Is(err, checkpoints.ErrOutcomeUnknown),
 		errors.Is(err, checkpoints.ErrCheckpointUnavailable),
 		errors.Is(err, handoff.ErrActiveTurnMustSettle),
+		errors.Is(err, handoff.ErrHandoffNotAccepted),
 		errors.Is(err, handoff.ErrForkTurnActive),
 		errors.Is(err, handoff.ErrForkContextUnconfirmed),
 		errors.Is(err, attachments.ErrAttachmentExpired):

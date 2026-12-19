@@ -1,6 +1,5 @@
 // Package i18n provides localized English (en) and Simplified Chinese (zh-CN)
 // UI chrome catalogs for NeoWarp ADE with automatic fallback to English.
-// It carries zero UI backend or database imports.
 package i18n
 
 import (
@@ -17,17 +16,14 @@ type Locale = config.Locale
 
 const (
 	// LocaleEN is the canonical fallback English locale.
-	LocaleEN Locale = config.LocaleEN
-	// LocaleZhCN is the Simplified Chinese locale.
+	LocaleEN   Locale = config.LocaleEN
 	LocaleZhCN Locale = config.LocaleZhCN
 )
 
 // Key identifies a localized UI string in the NeoWarp catalog.
 type Key string
 
-// Canonical UI string keys across P1a, P1b, and P2 desktop surfaces.
 const (
-	// Common & application chrome.
 	KeyAppName       Key = "app.name"
 	KeyCommonOK      Key = "common.ok"
 	KeyCommonCancel  Key = "common.cancel"
@@ -52,7 +48,6 @@ const (
 	KeyCommonYes     Key = "common.yes"
 	KeyCommonNo      Key = "common.no"
 
-	// Tabs & session status.
 	KeyTabsNew         Key = "tabs.new"
 	KeyTabsClose       Key = "tabs.close"
 	KeyTabsCloseOthers Key = "tabs.close_others"
@@ -68,7 +63,6 @@ const (
 	KeyTabsRunning     Key = "tabs.running"
 	KeyTabsExited      Key = "tabs.exited"
 
-	// Splits & panes.
 	KeySplitsHorizontal          Key = "splits.split_horizontal"
 	KeySplitsVertical            Key = "splits.split_vertical"
 	KeySplitsClosePane           Key = "splits.close_pane"
@@ -79,7 +73,6 @@ const (
 	KeySplitsEqualize            Key = "splits.equalize"
 	KeySplitsTerminalUnavailable Key = "splits.terminal_unavailable"
 
-	// Terminal Find Bar.
 	KeyFindTitle         Key = "find.title"
 	KeyFindPlaceholder   Key = "find.placeholder"
 	KeyFindPrevious      Key = "find.previous"
@@ -91,7 +84,6 @@ const (
 	KeyFindCaseSensitive Key = "find.case_sensitive"
 	KeyFindRegex         Key = "find.regex"
 
-	// Command Palette.
 	KeyPaletteTitle               Key = "palette.title"
 	KeyPalettePlaceholder         Key = "palette.placeholder"
 	KeyPaletteNoResults           Key = "palette.no_results"
@@ -105,7 +97,6 @@ const (
 	KeyPaletteCategoryProjects    Key = "palette.category_projects"
 	KeyPaletteCategoryDiagnostics Key = "palette.category_diagnostics"
 
-	// Toolbelt & Rich Input.
 	KeyToolbeltRichInputTitle       Key = "toolbelt.rich_input_title"
 	KeyToolbeltRichInputPlaceholder Key = "toolbelt.rich_input_placeholder"
 	KeyToolbeltSend                 Key = "toolbelt.send"
@@ -115,7 +106,6 @@ const (
 	KeyToolbeltGitClean             Key = "toolbelt.git_clean"
 	KeyToolbeltShortcutHint         Key = "toolbelt.shortcut_hint"
 
-	// Settings sections & controls.
 	KeySettingsTitle                    Key = "settings.title"
 	KeySettingsSectionGeneral           Key = "settings.section_general"
 	KeySettingsSectionAppearance        Key = "settings.section_appearance"
@@ -141,7 +131,6 @@ const (
 	KeySettingsConfigUnsupportedVersion Key = "settings.config_unsupported_version"
 	KeySettingsSaved                    Key = "settings.saved"
 
-	// Independent UI & Terminal Fonts.
 	KeyFontsUIHeading          Key = "fonts.ui_heading"
 	KeyFontsUIFamily           Key = "fonts.ui_family"
 	KeyFontsUIFamilySystem     Key = "fonts.ui_family_system_default"
@@ -156,7 +145,6 @@ const (
 	KeyFontsIndependentNote    Key = "fonts.independent_note"
 	KeyFontsPreviewSample      Key = "fonts.preview_sample"
 
-	// Theme Import Warnings.
 	KeyThemeImportTitle                    Key = "theme_import.title"
 	KeyThemeImportSuccess                  Key = "theme_import.success"
 	KeyThemeImportUnsupportedBackgroundImg Key = "theme_import.unsupported_background_image"
@@ -166,7 +154,6 @@ const (
 	KeyThemeImportMissingColorsFallback    Key = "theme_import.missing_colors_fallback"
 	KeyThemeImportCursorFallbackAccent     Key = "theme_import.cursor_fallback_accent"
 
-	// Files & Right Preview.
 	KeyFilesTitle             Key = "files.title"
 	KeyFilesEmpty             Key = "files.empty"
 	KeyFilesOpenExternal      Key = "files.open_external"
@@ -180,7 +167,6 @@ const (
 	KeyFilesFilterPlaceholder Key = "files.filter_placeholder"
 	KeyFilesHiddenFiles       Key = "files.hidden_files"
 
-	// Git Review.
 	KeyGitReviewTitle     Key = "git.review_title"
 	KeyGitWorkingTreeView Key = "git.working_tree_view"
 	KeyGitToolChangesView Key = "git.tool_changes_view"
@@ -199,7 +185,6 @@ const (
 	KeyGitCopyPath        Key = "git.copy_path"
 	KeyGitOpenFile        Key = "git.open_file"
 
-	// Projects & Sessions.
 	KeyProjectsTitle               Key = "projects.title"
 	KeyProjectsNewProject          Key = "projects.new_project"
 	KeyProjectsNewSession          Key = "projects.new_session"
@@ -216,7 +201,6 @@ const (
 	KeyProjectsProviderLabel       Key = "projects.provider_label"
 	KeyProjectsSessionAmbiguousErr Key = "projects.session_ambiguous_error"
 
-	// Diagnostics & Crash Reporting.
 	KeyDiagTitle                 Key = "diag.title"
 	KeyDiagCrashDir              Key = "diag.crash_dir"
 	KeyDiagOpenCrashDir          Key = "diag.open_crash_dir"
@@ -364,7 +348,6 @@ func NewTranslator(locale Locale) *Translator {
 	}
 }
 
-// Locale returns the currently active locale.
 func (t *Translator) Locale() Locale {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

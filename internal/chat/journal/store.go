@@ -10,26 +10,25 @@ import (
 	"time"
 )
 
-// ErrStaleEpoch indicates a write targeted an epoch older than chat_state.epoch.
 var ErrStaleEpoch = errors.New("journal: stale epoch")
 
 // Store provides serialized single-writer SQLite persistence and single-tx
 // history pagination over the v2 chat journal schema.
 type Store struct {
-	writer *sql.DB
-	reader *sql.DB
-	nowFn  func() time.Time
-	mu     sync.Mutex
+	writer       *sql.DB
+	reader       *sql.DB
+	nowFn        func() time.Time
+	mu           sync.Mutex
+	hookMu       sync.RWMutex
+	beforeUpsert func(sessionID string)
 }
 
-// StoreOptions configures a Store backed by an already-migrated v2 SQLite DB.
 type StoreOptions struct {
 	Writer *sql.DB
 	Reader *sql.DB
 	Now    func() time.Time
 }
 
-// NewStore creates a journal Store using opts.Writer (and opts.Reader when set).
 func NewStore(opts StoreOptions) (*Store, error) {
 	if opts.Writer == nil {
 		return nil, fmt.Errorf("%w: writer db is required", ErrInvalidArgument)
@@ -47,6 +46,22 @@ func NewStore(opts StoreOptions) (*Store, error) {
 		reader: reader,
 		nowFn:  nowFn,
 	}, nil
+}
+
+// SetBeforeUpsertHook registers a callback invoked outside Store locks before
+// UpsertItem persists a lifecycle or approval item for a session.
+func (s *Store) SetBeforeUpsertHook(fn func(sessionID string)) {
+	s.hookMu.Lock()
+	s.beforeUpsert = fn
+	s.hookMu.Unlock()
+}
+
+func needsStreamFlushBeforeUpsert(item Item) bool {
+	switch item.Kind {
+	case ItemKindApproval, ItemKindQuestion, ItemKindTurn, ItemKindStatus:
+		return true
+	}
+	return item.LifecycleState != "" && item.LifecycleState != "running"
 }
 
 func (s *Store) withWriteTx(ctx context.Context, fn func(*sql.Tx) error) error {
@@ -104,7 +119,6 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch st
 	})
 }
 
-// GetSession returns the chat_sessions row for sessionID.
 func (s *Store) GetSession(ctx context.Context, sessionID string) (Session, error) {
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
@@ -137,7 +151,6 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (Session, erro
 	return out, nil
 }
 
-// GetState returns the chat_state row for sessionID.
 func (s *Store) GetState(ctx context.Context, sessionID string) (State, error) {
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT session_id, epoch, last_sequence, retained_sequence, highest_fence,
@@ -209,7 +222,6 @@ func (s *Store) RecordCommandReceipt(ctx context.Context, rec CommandReceipt) (C
 	return existing, false, nil
 }
 
-// GetCommandReceipt retrieves an existing receipt by (operationID, callerKey).
 func (s *Store) GetCommandReceipt(ctx context.Context, operationID, callerKey string) (CommandReceipt, error) {
 	return queryReceipt(ctx, s.reader, operationID, callerKey)
 }
@@ -259,6 +271,14 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 	}
 	if item.Revision <= 0 {
 		item.Revision = 1
+	}
+	if needsStreamFlushBeforeUpsert(item) {
+		s.hookMu.RLock()
+		hook := s.beforeUpsert
+		s.hookMu.RUnlock()
+		if hook != nil {
+			hook(item.SessionID)
+		}
 	}
 
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
@@ -338,7 +358,6 @@ func (s *Store) DeleteItem(ctx context.Context, sessionID, epoch, itemID string,
 	})
 }
 
-// AppendTextTail appends a streaming delta row into chat_text_tail.
 func (s *Store) AppendTextTail(ctx context.Context, tail TextTail) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -361,7 +380,6 @@ func (s *Store) AppendTextTail(ctx context.Context, tail TextTail) error {
 	return err
 }
 
-// ReadTextTail returns ordered tail rows for an item.
 func (s *Store) ReadTextTail(ctx context.Context, sessionID, epoch, itemID string) ([]TextTail, error) {
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT session_id, epoch, item_id, seq, delta_text, saved_chars,
@@ -389,7 +407,6 @@ func (s *Store) ReadTextTail(ctx context.Context, sessionID, epoch, itemID strin
 	return out, rows.Err()
 }
 
-// AppendEvent inserts a forward catch-up row into chat_events.
 func (s *Store) AppendEvent(ctx context.Context, ev Event) error {
 	if ev.SavedAt.IsZero() {
 		ev.SavedAt = s.nowFn()
@@ -434,7 +451,6 @@ func (s *Store) ReadEventsSince(ctx context.Context, sessionID, epoch string, af
 	return out, rows.Err()
 }
 
-// WriteOutlineCache persists or updates a MessageRail outline cache entry.
 func (s *Store) WriteOutlineCache(ctx context.Context, cache OutlineCache) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -453,7 +469,6 @@ func (s *Store) WriteOutlineCache(ctx context.Context, cache OutlineCache) error
 	return err
 }
 
-// ReadOutlineCache fetches the cached MessageRail outline for (sessionID, epoch).
 func (s *Store) ReadOutlineCache(ctx context.Context, sessionID, epoch string) (OutlineCache, error) {
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT session_id, epoch, source_sequence, source_revision, budget_bytes, outline_json

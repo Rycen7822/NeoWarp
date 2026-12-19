@@ -14,23 +14,23 @@ import (
 )
 
 const (
-	// MaxHarnessSwitchRows caps historical items packed after /clear for an in-pane harness switch.
-	MaxHarnessSwitchRows = 256
-	// MaxHarnessSwitchBytes caps the packed byte size for an in-pane harness switch context (128 KiB).
-	MaxHarnessSwitchBytes = 128 << 10
-	// HarnessSwitchPresentation tags the journal status divider inserted on harness switch.
+	MaxHarnessSwitchRows      = 256
+	MaxHarnessSwitchBytes     = 128 << 10
 	HarnessSwitchPresentation = "harness-switched"
 )
 
 var (
-	// ErrActiveTurnMustSettle indicates an in-pane harness switch must queue until the active turn ends.
 	ErrActiveTurnMustSettle = errors.New("handoff: wait for active turn to settle before switching harness")
+	ErrHandoffNotAccepted   = errors.New("handoff: cannot commit harness switch before target provider accepts a message")
 )
 
-// ProviderHandoffRecord persists uncommitted harness-switch state in chat_sessions.provider_handoff_json.
 type ProviderHandoffRecord = delivery.HandoffState
 
-// HarnessSwitchRequest configures an in-pane agent switch with non-widening permissions.
+type harnessHandoffRecord struct {
+	ProviderHandoffRecord
+	SwitchedAtSubmissionRowID int64 `json:"switched_at_submission_rowid,omitempty"`
+}
+
 type HarnessSwitchRequest struct {
 	SessionID              string
 	TargetProvider         string
@@ -39,7 +39,6 @@ type HarnessSwitchRequest struct {
 	TargetSupportsApproval bool
 }
 
-// HarnessSwitchResult reports the effective permission mode and whether A->B->A restored A.
 type HarnessSwitchResult struct {
 	FromProvider     string
 	ToProvider       string
@@ -164,12 +163,22 @@ func PrepareHarnessSwitch(
 		originProvider = prev.FromProvider
 		originSessionID = prev.PreviousSessionID
 	}
-	nextHandoff := ProviderHandoffRecord{
-		FromProvider:      originProvider,
-		ToProvider:        req.TargetProvider,
-		PreviousSessionID: originSessionID,
-		SwitchedAtFence:   runtimeFence,
-		ContextRequired:   true,
+	var maxSubRowID int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(rowid), 0) FROM chat_submissions WHERE session_id = ?`,
+		req.SessionID,
+	).Scan(&maxSubRowID); err != nil {
+		return HarnessSwitchResult{}, err
+	}
+	nextHandoff := harnessHandoffRecord{
+		ProviderHandoffRecord: ProviderHandoffRecord{
+			FromProvider:      originProvider,
+			ToProvider:        req.TargetProvider,
+			PreviousSessionID: originSessionID,
+			SwitchedAtFence:   runtimeFence,
+			ContextRequired:   true,
+		},
+		SwitchedAtSubmissionRowID: maxSubRowID,
 	}
 	encodedHandoff, err := json.Marshal(nextHandoff)
 	if err != nil {
@@ -232,7 +241,6 @@ func PrepareHarnessSwitch(
 	}, nil
 }
 
-// HarnessContextPack holds the bounded conversation excerpt built after /clear for the new harness.
 type HarnessContextPack struct {
 	Text      string
 	RowCount  int
@@ -351,8 +359,8 @@ func BuildHarnessSwitchContextPack(
 	}, nil
 }
 
-// CommitHarnessSwitch clears pending harness-switch handoff state ONLY after the new CLI
-// accepts the first message, storing the new provider_session_id if present.
+// CommitHarnessSwitch clears pending harness-switch handoff state once a post-switch
+// submission is accepted, returning ErrHandoffNotAccepted otherwise.
 func CommitHarnessSwitch(
 	ctx context.Context,
 	db *sql.DB,
@@ -365,19 +373,62 @@ func CommitHarnessSwitch(
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
-	res, err := db.ExecContext(ctx, `
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var handoffRaw string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT provider_handoff_json FROM chat_sessions WHERE id = ?`, sessionID,
+	).Scan(&handoffRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	if handoffRaw != "" {
+		var rec harnessHandoffRecord
+		if err := json.Unmarshal([]byte(handoffRaw), &rec); err != nil {
+			return err
+		}
+		if rec.ContextRequired && !rec.CommittedOnTarget {
+			var epoch string
+			if err := tx.QueryRowContext(ctx, `
+				SELECT epoch FROM chat_state WHERE session_id = ?`, sessionID,
+			).Scan(&epoch); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				}
+				return err
+			}
+			var acceptedCount int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*)
+				FROM chat_submissions
+				WHERE session_id = ? AND epoch = ? AND current = 1
+				  AND dispatch_state = 'accepted' AND rowid > ?`,
+				sessionID, epoch, rec.SwitchedAtSubmissionRowID,
+			).Scan(&acceptedCount); err != nil {
+				return err
+			}
+			if acceptedCount == 0 {
+				return ErrHandoffNotAccepted
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE chat_sessions
 		SET provider_handoff_json = '',
 		    provider_session_id = CASE WHEN ? <> '' THEN ? ELSE provider_session_id END,
 		    updated_at = ?
 		WHERE id = ?`,
 		newProviderSessionID, newProviderSessionID, journal.FormatTime(nowFn().UTC()), sessionID,
-	)
-	if err != nil {
+	); err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return tx.Commit()
 }

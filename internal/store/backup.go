@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,10 +268,15 @@ func verifySQLiteDB(ctx context.Context, db *sql.DB, absPath string) (BackupVeri
 	}, nil
 }
 
-// Restore safely restores a verified backup onto targetPath. The live Store
-// owning targetPath must be closed before calling Restore. Any stale -wal and
-// -shm sidecars are removed, and the previous target file is preserved and
-// rolled back automatically if post-restore verification fails.
+// ErrRestoreTargetBusy is returned by Restore when targetPath is currently
+// locked by an active SQLite connection or transaction.
+var ErrRestoreTargetBusy = errors.New("store: restore target database is busy or locked")
+
+// Restore safely restores a verified backup onto targetPath, failing with
+// ErrRestoreTargetBusy if targetPath is locked by an active SQLite connection
+// or transaction. Any stale -wal and -shm sidecars are removed, and the
+// previous target file is preserved and rolled back automatically if
+// post-restore verification fails.
 func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult, error) {
 	if err := ctx.Err(); err != nil {
 		return RestoreResult{}, err
@@ -293,6 +300,10 @@ func Restore(ctx context.Context, backupPath, targetPath string) (RestoreResult,
 
 	srcVer, err := VerifyBackup(ctx, absBackup)
 	if err != nil {
+		return RestoreResult{}, err
+	}
+
+	if err := ensureTargetDBNotBusy(ctx, absTarget); err != nil {
 		return RestoreResult{}, err
 	}
 
@@ -409,4 +420,87 @@ func fileSHA256(path string) (string, int64, error) {
 
 func samePathClean(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
+func buildRestoreProbeURI(absPath string) string {
+	slashPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	q := url.Values{}
+	q.Set("mode", "rw")
+	q.Add("_pragma", "busy_timeout(0)")
+	u := url.URL{
+		Scheme:   "file",
+		Path:     slashPath,
+		RawQuery: q.Encode(),
+	}
+	return u.String()
+}
+
+func isSQLiteBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "sqlite_busy") ||
+		strings.Contains(lower, "sqlite_locked") ||
+		strings.Contains(lower, "database is locked") ||
+		strings.Contains(lower, "database table is locked") ||
+		strings.Contains(lower, "is busy")
+}
+
+func classifyRestoreProbeErr(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if isSQLiteBusyErr(err) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %v", ErrRestoreTargetBusy, err)
+	}
+	return nil
+}
+
+func ensureTargetDBNotBusy(ctx context.Context, absTarget string) error {
+	info, err := os.Stat(absTarget)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat restore target: %w", err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%w: restore target is a directory", ErrInvalidArgument)
+	}
+	if info.Size() == 0 {
+		return nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	db, err := sql.Open("sqlite", buildRestoreProbeURI(absTarget))
+	if err != nil {
+		return classifyRestoreProbeErr(ctx, err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	conn, err := db.Conn(probeCtx)
+	if err != nil {
+		return classifyRestoreProbeErr(ctx, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(probeCtx, "PRAGMA busy_timeout = 0;"); err != nil {
+		return classifyRestoreProbeErr(ctx, err)
+	}
+	var lockMode string
+	if err := conn.QueryRowContext(probeCtx, "PRAGMA locking_mode = EXCLUSIVE;").Scan(&lockMode); err != nil {
+		return classifyRestoreProbeErr(ctx, err)
+	}
+	if _, err := conn.ExecContext(probeCtx, "BEGIN EXCLUSIVE;"); err != nil {
+		return classifyRestoreProbeErr(ctx, err)
+	}
+	_, _ = conn.ExecContext(probeCtx, "ROLLBACK;")
+	return nil
 }

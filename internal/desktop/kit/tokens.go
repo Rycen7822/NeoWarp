@@ -6,6 +6,12 @@ import (
 	s "github.com/egoist/mygo/style"
 )
 
+const (
+	InputHistoryMaxItems      = 500
+	InputHistoryMaxBytes      = 4 << 20
+	InputHistoryMaxEntryBytes = 64 << 10
+)
+
 // Tokens bundles the semantic palette, layout ruler, and independent font
 // specifications consumed by every kit primitive.
 type Tokens struct {
@@ -15,8 +21,6 @@ type Tokens struct {
 	TerminalFont config.FontSpec
 }
 
-// TokensFromTheme constructs Tokens from a theme.Theme and optional UI and
-// terminal font specifications.
 func TokensFromTheme(th theme.Theme, uiFont, termFont config.FontSpec) Tokens {
 	var t Tokens
 	if th != nil {

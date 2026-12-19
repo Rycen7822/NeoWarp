@@ -479,3 +479,34 @@ func TestAGUIAuditRegressionsPendingDedupTurnIDAndCancelHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestAGUIProbeModelsRefusesRedirect(t *testing.T) {
+	var followed atomic.Bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			w.Header().Set("Location", srv.URL+"/redirected-models")
+			w.WriteHeader(http.StatusFound)
+		case "/redirected-models":
+			followed.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"defaultModel":"leaked","models":[{"id":"leaked"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &Adapter{
+		Endpoint:   srv.URL,
+		AuthHeader: "x-openbot-agent-token",
+		AuthToken:  "probe-secret-token",
+	}
+	if _, err := adapter.ProbeModels(context.Background(), catalog.Scope{}); !errors.Is(err, ErrRedirectRefused) {
+		t.Fatalf("ProbeModels on HTTP 302 = %v, want ErrRedirectRefused", err)
+	}
+	if followed.Load() {
+		t.Fatal("ProbeModels followed 302 redirect target")
+	}
+}

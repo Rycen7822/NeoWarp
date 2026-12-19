@@ -389,3 +389,317 @@ func TestChatAttachmentUploadDedupAndSendPartsForwarding(t *testing.T) {
 		t.Fatalf("expired attachment send = %v, want CodeOperationConflict", err)
 	}
 }
+
+func TestChatHandoffCommitRequiresTargetAcceptance(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	factory := func(providerKind string) (adapters.Adapter, error) {
+		return &scriptedLiveAdapter{
+			provider: providerKind,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				ls := &scriptedLiveSession{
+					sid:     providerKind + "-live-1",
+					onEvent: cfg.OnEvent,
+				}
+				ls.sendFn = func(_ context.Context, req adapters.PromptRequest, self *scriptedLiveSession) error {
+					if req.Text == "fail-first" {
+						return errors.New("provider rejected first turn")
+					}
+					self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-ho"})
+					self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-ho", Delta: providerKind + ":" + req.Text})
+					self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-ho"})
+					return nil
+				}
+				return ls, nil
+			},
+		}, nil
+	}
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: true, AdapterFactory: factory},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":                  "s-ho",
+		"workspace_dir":       t.TempDir(),
+		"provider_kind":       "codex",
+		"provider_session_id": "codex-orig-1",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+
+	var rpcErr *rpcv1.Error
+	err = cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":      "s-ho",
+		"target_agent":    "antigravity",
+		"permission_mode": "ask",
+		"commit":          true,
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeOperationConflict {
+		t.Fatalf("same-RPC switch+commit = %v, want CodeOperationConflict", err)
+	}
+
+	var gotSess struct {
+		Session chatjournal.Session `json:"session"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-ho"}, &gotSess); err != nil {
+		t.Fatalf("chat.session.get: %v", err)
+	}
+	if gotSess.Session.ProviderKind != "codex" || gotSess.Session.ProviderSessionID != "codex-orig-1" {
+		t.Fatalf("rejected same-RPC commit mutated session: %+v", gotSess.Session)
+	}
+
+	var prepRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":      "s-ho",
+		"target_agent":    "antigravity",
+		"permission_mode": "ask",
+	}, &prepRes); err != nil {
+		t.Fatalf("prepare handoff: %v", err)
+	}
+	if prepRes["context_required"] != true {
+		t.Fatalf("expected context_required=true, got %+v", prepRes)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":      "s-ho",
+		"target_agent":    "antigravity",
+		"permission_mode": "ask",
+		"commit":          true,
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeOperationConflict {
+		t.Fatalf("commit before any target send = %v, want CodeOperationConflict", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-ho",
+		"message_id": "m-fail",
+		"text":       "fail-first",
+	}, nil); err != nil {
+		t.Fatalf("send fail-first: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "rejected first send on target", func() bool {
+		var ds string
+		_ = d.chatSvc.db.QueryRowContext(
+			ctx, `SELECT dispatch_state FROM chat_submissions WHERE session_id = 's-ho' AND message_id = 'm-fail'`,
+		).Scan(&ds)
+		return ds == "rejected"
+	})
+	err = cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":      "s-ho",
+		"target_agent":    "antigravity",
+		"permission_mode": "ask",
+		"commit":          true,
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeOperationConflict {
+		t.Fatalf("commit after rejected send = %v, want CodeOperationConflict", err)
+	}
+
+	var revertRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":      "s-ho",
+		"target_agent":    "codex",
+		"permission_mode": "ask",
+	}, &revertRes); err != nil {
+		t.Fatalf("revert to codex: %v", err)
+	}
+	if revertRes["restored_original"] != true {
+		t.Fatalf("expected restored_original=true after rejected target send, got %+v", revertRes)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":      "s-ho",
+		"target_agent":    "antigravity",
+		"permission_mode": "ask",
+	}, nil); err != nil {
+		t.Fatalf("re-prepare handoff: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-ho",
+		"message_id": "m-ok",
+		"text":       "ok-after",
+	}, nil); err != nil {
+		t.Fatalf("send ok-after: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "handoff auto-committed on acceptance", func() bool {
+		var got struct {
+			Session chatjournal.Session `json:"session"`
+		}
+		if cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-ho"}, &got) != nil {
+			return false
+		}
+		return got.Session.ProviderKind == "antigravity" && got.Session.ProviderHandoffJSON == ""
+	})
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":              "s-ho",
+		"target_agent":            "antigravity",
+		"permission_mode":         "ask",
+		"commit":                  true,
+		"new_provider_session_id": "agy-confirmed",
+	}, nil); err != nil {
+		t.Fatalf("post-acceptance commit: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-ho"}, &gotSess); err != nil {
+		t.Fatalf("chat.session.get after commit: %v", err)
+	}
+	if gotSess.Session.ProviderSessionID != "agy-confirmed" || gotSess.Session.ProviderHandoffJSON != "" {
+		t.Fatalf("unexpected committed session: %+v", gotSess.Session)
+	}
+
+	dManual, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions(manual): %v", err)
+	}
+	defer dManual.Close()
+
+	cliManual := attachTestIPCClient(t, ctx, dManual, nil)
+	if err := cliManual.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":            "s-ho-rpc",
+		"workspace_dir": t.TempDir(),
+		"provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create s-ho-rpc: %v", err)
+	}
+	if err := cliManual.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":      "s-ho-rpc",
+		"target_agent":    "claude",
+		"permission_mode": "ask",
+	}, nil); err != nil {
+		t.Fatalf("prepare s-ho-rpc: %v", err)
+	}
+	if err := cliManual.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-ho-rpc",
+		"message_id": "m-pending",
+		"text":       "hello claude",
+	}, nil); err != nil {
+		t.Fatalf("send m-pending: %v", err)
+	}
+	err = cliManual.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":              "s-ho-rpc",
+		"target_agent":            "claude",
+		"permission_mode":         "ask",
+		"commit":                  true,
+		"new_provider_session_id": "claude-new-1",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeOperationConflict {
+		t.Fatalf("RPC commit while submission pending = %v, want CodeOperationConflict", err)
+	}
+	if _, err := dManual.chatSvc.db.ExecContext(ctx, `
+		UPDATE chat_submissions SET dispatch_state = 'accepted'
+		WHERE session_id = 's-ho-rpc' AND message_id = 'm-pending' AND current = 1`,
+	); err != nil {
+		t.Fatalf("mark m-pending accepted: %v", err)
+	}
+	var commitRes map[string]any
+	if err := cliManual.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":              "s-ho-rpc",
+		"target_agent":            "claude",
+		"permission_mode":         "ask",
+		"commit":                  true,
+		"new_provider_session_id": "claude-new-1",
+	}, &commitRes); err != nil {
+		t.Fatalf("RPC commit after submission accepted: %v", err)
+	}
+	if commitRes["context_required"] != false {
+		t.Fatalf("expected context_required=false after commit, got %+v", commitRes)
+	}
+	if err := cliManual.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-ho-rpc"}, &gotSess); err != nil {
+		t.Fatalf("get s-ho-rpc after commit: %v", err)
+	}
+	if gotSess.Session.ProviderSessionID != "claude-new-1" || gotSess.Session.ProviderHandoffJSON != "" {
+		t.Fatalf("unexpected s-ho-rpc state after RPC commit: %+v", gotSess.Session)
+	}
+}
+
+func TestChatJournalUpsertFlushesCoalescerHookBeforeApproval(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	type notif struct {
+		SessionID string                `json:"session_id"`
+		Event     chatjournal.WireEvent `json:"event"`
+	}
+	evCh := make(chan notif, 8)
+	cli := attachTestIPCClient(t, ctx, d, func(method string, params json.RawMessage) {
+		if method != rpcv1.MethodChatEvent {
+			return
+		}
+		var n notif
+		if json.Unmarshal(params, &n) == nil {
+			evCh <- n
+		}
+	})
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":            "s-hook",
+		"workspace_dir": t.TempDir(),
+		"provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "s-hook"}, nil); err != nil {
+		t.Fatalf("chat.subscribe: %v", err)
+	}
+
+	if err := d.PublishChatDelta(
+		ctx, "s-hook", "epoch-1", "asst-hook", chatjournal.ItemKindMessage, "assistant", "turn-1", "buffered-before-approval",
+	); err != nil {
+		t.Fatalf("PublishChatDelta: %v", err)
+	}
+	d.persistChatItem(
+		ctx, d.chatSvc, "s-hook", "epoch-1", "appr-hook", "turn-1",
+		chatjournal.ItemKindApproval, "system", "pending", "approve command",
+	)
+
+	select {
+	case got := <-evCh:
+		if got.SessionID != "s-hook" || len(got.Event.Items) != 1 || got.Event.Items[0].Text != "buffered-before-approval" {
+			t.Fatalf("unexpected flushed delta event: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for UpsertItem hook to flush buffered chat delta")
+	}
+
+	var page chatjournal.HistoryPage
+	if err := cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-hook"}, &page); err != nil {
+		t.Fatalf("chat.history.page: %v", err)
+	}
+	foundApproval := false
+	for _, it := range page.Items {
+		if it.ItemID == "appr-hook" && it.Kind == chatjournal.ItemKindApproval {
+			foundApproval = true
+		}
+	}
+	if !foundApproval {
+		t.Fatalf("expected appr-hook persisted in journal, got %+v", page.Items)
+	}
+}

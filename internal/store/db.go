@@ -18,7 +18,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
 )
 
-// Default connection pool and timeout settings.
 const (
 	DefaultBusyTimeout      = 5 * time.Second
 	DefaultReadMaxOpenConns = 4
@@ -246,7 +245,6 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	}, nil
 }
 
-// Close closes both read-only and single-writer pools cleanly.
 func (s *Store) Close() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -275,7 +273,6 @@ func (s *Store) Path() string {
 }
 
 // WriterDB returns the underlying single-writer SQLite pool while Store is open.
-// Store owns closing the pool; callers must not close it directly.
 func (s *Store) WriterDB() (*sql.DB, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

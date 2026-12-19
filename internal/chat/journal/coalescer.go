@@ -7,15 +7,11 @@ import (
 )
 
 const (
-	// DefaultCoalesceWindow is the shared streaming delta coalescing interval.
-	DefaultCoalesceWindow = 60 * time.Millisecond
-	// MaxStreamedTextBytes caps retained bytes per individual text stream (16 MiB).
-	MaxStreamedTextBytes = 16 << 20
-	// MaxTotalStreamedTextBytes caps retained bytes across all active streams (32 MiB).
+	DefaultCoalesceWindow     = 60 * time.Millisecond
+	MaxStreamedTextBytes      = 16 << 20
 	MaxTotalStreamedTextBytes = 32 << 20
 	// MaxCoalescedStreams caps concurrent evictable streams in a coalescer.
-	MaxCoalescedStreams = 256
-	// StreamTruncationMarker is appended when a stream hits its UTF-8 byte cap.
+	MaxCoalescedStreams    = 256
 	StreamTruncationMarker = "\n[NeoWarp: streamed output truncated]"
 )
 
@@ -26,7 +22,6 @@ type DeltaSnapshot struct {
 	Truncated     bool
 }
 
-// DeltaCoalescerOptions configures a DeltaCoalescer.
 type DeltaCoalescerOptions struct {
 	Emit               func(key string, snap DeltaSnapshot) bool
 	OnEvict            func(key string, snap DeltaSnapshot) bool
@@ -76,7 +71,6 @@ type DeltaCoalescer struct {
 	disposed    bool
 }
 
-// NewDeltaCoalescer creates a DeltaCoalescer with safe defaults.
 func NewDeltaCoalescer(opts DeltaCoalescerOptions) *DeltaCoalescer {
 	window := opts.Window
 	if window <= 0 {
@@ -166,7 +160,6 @@ func (c *DeltaCoalescer) Append(key, delta string) bool {
 	return true
 }
 
-// Flush immediately emits any buffered text for key.
 func (c *DeltaCoalescer) Flush(key string) bool {
 	c.emitMu.Lock()
 	defer c.emitMu.Unlock()
@@ -203,8 +196,7 @@ func (c *DeltaCoalescer) Flush(key string) bool {
 }
 
 // FlushAll cancels any pending coalescing timer and synchronously flushes every
-// dirty stream in FIFO key order. Callers must invoke FlushAll before writing
-// lifecycle or approval rows so completion cannot overtake buffered text.
+// dirty stream in FIFO key order.
 func (c *DeltaCoalescer) FlushAll() bool {
 	c.mu.Lock()
 	if c.cancelTimer != nil {
@@ -238,7 +230,6 @@ func (c *DeltaCoalescer) Forget(key string) {
 	c.deleteLocked(key)
 }
 
-// Snapshot returns the currently retained snapshot for key, if present.
 func (c *DeltaCoalescer) Snapshot(key string) (DeltaSnapshot, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -249,7 +240,6 @@ func (c *DeltaCoalescer) Snapshot(key string) (DeltaSnapshot, bool) {
 	return st.snapshot(), true
 }
 
-// Close stops timers and clears all retained buffers.
 func (c *DeltaCoalescer) Close() {
 	c.emitMu.Lock()
 	defer c.emitMu.Unlock()
