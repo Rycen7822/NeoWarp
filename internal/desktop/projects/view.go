@@ -1,285 +1,735 @@
 package projects
 
 import (
-	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
-	"github.com/Rycen7822/NeoWarp/internal/domain"
+	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// Props configures the virtualized Projects panel (mountable inside the shared
-// left ResizableSidebar alongside Files).
-type Props struct {
-	Tokens kit.Tokens
-	State  *State
-
-	Title        string
-	HeaderLabel  string
-	HistoryLabel string
-	NewLabel     string
-	EmptyText    string
-	HideHeader   bool
-
-	OnResume           func(req ResumeRequest)
-	OnToggleProjectPin func(projectID string, pinned bool)
-	OnToggleSessionPin func(projectID, sessionID string, pinned bool)
-	OnToggleHistory    func(showHistory bool)
-	OnNewSession       func()
-}
-
-// SidebarProps wraps Projects Panel in a left-docked kit.ResizableSidebar that
-// shares SidebarState width with the Files sidebar.
-type SidebarProps struct {
-	Props
-	SidebarState   *kit.SidebarState
-	MinWidth       float32
-	MaxWidth       float32
-	ContainerWidth func() float32
-	MinMainWidth   float32
-	OnWidthChange  func(width float32)
-}
-
-// Sidebar renders Projects inside a shared left kit.ResizableSidebar so Files
-// and Projects share one consistent left sidebar width and collapse behavior.
-func Sidebar(props SidebarProps) {
-	t := kit.ResolveTokens(props.Tokens)
-	kit.ResizableSidebar(kit.ResizableSidebarProps{
-		Tokens:         t,
-		State:          props.SidebarState,
-		Side:           kit.SidebarLeft,
-		MinWidth:       props.MinWidth,
-		MaxWidth:       props.MaxWidth,
-		ContainerWidth: props.ContainerWidth,
-		MinMainWidth:   props.MinMainWidth,
-		Label:          "Projects sidebar",
-		HandleLabel:    "Resize left sidebar",
-		OnWidthChange:  props.OnWidthChange,
-		Content: func() {
-			Panel(props.Props)
-		},
-	})
-}
-
-// Panel renders the Projects sidebar content: fixed-height kit.PanelHeader with
-// History toggle, optional error banner, and a virtualized ui.List of projects
-// (Local/WSL badges + pin toggles) and sessions (provider icons + pin toggles +
-// exact resume actions).
+// Panel renders the Orca-aligned Projects sidebar section (collapsible header,
+// in-place Activity view, virtualized 3-level L1 Project / L2 Worktree Card /
+// L3 Agent Row list) and mounts its native dialogs.
 func Panel(props Props) {
 	t := kit.ResolveTokens(props.Tokens)
-	r := t.Ruler
 	p := t.Palette
 	state := props.State
 	if state == nil {
-		state = NewState(domain.Catalog{}, false)
+		state = NewState()
+		props.State = state
 	}
 
-	title := props.Title
-	if title == "" {
-		title = "Projects"
-	}
-	headerLabel := props.HeaderLabel
-	if headerLabel == "" {
-		headerLabel = "Projects header"
-	}
-	historyLabel := props.HistoryLabel
-	if historyLabel == "" {
-		historyLabel = "Toggle history"
-	}
-	newLabel := props.NewLabel
-	if newLabel == "" {
-		newLabel = "New CLI session"
-	}
-	emptyText := props.EmptyText
-	if emptyText == "" {
-		emptyText = "Start a CLI session or import from 0.2.0. Unpinned sessions hide after 72h."
+	renderBody := func() {
+		renderStatusBanners(t, state)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Grow(1),
+			s.MinWidth(0),
+			s.MinHeight(0),
+		).Children(func() {
+			ui.Show(func() bool { return state.ActivityOpen.Get() }, func() {
+				renderActivityView(t, state, props)
+			})
+			ui.Show(func() bool { return !state.ActivityOpen.Get() }, func() {
+				renderProjectsList(t, state, props)
+			})
+		})
 	}
 
-	gapSm := float32(r.ControlRadius)
-	gapMd := float32(r.PanelRadius)
-	iconSz := float32(r.IconGlyphSize)
-	smallIconSz := max(iconSz-float32(r.ControlRadius), float32(r.PanelRadius)+float32(r.ControlRadius))
-
-	triggerResume := func(projectID, sessionID string) {
-		state.SelectedSession.Set(sessionID)
-		req := state.ResolveResume(projectID, sessionID)
-		if req.Err != nil {
-			state.Error.Set(req.Err.Error())
-		} else {
-			state.Error.Set("")
-		}
-		if props.OnResume != nil {
-			props.OnResume(req)
-		}
-	}
-
-	ui.Column().Role(ui.RoleRegion).Label("Projects panel").Style(
+	baseStyle := s.Of(
 		s.Width(s.Fill),
-		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
 		s.Background(kit.Color(p.Raw.Background)),
 		s.Overflow(s.Clip),
-	).Children(func() {
-		if !props.HideHeader {
-			kit.PanelHeader(kit.PanelHeaderProps{
-				Tokens: t,
-				Title:  title,
-				Label:  headerLabel,
-				Leading: func() {
-					ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
-						icons.Render(icons.Folder, iconSz)
-					})
-				},
-			})
+	)
+	root := ui.Column().Role(ui.RoleRegion).Label("Projects panel")
+	if props.Collapsible {
+		root.Style(s.Dynamic(func() s.Attr {
+			if state.SectionCollapsed.Get() {
+				return s.Of(baseStyle, s.NoShrink(true))
+			}
+			return s.Of(baseStyle, s.Height(s.Fill))
+		}))
+	} else {
+		root.Style(baseStyle, s.Height(s.Fill))
+	}
+	root.Children(func() {
+		renderProjectsHeader(t, state, props)
+		if props.Collapsible {
+			ui.Show(func() bool { return !state.SectionCollapsed.Get() }, renderBody)
+		} else {
+			renderBody()
 		}
+		renderAddProjectDialog(t, props)
+		renderNewWorkspaceDialog(t, props)
+		renderSSHHostDialog(t, props)
+	})
+}
 
+func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
+	p := t.Palette
+	title := strings.TrimSpace(props.Title)
+	if title == "" {
+		title = "Projects"
+	}
+
+	ui.Row().Group().Label("Projects header").Style(
+		s.Width(s.Fill),
+		s.Height(30),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Padding(0, 6, 0, 10),
+		s.Gap(4),
+	).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0)).Children(func() {
+			if props.Collapsible {
+				ui.Row().
+					Focusable().
+					Role(ui.RoleButton).
+					Label("Toggle "+title).
+					Style(
+						s.Align(s.Center),
+						s.Gap(4),
+						s.Padding(2, 4),
+						s.Radius(4),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(kit.Color(p.Surface1))),
+					).
+					OnClick(func() {
+						next := !state.SectionCollapsed.Peek()
+						state.SectionCollapsed.Set(next)
+						if props.OnCollapsed != nil {
+							props.OnCollapsed(next)
+						}
+					}).
+					Children(func() {
+						ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
+							ui.Dynamic(func() {
+								if state.SectionCollapsed.Get() {
+									icons.Render(icons.ChevronRight, 11)
+									return
+								}
+								icons.Render(icons.ChevronDown, 11)
+							})
+						})
+						ui.Text(title).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.FontWeight(s.Semibold),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.SingleLine(true),
+						)
+					})
+			} else {
+				ui.Text(title).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+				)
+			}
+
+			ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Collapse or expand all projects").
+				Tooltip("Collapse or expand all").
+				Style(
+					s.Size(22),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(4),
+					s.Cursor(s.CursorPointer),
+					s.TextColor(kit.Color(p.TextHint)),
+					s.Opacity(0),
+					s.GroupHover(s.Opacity(1)),
+					s.GroupFocusWithin(s.Opacity(1)),
+					s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+					s.NoShrink(true),
+				).
+				OnClick(func() {
+					if state.AllProjectsCollapsed() {
+						state.ExpandAllProjects()
+					} else {
+						state.CollapseAllProjects()
+					}
+				}).
+				Children(func() {
+					ui.Dynamic(func() {
+						if state.AllProjectsCollapsed() {
+							icons.Render(icons.ExpandAll, 12)
+							return
+						}
+						icons.Render(icons.CollapseAll, 12)
+					})
+				})
+		})
+
+		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+			filterBtn := ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Filter and sort projects").
+				Tooltip("Filter & sort").
+				Style(s.Dynamic(func() s.Attr {
+					g := state.GroupMode.Get()
+					sm := state.SortMode.Get()
+					sh := state.ShowHidden.Get()
+					active := g != GroupByProject || sm != SortByRecent || sh
+					fg := p.TextHint
+					baseOpacity := float32(0)
+					if active {
+						fg = p.Raw.Accent
+						baseOpacity = 1
+					}
+					return s.Of(
+						s.Size(22),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(4),
+						s.Cursor(s.CursorPointer),
+						s.TextColor(kit.Color(fg)),
+						s.Opacity(baseOpacity),
+						s.GroupHover(s.Opacity(1)),
+						s.GroupFocusWithin(s.Opacity(1)),
+						s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+						s.NoShrink(true),
+					)
+				})).
+				PopoverMenuButton(func(m *ui.Menu) {
+					m.Item("Group by project").Checked(state.GroupMode.Peek() == GroupByProject).OnClick(func() {
+						state.GroupMode.Set(GroupByProject)
+					})
+					m.Item("Group by status").Checked(state.GroupMode.Peek() == GroupByStatus).OnClick(func() {
+						state.GroupMode.Set(GroupByStatus)
+					})
+					m.Separator()
+					m.Item("Sort by recent").Checked(state.SortMode.Peek() == SortByRecent).OnClick(func() {
+						state.SortMode.Set(SortByRecent)
+					})
+					m.Item("Sort by name").Checked(state.SortMode.Peek() == SortByName).OnClick(func() {
+						state.SortMode.Set(SortByName)
+					})
+					m.Item("Sort manually").Checked(state.SortMode.Peek() == SortByManual).OnClick(func() {
+						state.SortMode.Set(SortByManual)
+					})
+					m.Separator()
+					m.Item("Show hidden projects").Checked(state.ShowHidden.Peek()).OnClick(func() {
+						next := !state.ShowHidden.Peek()
+						state.ShowHidden.Set(next)
+						if props.Actions.RefreshCatalog != nil {
+							props.Actions.RefreshCatalog(next)
+						}
+					})
+					m.Item("Refresh").OnClick(func() {
+						if props.Actions.RefreshCatalog != nil {
+							props.Actions.RefreshCatalog(state.ShowHidden.Peek())
+						}
+					})
+				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+			filterBtn.Children(func() {
+				renderSidebarIcon(iconFilter, 13)
+			})
+
+			addProjBtn := ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Add project").
+				Tooltip("Add project").
+				Style(
+					s.Size(22),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(4),
+					s.Cursor(s.CursorPointer),
+					s.TextColor(kit.Color(p.TextHint)),
+					s.Opacity(0),
+					s.GroupHover(s.Opacity(1)),
+					s.GroupFocusWithin(s.Opacity(1)),
+					s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+					s.NoShrink(true),
+				).
+				PopoverMenuButton(func(m *ui.Menu) {
+					m.Item("Browse existing folder...").OnClick(func() {
+						state.OpenAddProject("", AddModeBrowse, "")
+					})
+					m.Item("Clone Git repository...").OnClick(func() {
+						state.OpenAddProject("", AddModeClone, "")
+					})
+					m.Item("Create new project...").OnClick(func() {
+						state.OpenAddProject("", AddModeCreate, "")
+					})
+					m.Separator()
+					m.Item("Manage SSH hosts...").OnClick(func() {
+						state.OpenSSHHostDialog()
+					})
+				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+			addProjBtn.Children(func() {
+				renderSidebarIcon(iconFolderPlus, 13)
+			})
+
+			ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Toggle activity").
+				Tooltip("Activity").
+				Checked(state.ActivityOpen.Get).
+				Style(s.Dynamic(func() s.Attr {
+					bg := s.Transparent
+					fg := p.TextSub
+					if state.ActivityOpen.Get() {
+						bg = kit.Color(p.Surface2)
+						fg = p.TextMain
+					}
+					return s.Of(
+						s.Height(22),
+						s.MinWidth(22),
+						s.Padding(0, 4),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Gap(3),
+						s.Radius(4),
+						s.Background(bg),
+						s.TextColor(kit.Color(fg)),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+						s.NoShrink(true),
+					)
+				})).
+				OnClick(func() {
+					state.ActivityOpen.Set(!state.ActivityOpen.Peek())
+				}).
+				Children(func() {
+					renderSidebarIcon(iconBell, 13)
+					ui.Show(func() bool { return state.AttentionCount() > 0 }, func() {
+						ui.Row().Style(
+							s.Padding(0, 4),
+							s.Height(14),
+							s.Radius(7),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(kit.Color(p.Raw.Accent)),
+							s.NoShrink(true),
+						).Children(func() {
+							kit.TabularText(
+								func() string { return strconv.Itoa(state.AttentionCount()) },
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(10),
+								s.FontWeight(s.Semibold),
+								s.TextColor(kit.Color(p.AccentText)),
+							)
+						})
+					})
+				})
+
+			ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("New workspace").
+				Tooltip("New workspace").
+				Style(
+					s.Size(22),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(4),
+					s.Cursor(s.CursorPointer),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+					s.NoShrink(true),
+				).
+				OnClick(func() {
+					state.OpenNewWorkspace("", "")
+				}).
+				Children(func() {
+					icons.Render(icons.Plus, 13)
+				})
+		})
+	})
+}
+
+func renderStatusBanners(t kit.Tokens, state *State) {
+	p := t.Palette
+	ui.Show(func() bool { return state.Error.Get() != "" }, func() {
+		ui.Row().Role(ui.RoleAlert).Label("Projects error").Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(5, 8),
+			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(kit.Color(p.StatusError)),
+		).Children(func() {
+			ui.Box().Style(s.TextColor(kit.Color(p.StatusError)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Warning, 12)
+			})
+			ui.Text(state.Error.Get).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.StatusError)),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+			ui.Row().Focusable().Role(ui.RoleButton).Label("Dismiss error").Style(
+				s.Size(18),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Radius(3),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+				s.NoShrink(true),
+			).OnClick(func() { state.Error.Set("") }).Children(func() {
+				icons.Render(icons.Close, 10)
+			})
+		})
+	})
+
+	ui.Show(func() bool { return state.Notice.Get() != "" }, func() {
+		ui.Row().Label("Projects notice").Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(5, 8),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Text(state.Notice.Get).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+			ui.Row().Focusable().Role(ui.RoleButton).Label("Dismiss notice").Style(
+				s.Size(18),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Radius(3),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+				s.NoShrink(true),
+			).OnClick(func() { state.Notice.Set("") }).Children(func() {
+				icons.Render(icons.Close, 10)
+			})
+		})
+	})
+}
+
+func renderActivityView(t kit.Tokens, state *State, props Props) {
+	p := t.Palette
+	ui.Column().Role(ui.RoleRegion).Label("Activity view").Style(
+		s.Width(s.Fill),
+		s.Grow(1),
+		s.MinWidth(0),
+		s.MinHeight(0),
+	).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
-			s.Padding(gapMd, gapMd+2, gapSm, gapMd+2),
+			s.Padding(4, 8, 4, 10),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
-				ui.Text(func() string {
-					if state.ShowHistory.Get() {
-						return "All projects"
-					}
-					return "Recent projects"
-				}).Style(
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Text("Activity").Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.SingleLine(true),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
 				)
-				kit.TabularText(func() string {
-					hidden := state.HiddenCount()
-					if hidden == 0 || state.ShowHistory.Get() {
-						return ""
-					}
-					return fmt.Sprintf("%d hidden", hidden)
-				},
+				kit.TabularText(
+					func() string { return strconv.Itoa(state.AttentionCount()) },
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextHint)),
 				)
 			})
-			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-				renderHeaderToggleButton(t, historyLabel, state.ShowHistory, func() {
-					next := state.ToggleShowHistory()
-					if props.OnToggleHistory != nil {
-						props.OnToggleHistory(next)
-					}
-				}, func() {
-					icons.Render(icons.History, iconSz-1)
+			ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Close activity").
+				Style(
+					s.Padding(2, 6),
+					s.Radius(4),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(kit.Color(p.Surface1))),
+				).
+				OnClick(func() { state.ActivityOpen.Set(false) }).
+				Children(func() {
+					ui.Text("Back").Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
 				})
-				kit.IconButton(kit.IconButtonProps{
-					Tokens: t,
-					Label:  newLabel,
-					OnClick: func() {
-						if props.OnNewSession != nil {
-							props.OnNewSession()
-						}
-					},
-					Content: func() { icons.Render(icons.Plus, iconSz-1) },
-				})
-			})
 		})
 
-		ui.Show(func() bool { return state.Error.Get() != "" }, func() {
-			ui.Row().Role(ui.RoleAlert).Label("Resume error").Style(
-				s.Width(s.Fill),
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Gap(gapSm),
-				s.Padding(gapSm, gapMd),
-				s.Background(kit.Color(p.Surface2)),
-				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-				s.BorderColor(kit.Color(p.StatusError)),
-			).Children(func() {
-				ui.Box().Style(s.TextColor(kit.Color(p.StatusError))).Children(func() {
-					icons.Render(icons.Warning, smallIconSz)
-				})
-				ui.Text(state.Error.Get).Style(
+		ui.Show(func() bool { return len(state.ActivityRows()) == 0 }, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Padding(16, 12)).Children(func() {
+				ui.Text("No active or unread agent sessions.").Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.StatusError)),
-					s.Grow(1),
-					s.MinWidth(0),
+					s.TextColor(kit.Color(p.TextHint)),
 				)
 			})
 		})
 
 		keyOf := func(row Row) string { return row.Key }
-
-		ui.Show(func() bool { return len(state.VisibleRows()) == 0 }, func() {
-			ui.Box().Style(
-				s.Width(s.Fill),
-				s.Padding(gapMd*2, gapMd),
-			).Children(func() {
-				ui.Text(emptyText).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			})
-		})
-
-		list := ui.List(state.VisibleRows, keyOf, func(row Row, lr ui.ListRow) {
-			if row.Kind == RowProject {
-				renderProjectRow(t, state, row, props, smallIconSz, iconSz)
-			} else {
-				renderSessionRow(t, state, row, props, smallIconSz, iconSz, triggerResume)
-			}
+		ui.List(state.ActivityRows, keyOf, func(row Row, _ ui.ListRow) {
+			renderActivityRow(t, state, row, props)
 		}).
 			RowLabel(func(row Row) string { return row.Title }).
-			RowStyle(s.Of(
-				s.Width(s.Fill),
-				s.Padding(0, gapSm),
-				s.Radius(float32(r.ControlRadius)),
-			))
+			RowStyle(s.Of(s.Width(s.Fill), s.Padding(1, 4))).
+			Label("Activity list").
+			Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 0))
+	})
+}
 
-		list.Label("Projects list").Style(
+func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
+	p := t.Palette
+	ui.Row().
+		Focusable().
+		Role(ui.RoleButton).
+		Label("Activity "+row.Title).
+		Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(6, 8),
+			s.Radius(6),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.Surface1))),
+		).
+		OnClick(func() {
+			state.SetActiveWorkspace(row.WorkspaceID)
+			state.SetActiveChatSession(row.SessionID)
+			state.ActivityOpen.Set(false)
+			if props.Actions.ActivateChatSession != nil {
+				props.Actions.ActivateChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
+			}
+		}).
+		Children(func() {
+			renderAgentStatusGlyph(t, row)
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				RenderHarnessIcon(row.Agent, 13)
+			})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(row.Title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+					if row.RelativeAge != "" {
+						kit.TabularText(
+							row.RelativeAge,
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(10),
+							s.TextColor(kit.Color(p.TextHint)),
+						)
+					}
+				})
+				if row.Subtitle != "" {
+					ui.Text(row.Subtitle).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(10),
+						s.TextColor(kit.Color(p.TextHint)),
+						s.SingleLine(true),
+					)
+				}
+			})
+		})
+}
+
+func renderProjectsList(t kit.Tokens, state *State, props Props) {
+	p := t.Palette
+	ui.Show(func() bool { return len(state.VisibleRows()) == 0 }, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(16, 12), s.Gap(8)).Children(func() {
+			ui.Text("No projects yet. Add a local, WSL, or SSH folder to organize workspaces.").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Add first project").
+				Style(
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Gap(6),
+					s.Padding(6, 10),
+					s.Radius(6),
+					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(1),
+					s.BorderColor(kit.Color(p.Outline)),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(kit.Color(p.Surface3))),
+				).
+				OnClick(func() { state.OpenAddProject("", AddModeBrowse, "") }).
+				Children(func() {
+					ui.Box().Style(s.TextColor(kit.Color(p.TextMain)), s.NoShrink(true)).Children(func() {
+						renderSidebarIcon(iconFolderPlus, 13)
+					})
+					ui.Text("Add project").Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				})
+		})
+	})
+
+	keyOf := func(row Row) string { return row.Key }
+	ui.List(state.VisibleRows, keyOf, func(row Row, _ ui.ListRow) {
+		switch row.Kind {
+		case RowStatusHeader:
+			renderStatusHeaderRow(t, row)
+		case RowProject:
+			renderProjectRow(t, state, row, props)
+		case RowWorktree:
+			renderWorktreeRow(t, state, row, props)
+		case RowAgent:
+			renderAgentRow(t, state, row, props)
+		}
+	}).
+		RowLabel(func(row Row) string { return row.Title }).
+		RowStyle(s.Of(s.Width(s.Fill))).
+		Label("Projects list").
+		Style(
 			s.Width(s.Fill),
 			s.Grow(1),
 			s.MinHeight(0),
-			s.Padding(gapSm, 0),
+			s.Padding(2, 0, 6, 0),
+		)
+}
+
+func renderStatusHeaderRow(t kit.Tokens, row Row) {
+	p := t.Palette
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(24),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Padding(0, 10),
+	).Children(func() {
+		ui.Text(row.Title).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(11),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextHint)),
+			s.SingleLine(true),
+		)
+		kit.TabularText(
+			strconv.Itoa(row.WorkspaceCount),
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(10),
+			s.TextColor(kit.Color(p.TextHint)),
 		)
 	})
 }
 
-func renderProjectRow(
-	t kit.Tokens,
-	state *State,
-	row Row,
-	props Props,
-	smallIconSz, iconSz float32,
-) {
-	r := t.Ruler
+func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
-	gapSm := float32(r.ControlRadius)
-	rowHeight := float32(36)
-
-	displayTitle := row.Title
-	if !row.Host.IsLocal() {
-		displayTitle = row.Title + " \u00b7 " + row.Host.Distro
+	buildProjectMenu := func(m *ui.Menu) {
+		m.Item("New workspace...").OnClick(func() {
+			state.OpenNewWorkspace(row.ProjectID, "")
+		})
+		m.Item("Bind another environment...").OnClick(func() {
+			state.OpenAddProject("", AddModeBrowse, row.ProjectID)
+		})
+		m.Submenu("Badge color", func(sub *ui.Menu) {
+			palette := append(append([]string(nil), coreprojects.AutoPalette...), coreprojects.DefaultBadgeColor)
+			for _, hex := range palette {
+				colorVal := hex
+				sub.Item(colorVal).Checked(strings.EqualFold(row.BadgeColor, colorVal)).OnClick(func() {
+					applyProjectUpdate(state, props, rpcv1.ProjectUpdateParams{
+						ProjectID:  row.ProjectID,
+						BadgeColor: &colorVal,
+					})
+				})
+			}
+		})
+		m.Submenu("Icon style", func(sub *ui.Menu) {
+			choices := []struct {
+				label string
+				kind  string
+				val   string
+			}{
+				{"Letters monogram", coreprojects.IconKindLetters, coreprojects.SuggestMonogram(row.Title, nil)},
+				{"Folder icon", coreprojects.IconKindLucide, "folder"},
+				{"Code icon", coreprojects.IconKindLucide, "code"},
+				{"Terminal icon", coreprojects.IconKindLucide, "terminal"},
+				{"Git icon", coreprojects.IconKindLucide, "git"},
+			}
+			for _, ch := range choices {
+				k, v := ch.kind, ch.val
+				sub.Item(ch.label).Checked(row.IconKind == k && (k == coreprojects.IconKindLetters || row.IconValue == v)).OnClick(func() {
+					applyProjectUpdate(state, props, rpcv1.ProjectUpdateParams{
+						ProjectID: row.ProjectID,
+						IconKind:  &k,
+						IconValue: &v,
+					})
+				})
+			}
+		})
+		if row.ProjectKind == coreprojects.ProjectKindGit {
+			m.Item("Scan Git worktrees").OnClick(func() {
+				applyProjectUpdate(state, props, rpcv1.ProjectUpdateParams{
+					ProjectID:       row.ProjectID,
+					RescanWorktrees: true,
+				})
+			})
+		}
+		m.Separator()
+		nextHidden := !row.Hidden
+		hideLabel := "Hide project"
+		if row.Hidden {
+			hideLabel = "Unhide project"
+		}
+		m.Item(hideLabel).OnClick(func() {
+			applyProjectUpdate(state, props, rpcv1.ProjectUpdateParams{
+				ProjectID: row.ProjectID,
+				Hidden:    &nextHidden,
+			})
+		})
+		m.Item("Remove project").Danger().OnClick(func() {
+			if props.Actions.RemoveProject != nil {
+				props.Actions.RemoveProject(row.ProjectID, func(err error) {
+					if err != nil {
+						state.Error.Set(err.Error())
+					}
+				})
+			}
+		})
 	}
-	pinLabel := "Pin project " + row.Title
-	if row.Pinned {
-		pinLabel = "Unpin project " + row.Title
-	}
 
-	ui.Row().Style(
+	ui.Row().Group().PopoverMenu(buildProjectMenu).Style(
 		s.Width(s.Fill),
-		s.Height(rowHeight),
+		s.Height(30),
 		s.Align(s.Center),
-		s.Gap(gapSm),
-		s.Padding(0, gapSm+2),
-		s.Radius(float32(r.PanelRadius)),
+		s.Gap(4),
+		s.Padding(0, 6, 0, 8),
+		s.Radius(5),
 		s.Hover(s.Background(kit.Color(p.Surface1))),
 	).Children(func() {
 		ui.Row().
@@ -291,236 +741,480 @@ func renderProjectRow(
 				s.MinWidth(0),
 				s.Height(s.Fill),
 				s.Align(s.Center),
-				s.Gap(6),
+				s.Gap(7),
 				s.Cursor(s.CursorPointer),
 				s.Overflow(s.ClipX),
 			).
-			OnClick(func() {
-				state.ToggleCollapsed(row.ProjectID)
-			}).
+			OnClick(func() { state.ToggleProjectCollapsed(row.ProjectID) }).
 			Children(func() {
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					if row.Collapsed {
-						icons.Render(icons.ChevronRight, smallIconSz)
-					} else {
-						icons.Render(icons.ChevronDown, smallIconSz)
-					}
-				})
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Folder, iconSz)
-				})
-				ui.Text(displayTitle).Style(
+				RenderProjectAvatar(t, row.Title, row.IconKind, row.IconValue, row.BadgeColor)
+				ui.Text(row.Title).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(t.UIFont.Size+1),
-					s.FontWeight(s.Bold),
+					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
 					s.MinWidth(0),
 				)
-				if row.Pinned {
-					ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.Pin, smallIconSz-1)
-					})
+				if row.Hidden {
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Hidden", Tone: kit.BadgeMuted})
 				}
-				kit.TabularText(
-					strconv.Itoa(row.SessionCount),
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
 			})
 
-		renderPinButton(t, pinLabel, row.Pinned, smallIconSz, func() {
-			pinned, ok := state.ToggleProjectPin(row.ProjectID)
-			if ok && props.OnToggleProjectPin != nil {
-				props.OnToggleProjectPin(row.ProjectID, pinned)
-			}
+		ui.Row().Style(
+			s.Align(s.Center),
+			s.Gap(1),
+			s.NoShrink(true),
+			s.Opacity(0),
+			s.GroupHover(s.Opacity(1)),
+			s.GroupFocusWithin(s.Opacity(1)),
+		).Children(func() {
+			ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Toggle " + row.Title).
+				Style(compactHoverBtnStyle(t)).
+				OnClick(func() { state.ToggleProjectCollapsed(row.ProjectID) }).
+				Children(func() {
+					if row.Collapsed {
+						icons.Render(icons.ChevronRight, 11)
+					} else {
+						icons.Render(icons.ChevronDown, 11)
+					}
+				})
+
+			moreBtn := ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("Project menu "+row.Title).
+				Style(compactHoverBtnStyle(t)).
+				PopoverMenuButton(buildProjectMenu, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+			moreBtn.Children(func() {
+				icons.Render(icons.MoreVertical, 12)
+			})
+
+			ui.Row().
+				Focusable().
+				Role(ui.RoleButton).
+				Label("New workspace in " + row.Title).
+				Tooltip("New workspace").
+				Style(compactHoverBtnStyle(t)).
+				OnClick(func() { state.OpenNewWorkspace(row.ProjectID, "") }).
+				Children(func() {
+					icons.Render(icons.Plus, 12)
+				})
 		})
 	})
 }
 
-func renderSessionRow(
-	t kit.Tokens,
-	state *State,
-	row Row,
-	props Props,
-	smallIconSz, iconSz float32,
-	onResume func(projectID, sessionID string),
-) {
-	r := t.Ruler
+func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
-	gapSm := float32(r.ControlRadius)
-	gapMd := float32(r.PanelRadius)
-	rowHeight := float32(r.PanelHeaderHeight + r.IconGlyphSize)
-	indent := float32(r.IconGlyphSize)
-
-	pinLabel := "Pin session " + row.Title
-	if row.Pinned {
-		pinLabel = "Unpin session " + row.Title
-	}
-	resumeLabel := "Resume session " + row.Title
-
-	ui.Row().Style(s.Dynamic(func() s.Attr {
-		bg := s.Transparent
-		if state.SelectedSession != nil && state.SelectedSession.Get() == row.SessionID {
-			bg = kit.Color(p.Surface2)
+	buildWorktreeMenu := func(m *ui.Menu) {
+		m.Item("New Native Chat").OnClick(func() {
+			if props.Actions.OpenNewChat != nil {
+				props.Actions.OpenNewChat(row.ProjectID, row.WorkspaceID)
+			}
+		})
+		m.Item("New Terminal").OnClick(func() {
+			if props.Actions.OpenNewTerminal != nil {
+				props.Actions.OpenNewTerminal(row.ProjectID, row.WorkspaceID)
+			}
+		})
+		m.Separator()
+		pinNext := !row.Pinned
+		pinLabel := "Pin workspace"
+		if row.Pinned {
+			pinLabel = "Unpin workspace"
 		}
-		return s.Of(
-			s.Width(s.Fill),
-			s.Height(rowHeight),
-			s.Align(s.Center),
-			s.Gap(gapSm),
-			s.Padding(gapSm/2, gapSm, gapSm/2, indent),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-		)
-	})).Children(func() {
-		ui.Row().
-			Focusable().
-			Role(ui.RoleButton).
-			Label(resumeLabel).
-			Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.Height(s.Fill),
-				s.Align(s.Center),
-				s.Gap(gapMd),
-				s.Cursor(s.CursorPointer),
-				s.Overflow(s.ClipX),
-			).
-			OnClick(func() {
-				onResume(row.ProjectID, row.SessionID)
-			}).
-			Children(func() {
-				ui.Box().Style(s.TextColor(kit.Color(providerIconColor(p, row)))).Children(func() {
-					RenderProviderIcon(row.Provider, iconSz)
+		m.Item(pinLabel).OnClick(func() {
+			applyWorkspaceUpdate(state, props, rpcv1.WorkspaceUpdateParams{
+				WorkspaceID: row.WorkspaceID,
+				Pinned:      &pinNext,
+			})
+		})
+		unreadNext := !row.Unread
+		unreadLabel := "Mark as unread"
+		if row.Unread {
+			unreadLabel = "Mark as read"
+		}
+		m.Item(unreadLabel).OnClick(func() {
+			applyWorkspaceUpdate(state, props, rpcv1.WorkspaceUpdateParams{
+				WorkspaceID: row.WorkspaceID,
+				Unread:      &unreadNext,
+			})
+		})
+		m.Separator()
+		m.Item("Open in Files").OnClick(func() {
+			if props.Actions.OpenInFiles != nil {
+				props.Actions.OpenInFiles(row.ProjectID, row.WorkspaceID)
+			}
+		})
+		if row.ProjectKind == coreprojects.ProjectKindGit {
+			m.Item("Open in Git Review").OnClick(func() {
+				if props.Actions.OpenInGitReview != nil {
+					props.Actions.OpenInGitReview(row.ProjectID, row.WorkspaceID)
+				}
+			})
+		}
+		m.Separator()
+		m.Item("Remove workspace").Danger().OnClick(func() {
+			if props.Actions.RemoveWorkspace != nil {
+				props.Actions.RemoveWorkspace(rpcv1.WorkspaceRemoveParams{WorkspaceID: row.WorkspaceID}, func(err error) {
+					if err != nil {
+						state.Error.Set(err.Error())
+					}
 				})
-				ui.Column().Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.Gap(3),
-				).Children(func() {
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Gap(6),
-					).Children(func() {
-						ui.Text(row.Title).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(t.UIFont.Size+1),
-							s.TextColor(kit.Color(p.TextMain)),
-							s.SingleLine(true),
-							s.MinWidth(0),
-						)
-						if row.Pinned {
-							ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
-								icons.Render(icons.Pin, smallIconSz-1)
-							})
+			}
+		})
+		if !row.IsMain && row.ProjectKind == coreprojects.ProjectKindGit {
+			m.Item("Delete Git worktree").Danger().OnClick(func() {
+				if props.Actions.RemoveWorkspace != nil {
+					props.Actions.RemoveWorkspace(rpcv1.WorkspaceRemoveParams{
+						WorkspaceID:    row.WorkspaceID,
+						RemoveWorktree: true,
+					}, func(err error) {
+						if err != nil {
+							state.Error.Set(err.Error())
 						}
 					})
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Gap(gapMd),
-					).Children(func() {
+				}
+			})
+		}
+	}
+
+	ui.Box().Style(s.Width(s.Fill), s.Padding(1, 6, 1, 10)).Children(func() {
+		card := ui.Column().
+			Focusable().
+			Role(ui.RoleButton).
+			Label("Workspace " + row.Title).
+			PopoverMenu(buildWorktreeMenu).
+			Style(s.Dynamic(func() s.Attr {
+				active := state.ActiveWorkspaceID.Get() == row.WorkspaceID
+				bg := s.Transparent
+				border := s.Transparent
+				hoverBg := kit.Color(p.Surface1)
+				if active {
+					bg = kit.Color(p.Surface2)
+					border = kit.Color(p.SplitPaneBorder)
+					hoverBg = kit.Color(p.Surface2)
+				}
+				return s.Of(
+					s.Width(s.Fill),
+					s.Padding(5, 8),
+					s.Gap(3),
+					s.Radius(6),
+					s.Background(bg),
+					s.BorderWidth(1),
+					s.BorderColor(border),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(hoverBg)),
+				)
+			})).
+			OnClick(func() {
+				state.SetActiveWorkspace(row.WorkspaceID)
+				if props.Actions.ActivateWorkspace != nil {
+					props.Actions.ActivateWorkspace(row.ProjectID, row.WorkspaceID)
+				}
+			})
+		if row.Path != "" {
+			card.Tooltip(row.Path)
+		}
+		card.Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				renderWorktreeStatusSlot(t, row)
+				ui.Text(row.Title).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+					s.MinWidth(0),
+				)
+				if row.IsMain {
+					ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
+						renderSidebarIcon(iconHouse, 11)
+					})
+				}
+				if row.Pinned {
+					ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
+						icons.Render(icons.Pin, 10)
+					})
+				}
+				ui.Spacer()
+				switch row.Status {
+				case "needs_approval":
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Needs you", Tone: kit.BadgeWarning})
+				case "failed":
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Failed", Tone: kit.BadgeError})
+				default:
+					if row.RelativeAge != "" {
+						kit.TabularText(
+							row.RelativeAge,
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextHint)),
+						)
+					}
+				}
+			})
+
+			if row.ShowEnvBadge || row.Subtitle != "" {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(0, 0, 0, 22),
+				).Children(func() {
+					if row.ShowEnvBadge {
+						renderEnvPill(t, row.EnvKind, row.EnvLabel)
+					}
+					if row.Subtitle != "" {
 						ui.Text(row.Subtitle).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
+							s.TextColor(kit.Color(p.TextHint)),
 							s.SingleLine(true),
 							s.Grow(1),
 							s.MinWidth(0),
 						)
-						if row.RelativeAge != "" {
-							ageColor := p.TextSub
-							if row.Running {
-								ageColor = p.StatusGreen
-							}
-							kit.TabularText(
-								row.RelativeAge,
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.TextColor(kit.Color(ageColor)),
-							)
-						}
-					})
+					}
 				})
-			})
-
-		renderPinButton(t, pinLabel, row.Pinned, smallIconSz, func() {
-			pinned, ok := state.ToggleSessionPin(row.ProjectID, row.SessionID)
-			if ok && props.OnToggleSessionPin != nil {
-				props.OnToggleSessionPin(row.ProjectID, row.SessionID, pinned)
 			}
 		})
 	})
 }
 
-func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, onClick func()) {
+func renderWorktreeStatusSlot(t kit.Tokens, row Row) {
 	p := t.Palette
-	fg := p.TextHint
-	if pinned {
-		fg = p.TextSub
-	}
-	ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Checked(pinned).
-		Style(kit.IconButtonStyle(t, s.Transparent, fg, s.TextColor(kit.Color(p.TextMain)))).
-		OnClick(onClick).
-		Children(func() {
-			icons.Render(icons.Pin, iconSz)
-		})
+	ui.Row().Style(
+		s.Position(s.Relative),
+		s.Size(16),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+	).Children(func() {
+		switch row.Status {
+		case "running":
+			ui.Box().Style(s.TextColor(kit.Color(p.Raw.Accent))).Children(func() {
+				renderSidebarIcon(iconSpinner, 13)
+			})
+		case "needs_approval":
+			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
+				renderSidebarIcon(iconQuestion, 13)
+			})
+		case "failed":
+			ui.Box().Style(s.Size(8), s.Radius(4), s.Background(kit.Color(p.StatusError)))
+		default:
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
+				if row.ProjectKind == coreprojects.ProjectKindFolder {
+					icons.Render(icons.Folder, 13)
+				} else {
+					icons.Render(icons.Git, 13)
+				}
+			})
+		}
+		if row.Unread {
+			ui.Box().IgnoreInput(true).Style(
+				s.Position(s.Absolute),
+				s.Right(0),
+				s.Bottom(0),
+				s.Size(6),
+				s.Radius(3),
+				s.Background(kit.Color(p.Raw.Accent)),
+			)
+		}
+	})
 }
 
-func renderHeaderToggleButton(
-	t kit.Tokens,
-	label string,
-	active *ui.Signal[bool],
-	onClick func(),
-	renderIcon func(),
-) {
+func renderEnvPill(t kit.Tokens, envKind, label string) {
 	p := t.Palette
-	ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Checked(active.Get).
-		Style(s.Dynamic(func() s.Attr {
-			bg := s.Transparent
-			fg := p.TextSub
-			if active.Get() {
-				bg = kit.Color(p.Surface2)
-				fg = p.TextMain
+	ui.Row().Style(
+		s.Align(s.Center),
+		s.Gap(3),
+		s.Padding(1, 5),
+		s.Radius(4),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(1),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.NoShrink(true),
+	).Children(func() {
+		switch envKind {
+		case coreprojects.EnvKindWSL:
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				renderSidebarIcon(iconLinux, 11)
+			})
+		case coreprojects.EnvKindSSH:
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				renderSidebarIcon(iconServer, 11)
+			})
+		}
+		ui.Text(label).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(10),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.NoWrap(true),
+		)
+	})
+}
+
+func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
+	p := t.Palette
+	buildAgentMenu := func(m *ui.Menu) {
+		m.Item("Open session").OnClick(func() {
+			state.SetActiveWorkspace(row.WorkspaceID)
+			state.SetActiveChatSession(row.SessionID)
+			if props.Actions.ActivateChatSession != nil {
+				props.Actions.ActivateChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
 			}
-			return kit.IconButtonStyle(t, bg, fg)
-		})).
-		OnClick(onClick).
-		Children(renderIcon)
+		})
+		m.Item("Continue in terminal").OnClick(func() {
+			if props.Actions.ContinueInTerminal != nil {
+				props.Actions.ContinueInTerminal(row.ProjectID, row.WorkspaceID, row.SessionID)
+			}
+		})
+		m.Separator()
+		m.Item("Close session").Danger().OnClick(func() {
+			if props.Actions.CloseChatSession != nil {
+				props.Actions.CloseChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
+			}
+		})
+	}
+
+	ui.Box().Style(s.Width(s.Fill), s.Padding(0, 6, 0, 22)).Children(func() {
+		ui.Row().
+			Focusable().
+			Role(ui.RoleButton).
+			Label("Agent " + row.Title).
+			PopoverMenu(buildAgentMenu).
+			Style(s.Dynamic(func() s.Attr {
+				active := state.ActiveChatSessionID.Get() == row.SessionID
+				bg := s.Transparent
+				if active {
+					bg = kit.Color(p.Surface2)
+				}
+				return s.Of(
+					s.Width(s.Fill),
+					s.Height(24),
+					s.Padding(0, 8, 0, 6),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Radius(4),
+					s.Background(bg),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(kit.Color(p.Surface1))),
+				)
+			})).
+			OnClick(func() {
+				state.SetActiveWorkspace(row.WorkspaceID)
+				state.SetActiveChatSession(row.SessionID)
+				if props.Actions.ActivateChatSession != nil {
+					props.Actions.ActivateChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
+				}
+			}).
+			Children(func() {
+				renderAgentStatusGlyph(t, row)
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					RenderHarnessIcon(row.Agent, 12)
+				})
+				ui.Text(row.Title).Style(s.Dynamic(func() s.Attr {
+					active := state.ActiveChatSessionID.Get() == row.SessionID
+					fg := p.TextSub
+					if row.Unread || active {
+						fg = p.TextMain
+					}
+					return s.Of(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(fg)),
+						s.SingleLine(true),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+				}))
+				if row.RelativeAge != "" {
+					kit.TabularText(
+						row.RelativeAge,
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(10),
+						s.TextColor(kit.Color(p.TextHint)),
+					)
+				}
+			})
+	})
 }
 
-func providerIconColor(p theme.DerivedPalette, row Row) theme.RGBA {
-	if row.Running {
-		return p.StatusGreen
-	}
-	return p.TextSub
+func renderAgentStatusGlyph(t kit.Tokens, row Row) {
+	p := t.Palette
+	ui.Row().Style(
+		s.Width(16),
+		s.Height(14),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(2),
+		s.NoShrink(true),
+	).Children(func() {
+		switch row.Status {
+		case "running":
+			ui.Box().Style(s.TextColor(kit.Color(p.Raw.Accent))).Children(func() {
+				renderSidebarIcon(iconSpinner, 11)
+			})
+		case "needs_approval":
+			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
+				renderSidebarIcon(iconQuestion, 11)
+			})
+		case "failed":
+			ui.Box().Style(s.Size(6), s.Radius(3), s.Background(kit.Color(p.StatusError)))
+		case "completed":
+			if row.Unread {
+				ui.Box().Style(s.Size(5), s.Radius(3), s.Background(kit.Color(p.StatusGreen)))
+				ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen))).Children(func() {
+					icons.Render(icons.Check, 10)
+				})
+			} else {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextHint))).Children(func() {
+					icons.Render(icons.Check, 10)
+				})
+			}
+		default:
+			dotColor := p.TextHint
+			if row.Unread {
+				dotColor = p.Raw.Accent
+			}
+			ui.Box().Style(s.Size(5), s.Radius(3), s.Background(kit.Color(dotColor)))
+		}
+	})
 }
 
-// RenderProviderIcon renders a 1.5px-stroke linear icon for provider that
-// inherits color from the active text style.
-func RenderProviderIcon(provider domain.Provider, size float32) ui.Element {
-	switch provider {
-	case domain.ProviderCodex:
-		return icons.Render(icons.ProviderCodex, size)
-	case domain.ProviderClaude:
-		return icons.Render(icons.ProviderClaude, size)
-	case domain.ProviderPi:
-		return icons.Render(icons.ProviderPi, size)
-	case domain.ProviderHermes:
-		return icons.Render(icons.ProviderHermes, size)
-	default:
-		return icons.Render(icons.Terminal, size)
+func compactHoverBtnStyle(t kit.Tokens) s.Attr {
+	p := t.Palette
+	return s.Of(
+		s.Size(20),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(4),
+		s.Cursor(s.CursorPointer),
+		s.TextColor(kit.Color(p.TextHint)),
+		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		s.NoShrink(true),
+	)
+}
+
+func applyProjectUpdate(state *State, props Props, params rpcv1.ProjectUpdateParams) {
+	if props.Actions.UpdateProject == nil {
+		return
 	}
+	props.Actions.UpdateProject(params, func(_ rpcv1.Project, err error) {
+		if err != nil {
+			state.Error.Set(err.Error())
+		}
+	})
+}
+
+func applyWorkspaceUpdate(state *State, props Props, params rpcv1.WorkspaceUpdateParams) {
+	if props.Actions.UpdateWorkspace == nil {
+		return
+	}
+	props.Actions.UpdateWorkspace(params, func(_ rpcv1.Workspace, err error) {
+		if err != nil {
+			state.Error.Set(err.Error())
+		}
+	})
 }

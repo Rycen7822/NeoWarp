@@ -1,7 +1,6 @@
 package projects
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,10 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
-	"github.com/Rycen7822/NeoWarp/internal/domain"
-	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
+	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -72,313 +72,446 @@ func TestNoHardcodedColorsInProjectsSource(t *testing.T) {
 	}
 }
 
-func TestProjectsSidebarHeaderMetricsBadgesAndSharedWidth(t *testing.T) {
+func TestProjectsThreeLevelTreeCallbacksAndMonogram(t *testing.T) {
+	if c, ok := parseHexColor("#8b5cf6"); !ok || c.R != 0x8B || c.G != 0x5C || c.B != 0xF6 {
+		t.Fatalf("parseHexColor(#8b5cf6) = (%+v, %v)", c, ok)
+	}
+	if _, ok := parseHexColor("invalid"); ok {
+		t.Fatal("parseHexColor(invalid) unexpectedly succeeded")
+	}
+	if got := coreprojects.SuggestMonogram("NeoWarp", nil); got != "NW" {
+		t.Fatalf("SuggestMonogram(NeoWarp) = %q, want NW", got)
+	}
+
 	toks := testTokens()
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	cat := domain.Catalog{
-		Projects: []domain.Project{
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	snap := rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"},
+			{ID: "wsl:Ubuntu-24.04", Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04", WSLDistro: "Ubuntu-24.04"},
+			{ID: "ssh:prod-gpu", Kind: coreprojects.EnvKindSSH, Label: "prod-gpu", SSHConfig: &rpcv1.SSHConfig{Host: "prod-gpu"}},
+		},
+		Projects: []rpcv1.Project{
 			{
-				ID:        "p-local",
-				Host:      domain.Host{},
-				Directory: `D:\dev\alpha`,
-				LastUsed:  now.Add(-time.Hour),
-				Sessions: []domain.Session{
+				ID:          "p-neowarp",
+				DisplayName: "NeoWarp",
+				Kind:        coreprojects.ProjectKindGit,
+				IconKind:    coreprojects.IconKindLetters,
+				IconValue:   "NW",
+				BadgeColor:  "#8b5cf6",
+				CreatedAt:   now.Add(-48 * time.Hour).Format(time.RFC3339),
+			},
+			{
+				ID:          "p-docs",
+				DisplayName: "Team Notes",
+				Kind:        coreprojects.ProjectKindFolder,
+				IconKind:    coreprojects.IconKindLetters,
+				IconValue:   "",
+				BadgeColor:  "#22c55e",
+				CreatedAt:   now.Add(-24 * time.Hour).Format(time.RFC3339),
+			},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{
+				ID:             "ws-main",
+				ProjectID:      "p-neowarp",
+				EnvID:          "local",
+				Path:           `D:\dev\NeoWarp`,
+				Branch:         "main",
+				IsMain:         true,
+				DisplayName:    "main",
+				LastActivityAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+				ChatSessions: []rpcv1.ChatSessionSummary{
 					{
-						ID:       "s-codex",
-						Title:    "Codex Main",
-						Provider: domain.ProviderCodex,
-						Shell:    domain.SavedShell{Program: "pwsh.exe", Kind: domain.ShellPowerShell},
-						Command:  "codex",
-						Identity: &domain.Identity{ID: "cx-1"},
-						LastUsed: now.Add(-time.Hour),
+						SessionID:   "chat-1",
+						WorkspaceID: "ws-main",
+						EnvID:       "local",
+						Agent:       "codex",
+						Title:       "Sidebar alignment",
+						Status:      "needs_approval",
+						Unread:      true,
+						UpdatedAt:   now.Add(-5 * time.Minute).Format(time.RFC3339),
 					},
 				},
 			},
 			{
-				ID:        "p-wsl",
-				Host:      domain.Host{Distro: "Ubuntu-24.04"},
-				Directory: "/home/me/beta",
-				LastUsed:  now.Add(-2 * time.Hour),
-				Sessions: []domain.Session{
-					{
-						ID:       "s-claude",
-						Title:    "Claude WSL",
-						Provider: domain.ProviderClaude,
-						Shell:    domain.SavedShell{Program: "/bin/zsh", Kind: domain.ShellZsh},
-						Command:  "claude",
-						Identity: &domain.Identity{ID: "cl-1"},
-						LastUsed: now.Add(-2 * time.Hour),
-					},
-				},
+				ID:             "ws-wsl",
+				ProjectID:      "p-neowarp",
+				EnvID:          "wsl:Ubuntu-24.04",
+				Path:           "/home/me/neowarp-wsl",
+				Branch:         "feat/wsl",
+				DisplayName:    "feat-wsl",
+				LastActivityAt: now.Add(-24 * time.Hour).Format(time.RFC3339),
+			},
+			{
+				ID:             "ws-docs",
+				ProjectID:      "p-docs",
+				EnvID:          "ssh:prod-gpu",
+				Path:           "/srv/shared/notes",
+				IsMain:         true,
+				DisplayName:    "notes",
+				LastActivityAt: now.Add(-3 * time.Hour).Format(time.RFC3339),
 			},
 		},
 	}
 
-	sharedLeft := kit.NewSidebarState(toks.Ruler, true, 360)
-	st := NewState(cat, false)
+	st := NewState()
 	st.Now = func() time.Time { return now }
+	st.SetCatalog(snap)
 
+	var activatedWS, activatedChat string
 	tt := ui.NewTester(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			Sidebar(SidebarProps{
-				Props: Props{
-					Tokens: toks,
-					State:  st,
-				},
-				SidebarState:   sharedLeft,
-				ContainerWidth: func() float32 { return 1000 },
-			})
-			ui.Box().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
-				ui.Text("Terminal")
-			})
-		})
-	}, 1000, 600)
-	tt.Frame()
-
-	sbRect, ok := tt.Find("Projects sidebar")
-	if !ok || sbRect.W != 360 {
-		t.Fatalf("Projects sidebar rect = %+v (ok=%v), want width 360", sbRect, ok)
-	}
-	hdrRect, ok := tt.Find("Projects header")
-	if !ok || hdrRect.H != 42 {
-		t.Fatalf("Projects header rect = %+v (ok=%v), want exact 42px height", hdrRect, ok)
-	}
-	if !tt.HasText("alpha") || !tt.HasText("beta · Ubuntu-24.04") {
-		t.Fatalf("expected inline local/WSL project titles, texts=%v", tt.Texts())
-	}
-
-	sharedLeft.Width.Set(410)
-	tt.Frame()
-	sbRect, _ = tt.Find("Projects sidebar")
-	if sbRect.W != 410 {
-		t.Fatalf("width after shared update = %v, want 410", sbRect.W)
-	}
-
-	assertReactiveClean(t, tt)
-}
-
-func TestProjects72hFilterPinToggleAndHistoryToggle(t *testing.T) {
-	toks := testTokens()
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	recent := now.Add(-2 * time.Hour)
-	stale := now.Add(-domain.HideAfter - time.Hour)
-
-	cat := domain.Catalog{
-		Projects: []domain.Project{
-			{
-				ID:        "p1",
-				Host:      domain.Host{},
-				Directory: `D:\dev\workspace`,
-				LastUsed:  recent,
-				Sessions: []domain.Session{
-					{
-						ID:       "s-recent",
-						Title:    "Recent Pi",
-						Provider: domain.ProviderPi,
-						LastUsed: recent,
-					},
-					{
-						ID:       "s-old-pinned",
-						Title:    "Old Pinned",
-						Provider: domain.ProviderHermes,
-						Pinned:   true,
-						LastUsed: stale,
-					},
-					{
-						ID:       "s-old-hidden",
-						Title:    "Old Unpinned",
-						Provider: domain.ProviderCodex,
-						LastUsed: stale,
-					},
-				},
-			},
-		},
-	}
-
-	st := NewState(cat, false)
-	st.Now = func() time.Time { return now }
-	historyChanges := []bool{}
-	pinCalls := 0
-
-	tt := ui.NewTester(func() {
-		ui.Box().Style(s.Width(340), s.Height(500)).Children(func() {
+		ui.Box().Style(s.Width(320), s.Height(560)).Children(func() {
 			Panel(Props{
 				Tokens: toks,
 				State:  st,
-				OnToggleHistory: func(show bool) {
-					historyChanges = append(historyChanges, show)
-				},
-				OnToggleSessionPin: func(projectID, sessionID string, pinned bool) {
-					pinCalls++
+				Actions: Actions{
+					ActivateWorkspace: func(projectID, workspaceID string) {
+						activatedWS = projectID + ":" + workspaceID
+					},
+					ActivateChatSession: func(projectID, workspaceID, sessionID string) {
+						activatedChat = projectID + ":" + workspaceID + ":" + sessionID
+					},
 				},
 			})
 		})
-	}, 340, 500)
+	}, 320, 560)
 	tt.Frame()
 
-	if !tt.HasText("Recent Pi") || !tt.HasText("Old Pinned") {
-		t.Fatalf("expected Recent Pi and Old Pinned visible, texts=%v", tt.Texts())
+	wantTexts := []string{
+		"NW", "NeoWarp", "TN", "Team Notes", "main", "Local Windows",
+		"Needs you", "Ubuntu-24.04", "feat/wsl", "prod-gpu", "shared/notes", "Sidebar alignment",
 	}
-	if tt.HasText("Old Unpinned") {
-		t.Fatalf("unpinned >72h session must be hidden initially, texts=%v", tt.Texts())
-	}
-	if !tt.HasText("1 hidden") {
-		t.Fatalf("expected '1 hidden' indicator, texts=%v", tt.Texts())
-	}
-
-	if err := tt.Click("Toggle history"); err != nil {
-		t.Fatalf("click Toggle history: %v", err)
-	}
-	if !tt.HasText("Old Unpinned") || !tt.HasText("All projects") {
-		t.Fatalf("history toggle did not reveal Old Unpinned, texts=%v", tt.Texts())
-	}
-	if len(historyChanges) != 1 || !historyChanges[0] {
-		t.Fatalf("historyChanges = %v, want [true]", historyChanges)
-	}
-
-	if err := tt.Click("Pin session Old Unpinned"); err != nil {
-		t.Fatalf("click Pin session Old Unpinned: %v", err)
-	}
-	if pinCalls != 1 {
-		t.Fatalf("pinCalls = %d, want 1", pinCalls)
-	}
-	if err := tt.Click("Toggle history"); err != nil {
-		t.Fatalf("click Toggle history off: %v", err)
-	}
-	if !tt.HasText("Old Unpinned") {
-		t.Fatalf("pinned >72h session must stay visible after hiding history, texts=%v", tt.Texts())
-	}
-
-	if err := tt.Click("Project workspace"); err != nil {
-		t.Fatalf("collapse project: %v", err)
-	}
-	if tt.HasText("Recent Pi") {
-		t.Fatalf("collapsed project must hide child sessions, texts=%v", tt.Texts())
-	}
-	if err := tt.Click("Project workspace"); err != nil {
-		t.Fatalf("expand project: %v", err)
-	}
-	if !tt.HasText("Recent Pi") {
-		t.Fatalf("expanded project must show child sessions, texts=%v", tt.Texts())
-	}
-
-	assertReactiveClean(t, tt)
-}
-
-func TestProjectsExactResumeActionAndUnconfirmedError(t *testing.T) {
-	toks := testTokens()
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-
-	cat := domain.Catalog{
-		Projects: []domain.Project{
-			{
-				ID:        "p1",
-				Host:      domain.Host{Distro: "Ubuntu"},
-				Directory: "/home/me/app",
-				LastUsed:  now,
-				Sessions: []domain.Session{
-					{
-						ID:       "s-bound",
-						Title:    "Codex Bound",
-						Provider: domain.ProviderCodex,
-						Shell:    domain.SavedShell{Program: "/bin/bash", Kind: domain.ShellBash},
-						Command:  "codex -m o3",
-						Identity: &domain.Identity{ID: "cx-exact-77"},
-						LastUsed: now,
-					},
-					{
-						ID:       "s-unbound",
-						Title:    "Claude Unbound",
-						Provider: domain.ProviderClaude,
-						Shell:    domain.SavedShell{Program: "/bin/bash", Kind: domain.ShellBash},
-						Command:  "claude",
-						Identity: nil,
-						LastUsed: now.Add(-time.Minute),
-					},
-				},
-			},
-		},
-	}
-
-	st := NewState(cat, false)
-	st.Now = func() time.Time { return now }
-	var resumed []ResumeRequest
-
-	tt := ui.NewTester(func() {
-		ui.Box().Style(s.Width(340), s.Height(500)).Children(func() {
-			Panel(Props{
-				Tokens: toks,
-				State:  st,
-				OnResume: func(req ResumeRequest) {
-					resumed = append(resumed, req)
-				},
-			})
-		})
-	}, 340, 500)
-	tt.Frame()
-
-	if err := tt.Click("Resume session Codex Bound"); err != nil {
-		t.Fatalf("click Codex Bound: %v", err)
-	}
-	if len(resumed) != 1 || resumed[0].Err != nil {
-		t.Fatalf("bound resume = %+v", resumed)
-	}
-	if !strings.Contains(resumed[0].Command, "'resume' 'cx-exact-77'") {
-		t.Fatalf("unexpected exact resume command: %q", resumed[0].Command)
-	}
-	if _, hasErr := tt.Find("Resume error"); hasErr {
-		t.Fatal("unexpected Resume error banner after valid resume")
-	}
-
-	if err := tt.Click("Resume session Claude Unbound"); err != nil {
-		t.Fatalf("click Claude Unbound: %v", err)
-	}
-	if len(resumed) != 2 || !errors.Is(resumed[1].Err, sessions.ErrUnconfirmedIdentity) {
-		t.Fatalf("unbound resume = %+v, want ErrUnconfirmedIdentity", resumed)
-	}
-	if _, hasErr := tt.Find("Resume error"); !hasErr {
-		t.Fatal("expected Resume error alert banner for unconfirmed session")
-	}
-
-	assertReactiveClean(t, tt)
-}
-
-func TestProjectsVirtualizedLargeCatalog(t *testing.T) {
-	toks := testTokens()
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	projects := make([]domain.Project, 200)
-	for i := range projects {
-		projects[i] = domain.Project{
-			ID:        fmt.Sprintf("proj-%03d", i),
-			Host:      domain.Host{},
-			Directory: fmt.Sprintf("/work/project-%03d", i),
-			LastUsed:  now.Add(-time.Duration(i) * time.Minute),
-			Sessions: []domain.Session{
-				{
-					ID:       fmt.Sprintf("sess-%03d", i),
-					Title:    fmt.Sprintf("Session %03d", i),
-					Provider: domain.ProviderPi,
-					LastUsed: now.Add(-time.Duration(i) * time.Minute),
-				},
-			},
+	for _, want := range wantTexts {
+		if !tt.HasText(want) {
+			t.Fatalf("missing expected text %q; texts=%v", want, tt.Texts())
 		}
 	}
 
-	st := NewState(domain.Catalog{Projects: projects}, false)
-	st.Now = func() time.Time { return now }
+	if err := tt.Click("Workspace main"); err != nil {
+		t.Fatalf("click Workspace main: %v", err)
+	}
+	if activatedWS != "p-neowarp:ws-main" || st.ActiveWorkspaceID.Peek() != "ws-main" {
+		t.Fatalf("activatedWS=%q active=%q", activatedWS, st.ActiveWorkspaceID.Peek())
+	}
 
-	tt := ui.NewTester(func() {
-		ui.Box().Style(s.Width(320), s.Height(360)).Children(func() {
-			Panel(Props{Tokens: toks, State: st})
-		})
-	}, 320, 360)
+	if err := tt.Click("Agent Sidebar alignment"); err != nil {
+		t.Fatalf("click Agent Sidebar alignment: %v", err)
+	}
+	if activatedChat != "p-neowarp:ws-main:chat-1" || st.ActiveChatSessionID.Peek() != "chat-1" {
+		t.Fatalf("activatedChat=%q activeChat=%q", activatedChat, st.ActiveChatSessionID.Peek())
+	}
+
+	if err := tt.Click("Project NeoWarp"); err != nil {
+		t.Fatalf("collapse NeoWarp: %v", err)
+	}
+	if tt.HasText("Sidebar alignment") {
+		t.Fatalf("collapsed project still showed child agent row; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Project NeoWarp"); err != nil {
+		t.Fatalf("expand NeoWarp: %v", err)
+	}
+	if !tt.HasText("Sidebar alignment") {
+		t.Fatalf("expanded project did not restore child agent row; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("New workspace in NeoWarp"); err != nil {
+		t.Fatalf("click New workspace in NeoWarp: %v", err)
+	}
+	if !st.NewWorkspaceOpen.Peek() || st.NewWorkspaceProjectID.Peek() != "p-neowarp" {
+		t.Fatalf("NewWorkspace dialog state = open:%v proj:%q", st.NewWorkspaceOpen.Peek(), st.NewWorkspaceProjectID.Peek())
+	}
+	st.NewWorkspaceOpen.Set(false)
 	tt.Frame()
 
-	if !tt.HasText("project-000") || !tt.HasText("Session 000") {
-		t.Fatalf("expected top virtualized items rendered, texts=%v", tt.Texts())
+	assertReactiveClean(t, tt)
+}
+
+func TestProjectsActivityToggleGroupingAndLargeCatalog(t *testing.T) {
+	toks := testTokens()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	hiddenAt := now.Add(-time.Hour).Format(time.RFC3339)
+
+	st := NewState()
+	st.Now = func() time.Time { return now }
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"}},
+		Projects: []rpcv1.Project{
+			{
+				ID:          "p1",
+				DisplayName: "Alpha",
+				Kind:        coreprojects.ProjectKindGit,
+				IconKind:    coreprojects.IconKindLetters,
+				IconValue:   "AL",
+				BadgeColor:  "#8b5cf6",
+			},
+			{ID: "p2", DisplayName: "Secret", Kind: coreprojects.ProjectKindFolder, HiddenAt: &hiddenAt},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{
+				ID:             "ws1",
+				ProjectID:      "p1",
+				EnvID:          "local",
+				Path:           `D:\dev\alpha`,
+				Branch:         "main",
+				IsMain:         true,
+				LastActivityAt: now.Add(-10 * time.Minute).Format(time.RFC3339),
+				ChatSessions: []rpcv1.ChatSessionSummary{
+					{
+						SessionID:   "s-run",
+						WorkspaceID: "ws1",
+						EnvID:       "local",
+						Agent:       "pi",
+						Title:       "Running Pi",
+						Status:      "running",
+						UpdatedAt:   now.Add(-2 * time.Minute).Format(time.RFC3339),
+					},
+					{
+						SessionID:   "s-fail",
+						WorkspaceID: "ws1",
+						EnvID:       "local",
+						Agent:       "claude",
+						Title:       "Failed Build",
+						Status:      "failed",
+						UpdatedAt:   now.Add(-3 * time.Minute).Format(time.RFC3339),
+					},
+					{
+						SessionID:   "s-idle",
+						WorkspaceID: "ws1",
+						EnvID:       "local",
+						Agent:       "codex",
+						Title:       "Quiet Codex",
+						Status:      "completed",
+						UpdatedAt:   now.Add(-4 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	})
+
+	var collapsedFlag bool
+	var activatedSession string
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(320), s.Height(480)).Children(func() {
+			Panel(Props{
+				Tokens:      toks,
+				State:       st,
+				Title:       "Projects",
+				Collapsible: true,
+				OnCollapsed: func(c bool) { collapsedFlag = c },
+				Actions: Actions{
+					ActivateChatSession: func(_, _, sid string) { activatedSession = sid },
+				},
+			})
+		})
+	}, 320, 480)
+	tt.Frame()
+
+	if tt.HasText("Secret") {
+		t.Fatal("hidden project must not appear when ShowHidden is false")
+	}
+	if got := st.AttentionCount(); got != 2 {
+		t.Fatalf("AttentionCount() = %d, want 2", got)
+	}
+	actRows := st.ActivityRows()
+	if len(actRows) != 2 || actRows[0].SessionID != "s-fail" || actRows[1].SessionID != "s-run" {
+		t.Fatalf("ActivityRows priority order = %+v, want [s-fail, s-run]", actRows)
+	}
+
+	if err := tt.Click("Toggle activity"); err != nil {
+		t.Fatalf("click Toggle activity: %v", err)
+	}
+	if !st.ActivityOpen.Peek() || !tt.HasText("Failed Build") || !tt.HasText("Running Pi") || tt.HasText("Quiet Codex") {
+		t.Fatalf("activity view mismatch; open=%v texts=%v", st.ActivityOpen.Peek(), tt.Texts())
+	}
+	if err := tt.Click("Activity Failed Build"); err != nil {
+		t.Fatalf("click Activity Failed Build: %v", err)
+	}
+	if activatedSession != "s-fail" || st.ActivityOpen.Peek() {
+		t.Fatalf("after activity click: session=%q activityOpen=%v", activatedSession, st.ActivityOpen.Peek())
+	}
+
+	st.GroupMode.Set(GroupByStatus)
+	tt.Frame()
+	if !tt.HasText("Running") {
+		t.Fatalf("GroupByStatus missing Running section; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Toggle Projects"); err != nil {
+		t.Fatalf("click Toggle Projects: %v", err)
+	}
+	if !collapsedFlag || !st.SectionCollapsed.Peek() {
+		t.Fatalf("collapsible header failed: cb=%v sig=%v", collapsedFlag, st.SectionCollapsed.Peek())
+	}
+	if r, ok := tt.Find("Projects panel"); !ok || r.H > 32 {
+		t.Fatalf("collapsed Projects panel rect = %+v (ok=%v), want header-only height <= 32", r, ok)
+	}
+	if err := tt.Click("Toggle Projects"); err != nil {
+		t.Fatalf("re-expand Projects: %v", err)
+	}
+	if r, ok := tt.Find("Projects panel"); !ok || r.H < 400 {
+		t.Fatalf("re-expanded Projects panel rect = %+v (ok=%v), want full height >= 400", r, ok)
+	}
+
+	st.GroupMode.Set(GroupByProject)
+	manyProjects := make([]rpcv1.Project, 200)
+	manyWS := make([]rpcv1.Workspace, 200)
+	for i := range manyProjects {
+		pid := fmt.Sprintf("proj-%03d", i)
+		manyProjects[i] = rpcv1.Project{
+			ID:          pid,
+			DisplayName: fmt.Sprintf("project-%03d", i),
+			Kind:        coreprojects.ProjectKindGit,
+			IconKind:    coreprojects.IconKindLetters,
+			BadgeColor:  "#8b5cf6",
+		}
+		manyWS[i] = rpcv1.Workspace{
+			ID:             fmt.Sprintf("ws-%03d", i),
+			ProjectID:      pid,
+			EnvID:          "local",
+			Path:           fmt.Sprintf("/work/project-%03d", i),
+			Branch:         "main",
+			IsMain:         true,
+			LastActivityAt: now.Add(-time.Duration(i) * time.Minute).Format(time.RFC3339),
+		}
+	}
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local"}},
+		Projects:     manyProjects,
+		Workspaces:   manyWS,
+	})
+	tt.Frame()
+
+	if !tt.HasText("project-000") {
+		t.Fatalf("expected top virtualized project-000, texts=%v", tt.Texts())
 	}
 	if tt.HasText("project-199") {
-		t.Fatal("virtualized ui.List unexpectedly mounted off-screen row project-199")
+		t.Fatal("virtualized ui.List unexpectedly mounted off-screen project-199")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestProjectsDialogsWSLRefusalNonGitAndNewWorkspace(t *testing.T) {
+	toks := testTokens()
+	st := NewState()
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"},
+			{ID: "wsl:Ubuntu-24.04", Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04", WSLDistro: "Ubuntu-24.04"},
+		},
+		Projects: []rpcv1.Project{
+			{
+				ID:          "p-git",
+				DisplayName: "NeoWarp",
+				Kind:        coreprojects.ProjectKindGit,
+				IconKind:    coreprojects.IconKindLetters,
+				IconValue:   "NW",
+				BadgeColor:  "#8b5cf6",
+			},
+		},
+		HostSetups: []rpcv1.ProjectHostSetup{
+			{ID: "hs-1", ProjectID: "p-git", EnvID: "local", RootPath: `D:\dev\NeoWarp`, DefaultBaseRef: "main"},
+		},
+	})
+
+	var added rpcv1.ProjectAddParams
+	var launched CreateAndLaunchRequest
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(960), s.Height(720)).Children(func() {
+			Panel(Props{
+				Tokens: toks,
+				State:  st,
+				Actions: Actions{
+					PickFolder: func(envID string, cb func(string, error)) {
+						if envID == "wsl:Ubuntu-24.04" {
+							cb(`C:\notes`, ErrWSLWindowsDriveRefused)
+							return
+						}
+						cb(`D:\notes`, nil)
+					},
+					InspectProject: func(envID, dirPath string, cb func(rpcv1.ProjectInspectResult, error)) {
+						cb(rpcv1.ProjectInspectResult{
+							EnvID:         envID,
+							ResolvedPath:  dirPath,
+							IsGit:         false,
+							SuggestedName: "notes",
+						}, nil)
+					},
+					AddProject: func(params rpcv1.ProjectAddParams, cb func(rpcv1.ProjectAddResult, error)) {
+						added = params
+						cb(rpcv1.ProjectAddResult{
+							Project: rpcv1.Project{ID: "p-notes", DisplayName: "notes", Kind: params.Kind},
+						}, nil)
+					},
+					ListBranches: func(projectID, envID string, cb func(rpcv1.WorkspaceBranchesResult, error)) {
+						cb(rpcv1.WorkspaceBranchesResult{
+							ProjectID:     projectID,
+							EnvID:         envID,
+							DefaultBranch: "main",
+							Branches:      []string{"main", "dev"},
+						}, nil)
+					},
+					ProbeModels: func(envID, agent string, cb func([]chat.ModelChoice, string, error)) {
+						cb([]chat.ModelChoice{{
+							AgentID:       agent,
+							ModelID:       "gpt-5",
+							ModelLabel:    "GPT-5",
+							Efforts:       []string{"medium", "high"},
+							DefaultEffort: "high",
+						}}, "gpt-5", nil)
+					},
+					CreateAndLaunchWorkspace: func(req CreateAndLaunchRequest, cb func(rpcv1.Workspace, error)) {
+						launched = req
+						cb(rpcv1.Workspace{ID: "ws-new", ProjectID: req.Create.ProjectID, EnvID: req.Create.EnvID}, nil)
+					},
+				},
+			})
+		})
+	}, 960, 720)
+	tt.Frame()
+
+	st.OpenAddProject("wsl:Ubuntu-24.04", AddModeBrowse, "")
+	tt.Frame()
+	if err := tt.Click("Browse project folder"); err != nil {
+		t.Fatalf("click Browse project folder: %v", err)
+	}
+	if err := tt.Click("Switch add project to Local"); err != nil {
+		t.Fatalf("click Switch add project to Local: %v", err)
+	}
+	if !tt.HasText("Plain folder") {
+		t.Fatalf("expected non-Git Plain folder confirmation; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Open as plain folder project"); err != nil {
+		t.Fatalf("click Open as plain folder project: %v", err)
+	}
+	if added.EnvID != "local" || added.Kind != coreprojects.ProjectKindFolder || added.Path != `C:\notes` {
+		t.Fatalf("added = %+v, want local folder C:\\notes", added)
+	}
+	if st.AddProjectOpen.Peek() {
+		t.Fatal("AddProject dialog remained open after successful add")
+	}
+
+	st.OpenNewWorkspace("p-git", "local")
+	tt.Frame()
+	if err := tt.Click("Select harness Codex"); err != nil {
+		t.Fatalf("click Select harness Codex: %v", err)
+	}
+	if err := tt.Click("Launch Native Chat"); err != nil {
+		t.Fatalf("click Launch Native Chat: %v", err)
+	}
+	if err := tt.Click("Select model gpt-5"); err != nil {
+		t.Fatalf("click Select model gpt-5: %v", err)
+	}
+	if err := tt.Click("Submit create workspace"); err != nil {
+		t.Fatalf("click Submit create workspace: %v", err)
+	}
+	if launched.Create.ProjectID != "p-git" || launched.Harness != "codex" ||
+		launched.Surface != LaunchSurfaceChat || launched.ModelID != "gpt-5" {
+		t.Fatalf("launched = %+v, want p-git/codex/chat/gpt-5", launched)
+	}
+	if st.NewWorkspaceOpen.Peek() {
+		t.Fatal("NewWorkspace dialog remained open after submit")
 	}
 
 	assertReactiveClean(t, tt)

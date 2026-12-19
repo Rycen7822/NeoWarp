@@ -38,7 +38,7 @@ func (h *ADEHost) ConnectDaemon(ctx context.Context, ep *ipc.Endpoint) (*ipc.Cli
 }
 
 func (h *ADEHost) daemonDemandActiveLocked() bool {
-	return h.botsEnabled || len(h.chatSessions) > 0
+	return h.botsEnabled || len(h.chatSessions) > 0 || h.projectsActive
 }
 
 func (h *ADEHost) clearDaemonClientStateLocked() {
@@ -542,7 +542,7 @@ func resolveDaemonBinary() (string, error) {
 }
 
 func (h *ADEHost) stopIdleDaemonLocked(removed bool) func() {
-	if !removed || h.botsEnabled || h.botsMod != nil {
+	if !removed || h.botsEnabled || h.botsMod != nil || h.projectsActive {
 		return nil
 	}
 	flightCancel := h.cancelDaemonFlightLocked()
@@ -849,6 +849,13 @@ func (h *ADEHost) applyChatSessionUpdate(sess *chatui.SessionState, update func(
 }
 
 func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
+	lifecycleChanged := !ev.TurnRunning
+	for _, it := range ev.Items {
+		if it.Kind == journal.ItemKindTurn || it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
+			lifecycleChanged = true
+			break
+		}
+	}
 	update := func() {
 		for _, it := range ev.Items {
 			body := it.Text
@@ -868,4 +875,12 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 		sess.ScrollToEnd()
 	}
 	h.applyChatSessionUpdate(sess, update)
+	if lifecycleChanged && sess != nil {
+		h.mu.Lock()
+		hook := h.onChatLifecycle
+		h.mu.Unlock()
+		if hook != nil {
+			hook(sess.SessionID)
+		}
+	}
 }

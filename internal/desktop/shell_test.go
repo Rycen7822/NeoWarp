@@ -664,8 +664,8 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	}
 	sh.OpenLeftPane(LeftProjects)
 	tt.Frame()
-	if sh.LeftPane() != LeftProjects || sh.LeftSidebarState().CurrentWidth() != 360 {
-		t.Fatalf("expected shared width 360 on Projects, got pane=%q w=%.0f",
+	if sh.LeftPane() != LeftWorkspace || sh.LeftSidebarState().CurrentWidth() != 360 {
+		t.Fatalf("expected shared width 360 on unified Workspace pane, got pane=%q w=%.0f",
 			sh.LeftPane(), sh.LeftSidebarState().CurrentWidth())
 	}
 
@@ -1251,8 +1251,8 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 	sh.CloseSettings()
 	sh.OpenLeftPane(LeftBots)
 	tt.Frame()
-	if sh.LeftPane() != LeftBots || !tt.HasText("Bots") {
-		t.Fatalf("expected LeftBots sidebar active, pane=%q", sh.LeftPane())
+	if sh.LeftPane() != LeftWorkspace || !tt.HasText("Bots") {
+		t.Fatalf("expected unified Workspace sidebar showing Bots, pane=%q", sh.LeftPane())
 	}
 
 	mod := sh.OpenBotHomePane("bot-1")
@@ -1297,8 +1297,8 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 	if sh.BotsEnabled() {
 		t.Fatal("expected BotsEnabled=false after disabling")
 	}
-	if sh.LeftPane() != LeftFiles {
-		t.Fatalf("expected LeftPane switched back to LeftFiles, got %q", sh.LeftPane())
+	if sh.LeftPane() != LeftWorkspace {
+		t.Fatalf("expected LeftPane to stay on unified Workspace pane after disabling Bots, got %q", sh.LeftPane())
 	}
 	if sh.Inspector() == PaneBotHome {
 		t.Fatal("expected PaneBotHome closed after disabling Bots")

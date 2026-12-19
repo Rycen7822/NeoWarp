@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/files"
@@ -15,7 +16,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/review"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/toolbelt"
 	deskws "github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
-	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	wslrunner "github.com/Rycen7822/NeoWarp/internal/runner/wsl"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
@@ -31,9 +31,10 @@ import (
 type LeftPane string
 
 const (
-	LeftFiles    LeftPane = "files"
-	LeftProjects LeftPane = "projects"
-	LeftBots     LeftPane = "bots"
+	LeftWorkspace LeftPane = "workspace"
+	LeftFiles     LeftPane = "files"
+	LeftProjects  LeftPane = "projects"
+	LeftBots      LeftPane = "bots"
 )
 
 const (
@@ -51,13 +52,16 @@ type workbench struct {
 	mapper     workspace.PathMapper
 	gitService workspace.GitService
 	lspMgr     *wslsp.Manager
-	sessStore  *wssessions.Store
 	wslSup     *wslrunner.Supervisor
 
 	ade *ADEHost
 
-	leftSidebar *kit.SidebarState
-	leftPane    *ui.Signal[LeftPane]
+	leftSidebar            *kit.SidebarState
+	leftPane               *ui.Signal[LeftPane]
+	botsCollapsed          *ui.Signal[bool]
+	botsSplitPercent       *ui.Signal[float32]
+	projectsLoaded         atomic.Bool
+	projectsRefreshPending atomic.Bool
 
 	filesModel    *files.TreeModel
 	projectsState *projects.State
@@ -84,17 +88,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	lspMgr := wslsp.NewManager(wslsp.ManagerConfig{})
 	wslSup := wslrunner.NewSupervisor(wslrunner.SupervisorOptions{})
 
-	var sessStore *wssessions.Store
-	var catalog domain.Catalog
-	showHistory := false
-	if dir := strings.TrimSpace(sh.cfg.DataDir); dir != "" {
-		sessStore = wssessions.NewStore(dir)
-		if loaded, loadErr := sessStore.Load(); loadErr == nil {
-			catalog = loaded.Catalog
-			showHistory = loaded.ShowHistory
-		}
-	}
-
 	sh.mu.RLock()
 	tokens := sh.tokens
 	stCopy := sh.settings
@@ -120,18 +113,19 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	}
 
 	wb := &workbench{
-		host:           host,
-		mapper:         mapper,
-		gitService:     gitSvc,
-		lspMgr:         lspMgr,
-		sessStore:      sessStore,
-		wslSup:         wslSup,
-		leftSidebar:    kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
-		leftPane:       ui.NewSignal(LeftFiles),
-		projectsState:  projects.NewState(catalog, showHistory),
-		toolbeltState:  toolbelt.NewState(),
-		onExternalOpen: sh.cfg.ExternalOpener,
-		onCopyText:     sh.cfg.ClipboardCopy,
+		host:             host,
+		mapper:           mapper,
+		gitService:       gitSvc,
+		lspMgr:           lspMgr,
+		wslSup:           wslSup,
+		leftSidebar:      kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
+		leftPane:         ui.NewSignal(LeftWorkspace),
+		botsCollapsed:    ui.NewSignal(false),
+		botsSplitPercent: ui.NewSignal[float32](38),
+		projectsState:    projects.NewState(),
+		toolbeltState:    toolbelt.NewState(),
+		onExternalOpen:   sh.cfg.ExternalOpener,
+		onCopyText:       sh.cfg.ClipboardCopy,
 	}
 
 	wb.filesModel = files.NewTreeModel(files.TreeConfig{
@@ -181,6 +175,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		return adeErr
 	}
 	wb.ade = adeHost
+	adeHost.SetChatLifecycleHook(func(_ string) {
+		sh.scheduleProjectsCatalogRefresh()
+	})
 	if repoRoot != "" {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}
@@ -277,16 +274,31 @@ func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar
 func (sh *Shell) LeftPane() LeftPane { return sh.wb.leftPane.Peek() }
 
 func (sh *Shell) selectLeftPane(pane LeftPane) bool {
-	if pane == LeftBots {
+	switch pane {
+	case LeftBots:
 		if !sh.BotsEnabled() {
 			return false
 		}
 		if sh.ensureBotsModule() != nil {
 			sh.bumpBots()
 		}
+		if sh.wb.botsCollapsed != nil {
+			sh.wb.botsCollapsed.Set(false)
+		}
+		sh.wb.leftPane.Set(LeftWorkspace)
+		sh.maybeLoadProjectsCatalogAsync(false)
+		return true
+	case LeftProjects, LeftWorkspace:
+		if sh.wb.projectsState != nil && sh.wb.projectsState.SectionCollapsed != nil {
+			sh.wb.projectsState.SectionCollapsed.Set(false)
+		}
+		sh.wb.leftPane.Set(LeftWorkspace)
+		sh.maybeLoadProjectsCatalogAsync(false)
+		return true
+	default:
+		sh.wb.leftPane.Set(LeftFiles)
+		return true
 	}
-	sh.wb.leftPane.Set(pane)
-	return true
 }
 
 // OpenLeftPane expands the shared left sidebar and selects pane without altering width.
@@ -298,7 +310,14 @@ func (sh *Shell) OpenLeftPane(pane LeftPane) {
 
 // ToggleLeftPane switches to pane (opening if closed) or collapses when already showing pane.
 func (sh *Shell) ToggleLeftPane(pane LeftPane) {
-	if sh.wb.leftSidebar.IsOpen() && sh.wb.leftPane.Peek() == pane {
+	if pane == LeftBots && !sh.BotsEnabled() {
+		return
+	}
+	target := pane
+	if target == LeftProjects || target == LeftBots {
+		target = LeftWorkspace
+	}
+	if sh.wb.leftSidebar.IsOpen() && sh.wb.leftPane.Peek() == target {
 		sh.wb.leftSidebar.SetOpen(false)
 		return
 	}
@@ -381,8 +400,9 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 		sh.botsEnabledSig.Set(false)
 	}
 	if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftBots {
-		sh.wb.leftPane.Set(LeftFiles)
+		sh.wb.leftPane.Set(LeftWorkspace)
 	}
+	sh.wb.projectsLoaded.Store(false)
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
 	switch sh.inspector.Peek() {
 	case PaneDeclarative, PaneApprovals, PaneResearch, PaneChat, PaneBotHome:
@@ -510,12 +530,8 @@ func (sh *Shell) Import020Sessions(sourcePath string) (wssessions.ImportResult, 
 	if err != nil {
 		return res, err
 	}
-	if sh.wb.sessStore == nil {
-		sh.wb.sessStore = wssessions.NewStore(dataDir)
-	}
-	if loaded, loadErr := sh.wb.sessStore.Load(); loadErr == nil {
-		sh.wb.projectsState.SetCatalog(loaded.Catalog)
-		sh.wb.projectsState.SetShowHistory(loaded.ShowHistory)
+	if sh.wb.ade != nil && sh.wb.ade.DaemonConnected() {
+		sh.postUI(sh.refreshProjectsCatalogCurrent)
 	}
 	return res, nil
 }
@@ -547,22 +563,13 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
 					s.BorderColor(kit.Color(tokens.Palette.Outline)),
 				).Children(func() {
+					sh.leftPaneIconTab(tokens, "Sidebar "+sh.st("Workspace", "工作区"), icons.Project, LeftWorkspace)
 					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyFilesTitle), icons.FileCopy, LeftFiles)
-					sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyProjectsTitle), icons.Folder, LeftProjects)
-					if sh.botsEnabledSig != nil {
-						ui.Show(sh.botsEnabledSig.Get, func() {
-							sh.leftPaneIconTab(tokens, "Sidebar "+sh.tr.T(i18n.KeyBotsTitle), icons.Agent, LeftBots)
-						})
-					}
 					ui.Text(func() string {
-						switch sh.wb.leftPane.Get() {
-						case LeftProjects:
-							return sh.tr.T(i18n.KeyProjectsTitle)
-						case LeftBots:
-							return sh.tr.T(i18n.KeyBotsTitle)
-						default:
+						if sh.wb.leftPane.Get() == LeftFiles {
 							return sh.tr.T(i18n.KeyFilesTitle)
 						}
+						return sh.st("Workspace", "工作区")
 					}).Style(
 						kit.ApplyUIFont(tokens.UIFont),
 						s.FontSize(tokens.UIFont.Size+1),
@@ -587,17 +594,10 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 						pane := sh.wb.leftPane.Get()
 						botsOn := sh.botsEnabledSig != nil && sh.botsEnabledSig.Get()
 						ui.Untrack(func() struct{} {
-							switch pane {
-							case LeftProjects:
-								sh.renderProjectsPanel(tokens)
-							case LeftBots:
-								if botsOn {
-									sh.renderBotsSidebarPanel(tokens)
-								} else {
-									sh.renderFilesPanel(tokens)
-								}
-							default:
+							if pane == LeftFiles {
 								sh.renderFilesPanel(tokens)
+							} else {
+								sh.renderWorkspaceSidebarPanel(tokens, botsOn)
 							}
 							return struct{}{}
 						})
@@ -653,40 +653,154 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) renderProjectsPanel(tokens kit.Tokens) {
+func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinWidth(0),
+		s.MinHeight(0),
+	).Children(func() {
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Padding(8, 8, 6, 8),
+			s.NoShrink(true),
+		).Children(func() {
+			ui.ButtonBase().Label(sh.st("Search workspace", "搜索工作区")).OnClick(func() {
+				sh.OpenCommandPalette()
+			}).Style(
+				s.Width(s.Fill),
+				s.Height(28),
+				s.Padding(0, 10),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Radius(float32(r.ControlRadius)+2),
+				s.Background(kit.Color(p.Surface1)),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Cursor(s.CursorPointer),
+			).Children(func() {
+				icons.Render(icons.Search, 13)
+				ui.Text(sh.st("Search...", "搜索")).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.NoWrap(true),
+				)
+				ui.Spacer()
+				ui.Text("Ctrl+Shift+P").Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 10)),
+					s.TextColor(kit.Color(p.TextHint)),
+					s.NoWrap(true),
+				)
+			})
+		})
+
+		if !botsOn {
+			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+				sh.renderProjectsPanel(tokens, false)
+			})
+			return
+		}
+
+		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+			ui.Dynamic(func() {
+				botsCollapsed := sh.wb.botsCollapsed.Get()
+				projCollapsed := sh.wb.projectsState.SectionCollapsed.Get()
+				ui.Untrack(func() struct{} {
+					switch {
+					case botsCollapsed && !projCollapsed:
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+							sh.renderCollapsedBotsBar(tokens)
+							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+								sh.renderProjectsPanel(tokens, true)
+							})
+						})
+					case !botsCollapsed && projCollapsed:
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+								sh.renderCollapsibleBotsPane(tokens)
+							})
+							sh.renderProjectsPanel(tokens, true)
+						})
+					case botsCollapsed && projCollapsed:
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+							sh.renderCollapsedBotsBar(tokens)
+							sh.renderProjectsPanel(tokens, true)
+						})
+					default:
+						ui.SplitVerticalPercent(
+							sh.wb.botsSplitPercent,
+							func() { sh.renderCollapsibleBotsPane(tokens) },
+							func() { sh.renderProjectsPanel(tokens, true) },
+						).Reset(38).Limits(ui.SplitLimits{
+							FirstMin:  96,
+							SecondMin: 120,
+						}).Style(
+							s.Width(s.Fill),
+							s.Height(s.Fill),
+							s.MinHeight(0),
+						)
+					}
+					return struct{}{}
+				})
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
+	p := tokens.Palette
+	ui.ButtonBase().Label("Expand Bots").OnClick(func() {
+		sh.wb.botsCollapsed.Set(false)
+	}).Style(
+		s.Width(s.Fill),
+		s.Height(30),
+		s.NoShrink(true),
+		s.Padding(0, 10),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Background(kit.Color(p.Raw.Background)),
+		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Cursor(s.CursorPointer),
+	).Children(func() {
+		icons.Render(icons.ChevronRight, 12)
+		icons.Render(icons.Agent, 13)
+		ui.Text(sh.tr.T(i18n.KeyBotsTitle)).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
+	})
+}
+
+func (sh *Shell) renderCollapsibleBotsPane(tokens kit.Tokens) {
+	p := tokens.Palette
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinHeight(0),
+		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		sh.renderBotsSidebarPanel(tokens, func() {
+			sh.wb.botsCollapsed.Set(true)
+		})
+	})
+}
+
+func (sh *Shell) renderProjectsPanel(tokens kit.Tokens, collapsible bool) {
 	projects.Panel(projects.Props{
-		Tokens:     tokens,
-		State:      sh.wb.projectsState,
-		Title:      sh.tr.T(i18n.KeyProjectsTitle),
-		HideHeader: true,
-		OnResume: func(req projects.ResumeRequest) {
-			if req.Err != nil {
-				return
-			}
-			if cmd := strings.TrimSpace(req.Command); cmd != "" {
-				sh.RunCommandInActivePane(cmd)
-			}
-		},
-		OnNewSession: func() {
-			sh.settingsState.Active.Set(false)
-			_, _ = sh.NewTab(context.Background())
-			sh.focusActiveTerminal()
-		},
-		OnToggleProjectPin: func(projectID string, _ bool) {
-			if sh.wb.sessStore != nil {
-				_, _ = sh.wb.sessStore.ToggleProjectPin(projectID)
-			}
-		},
-		OnToggleSessionPin: func(projectID, sessionID string, _ bool) {
-			if sh.wb.sessStore != nil {
-				_, _ = sh.wb.sessStore.ToggleSessionPin(projectID, sessionID)
-			}
-		},
-		OnToggleHistory: func(show bool) {
-			if sh.wb.sessStore != nil {
-				_, _ = sh.wb.sessStore.SetShowHistory(show)
-			}
-		},
+		Tokens:      tokens,
+		State:       sh.wb.projectsState,
+		Actions:     sh.projectsActions(),
+		Title:       sh.tr.T(i18n.KeyProjectsTitle),
+		Collapsible: collapsible,
 	})
 }
 

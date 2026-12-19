@@ -158,13 +158,19 @@ func (sh *Shell) dispatchChatPayloadAsync(
 	}
 
 	provider := sh.effectiveChatAgent(sess)
-	wsRoot := sh.effectiveChatWorkspaceDir()
+	binding, _ := sh.chatSessionBinding(sess.SessionID)
+	wsRoot := firstNonEmptyString(binding.WorkspaceDir, sh.effectiveChatWorkspaceDir())
 
-	if err := ensureRemoteChatSession(ctx, client, sess.SessionID, wsRoot, provider, sess.Title.Peek()); err != nil {
+	if err := ensureRemoteChatSession(
+		ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, provider, sess.Title.Peek(),
+	); err != nil {
 		sh.failChatSendUI(sess, "Create chat session failed: "+err.Error())
 		return
 	}
 	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
+	if binding.WorkspaceID != "" {
+		sh.scheduleProjectsCatalogRefresh()
+	}
 
 	var uploaded []rpcv1.ChatAttachmentRef
 	if len(payload.Attachments) > 0 {
@@ -244,7 +250,8 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 	curAgent := sh.effectiveChatAgent(sess)
 	targetAgent, targetModel := nextHandoffTarget(sess, curAgent)
 	permMode := string(sess.PermissionMode.Peek())
-	wsRoot := sh.effectiveChatWorkspaceDir()
+	binding, _ := sh.chatSessionBinding(sess.SessionID)
+	wsRoot := firstNonEmptyString(binding.WorkspaceDir, sh.effectiveChatWorkspaceDir())
 	title := sess.Title.Peek()
 
 	go func() {
@@ -265,7 +272,9 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 			err = client.Call(ctx, rpcv1.MethodChatSessionHandoff, params, &res)
 			var rpcErr *rpcv1.Error
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
-				if ensureErr := ensureRemoteChatSession(ctx, client, sess.SessionID, wsRoot, curAgent, title); ensureErr == nil {
+				if ensureErr := ensureRemoteChatSession(
+					ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, curAgent, title,
+				); ensureErr == nil {
 					err = client.Call(ctx, rpcv1.MethodChatSessionHandoff, params, &res)
 				}
 			}
@@ -307,7 +316,11 @@ func nextHandoffTarget(sess *chatui.SessionState, curAgent string) (string, stri
 	return "claude", ""
 }
 
-func ensureRemoteChatSession(ctx context.Context, client *ipc.Client, sessionID, wsRoot, provider, title string) error {
+func ensureRemoteChatSession(
+	ctx context.Context,
+	client *ipc.Client,
+	sessionID, wsRoot, workspaceID, envID, provider, title string,
+) error {
 	err := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sessionID}, nil)
 	if err == nil {
 		return nil
@@ -316,12 +329,22 @@ func ensureRemoteChatSession(ctx context.Context, client *ipc.Client, sessionID,
 	if errors.As(err, &rpcErr) && rpcErr.Code != rpcv1.CodeNotFound {
 		return err
 	}
-	err = client.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+	params := map[string]any{
 		"id":            sessionID,
 		"workspace_dir": wsRoot,
 		"provider_kind": provider,
 		"title":         title,
-	}, nil)
+	}
+	if cleanWS := strings.TrimSpace(workspaceID); cleanWS != "" {
+		params["workspace_id"] = cleanWS
+	}
+	if cleanEnv := strings.TrimSpace(envID); cleanEnv != "" {
+		params["env_id"] = cleanEnv
+		if distro, ok := strings.CutPrefix(cleanEnv, "wsl:"); ok && strings.TrimSpace(distro) != "" {
+			params["wsl_distro"] = strings.TrimSpace(distro)
+		}
+	}
+	err = client.Call(ctx, rpcv1.MethodChatSessionCreate, params, nil)
 	if err != nil {
 		var cerr *rpcv1.Error
 		if errors.As(err, &cerr) && cerr.Code == rpcv1.CodeOperationConflict {
@@ -511,6 +534,17 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 		params := map[string]any{
 			"scope_key":  agent,
 			"agent_kind": agent,
+		}
+		if binding, ok := sh.chatSessionBinding(sess.SessionID); ok {
+			if cleanEnv := strings.TrimSpace(binding.EnvID); cleanEnv != "" {
+				params["env_id"] = cleanEnv
+				if distro, ok := strings.CutPrefix(cleanEnv, "wsl:"); ok && strings.TrimSpace(distro) != "" {
+					params["wsl_distro"] = strings.TrimSpace(distro)
+				}
+			}
+			if cleanWS := strings.TrimSpace(binding.WorkspaceID); cleanWS != "" {
+				params["workspace_id"] = cleanWS
+			}
 		}
 		if force {
 			params["input_stamp"] = fmt.Sprintf("refresh-%d", time.Now().UnixNano())

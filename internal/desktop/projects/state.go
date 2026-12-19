@@ -1,24 +1,51 @@
 package projects
 
 import (
+	"errors"
 	"fmt"
-	"maps"
 	"path"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/domain"
-	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui"
 )
 
-// RowKind differentiates project header rows from session leaf rows in the
-// virtualized Projects list.
+// Grouping, sorting, dialog mode, and workspace launch surface constants.
+const (
+	GroupByProject = "project"
+	GroupByStatus  = "status"
+
+	SortByRecent = "recent"
+	SortByName   = "name"
+	SortByManual = "manual"
+
+	AddModeBrowse = "browse"
+	AddModeClone  = "clone"
+	AddModeCreate = "create"
+
+	LaunchSurfaceChat     = "chat"
+	LaunchSurfaceTerminal = "terminal"
+)
+
+// ErrWSLWindowsDriveRefused reports that the user selected a Windows drive path
+// (for example C:\...) while picking a folder for a WSL environment.
+var ErrWSLWindowsDriveRefused = errors.New("projects: windows drive path refused for WSL environment")
+
+// RowKind differentiates L1 project rows, L2 worktree/folder cards, L3 agent
+// session rows, and status section headers inside the virtualized list.
 type RowKind uint8
 
 const (
 	RowProject RowKind = iota + 1
-	RowSession
+	RowWorktree
+	RowAgent
+	RowStatusHeader
 )
 
 // Row is a comparable, flattened virtualized list entry rendered by ui.List.
@@ -26,50 +53,133 @@ type Row struct {
 	Kind           RowKind
 	Key            string
 	ProjectID      string
+	WorkspaceID    string
 	SessionID      string
+	EnvKind        string
+	EnvLabel       string
+	ProjectKind    string
+	IconKind       string
+	IconValue      string
+	BadgeColor     string
 	Title          string
 	Subtitle       string
-	Directory      string
-	Host           domain.Host
-	Provider       domain.Provider
-	Pinned         bool
-	Collapsed      bool
-	Running        bool
-	NeedsSessionID bool
-	SessionCount   int
+	Path           string
+	Agent          string
+	Status         string
 	RelativeAge    string
+	IsMain         bool
+	Pinned         bool
+	Unread         bool
+	Hidden         bool
+	Collapsed      bool
+	ShowEnvBadge   bool
+	WorkspaceCount int
 }
 
-// ResumeRequest carries the resolved exact resume command and launch script
-// produced when the user activates a saved session.
-type ResumeRequest struct {
-	Project domain.Project
-	Session domain.Session
-	Command string
-	Script  string
-	Err     error
+// CreateAndLaunchRequest combines workspace creation parameters with optional
+// Harness launch settings selected in the New Workspace Composer dialog.
+type CreateAndLaunchRequest struct {
+	Create         rpcv1.WorkspaceCreateParams
+	Harness        string
+	Surface        string
+	ModelID        string
+	Effort         string
+	PermissionMode string
 }
 
+// Actions connects the Projects sidebar and native dialogs to neowarpd RPCs,
+// native folder pickers, and desktop tab / sidebar orchestration.
+type Actions struct {
+	RefreshCatalog   func(includeHidden bool)
+	ListEnvironments func(cb func(rpcv1.EnvListResult, error))
+	BrowseDir        func(envID, dirPath string, cb func(rpcv1.EnvBrowseDirResult, error))
+	PickFolder       func(envID string, cb func(pickedPath string, err error))
+	UpsertSSHHost    func(params rpcv1.EnvSSHUpsertParams, cb func(rpcv1.Environment, error))
+	DeleteSSHHost    func(envID string, cb func(error))
+	ImportSSHConfig  func(params rpcv1.EnvSSHImportConfigParams, cb func(rpcv1.EnvSSHImportConfigResult, error))
+
+	InspectProject func(envID, dirPath string, cb func(rpcv1.ProjectInspectResult, error))
+	AddProject     func(params rpcv1.ProjectAddParams, cb func(rpcv1.ProjectAddResult, error))
+	UpdateProject  func(params rpcv1.ProjectUpdateParams, cb func(rpcv1.Project, error))
+	RemoveProject  func(projectID string, cb func(error))
+
+	ListBranches             func(projectID, envID string, cb func(rpcv1.WorkspaceBranchesResult, error))
+	CreateAndLaunchWorkspace func(req CreateAndLaunchRequest, cb func(rpcv1.Workspace, error))
+	UpdateWorkspace          func(params rpcv1.WorkspaceUpdateParams, cb func(rpcv1.Workspace, error))
+	RemoveWorkspace          func(params rpcv1.WorkspaceRemoveParams, cb func(error))
+
+	ProbeModels func(envID, agent string, cb func(models []chatui.ModelChoice, defaultModel string, err error))
+
+	ActivateWorkspace   func(projectID, workspaceID string)
+	ActivateChatSession func(projectID, workspaceID, sessionID string)
+	OpenNewChat         func(projectID, workspaceID string)
+	OpenNewTerminal     func(projectID, workspaceID string)
+	OpenInFiles         func(projectID, workspaceID string)
+	OpenInGitReview     func(projectID, workspaceID string)
+	CloseChatSession    func(projectID, workspaceID, sessionID string)
+	ContinueInTerminal  func(projectID, workspaceID, sessionID string)
+}
+
+// Props configures the Orca-aligned Projects sidebar section and its dialogs.
+type Props struct {
+	Tokens      kit.Tokens
+	State       *State
+	Actions     Actions
+	Title       string
+	Collapsible bool
+	OnCollapsed func(collapsed bool)
+}
+
+// State holds reactive UI state for the Projects sidebar and its native dialogs.
 type State struct {
-	Catalog         *ui.Signal[domain.Catalog]
-	ShowHistory     *ui.Signal[bool]
-	Collapsed       *ui.Set[string]
-	ActiveSessions  *ui.Signal[map[string]bool]
-	SelectedSession *ui.Signal[string]
-	Error           *ui.Signal[string]
+	Catalog             *ui.Signal[rpcv1.CatalogSnapshot]
+	SSHCandidates       *ui.Signal[[]rpcv1.SSHConfigCandidate]
+	ActiveWorkspaceID   *ui.Signal[string]
+	ActiveChatSessionID *ui.Signal[string]
+	ActivityOpen        *ui.Signal[bool]
+	SectionCollapsed    *ui.Signal[bool]
+	ShowHidden          *ui.Signal[bool]
+	GroupMode           *ui.Signal[string]
+	SortMode            *ui.Signal[string]
+	CollapsedProjects   *ui.Set[string]
+	Error               *ui.Signal[string]
+	Notice              *ui.Signal[string]
 
-	// Now overrides the current wall clock for 72h filtering and relative ages.
+	AddProjectOpen        *ui.Signal[bool]
+	AddProjectEnvID       *ui.Signal[string]
+	AddProjectMode        *ui.Signal[string]
+	AddProjectBindID      *ui.Signal[string]
+	NewWorkspaceOpen      *ui.Signal[bool]
+	NewWorkspaceProjectID *ui.Signal[string]
+	NewWorkspaceEnvID     *ui.Signal[string]
+	SSHHostDialogOpen     *ui.Signal[bool]
+
 	Now func() time.Time
 }
 
-func NewState(catalog domain.Catalog, showHistory bool) *State {
+// NewState creates a fresh reactive State for the Projects sidebar and dialogs.
+func NewState() *State {
 	return &State{
-		Catalog:         ui.NewSignalFunc(cloneCatalog(catalog), nil),
-		ShowHistory:     ui.NewSignal(showHistory),
-		Collapsed:       ui.NewSet[string](),
-		ActiveSessions:  ui.NewSignalFunc(map[string]bool(nil), nil),
-		SelectedSession: ui.NewSignal(""),
-		Error:           ui.NewSignal(""),
+		Catalog:               ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
+		SSHCandidates:         ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
+		ActiveWorkspaceID:     ui.NewSignal(""),
+		ActiveChatSessionID:   ui.NewSignal(""),
+		ActivityOpen:          ui.NewSignal(false),
+		SectionCollapsed:      ui.NewSignal(false),
+		ShowHidden:            ui.NewSignal(false),
+		GroupMode:             ui.NewSignal(GroupByProject),
+		SortMode:              ui.NewSignal(SortByRecent),
+		CollapsedProjects:     ui.NewSet[string](),
+		Error:                 ui.NewSignal(""),
+		Notice:                ui.NewSignal(""),
+		AddProjectOpen:        ui.NewSignal(false),
+		AddProjectEnvID:       ui.NewSignal(coreprojects.EnvLocalID),
+		AddProjectMode:        ui.NewSignal(AddModeBrowse),
+		AddProjectBindID:      ui.NewSignal(""),
+		NewWorkspaceOpen:      ui.NewSignal(false),
+		NewWorkspaceProjectID: ui.NewSignal(""),
+		NewWorkspaceEnvID:     ui.NewSignal(""),
+		SSHHostDialogOpen:     ui.NewSignal(false),
 	}
 }
 
@@ -80,270 +190,705 @@ func (st *State) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (st *State) SetCatalog(catalog domain.Catalog) {
+// SetCatalog replaces the cached project catalog snapshot with a defensive copy.
+func (st *State) SetCatalog(snap rpcv1.CatalogSnapshot) {
 	if st == nil || st.Catalog == nil {
 		return
 	}
-	st.Catalog.Set(cloneCatalog(catalog))
+	st.Catalog.Set(cloneCatalogSnapshot(snap))
 }
 
-func (st *State) SetActiveSessions(active map[string]bool) {
-	if st == nil || st.ActiveSessions == nil {
+// SetSSHCandidates updates discovered ~/.ssh/config import candidates.
+func (st *State) SetSSHCandidates(candidates []rpcv1.SSHConfigCandidate) {
+	if st == nil || st.SSHCandidates == nil {
 		return
 	}
-	cp := make(map[string]bool, len(active))
-	for k, v := range active {
-		if v {
-			cp[k] = true
-		}
+	cp := make([]rpcv1.SSHConfigCandidate, len(candidates))
+	for i, c := range candidates {
+		c.Config.SSHOptions = append([]string(nil), c.Config.SSHOptions...)
+		cp[i] = c
 	}
-	st.ActiveSessions.Set(cp)
+	st.SSHCandidates.Set(cp)
 }
 
-// SetShowHistory toggles whether sessions older than 72h are visible.
-func (st *State) SetShowHistory(show bool) {
-	if st == nil || st.ShowHistory == nil {
+// SetActiveWorkspace highlights the active L2 workspace card.
+func (st *State) SetActiveWorkspace(workspaceID string) {
+	if st == nil || st.ActiveWorkspaceID == nil {
 		return
 	}
-	st.ShowHistory.Set(show)
+	st.ActiveWorkspaceID.Set(workspaceID)
 }
 
-func (st *State) ToggleShowHistory() bool {
-	if st == nil || st.ShowHistory == nil {
+// SetActiveChatSession highlights the active L3 chat session row.
+func (st *State) SetActiveChatSession(sessionID string) {
+	if st == nil || st.ActiveChatSessionID == nil {
+		return
+	}
+	st.ActiveChatSessionID.Set(sessionID)
+}
+
+// OpenAddProject opens the Add Project dialog prefilled with envID, mode, and optional bindProjectID.
+func (st *State) OpenAddProject(envID, mode, bindProjectID string) {
+	if st == nil {
+		return
+	}
+	if strings.TrimSpace(envID) == "" {
+		envID = coreprojects.EnvLocalID
+	}
+	if strings.TrimSpace(mode) == "" {
+		mode = AddModeBrowse
+	}
+	st.AddProjectEnvID.Set(envID)
+	st.AddProjectMode.Set(mode)
+	st.AddProjectBindID.Set(strings.TrimSpace(bindProjectID))
+	st.AddProjectOpen.Set(true)
+}
+
+// OpenNewWorkspace opens the New Workspace Composer prefilled with projectID and envID.
+func (st *State) OpenNewWorkspace(projectID, envID string) {
+	if st == nil {
+		return
+	}
+	st.NewWorkspaceProjectID.Set(strings.TrimSpace(projectID))
+	st.NewWorkspaceEnvID.Set(strings.TrimSpace(envID))
+	st.NewWorkspaceOpen.Set(true)
+}
+
+// OpenSSHHostDialog opens the SSH Host management and ~/.ssh/config import dialog.
+func (st *State) OpenSSHHostDialog() {
+	if st == nil || st.SSHHostDialogOpen == nil {
+		return
+	}
+	st.SSHHostDialogOpen.Set(true)
+}
+
+// ToggleProjectCollapsed collapses or expands one L1 project row.
+func (st *State) ToggleProjectCollapsed(projectID string) {
+	if st == nil || st.CollapsedProjects == nil || projectID == "" {
+		return
+	}
+	st.CollapsedProjects.Toggle(projectID)
+}
+
+// CollapseAllProjects collapses every currently loaded L1 project.
+func (st *State) CollapseAllProjects() {
+	if st == nil || st.Catalog == nil || st.CollapsedProjects == nil {
+		return
+	}
+	for _, p := range st.Catalog.Peek().Projects {
+		st.CollapsedProjects.Add(p.ID)
+	}
+}
+
+// ExpandAllProjects expands all L1 projects.
+func (st *State) ExpandAllProjects() {
+	if st == nil || st.CollapsedProjects == nil {
+		return
+	}
+	st.CollapsedProjects.Clear()
+}
+
+// AllProjectsCollapsed reports reactively whether every visible project is collapsed.
+func (st *State) AllProjectsCollapsed() bool {
+	if st == nil || st.Catalog == nil || st.CollapsedProjects == nil {
 		return false
 	}
-	next := !st.ShowHistory.Peek()
-	st.ShowHistory.Set(next)
-	return next
-}
-
-func (st *State) ToggleCollapsed(projectID string) {
-	if st == nil || st.Collapsed == nil || projectID == "" {
-		return
-	}
-	st.Collapsed.Toggle(projectID)
-}
-
-func (st *State) ToggleProjectPin(projectID string) (bool, bool) {
-	if st == nil || st.Catalog == nil {
-		return false, false
-	}
-	cat := cloneCatalog(st.Catalog.Peek())
-	for i := range cat.Projects {
-		if cat.Projects[i].ID == projectID {
-			cat.Projects[i].Pinned = !cat.Projects[i].Pinned
-			pinned := cat.Projects[i].Pinned
-			st.Catalog.Set(cat)
-			return pinned, true
-		}
-	}
-	return false, false
-}
-
-func (st *State) ToggleSessionPin(projectID, sessionID string) (bool, bool) {
-	if st == nil || st.Catalog == nil {
-		return false, false
-	}
-	cat := cloneCatalog(st.Catalog.Peek())
-	for pi := range cat.Projects {
-		if cat.Projects[pi].ID != projectID {
+	showHidden := st.ShowHidden != nil && st.ShowHidden.Get()
+	visible := 0
+	for _, p := range st.Catalog.Get().Projects {
+		if !showHidden && isProjectHidden(p) {
 			continue
 		}
-		for si := range cat.Projects[pi].Sessions {
-			if cat.Projects[pi].Sessions[si].ID == sessionID {
-				cat.Projects[pi].Sessions[si].Pinned = !cat.Projects[pi].Sessions[si].Pinned
-				pinned := cat.Projects[pi].Sessions[si].Pinned
-				st.Catalog.Set(cat)
-				return pinned, true
-			}
+		visible++
+		if !st.CollapsedProjects.Has(p.ID) {
+			return false
 		}
 	}
-	return false, false
+	return visible > 0
 }
 
-// ResolveResume builds the exact ResumeRequest for (projectID, sessionID) using
-// sessions.BuildResumeCommand and sessions.BuildLaunchScript. It never falls
-// back to the latest session.
-func (st *State) ResolveResume(projectID, sessionID string) ResumeRequest {
-	cat := st.Catalog.Peek()
-	for _, proj := range cat.Projects {
-		if proj.ID != projectID {
-			continue
-		}
-		for _, sess := range proj.Sessions {
-			if sess.ID != sessionID {
-				continue
-			}
-			cmd, err := sessions.BuildResumeCommand(sess)
-			if err != nil {
-				return ResumeRequest{Project: proj, Session: sess, Err: err}
-			}
-			script, err := sessions.BuildLaunchScript(proj, sess, sessions.LaunchResume)
-			return ResumeRequest{
-				Project: proj,
-				Session: sess,
-				Command: cmd,
-				Script:  script,
-				Err:     err,
-			}
+// ProjectByID looks up a project in the current catalog snapshot without tracking.
+func (st *State) ProjectByID(projectID string) (rpcv1.Project, bool) {
+	if st == nil || st.Catalog == nil {
+		return rpcv1.Project{}, false
+	}
+	for _, p := range st.Catalog.Peek().Projects {
+		if p.ID == projectID {
+			return p, true
 		}
 	}
-	return ResumeRequest{
-		Err: fmt.Errorf("projects: session %q not found in project %q", sessionID, projectID),
-	}
+	return rpcv1.Project{}, false
 }
 
-// VisibleRows computes the current flattened virtualized rows from State signals.
-// Calling it inside a MyGo reactive getter tracks Catalog, ShowHistory,
-// ActiveSessions, and Collapsed cleanly.
+// WorkspaceByID looks up a workspace in the current catalog snapshot without tracking.
+func (st *State) WorkspaceByID(workspaceID string) (rpcv1.Workspace, bool) {
+	if st == nil || st.Catalog == nil {
+		return rpcv1.Workspace{}, false
+	}
+	for _, ws := range st.Catalog.Peek().Workspaces {
+		if ws.ID == workspaceID {
+			return ws, true
+		}
+	}
+	return rpcv1.Workspace{}, false
+}
+
+// EnvironmentByID looks up a runtime environment in the current catalog snapshot without tracking.
+func (st *State) EnvironmentByID(envID string) (rpcv1.Environment, bool) {
+	if st == nil || st.Catalog == nil {
+		return rpcv1.Environment{}, false
+	}
+	for _, env := range st.Catalog.Peek().Environments {
+		if env.ID == envID {
+			return env, true
+		}
+	}
+	return rpcv1.Environment{}, false
+}
+
+// HostSetupFor finds the host setup binding projectID on envID without tracking.
+func (st *State) HostSetupFor(projectID, envID string) (rpcv1.ProjectHostSetup, bool) {
+	if st == nil || st.Catalog == nil {
+		return rpcv1.ProjectHostSetup{}, false
+	}
+	for _, hs := range st.Catalog.Peek().HostSetups {
+		if hs.ProjectID == projectID && hs.EnvID == envID {
+			return hs, true
+		}
+	}
+	return rpcv1.ProjectHostSetup{}, false
+}
+
+// VisibleRows computes the current flattened 3-level rows reactively for ui.List.
 func (st *State) VisibleRows() []Row {
 	if st == nil || st.Catalog == nil {
 		return nil
 	}
-	cat := st.Catalog.Get()
-	showHistory := st.ShowHistory != nil && st.ShowHistory.Get()
-	var active map[string]bool
-	if st.ActiveSessions != nil {
-		active = st.ActiveSessions.Get()
+	snap := st.Catalog.Get()
+	showHidden := st.ShowHidden != nil && st.ShowHidden.Get()
+	groupMode := GroupByProject
+	if st.GroupMode != nil && st.GroupMode.Get() != "" {
+		groupMode = st.GroupMode.Get()
+	}
+	sortMode := SortByRecent
+	if st.SortMode != nil && st.SortMode.Get() != "" {
+		sortMode = st.SortMode.Get()
 	}
 	now := st.now()
-	filtered := sessions.FilterCatalog(cat, sessions.FilterOptions{
-		Now:            now,
-		ShowHistory:    showHistory,
-		ActiveSessions: active,
-	})
 
-	rows := make([]Row, 0, len(filtered)*2)
-	for _, vp := range filtered {
-		proj := vp.Project
-		collapsed := st.Collapsed != nil && st.Collapsed.Has(proj.ID)
+	envByID := make(map[string]rpcv1.Environment, len(snap.Environments))
+	for _, env := range snap.Environments {
+		envByID[env.ID] = env
+	}
+
+	projects := make([]rpcv1.Project, 0, len(snap.Projects))
+	projByID := make(map[string]rpcv1.Project, len(snap.Projects))
+	for _, proj := range snap.Projects {
+		if !showHidden && isProjectHidden(proj) {
+			continue
+		}
+		projects = append(projects, proj)
+		projByID[proj.ID] = proj
+	}
+
+	wsByProj := make(map[string][]rpcv1.Workspace, len(projects))
+	distinctEnvs := make(map[string]struct{})
+	for _, ws := range snap.Workspaces {
+		if ws.ArchivedAt != nil && strings.TrimSpace(*ws.ArchivedAt) != "" {
+			continue
+		}
+		if _, ok := projByID[ws.ProjectID]; !ok {
+			continue
+		}
+		wsByProj[ws.ProjectID] = append(wsByProj[ws.ProjectID], ws)
+		distinctEnvs[ws.EnvID] = struct{}{}
+	}
+	mixedEnvs := len(distinctEnvs) > 1
+
+	latestByProj := make(map[string]time.Time, len(projects))
+	for pid, list := range wsByProj {
+		sortWorkspaces(list)
+		for _, ws := range list {
+			if ts := parseTimestamp(ws.LastActivityAt); ts.After(latestByProj[pid]) {
+				latestByProj[pid] = ts
+			}
+		}
+		wsByProj[pid] = list
+	}
+
+	if groupMode == GroupByStatus {
+		return buildStatusGroupedRows(projects, projByID, wsByProj, envByID, mixedEnvs, now)
+	}
+
+	sortProjects(projects, sortMode, latestByProj)
+
+	rows := make([]Row, 0, len(projects)+len(snap.Workspaces)*2)
+	for _, proj := range projects {
+		wsList := wsByProj[proj.ID]
+		collapsed := st.CollapsedProjects != nil && st.CollapsedProjects.Has(proj.ID)
 		rows = append(rows, Row{
-			Kind:         RowProject,
-			Key:          "project:" + proj.ID,
-			ProjectID:    proj.ID,
-			Title:        ProjectDisplayName(proj.Directory),
-			Directory:    proj.Directory,
-			Host:         proj.Host,
-			Pinned:       proj.Pinned,
-			Collapsed:    collapsed,
-			SessionCount: len(vp.Sessions),
+			Kind:           RowProject,
+			Key:            "project:" + proj.ID,
+			ProjectID:      proj.ID,
+			ProjectKind:    proj.Kind,
+			IconKind:       proj.IconKind,
+			IconValue:      proj.IconValue,
+			BadgeColor:     proj.BadgeColor,
+			Title:          proj.DisplayName,
+			Hidden:         isProjectHidden(proj),
+			Collapsed:      collapsed,
+			WorkspaceCount: len(wsList),
 		})
 		if collapsed {
 			continue
 		}
-		for _, sess := range vp.Sessions {
-			running := active[sess.ID]
-			needsID := !running && sess.Identity == nil && strings.TrimSpace(sess.ResumeCommand) == ""
-			subtitle := sessionSubtitle(sess, needsID)
-			age := RelativeTime(sess.LastUsed, now)
-			if running {
-				age = "Running"
+		for _, ws := range wsList {
+			rows = append(rows, makeWorktreeRow(proj, ws, envByID, mixedEnvs, now))
+			for _, sess := range ws.ChatSessions {
+				if strings.TrimSpace(sess.SessionID) == "" {
+					continue
+				}
+				rows = append(rows, makeAgentRow(proj, ws, sess, now))
 			}
-			rows = append(rows, Row{
-				Kind:           RowSession,
-				Key:            "session:" + proj.ID + ":" + sess.ID,
-				ProjectID:      proj.ID,
-				SessionID:      sess.ID,
-				Title:          sess.Title,
-				Subtitle:       subtitle,
-				Directory:      proj.Directory,
-				Host:           proj.Host,
-				Provider:       sess.Provider,
-				Pinned:         sess.Pinned,
-				Running:        running,
-				NeedsSessionID: needsID,
-				RelativeAge:    age,
-			})
 		}
 	}
 	return rows
 }
 
-// HiddenCount returns the count of sessions hidden by the 72h rule (reactive).
-func (st *State) HiddenCount() int {
+// ActivityRows returns reactive L3 attention rows across all visible workspaces
+// for the in-place Activity view (running, needs_approval, failed, or unread).
+func (st *State) ActivityRows() []Row {
 	if st == nil || st.Catalog == nil {
-		return 0
+		return nil
 	}
-	cat := st.Catalog.Get()
-	var active map[string]bool
-	if st.ActiveSessions != nil {
-		active = st.ActiveSessions.Get()
+	snap := st.Catalog.Get()
+	showHidden := st.ShowHidden != nil && st.ShowHidden.Get()
+	now := st.now()
+
+	projByID := make(map[string]rpcv1.Project, len(snap.Projects))
+	for _, p := range snap.Projects {
+		if !showHidden && isProjectHidden(p) {
+			continue
+		}
+		projByID[p.ID] = p
 	}
-	return sessions.HiddenSessionCount(cat, st.now(), active)
+
+	type activityItem struct {
+		row      Row
+		priority int
+		updated  time.Time
+	}
+	var items []activityItem
+	for _, ws := range snap.Workspaces {
+		if ws.ArchivedAt != nil && strings.TrimSpace(*ws.ArchivedAt) != "" {
+			continue
+		}
+		proj, ok := projByID[ws.ProjectID]
+		if !ok {
+			continue
+		}
+		for _, sess := range ws.ChatSessions {
+			if strings.TrimSpace(sess.SessionID) == "" {
+				continue
+			}
+			prio := activityPriority(sess.Status, sess.Unread)
+			if prio == 0 {
+				continue
+			}
+			row := makeAgentRow(proj, ws, sess, now)
+			row.Key = "activity:" + sess.SessionID
+			row.Subtitle = proj.DisplayName + " / " + workspaceDisplayTitle(proj, ws)
+			items = append(items, activityItem{
+				row:      row,
+				priority: prio,
+				updated:  parseTimestamp(sess.UpdatedAt),
+			})
+		}
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].priority != items[j].priority {
+			return items[i].priority > items[j].priority
+		}
+		if !items[i].updated.Equal(items[j].updated) {
+			return items[i].updated.After(items[j].updated)
+		}
+		return items[i].row.SessionID < items[j].row.SessionID
+	})
+
+	rows := make([]Row, len(items))
+	for i, it := range items {
+		rows[i] = it.row
+	}
+	return rows
 }
 
-// ProjectDisplayName returns the concise project folder name from a Windows or POSIX path.
-func ProjectDisplayName(dir string) string {
-	slash := strings.TrimRight(strings.ReplaceAll(dir, `\`, "/"), "/")
+// AttentionCount returns the reactive count of Activity items requiring attention.
+func (st *State) AttentionCount() int {
+	return len(st.ActivityRows())
+}
+
+// EnvBadgeLabel formats a compact environment label for L2 workspace cards.
+func EnvBadgeLabel(env rpcv1.Environment) string {
+	switch env.Kind {
+	case coreprojects.EnvKindWSL:
+		if strings.TrimSpace(env.WSLDistro) != "" {
+			return env.WSLDistro
+		}
+		if strings.TrimSpace(env.Label) != "" {
+			return env.Label
+		}
+		return "WSL"
+	case coreprojects.EnvKindSSH:
+		if strings.TrimSpace(env.Label) != "" {
+			return env.Label
+		}
+		if env.SSHConfig != nil && strings.TrimSpace(env.SSHConfig.Host) != "" {
+			return env.SSHConfig.Host
+		}
+		return "SSH"
+	default:
+		if strings.TrimSpace(env.Label) != "" {
+			return env.Label
+		}
+		switch runtime.GOOS {
+		case "windows":
+			return "Local Windows"
+		case "darwin":
+			return "Local macOS"
+		default:
+			return "Local Linux"
+		}
+	}
+}
+
+// CompactPathTail returns the concise trailing path label for plain folder projects.
+func CompactPathTail(dir string) string {
+	slash := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(dir), `\`, "/"), "/")
 	if slash == "" {
-		return dir
-	}
-	base := path.Base(slash)
-	if base == "." || base == "/" {
-		return dir
-	}
-	return base
-}
-
-func HostBadgeText(host domain.Host) string {
-	if host.IsLocal() {
-		return "Local"
-	}
-	return "WSL · " + host.Distro
-}
-
-func RelativeTime(lastUsed, now time.Time) string {
-	if lastUsed.IsZero() {
 		return ""
 	}
-	diff := now.Sub(lastUsed)
+	base := path.Base(slash)
+	parent := path.Base(path.Dir(slash))
+	if parent == "" || parent == "." || parent == "/" || parent == base {
+		return base
+	}
+	return parent + "/" + base
+}
+
+// RelativeTime formats a compact relative age from t to now.
+func RelativeTime(t, now time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	diff := now.Sub(t)
 	if diff < 0 {
 		diff = 0
 	}
 	mins := int(diff / time.Minute)
 	switch {
 	case mins < 1:
-		return "Just now"
+		return "now"
 	case mins < 60:
-		return fmt.Sprintf("%dm ago", mins)
+		return fmt.Sprintf("%dm", mins)
 	case mins < 1440:
-		return fmt.Sprintf("%dh ago", mins/60)
+		return fmt.Sprintf("%dh", mins/60)
 	default:
-		return fmt.Sprintf("%dd ago", mins/1440)
+		return fmt.Sprintf("%dd", mins/1440)
 	}
 }
 
-func sessionSubtitle(sess domain.Session, needsID bool) string {
-	provName := sess.Provider.DisplayName()
-	if needsID {
-		return provName + " · Needs session ID"
+func buildStatusGroupedRows(
+	projects []rpcv1.Project,
+	projByID map[string]rpcv1.Project,
+	wsByProj map[string][]rpcv1.Workspace,
+	envByID map[string]rpcv1.Environment,
+	mixedEnvs bool,
+	now time.Time,
+) []Row {
+	type bucket struct {
+		key   string
+		title string
+		list  []rpcv1.Workspace
 	}
-	if strings.EqualFold(sess.Title, provName) && sess.Shell.Kind != "" {
-		return string(sess.Shell.Kind)
+	buckets := []bucket{
+		{key: "attention", title: "Needs attention"},
+		{key: "running", title: "Running"},
+		{key: "pinned", title: "Pinned"},
+		{key: "recent", title: "Recent"},
 	}
-	return provName
-}
-
-func cloneCatalog(in domain.Catalog) domain.Catalog {
-	out := domain.Catalog{
-		ManualOrder: in.ManualOrder,
-		Projects:    make([]domain.Project, len(in.Projects)),
-	}
-	for i, p := range in.Projects {
-		cp := p
-		cp.Sessions = make([]domain.Session, len(p.Sessions))
-		for j, s := range p.Sessions {
-			cs := s
-			if s.Identity != nil {
-				idCopy := *s.Identity
-				cs.Identity = &idCopy
+	for _, proj := range projects {
+		for _, ws := range wsByProj[proj.ID] {
+			status := aggregateWorkspaceStatus(ws)
+			switch {
+			case status == "needs_approval" || status == "failed" || ws.Unread:
+				buckets[0].list = append(buckets[0].list, ws)
+			case status == "running":
+				buckets[1].list = append(buckets[1].list, ws)
+			case ws.Pinned:
+				buckets[2].list = append(buckets[2].list, ws)
+			default:
+				buckets[3].list = append(buckets[3].list, ws)
 			}
-			if len(s.Environment) > 0 {
-				cs.Environment = maps.Clone(s.Environment)
-			}
-			cp.Sessions[j] = cs
 		}
-		out.Projects[i] = cp
+	}
+
+	var rows []Row
+	for _, b := range buckets {
+		if len(b.list) == 0 {
+			continue
+		}
+		sortWorkspaces(b.list)
+		rows = append(rows, Row{
+			Kind:           RowStatusHeader,
+			Key:            "status:" + b.key,
+			Title:          b.title,
+			WorkspaceCount: len(b.list),
+		})
+		for _, ws := range b.list {
+			proj := projByID[ws.ProjectID]
+			rows = append(rows, makeWorktreeRow(proj, ws, envByID, mixedEnvs, now))
+			for _, sess := range ws.ChatSessions {
+				if strings.TrimSpace(sess.SessionID) == "" {
+					continue
+				}
+				rows = append(rows, makeAgentRow(proj, ws, sess, now))
+			}
+		}
+	}
+	return rows
+}
+
+func makeWorktreeRow(
+	proj rpcv1.Project,
+	ws rpcv1.Workspace,
+	envByID map[string]rpcv1.Environment,
+	mixedEnvs bool,
+	now time.Time,
+) Row {
+	env, ok := envByID[ws.EnvID]
+	if !ok {
+		env = rpcv1.Environment{ID: ws.EnvID, Kind: coreprojects.EnvKindLocal}
+	}
+	status := aggregateWorkspaceStatus(ws)
+	unread := ws.Unread
+	for _, sess := range ws.ChatSessions {
+		if sess.Unread {
+			unread = true
+			break
+		}
+	}
+	subtitle := ws.Branch
+	if proj.Kind == coreprojects.ProjectKindFolder || subtitle == "" {
+		subtitle = CompactPathTail(ws.Path)
+	}
+	return Row{
+		Kind:         RowWorktree,
+		Key:          "workspace:" + ws.ID,
+		ProjectID:    proj.ID,
+		WorkspaceID:  ws.ID,
+		EnvKind:      env.Kind,
+		EnvLabel:     EnvBadgeLabel(env),
+		ProjectKind:  proj.Kind,
+		BadgeColor:   proj.BadgeColor,
+		Title:        workspaceDisplayTitle(proj, ws),
+		Subtitle:     subtitle,
+		Path:         ws.Path,
+		Status:       status,
+		RelativeAge:  RelativeTime(parseTimestamp(ws.LastActivityAt), now),
+		IsMain:       ws.IsMain,
+		Pinned:       ws.Pinned,
+		Unread:       unread,
+		ShowEnvBadge: mixedEnvs || env.Kind != coreprojects.EnvKindLocal,
+	}
+}
+
+func makeAgentRow(proj rpcv1.Project, ws rpcv1.Workspace, sess rpcv1.ChatSessionSummary, now time.Time) Row {
+	title := strings.TrimSpace(sess.Title)
+	if title == "" {
+		title = chatui.AgentDisplayName(sess.Agent)
+	}
+	return Row{
+		Kind:        RowAgent,
+		Key:         "agent:" + ws.ID + ":" + sess.SessionID,
+		ProjectID:   proj.ID,
+		WorkspaceID: ws.ID,
+		SessionID:   sess.SessionID,
+		BadgeColor:  proj.BadgeColor,
+		Title:       title,
+		Agent:       strings.ToLower(strings.TrimSpace(sess.Agent)),
+		Status:      normalizeStatus(sess.Status),
+		Unread:      sess.Unread,
+		RelativeAge: RelativeTime(parseTimestamp(sess.UpdatedAt), now),
+	}
+}
+
+func workspaceDisplayTitle(proj rpcv1.Project, ws rpcv1.Workspace) string {
+	if s := strings.TrimSpace(ws.DisplayName); s != "" {
+		return s
+	}
+	if b := strings.TrimSpace(ws.Branch); b != "" {
+		return b
+	}
+	if tail := CompactPathTail(ws.Path); tail != "" {
+		return tail
+	}
+	return proj.DisplayName
+}
+
+func aggregateWorkspaceStatus(ws rpcv1.Workspace) string {
+	best := ""
+	bestRank := 0
+	for _, sess := range ws.ChatSessions {
+		st := normalizeStatus(sess.Status)
+		rank := worktreeStatusRank(st)
+		if rank > bestRank {
+			bestRank = rank
+			best = st
+		}
+	}
+	return best
+}
+
+func normalizeStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "running", "streaming", "working", "in_progress":
+		return "running"
+	case "needs_approval", "waiting_approval", "approval", "needs_you":
+		return "needs_approval"
+	case "failed", "error":
+		return "failed"
+	case "completed", "done":
+		return "completed"
+	default:
+		return "idle"
+	}
+}
+
+func worktreeStatusRank(status string) int {
+	switch status {
+	case "running":
+		return 4
+	case "needs_approval":
+		return 3
+	case "failed":
+		return 2
+	default:
+		return 0
+	}
+}
+
+func activityPriority(status string, unread bool) int {
+	switch normalizeStatus(status) {
+	case "needs_approval":
+		return 4
+	case "failed":
+		return 3
+	case "running":
+		return 2
+	default:
+		if unread {
+			return 1
+		}
+		return 0
+	}
+}
+
+func sortProjects(list []rpcv1.Project, mode string, latest map[string]time.Time) {
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		switch mode {
+		case SortByName:
+			la, lb := strings.ToLower(a.DisplayName), strings.ToLower(b.DisplayName)
+			if la != lb {
+				return la < lb
+			}
+		case SortByManual:
+			if a.ManualOrder != b.ManualOrder {
+				return a.ManualOrder < b.ManualOrder
+			}
+		default:
+			ta, tb := latest[a.ID], latest[b.ID]
+			if !ta.Equal(tb) {
+				return ta.After(tb)
+			}
+			if a.ManualOrder != b.ManualOrder {
+				return a.ManualOrder < b.ManualOrder
+			}
+		}
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt < b.CreatedAt
+		}
+		return a.ID < b.ID
+	})
+}
+
+func sortWorkspaces(list []rpcv1.Workspace) {
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.Pinned != b.Pinned {
+			return a.Pinned
+		}
+		if a.IsMain != b.IsMain {
+			return a.IsMain
+		}
+		ta, tb := parseTimestamp(a.LastActivityAt), parseTimestamp(b.LastActivityAt)
+		if !ta.Equal(tb) {
+			return ta.After(tb)
+		}
+		return a.ID < b.ID
+	})
+}
+
+func isProjectHidden(p rpcv1.Project) bool {
+	return p.HiddenAt != nil && strings.TrimSpace(*p.HiddenAt) != ""
+}
+
+func parseTimestamp(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts.UTC()
+	}
+	if ts, err := time.Parse(time.RFC3339, s); err == nil {
+		return ts.UTC()
+	}
+	return time.Time{}
+}
+
+func cloneCatalogSnapshot(in rpcv1.CatalogSnapshot) rpcv1.CatalogSnapshot {
+	out := rpcv1.CatalogSnapshot{
+		Environments: make([]rpcv1.Environment, len(in.Environments)),
+		Projects:     make([]rpcv1.Project, len(in.Projects)),
+		HostSetups:   append([]rpcv1.ProjectHostSetup(nil), in.HostSetups...),
+		Workspaces:   make([]rpcv1.Workspace, len(in.Workspaces)),
+	}
+	for i, env := range in.Environments {
+		if env.SSHConfig != nil {
+			cfg := *env.SSHConfig
+			cfg.SSHOptions = append([]string(nil), cfg.SSHOptions...)
+			env.SSHConfig = &cfg
+		}
+		out.Environments[i] = env
+	}
+	for i, proj := range in.Projects {
+		if proj.HiddenAt != nil {
+			v := *proj.HiddenAt
+			proj.HiddenAt = &v
+		}
+		out.Projects[i] = proj
+	}
+	for i, ws := range in.Workspaces {
+		if ws.ArchivedAt != nil {
+			v := *ws.ArchivedAt
+			ws.ArchivedAt = &v
+		}
+		if len(ws.ChatSessions) > 0 {
+			ws.ChatSessions = append([]rpcv1.ChatSessionSummary(nil), ws.ChatSessions...)
+		}
+		out.Workspaces[i] = ws
 	}
 	return out
 }

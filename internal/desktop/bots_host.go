@@ -330,7 +330,7 @@ func (sh *Shell) buildBotActions() botsui.BotActions {
 	return &shellBotActions{BotActions: base, sh: sh}
 }
 
-func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens) {
+func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens, onCollapse func()) {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
 		return
@@ -341,8 +341,9 @@ func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens) {
 		}
 	}
 	botsui.SidebarView(botsui.SidebarProps{
-		Tokens: tokens,
-		Module: mod,
+		Tokens:     tokens,
+		Module:     mod,
+		OnCollapse: onCollapse,
 	})
 }
 

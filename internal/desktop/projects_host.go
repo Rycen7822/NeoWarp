@@ -1,0 +1,1266 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/projects"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
+	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	wscontract "github.com/Rycen7822/NeoWarp/internal/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
+	wssessions "github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/egoist/mygo"
+)
+
+type tabWorkspaceBinding struct {
+	ProjectID    string
+	WorkspaceID  string
+	EnvID        string
+	WorkspaceDir string
+}
+
+// ProjectsState returns the reactive state for the Projects sidebar and dialogs.
+func (sh *Shell) ProjectsState() *projects.State {
+	if sh.wb == nil {
+		return nil
+	}
+	return sh.wb.projectsState
+}
+
+// OpenNewWorkspaceDialog opens the New Workspace Composer dialog prefilled with
+// projectID and envID and ensures environments/catalog are loaded on demand.
+func (sh *Shell) OpenNewWorkspaceDialog(projectID, envID string) {
+	if sh.wb == nil || sh.wb.projectsState == nil {
+		return
+	}
+	sh.settingsState.Active.Set(false)
+	sh.OpenLeftPane(LeftWorkspace)
+	sh.wb.projectsState.OpenNewWorkspace(projectID, envID)
+	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
+}
+
+// OpenAddProjectDialog opens the Add Project dialog for envID/mode and ensures
+// runtime environments are loaded on demand.
+func (sh *Shell) OpenAddProjectDialog(envID, mode, bindProjectID string) {
+	if sh.wb == nil || sh.wb.projectsState == nil {
+		return
+	}
+	sh.settingsState.Active.Set(false)
+	sh.OpenLeftPane(LeftWorkspace)
+	sh.wb.projectsState.OpenAddProject(envID, mode, bindProjectID)
+	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
+}
+
+// RefreshProjectsCatalog fetches project.catalog and env.list asynchronously
+// from neowarpd and updates ProjectsState and tab color groups.
+func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || sh.wb.projectsState == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 15*time.Second)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(ctx)
+		if err != nil {
+			sh.postUI(func() {
+				if sh.wb != nil && sh.wb.projectsState != nil {
+					sh.wb.projectsState.Error.Set("Projects daemon unavailable: " + err.Error())
+				}
+			})
+			return
+		}
+		var snap rpcv1.CatalogSnapshot
+		if err := client.Call(ctx, rpcv1.MethodProjectCatalog, rpcv1.ProjectCatalogParams{
+			IncludeHidden: includeHidden,
+		}, &snap); err != nil {
+			sh.postUI(func() {
+				if sh.wb != nil && sh.wb.projectsState != nil {
+					sh.wb.projectsState.Error.Set(err.Error())
+				}
+			})
+			return
+		}
+		var envRes rpcv1.EnvListResult
+		_ = client.Call(ctx, rpcv1.MethodEnvList, nil, &envRes)
+		sh.postUI(func() {
+			if sh.wb == nil || sh.wb.projectsState == nil {
+				return
+			}
+			sh.wb.projectsLoaded.Store(true)
+			sh.wb.projectsState.Error.Set("")
+			sh.wb.projectsState.SetCatalog(snap)
+			if len(envRes.SSHConfigCandidates) > 0 || envRes.Environments != nil {
+				sh.wb.projectsState.SetSSHCandidates(envRes.SSHConfigCandidates)
+			}
+			sh.bumpTabs()
+		})
+	}()
+}
+
+// OpenChatTabForWorkspace opens a native Chat tab bound to (proj, ws, env) with
+// project color grouping and passes workspace_id + env_id to neowarpd.
+func (sh *Shell) OpenChatTabForWorkspace(
+	proj rpcv1.Project,
+	ws rpcv1.Workspace,
+	env rpcv1.Environment,
+	agent, modelID, effort, permMode string,
+) string {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return ""
+	}
+	seq := sh.chatSeq.Add(1)
+	sessID := fmt.Sprintf("chat-%d", seq)
+	title := workspaceChatTitle(proj, ws, agent)
+	return sh.openBoundChatTab(sessID, title, proj, ws, env, agent, modelID, effort, permMode, false)
+}
+
+// OpenTerminalTabForWorkspace opens a Local, WSL 2, or SSH terminal tab bound to
+// (proj, ws, env), clustered by project color in the top tab bar.
+func (sh *Shell) OpenTerminalTabForWorkspace(
+	proj rpcv1.Project,
+	ws rpcv1.Workspace,
+	env rpcv1.Environment,
+	cliCmd string,
+) (string, error) {
+	if sh.workspace == nil {
+		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	spec, err := sh.buildWorkspaceTerminalSpec(ws, env)
+	if err != nil {
+		return "", err
+	}
+	sh.settingsState.Active.Set(false)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	tab, err := sh.workspace.OpenTab(context.Background(), spec)
+	if err != nil {
+		return "", err
+	}
+	binding := tabWorkspaceBinding{
+		ProjectID:    proj.ID,
+		WorkspaceID:  ws.ID,
+		EnvID:        firstNonEmptyString(ws.EnvID, env.ID, coreprojects.EnvLocalID),
+		WorkspaceDir: ws.Path,
+	}
+	sh.setTerminalTabBinding(tab.ID, binding)
+	sh.syncActiveWorkspaceFromBinding(binding, "")
+	sh.bumpTabs()
+	if cleanCmd := strings.TrimSpace(cliCmd); cleanCmd != "" && tab.ActivePaneID != "" {
+		sh.workspace.SubmitCommand(tab.ActivePaneID, cleanCmd)
+	}
+	sh.postUI(sh.focusActiveTerminal)
+	return tab.ID, nil
+}
+
+func (sh *Shell) openBoundChatTab(
+	sessID, title string,
+	proj rpcv1.Project,
+	ws rpcv1.Workspace,
+	env rpcv1.Environment,
+	agent, modelID, effort, permMode string,
+	hydrateHistory bool,
+) string {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return ""
+	}
+	tabID := chatTabPrefix + sessID
+	envID := firstNonEmptyString(ws.EnvID, env.ID, coreprojects.EnvLocalID)
+	binding := tabWorkspaceBinding{
+		ProjectID:    proj.ID,
+		WorkspaceID:  ws.ID,
+		EnvID:        envID,
+		WorkspaceDir: ws.Path,
+	}
+	sh.setChatSessionBinding(sessID, binding)
+
+	entries := sh.chatTabs.Peek()
+	if _, _, exists := findChatTab(entries, tabID); exists {
+		sh.ActivateChatTab(tabID)
+		return tabID
+	}
+
+	sess := sh.openConfiguredChatSession(sessID, title)
+	if sess == nil {
+		return ""
+	}
+	if cleanAgent := strings.ToLower(strings.TrimSpace(agent)); cleanAgent != "" {
+		sess.AgentID.Set(cleanAgent)
+		sess.AgentLabel.Set(chatui.AgentDisplayName(cleanAgent))
+	}
+	if cleanModel := strings.TrimSpace(modelID); cleanModel != "" {
+		sess.ModelID.Set(cleanModel)
+		sess.ModelLabel.Set(cleanModel)
+	}
+	if cleanEffort := strings.TrimSpace(effort); cleanEffort != "" {
+		sess.Effort.Set(cleanEffort)
+	}
+	if cleanPerm := strings.TrimSpace(permMode); cleanPerm != "" {
+		sess.PermissionMode.Set(chatui.PermissionMode(cleanPerm))
+	}
+
+	next := append([]chatTabEntry(nil), entries...)
+	next = append(next, chatTabEntry{
+		ID:           tabID,
+		SessionID:    sessID,
+		Title:        title,
+		ProjectID:    proj.ID,
+		WorkspaceID:  ws.ID,
+		EnvID:        envID,
+		WorkspaceDir: ws.Path,
+	})
+	sh.chatTabs.Set(next)
+	sh.ActivateChatTab(tabID)
+	sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
+
+	if hydrateHistory {
+		go func() {
+			ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 8*time.Second)
+			defer cancel()
+			client, err := sh.ensureProjectsDaemon(ctx)
+			if err != nil {
+				return
+			}
+			_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sessID}, nil)
+			sh.hydrateChatHistoryAsync(sess)
+		}()
+	}
+	return tabID
+}
+
+func (sh *Shell) ensureProjectsDaemon(ctx context.Context) (*ipc.Client, error) {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return nil, fmt.Errorf("desktop: ade host unavailable")
+	}
+	sh.wb.ade.ActivateProjects()
+	return sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+}
+
+func (sh *Shell) maybeLoadProjectsCatalogAsync(force bool) {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || sh.wb.projectsState == nil {
+		return
+	}
+	if !force {
+		if sh.wb.projectsLoaded.Load() {
+			return
+		}
+		if !sh.wb.ade.DaemonConnected() && !sh.hasPersistedProjectsDataOnDisk() {
+			return
+		}
+	}
+	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
+}
+
+func (sh *Shell) hasPersistedProjectsDataOnDisk() bool {
+	dir := strings.TrimSpace(sh.cfg.DataDir)
+	if dir == "" {
+		return false
+	}
+	for _, name := range []string{"automation.db", wssessions.CatalogFileName, "sessions.json"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func (sh *Shell) refreshProjectsCatalogCurrent() {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.projectsState == nil {
+		return
+	}
+	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
+}
+
+func (sh *Shell) scheduleProjectsCatalogRefresh() {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		return
+	}
+	if !sh.wb.projectsRefreshPending.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-sh.lifecycleCtx().Done():
+			sh.wb.projectsRefreshPending.Store(false)
+			return
+		}
+		sh.wb.projectsRefreshPending.Store(false)
+		sh.postUI(sh.refreshProjectsCatalogCurrent)
+	}()
+}
+
+func (sh *Shell) lifecycleCtx() context.Context {
+	if sh.lifeCtx != nil {
+		return sh.lifeCtx
+	}
+	return context.Background()
+}
+
+func (sh *Shell) projectsActions() projects.Actions {
+	callRPC := func(timeout time.Duration, fn func(context.Context, *ipc.Client) error) {
+		go func() {
+			ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), timeout)
+			defer cancel()
+			client, err := sh.ensureProjectsDaemon(ctx)
+			if err != nil {
+				_ = fn(ctx, nil)
+				return
+			}
+			_ = fn(ctx, client)
+		}()
+	}
+
+	return projects.Actions{
+		RefreshCatalog: func(includeHidden bool) {
+			sh.RefreshProjectsCatalog(includeHidden)
+		},
+		ListEnvironments: func(cb func(rpcv1.EnvListResult, error)) {
+			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.EnvListResult{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var res rpcv1.EnvListResult
+				err := client.Call(ctx, rpcv1.MethodEnvList, nil, &res)
+				sh.postUI(func() {
+					if err == nil && sh.wb != nil && sh.wb.projectsState != nil {
+						sh.wb.projectsState.SetSSHCandidates(res.SSHConfigCandidates)
+					}
+					if cb != nil {
+						cb(res, err)
+					}
+				})
+				return err
+			})
+		},
+		BrowseDir: func(envID, dirPath string, cb func(rpcv1.EnvBrowseDirResult, error)) {
+			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.EnvBrowseDirResult{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var res rpcv1.EnvBrowseDirResult
+				err := client.Call(ctx, rpcv1.MethodEnvBrowseDir, rpcv1.EnvBrowseDirParams{
+					EnvID: envID,
+					Path:  dirPath,
+				}, &res)
+				sh.postUI(func() {
+					if cb != nil {
+						cb(res, err)
+					}
+				})
+				return err
+			})
+		},
+		PickFolder: func(envID string, cb func(string, error)) {
+			sh.pickProjectFolderAsync(envID, cb)
+		},
+		UpsertSSHHost: func(params rpcv1.EnvSSHUpsertParams, cb func(rpcv1.Environment, error)) {
+			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.Environment{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var env rpcv1.Environment
+				err := client.Call(ctx, rpcv1.MethodEnvSSHUpsert, params, &env)
+				sh.postUI(func() {
+					if err == nil {
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(env, err)
+					}
+				})
+				return err
+			})
+		},
+		DeleteSSHHost: func(envID string, cb func(error)) {
+			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				err := client.Call(ctx, rpcv1.MethodEnvSSHDelete, rpcv1.EnvSSHDeleteParams{EnvID: envID}, nil)
+				sh.postUI(func() {
+					if err == nil {
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(err)
+					}
+				})
+				return err
+			})
+		},
+		ImportSSHConfig: func(params rpcv1.EnvSSHImportConfigParams, cb func(rpcv1.EnvSSHImportConfigResult, error)) {
+			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.EnvSSHImportConfigResult{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var res rpcv1.EnvSSHImportConfigResult
+				err := client.Call(ctx, rpcv1.MethodEnvSSHImportConfig, params, &res)
+				sh.postUI(func() {
+					if err == nil {
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(res, err)
+					}
+				})
+				return err
+			})
+		},
+		InspectProject: func(envID, dirPath string, cb func(rpcv1.ProjectInspectResult, error)) {
+			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.ProjectInspectResult{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var res rpcv1.ProjectInspectResult
+				err := client.Call(ctx, rpcv1.MethodProjectInspect, rpcv1.ProjectInspectParams{
+					EnvID: envID,
+					Path:  dirPath,
+				}, &res)
+				sh.postUI(func() {
+					if cb != nil {
+						cb(res, err)
+					}
+				})
+				return err
+			})
+		},
+		AddProject: func(params rpcv1.ProjectAddParams, cb func(rpcv1.ProjectAddResult, error)) {
+			callRPC(2*time.Minute, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.ProjectAddResult{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var res rpcv1.ProjectAddResult
+				err := client.Call(ctx, rpcv1.MethodProjectAdd, params, &res)
+				sh.postUI(func() {
+					if err == nil && sh.wb != nil && sh.wb.projectsState != nil {
+						sh.wb.projectsState.SetActiveWorkspace(res.MainWorkspace.ID)
+						env, _ := sh.wb.projectsState.EnvironmentByID(res.MainWorkspace.EnvID)
+						sh.syncWorkspaceContext(res.MainWorkspace, env)
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(res, err)
+					}
+				})
+				return err
+			})
+		},
+		UpdateProject: func(params rpcv1.ProjectUpdateParams, cb func(rpcv1.Project, error)) {
+			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.Project{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var proj rpcv1.Project
+				err := client.Call(ctx, rpcv1.MethodProjectUpdate, params, &proj)
+				sh.postUI(func() {
+					if err == nil {
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(proj, err)
+					}
+				})
+				return err
+			})
+		},
+		RemoveProject: func(projectID string, cb func(error)) {
+			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				err := client.Call(ctx, rpcv1.MethodProjectRemove, rpcv1.ProjectRemoveParams{ProjectID: projectID}, nil)
+				sh.postUI(func() {
+					if err == nil {
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(err)
+					}
+				})
+				return err
+			})
+		},
+		ListBranches: func(projectID, envID string, cb func(rpcv1.WorkspaceBranchesResult, error)) {
+			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.WorkspaceBranchesResult{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var res rpcv1.WorkspaceBranchesResult
+				err := client.Call(ctx, rpcv1.MethodWorkspaceBranches, rpcv1.WorkspaceBranchesParams{
+					ProjectID: projectID,
+					EnvID:     envID,
+				}, &res)
+				sh.postUI(func() {
+					if cb != nil {
+						cb(res, err)
+					}
+				})
+				return err
+			})
+		},
+		CreateAndLaunchWorkspace: func(req projects.CreateAndLaunchRequest, cb func(rpcv1.Workspace, error)) {
+			callRPC(60*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.Workspace{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var ws rpcv1.Workspace
+				err := client.Call(ctx, rpcv1.MethodWorkspaceCreate, req.Create, &ws)
+				sh.postUI(func() {
+					if err == nil {
+						sh.launchWorkspaceAfterCreate(ws, req)
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(ws, err)
+					}
+				})
+				return err
+			})
+		},
+		UpdateWorkspace: func(params rpcv1.WorkspaceUpdateParams, cb func(rpcv1.Workspace, error)) {
+			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(rpcv1.Workspace{}, errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				var ws rpcv1.Workspace
+				err := client.Call(ctx, rpcv1.MethodWorkspaceUpdate, params, &ws)
+				sh.postUI(func() {
+					if err == nil {
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(ws, err)
+					}
+				})
+				return err
+			})
+		},
+		RemoveWorkspace: func(params rpcv1.WorkspaceRemoveParams, cb func(error)) {
+			callRPC(30*time.Second, func(ctx context.Context, client *ipc.Client) error {
+				if client == nil {
+					sh.postUI(func() {
+						if cb != nil {
+							cb(errors.New("neowarpd unavailable"))
+						}
+					})
+					return nil
+				}
+				err := client.Call(ctx, rpcv1.MethodWorkspaceRemove, params, nil)
+				sh.postUI(func() {
+					if err == nil {
+						sh.refreshProjectsCatalogCurrent()
+					}
+					if cb != nil {
+						cb(err)
+					}
+				})
+				return err
+			})
+		},
+		ProbeModels: func(envID, agent string, cb func([]chatui.ModelChoice, string, error)) {
+			sh.probeWorkspaceModelsAsync(envID, agent, cb)
+		},
+		ActivateWorkspace: func(projectID, workspaceID string) {
+			sh.activateProjectWorkspace(projectID, workspaceID)
+		},
+		ActivateChatSession: func(projectID, workspaceID, sessionID string) {
+			sh.activateWorkspaceChatSession(projectID, workspaceID, sessionID)
+		},
+		OpenNewChat: func(projectID, workspaceID string) {
+			sh.openNewChatForWorkspaceID(projectID, workspaceID)
+		},
+		OpenNewTerminal: func(projectID, workspaceID string) {
+			sh.openNewTerminalForWorkspaceID(projectID, workspaceID, "")
+		},
+		OpenInFiles: func(projectID, workspaceID string) {
+			if ws, env, ok := sh.lookupWorkspaceEnv(workspaceID); ok {
+				sh.syncWorkspaceContext(ws, env)
+				sh.OpenLeftPane(LeftFiles)
+			}
+		},
+		OpenInGitReview: func(projectID, workspaceID string) {
+			if ws, env, ok := sh.lookupWorkspaceEnv(workspaceID); ok {
+				sh.syncWorkspaceContext(ws, env)
+				sh.openInspectorPane(PaneReview)
+			}
+		},
+		CloseChatSession: func(projectID, workspaceID, sessionID string) {
+			sh.closeWorkspaceChatSession(sessionID)
+		},
+		ContinueInTerminal: func(projectID, workspaceID, sessionID string) {
+			agent := ""
+			if ws, ok := sh.wb.projectsState.WorkspaceByID(workspaceID); ok {
+				for _, s := range ws.ChatSessions {
+					if s.SessionID == sessionID {
+						agent = s.Agent
+						break
+					}
+				}
+			}
+			sh.openNewTerminalForWorkspaceID(projectID, workspaceID, harnessCLICommand(agent))
+		},
+	}
+}
+
+func (sh *Shell) pickProjectFolderAsync(envID string, cb func(string, error)) {
+	win := sh.win
+	cleanEnv := strings.TrimSpace(envID)
+	localTitle := sh.st("Select project folder", "选择项目目录")
+	defaultLocalDir := sh.activeWorkspaceRoot()
+	go func() {
+		if distro, isWSL := coreprojects.ParseWSLEnvID(cleanEnv); isWSL {
+			defaultUNC := `\\wsl.localhost\` + distro + `\`
+			ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 10*time.Second)
+			client, err := sh.ensureProjectsDaemon(ctx)
+			if err == nil {
+				var browse rpcv1.EnvBrowseDirResult
+				if bErr := client.Call(ctx, rpcv1.MethodEnvBrowseDir, rpcv1.EnvBrowseDirParams{
+					EnvID: cleanEnv,
+					Path:  "~",
+				}, &browse); bErr == nil && strings.HasPrefix(browse.Path, "/") {
+					if mapped, mErr := mapWSLPathToUNC(distro, browse.Path); mErr == nil {
+						defaultUNC = mapped
+					}
+				}
+			}
+			cancel()
+
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent:      win,
+				Title:       fmt.Sprintf("Select WSL folder (%s)", distro),
+				DefaultPath: defaultUNC,
+				Directory:   true,
+			})
+			if err != nil {
+				sh.postUI(func() {
+					if cb != nil {
+						cb("", err)
+					}
+				})
+				return
+			}
+			if len(paths) == 0 {
+				sh.postUI(func() {
+					if cb != nil {
+						cb("", nil)
+					}
+				})
+				return
+			}
+			linuxPath, vErr := validatePickedWSLFolder(distro, paths[0])
+			sh.postUI(func() {
+				if cb != nil {
+					cb(linuxPath, vErr)
+				}
+			})
+			return
+		}
+
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      win,
+			Title:       localTitle,
+			DefaultPath: defaultLocalDir,
+			Directory:   true,
+		})
+		if err != nil || len(paths) == 0 {
+			sh.postUI(func() {
+				if cb != nil {
+					cb("", err)
+				}
+			})
+			return
+		}
+		picked := strings.TrimSpace(paths[0])
+		if wspath.IsWSLUNC(picked) {
+			sh.postUI(func() {
+				if cb != nil {
+					cb("", fmt.Errorf("selected path is inside WSL; switch environment to the WSL distro"))
+				}
+			})
+			return
+		}
+		sh.postUI(func() {
+			if cb != nil {
+				cb(picked, nil)
+			}
+		})
+	}()
+}
+
+func mapWSLPathToUNC(distro, linuxPath string) (string, error) {
+	mapper, err := wspath.NewMapperForOS(wscontract.Host{
+		Kind:   wscontract.HostWSL,
+		ID:     wscontract.HostID(distro),
+		Distro: distro,
+	}, "windows")
+	if err != nil {
+		return "", err
+	}
+	return mapper.ToNative(linuxPath)
+}
+
+func validatePickedWSLFolder(distro, picked string) (string, error) {
+	clean := strings.TrimSpace(picked)
+	if clean == "" {
+		return "", nil
+	}
+	if wscontract.ClassifyPath(clean) == wscontract.PathWindowsNative {
+		return clean, fmt.Errorf("%w: %s", projects.ErrWSLWindowsDriveRefused, clean)
+	}
+	mapper, err := wspath.NewMapperForOS(wscontract.Host{
+		Kind:   wscontract.HostWSL,
+		ID:     wscontract.HostID(distro),
+		Distro: distro,
+	}, "windows")
+	if err != nil {
+		return "", err
+	}
+	linuxPath, err := mapper.ToLinux(clean)
+	if err != nil {
+		return "", fmt.Errorf("folder must reside inside WSL distro %s: %w", distro, err)
+	}
+	return linuxPath, nil
+}
+
+func (sh *Shell) probeWorkspaceModelsAsync(
+	envID, agentID string,
+	cb func([]chatui.ModelChoice, string, error),
+) {
+	agent := normalizeChatAgentID(agentID)
+	if agent == "" {
+		agent = "codex"
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 25*time.Second)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(ctx)
+		if err != nil {
+			sh.postUI(func() {
+				if cb != nil {
+					cb(nil, "", err)
+				}
+			})
+			return
+		}
+		params := map[string]any{
+			"scope_key":  agent,
+			"agent_kind": agent,
+		}
+		if cleanEnv := strings.TrimSpace(envID); cleanEnv != "" {
+			params["env_id"] = cleanEnv
+			if distro, ok := coreprojects.ParseWSLEnvID(cleanEnv); ok {
+				params["wsl_distro"] = distro
+			}
+		}
+		var entry catalog.Entry
+		callErr := client.Call(ctx, rpcv1.MethodChatModelsList, params, &entry)
+		choices := modelChoicesFromCatalogEntry(agent, entry)
+		sh.postUI(func() {
+			if cb != nil {
+				cb(choices, entry.DefaultModel, callErr)
+			}
+		})
+	}()
+}
+
+func modelChoicesFromCatalogEntry(agent string, entry catalog.Entry) []chatui.ModelChoice {
+	choices := make([]chatui.ModelChoice, 0, len(entry.Models))
+	agentLbl := chatui.AgentDisplayName(agent)
+	for _, m := range entry.Models {
+		if strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		disp := strings.TrimSpace(m.DisplayName)
+		if disp == "" {
+			disp = m.ID
+		}
+		choices = append(choices, chatui.ModelChoice{
+			AgentID:       agent,
+			AgentLabel:    agentLbl,
+			ModelID:       m.ID,
+			ModelLabel:    disp,
+			Efforts:       append([]string(nil), m.Efforts...),
+			DefaultEffort: m.DefaultEffort,
+			SupportsFast:  m.SupportsFast,
+		})
+	}
+	return choices
+}
+
+func (sh *Shell) launchWorkspaceAfterCreate(ws rpcv1.Workspace, req projects.CreateAndLaunchRequest) {
+	if sh.wb == nil || sh.wb.projectsState == nil {
+		return
+	}
+	proj, _ := sh.wb.projectsState.ProjectByID(ws.ProjectID)
+	if proj.ID == "" {
+		proj = rpcv1.Project{ID: ws.ProjectID, DisplayName: projects.CompactPathTail(ws.Path)}
+	}
+	env, ok := sh.wb.projectsState.EnvironmentByID(ws.EnvID)
+	if !ok {
+		env = rpcv1.Environment{ID: ws.EnvID, Kind: coreprojects.EnvKindLocal}
+	}
+	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
+	sh.syncWorkspaceContext(ws, env)
+
+	harness := strings.ToLower(strings.TrimSpace(req.Harness))
+	surface := strings.ToLower(strings.TrimSpace(req.Surface))
+	useTerminal := harness == "" || harness == "terminal" || harness == "blank" ||
+		surface == projects.LaunchSurfaceTerminal || env.Kind == coreprojects.EnvKindSSH
+
+	if useTerminal {
+		_, _ = sh.OpenTerminalTabForWorkspace(proj, ws, env, harnessCLICommand(harness))
+		return
+	}
+	sh.OpenChatTabForWorkspace(proj, ws, env, normalizeChatAgentID(harness), req.ModelID, req.Effort, req.PermissionMode)
+}
+
+func (sh *Shell) activateProjectWorkspace(projectID, workspaceID string) {
+	if sh.wb == nil || sh.wb.projectsState == nil {
+		return
+	}
+	ws, env, ok := sh.lookupWorkspaceEnv(workspaceID)
+	if !ok {
+		return
+	}
+	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
+	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
+	sh.wb.projectsState.SetActiveChatSession("")
+	sh.syncWorkspaceContext(ws, env)
+
+	if ws.Unread {
+		unreadFalse := false
+		sh.projectsActions().UpdateWorkspace(rpcv1.WorkspaceUpdateParams{
+			WorkspaceID:   ws.ID,
+			Unread:        &unreadFalse,
+			TouchActivity: true,
+		}, nil)
+	}
+
+	if tabID, found := sh.findTerminalTabForWorkspace(ws.ID); found {
+		sh.settingsState.Active.Set(false)
+		_ = sh.SelectTab(tabID)
+		return
+	}
+	if chatTabID, found := sh.findChatTabForWorkspace(ws.ID); found {
+		sh.ActivateChatTab(chatTabID)
+		return
+	}
+	_, _ = sh.OpenTerminalTabForWorkspace(proj, ws, env, "")
+}
+
+func (sh *Shell) activateWorkspaceChatSession(projectID, workspaceID, sessionID string) {
+	if sh.wb == nil || sh.wb.projectsState == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	ws, env, ok := sh.lookupWorkspaceEnv(workspaceID)
+	if !ok {
+		return
+	}
+	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
+	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
+	sh.wb.projectsState.SetActiveChatSession(sessionID)
+	sh.syncWorkspaceContext(ws, env)
+
+	if ws.Unread {
+		unreadFalse := false
+		sh.projectsActions().UpdateWorkspace(rpcv1.WorkspaceUpdateParams{
+			WorkspaceID: ws.ID,
+			Unread:      &unreadFalse,
+		}, nil)
+	}
+
+	var summary rpcv1.ChatSessionSummary
+	for _, s := range ws.ChatSessions {
+		if s.SessionID == sessionID {
+			summary = s
+			break
+		}
+	}
+	title := firstNonEmptyString(summary.Title, workspaceChatTitle(proj, ws, summary.Agent))
+	sh.openBoundChatTab(sessionID, title, proj, ws, env, summary.Agent, "", "", "", true)
+}
+
+func (sh *Shell) openNewChatForWorkspaceID(projectID, workspaceID string) {
+	ws, env, ok := sh.lookupWorkspaceEnv(workspaceID)
+	if !ok {
+		return
+	}
+	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
+	if env.Kind == coreprojects.EnvKindSSH {
+		sh.wb.projectsState.Notice.Set("SSH workspaces use Terminal CLI; opening SSH terminal.")
+		_, _ = sh.OpenTerminalTabForWorkspace(proj, ws, env, "")
+		return
+	}
+	agent := sh.Settings().EffectiveChatDefaultAgent()
+	sh.OpenChatTabForWorkspace(proj, ws, env, agent, "", "", "")
+}
+
+func (sh *Shell) openNewTerminalForWorkspaceID(projectID, workspaceID, cliCmd string) {
+	ws, env, ok := sh.lookupWorkspaceEnv(workspaceID)
+	if !ok {
+		return
+	}
+	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
+	_, _ = sh.OpenTerminalTabForWorkspace(proj, ws, env, cliCmd)
+}
+
+func (sh *Shell) closeWorkspaceChatSession(sessionID string) {
+	cleanID := strings.TrimSpace(sessionID)
+	if cleanID == "" {
+		return
+	}
+	sh.CloseChatTab(chatTabPrefix + cleanID)
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 10*time.Second)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(ctx)
+		if err != nil {
+			return
+		}
+		_ = client.Call(ctx, rpcv1.MethodChatSessionClose, map[string]any{"session_id": cleanID}, nil)
+		sh.postUI(sh.refreshProjectsCatalogCurrent)
+	}()
+}
+
+func (sh *Shell) lookupWorkspaceEnv(workspaceID string) (rpcv1.Workspace, rpcv1.Environment, bool) {
+	if sh.wb == nil || sh.wb.projectsState == nil {
+		return rpcv1.Workspace{}, rpcv1.Environment{}, false
+	}
+	ws, ok := sh.wb.projectsState.WorkspaceByID(workspaceID)
+	if !ok {
+		return rpcv1.Workspace{}, rpcv1.Environment{}, false
+	}
+	env, envOK := sh.wb.projectsState.EnvironmentByID(ws.EnvID)
+	if !envOK {
+		env = rpcv1.Environment{ID: firstNonEmptyString(ws.EnvID, coreprojects.EnvLocalID), Kind: coreprojects.EnvKindLocal}
+		if distro, isWSL := coreprojects.ParseWSLEnvID(env.ID); isWSL {
+			env.Kind = coreprojects.EnvKindWSL
+			env.WSLDistro = distro
+		}
+	}
+	return ws, env, true
+}
+
+func (sh *Shell) syncActiveWorkspaceFromBinding(b tabWorkspaceBinding, sessionID string) {
+	if sh.wb == nil || sh.wb.projectsState == nil {
+		return
+	}
+	if b.WorkspaceID != "" {
+		sh.wb.projectsState.SetActiveWorkspace(b.WorkspaceID)
+	}
+	sh.wb.projectsState.SetActiveChatSession(sessionID)
+	if ws, env, ok := sh.lookupWorkspaceEnv(b.WorkspaceID); ok {
+		sh.syncWorkspaceContext(ws, env)
+	}
+}
+
+func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment) {
+	if sh.wb == nil || strings.TrimSpace(ws.Path) == "" {
+		return
+	}
+	switch env.Kind {
+	case coreprojects.EnvKindSSH:
+		if sh.wb.projectsState != nil {
+			sh.wb.projectsState.Notice.Set(
+				fmt.Sprintf("SSH workspace (%s): %s", projects.EnvBadgeLabel(env), ws.Path),
+			)
+		}
+	case coreprojects.EnvKindWSL:
+		distro := env.WSLDistro
+		if distro == "" {
+			distro, _ = coreprojects.ParseWSLEnvID(ws.EnvID)
+		}
+		if distro != "" {
+			if unc, err := mapWSLPathToUNC(distro, ws.Path); err == nil {
+				_ = sh.wb.filesModel.SetRoot(context.Background(), unc)
+			}
+		}
+	default:
+		_ = sh.SetWorkspaceRoot(context.Background(), ws.Path)
+		if sh.usesLiveLocalWorkspace() {
+			sh.refreshGitAsync(ws.Path, "")
+		}
+	}
+}
+
+func (sh *Shell) buildWorkspaceTerminalSpec(
+	ws rpcv1.Workspace,
+	env rpcv1.Environment,
+) (termcontract.SessionLaunchSpec, error) {
+	switch env.Kind {
+	case coreprojects.EnvKindWSL:
+		distro := env.WSLDistro
+		if distro == "" {
+			distro, _ = coreprojects.ParseWSLEnvID(ws.EnvID)
+		}
+		return termcontract.SessionLaunchSpec{
+			Host:      termcontract.HostWSL,
+			WSLDistro: distro,
+			CWD:       ws.Path,
+		}, nil
+	case coreprojects.EnvKindSSH:
+		if env.SSHConfig == nil {
+			return termcontract.SessionLaunchSpec{}, fmt.Errorf("desktop: ssh environment %q missing ssh_config", env.ID)
+		}
+		cfg := *env.SSHConfig
+		var extra []string
+		if strings.TrimSpace(cfg.ProxyJump) != "" {
+			extra = append(extra, "-J", strings.TrimSpace(cfg.ProxyJump))
+		}
+		if strings.TrimSpace(cfg.ConfigFile) != "" {
+			extra = append(extra, "-F", strings.TrimSpace(cfg.ConfigFile))
+		}
+		for _, opt := range cfg.SSHOptions {
+			if trimmed := strings.TrimSpace(opt); trimmed != "" {
+				extra = append(extra, "-o", trimmed)
+			}
+		}
+		return termcontract.SessionLaunchSpec{
+			Host: termcontract.HostLocal,
+			SSH: &termcontract.SSHSpec{
+				Host:         cfg.Host,
+				User:         cfg.User,
+				Port:         cfg.Port,
+				IdentityFile: cfg.IdentityFile,
+				RemoteDir:    ws.Path,
+				ExtraArgs:    extra,
+			},
+		}, nil
+	default:
+		spec := sh.defaultLaunchSpec()
+		if clean := strings.TrimSpace(ws.Path); clean != "" {
+			spec.CWD = clean
+		}
+		return spec, nil
+	}
+}
+
+func (sh *Shell) setTerminalTabBinding(tabID string, b tabWorkspaceBinding) {
+	cleanID := strings.TrimSpace(tabID)
+	if cleanID == "" {
+		return
+	}
+	sh.mu.Lock()
+	if sh.tabWorkspace == nil {
+		sh.tabWorkspace = make(map[string]tabWorkspaceBinding)
+	}
+	sh.tabWorkspace[cleanID] = b
+	sh.mu.Unlock()
+}
+
+func (sh *Shell) terminalTabBinding(tabID string) (tabWorkspaceBinding, bool) {
+	sh.mu.RLock()
+	b, ok := sh.tabWorkspace[strings.TrimSpace(tabID)]
+	sh.mu.RUnlock()
+	return b, ok
+}
+
+func (sh *Shell) deleteTerminalTabBinding(tabID string) {
+	sh.mu.Lock()
+	delete(sh.tabWorkspace, strings.TrimSpace(tabID))
+	sh.mu.Unlock()
+}
+
+func (sh *Shell) setChatSessionBinding(sessionID string, b tabWorkspaceBinding) {
+	cleanID := strings.TrimSpace(sessionID)
+	if cleanID == "" {
+		return
+	}
+	sh.mu.Lock()
+	if sh.chatBindings == nil {
+		sh.chatBindings = make(map[string]tabWorkspaceBinding)
+	}
+	sh.chatBindings[cleanID] = b
+	sh.mu.Unlock()
+}
+
+func (sh *Shell) chatSessionBinding(sessionID string) (tabWorkspaceBinding, bool) {
+	sh.mu.RLock()
+	b, ok := sh.chatBindings[strings.TrimSpace(sessionID)]
+	sh.mu.RUnlock()
+	return b, ok
+}
+
+func (sh *Shell) deleteChatSessionBinding(sessionID string) {
+	sh.mu.Lock()
+	delete(sh.chatBindings, strings.TrimSpace(sessionID))
+	sh.mu.Unlock()
+}
+
+func (sh *Shell) findTerminalTabForWorkspace(workspaceID string) (string, bool) {
+	if sh.workspace == nil || strings.TrimSpace(workspaceID) == "" {
+		return "", false
+	}
+	tabs := sh.workspace.Tabs()
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	for _, tab := range tabs {
+		if b, ok := sh.tabWorkspace[tab.ID]; ok && b.WorkspaceID == workspaceID {
+			return tab.ID, true
+		}
+	}
+	return "", false
+}
+
+func (sh *Shell) findChatTabForWorkspace(workspaceID string) (string, bool) {
+	if sh.chatTabs == nil || strings.TrimSpace(workspaceID) == "" {
+		return "", false
+	}
+	for _, entry := range sh.chatTabs.Peek() {
+		if entry.WorkspaceID == workspaceID {
+			return entry.ID, true
+		}
+	}
+	return "", false
+}
+
+func clusterTabsByProject(tabs []kit.TabItem) []kit.TabItem {
+	if len(tabs) <= 1 {
+		return tabs
+	}
+	ungrouped := make([]kit.TabItem, 0, len(tabs))
+	groupOrder := make([]string, 0, 4)
+	byGroup := make(map[string][]kit.TabItem)
+	for _, tab := range tabs {
+		if strings.TrimSpace(tab.GroupID) == "" {
+			ungrouped = append(ungrouped, tab)
+			continue
+		}
+		if _, seen := byGroup[tab.GroupID]; !seen {
+			groupOrder = append(groupOrder, tab.GroupID)
+		}
+		byGroup[tab.GroupID] = append(byGroup[tab.GroupID], tab)
+	}
+	if len(groupOrder) == 0 {
+		return tabs
+	}
+	out := make([]kit.TabItem, 0, len(tabs))
+	out = append(out, ungrouped...)
+	for _, gid := range groupOrder {
+		out = append(out, byGroup[gid]...)
+	}
+	return out
+}
+
+func workspaceChatTitle(proj rpcv1.Project, ws rpcv1.Workspace, agent string) string {
+	wsName := strings.TrimSpace(ws.DisplayName)
+	if wsName == "" {
+		wsName = strings.TrimSpace(ws.Branch)
+	}
+	if wsName == "" {
+		wsName = projects.CompactPathTail(ws.Path)
+	}
+	prefix := strings.TrimSpace(proj.DisplayName)
+	if prefix != "" && wsName != "" && !strings.EqualFold(prefix, wsName) {
+		return prefix + " · " + wsName
+	}
+	if wsName != "" {
+		return wsName
+	}
+	if prefix != "" {
+		return prefix
+	}
+	return chatui.AgentDisplayName(agent)
+}
+
+func normalizeChatAgentID(harness string) string {
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "antigravity":
+		return "agy"
+	default:
+		return strings.ToLower(strings.TrimSpace(harness))
+	}
+}
+
+func harnessCLICommand(harness string) string {
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "codex":
+		return "codex"
+	case "pi":
+		return "pi"
+	case "claude":
+		return "claude"
+	case "agy", "antigravity":
+		return "agy"
+	case "opencode":
+		return "opencode"
+	case "gemini":
+		return "gemini"
+	default:
+		return ""
+	}
+}

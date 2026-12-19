@@ -11,8 +11,9 @@ import (
 )
 
 type SidebarProps struct {
-	Tokens kit.Tokens
-	Module *Module
+	Tokens     kit.Tokens
+	Module     *Module
+	OnCollapse func()
 }
 
 // SidebarView renders the nested Bot -> Chats / Local Groups -> Workers tree
@@ -34,12 +35,31 @@ func SidebarView(props SidebarProps) ui.Element {
 
 	root.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			icons.Render(icons.Agent, 14)
-			ui.Text("Bots").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			if props.OnCollapse != nil {
+				ui.ButtonBase().Label("Collapse Bots").OnClick(props.OnCollapse).Style(
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(2, 4),
+					s.Radius(float32(t.Ruler.ControlRadius)),
+					s.Hover(s.Background(kit.Color(p.Surface2))),
+					s.Cursor(s.CursorPointer),
+				).Children(func() {
+					icons.Render(icons.ChevronDown, 12)
+					icons.Render(icons.Agent, 14)
+					ui.Text("Bots").Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				})
+			} else {
+				icons.Render(icons.Agent, 14)
+				ui.Text("Bots").Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+			}
 			ui.Spacer()
 			actionChip(t, "Digest", "Open Chief of Staff", chipNeutral, func() {
 				mod.State.ChiefOfStaffOpen.Set(true)

@@ -134,6 +134,8 @@ type ADEHost struct {
 	chatDecoders        map[string]*journal.TextAppendDecoder
 	chatResyncInFlight  map[string]bool
 	chatApplyMu         sync.Mutex
+	onChatLifecycle     func(sessionID string)
+	projectsActive      bool
 	botsMod             *botsui.Module
 	botsEnabled         bool
 	botsDaemonSuspended bool
@@ -535,6 +537,24 @@ func (h *ADEHost) BotsEnabled() bool {
 	return h.botsEnabled
 }
 
+// ActivateProjects marks the headless projects RPC surface as active so
+// on-demand EnsureDaemonRunning stays enabled until DeactivateAllOptional.
+func (h *ADEHost) ActivateProjects() {
+	h.mu.Lock()
+	if !h.closed {
+		h.projectsActive = true
+	}
+	h.mu.Unlock()
+}
+
+// SetChatLifecycleHook registers a callback invoked when a streamed chat event
+// signals a turn, approval, or failure lifecycle transition.
+func (h *ADEHost) SetChatLifecycleHook(fn func(sessionID string)) {
+	h.mu.Lock()
+	h.onChatLifecycle = fn
+	h.mu.Unlock()
+}
+
 // DisableBots suspends the remote bot runtime via IPC (if connected), unmounts
 // the Bots UI module, shuts down and disconnects the daemon when no chat
 // sessions remain, and preserves all disk data.
@@ -547,7 +567,7 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 	h.botsMod = nil
 	h.botsEnabled = false
 	h.botsToggleGen++
-	shouldStopDaemon := len(h.chatSessions) == 0
+	shouldStopDaemon := len(h.chatSessions) == 0 && !h.projectsActive
 	var flightCancel context.CancelFunc
 	var client *ipc.Client
 	var proc io.Closer
@@ -723,6 +743,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	botsMod := h.botsMod
 	h.botsMod = nil
 	h.botsEnabled = false
+	h.projectsActive = false
 	h.clearChatMapsLocked()
 	keepAlive := respectKeepDaemonAlive && h.keepDaemonAlive && wasBots
 	client, proc := h.detachDaemonLocked(keepAlive)

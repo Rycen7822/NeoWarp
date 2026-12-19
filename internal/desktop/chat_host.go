@@ -19,9 +19,13 @@ import (
 const chatTabPrefix = "chat:"
 
 type chatTabEntry struct {
-	ID        string
-	SessionID string
-	Title     string
+	ID           string
+	SessionID    string
+	Title        string
+	ProjectID    string
+	WorkspaceID  string
+	EnvID        string
+	WorkspaceDir string
 }
 
 // ActiveChatTabID returns the active native Chat tab ID ("chat:<id>") or empty.
@@ -95,13 +99,22 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 	if sh.chatTabs == nil || strings.TrimSpace(tabID) == "" {
 		return false
 	}
-	if _, _, ok := findChatTab(sh.chatTabs.Peek(), tabID); !ok {
+	entry, _, ok := findChatTab(sh.chatTabs.Peek(), tabID)
+	if !ok {
 		return false
 	}
 	sh.settingsState.Active.Set(false)
 	sh.activeChatTab.Set(tabID)
 	if sh.workspace != nil {
 		sh.workspace.DetachActiveTab()
+	}
+	if entry.WorkspaceID != "" {
+		sh.syncActiveWorkspaceFromBinding(tabWorkspaceBinding{
+			ProjectID:    entry.ProjectID,
+			WorkspaceID:  entry.WorkspaceID,
+			EnvID:        entry.EnvID,
+			WorkspaceDir: entry.WorkspaceDir,
+		}, entry.SessionID)
 	}
 	sh.bumpTabs()
 	return true
@@ -149,6 +162,7 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 		sh.reattachActiveTerminalTab()
 	}
 	sh.releaseChatSessionIfUnused(removed.SessionID)
+	sh.deleteChatSessionBinding(removed.SessionID)
 	sh.bumpTabs()
 	if wasActive {
 		sh.postUI(sh.focusActiveTerminal)

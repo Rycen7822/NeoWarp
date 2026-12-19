@@ -176,6 +176,8 @@ type Shell struct {
 	chatTabs         *ui.Signal[[]chatTabEntry]
 	activeChatTab    *ui.Signal[string]
 	splitChatID      string
+	tabWorkspace     map[string]tabWorkspaceBinding
+	chatBindings     map[string]tabWorkspaceBinding
 	botsEnabledSig   *ui.Signal[bool]
 	botsRev          *ui.Signal[uint64]
 	chatSeq          atomic.Uint64
@@ -1005,6 +1007,9 @@ func (sh *Shell) SelectTab(tabID string) error {
 	if err := sh.workspace.SelectTab(tabID); err != nil {
 		return err
 	}
+	if b, ok := sh.terminalTabBinding(tabID); ok {
+		sh.syncActiveWorkspaceFromBinding(b, "")
+	}
 	sh.syncActiveTabMetadata()
 	sh.postUI(sh.focusActiveTerminal)
 	return nil
@@ -1018,6 +1023,7 @@ func (sh *Shell) CloseTab(tabID string) error {
 	if err := sh.workspace.CloseTab(tabID); err != nil {
 		return err
 	}
+	sh.deleteTerminalTabBinding(tabID)
 	sh.syncActiveTabMetadata()
 	sh.postUI(sh.focusActiveTerminal)
 	return nil
@@ -1180,6 +1186,7 @@ var shellShortcuts = []shellShortcut{
 	{ui.Cmd, ui.KeyMinus, func(sh *Shell) { sh.adjustTerminalFontSize(-1) }},
 	{ui.Cmd, ui.Key0, (*Shell).resetTerminalFontSize},
 	{ui.Cmd | ui.Shift, ui.KeyJ, func(sh *Shell) { sh.ToggleTerminalChatCover() }},
+	{ui.Cmd | ui.Shift, ui.KeyN, func(sh *Shell) { sh.OpenNewWorkspaceDialog("", "") }},
 }
 
 func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
@@ -1999,6 +2006,23 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	_ = sh.tabsRev.Get()
 	settingsOpen := sh.settingsState.Open.Get()
 	chatEntries := sh.chatTabs.Get()
+	projectByID := make(map[string]struct{ name, color string })
+	if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsState.Catalog != nil {
+		snap := sh.wb.projectsState.Catalog.Get()
+		for _, p := range snap.Projects {
+			projectByID[p.ID] = struct{ name, color string }{name: p.DisplayName, color: p.BadgeColor}
+		}
+	}
+	groupForProject := func(projectID string) (string, string, string) {
+		if projectID == "" {
+			return "", "", ""
+		}
+		if meta, ok := projectByID[projectID]; ok {
+			return projectID, meta.name, meta.color
+		}
+		return projectID, "", ""
+	}
+
 	var items []kit.TabItem
 	if sh.workspace == nil {
 		items = []kit.TabItem{{
@@ -2014,20 +2038,32 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			if isGenericShellTitle(title) {
 				title = sh.fallbackTabTitle(i, tab.CWD)
 			}
+			var gid, glabel, gcolor string
+			if b, ok := sh.terminalTabBinding(tab.ID); ok && b.ProjectID != "" {
+				gid, glabel, gcolor = groupForProject(b.ProjectID)
+			}
 			items = append(items, kit.TabItem{
-				ID:       tab.ID,
-				Title:    title,
-				Closable: len(raw) > 1,
+				ID:         tab.ID,
+				Title:      title,
+				Closable:   len(raw) > 1,
+				GroupID:    gid,
+				GroupLabel: glabel,
+				GroupColor: gcolor,
 			})
 		}
 	}
 	for _, c := range chatEntries {
+		gid, glabel, gcolor := groupForProject(c.ProjectID)
 		items = append(items, kit.TabItem{
-			ID:       c.ID,
-			Title:    c.Title,
-			Closable: true,
+			ID:         c.ID,
+			Title:      c.Title,
+			Closable:   true,
+			GroupID:    gid,
+			GroupLabel: glabel,
+			GroupColor: gcolor,
 		})
 	}
+	items = clusterTabsByProject(items)
 	if settingsOpen {
 		items = append(items, kit.TabItem{
 			ID:       settingsui.TabID,
@@ -2260,7 +2296,7 @@ func (sh *Shell) shortcutFor(action string) string {
 }
 
 func (sh *Shell) commandItems() []kit.CommandItem {
-	return []kit.CommandItem{
+	items := []kit.CommandItem{
 		{
 			ID:       config.ActionNewTab,
 			Title:    sh.tr.T(i18n.KeyTabsNew),
@@ -2434,7 +2470,49 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "locale language chinese zh 语言 中文",
 		},
+		{
+			ID:       "project.new_workspace",
+			Title:    sh.st("New Workspace", "新建工作区"),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryProjects),
+			Keywords: "workspace worktree project new create 工作区 项目",
+			Shortcut: "Ctrl+Shift+N",
+		},
+		{
+			ID:       "project.add",
+			Title:    sh.st("Add Project", "添加项目"),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryProjects),
+			Keywords: "project repo folder clone add 项目 仓库",
+		},
 	}
+	if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsState.Catalog != nil {
+		snap := sh.wb.projectsState.Catalog.Peek()
+		projNames := make(map[string]string, len(snap.Projects))
+		for _, p := range snap.Projects {
+			projNames[p.ID] = p.DisplayName
+		}
+		for _, ws := range snap.Workspaces {
+			if ws.ArchivedAt != nil && strings.TrimSpace(*ws.ArchivedAt) != "" {
+				continue
+			}
+			pName := projNames[ws.ProjectID]
+			wsLabel := firstNonEmptyString(ws.DisplayName, ws.Branch, ws.Path)
+			items = append(items, kit.CommandItem{
+				ID:       "jump.workspace:" + ws.ProjectID + ":" + ws.ID,
+				Title:    pName + " / " + wsLabel,
+				Subtitle: sh.st("Workspace", "工作区") + " · " + ws.EnvID,
+				Keywords: strings.Join([]string{pName, ws.Branch, ws.DisplayName, ws.Path, ws.EnvID}, " "),
+			})
+			for _, cs := range ws.ChatSessions {
+				items = append(items, kit.CommandItem{
+					ID:       "jump.chat:" + ws.ProjectID + ":" + ws.ID + ":" + cs.SessionID,
+					Title:    firstNonEmptyString(cs.Title, cs.Agent),
+					Subtitle: pName + " / " + wsLabel + " · " + cs.Agent,
+					Keywords: strings.Join([]string{pName, wsLabel, cs.Title, cs.Agent, cs.Status}, " "),
+				})
+			}
+		}
+	}
+	return items
 }
 
 func (sh *Shell) executeCommand(item kit.CommandItem) {
@@ -2520,6 +2598,21 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	case "locale.zh-CN":
 		sh.SetLocale(config.LocaleZhCN)
 		sh.postUI(sh.focusActiveTerminal)
+	case "project.new_workspace":
+		sh.OpenNewWorkspaceDialog("", "")
+	case "project.add":
+		sh.OpenAddProjectDialog("", "", "")
+	default:
+		if rest, ok := strings.CutPrefix(item.ID, "jump.workspace:"); ok {
+			if pid, wid, split := strings.Cut(rest, ":"); split {
+				sh.activateProjectWorkspace(pid, wid)
+			}
+		} else if rest, ok := strings.CutPrefix(item.ID, "jump.chat:"); ok {
+			parts := strings.SplitN(rest, ":", 3)
+			if len(parts) == 3 {
+				sh.activateWorkspaceChatSession(parts[0], parts[1], parts[2])
+			}
+		}
 	}
 }
 
