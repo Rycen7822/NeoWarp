@@ -5,13 +5,23 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+const controlHeight float32 = 34
+
 type selectOption struct {
 	value string
 	label string
+}
+
+func controlSurfaceColors(p theme.DerivedPalette) (bg, hoverBg s.Color) {
+	if p.Raw.IsLight {
+		return kit.Color(p.Raw.Background), kit.Color(p.Surface1)
+	}
+	return kit.Color(p.Surface1), kit.Color(p.Surface2)
 }
 
 func renderSelect(
@@ -25,7 +35,8 @@ func renderSelect(
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius)
+	rad := float32(r.ControlRadius) + 2
+	bg, hoverBg := controlSurfaceColors(p)
 
 	display := currentVal
 	for _, opt := range options {
@@ -39,95 +50,126 @@ func renderSelect(
 	sel := ui.SelectBase(sig)
 	sel.Trigger.Label(label).Style(
 		s.Width(width),
-		s.Height(40),
-		s.Padding(0, 12),
+		s.Height(controlHeight),
+		s.Padding(0, 10, 0, 12),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Gap(10),
+		s.Gap(8),
 		s.Radius(rad),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(bg),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
-		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Hover(s.Background(hoverBg)),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Text(display).Style(
 			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.SingleLine(true),
 			s.Grow(1),
 			s.MinWidth(0),
 		)
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.ChevronDown, float32(r.IconGlyphSize)-4)
+			icons.Render(icons.ChevronDown, 12)
 		})
 	})
 
 	sel.Popup(func(panel ui.Element) {
 		stylePopupPanel(panel, tokens, width)
+		_, itemHover := popupSurfaceColors(p)
 		for _, opt := range options {
 			ov := opt.value
 			ol := opt.label
-			sel.Item(ov).Label(ol).OnClick(func() {
+			selected := ov == currentVal
+			sel.Item(ov).Label(ol).FocusRing(false).OnClick(func() {
 				if onChange != nil && ov != currentVal {
 					onChange(ov)
 				}
 			}).Style(
-				popupItemStyle(tokens, s.Focused(s.Background(kit.Color(p.Surface2)))),
+				popupItemStyle(tokens, selected, s.Focused(s.Background(itemHover))),
 			).Children(func() {
-				renderPopupItemContent(tokens, ol, ov == currentVal)
+				renderPopupItemContent(tokens, ol, selected)
 			})
 		}
 	})
 }
 
+func popupSurfaceColors(p theme.DerivedPalette) (panelBg, itemHover s.Color) {
+	if p.Raw.IsLight {
+		return kit.Color(p.UIElevatedSurface()), kit.Color(p.Surface2)
+	}
+	return kit.Color(p.UIElevatedSurface()), kit.Color(p.Surface3)
+}
+
 func stylePopupPanel(panel ui.Element, tokens kit.Tokens, width float32) {
 	p := tokens.Palette
 	r := tokens.Ruler
+	panelBg, _ := popupSurfaceColors(p)
 	panel.Style(
 		s.MinWidth(width),
-		s.MaxWidth(max(width+100, 380)),
-		s.MaxHeight(340),
+		s.MaxWidth(max(width+100, 360)),
+		s.MaxHeight(320),
 		s.Overflow(s.Scroll),
-		s.Padding(6),
-		s.Gap(3),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
+		s.Padding(5),
+		s.Gap(2),
+		s.Radius(float32(r.PanelRadius)+2),
+		s.Background(panelBg),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.BorderColor(kit.Color(p.UIPopoverBorder())),
+		kit.PopoverShadow(p),
 	)
 }
 
-func popupItemStyle(tokens kit.Tokens, activeAttr s.Attr) s.Attr {
+func popupItemStyle(tokens kit.Tokens, selected bool, activeAttr s.Attr) s.Attr {
 	p := tokens.Palette
+	_, itemHover := popupSurfaceColors(p)
+	restBg := s.Transparent
+	if selected {
+		if p.Raw.IsLight {
+			restBg = kit.Color(p.Surface1)
+		} else {
+			restBg = kit.Color(p.Surface3).Alpha(0.65)
+		}
+	}
 	return s.Of(
 		s.Width(s.Fill),
-		s.MinHeight(36),
-		s.Padding(6, 12),
+		s.MinHeight(32),
+		s.Padding(5, 10),
 		s.Align(s.Center),
-		s.Gap(10),
+		s.Gap(8),
 		s.Radius(float32(tokens.Ruler.ControlRadius)),
+		s.Background(restBg),
 		s.Cursor(s.CursorPointer),
 		activeAttr,
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Hover(s.Background(itemHover)),
 	)
 }
 
 func renderPopupItemContent(tokens kit.Tokens, label string, selected bool) {
 	p := tokens.Palette
-	check := ""
-	if selected {
-		check = "\u2713"
-	}
-	ui.Text(check).Style(
-		s.Width(16),
+	ui.Box().Style(
+		s.Width(14),
+		s.Height(14),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.TextColor(kit.AccentFill(p)),
 		s.NoShrink(true),
-		kit.ApplyUIFont(tokens.UIFont),
-		s.TextColor(kit.Color(p.Raw.Accent)),
-	)
+	).Children(func() {
+		if selected {
+			icons.Render(icons.Check, 13)
+		}
+	})
+	weight := s.Regular
+	if selected {
+		weight = s.Medium
+	}
 	ui.Text(label).Style(
 		kit.ApplyUIFont(tokens.UIFont),
+		s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+		s.FontWeight(weight),
 		s.TextColor(kit.Color(p.TextMain)),
 		s.SingleLine(true),
 	)
@@ -145,29 +187,33 @@ func renderFontCombobox(
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius)
+	rad := float32(r.ControlRadius) + 2
+	bg, hoverBg := controlSurfaceColors(p)
 
 	textSig := ui.NewSignal(currentDisplay)
 	ui.Box().Style(
 		s.Position(s.Relative),
 		s.Width(width),
-		s.Height(40),
+		s.Height(controlHeight),
 		s.NoShrink(true),
 	).Children(func() {
 		cb := ui.ComboboxBase(textSig)
 		cb.Input.
 			AutoComplete(ui.AutoCompleteList).
 			Label(label).
+			FocusRing(false).
 			Style(
 				s.Width(width),
-				s.Height(40),
-				s.Padding(0, 32, 0, 12),
+				s.Height(controlHeight),
+				s.Padding(0, 30, 0, 12),
 				s.Radius(rad),
 				kit.ApplyUIFont(tokens.UIFont),
-				s.Background(kit.Color(p.Raw.Background)),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.Background(bg),
 				s.BorderWidth(sep),
 				s.BorderColor(kit.Color(p.Outline)),
-				s.Hover(s.Background(kit.Color(p.Surface1))),
+				s.Hover(s.Background(hoverBg)),
+				s.Focused(s.BorderColor(kit.AccentFill(p))),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 		cb.Input.OnFocus(func(on bool) {
@@ -181,39 +227,42 @@ func renderFontCombobox(
 		})
 		cb.Popup(func(panel ui.Element) {
 			stylePopupPanel(panel, tokens, width)
+			_, itemHover := popupSurfaceColors(p)
 			matches := func() []string {
 				return FilterFontOptions(optionsFn(), cb.Filter())
 			}
 			ui.For(matches, func(v string) string { return v }, func(opt string) {
 				val := opt
-				cb.Item(val).Label(val).OnClick(func() {
+				selected := val == currentDisplay
+				cb.Item(val).Label(val).FocusRing(false).OnClick(func() {
 					if onChange != nil && val != currentDisplay {
 						onChange(val)
 					}
 				}).Style(
-					popupItemStyle(tokens, s.Checked(s.Background(kit.Color(p.Surface2)))),
+					popupItemStyle(tokens, selected, s.Checked(s.Background(itemHover))),
 				).Children(func() {
-					renderPopupItemContent(tokens, val, val == currentDisplay)
+					renderPopupItemContent(tokens, val, selected)
 				})
 			})
 			cb.Empty(func() {
 				ui.Text(emptyLabel).Style(
-					s.Padding(8, 12),
+					s.Padding(10, 12),
 					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
 		})
 		ui.Box().IgnoreInput(true).Style(
 			s.Position(s.Absolute),
-			s.Right(11),
+			s.Right(10),
 			s.Top(0),
 			s.Bottom(0),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.TextColor(kit.Color(p.TextSub)),
 		).Children(func() {
-			icons.Render(icons.ChevronDown, float32(r.IconGlyphSize)-4)
+			icons.Render(icons.ChevronDown, 12)
 		})
 	})
 }
@@ -245,42 +294,40 @@ func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func(
 	boxBg := s.Transparent
 	boxBorder := kit.Color(p.TextSub)
 	if checked {
-		boxBg = kit.Color(p.Raw.Accent)
-		boxBorder = kit.Color(p.Raw.Accent)
+		boxBg = kit.AccentFill(p)
+		boxBorder = boxBg
 	}
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
 		s.Align(s.Center),
-		s.Gap(10),
+		s.Gap(8),
 		s.Padding(4, 6),
 		s.Radius(rad),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(s.Transparent),
 		s.Background(s.Transparent),
 		s.Hover(s.Background(kit.Color(p.Surface1))),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(
-			s.Size(19),
+			s.Size(18),
 			s.Radius(4),
 			s.BorderWidth(1.5),
 			s.BorderColor(boxBorder),
 			s.Background(boxBg),
+			s.TextColor(kit.AccentOnFill(p)),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.NoShrink(true),
 		).Children(func() {
 			if checked {
-				ui.Text("\u2713").Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(13),
-					s.FontWeight(s.Bold),
-					s.TextColor(kit.Color(p.Raw.Background)),
-					s.NoWrap(true),
-				)
+				icons.Render(icons.Check, 12)
 			}
 		})
 		ui.Text(label).Style(
 			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(max(tokens.UIFont.Size-1, 12)),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.NoWrap(true),
 		)

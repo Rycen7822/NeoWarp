@@ -5,6 +5,12 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestBuildExternalURLOpenSpecValidation(t *testing.T) {
@@ -104,5 +110,249 @@ func TestNoHardcodedRGBHexInSettings(t *testing.T) {
 	}
 	if scanned == 0 {
 		t.Fatal("expected at least one non-test .go file in internal/desktop/settings")
+	}
+}
+
+func TestSplitShortcutChord(t *testing.T) {
+	cases := []struct {
+		chord string
+		want  []string
+	}{
+		{chord: "", want: nil},
+		{chord: "   ", want: nil},
+		{chord: "Ctrl+Shift+T", want: []string{"Ctrl", "Shift", "T"}},
+		{chord: "Ctrl+,", want: []string{"Ctrl", ","}},
+		{chord: "Ctrl++", want: []string{"Ctrl", "+"}},
+		{chord: "+", want: []string{"+"}},
+	}
+	for _, tc := range cases {
+		got := splitShortcutChord(tc.chord)
+		if len(got) != len(tc.want) {
+			t.Fatalf("splitShortcutChord(%q) = %v, want %v", tc.chord, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("splitShortcutChord(%q)[%d] = %q, want %q", tc.chord, i, got[i], tc.want[i])
+			}
+		}
+	}
+}
+
+type fakeSettingsHost struct {
+	tr         *i18n.Translator
+	st         config.Settings
+	km         *config.Keymap
+	lastAction string
+	lastChord  string
+	opacity    int
+}
+
+func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
+func (h *fakeSettingsHost) Snapshot() Snapshot {
+	return Snapshot{
+		Settings:     h.st,
+		ThemeID:      theme.CampbellThemeID,
+		ThemeName:    "Windows Terminal Campbell",
+		UIFont:       kit.NormalizeUIFont(h.st.UIFont),
+		TerminalFont: kit.NormalizeTerminalFont(h.st.TerminalFont),
+		Keymap:       h.km,
+	}
+}
+func (h *fakeSettingsHost) OpenSettingsFile()                 {}
+func (h *fakeSettingsHost) CloseSettings()                    {}
+func (h *fakeSettingsHost) SetLocale(config.Locale)           {}
+func (h *fakeSettingsHost) ToggleSyncThemeWithOS()            {}
+func (h *fakeSettingsHost) SetLightTheme(config.ThemeRef)     {}
+func (h *fakeSettingsHost) SetDarkTheme(config.ThemeRef)      {}
+func (h *fakeSettingsHost) SetTheme(config.ThemeRef) error    { return nil }
+func (h *fakeSettingsHost) ApplyCustomThemePath(string) error { return nil }
+func (h *fakeSettingsHost) ToggleConfirmBeforeClosing()       {}
+func (h *fakeSettingsHost) ToggleOpenWindowsAtCustomSize()    {}
+func (h *fakeSettingsHost) AdjustCustomWindowCols(int)        {}
+func (h *fakeSettingsHost) AdjustCustomWindowRows(int)        {}
+func (h *fakeSettingsHost) AdjustWindowOpacity(delta int) {
+	h.opacity = ClampWindowOpacity(h.opacity + delta)
+}
+func (h *fakeSettingsHost) SetWindowOpacity(next int)             { h.opacity = ClampWindowOpacity(next) }
+func (h *fakeSettingsHost) SetUIZoomPercent(int)                  {}
+func (h *fakeSettingsHost) ResetUIZoom()                          {}
+func (h *fakeSettingsHost) SetInputMode(config.InputMode)         {}
+func (h *fakeSettingsHost) SetInputPosition(config.InputPosition) {}
+func (h *fakeSettingsHost) ToggleDimInactivePanes()               {}
+func (h *fakeSettingsHost) ToggleFocusFollowsMouse()              {}
+func (h *fakeSettingsHost) AvailableFontFamilies(bool) []string   { return []string{"Hack"} }
+func (h *fakeSettingsHost) SetUIFontFamily(string)                {}
+func (h *fakeSettingsHost) AdjustUIFontSize(float32)              {}
+func (h *fakeSettingsHost) SetTerminalFontFamily(string)          {}
+func (h *fakeSettingsHost) SetTerminalFontWeight(int)             {}
+func (h *fakeSettingsHost) AdjustTerminalFontSize(float32)        {}
+func (h *fakeSettingsHost) ResetTerminalFontSize()                {}
+func (h *fakeSettingsHost) AdjustTerminalLineHeight(float32)      {}
+func (h *fakeSettingsHost) ResetTerminalLineHeight()              {}
+func (h *fakeSettingsHost) SetMinimumContrast(float32)            {}
+func (h *fakeSettingsHost) ToggleTerminalFontLigatures()          {}
+func (h *fakeSettingsHost) SetCursorType(config.CursorStyle)      {}
+func (h *fakeSettingsHost) ToggleCursorBlink()                    {}
+func (h *fakeSettingsHost) ToggleShowTabIndicators()              {}
+func (h *fakeSettingsHost) SetTabClosePosition(config.TabClosePosition) {
+}
+func (h *fakeSettingsHost) SetNewTabPlacement(config.NewTabPlacement) {}
+func (h *fakeSettingsHost) SetTerminalPadding(int)                    {}
+func (h *fakeSettingsHost) ToggleOpenFilesExternally()                {}
+func (h *fakeSettingsHost) SetEditorLineNumbers(config.EditorLineNumbers) {
+}
+func (h *fakeSettingsHost) TogglePreviewWordWrap()                  {}
+func (h *fakeSettingsHost) ToggleReviewWordWrap()                   {}
+func (h *fakeSettingsHost) SetReviewDiffLayout(config.DiffLayout)   {}
+func (h *fakeSettingsHost) SetAutoCollapseDiffLines(int)            {}
+func (h *fakeSettingsHost) ToggleRestoreSessionOnStartup()          {}
+func (h *fakeSettingsHost) AdjustScrollMultiplier(float32)          {}
+func (h *fakeSettingsHost) SetScrollbackMiB(int)                    {}
+func (h *fakeSettingsHost) SetStartupShell(string)                  {}
+func (h *fakeSettingsHost) ApplyCustomShellPath(string)             {}
+func (h *fakeSettingsHost) SetWorkingDirMode(config.WorkingDirMode) {}
+func (h *fakeSettingsHost) ApplyCustomWorkingDir(string)            {}
+func (h *fakeSettingsHost) ToggleUndoCloseEnabled()                 {}
+func (h *fakeSettingsHost) AdjustUndoCloseMax(int)                  {}
+func (h *fakeSettingsHost) ToggleShellIntegration()                 {}
+func (h *fakeSettingsHost) ToggleOptionAsAlt()                      {}
+func (h *fakeSettingsHost) ToggleMiddleClickPaste()                 {}
+func (h *fakeSettingsHost) SetRightClickAction(config.RightClickAction) {
+}
+func (h *fakeSettingsHost) ToggleCopyOnSelect()                       {}
+func (h *fakeSettingsHost) SetClipboardPolicy(config.ClipboardPolicy) {}
+func (h *fakeSettingsHost) ToggleShowExitMessage()                    {}
+func (h *fakeSettingsHost) SetGraphicsBackend(config.GraphicsBackend) {
+}
+func (h *fakeSettingsHost) TogglePreferLowPowerGPU() {}
+func (h *fakeSettingsHost) UpdateKeybinding(action, rawChord string) error {
+	h.lastAction = action
+	h.lastChord = rawChord
+	return nil
+}
+func (h *fakeSettingsHost) ResetKeybinding(string)          {}
+func (h *fakeSettingsHost) ResetAllKeybindings()            {}
+func (h *fakeSettingsHost) SetChatDefaultAgent(string)      {}
+func (h *fakeSettingsHost) ToggleChatQueueFollowUps()       {}
+func (h *fakeSettingsHost) SetChatContentWidth(string)      {}
+func (h *fakeSettingsHost) AdjustChatFontScale(int)         {}
+func (h *fakeSettingsHost) ToggleBotsEnabled()              {}
+func (h *fakeSettingsHost) ToggleBotsKeepDaemonAlive()      {}
+func (h *fakeSettingsHost) ToggleBotsAutoApproveUIActions() {}
+func (h *fakeSettingsHost) ADEDiagnostics() ADEDiagnosticsSummary {
+	return ADEDiagnosticsSummary{BasicModeClean: true}
+}
+func (h *fakeSettingsHost) DeactivateAllOptional()                      {}
+func (h *fakeSettingsHost) OpenDeclarativePane()                        {}
+func (h *fakeSettingsHost) OpenApprovalsPane()                          {}
+func (h *fakeSettingsHost) OpenResearchWorkbench()                      {}
+func (h *fakeSettingsHost) ToggleSecretRedaction()                      {}
+func (h *fakeSettingsHost) AddCustomSecretPattern(string, string) error { return nil }
+func (h *fakeSettingsHost) RemoveCustomSecretPattern(int)               {}
+func (h *fakeSettingsHost) AddRecommendedSecretPatterns()               {}
+func (h *fakeSettingsHost) About() AboutInfo {
+	return AboutInfo{AppVersion: "1.0.0-test", MyGoVersion: "1.0.0-beta.11"}
+}
+func (h *fakeSettingsHost) CopyVersion() {}
+
+func TestSettingsUIKeybindingsSliderAndSearch(t *testing.T) {
+	cfg := config.DefaultSettings()
+	cfg.WindowOpacity = 90
+	km, err := config.NewKeymap(nil)
+	if err != nil {
+		t.Fatalf("NewKeymap: %v", err)
+	}
+	host := &fakeSettingsHost{
+		tr:      i18n.NewTranslator(config.LocaleEN),
+		st:      cfg,
+		km:      km,
+		opacity: 90,
+	}
+	st := NewState(cfg)
+	st.Open.Set(true)
+	st.Active.Set(true)
+
+	for _, th := range []theme.Theme{theme.Campbell(), theme.Light()} {
+		tokens := kit.TokensFromTheme(th, cfg.UIFont, cfg.TerminalFont)
+		tt := ui.NewTester(func() {
+			Render(ViewProps{Tokens: tokens, State: st, Host: host})
+		}, 1280, 900)
+		for _, sec := range []Section{
+			SectionAppearance,
+			SectionCode,
+			SectionFeatures,
+			SectionKeybindings,
+			SectionADE,
+			SectionPrivacy,
+			SectionAbout,
+		} {
+			st.Section.Set(sec)
+			tt.Frame()
+		}
+		tt.Close()
+	}
+
+	tokens := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+	st.Section.Set(SectionAppearance)
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Tokens: tokens, State: st, Host: host})
+	}, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Focus("Window Opacity slider"); err != nil {
+		t.Fatalf("focus opacity slider: %v", err)
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if host.opacity != 85 {
+		t.Fatalf("opacity after KeyLeft = %d, want 85", host.opacity)
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if host.opacity != 90 {
+		t.Fatalf("opacity after KeyRight = %d, want 90", host.opacity)
+	}
+
+	st.Search.Set("zzznomatch")
+	tt.Frame()
+	if !tt.HasText("No matching settings") {
+		t.Fatal("expected empty nav search state")
+	}
+	st.Search.Set("")
+	tt.Frame()
+
+	st.SelectSection(SectionKeybindings)
+	tt.Frame()
+	st.KBSearch.Set("zzznomatch")
+	tt.Frame()
+	if !tt.HasText("No matching shortcuts") {
+		t.Fatal("expected empty shortcut search state")
+	}
+	st.KBSearch.Set("")
+	tt.Frame()
+
+	if err := tt.Click("Edit New tab"); err != nil {
+		t.Fatalf("click Edit New tab: %v", err)
+	}
+	tt.Frame()
+	if st.KBEditAction.Peek() != config.ActionNewTab {
+		t.Fatalf("KBEditAction = %q, want %q", st.KBEditAction.Peek(), config.ActionNewTab)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if st.KBEditAction.Peek() != "" {
+		t.Fatalf("KBEditAction after Escape = %q, want empty", st.KBEditAction.Peek())
+	}
+
+	if err := tt.Click("Edit New tab"); err != nil {
+		t.Fatalf("re-open Edit New tab: %v", err)
+	}
+	tt.Frame()
+	st.KBEditInput.Set("Ctrl+Alt+N")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if host.lastAction != config.ActionNewTab || host.lastChord != "Ctrl+Alt+N" {
+		t.Fatalf("Enter submit = (%q, %q), want (%q, Ctrl+Alt+N)", host.lastAction, host.lastChord, config.ActionNewTab)
 	}
 }

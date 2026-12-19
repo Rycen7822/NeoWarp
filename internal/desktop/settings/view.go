@@ -18,6 +18,7 @@ import (
 
 type navEntry struct {
 	id         Section
+	icon       string
 	label      string
 	labelZh    string
 	keywords   string
@@ -29,6 +30,7 @@ type navEntry struct {
 var navItems = []navEntry{
 	{
 		id:      SectionAppearance,
+		icon:    icons.Settings,
 		label:   "Appearance",
 		labelZh: "外观",
 		keywords: "language theme dark light campbell custom yaml json sync os window opacity backdrop zoom " +
@@ -40,6 +42,7 @@ var navItems = []navEntry{
 	},
 	{
 		id:         SectionCode,
+		icon:       icons.CodeFile,
 		label:      "Code",
 		labelZh:    "代码",
 		subLabel:   "Editor",
@@ -50,6 +53,7 @@ var navItems = []navEntry{
 	},
 	{
 		id:      SectionFeatures,
+		icon:    icons.Terminal,
 		label:   "Features",
 		labelZh: "功能",
 		keywords: "restore startup session scroll wheel speed multiplier scrollback budget mib default shell " +
@@ -61,6 +65,7 @@ var navItems = []navEntry{
 	},
 	{
 		id:      SectionKeybindings,
+		icon:    icons.Swap,
 		label:   "Keyboard shortcuts",
 		labelZh: "快捷键",
 		keywords: "keybinding hotkey chord edit conflict reset split tab find palette rich input " +
@@ -68,6 +73,7 @@ var navItems = []navEntry{
 	},
 	{
 		id:      SectionADE,
+		icon:    icons.Agent,
 		label:   "ADE & Plugins",
 		labelZh: "ADE 与插件",
 		keywords: "ade plugins declarative views approvals research runtime deactivate " +
@@ -76,6 +82,7 @@ var navItems = []navEntry{
 	},
 	{
 		id:      SectionPrivacy,
+		icon:    icons.Check,
 		label:   "Privacy",
 		labelZh: "隐私",
 		keywords: "telemetry local secret redaction regex custom pattern recommended crash " +
@@ -83,6 +90,7 @@ var navItems = []navEntry{
 	},
 	{
 		id:      SectionAbout,
+		icon:    icons.NeoWarp,
 		label:   "About",
 		labelZh: "关于",
 		keywords: "version copy license agpl mit mygo ghostty source github " +
@@ -124,8 +132,7 @@ func Render(props ViewProps) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius)
-	iconSz := float32(r.IconGlyphSize)
+	rad := float32(r.ControlRadius) + 2
 
 	ui.Column().Role(ui.RoleRegion).Label("Settings").Style(
 		s.Width(s.Fill),
@@ -135,131 +142,137 @@ func Render(props ViewProps) {
 		s.Background(kit.Color(p.Raw.Background)),
 	).Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Height(float32(r.PanelHeaderHeight)),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-		).Children(func() {
-			ui.Text(v.tr.T(i18n.KeySettingsTitle)).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.NoWrap(true),
-			)
-		})
-
-		ui.Row().Style(
 			s.Grow(1),
 			s.Width(s.Fill),
 			s.MinHeight(0),
 		).Children(func() {
 			ui.Column().Style(
-				s.Width(300),
+				s.Width(248),
 				s.Height(s.Fill),
 				s.NoShrink(true),
-				s.Padding(16, 16),
-				s.Gap(6),
+				s.Padding(14, 12),
+				s.Gap(4),
 				s.BorderWidth(0, sep, 0, 0),
 				s.BorderColor(kit.Color(p.Outline)),
-				s.Background(kit.Color(p.Raw.Background)),
+				s.Background(kit.Color(p.Surface1)),
 			).Children(func() {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Height(38),
-					s.Align(s.Center),
-					s.Gap(10),
-					s.Padding(0, 10),
-					s.Margin(0, 0, 10, 0),
-				).Children(func() {
-					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.Search, iconSz)
-					})
-					ui.TextInput(v.state.Search).
-						Placeholder(v.st("Search", "搜索")).
-						Label("Search settings").
-						Style(
-							s.Grow(1),
-							s.MinWidth(0),
-							kit.ApplyUIFont(tokens.UIFont),
-							s.Background(s.Transparent),
-							s.BorderWidth(0),
-							s.TextColor(kit.Color(p.TextMain)),
-						)
-				})
+				renderSearchField(
+					tokens,
+					v.state.Search,
+					v.st("Search settings...", "搜索设置..."),
+					"Search settings",
+					"Clear settings search",
+					kit.Color(p.Surface2),
+					s.Margin(0, 0, 8, 0),
+				)
 
 				ui.Dynamic(func() {
 					q := strings.ToLower(strings.TrimSpace(v.state.Search.Get()))
 					cur := v.state.Section.Get()
 					codeExpanded := v.state.CodeExpanded.Get()
 					ui.Untrack(func() struct{} {
-						for _, item := range navItems {
-							displayLabel := v.st(item.label, item.labelZh)
-							if q != "" &&
-								!strings.Contains(strings.ToLower(item.label), q) &&
-								!strings.Contains(strings.ToLower(item.labelZh), q) &&
-								!strings.Contains(strings.ToLower(item.subLabel), q) &&
-								!strings.Contains(strings.ToLower(item.subLabelZh), q) &&
-								!strings.Contains(item.keywords, q) {
-								continue
-							}
-							sec := item.id
-							if item.isUmbrella {
-								expanded := codeExpanded || q != ""
-								ui.ButtonBase().Label(item.label).OnClick(func() {
-									v.state.CodeExpanded.Set(!codeExpanded)
-									if !codeExpanded {
-										v.state.SelectSection(sec)
-									}
-								}).Style(
-									s.Width(s.Fill),
-									s.Height(40),
-									s.Padding(0, 14),
-									s.Align(s.Center),
-									s.Justify(s.SpaceBetween),
-									s.Radius(rad),
-									s.Background(s.Transparent),
-									s.Hover(s.Background(kit.Color(p.Surface1))),
-									s.Cursor(s.CursorPointer),
-								).Children(func() {
-									ui.Text(displayLabel).Style(
-										kit.ApplyUIFont(tokens.UIFont),
-										s.TextColor(kit.Color(p.TextSub)),
-										s.NoWrap(true),
-									)
-									chev := icons.ChevronDown
-									if expanded {
-										chev = icons.ChevronUp
-									}
-									ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-										icons.Render(chev, iconSz-4)
-									})
-								})
-								if expanded {
-									renderNavButton(
-										tokens,
-										item.subLabel,
-										v.st(item.subLabel, item.subLabelZh),
-										cur == sec,
-										38,
-										28,
-										s.Justify(s.Start),
-										max(tokens.UIFont.Size-1, 10),
-										func() { v.state.SelectSection(sec) },
-									)
+						matched := 0
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							for _, item := range navItems {
+								displayLabel := v.st(item.label, item.labelZh)
+								if q != "" &&
+									!strings.Contains(strings.ToLower(item.label), q) &&
+									!strings.Contains(strings.ToLower(item.labelZh), q) &&
+									!strings.Contains(strings.ToLower(item.subLabel), q) &&
+									!strings.Contains(strings.ToLower(item.subLabelZh), q) &&
+									!strings.Contains(item.keywords, q) {
+									continue
 								}
-								continue
+								matched++
+								sec := item.id
+								if item.isUmbrella {
+									expanded := codeExpanded || q != ""
+									umbrellaActive := cur == sec && !expanded
+									umbrellaBg, umbrellaBorder, umbrellaHover := navItemSurfaces(p, umbrellaActive)
+									fg := kit.Color(p.TextSub)
+									weight := s.Regular
+									if cur == sec {
+										fg = kit.Color(p.TextMain)
+										weight = s.Medium
+									}
+									ui.ButtonBase().Label(item.label).OnClick(func() {
+										v.state.CodeExpanded.Set(!codeExpanded || cur != sec)
+										v.state.SelectSection(sec)
+									}).Style(
+										s.Position(s.Relative),
+										s.Width(s.Fill),
+										s.Height(34),
+										s.Padding(0, 10, 0, 14),
+										s.Align(s.Center),
+										s.Justify(s.SpaceBetween),
+										s.Gap(8),
+										s.Radius(rad),
+										s.Background(umbrellaBg),
+										s.BorderWidth(sep),
+										s.BorderColor(umbrellaBorder),
+										s.Hover(s.Background(umbrellaHover)),
+										kit.FocusRing(tokens),
+										s.Cursor(s.CursorPointer),
+									).Children(func() {
+										if umbrellaActive {
+											renderNavActiveBar(p, 34)
+										}
+										ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
+											ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
+												icons.Render(item.icon, 14)
+											})
+											ui.Text(displayLabel).Style(
+												kit.ApplyUIFont(tokens.UIFont),
+												s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+												s.FontWeight(weight),
+												s.TextColor(fg),
+												s.NoWrap(true),
+											)
+										})
+										chev := icons.ChevronDown
+										if expanded {
+											chev = icons.ChevronUp
+										}
+										ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+											icons.Render(chev, 12)
+										})
+									})
+									if expanded {
+										renderNavButton(
+											tokens,
+											item.subLabel,
+											v.st(item.subLabel, item.subLabelZh),
+											"",
+											cur == sec,
+											32,
+											37,
+											func() { v.state.SelectSection(sec) },
+										)
+									}
+									continue
+								}
+								renderNavButton(
+									tokens,
+									item.label,
+									displayLabel,
+									item.icon,
+									cur == sec,
+									34,
+									14,
+									func() { v.state.SelectSection(sec) },
+								)
 							}
-							renderNavButton(
-								tokens,
-								item.label,
-								displayLabel,
-								cur == sec,
-								40,
-								14,
-								s.Justify(s.SpaceBetween),
-								0,
-								func() { v.state.SelectSection(sec) },
-							)
+						})
+						if matched == 0 {
+							kit.EmptyState(kit.EmptyStateProps{
+								Tokens:      tokens,
+								Icon:        icons.Search,
+								Title:       v.st("No matching settings", "无匹配设置"),
+								ActionText:  v.st("Clear search", "清除搜索"),
+								ActionLabel: "Clear settings search",
+								OnAction:    func() { v.state.Search.Set("") },
+								Centered:    true,
+							})
 						}
 						return struct{}{}
 					})
@@ -267,28 +280,38 @@ func Render(props ViewProps) {
 
 				ui.Spacer()
 
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Height(sep),
+					s.Margin(6, 0, 4, 0),
+					s.Background(kit.Color(p.Outline).Alpha(0.6)),
+				)
+
 				ui.ButtonBase().Label("Open settings file").OnClick(func() {
 					v.host.OpenSettingsFile()
 				}).Style(
 					s.Width(s.Fill),
-					s.Height(40),
+					s.Height(controlHeight),
+					s.Padding(0, 12, 0, 14),
 					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Gap(10),
+					s.Justify(s.Start),
+					s.Gap(9),
 					s.Radius(rad),
 					s.BorderWidth(sep),
-					s.BorderColor(kit.Color(p.Outline)),
+					s.BorderColor(s.Transparent),
 					s.Background(s.Transparent),
-					s.Hover(s.Background(kit.Color(p.Surface1))),
+					s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+					kit.FocusRing(tokens),
 					s.Cursor(s.CursorPointer),
 				).Children(func() {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.CodeFile, iconSz)
+						icons.Render(icons.FileCode, 14)
 					})
 					ui.Text(v.st("Open settings file", "打开配置文件")).Style(
 						kit.ApplyUIFont(tokens.UIFont),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
+						s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextSub)),
 						s.NoWrap(true),
 					)
 				})
@@ -300,12 +323,12 @@ func Render(props ViewProps) {
 				s.MinWidth(0),
 				s.Overflow(s.Scroll),
 				s.Align(s.Center),
-				s.Padding(16, 56, 40, 56),
+				s.Padding(24, 40, 48, 40),
 			).Children(func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
-					s.MaxWidth(920),
-					s.Gap(6),
+					s.MaxWidth(780),
+					s.Gap(4),
 				).Children(func() {
 					ui.Dynamic(func() {
 						sec := v.state.Section.Get()
@@ -335,44 +358,140 @@ func Render(props ViewProps) {
 	})
 }
 
+func navItemSurfaces(p theme.DerivedPalette, active bool) (bg, border, hoverBg s.Color) {
+	if !active {
+		return s.Transparent, s.Transparent, kit.Color(p.TextMain).Alpha(0.05)
+	}
+	alpha := float32(0.10)
+	if p.Raw.IsLight {
+		alpha = 0.085
+	}
+	wash := kit.Color(p.TextMain).Alpha(alpha)
+	return wash, s.Transparent, wash
+}
+
+func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32) {
+	const barH float32 = 16
+	top := (itemHeight - barH) / 2
+	ui.Box().IgnoreInput(true).Style(
+		s.Position(s.Absolute),
+		s.Left(4),
+		s.Top(top),
+		s.Width(3),
+		s.Height(barH),
+		s.Radius(2),
+		s.Background(kit.AccentFill(p)),
+	)
+}
+
 func renderNavButton(
 	tokens kit.Tokens,
-	a11yLabel, display string,
+	a11yLabel, display, iconName string,
 	active bool,
 	height, padLeft float32,
-	justifyAttr s.Attr,
-	fontSize float32,
 	onClick func(),
 ) {
 	p := tokens.Palette
-	bg := s.Transparent
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	bg, border, hoverBg := navItemSurfaces(p, active)
 	fg := kit.Color(p.TextSub)
-	hoverBg := kit.Color(p.Surface1)
+	weight := s.Regular
 	if active {
-		bg = kit.Color(p.Raw.Accent)
-		fg = kit.Color(p.Raw.Background)
-		hoverBg = kit.Color(p.AccentHover)
+		fg = kit.Color(p.TextMain)
+		weight = s.Medium
 	}
 	ui.ButtonBase().Label(a11yLabel).OnClick(onClick).Style(
+		s.Position(s.Relative),
 		s.Width(s.Fill),
 		s.Height(height),
-		s.Padding(0, 14, 0, padLeft),
+		s.Padding(0, 12, 0, padLeft),
 		s.Align(s.Center),
-		justifyAttr,
-		s.Radius(float32(tokens.Ruler.ControlRadius)),
+		s.Justify(s.Start),
+		s.Gap(9),
+		s.Radius(float32(tokens.Ruler.ControlRadius)+2),
 		s.Background(bg),
+		s.BorderWidth(sep),
+		s.BorderColor(border),
 		s.Hover(s.Background(hoverBg)),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
-		attrs := []s.Attr{
+		if active {
+			renderNavActiveBar(p, height)
+		}
+		if iconName != "" {
+			ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, 14)
+			})
+		}
+		ui.Text(display).Style(
 			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			s.FontWeight(weight),
 			s.TextColor(fg),
 			s.NoWrap(true),
-		}
-		if fontSize > 0 {
-			attrs = append(attrs, s.FontSize(fontSize))
-		}
-		ui.Text(display).Style(attrs...)
+		)
+	})
+}
+
+func renderSearchField(
+	tokens kit.Tokens,
+	sig *ui.Signal[string],
+	placeholder, label, clearLabel string,
+	bg s.Color,
+	extra ...s.Attr,
+) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.ControlRadius) + 2
+	attrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Height(controlHeight),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(0, 8, 0, 10),
+		s.Radius(rad),
+		s.Background(bg),
+		s.BorderWidth(sep),
+		s.BorderColor(s.Transparent),
+		s.FocusWithin(s.BorderColor(kit.AccentFill(p))),
+	}
+	attrs = append(attrs, extra...)
+	ui.Row().Style(attrs...).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Search, 13)
+		})
+		ui.TextInput(sig).
+			Placeholder(placeholder).
+			Label(label).
+			FocusRing(false).
+			Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.Background(s.Transparent),
+				s.BorderWidth(0),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+		ui.Show(func() bool { return sig.Get() != "" }, func() {
+			ui.ButtonBase().Label(clearLabel).KeepFocus().OnClick(func() {
+				sig.Set("")
+			}).Style(
+				s.Size(20),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Radius(float32(r.ControlRadius)),
+				s.Background(s.Transparent),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+			).Children(func() {
+				icons.Render(icons.Close, 11)
+			})
+		})
 	})
 }
 
@@ -432,16 +551,16 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		lightID := st.EffectiveLightTheme().ID
 		darkID := st.EffectiveDarkTheme().ID
 		renderSelectRow(
-			tokens, v.st("Light theme", "浅色模式主题"), "", "Light theme selector", 280, lightID, themeOptions,
+			tokens, v.st("Light theme", "浅色模式主题"), "", "Light theme selector", 260, lightID, themeOptions,
 			func(id string) { v.host.SetLightTheme(config.ThemeRef{ID: id}) },
 		)
 		renderSelectRow(
-			tokens, v.st("Dark theme", "深色模式主题"), "", "Dark theme selector", 280, darkID, themeOptions,
+			tokens, v.st("Dark theme", "深色模式主题"), "", "Dark theme selector", 260, darkID, themeOptions,
 			func(id string) { v.host.SetDarkTheme(config.ThemeRef{ID: id}) },
 		)
 	} else {
 		renderSelectRow(
-			tokens, v.st("Theme", "主题预设"), "", "Theme selector", 280, curThemeID, themeOptions,
+			tokens, v.st("Theme", "主题预设"), "", "Theme selector", 260, curThemeID, themeOptions,
 			func(id string) {
 				v.state.ThemeErr.Set("")
 				_ = v.host.SetTheme(config.ThemeRef{ID: id})
@@ -449,79 +568,94 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		)
 	}
 
+	dirPreviewCol := theme.ForegroundColorWithMinimumContrast(p.Raw.Accent, p.Raw.Background, theme.MinContrastText)
+	exePreviewCol := theme.ForegroundColorWithMinimumContrast(p.Raw.ANSI.Normal.Red, p.Raw.Background, theme.MinContrastText)
 	ui.ButtonBase().Label("Cycle theme").OnClick(func() {
 		v.cycleBundledTheme(curThemeID)
 	}).Style(
 		s.Width(s.Fill),
-		s.Padding(16, 20),
+		s.Padding(14, 16),
 		s.Margin(6, 0, 10, 0),
 		s.Align(s.Center),
-		s.Justify(s.Start),
-		s.Gap(28),
+		s.Justify(s.SpaceBetween),
+		s.Gap(18),
 		s.Radius(float32(r.PanelRadius)),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.BorderColor(s.Transparent),
 		s.Hover(s.Background(kit.Color(p.Surface2))),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
-		ui.Text(v.st("Current theme", "当前主题")).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.NoWrap(true),
-		)
-
-		ui.Column().Style(
-			s.Width(164),
-			s.Height(78),
-			s.Padding(8, 10),
-			s.Gap(3),
-			s.Radius(rad),
-			s.Background(kit.Color(p.Raw.Background)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.NoShrink(true),
-		).Children(func() {
-			ui.Text("ls").Style(
-				kit.ApplyTerminalFont(tokens.TerminalFont),
-				s.FontSize(10),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.NoWrap(true),
-			)
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text("dir").Style(
+		ui.Row().Style(s.Align(s.Center), s.Gap(18), s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Column().Style(
+				s.Width(168),
+				s.Height(76),
+				s.Padding(8, 10),
+				s.Gap(3),
+				s.Radius(rad),
+				s.Background(kit.Color(p.Raw.Background)),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Text("ls").Style(
 					kit.ApplyTerminalFont(tokens.TerminalFont),
 					s.FontSize(10),
-					s.TextColor(kit.Color(p.Raw.Accent)),
+					s.TextColor(kit.Color(p.TextMain)),
 					s.NoWrap(true),
 				)
-				ui.Text("executable").Style(
-					kit.ApplyTerminalFont(tokens.TerminalFont),
-					s.FontSize(10),
-					s.TextColor(kit.Color(p.Raw.ANSI.Normal.Red)),
-					s.NoWrap(true),
-				)
-				ui.Text("file").Style(
-					kit.ApplyTerminalFont(tokens.TerminalFont),
-					s.FontSize(10),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text("dir").Style(
+						kit.ApplyTerminalFont(tokens.TerminalFont),
+						s.FontSize(10),
+						s.TextColor(kit.Color(dirPreviewCol)),
+						s.NoWrap(true),
+					)
+					ui.Text("executable").Style(
+						kit.ApplyTerminalFont(tokens.TerminalFont),
+						s.FontSize(10),
+						s.TextColor(kit.Color(exePreviewCol)),
+						s.NoWrap(true),
+					)
+					ui.Text("file").Style(
+						kit.ApplyTerminalFont(tokens.TerminalFont),
+						s.FontSize(10),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.NoWrap(true),
+					)
+				})
+				ui.Spacer()
+				ui.Box().Style(
+					s.Width(2),
+					s.Height(10),
+					s.Background(kit.AccentFill(p)),
 				)
 			})
-			ui.Spacer()
-			ui.Box().Style(
-				s.Width(2),
-				s.Height(10),
-				s.Background(kit.Color(p.Raw.Accent)),
-			)
+
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text(curThemeName).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+				)
+				ui.Text(v.st("Current theme · Click to cycle", "当前主题 · 点击切换")).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			})
 		})
 
-		ui.Text(curThemeName).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.NoWrap(true),
-		)
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Swap, 13)
+			ui.Text(v.st("Cycle", "切换")).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.FontWeight(s.Medium),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
+			)
+		})
 	})
 
 	v.renderInputApplyRow(
@@ -557,6 +691,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		renderRow(tokens, v.st("Columns", "初始列数"), "", func() {
 			renderStepper(
 				tokens,
+				"columns",
 				fmt.Sprintf("%d", st.EffectiveCustomWindowCols()),
 				func() { v.host.AdjustCustomWindowCols(-10) },
 				func() { v.host.AdjustCustomWindowCols(10) },
@@ -565,6 +700,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		renderRow(tokens, v.st("Rows", "初始行数"), "", func() {
 			renderStepper(
 				tokens,
+				"rows",
 				fmt.Sprintf("%d", st.EffectiveCustomWindowRows()),
 				func() { v.host.AdjustCustomWindowRows(-5) },
 				func() { v.host.AdjustCustomWindowRows(5) },
@@ -572,14 +708,22 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		})
 	}
 	renderRow(tokens, fmt.Sprintf("%s: %d%%", v.st("Window Opacity", "窗口不透明度"), curOpacity), "", func() {
-		renderChoice(tokens, "\u2212", false, func() {
+		renderSquareIconButton(tokens, "Decrease window opacity", icons.Minus, func() {
 			v.host.AdjustWindowOpacity(-5)
 		})
-		renderSlider(tokens, float32(curOpacity-50)/50.0, func(frac float32) {
-			step := int(frac*10+0.5)*5 + 50
-			v.host.SetWindowOpacity(step)
-		})
-		renderChoice(tokens, "+", false, func() {
+		renderSlider(
+			tokens,
+			curOpacity,
+			float32(curOpacity-50)/50.0,
+			func(frac float32) {
+				step := int(frac*10+0.5)*5 + 50
+				v.host.SetWindowOpacity(step)
+			},
+			func(delta int) {
+				v.host.AdjustWindowOpacity(delta)
+			},
+		)
+		renderSquareIconButton(tokens, "Increase window opacity", icons.Plus, func() {
 			v.host.AdjustWindowOpacity(5)
 		})
 	})
@@ -622,7 +766,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		v.st("Zoom", "页面缩放"),
 		v.st("Scales the entire interface (layout, buttons, icons, and text) across all windows.", "等比缩放整个界面（页面布局、按钮、图标与文字），默认 100%。"),
 		func() {
-			renderSelect(tokens, "Zoom selector", 136, strconv.Itoa(curZoomPct), zoomOpts, intSelectHandler(v.host.SetUIZoomPercent))
+			renderSelect(tokens, "Zoom selector", 116, strconv.Itoa(curZoomPct), zoomOpts, intSelectHandler(v.host.SetUIZoomPercent))
 			renderChoice(tokens, v.st("Reset to default", "恢复默认"), false, v.host.ResetUIZoom)
 		},
 	)
@@ -634,11 +778,17 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		v.st("Input type", "输入模式"),
 		v.st("Warp bottom prompt and editor dock, or classic inline Shell (PS1).", "Warp 底部提示与输入框，或传统行内 Shell (PS1) 模式。"),
 		func() {
-			renderRadio(tokens, "Input type", "Warp", curInputMode == config.InputModeWarp, func() {
-				v.host.SetInputMode(config.InputModeWarp)
-			})
-			renderRadio(tokens, "Input type", "Shell (PS1)", curInputMode == config.InputModeShell, func() {
-				v.host.SetInputMode(config.InputModeShell)
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    "Input type",
+				Selected: string(curInputMode),
+				Options: []kit.SegmentedOption{
+					{ID: string(config.InputModeWarp), Label: "Warp", A11y: "Input type Warp"},
+					{ID: string(config.InputModeShell), Label: "Shell (PS1)", A11y: "Input type Shell (PS1)"},
+				},
+				OnSelect: func(id string) {
+					v.host.SetInputMode(config.InputMode(id))
+				},
 			})
 		},
 	)
@@ -648,7 +798,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		v.st("Input position", "输入框位置"),
 		v.st("Place the Warp input dock at the bottom or top of each pane.", "将 Warp 输入框固定在终端窗格底部或顶部。"),
 		"Input position selector",
-		280,
+		260,
 		string(curInputPos),
 		[]selectOption{
 			{value: string(config.InputPositionBottom), label: v.st("Pin to the bottom (Warp mode)", "固定在底部（Warp 模式）")},
@@ -698,7 +848,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 				tokens,
 				"Interface font",
 				v.st("No matching fonts", "无匹配字体"),
-				280,
+				240,
 				curUIFontLabel,
 				func() []string {
 					all := v.host.AvailableFontFamilies(false)
@@ -717,6 +867,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 			)
 			renderStepper(
 				tokens,
+				"interface font size",
 				fmt.Sprintf("%.0fpx", uf.Size),
 				func() { v.host.AdjustUIFontSize(-1) },
 				func() { v.host.AdjustUIFontSize(1) },
@@ -735,7 +886,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 						tokens,
 						"Terminal font",
 						v.st("No matching fonts", "无匹配字体"),
-						280,
+						240,
 						curTermFontLabel,
 						func() []string {
 							list := v.host.AvailableFontFamilies(!showAll)
@@ -781,7 +932,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		v.st("Font weight", "终端字重"),
 		v.st("Controls monospace stroke weight in terminals.", "调整终端等宽字体粗细。"),
 		"Font weight selector",
-		175,
+		240,
 		strconv.Itoa(tf.Weight),
 		[]selectOption{
 			{value: "400", label: v.st("Normal", "常规")},
@@ -798,6 +949,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		func() {
 			renderStepper(
 				tokens,
+				"terminal font size",
 				fmt.Sprintf("%.0fpx", tf.Size),
 				func() { v.host.AdjustTerminalFontSize(-1) },
 				func() { v.host.AdjustTerminalFontSize(1) },
@@ -812,6 +964,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		func() {
 			renderStepper(
 				tokens,
+				"line height",
 				fmt.Sprintf("%.1f", tf.LineHeight),
 				func() { v.host.AdjustTerminalLineHeight(-0.1) },
 				func() { v.host.AdjustTerminalLineHeight(0.1) },
@@ -867,14 +1020,18 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		v.st("Cursor type", "光标样式"),
 		v.st("Applied to new terminal sessions (programs may still override via DECSCUSR).", "应用于新建终端会话（全屏程序仍可通过控制序列切换）。"),
 		func() {
-			renderRadio(tokens, "Cursor type", "Bar", curCursor == config.CursorBar, func() {
-				v.host.SetCursorType(config.CursorBar)
-			})
-			renderRadio(tokens, "Cursor type", "Block", curCursor == config.CursorBlock, func() {
-				v.host.SetCursorType(config.CursorBlock)
-			})
-			renderRadio(tokens, "Cursor type", "Underline", curCursor == config.CursorUnderline, func() {
-				v.host.SetCursorType(config.CursorUnderline)
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    "Cursor type",
+				Selected: string(curCursor),
+				Options: []kit.SegmentedOption{
+					{ID: string(config.CursorBar), Label: v.st("Bar", "竖线"), A11y: "Cursor type Bar"},
+					{ID: string(config.CursorBlock), Label: v.st("Block", "方块"), A11y: "Cursor type Block"},
+					{ID: string(config.CursorUnderline), Label: v.st("Underline", "下划线"), A11y: "Cursor type Underline"},
+				},
+				OnSelect: func(id string) {
+					v.host.SetCursorType(config.CursorStyle(id))
+				},
 			})
 		},
 	)
@@ -897,18 +1054,24 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		st.ShowTabIndicatorsEnabled(),
 		v.host.ToggleShowTabIndicators,
 	)
-	renderSelectRow(
+	renderRow(
 		tokens,
 		v.st("Tab close button position", "标签关闭按钮位置"),
 		v.st("Place the tab close icon on the right or left edge.", "将标签关闭按钮放在右侧或左侧。"),
-		"Tab close button position selector",
-		200,
-		string(curClosePos),
-		[]selectOption{
-			{value: string(config.TabCloseRight), label: v.st("Right", "右侧")},
-			{value: string(config.TabCloseLeft), label: v.st("Left", "左侧")},
+		func() {
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    "Tab close button position",
+				Selected: string(curClosePos),
+				Options: []kit.SegmentedOption{
+					{ID: string(config.TabCloseRight), Label: v.st("Right", "右侧"), A11y: "Tab close button Right"},
+					{ID: string(config.TabCloseLeft), Label: v.st("Left", "左侧"), A11y: "Tab close button Left"},
+				},
+				OnSelect: func(id string) {
+					v.host.SetTabClosePosition(config.TabClosePosition(id))
+				},
+			})
 		},
-		func(val string) { v.host.SetTabClosePosition(config.TabClosePosition(val)) },
 	)
 	renderSelectRow(
 		tokens,
@@ -928,7 +1091,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		v.st("Terminal padding", "终端内边距"),
 		v.st("Viewport padding around each terminal grid.", "终端画面四周的内边距（DIPs）。"),
 		"Terminal padding selector",
-		225,
+		240,
 		strconv.Itoa(curPadding),
 		[]selectOption{
 			{value: "0", label: v.st("0 px (None)", "0 px（无边距）")},
@@ -987,19 +1150,25 @@ func (v viewRenderer) renderCodeSection(tokens kit.Tokens) {
 		st.OpenFilesExternally,
 		v.host.ToggleOpenFilesExternally,
 	)
-	renderSelectRow(
+	renderRow(
 		tokens,
 		v.st("Code editor line numbers", "代码编辑器行号"),
 		v.st("Controls line number display in the built-in file preview.", "控制内置代码预览区的行号显示模式。"),
-		"Code editor line numbers selector",
-		225,
-		string(lineNums),
-		[]selectOption{
-			{value: string(config.LineNumbersAbsolute), label: v.st("Absolute", "绝对行号")},
-			{value: string(config.LineNumbersRelative), label: v.st("Relative", "相对行号")},
-			{value: string(config.LineNumbersOff), label: v.st("Off", "隐藏")},
+		func() {
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    "Code editor line numbers",
+				Selected: string(lineNums),
+				Options: []kit.SegmentedOption{
+					{ID: string(config.LineNumbersAbsolute), Label: v.st("Absolute", "绝对行号"), A11y: "Line numbers Absolute"},
+					{ID: string(config.LineNumbersRelative), Label: v.st("Relative", "相对行号"), A11y: "Line numbers Relative"},
+					{ID: string(config.LineNumbersOff), Label: v.st("Off", "隐藏"), A11y: "Line numbers Off"},
+				},
+				OnSelect: func(id string) {
+					v.host.SetEditorLineNumbers(config.EditorLineNumbers(id))
+				},
+			})
 		},
-		func(val string) { v.host.SetEditorLineNumbers(config.EditorLineNumbers(val)) },
 	)
 	renderToggleRow(
 		tokens,
@@ -1020,25 +1189,31 @@ func (v viewRenderer) renderCodeSection(tokens kit.Tokens) {
 		st.ReviewWordWrap,
 		v.host.ToggleReviewWordWrap,
 	)
-	renderSelectRow(
+	renderRow(
 		tokens,
 		v.st("Git Review diff layout", "Git 审查视图布局"),
 		v.st("Choose unified inline diff or side-by-side split diff.", "选择行内统一视图或左右分栏差异视图。"),
-		"Git Review diff layout selector",
-		225,
-		string(diffLayout),
-		[]selectOption{
-			{value: string(config.DiffLayoutUnified), label: v.st("Unified", "统一视图")},
-			{value: string(config.DiffLayoutSplit), label: v.st("Split", "左右分栏")},
+		func() {
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    "Git Review diff layout",
+				Selected: string(diffLayout),
+				Options: []kit.SegmentedOption{
+					{ID: string(config.DiffLayoutUnified), Label: v.st("Unified", "统一视图"), A11y: "Diff layout Unified"},
+					{ID: string(config.DiffLayoutSplit), Label: v.st("Split", "左右分栏"), A11y: "Diff layout Split"},
+				},
+				OnSelect: func(id string) {
+					v.host.SetReviewDiffLayout(config.DiffLayout(id))
+				},
+			})
 		},
-		func(val string) { v.host.SetReviewDiffLayout(config.DiffLayout(val)) },
 	)
 	renderSelectRow(
 		tokens,
 		v.st("Auto-collapse diff above (lines)", "超过行数自动折叠 Diff"),
 		v.st("Collapse file diffs exceeding this line count (0 collapses every file).", "超过该行数的文件变更默认折叠（0 表示全部折叠）。"),
 		"Auto-collapse diff selector",
-		225,
+		240,
 		strconv.Itoa(autoCollapse),
 		[]selectOption{
 			{value: "0", label: v.st("0 (Collapse all)", "0（全部折叠）")},
@@ -1068,7 +1243,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	renderToggleRow(
 		tokens,
 		v.st("Restore tabs on startup", "启动时恢复上次标签页"),
-		v.st("Reopen previously saved tabs in dormant mode on launch.", "启动时按休眠态恢复上次会话保存的标签页布局。"),
+		v.st("Reopen tabs from your previous session when launching NeoWarp.", "启动时自动恢复上次会话保存的标签页布局。"),
 		"Restore tabs on startup",
 		st.RestoreSessionEnabled(),
 		v.host.ToggleRestoreSessionOnStartup,
@@ -1080,6 +1255,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 		func() {
 			renderStepper(
 				tokens,
+				"scroll multiplier",
 				fmt.Sprintf("%.1f", scrollMul),
 				func() { v.host.AdjustScrollMultiplier(-0.5) },
 				func() { v.host.AdjustScrollMultiplier(0.5) },
@@ -1092,9 +1268,9 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	renderSelectRow(
 		tokens,
 		v.st("Scrollback budget per terminal", "单终端回滚缓冲上限"),
-		v.st("Bounded within 256 MiB global LRU cap; applies to new and restored panes.", "受 256 MiB 全局 LRU 预算约束，应用于新建及恢复的终端窗格。"),
+		v.st("Memory limit per terminal (up to 256 MiB shared across all panes).", "单个终端的回滚内存上限（所有窗格共享 256 MiB 上限）。"),
 		"Scrollback budget selector",
-		200,
+		260,
 		strconv.Itoa(scrollMiB),
 		[]selectOption{
 			{value: "1", label: "1 MiB"},
@@ -1154,7 +1330,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	renderToggleRow(
 		tokens,
 		v.st("Enable reopening of closed sessions", "允许重新打开已关闭标签页"),
-		v.st("Keep a bounded undo stack so recently closed tabs can be restored.", "维护有界撤销栈以支持恢复最近关闭的标签页。"),
+		v.st("Remember recently closed tabs so they can be reopened.", "记住最近关闭的标签页，以便随时重新打开。"),
 		"Enable reopening of closed sessions",
 		st.UndoCloseTabEnabled(),
 		v.host.ToggleUndoCloseEnabled,
@@ -1163,6 +1339,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 		renderRow(tokens, v.st("Undo history depth", "可恢复标签数量上限"), "", func() {
 			renderStepper(
 				tokens,
+				"undo history depth",
 				fmt.Sprintf("%d", st.EffectiveUndoCloseMax()),
 				func() { v.host.AdjustUndoCloseMax(-5) },
 				func() { v.host.AdjustUndoCloseMax(5) },
@@ -1172,7 +1349,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	renderToggleRow(
 		tokens,
 		v.st("Shell integration", "Shell 集成"),
-		v.st("Emits OSC 7 working directory and OSC 133 prompt markers.", "启用 OSC 7 工作目录同步与 OSC 133 命令块标记。"),
+		v.st("Automatically track the current directory and command blocks.", "自动同步当前工作目录与命令块边界。"),
 		"Shell integration",
 		st.ShellIntegrationEnabled(),
 		v.host.ToggleShellIntegration,
@@ -1224,10 +1401,10 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	)
 	renderSelectRow(
 		tokens,
-		v.st("Clipboard access (OSC 52)", "剪贴板访问权限（OSC 52）"),
-		v.st("Control whether terminal programs may read or write the OS clipboard.", "控制终端程序是否可通过 OSC 52 读写系统剪贴板。"),
+		v.st("Terminal clipboard access", "终端剪贴板访问权限"),
+		v.st("Control whether terminal programs may read or write the system clipboard.", "控制终端程序是否可读写系统剪贴板。"),
 		"Clipboard access selector",
-		240,
+		260,
 		string(clipPolicy),
 		[]selectOption{
 			{value: string(config.ClipboardDeny), label: v.st("Deny", "拒绝")},
@@ -1239,7 +1416,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	renderToggleRow(
 		tokens,
 		v.st("Show process exit message", "显示进程退出提示"),
-		v.st("Render a dim status line when a foreground shell process exits.", "前台 Shell 进程退出时在终端末尾显示退出状态行。"),
+		v.st("Show a subtle status line when a foreground shell process exits.", "前台 Shell 进程退出时在终端末尾显示退出状态行。"),
 		"Show process exit message",
 		st.ShowExitMessage,
 		v.host.ToggleShowExitMessage,
@@ -1265,8 +1442,8 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 			{value: string(config.GraphicsBackendCPU), label: v.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
 		}
 		backendDesc = v.st(
-			"Windows uses pure Direct3D 11 natively; choose WARP or CPU software to eliminate GPU driver memory.",
-			"Windows 默认采用纯 Direct3D 11；选择 WARP 或纯 CPU 可免加载显卡驱动以大幅降低内存与 0 显存占用。",
+			"Windows uses native Direct3D 11 by default; choose WARP or CPU software to avoid GPU driver memory.",
+			"Windows 默认采用原生 Direct3D 11；选择 WARP 或纯 CPU 可免加载显卡驱动以降低内存与显存占用。",
 		)
 	} else if currentBackend != config.GraphicsBackendCPU {
 		currentBackend = config.GraphicsBackendAuto
@@ -1276,7 +1453,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 		v.st("Graphics backend", "图形后端"),
 		backendDesc,
 		"Graphics backend selector",
-		300,
+		260,
 		string(currentBackend),
 		backendOpts,
 		func(val string) { v.host.SetGraphicsBackend(config.GraphicsBackend(val)) },
@@ -1286,25 +1463,43 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 			tokens,
 			v.st("Prefer integrated (low-power) GPU", "优先使用核显（低功耗 GPU）"),
 			v.st(
-				"Uses DXGI minimum-power adapter selection on multi-GPU systems (matches Rust 0.2.0).",
-				"双显卡机器上通过 DXGI 优先选用低功耗核显，避免唤醒独显（对齐旧版 Rust）。",
+				"Prefer the integrated low-power GPU on multi-GPU systems to save power.",
+				"双显卡设备上优先选用低功耗核显以降低功耗。",
 			),
 			"Prefer integrated GPU",
 			st.PreferLowPowerGPUEnabled(),
 			v.host.TogglePreferLowPowerGPU,
 		)
 	}
-	if v.state.GraphicsChanged.Peek() {
-		ui.Text(v.st(
-			"Graphics backend changes apply after restarting NeoWarp.",
-			"图形后端修改将在重启 NeoWarp 后生效。",
-		)).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(max(tokens.UIFont.Size-1, 12)),
-			s.TextColor(kit.Color(p.Raw.Accent)),
-			s.Padding(0, 0, 6, 0),
-		)
-	}
+	ui.Dynamic(func() {
+		if !v.state.GraphicsChanged.Get() {
+			return
+		}
+		r := tokens.Ruler
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(10, 12),
+			s.Margin(4, 0, 8, 0),
+			s.Radius(float32(r.ControlRadius)+2),
+			s.Background(kit.Color(p.Surface1)),
+			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderColor(kit.AccentFill(p).Alpha(0.55)),
+		).Children(func() {
+			ui.Box().Style(s.TextColor(kit.AccentFill(p)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Refresh, 14)
+			})
+			ui.Text(v.st(
+				"Graphics backend changes apply after restarting NeoWarp.",
+				"图形后端修改将在重启 NeoWarp 后生效。",
+			)).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+		})
+	})
 }
 
 func (v viewRenderer) renderADESection(tokens kit.Tokens) {
@@ -1316,13 +1511,13 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 		v.tr.T(i18n.KeySettingsChatDefaultAgent),
 		v.tr.T(i18n.KeySettingsChatDefaultAgentDesc),
 		"Chat default agent",
-		200,
+		240,
 		st.EffectiveChatDefaultAgent(),
 		[]selectOption{
 			{value: "", label: v.tr.T(i18n.KeySettingsChatAgentAuto)},
 			{value: "codex", label: "Codex"},
 			{value: "pi", label: "Pi"},
-			{value: "agy", label: "AGY"},
+			{value: "agy", label: "Antigravity"},
 			{value: "claude", label: "Claude"},
 		},
 		v.host.SetChatDefaultAgent,
@@ -1341,14 +1536,18 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 		v.tr.T(i18n.KeySettingsChatContentWidth),
 		v.tr.T(i18n.KeySettingsChatContentWidthDesc),
 		func() {
-			renderChoice(tokens, v.tr.T(i18n.KeySettingsChatWidthDefault), curWidth == config.ChatContentWidthDefault, func() {
-				v.host.SetChatContentWidth(config.ChatContentWidthDefault)
-			})
-			renderChoice(tokens, v.tr.T(i18n.KeySettingsChatWidthWide), curWidth == config.ChatContentWidthWide, func() {
-				v.host.SetChatContentWidth(config.ChatContentWidthWide)
-			})
-			renderChoice(tokens, v.tr.T(i18n.KeySettingsChatWidthFull), curWidth == config.ChatContentWidthFull, func() {
-				v.host.SetChatContentWidth(config.ChatContentWidthFull)
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    "Chat transcript width",
+				Selected: string(curWidth),
+				Options: []kit.SegmentedOption{
+					{ID: string(config.ChatContentWidthDefault), Label: v.st("Compact", "标准"), A11y: v.tr.T(i18n.KeySettingsChatWidthDefault)},
+					{ID: string(config.ChatContentWidthWide), Label: v.st("Wide", "宽版"), A11y: v.tr.T(i18n.KeySettingsChatWidthWide)},
+					{ID: string(config.ChatContentWidthFull), Label: v.st("Full", "全宽"), A11y: v.tr.T(i18n.KeySettingsChatWidthFull)},
+				},
+				OnSelect: func(id string) {
+					v.host.SetChatContentWidth(id)
+				},
 			})
 		},
 	)
@@ -1359,6 +1558,7 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 		func() {
 			renderStepper(
 				tokens,
+				"chat font scale",
 				fmt.Sprintf("%d%%", st.EffectiveChatFontScale()),
 				func() { v.host.AdjustChatFontScale(-5) },
 				func() { v.host.AdjustChatFontScale(5) },
@@ -1397,8 +1597,12 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	diag := v.host.ADEDiagnostics()
 	renderHeading(tokens, v.st("On-Demand ADE Modules", "按需 ADE 模块"))
 	statusLabel := v.st("Idle (zero background overhead)", "空闲（零后台开销）")
+	statusBadgeText := v.st("Idle", "空闲")
+	statusTone := kit.BadgeSuccess
 	if !diag.BasicModeClean {
 		statusLabel = v.st("Active", "运行中")
+		statusBadgeText = v.st("Active", "运行中")
+		statusTone = kit.BadgeAccent
 	}
 	renderRow(
 		tokens,
@@ -1408,6 +1612,11 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 			"%s · %d 个可选进程 · %d 个活跃运行实例",
 		), statusLabel, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
 		func() {
+			kit.Badge(kit.BadgeProps{
+				Tokens: tokens,
+				Text:   statusBadgeText,
+				Tone:   statusTone,
+			})
 			renderChoice(tokens, v.st("Deactivate All Optional", "停用全部可选模块"), false, func() {
 				v.host.DeactivateAllOptional()
 			})
@@ -1452,7 +1661,7 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius)
+	rad := float32(r.ControlRadius) + 2
 
 	st := v.host.Snapshot().Settings
 	redactOn := st.SecretRedactionOn()
@@ -1470,7 +1679,7 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 			kit.Badge(kit.BadgeProps{
 				Tokens: tokens,
 				Text:   v.st("Always local", "始终本地"),
-				Tone:   kit.BadgeAccent,
+				Tone:   kit.BadgeSuccess,
 			})
 		},
 	)
@@ -1492,72 +1701,97 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 
 	renderDivider(tokens)
 	renderHeading(tokens, v.st("Custom secret redaction", "自定义脱敏正则"))
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Margin(4, 0, 6, 0)).Children(func() {
+	submitSecret := func() {
+		err := v.host.AddCustomSecretPattern(
+			v.state.SecretNameInput.Peek(),
+			v.state.SecretPatternInput.Peek(),
+		)
+		if err != nil {
+			v.state.SecretErr.Set(err.Error())
+			return
+		}
+		v.state.SecretErr.Set("")
+		v.state.SecretNameInput.Set("")
+		v.state.SecretPatternInput.Set("")
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Margin(4, 0, 8, 0)).Children(func() {
 		renderTextInput(
 			tokens,
 			v.state.SecretNameInput,
 			v.st("Rule name", "规则名称"),
 			"Secret rule name",
-			175,
+			180,
+			submitSecret,
 		)
-		renderTextInput(
+		renderFlexTextInput(
 			tokens,
 			v.state.SecretPatternInput,
 			v.st("Regex pattern (e.g. MY_SECRET_[0-9]+)", "正则表达式（例如 MY_SECRET_[0-9]+）"),
 			"Secret regex pattern",
-			320,
+			200,
+			submitSecret,
 		)
-		renderChoice(tokens, v.st("Add regex", "添加规则"), true, func() {
-			err := v.host.AddCustomSecretPattern(
-				v.state.SecretNameInput.Peek(),
-				v.state.SecretPatternInput.Peek(),
-			)
-			if err != nil {
-				v.state.SecretErr.Set(err.Error())
-				return
-			}
-			v.state.SecretErr.Set("")
-			v.state.SecretNameInput.Set("")
-			v.state.SecretPatternInput.Set("")
-		})
+		kit.Button(kit.ButtonProps{
+			Tokens:  tokens,
+			Text:    v.st("Add regex", "添加规则"),
+			Label:   v.st("Add regex", "添加规则"),
+			Variant: kit.ButtonPrimary,
+			OnClick: submitSecret,
+		}).Style(s.Height(controlHeight))
 	})
 	renderDynamicError(tokens, v.state.SecretErr)
 
+	rowHoverBg := kit.Color(p.Surface1)
 	if len(customPatterns) > 0 {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Margin(4, 0, 10, 0),
-			s.Radius(rad),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Background(kit.Color(p.Surface1)),
+			s.Margin(4, 0, 14, 0),
 		).Children(func() {
 			for i, pat := range customPatterns {
 				idx := i
 				rule := pat
-				ui.Row().Style(
+				rowAttrs := []s.Attr{
 					s.Width(s.Fill),
-					s.Padding(6, 12),
+					s.Padding(9, 8),
 					s.Align(s.Center),
 					s.Justify(s.SpaceBetween),
 					s.Gap(12),
-					s.BorderWidth(0, 0, sep, 0),
-					s.BorderColor(kit.Color(p.Outline)),
-				).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(rule.Name).Style(
-							kit.ApplyUIFont(tokens.UIFont),
-							s.TextColor(kit.Color(p.TextMain)),
-							s.NoWrap(true),
-						)
-						ui.Text(rule.Pattern).Style(
-							kit.ApplyTerminalFont(tokens.TerminalFont),
-							s.FontSize(max(tokens.UIFont.Size-1, 10)),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
-					})
-					renderChoice(tokens, v.st("Remove", "移除"), false, func() {
-						v.host.RemoveCustomSecretPattern(idx)
+					s.Radius(rad),
+					s.Hover(s.Background(rowHoverBg)),
+				}
+				itemAttrs := []s.Attr{s.Width(s.Fill)}
+				if i < len(customPatterns)-1 {
+					itemAttrs = append(
+						itemAttrs,
+						s.BorderWidth(0, 0, sep, 0),
+						s.BorderColor(kit.Color(p.Outline).Alpha(0.6)),
+					)
+				}
+				ui.Box().Style(itemAttrs...).Children(func() {
+					ui.Row().Style(rowAttrs...).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(rule.Name).Style(
+								kit.ApplyUIFont(tokens.UIFont),
+								s.FontWeight(s.Medium),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.SingleLine(true),
+							)
+							ui.Text(rule.Pattern).Style(
+								kit.ApplyTerminalFont(tokens.TerminalFont),
+								s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
+								s.TextColor(kit.Color(p.TextSub)),
+							)
+						})
+						kit.Button(kit.ButtonProps{
+							Tokens:  tokens,
+							Text:    v.st("Remove", "移除"),
+							Label:   v.st("Remove", "移除") + " " + rule.Name,
+							Variant: kit.ButtonGhost,
+							Compact: true,
+							OnClick: func() {
+								v.host.RemoveCustomSecretPattern(idx)
+							},
+						})
 					})
 				})
 			}
@@ -1585,56 +1819,201 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 				})
 			},
 		)
-		for _, rec := range missing {
-			rCopy := rec
-			renderRow(tokens, rCopy.Name, rCopy.Pattern, func() {
-				renderChoice(tokens, "+", false, func() {
-					_ = v.host.AddCustomSecretPattern(rCopy.Name, rCopy.Pattern)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Margin(2, 0, 8, 0),
+		).Children(func() {
+			for i, rec := range missing {
+				rCopy := rec
+				itemAttrs := []s.Attr{s.Width(s.Fill)}
+				if i < len(missing)-1 {
+					itemAttrs = append(
+						itemAttrs,
+						s.BorderWidth(0, 0, sep, 0),
+						s.BorderColor(kit.Color(p.Outline).Alpha(0.6)),
+					)
+				}
+				ui.Box().Style(itemAttrs...).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(9, 8),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(12),
+						s.Radius(rad),
+						s.Hover(s.Background(rowHoverBg)),
+					).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(rCopy.Name).Style(
+								kit.ApplyUIFont(tokens.UIFont),
+								s.FontWeight(s.Medium),
+								s.TextColor(kit.Color(p.TextMain)),
+							)
+							ui.Text(rCopy.Pattern).Style(
+								kit.ApplyTerminalFont(tokens.TerminalFont),
+								s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
+								s.TextColor(kit.Color(p.TextSub)),
+							)
+						})
+						kit.Button(kit.ButtonProps{
+							Tokens:   tokens,
+							Text:     v.st("Add", "添加"),
+							Label:    v.st("Add", "添加") + " " + rCopy.Name,
+							Icon:     icons.Plus,
+							IconSize: 12,
+							Variant:  kit.ButtonGhost,
+							Compact:  true,
+							OnClick: func() {
+								_ = v.host.AddCustomSecretPattern(rCopy.Name, rCopy.Pattern)
+							},
+						})
+					})
 				})
-			})
-		}
+			}
+		})
 	}
 }
 
 func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	cardRad := float32(r.PanelRadius)
 	about := v.host.About()
+
 	renderHeading(tokens, v.st("About NeoWarp ADE", "关于 NeoWarp ADE"))
-	renderRow(tokens, v.st("Version", "版本"), about.AppVersion, func() {
-		ui.Dynamic(func() {
-			lbl := v.st("Copy version", "复制版本号")
-			if v.state.AboutCopied.Get() {
-				lbl = v.st("Copied", "已复制")
-			}
-			renderChoice(tokens, lbl, false, v.host.CopyVersion)
-		})
-		kit.Badge(kit.BadgeProps{
-			Tokens: tokens,
-			Text:   v.st("Zero-WebView Native", "零 WebView 原生架构"),
-			Tone:   kit.BadgeAccent,
-		})
-	})
-	renderRow(tokens, v.st("GUI Framework", "图形框架"), "MyGo Native "+about.MyGoVersion, func() {
-		kit.Badge(kit.BadgeProps{Tokens: tokens, Text: about.AutomationMode, Tone: kit.BadgeMuted})
-	})
-	renderRow(
-		tokens,
-		v.st("License", "开源许可"),
-		v.st(
-			"GNU AGPL v3 + MIT third-party attributions (Hack, ConPTY, Ghostty VT).",
-			"GNU AGPL v3 + MIT 第三方许可归属（Hack、ConPTY、Ghostty VT）。",
-		),
-		nil,
-	)
-	renderRow(
-		tokens,
-		v.st("Source code", "源码仓库"),
-		"https://github.com/Rycen7822/NeoWarp",
-		func() {
-			renderChoice(tokens, v.st("NeoWarp source", "打开仓库"), false, func() {
-				OpenExternalURL("https://github.com/Rycen7822/NeoWarp")
+
+	tileBg := kit.Color(p.Surface2)
+	if p.Raw.IsLight {
+		tileBg = kit.Color(p.Raw.Background)
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(16, 18),
+		s.Margin(4, 0, 12, 0),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(16),
+		s.Radius(cardRad),
+		s.Background(kit.Color(p.Surface1)),
+	).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(14), s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Box().Style(
+				s.Size(44),
+				s.Radius(10),
+				s.Background(tileBg),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+			).Children(func() {
+				icons.Render(icons.NeoWarp, 24)
 			})
-		},
-	)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text("NeoWarp ADE").Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(tokens.UIFont.Size+2),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+				)
+				kit.TabularText(
+					v.st("Version ", "版本 ")+about.AppVersion,
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			})
+		})
+		ui.Dynamic(func() {
+			copied := v.state.AboutCopied.Get()
+			lbl := v.st("Copy version", "复制版本号")
+			iconName := icons.Copy
+			if copied {
+				lbl = v.st("Copied", "已复制")
+				iconName = icons.Check
+			}
+			kit.Button(kit.ButtonProps{
+				Tokens:   tokens,
+				Text:     lbl,
+				Label:    lbl,
+				Icon:     iconName,
+				IconSize: 13,
+				Variant:  kit.ButtonSecondary,
+				OnClick:  v.host.CopyVersion,
+			}).Style(s.Height(controlHeight))
+		})
+	})
+
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		renderCardInfoRow(
+			tokens,
+			v.st("GUI Framework", "图形框架"),
+			"MyGo Native "+about.MyGoVersion+" · "+v.st("Zero-WebView", "零 WebView 原生架构"),
+			true,
+			nil,
+		)
+		renderCardInfoRow(
+			tokens,
+			v.st("License", "开源许可"),
+			v.st(
+				"GNU AGPL v3 + MIT third-party attributions (Hack, ConPTY, Ghostty VT).",
+				"GNU AGPL v3 + MIT 第三方许可归属（Hack、ConPTY、Ghostty VT）。",
+			),
+			true,
+			nil,
+		)
+		renderCardInfoRow(
+			tokens,
+			v.st("Source code", "源码仓库"),
+			"https://github.com/Rycen7822/NeoWarp",
+			false,
+			func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:   tokens,
+					Text:     v.st("NeoWarp source", "打开仓库"),
+					Label:    v.st("NeoWarp source", "打开仓库"),
+					Icon:     icons.ExternalLink,
+					IconSize: 13,
+					Variant:  kit.ButtonSecondary,
+					OnClick: func() {
+						OpenExternalURL("https://github.com/Rycen7822/NeoWarp")
+					},
+				}).Style(s.Height(controlHeight))
+			},
+		)
+	})
+}
+
+func renderCardInfoRow(tokens kit.Tokens, title, subtitle string, bottomBorder bool, control func()) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	attrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Padding(12, 0),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(16),
+	}
+	if bottomBorder {
+		attrs = append(attrs, s.BorderWidth(0, 0, sep, 0), s.BorderColor(kit.Color(p.Outline).Alpha(0.6)))
+	}
+	ui.Row().Style(attrs...).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			ui.Text(title).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontWeight(s.Medium),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			ui.Text(subtitle).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+		})
+		if control != nil {
+			control()
+		}
+	})
 }
 
 func (v viewRenderer) detectedStartupShellOptions() []selectOption {
@@ -1674,10 +2053,10 @@ func (v viewRenderer) detectedStartupShellOptions() []selectOption {
 func renderHeading(tokens kit.Tokens, title string) {
 	ui.Text(title).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(tokens.UIFont.Size+5),
-		s.FontWeight(s.Bold),
+		s.FontSize(tokens.UIFont.Size+3),
+		s.FontWeight(s.Semibold),
 		s.TextColor(kit.Color(tokens.Palette.TextMain)),
-		s.Margin(8, 0, 6, 0),
+		s.Margin(10, 0, 6, 0),
 		s.NoWrap(true),
 	)
 }
@@ -1686,8 +2065,8 @@ func renderDivider(tokens kit.Tokens) {
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.Height(float32(tokens.Ruler.PanelSeparatorWidth)),
-		s.Margin(10, 0),
-		s.Background(kit.Color(tokens.Palette.Outline)),
+		s.Margin(12, 0),
+		s.Background(kit.Color(tokens.Palette.Outline).Alpha(0.8)),
 	)
 }
 
@@ -1701,16 +2080,16 @@ func renderRow(tokens kit.Tokens, title, subtitle string, control func()) {
 		s.Justify(s.SpaceBetween),
 		s.Gap(20),
 	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			ui.Text(title).Style(
 				kit.ApplyUIFont(tokens.UIFont),
+				s.FontWeight(s.Medium),
 				s.TextColor(kit.Color(p.TextMain)),
-				s.NoWrap(true),
 			)
 			if subtitle != "" {
 				ui.Text(subtitle).Style(
 					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(max(tokens.UIFont.Size-1, 12)),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			}
@@ -1745,14 +2124,99 @@ func renderSelectRow(
 	})
 }
 
-func renderStepper(tokens kit.Tokens, valueText string, onDec, onInc func()) {
-	renderChoice(tokens, "\u2212", false, onDec)
-	kit.TabularText(
-		valueText,
-		kit.ApplyUIFont(tokens.UIFont),
-		s.TextColor(kit.Color(tokens.Palette.TextMain)),
-	)
-	renderChoice(tokens, "+", false, onInc)
+func renderStepper(tokens kit.Tokens, name, valueText string, onDec, onInc func()) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.ControlRadius) + 2
+	bg, hoverBg := controlSurfaceColors(p)
+
+	ui.Row().Style(
+		s.Height(controlHeight),
+		s.Align(s.Center),
+		s.Radius(rad),
+		s.Background(bg),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Overflow(s.Clip),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.ButtonBase().Label("Decrease "+name).OnClick(onDec).Style(
+			s.Width(32),
+			s.Height(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.Transparent),
+			s.BorderWidth(0, sep, 0, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.Hover(s.Background(hoverBg), s.TextColor(kit.Color(p.TextMain))),
+			kit.FocusRing(tokens),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		).Children(func() {
+			icons.Render(icons.Minus, 12)
+		})
+
+		ui.Row().Style(
+			s.MinWidth(54),
+			s.Height(s.Fill),
+			s.Padding(0, 8),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+		).Children(func() {
+			kit.TabularText(
+				valueText,
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.FontWeight(s.Medium),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+		})
+
+		ui.ButtonBase().Label("Increase "+name).OnClick(onInc).Style(
+			s.Width(32),
+			s.Height(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.Transparent),
+			s.BorderWidth(0, 0, 0, sep),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.Hover(s.Background(hoverBg), s.TextColor(kit.Color(p.TextMain))),
+			kit.FocusRing(tokens),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		).Children(func() {
+			icons.Render(icons.Plus, 12)
+		})
+	})
+}
+
+func renderSquareIconButton(tokens kit.Tokens, label, iconName string, onClick func()) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	rad := float32(r.ControlRadius) + 2
+	bg, hoverBg := controlSurfaceColors(p)
+
+	ui.ButtonBase().Label(label).OnClick(onClick).Style(
+		s.Size(controlHeight),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(rad),
+		s.Background(bg),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Hover(s.Background(hoverBg), s.TextColor(kit.Color(p.TextMain))),
+		kit.FocusRing(tokens),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+	).Children(func() {
+		icons.Render(iconName, 12)
+	})
 }
 
 func (v viewRenderer) renderInputApplyRow(
@@ -1761,11 +2225,10 @@ func (v viewRenderer) renderInputApplyRow(
 	sig *ui.Signal[string],
 	onApply func(string),
 ) {
+	applyNow := func() { onApply(sig.Peek()) }
 	renderRow(tokens, title, subtitle, func() {
-		renderTextInput(tokens, sig, placeholder, inputLabel, 275)
-		renderChoice(tokens, v.st("Apply", "应用"), false, func() {
-			onApply(sig.Peek())
-		})
+		renderTextInput(tokens, sig, placeholder, inputLabel, 260, applyNow)
+		renderChoice(tokens, v.st("Apply", "应用"), false, applyNow)
 	})
 }
 
@@ -1777,18 +2240,19 @@ func intSelectHandler(fn func(int)) func(string) {
 	}
 }
 
-func renderErrorText(tokens kit.Tokens, msg string) {
+func renderErrorTextOn(tokens kit.Tokens, msg string, bg theme.RGBA) {
+	errCol := theme.ForegroundColorWithMinimumContrast(tokens.Palette.StatusError, bg, theme.MinContrastText)
 	ui.Text(msg).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(max(tokens.UIFont.Size-1, 10)),
-		s.TextColor(kit.Color(tokens.Palette.Raw.ANSI.Normal.Red)),
+		s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
+		s.TextColor(kit.Color(errCol)),
 	)
 }
 
 func renderDynamicError(tokens kit.Tokens, sig *ui.Signal[string]) {
 	ui.Dynamic(func() {
 		if errMsg := sig.Get(); errMsg != "" {
-			renderErrorText(tokens, errMsg)
+			renderErrorTextOn(tokens, errMsg, tokens.Palette.Raw.Background)
 		}
 	})
 }
@@ -1798,57 +2262,109 @@ func renderTextInput(
 	sig *ui.Signal[string],
 	placeholder, label string,
 	width float32,
+	onSubmit func(),
+) {
+	renderStyledTextInput(tokens, sig, placeholder, label, onSubmit, s.Width(width))
+}
+
+func renderFlexTextInput(
+	tokens kit.Tokens,
+	sig *ui.Signal[string],
+	placeholder, label string,
+	minWidth float32,
+	onSubmit func(),
+) {
+	renderStyledTextInput(tokens, sig, placeholder, label, onSubmit, s.Grow(1), s.MinWidth(minWidth))
+}
+
+func renderStyledTextInput(
+	tokens kit.Tokens,
+	sig *ui.Signal[string],
+	placeholder, label string,
+	onSubmit func(),
+	sizeAttrs ...s.Attr,
 ) {
 	p := tokens.Palette
 	r := tokens.Ruler
-	ui.TextInput(sig).
-		Placeholder(placeholder).
+	attrs := []s.Attr{
+		s.Height(controlHeight),
+		s.Padding(0, 10),
+		s.Radius(float32(r.ControlRadius) + 2),
+		kit.ApplyUIFont(tokens.UIFont),
+		s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+		s.Background(kit.Color(p.Raw.Background)),
+		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Focused(s.BorderColor(kit.AccentFill(p))),
+		s.TextColor(kit.Color(p.TextMain)),
+	}
+	attrs = append(attrs, sizeAttrs...)
+	in := ui.TextInput(sig)
+	in.Placeholder(placeholder).
 		Label(label).
-		Style(
-			s.Width(width),
-			s.Height(36),
-			s.Padding(0, 10),
-			s.Radius(float32(r.ControlRadius)),
-			kit.ApplyUIFont(tokens.UIFont),
-			s.Background(kit.Color(p.Raw.Background)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+		Style(attrs...)
+	in.FocusRing(false)
+	if onSubmit != nil {
+		in.OnTextKey(func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEnter {
+				onSubmit()
+				return true
+			}
+			return false
+		})
+	}
 }
 
 func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 	p := tokens.Palette
-	trackBg := kit.Color(p.TextSub)
+	trackBg := kit.Color(p.Surface3)
+	borderCol := kit.Color(p.Outline)
+	focusBorder := kit.AccentFill(p)
 	justify := s.Start
 	if on {
-		trackBg = kit.Color(p.Raw.Accent)
+		trackBg = kit.AccentFill(p)
+		borderCol = trackBg
+		focusBorder = kit.Color(p.TextMain)
 		justify = s.End
 	}
 	btn := ui.ButtonBase().Label(label).Style(
-		s.Width(48),
-		s.Height(26),
-		s.Padding(3),
+		s.Width(44),
+		s.Height(24),
+		s.Padding(2),
 		s.Align(s.Center),
 		s.Justify(justify),
-		s.Radius(13),
+		s.Radius(12),
 		s.Background(trackBg),
+		s.BorderWidth(1),
+		s.BorderColor(borderCol),
+		s.FocusVisible(s.BorderColor(focusBorder)),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 	)
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
+	thumbAttrs := []s.Attr{
+		s.Size(18),
+		s.Radius(9),
+		s.Background(kit.ControlThumb(p)),
+		s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: kit.Color(p.UIControlShadowColor())}),
+	}
+	if p.Raw.IsLight && !on {
+		thumbAttrs = append(thumbAttrs, s.BorderWidth(1), s.BorderColor(kit.Color(p.Outline)))
+	}
 	btn.Children(func() {
-		ui.Box().Style(
-			s.Size(20),
-			s.Radius(10),
-			s.Background(kit.Color(p.Raw.Foreground)),
-		)
+		ui.Box().Style(thumbAttrs...)
 	})
 }
 
-func renderSlider(tokens kit.Tokens, frac float32, onChange func(float32)) {
+func renderSlider(
+	tokens kit.Tokens,
+	curPct int,
+	frac float32,
+	onChange func(float32),
+	onStep func(int),
+) {
 	p := tokens.Palette
 	if frac < 0 {
 		frac = 0
@@ -1856,101 +2372,100 @@ func renderSlider(tokens kit.Tokens, frac float32, onChange func(float32)) {
 	if frac > 1 {
 		frac = 1
 	}
-	const trackW float32 = 150
-	fillW := max(trackW*frac, 5)
-	row := ui.Row().Label("Window Opacity slider").Style(
-		s.Width(trackW),
-		s.Height(26),
-		s.Align(s.Center),
-		s.Cursor(s.CursorPointer),
-		s.NoShrink(true),
-	)
+	const trackW float32 = 162
+	const thumbSz float32 = 16
+	const insetX float32 = 3
+	usableW := trackW - thumbSz - insetX*2
+	fillW := usableW * frac
+	remW := usableW - fillW
+
+	row := ui.Row().
+		Focusable().
+		Role(ui.RoleSlider).
+		Label("Window Opacity slider").
+		Range(50, 100, float64(curPct)).
+		Style(
+			s.Width(trackW),
+			s.Height(28),
+			s.Padding(0, 2),
+			s.Align(s.Center),
+			s.Radius(6),
+			s.BorderWidth(1),
+			s.BorderColor(s.Transparent),
+			kit.FocusRing(tokens),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		)
 	if onChange != nil {
 		row.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress {
-				f := min(max(ev.X/trackW, 0), 1)
+			if ev.Kind == ui.PointerPress || (ev.Kind == ui.PointerMove && ev.Pressure > 0) {
+				f := min(max((ev.X-insetX-thumbSz/2)/usableW, 0), 1)
 				onChange(f)
 			}
 		})
 	}
-	row.Children(func() {
-		ui.Box().Style(
-			s.Width(fillW),
-			s.Height(4),
-			s.Radius(2),
-			s.Background(kit.Color(p.TextSub)),
-		)
-		ui.Box().Style(
-			s.Size(16),
-			s.Radius(8),
-			s.Background(kit.Color(p.Raw.Foreground)),
-			s.NoShrink(true),
-		)
-		ui.Box().Style(
-			s.Grow(1),
-			s.Height(4),
-			s.Radius(2),
-			s.Background(kit.Color(p.Outline)),
-		)
-	})
-}
-
-func renderRadio(tokens kit.Tokens, group, label string, selected bool, onClick func()) {
-	p := tokens.Palette
-	ringCol := kit.Color(p.TextSub)
-	if selected {
-		ringCol = kit.Color(p.Raw.Accent)
-	}
-	ui.ButtonBase().Label(group+" "+label).OnClick(onClick).Style(
-		s.Align(s.Center),
-		s.Gap(8),
-		s.Padding(6, 10),
-		s.Radius(float32(tokens.Ruler.ControlRadius)),
-		s.Background(s.Transparent),
-		s.Hover(s.Background(kit.Color(p.Surface1))),
-		s.Cursor(s.CursorPointer),
-		s.NoShrink(true),
-	).Children(func() {
-		ui.Box().Style(
-			s.Size(20),
-			s.Radius(10),
-			s.BorderWidth(1.5),
-			s.BorderColor(ringCol),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.NoShrink(true),
-		).Children(func() {
-			if selected {
-				ui.Box().Style(
-					s.Size(10),
-					s.Radius(5),
-					s.Background(kit.Color(p.Raw.Accent)),
-				)
+	if onStep != nil {
+		row.OnKey(func(ev ui.KeyEvent) bool {
+			switch ev.Key {
+			case ui.KeyLeft, ui.KeyDown:
+				onStep(-5)
+				return true
+			case ui.KeyRight, ui.KeyUp:
+				onStep(5)
+				return true
+			default:
+				return false
 			}
 		})
-		ui.Text(label).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.NoWrap(true),
+	}
+	thumbBorder := kit.AccentFill(p)
+	row.Children(func() {
+		if fillW > 0 {
+			ui.Box().Style(
+				s.Width(fillW),
+				s.Height(4),
+				s.Radius(2),
+				s.Background(kit.AccentFill(p)),
+				s.NoShrink(true),
+			)
+		}
+		ui.Box().Style(
+			s.Size(thumbSz),
+			s.Radius(thumbSz/2),
+			s.Background(kit.ControlThumb(p)),
+			s.BorderWidth(1.5),
+			s.BorderColor(thumbBorder),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: kit.Color(p.UIControlShadowColor())}),
+			s.NoShrink(true),
 		)
+		if remW > 0 {
+			ui.Box().Style(
+				s.Width(remW),
+				s.Height(4),
+				s.Radius(2),
+				s.Background(kit.Color(p.Surface3)),
+				s.NoShrink(true),
+			)
+		}
 	})
 }
 
 func renderInputPreview(tokens kit.Tokens, mode config.InputMode) {
 	p := tokens.Palette
 	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
-	cwdCol := theme.ForegroundColorWithMinimumContrast(p.Raw.ANSI.Normal.Cyan, p.Surface1, theme.MinContrastText)
-	gitCol := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText)
+	chipBg := p.Surface2
+	if p.Raw.IsLight {
+		chipBg = p.Raw.Background
+	}
+	cwdCol := theme.ForegroundColorWithMinimumContrast(p.Raw.ANSI.Normal.Cyan, chipBg, theme.MinContrastText)
+	gitCol := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, chipBg, theme.MinContrastText)
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Padding(10, 12),
-		s.Margin(4, 0, 8, 0),
+		s.Padding(12, 14),
+		s.Margin(4, 0, 10, 0),
 		s.Gap(8),
 		s.Radius(float32(r.PanelRadius)),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.Background(kit.Color(p.Surface1)),
 	).Children(func() {
 		if mode == config.InputModeShell {
 			ui.Text("PS C:\\Users\\dev> ls -la").Style(
@@ -1962,8 +2477,8 @@ func renderInputPreview(tokens kit.Tokens, mode config.InputMode) {
 			return
 		}
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-			renderPreviewChip(tokens, icons.Folder, "~/Desktop", cwdCol)
-			renderPreviewChip(tokens, icons.Git, "git-feature-branch", gitCol)
+			renderPreviewChip(tokens, icons.Folder, "~/Desktop", chipBg, cwdCol)
+			renderPreviewChip(tokens, icons.Git, "git-feature-branch", chipBg, gitCol)
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 			ui.Text("git status").Style(
@@ -1975,23 +2490,20 @@ func renderInputPreview(tokens kit.Tokens, mode config.InputMode) {
 			ui.Box().Style(
 				s.Width(2),
 				s.Height(14),
-				s.Background(kit.Color(p.Raw.Accent)),
+				s.Background(kit.AccentFill(p)),
 			)
 		})
 	})
 }
 
-func renderPreviewChip(tokens kit.Tokens, iconName, text string, fg theme.RGBA) {
-	p := tokens.Palette
+func renderPreviewChip(tokens kit.Tokens, iconName, text string, chipBg, fg theme.RGBA) {
 	r := tokens.Ruler
 	ui.Row().Style(
 		s.Align(s.Center),
 		s.Gap(4),
-		s.Padding(2, 6),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.Padding(3, 8),
+		s.Radius(float32(r.ControlRadius)+1),
+		s.Background(kit.Color(chipBg)),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(fg)), s.NoShrink(true)).Children(func() {
@@ -2011,30 +2523,33 @@ func renderChoice(tokens kit.Tokens, label string, selected bool, onClick func()
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius)
+	rad := float32(r.ControlRadius) + 2
 
-	bg := kit.Color(p.Surface1)
+	bg, hoverBg := controlSurfaceColors(p)
 	border := kit.Color(p.Outline)
 	fg := kit.Color(p.TextMain)
 	if selected {
 		bg = kit.Color(p.Surface2)
-		border = kit.Color(p.Raw.Accent)
+		border = kit.AccentFill(p)
 	}
 	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Height(36),
-		s.Padding(0, 14),
+		s.Height(controlHeight),
+		s.Padding(0, 12),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Radius(rad),
 		s.Background(bg),
 		s.BorderWidth(sep),
 		s.BorderColor(border),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Hover(s.Background(hoverBg)),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Text(label).Style(
 			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			s.FontWeight(s.Medium),
 			s.TextColor(fg),
 			s.NoWrap(true),
 		)
