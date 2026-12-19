@@ -57,14 +57,20 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 		}
 	}
 
-	tempDir, err := cleanTempSubdir("", "neowarp-acp-probe-*")
-	if err != nil {
-		return catalog.ProbeResult{}, err
+	wslDistro := strings.TrimSpace(scope.WSLDistro)
+	probeDir := "/tmp"
+	if wslDistro == "" {
+		tempDir, err := cleanTempSubdir("", "neowarp-acp-probe-*")
+		if err != nil {
+			return catalog.ProbeResult{}, err
+		}
+		defer func() { _ = os.RemoveAll(tempDir) }()
+		probeDir = tempDir
 	}
-	defer func() { _ = os.RemoveAll(tempDir) }()
 
 	cfg := adapters.SessionConfig{
-		CWD:            tempDir,
+		CWD:            probeDir,
+		WSLDistro:      wslDistro,
 		PermissionMode: adapters.PermissionAsk,
 		AccountHome:    strings.TrimSpace(scope.AccountKey),
 	}
@@ -74,7 +80,8 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	piped, err := procspawn.StartPiped(probeCtx, procspawn.LaunchSpec{
 		Program:     spec.Command,
 		Args:        args,
-		Dir:         tempDir,
+		Dir:         probeDir,
+		WSLDistro:   wslDistro,
 		EnvOverlay:  env,
 		EnvToDelete: envToDelete,
 	})
@@ -95,7 +102,7 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	peer.Start()
 	defer func() { _ = peer.Close() }()
 
-	return ProbeWithPeer(probeCtx, peer, spec, tempDir)
+	return ProbeWithPeer(probeCtx, peer, spec, probeDir)
 }
 
 func ProbeWithPeer(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec, cwd string) (catalog.ProbeResult, error) {
@@ -146,6 +153,7 @@ func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Sc
 	jp, err := procspawn.Start(runCtx, procspawn.LaunchSpec{
 		Program:     spec.Command,
 		Args:        spec.ModelListingArgs,
+		WSLDistro:   strings.TrimSpace(scope.WSLDistro),
 		EnvOverlay:  envOverlay,
 		EnvToDelete: envToDelete,
 		Stdout:      &stdout,

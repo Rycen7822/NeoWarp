@@ -87,12 +87,17 @@ func ProbeArgs() []string {
 
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
 	cmdName := adapters.ResolveCommand(a.Command, "codex")
+	wslDistro := strings.TrimSpace(scope.WSLDistro)
 	home := strings.TrimSpace(scope.AccountKey)
-	cacheHome := home
-	if cacheHome == "" {
-		cacheHome = defaultCodexHome()
+	cacheHome := ""
+	var before *ModelsCacheStat
+	if wslDistro == "" {
+		cacheHome = home
+		if cacheHome == "" {
+			cacheHome = defaultCodexHome()
+		}
+		before = ReadModelsCacheStat(cacheHome)
 	}
-	before := ReadModelsCacheStat(cacheHome)
 
 	env := map[string]string{}
 	if home != "" {
@@ -104,6 +109,7 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 		piped, serr = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
 			Program:    cmdName,
 			Args:       ProbeArgs(),
+			WSLDistro:  wslDistro,
 			EnvOverlay: env,
 		})
 		return serr
@@ -118,7 +124,11 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	})
 	defer func() { _ = peer.Close() }()
 
-	return ProbeWithPeer(ctx, peer, cacheHome, before, time.Now())
+	res, err := ProbeWithPeer(ctx, peer, cacheHome, before, time.Now())
+	if err == nil && wslDistro != "" {
+		res.OfflineFallback = false
+	}
+	return res, err
 }
 
 func defaultCodexHome() string {

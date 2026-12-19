@@ -236,15 +236,20 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		}
 	}()
 
+	wslDistro := strings.TrimSpace(cfg.WSLDistro)
 	sessionCWD := cfg.CWD
 	if toolFree {
-		tempDir, err = cleanTempSubdir("", "neowarp-acp-toolfree-*")
-		if err != nil {
-			return nil, err
+		if wslDistro != "" {
+			sessionCWD = "/tmp"
+		} else {
+			tempDir, err = cleanTempSubdir("", "neowarp-acp-toolfree-*")
+			if err != nil {
+				return nil, err
+			}
+			sessionCWD = tempDir
 		}
-		sessionCWD = tempDir
 		cfg.PermissionMode = adapters.PermissionAsk
-		cfg.CWD = tempDir
+		cfg.CWD = sessionCWD
 	}
 
 	env, envToDelete := BuildLaunchEnv(spec, cfg)
@@ -259,7 +264,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 
 	fullEnv := procspawn.OverlayEnv(os.Environ(), env, envToDelete, runtime.GOOS == "windows")
 	processDir := sessionCWD
-	if spec.Agent == "antigravity" {
+	if spec.Agent == "antigravity" && wslDistro == "" {
 		processDir = ResolveAntigravityProcessCwd(sessionCWD, fullEnv, runtime.GOOS)
 	}
 
@@ -272,6 +277,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		Program:     cmdName,
 		Args:        launchArgs,
 		Dir:         processDir,
+		WSLDistro:   wslDistro,
 		EnvOverlay:  env,
 		EnvToDelete: envToDelete,
 	})

@@ -78,6 +78,7 @@ type LaunchSpec struct {
 	Program     string
 	Args        []string
 	Dir         string
+	WSLDistro   string
 	BaseEnv     []string
 	EnvOverlay  map[string]string
 	EnvToDelete []string
@@ -454,8 +455,11 @@ func resolveLaunch(
 	if baseEnv == nil {
 		baseEnv = os.Environ()
 	}
-	env := OverlayEnv(baseEnv, spec.EnvOverlay, spec.EnvToDelete, ci)
 	args := append([]string(nil), spec.Args...)
+	if goos == "windows" && strings.TrimSpace(spec.WSLDistro) != "" {
+		return resolveWSLLaunch(spec, program, args, baseEnv)
+	}
+	env := OverlayEnv(baseEnv, spec.EnvOverlay, spec.EnvToDelete, ci)
 
 	if goos != "windows" {
 		env = withSiblingNodeOnPath(program, env, goos, isFile)
@@ -504,6 +508,38 @@ func resolveLaunch(
 	return ResolvedLaunch{Program: program, Args: args, Dir: spec.Dir, Env: env}, nil
 }
 
+func resolveWSLLaunch(spec LaunchSpec, program string, args []string, baseEnv []string) (ResolvedLaunch, error) {
+	hostEnv := baseEnv
+	if len(spec.EnvToDelete) > 0 {
+		hostEnv = OverlayEnv(hostEnv, nil, spec.EnvToDelete, true)
+		if existingWSLENV, ok := EnvLookup(hostEnv, "WSLENV", true); ok && existingWSLENV != "" {
+			cleaned := filterWSLENVDeleting(existingWSLENV, spec.EnvToDelete)
+			if cleaned == "" {
+				hostEnv = OverlayEnv(hostEnv, nil, []string{"WSLENV"}, true)
+			} else {
+				hostEnv = OverlayEnv(hostEnv, map[string]string{"WSLENV": cleaned}, nil, true)
+			}
+		}
+	}
+	prep, err := PrepareWSLCommand(WSLSpec{
+		Distro:             strings.TrimSpace(spec.WSLDistro),
+		GuestCWD:           strings.TrimSpace(spec.Dir),
+		Program:            program,
+		Args:               args,
+		Env:                spec.EnvOverlay,
+		StripWindowsMounts: true,
+	}, hostEnv)
+	if err != nil {
+		return ResolvedLaunch{}, err
+	}
+	return ResolvedLaunch{
+		Program: prep.Program,
+		Args:    prep.Args,
+		Dir:     prep.HostDir,
+		Env:     prep.HostEnv,
+	}, nil
+}
+
 // StopProcess terminates proc's job tree, waits for exit, and releases its handles.
 func StopProcess(proc *procutil.JobProcess) {
 	if proc == nil {
@@ -550,6 +586,7 @@ func buildExecCmd(ctx context.Context, spec LaunchSpec) (*exec.Cmd, error) {
 	} else {
 		cmd = exec.Command(resolved.Program, resolved.Args...)
 	}
+	procutil.HideWindow(cmd)
 	if resolved.VerbatimCmdLine != "" {
 		applyVerbatimCmdLine(cmd, resolved.VerbatimCmdLine)
 	}

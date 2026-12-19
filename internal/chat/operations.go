@@ -24,6 +24,9 @@ import (
 
 type CreateSessionRequest struct {
 	ID                string `json:"id,omitempty"`
+	WorkspaceID       string `json:"workspace_id,omitempty"`
+	EnvID             string `json:"env_id,omitempty"`
+	WSLDistro         string `json:"wsl_distro,omitempty"`
 	WorkspaceDir      string `json:"workspace_dir"`
 	ProviderKind      string `json:"provider_kind"`
 	ProviderSessionID string `json:"provider_session_id,omitempty"`
@@ -170,10 +173,13 @@ type SendAllQueueRequest struct {
 }
 
 type ListModelsRequest struct {
-	ScopeKey   string `json:"scope_key,omitempty"`
-	AgentKind  string `json:"agent_kind"`
-	AccountKey string `json:"account_key,omitempty"`
-	InputStamp string `json:"input_stamp,omitempty"`
+	ScopeKey    string `json:"scope_key,omitempty"`
+	AgentKind   string `json:"agent_kind"`
+	AccountKey  string `json:"account_key,omitempty"`
+	InputStamp  string `json:"input_stamp,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	EnvID       string `json:"env_id,omitempty"`
+	WSLDistro   string `json:"wsl_distro,omitempty"`
 }
 
 func (s *Service) withOpenSession(
@@ -202,8 +208,16 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 	if epoch == "" {
 		epoch = "epoch-1"
 	}
+	workspaceID := strings.TrimSpace(req.WorkspaceID)
+	envID := strings.TrimSpace(req.EnvID)
+	wslDistro := strings.TrimSpace(req.WSLDistro)
+	if envID == "" && wslDistro == "" && workspaceID != "" {
+		envID = s.lookupWorkspaceEnvID(ctx, workspaceID)
+	}
 	sess := chatjournal.Session{
 		ID:                id,
+		WorkspaceID:       workspaceID,
+		EnvID:             normalizeSessionEnvID(envID, wslDistro),
 		WorkspaceDir:      strings.TrimSpace(req.WorkspaceDir),
 		ProviderKind:      strings.TrimSpace(req.ProviderKind),
 		ProviderSessionID: strings.TrimSpace(req.ProviderSessionID),
@@ -234,9 +248,9 @@ func (s *Service) ListSessions(ctx context.Context, req ListSessionsRequest) ([]
 		where = append(where, "closed_at IS NULL")
 	}
 	query := `
-	SELECT id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
-	       account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
-	       lease_expires_at, forked_from_session_id, forked_through_item_id,
+	SELECT id, workspace_id, env_id, workspace_dir, provider_kind, provider_session_id,
+	       adopted_native_id, account_home, runtime_fence, claim_status, owner_pid,
+	       owner_started_at, lease_expires_at, forked_from_session_id, forked_through_item_id,
 	       provider_handoff_json, title, created_at, updated_at, closed_at
 	FROM chat_sessions`
 	if len(where) > 0 {
@@ -255,10 +269,11 @@ func (s *Service) ListSessions(ctx context.Context, req ListSessionsRequest) ([]
 		var forkedFrom, closedAt sql.NullString
 		var createdRaw, updatedRaw string
 		if err := rows.Scan(
-			&out.ID, &out.WorkspaceDir, &out.ProviderKind, &out.ProviderSessionID, &out.AdoptedNativeID,
-			&out.AccountHome, &out.RuntimeFence, &out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt,
-			&out.LeaseExpiresAt, &forkedFrom, &out.ForkedThroughItemID,
-			&out.ProviderHandoffJSON, &out.Title, &createdRaw, &updatedRaw, &closedAt,
+			&out.ID, &out.WorkspaceID, &out.EnvID, &out.WorkspaceDir, &out.ProviderKind,
+			&out.ProviderSessionID, &out.AdoptedNativeID, &out.AccountHome, &out.RuntimeFence,
+			&out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt, &out.LeaseExpiresAt,
+			&forkedFrom, &out.ForkedThroughItemID, &out.ProviderHandoffJSON, &out.Title,
+			&createdRaw, &updatedRaw, &closedAt,
 		); err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -739,14 +754,22 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 	if agentKind == "" {
 		return catalog.Entry{}, fmt.Errorf("%w: agent_kind is required", ErrInvalidArgument)
 	}
+	envID := strings.TrimSpace(req.EnvID)
+	wslDistro := strings.TrimSpace(req.WSLDistro)
+	if envID == "" && wslDistro == "" && strings.TrimSpace(req.WorkspaceID) != "" {
+		envID = s.lookupWorkspaceEnvID(ctx, strings.TrimSpace(req.WorkspaceID))
+	}
+	wslDistro = resolveWSLDistro(envID, wslDistro)
 	scopeKey := strings.TrimSpace(req.ScopeKey)
 	if scopeKey == "" {
 		scopeKey = agentKind
 	}
+	scopeKey = catalog.CanonicalScopeKey(scopeKey, wslDistro)
 	scope := catalog.Scope{
 		ScopeKey:   scopeKey,
 		AccountKey: strings.TrimSpace(req.AccountKey),
 		AgentKind:  agentKind,
+		WSLDistro:  wslDistro,
 		InputStamp: strings.TrimSpace(req.InputStamp),
 	}
 	probe := s.effectiveCatalogProbe()
@@ -861,4 +884,38 @@ func encodeMessagePayload(text string, atts []rpcv1.ChatAttachmentRef) string {
 
 func isSessionRecordClosed(sess chatjournal.Session) bool {
 	return sess.ClosedAt != nil || sess.ClaimStatus == "closed"
+}
+
+func normalizeSessionEnvID(envID, wslDistro string) string {
+	env := strings.TrimSpace(envID)
+	distro := strings.TrimSpace(wslDistro)
+	if env == "" {
+		if distro != "" {
+			return "wsl:" + distro
+		}
+		return "local"
+	}
+	return env
+}
+
+func resolveWSLDistro(envID, wslDistro string) string {
+	if distro := strings.TrimSpace(wslDistro); distro != "" {
+		return distro
+	}
+	env := strings.TrimSpace(envID)
+	if len(env) > 4 && strings.EqualFold(env[:4], "wsl:") {
+		return strings.TrimSpace(env[4:])
+	}
+	return ""
+}
+
+func (s *Service) lookupWorkspaceEnvID(ctx context.Context, workspaceID string) string {
+	if s.db == nil || workspaceID == "" {
+		return ""
+	}
+	var envID string
+	if err := s.db.QueryRowContext(ctx, `SELECT env_id FROM workspaces WHERE id = ?`, workspaceID).Scan(&envID); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(envID)
 }

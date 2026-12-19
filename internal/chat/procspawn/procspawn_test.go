@@ -355,3 +355,115 @@ func TestPrepareWSLCommandRejectsMultiWordShellAndFiltersReservedEnv(t *testing.
 		}
 	}
 }
+
+func TestResolveLaunchWSLRoutingPathStrippingAndInvalidCWD(t *testing.T) {
+	files := map[string]bool{
+		`D:\winbin\codex.cmd`: true,
+		`D:\winbin\pi.cmd`:    true,
+	}
+	isFile := func(p string) bool {
+		for k := range files {
+			if strings.EqualFold(k, p) {
+				return true
+			}
+		}
+		return false
+	}
+	readFile := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+
+	baseEnv := []string{
+		`SystemRoot=C:\Windows`,
+		`PATH=D:\winbin;C:\Windows\System32`,
+		`WSLENV=PATH/p:HOME/u:CLAUDE_CONFIG_DIR:KEEP_VAR`,
+		`CLAUDE_CONFIG_DIR=C:\Users\dev\.claude`,
+		`WSL_UTF8=0`,
+	}
+
+	res, err := resolveLaunch(LaunchSpec{
+		Program:     "codex",
+		Args:        []string{"app-server"},
+		Dir:         "/home/dev/repo",
+		WSLDistro:   "Ubuntu-24.04",
+		BaseEnv:     baseEnv,
+		EnvOverlay:  map[string]string{"CODEX_HOME": "/home/dev/.codex", "PATH": `D:\bad`},
+		EnvToDelete: []string{"CLAUDE_CONFIG_DIR"},
+	}, "windows", isFile, readFile)
+	if err != nil {
+		t.Fatalf("resolveLaunch WSL with CWD: %v", err)
+	}
+	if !strings.EqualFold(res.Program, `C:\Windows\System32\wsl.exe`) {
+		t.Fatalf("WSL Program = %q, want wsl.exe", res.Program)
+	}
+	if !strings.EqualFold(res.Dir, `C:\Windows`) {
+		t.Fatalf("WSL HostDir = %q, want C:\\Windows", res.Dir)
+	}
+	if res.ViaCmdFallback || res.VerbatimCmdLine != "" {
+		t.Fatalf("WSL launch must not use cmd.exe fallback: %+v", res)
+	}
+	if len(res.Args) != 10 ||
+		res.Args[0] != "-d" || res.Args[1] != "Ubuntu-24.04" ||
+		res.Args[2] != "--exec" || res.Args[3] != "sh" || res.Args[4] != "-c" ||
+		res.Args[6] != "neowarp-wsl" || res.Args[7] != "/home/dev/repo" ||
+		res.Args[8] != "codex" || res.Args[9] != "app-server" {
+		t.Fatalf("unexpected WSL args: %#v", res.Args)
+	}
+	script := res.Args[5]
+	if !strings.Contains(script, `cd "$1" || exit $?; shift;`) ||
+		!strings.Contains(script, `/mnt/[A-Za-z]|/mnt/[A-Za-z]/*`) ||
+		!strings.Contains(script, `exec "$@"`) {
+		t.Fatalf("WSL wrapper script missing cd or /mnt/ PATH filter: %q", script)
+	}
+	if utf8, ok := EnvLookup(res.Env, "WSL_UTF8", true); !ok || utf8 != "1" {
+		t.Fatalf("expected WSL_UTF8=1, got %v", res.Env)
+	}
+	if _, ok := EnvLookup(res.Env, "CLAUDE_CONFIG_DIR", true); ok {
+		t.Fatalf("expected CLAUDE_CONFIG_DIR deleted from HostEnv: %v", res.Env)
+	}
+	if wslEnv, ok := EnvLookup(res.Env, "WSLENV", true); !ok || wslEnv != "KEEP_VAR:CODEX_HOME" {
+		t.Fatalf("WSLENV = (%q, %v), want KEEP_VAR:CODEX_HOME", wslEnv, ok)
+	}
+
+	probeRes, err := resolveLaunch(LaunchSpec{
+		Program:   "pi",
+		Args:      []string{"--mode", "rpc"},
+		WSLDistro: "Ubuntu",
+		BaseEnv:   baseEnv,
+	}, "windows", isFile, readFile)
+	if err != nil {
+		t.Fatalf("resolveLaunch WSL without CWD: %v", err)
+	}
+	if len(probeRes.Args) != 10 || probeRes.Args[6] != "neowarp-wsl" ||
+		probeRes.Args[7] != "pi" || probeRes.Args[8] != "--mode" || probeRes.Args[9] != "rpc" {
+		t.Fatalf("unexpected WSL no-CWD args: %#v", probeRes.Args)
+	}
+	if strings.Contains(probeRes.Args[5], `cd "$1"`) ||
+		!strings.Contains(probeRes.Args[5], `/mnt/[A-Za-z]|/mnt/[A-Za-z]/*`) {
+		t.Fatalf("no-CWD WSL wrapper script unexpected: %q", probeRes.Args[5])
+	}
+
+	for _, badDir := range []string{`C:\repo`, `relative/path`, `\\wsl.localhost\Ubuntu\home\dev`} {
+		if _, err := resolveLaunch(LaunchSpec{
+			Program:   "codex",
+			Dir:       badDir,
+			WSLDistro: "Ubuntu",
+			BaseEnv:   baseEnv,
+		}, "windows", isFile, readFile); !errors.Is(err, ErrInvalidWSLCWD) {
+			t.Fatalf("WSL Dir %q error = %v, want ErrInvalidWSLCWD", badDir, err)
+		}
+	}
+	if _, err := resolveLaunch(LaunchSpec{
+		Program:   "codex; id",
+		Dir:       "/home/dev",
+		WSLDistro: "Ubuntu",
+		BaseEnv:   baseEnv,
+	}, "windows", isFile, readFile); !errors.Is(err, ErrInvalidWSLProgram) {
+		t.Fatalf("invalid WSL program error = %v, want ErrInvalidWSLProgram", err)
+	}
+
+	gotPath := FilterWSLPathExcludingWindowsMounts(
+		"/usr/local/bin:/mnt/c:/mnt/C/Windows/System32:/mnt/data/bin:/mnt/d/tools:/home/dev/.local/bin",
+	)
+	if gotPath != "/usr/local/bin:/mnt/data/bin:/home/dev/.local/bin" {
+		t.Fatalf("FilterWSLPathExcludingWindowsMounts = %q", gotPath)
+	}
+}

@@ -29,7 +29,8 @@ func ProbeArgs(cliVersion string) []string {
 // UI dialogs, and queries get_state + get_available_models.
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
 	cmdName := adapters.ResolveCommand(a.Command, "pi")
-	ver := probeCLIVersion(ctx, cmdName)
+	wslDistro := strings.TrimSpace(scope.WSLDistro)
+	ver := probeCLIVersion(ctx, cmdName, wslDistro)
 	env := map[string]string{}
 	if strings.TrimSpace(scope.AccountKey) != "" {
 		env["PI_CODING_AGENT_DIR"] = strings.TrimSpace(scope.AccountKey)
@@ -38,6 +39,7 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
 		Program:    cmdName,
 		Args:       ProbeArgs(ver),
+		WSLDistro:  wslDistro,
 		EnvOverlay: env,
 	})
 	if err != nil {
@@ -109,14 +111,15 @@ func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalo
 	}, nil
 }
 
-func probeCLIVersion(ctx context.Context, cmdName string) string {
+func probeCLIVersion(ctx context.Context, cmdName, wslDistro string) string {
 	vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var out bytes.Buffer
 	jp, err := procspawn.Start(vCtx, procspawn.LaunchSpec{
-		Program: cmdName,
-		Args:    []string{"--version"},
-		Stdout:  &out,
+		Program:   cmdName,
+		Args:      []string{"--version"},
+		WSLDistro: wslDistro,
+		Stdout:    &out,
 	})
 	if err != nil {
 		return ""

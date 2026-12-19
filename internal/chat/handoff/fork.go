@@ -400,15 +400,19 @@ func persistForkedSession(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	envID := strings.TrimSpace(src.EnvID)
+	if envID == "" {
+		envID = "local"
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO chat_sessions (
-			id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
-			account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
-			lease_expires_at, forked_from_session_id, forked_through_item_id,
+			id, workspace_id, env_id, workspace_dir, provider_kind, provider_session_id,
+			adopted_native_id, account_home, runtime_fence, claim_status, owner_pid,
+			owner_started_at, lease_expires_at, forked_from_session_id, forked_through_item_id,
 			provider_handoff_json, title, created_at, updated_at
-		) VALUES (?, ?, ?, ?, '', ?, 0, 'idle', 0, 0, '', ?, ?, '', ?, ?, ?)`,
-		newSessionID, src.WorkspaceDir, src.ProviderKind, providerSessionID,
-		src.AccountHome, forkedFromID, forkedThroughID, src.Title, nowRaw, nowRaw,
+		) VALUES (?, ?, ?, ?, ?, ?, '', ?, 0, 'idle', 0, 0, '', ?, ?, '', ?, ?, ?)`,
+		newSessionID, strings.TrimSpace(src.WorkspaceID), envID, src.WorkspaceDir, src.ProviderKind,
+		providerSessionID, src.AccountHome, forkedFromID, forkedThroughID, src.Title, nowRaw, nowRaw,
 	); err != nil {
 		return err
 	}

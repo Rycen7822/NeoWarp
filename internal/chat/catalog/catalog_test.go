@@ -561,3 +561,113 @@ func TestServiceAuditRegressionsUnavailableCancelMergeSupersedeAndLoad(t *testin
 		t.Fatalf("in-memory catalog entries=%d exceeded maxPersisted=%d", memCount, svc.maxPersisted)
 	}
 }
+
+func TestServiceLocalAndWSLScopeKeyIsolation(t *testing.T) {
+	ctx := context.Background()
+	db := openCatalogTestDB(t)
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		Now:            func() time.Time { return now },
+		PersistenceTTL: DefaultPersistenceTTL,
+		MaxPersisted:   16,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	if got := CanonicalScopeKey("codex:default", ""); got != "codex:default" {
+		t.Fatalf("local CanonicalScopeKey = %q", got)
+	}
+	if got := CanonicalScopeKey("codex:default", "Ubuntu-24.04"); got != "wsl:Ubuntu-24.04::codex:default" {
+		t.Fatalf("wsl CanonicalScopeKey = %q", got)
+	}
+	if got := CanonicalScopeKey("wsl:Ubuntu-24.04::codex:default", "Ubuntu-24.04"); got != "wsl:Ubuntu-24.04::codex:default" {
+		t.Fatalf("idempotent CanonicalScopeKey = %q", got)
+	}
+
+	localScope := Scope{ScopeKey: "codex:default", AccountKey: "acct-1", AgentKind: "codex", InputStamp: "st-1"}
+	ubuntuScope := Scope{
+		ScopeKey:   "codex:default",
+		AccountKey: "acct-1",
+		AgentKind:  "codex",
+		WSLDistro:  "Ubuntu-24.04",
+		InputStamp: "st-1",
+	}
+	debianScope := Scope{
+		ScopeKey:   "codex:default",
+		AccountKey: "acct-1",
+		AgentKind:  "codex",
+		WSLDistro:  "Debian",
+		InputStamp: "st-1",
+	}
+
+	var seenScopes []Scope
+	probe := ProbeFunc(func(_ context.Context, sc Scope) (ProbeResult, error) {
+		seenScopes = append(seenScopes, sc)
+		switch sc.WSLDistro {
+		case "":
+			return ProbeResult{Models: []ModelInfo{{ID: "local-gpt"}}, DefaultModel: "local-gpt"}, nil
+		case "Ubuntu-24.04":
+			return ProbeResult{Models: []ModelInfo{{ID: "ubuntu-gpt"}}, DefaultModel: "ubuntu-gpt"}, nil
+		case "Debian":
+			return ProbeResult{UnavailableReason: "not_installed"}, ErrProbeUnavailable
+		default:
+			return ProbeResult{}, fmt.Errorf("unexpected distro %q", sc.WSLDistro)
+		}
+	})
+
+	localEnt, err := svc.GetOrProbe(ctx, localScope, probe)
+	if err != nil || localEnt.Status != StatusReady || localEnt.ScopeKey != "codex:default" ||
+		len(localEnt.Models) != 1 || localEnt.Models[0].ID != "local-gpt" {
+		t.Fatalf("local GetOrProbe = (%+v, %v)", localEnt, err)
+	}
+	ubuntuEnt, err := svc.GetOrProbe(ctx, ubuntuScope, probe)
+	if err != nil || ubuntuEnt.Status != StatusReady || ubuntuEnt.ScopeKey != "wsl:Ubuntu-24.04::codex:default" ||
+		len(ubuntuEnt.Models) != 1 || ubuntuEnt.Models[0].ID != "ubuntu-gpt" {
+		t.Fatalf("ubuntu GetOrProbe = (%+v, %v)", ubuntuEnt, err)
+	}
+	debianEnt, err := svc.GetOrProbe(ctx, debianScope, probe)
+	if err != nil || debianEnt.Status != StatusUnavailable || debianEnt.ScopeKey != "wsl:Debian::codex:default" ||
+		debianEnt.UnavailableReason != "not_installed" {
+		t.Fatalf("debian GetOrProbe = (%+v, %v)", debianEnt, err)
+	}
+	if len(seenScopes) != 3 {
+		t.Fatalf("expected 3 isolated probes, got %d", len(seenScopes))
+	}
+	for _, sc := range seenScopes {
+		if sc.AccountKey != "acct-1" {
+			t.Fatalf("probe AccountKey mutated: got %q, want acct-1", sc.AccountKey)
+		}
+	}
+
+	if got, err := svc.GetOrProbe(ctx, localScope, probe); err != nil || got.Models[0].ID != "local-gpt" {
+		t.Fatalf("local cached hit mismatch: (%+v, %v)", got, err)
+	}
+	if got, err := svc.GetOrProbe(ctx, ubuntuScope, probe); err != nil || got.Models[0].ID != "ubuntu-gpt" {
+		t.Fatalf("ubuntu cached hit mismatch: (%+v, %v)", got, err)
+	}
+	if got, err := svc.GetOrProbe(ctx, debianScope, probe); err != nil || got.Status != StatusUnavailable {
+		t.Fatalf("debian cached hit mismatch: (%+v, %v)", got, err)
+	}
+	if len(seenScopes) != 3 {
+		t.Fatalf("expected cache hits with no extra probes, got %d", len(seenScopes))
+	}
+
+	if _, err := svc.MergeLiveModels(ctx, ubuntuScope, []ModelInfo{{ID: "ubuntu-live"}}); err != nil {
+		t.Fatalf("MergeLiveModels ubuntu: %v", err)
+	}
+	afterLocal, err := svc.GetOrProbe(ctx, localScope, nil)
+	if err != nil || len(afterLocal.Models) != 1 || afterLocal.Models[0].ID != "local-gpt" {
+		t.Fatalf("WSL MergeLiveModels leaked into local cache: %+v err=%v", afterLocal, err)
+	}
+	afterUbuntu, err := svc.GetOrProbe(ctx, ubuntuScope, nil)
+	if err != nil || len(afterUbuntu.Models) != 2 {
+		t.Fatalf("expected ubuntu live merge to keep 2 models, got %+v err=%v", afterUbuntu, err)
+	}
+
+	var rowCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_model_catalog`).Scan(&rowCount); err != nil || rowCount != 3 {
+		t.Fatalf("chat_model_catalog rowCount = (%d, %v), want 3", rowCount, err)
+	}
+}

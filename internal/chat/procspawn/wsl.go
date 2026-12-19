@@ -10,6 +10,15 @@ import (
 // spilling a WSL script payload onto stdin.
 const MaxWSLCommandLineChars = 30000
 
+const (
+	wslStripWindowsMountPathScript = `lp=$(exec 2>/dev/null; for f in /etc/profile "$HOME/.profile"; do ` +
+		`[ -r "$f" ] && . "$f" >/dev/null 2>&1; done; printf '%s' "$PATH"); ` +
+		`p=; r="${lp:-$PATH}:"; while [ -n "$r" ]; do d=${r%%:*}; r=${r#*:}; ` +
+		`case "$d" in ""|/mnt/[A-Za-z]|/mnt/[A-Za-z]/*) ;; *) p="${p:+$p:}$d" ;; esac; done; ` +
+		`PATH="$p"; export PATH; exec "$@"`
+	wslStripWindowsMountPathWithCWDScript = `cd "$1" || exit $?; shift; ` + wslStripWindowsMountPathScript
+)
+
 var (
 	ErrInvalidWSLCWD         = errors.New("procspawn: WSL cwd must be a guest POSIX path starting with /")
 	ErrInvalidWSLProgram     = errors.New("procspawn: WSL program must be a single binary without shell metacharacters")
@@ -17,15 +26,16 @@ var (
 )
 
 type WSLSpec struct {
-	Distro   string
-	User     string
-	GuestCWD string
-	Program  string
-	Script   string
-	Shell    string
-	Args     []string
-	Env      map[string]string
-	Input    string
+	Distro             string
+	User               string
+	GuestCWD           string
+	Program            string
+	Script             string
+	Shell              string
+	Args               []string
+	Env                map[string]string
+	Input              string
+	StripWindowsMounts bool
 }
 
 type PreparedWSL struct {
@@ -135,6 +145,16 @@ func buildWSLGuestArgv(spec WSLSpec, viaStdin bool) []string {
 			cmd = append([]string{shell, "-c", spec.Script, "--"}, spec.Args...)
 		}
 	}
+	if spec.StripWindowsMounts {
+		if spec.GuestCWD != "" {
+			out := make([]string, 0, 5+len(cmd))
+			out = append(out, "sh", "-c", wslStripWindowsMountPathWithCWDScript, "neowarp-wsl", spec.GuestCWD)
+			return append(out, cmd...)
+		}
+		out := make([]string, 0, 4+len(cmd))
+		out = append(out, "sh", "-c", wslStripWindowsMountPathScript, "neowarp-wsl")
+		return append(out, cmd...)
+	}
 	if spec.GuestCWD == "" {
 		return cmd
 	}
@@ -223,4 +243,29 @@ func estimateCommandLineLen(program string, args []string) int {
 		total += 1 + len(QuoteWindowsArgumentLikeLibuv(a))
 	}
 	return total
+}
+
+func filterWSLENVDeleting(raw string, deleteKeys []string) string {
+	drop := make(map[string]struct{}, len(deleteKeys))
+	for _, k := range deleteKeys {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			drop[strings.ToUpper(trimmed)] = struct{}{}
+		}
+	}
+	var kept []string
+	for _, tok := range strings.Split(raw, ":") {
+		trimmed := strings.TrimSpace(tok)
+		if trimmed == "" {
+			continue
+		}
+		name := trimmed
+		if slash := strings.IndexByte(name, '/'); slash >= 0 {
+			name = name[:slash]
+		}
+		if _, remove := drop[strings.ToUpper(strings.TrimSpace(name))]; remove {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, ":")
 }

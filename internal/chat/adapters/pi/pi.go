@@ -287,8 +287,9 @@ type Session struct {
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
 	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "pi")
+	wslDistro := strings.TrimSpace(cfg.WSLDistro)
 	if strings.TrimSpace(cfg.CLIVersion) == "" {
-		cfg.CLIVersion = probeCLIVersion(ctx, cmdName)
+		cfg.CLIVersion = probeCLIVersion(ctx, cmdName, wslDistro)
 	}
 
 	var (
@@ -325,11 +326,15 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	if cfg.ForkFromID != "" {
 		sessionFlag, sessionTarget = "--fork", cfg.ForkFromID
 	} else if cfg.SessionID != "" {
-		flag, err := ResolveSessionFileMode(cfg.SessionID, cfg.CWD, runtime.GOOS)
-		if err != nil {
-			return nil, err
+		if wslDistro != "" {
+			sessionFlag, sessionTarget = "--session", cfg.SessionID
+		} else {
+			flag, err := ResolveSessionFileMode(cfg.SessionID, cfg.CWD, runtime.GOOS)
+			if err != nil {
+				return nil, err
+			}
+			sessionFlag, sessionTarget = flag, cfg.SessionID
 		}
-		sessionFlag, sessionTarget = flag, cfg.SessionID
 	}
 
 	args, err := BuildLaunchArgs(cfg, tempPrompt, sessionFlag, sessionTarget)
@@ -347,6 +352,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		Program:     cmdName,
 		Args:        args,
 		Dir:         cfg.CWD,
+		WSLDistro:   wslDistro,
 		EnvOverlay:  env,
 		EnvToDelete: cfg.EnvToDelete,
 	})

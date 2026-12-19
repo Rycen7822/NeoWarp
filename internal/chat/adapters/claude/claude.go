@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -202,7 +201,11 @@ func BuildLaunchArgs(cfg adapters.SessionConfig) ([]string, error) {
 // BuildEnv cleans inherited CLAUDE_CONFIG_DIR (never pinning default ~/.claude)
 // and injects required Claude stream-json session-state environment variables.
 func BuildEnv(base []string, cfg adapters.SessionConfig, goos string) []string {
-	ci := goos == "windows"
+	overrides, deletes := buildEnvOverlay(cfg)
+	return procspawn.OverlayEnv(base, overrides, deletes, goos == "windows")
+}
+
+func buildEnvOverlay(cfg adapters.SessionConfig) (map[string]string, []string) {
 	deletes := append([]string{"CLAUDE_CONFIG_DIR"}, cfg.EnvToDelete...)
 	overrides := make(map[string]string, len(cfg.Env)+3)
 	for k, v := range cfg.Env {
@@ -216,7 +219,7 @@ func BuildEnv(base []string, cfg adapters.SessionConfig, goos string) []string {
 	}
 	overrides["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
 	overrides["CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP"] = "1"
-	return procspawn.OverlayEnv(base, overrides, deletes, ci)
+	return overrides, deletes
 }
 
 // BuildUserMessage builds a Claude stream-json user message with all image
@@ -341,13 +344,15 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	if err != nil {
 		return nil, err
 	}
-	env := BuildEnv(os.Environ(), cfg, runtime.GOOS)
+	envOverlay, envToDelete := buildEnvOverlay(cfg)
 
 	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
-		Program: cmdName,
-		Args:    args,
-		Dir:     cfg.CWD,
-		BaseEnv: env,
+		Program:     cmdName,
+		Args:        args,
+		Dir:         cfg.CWD,
+		WSLDistro:   strings.TrimSpace(cfg.WSLDistro),
+		EnvOverlay:  envOverlay,
+		EnvToDelete: envToDelete,
 	})
 	if err != nil {
 		return nil, err
@@ -396,7 +401,11 @@ func OpenWithStream(
 		}
 	}
 	if len(cfg.MCPServers) > 0 && cfg.ReadOnlyMode == adapters.ReadOnlyNone {
-		if mcpMap := BuildMCPConfig(cfg.MCPServers, runtime.GOOS); len(mcpMap) > 0 {
+		mcpOS := runtime.GOOS
+		if strings.TrimSpace(cfg.WSLDistro) != "" {
+			mcpOS = "linux"
+		}
+		if mcpMap := BuildMCPConfig(cfg.MCPServers, mcpOS); len(mcpMap) > 0 {
 			initReq["mcpServers"] = mcpMap
 		}
 	}

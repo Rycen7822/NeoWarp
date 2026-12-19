@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"runtime"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
@@ -28,12 +26,14 @@ func ProbeArgs() []string {
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
 	cmdName := adapters.ResolveCommand(a.Command, "claude")
 	cfg := adapters.SessionConfig{AccountHome: strings.TrimSpace(scope.AccountKey)}
-	env := BuildEnv(os.Environ(), cfg, runtime.GOOS)
+	envOverlay, envToDelete := buildEnvOverlay(cfg)
 
 	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
-		Program: cmdName,
-		Args:    ProbeArgs(),
-		BaseEnv: env,
+		Program:     cmdName,
+		Args:        ProbeArgs(),
+		WSLDistro:   strings.TrimSpace(scope.WSLDistro),
+		EnvOverlay:  envOverlay,
+		EnvToDelete: envToDelete,
 	})
 	if err != nil {
 		return catalog.ProbeResult{}, err

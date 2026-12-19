@@ -424,6 +424,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		env["CODEX_HOME"] = cfg.AccountHome
 	}
 
+	wslDistro := strings.TrimSpace(cfg.WSLDistro)
 	var piped *procspawn.PipedProcess
 	spawnErr := WithCodexHomeLock(cfg.AccountHome, func() error {
 		var serr error
@@ -431,6 +432,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 			Program:     cmdName,
 			Args:        args,
 			Dir:         cfg.CWD,
+			WSLDistro:   wslDistro,
 			EnvOverlay:  env,
 			EnvToDelete: cfg.EnvToDelete,
 		})
@@ -440,7 +442,11 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		return nil, spawnErr
 	}
 
-	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, cfg, runtime.GOOS)
+	guestOS := runtime.GOOS
+	if wslDistro != "" {
+		guestOS = "linux"
+	}
+	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, cfg, guestOS)
 	if err != nil {
 		_ = piped.Close()
 		return nil, err

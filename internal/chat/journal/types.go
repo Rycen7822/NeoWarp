@@ -42,6 +42,8 @@ const (
 
 type Session struct {
 	ID                  string     `json:"id"`
+	WorkspaceID         string     `json:"workspace_id,omitempty"`
+	EnvID               string     `json:"env_id,omitempty"`
 	WorkspaceDir        string     `json:"workspace_dir"`
 	ProviderKind        string     `json:"provider_kind"`
 	ProviderSessionID   string     `json:"provider_session_id,omitempty"`

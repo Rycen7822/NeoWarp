@@ -390,11 +390,12 @@ func (s *Service) openOrGetLiveSession(
 	if err != nil {
 		return nil, nil, err
 	}
+	wslDistro := resolveWSLDistro(in.Session.EnvID, "")
 	cwd := strings.TrimSpace(in.Session.WorkspaceDir)
-	if cwd == "" {
+	if cwd == "" && wslDistro == "" {
 		cwd = strings.TrimSpace(s.opts.RepoRoot)
 	}
-	if cwd == "" {
+	if cwd == "" && wslDistro == "" {
 		cwd, _ = os.Getwd()
 	}
 	initialPerm := mapDeliveryPermToAdapter(wantProvider, in.PermissionMode)
@@ -406,6 +407,7 @@ func (s *Service) openOrGetLiveSession(
 	live, err := adp.Open(ctx, adapters.SessionConfig{
 		Command:        cmd,
 		CWD:            cwd,
+		WSLDistro:      wslDistro,
 		Env:            env,
 		SessionID:      strings.TrimSpace(in.Session.ProviderSessionID),
 		AccountHome:    strings.TrimSpace(in.Session.AccountHome),

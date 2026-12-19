@@ -7,6 +7,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -54,7 +55,23 @@ type Scope struct {
 	ScopeKey   string
 	AccountKey string
 	AgentKind  string
+	WSLDistro  string
 	InputStamp string
+}
+
+// CanonicalScopeKey namespaces scopeKey under wsl:<distro>:: when wslDistro is
+// non-empty so Local and per-distro WSL model caches never collide.
+func CanonicalScopeKey(scopeKey, wslDistro string) string {
+	key := strings.TrimSpace(scopeKey)
+	distro := strings.TrimSpace(wslDistro)
+	if key == "" || distro == "" {
+		return key
+	}
+	prefix := "wsl:" + distro + "::"
+	if strings.HasPrefix(key, prefix) {
+		return key
+	}
+	return prefix + key
 }
 
 type ProbeResult struct {

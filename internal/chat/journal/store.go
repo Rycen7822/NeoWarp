@@ -94,18 +94,24 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch st
 	if sess.ClaimStatus == "" {
 		sess.ClaimStatus = "idle"
 	}
+	sess.WorkspaceID = strings.TrimSpace(sess.WorkspaceID)
+	sess.EnvID = strings.TrimSpace(sess.EnvID)
+	if sess.EnvID == "" {
+		sess.EnvID = "local"
+	}
 
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO chat_sessions (
-				id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
-				account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
-				lease_expires_at, forked_from_session_id, forked_through_item_id,
+				id, workspace_id, env_id, workspace_dir, provider_kind, provider_session_id,
+				adopted_native_id, account_home, runtime_fence, claim_status, owner_pid,
+				owner_started_at, lease_expires_at, forked_from_session_id, forked_through_item_id,
 				provider_handoff_json, title, created_at, updated_at, closed_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			sess.ID, sess.WorkspaceDir, sess.ProviderKind, sess.ProviderSessionID, sess.AdoptedNativeID,
-			sess.AccountHome, sess.RuntimeFence, sess.ClaimStatus, sess.OwnerPID, sess.OwnerStartedAt,
-			sess.LeaseExpiresAt, NullableText(sess.ForkedFromSessionID), sess.ForkedThroughItemID,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sess.ID, sess.WorkspaceID, sess.EnvID, sess.WorkspaceDir, sess.ProviderKind,
+			sess.ProviderSessionID, sess.AdoptedNativeID, sess.AccountHome, sess.RuntimeFence,
+			sess.ClaimStatus, sess.OwnerPID, sess.OwnerStartedAt, sess.LeaseExpiresAt,
+			NullableText(sess.ForkedFromSessionID), sess.ForkedThroughItemID,
 			sess.ProviderHandoffJSON, sess.Title, FormatTime(sess.CreatedAt), FormatTime(sess.UpdatedAt),
 			nullableTime(sess.ClosedAt),
 		); err != nil {
@@ -121,19 +127,20 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch st
 
 func (s *Store) GetSession(ctx context.Context, sessionID string) (Session, error) {
 	row := s.reader.QueryRowContext(ctx, `
-		SELECT id, workspace_dir, provider_kind, provider_session_id, adopted_native_id,
-		       account_home, runtime_fence, claim_status, owner_pid, owner_started_at,
-		       lease_expires_at, forked_from_session_id, forked_through_item_id,
+		SELECT id, workspace_id, env_id, workspace_dir, provider_kind, provider_session_id,
+		       adopted_native_id, account_home, runtime_fence, claim_status, owner_pid,
+		       owner_started_at, lease_expires_at, forked_from_session_id, forked_through_item_id,
 		       provider_handoff_json, title, created_at, updated_at, closed_at
 		FROM chat_sessions WHERE id = ?`, sessionID)
 	var out Session
 	var forkedFrom, closedAt sql.NullString
 	var createdRaw, updatedRaw string
 	err := row.Scan(
-		&out.ID, &out.WorkspaceDir, &out.ProviderKind, &out.ProviderSessionID, &out.AdoptedNativeID,
-		&out.AccountHome, &out.RuntimeFence, &out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt,
-		&out.LeaseExpiresAt, &forkedFrom, &out.ForkedThroughItemID,
-		&out.ProviderHandoffJSON, &out.Title, &createdRaw, &updatedRaw, &closedAt,
+		&out.ID, &out.WorkspaceID, &out.EnvID, &out.WorkspaceDir, &out.ProviderKind,
+		&out.ProviderSessionID, &out.AdoptedNativeID, &out.AccountHome, &out.RuntimeFence,
+		&out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt, &out.LeaseExpiresAt,
+		&forkedFrom, &out.ForkedThroughItemID, &out.ProviderHandoffJSON, &out.Title,
+		&createdRaw, &updatedRaw, &closedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound

@@ -133,6 +133,7 @@ type SessionConfig struct {
 	ExtraArgs        []string
 	CLIVersion       string
 	CWD              string
+	WSLDistro        string
 	AdditionalDirs   []string
 	Env              map[string]string
 	EnvToDelete      []string

@@ -110,7 +110,9 @@ type storedModelsDoc struct {
 // pass; otherwise acquires admission, invokes probe, applies offlineFallback
 // and richer-listing guards, and persists to SQLite with 256-entry LRU eviction.
 func (s *Service) GetOrProbe(ctx context.Context, scope Scope, probe Probe) (Entry, error) {
-	if strings.TrimSpace(scope.ScopeKey) == "" || strings.TrimSpace(scope.AgentKind) == "" {
+	scope.WSLDistro = strings.TrimSpace(scope.WSLDistro)
+	scope.ScopeKey = CanonicalScopeKey(scope.ScopeKey, scope.WSLDistro)
+	if scope.ScopeKey == "" || strings.TrimSpace(scope.AgentKind) == "" {
 		return Entry{}, fmt.Errorf("%w: scope_key and agent_kind required", ErrInvalidArgument)
 	}
 	for {
@@ -198,9 +200,11 @@ func (s *Service) runProbeFlight(
 	probe Probe,
 	f *probeFlight,
 ) (Entry, error) {
-	accountKey := scope.AccountKey
+	accountKey := strings.TrimSpace(scope.AccountKey)
 	if accountKey == "" {
 		accountKey = scope.ScopeKey
+	} else if scope.WSLDistro != "" {
+		accountKey = CanonicalScopeKey(accountKey, scope.WSLDistro)
 	}
 	release, err := s.admission.Acquire(ctx, accountKey)
 	if err != nil {
@@ -398,7 +402,9 @@ func (s *Service) concurrentWriteInfoLocked(scopeKey string, startSeq uint64) (b
 // MergeLiveModels merges models observed in an active Chat session without
 // overwriting a probe-confirmed unavailable status. Empty live lists are no-ops.
 func (s *Service) MergeLiveModels(ctx context.Context, scope Scope, live []ModelInfo) (Entry, error) {
-	if strings.TrimSpace(scope.ScopeKey) == "" || strings.TrimSpace(scope.AgentKind) == "" {
+	scope.WSLDistro = strings.TrimSpace(scope.WSLDistro)
+	scope.ScopeKey = CanonicalScopeKey(scope.ScopeKey, scope.WSLDistro)
+	if scope.ScopeKey == "" || strings.TrimSpace(scope.AgentKind) == "" {
 		return Entry{}, fmt.Errorf("%w: scope_key and agent_kind required", ErrInvalidArgument)
 	}
 	s.writeMu.Lock()
