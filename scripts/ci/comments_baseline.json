@@ -1,7 +1,10 @@
 {
   "schema_version": 1,
-  "total": 45,
+  "total": 57,
   "files": {
+    "assets/bootstrap/bash.sh": 4,
+    "assets/bootstrap/wsl_zsh_init.sh": 2,
+    "assets/bootstrap/zsh.sh": 2,
     "cmd/neowarp-runner/watch_linux.go": 1,
     "cmd/neowarp-runner/watch_poll.go": 1,
     "cmd/neowarp-runner/watch_windows.go": 1,
@@ -10,7 +13,6 @@
     "internal/desktop/declarative/stream.go": 1,
     "internal/desktop/pdf/validate.go": 1,
     "internal/desktop/preview/links.go": 2,
-    "internal/desktop/workspace/view.go": 1,
     "internal/desktop/workspace/warp_input.go": 1,
     "internal/diag/minidump_windows.go": 2,
     "internal/ipc/endpoint.go": 1,
@@ -20,8 +22,6 @@
     "internal/runner/journal/proc_darwin.go": 1,
     "internal/runner/journal/proc_stat.go": 2,
     "internal/runner/pty/pty_conn.go": 1,
-    "internal/runner/remote/remote_test.go": 1,
-    "internal/runner/remote/transport.go": 1,
     "internal/runner/wsl/probe.go": 2,
     "internal/scheduler/policy/contract.go": 2,
     "internal/scheduler/worktree/manager.go": 1,
@@ -37,7 +37,12 @@
     "internal/workspace/sessions/command.go": 1,
     "internal/workspace/sessions/importer.go": 1,
     "internal/workspace/sessions/tool_changes.go": 1,
+    "packaging/windows/build_installer.ps1": 2,
+    "packaging/windows/neowarp-ade.iss": 1,
     "plugins/agent-primary/src/loop.ts": 1,
-    "plugins/browser-worker/src/worker.ts": 1
+    "plugins/browser-worker/src/worker.ts": 1,
+    "plugins/research/src/metrics.ts": 1,
+    "scripts/ci/check_no_webview.ps1": 2,
+    "scripts/ci/check_no_webview_unix.sh": 1
   }
 }
