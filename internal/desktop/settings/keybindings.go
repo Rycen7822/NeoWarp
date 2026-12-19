@@ -67,13 +67,11 @@ func splitShortcutChord(chord string) []string {
 
 func renderKeycapChord(tokens kit.Tokens, chord, unboundLabel string, hasConflict bool) {
 	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
 	keys := splitShortcutChord(chord)
 	if len(keys) == 0 {
 		ui.Text(unboundLabel).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			kit.MonoMicroAttrs(tokens, unboundLabel),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.Padding(0, 4),
 			s.NoWrap(true),
@@ -81,37 +79,37 @@ func renderKeycapChord(tokens kit.Tokens, chord, unboundLabel string, hasConflic
 		return
 	}
 
-	chipBg := kit.Color(p.Surface2)
-	chipBorder := s.Transparent
-	chipBorderW := float32(0)
+	rawBg := p.Surface2
+	if p.Raw.IsLight {
+		rawBg = p.UIElevatedSurface()
+	}
+	chipBg := kit.Color(rawBg)
+	chipBorder := kit.Color(p.Outline)
 	chipFg := kit.Color(p.TextMain)
 	if hasConflict {
-		warnCol := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface2, theme.MinContrastText)
+		warnCol := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, rawBg, theme.MinContrastText)
 		chipBorder = kit.Color(warnCol)
-		chipBorderW = sep
 		chipFg = kit.Color(warnCol)
 	}
 
 	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 		for _, k := range keys {
 			ui.Row().Style(
-				s.MinWidth(24),
-				s.Height(24),
-				s.Padding(0, 7),
+				s.MinWidth(22),
+				s.Height(22),
+				s.Padding(0, 6),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(float32(r.ControlRadius)),
+				s.Radius(kit.RadiusXS),
 				s.Background(chipBg),
-				s.BorderWidth(chipBorderW),
+				s.BorderWidth(sep),
 				s.BorderColor(chipBorder),
 				s.NoShrink(true),
 			).Children(func() {
-				kit.TabularText(
-					k,
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
-					s.FontWeight(s.Medium),
+				ui.Text(k).Style(
+					kit.MonoMicroAttrs(tokens, k),
 					s.TextColor(chipFg),
+					s.NoWrap(true),
 				)
 			})
 		}
@@ -120,19 +118,18 @@ func renderKeycapChord(tokens kit.Tokens, chord, unboundLabel string, hasConflic
 
 func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius) + 2
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
 
 	km := v.host.Snapshot().Keymap
 
+	renderPageEyebrow(tokens, v.st("Keybindings", "快捷键"))
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Margin(4, 0, 10, 0),
+		s.Margin(2, 0, 12, 0),
 	).Children(func() {
-		renderHeading(tokens, v.st("Configure keyboard shortcuts", "配置快捷键"))
+		renderTitleText(tokens, v.st("Configure keyboard shortcuts", "配置快捷键"))
 		renderChoice(tokens, v.st("Reset all", "全部重置"), false, func() {
 			v.state.KBEditAction.Set("")
 			v.state.KBEditErr.Set("")
@@ -140,14 +137,20 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 		})
 	})
 
+	searchBg := kit.Color(p.Surface1)
+	if p.Raw.IsLight {
+		searchBg = kit.ElevatedSurface(p)
+	}
 	renderSearchField(
 		tokens,
 		v.state.KBSearch,
 		v.st(`Search by name or by keys (ex. "ctrl d")`, `按命令名或按键搜索（例如 "ctrl d"）`),
 		"Search keyboard shortcuts",
 		"Clear shortcut search",
-		kit.Color(p.Surface1),
-		s.Margin(0, 0, 12, 0),
+		controlHeight,
+		searchBg,
+		kit.Color(p.Outline),
+		s.Margin(0, 0, 14, 0),
 	)
 
 	var conflicts []config.KeybindingConflict
@@ -172,7 +175,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 			s.Gap(8),
 			s.Padding(9, 12),
 			s.Margin(0, 0, 12, 0),
-			s.Radius(rad),
+			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(sep),
 			s.BorderColor(kit.Color(warnOnSurface1).Alpha(0.6)),
@@ -221,7 +224,23 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 			}
 
 			rowHoverBg := kit.Color(p.Surface1)
+			editInputBg := kit.Color(p.Raw.Background)
+			if p.Raw.IsLight {
+				editInputBg = kit.ElevatedSurface(p)
+			}
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(6, 8, 8, 8),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.BorderWidth(0, 0, sep, 0),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					kit.MicroLabel(tokens, v.st("Command", "命令"))
+					kit.MicroLabel(tokens, v.st("Shortcut", "快捷键"))
+				})
+
 				for i, desc := range filtered {
 					chord := shortcutFromKeymap(km, desc.action)
 					display := v.st(desc.en, desc.zh)
@@ -236,19 +255,18 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 						itemAttrs = append(
 							itemAttrs,
 							s.BorderWidth(0, 0, sep, 0),
-							s.BorderColor(kit.Color(p.Outline).Alpha(0.6)),
+							s.BorderColor(kit.Color(p.Outline).Alpha(0.65)),
 						)
 					}
 
 					ui.Column().Style(itemAttrs...).Children(func() {
 						ui.Row().Style(
 							s.Width(s.Fill),
-							s.MinHeight(46),
+							s.MinHeight(44),
 							s.Padding(6, 8),
 							s.Align(s.Center),
 							s.Justify(s.SpaceBetween),
 							s.Gap(14),
-							s.Radius(rad),
 							s.Hover(s.Background(rowHoverBg)),
 						).Children(func() {
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -302,11 +320,13 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 							}
 							ui.Column().Style(
 								s.Width(s.Fill),
-								s.Padding(8, 12, 10, 12),
-								s.Margin(0, 0, 6, 0),
+								s.Padding(8, 10),
+								s.Margin(0, 0, 8, 0),
 								s.Gap(6),
-								s.Radius(rad),
+								s.Radius(kit.RadiusSM),
 								s.Background(kit.Color(p.Surface1)),
+								s.BorderWidth(sep),
+								s.BorderColor(kit.Color(p.Outline).Alpha(0.75)),
 							).Children(func() {
 								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 									in := ui.TextInput(v.state.KBEditInput)
@@ -317,10 +337,10 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 											s.MinWidth(180),
 											s.Height(controlHeight),
 											s.Padding(0, 10),
-											s.Radius(rad),
+											s.Radius(kit.RadiusMD),
 											kit.ApplyUIFont(tokens.UIFont),
 											s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-											s.Background(kit.Color(p.Raw.Background)),
+											s.Background(editInputBg),
 											s.BorderWidth(sep),
 											s.BorderColor(kit.Color(p.Outline)),
 											s.Focused(s.BorderColor(kit.AccentFill(p))),

@@ -19,7 +19,7 @@ type selectOption struct {
 
 func controlSurfaceColors(p theme.DerivedPalette) (bg, hoverBg s.Color) {
 	if p.Raw.IsLight {
-		return kit.Color(p.Raw.Background), kit.Color(p.Surface1)
+		return kit.ElevatedSurface(p), kit.Color(p.Surface1)
 	}
 	return kit.Color(p.Surface1), kit.Color(p.Surface2)
 }
@@ -35,7 +35,6 @@ func renderSelect(
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius) + 2
 	bg, hoverBg := controlSurfaceColors(p)
 
 	display := currentVal
@@ -55,7 +54,7 @@ func renderSelect(
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Gap(8),
-		s.Radius(rad),
+		s.Radius(kit.RadiusMD),
 		s.Background(bg),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -113,12 +112,12 @@ func stylePopupPanel(panel ui.Element, tokens kit.Tokens, width float32) {
 		s.MaxWidth(max(width+100, 360)),
 		s.MaxHeight(320),
 		s.Overflow(s.Scroll),
-		s.Padding(5),
+		s.Padding(4),
 		s.Gap(2),
-		s.Radius(float32(r.PanelRadius)+2),
+		s.Radius(kit.RadiusLG),
 		s.Background(panelBg),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.UIPopoverBorder())),
+		s.BorderColor(kit.PopoverBorder(p)),
 		kit.PopoverShadow(p),
 	)
 }
@@ -136,11 +135,11 @@ func popupItemStyle(tokens kit.Tokens, selected bool, activeAttr s.Attr) s.Attr 
 	}
 	return s.Of(
 		s.Width(s.Fill),
-		s.MinHeight(32),
+		s.MinHeight(30),
 		s.Padding(5, 10),
 		s.Align(s.Center),
 		s.Gap(8),
-		s.Radius(float32(tokens.Ruler.ControlRadius)),
+		s.Radius(kit.RadiusSM),
 		s.Background(restBg),
 		s.Cursor(s.CursorPointer),
 		activeAttr,
@@ -187,7 +186,6 @@ func renderFontCombobox(
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.ControlRadius) + 2
 	bg, hoverBg := controlSurfaceColors(p)
 
 	textSig := ui.NewSignal(currentDisplay)
@@ -206,7 +204,7 @@ func renderFontCombobox(
 				s.Width(width),
 				s.Height(controlHeight),
 				s.Padding(0, 30, 0, 12),
-				s.Radius(rad),
+				s.Radius(kit.RadiusMD),
 				kit.ApplyUIFont(tokens.UIFont),
 				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 				s.Background(bg),
@@ -288,8 +286,6 @@ func FilterFontOptions(all []string, rawQuery string) []string {
 
 func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func()) {
 	p := tokens.Palette
-	r := tokens.Ruler
-	rad := float32(r.ControlRadius)
 
 	boxBg := s.Transparent
 	boxBorder := kit.Color(p.TextSub)
@@ -301,18 +297,17 @@ func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func(
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(4, 6),
-		s.Radius(rad),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(s.Transparent),
+		s.Radius(kit.RadiusSM),
+		s.BorderWidth(0),
 		s.Background(s.Transparent),
 		s.Hover(s.Background(kit.Color(p.Surface1))),
-		kit.FocusRing(tokens),
+		kit.FocusRingShadow(tokens),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(
-			s.Size(18),
-			s.Radius(4),
+			s.Size(16),
+			s.Radius(kit.RadiusXS),
 			s.BorderWidth(1.5),
 			s.BorderColor(boxBorder),
 			s.Background(boxBg),
@@ -322,7 +317,7 @@ func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func(
 			s.NoShrink(true),
 		).Children(func() {
 			if checked {
-				icons.Render(icons.Check, 12)
+				icons.Render(icons.Check, 11)
 			}
 		})
 		ui.Text(label).Style(
