@@ -613,7 +613,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 		}
 
 		if sel == nil {
-			ui.Text("Select a ResearchQuestion, Hypothesis, ExperimentSpec, Run, or Conclusion").Style(
+			ui.Text("Select a research question, hypothesis, run, or conclusion.").Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)

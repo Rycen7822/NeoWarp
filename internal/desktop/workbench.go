@@ -903,7 +903,9 @@ func (sh *Shell) renderApprovalsPane(tokens kit.Tokens) {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	sh.wb.ade.RenderApprovalsPanel(tokens, "operator")
+	sh.wb.ade.RenderApprovalsPanelWithClose(tokens, "operator", func() {
+		sh.SetMode(ModeTerminal)
+	})
 }
 
 func (sh *Shell) renderResearchPane() {
@@ -912,8 +914,9 @@ func (sh *Shell) renderResearchPane() {
 	}
 	rwb := sh.wb.ade.OpenResearchWorkbench()
 	research.Panel(research.PanelProps{
-		State: rwb,
-		Label: "Vibe Research Workbench",
+		State:   rwb,
+		Label:   "Vibe Research Workbench",
+		OnClose: func() { sh.SetMode(ModeTerminal) },
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/chart"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -181,8 +182,9 @@ func (wb *WorkbenchState) bump() {
 }
 
 type PanelProps struct {
-	State *WorkbenchState
-	Label string
+	State   *WorkbenchState
+	Label   string
+	OnClose func()
 }
 
 // Panel renders the native MyGo Vibe Research Workbench combining the 5 KPIs
@@ -226,18 +228,49 @@ func Panel(props PanelProps) ui.Element {
 			r := t.Ruler
 			p := t.Palette
 
+			closeFn := props.OnClose
+			if closeFn == nil {
+				closeFn = state.onClose
+			}
 			kit.PanelHeader(kit.PanelHeaderProps{
 				Tokens: t,
 				Label:  "Research Workbench Header",
 				Title:  title,
 				Actions: func() {
-					renderSectionChip(state, t, "Overview", SectionOverview, sec == SectionOverview)
-					renderSectionChip(state, t, "Table", SectionExperiments, sec == SectionExperiments)
-					renderSectionChip(state, t, "Charts", SectionCharts, sec == SectionCharts)
-					renderSectionChip(state, t, "Artifacts", SectionArtifacts, sec == SectionArtifacts)
-					renderSectionChip(state, t, "Provenance", SectionProvenance, sec == SectionProvenance)
-					renderSectionChip(state, t, "KPIs", SectionKPIs, sec == SectionKPIs)
+					if closeFn != nil {
+						kit.Button(kit.ButtonProps{
+							Tokens:   t,
+							Label:    "Close Vibe Research",
+							Icon:     icons.Close,
+							IconSize: 12,
+							Variant:  kit.ButtonGhost,
+							Compact:  true,
+							OnClick:  closeFn,
+						})
+					}
 				},
+			})
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Padding(8, float32(r.PanelRadius)+4, 4, float32(r.PanelRadius)+4),
+			).Children(func() {
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Research sections",
+					Selected: string(sec),
+					Compact:  true,
+					Options: []kit.SegmentedOption{
+						{ID: string(SectionOverview), Label: "Overview", A11y: "Section Overview"},
+						{ID: string(SectionExperiments), Label: "Table", A11y: "Section Table"},
+						{ID: string(SectionCharts), Label: "Charts", A11y: "Section Charts"},
+						{ID: string(SectionArtifacts), Label: "Artifacts", A11y: "Section Artifacts"},
+						{ID: string(SectionProvenance), Label: "Provenance", A11y: "Section Provenance"},
+						{ID: string(SectionKPIs), Label: "KPIs", A11y: "Section KPIs"},
+					},
+					OnSelect: func(id string) { state.SetSection(Section(id)) },
+				})
 			})
 
 			ui.Column().Style(
@@ -245,7 +278,8 @@ func Panel(props PanelProps) ui.Element {
 				s.Grow(1),
 				s.MinHeight(0),
 				s.Gap(float32(r.PanelRadius)),
-				s.Padding(float32(r.PanelRadius)),
+				s.Padding(float32(r.PanelRadius)+4),
+				s.Overflow(s.Scroll),
 				s.Background(kit.Color(p.Raw.Background)),
 			).Children(func() {
 				switch sec {
@@ -260,6 +294,16 @@ func Panel(props PanelProps) ui.Element {
 				case SectionKPIs:
 					RenderKPIDashboard(state.KPIs)
 				default:
+					if state.isOverviewEmpty() {
+						kit.EmptyState(kit.EmptyStateProps{
+							Tokens:      t,
+							Icon:        icons.Agent,
+							Title:       "No experiments yet",
+							Description: "Run an experiment or load a research dataset to inspect metrics, charts, and provenance here.",
+							Centered:    true,
+						})
+						return
+					}
 					RenderKPIDashboard(state.KPIs)
 					RenderTable(state.Table)
 					chart.View(chart.Props{State: state.Chart, Label: "Workbench Native Chart"})
@@ -273,25 +317,19 @@ func Panel(props PanelProps) ui.Element {
 	return root
 }
 
-func renderSectionChip(
-	state *WorkbenchState,
-	t kit.Tokens,
-	label string,
-	target Section,
-	active bool,
-) {
-	tone := kit.BadgeMuted
-	if active {
-		tone = kit.BadgeAccent
+func (wb *WorkbenchState) isOverviewEmpty() bool {
+	if wb == nil {
+		return true
 	}
-	kit.Badge(kit.BadgeProps{
-		Tokens: t,
-		Text:   label,
-		Tone:   tone,
-		Label:  "Section " + label,
-	}).OnClick(func() {
-		state.SetSection(target)
-	})
+	if wb.Table != nil && wb.Table.TotalRows() > 0 {
+		return false
+	}
+	if wb.KPIs != nil {
+		if _, ok := wb.KPIs.Report(); ok {
+			return false
+		}
+	}
+	return true
 }
 
 func renderSurfacePanel(

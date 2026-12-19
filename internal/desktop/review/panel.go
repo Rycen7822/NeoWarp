@@ -2,6 +2,8 @@ package review
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -83,8 +85,11 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 		p := t.Palette
 
 		count, addTotal, delTotal := totalsForCards(state.cardsForMode(mode))
-		summaryMeta := formatHeaderSummary(state, mode, count)
-		repoPath := kit.ElidePathStart(state.repoRoot, defaultRepoPathMaxRunes)
+		repoName := filepath.Base(strings.TrimRight(strings.TrimSpace(state.repoRoot), `/\`))
+		if repoName == "" || repoName == "." || repoName == string(filepath.Separator) {
+			repoName = kit.ElidePathStart(state.repoRoot, defaultRepoPathMaxRunes)
+		}
+		summaryMeta := formatHeaderSummary(state, mode, count, repoName)
 
 		ui.Row().Role(ui.RoleBanner).Label("Git Review Header").Style(
 			s.Width(s.Fill),
@@ -94,15 +99,16 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 			s.Gap(8),
 			s.Margin(0, 0, 6, 0),
 		).Children(func() {
-			ui.Row().Style(
+			ui.Row().Tooltip(state.repoRoot).Style(
 				s.Grow(1),
 				s.MinWidth(0),
 				s.Align(s.Center),
 				s.Overflow(s.ClipX),
 			).Children(func() {
-				ui.Text(repoPath).TruncateStart().Style(
+				ui.Text(repoName).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
 					s.Grow(1),
 					s.MinWidth(0),
@@ -123,12 +129,12 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 	})
 }
 
-func formatHeaderSummary(state *PanelState, mode ViewMode, count int) string {
+func formatHeaderSummary(state *PanelState, mode ViewMode, count int, repoName string) string {
 	if mode == ViewToolClaimedEdits {
 		return fmt.Sprintf("Tool Edits \u00b7 %d", count)
 	}
 	branch := state.worktree.status.Branch
-	if branch == "" {
+	if branch == "" || strings.EqualFold(branch, repoName) {
 		return fmt.Sprintf("%d", count)
 	}
 	return fmt.Sprintf("%s \u00b7 %d", branch, count)

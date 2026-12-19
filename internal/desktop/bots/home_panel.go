@@ -234,11 +234,10 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 		})
 
 		if len(fold.Visible) == 0 {
-			ui.Text("Nothing waiting on you.").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			kit.EmptyState(kit.EmptyStateProps{
+				Tokens:      t,
+				Description: "Nothing waiting on you.",
+			})
 			return
 		}
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -71,18 +72,33 @@ func SettingsView(props SettingsProps) ui.Element {
 			data := mod.State.Settings.Get()
 
 			botsPanelHeader(t, func() {
-				backLbl := "Back"
-				if page == "root" {
-					backLbl = "Done"
+				if page != "root" {
+					kit.Button(kit.ButtonProps{
+						Tokens:   t,
+						Text:     "Back",
+						Label:    "Back from bot settings",
+						Icon:     icons.ChevronLeft,
+						IconSize: 12,
+						Variant:  kit.ButtonGhost,
+						Compact:  true,
+						OnClick: func() {
+							confirmDelete.Set(false)
+							mod.State.SettingsPage.Set("root")
+						},
+					})
+				} else if props.OnClose == nil {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    "Done",
+						Label:   "Back from bot settings",
+						Variant: kit.ButtonGhost,
+						Compact: true,
+						OnClick: func() {
+							confirmDelete.Set(false)
+							mod.State.SettingsOpen.Set(false)
+						},
+					})
 				}
-				actionChip(t, backLbl, "Back from bot settings", chipNeutral, func() {
-					confirmDelete.Set(false)
-					if page != "root" {
-						mod.State.SettingsPage.Set("root")
-						return
-					}
-					mod.State.SettingsOpen.Set(false)
-				})
 				title := "Bot Settings"
 				if page != "root" {
 					title = settingsPageTitle(page)
@@ -240,7 +256,7 @@ func settingsToggle(
 	mod *Module,
 	rollback *settingsRollbackState,
 	initial bool,
-	label string,
+	a11yLabel, title, desc string,
 	apply func(*BotSettingsData, bool),
 ) {
 	p := t.Palette
@@ -251,14 +267,15 @@ func settingsToggle(
 		trackBg = kit.Color(p.Raw.Accent)
 		thumbAlign = s.End
 	}
-	row := ui.Row().Role(ui.RoleToggleButton).Label(label).Focusable().Style(
+	row := ui.Row().Role(ui.RoleToggleButton).Label(a11yLabel).Focusable().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Gap(10),
-		s.Padding(6, 4),
+		s.Gap(12),
+		s.Padding(6, 6),
 		s.Radius(float32(r.ControlRadius)),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.Surface2))),
+		kit.FocusRing(t),
 	)
 	row.OnClick(func() {
 		nextVal := !initial
@@ -267,13 +284,21 @@ func settingsToggle(
 		})
 	})
 	row.Children(func() {
-		ui.Text(label).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.Grow(1),
-			s.MinWidth(0),
-		)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(title).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.FontWeight(s.Medium),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			if desc != "" {
+				ui.Text(desc).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 10)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			}
+		})
 		ui.Row().Style(
 			s.Width(34),
 			s.Height(18),
@@ -301,7 +326,6 @@ func renderSettingsRootPage(
 	data BotSettingsData,
 	confirmDelete *ui.Signal[bool],
 ) {
-	p := t.Palette
 	pad := float32(t.Ruler.PanelRadius)
 
 	agentSummary := strings.TrimSpace(data.Agent)
@@ -324,24 +348,36 @@ func renderSettingsRootPage(
 		mod.State.SettingsPage.Set("cli-homes")
 	})
 
-	ui.Column().Style(botsCardAttrs(t, s.Padding(pad), s.Gap(8))...).Children(func() {
-		ui.Text("Autonomy & Upkeep").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
+	ui.Column().Style(botsCardAttrs(t, s.Padding(pad), s.Gap(4))...).Children(func() {
+		kit.FieldLabel(t, "Autonomy & Upkeep")
+		settingsToggle(
+			t, mod, rollback, data.AllowWorkerApprovals,
+			"Allow worker approvals (L1/L2 single-use only)",
+			"Allow worker approvals",
+			"Permit single-use approval prompts for worker tasks.",
+			func(d *BotSettingsData, v bool) { d.AllowWorkerApprovals = v },
 		)
-		settingsToggle(t, mod, rollback, data.AllowWorkerApprovals, "Allow worker approvals (L1/L2 single-use only)", func(d *BotSettingsData, v bool) {
-			d.AllowWorkerApprovals = v
-		})
-		settingsToggle(t, mod, rollback, data.LookAroundEnabled, "Look-Around (read-only periodic scan)", func(d *BotSettingsData, v bool) {
-			d.LookAroundEnabled = v
-		})
-		settingsToggle(t, mod, rollback, data.TidyUpEnabled, "Nightly Memory Tidy-Up (tool-free JSON ops)", func(d *BotSettingsData, v bool) {
-			d.TidyUpEnabled = v
-		})
-		settingsToggle(t, mod, rollback, data.SkillLearningEnabled, "Auto-draft SKILL.md proposals (Needs you approval)", func(d *BotSettingsData, v bool) {
-			d.SkillLearningEnabled = v
-		})
+		settingsToggle(
+			t, mod, rollback, data.LookAroundEnabled,
+			"Look-Around (read-only periodic scan)",
+			"Periodic workspace scan",
+			"Read-only background check for actionable items.",
+			func(d *BotSettingsData, v bool) { d.LookAroundEnabled = v },
+		)
+		settingsToggle(
+			t, mod, rollback, data.TidyUpEnabled,
+			"Nightly Memory Tidy-Up (tool-free JSON ops)",
+			"Nightly memory tidy-up",
+			"Organize saved notes automatically overnight.",
+			func(d *BotSettingsData, v bool) { d.TidyUpEnabled = v },
+		)
+		settingsToggle(
+			t, mod, rollback, data.SkillLearningEnabled,
+			"Auto-draft SKILL.md proposals (Needs you approval)",
+			"Suggest reusable skills",
+			"Draft skill proposals for your review before saving.",
+			func(d *BotSettingsData, v bool) { d.SkillLearningEnabled = v },
+		)
 	})
 
 	settingsRow(t, "Soul", "Quick edit SOUL.md", func() {
@@ -447,6 +483,8 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 			rollback,
 			data.AllowWorkerApprovals,
 			"Allow bot to approve own workers (L1/L2 allow-once only)",
+			"Allow bot to approve own workers",
+			"Single-use approval for standard worker actions only.",
 			func(d *BotSettingsData, v bool) {
 				d.AllowWorkerApprovals = v
 			},
@@ -632,9 +670,10 @@ func settingsRow(t kit.Tokens, title, value string, onClick func()) {
 			t,
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(7, 10),
+			s.Padding(8, 12),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.Surface2))),
+			kit.FocusRing(t),
 		)...,
 	)
 	row.OnClick(onClick)
@@ -644,14 +683,19 @@ func settingsRow(t kit.Tokens, title, value string, onClick func()) {
 			s.FontWeight(s.Medium),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Grow(1),
+			s.MinWidth(0),
 		)
 		if value != "" {
 			ui.Text(value).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
 			)
 		}
+		ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.ChevronRight, 12)
+		})
 	})
 }
 

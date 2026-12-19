@@ -2171,16 +2171,12 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 					}
 				case PaneApprovals:
 					if sh.wb != nil {
-						sh.renderClosableInspector(tokens, "Approvals", icons.Warning, func() {
-							sh.renderApprovalsPane(tokens)
-						})
+						sh.renderApprovalsPane(tokens)
 						return struct{}{}
 					}
 				case PaneResearch:
 					if sh.wb != nil {
-						sh.renderClosableInspector(tokens, "Vibe Research", icons.Agent, func() {
-							sh.renderResearchPane()
-						})
+						sh.renderResearchPane()
 						return struct{}{}
 					}
 				case PaneChat:

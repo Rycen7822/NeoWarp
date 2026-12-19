@@ -294,6 +294,10 @@ func (h *ADEHost) SyncApprovals() error {
 // RenderApprovalsPanel renders the native MyGo L2/L3 Approvals Panel bound to
 // the host's policy.Engine.
 func (h *ADEHost) RenderApprovalsPanel(tokens kit.Tokens, operator string) ui.Element {
+	return h.RenderApprovalsPanelWithClose(tokens, operator, nil)
+}
+
+func (h *ADEHost) RenderApprovalsPanelWithClose(tokens kit.Tokens, operator string, onClose func()) ui.Element {
 	eng, _ := h.PolicyEngine()
 	st := h.ApprovalsState()
 	return approvals.Panel(approvals.Props{
@@ -301,6 +305,7 @@ func (h *ADEHost) RenderApprovalsPanel(tokens kit.Tokens, operator string) ui.El
 		State:    st,
 		Engine:   eng,
 		Operator: operator,
+		OnClose:  onClose,
 	})
 }
 

@@ -29,6 +29,7 @@ type Props struct {
 	OnApprove func(requestID string)
 	OnDeny    func(requestID string)
 	OnRevoke  func(grantID string)
+	OnClose   func()
 }
 
 // Panel renders the native MyGo L2/L3 Approval Panel using strictly
@@ -48,7 +49,7 @@ func Panel(props Props) ui.Element {
 	approveLabel := cmp.Or(props.ApproveLabel, "Approve")
 	denyLabel := cmp.Or(props.DenyLabel, "Deny")
 	revokeLabel := cmp.Or(props.RevokeLabel, "Revoke")
-	emptyMsg := cmp.Or(props.EmptyMessage, "No pending L2/L3 approvals.")
+	emptyMsg := cmp.Or(props.EmptyMessage, "No pending approval requests.")
 	operator := cmp.Or(strings.TrimSpace(props.Operator), "operator")
 
 	runAction := func(id, errPrefix string, exec func() (string, error), cb func(string)) {
@@ -145,6 +146,17 @@ func Panel(props Props) ui.Element {
 						Tabular: true,
 						Label:   "Active grants count",
 					})
+					if props.OnClose != nil {
+						kit.Button(kit.ButtonProps{
+							Tokens:   t,
+							Label:    "Close Approvals",
+							Icon:     "close",
+							IconSize: 12,
+							Variant:  kit.ButtonGhost,
+							Compact:  true,
+							OnClick:  props.OnClose,
+						})
+					}
 				})
 			},
 		})
@@ -211,26 +223,13 @@ func Panel(props Props) ui.Element {
 }
 
 func renderEmptyState(t kit.Tokens, msg string) {
-	r := t.Ruler
-	p := t.Palette
-	gapMd := float32(r.PanelRadius)
-	ui.Row().
-		Role(ui.RoleStatus).
-		Label("No pending approvals").
-		Style(
-			s.Width(s.Fill),
-			s.Padding(gapMd),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-		).
-		Children(func() {
-			ui.Text(msg).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
-		})
+	kit.EmptyState(kit.EmptyStateProps{
+		Tokens:      t,
+		Icon:        "check",
+		Title:       "All caught up",
+		Description: msg,
+		Centered:    true,
+	})
 }
 
 func renderPendingQueue(

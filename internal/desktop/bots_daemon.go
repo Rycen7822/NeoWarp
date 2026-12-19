@@ -553,16 +553,12 @@ func formatLookAroundNotice(res rpcv1.BotLookAroundRunResult) string {
 		detail = strings.TrimSpace(res.Reason)
 	}
 	switch {
-	case status != "" && detail != "":
-		return fmt.Sprintf("Look around (%s): %s", status, detail)
 	case detail != "":
-		return "Look around: " + detail
-	case status != "":
-		return "Look around: " + status
-	case res.Quiet:
-		return "Look around: quiet"
+		return detail
+	case strings.EqualFold(status, "ok"), res.Quiet, status == "":
+		return "Workspace scan complete — nothing new."
 	default:
-		return "Look around complete"
+		return "Workspace scan: " + status
 	}
 }
 

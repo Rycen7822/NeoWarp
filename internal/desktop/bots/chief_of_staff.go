@@ -63,6 +63,21 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 			ui.Dynamic(func() {
 				digest := mod.State.ChiefOfStaff.Get()
 				fold := ComputeNeedsYouFold(digest.Needs, expandedSig.Get(), "", false)
+				allEmpty := len(fold.Ordered) == 0 &&
+					len(digest.Now) == 0 &&
+					len(digest.Today) == 0 &&
+					len(digest.BeingHandled) == 0 &&
+					len(digest.Done) == 0
+				if allEmpty {
+					kit.EmptyState(kit.EmptyStateProps{
+						Tokens:      t,
+						Icon:        icons.Inbox,
+						Title:       "All caught up",
+						Description: "No items need your attention across bots right now.",
+						Centered:    true,
+					})
+					return
+				}
 
 				ui.Column().Role(ui.RoleGroup).Label("Cross-bot Needs you").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -112,6 +127,10 @@ func renderDigestBucket(
 	tone kit.BadgeTone,
 ) {
 	p := t.Palette
+	badgeTone := tone
+	if len(entries) == 0 {
+		badgeTone = kit.BadgeMuted
+	}
 	ui.Column().Role(ui.RoleGroup).Label("Digest "+title).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			ui.Text(title).Style(
@@ -119,7 +138,7 @@ func renderDigestBucket(
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", len(entries)), Tone: tone})
+			kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", len(entries)), Tone: badgeTone})
 		})
 		if len(entries) == 0 {
 			ui.Text("Nothing in "+title+".").Style(

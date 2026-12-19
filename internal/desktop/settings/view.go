@@ -1396,13 +1396,17 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	renderDivider(tokens)
 	diag := v.host.ADEDiagnostics()
 	renderHeading(tokens, v.st("On-Demand ADE Modules", "按需 ADE 模块"))
+	statusLabel := v.st("Idle (zero background overhead)", "空闲（零后台开销）")
+	if !diag.BasicModeClean {
+		statusLabel = v.st("Active", "运行中")
+	}
 	renderRow(
 		tokens,
 		v.st("Runtime overhead status", "运行时开销状态"),
 		fmt.Sprintf(v.st(
-			"BasicModeClean=%v · Optional processes=%d · Runtime refs=%d",
-			"纯终端零开销=%v · 可选进程=%d · 活跃引用=%d",
-		), diag.BasicModeClean, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
+			"%s · %d optional processes · %d active runtimes",
+			"%s · %d 个可选进程 · %d 个活跃运行实例",
+		), statusLabel, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
 		func() {
 			renderChoice(tokens, v.st("Deactivate All Optional", "停用全部可选模块"), false, func() {
 				v.host.DeactivateAllOptional()
