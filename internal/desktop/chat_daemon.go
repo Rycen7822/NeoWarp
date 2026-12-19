@@ -14,10 +14,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-func (sh *Shell) effectiveDataDir() string {
-	return resolveDataDir(sh.cfg.DataDir)
-}
-
 func (sh *Shell) postChatUI(sess *chatui.SessionState, update func()) {
 	if !sess.Post(update) {
 		sh.postUI(update)
@@ -28,7 +24,7 @@ func (sh *Shell) effectiveChatWorkspaceDir() string {
 	if root := sh.activeWorkspaceRoot(); root != "" {
 		return root
 	}
-	if d := sh.effectiveDataDir(); d != "" {
+	if d := resolveDataDir(sh.cfg.DataDir); d != "" {
 		return d
 	}
 	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
@@ -76,6 +72,26 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	})
 }
 
+func resetChatComposerForSend(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	if sess.Draft != nil {
+		sess.Draft.Set("")
+	}
+	sess.ClearAttachments()
+	sess.ClearReplyTarget()
+	sess.ClearSelectionQuote()
+	sess.Notice.Set("")
+	sess.Busy.Set(true)
+	sess.ActivityLine.Set("Sending…")
+	sess.ScrollToEnd()
+}
+
+func (sh *Shell) effectiveChatAgent(sess *chatui.SessionState) string {
+	return firstNonEmptyString(sess.AgentID.Peek(), sh.Settings().EffectiveChatDefaultAgent(), "codex")
+}
+
 func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendPayload) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
@@ -91,16 +107,7 @@ func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendP
 	msgID := fmt.Sprintf("u-%d", time.Now().UnixNano())
 	userRow := chatui.NewMessageRow(msgID, "", chatui.RoleUser, displayText, false)
 	sess.AppendRow(userRow)
-	if sess.Draft != nil {
-		sess.Draft.Set("")
-	}
-	sess.ClearAttachments()
-	sess.ClearReplyTarget()
-	sess.ClearSelectionQuote()
-	sess.Notice.Set("")
-	sess.Busy.Set(true)
-	sess.ActivityLine.Set("Sending…")
-	sess.ScrollToEnd()
+	resetChatComposerForSend(sess)
 
 	go sh.dispatchChatPayloadAsync(sess, msgID, text, payload)
 }
@@ -136,13 +143,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 		return
 	}
 
-	provider := strings.TrimSpace(sess.AgentID.Peek())
-	if provider == "" {
-		provider = sh.Settings().EffectiveChatDefaultAgent()
-	}
-	if provider == "" {
-		provider = "codex"
-	}
+	provider := sh.effectiveChatAgent(sess)
 	wsRoot := sh.effectiveChatWorkspaceDir()
 
 	if err := ensureRemoteChatSession(ctx, client, sess.SessionID, wsRoot, provider, sess.Title.Peek()); err != nil {
@@ -226,13 +227,7 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	curAgent := strings.TrimSpace(sess.AgentID.Peek())
-	if curAgent == "" {
-		curAgent = sh.Settings().EffectiveChatDefaultAgent()
-	}
-	if curAgent == "" {
-		curAgent = "codex"
-	}
+	curAgent := sh.effectiveChatAgent(sess)
 	targetAgent, targetModel := nextHandoffTarget(sess, curAgent)
 	permMode := string(sess.PermissionMode.Peek())
 	wsRoot := sh.effectiveChatWorkspaceDir()
@@ -241,25 +236,19 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			sh.postChatUI(sess, func() {
-				sess.Notice.Set("Handoff failed: " + err.Error())
-			})
-			return
-		}
-		params := map[string]any{
-			"session_id":      sess.SessionID,
-			"target_agent":    targetAgent,
-			"target_model":    targetModel,
-			"permission_mode": permMode,
-		}
 		var res struct {
 			FromAgent   string `json:"from_agent"`
 			TargetAgent string `json:"target_agent"`
 		}
-		err = client.Call(ctx, rpcv1.MethodChatSessionHandoff, params, &res)
-		if err != nil {
+		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err == nil {
+			params := map[string]any{
+				"session_id":      sess.SessionID,
+				"target_agent":    targetAgent,
+				"target_model":    targetModel,
+				"permission_mode": permMode,
+			}
+			err = client.Call(ctx, rpcv1.MethodChatSessionHandoff, params, &res)
 			var rpcErr *rpcv1.Error
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
 				if ensureErr := ensureRemoteChatSession(ctx, client, sess.SessionID, wsRoot, curAgent, title); ensureErr == nil {
@@ -273,10 +262,7 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 			})
 			return
 		}
-		nextAgent := strings.TrimSpace(res.TargetAgent)
-		if nextAgent == "" {
-			nextAgent = targetAgent
-		}
+		nextAgent := firstNonEmptyString(res.TargetAgent, targetAgent)
 		sh.postChatUI(sess, func() {
 			sess.AgentID.Set(nextAgent)
 			sess.AgentLabel.Set(nextAgent)
@@ -340,7 +326,7 @@ func (sh *Shell) failChatSendUI(sess *chatui.SessionState, msg string) {
 	})
 }
 
-func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) string {
+func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) {
 	var qRes struct {
 		QueueRevision string `json:"queue_revision"`
 		Cards         []struct {
@@ -353,7 +339,7 @@ func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, ses
 		} `json:"cards"`
 	}
 	if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes); err != nil {
-		return ""
+		return
 	}
 	items := make([]chatui.QueuedMessage, 0, len(qRes.Cards))
 	for _, c := range qRes.Cards {
@@ -373,7 +359,6 @@ func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, ses
 			sess.QueueRevision.Set(rev)
 		}
 	})
-	return rev
 }
 
 func (sh *Shell) runChatQueueRPC(sess *chatui.SessionState, fn func(context.Context, *ipc.Client) error) {

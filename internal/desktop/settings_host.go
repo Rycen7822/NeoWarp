@@ -17,166 +17,20 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
-	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/egoist/mygo/ui/editor"
 )
 
 var _ settingsui.Host = shellSettingsHost{}
 
 type shellSettingsHost struct {
-	sh *Shell
+	*Shell
 }
-
-func (h shellSettingsHost) Translator() *i18n.Translator { return h.sh.tr }
-
-func (h shellSettingsHost) Snapshot() settingsui.Snapshot {
-	h.sh.mu.RLock()
-	defer h.sh.mu.RUnlock()
-	return settingsui.Snapshot{
-		Settings:     h.sh.settings,
-		ThemeID:      h.sh.resolvedTheme.ID(),
-		ThemeName:    h.sh.resolvedTheme.Name(),
-		UIFont:       h.sh.tokens.UIFont,
-		TerminalFont: h.sh.tokens.TerminalFont,
-		Keymap:       h.sh.keymap,
-	}
-}
-
-func (h shellSettingsHost) OpenSettingsFile()                   { h.sh.openSettingsFile() }
-func (h shellSettingsHost) CloseSettings()                      { h.sh.CloseSettings() }
-func (h shellSettingsHost) SetLocale(loc config.Locale)         { h.sh.SetLocale(loc) }
-func (h shellSettingsHost) ToggleSyncThemeWithOS()              { h.sh.toggleSyncThemeWithOS() }
-func (h shellSettingsHost) SetLightTheme(ref config.ThemeRef)   { h.sh.setLightTheme(ref) }
-func (h shellSettingsHost) SetDarkTheme(ref config.ThemeRef)    { h.sh.setDarkTheme(ref) }
-func (h shellSettingsHost) SetTheme(ref config.ThemeRef) error  { return h.sh.SetTheme(ref) }
-func (h shellSettingsHost) ApplyCustomThemePath(p string) error { return h.sh.applyCustomThemePath(p) }
-func (h shellSettingsHost) ToggleConfirmBeforeClosing()         { h.sh.toggleConfirmBeforeClosing() }
-func (h shellSettingsHost) ToggleOpenWindowsAtCustomSize()      { h.sh.toggleOpenWindowsAtCustomSize() }
-func (h shellSettingsHost) AdjustCustomWindowCols(delta int)    { h.sh.adjustCustomWindowCols(delta) }
-func (h shellSettingsHost) AdjustCustomWindowRows(delta int)    { h.sh.adjustCustomWindowRows(delta) }
-func (h shellSettingsHost) AdjustWindowOpacity(delta int)       { h.sh.adjustWindowOpacity(delta) }
-func (h shellSettingsHost) SetWindowOpacity(next int)           { h.sh.setWindowOpacity(next) }
-func (h shellSettingsHost) SetUIZoomPercent(percent int)        { h.sh.setUIZoomPercent(percent) }
-func (h shellSettingsHost) ResetUIZoom()                        { h.sh.resetUIZoom() }
-func (h shellSettingsHost) SetInputMode(mode config.InputMode)  { h.sh.SetInputMode(mode) }
-func (h shellSettingsHost) SetInputPosition(p config.InputPosition) {
-	h.sh.setInputPosition(p)
-}
-func (h shellSettingsHost) ToggleDimInactivePanes()  { h.sh.toggleDimInactivePanes() }
-func (h shellSettingsHost) ToggleFocusFollowsMouse() { h.sh.toggleFocusFollowsMouse() }
-func (h shellSettingsHost) AvailableFontFamilies(mono bool) []string {
-	return AvailableFontFamilies(mono)
-}
-func (h shellSettingsHost) SetUIFontFamily(family string)        { h.sh.setUIFontFamily(family) }
-func (h shellSettingsHost) AdjustUIFontSize(delta float32)       { h.sh.adjustUIFontSize(delta) }
-func (h shellSettingsHost) SetTerminalFontFamily(family string)  { h.sh.setTerminalFontFamily(family) }
-func (h shellSettingsHost) SetTerminalFontWeight(weight int)     { h.sh.setTerminalFontWeight(weight) }
-func (h shellSettingsHost) AdjustTerminalFontSize(delta float32) { h.sh.adjustTerminalFontSize(delta) }
-func (h shellSettingsHost) ResetTerminalFontSize()               { h.sh.resetTerminalFontSize() }
-func (h shellSettingsHost) AdjustTerminalLineHeight(delta float32) {
-	h.sh.adjustTerminalLineHeight(delta)
-}
-func (h shellSettingsHost) ResetTerminalLineHeight()               { h.sh.resetTerminalLineHeight() }
-func (h shellSettingsHost) SetMinimumContrast(ratio float32)       { h.sh.setMinimumContrast(ratio) }
-func (h shellSettingsHost) ToggleTerminalFontLigatures()           { h.sh.toggleTerminalFontLigatures() }
-func (h shellSettingsHost) SetCursorType(style config.CursorStyle) { h.sh.setCursorType(style) }
-func (h shellSettingsHost) ToggleCursorBlink()                     { h.sh.toggleCursorBlink() }
-func (h shellSettingsHost) ToggleShowTabIndicators()               { h.sh.toggleShowTabIndicators() }
-func (h shellSettingsHost) SetTabClosePosition(p config.TabClosePosition) {
-	h.sh.setTabClosePosition(p)
-}
-func (h shellSettingsHost) SetNewTabPlacement(p config.NewTabPlacement) {
-	h.sh.setNewTabPlacement(p)
-}
-func (h shellSettingsHost) SetTerminalPadding(pad int) { h.sh.setTerminalPadding(pad) }
-func (h shellSettingsHost) ToggleOpenFilesExternally() { h.sh.toggleOpenFilesExternally() }
-func (h shellSettingsHost) SetEditorLineNumbers(m config.EditorLineNumbers) {
-	h.sh.setEditorLineNumbers(m)
-}
-func (h shellSettingsHost) TogglePreviewWordWrap() { h.sh.togglePreviewWordWrap() }
-func (h shellSettingsHost) ToggleReviewWordWrap()  { h.sh.toggleReviewWordWrap() }
-func (h shellSettingsHost) SetReviewDiffLayout(l config.DiffLayout) {
-	h.sh.setReviewDiffLayout(l)
-}
-func (h shellSettingsHost) SetAutoCollapseDiffLines(lines int)   { h.sh.setAutoCollapseDiffLines(lines) }
-func (h shellSettingsHost) ToggleRestoreSessionOnStartup()       { h.sh.toggleRestoreSessionOnStartup() }
-func (h shellSettingsHost) AdjustScrollMultiplier(delta float32) { h.sh.adjustScrollMultiplier(delta) }
-func (h shellSettingsHost) SetScrollbackMiB(mib int)             { h.sh.setScrollbackMiB(mib) }
-func (h shellSettingsHost) SetStartupShell(name string)          { h.sh.setStartupShell(name) }
-func (h shellSettingsHost) ApplyCustomShellPath(path string)     { h.sh.applyCustomShellPath(path) }
-func (h shellSettingsHost) SetWorkingDirMode(m config.WorkingDirMode) {
-	h.sh.setWorkingDirMode(m)
-}
-func (h shellSettingsHost) ApplyCustomWorkingDir(dir string) { h.sh.applyCustomWorkingDir(dir) }
-func (h shellSettingsHost) ToggleUndoCloseEnabled()          { h.sh.toggleUndoCloseEnabled() }
-func (h shellSettingsHost) AdjustUndoCloseMax(delta int)     { h.sh.adjustUndoCloseMax(delta) }
-func (h shellSettingsHost) ToggleShellIntegration()          { h.sh.toggleShellIntegration() }
-func (h shellSettingsHost) ToggleOptionAsAlt()               { h.sh.toggleOptionAsAlt() }
-func (h shellSettingsHost) ToggleMiddleClickPaste()          { h.sh.toggleMiddleClickPaste() }
-func (h shellSettingsHost) SetRightClickAction(a config.RightClickAction) {
-	h.sh.setRightClickAction(a)
-}
-func (h shellSettingsHost) ToggleCopyOnSelect() { h.sh.toggleCopyOnSelect() }
-func (h shellSettingsHost) SetClipboardPolicy(p config.ClipboardPolicy) {
-	h.sh.setClipboardPolicy(p)
-}
-func (h shellSettingsHost) ToggleShowExitMessage() { h.sh.toggleShowExitMessage() }
-func (h shellSettingsHost) SetGraphicsBackend(b config.GraphicsBackend) {
-	h.sh.setGraphicsBackend(b)
-}
-func (h shellSettingsHost) TogglePreferLowPowerGPU() { h.sh.togglePreferLowPowerGPU() }
-func (h shellSettingsHost) UpdateKeybinding(action, raw string) error {
-	return h.sh.UpdateKeybinding(action, raw)
-}
-func (h shellSettingsHost) ResetKeybinding(action string)    { h.sh.ResetKeybinding(action) }
-func (h shellSettingsHost) ResetAllKeybindings()             { h.sh.ResetAllKeybindings() }
-func (h shellSettingsHost) SetChatDefaultAgent(agent string) { h.sh.setChatDefaultAgent(agent) }
-func (h shellSettingsHost) ToggleChatQueueFollowUps()        { h.sh.toggleChatQueueFollowUps() }
-func (h shellSettingsHost) SetChatContentWidth(width string) { h.sh.setChatContentWidth(width) }
-func (h shellSettingsHost) AdjustChatFontScale(delta int)    { h.sh.adjustChatFontScale(delta) }
-func (h shellSettingsHost) ToggleBotsEnabled()               { h.sh.toggleBotsEnabled() }
-func (h shellSettingsHost) ToggleBotsKeepDaemonAlive()       { h.sh.toggleBotsKeepDaemonAlive() }
-func (h shellSettingsHost) ToggleBotsAutoApproveUIActions()  { h.sh.toggleBotsAutoApproveUIActions() }
-
-func (h shellSettingsHost) ADEDiagnostics() settingsui.ADEDiagnosticsSummary {
-	d := h.sh.ADEDiagnostics()
-	return settingsui.ADEDiagnosticsSummary{
-		BasicModeClean:    d.BasicModeClean,
-		OptionalProcesses: d.OptionalProcesses,
-		ActiveRuntimeRefs: d.ActiveRuntimeRefs,
-	}
-}
-
-func (h shellSettingsHost) DeactivateAllOptional() {
-	_ = h.sh.DeactivateAllOptional(context.Background())
-	h.sh.bumpChrome()
-}
-
-func (h shellSettingsHost) OpenDeclarativePane()   { h.sh.OpenDeclarativePane() }
-func (h shellSettingsHost) OpenApprovalsPane()     { h.sh.OpenApprovalsPane() }
-func (h shellSettingsHost) OpenResearchWorkbench() { h.sh.OpenResearchWorkbench() }
-func (h shellSettingsHost) ToggleSecretRedaction() { h.sh.toggleSecretRedaction() }
-func (h shellSettingsHost) AddCustomSecretPattern(name, pattern string) error {
-	return h.sh.addCustomSecretPattern(name, pattern)
-}
-func (h shellSettingsHost) RemoveCustomSecretPattern(idx int) { h.sh.removeCustomSecretPattern(idx) }
-func (h shellSettingsHost) AddRecommendedSecretPatterns()     { h.sh.addRecommendedSecretPatterns() }
-
-func (h shellSettingsHost) About() settingsui.AboutInfo {
-	return settingsui.AboutInfo{
-		AppVersion:     h.sh.cfg.AppVersion,
-		MyGoVersion:    MyGoVersion(),
-		AutomationMode: AutomationMode(),
-	}
-}
-
-func (h shellSettingsHost) CopyVersion() { h.sh.copyVersionToClipboard() }
 
 func (sh *Shell) renderSettingsView(tokens kit.Tokens) {
 	settingsui.Render(settingsui.ViewProps{
 		Tokens: tokens,
 		State:  sh.settingsState,
-		Host:   shellSettingsHost{sh: sh},
+		Host:   shellSettingsHost{Shell: sh},
 	})
 }
 
@@ -203,26 +57,6 @@ func (sh *Shell) SettingsActive() bool {
 	return sh.settingsState.IsActive()
 }
 
-func (sh *Shell) openSettingsFile() {
-	if sh.wb == nil {
-		return
-	}
-	dir := resolveDataDir(sh.cfg.DataDir)
-	if dir == "" {
-		return
-	}
-	if sh.store != nil {
-		sh.mu.RLock()
-		settingsCopy := sh.settings
-		sh.mu.RUnlock()
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
-	settingsPath := filepath.Join(dir, "settings.json")
-	if err := sh.OpenPreviewPath(context.Background(), settingsPath, dir); err == nil {
-		sh.CloseSettings()
-	}
-}
-
 func mapEditorLineNumbers(mode config.EditorLineNumbers) editor.LineNumbers {
 	switch mode {
 	case config.LineNumbersRelative:
@@ -241,6 +75,13 @@ func mapReviewDiffLayout(layout config.DiffLayout) editor.DiffLayout {
 	return editor.DiffUnified
 }
 
+func validOrDefault[T interface{ Valid() bool }](v, def T) T {
+	if !v.Valid() {
+		return def
+	}
+	return v
+}
+
 func (sh *Shell) mutateSettings(fn func(*config.Settings)) config.Settings {
 	sh.mu.Lock()
 	fn(&sh.settings)
@@ -253,15 +94,14 @@ func (sh *Shell) mutateSettings(fn func(*config.Settings)) config.Settings {
 	return settingsCopy
 }
 
-func validOrDefault[T interface{ Valid() bool }](v, def T) T {
-	if !v.Valid() {
-		return def
-	}
-	return v
-}
-
 func (sh *Shell) mutateWorkspaceSettings(fn func(*config.Settings)) {
-	sh.syncWorkspacePrefs(sh.mutateSettings(fn))
+	st := sh.mutateSettings(fn)
+	if sh.workspace == nil {
+		return
+	}
+	sh.workspace.SetTerminalPrefs(workspace.TerminalPrefsFromSettings(st))
+	sh.workspace.SetNewTabAfterCurrent(st.EffectiveNewTabPlacement() == config.NewTabAfterCurrent)
+	sh.workspace.SetUndoCloseConfig(st.UndoCloseTabEnabled(), st.EffectiveUndoCloseMax())
 }
 
 func (sh *Shell) mutateChatSettings(fn func(*config.Settings)) {
@@ -281,7 +121,12 @@ func (sh *Shell) mutateFontTokens(fn func(st *config.Settings, cur kit.Tokens)) 
 	tokensCopy := sh.tokens
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
-	sh.applyUpdatedTokens(tokensCopy, settingsCopy)
+	if sh.workspace != nil {
+		sh.workspace.SetTerminalFont(kit.ToTerminalFont(tokensCopy.TerminalFont))
+		sh.workspace.SetUIFont(tokensCopy.UIFont)
+	}
+	sh.applyWorkbenchTokensAndPersist(tokensCopy, settingsCopy)
+	sh.bumpChrome()
 }
 
 func (sh *Shell) replaceKeybindings(transform func([]config.Keybinding) []config.Keybinding) error {
@@ -301,15 +146,6 @@ func (sh *Shell) replaceKeybindings(transform func([]config.Keybinding) []config
 	}
 	sh.bumpChrome()
 	return nil
-}
-
-func (sh *Shell) syncWorkspacePrefs(st config.Settings) {
-	if sh.workspace == nil {
-		return
-	}
-	sh.workspace.SetTerminalPrefs(workspace.TerminalPrefsFromSettings(st))
-	sh.workspace.SetNewTabAfterCurrent(st.EffectiveNewTabPlacement() == config.NewTabAfterCurrent)
-	sh.workspace.SetUndoCloseConfig(st.UndoCloseTabEnabled(), st.EffectiveUndoCloseMax())
 }
 
 func (sh *Shell) syncSanitizerSettings() {
@@ -337,114 +173,152 @@ func (sh *Shell) syncSanitizerSettings() {
 	_ = ss.SetCustomPatterns(patterns)
 }
 
-func (sh *Shell) setLightTheme(ref config.ThemeRef) {
-	sh.mutateSettings(func(st *config.Settings) {
-		st.LightTheme = ref
-	})
-	if sh.syncThemeWithOSEnabled() {
-		sh.syncThemeToOSNow()
+func (h shellSettingsHost) Snapshot() settingsui.Snapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return settingsui.Snapshot{
+		Settings:     h.settings,
+		ThemeID:      h.resolvedTheme.ID(),
+		ThemeName:    h.resolvedTheme.Name(),
+		UIFont:       h.tokens.UIFont,
+		TerminalFont: h.tokens.TerminalFont,
+		Keymap:       h.keymap,
 	}
 }
 
-func (sh *Shell) setDarkTheme(ref config.ThemeRef) {
-	sh.mutateSettings(func(st *config.Settings) {
-		st.DarkTheme = ref
-	})
-	if sh.syncThemeWithOSEnabled() {
-		sh.syncThemeToOSNow()
+func (h shellSettingsHost) OpenSettingsFile() {
+	if h.wb == nil {
+		return
+	}
+	dir := resolveDataDir(h.cfg.DataDir)
+	if dir == "" {
+		return
+	}
+	if h.store != nil {
+		_ = h.store.Save(context.Background(), h.Settings())
+	}
+	settingsPath := filepath.Join(dir, "settings.json")
+	if err := h.OpenPreviewPath(context.Background(), settingsPath, dir); err == nil {
+		h.CloseSettings()
 	}
 }
 
-func (sh *Shell) applyCustomThemePath(rawPath string) error {
-	trimmed := strings.TrimSpace(rawPath)
-	if trimmed == "" {
-		sh.settingsState.ThemeErr.Set("")
-		_ = sh.SetTheme(config.ThemeRef{ID: theme.CampbellThemeID})
-		return nil
-	}
-	if _, err := theme.ImportThemeFile(trimmed); err != nil {
-		sh.settingsState.ThemeErr.Set(err.Error())
-		return err
-	}
-	sh.settingsState.ThemeErr.Set("")
-	return sh.SetTheme(config.ThemeRef{ID: "custom", CustomPath: trimmed})
-}
-
-func (sh *Shell) toggleSyncThemeWithOS() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleSyncThemeWithOS() {
+	st := h.mutateSettings(func(s *config.Settings) {
 		s.SyncThemeWithOS = !s.SyncThemeWithOS
 	})
 	if st.SyncThemeWithOS {
-		sh.syncThemeToOSNow()
+		h.syncThemeToOSNow()
 	}
 }
 
-func (sh *Shell) toggleConfirmBeforeClosing() {
-	sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) SetLightTheme(ref config.ThemeRef) {
+	if st := h.mutateSettings(func(s *config.Settings) { s.LightTheme = ref }); st.SyncThemeWithOS {
+		h.syncThemeToOSNow()
+	}
+}
+
+func (h shellSettingsHost) SetDarkTheme(ref config.ThemeRef) {
+	if st := h.mutateSettings(func(s *config.Settings) { s.DarkTheme = ref }); st.SyncThemeWithOS {
+		h.syncThemeToOSNow()
+	}
+}
+
+func (h shellSettingsHost) ApplyCustomThemePath(rawPath string) error {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		h.settingsState.ThemeErr.Set("")
+		_ = h.SetTheme(config.ThemeRef{ID: theme.CampbellThemeID})
+		return nil
+	}
+	if _, err := theme.ImportThemeFile(trimmed); err != nil {
+		h.settingsState.ThemeErr.Set(err.Error())
+		return err
+	}
+	h.settingsState.ThemeErr.Set("")
+	return h.SetTheme(config.ThemeRef{ID: "custom", CustomPath: trimmed})
+}
+
+func (h shellSettingsHost) ToggleConfirmBeforeClosing() {
+	h.mutateSettings(func(s *config.Settings) {
 		s.ConfirmBeforeClosing = !s.ConfirmBeforeClosing
 	})
 }
 
-func (sh *Shell) toggleShellIntegration() {
-	sh.mutateSettings(func(s *config.Settings) {
-		next := !s.ShellIntegrationEnabled()
-		s.ShellIntegration = &next
+func (h shellSettingsHost) ToggleOpenWindowsAtCustomSize() {
+	h.mutateSettings(func(s *config.Settings) {
+		s.OpenWindowsAtCustomSize = !s.OpenWindowsAtCustomSize
 	})
 }
 
-func (sh *Shell) adjustWindowOpacity(delta int) {
-	sh.mu.RLock()
-	cur := settingsui.ClampWindowOpacity(sh.settings.WindowOpacity)
-	sh.mu.RUnlock()
-	sh.setWindowOpacity(cur + delta)
+func (h shellSettingsHost) AdjustCustomWindowCols(delta int) {
+	h.mutateSettings(func(s *config.Settings) {
+		s.CustomWindowCols = min(max(s.EffectiveCustomWindowCols()+delta, 40), 300)
+	})
 }
 
-func (sh *Shell) setWindowOpacity(next int) {
+func (h shellSettingsHost) AdjustCustomWindowRows(delta int) {
+	h.mutateSettings(func(s *config.Settings) {
+		s.CustomWindowRows = min(max(s.EffectiveCustomWindowRows()+delta, 15), 120)
+	})
+}
+
+func (h shellSettingsHost) AdjustWindowOpacity(delta int) {
+	cur := settingsui.ClampWindowOpacity(h.Settings().WindowOpacity)
+	h.SetWindowOpacity(cur + delta)
+}
+
+func (h shellSettingsHost) SetWindowOpacity(next int) {
 	next = settingsui.ClampWindowOpacity(next)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.WindowOpacity = next
 	})
-	sh.syncWindowAppearance()
+	h.syncWindowAppearance()
 }
 
-func (sh *Shell) toggleOpenWindowsAtCustomSize() {
-	sh.mutateSettings(func(st *config.Settings) {
-		st.OpenWindowsAtCustomSize = !st.OpenWindowsAtCustomSize
-	})
-}
-
-func (sh *Shell) adjustCustomWindowCols(delta int) {
-	sh.mutateSettings(func(st *config.Settings) {
-		st.CustomWindowCols = min(max(st.EffectiveCustomWindowCols()+delta, 40), 300)
-	})
-}
-
-func (sh *Shell) adjustCustomWindowRows(delta int) {
-	sh.mutateSettings(func(st *config.Settings) {
-		st.CustomWindowRows = min(max(st.EffectiveCustomWindowRows()+delta, 15), 120)
-	})
-}
-
-func (sh *Shell) resetUIZoom() {
-	sh.setUIZoomPercent(config.DefaultUIZoom)
-}
-
-func (sh *Shell) setUIZoomPercent(percent int) {
+func (h shellSettingsHost) SetUIZoomPercent(percent int) {
 	percent = min(max(percent, 50), 350)
-	st := sh.mutateSettings(func(s *config.Settings) {
+	st := h.mutateSettings(func(s *config.Settings) {
 		s.UIZoom = percent
 	})
-	sh.uiZoomSig.Set(st.UIZoomFactor())
+	h.uiZoomSig.Set(st.UIZoomFactor())
 }
 
-func (sh *Shell) setUIFontFamily(family string) {
-	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+func (h shellSettingsHost) ResetUIZoom() {
+	h.SetUIZoomPercent(config.DefaultUIZoom)
+}
+
+func (h shellSettingsHost) SetInputPosition(pos config.InputPosition) {
+	pos = validOrDefault(pos, config.InputPositionBottom)
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
+		s.InputPosition = pos
+	})
+}
+
+func (h shellSettingsHost) ToggleDimInactivePanes() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
+		s.DimInactivePanes = config.BoolPtr(!s.DimInactivePanesEnabled())
+	})
+}
+
+func (h shellSettingsHost) ToggleFocusFollowsMouse() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
+		s.FocusFollowsMouse = !s.FocusFollowsMouse
+	})
+}
+
+func (h shellSettingsHost) AvailableFontFamilies(mono bool) []string {
+	return AvailableFontFamilies(mono)
+}
+
+func (h shellSettingsHost) SetUIFontFamily(family string) {
+	h.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
 		st.UIFont.Family = strings.TrimSpace(family)
 	})
 }
 
-func (sh *Shell) adjustUIFontSize(delta float32) {
-	sh.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
+func (h shellSettingsHost) AdjustUIFontSize(delta float32) {
+	h.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
 		st.UIFont.Size = kit.NormalizeUIFont(config.FontSpec{
 			Family:     st.UIFont.Family,
 			Size:       cur.UIFont.Size + delta,
@@ -454,14 +328,24 @@ func (sh *Shell) adjustUIFontSize(delta float32) {
 	})
 }
 
-func (sh *Shell) setTerminalFontFamily(family string) {
-	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+func (h shellSettingsHost) SetTerminalFontFamily(family string) {
+	h.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
 		st.TerminalFont.Family = family
 	})
 }
 
-func (sh *Shell) adjustTerminalFontSize(delta float32) {
-	sh.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
+func (h shellSettingsHost) SetTerminalFontWeight(weight int) {
+	if weight < 100 {
+		weight = config.DefaultFontWeight
+	}
+	weight = min(weight, 900)
+	h.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+		st.TerminalFont.Weight = weight
+	})
+}
+
+func (h shellSettingsHost) AdjustTerminalFontSize(delta float32) {
+	h.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
 		st.TerminalFont.Size = kit.NormalizeTerminalFont(config.FontSpec{
 			Family:     cur.TerminalFont.Family,
 			Size:       cur.TerminalFont.Size + delta,
@@ -471,24 +355,14 @@ func (sh *Shell) adjustTerminalFontSize(delta float32) {
 	})
 }
 
-func (sh *Shell) resetTerminalFontSize() {
-	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+func (h shellSettingsHost) ResetTerminalFontSize() {
+	h.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
 		st.TerminalFont.Size = config.DefaultSettings().TerminalFont.Size
 	})
 }
 
-func (sh *Shell) setTerminalFontWeight(weight int) {
-	if weight < 100 {
-		weight = config.DefaultFontWeight
-	}
-	weight = min(weight, 900)
-	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
-		st.TerminalFont.Weight = weight
-	})
-}
-
-func (sh *Shell) adjustTerminalLineHeight(delta float32) {
-	sh.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
+func (h shellSettingsHost) AdjustTerminalLineHeight(delta float32) {
+	h.mutateFontTokens(func(st *config.Settings, cur kit.Tokens) {
 		lh := cur.TerminalFont.LineHeight
 		if lh <= 0 {
 			lh = config.DefaultTerminalLineHeight
@@ -498,242 +372,381 @@ func (sh *Shell) adjustTerminalLineHeight(delta float32) {
 	})
 }
 
-func (sh *Shell) resetTerminalLineHeight() {
-	sh.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
+func (h shellSettingsHost) ResetTerminalLineHeight() {
+	h.mutateFontTokens(func(st *config.Settings, _ kit.Tokens) {
 		st.TerminalFont.LineHeight = config.DefaultTerminalLineHeight
 	})
 }
 
-func (sh *Shell) setInputPosition(pos config.InputPosition) {
-	pos = validOrDefault(pos, config.InputPositionBottom)
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
-		s.InputPosition = pos
-	})
-}
-
-func (sh *Shell) toggleDimInactivePanes() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
-		s.DimInactivePanes = config.BoolPtr(!s.DimInactivePanesEnabled())
-	})
-}
-
-func (sh *Shell) toggleFocusFollowsMouse() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
-		s.FocusFollowsMouse = !s.FocusFollowsMouse
-	})
-}
-
-func (sh *Shell) setMinimumContrast(ratio float32) {
+func (h shellSettingsHost) SetMinimumContrast(ratio float32) {
 	if ratio < 0 || ratio > 21 {
 		ratio = 0
 	}
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.MinimumContrast = ratio
 	})
 }
 
-func (sh *Shell) toggleTerminalFontLigatures() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleTerminalFontLigatures() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.TerminalFontLigatures = config.BoolPtr(!s.TerminalFontLigaturesEnabled())
 	})
 }
 
-func (sh *Shell) setCursorType(style config.CursorStyle) {
+func (h shellSettingsHost) SetCursorType(style config.CursorStyle) {
 	style = validOrDefault(style, config.CursorBlock)
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.CursorType = style
 	})
 }
 
-func (sh *Shell) toggleCursorBlink() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleCursorBlink() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.CursorBlink = config.BoolPtr(!s.CursorBlinkEnabled())
 	})
 }
 
-func (sh *Shell) toggleShowTabIndicators() {
-	sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleShowTabIndicators() {
+	h.mutateSettings(func(s *config.Settings) {
 		s.ShowTabIndicators = config.BoolPtr(!s.ShowTabIndicatorsEnabled())
 	})
-	sh.bumpTabs()
+	h.bumpTabs()
 }
 
-func (sh *Shell) setTabClosePosition(pos config.TabClosePosition) {
+func (h shellSettingsHost) SetTabClosePosition(pos config.TabClosePosition) {
 	pos = validOrDefault(pos, config.TabCloseRight)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.TabClosePosition = pos
 	})
-	sh.bumpTabs()
+	h.bumpTabs()
 }
 
-func (sh *Shell) setNewTabPlacement(placement config.NewTabPlacement) {
+func (h shellSettingsHost) SetNewTabPlacement(placement config.NewTabPlacement) {
 	placement = validOrDefault(placement, config.NewTabAfterAll)
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.NewTabPlacement = placement
 	})
 }
 
-func (sh *Shell) setTerminalPadding(pad int) {
+func (h shellSettingsHost) SetTerminalPadding(pad int) {
 	pad = min(max(pad, 0), 24)
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.TerminalPadding = config.IntPtr(pad)
 	})
 }
 
-func (sh *Shell) toggleOpenFilesExternally() {
-	sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleOpenFilesExternally() {
+	h.mutateSettings(func(s *config.Settings) {
 		s.OpenFilesExternally = !s.OpenFilesExternally
 	})
 }
 
-func (sh *Shell) setEditorLineNumbers(mode config.EditorLineNumbers) {
+func (h shellSettingsHost) SetEditorLineNumbers(mode config.EditorLineNumbers) {
 	mode = validOrDefault(mode, config.LineNumbersAbsolute)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.EditorLineNumbers = mode
 	})
-	if sh.wb != nil && sh.wb.previewState != nil {
-		sh.wb.previewState.SetLineNumbers(mapEditorLineNumbers(mode))
+	if h.wb != nil && h.wb.previewState != nil {
+		h.wb.previewState.SetLineNumbers(mapEditorLineNumbers(mode))
 	}
 }
 
-func (sh *Shell) togglePreviewWordWrap() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) TogglePreviewWordWrap() {
+	st := h.mutateSettings(func(s *config.Settings) {
 		s.PreviewWordWrap = !s.PreviewWordWrap
 	})
-	if sh.wb != nil && sh.wb.previewState != nil {
-		sh.wb.previewState.SetWordWrap(st.PreviewWordWrap)
+	if h.wb != nil && h.wb.previewState != nil {
+		h.wb.previewState.SetWordWrap(st.PreviewWordWrap)
 	}
 }
 
-func (sh *Shell) toggleReviewWordWrap() {
-	st := sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleReviewWordWrap() {
+	st := h.mutateSettings(func(s *config.Settings) {
 		s.ReviewWordWrap = !s.ReviewWordWrap
 	})
-	if sh.wb != nil && sh.wb.reviewState != nil {
-		sh.wb.reviewState.SetWrapLines(st.ReviewWordWrap)
+	if h.wb != nil && h.wb.reviewState != nil {
+		h.wb.reviewState.SetWrapLines(st.ReviewWordWrap)
 	}
 }
 
-func (sh *Shell) setReviewDiffLayout(layout config.DiffLayout) {
+func (h shellSettingsHost) SetReviewDiffLayout(layout config.DiffLayout) {
 	layout = validOrDefault(layout, config.DiffLayoutUnified)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.ReviewDiffLayout = layout
 	})
-	if sh.wb != nil && sh.wb.reviewState != nil {
-		sh.wb.reviewState.SetDiffLayout(mapReviewDiffLayout(layout))
+	if h.wb != nil && h.wb.reviewState != nil {
+		h.wb.reviewState.SetDiffLayout(mapReviewDiffLayout(layout))
 	}
 }
 
-func (sh *Shell) setAutoCollapseDiffLines(lines int) {
+func (h shellSettingsHost) SetAutoCollapseDiffLines(lines int) {
 	lines = min(max(lines, 0), 10000)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.AutoCollapseDiffLines = config.IntPtr(lines)
 	})
-	if sh.wb != nil && sh.wb.reviewState != nil {
-		sh.wb.reviewState.SetAutoCollapseLines(lines)
+	if h.wb != nil && h.wb.reviewState != nil {
+		h.wb.reviewState.SetAutoCollapseLines(lines)
 	}
 }
 
-func (sh *Shell) toggleRestoreSessionOnStartup() {
-	sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleRestoreSessionOnStartup() {
+	h.mutateSettings(func(s *config.Settings) {
 		s.RestoreSessionOnStartup = config.BoolPtr(!s.RestoreSessionEnabled())
 	})
 }
 
-func (sh *Shell) adjustScrollMultiplier(delta float32) {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) AdjustScrollMultiplier(delta float32) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		next := float32(math.Round(float64(s.EffectiveScrollMultiplier()+delta)*2) / 2)
 		s.ScrollMultiplier = min(max(next, float32(1.0)), float32(10.0))
 	})
 }
 
-func (sh *Shell) setScrollbackMiB(mib int) {
+func (h shellSettingsHost) SetScrollbackMiB(mib int) {
 	mib = min(max(mib, 1), 16)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.ScrollbackMiB = mib
 	})
-	if sh.workspace != nil {
-		sh.workspace.SetDefaultScrollbackBytes(mib << 20)
+	if h.workspace != nil {
+		h.workspace.SetDefaultScrollbackBytes(mib << 20)
 	}
 }
 
-func (sh *Shell) setStartupShell(shellName string) {
-	sh.mutateSettings(func(s *config.Settings) {
+func (h shellSettingsHost) SetStartupShell(shellName string) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.StartupShell = strings.TrimSpace(shellName)
 	})
 }
 
-func (sh *Shell) applyCustomShellPath(path string) {
+func (h shellSettingsHost) ApplyCustomShellPath(path string) {
 	trimmed := strings.TrimSpace(path)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.StartupShell = "custom"
 		s.CustomShellPath = trimmed
 	})
 }
 
-func (sh *Shell) setWorkingDirMode(mode config.WorkingDirMode) {
+func (h shellSettingsHost) SetWorkingDirMode(mode config.WorkingDirMode) {
 	mode = validOrDefault(mode, config.WorkingDirPrevious)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.WorkingDirMode = mode
 	})
 }
 
-func (sh *Shell) applyCustomWorkingDir(dir string) {
+func (h shellSettingsHost) ApplyCustomWorkingDir(dir string) {
 	trimmed := strings.TrimSpace(dir)
-	sh.mutateSettings(func(s *config.Settings) {
+	h.mutateSettings(func(s *config.Settings) {
 		s.WorkingDirMode = config.WorkingDirCustom
 		s.CustomWorkingDir = trimmed
 	})
 }
 
-func (sh *Shell) toggleUndoCloseEnabled() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleUndoCloseEnabled() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.UndoCloseEnabled = config.BoolPtr(!s.UndoCloseTabEnabled())
 	})
 }
 
-func (sh *Shell) adjustUndoCloseMax(delta int) {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) AdjustUndoCloseMax(delta int) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.UndoCloseMax = min(max(s.EffectiveUndoCloseMax()+delta, 1), 50)
 	})
 }
 
-func (sh *Shell) toggleOptionAsAlt() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleShellIntegration() {
+	h.mutateSettings(func(s *config.Settings) {
+		s.ShellIntegration = config.BoolPtr(!s.ShellIntegrationEnabled())
+	})
+}
+
+func (h shellSettingsHost) ToggleOptionAsAlt() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.OptionAsAlt = !s.OptionAsAlt
 	})
 }
 
-func (sh *Shell) toggleMiddleClickPaste() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleMiddleClickPaste() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.MiddleClickPaste = config.BoolPtr(!s.MiddleClickPasteEnabled())
 	})
 }
 
-func (sh *Shell) setRightClickAction(action config.RightClickAction) {
+func (h shellSettingsHost) SetRightClickAction(action config.RightClickAction) {
 	action = validOrDefault(action, config.RightClickContextMenu)
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.RightClickAction = action
 	})
 }
 
-func (sh *Shell) toggleCopyOnSelect() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleCopyOnSelect() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.CopyOnSelect = config.BoolPtr(!s.CopyOnSelectEnabled())
 	})
 }
 
-func (sh *Shell) setClipboardPolicy(policy config.ClipboardPolicy) {
+func (h shellSettingsHost) SetClipboardPolicy(policy config.ClipboardPolicy) {
 	policy = validOrDefault(policy, config.ClipboardWriteOnly)
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.ClipboardPolicy = policy
 	})
 }
 
-func (sh *Shell) toggleShowExitMessage() {
-	sh.mutateWorkspaceSettings(func(s *config.Settings) {
+func (h shellSettingsHost) ToggleShowExitMessage() {
+	h.mutateWorkspaceSettings(func(s *config.Settings) {
 		s.ShowExitMessage = !s.ShowExitMessage
 	})
+}
+
+func (h shellSettingsHost) SetGraphicsBackend(backend config.GraphicsBackend) {
+	backend = validOrDefault(backend, config.GraphicsBackendAuto)
+	h.settingsState.GraphicsChanged.Set(true)
+	h.mutateSettings(func(s *config.Settings) {
+		s.GraphicsBackend = backend
+	})
+}
+
+func (h shellSettingsHost) TogglePreferLowPowerGPU() {
+	h.settingsState.GraphicsChanged.Set(true)
+	h.mutateSettings(func(s *config.Settings) {
+		s.PreferLowPowerGPU = config.BoolPtr(!s.PreferLowPowerGPUEnabled())
+	})
+}
+
+func (h shellSettingsHost) SetChatDefaultAgent(agent string) {
+	clean := strings.TrimSpace(agent)
+	h.mutateChatSettings(func(s *config.Settings) {
+		s.ChatDefaultAgent = clean
+	})
+}
+
+func (h shellSettingsHost) ToggleChatQueueFollowUps() {
+	h.mutateChatSettings(func(s *config.Settings) {
+		s.ChatQueueFollowUps = config.BoolPtr(!s.ChatQueueFollowUpsEnabled())
+	})
+}
+
+func (h shellSettingsHost) SetChatContentWidth(width string) {
+	switch strings.TrimSpace(width) {
+	case config.ChatContentWidthDefault, config.ChatContentWidthWide, config.ChatContentWidthFull:
+	default:
+		width = config.ChatContentWidthDefault
+	}
+	h.mutateChatSettings(func(s *config.Settings) {
+		s.ChatContentWidth = width
+	})
+}
+
+func (h shellSettingsHost) AdjustChatFontScale(delta int) {
+	h.mutateChatSettings(func(s *config.Settings) {
+		cur := s.EffectiveChatFontScale()
+		s.ChatFontScale = chatui.ClampFontScale(cur + delta)
+	})
+}
+
+func (h shellSettingsHost) ToggleBotsEnabled() {
+	_ = h.SetBotsEnabled(!h.BotsEnabled())
+}
+
+func (h shellSettingsHost) ToggleBotsKeepDaemonAlive() {
+	st := h.mutateSettings(func(s *config.Settings) {
+		s.BotsKeepDaemonAlive = !s.BotsKeepDaemonAlive
+	})
+	if h.wb != nil && h.wb.ade != nil {
+		h.wb.ade.SetBotsKeepDaemonAlive(st.BotsKeepDaemonAlive)
+	}
+}
+
+func (h shellSettingsHost) ToggleBotsAutoApproveUIActions() {
+	h.mutateSettings(func(s *config.Settings) {
+		s.BotsAutoApproveUIActions = !s.BotsAutoApproveUIActions
+	})
+}
+
+func (h shellSettingsHost) ADEDiagnostics() settingsui.ADEDiagnosticsSummary {
+	d := h.Shell.ADEDiagnostics()
+	return settingsui.ADEDiagnosticsSummary{
+		BasicModeClean:    d.BasicModeClean,
+		OptionalProcesses: d.OptionalProcesses,
+		ActiveRuntimeRefs: d.ActiveRuntimeRefs,
+	}
+}
+
+func (h shellSettingsHost) DeactivateAllOptional() {
+	_ = h.Shell.DeactivateAllOptional(context.Background())
+	h.bumpChrome()
+}
+
+func (h shellSettingsHost) OpenDeclarativePane()   { h.Shell.OpenDeclarativePane() }
+func (h shellSettingsHost) OpenResearchWorkbench() { h.Shell.OpenResearchWorkbench() }
+
+func (h shellSettingsHost) ToggleSecretRedaction() {
+	h.mutateSanitizerSettings(func(s *config.Settings) {
+		s.SecretRedactionEnabled = config.BoolPtr(!s.SecretRedactionOn())
+	})
+}
+
+func (h shellSettingsHost) AddCustomSecretPattern(name, pattern string) error {
+	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		return fmt.Errorf("pattern cannot be empty")
+	}
+	if _, err := regexp.Compile(pat); err != nil {
+		return err
+	}
+	label := firstNonEmptyString(name, pat)
+	h.mutateSanitizerSettings(func(s *config.Settings) {
+		for _, cur := range s.CustomSecretPatterns {
+			if cur.Pattern == pat {
+				return
+			}
+		}
+		s.CustomSecretPatterns = append(s.CustomSecretPatterns, config.SecretPattern{
+			Name:    label,
+			Pattern: pat,
+		})
+	})
+	return nil
+}
+
+func (h shellSettingsHost) RemoveCustomSecretPattern(idx int) {
+	h.mutateSanitizerSettings(func(s *config.Settings) {
+		if idx < 0 || idx >= len(s.CustomSecretPatterns) {
+			return
+		}
+		s.CustomSecretPatterns = append(
+			s.CustomSecretPatterns[:idx],
+			s.CustomSecretPatterns[idx+1:]...,
+		)
+	})
+}
+
+func (h shellSettingsHost) AddRecommendedSecretPatterns() {
+	h.mutateSanitizerSettings(func(s *config.Settings) {
+		existing := make(map[string]struct{}, len(s.CustomSecretPatterns))
+		for _, p := range s.CustomSecretPatterns {
+			existing[p.Pattern] = struct{}{}
+		}
+		for _, rec := range settingsui.RecommendedSecretPatterns {
+			if _, ok := existing[rec.Pattern]; !ok {
+				s.CustomSecretPatterns = append(s.CustomSecretPatterns, rec)
+				existing[rec.Pattern] = struct{}{}
+			}
+		}
+	})
+}
+
+func (h shellSettingsHost) About() settingsui.AboutInfo {
+	return settingsui.AboutInfo{
+		AppVersion:     h.cfg.AppVersion,
+		MyGoVersion:    MyGoVersion(),
+		AutomationMode: AutomationMode(),
+	}
+}
+
+func (h shellSettingsHost) CopyVersion() {
+	ver := firstNonEmptyString(h.cfg.AppVersion, "1.0.0-dev")
+	h.copyToClipboard(ver)
+	h.settingsState.AboutCopied.Set(true)
 }
 
 // UpdateKeybinding saves a normalized user keybinding override for action
@@ -792,137 +805,42 @@ func (sh *Shell) ResetAllKeybindings() {
 	})
 }
 
-func (sh *Shell) toggleSecretRedaction() {
-	sh.mutateSanitizerSettings(func(s *config.Settings) {
-		s.SecretRedactionEnabled = config.BoolPtr(!s.SecretRedactionOn())
-	})
+func (sh *Shell) toggleOpenWindowsAtCustomSize() {
+	shellSettingsHost{sh}.ToggleOpenWindowsAtCustomSize()
 }
-
+func (sh *Shell) adjustCustomWindowCols(delta int) {
+	shellSettingsHost{sh}.AdjustCustomWindowCols(delta)
+}
+func (sh *Shell) setUIZoomPercent(percent int) { shellSettingsHost{sh}.SetUIZoomPercent(percent) }
+func (sh *Shell) resetUIZoom()                 { shellSettingsHost{sh}.ResetUIZoom() }
+func (sh *Shell) adjustTerminalFontSize(delta float32) {
+	shellSettingsHost{sh}.AdjustTerminalFontSize(delta)
+}
+func (sh *Shell) resetTerminalFontSize() { shellSettingsHost{sh}.ResetTerminalFontSize() }
+func (sh *Shell) setInputPosition(p config.InputPosition) {
+	shellSettingsHost{sh}.SetInputPosition(p)
+}
+func (sh *Shell) toggleTerminalFontLigatures() { shellSettingsHost{sh}.ToggleTerminalFontLigatures() }
+func (sh *Shell) setEditorLineNumbers(m config.EditorLineNumbers) {
+	shellSettingsHost{sh}.SetEditorLineNumbers(m)
+}
+func (sh *Shell) setAutoCollapseDiffLines(lines int) {
+	shellSettingsHost{sh}.SetAutoCollapseDiffLines(lines)
+}
 func (sh *Shell) addCustomSecretPattern(name, pattern string) error {
-	pat := strings.TrimSpace(pattern)
-	if pat == "" {
-		return fmt.Errorf("pattern cannot be empty")
-	}
-	if _, err := regexp.Compile(pat); err != nil {
-		return err
-	}
-	label := strings.TrimSpace(name)
-	if label == "" {
-		label = pat
-	}
-	sh.mutateSanitizerSettings(func(s *config.Settings) {
-		for _, cur := range s.CustomSecretPatterns {
-			if cur.Pattern == pat {
-				return
-			}
-		}
-		s.CustomSecretPatterns = append(s.CustomSecretPatterns, config.SecretPattern{
-			Name:    label,
-			Pattern: pat,
-		})
-	})
-	return nil
+	return shellSettingsHost{sh}.AddCustomSecretPattern(name, pattern)
 }
-
-func (sh *Shell) removeCustomSecretPattern(idx int) {
-	sh.mutateSanitizerSettings(func(s *config.Settings) {
-		if idx < 0 || idx >= len(s.CustomSecretPatterns) {
-			return
-		}
-		s.CustomSecretPatterns = append(
-			s.CustomSecretPatterns[:idx],
-			s.CustomSecretPatterns[idx+1:]...,
-		)
-	})
+func (sh *Shell) setGraphicsBackend(b config.GraphicsBackend) {
+	shellSettingsHost{sh}.SetGraphicsBackend(b)
 }
-
-func (sh *Shell) addRecommendedSecretPatterns() {
-	sh.mutateSanitizerSettings(func(s *config.Settings) {
-		existing := make(map[string]struct{}, len(s.CustomSecretPatterns))
-		for _, p := range s.CustomSecretPatterns {
-			existing[p.Pattern] = struct{}{}
-		}
-		for _, rec := range settingsui.RecommendedSecretPatterns {
-			if _, ok := existing[rec.Pattern]; !ok {
-				s.CustomSecretPatterns = append(s.CustomSecretPatterns, rec)
-				existing[rec.Pattern] = struct{}{}
-			}
-		}
-	})
-}
-
-func (sh *Shell) copyVersionToClipboard() {
-	ver := strings.TrimSpace(sh.cfg.AppVersion)
-	if ver == "" {
-		ver = "1.0.0-dev"
-	}
-	sh.copyToClipboard(ver)
-	sh.settingsState.AboutCopied.Set(true)
-}
-
-func (sh *Shell) setGraphicsBackend(backend config.GraphicsBackend) {
-	backend = validOrDefault(backend, config.GraphicsBackendAuto)
-	sh.settingsState.GraphicsChanged.Set(true)
-	sh.mutateSettings(func(s *config.Settings) {
-		s.GraphicsBackend = backend
-	})
-}
-
-func (sh *Shell) togglePreferLowPowerGPU() {
-	sh.settingsState.GraphicsChanged.Set(true)
-	sh.mutateSettings(func(s *config.Settings) {
-		s.PreferLowPowerGPU = config.BoolPtr(!s.PreferLowPowerGPUEnabled())
-	})
-}
-
-func (sh *Shell) setChatDefaultAgent(agent string) {
-	clean := strings.TrimSpace(agent)
-	sh.mutateChatSettings(func(s *config.Settings) {
-		s.ChatDefaultAgent = clean
-	})
-}
-
-func (sh *Shell) toggleChatQueueFollowUps() {
-	sh.mutateChatSettings(func(s *config.Settings) {
-		s.ChatQueueFollowUps = config.BoolPtr(!s.ChatQueueFollowUpsEnabled())
-	})
-}
-
-func (sh *Shell) setChatContentWidth(width string) {
-	switch strings.TrimSpace(width) {
-	case config.ChatContentWidthDefault, config.ChatContentWidthWide, config.ChatContentWidthFull:
-	default:
-		width = config.ChatContentWidthDefault
-	}
-	sh.mutateChatSettings(func(s *config.Settings) {
-		s.ChatContentWidth = width
-	})
-}
-
-func (sh *Shell) adjustChatFontScale(delta int) {
-	sh.mutateChatSettings(func(s *config.Settings) {
-		cur := s.EffectiveChatFontScale()
-		s.ChatFontScale = chatui.ClampFontScale(cur + delta)
-	})
-}
-
-func (sh *Shell) toggleBotsEnabled() {
-	_ = sh.SetBotsEnabled(!sh.BotsEnabled())
-}
-
-func (sh *Shell) toggleBotsKeepDaemonAlive() {
-	st := sh.mutateSettings(func(s *config.Settings) {
-		s.BotsKeepDaemonAlive = !s.BotsKeepDaemonAlive
-	})
-	if sh.wb != nil && sh.wb.ade != nil {
-		sh.wb.ade.SetBotsKeepDaemonAlive(st.BotsKeepDaemonAlive)
-	}
-}
-
+func (sh *Shell) setChatDefaultAgent(agent string) { shellSettingsHost{sh}.SetChatDefaultAgent(agent) }
+func (sh *Shell) toggleChatQueueFollowUps()        { shellSettingsHost{sh}.ToggleChatQueueFollowUps() }
+func (sh *Shell) setChatContentWidth(width string) { shellSettingsHost{sh}.SetChatContentWidth(width) }
+func (sh *Shell) adjustChatFontScale(delta int)    { shellSettingsHost{sh}.AdjustChatFontScale(delta) }
+func (sh *Shell) toggleBotsEnabled()               { shellSettingsHost{sh}.ToggleBotsEnabled() }
+func (sh *Shell) toggleBotsKeepDaemonAlive()       { shellSettingsHost{sh}.ToggleBotsKeepDaemonAlive() }
 func (sh *Shell) toggleBotsAutoApproveUIActions() {
-	sh.mutateSettings(func(s *config.Settings) {
-		s.BotsAutoApproveUIActions = !s.BotsAutoApproveUIActions
-	})
+	shellSettingsHost{sh}.ToggleBotsAutoApproveUIActions()
 }
 
 func applyGraphicsBackendRuntime(st config.Settings) {
@@ -953,15 +871,6 @@ func applyGraphicsBackendRuntime(st config.Settings) {
 			setD3D11Mode("low_power")
 		}
 	}
-}
-
-func (sh *Shell) applyUpdatedTokens(tokensCopy kit.Tokens, settingsCopy config.Settings) {
-	if sh.workspace != nil {
-		sh.workspace.SetTerminalFont(kit.ToTerminalFont(tokensCopy.TerminalFont))
-		sh.workspace.SetUIFont(tokensCopy.UIFont)
-	}
-	sh.applyWorkbenchTokensAndPersist(tokensCopy, settingsCopy)
-	sh.bumpChrome()
 }
 
 func (sh *Shell) applyWorkbenchTokensAndPersist(tokensCopy kit.Tokens, settingsCopy config.Settings) {

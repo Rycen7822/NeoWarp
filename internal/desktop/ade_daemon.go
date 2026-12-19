@@ -27,7 +27,6 @@ type daemonStartFlight struct {
 	gen      uint64
 	deactGen uint64
 	cancel   context.CancelFunc
-	client   *ipc.Client
 	err      error
 }
 
@@ -44,7 +43,6 @@ func (h *ADEHost) daemonDemandActiveLocked() bool {
 
 func (h *ADEHost) clearDaemonClientStateLocked() {
 	h.daemonClient = nil
-	h.daemonEndpoint = ipc.Endpoint{}
 	h.chatDecoders = nil
 	h.botsDaemonSuspended = false
 	h.botsSuspendSynced = false
@@ -197,12 +195,8 @@ func (h *ADEHost) connectDaemonWithGen(
 		_ = client.Close()
 		return existing, nil
 	}
+	h.clearDaemonClientStateLocked()
 	h.daemonClient = client
-	h.daemonEndpoint = target
-	h.chatDecoders = nil
-	h.botsDaemonSuspended = false
-	h.botsSuspendSynced = false
-	h.botsSuspendedGen = 0
 	h.watchDaemonClientLocked(client)
 	h.mu.Unlock()
 	return client, nil
@@ -334,13 +328,12 @@ func (h *ADEHost) releaseDaemonFlight(flight *daemonStartFlight, cancelIfEmpty b
 	}
 }
 
-func (h *ADEHost) finishDaemonFlight(flight *daemonStartFlight, client *ipc.Client, err error) {
+func (h *ADEHost) finishDaemonFlight(flight *daemonStartFlight, err error) {
 	h.mu.Lock()
 	if h.daemonFlight == flight {
 		h.daemonFlight = nil
 	}
 	h.mu.Unlock()
-	flight.client = client
 	flight.err = err
 	close(flight.done)
 	flight.cancel()
@@ -354,11 +347,11 @@ func (h *ADEHost) runDaemonStartFlight(
 	spawner DaemonSpawnFunc,
 	keepAlive bool,
 ) {
-	if client, err := h.connectDaemonWithGen(ctx, &target, true, flight.deactGen, flight.gen); err == nil {
-		h.finishDaemonFlight(flight, client, nil)
+	if _, err := h.connectDaemonWithGen(ctx, &target, true, flight.deactGen, flight.gen); err == nil {
+		h.finishDaemonFlight(flight, nil)
 		return
 	} else if errors.Is(err, ErrDeactivated) || errors.Is(err, ipc.ErrClientClosed) || ctx.Err() != nil {
-		h.finishDaemonFlight(flight, nil, err)
+		h.finishDaemonFlight(flight, err)
 		return
 	}
 
@@ -371,7 +364,7 @@ func (h *ADEHost) runDaemonStartFlight(
 	h.mu.Lock()
 	if err := h.daemonFlightErrLocked(flight.deactGen, flight.gen, true); err != nil {
 		h.mu.Unlock()
-		h.finishDaemonFlight(flight, nil, err)
+		h.finishDaemonFlight(flight, err)
 		return
 	}
 	alreadySpawned := h.daemonProc != nil
@@ -381,7 +374,7 @@ func (h *ADEHost) runDaemonStartFlight(
 	if !alreadySpawned {
 		proc, err := spawner(ctx, dataDir, target)
 		if err != nil {
-			h.finishDaemonFlight(flight, nil, fmt.Errorf("desktop: spawn neowarpd: %w", err))
+			h.finishDaemonFlight(flight, fmt.Errorf("desktop: spawn neowarpd: %w", err))
 			return
 		}
 		h.mu.Lock()
@@ -390,7 +383,7 @@ func (h *ADEHost) runDaemonStartFlight(
 			if proc != nil {
 				_ = proc.Close()
 			}
-			h.finishDaemonFlight(flight, nil, err)
+			h.finishDaemonFlight(flight, err)
 			return
 		}
 		if h.daemonProc == nil {
@@ -409,9 +402,9 @@ func (h *ADEHost) runDaemonStartFlight(
 	var lastErr error
 	backoff := 20 * time.Millisecond
 	for attempt := 0; attempt < 25; attempt++ {
-		client, err := h.connectDaemonWithGen(ctx, &target, true, flight.deactGen, flight.gen)
+		_, err := h.connectDaemonWithGen(ctx, &target, true, flight.deactGen, flight.gen)
 		if err == nil {
-			h.finishDaemonFlight(flight, client, nil)
+			h.finishDaemonFlight(flight, nil)
 			return
 		}
 		lastErr = err
@@ -440,7 +433,7 @@ dialFailed:
 		h.mu.Unlock()
 		_ = spawned.Close()
 	}
-	h.finishDaemonFlight(flight, nil, lastErr)
+	h.finishDaemonFlight(flight, lastErr)
 }
 
 type daemonExitNotifier interface {
@@ -585,9 +578,7 @@ func (h *ADEHost) reconcileBotsSuspend(ctx context.Context, client *ipc.Client) 
 		}
 		h.mu.Unlock()
 
-		err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, rpcv1.BotRuntimeSuspendParams{
-			Suspended: &desiredSuspended,
-		})
+		err := suspendDaemonBots(ctx, client, desiredSuspended)
 		h.mu.Lock()
 		stillSame := h.liveDaemonClientLocked() == client
 		changed := h.botsToggleGen != gen
@@ -634,6 +625,12 @@ func closeDetachedDaemon(ctx context.Context, client *ipc.Client, proc io.Closer
 	return errors.Join(errs...)
 }
 
+func suspendDaemonBots(ctx context.Context, client *ipc.Client, suspended bool) error {
+	return callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, rpcv1.BotRuntimeSuspendParams{
+		Suspended: &suspended,
+	})
+}
+
 func callDaemonBounded(ctx context.Context, client *ipc.Client, method string, params any) error {
 	if client == nil {
 		return nil
@@ -674,10 +671,7 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 		if json.Unmarshal(params, &ev) != nil || strings.TrimSpace(ev.Topic) == "" {
 			return
 		}
-		botID := strings.TrimSpace(ev.BotID)
-		if botID == "" {
-			botID = strings.TrimSpace(ev.BotIDSn)
-		}
+		botID := firstNonEmptyString(ev.BotID, ev.BotIDSn)
 		_, _ = h.botEvents.PublishBotEvent(ev.Topic, botID, ev.Payload)
 		return
 	}

@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots"
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
@@ -296,8 +295,4 @@ func nonNilSlice[T any](s []T) []T {
 		return []T{}
 	}
 	return s
-}
-
-func formatTimeNow() time.Time {
-	return time.Now().UTC()
 }

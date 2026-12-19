@@ -88,12 +88,9 @@ func (s *Service) PublishDelta(
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
 		return fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
 	}
-	if epoch == "" {
-		st, err := s.journal.GetState(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		epoch = st.Epoch
+	var err error
+	if epoch, err = s.resolveEpoch(ctx, sessionID, epoch); err != nil {
+		return err
 	}
 	if kind == "" {
 		kind = chatjournal.ItemKindMessage

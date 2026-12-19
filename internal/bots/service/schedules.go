@@ -87,7 +87,7 @@ func (s *Service) ListSchedules(ctx context.Context, botID string) (rpcv1.BotSch
 			filterBotID = bot.ID
 		}
 	}
-	now := formatTimeNow()
+	now := time.Now().UTC()
 	s.schedMu.Lock()
 	entries := make([]scheduleEntry, 0, len(s.schedules))
 	for _, entry := range s.schedules {
@@ -162,7 +162,7 @@ func (s *Service) SetSchedule(ctx context.Context, params ScheduleSetRequest) (r
 		return rpcv1.BotScheduleRecord{}, fmt.Errorf("%w: schedule is required", ErrInvalidArgument)
 	}
 
-	now := formatTimeNow()
+	now := time.Now().UTC()
 	if _, _, err := triggers.ValidateBotRoutineCadence(scheduleExpr, now); err != nil {
 		return rpcv1.BotScheduleRecord{}, err
 	}
@@ -172,37 +172,10 @@ func (s *Service) SetSchedule(ctx context.Context, params ScheduleSetRequest) (r
 		}
 	}
 
-	ceiling := strings.TrimSpace(params.PermissionCeiling)
-	if ceiling == "" {
-		ceiling = "L2"
-	}
-	wake := integrationsv1.DefaultOSWakePolicy()
-	wake.RequireLocalAuth = true
-	wake.WakeMechanism = integrationsv1.WakeNone
 	confirmedBy := strings.TrimSpace(params.ConfirmedBy)
-	if params.OptInConfirmed {
-		if confirmedBy == "" {
-			confirmedBy = "owner"
-		}
-		wake.OptInConfirmed = true
-		wake.ConfirmedBy = confirmedBy
-		wake.ConfirmedAt = now
+	if params.OptInConfirmed && confirmedBy == "" {
+		confirmedBy = "owner"
 	}
-
-	spec := integrationsv1.TriggerSpec{
-		TriggerID:         triggerID,
-		WorkspaceID:       bot.ID,
-		Kind:              integrationsv1.TriggerSchedule,
-		Enabled:           params.Enabled,
-		Schedule:          scheduleExpr,
-		PermissionCeiling: ceiling,
-		WakePolicy:        wake,
-		CreatedAt:         now,
-	}
-	if err := s.dispatcher.Register(ctx, spec); err != nil {
-		return rpcv1.BotScheduleRecord{}, err
-	}
-
 	nextEntry := scheduleEntry{
 		TriggerID:           triggerID,
 		BotID:               bot.ID,
@@ -220,10 +193,13 @@ func (s *Service) SetSchedule(ctx context.Context, params ScheduleSetRequest) (r
 		nextEntry.ConsecutiveFailures = 0
 		nextEntry.AutoDisabled = false
 	}
+	if err := s.dispatcher.Register(ctx, nextEntry.toTriggerSpec(now, params.PermissionCeiling)); err != nil {
+		return rpcv1.BotScheduleRecord{}, err
+	}
 	nextRunAt := computeScheduleNextRunAt(triggerID, scheduleExpr, nextEntry.Enabled, now)
 	if err := s.upsertScheduleRow(ctx, nextEntry, nextRunAt, now); err != nil {
 		if existed {
-			_ = s.dispatcher.Register(ctx, prevCopy.toTriggerSpec(now))
+			_ = s.dispatcher.Register(ctx, prevCopy.toTriggerSpec(now, ""))
 		} else {
 			_ = s.dispatcher.Unregister(ctx, triggerID)
 		}
@@ -284,7 +260,7 @@ func (s *Service) hydrateSchedules(ctx context.Context) {
 		return
 	}
 	defer func() { _ = rows.Close() }()
-	now := formatTimeNow()
+	now := time.Now().UTC()
 	for rows.Next() {
 		var e scheduleEntry
 		var enabledInt int
@@ -303,7 +279,7 @@ func (s *Service) hydrateSchedules(ctx context.Context) {
 		}
 		entryCopy := e
 		s.schedules[e.TriggerID] = &entryCopy
-		_ = s.dispatcher.Register(ctx, entryCopy.toTriggerSpec(now))
+		_ = s.dispatcher.Register(ctx, entryCopy.toTriggerSpec(now, ""))
 	}
 }
 
@@ -319,7 +295,7 @@ func (s *Service) registerDisabledImportedSchedule(
 	if cleanName == "" {
 		cleanName = "imported-schedule"
 	}
-	now := formatTimeNow()
+	now := time.Now().UTC()
 	entry := scheduleEntry{
 		TriggerID: triggerID,
 		BotID:     botID,
@@ -328,7 +304,7 @@ func (s *Service) registerDisabledImportedSchedule(
 		Prompt:    prompt,
 		Enabled:   false,
 	}
-	if err := s.dispatcher.Register(ctx, entry.toTriggerSpec(now)); err != nil {
+	if err := s.dispatcher.Register(ctx, entry.toTriggerSpec(now, "")); err != nil {
 		return err
 	}
 	if err := s.upsertScheduleRow(ctx, entry, "", now); err != nil {
@@ -365,7 +341,7 @@ func (s *Service) removeScheduleLocked(ctx context.Context, triggerID string) (r
 		s.stopDispatcherLocked(ctx)
 	}
 	prevCopy.Enabled = false
-	return prevCopy.toRecord(formatTimeNow()), nil
+	return prevCopy.toRecord(time.Now().UTC()), nil
 }
 
 func (s *Service) removeBotSchedules(ctx context.Context, botID string) {
@@ -394,7 +370,7 @@ func (s *Service) removeBotSchedules(ctx context.Context, botID string) {
 }
 
 func (s *Service) recordScheduleOutcome(ctx context.Context, triggerID string, runErr error) {
-	now := formatTimeNow()
+	now := time.Now().UTC()
 	s.schedMu.Lock()
 	entry, ok := s.schedules[triggerID]
 	if !ok {
@@ -411,19 +387,8 @@ func (s *Service) recordScheduleOutcome(ctx context.Context, triggerID string, r
 	snapshot := *entry
 	s.schedMu.Unlock()
 
-	pausedReason := ""
-	if snapshot.AutoDisabled {
-		pausedReason = "auto_disabled"
-	}
-	enabledInt := 0
-	if snapshot.Enabled {
-		enabledInt = 1
-	}
 	nextRun := computeScheduleNextRunAt(snapshot.TriggerID, snapshot.Schedule, snapshot.Enabled, now)
-	var nextArg any
-	if nextRun != "" {
-		nextArg = nextRun
-	}
+	enabledInt, pausedReason, nextArg := scheduleRowState(snapshot.Enabled, snapshot.AutoDisabled, nextRun)
 	_, _ = s.db.ExecContext(ctx, `
 		UPDATE bot_schedules
 		SET enabled = ?, paused_reason = ?, consecutive_failures = ?,
@@ -440,18 +405,7 @@ func (s *Service) upsertScheduleRow(
 	nextRunAt string,
 	now time.Time,
 ) error {
-	enabledInt := 0
-	if entry.Enabled {
-		enabledInt = 1
-	}
-	pausedReason := ""
-	if entry.AutoDisabled {
-		pausedReason = "auto_disabled"
-	}
-	var nextArg any
-	if nextRunAt != "" {
-		nextArg = nextRunAt
-	}
+	enabledInt, pausedReason, nextArg := scheduleRowState(entry.Enabled, entry.AutoDisabled, nextRunAt)
 	ts := now.Format(botScheduleTSFormat)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO bot_schedules (
@@ -497,7 +451,27 @@ func (s *Service) exportBotSchedules(botID string) []importexport.PackageSchedul
 	return out
 }
 
-func (e scheduleEntry) toTriggerSpec(now time.Time) integrationsv1.TriggerSpec {
+func scheduleRowState(enabled, autoDisabled bool, nextRunAt string) (int, string, any) {
+	enabledInt := 0
+	if enabled {
+		enabledInt = 1
+	}
+	pausedReason := ""
+	if autoDisabled {
+		pausedReason = "auto_disabled"
+	}
+	var nextArg any
+	if nextRunAt != "" {
+		nextArg = nextRunAt
+	}
+	return enabledInt, pausedReason, nextArg
+}
+
+func (e scheduleEntry) toTriggerSpec(now time.Time, ceiling string) integrationsv1.TriggerSpec {
+	ceiling = strings.TrimSpace(ceiling)
+	if ceiling == "" {
+		ceiling = "L2"
+	}
 	wake := integrationsv1.DefaultOSWakePolicy()
 	wake.RequireLocalAuth = true
 	wake.WakeMechanism = integrationsv1.WakeNone
@@ -516,7 +490,7 @@ func (e scheduleEntry) toTriggerSpec(now time.Time) integrationsv1.TriggerSpec {
 		Kind:              integrationsv1.TriggerSchedule,
 		Enabled:           e.Enabled,
 		Schedule:          e.Schedule,
-		PermissionCeiling: "L2",
+		PermissionCeiling: ceiling,
 		WakePolicy:        wake,
 		CreatedAt:         now,
 	}

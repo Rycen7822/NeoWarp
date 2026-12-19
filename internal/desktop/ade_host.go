@@ -143,10 +143,9 @@ type ADEHost struct {
 	botsSuspendMu       sync.Mutex
 	keepDaemonAlive     bool
 
-	daemonClient   *ipc.Client
-	daemonEndpoint ipc.Endpoint
-	daemonProc     io.Closer
-	daemonFlight   *daemonStartFlight
+	daemonClient *ipc.Client
+	daemonProc   io.Closer
+	daemonFlight *daemonStartFlight
 }
 
 // NewADEHost constructs the desktop ADE module host.
@@ -566,10 +565,7 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 
 	var errs []error
 	if shouldStopDaemon {
-		suspend := true
-		if err := callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, rpcv1.BotRuntimeSuspendParams{
-			Suspended: &suspend,
-		}); err != nil {
+		if err := suspendDaemonBots(ctx, client, true); err != nil {
 			errs = append(errs, err)
 		}
 		if mod != nil {
@@ -738,10 +734,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 
 	var errs []error
 	if wasBots && !keepAlive {
-		suspend := true
-		_ = callDaemonBounded(ctx, client, rpcv1.MethodBotRuntimeSuspend, rpcv1.BotRuntimeSuspendParams{
-			Suspended: &suspend,
-		})
+		_ = suspendDaemonBots(ctx, client, true)
 	}
 	if botsMod != nil {
 		botsMod.Suspend()

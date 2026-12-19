@@ -347,27 +347,11 @@ func (s *Service) DeleteBot(ctx context.Context, botID string, removeFiles bool)
 }
 
 func (s *Service) AddItem(ctx context.Context, req ItemAddRequest) (items.Item, error) {
-	return s.items.Add(ctx, items.AddRequest{
-		BotID:       req.BotID,
-		Title:       req.Title,
-		Description: req.Description,
-		DoneMeans:   req.DoneMeans,
-		Status:      req.Status,
-		Urgency:     req.Urgency,
-		Links:       req.Links,
-		Actor:       req.Actor,
-		QueueMail:   req.QueueMail,
-	})
+	return s.items.Add(ctx, items.AddRequest(req))
 }
 
 func (s *Service) ListItems(ctx context.Context, req ItemListRequest) ([]items.Item, error) {
-	list, err := s.items.List(ctx, items.ListFilter{
-		BotID:         req.BotID,
-		Statuses:      req.Statuses,
-		IncludeClosed: req.IncludeClosed,
-		LinkRef:       req.LinkRef,
-		Limit:         req.Limit,
-	})
+	list, err := s.items.List(ctx, items.ListFilter(req))
 	if err != nil {
 		return nil, err
 	}
@@ -397,24 +381,7 @@ func (s *Service) SetItem(ctx context.Context, req ItemSetRequest) (items.Item, 
 	if strings.TrimSpace(req.ItemUID) == "" {
 		return items.Item{}, fmt.Errorf("%w: item_uid is required", ErrInvalidArgument)
 	}
-	return s.items.Set(ctx, items.SetRequest{
-		ItemUID:         req.ItemUID,
-		ExpectedVersion: req.ExpectedVersion,
-		Title:           req.Title,
-		Description:     req.Description,
-		DoneMeans:       req.DoneMeans,
-		Status:          req.Status,
-		Urgency:         req.Urgency,
-		Comment:         req.Comment,
-		Asks:            req.Asks,
-		Note:            req.Note,
-		WaitWhy:         req.WaitWhy,
-		Reason:          req.Reason,
-		Force:           req.Force,
-		ClearSnooze:     req.ClearSnooze,
-		Actor:           req.Actor,
-		QueueMail:       req.QueueMail,
-	})
+	return s.items.Set(ctx, items.SetRequest(req))
 }
 
 func (s *Service) SnoozeItem(ctx context.Context, params rpcv1.BotItemSnoozeParams) (items.Item, error) {
@@ -472,22 +439,7 @@ func (s *Service) RunCreate(ctx context.Context, req OrchRunCreateRequest) (cont
 }
 
 func (s *Service) WorkerStart(ctx context.Context, req OrchWorkerStartRequest) (control.WorkerDispatch, error) {
-	return s.orch.WorkerStart(ctx, control.WorkerStartRequest{
-		RunID:             req.RunID,
-		BotID:             req.BotID,
-		ItemUID:           req.ItemUID,
-		ChatSessionID:     req.ChatSessionID,
-		Agent:             req.Agent,
-		Spec:              req.Spec,
-		WorktreeID:        req.WorktreeID,
-		CreateWorktree:    req.CreateWorktree,
-		BaseBranch:        req.BaseBranch,
-		Branch:            req.Branch,
-		KeepOpen:          req.KeepOpen,
-		StartOptions:      req.StartOptions,
-		CallerFingerprint: req.CallerFingerprint,
-		RequestID:         req.RequestID,
-	})
+	return s.orch.WorkerStart(ctx, control.WorkerStartRequest(req))
 }
 
 func (s *Service) WorkerShow(ctx context.Context, dispatchID string) (control.WorkerDispatch, error) {
@@ -501,20 +453,11 @@ func (s *Service) WorkerRead(ctx context.Context, req OrchWorkerReadRequest) (co
 	if strings.TrimSpace(req.DispatchID) == "" {
 		return control.WorkerReadResult{}, fmt.Errorf("%w: dispatch_id is required", ErrInvalidArgument)
 	}
-	return s.orch.WorkerRead(ctx, control.WorkerReadRequest{
-		DispatchID: req.DispatchID,
-		Source:     req.Source,
-		Cursor:     req.Cursor,
-		Limit:      req.Limit,
-	})
+	return s.orch.WorkerRead(ctx, control.WorkerReadRequest(req))
 }
 
 func (s *Service) WorkerList(ctx context.Context, req OrchWorkerListRequest) ([]control.WorkerDispatch, error) {
-	return s.orch.WorkerList(ctx, control.WorkerListFilter{
-		BotID:  req.BotID,
-		RunID:  req.RunID,
-		States: req.States,
-	})
+	return s.orch.WorkerList(ctx, control.WorkerListFilter(req))
 }
 
 func (s *Service) WorkerStop(ctx context.Context, req OrchWorkerActionRequest) (control.WorkerDispatch, error) {
@@ -546,36 +489,11 @@ func (s *Service) WorkerKeepOpen(ctx context.Context, req OrchWorkerActionReques
 }
 
 func (s *Service) WorkerDone(ctx context.Context, req OrchWorkerDoneRequest) (control.WorkerSettlement, error) {
-	return s.orch.SettleWorkerDone(ctx, control.WorkerDoneRequest{
-		DispatchID:        req.DispatchID,
-		FromHandle:        req.FromHandle,
-		Outcome:           req.Outcome,
-		Subject:           req.Subject,
-		Body:              req.Body,
-		FilesModified:     req.FilesModified,
-		ReportPath:        req.ReportPath,
-		ArchiveKind:       req.ArchiveKind,
-		ArchiveContent:    req.ArchiveContent,
-		CallerFingerprint: req.CallerFingerprint,
-		RequestID:         req.RequestID,
-	})
+	return s.orch.SettleWorkerDone(ctx, control.WorkerDoneRequest(req))
 }
 
 func (s *Service) OrchSend(ctx context.Context, req OrchSendRequest) (control.Message, error) {
-	return s.orch.Send(ctx, control.SendRequest{
-		RunID:             req.RunID,
-		FromHandle:        req.FromHandle,
-		ToHandle:          req.ToHandle,
-		Subject:           req.Subject,
-		Body:              req.Body,
-		Type:              req.Type,
-		Priority:          req.Priority,
-		ThreadID:          req.ThreadID,
-		Payload:           req.Payload,
-		Delivery:          req.Delivery,
-		CallerFingerprint: req.CallerFingerprint,
-		RequestID:         req.RequestID,
-	})
+	return s.orch.Send(ctx, control.SendRequest(req))
 }
 
 func (s *Service) OrchCheck(
@@ -616,21 +534,11 @@ func (s *Service) OrchCheck(
 }
 
 func (s *Service) OrchReply(ctx context.Context, req OrchReplyRequest) (control.Message, error) {
-	return s.orch.Reply(ctx, control.ReplyRequest{
-		MessageID:         req.MessageID,
-		FromHandle:        req.FromHandle,
-		Body:              req.Body,
-		CallerFingerprint: req.CallerFingerprint,
-		RequestID:         req.RequestID,
-	})
+	return s.orch.Reply(ctx, control.ReplyRequest(req))
 }
 
 func (s *Service) OrchInbox(ctx context.Context, req OrchInboxRequest) ([]control.Message, error) {
-	msgs, err := s.orch.Inbox(ctx, control.InboxFilter{
-		RunID:         req.RunID,
-		MailboxHandle: req.MailboxHandle,
-		Limit:         req.Limit,
-	})
+	msgs, err := s.orch.Inbox(ctx, control.InboxFilter(req))
 	if err != nil {
 		return nil, err
 	}
@@ -638,34 +546,15 @@ func (s *Service) OrchInbox(ctx context.Context, req OrchInboxRequest) ([]contro
 }
 
 func (s *Service) GateCreate(ctx context.Context, req OrchGateCreateRequest) (control.DecisionGate, error) {
-	return s.orch.GateCreate(ctx, control.GateCreateRequest{
-		RunID:             req.RunID,
-		TaskID:            req.TaskID,
-		FromHandle:        req.FromHandle,
-		ToHandle:          req.ToHandle,
-		Question:          req.Question,
-		Options:           req.Options,
-		CallerFingerprint: req.CallerFingerprint,
-		RequestID:         req.RequestID,
-	})
+	return s.orch.GateCreate(ctx, control.GateCreateRequest(req))
 }
 
 func (s *Service) GateResolve(ctx context.Context, req OrchGateResolveRequest) (control.DecisionGate, error) {
-	return s.orch.GateResolve(ctx, control.GateResolveRequest{
-		GateID:            req.GateID,
-		Resolution:        req.Resolution,
-		ResolvedBy:        req.ResolvedBy,
-		CallerFingerprint: req.CallerFingerprint,
-		RequestID:         req.RequestID,
-	})
+	return s.orch.GateResolve(ctx, control.GateResolveRequest(req))
 }
 
 func (s *Service) GateList(ctx context.Context, req OrchGateListRequest) ([]control.DecisionGate, error) {
-	gates, err := s.orch.GateList(ctx, control.GateListFilter{
-		RunID:  req.RunID,
-		TaskID: req.TaskID,
-		Status: req.Status,
-	})
+	gates, err := s.orch.GateList(ctx, control.GateListFilter(req))
 	if err != nil {
 		return nil, err
 	}
@@ -918,47 +807,28 @@ func (s *Service) ExecuteImport(ctx context.Context, params rpcv1.BotImportExecu
 	if err != nil {
 		return rpcv1.BotImportExecuteResult{}, err
 	}
-	name := strings.TrimSpace(params.Name)
-	if name == "" {
-		name = strings.TrimSpace(plan.Name)
-	}
-	if name == "" {
-		name = "imported-bot"
-	}
-	agent := strings.TrimSpace(params.Agent)
-	if agent == "" {
-		agent = "codex"
-	}
-	slug := importexport.ResolveImportSlug(params.Slug, name, s.slugTaken(ctx))
-	bot, err := s.manager.Create(ctx, bots.CreateRequest{
-		Slug:  slug,
-		Name:  name,
-		Agent: agent,
-		Model: strings.TrimSpace(params.Model),
-		Soul:  plan.Soul,
-	})
-	if err != nil {
-		return rpcv1.BotImportExecuteResult{}, err
-	}
-	skillsImported, err := importexport.InstallImportedSkills(bot.Folder, plan.Skills)
-	if err != nil {
-		_ = s.manager.Delete(ctx, bot.ID, true)
-		return rpcv1.BotImportExecuteResult{}, err
-	}
-	if skillsImported > 0 {
-		if _, err := s.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
-			_ = s.manager.Delete(ctx, bot.ID, true)
-			return rpcv1.BotImportExecuteResult{}, err
-		}
-	}
-	schedulesImported := 0
+	name := firstNonEmpty(params.Name, plan.Name, "imported-bot")
+	agent := firstNonEmpty(params.Agent, "codex")
+	schedules := make([]importedScheduleSpec, 0, len(plan.Schedules))
 	for _, sc := range plan.Schedules {
-		if err := s.registerDisabledImportedSchedule(ctx, bot.ID, sc.Name, sc.Schedule, sc.Prompt); err != nil {
-			s.removeBotSchedules(ctx, bot.ID)
-			_ = s.manager.Delete(ctx, bot.ID, true)
-			return rpcv1.BotImportExecuteResult{}, err
-		}
-		schedulesImported++
+		schedules = append(schedules, importedScheduleSpec{name: sc.Name, schedule: sc.Schedule, prompt: sc.Prompt})
+	}
+	bot, skillsImported, schedulesImported, err := s.provisionImportedBot(
+		ctx,
+		bots.CreateRequest{
+			Slug:  importexport.ResolveImportSlug(params.Slug, name, s.slugTaken(ctx)),
+			Name:  name,
+			Agent: agent,
+			Model: strings.TrimSpace(params.Model),
+			Soul:  plan.Soul,
+		},
+		func(folder string) (int, error) {
+			return importexport.InstallImportedSkills(folder, plan.Skills)
+		},
+		schedules,
+	)
+	if err != nil {
+		return rpcv1.BotImportExecuteResult{}, err
 	}
 	return rpcv1.BotImportExecuteResult{
 		Bot:               ToBotRecord(bot),
@@ -1032,56 +902,85 @@ func (s *Service) ImportArchive(ctx context.Context, params rpcv1.BotImportArchi
 	if err != nil {
 		return rpcv1.BotImportArchiveResult{}, err
 	}
-	name := strings.TrimSpace(params.Name)
-	if name == "" {
-		name = strings.TrimSpace(pkg.Bot.Name)
+	name := firstNonEmpty(params.Name, pkg.Bot.Name, "imported-bot")
+	agent := firstNonEmpty(params.Agent, pkg.Bot.AgentHint, "codex")
+	schedules := make([]importedScheduleSpec, 0, len(pkg.Bot.Schedules))
+	for _, sc := range pkg.Bot.Schedules {
+		schedules = append(schedules, importedScheduleSpec{name: sc.Name, schedule: sc.Schedule, prompt: sc.Prompt})
 	}
-	if name == "" {
-		name = "imported-bot"
-	}
-	agent := strings.TrimSpace(params.Agent)
-	if agent == "" {
-		agent = strings.TrimSpace(pkg.Bot.AgentHint)
-	}
-	if agent == "" {
-		agent = "codex"
-	}
-	slug := importexport.ResolveImportSlug(params.Slug, name, s.slugTaken(ctx))
-	bot, err := s.manager.Create(ctx, bots.CreateRequest{
-		Slug:  slug,
-		Name:  name,
-		Agent: agent,
-		Model: strings.TrimSpace(params.Model),
-		Soul:  string(soulBytes),
-	})
+	bot, skillsImported, schedulesImported, err := s.provisionImportedBot(
+		ctx,
+		bots.CreateRequest{
+			Slug:  importexport.ResolveImportSlug(params.Slug, name, s.slugTaken(ctx)),
+			Name:  name,
+			Agent: agent,
+			Model: strings.TrimSpace(params.Model),
+			Soul:  string(soulBytes),
+		},
+		func(folder string) (int, error) {
+			if err := importexport.CopyVerifiedArchiveFiles(destDir, folder, pkg.Manifest.Files); err != nil {
+				return 0, err
+			}
+			return len(pkg.Bot.Skills), nil
+		},
+		schedules,
+	)
 	if err != nil {
 		return rpcv1.BotImportArchiveResult{}, err
-	}
-	if err := importexport.CopyVerifiedArchiveFiles(destDir, bot.Folder, pkg.Manifest.Files); err != nil {
-		_ = s.manager.Delete(ctx, bot.ID, true)
-		return rpcv1.BotImportArchiveResult{}, err
-	}
-	skillsImported := len(pkg.Bot.Skills)
-	if skillsImported > 0 {
-		if _, err := s.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
-			_ = s.manager.Delete(ctx, bot.ID, true)
-			return rpcv1.BotImportArchiveResult{}, err
-		}
-	}
-	schedulesImported := 0
-	for _, sc := range pkg.Bot.Schedules {
-		if err := s.registerDisabledImportedSchedule(ctx, bot.ID, sc.Name, sc.Schedule, sc.Prompt); err != nil {
-			s.removeBotSchedules(ctx, bot.ID)
-			_ = s.manager.Delete(ctx, bot.ID, true)
-			return rpcv1.BotImportArchiveResult{}, err
-		}
-		schedulesImported++
 	}
 	return rpcv1.BotImportArchiveResult{
 		Bot:               ToBotRecord(bot),
 		SkillsImported:    skillsImported,
 		SchedulesImported: schedulesImported,
 	}, nil
+}
+
+type importedScheduleSpec struct {
+	name     string
+	schedule string
+	prompt   string
+}
+
+func (s *Service) provisionImportedBot(
+	ctx context.Context,
+	createReq bots.CreateRequest,
+	installFiles func(botFolder string) (int, error),
+	schedules []importedScheduleSpec,
+) (bots.Bot, int, int, error) {
+	bot, err := s.manager.Create(ctx, createReq)
+	if err != nil {
+		return bots.Bot{}, 0, 0, err
+	}
+	skillsImported, err := installFiles(bot.Folder)
+	if err != nil {
+		_ = s.manager.Delete(ctx, bot.ID, true)
+		return bots.Bot{}, 0, 0, err
+	}
+	if skillsImported > 0 {
+		if _, err := s.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
+			_ = s.manager.Delete(ctx, bot.ID, true)
+			return bots.Bot{}, 0, 0, err
+		}
+	}
+	schedulesImported := 0
+	for _, sc := range schedules {
+		if err := s.registerDisabledImportedSchedule(ctx, bot.ID, sc.name, sc.schedule, sc.prompt); err != nil {
+			s.removeBotSchedules(ctx, bot.ID)
+			_ = s.manager.Delete(ctx, bot.ID, true)
+			return bots.Bot{}, 0, 0, err
+		}
+		schedulesImported++
+	}
+	return bot, skillsImported, schedulesImported, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func (s *Service) slugTaken(ctx context.Context) func(string) bool {

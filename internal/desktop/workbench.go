@@ -97,8 +97,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 
 	sh.mu.RLock()
 	tokens := sh.tokens
-	layout := sh.settings.Layout
+	stCopy := sh.settings
 	sh.mu.RUnlock()
+	layout := stCopy.Layout
 
 	leftOpen := layout.SidebarOpen
 	if sh.cfg.LeftSidebarOpen != nil {
@@ -152,9 +153,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		},
 	})
 	wb.reviewState = review.NewPanelState(repoRoot, tokens, wsgit.DefaultSizeLimits())
-	sh.mu.RLock()
-	stCopy := sh.settings
-	sh.mu.RUnlock()
 	wb.previewState.SetWordWrap(stCopy.PreviewWordWrap)
 	wb.previewState.SetLineNumbers(mapEditorLineNumbers(stCopy.EffectiveEditorLineNumbers()))
 	wb.reviewState.SetWrapLines(stCopy.ReviewWordWrap)
@@ -331,11 +329,7 @@ func (sh *Shell) ToggleGitReview() {
 		return
 	}
 	sh.openInspectorPane(PaneReview)
-	root := strings.TrimSpace(sh.wb.reviewState.RepoRoot())
-	if root == "" {
-		root = strings.TrimSpace(sh.activeCWD.Peek())
-	}
-	if root != "" {
+	if root := sh.activeWorkspaceRoot(); root != "" {
 		sh.refreshGitAsync(root, "")
 	}
 }

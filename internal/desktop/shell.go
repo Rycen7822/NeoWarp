@@ -222,21 +222,16 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	cfg.TerminalDir = absIfSet(cfg.TerminalDir)
 	ctx := context.Background()
 	settings := config.DefaultSettings()
-	var savedLayout config.WindowLayout
-	hasSavedLayout := false
-
 	if cfg.Settings != nil {
 		settings = *cfg.Settings
-		savedLayout = settings.Layout
-		hasSavedLayout = len(savedLayout.Tabs) > 0
 	} else if cfg.ConfigStore != nil {
 		loaded, err := cfg.ConfigStore.Load(ctx)
 		if err == nil || errors.Is(err, config.ErrCorruptFile) {
 			settings = loaded
 		}
-		savedLayout = settings.Layout
-		hasSavedLayout = len(savedLayout.Tabs) > 0
 	}
+	savedLayout := settings.Layout
+	hasSavedLayout := len(savedLayout.Tabs) > 0
 
 	km, err := config.NewKeymap(settings.Keybindings)
 	if err != nil {
@@ -1281,7 +1276,7 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 
 	sh.syncWindowAppearance()
 	win.OnClose(func(e *mygo.CloseEvent) {
-		if sh.forceClose.Load() || !sh.confirmBeforeClosingEnabled() {
+		if sh.forceClose.Load() || !sh.Settings().ConfirmBeforeClosing {
 			return
 		}
 		e.PreventDefault()
@@ -1290,7 +1285,7 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 		})
 	})
 	unsub := mygo.Theme.OnUpdated(func() {
-		if !sh.syncThemeWithOSEnabled() {
+		if !sh.Settings().SyncThemeWithOS {
 			return
 		}
 		sh.syncThemeToOSNow()
@@ -1301,18 +1296,6 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 	if syncOS {
 		sh.syncThemeToOSNow()
 	}
-}
-
-func (sh *Shell) confirmBeforeClosingEnabled() bool {
-	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	return sh.settings.ConfirmBeforeClosing
-}
-
-func (sh *Shell) syncThemeWithOSEnabled() bool {
-	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	return sh.settings.SyncThemeWithOS
 }
 
 func (sh *Shell) syncThemeToOSNow() {
@@ -2492,10 +2475,7 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		}
 	case "workbench.preview":
 		sh.settingsState.Active.Set(false)
-		sh.SetInspector(PanePreview)
-		if sh.mode.Peek() != ModeSplit {
-			sh.mode.Set(ModeSplit)
-		}
+		sh.openInspectorPane(PanePreview)
 	case "workbench.review":
 		sh.settingsState.Active.Set(false)
 		sh.ToggleGitReview()

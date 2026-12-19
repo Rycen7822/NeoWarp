@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -94,29 +91,26 @@ func decodeSessionEpoch(raw json.RawMessage) (string, string, error) {
 }
 
 func (d *Daemon) registerChatMethods() {
-	d.server.Register(rpcv1.MethodChatSessionCreate, d.handleChatSessionCreate)
-	d.server.Register(rpcv1.MethodChatSessionList, d.handleChatSessionList)
+	withChat := d.withChatService
+	d.server.Register(rpcv1.MethodChatSessionCreate, rpcHandler(withChat, (*chat.Service).CreateSession))
+	d.server.Register(rpcv1.MethodChatSessionList, rpcOptWrapHandler(withChat, "sessions", (*chat.Service).ListSessions))
 	d.server.Register(rpcv1.MethodChatSessionGet, d.handleChatSessionGet)
 	d.server.Register(rpcv1.MethodChatSessionClose, d.handleChatSessionClose)
-	d.server.Register(rpcv1.MethodChatSessionSend, func(ctx context.Context, raw json.RawMessage) (any, error) {
-		return d.dispatchChatSend(ctx, raw, false)
-	})
-	d.server.Register(rpcv1.MethodChatSessionSteer, func(ctx context.Context, raw json.RawMessage) (any, error) {
-		return d.dispatchChatSend(ctx, raw, true)
-	})
+	d.server.Register(rpcv1.MethodChatSessionSend, d.chatSendHandler(false))
+	d.server.Register(rpcv1.MethodChatSessionSteer, d.chatSendHandler(true))
 	d.server.Register(rpcv1.MethodChatSessionStop, d.handleChatSessionStop)
-	d.server.Register(rpcv1.MethodChatSessionRewind, d.handleChatSessionRewind)
-	d.server.Register(rpcv1.MethodChatSessionFork, d.handleChatSessionFork)
-	d.server.Register(rpcv1.MethodChatSessionHandoff, d.handleChatSessionHandoff)
-	d.server.Register(rpcv1.MethodChatHistoryPage, d.handleChatHistoryPage)
+	d.server.Register(rpcv1.MethodChatSessionRewind, rpcHandler(withChat, (*chat.Service).RewindSession))
+	d.server.Register(rpcv1.MethodChatSessionFork, rpcHandler(withChat, (*chat.Service).ForkSession))
+	d.server.Register(rpcv1.MethodChatSessionHandoff, rpcHandler(withChat, (*chat.Service).HandoffSession))
+	d.server.Register(rpcv1.MethodChatHistoryPage, rpcHandler(withChat, (*chat.Service).HistoryPage))
 	d.server.Register(rpcv1.MethodChatQueueList, d.handleChatQueueList)
-	d.server.Register(rpcv1.MethodChatQueueEdit, d.handleChatQueueEdit)
+	d.server.Register(rpcv1.MethodChatQueueEdit, rpcHandler(withChat, (*chat.Service).EditQueueCard))
 	d.server.Register(rpcv1.MethodChatQueueReorder, d.handleChatQueueReorder)
 	d.server.Register(rpcv1.MethodChatQueueRemove, d.handleChatQueueRemove)
-	d.server.Register(rpcv1.MethodChatQueueSendAll, d.handleChatQueueSendAll)
+	d.server.Register(rpcv1.MethodChatQueueSendAll, rpcHandler(withChat, (*chat.Service).SendAllQueue))
 	d.server.Register(rpcv1.MethodChatQueueResume, d.handleChatQueueResume)
-	d.server.Register(rpcv1.MethodChatModelsList, d.handleChatModelsList)
-	d.server.Register(rpcv1.MethodChatAttachmentUpload, d.handleChatAttachmentUpload)
+	d.server.Register(rpcv1.MethodChatModelsList, rpcHandler(withChat, (*chat.Service).ListModels))
+	d.server.Register(rpcv1.MethodChatAttachmentUpload, rpcHandler(withChat, (*chat.Service).UploadAttachment))
 	d.server.Register(rpcv1.MethodChatSubscribe, d.handleChatSubscribe)
 	d.server.Register(rpcv1.MethodChatUnsubscribe, d.handleChatUnsubscribe)
 }
@@ -149,30 +143,6 @@ func (d *Daemon) FlushChatStream(sessionID string) {
 	}
 }
 
-func (d *Daemon) handleChatSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.CreateSessionRequest
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.CreateSession(ctx, params)
-	})
-}
-
-func (d *Daemon) handleChatSessionList(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.ListSessionsRequest
-	if err := decodeOptionalParams(raw, &params); err != nil {
-		return nil, err
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		sessions, err := svc.ListSessions(ctx, params)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"sessions": sessions}, nil
-	})
-}
-
 func (d *Daemon) handleChatSessionGet(ctx context.Context, raw json.RawMessage) (any, error) {
 	sessionID, err := decodeSessionID(raw)
 	if err != nil {
@@ -196,15 +166,17 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 	})
 }
 
-func (d *Daemon) dispatchChatSend(ctx context.Context, raw json.RawMessage, forceSteer bool) (any, error) {
-	var params chat.SendRequest
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
+func (d *Daemon) chatSendHandler(forceSteer bool) ipc.HandlerFunc {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		params, err := decodeParams[chat.SendRequest](raw)
+		if err != nil {
+			return nil, err
+		}
+		params.ForceSteer = forceSteer
+		return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+			return svc.Send(ctx, params)
+		})
 	}
-	params.ForceSteer = forceSteer
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.Send(ctx, params)
-	})
 }
 
 func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -220,52 +192,6 @@ func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage)
 	})
 }
 
-func (d *Daemon) handleChatSessionRewind(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.RewindRequest
-	if err := json.Unmarshal(raw, &params); err != nil ||
-		strings.TrimSpace(params.SessionID) == "" ||
-		strings.TrimSpace(params.ItemID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id and item_id are required"))
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.RewindSession(ctx, params)
-	})
-}
-
-func (d *Daemon) handleChatSessionFork(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.ForkRequest
-	if err := json.Unmarshal(raw, &params); err != nil ||
-		strings.TrimSpace(params.SourceSessionID) == "" ||
-		strings.TrimSpace(params.ThroughItemID) == "" {
-		return nil, invalidParamsErr(errors.New("source_session_id and through_item_id are required"))
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.ForkSession(ctx, params)
-	})
-}
-
-func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.HandoffRequest
-	if err := json.Unmarshal(raw, &params); err != nil ||
-		strings.TrimSpace(params.SessionID) == "" ||
-		strings.TrimSpace(params.TargetAgent) == "" {
-		return nil, invalidParamsErr(errors.New("session_id and target_agent are required"))
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.HandoffSession(ctx, params)
-	})
-}
-
-func (d *Daemon) handleChatHistoryPage(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.HistoryPageRequest
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id is required"))
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.HistoryPage(ctx, params)
-	})
-}
-
 func (d *Daemon) handleChatQueueList(ctx context.Context, raw json.RawMessage) (any, error) {
 	sessionID, explicitEpoch, err := decodeSessionEpoch(raw)
 	if err != nil {
@@ -276,24 +202,10 @@ func (d *Daemon) handleChatQueueList(ctx context.Context, raw json.RawMessage) (
 	})
 }
 
-func (d *Daemon) handleChatQueueEdit(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.EditQueueCardRequest
-	if err := json.Unmarshal(raw, &params); err != nil ||
-		strings.TrimSpace(params.SessionID) == "" ||
-		strings.TrimSpace(params.MessageID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id and message_id are required"))
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.EditQueueCard(ctx, params)
-	})
-}
-
 func (d *Daemon) handleChatQueueReorder(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.ReorderQueueRequest
-	if err := json.Unmarshal(raw, &params); err != nil ||
-		strings.TrimSpace(params.SessionID) == "" ||
-		len(params.MessageIDs) == 0 {
-		return nil, invalidParamsErr(errors.New("session_id and message_ids are required"))
+	params, err := decodeParams[chat.ReorderQueueRequest](raw)
+	if err != nil {
+		return nil, err
 	}
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		rev, err := svc.ReorderQueue(ctx, params)
@@ -305,11 +217,9 @@ func (d *Daemon) handleChatQueueReorder(ctx context.Context, raw json.RawMessage
 }
 
 func (d *Daemon) handleChatQueueRemove(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.RemoveQueueCardRequest
-	if err := json.Unmarshal(raw, &params); err != nil ||
-		strings.TrimSpace(params.SessionID) == "" ||
-		strings.TrimSpace(params.MessageID) == "" {
-		return nil, invalidParamsErr(errors.New("session_id and message_id are required"))
+	params, err := decodeParams[chat.RemoveQueueCardRequest](raw)
+	if err != nil {
+		return nil, err
 	}
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		rev, err := svc.RemoveQueueCard(ctx, params)
@@ -317,18 +227,6 @@ func (d *Daemon) handleChatQueueRemove(ctx context.Context, raw json.RawMessage)
 			return nil, err
 		}
 		return map[string]any{"ok": true, "message_id": params.MessageID, "queue_revision": rev}, nil
-	})
-}
-
-func (d *Daemon) handleChatQueueSendAll(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.SendAllQueueRequest
-	if err := json.Unmarshal(raw, &params); err != nil ||
-		strings.TrimSpace(params.SessionID) == "" ||
-		strings.TrimSpace(params.ExpectedRevision) == "" {
-		return nil, invalidParamsErr(errors.New("session_id and expected_revision are required"))
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.SendAllQueue(ctx, params)
 	})
 }
 
@@ -343,26 +241,6 @@ func (d *Daemon) handleChatQueueResume(ctx context.Context, raw json.RawMessage)
 			return nil, err
 		}
 		return map[string]any{"ok": true, "session_id": sessionID, "queue_revision": rev}, nil
-	})
-}
-
-func (d *Daemon) handleChatModelsList(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params chat.ListModelsRequest
-	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.AgentKind) == "" {
-		return nil, invalidParamsErr(errors.New("agent_kind is required"))
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.ListModels(ctx, params)
-	})
-}
-
-func (d *Daemon) handleChatAttachmentUpload(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params rpcv1.ChatAttachmentUploadParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
-	}
-	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.UploadAttachment(ctx, params)
 	})
 }
 
@@ -467,10 +345,4 @@ func mapChatError(err error) error {
 	default:
 		return err
 	}
-}
-
-func newDaemonID(prefix string) string {
-	var raw [8]byte
-	_, _ = rand.Read(raw[:])
-	return fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(raw[:]))
 }

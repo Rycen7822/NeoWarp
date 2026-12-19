@@ -46,7 +46,7 @@ func (s *Service) executeLookAround(
 	params rpcv1.BotLookAroundRunParams,
 	triggerID string,
 ) (rpcv1.BotLookAroundRunResult, error) {
-	nowStr := formatTimeNow().Format(time.RFC3339Nano)
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	if bot.Paused && !params.Scheduled {
 		return rpcv1.BotLookAroundRunResult{}, fmt.Errorf("%w: bot is paused", ErrOperationConflict)
 	}
@@ -160,7 +160,6 @@ func (s *Service) TidyUp(ctx context.Context, params rpcv1.BotTidyUpRunParams) (
 	if !ok {
 		return rpcv1.BotTidyUpRunResult{}, maintenance.ErrTidyUpInvalidOps
 	}
-	_, _ = maintenance.CheckTidyUpOps(memoryText, rawOps, nil)
 	applied, err := maintenance.ApplyTidyUpOps(ctx, s.db, nil, maintenance.TidyUpApplyRequest{
 		BotID:  bot.ID,
 		Folder: bot.Folder,

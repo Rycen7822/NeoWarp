@@ -171,7 +171,7 @@ type operationInsertParams struct {
 func recordOperationTx(
 	ctx context.Context, tx *sql.Tx, p operationInsertParams,
 ) (Operation, bool, error) {
-	existing, err := queryOperationTx(ctx, tx, p.operationID)
+	existing, err := queryOneTx(ctx, tx, selectOperationSQL+` WHERE operation_id = ?`, scanOperation, p.operationID)
 	if err == nil {
 		if existing.PayloadHash != p.payloadHash {
 			return Operation{}, false, fmt.Errorf(
@@ -244,10 +244,6 @@ func (s *Store) UpdateOperationState(
 		WHERE operation_id = ?`,
 		string(state), externalEntityID, resultJSON, errMsg, formatTime(s.now()), operationID,
 	)
-}
-
-func queryOperationTx(ctx context.Context, tx *sql.Tx, operationID string) (Operation, error) {
-	return queryOneTx(ctx, tx, selectOperationSQL+` WHERE operation_id = ?`, scanOperation, operationID)
 }
 
 func scanOperation(sc rowScanner) (Operation, error) {

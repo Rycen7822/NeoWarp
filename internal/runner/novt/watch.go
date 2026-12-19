@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,18 +67,11 @@ func (wm *watchManager) handleWatchStart(_ context.Context, raw json.RawMessage)
 		return nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: "invalid watch scope"}
 	}
 
-	absRoot, err := filepath.Abs(p.Root)
+	absRoot, _, err := validateRootDir(p.Root)
 	if err != nil {
-		return nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: err.Error()}
+		return nil, err
 	}
-	info, err := os.Stat(absRoot)
-	if err != nil {
-		return nil, &runnerv1.Error{Code: runnerv1.CodeNotFound, Message: err.Error()}
-	}
-	if !info.IsDir() {
-		return nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: "watch root is not a directory"}
-	}
-	key := watchKey{root: filepath.Clean(absRoot), scope: scope}
+	key := watchKey{root: absRoot, scope: scope}
 	subID := wm.nextID.Add(1)
 
 	wm.mu.Lock()

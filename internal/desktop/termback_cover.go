@@ -102,13 +102,7 @@ func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcrip
 		c.mu.Unlock()
 		return fmt.Errorf("desktop: termback controller closed")
 	}
-	resolvedAgent := termback.NormalizeAgent(agent)
-	if resolvedAgent == "" {
-		resolvedAgent = c.agent
-	}
-	if resolvedAgent == "" {
-		resolvedAgent = "codex"
-	}
+	resolvedAgent := firstNonEmptyString(termback.NormalizeAgent(agent), c.agent, "codex")
 	watchCtx := c.ctx
 	c.mu.Unlock()
 
@@ -117,13 +111,13 @@ func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcrip
 		FilePath: cleanPath,
 		Callbacks: termback.WatchCallbacks{
 			OnInitialSnapshot: func(msgs []sessions.ChatMessage, hasMore bool, _ int64) {
-				c.applyTranscriptSnapshot(msgs, hasMore, true)
+				c.applyTranscriptSnapshot(msgs, hasMore)
 			},
 			OnAppend: func(msgs []sessions.ChatMessage) {
 				c.applyTranscriptAppend(msgs)
 			},
 			OnReplace: func(msgs []sessions.ChatMessage, hasMore bool, _ int64) {
-				c.applyTranscriptSnapshot(msgs, hasMore, true)
+				c.applyTranscriptSnapshot(msgs, hasMore)
 			},
 			OnUnavailable: func(werr error) {
 				if werr == nil || !c.active.Load() || c.sh == nil || c.sess == nil {
@@ -187,10 +181,7 @@ func (c *paneTermBackController) StartDiscovery(ctx context.Context, cwd, agent 
 		return
 	}
 	ctrlCtx := c.ctx
-	resolvedAgent := termback.NormalizeAgent(agent)
-	if resolvedAgent == "" {
-		resolvedAgent = c.agent
-	}
+	resolvedAgent := firstNonEmptyString(termback.NormalizeAgent(agent), c.agent)
 	c.wg.Add(1)
 	c.mu.Unlock()
 
@@ -309,27 +300,17 @@ func (c *paneTermBackController) Send(ctx context.Context, text string) bool {
 }
 
 func (c *paneTermBackController) Stop(ctx context.Context) bool {
-	if c == nil || !c.active.Load() {
-		return false
-	}
-	c.mu.Lock()
-	if c.closed || c.queue == nil {
-		c.mu.Unlock()
-		return false
-	}
-	q := c.queue
-	agent := c.agent
-	paneID := c.paneID
-	ctrlCtx := c.ctx
-	c.mu.Unlock()
-
-	if ctx == nil {
-		ctx = ctrlCtx
-	}
-	return q.SendStop(ctx, paneID, agent) == nil
+	return c.sendQueueControl(ctx, (*termback.PTYSendQueue).SendStop)
 }
 
 func (c *paneTermBackController) Approve(ctx context.Context) bool {
+	return c.sendQueueControl(ctx, (*termback.PTYSendQueue).SendApproval)
+}
+
+func (c *paneTermBackController) sendQueueControl(
+	ctx context.Context,
+	send func(*termback.PTYSendQueue, context.Context, string, string) error,
+) bool {
 	if c == nil || !c.active.Load() {
 		return false
 	}
@@ -338,16 +319,13 @@ func (c *paneTermBackController) Approve(ctx context.Context) bool {
 		c.mu.Unlock()
 		return false
 	}
-	q := c.queue
-	agent := c.agent
-	paneID := c.paneID
-	ctrlCtx := c.ctx
+	q, agent, paneID, ctrlCtx := c.queue, c.agent, c.paneID, c.ctx
 	c.mu.Unlock()
 
 	if ctx == nil {
 		ctx = ctrlCtx
 	}
-	return q.SendApproval(ctx, paneID, agent) == nil
+	return send(q, ctx, paneID, agent) == nil
 }
 
 func (c *paneTermBackController) Close() {
@@ -381,7 +359,7 @@ func (c *paneTermBackController) Close() {
 	c.wg.Wait()
 }
 
-func (c *paneTermBackController) applyTranscriptSnapshot(msgs []sessions.ChatMessage, hasMore, replace bool) {
+func (c *paneTermBackController) applyTranscriptSnapshot(msgs []sessions.ChatMessage, hasMore bool) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -392,7 +370,7 @@ func (c *paneTermBackController) applyTranscriptSnapshot(msgs []sessions.ChatMes
 	copyMsgs := slices.Clone(c.transcriptMsgs)
 	c.mu.Unlock()
 
-	c.syncAssembledRows(copyMsgs, agent, hasMore, replace)
+	c.syncAssembledRows(copyMsgs, agent, hasMore, true)
 }
 
 func (c *paneTermBackController) applyTranscriptAppend(msgs []sessions.ChatMessage) {

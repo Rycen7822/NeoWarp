@@ -410,9 +410,9 @@ func (d *Daemon) handleDaemonShutdown(_ context.Context, _ json.RawMessage) (any
 }
 
 func (d *Daemon) handleGoalCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var g domain.Goal
-	if err := json.Unmarshal(raw, &g); err != nil {
-		return nil, invalidParamsErr(err)
+	g, err := decodeParams[domain.Goal](raw)
+	if err != nil {
+		return nil, err
 	}
 	return d.engine.CreateGoal(ctx, g)
 }
@@ -451,9 +451,9 @@ func (d *Daemon) handleGoalCancel(ctx context.Context, raw json.RawMessage) (any
 }
 
 func (d *Daemon) handleTaskCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var t domain.Task
-	if err := json.Unmarshal(raw, &t); err != nil {
-		return nil, invalidParamsErr(err)
+	t, err := decodeParams[domain.Task](raw)
+	if err != nil {
+		return nil, err
 	}
 	return d.engine.CreateTask(ctx, t, nil)
 }
@@ -639,6 +639,49 @@ func (d *Daemon) handleApprovalResolve(_ context.Context, raw json.RawMessage) (
 		return map[string]any{"status": "denied", "request_id": params.RequestID}, nil
 	default:
 		return nil, invalidParamsErr(errors.New("decision must be approve or deny"))
+	}
+}
+
+func decodeParams[P any](raw json.RawMessage) (P, error) {
+	var params P
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return params, invalidParamsErr(err)
+	}
+	return params, nil
+}
+
+func rpcHandler[S, P, R any](
+	withSvc func(context.Context, func(S) (any, error)) (any, error),
+	fn func(S, context.Context, P) (R, error),
+) ipc.HandlerFunc {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		params, err := decodeParams[P](raw)
+		if err != nil {
+			return nil, err
+		}
+		return withSvc(ctx, func(svc S) (any, error) {
+			return fn(svc, ctx, params)
+		})
+	}
+}
+
+func rpcOptWrapHandler[S, P, R any](
+	withSvc func(context.Context, func(S) (any, error)) (any, error),
+	key string,
+	fn func(S, context.Context, P) (R, error),
+) ipc.HandlerFunc {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var params P
+		if err := decodeOptionalParams(raw, &params); err != nil {
+			return nil, err
+		}
+		return withSvc(ctx, func(svc S) (any, error) {
+			res, err := fn(svc, ctx, params)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{key: res}, nil
+		})
 	}
 }
 

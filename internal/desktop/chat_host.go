@@ -447,65 +447,60 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 	sh.wb.ade.CloseChatSession(sessID)
 }
 
+func (sh *Shell) activePaneTermBack(paneID string) *paneTermBackController {
+	if paneID == "" {
+		return nil
+	}
+	ctrl := sh.paneTermBackFor(paneID)
+	if ctrl == nil || !ctrl.Active() {
+		return nil
+	}
+	return ctrl
+}
+
 func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) chatui.ChatActions {
+	runTermBackControl := func(fn func(context.Context) bool) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = fn(ctx)
+		}()
+	}
+	handoff := func() {
+		sh.handoffChatSessionAsync(sess)
+	}
 	return &chatui.CallbackActions{
 		OnSend: func(payload chatui.SendPayload) {
-			if coverPaneID != "" {
-				if ctrl := sh.paneTermBackFor(coverPaneID); ctrl != nil && ctrl.Active() {
-					if strings.TrimSpace(payload.Text) == "" {
-						return
-					}
-					if ctrl.Send(context.Background(), payload.Text) {
-						if sess != nil {
-							if sess.Draft != nil {
-								sess.Draft.Set("")
-							}
-							sess.ClearAttachments()
-							sess.ClearReplyTarget()
-							sess.ClearSelectionQuote()
-							sess.Notice.Set("")
-							sess.Busy.Set(true)
-							sess.ActivityLine.Set("Sending…")
-							sess.ScrollToEnd()
-						}
-						return
-					}
+			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
+				if strings.TrimSpace(payload.Text) == "" {
+					return
+				}
+				if ctrl.Send(context.Background(), payload.Text) {
+					resetChatComposerForSend(sess)
+					return
 				}
 			}
 			sh.sendChatPayload(sess, payload)
 		},
 		OnStop: func() {
-			if coverPaneID != "" {
-				if ctrl := sh.paneTermBackFor(coverPaneID); ctrl != nil && ctrl.Active() {
-					if sess != nil {
-						sess.Busy.Set(false)
-						sess.ActivityLine.Set("")
-					}
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-						defer cancel()
-						_ = ctrl.Stop(ctx)
-					}()
-					return
+			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
+				if sess != nil {
+					sess.Busy.Set(false)
+					sess.ActivityLine.Set("")
 				}
+				runTermBackControl(ctrl.Stop)
+				return
 			}
 			sh.stopChatSessionAsync(sess)
 		},
 		OnResolvePrompt: func(res chatui.PromptResolution) {
-			if coverPaneID == "" {
-				return
-			}
-			ctrl := sh.paneTermBackFor(coverPaneID)
-			if ctrl == nil || !ctrl.Active() {
+			ctrl := sh.activePaneTermBack(coverPaneID)
+			if ctrl == nil {
 				return
 			}
 			dec := strings.ToLower(strings.TrimSpace(res.Decision))
 			if dec == "allow" || dec == "approve" {
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					_ = ctrl.Approve(ctx)
-				}()
+				runTermBackControl(ctrl.Approve)
 			}
 		},
 		OnOpenFile: func(path string, _ int) {
@@ -631,12 +626,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				})
 			}
 		},
-		OnSwitchAgent: func() {
-			sh.handoffChatSessionAsync(sess)
-		},
-		OnHandOff: func() {
-			sh.handoffChatSessionAsync(sess)
-		},
+		OnSwitchAgent: handoff,
+		OnHandOff:     handoff,
 	}
 }
 

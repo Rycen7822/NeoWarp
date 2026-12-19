@@ -216,15 +216,7 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 	s.liveMu.Lock()
 	delete(s.closedSessions, sess.ID)
 	s.liveMu.Unlock()
-	created, err := s.journal.GetSession(ctx, sess.ID)
-	if err != nil {
-		return SessionSnapshot{}, err
-	}
-	state, err := s.journal.GetState(ctx, sess.ID)
-	if err != nil {
-		return SessionSnapshot{}, err
-	}
-	return SessionSnapshot{Session: created, State: state}, nil
+	return s.loadSessionSnapshot(ctx, sess.ID)
 }
 
 func (s *Service) ListSessions(ctx context.Context, req ListSessionsRequest) ([]chatjournal.Session, error) {
@@ -289,6 +281,10 @@ func (s *Service) ListSessions(ctx context.Context, req ListSessionsRequest) ([]
 func (s *Service) GetSession(ctx context.Context, sessionID string) (SessionSnapshot, error) {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
+	return s.loadSessionSnapshot(ctx, sessionID)
+}
+
+func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (SessionSnapshot, error) {
 	sess, err := s.journal.GetSession(ctx, sessionID)
 	if err != nil {
 		return SessionSnapshot{}, err
