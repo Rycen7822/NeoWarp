@@ -584,7 +584,10 @@ func findModelChoice(choices []chatui.ModelChoice, id string) *chatui.ModelChoic
 	return nil
 }
 
-func (sh *Shell) syncChatSessionAgentAsync(sess *chatui.SessionState, targetAgent, targetModel string) {
+func (sh *Shell) syncChatSessionAgentAsync(
+	sess *chatui.SessionState,
+	prevAgent, prevModel, prevModelLabel, targetAgent, targetModel string,
+) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
 		return
 	}
@@ -609,8 +612,23 @@ func (sh *Shell) syncChatSessionAgentAsync(sess *chatui.SessionState, targetAgen
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
 				return
 			}
+			msg := "Could not switch agent: " + err.Error()
+			if strings.Contains(err.Error(), "lacks approval support") {
+				msg = fmt.Sprintf(
+					"Cannot switch an Ask-mode session to %s (Full Access only). Open a new %s chat or bot instead.",
+					chatui.AgentDisplayName(targetAgent),
+					chatui.AgentDisplayName(targetAgent),
+				)
+			}
 			sh.postChatUI(sess, func() {
-				sess.Notice.Set("Switch agent note: " + err.Error())
+				if prevAgent != "" && strings.EqualFold(strings.TrimSpace(sess.AgentID.Peek()), targetAgent) {
+					sess.AgentID.Set(prevAgent)
+					sess.AgentLabel.Set(chatui.AgentDisplayName(prevAgent))
+					sess.ModelID.Set(prevModel)
+					sess.ModelLabel.Set(firstNonEmptyString(prevModelLabel, "Default"))
+					sh.fetchChatModelsAsync(sess, prevAgent, false, false)
+				}
+				sess.Notice.Set(msg)
 			})
 		}
 	}()

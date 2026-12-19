@@ -881,19 +881,25 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			Delta:     str("delta"),
 		})
 	case "item/started":
-		emit(adapters.SessionEvent{
-			Kind:      adapters.EventToolStart,
-			SessionID: s.SessionID(),
-			ItemID:    str("itemId"),
-			RawInput:  params,
-		})
+		if itemID, toolName, ok := parseCodexToolItem(payload); ok {
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventToolStart,
+				SessionID: s.SessionID(),
+				ItemID:    itemID,
+				ToolName:  toolName,
+				RawInput:  params,
+			})
+		}
 	case "item/completed":
-		emit(adapters.SessionEvent{
-			Kind:      adapters.EventToolEnd,
-			SessionID: s.SessionID(),
-			ItemID:    str("itemId"),
-			RawOutput: params,
-		})
+		if itemID, toolName, ok := parseCodexToolItem(payload); ok {
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventToolEnd,
+				SessionID: s.SessionID(),
+				ItemID:    itemID,
+				ToolName:  toolName,
+				RawOutput: params,
+			})
+		}
 	case "thread/tokenUsage/updated":
 		if usage := extractCodexTokenUsage(params); usage != nil {
 			emit(adapters.SessionEvent{
@@ -903,6 +909,47 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		}
 	}
+}
+
+func parseCodexToolItem(payload map[string]any) (itemID, toolName string, isTool bool) {
+	topID, _ := payload["itemId"].(string)
+	item, ok := payload["item"].(map[string]any)
+	if !ok {
+		if strings.TrimSpace(topID) == "" {
+			return "", "", false
+		}
+		name, _ := payload["toolName"].(string)
+		return strings.TrimSpace(topID), strings.TrimSpace(name), true
+	}
+	typ, _ := item["type"].(string)
+	switch typ {
+	case "userMessage", "agentMessage", "reasoning", "plan",
+		"enteredReviewMode", "exitedReviewMode", "contextCompaction":
+		return "", "", false
+	}
+	id, _ := item["id"].(string)
+	if strings.TrimSpace(id) == "" {
+		id = topID
+	}
+	switch typ {
+	case "commandExecution":
+		toolName = "shell"
+	case "fileChange":
+		toolName = "file_change"
+	case "mcpToolCall":
+		toolName, _ = item["tool"].(string)
+		if strings.TrimSpace(toolName) == "" {
+			toolName, _ = item["name"].(string)
+		}
+		if strings.TrimSpace(toolName) == "" {
+			toolName = "mcp_tool"
+		}
+	case "webSearch":
+		toolName = "web_search"
+	default:
+		toolName = strings.TrimSpace(typ)
+	}
+	return strings.TrimSpace(id), strings.TrimSpace(toolName), true
 }
 
 func extractCodexTokenUsage(params json.RawMessage) *adapters.TokenUsage {

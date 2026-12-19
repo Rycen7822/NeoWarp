@@ -170,7 +170,9 @@ func renderAssistantMessageRow(
 			compactText(t, row.Metadata.Get, kit.Color(p.TextHint), s.Padding(0, pad/2))
 		})
 
-		ui.Show(row.Done, func() {
+		ui.Show(func() bool {
+			return row.Done.Get() && strings.TrimSpace(row.Text.Get()) != ""
+		}, func() {
 			renderMessageRowActions(t, state, row, actions)
 		})
 	})

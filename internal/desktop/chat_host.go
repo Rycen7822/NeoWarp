@@ -545,6 +545,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prevAgent := strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
+			prevModel := strings.TrimSpace(sess.ModelID.Peek())
+			prevModelLabel := strings.TrimSpace(sess.ModelLabel.Peek())
 			loadedAgent := strings.ToLower(strings.TrimSpace(sess.ModelsAgent.Peek()))
 			nextAgent := strings.ToLower(strings.TrimSpace(agentID))
 			agentChanged := nextAgent != "" && (nextAgent != prevAgent || (loadedAgent != "" && nextAgent != loadedAgent))
@@ -570,8 +572,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sess.Effort.Set(strings.TrimSpace(effort))
 			sess.FastMode.Set(fast)
 			if agentChanged {
+				sess.Notice.Set("")
 				sh.fetchChatModelsAsync(sess, nextAgent, false, true)
-				sh.syncChatSessionAgentAsync(sess, nextAgent, trimmedModel)
+				sh.syncChatSessionAgentAsync(sess, prevAgent, prevModel, prevModelLabel, nextAgent, trimmedModel)
 			}
 		},
 		OnRefreshModels: func(agentID string, force bool) {

@@ -39,10 +39,16 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 			ui.Spacer()
-			actionChip(t, "Back", "Close Chief of Staff", chipNeutral, func() {
-				mod.State.ChiefOfStaffOpen.Set(false)
-			})
-			renderPanelCloseButton(t, props.OnClose)
+			if props.OnClose != nil {
+				renderPanelCloseButton(t, func() {
+					mod.State.ChiefOfStaffOpen.Set(false)
+					props.OnClose()
+				})
+			} else {
+				actionChip(t, "Back", "Close Chief of Staff", chipNeutral, func() {
+					mod.State.ChiefOfStaffOpen.Set(false)
+				})
+			}
 		})
 
 		scroll := ui.Column().Style(

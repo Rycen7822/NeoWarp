@@ -575,3 +575,41 @@ func TestCodexAuditRegressionsTurnIDUserInputPermRaceAndEOF(t *testing.T) {
 	}
 	_ = sess2.Close(ctx)
 }
+
+func TestCodexItemLifecycleFiltersNonToolItems(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		id: "thr-filter",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+	send := func(method string, payload map[string]any) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		sess.handleNotification(method, raw)
+	}
+
+	send("item/started", map[string]any{"item": map[string]any{"type": "userMessage", "id": "u-1"}})
+	send("item/completed", map[string]any{"item": map[string]any{"type": "userMessage", "id": "u-1"}})
+	send("item/started", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "a-1"}})
+	send("item/completed", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "a-1"}})
+	send("item/started", map[string]any{"item": map[string]any{"type": "reasoning", "id": "r-1"}})
+	send("item/completed", map[string]any{"item": map[string]any{"type": "reasoning", "id": "r-1"}})
+	send("item/started", map[string]any{"item": map[string]any{"type": "commandExecution", "id": "exec-1", "command": "echo hi"}})
+	send("item/completed", map[string]any{"item": map[string]any{"type": "commandExecution", "id": "exec-1", "status": "completed"}})
+
+	if len(events) != 2 {
+		t.Fatalf("expected 2 tool events (start+end for commandExecution), got %d: %+v", len(events), events)
+	}
+	if events[0].Kind != adapters.EventToolStart || events[0].ItemID != "exec-1" || events[0].ToolName != "shell" {
+		t.Fatalf("unexpected start event: %+v", events[0])
+	}
+	if events[1].Kind != adapters.EventToolEnd || events[1].ItemID != "exec-1" || events[1].ToolName != "shell" {
+		t.Fatalf("unexpected end event: %+v", events[1])
+	}
+}
