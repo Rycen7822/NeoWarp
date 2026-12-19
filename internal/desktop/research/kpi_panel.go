@@ -257,7 +257,7 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 				c := card
 				valFg := kpiValueColor(p, c.Tone)
 				ui.Column().Label("KPI "+string(c.Key)).Style(
-					s.MinWidth(148),
+					s.MinWidth(180),
 					s.Grow(1),
 					s.Gap(4),
 					s.Padding(10, 12),
@@ -266,7 +266,12 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 					s.BorderWidth(sep),
 					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
-					kit.MicroLabel(t, c.Title)
+					ui.Text(c.Title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.MicroFontMinSize),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
 					kit.TabularText(
 						c.ValueText,
 						kit.ApplyUIFont(t.UIFont),
@@ -277,6 +282,7 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 					kit.TabularText(
 						c.DetailText,
 						kit.MonoMicroAttrs(t, c.DetailText),
+						s.FontSize(kit.MicroFontMinSize),
 						s.TextColor(kit.Color(p.TextSub)),
 					)
 				})

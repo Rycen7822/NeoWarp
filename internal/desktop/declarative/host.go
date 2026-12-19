@@ -116,16 +116,7 @@ func renderHostHeader(ctrl *ViewController, props HostViewProps) {
 					})
 				}
 				if props.OnClose != nil {
-					kit.Button(kit.ButtonProps{
-						Tokens:   t,
-						Label:    "Close view",
-						Tooltip:  "Close view",
-						Icon:     icons.Close,
-						IconSize: 13,
-						Variant:  kit.ButtonGhost,
-						Compact:  true,
-						OnClick:  props.OnClose,
-					})
+					kit.CloseButton(t, "Close view", kit.IconButtonStandard, props.OnClose)
 				}
 			},
 		})
@@ -316,6 +307,17 @@ func renderActionButton(t kit.Tokens, text, label string, primary bool, onClick 
 	renderButton(t, text, label, variant, onClick)
 }
 
+func renderCompactActionButton(t kit.Tokens, text, label string, onClick func()) {
+	kit.Button(kit.ButtonProps{
+		Tokens:  t,
+		Text:    text,
+		Label:   label,
+		Variant: kit.ButtonSecondary,
+		Compact: true,
+		OnClick: onClick,
+	})
+}
+
 func renderButton(t kit.Tokens, text, label string, variant buttonVariant, onClick func()) {
 	v := kit.ButtonSecondary
 	switch variant {
@@ -329,7 +331,6 @@ func renderButton(t kit.Tokens, text, label string, variant buttonVariant, onCli
 		Text:    text,
 		Label:   label,
 		Variant: v,
-		Compact: true,
 		OnClick: onClick,
 	})
 }

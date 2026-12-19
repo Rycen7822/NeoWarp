@@ -436,7 +436,7 @@ func ComputeLayout(
 
 		case researchv1.SeriesBar:
 			slotW := barGroupWidth / float32(max(barSeriesCount, 1))
-			barW := max(slotW*0.82, 4.0)
+			barW := max(slotW*0.82, min(8.0, slotW*0.95))
 			groupStartOffset := -barGroupWidth / 2
 			slotCenterOffset := groupStartOffset + (float32(barSeriesOrd)+0.5)*slotW
 			barSeriesOrd++
@@ -846,7 +846,7 @@ func computeBarGroupWidth(series []researchv1.ChartSeries, plotW float32, xMappe
 		}
 	}
 	if len(xs) <= 1 {
-		return clampF32(plotW*0.35, 16, 64)
+		return clampF32(plotW*0.35, 20, 64)
 	}
 	minStep := float32(math.MaxFloat32)
 	for i := 0; i < len(xs); i++ {
@@ -858,9 +858,9 @@ func computeBarGroupWidth(series []researchv1.ChartSeries, plotW float32, xMappe
 		}
 	}
 	if minStep == math.MaxFloat32 {
-		return clampF32(plotW*0.35, 16, 64)
+		return clampF32(plotW*0.35, 20, 64)
 	}
-	return clampF32(minStep*0.68, 12, 72)
+	return clampF32(minStep*0.72, min(16, minStep*0.92), 72)
 }
 
 func clampBaselineZero(m axisMapper) float64 {

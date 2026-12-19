@@ -542,22 +542,25 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 					)
 				})
 				if art.Bitmap != nil {
-					ui.Image(art.Bitmap).Label("Artifact PNG "+art.ArtifactID).Style(
-						s.Width(min(float32(art.WidthPx), 480)),
+					ui.Image(art.Bitmap).Fit(ui.ScaleDown).Label("Artifact PNG "+art.ArtifactID).Style(
+						s.Width(s.Fill),
+						s.MaxWidth(min(float32(art.WidthPx), 480)),
 						s.Height(min(float32(art.HeightPx), 280)),
 					)
 				} else if art.SVG != nil {
-					ui.Image(art.SVG).Label("Artifact SVG "+art.ArtifactID).Style(
-						s.Width(min(float32(max(art.WidthPx, 120)), 480)),
+					ui.Image(art.SVG).Fit(ui.ScaleDown).Label("Artifact SVG "+art.ArtifactID).Style(
+						s.Width(s.Fill),
+						s.MaxWidth(min(float32(max(art.WidthPx, 120)), 480)),
 						s.Height(min(float32(max(art.HeightPx, 80)), 280)),
 					)
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-					kit.MicroLabel(t, "SHA-256")
+					kit.MicroLabel(t, "SHA-256", s.FontSize(kit.MicroFontMinSize))
 					kit.TabularText(
 						art.SHA256,
 						kit.MonoMicroAttrs(t, art.SHA256),
-						s.TextColor(kit.Color(p.TextSub)),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextMain)),
 					)
 				})
 			})
@@ -616,18 +619,20 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(12)).Children(func() {
 				ui.Column().Style(s.MinWidth(140), s.Grow(1), s.Gap(2)).Children(func() {
-					kit.MicroLabel(t, "Interpreter")
+					kit.MicroLabel(t, "Interpreter", s.FontSize(kit.MicroFontMinSize))
 					ui.Text(repro.Env.InterpreterPath).TruncateStart().Style(
 						kit.MonoMicroAttrs(t, repro.Env.InterpreterPath),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
 				})
 				ui.Column().Style(s.MinWidth(140), s.Grow(1), s.Gap(2)).Children(func() {
-					kit.MicroLabel(t, "Freeze Hash")
+					kit.MicroLabel(t, "Freeze Hash", s.FontSize(kit.MicroFontMinSize))
 					kit.TabularText(
 						repro.Env.PackagesFreezeHash,
 						kit.MonoMicroAttrs(t, repro.Env.PackagesFreezeHash),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
 				})

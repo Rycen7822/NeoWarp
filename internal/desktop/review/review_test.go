@@ -364,14 +364,17 @@ func TestFileRowLayoutOrderElisionAndActions(t *testing.T) {
 	if err := tt.Click("Toggle " + longPath); err != nil {
 		t.Fatalf("click chevron: %v", err)
 	}
+	if err := tt.Click("Path " + longPath); err != nil {
+		t.Fatalf("click path: %v", err)
+	}
 	if err := tt.Click("Copy path " + longPath); err != nil {
 		t.Fatalf("click copy: %v", err)
 	}
 	if err := tt.Click("Open file " + longPath); err != nil {
 		t.Fatalf("click open: %v", err)
 	}
-	if toggles != 1 || expanded.Peek() {
-		t.Fatalf("toggle state toggles=%d expanded=%v, want 1/false", toggles, expanded.Peek())
+	if toggles != 2 || !expanded.Peek() {
+		t.Fatalf("toggle state toggles=%d expanded=%v, want 2/true", toggles, expanded.Peek())
 	}
 	if copiedPath != longPath || openedPath != longPath {
 		t.Fatalf("action paths copied=%q opened=%q, want %q", copiedPath, openedPath, longPath)

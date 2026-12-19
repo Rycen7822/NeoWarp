@@ -56,51 +56,79 @@ func FileRow(props FileRowProps) ui.Element {
 	elidedPath := kit.ElidePathStart(displayPath, maxRunes)
 
 	const (
-		rowIconBtnSize float32 = 26
-		rowGlyphSize   float32 = 14
+		rowIconBtnSize float32 = kit.IconButtonStandard
+		rowGlyphSize   float32 = kit.IconSizeControl
 	)
 
 	row := ui.Row().Label("File row "+labelKey).Style(
 		s.Width(s.Fill),
+		s.MinHeight(36),
 		s.Align(s.Center),
 		s.Gap(4),
-		s.Padding(5, 8),
+		s.Padding(3, 8),
 		s.Background(kit.Color(p.Surface1)),
 		s.NoShrink(true),
 	)
 
 	row.Children(func() {
-		renderFileRowButton(t, rowIconBtnSize, "Toggle "+labelKey, "Toggle diff", p.TextSub, props.OnToggle, func() {
-			ui.Dynamic(func() {
-				iconName := icons.ChevronRight
-				if expandedFn() {
-					iconName = icons.ChevronDown
-				}
-				icons.Render(iconName, rowGlyphSize)
-			})
-		})
-
-		ui.Row().Label("Path "+labelKey).Tooltip(displayPath).Style(
-			s.Grow(1),
-			s.MinWidth(0),
-			s.Align(s.Center),
-			s.Overflow(s.ClipX),
-		).Children(func() {
-			ui.Text(elidedPath).TruncateStart().Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.SingleLine(true),
+		toggleArea := ui.Row().
+			Focusable().
+			Role(ui.RoleButton).
+			Tooltip("Toggle diff").
+			Style(
 				s.Grow(1),
 				s.MinWidth(0),
+				s.MinHeight(rowIconBtnSize),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.Radius(kit.RadiusSM),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Pressed(s.Background(kit.Color(p.Surface3))),
+				kit.FocusRing(t),
 			)
-		})
+		if props.OnToggle != nil {
+			toggleArea.OnClick(props.OnToggle)
+		}
+		toggleArea.Children(func() {
+			ui.Box().Label("Toggle "+labelKey).Style(
+				s.Size(rowIconBtnSize),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Dynamic(func() {
+					iconName := icons.ChevronRight
+					if expandedFn() {
+						iconName = icons.ChevronDown
+					}
+					icons.Render(iconName, rowGlyphSize)
+				})
+			})
 
-		ui.Row().Label("Stats "+labelKey).Style(
-			s.Align(s.Center),
-			s.NoShrink(true),
-		).Children(func() {
-			renderCompactDiffStats(t, p.Surface1, props.Additions, props.Deletions)
+			ui.Row().Label("Path "+labelKey).Tooltip(displayPath).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Align(s.Center),
+				s.Overflow(s.ClipX),
+			).Children(func() {
+				ui.Text(elidedPath).TruncateStart().Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+			})
+
+			ui.Row().Label("Stats "+labelKey).Style(
+				s.Align(s.Center),
+				s.NoShrink(true),
+			).Children(func() {
+				renderCompactDiffStats(t, p.Surface1, props.Additions, props.Deletions)
+			})
 		})
 
 		copyPath := props.Path

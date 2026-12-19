@@ -764,7 +764,7 @@ func Panel(props PanelProps) ui.Element {
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(0, 10, 0, 14),
+			s.Padding(0, 12, 0, 14),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
@@ -799,7 +799,7 @@ func Panel(props PanelProps) ui.Element {
 						}
 						pathRow.Children(func() {
 							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-								icons.Render(iconName, 14)
+								icons.Render(iconName, kit.IconSizeControl)
 							})
 							if raw == "" {
 								ui.Text(title).Style(
@@ -841,7 +841,7 @@ func Panel(props PanelProps) ui.Element {
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
-					renderIconAction(t, 13, "Zoom out", icons.Minus, false, func() {
+					renderIconAction(t, 15, "Zoom out", icons.Minus, false, func() {
 						st.ZoomOut()
 					})
 					ui.Dynamic(func() {
@@ -857,8 +857,8 @@ func Panel(props PanelProps) ui.Element {
 								Label("Reset zoom").
 								Tooltip("Reset zoom to 100%").
 								Style(
-									s.Height(26),
-									s.Padding(0, 7),
+									s.Height(kit.ControlHeightCompact),
+									s.Padding(0, 8),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Radius(kit.RadiusSM),
@@ -880,12 +880,12 @@ func Panel(props PanelProps) ui.Element {
 							return struct{}{}
 						})
 					})
-					renderIconAction(t, 13, "Zoom in", icons.Plus, false, func() {
+					renderIconAction(t, 15, "Zoom in", icons.Plus, false, func() {
 						st.ZoomIn()
 					})
 					ui.Box().Style(
 						s.Width(float32(r.PanelSeparatorWidth)),
-						s.Height(16),
+						s.Height(18),
 						s.Margin(0, 4),
 						s.Background(kit.Color(p.Outline)),
 						s.NoShrink(true),
@@ -893,7 +893,7 @@ func Panel(props PanelProps) ui.Element {
 					ui.Dynamic(func() {
 						wrapped := st.wrapSig.Get()
 						ui.Untrack(func() struct{} {
-							renderIconAction(t, 14, "Toggle word wrap", icons.WordWrap, wrapped, func() {
+							renderIconAction(t, kit.IconSizeControl, "Toggle word wrap", icons.WordWrap, wrapped, func() {
 								st.ToggleWordWrap()
 							})
 							return struct{}{}
@@ -909,7 +909,7 @@ func Panel(props PanelProps) ui.Element {
 						Tabular:  true,
 						Label:    "Image metadata",
 					})
-					renderIconAction(t, 14, "Open externally", icons.ExternalLink, false, func() {
+					renderIconAction(t, kit.IconSizeControl, "Open externally", icons.ExternalLink, false, func() {
 						st.mu.Lock()
 						link := st.currentLink
 						st.mu.Unlock()
@@ -919,20 +919,11 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
-				renderIconAction(t, 14, "Copy path", icons.Copy, false, func() {
+				renderIconAction(t, kit.IconSizeControl, "Copy path", icons.Copy, false, func() {
 					_, _ = st.CopyPath()
 				})
-				kit.Button(kit.ButtonProps{
-					Tokens:   t,
-					Label:    "Close preview",
-					Tooltip:  "Close preview",
-					Icon:     icons.Close,
-					IconSize: 13,
-					Variant:  kit.ButtonGhost,
-					Compact:  true,
-					OnClick: func() {
-						st.ClosePreview()
-					},
+				kit.CloseButton(t, "Close preview", kit.IconButtonStandard, func() {
+					st.ClosePreview()
 				})
 			})
 		})
@@ -1123,7 +1114,7 @@ func renderIconAction(t kit.Tokens, glyphSize float32, label, iconName string, a
 		Label:      label,
 		Tooltip:    label,
 		Active:     active,
-		Size:       26,
+		Size:       kit.IconButtonStandard,
 		Foreground: fg,
 		OnClick:    onClick,
 		Content:    func() { icons.Render(iconName, glyphSize) },

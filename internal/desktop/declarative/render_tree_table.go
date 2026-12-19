@@ -61,7 +61,7 @@ func renderTreeNode(rc RenderContext, t kit.Tokens, node viewsv1.TreeNode, depth
 
 	indent := float32(depth)*treeIndentStepPX + float32(r.PanelRadius)
 	rowH := float32(r.IconButtonSize) + float32(r.ControlRadius)
-	glyph := float32(r.IconGlyphSize)
+	glyph := kit.IconSizeControl
 
 	row := ui.Row().
 		Focusable().
@@ -283,12 +283,14 @@ func renderTableDataRow(
 					kit.TabularText(
 						val,
 						kit.MonoMicroAttrs(t, val),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
 				} else {
 					ui.Text(val).Style(
 						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
@@ -353,13 +355,13 @@ func renderTablePaginationBar(rc RenderContext, t kit.Tokens, page ClampedPage) 
 
 		if prevReq, ok := PrevPageRequest(page); ok && !rc.Frozen && rc.Controller != nil {
 			req := prevReq
-			renderActionButton(t, "Prev", "Previous table page", false, func() {
+			renderCompactActionButton(t, "Prev", "Previous table page", func() {
 				rc.Controller.RequestPage(req)
 			})
 		}
 		if nextReq, ok := NextPageRequest(page); ok && !rc.Frozen && rc.Controller != nil {
 			req := nextReq
-			renderActionButton(t, "Next", "Next table page", false, func() {
+			renderCompactActionButton(t, "Next", "Next table page", func() {
 				rc.Controller.RequestPage(req)
 			})
 		}

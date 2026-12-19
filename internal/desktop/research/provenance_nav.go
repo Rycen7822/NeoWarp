@@ -794,7 +794,7 @@ func renderLinkStrip(state *ProvenanceNavState, t kit.Tokens, title string, refs
 				OnClick: func() {
 					_, _ = state.Select(target)
 				},
-			})
+			}).Style(s.MinHeight(kit.ControlHeightCompact))
 		}
 	})
 }
@@ -830,7 +830,6 @@ func renderProvenanceSubpanel(
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: badgeText, Tone: badgeTone})
 			ui.Text(title).Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)

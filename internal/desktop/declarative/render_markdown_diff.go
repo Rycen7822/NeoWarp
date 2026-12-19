@@ -268,13 +268,31 @@ func renderDiffView(rc RenderContext) ui.Element {
 			s.Overflow(s.Clip),
 		)
 		card.Children(func() {
-			kit.PanelHeader(kit.PanelHeaderProps{
-				Tokens:       t,
-				Elevated:     true,
-				Path:         spec.Path,
-				PathMaxRunes: 52,
-				Label:        "Diff file header",
-				Actions: func() {
+			ui.Row().Role(ui.RoleBanner).Label("Diff file header").Style(
+				s.Width(s.Fill),
+				s.MinHeight(36),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Gap(pad),
+				s.Padding(4, 12),
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				ui.Text(kit.ElidePathStart(spec.Path, 52)).TruncateStart().Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+				ui.Row().Style(
+					s.Align(s.Center),
+					s.Gap(float32(r.ControlRadius)),
+					s.NoShrink(true),
+				).Children(func() {
 					if spec.BaseLabel != "" && spec.HeadLabel != "" {
 						kit.Badge(kit.BadgeProps{
 							Tokens: t,
@@ -290,7 +308,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 						})
 					}
 					kit.DiffStatsBadge(t, spec.Additions, spec.Deletions)
-				},
+				})
 			})
 
 			if ds != nil {

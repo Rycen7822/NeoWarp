@@ -97,7 +97,7 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(0, 10, 0, 14),
+			s.Padding(0, 12, 0, 14),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
@@ -127,16 +127,7 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 			}
 			renderCompactDiffStats(t, p.Surface1, addTotal, delTotal)
 			if props.OnClose != nil {
-				kit.Button(kit.ButtonProps{
-					Tokens:   t,
-					Label:    "Close Git Review",
-					Tooltip:  "Close Git Review",
-					Icon:     icons.Close,
-					IconSize: 13,
-					Variant:  kit.ButtonGhost,
-					Compact:  true,
-					OnClick:  props.OnClose,
-				})
+				kit.CloseButton(t, "Close Git Review", kit.IconButtonStandard, props.OnClose)
 			}
 		})
 	})
@@ -264,8 +255,8 @@ func renderCompChip(t kit.Tokens, ariaLabel, text string, active bool, onClick f
 		Label(ariaLabel).
 		Tooltip(ariaLabel).
 		Style(
-			s.Height(26),
-			s.Padding(0, 8),
+			s.Height(kit.ControlHeightCompact),
+			s.Padding(0, 10),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Radius(kit.RadiusSM),
@@ -304,10 +295,10 @@ func renderToolbarIconButton(
 		Label:      label,
 		Tooltip:    label,
 		Active:     active,
-		Size:       26,
+		Size:       kit.IconButtonStandard,
 		Foreground: fg,
 		OnClick:    onClick,
-		Content:    func() { icons.Render(iconName, 14) },
+		Content:    func() { icons.Render(iconName, kit.IconSizeControl) },
 	}).Style(
 		s.Hover(s.TextColor(kit.Color(t.Palette.TextMain))),
 		kit.FocusRing(t),

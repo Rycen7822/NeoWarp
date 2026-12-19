@@ -225,7 +225,7 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				s.TextColor(kit.Color(p.TextSub)),
 				s.NoShrink(true),
 			).Children(func() {
-				icons.Render(artifactIconName(spec.Kind), float32(r.IconGlyphSize))
+				icons.Render(artifactIconName(spec.Kind), kit.IconSizeChrome)
 			})
 
 			title := spec.Title
@@ -324,11 +324,12 @@ func renderArtifactMetaRow(t kit.Tokens, key, val string, tabular bool) {
 		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 	).Children(func() {
-		kit.MicroLabel(t, key, s.Width(72), s.NoShrink(true))
+		kit.MicroLabel(t, key, s.FontSize(kit.MicroFontMinSize), s.Width(72), s.NoShrink(true))
 		if tabular {
 			kit.TabularText(
 				val,
 				kit.MonoMicroAttrs(t, val),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.Grow(1),
 				s.MinWidth(0),
@@ -336,6 +337,7 @@ func renderArtifactMetaRow(t kit.Tokens, key, val string, tabular bool) {
 		} else {
 			ui.Text(val).TruncateStart().Style(
 				kit.MonoMicroAttrs(t, val),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.SingleLine(true),
 				s.Grow(1),

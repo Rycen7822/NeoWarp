@@ -87,7 +87,7 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 	p := t.Palette
 	r := t.Ruler
 	sepW := float32(r.PanelSeparatorWidth)
-	monoSize := max(kit.NormalizeTerminalFont(t.TerminalFont).Size-2, 11)
+	monoSize := max(kit.NormalizeTerminalFont(t.TerminalFont).Size-2, kit.MicroFontMinSize)
 
 	return func(sep ui.Element, ds *editor.DiffSeparator) {
 		hdr := strings.TrimSpace(ds.Header)
@@ -103,9 +103,10 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 			sep.Style(s.Padding(0))
 			bar := ui.Row().Style(
 				s.Grow(1),
+				s.MinHeight(28),
 				s.Height(s.Fill),
 				s.Align(s.Center),
-				s.Padding(0, 10),
+				s.Padding(5, 10),
 				s.Background(kit.Color(p.Surface1)),
 				s.BorderWidth(topBorder, 0, sepW, 0),
 				s.BorderColor(kit.Color(p.Outline)),
@@ -126,9 +127,10 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 		sep.Style(s.Padding(0))
 		ui.Row().Style(
 			s.Grow(1),
+			s.MinHeight(28),
 			s.Height(s.Fill),
 			s.Align(s.Center),
-			s.Padding(0, 10),
+			s.Padding(5, 10),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(topBorder, 0, sepW, 0),
 			s.BorderColor(kit.Color(p.Outline)),

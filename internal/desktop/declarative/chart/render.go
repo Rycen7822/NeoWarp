@@ -16,7 +16,7 @@ import (
 const (
 	dashSegmentDIP  float32 = 6.0
 	dashGapDIP      float32 = 4.0
-	legendSwatchDIP float32 = 10.0
+	legendSwatchDIP float32 = 12.0
 )
 
 // ChartState holds the reactive state, cached layout, hover hit, and optional
@@ -397,7 +397,8 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 	r := t.Ruler
 	sep := float32(r.PanelSeparatorWidth)
 	canvasBox := ui.Box().Label(layout.Title+" Canvas").Style(
-		s.Width(layout.Width),
+		s.Width(s.Fill),
+		s.MaxWidth(layout.Width),
 		s.Height(layout.Height),
 		s.Background(kit.Color(layout.Colors.PlotBackground)),
 		s.BorderWidth(sep),
@@ -413,7 +414,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 			hover = &hc
 		}
 		state.mu.Unlock()
-		paintVectorChart(p, box, layout, hover)
+		paintVectorChart(p, box, t, layout, hover)
 	})
 
 	ui.Row().Style(
@@ -510,13 +511,14 @@ func renderArtifactFallbackCard(
 			)
 		})
 		imgStyle := s.Of(
-			s.Width(min(float32(fb.WidthPx), layout.Width)),
+			s.Width(s.Fill),
+			s.MaxWidth(min(float32(fb.WidthPx), layout.Width)),
 			s.Height(min(float32(fb.HeightPx), layout.Height)),
 		)
 		if bmp != nil {
-			ui.Image(bmp).Label(fb.AltText).Style(imgStyle)
+			ui.Image(bmp).Fit(ui.ScaleDown).Label(fb.AltText).Style(imgStyle)
 		} else if svgDoc != nil {
-			ui.Image(svgDoc).Label(fb.AltText).Style(imgStyle)
+			ui.Image(svgDoc).Fit(ui.ScaleDown).Label(fb.AltText).Style(imgStyle)
 		} else if fb.AltText != "" {
 			ui.Text(fb.AltText).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -545,21 +547,33 @@ func renderArtifactFallbackCard(
 	})
 }
 
-func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *HoverHit) {
+func paintVectorChart(p *ui.Painter, box ui.Rect, t kit.Tokens, layout ChartLayout, hover *HoverHit) {
 	ox, oy := box.X, box.Y
 	plot := layout.PlotRect
+	plotW := plot.W
+	scaleX := float32(1)
+	if box.W > 0 && layout.Width > 0 && box.W < layout.Width && plot.W > 0 {
+		plotW = max(box.W-plot.X-defaultPaddingRight, minPlotExtentDIP)
+		scaleX = plotW / plot.W
+	}
+	mapPaintX := func(x float32) float32 {
+		return ox + plot.X + (x-plot.X)*scaleX
+	}
 
 	gridCol := kit.Color(layout.Colors.GridLine)
 	for _, tk := range layout.YAxis.Ticks {
-		p.Line(ox+plot.X, oy+tk.Pos, ox+plot.X+plot.W, oy+tk.Pos, 1, gridCol)
+		p.Line(ox+plot.X, oy+tk.Pos, ox+plot.X+plotW, oy+tk.Pos, 1, gridCol)
 	}
 	for _, tk := range layout.XAxis.Ticks {
-		p.Line(ox+tk.Pos, oy+plot.Y, ox+tk.Pos, oy+plot.Y+plot.H, 1, gridCol)
+		px := mapPaintX(tk.Pos)
+		p.Line(px, oy+plot.Y, px, oy+plot.Y+plot.H, 1, gridCol)
 	}
 
 	for _, band := range layout.BaselineBands {
+		bx := mapPaintX(band.Rect.X)
+		bw := max(band.Rect.W*scaleX, 1)
 		p.Fill(
-			ui.Rect{X: ox + band.Rect.X, Y: oy + band.Rect.Y, W: band.Rect.W, H: band.Rect.H},
+			ui.Rect{X: bx, Y: oy + band.Rect.Y, W: bw, H: band.Rect.H},
 			kit.Color(band.Color),
 			0,
 		)
@@ -567,7 +581,32 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 
 	axisCol := kit.Color(layout.Colors.AxisLine)
 	p.Line(ox+plot.X, oy+plot.Y, ox+plot.X, oy+plot.Y+plot.H, 1, axisCol)
-	p.Line(ox+plot.X, oy+plot.Y+plot.H, ox+plot.X+plot.W, oy+plot.Y+plot.H, 1, axisCol)
+	p.Line(ox+plot.X, oy+plot.Y+plot.H, ox+plot.X+plotW, oy+plot.Y+plot.H, 1, axisCol)
+
+	tickStyle := s.Of(kit.MonoMicroAttrs(t, "0"), s.FontSize(kit.MicroFontMinSize))
+	tickCol := kit.Color(layout.Colors.TickText)
+	for _, tk := range layout.YAxis.Ticks {
+		tl := p.ShapeText(tk.Label, tickStyle, max(plot.X-8, 24))
+		if tl == nil {
+			continue
+		}
+		tx := ox + max(plot.X-8-tl.Width, 2)
+		ty := oy + clampF32(tk.Pos-tl.Height/2, 2, layout.Height-tl.Height-2)
+		p.Text(tl, tx, ty, tickCol)
+	}
+	lastRight := ox + plot.X - 4
+	for _, tk := range layout.XAxis.Ticks {
+		tl := p.ShapeText(tk.Label, tickStyle, 80)
+		if tl == nil {
+			continue
+		}
+		tx := clampF32(mapPaintX(tk.Pos)-tl.Width/2, ox+plot.X, ox+plot.X+plotW-tl.Width)
+		if tx < lastRight+4 {
+			continue
+		}
+		p.Text(tl, tx, oy+plot.Y+plot.H+8, tickCol)
+		lastRight = tx + tl.Width
+	}
 
 	for _, bl := range layout.BaselineLines {
 		col := kit.Color(bl.Color)
@@ -575,16 +614,19 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		if bl.IsPrimary {
 			width = 1.75
 		}
+		x0, x1 := mapPaintX(bl.Start.X), mapPaintX(bl.End.X)
 		if bl.Dashed {
-			paintDashedLine(p, ox+bl.Start.X, oy+bl.Start.Y, ox+bl.End.X, oy+bl.End.Y, width, col)
+			paintDashedLine(p, x0, oy+bl.Start.Y, x1, oy+bl.End.Y, width, col)
 		} else {
-			p.Line(ox+bl.Start.X, oy+bl.Start.Y, ox+bl.End.X, oy+bl.End.Y, width, col)
+			p.Line(x0, oy+bl.Start.Y, x1, oy+bl.End.Y, width, col)
 		}
 	}
 
 	for _, bar := range layout.Bars {
+		bx := mapPaintX(bar.Rect.X)
+		bw := max(bar.Rect.W*scaleX, 2)
 		p.Fill(
-			ui.Rect{X: ox + bar.Rect.X, Y: oy + bar.Rect.Y, W: bar.Rect.W, H: bar.Rect.H},
+			ui.Rect{X: bx, Y: oy + bar.Rect.Y, W: bw, H: bar.Rect.H},
 			kit.Color(bar.Color),
 			2,
 		)
@@ -595,27 +637,27 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, layout ChartLayout, hover *Hov
 		for _, seg := range ls.Segments {
 			if len(seg.Points) == 1 {
 				pt := seg.Points[0]
-				fillCircle(p, ox+pt.X, oy+pt.Y, defaultPointRadiusDIP, col)
+				fillCircle(p, mapPaintX(pt.X), oy+pt.Y, defaultPointRadiusDIP, col)
 				continue
 			}
 			poly := make([][2]float32, len(seg.Points))
 			for i, pt := range seg.Points {
-				poly[i] = [2]float32{ox + pt.X, oy + pt.Y}
+				poly[i] = [2]float32{mapPaintX(pt.X), oy + pt.Y}
 			}
 			p.StrokePolyline(poly, ls.Width, col)
 		}
 	}
 
 	for _, sp := range layout.Scatter {
-		fillCircle(p, ox+sp.Center.X, oy+sp.Center.Y, sp.Radius, kit.Color(sp.Color))
+		fillCircle(p, mapPaintX(sp.Center.X), oy+sp.Center.Y, sp.Radius, kit.Color(sp.Color))
 	}
 
 	if hover != nil {
-		cx := ox + hover.Target.Screen.X
+		cx := mapPaintX(hover.Target.Screen.X)
 		cy := oy + hover.Target.Screen.Y
 		crossCol := kit.Color(layout.Colors.Crosshair)
 		p.Line(cx, oy+plot.Y, cx, oy+plot.Y+plot.H, 1, crossCol)
-		p.Line(ox+plot.X, cy, ox+plot.X+plot.W, cy, 1, crossCol)
+		p.Line(ox+plot.X, cy, ox+plot.X+plotW, cy, 1, crossCol)
 		fillCircle(p, cx, cy, defaultPointRadiusDIP+2, kit.Color(hover.Target.Color))
 	}
 }

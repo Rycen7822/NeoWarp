@@ -100,8 +100,8 @@ func Toolbelt(props Props) {
 	}
 
 	gapMd := float32(r.PanelRadius)
-	smallIconSz := float32(r.IconGlyphSize) - 2
-	editorHeight := float32(84)
+	barIconSz := kit.IconSizeControl
+	editorHeight := float32(96)
 
 	ui.Show(func() bool { return state.Agent.Get().Active }, func() {
 		ui.Column().
@@ -174,7 +174,7 @@ func Toolbelt(props Props) {
 										s.TextColor(kit.Color(p.TextSub)),
 										s.NoShrink(true),
 									).Children(func() {
-										icons.Render(icons.Agent, float32(r.IconGlyphSize))
+										icons.Render(icons.Agent, barIconSz)
 										ui.Text(agentName).Style(
 											kit.MonoMicroAttrs(t, agentName),
 											s.TextColor(kit.Color(p.TextSub)),
@@ -186,7 +186,7 @@ func Toolbelt(props Props) {
 							})
 							ui.Box().Style(
 								s.Width(float32(r.PanelSeparatorWidth)),
-								s.Height(14),
+								s.Height(18),
 								s.Background(kit.Color(p.Outline)),
 								s.NoShrink(true),
 							)
@@ -198,7 +198,7 @@ func Toolbelt(props Props) {
 									if open {
 										btnLabel = closeLabel
 									}
-									renderRichInputChip(t, btnLabel, smallIconSz, func() {
+									renderRichInputChip(t, btnLabel, barIconSz, func() {
 										state.ToggleRichInput()
 										if open && props.OnFocusTerminal != nil {
 											props.OnFocusTerminal()
@@ -232,7 +232,7 @@ func Toolbelt(props Props) {
 						})
 
 						ui.Show(state.HasGitStatus, func() {
-							renderGitStatusBar(t, state, smallIconSz, props.OnOpenGitReview)
+							renderGitStatusBar(t, state, barIconSz, props.OnOpenGitReview)
 						})
 					})
 			})
@@ -247,10 +247,10 @@ func renderToolbeltButton(t kit.Tokens, label, tooltip string, gap float32, onCl
 		Role(ui.RoleButton).
 		Label(label).
 		Style(
-			s.Height(26),
+			s.Height(kit.ControlHeightCompact),
 			s.Align(s.Center),
 			s.Gap(gap),
-			s.Padding(0, 9),
+			s.Padding(0, 10),
 			s.Radius(kit.RadiusSM),
 			s.Background(kit.Color(p.TextMain).Alpha(0.06)),
 			s.TextColor(kit.Color(p.TextSub)),
@@ -276,7 +276,7 @@ func renderRichInputChip(
 	r := t.Ruler
 	p := t.Palette
 	renderToolbeltButton(t, label, "Toggle multiline Rich Input (Ctrl+G)", 6, onClick, func() {
-		icons.Render(icons.FileCode, min(iconSz, 14))
+		icons.Render(icons.FileCode, iconSz)
 		ui.Text(label).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -314,8 +314,8 @@ func renderGitStatusBar(
 		Role(ui.RoleStatus).
 		Label("Git status").
 		Style(
-			s.Height(26),
-			s.Padding(0, 8),
+			s.Height(kit.ControlHeightCompact),
+			s.Padding(0, 10),
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Radius(kit.RadiusSM),
@@ -332,7 +332,7 @@ func renderGitStatusBar(
 	}
 	row.Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(greenFg)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Git, min(iconSz, 14))
+			icons.Render(icons.Git, iconSz)
 		})
 		ui.Dynamic(func() {
 			sum := SummarizeGitStatus(state.GitStatus.Get())
@@ -352,7 +352,7 @@ func renderGitStatusBar(
 					)
 				}
 				ui.Text("\u00b7").Style(
-					kit.ApplyUIFont(t.UIFont),
+					kit.MonoMicroAttrs(t, "\u00b7"),
 					s.TextColor(kit.Color(p.TextHint)),
 					s.NoWrap(true),
 				)

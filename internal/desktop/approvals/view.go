@@ -132,16 +132,7 @@ func Panel(props Props) ui.Element {
 					}
 					renderHeaderCount(t, len(grants), fmt.Sprintf("%d grants", len(grants)), "Active grants count", grantTone)
 					if props.OnClose != nil {
-						kit.Button(kit.ButtonProps{
-							Tokens:   t,
-							Label:    "Close Approvals",
-							Tooltip:  "Close Approvals",
-							Icon:     "close",
-							IconSize: 13,
-							Variant:  kit.ButtonGhost,
-							Compact:  true,
-							OnClick:  props.OnClose,
-						})
+						kit.CloseButton(t, "Close Approvals", kit.IconButtonStandard, props.OnClose)
 					}
 				})
 			},
@@ -439,7 +430,6 @@ func renderSelectedDetail(
 					Text:    denyLabel,
 					Label:   denyLabel,
 					Variant: kit.ButtonDanger,
-					Compact: true,
 					OnClick: func() {
 						if onDeny != nil {
 							onDeny(item.RequestID)
@@ -451,7 +441,6 @@ func renderSelectedDetail(
 					Text:    approveLabel,
 					Label:   approveLabel,
 					Variant: kit.ButtonPrimary,
-					Compact: true,
 					OnClick: func() {
 						if onApprove != nil {
 							onApprove(item.RequestID)
@@ -493,10 +482,11 @@ func renderApprovalMetadataGrid(t kit.Tokens, item RequestItem) {
 		for _, entry := range entries {
 			e := entry
 			ui.Column().Style(s.MinWidth(116), s.Grow(1), s.Gap(2)).Children(func() {
-				kit.MicroLabel(t, e.key)
+				kit.MicroLabel(t, e.key, s.FontSize(kit.MicroFontMinSize))
 				if e.elide {
 					ui.Text(e.value).TruncateStart().Style(
 						kit.MonoMicroAttrs(t, e.value),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
@@ -504,6 +494,7 @@ func renderApprovalMetadataGrid(t kit.Tokens, item RequestItem) {
 					kit.TabularText(
 						e.value,
 						kit.MonoMicroAttrs(t, e.value),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
 				}
@@ -600,7 +591,7 @@ func renderDiffPreview(t kit.Tokens, diffText string) {
 					bg, fg := diffLineColors(p, line)
 					ui.Row().Style(
 						s.Width(s.Fill),
-						s.Padding(1, gapSm),
+						s.Padding(2, 10),
 						s.Background(kit.Color(bg)),
 					).Children(func() {
 						ui.Text(line).Style(
@@ -707,7 +698,6 @@ func renderActiveGrantsSection(
 							Text:    revokeLabel,
 							Label:   revokeLabel + " " + g.GrantID,
 							Variant: kit.ButtonDanger,
-							Compact: true,
 							OnClick: func() {
 								if onRevoke != nil {
 									onRevoke(g.GrantID)

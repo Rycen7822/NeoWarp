@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultRowHeightDIP      float32 = 30.0
+	defaultRowHeightDIP      float32 = 54.0
 	defaultViewportHeightDIP float32 = 420.0
 	defaultOverscanRows              = 4
 	defaultTableID                   = "research-experiments"
@@ -817,6 +817,7 @@ func RenderTable(state *TableState) ui.Element {
 				}
 				ui.Row().Focusable().Label("Row "+rowView.Row.RunID).Style(
 					s.Width(s.Fill),
+					s.MinHeight(defaultRowHeightDIP),
 					s.Align(s.Center),
 					s.Gap(8),
 					s.Padding(7, 10),
@@ -832,7 +833,9 @@ func RenderTable(state *TableState) ui.Element {
 					kit.TabularText(
 						rowView.Row.RunID,
 						kit.MonoMicroAttrs(t, rowView.Row.RunID),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
 						s.Width(130),
 						s.NoShrink(true),
 					)
@@ -847,6 +850,7 @@ func RenderTable(state *TableState) ui.Element {
 								kit.TabularText(
 									"\u2014",
 									kit.MonoMicroAttrs(t, "\u2014"),
+									s.FontSize(kit.CompactFontSize(t.UIFont)),
 									s.TextColor(kit.Color(p.TextHint)),
 								)
 							})
@@ -868,12 +872,15 @@ func RenderTable(state *TableState) ui.Element {
 							kit.TabularText(
 								cd.ValueText,
 								kit.MonoMicroAttrs(t, cd.ValueText),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.FontWeight(s.Medium),
 								s.TextColor(kit.Color(valCol)),
 							)
 							if cd.DeltaText != "" {
 								kit.TabularText(
 									cd.DeltaText,
 									kit.MonoMicroAttrs(t, cd.DeltaText),
+									s.FontSize(kit.MicroFontMinSize),
 									s.TextColor(kit.Color(fg)),
 								)
 							}

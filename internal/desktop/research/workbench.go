@@ -238,16 +238,7 @@ func Panel(props PanelProps) ui.Element {
 				Title:  title,
 				Actions: func() {
 					if closeFn != nil {
-						kit.Button(kit.ButtonProps{
-							Tokens:   t,
-							Label:    "Close Vibe Research",
-							Tooltip:  "Close Vibe Research",
-							Icon:     icons.Close,
-							IconSize: 13,
-							Variant:  kit.ButtonGhost,
-							Compact:  true,
-							OnClick:  closeFn,
-						})
+						kit.CloseButton(t, "Close Vibe Research", kit.IconButtonStandard, closeFn)
 					}
 				},
 			})
@@ -371,8 +362,9 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 	ui.Row().Role(ui.RoleTabList).Label("Research sections").Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Justify(s.SpaceBetween),
-		s.Padding(0, 12),
+		s.Gap(4),
+		s.Padding(0, 10),
+		s.Overflow(s.ScrollX),
 		s.Background(kit.Color(p.Raw.Background)),
 		s.BorderWidth(0, 0, sep, 0),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -390,16 +382,18 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 				weight = s.Medium
 			}
 			attrs := []s.Attr{
+				s.Height(36),
+				s.MinWidth(48),
 				s.Align(s.Center),
-				s.Padding(0, 3),
+				s.Justify(s.SpaceBetween),
+				s.Padding(0, 10),
+				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.TextColor(fg),
 				s.Cursor(s.CursorPointer),
 				s.NoShrink(true),
+				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
 				kit.FocusRingShadow(t),
-			}
-			if !active {
-				attrs = append(attrs, s.Hover(s.TextColor(kit.Color(p.TextMain))))
 			}
 			ui.Column().
 				Focusable().
@@ -413,7 +407,7 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 					}
 				}).
 				Children(func() {
-					ui.Box().Style(s.Padding(8, 0, 6, 0)).Children(func() {
+					ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 						ui.Text(tab.label).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
