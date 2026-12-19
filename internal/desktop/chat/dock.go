@@ -969,6 +969,8 @@ func modelOptionRow(
 	}
 	row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(
 		s.Width(s.Fill),
+		s.MinHeight(36),
+		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(6, 8),
@@ -997,47 +999,6 @@ func modelOptionRow(
 		if selected {
 			icons.Render(icons.Check, 13)
 		}
-	})
-}
-
-func selectableChip(
-	t kit.Tokens,
-	a11yLabel, text, iconName string,
-	active bool,
-	onClick func(),
-) {
-	p := t.Palette
-	r := t.Ruler
-	attrs := []s.Attr{
-		s.Align(s.Center),
-		s.Gap(4),
-		s.Padding(4, 8),
-		s.Radius(float32(r.ControlRadius)),
-		s.Cursor(s.CursorPointer),
-	}
-	textColor := kit.Color(p.TextSub)
-	if active {
-		attrs = append(attrs,
-			s.Background(kit.Color(p.AccentOverlay)),
-			s.BorderWidth(1),
-			s.BorderColor(kit.Color(p.Raw.Accent)),
-		)
-		textColor = kit.Color(p.TextMain)
-	} else {
-		attrs = append(attrs,
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
-		)
-	}
-	btn := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(attrs...)
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		if iconName != "" {
-			icons.Render(iconName, 12)
-		}
-		compactText(t, text, textColor, s.NoWrap(true))
 	})
 }
 
@@ -1075,25 +1036,6 @@ func openModelPicker(state *SessionState, actions ChatActions) {
 	}
 }
 
-func renderAgentChoiceChips(
-	t kit.Tokens,
-	state *SessionState,
-	actions ChatActions,
-	labelPrefix, curAgent string,
-) {
-	for _, ag := range DefaultAgentChoices() {
-		agentID := ag
-		selectableChip(
-			t,
-			labelPrefix+agentID,
-			AgentDisplayName(agentID),
-			agentIconName(agentID),
-			curAgent == agentID,
-			func() { selectChatAgent(state, actions, agentID) },
-		)
-	}
-}
-
 func renderComposerToolbar(
 	t kit.Tokens,
 	state *SessionState,
@@ -1109,13 +1051,13 @@ func renderComposerToolbar(
 		modelOpen = ui.NewSignal(false)
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
 		if actions != nil {
 			toolbarMenuButton(t, "Attach files", func() {
 				actions.PickAttachments()
 			}, func() {
 				icons.Render(icons.Plus, 13)
-			})
+			}).Style(s.NoShrink(true))
 		}
 
 		permBtn := toolbarMenuButton(t, "Permission mode picker", func() {
@@ -1127,6 +1069,7 @@ func renderComposerToolbar(
 			}, kit.Color(p.TextMain), s.NoWrap(true))
 			icons.Render(icons.ChevronDown, 12)
 		})
+		permBtn.Style(s.NoShrink(true))
 		ui.Show(permOpen, func() {
 			ui.AttachTo(permBtn, ui.Placement{Side: ui.SideTop, Offset: 6}, func(panel ui.Element) {
 				panel.KeepFocus().Style(chatPopoverAttrs(t, 6, 2, s.MinWidth(160), s.Radius(10))...)
@@ -1146,9 +1089,11 @@ func renderComposerToolbar(
 		planChip := ui.Row().Role(ui.RoleButton).Label("Toggle plan mode").Focusable().Style(
 			s.Align(s.Center),
 			s.Gap(4),
-			s.Padding(4, 9),
+			s.Padding(4, 8),
 			s.Radius(7),
+			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
+			kit.FocusRing(t),
 			s.Dynamic(func() s.Attr {
 				if state.PlanMode.Get() {
 					return s.Of(
@@ -1211,9 +1156,9 @@ func renderComposerToolbar(
 			}, kit.Color(p.TextMain), s.SingleLine(true), s.MinWidth(0))
 			icons.Render(icons.ChevronDown, 12)
 		})
-		modelBtn.Style(s.MaxWidth(210), s.MinWidth(0))
+		modelBtn.Style(s.Shrink(1), s.MinWidth(68), s.MaxWidth(210))
 		ui.Show(modelOpen, func() {
-			ui.AttachTo(modelBtn, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6}, func(panel ui.Element) {
+			ui.AttachTo(modelBtn, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 8}, func(panel ui.Element) {
 				renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter)
 			})
 		})
@@ -1223,22 +1168,57 @@ func renderComposerToolbar(
 		ui.Dynamic(func() {
 			busy := state.Busy.Get()
 			if busy {
-				promptActionButton(t, "Stop", "Stop generation", buttonDanger, func() {
+				stopBtn := ui.Row().Role(ui.RoleButton).Label("Stop generation").Tooltip("Stop").Focusable().Style(
+					s.Size(28),
+					s.Radius(14),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(kit.Color(p.StatusError)),
+					s.TextColor(kit.Color(p.AccentText)),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(kit.Color(p.StatusError).Alpha(0.85))),
+					kit.FocusRing(t),
+				)
+				stopBtn.OnClick(func() {
 					if actions != nil {
 						actions.Stop()
 					}
+				})
+				stopBtn.Children(func() {
+					icons.Render(icons.Stop, 12)
 				})
 				lbl := "Queue"
 				if !state.QueueFollowUps.Get() {
 					lbl = "Steer"
 				}
-				promptActionButton(t, lbl, "Submit follow-up", buttonPrimary, func() {
-					submitDraft("")
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    lbl,
+					Label:   "Submit follow-up",
+					Variant: kit.ButtonPrimary,
+					Compact: true,
+					OnClick: func() { submitDraft("") },
 				})
 				return
 			}
-			promptActionButton(t, "Send", "Send message", buttonPrimary, func() {
+			sendBtn := ui.Row().Role(ui.RoleButton).Label("Send message").Tooltip("Send (Enter)").Focusable().Style(
+				s.Size(28),
+				s.Radius(14),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(kit.Color(p.Raw.Accent)),
+				s.TextColor(kit.Color(p.AccentText)),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(kit.Color(p.Raw.Accent).Alpha(0.88))),
+				kit.FocusRing(t),
+			)
+			sendBtn.OnClick(func() {
 				submitDraft(DeliverySend)
+			})
+			sendBtn.Children(func() {
+				icons.Render(icons.ArrowUp, 14)
 			})
 		})
 	})
@@ -1270,8 +1250,23 @@ func renderModelPickerPopover(
 
 	ui.Dynamic(func() {
 		curAgent := effectiveAgentID(state.AgentID.Get())
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
-			renderAgentChoiceChips(t, state, actions, "Agent ", curAgent)
+		opts := make([]kit.SegmentedOption, 0, len(DefaultAgentChoices()))
+		for _, ag := range DefaultAgentChoices() {
+			opts = append(opts, kit.SegmentedOption{
+				ID:    ag,
+				Label: AgentDisplayName(ag),
+				A11y:  "Agent " + ag,
+				Icon:  agentIconName(ag),
+			})
+		}
+		kit.SegmentedControl(kit.SegmentedProps{
+			Tokens:    t,
+			Label:     "Select CLI agent",
+			Selected:  curAgent,
+			KeepFocus: true,
+			Compact:   true,
+			Options:   opts,
+			OnSelect:  func(id string) { selectChatAgent(state, actions, id) },
 		})
 	})
 
@@ -1281,9 +1276,15 @@ func renderModelPickerPopover(
 			modelFilter.Set("")
 		}
 	})
-	chatTextInput(t, modelFilter, "Filter models...", "Filter models", s.Width(s.Fill), s.Padding(4, 8))
+	chatTextInput(t, modelFilter, "Filter models...", "Filter models", s.Width(s.Fill), s.Padding(5, 8))
 
-	ui.Column().Style(s.Width(s.Fill), s.MaxHeight(240), s.Overflow(s.Scroll), s.Gap(2)).Children(func() {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.MaxHeight(216),
+		s.Overflow(s.Scroll),
+		s.Padding(2, 0, 6, 0),
+		s.Gap(2),
+	).Children(func() {
 		ui.Dynamic(func() {
 			curAgent := effectiveAgentID(state.AgentID.Get())
 			if state.ModelsLoading.Get() {
@@ -1387,12 +1388,25 @@ func renderModelPickerPopover(
 		if len(efforts) == 0 && !showFast {
 			return
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 			if len(efforts) > 0 {
-				compactText(t, "Effort", kit.Color(p.TextHint), s.Margin(0, 4, 0, 0))
+				compactText(t, "Effort", kit.Color(p.TextSub), s.Margin(0, 2, 0, 0))
+				effOpts := make([]kit.SegmentedOption, 0, len(efforts))
 				for _, eff := range efforts {
-					level := eff
-					selectableChip(t, "Effort "+level, level, "", activeEff == level, func() {
+					effOpts = append(effOpts, kit.SegmentedOption{
+						ID:    eff,
+						Label: eff,
+						A11y:  "Effort " + eff,
+					})
+				}
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:    t,
+					Label:     "Reasoning effort",
+					Selected:  activeEff,
+					KeepFocus: true,
+					Compact:   true,
+					Options:   effOpts,
+					OnSelect: func(level string) {
 						nextEff := level
 						if state.Effort.Peek() == level {
 							nextEff = ""
@@ -1401,17 +1415,29 @@ func renderModelPickerPopover(
 						if actions != nil {
 							actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), nextEff, state.FastMode.Peek())
 						}
-					})
-				}
+					},
+				})
 			}
 			if showFast {
 				ui.Spacer()
-				selectableChip(t, "Toggle Fast mode", "Fast", "", fastOn, func() {
-					next := !state.FastMode.Peek()
-					state.FastMode.Set(next)
-					if actions != nil {
-						actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), state.Effort.Peek(), next)
-					}
+				variant := kit.ButtonSecondary
+				if fastOn {
+					variant = kit.ButtonPrimary
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:    t,
+					Text:      "Fast",
+					Label:     "Toggle Fast mode",
+					Variant:   variant,
+					Compact:   true,
+					KeepFocus: true,
+					OnClick: func() {
+						next := !state.FastMode.Peek()
+						state.FastMode.Set(next)
+						if actions != nil {
+							actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), state.Effort.Peek(), next)
+						}
+					},
 				})
 			}
 		})

@@ -279,29 +279,27 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 						adjustScale(state.FontScale.Peek() + 5)
 					})
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-					for _, opt := range []struct {
-						label string
-						val   ContentWidth
-					}{
-						{"46rem", ContentWidthDefault},
-						{"60rem", ContentWidthWide},
-						{"100%", ContentWidthFull},
-					} {
-						choice := opt
-						btn := kit.Badge(kit.BadgeProps{
-							Tokens: t,
-							Text:   choice.label,
-							Tone:   kit.BadgeMuted,
-							Label:  "Width " + choice.label,
-						})
-						btn.KeepFocus().OnClick(func() {
-							state.ContentWidth.Set(choice.val)
+				ui.Dynamic(func() {
+					curW := state.ContentWidth.Get()
+					kit.SegmentedControl(kit.SegmentedProps{
+						Tokens:    t,
+						Label:     "Transcript width",
+						Selected:  string(curW),
+						KeepFocus: true,
+						Compact:   true,
+						Options: []kit.SegmentedOption{
+							{ID: string(ContentWidthDefault), Label: "Compact", A11y: "Width 46rem"},
+							{ID: string(ContentWidthWide), Label: "Wide", A11y: "Width 60rem"},
+							{ID: string(ContentWidthFull), Label: "Full", A11y: "Width 100%"},
+						},
+						OnSelect: func(id string) {
+							next := ContentWidth(id)
+							state.ContentWidth.Set(next)
 							if actions != nil {
-								actions.UpdateSettings(state.FontScale.Peek(), choice.val)
+								actions.UpdateSettings(state.FontScale.Peek(), next)
 							}
-						})
-					}
+						},
+					})
 				})
 				if actions != nil {
 					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kit.Color(p.Outline)))

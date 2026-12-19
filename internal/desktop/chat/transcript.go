@@ -198,17 +198,10 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 		s.Padding(24),
 	).Children(func() {
 		ui.Column().Style(
-			chatSurfaceAttrs(
-				t,
-				kit.Color(p.Surface1),
-				kit.Color(p.Outline),
-				14,
-				s.Width(s.Fill),
-				s.MaxWidth(480),
-				s.Align(s.Center),
-				s.Padding(24, 22),
-				s.Gap(12),
-			)...,
+			s.Width(s.Fill),
+			s.MaxWidth(420),
+			s.Align(s.Center),
+			s.Gap(10),
 		).Children(func() {
 			ui.Dynamic(func() {
 				curAgent := effectiveAgentID(state.AgentID.Get())
@@ -220,14 +213,14 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 					heading = "New Chat"
 				}
 				ui.Box().Style(
-					s.Width(40),
-					s.Height(40),
+					s.Size(44),
 					s.Radius(12),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Background(kit.Color(p.Surface2)),
+					s.Background(kit.Color(p.Surface1)),
 					s.BorderWidth(1),
 					s.BorderColor(kit.Color(p.Outline)),
+					s.TextColor(kit.Color(p.TextMain)),
 				).Children(func() {
 					icons.Render(agentIconName(curAgent), 20)
 				})
@@ -242,24 +235,30 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 					modelLbl = "Default"
 				}
 				sub := AgentDisplayName(curAgent) + " \u00b7 " + modelLbl
+				errTxt := strings.TrimSpace(state.ModelsError.Get())
 				if state.ModelsLoading.Get() {
-					sub = "Probing " + AgentDisplayName(curAgent) + " models..."
-				} else if errTxt := strings.TrimSpace(state.ModelsError.Get()); errTxt != "" {
-					sub = AgentDisplayName(curAgent) + " unavailable \u2014 pick another CLI below"
+					sub = "Loading " + AgentDisplayName(curAgent) + " models..."
+				} else if errTxt != "" {
+					sub = AgentDisplayName(curAgent) + " CLI not found on PATH"
 				}
 				compactText(t, sub, kit.Color(p.TextSub))
 
-				ui.Row().Style(s.Wrap(true), s.Justify(s.Center), s.Gap(6), s.Margin(4, 0, 0, 0)).Children(func() {
-					renderAgentChoiceChips(t, state, actions, "Empty agent ", curAgent)
-					selectableChip(t, "Open model selector", "Choose model", icons.ChevronDown, false, func() {
-						openModelPicker(state, actions)
+				if errTxt != "" {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    "Switch CLI or model",
+						Label:   "Open model selector",
+						Icon:    icons.Swap,
+						Variant: kit.ButtonSecondary,
+						Compact: true,
+						OnClick: func() { openModelPicker(state, actions) },
 					})
-				})
+				}
 			})
 
 			compactText(
 				t,
-				"Enter send \u00b7 Shift+Enter newline \u00b7 @ files \u00b7 / commands \u00b7 drop files",
+				"Enter to send \u00b7 @ files \u00b7 / commands",
 				kit.Color(p.TextHint),
 			)
 		})

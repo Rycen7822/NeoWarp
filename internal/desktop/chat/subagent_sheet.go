@@ -377,20 +377,30 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 		ui.Row().Style(
 			headerBarAttrs(
 				t,
-				kit.Color(p.Surface2),
+				kit.Color(p.Surface1),
 				kit.Color(p.Outline),
+				s.Height(28),
 				s.NoShrink(true),
 				s.Gap(8),
-				s.Padding(4, float32(r.PanelRadius)),
+				s.Padding(0, float32(r.PanelRadius)+4),
 			)...,
 		).Children(func() {
-			icons.Render(icons.Terminal, 14)
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Live PTY Cover", Tone: kit.BadgeAccent})
-			compactText(t, termLabel, kit.Color(p.TextSub), s.Grow(1), s.SingleLine(true))
-			promptActionButton(t, "Show terminal", "Show underlying terminal", buttonSecondary, func() {
-				if props.OnShowTerminal != nil {
-					props.OnShowTerminal()
-				}
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Terminal, 13)
+			})
+			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Live PTY Cover", Tone: kit.BadgeMuted})
+			compactText(t, termLabel, kit.Color(p.TextSub), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    "Show terminal",
+				Label:   "Show underlying terminal",
+				Variant: kit.ButtonGhost,
+				Compact: true,
+				OnClick: func() {
+					if props.OnShowTerminal != nil {
+						props.OnShowTerminal()
+					}
+				},
 			})
 		})
 

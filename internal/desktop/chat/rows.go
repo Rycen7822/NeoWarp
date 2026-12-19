@@ -480,12 +480,12 @@ func renderMessageRowActions(
 	actions ChatActions,
 ) {
 	c := ui.Current()
-	ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
-		codeHeaderAction(t, icons.Copy, "Copy", "Copy Markdown "+row.ID, func() {
+	ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Padding(2, 0, 0, 0)).Children(func() {
+		messageIconAction(t, icons.Copy, "Copy", "Copy Markdown "+row.ID, func() {
 			CopyMessageMarkdown(c, row.Text.Peek())
 			state.Notice.Set("Copied to clipboard")
 		})
-		codeHeaderAction(t, icons.Swap, "Reply", "Reply to "+row.ID, func() {
+		messageIconAction(t, icons.Swap, "Reply", "Reply to "+row.ID, func() {
 			agentName := row.AgentLabel
 			if agentName == "" {
 				agentName = state.AgentLabel.Peek()
@@ -500,10 +500,28 @@ func renderMessageRowActions(
 			})
 		})
 		if actions != nil && row.Role == RoleAssistant {
-			codeHeaderAction(t, icons.History, "Rewind", "Rewind to "+row.ID, func() {
+			messageIconAction(t, icons.History, "Rewind", "Rewind to "+row.ID, func() {
 				actions.RewindToMessage(row.ID)
 			})
 		}
+	})
+}
+
+func messageIconAction(t kit.Tokens, iconName, tooltip, label string, onClick func()) {
+	p := t.Palette
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(
+		s.Size(24),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(5),
+		s.TextColor(kit.Color(p.TextHint)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		kit.FocusRing(t),
+	)
+	btn.OnClick(onClick)
+	btn.Children(func() {
+		icons.Render(iconName, 12)
 	})
 }
 
