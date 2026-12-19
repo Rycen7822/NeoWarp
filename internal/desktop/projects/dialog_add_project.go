@@ -32,6 +32,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 
 		pathSig := ui.NewSignal("").OwnedWrite()
 		nameSig := ui.NewSignal("").OwnedWrite()
+		lastSuggestedSig := ui.NewSignal("").OwnedWrite()
 		repoURLSig := ui.NewSignal("").OwnedWrite()
 		parentDirSig := ui.NewSignal("").OwnedWrite()
 		createKindSig := ui.NewSignal(coreprojects.ProjectKindGit).OwnedWrite()
@@ -73,9 +74,12 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 				}
 				cp := res
 				inspectedSig.Set(&cp)
-				if strings.TrimSpace(nameSig.Peek()) == "" && cp.SuggestedName != "" {
+				curName := strings.TrimSpace(nameSig.Peek())
+				prevSuggested := strings.TrimSpace(lastSuggestedSig.Peek())
+				if curName == "" || curName == prevSuggested {
 					nameSig.Set(cp.SuggestedName)
 				}
+				lastSuggestedSig.Set(cp.SuggestedName)
 			})
 		}
 

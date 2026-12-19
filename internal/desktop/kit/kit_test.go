@@ -1171,17 +1171,17 @@ func TestIconButtonMetricsAndClick(t *testing.T) {
 }
 
 func TestTitleTabBarProjectColorGrouping(t *testing.T) {
-	c, ok := parseHexColor("#7C6BF0")
+	c, ok := ParseHexColor("#7C6BF0")
 	if !ok || c.R != 0x7C || c.G != 0x6B || c.B != 0xF0 || c.A != 0xFF {
-		t.Fatalf("parseHexColor(#7C6BF0) = (%+v, %v), want 7C6BF0FF/true", c, ok)
+		t.Fatalf("ParseHexColor(#7C6BF0) = (%+v, %v), want 7C6BF0FF/true", c, ok)
 	}
-	c2, ok := parseHexColor("  22c55e ")
+	c2, ok := ParseHexColor("  22c55e ")
 	if !ok || c2.R != 0x22 || c2.G != 0xC5 || c2.B != 0x5E || c2.A != 0xFF {
-		t.Fatalf("parseHexColor(22c55e) = (%+v, %v), want 22C55EFF/true", c2, ok)
+		t.Fatalf("ParseHexColor(22c55e) = (%+v, %v), want 22C55EFF/true", c2, ok)
 	}
 	for _, bad := range []string{"", "#123", "#12345", "#12345678", "#GGGGGG", "##7C6BF0", "not-a-color"} {
-		if _, ok := parseHexColor(bad); ok {
-			t.Fatalf("parseHexColor(%q) unexpectedly succeeded", bad)
+		if _, ok := ParseHexColor(bad); ok {
+			t.Fatalf("ParseHexColor(%q) unexpectedly succeeded", bad)
 		}
 	}
 

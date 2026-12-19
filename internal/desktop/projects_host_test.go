@@ -33,6 +33,11 @@ func TestProjectsHostTabColorClusteringWorkspaceLaunchAndWSLGuard(t *testing.T) 
 	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
 		t.Fatalf("cold startup must keep BasicModeClean=true, got %+v", d)
 	}
+	sh.ToggleSidebar()
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("ToggleSidebar on fresh DataDir must keep BasicModeClean=true, got %+v", d)
+	}
+	sh.ToggleSidebar()
 
 	projA := rpcv1.Project{
 		ID:          "proj-a",

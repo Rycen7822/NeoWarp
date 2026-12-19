@@ -33,7 +33,9 @@ type tabEntry struct {
 	hasColor   bool
 }
 
-func parseHexColor(raw string) (s.Color, bool) {
+// ParseHexColor parses a 6-digit sRGB hex string (#RRGGBB or RRGGBB) into an
+// opaque MyGo style.Color.
+func ParseHexColor(raw string) (s.Color, bool) {
 	hex := strings.TrimPrefix(strings.TrimSpace(raw), "#")
 	if len(hex) != 6 {
 		return s.Color{}, false
@@ -207,7 +209,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			prevGID := ""
 			prevGrouped := false
 			for i, it := range list {
-				col, hasColor := parseHexColor(it.GroupColor)
+				col, hasColor := ParseHexColor(it.GroupColor)
 				gid := it.GroupID
 				groupStart := gid != "" && (i == 0 || prevGID != gid)
 				groupEnd := gid != "" && (i+1 == len(list) || list[i+1].GroupID != gid)

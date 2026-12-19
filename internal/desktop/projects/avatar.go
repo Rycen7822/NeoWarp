@@ -93,40 +93,13 @@ func renderSidebarIcon(name string, size float32) ui.Element {
 	return el
 }
 
-func parseHexColor(raw string) (s.Color, bool) {
-	norm, ok := coreprojects.NormalizeHexColor(raw)
-	if !ok || len(norm) != 7 {
-		return s.Color{}, false
-	}
-	var nib [6]uint8
-	for i := 0; i < 6; i++ {
-		d, ok := hexDigitVal(norm[i+1])
-		if !ok {
-			return s.Color{}, false
-		}
-		nib[i] = d
-	}
-	return s.RGBA(nib[0]<<4|nib[1], nib[2]<<4|nib[3], nib[4]<<4|nib[5], 1), true
-}
-
-func hexDigitVal(ch byte) (uint8, bool) {
-	switch {
-	case ch >= '0' && ch <= '9':
-		return ch - '0', true
-	case ch >= 'a' && ch <= 'f':
-		return ch - 'a' + 10, true
-	case ch >= 'A' && ch <= 'F':
-		return ch - 'A' + 10, true
-	default:
-		return 0, false
-	}
-}
-
 func projectBadgeColor(raw string) s.Color {
-	if c, ok := parseHexColor(raw); ok {
-		return c
+	if norm, ok := coreprojects.NormalizeHexColor(raw); ok {
+		if c, ok := kit.ParseHexColor(norm); ok {
+			return c
+		}
 	}
-	c, _ := parseHexColor(coreprojects.DefaultBadgeColor)
+	c, _ := kit.ParseHexColor(coreprojects.DefaultBadgeColor)
 	return c
 }
 

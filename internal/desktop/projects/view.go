@@ -103,11 +103,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						s.Hover(s.Background(kit.Color(p.Surface1))),
 					).
 					OnClick(func() {
-						next := !state.SectionCollapsed.Peek()
-						state.SectionCollapsed.Set(next)
-						if props.OnCollapsed != nil {
-							props.OnCollapsed(next)
-						}
+						state.SectionCollapsed.Set(!state.SectionCollapsed.Peek())
 					}).
 					Children(func() {
 						ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {

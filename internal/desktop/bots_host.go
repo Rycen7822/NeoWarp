@@ -39,15 +39,12 @@ func (sh *Shell) SetBotsEnabled(enabled bool) error {
 }
 
 // DisableBots suspends the Bots plugin module and daemon runtime (if connected),
-// hides the LeftBots tab (switching back to LeftFiles), and closes PaneBotHome.
+// hides the Bots section in the unified Workspace sidebar, and closes PaneBotHome.
 func (sh *Shell) DisableBots(ctx context.Context) error {
 	if sh.botsEnabledSig != nil {
 		sh.botsEnabledSig.Set(false)
 	}
 	if sh.wb != nil {
-		if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftBots {
-			sh.wb.leftPane.Set(LeftFiles)
-		}
 		if sh.inspector != nil && sh.inspector.Peek() == PaneBotHome {
 			sh.inspector.Set(PaneEditor)
 			if sh.mode.Peek() == ModeSplit {

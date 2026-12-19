@@ -127,7 +127,6 @@ type Props struct {
 	Actions     Actions
 	Title       string
 	Collapsible bool
-	OnCollapsed func(collapsed bool)
 }
 
 // State holds reactive UI state for the Projects sidebar and its native dialogs.
@@ -678,9 +677,16 @@ func makeWorktreeRow(
 			break
 		}
 	}
-	subtitle := ws.Branch
+	title := workspaceDisplayTitle(proj, ws)
+	showEnvBadge := mixedEnvs || env.Kind != coreprojects.EnvKindLocal
+	subtitle := strings.TrimSpace(ws.Branch)
 	if proj.Kind == coreprojects.ProjectKindFolder || subtitle == "" {
 		subtitle = CompactPathTail(ws.Path)
+		if strings.EqualFold(subtitle, title) {
+			subtitle = ""
+		}
+	} else if !showEnvBadge && strings.EqualFold(subtitle, title) {
+		subtitle = ""
 	}
 	return Row{
 		Kind:         RowWorktree,
@@ -691,7 +697,7 @@ func makeWorktreeRow(
 		EnvLabel:     EnvBadgeLabel(env),
 		ProjectKind:  proj.Kind,
 		BadgeColor:   proj.BadgeColor,
-		Title:        workspaceDisplayTitle(proj, ws),
+		Title:        title,
 		Subtitle:     subtitle,
 		Path:         ws.Path,
 		Status:       status,
@@ -699,7 +705,7 @@ func makeWorktreeRow(
 		IsMain:       ws.IsMain,
 		Pinned:       ws.Pinned,
 		Unread:       unread,
-		ShowEnvBadge: mixedEnvs || env.Kind != coreprojects.EnvKindLocal,
+		ShowEnvBadge: showEnvBadge,
 	}
 }
 
@@ -730,10 +736,22 @@ func workspaceDisplayTitle(proj rpcv1.Project, ws rpcv1.Workspace) string {
 	if b := strings.TrimSpace(ws.Branch); b != "" {
 		return b
 	}
-	if tail := CompactPathTail(ws.Path); tail != "" {
-		return tail
+	if base := compactPathBase(ws.Path); base != "" {
+		return base
 	}
 	return proj.DisplayName
+}
+
+func compactPathBase(dir string) string {
+	slash := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(dir), `\`, "/"), "/")
+	if slash == "" {
+		return ""
+	}
+	base := path.Base(slash)
+	if base == "." || base == "/" {
+		return ""
+	}
+	return base
 }
 
 func aggregateWorkspaceStatus(ws rpcv1.Workspace) string {

@@ -331,9 +331,13 @@ func (sh *Shell) ToggleSidebar() {
 	}
 	next := !sh.wb.leftSidebar.IsOpen()
 	sh.wb.leftSidebar.SetOpen(next)
-	if !next {
-		sh.postUI(sh.focusActiveTerminal)
+	if next {
+		if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() != LeftFiles {
+			sh.maybeLoadProjectsCatalogAsync(false)
+		}
+		return
 	}
+	sh.postUI(sh.focusActiveTerminal)
 }
 
 // ToggleGitReview opens the right Git Review drawer (refreshing live diffs
@@ -398,9 +402,6 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	}
 	if sh.botsEnabledSig != nil {
 		sh.botsEnabledSig.Set(false)
-	}
-	if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftBots {
-		sh.wb.leftPane.Set(LeftWorkspace)
 	}
 	sh.wb.projectsLoaded.Store(false)
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
@@ -545,6 +546,9 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 		Label:       "Workbench sidebar",
 		HandleLabel: "Resize workbench sidebar",
 		Content: func() {
+			if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() != LeftFiles {
+				sh.maybeLoadProjectsCatalogAsync(false)
+			}
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.Height(s.Fill),

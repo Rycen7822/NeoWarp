@@ -1475,7 +1475,8 @@ func (s *Service) attachChatSessions(ctx context.Context, workspaces []Workspace
 				SELECT ci.lifecycle_state FROM chat_items ci
 				WHERE ci.session_id = cs.id
 				  AND ci.epoch = COALESCE(st.epoch, '')
-				  AND ci.kind = 'turn'
+				  AND (ci.kind IN ('turn', 'status') OR (ci.kind = 'message' AND ci.role = 'assistant'))
+				  AND ci.lifecycle_state <> ''
 				ORDER BY ci.ordinal DESC
 				LIMIT 1
 			), '') AS last_turn_state

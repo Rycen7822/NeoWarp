@@ -73,11 +73,11 @@ func TestNoHardcodedColorsInProjectsSource(t *testing.T) {
 }
 
 func TestProjectsThreeLevelTreeCallbacksAndMonogram(t *testing.T) {
-	if c, ok := parseHexColor("#8b5cf6"); !ok || c.R != 0x8B || c.G != 0x5C || c.B != 0xF6 {
-		t.Fatalf("parseHexColor(#8b5cf6) = (%+v, %v)", c, ok)
+	if c, ok := kit.ParseHexColor("#8b5cf6"); !ok || c.R != 0x8B || c.G != 0x5C || c.B != 0xF6 {
+		t.Fatalf("kit.ParseHexColor(#8b5cf6) = (%+v, %v)", c, ok)
 	}
-	if _, ok := parseHexColor("invalid"); ok {
-		t.Fatal("parseHexColor(invalid) unexpectedly succeeded")
+	if _, ok := kit.ParseHexColor("invalid"); ok {
+		t.Fatal("kit.ParseHexColor(invalid) unexpectedly succeeded")
 	}
 	if got := coreprojects.SuggestMonogram("NeoWarp", nil); got != "NW" {
 		t.Fatalf("SuggestMonogram(NeoWarp) = %q, want NW", got)
@@ -289,7 +289,6 @@ func TestProjectsActivityToggleGroupingAndLargeCatalog(t *testing.T) {
 		},
 	})
 
-	var collapsedFlag bool
 	var activatedSession string
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(320), s.Height(480)).Children(func() {
@@ -298,7 +297,6 @@ func TestProjectsActivityToggleGroupingAndLargeCatalog(t *testing.T) {
 				State:       st,
 				Title:       "Projects",
 				Collapsible: true,
-				OnCollapsed: func(c bool) { collapsedFlag = c },
 				Actions: Actions{
 					ActivateChatSession: func(_, _, sid string) { activatedSession = sid },
 				},
@@ -306,6 +304,25 @@ func TestProjectsActivityToggleGroupingAndLargeCatalog(t *testing.T) {
 		})
 	}, 320, 480)
 	tt.Frame()
+
+	for _, row := range st.VisibleRows() {
+		if row.Kind == RowWorktree && row.WorkspaceID == "ws1" {
+			if row.Title != "main" || row.Subtitle != "" {
+				t.Fatalf("single-env Git L2 card = (%q, %q), want title='main' and empty subtitle", row.Title, row.Subtitle)
+			}
+		}
+	}
+	folderRow := makeWorktreeRow(
+		rpcv1.Project{ID: "pf", DisplayName: "PlainNotesDir", Kind: coreprojects.ProjectKindFolder},
+		rpcv1.Workspace{ID: "wsf", ProjectID: "pf", EnvID: "local", Path: `D:\work\neowarp-p5-test\PlainNotesDir`},
+		map[string]rpcv1.Environment{"local": {ID: "local", Kind: coreprojects.EnvKindLocal}},
+		false,
+		now,
+	)
+	if folderRow.Title != "PlainNotesDir" || folderRow.Subtitle != "neowarp-p5-test/PlainNotesDir" {
+		t.Fatalf("unnamed folder L2 card = (%q, %q), want PlainNotesDir / neowarp-p5-test/PlainNotesDir",
+			folderRow.Title, folderRow.Subtitle)
+	}
 
 	if tt.HasText("Secret") {
 		t.Fatal("hidden project must not appear when ShowHidden is false")
@@ -340,8 +357,8 @@ func TestProjectsActivityToggleGroupingAndLargeCatalog(t *testing.T) {
 	if err := tt.Click("Toggle Projects"); err != nil {
 		t.Fatalf("click Toggle Projects: %v", err)
 	}
-	if !collapsedFlag || !st.SectionCollapsed.Peek() {
-		t.Fatalf("collapsible header failed: cb=%v sig=%v", collapsedFlag, st.SectionCollapsed.Peek())
+	if !st.SectionCollapsed.Peek() {
+		t.Fatalf("collapsible header failed: sig=%v", st.SectionCollapsed.Peek())
 	}
 	if r, ok := tt.Find("Projects panel"); !ok || r.H > 32 {
 		t.Fatalf("collapsed Projects panel rect = %+v (ok=%v), want header-only height <= 32", r, ok)

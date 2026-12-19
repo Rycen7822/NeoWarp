@@ -205,6 +205,39 @@ func TestLocalGitAndFolderWorkspacesAndChatProjection(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert pending approval item: %v", err)
 	}
+	for _, tc := range []struct {
+		sessID string
+		itemID string
+		kind   string
+		role   string
+		state  string
+		title  string
+	}{
+		{"cs-done", "msg-1", "message", "assistant", "completed", "Completed Codex"},
+		{"cs-fail", "err-1", "status", "system", "failed", "Failed Codex"},
+	} {
+		if _, err := db.Exec(
+			`INSERT INTO chat_sessions (id, workspace_dir, workspace_id, env_id, provider_kind, title, created_at, updated_at)
+			 VALUES (?, ?, ?, 'local', 'codex', ?, ?, ?)`,
+			tc.sessID, addedGit.MainWorkspace.Path, addedGit.MainWorkspace.ID, tc.title, now, now,
+		); err != nil {
+			t.Fatalf("insert chat_session %s: %v", tc.sessID, err)
+		}
+		if _, err := db.Exec(
+			`INSERT INTO chat_state (session_id, epoch, last_sequence, active_turn_item_id, last_activity_at)
+			 VALUES (?, 'ep-1', 1, '', ?)`, tc.sessID, now,
+		); err != nil {
+			t.Fatalf("insert chat_state %s: %v", tc.sessID, err)
+		}
+		if _, err := db.Exec(
+			`INSERT INTO chat_items
+			 (session_id, epoch, item_id, ordinal, revision, sequence, kind, role, lifecycle_state, payload_json, created_at, updated_at)
+			 VALUES (?, 'ep-1', ?, 1, 1, 1, ?, ?, ?, '{}', ?, ?)`,
+			tc.sessID, tc.itemID, tc.kind, tc.role, tc.state, now, now,
+		); err != nil {
+			t.Fatalf("insert chat_item %s: %v", tc.sessID, err)
+		}
+	}
 
 	cat, err := svc.Catalog(ctx, rpcv1.ProjectCatalogParams{})
 	if err != nil {
@@ -215,15 +248,24 @@ func TestLocalGitAndFolderWorkspacesAndChatProjection(t *testing.T) {
 			len(cat.Projects), len(cat.HostSetups), len(cat.Workspaces))
 	}
 	var foundSummary *projects.ChatSessionSummary
+	mainStatuses := make(map[string]string)
 	for _, ws := range cat.Workspaces {
 		if ws.ID == wtWS.ID && len(ws.ChatSessions) == 1 {
 			s := ws.ChatSessions[0]
 			foundSummary = &s
 		}
+		if ws.ID == addedGit.MainWorkspace.ID {
+			for _, s := range ws.ChatSessions {
+				mainStatuses[s.SessionID] = s.Status
+			}
+		}
 	}
 	if foundSummary == nil || foundSummary.Status != "needs_approval" || !foundSummary.Unread ||
 		foundSummary.Agent != "codex" || foundSummary.Title != "Build sidebar" {
 		t.Fatalf("projected chat summary = %+v, want needs_approval/unread/codex", foundSummary)
+	}
+	if mainStatuses["cs-done"] != "completed" || mainStatuses["cs-fail"] != "failed" {
+		t.Fatalf("projected assistant/status chat states = %+v, want completed & failed", mainStatuses)
 	}
 
 	if _, err := svc.RemoveWorkspace(ctx, rpcv1.WorkspaceRemoveParams{
