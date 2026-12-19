@@ -93,7 +93,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 
 	ui.Row().Group().Label("Projects header").Style(
 		s.Width(s.Fill),
-		s.Height(28),
+		s.Height(32),
 		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
@@ -107,9 +107,10 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					Role(ui.RoleButton).
 					Label("Toggle "+title).
 					Style(
+						s.MinHeight(26),
 						s.Align(s.Center),
 						s.Gap(4),
-						s.Padding(2, 4),
+						s.Padding(3, 5),
 						s.Radius(kit.RadiusSM),
 						s.Background(s.Transparent),
 						s.BorderWidth(0),
@@ -124,10 +125,10 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 							ui.Dynamic(func() {
 								if state.SectionCollapsed.Get() {
-									icons.Render(icons.ChevronRight, 11)
+									icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 									return
 								}
-								icons.Render(icons.ChevronDown, 11)
+								icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 							})
 						})
 						kit.MicroLabel(t, title, s.SingleLine(true))
@@ -136,43 +137,31 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 				kit.MicroLabel(t, title, s.SingleLine(true))
 			}
 
-			ui.Row().
-				Focusable().
-				Role(ui.RoleButton).
-				Label("Collapse or expand all projects").
-				Tooltip("Collapse or expand all").
-				Style(
-					s.Size(22),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(kit.RadiusSM),
-					s.Background(s.Transparent),
-					s.BorderWidth(0),
-					s.Cursor(s.CursorPointer),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Hover(s.Background(sidebarHoverWash(p)), s.TextColor(kit.Color(p.TextMain))),
-					kit.FocusRingShadow(t),
-					s.NoShrink(true),
-				).
-				OnClick(func() {
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:  t,
+				Label:   "Collapse or expand all projects",
+				Tooltip: "Collapse or expand all",
+				Size:    kit.IconButtonCompact,
+				OnClick: func() {
 					if state.AllProjectsCollapsed() {
 						state.ExpandAllProjects()
 					} else {
 						state.CollapseAllProjects()
 					}
-				}).
-				Children(func() {
+				},
+				Content: func() {
 					ui.Dynamic(func() {
 						if state.AllProjectsCollapsed() {
-							icons.Render(icons.ExpandAll, 12)
+							icons.Render(icons.ExpandAll, 15)
 							return
 						}
-						icons.Render(icons.CollapseAll, 12)
+						icons.Render(icons.CollapseAll, 15)
 					})
-				})
+				},
+			})
 		})
 
-		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 			filterBtn := ui.Row().
 				Focusable().
 				Role(ui.RoleButton).
@@ -188,7 +177,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						fg = kit.AccentFill(p)
 					}
 					return s.Of(
-						s.Size(22),
+						s.Size(kit.IconButtonCompact),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Radius(kit.RadiusSM),
@@ -233,45 +222,33 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					})
 				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 			filterBtn.Children(func() {
-				renderSidebarIcon(iconFilter, 13)
+				renderSidebarIcon(iconFilter, 15)
 			})
 
-			addProjBtn := ui.Row().
-				Focusable().
-				Role(ui.RoleButton).
-				Label("Add project").
-				Tooltip("Add project").
-				Style(
-					s.Size(22),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(kit.RadiusSM),
-					s.Background(s.Transparent),
-					s.BorderWidth(0),
-					s.Cursor(s.CursorPointer),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Hover(s.Background(sidebarHoverWash(p)), s.TextColor(kit.Color(p.TextMain))),
-					kit.FocusRingShadow(t),
-					s.NoShrink(true),
-				).
-				PopoverMenuButton(func(m *ui.Menu) {
-					m.Item("Browse existing folder...").OnClick(func() {
-						state.OpenAddProject("", AddModeBrowse, "")
-					})
-					m.Item("Clone Git repository...").OnClick(func() {
-						state.OpenAddProject("", AddModeClone, "")
-					})
-					m.Item("Create new project...").OnClick(func() {
-						state.OpenAddProject("", AddModeCreate, "")
-					})
-					m.Separator()
-					m.Item("Manage SSH hosts...").OnClick(func() {
-						state.OpenSSHHostDialog()
-					})
-				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
-			addProjBtn.Children(func() {
-				renderSidebarIcon(iconFolderPlus, 13)
+			addProjBtn := kit.IconButton(kit.IconButtonProps{
+				Tokens:  t,
+				Label:   "Add project",
+				Tooltip: "Add project",
+				Size:    kit.IconButtonCompact,
+				Content: func() {
+					renderSidebarIcon(iconFolderPlus, 15)
+				},
 			})
+			addProjBtn.PopoverMenuButton(func(m *ui.Menu) {
+				m.Item("Browse existing folder...").OnClick(func() {
+					state.OpenAddProject("", AddModeBrowse, "")
+				})
+				m.Item("Clone Git repository...").OnClick(func() {
+					state.OpenAddProject("", AddModeClone, "")
+				})
+				m.Item("Create new project...").OnClick(func() {
+					state.OpenAddProject("", AddModeCreate, "")
+				})
+				m.Separator()
+				m.Item("Manage SSH hosts...").OnClick(func() {
+					state.OpenSSHHostDialog()
+				})
+			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 
 			ui.Row().
 				Focusable().
@@ -287,12 +264,12 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						fg = p.TextMain
 					}
 					return s.Of(
-						s.Height(22),
-						s.MinWidth(22),
-						s.Padding(0, 4),
+						s.Height(kit.IconButtonCompact),
+						s.MinWidth(kit.IconButtonCompact),
+						s.Padding(0, 5),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Gap(3),
+						s.Gap(4),
 						s.Radius(kit.RadiusSM),
 						s.Background(bg),
 						s.BorderWidth(0),
@@ -307,11 +284,11 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					state.ActivityOpen.Set(!state.ActivityOpen.Peek())
 				}).
 				Children(func() {
-					renderSidebarIcon(iconBell, 13)
+					renderSidebarIcon(iconBell, 15)
 					ui.Show(func() bool { return state.AttentionCount() > 0 }, func() {
 						ui.Row().Style(
-							s.Padding(0, 4),
-							s.Height(14),
+							s.Padding(0, 5),
+							s.MinHeight(18),
 							s.Radius(kit.RadiusXS),
 							s.Align(s.Center),
 							s.Justify(s.Center),
@@ -320,7 +297,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						).Children(func() {
 							ui.Text(func() string { return strconv.Itoa(state.AttentionCount()) }).Style(
 								kit.MonoMicroAttrs(t, "0"),
-								s.FontSize(10),
+								s.FontSize(kit.MicroFontMinSize),
 								s.FontWeight(s.Semibold),
 								s.TextColor(kit.AccentOnFill(p)),
 							)
@@ -328,30 +305,17 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					})
 				})
 
-			ui.Row().
-				Focusable().
-				Role(ui.RoleButton).
-				Label("New workspace").
-				Tooltip("New workspace").
-				Style(
-					s.Size(22),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(kit.RadiusSM),
-					s.Background(s.Transparent),
-					s.BorderWidth(0),
-					s.Cursor(s.CursorPointer),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Hover(s.Background(sidebarHoverWash(p)), s.TextColor(kit.Color(p.TextMain))),
-					kit.FocusRingShadow(t),
-					s.NoShrink(true),
-				).
-				OnClick(func() {
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:   t,
+				Label:    "New workspace",
+				Tooltip:  "New workspace",
+				Size:     kit.IconButtonCompact,
+				Icon:     icons.Plus,
+				IconSize: 15,
+				OnClick: func() {
 					state.OpenNewWorkspace("", "")
-				}).
-				Children(func() {
-					icons.Render(icons.Plus, 13)
-				})
+				},
+			})
 		})
 	})
 }
@@ -371,7 +335,7 @@ func renderStatusBanners(t kit.Tokens, state *State) {
 			s.BorderColor(kit.Color(p.StatusError).Alpha(0.5)),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Warning, 12)
+				icons.Render(icons.Warning, kit.IconSizeMicro)
 			})
 			ui.Text(state.Error.Get).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -380,18 +344,14 @@ func renderStatusBanners(t kit.Tokens, state *State) {
 				s.Grow(1),
 				s.MinWidth(0),
 			)
-			ui.Row().Focusable().Role(ui.RoleButton).Label("Dismiss error").Style(
-				s.Size(18),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(kit.RadiusSM),
-				s.Cursor(s.CursorPointer),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
-				kit.FocusRing(t),
-				s.NoShrink(true),
-			).OnClick(func() { state.Error.Set("") }).Children(func() {
-				icons.Render(icons.Close, 10)
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:   t,
+				Label:    "Dismiss error",
+				Size:     kit.IconButtonCompact,
+				Icon:     icons.Close,
+				IconSize: kit.IconSizeMicro,
+				HoverBg:  p.Surface3,
+				OnClick:  func() { state.Error.Set("") },
 			})
 		})
 	})
@@ -414,18 +374,14 @@ func renderStatusBanners(t kit.Tokens, state *State) {
 				s.Grow(1),
 				s.MinWidth(0),
 			)
-			ui.Row().Focusable().Role(ui.RoleButton).Label("Dismiss notice").Style(
-				s.Size(18),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(kit.RadiusSM),
-				s.Cursor(s.CursorPointer),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
-				kit.FocusRing(t),
-				s.NoShrink(true),
-			).OnClick(func() { state.Notice.Set("") }).Children(func() {
-				icons.Render(icons.Close, 10)
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:   t,
+				Label:    "Dismiss notice",
+				Size:     kit.IconButtonCompact,
+				Icon:     icons.Close,
+				IconSize: kit.IconSizeMicro,
+				HoverBg:  p.Surface2,
+				OnClick:  func() { state.Notice.Set("") },
 			})
 		})
 	})
@@ -460,9 +416,10 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 				Role(ui.RoleButton).
 				Label("Close activity").
 				Style(
+					s.MinHeight(kit.IconButtonCompact),
 					s.Align(s.Center),
-					s.Gap(3),
-					s.Padding(2, 6),
+					s.Gap(4),
+					s.Padding(4, 8),
 					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
@@ -473,7 +430,7 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 				).
 				OnClick(func() { state.ActivityOpen.Set(false) }).
 				Children(func() {
-					icons.Render(icons.ChevronLeft, 11)
+					icons.Render(icons.ChevronLeft, kit.IconSizeMicro)
 					ui.Text("Back").Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -532,7 +489,7 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 		Children(func() {
 			renderAgentStatusGlyph(t, row)
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				RenderHarnessIcon(row.Agent, 13)
+				RenderHarnessIcon(row.Agent, 15)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -706,7 +663,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 	ui.Box().Style(s.Width(s.Fill), s.Padding(topPad, 6, 1, 6)).Children(func() {
 		ui.Row().Group().PopoverMenu(buildProjectMenu).Style(
 			s.Width(s.Fill),
-			s.Height(28),
+			s.Height(34),
 			s.Align(s.Center),
 			s.Gap(4),
 			s.Padding(0, 4, 0, 6),
@@ -724,7 +681,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.MinWidth(0),
 					s.Height(s.Fill),
 					s.Align(s.Center),
-					s.Gap(7),
+					s.Gap(8),
 					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
@@ -749,7 +706,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 
 			ui.Row().Style(
 				s.Align(s.Center),
-				s.Gap(1),
+				s.Gap(4),
 				s.NoShrink(true),
 				s.Opacity(0),
 				s.GroupHover(s.Opacity(1)),
@@ -763,9 +720,9 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					OnClick(func() { state.ToggleProjectCollapsed(row.ProjectID) }).
 					Children(func() {
 						if row.Collapsed {
-							icons.Render(icons.ChevronRight, 11)
+							icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 						} else {
-							icons.Render(icons.ChevronDown, 11)
+							icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 						}
 					})
 
@@ -776,7 +733,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					Style(compactHoverBtnStyle(t)).
 					PopoverMenuButton(buildProjectMenu, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 				moreBtn.Children(func() {
-					icons.Render(icons.MoreVertical, 12)
+					icons.Render(icons.MoreVertical, 15)
 				})
 
 				ui.Row().
@@ -787,7 +744,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					Style(compactHoverBtnStyle(t)).
 					OnClick(func() { state.OpenNewWorkspace(row.ProjectID, "") }).
 					Children(func() {
-						icons.Render(icons.Plus, 12)
+						icons.Render(icons.Plus, 15)
 					})
 			})
 		})
@@ -885,8 +842,8 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 				}
 				return s.Of(
 					s.Width(s.Fill),
-					s.Padding(5, 8),
-					s.Gap(2),
+					s.Padding(6, 8),
+					s.Gap(3),
 					s.Radius(kit.RadiusSM),
 					s.Background(bg),
 					s.BorderWidth(0),
@@ -916,6 +873,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					}
 					return s.Of(
 						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.FontWeight(weight),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
@@ -924,12 +882,12 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 				}))
 				if row.IsMain {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						renderSidebarIcon(iconHouse, 11)
+						renderSidebarIcon(iconHouse, kit.IconSizeMicro)
 					})
 				}
 				if row.Pinned {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.Pin, 10)
+						icons.Render(icons.Pin, 13)
 					})
 				}
 				ui.Spacer()
@@ -954,7 +912,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Width(s.Fill),
 					s.Align(s.Center),
 					s.Gap(5),
-					s.Padding(0, 0, 0, 22),
+					s.Padding(0, 0, 0, 26),
 				).Children(func() {
 					if row.ShowEnvBadge {
 						renderEnvMeta(t, row.EnvKind, row.EnvLabel)
@@ -962,7 +920,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					if row.ShowEnvBadge && row.Subtitle != "" {
 						ui.Text("\u00b7").Style(
 							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(11),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.TextColor(kit.Color(p.TextHint)),
 							s.NoShrink(true),
 						)
@@ -986,7 +944,7 @@ func renderWorktreeStatusSlot(t kit.Tokens, row Row) {
 	p := t.Palette
 	ui.Row().Style(
 		s.Position(s.Relative),
-		s.Size(16),
+		s.Size(20),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.NoShrink(true),
@@ -994,31 +952,33 @@ func renderWorktreeStatusSlot(t kit.Tokens, row Row) {
 		switch row.Status {
 		case "running":
 			ui.Box().Style(s.TextColor(kit.AccentFill(p))).Children(func() {
-				renderSidebarIcon(iconSpinner, 13)
+				renderSidebarIcon(iconSpinner, 15)
 			})
 		case "needs_approval":
 			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
-				renderSidebarIcon(iconQuestion, 13)
+				renderSidebarIcon(iconQuestion, 15)
 			})
 		case "failed":
 			ui.Box().Style(s.Size(8), s.Radius(4), s.Background(kit.Color(p.StatusError)))
 		default:
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
 				if row.ProjectKind == coreprojects.ProjectKindFolder {
-					icons.Render(icons.Folder, 13)
+					icons.Render(icons.Folder, 15)
 				} else {
-					icons.Render(icons.Git, 13)
+					icons.Render(icons.Git, 15)
 				}
 			})
 		}
 		if row.Unread {
 			ui.Box().IgnoreInput(true).Style(
 				s.Position(s.Absolute),
-				s.Right(0),
-				s.Bottom(0),
-				s.Size(6),
-				s.Radius(3),
+				s.Right(-1),
+				s.Top(0),
+				s.Size(7),
+				s.Radius(3.5),
 				s.Background(kit.AccentFill(p)),
+				s.BorderWidth(1),
+				s.BorderColor(kit.Color(p.Surface1)),
 			)
 		}
 	})
@@ -1034,11 +994,11 @@ func renderEnvMeta(t kit.Tokens, envKind, label string) {
 		switch envKind {
 		case coreprojects.EnvKindWSL:
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				renderSidebarIcon(iconLinux, 11)
+				renderSidebarIcon(iconLinux, 13)
 			})
 		case coreprojects.EnvKindSSH:
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				renderSidebarIcon(iconServer, 11)
+				renderSidebarIcon(iconServer, 13)
 			})
 		}
 		ui.Text(label).Style(
@@ -1094,7 +1054,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 					}
 					return s.Of(
 						s.Width(s.Fill),
-						s.Height(24),
+						s.Height(30),
 						s.Padding(0, 8, 0, 6),
 						s.Align(s.Center),
 						s.Gap(6),
@@ -1116,7 +1076,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 				Children(func() {
 					renderAgentStatusGlyph(t, row)
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						RenderHarnessIcon(row.Agent, 12)
+						RenderHarnessIcon(row.Agent, 15)
 					})
 					ui.Text(row.Title).Style(s.Dynamic(func() s.Attr {
 						active := state.ActiveChatSessionID.Get() == row.SessionID
@@ -1128,7 +1088,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 						}
 						return s.Of(
 							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.FontSize(max(kit.CompactFontSize(t.UIFont)-0.5, kit.MicroFontMinSize)),
 							s.FontWeight(weight),
 							s.TextColor(kit.Color(fg)),
 							s.SingleLine(true),
@@ -1152,8 +1112,8 @@ func renderAgentStatusGlyph(t kit.Tokens, row Row) {
 	p := t.Palette
 	greenFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastNonText)
 	ui.Row().Style(
-		s.Width(16),
-		s.Height(14),
+		s.Width(20),
+		s.Height(18),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Gap(2),
@@ -1162,23 +1122,23 @@ func renderAgentStatusGlyph(t kit.Tokens, row Row) {
 		switch row.Status {
 		case "running":
 			ui.Box().Style(s.TextColor(kit.AccentFill(p))).Children(func() {
-				renderSidebarIcon(iconSpinner, 11)
+				renderSidebarIcon(iconSpinner, kit.IconSizeMicro)
 			})
 		case "needs_approval":
 			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
-				renderSidebarIcon(iconQuestion, 11)
+				renderSidebarIcon(iconQuestion, kit.IconSizeMicro)
 			})
 		case "failed":
-			ui.Box().Style(s.Size(6), s.Radius(3), s.Background(kit.Color(p.StatusError)))
+			ui.Box().Style(s.Size(7), s.Radius(3.5), s.Background(kit.Color(p.StatusError)))
 		case "completed":
 			if row.Unread {
-				ui.Box().Style(s.Size(5), s.Radius(3), s.Background(kit.Color(greenFg)))
+				ui.Box().Style(s.Size(5), s.Radius(2.5), s.Background(kit.Color(greenFg)))
 				ui.Box().Style(s.TextColor(kit.Color(greenFg))).Children(func() {
-					icons.Render(icons.Check, 10)
+					icons.Render(icons.Check, 13)
 				})
 			} else {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub))).Children(func() {
-					icons.Render(icons.Check, 10)
+					icons.Render(icons.Check, 13)
 				})
 			}
 		default:
@@ -1186,7 +1146,7 @@ func renderAgentStatusGlyph(t kit.Tokens, row Row) {
 			if row.Unread {
 				dotColor = kit.AccentFill(p)
 			}
-			ui.Box().Style(s.Size(5), s.Radius(3), s.Background(dotColor))
+			ui.Box().Style(s.Size(6), s.Radius(3), s.Background(dotColor))
 		}
 	})
 }
@@ -1194,7 +1154,7 @@ func renderAgentStatusGlyph(t kit.Tokens, row Row) {
 func compactHoverBtnStyle(t kit.Tokens) s.Attr {
 	p := t.Palette
 	return s.Of(
-		s.Size(20),
+		s.Size(kit.IconButtonCompact),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Radius(kit.RadiusSM),

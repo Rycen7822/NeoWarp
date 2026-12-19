@@ -71,17 +71,18 @@ func SidebarView(props SidebarProps) ui.Element {
 	root.Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(28),
+			s.Height(34),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Padding(0, 0, 0, 2),
-			s.Gap(2),
+			s.Gap(4),
 		).Children(func() {
 			if props.OnCollapse != nil {
 				ui.ButtonBase().Label("Collapse Bots").OnClick(props.OnCollapse).Style(
+					s.MinHeight(26),
 					s.Align(s.Center),
 					s.Gap(4),
-					s.Padding(2, 4),
+					s.Padding(4, 6),
 					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
@@ -90,7 +91,7 @@ func SidebarView(props SidebarProps) ui.Element {
 					s.Cursor(s.CursorPointer),
 				).Children(func() {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.ChevronDown, 11)
+						icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 					})
 					kit.MicroLabel(t, "Bots", s.SingleLine(true)).Label("Bots")
 				})
@@ -139,29 +140,15 @@ func SidebarView(props SidebarProps) ui.Element {
 }
 
 func sidebarIconBtn(t kit.Tokens, label, tooltip, iconName string, onClick func()) {
-	p := t.Palette
-	ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Tooltip(tooltip).
-		Style(
-			s.Size(22),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(kit.RadiusSM),
-			s.Background(s.Transparent),
-			s.BorderWidth(0),
-			s.Cursor(s.CursorPointer),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.Hover(s.Background(botSidebarHoverWash(p)), s.TextColor(kit.Color(p.TextMain))),
-			kit.FocusRingShadow(t),
-			s.NoShrink(true),
-		).
-		OnClick(onClick).
-		Children(func() {
-			icons.Render(iconName, 13)
-		})
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:   t,
+		Label:    label,
+		Tooltip:  tooltip,
+		Size:     kit.IconButtonCompact,
+		Icon:     iconName,
+		IconSize: 15,
+		OnClick:  onClick,
+	})
 }
 
 func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bool, activeChatKey string) {
@@ -183,7 +170,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 	).Children(func() {
 		headerAttrs := []s.Attr{
 			s.Width(s.Fill),
-			s.Height(28),
+			s.Height(34),
 			s.Align(s.Center),
 			s.Gap(5),
 			s.Padding(0, 6),
@@ -196,14 +183,14 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 		}
 		ui.Row().Group().Style(headerAttrs...).Children(func() {
 			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle bot "+bot.Name).Focusable().Style(
-				s.Size(18),
+				s.Size(26),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
 				s.TextColor(kit.Color(p.TextSub)),
-				s.Hover(s.TextColor(kit.Color(p.TextMain))),
+				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
 				kit.FocusRingShadow(t),
 				s.Cursor(s.CursorPointer),
 				s.NoShrink(true),
@@ -213,9 +200,9 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			})
 			toggleBtn.Children(func() {
 				if collapsed {
-					icons.Render(icons.ChevronRight, 11)
+					icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 				} else {
-					icons.Render(icons.ChevronDown, 11)
+					icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 				}
 			})
 
@@ -244,7 +231,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			})
 			nameBtn.Children(func() {
 				ui.Box().Style(
-					s.Size(20),
+					s.Size(24),
 					s.Radius(kit.RadiusSM),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -253,7 +240,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					s.TextColor(kit.Color(p.TextMain)),
 					s.NoShrink(true),
 				).Children(func() {
-					icons.Render(icons.Agent, 12)
+					icons.Render(icons.Agent, kit.IconSizeMicro)
 				})
 				ui.Text(bot.Name).Style(
 					kit.ApplyUIFont(t.UIFont),
@@ -289,7 +276,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			}
 
 			gearBtn := ui.Row().Role(ui.RoleButton).Label("Settings "+bot.Name).Tooltip("Bot settings").Focusable().Style(
-				s.Size(20),
+				s.Size(26),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Radius(kit.RadiusSM),
@@ -297,7 +284,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.BorderWidth(0),
 				s.Cursor(s.CursorPointer),
 				s.TextColor(kit.Color(p.TextSub)),
-				s.Opacity(0.55),
+				s.Opacity(0.75),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
 				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain)), s.Opacity(1)),
@@ -312,7 +299,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				mod.actions().OpenBotHome(bot.ID)
 			})
 			gearBtn.Children(func() {
-				icons.Render(icons.Settings, 12)
+				icons.Render(icons.Settings, 15)
 			})
 		})
 
@@ -377,9 +364,10 @@ func renderBotBranchRow(
 		}
 		row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
 			s.Width(s.Fill),
+			s.MinHeight(30),
 			s.Align(s.Center),
 			s.Gap(6),
-			s.Padding(4, 6),
+			s.Padding(5, 6),
 			s.Radius(kit.RadiusSM),
 			s.Background(rowBg),
 			s.BorderWidth(0),
@@ -394,7 +382,7 @@ func renderBotBranchRow(
 				kit.Badge(kit.BadgeProps{Tokens: t, Text: prefixBadge, Tone: kit.BadgeMuted})
 			} else {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					renderBotChatIcon(12)
+					renderBotChatIcon(kit.IconSizeMicro)
 				})
 			}
 			ui.Text(title).Style(
@@ -424,6 +412,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 	p := t.Palette
 	ui.Row().Role(ui.RoleGroup).Label("Worker "+w.Title).Style(
 		s.Width(s.Fill),
+		s.MinHeight(28),
 		s.Align(s.Center),
 		s.Gap(6),
 		s.Padding(3, 6, 3, 16),
@@ -467,21 +456,16 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 		})
 
 		if w.HasDiff {
-			diffBtn := ui.Row().Role(ui.RoleButton).Label("Diff "+w.Title).Focusable().Style(
-				s.Padding(2, 4),
-				s.Radius(kit.RadiusSM),
-				s.Background(s.Transparent),
-				s.BorderWidth(0),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
-				kit.FocusRingShadow(t),
-			)
-			diffBtn.OnClick(func() {
-				mod.actions().OpenWorkerDiff(botID, w.ID)
-			})
-			diffBtn.Children(func() {
-				icons.Render(icons.GitDiff, 12)
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:   t,
+				Label:    "Diff " + w.Title,
+				Tooltip:  "Open diff",
+				Size:     26,
+				Icon:     icons.GitDiff,
+				IconSize: kit.IconSizeMicro,
+				OnClick: func() {
+					mod.actions().OpenWorkerDiff(botID, w.ID)
+				},
 			})
 		}
 	})
@@ -489,7 +473,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 
 func renderWorkerStateDot(t kit.Tokens, st WorkerState) {
 	p := t.Palette
-	attrs := []s.Attr{s.Size(7), s.Radius(kit.RadiusXS), s.NoShrink(true)}
+	attrs := []s.Attr{s.Size(8), s.Radius(kit.RadiusXS), s.NoShrink(true)}
 	switch st {
 	case WorkerRunning:
 		attrs = append(attrs, s.Background(kit.AccentFill(p)))

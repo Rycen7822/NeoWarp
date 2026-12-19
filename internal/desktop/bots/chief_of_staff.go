@@ -32,7 +32,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 	root.Children(func() {
 		botsPanelHeader(t, func() {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Agent, 14)
+				icons.Render(icons.Agent, kit.IconSizeChrome)
 			})
 			ui.Text("Chief of Staff").Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -46,8 +46,17 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 					props.OnClose()
 				})
 			} else {
-				actionChip(t, "Back", "Close Chief of Staff", chipNeutral, func() {
-					mod.State.ChiefOfStaffOpen.Set(false)
+				kit.Button(kit.ButtonProps{
+					Tokens:   t,
+					Text:     "Back",
+					Label:    "Close Chief of Staff",
+					Icon:     icons.ChevronLeft,
+					IconSize: 15,
+					Variant:  kit.ButtonGhost,
+					Compact:  true,
+					OnClick: func() {
+						mod.State.ChiefOfStaffOpen.Set(false)
+					},
 				})
 			}
 		})

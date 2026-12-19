@@ -49,6 +49,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 	}
 	root := ui.Column().Role(ui.RoleDialog).Label("New bot wizard").Style(
 		s.Width(s.Fill),
+		s.MaxWidth(600),
 		s.MaxHeight(680),
 		s.Padding(18, 20),
 		s.Gap(14),
@@ -147,7 +148,6 @@ func CreationWizardView(props WizardProps) ui.Element {
 						Tokens:   t,
 						Label:    "Wizard agent CLI",
 						Selected: curAgent,
-						Compact:  true,
 						Options:  opts,
 						OnSelect: func(id string) { agentSig.Set(id) },
 					})
@@ -314,7 +314,6 @@ func renderTemplatePicker(
 			Tokens:   t,
 			Label:    "Starter template",
 			Selected: curID,
-			Compact:  true,
 			Options:  tplOpts,
 			OnSelect: func(id string) {
 				selectedTpl.Set(id)
@@ -348,9 +347,10 @@ func renderTemplatePicker(
 					checked := selectedSkills.Has(skill.Name)
 					row := ui.Row().Role(ui.RoleToggleButton).Label(skill.Name).Focusable().Style(
 						s.Width(s.Fill),
+						s.MinHeight(32),
 						s.Align(s.Center),
 						s.Gap(8),
-						s.Padding(5, 8),
+						s.Padding(6, 8),
 						s.Radius(kit.RadiusSM),
 						s.Background(s.Transparent),
 						s.BorderWidth(0),
@@ -369,8 +369,8 @@ func renderTemplatePicker(
 							boxBorder = boxBg
 						}
 						ui.Box().Style(
-							s.Size(15),
-							s.Radius(kit.RadiusXS),
+							s.Size(18),
+							s.Radius(kit.RadiusSM),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Background(boxBg),
@@ -380,7 +380,7 @@ func renderTemplatePicker(
 							s.NoShrink(true),
 						).Children(func() {
 							if checked {
-								icons.Render(icons.Check, 10)
+								icons.Render(icons.Check, 13)
 							}
 						})
 						ui.Text(skill.Name).Style(
@@ -416,7 +416,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.File, 14)
+					icons.Render(icons.File, kit.IconSizeControl)
 				})
 				ui.Text("Import an existing bot configuration").Style(
 					kit.ApplyUIFont(t.UIFont),
@@ -448,7 +448,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: plan.SourceKind, Tone: kit.BadgeAccent})
 			ui.Text(plan.ProposedName).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 			ui.Spacer()
-			actionChip(t, "Use name", "Use imported bot name", chipNeutral, func() {
+			actionButton(t, "Use name", "Use imported bot name", chipNeutral, func() {
 				nameSig.Set(plan.ProposedName)
 			})
 		})
@@ -513,11 +513,11 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 		}
 		if kick.ErrorText != "" {
 			renderWizardErrorBanner(t, kick.ErrorText)
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				actionChip(t, "Retry", "Retry bot kickoff", chipPrimary, func() {
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				actionButton(t, "Retry", "Retry bot kickoff", chipPrimary, func() {
 					mod.actions().RetryKickoff(kick.BotID)
 				})
-				actionChip(t, "Close", "Dismiss kickoff error", chipNeutral, func() {
+				actionButton(t, "Close", "Dismiss kickoff error", chipNeutral, func() {
 					mod.State.Kickoff.Set(KickoffState{})
 					mod.State.WizardOpen.Set(false)
 				})
@@ -541,7 +541,7 @@ func renderWizardErrorBanner(t kit.Tokens, msg string) {
 		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Error, 14)
+			icons.Render(icons.Error, kit.IconSizeControl)
 		})
 		ui.Text(msg).Style(
 			kit.ApplyUIFont(t.UIFont),

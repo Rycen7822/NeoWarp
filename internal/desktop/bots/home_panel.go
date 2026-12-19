@@ -68,24 +68,7 @@ func renderPanelCloseButton(t kit.Tokens, onClose func()) {
 	if onClose == nil {
 		return
 	}
-	p := t.Palette
-	btn := ui.Row().Role(ui.RoleButton).Label("Close panel").Tooltip("Close panel").Focusable().Style(
-		s.Size(26),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(kit.RadiusSM),
-		s.Background(s.Transparent),
-		s.BorderWidth(0),
-		s.Cursor(s.CursorPointer),
-		s.TextColor(kit.Color(p.TextSub)),
-		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
-		kit.FocusRingShadow(t),
-		s.NoShrink(true),
-	)
-	btn.OnClick(onClose)
-	btn.Children(func() {
-		icons.Render(icons.Close, 13)
-	})
+	kit.CloseButton(t, "Close panel", kit.IconButtonStandard, onClose)
 }
 
 func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
@@ -184,7 +167,7 @@ func monoSummaryAttrs(t kit.Tokens, text string) s.Attr {
 }
 
 func botsInputAttrs(t kit.Tokens, font s.Attr, bg s.Color, padY float32) []s.Attr {
-	return kit.InputAttrs(t, font, s.Background(bg), s.Padding(padY, 8))
+	return kit.InputAttrs(t, font, s.Background(bg), s.Padding(padY, 10))
 }
 
 func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
@@ -202,7 +185,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 
 	botsPanelHeader(t, func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Agent, 14)
+			icons.Render(icons.Agent, kit.IconSizeChrome)
 		})
 		ui.Text(botName).Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -218,7 +201,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 			Text:     "Settings",
 			Label:    "Open bot settings",
 			Icon:     icons.Settings,
-			IconSize: 12,
+			IconSize: 15,
 			Variant:  kit.ButtonGhost,
 			Compact:  true,
 			OnClick: func() {
@@ -271,7 +254,7 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 		if len(fold.Visible) == 0 {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(2, 0)).Children(func() {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Check, 13)
+					icons.Render(icons.Check, kit.IconSizeMicro)
 				})
 				ui.Text("Nothing waiting on you.").Style(
 					kit.ApplyUIFont(t.UIFont),
@@ -294,7 +277,9 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 			linkFg := theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Raw.Background, theme.MinContrastText)
 			btn := ui.Row().Role(ui.RoleButton).Label(btnText).Focusable().Style(
 				s.AlignSelf(s.Start),
-				s.Padding(4, 8),
+				s.MinHeight(28),
+				s.Align(s.Center),
+				s.Padding(5, 8),
 				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
@@ -382,16 +367,16 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 			})
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			if row.Approval && row.ApprovalID != "" {
-				actionChip(t, "Allow once", "Allow "+row.Key, chipPrimary, func() {
+				actionButton(t, "Allow once", "Allow "+row.Key, chipPrimary, func() {
 					mod.actions().ApproveNeed(row.BotID, row.ApprovalID)
 				})
-				actionChip(t, "Deny", "Deny "+row.Key, chipDanger, func() {
+				actionButton(t, "Deny", "Deny "+row.Key, chipDanger, func() {
 					mod.actions().DenyNeed(row.BotID, row.ApprovalID)
 				})
 			}
-			actionChip(t, "Open", "Open need "+row.Key, chipNeutral, func() {
+			actionButton(t, "Open", "Open need "+row.Key, chipNeutral, func() {
 				if row.ItemID != "" {
 					mod.State.ActiveItemID.Set(row.ItemID)
 				}
@@ -430,20 +415,20 @@ func renderSkillProposalDetail(t kit.Tokens, mod *Module, row NeedRow) {
 		})
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		if row.ProposalDiff != "" {
 			diffLbl := "Show diff"
 			if expanded {
 				diffLbl = "Hide diff"
 			}
-			actionChip(t, diffLbl, "Toggle proposal diff "+row.ProposalID, chipNeutral, func() {
+			actionButton(t, diffLbl, "Toggle proposal diff "+row.ProposalID, chipNeutral, func() {
 				mod.State.ExpandedProposals.Toggle(row.ProposalID)
 			})
 		}
-		actionChip(t, "Approve", "Approve skill "+row.ProposalID, chipPrimary, func() {
+		actionButton(t, "Approve", "Approve skill "+row.ProposalID, chipPrimary, func() {
 			mod.actions().ApproveSkillProposal(row.BotID, row.ProposalID)
 		})
-		actionChip(t, "Reject", "Reject skill "+row.ProposalID, chipDanger, func() {
+		actionButton(t, "Reject", "Reject skill "+row.ProposalID, chipDanger, func() {
 			mod.actions().RejectSkillProposal(row.BotID, row.ProposalID)
 		})
 	})
@@ -540,7 +525,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 			Text:     "Back",
 			Label:    "Back to bot home",
 			Icon:     icons.ChevronLeft,
-			IconSize: 12,
+			IconSize: 15,
 			Variant:  kit.ButtonGhost,
 			Compact:  true,
 			OnClick: func() {
@@ -629,7 +614,7 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			kit.MicroLabel(t, "Up Next")
 			ui.Spacer()
-			actionChip(t, "Look now", "Trigger look around", chipNeutral, func() {
+			actionButton(t, "Look now", "Trigger look around", chipNeutral, func() {
 				mod.State.Notice.Set("Running look-around scan...")
 				mod.actions().TriggerLookNow(botID)
 			})
@@ -660,11 +645,11 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 						s.TextColor(kit.Color(p.TextSub)),
 					)
 				}
-				ui.Row().Style(s.Gap(6)).Children(func() {
-					actionChip(t, "Start", "Start suggestion "+sug.ID, chipPrimary, func() {
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					actionButton(t, "Start", "Start suggestion "+sug.ID, chipPrimary, func() {
 						mod.actions().StartUpNext(botID, sug.ID)
 					})
-					actionChip(t, "Dismiss", "Dismiss suggestion "+sug.ID, chipNeutral, func() {
+					actionButton(t, "Dismiss", "Dismiss suggestion "+sug.ID, chipNeutral, func() {
 						mod.actions().DismissUpNext(botID, sug.ID)
 					})
 				})
@@ -713,7 +698,7 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 					if au.Paused {
 						kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeMuted})
 					}
-					actionChip(t, "Run now", "Run automation "+au.ID, chipNeutral, func() {
+					actionButton(t, "Run now", "Run automation "+au.ID, chipNeutral, func() {
 						mod.actions().RunAutomationNow(botID, au.ID)
 					})
 				})

@@ -35,7 +35,6 @@ func dlgChip(t kit.Tokens, label, accessLabel string, variant dlgChipVariant, on
 		Text:    label,
 		Label:   accessLabel,
 		Variant: v,
-		Compact: true,
 		OnClick: onClick,
 	})
 }
@@ -92,7 +91,7 @@ func dlgErrorBanner(t kit.Tokens, msg string) {
 		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Error, 14)
+			icons.Render(icons.Error, kit.IconSizeControl)
 		})
 		ui.Text(msg).Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -296,7 +295,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 			if len(crumbs) == 0 {
 				return
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(2)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(4)).Children(func() {
 				for idx, c := range crumbs {
 					crumb := c
 					if idx > 1 {
@@ -305,8 +304,11 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 							s.TextColor(kit.Color(p.TextHint)),
 						)
 					}
-					btn := ui.Box().Role(ui.RoleButton).Label("Breadcrumb "+crumb.Path).Focusable().Style(
-						s.Padding(2, 5),
+					btn := ui.Row().Role(ui.RoleButton).Label("Breadcrumb "+crumb.Path).Focusable().Style(
+						s.MinHeight(kit.IconButtonCompact),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Padding(4, 8),
 						s.Radius(kit.RadiusSM),
 						s.Background(s.Transparent),
 						s.Cursor(s.CursorPointer),
@@ -340,7 +342,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.MaxHeight(180),
+				s.MaxHeight(240),
 				s.Overflow(s.Scroll),
 				s.Gap(2),
 				s.Padding(4),
@@ -424,8 +426,9 @@ func renderRemoteDirRow(t kit.Tokens, name, accessLabel string, onClick func()) 
 	p := t.Palette
 	row := ui.Row().Role(ui.RoleButton).Label(accessLabel).Focusable().Style(
 		s.Width(s.Fill),
+		s.MinHeight(32),
 		s.Align(s.Center),
-		s.Gap(6),
+		s.Gap(8),
 		s.Padding(5, 8),
 		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
@@ -436,7 +439,7 @@ func renderRemoteDirRow(t kit.Tokens, name, accessLabel string, onClick func()) 
 	).OnClick(onClick)
 	row.Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Folder, 14)
+			icons.Render(icons.Folder, kit.IconSizeControl)
 		})
 		ui.Text(name).Style(
 			kit.ApplyUIFont(t.UIFont),

@@ -125,7 +125,7 @@ func loadAvatarBitmap(filePath string) *ui.Bitmap {
 	if err != nil {
 		return nil
 	}
-	bmp, err := ui.DecodeBitmapScaled(data, 32)
+	bmp, err := ui.DecodeBitmapScaled(data, 48)
 	if err != nil {
 		return nil
 	}
@@ -149,19 +149,19 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 	if kind == coreprojects.IconKindImage {
 		if bmp := loadAvatarBitmap(val); bmp != nil {
 			return ui.Box().Style(
-				s.Size(18),
+				s.Size(22),
 				s.Radius(kit.RadiusSM),
 				s.Overflow(s.Clip),
 				s.NoShrink(true),
 			).Children(func() {
-				ui.Image(bmp).Style(s.Size(18), s.Radius(kit.RadiusSM))
+				ui.Image(bmp).Style(s.Size(22), s.Radius(kit.RadiusSM))
 			})
 		}
 	}
 
 	if kind == coreprojects.IconKindEmoji && val != "" {
 		return ui.Row().Style(
-			s.Size(18),
+			s.Size(22),
 			s.Radius(kit.RadiusSM),
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -170,7 +170,7 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 		).Children(func() {
 			ui.Text(val).Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(11),
+				s.FontSize(kit.IconSizeMicro),
 				s.NoWrap(true),
 			)
 		})
@@ -178,7 +178,7 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 
 	if kind == coreprojects.IconKindLucide {
 		return ui.Row().Style(
-			s.Size(18),
+			s.Size(22),
 			s.Radius(kit.RadiusSM),
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -186,7 +186,7 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 			s.TextColor(ink),
 			s.NoShrink(true),
 		).Children(func() {
-			renderLucideProjectIcon(val, 11)
+			renderLucideProjectIcon(val, kit.IconSizeMicro)
 		})
 	}
 
@@ -197,12 +197,8 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 	if runes := []rune(letters); len(runes) > 2 {
 		letters = string(runes[:2])
 	}
-	fontSz := float32(9.5)
-	if len([]rune(letters)) == 1 {
-		fontSz = 10.5
-	}
 	return ui.Row().Style(
-		s.Size(18),
+		s.Size(22),
 		s.Radius(kit.RadiusSM),
 		s.Align(s.Center),
 		s.Justify(s.Center),
@@ -211,7 +207,7 @@ func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeCo
 	).Children(func() {
 		ui.Text(letters).Style(
 			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(fontSz),
+			s.FontSize(kit.MicroFontMinSize),
 			s.FontWeight(s.Bold),
 			s.TextColor(ink),
 			s.NoWrap(true),

@@ -57,7 +57,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 	p := t.Palette
 
 	ui.DialogBase(st.NewWorkspaceOpen, func(backdrop, panel ui.Element) {
-		dlgStyleBackdropAndPanel(t, backdrop, panel, "New Workspace", 640)
+		dlgStyleBackdropAndPanel(t, backdrop, panel, "New Workspace", 700)
 
 		initSnap := st.Catalog.Peek()
 		initProjID := strings.TrimSpace(st.NewWorkspaceProjectID.Peek())
@@ -258,7 +258,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 								Text:     "Add",
 								Label:    "Add project from workspace composer",
 								Icon:     icons.Plus,
-								IconSize: 11,
+								IconSize: kit.IconSizeMicro,
 								Variant:  kit.ButtonGhost,
 								Compact:  true,
 								OnClick:  func() { st.OpenAddProject(curEnvID, AddModeBrowse, "") },
@@ -312,7 +312,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 								Text:     "SSH",
 								Label:    "Add SSH host from workspace composer",
 								Icon:     icons.Plus,
-								IconSize: 11,
+								IconSize: kit.IconSizeMicro,
 								Variant:  kit.ButtonGhost,
 								Compact:  true,
 								OnClick:  func() { st.OpenSSHHostDialog() },
@@ -363,7 +363,6 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 								Text:    "Bind existing folder",
 								Label:   "Bind existing folder on environment",
 								Variant: kit.ButtonSecondary,
-								Compact: true,
 								OnClick: func() { st.OpenAddProject(curEnvID, AddModeBrowse, selProj.ID) },
 							})
 							kit.Button(kit.ButtonProps{
@@ -371,7 +370,6 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 								Text:    "Clone repository",
 								Label:   "Clone project to environment",
 								Variant: kit.ButtonGhost,
-								Compact: true,
 								OnClick: func() { st.OpenAddProject(curEnvID, AddModeClone, selProj.ID) },
 							})
 						})
@@ -532,7 +530,6 @@ func renderWorkspacePathSection(
 				Tokens:   t,
 				Label:    "Workspace git mode",
 				Selected: curMode,
-				Compact:  true,
 				Options: []kit.SegmentedOption{
 					{ID: coreprojects.WorkspaceModeNewWorktree, Label: "New worktree", A11y: "Workspace mode " + coreprojects.WorkspaceModeNewWorktree},
 					{ID: coreprojects.WorkspaceModeUseMain, Label: "Main checkout", A11y: "Workspace mode " + coreprojects.WorkspaceModeUseMain},
@@ -610,7 +607,7 @@ func renderWorkspacePathSection(
 						Text:     "Custom branch name",
 						Label:    "Toggle branch override",
 						Icon:     icon,
-						IconSize: 11,
+						IconSize: kit.IconSizeMicro,
 						Variant:  kit.ButtonGhost,
 						Compact:  true,
 						OnClick:  func() { advancedOpenSig.Set(!advancedOpenSig.Peek()) },
@@ -659,7 +656,6 @@ func renderWorkspaceHarnessSection(
 				Tokens:   t,
 				Label:    "Workspace agent",
 				Selected: curHarness,
-				Compact:  true,
 				Options:  opts,
 				OnSelect: func(id string) {
 					harnessSig.Set(id)
@@ -688,7 +684,6 @@ func renderWorkspaceHarnessSection(
 					Tokens:   t,
 					Label:    "Launch interface",
 					Selected: curSurface,
-					Compact:  true,
 					Options: []kit.SegmentedOption{
 						{ID: LaunchSurfaceChat, Label: "Native Chat", A11y: "Launch Native Chat"},
 						{ID: LaunchSurfaceTerminal, Label: "Terminal CLI", A11y: "Launch Terminal CLI"},
@@ -772,7 +767,6 @@ func renderWorkspaceHarnessSection(
 					Tokens:   t,
 					Label:    "Workspace permissions",
 					Selected: curPerm,
-					Compact:  true,
 					Options:  permOpts,
 					OnSelect: func(id string) { permSig.Set(id) },
 				})
@@ -795,7 +789,6 @@ func renderWorkspaceHarnessSection(
 					Tokens:   t,
 					Label:    "Workspace reasoning effort",
 					Selected: curEff,
-					Compact:  true,
 					Options:  effOpts,
 					OnSelect: func(id string) { effortSig.Set(id) },
 				})
@@ -812,7 +805,7 @@ func renderLoadingFieldShell(t kit.Tokens, text string) {
 	}
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Height(32),
+		s.Height(kit.ControlHeight),
 		s.Align(s.Center),
 		s.Padding(0, 10),
 		s.Radius(kit.RadiusMD),

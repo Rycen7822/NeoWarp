@@ -861,19 +861,33 @@ func chipTone(primary bool) chipVariant {
 	return chipNeutral
 }
 
-func actionChip(t kit.Tokens, label, accessLabel string, variant chipVariant, onClick func()) ui.Element {
-	v := kit.ButtonSecondary
+func chipButtonVariant(variant chipVariant) kit.ButtonVariant {
 	switch variant {
 	case chipPrimary:
-		v = kit.ButtonPrimary
+		return kit.ButtonPrimary
 	case chipDanger:
-		v = kit.ButtonDanger
+		return kit.ButtonDanger
+	default:
+		return kit.ButtonSecondary
 	}
+}
+
+func actionButton(t kit.Tokens, label, accessLabel string, variant chipVariant, onClick func()) ui.Element {
 	return kit.Button(kit.ButtonProps{
 		Tokens:  t,
 		Text:    label,
 		Label:   accessLabel,
-		Variant: v,
+		Variant: chipButtonVariant(variant),
+		OnClick: onClick,
+	})
+}
+
+func actionChip(t kit.Tokens, label, accessLabel string, variant chipVariant, onClick func()) ui.Element {
+	return kit.Button(kit.ButtonProps{
+		Tokens:  t,
+		Text:    label,
+		Label:   accessLabel,
+		Variant: chipButtonVariant(variant),
 		Compact: true,
 		OnClick: onClick,
 	})

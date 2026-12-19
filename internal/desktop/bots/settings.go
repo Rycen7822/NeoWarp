@@ -77,7 +77,7 @@ func SettingsView(props SettingsProps) ui.Element {
 						Text:     "Back",
 						Label:    "Back from bot settings",
 						Icon:     icons.ChevronLeft,
-						IconSize: 12,
+						IconSize: 15,
 						Variant:  kit.ButtonGhost,
 						Compact:  true,
 						OnClick: func() {
@@ -91,7 +91,7 @@ func SettingsView(props SettingsProps) ui.Element {
 						Text:     "Back",
 						Label:    "Back to bot home",
 						Icon:     icons.ChevronLeft,
-						IconSize: 12,
+						IconSize: 15,
 						Variant:  kit.ButtonGhost,
 						Compact:  true,
 						OnClick: func() {
@@ -324,16 +324,16 @@ func settingsToggleRow(
 			if desc != "" {
 				ui.Text(desc).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 10)),
+					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			}
 		})
 		ui.Row().Style(
-			s.Width(34),
-			s.Height(18),
+			s.Width(40),
+			s.Height(22),
 			s.NoShrink(true),
-			s.Radius(9),
+			s.Radius(11),
 			s.Padding(2),
 			s.Align(s.Center),
 			s.Justify(thumbAlign),
@@ -342,9 +342,9 @@ func settingsToggleRow(
 			s.BorderColor(trackBorder),
 		).Children(func() {
 			ui.Box().Style(
-				s.Width(12),
-				s.Height(12),
-				s.Radius(6),
+				s.Width(16),
+				s.Height(16),
+				s.Radius(8),
 				s.Background(thumbBg),
 				s.BorderWidth(sep),
 				s.BorderColor(thumbBorder),
@@ -465,7 +465,7 @@ func renderSettingsRootPage(
 			if data.Paused {
 				pauseLbl = "Resume bot"
 			}
-			actionChip(t, pauseLbl, "Toggle pause bot", chipNeutral, func() {
+			actionButton(t, pauseLbl, "Toggle pause bot", chipNeutral, func() {
 				rollback.apply(mod, "pause", func(next *BotSettingsData) {
 					next.Paused = !next.Paused
 				}, func(next BotSettingsData) {
@@ -474,15 +474,15 @@ func renderSettingsRootPage(
 			})
 			ui.Spacer()
 			ui.Show(confirmDelete, func() {
-				actionChip(t, "Confirm delete", "Confirm delete bot", chipDanger, func() {
+				actionButton(t, "Confirm delete", "Confirm delete bot", chipDanger, func() {
 					confirmDelete.Set(false)
 					mod.actions().DeleteBot(data.BotID)
 				})
-				actionChip(t, "Cancel", "Cancel delete bot", chipNeutral, func() {
+				actionButton(t, "Cancel", "Cancel delete bot", chipNeutral, func() {
 					confirmDelete.Set(false)
 				})
 			}, func() {
-				actionChip(t, "Delete bot", "Delete bot", chipDanger, func() {
+				actionButton(t, "Delete bot", "Delete bot", chipDanger, func() {
 					confirmDelete.Set(true)
 				})
 			})
@@ -515,7 +515,6 @@ func renderSettingsAgentPage(
 				Tokens:   t,
 				Label:    "Bot agent CLI",
 				Selected: data.Agent,
-				Compact:  true,
 				Options:  opts,
 				OnSelect: func(choice string) {
 					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
@@ -532,13 +531,13 @@ func renderSettingsAgentPage(
 			)
 			ui.Text("Leave blank to use the selected CLI's default model.").Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 10)),
+				s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionChip(t, "Save model", "Save bot model", chipPrimary, func() {
+			actionButton(t, "Save model", "Save bot model", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.Model = strings.TrimSpace(modelSig.Peek())
 					modelSig.Set(next.Model)
@@ -562,7 +561,6 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 				Tokens:   t,
 				Label:    "Bot permission mode",
 				Selected: data.PermissionMode,
-				Compact:  true,
 				Options:  permOpts,
 				OnSelect: func(m string) {
 					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
@@ -599,7 +597,7 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 			s.BorderWidth(0),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Warning, 13)
+				icons.Render(icons.Warning, kit.IconSizeControl)
 			})
 			ui.Text("Human questions and Level L3 actions always require explicit owner approval.").Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -639,7 +637,7 @@ func renderSettingsCLIHomesPage(
 		field("Pi (PI_CODING_AGENT_DIR)", "Pi agent dir override", "Default Pi dir", piSig)
 		field("Antigravity (--gemini-dir)", "Gemini dir override", "Default Antigravity dir", gemSig)
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionChip(t, "Save overrides", "Save CLI home overrides", chipPrimary, func() {
+			actionButton(t, "Save overrides", "Save CLI home overrides", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.CodexHome = strings.TrimSpace(codexSig.Peek())
 					next.PiAgentDir = strings.TrimSpace(piSig.Peek())
@@ -665,11 +663,11 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 			ui.TextArea(soulSig).Lines(6, 14).Label("Soul editor").Style(
-				botsInputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), kit.Color(p.Surface1), 8)...,
+				botsInputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), kit.Color(p.Surface1), 7)...,
 			)
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionChip(t, "Save Soul", "Save soul text", chipPrimary, func() {
+			actionButton(t, "Save Soul", "Save soul text", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.SoulText = soulSig.Peek()
 				})
@@ -687,7 +685,7 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			kit.MicroLabel(t, "MEMORY.md")
 			ui.Box().Style(
 				s.Width(s.Fill),
-				s.MaxHeight(180),
+				s.MaxHeight(250),
 				s.Overflow(s.Scroll),
 				s.Padding(12, 14),
 				s.Radius(kit.RadiusMD),
@@ -820,11 +818,11 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 					}
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
 					if strings.EqualFold(tool.AuthKind, "oauth") {
-						actionChip(t, "Connect", "Connect OAuth "+tool.ID, chipPrimary, func() {
+						actionButton(t, "Connect", "Connect OAuth "+tool.ID, chipPrimary, func() {
 							mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
 						})
 					}
-					actionChip(t, "Remove", "Remove tool "+tool.ID, chipDanger, func() {
+					actionButton(t, "Remove", "Remove tool "+tool.ID, chipDanger, func() {
 						mod.actions().RemoveTool(data.BotID, tool.ID)
 					})
 				})
@@ -933,7 +931,7 @@ func settingsRow(t kit.Tokens, title, value string, isLast bool, onClick func())
 			)
 		}
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.ChevronRight, 12)
+			icons.Render(icons.ChevronRight, 15)
 		})
 	})
 	if !isLast {

@@ -401,7 +401,7 @@ func (sh *Shell) renderNewBotWizardOverlay(tokens kit.Tokens) {
 				)
 				panel.Style(
 					s.Width(s.Fill),
-					s.MaxWidth(540),
+					s.MaxWidth(600),
 					s.MaxHeight(680),
 					s.Background(s.Transparent),
 				)

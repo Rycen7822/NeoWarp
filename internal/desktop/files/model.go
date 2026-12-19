@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	DefaultRowHeightDIP float32 = 24
+	DefaultRowHeightDIP float32 = 30
 	// DefaultOverscanRows is the number of rows materialized beyond each viewport edge.
 	DefaultOverscanRows = 4
 )

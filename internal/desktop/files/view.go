@@ -14,9 +14,9 @@ import (
 
 const (
 	treeIndentDIP   float32 = 16
-	chevronSizeDIP  float32 = 12
-	fileIconSizeDIP float32 = 14
-	rustRowHeight   float32 = 26
+	chevronSizeDIP  float32 = 14
+	fileIconSizeDIP float32 = 16
+	rustRowHeight   float32 = DefaultRowHeightDIP
 )
 
 type PanelProps struct {
@@ -60,7 +60,7 @@ func Panel(props PanelProps) ui.Element {
 
 	gapS := float32(r.ControlRadius)
 	gapM := float32(r.PanelRadius)
-	glyphSize := float32(r.IconGlyphSize)
+	glyphSize := kit.IconSizeControl
 
 	root := ui.Column().Role(ui.RoleRegion).Label(title).Style(
 		s.Width(s.Fill),
@@ -136,33 +136,38 @@ func Panel(props PanelProps) ui.Element {
 				}
 				chevSVG, _ := icons.Lookup(icons.ChevronDown)
 				folderSVG, _ := icons.Lookup(icons.Folder)
-				ui.Row().Role(ui.RoleTreeItem).Label(rootName).Style(
+				ui.Box().Style(
 					s.Width(s.Fill),
-					s.Height(rowH),
 					s.NoShrink(true),
-					s.Align(s.Center),
-					s.Gap(gapS+2),
-					s.Margin(gapM, gapM, 2, gapM),
-					s.Padding(0, gapM+2),
-					s.Radius(kit.RadiusSM),
-					s.Background(bg),
-					s.BorderWidth(0),
-					s.Hover(s.Background(hoverBg)),
-					s.Cursor(s.CursorPointer),
-				).OnClick(func() {
-					model.Select("")
-				}).Children(func() {
-					renderRowIcon(chevSVG, chevronSizeDIP, p.TextSub)
-					renderRowIcon(folderSVG, fileIconSizeDIP, CategoryIconColor(p, CategoryFolder, p.Surface1))
-					ui.Text(rootName).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(t.UIFont.Size),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.SingleLine(true),
-						s.Grow(1),
-						s.MinWidth(0),
-					)
+					s.Padding(gapM, gapM, 2, gapM),
+				).Children(func() {
+					ui.Row().Role(ui.RoleTreeItem).Label(rootName).Style(
+						s.Width(s.Fill),
+						s.Height(rowH),
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Gap(gapS+2),
+						s.Padding(0, gapM+2),
+						s.Radius(kit.RadiusSM),
+						s.Background(bg),
+						s.BorderWidth(0),
+						s.Hover(s.Background(hoverBg)),
+						s.Cursor(s.CursorPointer),
+					).OnClick(func() {
+						model.Select("")
+					}).Children(func() {
+						renderRowIcon(chevSVG, chevronSizeDIP, p.TextSub)
+						renderRowIcon(folderSVG, fileIconSizeDIP, CategoryIconColor(p, CategoryFolder, p.Surface1))
+						ui.Text(rootName).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(t.UIFont.Size),
+							s.FontWeight(s.Semibold),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.SingleLine(true),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+					})
 				})
 				return struct{}{}
 			})

@@ -219,7 +219,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 						} else {
 							ui.Column().Style(
 								s.Width(s.Fill),
-								s.MaxHeight(180),
+								s.MaxHeight(240),
 								s.Overflow(s.Scroll),
 								s.Gap(6),
 							).Children(func() {

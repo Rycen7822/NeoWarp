@@ -157,7 +157,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 						Text:     "SSH hosts",
 						Label:    "Open SSH hosts dialog",
 						Icon:     icons.Plus,
-						IconSize: 12,
+						IconSize: kit.IconSizeMicro,
 						Variant:  kit.ButtonGhost,
 						Compact:  true,
 						OnClick:  func() { st.OpenSSHHostDialog() },
@@ -461,12 +461,12 @@ func renderAddProjectBrowseForm(
 					in.AutoFocus()
 				}
 				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Label:   "Browse project folder",
-					Tooltip: "Choose folder",
-					Icon:    icons.FolderOpen,
-					Variant: kit.ButtonSecondary,
-					Compact: true,
+					Tokens:   t,
+					Label:    "Browse project folder",
+					Tooltip:  "Choose folder",
+					Icon:     icons.FolderOpen,
+					IconSize: kit.IconSizeControl,
+					Variant:  kit.ButtonSecondary,
 					OnClick: func() {
 						if props.Actions.PickFolder == nil {
 							errSig.Set("Folder picker is unavailable.")
@@ -502,7 +502,6 @@ func renderAddProjectBrowseForm(
 					Text:    "Inspect",
 					Label:   "Inspect project directory",
 					Variant: kit.ButtonSecondary,
-					Compact: true,
 					OnClick: func() { runInspect(curEnv.ID, pathSig.Peek()) },
 				})
 			})
