@@ -61,6 +61,11 @@ func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 		Warning,
 		Error,
 		Refresh,
+		ProviderCodex,
+		ProviderClaude,
+		ProviderPi,
+		ProviderHermes,
+		Pin,
 	}
 
 	for _, name := range required {

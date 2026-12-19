@@ -150,40 +150,42 @@ func buildTestPDF(title, author string, pageTexts []string) ([]byte, string) {
 }
 
 func TestNoHardcodedRGBOrWebViewInADEHost(t *testing.T) {
-	data, err := os.ReadFile("ade_host.go")
-	if err != nil {
-		t.Fatalf("read ade_host.go: %v", err)
-	}
-	src := string(data)
 	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{3,8}\b`)
-	if m := hexRe.FindString(src); m != "" {
-		t.Fatalf("ade_host.go contains hardcoded hex color literal %q", m)
-	}
-	for _, forbidden := range []string{".Hex(", "s.RGB(", "style.RGB(", "s.RGBA(", "style.RGBA(", "theme.RGB("} {
-		if strings.Contains(src, forbidden) {
-			t.Fatalf("ade_host.go contains forbidden color constructor %q", forbidden)
+	for _, filename := range []string{"ade_host.go", "ade_daemon.go"} {
+		data, err := os.ReadFile(filename)
+		if err != nil {
+			t.Fatalf("read %s: %v", filename, err)
 		}
-	}
-
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "ade_host.go", data, 0)
-	if err != nil {
-		t.Fatalf("parse ade_host.go: %v", err)
-	}
-	for _, imp := range file.Imports {
-		p := strings.Trim(imp.Path.Value, `"`)
-		if strings.Contains(strings.ToLower(p), "webview") || strings.Contains(strings.ToLower(p), "webkit") {
-			t.Fatalf("ade_host.go imports forbidden webview package %q", p)
+		src := string(data)
+		if m := hexRe.FindString(src); m != "" {
+			t.Fatalf("%s contains hardcoded hex color literal %q", filename, m)
 		}
-	}
-	ast.Inspect(file, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok {
-			if sel.Sel.Name == "WebView" || sel.Sel.Name == "NewWebView" {
-				t.Fatalf("ade_host.go references forbidden selector .%s", sel.Sel.Name)
+		for _, forbidden := range []string{".Hex(", "s.RGB(", "style.RGB(", "s.RGBA(", "style.RGBA(", "theme.RGB("} {
+			if strings.Contains(src, forbidden) {
+				t.Fatalf("%s contains forbidden color constructor %q", filename, forbidden)
 			}
 		}
-		return true
-	})
+
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, filename, data, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", filename, err)
+		}
+		for _, imp := range file.Imports {
+			p := strings.Trim(imp.Path.Value, `"`)
+			if strings.Contains(strings.ToLower(p), "webview") || strings.Contains(strings.ToLower(p), "webkit") {
+				t.Fatalf("%s imports forbidden webview package %q", filename, p)
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if sel.Sel.Name == "WebView" || sel.Sel.Name == "NewWebView" {
+					t.Fatalf("%s references forbidden selector .%s", filename, sel.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
 }
 
 func TestBasicTerminalStartupZeroOverhead(t *testing.T) {
@@ -659,7 +661,7 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 }
 
 func TestDeclarativeHostRejectedChartUpdatesLeaveStateUntouched(t *testing.T) {
-	dh := NewDeclarativeHost(kit.Tokens{}, declarative.HostCallbacks{})
+	dh := declarative.NewDeclarativeHost(kit.Tokens{}, declarative.HostCallbacks{})
 	tt := ui.NewTester(func() {
 		dh.View(nil)
 	}, 960, 640)

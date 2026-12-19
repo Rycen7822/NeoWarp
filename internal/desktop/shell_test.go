@@ -18,6 +18,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/review"
+	settingsui "github.com/Rycen7822/NeoWarp/internal/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/toolbelt"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
@@ -94,18 +95,18 @@ func TestDefaultTerminalOptionsAndCampbellTheme(t *testing.T) {
 		t.Fatalf("terminal foreground mismatch: got %+v", opts.Theme.Foreground)
 	}
 
-	uiTheme := CampbellUITheme()
+	uiTheme := theme.ToUITheme(pal)
 	if uiTheme.Background != theme.ToStyleColor(pal.Raw.Background.Solid()) ||
 		uiTheme.Text != theme.ToStyleColor(pal.TextMain) ||
 		uiTheme.Accent != theme.ToStyleColor(pal.Raw.Accent.Solid()) {
-		t.Fatalf("CampbellUITheme mismatch: bg=%+v fg=%+v accent=%+v",
+		t.Fatalf("ToUITheme mismatch: bg=%+v fg=%+v accent=%+v",
 			uiTheme.Background, uiTheme.Text, uiTheme.Accent)
 	}
 
-	edTheme := CampbellEditorTheme(uiTheme)
+	edTheme := theme.ToEditorTheme(pal, uiTheme)
 	if edTheme.Background != theme.ToStyleColor(pal.Raw.Background.Solid()) ||
 		edTheme.Cursor != theme.ToStyleColor(pal.Raw.EffectiveCursor().Solid()) {
-		t.Fatalf("CampbellEditorTheme mismatch: bg=%+v cursor=%+v", edTheme.Background, edTheme.Cursor)
+		t.Fatalf("ToEditorTheme mismatch: bg=%+v cursor=%+v", edTheme.Background, edTheme.Cursor)
 	}
 }
 
@@ -858,16 +859,16 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	for _, sec := range []settingsSection{
-		sectionAppearance,
-		sectionCode,
-		sectionFeatures,
-		sectionKeybindings,
-		sectionADE,
-		sectionPrivacy,
-		sectionAbout,
+	for _, sec := range []settingsui.Section{
+		settingsui.SectionAppearance,
+		settingsui.SectionCode,
+		settingsui.SectionFeatures,
+		settingsui.SectionKeybindings,
+		settingsui.SectionADE,
+		settingsui.SectionPrivacy,
+		settingsui.SectionAbout,
 	} {
-		sh.settingsSec.Set(sec)
+		sh.settingsState.Section.Set(sec)
 		tt.Frame()
 	}
 	assertReactiveClean(t, tt)
@@ -922,16 +923,16 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	if len(monoFonts) == 0 || len(allFonts) < len(monoFonts) {
 		t.Fatalf("unexpected font lists: mono=%d all=%d", len(monoFonts), len(allFonts))
 	}
-	filtered := filterFontOptions([]string{"Cascadia Mono", "Consolas", "Hack", "JetBrains Mono"}, "co")
+	filtered := settingsui.FilterFontOptions([]string{"Cascadia Mono", "Consolas", "Hack", "JetBrains Mono"}, "co")
 	if len(filtered) != 1 || filtered[0] != "Consolas" {
-		t.Fatalf("filterFontOptions('co') = %v, want [Consolas]", filtered)
+		t.Fatalf("FilterFontOptions('co') = %v, want [Consolas]", filtered)
 	}
-	filteredSub := filterFontOptions([]string{"Cascadia Mono", "Monospace", "JetBrains Mono"}, "mono")
+	filteredSub := settingsui.FilterFontOptions([]string{"Cascadia Mono", "Monospace", "JetBrains Mono"}, "mono")
 	if len(filteredSub) != 3 || filteredSub[0] != "Monospace" {
-		t.Fatalf("filterFontOptions('mono') prefix ranking failed: %v", filteredSub)
+		t.Fatalf("FilterFontOptions('mono') prefix ranking failed: %v", filteredSub)
 	}
 
-	sh.settingsSec.Set(sectionAppearance)
+	sh.settingsState.Section.Set(settingsui.SectionAppearance)
 	tt.Frame()
 	if err := tt.Click("Interface language selector"); err != nil {
 		t.Fatalf("open language dropdown: %v", err)
@@ -959,7 +960,7 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 	}
 
 	tt.Scroll(ui.Point{X: 800, Y: 400}, 0, 420)
-	beforeY := sh.settingsScroll.Y()
+	beforeY := sh.settingsState.Scroll.Y()
 	if beforeY < 200 {
 		t.Fatalf("settingsScroll.Y() after wheel scroll = %v, want >= 200", beforeY)
 	}
@@ -967,12 +968,12 @@ func TestShellExpandedSettingsSectionsRuntimeAndKeybindings(t *testing.T) {
 		t.Fatalf("click Open new windows with custom size while scrolled: %v", err)
 	}
 	tt.Frame()
-	if afterY := sh.settingsScroll.Y(); afterY != beforeY {
+	if afterY := sh.settingsState.Scroll.Y(); afterY != beforeY {
 		t.Fatalf("settingsScroll.Y() after clicking toggle = %v, want %v (jumped to top)", afterY, beforeY)
 	}
-	sh.selectSettingsSection(sectionFeatures)
+	sh.settingsState.SelectSection(settingsui.SectionFeatures)
 	tt.Frame()
-	if switchedY := sh.settingsScroll.Y(); switchedY != 0 {
+	if switchedY := sh.settingsState.Scroll.Y(); switchedY != 0 {
 		t.Fatalf("settingsScroll.Y() after section switch = %v, want 0", switchedY)
 	}
 	sh.setGraphicsBackend(config.GraphicsBackendD3D11WARP)
@@ -1203,7 +1204,7 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 	}
 
 	sh.OpenSettings()
-	sh.selectSettingsSection(sectionADE)
+	sh.settingsState.SelectSection(settingsui.SectionADE)
 	tt.Frame()
 	if !tt.HasText("Native Chat") || !tt.HasText("Bots Plugin") {
 		t.Fatal("expected Native Chat and Bots Plugin headings in Settings > ADE & Plugins")

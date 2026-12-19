@@ -16,11 +16,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 )
 
-var (
-	shellTermBackMu sync.Mutex
-	shellTermBack   = make(map[*Shell]map[string]*paneTermBackController)
-)
-
 type paneTermBackController struct {
 	sh     *Shell
 	sess   *chatui.SessionState
@@ -568,56 +563,52 @@ func firstNonEmptyString(vals ...string) string {
 }
 
 func (sh *Shell) setPaneTermBack(paneID string, ctrl *paneTermBackController) *paneTermBackController {
-	shellTermBackMu.Lock()
-	defer shellTermBackMu.Unlock()
-	m := shellTermBack[sh]
-	if m == nil {
-		m = make(map[string]*paneTermBackController)
-		shellTermBack[sh] = m
+	sh.termBackMu.Lock()
+	defer sh.termBackMu.Unlock()
+	if sh.termBack == nil {
+		sh.termBack = make(map[string]*paneTermBackController)
 	}
-	prev := m[paneID]
-	m[paneID] = ctrl
+	prev := sh.termBack[paneID]
+	sh.termBack[paneID] = ctrl
 	return prev
 }
 
 func (sh *Shell) paneTermBackFor(paneID string) *paneTermBackController {
-	shellTermBackMu.Lock()
-	defer shellTermBackMu.Unlock()
-	if m := shellTermBack[sh]; m != nil {
-		return m[paneID]
+	sh.termBackMu.Lock()
+	defer sh.termBackMu.Unlock()
+	if sh.termBack != nil {
+		return sh.termBack[paneID]
 	}
 	return nil
 }
 
 func (sh *Shell) takePaneTermBack(paneID string) *paneTermBackController {
-	shellTermBackMu.Lock()
-	defer shellTermBackMu.Unlock()
-	m := shellTermBack[sh]
-	if m == nil {
+	sh.termBackMu.Lock()
+	defer sh.termBackMu.Unlock()
+	if sh.termBack == nil {
 		return nil
 	}
-	ctrl := m[paneID]
-	delete(m, paneID)
-	if len(m) == 0 {
-		delete(shellTermBack, sh)
+	ctrl := sh.termBack[paneID]
+	delete(sh.termBack, paneID)
+	if len(sh.termBack) == 0 {
+		sh.termBack = nil
 	}
 	return ctrl
 }
 
 func (sh *Shell) takeAllPaneTermBack() []*paneTermBackController {
-	shellTermBackMu.Lock()
-	defer shellTermBackMu.Unlock()
-	m := shellTermBack[sh]
-	if len(m) == 0 {
-		delete(shellTermBack, sh)
+	sh.termBackMu.Lock()
+	defer sh.termBackMu.Unlock()
+	if len(sh.termBack) == 0 {
+		sh.termBack = nil
 		return nil
 	}
-	out := make([]*paneTermBackController, 0, len(m))
-	for _, ctrl := range m {
+	out := make([]*paneTermBackController, 0, len(sh.termBack))
+	for _, ctrl := range sh.termBack {
 		if ctrl != nil {
 			out = append(out, ctrl)
 		}
 	}
-	delete(shellTermBack, sh)
+	sh.termBack = nil
 	return out
 }

@@ -1,4 +1,4 @@
-package desktop
+package settings
 
 import (
 	"strings"
@@ -9,17 +9,17 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-type settingsSelectOption struct {
+type selectOption struct {
 	value string
 	label string
 }
 
-func renderSettingsSelect(
+func renderSelect(
 	tokens kit.Tokens,
 	label string,
 	width float32,
 	currentVal string,
-	options []settingsSelectOption,
+	options []selectOption,
 	onChange func(string),
 ) {
 	p := tokens.Palette
@@ -65,7 +65,7 @@ func renderSettingsSelect(
 	})
 
 	sel.Popup(func(panel ui.Element) {
-		styleSettingsPopupPanel(panel, tokens, width)
+		stylePopupPanel(panel, tokens, width)
 		for _, opt := range options {
 			ov := opt.value
 			ol := opt.label
@@ -74,15 +74,15 @@ func renderSettingsSelect(
 					onChange(ov)
 				}
 			}).Style(
-				settingsPopupItemStyle(tokens, s.Focused(s.Background(kit.Color(p.Surface2)))),
+				popupItemStyle(tokens, s.Focused(s.Background(kit.Color(p.Surface2)))),
 			).Children(func() {
-				renderSettingsPopupItemContent(tokens, ol, ov == currentVal)
+				renderPopupItemContent(tokens, ol, ov == currentVal)
 			})
 		}
 	})
 }
 
-func styleSettingsPopupPanel(panel ui.Element, tokens kit.Tokens, width float32) {
+func stylePopupPanel(panel ui.Element, tokens kit.Tokens, width float32) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	panel.Style(
@@ -99,7 +99,7 @@ func styleSettingsPopupPanel(panel ui.Element, tokens kit.Tokens, width float32)
 	)
 }
 
-func settingsPopupItemStyle(tokens kit.Tokens, activeAttr s.Attr) s.Attr {
+func popupItemStyle(tokens kit.Tokens, activeAttr s.Attr) s.Attr {
 	p := tokens.Palette
 	return s.Of(
 		s.Width(s.Fill),
@@ -114,7 +114,7 @@ func settingsPopupItemStyle(tokens kit.Tokens, activeAttr s.Attr) s.Attr {
 	)
 }
 
-func renderSettingsPopupItemContent(tokens kit.Tokens, label string, selected bool) {
+func renderPopupItemContent(tokens kit.Tokens, label string, selected bool) {
 	p := tokens.Palette
 	check := ""
 	if selected {
@@ -133,7 +133,7 @@ func renderSettingsPopupItemContent(tokens kit.Tokens, label string, selected bo
 	)
 }
 
-func renderSettingsFontCombobox(
+func renderFontCombobox(
 	tokens kit.Tokens,
 	label string,
 	emptyLabel string,
@@ -180,9 +180,9 @@ func renderSettingsFontCombobox(
 			}
 		})
 		cb.Popup(func(panel ui.Element) {
-			styleSettingsPopupPanel(panel, tokens, width)
+			stylePopupPanel(panel, tokens, width)
 			matches := func() []string {
-				return filterFontOptions(optionsFn(), cb.Filter())
+				return FilterFontOptions(optionsFn(), cb.Filter())
 			}
 			ui.For(matches, func(v string) string { return v }, func(opt string) {
 				val := opt
@@ -191,9 +191,9 @@ func renderSettingsFontCombobox(
 						onChange(val)
 					}
 				}).Style(
-					settingsPopupItemStyle(tokens, s.Checked(s.Background(kit.Color(p.Surface2)))),
+					popupItemStyle(tokens, s.Checked(s.Background(kit.Color(p.Surface2)))),
 				).Children(func() {
-					renderSettingsPopupItemContent(tokens, val, val == currentDisplay)
+					renderPopupItemContent(tokens, val, val == currentDisplay)
 				})
 			})
 			cb.Empty(func() {
@@ -218,7 +218,9 @@ func renderSettingsFontCombobox(
 	})
 }
 
-func filterFontOptions(all []string, rawQuery string) []string {
+// FilterFontOptions filters font family names by query, ranking prefix matches
+// ahead of substring matches.
+func FilterFontOptions(all []string, rawQuery string) []string {
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	if q == "" {
 		return all
@@ -235,7 +237,7 @@ func filterFontOptions(all []string, rawQuery string) []string {
 	return append(prefix, substr...)
 }
 
-func renderSettingsCheckbox(tokens kit.Tokens, label string, checked bool, onClick func()) {
+func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func()) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	rad := float32(r.ControlRadius)

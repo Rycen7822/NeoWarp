@@ -44,6 +44,11 @@ const (
 	Swap            = "swap"
 	Minus           = "minus"
 	SidebarClose    = "sidebar-close"
+	ProviderCodex   = "provider-codex"
+	ProviderClaude  = "provider-claude"
+	ProviderPi      = "provider-pi"
+	ProviderHermes  = "provider-hermes"
+	Pin             = "pin"
 	StrokeWidthPX   = 1.5
 	GridSizePX      = 16
 	ViewBox         = "0 0 16 16"
@@ -267,6 +272,31 @@ var canonicalSVGs = map[string]string{
 	),
 
 	Minus: linearSVG(`<path d="M3.25 8H12.75"/>`),
+
+	ProviderCodex: linearSVG(
+		`<polygon points="8,1.75 13.4,4.88 13.4,11.12 8,14.25 2.6,11.12 2.6,4.88"/>` +
+			`<circle cx="8" cy="8" r="2.25"/>`,
+	),
+
+	ProviderClaude: linearSVG(
+		`<path d="M8 2V14"/><path d="M2 8H14"/>` +
+			`<path d="M3.75 3.75L12.25 12.25"/><path d="M12.25 3.75L3.75 12.25"/>`,
+	),
+
+	ProviderPi: linearSVG(
+		`<path d="M3 4.25H13"/><path d="M5.75 4.25V12.5"/>` +
+			`<path d="M10.25 4.25V11C10.25 12 11 12.5 12 12.5"/>`,
+	),
+
+	ProviderHermes: linearSVG(
+		`<path d="M3.5 3V13"/><path d="M12.5 3V13"/>` +
+			`<path d="M3.5 8H12.5"/><path d="M5.75 5.25L8 3.25L10.25 5.25"/>`,
+	),
+
+	Pin: linearSVG(
+		`<path d="M6 2.5H10L9.25 6.5L11.75 8.5V10H4.25V8.5L6.75 6.5L6 2.5Z"/>` +
+			`<path d="M8 10V14"/>`,
+	),
 }
 
 var iconAliases = map[string]string{

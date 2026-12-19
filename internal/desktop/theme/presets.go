@@ -1,6 +1,9 @@
 package theme
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	DarkThemeID     = "dark"
@@ -162,6 +165,21 @@ func ResolveBuiltin(id string) *ResolvedTheme {
 	}
 	fallback, _ := LookupBuiltin(FallbackThemeID)
 	return NewTheme(fallback)
+}
+
+// Resolve loads a custom solid theme file when customPath is non-empty, or
+// resolves a built-in theme by id. On custom theme import error, it returns
+// the built-in fallback alongside a warning and the underlying error.
+func Resolve(id, customPath string) (*ResolvedTheme, []string, error) {
+	if trimmed := strings.TrimSpace(customPath); trimmed != "" {
+		res, err := ImportThemeFile(trimmed)
+		if err == nil {
+			return NewTheme(res.Input), res.Warnings, nil
+		}
+		fallback := ResolveBuiltin(id)
+		return fallback, []string{fmt.Sprintf("theme import fallback: %v", err)}, err
+	}
+	return ResolveBuiltin(id), nil, nil
 }
 
 func normalizeThemeID(id string) string {

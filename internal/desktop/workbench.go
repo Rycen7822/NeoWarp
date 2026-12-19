@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/files"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -410,7 +411,7 @@ func (sh *Shell) OpenResearchWorkbench() *research.WorkbenchState {
 	return rwb
 }
 
-func (sh *Shell) OpenDeclarativePane() *DeclarativeHost {
+func (sh *Shell) OpenDeclarativePane() *declarative.DeclarativeHost {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return nil
 	}
@@ -673,7 +674,7 @@ func (sh *Shell) renderProjectsPanel(tokens kit.Tokens) {
 			}
 		},
 		OnNewSession: func() {
-			sh.settingsActive.Set(false)
+			sh.settingsState.Active.Set(false)
 			_, _ = sh.NewTab(context.Background())
 			sh.focusActiveTerminal()
 		},

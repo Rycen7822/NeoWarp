@@ -1,6 +1,11 @@
-package desktop
+package settings
 
-import "testing"
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
 
 func TestBuildExternalURLOpenSpecValidation(t *testing.T) {
 	validCases := []struct {
@@ -32,9 +37,9 @@ func TestBuildExternalURLOpenSpecValidation(t *testing.T) {
 
 	for _, tc := range validCases {
 		t.Run("valid/"+tc.name, func(t *testing.T) {
-			spec, err := buildExternalURLOpenSpec("linux", tc.rawURL)
+			spec, err := BuildExternalURLOpenSpec("linux", tc.rawURL)
 			if err != nil {
-				t.Fatalf("buildExternalURLOpenSpec(%q) unexpected err: %v", tc.rawURL, err)
+				t.Fatalf("BuildExternalURLOpenSpec(%q) unexpected err: %v", tc.rawURL, err)
 			}
 			if spec.Command != "xdg-open" || spec.Target != tc.wantTarget {
 				t.Fatalf("unexpected spec: %+v, want target %q", spec, tc.wantTarget)
@@ -65,10 +70,39 @@ func TestBuildExternalURLOpenSpecValidation(t *testing.T) {
 
 	for _, tc := range invalidCases {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {
-			spec, err := buildExternalURLOpenSpec("linux", tc.rawURL)
+			spec, err := BuildExternalURLOpenSpec("linux", tc.rawURL)
 			if err == nil {
-				t.Fatalf("buildExternalURLOpenSpec(%q) succeeded (%+v), want error", tc.rawURL, spec)
+				t.Fatalf("BuildExternalURLOpenSpec(%q) succeeded (%+v), want error", tc.rawURL, spec)
 			}
 		})
+	}
+}
+
+func TestNoHardcodedRGBHexInSettings(t *testing.T) {
+	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}\b`)
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read internal/desktop/settings dir: %v", err)
+	}
+	scanned := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		scanned++
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if m := hexRe.Find(data); m != nil {
+			t.Fatalf("%s contains hardcoded RGB hex literal %q; must derive via internal/desktop/theme", name, m)
+		}
+	}
+	if scanned == 0 {
+		t.Fatal("expected at least one non-test .go file in internal/desktop/settings")
 	}
 }

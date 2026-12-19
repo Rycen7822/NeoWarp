@@ -1,4 +1,4 @@
-package desktop
+package settings
 
 import (
 	"fmt"
@@ -17,7 +17,7 @@ type keybindingDescriptor struct {
 	zh     string
 }
 
-var settingsKeybindingOrder = []keybindingDescriptor{
+var keybindingOrder = []keybindingDescriptor{
 	{action: config.ActionNewTab, en: "New tab", zh: "新建标签页"},
 	{action: config.ActionCloseTab, en: "Close tab", zh: "关闭标签页"},
 	{action: config.ActionUndoCloseTab, en: "Reopen closed tab", zh: "重新打开已关闭标签页"},
@@ -32,16 +32,24 @@ var settingsKeybindingOrder = []keybindingDescriptor{
 	{action: config.ActionSettings, en: "Open Settings", zh: "打开设置"},
 }
 
-func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
+func shortcutFromKeymap(km *config.Keymap, action string) string {
+	if km == nil {
+		return ""
+	}
+	if kb, ok := km.BindingFor(action); ok {
+		return kb.Chord
+	}
+	return ""
+}
+
+func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
 	rad := float32(r.ControlRadius)
 	iconSz := float32(r.IconGlyphSize)
 
-	sh.mu.RLock()
-	km := sh.keymap
-	sh.mu.RUnlock()
+	km := v.host.Snapshot().Keymap
 
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -49,11 +57,11 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 		s.Justify(s.SpaceBetween),
 		s.Margin(4, 0, 8, 0),
 	).Children(func() {
-		renderSettingsHeading(tokens, sh.st("Configure keyboard shortcuts", "配置快捷键"))
-		sh.renderSettingsChoice(tokens, sh.st("Reset all", "全部重置"), false, func() {
-			sh.settingsKBEditAction.Set("")
-			sh.settingsKBEditErr.Set("")
-			sh.ResetAllKeybindings()
+		renderHeading(tokens, v.st("Configure keyboard shortcuts", "配置快捷键"))
+		renderChoice(tokens, v.st("Reset all", "全部重置"), false, func() {
+			v.state.KBEditAction.Set("")
+			v.state.KBEditErr.Set("")
+			v.host.ResetAllKeybindings()
 		})
 	})
 
@@ -72,8 +80,8 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Search, iconSz)
 		})
-		ui.TextInput(sh.settingsKBSearch).
-			Placeholder(sh.st(`Search by name or by keys (ex. "ctrl d")`, `按命令名或按键搜索（例如 "ctrl d"）`)).
+		ui.TextInput(v.state.KBSearch).
+			Placeholder(v.st(`Search by name or by keys (ex. "ctrl d")`, `按命令名或按键搜索（例如 "ctrl d"）`)).
 			Label("Search keyboard shortcuts").
 			Style(
 				s.Grow(1),
@@ -85,7 +93,10 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 			)
 	})
 
-	conflicts := km.Conflicts()
+	var conflicts []config.KeybindingConflict
+	if km != nil {
+		conflicts = km.Conflicts()
+	}
 	conflictActions := make(map[string]bool)
 	for _, c := range conflicts {
 		for _, act := range c.Actions {
@@ -94,7 +105,7 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 	}
 	if len(conflicts) > 0 {
 		msg := fmt.Sprintf(
-			sh.st("%d shortcut conflict(s) detected.", "检测到 %d 处快捷键冲突。"),
+			v.st("%d shortcut conflict(s) detected.", "检测到 %d 处快捷键冲突。"),
 			len(conflicts),
 		)
 		ui.Row().Style(
@@ -114,9 +125,9 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 	}
 
 	ui.Dynamic(func() {
-		q := strings.ToLower(strings.TrimSpace(sh.settingsKBSearch.Get()))
-		editing := sh.settingsKBEditAction.Get()
-		editErr := sh.settingsKBEditErr.Get()
+		q := strings.ToLower(strings.TrimSpace(v.state.KBSearch.Get()))
+		editing := v.state.KBEditAction.Get()
+		editErr := v.state.KBEditErr.Get()
 		ui.Untrack(func() struct{} {
 			ui.Column().Style(
 				s.Width(s.Fill),
@@ -125,9 +136,9 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 				s.BorderColor(kit.Color(p.Outline)),
 				s.Background(kit.Color(p.Surface1)),
 			).Children(func() {
-				for _, desc := range settingsKeybindingOrder {
-					chord := sh.shortcutFor(desc.action)
-					display := sh.st(desc.en, desc.zh)
+				for _, desc := range keybindingOrder {
+					chord := shortcutFromKeymap(km, desc.action)
+					display := v.st(desc.en, desc.zh)
 					if q != "" &&
 						!strings.Contains(strings.ToLower(desc.en), q) &&
 						!strings.Contains(strings.ToLower(desc.zh), q) &&
@@ -160,7 +171,7 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 									s.NoWrap(true),
 								)
 								if hasConflict {
-									ui.Text(sh.st(
+									ui.Text(v.st(
 										"This shortcut conflicts with another keybind",
 										"该快捷键与其他快捷键冲突",
 									)).Style(
@@ -174,7 +185,7 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 								badgeText := curChord
 								if badgeText == "" {
-									badgeText = sh.st("Unbound", "未绑定")
+									badgeText = v.st("Unbound", "未绑定")
 								}
 								tone := kit.BadgeMuted
 								if hasConflict {
@@ -186,10 +197,10 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 									Tone:   tone,
 								})
 								if !isEditing {
-									sh.renderSettingsChoice(tokens, sh.st("Edit", "编辑"), false, func() {
-										sh.settingsKBEditErr.Set("")
-										sh.settingsKBEditInput.Set(curChord)
-										sh.settingsKBEditAction.Set(act)
+									renderChoice(tokens, v.st("Edit", "编辑"), false, func() {
+										v.state.KBEditErr.Set("")
+										v.state.KBEditInput.Set(curChord)
+										v.state.KBEditAction.Set(act)
 									})
 								}
 							})
@@ -197,12 +208,12 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 
 						if isEditing {
 							finishEdit := func() {
-								sh.settingsKBEditErr.Set("")
-								sh.settingsKBEditAction.Set("")
+								v.state.KBEditErr.Set("")
+								v.state.KBEditAction.Set("")
 							}
 							applyEdit := func(chord string) {
-								if err := sh.UpdateKeybinding(act, chord); err != nil {
-									sh.settingsKBEditErr.Set(err.Error())
+								if err := v.host.UpdateKeybinding(act, chord); err != nil {
+									v.state.KBEditErr.Set(err.Error())
 									return
 								}
 								finishEdit()
@@ -214,8 +225,8 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 								s.Background(kit.Color(p.Surface2)),
 							).Children(func() {
 								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-									ui.TextInput(sh.settingsKBEditInput).
-										Placeholder(sh.st("e.g. Ctrl+Shift+T", "例如 Ctrl+Shift+T")).
+									ui.TextInput(v.state.KBEditInput).
+										Placeholder(v.st("e.g. Ctrl+Shift+T", "例如 Ctrl+Shift+T")).
 										Label("Edit shortcut "+act).
 										Style(
 											s.Grow(1),
@@ -229,20 +240,20 @@ func (sh *Shell) renderSettingsKeybindingsSection(tokens kit.Tokens) {
 											s.BorderColor(kit.Color(p.Outline)),
 											s.TextColor(kit.Color(p.TextMain)),
 										)
-									sh.renderSettingsChoice(tokens, sh.st("Save", "保存"), true, func() {
-										applyEdit(sh.settingsKBEditInput.Peek())
+									renderChoice(tokens, v.st("Save", "保存"), true, func() {
+										applyEdit(v.state.KBEditInput.Peek())
 									})
-									sh.renderSettingsChoice(tokens, sh.st("Clear", "解绑"), false, func() {
+									renderChoice(tokens, v.st("Clear", "解绑"), false, func() {
 										applyEdit("")
 									})
-									sh.renderSettingsChoice(tokens, sh.st("Default", "默认"), false, func() {
-										sh.ResetKeybinding(act)
+									renderChoice(tokens, v.st("Default", "默认"), false, func() {
+										v.host.ResetKeybinding(act)
 										finishEdit()
 									})
-									sh.renderSettingsChoice(tokens, sh.st("Cancel", "取消"), false, finishEdit)
+									renderChoice(tokens, v.st("Cancel", "取消"), false, finishEdit)
 								})
 								if editErr != "" {
-									renderSettingsErrorText(tokens, editErr)
+									renderErrorText(tokens, editErr)
 								}
 							})
 						}

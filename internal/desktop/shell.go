@@ -23,6 +23,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/pdf"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
+	settingsui "github.com/Rycen7822/NeoWarp/internal/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
@@ -164,41 +165,24 @@ type Shell struct {
 	chromeRev    *ui.Signal[uint64]
 	uiZoomSig    *ui.Signal[float32]
 
-	findState                  *kit.FindBarState
-	paletteState               *kit.CommandPaletteState
-	focusTerm                  func()
-	newMenuOpen                *ui.Signal[bool]
-	settingsOpen               *ui.Signal[bool]
-	settingsActive             *ui.Signal[bool]
-	settingsSec                *ui.Signal[settingsSection]
-	settingsSearch             *ui.Signal[string]
-	settingsCodeExpanded       *ui.Signal[bool]
-	settingsKBSearch           *ui.Signal[string]
-	settingsKBEditAction       *ui.Signal[string]
-	settingsKBEditInput        *ui.Signal[string]
-	settingsKBEditErr          *ui.Signal[string]
-	settingsThemePathInput     *ui.Signal[string]
-	settingsThemeErr           *ui.Signal[string]
-	settingsCustomShellInput   *ui.Signal[string]
-	settingsCustomCWDInput     *ui.Signal[string]
-	settingsSecretNameInput    *ui.Signal[string]
-	settingsSecretPatternInput *ui.Signal[string]
-	settingsSecretErr          *ui.Signal[string]
-	settingsAboutCopied        *ui.Signal[bool]
-	settingsShowAllTermFonts   *ui.Signal[bool]
-	settingsGraphicsChanged    *ui.Signal[bool]
-	settingsScroll             *ui.ScrollState
-	confirmCloseOpen           *ui.Signal[bool]
-	gitDiffRev                 *ui.Signal[uint64]
-	activeCWD                  *ui.Signal[string]
-	chatTabs                   *ui.Signal[[]chatTabEntry]
-	activeChatTab              *ui.Signal[string]
-	splitChatID                string
-	botsEnabledSig             *ui.Signal[bool]
-	botsRev                    *ui.Signal[uint64]
-	chatSeq                    atomic.Uint64
-	paneCovers                 map[string]*chatui.SessionState
-	uiCtx                      kit.ContextBinder
+	findState        *kit.FindBarState
+	paletteState     *kit.CommandPaletteState
+	focusTerm        func()
+	newMenuOpen      *ui.Signal[bool]
+	settingsState    *settingsui.State
+	confirmCloseOpen *ui.Signal[bool]
+	gitDiffRev       *ui.Signal[uint64]
+	activeCWD        *ui.Signal[string]
+	chatTabs         *ui.Signal[[]chatTabEntry]
+	activeChatTab    *ui.Signal[string]
+	splitChatID      string
+	botsEnabledSig   *ui.Signal[bool]
+	botsRev          *ui.Signal[uint64]
+	chatSeq          atomic.Uint64
+	paneCovers       map[string]*chatui.SessionState
+	termBackMu       sync.Mutex
+	termBack         map[string]*paneTermBackController
+	uiCtx            kit.ContextBinder
 
 	win          *mygo.Window
 	lifeCtx      context.Context
@@ -302,43 +286,24 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			Editable: false,
 			Theme:    tb.editorTheme,
 		},
-		inspectorURI:               "internal/desktop/shell.go",
-		mode:                       ui.NewSignal(mode),
-		inspector:                  ui.NewSignal(PaneEditor),
-		splitPercent:               ui.NewSignal(defaultSplitPercent),
-		tabsRev:                    ui.NewSignal[uint64](0),
-		chromeRev:                  ui.NewSignal[uint64](0),
-		uiZoomSig:                  ui.NewSignal(settings.UIZoomFactor()),
-		findState:                  kit.NewFindBarState(),
-		paletteState:               kit.NewCommandPaletteState(),
-		newMenuOpen:                ui.NewSignal(false),
-		settingsOpen:               ui.NewSignal(false),
-		settingsActive:             ui.NewSignal(false),
-		settingsSec:                ui.NewSignal(sectionAppearance),
-		settingsSearch:             ui.NewSignal(""),
-		settingsCodeExpanded:       ui.NewSignal(true),
-		settingsKBSearch:           ui.NewSignal(""),
-		settingsKBEditAction:       ui.NewSignal(""),
-		settingsKBEditInput:        ui.NewSignal(""),
-		settingsKBEditErr:          ui.NewSignal(""),
-		settingsThemePathInput:     ui.NewSignal(settings.Theme.CustomPath),
-		settingsThemeErr:           ui.NewSignal(""),
-		settingsCustomShellInput:   ui.NewSignal(settings.CustomShellPath),
-		settingsCustomCWDInput:     ui.NewSignal(settings.CustomWorkingDir),
-		settingsSecretNameInput:    ui.NewSignal(""),
-		settingsSecretPatternInput: ui.NewSignal(""),
-		settingsSecretErr:          ui.NewSignal(""),
-		settingsAboutCopied:        ui.NewSignal(false),
-		settingsShowAllTermFonts:   ui.NewSignal(false),
-		settingsGraphicsChanged:    ui.NewSignal(false),
-		settingsScroll:             ui.NewScrollState(),
-		confirmCloseOpen:           ui.NewSignal(false),
-		gitDiffRev:                 ui.NewSignal[uint64](0),
-		activeCWD:                  ui.NewSignal(initialDir),
-		chatTabs:                   ui.NewSignalFunc[[]chatTabEntry](nil, nil),
-		activeChatTab:              ui.NewSignal(""),
-		botsEnabledSig:             ui.NewSignal(settings.BotsEnabled),
-		botsRev:                    ui.NewSignal[uint64](0),
+		inspectorURI:     "internal/desktop/shell.go",
+		mode:             ui.NewSignal(mode),
+		inspector:        ui.NewSignal(PaneEditor),
+		splitPercent:     ui.NewSignal(defaultSplitPercent),
+		tabsRev:          ui.NewSignal[uint64](0),
+		chromeRev:        ui.NewSignal[uint64](0),
+		uiZoomSig:        ui.NewSignal(settings.UIZoomFactor()),
+		findState:        kit.NewFindBarState(),
+		paletteState:     kit.NewCommandPaletteState(),
+		newMenuOpen:      ui.NewSignal(false),
+		settingsState:    settingsui.NewState(settings),
+		confirmCloseOpen: ui.NewSignal(false),
+		gitDiffRev:       ui.NewSignal[uint64](0),
+		activeCWD:        ui.NewSignal(initialDir),
+		chatTabs:         ui.NewSignalFunc[[]chatTabEntry](nil, nil),
+		activeChatTab:    ui.NewSignal(""),
+		botsEnabledSig:   ui.NewSignal(settings.BotsEnabled),
+		botsRev:          ui.NewSignal[uint64](0),
 	}
 
 	if err := sh.initWorkbench(ctx); err != nil {
@@ -876,6 +841,13 @@ func (sh *Shell) Settings() config.Settings {
 
 func (sh *Shell) Translator() *i18n.Translator { return sh.tr }
 
+func (sh *Shell) st(en, zh string) string {
+	if sh.tr != nil && sh.tr.Locale() == config.LocaleZhCN {
+		return zh
+	}
+	return en
+}
+
 func (sh *Shell) Tokens() kit.Tokens {
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
@@ -1144,7 +1116,7 @@ func (sh *Shell) CycleTab(delta int) {
 	if next < 0 {
 		next += len(tabs)
 	}
-	sh.settingsActive.Set(false)
+	sh.settingsState.Active.Set(false)
 	_ = sh.SelectTab(tabs[next].ID)
 }
 
@@ -1173,24 +1145,24 @@ type shellShortcut struct {
 var shellShortcuts = []shellShortcut{
 	{ui.Cmd | ui.Shift, ui.KeyP, (*Shell).OpenCommandPalette},
 	{ui.Cmd | ui.Shift, ui.KeyT, func(sh *Shell) {
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.NewTab(context.Background())
 	}},
 	{ui.Cmd | ui.Shift, ui.KeyW, (*Shell).closeActiveTabOrSettings},
 	{ui.Ctrl | ui.Alt, ui.KeyT, func(sh *Shell) {
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.UndoCloseTab(context.Background())
 	}},
 	{ui.Ctrl | ui.Alt | ui.Shift, ui.KeyT, func(sh *Shell) {
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.UndoCloseTab(context.Background())
 	}},
 	{ui.Cmd | ui.Shift, ui.KeyD, func(sh *Shell) {
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
 	}},
 	{ui.Cmd | ui.Shift, ui.KeyE, func(sh *Shell) {
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
 	}},
 	{ui.Cmd | ui.Shift, ui.KeyX, func(sh *Shell) { _ = sh.CloseActivePane() }},
@@ -1523,7 +1495,7 @@ func (sh *Shell) renderShellRoot() {
 			s.Background(s.Palette.Background),
 		).Children(func() {
 			ui.Dynamic(func() {
-				showSettings := sh.settingsOpen.Get() && sh.settingsActive.Get()
+				showSettings := sh.settingsState.IsVisible()
 				ui.Untrack(func() struct{} {
 					if showSettings {
 						sh.renderSettingsView(tokens)
@@ -1713,8 +1685,8 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		Tabs:              sh.titleBarTabs,
 		ActiveID: func() string {
 			_ = sh.tabsRev.Get()
-			if sh.settingsOpen.Get() && sh.settingsActive.Get() {
-				return settingsTabID
+			if sh.settingsState.IsVisible() {
+				return settingsui.TabID
 			}
 			if chatID := sh.activeChatTab.Get(); chatID != "" {
 				return chatID
@@ -1743,7 +1715,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			}
 		},
 		RenderTabIcon: func(tab kit.TabItem) {
-			if tab.ID == settingsTabID {
+			if tab.ID == settingsui.TabID {
 				return
 			}
 			if strings.HasPrefix(tab.ID, chatTabPrefix) {
@@ -1776,8 +1748,8 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		OnSelect: func(id string) {
 			sh.newMenuOpen.Set(false)
-			if id == settingsTabID {
-				sh.settingsActive.Set(true)
+			if id == settingsui.TabID {
+				sh.settingsState.Active.Set(true)
 				sh.bumpTabs()
 				return
 			}
@@ -1785,12 +1757,12 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				sh.ActivateChatTab(id)
 				return
 			}
-			sh.settingsActive.Set(false)
+			sh.settingsState.Active.Set(false)
 			sh.activeChatTab.Set("")
 			_ = sh.SelectTab(id)
 		},
 		OnClose: func(id string) {
-			if id == settingsTabID {
+			if id == settingsui.TabID {
 				sh.CloseSettings()
 				return
 			}
@@ -1802,7 +1774,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		OnNewTab: func() {
 			sh.newMenuOpen.Set(false)
-			sh.settingsActive.Set(false)
+			sh.settingsState.Active.Set(false)
 			sh.activeChatTab.Set("")
 			_, _ = sh.NewTab(context.Background())
 		},
@@ -1811,7 +1783,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				sh.renderTitleGitReviewButton(tokens)
 			}
 			sh.renderTitleIconAction(tokens, "Open Settings", func() bool {
-				return sh.settingsOpen.Get() && sh.settingsActive.Get()
+				return sh.settingsState.IsVisible()
 			}, func() {
 				if sh.SettingsActive() {
 					sh.CloseSettings()
@@ -1868,7 +1840,7 @@ func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 	iconSz := float32(r.IconGlyphSize) - 2
 	ui.ButtonBase().Label("Toggle Git Review").OnClick(func() {
 		sh.newMenuOpen.Set(false)
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		sh.ToggleGitReview()
 	}).Style(s.Dynamic(func() s.Attr {
 		active := sh.mode.Get() == ModeSplit && sh.inspector.Get() == PaneReview
@@ -1909,7 +1881,7 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 		if sh.workspace != nil {
 			tabCount = len(sh.workspace.Tabs())
 		}
-		if sh.settingsOpen.Peek() {
+		if sh.settingsState.IsOpen() {
 			tabCount++
 		}
 		if sh.chatTabs != nil {
@@ -1933,7 +1905,7 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyTabsNew), sh.shortcutFor(config.ActionNewTab), func() {
-				sh.settingsActive.Set(false)
+				sh.settingsState.Active.Set(false)
 				_, _ = sh.NewTab(context.Background())
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyChatNewTab), "", func() {
@@ -1946,28 +1918,28 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 				sh.ToggleTerminalChatCover()
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
-				sh.settingsActive.Set(false)
+				sh.settingsState.Active.Set(false)
 				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
-				sh.settingsActive.Set(false)
+				sh.settingsState.Active.Set(false)
 				_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
 			})
 			renderMenuSeparator(tokens)
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyFilesTitle), "Ctrl+B", func() {
-				sh.settingsActive.Set(false)
+				sh.settingsState.Active.Set(false)
 				sh.ToggleLeftPane(LeftFiles)
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyProjectsTitle), "", func() {
-				sh.settingsActive.Set(false)
+				sh.settingsState.Active.Set(false)
 				sh.ToggleLeftPane(LeftProjects)
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyGitReviewTitle), "", func() {
-				sh.settingsActive.Set(false)
+				sh.settingsState.Active.Set(false)
 				sh.ToggleGitReview()
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyFindTitle), sh.shortcutFor(config.ActionFindBar), func() {
-				sh.settingsActive.Set(false)
+				sh.settingsState.Active.Set(false)
 				sh.OpenFind()
 			})
 			sh.renderMenuItem(tokens, sh.tr.T(i18n.KeyPaletteTitle), "Ctrl+Shift+P", func() {
@@ -1976,15 +1948,15 @@ func (sh *Shell) renderNewTabMenuPopover(tokens kit.Tokens) {
 			if sh.wb != nil && sh.wb.ade != nil {
 				renderMenuSeparator(tokens)
 				sh.renderMenuItem(tokens, sh.st("ADE: Declarative Views", "ADE: 声明式视图"), "", func() {
-					sh.settingsActive.Set(false)
+					sh.settingsState.Active.Set(false)
 					sh.OpenDeclarativePane()
 				})
 				sh.renderMenuItem(tokens, sh.st("ADE: Approvals Panel", "ADE: 审批面板"), "", func() {
-					sh.settingsActive.Set(false)
+					sh.settingsState.Active.Set(false)
 					sh.OpenApprovalsPane()
 				})
 				sh.renderMenuItem(tokens, sh.st("ADE: Vibe Research", "ADE: 科研实验台"), "", func() {
-					sh.settingsActive.Set(false)
+					sh.settingsState.Active.Set(false)
 					sh.OpenResearchWorkbench()
 				})
 			}
@@ -2042,7 +2014,7 @@ func renderMenuSeparator(tokens kit.Tokens) {
 
 func (sh *Shell) titleBarTabs() []kit.TabItem {
 	_ = sh.tabsRev.Get()
-	settingsOpen := sh.settingsOpen.Get()
+	settingsOpen := sh.settingsState.Open.Get()
 	chatEntries := sh.chatTabs.Get()
 	var items []kit.TabItem
 	if sh.workspace == nil {
@@ -2075,7 +2047,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	}
 	if settingsOpen {
 		items = append(items, kit.TabItem{
-			ID:       settingsTabID,
+			ID:       settingsui.TabID,
 			Title:    sh.tr.T(i18n.KeySettingsTitle),
 			Closable: true,
 		})
@@ -2486,46 +2458,46 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	ctx := context.Background()
 	switch item.ID {
 	case config.ActionNewTab:
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.NewTab(ctx)
 	case config.ActionCloseTab:
 		if sh.workspace != nil {
 			_ = sh.CloseTab(sh.workspace.ActiveTabID())
 		}
 	case config.ActionUndoCloseTab:
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.UndoCloseTab(ctx)
 	case config.ActionSplitV:
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(ctx, termcontract.SplitHorizontal)
 	case config.ActionSplitH:
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(ctx, termcontract.SplitVertical)
 	case config.ActionClosePane:
 		_ = sh.CloseActivePane()
 	case config.ActionFindBar:
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		sh.OpenFind()
 	case config.ActionSettings:
 		sh.OpenSettings()
 	case "workbench.files":
 		if sh.wb != nil {
-			sh.settingsActive.Set(false)
+			sh.settingsState.Active.Set(false)
 			sh.ToggleLeftPane(LeftFiles)
 		}
 	case "workbench.projects":
 		if sh.wb != nil {
-			sh.settingsActive.Set(false)
+			sh.settingsState.Active.Set(false)
 			sh.ToggleLeftPane(LeftProjects)
 		}
 	case "workbench.preview":
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		sh.SetInspector(PanePreview)
 		if sh.mode.Peek() != ModeSplit {
 			sh.mode.Set(ModeSplit)
 		}
 	case "workbench.review":
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		sh.ToggleGitReview()
 	case "chat.new":
 		sh.OpenChatTab("")
@@ -2538,13 +2510,13 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	case "bots.chief_of_staff":
 		sh.OpenChiefOfStaffPane()
 	case "ade.views":
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		sh.OpenDeclarativePane()
 	case "ade.approvals":
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		sh.OpenApprovalsPane()
 	case "ade.research":
-		sh.settingsActive.Set(false)
+		sh.settingsState.Active.Set(false)
 		sh.OpenResearchWorkbench()
 	case "ade.deactivate_optional":
 		_ = sh.DeactivateAllOptional(ctx)

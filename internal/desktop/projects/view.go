@@ -319,7 +319,7 @@ func renderProjectRow(
 				)
 				if row.Pinned {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
-						renderLocalIcon("pin", smallIconSz-1)
+						icons.Render(icons.Pin, smallIconSz-1)
 					})
 				}
 				kit.TabularText(
@@ -415,7 +415,7 @@ func renderSessionRow(
 						)
 						if row.Pinned {
 							ui.Box().Style(s.TextColor(kit.Color(p.TextHint)), s.NoShrink(true)).Children(func() {
-								renderLocalIcon("pin", smallIconSz-1)
+								icons.Render(icons.Pin, smallIconSz-1)
 							})
 						}
 					})
@@ -471,7 +471,7 @@ func renderPinButton(t kit.Tokens, label string, pinned bool, iconSz float32, on
 		Style(kit.IconButtonStyle(t, s.Transparent, fg, s.TextColor(kit.Color(p.TextMain)))).
 		OnClick(onClick).
 		Children(func() {
-			renderLocalIcon("pin", iconSz)
+			icons.Render(icons.Pin, iconSz)
 		})
 }
 
@@ -506,4 +506,21 @@ func providerIconColor(p theme.DerivedPalette, row Row) theme.RGBA {
 		return p.StatusGreen
 	}
 	return p.TextSub
+}
+
+// RenderProviderIcon renders a 1.5px-stroke linear icon for provider that
+// inherits color from the active text style.
+func RenderProviderIcon(provider domain.Provider, size float32) ui.Element {
+	switch provider {
+	case domain.ProviderCodex:
+		return icons.Render(icons.ProviderCodex, size)
+	case domain.ProviderClaude:
+		return icons.Render(icons.ProviderClaude, size)
+	case domain.ProviderPi:
+		return icons.Render(icons.ProviderPi, size)
+	case domain.ProviderHermes:
+		return icons.Render(icons.ProviderHermes, size)
+	default:
+		return icons.Render(icons.Terminal, size)
+	}
 }
