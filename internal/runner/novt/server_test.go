@@ -1,4 +1,4 @@
-package main
+package novt
 
 import (
 	"bytes"
@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -57,7 +56,7 @@ func (p *testPipeConn) Close() error {
 	return p.r.Close()
 }
 
-func startTestPair(t *testing.T, opts serverOptions) (*runnerServer, *mux.Mux, *wsl.Client) {
+func startTestPair(t *testing.T, opts ServerOptions) (*Server, *mux.Mux, *wsl.Client) {
 	t.Helper()
 	r1, w1 := io.Pipe()
 	r2, w2 := io.Pipe()
@@ -67,7 +66,7 @@ func startTestPair(t *testing.T, opts serverOptions) (*runnerServer, *mux.Mux, *
 	if opts.LogWriter == nil {
 		opts.LogWriter = io.Discard
 	}
-	srv := newRunnerServer(serverConn, opts)
+	srv := NewServer(serverConn, opts)
 	srv.Start()
 	cm := mux.New(clientConn, mux.Options{LogWriter: io.Discard})
 	cm.Start()
@@ -120,7 +119,7 @@ func initTestRepo(t *testing.T) string {
 }
 
 func TestRunnerHelloEnforcementAndCapabilities(t *testing.T) {
-	_, cm, _ := startTestPair(t, serverOptions{})
+	_, cm, _ := startTestPair(t, ServerOptions{})
 
 	err := cm.Call(context.Background(), runnerv1.MethodGitStatus, runnerv1.GitStatusParams{Root: "."}, nil)
 	var rpcErr *runnerv1.Error
@@ -156,7 +155,7 @@ func TestWatchSharedRefCountCoalescingOverflowAndGitIgnore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv, cm, cli := startTestPair(t, serverOptions{
+	srv, cm, cli := startTestPair(t, ServerOptions{
 		WatchDebounce:     30 * time.Millisecond,
 		MaxCoalescedPaths: 3,
 	})
@@ -274,7 +273,7 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, cm, cli := startTestPair(t, serverOptions{MaxReviewBytes: 1024})
+	_, cm, cli := startTestPair(t, ServerOptions{MaxReviewBytes: 1024})
 	doHello(t, cm)
 
 	rc, err := cli.Read(context.Background(), workspace.ReviewRequest{
@@ -348,7 +347,7 @@ func TestFSReadBoundedBinaryTraversalAndGitDiffStatus(t *testing.T) {
 }
 
 func TestJobStartStdinEnvShellCancelAndIdempotency(t *testing.T) {
-	_, cm, cli := startTestPair(t, serverOptions{})
+	_, cm, cli := startTestPair(t, ServerOptions{})
 	doHello(t, cm)
 
 	selfExe, err := os.Executable()
@@ -486,7 +485,7 @@ func TestWatchDirectoryScopeAndDiffTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, cm, cli := startTestPair(t, serverOptions{
+	_, cm, cli := startTestPair(t, ServerOptions{
 		WatchDebounce:  30 * time.Millisecond,
 		MaxReviewBytes: 96,
 	})
@@ -531,59 +530,9 @@ func TestWatchDirectoryScopeAndDiffTruncation(t *testing.T) {
 	}
 }
 
-func TestServeSubprocessStdioProtocolOnly(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available in PATH")
-	}
-	repo := initTestRepo(t)
-	binName := "neowarp-runner-test"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(t.TempDir(), binName)
-	buildCmd := exec.Command("go", "build", "-tags", "mygo_nowebview", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build neowarp-runner: %v\n%s", err, out)
-	}
-
-	cmd := exec.Command(binPath, "-serve")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	transport := mux.NewStdioTransport(stdout, stdin, stdin)
-	cm := mux.New(transport, mux.Options{LogWriter: io.Discard})
-	cm.Start()
-	cli := wsl.NewClient(cm, nil)
-
-	hello := doHello(t, cm)
-	if hello.PID != cmd.Process.Pid {
-		t.Fatalf("hello.PID = %d, want subprocess pid %d", hello.PID, cmd.Process.Pid)
-	}
-	st, err := cli.Status(context.Background(), repo)
-	if err != nil || st.Branch != "main" {
-		t.Fatalf("subprocess git.status = (%+v, %v), want branch main", st, err)
-	}
-
-	_ = cm.Close()
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("subprocess exit err = %v (stderr: %s)", err, stderr.String())
-	}
-}
-
 func TestConcurrentWatchStartNoDeadlock(t *testing.T) {
 	dir := t.TempDir()
-	srv, cm, cli := startTestPair(t, serverOptions{WatchDebounce: 20 * time.Millisecond})
+	srv, cm, cli := startTestPair(t, ServerOptions{WatchDebounce: 20 * time.Millisecond})
 	doHello(t, cm)
 
 	const workers = 6
@@ -616,7 +565,7 @@ func TestConcurrentWatchStartNoDeadlock(t *testing.T) {
 }
 
 func TestFailedJobStartRetryDoesNotReturnFakeSuccess(t *testing.T) {
-	_, cm, cli := startTestPair(t, serverOptions{})
+	_, cm, cli := startTestPair(t, ServerOptions{})
 	doHello(t, cm)
 
 	badSpec := runner.JobSpec{

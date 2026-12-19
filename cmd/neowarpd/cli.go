@@ -315,7 +315,7 @@ func dialControlPlaneClient(ctx context.Context, target cliTargetConfig, stderr 
 	cfg := ipc.ClientConfig{}
 	if stderr != nil {
 		cfg.OnNotification = func(method string, params json.RawMessage) {
-			if method != methodBotOrchKeepalive {
+			if method != rpcv1.MethodBotOrchKeepalive {
 				return
 			}
 			var ev control.KeepaliveEvent

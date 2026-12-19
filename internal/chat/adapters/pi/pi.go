@@ -429,6 +429,9 @@ func (s *Session) Command(ctx context.Context, cmdType string, fields map[string
 		return s.peer.SendRaw(msg)
 	})
 	if err != nil {
+		if errors.Is(err, jsonlrpc.ErrPeerClosed) {
+			return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
+		}
 		return err
 	}
 	return decodePiResponse(cmdType, resp, out)

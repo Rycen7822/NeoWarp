@@ -497,7 +497,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 }
 
 func (s *Session) Interrupt(_ context.Context) error {
-	return s.peer.Notify("session/cancel", map[string]any{"sessionId": s.SessionID()})
+	return classifyACPError(s.peer.Notify("session/cancel", map[string]any{"sessionId": s.SessionID()}))
 }
 
 func (s *Session) SetModel(ctx context.Context, model, _ string) error {
@@ -783,6 +783,9 @@ func pickAllowOnceOption(params json.RawMessage) string {
 }
 
 func classifyACPError(err error) error {
+	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
+		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
+	}
 	var rpcErr *jsonlrpc.RPCError
 	if errors.As(err, &rpcErr) && rpcErr.Code == CodeAuthRequired {
 		return fmt.Errorf("%w: %s", ErrAuthRequired, rpcErr.Message)

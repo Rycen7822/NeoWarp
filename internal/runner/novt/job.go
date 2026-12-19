@@ -1,4 +1,4 @@
-package main
+package novt
 
 import (
 	"context"
@@ -37,14 +37,14 @@ type jobEntry struct {
 }
 
 type jobManager struct {
-	srv *runnerServer
+	srv *Server
 
 	mu     sync.Mutex
 	byID   map[string]*jobEntry
 	byOpID map[string]*jobEntry
 }
 
-func newJobManager(srv *runnerServer) *jobManager {
+func newJobManager(srv *Server) *jobManager {
 	return &jobManager{
 		srv:    srv,
 		byID:   make(map[string]*jobEntry),

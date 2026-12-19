@@ -1,19 +1,17 @@
-package main
+package novt
 
 import (
 	"os"
 	"os/exec"
-	"sync"
+	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 )
 
 type processGroup struct {
-	mu     sync.Mutex
-	job    *procutil.Job
-	proc   *os.Process
-	closed bool
-	killed bool
+	job  *procutil.Job
+	proc *os.Process
+	done atomic.Bool
 }
 
 func attachProcessGroup(cmd *exec.Cmd) *processGroup {
@@ -34,16 +32,10 @@ func attachProcessGroup(cmd *exec.Cmd) *processGroup {
 }
 
 func (pg *processGroup) Kill() {
-	if pg == nil {
+	if pg == nil || !pg.done.CompareAndSwap(false, true) {
 		return
 	}
-	pg.mu.Lock()
-	defer pg.mu.Unlock()
-	if pg.killed {
-		return
-	}
-	pg.killed = true
-	if !pg.closed && pg.job != nil {
+	if pg.job != nil {
 		_ = pg.job.Terminate(1)
 		return
 	}
@@ -56,17 +48,8 @@ func (pg *processGroup) Close() {
 	if pg == nil {
 		return
 	}
-	pg.mu.Lock()
-	if pg.closed {
-		pg.mu.Unlock()
-		return
-	}
-	pg.closed = true
-	job := pg.job
-	pg.job = nil
-	pg.mu.Unlock()
-
-	if job != nil {
-		_ = job.Close()
+	pg.done.Store(true)
+	if pg.job != nil {
+		_ = pg.job.Close()
 	}
 }

@@ -1,4 +1,4 @@
-package main
+package novt
 
 import (
 	"io/fs"

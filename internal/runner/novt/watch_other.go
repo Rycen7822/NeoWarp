@@ -1,6 +1,6 @@
 //go:build !linux && !windows
 
-package main
+package novt
 
 import "github.com/Rycen7822/NeoWarp/internal/workspace"
 

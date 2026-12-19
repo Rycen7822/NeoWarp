@@ -18,7 +18,9 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
+	botsservice "github.com/Rycen7822/NeoWarp/internal/bots/service"
 	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
+	"github.com/Rycen7822/NeoWarp/internal/chat"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
@@ -91,8 +93,8 @@ type Daemon struct {
 	svcMu         sync.Mutex
 	svcDraining   bool
 	lazyDB        *sql.DB
-	chatSvc       *chatService
-	botsSvc       *botsService
+	chatSvc       *chat.Service
+	botsSvc       *botsservice.Service
 	botsSuspended atomic.Bool
 	keepAlive     atomic.Bool
 }
@@ -638,13 +640,6 @@ func (d *Daemon) handleApprovalResolve(_ context.Context, raw json.RawMessage) (
 	default:
 		return nil, invalidParamsErr(errors.New("decision must be approve or deny"))
 	}
-}
-
-func nonNilSlice[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
 }
 
 func decodeOptionalParams(raw json.RawMessage, dst any) error {

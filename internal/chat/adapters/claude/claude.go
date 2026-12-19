@@ -491,9 +491,16 @@ func (s *Session) ControlRequest(ctx context.Context, subtype string, fields map
 		})
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapClaudeTransportErr(err)
 	}
 	return decodeControlReply(subtype, rep)
+}
+
+func mapClaudeTransportErr(err error) error {
+	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
+		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
+	}
+	return err
 }
 
 func decodeControlReply(subtype string, rep controlReply) (json.RawMessage, error) {
@@ -509,7 +516,7 @@ func (s *Session) Send(_ context.Context, req adapters.PromptRequest) error {
 	if err != nil {
 		return err
 	}
-	return s.peer.SendRaw(msg)
+	return mapClaudeTransportErr(s.peer.SendRaw(msg))
 }
 
 func (s *Session) Interrupt(ctx context.Context) error {

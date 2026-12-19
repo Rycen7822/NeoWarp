@@ -1,4 +1,4 @@
-package main
+package novt
 
 import (
 	"context"
@@ -34,7 +34,7 @@ type osWatcher interface {
 }
 
 type watchManager struct {
-	srv    *runnerServer
+	srv    *Server
 	nextID atomic.Uint64
 
 	mu      sync.Mutex
@@ -42,7 +42,7 @@ type watchManager struct {
 	bySubID map[uint64]*sharedWatch
 }
 
-func newWatchManager(srv *runnerServer) *watchManager {
+func newWatchManager(srv *Server) *watchManager {
 	return &watchManager{
 		srv:     srv,
 		shared:  make(map[watchKey]*sharedWatch),

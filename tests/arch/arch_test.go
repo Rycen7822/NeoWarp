@@ -93,6 +93,7 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/internal/workspace",
 				modulePrefix + "/internal/chat",
 				modulePrefix + "/internal/bots",
+				modulePrefix + "/internal/bots/service",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -115,6 +116,7 @@ func architectureRules() []boundaryRule {
 			TargetPrefixes: []string{
 				modulePrefix + "/cmd/neowarpd",
 				modulePrefix + "/cmd/neowarp-runner",
+				modulePrefix + "/internal/runner/novt",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -395,6 +397,12 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
+			name:     "bots service imports desktop",
+			pkg:      modulePrefix + "/internal/bots/service",
+			dep:      modulePrefix + "/internal/desktop",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
 			name:     "runner imports mygo ui",
 			pkg:      modulePrefix + "/internal/runner",
 			dep:      mygoPrefix + "/ui",
@@ -446,6 +454,18 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			name:     "neowarp-runner imports webview",
 			pkg:      modulePrefix + "/cmd/neowarp-runner",
 			dep:      "example.com/webkit",
+			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
+		},
+		{
+			name:     "runner novt imports headless terminal core",
+			pkg:      modulePrefix + "/internal/runner/novt",
+			dep:      mygoPrefix + "/plugins/terminal/core",
+			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
+		},
+		{
+			name:     "runner novt imports libghostty-vt",
+			pkg:      modulePrefix + "/internal/runner/novt",
+			dep:      "example.com/libghostty-vt",
 			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
 		},
 		{

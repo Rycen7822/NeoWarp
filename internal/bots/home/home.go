@@ -82,6 +82,30 @@ func ValidateSlug(slug string) error {
 	return nil
 }
 
+// DeriveSlug converts a display name into a valid lowercase kebab-case slug,
+// falling back to a generated identifier prefixed with fallbackPrefix.
+func DeriveSlug(name, fallbackPrefix string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if b.Len() > 0 && !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if ValidateSlug(slug) != nil {
+		if strings.TrimSpace(fallbackPrefix) == "" {
+			fallbackPrefix = "bot"
+		}
+		return newShortID(fallbackPrefix)
+	}
+	return slug
+}
+
 // ReserveHome exclusively creates <botsRoot>/<slug> so concurrent creators
 // never share the same bot home directory.
 func ReserveHome(botsRoot, slug string) (string, error) {

@@ -1,4 +1,4 @@
-package main
+package novt
 
 import (
 	"bytes"
@@ -24,7 +24,7 @@ const emptyGitTreeHash = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var errOutputTooLarge = errors.New("output exceeds MaxReviewBytes")
 
-func (s *runnerServer) handleFSRead(
+func (s *Server) handleFSRead(
 	ctx context.Context,
 	raw json.RawMessage,
 	respond func(any) error,
@@ -135,7 +135,7 @@ func (s *runnerServer) handleFSRead(
 	return stream.CloseWrite("")
 }
 
-func (s *runnerServer) handleGitStatus(ctx context.Context, raw json.RawMessage) (any, error) {
+func (s *Server) handleGitStatus(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p runnerv1.GitStatusParams
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &runnerv1.Error{Code: runnerv1.CodeInvalidParams, Message: "invalid git.status params"}
@@ -157,7 +157,7 @@ func (s *runnerServer) handleGitStatus(ctx context.Context, raw json.RawMessage)
 	return parseGitStatusPorcelainZ(out), nil
 }
 
-func (s *runnerServer) handleGitDiff(
+func (s *Server) handleGitDiff(
 	ctx context.Context,
 	raw json.RawMessage,
 	respond func(any) error,

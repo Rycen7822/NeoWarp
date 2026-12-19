@@ -1,0 +1,1298 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/bots"
+	"github.com/Rycen7822/NeoWarp/internal/bots/control"
+	"github.com/Rycen7822/NeoWarp/internal/bots/groups"
+	"github.com/Rycen7822/NeoWarp/internal/bots/home"
+	"github.com/Rycen7822/NeoWarp/internal/bots/items"
+	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
+	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
+	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
+	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+func newWiringTestDaemon(t *testing.T) (context.Context, *Daemon) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	t.Cleanup(d.Close)
+	return ctx, d
+}
+
+func assertRPCErrorCode(t *testing.T, err error, wantCode int) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected RPC error %d, got nil", wantCode)
+	}
+	var rpcErr *rpcv1.Error
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("expected *rpcv1.Error(%d), got %T: %v", wantCode, err, err)
+	}
+	if rpcErr.Code != wantCode {
+		t.Fatalf("RPC error code = %d (%s), want %d", rpcErr.Code, rpcErr.Message, wantCode)
+	}
+}
+
+func TestBotsRPCsSuspendRelayRevocationGroupsAndSkillProposals(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	autoApprove := false
+	var execCalls int
+	var lastFocused bool
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			AutoApproveUI: func() bool { return autoApprove },
+			UIExecutor: control.UIActionExecutorFunc(func(_ context.Context, req control.UIActionRequest) (control.UIActionReceipt, error) {
+				execCalls++
+				lastFocused = req.Focus
+				return control.UIActionReceipt{TabID: "tab-1", Focused: req.Focus, Opened: []string{req.Path}}, nil
+			}),
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var botA bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "ops-bot", "name": "Ops", "agent": "codex",
+	}, &botA); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	if botA.ID == "" || botA.Slug != "ops-bot" {
+		t.Fatalf("unexpected bot: %+v", botA)
+	}
+
+	grant, err := d.GrantBotRelay(ctx, botA.ID, relay.RelayFolders{Bot: botA.Folder}, relay.GrantOptions{})
+	if err != nil {
+		t.Fatalf("GrantBotRelay: %v", err)
+	}
+	if !d.botsSvc.Relay().Listening() || d.botsSvc.Relay().BotOf(grant.Token) != botA.ID {
+		t.Fatal("expected active BotToolRelay listener and valid token before suspend")
+	}
+
+	var suspRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, &suspRes); err != nil {
+		t.Fatalf("bot.runtime.suspend: %v", err)
+	}
+	if d.botsSvc.Relay().Listening() || d.botsSvc.Relay().BotOf(grant.Token) != "" {
+		t.Fatal("bot.runtime.suspend must revoke active tokens and stop relay listener")
+	}
+	var rpcErr *rpcv1.Error
+	err = cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{"slug": "blocked-bot", "agent": "codex"}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodePluginUnavailable {
+		t.Fatalf("expected CodePluginUnavailable while suspended, got %v", err)
+	}
+	for _, blockedMethod := range []string{
+		rpcv1.MethodBotOrchReply,
+		rpcv1.MethodBotOrchGateCreate,
+		rpcv1.MethodBotOrchApprove,
+	} {
+		err = cli.Call(ctx, blockedMethod, map[string]any{}, nil)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodePluginUnavailable {
+			t.Fatalf("%s must fail with CodePluginUnavailable while suspended, got %v", blockedMethod, err)
+		}
+	}
+	if _, err := d.GrantBotRelay(ctx, botA.ID, relay.RelayFolders{Bot: botA.Folder}, relay.GrantOptions{}); err == nil {
+		t.Fatal("GrantBotRelay must refuse while suspended")
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": false}, nil); err != nil {
+		t.Fatalf("bot.runtime.suspend resume: %v", err)
+	}
+
+	var item items.Item
+	if err := cli.Call(ctx, rpcv1.MethodBotItemAdd, map[string]any{
+		"bot_id": botA.ID, "title": "Ship daemon RPCs",
+	}, &item); err != nil {
+		t.Fatalf("bot.item.add: %v", err)
+	}
+	var run control.Run
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchRunCreate, map[string]any{
+		"bot_id": botA.ID, "objective": "verify rpc",
+	}, &run); err != nil {
+		t.Fatalf("bot.orchestration.runCreate: %v", err)
+	}
+	var worker control.WorkerDispatch
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchWorkerStart, map[string]any{
+		"run_id": run.ID, "bot_id": botA.ID, "item_uid": item.UID, "agent": "codex", "spec": "check",
+	}, &worker); err != nil {
+		t.Fatalf("bot.orchestration.workerStart: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchWorkerDone, map[string]any{
+		"dispatch_id": worker.DispatchID, "outcome": "succeeded", "body": "all green", "archive_content": "tail log",
+	}, nil); err != nil {
+		t.Fatalf("bot.orchestration.workerDone: %v", err)
+	}
+	var readRes control.WorkerReadResult
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchWorkerRead, map[string]any{"dispatch_id": worker.DispatchID}, &readRes); err != nil {
+		t.Fatalf("bot.orchestration.workerRead: %v", err)
+	}
+	if readRes.Content != "tail log" {
+		t.Fatalf("unexpected worker read content: %q", readRes.Content)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchWorkerRelease, map[string]any{"dispatch_id": worker.DispatchID}, nil); err != nil {
+		t.Fatalf("bot.orchestration.workerRelease: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotItemDone, map[string]any{"item_uid": item.UID, "note": "done"}, nil); err != nil {
+		t.Fatalf("bot.item.done: %v", err)
+	}
+
+	var grp groups.Group
+	if err := cli.Call(ctx, rpcv1.MethodBotGroupCreate, map[string]any{
+		"slug": "local-team", "name": "Local Team", "member_bot_ids": []string{botA.ID},
+	}, &grp); err != nil {
+		t.Fatalf("bot.group.create: %v", err)
+	}
+	if grp.Folder == "" {
+		t.Fatalf("expected hidden group-<slug> folder reserved, got %+v", grp)
+	}
+	if _, err := os.Stat(grp.Folder); err != nil {
+		t.Fatalf("expected group folder %q on disk: %v", grp.Folder, err)
+	}
+	var sendGrp map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodBotGroupSend, map[string]any{
+		"group_id": grp.ID, "operation_id": "op-1", "body": "@Ops check build",
+	}, &sendGrp); err != nil {
+		t.Fatalf("bot.group.send: %v", err)
+	}
+	if sendGrp["pending_handoffs"] != float64(1) {
+		t.Fatalf("expected 1 pending handoff, got %+v", sendGrp)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotGroupSend, map[string]any{
+		"group_id": grp.ID, "operation_id": "op-1", "body": "@Ops conflicting payload",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeOperationConflict {
+		t.Fatalf("expected CodeOperationConflict on conflicting operation_id replay, got %v", err)
+	}
+	var stopGrp map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodBotGroupStop, map[string]any{"group_id": grp.ID}, &stopGrp); err != nil {
+		t.Fatalf("bot.group.stop: %v", err)
+	}
+	if stopGrp["canceled_pending"] != float64(1) || stopGrp["watermark_sequence"] != float64(1) {
+		t.Fatalf("expected 1 canceled pending handoff + watermark 1, got %+v", stopGrp)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotGroupStop, map[string]any{"group_id": "missing-group"}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeNotFound {
+		t.Fatalf("expected CodeNotFound stopping unknown group, got %v", err)
+	}
+
+	prop1, err := d.botsSvc.Proposals().DraftProposal(ctx, maintenance.DraftSkillProposalRequest{
+		BotID:     botA.ID,
+		SkillName: "deploy-check",
+		Operation: maintenance.SkillOpAdd,
+		Summary:   "Check build",
+		ContentMD: "# Deploy Check\n\nRun checks before deploy.\n",
+	})
+	if err != nil {
+		t.Fatalf("DraftProposal 1: %v", err)
+	}
+	prop2, err := d.botsSvc.Proposals().DraftProposal(ctx, maintenance.DraftSkillProposalRequest{
+		BotID:     botA.ID,
+		SkillName: "old-check",
+		Operation: maintenance.SkillOpAdd,
+		Summary:   "Old",
+		ContentMD: "# Old\n\nOld workflow.\n",
+	})
+	if err != nil {
+		t.Fatalf("DraftProposal 2: %v", err)
+	}
+	now := chatjournal.FormatTime(time.Now().UTC())
+	_, err = d.lazyDB.ExecContext(ctx, `
+		INSERT INTO bot_skill_proposals (id, bot_id, skill_name, summary, content_md, evidence_json, status, created_at)
+		VALUES ('prop-secret', ?, 'secret-skill', 'Secret', ?, '[]', 'pending', ?)`,
+		botA.ID, "OPENAI_API_KEY=sk-1234567890abcdefghijklmnop\n", now)
+	if err != nil {
+		t.Fatalf("insert secret skill proposal: %v", err)
+	}
+	var propList struct {
+		Proposals []maintenance.SkillProposal `json:"proposals"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSkillProposalList, map[string]any{"bot_id": botA.ID, "status": "pending"}, &propList); err != nil {
+		t.Fatalf("bot.skill.proposal.list: %v", err)
+	}
+	if len(propList.Proposals) != 3 {
+		t.Fatalf("expected 3 pending proposals, got %d", len(propList.Proposals))
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotSkillProposalApprove, map[string]any{"proposal_id": "prop-secret"}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("expected secret skill proposal blocked with CodeCapabilityDenied, got %v", err)
+	}
+	var approveRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodBotSkillProposalApprove, map[string]any{"proposal_id": prop1.ID}, &approveRes); err != nil {
+		t.Fatalf("bot.skill.proposal.approve: %v", err)
+	}
+	skillPath := filepath.Join(botA.Folder, "skills", "deploy-check", "SKILL.md")
+	rawSkill, err := os.ReadFile(skillPath)
+	if err != nil || !bytes.Contains(rawSkill, []byte("name: deploy-check")) {
+		t.Fatalf("expected sanitized SKILL.md on disk, err=%v raw=%q", err, string(rawSkill))
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSkillProposalReject, map[string]any{"proposal_id": prop2.ID}, nil); err != nil {
+		t.Fatalf("bot.skill.proposal.reject: %v", err)
+	}
+	var auditCount int
+	if err := d.lazyDB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM bot_audit_events
+		WHERE bot_id = ? AND action IN ('skill_proposal.approve', 'skill_proposal.reject')`, botA.ID).Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatalf("expected 2 skill proposal audit events, got %d err=%v", auditCount, err)
+	}
+
+	var botB bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{"slug": "del-bot", "agent": "codex"}, &botB); err != nil {
+		t.Fatalf("bot.create del-bot: %v", err)
+	}
+	if _, err := d.GrantBotRelay(ctx, botB.ID, relay.RelayFolders{Bot: botB.Folder, Host: botB.Folder}, relay.GrantOptions{}); err != nil {
+		t.Fatalf("GrantBotRelay del-bot: %v", err)
+	}
+	prevHostGen := d.botsSvc.Relay().HostRevocationGeneration(botB.ID)
+	if err := cli.Call(ctx, rpcv1.MethodBotDelete, map[string]any{"bot_id": botB.ID, "remove_files": true}, nil); err != nil {
+		t.Fatalf("bot.delete del-bot: %v", err)
+	}
+	if d.botsSvc.Relay().HostRevocationGeneration(botB.ID) <= prevHostGen {
+		t.Fatal("bot.delete must also revoke host MCP relay generation")
+	}
+	if d.botsSvc.HasRelayOwner(botB.ID) {
+		t.Fatal("bot.delete must remove deleted bot from relayOwners")
+	}
+
+	wsRoot := t.TempDir()
+	sampleFile := filepath.Join(wsRoot, "README.md")
+	if err := os.WriteFile(sampleFile, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write sample file: %v", err)
+	}
+	var uiOut control.UIActionOutcome
+	if err := cli.Call(ctx, rpcv1.MethodBotUIAction, control.UIActionRequest{
+		Kind:         control.UIActionFileOpen,
+		WorktreeRoot: wsRoot,
+		Path:         sampleFile,
+	}, &uiOut); err != nil {
+		t.Fatalf("bot.ui.action background file.open: %v", err)
+	}
+	if uiOut.Status != control.UIStatusExecuted || uiOut.Focused || execCalls != 1 || lastFocused {
+		t.Fatalf("expected background file.open executed with focus=false, got %+v execCalls=%d", uiOut, execCalls)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBotUIAction, control.UIActionRequest{
+		Kind:         control.UIActionOfferProposal,
+		OfferKind:    "config",
+		OfferTitle:   "Update setting",
+		OfferSummary: "Enable background sync",
+	}, &uiOut); err != nil {
+		t.Fatalf("bot.ui.action offer.proposal confirmation card: %v", err)
+	}
+	if uiOut.Status != control.UIStatusConfirmationRequired || uiOut.Card == nil || uiOut.Focused || execCalls != 1 {
+		t.Fatalf("expected confirmation_required card, got %+v execCalls=%d", uiOut, execCalls)
+	}
+
+	autoApprove = true
+	if err := cli.Call(ctx, rpcv1.MethodBotUIAction, control.UIActionRequest{
+		Kind:         control.UIActionOfferProposal,
+		OfferKind:    "config",
+		OfferTitle:   "Update setting",
+		OfferSummary: "Enable background sync",
+	}, &uiOut); err != nil {
+		t.Fatalf("bot.ui.action auto-approve: %v", err)
+	}
+	if uiOut.Status != control.UIStatusExecuted || !uiOut.AutoApproved || execCalls != 2 || lastFocused {
+		t.Fatalf("expected auto-approved execution without focus, got %+v execCalls=%d focused=%v", uiOut, execCalls, lastFocused)
+	}
+}
+
+func TestConsoleCLISubcommandsOverLocalIPC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dir := t.TempDir()
+	ep, err := ipc.DefaultEndpoint(dir)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint: %v", err)
+	}
+
+	var uiReqs []control.UIActionRequest
+	var uiMu sync.Mutex
+	ready := make(chan struct{})
+	daemonErr := make(chan error, 1)
+	go func() {
+		daemonErr <- runDaemonWithOptions(ctx, Config{DataDir: dir, IdleTimeout: 0}, bytes.NewReader(nil), io.Discard, io.Discard, daemonOptions{
+			AutoApproveUI: func() bool { return true },
+			UIExecutor: control.UIActionExecutorFunc(func(_ context.Context, req control.UIActionRequest) (control.UIActionReceipt, error) {
+				uiMu.Lock()
+				uiReqs = append(uiReqs, req)
+				uiMu.Unlock()
+				return control.UIActionReceipt{TabID: "tab-cli", Focused: req.Focus, Opened: []string{req.Path}}, nil
+			}),
+			OnReady: func(*Daemon) {
+				close(ready)
+			},
+		})
+	}()
+	select {
+	case <-ready:
+	case err := <-daemonErr:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for daemon ready")
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	t.Setenv("NEOWARP_IPC_ENDPOINT", ep.Address)
+
+	runCmd := func(args ...string) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := runCLI(args, bytes.NewReader(nil), &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("runCLI(%v) exited %d: stderr=%s", args, code, errBuf.String())
+		}
+		return out.String()
+	}
+
+	verOut := runCmd("--version")
+	if !bytes.Contains([]byte(verOut), []byte("neowarpd")) {
+		t.Fatalf("unexpected --version output: %q", verOut)
+	}
+
+	botRaw := runCmd("bot", "create", "--slug", "cli-bot", "--agent", "codex")
+	var createdBot bots.Bot
+	if err := json.Unmarshal([]byte(botRaw), &createdBot); err != nil || createdBot.Slug != "cli-bot" {
+		t.Fatalf("bot create CLI output mismatch: %q err=%v", botRaw, err)
+	}
+	_ = runCmd("bot", "list")
+
+	itemRaw := runCmd("bot", "item", "add", "--bot", createdBot.ID, "--title", "CLI Task")
+	var createdItem items.Item
+	if err := json.Unmarshal([]byte(itemRaw), &createdItem); err != nil || createdItem.Title != "CLI Task" {
+		t.Fatalf("bot item add CLI mismatch: %q err=%v", itemRaw, err)
+	}
+	_ = runCmd("bot", "item", "show", createdItem.UID)
+
+	workerRaw := runCmd("worker", "start", "--bot", createdBot.ID, "--agent", "codex", "--spec", "build repo", "--item", createdItem.UID)
+	var disp control.WorkerDispatch
+	if err := json.Unmarshal([]byte(workerRaw), &disp); err != nil || disp.DispatchID == "" {
+		t.Fatalf("worker start CLI mismatch: %q err=%v", workerRaw, err)
+	}
+	_ = runCmd("worker", "list", "--bot", createdBot.ID)
+	_ = runCmd("orchestration", "send", "--run", disp.RunID, "--to", disp.Handle, "--subject", "status", "--body", "go")
+	_ = runCmd("orchestration", "inbox", "--run", disp.RunID)
+
+	wsRoot := t.TempDir()
+	fPath := filepath.Join(wsRoot, "main.go")
+	if err := os.WriteFile(fPath, []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	_ = runCmd("file", "open", fPath, "--worktree-root", wsRoot, "--line", "1")
+	_ = runCmd("file", "diff", fPath, "--worktree-root", wsRoot, "--staged")
+	_ = runCmd("file", "open-changed", "--worktree-root", wsRoot, "--mode", "diff")
+	_ = runCmd("bot", "chats", "open", "--bot", createdBot.ID, "--chat", "c-1")
+
+	uiMu.Lock()
+	gotUI := append([]control.UIActionRequest(nil), uiReqs...)
+	uiMu.Unlock()
+	if len(gotUI) != 4 {
+		t.Fatalf("expected 4 UI action CLI calls, got %d", len(gotUI))
+	}
+	for i, req := range gotUI {
+		if req.Focus {
+			t.Fatalf("UI action %d (%s) defaulted Focus=true; must default false", i, req.Kind)
+		}
+	}
+
+	_ = runCmd("bot", "suspend")
+	cancel()
+	select {
+	case err := <-daemonErr:
+		if err != nil {
+			t.Fatalf("daemon shutdown error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for daemon exit")
+	}
+}
+
+func TestBotsRPCGuardsKeepaliveRewindAndCLISpoofing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var revertCalls int
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			RevertProvider: func(_ context.Context, _ checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error) {
+				revertCalls++
+				if revertCalls == 1 {
+					return checkpoints.RewindProviderOutcome{OK: false, RefusalReason: "provider-refused"}, nil
+				}
+				return checkpoints.RewindProviderOutcome{OK: true}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	var keepaliveCount int
+	var kaMu sync.Mutex
+	cli := attachTestIPCClient(t, ctx, d, func(method string, _ json.RawMessage) {
+		if method == rpcv1.MethodBotOrchKeepalive {
+			kaMu.Lock()
+			keepaliveCount++
+			kaMu.Unlock()
+		}
+	})
+
+	var rpcErr *rpcv1.Error
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil); err != nil {
+		t.Fatalf("suspend: %v", err)
+	}
+	for _, tc := range []struct {
+		method string
+		params map[string]any
+	}{
+		{rpcv1.MethodBotUpdate, map[string]any{"bot_id": "b1", "name": "x"}},
+		{rpcv1.MethodBotDelete, map[string]any{"bot_id": "b1"}},
+		{rpcv1.MethodBotItemAdd, map[string]any{"bot_id": "b1", "title": "x"}},
+		{rpcv1.MethodBotItemSet, map[string]any{"item_uid": "i1", "note": "x"}},
+		{rpcv1.MethodBotItemSnooze, map[string]any{"item_uid": "i1", "snoozed_until": "2030-01-01T00:00:00Z"}},
+		{rpcv1.MethodBotItemComment, map[string]any{"item_uid": "i1", "text": "x"}},
+		{rpcv1.MethodBotItemDone, map[string]any{"item_uid": "i1"}},
+		{rpcv1.MethodBotItemCancel, map[string]any{"item_uid": "i1", "reason": "x"}},
+		{rpcv1.MethodBotItemLink, map[string]any{"item_uid": "i1", "links": []any{}}},
+		{rpcv1.MethodBotOrchGateResolve, map[string]any{"gate_id": "g1", "resolution": "ok"}},
+		{rpcv1.MethodBotOrchDeny, map[string]any{"bot_id": "b1", "dispatch_id": "d1", "approval_id": "a1", "reason": "no"}},
+		{rpcv1.MethodBotSkillProposalApprove, map[string]any{"proposal_id": "p1"}},
+		{rpcv1.MethodBotSkillProposalReject, map[string]any{"proposal_id": "p1"}},
+	} {
+		err = cli.Call(ctx, tc.method, tc.params, nil)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodePluginUnavailable {
+			t.Fatalf("%s while suspended = %v, want CodePluginUnavailable", tc.method, err)
+		}
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": false}, nil); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodBotOrchApprove, map[string]any{
+		"bot_id": "b1", "dispatch_id": "d1", "approval_id": "a1", "reason": "spoof", "initiator": "person",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("approve with initiator=person = %v, want CodeCapabilityDenied", err)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotUIAction, control.UIActionRequest{
+		Kind: control.UIActionFileOpen, BotID: "b1", WorktreeRoot: t.TempDir(), Path: "a.go", Initiator: policy.InitiatorPerson,
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("bot.ui.action with bot_id and initiator=person = %v, want CodeCapabilityDenied", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "rew-sess", "workspace_dir": t.TempDir(), "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create rewind session: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "rew-sess", "message_id": "m-rew-1", "text": "turn 1",
+	}, nil); err != nil {
+		t.Fatalf("send m-rew-1: %v", err)
+	}
+	var rewRes1 checkpoints.RewindResult
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionRewind, map[string]any{
+		"session_id": "rew-sess", "item_id": "m-rew-1", "operation_id": "op-rew-1",
+	}, &rewRes1); err != nil || rewRes1.Phase != checkpoints.PhaseRefused {
+		t.Fatalf("first rewind should reflect RevertProvider refusal, got res=%+v err=%v", rewRes1, err)
+	}
+	var rewRes2 checkpoints.RewindResult
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionRewind, map[string]any{
+		"session_id": "rew-sess", "item_id": "m-rew-1", "operation_id": "op-rew-2",
+	}, &rewRes2); err != nil || rewRes2.Phase != checkpoints.PhaseCompleted {
+		t.Fatalf("second rewind should complete, got res=%+v err=%v", rewRes2, err)
+	}
+
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{"slug": "ka-bot", "agent": "codex"}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	var run control.Run
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchRunCreate, map[string]any{"bot_id": bot.ID, "objective": "wait"}, &run); err != nil {
+		t.Fatalf("runCreate: %v", err)
+	}
+	var chk control.CheckResult
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchCheck, map[string]any{
+		"run_id": run.ID, "wait": true, "timeout_ms": 80, "keepalive_ms": 15,
+	}, &chk); err != nil || !chk.TimedOut {
+		t.Fatalf("check wait = (%+v, %v), want TimedOut=true", chk, err)
+	}
+	kaMu.Lock()
+	gotKA := keepaliveCount
+	kaMu.Unlock()
+	if gotKA == 0 {
+		t.Fatal("expected at least 1 bot.orchestration.check.keepalive notification while waiting")
+	}
+
+	target := cliTargetConfig{JSON: true}
+	var errBuf bytes.Buffer
+	_, _, err = buildOrchestrationCall("check", []string{"--run", "r1", "--wait", "--wait-timeout", "45s"}, &target, &errBuf)
+	if err != nil {
+		t.Fatalf("buildOrchestrationCall check --wait 45s: %v", err)
+	}
+	if target.Timeout <= 45*time.Second {
+		t.Fatalf("expected target.Timeout > 45s for --wait-timeout 45s, got %v", target.Timeout)
+	}
+
+	parsedTarget, rest, err := extractGlobalTargetFlags([]string{"--json", "false", "bot", "list"})
+	if err != nil || parsedTarget.JSON || len(rest) != 2 || rest[0] != "bot" {
+		t.Fatalf("extractGlobalTargetFlags(--json false): target=%+v rest=%v err=%v", parsedTarget, rest, err)
+	}
+	if !isControlPlaneSubcommand([]string{"--json", "false", "bot", "list"}) {
+		t.Fatal("isControlPlaneSubcommand must skip --json false value")
+	}
+
+	t.Setenv("NEOWARP_BOT_CLI", "")
+	t.Setenv("NEOWARP_BOT_INITIATOR", "")
+	if gotInit, ierr := resolveCLIInitiator(""); ierr != nil || gotInit != policy.InitiatorEvent {
+		t.Fatalf("default CLI initiator = (%q, %v), want event", gotInit, ierr)
+	}
+	t.Setenv("NEOWARP_BOT_CLI", "neowarpd")
+	if gotInit, ierr := resolveCLIInitiator(""); ierr != nil || gotInit != policy.InitiatorHandoff {
+		t.Fatalf("bot CLI initiator = (%q, %v), want handoff", gotInit, ierr)
+	}
+	if _, ierr := resolveCLIInitiator("person"); ierr == nil {
+		t.Fatal("bot CLI must reject --initiator person")
+	}
+
+	dir2 := t.TempDir()
+	ep2, err := ipc.DefaultEndpoint(dir2)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint: %v", err)
+	}
+	dCtx, dCancel := context.WithCancel(ctx)
+	defer dCancel()
+	ready := make(chan struct{})
+	dErr := make(chan error, 1)
+	go func() {
+		dErr <- runDaemonWithOptions(dCtx, Config{DataDir: dir2, IdleTimeout: 0}, bytes.NewReader(nil), io.Discard, io.Discard, daemonOptions{
+			OnReady: func(*Daemon) { close(ready) },
+		})
+	}()
+	<-ready
+	time.Sleep(40 * time.Millisecond)
+	t.Setenv("NEOWARP_IPC_ENDPOINT", ep2.Address)
+
+	var compactOut, compactErr bytes.Buffer
+	if code := runCLI([]string{"bot", "list", "--json", "false"}, bytes.NewReader(nil), &compactOut, &compactErr); code != 0 {
+		t.Fatalf("compact bot list exited %d: %s", code, compactErr.String())
+	}
+	if strings.Contains(strings.TrimSpace(compactOut.String()), "\n") {
+		t.Fatalf("expected compact single-line JSON with --json false, got %q", compactOut.String())
+	}
+	dCancel()
+	<-dErr
+
+	kaCfg, err := parseFlags([]string{"-keep-alive"}, io.Discard)
+	if err != nil || !kaCfg.KeepAlive || kaCfg.IdleTimeout <= 0 {
+		t.Fatalf("parseFlags(-keep-alive) = (%+v, %v), want KeepAlive=true and positive IdleTimeout", kaCfg, err)
+	}
+	kaDaemon, err := newDaemonWithOptions(ctx, Config{DataDir: t.TempDir(), IdleTimeout: 30 * time.Second, KeepAlive: true}, nil, nil, daemonOptions{})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions(-keep-alive): %v", err)
+	}
+	defer kaDaemon.Close()
+	if !kaDaemon.keepAlive.Load() {
+		t.Fatal("expected d.keepAlive initialized from Config.KeepAlive")
+	}
+	if _, err := kaDaemon.handleBotRuntimeKeepAlive(ctx, json.RawMessage(`{"keep_alive":false}`)); err != nil {
+		t.Fatalf("handleBotRuntimeKeepAlive(false): %v", err)
+	}
+	if kaDaemon.keepAlive.Load() {
+		t.Fatal("expected d.keepAlive to become false after RPC update")
+	}
+}
+
+func TestDaemonConcurrencyCLIDoubleDashSnoozeAutonomyAndSelectedSkills(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var created bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug":                   "skilled-bot",
+		"name":                   "Skilled Bot",
+		"agent":                  "codex",
+		"look_around_enabled":    true,
+		"tidy_up_enabled":        false,
+		"skill_learning_enabled": true,
+		"selected_skills":        []string{"pr-review", "test-triage", "pr-review"},
+	}, &created); err != nil {
+		t.Fatalf("bot.create with autonomy & skills: %v", err)
+	}
+	if !created.LookAroundEnabled || created.TidyUpEnabled || !created.SkillLearningEnabled {
+		t.Fatalf("unexpected created autonomy flags: %+v", created)
+	}
+	skillDirs, err := home.BotOwnSkillFolders(created.Folder)
+	if err != nil || len(skillDirs) != 2 {
+		t.Fatalf("expected 2 installed starter skills, got dirs=%v err=%v", skillDirs, err)
+	}
+	var rpcErr *rpcv1.Error
+	err = cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug":            "bad-skill-bot",
+		"agent":           "codex",
+		"selected_skills": []string{"../escape"},
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeInvalidParams {
+		t.Fatalf("invalid selected_skills = %v, want CodeInvalidParams", err)
+	}
+
+	var updated bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, map[string]any{
+		"bot_id":              created.ID,
+		"look_around_enabled": false,
+		"tidy_up_enabled":     true,
+	}, &updated); err != nil {
+		t.Fatalf("bot.update autonomy: %v", err)
+	}
+	if updated.LookAroundEnabled || !updated.TidyUpEnabled || !updated.SkillLearningEnabled {
+		t.Fatalf("unexpected updated autonomy flags: %+v", updated)
+	}
+	var fetched bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotGet, map[string]any{"bot_id": created.ID}, &fetched); err != nil {
+		t.Fatalf("bot.get: %v", err)
+	}
+	if fetched.LookAroundEnabled || !fetched.TidyUpEnabled || !fetched.SkillLearningEnabled {
+		t.Fatalf("bot.get lost autonomy flags: %+v", fetched)
+	}
+	var listed struct {
+		Bots []bots.Bot `json:"bots"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotList, nil, &listed); err != nil || len(listed.Bots) != 1 {
+		t.Fatalf("bot.list = (%+v, %v)", listed, err)
+	}
+	if listed.Bots[0].LookAroundEnabled || !listed.Bots[0].TidyUpEnabled || !listed.Bots[0].SkillLearningEnabled {
+		t.Fatalf("bot.list lost autonomy flags: %+v", listed.Bots[0])
+	}
+
+	var item items.Item
+	if err := cli.Call(ctx, rpcv1.MethodBotItemAdd, map[string]any{
+		"bot_id": created.ID, "title": "Needs owner decision", "status": "needs-you",
+	}, &item); err != nil {
+		t.Fatalf("bot.item.add: %v", err)
+	}
+	snoozeUntil := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	var snoozed items.Item
+	if err := cli.Call(ctx, rpcv1.MethodBotItemSnooze, map[string]any{
+		"item_uid":         item.UID,
+		"snoozed_until":    snoozeUntil.Format(time.RFC3339),
+		"expected_version": item.Version,
+		"actor":            map[string]any{"kind": "owner", "id": "owner"},
+	}, &snoozed); err != nil {
+		t.Fatalf("bot.item.snooze on needs-you: %v", err)
+	}
+	if snoozed.SnoozedUntil == nil || !snoozed.SnoozedUntil.Equal(snoozeUntil) || snoozed.Version != item.Version+1 {
+		t.Fatalf("unexpected snoozed item: %+v", snoozed)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotItemSnooze, map[string]any{
+		"item_uid": item.UID, "snoozed_until": "not-a-time",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeInvalidParams {
+		t.Fatalf("invalid snoozed_until = %v, want CodeInvalidParams", err)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBotItemSnooze, map[string]any{
+		"item_uid": item.UID, "snoozed_until": snoozeUntil.Format(time.RFC3339), "expected_version": item.Version,
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeStaleRevision {
+		t.Fatalf("stale expected_version snooze = %v, want CodeStaleRevision", err)
+	}
+
+	var run control.Run
+	if err := cli.Call(ctx, rpcv1.MethodBotOrchRunCreate, map[string]any{
+		"bot_id": created.ID, "objective": "concurrency test",
+	}, &run); err != nil {
+		t.Fatalf("runCreate: %v", err)
+	}
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	var wg sync.WaitGroup
+	waiters := make([]*ipc.Client, 6)
+	for i := range waiters {
+		wc := attachTestIPCClient(t, ctx, d, nil)
+		waiters[i] = wc
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = wc.Call(waitCtx, rpcv1.MethodBotOrchCheck, map[string]any{
+				"run_id":         run.ID,
+				"mailbox_handle": fmt.Sprintf("worker-%d", idx),
+				"wait":           true,
+				"timeout_ms":     2000,
+			}, nil)
+		}()
+	}
+	waitUntil(t, 2*time.Second, "6 waiters active", func() bool {
+		return d.botsSvc.ActiveWaiters() == 6
+	})
+
+	probe := attachTestIPCClient(t, ctx, d, nil)
+	var st rpcv1.DaemonStatusResult
+	if err := probe.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+		t.Fatalf("daemon.status starved by 6 waiters: %v", err)
+	}
+	if err := probe.Call(ctx, rpcv1.MethodBotOrchSend, map[string]any{
+		"run_id": run.ID, "from_handle": "coordinator", "to_handle": "worker-0", "subject": "wake", "body": "go",
+	}, nil); err != nil {
+		t.Fatalf("bot.orchestration.send starved by 6 waiters: %v", err)
+	}
+	cancelWait()
+	for _, wc := range waiters {
+		_ = wc.Close()
+	}
+	wg.Wait()
+	waitUntil(t, 2*time.Second, "waiter sem drained", func() bool {
+		return d.botsSvc.ActiveWaiters() == 0
+	})
+
+	waitCap := d.botsSvc.WaitCapacity()
+	for i := 0; i < waitCap; i++ {
+		if !d.botsSvc.AcquireWaitSlot() {
+			t.Fatalf("expected wait slot %d to be acquired", i)
+		}
+	}
+	err = probe.Call(ctx, rpcv1.MethodBotOrchCheck, map[string]any{
+		"run_id": run.ID, "mailbox_handle": "overflow", "wait": true, "timeout_ms": 500,
+	}, nil)
+	for i := 0; i < waitCap; i++ {
+		d.botsSvc.ReleaseWaitSlot()
+	}
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeResourceExhausted {
+		t.Fatalf("overflow wait check = %v, want CodeResourceExhausted", err)
+	}
+	if err := probe.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+		t.Fatalf("daemon.status must stay available when wait pool is saturated: %v", err)
+	}
+
+	target := cliTargetConfig{JSON: true}
+	var errBuf bytes.Buffer
+	m1, p1, err := buildBotItemCall("show", []string{"--", "-dash-item"}, &target, &errBuf)
+	if err != nil || m1 != rpcv1.MethodBotItemShow {
+		t.Fatalf("bot item show -- -dash-item failed: method=%q err=%v stderr=%s", m1, err, errBuf.String())
+	}
+	if p1.(map[string]any)["item_uid"] != "-dash-item" {
+		t.Fatalf("expected item_uid=-dash-item, got %+v", p1)
+	}
+	m2, p2, err := buildFileCall("open", []string{"--worktree-root", t.TempDir(), "--", "-dash-file.txt"}, &target, &errBuf)
+	if err != nil || m2 != rpcv1.MethodBotUIAction {
+		t.Fatalf("file open -- -dash-file.txt failed: method=%q err=%v stderr=%s", m2, err, errBuf.String())
+	}
+	if p2.(control.UIActionRequest).Path != "-dash-file.txt" {
+		t.Fatalf("expected path=-dash-file.txt, got %+v", p2)
+	}
+}
+
+func TestBotImportExportAndCLIRoundTrip(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	fakeHome := t.TempDir()
+	srcDir := filepath.Join(fakeHome, ".openclaw", "workspace-triage")
+	if err := os.MkdirAll(filepath.Join(srcDir, "skills", "triage"), 0o700); err != nil {
+		t.Fatalf("mkdir skills: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(srcDir, "cron"), 0o700); err != nil {
+		t.Fatalf("mkdir cron: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(srcDir, ".env"),
+		[]byte("OPENAI_API_KEY=sk-1234567890abcdef\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	soulRaw := "# Triage Bot\nHelps triage issues.\napi_key: sk-1234567890abcdef\n"
+	if err := os.WriteFile(filepath.Join(srcDir, "SOUL.md"), []byte(soulRaw), 0o600); err != nil {
+		t.Fatalf("write SOUL.md: %v", err)
+	}
+	skillRaw := "---\nname: triage\ndescription: Issue triage\nallowed-tools: Bash\n---\nReview new bugs.\n"
+	if err := os.WriteFile(filepath.Join(srcDir, "skills", "triage", "SKILL.md"), []byte(skillRaw), 0o600); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+	jobsJSON := `{"jobs":[` +
+		`{"name":"Morning Triage","schedule":"0 9 * * *","prompt":"Check open bugs","enabled":true},` +
+		`{"name":"Unsafe Script","schedule":"0 10 * * *","script":"rm -rf /"}]}`
+	if err := os.WriteFile(filepath.Join(srcDir, "cron", "jobs.json"), []byte(jobsJSON), 0o600); err != nil {
+		t.Fatalf("write jobs.json: %v", err)
+	}
+
+	var detectRes rpcv1.BotImportDetectResult
+	if err := cli.Call(ctx, rpcv1.MethodBotImportDetect, rpcv1.BotImportDetectParams{
+		HomeDir:    fakeHome,
+		AppDataDir: t.TempDir(),
+	}, &detectRes); err != nil {
+		t.Fatalf("bot.import.detect: %v", err)
+	}
+	if len(detectRes.Sources) != 1 || detectRes.Sources[0].App != "openclaw" || detectRes.Sources[0].RootDir != srcDir {
+		t.Fatalf("unexpected detected sources: %+v", detectRes.Sources)
+	}
+	if d.lazyDB != nil || d.botsSvc != nil {
+		t.Fatal("bot.import.detect must not initialize lazyDB or botsSvc")
+	}
+
+	var planRes rpcv1.BotImportPlanResult
+	if err := cli.Call(ctx, rpcv1.MethodBotImportPlan, rpcv1.BotImportPlanParams{
+		App:     "openclaw",
+		Label:   "Triage Bot",
+		RootDir: srcDir,
+	}, &planRes); err != nil {
+		t.Fatalf("bot.import.plan: %v", err)
+	}
+	if planRes.SourceKind != "openclaw" || planRes.SkillsCount != 1 || planRes.SchedulesCount != 1 {
+		t.Fatalf("unexpected import plan: %+v", planRes)
+	}
+	if len(planRes.RefusedSecrets) == 0 || strings.Contains(planRes.SoulPreview, "sk-1234567890abcdef") {
+		t.Fatalf("expected refused .env and redacted soul preview, got %+v", planRes)
+	}
+
+	var execRes rpcv1.BotImportExecuteResult
+	if err := cli.Call(ctx, rpcv1.MethodBotImportExecute, rpcv1.BotImportExecuteParams{
+		App:     "openclaw",
+		RootDir: srcDir,
+		Name:    "Triage Bot",
+	}, &execRes); err != nil {
+		t.Fatalf("bot.import.execute: %v", err)
+	}
+	if execRes.Bot.ID == "" || execRes.Bot.Agent != "codex" || execRes.SkillsImported != 1 || execRes.SchedulesImported != 1 {
+		t.Fatalf("unexpected import execute result: %+v", execRes)
+	}
+	if len(execRes.RefusedSecrets) == 0 {
+		t.Fatalf("expected refused secrets in execute result: %+v", execRes)
+	}
+	installedSkill, err := os.ReadFile(filepath.Join(execRes.Bot.Folder, "skills", "triage", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read installed SKILL.md: %v", err)
+	}
+	if strings.Contains(string(installedSkill), "allowed-tools") {
+		t.Fatalf("unsafe frontmatter leaked into imported SKILL.md: %s", string(installedSkill))
+	}
+	installedSoul, err := os.ReadFile(filepath.Join(execRes.Bot.Folder, "SOUL.md"))
+	if err != nil {
+		t.Fatalf("read installed SOUL.md: %v", err)
+	}
+	if strings.Contains(string(installedSoul), "sk-1234567890abcdef") {
+		t.Fatalf("secret leaked into imported SOUL.md: %s", string(installedSoul))
+	}
+
+	var schedList rpcv1.BotScheduleListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotScheduleList, rpcv1.BotScheduleListParams{BotID: execRes.Bot.ID}, &schedList); err != nil {
+		t.Fatalf("bot.schedule.list: %v", err)
+	}
+	if len(schedList.Schedules) != 1 || schedList.Schedules[0].Enabled {
+		t.Fatalf("imported schedule must be disabled: %+v", schedList.Schedules)
+	}
+	if d.botsSvc.Dispatcher().ActiveWorkers() != 0 || d.botsSvc.Dispatcher().DaemonCount() != 0 {
+		t.Fatal("disabled imported schedule must keep 0 active workers and 0 daemons")
+	}
+
+	if err := os.WriteFile(filepath.Join(execRes.Bot.Folder, "memory", "notes.md"), []byte("Private note.\n"), 0o600); err != nil {
+		t.Fatalf("write memory topic: %v", err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "triage.tar.gz")
+	var exportRes rpcv1.BotExportPackageResult
+	if err := cli.Call(ctx, rpcv1.MethodBotExportPackage, rpcv1.BotExportPackageParams{
+		BotID:         execRes.Bot.ID,
+		OutputPath:    archivePath,
+		IncludeMemory: false,
+	}, &exportRes); err != nil {
+		t.Fatalf("bot.export.package: %v", err)
+	}
+	if exportRes.SHA256 == "" || exportRes.FileCount == 0 || exportRes.Bytes == 0 {
+		t.Fatalf("unexpected export result: %+v", exportRes)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodBotImportArchive, rpcv1.BotImportArchiveParams{
+		ArchivePath:    archivePath,
+		Slug:           "bad-digest-bot",
+		ExpectedSHA256: strings.Repeat("0", 64),
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
+
+	var archRes rpcv1.BotImportArchiveResult
+	if err := cli.Call(ctx, rpcv1.MethodBotImportArchive, rpcv1.BotImportArchiveParams{
+		ArchivePath:    archivePath,
+		Slug:           "triage-clone",
+		ExpectedSHA256: exportRes.SHA256,
+	}, &archRes); err != nil {
+		t.Fatalf("bot.import.archive: %v", err)
+	}
+	if archRes.Bot.Slug != "triage-clone" || archRes.SkillsImported != 1 || archRes.SchedulesImported != 1 {
+		t.Fatalf("unexpected archive import result: %+v", archRes)
+	}
+	if _, statErr := os.Stat(filepath.Join(archRes.Bot.Folder, "memory", "notes.md")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatal("memory topic must not be exported when include_memory is false")
+	}
+
+	var leakyBot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:  "leaky-bot",
+		Name:  "Leaky",
+		Agent: "codex",
+		Soul:  "Token: ghp_1234567890abcdef1234567890\n",
+	}, &leakyBot); err != nil {
+		t.Fatalf("bot.create leaky: %v", err)
+	}
+	blockedArchive := filepath.Join(t.TempDir(), "blocked.tar.gz")
+	err = cli.Call(ctx, rpcv1.MethodBotExportPackage, rpcv1.BotExportPackageParams{
+		BotID:      leakyBot.ID,
+		OutputPath: blockedArchive,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	if _, statErr := os.Stat(blockedArchive); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatal("fail-closed export must not write archive file")
+	}
+
+	target := cliTargetConfig{}
+	m, p, err := buildBotCall("import", []string{"--source-app", "openclaw", "--root", srcDir}, &target, io.Discard)
+	if err != nil || m != rpcv1.MethodBotImportExecute {
+		t.Fatalf("buildBotCall import --root: method=%q err=%v", m, err)
+	}
+	if _, ok := p.(rpcv1.BotImportExecuteParams); !ok {
+		t.Fatalf("unexpected import execute payload type %T", p)
+	}
+	m, p, err = buildBotCall("import", []string{"--archive", archivePath, "--sha256", exportRes.SHA256}, &target, io.Discard)
+	if err != nil || m != rpcv1.MethodBotImportArchive {
+		t.Fatalf("buildBotCall import --archive: method=%q err=%v", m, err)
+	}
+	if _, ok := p.(rpcv1.BotImportArchiveParams); !ok {
+		t.Fatalf("unexpected import archive payload type %T", p)
+	}
+	m, p, err = buildBotCall("export", []string{"--bot", execRes.Bot.ID, "--out", archivePath, "--include-memory"}, &target, io.Discard)
+	if err != nil || m != rpcv1.MethodBotExportPackage {
+		t.Fatalf("buildBotCall export: method=%q err=%v", m, err)
+	}
+	expParams, ok := p.(rpcv1.BotExportPackageParams)
+	if !ok || !expParams.IncludeMemory || expParams.BotID != execRes.Bot.ID {
+		t.Fatalf("unexpected export payload: %#v", p)
+	}
+}
+
+func TestBotScheduleValidationAndCleanTeardown(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:  "sched-bot",
+		Name:  "Schedule Bot",
+		Agent: "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	if d.botsSvc.Dispatcher().ActiveWorkers() != 0 || d.botsSvc.Dispatcher().DaemonCount() != 0 {
+		t.Fatal("dispatcher must stay idle with 0 workers and 0 daemons before schedule opt-in")
+	}
+
+	err := cli.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+		TriggerID:      "trig-fast",
+		BotID:          bot.ID,
+		Name:           "Too Fast",
+		Schedule:       "@every 5m",
+		Enabled:        true,
+		OptInConfirmed: true,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
+
+	err = cli.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+		TriggerID:      "trig-no-optin",
+		BotID:          bot.ID,
+		Name:           "Unconfirmed",
+		Schedule:       "@every 15m",
+		Enabled:        true,
+		OptInConfirmed: false,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	err = cli.Call(ctx, rpcv1.MethodBotScheduleSet, map[string]any{
+		"trigger_id":         "trig-l3",
+		"bot_id":             bot.ID,
+		"name":               "Forbidden L3",
+		"schedule":           "@every 15m",
+		"enabled":            true,
+		"opt_in_confirmed":   true,
+		"confirmed_by":       "alice",
+		"permission_ceiling": "L3",
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	var rec rpcv1.BotScheduleRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+		TriggerID:      "trig-15m",
+		BotID:          bot.ID,
+		Name:           "Quarter Hourly",
+		Schedule:       "@every 15m",
+		Enabled:        true,
+		OptInConfirmed: true,
+		ConfirmedBy:    "alice",
+	}, &rec); err != nil {
+		t.Fatalf("bot.schedule.set valid 15m: %v", err)
+	}
+	if !rec.Enabled || rec.NextRunAt == "" || rec.BotID != bot.ID {
+		t.Fatalf("unexpected schedule record: %+v", rec)
+	}
+	if d.botsSvc.Dispatcher().DaemonCount() != 0 {
+		t.Fatalf("WakeNone schedule must keep DaemonCount() == 0, got %d", d.botsSvc.Dispatcher().DaemonCount())
+	}
+	if d.botsSvc.Dispatcher().ActiveWorkers() != 1 {
+		t.Fatalf("expected 1 active schedule worker, got %d", d.botsSvc.Dispatcher().ActiveWorkers())
+	}
+
+	var listRes rpcv1.BotScheduleListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotScheduleList, rpcv1.BotScheduleListParams{BotID: bot.ID}, &listRes); err != nil {
+		t.Fatalf("bot.schedule.list: %v", err)
+	}
+	if len(listRes.Schedules) != 1 || listRes.Schedules[0].TriggerID != "trig-15m" || listRes.Schedules[0].NextRunAt == "" {
+		t.Fatalf("unexpected schedule list: %+v", listRes.Schedules)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil); err != nil {
+		t.Fatalf("bot.runtime.suspend: %v", err)
+	}
+	if d.botsSvc.Dispatcher().ActiveWorkers() != 0 || d.botsSvc.Dispatcher().DaemonCount() != 0 {
+		t.Fatal("bot.runtime.suspend must stop dispatcher workers and daemons")
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": false}, nil); err != nil {
+		t.Fatalf("bot.runtime.suspend resume: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+		TriggerID: "trig-15m",
+		Remove:    true,
+	}, &rec); err != nil {
+		t.Fatalf("bot.schedule.set remove: %v", err)
+	}
+	if d.botsSvc.Dispatcher().ActiveWorkers() != 0 {
+		t.Fatalf("expected 0 active workers after schedule removal, got %d", d.botsSvc.Dispatcher().ActiveWorkers())
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+		TriggerID:      "trig-15m",
+		BotID:          bot.ID,
+		Schedule:       "@every 15m",
+		Enabled:        true,
+		OptInConfirmed: true,
+		ConfirmedBy:    "alice",
+	}, &rec); err != nil {
+		t.Fatalf("bot.schedule.set re-enable: %v", err)
+	}
+	if d.botsSvc.Dispatcher().ActiveWorkers() != 1 {
+		t.Fatalf("expected active worker after re-enable, got %d", d.botsSvc.Dispatcher().ActiveWorkers())
+	}
+
+	disp := d.botsSvc.Dispatcher()
+	d.Close()
+	if disp.ActiveWorkers() != 0 || disp.DaemonCount() != 0 {
+		t.Fatal("Daemon.Close must stop dispatcher to 0 active workers and 0 daemons")
+	}
+}
+
+func TestBotLookAroundTidyUpAndChiefDigest(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:  "ops-bot",
+		Name:  "Ops Bot",
+		Agent: "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	var lookAllow rpcv1.BotLookAroundRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{
+		BotID:     bot.ID,
+		ToolName:  "Bash",
+		Command:   "git status",
+		ReplyText: "Working tree clean. NO_REPLY",
+	}, &lookAllow); err != nil {
+		t.Fatalf("bot.look_around.run allow: %v", err)
+	}
+	if !lookAllow.Allowed || lookAllow.Quiet || lookAllow.Summary != "Working tree clean." {
+		t.Fatalf("unexpected read-only look-around result: %+v", lookAllow)
+	}
+
+	var lookQuiet rpcv1.BotLookAroundRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{
+		BotID:     bot.ID,
+		ReplyText: "NO_REPLY",
+	}, &lookQuiet); err != nil {
+		t.Fatalf("bot.look_around.run quiet: %v", err)
+	}
+	if !lookQuiet.Allowed || !lookQuiet.Quiet || lookQuiet.Status != "quiet" || lookQuiet.Summary != "" {
+		t.Fatalf("unexpected quiet look-around result: %+v", lookQuiet)
+	}
+
+	var lookDenyCmd rpcv1.BotLookAroundRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{
+		BotID:    bot.ID,
+		ToolName: "Bash",
+		Command:  "git push origin main",
+	}, &lookDenyCmd); err != nil {
+		t.Fatalf("bot.look_around.run mutating cmd: %v", err)
+	}
+	if lookDenyCmd.Allowed || lookDenyCmd.Reason == "" {
+		t.Fatalf("expected mutating command denied, got %+v", lookDenyCmd)
+	}
+
+	var lookDenyTool rpcv1.BotLookAroundRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{
+		BotID:    bot.ID,
+		ToolName: "Write",
+	}, &lookDenyTool); err != nil {
+		t.Fatalf("bot.look_around.run mutating tool: %v", err)
+	}
+	if lookDenyTool.Allowed || lookDenyTool.Reason == "" {
+		t.Fatalf("expected mutating tool denied, got %+v", lookDenyTool)
+	}
+
+	d.botsSvc.Power().Clock.Suspend()
+	var lookDeferred rpcv1.BotLookAroundRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{
+		BotID:     bot.ID,
+		Scheduled: true,
+	}, &lookDeferred); err != nil {
+		t.Fatalf("bot.look_around.run deferred: %v", err)
+	}
+	d.botsSvc.Power().Clock.Resume()
+	if lookDeferred.Allowed || lookDeferred.Status != "deferred" {
+		t.Fatalf("expected scheduled run deferred while host suspended, got %+v", lookDeferred)
+	}
+
+	memContent := strings.Join([]string{
+		"# Memory",
+		"",
+		"- 2026-01-10 Fact: old staging endpoint retired.",
+		"- 2026-01-11 Fact: build uses Go 1.24.",
+		"- 2026-01-12 Rule: Always run tests before merging.",
+		"",
+	}, "\n")
+	memPath := filepath.Join(bot.Folder, "MEMORY.md")
+	if err := os.WriteFile(memPath, []byte(memContent), 0o600); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+
+	var tidyDry rpcv1.BotTidyUpRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotTidyNow, rpcv1.BotTidyUpRunParams{BotID: bot.ID}, &tidyDry); err != nil {
+		t.Fatalf("bot.tidy_up.run dry: %v", err)
+	}
+	if tidyDry.SnapshotLines != 3 || tidyDry.AppliedOps != 0 {
+		t.Fatalf("unexpected dry tidy-up result: %+v", tidyDry)
+	}
+
+	snap := maintenance.BuildMemorySnapshot(memContent)
+	if len(snap) != 3 {
+		t.Fatalf("expected 3 snapshot lines, got %d", len(snap))
+	}
+	tidyReply := fmt.Sprintf(
+		`[{"op":"retire","line":%q,"reason":"stale"},{"op":"retire","line":%q,"reason":"stale"}]`,
+		snap[0].Ref,
+		snap[2].Ref,
+	)
+	var tidyApply rpcv1.BotTidyUpRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotTidyNow, rpcv1.BotTidyUpRunParams{
+		BotID:     bot.ID,
+		ReplyText: tidyReply,
+	}, &tidyApply); err != nil {
+		t.Fatalf("bot.tidy_up.run apply: %v", err)
+	}
+	if tidyApply.AppliedOps != 1 || len(tidyApply.Errors) != 1 || tidyApply.NewVersion < 1 {
+		t.Fatalf("unexpected tidy-up apply result: %+v", tidyApply)
+	}
+	afterMem, err := os.ReadFile(memPath)
+	if err != nil {
+		t.Fatalf("read MEMORY.md after tidy-up: %v", err)
+	}
+	if strings.Contains(string(afterMem), "old staging endpoint retired") ||
+		!strings.Contains(string(afterMem), "Always run tests before merging") {
+		t.Fatalf("MEMORY.md after tidy-up unexpected:\n%s", string(afterMem))
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBotItemAdd, map[string]any{
+		"bot_id":  bot.ID,
+		"title":   "Approve production rollout",
+		"status":  "needs-you",
+		"urgency": "high",
+	}, nil); err != nil {
+		t.Fatalf("bot.item.add needs-you: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotItemAdd, map[string]any{
+		"bot_id":  bot.ID,
+		"title":   "Investigate flaky CI",
+		"status":  "in-progress",
+		"urgency": "normal",
+	}, nil); err != nil {
+		t.Fatalf("bot.item.add in-progress: %v", err)
+	}
+
+	var digest rpcv1.BotChiefDigestResult
+	if err := cli.Call(ctx, rpcv1.MethodBotChiefDigest, nil, &digest); err != nil {
+		t.Fatalf("bot.chief_of_staff.digest: %v", err)
+	}
+	if digest.GeneratedAt == "" || digest.NeedsYouCount != 1 || len(digest.NeedsYou) != 1 {
+		t.Fatalf("unexpected chief digest: %+v", digest)
+	}
+	if digest.NeedsYou[0].BotID != bot.ID || !strings.Contains(digest.NeedsYou[0].Summary, "Approve production rollout") {
+		t.Fatalf("unexpected needs_you entry: %+v", digest.NeedsYou[0])
+	}
+	if len(digest.Highlights) < 2 {
+		t.Fatalf("expected highlights across sections, got %+v", digest.Highlights)
+	}
+}

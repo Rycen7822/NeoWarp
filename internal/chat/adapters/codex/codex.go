@@ -666,7 +666,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			if errors.As(err, &rpcErr) && strings.Contains(string(rpcErr.Data), "activeTurnNotSteerable") {
 				return fmt.Errorf("%w: %s", ErrTurnNotSteerable, rpcErr.Message)
 			}
-			return err
+			return mapCodexTransportErr(err)
 		}
 		return nil
 	}
@@ -698,7 +698,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		TurnID string `json:"turnId"`
 	}
 	if err := s.peer.Call(ctx, "turn/start", params, &resp); err != nil {
-		return err
+		return mapCodexTransportErr(err)
 	}
 	s.mu.Lock()
 	if resp.Turn.ID != "" {
@@ -719,7 +719,14 @@ func (s *Session) Interrupt(ctx context.Context) error {
 	if turnID != "" {
 		params["turnId"] = turnID
 	}
-	return s.peer.Call(ctx, "turn/interrupt", params, nil)
+	return mapCodexTransportErr(s.peer.Call(ctx, "turn/interrupt", params, nil))
+}
+
+func mapCodexTransportErr(err error) error {
+	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
+		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
+	}
+	return err
 }
 
 // SetModel updates the model and reasoning effort used for subsequent turns.

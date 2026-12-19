@@ -10,6 +10,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
+	"github.com/Rycen7822/NeoWarp/internal/runner/novt"
 )
 
 var version = buildinfo.Version
@@ -29,8 +30,10 @@ func main() {
 	}
 
 	transport := mux.NewStdioTransport(os.Stdin, os.Stdout, nil)
-	srv := newRunnerServer(transport, serverOptions{LogWriter: os.Stderr})
-	err := srv.Serve(context.Background())
+	err := novt.Serve(context.Background(), transport, novt.ServerOptions{
+		Version:   version,
+		LogWriter: os.Stderr,
+	})
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "neowarp-runner: %v\n", err)
 		os.Exit(1)

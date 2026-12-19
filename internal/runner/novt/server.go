@@ -1,4 +1,5 @@
-package main
+// Package novt implements the VT-free neowarp-runner server supporting watch, fs, git, and job RPCs.
+package novt
 
 import (
 	"context"
@@ -9,12 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/runner/mux"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	"github.com/Rycen7822/NeoWarp/protocol/runnerv1"
 )
 
-type serverOptions struct {
+type ServerOptions struct {
+	Version           string
 	LogWriter         io.Writer
 	WatchDebounce     time.Duration
 	MaxCoalescedPaths int
@@ -24,7 +27,10 @@ type serverOptions struct {
 	MuxOptions        mux.Options
 }
 
-func (o serverOptions) withDefaults() serverOptions {
+func (o ServerOptions) withDefaults() ServerOptions {
+	if o.Version == "" {
+		o.Version = buildinfo.Version
+	}
 	if o.LogWriter == nil {
 		o.LogWriter = os.Stderr
 	}
@@ -49,8 +55,8 @@ func (o serverOptions) withDefaults() serverOptions {
 	return o
 }
 
-type runnerServer struct {
-	opts      serverOptions
+type Server struct {
+	opts      ServerOptions
 	mux       *mux.Mux
 	helloDone atomic.Bool
 	readSlots chan struct{}
@@ -58,10 +64,10 @@ type runnerServer struct {
 	jobs      *jobManager
 }
 
-func newRunnerServer(rwc io.ReadWriteCloser, opts serverOptions) *runnerServer {
+func NewServer(rwc io.ReadWriteCloser, opts ServerOptions) *Server {
 	opts = opts.withDefaults()
 	m := mux.New(rwc, opts.MuxOptions)
-	s := &runnerServer{
+	s := &Server{
 		opts:      opts,
 		mux:       m,
 		readSlots: make(chan struct{}, workspace.ReviewReadConcurrency),
@@ -72,7 +78,11 @@ func newRunnerServer(rwc io.ReadWriteCloser, opts serverOptions) *runnerServer {
 	return s
 }
 
-func (s *runnerServer) registerHandlers() {
+func Serve(ctx context.Context, rwc io.ReadWriteCloser, opts ServerOptions) error {
+	return NewServer(rwc, opts).Serve(ctx)
+}
+
+func (s *Server) registerHandlers() {
 	s.mux.Handle(runnerv1.MethodHello, s.handleHello)
 	s.mux.Handle(runnerv1.MethodWatchStart, s.requireHello(s.watches.handleWatchStart))
 	s.mux.Handle(runnerv1.MethodWatchStop, s.requireHello(s.watches.handleWatchStop))
@@ -84,28 +94,28 @@ func (s *runnerServer) registerHandlers() {
 	s.mux.Handle(runnerv1.MethodJobStatus, s.requireHello(s.jobs.handleJobStatus))
 }
 
-func (s *runnerServer) Serve(ctx context.Context) error {
+func (s *Server) Serve(ctx context.Context) error {
 	defer s.cleanup()
 	return s.mux.Serve(ctx)
 }
 
-func (s *runnerServer) Start() {
+func (s *Server) Start() {
 	s.mux.Start()
 }
 
-func (s *runnerServer) Close() error {
+func (s *Server) Close() error {
 	err := s.mux.Close()
 	s.mux.Wait()
 	s.cleanup()
 	return err
 }
 
-func (s *runnerServer) cleanup() {
+func (s *Server) cleanup() {
 	s.watches.closeAll()
 	s.jobs.cancelAll()
 }
 
-func (s *runnerServer) checkHello() error {
+func (s *Server) checkHello() error {
 	if !s.helloDone.Load() {
 		return &runnerv1.Error{
 			Code:    runnerv1.CodeInvalidRequest,
@@ -115,7 +125,7 @@ func (s *runnerServer) checkHello() error {
 	return nil
 }
 
-func (s *runnerServer) acceptStream(ch uint16) (*mux.Stream, error) {
+func (s *Server) acceptStream(ch uint16) (*mux.Stream, error) {
 	stream, err := s.mux.AcceptChannel(ch)
 	if err != nil {
 		if errors.Is(err, mux.ErrChannelInUse) {
@@ -126,7 +136,7 @@ func (s *runnerServer) acceptStream(ch uint16) (*mux.Stream, error) {
 	return stream, nil
 }
 
-func (s *runnerServer) requireHello(fn mux.HandlerFunc) mux.HandlerFunc {
+func (s *Server) requireHello(fn mux.HandlerFunc) mux.HandlerFunc {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
 		if err := s.checkHello(); err != nil {
 			return nil, err
@@ -135,7 +145,7 @@ func (s *runnerServer) requireHello(fn mux.HandlerFunc) mux.HandlerFunc {
 	}
 }
 
-func (s *runnerServer) requireHelloStream(fn mux.StreamHandlerFunc) mux.StreamHandlerFunc {
+func (s *Server) requireHelloStream(fn mux.StreamHandlerFunc) mux.StreamHandlerFunc {
 	return func(ctx context.Context, params json.RawMessage, respond func(any) error) error {
 		if err := s.checkHello(); err != nil {
 			return err
@@ -144,7 +154,7 @@ func (s *runnerServer) requireHelloStream(fn mux.StreamHandlerFunc) mux.StreamHa
 	}
 }
 
-func (s *runnerServer) handleHello(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *Server) handleHello(_ context.Context, raw json.RawMessage) (any, error) {
 	var p runnerv1.HelloParams
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -163,7 +173,7 @@ func (s *runnerServer) handleHello(_ context.Context, raw json.RawMessage) (any,
 	s.helloDone.Store(true)
 	return runnerv1.HelloResult{
 		ProtocolVersion: runnerv1.Version1,
-		Runner:          "neowarp-runner/" + version,
+		Runner:          "neowarp-runner/" + s.opts.Version,
 		Capabilities:    []string{"watch", "fs", "git", "jobs"},
 		PID:             os.Getpid(),
 		MaxFrameBytes:   runnerv1.MaxFrameBytes,

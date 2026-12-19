@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +12,9 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
+
+// ErrTransportClosed indicates the underlying adapter transport or peer closed unexpectedly.
+var ErrTransportClosed = errors.New("adapters: transport closed")
 
 type PermissionMode string
 
