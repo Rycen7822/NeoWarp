@@ -348,6 +348,78 @@ func (p DerivedPalette) UIAccentOnFill() RGBA {
 	return PickContrastingColor(fill, colorBlack, colorWhite)
 }
 
+// UIPrimaryFill returns the high-contrast monochrome primary CTA fill
+// (#EEEEEE on Dark, #111111 on Light).
+func (p DerivedPalette) UIPrimaryFill() RGBA {
+	if p.Raw.IsLight {
+		return RGB(0x11, 0x11, 0x11)
+	}
+	return RGB(0xEE, 0xEE, 0xEE)
+}
+
+// UIPrimaryOnFill returns high-contrast ink over UIPrimaryFill
+// (#0A0A0A on Dark, #FFFFFF on Light).
+func (p DerivedPalette) UIPrimaryOnFill() RGBA {
+	if p.Raw.IsLight {
+		return colorWhite
+	}
+	return RGB(0x0A, 0x0A, 0x0A)
+}
+
+// UIPrimaryHoverFill returns the hover fill for monochrome primary CTAs
+// (#FFFFFF on Dark, #262422 on Light).
+func (p DerivedPalette) UIPrimaryHoverFill() RGBA {
+	if p.Raw.IsLight {
+		return RGB(0x26, 0x24, 0x22)
+	}
+	return colorWhite
+}
+
+// UIPrimaryPressedFill returns the pressed fill for monochrome primary CTAs
+// (#D6D3D2 on Dark, #020202 on Light).
+func (p DerivedPalette) UIPrimaryPressedFill() RGBA {
+	if p.Raw.IsLight {
+		return RGB(0x02, 0x02, 0x02)
+	}
+	return RGB(0xD6, 0xD3, 0xD2)
+}
+
+// EnhanceFactoryWarmPalette gently warms built-in default UI chrome surfaces
+// into warm obsidian (Dark/Campbell) and warm alabaster (Light) while keeping
+// WCAG >=4.5:1 contrast invariants and leaving custom user themes untouched.
+func (p DerivedPalette) EnhanceFactoryWarmPalette() DerivedPalette {
+	if p.Raw.IsLight {
+		if p.Raw.ID == LightThemeID &&
+			(p.Raw.Background == colorWhite || p.Raw.Background == RGB(0xF9, 0xF9, 0xF9)) {
+			p.Raw.Background = RGB(0xF9, 0xF9, 0xF9)
+			p.Surface1 = RGB(0xF3, 0xF1, 0xEE)
+			p.Surface2 = RGB(0xEA, 0xE7, 0xE3)
+			p.Surface3 = RGB(0xDF, 0xDB, 0xD6)
+			p.Neutral4 = RGB(0xD2, 0xCD, 0xC7)
+			p.Outline = RGB(0xD6, 0xD3, 0xD2)
+			p.SplitPaneBorder = RGB(0xC9, 0xC5, 0xC3)
+			p.TextMain = RGB(0x11, 0x11, 0x11)
+			p.TextSub = RGB(0x5C, 0x58, 0x55)
+			p.TextHint = RGB(0x68, 0x64, 0x60)
+		}
+		return p
+	}
+	isCampbell := p.Raw.ID == CampbellThemeID && p.Raw.Background == RGB(0x0C, 0x0C, 0x0C)
+	isDark := p.Raw.ID == DarkThemeID && p.Raw.Background == RGB(0x05, 0x05, 0x05)
+	if isCampbell || isDark {
+		p.Surface1 = RGB(0x10, 0x10, 0x10)
+		p.Surface2 = RGB(0x1A, 0x19, 0x18)
+		p.Surface3 = RGB(0x25, 0x23, 0x22)
+		p.Neutral4 = RGB(0x31, 0x2F, 0x2D)
+		p.Outline = RGB(0x2A, 0x28, 0x27)
+		p.SplitPaneBorder = RGB(0x34, 0x31, 0x2F)
+		p.TextMain = RGB(0xEE, 0xEE, 0xEE)
+		p.TextSub = RGB(0xA3, 0x9E, 0x9A)
+		p.TextHint = RGB(0x8A, 0x83, 0x80)
+	}
+	return p
+}
+
 // UIControlThumb returns the light neutral thumb fill for toggle switches and sliders.
 func (p DerivedPalette) UIControlThumb() RGBA {
 	return colorWhite
@@ -357,7 +429,7 @@ func (p DerivedPalette) UIControlThumb() RGBA {
 // menus so they visibly separate above Surface1 dialogs and panels.
 func (p DerivedPalette) UIElevatedSurface() RGBA {
 	if p.Raw.IsLight {
-		return p.Raw.Background
+		return colorWhite
 	}
 	return p.Surface2
 }

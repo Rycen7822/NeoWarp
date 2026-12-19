@@ -17,6 +17,10 @@ const (
 	SidebarRight
 )
 
+// SidebarCompactMinWidth is the narrowest supported initial/drag width in DIPs
+// when a caller opts into a compact sidebar below LayoutRuler.SidebarMinWidth.
+const SidebarCompactMinWidth float32 = 240
+
 // SidebarState holds the reactive open/collapsed state and preserved width of a
 // shared ResizableSidebar. Collapsing sets Open=false without mutating Width so
 // reopening restores the exact previous width.
@@ -24,17 +28,23 @@ type SidebarState struct {
 	Open     *ui.Signal[bool]
 	Width    *ui.Signal[float32]
 	Dragging *ui.Signal[bool]
+	minWidth float32
 }
 
 // NewSidebarState initializes a SidebarState clamped against ruler defaults
-// (400px default, 300px min).
+// (400px default when initialWidth<=0; explicit widths down to 240px preserved).
 func NewSidebarState(ruler theme.LayoutRuler, open bool, initialWidth float32) *SidebarState {
 	r := ResolveRuler(ruler)
-	w := ClampSidebarWidth(initialWidth, r, 0, 0, 0, 0)
+	var minW float32
+	if initialWidth > 0 && initialWidth < float32(r.SidebarMinWidth) {
+		minW = min(float32(r.SidebarMinWidth), SidebarCompactMinWidth)
+	}
+	w := ClampSidebarWidth(initialWidth, r, minW, 0, 0, 0)
 	return &SidebarState{
 		Open:     ui.NewSignal(open),
 		Width:    ui.NewSignal(w),
 		Dragging: ui.NewSignal(false),
+		minWidth: minW,
 	}
 }
 
@@ -176,12 +186,16 @@ func ResizableSidebar(props ResizableSidebarProps) {
 		}
 		return 0
 	}
+	effectiveMin := props.MinWidth
+	if effectiveMin <= 0 && state.minWidth > 0 {
+		effectiveMin = state.minWidth
+	}
 	clampCurrent := func(w float32) float32 {
-		return ClampSidebarWidth(w, r, props.MinWidth, props.MaxWidth, containerW(), props.MinMainWidth)
+		return ClampSidebarWidth(w, r, effectiveMin, props.MaxWidth, containerW(), props.MinMainWidth)
 	}
 	dragWidth := func(start, delta float32) float32 {
 		return SidebarDragWidth(
-			start, delta, props.Side, r, props.MinWidth, props.MaxWidth, containerW(), props.MinMainWidth,
+			start, delta, props.Side, r, effectiveMin, props.MaxWidth, containerW(), props.MinMainWidth,
 		)
 	}
 

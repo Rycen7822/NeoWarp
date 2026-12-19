@@ -256,6 +256,10 @@ func FindBar(props FindBarProps) {
 					borderCol = danger
 					focusCol = danger
 				}
+				inputBg := Color(p.Raw.Background)
+				if p.Raw.IsLight {
+					inputBg = ElevatedSurface(p)
+				}
 				return s.Of(
 					s.Grow(1),
 					s.MinWidth(inputMinW),
@@ -264,8 +268,8 @@ func FindBar(props FindBarProps) {
 					s.Align(s.Center),
 					s.Gap(6),
 					s.Padding(0, 8),
-					s.Radius(float32(r.ControlRadius)+2),
-					s.Background(Color(p.Raw.Background)),
+					s.Radius(RadiusMD),
+					s.Background(inputBg),
 					s.BorderWidth(sep),
 					s.BorderColor(borderCol),
 					s.FocusWithin(s.BorderColor(focusCol)),
@@ -306,8 +310,7 @@ func FindBar(props FindBarProps) {
 						fg = p.UIDangerText(p.Surface1)
 					}
 					return s.Of(
-						ApplyUIFont(t.UIFont),
-						s.FontSize(CompactFontSize(t.UIFont)),
+						MonoMicroAttrs(t, "0/0"),
 						s.Padding(0, 4),
 						s.MinWidth(32),
 						s.TextColor(Color(fg)),
@@ -360,7 +363,7 @@ func renderFindToggle(
 				s.Padding(0, gapSmall(r)),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(float32(r.ControlRadius)+1),
+				s.Radius(RadiusSM),
 				s.Background(bg),
 				s.TextColor(fg),
 				s.Cursor(s.CursorPointer),
@@ -373,13 +376,12 @@ func renderFindToggle(
 		OnClick(onToggle)
 	btn.Children(func() {
 		ui.Text(glyph).Style(s.Dynamic(func() s.Attr {
-			weight := s.Regular
+			weight := s.Medium
 			if active.Get() {
-				weight = s.Medium
+				weight = s.Semibold
 			}
 			return s.Of(
-				ApplyUIFont(t.UIFont),
-				s.FontSize(CompactFontSize(t.UIFont)),
+				MonoMicroAttrs(t, glyph),
 				s.FontWeight(weight),
 				s.NoWrap(true),
 			)
@@ -408,7 +410,7 @@ func renderFindAction(
 				s.Padding(0, gapSmall(r)),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(float32(r.ControlRadius) + 1),
+				s.Radius(RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(float32(r.PanelSeparatorWidth)),
 				s.BorderColor(s.Transparent),

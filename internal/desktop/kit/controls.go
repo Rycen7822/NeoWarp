@@ -9,6 +9,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Shared Factory tight architectural corner radius scale in DIPs.
+const (
+	RadiusXS float32 = 2
+	RadiusSM float32 = 3
+	RadiusMD float32 = 4
+	RadiusLG float32 = 6
+)
+
 type ButtonVariant uint8
 
 const (
@@ -90,6 +98,82 @@ func AccentOnFill(p theme.DerivedPalette) s.Color {
 	return Color(p.UIAccentOnFill())
 }
 
+// PrimaryFill returns the monochrome primary CTA background fill.
+func PrimaryFill(p theme.DerivedPalette) s.Color {
+	return Color(p.UIPrimaryFill())
+}
+
+// PrimaryOnFill returns high-contrast foreground ink for PrimaryFill.
+func PrimaryOnFill(p theme.DerivedPalette) s.Color {
+	return Color(p.UIPrimaryOnFill())
+}
+
+// PrimaryHoverFill returns the hover fill for monochrome primary CTAs.
+func PrimaryHoverFill(p theme.DerivedPalette) s.Color {
+	return Color(p.UIPrimaryHoverFill())
+}
+
+// PrimaryPressedFill returns the pressed fill for monochrome primary CTAs.
+func PrimaryPressedFill(p theme.DerivedPalette) s.Color {
+	return Color(p.UIPrimaryPressedFill())
+}
+
+// IsASCII reports whether every byte in text is 7-bit ASCII.
+func IsASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// MonoMicroAttrs applies monospace tabular micro-typography for pure ASCII
+// strings and falls back cleanly to the UI sans font for CJK/non-ASCII text.
+func MonoMicroAttrs(t Tokens, text string) s.Attr {
+	t = ResolveTokens(t)
+	if !IsASCII(text) {
+		return s.Of(
+			ApplyUIFont(t.UIFont),
+			s.FontSize(CompactFontSize(t.UIFont)),
+			s.FontWeight(s.Medium),
+			s.FontFeatures(TabularFeature),
+		)
+	}
+	fam := strings.TrimSpace(t.TerminalFont.Family)
+	if fam == "" {
+		fam = "Cascadia Mono"
+	}
+	return s.Of(
+		s.Font(fam),
+		s.FontSize(max(CompactFontSize(t.UIFont)-1, 10.5)),
+		s.FontWeight(s.Medium),
+		s.FontFeatures(TabularFeature),
+	)
+}
+
+// MicroLabel renders a muted engineering-instrument section or field label:
+// tracked uppercase monospace for ASCII labels, unchanged UI sans for CJK.
+func MicroLabel(t Tokens, text string, extra ...s.Attr) ui.Element {
+	t = ResolveTokens(t)
+	display := text
+	ascii := IsASCII(text)
+	if ascii {
+		display = strings.ToUpper(text)
+	}
+	attrs := make([]s.Attr, 0, len(extra)+4)
+	attrs = append(attrs,
+		MonoMicroAttrs(t, display),
+		s.TextColor(Color(t.Palette.TextSub)),
+		s.NoWrap(true),
+	)
+	if ascii {
+		attrs = append(attrs, s.LetterSpacing(0.6))
+	}
+	attrs = append(attrs, extra...)
+	return ui.Text(display).Style(attrs...)
+}
+
 func ControlThumb(p theme.DerivedPalette) s.Color {
 	return Color(p.UIControlThumb())
 }
@@ -142,22 +226,19 @@ func Button(props ButtonProps) ui.Element {
 	if props.Text == "" && props.Icon != "" {
 		padV, padH = 5, 6
 	}
-	radius := float32(r.ControlRadius) + 2
+	radius := RadiusSM
 	sep := float32(r.PanelSeparatorWidth)
 
 	var bg, border, fg, hoverBg, pressedBg s.Color
 	focusAttr := FocusRing(t)
 	switch props.Variant {
 	case ButtonPrimary:
-		bg = AccentFill(p)
-		border = AccentFill(p)
-		fg = AccentOnFill(p)
-		hoverBg = AccentFill(p).Alpha(0.88)
-		pressedBg = AccentFill(p).Alpha(0.78)
-		focusAttr = s.FocusVisible(
-			s.BorderColor(AccentOnFill(p)),
-			s.Shadow(s.BoxShadow{Spread: 2, Color: AccentFill(p).Alpha(0.45)}),
-		)
+		bg = PrimaryFill(p)
+		border = PrimaryFill(p)
+		fg = PrimaryOnFill(p)
+		hoverBg = PrimaryHoverFill(p)
+		pressedBg = PrimaryPressedFill(p)
+		focusAttr = FocusRingShadow(t)
 	case ButtonGhost:
 		bg = s.Transparent
 		border = s.Transparent
@@ -167,7 +248,7 @@ func Button(props ButtonProps) ui.Element {
 	case ButtonDanger:
 		dangerBg := p.Surface2
 		if p.Raw.IsLight {
-			dangerBg = p.Raw.Background
+			dangerBg = p.UIElevatedSurface()
 		}
 		dangerFg := p.UIDangerText(dangerBg)
 		bg = Color(dangerBg)
@@ -177,7 +258,7 @@ func Button(props ButtonProps) ui.Element {
 		pressedBg = Color(p.StatusError).Alpha(0.22)
 	default:
 		if p.Raw.IsLight {
-			bg = Color(p.Raw.Background)
+			bg = ElevatedSurface(p)
 			border = Color(p.Outline)
 			fg = Color(p.TextMain)
 			hoverBg = Color(p.Surface1)
@@ -208,14 +289,18 @@ func Button(props ButtonProps) ui.Element {
 		attrs = append(attrs, s.Opacity(0.45))
 	} else {
 		hoverAttrs := []s.Attr{s.Background(hoverBg)}
-		if props.Variant == ButtonGhost {
+		pressAttrs := []s.Attr{s.Background(pressedBg)}
+		if props.Variant == ButtonPrimary {
+			hoverAttrs = append(hoverAttrs, s.BorderColor(hoverBg))
+			pressAttrs = append(pressAttrs, s.BorderColor(pressedBg))
+		} else if props.Variant == ButtonGhost {
 			hoverAttrs = append(hoverAttrs, s.TextColor(Color(p.TextMain)))
 		}
 		attrs = append(
 			attrs,
 			s.Cursor(s.CursorPointer),
 			s.Hover(hoverAttrs...),
-			s.Pressed(s.Background(pressedBg)),
+			s.Pressed(pressAttrs...),
 		)
 	}
 
@@ -266,8 +351,7 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	p := t.Palette
 	r := t.Ruler
-	trackRadius := float32(r.ControlRadius) + 3
-	itemRadius := float32(r.ControlRadius) + 1
+	sep := float32(r.PanelSeparatorWidth)
 	padV, padH := float32(4), float32(10)
 	if props.Compact {
 		padV, padH = 3, 7
@@ -279,9 +363,11 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 		s.Align(s.Center),
 		s.Wrap(true),
 		s.Gap(2),
-		s.Padding(3),
-		s.Radius(trackRadius),
+		s.Padding(2),
+		s.Radius(RadiusMD),
 		s.Background(trackBg),
+		s.BorderWidth(sep),
+		s.BorderColor(Color(p.Outline).Alpha(0.65)),
 	)
 	track.Children(func() {
 		for _, opt := range props.Options {
@@ -292,13 +378,15 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				a11y = item.Label
 			}
 			bg := s.Transparent
+			border := s.Transparent
 			fg := Color(p.TextSub)
 			weight := s.Regular
 			if active {
 				if p.Raw.IsLight {
-					bg = Color(p.Raw.Background)
+					bg = ControlThumb(p)
+					border = Color(p.Outline).Alpha(0.7)
 				} else {
-					bg = Color(p.Neutral4)
+					bg = Color(p.Surface3)
 				}
 				fg = Color(p.TextMain)
 				weight = s.Medium
@@ -308,18 +396,13 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				s.Justify(s.Center),
 				s.Gap(5),
 				s.Padding(padV, padH),
-				s.Radius(itemRadius),
+				s.Radius(RadiusXS),
 				s.Background(bg),
+				s.BorderWidth(sep),
+				s.BorderColor(border),
 				s.TextColor(fg),
 				s.NoShrink(true),
 				FocusRingShadow(t),
-			}
-			if active {
-				attrs = append(attrs, s.Shadow(s.BoxShadow{
-					Y:     1,
-					Blur:  3,
-					Color: Color(p.UIControlShadowColor()),
-				}))
 			}
 			if item.Disabled {
 				attrs = append(attrs, s.Opacity(0.45))
@@ -458,8 +541,10 @@ func SelectField(props SelectFieldProps) ui.Element {
 			border = AccentFill(p)
 		}
 		hoverBg := Color(p.Surface2)
+		triggerBg := Color(p.Raw.Background)
 		if p.Raw.IsLight {
 			hoverBg = Color(p.Surface1)
+			triggerBg = ElevatedSurface(p)
 		}
 		attrs := []s.Attr{
 			s.Width(s.Fill),
@@ -467,8 +552,8 @@ func SelectField(props SelectFieldProps) ui.Element {
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(6, 10),
-			s.Radius(float32(r.ControlRadius) + 2),
-			s.Background(Color(p.Raw.Background)),
+			s.Radius(RadiusMD),
+			s.Background(triggerBg),
 			s.BorderWidth(sep),
 			s.BorderColor(border),
 			s.Cursor(s.CursorPointer),
@@ -549,7 +634,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 		panelAttrs := []s.Attr{
 			s.Padding(6),
 			s.Gap(4),
-			s.Radius(float32(r.PanelRadius) + 2),
+			s.Radius(RadiusLG),
 			s.Background(ElevatedSurface(p)),
 			s.BorderWidth(sep),
 			s.BorderColor(PopoverBorder(p)),
@@ -613,7 +698,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 				s.Gap(6),
 				s.Padding(0, 8),
 				s.Height(30),
-				s.Radius(float32(r.ControlRadius)+2),
+				s.Radius(RadiusMD),
 				s.Background(Color(p.Raw.Background)),
 				s.BorderWidth(sep),
 				s.BorderColor(Color(p.Outline)),
@@ -672,7 +757,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 							s.Align(s.Center),
 							s.Gap(8),
 							s.Padding(6, 8),
-							s.Radius(float32(r.ControlRadius)),
+							s.Radius(RadiusSM),
 							s.Background(bg),
 						}
 						if item.Disabled {
@@ -743,6 +828,10 @@ func StyleDialog(t Tokens, backdrop, panel ui.Element, label string, maxWidth fl
 	t = ResolveTokens(t)
 	p := t.Palette
 	r := t.Ruler
+	panelBg := Color(p.Surface1)
+	if p.Raw.IsLight {
+		panelBg = Color(p.Raw.Background)
+	}
 	backdrop.Style(
 		s.Position(s.Absolute),
 		s.Insets(0),
@@ -756,10 +845,10 @@ func StyleDialog(t Tokens, backdrop, panel ui.Element, label string, maxWidth fl
 		s.Width(s.Fill),
 		s.MaxWidth(maxWidth),
 		s.MaxHeight(680),
-		s.Padding(16, 20),
-		s.Gap(12),
-		s.Radius(float32(r.PanelRadius)+4),
-		s.Background(Color(p.Surface1)),
+		s.Padding(18, 20),
+		s.Gap(14),
+		s.Radius(RadiusLG),
+		s.Background(panelBg),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(PopoverBorder(p)),
 		DialogShadow(p),
@@ -770,11 +859,14 @@ func StyleDialog(t Tokens, backdrop, panel ui.Element, label string, maxWidth fl
 func DialogHeader(t Tokens, iconName, title, closeLabel string, onClose func()) {
 	t = ResolveTokens(t)
 	p := t.Palette
+	r := t.Ruler
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(8),
-		s.Padding(0, 0, 4, 0),
+		s.Padding(0, 0, 10, 0),
+		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+		s.BorderColor(Color(p.Outline)),
 		s.NoShrink(true),
 	).Children(func() {
 		if iconName != "" {
@@ -828,28 +920,25 @@ func DialogFooter(t Tokens, left func(), right func()) {
 }
 
 func FieldLabel(t Tokens, text string) {
-	t = ResolveTokens(t)
-	ui.Text(text).Style(
-		ApplyUIFont(t.UIFont),
-		s.FontSize(CompactFontSize(t.UIFont)),
-		s.FontWeight(s.Medium),
-		s.TextColor(Color(t.Palette.TextSub)),
-		s.NoWrap(true),
-	)
+	MicroLabel(t, text)
 }
 
 func InputAttrs(t Tokens, extra ...s.Attr) []s.Attr {
 	t = ResolveTokens(t)
 	p := t.Palette
 	r := t.Ruler
+	bg := Color(p.Raw.Background)
+	if p.Raw.IsLight {
+		bg = ElevatedSurface(p)
+	}
 	attrs := []s.Attr{
 		ApplyUIFont(t.UIFont),
 		s.FontSize(CompactFontSize(t.UIFont)),
 		s.Width(s.Fill),
 		s.MinWidth(0),
 		s.Padding(7, 10),
-		s.Radius(float32(r.ControlRadius) + 2),
-		s.Background(Color(p.Raw.Background)),
+		s.Radius(RadiusMD),
+		s.Background(bg),
 		s.TextColor(Color(p.TextMain)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(Color(p.Outline)),
@@ -879,8 +968,10 @@ func EmptyState(props EmptyStateProps) ui.Element {
 				s.Size(34),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Radius(10),
+				s.Radius(RadiusLG),
 				s.Background(Color(p.Surface2)),
+				s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+				s.BorderColor(Color(p.Outline)),
 				s.TextColor(Color(p.TextSub)),
 			).Children(func() {
 				icons.Render(props.Icon, 16)

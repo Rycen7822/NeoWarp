@@ -272,7 +272,7 @@ func (w *Workspace) renderSplitPaneHeader(
 	headerH := positiveOr(float32(ruler.PanelHeaderHeight), 34)
 	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
 	iconSz := positiveOr(float32(ruler.IconGlyphSize)-2, 14)
-	toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec()}
+	toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec(), TerminalFont: w.terminalFontSpec()}
 
 	ui.Row().Role(ui.RoleBanner).Label("Pane header "+paneID).Style(
 		s.Position(s.Relative),
@@ -302,12 +302,18 @@ func (w *Workspace) renderSplitPaneHeader(
 					return cwd
 				}
 				return paneID
-			}).TruncateStart().Style(
-				s.FontSize(w.uiFontSpec().Size),
-				s.TextColor(ToStyleColor(pal.TextSub)),
-				s.SingleLine(true),
-				s.MinWidth(0),
-			)
+			}).TruncateStart().Style(s.Dynamic(func() s.Attr {
+				txt := st.cwdSig.Get()
+				if txt == "" {
+					txt = paneID
+				}
+				return s.Of(
+					kit.MonoMicroAttrs(toks, txt),
+					s.TextColor(ToStyleColor(pal.TextSub)),
+					s.SingleLine(true),
+					s.MinWidth(0),
+				)
+			}))
 		})
 
 		ui.Row().Style(

@@ -147,7 +147,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 
 	customCaption := props.CustomControls != nil && props.CustomControls.Enabled
 	tabHeight := float32(r.TabBarHeight - r.PanelSeparatorWidth)
-	dotSize := max(float32(r.ControlRadius), float32(r.PanelSeparatorWidth)*2)
+	dotSize := float32(4)
 
 	bar := ui.Row().DragWindow().Role(ui.RoleTabList).Label(barLabel)
 	if props.OnDoubleClick != nil {
@@ -343,7 +343,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 					s.Align(s.Center),
 					s.Gap(0),
 					s.Margin(0, 0, 0, gapSmall(r)),
-					s.Radius(float32(r.ControlRadius)),
+					s.Radius(RadiusSM),
 					s.Hover(s.Background(Color(p.Surface1))),
 					s.NoShrink(true),
 				)
@@ -509,7 +509,7 @@ func renderTab(
 					s.Top(0),
 					s.Left(0),
 					s.Right(rightInset),
-					s.Height(2.5),
+					s.Height(2),
 					s.Background(accent),
 				)
 			}))
@@ -525,8 +525,8 @@ func renderTab(
 					dotColor = dotColor.Alpha(0.8)
 				}
 				return s.Of(
-					s.Size(6),
-					s.Radius(3),
+					s.Size(4),
+					s.Radius(RadiusXS),
 					s.Background(dotColor),
 					s.NoShrink(true),
 				)
@@ -577,7 +577,7 @@ func renderTab(
 		ui.Show(func() bool { return entryMemo.Get().item.Dirty && !props.HideTabIndicators }, func() {
 			ui.Box().Style(
 				s.Size(dotSize),
-				s.Radius(dotSize/2),
+				s.Radius(RadiusXS),
 				s.Background(AccentFill(p)),
 				s.NoShrink(true),
 			)
@@ -604,7 +604,7 @@ func renderTab(
 						s.Size(closeSize),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Radius(float32(r.ControlRadius)),
+						s.Radius(RadiusSM),
 						s.Cursor(s.CursorPointer),
 						s.TextColor(Color(p.TextHint)),
 						s.Opacity(op),

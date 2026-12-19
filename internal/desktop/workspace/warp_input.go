@@ -38,7 +38,6 @@ const (
 	warpInputChipPadV        = 3
 	warpInputChipPadH        = 8
 	warpInputChipIconGap     = 5
-	warpInputChipRadius      = 5
 	warpInputDockPadTop      = 8
 	warpInputDockPadSide     = 12
 	warpInputDockPadBot      = 10
@@ -795,8 +794,8 @@ func (w *Workspace) renderWarpInputDock(
 		return w.isWarpDockVisible(st)
 	}, func() {
 		tf := w.terminalFontSpec()
-		chipFontSz := max(tf.Size-2, 12)
-		iconSz := max(chipFontSz-1, 12)
+		toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec(), TerminalFont: tf}
+		iconSz := float32(12)
 		lineH := max(tf.Size*tf.LineHeight, 22)
 
 		st.ed.Theme = buildWarpInputEditorTheme(pal)
@@ -831,7 +830,7 @@ func (w *Workspace) renderWarpInputDock(
 				cwd := st.cwdSig.Get()
 				git := st.gitInfo.Get()
 				ui.Untrack(func() struct{} {
-					w.renderWarpPromptChips(paneID, cwd, git, pal, tf, chipFontSz, iconSz, sep)
+					w.renderWarpPromptChips(paneID, cwd, git, toks, iconSz)
 					return struct{}{}
 				})
 			})
@@ -879,19 +878,31 @@ func (w *Workspace) renderWarpInputDock(
 func (w *Workspace) renderWarpPromptChips(
 	paneID, cwd string,
 	git PaneGitInfo,
-	pal theme.DerivedPalette,
-	tf config.FontSpec,
-	chipFontSz, iconSz, sep float32,
+	toks kit.Tokens,
+	iconSz float32,
 ) {
+	pal := toks.Palette
+	cwdTint := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 14)
+	cwdHover := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 22)
+	cwdPress := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 28)
 	cwdColor := theme.ForegroundColorWithMinimumContrast(
-		pal.Raw.ANSI.Normal.Cyan, pal.Surface1, theme.MinContrastText,
+		pal.Raw.ANSI.Normal.Cyan, theme.Blend(pal.Raw.Background, cwdTint), theme.MinContrastText,
 	)
+
+	branchTint := theme.WithOpacity(pal.StatusGreen, 14)
+	branchHover := theme.WithOpacity(pal.StatusGreen, 22)
+	branchPress := theme.WithOpacity(pal.StatusGreen, 28)
 	branchColor := theme.ForegroundColorWithMinimumContrast(
-		pal.StatusGreen, pal.Surface1, theme.MinContrastText,
+		pal.StatusGreen, theme.Blend(pal.Raw.Background, branchTint), theme.MinContrastText,
 	)
+
+	diffTint := pal.Surface2
+	diffHover := pal.Surface3
+	diffPress := pal.Neutral4
+	diffBg := theme.Blend(pal.Raw.Background, diffTint)
 	rawAdd, rawDel, _ := pal.DiffBadgeColors()
-	addCol := theme.ForegroundColorWithMinimumContrast(rawAdd, pal.Surface1, theme.MinContrastText)
-	delCol := theme.ForegroundColorWithMinimumContrast(rawDel, pal.Surface1, theme.MinContrastText)
+	addCol := theme.ForegroundColorWithMinimumContrast(rawAdd, diffBg, theme.MinContrastText)
+	delCol := theme.ForegroundColorWithMinimumContrast(rawDel, diffBg, theme.MinContrastText)
 
 	ui.Row().
 		Role(ui.RoleGroup).
@@ -908,7 +919,7 @@ func (w *Workspace) renderWarpPromptChips(
 				w.renderChipButton(
 					"Working directory "+paneID,
 					cwd,
-					pal, sep,
+					toks, cwdTint, cwdHover, cwdPress,
 					func() {
 						if w.cfg.OnClickCWD != nil {
 							w.cfg.OnClickCWD(paneID, cwd)
@@ -919,9 +930,7 @@ func (w *Workspace) renderWarpPromptChips(
 							icons.Render(icons.Folder, iconSz)
 						})
 						ui.Text(displayPath).TruncateStart().Style(
-							s.Font(tf.Family),
-							s.FontSize(chipFontSz),
-							s.FontWeight(s.Medium),
+							kit.MonoMicroAttrs(toks, displayPath),
 							s.TextColor(ToStyleColor(cwdColor)),
 							s.SingleLine(true),
 							s.MinWidth(0),
@@ -931,10 +940,11 @@ func (w *Workspace) renderWarpPromptChips(
 			}
 
 			if strings.TrimSpace(git.Branch) != "" {
+				branchLabel := truncateStartRunes(git.Branch, warpChipMaxRunes)
 				w.renderChipButton(
 					"Git branch "+paneID,
 					"Git branch: "+git.Branch,
-					pal, sep,
+					toks, branchTint, branchHover, branchPress,
 					func() {
 						if w.cfg.OnClickGit != nil {
 							w.cfg.OnClickGit(paneID, cwd)
@@ -944,10 +954,8 @@ func (w *Workspace) renderWarpPromptChips(
 						ui.Box().Style(s.TextColor(ToStyleColor(branchColor)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Git, iconSz)
 						})
-						ui.Text(truncateStartRunes(git.Branch, warpChipMaxRunes)).Style(
-							s.Font(tf.Family),
-							s.FontSize(chipFontSz),
-							s.FontWeight(s.Medium),
+						ui.Text(branchLabel).Style(
+							kit.MonoMicroAttrs(toks, branchLabel),
 							s.TextColor(ToStyleColor(branchColor)),
 							s.NoWrap(true),
 						)
@@ -959,38 +967,32 @@ func (w *Workspace) renderWarpPromptChips(
 				w.renderChipButton(
 					"Git diff stats "+paneID,
 					fmt.Sprintf("%d files changed (+%d -%d)", git.Files, git.Added, git.Deleted),
-					pal, sep,
+					toks, diffTint, diffHover, diffPress,
 					func() {
 						if w.cfg.OnClickGit != nil {
 							w.cfg.OnClickGit(paneID, cwd)
 						}
 					},
 					func() {
-						renderStat := func(text string, col theme.RGBA, tabular bool) {
-							attrs := []s.Attr{
-								s.Font(tf.Family),
-								s.FontSize(chipFontSz),
-								s.FontWeight(s.Medium),
+						renderStat := func(text string, col theme.RGBA) {
+							ui.Text(text).Style(
+								kit.MonoMicroAttrs(toks, text),
 								s.TextColor(ToStyleColor(col)),
 								s.NoWrap(true),
-							}
-							if tabular {
-								attrs = append(attrs, s.FontFeatures("tnum"))
-							}
-							ui.Text(text).Style(attrs...)
+							)
 						}
 						ui.Box().Style(s.TextColor(ToStyleColor(pal.TextSub)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.File, iconSz)
 						})
-						renderStat(fmt.Sprintf("%d", git.Files), pal.TextSub, true)
+						renderStat(fmt.Sprintf("%d", git.Files), pal.TextSub)
 						if git.Added > 0 || git.Deleted > 0 {
-							renderStat("\u00b7", pal.TextHint, false)
+							renderStat("\u00b7", pal.TextHint)
 						}
 						if git.Added > 0 {
-							renderStat(fmt.Sprintf("+%d", git.Added), addCol, true)
+							renderStat(fmt.Sprintf("+%d", git.Added), addCol)
 						}
 						if git.Deleted > 0 {
-							renderStat(fmt.Sprintf("\u2212%d", git.Deleted), delCol, true)
+							renderStat(fmt.Sprintf("\u2212%d", git.Deleted), delCol)
 						}
 					},
 				)
@@ -1000,8 +1002,8 @@ func (w *Workspace) renderWarpPromptChips(
 
 func (w *Workspace) renderChipButton(
 	label, tip string,
-	pal theme.DerivedPalette,
-	_ float32,
+	toks kit.Tokens,
+	bg, hoverBg, pressedBg theme.RGBA,
 	onClick func(),
 	content func(),
 ) {
@@ -1012,11 +1014,11 @@ func (w *Workspace) renderChipButton(
 		s.Align(s.Center),
 		s.Gap(warpInputChipIconGap),
 		s.Padding(warpInputChipPadV, warpInputChipPadH),
-		s.Radius(warpInputChipRadius),
-		s.Background(ToStyleColor(pal.Surface1)),
-		s.Hover(s.Background(ToStyleColor(pal.Surface2))),
-		s.Pressed(s.Background(ToStyleColor(pal.Surface3))),
-		kit.FocusRingShadow(kit.Tokens{Palette: pal}),
+		s.Radius(kit.RadiusSM),
+		s.Background(ToStyleColor(bg)),
+		s.Hover(s.Background(ToStyleColor(hoverBg))),
+		s.Pressed(s.Background(ToStyleColor(pressedBg))),
+		kit.FocusRingShadow(toks),
 		s.Cursor(s.CursorPointer),
 	)
 	if onClick != nil {
@@ -1032,8 +1034,6 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 	ruler theme.LayoutRuler,
 ) {
 	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
-	rad := positiveOr(float32(ruler.PanelRadius), 6)
-	ctrlRad := positiveOr(float32(ruler.ControlRadius), 4)
 	uf := w.uiFontSpec()
 
 	ui.Show(st.menuOpen.Get, func() {
@@ -1054,7 +1054,7 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 			s.ZIndex(35),
 			s.Padding(6),
 			s.Gap(2),
-			s.Radius(rad+2),
+			s.Radius(kit.RadiusLG),
 			s.Background(kit.ElevatedSurface(pal)),
 			s.BorderWidth(sep),
 			s.BorderColor(kit.PopoverBorder(pal)),
@@ -1074,7 +1074,7 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 				if zh {
 					label = cn
 				}
-				renderPaneMenuItem(pal, uf, ctrlRad, iconName, label, func() {
+				renderPaneMenuItem(pal, uf, kit.RadiusSM, iconName, label, func() {
 					st.menuOpen.Set(false)
 					fn()
 				})
@@ -1136,7 +1136,8 @@ func renderPaneMenuItem(
 			})
 		}
 		ui.Text(label).Style(
-			s.FontSize(uf.Size),
+			kit.ApplyUIFont(uf),
+			s.FontSize(kit.CompactFontSize(uf)),
 			s.TextColor(ToStyleColor(pal.TextMain)),
 			s.NoWrap(true),
 		)

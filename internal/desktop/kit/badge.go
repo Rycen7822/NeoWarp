@@ -78,39 +78,41 @@ func Badge(props BadgeProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler
 	bg, fg := badgeColors(t.Palette, props.Tone)
-	padV := max(float32(r.ControlRadius)/2, 2)
-	padH := gapMedium(r) + 1
 
 	el := ui.Row().Style(
 		s.Align(s.Center),
 		s.Gap(gapSmall(r)),
-		s.Padding(padV, padH),
-		s.Radius(float32(r.ControlRadius)+1),
+		s.Padding(2, 6),
+		s.Radius(RadiusSM),
 		s.Background(Color(bg)),
 		s.NoShrink(true),
 	)
 	if props.Label != "" {
 		el.Label(props.Label)
 	}
-	textStyle := s.Of(
-		ApplyUIFont(t.UIFont),
-		s.FontSize(CompactFontSize(t.UIFont)),
-		s.FontWeight(s.Medium),
-		s.TextColor(Color(fg)),
-		s.NoWrap(true),
-	)
+	baseFont := func(sample string) s.Attr {
+		return s.Of(
+			MonoMicroAttrs(t, sample),
+			s.TextColor(Color(fg)),
+			s.NoWrap(true),
+		)
+	}
 	el.Children(func() {
 		if props.RenderIcon != nil {
 			props.RenderIcon()
 		}
 		if props.TextFunc != nil {
+			dynStyle := s.Dynamic(func() s.Attr {
+				return baseFont(props.TextFunc())
+			})
 			if props.Tabular {
-				TabularText(props.TextFunc, textStyle)
+				TabularText(props.TextFunc, dynStyle)
 			} else {
-				ui.Text(props.TextFunc).Style(textStyle)
+				ui.Text(props.TextFunc).Style(dynStyle)
 			}
 			return
 		}
+		textStyle := baseFont(props.Text)
 		if props.Tabular {
 			TabularText(props.Text, textStyle)
 		} else {
@@ -150,34 +152,41 @@ func FormatDiffDeletion(count int) string {
 }
 
 // DiffStatsBadge renders right-pinned "+N −M" diff addition/deletion counters
-// with OpenType "tnum" tabular numerals and ANSI green/red semantic tokens.
+// with OpenType "tnum" tabular numerals and borderless soft semantic tints.
 func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {
 	t := ResolveTokens(tokens)
-	r := t.Ruler
 	p := t.Palette
-	padV := max(float32(r.ControlRadius)-float32(r.PanelSeparatorWidth), float32(r.PanelSeparatorWidth))
-	padH := gapSmall(r)
+	base := p.Surface1
+	addBg := theme.WithOpacity(p.StatusGreen, 14)
+	delBg := theme.WithOpacity(p.StatusError, 14)
 	addFg := theme.ForegroundColorWithMinimumContrast(
-		p.Raw.ANSI.Normal.Green, p.Raw.Background, theme.MinContrastText,
+		p.Raw.ANSI.Normal.Green, theme.Blend(base, addBg), theme.MinContrastText,
 	)
 	delFg := theme.ForegroundColorWithMinimumContrast(
-		p.Raw.ANSI.Normal.Red, p.Raw.Background, theme.MinContrastText,
+		p.Raw.ANSI.Normal.Red, theme.Blend(base, delBg), theme.MinContrastText,
 	)
+	addText := FormatDiffAddition(added)
+	delText := FormatDiffDeletion(removed)
 
 	return ui.Row().Style(
 		s.Align(s.Center),
-		s.Gap(gapSmall(r)),
-		s.Padding(padV, padH),
+		s.Gap(4),
 		s.NoShrink(true),
 	).Children(func() {
 		TabularText(
-			FormatDiffAddition(added),
-			ApplyUIFont(t.UIFont),
+			addText,
+			MonoMicroAttrs(t, addText),
+			s.Padding(2, 5),
+			s.Radius(RadiusSM),
+			s.Background(Color(addBg)),
 			s.TextColor(Color(addFg)),
 		)
 		TabularText(
-			FormatDiffDeletion(removed),
-			ApplyUIFont(t.UIFont),
+			delText,
+			MonoMicroAttrs(t, delText),
+			s.Padding(2, 5),
+			s.Radius(RadiusSM),
+			s.Background(Color(delBg)),
 			s.TextColor(Color(delFg)),
 		)
 	})

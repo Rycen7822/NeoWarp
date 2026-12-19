@@ -1325,3 +1325,80 @@ func TestTitleTabBarProjectColorGrouping(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+func TestFactoryTokensMicroTypographyAndCompactSidebar(t *testing.T) {
+	if RadiusXS != 2 || RadiusSM != 3 || RadiusMD != 4 || RadiusLG != 6 {
+		t.Fatalf("radius scale = (%v,%v,%v,%v), want (2,3,4,6)", RadiusXS, RadiusSM, RadiusMD, RadiusLG)
+	}
+	if !IsASCII("CPU 42%") || IsASCII("设置") || IsASCII("Agent 设置") {
+		t.Fatal("IsASCII misclassified ASCII vs CJK input")
+	}
+
+	darkPal := theme.Campbell().Palette().EnhanceFactoryWarmPalette()
+	if got := darkPal.UIPrimaryFill().Hex(); got != "#EEEEEE" {
+		t.Fatalf("dark UIPrimaryFill = %s, want #EEEEEE", got)
+	}
+	if got := darkPal.UIPrimaryOnFill().Hex(); got != "#0A0A0A" {
+		t.Fatalf("dark UIPrimaryOnFill = %s, want #0A0A0A", got)
+	}
+	if PrimaryFill(darkPal) != Color(darkPal.UIPrimaryFill()) ||
+		PrimaryOnFill(darkPal) != Color(darkPal.UIPrimaryOnFill()) ||
+		PrimaryHoverFill(darkPal) != Color(darkPal.UIPrimaryHoverFill()) ||
+		PrimaryPressedFill(darkPal) != Color(darkPal.UIPrimaryPressedFill()) {
+		t.Fatal("kit Primary* helpers drifted from DerivedPalette UIPrimary*")
+	}
+
+	lightPal := theme.Light().Palette().EnhanceFactoryWarmPalette()
+	if got := lightPal.UIPrimaryFill().Hex(); got != "#111111" {
+		t.Fatalf("light UIPrimaryFill = %s, want #111111", got)
+	}
+	if got := lightPal.UIPrimaryOnFill().Hex(); got != "#FFFFFF" {
+		t.Fatalf("light UIPrimaryOnFill = %s, want #FFFFFF", got)
+	}
+
+	toks := ResolveTokens(Tokens{Palette: darkPal, Ruler: theme.DefaultLayoutRuler()})
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Padding(8), s.Gap(4)).Children(func() {
+			MicroLabel(toks, "model & access")
+			MicroLabel(toks, "界面语言")
+			FieldLabel(toks, "bot name")
+			Button(ButtonProps{Tokens: toks, Text: "Create", Variant: ButtonPrimary})
+			SegmentedControl(SegmentedProps{
+				Tokens:   toks,
+				Label:    "Mode",
+				Selected: "a",
+				Options:  []SegmentedOption{{ID: "a", Label: "Pro"}, {ID: "b", Label: "Max"}},
+			})
+		})
+	}, 400, 260)
+	tt.Frame()
+	if !tt.HasText("MODEL & ACCESS") || !tt.HasText("界面语言") || !tt.HasText("BOT NAME") {
+		t.Fatalf("MicroLabel/FieldLabel casing mismatch; texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+
+	compact := NewSidebarState(toks.Ruler, true, 268)
+	if compact.CurrentWidth() != 268 {
+		t.Fatalf("compact sidebar width = %v, want 268", compact.CurrentWidth())
+	}
+	clamped := NewSidebarState(toks.Ruler, true, 180)
+	if clamped.CurrentWidth() != SidebarCompactMinWidth {
+		t.Fatalf("narrow sidebar width = %v, want %v", clamped.CurrentWidth(), SidebarCompactMinWidth)
+	}
+	rt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ResizableSidebar(ResizableSidebarProps{
+				Tokens:  toks,
+				State:   compact,
+				Side:    SidebarLeft,
+				Content: func() { ui.Text("Compact") },
+			})
+			ui.Box().Style(s.Grow(1), s.Height(s.Fill))
+		})
+	}, 1000, 400)
+	rt.Frame()
+	if rect, ok := rt.Find("Sidebar"); !ok || rect.W != 268 {
+		t.Fatalf("compact ResizableSidebar rect = %+v (ok=%v), want width 268", rect, ok)
+	}
+	assertReactiveClean(t, rt)
+}

@@ -1524,6 +1524,36 @@ func TestBuildThemeBundleDangerContrast(t *testing.T) {
 				t.Fatalf("%s Light TextHint on Surface1 contrast = %.2f, want >= %.1f",
 					resolved.ID(), hintRatio, theme.MinContrastText)
 			}
+			if p.Raw.Background.Hex() != "#F9F9F9" || p.Surface1.Hex() != "#F3F1EE" || p.Outline.Hex() != "#D6D3D2" {
+				t.Fatalf("expected warmed Light alabaster palette, got bg=%s s1=%s out=%s",
+					p.Raw.Background.Hex(), p.Surface1.Hex(), p.Outline.Hex())
+			}
+		} else {
+			p := tb.tokens.Palette
+			if p.Surface1.Hex() != "#101010" || p.Surface2.Hex() != "#1A1918" || p.Outline.Hex() != "#2A2827" {
+				t.Fatalf("expected warmed Dark obsidian palette for %s, got s1=%s s2=%s out=%s",
+					resolved.ID(), p.Surface1.Hex(), p.Surface2.Hex(), p.Outline.Hex())
+			}
+			subRatio := theme.ContrastRatio(p.TextSub, p.Surface2)
+			if subRatio < theme.MinContrastText {
+				t.Fatalf("%s TextSub on Surface2 contrast = %.2f, want >= %.1f",
+					resolved.ID(), subRatio, theme.MinContrastText)
+			}
 		}
+		primaryCR := theme.ContrastRatio(tb.tokens.Palette.UIPrimaryFill(), tb.tokens.Palette.UIPrimaryOnFill())
+		if primaryCR < theme.MinContrastText {
+			t.Fatalf("%s UIPrimaryFill/OnFill contrast = %.2f, want >= %.1f",
+				resolved.ID(), primaryCR, theme.MinContrastText)
+		}
+	}
+
+	customIn := theme.CampbellInput()
+	customIn.ID = "custom_midnight"
+	customIn.Background = theme.RGB(0x14, 0x16, 0x1E)
+	customResolved := theme.NewTheme(customIn)
+	customTB := buildThemeBundle(customResolved, st)
+	if customTB.tokens.Palette.Surface1 != customResolved.Palette().Surface1 {
+		t.Fatalf("EnhanceFactoryWarmPalette mutated custom theme Surface1: got %s want %s",
+			customTB.tokens.Palette.Surface1.Hex(), customResolved.Palette().Surface1.Hex())
 	}
 }

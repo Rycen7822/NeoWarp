@@ -384,7 +384,7 @@ func CommandPalette(props CommandPaletteProps) {
 			footerBg = p.Surface1
 			rowSelBg = p.Surface2
 			rowHoverBg = p.Surface1
-			kbdBg = p.Surface1
+			kbdBg = p.UIElevatedSurface()
 		}
 
 		backdrop.Style(
@@ -399,7 +399,7 @@ func CommandPalette(props CommandPaletteProps) {
 			s.MaxWidth(s.Percent(92)),
 			s.Padding(0),
 			s.Gap(0),
-			s.Radius(float32(r.PanelRadius)+4),
+			s.Radius(RadiusLG),
 			s.Background(Color(panelBg)),
 			s.BorderWidth(sep),
 			s.BorderColor(PopoverBorder(p)),
@@ -523,6 +523,7 @@ func CommandPalette(props CommandPaletteProps) {
 					OnClick:   func() { state.Query.Set("") },
 				})
 			})
+			renderPaletteKeycap(t, "Esc", Color(kbdBg), sep)
 		})
 		in.OnTextKey(func(k ui.TextKey) bool {
 			return handleNavKey(k.Mods, k.Key)
@@ -534,7 +535,6 @@ func CommandPalette(props CommandPaletteProps) {
 		})
 
 		accentCol := AccentFill(p)
-		kbdFontSz := max(CompactFontSize(t.UIFont)-1, 10)
 		ui.Show(func() bool { return len(shown.Get()) > 0 }, func() {
 			ui.Box().Style(s.Width(s.Fill), s.Padding(6)).Children(func() {
 				list = ui.List(shown, keyOf, func(it CommandItem, row ui.ListRow) {
@@ -542,11 +542,11 @@ func CommandPalette(props CommandPaletteProps) {
 					ui.Show(row.Selected, func() {
 						ui.Box().IgnoreInput(true).Style(
 							s.Position(s.Absolute),
-							s.Left(4),
-							s.Top((rowHeight-18)/2),
-							s.Width(3),
-							s.Height(18),
-							s.Radius(2),
+							s.Left(0),
+							s.Top((rowHeight-20)/2),
+							s.Width(2),
+							s.Height(20),
+							s.Radius(0),
 							s.Background(accentCol),
 						)
 					})
@@ -589,17 +589,15 @@ func CommandPalette(props CommandPaletteProps) {
 							if row.Selected() {
 								fg = Color(p.TextMain)
 								if p.Raw.IsLight {
-									bg = Color(p.Raw.Background)
+									bg = ElevatedSurface(p)
 								} else {
 									bg = Color(p.Surface3)
 								}
 							}
 							return s.Of(
-								ApplyUIFont(t.UIFont),
-								s.FontSize(kbdFontSz),
-								s.FontWeight(s.Medium),
+								MonoMicroAttrs(t, it.Shortcut),
 								s.Padding(2, 6),
-								s.Radius(float32(r.ControlRadius)),
+								s.Radius(RadiusXS),
 								s.Background(bg),
 								s.BorderWidth(sep),
 								s.BorderColor(Color(p.Outline)),
@@ -618,7 +616,7 @@ func CommandPalette(props CommandPaletteProps) {
 						s.Align(s.Center),
 						s.Gap(gapMedium(r)),
 						s.Padding(5, 10, 5, 14),
-						s.Radius(float32(r.ControlRadius)+2),
+						s.Radius(RadiusSM),
 						s.Hover(s.Background(Color(rowHoverBg))),
 						s.Checked(s.Background(Color(rowSelBg))),
 					))
@@ -664,13 +662,12 @@ func CommandPalette(props CommandPaletteProps) {
 					return "1 command"
 				}
 				return strconv.Itoa(n) + " commands"
-			}, ApplyUIFont(t.UIFont), s.FontSize(kbdFontSz), s.TextColor(Color(p.TextSub)))
-			ui.Text("\u2191\u2193 Navigate \u00b7 \u21b5 Open \u00b7 Esc Close").Style(
-				ApplyUIFont(t.UIFont),
-				s.FontSize(kbdFontSz),
-				s.TextColor(Color(p.TextSub)),
-				s.NoWrap(true),
-			)
+			}, MonoMicroAttrs(t, "0 commands"), s.TextColor(Color(p.TextSub)))
+			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+				renderPaletteHint(t, "\u2191\u2193", "Navigate", Color(kbdBg), sep)
+				renderPaletteHint(t, "\u21b5", "Open", Color(kbdBg), sep)
+				renderPaletteHint(t, "Esc", "Close", Color(kbdBg), sep)
+			})
 		})
 
 		ui.Effect(func() {
@@ -689,6 +686,33 @@ func CommandPalette(props CommandPaletteProps) {
 				return struct{}{}
 			})
 		})
+	})
+}
+
+func renderPaletteKeycap(t Tokens, keyText string, bg s.Color, sep float32) {
+	p := t.Palette
+	ui.Text(keyText).Style(
+		MonoMicroAttrs(t, keyText),
+		s.Padding(1, 5),
+		s.Radius(RadiusXS),
+		s.Background(bg),
+		s.BorderWidth(sep),
+		s.BorderColor(Color(p.Outline)),
+		s.TextColor(Color(p.TextSub)),
+		s.NoWrap(true),
+		s.NoShrink(true),
+	)
+}
+
+func renderPaletteHint(t Tokens, keyText, caption string, bg s.Color, sep float32) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+		renderPaletteKeycap(t, keyText, bg, sep)
+		ui.Text(caption).Style(
+			ApplyUIFont(t.UIFont),
+			s.FontSize(max(CompactFontSize(t.UIFont)-1, 10.5)),
+			s.TextColor(Color(t.Palette.TextSub)),
+			s.NoWrap(true),
+		)
 	})
 }
 

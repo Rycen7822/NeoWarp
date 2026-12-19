@@ -441,6 +441,7 @@ type shellThemeBundle struct {
 func buildThemeBundle(resolved *theme.ResolvedTheme, st config.Settings) shellThemeBundle {
 	tokens := kit.TokensFromTheme(resolved, st.UIFont, st.TerminalFont)
 	tokens.Palette = theme.EnhanceLightUIText(tokens.Palette)
+	tokens.Palette = tokens.Palette.EnhanceFactoryWarmPalette()
 	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
 	uiTheme.Accent = kit.AccentFill(tokens.Palette)
 	uiTheme.AccentText = kit.AccentOnFill(tokens.Palette)
@@ -1787,7 +1788,7 @@ func titleBarActionStyle(tokens kit.Tokens, active bool, extra ...s.Attr) s.Attr
 	attrs = append(attrs, extra...)
 	attrs = append(attrs,
 		s.Align(s.Center),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(kit.RadiusSM),
 		s.Background(bg),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(s.Transparent),
@@ -1857,14 +1858,13 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	rad := float32(r.PanelRadius)
 
 	panel.Role(ui.RoleMenu).Label("New tab menu").Style(
 		s.Width(296),
 		s.ZIndex(50),
 		s.Padding(6),
 		s.Gap(2),
-		s.Radius(rad+2),
+		s.Radius(kit.RadiusLG),
 		s.Background(kit.ElevatedSurface(p)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.PopoverBorder(p)),
@@ -1958,7 +1958,7 @@ func (sh *Shell) renderMenuItem(tokens kit.Tokens, iconName, label, shortcut str
 		s.Padding(0, 10),
 		s.Gap(10),
 		s.Align(s.Center),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(s.Transparent),
@@ -1981,11 +1981,10 @@ func (sh *Shell) renderMenuItem(tokens kit.Tokens, iconName, label, shortcut str
 			s.MinWidth(0),
 		)
 		if shortcut != "" {
-			kit.TabularText(
-				shortcut,
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 10)),
+			ui.Text(shortcut).Style(
+				kit.MonoMicroAttrs(tokens, shortcut),
 				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
 				s.NoShrink(true),
 			)
 		}
