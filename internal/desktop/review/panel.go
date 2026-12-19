@@ -141,7 +141,8 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 		return s.Of(
 			s.Width(s.Fill),
 			s.Align(s.Center),
-			s.Gap(float32(r.PanelRadius)),
+			s.Wrap(true),
+			s.Gap(float32(r.ControlRadius)),
 			s.Margin(0, 0, 12, 0),
 			s.NoShrink(true),
 		)

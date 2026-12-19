@@ -17,6 +17,7 @@ type ChatViewProps struct {
 	Actions      ChatActions
 	LoadImage    func(url string) (ui.ImageSource, error)
 	OnRowMounted func(id string)
+	OnClose      func()
 }
 
 // ChatView mounts the complete 5-area native MyGo chat experience:
@@ -145,7 +146,7 @@ func ChatView(props ChatViewProps) ui.Element {
 	})
 
 	root.Children(func() {
-		renderChatHeader(t, state, props.Actions)
+		renderChatHeader(t, state, props.Actions, props.OnClose)
 		renderRestartRecoveryBanner(t, state, props.Actions)
 		RenderFindBar(t, state, props.Actions)
 
@@ -175,7 +176,7 @@ func ChatView(props ChatViewProps) ui.Element {
 	return root
 }
 
-func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
+func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, onClose func()) {
 	p := t.Palette
 	r := t.Ruler
 	settingsOpen := ui.NewSignal(false)
@@ -187,8 +188,8 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 			kit.Color(p.Outline),
 			s.Height(kit.HeaderHeight(r)),
 			s.NoShrink(true),
-			s.Gap(8),
-			s.Padding(0, float32(r.PanelRadius)*2),
+			s.Gap(6),
+			s.Padding(0, 12),
 		)...,
 	).Children(func() {
 		ui.Dynamic(func() {
@@ -241,11 +242,13 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 				actions.ContinueInTerminal()
 			}
 		})
-		codeHeaderAction(t, icons.Split, "Split", "Split Right", func() {
-			if actions != nil {
-				actions.SplitRight()
-			}
-		})
+		if onClose == nil {
+			codeHeaderAction(t, icons.Split, "Split", "Split Right", func() {
+				if actions != nil {
+					actions.SplitRight()
+				}
+			})
+		}
 
 		gearBtn := ghostActionButton(t, "Chat settings", func() {
 			settingsOpen.Set(!settingsOpen.Peek())
@@ -309,6 +312,12 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions) {
 				}
 			})
 		})
+
+		if onClose != nil {
+			ghostActionButton(t, "Close panel", onClose, func() {
+				icons.Render(icons.Close, 13)
+			}, s.Padding(4, 6), s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))))
+		}
 	})
 }
 

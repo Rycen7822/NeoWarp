@@ -8,10 +8,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
-	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -353,11 +351,10 @@ func (sh *Shell) renderBotHomePane(tokens kit.Tokens) {
 	if mod == nil {
 		return
 	}
-	sh.renderClosableInspector(tokens, sh.tr.T(i18n.KeyBotsHome), icons.Agent, func() {
-		botsui.HomePanelView(botsui.HomePanelProps{
-			Tokens: tokens,
-			Module: mod,
-		})
+	botsui.HomePanelView(botsui.HomePanelProps{
+		Tokens:  tokens,
+		Module:  mod,
+		OnClose: func() { sh.SetMode(ModeTerminal) },
 	})
 }
 

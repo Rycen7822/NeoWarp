@@ -13,8 +13,9 @@ import (
 // HomePanelProps configures the right-side Bot Home panel (switching cleanly
 // to Work Item detail or Bot Settings drill-in when active).
 type HomePanelProps struct {
-	Tokens kit.Tokens
-	Module *Module
+	Tokens  kit.Tokens
+	Module  *Module
+	OnClose func()
 }
 
 // HomePanelView renders the active Bot's Needs you (approvals never folded,
@@ -36,11 +37,11 @@ func HomePanelView(props HomePanelProps) ui.Element {
 	root.Children(func() {
 		ui.Dynamic(func() {
 			if mod.State.ChiefOfStaffOpen.Get() {
-				ChiefOfStaffView(ChiefOfStaffProps{Tokens: t, Module: mod})
+				ChiefOfStaffView(ChiefOfStaffProps{Tokens: t, Module: mod, OnClose: props.OnClose})
 				return
 			}
 			if mod.State.SettingsOpen.Get() {
-				SettingsView(SettingsProps{Tokens: t, Module: mod})
+				SettingsView(SettingsProps{Tokens: t, Module: mod, OnClose: props.OnClose})
 				return
 			}
 			if activeItemID := mod.State.ActiveItemID.Get(); activeItemID != "" {
@@ -56,11 +57,60 @@ func HomePanelView(props HomePanelProps) ui.Element {
 					}
 				}
 			}
-			renderBotHomeOverview(t, mod, pad)
+			renderBotHomeOverview(t, mod, pad, props.OnClose)
 		})
 	})
 
 	return root
+}
+
+func renderPanelCloseButton(t kit.Tokens, onClose func()) {
+	if onClose == nil {
+		return
+	}
+	p := t.Palette
+	btn := ui.Row().Role(ui.RoleButton).Label("Close panel").Focusable().Style(
+		s.Align(s.Center),
+		s.Padding(4),
+		s.Radius(float32(t.Ruler.ControlRadius)),
+		s.Cursor(s.CursorPointer),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+	)
+	btn.OnClick(onClose)
+	btn.Children(func() {
+		icons.Render(icons.Close, 13)
+	})
+}
+
+func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
+	p := t.Palette
+	ui.Dynamic(func() {
+		msg := strings.TrimSpace(mod.State.Notice.Get())
+		if msg == "" {
+			return
+		}
+		ui.Row().Role(ui.RoleStatus).Label("Bot status notice").Style(
+			botsCardAttrs(
+				t,
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Padding(6, 10),
+				s.Background(kit.Color(p.Surface2)),
+			)...,
+		).Children(func() {
+			ui.Text(msg).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+			actionChip(t, "Dismiss", "Dismiss bot notice", chipNeutral, func() {
+				mod.State.Notice.Set("")
+			})
+		})
+	})
 }
 
 func botsPanelHeader(t kit.Tokens, children func()) {
@@ -109,7 +159,7 @@ func botsInputAttrs(t kit.Tokens, font s.Attr, bg s.Color, padY float32) []s.Att
 	}
 }
 
-func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
+func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32, onClose func()) {
 	p := t.Palette
 	botID := mod.State.SelectedBotID.Get()
 	botName := "Bot Home"
@@ -137,6 +187,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
 			mod.State.SettingsPage.Set("root")
 			mod.State.SettingsOpen.Set(true)
 		})
+		renderPanelCloseButton(t, onClose)
 	})
 
 	scroll := ui.Column().Style(
@@ -148,6 +199,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, pad float32) {
 		s.Overflow(s.Scroll),
 	)
 	scroll.Children(func() {
+		renderBotNoticeBanner(t, mod)
 		renderNeedsYouSection(t, mod, botID)
 		renderWorkItemsSection(t, mod, botID)
 		renderUpNextSection(t, mod, botID)
@@ -507,6 +559,7 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 			)
 			ui.Spacer()
 			actionChip(t, "Look now", "Trigger look around", chipNeutral, func() {
+				mod.State.Notice.Set("Running look-around scan...")
 				mod.actions().TriggerLookNow(botID)
 			})
 		})

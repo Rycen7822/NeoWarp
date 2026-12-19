@@ -10,8 +10,9 @@ import (
 )
 
 type SettingsProps struct {
-	Tokens kit.Tokens
-	Module *Module
+	Tokens  kit.Tokens
+	Module  *Module
+	OnClose func()
 }
 
 // SettingsView renders the Bot Settings drill-in covering Agent/Model,
@@ -92,7 +93,11 @@ func SettingsView(props SettingsProps) ui.Element {
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(p.TextMain)),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.SingleLine(true),
 				)
+				renderPanelCloseButton(t, props.OnClose)
 			})
 
 			body := ui.Column().Style(
@@ -231,17 +236,60 @@ func updateBotSettings(mod *Module, rollback *settingsRollbackState, mutate func
 }
 
 func settingsToggle(
+	t kit.Tokens,
 	mod *Module,
 	rollback *settingsRollbackState,
 	initial bool,
 	label string,
 	apply func(*BotSettingsData, bool),
 ) {
-	sig := ui.NewSignal(initial)
-	ui.Toggle(sig, label).OnChange(func() {
-		v := sig.Peek()
+	p := t.Palette
+	r := t.Ruler
+	trackBg := kit.Color(p.Surface3)
+	thumbAlign := s.Start
+	if initial {
+		trackBg = kit.Color(p.Raw.Accent)
+		thumbAlign = s.End
+	}
+	row := ui.Row().Role(ui.RoleToggleButton).Label(label).Focusable().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(10),
+		s.Padding(6, 4),
+		s.Radius(float32(r.ControlRadius)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+	)
+	row.OnClick(func() {
+		nextVal := !initial
 		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-			apply(next, v)
+			apply(next, nextVal)
+		})
+	})
+	row.Children(func() {
+		ui.Text(label).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.Grow(1),
+			s.MinWidth(0),
+		)
+		ui.Row().Style(
+			s.Width(34),
+			s.Height(18),
+			s.NoShrink(true),
+			s.Radius(9),
+			s.Padding(2),
+			s.Align(s.Center),
+			s.Justify(thumbAlign),
+			s.Background(trackBg),
+		).Children(func() {
+			ui.Box().Style(
+				s.Width(14),
+				s.Height(14),
+				s.Radius(7),
+				s.Background(kit.Color(p.TextMain)),
+			)
 		})
 	})
 }
@@ -256,7 +304,13 @@ func renderSettingsRootPage(
 	p := t.Palette
 	pad := float32(t.Ruler.PanelRadius)
 
-	settingsRow(t, "Agent & Model", strings.TrimSpace(data.Agent+" / "+data.Model), func() {
+	agentSummary := strings.TrimSpace(data.Agent)
+	if model := strings.TrimSpace(data.Model); model != "" {
+		agentSummary += " \u00b7 " + model
+	} else if agentSummary != "" {
+		agentSummary += " \u00b7 Default"
+	}
+	settingsRow(t, "Agent & Model", agentSummary, func() {
 		mod.State.SettingsPage.Set("agent")
 	})
 	permSummary := data.PermissionMode
@@ -276,16 +330,16 @@ func renderSettingsRootPage(
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(p.TextMain)),
 		)
-		settingsToggle(mod, rollback, data.AllowWorkerApprovals, "Allow worker approvals (L1/L2 single-use only)", func(d *BotSettingsData, v bool) {
+		settingsToggle(t, mod, rollback, data.AllowWorkerApprovals, "Allow worker approvals (L1/L2 single-use only)", func(d *BotSettingsData, v bool) {
 			d.AllowWorkerApprovals = v
 		})
-		settingsToggle(mod, rollback, data.LookAroundEnabled, "Look-Around (read-only periodic scan)", func(d *BotSettingsData, v bool) {
+		settingsToggle(t, mod, rollback, data.LookAroundEnabled, "Look-Around (read-only periodic scan)", func(d *BotSettingsData, v bool) {
 			d.LookAroundEnabled = v
 		})
-		settingsToggle(mod, rollback, data.TidyUpEnabled, "Nightly Memory Tidy-Up (tool-free JSON ops)", func(d *BotSettingsData, v bool) {
+		settingsToggle(t, mod, rollback, data.TidyUpEnabled, "Nightly Memory Tidy-Up (tool-free JSON ops)", func(d *BotSettingsData, v bool) {
 			d.TidyUpEnabled = v
 		})
-		settingsToggle(mod, rollback, data.SkillLearningEnabled, "Auto-draft SKILL.md proposals (Needs you approval)", func(d *BotSettingsData, v bool) {
+		settingsToggle(t, mod, rollback, data.SkillLearningEnabled, "Auto-draft SKILL.md proposals (Needs you approval)", func(d *BotSettingsData, v bool) {
 			d.SkillLearningEnabled = v
 		})
 	})
@@ -388,6 +442,7 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 			}
 		})
 		settingsToggle(
+			t,
 			mod,
 			rollback,
 			data.AllowWorkerApprovals,

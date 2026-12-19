@@ -9,7 +9,6 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -697,11 +696,10 @@ func (sh *Shell) renderSplitChatPane(tokens kit.Tokens) {
 	if sess == nil {
 		return
 	}
-	sh.renderClosableInspectorWithClose(tokens, sh.tr.T(i18n.KeyChatTitle), icons.Agent, sh.CloseSplitChat, func() {
-		chatui.ChatView(chatui.ChatViewProps{
-			Tokens:  tokens,
-			State:   sess,
-			Actions: sh.chatActionsFor(sess, ""),
-		})
+	chatui.ChatView(chatui.ChatViewProps{
+		Tokens:  tokens,
+		State:   sess,
+		Actions: sh.chatActionsFor(sess, ""),
+		OnClose: sh.CloseSplitChat,
 	})
 }

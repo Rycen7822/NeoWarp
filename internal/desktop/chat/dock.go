@@ -429,7 +429,7 @@ func renderQueueTray(
 				s.Padding(6, float32(r.PanelRadius)),
 			)...,
 		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
 					Text:    fmt.Sprintf("%d queued", len(items)),
@@ -1109,7 +1109,7 @@ func renderComposerToolbar(
 		modelOpen = ui.NewSignal(false)
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 		if actions != nil {
 			toolbarMenuButton(t, "Attach files", func() {
 				actions.PickAttachments()
@@ -1208,9 +1208,10 @@ func renderComposerToolbar(
 					lbl += " \u00b7 Fast"
 				}
 				return lbl
-			}, kit.Color(p.TextMain), s.NoWrap(true))
+			}, kit.Color(p.TextMain), s.SingleLine(true), s.MinWidth(0))
 			icons.Render(icons.ChevronDown, 12)
 		})
+		modelBtn.Style(s.MaxWidth(210), s.MinWidth(0))
 		ui.Show(modelOpen, func() {
 			ui.AttachTo(modelBtn, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6}, func(panel ui.Element) {
 				renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter)

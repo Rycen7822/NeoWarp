@@ -10,8 +10,9 @@ import (
 )
 
 type ChiefOfStaffProps struct {
-	Tokens kit.Tokens
-	Module *Module
+	Tokens  kit.Tokens
+	Module  *Module
+	OnClose func()
 }
 
 // ChiefOfStaffView renders the cross-bot unified Needs you section (approvals
@@ -41,6 +42,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 			actionChip(t, "Back", "Close Chief of Staff", chipNeutral, func() {
 				mod.State.ChiefOfStaffOpen.Set(false)
 			})
+			renderPanelCloseButton(t, props.OnClose)
 		})
 
 		scroll := ui.Column().Style(
