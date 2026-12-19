@@ -2,7 +2,6 @@ package chat
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -71,9 +70,10 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 				s.Bottom(12),
 				s.Left(16),
 				s.ZIndex(6),
+				s.MinHeight(32),
 				s.Align(s.Center),
 				s.Gap(6),
-				s.Padding(5, 10),
+				s.Padding(6, 12),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(kit.Color(p.Surface3))),
 				kit.PopoverShadow(p),
@@ -83,12 +83,9 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		pill.OnClick(func() { open.Set(!open.Peek()) })
 		pill.Children(func() {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Agent, 13)
+				icons.Render(icons.Agent, 15)
 			})
-			ui.Text(pillLabel).Style(
-				kit.MonoMicroAttrs(t, strings.ReplaceAll(pillLabel, "\u00b7", "")),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			compactText(t, pillLabel, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.FontFeatures(kit.TabularFeature), s.NoWrap(true))
 		})
 
 		ui.PopoverBase(pill, open, func(panel ui.Element) {
@@ -237,32 +234,56 @@ func RenderSubagentSheet(
 						s.Padding(6, pad),
 					)...,
 				).Children(func() {
-					codeHeaderAction(t, icons.ChevronLeft, "Main agent", "Back to main agent", func() {
+					lightboxHeaderAction(t, icons.ChevronLeft, "Main agent", "Back to main agent", func() {
 						state.CloseSubagent()
 					})
 					ui.Dynamic(func() {
 						workers := state.Workers.Get()
 						for _, w := range workers {
 							item := w
-							tone := kit.BadgeMuted
-							if item.ID == subID {
-								tone = kit.BadgeAccent
+							active := item.ID == subID
+							bg := kit.Color(p.Surface2)
+							border := kit.Color(p.Outline)
+							fg := kit.Color(p.TextSub)
+							weight := s.Regular
+							if active {
+								bg = kit.AccentFill(p).Alpha(0.14)
+								border = kit.AccentFill(p)
+								fg = chatAccentText(p, p.Surface1)
+								weight = s.Medium
 							}
-							b := kit.Badge(kit.BadgeProps{Tokens: t, Text: item.Name, Tone: tone})
-							b.OnClick(func() { state.OpenSubagent(item.ID) })
+							tab := ui.Row().Role(ui.RoleTab).Label(item.Name).AccessSelected(active).Focusable().Style(
+								chatSurfaceAttrs(
+									t,
+									bg,
+									border,
+									kit.RadiusSM,
+									s.MinHeight(kit.IconButtonCompact),
+									s.Align(s.Center),
+									s.Padding(4, 10),
+									s.NoShrink(true),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
+									kit.FocusRing(t),
+								)...,
+							)
+							tab.OnClick(func() { state.OpenSubagent(item.ID) })
+							tab.Children(func() {
+								compactText(t, item.Name, fg, s.FontWeight(weight), s.NoWrap(true))
+							})
 						}
 					})
 					ui.Spacer()
 					ui.Dynamic(func() {
 						if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && cur.Status == "running" {
-							codeHeaderAction(t, icons.Stop, "Stop", "Stop subagent "+subID, func() {
+							lightboxHeaderAction(t, icons.Stop, "Stop", "Stop subagent "+subID, func() {
 								if actions != nil {
 									actions.StopWorker(subID)
 								}
 							})
 						}
 					})
-					codeHeaderAction(t, icons.Close, "Close", "Close subagent sheet", func() {
+					kit.CloseButton(t, "Close subagent sheet", kit.IconButtonStandard, func() {
 						state.CloseSubagent()
 					})
 				})
@@ -358,7 +379,6 @@ type TerminalChatOverlayProps struct {
 func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	p := t.Palette
-	r := t.Ruler
 	termLabel := props.TerminalLabel
 	if termLabel == "" {
 		termLabel = "Live Terminal PTY"
@@ -375,14 +395,14 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 				t,
 				kit.Color(p.Surface2),
 				kit.Color(p.Outline),
-				s.Height(30),
+				s.Height(38),
 				s.NoShrink(true),
 				s.Gap(8),
-				s.Padding(0, float32(r.PanelRadius)+4),
+				s.Padding(0, 12),
 			)...,
 		).Children(func() {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Terminal, 13)
+				icons.Render(icons.Terminal, 15)
 			})
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Live PTY Cover", Tone: kit.BadgeMuted})
 			ui.Text(termLabel).Style(
@@ -393,12 +413,13 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 				s.SingleLine(true),
 			)
 			kit.Button(kit.ButtonProps{
-				Tokens:  t,
-				Text:    "Show terminal",
-				Label:   "Show underlying terminal",
-				Icon:    icons.Terminal,
-				Variant: kit.ButtonGhost,
-				Compact: true,
+				Tokens:   t,
+				Text:     "Show terminal",
+				Label:    "Show underlying terminal",
+				Icon:     icons.Terminal,
+				IconSize: 15,
+				Variant:  kit.ButtonGhost,
+				Compact:  true,
 				OnClick: func() {
 					if props.OnShowTerminal != nil {
 						props.OnShowTerminal()

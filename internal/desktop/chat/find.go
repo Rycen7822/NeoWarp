@@ -432,8 +432,8 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 					kit.Color(p.Outline),
 					kit.RadiusMD,
 					s.Grow(1),
-					s.MinWidth(160),
-					s.Height(28),
+					s.MinWidth(140),
+					s.Height(32),
 					s.Align(s.Center),
 					s.Gap(6),
 					s.Padding(0, 8),
@@ -441,7 +441,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 				)...,
 			).Children(func() {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Search, 13)
+					icons.Render(icons.Search, 15)
 				})
 				in := ui.TextInput(state.Find.Query).Placeholder("Find in full chat history...")
 				in.Label("Find in chat").FocusRing(false).Style(
@@ -490,13 +490,25 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 				return fmt.Sprintf("%d / %d", res.ActiveIndex+1, res.Total)
 			}, kit.MonoMicroAttrs(t, "0 / 0"), s.TextColor(kit.Color(p.TextSub)), s.MinWidth(60), s.TextAlign(s.End))
 
-			codeHeaderAction(t, icons.ChevronUp, "Prev", "Previous match", func() {
-				StepFindMatch(state, actions, -1)
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:   t,
+				Label:    "Previous match",
+				Tooltip:  "Previous match (Shift+Enter)",
+				Size:     kit.IconButtonStandard,
+				Icon:     icons.ChevronUp,
+				IconSize: kit.IconSizeControl,
+				OnClick:  func() { StepFindMatch(state, actions, -1) },
 			})
-			codeHeaderAction(t, icons.ChevronDown, "Next", "Next match", func() {
-				StepFindMatch(state, actions, 1)
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:   t,
+				Label:    "Next match",
+				Tooltip:  "Next match (Enter)",
+				Size:     kit.IconButtonStandard,
+				Icon:     icons.ChevronDown,
+				IconSize: kit.IconSizeControl,
+				OnClick:  func() { StepFindMatch(state, actions, 1) },
 			})
-			codeHeaderAction(t, icons.Close, "", "Close find bar", func() {
+			kit.CloseButton(t, "Close find bar", kit.IconButtonStandard, func() {
 				state.CloseFind()
 			})
 		})

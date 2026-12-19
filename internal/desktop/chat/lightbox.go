@@ -120,19 +120,19 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 						s.MinWidth(0),
 						s.SingleLine(true),
 					)
-					codeHeaderAction(t, icons.Minus, "Zoom out", "Lightbox zoom out", func() {
+					lightboxHeaderAction(t, icons.Minus, "Zoom out", "Lightbox zoom out", func() {
 						state.ZoomLightbox(-StepLightboxZoom)
 					})
 					kit.TabularText(func() string {
 						return fmt.Sprintf("%d%%", int(state.LightboxZoom.Get()*100+0.5))
 					}, kit.MonoMicroAttrs(t, "100%"), s.TextColor(kit.Color(p.TextMain)), s.MinWidth(42), s.TextAlign(s.Center))
-					codeHeaderAction(t, icons.Plus, "Zoom in", "Lightbox zoom in", func() {
+					lightboxHeaderAction(t, icons.Plus, "Zoom in", "Lightbox zoom in", func() {
 						state.ZoomLightbox(StepLightboxZoom)
 					})
-					codeHeaderAction(t, icons.Refresh, "Reset", "Lightbox reset zoom", func() {
+					lightboxHeaderAction(t, icons.Refresh, "Reset", "Lightbox reset zoom", func() {
 						state.ResetLightboxZoom()
 					})
-					codeHeaderAction(t, icons.Close, "", "Close image lightbox", func() {
+					kit.CloseButton(t, "Close image lightbox", kit.IconButtonStandard, func() {
 						state.CloseLightbox()
 					})
 				})

@@ -527,21 +527,45 @@ func renderQuestionWizardBody(
 		q := req.Questions[stepIdx]
 
 		if len(req.Questions) > 1 {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+			ui.Row().Role(ui.RoleTabList).Label("Question steps").Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 				for i, stepQ := range req.Questions {
 					si := i
 					label := stepQ.Header
 					if label == "" {
 						label = fmt.Sprintf("Step %d", i+1)
 					}
-					tone := kit.BadgeMuted
-					if i == stepIdx {
-						tone = kit.BadgeAccent
+					active := i == stepIdx
+					bg := kit.Color(p.Surface2)
+					border := kit.Color(p.Outline)
+					fg := kit.Color(p.TextSub)
+					weight := s.Regular
+					if active {
+						bg = kit.AccentFill(p).Alpha(0.14)
+						border = kit.AccentFill(p)
+						fg = chatAccentText(p, p.Surface1)
+						weight = s.Medium
 					}
-					b := kit.Badge(kit.BadgeProps{Tokens: t, Text: label, Tone: tone})
-					b.OnClick(func() {
+					tab := ui.Row().Role(ui.RoleTab).Label(label).AccessSelected(active).Focusable().Style(
+						chatSurfaceAttrs(
+							t,
+							bg,
+							border,
+							kit.RadiusSM,
+							s.MinHeight(kit.IconButtonCompact),
+							s.Align(s.Center),
+							s.Padding(4, 10),
+							s.NoShrink(true),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
+							kit.FocusRing(t),
+						)...,
+					)
+					tab.OnClick(func() {
 						cs.StepIndex.Set(si)
 						cs.FocusedOption.Set(0)
+					})
+					tab.Children(func() {
+						compactText(t, label, fg, s.FontWeight(weight), s.NoWrap(true))
 					})
 				}
 			})
@@ -673,7 +697,6 @@ func promptActionButton(
 		Text:    text,
 		Label:   label,
 		Variant: v,
-		Compact: true,
 		OnClick: onClick,
 	})
 }
@@ -698,7 +721,7 @@ func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 		)...,
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Check, 13)
+			icons.Render(icons.Check, kit.IconSizeControl)
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(receipt.Summary).Style(

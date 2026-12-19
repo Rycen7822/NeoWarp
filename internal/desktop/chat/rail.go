@@ -235,11 +235,11 @@ func RenderMessageRail(
 		)
 		railHost.Children(func() {
 			rail := ui.Column().Role(ui.RoleRegion).Label("Message rail").Focusable().Style(
-				s.Width(24),
+				s.Width(32),
 				s.Align(s.End),
 				s.Justify(s.Center),
-				s.Gap(5),
-				s.Padding(8, 4),
+				s.Gap(2),
+				s.Padding(6, 2),
 				s.Radius(kit.RadiusMD),
 				s.Background(s.Transparent),
 				s.Hover(s.Background(kit.Color(p.Surface1))),
@@ -280,32 +280,48 @@ func RenderMessageRail(
 					for _, idx := range tickIndices {
 						ent := entries[idx]
 						isActive := idx == curIdx
-						w := float32(10)
+						w := float32(12)
+						h := float32(3)
 						bg := kit.Color(p.Outline)
 						if isActive {
-							w = 16
+							w = 18
+							h = 3.5
 							bg = kit.AccentFill(p)
 						}
-						tick := ui.Box().Role(ui.RoleButton).Label("Rail tick "+ent.MessageID).Style(
-							s.Width(w),
-							s.Height(3),
-							s.Radius(1.5),
-							s.Background(bg),
+						tickHit := ui.Row().Role(ui.RoleButton).Label("Rail item "+ent.MessageID).
+							AccessSelected(isActive).Style(
+							s.Width(28),
+							s.Height(14),
+							s.Align(s.Center),
+							s.Justify(s.End),
+							s.Padding(0, 4),
+							s.Radius(kit.RadiusSM),
 							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(kit.Color(p.Surface2))),
 						)
 						tickIdx := idx
-						tick.OnClick(func() {
+						tickHit.OnClick(func() {
 							focusedIdx.Set(tickIdx)
 							openOverlay(longMode)
 							if !longMode {
 								jumpTo(ent)
 							}
 						})
+						tickHit.Children(func() {
+							ui.Box().Label("Rail tick "+ent.MessageID).Style(
+								s.Width(w),
+								s.Height(h),
+								s.Radius(h/2),
+								s.Background(bg),
+							)
+						})
 					}
 
 					if longMode {
 						searchBtn := ui.Row().Role(ui.RoleButton).Label("Open message jump list").Style(
-							s.Padding(2),
+							s.Size(kit.IconButtonCompact),
+							s.Align(s.Center),
+							s.Justify(s.Center),
 							s.Radius(kit.RadiusSM),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(kit.Color(p.Surface2))),
@@ -318,7 +334,7 @@ func RenderMessageRail(
 							jumpListOpen.Set(next)
 						})
 						searchBtn.Children(func() {
-							icons.Render(icons.Search, 11)
+							icons.Render(icons.Search, 15)
 						})
 					}
 				})
@@ -360,9 +376,9 @@ func RenderMessageRail(
 						}).Style(
 						chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300))...,
 					)
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-						chatTextInput(t, searchQuery, "Filter messages...", "Filter rail messages", s.Grow(1), s.Padding(4, 6))
-						codeHeaderAction(t, icons.Close, "", "Close jump list", func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						chatTextInput(t, searchQuery, "Filter messages...", "Filter rail messages", s.Grow(1), s.Height(kit.ControlHeight), s.Padding(0, 8))
+						kit.CloseButton(t, "Close jump list", kit.IconButtonStandard, func() {
 							jumpListOpen.Set(false)
 						})
 					})
@@ -377,9 +393,10 @@ func RenderMessageRail(
 								}
 								btn := ui.Row().Role(ui.RoleButton).Label("Jump "+ent.MessageID).Focusable().Style(
 									s.Width(s.Fill),
+									s.MinHeight(kit.ControlHeight),
 									s.Align(s.Center),
 									s.Gap(6),
-									s.Padding(4, 6),
+									s.Padding(7, 8),
 									s.Radius(kit.RadiusSM),
 									s.Cursor(s.CursorPointer),
 									s.Hover(s.Background(kit.Color(p.Surface2))),

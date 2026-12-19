@@ -611,7 +611,10 @@ func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 	btn := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
-		s.Padding(4, 10),
+		s.MinHeight(32),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Padding(5, 12),
 		s.Radius(kit.RadiusSM),
 		s.BorderWidth(sep),
 		s.Cursor(s.CursorPointer),
@@ -703,7 +706,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		openSig.Set(next)
 		writeOpen(next)
 	}).Children(func() {
-		ui.Show(openSig, func() { icons.Render(icons.ChevronDown, 12) }, func() { icons.Render(icons.ChevronRight, 12) })
+		ui.Show(openSig, func() { icons.Render(icons.ChevronDown, 15) }, func() { icons.Render(icons.ChevronRight, 15) })
 		rc.reactiveText(
 			node,
 			"title",
@@ -791,56 +794,58 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 		}
 	}
 	sep := float32(r.PanelSeparatorWidth)
-	ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(
-		s.Width(s.Fill),
-		s.Radius(kit.RadiusMD),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Overflow(s.Clip),
-	).Children(func() {
-		ui.Row().Style(
+	ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
+		ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(
 			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Padding(6, 10),
-			s.Gap(10),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(0, 0, sep, 0),
+			s.Radius(kit.RadiusMD),
+			s.BorderWidth(sep),
 			s.BorderColor(kit.Color(p.Outline)),
+			s.Overflow(s.Clip),
 		).Children(func() {
-			for _, c := range cols {
-				kit.MicroLabel(t, propString(c, "label"), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-			}
-		})
-		for ri := 0; ri < rowCount; ri++ {
-			if !rc.claimRenderNode() {
-				break
-			}
-			rowAttrs := []s.Attr{
+			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Padding(6, 10),
 				s.Gap(10),
-				s.Background(kit.Color(p.Raw.Background)),
-			}
-			if ri > 0 {
-				rowAttrs = append(rowAttrs, s.BorderWidth(sep, 0, 0, 0), s.BorderColor(kit.Color(p.Outline).Alpha(0.65)))
-			}
-			ui.Row().Style(rowAttrs...).Children(func() {
-				for ci := range cols {
-					cell := ""
-					if ri < len(colData[ci]) && colData[ci][ri] != nil {
-						cell = toStringJS(colData[ci][ri])
-					}
-					ui.Text(cell).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontFeatures(kit.TabularFeature),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.Grow(1),
-						s.MinWidth(0),
-					)
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(0, 0, sep, 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				for _, c := range cols {
+					kit.MicroLabel(t, propString(c, "label"), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				}
 			})
-		}
+			for ri := 0; ri < rowCount; ri++ {
+				if !rc.claimRenderNode() {
+					break
+				}
+				rowAttrs := []s.Attr{
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Padding(6, 10),
+					s.Gap(10),
+					s.Background(kit.Color(p.Raw.Background)),
+				}
+				if ri > 0 {
+					rowAttrs = append(rowAttrs, s.BorderWidth(sep, 0, 0, 0), s.BorderColor(kit.Color(p.Outline).Alpha(0.65)))
+				}
+				ui.Row().Style(rowAttrs...).Children(func() {
+					for ci := range cols {
+						cell := ""
+						if ri < len(colData[ci]) && colData[ci][ri] != nil {
+							cell = toStringJS(colData[ci][ri])
+						}
+						ui.Text(cell).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontFeatures(kit.TabularFeature),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -1089,10 +1094,15 @@ func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string,
 		rc.rt.SetFormField(formName, name, v, comp)
 		writeChecked(v)
 	}
+	ctrlStyle := s.Of(
+		kit.ApplyUIFont(rc.t.UIFont),
+		s.MinHeight(kit.IconButtonCompact),
+		s.TextColor(kit.Color(rc.t.Palette.TextMain)),
+	)
 	if isToggle {
-		ui.Toggle(checkedSig, label).OnChange(onToggle)
+		ui.Toggle(checkedSig, label).Style(ctrlStyle).OnChange(onToggle)
 	} else {
-		ui.Checkbox(checkedSig, label).OnChange(onToggle)
+		ui.Checkbox(checkedSig, label).Style(ctrlStyle).OnChange(onToggle)
 	}
 }
 
@@ -1138,8 +1148,10 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 			bg,
 			border,
 			kit.RadiusSM,
+			s.MinHeight(kit.ControlHeight),
 			s.Align(s.Center),
-			s.Padding(5, 11),
+			s.Justify(s.Center),
+			s.Padding(6, 14),
 			s.Cursor(s.CursorPointer),
 			s.Hover(hoverAttrs...),
 			focusAttr,

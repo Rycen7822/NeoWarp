@@ -211,7 +211,7 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 				title := strings.TrimSpace(state.Title.Get())
 				curAgent := effectiveAgentID(state.AgentID.Get())
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(agentIconName(curAgent), 15)
+					icons.Render(agentIconName(curAgent), kit.IconSizeChrome)
 				})
 				heading := title
 				if botName != "" {
@@ -234,46 +234,54 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 				agentName := AgentDisplayName(curAgent)
 				agentPill := ui.Row().Role(ui.RoleButton).Label("Active agent "+curAgent).Focusable().Style(
 					s.Align(s.Center),
+					s.MinHeight(kit.ControlHeightCompact),
 					s.NoShrink(true),
-					s.Gap(4),
-					s.Padding(3, 8),
+					s.Gap(5),
+					s.Padding(4, 10),
 					s.Radius(kit.RadiusSM),
 					s.Background(kit.Color(p.TextMain).Alpha(0.06)),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.10)), s.TextColor(kit.Color(p.TextMain))),
+					kit.FocusRing(t),
 				)
 				agentPill.OnClick(func() { openModelPicker(state, actions) })
 				agentPill.Children(func() {
 					ui.Text(agentName).Style(kit.MonoMicroAttrs(t, agentName), s.NoWrap(true))
-					icons.Render(icons.ChevronDown, 10)
+					icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 				})
 			})
 		})
 
-		codeHeaderAction(t, icons.Search, "Find", "Toggle find in chat", func() {
+		lightboxHeaderAction(t, icons.Search, "Find", "Toggle find in chat", func() {
 			state.ToggleFind(!state.Find.Open.Peek())
 		})
-		codeHeaderAction(t, icons.Terminal, "Terminal", "Continue in terminal", func() {
+		lightboxHeaderAction(t, icons.Terminal, "Terminal", "Continue in terminal", func() {
 			if actions != nil {
 				actions.ContinueInTerminal()
 			}
 		})
 		if onClose == nil {
-			codeHeaderAction(t, icons.Split, "Split", "Split Right", func() {
+			lightboxHeaderAction(t, icons.Split, "Split", "Split Right", func() {
 				if actions != nil {
 					actions.SplitRight()
 				}
 			})
 		}
 
-		gearBtn := ghostActionButton(t, "Chat settings", func() {
-			wasOpen := settingsOpen.Peek()
-			state.ClosePopovers()
-			settingsOpen.Set(!wasOpen)
-		}, func() {
-			icons.Render(icons.Settings, 14)
-		}, s.Size(26), s.Radius(kit.RadiusSM), s.Justify(s.Center), s.Padding(0))
+		gearBtn := kit.IconButton(kit.IconButtonProps{
+			Tokens:   t,
+			Label:    "Chat settings",
+			Tooltip:  "Chat settings",
+			Size:     kit.IconButtonStandard,
+			Icon:     icons.Settings,
+			IconSize: kit.IconSizeControl,
+			OnClick: func() {
+				wasOpen := settingsOpen.Peek()
+				state.ClosePopovers()
+				settingsOpen.Set(!wasOpen)
+			},
+		})
 
 		ui.PopoverBase(gearBtn, settingsOpen, func(panel ui.Element) {
 			panel.KeepFocus().Style(chatPopoverAttrs(t, 10, 8, s.MinWidth(252))...)
@@ -306,7 +314,6 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 						Label:     "Transcript width",
 						Selected:  string(curW),
 						KeepFocus: true,
-						Compact:   true,
 						Options: []kit.SegmentedOption{
 							{ID: string(ContentWidthDefault), Label: "Compact", A11y: "Width 46rem"},
 							{ID: string(ContentWidthWide), Label: "Wide", A11y: "Width 60rem"},
@@ -332,9 +339,7 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 		}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 
 		if onClose != nil {
-			ghostActionButton(t, "Close panel", onClose, func() {
-				icons.Render(icons.Close, 13)
-			}, s.Size(26), s.Radius(kit.RadiusSM), s.Justify(s.Center), s.Padding(0))
+			kit.CloseButton(t, "Close panel", kit.IconButtonStandard, onClose)
 		}
 	})
 }
@@ -376,7 +381,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Box().Style(s.TextColor(chatStatusText(p.StatusWarning, p.Surface2)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Refresh, 14)
+					icons.Render(icons.Refresh, 15)
 				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					compactText(
@@ -401,12 +406,12 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 						}
 					})
 				}
-				codeHeaderAction(t, icons.ChevronDown, "Details", "Toggle recovery details", func() {
+				lightboxHeaderAction(t, icons.ChevronDown, "Details", "Toggle recovery details", func() {
 					b := state.RecoveryBanner.Peek()
 					b.Expanded = !b.Expanded
 					state.RecoveryBanner.Set(b)
 				})
-				codeHeaderAction(t, icons.Close, "Dismiss", "Dismiss recovery banner", func() {
+				lightboxHeaderAction(t, icons.Close, "Dismiss", "Dismiss recovery banner", func() {
 					b := state.RecoveryBanner.Peek()
 					b.Visible = false
 					state.RecoveryBanner.Set(b)
@@ -441,6 +446,17 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 			}
 		})
 	})
+}
+
+func scaledChatTokens(t kit.Tokens, scale int) kit.Tokens {
+	clamped := ClampFontScale(scale)
+	if clamped == DefaultFontScale {
+		return t
+	}
+	factor := float32(clamped) / 100.0
+	t.UIFont.Size = t.UIFont.Size * factor
+	t.TerminalFont.Size = t.TerminalFont.Size * factor
+	return kit.ResolveTokens(t)
 }
 
 func chatSurfaceAttrs(t kit.Tokens, bg, border s.Color, radius float32, extra ...s.Attr) []s.Attr {

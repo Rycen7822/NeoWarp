@@ -413,9 +413,9 @@ func ghostActionButton(t kit.Tokens, label string, onClick func(), content func(
 	attrs = append(attrs,
 		s.Align(s.Center),
 		s.NoShrink(true),
-		s.Height(24),
-		s.Gap(4),
-		s.Padding(0, 6),
+		s.Height(kit.IconButtonCompact),
+		s.Gap(5),
+		s.Padding(0, 8),
 		s.Radius(kit.RadiusSM),
 		s.BorderWidth(1),
 		s.BorderColor(s.Transparent),
@@ -433,10 +433,10 @@ func ghostActionButton(t kit.Tokens, label string, onClick func(), content func(
 func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()) {
 	var extra []s.Attr
 	if text == "" {
-		extra = []s.Attr{s.Size(24), s.Justify(s.Center), s.Padding(0)}
+		extra = []s.Attr{s.Size(kit.IconButtonCompact), s.Justify(s.Center), s.Padding(0)}
 	}
 	ghostActionButton(t, label, onClick, func() {
-		icons.Render(iconName, 12)
+		icons.Render(iconName, kit.IconSizeMicro)
 		if text != "" {
 			ui.Text(text).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -447,12 +447,25 @@ func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()
 	}, extra...)
 }
 
+func lightboxHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()) {
+	ghostActionButton(t, label, onClick, func() {
+		icons.Render(iconName, kit.IconSizeControl)
+		if text != "" {
+			ui.Text(text).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.NoWrap(true),
+			)
+		}
+	}, s.Height(kit.IconButtonStandard))
+}
+
 func codeHeaderCopyAction(t kit.Tokens, copied *ui.Signal[bool], onClick func()) {
 	ghostActionButton(t, "Copy code", onClick, func() {
 		ui.Show(copied, func() {
-			icons.Render(icons.Check, 12)
+			icons.Render(icons.Check, kit.IconSizeMicro)
 		}, func() {
-			icons.Render(icons.Copy, 12)
+			icons.Render(icons.Copy, kit.IconSizeMicro)
 		})
 		ui.Text(func() string {
 			if copied.Get() {
@@ -689,8 +702,24 @@ func renderMessageSegments(
 // RenderMessageContent renders a message row's Markdown text together with any
 // embedded ```openui blocks or structured OpenUISource natively via openui.
 func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActions, row *MessageRow) {
+	renderMessageContentScaled(t, nil, opts, actions, row)
+}
+
+func renderMessageContentScaled(
+	t kit.Tokens,
+	scaleSig *ui.Signal[int],
+	opts *markdown.Options,
+	actions ChatActions,
+	row *MessageRow,
+) {
 	if row == nil {
 		return
+	}
+	resolveScaled := func() kit.Tokens {
+		if scaleSig == nil {
+			return t
+		}
+		return scaledChatTokens(t, scaleSig.Get())
 	}
 	onOpenUI := func(ev openui.ActionEvent) {
 		if actions != nil {
@@ -703,24 +732,25 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 	ui.Show(row.Streaming, func() {
 		ui.Show(hasStreamingOpenUI, func() {
 			ui.Dynamic(func() {
-				renderMessageSegments(t, opts, row, row.Text.Get(), true, onOpenUI)
+				renderMessageSegments(resolveScaled(), opts, row, row.Text.Get(), true, onOpenUI)
 			})
 		}, func() {
 			markdown.Stream(row.Text, row.Done, opts).Style(s.Width(s.Fill))
 		})
 	}, func() {
 		ui.Dynamic(func() {
-			renderMessageSegments(t, opts, row, row.Text.Get(), false, onOpenUI)
+			renderMessageSegments(resolveScaled(), opts, row, row.Text.Get(), false, onOpenUI)
 		})
 	})
 
 	if row.OpenUISource != nil {
 		ui.Dynamic(func() {
+			st := resolveScaled()
 			src := strings.TrimSpace(row.OpenUISource.Get())
 			if src == "" {
 				return
 			}
-			renderOpenUIDoc(t, openui.ParseBatch(chatOpenUILib(), src), row, -1, onOpenUI)
+			renderOpenUIDoc(st, openui.ParseBatch(chatOpenUILib(), src), row, -1, onOpenUI)
 		})
 	}
 }

@@ -57,6 +57,7 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 		)
 		bubble.Children(func() {
 			ui.Dynamic(func() {
+				st := scaledChatTokens(t, state.FontScale.Get())
 				txt := row.Text.Get()
 				folds := ShouldFoldUserMessage(txt)
 				expanded := row.UserExpanded.Get()
@@ -67,7 +68,7 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 				}
 				ui.Box().Style(bodyAttrs...).Children(func() {
 					ui.Text(txt).Style(
-						kit.ApplyUIFont(t.UIFont),
+						kit.ApplyUIFont(st.UIFont),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.Width(s.Fill),
 					)
@@ -79,9 +80,10 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 						btnLabel = "Show less"
 					}
 					btn := ui.Row().Role(ui.RoleButton).Label(btnLabel).Focusable().Style(
+						s.MinHeight(kit.IconButtonCompact),
 						s.Align(s.Center),
 						s.Gap(4),
-						s.Padding(3, 8),
+						s.Padding(4, 10),
 						s.Radius(kit.RadiusSM),
 						s.BorderWidth(1),
 						s.BorderColor(s.Transparent),
@@ -96,8 +98,8 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 					})
 					btn.Children(func() {
 						ui.Text(btnLabel).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							kit.ApplyUIFont(st.UIFont),
+							s.FontSize(kit.CompactFontSize(st.UIFont)),
 							s.FontWeight(s.Medium),
 						)
 					})
@@ -148,12 +150,13 @@ func renderAssistantMessageRow(
 			if len(tools) == 0 {
 				return
 			}
+			st := scaledChatTokens(t, state.FontScale.Get())
 			segs := GroupToolBlocks(row.ID, tools)
 			for _, seg := range segs {
 				if seg.Grouped {
-					renderGroupedToolRun(t, state, actions, seg)
+					renderGroupedToolRun(st, state, actions, seg)
 				} else {
-					renderSingleToolBlock(t, state, actions, seg.Blocks[0])
+					renderSingleToolBlock(st, state, actions, seg.Blocks[0])
 				}
 			}
 		})
@@ -162,7 +165,7 @@ func renderAssistantMessageRow(
 			RenderResolutionReceipt(t, row.Receipt)
 		}
 
-		RenderMessageContent(t, opts, actions, row)
+		renderMessageContentScaled(t, state.FontScale, opts, actions, row)
 
 		if row.TurnSummary != nil && len(row.TurnSummary.Files) > 0 {
 			renderTurnDiffRollup(t, state, actions, row)
@@ -202,10 +205,11 @@ func renderSetDisclosure(
 	})
 	co := ui.CollapsibleBase(open)
 	co.Trigger.Label(a11yLabel).Style(
+		s.MinHeight(kit.IconButtonCompact),
 		s.Align(s.Center),
 		s.AlignSelf(s.Start),
 		s.Gap(5),
-		s.Padding(3, 7),
+		s.Padding(4, 8),
 		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(1),
@@ -222,9 +226,9 @@ func renderSetDisclosure(
 	}).Children(func() {
 		ui.Text(text).Style(chatMonoMicroAttrs(t, text), s.TextColor(kit.Color(p.TextSub)))
 		ui.Show(open, func() {
-			icons.Render(icons.ChevronDown, 12)
+			icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 		}, func() {
-			icons.Render(icons.ChevronRight, 12)
+			icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 		})
 	})
 	if panel != nil {
@@ -310,7 +314,7 @@ func renderSingleToolBlock(
 	).Children(func() {
 		ui.Row().Style(headerStyle...).Children(func() {
 			ui.Box().Style(s.TextColor(statusColor), s.NoShrink(true)).Children(func() {
-				icons.Render(statusIcon, 12)
+				icons.Render(statusIcon, kit.IconSizeMicro)
 			})
 			if toolName := strings.TrimSpace(blk.Name); toolName != "" && !strings.EqualFold(toolName, headline) {
 				kit.MicroLabel(t, toolName, s.NoShrink(true))
@@ -318,7 +322,9 @@ func renderSingleToolBlock(
 			compactText(t, headline, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			if blk.Path != "" && actions != nil {
 				openBtn := ui.Row().Role(ui.RoleButton).Label("Open "+blk.Path).Focusable().Style(
-					s.Padding(2, 6),
+					s.MinHeight(kit.IconButtonCompact),
+					s.Align(s.Center),
+					s.Padding(4, 8),
 					s.Radius(kit.RadiusSM),
 					s.BorderWidth(1),
 					s.BorderColor(s.Transparent),
@@ -397,16 +403,16 @@ func renderTurnDiffRollup(
 		row.DiffOpen.Set(!row.DiffOpen.Peek())
 	}).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.GitDiff, 13)
+			icons.Render(icons.GitDiff, kit.IconSizeMicro)
 		})
 		ui.Text(countLabel).Style(chatMonoMicroAttrs(t, countLabel), s.TextColor(kit.Color(p.TextMain)))
 		ui.Spacer()
 		kit.DiffStatsBadge(t, sum.TotalAdditions, sum.TotalDeletions)
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 			ui.Show(row.DiffOpen, func() {
-				icons.Render(icons.ChevronDown, 12)
+				icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 			}, func() {
-				icons.Render(icons.ChevronRight, 12)
+				icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 			})
 		})
 	})
@@ -528,7 +534,7 @@ func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatAct
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			ui.Box().Style(s.TextColor(chatStatusText(p.StatusError, p.Surface1)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Error, 14)
+				icons.Render(icons.Error, 15)
 			})
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Error", Tone: kit.BadgeError})
 			ui.Spacer()
@@ -541,8 +547,13 @@ func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatAct
 			})
 		})
 		ui.Text(row.Text.Get).Style(
-			kit.ApplyTerminalFont(t.TerminalFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.Dynamic(func() s.Attr {
+				st := scaledChatTokens(t, state.FontScale.Get())
+				return s.Of(
+					kit.ApplyTerminalFont(st.TerminalFont),
+					s.FontSize(kit.CompactFontSize(st.UIFont)),
+				)
+			}),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Width(s.Fill),
 		)
@@ -556,7 +567,7 @@ func renderMessageRowActions(
 	actions ChatActions,
 ) {
 	c := ui.Current()
-	ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Padding(2, 0, 0, 0)).Children(func() {
+	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Padding(2, 0, 0, 0)).Children(func() {
 		messageIconAction(t, icons.Copy, "Copy", "Copy Markdown "+row.ID, func() {
 			CopyMessageMarkdown(c, row.Text.Peek())
 			state.Notice.Set("Copied to clipboard")
@@ -586,7 +597,7 @@ func renderMessageRowActions(
 func messageIconAction(t kit.Tokens, iconName, tooltip, label string, onClick func()) {
 	p := t.Palette
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(
-		s.Size(24),
+		s.Size(kit.IconButtonCompact),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Radius(kit.RadiusSM),
@@ -599,7 +610,7 @@ func messageIconAction(t kit.Tokens, iconName, tooltip, label string, onClick fu
 	)
 	btn.OnClick(onClick)
 	btn.Children(func() {
-		icons.Render(iconName, 12)
+		icons.Render(iconName, 15)
 	})
 }
 

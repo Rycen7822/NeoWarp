@@ -837,3 +837,82 @@ func TestChatPopoversDismissFindAutoFocusPickerAndLightContrast(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestChatSizingContracts(t *testing.T) {
+	state := NewSessionState("s-sizing", "Sizing Chat")
+	state.ContextUsage.Set(&ContextUsage{UsedTokens: 42000, WindowTokens: 100000, Percentage: 42})
+	state.Find.Open.Set(true)
+	state.ActivePrompt.Set(&PromptRequest{
+		ID:    "p-steps",
+		Kind:  "question",
+		Title: "Pick options",
+		Questions: []PromptQuestion{
+			{ID: "q1", Header: "Step 1", Prompt: "First?", Options: []PromptOption{{ID: "a", Label: "Alpha"}}},
+			{ID: "q2", Header: "Step 2", Prompt: "Second?", Options: []PromptOption{{ID: "b", Label: "Beta"}}},
+		},
+	})
+	var entries []OutlineEntry
+	for i := 1; i <= 14; i++ {
+		entries = append(entries, OutlineEntry{
+			MessageID: fmt.Sprintf("u-%d", i),
+			Sequence:  int64(i),
+			Role:      RoleUser,
+			Title:     fmt.Sprintf("Prompt %d", i),
+		})
+	}
+	state.Outline.Set(entries)
+	a1 := NewMessageRow("a-1", "t-1", RoleAssistant, "Hello world", false)
+	state.AppendRow(a1)
+
+	actions := &CallbackActions{}
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens:  testChatTokens(),
+			State:   state,
+			Actions: actions,
+			OnClose: func() {},
+		})
+	}, 760, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	assertMinBox := func(label string, minW, minH float32) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing element %q", label)
+		}
+		if r.W < minW || r.H < minH {
+			t.Fatalf("%q size = %.1fx%.1f, want >= %.1fx%.1f", label, r.W, r.H, minW, minH)
+		}
+		return r
+	}
+
+	assertMinBox("Chat settings", 30, 30)
+	assertMinBox("Close panel", 30, 30)
+	assertMinBox("Active agent codex", 40, 30)
+	assertMinBox("Previous match", 30, 30)
+	assertMinBox("Next match", 30, 30)
+	assertMinBox("Close find bar", 30, 30)
+	assertMinBox("Send message", 32, 32)
+	assertMinBox("Context usage 42%", 30, 30)
+	assertMinBox("Rail item u-1", 28, 14)
+	assertMinBox("Open message jump list", 28, 28)
+	assertMinBox("Copy Markdown a-1", 28, 28)
+	assertMinBox("Step 1", 40, 28)
+
+	tt.Resize(340, 720)
+	tt.Frame()
+	sendNarrow := assertMinBox("Send message", 32, 32)
+	if sendNarrow.X+sendNarrow.W > 340.5 {
+		t.Fatalf("narrow split Send message clipped past 340px: rect=%+v", sendNarrow)
+	}
+
+	baseTok := testChatTokens()
+	scaledTok := scaledChatTokens(baseTok, 120)
+	if scaledTok.UIFont.Size <= baseTok.UIFont.Size || scaledTok.TerminalFont.Size <= baseTok.TerminalFont.Size {
+		t.Fatalf("expected scaledChatTokens(120) to scale fonts, base=(%.1f,%.1f) scaled=(%.1f,%.1f)",
+			baseTok.UIFont.Size, baseTok.TerminalFont.Size, scaledTok.UIFont.Size, scaledTok.TerminalFont.Size)
+	}
+	assertReactiveClean(t, tt)
+}

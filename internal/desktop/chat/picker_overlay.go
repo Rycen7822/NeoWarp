@@ -261,9 +261,10 @@ func RenderPickerOverlay(
 						item := it
 						row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
 							s.Width(s.Fill),
+							s.MinHeight(kit.ControlHeight),
 							s.Align(s.Center),
 							s.Gap(8),
-							s.Padding(6, 8),
+							s.Padding(7, 10),
 							s.Radius(kit.RadiusSM),
 							s.Cursor(s.CursorPointer),
 							s.Dynamic(func() s.Attr {
@@ -299,7 +300,7 @@ func RenderPickerOverlay(
 								}),
 							)
 							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-								icons.Render(pickerIconName(item.Kind), 14)
+								icons.Render(pickerIconName(item.Kind), 15)
 							})
 							ui.Text(item.Label).Style(
 								kit.ApplyUIFont(t.UIFont),
@@ -307,10 +308,12 @@ func RenderPickerOverlay(
 								s.FontWeight(s.Medium),
 								s.TextColor(kit.Color(p.TextMain)),
 								s.SingleLine(true),
+								s.MinWidth(0),
+								s.Shrink(1),
 							)
 							if item.Detail != "" {
 								ui.Spacer()
-								compactText(t, item.Detail, kit.Color(p.TextSub), s.SingleLine(true))
+								compactText(t, item.Detail, kit.Color(p.TextSub), s.SingleLine(true), s.NoShrink(true))
 							}
 						})
 					}
@@ -325,7 +328,8 @@ func pickerKeycap(t kit.Tokens, label string) {
 	ui.Box().Style(
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Padding(1, 5),
+		s.MinHeight(22),
+		s.Padding(2, 6),
 		s.Radius(kit.RadiusXS),
 		s.Background(kit.Color(p.Surface2)),
 		s.BorderWidth(1),

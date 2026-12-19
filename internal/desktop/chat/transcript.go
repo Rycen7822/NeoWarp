@@ -176,9 +176,10 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 						s.Bottom(12),
 						s.Right(16),
 						s.ZIndex(5),
+						s.MinHeight(32),
 						s.Align(s.Center),
-						s.Gap(5),
-						s.Padding(5, 10),
+						s.Gap(6),
+						s.Padding(6, 12),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(kit.Color(p.Surface3))),
 						kit.PopoverShadow(p),
@@ -187,12 +188,9 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				)
 				jumpBtn.OnClick(func() { list.ScrollToEnd() })
 				jumpBtn.Children(func() {
-					ui.Text("Jump to latest").Style(
-						chatMonoMicroAttrs(t, "Jump to latest"),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
+					compactText(t, "Jump to latest", kit.Color(p.TextMain), s.FontWeight(s.Medium), s.NoWrap(true))
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.ChevronDown, 12)
+						icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 					})
 				})
 			})
