@@ -101,11 +101,11 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					errSig.Set(err.Error())
 					return
 				}
-				if st.NewWorkspaceOpen != nil && st.NewWorkspaceOpen.Peek() {
+				if st.returnDialog != nil && st.returnDialog.Peek() == "new_workspace" {
 					st.NewWorkspaceProjectID.Set(res.Project.ID)
 					st.NewWorkspaceEnvID.Set(res.HostSetup.EnvID)
 				}
-				st.AddProjectOpen.Set(false)
+				st.CloseAddProject()
 				if props.Actions.RefreshCatalog != nil {
 					props.Actions.RefreshCatalog(st.ShowHidden.Peek())
 				}
@@ -119,53 +119,71 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 			}
 		}
 		dlgHeader(t, icons.FolderOpen, title, "Close add project dialog", func() {
-			st.AddProjectOpen.Set(false)
+			st.CloseAddProject()
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
-			dlgSectionLabel(t, "Environment")
-			ui.Dynamic(func() {
-				envs := dlgEnvList(st.Catalog.Get())
-				curEnvID := st.AddProjectEnvID.Get()
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
-					for _, env := range envs {
-						item := env
-						dlgChip(t, dlgEnvChipLabel(item), "Add project env "+item.ID, dlgChipTone(curEnvID == item.ID), func() {
-							st.AddProjectEnvID.Set(item.ID)
-							inspectedSig.Set(nil)
-							errSig.Set("")
-							wslDriveRefusedSig.Set(false)
-							sshPickerOpen.Set(false)
-						})
-					}
-					dlgChipWithIcon(t, icons.Plus, "Add SSH host", "Open SSH hosts dialog", dlgChipNeutral, func() {
-						st.OpenSSHHostDialog()
-					})
-				})
-			})
-
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(12)).Children(func() {
 			ui.Dynamic(func() {
 				curMode := st.AddProjectMode.Get()
 				if curMode == "" {
 					curMode = AddModeBrowse
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					for _, tab := range []struct {
-						id    string
-						label string
-					}{
-						{AddModeBrowse, "Browse existing"},
-						{AddModeClone, "Clone URL"},
-						{AddModeCreate, "Create new"},
-					} {
-						choice := tab
-						dlgChip(t, choice.label, "Add project mode "+choice.id, dlgChipTone(curMode == choice.id), func() {
-							st.AddProjectMode.Set(choice.id)
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Add project mode",
+					Selected: curMode,
+					Options: []kit.SegmentedOption{
+						{ID: AddModeBrowse, Label: "Existing folder", A11y: "Add project mode " + AddModeBrowse},
+						{ID: AddModeClone, Label: "Clone URL", A11y: "Add project mode " + AddModeClone},
+						{ID: AddModeCreate, Label: "Create new", A11y: "Add project mode " + AddModeCreate},
+					},
+					OnSelect: func(id string) {
+						st.AddProjectMode.Set(id)
+						errSig.Set("")
+						wslDriveRefusedSig.Set(false)
+						sshPickerOpen.Set(false)
+					},
+				})
+			})
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					dlgSectionLabel(t, "Environment")
+					ui.Spacer()
+					kit.Button(kit.ButtonProps{
+						Tokens:   t,
+						Text:     "SSH hosts",
+						Label:    "Open SSH hosts dialog",
+						Icon:     icons.Plus,
+						IconSize: 12,
+						Variant:  kit.ButtonGhost,
+						Compact:  true,
+						OnClick:  func() { st.OpenSSHHostDialog() },
+					})
+				})
+				ui.Dynamic(func() {
+					envs := dlgEnvList(st.Catalog.Get())
+					curEnvID := st.AddProjectEnvID.Get()
+					opts := make([]kit.SelectOption, 0, len(envs))
+					for _, env := range envs {
+						opts = append(opts, kit.SelectOption{
+							ID:    env.ID,
+							Label: dlgEnvChipLabel(env),
+						})
+					}
+					kit.SelectField(kit.SelectFieldProps{
+						Tokens:     t,
+						Label:      "Target environment",
+						SelectedID: curEnvID,
+						Options:    opts,
+						OnSelect: func(id string) {
+							st.AddProjectEnvID.Set(id)
+							inspectedSig.Set(nil)
 							errSig.Set("")
 							wslDriveRefusedSig.Set(false)
 							sshPickerOpen.Set(false)
-						})
-					}
+						},
+					})
 				})
 			})
 
@@ -265,53 +283,68 @@ func renderAddProjectBrowseForm(
 			},
 		})
 	} else {
-		dlgSectionLabel(t, "Directory path")
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			placeholder := `D:\path\to\project`
-			if curEnv.Kind == coreprojects.EnvKindWSL {
-				placeholder = "/home/user/project"
-			}
-			in := ui.TextInput(pathSig).Placeholder(placeholder)
-			in.Label("Project directory path")
-			in.Style(append(dlgInputAttrs(t), s.Grow(1))...)
-			in.OnTextKey(func(k ui.TextKey) bool {
-				if k.Mods == 0 && k.Key == ui.KeyEnter {
-					runInspect(curEnv.ID, pathSig.Peek())
-					return true
+		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			dlgSectionLabel(t, "Directory path")
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				placeholder := `D:\path\to\project`
+				if curEnv.Kind == coreprojects.EnvKindWSL {
+					placeholder = "/home/user/project"
 				}
-				return false
-			})
-			dlgChip(t, "Browse folder...", "Browse project folder", dlgChipNeutral, func() {
-				if props.Actions.PickFolder == nil {
-					errSig.Set("Folder picker is unavailable.")
-					return
-				}
-				errSig.Set("")
-				wslDriveRefusedSig.Set(false)
-				props.Actions.PickFolder(curEnv.ID, func(picked string, err error) {
-					if closed.Load() {
-						return
+				in := ui.TextInput(pathSig).Placeholder(placeholder)
+				in.Label("Project directory path")
+				in.Style(append(dlgInputAttrs(t), s.Grow(1))...)
+				in.OnTextKey(func(k ui.TextKey) bool {
+					if k.Mods == 0 && k.Key == ui.KeyEnter {
+						runInspect(curEnv.ID, pathSig.Peek())
+						return true
 					}
-					if err != nil {
-						if errors.Is(err, ErrWSLWindowsDriveRefused) {
-							refusedPathSig.Set(strings.TrimSpace(picked))
-							wslDriveRefusedSig.Set(true)
-							errSig.Set("")
+					return false
+				})
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Label:   "Browse project folder",
+					Tooltip: "Choose folder",
+					Icon:    icons.FolderOpen,
+					Variant: kit.ButtonSecondary,
+					Compact: true,
+					OnClick: func() {
+						if props.Actions.PickFolder == nil {
+							errSig.Set("Folder picker is unavailable.")
 							return
 						}
-						errSig.Set(err.Error())
-						return
-					}
-					if strings.TrimSpace(picked) == "" {
-						return
-					}
-					pathSig.Set(picked)
-					nameSig.Set("")
-					runInspect(curEnv.ID, picked)
+						errSig.Set("")
+						wslDriveRefusedSig.Set(false)
+						props.Actions.PickFolder(curEnv.ID, func(picked string, err error) {
+							if closed.Load() {
+								return
+							}
+							if err != nil {
+								if errors.Is(err, ErrWSLWindowsDriveRefused) {
+									refusedPathSig.Set(strings.TrimSpace(picked))
+									wslDriveRefusedSig.Set(true)
+									errSig.Set("")
+									return
+								}
+								errSig.Set(err.Error())
+								return
+							}
+							if strings.TrimSpace(picked) == "" {
+								return
+							}
+							pathSig.Set(picked)
+							nameSig.Set("")
+							runInspect(curEnv.ID, picked)
+						})
+					},
 				})
-			})
-			dlgChip(t, "Inspect", "Inspect project directory", dlgChipActive, func() {
-				runInspect(curEnv.ID, pathSig.Peek())
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Inspect",
+					Label:   "Inspect project directory",
+					Variant: kit.ButtonSecondary,
+					Compact: true,
+					OnClick: func() { runInspect(curEnv.ID, pathSig.Peek()) },
+				})
 			})
 		})
 	}
@@ -328,16 +361,27 @@ func renderAddProjectBrowseForm(
 
 		insp := inspectedSig.Get()
 		if insp == nil {
+			kit.DialogFooter(t, nil, func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Cancel",
+					Label:   "Cancel add project",
+					Variant: kit.ButtonGhost,
+					OnClick: func() { props.State.CloseAddProject() },
+				})
+			})
 			return
 		}
+		dlgDivider(t)
 		ui.Column().Role(ui.RoleGroup).Label("Project inspection result").Style(
-			dlgCardAttrs(t, s.Padding(10), s.Gap(8))...,
+			s.Width(s.Fill),
+			s.Gap(10),
 		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				if insp.IsGit {
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Git repository", Tone: kit.BadgeSuccess})
 				} else {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Plain folder", Tone: kit.BadgeAccent})
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Plain folder", Tone: kit.BadgeMuted})
 				}
 				if insp.AlreadyAdded {
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Already added", Tone: kit.BadgeWarning})
@@ -352,32 +396,89 @@ func renderAddProjectBrowseForm(
 				}
 			})
 
-			ui.Text(insp.ResolvedPath).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-			if insp.IsGit && strings.TrimSpace(insp.Branch) != "" {
-				ui.Text("Branch: "+insp.Branch).Style(
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				ui.Text(insp.ResolvedPath).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
 				)
-			}
-			if !insp.IsGit {
-				ui.Text("No .git directory found. Open directly as a plain folder project or initialize Git.").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			}
+				if insp.IsGit && strings.TrimSpace(insp.Branch) != "" {
+					ui.Text("Default branch: "+insp.Branch).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				} else if !insp.IsGit {
+					ui.Text("No Git repository detected. Open directly as a folder or initialize Git.").Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				}
+			})
 
-			dlgSectionLabel(t, "Project name")
-			ui.TextInput(nameSig).Placeholder(insp.SuggestedName).Label("Project display name").Style(dlgInputAttrs(t)...)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				dlgSectionLabel(t, "Project name")
+				ui.TextInput(nameSig).Placeholder(insp.SuggestedName).Label("Project display name").Style(dlgInputAttrs(t)...)
+			})
 
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
+			kit.DialogFooter(t, func() {
+				if !insp.IsGit {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    "Initialize Git",
+						Label:   "Initialize Git repository and add project",
+						Variant: kit.ButtonSecondary,
+						OnClick: func() {
+							if submittingSig.Peek() {
+								return
+							}
+							submitAdd(rpcv1.ProjectAddParams{
+								Mode:  coreprojects.AddModeExisting,
+								EnvID: curEnv.ID,
+								Path:  insp.ResolvedPath,
+								Name:  strings.TrimSpace(nameSig.Peek()),
+								Kind:  coreprojects.ProjectKindGit,
+							})
+						},
+					})
+				}
+			}, func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Cancel",
+					Label:   "Cancel add project",
+					Variant: kit.ButtonGhost,
+					OnClick: func() { props.State.CloseAddProject() },
+				})
 				if insp.IsGit {
-					dlgChip(t, "Add Git project", "Confirm add Git project", dlgChipPrimary, func() {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    "Add project",
+						Label:   "Confirm add Git project",
+						Variant: kit.ButtonPrimary,
+						OnClick: func() {
+							if submittingSig.Peek() {
+								return
+							}
+							submitAdd(rpcv1.ProjectAddParams{
+								Mode:  coreprojects.AddModeExisting,
+								EnvID: curEnv.ID,
+								Path:  insp.ResolvedPath,
+								Name:  strings.TrimSpace(nameSig.Peek()),
+								Kind:  coreprojects.ProjectKindGit,
+							})
+						},
+					})
+					return
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Open as folder",
+					Label:   "Open as plain folder project",
+					Variant: kit.ButtonPrimary,
+					OnClick: func() {
 						if submittingSig.Peek() {
 							return
 						}
@@ -386,34 +487,9 @@ func renderAddProjectBrowseForm(
 							EnvID: curEnv.ID,
 							Path:  insp.ResolvedPath,
 							Name:  strings.TrimSpace(nameSig.Peek()),
-							Kind:  coreprojects.ProjectKindGit,
+							Kind:  coreprojects.ProjectKindFolder,
 						})
-					})
-					return
-				}
-				dlgChip(t, "Initialize Git repo", "Initialize Git repository and add project", dlgChipNeutral, func() {
-					if submittingSig.Peek() {
-						return
-					}
-					submitAdd(rpcv1.ProjectAddParams{
-						Mode:  coreprojects.AddModeExisting,
-						EnvID: curEnv.ID,
-						Path:  insp.ResolvedPath,
-						Name:  strings.TrimSpace(nameSig.Peek()),
-						Kind:  coreprojects.ProjectKindGit,
-					})
-				})
-				dlgChip(t, "Open as Folder project", "Open as plain folder project", dlgChipPrimary, func() {
-					if submittingSig.Peek() {
-						return
-					}
-					submitAdd(rpcv1.ProjectAddParams{
-						Mode:  coreprojects.AddModeExisting,
-						EnvID: curEnv.ID,
-						Path:  insp.ResolvedPath,
-						Name:  strings.TrimSpace(nameSig.Peek()),
-						Kind:  coreprojects.ProjectKindFolder,
-					})
+					},
 				})
 			})
 		})
@@ -495,13 +571,15 @@ func renderAddProjectCreateForm(
 		dlgSectionLabel(t, "Project type")
 		ui.Dynamic(func() {
 			curKind := createKindSig.Get()
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				dlgChip(t, "Git repository", "Create Git repository", dlgChipTone(curKind == coreprojects.ProjectKindGit), func() {
-					createKindSig.Set(coreprojects.ProjectKindGit)
-				})
-				dlgChip(t, "Plain folder", "Create plain folder", dlgChipTone(curKind == coreprojects.ProjectKindFolder), func() {
-					createKindSig.Set(coreprojects.ProjectKindFolder)
-				})
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   t,
+				Label:    "Project type",
+				Selected: curKind,
+				Options: []kit.SegmentedOption{
+					{ID: coreprojects.ProjectKindGit, Label: "Git repository", A11y: "Create Git repository"},
+					{ID: coreprojects.ProjectKindFolder, Label: "Plain folder", A11y: "Create plain folder"},
+				},
+				OnSelect: func(id string) { createKindSig.Set(id) },
 			})
 		})
 

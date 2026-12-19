@@ -517,8 +517,12 @@ func TestProjectsDialogsWSLRefusalNonGitAndNewWorkspace(t *testing.T) {
 	if err := tt.Click("Launch Native Chat"); err != nil {
 		t.Fatalf("click Launch Native Chat: %v", err)
 	}
-	if err := tt.Click("Select model gpt-5"); err != nil {
-		t.Fatalf("click Select model gpt-5: %v", err)
+	if err := tt.Click("Workspace model"); err != nil {
+		t.Fatalf("click Workspace model: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("GPT-5"); err != nil {
+		t.Fatalf("click model option GPT-5: %v", err)
 	}
 	if err := tt.Click("Submit create workspace"); err != nil {
 		t.Fatalf("click Submit create workspace: %v", err)

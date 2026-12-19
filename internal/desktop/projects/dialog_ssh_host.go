@@ -60,21 +60,24 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 		}
 
 		dlgHeader(t, icons.Terminal, "SSH Hosts", "Close SSH hosts dialog", func() {
-			st.SSHHostDialogOpen.Set(false)
+			st.CloseSSHHostDialog()
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(12)).Children(func() {
 			ui.Dynamic(func() {
 				curTab := tabSig.Get()
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					dlgChip(t, "Import ~/.ssh/config", "SSH config import tab", dlgChipTone(curTab == "import"), func() {
-						tabSig.Set("import")
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "SSH host mode",
+					Selected: curTab,
+					Options: []kit.SegmentedOption{
+						{ID: "import", Label: "Import ~/.ssh/config", A11y: "SSH config import tab"},
+						{ID: "manual", Label: "Manual SSH Host", A11y: "Manual SSH host tab"},
+					},
+					OnSelect: func(id string) {
+						tabSig.Set(id)
 						errSig.Set("")
-					})
-					dlgChip(t, "Manual SSH Host", "Manual SSH host tab", dlgChipTone(curTab == "manual"), func() {
-						tabSig.Set("manual")
-						errSig.Set("")
-					})
+					},
 				})
 			})
 

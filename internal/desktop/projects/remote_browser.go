@@ -21,13 +21,6 @@ const (
 	dlgChipDanger
 )
 
-func dlgChipTone(selected bool) dlgChipVariant {
-	if selected {
-		return dlgChipActive
-	}
-	return dlgChipNeutral
-}
-
 func dlgChip(t kit.Tokens, label, accessLabel string, variant dlgChipVariant, onClick func()) ui.Element {
 	return dlgChipWithIcon(t, "", label, accessLabel, variant, onClick)
 }
@@ -38,83 +31,39 @@ func dlgChipWithIcon(
 	variant dlgChipVariant,
 	onClick func(),
 ) ui.Element {
-	p := t.Palette
-	r := t.Ruler
-	bg := p.Surface2
-	fg := p.TextMain
-	border := p.Outline
-	hoverBg := p.Surface3
+	v := kit.ButtonSecondary
 	switch variant {
-	case dlgChipActive:
-		bg = p.AccentOverlay
-		fg = p.TextMain
-		border = p.Raw.Accent
-	case dlgChipPrimary:
-		bg = p.Raw.Accent
-		fg = p.AccentText
-		border = p.Raw.Accent
-		hoverBg = p.Raw.Accent
+	case dlgChipPrimary, dlgChipActive:
+		v = kit.ButtonPrimary
 	case dlgChipDanger:
-		fg = p.StatusError
-		border = p.StatusError
+		v = kit.ButtonDanger
 	}
-	if strings.TrimSpace(accessLabel) == "" {
-		accessLabel = label
-	}
-	btn := ui.Row().Role(ui.RoleButton).Label(accessLabel).Focusable().Style(
-		s.Align(s.Center),
-		s.Gap(5),
-		s.Padding(4, 9),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(bg)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(border)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(hoverBg))),
-		s.NoShrink(true),
-	)
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	btn.Children(func() {
-		if iconName != "" {
-			ui.Box().Style(s.TextColor(kit.Color(fg)), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, 13)
-			})
-		}
-		ui.Text(label).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(fg)),
-			s.NoWrap(true),
-		)
+	return kit.Button(kit.ButtonProps{
+		Tokens:  t,
+		Text:    label,
+		Label:   accessLabel,
+		Icon:    iconName,
+		Variant: v,
+		Compact: true,
+		OnClick: onClick,
 	})
-	return btn
 }
 
 func dlgSectionLabel(t kit.Tokens, text string) {
-	ui.Text(text).Style(
-		kit.ApplyUIFont(t.UIFont),
-		s.FontSize(kit.CompactFontSize(t.UIFont)),
-		s.FontWeight(s.Medium),
-		s.TextColor(kit.Color(t.Palette.TextSub)),
-	)
+	kit.FieldLabel(t, text)
 }
 
 func dlgInputAttrs(t kit.Tokens) []s.Attr {
-	p := t.Palette
-	r := t.Ruler
-	return []s.Attr{
-		kit.ApplyUIFont(t.UIFont),
+	return kit.InputAttrs(t)
+}
+
+func dlgDivider(t kit.Tokens) {
+	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Padding(5, 8),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.TextColor(kit.Color(p.TextMain)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-	}
+		s.Height(float32(t.Ruler.PanelSeparatorWidth)),
+		s.Background(kit.Color(t.Palette.Outline)),
+		s.NoShrink(true),
+	)
 }
 
 func dlgCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
@@ -123,7 +72,7 @@ func dlgCardAttrs(t kit.Tokens, extra ...s.Attr) []s.Attr {
 	attrs := make([]s.Attr, 0, 5+len(extra))
 	attrs = append(attrs,
 		s.Width(s.Fill),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(float32(r.ControlRadius)+2),
 		s.Background(kit.Color(p.Surface2)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -140,12 +89,12 @@ func dlgErrorBanner(t kit.Tokens, msg string) {
 	ui.Row().Role(ui.RoleAlert).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(6, 8),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Surface2)),
+		s.Gap(8),
+		s.Padding(8, 10),
+		s.Radius(float32(r.ControlRadius)+2),
+		s.Background(kit.Color(p.StatusError).Alpha(0.12)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.StatusError)),
+		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.StatusError)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Error, 14)
@@ -160,54 +109,11 @@ func dlgErrorBanner(t kit.Tokens, msg string) {
 }
 
 func dlgStyleBackdropAndPanel(t kit.Tokens, backdrop, panel ui.Element, label string, width float32) {
-	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
-	if pad < 8 {
-		pad = 8
-	}
-	backdrop.Style(
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Padding(20),
-		s.Background(kit.Color(p.UnfocusedHeaderDim)),
-	)
-	panel.Label(label).Style(
-		s.Width(width),
-		s.MaxWidth(s.Percent(92)),
-		s.MaxHeight(s.Percent(90)),
-		s.Overflow(s.Clip),
-		s.Padding(pad*1.25),
-		s.Gap(8),
-		s.Radius(pad),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-	)
+	kit.StyleDialog(t, backdrop, panel, label, width)
 }
 
 func dlgHeader(t kit.Tokens, iconName, title, closeLabel string, onClose func()) {
-	p := t.Palette
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-		if iconName != "" {
-			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, 16)
-			})
-		}
-		ui.Text(title).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
-		ui.Spacer()
-		kit.IconButton(kit.IconButtonProps{
-			Tokens:  t,
-			Label:   closeLabel,
-			Tooltip: "Close",
-			OnClick: onClose,
-			Content: func() { icons.Render(icons.Close, 14) },
-		})
-	})
+	kit.DialogHeader(t, iconName, title, closeLabel, onClose)
 }
 
 func dlgEnvList(snap rpcv1.CatalogSnapshot) []rpcv1.Environment {

@@ -141,6 +141,7 @@ type State struct {
 	NewWorkspaceProjectID *ui.Signal[string]
 	NewWorkspaceEnvID     *ui.Signal[string]
 	SSHHostDialogOpen     *ui.Signal[bool]
+	returnDialog          *ui.Signal[string]
 
 	Now func() time.Time
 }
@@ -167,6 +168,7 @@ func NewState() *State {
 		NewWorkspaceProjectID: ui.NewSignal(""),
 		NewWorkspaceEnvID:     ui.NewSignal(""),
 		SSHHostDialogOpen:     ui.NewSignal(false),
+		returnDialog:          ui.NewSignal(""),
 	}
 }
 
@@ -221,10 +223,27 @@ func (st *State) OpenAddProject(envID, mode, bindProjectID string) {
 	if strings.TrimSpace(mode) == "" {
 		mode = AddModeBrowse
 	}
+	if st.NewWorkspaceOpen != nil && st.NewWorkspaceOpen.Peek() {
+		st.NewWorkspaceOpen.Set(false)
+		if st.returnDialog != nil {
+			st.returnDialog.Set("new_workspace")
+		}
+	}
 	st.AddProjectEnvID.Set(envID)
 	st.AddProjectMode.Set(mode)
 	st.AddProjectBindID.Set(strings.TrimSpace(bindProjectID))
 	st.AddProjectOpen.Set(true)
+}
+
+func (st *State) CloseAddProject() {
+	if st == nil {
+		return
+	}
+	st.AddProjectOpen.Set(false)
+	if st.returnDialog != nil && st.returnDialog.Peek() == "new_workspace" {
+		st.returnDialog.Set("")
+		st.NewWorkspaceOpen.Set(true)
+	}
 }
 
 func (st *State) OpenNewWorkspace(projectID, envID string) {
@@ -240,7 +259,36 @@ func (st *State) OpenSSHHostDialog() {
 	if st == nil || st.SSHHostDialogOpen == nil {
 		return
 	}
+	if st.AddProjectOpen != nil && st.AddProjectOpen.Peek() {
+		st.AddProjectOpen.Set(false)
+		if st.returnDialog != nil {
+			st.returnDialog.Set("add_project")
+		}
+	} else if st.NewWorkspaceOpen != nil && st.NewWorkspaceOpen.Peek() {
+		st.NewWorkspaceOpen.Set(false)
+		if st.returnDialog != nil {
+			st.returnDialog.Set("new_workspace")
+		}
+	}
 	st.SSHHostDialogOpen.Set(true)
+}
+
+func (st *State) CloseSSHHostDialog() {
+	if st == nil || st.SSHHostDialogOpen == nil {
+		return
+	}
+	st.SSHHostDialogOpen.Set(false)
+	if st.returnDialog == nil {
+		return
+	}
+	switch st.returnDialog.Peek() {
+	case "add_project":
+		st.returnDialog.Set("")
+		st.AddProjectOpen.Set(true)
+	case "new_workspace":
+		st.returnDialog.Set("")
+		st.NewWorkspaceOpen.Set(true)
+	}
 }
 
 func (st *State) ToggleProjectCollapsed(projectID string) {

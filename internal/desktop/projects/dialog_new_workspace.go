@@ -24,7 +24,22 @@ var workspaceHarnessChoices = []harnessChoice{
 	{ID: "claude", Label: "Claude"},
 	{ID: "antigravity", Label: "Antigravity"},
 	{ID: "opencode", Label: "OpenCode"},
-	{ID: "", Label: "Blank Terminal"},
+	{ID: "", Label: "Terminal"},
+}
+
+func harnessIconName(id string) string {
+	switch id {
+	case "codex":
+		return icons.ProviderCodex
+	case "pi":
+		return icons.ProviderPi
+	case "claude":
+		return icons.ProviderClaude
+	case "":
+		return icons.Terminal
+	default:
+		return icons.Agent
+	}
 }
 
 var workspacePermissionChoices = []harnessChoice{
@@ -200,7 +215,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 			st.NewWorkspaceOpen.Set(false)
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
 			ui.Dynamic(func() {
 				snap := st.Catalog.Get()
 				envs := dlgEnvList(snap)
@@ -231,102 +246,142 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 				_, hasSetup := findHostSetup(snap.HostSetups, curProjID, curEnvID)
 				readyEnvs, unconfiguredEnvs := partitionEnvsForProject(envs, snap.HostSetups, curProjID)
 
-				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Stretch)).Children(func() {
-					ui.Column().Style(dlgCardAttrs(t, s.Grow(1), s.Padding(8), s.Gap(6))...).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 							dlgSectionLabel(t, "Project")
 							ui.Spacer()
-							dlgChipWithIcon(t, icons.Folder, "Add project", "Add project from workspace composer", dlgChipNeutral, func() {
-								st.OpenAddProject(curEnvID, AddModeBrowse, "")
+							kit.Button(kit.ButtonProps{
+								Tokens:   t,
+								Text:     "Add",
+								Label:    "Add project from workspace composer",
+								Icon:     icons.Plus,
+								IconSize: 11,
+								Variant:  kit.ButtonGhost,
+								Compact:  true,
+								OnClick:  func() { st.OpenAddProject(curEnvID, AddModeBrowse, "") },
 							})
 						})
 						if len(visibleProjs) == 0 {
-							ui.Text("No projects yet. Add a repository or folder to create a workspace.").Style(
+							ui.Text("No projects yet. Add one to continue.").Style(
 								kit.ApplyUIFont(t.UIFont),
 								s.FontSize(kit.CompactFontSize(t.UIFont)),
 								s.TextColor(kit.Color(p.TextSub)),
 							)
 						} else {
-							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
-								for _, pr := range visibleProjs {
-									item := pr
-									dlgChip(t, item.DisplayName, "Select project "+item.DisplayName, dlgChipTone(curProjID == item.ID), func() {
-										projSig.Set(item.ID)
-										nextEnv := curEnvID
-										if _, ok := findHostSetup(st.Catalog.Peek().HostSetups, item.ID, nextEnv); !ok {
-											nextEnv = firstReadyEnvForProject(st.Catalog.Peek(), item.ID)
-											envSig.Set(nextEnv)
-										}
-										errSig.Set("")
-										loadBranches(item.ID, nextEnv)
-										loadModels(nextEnv, harnessSig.Peek(), surfaceSig.Peek())
-									})
+							projOpts := make([]kit.SelectOption, 0, len(visibleProjs))
+							for _, pr := range visibleProjs {
+								icon := icons.Git
+								if pr.Kind == coreprojects.ProjectKindFolder {
+									icon = icons.Folder
 								}
+								projOpts = append(projOpts, kit.SelectOption{
+									ID:    pr.ID,
+									Label: pr.DisplayName,
+									Icon:  icon,
+								})
+							}
+							kit.SelectField(kit.SelectFieldProps{
+								Tokens:     t,
+								Label:      "Workspace project",
+								SelectedID: curProjID,
+								Options:    projOpts,
+								OnSelect: func(id string) {
+									projSig.Set(id)
+									nextEnv := curEnvID
+									if _, ok := findHostSetup(st.Catalog.Peek().HostSetups, id, nextEnv); !ok {
+										nextEnv = firstReadyEnvForProject(st.Catalog.Peek(), id)
+										envSig.Set(nextEnv)
+									}
+									errSig.Set("")
+									loadBranches(id, nextEnv)
+									loadModels(nextEnv, harnessSig.Peek(), surfaceSig.Peek())
+								},
 							})
 						}
 					})
 
-					ui.Column().Style(dlgCardAttrs(t, s.Grow(1), s.Padding(8), s.Gap(6))...).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							dlgSectionLabel(t, "Run on")
+							dlgSectionLabel(t, "Environment")
 							ui.Spacer()
-							dlgChipWithIcon(t, icons.Plus, "SSH", "Add SSH host from workspace composer", dlgChipNeutral, func() {
-								st.OpenSSHHostDialog()
+							kit.Button(kit.ButtonProps{
+								Tokens:   t,
+								Text:     "SSH",
+								Label:    "Add SSH host from workspace composer",
+								Icon:     icons.Plus,
+								IconSize: 11,
+								Variant:  kit.ButtonGhost,
+								Compact:  true,
+								OnClick:  func() { st.OpenSSHHostDialog() },
 							})
 						})
-						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
-							for _, env := range readyEnvs {
-								item := env
-								dlgChip(t, dlgEnvChipLabel(item), "Select env "+item.ID, dlgChipTone(curEnvID == item.ID), func() {
-									envSig.Set(item.ID)
-									if item.Kind == coreprojects.EnvKindSSH {
-										surfaceSig.Set(LaunchSurfaceTerminal)
-									}
-									errSig.Set("")
-									loadBranches(curProjID, item.ID)
-									loadModels(item.ID, harnessSig.Peek(), surfaceSig.Peek())
-								})
-							}
-							for _, env := range unconfiguredEnvs {
-								item := env
-								lbl := dlgEnvChipLabel(item) + " (setup)"
-								dlgChip(t, lbl, "Select unconfigured env "+item.ID, dlgChipTone(curEnvID == item.ID), func() {
-									envSig.Set(item.ID)
-									if item.Kind == coreprojects.EnvKindSSH {
-										surfaceSig.Set(LaunchSurfaceTerminal)
-									}
-									errSig.Set("")
-									loadBranches(curProjID, item.ID)
-									loadModels(item.ID, harnessSig.Peek(), surfaceSig.Peek())
-								})
-							}
+						envOpts := make([]kit.SelectOption, 0, len(readyEnvs)+len(unconfiguredEnvs))
+						for _, env := range readyEnvs {
+							envOpts = append(envOpts, kit.SelectOption{
+								ID:    env.ID,
+								Label: dlgEnvChipLabel(env),
+							})
+						}
+						for _, env := range unconfiguredEnvs {
+							envOpts = append(envOpts, kit.SelectOption{
+								ID:       env.ID,
+								Label:    dlgEnvChipLabel(env),
+								Subtitle: "Needs folder setup",
+							})
+						}
+						kit.SelectField(kit.SelectFieldProps{
+							Tokens:     t,
+							Label:      "Workspace environment",
+							SelectedID: curEnvID,
+							Options:    envOpts,
+							OnSelect: func(id string) {
+								envSig.Set(id)
+								if dlgEnvByID(envs, id).Kind == coreprojects.EnvKindSSH {
+									surfaceSig.Set(LaunchSurfaceTerminal)
+								}
+								errSig.Set("")
+								loadBranches(curProjID, id)
+								loadModels(id, harnessSig.Peek(), surfaceSig.Peek())
+							},
 						})
 					})
 				})
 
 				if selProj != nil && !hasSetup {
-					ui.Column().Style(dlgCardAttrs(t, s.Padding(10), s.Gap(6))...).Children(func() {
+					ui.Column().Style(dlgCardAttrs(t, s.Padding(10, 12), s.Gap(8))...).Children(func() {
 						ui.Text(selProj.DisplayName+" is not configured on "+dlgEnvChipLabel(curEnv)+" yet.").Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.TextColor(kit.Color(p.TextSub)),
 						)
-						ui.Row().Style(s.Gap(6)).Children(func() {
-							dlgChip(t, "Set existing folder", "Bind existing folder on environment", dlgChipActive, func() {
-								st.OpenAddProject(curEnvID, AddModeBrowse, selProj.ID)
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							kit.Button(kit.ButtonProps{
+								Tokens:  t,
+								Text:    "Bind existing folder",
+								Label:   "Bind existing folder on environment",
+								Variant: kit.ButtonSecondary,
+								Compact: true,
+								OnClick: func() { st.OpenAddProject(curEnvID, AddModeBrowse, selProj.ID) },
 							})
-							dlgChip(t, "Clone to this environment", "Clone project to environment", dlgChipNeutral, func() {
-								st.OpenAddProject(curEnvID, AddModeClone, selProj.ID)
+							kit.Button(kit.ButtonProps{
+								Tokens:  t,
+								Text:    "Clone repository",
+								Label:   "Clone project to environment",
+								Variant: kit.ButtonGhost,
+								Compact: true,
+								OnClick: func() { st.OpenAddProject(curEnvID, AddModeClone, selProj.ID) },
 							})
 						})
 					})
 				}
 			})
 
+			dlgDivider(t)
+
 			ui.Dynamic(func() {
 				snap := st.Catalog.Get()
-				selProj, curEnv, setup, hasSetup := resolveWorkspaceSelection(snap, projSig.Get(), envSig.Get())
-				_ = curEnv
+				selProj, _, setup, hasSetup := resolveWorkspaceSelection(snap, projSig.Get(), envSig.Get())
 				if selProj == nil || !hasSetup {
 					return
 				}
@@ -335,6 +390,8 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 					branchOverrideSig, advancedOpenSig, branchesSig, branchesLoadingSig,
 				)
 			})
+
+			dlgDivider(t)
 
 			ui.Dynamic(func() {
 				snap := st.Catalog.Get()
@@ -352,71 +409,81 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 			}
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.NoShrink(true)).Children(func() {
-			dlgChip(t, "Cancel", "Cancel new workspace", dlgChipNeutral, func() {
-				st.NewWorkspaceOpen.Set(false)
+		kit.DialogFooter(t, nil, func() {
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    "Cancel",
+				Label:   "Cancel new workspace",
+				Variant: kit.ButtonGhost,
+				OnClick: func() { st.NewWorkspaceOpen.Set(false) },
 			})
-			dlgChip(t, "Create workspace", "Submit create workspace", dlgChipPrimary, func() {
-				if submittingSig.Peek() || props.Actions.CreateAndLaunchWorkspace == nil {
-					return
-				}
-				snap := st.Catalog.Peek()
-				selProj, curEnv, _, hasSetup := resolveWorkspaceSelection(snap, projSig.Peek(), envSig.Peek())
-				if selProj == nil {
-					errSig.Set("Select or add a project first.")
-					return
-				}
-				if !hasSetup {
-					errSig.Set("Configure a project path on the selected environment first.")
-					return
-				}
-				mode := coreprojects.WorkspaceModeFolderInstance
-				baseRef := ""
-				branchOverride := ""
-				if selProj.Kind == coreprojects.ProjectKindGit {
-					mode = gitModeSig.Peek()
-					baseRef = strings.TrimSpace(baseRefSig.Peek())
-					if mode == coreprojects.WorkspaceModeNewWorktree {
-						branchOverride = strings.TrimSpace(branchOverrideSig.Peek())
-					}
-					if mode == coreprojects.WorkspaceModeReuseBranch && baseRef == "" {
-						errSig.Set("Select or enter an existing branch.")
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    "Create workspace",
+				Label:   "Submit create workspace",
+				Variant: kit.ButtonPrimary,
+				OnClick: func() {
+					if submittingSig.Peek() || props.Actions.CreateAndLaunchWorkspace == nil {
 						return
 					}
-				}
-				harness := harnessSig.Peek()
-				surface := surfaceSig.Peek()
-				if harness == "" || curEnv.Kind == coreprojects.EnvKindSSH {
-					surface = LaunchSurfaceTerminal
-				}
-				req := CreateAndLaunchRequest{
-					Create: rpcv1.WorkspaceCreateParams{
-						ProjectID:      selProj.ID,
-						EnvID:          curEnv.ID,
-						Mode:           mode,
-						Name:           strings.TrimSpace(nameSig.Peek()),
-						BaseRef:        baseRef,
-						BranchOverride: branchOverride,
-					},
-					Harness:        harness,
-					Surface:        surface,
-					ModelID:        strings.TrimSpace(modelIDSig.Peek()),
-					Effort:         strings.TrimSpace(effortSig.Peek()),
-					PermissionMode: strings.TrimSpace(permSig.Peek()),
-				}
-				submittingSig.Set(true)
-				errSig.Set("")
-				props.Actions.CreateAndLaunchWorkspace(req, func(_ rpcv1.Workspace, err error) {
-					if closed.Load() {
+					snap := st.Catalog.Peek()
+					selProj, curEnv, _, hasSetup := resolveWorkspaceSelection(snap, projSig.Peek(), envSig.Peek())
+					if selProj == nil {
+						errSig.Set("Select or add a project first.")
 						return
 					}
-					submittingSig.Set(false)
-					if err != nil {
-						errSig.Set(err.Error())
+					if !hasSetup {
+						errSig.Set("Configure a project path on the selected environment first.")
 						return
 					}
-					st.NewWorkspaceOpen.Set(false)
-				})
+					mode := coreprojects.WorkspaceModeFolderInstance
+					baseRef := ""
+					branchOverride := ""
+					if selProj.Kind == coreprojects.ProjectKindGit {
+						mode = gitModeSig.Peek()
+						baseRef = strings.TrimSpace(baseRefSig.Peek())
+						if mode == coreprojects.WorkspaceModeNewWorktree {
+							branchOverride = strings.TrimSpace(branchOverrideSig.Peek())
+						}
+						if mode == coreprojects.WorkspaceModeReuseBranch && baseRef == "" {
+							errSig.Set("Select or enter an existing branch.")
+							return
+						}
+					}
+					harness := harnessSig.Peek()
+					surface := surfaceSig.Peek()
+					if harness == "" || curEnv.Kind == coreprojects.EnvKindSSH {
+						surface = LaunchSurfaceTerminal
+					}
+					req := CreateAndLaunchRequest{
+						Create: rpcv1.WorkspaceCreateParams{
+							ProjectID:      selProj.ID,
+							EnvID:          curEnv.ID,
+							Mode:           mode,
+							Name:           strings.TrimSpace(nameSig.Peek()),
+							BaseRef:        baseRef,
+							BranchOverride: branchOverride,
+						},
+						Harness:        harness,
+						Surface:        surface,
+						ModelID:        strings.TrimSpace(modelIDSig.Peek()),
+						Effort:         strings.TrimSpace(effortSig.Peek()),
+						PermissionMode: strings.TrimSpace(permSig.Peek()),
+					}
+					submittingSig.Set(true)
+					errSig.Set("")
+					props.Actions.CreateAndLaunchWorkspace(req, func(_ rpcv1.Workspace, err error) {
+						if closed.Load() {
+							return
+						}
+						submittingSig.Set(false)
+						if err != nil {
+							errSig.Set(err.Error())
+							return
+						}
+						st.NewWorkspaceOpen.Set(false)
+					})
+				},
 			})
 		})
 	})
@@ -432,34 +499,41 @@ func renderWorkspacePathSection(
 	branchesLoadingSig *ui.Signal[bool],
 ) {
 	p := t.Palette
-	ui.Column().Style(dlgCardAttrs(t, s.Padding(8), s.Gap(6))...).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		if proj.Kind == coreprojects.ProjectKindFolder {
-			dlgSectionLabel(t, "Folder workspace")
-			ui.Text(setup.RootPath).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-			dlgSectionLabel(t, "Workspace name (optional)")
-			ui.TextInput(nameSig).Placeholder(CompactPathTail(setup.RootPath)).Label("Folder workspace name").Style(
-				dlgInputAttrs(t)...,
-			)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				dlgSectionLabel(t, "Folder path")
+				ui.Text(setup.RootPath).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+				)
+			})
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				dlgSectionLabel(t, "Workspace name (optional)")
+				ui.TextInput(nameSig).Placeholder(CompactPathTail(setup.RootPath)).Label("Folder workspace name").Style(
+					dlgInputAttrs(t)...,
+				)
+			})
 			return
 		}
 
 		curMode := gitModeSig.Get()
-		ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, "Mode")
-			for _, opt := range []harnessChoice{
-				{ID: coreprojects.WorkspaceModeUseMain, Label: "Use main"},
-				{ID: coreprojects.WorkspaceModeNewWorktree, Label: "New worktree"},
-				{ID: coreprojects.WorkspaceModeReuseBranch, Label: "Existing branch"},
-			} {
-				choice := opt
-				dlgChip(t, choice.Label, "Workspace mode "+choice.ID, dlgChipTone(curMode == choice.ID), func() {
-					gitModeSig.Set(choice.ID)
-				})
-			}
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+			dlgSectionLabel(t, "Branch strategy")
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   t,
+				Label:    "Workspace git mode",
+				Selected: curMode,
+				Compact:  true,
+				Options: []kit.SegmentedOption{
+					{ID: coreprojects.WorkspaceModeNewWorktree, Label: "New worktree", A11y: "Workspace mode " + coreprojects.WorkspaceModeNewWorktree},
+					{ID: coreprojects.WorkspaceModeUseMain, Label: "Main checkout", A11y: "Workspace mode " + coreprojects.WorkspaceModeUseMain},
+					{ID: coreprojects.WorkspaceModeReuseBranch, Label: "Existing branch", A11y: "Workspace mode " + coreprojects.WorkspaceModeReuseBranch},
+				},
+				OnSelect: func(id string) { gitModeSig.Set(id) },
+			})
 		})
 
 		if curMode == coreprojects.WorkspaceModeUseMain {
@@ -467,66 +541,74 @@ func renderWorkspacePathSection(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
+				s.SingleLine(true),
 			)
 			return
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 				dlgSectionLabel(t, "Workspace name (optional)")
 				ui.TextInput(nameSig).Placeholder("Auto-generated if blank").Label("Workspace name").Style(dlgInputAttrs(t)...)
 			})
-			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
-				refLabel := "Base ref"
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+				refLabel := "Base branch"
 				if curMode == coreprojects.WorkspaceModeReuseBranch {
 					refLabel = "Branch"
 				}
 				dlgSectionLabel(t, refLabel)
-				ui.TextInput(baseRefSig).Placeholder("main").Label("Workspace base ref").Style(dlgInputAttrs(t)...)
-			})
-		})
-		ui.Dynamic(func() {
-			branches := branchesSig.Get()
-			curRef := baseRefSig.Get()
-			if branchesLoadingSig.Get() {
-				ui.Text("Loading branches...").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-				return
-			}
-			if len(branches) == 0 {
-				return
-			}
-			limit := len(branches)
-			if limit > 12 {
-				limit = 12
-			}
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
-				for _, br := range branches[:limit] {
-					branch := br
-					dlgChip(t, branch, "Select branch "+branch, dlgChipTone(curRef == branch), func() {
-						baseRefSig.Set(branch)
-					})
-				}
+				ui.Dynamic(func() {
+					branches := branchesSig.Get()
+					curRef := baseRefSig.Get()
+					if branchesLoadingSig.Get() {
+						ui.Text("Loading branches...").Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.Padding(6, 2),
+						)
+						return
+					}
+					if len(branches) > 0 {
+						opts := make([]kit.SelectOption, 0, len(branches))
+						for _, br := range branches {
+							opts = append(opts, kit.SelectOption{ID: br, Label: br, Icon: icons.Git})
+						}
+						kit.SelectField(kit.SelectFieldProps{
+							Tokens:      t,
+							Label:       "Workspace base ref",
+							Placeholder: "main",
+							SelectedID:  curRef,
+							Options:     opts,
+							OnSelect:    func(id string) { baseRefSig.Set(id) },
+						})
+						return
+					}
+					ui.TextInput(baseRefSig).Placeholder("main").Label("Workspace base ref").Style(dlgInputAttrs(t)...)
+				})
 			})
 		})
 
 		if curMode == coreprojects.WorkspaceModeNewWorktree {
 			ui.Dynamic(func() {
 				advOpen := advancedOpenSig.Get()
-				toggleLabel := "Show branch override"
+				icon := icons.ChevronRight
 				if advOpen {
-					toggleLabel = "Hide branch override"
+					icon = icons.ChevronDown
 				}
-				ui.Row().Style(s.Gap(6)).Children(func() {
-					dlgChip(t, toggleLabel, "Toggle branch override", dlgChipNeutral, func() {
-						advancedOpenSig.Set(!advancedOpenSig.Peek())
+				ui.Row().Style(s.Align(s.Center)).Children(func() {
+					kit.Button(kit.ButtonProps{
+						Tokens:   t,
+						Text:     "Custom branch name",
+						Label:    "Toggle branch override",
+						Icon:     icon,
+						IconSize: 11,
+						Variant:  kit.ButtonGhost,
+						Compact:  true,
+						OnClick:  func() { advancedOpenSig.Set(!advancedOpenSig.Peek()) },
 					})
 				})
 				if advOpen {
-					dlgSectionLabel(t, "Branch override (optional)")
 					ui.TextInput(branchOverrideSig).Placeholder("feat/my-branch").Label("Branch override").Style(
 						dlgInputAttrs(t)...,
 					)
@@ -553,43 +635,64 @@ func renderWorkspaceHarnessSection(
 		curSurface = LaunchSurfaceTerminal
 	}
 
-	ui.Column().Style(dlgCardAttrs(t, s.Padding(8), s.Gap(6))...).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(5)).Children(func() {
-			dlgSectionLabel(t, "Harness")
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			dlgSectionLabel(t, "Agent")
+			opts := make([]kit.SegmentedOption, 0, len(workspaceHarnessChoices))
 			for _, hc := range workspaceHarnessChoices {
-				item := hc
-				dlgChip(t, item.Label, "Select harness "+item.Label, dlgChipTone(curHarness == item.ID), func() {
-					harnessSig.Set(item.ID)
+				opts = append(opts, kit.SegmentedOption{
+					ID:    hc.ID,
+					Label: hc.Label,
+					A11y:  "Select harness " + hc.Label,
+					Icon:  harnessIconName(hc.ID),
+				})
+			}
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   t,
+				Label:    "Workspace agent",
+				Selected: curHarness,
+				Compact:  true,
+				Options:  opts,
+				OnSelect: func(id string) {
+					harnessSig.Set(id)
 					nextSurf := surfaceSig.Peek()
 					if isSSH {
 						nextSurf = LaunchSurfaceTerminal
 					}
-					loadModels(curEnv.ID, item.ID, nextSurf)
-				})
-			}
+					loadModels(curEnv.ID, id, nextSurf)
+				},
+			})
 		})
 
 		if curHarness == "" {
 			return
 		}
 
-		ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, "Launch mode")
-			if !isSSH {
-				dlgChip(t, "Native Chat", "Launch Native Chat", dlgChipTone(curSurface == LaunchSurfaceChat), func() {
-					surfaceSig.Set(LaunchSurfaceChat)
-					loadModels(curEnv.ID, harnessSig.Peek(), LaunchSurfaceChat)
-				})
-			}
-			dlgChip(t, "Terminal CLI", "Launch Terminal CLI", dlgChipTone(curSurface == LaunchSurfaceTerminal), func() {
-				surfaceSig.Set(LaunchSurfaceTerminal)
-			})
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+			dlgSectionLabel(t, "Interface")
 			if isSSH {
-				ui.Text("SSH runs via Terminal CLI").Style(
+				ui.Text("Terminal CLI (SSH)").Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextHint)),
+					s.TextColor(kit.Color(p.TextSub)),
 				)
+			} else {
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Launch interface",
+					Selected: curSurface,
+					Compact:  true,
+					Options: []kit.SegmentedOption{
+						{ID: LaunchSurfaceChat, Label: "Native Chat", A11y: "Launch Native Chat"},
+						{ID: LaunchSurfaceTerminal, Label: "Terminal CLI", A11y: "Launch Terminal CLI"},
+					},
+					OnSelect: func(id string) {
+						surfaceSig.Set(id)
+						if id == LaunchSurfaceChat {
+							loadModels(curEnv.ID, harnessSig.Peek(), LaunchSurfaceChat)
+						}
+					},
+				})
 			}
 		})
 
@@ -597,69 +700,100 @@ func renderWorkspaceHarnessSection(
 			return
 		}
 
-		if modelsLoadingSig.Get() {
-			ui.Text("Loading models...").Style(
+		if mErr := modelsErrSig.Get(); mErr != "" {
+			ui.Text(mErr).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
+				s.TextColor(kit.Color(p.StatusWarning)),
 			)
-		} else {
-			if mErr := modelsErrSig.Get(); mErr != "" {
-				ui.Text("Model probe note: "+mErr).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.StatusWarning)),
-				)
-			}
-			choices := modelsSig.Get()
-			curModel := modelIDSig.Get()
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(4)).Children(func() {
+		}
+
+		choices := modelsSig.Get()
+		curModel := modelIDSig.Get()
+		curPerm := permSig.Get()
+
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 				dlgSectionLabel(t, "Model")
-				dlgChip(t, "CLI Default", "Model CLI Default", dlgChipTone(curModel == ""), func() {
-					modelIDSig.Set("")
-					effortSig.Set("")
-				})
-				limit := len(choices)
-				if limit > 12 {
-					limit = 12
-				}
-				for _, ch := range choices[:limit] {
-					mc := ch
-					lbl := strings.TrimSpace(mc.ModelLabel)
-					if lbl == "" {
-						lbl = mc.ModelID
+				if modelsLoadingSig.Get() {
+					ui.Text("Loading models...").Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.Padding(6, 2),
+					)
+				} else {
+					modelOpts := make([]kit.SelectOption, 0, len(choices)+1)
+					modelOpts = append(modelOpts, kit.SelectOption{ID: "", Label: "Default", Subtitle: "Use CLI default model"})
+					for _, ch := range choices {
+						lbl := strings.TrimSpace(ch.ModelLabel)
+						if lbl == "" {
+							lbl = ch.ModelID
+						}
+						modelOpts = append(modelOpts, kit.SelectOption{
+							ID:       ch.ModelID,
+							Label:    lbl,
+							Subtitle: ch.ModelID,
+						})
 					}
-					dlgChip(t, lbl, "Select model "+mc.ModelID, dlgChipTone(curModel == mc.ModelID), func() {
-						modelIDSig.Set(mc.ModelID)
-						effortSig.Set(mc.DefaultEffort)
+					kit.SelectField(kit.SelectFieldProps{
+						Tokens:      t,
+						Label:       "Workspace model",
+						Placeholder: "Default",
+						SelectedID:  curModel,
+						Options:     modelOpts,
+						Filterable:  len(choices) > 6,
+						OnSelect: func(id string) {
+							modelIDSig.Set(id)
+							effortSig.Set(defaultEffortForModel(choices, id))
+						},
 					})
 				}
 			})
 
-			if efforts := effortsForModel(choices, curModel); len(efforts) > 0 {
-				curEff := effortSig.Get()
-				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(4)).Children(func() {
-					dlgSectionLabel(t, "Effort")
-					for _, ef := range efforts {
-						level := ef
-						dlgChip(t, level, "Select effort "+level, dlgChipTone(curEff == level), func() {
-							effortSig.Set(level)
-						})
-					}
+			ui.Column().Style(s.NoShrink(true), s.Gap(5)).Children(func() {
+				dlgSectionLabel(t, "Permissions")
+				permOpts := make([]kit.SegmentedOption, 0, len(workspacePermissionChoices))
+				for _, pc := range workspacePermissionChoices {
+					permOpts = append(permOpts, kit.SegmentedOption{
+						ID:    pc.ID,
+						Label: pc.Label,
+						A11y:  "Select permission " + pc.ID,
+					})
+				}
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Workspace permissions",
+					Selected: curPerm,
+					Compact:  true,
+					Options:  permOpts,
+					OnSelect: func(id string) { permSig.Set(id) },
 				})
-			}
-		}
-
-		curPerm := permSig.Get()
-		ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(4)).Children(func() {
-			dlgSectionLabel(t, "Permissions")
-			for _, pc := range workspacePermissionChoices {
-				item := pc
-				dlgChip(t, item.Label, "Select permission "+item.ID, dlgChipTone(curPerm == item.ID), func() {
-					permSig.Set(item.ID)
-				})
-			}
+			})
 		})
+
+		if efforts := effortsForModel(choices, curModel); len(efforts) > 0 {
+			curEff := effortSig.Get()
+			effOpts := make([]kit.SegmentedOption, 0, len(efforts))
+			for _, ef := range efforts {
+				effOpts = append(effOpts, kit.SegmentedOption{
+					ID:    ef,
+					Label: ef,
+					A11y:  "Select effort " + ef,
+				})
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+				dlgSectionLabel(t, "Reasoning effort")
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Workspace reasoning effort",
+					Selected: curEff,
+					Compact:  true,
+					Options:  effOpts,
+					OnSelect: func(id string) { effortSig.Set(id) },
+				})
+			})
+		}
 	})
 }
 

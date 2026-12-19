@@ -38,7 +38,14 @@ func CreationWizardView(props WizardProps) ui.Element {
 	selectedSkills := draft.selectedSkills
 
 	root := ui.Column().Role(ui.RoleDialog).Label("New bot wizard").Style(
-		botsCardAttrs(t, s.Padding(pad*1.5), s.Gap(pad), s.Radius(pad))...,
+		s.Width(s.Fill),
+		s.Padding(16, 20),
+		s.Gap(12),
+		s.Radius(pad+4),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: kit.Color(p.UnfocusedHeaderDim)}),
 	)
 
 	root.Children(func() {
@@ -49,34 +56,27 @@ func CreationWizardView(props WizardProps) ui.Element {
 				return
 			}
 
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				icons.Render(icons.Agent, 15)
-				ui.Text("Create New Bot").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				ui.Spacer()
-				actionChip(t, "Close", "Close new bot wizard", chipNeutral, func() {
-					mod.State.WizardOpen.Set(false)
-					mod.State.ResetWizardDraft()
-				})
-			})
+			closeWizard := func() {
+				mod.State.WizardOpen.Set(false)
+				mod.State.ResetWizardDraft()
+			}
+			kit.DialogHeader(t, icons.Agent, "Create New Bot", "Close new bot wizard", closeWizard)
 
 			curMode := modeSig.Get()
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				for _, m := range []struct {
-					id    string
-					label string
-				}{
-					{"blank", "Blank"},
-					{"template", "Starter Template"},
-					{"import", "Import Plan"},
-				} {
-					choice := m
-					actionChip(t, choice.label, "Wizard mode "+choice.id, chipTone(curMode == choice.id), func() {
-						modeSig.Set(choice.id)
-						if choice.id == "template" && strings.TrimSpace(nameSig.Peek()) == "" {
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   t,
+				Label:    "Bot creation mode",
+				Selected: curMode,
+				Options: []kit.SegmentedOption{
+					{ID: "blank", Label: "Blank", A11y: "Wizard mode blank"},
+					{ID: "template", Label: "Starter Template", A11y: "Wizard mode template"},
+					{ID: "import", Label: "Import Plan", A11y: "Wizard mode import"},
+				},
+				OnSelect: func(id string) {
+					prevMode := modeSig.Peek()
+					modeSig.Set(id)
+					if id == "template" {
+						if prevMode != "template" && strings.TrimSpace(nameSig.Peek()) == "" {
 							curID := selectedTpl.Peek()
 							for _, tpl := range templates {
 								if tpl.ID == curID {
@@ -85,8 +85,10 @@ func CreationWizardView(props WizardProps) ui.Element {
 								}
 							}
 						}
-					})
-				}
+					} else if prevMode == "template" {
+						clearTemplateDefaults(templates, nameSig, purposeSig)
+					}
+				},
 			})
 
 			switch curMode {
@@ -96,26 +98,41 @@ func CreationWizardView(props WizardProps) ui.Element {
 				renderImportPlanCard(t, mod.State.ImportPlan.Get(), nameSig)
 			}
 
-			ui.Text("Bot Name").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
-			ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer").Label("Wizard bot name").Style(
-				botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Raw.Background), 5)...,
-			)
-
-			ui.Text("Agent CLI").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
-			curAgent := agentSig.Get()
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				for _, ag := range botAgentChoices {
-					a := ag
-					actionChip(t, a, "Wizard agent "+a, chipTone(curAgent == a), func() {
-						agentSig.Set(a)
-					})
-				}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				kit.FieldLabel(t, "Bot name")
+				ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer").Label("Wizard bot name").Style(
+					kit.InputAttrs(t)...,
+				)
 			})
 
-			ui.Text("Purpose / Soul").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
-			ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?").Label("Wizard purpose").Style(
-				botsInputAttrs(t, kit.ApplyUIFont(t.UIFont), kit.Color(p.Raw.Background), 5)...,
-			)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				kit.FieldLabel(t, "Agent CLI")
+				curAgent := agentSig.Get()
+				opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
+				for _, ag := range botAgentChoices {
+					opts = append(opts, kit.SegmentedOption{
+						ID:    ag,
+						Label: botAgentDisplayName(ag),
+						A11y:  "Wizard agent " + ag,
+						Icon:  botAgentIconName(ag),
+					})
+				}
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Wizard agent CLI",
+					Selected: curAgent,
+					Compact:  true,
+					Options:  opts,
+					OnSelect: func(id string) { agentSig.Set(id) },
+				})
+			})
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				kit.FieldLabel(t, "Purpose / instructions")
+				ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?").Label("Wizard purpose").Style(
+					kit.InputAttrs(t)...,
+				)
+			})
 
 			if errMsg := errSig.Get(); errMsg != "" {
 				ui.Text(errMsg).Style(
@@ -125,49 +142,103 @@ func CreationWizardView(props WizardProps) ui.Element {
 				)
 			}
 
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
-				actionChip(t, "Create Bot", "Submit new bot", chipPrimary, func() {
-					botName := strings.TrimSpace(nameSig.Peek())
-					if botName == "" {
-						errSig.Set("Please enter a bot name.")
-						return
-					}
-					errSig.Set("")
-					var skills []string
-					templateID := ""
-					if modeSig.Peek() == "template" {
-						templateID = selectedTpl.Peek()
-						for _, tpl := range templates {
-							if tpl.ID == templateID {
-								for _, sk := range tpl.Skills {
-									if selectedSkills.PeekHas(sk.Name) {
-										skills = append(skills, sk.Name)
+			kit.DialogFooter(t, nil, func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Cancel",
+					Label:   "Cancel new bot",
+					Variant: kit.ButtonGhost,
+					OnClick: closeWizard,
+				})
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Create Bot",
+					Label:   "Submit new bot",
+					Variant: kit.ButtonPrimary,
+					OnClick: func() {
+						botName := strings.TrimSpace(nameSig.Peek())
+						if botName == "" {
+							errSig.Set("Please enter a bot name.")
+							return
+						}
+						errSig.Set("")
+						var skills []string
+						templateID := ""
+						if modeSig.Peek() == "template" {
+							templateID = selectedTpl.Peek()
+							for _, tpl := range templates {
+								if tpl.ID == templateID {
+									for _, sk := range tpl.Skills {
+										if selectedSkills.PeekHas(sk.Name) {
+											skills = append(skills, sk.Name)
+										}
 									}
+									break
 								}
-								break
 							}
 						}
-					}
-					importSrc := ""
-					if plan := mod.State.ImportPlan.Peek(); plan != nil && modeSig.Peek() == "import" {
-						importSrc = plan.SourcePath
-					}
-					req := CreateBotRequest{
-						Mode:           modeSig.Peek(),
-						Name:           botName,
-						Agent:          agentSig.Peek(),
-						TemplateID:     templateID,
-						Purpose:        strings.TrimSpace(purposeSig.Peek()),
-						SelectedSkills: skills,
-						ImportSource:   importSrc,
-					}
-					mod.actions().CreateBot(req)
+						importSrc := ""
+						if plan := mod.State.ImportPlan.Peek(); plan != nil && modeSig.Peek() == "import" {
+							importSrc = plan.SourcePath
+						}
+						req := CreateBotRequest{
+							Mode:           modeSig.Peek(),
+							Name:           botName,
+							Agent:          agentSig.Peek(),
+							TemplateID:     templateID,
+							Purpose:        strings.TrimSpace(purposeSig.Peek()),
+							SelectedSkills: skills,
+							ImportSource:   importSrc,
+						}
+						mod.actions().CreateBot(req)
+					},
 				})
 			})
 		})
 	})
 
 	return root
+}
+
+func botAgentDisplayName(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "codex":
+		return "Codex"
+	case "pi":
+		return "Pi"
+	case "agy", "antigravity":
+		return "Antigravity"
+	case "claude":
+		return "Claude"
+	default:
+		return id
+	}
+}
+
+func botAgentIconName(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "codex":
+		return icons.ProviderCodex
+	case "pi":
+		return icons.ProviderPi
+	case "claude":
+		return icons.ProviderClaude
+	default:
+		return icons.Agent
+	}
+}
+
+func clearTemplateDefaults(templates []BotTemplate, nameSig, purposeSig *ui.Signal[string]) {
+	curName := strings.TrimSpace(nameSig.Peek())
+	curPurpose := strings.TrimSpace(purposeSig.Peek())
+	for _, tpl := range templates {
+		if curName == tpl.Name {
+			nameSig.Set("")
+		}
+		if curPurpose == tpl.SoulPrompt {
+			purposeSig.Set("")
+		}
+	}
 }
 
 func applyBotTemplate(
@@ -201,14 +272,29 @@ func renderTemplatePicker(
 	r := t.Ruler
 	curID := selectedTpl.Get()
 
-	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-		for _, tpl := range templates {
-			item := tpl
-			actionChip(t, item.Name, "Template "+item.ID, chipTone(curID == item.ID), func() {
-				selectedTpl.Set(item.ID)
-				applyBotTemplate(item, nameSig, agentSig, purposeSig, selectedSkills)
-			})
-		}
+	tplOpts := make([]kit.SegmentedOption, 0, len(templates))
+	for _, tpl := range templates {
+		tplOpts = append(tplOpts, kit.SegmentedOption{
+			ID:    tpl.ID,
+			Label: tpl.Name,
+			A11y:  "Template " + tpl.ID,
+		})
+	}
+	kit.SegmentedControl(kit.SegmentedProps{
+		Tokens:   t,
+		Label:    "Starter template",
+		Selected: curID,
+		Compact:  true,
+		Options:  tplOpts,
+		OnSelect: func(id string) {
+			selectedTpl.Set(id)
+			for _, tpl := range templates {
+				if tpl.ID == id {
+					applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
+					break
+				}
+			}
+		},
 	})
 
 	for _, tpl := range templates {
@@ -223,22 +309,59 @@ func renderTemplatePicker(
 		if len(tpl.Skills) > 0 {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(6),
-				s.Gap(4),
-				s.Radius(float32(r.ControlRadius)),
-				s.Background(kit.Color(p.Surface2)),
+				s.Padding(8, 10),
+				s.Gap(6),
+				s.Radius(float32(r.ControlRadius)+2),
+				s.Background(kit.Color(p.Raw.Background)),
+				s.BorderWidth(float32(r.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				ui.Text("Template Skills").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
+				kit.FieldLabel(t, "Included skills")
 				for _, sk := range tpl.Skills {
 					skill := sk
-					sig := ui.NewSignal(selectedSkills.PeekHas(skill.Name))
-					ui.Checkbox(sig, skill.Name+" — "+skill.Description).OnChange(func() {
-						selectedSkills.Set(skill.Name, sig.Peek())
+					checked := selectedSkills.Has(skill.Name)
+					row := ui.Row().Role(ui.RoleToggleButton).Label(skill.Name).Focusable().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Padding(3, 4),
+						s.Radius(4),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(kit.Color(p.Surface2))),
+						kit.FocusRing(t),
+					)
+					row.OnClick(func() {
+						selectedSkills.Toggle(skill.Name)
+					})
+					row.Children(func() {
+						boxBg := kit.Color(p.Surface2)
+						boxBorder := kit.Color(p.Outline)
+						if checked {
+							boxBg = kit.Color(p.Raw.Accent)
+							boxBorder = kit.Color(p.Raw.Accent)
+						}
+						ui.Box().Style(
+							s.Size(15),
+							s.Radius(4),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(boxBg),
+							s.BorderWidth(1),
+							s.BorderColor(boxBorder),
+							s.TextColor(kit.Color(p.AccentText)),
+							s.NoShrink(true),
+						).Children(func() {
+							if checked {
+								icons.Render(icons.Check, 10)
+							}
+						})
+						ui.Text(skill.Name+" \u2014 "+skill.Description).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
 					})
 				}
 			})
@@ -250,11 +373,27 @@ func renderTemplatePicker(
 func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Signal[string]) {
 	p := t.Palette
 	if plan == nil {
-		ui.Text("No external import source selected.").Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(10, 12),
+			s.Radius(float32(t.Ruler.ControlRadius)+2),
+			s.Background(kit.Color(p.Raw.Background)),
+			s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.File, 14)
+			})
+			ui.Text("Open an existing bot folder or config to preview an import plan here.").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+		})
 		return
 	}
 	ui.Column().Role(ui.RoleGroup).Label("Import plan preview").Style(
