@@ -657,9 +657,13 @@ func makeWorktreeRow(
 	showEnvBadge := mixedEnvs || env.Kind != coreprojects.EnvKindLocal
 	subtitle := strings.TrimSpace(ws.Branch)
 	if proj.Kind == coreprojects.ProjectKindFolder || subtitle == "" {
-		subtitle = CompactPathTail(ws.Path)
-		if strings.EqualFold(subtitle, title) {
+		if !showEnvBadge && strings.EqualFold(compactPathBase(ws.Path), title) {
 			subtitle = ""
+		} else {
+			subtitle = CompactPathTail(ws.Path)
+			if strings.EqualFold(subtitle, title) {
+				subtitle = ""
+			}
 		}
 	} else if !showEnvBadge && strings.EqualFold(subtitle, title) {
 		subtitle = ""
@@ -687,8 +691,11 @@ func makeWorktreeRow(
 
 func makeAgentRow(proj rpcv1.Project, ws rpcv1.Workspace, sess rpcv1.ChatSessionSummary, now time.Time) Row {
 	title := strings.TrimSpace(sess.Title)
-	if title == "" {
-		title = chatui.AgentDisplayName(sess.Agent)
+	wsTitle := workspaceDisplayTitle(proj, ws)
+	redundantTitle := proj.DisplayName != "" && wsTitle != "" &&
+		strings.EqualFold(title, proj.DisplayName+" \u00b7 "+wsTitle)
+	if title == "" || redundantTitle {
+		title = chatui.AgentDisplayName(sess.Agent) + " chat"
 	}
 	return Row{
 		Kind:        RowAgent,

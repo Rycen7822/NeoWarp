@@ -45,7 +45,7 @@ func Panel(props Props) {
 		s.Width(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(kit.Color(p.Surface1)),
 		s.Overflow(s.Clip),
 	)
 	root := ui.Column().Role(ui.RoleRegion).Label("Projects panel")
@@ -100,7 +100,8 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						s.Padding(2, 4),
 						s.Radius(4),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.Surface1))),
+						s.Hover(s.Background(kit.Color(p.Surface2))),
+						kit.FocusRing(t),
 					).
 					OnClick(func() {
 						state.SectionCollapsed.Set(!state.SectionCollapsed.Peek())
@@ -144,11 +145,9 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					s.Justify(s.Center),
 					s.Radius(4),
 					s.Cursor(s.CursorPointer),
-					s.TextColor(kit.Color(p.TextHint)),
-					s.Opacity(0),
-					s.GroupHover(s.Opacity(1)),
-					s.GroupFocusWithin(s.Opacity(1)),
-					s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+					kit.FocusRing(t),
 					s.NoShrink(true),
 				).
 				OnClick(func() {
@@ -180,11 +179,9 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					sm := state.SortMode.Get()
 					sh := state.ShowHidden.Get()
 					active := g != GroupByProject || sm != SortByRecent || sh
-					fg := p.TextHint
-					baseOpacity := float32(0)
+					fg := p.TextSub
 					if active {
 						fg = p.Raw.Accent
-						baseOpacity = 1
 					}
 					return s.Of(
 						s.Size(22),
@@ -193,10 +190,8 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						s.Radius(4),
 						s.Cursor(s.CursorPointer),
 						s.TextColor(kit.Color(fg)),
-						s.Opacity(baseOpacity),
-						s.GroupHover(s.Opacity(1)),
-						s.GroupFocusWithin(s.Opacity(1)),
-						s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+						s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+						kit.FocusRing(t),
 						s.NoShrink(true),
 					)
 				})).
@@ -246,11 +241,9 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					s.Justify(s.Center),
 					s.Radius(4),
 					s.Cursor(s.CursorPointer),
-					s.TextColor(kit.Color(p.TextHint)),
-					s.Opacity(0),
-					s.GroupHover(s.Opacity(1)),
-					s.GroupFocusWithin(s.Opacity(1)),
-					s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+					kit.FocusRing(t),
 					s.NoShrink(true),
 				).
 				PopoverMenuButton(func(m *ui.Menu) {
@@ -556,42 +549,16 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 }
 
 func renderProjectsList(t kit.Tokens, state *State, props Props) {
-	p := t.Palette
 	ui.Show(func() bool { return len(state.VisibleRows()) == 0 }, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(16, 12), s.Gap(8)).Children(func() {
-			ui.Text("No projects yet. Add a local, WSL, or SSH folder to organize workspaces.").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
-			ui.Row().
-				Focusable().
-				Role(ui.RoleButton).
-				Label("Add first project").
-				Style(
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Gap(6),
-					s.Padding(6, 10),
-					s.Radius(6),
-					s.Background(kit.Color(p.Surface2)),
-					s.BorderWidth(1),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface3))),
-				).
-				OnClick(func() { state.OpenAddProject("", AddModeBrowse, "") }).
-				Children(func() {
-					ui.Box().Style(s.TextColor(kit.Color(p.TextMain)), s.NoShrink(true)).Children(func() {
-						renderSidebarIcon(iconFolderPlus, 13)
-					})
-					ui.Text("Add project").Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
-				})
+		kit.EmptyState(kit.EmptyStateProps{
+			Tokens:      t,
+			Icon:        icons.Folder,
+			Title:       "No projects yet",
+			Description: "Add a local, WSL, or SSH folder to organize workspaces.",
+			ActionText:  "Add project",
+			ActionLabel: "Add first project",
+			ActionIcon:  icons.Plus,
+			OnAction:    func() { state.OpenAddProject("", AddModeBrowse, "") },
 		})
 	})
 
@@ -726,7 +693,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 		s.Gap(4),
 		s.Padding(0, 6, 0, 8),
 		s.Radius(5),
-		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
 	).Children(func() {
 		ui.Row().
 			Focusable().
@@ -887,10 +854,10 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 				active := state.ActiveWorkspaceID.Get() == row.WorkspaceID
 				bg := s.Transparent
 				border := s.Transparent
-				hoverBg := kit.Color(p.Surface1)
+				hoverBg := kit.Color(p.Surface2)
 				if active {
 					bg = kit.Color(p.Surface2)
-					border = kit.Color(p.SplitPaneBorder)
+					border = kit.Color(p.Outline)
 					hoverBg = kit.Color(p.Surface2)
 				}
 				return s.Of(
@@ -903,6 +870,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.BorderColor(border),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(hoverBg)),
+					kit.FocusRing(t),
 				)
 			})).
 			OnClick(func() {
@@ -1095,7 +1063,8 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Radius(4),
 					s.Background(bg),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface1))),
+					s.Hover(s.Background(kit.Color(p.Surface2))),
+					kit.FocusRing(t),
 				)
 			})).
 			OnClick(func() {

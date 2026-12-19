@@ -21,51 +21,59 @@ type SidebarProps struct {
 func SidebarView(props SidebarProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
-	pad := float32(t.Ruler.PanelRadius)
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Bots sidebar").Style(
 		s.Width(s.Fill),
-		s.Height(s.Fill),
 		s.MinHeight(0),
-		s.Gap(6),
-		s.Padding(pad),
+		s.Gap(2),
+		s.Padding(2, 6, 6, 6),
 		s.Background(kit.Color(p.Surface1)),
 		s.Overflow(s.Scroll),
 	)
 
 	root.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Height(28),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Padding(0, 0, 0, 4),
+			s.Gap(2),
+		).Children(func() {
 			if props.OnCollapse != nil {
 				ui.ButtonBase().Label("Collapse Bots").OnClick(props.OnCollapse).Style(
 					s.Align(s.Center),
-					s.Gap(6),
+					s.Gap(4),
 					s.Padding(2, 4),
-					s.Radius(float32(t.Ruler.ControlRadius)),
+					s.Radius(4),
 					s.Hover(s.Background(kit.Color(p.Surface2))),
+					kit.FocusRing(t),
 					s.Cursor(s.CursorPointer),
 				).Children(func() {
-					icons.Render(icons.ChevronDown, 12)
-					icons.Render(icons.Agent, 14)
+					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+						icons.Render(icons.ChevronDown, 11)
+					})
 					ui.Text("Bots").Style(
 						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
+						s.TextColor(kit.Color(p.TextSub)),
 					)
 				})
 			} else {
-				icons.Render(icons.Agent, 14)
 				ui.Text("Bots").Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
+					s.TextColor(kit.Color(p.TextSub)),
 				)
 			}
 			ui.Spacer()
-			actionChip(t, "Digest", "Open Chief of Staff", chipNeutral, func() {
+			sidebarIconBtn(t, "Open Chief of Staff", "Digest", icons.Inbox, func() {
 				mod.State.ChiefOfStaffOpen.Set(true)
 				mod.actions().OpenChiefOfStaff()
 			})
-			actionChip(t, "+ New", "Create new bot", chipPrimary, func() {
+			sidebarIconBtn(t, "Create new bot", "New bot", icons.Plus, func() {
 				mod.State.WizardOpen.Set(true)
 				mod.actions().OpenNewBotWizard()
 			})
@@ -75,11 +83,11 @@ func SidebarView(props SidebarProps) ui.Element {
 			botsList := mod.State.Bots.Get()
 			selectedID := mod.State.SelectedBotID.Get()
 			if len(botsList) == 0 {
-				ui.Text("No bots configured yet.").Style(
+				ui.Text("No bots yet").Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
-					s.Padding(8, 4),
+					s.Padding(2, 8, 4, 8),
 				)
 				return
 			}
@@ -92,21 +100,57 @@ func SidebarView(props SidebarProps) ui.Element {
 	return root
 }
 
+func sidebarIconBtn(t kit.Tokens, label, tooltip, iconName string, onClick func()) {
+	p := t.Palette
+	ui.Row().
+		Focusable().
+		Role(ui.RoleButton).
+		Label(label).
+		Tooltip(tooltip).
+		Style(
+			s.Size(22),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(4),
+			s.Cursor(s.CursorPointer),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+			kit.FocusRing(t),
+			s.NoShrink(true),
+		).
+		OnClick(onClick).
+		Children(func() {
+			icons.Render(iconName, 13)
+		})
+}
+
 func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bool) {
 	p := t.Palette
 	collapsed := mod.State.CollapsedBots.Has(bot.ID)
-	bg := p.Raw.Background
+	bg := s.Transparent
 	if selected {
-		bg = p.Surface2
+		bg = kit.Color(p.Surface2)
 	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Bot " + bot.Name).Style(
-		botsCardAttrs(t, s.Gap(4), s.Padding(6), s.Background(kit.Color(bg)))...,
+	ui.Column().Role(ui.RoleGroup).Label("Bot "+bot.Name).Style(
+		s.Width(s.Fill),
+		s.Gap(2),
+		s.Padding(3, 4),
+		s.Radius(6),
+		s.Background(bg),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Row().Group().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(5),
+			s.Padding(2, 4),
+			s.Radius(5),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
+		).Children(func() {
 			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle bot "+bot.Name).Focusable().Style(
 				s.Align(s.Center),
 				s.Padding(2),
+				s.TextColor(kit.Color(p.TextSub)),
 				s.Cursor(s.CursorPointer),
 			)
 			toggleBtn.OnClick(func() {
@@ -114,9 +158,9 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			})
 			toggleBtn.Children(func() {
 				if collapsed {
-					icons.Render(icons.ChevronRight, 12)
+					icons.Render(icons.ChevronRight, 11)
 				} else {
-					icons.Render(icons.ChevronDown, 12)
+					icons.Render(icons.ChevronDown, 11)
 				}
 			})
 
@@ -139,11 +183,24 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				mod.actions().OpenBotHome(bot.ID)
 			})
 			nameBtn.Children(func() {
+				ui.Box().Style(
+					s.Size(20),
+					s.Radius(5),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(kit.Color(p.Surface3)),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.NoShrink(true),
+				).Children(func() {
+					icons.Render(icons.Agent, 12)
+				})
 				ui.Text(bot.Name).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Medium),
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
 				)
 				if bot.Paused {
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeMuted})
@@ -152,10 +209,6 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Usage limit", Tone: kit.BadgeWarning})
 				}
 			})
-
-			if ag := strings.TrimSpace(bot.Agent); ag != "" {
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: ag, Tone: kit.BadgeMuted})
-			}
 
 			if bot.NeedsYouCount > 0 {
 				kit.Badge(kit.BadgeProps{
@@ -173,12 +226,14 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			}
 
 			gearBtn := ui.Row().Role(ui.RoleButton).Label("Settings "+bot.Name).Focusable().Style(
+				s.Size(20),
 				s.Align(s.Center),
-				s.Padding(3),
-				s.Radius(float32(t.Ruler.ControlRadius)),
+				s.Justify(s.Center),
+				s.Radius(4),
 				s.Cursor(s.CursorPointer),
-				s.TextColor(kit.Color(p.TextHint)),
+				s.TextColor(kit.Color(p.TextSub)),
 				s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
+				kit.FocusRing(t),
 			)
 			gearBtn.OnClick(func() {
 				mod.State.SelectedBotID.Set(bot.ID)

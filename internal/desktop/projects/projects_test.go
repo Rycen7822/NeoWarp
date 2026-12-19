@@ -319,8 +319,8 @@ func TestProjectsActivityToggleGroupingAndLargeCatalog(t *testing.T) {
 		false,
 		now,
 	)
-	if folderRow.Title != "PlainNotesDir" || folderRow.Subtitle != "neowarp-p5-test/PlainNotesDir" {
-		t.Fatalf("unnamed folder L2 card = (%q, %q), want PlainNotesDir / neowarp-p5-test/PlainNotesDir",
+	if folderRow.Title != "PlainNotesDir" || folderRow.Subtitle != "" {
+		t.Fatalf("unnamed folder L2 card = (%q, %q), want PlainNotesDir / empty subtitle",
 			folderRow.Title, folderRow.Subtitle)
 	}
 

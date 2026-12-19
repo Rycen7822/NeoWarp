@@ -218,7 +218,7 @@ func TestProjectsHostTabColorClusteringWorkspaceLaunchAndWSLGuard(t *testing.T) 
 		t.Fatalf("Click(Toggle Projects): %v", err)
 	}
 	tt.Frame()
-	if !sh.ProjectsState().SectionCollapsed.Peek() || tt.HasText("Docs") || !tt.HasText("Digest") {
+	if !sh.ProjectsState().SectionCollapsed.Peek() || tt.HasText("Docs") || !tt.HasText("Open Chief of Staff") {
 		t.Fatalf("expected collapsed Projects bar with expanded Bots pane, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Toggle Projects"); err != nil {

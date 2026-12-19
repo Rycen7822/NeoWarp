@@ -554,7 +554,7 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 				s.Height(s.Fill),
 				s.MinWidth(0),
 				s.MinHeight(0),
-				s.Background(kit.Color(tokens.Palette.Raw.Background)),
+				s.Background(kit.Color(tokens.Palette.Surface1)),
 			).Children(func() {
 				ui.Row().Style(
 					s.Width(s.Fill),
@@ -563,7 +563,7 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					s.Align(s.Center),
 					s.Gap(4),
 					s.Padding(0, 8),
-					s.Background(kit.Color(tokens.Palette.Raw.Background)),
+					s.Background(kit.Color(tokens.Palette.Surface1)),
 					s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
 					s.BorderColor(kit.Color(tokens.Palette.Outline)),
 				).Children(func() {
@@ -675,18 +675,21 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 				sh.OpenCommandPalette()
 			}).Style(
 				s.Width(s.Fill),
-				s.Height(28),
+				s.Height(30),
 				s.Padding(0, 10),
 				s.Align(s.Center),
 				s.Gap(6),
-				s.Radius(float32(r.ControlRadius)+2),
-				s.Background(kit.Color(p.Surface1)),
+				s.Radius(float32(r.ControlRadius)+3),
+				s.Background(kit.Color(p.Surface2)),
 				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.BorderColor(kit.Color(p.Outline).Alpha(0.7)),
+				s.Hover(s.Background(kit.Color(p.Surface3))),
+				kit.FocusRing(tokens),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-				icons.Render(icons.Search, 13)
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Search, 13)
+				})
 				ui.Text(sh.st("Search...", "搜索")).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
@@ -697,7 +700,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 				ui.Text("Ctrl+Shift+P").Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 10)),
-					s.TextColor(kit.Color(p.TextHint)),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.NoWrap(true),
 				)
 			})
@@ -714,6 +717,12 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 			ui.Dynamic(func() {
 				botsCollapsed := sh.wb.botsCollapsed.Get()
 				projCollapsed := sh.wb.projectsState.SectionCollapsed.Get()
+				hasBots := false
+				if sh.wb.ade != nil {
+					if mod := sh.wb.ade.BotsModule(); mod != nil {
+						hasBots = len(mod.State.Bots.Get()) > 0
+					}
+				}
 				ui.Untrack(func() struct{} {
 					switch {
 					case botsCollapsed && !projCollapsed:
@@ -735,14 +744,30 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 							sh.renderCollapsedBotsBar(tokens)
 							sh.renderProjectsPanel(tokens, true)
 						})
+					case !hasBots:
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.NoShrink(true),
+								s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
+								s.BorderColor(kit.Color(p.Outline)),
+							).Children(func() {
+								sh.renderBotsSidebarPanel(tokens, func() {
+									sh.wb.botsCollapsed.Set(true)
+								})
+							})
+							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+								sh.renderProjectsPanel(tokens, true)
+							})
+						})
 					default:
 						ui.SplitVerticalPercent(
 							sh.wb.botsSplitPercent,
 							func() { sh.renderCollapsibleBotsPane(tokens) },
 							func() { sh.renderProjectsPanel(tokens, true) },
-						).Reset(38).Limits(ui.SplitLimits{
-							FirstMin:  96,
-							SecondMin: 120,
+						).Reset(30).Limits(ui.SplitLimits{
+							FirstMin:  88,
+							SecondMin: 140,
 						}).Style(
 							s.Width(s.Fill),
 							s.Height(s.Fill),
@@ -767,18 +792,21 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		s.Padding(0, 10),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
 		s.BorderColor(kit.Color(p.Outline)),
-		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Hover(s.Background(kit.Color(p.Surface2))),
+		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
-		icons.Render(icons.ChevronRight, 12)
-		icons.Render(icons.Agent, 13)
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.ChevronRight, 11)
+		})
 		ui.Text(sh.tr.T(i18n.KeyBotsTitle)).Style(
 			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
+			s.TextColor(kit.Color(p.TextSub)),
 		)
 	})
 }

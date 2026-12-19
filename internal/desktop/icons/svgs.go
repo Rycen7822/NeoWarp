@@ -49,6 +49,8 @@ const (
 	ProviderPi      = "provider-pi"
 	ProviderHermes  = "provider-hermes"
 	Pin             = "pin"
+	ArrowUp         = "arrow-up"
+	Inbox           = "inbox"
 	StrokeWidthPX   = 1.5
 	GridSizePX      = 16
 	ViewBox         = "0 0 16 16"
@@ -296,6 +298,16 @@ var canonicalSVGs = map[string]string{
 	Pin: linearSVG(
 		`<path d="M6 2.5H10L9.25 6.5L11.75 8.5V10H4.25V8.5L6.75 6.5L6 2.5Z"/>` +
 			`<path d="M8 10V14"/>`,
+	),
+
+	ArrowUp: linearSVG(
+		`<line x1="8" y1="13" x2="8" y2="3.5"/>` +
+			`<path d="M4.25 7.25L8 3.5L11.75 7.25"/>`,
+	),
+
+	Inbox: linearSVG(
+		`<path d="M2.5 9.5L4 3.5H12L13.5 9.5V12.5H2.5V9.5Z"/>` +
+			`<path d="M2.5 9.5H5.75L6.75 11H9.25L10.25 9.5H13.5"/>`,
 	),
 }
 

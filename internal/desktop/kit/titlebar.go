@@ -416,9 +416,9 @@ func renderTab(
 	p := t.Palette
 	isActive := func() bool { return activeSel.Is(tabID) }
 	closeSize := max(float32(r.IconGlyphSize), float32(r.IconButtonSize)-gapSmall(r))
-	padLeft, padRight := float32(12), float32(26)
+	padLeft, padRight := float32(10), float32(24)
 	if props.CloseButtonOnLeft {
-		padLeft, padRight = 26, 12
+		padLeft, padRight = 24, 10
 	}
 
 	item := ui.Row().
@@ -440,8 +440,8 @@ func renderTab(
 			bg := s.Transparent
 			hoverBg := Color(p.Surface1)
 			if isActive() {
-				bg = Color(p.Surface1)
-				hoverBg = Color(p.Surface1)
+				bg = Color(p.Surface2)
+				hoverBg = Color(p.Surface2)
 			}
 			sep := float32(r.PanelSeparatorWidth)
 			leftSep := float32(0)
@@ -483,7 +483,7 @@ func renderTab(
 				entry := entryMemo.Get()
 				accent := entry.groupColor
 				if !isActive() {
-					accent = accent.Alpha(0.45)
+					accent = accent.Alpha(0.38)
 				}
 				rightInset := float32(0)
 				if entry.item.GroupID != "" && !entry.groupEnd {
@@ -494,7 +494,7 @@ func renderTab(
 					s.Top(0),
 					s.Left(0),
 					s.Right(rightInset),
-					s.Height(2),
+					s.Height(2.5),
 					s.Background(accent),
 				)
 			}))
@@ -536,11 +536,14 @@ func renderTab(
 
 		ui.Text(func() string { return entryMemo.Get().item.Title }).Style(s.Dynamic(func() s.Attr {
 			fg := p.TextSub
+			weight := s.Regular
 			if isActive() {
 				fg = p.TextMain
+				weight = s.Medium
 			}
 			return s.Of(
 				ApplyUIFont(t.UIFont),
+				s.FontWeight(weight),
 				s.TextColor(Color(fg)),
 				s.SingleLine(true),
 				s.MinWidth(0),
