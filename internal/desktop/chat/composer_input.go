@@ -279,7 +279,7 @@ func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 			Color:       fg,
 			Weight:      s.Medium,
 			Background:  bg,
-			Radius:      float32(t.Ruler.ControlRadius),
+			Radius:      kit.RadiusSM,
 			BorderWidth: 1,
 			BorderColor: kit.Color(p.Outline),
 			PaddingX:    3,

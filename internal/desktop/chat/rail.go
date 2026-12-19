@@ -165,7 +165,6 @@ func RenderMessageRail(
 		return
 	}
 	p := t.Palette
-	r := t.Ruler
 	focusedIdx := ui.NewSignal(0)
 	previewOpen := ui.NewSignal(false)
 	jumpListOpen := ui.NewSignal(false)
@@ -241,7 +240,7 @@ func RenderMessageRail(
 				s.Justify(s.Center),
 				s.Gap(5),
 				s.Padding(8, 4),
-				s.Radius(10),
+				s.Radius(kit.RadiusMD),
 				s.Background(s.Transparent),
 				s.Hover(s.Background(kit.Color(p.Surface1))),
 			)
@@ -307,7 +306,7 @@ func RenderMessageRail(
 					if longMode {
 						searchBtn := ui.Row().Role(ui.RoleButton).Label("Open message jump list").Style(
 							s.Padding(2),
-							s.Radius(4),
+							s.Radius(kit.RadiusSM),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(kit.Color(p.Surface2))),
 						)
@@ -329,7 +328,7 @@ func RenderMessageRail(
 				ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
 					panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().
 						OnPressOutside(func() { previewOpen.Set(false) }).
-						Style(chatPopoverAttrs(t, 8, 4, s.MaxWidth(240), s.Radius(10))...)
+						Style(chatPopoverAttrs(t, 8, 4, s.MaxWidth(240))...)
 					ui.Dynamic(func() {
 						entries := outline.Get()
 						if len(entries) == 0 {
@@ -337,7 +336,8 @@ func RenderMessageRail(
 						}
 						idx := min(max(focusedIdx.Get(), 0), len(entries)-1)
 						ent := entries[idx]
-						compactText(t, fmt.Sprintf("%d / %d", idx+1, len(entries)), kit.Color(p.TextSub))
+						posLbl := fmt.Sprintf("%d / %d", idx+1, len(entries))
+						ui.Text(posLbl).Style(kit.MonoMicroAttrs(t, posLbl), s.TextColor(kit.Color(p.TextSub)))
 						ui.Text(ent.Title).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontWeight(s.Medium),
@@ -358,7 +358,7 @@ func RenderMessageRail(
 							}
 							return false
 						}).Style(
-						chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300), s.Radius(10))...,
+						chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300))...,
 					)
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 						chatTextInput(t, searchQuery, "Filter messages...", "Filter rail messages", s.Grow(1), s.Padding(4, 6))
@@ -380,7 +380,7 @@ func RenderMessageRail(
 									s.Align(s.Center),
 									s.Gap(6),
 									s.Padding(4, 6),
-									s.Radius(float32(r.ControlRadius)),
+									s.Radius(kit.RadiusSM),
 									s.Cursor(s.CursorPointer),
 									s.Hover(s.Background(kit.Color(p.Surface2))),
 								)
@@ -391,7 +391,8 @@ func RenderMessageRail(
 									jumpTo(ent)
 								})
 								btn.Children(func() {
-									kit.TabularText(fmt.Sprintf("#%d", i+1), compactTextAttrs(t, kit.Color(p.TextSub))...)
+									numLbl := fmt.Sprintf("#%d", i+1)
+									kit.TabularText(numLbl, kit.MonoMicroAttrs(t, numLbl), s.TextColor(kit.Color(p.TextSub)))
 									compactText(t, ent.Title, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 								})
 							}

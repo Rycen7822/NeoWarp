@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -37,7 +38,6 @@ func FindCrossAgentAttention(workers []WorkerEntry, activeID string) (WorkerEntr
 // expandable grouped popover above the dock.
 func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActions) {
 	p := t.Palette
-	r := t.Ruler
 	open := ui.NewSignal(false)
 
 	ui.Dynamic(func() {
@@ -66,7 +66,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 				t,
 				chatPopoverBG(p),
 				kit.Color(p.Outline),
-				14,
+				kit.RadiusMD,
 				s.Position(s.Absolute),
 				s.Bottom(12),
 				s.Left(16),
@@ -85,13 +85,16 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Agent, 13)
 			})
-			compactText(t, pillLabel, kit.Color(p.TextMain), s.FontWeight(s.Medium))
+			ui.Text(pillLabel).Style(
+				kit.MonoMicroAttrs(t, strings.ReplaceAll(pillLabel, "\u00b7", "")),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
 		})
 
 		ui.PopoverBase(pill, open, func(panel ui.Element) {
-			panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 6, s.MinWidth(260), s.Radius(10))...)
+			panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 6, s.MinWidth(260))...)
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				compactText(t, "Workers & Background Tasks", kit.Color(p.TextMain), s.FontWeight(s.Semibold))
+				kit.MicroLabel(t, "Workers & Background Tasks")
 				ui.Spacer()
 				codeHeaderAction(t, icons.Stop, "Stop all", "Stop all workers", func() {
 					open.Set(false)
@@ -107,7 +110,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					s.Align(s.Center),
 					s.Gap(6),
 					s.Padding(4, 6),
-					s.Radius(float32(r.ControlRadius)),
+					s.Radius(kit.RadiusSM),
 					s.Background(kit.Color(p.Surface2)),
 				).Children(func() {
 					openRow := ui.Row().Role(ui.RoleButton).Label("Open worker "+w.Name).Focusable().Style(
@@ -215,7 +218,7 @@ func RenderSubagentSheet(
 				s.Background(kit.Color(p.Raw.Background)),
 				s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
 				s.BorderColor(kit.Color(p.Outline)),
-				s.Radius(12, 12, 0, 0),
+				s.Radius(kit.RadiusLG, kit.RadiusLG, 0, 0),
 				s.Overflow(s.Clip),
 				kit.DialogShadow(p),
 				s.Dynamic(func() s.Attr {
@@ -382,7 +385,13 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 				icons.Render(icons.Terminal, 13)
 			})
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Live PTY Cover", Tone: kit.BadgeMuted})
-			compactText(t, termLabel, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			ui.Text(termLabel).Style(
+				kit.MonoMicroAttrs(t, termLabel),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.SingleLine(true),
+			)
 			kit.Button(kit.ButtonProps{
 				Tokens:  t,
 				Text:    "Show terminal",

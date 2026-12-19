@@ -37,7 +37,6 @@ func renderMessageRow(
 
 func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 	p := t.Palette
-	r := t.Ruler
 
 	ui.Column().Role(ui.RoleGroup).Label("User message "+row.ID).Style(
 		s.Width(s.Fill),
@@ -46,11 +45,15 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 		s.Gap(4),
 	).Children(func() {
 		bubble := ui.Column().Style(
-			s.Background(kit.Color(p.Surface2)),
-			s.Radius(14),
-			s.MaxWidth(s.Percent(82)),
-			s.Padding(10, 14),
-			s.Gap(float32(r.ControlRadius)),
+			chatSurfaceAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.Outline),
+				kit.RadiusLG,
+				s.MaxWidth(s.Percent(82)),
+				s.Padding(10, 14),
+				s.Gap(6),
+			)...,
 		)
 		bubble.Children(func() {
 			ui.Dynamic(func() {
@@ -79,12 +82,12 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 						s.Align(s.Center),
 						s.Gap(4),
 						s.Padding(3, 8),
-						s.Radius(float32(r.ControlRadius)+1),
+						s.Radius(kit.RadiusSM),
 						s.BorderWidth(1),
 						s.BorderColor(s.Transparent),
 						s.Cursor(s.CursorPointer),
 						s.TextColor(chatAccentText(p, p.Surface2)),
-						s.Hover(s.Background(kit.Color(p.Surface3))),
+						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08))),
 						kit.FocusRing(t),
 					)
 					btn.OnClick(func() {
@@ -166,7 +169,13 @@ func renderAssistantMessageRow(
 		}
 
 		ui.Show(func() bool { return row.Metadata.Get() != "" }, func() {
-			compactText(t, row.Metadata.Get, kit.Color(p.TextSub), s.Padding(0, pad/2))
+			ui.Text(row.Metadata.Get).Style(
+				s.Dynamic(func() s.Attr {
+					return chatMonoMicroAttrs(t, row.Metadata.Get())
+				}),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Padding(0, pad/2),
+			)
 		})
 
 		ui.Show(func() bool {
@@ -196,8 +205,8 @@ func renderSetDisclosure(
 		s.Align(s.Center),
 		s.AlignSelf(s.Start),
 		s.Gap(5),
-		s.Padding(4, 8),
-		s.Radius(6),
+		s.Padding(3, 7),
+		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(1),
 		s.BorderColor(s.Transparent),
@@ -211,7 +220,7 @@ func renderSetDisclosure(
 		open.Set(next)
 		set.Set(key, next)
 	}).Children(func() {
-		compactText(t, text, kit.Color(p.TextSub))
+		ui.Text(text).Style(chatMonoMicroAttrs(t, text), s.TextColor(kit.Color(p.TextSub)))
 		ui.Show(open, func() {
 			icons.Render(icons.ChevronDown, 12)
 		}, func() {
@@ -242,9 +251,9 @@ func renderGroupedToolRun(
 	renderSetDisclosure(t, state, state.ExpandedToolRuns, seg.RunKey, "Tool run "+seg.Summary, seg.Summary, func(panel ui.Element) {
 		panel.Style(
 			s.Width(s.Fill),
-			s.Margin(2, 0, 2, 10),
-			s.Padding(4, 0, 4, 12),
-			s.BorderWidth(0, 0, 0, 2),
+			s.Margin(2, 0, 2, 8),
+			s.Padding(4, 0, 4, 10),
+			s.BorderWidth(0, 0, 0, float32(t.Ruler.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.Gap(6),
 		)
@@ -261,7 +270,6 @@ func renderSingleToolBlock(
 	blk ToolBlock,
 ) {
 	p := t.Palette
-	r := t.Ruler
 	verb := ToolVerb(blk.Name, blk.Status)
 	headline := strings.TrimSpace(blk.Summary)
 	if headline == "" {
@@ -270,6 +278,11 @@ func renderSingleToolBlock(
 	if headline == "" {
 		headline = verb
 	}
+	hasBody := blk.Output != "" || blk.DiffPatch != "" || blk.ViewedImage != ""
+	headerBg := p.Surface1
+	if hasBody {
+		headerBg = p.Surface2
+	}
 	statusIcon := icons.Terminal
 	statusColor := kit.Color(p.TextSub)
 	switch blk.Status {
@@ -277,34 +290,49 @@ func renderSingleToolBlock(
 		statusIcon = icons.Check
 	case ToolStatusFailed:
 		statusIcon = icons.Error
-		statusColor = chatStatusText(p.StatusError, p.Surface1)
+		statusColor = chatStatusText(p.StatusError, headerBg)
 	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Tool block "+blk.ID).Style(
-		s.Width(s.Fill),
-		s.Background(kit.Color(p.Surface1)),
-		s.Radius(8),
-		s.Padding(8, 10),
-		s.Gap(6),
+	headerStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(6, 10)}
+	if hasBody {
+		headerStyle = headerBarAttrs(t, kit.Color(headerBg), kit.Color(p.Outline), s.Gap(6), s.Padding(5, 10))
+	}
+
+	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blk.ID).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			kit.RadiusMD,
+			s.Width(s.Fill),
+			s.Overflow(s.Clip),
+		)...,
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Row().Style(headerStyle...).Children(func() {
 			ui.Box().Style(s.TextColor(statusColor), s.NoShrink(true)).Children(func() {
-				icons.Render(statusIcon, 13)
+				icons.Render(statusIcon, 12)
 			})
+			if toolName := strings.TrimSpace(blk.Name); toolName != "" && !strings.EqualFold(toolName, headline) {
+				kit.MicroLabel(t, toolName, s.NoShrink(true))
+			}
 			compactText(t, headline, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			if blk.Path != "" && actions != nil {
 				openBtn := ui.Row().Role(ui.RoleButton).Label("Open "+blk.Path).Focusable().Style(
 					s.Padding(2, 6),
-					s.Radius(float32(r.ControlRadius)),
+					s.Radius(kit.RadiusSM),
 					s.BorderWidth(1),
 					s.BorderColor(s.Transparent),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface2))),
+					s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08))),
 					kit.FocusRing(t),
 				)
 				openBtn.OnClick(func() { actions.OpenFile(blk.Path, blk.Line) })
 				openBtn.Children(func() {
-					compactText(t, blk.Path, chatAccentText(p, p.Surface1), s.SingleLine(true))
+					ui.Text(blk.Path).Style(
+						chatMonoMicroAttrs(t, blk.Path),
+						s.TextColor(chatAccentText(p, headerBg)),
+						s.SingleLine(true),
+					)
 				})
 			}
 			if blk.Additions > 0 || blk.Deletions > 0 {
@@ -312,24 +340,27 @@ func renderSingleToolBlock(
 			}
 		})
 
-		if blk.Output != "" {
-			ui.Text(blk.Output).Style(
-				kit.ApplyTerminalFont(t.TerminalFont),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Width(s.Fill),
-			)
-		}
-
-		if blk.DiffPatch != "" {
-			renderInlineDiffCard(t, blk.Path, blk.DiffPatch)
-		}
-		if blk.ViewedImage != "" {
-			imgPath := blk.ViewedImage
-			codeHeaderAction(t, icons.ExternalLink, "Preview image", "Preview "+baseName(imgPath), func() {
-				state.OpenLightbox(&LightboxImage{
-					Title: baseName(imgPath),
-					Path:  imgPath,
-				})
+		if hasBody {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(6)).Children(func() {
+				if blk.Output != "" {
+					ui.Text(blk.Output).Style(
+						kit.ApplyTerminalFont(t.TerminalFont),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.Width(s.Fill),
+					)
+				}
+				if blk.DiffPatch != "" {
+					renderInlineDiffCard(t, blk.Path, blk.DiffPatch)
+				}
+				if blk.ViewedImage != "" {
+					imgPath := blk.ViewedImage
+					codeHeaderAction(t, icons.ExternalLink, "Preview image", "Preview "+baseName(imgPath), func() {
+						state.OpenLightbox(&LightboxImage{
+							Title: baseName(imgPath),
+							Path:  imgPath,
+						})
+					})
+				}
 			})
 		}
 	})
@@ -342,18 +373,21 @@ func renderTurnDiffRollup(
 	row *MessageRow,
 ) {
 	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 	sum := row.TurnSummary
 	co := ui.CollapsibleBase(row.DiffOpen)
+	countLabel := fmt.Sprintf("%s changed", pluralCount(len(sum.Files), "file", "files"))
 
 	co.Trigger.Label("Turn diff rollup").Style(
-		chatCardAttrs(
+		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			kit.RadiusMD,
 			s.Width(s.Fill),
-			s.Radius(10),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(8, 12),
+			s.Padding(7, 10),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.Surface2))),
 			kit.FocusRing(t),
@@ -363,9 +397,9 @@ func renderTurnDiffRollup(
 		row.DiffOpen.Set(!row.DiffOpen.Peek())
 	}).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.GitDiff, 14)
+			icons.Render(icons.GitDiff, 13)
 		})
-		compactText(t, fmt.Sprintf("%s changed", pluralCount(len(sum.Files), "file", "files")), kit.Color(p.TextMain), s.FontWeight(s.Medium))
+		ui.Text(countLabel).Style(chatMonoMicroAttrs(t, countLabel), s.TextColor(kit.Color(p.TextMain)))
 		ui.Spacer()
 		kit.DiffStatsBadge(t, sum.TotalAdditions, sum.TotalDeletions)
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
@@ -379,11 +413,21 @@ func renderTurnDiffRollup(
 
 	co.Panel(func(panel ui.Element) {
 		panel.Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(6))
-		for _, f := range sum.Files {
+		for i, f := range sum.Files {
 			file := f
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			colAttrs := []s.Attr{s.Width(s.Fill), s.Gap(4)}
+			if i > 0 {
+				colAttrs = append(colAttrs, s.Padding(6, 0, 0, 0), s.BorderWidth(sep, 0, 0, 0), s.BorderColor(kit.Color(p.Outline)))
+			}
+			ui.Column().Style(colAttrs...).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					compactText(t, file.Path, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					ui.Text(file.Path).Style(
+						chatMonoMicroAttrs(t, file.Path),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.Grow(1),
+						s.MinWidth(0),
+						s.SingleLine(true),
+					)
 					kit.DiffStatsBadge(t, file.Additions, file.Deletions)
 					if actions != nil && file.Path != "" {
 						codeHeaderAction(t, icons.ExternalLink, "Open", "Open "+file.Path, func() {
@@ -411,12 +455,13 @@ func renderTurnDiffRollup(
 
 func renderInlineDiffCard(t kit.Tokens, path, patch string) {
 	p := t.Palette
-	r := t.Ruler
 	ds := buildInlineDiffState(t, path, patch)
 	box := ui.Box().Label("Inline diff " + path).Style(
-		chatCardAttrs(
+		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Raw.Background),
+			kit.Color(p.Outline),
+			kit.RadiusMD,
 			s.Width(s.Fill),
 			s.MaxHeight(InlineDiffMaxHeightPX),
 			s.Overflow(s.Scroll),
@@ -430,7 +475,7 @@ func renderInlineDiffCard(t kit.Tokens, path, patch string) {
 		ui.Text(patch).Style(
 			kit.ApplyTerminalFont(t.TerminalFont),
 			s.TextColor(kit.Color(p.TextMain)),
-			s.Padding(float32(r.ControlRadius)),
+			s.Padding(6),
 		)
 	})
 }
@@ -452,14 +497,15 @@ func buildInlineDiffState(t kit.Tokens, path, patch string) *editor.DiffState {
 	}
 	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
 	ds := &editor.DiffState{
-		Layout:     editor.DiffUnified,
-		Editable:   false,
-		Inline:     editor.DiffInlineWordAlt,
-		Indicators: editor.DiffBars,
-		FitContent: true,
-		Font:       editor.Font{Family: normTerm.Family, Size: normTerm.Size},
-		LineHeight: normTerm.LineHeight,
-		Theme:      declarative.BuildDiffEditorTheme(t),
+		Layout:         editor.DiffUnified,
+		Editable:       false,
+		Inline:         editor.DiffInlineWordAlt,
+		Indicators:     editor.DiffBars,
+		FitContent:     true,
+		KeepScrollbars: false,
+		Font:           editor.Font{Family: normTerm.Family, Size: normTerm.Size},
+		LineHeight:     normTerm.LineHeight,
+		Theme:          declarative.BuildDiffEditorTheme(t),
 	}
 	ds.SetPatch(fp)
 	return ds
@@ -473,11 +519,11 @@ func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatAct
 			t,
 			kit.Color(p.Surface1),
 			kit.Color(p.StatusError).Alpha(0.55),
-			10,
+			kit.RadiusMD,
 			s.Width(s.Fill),
 			s.Margin(4, 0),
-			s.Padding(10, 12),
-			s.Gap(8),
+			s.Padding(8, 10),
+			s.Gap(6),
 		)...,
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -540,15 +586,15 @@ func renderMessageRowActions(
 func messageIconAction(t kit.Tokens, iconName, tooltip, label string, onClick func()) {
 	p := t.Palette
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(
-		s.Size(26),
+		s.Size(24),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Radius(6),
+		s.Radius(kit.RadiusSM),
 		s.BorderWidth(1),
 		s.BorderColor(s.Transparent),
 		s.TextColor(kit.Color(p.TextSub)),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
 		kit.FocusRing(t),
 	)
 	btn.OnClick(onClick)

@@ -430,7 +430,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 					t,
 					kit.Color(p.Raw.Background),
 					kit.Color(p.Outline),
-					6,
+					kit.RadiusMD,
 					s.Grow(1),
 					s.MinWidth(160),
 					s.Height(28),
@@ -488,7 +488,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 					return "No matches"
 				}
 				return fmt.Sprintf("%d / %d", res.ActiveIndex+1, res.Total)
-			}, compactTextAttrs(t, kit.Color(p.TextSub), s.MinWidth(52), s.TextAlign(s.End))...)
+			}, kit.MonoMicroAttrs(t, "0 / 0"), s.TextColor(kit.Color(p.TextSub)), s.MinWidth(60), s.TextAlign(s.End))
 
 			codeHeaderAction(t, icons.ChevronUp, "Prev", "Previous match", func() {
 				StepFindMatch(state, actions, -1)

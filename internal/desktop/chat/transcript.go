@@ -98,12 +98,12 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					sentinelVisible.Set(false)
 				})
 				sentinel.Children(func() {
-					compactText(t, func() string {
+					ui.Text(func() string {
 						if state.LoadingOlder.Get() {
 							return "Loading earlier messages..."
 						}
 						return "Load earlier messages"
-					}, kit.Color(p.TextSub))
+					}).Style(chatMonoMicroAttrs(t, "Load earlier messages"), s.TextColor(kit.Color(p.TextSub)))
 				})
 			})
 
@@ -148,7 +148,13 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					s.Padding(4, 2),
 					s.NoShrink(true),
 				).Children(func() {
-					compactText(t, state.ActivityLine.Get, kit.Color(p.TextSub), s.SingleLine(true))
+					ui.Text(state.ActivityLine.Get).Style(
+						s.Dynamic(func() s.Attr {
+							return chatMonoMicroAttrs(t, state.ActivityLine.Get())
+						}),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.SingleLine(true),
+					)
 				})
 			})
 
@@ -158,21 +164,21 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			ui.Show(showJump, func() {
 				jumpBG := kit.Color(p.Surface2)
 				if p.Raw.IsLight {
-					jumpBG = kit.Color(p.Raw.Background)
+					jumpBG = kit.ElevatedSurface(p)
 				}
 				jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Focusable().Style(
 					chatSurfaceAttrs(
 						t,
 						jumpBG,
-						kit.Color(p.Outline),
-						16,
+						kit.PopoverBorder(p),
+						kit.RadiusMD,
 						s.Position(s.Absolute),
 						s.Bottom(12),
 						s.Right(16),
 						s.ZIndex(5),
 						s.Align(s.Center),
 						s.Gap(5),
-						s.Padding(6, 12),
+						s.Padding(5, 10),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(kit.Color(p.Surface3))),
 						kit.PopoverShadow(p),
@@ -181,7 +187,10 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				)
 				jumpBtn.OnClick(func() { list.ScrollToEnd() })
 				jumpBtn.Children(func() {
-					compactText(t, "Jump to latest", kit.Color(p.TextMain), s.FontWeight(s.Medium))
+					ui.Text("Jump to latest").Style(
+						chatMonoMicroAttrs(t, "Jump to latest"),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						icons.Render(icons.ChevronDown, 12)
 					})
@@ -222,10 +231,12 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 				}
 				ui.Box().Style(
 					s.Size(48),
-					s.Radius(14),
+					s.Radius(kit.RadiusLG),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Background(kit.Color(p.Surface1)),
+					s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+					s.BorderColor(kit.Color(p.Outline)),
 					s.TextColor(kit.Color(p.TextMain)),
 				).Children(func() {
 					icons.Render(agentIconName(curAgent), 22)
@@ -248,7 +259,7 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 					} else if errTxt != "" {
 						sub = AgentDisplayName(curAgent) + " CLI not found on PATH"
 					}
-					compactText(t, sub, kit.Color(p.TextSub))
+					ui.Text(sub).Style(chatMonoMicroAttrs(t, sub), s.TextColor(kit.Color(p.TextSub)))
 				})
 
 				if strings.TrimSpace(state.ModelsError.Get()) != "" {
@@ -264,10 +275,10 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 				}
 			})
 
-			compactText(
-				t,
-				"Enter to send \u00b7 @ files \u00b7 / commands",
-				kit.Color(p.TextSub),
+			hint := "Enter to send \u00b7 @ files \u00b7 / commands"
+			ui.Text(hint).Style(
+				chatMonoMicroAttrs(t, hint),
+				s.TextColor(kit.Color(p.TextSub)),
 			)
 		})
 	})

@@ -235,8 +235,9 @@ func buildChatMarkdownOptionsWithLoader(
 	mt.Checkbox = kit.AccentFill(p)
 	mt.Mark = kit.AccentFill(p).Alpha(0.18)
 	mt.CodeBlockBackground = kit.Color(p.Surface1)
-	mt.CodeBlockBorder = s.Transparent
-	mt.CodeBlockRadius = 0
+	mt.CodeBlockBorder = kit.Color(p.Outline)
+	mt.CodeBlockRadius = kit.RadiusMD
+	mt.QuoteBarWidth = 2
 	mt.CodeColors = buildChatCodeColors(p)
 
 	opts := &markdown.Options{
@@ -317,6 +318,11 @@ func buildChatCodeColors(p theme.DerivedPalette) *markdown.CodeColors {
 	return cc
 }
 
+func chatMonoMicroAttrs(t kit.Tokens, text string) s.Attr {
+	clean := strings.NewReplacer("\u00b7", " ", "\u2212", "-", "\u2026", "...", "\u2192", "->").Replace(text)
+	return kit.MonoMicroAttrs(t, clean)
+}
+
 func renderChatCodeBlock(
 	t kit.Tokens,
 	b *markdown.CodeBlockView,
@@ -324,7 +330,6 @@ func renderChatCodeBlock(
 	onCopyFeedback func(string),
 ) {
 	p := t.Palette
-	r := t.Ruler
 	c := ui.Current()
 	copied := ui.NewSignal(false)
 	var cancel func()
@@ -341,11 +346,12 @@ func renderChatCodeBlock(
 	}
 
 	box := ui.Column().Role(ui.RoleGroup).Label("Code block " + langLabel).Style(
-		chatCardAttrs(
+		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			kit.RadiusMD,
 			s.Width(s.Fill),
-			s.Radius(8),
 			s.Overflow(s.Clip),
 		)...,
 	)
@@ -355,13 +361,19 @@ func renderChatCodeBlock(
 				t,
 				kit.Color(p.Surface2),
 				kit.Color(p.Outline),
-				s.Gap(float32(r.ControlRadius)),
-				s.Padding(5, 10),
+				s.Gap(6),
+				s.Padding(4, 10),
 			)...,
 		).Children(func() {
-			compactText(t, langLabel, kit.Color(p.TextSub), s.FontWeight(s.Medium), s.SingleLine(true))
+			kit.MicroLabel(t, langLabel, s.SingleLine(true))
 			if hasFile {
-				compactText(t, filePath, kit.Color(p.TextSub), s.SingleLine(true))
+				ui.Text(filePath).Style(
+					chatMonoMicroAttrs(t, filePath),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
 			}
 			ui.Spacer()
 			if hasFile && actions != nil {
@@ -397,20 +409,19 @@ func renderChatCodeBlock(
 
 func ghostActionButton(t kit.Tokens, label string, onClick func(), content func(), extra ...s.Attr) ui.Element {
 	p := t.Palette
-	r := t.Ruler
-	attrs := make([]s.Attr, 0, 10+len(extra))
+	attrs := make([]s.Attr, 0, 12+len(extra))
 	attrs = append(attrs,
 		s.Align(s.Center),
 		s.NoShrink(true),
-		s.Height(26),
+		s.Height(24),
 		s.Gap(4),
-		s.Padding(0, 7),
-		s.Radius(float32(r.ControlRadius)+1),
+		s.Padding(0, 6),
+		s.Radius(kit.RadiusSM),
 		s.BorderWidth(1),
 		s.BorderColor(s.Transparent),
 		s.Cursor(s.CursorPointer),
 		s.TextColor(kit.Color(p.TextSub)),
-		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
 		kit.FocusRing(t),
 	)
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(append(attrs, extra...)...)
@@ -716,16 +727,15 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 
 func renderDowngradedBlock(t kit.Tokens, seg declarative.MarkdownSegment) {
 	p := t.Palette
-	r := t.Ruler
 	ui.Column().Style(
 		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Surface1),
 			kit.Color(p.StatusWarning).Alpha(0.55),
-			8,
+			kit.RadiusMD,
 			s.Width(s.Fill),
-			s.Padding(float32(r.PanelRadius)),
-			s.Gap(float32(r.ControlRadius)),
+			s.Padding(8, 10),
+			s.Gap(6),
 		)...,
 	).Children(func() {
 		kit.Badge(kit.BadgeProps{

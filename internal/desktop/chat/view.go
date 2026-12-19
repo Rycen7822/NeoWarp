@@ -231,12 +231,13 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 				if summary := strings.TrimSpace(state.BotHomeSummary.Get()); summary != "" {
 					compactText(t, summary, kit.Color(p.TextSub), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 				}
+				agentName := AgentDisplayName(curAgent)
 				agentPill := ui.Row().Role(ui.RoleButton).Label("Active agent "+curAgent).Focusable().Style(
 					s.Align(s.Center),
 					s.NoShrink(true),
 					s.Gap(4),
 					s.Padding(3, 8),
-					s.Radius(8),
+					s.Radius(kit.RadiusSM),
 					s.Background(kit.Color(p.TextMain).Alpha(0.06)),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.Cursor(s.CursorPointer),
@@ -244,7 +245,7 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 				)
 				agentPill.OnClick(func() { openModelPicker(state, actions) })
 				agentPill.Children(func() {
-					compactText(t, AgentDisplayName(curAgent), kit.Color(p.TextSub), s.NoWrap(true))
+					ui.Text(agentName).Style(kit.MonoMicroAttrs(t, agentName), s.NoWrap(true))
 					icons.Render(icons.ChevronDown, 10)
 				})
 			})
@@ -272,12 +273,12 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 			settingsOpen.Set(!wasOpen)
 		}, func() {
 			icons.Render(icons.Settings, 14)
-		}, s.Size(26), s.Justify(s.Center), s.Padding(0))
+		}, s.Size(26), s.Radius(kit.RadiusSM), s.Justify(s.Center), s.Padding(0))
 
 		ui.PopoverBase(gearBtn, settingsOpen, func(panel ui.Element) {
-			panel.KeepFocus().Style(chatPopoverAttrs(t, 10, 8, s.MinWidth(252), s.Radius(10))...)
+			panel.KeepFocus().Style(chatPopoverAttrs(t, 10, 8, s.MinWidth(252))...)
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-				compactText(t, "Font scale", kit.Color(p.TextSub))
+				kit.MicroLabel(t, "Font scale")
 				ui.Spacer()
 				adjustScale := func(next int) {
 					clamped := ClampFontScale(next)
@@ -291,13 +292,13 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 				})
 				kit.TabularText(func() string {
 					return fmt.Sprintf("%d%%", state.FontScale.Get())
-				}, compactTextAttrs(t, kit.Color(p.TextMain), s.MinWidth(38), s.TextAlign(s.Center))...)
+				}, kit.MonoMicroAttrs(t, "100%"), s.TextColor(kit.Color(p.TextMain)), s.MinWidth(38), s.TextAlign(s.Center))
 				codeHeaderAction(t, icons.Plus, "", "Increase font scale", func() {
 					adjustScale(state.FontScale.Peek() + 5)
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				compactText(t, "Width", kit.Color(p.TextSub))
+				kit.MicroLabel(t, "Width")
 				ui.Dynamic(func() {
 					curW := state.ContentWidth.Get()
 					kit.SegmentedControl(kit.SegmentedProps{
@@ -333,7 +334,7 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 		if onClose != nil {
 			ghostActionButton(t, "Close panel", onClose, func() {
 				icons.Render(icons.Close, 13)
-			}, s.Size(26), s.Justify(s.Center), s.Padding(0))
+			}, s.Size(26), s.Radius(kit.RadiusSM), s.Justify(s.Center), s.Padding(0))
 		}
 	})
 }
@@ -424,7 +425,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 							s.Align(s.Center),
 							s.Gap(6),
 							s.Padding(3, 6),
-							s.Radius(float32(r.ControlRadius)),
+							s.Radius(kit.RadiusSM),
 							s.Background(kit.Color(p.Surface1)),
 						).Children(func() {
 							compactText(t, item.Title, kit.Color(p.TextMain), s.Grow(1), s.SingleLine(true))
@@ -454,12 +455,12 @@ func chatSurfaceAttrs(t kit.Tokens, bg, border s.Color, radius float32, extra ..
 }
 
 func chatCardAttrs(t kit.Tokens, bg s.Color, extra ...s.Attr) []s.Attr {
-	return chatSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), float32(t.Ruler.ControlRadius), extra...)
+	return chatSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), kit.RadiusMD, extra...)
 }
 
 func chatPopoverBG(p theme.DerivedPalette) s.Color {
 	if p.Raw.IsLight {
-		return kit.Color(p.Raw.Background)
+		return kit.ElevatedSurface(p)
 	}
 	return kit.Color(p.Surface1)
 }
@@ -474,7 +475,7 @@ func chatStatusText(fg, bg theme.RGBA) s.Color {
 
 func chatPopoverAttrs(t kit.Tokens, pad, gap float32, extra ...s.Attr) []s.Attr {
 	base := []s.Attr{s.Padding(pad), s.Gap(gap), kit.PopoverShadow(t.Palette)}
-	return chatCardAttrs(t, chatPopoverBG(t.Palette), append(base, extra...)...)
+	return chatSurfaceAttrs(t, chatPopoverBG(t.Palette), kit.Color(t.Palette.Outline), kit.RadiusLG, append(base, extra...)...)
 }
 
 func headerBarAttrs(t kit.Tokens, bg, border s.Color, extra ...s.Attr) []s.Attr {

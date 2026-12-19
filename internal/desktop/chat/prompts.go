@@ -352,16 +352,14 @@ func RenderPromptCard(
 	onResolve func(PromptResolution),
 ) ui.Element {
 	p := t.Palette
-	r := t.Ruler
 	req := cardState.Request
-	pad := float32(r.PanelRadius)
 
 	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card " + req.ID).Focusable().Style(
 		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Surface1),
 			kit.AccentFill(p),
-			10,
+			kit.RadiusMD,
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Overflow(s.Clip),
@@ -378,11 +376,13 @@ func RenderPromptCard(
 
 	card.Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(float32(r.ControlRadius)),
-			s.Padding(float32(r.ControlRadius), pad),
-			s.Background(kit.Color(p.Surface2)),
+			headerBarAttrs(
+				t,
+				kit.Color(p.Surface2),
+				kit.Color(p.Outline),
+				s.Gap(6),
+				s.Padding(6, 10),
+			)...,
 		).Children(func() {
 			tone := kit.BadgeAccent
 			if strings.EqualFold(req.RiskLevel, "L3") {
@@ -418,15 +418,15 @@ func RenderPromptCard(
 						return "Expand"
 					}
 					return "Esc"
-				}).Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)))
+				}).Style(chatMonoMicroAttrs(t, "Esc"))
 			})
 		})
 
 		ui.Show(func() bool { return !cardState.Collapsed.Get() }, func() {
 			bodyStyle := []s.Attr{
 				s.Width(s.Fill),
-				s.Padding(pad),
-				s.Gap(float32(r.ControlRadius)),
+				s.Padding(10, 12),
+				s.Gap(8),
 			}
 			if maxScrollHeight != nil {
 				bodyStyle = append(bodyStyle, s.Dynamic(func() s.Attr {
@@ -446,10 +446,14 @@ func RenderPromptCard(
 				}
 				if req.CommandPreview != "" {
 					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Padding(float32(r.ControlRadius), pad),
-						s.Radius(float32(r.ControlRadius)),
-						s.Background(kit.Color(p.Raw.Background)),
+						chatSurfaceAttrs(
+							t,
+							kit.Color(p.Raw.Background),
+							kit.Color(p.Outline),
+							kit.RadiusMD,
+							s.Width(s.Fill),
+							s.Padding(7, 10),
+						)...,
 					).Children(func() {
 						ui.Text(req.CommandPreview).Style(
 							kit.ApplyTerminalFont(t.TerminalFont),
@@ -483,7 +487,8 @@ func renderApprovalPromptControls(
 		"Optional feedback to decline...",
 		"Decline feedback",
 		s.Width(s.Fill),
-		s.Padding(4, float32(r.PanelRadius)),
+		s.Radius(kit.RadiusMD),
+		s.Padding(5, 10),
 	)
 	fb.OnFocus(func(on bool) { cs.EditingText.Set(on) })
 
@@ -571,11 +576,11 @@ func renderQuestionWizardBody(
 					t,
 					rowBg,
 					border,
-					float32(r.ControlRadius)+2,
+					kit.RadiusSM,
 					s.Width(s.Fill),
 					s.Align(s.Center),
-					s.Gap(float32(r.ControlRadius)),
-					s.Padding(6, float32(r.PanelRadius)),
+					s.Gap(8),
+					s.Padding(6, 10),
 					s.Cursor(s.CursorPointer),
 					kit.FocusRing(t),
 				)...,
@@ -612,7 +617,8 @@ func renderQuestionWizardBody(
 					"Type custom answer...",
 					"Custom answer",
 					s.Width(s.Fill),
-					s.Padding(4, float32(r.PanelRadius)),
+					s.Radius(kit.RadiusMD),
+					s.Padding(5, 10),
 				)
 				in.OnFocus(func(on bool) { cs.EditingText.Set(on) })
 			}
@@ -679,17 +685,22 @@ func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 		return
 	}
 	p := t.Palette
-	r := t.Ruler
-	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt "+receipt.ID).Style(
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Gap(float32(r.ControlRadius)),
-		s.Padding(7, float32(r.PanelRadius)+2),
-		s.Radius(8),
-		s.Background(kit.Color(p.Surface1)),
+	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt " + receipt.ID).Style(
+		chatSurfaceAttrs(
+			t,
+			kit.Color(p.Surface1),
+			kit.Color(p.Outline),
+			kit.RadiusMD,
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(7, 10),
+		)...,
 	).Children(func() {
-		icons.Render(icons.Check, 14)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Check, 13)
+		})
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(receipt.Summary).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Medium),
@@ -702,7 +713,7 @@ func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 			if !receipt.Timestamp.IsZero() {
 				meta += " \u00b7 " + receipt.Timestamp.Format("15:04")
 			}
-			compactText(t, meta, kit.Color(p.TextSub))
+			ui.Text(meta).Style(chatMonoMicroAttrs(t, meta), s.TextColor(kit.Color(p.TextSub)))
 		})
 	})
 }

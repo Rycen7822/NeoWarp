@@ -88,8 +88,11 @@ func RenderDocument(props RenderProps) ui.Element {
 		rt.bindDocumentQuiet(props.Doc)
 	}
 
+	mt := declarative.BuildMarkdownTheme(t)
+	mt.CodeBlockRadius = kit.RadiusMD
+	mt.QuoteBarWidth = 2
 	mdOpts := &markdown.Options{
-		Theme:              declarative.BuildMarkdownTheme(t),
+		Theme:              mt,
 		PreserveLineBreaks: true,
 	}
 
@@ -243,6 +246,34 @@ func (rc *renderCtx) reactiveTabularText(node *ComponentNode, propName, fallback
 	kit.TabularText(fallback, style...)
 }
 
+func (rc *renderCtx) reactiveMicroLabel(node *ComponentNode, propName, fallback string, extra ...s.Attr) {
+	t := rc.t
+	if getter := rc.reactiveStringGetter(node, propName); getter != nil {
+		attrs := make([]s.Attr, 0, len(extra)+3)
+		attrs = append(attrs,
+			s.Dynamic(func() s.Attr {
+				v := getter()
+				if kit.IsASCII(v) {
+					return s.Of(openuiMonoMicroAttrs(t, v), s.LetterSpacing(0.6))
+				}
+				return openuiMonoMicroAttrs(t, v)
+			}),
+			s.TextColor(kit.Color(t.Palette.TextSub)),
+			s.NoWrap(true),
+		)
+		attrs = append(attrs, extra...)
+		ui.Text(func() string {
+			v := getter()
+			if kit.IsASCII(v) {
+				return strings.ToUpper(v)
+			}
+			return v
+		}).Style(attrs...)
+		return
+	}
+	kit.MicroLabel(t, fallback, extra...)
+}
+
 func (rc *renderCtx) optionalReactiveText(node *ComponentNode, propName string, style ...s.Attr) {
 	if getter := rc.reactiveStringGetter(node, propName); getter != nil {
 		ui.Text(getter).Style(style...)
@@ -291,7 +322,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 
 	case "Card":
 		ui.Column().Role(ui.RoleGroup).Label("Card " + propString(node, "title")).Style(
-			openuiSurfaceAttrs(t, kit.Color(p.Surface1), kit.Color(p.Outline), pad, s.Width(s.Fill), s.Padding(pad), s.Gap(pad))...,
+			openuiSurfaceAttrs(t, kit.Color(p.Surface1), kit.Color(p.Outline), kit.RadiusMD, s.Width(s.Fill), s.Padding(12), s.Gap(8))...,
 		).Children(func() {
 			rc.optionalReactiveText(node, "title", openuiTextAttrs(t, kit.Color(p.TextMain), s.FontWeight(s.Semibold))...)
 			rc.optionalReactiveText(node, "subtitle", openuiCompactTextAttrs(t, kit.Color(p.TextSub))...)
@@ -339,17 +370,18 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 		)
 
 	case "Stat", "KPI", "Metric":
+		deltaCol := kit.Color(theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText))
 		ui.Column().Role(ui.RoleGroup).Style(
-			openuiCardAttrs(t, kit.Color(p.Surface2), s.Padding(pad), s.Gap(2))...,
+			openuiCardAttrs(t, kit.Color(p.Surface1), s.Padding(10, 12), s.Gap(4))...,
 		).Children(func() {
-			rc.reactiveText(node, "label", propString(node, "label"), openuiCompactTextAttrs(t, kit.Color(p.TextSub))...)
+			rc.reactiveMicroLabel(node, "label", propString(node, "label"))
 			rc.reactiveTabularText(
 				node,
 				"value",
 				toStringJS(node.Props["value"]),
 				openuiTextAttrs(t, kit.Color(p.TextMain), s.FontSize(t.UIFont.Size+4), s.FontWeight(s.Semibold))...,
 			)
-			rc.optionalReactiveText(node, "delta", openuiCompactTextAttrs(t, kit.Color(p.StatusGreen))...)
+			rc.optionalReactiveText(node, "delta", openuiMonoMicroAttrs(t, propString(node, "delta")), s.TextColor(deltaCol))
 		})
 
 	case "Form":
@@ -360,12 +392,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 
 	case "FormControl":
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			rc.reactiveText(
-				node,
-				"label",
-				propString(node, "label"),
-				openuiCompactTextAttrs(t, kit.Color(p.TextSub), s.FontWeight(s.Medium))...,
-			)
+			rc.reactiveMicroLabel(node, "label", propString(node, "label"))
 			rc.renderChildrenProp(node, "child", formName)
 		})
 
@@ -420,7 +447,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(pad)).Children(func() {
 			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(kit.Color(p.Outline)))
 			if lbl := propString(node, "label"); lbl != "" {
-				ui.Text(lbl).Style(openuiCompactTextAttrs(t, kit.Color(p.TextSub))...)
+				kit.MicroLabel(t, lbl)
 				ui.Box().Style(s.Grow(1), s.Height(1), s.Background(kit.Color(p.Outline)))
 			}
 		})
@@ -453,7 +480,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 			border = p.StatusError
 		}
 		ui.Column().Role(ui.RoleStatus).Style(
-			openuiSurfaceAttrs(t, kit.Color(p.Surface2), kit.Color(border).Alpha(0.55), 8, s.Width(s.Fill), s.Padding(pad), s.Gap(4))...,
+			openuiSurfaceAttrs(t, kit.Color(p.Surface1), kit.Color(border).Alpha(0.55), kit.RadiusMD, s.Width(s.Fill), s.Padding(10, 12), s.Gap(4))...,
 		).Children(func() {
 			ui.Text(propString(node, "title")).Style(openuiTextAttrs(t, kit.Color(p.TextMain), s.FontWeight(s.Semibold))...)
 			if msg := propString(node, "message"); msg != "" {
@@ -468,12 +495,26 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		rc.renderListNode(node, formName)
 
 	case "Code":
+		lang := strings.TrimSpace(propString(node, "language"))
 		ui.Column().Style(
-			openuiCardAttrs(t, kit.Color(p.Surface1), s.Width(s.Fill), s.Padding(pad))...,
+			openuiCardAttrs(t, kit.Color(p.Surface1), s.Width(s.Fill), s.Overflow(s.Clip))...,
 		).Children(func() {
+			if lang != "" {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Padding(4, 10),
+					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					kit.MicroLabel(t, lang, s.SingleLine(true))
+				})
+			}
 			ui.Text(propString(node, "code")).Style(
 				kit.ApplyTerminalFont(t.TerminalFont),
 				s.TextColor(kit.Color(p.TextMain)),
+				s.Padding(8, 10),
 			)
 		})
 
@@ -568,24 +609,36 @@ func bindPropSignal[T comparable](rt *Runtime, raw any, conv func(any) T) (*ui.S
 func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool, onClick func()) {
 	t := rc.t
 	p := t.Palette
-	r := t.Ruler
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 	btn := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
 		s.Padding(4, 10),
-		s.Radius(float32(r.ControlRadius)),
-		s.BorderWidth(1),
-		s.BorderColor(s.Transparent),
+		s.Radius(kit.RadiusSM),
+		s.BorderWidth(sep),
 		s.Cursor(s.CursorPointer),
-		kit.FocusRing(t),
+		kit.FocusRingShadow(t),
 		s.Dynamic(func() s.Attr {
 			if active() {
-				return s.Of(s.Background(kit.AccentFill(p)), s.TextColor(kit.AccentOnFill(p)))
+				return s.Of(
+					s.Background(kit.PrimaryFill(p)),
+					s.BorderColor(kit.PrimaryFill(p)),
+					s.TextColor(kit.PrimaryOnFill(p)),
+				)
 			}
-			return s.Of(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain)))
+			return s.Of(
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.Hover(s.Background(kit.Color(p.Surface3))),
+			)
 		}),
 	)
 	btn.OnClick(onClick)
 	btn.Children(func() {
-		ui.Text(text).Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)))
+		ui.Text(text).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.FontWeight(s.Medium),
+		)
 	})
 }
 
@@ -630,18 +683,21 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string) {
 	t := rc.t
 	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
 	co := ui.CollapsibleBase(openSig)
 	co.Trigger.Label(propString(node, "title")).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Padding(6, pad),
-		s.Radius(float32(r.ControlRadius)),
+		s.Padding(6, 10),
+		s.Radius(kit.RadiusSM),
 		s.Background(kit.Color(p.Surface2)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
 		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(kit.Color(p.Surface3))),
+		kit.FocusRing(t),
 	).OnClick(func() {
 		next := !openSig.Peek()
 		openSig.Set(next)
@@ -658,7 +714,14 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		)
 	})
 	co.Panel(func(panel ui.Element) {
-		panel.Style(s.Width(s.Fill), s.Padding(6, 0, 0, 12), s.Gap(6))
+		panel.Style(
+			s.Width(s.Fill),
+			s.Margin(2, 0, 0, 8),
+			s.Padding(4, 0, 4, 10),
+			s.BorderWidth(0, 0, 0, sep),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.Gap(6),
+		)
 		rc.renderChildrenProp(node, "children", formName)
 	})
 }
@@ -727,43 +790,42 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 			}
 		}
 	}
+	sep := float32(r.PanelSeparatorWidth)
 	ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(
 		s.Width(s.Fill),
-		s.Radius(float32(r.ControlRadius)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
+		s.Radius(kit.RadiusMD),
+		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
 		s.Overflow(s.Clip),
 	).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Padding(6, 8),
-			s.Gap(8),
+			s.Align(s.Center),
+			s.Padding(6, 10),
+			s.Gap(10),
 			s.Background(kit.Color(p.Surface2)),
+			s.BorderWidth(0, 0, sep, 0),
+			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			for _, c := range cols {
-				ui.Text(propString(c, "label")).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.Grow(1),
-					s.MinWidth(0),
-				)
+				kit.MicroLabel(t, propString(c, "label"), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			}
 		})
 		for ri := 0; ri < rowCount; ri++ {
 			if !rc.claimRenderNode() {
 				break
 			}
-			bg := p.Raw.Background
-			if ri%2 == 1 {
-				bg = p.Surface1
-			}
-			ui.Row().Style(
+			rowAttrs := []s.Attr{
 				s.Width(s.Fill),
-				s.Padding(5, 8),
-				s.Gap(8),
-				s.Background(kit.Color(bg)),
-			).Children(func() {
+				s.Align(s.Center),
+				s.Padding(6, 10),
+				s.Gap(10),
+				s.Background(kit.Color(p.Raw.Background)),
+			}
+			if ri > 0 {
+				rowAttrs = append(rowAttrs, s.BorderWidth(sep, 0, 0, 0), s.BorderColor(kit.Color(p.Outline).Alpha(0.65)))
+			}
+			ui.Row().Style(rowAttrs...).Children(func() {
 				for ci := range cols {
 					cell := ""
 					if ri < len(colData[ci]) && colData[ci][ri] != nil {
@@ -771,6 +833,7 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 					}
 					ui.Text(cell).Style(
 						kit.ApplyUIFont(t.UIFont),
+						s.FontFeatures(kit.TabularFeature),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.Grow(1),
 						s.MinWidth(0),
@@ -812,27 +875,43 @@ func (rc *renderCtx) renderListNode(node *ComponentNode, formName string) {
 
 func renderDiffNode(t kit.Tokens, node *ComponentNode) {
 	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
 	path := propString(node, "path")
 	patch := propString(node, "patch")
-	box := ui.Box().Label("OpenUI diff " + path).Style(
-		openuiCardAttrs(t, kit.Color(p.Raw.Background), s.Width(s.Fill), s.MaxHeight(360), s.Overflow(s.Scroll))...,
+	box := ui.Column().Label("OpenUI diff " + path).Style(
+		openuiCardAttrs(t, kit.Color(p.Raw.Background), s.Width(s.Fill), s.Overflow(s.Clip))...,
 	)
 	box.Children(func() {
-		if files, err := editor.ParsePatch(patch); err == nil && len(files) > 0 {
-			norm := kit.NormalizeTerminalFont(t.TerminalFont)
-			ds := &editor.DiffState{
-				Layout:     editor.DiffUnified,
-				Editable:   false,
-				FitContent: true,
-				Font:       editor.Font{Family: norm.Family, Size: norm.Size},
-				LineHeight: norm.LineHeight,
-				Theme:      declarative.BuildDiffEditorTheme(t),
-			}
-			ds.SetPatch(files[0])
-			editor.DiffView(ds).Style(s.Width(s.Fill))
-			return
+		if path != "" {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Padding(4, 10),
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(0, 0, sep, 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				ui.Text(path).Style(openuiMonoMicroAttrs(t, path), s.TextColor(kit.Color(p.TextSub)), s.SingleLine(true))
+			})
 		}
-		ui.Text(patch).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(kit.Color(p.TextMain)), s.Padding(8))
+		ui.Box().Style(s.Width(s.Fill), s.MaxHeight(360), s.Overflow(s.Scroll)).Children(func() {
+			if files, err := editor.ParsePatch(patch); err == nil && len(files) > 0 {
+				norm := kit.NormalizeTerminalFont(t.TerminalFont)
+				ds := &editor.DiffState{
+					Layout:         editor.DiffUnified,
+					Editable:       false,
+					FitContent:     true,
+					KeepScrollbars: false,
+					Font:           editor.Font{Family: norm.Family, Size: norm.Size},
+					LineHeight:     norm.LineHeight,
+					Theme:          declarative.BuildDiffEditorTheme(t),
+				}
+				ds.SetPatch(files[0])
+				editor.DiffView(ds).Style(s.Width(s.Fill))
+				return
+			}
+			ui.Text(patch).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(kit.Color(p.TextMain)), s.Padding(8))
+		})
 	})
 }
 
@@ -950,6 +1029,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 			s.Width(s.Fill),
 			s.Padding(5, 8),
 			s.TextColor(kit.Color(p.TextMain)),
+			kit.FocusRing(t),
 		)
 		if multi {
 			ta := ui.TextArea(valSig).Lines(2, 6).Placeholder(placeholder)
@@ -1019,32 +1099,50 @@ func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string,
 func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 	t := rc.t
 	p := t.Palette
-	r := t.Ruler
 	label := propString(node, "label")
 	variant := propString(node, "variant")
 	bg := kit.Color(p.Surface2)
+	hoverBg := kit.Color(p.Surface3)
+	if p.Raw.IsLight {
+		bg = kit.ElevatedSurface(p)
+		hoverBg = kit.Color(p.Surface1)
+	}
 	fg := kit.Color(p.TextMain)
 	border := kit.Color(p.Outline)
+	focusAttr := kit.FocusRing(t)
 	switch variant {
 	case "primary":
-		bg = kit.AccentFill(p)
-		fg = kit.AccentOnFill(p)
-		border = kit.AccentFill(p)
+		bg = kit.PrimaryFill(p)
+		hoverBg = kit.PrimaryHoverFill(p)
+		fg = kit.PrimaryOnFill(p)
+		border = kit.PrimaryFill(p)
+		focusAttr = kit.FocusRingShadow(t)
 	case "danger":
-		errFG := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface2, theme.MinContrastText)
-		fg = kit.Color(errFG)
-		border = kit.Color(p.StatusError).Alpha(0.55)
+		dangerBg := p.Surface2
+		if p.Raw.IsLight {
+			dangerBg = p.UIElevatedSurface()
+		}
+		dangerFg := p.UIDangerText(dangerBg)
+		bg = kit.Color(dangerBg)
+		hoverBg = kit.Color(p.StatusError).Alpha(0.14)
+		fg = kit.Color(dangerFg)
+		border = kit.Color(dangerFg).Alpha(0.55)
+	}
+	hoverAttrs := []s.Attr{s.Background(hoverBg)}
+	if variant == "primary" {
+		hoverAttrs = append(hoverAttrs, s.BorderColor(hoverBg))
 	}
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
 		openuiSurfaceAttrs(
 			t,
 			bg,
 			border,
-			float32(r.ControlRadius)+2,
+			kit.RadiusSM,
 			s.Align(s.Center),
-			s.Padding(5, 12),
+			s.Padding(5, 11),
 			s.Cursor(s.CursorPointer),
-			kit.FocusRing(t),
+			s.Hover(hoverAttrs...),
+			focusAttr,
 		)...,
 	)
 	btn.OnClick(func() {
@@ -1083,7 +1181,12 @@ func openuiSurfaceAttrs(t kit.Tokens, bg, border s.Color, radius float32, extra 
 }
 
 func openuiCardAttrs(t kit.Tokens, bg s.Color, extra ...s.Attr) []s.Attr {
-	return openuiSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), float32(t.Ruler.ControlRadius), extra...)
+	return openuiSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), kit.RadiusMD, extra...)
+}
+
+func openuiMonoMicroAttrs(t kit.Tokens, text string) s.Attr {
+	clean := strings.NewReplacer("\u00b7", " ", "\u2212", "-", "\u2026", "...", "\u2192", "->").Replace(text)
+	return kit.MonoMicroAttrs(t, clean)
 }
 
 func openuiTextAttrs(t kit.Tokens, color s.Color, extra ...s.Attr) []s.Attr {

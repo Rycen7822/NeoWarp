@@ -220,7 +220,6 @@ func RenderPickerOverlay(
 		return
 	}
 	p := t.Palette
-	r := t.Ruler
 	sel := ui.NewSelector[int](picker.SelectedIndex)
 
 	ui.Show(picker.Open, func() {
@@ -232,21 +231,27 @@ func RenderPickerOverlay(
 		}, func(panel ui.Element) {
 			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().
 				OnPressOutside(func() { picker.Close() }).
-				Style(chatPopoverAttrs(t, 6, 4, s.Radius(10))...)
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 6, 4, 6)).Children(func() {
-				compactText(t, func() string {
+				Style(chatPopoverAttrs(t, 6, 4)...)
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Padding(2, 6, 6, 6),
+				s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				ui.Dynamic(func() {
 					if picker.Mode.Get() == PickerAt {
-						return "Files & folders"
+						kit.MicroLabel(t, "Files & folders")
+						return
 					}
-					return "Commands & skills"
-				}, kit.Color(p.TextSub), s.FontWeight(s.Medium))
+					kit.MicroLabel(t, "Commands & skills")
+				})
 				ui.Spacer()
-				ui.Text("\u2191\u2193 \u00b7 Tab \u00b7 Esc").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 10)),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
-				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+					pickerKeycap(t, "\u2191\u2193")
+					pickerKeycap(t, "Tab")
+					pickerKeycap(t, "Esc")
+				})
 			})
 			ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
@@ -259,7 +264,7 @@ func RenderPickerOverlay(
 							s.Align(s.Center),
 							s.Gap(8),
 							s.Padding(6, 8),
-							s.Radius(float32(r.ControlRadius)+1),
+							s.Radius(kit.RadiusSM),
 							s.Cursor(s.CursorPointer),
 							s.Dynamic(func() s.Attr {
 								if sel.Is(idx) {
@@ -283,9 +288,8 @@ func RenderPickerOverlay(
 						})
 						row.Children(func() {
 							ui.Box().Style(
-								s.Width(3),
+								s.Width(2),
 								s.Height(16),
-								s.Radius(2),
 								s.NoShrink(true),
 								s.Dynamic(func() s.Attr {
 									if sel.Is(idx) {
@@ -313,6 +317,26 @@ func RenderPickerOverlay(
 				})
 			})
 		})
+	})
+}
+
+func pickerKeycap(t kit.Tokens, label string) {
+	p := t.Palette
+	ui.Box().Style(
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Padding(1, 5),
+		s.Radius(kit.RadiusXS),
+		s.Background(kit.Color(p.Surface2)),
+		s.BorderWidth(1),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Text(label).Style(
+			kit.MonoMicroAttrs(t, label),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.NoWrap(true),
+		)
 	})
 }
 

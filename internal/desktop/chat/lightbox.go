@@ -86,7 +86,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					t,
 					kit.Color(p.Raw.Background),
 					kit.Color(p.Outline),
-					12,
+					kit.RadiusLG,
 					s.Width(s.Fill),
 					s.Height(s.Fill),
 					s.Overflow(s.Clip),
@@ -125,7 +125,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					})
 					kit.TabularText(func() string {
 						return fmt.Sprintf("%d%%", int(state.LightboxZoom.Get()*100+0.5))
-					}, compactTextAttrs(t, kit.Color(p.TextMain), s.MinWidth(42), s.TextAlign(s.Center))...)
+					}, kit.MonoMicroAttrs(t, "100%"), s.TextColor(kit.Color(p.TextMain)), s.MinWidth(42), s.TextAlign(s.Center))
 					codeHeaderAction(t, icons.Plus, "Zoom in", "Lightbox zoom in", func() {
 						state.ZoomLightbox(StepLightboxZoom)
 					})
