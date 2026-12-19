@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -393,13 +394,19 @@ func (sh *Shell) clearAllTerminalChatCovers() {
 func (sh *Shell) paneCoverLabel(paneID string) string {
 	if sh.workspace != nil {
 		if cwd := strings.TrimSpace(sh.workspace.PaneCWD(paneID)); cwd != "" {
-			return fmt.Sprintf("Live PTY (%s)", cwd)
+			if base := filepath.Base(cwd); base != "" && base != "." {
+				return base
+			}
+			return cwd
 		}
 	}
 	if cwd := strings.TrimSpace(sh.activeCWD.Peek()); cwd != "" {
-		return fmt.Sprintf("Live PTY (%s)", cwd)
+		if base := filepath.Base(cwd); base != "" && base != "." {
+			return base
+		}
+		return cwd
 	}
-	return "Live PTY " + paneID
+	return paneID
 }
 
 func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.SessionState {
@@ -669,9 +676,76 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				})
 			}
 		},
+		OnQueryPicker: func(mode chatui.PickerMode, query string) []chatui.PickerItem {
+			return sh.queryChatPicker(sess, mode, query)
+		},
 		OnSwitchAgent: handoff,
 		OnHandOff:     handoff,
 	}
+}
+
+func (sh *Shell) queryChatPicker(
+	sess *chatui.SessionState,
+	mode chatui.PickerMode,
+	_ string,
+) []chatui.PickerItem {
+	wsRoot := sh.effectiveChatWorkspaceDir()
+	if sess != nil {
+		if binding, ok := sh.chatSessionBinding(sess.SessionID); ok && strings.TrimSpace(binding.WorkspaceDir) != "" {
+			wsRoot = binding.WorkspaceDir
+		}
+	}
+	switch mode {
+	case chatui.PickerSlash:
+		return buildSlashPickerItems(sess, wsRoot)
+	case chatui.PickerAt:
+		return chatui.ScanWorkspacePickerItems(wsRoot)
+	default:
+		return nil
+	}
+}
+
+func buildSlashPickerItems(sess *chatui.SessionState, wsRoot string) []chatui.PickerItem {
+	agentID := ""
+	if sess != nil {
+		agentID = strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
+	}
+	items := []chatui.PickerItem{
+		{ID: "cmd-compact", Kind: "command", Label: "/compact", Detail: "Summarize conversation context", InsertText: "/compact"},
+		{ID: "cmd-review", Kind: "command", Label: "/review", Detail: "Review workspace changes", InsertText: "/review"},
+		{ID: "cmd-plan", Kind: "command", Label: "/plan", Detail: "Draft an implementation plan", InsertText: "/plan"},
+		{ID: "cmd-status", Kind: "command", Label: "/status", Detail: "Show session status", InsertText: "/status"},
+	}
+	if agentID != "claude" {
+		items = append(items, chatui.PickerItem{
+			ID: "cmd-clear", Kind: "command", Label: "/clear", Detail: "Reset conversation context", InsertText: "/clear",
+		})
+	}
+	skillsDir := filepath.Join(wsRoot, ".agents", "skills")
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		return items
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		name := strings.TrimSpace(ent.Name())
+		if name == "" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(skillsDir, name, "SKILL.md")); err != nil {
+			continue
+		}
+		items = append(items, chatui.PickerItem{
+			ID:         "skill-" + name,
+			Kind:       "skill",
+			Label:      "/" + name,
+			Detail:     "Workspace skill",
+			InsertText: "/" + name,
+		})
+	}
+	return items
 }
 
 func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {

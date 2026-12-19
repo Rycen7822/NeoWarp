@@ -288,13 +288,22 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 		nextAgent := firstNonEmptyString(res.TargetAgent, targetAgent)
 		sh.postChatUI(sess, func() {
 			sess.AgentID.Set(nextAgent)
-			sess.AgentLabel.Set(nextAgent)
+			sess.AgentLabel.Set(chatui.AgentDisplayName(nextAgent))
 			if targetModel != "" {
 				sess.ModelID.Set(targetModel)
 				sess.ModelLabel.Set(targetModel)
+			} else {
+				sess.ModelID.Set("")
+				sess.ModelLabel.Set("Default")
+				sess.Effort.Set("")
 			}
-			sess.Notice.Set(fmt.Sprintf("Handed off to %s", nextAgent))
+			if !strings.EqualFold(sess.ModelsAgent.Peek(), nextAgent) {
+				sess.Models.Set(nil)
+				sess.ModelsAgent.Set("")
+			}
+			sess.Notice.Set(fmt.Sprintf("Handed off to %s", chatui.AgentDisplayName(nextAgent)))
 		})
+		sh.fetchChatModelsAsync(sess, nextAgent, false, false)
 	}()
 }
 

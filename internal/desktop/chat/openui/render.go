@@ -10,6 +10,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -442,7 +443,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		})
 
 	case "Alert":
-		border := p.Raw.Accent
+		border := p.UIAccentFill()
 		switch propString(node, "tone") {
 		case "success":
 			border = p.StatusGreen
@@ -452,7 +453,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 			border = p.StatusError
 		}
 		ui.Column().Role(ui.RoleStatus).Style(
-			openuiSurfaceAttrs(t, kit.Color(p.Surface2), kit.Color(border), float32(r.ControlRadius), s.Width(s.Fill), s.Padding(pad), s.Gap(4))...,
+			openuiSurfaceAttrs(t, kit.Color(p.Surface2), kit.Color(border).Alpha(0.55), 8, s.Width(s.Fill), s.Padding(pad), s.Gap(4))...,
 		).Children(func() {
 			ui.Text(propString(node, "title")).Style(openuiTextAttrs(t, kit.Color(p.TextMain), s.FontWeight(s.Semibold))...)
 			if msg := propString(node, "message"); msg != "" {
@@ -571,10 +572,13 @@ func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool
 	btn := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
 		s.Padding(4, 10),
 		s.Radius(float32(r.ControlRadius)),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
 		s.Cursor(s.CursorPointer),
+		kit.FocusRing(t),
 		s.Dynamic(func() s.Attr {
 			if active() {
-				return s.Of(s.Background(kit.Color(p.Raw.Accent)), s.TextColor(kit.Color(p.AccentText)))
+				return s.Of(s.Background(kit.AccentFill(p)), s.TextColor(kit.AccentOnFill(p)))
 			}
 			return s.Of(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain)))
 		}),
@@ -957,7 +961,8 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 			in.Style(styleAttrs...)
 		}
 		ui.Show(func() bool { return errSig.Get() != "" }, func() {
-			ui.Text(errSig.Get).Style(openuiCompactTextAttrs(t, kit.Color(p.StatusError))...)
+			errFG := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Raw.Background, theme.MinContrastText)
+			ui.Text(errSig.Get).Style(openuiCompactTextAttrs(t, kit.Color(errFG))...)
 		})
 	})
 }
@@ -1017,27 +1022,29 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 	r := t.Ruler
 	label := propString(node, "label")
 	variant := propString(node, "variant")
-	bg := p.Surface2
-	fg := p.TextMain
-	border := p.Outline
+	bg := kit.Color(p.Surface2)
+	fg := kit.Color(p.TextMain)
+	border := kit.Color(p.Outline)
 	switch variant {
 	case "primary":
-		bg = p.Raw.Accent
-		fg = p.AccentText
-		border = p.Raw.Accent
+		bg = kit.AccentFill(p)
+		fg = kit.AccentOnFill(p)
+		border = kit.AccentFill(p)
 	case "danger":
-		fg = p.StatusError
-		border = p.StatusError
+		errFG := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface2, theme.MinContrastText)
+		fg = kit.Color(errFG)
+		border = kit.Color(p.StatusError).Alpha(0.55)
 	}
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
 		openuiSurfaceAttrs(
 			t,
-			kit.Color(bg),
-			kit.Color(border),
-			float32(r.ControlRadius),
+			bg,
+			border,
+			float32(r.ControlRadius)+2,
 			s.Align(s.Center),
 			s.Padding(5, 12),
 			s.Cursor(s.CursorPointer),
+			kit.FocusRing(t),
 		)...,
 	)
 	btn.OnClick(func() {
@@ -1060,7 +1067,7 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 		}, formName, rc.onAction)
 	})
 	btn.Children(func() {
-		rc.reactiveText(node, "label", label, openuiTextAttrs(t, kit.Color(fg), s.FontWeight(s.Medium), s.NoWrap(true))...)
+		rc.reactiveText(node, "label", label, openuiTextAttrs(t, fg, s.FontWeight(s.Medium), s.NoWrap(true))...)
 	})
 }
 

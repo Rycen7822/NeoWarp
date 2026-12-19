@@ -1,6 +1,9 @@
 package chat
 
 import (
+	"io/fs"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -102,7 +105,7 @@ func FilterPickerItems(mode PickerMode, query string, candidates []PickerItem) [
 			prefixHits = append(prefixHits, it)
 			continue
 		}
-		if strings.HasPrefix(lbl, q) {
+		if strings.HasPrefix(lbl, q) || strings.HasPrefix(strings.TrimPrefix(lbl, "/"), q) {
 			prefixHits = append(prefixHits, it)
 		} else if strings.Contains(lbl, q) || strings.Contains(det, q) {
 			subHits = append(subHits, it)
@@ -227,66 +230,163 @@ func RenderPickerOverlay(
 			Offset:     6,
 			MatchWidth: true,
 		}, func(panel ui.Element) {
-			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().Style(
-				chatSurfaceAttrs(
-					t,
-					kit.Color(p.Surface1),
-					kit.Color(p.Outline),
-					float32(r.PanelRadius),
-					s.Padding(float32(r.ControlRadius)),
-					s.MaxHeight(240),
-					s.Overflow(s.Scroll),
-					s.Gap(2),
-				)...,
-			)
-			ui.Dynamic(func() {
-				items := picker.Items.Get()
-				for i, it := range items {
-					idx := i
-					item := it
-					row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Gap(float32(r.PanelRadius)),
-						s.Padding(4, float32(r.PanelRadius)),
-						s.Radius(float32(r.ControlRadius)),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							if sel.Is(idx) {
+			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().
+				OnPressOutside(func() { picker.Close() }).
+				Style(chatPopoverAttrs(t, 6, 4, s.Radius(10))...)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 6, 4, 6)).Children(func() {
+				compactText(t, func() string {
+					if picker.Mode.Get() == PickerAt {
+						return "Files & folders"
+					}
+					return "Commands & skills"
+				}, kit.Color(p.TextSub), s.FontWeight(s.Medium))
+				ui.Spacer()
+				ui.Text("\u2191\u2193 \u00b7 Tab \u00b7 Esc").Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 10)),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.NoWrap(true),
+				)
+			})
+			ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(2)).Children(func() {
+				ui.Dynamic(func() {
+					items := picker.Items.Get()
+					for i, it := range items {
+						idx := i
+						item := it
+						row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
+							s.Width(s.Fill),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Padding(6, 8),
+							s.Radius(float32(r.ControlRadius)+1),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr {
+								if sel.Is(idx) {
+									return s.Of(
+										s.Background(kit.Color(p.Surface2)),
+										s.TextColor(kit.Color(p.TextMain)),
+									)
+								}
 								return s.Of(
-									s.Background(kit.Color(p.Raw.Accent)),
-									s.TextColor(kit.Color(p.AccentText)),
+									s.Background(s.Transparent),
+									s.TextColor(kit.Color(p.TextMain)),
+									s.Hover(s.Background(kit.Color(p.Surface2))),
 								)
-							}
-							return s.Of(
-								s.Background(s.Transparent),
-								s.TextColor(kit.Color(p.TextMain)),
-								s.Hover(s.Background(kit.Color(p.Surface2))),
-							)
-						}),
-					)
-					row.OnClick(func() {
-						picker.Close()
-						if onAccept != nil {
-							onAccept(item)
-						}
-					})
-					row.Children(func() {
-						icons.Render(pickerIconName(item.Kind), 14)
-						ui.Text(item.Label).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontWeight(s.Medium),
-							s.SingleLine(true),
+							}),
 						)
-						if item.Detail != "" {
-							ui.Spacer()
-							compactText(t, item.Detail, kit.Color(p.TextSub), s.SingleLine(true))
-						}
-					})
-				}
+						row.OnClick(func() {
+							picker.Close()
+							if onAccept != nil {
+								onAccept(item)
+							}
+						})
+						row.Children(func() {
+							ui.Box().Style(
+								s.Width(3),
+								s.Height(16),
+								s.Radius(2),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									if sel.Is(idx) {
+										return s.Background(kit.AccentFill(p))
+									}
+									return s.Background(s.Transparent)
+								}),
+							)
+							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+								icons.Render(pickerIconName(item.Kind), 14)
+							})
+							ui.Text(item.Label).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.FontWeight(s.Medium),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.SingleLine(true),
+							)
+							if item.Detail != "" {
+								ui.Spacer()
+								compactText(t, item.Detail, kit.Color(p.TextSub), s.SingleLine(true))
+							}
+						})
+					}
+				})
 			})
 		})
 	})
+}
+
+// ScanWorkspacePickerItems walks root with bounded depth and entry caps to
+// produce @ file and folder completion entries, skipping VCS metadata (.git
+// directories and worktree .git files) and vendor/build directories.
+func ScanWorkspacePickerItems(root string) []PickerItem {
+	cleanRoot := strings.TrimSpace(root)
+	if cleanRoot == "" {
+		return nil
+	}
+	const (
+		maxDepth   = 3
+		maxEntries = 240
+	)
+	skipDirs := map[string]bool{
+		".git": true, ".work": true, "node_modules": true,
+		"third_party": true, "vendor": true, "dist": true, "target": true,
+	}
+	var items []PickerItem
+	_ = filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == cleanRoot {
+			return nil
+		}
+		name := d.Name()
+		if name == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() && (skipDirs[name] || strings.HasPrefix(name, ".")) {
+			return filepath.SkipDir
+		}
+		rel, relErr := filepath.Rel(cleanRoot, path)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		slashRel := filepath.ToSlash(rel)
+		depth := strings.Count(slashRel, "/")
+		if depth >= maxDepth {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		kind := "file"
+		detail := "File"
+		if d.IsDir() {
+			kind = "dir"
+			detail = "Folder"
+		}
+		items = append(items, PickerItem{
+			ID:         kind + ":" + slashRel,
+			Kind:       kind,
+			Label:      slashRel,
+			Detail:     detail,
+			InsertText: "@" + slashRel,
+		})
+		if len(items) >= maxEntries {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	slices.SortFunc(items, func(a, b PickerItem) int {
+		if a.Kind != b.Kind {
+			if a.Kind == "file" {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Label, b.Label)
+	})
+	return items
 }
 
 func pickerIconName(kind string) string {

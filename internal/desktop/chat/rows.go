@@ -42,19 +42,15 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 	ui.Column().Role(ui.RoleGroup).Label("User message "+row.ID).Style(
 		s.Width(s.Fill),
 		s.Align(s.End),
-		s.Padding(6, 0),
+		s.Padding(8, 0),
 		s.Gap(4),
 	).Children(func() {
 		bubble := ui.Column().Style(
-			chatSurfaceAttrs(
-				t,
-				kit.Color(p.Surface2),
-				kit.Color(p.Outline),
-				12,
-				s.MaxWidth(s.Percent(82)),
-				s.Padding(10, 14),
-				s.Gap(float32(r.ControlRadius)),
-			)...,
+			s.Background(kit.Color(p.Surface2)),
+			s.Radius(14),
+			s.MaxWidth(s.Percent(82)),
+			s.Padding(10, 14),
+			s.Gap(float32(r.ControlRadius)),
 		)
 		bubble.Children(func() {
 			ui.Dynamic(func() {
@@ -82,11 +78,14 @@ func renderUserMessageRow(t kit.Tokens, state *SessionState, row *MessageRow) {
 					btn := ui.Row().Role(ui.RoleButton).Label(btnLabel).Focusable().Style(
 						s.Align(s.Center),
 						s.Gap(4),
-						s.Padding(2, 6),
-						s.Radius(float32(r.ControlRadius)),
+						s.Padding(3, 8),
+						s.Radius(float32(r.ControlRadius)+1),
+						s.BorderWidth(1),
+						s.BorderColor(s.Transparent),
 						s.Cursor(s.CursorPointer),
-						s.TextColor(kit.Color(p.Raw.Accent.Solid())),
+						s.TextColor(chatAccentText(p, p.Surface2)),
 						s.Hover(s.Background(kit.Color(p.Surface3))),
+						kit.FocusRing(t),
 					)
 					btn.OnClick(func() {
 						state.HoldPlace()
@@ -126,8 +125,8 @@ func renderAssistantMessageRow(
 
 	ui.Column().Role(ui.RoleGroup).Label("Message "+row.ID).Style(
 		s.Width(s.Fill),
-		s.Padding(6, 0),
-		s.Gap(float32(r.ControlRadius)),
+		s.Padding(8, 0),
+		s.Gap(6),
 	).Children(func() {
 		ui.Dynamic(func() {
 			if foldInfo == nil {
@@ -167,7 +166,7 @@ func renderAssistantMessageRow(
 		}
 
 		ui.Show(func() bool { return row.Metadata.Get() != "" }, func() {
-			compactText(t, row.Metadata.Get, kit.Color(p.TextHint), s.Padding(0, pad/2))
+			compactText(t, row.Metadata.Get, kit.Color(p.TextSub), s.Padding(0, pad/2))
 		})
 
 		ui.Show(func() bool {
@@ -186,7 +185,6 @@ func renderSetDisclosure(
 	panel func(ui.Element),
 ) {
 	p := t.Palette
-	r := t.Ruler
 	open := ui.NewSignal(set.PeekHas(key))
 	ui.Watch(func() bool { return set.Has(key) }, func(v, _ bool) {
 		if open.Peek() != v {
@@ -195,27 +193,30 @@ func renderSetDisclosure(
 	})
 	co := ui.CollapsibleBase(open)
 	co.Trigger.Label(a11yLabel).Style(
-		chatCardAttrs(
-			t,
-			kit.Color(p.Surface1),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(4, float32(r.PanelRadius)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
-		)...,
+		s.Align(s.Center),
+		s.AlignSelf(s.Start),
+		s.Gap(5),
+		s.Padding(4, 8),
+		s.Radius(6),
+		s.Background(s.Transparent),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(kit.Color(p.Surface1)), s.TextColor(kit.Color(p.TextMain))),
+		kit.FocusRing(t),
 	).OnClick(func() {
 		state.HoldPlace()
 		next := !open.Peek()
 		open.Set(next)
 		set.Set(key, next)
 	}).Children(func() {
+		compactText(t, text, kit.Color(p.TextSub))
 		ui.Show(open, func() {
 			icons.Render(icons.ChevronDown, 12)
 		}, func() {
 			icons.Render(icons.ChevronRight, 12)
 		})
-		compactText(t, text, kit.Color(p.TextSub))
 	})
 	if panel != nil {
 		co.Panel(panel)
@@ -237,11 +238,15 @@ func renderGroupedToolRun(
 	actions ChatActions,
 	seg ToolSegment,
 ) {
+	p := t.Palette
 	renderSetDisclosure(t, state, state.ExpandedToolRuns, seg.RunKey, "Tool run "+seg.Summary, seg.Summary, func(panel ui.Element) {
 		panel.Style(
 			s.Width(s.Fill),
-			s.Padding(4, 0, 4, 16),
-			s.Gap(4),
+			s.Margin(2, 0, 2, 10),
+			s.Padding(4, 0, 4, 12),
+			s.BorderWidth(0, 0, 0, 2),
+			s.BorderColor(kit.Color(p.Outline)),
+			s.Gap(6),
 		)
 		for _, blk := range seg.Blocks {
 			renderSingleToolBlock(t, state, actions, blk)
@@ -265,28 +270,41 @@ func renderSingleToolBlock(
 	if headline == "" {
 		headline = verb
 	}
+	statusIcon := icons.Terminal
+	statusColor := kit.Color(p.TextSub)
+	switch blk.Status {
+	case ToolStatusDone:
+		statusIcon = icons.Check
+	case ToolStatusFailed:
+		statusIcon = icons.Error
+		statusColor = chatStatusText(p.StatusError, p.Surface1)
+	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blk.ID).Style(
-		chatCardAttrs(
-			t,
-			kit.Color(p.Surface1),
-			s.Width(s.Fill),
-			s.Padding(6, float32(r.PanelRadius)),
-			s.Gap(4),
-		)...,
+	ui.Column().Role(ui.RoleGroup).Label("Tool block "+blk.ID).Style(
+		s.Width(s.Fill),
+		s.Background(kit.Color(p.Surface1)),
+		s.Radius(8),
+		s.Padding(8, 10),
+		s.Gap(6),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Box().Style(s.TextColor(statusColor), s.NoShrink(true)).Children(func() {
+				icons.Render(statusIcon, 13)
+			})
 			compactText(t, headline, kit.Color(p.TextMain), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			if blk.Path != "" && actions != nil {
 				openBtn := ui.Row().Role(ui.RoleButton).Label("Open "+blk.Path).Focusable().Style(
 					s.Padding(2, 6),
 					s.Radius(float32(r.ControlRadius)),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(kit.Color(p.Surface2))),
+					kit.FocusRing(t),
 				)
 				openBtn.OnClick(func() { actions.OpenFile(blk.Path, blk.Line) })
 				openBtn.Children(func() {
-					compactText(t, blk.Path, kit.Color(p.Raw.Accent.Solid()), s.SingleLine(true))
+					compactText(t, blk.Path, chatAccentText(p, p.Surface1), s.SingleLine(true))
 				})
 			}
 			if blk.Additions > 0 || blk.Deletions > 0 {
@@ -324,7 +342,6 @@ func renderTurnDiffRollup(
 	row *MessageRow,
 ) {
 	p := t.Palette
-	r := t.Ruler
 	sum := row.TurnSummary
 	co := ui.CollapsibleBase(row.DiffOpen)
 
@@ -333,20 +350,31 @@ func renderTurnDiffRollup(
 			t,
 			kit.Color(p.Surface1),
 			s.Width(s.Fill),
+			s.Radius(10),
 			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(6, float32(r.PanelRadius)),
+			s.Gap(8),
+			s.Padding(8, 12),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.Surface2))),
+			kit.FocusRing(t),
 		)...,
 	).OnClick(func() {
 		state.HoldPlace()
 		row.DiffOpen.Set(!row.DiffOpen.Peek())
 	}).Children(func() {
-		icons.Render(icons.GitDiff, 14)
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.GitDiff, 14)
+		})
 		compactText(t, fmt.Sprintf("%s changed", pluralCount(len(sum.Files), "file", "files")), kit.Color(p.TextMain), s.FontWeight(s.Medium))
 		ui.Spacer()
 		kit.DiffStatsBadge(t, sum.TotalAdditions, sum.TotalDeletions)
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			ui.Show(row.DiffOpen, func() {
+				icons.Render(icons.ChevronDown, 12)
+			}, func() {
+				icons.Render(icons.ChevronRight, 12)
+			})
+		})
 	})
 
 	co.Panel(func(panel ui.Element) {
@@ -444,16 +472,18 @@ func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatAct
 		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.StatusError),
+			kit.Color(p.StatusError).Alpha(0.55),
 			10,
 			s.Width(s.Fill),
 			s.Margin(4, 0),
 			s.Padding(10, 12),
-			s.Gap(6),
+			s.Gap(8),
 		)...,
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			icons.Render(icons.Error, 14)
+			ui.Box().Style(s.TextColor(chatStatusText(p.StatusError, p.Surface1)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Error, 14)
+			})
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Error", Tone: kit.BadgeError})
 			ui.Spacer()
 			codeHeaderAction(t, icons.Swap, "Switch CLI / Model", "Switch model from error "+row.ID, func() {
@@ -510,11 +540,13 @@ func renderMessageRowActions(
 func messageIconAction(t kit.Tokens, iconName, tooltip, label string, onClick func()) {
 	p := t.Palette
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(
-		s.Size(24),
+		s.Size(26),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Radius(5),
-		s.TextColor(kit.Color(p.TextHint)),
+		s.Radius(6),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.TextColor(kit.Color(p.TextSub)),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
 		kit.FocusRing(t),

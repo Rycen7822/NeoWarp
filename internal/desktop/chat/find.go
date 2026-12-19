@@ -425,18 +425,58 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 			return false
 		})
 		bar.Children(func() {
-			icons.Render(icons.Search, 14)
-			in := chatTextInput(
-				t,
-				state.Find.Query,
-				"Find in full chat history...",
-				"Find in chat",
-				s.Grow(1),
-				s.MinWidth(140),
-				s.Padding(4, 8),
-			)
-			in.OnChange(func() {
-				StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
+			ui.Row().Style(
+				chatSurfaceAttrs(
+					t,
+					kit.Color(p.Raw.Background),
+					kit.Color(p.Outline),
+					6,
+					s.Grow(1),
+					s.MinWidth(160),
+					s.Height(28),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(0, 8),
+					s.FocusWithin(s.BorderColor(kit.AccentFill(p))),
+				)...,
+			).Children(func() {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Search, 13)
+				})
+				in := ui.TextInput(state.Find.Query).Placeholder("Find in full chat history...")
+				in.Label("Find in chat").FocusRing(false).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Background(s.Transparent),
+					s.BorderWidth(0),
+					s.Padding(0),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+				in.OnChange(func() {
+					StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
+				})
+				in.OnTextKey(func(k ui.TextKey) bool {
+					switch k.Key {
+					case ui.KeyEscape:
+						if k.Mods == 0 {
+							state.CloseFind()
+							return true
+						}
+					case ui.KeyEnter:
+						if k.Mods == 0 || k.Mods == ui.Shift {
+							delta := 1
+							if k.Mods&ui.Shift != 0 {
+								delta = -1
+							}
+							StepFindMatch(state, actions, delta)
+							return true
+						}
+					}
+					return false
+				})
+				in.Focus()
 			})
 
 			kit.TabularText(func() string {
@@ -448,7 +488,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 					return "No matches"
 				}
 				return fmt.Sprintf("%d / %d", res.ActiveIndex+1, res.Total)
-			}, compactTextAttrs(t, kit.Color(p.TextSub))...)
+			}, compactTextAttrs(t, kit.Color(p.TextSub), s.MinWidth(52), s.TextAlign(s.End))...)
 
 			codeHeaderAction(t, icons.ChevronUp, "Prev", "Previous match", func() {
 				StepFindMatch(state, actions, -1)

@@ -792,6 +792,8 @@ type SessionState struct {
 	ModelsLoading    *ui.Signal[bool]
 	ModelsError      *ui.Signal[string]
 	ModelPickerOpen  *ui.Signal[bool]
+	PermPickerOpen   *ui.Signal[bool]
+	SettingsOpen     *ui.Signal[bool]
 	Notice           *ui.Signal[string]
 	Outline          *ui.Signal[[]OutlineEntry]
 	ActiveOutlineID  *ui.Signal[string]
@@ -866,6 +868,8 @@ func NewSessionState(sessionID, title string) *SessionState {
 		ModelsLoading:    ui.NewSignal(false),
 		ModelsError:      ui.NewSignal(""),
 		ModelPickerOpen:  ui.NewSignal(false),
+		PermPickerOpen:   ui.NewSignal(false),
+		SettingsOpen:     ui.NewSignal(false),
 		Notice:           ui.NewSignal(""),
 		Outline:          ui.NewSignalFunc[[]OutlineEntry](nil, nil),
 		ActiveOutlineID:  ui.NewSignal(""),
@@ -876,6 +880,20 @@ func NewSessionState(sessionID, title string) *SessionState {
 		Find:             NewFindState(),
 		rowByID:          make(map[string]*MessageRow),
 	}
+}
+
+func (s *SessionState) ClosePopovers() bool {
+	if s == nil {
+		return false
+	}
+	closed := false
+	for _, sig := range []*ui.Signal[bool]{s.ModelPickerOpen, s.PermPickerOpen, s.SettingsOpen} {
+		if sig != nil && sig.Peek() {
+			sig.Set(false)
+			closed = true
+		}
+	}
+	return closed
 }
 
 // BindContext installs an independent mount-binding pointer for c and returns

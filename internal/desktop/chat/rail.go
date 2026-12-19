@@ -282,16 +282,16 @@ func RenderMessageRail(
 						ent := entries[idx]
 						isActive := idx == curIdx
 						w := float32(10)
-						bg := p.Outline
+						bg := kit.Color(p.Outline)
 						if isActive {
 							w = 16
-							bg = p.Raw.Accent
+							bg = kit.AccentFill(p)
 						}
 						tick := ui.Box().Role(ui.RoleButton).Label("Rail tick "+ent.MessageID).Style(
 							s.Width(w),
-							s.Height(4),
-							s.Radius(2),
-							s.Background(kit.Color(bg)),
+							s.Height(3),
+							s.Radius(1.5),
+							s.Background(bg),
 							s.Cursor(s.CursorPointer),
 						)
 						tickIdx := idx
@@ -327,9 +327,9 @@ func RenderMessageRail(
 
 			ui.Show(previewOpen, func() {
 				ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
-					panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().Style(
-						chatPopoverAttrs(t, 8, 4, s.MaxWidth(240))...,
-					)
+					panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().
+						OnPressOutside(func() { previewOpen.Set(false) }).
+						Style(chatPopoverAttrs(t, 8, 4, s.MaxWidth(240), s.Radius(10))...)
 					ui.Dynamic(func() {
 						entries := outline.Get()
 						if len(entries) == 0 {
@@ -337,7 +337,7 @@ func RenderMessageRail(
 						}
 						idx := min(max(focusedIdx.Get(), 0), len(entries)-1)
 						ent := entries[idx]
-						compactText(t, fmt.Sprintf("%d / %d", idx+1, len(entries)), kit.Color(p.TextHint))
+						compactText(t, fmt.Sprintf("%d / %d", idx+1, len(entries)), kit.Color(p.TextSub))
 						ui.Text(ent.Title).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontWeight(s.Medium),
@@ -349,14 +349,16 @@ func RenderMessageRail(
 
 			ui.Show(jumpListOpen, func() {
 				ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
-					panel.Role(ui.RoleDialog).Label("Rail jump list").OnKey(func(ev ui.KeyEvent) bool {
-						if ev.Key == ui.KeyEscape {
-							jumpListOpen.Set(false)
-							return true
-						}
-						return false
-					}).Style(
-						chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300))...,
+					panel.Role(ui.RoleDialog).Label("Rail jump list").
+						OnPressOutside(func() { jumpListOpen.Set(false) }).
+						OnKey(func(ev ui.KeyEvent) bool {
+							if ev.Key == ui.KeyEscape {
+								jumpListOpen.Set(false)
+								return true
+							}
+							return false
+						}).Style(
+						chatPopoverAttrs(t, 8, 6, s.Width(280), s.MaxHeight(300), s.Radius(10))...,
 					)
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 						chatTextInput(t, searchQuery, "Filter messages...", "Filter rail messages", s.Grow(1), s.Padding(4, 6))
@@ -389,7 +391,7 @@ func RenderMessageRail(
 									jumpTo(ent)
 								})
 								btn.Children(func() {
-									kit.TabularText(fmt.Sprintf("#%d", i+1), compactTextAttrs(t, kit.Color(p.TextHint))...)
+									kit.TabularText(fmt.Sprintf("#%d", i+1), compactTextAttrs(t, kit.Color(p.TextSub))...)
 									compactText(t, ent.Title, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 								})
 							}

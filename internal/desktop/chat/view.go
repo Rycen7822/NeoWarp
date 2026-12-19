@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -66,7 +67,7 @@ func ChatView(props ChatViewProps) ui.Element {
 		s.Overflow(s.Clip),
 		s.Dynamic(func() s.Attr {
 			if dragOver.Get() {
-				return s.Of(s.BorderWidth(2), s.BorderColor(kit.Color(p.Raw.Accent)))
+				return s.Of(s.BorderWidth(2), s.BorderColor(kit.AccentFill(p)))
 			}
 			return s.Of()
 		}),
@@ -93,6 +94,15 @@ func ChatView(props ChatViewProps) ui.Element {
 		return rootSize.Get().Width
 	})
 	root.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+			if state.ClosePopovers() {
+				return true
+			}
+			if state.Find != nil && state.Find.Open.Peek() {
+				state.CloseFind()
+				return true
+			}
+		}
 		if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 && ev.Key == ui.KeyF {
 			state.ToggleFind(true)
 			return true
@@ -179,7 +189,10 @@ func ChatView(props ChatViewProps) ui.Element {
 func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, onClose func()) {
 	p := t.Palette
 	r := t.Ruler
-	settingsOpen := ui.NewSignal(false)
+	settingsOpen := state.SettingsOpen
+	if settingsOpen == nil {
+		settingsOpen = ui.NewSignal(false)
+	}
 
 	ui.Row().Role(ui.RoleRegion).Label("Chat header").Style(
 		headerBarAttrs(
@@ -192,47 +205,50 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 			s.Padding(0, 12),
 		)...,
 	).Children(func() {
-		ui.Dynamic(func() {
-			botName := strings.TrimSpace(state.BotHomeName.Get())
-			title := strings.TrimSpace(state.Title.Get())
-			curAgent := effectiveAgentID(state.AgentID.Get())
-			icons.Render(agentIconName(curAgent), 15)
-			heading := title
-			if botName != "" {
-				heading = botName
-			}
-			if heading == "" {
-				heading = "Chat"
-			}
-			ui.Text(heading).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.SingleLine(true),
-			)
-			if summary := strings.TrimSpace(state.BotHomeSummary.Get()); summary != "" {
-				compactText(t, summary, kit.Color(p.TextSub), s.SingleLine(true))
-			}
-			agentPill := ui.Row().Role(ui.RoleButton).Label("Active agent " + curAgent).Focusable().Style(
-				chatCardAttrs(
-					t,
-					kit.Color(p.Surface2),
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Dynamic(func() {
+				botName := strings.TrimSpace(state.BotHomeName.Get())
+				title := strings.TrimSpace(state.Title.Get())
+				curAgent := effectiveAgentID(state.AgentID.Get())
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(agentIconName(curAgent), 15)
+				})
+				heading := title
+				if botName != "" {
+					heading = botName
+				}
+				if heading == "" {
+					heading = "Chat"
+				}
+				ui.Text(heading).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
+				if summary := strings.TrimSpace(state.BotHomeSummary.Get()); summary != "" {
+					compactText(t, summary, kit.Color(p.TextSub), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+				}
+				agentPill := ui.Row().Role(ui.RoleButton).Label("Active agent "+curAgent).Focusable().Style(
 					s.Align(s.Center),
+					s.NoShrink(true),
 					s.Gap(4),
-					s.Padding(2, 7),
-					s.Radius(10),
+					s.Padding(3, 8),
+					s.Radius(8),
+					s.Background(kit.Color(p.TextMain).Alpha(0.06)),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface3))),
-				)...,
-			)
-			agentPill.OnClick(func() { openModelPicker(state, actions) })
-			agentPill.Children(func() {
-				compactText(t, AgentDisplayName(curAgent), kit.Color(p.TextSub), s.NoWrap(true))
-				icons.Render(icons.ChevronDown, 10)
+					s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.10)), s.TextColor(kit.Color(p.TextMain))),
+				)
+				agentPill.OnClick(func() { openModelPicker(state, actions) })
+				agentPill.Children(func() {
+					compactText(t, AgentDisplayName(curAgent), kit.Color(p.TextSub), s.NoWrap(true))
+					icons.Render(icons.ChevronDown, 10)
+				})
 			})
 		})
-
-		ui.Spacer()
 
 		codeHeaderAction(t, icons.Search, "Find", "Toggle find in chat", func() {
 			state.ToggleFind(!state.Find.Open.Peek())
@@ -251,34 +267,37 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 		}
 
 		gearBtn := ghostActionButton(t, "Chat settings", func() {
-			settingsOpen.Set(!settingsOpen.Peek())
+			wasOpen := settingsOpen.Peek()
+			state.ClosePopovers()
+			settingsOpen.Set(!wasOpen)
 		}, func() {
 			icons.Render(icons.Settings, 14)
-		}, s.Padding(4, 6), s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))))
+		}, s.Size(26), s.Justify(s.Center), s.Padding(0))
 
-		ui.Show(settingsOpen, func() {
-			ui.AttachTo(gearBtn, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4}, func(panel ui.Element) {
-				panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 8, s.MinWidth(220))...)
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-					compactText(t, "Font scale", kit.Color(p.TextSub))
-					ui.Spacer()
-					adjustScale := func(next int) {
-						clamped := ClampFontScale(next)
-						state.FontScale.Set(clamped)
-						if actions != nil {
-							actions.UpdateSettings(clamped, state.ContentWidth.Peek())
-						}
+		ui.PopoverBase(gearBtn, settingsOpen, func(panel ui.Element) {
+			panel.KeepFocus().Style(chatPopoverAttrs(t, 10, 8, s.MinWidth(252), s.Radius(10))...)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+				compactText(t, "Font scale", kit.Color(p.TextSub))
+				ui.Spacer()
+				adjustScale := func(next int) {
+					clamped := ClampFontScale(next)
+					state.FontScale.Set(clamped)
+					if actions != nil {
+						actions.UpdateSettings(clamped, state.ContentWidth.Peek())
 					}
-					codeHeaderAction(t, icons.Minus, "", "Decrease font scale", func() {
-						adjustScale(state.FontScale.Peek() - 5)
-					})
-					kit.TabularText(func() string {
-						return fmt.Sprintf("%d%%", state.FontScale.Get())
-					}, compactTextAttrs(t, kit.Color(p.TextMain))...)
-					codeHeaderAction(t, icons.Plus, "", "Increase font scale", func() {
-						adjustScale(state.FontScale.Peek() + 5)
-					})
+				}
+				codeHeaderAction(t, icons.Minus, "", "Decrease font scale", func() {
+					adjustScale(state.FontScale.Peek() - 5)
 				})
+				kit.TabularText(func() string {
+					return fmt.Sprintf("%d%%", state.FontScale.Get())
+				}, compactTextAttrs(t, kit.Color(p.TextMain), s.MinWidth(38), s.TextAlign(s.Center))...)
+				codeHeaderAction(t, icons.Plus, "", "Increase font scale", func() {
+					adjustScale(state.FontScale.Peek() + 5)
+				})
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				compactText(t, "Width", kit.Color(p.TextSub))
 				ui.Dynamic(func() {
 					curW := state.ContentWidth.Get()
 					kit.SegmentedControl(kit.SegmentedProps{
@@ -301,20 +320,20 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 						},
 					})
 				})
-				if actions != nil {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kit.Color(p.Outline)))
-					popoverMenuRow(t, "Hand off to agent", "Hand off to next CLI", func() {
-						settingsOpen.Set(false)
-						actions.HandOff()
-					})
-				}
 			})
-		})
+			if actions != nil {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kit.Color(p.Outline)))
+				popoverMenuRow(t, icons.Swap, "Hand off to agent", "Hand off to next CLI", func() {
+					settingsOpen.Set(false)
+					actions.HandOff()
+				})
+			}
+		}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 
 		if onClose != nil {
 			ghostActionButton(t, "Close panel", onClose, func() {
 				icons.Render(icons.Close, 13)
-			}, s.Padding(4, 6), s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))))
+			}, s.Size(26), s.Justify(s.Center), s.Padding(0))
 		}
 	})
 }
@@ -348,14 +367,16 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 			headerBarAttrs(
 				t,
 				kit.Color(p.Surface2),
-				kit.Color(p.StatusWarning),
+				kit.Color(p.StatusWarning).Alpha(0.55),
 				s.NoShrink(true),
 				s.Padding(6, pad*2),
 				s.Gap(6),
 			)...,
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				icons.Render(icons.Refresh, 14)
+				ui.Box().Style(s.TextColor(chatStatusText(p.StatusWarning, p.Surface2)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Refresh, 14)
+				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					compactText(
 						t,
@@ -436,8 +457,24 @@ func chatCardAttrs(t kit.Tokens, bg s.Color, extra ...s.Attr) []s.Attr {
 	return chatSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), float32(t.Ruler.ControlRadius), extra...)
 }
 
+func chatPopoverBG(p theme.DerivedPalette) s.Color {
+	if p.Raw.IsLight {
+		return kit.Color(p.Raw.Background)
+	}
+	return kit.Color(p.Surface1)
+}
+
+func chatAccentText(p theme.DerivedPalette, bg theme.RGBA) s.Color {
+	return kit.Color(theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), bg, theme.MinContrastText))
+}
+
+func chatStatusText(fg, bg theme.RGBA) s.Color {
+	return kit.Color(theme.ForegroundColorWithMinimumContrast(fg, bg, theme.MinContrastText))
+}
+
 func chatPopoverAttrs(t kit.Tokens, pad, gap float32, extra ...s.Attr) []s.Attr {
-	return chatCardAttrs(t, kit.Color(t.Palette.Surface1), append([]s.Attr{s.Padding(pad), s.Gap(gap)}, extra...)...)
+	base := []s.Attr{s.Padding(pad), s.Gap(gap), kit.PopoverShadow(t.Palette)}
+	return chatCardAttrs(t, chatPopoverBG(t.Palette), append(base, extra...)...)
 }
 
 func headerBarAttrs(t kit.Tokens, bg, border s.Color, extra ...s.Attr) []s.Attr {

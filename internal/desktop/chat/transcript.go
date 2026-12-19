@@ -129,7 +129,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					s.Grow(1),
 					s.MinHeight(0),
 					s.Justify(s.End),
-					s.Gap(6),
+					s.Gap(8),
 				)
 			list.TrackScroll(state.Scroll)
 			state.listRef.Store(list)
@@ -156,27 +156,35 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				return ShouldShowJumpToLatest(list.AtEnd(), state.Scroll.Y(), state.Scroll.MaxY())
 			})
 			ui.Show(showJump, func() {
+				jumpBG := kit.Color(p.Surface2)
+				if p.Raw.IsLight {
+					jumpBG = kit.Color(p.Raw.Background)
+				}
 				jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Focusable().Style(
 					chatSurfaceAttrs(
 						t,
-						kit.Color(p.Surface2),
+						jumpBG,
 						kit.Color(p.Outline),
-						14,
+						16,
 						s.Position(s.Absolute),
 						s.Bottom(12),
 						s.Right(16),
 						s.ZIndex(5),
 						s.Align(s.Center),
-						s.Gap(4),
-						s.Padding(6, 10),
+						s.Gap(5),
+						s.Padding(6, 12),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(kit.Color(p.Surface3))),
+						kit.PopoverShadow(p),
+						kit.FocusRing(t),
 					)...,
 				)
 				jumpBtn.OnClick(func() { list.ScrollToEnd() })
 				jumpBtn.Children(func() {
 					compactText(t, "Jump to latest", kit.Color(p.TextMain), s.FontWeight(s.Medium))
-					icons.Render(icons.ChevronDown, 12)
+					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+						icons.Render(icons.ChevronDown, 12)
+					})
 				})
 			})
 		})
@@ -195,13 +203,13 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 		s.Left(0),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Padding(24),
+		s.Padding(24, 24, 48, 24),
 	).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.MaxWidth(420),
 			s.Align(s.Center),
-			s.Gap(10),
+			s.Gap(14),
 		).Children(func() {
 			ui.Dynamic(func() {
 				curAgent := effectiveAgentID(state.AgentID.Get())
@@ -213,37 +221,37 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 					heading = "New Chat"
 				}
 				ui.Box().Style(
-					s.Size(44),
-					s.Radius(12),
+					s.Size(48),
+					s.Radius(14),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(1),
-					s.BorderColor(kit.Color(p.Outline)),
 					s.TextColor(kit.Color(p.TextMain)),
 				).Children(func() {
-					icons.Render(agentIconName(curAgent), 20)
+					icons.Render(agentIconName(curAgent), 22)
 				})
-				ui.Text(heading).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(t.UIFont.Size+4),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				modelLbl := strings.TrimSpace(state.ModelLabel.Get())
-				if modelLbl == "" {
-					modelLbl = "Default"
-				}
-				sub := AgentDisplayName(curAgent) + " \u00b7 " + modelLbl
-				errTxt := strings.TrimSpace(state.ModelsError.Get())
-				if state.ModelsLoading.Get() {
-					sub = "Loading " + AgentDisplayName(curAgent) + " models..."
-				} else if errTxt != "" {
-					sub = AgentDisplayName(curAgent) + " CLI not found on PATH"
-				}
-				compactText(t, sub, kit.Color(p.TextSub))
+				ui.Column().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Text(heading).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(t.UIFont.Size+5),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+					modelLbl := strings.TrimSpace(state.ModelLabel.Get())
+					if modelLbl == "" {
+						modelLbl = "Default"
+					}
+					sub := AgentDisplayName(curAgent) + " \u00b7 " + modelLbl
+					errTxt := strings.TrimSpace(state.ModelsError.Get())
+					if state.ModelsLoading.Get() {
+						sub = "Loading " + AgentDisplayName(curAgent) + " models..."
+					} else if errTxt != "" {
+						sub = AgentDisplayName(curAgent) + " CLI not found on PATH"
+					}
+					compactText(t, sub, kit.Color(p.TextSub))
+				})
 
-				if errTxt != "" {
+				if strings.TrimSpace(state.ModelsError.Get()) != "" {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
 						Text:    "Switch CLI or model",
@@ -259,7 +267,7 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 			compactText(
 				t,
 				"Enter to send \u00b7 @ files \u00b7 / commands",
-				kit.Color(p.TextHint),
+				kit.Color(p.TextSub),
 			)
 		})
 	})

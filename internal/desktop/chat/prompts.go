@@ -360,11 +360,12 @@ func RenderPromptCard(
 		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.Raw.Accent),
-			pad,
+			kit.AccentFill(p),
+			10,
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Overflow(s.Clip),
+			kit.PopoverShadow(p),
 		)...,
 	)
 	card.OnKey(func(k ui.KeyEvent) bool {
@@ -557,25 +558,26 @@ func renderQuestionWizardBody(
 			}
 			chosen := slices.Contains(selList, optID)
 			isFocused := focused == optIdx
-			rowBg := p.Surface2
+			rowBg := kit.Color(p.Surface2)
 			if chosen {
-				rowBg = p.AccentOverlay
+				rowBg = kit.AccentFill(p).Alpha(0.14)
 			}
-			border := p.Outline
+			border := kit.Color(p.Outline)
 			if isFocused || chosen {
-				border = p.Raw.Accent
+				border = kit.AccentFill(p)
 			}
 			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(
 				chatSurfaceAttrs(
 					t,
-					kit.Color(rowBg),
-					kit.Color(border),
-					float32(r.ControlRadius),
+					rowBg,
+					border,
+					float32(r.ControlRadius)+2,
 					s.Width(s.Fill),
 					s.Align(s.Center),
 					s.Gap(float32(r.ControlRadius)),
 					s.Padding(6, float32(r.PanelRadius)),
 					s.Cursor(s.CursorPointer),
+					kit.FocusRing(t),
 				)...,
 			)
 			optRow.OnClick(func() { cs.PickOption(optIdx) })
@@ -678,15 +680,13 @@ func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 	}
 	p := t.Palette
 	r := t.Ruler
-	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt " + receipt.ID).Style(
-		chatCardAttrs(
-			t,
-			kit.Color(p.Surface1),
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(float32(r.ControlRadius)),
-			s.Padding(6, float32(r.PanelRadius)),
-		)...,
+	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt "+receipt.ID).Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(float32(r.ControlRadius)),
+		s.Padding(7, float32(r.PanelRadius)+2),
+		s.Radius(8),
+		s.Background(kit.Color(p.Surface1)),
 	).Children(func() {
 		icons.Render(icons.Check, 14)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {

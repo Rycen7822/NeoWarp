@@ -224,23 +224,21 @@ func RenderDock(
 
 func renderNoticeBanner(t kit.Tokens, state *SessionState) {
 	p := t.Palette
-	r := t.Ruler
 	ui.Dynamic(func() {
 		msg := strings.TrimSpace(state.Notice.Get())
 		if msg == "" {
 			return
 		}
 		ui.Row().Role(ui.RoleStatus).Label("Chat notice").Style(
-			chatCardAttrs(
-				t,
-				kit.Color(p.Surface1),
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(5, float32(r.PanelRadius)+2),
-			)...,
+			s.AlignSelf(s.Center),
+			s.MaxWidth(s.Percent(100)),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(3, 4, 3, 12),
+			s.Radius(14),
+			s.Background(kit.Color(p.TextMain).Alpha(0.05)),
 		).Children(func() {
-			compactText(t, msg, kit.Color(p.TextSub), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			compactText(t, msg, kit.Color(p.TextSub), s.Shrink(1), s.MinWidth(0), s.SingleLine(true))
 			codeHeaderAction(t, icons.Close, "", "Dismiss notice", func() {
 				state.Notice.Set("")
 			})
@@ -265,8 +263,8 @@ func renderUsageLimitDock(t kit.Tokens, state *SessionState, actions ChatActions
 			chatSurfaceAttrs(
 				t,
 				kit.Color(p.Surface1),
-				kit.Color(p.StatusWarning),
-				float32(r.ControlRadius),
+				kit.Color(p.StatusWarning).Alpha(0.55),
+				8,
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(8),
@@ -313,14 +311,12 @@ func renderComposerTrays(
 			return
 		}
 		ui.Row().Role(ui.RoleStatus).Label("Thread goal banner").Style(
-			chatCardAttrs(
-				t,
-				kit.Color(p.Surface1),
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(4, float32(r.PanelRadius)),
-			)...,
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(5, float32(r.PanelRadius)+2),
+			s.Radius(8),
+			s.Background(kit.Color(p.Surface1)),
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Goal", Tone: kit.BadgeAccent})
 			compactText(t, goal, kit.Color(p.TextMain), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
@@ -346,15 +342,14 @@ func renderComposerTrays(
 		}
 		co := ui.CollapsibleBase(planOpen)
 		co.Trigger.Label("Plan progress").Style(
-			chatCardAttrs(
-				t,
-				kit.Color(p.Surface1),
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(4, float32(r.PanelRadius)),
-				s.Cursor(s.CursorPointer),
-			)...,
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(5, float32(r.PanelRadius)+2),
+			s.Radius(8),
+			s.Background(kit.Color(p.Surface1)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
 		).Children(func() {
 			ui.Show(planOpen, func() { icons.Render(icons.ChevronDown, 12) }, func() { icons.Render(icons.ChevronRight, 12) })
 			compactText(t, fmt.Sprintf("Plan (%d/%d)", doneCount, len(steps)), kit.Color(p.TextMain), s.FontWeight(s.Medium))
@@ -479,7 +474,7 @@ func renderQueueTray(
 							s.Background(kit.Color(p.Raw.Background)),
 							s.TextColor(kit.Color(p.TextMain)),
 							s.BorderWidth(1),
-							s.BorderColor(kit.Color(p.Raw.Accent)),
+							s.BorderColor(kit.AccentFill(p)),
 							s.Radius(float32(r.ControlRadius)),
 						)
 						ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
@@ -585,11 +580,12 @@ func renderComposerCard(
 			t,
 			kit.Color(p.Surface1),
 			kit.Color(p.Outline),
-			12,
+			14,
 			s.Width(s.Fill),
 			s.NoShrink(true),
-			s.Padding(10, 12),
-			s.Gap(8),
+			s.Padding(12, 14, 10, 14),
+			s.Gap(10),
+			s.FocusWithin(s.BorderColor(kit.AccentFill(p).Alpha(0.70))),
 		)...,
 	)
 
@@ -616,6 +612,7 @@ func renderComposerCard(
 			FastMode:       state.FastMode.Peek(),
 			PlanMode:       state.PlanMode.Peek(),
 		}
+		state.ClosePopovers()
 		state.Draft.Set("")
 		state.ClearAttachments()
 		state.ReplyTarget.Set(nil)
@@ -634,7 +631,7 @@ func renderComposerCard(
 		ta = ui.TextAreaBuffer(state.Draft).
 			Lines(1, 8).
 			Placeholder("Message agent... (@ files, / commands)")
-		ta.Label("Message input")
+		ta.Label("Message input").FocusRing(false)
 		ta.TextRanges(func() []ui.TextRange {
 			_ = state.Draft.Edits()
 			return ComputeComposerPillRanges(state.Draft.String(), t)
@@ -646,6 +643,15 @@ func renderComposerCard(
 		var recalledVersion uint64
 		watchMounted := false
 		ta.OnTextKey(func(k ui.TextKey) bool {
+			if k.Mods == 0 && k.Key == ui.KeyEscape && (state.Picker == nil || !state.Picker.Open.Peek()) {
+				if state.ClosePopovers() {
+					return true
+				}
+				if state.Find != nil && state.Find.Open.Peek() {
+					state.CloseFind()
+					return true
+				}
+			}
 			a, b := ta.TextSelection()
 			lo, hi := min(a, b), max(a, b)
 			res := HandleComposerKey(
@@ -790,7 +796,7 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 				if snippet != "" {
 					text += " \u00b7 " + snippet
 				}
-				compactText(t, text, kit.Color(p.TextHint), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				compactText(t, text, kit.Color(p.TextSub), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			} else {
 				compactText(t, snippet, kit.Color(p.TextSub), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			}
@@ -818,14 +824,12 @@ func renderSelectionQuoteChip(t kit.Tokens, state *SessionState) {
 			}
 		}
 		ui.Row().Role(ui.RoleGroup).Label("Selection quote").Style(
-			chatCardAttrs(
-				t,
-				kit.Color(p.Surface2),
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(4, float32(r.PanelRadius)),
-			)...,
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(5, float32(r.PanelRadius)),
+			s.Radius(8),
+			s.Background(kit.Color(p.Surface2)),
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: loc, Tone: kit.BadgeAccent})
 			ui.Text(firstSnippetLines(q.Text, 1)).Style(
@@ -859,13 +863,11 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 				att := a
 				num := i + 1
 				chip := ui.Row().Style(
-					chatCardAttrs(
-						t,
-						kit.Color(p.Surface2),
-						s.Align(s.Center),
-						s.Gap(4),
-						s.Padding(4, 6),
-					)...,
+					s.Align(s.Center),
+					s.Gap(4),
+					s.Padding(4, 6),
+					s.Radius(8),
+					s.Background(kit.Color(p.Surface2)),
 				)
 				chip.Children(func() {
 					if att.Thumb != nil || strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
@@ -906,7 +908,7 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 }
 
 func agentIconName(agentID string) string {
-	switch strings.ToLower(strings.TrimSpace(agentID)) {
+	switch effectiveAgentID(agentID) {
 	case "codex":
 		return icons.ProviderCodex
 	case "pi":
@@ -918,39 +920,48 @@ func agentIconName(agentID string) string {
 	}
 }
 
-func toolbarMenuButton(t kit.Tokens, label string, onClick func(), content func()) ui.Element {
+func toolbarMenuButton(t kit.Tokens, label string, onClick func(), content func(), extra ...s.Attr) ui.Element {
 	p := t.Palette
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
-		chatCardAttrs(
-			t,
-			kit.Color(p.Surface2),
-			s.Align(s.Center),
-			s.Gap(5),
-			s.Padding(4, 9),
-			s.Radius(7),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
-		)...,
+	attrs := make([]s.Attr, 0, 11+len(extra))
+	attrs = append(attrs,
+		s.Align(s.Center),
+		s.Height(28),
+		s.Gap(5),
+		s.Padding(0, 8),
+		s.Radius(7),
+		s.Background(s.Transparent),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		kit.FocusRing(t),
 	)
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(append(attrs, extra...)...)
 	btn.OnClick(onClick)
 	btn.Children(content)
 	return btn
 }
 
-func popoverMenuRow(t kit.Tokens, a11yLabel, text string, onClick func()) {
+func popoverMenuRow(t kit.Tokens, iconName, a11yLabel, text string, onClick func()) {
 	p := t.Palette
 	r := t.Ruler
 	row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(5, 8),
-		s.Radius(float32(r.ControlRadius)),
+		s.Gap(8),
+		s.Padding(6, 8),
+		s.Radius(float32(r.ControlRadius)+1),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.Surface2))),
 	)
 	row.OnClick(onClick)
 	row.Children(func() {
+		if iconName != "" {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, 13)
+			})
+		}
 		compactText(t, text, kit.Color(p.TextMain))
 	})
 }
@@ -965,7 +976,7 @@ func modelOptionRow(
 	r := t.Ruler
 	bg := s.Transparent
 	if selected {
-		bg = kit.Color(p.AccentOverlay)
+		bg = kit.Color(p.Surface2)
 	}
 	row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(
 		s.Width(s.Fill),
@@ -974,10 +985,10 @@ func modelOptionRow(
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(6, 8),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(float32(r.ControlRadius)+1),
 		s.Background(bg),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Hover(s.Background(kit.Color(p.Surface3))),
 	)
 	row.OnClick(onClick)
 	row.Children(func() {
@@ -991,15 +1002,34 @@ func modelOptionRow(
 				ui.Text(subtitle).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 10)),
-					s.TextColor(kit.Color(p.TextHint)),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 				)
 			}
 		})
 		if selected {
-			icons.Render(icons.Check, 13)
+			ui.Box().Style(s.TextColor(kit.AccentFill(p)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Check, 13)
+			})
 		}
 	})
+}
+
+func formatChatEffortLabel(ef string) string {
+	switch strings.ToLower(strings.TrimSpace(ef)) {
+	case "low":
+		return "Low"
+	case "medium":
+		return "Medium"
+	case "high":
+		return "High"
+	case "xhigh":
+		return "XHigh"
+	case "max":
+		return "Max"
+	default:
+		return ef
+	}
 }
 
 func effectiveAgentID(raw string) string {
@@ -1024,6 +1054,7 @@ func selectChatAgent(state *SessionState, actions ChatActions, agentID string) {
 }
 
 func openModelPicker(state *SessionState, actions ChatActions) {
+	state.ClosePopovers()
 	if state.ModelPickerOpen != nil {
 		state.ModelPickerOpen.Set(true)
 	}
@@ -1044,52 +1075,86 @@ func renderComposerToolbar(
 ) {
 	p := t.Palette
 	r := t.Ruler
-	permOpen := ui.NewSignal(false)
+	permOpen := state.PermPickerOpen
+	if permOpen == nil {
+		permOpen = ui.NewSignal(false)
+	}
 	modelFilter := ui.NewSignal("")
 	modelOpen := state.ModelPickerOpen
 	if modelOpen == nil {
 		modelOpen = ui.NewSignal(false)
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 		if actions != nil {
 			toolbarMenuButton(t, "Attach files", func() {
+				state.ClosePopovers()
 				actions.PickAttachments()
 			}, func() {
-				icons.Render(icons.Plus, 13)
-			}).Style(s.NoShrink(true))
+				icons.Render(icons.Plus, 14)
+			}, s.Size(28), s.Justify(s.Center), s.Padding(0), s.NoShrink(true))
 		}
 
 		permBtn := toolbarMenuButton(t, "Permission mode picker", func() {
-			modelOpen.Set(false)
-			permOpen.Set(!permOpen.Peek())
+			wasOpen := permOpen.Peek()
+			state.ClosePopovers()
+			permOpen.Set(!wasOpen)
 		}, func() {
 			compactText(t, func() string {
 				return PermissionLabel(state.PermissionMode.Get())
 			}, kit.Color(p.TextMain), s.NoWrap(true))
-			icons.Render(icons.ChevronDown, 12)
-		})
-		permBtn.Style(s.NoShrink(true))
-		ui.Show(permOpen, func() {
-			ui.AttachTo(permBtn, ui.Placement{Side: ui.SideTop, Offset: 6}, func(panel ui.Element) {
-				panel.KeepFocus().Style(chatPopoverAttrs(t, 6, 2, s.MinWidth(160), s.Radius(10))...)
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.ChevronDown, 12)
+			})
+		}, s.NoShrink(true))
+		ui.PopoverBase(permBtn, permOpen, func(panel ui.Element) {
+			panel.KeepFocus().Style(chatPopoverAttrs(t, 6, 2, s.MinWidth(176), s.Radius(10))...)
+			ui.Dynamic(func() {
+				curMode := state.PermissionMode.Get()
 				for _, m := range AllPermissionModes() {
 					mode := m
-					popoverMenuRow(t, "Permission "+string(mode), PermissionLabel(mode), func() {
+					selected := mode == curMode
+					bg := s.Transparent
+					weight := s.Regular
+					if selected {
+						bg = kit.Color(p.Surface2)
+						weight = s.Medium
+					}
+					row := ui.Row().Role(ui.RoleButton).Label("Permission "+string(mode)).KeepFocus().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(10),
+						s.Padding(6, 9),
+						s.Radius(float32(r.ControlRadius)+1),
+						s.Background(bg),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(kit.Color(p.Surface3))),
+					)
+					row.OnClick(func() {
 						state.PermissionMode.Set(mode)
 						permOpen.Set(false)
 						if actions != nil {
 							actions.SetPermissionMode(mode)
 						}
 					})
+					row.Children(func() {
+						compactText(t, PermissionLabel(mode), kit.Color(p.TextMain), s.FontWeight(weight), s.NoWrap(true))
+						if selected {
+							ui.Box().Style(s.TextColor(kit.AccentFill(p)), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.Check, 13)
+							})
+						}
+					})
 				}
 			})
-		})
+		}, ui.Placement{Side: ui.SideTop, Offset: 8})
 
 		planChip := ui.Row().Role(ui.RoleButton).Label("Toggle plan mode").Focusable().Style(
 			s.Align(s.Center),
+			s.Height(28),
 			s.Gap(4),
-			s.Padding(4, 8),
+			s.Padding(0, 9),
 			s.Radius(7),
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
@@ -1097,16 +1162,18 @@ func renderComposerToolbar(
 			s.Dynamic(func() s.Attr {
 				if state.PlanMode.Get() {
 					return s.Of(
-						s.Background(kit.Color(p.AccentOverlay)),
+						s.Background(kit.AccentFill(p).Alpha(0.14)),
 						s.BorderWidth(1),
-						s.BorderColor(kit.Color(p.Raw.Accent)),
+						s.BorderColor(kit.AccentFill(p)),
+						s.TextColor(chatAccentText(p, p.Surface1)),
 					)
 				}
 				return s.Of(
-					s.Background(kit.Color(p.Surface2)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Hover(s.Background(kit.Color(p.Surface3))),
+					s.Background(s.Transparent),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
 				)
 			}),
 		)
@@ -1118,26 +1185,31 @@ func renderComposerToolbar(
 			}
 		})
 		planChip.Children(func() {
-			compactText(t, func() string {
+			ui.Text(func() string {
 				if state.PlanMode.Get() {
 					return "Plan: On"
 				}
 				return "Plan"
-			}, kit.Color(p.TextMain), s.NoWrap(true))
+			}).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.NoWrap(true),
+			)
 		})
 
 		ui.Spacer()
 
 		modelBtn := toolbarMenuButton(t, "Model selector", func() {
-			permOpen.Set(false)
 			if modelOpen.Peek() {
 				modelOpen.Set(false)
 				return
 			}
 			openModelPicker(state, actions)
 		}, func() {
-			ui.Dynamic(func() {
-				icons.Render(agentIconName(state.AgentID.Get()), 13)
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				ui.Dynamic(func() {
+					icons.Render(agentIconName(effectiveAgentID(state.AgentID.Get())), 13)
+				})
 			})
 			compactText(t, func() string {
 				agentName := AgentDisplayName(state.AgentID.Get())
@@ -1147,21 +1219,20 @@ func renderComposerToolbar(
 				}
 				lbl := agentName + " \u00b7 " + modelLbl
 				if eff := strings.TrimSpace(state.Effort.Get()); eff != "" {
-					lbl += " \u00b7 " + eff
+					lbl += " \u00b7 " + formatChatEffortLabel(eff)
 				}
 				if state.FastMode.Get() {
 					lbl += " \u00b7 Fast"
 				}
 				return lbl
 			}, kit.Color(p.TextMain), s.SingleLine(true), s.MinWidth(0))
-			icons.Render(icons.ChevronDown, 12)
-		})
-		modelBtn.Style(s.Shrink(1), s.MinWidth(68), s.MaxWidth(210))
-		ui.Show(modelOpen, func() {
-			ui.AttachTo(modelBtn, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 8}, func(panel ui.Element) {
-				renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter)
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.ChevronDown, 12)
 			})
-		})
+		}, s.Shrink(1), s.MinWidth(68), s.MaxWidth(260))
+		ui.PopoverBase(modelBtn, modelOpen, func(panel ui.Element) {
+			renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter)
+		}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 8})
 
 		renderContextUsageRing(t, state)
 
@@ -1175,7 +1246,7 @@ func renderComposerToolbar(
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Background(kit.Color(p.StatusError)),
-					s.TextColor(kit.Color(p.AccentText)),
+					s.TextColor(kit.ControlThumb(p)),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(kit.Color(p.StatusError).Alpha(0.85))),
 					kit.FocusRing(t),
@@ -1202,17 +1273,34 @@ func renderComposerToolbar(
 				})
 				return
 			}
-			sendBtn := ui.Row().Role(ui.RoleButton).Label("Send message").Tooltip("Send (Enter)").Focusable().Style(
+			canSend := func() bool {
+				_ = state.Draft.Edits()
+				return strings.TrimSpace(state.Draft.String()) != "" || len(state.Attachments.Get()) > 0
+			}
+			sendBtn := ui.Row().Role(ui.RoleButton).Label("Send message").Tooltip("Send (Enter)").
+				AccessDisabled(func() bool { return !canSend() }).
+				Focusable().Style(
 				s.Size(28),
 				s.Radius(14),
 				s.NoShrink(true),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Background(kit.Color(p.Raw.Accent)),
-				s.TextColor(kit.Color(p.AccentText)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Raw.Accent).Alpha(0.88))),
 				kit.FocusRing(t),
+				s.Dynamic(func() s.Attr {
+					if canSend() {
+						return s.Of(
+							s.Background(kit.AccentFill(p)),
+							s.TextColor(kit.AccentOnFill(p)),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(kit.AccentFill(p).Alpha(0.88))),
+						)
+					}
+					return s.Of(
+						s.Background(kit.Color(p.Surface2)),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.Cursor(s.CursorDefault),
+					)
+				}),
 			)
 			sendBtn.OnClick(func() {
 				submitDraft(DeliverySend)
@@ -1233,8 +1321,14 @@ func renderModelPickerPopover(
 	modelFilter *ui.Signal[string],
 ) {
 	p := t.Palette
-	r := t.Ruler
 	panel.KeepFocus().Style(chatPopoverAttrs(t, 10, 8, s.Width(376), s.Radius(10))...)
+	panel.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+			modelOpen.Set(false)
+			return true
+		}
+		return false
+	})
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 		compactText(t, "CLI & Model", kit.Color(p.TextSub), s.FontWeight(s.Medium))
 		ui.Spacer()
@@ -1276,7 +1370,44 @@ func renderModelPickerPopover(
 			modelFilter.Set("")
 		}
 	})
-	chatTextInput(t, modelFilter, "Filter models...", "Filter models", s.Width(s.Fill), s.Padding(5, 8))
+	filterBG := kit.Color(p.Raw.Background)
+	if p.Raw.IsLight {
+		filterBG = kit.Color(p.Surface1)
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(30),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Padding(0, 8),
+		s.Radius(7),
+		s.Background(filterBG),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.FocusWithin(s.BorderColor(kit.AccentFill(p))),
+	).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Search, 13)
+		})
+		filterIn := ui.TextInput(modelFilter).Placeholder("Filter models...")
+		filterIn.Label("Filter models").FocusRing(false).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.Grow(1),
+			s.MinWidth(0),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.Padding(0),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
+		filterIn.OnTextKey(func(k ui.TextKey) bool {
+			if k.Mods == 0 && k.Key == ui.KeyEscape {
+				modelOpen.Set(false)
+				return true
+			}
+			return false
+		})
+	})
 
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -1298,16 +1429,18 @@ func renderModelPickerPopover(
 				ui.Column().Style(
 					chatSurfaceAttrs(
 						t,
-						kit.Color(p.Surface2),
-						kit.Color(p.StatusWarning),
-						float32(r.ControlRadius),
+						kit.Color(p.StatusWarning).Alpha(0.08),
+						kit.Color(p.StatusWarning).Alpha(0.40),
+						8,
 						s.Width(s.Fill),
-						s.Padding(8),
+						s.Padding(10, 12),
 						s.Gap(4),
 					)...,
 				).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						icons.Render(icons.Warning, 13)
+						ui.Box().Style(s.TextColor(chatStatusText(p.StatusWarning, p.Surface1)), s.NoShrink(true)).Children(func() {
+							icons.Render(icons.Warning, 13)
+						})
 						compactText(t, AgentDisplayName(curAgent)+" unavailable", kit.Color(p.TextMain), s.FontWeight(s.Medium))
 					})
 					compactText(t, errMsg, kit.Color(p.TextSub), s.Width(s.Fill))
@@ -1365,14 +1498,15 @@ func renderModelPickerPopover(
 				})
 			}
 			if query != "" && shown == 0 {
-				compactText(t, "No matching models", kit.Color(p.TextHint), s.Padding(8, 6))
+				compactText(t, "No matching models", kit.Color(p.TextSub), s.Padding(8, 6))
 			}
 		})
 	})
 
-	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kit.Color(p.Outline)))
-
 	ui.Dynamic(func() {
+		if state.ModelsLoading.Get() || strings.TrimSpace(state.ModelsError.Get()) != "" {
+			return
+		}
 		efforts := []string{"low", "medium", "high"}
 		showFast := false
 		activeModelID := strings.TrimSpace(state.ModelID.Get())
@@ -1388,6 +1522,7 @@ func renderModelPickerPopover(
 		if len(efforts) == 0 && !showFast {
 			return
 		}
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kit.Color(p.Outline)))
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 			if len(efforts) > 0 {
 				compactText(t, "Effort", kit.Color(p.TextSub), s.Margin(0, 2, 0, 0))
@@ -1395,7 +1530,7 @@ func renderModelPickerPopover(
 				for _, eff := range efforts {
 					effOpts = append(effOpts, kit.SegmentedOption{
 						ID:    eff,
-						Label: eff,
+						Label: formatChatEffortLabel(eff),
 						A11y:  "Effort " + eff,
 					})
 				}
@@ -1454,7 +1589,7 @@ func renderContextUsageRing(t kit.Tokens, state *SessionState) {
 			return
 		}
 		pct := min(max(usage.Percentage, 0), 100)
-		ringColor := kit.Color(p.Raw.Accent.Solid())
+		ringColor := kit.AccentFill(p)
 		if usage.Critical || pct >= 85 {
 			ringColor = kit.Color(p.StatusWarning)
 		}
@@ -1481,27 +1616,25 @@ func renderContextUsageRing(t kit.Tokens, state *SessionState) {
 			}
 		})
 
-		ui.Show(open, func() {
-			ui.AttachTo(ring, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6}, func(panel ui.Element) {
-				panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 4, s.MinWidth(200))...)
-				compactText(
-					t,
-					fmt.Sprintf("Context: %d / %d (%.0f%%)", usage.UsedTokens, usage.WindowTokens, pct),
-					kit.Color(p.TextMain),
-					s.FontWeight(s.Medium),
-				)
-				for _, cat := range usage.Categories {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						compactText(t, cat.Name, kit.Color(p.TextSub), s.Grow(1))
-						val := fmt.Sprintf("%.0f%%", cat.Percentage)
-						if cat.Deferred {
-							val = fmt.Sprintf("%d tok", cat.Tokens)
-						}
-						kit.TabularText(val, compactTextAttrs(t, kit.Color(p.TextSub))...)
-					})
-				}
-			})
-		})
+		ui.PopoverBase(ring, open, func(panel ui.Element) {
+			panel.KeepFocus().Style(chatPopoverAttrs(t, 8, 4, s.MinWidth(200), s.Radius(10))...)
+			compactText(
+				t,
+				fmt.Sprintf("Context: %d / %d (%.0f%%)", usage.UsedTokens, usage.WindowTokens, pct),
+				kit.Color(p.TextMain),
+				s.FontWeight(s.Medium),
+			)
+			for _, cat := range usage.Categories {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					compactText(t, cat.Name, kit.Color(p.TextSub), s.Grow(1))
+					val := fmt.Sprintf("%.0f%%", cat.Percentage)
+					if cat.Deferred {
+						val = fmt.Sprintf("%d tok", cat.Tokens)
+					}
+					kit.TabularText(val, compactTextAttrs(t, kit.Color(p.TextSub))...)
+				})
+			}
+		}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6})
 	})
 }
 

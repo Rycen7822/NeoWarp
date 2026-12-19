@@ -267,8 +267,8 @@ func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 		if j-i < 2 {
 			continue
 		}
-		bg := kit.Color(p.AccentOverlay)
-		fg := kit.Color(p.Raw.Accent.Solid())
+		bg := kit.AccentFill(p).Alpha(0.14)
+		fg := chatAccentText(p, p.Surface1)
 		if ch == '/' {
 			bg = kit.Color(p.Surface3)
 			fg = kit.Color(p.TextMain)

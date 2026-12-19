@@ -12,9 +12,11 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/syntax"
 )
 
 const (
@@ -222,9 +224,20 @@ func buildChatMarkdownOptionsWithLoader(
 	onCopyFeedback func(string),
 ) (*markdown.Options, *ImageLRU) {
 	t := kit.ResolveTokensOrDefault(tokens)
+	p := t.Palette
 	mt := declarative.BuildMarkdownTheme(t)
 	scale := float32(ClampFontScale(fontScale)) / 100.0
 	mt.FontSize = mt.FontSize * scale
+	mt.LineHeight = 1.55
+	mt.BlockSpacing = 0.85
+	mt.InlineCodeSize = 0.88
+	mt.Link = chatAccentText(p, p.Raw.Background)
+	mt.Checkbox = kit.AccentFill(p)
+	mt.Mark = kit.AccentFill(p).Alpha(0.18)
+	mt.CodeBlockBackground = kit.Color(p.Surface1)
+	mt.CodeBlockBorder = s.Transparent
+	mt.CodeBlockRadius = 0
+	mt.CodeColors = buildChatCodeColors(p)
 
 	opts := &markdown.Options{
 		Theme:              mt,
@@ -270,6 +283,40 @@ func buildChatMarkdownOptionsWithLoader(
 	return opts, cache
 }
 
+func buildChatCodeColors(p theme.DerivedPalette) *markdown.CodeColors {
+	bg := p.Surface1
+	legible := func(c theme.RGBA) s.Color {
+		return kit.Color(theme.ForegroundColorWithMinimumContrast(c.Solid(), bg, theme.MinContrastText))
+	}
+	cc := &markdown.CodeColors{
+		Text: legible(p.Raw.Foreground),
+	}
+	cc.Tokens[syntax.TokenKeyword].Color = legible(p.Raw.ANSI.Normal.Magenta)
+	cc.Tokens[syntax.TokenOperator].Color = legible(p.Raw.ANSI.Normal.Cyan)
+	cc.Tokens[syntax.TokenType].Color = legible(p.Raw.ANSI.Normal.Yellow)
+	cc.Tokens[syntax.TokenFunction].Color = legible(p.Raw.ANSI.Normal.Blue)
+	cc.Tokens[syntax.TokenMeta].Color = legible(p.Raw.ANSI.Bright.Magenta)
+	cc.Tokens[syntax.TokenProperty].Color = legible(p.Raw.ANSI.Bright.Cyan)
+	cc.Tokens[syntax.TokenConstant].Color = legible(p.Raw.ANSI.Bright.Blue)
+	cc.Tokens[syntax.TokenNumber].Color = legible(p.Raw.ANSI.Bright.Yellow)
+	cc.Tokens[syntax.TokenAttribute].Color = legible(p.Raw.ANSI.Normal.Cyan)
+	cc.Tokens[syntax.TokenString].Color = legible(p.Raw.ANSI.Normal.Green)
+	cc.Tokens[syntax.TokenEscape].Color = legible(p.Raw.ANSI.Bright.Yellow)
+	cc.Tokens[syntax.TokenRegexp].Color = legible(p.Raw.ANSI.Bright.Green)
+	cc.Tokens[syntax.TokenTag].Color = legible(p.Raw.ANSI.Normal.Red)
+	cc.Tokens[syntax.TokenComment].Color = kit.Color(p.TextSub)
+	cc.Tokens[syntax.TokenHeading].Color = chatAccentText(p, bg)
+	cc.Tokens[syntax.TokenHeading].Bold = true
+	cc.Tokens[syntax.TokenLink].Color = chatAccentText(p, bg)
+	cc.Tokens[syntax.TokenCode].Color = legible(p.Raw.ANSI.Normal.Green)
+	cc.Tokens[syntax.TokenInserted].Color = legible(p.Raw.ANSI.Normal.Green)
+	cc.Tokens[syntax.TokenDeleted].Color = legible(p.Raw.ANSI.Normal.Red)
+	cc.Tokens[syntax.TokenInvalid].Color = legible(p.StatusError)
+	cc.Tokens[syntax.TokenStrong].Bold = true
+	cc.Tokens[syntax.TokenEmphasis].Italic = true
+	return cc
+}
+
 func renderChatCodeBlock(
 	t kit.Tokens,
 	b *markdown.CodeBlockView,
@@ -298,6 +345,7 @@ func renderChatCodeBlock(
 			t,
 			kit.Color(p.Surface1),
 			s.Width(s.Fill),
+			s.Radius(8),
 			s.Overflow(s.Clip),
 		)...,
 	)
@@ -308,12 +356,12 @@ func renderChatCodeBlock(
 				kit.Color(p.Surface2),
 				kit.Color(p.Outline),
 				s.Gap(float32(r.ControlRadius)),
-				s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
+				s.Padding(5, 10),
 			)...,
 		).Children(func() {
-			compactText(t, langLabel, kit.Color(p.TextSub), s.SingleLine(true))
+			compactText(t, langLabel, kit.Color(p.TextSub), s.FontWeight(s.Medium), s.SingleLine(true))
 			if hasFile {
-				compactText(t, filePath, kit.Color(p.TextHint), s.SingleLine(true))
+				compactText(t, filePath, kit.Color(p.TextSub), s.SingleLine(true))
 			}
 			ui.Spacer()
 			if hasFile && actions != nil {
@@ -350,15 +398,20 @@ func renderChatCodeBlock(
 func ghostActionButton(t kit.Tokens, label string, onClick func(), content func(), extra ...s.Attr) ui.Element {
 	p := t.Palette
 	r := t.Ruler
-	attrs := make([]s.Attr, 0, 7+len(extra))
+	attrs := make([]s.Attr, 0, 10+len(extra))
 	attrs = append(attrs,
 		s.Align(s.Center),
+		s.NoShrink(true),
+		s.Height(26),
 		s.Gap(4),
-		s.Padding(2, 6),
-		s.Radius(float32(r.ControlRadius)),
+		s.Padding(0, 7),
+		s.Radius(float32(r.ControlRadius)+1),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
 		s.Cursor(s.CursorPointer),
 		s.TextColor(kit.Color(p.TextSub)),
-		s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
+		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		kit.FocusRing(t),
 	)
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(append(attrs, extra...)...)
 	btn.OnClick(onClick)
@@ -367,14 +420,20 @@ func ghostActionButton(t kit.Tokens, label string, onClick func(), content func(
 }
 
 func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()) {
+	var extra []s.Attr
+	if text == "" {
+		extra = []s.Attr{s.Size(24), s.Justify(s.Center), s.Padding(0)}
+	}
 	ghostActionButton(t, label, onClick, func() {
 		icons.Render(iconName, 12)
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.NoWrap(true),
-		)
-	})
+		if text != "" {
+			ui.Text(text).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.NoWrap(true),
+			)
+		}
+	}, extra...)
 }
 
 func codeHeaderCopyAction(t kit.Tokens, copied *ui.Signal[bool], onClick func()) {
@@ -662,8 +721,8 @@ func renderDowngradedBlock(t kit.Tokens, seg declarative.MarkdownSegment) {
 		chatSurfaceAttrs(
 			t,
 			kit.Color(p.Surface1),
-			kit.Color(p.StatusWarning),
-			float32(r.ControlRadius),
+			kit.Color(p.StatusWarning).Alpha(0.55),
+			8,
 			s.Width(s.Fill),
 			s.Padding(float32(r.PanelRadius)),
 			s.Gap(float32(r.ControlRadius)),

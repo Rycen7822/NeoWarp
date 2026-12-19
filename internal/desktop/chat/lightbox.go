@@ -62,8 +62,9 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			s.Bottom(0),
 			s.ZIndex(30),
 			s.Padding(pad*2),
-			s.Gap(pad),
-			s.Background(kit.Color(p.Raw.Background)),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(kit.DialogScrim(p)),
 		)
 		overlay.OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
@@ -80,89 +81,102 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			return false
 		})
 		overlay.Children(func() {
-			ui.Row().Style(
-				chatCardAttrs(
+			frame := ui.Column().Style(
+				chatSurfaceAttrs(
 					t,
-					kit.Color(p.Surface1),
+					kit.Color(p.Raw.Background),
+					kit.Color(p.Outline),
+					12,
 					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(6, pad),
+					s.Height(s.Fill),
+					s.Overflow(s.Clip),
+					kit.DialogShadow(p),
 				)...,
-			).Children(func() {
-				title := img.Title
-				if title == "" {
-					title = img.Path
-				}
-				if title == "" {
-					title = "Image preview"
-				}
-				ui.Text(title).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.Grow(1),
-					s.SingleLine(true),
-				)
-				codeHeaderAction(t, icons.Minus, "Zoom out", "Lightbox zoom out", func() {
-					state.ZoomLightbox(-StepLightboxZoom)
+			)
+			frame.OnPressOutside(func() { state.CloseLightbox() })
+			frame.Children(func() {
+				ui.Row().Style(
+					headerBarAttrs(
+						t,
+						kit.Color(p.Surface1),
+						kit.Color(p.Outline),
+						s.NoShrink(true),
+						s.Gap(6),
+						s.Padding(8, 12),
+					)...,
+				).Children(func() {
+					title := img.Title
+					if title == "" {
+						title = img.Path
+					}
+					if title == "" {
+						title = "Image preview"
+					}
+					ui.Text(title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.Grow(1),
+						s.MinWidth(0),
+						s.SingleLine(true),
+					)
+					codeHeaderAction(t, icons.Minus, "Zoom out", "Lightbox zoom out", func() {
+						state.ZoomLightbox(-StepLightboxZoom)
+					})
+					kit.TabularText(func() string {
+						return fmt.Sprintf("%d%%", int(state.LightboxZoom.Get()*100+0.5))
+					}, compactTextAttrs(t, kit.Color(p.TextMain), s.MinWidth(42), s.TextAlign(s.Center))...)
+					codeHeaderAction(t, icons.Plus, "Zoom in", "Lightbox zoom in", func() {
+						state.ZoomLightbox(StepLightboxZoom)
+					})
+					codeHeaderAction(t, icons.Refresh, "Reset", "Lightbox reset zoom", func() {
+						state.ResetLightboxZoom()
+					})
+					codeHeaderAction(t, icons.Close, "", "Close image lightbox", func() {
+						state.CloseLightbox()
+					})
 				})
-				kit.TabularText(func() string {
-					return fmt.Sprintf("%d%%", int(state.LightboxZoom.Get()*100+0.5))
-				}, compactTextAttrs(t, kit.Color(p.TextMain))...)
-				codeHeaderAction(t, icons.Plus, "Zoom in", "Lightbox zoom in", func() {
-					state.ZoomLightbox(StepLightboxZoom)
-				})
-				codeHeaderAction(t, icons.Refresh, "Reset", "Lightbox reset zoom", func() {
-					state.ResetLightboxZoom()
-				})
-				codeHeaderAction(t, icons.Close, "Close", "Close image lightbox", func() {
-					state.CloseLightbox()
-				})
-			})
 
-			canvas := ui.Box().Style(
-				chatCardAttrs(
-					t,
-					kit.Color(p.Surface1),
+				canvas := ui.Box().Style(
 					s.Width(s.Fill),
 					s.Grow(1),
 					s.MinHeight(0),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Overflow(s.Scroll),
-				)...,
-			)
-			canvas.Children(func() {
-				baseW := img.NaturalW
-				baseH := img.NaturalH
-				if baseW <= 0 {
-					baseW = 480
-				}
-				if baseH <= 0 {
-					baseH = 320
-				}
-				zoomStyle := s.Dynamic(func() s.Attr {
-					z := state.LightboxZoom.Get()
-					return s.Of(s.Width(baseW*z), s.Height(baseH*z))
-				})
-				switch src := img.Source.(type) {
-				case *ui.Bitmap:
-					if src != nil {
-						ui.Image(src).Style(zoomStyle)
-						return
+					s.Background(kit.Color(p.Raw.Background)),
+				)
+				canvas.Children(func() {
+					baseW := img.NaturalW
+					baseH := img.NaturalH
+					if baseW <= 0 {
+						baseW = 480
 					}
-				case *ui.SVG:
-					if src != nil {
-						ui.Image(src).Style(zoomStyle)
-						return
+					if baseH <= 0 {
+						baseH = 320
 					}
-				}
-				ui.Column().Style(s.Align(s.Center), s.Gap(4), s.Padding(pad*2)).Children(func() {
-					ui.Text(img.Title).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
-					if img.Path != "" {
-						ui.Text(img.Path).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(kit.Color(p.TextSub)))
+					zoomStyle := s.Dynamic(func() s.Attr {
+						z := state.LightboxZoom.Get()
+						return s.Of(s.Width(baseW*z), s.Height(baseH*z))
+					})
+					switch src := img.Source.(type) {
+					case *ui.Bitmap:
+						if src != nil {
+							ui.Image(src).Style(zoomStyle)
+							return
+						}
+					case *ui.SVG:
+						if src != nil {
+							ui.Image(src).Style(zoomStyle)
+							return
+						}
 					}
+					ui.Column().Style(s.Align(s.Center), s.Gap(4), s.Padding(pad*2)).Children(func() {
+						ui.Text(img.Title).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
+						if img.Path != "" {
+							ui.Text(img.Path).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(kit.Color(p.TextSub)))
+						}
+					})
 				})
 			})
 		})

@@ -3,13 +3,18 @@ package chat
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/syntax"
 )
 
 func TestChatOpenUIRenderingAndActionForwarding(t *testing.T) {
@@ -716,6 +721,119 @@ func TestModelSelectorSwitchAndFailureCard(t *testing.T) {
 	tt.Frame()
 	if !state.ModelPickerOpen.Peek() {
 		t.Fatal("expected clicking Switch CLI / Model on error card to open model selector")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestChatPopoversDismissFindAutoFocusPickerAndLightContrast(t *testing.T) {
+	if got := agentIconName(""); got != icons.ProviderCodex {
+		t.Fatalf("agentIconName(\"\") = %q, want %q", got, icons.ProviderCodex)
+	}
+
+	lightPal := theme.DefaultDeriver().Derive(theme.LightInput())
+	lightCC := buildChatCodeColors(lightPal)
+	for _, tok := range []syntax.TokenKind{
+		syntax.TokenKeyword, syntax.TokenType, syntax.TokenFunction,
+		syntax.TokenNumber, syntax.TokenString, syntax.TokenRegexp,
+		syntax.TokenProperty, syntax.TokenConstant, syntax.TokenLink,
+	} {
+		col := lightCC.Tokens[tok].Color
+		gotRGBA := theme.RGB(col.R, col.G, col.B)
+		if ratio := theme.ContrastRatio(gotRGBA, lightPal.Surface1); ratio < theme.MinContrastText {
+			t.Fatalf("light code token %d contrast = %.2f < %.1f", tok, ratio, theme.MinContrastText)
+		}
+	}
+
+	state := NewSessionState("s-popovers", "Popover Craft")
+	actions := &CallbackActions{
+		OnQueryPicker: func(mode PickerMode, _ string) []PickerItem {
+			if mode == PickerSlash {
+				return []PickerItem{{ID: "cmd-compact", Kind: "command", Label: "/compact", Detail: "Summarize", InsertText: "/compact"}}
+			}
+			return []PickerItem{{ID: "file:main.go", Kind: "file", Label: "main.go", Detail: "File", InsertText: "@main.go"}}
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Permission mode picker"); err != nil {
+		t.Fatalf("open permission picker: %v", err)
+	}
+	tt.Frame()
+	if !state.PermPickerOpen.Peek() {
+		t.Fatal("expected permission picker open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if state.PermPickerOpen.Peek() {
+		t.Fatal("expected Escape to close permission picker")
+	}
+
+	if err := tt.Click("Chat settings"); err != nil {
+		t.Fatalf("open chat settings: %v", err)
+	}
+	tt.Frame()
+	if !state.SettingsOpen.Peek() {
+		t.Fatal("expected chat settings open")
+	}
+	tt.ClickAt(ui.Point{X: 120, Y: 200})
+	tt.Frame()
+	if state.SettingsOpen.Peek() {
+		t.Fatal("expected click outside to close chat settings")
+	}
+
+	if err := tt.Click("Toggle find in chat"); err != nil {
+		t.Fatalf("open find bar: %v", err)
+	}
+	tt.Frame()
+	if !state.Find.Open.Peek() {
+		t.Fatal("expected find bar open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if state.Find.Open.Peek() {
+		t.Fatal("expected Escape on auto-focused find bar to close it")
+	}
+
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !state.Picker.Open.Peek() || !tt.HasText("/compact") {
+		t.Fatalf("expected slash picker open with /compact, open=%v texts=%v", state.Picker.Open.Peek(), tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if state.Picker.Open.Peek() {
+		t.Fatal("expected Escape to close slash picker")
+	}
+
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, ".git"), []byte("gitdir: ../.git/worktrees/wt\n"), 0o644); err != nil {
+		t.Fatalf("write worktree .git file: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "src"), 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "src", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write src/main.go: %v", err)
+	}
+	scanned := ScanWorkspacePickerItems(tmpDir)
+	for _, it := range scanned {
+		if it.Label == ".git" {
+			t.Fatalf("ScanWorkspacePickerItems must skip worktree .git file, got %+v", scanned)
+		}
+	}
+	if len(scanned) != 3 || scanned[0].Label != "README.md" {
+		t.Fatalf("unexpected scanned workspace picker items: %+v", scanned)
 	}
 	assertReactiveClean(t, tt)
 }
