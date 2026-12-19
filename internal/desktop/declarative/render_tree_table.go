@@ -76,6 +76,7 @@ func renderTreeNode(rc RenderContext, t kit.Tokens, node viewsv1.TreeNode, depth
 			s.Radius(float32(r.ControlRadius)),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(kit.Color(p.Surface2))),
+			kit.FocusRing(t),
 		)
 
 	nodeCopy := node
@@ -181,7 +182,7 @@ func renderTableView(rc RenderContext) ui.Element {
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(float32(r.ControlRadius)+3),
 			s.Overflow(s.Clip),
 		)
 		card.Children(func() {
@@ -239,8 +240,9 @@ func renderTableHeaderRow(t kit.Tokens, spec viewsv1.TableSpec) {
 			cell.Children(func() {
 				ui.Text(label).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 				)
 			})
@@ -277,7 +279,7 @@ func renderTableDataRow(
 	)
 	if row.ActionID != "" && !rc.Frozen && rc.Controller != nil {
 		rowCopy := row
-		el.Focusable().Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+		el.Focusable().Style(s.Cursor(s.CursorPointer), kit.FocusRing(t)).OnClick(func() {
 			rc.Controller.TriggerAction(rowCopy.ActionID, map[string]string{
 				"rowId": rowCopy.ID,
 			})
@@ -335,11 +337,7 @@ func renderTablePaginationBar(rc RenderContext, t kit.Tokens, page ClampedPage) 
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(padH),
-		s.Padding(float32(r.ControlRadius), padH),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Radius(float32(r.ControlRadius)),
+		s.Padding(float32(r.ControlRadius), 2),
 		s.NoShrink(true),
 	)
 	bar.Children(func() {

@@ -647,6 +647,15 @@ func TestPreviewPanelZoomWrapCopyPathAndUITesterRender(t *testing.T) {
 	if ps.ZoomScale() <= ZoomDefault {
 		t.Fatalf("Zoom in button did not increase zoom scale: %v", ps.ZoomScale())
 	}
+	if !tt.HasText("110%") {
+		t.Fatalf("expected 110%% zoom badge after Zoom in, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Reset zoom"); err != nil {
+		t.Fatalf("Click Reset zoom: %v", err)
+	}
+	if ps.ZoomScale() != ZoomDefault {
+		t.Fatalf("Reset zoom did not restore default zoom: %v", ps.ZoomScale())
+	}
 	if err := tt.Click("Toggle word wrap"); err != nil {
 		t.Fatalf("Click Toggle word wrap: %v", err)
 	}

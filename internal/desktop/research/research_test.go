@@ -755,3 +755,27 @@ func TestWorkbenchRenderAndCleanTeardownZeroLeaks(t *testing.T) {
 		t.Fatalf("possible goroutine leak after Close: before=%d after=%d", baseGoroutines, after)
 	}
 }
+
+func TestWorkbenchEmptyChartsEmptyStateAndSingleRowTabsAt360px(t *testing.T) {
+	wb := NewWorkbenchState(WorkbenchConfig{Tokens: testTokens()})
+	wb.SetSection(SectionCharts)
+
+	tt := ui.NewTester(func() {
+		Panel(PanelProps{State: wb})
+	}, 360, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("No charts yet") || tt.HasText("No chart specification loaded") {
+		t.Fatalf("empty Charts tab must render EmptyState, texts=%v", tt.Texts())
+	}
+	firstRect, ok1 := tt.Find("Section Overview")
+	lastRect, ok2 := tt.Find("Section KPIs")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing section tabs: overview=%v kpis=%v", ok1, ok2)
+	}
+	if firstRect.Y != lastRect.Y {
+		t.Fatalf("6 research tabs wrapped at 360px: overview=%+v kpis=%+v", firstRect, lastRect)
+	}
+	assertReactiveClean(t, tt)
+}

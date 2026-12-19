@@ -707,13 +707,16 @@ func FormatCellDisplay(colKey string, cell researchv1.MetricCell, isBaseline boo
 func DeltaColors(p theme.DerivedPalette, tone DeltaTone) (bg, fg theme.RGBA) {
 	switch tone {
 	case DeltaToneImproved:
-		return p.Diff.AddedLine, p.StatusGreen
+		bg = p.Diff.AddedLine
+		return bg, theme.ForegroundColorWithMinimumContrast(p.StatusGreen, bg, theme.MinContrastText)
 	case DeltaToneRegressed:
-		return p.Diff.RemovedLine, p.StatusError
+		bg = p.Diff.RemovedLine
+		return bg, theme.ForegroundColorWithMinimumContrast(p.StatusError, bg, theme.MinContrastText)
 	case DeltaToneBaseline:
-		return p.AccentOverlay, p.TextMain
+		return p.Surface2, p.TextMain
 	case DeltaToneNonFinite:
-		return p.Diff.RemovedLine, p.StatusError
+		bg = p.Diff.RemovedLine
+		return bg, theme.ForegroundColorWithMinimumContrast(p.StatusError, bg, theme.MinContrastText)
 	default:
 		return theme.RGBA{}, p.TextSub
 	}
@@ -748,7 +751,8 @@ func RenderTable(state *TableState) ui.Element {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
-			s.Gap(float32(r.PanelRadius)),
+			s.Wrap(true),
+			s.Gap(8),
 		).Children(func() {
 			ui.Text("Experiments").Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -758,6 +762,7 @@ func RenderTable(state *TableState) ui.Element {
 			kit.TabularText(
 				fmt.Sprintf("Showing %d\u2013%d of %d rows", start, end, total),
 				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 			if baselineID != "" {
@@ -769,116 +774,137 @@ func RenderTable(state *TableState) ui.Element {
 			}
 		})
 
-		ui.Row().Style(
+		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Gap(float32(r.PanelRadius)),
-			s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(p.Outline)),
+			s.Radius(float32(r.ControlRadius)+1),
+			s.Overflow(s.Scroll),
 		).Children(func() {
-			ui.Text("Run").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Width(130),
-			)
-			for _, col := range cols {
-				headerText := col.Label
-				if col.Unit != "" {
-					headerText = fmt.Sprintf("%s (%s)", col.Label, col.Unit)
-				}
-				ui.Text(headerText).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Width(120),
-				)
-			}
-			ui.Text("Flags").Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Grow(1),
-			)
-		})
-
-		for _, rv := range visible {
-			rowView := rv
-			rowBg := p.Raw.Background
-			if rowView.IsSelected {
-				rowBg = p.Surface3
-			}
-			ui.Row().Label("Row "+rowView.Row.RunID).Style(
+			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(float32(r.PanelRadius)),
-				s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
-				s.Background(kit.Color(rowBg)),
+				s.Gap(8),
+				s.Padding(6, 10),
+				s.Background(kit.Color(p.Surface2)),
 				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 				s.BorderColor(kit.Color(p.Outline)),
-			).OnClick(func() {
-				state.SelectRow(rowView.Row.RunID)
-			}).Children(func() {
-				kit.TabularText(
-					rowView.Row.RunID,
+			).Children(func() {
+				ui.Text("Run").Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextMain)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.Width(130),
+					s.NoShrink(true),
 				)
 				for _, col := range cols {
-					cd, ok := rowView.Cells[col.Key]
-					if !ok {
-						kit.TabularText(
-							"\u2014",
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(p.TextHint)),
-							s.Width(120),
-						)
-						continue
+					headerText := col.Label
+					if col.Unit != "" {
+						headerText = fmt.Sprintf("%s (%s)", col.Label, col.Unit)
 					}
-					bg, fg := DeltaColors(p, cd.DeltaTone)
-					ui.Column().Style(
+					ui.Text(headerText).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextSub)),
 						s.Width(120),
-						s.Padding(2, 4),
-						s.Radius(float32(r.ControlRadius)),
-						s.Background(kit.Color(bg)),
-					).Children(func() {
-						valCol := p.TextMain
-						if cd.IsNonFinite {
-							valCol = p.StatusError
-						}
-						kit.TabularText(
-							cd.ValueText,
-							kit.ApplyUIFont(t.UIFont),
-							s.TextColor(kit.Color(valCol)),
-						)
-						if cd.DeltaText != "" {
-							kit.TabularText(
-								cd.DeltaText,
-								kit.ApplyUIFont(t.UIFont),
-								s.TextColor(kit.Color(fg)),
-							)
-						}
-					})
+						s.NoShrink(true),
+					)
 				}
-				ui.Row().Style(
+				ui.Text("Flags").Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.Grow(1),
-					s.Wrap(true),
-					s.Gap(float32(r.ControlRadius)),
+				)
+			})
+
+			for _, rv := range visible {
+				rowView := rv
+				rowBg := p.Raw.Background
+				if rowView.IsSelected {
+					rowBg = p.Surface2
+				}
+				ui.Row().Focusable().Label("Row "+rowView.Row.RunID).Style(
+					s.Width(s.Fill),
 					s.Align(s.Center),
-				).Children(func() {
-					for _, b := range rowView.Badges {
-						kit.Badge(kit.BadgeProps{
-							Tokens:  t,
-							Text:    b.Text,
-							Tone:    b.Tone,
-							Tabular: true,
+					s.Gap(8),
+					s.Padding(6, 10),
+					s.Background(kit.Color(rowBg)),
+					s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+					s.BorderColor(kit.Color(p.Outline)),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(kit.Color(p.Surface2))),
+					kit.FocusRing(t),
+				).OnClick(func() {
+					state.SelectRow(rowView.Row.RunID)
+				}).Children(func() {
+					kit.TabularText(
+						rowView.Row.RunID,
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.Width(130),
+						s.NoShrink(true),
+					)
+					for _, col := range cols {
+						cd, ok := rowView.Cells[col.Key]
+						if !ok {
+							kit.TabularText(
+								"\u2014",
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.TextColor(kit.Color(p.TextHint)),
+								s.Width(120),
+								s.NoShrink(true),
+							)
+							continue
+						}
+						bg, fg := DeltaColors(p, cd.DeltaTone)
+						ui.Column().Style(
+							s.Width(120),
+							s.NoShrink(true),
+							s.Padding(2, 5),
+							s.Radius(float32(r.ControlRadius)),
+							s.Background(kit.Color(bg)),
+						).Children(func() {
+							valCol := p.TextMain
+							if cd.IsNonFinite {
+								valCol = theme.ForegroundColorWithMinimumContrast(p.StatusError, bg, theme.MinContrastText)
+							}
+							kit.TabularText(
+								cd.ValueText,
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.TextColor(kit.Color(valCol)),
+							)
+							if cd.DeltaText != "" {
+								kit.TabularText(
+									cd.DeltaText,
+									kit.ApplyUIFont(t.UIFont),
+									s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 11)),
+									s.TextColor(kit.Color(fg)),
+								)
+							}
 						})
 					}
+					ui.Row().Style(
+						s.Grow(1),
+						s.Wrap(true),
+						s.Gap(float32(r.ControlRadius)),
+						s.Align(s.Center),
+					).Children(func() {
+						for _, b := range rowView.Badges {
+							kit.Badge(kit.BadgeProps{
+								Tokens:  t,
+								Text:    b.Text,
+								Tone:    b.Tone,
+								Tabular: true,
+							})
+						}
+					})
 				})
-			})
-		}
+			}
+		})
 	})
 }
 

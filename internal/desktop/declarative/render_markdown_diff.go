@@ -27,30 +27,36 @@ func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 	uiFont := kit.NormalizeUIFont(t.UIFont)
 	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
 
-	cc := &markdown.CodeColors{
-		Text: kit.Color(p.Raw.Foreground.Solid()),
+	codeBg := p.Surface1
+	codeCol := func(c theme.RGBA) s.Color {
+		return kit.Color(theme.ForegroundColorWithMinimumContrast(c.Solid(), codeBg, theme.MinContrastText))
 	}
-	cc.Tokens[syntax.TokenKeyword].Color = kit.Color(p.Raw.ANSI.Normal.Magenta.Solid())
-	cc.Tokens[syntax.TokenOperator].Color = kit.Color(p.Raw.ANSI.Normal.Cyan.Solid())
-	cc.Tokens[syntax.TokenType].Color = kit.Color(p.Raw.ANSI.Normal.Yellow.Solid())
-	cc.Tokens[syntax.TokenFunction].Color = kit.Color(p.Raw.ANSI.Normal.Blue.Solid())
-	cc.Tokens[syntax.TokenMeta].Color = kit.Color(p.Raw.ANSI.Bright.Magenta.Solid())
-	cc.Tokens[syntax.TokenProperty].Color = kit.Color(p.Raw.ANSI.Bright.Cyan.Solid())
-	cc.Tokens[syntax.TokenConstant].Color = kit.Color(p.Raw.ANSI.Bright.Blue.Solid())
-	cc.Tokens[syntax.TokenNumber].Color = kit.Color(p.Raw.ANSI.Bright.Yellow.Solid())
-	cc.Tokens[syntax.TokenAttribute].Color = kit.Color(p.Raw.ANSI.Normal.Cyan.Solid())
-	cc.Tokens[syntax.TokenString].Color = kit.Color(p.Raw.ANSI.Normal.Green.Solid())
-	cc.Tokens[syntax.TokenEscape].Color = kit.Color(p.Raw.ANSI.Bright.Yellow.Solid())
-	cc.Tokens[syntax.TokenRegexp].Color = kit.Color(p.Raw.ANSI.Bright.Green.Solid())
-	cc.Tokens[syntax.TokenTag].Color = kit.Color(p.Raw.ANSI.Normal.Red.Solid())
-	cc.Tokens[syntax.TokenComment].Color = kit.Color(p.TextHint)
-	cc.Tokens[syntax.TokenHeading].Color = kit.Color(p.Raw.Accent.Solid())
+	accentCol := kit.AccentFill(p)
+
+	cc := &markdown.CodeColors{
+		Text: kit.Color(p.TextMain),
+	}
+	cc.Tokens[syntax.TokenKeyword].Color = codeCol(p.Raw.ANSI.Normal.Magenta)
+	cc.Tokens[syntax.TokenOperator].Color = codeCol(p.Raw.ANSI.Normal.Cyan)
+	cc.Tokens[syntax.TokenType].Color = codeCol(p.Raw.ANSI.Normal.Yellow)
+	cc.Tokens[syntax.TokenFunction].Color = codeCol(p.Raw.ANSI.Normal.Blue)
+	cc.Tokens[syntax.TokenMeta].Color = codeCol(p.Raw.ANSI.Bright.Magenta)
+	cc.Tokens[syntax.TokenProperty].Color = codeCol(p.Raw.ANSI.Bright.Cyan)
+	cc.Tokens[syntax.TokenConstant].Color = codeCol(p.Raw.ANSI.Bright.Blue)
+	cc.Tokens[syntax.TokenNumber].Color = codeCol(p.Raw.ANSI.Bright.Yellow)
+	cc.Tokens[syntax.TokenAttribute].Color = codeCol(p.Raw.ANSI.Normal.Cyan)
+	cc.Tokens[syntax.TokenString].Color = codeCol(p.Raw.ANSI.Normal.Green)
+	cc.Tokens[syntax.TokenEscape].Color = codeCol(p.Raw.ANSI.Bright.Yellow)
+	cc.Tokens[syntax.TokenRegexp].Color = codeCol(p.Raw.ANSI.Bright.Green)
+	cc.Tokens[syntax.TokenTag].Color = codeCol(p.Raw.ANSI.Normal.Red)
+	cc.Tokens[syntax.TokenComment].Color = kit.Color(p.TextSub)
+	cc.Tokens[syntax.TokenHeading].Color = accentCol
 	cc.Tokens[syntax.TokenHeading].Bold = true
-	cc.Tokens[syntax.TokenLink].Color = kit.Color(p.Raw.Accent.Solid())
-	cc.Tokens[syntax.TokenCode].Color = kit.Color(p.Raw.ANSI.Normal.Green.Solid())
-	cc.Tokens[syntax.TokenInserted].Color = kit.Color(p.Raw.ANSI.Normal.Green.Solid())
-	cc.Tokens[syntax.TokenDeleted].Color = kit.Color(p.Raw.ANSI.Normal.Red.Solid())
-	cc.Tokens[syntax.TokenInvalid].Color = kit.Color(p.StatusError)
+	cc.Tokens[syntax.TokenLink].Color = accentCol
+	cc.Tokens[syntax.TokenCode].Color = codeCol(p.Raw.ANSI.Normal.Green)
+	cc.Tokens[syntax.TokenInserted].Color = codeCol(p.Raw.ANSI.Normal.Green)
+	cc.Tokens[syntax.TokenDeleted].Color = codeCol(p.Raw.ANSI.Normal.Red)
+	cc.Tokens[syntax.TokenInvalid].Color = codeCol(p.StatusError)
 	cc.Tokens[syntax.TokenStrong].Bold = true
 	cc.Tokens[syntax.TokenEmphasis].Italic = true
 
@@ -62,7 +68,7 @@ func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 		CodeLineHeight: termFont.LineHeight,
 		Text:           kit.Color(p.TextMain),
 		Muted:          kit.Color(p.TextSub),
-		Link:           kit.Color(p.Raw.Accent.Solid()),
+		Link:           accentCol,
 		Strong:         kit.Color(p.TextMain),
 		StrongWeight:   s.Semibold,
 		Code:           kit.Color(p.TextMain),
@@ -75,16 +81,16 @@ func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 		QuoteText:      kit.Color(p.TextSub),
 		QuoteBarWidth:  3,
 		Alerts: [5]markdown.Color{
-			kit.Color(p.Raw.Accent.Solid()),
+			accentCol,
 			kit.Color(p.StatusGreen),
-			kit.Color(p.Raw.ANSI.Normal.Magenta.Solid()),
+			codeCol(p.Raw.ANSI.Normal.Magenta),
 			kit.Color(p.StatusWarning),
 			kit.Color(p.StatusError),
 		},
 		Rule:                kit.Color(p.Outline),
 		CodeBlockBackground: kit.Color(p.Surface1),
 		CodeBlockBorder:     kit.Color(p.Outline),
-		CodeBlockRadius:     float32(r.ControlRadius),
+		CodeBlockRadius:     float32(r.ControlRadius) + 3,
 		CodeBlockPadding:    0.75,
 		CodeColors:          cc,
 		TableBorder:         kit.Color(p.Outline),
@@ -93,7 +99,7 @@ func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 		TableCellPadding:    [2]float32{0.6, 0.4},
 		TableMaxColumn:      24,
 		Mark:                kit.Color(p.AccentOverlay),
-		Checkbox:            kit.Color(p.Raw.Accent.Solid()),
+		Checkbox:            accentCol,
 	}
 	return mt
 }
@@ -177,8 +183,8 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 		s.Gap(float32(r.ControlRadius)),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(p.StatusWarning)),
-		s.Radius(float32(r.ControlRadius)),
+		s.BorderColor(kit.Color(p.StatusWarning).Alpha(0.55)),
+		s.Radius(float32(r.ControlRadius)+1),
 	)
 	card.Children(func() {
 		ui.Row().Style(
@@ -259,7 +265,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 			s.Background(kit.Color(p.Raw.Background)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(float32(r.ControlRadius)+3),
 			s.Overflow(s.Clip),
 		)
 		card.Children(func() {
@@ -358,11 +364,12 @@ func buildDeclarativeDiffState(spec viewsv1.DiffSpec, tokens kit.Tokens) *editor
 		return nil
 	}
 	ds := &editor.DiffState{
-		Layout:     editor.DiffUnified,
-		Editable:   false,
-		Inline:     editor.DiffInlineWordAlt,
-		Indicators: editor.DiffBars,
-		FitContent: true,
+		Layout:         editor.DiffUnified,
+		Editable:       false,
+		Inline:         editor.DiffInlineWordAlt,
+		Indicators:     editor.DiffBars,
+		FitContent:     true,
+		KeepScrollbars: false,
 	}
 	applyDiffTheme(ds, tokens)
 

@@ -98,12 +98,12 @@ func renderSurfaceCard(t kit.Tokens, label string, body func()) ui.Element {
 	root.Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Padding(pad),
+			s.Padding(14),
 			s.Gap(gap),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(float32(r.ControlRadius)+3),
 		).Children(body)
 	})
 	return root
@@ -263,9 +263,7 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				s.Align(s.Center),
 				s.Gap(gap),
 				s.Background(kit.Color(p.Surface2)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Radius(float32(r.ControlRadius)),
+				s.Radius(float32(r.ControlRadius)+1),
 			)
 			previewBanner.Children(func() {
 				kindLabel := "Static image artifact"
@@ -304,6 +302,7 @@ func renderArtifactMetaRow(t kit.Tokens, key, val string, tabular bool) {
 	).Children(func() {
 		ui.Text(key).Style(
 			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.Width(64),
 			s.NoShrink(true),

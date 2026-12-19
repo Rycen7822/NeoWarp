@@ -52,7 +52,7 @@ func Toolbelt(props Props) {
 
 	uiTheme := theme.ToUIThemeWithRuler(p, r)
 	editorTheme := theme.ToEditorTheme(p, uiTheme)
-	editorTheme.Background = kit.Color(p.Surface1)
+	editorTheme.Background = kit.Color(p.Raw.Background)
 	uiFont := kit.NormalizeUIFont(t.UIFont)
 	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
 
@@ -123,16 +123,29 @@ func Toolbelt(props Props) {
 							s.Width(s.Fill),
 							s.Height(editorHeight),
 							s.NoShrink(true),
-							s.Padding(10, 10, 4, 10),
+							s.Padding(8, 12, 6, 12),
 							s.Background(kit.Color(p.Surface1)),
+							s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+							s.BorderColor(kit.Color(p.Outline)),
 							s.Overflow(s.Clip),
 						).
 						Children(func() {
-							edView := editor.View(state.Editor).Style(
+							ui.Box().Style(
 								s.Width(s.Fill),
 								s.Height(s.Fill),
-							)
-							edView.Focus()
+								s.Padding(4, 8),
+								s.Radius(float32(r.ControlRadius)+1),
+								s.Background(kit.Color(p.Raw.Background)),
+								s.BorderWidth(float32(r.PanelSeparatorWidth)),
+								s.BorderColor(kit.Color(p.Outline)),
+								s.Overflow(s.Clip),
+							).Children(func() {
+								edView := editor.View(state.Editor).Style(
+									s.Width(s.Fill),
+									s.Height(s.Fill),
+								)
+								edView.Focus()
+							})
 						})
 				})
 
@@ -178,11 +191,25 @@ func Toolbelt(props Props) {
 										}
 									})
 									if open {
-										renderActionButton(t, clearLabel, func() {
-											state.ClearDraft()
+										kit.Button(kit.ButtonProps{
+											Tokens:  t,
+											Text:    clearLabel,
+											Label:   clearLabel,
+											Variant: kit.ButtonGhost,
+											Compact: true,
+											OnClick: func() {
+												state.ClearDraft()
+											},
 										})
-										renderActionButton(t, sendLabel, func() {
-											state.SendDraft(props.OnSend)
+										kit.Button(kit.ButtonProps{
+											Tokens:  t,
+											Text:    sendLabel,
+											Label:   sendLabel,
+											Variant: kit.ButtonPrimary,
+											Compact: true,
+											OnClick: func() {
+												state.SendDraft(props.OnSend)
+											},
 										})
 									}
 									return struct{}{}
@@ -198,12 +225,11 @@ func Toolbelt(props Props) {
 	})
 }
 
-func renderToolbeltButton(t kit.Tokens, label string, gap float32, onClick func(), children func()) {
+func renderToolbeltButton(t kit.Tokens, label, tooltip string, gap float32, onClick func(), children func()) {
 	r := t.Ruler
 	p := t.Palette
-	gapMd := float32(r.PanelRadius)
 
-	ui.Row().
+	btn := ui.Row().
 		Focusable().
 		Role(ui.RoleButton).
 		Label(label).
@@ -211,18 +237,21 @@ func renderToolbeltButton(t kit.Tokens, label string, gap float32, onClick func(
 			s.Height(26),
 			s.Align(s.Center),
 			s.Gap(gap),
-			s.Padding(0, gapMd+2),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
+			s.Padding(0, 9),
+			s.Radius(float32(r.ControlRadius)+1),
+			s.Background(kit.Color(p.TextMain).Alpha(0.06)),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.10)), s.TextColor(kit.Color(p.TextMain))),
+			s.Pressed(s.Background(kit.Color(p.TextMain).Alpha(0.14))),
 			s.NoShrink(true),
+			kit.FocusRingShadow(t),
 		).
-		OnClick(onClick).
-		Children(children)
+		OnClick(onClick)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	btn.Children(children)
 }
 
 func renderRichInputChip(
@@ -232,18 +261,19 @@ func renderRichInputChip(
 	onClick func(),
 ) {
 	p := t.Palette
-	gapSm := float32(t.Ruler.ControlRadius)
-	renderToolbeltButton(t, label, gapSm+2, onClick, func() {
-		icons.Render(icons.FileCode, iconSz)
+	renderToolbeltButton(t, label, "Toggle multiline Rich Input (Ctrl+G)", 6, onClick, func() {
+		icons.Render(icons.FileCode, min(iconSz, 14))
 		ui.Text(label).Style(
 			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(p.TextSub)),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.FontWeight(s.Medium),
+			s.TextColor(kit.Color(p.TextMain)),
 			s.NoWrap(true),
 		)
-		ui.Text("Ctrl G").Style(
+		ui.Text("Ctrl+G").Style(
 			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextHint)),
+			s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 11)),
+			s.TextColor(kit.Color(p.TextSub)),
 			s.NoWrap(true),
 		)
 	})
@@ -257,7 +287,7 @@ func renderGitStatusBar(
 ) {
 	r := t.Ruler
 	p := t.Palette
-	gapSm := float32(r.ControlRadius)
+	greenFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText)
 
 	row := ui.Row().
 		Role(ui.RoleStatus).
@@ -266,20 +296,22 @@ func renderGitStatusBar(
 			s.Height(26),
 			s.Padding(0, 8),
 			s.Align(s.Center),
-			s.Gap(gapSm+2),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Gap(6),
+			s.Radius(float32(r.ControlRadius)+1),
+			s.Background(s.Transparent),
+			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06))),
 			s.NoShrink(true),
 		)
 	if onOpenReview != nil {
-		row.Focusable().Role(ui.RoleButton).Style(s.Cursor(s.CursorPointer)).OnClick(onOpenReview)
+		row.Focusable().
+			Role(ui.RoleButton).
+			Tooltip("Open Git Review").
+			Style(s.Cursor(s.CursorPointer), kit.FocusRingShadow(t)).
+			OnClick(onOpenReview)
 	}
 	row.Children(func() {
-		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Git, iconSz)
+		ui.Box().Style(s.TextColor(kit.Color(greenFg)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Git, min(iconSz, 14))
 		})
 		ui.Dynamic(func() {
 			sum := SummarizeGitStatus(state.GitStatus.Get())
@@ -287,7 +319,9 @@ func renderGitStatusBar(
 				if sum.Branch != "" {
 					ui.Text(sum.Branch).Style(
 						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.StatusGreen)),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
 				}
@@ -296,34 +330,26 @@ func renderGitStatusBar(
 						ab,
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextHint)),
+						s.TextColor(kit.Color(p.TextSub)),
 					)
 				}
-				ui.Text("\u2022").Style(
+				ui.Text("\u00b7").Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.TextColor(kit.Color(p.TextHint)),
 					s.NoWrap(true),
 				)
-				statusColor := p.StatusGreen
+				statusColor := greenFg
 				if !sum.Clean {
 					statusColor = p.TextSub
 				}
 				kit.TabularText(
 					sum.DirtyBadgeText(),
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(statusColor)),
 				)
 				return struct{}{}
 			})
 		})
-	})
-}
-
-func renderActionButton(t kit.Tokens, label string, onClick func()) {
-	renderToolbeltButton(t, label, float32(t.Ruler.ControlRadius), onClick, func() {
-		ui.Text(label).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.NoWrap(true),
-		)
 	})
 }

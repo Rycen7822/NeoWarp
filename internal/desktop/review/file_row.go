@@ -34,7 +34,6 @@ type FileRowProps struct {
 // tabular diff stats badge -> copy relative path button -> open/preview button.
 func FileRow(props FileRowProps) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)
-	r := t.Ruler
 	p := t.Palette
 
 	labelKey := props.LabelKey
@@ -56,33 +55,32 @@ func FileRow(props FileRowProps) ui.Element {
 	}
 	elidedPath := kit.ElidePathStart(displayPath, maxRunes)
 
-	pad := float32(r.PanelRadius)
-	gapSm := float32(r.ControlRadius)
-	glyphSize := float32(r.IconGlyphSize)
-	pathFontSize := kit.NormalizeUIFont(t.UIFont).Size + 1
-	headerTextColor := p.TextOn(p.Surface2, theme.TextTierMain)
+	const (
+		rowIconBtnSize float32 = 26
+		rowGlyphSize   float32 = 14
+	)
 
 	row := ui.Row().Label("File row "+labelKey).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Gap(gapSm),
-		s.Padding(pad),
+		s.Gap(4),
+		s.Padding(5, 8),
 		s.Background(kit.Color(p.Surface2)),
 		s.NoShrink(true),
 	)
 
 	row.Children(func() {
-		renderFileRowButton(t, "Toggle "+labelKey, "", headerTextColor, props.OnToggle, func() {
+		renderFileRowButton(t, rowIconBtnSize, "Toggle "+labelKey, "Toggle diff", p.TextSub, props.OnToggle, func() {
 			ui.Dynamic(func() {
 				iconName := icons.ChevronRight
 				if expandedFn() {
 					iconName = icons.ChevronDown
 				}
-				icons.Render(iconName, glyphSize)
+				icons.Render(iconName, rowGlyphSize)
 			})
 		})
 
-		ui.Row().Label("Path "+labelKey).Style(
+		ui.Row().Label("Path "+labelKey).Tooltip(displayPath).Style(
 			s.Grow(1),
 			s.MinWidth(0),
 			s.Align(s.Center),
@@ -90,8 +88,8 @@ func FileRow(props FileRowProps) ui.Element {
 		).Children(func() {
 			ui.Text(elidedPath).TruncateStart().Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(pathFontSize),
-				s.TextColor(kit.Color(headerTextColor)),
+				s.FontWeight(s.Medium),
+				s.TextColor(kit.Color(p.TextMain)),
 				s.SingleLine(true),
 				s.Grow(1),
 				s.MinWidth(0),
@@ -100,21 +98,20 @@ func FileRow(props FileRowProps) ui.Element {
 
 		ui.Row().Label("Stats "+labelKey).Style(
 			s.Align(s.Center),
-			s.Margin(0, pad, 0, 0),
 			s.NoShrink(true),
 		).Children(func() {
-			kit.DiffStatsBadge(t, props.Additions, props.Deletions)
+			renderCompactDiffStats(t, p.Surface2, props.Additions, props.Deletions)
 		})
 
 		copyPath := props.Path
-		renderFileRowIconButton(t, "Copy path "+labelKey, icons.Copy, headerTextColor, func() {
+		renderFileRowIconButton(t, rowIconBtnSize, rowGlyphSize, "Copy path "+labelKey, "Copy relative path", icons.Copy, p.TextSub, func() {
 			if props.OnCopyPath != nil {
 				props.OnCopyPath(copyPath)
 			}
 		})
 
 		openPath := props.Path
-		renderFileRowIconButton(t, "Open file "+labelKey, icons.ExternalLink, headerTextColor, func() {
+		renderFileRowIconButton(t, rowIconBtnSize, rowGlyphSize, "Open file "+labelKey, "Open file", icons.ExternalLink, p.TextSub, func() {
 			if props.OnOpenFile != nil {
 				props.OnOpenFile(openPath)
 			}
@@ -126,19 +123,19 @@ func FileRow(props FileRowProps) ui.Element {
 
 func renderFileRowIconButton(
 	t kit.Tokens,
-	label string,
-	iconName string,
+	btnSize, glyphSize float32,
+	label, tooltip, iconName string,
 	fg theme.RGBA,
 	onClick func(),
 ) {
-	glyphSize := float32(t.Ruler.IconGlyphSize)
-	renderFileRowButton(t, label, label, fg, onClick, func() {
+	renderFileRowButton(t, btnSize, label, tooltip, fg, onClick, func() {
 		icons.Render(iconName, glyphSize)
 	})
 }
 
 func renderFileRowButton(
 	t kit.Tokens,
+	btnSize float32,
 	label, tooltip string,
 	fg theme.RGBA,
 	onClick func(),
@@ -148,10 +145,14 @@ func renderFileRowButton(
 		Tokens:     t,
 		Label:      label,
 		Tooltip:    tooltip,
+		Size:       btnSize,
 		Foreground: fg,
 		HoverBg:    t.Palette.Surface3,
 		PressedBg:  t.Palette.Raw.Background,
 		OnClick:    onClick,
 		Content:    content,
-	})
+	}).Style(
+		s.Hover(s.TextColor(kit.Color(t.Palette.TextMain))),
+		kit.FocusRing(t),
+	)
 }

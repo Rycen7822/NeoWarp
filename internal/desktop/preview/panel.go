@@ -115,6 +115,7 @@ type PanelState struct {
 	modeSig     *ui.Signal[PreviewMode]
 	pathSig     *ui.Signal[string]
 	wrapSig     *ui.Signal[bool]
+	zoomSig     *ui.Signal[float32]
 	metaSig     *ui.Signal[string]
 	truncSig    *ui.Signal[bool]
 	errSig      *ui.Signal[*PreviewError]
@@ -143,9 +144,11 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 
 	baseFontSize, edTh := resolveEditorAppearance(t)
 	edState := &editor.State{
-		Buffer:   editor.NewBuffer(""),
-		ReadOnly: true,
-		SoftWrap: false,
+		Buffer:         editor.NewBuffer(""),
+		ReadOnly:       true,
+		SoftWrap:       false,
+		KeepScrollbars: true,
+		NoActiveLine:   true,
 		Font: editor.Font{
 			Family: t.TerminalFont.Family,
 			Size:   baseFontSize,
@@ -179,6 +182,7 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		modeSig:      ui.NewSignal(ModeEmpty),
 		pathSig:      ui.NewSignal(""),
 		wrapSig:      ui.NewSignal(false),
+		zoomSig:      ui.NewSignal(ZoomDefault),
 		metaSig:      ui.NewSignal(""),
 		truncSig:     ui.NewSignal(false),
 		errSig:       ui.NewSignal[*PreviewError](nil),
@@ -284,6 +288,7 @@ func (ps *PanelState) applyTextResult(link ResolvedLink, res TextLoadResult) {
 	ps.mu.Unlock()
 
 	ps.editorState.ReadOnly = true
+	ps.editorState.NoActiveLine = true
 	ps.editorState.SoftWrap = wrap
 	ps.editorState.Font = editor.Font{
 		Family: ps.baseFontFam,
@@ -322,6 +327,7 @@ func (ps *PanelState) SetEditable(ctx context.Context, editable bool) error {
 		ps.readOnly = true
 		ps.mu.Unlock()
 		ps.editorState.ReadOnly = true
+		ps.editorState.NoActiveLine = true
 		ps.editorState.Refresh()
 		ps.releaseLSP()
 		return nil
@@ -333,6 +339,7 @@ func (ps *PanelState) SetEditable(ctx context.Context, editable bool) error {
 	ps.mu.Unlock()
 
 	ps.editorState.ReadOnly = false
+	ps.editorState.NoActiveLine = false
 	ps.editorState.Refresh()
 
 	if mgr != nil && !alreadyHasLSP && ws.ID != "" {
@@ -568,6 +575,7 @@ func (ps *PanelState) SetZoom(scale float32) float32 {
 		Size:   ps.baseFontSize * clamped,
 	}
 	ps.editorState.Refresh()
+	ps.zoomSig.Set(clamped)
 	return clamped
 }
 
@@ -740,7 +748,6 @@ func Panel(props PanelProps) ui.Element {
 
 	gapS := float32(r.ControlRadius)
 	gapM := float32(r.PanelRadius)
-	glyphSize := float32(r.IconGlyphSize)
 
 	root := ui.Column().Role(ui.RoleRegion).Label(title).Style(
 		s.Width(s.Fill),
@@ -757,54 +764,137 @@ func Panel(props PanelProps) ui.Element {
 			s.Height(float32(r.PanelHeaderHeight)),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Gap(gapM),
-			s.Padding(0, gapM),
+			s.Gap(6),
+			s.Padding(0, 8, 0, 12),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.MinWidth(76), s.NoShrink(true)).Children(func() {
-				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
-					renderIconAction(t, glyphSize-2, "Zoom out", icons.Minus, false, func() {
-						st.ZoomOut()
-					})
-					renderIconAction(t, glyphSize-2, "Zoom in", icons.Plus, false, func() {
-						st.ZoomIn()
-					})
-				})
-			})
-
 			ui.Row().Style(
 				s.Grow(1),
 				s.MinWidth(0),
 				s.Align(s.Center),
-				s.Justify(s.Center),
+				s.Gap(6),
 				s.Overflow(s.ClipX),
 			).Children(func() {
-				ui.Text(func() string {
+				ui.Dynamic(func() {
+					mode := st.modeSig.Get()
 					raw := strings.TrimSpace(st.pathSig.Get())
-					if raw == "" {
-						return title
-					}
-					base := filepath.Base(raw)
-					if base != "" && base != "." && base != string(filepath.Separator) {
-						return base
-					}
-					return kit.ElidePathStart(raw, pathMax)
-				}).TruncateStart().Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.SingleLine(true),
-					s.MinWidth(0),
-				)
+					ui.Untrack(func() struct{} {
+						iconName := icons.FileCode
+						switch mode {
+						case ModeImage:
+							iconName = icons.File
+						case ModeError:
+							iconName = icons.Warning
+						}
+						pathRow := ui.Row().Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Align(s.Center),
+							s.Gap(6),
+							s.Overflow(s.ClipX),
+						)
+						if raw != "" {
+							pathRow.Tooltip(raw)
+						}
+						pathRow.Children(func() {
+							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+								icons.Render(iconName, 14)
+							})
+							if raw == "" {
+								ui.Text(title).Style(
+									kit.ApplyUIFont(t.UIFont),
+									s.FontWeight(s.Medium),
+									s.TextColor(kit.Color(p.TextMain)),
+									s.SingleLine(true),
+									s.MinWidth(0),
+								)
+								return
+							}
+							base, parent := splitPreviewHeaderPath(raw, pathMax)
+							baseStyle := s.Of(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontWeight(s.Medium),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.SingleLine(true),
+							)
+							if parent == "" {
+								baseStyle = s.Of(baseStyle, s.Grow(1), s.MinWidth(0))
+							} else {
+								baseStyle = s.Of(baseStyle, s.NoShrink(true))
+							}
+							ui.Text(base).TruncateStart().Style(baseStyle)
+							if parent != "" {
+								ui.Text(parent).TruncateStart().Style(
+									kit.ApplyUIFont(t.UIFont),
+									s.FontSize(kit.CompactFontSize(t.UIFont)),
+									s.TextColor(kit.Color(p.TextSub)),
+									s.SingleLine(true),
+									s.Grow(1),
+									s.MinWidth(0),
+								)
+							}
+						})
+						return struct{}{}
+					})
+				})
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
+					renderIconAction(t, 13, "Zoom out", icons.Minus, false, func() {
+						st.ZoomOut()
+					})
+					ui.Dynamic(func() {
+						z := st.zoomSig.Get()
+						if math.Abs(float64(z-ZoomDefault)) < 0.01 {
+							return
+						}
+						ui.Untrack(func() struct{} {
+							ui.Row().
+								Focusable().
+								Role(ui.RoleButton).
+								Label("Reset zoom").
+								Tooltip("Reset zoom to 100%").
+								Style(
+									s.Height(24),
+									s.Padding(0, 6),
+									s.Align(s.Center),
+									s.Radius(float32(r.ControlRadius)),
+									s.Background(kit.Color(p.TextMain).Alpha(0.06)),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.10))),
+									s.NoShrink(true),
+									kit.FocusRingShadow(t),
+								).
+								OnClick(func() { st.ResetZoom() }).
+								Children(func() {
+									kit.TabularText(
+										fmt.Sprintf("%.0f%%", z*100),
+										kit.ApplyUIFont(t.UIFont),
+										s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, 11)),
+										s.FontWeight(s.Medium),
+										s.TextColor(kit.Color(p.TextMain)),
+									)
+								})
+							return struct{}{}
+						})
+					})
+					renderIconAction(t, 13, "Zoom in", icons.Plus, false, func() {
+						st.ZoomIn()
+					})
+					ui.Box().Style(
+						s.Width(1),
+						s.Height(14),
+						s.Margin(0, 3),
+						s.Background(kit.Color(p.Outline)),
+						s.NoShrink(true),
+					)
 					ui.Dynamic(func() {
 						wrapped := st.wrapSig.Get()
 						ui.Untrack(func() struct{} {
-							renderIconAction(t, glyphSize-1, "Toggle word wrap", icons.WordWrap, wrapped, func() {
+							renderIconAction(t, 14, "Toggle word wrap", icons.WordWrap, wrapped, func() {
 								st.ToggleWordWrap()
 							})
 							return struct{}{}
@@ -820,7 +910,7 @@ func Panel(props PanelProps) ui.Element {
 						Tabular:  true,
 						Label:    "Image metadata",
 					})
-					renderIconAction(t, glyphSize-1, "Open externally", icons.ExternalLink, false, func() {
+					renderIconAction(t, 14, "Open externally", icons.ExternalLink, false, func() {
 						st.mu.Lock()
 						link := st.currentLink
 						st.mu.Unlock()
@@ -830,11 +920,20 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
-				renderIconAction(t, glyphSize-1, "Copy path", icons.Copy, false, func() {
+				renderIconAction(t, 14, "Copy path", icons.Copy, false, func() {
 					_, _ = st.CopyPath()
 				})
-				renderIconAction(t, glyphSize-2, "Close preview", icons.Close, false, func() {
-					st.ClosePreview()
+				kit.Button(kit.ButtonProps{
+					Tokens:   t,
+					Label:    "Close preview",
+					Tooltip:  "Close preview",
+					Icon:     icons.Close,
+					IconSize: 13,
+					Variant:  kit.ButtonGhost,
+					Compact:  true,
+					OnClick: func() {
+						st.ClosePreview()
+					},
 				})
 			})
 		})
@@ -896,13 +995,13 @@ func Panel(props PanelProps) ui.Element {
 					})
 
 				case ModeLoading:
-					renderCenteredNotice(t, "Preview loading", "Loading preview...", p.TextSub)
+					renderCenteredEmptyState(t, "Preview loading", icons.History, "Loading preview...", "")
 
 				case ModeError:
 					renderErrorCard(t, st.errSig.Get())
 
 				default:
-					renderCenteredNotice(t, "Preview empty", "Select a file to preview", p.TextHint)
+					renderCenteredEmptyState(t, "Preview empty", icons.FileCode, "No file open", "Select a file to preview")
 				}
 			})
 		})
@@ -911,26 +1010,48 @@ func Panel(props PanelProps) ui.Element {
 	return root
 }
 
-func renderCenteredNotice(t kit.Tokens, label, text string, fg theme.RGBA) {
+func splitPreviewHeaderPath(raw string, maxRunes int) (base, parent string) {
+	cleaned := strings.TrimRight(strings.TrimSpace(raw), `/\`)
+	if cleaned == "" {
+		return "", ""
+	}
+	base = filepath.Base(cleaned)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return kit.ElidePathStart(cleaned, maxRunes), ""
+	}
+	dir := filepath.Dir(cleaned)
+	if dir == "" || dir == "." || dir == cleaned {
+		return base, ""
+	}
+	dirName := filepath.Base(dir)
+	if dirName == "" || dirName == "." || dirName == string(filepath.Separator) {
+		return base, ""
+	}
+	return base, dirName + "/"
+}
+
+func renderCenteredEmptyState(t kit.Tokens, label, iconName, title, desc string) {
 	ui.Box().Label(label).Style(
 		s.Grow(1),
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.Center),
+		s.Padding(0, 16, 40, 16),
 	).Children(func() {
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(kit.Color(fg)),
-		)
+		kit.EmptyState(kit.EmptyStateProps{
+			Tokens:      t,
+			Icon:        iconName,
+			Title:       title,
+			Description: desc,
+			Centered:    true,
+		})
 	})
 }
 
 func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 	p := t.Palette
 	r := t.Ruler
-	gapM := float32(r.PanelRadius)
-	gapS := float32(r.ControlRadius)
-	glyphSize := float32(r.IconGlyphSize)
+	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 
 	title := "Unable to preview file"
 	detail := ""
@@ -948,22 +1069,24 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Padding(gapM*2),
+		s.Padding(20),
 	).Children(func() {
 		ui.Column().Style(
-			s.Gap(gapM),
-			s.Padding(gapM*2),
-			s.Radius(float32(r.PanelRadius)),
-			s.Background(kit.Color(p.Surface2)),
+			s.Width(s.Fill),
+			s.MaxWidth(340),
+			s.Gap(8),
+			s.Padding(16),
+			s.Radius(float32(r.ControlRadius)+3),
+			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.StatusError)),
+			s.BorderColor(kit.Color(p.StatusError).Alpha(0.55)),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(gapS)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				errSVG, _ := icons.Lookup(icons.Error)
 				ui.Icon(errSVG).Style(
-					s.Width(glyphSize),
-					s.Height(glyphSize),
-					s.TextColor(kit.Color(p.StatusError)),
+					s.Width(16),
+					s.Height(16),
+					s.TextColor(kit.Color(errFg)),
 					s.NoShrink(true),
 				)
 				ui.Text(title).Style(
@@ -975,13 +1098,15 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 			if detail != "" {
 				ui.Text(detail).Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			}
 			if filePath != "" {
-				ui.Text(kit.ElidePathStart(filePath, 56)).Style(
+				ui.Text(kit.ElidePathStart(filePath, 56)).TruncateStart().Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextHint)),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 				)
 			}
@@ -990,13 +1115,23 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 }
 
 func renderIconAction(t kit.Tokens, glyphSize float32, label, iconName string, active bool, onClick func()) {
+	fg := t.Palette.TextSub
+	if active {
+		fg = t.Palette.TextMain
+	}
 	kit.IconButton(kit.IconButtonProps{
-		Tokens:  t,
-		Label:   label,
-		Active:  active,
-		OnClick: onClick,
-		Content: func() { icons.Render(iconName, glyphSize) },
-	})
+		Tokens:     t,
+		Label:      label,
+		Tooltip:    label,
+		Active:     active,
+		Size:       26,
+		Foreground: fg,
+		OnClick:    onClick,
+		Content:    func() { icons.Render(iconName, glyphSize) },
+	}).Style(
+		s.Hover(s.TextColor(kit.Color(t.Palette.TextMain))),
+		kit.FocusRing(t),
+	)
 }
 
 func clampZoom(scale float32) float32 {

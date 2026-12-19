@@ -157,13 +157,14 @@ func newConfiguredDiffState(
 	layout editor.DiffLayout,
 ) *editor.DiffState {
 	ds := &editor.DiffState{
-		Layout:       layout,
-		Editable:     false,
-		Inline:       editor.DiffInlineWordAlt,
-		Indicators:   editor.DiffBars,
-		ContextLines: git.DefaultContextLines,
-		Wrap:         wrap,
-		FitContent:   true,
+		Layout:         layout,
+		Editable:       false,
+		Inline:         editor.DiffInlineWordAlt,
+		Indicators:     editor.DiffBars,
+		ContextLines:   git.DefaultContextLines,
+		Wrap:           wrap,
+		FitContent:     true,
+		KeepScrollbars: false,
 	}
 	applyThemeToDiffState(ds, tokens)
 	return ds

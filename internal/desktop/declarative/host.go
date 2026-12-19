@@ -116,11 +116,15 @@ func renderHostHeader(ctrl *ViewController, props HostViewProps) {
 					})
 				}
 				if props.OnClose != nil {
-					kit.IconButton(kit.IconButtonProps{
-						Tokens:  t,
-						Label:   "Close view",
-						OnClick: props.OnClose,
-						Content: func() { icons.Render(icons.Close, float32(t.Ruler.IconGlyphSize)) },
+					kit.Button(kit.ButtonProps{
+						Tokens:   t,
+						Label:    "Close view",
+						Tooltip:  "Close view",
+						Icon:     icons.Close,
+						IconSize: 13,
+						Variant:  kit.ButtonGhost,
+						Compact:  true,
+						OnClick:  props.OnClose,
 					})
 				}
 			},
@@ -138,7 +142,6 @@ func renderDegradedBanner(ctrl *ViewController) {
 		fb := ctrl.FallbackControls()
 		t := ctrl.Tokens()
 		p := t.Palette
-		r := t.Ruler
 
 		accentBorder := p.StatusWarning
 		iconName := icons.Warning
@@ -149,13 +152,14 @@ func renderDegradedBanner(ctrl *ViewController) {
 			tone = kit.BadgeError
 		}
 
+		iconFg := theme.ForegroundColorWithMinimumContrast(accentBorder, p.Surface2, theme.MinContrastText)
 		renderHostBanner(t, true, "Degraded view banner", p.Surface2, accentBorder, func() {
 			ui.Row().Style(
 				s.Align(s.Center),
-				s.TextColor(kit.Color(accentBorder)),
+				s.TextColor(kit.Color(iconFg)),
 				s.NoShrink(true),
 			).Children(func() {
-				icons.Render(iconName, float32(r.IconGlyphSize))
+				icons.Render(iconName, 14)
 			})
 
 			kit.Badge(kit.BadgeProps{
@@ -240,7 +244,7 @@ func renderHostBanner(
 		s.Padding(padV, padH),
 		s.Background(kit.Color(bg)),
 		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
-		s.BorderColor(kit.Color(borderColor)),
+		s.BorderColor(kit.Color(borderColor).Alpha(0.65)),
 		s.NoShrink(true),
 	).Children(body)
 }
@@ -259,7 +263,15 @@ func renderHostBody(ctrl *ViewController, reg *Registry) {
 			env := ctrl.Envelope()
 			spec := ctrl.Spec()
 			if !env.Kind.Valid() || spec == nil {
-				renderMissingNotice(t, "Waiting for declarative view snapshot")
+				ui.Box().Style(s.Width(s.Fill), s.Padding(32, 0, 0, 0)).Children(func() {
+					kit.EmptyState(kit.EmptyStateProps{
+						Tokens:      t,
+						Icon:        icons.Project,
+						Title:       "No active view",
+						Description: "Waiting for a plugin or agent to open a declarative view.",
+						Centered:    true,
+					})
+				})
 				return
 			}
 			rc := RenderContext{
@@ -305,46 +317,19 @@ func renderActionButton(t kit.Tokens, text, label string, primary bool, onClick 
 }
 
 func renderButton(t kit.Tokens, text, label string, variant buttonVariant, onClick func()) {
-	r := t.Ruler
-	p := t.Palette
-	bg := kit.Color(p.Surface1)
-	border := kit.Color(p.Outline)
-	fg := kit.Color(p.TextMain)
-	hoverBg := kit.Color(p.Surface2)
+	v := kit.ButtonSecondary
 	switch variant {
 	case buttonPrimary:
-		bg = kit.Color(p.Raw.Accent.Solid())
-		border = bg
-		fg = kit.Color(p.AccentText)
-		hoverBg = kit.Color(p.AccentHover)
+		v = kit.ButtonPrimary
 	case buttonDanger:
-		border = kit.Color(p.StatusError)
-		fg = kit.Color(p.StatusError)
-		hoverBg = kit.Color(p.Surface3)
+		v = kit.ButtonDanger
 	}
-	btn := ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(label).
-		Style(
-			s.Height(float32(r.IconButtonSize)),
-			s.Padding(0, float32(r.PanelRadius)+float32(r.ControlRadius)),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(bg),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(border),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(hoverBg)),
-			s.NoShrink(true),
-		).
-		OnClick(onClick)
-	btn.Children(func() {
-		ui.Text(text).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.TextColor(fg),
-			s.NoWrap(true),
-		)
+	kit.Button(kit.ButtonProps{
+		Tokens:  t,
+		Text:    text,
+		Label:   label,
+		Variant: v,
+		Compact: true,
+		OnClick: onClick,
 	})
 }

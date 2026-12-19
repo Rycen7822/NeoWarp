@@ -118,40 +118,27 @@ func Panel(props Props) ui.Element {
 				ui.Dynamic(func() {
 					items := state.Pending.Get()
 					grants := state.ActiveGrants.Get()
-					pendingTone := kit.BadgeMuted
-					if len(items) > 0 {
-						pendingTone = kit.BadgeWarning
-						for _, it := range items {
-							if it.Level == policy.LevelL3 {
-								pendingTone = kit.BadgeError
-								break
-							}
-						}
+					renderHeaderCount(t, len(items), fmt.Sprintf("%d pending", len(items)), "Pending approvals count", pendingBadgeTone(items))
+					if len(items) == 0 && len(grants) == 0 {
+						ui.Text("\u00b7").Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.TextHint)),
+							s.NoWrap(true),
+						)
 					}
-					kit.Badge(kit.BadgeProps{
-						Tokens:  t,
-						Text:    fmt.Sprintf("%d pending", len(items)),
-						Tone:    pendingTone,
-						Tabular: true,
-						Label:   "Pending approvals count",
-					})
 					grantTone := kit.BadgeMuted
 					if len(grants) > 0 {
 						grantTone = kit.BadgeSuccess
 					}
-					kit.Badge(kit.BadgeProps{
-						Tokens:  t,
-						Text:    fmt.Sprintf("%d grants", len(grants)),
-						Tone:    grantTone,
-						Tabular: true,
-						Label:   "Active grants count",
-					})
+					renderHeaderCount(t, len(grants), fmt.Sprintf("%d grants", len(grants)), "Active grants count", grantTone)
 					if props.OnClose != nil {
 						kit.Button(kit.ButtonProps{
 							Tokens:   t,
 							Label:    "Close Approvals",
+							Tooltip:  "Close Approvals",
 							Icon:     "close",
-							IconSize: 12,
+							IconSize: 13,
 							Variant:  kit.ButtonGhost,
 							Compact:  true,
 							OnClick:  props.OnClose,
@@ -195,8 +182,9 @@ func Panel(props Props) ui.Element {
 			Children(func() {
 				ui.Dynamic(func() {
 					items := state.Pending.Get()
+					grants := state.ActiveGrants.Get()
 					if len(items) == 0 {
-						renderEmptyState(t, emptyMsg)
+						renderEmptyState(t, emptyMsg, len(grants) == 0)
 					} else {
 						selected, _ := state.SelectedRequest()
 						renderPendingQueue(t, items, selected.RequestID, func(id string) {
@@ -222,13 +210,50 @@ func Panel(props Props) ui.Element {
 	return root
 }
 
-func renderEmptyState(t kit.Tokens, msg string) {
-	kit.EmptyState(kit.EmptyStateProps{
-		Tokens:      t,
-		Icon:        "check",
-		Title:       "All caught up",
-		Description: msg,
-		Centered:    true,
+func pendingBadgeTone(items []RequestItem) kit.BadgeTone {
+	if len(items) == 0 {
+		return kit.BadgeMuted
+	}
+	for _, it := range items {
+		if it.Level == policy.LevelL3 {
+			return kit.BadgeError
+		}
+	}
+	return kit.BadgeWarning
+}
+
+func renderHeaderCount(t kit.Tokens, count int, text, label string, tone kit.BadgeTone) {
+	if count > 0 {
+		kit.Badge(kit.BadgeProps{
+			Tokens:  t,
+			Text:    text,
+			Tone:    tone,
+			Tabular: true,
+			Label:   label,
+		})
+		return
+	}
+	kit.TabularText(
+		text,
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(kit.CompactFontSize(t.UIFont)),
+		s.TextColor(kit.Color(t.Palette.TextSub)),
+	).Label(label)
+}
+
+func renderEmptyState(t kit.Tokens, msg string, padTop bool) {
+	topPad := float32(0)
+	if padTop {
+		topPad = 32
+	}
+	ui.Box().Style(s.Width(s.Fill), s.Padding(topPad, 0, 0, 0)).Children(func() {
+		kit.EmptyState(kit.EmptyStateProps{
+			Tokens:      t,
+			Icon:        "check",
+			Title:       "All caught up",
+			Description: msg,
+			Centered:    true,
+		})
 	})
 }
 
@@ -255,11 +280,9 @@ func renderPendingQueue(
 			for _, item := range items {
 				it := item
 				isSelected := it.RequestID == selectedID
-				bg := p.Surface1
-				border := p.Outline
+				bg := s.Transparent
 				if isSelected {
-					bg = p.Surface2
-					border = p.Raw.Accent
+					bg = kit.Color(p.Surface2)
 				}
 				ui.Row().
 					Focusable().
@@ -270,13 +293,12 @@ func renderPendingQueue(
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
 						s.Gap(gapMd),
-						s.Padding(gapSm, gapMd),
-						s.Radius(float32(r.ControlRadius)),
-						s.Background(kit.Color(bg)),
-						s.BorderWidth(float32(r.PanelSeparatorWidth)),
-						s.BorderColor(kit.Color(border)),
+						s.Padding(7, gapMd),
+						s.Radius(float32(r.ControlRadius)+1),
+						s.Background(bg),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.Surface3))),
+						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06))),
+						kit.FocusRingShadow(t),
 					).
 					OnClick(func() {
 						if onSelect != nil {
@@ -340,9 +362,9 @@ func renderSelectedDetail(
 		Label("Approval request details").
 		Style(
 			s.Width(s.Fill),
-			s.Gap(gapMd),
-			s.Padding(gapMd),
-			s.Radius(float32(r.PanelRadius)),
+			s.Gap(12),
+			s.Padding(14),
+			s.Radius(float32(r.ControlRadius)+3),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
@@ -395,10 +417,11 @@ func renderSelectedDetail(
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 				if item.Level == policy.LevelL3 {
+					errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 					ui.Text("L3 actions require explicit single-use human approval.").Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.StatusError)),
+						s.TextColor(kit.Color(errFg)),
 					)
 				}
 			})
@@ -419,17 +442,34 @@ func renderSelectedDetail(
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Justify(s.End),
-				s.Gap(gapMd),
+				s.Gap(8),
+				s.Padding(10, 0, 0, 0),
+				s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
+				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				renderButton(t, denyLabel, buttonDanger, func() {
-					if onDeny != nil {
-						onDeny(item.RequestID)
-					}
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    denyLabel,
+					Label:   denyLabel,
+					Variant: kit.ButtonDanger,
+					Compact: true,
+					OnClick: func() {
+						if onDeny != nil {
+							onDeny(item.RequestID)
+						}
+					},
 				})
-				renderButton(t, approveLabel, buttonPrimary, func() {
-					if onApprove != nil {
-						onApprove(item.RequestID)
-					}
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    approveLabel,
+					Label:   approveLabel,
+					Variant: kit.ButtonPrimary,
+					Compact: true,
+					OnClick: func() {
+						if onApprove != nil {
+							onApprove(item.RequestID)
+						}
+					},
 				})
 			})
 		})
@@ -441,6 +481,7 @@ func renderInvalidationWarnings(t kit.Tokens, reasons []policy.InvalidationReaso
 	gapSm := float32(r.ControlRadius)
 	gapMd := float32(r.PanelRadius)
 
+	warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface2, theme.MinContrastText)
 	ui.Column().
 		Role(ui.RoleAlert).
 		Label("Grant invalidation warnings").
@@ -448,17 +489,15 @@ func renderInvalidationWarnings(t kit.Tokens, reasons []policy.InvalidationReaso
 			s.Width(s.Fill),
 			s.Gap(gapSm),
 			s.Padding(gapMd),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(float32(r.ControlRadius)+1),
 			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.StatusWarning)),
 		).
 		Children(func() {
 			ui.Text("Prior Approval Grant Invalidated").Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.StatusWarning)),
+				s.TextColor(kit.Color(warnFg)),
 			)
 			for _, reason := range reasons {
 				ui.Text(FormatInvalidationWarning(reason)).Style(
@@ -490,10 +529,8 @@ func renderCommandPreview(t kit.Tokens, cmdText string) {
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Padding(gapMd),
-				s.Radius(float32(r.ControlRadius)),
+				s.Radius(float32(r.ControlRadius)+1),
 				s.Background(kit.Color(p.Raw.Background)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
 				ui.Text(cmdText).Style(
 					kit.ApplyTerminalFont(t.TerminalFont),
@@ -523,11 +560,10 @@ func renderDiffPreview(t kit.Tokens, diffText string) {
 			)
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Radius(float32(r.ControlRadius)),
+				s.MaxHeight(220),
+				s.Radius(float32(r.ControlRadius)+1),
 				s.Background(kit.Color(p.Raw.Background)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth)),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Overflow(s.Clip),
+				s.Overflow(s.Scroll),
 			).Children(func() {
 				for _, line := range lines {
 					bg, fg := diffLineColors(p, line)
@@ -539,6 +575,7 @@ func renderDiffPreview(t kit.Tokens, diffText string) {
 						ui.Text(line).Style(
 							kit.ApplyTerminalFont(t.TerminalFont),
 							s.TextColor(kit.Color(fg)),
+							s.NoWrap(true),
 						)
 					})
 				}
@@ -549,11 +586,14 @@ func renderDiffPreview(t kit.Tokens, diffText string) {
 func diffLineColors(p theme.DerivedPalette, line string) (bg, fg theme.RGBA) {
 	switch {
 	case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-		return p.Diff.AddedLine, p.Raw.ANSI.Normal.Green
+		bg = p.Diff.AddedLine
+		return bg, theme.ForegroundColorWithMinimumContrast(p.Raw.ANSI.Normal.Green, bg, theme.MinContrastText)
 	case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-		return p.Diff.RemovedLine, p.Raw.ANSI.Normal.Red
+		bg = p.Diff.RemovedLine
+		return bg, theme.ForegroundColorWithMinimumContrast(p.Raw.ANSI.Normal.Red, bg, theme.MinContrastText)
 	case strings.HasPrefix(line, "@@"):
-		return p.AccentOverlay, p.Raw.Accent
+		bg = p.Surface1
+		return bg, theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), bg, theme.MinContrastText)
 	default:
 		return p.Raw.Background, p.TextSub
 	}
@@ -593,11 +633,9 @@ func renderActiveGrantsSection(
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
 						s.Gap(gapMd),
-						s.Padding(gapSm, gapMd),
-						s.Radius(float32(r.ControlRadius)),
+						s.Padding(7, gapMd),
+						s.Radius(float32(r.ControlRadius)+1),
 						s.Background(kit.Color(p.Surface1)),
-						s.BorderWidth(float32(r.PanelSeparatorWidth)),
-						s.BorderColor(kit.Color(p.Outline)),
 					).
 					Children(func() {
 						ui.Row().Style(
@@ -628,75 +666,22 @@ func renderActiveGrantsSection(
 								fmt.Sprintf("uses:%d", g.UsedCount),
 								kit.ApplyUIFont(t.UIFont),
 								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.TextColor(kit.Color(p.TextHint)),
+								s.TextColor(kit.Color(p.TextSub)),
 							)
 						})
-						renderButtonWithAria(
-							t, revokeLabel, revokeLabel+" "+g.GrantID, buttonDanger,
-							func() {
+						kit.Button(kit.ButtonProps{
+							Tokens:  t,
+							Text:    revokeLabel,
+							Label:   revokeLabel + " " + g.GrantID,
+							Variant: kit.ButtonDanger,
+							Compact: true,
+							OnClick: func() {
 								if onRevoke != nil {
 									onRevoke(g.GrantID)
 								}
 							},
-						)
+						})
 					})
 			}
-		})
-}
-
-type buttonVariant uint8
-
-const (
-	buttonPrimary buttonVariant = iota
-	buttonDanger
-)
-
-func renderButton(t kit.Tokens, text string, variant buttonVariant, onClick func()) {
-	renderButtonWithAria(t, text, text, variant, onClick)
-}
-
-func renderButtonWithAria(
-	t kit.Tokens, text, ariaLabel string, variant buttonVariant, onClick func(),
-) {
-	r := t.Ruler
-	p := t.Palette
-	gapMd := float32(r.PanelRadius)
-
-	bg := p.Raw.Accent
-	hoverBg := p.AccentHover
-	fg := p.AccentText
-	border := p.Raw.Accent
-	if variant == buttonDanger {
-		bg = p.Surface2
-		hoverBg = p.Surface3
-		fg = p.StatusError
-		border = p.StatusError
-	}
-
-	ui.Row().
-		Focusable().
-		Role(ui.RoleButton).
-		Label(ariaLabel).
-		Style(
-			s.Height(float32(r.IconButtonSize)),
-			s.Align(s.Center),
-			s.Padding(0, gapMd),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(bg)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(border)),
-			s.TextColor(kit.Color(fg)),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(hoverBg))),
-			s.NoShrink(true),
-		).
-		OnClick(onClick).
-		Children(func() {
-			ui.Text(text).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Medium),
-				s.NoWrap(true),
-			)
 		})
 }

@@ -112,19 +112,11 @@ func renderFormField(
 			}
 		})
 
-		inputBorder := kit.Color(p.Outline)
+		var extraInput []s.Attr
 		if validationErr != "" {
-			inputBorder = kit.Color(p.StatusError)
+			extraInput = append(extraInput, s.BorderColor(kit.Color(p.StatusError)))
 		}
-		baseInputStyle := s.Of(
-			kit.ApplyUIFont(t.UIFont),
-			s.Width(s.Fill),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(inputBorder),
-			s.Radius(float32(r.ControlRadius)),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
+		baseInputStyle := s.Of(kit.InputAttrs(t, extraInput...)...)
 
 		if field.Kind == viewsv1.FieldBoolean {
 			sig := ui.NewSignal(false)
@@ -170,9 +162,11 @@ func renderFormField(
 		}
 
 		if validationErr != "" {
+			errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Raw.Background, theme.MinContrastText)
 			ui.Text(validationErr).Style(
 				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.StatusError)),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(errFg)),
 			)
 		}
 	})
@@ -350,6 +344,7 @@ func renderEditorDiagnosticsBar(t kit.Tokens, diags []viewsv1.EditorDiagnostic) 
 				})
 				ui.Text(d.Message).Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 					s.Grow(1),
@@ -366,10 +361,11 @@ func newEditorState(path, language, content string, readOnly bool, tokens kit.To
 		buf.SetLanguage(lang)
 	}
 	st := &editor.State{
-		Buffer:   buf,
-		ReadOnly: readOnly,
-		SoftWrap: false,
-		Label:    "Declarative Editor " + path,
+		Buffer:         buf,
+		ReadOnly:       readOnly,
+		SoftWrap:       false,
+		KeepScrollbars: true,
+		Label:          "Declarative Editor " + path,
 	}
 	applyEditorTheme(st, tokens)
 	return st

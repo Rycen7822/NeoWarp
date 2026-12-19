@@ -241,8 +241,9 @@ func Panel(props PanelProps) ui.Element {
 						kit.Button(kit.ButtonProps{
 							Tokens:   t,
 							Label:    "Close Vibe Research",
+							Tooltip:  "Close Vibe Research",
 							Icon:     icons.Close,
-							IconSize: 12,
+							IconSize: 13,
 							Variant:  kit.ButtonGhost,
 							Compact:  true,
 							OnClick:  closeFn,
@@ -251,57 +252,75 @@ func Panel(props PanelProps) ui.Element {
 				},
 			})
 
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.NoShrink(true),
-				s.Padding(8, float32(r.PanelRadius)+4, 4, float32(r.PanelRadius)+4),
-			).Children(func() {
-				kit.SegmentedControl(kit.SegmentedProps{
-					Tokens:   t,
-					Label:    "Research sections",
-					Selected: string(sec),
-					Compact:  true,
-					Options: []kit.SegmentedOption{
-						{ID: string(SectionOverview), Label: "Overview", A11y: "Section Overview"},
-						{ID: string(SectionExperiments), Label: "Table", A11y: "Section Table"},
-						{ID: string(SectionCharts), Label: "Charts", A11y: "Section Charts"},
-						{ID: string(SectionArtifacts), Label: "Artifacts", A11y: "Section Artifacts"},
-						{ID: string(SectionProvenance), Label: "Provenance", A11y: "Section Provenance"},
-						{ID: string(SectionKPIs), Label: "KPIs", A11y: "Section KPIs"},
-					},
-					OnSelect: func(id string) { state.SetSection(Section(id)) },
-				})
-			})
+			renderSectionTabs(t, sec, func(next Section) { state.SetSection(next) })
 
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.Grow(1),
 				s.MinHeight(0),
 				s.Gap(float32(r.PanelRadius)),
-				s.Padding(float32(r.PanelRadius)+4),
+				s.Padding(12),
 				s.Overflow(s.Scroll),
 				s.Background(kit.Color(p.Raw.Background)),
 			).Children(func() {
 				switch sec {
 				case SectionExperiments:
+					if state.Table == nil || state.Table.TotalRows() == 0 {
+						renderSectionEmptyState(
+							t, icons.History, "No runs recorded",
+							"Experiment runs and parameter comparisons appear here.",
+						)
+						return
+					}
 					RenderTable(state.Table)
 				case SectionCharts:
+					if state.Chart == nil {
+						return
+					}
+					_, err := state.Chart.Layout()
+					if !state.Chart.HasSpec() && err == nil {
+						renderSectionEmptyState(
+							t, icons.Agent, "No charts yet",
+							"Metric charts render here once a run publishes series data.",
+						)
+						return
+					}
 					chart.View(chart.Props{State: state.Chart, Label: "Workbench Native Chart"})
 				case SectionArtifacts:
+					_, hasArt := state.Artifacts.ActiveArtifact()
+					_, hasRepro := state.Artifacts.ReproBundle()
+					if !hasArt && !hasRepro {
+						renderSectionEmptyState(
+							t, icons.File, "No artifacts selected",
+							"Select a run to inspect plots, snapshots, and repro commands.",
+						)
+						return
+					}
 					RenderArtifactViewer(state.Artifacts)
 				case SectionProvenance:
+					if _, ok := state.Provenance.Selection(); !ok {
+						renderSectionEmptyState(
+							t, icons.Git, "No provenance selected",
+							"Select a question, hypothesis, run, or conclusion to trace lineage.",
+						)
+						return
+					}
 					RenderProvenanceNavigator(state.Provenance)
 				case SectionKPIs:
+					if _, ok := state.KPIs.Report(); !ok {
+						renderSectionEmptyState(
+							t, icons.Check, "No KPIs recorded",
+							"Summary KPI metrics appear after evaluation telemetry is captured.",
+						)
+						return
+					}
 					RenderKPIDashboard(state.KPIs)
 				default:
 					if state.isOverviewEmpty() {
-						kit.EmptyState(kit.EmptyStateProps{
-							Tokens:      t,
-							Icon:        icons.Agent,
-							Title:       "No experiments yet",
-							Description: "Run an experiment or load a research dataset to inspect metrics, charts, and provenance here.",
-							Centered:    true,
-						})
+						renderSectionEmptyState(
+							t, icons.Agent, "No experiments yet",
+							"Run an experiment or load a dataset to inspect metrics and charts.",
+						)
 						return
 					}
 					RenderKPIDashboard(state.KPIs)
@@ -332,6 +351,100 @@ func (wb *WorkbenchState) isOverviewEmpty() bool {
 	return true
 }
 
+func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
+	p := t.Palette
+	r := t.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	tabs := []struct {
+		id    Section
+		label string
+		a11y  string
+	}{
+		{SectionOverview, "Overview", "Section Overview"},
+		{SectionExperiments, "Runs", "Section Table"},
+		{SectionCharts, "Charts", "Section Charts"},
+		{SectionArtifacts, "Artifacts", "Section Artifacts"},
+		{SectionProvenance, "Trace", "Section Provenance"},
+		{SectionKPIs, "KPIs", "Section KPIs"},
+	}
+
+	ui.Row().Role(ui.RoleTabList).Label("Research sections").Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Padding(0, 12),
+		s.Background(kit.Color(p.Raw.Background)),
+		s.BorderWidth(0, 0, sep, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.NoShrink(true),
+	).Children(func() {
+		for _, item := range tabs {
+			tab := item
+			active := tab.id == selected
+			fg := kit.Color(p.TextSub)
+			indicator := s.Transparent
+			weight := s.Regular
+			if active {
+				fg = kit.Color(p.TextMain)
+				indicator = kit.AccentFill(p)
+				weight = s.Medium
+			}
+			attrs := []s.Attr{
+				s.Align(s.Center),
+				s.Padding(0, 3),
+				s.Background(s.Transparent),
+				s.TextColor(fg),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+				kit.FocusRingShadow(t),
+			}
+			if !active {
+				attrs = append(attrs, s.Hover(s.TextColor(kit.Color(p.TextMain))))
+			}
+			ui.Column().
+				Focusable().
+				Role(ui.RoleTab).
+				Label(tab.a11y).
+				AccessSelected(active).
+				Style(attrs...).
+				OnClick(func() {
+					if onSelect != nil {
+						onSelect(tab.id)
+					}
+				}).
+				Children(func() {
+					ui.Box().Style(s.Padding(8, 0, 6, 0)).Children(func() {
+						ui.Text(tab.label).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.FontWeight(weight),
+							s.TextColor(fg),
+							s.NoWrap(true),
+						)
+					})
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Height(2),
+						s.Radius(1),
+						s.Background(indicator),
+					)
+				})
+		}
+	})
+}
+
+func renderSectionEmptyState(t kit.Tokens, iconName, title, desc string) {
+	ui.Box().Style(s.Width(s.Fill), s.Padding(20, 0, 0, 0)).Children(func() {
+		kit.EmptyState(kit.EmptyStateProps{
+			Tokens:      t,
+			Icon:        iconName,
+			Title:       title,
+			Description: desc,
+			Centered:    true,
+		})
+	})
+}
+
 func renderSurfacePanel(
 	label string,
 	rev *ui.Signal[uint64],
@@ -351,8 +464,8 @@ func renderSurfacePanel(
 		return s.Of(
 			s.Width(s.Fill),
 			s.Gap(gap),
-			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.PanelRadius)),
+			s.Padding(12),
+			s.Radius(float32(r.ControlRadius)+3),
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),

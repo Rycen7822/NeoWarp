@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
@@ -493,21 +494,20 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 			})
 		}
 
-		ui.Column().Label("Artifact Preview Card").Style(
-			s.Width(s.Fill),
-			s.Gap(float32(r.ControlRadius)),
-			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
-			s.Background(kit.Color(p.Raw.Background)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
-			if art == nil {
-				ui.Text("No PNG/SVG artifact selected").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			} else {
+		if art == nil {
+			ui.Text("No PNG/SVG artifact selected").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+		} else {
+			ui.Column().Label("Artifact Preview Card").Style(
+				s.Width(s.Fill),
+				s.Gap(float32(r.ControlRadius)),
+				s.Padding(float32(r.PanelRadius)),
+				s.Radius(float32(r.ControlRadius)+1),
+				s.Background(kit.Color(p.Raw.Background)),
+			).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
 					kit.Badge(kit.BadgeProps{
 						Tokens: t,
@@ -534,28 +534,28 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 				kit.TabularText(
 					fmt.Sprintf("SHA-256: %s", art.SHA256),
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
-			}
-		})
+			})
+		}
 
+		if repro == nil {
+			ui.Text("Select a run to inspect snapshot ref and environment fingerprint").Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			return
+		}
 		ui.Column().Label("Reproducible Command Panel").Style(
 			s.Width(s.Fill),
-			s.Gap(float32(r.ControlRadius)),
+			s.Gap(6),
 			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
+			s.Radius(float32(r.ControlRadius)+1),
 			s.Background(kit.Color(p.Surface2)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			if repro == nil {
-				ui.Text("Select a run to inspect snapshot ref and environment fingerprint").Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-				return
-			}
-			ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.PanelRadius))).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Text("Reproduce Run "+repro.RunID).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Semibold),
@@ -569,19 +569,36 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 					})
 				}
 				ui.Spacer()
-				ui.Button("Copy Repro Command").OnClick(func() {
-					_, _ = state.CopyReproCommand()
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    "Copy Repro Command",
+					Icon:    icons.Copy,
+					Variant: kit.ButtonSecondary,
+					Compact: true,
+					OnClick: func() {
+						_, _ = state.CopyReproCommand()
+					},
 				})
 			})
 			kit.TabularText(
 				fmt.Sprintf("Interpreter: %s  |  Freeze: %s", repro.Env.InterpreterPath, repro.Env.PackagesFreezeHash),
 				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
-			ui.Text(repro.CopyableScript).Style(
-				kit.ApplyTerminalFont(t.TerminalFont),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 10),
+				s.Radius(float32(r.ControlRadius)+1),
+				s.Background(kit.Color(p.Raw.Background)),
+				s.Overflow(s.Scroll),
+			).Children(func() {
+				ui.Text(repro.CopyableScript).Style(
+					kit.ApplyTerminalFont(t.TerminalFont),
+					s.FontSize(max(t.TerminalFont.Size-1, 12)),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+			})
 			if copyStatus != "" {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,

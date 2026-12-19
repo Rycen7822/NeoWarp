@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -236,37 +237,55 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Wrap(true),
-			s.Gap(float32(r.PanelRadius)),
+			s.Gap(8),
 		).Children(func() {
 			for _, card := range cards {
 				c := card
+				valFg := kpiValueColor(p, c.Tone)
 				ui.Column().Label("KPI "+string(c.Key)).Style(
-					s.MinWidth(170),
+					s.MinWidth(140),
 					s.Grow(1),
-					s.Gap(float32(r.ControlRadius)),
-					s.Padding(float32(r.PanelRadius)),
-					s.Radius(float32(r.ControlRadius)),
+					s.Gap(4),
+					s.Padding(10, 12),
+					s.Radius(float32(r.ControlRadius)+1),
 					s.Background(kit.Color(p.Surface2)),
-					s.BorderWidth(float32(r.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
 					ui.Text(c.Title).Style(
 						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.FontWeight(s.Medium),
 						s.TextColor(kit.Color(p.TextSub)),
 					)
-					kit.Badge(kit.BadgeProps{
-						Tokens:  t,
-						Text:    c.ValueText,
-						Tone:    c.Tone,
-						Tabular: true,
-					})
+					kit.TabularText(
+						c.ValueText,
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(t.UIFont.Size+4),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(valFg)),
+					)
 					kit.TabularText(
 						c.DetailText,
 						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextHint)),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
 					)
 				})
 			}
 		})
 	})
+}
+
+func kpiValueColor(p theme.DerivedPalette, tone kit.BadgeTone) theme.RGBA {
+	switch tone {
+	case kit.BadgeSuccess:
+		return theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface2, theme.MinContrastText)
+	case kit.BadgeWarning:
+		return theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface2, theme.MinContrastText)
+	case kit.BadgeError:
+		return theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface2, theme.MinContrastText)
+	case kit.BadgeAccent:
+		return theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Surface2, theme.MinContrastText)
+	default:
+		return p.TextMain
+	}
 }

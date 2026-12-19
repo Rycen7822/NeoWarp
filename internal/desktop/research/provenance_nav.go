@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -695,7 +694,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 		}
 
 		if len(sel.ObservationPanel.Observations) > 0 || len(sel.InterpretPanel.Interpretations) > 0 {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(float32(r.PanelRadius))).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(float32(r.PanelRadius))).Children(func() {
 				renderObservationPanel(t, sel.ObservationPanel)
 				renderInterpretationPanel(t, sel.InterpretPanel)
 			})
@@ -712,13 +711,20 @@ func renderLinkStrip(state *ProvenanceNavState, t kit.Tokens, title string, refs
 	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
 		ui.Text(title+":").Style(
 			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Semibold),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.FontWeight(s.Medium),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 		for _, node := range refs {
 			target := node
-			ui.Button(fmt.Sprintf("%s:%s", target.Kind, target.ID)).OnClick(func() {
-				_, _ = state.Select(target)
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    fmt.Sprintf("%s:%s", target.Kind, target.ID),
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: func() {
+					_, _ = state.Select(target)
+				},
 			})
 		}
 	})
@@ -728,25 +734,23 @@ func renderProvenanceSubpanel(
 	t kit.Tokens,
 	label, badgeText, title string,
 	badgeTone kit.BadgeTone,
-	borderColor theme.RGBA,
 	body func(),
 ) {
 	r := t.Ruler
 	p := t.Palette
 	ui.Column().Label(label).Style(
 		s.Grow(1),
-		s.MinWidth(0),
+		s.MinWidth(240),
 		s.Gap(float32(r.ControlRadius)),
 		s.Padding(float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(borderColor)),
+		s.Radius(float32(r.ControlRadius)+1),
+		s.Background(kit.Color(p.Surface2)),
 	).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
+		ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: badgeText, Tone: badgeTone})
 			ui.Text(title).Style(
 				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
@@ -758,11 +762,12 @@ func renderProvenanceSubpanel(
 func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 	p := t.Palette
 	renderProvenanceSubpanel(
-		t, "ExperimentalObservation Panel", "EMPIRICAL FACT", model.Title, kit.BadgeSuccess, p.StatusGreen,
+		t, "ExperimentalObservation Panel", "EMPIRICAL FACT", model.Title, kit.BadgeSuccess,
 		func() {
 			for _, obs := range model.Observations {
 				ui.Text(fmt.Sprintf("[%s | %s | run=%s] %s", obs.ID, obs.SourceKind, obs.RunID, obs.Fact)).Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextMain)),
 				)
 			}
@@ -773,17 +778,19 @@ func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 func renderInterpretationPanel(t kit.Tokens, model InterpretationPanelModel) {
 	p := t.Palette
 	renderProvenanceSubpanel(
-		t, "ModelInterpretation Panel", "MODEL INTERPRETATION", model.Title, kit.BadgeAccent, p.Raw.Accent,
+		t, "ModelInterpretation Panel", "MODEL INTERPRETATION", model.Title, kit.BadgeAccent,
 		func() {
 			for _, interp := range model.Interpretations {
 				kit.TabularText(
 					fmt.Sprintf("[%s | %s | conf=%.0f%%] %s",
 						interp.ID, interp.Author, interp.Confidence*100, interp.Claim),
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextMain)),
 				)
 				ui.Text(interp.Reasoning).Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			}

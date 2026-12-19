@@ -94,6 +94,13 @@ func (cs *ChartState) Layout() (ChartLayout, error) {
 	return cs.layout, cs.layoutErr
 }
 
+// HasSpec reports whether a valid chart specification is currently loaded.
+func (cs *ChartState) HasSpec() bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.hasSpec
+}
+
 // SetHoverAt performs hit-testing at chart-local (x, y) coordinates and updates
 // the active HoverHit state.
 func (cs *ChartState) SetHoverAt(x, y float32) (HoverHit, bool) {
@@ -261,9 +268,9 @@ func View(props Props) ui.Element {
 		colors := ResolveChartColors(t.Palette)
 		return s.Of(
 			s.Width(s.Fill),
-			s.Gap(float32(r.PanelRadius)),
-			s.Padding(float32(r.PanelRadius)),
-			s.Radius(float32(r.PanelRadius)),
+			s.Gap(8),
+			s.Padding(12),
+			s.Radius(float32(r.ControlRadius)+3),
 			s.Background(kit.Color(colors.Background)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(colors.Border)),
@@ -333,6 +340,7 @@ func renderHeaderAndLegend(t kit.Tokens, layout ChartLayout) {
 			if layout.Subtitle != "" {
 				ui.Text(layout.Subtitle).Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(layout.Colors.SubText)),
 				)
 			}
@@ -376,6 +384,7 @@ func renderHeaderAndLegend(t kit.Tokens, layout ChartLayout) {
 					)
 					ui.Text(entry.Label).Style(
 						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(layout.Colors.SubText)),
 						s.NoWrap(true),
 					)
@@ -391,9 +400,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 		s.Width(layout.Width),
 		s.Height(layout.Height),
 		s.Background(kit.Color(layout.Colors.PlotBackground)),
-		s.Radius(float32(r.ControlRadius)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(layout.Colors.Border)),
+		s.Radius(float32(r.ControlRadius)+1),
 	)
 
 	canvasBox.Draw(func(p *ui.Painter, box ui.Rect) {
@@ -417,6 +424,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 		kit.TabularText(
 			fmt.Sprintf("X: %s  |  Y: %s", xDesc, yDesc),
 			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(layout.Colors.TickText)),
 		)
 	})
@@ -428,15 +436,17 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 			return
 		}
 		ui.Column().Label("Chart Hover Tooltip").Style(
-			s.Padding(float32(r.ControlRadius), float32(r.PanelRadius)),
-			s.Radius(float32(r.ControlRadius)),
+			s.Padding(6, 10),
+			s.Radius(float32(r.ControlRadius)+1),
 			s.Background(kit.Color(layout.Colors.TooltipBg)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(layout.Colors.TooltipBorder)),
+			kit.PopoverShadow(t.Palette),
 			s.Gap(2),
 		).Children(func() {
 			ui.Text(hit.TooltipTitle).Style(
 				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(layout.Colors.TooltipText)),
 			)
@@ -444,6 +454,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 				kit.TabularText(
 					line,
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(layout.Colors.SubText)),
 				)
 			}
@@ -466,10 +477,8 @@ func renderArtifactFallbackCard(
 		s.Width(s.Fill),
 		s.Gap(float32(r.ControlRadius)),
 		s.Padding(float32(r.PanelRadius)),
-		s.Radius(float32(r.ControlRadius)),
+		s.Radius(float32(r.ControlRadius)+1),
 		s.Background(kit.Color(layout.Colors.PlotBackground)),
-		s.BorderWidth(float32(r.PanelSeparatorWidth)),
-		s.BorderColor(kit.Color(layout.Colors.Border)),
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
 			kit.Badge(kit.BadgeProps{
