@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const controlHeight float32 = 34
+const controlHeight float32 = kit.ControlHeight
 
 type selectOption struct {
 	value string
@@ -72,7 +72,7 @@ func renderSelect(
 			s.MinWidth(0),
 		)
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.ChevronDown, 12)
+			icons.Render(icons.ChevronDown, 15)
 		})
 	})
 
@@ -150,15 +150,15 @@ func popupItemStyle(tokens kit.Tokens, selected bool, activeAttr s.Attr) s.Attr 
 func renderPopupItemContent(tokens kit.Tokens, label string, selected bool) {
 	p := tokens.Palette
 	ui.Box().Style(
-		s.Width(14),
-		s.Height(14),
+		s.Width(16),
+		s.Height(16),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.TextColor(kit.AccentFill(p)),
 		s.NoShrink(true),
 	).Children(func() {
 		if selected {
-			icons.Render(icons.Check, 13)
+			icons.Render(icons.Check, kit.IconSizeMicro)
 		}
 	})
 	weight := s.Regular
@@ -260,7 +260,7 @@ func renderFontCombobox(
 			s.Justify(s.Center),
 			s.TextColor(kit.Color(p.TextSub)),
 		).Children(func() {
-			icons.Render(icons.ChevronDown, 12)
+			icons.Render(icons.ChevronDown, 15)
 		})
 	})
 }
@@ -306,7 +306,7 @@ func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func(
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(
-			s.Size(16),
+			s.Size(18),
 			s.Radius(kit.RadiusXS),
 			s.BorderWidth(1.5),
 			s.BorderColor(boxBorder),
@@ -317,7 +317,7 @@ func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func(
 			s.NoShrink(true),
 		).Children(func() {
 			if checked {
-				icons.Render(icons.Check, 11)
+				icons.Render(icons.Check, 13)
 			}
 		})
 		ui.Text(label).Style(

@@ -165,7 +165,7 @@ func Render(props ViewProps) {
 						v.st("Search settings...", "搜索设置..."),
 						"Search settings",
 						"Clear settings search",
-						32,
+						controlHeight,
 						kit.Color(p.Surface2),
 						s.Transparent,
 						s.Margin(0, 0, 8, 0),
@@ -208,7 +208,7 @@ func Render(props ViewProps) {
 										}).Style(
 											s.Position(s.Relative),
 											s.Width(s.Fill),
-											s.Height(32),
+											s.Height(controlHeight),
 											s.Padding(0, 10, 0, 12),
 											s.Align(s.Center),
 											s.Justify(s.SpaceBetween),
@@ -221,11 +221,11 @@ func Render(props ViewProps) {
 											s.Cursor(s.CursorPointer),
 										).Children(func() {
 											if umbrellaActive {
-												renderNavActiveBar(p, 32)
+												renderNavActiveBar(p, controlHeight)
 											}
 											ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
 												ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
-													icons.Render(item.icon, 14)
+													icons.Render(item.icon, kit.IconSizeControl)
 												})
 												ui.Text(displayLabel).Style(
 													kit.ApplyUIFont(tokens.UIFont),
@@ -240,7 +240,7 @@ func Render(props ViewProps) {
 												chev = icons.ChevronUp
 											}
 											ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-												icons.Render(chev, 12)
+												icons.Render(chev, kit.IconSizeMicro)
 											})
 										})
 										if expanded {
@@ -250,7 +250,7 @@ func Render(props ViewProps) {
 												v.st(item.subLabel, item.subLabelZh),
 												"",
 												cur == sec,
-												30,
+												32,
 												35,
 												func() { v.state.SelectSection(sec) },
 											)
@@ -263,7 +263,7 @@ func Render(props ViewProps) {
 										displayLabel,
 										item.icon,
 										cur == sec,
-										32,
+										controlHeight,
 										12,
 										func() { v.state.SelectSection(sec) },
 									)
@@ -301,7 +301,7 @@ func Render(props ViewProps) {
 						v.host.OpenSettingsFile()
 					}).Style(
 						s.Width(s.Fill),
-						s.Height(32),
+						s.Height(controlHeight),
 						s.Padding(0, 10, 0, 12),
 						s.Align(s.Center),
 						s.Justify(s.Start),
@@ -314,7 +314,7 @@ func Render(props ViewProps) {
 						s.Cursor(s.CursorPointer),
 					).Children(func() {
 						ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-							icons.Render(icons.FileCode, 14)
+							icons.Render(icons.FileCode, kit.IconSizeControl)
 						})
 						ui.Text(v.st("Open settings file", "打开配置文件")).Style(
 							kit.ApplyUIFont(tokens.UIFont),
@@ -429,7 +429,7 @@ func renderNavButton(
 		}
 		if iconName != "" {
 			ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, 14)
+				icons.Render(iconName, kit.IconSizeControl)
 			})
 		}
 		ui.Text(display).Style(
@@ -467,7 +467,7 @@ func renderSearchField(
 	attrs = append(attrs, extra...)
 	ui.Row().Style(attrs...).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Search, 13)
+			icons.Render(icons.Search, 15)
 		})
 		ui.TextInput(sig).
 			Placeholder(placeholder).
@@ -486,7 +486,7 @@ func renderSearchField(
 			ui.ButtonBase().Label(clearLabel).KeepFocus().OnClick(func() {
 				sig.Set("")
 			}).Style(
-				s.Size(20),
+				s.Size(26),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Radius(kit.RadiusSM),
@@ -496,7 +496,7 @@ func renderSearchField(
 				s.Cursor(s.CursorPointer),
 				s.NoShrink(true),
 			).Children(func() {
-				icons.Render(icons.Close, 11)
+				icons.Render(icons.Close, kit.IconSizeMicro)
 			})
 		})
 	})
@@ -605,26 +605,26 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 			).Children(func() {
 				ui.Text("ls").Style(
 					kit.ApplyTerminalFont(tokens.TerminalFont),
-					s.FontSize(10),
+					s.FontSize(kit.MicroFontMinSize),
 					s.TextColor(kit.Color(p.TextMain)),
 					s.NoWrap(true),
 				)
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Text("dir").Style(
 						kit.ApplyTerminalFont(tokens.TerminalFont),
-						s.FontSize(10),
+						s.FontSize(kit.MicroFontMinSize),
 						s.TextColor(kit.Color(dirPreviewCol)),
 						s.NoWrap(true),
 					)
 					ui.Text("executable").Style(
 						kit.ApplyTerminalFont(tokens.TerminalFont),
-						s.FontSize(10),
+						s.FontSize(kit.MicroFontMinSize),
 						s.TextColor(kit.Color(exePreviewCol)),
 						s.NoWrap(true),
 					)
 					ui.Text("file").Style(
 						kit.ApplyTerminalFont(tokens.TerminalFont),
-						s.FontSize(10),
+						s.FontSize(kit.MicroFontMinSize),
 						s.TextColor(kit.Color(p.TextSub)),
 						s.NoWrap(true),
 					)
@@ -632,7 +632,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 				ui.Spacer()
 				ui.Box().Style(
 					s.Width(2),
-					s.Height(10),
+					s.Height(12),
 					s.Background(kit.AccentFill(p)),
 				)
 			})
@@ -653,7 +653,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		})
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Swap, 13)
+			icons.Render(icons.Swap, 15)
 			ui.Text(v.st("Cycle", "切换")).Style(
 				kit.ApplyUIFont(tokens.UIFont),
 				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
@@ -1795,7 +1795,7 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 							)
 							ui.Text(rule.Pattern).Style(
 								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
+								s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
 								s.TextColor(kit.Color(p.TextSub)),
 							)
 						})
@@ -1804,11 +1804,10 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 							Text:    v.st("Remove", "移除"),
 							Label:   v.st("Remove", "移除") + " " + rule.Name,
 							Variant: kit.ButtonGhost,
-							Compact: true,
 							OnClick: func() {
 								v.host.RemoveCustomSecretPattern(idx)
 							},
-						})
+						}).Style(s.MinWidth(56), s.Height(controlHeight))
 					})
 				})
 			}
@@ -1878,7 +1877,7 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 							)
 							ui.Text(rCopy.Pattern).Style(
 								kit.ApplyTerminalFont(tokens.TerminalFont),
-								s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
+								s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
 								s.TextColor(kit.Color(p.TextSub)),
 							)
 						})
@@ -1887,13 +1886,12 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 							Text:     v.st("Add", "添加"),
 							Label:    v.st("Add", "添加") + " " + rCopy.Name,
 							Icon:     icons.Plus,
-							IconSize: 12,
+							IconSize: 15,
 							Variant:  kit.ButtonGhost,
-							Compact:  true,
 							OnClick: func() {
 								_ = v.host.AddCustomSecretPattern(rCopy.Name, rCopy.Pattern)
 							},
-						})
+						}).Style(s.MinWidth(56), s.Height(controlHeight))
 					})
 				})
 			}
@@ -1940,7 +1938,7 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 				ui.Text("NeoWarp ADE").Style(
 					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(tokens.UIFont.Size+2),
+					s.FontSize(tokens.UIFont.Size+5),
 					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
@@ -1966,7 +1964,7 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 				Text:     lbl,
 				Label:    lbl,
 				Icon:     iconName,
-				IconSize: 13,
+				IconSize: 15,
 				Variant:  kit.ButtonSecondary,
 				OnClick:  v.host.CopyVersion,
 			}).Style(s.Height(controlHeight))
@@ -2037,7 +2035,7 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 				Text:     v.st("NeoWarp source", "打开仓库"),
 				Label:    v.st("NeoWarp source", "打开仓库"),
 				Icon:     icons.ExternalLink,
-				IconSize: 13,
+				IconSize: 15,
 				Variant:  kit.ButtonSecondary,
 				OnClick: func() {
 					OpenExternalURL("https://github.com/Rycen7822/NeoWarp")
@@ -2088,7 +2086,7 @@ func renderPageEyebrow(tokens kit.Tokens, label string) {
 func renderTitleText(tokens kit.Tokens, title string) {
 	ui.Text(title).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(tokens.UIFont.Size+2),
+		s.FontSize(tokens.UIFont.Size+3),
 		s.FontWeight(s.Semibold),
 		s.TextColor(kit.Color(tokens.Palette.TextMain)),
 		s.NoWrap(true),
@@ -2098,7 +2096,7 @@ func renderTitleText(tokens kit.Tokens, title string) {
 func renderFirstHeading(tokens kit.Tokens, title string) {
 	ui.Text(title).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(tokens.UIFont.Size+2),
+		s.FontSize(tokens.UIFont.Size+3),
 		s.FontWeight(s.Semibold),
 		s.TextColor(kit.Color(tokens.Palette.TextMain)),
 		s.Margin(2, 0, 8, 0),
@@ -2109,7 +2107,7 @@ func renderFirstHeading(tokens kit.Tokens, title string) {
 func renderHeading(tokens kit.Tokens, title string) {
 	ui.Text(title).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(tokens.UIFont.Size+2),
+		s.FontSize(tokens.UIFont.Size+3),
 		s.FontWeight(s.Semibold),
 		s.TextColor(kit.Color(tokens.Palette.TextMain)),
 		s.Margin(20, 0, 8, 0),
@@ -2209,7 +2207,7 @@ func renderStepper(tokens kit.Tokens, name, valueText string, onDec, onInc func(
 			s.Cursor(s.CursorPointer),
 			s.NoShrink(true),
 		).Children(func() {
-			icons.Render(icons.Minus, 12)
+			icons.Render(icons.Minus, kit.IconSizeControl)
 		})
 
 		ui.Row().Style(
@@ -2242,7 +2240,7 @@ func renderStepper(tokens kit.Tokens, name, valueText string, onDec, onInc func(
 			s.Cursor(s.CursorPointer),
 			s.NoShrink(true),
 		).Children(func() {
-			icons.Render(icons.Plus, 12)
+			icons.Render(icons.Plus, kit.IconSizeControl)
 		})
 	})
 }
@@ -2266,7 +2264,7 @@ func renderSquareIconButton(tokens kit.Tokens, label, iconName string, onClick f
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 	).Children(func() {
-		icons.Render(iconName, 12)
+		icons.Render(iconName, kit.IconSizeControl)
 	})
 }
 
@@ -2295,7 +2293,7 @@ func renderErrorTextOn(tokens kit.Tokens, msg string, bg theme.RGBA) {
 	errCol := theme.ForegroundColorWithMinimumContrast(tokens.Palette.StatusError, bg, theme.MinContrastText)
 	ui.Text(msg).Style(
 		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
+		s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
 		s.TextColor(kit.Color(errCol)),
 	)
 }
@@ -2384,12 +2382,12 @@ func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 		justify = s.End
 	}
 	btn := ui.ButtonBase().Label(label).Style(
-		s.Width(42),
-		s.Height(22),
+		s.Width(44),
+		s.Height(26),
 		s.Padding(2),
 		s.Align(s.Center),
 		s.Justify(justify),
-		s.Radius(11),
+		s.Radius(13),
 		s.Background(trackBg),
 		s.BorderWidth(1),
 		s.BorderColor(borderCol),
@@ -2401,8 +2399,8 @@ func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 		btn.OnClick(onClick)
 	}
 	thumbAttrs := []s.Attr{
-		s.Size(16),
-		s.Radius(8),
+		s.Size(20),
+		s.Radius(10),
 		s.Background(kit.ControlThumb(p)),
 	}
 	if p.Raw.IsLight && !on {
@@ -2428,8 +2426,8 @@ func renderSlider(
 		frac = 1
 	}
 	const trackW float32 = 162
-	const thumbW float32 = 12
-	const thumbH float32 = 16
+	const thumbW float32 = 16
+	const thumbH float32 = 20
 	const insetX float32 = 3
 	usableW := trackW - thumbW - insetX*2
 	fillW := usableW * frac
@@ -2442,7 +2440,7 @@ func renderSlider(
 		Range(50, 100, float64(curPct)).
 		Style(
 			s.Width(trackW),
-			s.Height(28),
+			s.Height(controlHeight),
 			s.Padding(0, 2),
 			s.Align(s.Center),
 			s.Radius(kit.RadiusSM),
@@ -2479,8 +2477,8 @@ func renderSlider(
 		if fillW > 0 {
 			ui.Box().Style(
 				s.Width(fillW),
-				s.Height(4),
-				s.Radius(kit.RadiusXS),
+				s.Height(6),
+				s.Radius(kit.RadiusSM),
 				s.Background(kit.AccentFill(p)),
 				s.NoShrink(true),
 			)
@@ -2497,8 +2495,8 @@ func renderSlider(
 		if remW > 0 {
 			ui.Box().Style(
 				s.Width(remW),
-				s.Height(4),
-				s.Radius(kit.RadiusXS),
+				s.Height(6),
+				s.Radius(kit.RadiusSM),
 				s.Background(kit.Color(p.Surface3)),
 				s.NoShrink(true),
 			)
@@ -2528,7 +2526,7 @@ func renderInputPreview(tokens kit.Tokens, mode config.InputMode) {
 		if mode == config.InputModeShell {
 			ui.Text("PS C:\\Users\\dev> ls -la").Style(
 				kit.ApplyTerminalFont(tokens.TerminalFont),
-				s.FontSize(max(tokens.TerminalFont.Size-2, 11)),
+				s.FontSize(max(tokens.TerminalFont.Size-2, kit.MicroFontMinSize)),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.NoWrap(true),
 			)
@@ -2541,7 +2539,7 @@ func renderInputPreview(tokens kit.Tokens, mode config.InputMode) {
 		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 			ui.Text("git status").Style(
 				kit.ApplyTerminalFont(tokens.TerminalFont),
-				s.FontSize(max(tokens.TerminalFont.Size-2, 11)),
+				s.FontSize(max(tokens.TerminalFont.Size-2, kit.MicroFontMinSize)),
 				s.TextColor(kit.Color(p.TextMain)),
 				s.NoWrap(true),
 			)
@@ -2564,11 +2562,11 @@ func renderPreviewChip(tokens kit.Tokens, iconName, text string, chipBg, fg them
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(fg)), s.NoShrink(true)).Children(func() {
-			icons.Render(iconName, 12)
+			icons.Render(iconName, kit.IconSizeMicro)
 		})
 		ui.Text(text).Style(
 			kit.ApplyTerminalFont(tokens.TerminalFont),
-			s.FontSize(max(tokens.TerminalFont.Size-3, 11)),
+			s.FontSize(max(tokens.TerminalFont.Size-3, kit.MicroFontMinSize)),
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(fg)),
 			s.NoWrap(true),

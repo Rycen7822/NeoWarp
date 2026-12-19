@@ -95,9 +95,9 @@ func renderKeycapChord(tokens kit.Tokens, chord, unboundLabel string, hasConflic
 	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 		for _, k := range keys {
 			ui.Row().Style(
-				s.MinWidth(22),
-				s.Height(22),
-				s.Padding(0, 6),
+				s.MinWidth(26),
+				s.Height(26),
+				s.Padding(0, 8),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Radius(kit.RadiusXS),
@@ -181,7 +181,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 			s.BorderColor(kit.Color(warnOnSurface1).Alpha(0.6)),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(kit.Color(warnOnSurface1)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Warning, 14)
+				icons.Render(icons.Warning, kit.IconSizeControl)
 			})
 			ui.Text(msg).Style(
 				kit.ApplyUIFont(tokens.UIFont),
@@ -281,7 +281,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 										"该快捷键与其他快捷键冲突",
 									)).Style(
 										kit.ApplyUIFont(tokens.UIFont),
-										s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, 11)),
+										s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
 										s.TextColor(kit.Color(warnOnSurface1)),
 									)
 								}
@@ -295,13 +295,12 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 										Text:    v.st("Edit", "编辑"),
 										Label:   v.st("Edit", "编辑") + " " + display,
 										Variant: kit.ButtonGhost,
-										Compact: true,
 										OnClick: func() {
 											v.state.KBEditErr.Set("")
 											v.state.KBEditInput.Set(curChord)
 											v.state.KBEditAction.Set(act)
 										},
-									})
+									}).Style(s.MinWidth(56), s.Height(controlHeight))
 								}
 							})
 						})
