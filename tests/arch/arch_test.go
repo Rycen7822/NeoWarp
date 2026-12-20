@@ -1866,3 +1866,51 @@ func findRepoRoot(t *testing.T) string {
 		dir = parent
 	}
 }
+
+func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
+	root := filepath.Join(findRepoRoot(t), "internal", "desktop")
+	forbiddenMethods := map[string]bool{
+		"IsZH":   true,
+		"isZhCN": true,
+		"L":      true,
+		"Lf":     true,
+		"st":     true,
+		"stf":    true,
+	}
+	checked := 0
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return walkErr
+		}
+		checked++
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.FuncDecl:
+				if forbiddenMethods[node.Name.Name] {
+					pos := fset.Position(node.Pos())
+					t.Errorf("%s:%d defines forbidden inline bilingual helper %q (use internal/i18n keys)",
+						path, pos.Line, node.Name.Name)
+				}
+			case *ast.CallExpr:
+				if sel, ok := node.Fun.(*ast.SelectorExpr); ok && forbiddenMethods[sel.Sel.Name] {
+					pos := fset.Position(node.Pos())
+					t.Errorf("%s:%d calls forbidden inline bilingual helper .%s() (use internal/i18n keys)",
+						path, pos.Line, sel.Sel.Name)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/desktop: %v", err)
+	}
+	if checked == 0 {
+		t.Fatal("checked zero files under internal/desktop")
+	}
+}

@@ -8,29 +8,29 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type keybindingDescriptor struct {
-	action string
-	en     string
-	zh     string
+	action   string
+	labelKey i18n.Key
 }
 
 var keybindingOrder = []keybindingDescriptor{
-	{action: config.ActionNewTab, en: "New tab", zh: "新建标签页"},
-	{action: config.ActionCloseTab, en: "Close tab", zh: "关闭标签页"},
-	{action: config.ActionUndoCloseTab, en: "Reopen closed tab", zh: "重新打开已关闭标签页"},
-	{action: config.ActionNextTab, en: "Next tab", zh: "下一个标签页"},
-	{action: config.ActionPrevTab, en: "Previous tab", zh: "上一个标签页"},
-	{action: config.ActionSplitV, en: "Split right", zh: "向右分屏"},
-	{action: config.ActionSplitH, en: "Split down", zh: "向下分屏"},
-	{action: config.ActionClosePane, en: "Close pane", zh: "关闭窗格"},
-	{action: config.ActionFindBar, en: "Find in terminal", zh: "在终端中查找"},
-	{action: config.ActionCommandPalette, en: "Command palette", zh: "命令面板"},
-	{action: config.ActionRichInput, en: "Toggle rich input", zh: "切换富文本输入"},
-	{action: config.ActionSettings, en: "Open settings", zh: "打开设置"},
+	{action: config.ActionNewTab, labelKey: i18n.KeySettingsKbNewTab},
+	{action: config.ActionCloseTab, labelKey: i18n.KeySettingsKbCloseTab},
+	{action: config.ActionUndoCloseTab, labelKey: i18n.KeySettingsKbReopenClosedTab},
+	{action: config.ActionNextTab, labelKey: i18n.KeySettingsKbNextTab},
+	{action: config.ActionPrevTab, labelKey: i18n.KeySettingsKbPrevTab},
+	{action: config.ActionSplitV, labelKey: i18n.KeySettingsKbSplitRight},
+	{action: config.ActionSplitH, labelKey: i18n.KeySettingsKbSplitDown},
+	{action: config.ActionClosePane, labelKey: i18n.KeySettingsKbClosePane},
+	{action: config.ActionFindBar, labelKey: i18n.KeySettingsKbFindInTerminal},
+	{action: config.ActionCommandPalette, labelKey: i18n.KeySettingsKbCommandPalette},
+	{action: config.ActionRichInput, labelKey: i18n.KeySettingsKbToggleRichInput},
+	{action: config.ActionSettings, labelKey: i18n.KeySettingsKbOpenSettings},
 }
 
 func shortcutFromKeymap(km *config.Keymap, action string) string {
@@ -122,15 +122,15 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 
 	km := v.host.Snapshot().Keymap
 
-	renderPageEyebrow(tokens, v.st("Keybindings", "快捷键"))
+	renderPageEyebrow(tokens, v.T(i18n.KeySettingsSectionKeybindings))
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Margin(2, 0, 12, 0),
 	).Children(func() {
-		renderTitleText(tokens, v.st("Configure keyboard shortcuts", "配置快捷键"))
-		renderChoice(tokens, v.st("Reset all", "全部重置"), false, func() {
+		renderTitleText(tokens, v.T(i18n.KeySettingsConfigureKeyboardShortcuts))
+		renderChoice(tokens, v.T(i18n.KeySettingsResetAll), false, func() {
 			v.state.KBEditAction.Set("")
 			v.state.KBEditErr.Set("")
 			v.host.ResetAllKeybindings()
@@ -144,7 +144,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 	renderSearchField(
 		tokens,
 		v.state.KBSearch,
-		v.st(`Search by name or by keys (ex. "ctrl d")`, `按命令名或按键搜索（例如 "ctrl d"）`),
+		v.T(i18n.KeySettingsSearchByNameOrBy),
 		"Search keyboard shortcuts",
 		"Clear shortcut search",
 		controlHeight,
@@ -166,7 +166,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 	warnOnSurface1 := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
 	if len(conflicts) > 0 {
 		msg := fmt.Sprintf(
-			v.st("%d shortcut conflict(s) detected.", "检测到 %d 处快捷键冲突。"),
+			v.T(i18n.KeySettingsDShortcutConflictSDetected),
 			len(conflicts),
 		)
 		ui.Row().Style(
@@ -200,8 +200,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 			for _, desc := range keybindingOrder {
 				chord := shortcutFromKeymap(km, desc.action)
 				if q != "" &&
-					!strings.Contains(strings.ToLower(desc.en), q) &&
-					!strings.Contains(strings.ToLower(desc.zh), q) &&
+					!matchesLocalizedKey(desc.labelKey, q) &&
 					!strings.Contains(strings.ToLower(desc.action), q) &&
 					!strings.Contains(strings.ToLower(chord), q) {
 					continue
@@ -213,9 +212,9 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 				kit.EmptyState(kit.EmptyStateProps{
 					Tokens:      tokens,
 					Icon:        icons.Search,
-					Title:       v.st("No matching shortcuts", "无匹配快捷键"),
-					Description: v.st("Try searching by command name or key combination.", "尝试按命令名称或按键组合搜索。"),
-					ActionText:  v.st("Clear search", "清除搜索"),
+					Title:       v.T(i18n.KeySettingsNoMatchingShortcuts),
+					Description: v.T(i18n.KeySettingsTrySearchingByCommandName),
+					ActionText:  v.T(i18n.KeySettingsClearSearch),
 					ActionLabel: "Clear shortcut search",
 					OnAction:    func() { v.state.KBSearch.Set("") },
 					Centered:    true,
@@ -237,13 +236,13 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 					s.BorderWidth(0, 0, sep, 0),
 					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
-					kit.MicroLabel(tokens, v.st("Command", "命令"))
-					kit.MicroLabel(tokens, v.st("Shortcut", "快捷键"))
+					kit.MicroLabel(tokens, v.T(i18n.KeySettingsCommand))
+					kit.MicroLabel(tokens, v.T(i18n.KeySettingsKeybindingsChord))
 				})
 
 				for i, desc := range filtered {
 					chord := shortcutFromKeymap(km, desc.action)
-					display := v.st(desc.en, desc.zh)
+					display := v.T(desc.labelKey)
 					act := desc.action
 					curChord := chord
 					hasConflict := conflictActions[act]
@@ -276,10 +275,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 									s.TextColor(kit.Color(p.TextMain)),
 								)
 								if hasConflict {
-									ui.Text(v.st(
-										"This shortcut conflicts with another keybind",
-										"该快捷键与其他快捷键冲突",
-									)).Style(
+									ui.Text(v.T(i18n.KeySettingsThisShortcutConflictsWithAnother)).Style(
 										kit.ApplyUIFont(tokens.UIFont),
 										s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
 										s.TextColor(kit.Color(warnOnSurface1)),
@@ -288,12 +284,12 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 							})
 
 							ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
-								renderKeycapChord(tokens, curChord, v.st("Unbound", "未绑定"), hasConflict)
+								renderKeycapChord(tokens, curChord, v.T(i18n.KeySettingsUnbound), hasConflict)
 								if !isEditing {
 									kit.Button(kit.ButtonProps{
 										Tokens:  tokens,
-										Text:    v.st("Edit", "编辑"),
-										Label:   v.st("Edit", "编辑") + " " + display,
+										Text:    v.T(i18n.KeyCommonEdit),
+										Label:   v.T(i18n.KeyCommonEdit) + " " + display,
 										Variant: kit.ButtonGhost,
 										OnClick: func() {
 											v.state.KBEditErr.Set("")
@@ -329,7 +325,7 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 							).Children(func() {
 								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 									in := ui.TextInput(v.state.KBEditInput)
-									in.Placeholder(v.st("e.g. Ctrl+Shift+T", "例如 Ctrl+Shift+T")).
+									in.Placeholder(v.T(i18n.KeySettingsEGCtrlShiftT)).
 										Label("Edit shortcut "+act).
 										Style(
 											s.Grow(1),
@@ -361,8 +357,8 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 
 									kit.Button(kit.ButtonProps{
 										Tokens:  tokens,
-										Text:    v.st("Save", "保存"),
-										Label:   v.st("Save", "保存"),
+										Text:    v.T(i18n.KeyCommonSave),
+										Label:   v.T(i18n.KeyCommonSave),
 										Variant: kit.ButtonPrimary,
 										OnClick: func() {
 											applyEdit(v.state.KBEditInput.Peek())
@@ -370,8 +366,8 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 									}).Style(s.Height(controlHeight))
 									kit.Button(kit.ButtonProps{
 										Tokens:  tokens,
-										Text:    v.st("Clear", "解绑"),
-										Label:   v.st("Clear", "解绑"),
+										Text:    v.T(i18n.KeySettingsClear),
+										Label:   v.T(i18n.KeySettingsClear),
 										Variant: kit.ButtonSecondary,
 										OnClick: func() {
 											applyEdit("")
@@ -379,8 +375,8 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 									}).Style(s.Height(controlHeight))
 									kit.Button(kit.ButtonProps{
 										Tokens:  tokens,
-										Text:    v.st("Default", "默认"),
-										Label:   v.st("Default", "默认"),
+										Text:    v.T(i18n.KeyCommonDefault),
+										Label:   v.T(i18n.KeyCommonDefault),
 										Variant: kit.ButtonSecondary,
 										OnClick: func() {
 											v.host.ResetKeybinding(act)
@@ -389,8 +385,8 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 									}).Style(s.Height(controlHeight))
 									kit.Button(kit.ButtonProps{
 										Tokens:  tokens,
-										Text:    v.st("Cancel", "取消"),
-										Label:   v.st("Cancel", "取消"),
+										Text:    v.T(i18n.KeyCommonCancel),
+										Label:   v.T(i18n.KeyCommonCancel),
 										Variant: kit.ButtonGhost,
 										OnClick: finishEdit,
 									}).Style(s.Height(controlHeight))

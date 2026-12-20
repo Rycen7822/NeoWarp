@@ -5,6 +5,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -34,7 +35,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Agent, kit.IconSizeChrome)
 			})
-			ui.Text(t.L("Chief of Staff", "总管简报")).Style(
+			ui.Text(t.T(i18n.KeyBotsChiefOfStaff2)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -48,7 +49,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 			} else {
 				kit.Button(kit.ButtonProps{
 					Tokens:   t,
-					Text:     t.L("Back", "返回"),
+					Text:     t.T(i18n.KeyCommonBack),
 					Label:    "Close Chief of Staff",
 					Icon:     icons.ChevronLeft,
 					IconSize: 15,
@@ -82,8 +83,8 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 					kit.EmptyState(kit.EmptyStateProps{
 						Tokens:      t,
 						Icon:        icons.Inbox,
-						Title:       t.L("All caught up", "全部处理完毕"),
-						Description: t.L("No items need your attention across bots right now.", "当前所有 Bots 均无待你处理的事项。"),
+						Title:       t.T(i18n.KeyCommonAllCaughtUp),
+						Description: t.T(i18n.KeyBotsNoItemsNeedYourAttention),
 						Centered:    true,
 					})
 					return
@@ -91,7 +92,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 
 				ui.Column().Role(ui.RoleGroup).Label("Cross-bot Needs you").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						kit.MicroLabel(t, t.L("Needs you across bots", "跨 Bot 待处理事项"))
+						kit.MicroLabel(t, t.T(i18n.KeyBotsNeedsYouAcrossBots))
 						if len(fold.Ordered) > 0 {
 							kit.Badge(kit.BadgeProps{
 								Tokens:  t,
@@ -105,9 +106,9 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 						renderNeedCard(t, mod, row)
 					}
 					if fold.Folds {
-						lbl := t.Lf("Show %d more", "展开其余 %d 项", fold.Hidden)
+						lbl := t.Tf(i18n.KeyCommonShowDMore, fold.Hidden)
 						if expandedSig.Peek() {
-							lbl = t.L("Show less", "收起")
+							lbl = t.T(i18n.KeyCommonShowLess)
 						}
 						actionChip(t, lbl, "Toggle Chief of Staff needs", chipNeutral, func() {
 							expandedSig.Set(!expandedSig.Peek())
@@ -115,10 +116,10 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 					}
 				})
 
-				renderDigestBucket(t, mod, "Now", t.L("Now", "当前"), digest.Now, kit.BadgeWarning)
-				renderDigestBucket(t, mod, "Today", t.L("Today", "今日"), digest.Today, kit.BadgeAccent)
-				renderDigestBucket(t, mod, "Being handled", t.L("Being handled", "处理中"), digest.BeingHandled, kit.BadgeNeutral)
-				renderDigestBucket(t, mod, "Done", t.L("Done", "已完成"), digest.Done, kit.BadgeSuccess)
+				renderDigestBucket(t, mod, "Now", t.T(i18n.KeyBotsNow), digest.Now, kit.BadgeWarning)
+				renderDigestBucket(t, mod, "Today", t.T(i18n.KeyBotsToday), digest.Today, kit.BadgeAccent)
+				renderDigestBucket(t, mod, "Being handled", t.T(i18n.KeyBotsBeingHandled), digest.BeingHandled, kit.BadgeNeutral)
+				renderDigestBucket(t, mod, "Done", t.T(i18n.KeyCommonDone2), digest.Done, kit.BadgeSuccess)
 			})
 		})
 	})
@@ -144,7 +145,7 @@ func renderDigestBucket(
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", len(entries)), Tone: badgeTone, Tabular: true})
 		})
 		if len(entries) == 0 {
-			ui.Text(t.Lf("Nothing in %s.", "「%s」暂无事项。", title)).Style(
+			ui.Text(t.Tf(i18n.KeyBotsNothingInS, title)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextHint)),

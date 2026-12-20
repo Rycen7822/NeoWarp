@@ -13,6 +13,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -1666,11 +1667,14 @@ func TestTitleTabBarDragJoinLeaveAndReorder(t *testing.T) {
 
 func TestTokensLocaleHelpersAndCloseButtonTooltip(t *testing.T) {
 	enToks := sampleCampbellTokens()
-	if enToks.IsZH() {
-		t.Fatal("default tokens must not be zh-CN")
+	if got := enToks.T(i18n.KeyCommonClose); got != "Close" {
+		t.Fatalf("en T(KeyCommonClose) = %q, want Close", got)
 	}
-	if got := enToks.L("Close", "关闭"); got != "Close" {
-		t.Fatalf("en L() = %q, want Close", got)
+	if got := enToks.Plural(1, i18n.KeyKitCommandSingular, i18n.KeyKitCommandsPlural); got != "1 command" {
+		t.Fatalf("en Plural(1) = %q, want '1 command'", got)
+	}
+	if got := enToks.Plural(3, i18n.KeyKitCommandSingular, i18n.KeyKitCommandsPlural); got != "3 commands" {
+		t.Fatalf("en Plural(3) = %q, want '3 commands'", got)
 	}
 	if got := closeButtonTooltip(enToks, "Close pane p1"); got != "Close pane p1" {
 		t.Fatalf("en closeButtonTooltip = %q", got)
@@ -1678,11 +1682,11 @@ func TestTokensLocaleHelpersAndCloseButtonTooltip(t *testing.T) {
 
 	zhToks := sampleCampbellTokens()
 	zhToks.Locale = config.LocaleZhCN
-	if !zhToks.IsZH() {
-		t.Fatal("zh-CN tokens must report IsZH() == true")
+	if got := zhToks.T(i18n.KeyCommonClose); got != "关闭" {
+		t.Fatalf("zh T(KeyCommonClose) = %q, want '关闭'", got)
 	}
-	if got := zhToks.Lf("%d commands", "%d 条命令", 3); got != "3 条命令" {
-		t.Fatalf("zh Lf() = %q, want '3 条命令'", got)
+	if got := zhToks.Plural(3, i18n.KeyKitCommandSingular, i18n.KeyKitCommandsPlural); got != "3 条命令" {
+		t.Fatalf("zh Plural(3) = %q, want '3 条命令'", got)
 	}
 	if got := closeButtonTooltip(zhToks, "Close Git Review"); got != "关闭 Git 审查" {
 		t.Fatalf("zh closeButtonTooltip(Close Git Review) = %q", got)

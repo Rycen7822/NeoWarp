@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/git"
 	"github.com/egoist/mygo/ui"
@@ -352,9 +353,9 @@ func (st *PanelState) SetWorktreeDiffs(diffs []workspace.FileDiff) {
 		notice := dec.Message
 		if !renderable && notice == "" {
 			if fd.OrigPath != "" && fd.OrigPath != fd.Path {
-				notice = st.tokens.Lf("Renamed from %s with no content changes", "重命名自 %s，内容无变更", fd.OrigPath)
+				notice = st.tokens.Tf(i18n.KeyReviewRenamedFromSWithNo, fd.OrigPath)
 			} else {
-				notice = st.tokens.L("No textual diff to display", "无可显示的文本差异")
+				notice = st.tokens.T(i18n.KeyReviewNoTextualDiffToDisplay)
 			}
 		}
 
@@ -464,7 +465,7 @@ func (st *PanelState) appendToolCardLocked(ch domain.ToolChange) {
 	renderable := hasDiff && dec.SizeClass != git.DiffSizeUnrenderable && dec.Reason != git.UnrenderableLineTooLong
 	notice := dec.Message
 	if !hasDiff {
-		notice = st.tokens.L("Some tool changes or diff lines were omitted", "部分工具修改或差异行已省略")
+		notice = st.tokens.T(i18n.KeyReviewSomeToolChangesOrDiff2)
 	}
 
 	var ds *editor.DiffState
@@ -498,7 +499,7 @@ func (st *PanelState) SetToolSessionInfo(label string, limited bool) {
 func (st *PanelState) ToolSessionLabel() string {
 	label := st.toolEdits.sessionLabel
 	if label == "" || label == "Captured tool changes · partial coverage" {
-		label = st.tokens.L("Captured tool changes · partial coverage", "已捕获工具修改 · 部分覆盖")
+		label = st.tokens.T(i18n.KeyReviewCapturedToolChangesPartialCoverage)
 	}
 	anyTrunc := st.toolEdits.limited
 	if !anyTrunc {
@@ -510,7 +511,7 @@ func (st *PanelState) ToolSessionLabel() string {
 		}
 	}
 	if anyTrunc {
-		label += st.tokens.L(" · Some tool changes or diff lines were omitted", " · 部分工具修改或差异行已省略")
+		label += st.tokens.T(i18n.KeyReviewSomeToolChangesOrDiff)
 	}
 	return label
 }
@@ -693,24 +694,21 @@ func (st *PanelState) SetAutoCollapseLines(lines int) {
 func (st *PanelState) activeEmptyMessage(mode ViewMode) string {
 	if mode == ViewToolClaimedEdits {
 		if st.toolEdits.errMsg != "" {
-			return st.tokens.L("Unable to read tool changes: ", "无法读取工具修改：") + st.toolEdits.errMsg
+			return st.tokens.T(i18n.KeyReviewUnableToReadToolChanges) + st.toolEdits.errMsg
 		}
 		if len(st.toolEdits.cards) == 0 {
-			return st.tokens.L(
-				"No tool diff captured; script and external edits may be absent",
-				"未捕获到工具 Diff；脚本或外部修改可能未记录",
-			)
+			return st.tokens.T(i18n.KeyReviewNoToolDiffCapturedScript)
 		}
 		return ""
 	}
 	if st.worktree.errMsg != "" {
-		return st.tokens.L("Unable to read repository changes: ", "无法读取仓库变更：") + st.worktree.errMsg
+		return st.tokens.T(i18n.KeyReviewUnableToReadRepositoryChanges) + st.worktree.errMsg
 	}
 	if len(st.worktree.cards) == 0 {
 		if st.compMode.Peek() == CompareMergeBase && st.worktree.baseRef != "" {
-			return st.tokens.Lf("No changes against %s", "与 %s 相比无变更", st.worktree.baseRef)
+			return st.tokens.Tf(i18n.KeyReviewNoChangesAgainstS, st.worktree.baseRef)
 		}
-		return st.tokens.L("No uncommitted changes", "没有未提交的变更")
+		return st.tokens.T(i18n.KeyReviewNoUncommittedChanges)
 	}
 	return ""
 }

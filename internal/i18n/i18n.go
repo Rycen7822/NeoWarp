@@ -249,6 +249,21 @@ var catalogs = map[Locale]map[Key]string{
 	LocaleZhCN: catalogZhCN,
 }
 
+type msg struct {
+	en string
+	zh string
+}
+
+func registerDomain(entries map[Key]msg) {
+	for k, m := range entries {
+		if _, dup := catalogEN[k]; dup {
+			panic("i18n: duplicate key " + string(k))
+		}
+		catalogEN[k] = m.en
+		catalogZhCN[k] = m.zh
+	}
+}
+
 // SupportedLocales returns all registered UI locales in deterministic order.
 func SupportedLocales() []Locale {
 	return []Locale{LocaleEN, LocaleZhCN}

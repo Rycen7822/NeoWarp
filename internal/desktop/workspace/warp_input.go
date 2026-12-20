@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 )
@@ -1548,11 +1549,7 @@ func (w *Workspace) renderWarpCompletionPopover(
 ) {
 	pal := toks.Palette
 	sep := positiveOr(float32(toks.Ruler.PanelSeparatorWidth), 1)
-	zh := w.isZhCN()
-	hint := "↑↓ Navigate · Tab/Enter Accept · Esc Dismiss"
-	if zh {
-		hint = "↑↓ 选择 · Tab/Enter 补全 · Esc 关闭"
-	}
+	hint := toks.T(i18n.KeyWorkspaceCompletionHint)
 
 	ui.PopoverBase(anchor, st.compOpen, func(panel ui.Element) {
 		styleWarpPopoverPanel(panel, ui.RoleList, "Command completions "+paneID, 420, 480, toks)
@@ -1643,19 +1640,19 @@ func (w *Workspace) renderWarpCompletionPopover(
 func localizedCompletionDetail(t kit.Tokens, detail string) string {
 	switch detail {
 	case "recent":
-		return t.L("recent", "最近")
+		return t.T(i18n.KeyWorkspaceRecent)
 	case "bin":
-		return t.L("bin", "命令")
+		return t.T(i18n.KeyWorkspaceBin)
 	case "conda env":
-		return t.L("conda env", "Conda 环境")
+		return t.T(i18n.KeyWorkspaceCondaEnv)
 	case "branch":
-		return t.L("branch", "分支")
+		return t.T(i18n.KeyWorkspaceBranch)
 	case "remote":
-		return t.L("remote", "远程分支")
+		return t.T(i18n.KeyWorkspaceRemote)
 	case "ssh host":
-		return t.L("ssh host", "SSH 主机")
+		return t.T(i18n.KeyWorkspaceSshHost)
 	case "dir":
-		return t.L("dir", "目录")
+		return t.T(i18n.KeyWorkspaceDir)
 	default:
 		return detail
 	}
@@ -1802,10 +1799,7 @@ func (w *Workspace) renderWarpPromptChips(
 			pyName := strings.TrimSpace(env.PythonEnv)
 			if pyName != "" || hasConda {
 				chipText := pyName
-				tip := "Switch Conda environment"
-				if w.isZhCN() {
-					tip = "点击切换 Conda 环境"
-				}
+				tip := toks.T(i18n.KeyWorkspaceSwitchCondaTip)
 				if chipText == "" {
 					chipText = "conda"
 				} else {
@@ -1836,10 +1830,7 @@ func (w *Workspace) renderWarpPromptChips(
 			nodeVer := strings.TrimSpace(env.NodeVersion)
 			if nodeVer != "" || hasNode {
 				chipText := nodeVer
-				tip := "Switch Node / npm environment"
-				if w.isZhCN() {
-					tip = "点击切换 Node / npm 环境"
-				}
+				tip := toks.T(i18n.KeyWorkspaceSwitchNodeNpmTip)
 				if chipText == "" {
 					chipText = "node"
 				} else {
@@ -1897,10 +1888,7 @@ func (w *Workspace) renderWarpPromptChips(
 
 			if effectiveBranch != "" {
 				branchLabel := truncateStartRunes(effectiveBranch, warpChipMaxRunes)
-				branchTip := "Git branch: " + effectiveBranch
-				if w.isZhCN() {
-					branchTip = "Git 分支：" + effectiveBranch
-				}
+				branchTip := toks.Tf(i18n.KeyWorkspaceGitBranchTip, effectiveBranch)
 				w.renderChipButton(
 					"Git branch "+paneID,
 					branchTip,
@@ -1924,10 +1912,7 @@ func (w *Workspace) renderWarpPromptChips(
 			}
 
 			if git.Files > 0 || git.Added > 0 || git.Deleted > 0 {
-				diffTip := fmt.Sprintf("%d files changed (+%d -%d)", git.Files, git.Added, git.Deleted)
-				if w.isZhCN() {
-					diffTip = fmt.Sprintf("变更 %d 个文件 (+%d -%d)", git.Files, git.Added, git.Deleted)
-				}
+				diffTip := toks.Tf(i18n.KeyWorkspaceGitDiffTip, git.Files, git.Added, git.Deleted)
 				w.renderChipButton(
 					"Git diff stats "+paneID,
 					diffTip,
@@ -2090,17 +2075,10 @@ func (w *Workspace) renderCondaSwitcherPopover(
 	toks kit.Tokens,
 	side ui.Side,
 ) {
-	zh := w.isZhCN()
-	title := "Conda Environment"
-	emptyText := "No Conda environments found"
-	scanningText := "Scanning environments..."
-	deactLabel := "Deactivate environment"
-	if zh {
-		title = "Conda 环境"
-		emptyText = "未检测到可用的 Conda 环境"
-		scanningText = "正在扫描环境..."
-		deactLabel = "退出当前环境 (conda deactivate)"
-	}
+	title := toks.T(i18n.KeyWorkspaceCondaTitle)
+	emptyText := toks.T(i18n.KeyWorkspaceCondaEmpty)
+	scanningText := toks.T(i18n.KeyWorkspaceScanningEnvs)
+	deactLabel := toks.T(i18n.KeyWorkspaceCondaDeactivate)
 
 	w.renderEnvSwitcherPopover(
 		anchor, paneID, st, st.condaMenuOpen,
@@ -2139,13 +2117,8 @@ func (w *Workspace) renderNodeSwitcherPopover(
 	toks kit.Tokens,
 	side ui.Side,
 ) {
-	zh := w.isZhCN()
-	emptyText := "No Node versions found (nvm / fnm / volta)"
-	scanningText := "Scanning environments..."
-	if zh {
-		emptyText = "未检测到已安装的 Node 版本 (nvm / fnm / volta)"
-		scanningText = "正在扫描环境..."
-	}
+	emptyText := toks.T(i18n.KeyWorkspaceNodeEmpty)
+	scanningText := toks.T(i18n.KeyWorkspaceScanningEnvs)
 
 	w.renderEnvSwitcherPopover(
 		anchor, paneID, st, st.nodeMenuOpen,
@@ -2159,10 +2132,7 @@ func (w *Workspace) renderNodeSwitcherPopover(
 			if mgr == "" {
 				mgr = "nvm"
 			}
-			header := fmt.Sprintf("Node / npm (%s)", mgr)
-			if zh {
-				header = fmt.Sprintf("Node / npm 环境 (%s)", mgr)
-			}
+			header := toks.Tf(i18n.KeyWorkspaceNodeHeader, mgr)
 			isWSL := false
 			if sess := w.SessionForPane(paneID); sess != nil {
 				isWSL = sess.Spec().Host == terminal.HostWSL
@@ -2244,39 +2214,35 @@ func (w *Workspace) bindSplitPaneMenuPopover(
 			}
 			return false
 		})
-		zh := w.isZhCN()
-		addItem := func(iconName, en, cn string, fn func()) {
-			label := en
-			if zh {
-				label = cn
-			}
-			renderPaneMenuItem(pal, uf, kit.RadiusSM, iconName, label, func() {
+		loc := w.currentLocale()
+		addItem := func(iconName string, labelKey i18n.Key, fn func()) {
+			renderPaneMenuItem(pal, uf, kit.RadiusSM, iconName, i18n.T(loc, labelKey), func() {
 				st.menuOpen.Set(false)
 				fn()
 			})
 		}
-		addItem(icons.Split, "Split Right", "向右分屏", func() {
+		addItem(icons.Split, i18n.KeyWorkspaceSplitRight, func() {
 			if w.cfg.OnSplitPane != nil {
 				w.cfg.OnSplitPane(paneID, terminal.SplitHorizontal)
 			}
 		})
-		addItem(icons.SplitVertical, "Split Down", "向下分屏", func() {
+		addItem(icons.SplitVertical, i18n.KeyWorkspaceSplitDown, func() {
 			if w.cfg.OnSplitPane != nil {
 				w.cfg.OnSplitPane(paneID, terminal.SplitVertical)
 			}
 		})
-		addItem(icons.Refresh, "Clear Terminal", "清空终端", func() {
+		addItem(icons.Refresh, i18n.KeyWorkspaceClearTerminal, func() {
 			if term := w.TerminalForPane(paneID); term != nil {
 				term.ClearScreen()
 				term.ClearScrollback()
 			}
 		})
-		addItem(icons.Copy, "Copy Working Directory", "复制工作目录", func() {
+		addItem(icons.Copy, i18n.KeyWorkspaceCopyWorkingDir, func() {
 			if w.cfg.OnCopyPath != nil {
 				w.cfg.OnCopyPath(w.livePaneCWD(paneID))
 			}
 		})
-		addItem(icons.Close, "Close Pane", "关闭窗格", func() {
+		addItem(icons.Close, i18n.KeyWorkspaceClosePane, func() {
 			_ = w.ClosePane(paneID)
 		})
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})

@@ -17,22 +17,34 @@ import (
 )
 
 type navEntry struct {
-	id         Section
-	icon       string
-	label      string
-	labelZh    string
-	keywords   string
-	isUmbrella bool
-	subLabel   string
-	subLabelZh string
+	id          Section
+	icon        string
+	label       string
+	labelKey    i18n.Key
+	keywords    string
+	isUmbrella  bool
+	subLabel    string
+	subLabelKey i18n.Key
+}
+
+func matchesLocalizedKey(key i18n.Key, q string) bool {
+	if key == "" {
+		return false
+	}
+	for _, loc := range i18n.SupportedLocales() {
+		if strings.Contains(strings.ToLower(i18n.T(loc, key)), q) {
+			return true
+		}
+	}
+	return false
 }
 
 var navItems = []navEntry{
 	{
-		id:      SectionAppearance,
-		icon:    icons.Settings,
-		label:   "Appearance",
-		labelZh: "外观",
+		id:       SectionAppearance,
+		icon:     icons.Settings,
+		label:    "Appearance",
+		labelKey: i18n.KeySettingsSectionAppearance,
 		keywords: "language theme dark light campbell custom yaml json sync os window opacity backdrop zoom " +
 			"motion animation reduced full custom size columns rows input warp shell ps1 prompt top bottom pane " +
 			"dim inactive hover focus font interface monospace hack cascadia consolas weight size line height " +
@@ -41,21 +53,21 @@ var navItems = []navEntry{
 			"输入 顶部 底部 窗格 变暗 悬停 聚焦 字体 字重 字号 行高 对比度 光标 闪烁 连字 标签 关闭 边距",
 	},
 	{
-		id:         SectionCode,
-		icon:       icons.CodeFile,
-		label:      "Code",
-		labelZh:    "代码",
-		subLabel:   "Editor",
-		subLabelZh: "编辑器与审查",
-		isUmbrella: true,
+		id:          SectionCode,
+		icon:        icons.CodeFile,
+		label:       "Code",
+		labelKey:    i18n.KeySettingsNavCode,
+		subLabel:    "Editor",
+		subLabelKey: i18n.KeySettingsNavEditor,
+		isUmbrella:  true,
 		keywords: "code editor review files external default app line numbers absolute relative word wrap " +
 			"diff unified split auto collapse lines 代码 编辑器 审查 外部 打开 行号 换行 差异 折叠",
 	},
 	{
-		id:      SectionFeatures,
-		icon:    icons.Terminal,
-		label:   "Features",
-		labelZh: "功能",
+		id:       SectionFeatures,
+		icon:     icons.Terminal,
+		label:    "Features",
+		labelKey: i18n.KeySettingsNavFeatures,
 		keywords: "restore startup session scroll wheel speed multiplier scrollback budget mib default shell " +
 			"pwsh powershell cmd bash zsh fish custom working directory cwd home previous undo close reopen " +
 			"shell integration osc 7 133 option alt meta middle click paste right click context menu copy on " +
@@ -64,35 +76,35 @@ var navItems = []navEntry{
 			"图形 后端 显卡 核显 软渲染 内存",
 	},
 	{
-		id:      SectionKeybindings,
-		icon:    icons.Swap,
-		label:   "Keyboard shortcuts",
-		labelZh: "快捷键",
+		id:       SectionKeybindings,
+		icon:     icons.Swap,
+		label:    "Keyboard shortcuts",
+		labelKey: i18n.KeySettingsNavKeyboardShort,
 		keywords: "keybinding hotkey chord edit conflict reset split tab find palette rich input " +
 			"快捷键 编辑 冲突 重置 分屏 标签 查找 命令面板",
 	},
 	{
-		id:      SectionADE,
-		icon:    icons.Agent,
-		label:   "ADE & Plugins",
-		labelZh: "ADE 与插件",
+		id:       SectionADE,
+		icon:     icons.Agent,
+		label:    "ADE & Plugins",
+		labelKey: i18n.KeySettingsNavAdePlugins,
 		keywords: "ade plugins declarative views approvals research runtime deactivate " +
 			"chat agent queue follow up width font scale bots daemon keep alive auto approve " +
-			"插件 视图 审批 研究 停用 对话 聊天 智能体 队列 宽度 缩放 机器人 守护进程",
+			"插件 视图 审批 研究 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程",
 	},
 	{
-		id:      SectionPrivacy,
-		icon:    icons.Check,
-		label:   "Privacy",
-		labelZh: "隐私",
+		id:       SectionPrivacy,
+		icon:     icons.Check,
+		label:    "Privacy",
+		labelKey: i18n.KeySettingsNavPrivacy,
 		keywords: "telemetry local secret redaction regex custom pattern recommended crash " +
 			"隐私 遥测 脱敏 正则 自定义 推荐 本地",
 	},
 	{
-		id:      SectionAbout,
-		icon:    icons.NeoWarp,
-		label:   "About",
-		labelZh: "关于",
+		id:       SectionAbout,
+		icon:     icons.NeoWarp,
+		label:    "About",
+		labelKey: i18n.KeySettingsAbout,
 		keywords: "version copy license agpl mit mygo ghostty source github " +
 			"版本 复制 许可 源码",
 	},
@@ -111,11 +123,18 @@ type viewRenderer struct {
 	tr    *i18n.Translator
 }
 
-func (v viewRenderer) st(en, zh string) string {
-	if v.tr != nil && v.tr.Locale() == config.LocaleZhCN {
-		return zh
+func (v viewRenderer) T(key i18n.Key) string {
+	if v.tr != nil {
+		return v.tr.T(key)
 	}
-	return en
+	return i18n.T(i18n.LocaleEN, key)
+}
+
+func (v viewRenderer) Tf(key i18n.Key, args ...any) string {
+	if v.tr != nil {
+		return v.tr.Tf(key, args...)
+	}
+	return i18n.Tf(i18n.LocaleEN, key, args...)
 }
 
 // Render mounts the full native Settings page using tokens, state, and host callbacks.
@@ -162,7 +181,7 @@ func Render(props ViewProps) {
 					renderSearchField(
 						tokens,
 						v.state.Search,
-						v.st("Search settings...", "搜索设置..."),
+						v.T(i18n.KeySettingsSearchSettings),
 						"Search settings",
 						"Clear settings search",
 						controlHeight,
@@ -171,7 +190,7 @@ func Render(props ViewProps) {
 						s.Margin(0, 0, 8, 0),
 					)
 
-					kit.MicroLabel(tokens, v.st("Settings", "设置"), s.Margin(2, 0, 4, 10))
+					kit.MicroLabel(tokens, v.T(i18n.KeyPaletteCategorySettings), s.Margin(2, 0, 4, 10))
 
 					ui.Dynamic(func() {
 						q := strings.ToLower(strings.TrimSpace(v.state.Search.Get()))
@@ -179,12 +198,10 @@ func Render(props ViewProps) {
 						matched := 0
 						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 							for _, item := range navItems {
-								displayLabel := v.st(item.label, item.labelZh)
+								displayLabel := v.T(item.labelKey)
 								if q != "" &&
-									!strings.Contains(strings.ToLower(item.label), q) &&
-									!strings.Contains(strings.ToLower(item.labelZh), q) &&
-									!strings.Contains(strings.ToLower(item.subLabel), q) &&
-									!strings.Contains(strings.ToLower(item.subLabelZh), q) &&
+									!matchesLocalizedKey(item.labelKey, q) &&
+									!matchesLocalizedKey(item.subLabelKey, q) &&
 									!strings.Contains(item.keywords, q) {
 									continue
 								}
@@ -273,7 +290,7 @@ func Render(props ViewProps) {
 											renderNavButton(
 												tokens,
 												navItem.subLabel,
-												v.st(navItem.subLabel, navItem.subLabelZh),
+												v.T(navItem.subLabelKey),
 												"",
 												func() bool { return v.state.Section.Get() == sec },
 												slide,
@@ -302,8 +319,8 @@ func Render(props ViewProps) {
 							kit.EmptyState(kit.EmptyStateProps{
 								Tokens:      tokens,
 								Icon:        icons.Search,
-								Title:       v.st("No matching settings", "无匹配设置"),
-								ActionText:  v.st("Clear search", "清除搜索"),
+								Title:       v.T(i18n.KeySettingsNoMatchingSettings),
+								ActionText:  v.T(i18n.KeySettingsClearSearch),
 								ActionLabel: "Clear settings search",
 								OnAction:    func() { v.state.Search.Set("") },
 								Centered:    true,
@@ -345,7 +362,7 @@ func Render(props ViewProps) {
 						ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.FileCode, kit.IconSizeControl)
 						})
-						ui.Text(v.st("Open settings file", "打开配置文件")).Style(
+						ui.Text(v.T(i18n.KeySettingsOpenSettingsFile)).Style(
 							kit.ApplyUIFont(tokens.UIFont),
 							s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 							s.FontWeight(s.Medium),
@@ -584,12 +601,12 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	curTabPlace := st.EffectiveNewTabPlacement()
 	curPadding := st.EffectiveTerminalPadding()
 
-	renderPageEyebrow(tokens, v.st("Appearance", "外观"))
-	renderFirstHeading(tokens, v.st("Language", "语言"))
+	renderPageEyebrow(tokens, v.T(i18n.KeySettingsSectionAppearance))
+	renderFirstHeading(tokens, v.T(i18n.KeySettingsLanguage2))
 	renderSelectRow(
 		tokens,
-		v.st("Interface language", "界面语言"),
-		v.st("Changes apply immediately.", "修改后立即生效。"),
+		v.T(i18n.KeySettingsInterfaceLanguage),
+		v.T(i18n.KeySettingsChangesApplyImmediately),
 		"Interface language selector",
 		240,
 		string(st.Locale),
@@ -606,11 +623,11 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		themeOptions = append(themeOptions, selectOption{value: b.ID, label: b.Name})
 	}
 
-	renderHeading(tokens, v.st("Themes", "主题"))
+	renderHeading(tokens, v.T(i18n.KeySettingsThemes))
 	renderToggleRow(
 		tokens,
-		v.st("Sync with OS", "跟随系统外观"),
-		v.st("Automatically switch between light and dark themes when your system does.", "随系统明暗模式自动切换主题。"),
+		v.T(i18n.KeySettingsSyncWithOs),
+		v.T(i18n.KeySettingsAutomaticallySwitchBetweenLightAnd),
 		"Sync with OS",
 		st.SyncThemeWithOS,
 		v.host.ToggleSyncThemeWithOS,
@@ -620,16 +637,16 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		lightID := st.EffectiveLightTheme().ID
 		darkID := st.EffectiveDarkTheme().ID
 		renderSelectRow(
-			tokens, v.st("Light theme", "浅色模式主题"), "", "Light theme selector", 260, lightID, themeOptions,
+			tokens, v.T(i18n.KeySettingsLightTheme), "", "Light theme selector", 260, lightID, themeOptions,
 			func(id string) { v.host.SetLightTheme(config.ThemeRef{ID: id}) },
 		)
 		renderSelectRow(
-			tokens, v.st("Dark theme", "深色模式主题"), "", "Dark theme selector", 260, darkID, themeOptions,
+			tokens, v.T(i18n.KeySettingsDarkTheme), "", "Dark theme selector", 260, darkID, themeOptions,
 			func(id string) { v.host.SetDarkTheme(config.ThemeRef{ID: id}) },
 		)
 	} else {
 		renderSelectRow(
-			tokens, v.st("Theme", "主题预设"), "", "Theme selector", 260, curThemeID, themeOptions,
+			tokens, v.T(i18n.KeySettingsTheme2), "", "Theme selector", 260, curThemeID, themeOptions,
 			func(id string) {
 				v.state.ThemeErr.Set("")
 				_ = v.host.SetTheme(config.ThemeRef{ID: id})
@@ -707,7 +724,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
 				)
-				ui.Text(v.st("Current theme · Click to cycle", "当前主题 · 点击切换")).Style(
+				ui.Text(v.T(i18n.KeySettingsCurrentThemeClickToCycle)).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -717,7 +734,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Swap, 15)
-			ui.Text(v.st("Cycle", "切换")).Style(
+			ui.Text(v.T(i18n.KeySettingsCycle)).Style(
 				kit.ApplyUIFont(tokens.UIFont),
 				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 				s.FontWeight(s.Medium),
@@ -729,9 +746,9 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 
 	v.renderInputApplyRow(
 		tokens,
-		v.st("Custom theme file", "自定义主题文件"),
-		v.st("Load a NeoWarp JSON or YAML solid-color theme file.", "加载 NeoWarp JSON 或 YAML 纯色主题文件。"),
-		v.st("Path to .yaml / .json theme", ".yaml / .json 主题路径"),
+		v.T(i18n.KeySettingsCustomThemeFile),
+		v.T(i18n.KeySettingsLoadANeowarpJsonOr),
+		v.T(i18n.KeySettingsPathToYamlJsonTheme),
 		"Custom theme file path",
 		v.state.ThemePathInput,
 		func(val string) { _ = v.host.ApplyCustomThemePath(val) },
@@ -739,10 +756,10 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	renderDynamicError(tokens, v.state.ThemeErr)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Window", "窗口"))
+	renderHeading(tokens, v.T(i18n.KeySettingsWindow))
 	renderToggleRow(
 		tokens,
-		v.st("Confirm before closing", "关闭前确认"),
+		v.T(i18n.KeySettingsConfirmBeforeClosing),
 		"",
 		"Confirm before closing",
 		st.ConfirmBeforeClosing,
@@ -750,14 +767,14 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Open new windows with custom size", "使用自定义尺寸打开新窗口"),
-		v.st("Override saved window bounds with fixed character grid dimensions.", "以固定终端行列数代替上次窗口尺寸。"),
+		v.T(i18n.KeySettingsOpenNewWindowsWithCustom),
+		v.T(i18n.KeySettingsOverrideSavedWindowBoundsWith),
 		"Open new windows with custom size",
 		st.OpenWindowsAtCustomSize,
 		v.host.ToggleOpenWindowsAtCustomSize,
 	)
 	if st.OpenWindowsAtCustomSize {
-		renderRow(tokens, v.st("Columns", "初始列数"), "", func() {
+		renderRow(tokens, v.T(i18n.KeySettingsColumns), "", func() {
 			renderStepper(
 				tokens,
 				"columns",
@@ -766,7 +783,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 				func() { v.host.AdjustCustomWindowCols(10) },
 			)
 		})
-		renderRow(tokens, v.st("Rows", "初始行数"), "", func() {
+		renderRow(tokens, v.T(i18n.KeySettingsRows), "", func() {
 			renderStepper(
 				tokens,
 				"rows",
@@ -776,7 +793,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 			)
 		})
 	}
-	renderRow(tokens, fmt.Sprintf("%s: %d%%", v.st("Window Opacity", "窗口不透明度"), curOpacity), "", func() {
+	renderRow(tokens, fmt.Sprintf("%s: %d%%", v.T(i18n.KeySettingsWindowOpacity), curOpacity), "", func() {
 		renderSquareIconButton(tokens, "Decrease window opacity", icons.Minus, func() {
 			v.host.AdjustWindowOpacity(-5)
 		})
@@ -797,21 +814,21 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 		})
 	})
 	backdropVal := "none"
-	backdropSub := v.st("Backdrop is not visible at opacity 100%", "100% 不透明度下材质不可见")
+	backdropSub := v.T(i18n.KeySettingsBackdropIsNotVisibleAt)
 	if curOpacity < 100 {
 		backdropVal = "translucent"
-		backdropSub = v.st("Window translucency active via OS layered alpha.", "已通过系统窗口透明度启用半透明显示。")
+		backdropSub = v.T(i18n.KeySettingsWindowTranslucencyActiveViaOs)
 	}
 	renderSelectRow(
 		tokens,
-		v.st("Window backdrop", "窗口材质"),
+		v.T(i18n.KeySettingsWindowBackdrop),
 		backdropSub,
 		"Window backdrop selector",
 		240,
 		backdropVal,
 		[]selectOption{
-			{value: "none", label: v.st("No material", "无材质")},
-			{value: "translucent", label: v.st("Translucent", "半透明")},
+			{value: "none", label: v.T(i18n.KeySettingsNoMaterial)},
+			{value: "translucent", label: v.T(i18n.KeySettingsTranslucent)},
 		},
 		func(val string) {
 			if val == "none" {
@@ -823,15 +840,15 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	)
 	renderSelectRow(
 		tokens,
-		v.st("Motion", "界面动效"),
-		v.st("Control interface animations or follow the OS setting.", "控制界面动效，或默认跟随系统设置。"),
+		v.T(i18n.KeySettingsMotion),
+		v.T(i18n.KeySettingsControlInterfaceAnimationsOrFollow),
 		"Motion mode selector",
 		240,
 		string(st.EffectiveMotionMode()),
 		[]selectOption{
-			{value: string(config.MotionModeSystem), label: v.st("Follow system", "跟随系统")},
-			{value: string(config.MotionModeFull), label: v.st("Full", "完整")},
-			{value: string(config.MotionModeReduced), label: v.st("Reduced", "减弱")},
+			{value: string(config.MotionModeSystem), label: v.T(i18n.KeySettingsFollowSystem)},
+			{value: string(config.MotionModeFull), label: v.T(i18n.KeySettingsFull2)},
+			{value: string(config.MotionModeReduced), label: v.T(i18n.KeySettingsReduced)},
 		},
 		func(val string) {
 			v.host.SetMotionMode(config.MotionMode(val))
@@ -848,20 +865,20 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	}
 	renderRow(
 		tokens,
-		v.st("Zoom", "页面缩放"),
-		v.st("Scales the entire interface (layout, buttons, icons, and text) across all windows.", "等比缩放整个界面（页面布局、按钮、图标与文字），默认 100%。"),
+		v.T(i18n.KeySettingsZoom),
+		v.T(i18n.KeySettingsScalesTheEntireInterfaceLayout),
 		func() {
 			renderSelect(tokens, "Zoom selector", 116, strconv.Itoa(curZoomPct), zoomOpts, intSelectHandler(v.host.SetUIZoomPercent))
-			renderChoice(tokens, v.st("Reset to default", "恢复默认"), false, v.host.ResetUIZoom)
+			renderChoice(tokens, v.T(i18n.KeySettingsResetToDefault), false, v.host.ResetUIZoom)
 		},
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Input", "输入"))
+	renderHeading(tokens, v.T(i18n.KeySettingsInput))
 	renderRow(
 		tokens,
-		v.st("Input type", "输入模式"),
-		v.st("Warp bottom prompt and editor dock, or classic inline Shell (PS1).", "Warp 底部提示与输入框，或传统行内 Shell (PS1) 模式。"),
+		v.T(i18n.KeySettingsInputType),
+		v.T(i18n.KeySettingsWarpBottomPromptAndEditor),
 		func() {
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   tokens,
@@ -880,59 +897,59 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	renderInputPreview(tokens, curInputMode)
 	renderSelectRow(
 		tokens,
-		v.st("Input position", "输入框位置"),
-		v.st("Place the Warp input dock at the bottom or top of each pane.", "将 Warp 输入框固定在终端窗格底部或顶部。"),
+		v.T(i18n.KeySettingsInputPosition),
+		v.T(i18n.KeySettingsPlaceTheWarpInputDock),
 		"Input position selector",
 		260,
 		string(curInputPos),
 		[]selectOption{
-			{value: string(config.InputPositionBottom), label: v.st("Pin to the bottom (Warp mode)", "固定在底部（Warp 模式）")},
-			{value: string(config.InputPositionTop), label: v.st("Pin to the top (Reverse mode)", "固定在顶部（反向模式）")},
+			{value: string(config.InputPositionBottom), label: v.T(i18n.KeySettingsPinToTheBottomWarp)},
+			{value: string(config.InputPositionTop), label: v.T(i18n.KeySettingsPinToTheTopReverse)},
 		},
 		func(val string) { v.host.SetInputPosition(config.InputPosition(val)) },
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Panes", "窗格"))
+	renderHeading(tokens, v.T(i18n.KeySettingsPanes))
 	renderToggleRow(
 		tokens,
-		v.st("Dim inactive panes", "暗化非活动窗格"),
-		v.st("Visually dim unfocused split panes.", "在多窗格分屏时视觉暗化非活动窗格。"),
+		v.T(i18n.KeySettingsDimInactivePanes),
+		v.T(i18n.KeySettingsVisuallyDimUnfocusedSplitPanes),
 		"Dim inactive panes",
 		st.DimInactivePanesEnabled(),
 		v.host.ToggleDimInactivePanes,
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Focus follows mouse", "焦点跟随鼠标"),
-		v.st("Focus split panes automatically when hovering over them.", "鼠标悬停到分屏窗格上时自动切换焦点。"),
+		v.T(i18n.KeySettingsFocusFollowsMouse),
+		v.T(i18n.KeySettingsFocusSplitPanesAutomaticallyWhen),
 		"Focus follows mouse",
 		st.FocusFollowsMouse,
 		v.host.ToggleFocusFollowsMouse,
 	)
 	renderDivider(tokens)
 
-	sysDefaultFontLabel := v.st("System default", "系统默认")
+	sysDefaultFontLabel := v.T(i18n.KeySettingsSystemDefault)
 	curUIFontLabel := strings.TrimSpace(st.UIFont.Family)
 	if curUIFontLabel == "" {
 		curUIFontLabel = sysDefaultFontLabel
 	}
-	defaultTermFontLabel := fmt.Sprintf("%s (%s)", config.DefaultTerminalFontFamily, v.st("default", "默认"))
+	defaultTermFontLabel := fmt.Sprintf("%s (%s)", config.DefaultTerminalFontFamily, v.T(i18n.KeySettingsDefault))
 	curTermFontLabel := strings.TrimSpace(tf.Family)
 	if curTermFontLabel == "" || strings.EqualFold(curTermFontLabel, config.DefaultTerminalFontFamily) {
 		curTermFontLabel = defaultTermFontLabel
 	}
 
-	renderHeading(tokens, v.st("Text", "文本与字体"))
+	renderHeading(tokens, v.T(i18n.KeySettingsText))
 	renderRow(
 		tokens,
-		v.st("Interface font", "界面字体"),
-		v.st("Applies to menus, settings, and sidebars independently of terminal font.", "独立于终端字体，应用于菜单、设置与侧边栏（支持输入搜索本机全部字体）。"),
+		v.T(i18n.KeySettingsInterfaceFont),
+		v.T(i18n.KeySettingsAppliesToMenusSettingsAnd),
 		func() {
 			renderFontCombobox(
 				tokens,
 				"Interface font",
-				v.st("No matching fonts", "无匹配字体"),
+				v.T(i18n.KeySettingsNoMatchingFonts),
 				240,
 				curUIFontLabel,
 				func() []string {
@@ -961,8 +978,8 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	)
 	renderRow(
 		tokens,
-		v.st("Terminal font", "终端等宽字体"),
-		v.st("Search and pick from all installed monospace or system fonts.", "支持从本机已安装的全部等宽字体或系统字体中搜索选择。"),
+		v.T(i18n.KeySettingsTerminalFont),
+		v.T(i18n.KeySettingsSearchAndPickFromAll),
 		func() {
 			ui.Dynamic(func() {
 				showAll := v.state.ShowAllTermFonts.Get()
@@ -970,7 +987,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 					renderFontCombobox(
 						tokens,
 						"Terminal font",
-						v.st("No matching fonts", "无匹配字体"),
+						v.T(i18n.KeySettingsNoMatchingFonts),
 						240,
 						curTermFontLabel,
 						func() []string {
@@ -1004,7 +1021,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 			ui.Untrack(func() struct{} {
 				renderCheckbox(
 					tokens,
-					v.st("View all available system fonts", "显示所有系统字体"),
+					v.T(i18n.KeySettingsViewAllAvailableSystemFonts),
 					checked,
 					func() { v.state.ShowAllTermFonts.Set(!checked) },
 				)
@@ -1014,23 +1031,23 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	})
 	renderSelectRow(
 		tokens,
-		v.st("Font weight", "终端字重"),
-		v.st("Controls monospace stroke weight in terminals.", "调整终端等宽字体粗细。"),
+		v.T(i18n.KeySettingsFontWeight),
+		v.T(i18n.KeySettingsControlsMonospaceStrokeWeightIn),
 		"Font weight selector",
 		240,
 		strconv.Itoa(tf.Weight),
 		[]selectOption{
-			{value: "400", label: v.st("Normal", "常规")},
-			{value: "500", label: v.st("Medium", "中等")},
-			{value: "600", label: v.st("SemiBold", "半粗")},
-			{value: "700", label: v.st("Bold", "粗体")},
+			{value: "400", label: v.T(i18n.KeySettingsNormal)},
+			{value: "500", label: v.T(i18n.KeySettingsMedium)},
+			{value: "600", label: v.T(i18n.KeySettingsSemibold)},
+			{value: "700", label: v.T(i18n.KeySettingsBold)},
 		},
 		intSelectHandler(v.host.SetTerminalFontWeight),
 	)
 	renderRow(
 		tokens,
-		v.st("Font size (px)", "终端字号 (px)"),
-		fmt.Sprintf(v.st("Current: %.0f px (live terminals & previews).", "当前：%.0f px（实时作用于终端与代码预览）。"), tf.Size),
+		v.T(i18n.KeySettingsFontSizePx),
+		fmt.Sprintf(v.T(i18n.KeySettingsCurrent0fPxLiveTerminals), tf.Size),
 		func() {
 			renderStepper(
 				tokens,
@@ -1039,13 +1056,13 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 				func() { v.host.AdjustTerminalFontSize(-1) },
 				func() { v.host.AdjustTerminalFontSize(1) },
 			)
-			renderChoice(tokens, v.st("Reset to default", "恢复默认"), false, v.host.ResetTerminalFontSize)
+			renderChoice(tokens, v.T(i18n.KeySettingsResetToDefault), false, v.host.ResetTerminalFontSize)
 		},
 	)
 	renderRow(
 		tokens,
-		v.st("Line height", "行高"),
-		v.st("Multiplier applied to terminal and input line spacing.", "终端与命令输入框的行高倍率。"),
+		v.T(i18n.KeySettingsLineHeight),
+		v.T(i18n.KeySettingsMultiplierAppliedToTerminalAnd),
 		func() {
 			renderStepper(
 				tokens,
@@ -1054,7 +1071,7 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 				func() { v.host.AdjustTerminalLineHeight(-0.1) },
 				func() { v.host.AdjustTerminalLineHeight(0.1) },
 			)
-			renderChoice(tokens, v.st("Reset to default", "恢复默认"), false, v.host.ResetTerminalLineHeight)
+			renderChoice(tokens, v.T(i18n.KeySettingsResetToDefault), false, v.host.ResetTerminalLineHeight)
 		},
 	)
 	contrastVal := "0"
@@ -1065,15 +1082,15 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	}
 	renderSelectRow(
 		tokens,
-		v.st("Enforce minimum contrast", "强制最小对比度"),
-		v.st("Automatically adjusts low-contrast terminal text against background (WCAG).", "按 WCAG 对比度自动提亮或压暗低对比度终端文字。"),
+		v.T(i18n.KeySettingsEnforceMinimumContrast),
+		v.T(i18n.KeySettingsAutomaticallyAdjustsLowContrastTerminal),
 		"Enforce minimum contrast selector",
 		240,
 		contrastVal,
 		[]selectOption{
-			{value: "0", label: v.st("Never", "关闭")},
-			{value: "4.5", label: v.st("Standard (AA 4.5:1)", "标准（AA 4.5:1）")},
-			{value: "7", label: v.st("High (AAA 7.0:1)", "高对比度（AAA 7.0:1）")},
+			{value: "0", label: v.T(i18n.KeySettingsNever)},
+			{value: "4.5", label: v.T(i18n.KeySettingsStandardAa451)},
+			{value: "7", label: v.T(i18n.KeySettingsHighAaa701)},
 		},
 		func(val string) {
 			switch val {
@@ -1088,31 +1105,28 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Enable font ligatures", "启用终端字体连字"),
-		v.st(
-			"Render programming ligatures such as -> and != (disable for fastest ASCII terminal output).",
-			"启用 ->、!= 等编程连字；关闭时纯 ASCII 终端输出走零分配直查快路径。",
-		),
+		v.T(i18n.KeySettingsEnableFontLigatures),
+		v.T(i18n.KeySettingsRenderProgrammingLigaturesSuchAs),
 		"Enable font ligatures",
 		st.TerminalFontLigaturesEnabled(),
 		v.host.ToggleTerminalFontLigatures,
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Cursor", "光标"))
+	renderHeading(tokens, v.T(i18n.KeySettingsCursor))
 	renderRow(
 		tokens,
-		v.st("Cursor type", "光标样式"),
-		v.st("Applied to new terminal sessions (programs may still override via DECSCUSR).", "应用于新建终端会话（全屏程序仍可通过控制序列切换）。"),
+		v.T(i18n.KeySettingsCursorType),
+		v.T(i18n.KeySettingsAppliedToNewTerminalSessions),
 		func() {
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   tokens,
 				Label:    "Cursor type",
 				Selected: string(curCursor),
 				Options: []kit.SegmentedOption{
-					{ID: string(config.CursorBar), Label: v.st("Bar", "竖线"), A11y: "Cursor type Bar"},
-					{ID: string(config.CursorBlock), Label: v.st("Block", "方块"), A11y: "Cursor type Block"},
-					{ID: string(config.CursorUnderline), Label: v.st("Underline", "下划线"), A11y: "Cursor type Underline"},
+					{ID: string(config.CursorBar), Label: v.T(i18n.KeySettingsBar), A11y: "Cursor type Bar"},
+					{ID: string(config.CursorBlock), Label: v.T(i18n.KeySettingsBlock), A11y: "Cursor type Block"},
+					{ID: string(config.CursorUnderline), Label: v.T(i18n.KeySettingsUnderline), A11y: "Cursor type Underline"},
 				},
 				OnSelect: func(id string) {
 					v.host.SetCursorType(config.CursorStyle(id))
@@ -1122,35 +1136,35 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Blinking cursor", "光标闪烁"),
-		v.st("Enable cursor blinking by default in new sessions.", "新建终端会话默认启用光标闪烁。"),
+		v.T(i18n.KeySettingsBlinkingCursor),
+		v.T(i18n.KeySettingsEnableCursorBlinkingByDefault),
 		"Blinking cursor",
 		st.CursorBlinkEnabled(),
 		v.host.ToggleCursorBlink,
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Tabs & Padding", "标签页与内边距"))
+	renderHeading(tokens, v.T(i18n.KeySettingsTabsPadding))
 	renderToggleRow(
 		tokens,
-		v.st("Show tab indicators", "显示标签状态指示"),
-		v.st("Display status dots on tabs when activity is pending.", "在标签上显示运行/活动状态圆点。"),
+		v.T(i18n.KeySettingsShowTabIndicators),
+		v.T(i18n.KeySettingsDisplayStatusDotsOnTabs),
 		"Show tab indicators",
 		st.ShowTabIndicatorsEnabled(),
 		v.host.ToggleShowTabIndicators,
 	)
 	renderRow(
 		tokens,
-		v.st("Tab close button position", "标签关闭按钮位置"),
-		v.st("Place the tab close icon on the right or left edge.", "将标签关闭按钮放在右侧或左侧。"),
+		v.T(i18n.KeySettingsTabCloseButtonPosition),
+		v.T(i18n.KeySettingsPlaceTheTabCloseIcon),
 		func() {
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   tokens,
 				Label:    "Tab close button position",
 				Selected: string(curClosePos),
 				Options: []kit.SegmentedOption{
-					{ID: string(config.TabCloseRight), Label: v.st("Right", "右侧"), A11y: "Tab close button Right"},
-					{ID: string(config.TabCloseLeft), Label: v.st("Left", "左侧"), A11y: "Tab close button Left"},
+					{ID: string(config.TabCloseRight), Label: v.T(i18n.KeySettingsRight), A11y: "Tab close button Right"},
+					{ID: string(config.TabCloseLeft), Label: v.T(i18n.KeySettingsLeft), A11y: "Tab close button Left"},
 				},
 				OnSelect: func(id string) {
 					v.host.SetTabClosePosition(config.TabClosePosition(id))
@@ -1160,30 +1174,30 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 	)
 	renderSelectRow(
 		tokens,
-		v.st("New tab placement", "新建标签页位置"),
-		v.st("Insert new tabs at the end or immediately after the active tab.", "新建标签页插入到末尾或当前标签右侧。"),
+		v.T(i18n.KeySettingsNewTabPlacement),
+		v.T(i18n.KeySettingsInsertNewTabsAtThe),
 		"New tab placement selector",
 		240,
 		string(curTabPlace),
 		[]selectOption{
-			{value: string(config.NewTabAfterAll), label: v.st("After all tabs", "所有标签之后")},
-			{value: string(config.NewTabAfterCurrent), label: v.st("After current tab", "当前标签之后")},
+			{value: string(config.NewTabAfterAll), label: v.T(i18n.KeySettingsAfterAllTabs)},
+			{value: string(config.NewTabAfterCurrent), label: v.T(i18n.KeySettingsAfterCurrentTab)},
 		},
 		func(val string) { v.host.SetNewTabPlacement(config.NewTabPlacement(val)) },
 	)
 	renderSelectRow(
 		tokens,
-		v.st("Terminal padding", "终端内边距"),
-		v.st("Viewport padding around each terminal grid.", "终端画面四周的内边距（DIPs）。"),
+		v.T(i18n.KeySettingsTerminalPadding),
+		v.T(i18n.KeySettingsViewportPaddingAroundEachTerminal),
 		"Terminal padding selector",
 		240,
 		strconv.Itoa(curPadding),
 		[]selectOption{
-			{value: "0", label: v.st("0 px (None)", "0 px（无边距）")},
-			{value: "4", label: v.st("4 px (Compact)", "4 px（紧凑）")},
-			{value: "6", label: v.st("6 px (Default)", "6 px（默认）")},
-			{value: "12", label: v.st("12 px (Comfortable)", "12 px（宽松）")},
-			{value: "16", label: v.st("16 px (Spacious)", "16 px（加宽）")},
+			{value: "0", label: v.T(i18n.KeySettingsN0PxNone)},
+			{value: "4", label: v.T(i18n.KeySettingsN4PxCompact)},
+			{value: "6", label: v.T(i18n.KeySettingsN6PxDefault)},
+			{value: "12", label: v.T(i18n.KeySettingsN12PxComfortable)},
+			{value: "16", label: v.T(i18n.KeySettingsN16PxSpacious)},
 		},
 		intSelectHandler(v.host.SetTerminalPadding),
 	)
@@ -1226,29 +1240,29 @@ func (v viewRenderer) renderCodeSection(tokens kit.Tokens) {
 	diffLayout := st.EffectiveReviewDiffLayout()
 	autoCollapse := st.EffectiveAutoCollapseDiffLines()
 
-	renderPageEyebrow(tokens, v.st("Code", "代码"))
-	renderFirstHeading(tokens, v.st("Editor & Files", "编辑器与文件"))
+	renderPageEyebrow(tokens, v.T(i18n.KeySettingsCode))
+	renderFirstHeading(tokens, v.T(i18n.KeySettingsEditorFiles))
 	renderToggleRow(
 		tokens,
-		v.st("Open Files sidebar items with system default app", "使用系统默认程序打开侧边栏文件"),
-		v.st("When off, clicking a file opens it in the built-in preview pane.", "关闭时，点击侧边栏文件会在内置预览面板中打开。"),
+		v.T(i18n.KeySettingsOpenFilesSidebarItemsWith),
+		v.T(i18n.KeySettingsWhenOffClickingAFile),
 		"Open Files sidebar items externally",
 		st.OpenFilesExternally,
 		v.host.ToggleOpenFilesExternally,
 	)
 	renderRow(
 		tokens,
-		v.st("Code editor line numbers", "代码编辑器行号"),
-		v.st("Controls line number display in the built-in file preview.", "控制内置代码预览区的行号显示模式。"),
+		v.T(i18n.KeySettingsCodeEditorLineNumbers),
+		v.T(i18n.KeySettingsControlsLineNumberDisplayIn),
 		func() {
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   tokens,
 				Label:    "Code editor line numbers",
 				Selected: string(lineNums),
 				Options: []kit.SegmentedOption{
-					{ID: string(config.LineNumbersAbsolute), Label: v.st("Absolute", "绝对行号"), A11y: "Line numbers Absolute"},
-					{ID: string(config.LineNumbersRelative), Label: v.st("Relative", "相对行号"), A11y: "Line numbers Relative"},
-					{ID: string(config.LineNumbersOff), Label: v.st("Off", "隐藏"), A11y: "Line numbers Off"},
+					{ID: string(config.LineNumbersAbsolute), Label: v.T(i18n.KeySettingsAbsolute), A11y: "Line numbers Absolute"},
+					{ID: string(config.LineNumbersRelative), Label: v.T(i18n.KeySettingsRelative), A11y: "Line numbers Relative"},
+					{ID: string(config.LineNumbersOff), Label: v.T(i18n.KeySettingsOff), A11y: "Line numbers Off"},
 				},
 				OnSelect: func(id string) {
 					v.host.SetEditorLineNumbers(config.EditorLineNumbers(id))
@@ -1258,35 +1272,35 @@ func (v viewRenderer) renderCodeSection(tokens kit.Tokens) {
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Word wrap in code preview", "代码预览默认自动换行"),
-		v.st("Soft-wrap long lines in the right-hand code preview pane.", "在右侧代码预览面板中默认启用长行自动换行。"),
+		v.T(i18n.KeySettingsWordWrapInCodePreview),
+		v.T(i18n.KeySettingsSoftWrapLongLinesIn),
 		"Word wrap in code preview",
 		st.PreviewWordWrap,
 		v.host.TogglePreviewWordWrap,
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Git Review", "Git 变更审查"))
+	renderHeading(tokens, v.T(i18n.KeyGitReviewTitle))
 	renderToggleRow(
 		tokens,
-		v.st("Word wrap in Git Review", "Git 审查默认自动换行"),
-		v.st("Soft-wrap long diff lines in the Git Review panel.", "在 Git 审查面板中默认启用差异行自动换行。"),
+		v.T(i18n.KeySettingsWordWrapInGitReview),
+		v.T(i18n.KeySettingsSoftWrapLongDiffLines),
 		"Word wrap in Git Review",
 		st.ReviewWordWrap,
 		v.host.ToggleReviewWordWrap,
 	)
 	renderRow(
 		tokens,
-		v.st("Git Review diff layout", "Git 审查视图布局"),
-		v.st("Choose unified inline diff or side-by-side split diff.", "选择行内统一视图或左右分栏差异视图。"),
+		v.T(i18n.KeySettingsGitReviewDiffLayout),
+		v.T(i18n.KeySettingsChooseUnifiedInlineDiffOr),
 		func() {
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   tokens,
 				Label:    "Git Review diff layout",
 				Selected: string(diffLayout),
 				Options: []kit.SegmentedOption{
-					{ID: string(config.DiffLayoutUnified), Label: v.st("Unified", "统一视图"), A11y: "Diff layout Unified"},
-					{ID: string(config.DiffLayoutSplit), Label: v.st("Split", "左右分栏"), A11y: "Diff layout Split"},
+					{ID: string(config.DiffLayoutUnified), Label: v.T(i18n.KeySettingsUnified), A11y: "Diff layout Unified"},
+					{ID: string(config.DiffLayoutSplit), Label: v.T(i18n.KeySettingsSplit), A11y: "Diff layout Split"},
 				},
 				OnSelect: func(id string) {
 					v.host.SetReviewDiffLayout(config.DiffLayout(id))
@@ -1296,13 +1310,13 @@ func (v viewRenderer) renderCodeSection(tokens kit.Tokens) {
 	)
 	renderSelectRow(
 		tokens,
-		v.st("Auto-collapse diff above (lines)", "超过行数自动折叠 Diff"),
-		v.st("Collapse file diffs exceeding this line count (0 collapses every file).", "超过该行数的文件变更默认折叠（0 表示全部折叠）。"),
+		v.T(i18n.KeySettingsAutoCollapseDiffAboveLines),
+		v.T(i18n.KeySettingsCollapseFileDiffsExceedingThis),
 		"Auto-collapse diff selector",
 		240,
 		strconv.Itoa(autoCollapse),
 		[]selectOption{
-			{value: "0", label: v.st("0 (Collapse all)", "0（全部折叠）")},
+			{value: "0", label: v.T(i18n.KeySettingsN0CollapseAll)},
 			{value: "250", label: "250"},
 			{value: "500", label: "500"},
 			{value: "1000", label: "1000"},
@@ -1325,20 +1339,20 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	clipPolicy := st.EffectiveClipboardPolicy()
 	curShell := strings.ToLower(strings.TrimSpace(st.StartupShell))
 
-	renderPageEyebrow(tokens, v.st("Features", "功能"))
-	renderFirstHeading(tokens, v.st("General", "常规"))
+	renderPageEyebrow(tokens, v.T(i18n.KeySettingsFeatures))
+	renderFirstHeading(tokens, v.T(i18n.KeySettingsSectionGeneral))
 	renderToggleRow(
 		tokens,
-		v.st("Restore tabs on startup", "启动时恢复上次标签页"),
-		v.st("Reopen tabs from your previous session when launching NeoWarp.", "启动时自动恢复上次会话保存的标签页布局。"),
+		v.T(i18n.KeySettingsRestoreTabsOnStartup),
+		v.T(i18n.KeySettingsReopenTabsFromYourPrevious),
 		"Restore tabs on startup",
 		st.RestoreSessionEnabled(),
 		v.host.ToggleRestoreSessionOnStartup,
 	)
 	renderRow(
 		tokens,
-		v.st("Lines scrolled by mouse wheel", "鼠标滚轮单次滚动行数"),
-		v.st("Scales discrete mouse-wheel scrolling speed across live terminals.", "实时调整终端鼠标滚轮单格滚动倍率。"),
+		v.T(i18n.KeySettingsLinesScrolledByMouseWheel),
+		v.T(i18n.KeySettingsScalesDiscreteMouseWheelScrolling),
 		func() {
 			renderStepper(
 				tokens,
@@ -1351,11 +1365,11 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Session", "会话"))
+	renderHeading(tokens, v.T(i18n.KeySettingsSession))
 	renderSelectRow(
 		tokens,
-		v.st("Scrollback budget per terminal", "单终端回滚缓冲上限"),
-		v.st("Memory limit per terminal (up to 256 MiB shared across all panes).", "单个终端的回滚内存上限（所有窗格共享 256 MiB 上限）。"),
+		v.T(i18n.KeySettingsScrollbackBudgetPerTerminal),
+		v.T(i18n.KeySettingsMemoryLimitPerTerminalUp),
 		"Scrollback budget selector",
 		260,
 		strconv.Itoa(scrollMiB),
@@ -1370,8 +1384,8 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	)
 	renderSelectRow(
 		tokens,
-		v.st("Default shell for new sessions", "新建会话默认 Shell"),
-		v.st("Select the startup shell for new local terminal tabs.", "选择新建本地标签页时启动的默认 Shell。"),
+		v.T(i18n.KeySettingsDefaultShellForNewSessions),
+		v.T(i18n.KeySettingsSelectTheStartupShellFor),
 		"Default shell selector",
 		260,
 		curShell,
@@ -1381,9 +1395,9 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	if curShell == "custom" {
 		v.renderInputApplyRow(
 			tokens,
-			v.st("Custom shell executable", "自定义 Shell 路径"),
+			v.T(i18n.KeySettingsCustomShellExecutable),
 			"",
-			v.st("Executable path", "可执行文件路径"),
+			v.T(i18n.KeySettingsExecutablePath),
 			"Custom shell executable path",
 			v.state.CustomShellInput,
 			v.host.ApplyCustomShellPath,
@@ -1391,24 +1405,24 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	}
 	renderSelectRow(
 		tokens,
-		v.st("Working directory for new sessions", "新建会话工作目录"),
-		v.st("Initial directory for newly opened tabs.", "新建标签页的初始工作目录策略。"),
+		v.T(i18n.KeySettingsWorkingDirectoryForNewSessions),
+		v.T(i18n.KeySettingsInitialDirectoryForNewlyOpened),
 		"Working directory selector",
 		260,
 		string(cwdMode),
 		[]selectOption{
-			{value: string(config.WorkingDirPrevious), label: v.st("Previous session's directory", "沿用上次会话目录")},
-			{value: string(config.WorkingDirHome), label: v.st("Home directory", "用户主目录")},
-			{value: string(config.WorkingDirCustom), label: v.st("Custom directory", "自定义目录")},
+			{value: string(config.WorkingDirPrevious), label: v.T(i18n.KeySettingsPreviousSessionSDirectory)},
+			{value: string(config.WorkingDirHome), label: v.T(i18n.KeySettingsHomeDirectory)},
+			{value: string(config.WorkingDirCustom), label: v.T(i18n.KeySettingsCustomDirectory)},
 		},
 		func(val string) { v.host.SetWorkingDirMode(config.WorkingDirMode(val)) },
 	)
 	if cwdMode == config.WorkingDirCustom {
 		v.renderInputApplyRow(
 			tokens,
-			v.st("Custom directory path", "自定义目录路径"),
+			v.T(i18n.KeySettingsCustomDirectoryPath),
 			"",
-			v.st("Directory path", "目录路径"),
+			v.T(i18n.KeyCommonDirectoryPath),
 			"Custom working directory path",
 			v.state.CustomCWDInput,
 			v.host.ApplyCustomWorkingDir,
@@ -1416,14 +1430,14 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	}
 	renderToggleRow(
 		tokens,
-		v.st("Enable reopening of closed sessions", "允许重新打开已关闭标签页"),
-		v.st("Remember recently closed tabs so they can be reopened.", "记住最近关闭的标签页，以便随时重新打开。"),
+		v.T(i18n.KeySettingsEnableReopeningOfClosedSessions),
+		v.T(i18n.KeySettingsRememberRecentlyClosedTabsSo),
 		"Enable reopening of closed sessions",
 		st.UndoCloseTabEnabled(),
 		v.host.ToggleUndoCloseEnabled,
 	)
 	if st.UndoCloseTabEnabled() {
-		renderRow(tokens, v.st("Undo history depth", "可恢复标签数量上限"), "", func() {
+		renderRow(tokens, v.T(i18n.KeySettingsUndoHistoryDepth), "", func() {
 			renderStepper(
 				tokens,
 				"undo history depth",
@@ -1435,109 +1449,103 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	}
 	renderToggleRow(
 		tokens,
-		v.st("Shell integration", "Shell 集成"),
-		v.st("Automatically track the current directory and command blocks.", "自动同步当前工作目录与命令块边界。"),
+		v.T(i18n.KeySettingsShellIntegration),
+		v.T(i18n.KeySettingsAutomaticallyTrackTheCurrentDirectory),
 		"Shell integration",
 		st.ShellIntegrationEnabled(),
 		v.host.ToggleShellIntegration,
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Keys & Mouse", "按键与鼠标"))
+	renderHeading(tokens, v.T(i18n.KeySettingsKeysMouse))
 	renderToggleRow(
 		tokens,
-		v.st("Option / Alt key is Meta", "将 Option / Alt 键作为 Meta"),
-		v.st("Send Esc/Meta prefix for Option/Alt combinations in terminal apps.", "在终端应用中将 Option/Alt 组合键发送为 Meta 前缀。"),
+		v.T(i18n.KeySettingsOptionAltKeyIsMeta),
+		v.T(i18n.KeySettingsSendEscMetaPrefixFor),
 		"Option/Alt as Meta",
 		st.OptionAsAlt,
 		v.host.ToggleOptionAsAlt,
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Middle-click to paste", "中键粘贴"),
-		v.st("Paste clipboard contents on middle mouse button click.", "点击鼠标中键时从剪贴板粘贴内容。"),
+		v.T(i18n.KeySettingsMiddleClickToPaste),
+		v.T(i18n.KeySettingsPasteClipboardContentsOnMiddle),
 		"Middle-click to paste",
 		st.MiddleClickPasteEnabled(),
 		v.host.ToggleMiddleClickPaste,
 	)
 	renderSelectRow(
 		tokens,
-		v.st("Right-click action", "右键动作"),
-		v.st("Action performed on bare right-click in terminal (Shift+right-click opens menu).", "终端内直接右键执行的动作（Shift+右键仍可打开菜单）。"),
+		v.T(i18n.KeySettingsRightClickAction),
+		v.T(i18n.KeySettingsActionPerformedOnBareRight),
 		"Right-click action selector",
 		260,
 		string(rightClick),
 		[]selectOption{
-			{value: string(config.RightClickContextMenu), label: v.st("Open the context menu", "打开右键菜单")},
-			{value: string(config.RightClickPaste), label: v.st("Paste from the clipboard", "从剪贴板粘贴")},
-			{value: string(config.RightClickCopyOrPaste), label: v.st("Copy or paste", "有选中则复制，否则粘贴")},
-			{value: string(config.RightClickCopy), label: v.st("Copy selection", "复制选中内容")},
+			{value: string(config.RightClickContextMenu), label: v.T(i18n.KeySettingsOpenTheContextMenu)},
+			{value: string(config.RightClickPaste), label: v.T(i18n.KeySettingsPasteFromTheClipboard)},
+			{value: string(config.RightClickCopyOrPaste), label: v.T(i18n.KeySettingsCopyOrPaste)},
+			{value: string(config.RightClickCopy), label: v.T(i18n.KeySettingsCopySelection)},
 		},
 		func(val string) { v.host.SetRightClickAction(config.RightClickAction(val)) },
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("Terminal", "终端行为"))
+	renderHeading(tokens, v.T(i18n.KeySettingsTerminal))
 	renderToggleRow(
 		tokens,
-		v.st("Copy on select", "选中即复制"),
-		v.st("Automatically copy highlighted terminal text to the system clipboard.", "高亮选中终端文本时自动复制到系统剪贴板。"),
+		v.T(i18n.KeySettingsCopyOnSelect),
+		v.T(i18n.KeySettingsAutomaticallyCopyHighlightedTerminalText),
 		"Copy on select",
 		st.CopyOnSelectEnabled(),
 		v.host.ToggleCopyOnSelect,
 	)
 	renderSelectRow(
 		tokens,
-		v.st("Terminal clipboard access", "终端剪贴板访问权限"),
-		v.st("Control whether terminal programs may read or write the system clipboard.", "控制终端程序是否可读写系统剪贴板。"),
+		v.T(i18n.KeySettingsTerminalClipboardAccess),
+		v.T(i18n.KeySettingsControlWhetherTerminalProgramsMay),
 		"Clipboard access selector",
 		260,
 		string(clipPolicy),
 		[]selectOption{
-			{value: string(config.ClipboardDeny), label: v.st("Deny", "拒绝")},
-			{value: string(config.ClipboardWriteOnly), label: v.st("Write only", "仅写入")},
-			{value: string(config.ClipboardReadWrite), label: v.st("Read and write", "允许读写")},
+			{value: string(config.ClipboardDeny), label: v.T(i18n.KeyCommonDeny)},
+			{value: string(config.ClipboardWriteOnly), label: v.T(i18n.KeySettingsWriteOnly)},
+			{value: string(config.ClipboardReadWrite), label: v.T(i18n.KeySettingsReadAndWrite)},
 		},
 		func(val string) { v.host.SetClipboardPolicy(config.ClipboardPolicy(val)) },
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Show process exit message", "显示进程退出提示"),
-		v.st("Show a subtle status line when a foreground shell process exits.", "前台 Shell 进程退出时在终端末尾显示退出状态行。"),
+		v.T(i18n.KeySettingsShowProcessExitMessage),
+		v.T(i18n.KeySettingsShowASubtleStatusLine),
 		"Show process exit message",
 		st.ShowExitMessage,
 		v.host.ToggleShowExitMessage,
 	)
 	renderDivider(tokens)
 
-	renderHeading(tokens, v.st("System", "系统与渲染"))
+	renderHeading(tokens, v.T(i18n.KeySettingsSystem))
 	backendOpts := []selectOption{
-		{value: string(config.GraphicsBackendAuto), label: v.st("Default (Auto)", "默认（自动）")},
-		{value: string(config.GraphicsBackendCPU), label: v.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
+		{value: string(config.GraphicsBackendAuto), label: v.T(i18n.KeySettingsDefaultAuto)},
+		{value: string(config.GraphicsBackendCPU), label: v.T(i18n.KeySettingsCpuSoftware0GpuVram)},
 	}
-	backendDesc := v.st(
-		"Choose automatic native GPU acceleration or CPU software rendering (0 GPU VRAM).",
-		"选择系统原生 GPU 加速，或切换为纯 CPU 软渲染（0 显存占用）。",
-	)
+	backendDesc := v.T(i18n.KeySettingsChooseAutomaticNativeGpuAcceleration)
 	currentBackend := st.EffectiveGraphicsBackend()
 	if runtime.GOOS == "windows" {
 		backendOpts = []selectOption{
-			{value: string(config.GraphicsBackendAuto), label: v.st("Direct3D 11 (Auto)", "Direct3D 11（自动）")},
-			{value: string(config.GraphicsBackendD3D11LowPower), label: v.st("Direct3D 11 (Low-Power / iGPU)", "Direct3D 11（低功耗 / 核显优先）")},
-			{value: string(config.GraphicsBackendD3D11), label: v.st("Direct3D 11 (Primary GPU)", "Direct3D 11（主显示器 GPU）")},
-			{value: string(config.GraphicsBackendD3D11WARP), label: v.st("Direct3D 11 (WARP Software)", "Direct3D 11（WARP 软光栅）")},
-			{value: string(config.GraphicsBackendCPU), label: v.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
+			{value: string(config.GraphicsBackendAuto), label: v.T(i18n.KeySettingsDirect3d11Auto)},
+			{value: string(config.GraphicsBackendD3D11LowPower), label: v.T(i18n.KeySettingsDirect3d11LowPowerIgpu)},
+			{value: string(config.GraphicsBackendD3D11), label: v.T(i18n.KeySettingsDirect3d11PrimaryGpu)},
+			{value: string(config.GraphicsBackendD3D11WARP), label: v.T(i18n.KeySettingsDirect3d11WarpSoftware)},
+			{value: string(config.GraphicsBackendCPU), label: v.T(i18n.KeySettingsCpuSoftware0GpuVram)},
 		}
-		backendDesc = v.st(
-			"Windows uses native Direct3D 11 by default; CPU software saves ~65 MiB RAM and avoids idle GPU wakeups.",
-			"Windows 默认采用原生 Direct3D 11；纯 CPU 软渲染可省约 65 MiB 内存并实现零空闲显卡唤醒。",
-		)
+		backendDesc = v.T(i18n.KeySettingsWindowsUsesNativeDirect3d11)
 	} else if currentBackend != config.GraphicsBackendCPU {
 		currentBackend = config.GraphicsBackendAuto
 	}
 	renderSelectRow(
 		tokens,
-		v.st("Graphics backend", "图形后端"),
+		v.T(i18n.KeySettingsGraphicsBackend),
 		backendDesc,
 		"Graphics backend selector",
 		260,
@@ -1548,11 +1556,8 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 	if runtime.GOOS == "windows" && st.EffectiveGraphicsBackend() == config.GraphicsBackendAuto {
 		renderToggleRow(
 			tokens,
-			v.st("Prefer integrated (low-power) GPU", "优先使用核显（低功耗 GPU）"),
-			v.st(
-				"Prefer the integrated low-power GPU on multi-GPU systems to save power.",
-				"双显卡设备上优先选用低功耗核显以降低功耗。",
-			),
+			v.T(i18n.KeySettingsPreferIntegratedLowPowerGpu),
+			v.T(i18n.KeySettingsPreferTheIntegratedLowPower),
 			"Prefer integrated GPU",
 			st.PreferLowPowerGPUEnabled(),
 			v.host.TogglePreferLowPowerGPU,
@@ -1577,10 +1582,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 			ui.Box().Style(s.TextColor(kit.AccentFill(p)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Refresh, 14)
 			})
-			ui.Text(v.st(
-				"Graphics backend changes apply after restarting NeoWarp.",
-				"图形后端修改将在重启 NeoWarp 后生效。",
-			)).Style(
+			ui.Text(v.T(i18n.KeySettingsGraphicsBackendChangesApplyAfter)).Style(
 				kit.ApplyUIFont(tokens.UIFont),
 				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -1592,7 +1594,7 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	st := v.host.Snapshot().Settings
 
-	renderPageEyebrow(tokens, v.st("ADE & Plugins", "ADE 与插件"))
+	renderPageEyebrow(tokens, v.T(i18n.KeySettingsAdePlugins))
 	renderFirstHeading(tokens, v.tr.T(i18n.KeySettingsChatHeading))
 	renderSelectRow(
 		tokens,
@@ -1629,9 +1631,9 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 				Label:    "Chat transcript width",
 				Selected: string(curWidth),
 				Options: []kit.SegmentedOption{
-					{ID: string(config.ChatContentWidthDefault), Label: v.st("Compact", "标准"), A11y: v.tr.T(i18n.KeySettingsChatWidthDefault)},
-					{ID: string(config.ChatContentWidthWide), Label: v.st("Wide", "宽版"), A11y: v.tr.T(i18n.KeySettingsChatWidthWide)},
-					{ID: string(config.ChatContentWidthFull), Label: v.st("Full", "全宽"), A11y: v.tr.T(i18n.KeySettingsChatWidthFull)},
+					{ID: string(config.ChatContentWidthDefault), Label: v.T(i18n.KeySettingsCompact), A11y: v.tr.T(i18n.KeySettingsChatWidthDefault)},
+					{ID: string(config.ChatContentWidthWide), Label: v.T(i18n.KeySettingsWide), A11y: v.tr.T(i18n.KeySettingsChatWidthWide)},
+					{ID: string(config.ChatContentWidthFull), Label: v.T(i18n.KeySettingsFull), A11y: v.tr.T(i18n.KeySettingsChatWidthFull)},
 				},
 				OnSelect: func(id string) {
 					v.host.SetChatContentWidth(id)
@@ -1683,39 +1685,36 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 
 	renderDivider(tokens)
 	diag := v.host.ADEDiagnostics()
-	renderHeading(tokens, v.st("On-Demand ADE Modules", "按需 ADE 模块"))
-	statusLabel := v.st("Idle (zero background overhead)", "空闲（零后台开销）")
-	statusBadgeText := v.st("Idle", "空闲")
+	renderHeading(tokens, v.T(i18n.KeySettingsOnDemandAdeModules))
+	statusLabel := v.T(i18n.KeySettingsIdleZeroBackgroundOverhead)
+	statusBadgeText := v.T(i18n.KeyCommonIdle)
 	statusTone := kit.BadgeSuccess
 	if !diag.BasicModeClean {
-		statusLabel = v.st("Active", "运行中")
-		statusBadgeText = v.st("Active", "运行中")
+		statusLabel = v.T(i18n.KeySettingsActive)
+		statusBadgeText = v.T(i18n.KeySettingsActive)
 		statusTone = kit.BadgeAccent
 	}
 	renderRow(
 		tokens,
-		v.st("Runtime overhead status", "运行时开销状态"),
-		fmt.Sprintf(v.st(
-			"%s · %d optional processes · %d active runtimes",
-			"%s · %d 个可选进程 · %d 个活跃运行实例",
-		), statusLabel, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
+		v.T(i18n.KeySettingsRuntimeOverheadStatus),
+		fmt.Sprintf(v.T(i18n.KeySettingsSDOptionalProcessesD), statusLabel, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
 		func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens: tokens,
 				Text:   statusBadgeText,
 				Tone:   statusTone,
 			})
-			renderChoice(tokens, v.st("Deactivate All Optional", "停用全部可选模块"), false, func() {
+			renderChoice(tokens, v.T(i18n.KeySettingsDeactivateAllOptional), false, func() {
 				v.host.DeactivateAllOptional()
 			})
 		},
 	)
 	renderRow(
 		tokens,
-		v.st("Declarative Views", "声明式视图"),
-		v.st("Open native zero-WebView plugin view surface.", "打开零 WebView 原生插件视图面板。"),
+		v.T(i18n.KeySettingsDeclarativeViews),
+		v.T(i18n.KeySettingsOpenNativeZeroWebviewPlugin),
 		func() {
-			renderChoice(tokens, v.st("Open Views", "打开视图"), false, func() {
+			renderChoice(tokens, v.T(i18n.KeySettingsOpenViews), false, func() {
 				v.host.CloseSettings()
 				v.host.OpenDeclarativePane()
 			})
@@ -1723,10 +1722,10 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	)
 	renderRow(
 		tokens,
-		v.st("Approvals Panel", "审批面板"),
-		v.st("Open L2/L3 governance & worktree approval queue.", "打开 L2/L3 治理与工作树变更审批队列。"),
+		v.T(i18n.KeySettingsApprovalsPanel),
+		v.T(i18n.KeySettingsOpenL2L3GovernanceWorktree),
 		func() {
-			renderChoice(tokens, v.st("Open Approvals", "打开审批"), false, func() {
+			renderChoice(tokens, v.T(i18n.KeySettingsOpenApprovals), false, func() {
 				v.host.CloseSettings()
 				v.host.OpenApprovalsPane()
 			})
@@ -1734,10 +1733,10 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	)
 	renderRow(
 		tokens,
-		v.st("Vibe Research Workbench", "科研实验台"),
-		v.st("Open 10k-row comparison table, native charts & provenance.", "打开万行实验对比表、原生图表与溯源面板。"),
+		v.T(i18n.KeySettingsVibeResearchWorkbench),
+		v.T(i18n.KeySettingsOpen10kRowComparisonTable),
 		func() {
-			renderChoice(tokens, v.st("Open Research", "打开实验台"), false, func() {
+			renderChoice(tokens, v.T(i18n.KeySettingsOpenResearch), false, func() {
 				v.host.CloseSettings()
 				v.host.OpenResearchWorkbench()
 			})
@@ -1753,30 +1752,24 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 	redactOn := st.SecretRedactionOn()
 	customPatterns := append([]config.SecretPattern(nil), st.CustomSecretPatterns...)
 
-	renderPageEyebrow(tokens, v.st("Privacy", "隐私"))
-	renderFirstHeading(tokens, v.st("Privacy & Governance", "隐私与安全治理"))
+	renderPageEyebrow(tokens, v.T(i18n.KeySettingsPrivacy))
+	renderFirstHeading(tokens, v.T(i18n.KeySettingsPrivacyGovernance))
 	renderRow(
 		tokens,
-		v.st("Local-only telemetry", "仅本地运行（零遥测）"),
-		v.st(
-			"NeoWarp ADE never uploads telemetry or shell history; crash reports stay local.",
-			"NeoWarp ADE 永不上传遥测数据或命令历史，崩溃报告仅保存在本地。",
-		),
+		v.T(i18n.KeySettingsLocalOnlyTelemetry),
+		v.T(i18n.KeySettingsNeowarpAdeNeverUploadsTelemetry),
 		func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens: tokens,
-				Text:   v.st("Always local", "始终本地"),
+				Text:   v.T(i18n.KeySettingsAlwaysLocal),
 				Tone:   kit.BadgeSuccess,
 			})
 		},
 	)
 	renderToggleRow(
 		tokens,
-		v.st("Secret redaction", "敏感信息自动脱敏"),
-		v.st(
-			"Scrub credentials, tokens, and custom regex rules from diagnostics and crash reports.",
-			"在诊断日志与崩溃报告中自动脱敏凭据、令牌及自定义正则匹配项。",
-		),
+		v.T(i18n.KeySettingsSecretRedaction),
+		v.T(i18n.KeySettingsScrubCredentialsTokensAndCustom),
 		"Secret redaction",
 		redactOn,
 		v.host.ToggleSecretRedaction,
@@ -1787,7 +1780,7 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 	}
 
 	renderDivider(tokens)
-	renderHeading(tokens, v.st("Custom secret redaction", "自定义脱敏正则"))
+	renderHeading(tokens, v.T(i18n.KeySettingsCustomSecretRedaction))
 	submitSecret := func() {
 		err := v.host.AddCustomSecretPattern(
 			v.state.SecretNameInput.Peek(),
@@ -1805,7 +1798,7 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 		renderTextInput(
 			tokens,
 			v.state.SecretNameInput,
-			v.st("Rule name", "规则名称"),
+			v.T(i18n.KeySettingsRuleName),
 			"Secret rule name",
 			180,
 			submitSecret,
@@ -1813,15 +1806,15 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 		renderFlexTextInput(
 			tokens,
 			v.state.SecretPatternInput,
-			v.st("Regex pattern (e.g. MY_SECRET_[0-9]+)", "正则表达式（例如 MY_SECRET_[0-9]+）"),
+			v.T(i18n.KeySettingsRegexPatternEGMy),
 			"Secret regex pattern",
 			200,
 			submitSecret,
 		)
 		kit.Button(kit.ButtonProps{
 			Tokens:  tokens,
-			Text:    v.st("Add regex", "添加规则"),
-			Label:   v.st("Add regex", "添加规则"),
+			Text:    v.T(i18n.KeySettingsAddRegex),
+			Label:   v.T(i18n.KeySettingsAddRegex),
 			Variant: kit.ButtonPrimary,
 			OnClick: submitSecret,
 		}).Style(s.Height(controlHeight))
@@ -1842,8 +1835,8 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 				s.BorderWidth(0, 0, sep, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(tokens, v.st("Active rule & pattern", "已启用规则与正则"))
-				kit.MicroLabel(tokens, v.st("Action", "操作"))
+				kit.MicroLabel(tokens, v.T(i18n.KeySettingsActiveRulePattern))
+				kit.MicroLabel(tokens, v.T(i18n.KeySettingsKeybindingsAction))
 			})
 			for i, pat := range customPatterns {
 				idx := i
@@ -1880,8 +1873,8 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 						})
 						kit.Button(kit.ButtonProps{
 							Tokens:  tokens,
-							Text:    v.st("Remove", "移除"),
-							Label:   v.st("Remove", "移除") + " " + rule.Name,
+							Text:    v.T(i18n.KeyCommonRemove),
+							Label:   v.T(i18n.KeyCommonRemove) + " " + rule.Name,
 							Variant: kit.ButtonGhost,
 							OnClick: func() {
 								v.host.RemoveCustomSecretPattern(idx)
@@ -1906,10 +1899,10 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 	if len(missing) > 0 {
 		renderRow(
 			tokens,
-			v.st("Recommended patterns", "推荐脱敏规则"),
-			v.st("Quickly add common API key and private key patterns.", "一键添加常见 API Key 与私钥脱敏规则。"),
+			v.T(i18n.KeySettingsRecommendedPatterns),
+			v.T(i18n.KeySettingsQuicklyAddCommonApiKey),
 			func() {
-				renderChoice(tokens, v.st("Add all", "全部添加"), false, func() {
+				renderChoice(tokens, v.T(i18n.KeySettingsAddAll), false, func() {
 					v.host.AddRecommendedSecretPatterns()
 				})
 			},
@@ -1926,8 +1919,8 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 				s.BorderWidth(0, 0, sep, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(tokens, v.st("Template & regex", "模板与正则"))
-				kit.MicroLabel(tokens, v.st("Action", "操作"))
+				kit.MicroLabel(tokens, v.T(i18n.KeySettingsTemplateRegex))
+				kit.MicroLabel(tokens, v.T(i18n.KeySettingsKeybindingsAction))
 			})
 			for i, rec := range missing {
 				rCopy := rec
@@ -1962,8 +1955,8 @@ func (v viewRenderer) renderPrivacySection(tokens kit.Tokens) {
 						})
 						kit.Button(kit.ButtonProps{
 							Tokens:   tokens,
-							Text:     v.st("Add", "添加"),
-							Label:    v.st("Add", "添加") + " " + rCopy.Name,
+							Text:     v.T(i18n.KeyCommonAdd),
+							Label:    v.T(i18n.KeyCommonAdd) + " " + rCopy.Name,
 							Icon:     icons.Plus,
 							IconSize: 15,
 							Variant:  kit.ButtonGhost,
@@ -1983,8 +1976,8 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
 	about := v.host.About()
 
-	renderPageEyebrow(tokens, v.st("About", "关于"))
-	renderFirstHeading(tokens, v.st("About NeoWarp ADE", "关于 NeoWarp ADE"))
+	renderPageEyebrow(tokens, v.T(i18n.KeySettingsAbout))
+	renderFirstHeading(tokens, v.T(i18n.KeySettingsAboutNeowarpAde))
 
 	tileBg := kit.Color(p.Surface2)
 	if p.Raw.IsLight {
@@ -2022,7 +2015,7 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
 				)
-				verText := v.st("Version ", "版本 ") + about.AppVersion
+				verText := v.T(i18n.KeySettingsVersion) + about.AppVersion
 				ui.Text(verText).Style(
 					kit.MonoMicroAttrs(tokens, verText),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -2032,10 +2025,10 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 		})
 		ui.Dynamic(func() {
 			copied := v.state.AboutCopied.Get()
-			lbl := v.st("Copy version", "复制版本号")
+			lbl := v.T(i18n.KeySettingsCopyVersion)
 			iconName := icons.Copy
 			if copied {
-				lbl = v.st("Copied", "已复制")
+				lbl = v.T(i18n.KeyCommonCopied)
 				iconName = icons.Check
 			}
 			kit.Button(kit.ButtonProps{
@@ -2064,29 +2057,26 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 			s.BorderColor(kit.Color(p.Outline).Alpha(0.75)),
 		).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-				kit.MicroLabel(tokens, v.st("GUI Framework", "图形框架"))
+				kit.MicroLabel(tokens, v.T(i18n.KeySettingsGuiFramework))
 				ui.Text("MyGo Native "+about.MyGoVersion).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontWeight(s.Medium),
 					s.TextColor(kit.Color(p.TextMain)),
 				)
-				ui.Text(v.st("Zero-WebView native architecture", "零 WebView 原生架构")).Style(
+				ui.Text(v.T(i18n.KeySettingsZeroWebviewNativeArchitecture)).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
 				)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-				kit.MicroLabel(tokens, v.st("License", "开源许可"))
+				kit.MicroLabel(tokens, v.T(i18n.KeySettingsLicense))
 				ui.Text("GNU AGPL v3").Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontWeight(s.Medium),
 					s.TextColor(kit.Color(p.TextMain)),
 				)
-				ui.Text(v.st(
-					"MIT third-party attributions (Hack, ConPTY, Ghostty VT).",
-					"含 MIT 第三方许可归属（Hack、ConPTY、Ghostty VT）。",
-				)).Style(
+				ui.Text(v.T(i18n.KeySettingsMitThirdPartyAttributionsHack)).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -2102,7 +2092,7 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 			s.Gap(24),
 		).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-				kit.MicroLabel(tokens, v.st("Source code", "源码仓库"))
+				kit.MicroLabel(tokens, v.T(i18n.KeySettingsSourceCode))
 				ui.Text("https://github.com/Rycen7822/NeoWarp").Style(
 					kit.ApplyTerminalFont(tokens.TerminalFont),
 					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
@@ -2111,8 +2101,8 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 			})
 			kit.Button(kit.ButtonProps{
 				Tokens:   tokens,
-				Text:     v.st("NeoWarp source", "打开仓库"),
-				Label:    v.st("NeoWarp source", "打开仓库"),
+				Text:     v.T(i18n.KeySettingsNeowarpSource),
+				Label:    v.T(i18n.KeySettingsNeowarpSource),
 				Icon:     icons.ExternalLink,
 				IconSize: 15,
 				Variant:  kit.ButtonSecondary,
@@ -2126,7 +2116,7 @@ func (v viewRenderer) renderAboutSection(tokens kit.Tokens) {
 
 func (v viewRenderer) detectedStartupShellOptions() []selectOption {
 	opts := []selectOption{
-		{value: "", label: v.st("Default (auto-detect)", "默认（自动检测）")},
+		{value: "", label: v.T(i18n.KeySettingsDefaultAutoDetect)},
 	}
 	type cand struct {
 		val   string
@@ -2154,7 +2144,7 @@ func (v viewRenderer) detectedStartupShellOptions() []selectOption {
 			opts = append(opts, selectOption{value: c.val, label: c.label})
 		}
 	}
-	opts = append(opts, selectOption{value: "custom", label: v.st("Custom", "自定义")})
+	opts = append(opts, selectOption{value: "custom", label: v.T(i18n.KeySettingsCustom)})
 	return opts
 }
 
@@ -2356,7 +2346,7 @@ func (v viewRenderer) renderInputApplyRow(
 	applyNow := func() { onApply(sig.Peek()) }
 	renderRow(tokens, title, subtitle, func() {
 		renderTextInput(tokens, sig, placeholder, inputLabel, 260, applyNow)
-		renderChoice(tokens, v.st("Apply", "应用"), false, applyNow)
+		renderChoice(tokens, v.T(i18n.KeyCommonApply), false, applyNow)
 	})
 }
 

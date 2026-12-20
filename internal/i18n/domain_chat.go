@@ -1,0 +1,430 @@
+package i18n
+
+const (
+	KeyChatActiveModes                    Key = "chat.active_modes"
+	KeyChatAllow                          Key = "chat.allow"
+	KeyChatAllowForBot                    Key = "chat.allow_for_bot"
+	KeyChatAllowForSession                Key = "chat.allow_for_session"
+	KeyChatApproveRoutineEditsAndSafe     Key = "chat.approve_routine_edits_and_safe"
+	KeyChatAskAnythingToMentionFiles      Key = "chat.ask_anything_to_mention_files"
+	KeyChatAskBeforeEditingFilesOr        Key = "chat.ask_before_editing_files_or"
+	KeyChatAskBeforeRunning               Key = "chat.ask_before_running"
+	KeyChatAssistant                      Key = "chat.assistant"
+	KeyChatAttachFiles                    Key = "chat.attach_files"
+	KeyChatAutoApprove                    Key = "chat.auto_approve"
+	KeyChatAutoApproveFileEditsAsk        Key = "chat.auto_approve_file_edits_ask"
+	KeyChatBack                           Key = "chat.back"
+	KeyChatCancelEsc                      Key = "chat.cancel_esc"
+	KeyChatCancelReply                    Key = "chat.cancel_reply"
+	KeyChatChatSettings                   Key = "chat.chat_settings"
+	KeyChatClearAll                       Key = "chat.clear_all"
+	KeyChatClearGoal                      Key = "chat.clear_goal"
+	KeyChatClearGoal2                     Key = "chat.clear_goal_2"
+	KeyChatClearThreadGoal                Key = "chat.clear_thread_goal"
+	KeyChatCloseEsc                       Key = "chat.close_esc"
+	KeyChatCloseFindBarEsc                Key = "chat.close_find_bar_esc"
+	KeyChatClosePanel                     Key = "chat.close_panel"
+	KeyChatCollapseEsc                    Key = "chat.collapse_esc"
+	KeyChatComfortable                    Key = "chat.comfortable"
+	KeyChatComfortableReadingWidth        Key = "chat.comfortable_reading_width"
+	KeyChatContext                        Key = "chat.context"
+	KeyChatContextCleared                 Key = "chat.context_cleared"
+	KeyChatContextCompacted               Key = "chat.context_compacted"
+	KeyChatContinue                       Key = "chat.continue"
+	KeyChatCopyAsPng                      Key = "chat.copy_as_png"
+	KeyChatCopyCode                       Key = "chat.copy_code"
+	KeyChatCopyError                      Key = "chat.copy_error"
+	KeyChatCopyTex                        Key = "chat.copy_tex"
+	KeyChatDFailed                        Key = "chat.d_failed"
+	KeyChatDInterrupted                   Key = "chat.d_interrupted"
+	KeyChatDNeedsYouDActive               Key = "chat.d_needs_you_d_active"
+	KeyChatDOfD                           Key = "chat.d_of_d"
+	KeyChatDQueued                        Key = "chat.d_queued"
+	KeyChatDecline                        Key = "chat.decline"
+	KeyChatDecline2                       Key = "chat.decline_2"
+	KeyChatDeclineWithFeedback            Key = "chat.decline_with_feedback"
+	KeyChatDecreaseFontScaleCtrl          Key = "chat.decrease_font_scale_ctrl"
+	KeyChatDetails                        Key = "chat.details"
+	KeyChatDownloadImage                  Key = "chat.download_image"
+	KeyChatDropToAttachToThis             Key = "chat.drop_to_attach_to_this"
+	KeyChatEffort                         Key = "chat.effort"
+	KeyChatEnterToSendFilesCommands       Key = "chat.enter_to_send_files_commands"
+	KeyChatExitPlanMode                   Key = "chat.exit_plan_mode"
+	KeyChatExitPlanMode2                  Key = "chat.exit_plan_mode_2"
+	KeyChatFailed                         Key = "chat.failed"
+	KeyChatFast                           Key = "chat.fast"
+	KeyChatFile                           Key = "chat.file"
+	KeyChatFindInChat                     Key = "chat.find_in_chat"
+	KeyChatFitToScreen0                   Key = "chat.fit_to_screen_0"
+	KeyChatFontScale                      Key = "chat.font_scale"
+	KeyChatForkFromHere                   Key = "chat.fork_from_here"
+	KeyChatForkedConversation             Key = "chat.forked_conversation"
+	KeyChatFull                           Key = "chat.full"
+	KeyChatFullPaneWidth                  Key = "chat.full_pane_width"
+	KeyChatGoal                           Key = "chat.goal"
+	KeyChatHandOffToAgent                 Key = "chat.hand_off_to_agent"
+	KeyChatHideDetails                    Key = "chat.hide_details"
+	KeyChatImage                          Key = "chat.image"
+	KeyChatImagePreview                   Key = "chat.image_preview"
+	KeyChatIncreaseFontScaleCtrl          Key = "chat.increase_font_scale_ctrl"
+	KeyChatInterrupted                    Key = "chat.interrupted"
+	KeyChatJumpToLatest                   Key = "chat.jump_to_latest"
+	KeyChatJumpToMessage                  Key = "chat.jump_to_message"
+	KeyChatJumpToMessage2                 Key = "chat.jump_to_message_2"
+	KeyChatLoadEarlierMessages            Key = "chat.load_earlier_messages"
+	KeyChatLoadingEarlierMessages         Key = "chat.loading_earlier_messages"
+	KeyChatLoadingSModels                 Key = "chat.loading_s_models"
+	KeyChatMainAgent                      Key = "chat.main_agent"
+	KeyChatMessageUnavailable             Key = "chat.message_unavailable"
+	KeyChatModelSwitched                  Key = "chat.model_switched"
+	KeyChatMoveDown                       Key = "chat.move_down"
+	KeyChatMoveUp                         Key = "chat.move_up"
+	KeyChatNeedsYouD                      Key = "chat.needs_you_d"
+	KeyChatNew                            Key = "chat.new"
+	KeyChatNewChat                        Key = "chat.new_chat"
+	KeyChatNext                           Key = "chat.next"
+	KeyChatNextImage                      Key = "chat.next_image"
+	KeyChatNextMatchEnter                 Key = "chat.next_match_enter"
+	KeyChatNoMatchingModels               Key = "chat.no_matching_models"
+	KeyChatNoResults                      Key = "chat.no_results"
+	KeyChatNotice                         Key = "chat.notice"
+	KeyChatOpenS                          Key = "chat.open_s"
+	KeyChatOpenuiRenderNodeBudgetExceeded Key = "chat.openui_render_node_budget_exceeded"
+	KeyChatOwnWorkspace                   Key = "chat.own_workspace"
+	KeyChatPaused                         Key = "chat.paused"
+	KeyChatPaused2                        Key = "chat.paused_2"
+	KeyChatPlainTextFallback              Key = "chat.plain_text_fallback"
+	KeyChatPlan                           Key = "chat.plan"
+	KeyChatPreviousImage                  Key = "chat.previous_image"
+	KeyChatPreviousMatchShiftEnter        Key = "chat.previous_match_shift_enter"
+	KeyChatQueued                         Key = "chat.queued"
+	KeyChatQuoteDiff                      Key = "chat.quote_diff"
+	KeyChatRecommended                    Key = "chat.recommended"
+	KeyChatRefreshModels                  Key = "chat.refresh_models"
+	KeyChatRemoveQuote                    Key = "chat.remove_quote"
+	KeyChatRenderErrorInSV                Key = "chat.render_error_in_s_v"
+	KeyChatReply                          Key = "chat.reply"
+	KeyChatReplyingTo                     Key = "chat.replying_to"
+	KeyChatResetFontScaleCtrl0            Key = "chat.reset_font_scale_ctrl_0"
+	KeyChatRestrictEditsAndCommandsTo     Key = "chat.restrict_edits_and_commands_to"
+	KeyChatResume                         Key = "chat.resume"
+	KeyChatResume2                        Key = "chat.resume_2"
+	KeyChatResumingWonTSendYour           Key = "chat.resuming_won_t_send_your"
+	KeyChatRewind                         Key = "chat.rewind"
+	KeyChatRunEditsAndShellCommands       Key = "chat.run_edits_and_shell_commands"
+	KeyChatRunInTerminal                  Key = "chat.run_in_terminal"
+	KeyChatRunning                        Key = "chat.running"
+	KeyChatSCliNotFoundOn                 Key = "chat.s_cli_not_found_on"
+	KeyChatSNeedsYou                      Key = "chat.s_needs_you"
+	KeyChatSUnavailable                   Key = "chat.s_unavailable"
+	KeyChatScrollToTop                    Key = "chat.scroll_to_top"
+	KeyChatSearchModels                   Key = "chat.search_models"
+	KeyChatSendAll                        Key = "chat.send_all"
+	KeyChatSeriesD                        Key = "chat.series_d"
+	KeyChatShow                           Key = "chat.show"
+	KeyChatShowFullOutput                 Key = "chat.show_full_output"
+	KeyChatShowMore                       Key = "chat.show_more"
+	KeyChatSkill                          Key = "chat.skill"
+	KeyChatSkip                           Key = "chat.skip"
+	KeyChatSteer                          Key = "chat.steer"
+	KeyChatStop                           Key = "chat.stop"
+	KeyChatStopAll                        Key = "chat.stop_all"
+	KeyChatStopped                        Key = "chat.stopped"
+	KeyChatSubagent                       Key = "chat.subagent"
+	KeyChatSubmit                         Key = "chat.submit"
+	KeyChatSwitchAgent                    Key = "chat.switch_agent"
+	KeyChatSwitchCliModel                 Key = "chat.switch_cli_model"
+	KeyChatSwitchCliOrModel               Key = "chat.switch_cli_or_model"
+	KeyChatSwitchingAccount               Key = "chat.switching_account"
+	KeyChatTasks                          Key = "chat.tasks"
+	KeyChatThinking                       Key = "chat.thinking"
+	KeyChatThought                        Key = "chat.thought"
+	KeyChatTurnInterrupted                Key = "chat.turn_interrupted"
+	KeyChatTypeYourOwnAnswer              Key = "chat.type_your_own_answer"
+	KeyChatUsageLimitReached              Key = "chat.usage_limit_reached"
+	KeyChatViewImage                      Key = "chat.view_image"
+	KeyChatWide                           Key = "chat.wide"
+	KeyChatWideReadingWidth               Key = "chat.wide_reading_width"
+	KeyChatWidth                          Key = "chat.width"
+	KeyChatWorked                         Key = "chat.worked"
+	KeyChatWorkedForS                     Key = "chat.worked_for_s"
+	KeyChatWorkers                        Key = "chat.workers"
+	KeyChatWrapLines                      Key = "chat.wrap_lines"
+	KeyChatYou                            Key = "chat.you"
+	KeyChatYourMessage                    Key = "chat.your_message"
+	KeyChatZoomIn                         Key = "chat.zoom_in"
+	KeyChatZoomOut                        Key = "chat.zoom_out"
+
+	KeyChatChatsInterruptedPlural   Key = "chat.chats_interrupted_plural"
+	KeyChatChatsInterruptedSingular Key = "chat.chats_interrupted_singular"
+	KeyChatDateShortLayout          Key = "chat.date_short_layout"
+	KeyChatDateTimeLayout           Key = "chat.date_time_layout"
+	KeyChatFilesChangedPlural       Key = "chat.files_changed_plural"
+	KeyChatFilesChangedSingular     Key = "chat.files_changed_singular"
+	KeyChatImageFallback            Key = "chat.image_fallback"
+	KeyChatOpenuiValEmail           Key = "chat.openui_val_email"
+	KeyChatOpenuiValMaxChars        Key = "chat.openui_val_max_chars"
+	KeyChatOpenuiValMaxVal          Key = "chat.openui_val_max_val"
+	KeyChatOpenuiValMinChars        Key = "chat.openui_val_min_chars"
+	KeyChatOpenuiValMinVal          Key = "chat.openui_val_min_val"
+	KeyChatOpenuiValNumeric         Key = "chat.openui_val_numeric"
+	KeyChatOpenuiValPattern         Key = "chat.openui_val_pattern"
+	KeyChatOpenuiValRequired        Key = "chat.openui_val_required"
+	KeyChatOpenuiValUrl             Key = "chat.openui_val_url"
+	KeyChatPermissionTooltip        Key = "chat.permission_tooltip"
+	KeyChatPickerCommands           Key = "chat.picker_commands"
+	KeyChatPickerSkills             Key = "chat.picker_skills"
+	KeyChatPlainText                Key = "chat.plain_text"
+	KeyChatRecoveryFailed           Key = "chat.recovery_failed"
+	KeyChatRecoveryNeedsYou         Key = "chat.recovery_needs_you"
+	KeyChatRecoveryResumable        Key = "chat.recovery_resumable"
+	KeyChatSendEnter                Key = "chat.send_enter"
+	KeyChatSendOrSteer              Key = "chat.send_or_steer"
+	KeyChatStepCountPlural          Key = "chat.step_count_plural"
+	KeyChatStepCountSingular        Key = "chat.step_count_singular"
+	KeyChatStopAction               Key = "chat.stop_action"
+	KeyChatToolRunEditSingular      Key = "chat.tool_run_edit_singular"
+	KeyChatToolRunEdits             Key = "chat.tool_run_edits"
+	KeyChatToolRunFetchSingular     Key = "chat.tool_run_fetch_singular"
+	KeyChatToolRunFetches           Key = "chat.tool_run_fetches"
+	KeyChatToolRunLivePrefix        Key = "chat.tool_run_live_prefix"
+	KeyChatToolRunOther             Key = "chat.tool_run_other"
+	KeyChatToolRunOtherSingular     Key = "chat.tool_run_other_singular"
+	KeyChatToolRunReadSingular      Key = "chat.tool_run_read_singular"
+	KeyChatToolRunReads             Key = "chat.tool_run_reads"
+	KeyChatToolRunRunSingular       Key = "chat.tool_run_run_singular"
+	KeyChatToolRunRuns              Key = "chat.tool_run_runs"
+	KeyChatToolRunSearchSingular    Key = "chat.tool_run_search_singular"
+	KeyChatToolRunSearches          Key = "chat.tool_run_searches"
+	KeyChatToolRunThoughtSingular   Key = "chat.tool_run_thought_singular"
+	KeyChatToolRunThoughts          Key = "chat.tool_run_thoughts"
+	KeyChatTopLoadErrEarlier        Key = "chat.top_load_err_earlier"
+	KeyChatTurnFoldTip              Key = "chat.turn_fold_tip"
+	KeyChatVerbEdited               Key = "chat.verb_edited"
+	KeyChatVerbEditing              Key = "chat.verb_editing"
+	KeyChatVerbFetched              Key = "chat.verb_fetched"
+	KeyChatVerbFetching             Key = "chat.verb_fetching"
+	KeyChatVerbRan                  Key = "chat.verb_ran"
+	KeyChatVerbRead                 Key = "chat.verb_read"
+	KeyChatVerbReading              Key = "chat.verb_reading"
+	KeyChatVerbRunning              Key = "chat.verb_running"
+	KeyChatVerbSearched             Key = "chat.verb_searched"
+	KeyChatVerbSearching            Key = "chat.verb_searching"
+	KeyChatWorkerCountPlural        Key = "chat.worker_count_plural"
+	KeyChatWorkerCountSingular      Key = "chat.worker_count_singular"
+)
+
+func init() {
+	registerDomain(map[Key]msg{
+		KeyChatActiveModes:                    {en: "Active modes", zh: "已启用模式"},
+		KeyChatAllow:                          {en: "Allow ↵", zh: "允许 ↵"},
+		KeyChatAllowForBot:                    {en: "Allow for bot", zh: "对此 Bot 允许"},
+		KeyChatAllowForSession:                {en: "Allow for session", zh: "本会话允许"},
+		KeyChatApproveRoutineEditsAndSafe:     {en: "Approve routine edits and safe workspace checks", zh: "自动批准常规编辑和安全的工作区检查"},
+		KeyChatAskAnythingToMentionFiles:      {en: "Ask anything, @ to mention files, / for commands", zh: "输入任何问题，@ 引用文件，/ 调用命令"},
+		KeyChatAskBeforeEditingFilesOr:        {en: "Ask before editing files or running commands", zh: "编辑文件或运行命令前先询问确认"},
+		KeyChatAskBeforeRunning:               {en: "Ask before running", zh: "运行前询问"},
+		KeyChatAssistant:                      {en: "Assistant", zh: "助手"},
+		KeyChatAttachFiles:                    {en: "Attach files", zh: "添加附件"},
+		KeyChatAutoApprove:                    {en: "Auto-approve", zh: "自动批准"},
+		KeyChatAutoApproveFileEditsAsk:        {en: "Auto-approve file edits, ask before commands", zh: "自动批准文件编辑，执行命令前询问"},
+		KeyChatBack:                           {en: "Back", zh: "上一步"},
+		KeyChatCancelEsc:                      {en: "Cancel Esc", zh: "取消 Esc"},
+		KeyChatCancelReply:                    {en: "Cancel reply", zh: "取消回复"},
+		KeyChatChatSettings:                   {en: "Chat settings", zh: "对话设置"},
+		KeyChatClearAll:                       {en: "Clear all", zh: "清空全部"},
+		KeyChatClearGoal:                      {en: "Clear Goal", zh: "清除目标"},
+		KeyChatClearGoal2:                     {en: "Clear goal", zh: "清除目标"},
+		KeyChatClearThreadGoal:                {en: "Clear thread goal", zh: "清除会话目标"},
+		KeyChatCloseEsc:                       {en: "Close (Esc)", zh: "关闭 (Esc)"},
+		KeyChatCloseFindBarEsc:                {en: "Close find bar (Esc)", zh: "关闭查找栏 (Esc)"},
+		KeyChatClosePanel:                     {en: "Close panel", zh: "关闭面板"},
+		KeyChatCollapseEsc:                    {en: "Collapse (Esc)", zh: "收起 (Esc)"},
+		KeyChatComfortable:                    {en: "Comfortable", zh: "舒适"},
+		KeyChatComfortableReadingWidth:        {en: "Comfortable reading width", zh: "舒适阅读宽度"},
+		KeyChatContext:                        {en: "Context", zh: "上下文"},
+		KeyChatContextCleared:                 {en: "Context cleared", zh: "已清空上下文"},
+		KeyChatContextCompacted:               {en: "Context compacted", zh: "上下文已压缩"},
+		KeyChatContinue:                       {en: "Continue", zh: "继续"},
+		KeyChatCopyAsPng:                      {en: "Copy as PNG", zh: "复制为 PNG"},
+		KeyChatCopyCode:                       {en: "Copy code", zh: "复制代码"},
+		KeyChatCopyError:                      {en: "Copy error", zh: "复制错误"},
+		KeyChatCopyTex:                        {en: "Copy TeX", zh: "复制 TeX"},
+		KeyChatDFailed:                        {en: "· %d failed", zh: "· %d 失败"},
+		KeyChatDInterrupted:                   {en: "· %d interrupted", zh: "· %d 中断"},
+		KeyChatDNeedsYouDActive:               {en: "%d needs you · %d active", zh: "%d 待处理 · %d 个活跃"},
+		KeyChatDOfD:                           {en: "%d of %d", zh: "第 %d / %d 题"},
+		KeyChatDQueued:                        {en: "%d queued", zh: "%d 条待发送"},
+		KeyChatDecline:                        {en: "Decline", zh: "拒绝"},
+		KeyChatDecline2:                       {en: "Decline ↵", zh: "拒绝 ↵"},
+		KeyChatDeclineWithFeedback:            {en: "Decline with feedback...", zh: "输入拒绝原因或反馈..."},
+		KeyChatDecreaseFontScaleCtrl:          {en: "Decrease font scale (Ctrl+-)", zh: "缩小字体 (Ctrl+-)"},
+		KeyChatDetails:                        {en: "Details", zh: "详情"},
+		KeyChatDownloadImage:                  {en: "Download image", zh: "下载图片"},
+		KeyChatDropToAttachToThis:             {en: "Drop to attach to this chat", zh: "松开以附加到此对话"},
+		KeyChatEffort:                         {en: "Effort ", zh: "思考深度 "},
+		KeyChatEnterToSendFilesCommands:       {en: "Enter to send · @ files · / commands", zh: "Enter 发送 · @ 引用文件 · / 输入命令"},
+		KeyChatExitPlanMode:                   {en: "Exit Plan mode", zh: "退出计划模式"},
+		KeyChatExitPlanMode2:                  {en: "Exit plan mode", zh: "退出计划模式"},
+		KeyChatFailed:                         {en: "failed", zh: "失败"},
+		KeyChatFast:                           {en: "Fast", zh: "快速"},
+		KeyChatFile:                           {en: "FILE", zh: "文件"},
+		KeyChatFindInChat:                     {en: "Find in chat", zh: "在对话中查找"},
+		KeyChatFitToScreen0:                   {en: "Fit to screen (0)", zh: "适应屏幕 (0)"},
+		KeyChatFontScale:                      {en: "Font scale", zh: "字体缩放"},
+		KeyChatForkFromHere:                   {en: "Fork from here", zh: "从此处分支对话"},
+		KeyChatForkedConversation:             {en: "Forked conversation", zh: "已分支对话"},
+		KeyChatFull:                           {en: "Full", zh: "满宽"},
+		KeyChatFullPaneWidth:                  {en: "Full pane width", zh: "铺满面板宽度"},
+		KeyChatGoal:                           {en: "Goal", zh: "目标"},
+		KeyChatHandOffToAgent:                 {en: "Hand off to agent", zh: "转交给其他智能体"},
+		KeyChatHideDetails:                    {en: "Hide details", zh: "隐藏详情"},
+		KeyChatImage:                          {en: "Image", zh: "图片"},
+		KeyChatImagePreview:                   {en: "Image preview", zh: "图片预览"},
+		KeyChatIncreaseFontScaleCtrl:          {en: "Increase font scale (Ctrl+=)", zh: "放大字体 (Ctrl+=)"},
+		KeyChatInterrupted:                    {en: "interrupted", zh: "已中断"},
+		KeyChatJumpToLatest:                   {en: "Jump to latest", zh: "跳至最新消息"},
+		KeyChatJumpToMessage:                  {en: "Jump to message", zh: "跳转到消息"},
+		KeyChatJumpToMessage2:                 {en: "Jump to message...", zh: "跳转到消息..."},
+		KeyChatLoadEarlierMessages:            {en: "Load earlier messages", zh: "加载更早的消息"},
+		KeyChatLoadingEarlierMessages:         {en: "Loading earlier messages…", zh: "正在加载更早的消息…"},
+		KeyChatLoadingSModels:                 {en: "Loading %s models...", zh: "正在加载 %s 模型..."},
+		KeyChatMainAgent:                      {en: "Main agent", zh: "主智能体"},
+		KeyChatMessageUnavailable:             {en: "Message unavailable", zh: "消息不可用"},
+		KeyChatModelSwitched:                  {en: "Model switched", zh: "已切换模型"},
+		KeyChatMoveDown:                       {en: "Move down", zh: "下移"},
+		KeyChatMoveUp:                         {en: "Move up", zh: "上移"},
+		KeyChatNeedsYouD:                      {en: "Needs you (%d)", zh: "待处理 (%d)"},
+		KeyChatNew:                            {en: "NEW", zh: "新消息"},
+		KeyChatNewChat:                        {en: "New Chat", zh: "新对话"},
+		KeyChatNext:                           {en: "Next ↵", zh: "下一步 ↵"},
+		KeyChatNextImage:                      {en: "Next image", zh: "下一张图片"},
+		KeyChatNextMatchEnter:                 {en: "Next match (Enter)", zh: "下一个匹配项 (Enter)"},
+		KeyChatNoMatchingModels:               {en: "No matching models", zh: "无匹配模型"},
+		KeyChatNoResults:                      {en: "No results", zh: "无结果"},
+		KeyChatNotice:                         {en: "Notice", zh: "通知"},
+		KeyChatOpenS:                          {en: "Open %s", zh: "打开 %s"},
+		KeyChatOpenuiRenderNodeBudgetExceeded: {en: "OpenUI render node budget exceeded", zh: "OpenUI 渲染节点数量超出上限"},
+		KeyChatOwnWorkspace:                   {en: "Own workspace", zh: "仅限当前工作区"},
+		KeyChatPaused:                         {en: "Paused: ", zh: "已暂停："},
+		KeyChatPaused2:                        {en: "paused", zh: "已暂停"},
+		KeyChatPlainTextFallback:              {en: "Plain text fallback", zh: "纯文本降级显示"},
+		KeyChatPlan:                           {en: "Plan", zh: "计划"},
+		KeyChatPreviousImage:                  {en: "Previous image", zh: "上一张图片"},
+		KeyChatPreviousMatchShiftEnter:        {en: "Previous match (Shift+Enter)", zh: "上一个匹配项 (Shift+Enter)"},
+		KeyChatQueued:                         {en: "Queued", zh: "待发送队列"},
+		KeyChatQuoteDiff:                      {en: "Quote diff", zh: "引用 Diff"},
+		KeyChatRecommended:                    {en: "Recommended", zh: "推荐"},
+		KeyChatRefreshModels:                  {en: "Refresh models", zh: "刷新模型列表"},
+		KeyChatRemoveQuote:                    {en: "Remove quote", zh: "移除引用"},
+		KeyChatRenderErrorInSV:                {en: "Render error in %s: %v", zh: "渲染 %s 时出错：%v"},
+		KeyChatReply:                          {en: "Reply", zh: "回复"},
+		KeyChatReplyingTo:                     {en: "Replying to ", zh: "正在回复 "},
+		KeyChatResetFontScaleCtrl0:            {en: "Reset font scale (Ctrl+0)", zh: "重置缩放 (Ctrl+0)"},
+		KeyChatRestrictEditsAndCommandsTo:     {en: "Restrict edits and commands to this workspace", zh: "将编辑与命令限制在当前工作区内"},
+		KeyChatResume:                         {en: "Resume", zh: "恢复"},
+		KeyChatResume2:                        {en: "Resume", zh: "继续"},
+		KeyChatResumingWonTSendYour:           {en: "Resuming won't send your prompts again.", zh: "恢复会话不会重复发送你的提示词。"},
+		KeyChatRewind:                         {en: "Rewind", zh: "回退到此处"},
+		KeyChatRunEditsAndShellCommands:       {en: "Run edits and shell commands without asking", zh: "无需询问直接执行编辑和终端命令"},
+		KeyChatRunInTerminal:                  {en: "Run in terminal", zh: "在终端中运行"},
+		KeyChatRunning:                        {en: "running", zh: "运行中"},
+		KeyChatSCliNotFoundOn:                 {en: "%s CLI not found on PATH", zh: "PATH 中未找到 %s CLI"},
+		KeyChatSNeedsYou:                      {en: "%s needs you", zh: "%s 需要你处理"},
+		KeyChatSUnavailable:                   {en: "%s unavailable", zh: "%s 不可用"},
+		KeyChatScrollToTop:                    {en: "Scroll to top", zh: "滚动到顶部"},
+		KeyChatSearchModels:                   {en: "Search models...", zh: "搜索模型..."},
+		KeyChatSendAll:                        {en: "Send all", zh: "全部发送"},
+		KeyChatSeriesD:                        {en: "Series %d", zh: "序列 %d"},
+		KeyChatShow:                           {en: "Show", zh: "查看"},
+		KeyChatShowFullOutput:                 {en: "Show full output", zh: "显示完整输出"},
+		KeyChatShowMore:                       {en: "Show more", zh: "展开更多"},
+		KeyChatSkill:                          {en: "Skill", zh: "技能"},
+		KeyChatSkip:                           {en: "Skip", zh: "跳过"},
+		KeyChatSteer:                          {en: "Steer", zh: "插队"},
+		KeyChatStop:                           {en: "Stop", zh: "停止"},
+		KeyChatStopAll:                        {en: "Stop all", zh: "全部停止"},
+		KeyChatStopped:                        {en: "Stopped", zh: "已停止"},
+		KeyChatSubagent:                       {en: "Subagent", zh: "子代理"},
+		KeyChatSubmit:                         {en: "Submit ↵", zh: "提交 ↵"},
+		KeyChatSwitchAgent:                    {en: "Switch agent", zh: "切换智能体"},
+		KeyChatSwitchCliModel:                 {en: "Switch CLI / Model", zh: "切换 CLI / 模型"},
+		KeyChatSwitchCliOrModel:               {en: "Switch CLI or model", zh: "切换 CLI 或模型"},
+		KeyChatSwitchingAccount:               {en: "Switching account", zh: "正在切换账号"},
+		KeyChatTasks:                          {en: "Tasks", zh: "任务"},
+		KeyChatThinking:                       {en: "Thinking", zh: "正在思考"},
+		KeyChatThought:                        {en: "Thought", zh: "已思考"},
+		KeyChatTurnInterrupted:                {en: "Turn interrupted", zh: "本轮对话已中断"},
+		KeyChatTypeYourOwnAnswer:              {en: "Type your own answer...", zh: "输入自定义回答..."},
+		KeyChatUsageLimitReached:              {en: "Usage limit reached", zh: "额度已达上限"},
+		KeyChatViewImage:                      {en: "View image", zh: "查看图片"},
+		KeyChatWide:                           {en: "Wide", zh: "较宽"},
+		KeyChatWideReadingWidth:               {en: "Wide reading width", zh: "较宽阅读宽度"},
+		KeyChatWidth:                          {en: "Width", zh: "内容宽度"},
+		KeyChatWorked:                         {en: "Worked", zh: "已执行"},
+		KeyChatWorkedForS:                     {en: "Worked for %s", zh: "已执行 %s"},
+		KeyChatWorkers:                        {en: "Workers", zh: "子代理"},
+		KeyChatWrapLines:                      {en: "Wrap lines", zh: "自动换行"},
+		KeyChatYou:                            {en: "You", zh: "你"},
+		KeyChatYourMessage:                    {en: "your message", zh: "你的消息"},
+		KeyChatZoomIn:                         {en: "Zoom in (+)", zh: "放大 (+)"},
+		KeyChatZoomOut:                        {en: "Zoom out (-)", zh: "缩小 (-)"},
+		KeyChatChatsInterruptedPlural:         {en: "%d chats interrupted before restart", zh: "重启前有 %d 个对话被中断"},
+		KeyChatChatsInterruptedSingular:       {en: "1 chat interrupted before restart", zh: "重启前有 1 个对话被中断"},
+		KeyChatDateShortLayout:                {en: "Jan 2", zh: "1月2日"},
+		KeyChatDateTimeLayout:                 {en: "Jan 2 15:04", zh: "1月2日 15:04"},
+		KeyChatFilesChangedPlural:             {en: "%d files changed", zh: "变更了 %d 个文件"},
+		KeyChatFilesChangedSingular:           {en: "1 file changed", zh: "变更了 1 个文件"},
+		KeyChatImageFallback:                  {en: "Image", zh: "图片"},
+		KeyChatOpenuiValEmail:                 {en: "Enter a valid email address", zh: "请输入有效的电子邮箱地址"},
+		KeyChatOpenuiValMaxChars:              {en: "Must be at most %s characters", zh: "最多允许 %s 个字符"},
+		KeyChatOpenuiValMaxVal:                {en: "Must be at most %s", zh: "不能大于 %s"},
+		KeyChatOpenuiValMinChars:              {en: "Must be at least %s characters", zh: "至少需要 %s 个字符"},
+		KeyChatOpenuiValMinVal:                {en: "Must be at least %s", zh: "不能小于 %s"},
+		KeyChatOpenuiValNumeric:               {en: "Enter a numeric value", zh: "请输入数字"},
+		KeyChatOpenuiValPattern:               {en: "Value does not match required pattern", zh: "输入格式不符合要求"},
+		KeyChatOpenuiValRequired:              {en: "This field is required", zh: "此项为必填项"},
+		KeyChatOpenuiValUrl:                   {en: "Enter a valid URL", zh: "请输入有效的网址"},
+		KeyChatPermissionTooltip:              {en: "Permission: %s", zh: "权限：%s"},
+		KeyChatPickerCommands:                 {en: "Commands", zh: "命令"},
+		KeyChatPickerSkills:                   {en: "Skills", zh: "技能"},
+		KeyChatPlainText:                      {en: "Plain text", zh: "纯文本"},
+		KeyChatRecoveryFailed:                 {en: "failed", zh: "失败"},
+		KeyChatRecoveryNeedsYou:               {en: "needs-you", zh: "待处理"},
+		KeyChatRecoveryResumable:              {en: "resumable", zh: "可恢复"},
+		KeyChatSendEnter:                      {en: "Send (Enter)", zh: "发送 (Enter)"},
+		KeyChatSendOrSteer:                    {en: "Send / Steer", zh: "发送或插队"},
+		KeyChatStepCountPlural:                {en: "%d steps", zh: "%d 步"},
+		KeyChatStepCountSingular:              {en: "1 step", zh: "1 步"},
+		KeyChatStopAction:                     {en: "Stop", zh: "停止"},
+		KeyChatToolRunEditSingular:            {en: "Edited 1 file", zh: "编辑 1 个文件"},
+		KeyChatToolRunEdits:                   {en: "Edited %d files", zh: "编辑 %d 个文件"},
+		KeyChatToolRunFetchSingular:           {en: "Fetched 1 page", zh: "获取 1 个页面"},
+		KeyChatToolRunFetches:                 {en: "Fetched %d pages", zh: "获取 %d 个页面"},
+		KeyChatToolRunLivePrefix:              {en: "Working: ", zh: "处理中："},
+		KeyChatToolRunOther:                   {en: "%d tool calls", zh: "%d 次工具调用"},
+		KeyChatToolRunOtherSingular:           {en: "1 tool call", zh: "1 次工具调用"},
+		KeyChatToolRunReadSingular:            {en: "Read 1 file", zh: "读取 1 个文件"},
+		KeyChatToolRunReads:                   {en: "Read %d files", zh: "读取 %d 个文件"},
+		KeyChatToolRunRunSingular:             {en: "Ran 1 command", zh: "运行 1 条命令"},
+		KeyChatToolRunRuns:                    {en: "Ran %d commands", zh: "运行 %d 条命令"},
+		KeyChatToolRunSearchSingular:          {en: "Searched 1 time", zh: "搜索 1 次"},
+		KeyChatToolRunSearches:                {en: "Searched %d times", zh: "搜索 %d 次"},
+		KeyChatToolRunThoughtSingular:         {en: "1 thought", zh: "1 次思考"},
+		KeyChatToolRunThoughts:                {en: "%d thoughts", zh: "%d 次思考"},
+		KeyChatTopLoadErrEarlier:              {en: "Couldn't load earlier messages.", zh: "无法加载更早的消息。"},
+		KeyChatTurnFoldTip:                    {en: "%s (%s)", zh: "%s（%s）"},
+		KeyChatVerbEdited:                     {en: "Edited", zh: "已编辑"},
+		KeyChatVerbEditing:                    {en: "Editing", zh: "正在编辑"},
+		KeyChatVerbFetched:                    {en: "Fetched", zh: "已获取"},
+		KeyChatVerbFetching:                   {en: "Fetching", zh: "正在获取"},
+		KeyChatVerbRan:                        {en: "Ran", zh: "已运行"},
+		KeyChatVerbRead:                       {en: "Read", zh: "已读取"},
+		KeyChatVerbReading:                    {en: "Reading", zh: "正在读取"},
+		KeyChatVerbRunning:                    {en: "Running", zh: "正在运行"},
+		KeyChatVerbSearched:                   {en: "Searched", zh: "已搜索"},
+		KeyChatVerbSearching:                  {en: "Searching", zh: "正在搜索"},
+		KeyChatWorkerCountPlural:              {en: "%d workers", zh: "%d 个子代理"},
+		KeyChatWorkerCountSingular:            {en: "1 worker", zh: "1 个子代理"},
+	})
+}

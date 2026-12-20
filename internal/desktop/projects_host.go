@@ -14,6 +14,7 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/projects"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
@@ -79,7 +80,7 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 		if err != nil {
 			sh.postUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil {
-					sh.wb.projectsState.Error.Set(sh.st("Projects daemon unavailable: ", "项目后台服务不可用：") + err.Error())
+					sh.wb.projectsState.Error.Set(sh.T(i18n.KeyShellProjectsDaemonUnavailable) + err.Error())
 				}
 			})
 			return
@@ -333,7 +334,7 @@ func (sh *Shell) lifecycleCtx() context.Context {
 
 func (sh *Shell) projectsActions() projects.Actions {
 	daemonUnavailableErr := func() error {
-		return errors.New(sh.st("neowarpd unavailable", "neowarpd 服务不可用"))
+		return errors.New(sh.T(i18n.KeyShellNeowarpdUnavailable))
 	}
 	callRPC := func(timeout time.Duration, fn func(context.Context, *ipc.Client) error) {
 		go func() {
@@ -703,7 +704,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 func (sh *Shell) pickProjectFolderAsync(envID string, cb func(string, error)) {
 	win := sh.win
 	cleanEnv := strings.TrimSpace(envID)
-	localTitle := sh.st("Select project folder", "选择项目目录")
+	localTitle := sh.T(i18n.KeyShellSelectProjectFolder)
 	defaultLocalDir := sh.activeWorkspaceRoot()
 	go func() {
 		if distro, isWSL := coreprojects.ParseWSLEnvID(cleanEnv); isWSL {
@@ -725,7 +726,7 @@ func (sh *Shell) pickProjectFolderAsync(envID string, cb func(string, error)) {
 
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent:      win,
-				Title:       sh.stf("Select WSL folder (%s)", "选择 WSL 目录（%s）", distro),
+				Title:       sh.Tf(i18n.KeyShellSelectWslFolderS, distro),
 				DefaultPath: defaultUNC,
 				Directory:   true,
 			})
@@ -772,10 +773,7 @@ func (sh *Shell) pickProjectFolderAsync(envID string, cb func(string, error)) {
 		if wspath.IsWSLUNC(picked) {
 			sh.postUI(func() {
 				if cb != nil {
-					cb("", errors.New(sh.st(
-						"selected path is inside WSL; switch environment to the WSL distro",
-						"所选路径位于 WSL 内，请先切换环境到对应的 WSL 发行版",
-					)))
+					cb("", errors.New(sh.T(i18n.KeyShellSelectedPathIsInsideWsl)))
 				}
 			})
 			return
@@ -988,10 +986,7 @@ func (sh *Shell) openNewChatForWorkspaceID(projectID, workspaceID string) {
 	}
 	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
 	if env.Kind == coreprojects.EnvKindSSH {
-		sh.wb.projectsState.Notice.Set(sh.st(
-			"SSH workspaces use Terminal CLI; opening SSH terminal.",
-			"SSH 工作区使用终端 CLI，正在打开 SSH 终端。",
-		))
+		sh.wb.projectsState.Notice.Set(sh.T(i18n.KeyShellSshWorkspacesUseTerminalCli))
 		_, _ = sh.OpenTerminalTabForWorkspace(proj, ws, env, "")
 		return
 	}
@@ -1063,7 +1058,7 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 	case coreprojects.EnvKindSSH:
 		if sh.wb.projectsState != nil {
 			sh.wb.projectsState.Notice.Set(
-				sh.stf("SSH workspace (%s): %s", "SSH 工作区（%s）：%s", projects.EnvBadgeLabel(env), ws.Path),
+				sh.Tf(i18n.KeyShellSshWorkspaceSS, projects.EnvBadgeLabel(env), ws.Path),
 			)
 		}
 	case coreprojects.EnvKindWSL:

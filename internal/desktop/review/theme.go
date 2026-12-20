@@ -5,6 +5,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -113,7 +114,7 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 				s.Hover(s.Background(kit.Color(p.Surface2))),
 			).OnClick(ds.ExpandAll)
 			bar.Children(func() {
-				labelText := t.Lf("Expand %d unmodified lines", "展开 %d 行未修改代码", ds.Lines)
+				labelText := t.Tf(i18n.KeyReviewExpandDUnmodifiedLines, ds.Lines)
 				kit.TabularText(
 					labelText,
 					kit.MonoMicroAttrs(t, labelText),

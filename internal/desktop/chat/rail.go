@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -574,7 +575,7 @@ func renderMessageRail(
 						s.BorderWidth(0, 0, ct.BorderWidth, 0),
 						s.BorderColor(ct.HairlineSubtle),
 					).Children(func() {
-						in := ui.TextInput(searchQuery).Placeholder(t.L("Jump to message...", "跳转到消息..."))
+						in := ui.TextInput(searchQuery).Placeholder(t.T(i18n.KeyChatJumpToMessage2))
 						in.Label("Filter rail messages").FocusRing(false).Style(
 							s.Dynamic(func() s.Attr {
 								rct := resolveChatTokens(t, state.FontScale.Get())
@@ -785,8 +786,5 @@ func findEntryTimestamp(t kit.Tokens, state *SessionState, entry OutlineEntry) s
 	if ts.Year() == now.Year() && ts.YearDay() == now.YearDay() {
 		return ts.Format("15:04")
 	}
-	if t.IsZH() {
-		return ts.Format("1月2日")
-	}
-	return ts.Format("Jan 2")
+	return ts.Format(t.T(i18n.KeyChatDateShortLayout))
 }

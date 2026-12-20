@@ -8,6 +8,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -231,18 +232,18 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Text(t.L("Research KPIs", "科研 KPI")).Style(
+			ui.Text(t.T(i18n.KeyResearchResearchKpis)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 			if hasData && len(cards) > 0 {
-				kit.MicroLabel(t, t.Lf("%d metrics", "%d 项指标", len(cards)))
+				kit.MicroLabel(t, t.Tf(i18n.KeyResearchDMetrics, len(cards)))
 			}
 		})
 
 		if !hasData || len(cards) == 0 {
-			ui.Text(t.L("No KPI telemetry recorded yet", "暂未记录 KPI 遥测数据")).Style(
+			ui.Text(t.T(i18n.KeyResearchNoKpiTelemetryRecordedYet)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -297,31 +298,28 @@ func RenderKPIDashboard(state *KPIDashboardState) ui.Element {
 func localizedKPITitle(t kit.Tokens, key KPIKey, fallback string) string {
 	switch key {
 	case KPIBaselineReproduction:
-		return t.L("Baseline Reproduction", "基线复现率")
+		return t.T(i18n.KeyResearchBaselineReproduction)
 	case KPIFullReproducibility:
-		return t.L("Full Reproducibility", "完全可复现率")
+		return t.T(i18n.KeyResearchFullReproducibility)
 	case KPIValidConclusionsPerBudget:
-		return t.L("Conclusions / Budget", "有效结论 / 预算")
+		return t.T(i18n.KeyResearchConclusionsBudget)
 	case KPIFaultRecovery:
-		return t.L("Fault Recovery", "故障恢复率")
+		return t.T(i18n.KeyResearchFaultRecovery)
 	case KPIHumanInterventions:
-		return t.L("Human Interventions", "人工干预次数")
+		return t.T(i18n.KeyResearchHumanInterventions)
 	default:
 		return fallback
 	}
 }
 
 func localizedKPIDetail(t kit.Tokens, detail string) string {
-	if !t.IsZH() {
-		return detail
-	}
 	if detail == "manual overrides" {
-		return "次人工接管"
+		return t.T(i18n.KeyResearchKpiManualOverrides)
 	}
-	detail = strings.Replace(detail, " baselines", " 项基线", 1)
-	detail = strings.Replace(detail, " audited runs", " 次审计运行", 1)
-	detail = strings.Replace(detail, " valid | ", " 条有效 | ", 1)
-	detail = strings.Replace(detail, " faults", " 次故障", 1)
+	detail = strings.Replace(detail, " baselines", t.T(i18n.KeyResearchKpiBaselines), 1)
+	detail = strings.Replace(detail, " audited runs", t.T(i18n.KeyResearchKpiAuditedRuns), 1)
+	detail = strings.Replace(detail, " valid | ", t.T(i18n.KeyResearchKpiValidSep), 1)
+	detail = strings.Replace(detail, " faults", t.T(i18n.KeyResearchKpiFaults), 1)
 	return detail
 }
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -566,7 +567,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 		}
 	}
 	if selectedLabel == "" {
-		selectedLabel = t.L("Select...", "请选择...")
+		selectedLabel = t.T(i18n.KeyKitSelect)
 	}
 
 	openPopover := func(fromEnd bool) {
@@ -753,7 +754,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 				ui.Box().Style(s.TextColor(Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 					icons.Render(icons.Search, 15)
 				})
-				in = ui.TextInput(filterSig).Placeholder(t.L("Filter...", "筛选..."))
+				in = ui.TextInput(filterSig).Placeholder(t.T(i18n.KeyKitFilter))
 				in.Label("Filter "+props.Label).FocusRing(false).Style(
 					ApplyUIFont(t.UIFont),
 					s.FontSize(CompactFontSize(t.UIFont)),
@@ -857,7 +858,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 					})
 				}
 				if len(matched) == 0 {
-					ui.Text(t.L("No matching options", "无匹配选项")).Style(
+					ui.Text(t.T(i18n.KeyKitNoMatchingOptions)).Style(
 						ApplyUIFont(t.UIFont),
 						s.FontSize(CompactFontSize(t.UIFont)),
 						s.TextColor(Color(p.TextSub)),

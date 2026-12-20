@@ -6,6 +6,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -72,7 +73,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 		ui.Show(kickActive, func() {
 			renderKickoffProgress(t, mod)
 		}, func() {
-			kit.DialogHeader(t, icons.Agent, t.L("Create New Bot", "创建新 Bot"), "Close new bot wizard", closeWizard)
+			kit.DialogHeader(t, icons.Agent, t.T(i18n.KeyBotsCreateNewBot), "Close new bot wizard", closeWizard)
 
 			ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
 				ui.Dynamic(func() {
@@ -82,9 +83,9 @@ func CreationWizardView(props WizardProps) ui.Element {
 						Label:    "Bot creation mode",
 						Selected: curMode,
 						Options: []kit.SegmentedOption{
-							{ID: "blank", Label: t.L("Blank", "空白"), A11y: "Wizard mode blank"},
-							{ID: "template", Label: t.L("Starter Template", "起始模板"), A11y: "Wizard mode template"},
-							{ID: "import", Label: t.L("Import Plan", "导入配置"), A11y: "Wizard mode import"},
+							{ID: "blank", Label: t.T(i18n.KeyBotsBlank), A11y: "Wizard mode blank"},
+							{ID: "template", Label: t.T(i18n.KeyBotsStarterTemplate), A11y: "Wizard mode template"},
+							{ID: "import", Label: t.T(i18n.KeyBotsImportPlan), A11y: "Wizard mode import"},
 						},
 						OnSelect: func(id string) {
 							prevMode := modeSig.Peek()
@@ -113,8 +114,8 @@ func CreationWizardView(props WizardProps) ui.Element {
 					}
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, t.L("Bot name", "Bot 名称"))
-						nameIn := ui.TextInput(nameSig).Placeholder(t.L("e.g. PR Reviewer", "例如 PR 审查助手"))
+						kit.FieldLabel(t, t.T(i18n.KeyBotsBotName))
+						nameIn := ui.TextInput(nameSig).Placeholder(t.T(i18n.KeyBotsEGPrReviewer))
 						nameIn.Label("Wizard bot name").Style(kit.InputAttrs(t)...)
 						nameIn.OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape && k.Mods == 0 {
@@ -130,7 +131,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, t.L("Agent CLI", "智能体 CLI"))
+						kit.FieldLabel(t, t.T(i18n.KeyBotsAgentCli))
 						curAgent := agentSig.Get()
 						opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
 						for _, ag := range botAgentChoices {
@@ -151,8 +152,8 @@ func CreationWizardView(props WizardProps) ui.Element {
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, t.L("Purpose / instructions", "用途与指令"))
-						purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder(t.L("What should this bot focus on?", "希望这个 Bot 专注完成哪些工作？"))
+						kit.FieldLabel(t, t.T(i18n.KeyBotsPurposeInstructions))
+						purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder(t.T(i18n.KeyBotsWhatShouldThisBotFocus))
 						purposeIn.Label("Wizard purpose").Style(kit.InputAttrs(t)...)
 						purposeIn.OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape && k.Mods == 0 {
@@ -172,20 +173,20 @@ func CreationWizardView(props WizardProps) ui.Element {
 			kit.DialogFooter(t, nil, func() {
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
-					Text:    t.L("Cancel", "取消"),
+					Text:    t.T(i18n.KeyCommonCancel),
 					Label:   "Cancel new bot",
 					Variant: kit.ButtonGhost,
 					OnClick: closeWizard,
 				})
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
-					Text:    t.L("Create Bot", "创建 Bot"),
+					Text:    t.T(i18n.KeyBotsCreateBot),
 					Label:   "Submit new bot",
 					Variant: kit.ButtonPrimary,
 					OnClick: func() {
 						botName := strings.TrimSpace(nameSig.Peek())
 						if botName == "" {
-							errSig.Set(t.L("Please enter a bot name.", "请输入 Bot 名称。"))
+							errSig.Set(t.T(i18n.KeyBotsPleaseEnterABotName))
 							return
 						}
 						errSig.Set("")
@@ -307,7 +308,7 @@ func renderTemplatePicker(
 		})
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-		kit.FieldLabel(t, t.L("Template", "模板"))
+		kit.FieldLabel(t, t.T(i18n.KeyBotsTemplate))
 		kit.SegmentedControl(kit.SegmentedProps{
 			Tokens:   t,
 			Label:    "Starter template",
@@ -339,7 +340,7 @@ func renderTemplatePicker(
 				s.Width(s.Fill),
 				s.Gap(4),
 			).Children(func() {
-				kit.FieldLabel(t, t.L("Included skills", "包含技能"))
+				kit.FieldLabel(t, t.T(i18n.KeyBotsIncludedSkills))
 				for _, sk := range tpl.Skills {
 					skill := sk
 					checked := selectedSkills.Has(skill.Name)
@@ -416,7 +417,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 					icons.Render(icons.File, kit.IconSizeControl)
 				})
-				ui.Text(t.L("Import an existing bot configuration", "导入现有 Bot 配置")).Style(
+				ui.Text(t.T(i18n.KeyBotsImportAnExistingBotConfiguration)).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.FontWeight(s.Medium),
@@ -425,10 +426,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 					s.MinWidth(0),
 				)
 			})
-			ui.Text(t.L(
-				"Supports Orca, OpenBot, OpenClaw, and Hermes bot folders. Schedules import disabled and secret files are automatically excluded.",
-				"支持导入 Orca、OpenBot、OpenClaw 与 Hermes Bot 目录。定时任务默认以停用状态导入，并自动排除密钥文件。",
-			)).Style(
+			ui.Text(t.T(i18n.KeyBotsSupportsOrcaOpenbotOpenclawAnd)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -436,12 +434,8 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 		})
 		return
 	}
-	summary := t.Lf(
-		"%d skills \u00b7 %d schedules (imported disabled)",
-		"%d 个技能 \u00b7 %d 个定时任务（导入后默认停用）",
-		plan.SkillsCount,
-		plan.SchedulesCount,
-	)
+	summary := t.Tf(i18n.KeyBotsDSkillsDSchedulesImported, plan.SkillsCount,
+		plan.SchedulesCount)
 	ui.Column().Role(ui.RoleGroup).Label("Import plan preview").Style(
 		s.Width(s.Fill),
 		s.Padding(12, 14),
@@ -454,7 +448,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: plan.SourceKind, Tone: kit.BadgeAccent})
 			ui.Text(plan.ProposedName).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 			ui.Spacer()
-			actionButton(t, t.L("Use name", "使用此名称"), "Use imported bot name", chipNeutral, func() {
+			actionButton(t, t.T(i18n.KeyBotsUseName), "Use imported bot name", chipNeutral, func() {
 				nameSig.Set(plan.ProposedName)
 			})
 		})
@@ -464,7 +458,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 		)
 		if len(plan.RefusedSecrets) > 0 {
 			warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
-			ui.Text(t.L("Refused secret files: ", "已拒绝的密钥文件：")+strings.Join(plan.RefusedSecrets, ", ")).Style(
+			ui.Text(t.T(i18n.KeyBotsRefusedSecretFiles)+strings.Join(plan.RefusedSecrets, ", ")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(warnFg)),
@@ -482,8 +476,8 @@ func renderKickoffProgress(t kit.Tokens, mod *Module) {
 		kit.ContentFadeMotion(),
 	).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			kit.MicroLabel(t, t.L("Kickoff progress", "启动进度"))
-			ui.Text(func() string { return t.Lf("Starting %s", "正在启动 %s", mod.State.Kickoff.Get().BotName) }).Style(
+			kit.MicroLabel(t, t.T(i18n.KeyBotsKickoffProgress))
+			ui.Text(func() string { return t.Tf(i18n.KeyBotsStartingS, mod.State.Kickoff.Get().BotName) }).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -493,9 +487,9 @@ func renderKickoffProgress(t kit.Tokens, mod *Module) {
 			label  string
 			status func() KickoffStepStatus
 		}{
-			{t.L("1. Create bot", "1. 创建 Bot"), func() KickoffStepStatus { return mod.State.Kickoff.Get().CreateStatus }},
-			{t.L("2. Start Agent", "2. 启动智能体"), func() KickoffStepStatus { return mod.State.Kickoff.Get().StartStatus }},
-			{t.L("3. First message", "3. 发送首条消息"), func() KickoffStepStatus { return mod.State.Kickoff.Get().FirstMsg }},
+			{t.T(i18n.KeyBotsN1CreateBot), func() KickoffStepStatus { return mod.State.Kickoff.Get().CreateStatus }},
+			{t.T(i18n.KeyBotsN2StartAgent), func() KickoffStepStatus { return mod.State.Kickoff.Get().StartStatus }},
+			{t.T(i18n.KeyBotsN3FirstMessage), func() KickoffStepStatus { return mod.State.Kickoff.Get().FirstMsg }},
 		}
 		for _, sd := range stepDefs {
 			step := sd
@@ -539,10 +533,10 @@ func renderKickoffProgress(t kit.Tokens, mod *Module) {
 					}
 					renderWizardErrorBanner(t, kick.ErrorText)
 					ui.Row().Style(s.Gap(8)).Children(func() {
-						actionButton(t, t.L("Retry", "重试"), "Retry bot kickoff", chipPrimary, func() {
+						actionButton(t, t.T(i18n.KeyCommonRetry), "Retry bot kickoff", chipPrimary, func() {
 							mod.actions().RetryKickoff(kick.BotID)
 						})
-						actionButton(t, t.L("Close", "关闭"), "Dismiss kickoff error", chipNeutral, func() {
+						actionButton(t, t.T(i18n.KeyCommonClose), "Dismiss kickoff error", chipNeutral, func() {
 							mod.State.Kickoff.Set(KickoffState{})
 							mod.State.WizardOpen.Set(false)
 						})
@@ -579,72 +573,56 @@ func renderWizardErrorBanner(t kit.Tokens, msg string) {
 	})
 }
 
+var (
+	templateNameKeys = map[string]i18n.Key{
+		"code-reviewer":      i18n.KeyBotsTemplateCodeReviewer,
+		"repo-maintainer":    i18n.KeyBotsTemplateRepoMaint,
+		"research-assistant": i18n.KeyBotsTemplateResearch,
+	}
+	templateDescKeys = map[string]i18n.Key{
+		"code-reviewer":      i18n.KeyBotsTemplateCodeReviewerDesc,
+		"repo-maintainer":    i18n.KeyBotsTemplateRepoMaintDesc,
+		"research-assistant": i18n.KeyBotsTemplateResearchDesc,
+	}
+	templateSkillDescKeys = map[string]i18n.Key{
+		"pr-review":          i18n.KeyBotsSkillPrReviewDesc,
+		"test-triage":        i18n.KeyBotsSkillTestTriageDesc,
+		"issue-triage":       i18n.KeyBotsSkillIssueTriageDesc,
+		"release-notes":      i18n.KeyBotsSkillReleaseNotesDesc,
+		"architecture-trace": i18n.KeyBotsSkillArchTraceDesc,
+	}
+	kickoffStatusKeys = map[KickoffStepStatus]i18n.Key{
+		KickoffPending: i18n.KeyBotsKickoffPending,
+		KickoffRunning: i18n.KeyBotsKickoffRunning,
+		KickoffDone:    i18n.KeyBotsKickoffDone,
+		KickoffFailed:  i18n.KeyBotsKickoffFailed,
+	}
+)
+
 func localizedTemplateName(t kit.Tokens, id, fallback string) string {
-	if !t.IsZH() {
-		return fallback
+	if key, ok := templateNameKeys[id]; ok {
+		return t.T(key)
 	}
-	switch id {
-	case "code-reviewer":
-		return "代码审查员"
-	case "repo-maintainer":
-		return "仓库维护者"
-	case "research-assistant":
-		return "科研助手"
-	default:
-		return fallback
-	}
+	return fallback
 }
 
 func localizedTemplateDesc(t kit.Tokens, id, fallback string) string {
-	if !t.IsZH() {
-		return fallback
+	if key, ok := templateDescKeys[id]; ok {
+		return t.T(key)
 	}
-	switch id {
-	case "code-reviewer":
-		return "关注本地 PR、审查 Diff，并提出可执行的改进建议。"
-	case "repo-maintainer":
-		return "持续整理议题、依赖项与夜间记忆归档。"
-	case "research-assistant":
-		return "调研代码架构与性能基准，并起草本地技术笔记。"
-	default:
-		return fallback
-	}
+	return fallback
 }
 
 func localizedTemplateSkillDesc(t kit.Tokens, name, fallback string) string {
-	if !t.IsZH() {
-		return fallback
+	if key, ok := templateSkillDescKeys[name]; ok {
+		return t.T(key)
 	}
-	switch name {
-	case "pr-review":
-		return "结构化 PR Diff 审查清单"
-	case "test-triage":
-		return "定位偶发与失败测试根因"
-	case "issue-triage":
-		return "保持工作项状态与关联链接最新"
-	case "release-notes":
-		return "根据已合并提交起草更新日志"
-	case "architecture-trace":
-		return "追踪调用链与架构边界"
-	default:
-		return fallback
-	}
+	return fallback
 }
 
 func localizedKickoffStatus(t kit.Tokens, st KickoffStepStatus) string {
-	if !t.IsZH() {
-		return string(st)
+	if key, ok := kickoffStatusKeys[st]; ok {
+		return t.T(key)
 	}
-	switch st {
-	case KickoffPending:
-		return "等待中"
-	case KickoffRunning:
-		return "进行中"
-	case KickoffDone:
-		return "已完成"
-	case KickoffFailed:
-		return "失败"
-	default:
-		return string(st)
-	}
+	return string(st)
 }

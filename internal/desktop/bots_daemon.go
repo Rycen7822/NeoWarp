@@ -12,6 +12,7 @@ import (
 	"time"
 
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -243,9 +244,9 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 		})
 		mod.State.WizardOpen.Set(false)
 		mod.State.ResetWizardDraft()
-		noticeText := a.sh.stf("Created bot %s", "已创建 Bot %s", created.Name)
+		noticeText := a.sh.Tf(i18n.KeyShellCreatedBotS, created.Name)
 		if isImport {
-			noticeText = a.sh.stf("Imported bot %s", "已导入 Bot %s", created.Name)
+			noticeText = a.sh.Tf(i18n.KeyShellImportedBotS, created.Name)
 		}
 		mod.State.Notice.Set(noticeText)
 		a.sh.OpenBotHomePane(created.ID)
@@ -298,7 +299,7 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 	if strings.TrimSpace(data.BotID) == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Save failed: ", "保存失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
 		overrides := map[string]string{}
 		if v := strings.TrimSpace(data.CodexHome); v != "" {
 			overrides["codex"] = v
@@ -335,7 +336,7 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 			_ = pathguard.WriteFileAtomic(filepath.Join(updated.Folder, "SOUL.md"), []byte(data.SoulText), 0o600)
 		}
 		a.refreshBotsAndDetails(ctx, client, updated.ID)
-		a.setBotNotice(a.sh.st("Saved settings for ", "已保存设置：") + updated.Name)
+		a.setBotNotice(a.sh.T(i18n.KeyShellSavedSettingsFor) + updated.Name)
 		return nil
 	})
 }
@@ -344,7 +345,7 @@ func (a *shellDaemonBotActions) ToggleBotPaused(botID string, paused bool) {
 	if strings.TrimSpace(botID) == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Pause toggle failed: ", "暂停切换失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellPauseToggleFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
 			BotID:  botID,
 			Paused: &paused,
@@ -360,7 +361,7 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 	if strings.TrimSpace(botID) == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Delete failed: ", "删除失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellDeleteFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotDelete, rpcv1.BotDeleteParams{
 			BotID:       botID,
 			RemoveFiles: true,
@@ -410,7 +411,7 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 			mod.State.ActiveItemID.Set("")
 			mod.State.SettingsOpen.Set(false)
 			mod.State.SettingsPage.Set("root")
-			mod.State.Notice.Set(a.sh.st("Bot deleted", "已删除 Bot"))
+			mod.State.Notice.Set(a.sh.T(i18n.KeyShellBotDeleted))
 			a.sh.bumpBots()
 		})
 		return nil
@@ -429,7 +430,7 @@ func (a *shellDaemonBotActions) decideSkillProposal(botID, proposalID, method st
 	if strings.TrimSpace(proposalID) == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Proposal action failed: ", "提案操作失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellProposalActionFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, method, rpcv1.BotSkillProposalIDParams{ProposalID: proposalID}, nil); err != nil {
 			return err
 		}
@@ -450,7 +451,7 @@ func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision 
 	if strings.TrimSpace(approvalID) == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Approval action failed: ", "审批操作失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellApprovalActionFailed), func(ctx context.Context, client *ipc.Client) error {
 		params := rpcv1.ApprovalResolveParams{
 			RequestID: approvalID,
 			Decision:  decision,
@@ -472,7 +473,7 @@ func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
 	if strings.TrimSpace(itemID) == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Reply failed: ", "回复失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellReplyFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotItemComment, rpcv1.BotItemCommentParams{
 			ItemUID: itemID,
 			Text:    strings.TrimSpace(answer),
@@ -489,7 +490,7 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 	if strings.TrimSpace(itemID) == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Snooze failed: ", "延后失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSnoozeFailed), func(ctx context.Context, client *ipc.Client) error {
 		var shown rpcv1.BotItemShowResult
 		_ = client.Call(ctx, rpcv1.MethodBotItemShow, rpcv1.BotItemShowParams{ItemUID: itemID}, &shown)
 		until := time.Now().UTC().Add(parseSnoozeDuration(duration)).Format(time.RFC3339)
@@ -533,7 +534,7 @@ func (a *shellDaemonBotActions) TriggerLookNow(botID string) {
 	if cleanID == "" {
 		return
 	}
-	a.runDaemonAction(a.sh.st("Look around failed: ", "巡检失败："), func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.T(i18n.KeyShellLookAroundFailed), func(ctx context.Context, client *ipc.Client) error {
 		var res rpcv1.BotLookAroundRunResult
 		if err := client.Call(
 			ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{BotID: cleanID}, &res,
@@ -556,9 +557,9 @@ func (a *shellDaemonBotActions) formatLookAroundNotice(res rpcv1.BotLookAroundRu
 	case detail != "":
 		return detail
 	case strings.EqualFold(status, "ok"), res.Quiet, status == "":
-		return a.sh.st("Workspace scan complete — nothing new.", "工作区扫描完成 — 暂无新变化。")
+		return a.sh.T(i18n.KeyShellWorkspaceScanCompleteNothingNew)
 	default:
-		return a.sh.st("Workspace scan: ", "工作区扫描：") + status
+		return a.sh.T(i18n.KeyShellWorkspaceScan) + status
 	}
 }
 
@@ -712,7 +713,7 @@ func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc
 			BotID:         p.BotID,
 			BotName:       out.rec.Name,
 			Kind:          botsui.NeedSkillProposal,
-			Title:         a.sh.st("Skill proposal: ", "技能提案：") + p.SkillName,
+			Title:         a.sh.T(i18n.KeyShellSkillProposal) + p.SkillName,
 			Detail:        p.Summary,
 			ProposalID:    p.ID,
 			ProposalSkill: p.SkillName,
@@ -750,7 +751,7 @@ func (a *shellDaemonBotActions) needRowFromApproval(p rpcv1.PendingApproval, bot
 		BotName:     botName,
 		Kind:        botsui.NeedApproval,
 		Approval:    true,
-		Title:       firstNonEmptyString(p.Preview.Summary, p.Action, a.sh.st("Approval required", "需要审批")),
+		Title:       firstNonEmptyString(p.Preview.Summary, p.Action, a.sh.T(i18n.KeyShellApprovalRequired)),
 		Detail:      strings.TrimSpace(p.Reason),
 		CommandChip: strings.TrimSpace(p.Preview.CommandPreview),
 		ApprovalID:  p.RequestID,

@@ -6,6 +6,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -44,11 +45,11 @@ func Toolbelt(props Props) {
 	}
 
 	barLabel := cmp.Or(props.Label, "CLI toolbelt")
-	richLabel := cmp.Or(props.RichInputLabel, t.L("Rich Input", "富文本输入"))
-	placeholder := cmp.Or(props.Placeholder, t.L("Compose multiline prompt... (Ctrl+Enter to send)", "编写多行提示词... (Ctrl+Enter 发送)"))
-	sendLabel := cmp.Or(props.SendLabel, t.L("Send", "发送"))
-	clearLabel := cmp.Or(props.ClearLabel, t.L("Clear", "清空"))
-	closeLabel := cmp.Or(props.CloseLabel, t.L("Hide Rich Input", "收起富文本输入"))
+	richLabel := cmp.Or(props.RichInputLabel, t.T(i18n.KeyToolbeltRichInputTitle))
+	placeholder := cmp.Or(props.Placeholder, t.T(i18n.KeyToolbeltComposeMultilinePromptCtrlEnter))
+	sendLabel := cmp.Or(props.SendLabel, t.T(i18n.KeyToolbeltSend))
+	clearLabel := cmp.Or(props.ClearLabel, t.T(i18n.KeyToolbeltClear))
+	closeLabel := cmp.Or(props.CloseLabel, t.T(i18n.KeyToolbeltHideRichInput))
 
 	uiTheme := theme.ToUIThemeWithRuler(p, r)
 	editorTheme := theme.ToEditorTheme(p, uiTheme)
@@ -275,7 +276,7 @@ func renderRichInputChip(
 ) {
 	r := t.Ruler
 	p := t.Palette
-	renderToolbeltButton(t, label, t.L("Toggle multiline Rich Input (Ctrl+G)", "切换多行富文本输入 (Ctrl+G)"), 6, onClick, func() {
+	renderToolbeltButton(t, label, t.T(i18n.KeyToolbeltToggleMultilineRichInputCtrl), 6, onClick, func() {
 		icons.Render(icons.FileCode, iconSz)
 		ui.Text(label).Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -326,7 +327,7 @@ func renderGitStatusBar(
 	if onOpenReview != nil {
 		row.Focusable().
 			Role(ui.RoleButton).
-			Tooltip(t.L("Open Git Review", "打开 Git 审查")).
+			Tooltip(t.T(i18n.KeyToolbeltOpenGitReview)).
 			Style(s.Cursor(s.CursorPointer), kit.FocusRingShadow(t)).
 			OnClick(onOpenReview)
 	}
@@ -339,8 +340,8 @@ func renderGitStatusBar(
 			ui.Untrack(func() struct{} {
 				if sum.Branch != "" {
 					branch := sum.Branch
-					if branch == "detached" && t.IsZH() {
-						branch = "游离 HEAD"
+					if branch == "detached" {
+						branch = t.T(i18n.KeyToolbeltDetached)
 					}
 					ui.Text(branch).Style(
 						kit.MonoMicroAttrs(t, branch),
@@ -364,13 +365,9 @@ func renderGitStatusBar(
 				if !sum.Clean {
 					statusColor = p.TextSub
 				}
-				dirtyText := sum.DirtyBadgeText()
-				if t.IsZH() {
-					if sum.Clean {
-						dirtyText = "干净"
-					} else {
-						dirtyText = t.Lf("%d dirty", "%d 处变更", sum.DirtyCount)
-					}
+				dirtyText := t.T(i18n.KeyToolbeltClean)
+				if !sum.Clean {
+					dirtyText = t.Tf(i18n.KeyToolbeltDDirty, sum.DirtyCount)
 				}
 				kit.TabularText(
 					dirtyText,

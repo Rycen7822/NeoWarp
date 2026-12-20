@@ -5,6 +5,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -156,42 +157,29 @@ func CloseButtonWithTooltip(t Tokens, label, tooltip string, size float32, onCli
 	})
 }
 
+var closeTooltipKeys = map[string]i18n.Key{
+	"Close":                      i18n.KeyCommonClose,
+	"Close (Esc)":                i18n.KeyKitCloseEsc,
+	"Close panel":                i18n.KeyKitClosePanel,
+	"Close sidebar":              i18n.KeyKitCloseSidebar,
+	"Close preview":              i18n.KeyKitClosePreview,
+	"Close Git Review":           i18n.KeyKitCloseGitReview,
+	"Close Approvals":            i18n.KeyKitCloseApprovals,
+	"Close Vibe Research":        i18n.KeyKitCloseVibeResearch,
+	"Close view":                 i18n.KeyKitCloseView,
+	"Clear search":               i18n.KeySettingsClearSearch,
+	"Close add project dialog":   i18n.KeyKitCloseAddProjectDlg,
+	"Close new workspace dialog": i18n.KeyKitCloseNewWorkspaceDlg,
+	"Close SSH hosts dialog":     i18n.KeyKitCloseSSHHostsDlg,
+	"Close new bot wizard":       i18n.KeyKitCloseNewBotWizard,
+}
+
 func closeButtonTooltip(t Tokens, label string) string {
-	if !t.IsZH() {
-		return label
-	}
-	switch label {
-	case "Close":
-		return "关闭"
-	case "Close (Esc)":
-		return "关闭 (Esc)"
-	case "Close panel":
-		return "关闭面板"
-	case "Close sidebar":
-		return "关闭侧边栏"
-	case "Close preview":
-		return "关闭预览"
-	case "Close Git Review":
-		return "关闭 Git 审查"
-	case "Close Approvals":
-		return "关闭审批面板"
-	case "Close Vibe Research":
-		return "关闭科研实验台"
-	case "Close view":
-		return "关闭视图"
-	case "Clear search":
-		return "清除搜索"
-	case "Close add project dialog":
-		return "关闭添加项目弹窗"
-	case "Close new workspace dialog":
-		return "关闭新建工作区弹窗"
-	case "Close SSH hosts dialog":
-		return "关闭 SSH 主机弹窗"
-	case "Close new bot wizard":
-		return "关闭新建 Bot 向导"
+	if key, ok := closeTooltipKeys[label]; ok {
+		return t.T(key)
 	}
 	if suffix, ok := strings.CutPrefix(label, "Close pane "); ok {
-		return "关闭分屏 " + suffix
+		return t.Tf(i18n.KeyKitClosePaneS, suffix)
 	}
 	return label
 }

@@ -576,10 +576,6 @@ func (w *Workspace) currentLocale() config.Locale {
 	return loc
 }
 
-func (w *Workspace) isZhCN() bool {
-	return w.currentLocale() == config.LocaleZhCN
-}
-
 func (w *Workspace) SetPaneGitInfo(paneID string, info PaneGitInfo) {
 	if paneID == "" {
 		return

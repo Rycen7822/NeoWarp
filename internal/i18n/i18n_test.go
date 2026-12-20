@@ -3,6 +3,7 @@ package i18n
 import (
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -157,6 +158,14 @@ func TestCatalogCoversRequiredDomains(t *testing.T) {
 			if !Has(loc, k) {
 				t.Errorf("locale %q missing required domain key %q", loc, k)
 			}
+		}
+	}
+}
+
+func TestCatalogNoForbiddenBotsTranslation(t *testing.T) {
+	for k, v := range catalogZhCN {
+		if strings.Contains(v, "机器人") {
+			t.Errorf("zh-CN catalog key %q uses forbidden term '机器人': %q (keep 'Bot'/'Bots')", k, v)
 		}
 	}
 }

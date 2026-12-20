@@ -137,7 +137,7 @@ func (sh *Shell) OpenBlankTab() string {
 
 	seq := sh.blankSeq.Add(1)
 	tabID := fmt.Sprintf("%s%d", blankTabPrefix, seq)
-	title := sh.st("New Tab", "新标签页")
+	title := sh.T(i18n.KeyShellNewTab)
 
 	cur := append([]blankTabEntry(nil), sh.blankTabs.Peek()...)
 	cur = append(cur, blankTabEntry{ID: tabID, Title: title})
@@ -1114,7 +1114,7 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 
 	sub := summary
 	if scope == newTabScopeStandalone {
-		sub = summary + " · " + sh.st("Clean default environment", "纯净默认环境")
+		sub = summary + " · " + sh.T(i18n.KeyShellCleanDefaultEnvironment)
 	} else if len(badges) > 0 {
 		sub = summary + " · " + strings.Join(badges, " · ")
 	}
@@ -1144,25 +1144,25 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 		ui.Row().Style(s.Align(s.Center), s.Gap(18)).Children(func() {
 			sh.renderBlankScopeTab(
 				tokens,
-				sh.st("Current group · Inherit env", "当前分组 · 继承环境"),
+				sh.T(i18n.KeyShellCurrentGroupInheritEnv),
 				scope == newTabScopeGroup,
 				func() { sh.SetNewTabScope(newTabScopeGroup) },
 			)
 			sh.renderBlankScopeTab(
 				tokens,
-				sh.st("Standalone (~)", "独立标签页 (~)"),
+				sh.T(i18n.KeyShellStandalone2),
 				scope == newTabScopeStandalone,
 				func() { sh.SetNewTabScope(newTabScopeStandalone) },
 			)
 		})
 	})
 
-	sh.renderBlankSection(tokens, sh.st("LOCAL SHELLS", "本地 Shell"), sep, func() {
+	sh.renderBlankSection(tokens, sh.T(i18n.KeyShellLocalShells), sep, func() {
 		for _, prof := range profiles {
 			item := prof
 			label := item.Label
 			if item.ID == "custom" {
-				label = sh.st("Custom Shell", "自定义 Shell")
+				label = sh.T(i18n.KeyShellCustomShell)
 			}
 			sh.renderBlankLaunchRow(tokens, icons.Terminal, label, blankProfileMeta(item), func() {
 				_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), tabID)
@@ -1171,7 +1171,7 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 	})
 
 	if len(remoteEnvs) > 0 {
-		sh.renderBlankSection(tokens, sh.st("ENVIRONMENTS", "环境"), sep, func() {
+		sh.renderBlankSection(tokens, sh.T(i18n.KeyShellEnvironments), sep, func() {
 			for _, env := range remoteEnvs {
 				item := env
 				sh.renderBlankLaunchRow(
@@ -1187,11 +1187,11 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 		})
 	}
 
-	sh.renderBlankSection(tokens, sh.st("WORKSPACE", "工作区与对话"), sep, func() {
+	sh.renderBlankSection(tokens, sh.T(i18n.KeyShellWorkspace), sep, func() {
 		sh.renderBlankLaunchRow(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
 			sh.LaunchChatForScope(sh.NewTabScope(), tabID)
 		})
-		sh.renderBlankLaunchRow(tokens, icons.Project, sh.st("New Workspace…", "新建工作区…"), "Ctrl+Shift+N", func() {
+		sh.renderBlankLaunchRow(tokens, icons.Project, sh.T(i18n.KeyShellNewWorkspace), "Ctrl+Shift+N", func() {
 			gctx := sh.resolveNewTabGroupContext()
 			sh.OpenNewWorkspaceDialog(gctx.ProjectID, gctx.EnvID)
 		})
@@ -1314,12 +1314,12 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 2, 4), s.Gap(4)).Children(func() {
 				kit.SegmentedControl(kit.SegmentedProps{
 					Tokens:   tokens,
-					Label:    sh.st("New tab scope", "新标签页模式"),
+					Label:    sh.T(i18n.KeyShellNewTabScope),
 					Selected: scope,
 					Compact:  true,
 					Options: []kit.SegmentedOption{
-						{ID: newTabScopeGroup, Label: sh.st("Current group", "当前分组")},
-						{ID: newTabScopeStandalone, Label: sh.st("Standalone (~)", "独立 (~)")},
+						{ID: newTabScopeGroup, Label: sh.T(i18n.KeyShellCurrentGroup)},
+						{ID: newTabScopeStandalone, Label: sh.T(i18n.KeyShellStandalone)},
 					},
 					OnSelect: func(id string) {
 						sh.SetNewTabScope(id)
@@ -1336,12 +1336,12 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 	})
 
 	renderMenuSeparator(tokens)
-	renderMenuSectionHeader(tokens, sh.st("LOCAL SHELLS", "本地 Shell"))
+	renderMenuSectionHeader(tokens, sh.T(i18n.KeyShellLocalShells))
 	for _, prof := range DetectLocalShellProfiles(sh.Settings()) {
 		item := prof
 		label := item.Label
 		if item.ID == "custom" {
-			label = sh.st("Custom Shell", "自定义 Shell")
+			label = sh.T(i18n.KeyShellCustomShell)
 		}
 		sh.renderMenuItem(tokens, icons.Terminal, label, "", func() {
 			_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
@@ -1360,32 +1360,32 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 	}
 
 	renderMenuSeparator(tokens)
-	renderMenuSectionHeader(tokens, sh.st("AI & TABS", "AI 与标签页"))
-	sh.renderMenuItem(tokens, icons.Plus, sh.st("New Blank Tab", "新建空白标签页"), "", func() {
+	renderMenuSectionHeader(tokens, sh.T(i18n.KeyShellAiTabs))
+	sh.renderMenuItem(tokens, icons.Plus, sh.T(i18n.KeyShellNewBlankTab), "", func() {
 		sh.OpenBlankTab()
 	})
 	sh.renderMenuItem(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
 		sh.LaunchChatForScope(sh.NewTabScope(), sh.ActiveBlankTabID())
 	})
-	sh.renderMenuItem(tokens, icons.Project, sh.st("New Workspace…", "新建工作区…"), "Ctrl+Shift+N", func() {
+	sh.renderMenuItem(tokens, icons.Project, sh.T(i18n.KeyShellNewWorkspace), "Ctrl+Shift+N", func() {
 		gctx := sh.resolveNewTabGroupContext()
 		sh.OpenNewWorkspaceDialog(gctx.ProjectID, gctx.EnvID)
 	})
 
 	renderMenuSeparator(tokens)
-	renderMenuSectionHeader(tokens, sh.st("SPLIT", "分屏"))
-	sh.renderMenuItem(tokens, icons.Split, sh.st("Split Right", "向右分屏"), sh.shortcutFor(config.ActionSplitV), func() {
+	renderMenuSectionHeader(tokens, sh.T(i18n.KeyShellSplit))
+	sh.renderMenuItem(tokens, icons.Split, sh.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
 		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
 	})
-	sh.renderMenuItem(tokens, icons.SplitVertical, sh.st("Split Down", "向下分屏"), sh.shortcutFor(config.ActionSplitH), func() {
+	sh.renderMenuItem(tokens, icons.SplitVertical, sh.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
 		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
 	})
 	sh.renderMenuItem(tokens, icons.Split, sh.tr.T(i18n.KeyChatSplitRight), "", func() {
 		sh.OpenSplitChat("")
 	})
-	sh.renderMenuItem(tokens, icons.Terminal, sh.st("Terminal Chat Cover", "终端对话浮层"), "Ctrl+Shift+J", func() {
+	sh.renderMenuItem(tokens, icons.Terminal, sh.T(i18n.KeyShellTerminalChatCover), "Ctrl+Shift+J", func() {
 		sh.ToggleTerminalChatCover()
 	})
 }

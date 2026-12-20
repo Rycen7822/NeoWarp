@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -21,7 +22,7 @@ func renderFormView(rc RenderContext) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.FormSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, t.L("Invalid Form view payload", "无效的表单视图载荷"))
+		return renderMissingNotice(rc.Tokens, t.T(i18n.KeyDeclarativeInvalidFormViewPayload))
 	}
 
 	p := t.Palette
@@ -54,10 +55,10 @@ func renderFormView(rc RenderContext) ui.Element {
 			).Children(func() {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
-					Text:   t.L("Local Draft", "本地草稿"),
+					Text:   t.T(i18n.KeyDeclarativeLocalDraft),
 					Tone:   kit.BadgeAccent,
 				})
-				ui.Text(t.L("Uncommitted changes are owned locally by Go", "未提交更改由本地 Go 端保留")).Style(
+				ui.Text(t.T(i18n.KeyDeclarativeUncommittedChangesAreOwnedLocally)).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -108,7 +109,7 @@ func renderFormField(
 			if dirty {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
-					Text:   t.L("Modified", "已修改"),
+					Text:   t.T(i18n.KeyDeclarativeModified),
 					Tone:   kit.BadgeAccent,
 				})
 			}
@@ -179,7 +180,7 @@ func renderFormFooter(rc RenderContext, t kit.Tokens, spec viewsv1.FormSpec, dir
 	r := t.Ruler
 	submitLabel := spec.SubmitLabel
 	if submitLabel == "" {
-		submitLabel = t.L("Submit", "提交")
+		submitLabel = t.T(i18n.KeyDeclarativeSubmit)
 	}
 
 	footer := ui.Row().Style(
@@ -195,11 +196,11 @@ func renderFormFooter(rc RenderContext, t kit.Tokens, spec viewsv1.FormSpec, dir
 		if !rc.Frozen && !rc.Envelope.ReadOnly && rc.Controller != nil {
 			renderActionButton(t, submitLabel, "Submit form", true, rc.Controller.SubmitForm)
 			if dirty {
-				renderActionButton(t, t.L("Discard Draft", "放弃草稿"), "Discard form draft", false, rc.Controller.DiscardDraft)
+				renderActionButton(t, t.T(i18n.KeyDeclarativeDiscardDraft), "Discard form draft", false, rc.Controller.DiscardDraft)
 			}
 			if spec.CancelActionID != "" {
 				cancelID := spec.CancelActionID
-				renderActionButton(t, t.L("Cancel", "取消"), "Cancel form", false, func() {
+				renderActionButton(t, t.T(i18n.KeyCommonCancel), "Cancel form", false, func() {
 					rc.Controller.TriggerAction(cancelID, map[string]string{
 						"formId": spec.FormID,
 					})
@@ -213,7 +214,7 @@ func renderEditorView(rc RenderContext) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.EditorSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, t.L("Invalid Editor view payload", "无效的编辑器视图载荷"))
+		return renderMissingNotice(rc.Tokens, t.T(i18n.KeyDeclarativeInvalidEditorViewPayload))
 	}
 
 	p := t.Palette
@@ -274,7 +275,7 @@ func renderEditorView(rc RenderContext) ui.Element {
 			if len(spec.Diagnostics) > 0 {
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
-					Text:    t.Lf("%d diag", "%d 条诊断", len(spec.Diagnostics)),
+					Text:    t.Tf(i18n.KeyDeclarativeDDiag, len(spec.Diagnostics)),
 					Tone:    kit.BadgeWarning,
 					Tabular: true,
 				})
@@ -282,13 +283,13 @@ func renderEditorView(rc RenderContext) ui.Element {
 			if dirty {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
-					Text:   t.L("Draft", "草稿"),
+					Text:   t.T(i18n.KeyDeclarativeDraft),
 					Tone:   kit.BadgeAccent,
 				})
 			}
 			if !rc.Frozen && !spec.ReadOnly && !rc.Envelope.ReadOnly && rc.Controller != nil && dirty {
-				renderActionButton(t, t.L("Discard", "放弃"), "Discard editor draft", false, rc.Controller.DiscardDraft)
-				renderActionButton(t, t.L("Save", "保存"), "Save editor draft", true, rc.Controller.CommitEditorDraft)
+				renderActionButton(t, t.T(i18n.KeyDeclarativeDiscard), "Discard editor draft", false, rc.Controller.DiscardDraft)
+				renderActionButton(t, t.T(i18n.KeyCommonSave), "Save editor draft", true, rc.Controller.CommitEditorDraft)
 			}
 		})
 
@@ -326,7 +327,7 @@ func renderEditorDiagnosticsBar(t kit.Tokens, diags []viewsv1.EditorDiagnostic) 
 		s.NoShrink(true),
 	)
 	bar.Children(func() {
-		kit.MicroLabel(t, t.L("Diagnostics", "诊断信息"))
+		kit.MicroLabel(t, t.T(i18n.KeyDeclarativeDiagnostics))
 		limit := min(len(diags), 5)
 		for i := 0; i < limit; i++ {
 			d := diags[i]

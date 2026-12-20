@@ -8,6 +8,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
@@ -215,7 +216,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 			}
 		})
 
-		dlgHeader(t, icons.Plus, t.L("New Workspace", "新建工作区"), "Close new workspace dialog", func() {
+		dlgHeader(t, icons.Plus, t.T(i18n.KeyCommonNewWorkspace), "Close new workspace dialog", func() {
 			st.NewWorkspaceOpen.Set(false)
 		})
 
@@ -253,11 +254,11 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							dlgSectionLabel(t, t.L("Project", "项目"))
+							dlgSectionLabel(t, t.T(i18n.KeyProjectsProject))
 							ui.Spacer()
 							kit.Button(kit.ButtonProps{
 								Tokens:   t,
-								Text:     t.L("Add", "添加"),
+								Text:     t.T(i18n.KeyCommonAdd),
 								Label:    "Add project from workspace composer",
 								Icon:     icons.Plus,
 								IconSize: kit.IconSizeMicro,
@@ -267,7 +268,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 							})
 						})
 						if len(visibleProjs) == 0 {
-							ui.Text(t.L("No projects yet. Add one to continue.", "暂无项目，请先添加一个项目。")).Style(
+							ui.Text(t.T(i18n.KeyProjectsNoProjectsYetAddOne)).Style(
 								kit.ApplyUIFont(t.UIFont),
 								s.FontSize(kit.CompactFontSize(t.UIFont)),
 								s.TextColor(kit.Color(p.TextSub)),
@@ -307,7 +308,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							dlgSectionLabel(t, t.L("Environment", "运行环境"))
+							dlgSectionLabel(t, t.T(i18n.KeyProjectsEnvironment))
 							ui.Spacer()
 							kit.Button(kit.ButtonProps{
 								Tokens:   t,
@@ -331,7 +332,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 							envOpts = append(envOpts, kit.SelectOption{
 								ID:       env.ID,
 								Label:    localizedEnvLabel(t, dlgEnvChipLabel(env)),
-								Subtitle: t.L("Needs folder setup", "需要配置目录"),
+								Subtitle: t.T(i18n.KeyProjectsNeedsFolderSetup),
 							})
 						}
 						kit.SelectField(kit.SelectFieldProps{
@@ -355,7 +356,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 				if selProj != nil && !hasSetup {
 					envDisp := localizedEnvLabel(t, dlgEnvChipLabel(curEnv))
 					ui.Column().Style(dlgCardAttrs(t, s.Padding(10, 12), s.Gap(8))...).Children(func() {
-						ui.Text(t.Lf("%s is not configured on %s yet.", "%s 尚未在 %s 上配置路径。", selProj.DisplayName, envDisp)).Style(
+						ui.Text(t.Tf(i18n.KeyProjectsSIsNotConfiguredOn, selProj.DisplayName, envDisp)).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.TextColor(kit.Color(p.TextSub)),
@@ -363,14 +364,14 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 						ui.Row().Style(s.Gap(8)).Children(func() {
 							kit.Button(kit.ButtonProps{
 								Tokens:  t,
-								Text:    t.L("Bind existing folder", "绑定已有文件夹"),
+								Text:    t.T(i18n.KeyProjectsBindExistingFolder),
 								Label:   "Bind existing folder on environment",
 								Variant: kit.ButtonSecondary,
 								OnClick: func() { st.OpenAddProject(curEnvID, AddModeBrowse, selProj.ID) },
 							})
 							kit.Button(kit.ButtonProps{
 								Tokens:  t,
-								Text:    t.L("Clone repository", "克隆仓库"),
+								Text:    t.T(i18n.KeyProjectsCloneRepository),
 								Label:   "Clone project to environment",
 								Variant: kit.ButtonGhost,
 								OnClick: func() { st.OpenAddProject(curEnvID, AddModeClone, selProj.ID) },
@@ -416,14 +417,14 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 		kit.DialogFooter(t, nil, func() {
 			kit.Button(kit.ButtonProps{
 				Tokens:  t,
-				Text:    t.L("Cancel", "取消"),
+				Text:    t.T(i18n.KeyCommonCancel),
 				Label:   "Cancel new workspace",
 				Variant: kit.ButtonGhost,
 				OnClick: func() { st.NewWorkspaceOpen.Set(false) },
 			})
 			kit.Button(kit.ButtonProps{
 				Tokens:  t,
-				Text:    t.L("Create workspace", "创建工作区"),
+				Text:    t.T(i18n.KeyProjectsCreateWorkspace),
 				Label:   "Submit create workspace",
 				Variant: kit.ButtonPrimary,
 				OnClick: func() {
@@ -433,11 +434,11 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 					snap := st.Catalog.Peek()
 					selProj, curEnv, _, hasSetup := resolveWorkspaceSelection(snap, projSig.Peek(), envSig.Peek())
 					if selProj == nil {
-						errSig.Set(t.L("Select or add a project first.", "请先选择或添加一个项目。"))
+						errSig.Set(t.T(i18n.KeyProjectsSelectOrAddAProject))
 						return
 					}
 					if !hasSetup {
-						errSig.Set(t.L("Configure a project path on the selected environment first.", "请先在所选环境中配置项目路径。"))
+						errSig.Set(t.T(i18n.KeyProjectsConfigureAProjectPathOn))
 						return
 					}
 					mode := coreprojects.WorkspaceModeFolderInstance
@@ -450,7 +451,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 							branchOverride = strings.TrimSpace(branchOverrideSig.Peek())
 						}
 						if mode == coreprojects.WorkspaceModeReuseBranch && baseRef == "" {
-							errSig.Set(t.L("Select or enter an existing branch.", "请选择或输入已有分支。"))
+							errSig.Set(t.T(i18n.KeyProjectsSelectOrEnterAnExisting))
 							return
 						}
 					}
@@ -507,7 +508,7 @@ func renderWorkspacePathSection(
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		if proj.Kind == coreprojects.ProjectKindFolder {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				dlgSectionLabel(t, t.L("Folder path", "文件夹路径"))
+				dlgSectionLabel(t, t.T(i18n.KeyProjectsFolderPath))
 				ui.Text(setup.RootPath).Style(
 					kit.MonoMicroAttrs(t, setup.RootPath),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -515,7 +516,7 @@ func renderWorkspacePathSection(
 				)
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				dlgSectionLabel(t, t.L("Workspace name (optional)", "工作区名称（可选）"))
+				dlgSectionLabel(t, t.T(i18n.KeyProjectsWorkspaceNameOptional))
 				in := ui.TextInput(nameSig).Placeholder(CompactPathTail(setup.RootPath))
 				in.Label("Folder workspace name").Style(dlgInputAttrs(t)...)
 				if focusedPrimary != nil && !*focusedPrimary {
@@ -528,7 +529,7 @@ func renderWorkspacePathSection(
 
 		curMode := gitModeSig.Get()
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
-			dlgSectionLabel(t, t.L("Branch strategy", "分支策略"))
+			dlgSectionLabel(t, t.T(i18n.KeyProjectsBranchStrategy))
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   t,
 				Label:    "Workspace git mode",
@@ -536,17 +537,17 @@ func renderWorkspacePathSection(
 				Options: []kit.SegmentedOption{
 					{
 						ID:    coreprojects.WorkspaceModeNewWorktree,
-						Label: t.L("New worktree", "新建工作树"),
+						Label: t.T(i18n.KeyProjectsNewWorktree),
 						A11y:  "Workspace mode " + coreprojects.WorkspaceModeNewWorktree,
 					},
 					{
 						ID:    coreprojects.WorkspaceModeUseMain,
-						Label: t.L("Main checkout", "主检出目录"),
+						Label: t.T(i18n.KeyProjectsMainCheckout),
 						A11y:  "Workspace mode " + coreprojects.WorkspaceModeUseMain,
 					},
 					{
 						ID:    coreprojects.WorkspaceModeReuseBranch,
-						Label: t.L("Existing branch", "已有分支"),
+						Label: t.T(i18n.KeyProjectsExistingBranch),
 						A11y:  "Workspace mode " + coreprojects.WorkspaceModeReuseBranch,
 					},
 				},
@@ -556,7 +557,7 @@ func renderWorkspacePathSection(
 
 		if curMode == coreprojects.WorkspaceModeUseMain {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				kit.MicroLabel(t, t.L("Checkout path", "检出路径"))
+				kit.MicroLabel(t, t.T(i18n.KeyProjectsCheckoutPath))
 				ui.Text(setup.RootPath).Style(
 					kit.MonoMicroAttrs(t, setup.RootPath),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -568,8 +569,8 @@ func renderWorkspacePathSection(
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
-				dlgSectionLabel(t, t.L("Workspace name (optional)", "工作区名称（可选）"))
-				in := ui.TextInput(nameSig).Placeholder(t.L("Auto-generated if blank", "留空自动生成"))
+				dlgSectionLabel(t, t.T(i18n.KeyProjectsWorkspaceNameOptional))
+				in := ui.TextInput(nameSig).Placeholder(t.T(i18n.KeyProjectsAutoGeneratedIfBlank))
 				in.Label("Workspace name").Style(dlgInputAttrs(t)...)
 				if focusedPrimary != nil && !*focusedPrimary {
 					*focusedPrimary = true
@@ -577,16 +578,16 @@ func renderWorkspacePathSection(
 				}
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
-				refLabel := t.L("Base branch", "基线分支")
+				refLabel := t.T(i18n.KeyProjectsBaseBranch)
 				if curMode == coreprojects.WorkspaceModeReuseBranch {
-					refLabel = t.L("Branch", "分支")
+					refLabel = t.T(i18n.KeyCommonBranch)
 				}
 				dlgSectionLabel(t, refLabel)
 				ui.Dynamic(func() {
 					branches := branchesSig.Get()
 					curRef := baseRefSig.Get()
 					if branchesLoadingSig.Get() {
-						renderLoadingFieldShell(t, t.L("Loading branches...", "正在加载分支..."))
+						renderLoadingFieldShell(t, t.T(i18n.KeyProjectsLoadingBranches))
 						return
 					}
 					if len(branches) > 0 {
@@ -619,7 +620,7 @@ func renderWorkspacePathSection(
 				ui.Row().Style(s.Align(s.Center)).Children(func() {
 					kit.Button(kit.ButtonProps{
 						Tokens:   t,
-						Text:     t.L("Custom branch name", "自定义分支名"),
+						Text:     t.T(i18n.KeyProjectsCustomBranchName),
 						Label:    "Toggle branch override",
 						Icon:     icon,
 						IconSize: kit.IconSizeMicro,
@@ -657,12 +658,12 @@ func renderWorkspaceHarnessSection(
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, t.L("Agent", "智能体"))
+			dlgSectionLabel(t, t.T(i18n.KeyCommonAgent))
 			opts := make([]kit.SegmentedOption, 0, len(workspaceHarnessChoices))
 			for _, hc := range workspaceHarnessChoices {
 				lbl := hc.Label
 				if hc.ID == "" {
-					lbl = t.L("Terminal", "终端")
+					lbl = t.T(i18n.KeyPaletteCategoryTerminal)
 				}
 				opts = append(opts, kit.SegmentedOption{
 					ID:    hc.ID,
@@ -692,9 +693,9 @@ func renderWorkspaceHarnessSection(
 		}
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
-			dlgSectionLabel(t, t.L("Interface", "启动方式"))
+			dlgSectionLabel(t, t.T(i18n.KeyProjectsInterface))
 			if isSSH {
-				sshLabel := t.L("Terminal CLI (SSH)", "终端 CLI（SSH）")
+				sshLabel := t.T(i18n.KeyProjectsTerminalCliSsh)
 				ui.Text(sshLabel).Style(
 					kit.MonoMicroAttrs(t, sshLabel),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -705,8 +706,8 @@ func renderWorkspaceHarnessSection(
 					Label:    "Launch interface",
 					Selected: curSurface,
 					Options: []kit.SegmentedOption{
-						{ID: LaunchSurfaceChat, Label: t.L("Native Chat", "原生对话"), A11y: "Launch Native Chat"},
-						{ID: LaunchSurfaceTerminal, Label: t.L("Terminal CLI", "终端 CLI"), A11y: "Launch Terminal CLI"},
+						{ID: LaunchSurfaceChat, Label: t.T(i18n.KeySettingsChatHeading), A11y: "Launch Native Chat"},
+						{ID: LaunchSurfaceTerminal, Label: t.T(i18n.KeyProjectsTerminalCli), A11y: "Launch Terminal CLI"},
 					},
 					OnSelect: func(id string) {
 						surfaceSig.Set(id)
@@ -741,15 +742,15 @@ func renderWorkspaceHarnessSection(
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
-				dlgSectionLabel(t, t.L("Model", "模型"))
+				dlgSectionLabel(t, t.T(i18n.KeyProjectsModel))
 				if modelsLoadingSig.Get() {
-					renderLoadingFieldShell(t, t.L("Loading models...", "正在加载模型..."))
+					renderLoadingFieldShell(t, t.T(i18n.KeyProjectsLoadingModels))
 				} else {
 					modelOpts := make([]kit.SelectOption, 0, len(choices)+1)
 					modelOpts = append(modelOpts, kit.SelectOption{
 						ID:       "",
-						Label:    t.L("Default", "默认"),
-						Subtitle: t.L("Use CLI default model", "使用 CLI 默认模型"),
+						Label:    t.T(i18n.KeyCommonDefault),
+						Subtitle: t.T(i18n.KeyProjectsUseCliDefaultModel),
 					})
 					for _, ch := range choices {
 						lbl := strings.TrimSpace(ch.ModelLabel)
@@ -765,7 +766,7 @@ func renderWorkspaceHarnessSection(
 					kit.SelectField(kit.SelectFieldProps{
 						Tokens:      t,
 						Label:       "Workspace model",
-						Placeholder: t.L("Default", "默认"),
+						Placeholder: t.T(i18n.KeyCommonDefault),
 						SelectedID:  curModel,
 						Options:     modelOpts,
 						Filterable:  len(choices) > 6,
@@ -778,7 +779,7 @@ func renderWorkspaceHarnessSection(
 			})
 
 			ui.Column().Style(s.NoShrink(true), s.Gap(6)).Children(func() {
-				dlgSectionLabel(t, t.L("Permissions", "权限模式"))
+				dlgSectionLabel(t, t.T(i18n.KeyProjectsPermissions))
 				permOpts := make([]kit.SegmentedOption, 0, len(workspacePermissionChoices))
 				for _, pc := range workspacePermissionChoices {
 					permOpts = append(permOpts, kit.SegmentedOption{
@@ -808,7 +809,7 @@ func renderWorkspaceHarnessSection(
 				})
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
-				dlgSectionLabel(t, t.L("Reasoning effort", "思考深度"))
+				dlgSectionLabel(t, t.T(i18n.KeyProjectsReasoningEffort))
 				kit.SegmentedControl(kit.SegmentedProps{
 					Tokens:   t,
 					Label:    "Workspace reasoning effort",
@@ -849,11 +850,11 @@ func renderLoadingFieldShell(t kit.Tokens, text string) {
 func localizedPermissionChoice(t kit.Tokens, id, fallback string) string {
 	switch id {
 	case "ask":
-		return t.L("Ask", "询问")
+		return t.T(i18n.KeyCommonAsk)
 	case "auto":
-		return t.L("Auto", "自动")
+		return t.T(i18n.KeyCommonAuto)
 	case "full-access":
-		return t.L("Full Access", "完全权限")
+		return t.T(i18n.KeyProjectsFullAccess)
 	default:
 		return fallback
 	}
@@ -862,15 +863,15 @@ func localizedPermissionChoice(t kit.Tokens, id, fallback string) string {
 func formatEffortLabel(t kit.Tokens, ef string) string {
 	switch strings.ToLower(strings.TrimSpace(ef)) {
 	case "low":
-		return t.L("Low", "低")
+		return t.T(i18n.KeyCommonLow)
 	case "medium":
-		return t.L("Medium", "中")
+		return t.T(i18n.KeyCommonMedium)
 	case "high":
-		return t.L("High", "高")
+		return t.T(i18n.KeyCommonHigh)
 	case "xhigh":
-		return t.L("XHigh", "超高")
+		return t.T(i18n.KeyCommonXhigh)
 	case "max":
-		return t.L("Max", "最高")
+		return t.T(i18n.KeyCommonMax)
 	default:
 		return ef
 	}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -73,7 +74,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				if page != "root" {
 					kit.Button(kit.ButtonProps{
 						Tokens:   t,
-						Text:     t.L("Back", "返回"),
+						Text:     t.T(i18n.KeyCommonBack),
 						Label:    "Back from bot settings",
 						Icon:     icons.ChevronLeft,
 						IconSize: 15,
@@ -87,7 +88,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				} else if props.OnClose != nil {
 					kit.Button(kit.ButtonProps{
 						Tokens:   t,
-						Text:     t.L("Back", "返回"),
+						Text:     t.T(i18n.KeyCommonBack),
 						Label:    "Back to bot home",
 						Icon:     icons.ChevronLeft,
 						IconSize: 15,
@@ -101,7 +102,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				} else {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    t.L("Done", "完成"),
+						Text:    t.T(i18n.KeyCommonDone),
 						Label:   "Back from bot settings",
 						Variant: kit.ButtonGhost,
 						Compact: true,
@@ -116,9 +117,9 @@ func SettingsView(props SettingsProps) ui.Element {
 						return settingsPageTitle(t, page)
 					}
 					if name := mod.State.Settings.Get().Name; name != "" {
-						return t.Lf("%s Settings", "%s 设置", name)
+						return t.Tf(i18n.KeyBotsSSettings, name)
 					}
-					return t.L("Bot Settings", "Bot 设置")
+					return t.T(i18n.KeyBotsBotSettings)
 				}).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Semibold),
@@ -235,14 +236,21 @@ func (r *settingsRollbackState) maybeRollback(mod *Module, notice string) {
 
 func isSettingsFailureNotice(kind, notice string) bool {
 	n := strings.TrimSpace(notice)
+	var key i18n.Key
 	switch kind {
 	case "pause":
-		return strings.HasPrefix(n, "Pause toggle failed:") || strings.HasPrefix(n, "暂停切换失败：")
+		key = i18n.KeyShellPauseToggleFailed
 	case "save":
-		return strings.HasPrefix(n, "Save failed:") || strings.HasPrefix(n, "保存失败：")
+		key = i18n.KeyShellSaveFailed
 	default:
 		return false
 	}
+	for _, loc := range i18n.SupportedLocales() {
+		if pfx := strings.TrimSpace(i18n.T(loc, key)); pfx != "" && strings.HasPrefix(n, pfx) {
+			return true
+		}
+	}
+	return false
 }
 
 func sameEditableSettings(a, b BotSettingsData) bool {
@@ -397,81 +405,78 @@ func renderSettingsRootPage(
 	if model := strings.TrimSpace(data.Model); model != "" {
 		agentSummary += " \u00b7 " + model
 	} else if agentSummary != "" {
-		agentSummary += t.L(" \u00b7 Default", " \u00b7 默认")
+		agentSummary += t.T(i18n.KeyBotsDefault)
 	}
 	permSummary := botPermDisplayName(t, data.PermissionMode)
 	if data.AllowWorkerApprovals {
-		permSummary += t.L(" \u00b7 worker approvals on", " \u00b7 已开启子代理审批")
+		permSummary += t.T(i18n.KeyBotsWorkerApprovalsOn)
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
-		settingsGroupCard(t, t.L("Model & Access", "模型与权限"), func() {
-			settingsRow(t, "Agent & Model", t.L("Agent & Model", "智能体与模型"), agentSummary, false, func() {
+		settingsGroupCard(t, t.T(i18n.KeyBotsModelAccess), func() {
+			settingsRow(t, "Agent & Model", t.T(i18n.KeyBotsAgentModel), agentSummary, false, func() {
 				mod.State.SettingsPage.Set("agent")
 			})
-			settingsRow(t, "Permissions & Worker Approvals", t.L("Permissions & Worker Approvals", "权限与子代理审批"), permSummary, false, func() {
+			settingsRow(t, "Permissions & Worker Approvals", t.T(i18n.KeyBotsPermissionsWorkerApprovals), permSummary, false, func() {
 				mod.State.SettingsPage.Set("permissions")
 			})
-			settingsRow(t, "CLI Home Overrides", t.L("CLI Home Overrides", "CLI 主目录覆盖"), cliHomesSummary(t, data), true, func() {
+			settingsRow(t, "CLI Home Overrides", t.T(i18n.KeyBotsCliHomeOverrides), cliHomesSummary(t, data), true, func() {
 				mod.State.SettingsPage.Set("cli-homes")
 			})
 		})
 
-		settingsGroupCard(t, t.L("Autonomy & Upkeep", "自治与维护"), func() {
+		settingsGroupCard(t, t.T(i18n.KeyBotsAutonomyUpkeep), func() {
 			settingsToggleRow(
 				t, mod, rollback, data.AllowWorkerApprovals, true, true,
 				"Allow worker approvals (L1/L2 single-use only)",
-				t.L("Allow worker approvals", "允许子代理审批"),
-				t.L("Permit single-use approval prompts for worker tasks.", "允许对子代理任务触发单次审批提示。"),
+				t.T(i18n.KeyBotsAllowWorkerApprovals),
+				t.T(i18n.KeyBotsPermitSingleUseApprovalPrompts),
 				func(d *BotSettingsData, v bool) { d.AllowWorkerApprovals = v },
 			)
 			settingsToggleRow(
 				t, mod, rollback, data.LookAroundEnabled, true, true,
 				"Look-Around (read-only periodic scan)",
-				t.L("Periodic workspace scan", "定期工作区巡检"),
-				t.L("Read-only background check for actionable items.", "在后台只读扫描可执行的待办事项。"),
+				t.T(i18n.KeyBotsPeriodicWorkspaceScan),
+				t.T(i18n.KeyBotsReadOnlyBackgroundCheckFor),
 				func(d *BotSettingsData, v bool) { d.LookAroundEnabled = v },
 			)
 			settingsToggleRow(
 				t, mod, rollback, data.TidyUpEnabled, true, true,
 				"Nightly Memory Tidy-Up (tool-free JSON ops)",
-				t.L("Nightly memory tidy-up", "夜间记忆整理"),
-				t.L("Organize saved notes automatically overnight.", "在夜间自动归档和整理已保存的记忆笔记。"),
+				t.T(i18n.KeyBotsNightlyMemoryTidyUp),
+				t.T(i18n.KeyBotsOrganizeSavedNotesAutomaticallyOvernight),
 				func(d *BotSettingsData, v bool) { d.TidyUpEnabled = v },
 			)
 			settingsToggleRow(
 				t, mod, rollback, data.SkillLearningEnabled, true, false,
 				"Auto-draft SKILL.md proposals (Needs you approval)",
-				t.L("Suggest reusable skills", "推荐可复用技能"),
-				t.L("Draft skill proposals for your review before saving.", "起草技能提案供你审核后再保存。"),
+				t.T(i18n.KeyBotsSuggestReusableSkills),
+				t.T(i18n.KeyBotsDraftSkillProposalsForYour),
 				func(d *BotSettingsData, v bool) { d.SkillLearningEnabled = v },
 			)
 		})
 
-		settingsGroupCard(t, t.L("Knowledge & Capabilities", "知识与能力"), func() {
-			settingsRow(t, "Soul", t.L("Soul", "人设 (Soul)"), t.L("Quick edit SOUL.md", "快捷编辑 SOUL.md"), false, func() {
+		settingsGroupCard(t, t.T(i18n.KeyBotsKnowledgeCapabilities), func() {
+			settingsRow(t, "Soul", t.T(i18n.KeyBotsSoul), t.T(i18n.KeyBotsQuickEditSoulMd), false, func() {
 				mod.State.SettingsPage.Set("soul")
 			})
 			settingsRow(
 				t,
 				"Memory & History",
-				t.L("Memory & History", "记忆与历史"),
-				t.Lf("%d topic files \u00b7 %d history", "%d 个主题文件 \u00b7 %d 条历史", data.MemoryTopicsCount, len(data.MemoryHistory)),
+				t.T(i18n.KeyBotsMemoryHistory),
+				t.Tf(i18n.KeyBotsDTopicFilesDHistory, data.MemoryTopicsCount, len(data.MemoryHistory)),
 				false,
 				func() { mod.State.SettingsPage.Set("memory") },
 			)
-			toolSummary := pluralCount(len(data.Tools), "tool", "tools")
-			if t.IsZH() {
-				toolSummary = fmt.Sprintf("%d 个工具", len(data.Tools))
-			}
-			settingsRow(t, "Tools (MCP & OAuth)", t.L("Tools (MCP & OAuth)", "工具（MCP 与 OAuth）"), toolSummary, false, func() {
+			toolSummary := t.Plural(len(data.Tools), i18n.KeyBotsToolCountSingular, i18n.KeyBotsToolCountPlural)
+			settingsRow(t, "Tools (MCP & OAuth)", t.T(i18n.KeyBotsToolsMcpOauth), toolSummary, false, func() {
 				mod.State.SettingsPage.Set("tools")
 			})
 			settingsRow(
 				t,
 				"Skills",
-				t.L("Skills", "技能"),
-				t.Lf("%d own \u00b7 %d linked", "%d 个自有 \u00b7 %d 个关联", len(data.OwnSkills), len(data.LinkedSkills)),
+				t.T(i18n.KeyBotsSkills),
+				t.Tf(i18n.KeyBotsDOwnDLinked, len(data.OwnSkills), len(data.LinkedSkills)),
 				true,
 				func() { mod.State.SettingsPage.Set("skills") },
 			)
@@ -485,9 +490,9 @@ func renderSettingsRootPage(
 			s.BorderWidth(sep, 0, 0, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			pauseLbl := t.L("Pause bot", "暂停 Bot")
+			pauseLbl := t.T(i18n.KeyBotsPauseBot)
 			if data.Paused {
-				pauseLbl = t.L("Resume bot", "恢复 Bot")
+				pauseLbl = t.T(i18n.KeyBotsResumeBot)
 			}
 			actionButton(t, pauseLbl, "Toggle pause bot", chipNeutral, func() {
 				rollback.apply(mod, "pause", func(next *BotSettingsData) {
@@ -498,15 +503,15 @@ func renderSettingsRootPage(
 			})
 			ui.Spacer()
 			ui.Show(confirmDelete, func() {
-				actionButton(t, t.L("Confirm delete", "确认删除"), "Confirm delete bot", chipDanger, func() {
+				actionButton(t, t.T(i18n.KeyBotsConfirmDelete), "Confirm delete bot", chipDanger, func() {
 					confirmDelete.Set(false)
 					mod.actions().DeleteBot(data.BotID)
 				})
-				actionButton(t, t.L("Cancel", "取消"), "Cancel delete bot", chipNeutral, func() {
+				actionButton(t, t.T(i18n.KeyCommonCancel), "Cancel delete bot", chipNeutral, func() {
 					confirmDelete.Set(false)
 				})
 			}, func() {
-				actionButton(t, t.L("Delete bot", "删除 Bot"), "Delete bot", chipDanger, func() {
+				actionButton(t, t.T(i18n.KeyBotsDeleteBot), "Delete bot", chipDanger, func() {
 					confirmDelete.Set(true)
 				})
 			})
@@ -525,7 +530,7 @@ func renderSettingsAgentPage(
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, t.L("Agent CLI", "智能体 CLI"))
+			kit.FieldLabel(t, t.T(i18n.KeyBotsAgentCli))
 			opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
 			for _, ag := range botAgentChoices {
 				opts = append(opts, kit.SegmentedOption{
@@ -549,11 +554,11 @@ func renderSettingsAgentPage(
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, t.L("Model override", "覆盖模型"))
-			ui.TextInput(modelSig).Placeholder(t.L("Leave blank for CLI default", "留空使用 CLI 默认模型")).Label("Bot model").Style(
+			kit.FieldLabel(t, t.T(i18n.KeyBotsModelOverride))
+			ui.TextInput(modelSig).Placeholder(t.T(i18n.KeyBotsLeaveBlankForCliDefault)).Label("Bot model").Style(
 				kit.InputAttrs(t, s.Background(kit.Color(p.Surface1)))...,
 			)
-			ui.Text(t.L("Leave blank to use the selected CLI's default model.", "留空则使用所选 CLI 的默认模型。")).Style(
+			ui.Text(t.T(i18n.KeyBotsLeaveBlankToUseThe)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -561,7 +566,7 @@ func renderSettingsAgentPage(
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, t.L("Save model", "保存模型"), "Save bot model", chipPrimary, func() {
+			actionButton(t, t.T(i18n.KeyBotsSaveModel), "Save bot model", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.Model = strings.TrimSpace(modelSig.Peek())
 					modelSig.Set(next.Model)
@@ -576,7 +581,7 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, t.L("Execution permission mode", "执行权限模式"))
+			kit.FieldLabel(t, t.T(i18n.KeyBotsExecutionPermissionMode))
 			permOpts := make([]kit.SegmentedOption, 0, 5)
 			for _, m := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
 				permOpts = append(permOpts, kit.SegmentedOption{ID: m, Label: botPermDisplayName(t, m), A11y: "Permission " + m})
@@ -603,8 +608,8 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 				true,
 				false,
 				"Allow bot to approve own workers (L1/L2 allow-once only)",
-				t.L("Allow bot to approve own workers", "允许 Bot 批准自身子代理"),
-				t.L("Single-use approval for standard worker actions only.", "仅针对常规子代理操作提供单次批准。"),
+				t.T(i18n.KeyBotsAllowBotToApproveOwn),
+				t.T(i18n.KeyBotsSingleUseApprovalForStandard),
 				func(d *BotSettingsData, v bool) {
 					d.AllowWorkerApprovals = v
 				},
@@ -623,10 +628,7 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Warning, kit.IconSizeControl)
 			})
-			ui.Text(t.L(
-				"Human questions and Level L3 actions always require explicit owner approval.",
-				"人工提问与 L3 高风险操作始终需要你本人明确批准。",
-			)).Style(
+			ui.Text(t.T(i18n.KeyBotsHumanQuestionsAndLevelL3)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -655,19 +657,16 @@ func renderSettingsCLIHomesPage(
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		ui.Text(t.L(
-			"Optional CLI home directory overrides (uses current local CLI login; no account swapping).",
-			"可选的 CLI 主目录覆盖（沿用当前本地 CLI 登录态，不切换账号）。",
-		)).Style(
+		ui.Text(t.T(i18n.KeyBotsOptionalCliHomeDirectoryOverrides)).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
-		field("Codex (CODEX_HOME)", "Codex home override", t.L("Default CLI home", "默认 CLI 主目录"), codexSig)
-		field("Pi (PI_CODING_AGENT_DIR)", "Pi agent dir override", t.L("Default Pi dir", "默认 Pi 目录"), piSig)
-		field("Antigravity (--gemini-dir)", "Gemini dir override", t.L("Default Antigravity dir", "默认 Antigravity 目录"), gemSig)
+		field("Codex (CODEX_HOME)", "Codex home override", t.T(i18n.KeyBotsDefaultCliHome), codexSig)
+		field("Pi (PI_CODING_AGENT_DIR)", "Pi agent dir override", t.T(i18n.KeyBotsDefaultPiDir), piSig)
+		field("Antigravity (--gemini-dir)", "Gemini dir override", t.T(i18n.KeyBotsDefaultAntigravityDir), gemSig)
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, t.L("Save overrides", "保存覆盖"), "Save CLI home overrides", chipPrimary, func() {
+			actionButton(t, t.T(i18n.KeyBotsSaveOverrides), "Save CLI home overrides", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.CodexHome = strings.TrimSpace(codexSig.Peek())
 					next.PiAgentDir = strings.TrimSpace(piSig.Peek())
@@ -686,8 +685,8 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, t.L("SOUL.md quick edit", "快捷编辑 SOUL.md"))
-			ui.Text(t.L("Defines this bot's persona, priorities, and working style.", "定义该 Bot 的角色定位、优先级与工作风格。")).Style(
+			kit.FieldLabel(t, t.T(i18n.KeyBotsSoulMdQuickEdit))
+			ui.Text(t.T(i18n.KeyBotsDefinesThisBotSPersona)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -697,7 +696,7 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 			)
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, t.L("Save Soul", "保存 Soul"), "Save soul text", chipPrimary, func() {
+			actionButton(t, t.T(i18n.KeyBotsSaveSoul), "Save soul text", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.SoulText = soulSig.Peek()
 				})
@@ -725,20 +724,20 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			).Children(func() {
 				txt := data.MemoryText
 				if strings.TrimSpace(txt) == "" {
-					txt = t.L("(Empty MEMORY.md)", "（MEMORY.md 为空）")
+					txt = t.T(i18n.KeyBotsEmptyMemoryMd)
 				}
 				ui.Text(txt).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(kit.Color(p.TextMain)))
 			})
 		})
 
 		ui.Column().Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
-			kit.MicroLabel(t, t.L("Memory History", "记忆历史"))
+			kit.MicroLabel(t, t.T(i18n.KeyBotsMemoryHistory2))
 			if len(data.MemoryHistory) == 0 {
 				kit.EmptyState(kit.EmptyStateProps{
 					Tokens:      t,
 					Icon:        icons.History,
-					Title:       t.L("No memory history yet", "暂无记忆历史"),
-					Description: t.L("Memory edits and tidy-ups appear here with one-click undo.", "记忆编辑与整理记录会显示在此，并支持一键撤销。"),
+					Title:       t.T(i18n.KeyBotsNoMemoryHistoryYet),
+					Description: t.T(i18n.KeyBotsMemoryEditsAndTidyUps),
 					Centered:    true,
 				})
 				return
@@ -784,7 +783,7 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 							}
 						})
 						if e.CanUndo {
-							actionChip(t, t.L("Undo", "撤销"), "Undo memory "+e.ID, chipNeutral, func() {
+							actionChip(t, t.T(i18n.KeyBotsUndo), "Undo memory "+e.ID, chipNeutral, func() {
 								mod.actions().UndoMemoryEntry(data.BotID, e.ID)
 							})
 						}
@@ -805,13 +804,13 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			kit.EmptyState(kit.EmptyStateProps{
 				Tokens:      t,
 				Icon:        icons.Settings,
-				Title:       t.L("No tools connected", "暂未连接工具"),
-				Description: t.L("No MCP tools configured for this bot yet.", "尚未为此 Bot 配置任何 MCP 工具。"),
+				Title:       t.T(i18n.KeyBotsNoToolsConnected),
+				Description: t.T(i18n.KeyBotsNoMcpToolsConfiguredFor),
 				Centered:    true,
 			})
 			return
 		}
-		kit.MicroLabel(t, t.L("Connected tools", "已连接工具"))
+		kit.MicroLabel(t, t.T(i18n.KeyBotsConnectedTools))
 		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
 			for idx, tl := range data.Tools {
 				tool := tl
@@ -841,18 +840,18 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 					if tool.Connected {
 						tone = kit.BadgeSuccess
 						if lbl == "" {
-							lbl = t.L("Connected", "已连接")
+							lbl = t.T(i18n.KeyBotsConnected)
 						}
 					} else if lbl == "" {
-						lbl = t.L("Disconnected", "未连接")
+						lbl = t.T(i18n.KeyBotsDisconnected)
 					}
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
 					if strings.EqualFold(tool.AuthKind, "oauth") {
-						actionButton(t, t.L("Connect", "连接"), "Connect OAuth "+tool.ID, chipPrimary, func() {
+						actionButton(t, t.T(i18n.KeyBotsConnect), "Connect OAuth "+tool.ID, chipPrimary, func() {
 							mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
 						})
 					}
-					actionButton(t, t.L("Remove", "移除"), "Remove tool "+tool.ID, chipDanger, func() {
+					actionButton(t, t.T(i18n.KeyCommonRemove), "Remove tool "+tool.ID, chipDanger, func() {
 						mod.actions().RemoveTool(data.BotID, tool.ID)
 					})
 				})
@@ -874,7 +873,7 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 		ui.Column().Style(colAttrs...).Children(func() {
 			kit.MicroLabel(t, title)
 			if len(skills) == 0 {
-				ui.Text(t.L("None", "无")).Style(
+				ui.Text(t.T(i18n.KeyBotsNone)).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -905,9 +904,9 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 							}
 						})
 						if sk.Linked {
-							kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Linked", "已关联"), Tone: kit.BadgeMuted})
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsLinked), Tone: kit.BadgeMuted})
 						} else {
-							kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Own", "自有"), Tone: kit.BadgeAccent})
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsOwn2), Tone: kit.BadgeAccent})
 						}
 					})
 					if idx+1 < len(skills) {
@@ -921,15 +920,15 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 		kit.EmptyState(kit.EmptyStateProps{
 			Tokens:      t,
 			Icon:        icons.Agent,
-			Title:       t.L("No skills installed", "暂未安装技能"),
-			Description: t.L("Skills added or approved for this bot appear here.", "为此 Bot 添加或批准的技能将显示在此处。"),
+			Title:       t.T(i18n.KeyBotsNoSkillsInstalled),
+			Description: t.T(i18n.KeyBotsSkillsAddedOrApprovedFor),
 			Centered:    true,
 		})
 		return
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
-		renderGroup(t.L("Own Skills", "自有技能"), data.OwnSkills, false)
-		renderGroup(t.L("Linked Skills", "关联技能"), data.LinkedSkills, true)
+		renderGroup(t.T(i18n.KeyBotsOwnSkills), data.OwnSkills, false)
+		renderGroup(t.T(i18n.KeyBotsLinkedSkills), data.LinkedSkills, true)
 	})
 }
 
@@ -978,15 +977,15 @@ func settingsRow(t kit.Tokens, a11yTitle, title, value string, isLast bool, onCl
 func botPermDisplayName(t kit.Tokens, mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "ask":
-		return t.L("Ask", "询问")
+		return t.T(i18n.KeyCommonAsk)
 	case "accept-edits":
-		return t.L("Accept edits", "自动接受编辑")
+		return t.T(i18n.KeyCommonAcceptEdits)
 	case "auto":
-		return t.L("Auto", "自动")
+		return t.T(i18n.KeyCommonAuto)
 	case "full-access":
-		return t.L("Full access", "完全权限")
+		return t.T(i18n.KeyCommonFullAccess)
 	case "own":
-		return t.L("Own", "仅限当前工作区")
+		return t.T(i18n.KeyBotsOwn)
 	default:
 		return mode
 	}
@@ -995,21 +994,21 @@ func botPermDisplayName(t kit.Tokens, mode string) string {
 func settingsPageTitle(t kit.Tokens, page string) string {
 	switch page {
 	case "agent":
-		return t.L("Agent & Model", "智能体与模型")
+		return t.T(i18n.KeyBotsAgentModel)
 	case "permissions":
-		return t.L("Permissions", "权限")
+		return t.T(i18n.KeyBotsPermissions)
 	case "cli-homes":
-		return t.L("CLI Home Overrides", "CLI 主目录覆盖")
+		return t.T(i18n.KeyBotsCliHomeOverrides)
 	case "soul":
-		return t.L("Soul", "人设 (Soul)")
+		return t.T(i18n.KeyBotsSoul)
 	case "memory":
-		return t.L("Memory & History", "记忆与历史")
+		return t.T(i18n.KeyBotsMemoryHistory)
 	case "tools":
-		return t.L("Tools (MCP & OAuth)", "工具（MCP 与 OAuth）")
+		return t.T(i18n.KeyBotsToolsMcpOauth)
 	case "skills":
-		return t.L("Skills", "技能")
+		return t.T(i18n.KeyBotsSkills)
 	default:
-		return t.L("Bot Settings", "Bot 设置")
+		return t.T(i18n.KeyBotsBotSettings)
 	}
 }
 
@@ -1025,7 +1024,7 @@ func cliHomesSummary(t kit.Tokens, d BotSettingsData) string {
 		n++
 	}
 	if n == 0 {
-		return t.L("Defaults", "默认")
+		return t.T(i18n.KeyBotsDefaults)
 	}
-	return t.Lf("%d custom", "%d 项自定义", n)
+	return t.Tf(i18n.KeyBotsDCustom, n)
 }

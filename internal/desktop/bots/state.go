@@ -914,10 +914,3 @@ func actionChip(t kit.Tokens, label, accessLabel string, variant chipVariant, on
 		OnClick: onClick,
 	})
 }
-
-func pluralCount(n int, singular, plural string) string {
-	if n == 1 {
-		return fmt.Sprintf("1 %s", singular)
-	}
-	return fmt.Sprintf("%d %s", n, plural)
-}

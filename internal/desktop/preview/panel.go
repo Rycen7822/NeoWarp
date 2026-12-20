@@ -14,6 +14,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/lsp"
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
@@ -739,7 +740,7 @@ func Panel(props PanelProps) ui.Element {
 
 	title := props.Title
 	if title == "" {
-		title = t.L("Preview", "预览")
+		title = t.T(i18n.KeyFilesPreviewTitle)
 	}
 	pathMax := props.PathMaxRunes
 	if pathMax <= 0 {
@@ -841,7 +842,7 @@ func Panel(props PanelProps) ui.Element {
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
-					renderIconAction(t, 15, "Zoom out", t.L("Zoom out", "缩小"), icons.Minus, false, func() {
+					renderIconAction(t, 15, "Zoom out", t.T(i18n.KeyPreviewZoomOut), icons.Minus, false, func() {
 						st.ZoomOut()
 					})
 					ui.Dynamic(func() {
@@ -855,7 +856,7 @@ func Panel(props PanelProps) ui.Element {
 								Focusable().
 								Role(ui.RoleButton).
 								Label("Reset zoom").
-								Tooltip(t.L("Reset zoom to 100%", "重置缩放为 100%")).
+								Tooltip(t.T(i18n.KeyPreviewResetZoomTo100)).
 								Style(
 									s.Height(kit.ControlHeightCompact),
 									s.Padding(0, 8),
@@ -880,7 +881,7 @@ func Panel(props PanelProps) ui.Element {
 							return struct{}{}
 						})
 					})
-					renderIconAction(t, 15, "Zoom in", t.L("Zoom in", "放大"), icons.Plus, false, func() {
+					renderIconAction(t, 15, "Zoom in", t.T(i18n.KeyPreviewZoomIn), icons.Plus, false, func() {
 						st.ZoomIn()
 					})
 					ui.Box().Style(
@@ -893,7 +894,7 @@ func Panel(props PanelProps) ui.Element {
 					ui.Dynamic(func() {
 						wrapped := st.wrapSig.Get()
 						ui.Untrack(func() struct{} {
-							renderIconAction(t, kit.IconSizeControl, "Toggle word wrap", t.L("Toggle word wrap", "切换自动换行"), icons.WordWrap, wrapped, func() {
+							renderIconAction(t, kit.IconSizeControl, "Toggle word wrap", t.T(i18n.KeyPreviewToggleWordWrap), icons.WordWrap, wrapped, func() {
 								st.ToggleWordWrap()
 							})
 							return struct{}{}
@@ -909,7 +910,7 @@ func Panel(props PanelProps) ui.Element {
 						Tabular:  true,
 						Label:    "Image metadata",
 					})
-					renderIconAction(t, kit.IconSizeControl, "Open externally", t.L("Open externally", "在外部应用中打开"), icons.ExternalLink, false, func() {
+					renderIconAction(t, kit.IconSizeControl, "Open externally", t.T(i18n.KeyPreviewOpenExternally), icons.ExternalLink, false, func() {
 						st.mu.Lock()
 						link := st.currentLink
 						st.mu.Unlock()
@@ -919,7 +920,7 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
-				renderIconAction(t, kit.IconSizeControl, "Copy path", t.L("Copy path", "复制路径"), icons.Copy, false, func() {
+				renderIconAction(t, kit.IconSizeControl, "Copy path", t.T(i18n.KeyFilesCopyPath2), icons.Copy, false, func() {
 					_, _ = st.CopyPath()
 				})
 				kit.CloseButton(t, "Close preview", kit.IconButtonStandard, func() {
@@ -954,7 +955,7 @@ func Panel(props PanelProps) ui.Element {
 						).Children(func() {
 							kit.Badge(kit.BadgeProps{
 								Tokens:  t,
-								Text:    t.L("Read-only · Truncated", "只读 · 已截断"),
+								Text:    t.T(i18n.KeyPreviewReadOnlyTruncated),
 								Tone:    kit.BadgeWarning,
 								Tabular: true,
 							})
@@ -990,14 +991,14 @@ func Panel(props PanelProps) ui.Element {
 
 				case ModeLoading:
 					ui.Show(showLoading, func() {
-						renderCenteredEmptyState(t, "Preview loading", icons.History, t.L("Loading preview...", "正在加载预览..."), "")
+						renderCenteredEmptyState(t, "Preview loading", icons.History, t.T(i18n.KeyPreviewLoadingPreview), "")
 					})
 
 				case ModeError:
 					renderErrorCard(t, st.errSig.Get())
 
 				default:
-					renderCenteredEmptyState(t, "Preview empty", icons.FileCode, t.L("No file open", "未打开文件"), t.L("Select a file to preview", "选择一个文件以预览"))
+					renderCenteredEmptyState(t, "Preview empty", icons.FileCode, t.T(i18n.KeyPreviewNoFileOpen), t.T(i18n.KeyPreviewSelectAFileToPreview))
 				}
 			})
 		})
@@ -1049,7 +1050,7 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 	r := t.Ruler
 	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 
-	title := t.L("Unable to preview file", "无法预览文件")
+	title := t.T(i18n.KeyPreviewUnableToPreviewFile)
 	detail := ""
 	filePath := ""
 	if pErr != nil {
@@ -1132,35 +1133,31 @@ func renderIconAction(t kit.Tokens, glyphSize float32, label, tooltip, iconName 
 }
 
 func localizedPreviewMeta(t kit.Tokens, raw string) string {
-	if !t.IsZH() {
-		return raw
-	}
 	if raw == "Loading..." {
-		return "加载中..."
+		return t.T(i18n.KeyCommonLoading)
 	}
 	if rest, ok := strings.CutPrefix(raw, "Showing "); ok {
-		return "显示 " + strings.Replace(rest, " of ", " / 共 ", 1)
+		if a, b, hasOf := strings.Cut(rest, " of "); hasOf {
+			return t.Tf(i18n.KeyPreviewMetaShowing, a, b)
+		}
 	}
 	return raw
 }
 
 func localizedPreviewErrorTitle(t kit.Tokens, code, fallback string) string {
-	if !t.IsZH() {
-		return fallback
-	}
 	switch code {
 	case "image_dimensions_exceeded":
-		return "图片尺寸超出预览上限"
+		return t.T(i18n.KeyPreviewErrImageDimensions)
 	case "image_memory_limit":
-		return "图片解码内存超出预算"
+		return t.T(i18n.KeyPreviewErrImageMemory)
 	case "image_file_too_large":
-		return "图片文件超出大小上限"
+		return t.T(i18n.KeyPreviewErrImageTooLarge)
 	case "corrupt_image":
-		return "图片已损坏或格式不受支持"
+		return t.T(i18n.KeyPreviewErrCorruptImage)
 	case "binary_file":
-		return "二进制文件无法以文本预览"
+		return t.T(i18n.KeyPreviewErrBinaryFile)
 	case "read_error":
-		return "打开预览失败"
+		return t.T(i18n.KeyPreviewErrReadFailed)
 	default:
 		return fallback
 	}

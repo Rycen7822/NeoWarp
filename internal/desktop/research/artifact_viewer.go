@@ -16,6 +16,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -488,7 +489,7 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Text(t.L("Artifact Viewer & Reproducibility", "工件预览与可复现性")).Style(
+			ui.Text(t.T(i18n.KeyResearchArtifactViewerReproducibility)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -504,17 +505,13 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 		}
 
 		if art == nil {
-			ui.Text(t.L("No PNG/SVG artifact selected", "未选择 PNG/SVG 工件")).Style(
+			ui.Text(t.T(i18n.KeyResearchNoPngSvgArtifactSelected)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 		} else {
-			metaText := t.Lf(
-				"%s  |  %dx%d px  |  %d bytes",
-				"%s  |  %dx%d px  |  %d 字节",
-				art.ArtifactID, art.WidthPx, art.HeightPx, art.FileBytes,
-			)
+			metaText := t.Tf(i18n.KeyResearchSDxDPxD, art.ArtifactID, art.WidthPx, art.HeightPx, art.FileBytes)
 			ui.Column().Label("Artifact Preview Card").Style(
 				s.Width(s.Fill),
 				s.Gap(8),
@@ -533,7 +530,7 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 					s.BorderWidth(0, 0, sep, 0),
 					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
-					kit.MicroLabel(t, t.L("Artifact Preview", "工件预览"))
+					kit.MicroLabel(t, t.T(i18n.KeyResearchArtifactPreview))
 					kit.Badge(kit.BadgeProps{
 						Tokens: t,
 						Text:   strings.ToUpper(string(art.Format)),
@@ -571,7 +568,7 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 		}
 
 		if repro == nil {
-			ui.Text(t.L("Select a run to inspect snapshot ref and environment fingerprint", "选择一次实验运行以查看快照引用与环境指纹")).Style(
+			ui.Text(t.T(i18n.KeyResearchSelectARunToInspect2)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -596,7 +593,7 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 				s.BorderWidth(0, 0, sep, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(t, t.L("Reproduce Run", "复现运行"))
+				kit.MicroLabel(t, t.T(i18n.KeyResearchReproduceRun))
 				kit.TabularText(
 					repro.RunID,
 					kit.MonoMicroAttrs(t, repro.RunID),
@@ -612,7 +609,7 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 				ui.Spacer()
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
-					Text:    t.L("Copy Repro Command", "复制复现命令"),
+					Text:    t.T(i18n.KeyResearchCopyReproCommand),
 					Icon:    icons.Copy,
 					Variant: kit.ButtonSecondary,
 					Compact: true,
@@ -623,7 +620,7 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(12)).Children(func() {
 				ui.Column().Style(s.MinWidth(140), s.Grow(1), s.Gap(2)).Children(func() {
-					kit.MicroLabel(t, t.L("Interpreter", "解释器"), s.FontSize(kit.MicroFontMinSize))
+					kit.MicroLabel(t, t.T(i18n.KeyResearchInterpreter), s.FontSize(kit.MicroFontMinSize))
 					ui.Text(repro.Env.InterpreterPath).TruncateStart().Style(
 						kit.MonoMicroAttrs(t, repro.Env.InterpreterPath),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -632,7 +629,7 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 					)
 				})
 				ui.Column().Style(s.MinWidth(140), s.Grow(1), s.Gap(2)).Children(func() {
-					kit.MicroLabel(t, t.L("Freeze Hash", "环境锁定哈希"), s.FontSize(kit.MicroFontMinSize))
+					kit.MicroLabel(t, t.T(i18n.KeyResearchFreezeHash), s.FontSize(kit.MicroFontMinSize))
 					kit.TabularText(
 						repro.Env.PackagesFreezeHash,
 						kit.MonoMicroAttrs(t, repro.Env.PackagesFreezeHash),
@@ -660,9 +657,9 @@ func RenderArtifactViewer(state *ArtifactViewerState) ui.Element {
 				statusText := copyStatus
 				switch {
 				case copyStatus == "Copied reproducible command":
-					statusText = t.L(copyStatus, "已复制复现命令")
+					statusText = t.T(i18n.KeyResearchCopiedRepro)
 				case strings.HasPrefix(copyStatus, "Copy failed: "):
-					statusText = t.L("Copy failed: ", "复制失败：") + strings.TrimPrefix(copyStatus, "Copy failed: ")
+					statusText = t.T(i18n.KeyResearchCopyFailed) + strings.TrimPrefix(copyStatus, "Copy failed: ")
 				}
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,

@@ -4,6 +4,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -74,7 +75,7 @@ func FileRow(props FileRowProps) ui.Element {
 		toggleArea := ui.Row().
 			Focusable().
 			Role(ui.RoleButton).
-			Tooltip(t.L("Toggle diff", "折叠或展开 Diff")).
+			Tooltip(t.T(i18n.KeyReviewToggleDiff)).
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
@@ -134,7 +135,7 @@ func FileRow(props FileRowProps) ui.Element {
 
 		copyPath := props.Path
 		renderFileRowIconButton(
-			t, rowIconBtnSize, rowGlyphSize, "Copy path "+labelKey, t.L("Copy relative path", "复制相对路径"), icons.Copy, p.TextSub,
+			t, rowIconBtnSize, rowGlyphSize, "Copy path "+labelKey, t.T(i18n.KeyReviewCopyRelativePath), icons.Copy, p.TextSub,
 			func() {
 				if props.OnCopyPath != nil {
 					props.OnCopyPath(copyPath)
@@ -144,7 +145,7 @@ func FileRow(props FileRowProps) ui.Element {
 
 		openPath := props.Path
 		renderFileRowIconButton(
-			t, rowIconBtnSize, rowGlyphSize, "Open file "+labelKey, t.L("Open file", "打开文件"), icons.ExternalLink, p.TextSub,
+			t, rowIconBtnSize, rowGlyphSize, "Open file "+labelKey, t.T(i18n.KeyCommonOpenFile), icons.ExternalLink, p.TextSub,
 			func() {
 				if props.OnOpenFile != nil {
 					props.OnOpenFile(openPath)

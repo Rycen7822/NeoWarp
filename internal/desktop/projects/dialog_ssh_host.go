@@ -9,6 +9,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
@@ -66,14 +67,14 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 			}
 			host := strings.TrimSpace(hostSig.Peek())
 			if host == "" {
-				errSig.Set(t.L("Host is required.", "请输入主机地址。"))
+				errSig.Set(t.T(i18n.KeyProjectsHostIsRequired))
 				return
 			}
 			port := 0
 			if rawPort := strings.TrimSpace(portSig.Peek()); rawPort != "" {
 				parsed, convErr := strconv.Atoi(rawPort)
 				if convErr != nil || parsed < 1 || parsed > 65535 {
-					errSig.Set(t.L("Port must be a number between 1 and 65535.", "端口必须是 1 到 65535 之间的数字。"))
+					errSig.Set(t.T(i18n.KeyProjectsPortMustBeANumber))
 					return
 				}
 				port = parsed
@@ -106,12 +107,12 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 				portSig.Set("")
 				identitySig.Set("")
 				proxyJumpSig.Set("")
-				statusSig.Set(t.Lf("Saved SSH host %s.", "已保存 SSH 主机 %s。", EnvBadgeLabel(saved)))
+				statusSig.Set(t.Tf(i18n.KeyProjectsSavedSshHostS, EnvBadgeLabel(saved)))
 				refresh()
 			})
 		}
 
-		dlgHeader(t, icons.Terminal, t.L("SSH Hosts", "SSH 主机"), "Close SSH hosts dialog", func() {
+		dlgHeader(t, icons.Terminal, t.T(i18n.KeyProjectsSshHosts), "Close SSH hosts dialog", func() {
 			st.CloseSSHHostDialog()
 		})
 
@@ -123,8 +124,8 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 					Label:    "SSH host mode",
 					Selected: curTab,
 					Options: []kit.SegmentedOption{
-						{ID: "import", Label: t.L("Import ~/.ssh/config", "导入 ~/.ssh/config"), A11y: "SSH config import tab"},
-						{ID: "manual", Label: t.L("Manual SSH Host", "手动添加 SSH 主机"), A11y: "Manual SSH host tab"},
+						{ID: "import", Label: t.T(i18n.KeyProjectsImportSshConfig), A11y: "SSH config import tab"},
+						{ID: "manual", Label: t.T(i18n.KeyProjectsManualSshHost), A11y: "Manual SSH host tab"},
 					},
 					OnSelect: func(id string) {
 						tabSig.Set(id)
@@ -158,7 +159,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 					candidates := st.SSHCandidates.Get()
 					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							kit.MicroLabel(t, t.L("SSH config candidates", "SSH 配置候选项"))
+							kit.MicroLabel(t, t.T(i18n.KeyProjectsSshConfigCandidates))
 							if len(candidates) > 0 {
 								cnt := strconv.Itoa(len(candidates))
 								ui.Text(cnt).Style(
@@ -167,7 +168,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 								)
 							}
 							ui.Spacer()
-							dlgChip(t, t.L("Refresh", "刷新"), "Refresh SSH config candidates", dlgChipNeutral, func() {
+							dlgChip(t, t.T(i18n.KeyCommonRefresh), "Refresh SSH config candidates", dlgChipNeutral, func() {
 								if busySig.Peek() {
 									return
 								}
@@ -183,7 +184,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 								})
 							})
 							if hasImportableSSHCandidates(candidates) {
-								dlgChip(t, t.L("Import all", "全部导入"), "Import all SSH config hosts", dlgChipPrimary, func() {
+								dlgChip(t, t.T(i18n.KeyProjectsImportAll), "Import all SSH config hosts", dlgChipPrimary, func() {
 									if busySig.Peek() || props.Actions.ImportSSHConfig == nil {
 										return
 									}
@@ -201,7 +202,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 												errSig.Set(err.Error())
 												return
 											}
-											statusSig.Set(t.Lf("Imported %d SSH host(s).", "已导入 %d 台 SSH 主机。", len(res.Imported)))
+											statusSig.Set(t.Tf(i18n.KeyProjectsImportedDSshHostS, len(res.Imported)))
 											refresh()
 										},
 									)
@@ -210,7 +211,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 						})
 
 						if len(candidates) == 0 {
-							ui.Text(t.L("No concrete Host entries found in ~/.ssh/config.", "~/.ssh/config 中未找到具体的主机配置项。")).Style(
+							ui.Text(t.T(i18n.KeyProjectsNoConcreteHostEntriesFound)).Style(
 								kit.ApplyUIFont(t.UIFont),
 								s.FontSize(kit.CompactFontSize(t.UIFont)),
 								s.TextColor(kit.Color(p.TextSub)),
@@ -250,9 +251,9 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 											)
 										})
 										if cand.AlreadyAdded {
-											kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Added", "已添加"), Tone: kit.BadgeMuted})
+											kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyProjectsAdded), Tone: kit.BadgeMuted})
 										} else {
-											dlgChip(t, t.L("Import", "导入"), "Import SSH host "+cand.Alias, dlgChipNeutral, func() {
+											dlgChip(t, t.T(i18n.KeyProjectsImport), "Import SSH host "+cand.Alias, dlgChipNeutral, func() {
 												if busySig.Peek() || props.Actions.ImportSSHConfig == nil {
 													return
 												}
@@ -270,7 +271,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 															errSig.Set(err.Error())
 															return
 														}
-														statusSig.Set(t.Lf("Imported %s.", "已导入 %s。", cand.Alias))
+														statusSig.Set(t.Tf(i18n.KeyProjectsImportedS, cand.Alias))
 														refresh()
 													},
 												)
@@ -286,13 +287,13 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						dlgSectionLabel(t, t.L("Label (optional)", "名称（可选）"))
-						ui.TextInput(labelSig).Placeholder(t.L("e.g. prod-gpu", "例如 prod-gpu")).Label("SSH host label").Style(dlgInputAttrs(t)...)
+						dlgSectionLabel(t, t.T(i18n.KeyProjectsLabelOptional))
+						ui.TextInput(labelSig).Placeholder(t.T(i18n.KeyProjectsEGProdGpu)).Label("SSH host label").Style(dlgInputAttrs(t)...)
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						dlgSectionLabel(t, t.L("Host", "主机地址"))
-						hostIn := ui.TextInput(hostSig).Placeholder(t.L("e.g. 10.0.0.12 or prod.example.com", "例如 10.0.0.12 或 prod.example.com"))
+						dlgSectionLabel(t, t.T(i18n.KeyProjectsHost))
+						hostIn := ui.TextInput(hostSig).Placeholder(t.T(i18n.KeyProjectsEG1000))
 						hostIn.Label("SSH host address").Style(dlgInputAttrs(t)...)
 						if lastFocusedTab != "manual" {
 							lastFocusedTab = "manual"
@@ -302,24 +303,24 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 
 					ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
-							dlgSectionLabel(t, t.L("User (optional)", "用户名（可选）"))
+							dlgSectionLabel(t, t.T(i18n.KeyProjectsUserOptional))
 							ui.TextInput(userSig).Placeholder("ubuntu").Label("SSH user").Style(dlgInputAttrs(t)...)
 						})
 						ui.Column().Style(s.Width(110), s.NoShrink(true), s.Gap(6)).Children(func() {
-							dlgSectionLabel(t, t.L("Port", "端口"))
+							dlgSectionLabel(t, t.T(i18n.KeyProjectsPort))
 							ui.TextInput(portSig).Placeholder("22").Label("SSH port").Style(dlgInputAttrs(t)...)
 						})
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						dlgSectionLabel(t, t.L("Identity File (optional)", "私钥文件（可选）"))
+						dlgSectionLabel(t, t.T(i18n.KeyProjectsIdentityFileOptional))
 						ui.TextInput(identitySig).Placeholder("~/.ssh/id_ed25519").Label("SSH identity file").Style(
 							dlgInputAttrs(t)...,
 						)
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						dlgSectionLabel(t, t.L("ProxyJump (optional)", "跳板机 ProxyJump（可选）"))
+						dlgSectionLabel(t, t.T(i18n.KeyProjectsProxyjumpOptional))
 						ui.TextInput(proxyJumpSig).Placeholder("bastion.example.com").Label("SSH proxy jump").Style(
 							dlgInputAttrs(t)...,
 						)
@@ -346,7 +347,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-						kit.MicroLabel(t, t.L("Saved hosts", "已保存的主机"))
+						kit.MicroLabel(t, t.T(i18n.KeyProjectsSavedHosts))
 						cnt := strconv.Itoa(len(saved))
 						ui.Text(cnt).Style(
 							kit.MonoMicroAttrs(t, cnt),
@@ -381,7 +382,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 									)
 								}
 							})
-							dlgChip(t, t.L("Delete", "删除"), "Delete SSH host "+EnvBadgeLabel(item), dlgChipDanger, func() {
+							dlgChip(t, t.T(i18n.KeyCommonDelete), "Delete SSH host "+EnvBadgeLabel(item), dlgChipDanger, func() {
 								if busySig.Peek() || props.Actions.DeleteSSHHost == nil {
 									return
 								}
@@ -397,7 +398,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 										errSig.Set(err.Error())
 										return
 									}
-									statusSig.Set(t.Lf("Deleted SSH host %s.", "已删除 SSH 主机 %s。", EnvBadgeLabel(item)))
+									statusSig.Set(t.Tf(i18n.KeyProjectsDeletedSshHostS, EnvBadgeLabel(item)))
 									refresh()
 								})
 							})
@@ -412,14 +413,14 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 				kit.DialogFooter(t, nil, func() {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    t.L("Cancel", "取消"),
+						Text:    t.T(i18n.KeyCommonCancel),
 						Label:   "Cancel SSH host",
 						Variant: kit.ButtonGhost,
 						OnClick: func() { st.CloseSSHHostDialog() },
 					})
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    t.L("Save SSH host", "保存 SSH 主机"),
+						Text:    t.T(i18n.KeyProjectsSaveSshHost),
 						Label:   "Save SSH host",
 						Variant: kit.ButtonPrimary,
 						OnClick: submitManual,
@@ -430,7 +431,7 @@ func renderSSHHostDialog(t kit.Tokens, props Props) {
 			kit.DialogFooter(t, nil, func() {
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
-					Text:    t.L("Done", "完成"),
+					Text:    t.T(i18n.KeyCommonDone),
 					Label:   "Done SSH hosts",
 					Variant: kit.ButtonSecondary,
 					OnClick: func() { st.CloseSSHHostDialog() },

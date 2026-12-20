@@ -1,10 +1,9 @@
 package kit
 
 import (
-	"fmt"
-
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 )
 
@@ -37,19 +36,19 @@ type Tokens struct {
 	Locale       config.Locale
 }
 
-func (t Tokens) IsZH() bool {
-	return t.Locale == config.LocaleZhCN
+func (t Tokens) T(key i18n.Key) string {
+	return i18n.T(t.Locale, key)
 }
 
-func (t Tokens) L(en, zh string) string {
-	if t.Locale == config.LocaleZhCN {
-		return zh
+func (t Tokens) Tf(key i18n.Key, args ...any) string {
+	return i18n.Tf(t.Locale, key, args...)
+}
+
+func (t Tokens) Plural(n int, singular, plural i18n.Key) string {
+	if n == 1 {
+		return t.T(singular)
 	}
-	return en
-}
-
-func (t Tokens) Lf(en, zh string, args ...any) string {
-	return fmt.Sprintf(t.L(en, zh), args...)
+	return t.Tf(plural, n)
 }
 
 func TokensFromTheme(th theme.Theme, uiFont, termFont config.FontSpec) Tokens {

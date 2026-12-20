@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -107,7 +108,7 @@ func renderMarkdownView(rc RenderContext) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.MarkdownSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, t.L("Invalid Markdown view payload", "无效的 Markdown 视图载荷"))
+		return renderMissingNotice(rc.Tokens, t.T(i18n.KeyDeclarativeInvalidMarkdownViewPayload))
 	}
 
 	p := t.Palette
@@ -161,7 +162,7 @@ func renderMarkdownView(rc RenderContext) ui.Element {
 		}
 
 		if spec.Content == "" && streamBuf == nil {
-			ui.Text(t.L("Empty markdown document", "空 Markdown 文档")).Style(
+			ui.Text(t.T(i18n.KeyDeclarativeEmptyMarkdownDocument)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -193,12 +194,12 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
-				Text:   t.L("Plain Text Fallback", "纯文本回退"),
+				Text:   t.T(i18n.KeyDeclarativePlainTextFallback),
 				Tone:   kit.BadgeWarning,
 			})
 			reason := seg.DowngradedReason
 			if reason == "" {
-				reason = t.L("Oversize block downgraded for 60Hz responsiveness", "超大内容块已降级以保持 60Hz 流畅响应")
+				reason = t.T(i18n.KeyDeclarativeOversizeBlockDowngradedFor60hz)
 			}
 			ui.Text(reason).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -236,7 +237,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.DiffSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, t.L("Invalid Diff view payload", "无效的 Diff 视图载荷"))
+		return renderMissingNotice(rc.Tokens, t.T(i18n.KeyDeclarativeInvalidDiffViewPayload))
 	}
 
 	p := t.Palette
@@ -303,7 +304,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 					if spec.Truncated {
 						kit.Badge(kit.BadgeProps{
 							Tokens: t,
-							Text:   t.L("Truncated", "已截断"),
+							Text:   t.T(i18n.KeyDeclarativeTruncated),
 							Tone:   kit.BadgeWarning,
 						})
 					}
@@ -339,7 +340,7 @@ func renderUnifiedDiffFallbackLines(t kit.Tokens, unified string) {
 	pad := float32(r.PanelRadius)
 
 	if strings.TrimSpace(unified) == "" {
-		ui.Text(t.L("No textual diff available", "暂无文本差异")).Style(
+		ui.Text(t.T(i18n.KeyDeclarativeNoTextualDiffAvailable)).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.Padding(pad),

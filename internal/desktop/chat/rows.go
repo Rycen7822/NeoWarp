@@ -10,6 +10,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -214,10 +215,7 @@ func formatMessageTime(t kit.Tokens, ts time.Time) string {
 	if ts.Year() == now.Year() && ts.YearDay() == now.YearDay() {
 		return ts.Format("15:04")
 	}
-	if t.IsZH() {
-		return ts.Format("1月2日 15:04")
-	}
-	return ts.Format("Jan 2 15:04")
+	return ts.Format(t.T(i18n.KeyChatDateTimeLayout))
 }
 
 func renderUserAttachments(ct chatTokens, state *SessionState, actions ChatActions, atts []Attachment) {
@@ -358,11 +356,11 @@ func renderUserReplyQuoteChip(ct chatTokens, state *SessionState, reply *ReplyTa
 	if reply == nil {
 		return
 	}
-	who := ct.Tokens.L("You", "你")
+	who := ct.Tokens.T(i18n.KeyChatYou)
 	if reply.Author != RoleUser {
 		who = strings.TrimSpace(reply.AgentLabel)
 		if who == "" {
-			who = ct.Tokens.L("Assistant", "助手")
+			who = ct.Tokens.T(i18n.KeyChatAssistant)
 		}
 	}
 	excerpt := firstSnippetLines(reply.Excerpt, 1)
@@ -471,10 +469,10 @@ func renderUserMessageRow(
 				}
 
 				if folds {
-					btnLabel := ct.Tokens.L("Show more", "展开更多")
+					btnLabel := ct.Tokens.T(i18n.KeyChatShowMore)
 					a11yLabel := "Show more"
 					if expanded {
-						btnLabel = ct.Tokens.L("Show less", "收起")
+						btnLabel = ct.Tokens.T(i18n.KeyCommonShowLess)
 						a11yLabel = "Show less"
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
@@ -710,9 +708,9 @@ func renderStreamingReasoningRow(
 				})
 				ui.Text(func() string {
 					if row.Streaming.Get() {
-						return t.L("Thinking", "正在思考")
+						return t.T(i18n.KeyChatThinking)
 					}
-					return t.L("Thought", "已思考")
+					return t.T(i18n.KeyChatThought)
 				}).Style(
 					s.Dynamic(func() s.Attr {
 						rct := resolveChatTokens(t, state.FontScale.Get())
@@ -844,16 +842,14 @@ func renderGhostTextButton(ct chatTokens, text, label string, onClick func(), ex
 
 func renderTurnFoldDisclosure(ct chatTokens, state *SessionState, info TurnFoldInfo) {
 	a11yLabel := "Worked"
-	durText := ct.Tokens.L("Worked", "已执行")
+	durText := ct.Tokens.T(i18n.KeyChatWorked)
 	if info.Summary != nil && info.Summary.Duration > 0 {
 		dur := FormatDuration(info.Summary.Duration)
 		a11yLabel = "Worked for " + dur
-		durText = ct.Tokens.Lf("Worked for %s", "已执行 %s", dur)
+		durText = ct.Tokens.Tf(i18n.KeyChatWorkedForS, dur)
 	}
-	tip := fmt.Sprintf("%s (%s)", durText, pluralCount(info.HiddenCount, "step", "steps"))
-	if ct.Tokens.IsZH() {
-		tip = fmt.Sprintf("%s（%d 步）", durText, info.HiddenCount)
-	}
+	steps := ct.Tokens.Plural(info.HiddenCount, i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+	tip := ct.Tokens.Tf(i18n.KeyChatTurnFoldTip, durText, steps)
 	open := syncedSetOpenSignal(state.ExpandedTurns, info.TurnID)
 
 	co := ui.CollapsibleBase(open)
@@ -878,14 +874,8 @@ func renderGroupedToolRun(
 ) {
 	failed, interrupted, live, primaryIcon := toolRunStats(seg.Blocks)
 	open := syncedSetOpenSignal(state.ExpandedToolRuns, seg.RunKey)
-	summary := seg.Summary
-	if t.IsZH() {
-		summary = localizedSummarizeToolRun(t, seg.Blocks)
-	}
-	stepTip := pluralCount(len(seg.Blocks), "step", "steps")
-	if t.IsZH() {
-		stepTip = fmt.Sprintf("%d 步", len(seg.Blocks))
-	}
+	summary := localizedSummarizeToolRun(t, seg.Blocks)
+	stepTip := t.Plural(len(seg.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
 
 	co := ui.CollapsibleBase(open)
 	co.Trigger.Label("Tool run " + seg.Summary).Tooltip(stepTip).Style(
@@ -901,13 +891,13 @@ func renderGroupedToolRun(
 		})
 		ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
 		if failed > 0 {
-			ui.Text(t.Lf("\u00b7 %d failed", "\u00b7 %d 失败", failed)).Style(
+			ui.Text(t.Tf(i18n.KeyChatDFailed, failed)).Style(
 				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 				s.TextColor(ct.ErrorInk),
 				s.NoWrap(true),
 			)
 		} else if interrupted > 0 {
-			ui.Text(t.Lf("\u00b7 %d interrupted", "\u00b7 %d 中断", interrupted)).Style(
+			ui.Text(t.Tf(i18n.KeyChatDInterrupted, interrupted)).Style(
 				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 				s.TextColor(ct.WarnInk),
 				s.NoWrap(true),
@@ -990,12 +980,12 @@ func renderReasoningBlock(
 	blk ToolBlock,
 ) {
 	a11yLabel := "Thought"
-	label := t.L("Thought", "已思考")
+	label := t.T(i18n.KeyChatThought)
 	body := strings.TrimSpace(blk.Output)
 	sum := strings.TrimSpace(blk.Summary)
 	if blk.Status == ToolStatusRunning || blk.ActiveThinking {
 		a11yLabel = "Thinking"
-		label = t.L("Thinking", "正在思考")
+		label = t.T(i18n.KeyChatThinking)
 	}
 	if strings.HasPrefix(strings.ToLower(sum), "thought") || strings.HasPrefix(strings.ToLower(sum), "thinking") {
 		a11yLabel = sum
@@ -1053,7 +1043,7 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 	displayTitle := title
 	if title == "" || strings.EqualFold(title, "subagent") {
 		title = "Subagent"
-		displayTitle = ct.Tokens.L("Subagent", "子代理")
+		displayTitle = ct.Tokens.T(i18n.KeyChatSubagent)
 	}
 	summary := strings.TrimSpace(blk.Summary)
 	if strings.EqualFold(summary, title) {
@@ -1140,7 +1130,7 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 				return s.Opacity(0)
 			}),
 		).Children(func() {
-			ui.Text(ct.Tokens.L("Open", "打开")).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+			ui.Text(ct.Tokens.T(i18n.KeyCommonOpen)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
 			icons.Render(icons.ArrowUpRight, 12)
 		})
 	})
@@ -1168,11 +1158,11 @@ func formatToolTarget(verb string, blk ToolBlock) (target string, useFileLink bo
 func toolMetaBadge(t kit.Tokens, blk ToolBlock) (string, bool) {
 	switch blk.Status {
 	case ToolStatusFailed:
-		return t.L("failed", "失败"), true
+		return t.T(i18n.KeyChatFailed), true
 	case ToolStatusInterrupted:
-		return t.L("interrupted", "已中断"), false
+		return t.T(i18n.KeyChatInterrupted), false
 	case ToolStatusRunning:
-		return t.L("running", "运行中"), false
+		return t.T(i18n.KeyChatRunning), false
 	default:
 		return "", false
 	}
@@ -1399,7 +1389,7 @@ func renderToolOutputDrawer(ct chatTokens, command, output string) {
 					s.Width(s.Fill),
 				)
 				if truncated && !showFull.Get() {
-					renderGhostTextButton(ct, ct.Tokens.L("Show full output", "显示完整输出"), "Show full output", func() {
+					renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatShowFullOutput), "Show full output", func() {
 						showFull.Set(true)
 					}, s.AlignSelf(s.Start))
 				}
@@ -1475,10 +1465,7 @@ func renderTurnDiffRollup(
 		)
 		frame.Children(func() {
 			if !singleFile {
-				countLabel := fmt.Sprintf("%s changed", pluralCount(len(sum.Files), "file", "files"))
-				if t.IsZH() {
-					countLabel = fmt.Sprintf("变更了 %d 个文件", len(sum.Files))
-				}
+				countLabel := t.Plural(len(sum.Files), i18n.KeyChatFilesChangedSingular, i18n.KeyChatFilesChangedPlural)
 				hdr := ui.Row().Role(ui.RoleButton).Label("Toggle changed files").Focusable().Style(
 					s.Width(s.Fill),
 					s.MinHeight(30),
@@ -1531,7 +1518,7 @@ func renderTurnDiffRollup(
 						}
 						if capped {
 							more := len(files) - turnDiffRollupVisibleCap
-							moreLabel := t.Lf("Show %d more", "展开其余 %d 项", more)
+							moreLabel := t.Tf(i18n.KeyCommonShowDMore, more)
 							ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6)).Children(func() {
 								renderGhostTextButton(ct, moreLabel, fmt.Sprintf("Show %d more", more), func() {
 									state.HoldPlace()
@@ -1595,14 +1582,14 @@ func renderTurnDiffFileRow(
 				if actions != nil && file.Path != "" {
 					renderHoverIconButton(ct, hoverIconButtonSpec{
 						Icon: icons.ExternalLink, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: ct.ActiveBG, Label: "Open " + file.Path, Tooltip: t.L("Open file", "打开文件"),
+						HoverBG: ct.ActiveBG, Label: "Open " + file.Path, Tooltip: t.T(i18n.KeyCommonOpenFile),
 						OnClick: func() { actions.OpenFile(file.Path, 1) },
 					})
 				}
 				if file.Patch != "" {
 					renderHoverIconButton(ct, hoverIconButtonSpec{
 						Icon: icons.Copy, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: ct.ActiveBG, Label: "Quote diff " + file.Path, Tooltip: t.L("Quote diff", "引用 Diff"),
+						HoverBG: ct.ActiveBG, Label: "Quote diff " + file.Path, Tooltip: t.T(i18n.KeyChatQuoteDiff),
 						OnClick: func() {
 							state.SetSelectionQuote(&SelectionQuote{
 								ID:         "quote-" + file.Path,
@@ -1772,17 +1759,17 @@ func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatAct
 					s.MinWidth(0),
 				)
 				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					messageIconAction(ct, icons.Swap, t.L("Switch CLI / Model", "切换 CLI / 模型"), "Switch model from error "+row.ID, func() {
+					messageIconAction(ct, icons.Swap, t.T(i18n.KeyChatSwitchCliModel), "Switch model from error "+row.ID, func() {
 						openModelPicker(state, actions)
 					}, nil)
-					renderCopyIconButton(ct, "Copy error "+row.ID, t.L("Copy error", "复制错误"), copied, func() {
+					renderCopyIconButton(ct, "Copy error "+row.ID, t.T(i18n.KeyChatCopyError), copied, func() {
 						triggerCopy(row.Text.Peek())
 					}, nil)
 				})
 			})
 
 			if diag != "" {
-				detLabel := t.L("Details", "详情")
+				detLabel := t.T(i18n.KeyChatDetails)
 				renderDetailsDisclosure(ct, detailsOpen, detLabel, detLabel, diag)
 			}
 		})
@@ -1792,17 +1779,17 @@ func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatAct
 func noticeDividerMeta(t kit.Tokens, kind string) (iconName, fallbackText string, shortRules bool) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "compaction":
-		return icons.CollapseAll, t.L("Context compacted", "上下文已压缩"), true
+		return icons.CollapseAll, t.T(i18n.KeyChatContextCompacted), true
 	case "forked":
-		return icons.GitFork, t.L("Forked conversation", "已分支对话"), false
+		return icons.GitFork, t.T(i18n.KeyChatForkedConversation), false
 	case "switched":
-		return icons.Swap, t.L("Model switched", "已切换模型"), false
+		return icons.Swap, t.T(i18n.KeyChatModelSwitched), false
 	case "cleared":
-		return icons.Trash, t.L("Context cleared", "已清空上下文"), false
+		return icons.Trash, t.T(i18n.KeyChatContextCleared), false
 	case "account_switch":
-		return icons.Refresh, t.L("Switching account", "正在切换账号"), false
+		return icons.Refresh, t.T(i18n.KeyChatSwitchingAccount), false
 	default:
-		return icons.Info, t.L("Notice", "通知"), false
+		return icons.Info, t.T(i18n.KeyChatNotice), false
 	}
 }
 
@@ -1934,11 +1921,11 @@ func renderMessageRowActions(
 		}
 
 		ui.Row().IgnoreInput(func() bool { return !isVisible() }).Style(attrs...).Children(func() {
-			renderCopyIconButton(ct, "Copy Markdown "+row.ID, t.L("Copy", "复制"), copied, func() {
+			renderCopyIconButton(ct, "Copy Markdown "+row.ID, t.T(i18n.KeyCommonCopy), copied, func() {
 				triggerCopy(row.Text.Peek())
 			}, onFocusDelta)
 
-			messageIconAction(ct, icons.Reply, t.L("Reply", "回复"), "Reply to "+row.ID, func() {
+			messageIconAction(ct, icons.Reply, t.T(i18n.KeyChatReply), "Reply to "+row.ID, func() {
 				agentName := row.AgentLabel
 				if agentName == "" {
 					agentName = state.AgentLabel.Peek()
@@ -1956,7 +1943,7 @@ func renderMessageRowActions(
 			if row.Role == RoleUser {
 				renderTimestamp()
 				if actions != nil {
-					messageIconAction(ct, icons.History, t.L("Rewind", "回退到此处"), "Rewind to "+row.ID, func() {
+					messageIconAction(ct, icons.History, t.T(i18n.KeyChatRewind), "Rewind to "+row.ID, func() {
 						actions.RewindToMessage(row.ID)
 					}, onFocusDelta)
 				}
@@ -1964,11 +1951,11 @@ func renderMessageRowActions(
 			}
 
 			if state.OnForkFromRow != nil {
-				messageIconAction(ct, icons.GitFork, t.L("Fork from here", "从此处分支对话"), "Fork from "+row.ID, func() {
+				messageIconAction(ct, icons.GitFork, t.T(i18n.KeyChatForkFromHere), "Fork from "+row.ID, func() {
 					state.OnForkFromRow(row.ID)
 				}, onFocusDelta)
 			}
-			messageIconAction(ct, icons.ArrowUp, t.L("Scroll to top", "滚动到顶部"), "Scroll to top "+row.ID, func() {
+			messageIconAction(ct, icons.ArrowUp, t.T(i18n.KeyChatScrollToTop), "Scroll to top "+row.ID, func() {
 				state.RevealRow(row.ID)
 			}, onFocusDelta)
 			renderTimestamp()

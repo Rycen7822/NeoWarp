@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -228,112 +229,33 @@ func ToolVerb(name string, status ToolStatus) string {
 
 // SummarizeToolRun formats a concise one-line summary for a grouped ToolRun.
 func SummarizeToolRun(blocks []ToolBlock) string {
-	if len(blocks) == 0 {
-		return ""
-	}
-	var reads, edits, searches, runs, thoughts, fetches, other int
-	live := false
-	for _, b := range blocks {
-		if b.Status == ToolStatusRunning {
-			live = true
-		}
-		if isReasoningBlock(b) {
-			thoughts++
-			continue
-		}
-		switch ToolVerb(b.Name, ToolStatusDone) {
-		case "Read":
-			reads++
-		case "Edited":
-			edits++
-		case "Searched":
-			searches++
-		case "Fetched":
-			fetches++
-		case "Ran":
-			runs++
-		default:
-			other++
-		}
-	}
-	var parts []string
-	if thoughts > 0 {
-		parts = append(parts, pluralCount(thoughts, "thought", "thoughts"))
-	}
-	if reads > 0 {
-		parts = append(parts, fmt.Sprintf("Read %s", pluralCount(reads, "file", "files")))
-	}
-	if searches > 0 {
-		parts = append(parts, fmt.Sprintf("Searched %s", pluralCount(searches, "time", "times")))
-	}
-	if fetches > 0 {
-		parts = append(parts, fmt.Sprintf("Fetched %s", pluralCount(fetches, "page", "pages")))
-	}
-	if edits > 0 {
-		parts = append(parts, fmt.Sprintf("Edited %s", pluralCount(edits, "file", "files")))
-	}
-	if runs > 0 {
-		parts = append(parts, fmt.Sprintf("Ran %s", pluralCount(runs, "command", "commands")))
-	}
-	if other > 0 {
-		parts = append(parts, pluralCount(other, "tool call", "tool calls"))
-	}
-	if len(parts) == 0 {
-		return pluralCount(len(blocks), "tool call", "tool calls")
-	}
-	prefix := ""
-	if live {
-		prefix = "Working: "
-	}
-	return prefix + strings.Join(parts, " \u00b7 ")
+	return localizedSummarizeToolRun(kit.Tokens{}, blocks)
 }
 
-func pluralCount(n int, singular, plural string) string {
-	if n == 1 {
-		return "1 " + singular
-	}
-	return fmt.Sprintf("%d %s", n, plural)
+var toolVerbKeys = map[string]i18n.Key{
+	"Reading":   i18n.KeyChatVerbReading,
+	"Read":      i18n.KeyChatVerbRead,
+	"Editing":   i18n.KeyChatVerbEditing,
+	"Edited":    i18n.KeyChatVerbEdited,
+	"Searching": i18n.KeyChatVerbSearching,
+	"Searched":  i18n.KeyChatVerbSearched,
+	"Fetching":  i18n.KeyChatVerbFetching,
+	"Fetched":   i18n.KeyChatVerbFetched,
+	"Running":   i18n.KeyChatVerbRunning,
+	"Ran":       i18n.KeyChatVerbRan,
+	"Thinking":  i18n.KeyChatThinking,
+	"Thought":   i18n.KeyChatThought,
 }
 
 func localizedToolVerb(t kit.Tokens, name string, status ToolStatus) string {
 	v := ToolVerb(name, status)
-	if !t.IsZH() {
-		return v
+	if key, ok := toolVerbKeys[v]; ok {
+		return t.T(key)
 	}
-	switch v {
-	case "Reading":
-		return "正在读取"
-	case "Read":
-		return "已读取"
-	case "Editing":
-		return "正在编辑"
-	case "Edited":
-		return "已编辑"
-	case "Searching":
-		return "正在搜索"
-	case "Searched":
-		return "已搜索"
-	case "Fetching":
-		return "正在获取"
-	case "Fetched":
-		return "已获取"
-	case "Running":
-		return "正在运行"
-	case "Ran":
-		return "已运行"
-	case "Thinking":
-		return "正在思考"
-	case "Thought":
-		return "已思考"
-	default:
-		return v
-	}
+	return v
 }
 
 func localizedSummarizeToolRun(t kit.Tokens, blocks []ToolBlock) string {
-	if !t.IsZH() {
-		return SummarizeToolRun(blocks)
-	}
 	if len(blocks) == 0 {
 		return ""
 	}
@@ -364,32 +286,32 @@ func localizedSummarizeToolRun(t kit.Tokens, blocks []ToolBlock) string {
 	}
 	var parts []string
 	if thoughts > 0 {
-		parts = append(parts, fmt.Sprintf("%d 次思考", thoughts))
+		parts = append(parts, t.Plural(thoughts, i18n.KeyChatToolRunThoughtSingular, i18n.KeyChatToolRunThoughts))
 	}
 	if reads > 0 {
-		parts = append(parts, fmt.Sprintf("读取 %d 个文件", reads))
+		parts = append(parts, t.Plural(reads, i18n.KeyChatToolRunReadSingular, i18n.KeyChatToolRunReads))
 	}
 	if searches > 0 {
-		parts = append(parts, fmt.Sprintf("搜索 %d 次", searches))
+		parts = append(parts, t.Plural(searches, i18n.KeyChatToolRunSearchSingular, i18n.KeyChatToolRunSearches))
 	}
 	if fetches > 0 {
-		parts = append(parts, fmt.Sprintf("获取 %d 个页面", fetches))
+		parts = append(parts, t.Plural(fetches, i18n.KeyChatToolRunFetchSingular, i18n.KeyChatToolRunFetches))
 	}
 	if edits > 0 {
-		parts = append(parts, fmt.Sprintf("编辑 %d 个文件", edits))
+		parts = append(parts, t.Plural(edits, i18n.KeyChatToolRunEditSingular, i18n.KeyChatToolRunEdits))
 	}
 	if runs > 0 {
-		parts = append(parts, fmt.Sprintf("运行 %d 条命令", runs))
+		parts = append(parts, t.Plural(runs, i18n.KeyChatToolRunRunSingular, i18n.KeyChatToolRunRuns))
 	}
 	if other > 0 {
-		parts = append(parts, fmt.Sprintf("%d 次工具调用", other))
+		parts = append(parts, t.Plural(other, i18n.KeyChatToolRunOtherSingular, i18n.KeyChatToolRunOther))
 	}
 	if len(parts) == 0 {
-		return fmt.Sprintf("%d 次工具调用", len(blocks))
+		return t.Plural(len(blocks), i18n.KeyChatToolRunOtherSingular, i18n.KeyChatToolRunOther)
 	}
 	prefix := ""
 	if live {
-		prefix = "处理中："
+		prefix = t.T(i18n.KeyChatToolRunLivePrefix)
 	}
 	return prefix + strings.Join(parts, " \u00b7 ")
 }

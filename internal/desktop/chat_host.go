@@ -781,7 +781,7 @@ func (sh *Shell) handleBotOpenUIAction(sess *chatui.SessionState, ev openui.Acti
 		path, _ := ev.Params["path"].(string)
 		if clean := strings.TrimSpace(path); clean != "" {
 			if err := sh.OpenBotFilePreview(clean, true); err != nil {
-				sh.setChatNotice(sess, sh.st("Open file failed: ", "打开文件失败：")+err.Error())
+				sh.setChatNotice(sess, sh.T(i18n.KeyShellOpenFileFailed)+err.Error())
 			}
 		}
 	case "OpenDiff":
@@ -860,25 +860,25 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 	items := []chatui.PickerItem{
 		{
 			ID: "cmd-compact", Kind: "command", Label: "/compact",
-			Detail: sh.st("Summarize conversation context", "压缩并总结当前对话上下文"), InsertText: "/compact",
+			Detail: sh.T(i18n.KeyShellSummarizeConversationContext), InsertText: "/compact",
 		},
 		{
 			ID: "cmd-review", Kind: "command", Label: "/review",
-			Detail: sh.st("Review workspace changes", "审查当前工作区改动"), InsertText: "/review",
+			Detail: sh.T(i18n.KeyShellReviewWorkspaceChanges), InsertText: "/review",
 		},
 		{
 			ID: "cmd-plan", Kind: "command", Label: "/plan",
-			Detail: sh.st("Draft an implementation plan", "起草实施计划"), InsertText: "/plan",
+			Detail: sh.T(i18n.KeyShellDraftAnImplementationPlan), InsertText: "/plan",
 		},
 		{
 			ID: "cmd-status", Kind: "command", Label: "/status",
-			Detail: sh.st("Show session status", "查看当前会话状态"), InsertText: "/status",
+			Detail: sh.T(i18n.KeyShellShowSessionStatus), InsertText: "/status",
 		},
 	}
 	if agentID != "claude" {
 		items = append(items, chatui.PickerItem{
 			ID: "cmd-clear", Kind: "command", Label: "/clear",
-			Detail: sh.st("Reset conversation context", "重置对话上下文"), InsertText: "/clear",
+			Detail: sh.T(i18n.KeyShellResetConversationContext), InsertText: "/clear",
 		})
 	}
 	skillsDir := filepath.Join(wsRoot, ".agents", "skills")
@@ -901,7 +901,7 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 			ID:         "skill-" + name,
 			Kind:       "skill",
 			Label:      "/" + name,
-			Detail:     sh.st("Workspace skill", "工作区技能"),
+			Detail:     sh.T(i18n.KeyShellWorkspaceSkill),
 			InsertText: "/" + name,
 		})
 	}
@@ -939,7 +939,7 @@ func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {
 	}
 	win := sh.win
 	defaultDir := sh.effectiveChatWorkspaceDir()
-	title := sh.st("Attach files", "附加文件")
+	title := sh.T(i18n.KeyShellAttachFiles)
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      win,
@@ -1011,17 +1011,17 @@ func (sh *Shell) downloadLightboxImageAsync(sess *chatui.SessionState, img chatu
 	}
 	srcPath := strings.TrimSpace(img.Path)
 	if srcPath == "" {
-		sh.setChatNotice(sess, sh.st("Image file is not available on disk", "磁盘上找不到该图片文件"))
+		sh.setChatNotice(sess, sh.T(i18n.KeyShellImageFileIsNotAvailable))
 		return
 	}
 	win := sh.win
 	defaultDir := sh.defaultImageDownloadDir()
 	defaultName := baseNameOrFallback(img.Title, baseNameOrFallback(srcPath, "image.png"))
-	saveTitle := sh.st("Save image", "保存图片")
+	saveTitle := sh.T(i18n.KeyShellSaveImage)
 	go func() {
 		raw, err := os.ReadFile(srcPath)
 		if err != nil {
-			sh.setChatNotice(sess, sh.st("Could not read image: ", "无法读取图片：")+err.Error())
+			sh.setChatNotice(sess, sh.T(i18n.KeyShellCouldNotReadImage)+err.Error())
 			return
 		}
 		dst := ""
@@ -1032,7 +1032,7 @@ func (sh *Shell) downloadLightboxImageAsync(sess *chatui.SessionState, img chatu
 				DefaultPath: filepath.Join(defaultDir, defaultName),
 			})
 			if dlgErr != nil {
-				sh.setChatNotice(sess, sh.st("Save image failed: ", "保存图片失败：")+dlgErr.Error())
+				sh.setChatNotice(sess, sh.T(i18n.KeyShellSaveImageFailed)+dlgErr.Error())
 				return
 			}
 			if strings.TrimSpace(chosen) == "" {
@@ -1043,10 +1043,10 @@ func (sh *Shell) downloadLightboxImageAsync(sess *chatui.SessionState, img chatu
 			dst = uniqueDownloadPath(defaultDir, defaultName)
 		}
 		if err := os.WriteFile(dst, raw, 0o644); err != nil {
-			sh.setChatNotice(sess, sh.st("Save image failed: ", "保存图片失败：")+err.Error())
+			sh.setChatNotice(sess, sh.T(i18n.KeyShellSaveImageFailed)+err.Error())
 			return
 		}
-		sh.setChatNotice(sess, sh.st("Saved image to ", "已保存图片至 ")+filepath.Base(dst))
+		sh.setChatNotice(sess, sh.T(i18n.KeyShellSavedImageTo)+filepath.Base(dst))
 	}()
 }
 
@@ -1072,13 +1072,13 @@ func (sh *Shell) copyLightboxImageAsync(sess *chatui.SessionState, img chatui.Li
 	}
 	srcPath := strings.TrimSpace(img.Path)
 	if srcPath == "" {
-		sh.setChatNotice(sess, sh.st("Image file is not available to copy", "无法复制该图片文件"))
+		sh.setChatNotice(sess, sh.T(i18n.KeyShellImageFileIsNotAvailable2))
 		return
 	}
 	go func() {
 		raw, err := os.ReadFile(srcPath)
 		if err != nil {
-			sh.setChatNotice(sess, sh.st("Could not copy image: ", "无法复制图片：")+err.Error())
+			sh.setChatNotice(sess, sh.T(i18n.KeyShellCouldNotCopyImage)+err.Error())
 			return
 		}
 		pngBytes, encErr := encodeBytesAsPNG(raw)
@@ -1108,9 +1108,16 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 	if srcTitle == "" {
 		srcTitle = sh.tr.T(i18n.KeyChatTitle)
 	}
-	forkSuffix := sh.st(" (Fork)", "（分支）")
+	forkSuffix := sh.T(i18n.KeyShellFork)
 	forkTitle := srcTitle
-	if !strings.HasSuffix(forkTitle, " (Fork)") && !strings.HasSuffix(forkTitle, "（分支）") {
+	hasForkSuffix := false
+	for _, loc := range i18n.SupportedLocales() {
+		if suf := i18n.T(loc, i18n.KeyShellFork); suf != "" && strings.HasSuffix(forkTitle, suf) {
+			hasForkSuffix = true
+			break
+		}
+	}
+	if !hasForkSuffix {
 		forkTitle += forkSuffix
 	}
 	var srcTabID string
@@ -1191,7 +1198,7 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		}
 	}
 
-	notice := chatui.NewMessageRow("", "", chatui.RoleSystem, sh.st("Forked from ", "分支自 ")+srcTitle, false)
+	notice := chatui.NewMessageRow("", "", chatui.RoleSystem, sh.T(i18n.KeyShellForkedFrom)+srcTitle, false)
 	notice.NoticeKind = "forked"
 	if srcTabID != "" {
 		notice.OnNoticeClick = func() {

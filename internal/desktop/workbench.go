@@ -619,8 +619,8 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					).Children(func() {
 						sh.leftPaneSegTab(
 							tokens,
-							"Sidebar "+sh.st("Workspace", "工作区"),
-							sh.st("Workspace", "工作区"),
+							"Sidebar "+sh.T(i18n.KeyShellWorkspace2),
+							sh.T(i18n.KeyShellWorkspace2),
 							icons.Project,
 							LeftWorkspace,
 						)
@@ -774,7 +774,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 			s.Padding(10, 10, 8, 10),
 			s.NoShrink(true),
 		).Children(func() {
-			ui.ButtonBase().Label(sh.st("Search workspace", "搜索工作区")).OnClick(func() {
+			ui.ButtonBase().Label(sh.T(i18n.KeyShellSearchWorkspace)).OnClick(func() {
 				sh.OpenCommandPalette()
 			}).Style(
 				s.Width(s.Fill),
@@ -793,7 +793,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 					icons.Render(icons.Search, 15)
 				})
-				ui.Text(sh.st("Search...", "搜索")).Style(
+				ui.Text(sh.T(i18n.KeyShellSearch)).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),

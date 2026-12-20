@@ -966,15 +966,18 @@ func (sh *Shell) Settings() config.Settings {
 
 func (sh *Shell) Translator() *i18n.Translator { return sh.tr }
 
-func (sh *Shell) st(en, zh string) string {
-	if sh.tr != nil && sh.tr.Locale() == config.LocaleZhCN {
-		return zh
+func (sh *Shell) T(key i18n.Key) string {
+	if sh.tr != nil {
+		return sh.tr.T(key)
 	}
-	return en
+	return i18n.T(i18n.LocaleEN, key)
 }
 
-func (sh *Shell) stf(en, zh string, args ...any) string {
-	return fmt.Sprintf(sh.st(en, zh), args...)
+func (sh *Shell) Tf(key i18n.Key, args ...any) string {
+	if sh.tr != nil {
+		return sh.tr.Tf(key, args...)
+	}
+	return i18n.Tf(i18n.LocaleEN, key, args...)
 }
 
 func (sh *Shell) Tokens() kit.Tokens {
@@ -1764,7 +1767,7 @@ func (sh *Shell) renderConfirmCloseDialog(tokens kit.Tokens) {
 	p := tokens.Palette
 
 	ui.DialogBase(sh.confirmCloseOpen, func(backdrop, panel ui.Element) {
-		kit.StyleDialog(tokens, backdrop, panel, sh.st("Confirm close", "确认关闭"), 380)
+		kit.StyleDialog(tokens, backdrop, panel, sh.T(i18n.KeyShellConfirmClose), 380)
 		closeDlg := func() {
 			sh.confirmCloseOpen.Set(false)
 			sh.postUI(sh.focusActiveTerminal)
@@ -1772,29 +1775,26 @@ func (sh *Shell) renderConfirmCloseDialog(tokens kit.Tokens) {
 		kit.DialogHeader(
 			tokens,
 			icons.Warning,
-			sh.st("Close NeoWarp?", "确认关闭 NeoWarp？"),
-			sh.st("Close dialog", "关闭对话框"),
+			sh.T(i18n.KeyShellCloseNeowarp),
+			sh.T(i18n.KeyShellCloseDialog),
 			closeDlg,
 		)
-		ui.Text(sh.st(
-			"Active terminal sessions in this window will be closed.",
-			"当前窗口中正在运行的终端会话将被关闭。",
-		)).Style(
+		ui.Text(sh.T(i18n.KeyShellActiveTerminalSessionsInThis)).Style(
 			kit.ApplyUIFont(tokens.UIFont),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 		kit.DialogFooter(tokens, nil, func() {
 			kit.Button(kit.ButtonProps{
 				Tokens:  tokens,
-				Text:    sh.st("Cancel", "取消"),
-				Label:   sh.st("Cancel", "取消"),
+				Text:    sh.T(i18n.KeyCommonCancel),
+				Label:   sh.T(i18n.KeyCommonCancel),
 				Variant: kit.ButtonGhost,
 				OnClick: closeDlg,
 			})
 			kit.Button(kit.ButtonProps{
 				Tokens:  tokens,
-				Text:    sh.st("Close", "关闭"),
-				Label:   sh.st("Close Window", "确认关闭"),
+				Text:    sh.T(i18n.KeyCommonClose),
+				Label:   sh.T(i18n.KeyShellCloseWindow),
 				Variant: kit.ButtonDanger,
 				OnClick: func() {
 					sh.confirmCloseOpen.Set(false)
@@ -2581,7 +2581,7 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 		},
 		{
 			ID:       config.ActionSettings,
-			Title:    sh.st("Open Settings", "打开设置"),
+			Title:    sh.T(i18n.KeyShellOpenSettings),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "settings preferences appearance theme font input 设置 偏好",
 			Shortcut: sh.shortcutFor(config.ActionSettings),
@@ -2622,25 +2622,25 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 		},
 		{
 			ID:       "ade.views",
-			Title:    sh.st("ADE: Declarative Views", "ADE: 声明式视图"),
+			Title:    sh.T(i18n.KeyShellAdeDeclarativeViews),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
 			Keywords: "ade declarative views chart plugin 视图 插件",
 		},
 		{
 			ID:       "ade.approvals",
-			Title:    sh.st("ADE: Approvals Panel", "ADE: 审批面板"),
+			Title:    sh.T(i18n.KeyShellAdeApprovalsPanel),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
 			Keywords: "ade approvals policy l2 l3 审批",
 		},
 		{
 			ID:       "ade.research",
-			Title:    sh.st("ADE: Vibe Research Workbench", "ADE: 科研实验台"),
+			Title:    sh.T(i18n.KeyShellAdeVibeResearchWorkbench),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
 			Keywords: "ade research experiments chart kpi 科研 实验",
 		},
 		{
 			ID:       "ade.deactivate_optional",
-			Title:    sh.st("ADE: Deactivate Optional Modules", "ADE: 停用全部可选模块"),
+			Title:    sh.T(i18n.KeyShellAdeDeactivateOptionalModules),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "ade deactivate baseline terminal zero overhead 停用",
 		},
@@ -2652,44 +2652,44 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 		},
 		{
 			ID:       "theme.campbell",
-			Title:    sh.st("Theme: Windows Terminal Campbell", "主题：Windows Terminal Campbell"),
+			Title:    sh.T(i18n.KeyShellThemeWindowsTerminalCampbell),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "theme dark campbell default 主题 深色",
 		},
 		{
 			ID:       "theme.dark",
-			Title:    sh.st("Theme: Dark", "主题：深色 (Dark)"),
+			Title:    sh.T(i18n.KeyShellThemeDark),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "theme dark 主题 深色",
 		},
 		{
 			ID:       "theme.light",
-			Title:    sh.st("Theme: Light", "主题：浅色 (Light)"),
+			Title:    sh.T(i18n.KeyShellThemeLight),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "theme light 主题 浅色",
 		},
 		{
 			ID:       "locale.en",
-			Title:    sh.st("Language: English (en)", "语言：English (en)"),
+			Title:    sh.T(i18n.KeyShellLanguageEnglishEn),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "locale language english 语言 英文",
 		},
 		{
 			ID:       "locale.zh-CN",
-			Title:    sh.st("Language: 简体中文 (zh-CN)", "语言：简体中文 (zh-CN)"),
+			Title:    sh.T(i18n.KeyShellLanguageZhCn),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
 			Keywords: "locale language chinese zh 语言 中文",
 		},
 		{
 			ID:       "project.new_workspace",
-			Title:    sh.st("New Workspace", "新建工作区"),
+			Title:    sh.T(i18n.KeyCommonNewWorkspace),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryProjects),
 			Keywords: "workspace worktree project new create 工作区 项目",
 			Shortcut: "Ctrl+Shift+N",
 		},
 		{
 			ID:       "project.add",
-			Title:    sh.st("Add Project", "添加项目"),
+			Title:    sh.T(i18n.KeyProjectsNewProject),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryProjects),
 			Keywords: "project repo folder clone add 项目 仓库",
 		},
@@ -2709,7 +2709,7 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			items = append(items, kit.CommandItem{
 				ID:       "jump.workspace:" + ws.ProjectID + ":" + ws.ID,
 				Title:    pName + " / " + wsLabel,
-				Subtitle: sh.st("Workspace", "工作区") + " · " + ws.EnvID,
+				Subtitle: sh.T(i18n.KeyShellWorkspace2) + " · " + ws.EnvID,
 				Keywords: strings.Join([]string{pName, ws.Branch, ws.DisplayName, ws.Path, ws.EnvID}, " "),
 			})
 			for _, cs := range ws.ChatSessions {

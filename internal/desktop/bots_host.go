@@ -10,6 +10,7 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -272,7 +273,7 @@ func (a *shellBotActions) OpenChat(botID, chatID string) {
 }
 
 func (a *shellBotActions) OpenGroup(botID, groupID string) {
-	a.sh.OpenBotChatTab(botID, "group-"+groupID, a.sh.st("Group ", "群组 ")+groupID, true)
+	a.sh.OpenBotChatTab(botID, "group-"+groupID, a.sh.T(i18n.KeyShellGroup)+groupID, true)
 	a.BotActions.OpenGroup(botID, groupID)
 }
 

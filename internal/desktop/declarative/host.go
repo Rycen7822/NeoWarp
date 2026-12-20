@@ -6,6 +6,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -77,7 +78,7 @@ func renderHostHeader(ctrl *ViewController, props HostViewProps) {
 			if env.ViewID != "" {
 				title = env.ViewID
 			} else {
-				title = t.L("Declarative View", "声明式视图")
+				title = t.T(i18n.KeyDeclarativeDeclarativeView)
 			}
 		}
 
@@ -168,10 +169,10 @@ func renderDegradedBanner(ctrl *ViewController) {
 			)
 
 			if fb.CanRetry {
-				renderActionButton(t, t.L("Retry", "重试"), "Retry view", false, ctrl.TriggerRetry)
+				renderActionButton(t, t.T(i18n.KeyCommonRetry), "Retry view", false, ctrl.TriggerRetry)
 			}
 			if fb.CanForceStop {
-				renderButton(t, t.L("Force Stop", "强制停止"), "Force stop plugin", buttonDanger, ctrl.TriggerForceStop)
+				renderButton(t, t.T(i18n.KeyDeclarativeForceStop), "Force stop plugin", buttonDanger, ctrl.TriggerForceStop)
 			}
 		})
 	})
@@ -190,22 +191,18 @@ func renderDraftConflictBanner(ctrl *ViewController) {
 		renderHostBanner(t, false, "Local draft conflict banner", p.Surface1, p.StatusWarning, func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
-				Text:   t.L("Draft Protected", "草稿已保护"),
+				Text:   t.T(i18n.KeyDeclarativeDraftProtected),
 				Tone:   kit.BadgeWarning,
 			})
-			msg := t.Lf(
-				"Remote update r%d deferred to protect local draft",
-				"已暂缓远程更新 r%d 以保护本地草稿",
-				pending.Patch.Revision,
-			)
+			msg := t.Tf(i18n.KeyDeclarativeRemoteUpdateRDDeferred, pending.Patch.Revision)
 			ui.Text(msg).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Grow(1),
 				s.MinWidth(0),
 			)
-			renderActionButton(t, t.L("Keep Local", "保留本地"), "Keep local draft", false, ctrl.KeepLocalDraft)
-			renderActionButton(t, t.L("Apply Remote", "应用远程"), "Apply remote update", true, func() {
+			renderActionButton(t, t.T(i18n.KeyDeclarativeKeepLocal), "Keep local draft", false, ctrl.KeepLocalDraft)
+			renderActionButton(t, t.T(i18n.KeyDeclarativeApplyRemote), "Apply remote update", true, func() {
 				_ = ctrl.AcceptPendingRemoteUpdate()
 			})
 		})
@@ -256,8 +253,8 @@ func renderHostBody(ctrl *ViewController, reg *Registry) {
 					kit.EmptyState(kit.EmptyStateProps{
 						Tokens:      t,
 						Icon:        icons.Project,
-						Title:       t.L("No active view", "当前无活动视图"),
-						Description: t.L("Waiting for a plugin or agent to open a declarative view.", "等待插件或智能体打开声明式视图。"),
+						Title:       t.T(i18n.KeyDeclarativeNoActiveView),
+						Description: t.T(i18n.KeyDeclarativeWaitingForAPluginOr),
 						Centered:    true,
 					})
 				})
@@ -279,13 +276,13 @@ func renderHostBody(ctrl *ViewController, reg *Registry) {
 func localizedDegradedReason(t kit.Tokens, reason string) string {
 	switch reason {
 	case "":
-		return t.L("Showing frozen last known valid snapshot", "正在显示最后一次已知的有效冻结快照")
+		return t.T(i18n.KeyDeclarativeShowingFrozenLastKnownValid)
 	case "Plugin view timed out; showing last known valid snapshot":
-		return t.L(reason, "插件视图已超时；正在显示最后一次已知的有效快照")
+		return t.T(i18n.KeyDeclarativeTimedOutReason)
 	case "Plugin process crashed; showing last known valid snapshot":
-		return t.L(reason, "插件进程已崩溃；正在显示最后一次已知的有效快照")
+		return t.T(i18n.KeyDeclarativeCrashedReason)
 	case "Plugin view degraded; showing last known valid snapshot":
-		return t.L(reason, "插件视图已降级；正在显示最后一次已知的有效快照")
+		return t.T(i18n.KeyDeclarativeDegradedReason)
 	default:
 		return reason
 	}
@@ -294,13 +291,13 @@ func localizedDegradedReason(t kit.Tokens, reason string) string {
 func statusDisplayLabel(t kit.Tokens, status viewsv1.ViewStatus) string {
 	switch status {
 	case viewsv1.StatusTimedOut:
-		return t.L("Timed Out", "已超时")
+		return t.T(i18n.KeyDeclarativeTimedOut)
 	case viewsv1.StatusCrashed:
-		return t.L("Crashed", "已崩溃")
+		return t.T(i18n.KeyDeclarativeCrashed)
 	case viewsv1.StatusDegraded:
-		return t.L("Degraded", "已降级")
+		return t.T(i18n.KeyDeclarativeDegraded)
 	default:
-		return t.L("Ready", "就绪")
+		return t.T(i18n.KeyDeclarativeReady)
 	}
 }
 

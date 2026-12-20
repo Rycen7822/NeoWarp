@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -130,13 +131,13 @@ func (r *Registry) Kinds() []viewsv1.ViewKind {
 func (r *Registry) Render(rc RenderContext) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	if r == nil {
-		return renderMissingNotice(rc.Tokens, t.L("No declarative renderer registry configured", "未配置声明式视图渲染器注册表"))
+		return renderMissingNotice(rc.Tokens, t.T(i18n.KeyDeclarativeNoDeclarativeRendererRegistryConfigured))
 	}
 	ren, ok := r.Lookup(rc.Envelope.Kind)
 	if !ok {
 		return renderMissingNotice(
 			rc.Tokens,
-			t.Lf("No native renderer registered for view kind %q", "未为视图类型 %q 注册原生渲染器", rc.Envelope.Kind),
+			t.Tf(i18n.KeyDeclarativeNoNativeRendererRegisteredFor, rc.Envelope.Kind),
 		)
 	}
 	return ren.Render(rc)

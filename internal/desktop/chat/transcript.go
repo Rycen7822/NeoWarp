@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -308,7 +309,7 @@ func renderTopLoaderOverlay(
 				rct := resolveChatTokens(t, state.FontScale.Get())
 				if showLoading.Get() {
 					renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
-					ui.Text(t.L("Loading earlier messages\u2026", "正在加载更早的消息\u2026")).Style(
+					ui.Text(t.T(i18n.KeyChatLoadingEarlierMessages)).Style(
 						rct.sansStyle(rct.CaptionSize, s.Regular),
 						s.TextColor(ct.MutedInk),
 					)
@@ -336,7 +337,7 @@ func renderTopLoaderOverlay(
 					)
 					retryBtn.OnClick(onManualLoad)
 					retryBtn.Children(func() {
-						ui.Text(t.L("Retry", "重试")).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
+						ui.Text(t.T(i18n.KeyCommonRetry)).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 					return
 				}
@@ -356,7 +357,7 @@ func renderTopLoaderOverlay(
 					)
 					manualBtn.OnClick(onManualLoad)
 					manualBtn.Children(func() {
-						ui.Text(t.L("Load earlier messages", "加载更早的消息")).Style(rct.sansStyle(rct.CaptionSize, s.Regular), s.NoWrap(true))
+						ui.Text(t.T(i18n.KeyChatLoadEarlierMessages)).Style(rct.sansStyle(rct.CaptionSize, s.Regular), s.NoWrap(true))
 					})
 				}
 			})
@@ -373,7 +374,7 @@ func renderUnreadMarker(t kit.Tokens, state *SessionState) {
 		s.Padding(12, 0, 4, 0),
 	).Children(func() {
 		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(ct.UnreadInk.Alpha(0.35)))
-		ui.Text(t.L("NEW", "新消息")).Style(
+		ui.Text(t.T(i18n.KeyChatNew)).Style(
 			s.Dynamic(func() s.Attr {
 				rct := resolveChatTokens(t, state.FontScale.Get())
 				return rct.sansStyle(rct.MicroSize, s.Semibold)
@@ -482,7 +483,7 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 			return s.Bottom(bottom)
 		}),
 	).Children(func() {
-		jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Tooltip(ct.Tokens.L("Jump to latest", "跳至最新消息")).KeepFocus().Style(
+		jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Tooltip(ct.Tokens.T(i18n.KeyChatJumpToLatest)).KeepFocus().Style(
 			s.Size(32),
 			s.Radius(ChatRadiusMD),
 			s.Align(s.Center),
@@ -537,7 +538,7 @@ func renderChatEmptyState(
 					heading = strings.TrimSpace(state.Title.Get())
 				}
 				if heading == "" {
-					heading = t.L("New Chat", "新对话")
+					heading = t.T(i18n.KeyChatNewChat)
 				}
 				errTxt := strings.TrimSpace(state.ModelsError.Get())
 				hasErr := errTxt != ""
@@ -578,14 +579,14 @@ func renderChatEmptyState(
 					)
 					modelLbl := strings.TrimSpace(state.ModelLabel.Get())
 					if modelLbl == "" || strings.EqualFold(modelLbl, "Default") {
-						modelLbl = t.L("Default", "默认")
+						modelLbl = t.T(i18n.KeyCommonDefault)
 					}
 					sub := AgentDisplayName(curAgent) + " \u00b7 " + modelLbl
 					subColor := ct.MutedInk
 					if state.ModelsLoading.Get() {
-						sub = t.Lf("Loading %s models...", "正在加载 %s 模型...", AgentDisplayName(curAgent))
+						sub = t.Tf(i18n.KeyChatLoadingSModels, AgentDisplayName(curAgent))
 					} else if hasErr {
-						sub = t.Lf("%s CLI not found on PATH", "PATH 中未找到 %s CLI", AgentDisplayName(curAgent))
+						sub = t.Tf(i18n.KeyChatSCliNotFoundOn, AgentDisplayName(curAgent))
 						subColor = ct.ErrorInk
 					}
 					ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
@@ -619,12 +620,12 @@ func renderChatEmptyState(
 					switchBtn.OnClick(func() { openModelPicker(state, actions) })
 					switchBtn.Children(func() {
 						icons.Render(icons.Swap, 14)
-						ui.Text(t.L("Switch CLI or model", "切换 CLI 或模型")).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
+						ui.Text(t.T(i18n.KeyChatSwitchCliOrModel)).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 				}
 			})
 
-			ui.Text(t.L("Enter to send \u00b7 @ files \u00b7 / commands", "Enter 发送 \u00b7 @ 引用文件 \u00b7 / 输入命令")).Style(
+			ui.Text(t.T(i18n.KeyChatEnterToSendFilesCommands)).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
 					return rct.sansStyle(rct.CaptionSize, s.Regular)
@@ -637,24 +638,21 @@ func renderChatEmptyState(
 }
 
 func localizedTopLoadError(t kit.Tokens, msg string) string {
-	if t.IsZH() && msg == "Couldn't load earlier messages." {
-		return "无法加载更早的消息。"
+	if msg == "Couldn't load earlier messages." {
+		return t.T(i18n.KeyChatTopLoadErrEarlier)
 	}
 	return msg
 }
 
+var recoveryStatusKeys = map[string]i18n.Key{
+	"resumable": i18n.KeyChatRecoveryResumable,
+	"failed":    i18n.KeyChatRecoveryFailed,
+	"needs-you": i18n.KeyChatRecoveryNeedsYou,
+}
+
 func localizedRecoveryStatus(t kit.Tokens, status string) string {
-	if !t.IsZH() {
-		return status
+	if key, ok := recoveryStatusKeys[status]; ok {
+		return t.T(key)
 	}
-	switch status {
-	case "resumable":
-		return "可恢复"
-	case "failed":
-		return "失败"
-	case "needs-you":
-		return "待处理"
-	default:
-		return status
-	}
+	return status
 }

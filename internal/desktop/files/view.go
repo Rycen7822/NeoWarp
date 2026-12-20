@@ -8,6 +8,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -47,7 +48,7 @@ func Panel(props PanelProps) ui.Element {
 
 	title := props.Title
 	if title == "" {
-		title = t.L("Files", "文件")
+		title = t.T(i18n.KeyFilesTitle)
 	}
 	rowH := props.RowHeight
 	if rowH <= 0 {
@@ -87,7 +88,7 @@ func Panel(props PanelProps) ui.Element {
 					kit.IconButton(kit.IconButtonProps{
 						Tokens:    t,
 						Label:     "Copy path",
-						Tooltip:   t.L("Copy path", "复制路径"),
+						Tooltip:   t.T(i18n.KeyFilesCopyPath2),
 						HoverBg:   p.ButtonHover,
 						PressedBg: p.ButtonActive,
 						OnClick: func() {
@@ -101,7 +102,7 @@ func Panel(props PanelProps) ui.Element {
 					kit.IconButton(kit.IconButtonProps{
 						Tokens:    t,
 						Label:     "Refresh files",
-						Tooltip:   t.L("Refresh files", "刷新文件"),
+						Tooltip:   t.T(i18n.KeyFilesRefreshFiles),
 						HoverBg:   p.ButtonHover,
 						PressedBg: p.ButtonActive,
 						OnClick: func() {

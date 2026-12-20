@@ -9,6 +9,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -131,11 +132,11 @@ func stepLightboxZoomFactor(state *SessionState, factor float32) float32 {
 
 func lightboxDisplayTitle(t kit.Tokens, img *LightboxImage) string {
 	if img == nil {
-		return t.L("Image preview", "图片预览")
+		return t.T(i18n.KeyChatImagePreview)
 	}
 	if title := strings.TrimSpace(img.Title); title != "" {
-		if title == "Image" && t.IsZH() {
-			return "图片"
+		if title == "Image" {
+			return t.T(i18n.KeyChatImageFallback)
 		}
 		return title
 	}
@@ -145,7 +146,7 @@ func lightboxDisplayTitle(t kit.Tokens, img *LightboxImage) string {
 		}
 		return p
 	}
-	return t.L("Image preview", "图片预览")
+	return t.T(i18n.KeyChatImagePreview)
 }
 
 func lightboxIconButton(
@@ -522,13 +523,13 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 							return
 						}
 						ct := resolveChatTokens(t, state.FontScale.Get())
-						lightboxIconButton(ct, "Previous image", t.L("Previous image", "上一张图片"), func() {
+						lightboxIconButton(ct, "Previous image", t.T(i18n.KeyChatPreviousImage), func() {
 							state.StepLightboxGallery(-1)
 						}, func() {
 							icons.Render(icons.ChevronLeft, 15)
 						}).Disabled(idx <= 0)
 
-						lightboxIconButton(ct, "Next image", t.L("Next image", "下一张图片"), func() {
+						lightboxIconButton(ct, "Next image", t.T(i18n.KeyChatNextImage), func() {
 							state.StepLightboxGallery(1)
 						}, func() {
 							icons.Render(icons.ChevronRight, 15)
@@ -545,19 +546,19 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					})
 				}
 
-				lightboxIconButton(baseCT, "Lightbox zoom out", t.L("Zoom out (-)", "缩小 (-)"), zoomOut, func() {
+				lightboxIconButton(baseCT, "Lightbox zoom out", t.T(i18n.KeyChatZoomOut), zoomOut, func() {
 					icons.Render(icons.Minus, 15)
 				}).Disabled(func() bool {
 					return ClampLightboxZoom(state.LightboxZoom.Get()) <= MinLightboxZoom
 				})
 
-				lightboxIconButton(baseCT, "Lightbox zoom in", t.L("Zoom in (+)", "放大 (+)"), zoomIn, func() {
+				lightboxIconButton(baseCT, "Lightbox zoom in", t.T(i18n.KeyChatZoomIn), zoomIn, func() {
 					icons.Render(icons.Plus, 15)
 				}).Disabled(func() bool {
 					return ClampLightboxZoom(state.LightboxZoom.Get()) >= MaxLightboxZoom
 				})
 
-				lightboxIconButton(baseCT, "Lightbox reset zoom", t.L("Fit to screen (0)", "适应屏幕 (0)"), resetView, func() {
+				lightboxIconButton(baseCT, "Lightbox reset zoom", t.T(i18n.KeyChatFitToScreen0), resetView, func() {
 					icons.Render(icons.Refresh, 15)
 				})
 
@@ -570,7 +571,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					}
 					ct := resolveChatTokens(t, state.FontScale.Get())
 					canCopy := state.OnCopyImage != nil || img.Path != ""
-					lightboxIconButton(ct, "Copy image as PNG", t.L("Copy as PNG", "复制为 PNG"), func() {
+					lightboxIconButton(ct, "Copy image as PNG", t.T(i18n.KeyChatCopyAsPng), func() {
 						if state.OnCopyImage != nil {
 							state.OnCopyImage(*img)
 						} else if img.Path != "" && c != nil {
@@ -597,7 +598,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 						})
 					}, s.When(copied, s.TextColor(ct.SuccessInk))).Disabled(!canCopy)
 
-					lightboxIconButton(ct, "Download image", t.L("Download image", "下载图片"), func() {
+					lightboxIconButton(ct, "Download image", t.T(i18n.KeyChatDownloadImage), func() {
 						if state.OnDownloadImage != nil {
 							state.OnDownloadImage(*img)
 						}
@@ -606,7 +607,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					}).Disabled(state.OnDownloadImage == nil)
 
 					if img.Path != "" && state.OnOpenImageFile != nil {
-						lightboxIconButton(ct, "Open image file", t.L("Open file", "打开文件"), func() {
+						lightboxIconButton(ct, "Open image file", t.T(i18n.KeyCommonOpenFile), func() {
 							state.OnOpenImageFile(img.Path)
 						}, func() {
 							icons.Render(icons.ExternalLink, 15)
@@ -614,7 +615,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					}
 				})
 
-				lightboxIconButton(baseCT, "Close image lightbox", t.L("Close (Esc)", "关闭 (Esc)"), func() {
+				lightboxIconButton(baseCT, "Close image lightbox", t.T(i18n.KeyChatCloseEsc), func() {
 					state.CloseLightbox()
 				}, func() {
 					icons.Render(icons.Close, 15)

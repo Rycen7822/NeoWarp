@@ -13,6 +13,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/termback"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 )
 
@@ -123,7 +124,7 @@ func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcrip
 				if werr == nil || !c.active.Load() || c.sh == nil || c.sess == nil {
 					return
 				}
-				msg := c.sh.st("Transcript unavailable: ", "记录不可用：") + werr.Error()
+				msg := c.sh.T(i18n.KeyShellTranscriptUnavailable) + werr.Error()
 				c.sh.postChatUI(c.sess, func() {
 					if c.active.Load() {
 						c.sess.Notice.Set(msg)
@@ -292,7 +293,7 @@ func (c *paneTermBackController) Send(ctx context.Context, text string) bool {
 			c.sess.Busy.Set(false)
 			c.sess.ActivityLine.Set("")
 			if err != nil && ctrlCtx.Err() == nil {
-				c.sess.Notice.Set(c.sh.st("PTY send failed: ", "终端发送失败：") + err.Error())
+				c.sess.Notice.Set(c.sh.T(i18n.KeyShellPtySendFailed) + err.Error())
 			}
 		})
 	}()

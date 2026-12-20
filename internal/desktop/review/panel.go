@@ -8,6 +8,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/workspace/git"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -135,7 +136,7 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 
 func formatHeaderSummary(state *PanelState, mode ViewMode, count int, repoName string) string {
 	if mode == ViewToolClaimedEdits {
-		return state.tokens.Lf("Tool Edits \u00b7 %d", "工具修改 \u00b7 %d", count)
+		return state.tokens.Tf(i18n.KeyReviewToolEditsD, count)
 	}
 	branch := state.worktree.status.Branch
 	if branch == "" || strings.EqualFold(branch, repoName) {
@@ -166,8 +167,8 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 				Selected: string(mode),
 				Compact:  true,
 				Options: []kit.SegmentedOption{
-					{ID: string(ViewWorktreeTruth), Label: t.L("Changes", "变更"), A11y: "Worktree Truth", Icon: icons.Swap},
-					{ID: string(ViewToolClaimedEdits), Label: t.L("Tool Edits", "工具修改"), A11y: "Tool Claimed Edits"},
+					{ID: string(ViewWorktreeTruth), Label: t.T(i18n.KeyReviewChanges), A11y: "Worktree Truth", Icon: icons.Swap},
+					{ID: string(ViewToolClaimedEdits), Label: t.T(i18n.KeyReviewToolEdits), A11y: "Tool Claimed Edits"},
 				},
 				OnSelect: func(id string) { state.SetViewMode(ViewMode(id)) },
 			})
@@ -187,10 +188,10 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 				s.Gap(4),
 				s.NoShrink(true),
 			).Children(func() {
-				renderCompChip(t, "Compare HEAD", t.L("Compare HEAD", "对比 HEAD"), "HEAD", comp == CompareHead, func() {
+				renderCompChip(t, "Compare HEAD", t.T(i18n.KeyReviewCompareHead), "HEAD", comp == CompareHead, func() {
 					state.SetComparisonMode(CompareHead, baseRef)
 				})
-				renderCompChip(t, "Compare Merge Base", t.L("Compare Merge Base", "对比合并基线"), t.L("vs ", "对比 ")+baseRef, comp == CompareMergeBase, func() {
+				renderCompChip(t, "Compare Merge Base", t.T(i18n.KeyReviewCompareMergeBase), t.T(i18n.KeyReviewVs)+baseRef, comp == CompareMergeBase, func() {
 					state.SetComparisonMode(CompareMergeBase, baseRef)
 				})
 			})
@@ -220,15 +221,15 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 				s.Gap(4),
 				s.NoShrink(true),
 			).Children(func() {
-				renderToolbarIconButton(t, "Refresh changes", t.L("Refresh changes", "刷新变更"), icons.Refresh, false, func() {
+				renderToolbarIconButton(t, "Refresh changes", t.T(i18n.KeyReviewRefreshChanges), icons.Refresh, false, func() {
 					if props.OnRefresh != nil {
 						props.OnRefresh(state.ViewMode())
 					}
 				})
-				renderToolbarIconButton(t, "Toggle word wrap", t.L("Toggle word wrap", "切换自动换行"), icons.WordWrap, wrap, func() {
+				renderToolbarIconButton(t, "Toggle word wrap", t.T(i18n.KeyPreviewToggleWordWrap), icons.WordWrap, wrap, func() {
 					state.ToggleWrapLines()
 				})
-				renderToolbarIconButton(t, "Toggle collapse all", t.L("Toggle collapse all", "全部折叠或展开"), foldIcon, false, func() {
+				renderToolbarIconButton(t, "Toggle collapse all", t.T(i18n.KeyReviewToggleCollapseAll), foldIcon, false, func() {
 					state.ToggleAllActive()
 				})
 			})
@@ -334,15 +335,15 @@ func renderStatusBanner(state *PanelState) {
 
 		if msg := state.activeEmptyMessage(mode); msg != "" {
 			iconName := icons.Check
-			title := t.L("Working tree clean", "工作区无变更")
+			title := t.T(i18n.KeyReviewWorkingTreeClean)
 			hasErr := (mode == ViewToolClaimedEdits && state.toolEdits.errMsg != "") ||
 				(mode == ViewWorktreeTruth && state.worktree.errMsg != "")
 			if hasErr {
 				iconName = icons.Warning
-				title = t.L("Unable to load changes", "无法加载变更")
+				title = t.T(i18n.KeyReviewUnableToLoadChanges)
 			} else if mode == ViewToolClaimedEdits {
 				iconName = icons.Swap
-				title = t.L("No tool edits captured", "未捕获到工具修改")
+				title = t.T(i18n.KeyReviewNoToolEditsCaptured)
 			}
 			ui.Box().Label("Review empty message").Style(
 				s.Width(s.Fill),

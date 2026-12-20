@@ -1,0 +1,584 @@
+package i18n
+
+const (
+	KeySettingsAbout                                    Key = "settings.about"
+	KeySettingsAboutNeowarpAde                          Key = "settings.about_neowarp_ade"
+	KeySettingsAbsolute                                 Key = "settings.absolute"
+	KeySettingsActionPerformedOnBareRight               Key = "settings.action_performed_on_bare_right"
+	KeySettingsActive                                   Key = "settings.active"
+	KeySettingsActiveRulePattern                        Key = "settings.active_rule_pattern"
+	KeySettingsAddAll                                   Key = "settings.add_all"
+	KeySettingsAddRegex                                 Key = "settings.add_regex"
+	KeySettingsAdePlugins                               Key = "settings.ade_plugins"
+	KeySettingsAfterAllTabs                             Key = "settings.after_all_tabs"
+	KeySettingsAfterCurrentTab                          Key = "settings.after_current_tab"
+	KeySettingsAlwaysLocal                              Key = "settings.always_local"
+	KeySettingsAppliedToNewTerminalSessions             Key = "settings.applied_to_new_terminal_sessions"
+	KeySettingsAppliesToMenusSettingsAnd                Key = "settings.applies_to_menus_settings_and"
+	KeySettingsApprovalsPanel                           Key = "settings.approvals_panel"
+	KeySettingsAutoCollapseDiffAboveLines               Key = "settings.auto_collapse_diff_above_lines"
+	KeySettingsAutomaticallyAdjustsLowContrastTerminal  Key = "settings.automatically_adjusts_low_contrast_terminal"
+	KeySettingsAutomaticallyCopyHighlightedTerminalText Key = "settings.automatically_copy_highlighted_terminal_text"
+	KeySettingsAutomaticallySwitchBetweenLightAnd       Key = "settings.automatically_switch_between_light_and"
+	KeySettingsAutomaticallyTrackTheCurrentDirectory    Key = "settings.automatically_track_the_current_directory"
+	KeySettingsBackdropIsNotVisibleAt                   Key = "settings.backdrop_is_not_visible_at"
+	KeySettingsBar                                      Key = "settings.bar"
+	KeySettingsBlinkingCursor                           Key = "settings.blinking_cursor"
+	KeySettingsBlock                                    Key = "settings.block"
+	KeySettingsBold                                     Key = "settings.bold"
+	KeySettingsChangesApplyImmediately                  Key = "settings.changes_apply_immediately"
+	KeySettingsChooseAutomaticNativeGpuAcceleration     Key = "settings.choose_automatic_native_gpu_acceleration"
+	KeySettingsChooseUnifiedInlineDiffOr                Key = "settings.choose_unified_inline_diff_or"
+	KeySettingsClear                                    Key = "settings.clear"
+	KeySettingsClearSearch                              Key = "settings.clear_search"
+	KeySettingsCode                                     Key = "settings.code"
+	KeySettingsCodeEditorLineNumbers                    Key = "settings.code_editor_line_numbers"
+	KeySettingsCollapseFileDiffsExceedingThis           Key = "settings.collapse_file_diffs_exceeding_this"
+	KeySettingsColumns                                  Key = "settings.columns"
+	KeySettingsCommand                                  Key = "settings.command"
+	KeySettingsCompact                                  Key = "settings.compact"
+	KeySettingsConfigureKeyboardShortcuts               Key = "settings.configure_keyboard_shortcuts"
+	KeySettingsConfirmBeforeClosing                     Key = "settings.confirm_before_closing"
+	KeySettingsControlInterfaceAnimationsOrFollow       Key = "settings.control_interface_animations_or_follow"
+	KeySettingsControlWhetherTerminalProgramsMay        Key = "settings.control_whether_terminal_programs_may"
+	KeySettingsControlsLineNumberDisplayIn              Key = "settings.controls_line_number_display_in"
+	KeySettingsControlsMonospaceStrokeWeightIn          Key = "settings.controls_monospace_stroke_weight_in"
+	KeySettingsCopyOnSelect                             Key = "settings.copy_on_select"
+	KeySettingsCopyOrPaste                              Key = "settings.copy_or_paste"
+	KeySettingsCopySelection                            Key = "settings.copy_selection"
+	KeySettingsCopyVersion                              Key = "settings.copy_version"
+	KeySettingsCpuSoftware0GpuVram                      Key = "settings.cpu_software_0_gpu_vram"
+	KeySettingsCurrent0fPxLiveTerminals                 Key = "settings.current_0f_px_live_terminals"
+	KeySettingsCurrentThemeClickToCycle                 Key = "settings.current_theme_click_to_cycle"
+	KeySettingsCursor                                   Key = "settings.cursor"
+	KeySettingsCursorType                               Key = "settings.cursor_type"
+	KeySettingsCustom                                   Key = "settings.custom"
+	KeySettingsCustomDirectory                          Key = "settings.custom_directory"
+	KeySettingsCustomDirectoryPath                      Key = "settings.custom_directory_path"
+	KeySettingsCustomSecretRedaction                    Key = "settings.custom_secret_redaction"
+	KeySettingsCustomShellExecutable                    Key = "settings.custom_shell_executable"
+	KeySettingsCustomThemeFile                          Key = "settings.custom_theme_file"
+	KeySettingsCycle                                    Key = "settings.cycle"
+	KeySettingsDShortcutConflictSDetected               Key = "settings.d_shortcut_conflict_s_detected"
+	KeySettingsDarkTheme                                Key = "settings.dark_theme"
+	KeySettingsDeactivateAllOptional                    Key = "settings.deactivate_all_optional"
+	KeySettingsDeclarativeViews                         Key = "settings.declarative_views"
+	KeySettingsDefault                                  Key = "settings.default"
+	KeySettingsDefaultAuto                              Key = "settings.default_auto"
+	KeySettingsDefaultAutoDetect                        Key = "settings.default_auto_detect"
+	KeySettingsDefaultShellForNewSessions               Key = "settings.default_shell_for_new_sessions"
+	KeySettingsDimInactivePanes                         Key = "settings.dim_inactive_panes"
+	KeySettingsDirect3d11Auto                           Key = "settings.direct3d_11_auto"
+	KeySettingsDirect3d11LowPowerIgpu                   Key = "settings.direct3d_11_low_power_igpu"
+	KeySettingsDirect3d11PrimaryGpu                     Key = "settings.direct3d_11_primary_gpu"
+	KeySettingsDirect3d11WarpSoftware                   Key = "settings.direct3d_11_warp_software"
+	KeySettingsDisplayStatusDotsOnTabs                  Key = "settings.display_status_dots_on_tabs"
+	KeySettingsEGCtrlShiftT                             Key = "settings.e_g_ctrl_shift_t"
+	KeySettingsEditorFiles                              Key = "settings.editor_files"
+	KeySettingsEnableCursorBlinkingByDefault            Key = "settings.enable_cursor_blinking_by_default"
+	KeySettingsEnableFontLigatures                      Key = "settings.enable_font_ligatures"
+	KeySettingsEnableReopeningOfClosedSessions          Key = "settings.enable_reopening_of_closed_sessions"
+	KeySettingsEnforceMinimumContrast                   Key = "settings.enforce_minimum_contrast"
+	KeySettingsExecutablePath                           Key = "settings.executable_path"
+	KeySettingsFeatures                                 Key = "settings.features"
+	KeySettingsFocusFollowsMouse                        Key = "settings.focus_follows_mouse"
+	KeySettingsFocusSplitPanesAutomaticallyWhen         Key = "settings.focus_split_panes_automatically_when"
+	KeySettingsFollowSystem                             Key = "settings.follow_system"
+	KeySettingsFontSizePx                               Key = "settings.font_size_px"
+	KeySettingsFontWeight                               Key = "settings.font_weight"
+	KeySettingsFull                                     Key = "settings.full"
+	KeySettingsFull2                                    Key = "settings.full_2"
+	KeySettingsGitReviewDiffLayout                      Key = "settings.git_review_diff_layout"
+	KeySettingsGraphicsBackend                          Key = "settings.graphics_backend"
+	KeySettingsGraphicsBackendChangesApplyAfter         Key = "settings.graphics_backend_changes_apply_after"
+	KeySettingsGuiFramework                             Key = "settings.gui_framework"
+	KeySettingsHighAaa701                               Key = "settings.high_aaa_7_0_1"
+	KeySettingsHomeDirectory                            Key = "settings.home_directory"
+	KeySettingsIdleZeroBackgroundOverhead               Key = "settings.idle_zero_background_overhead"
+	KeySettingsInitialDirectoryForNewlyOpened           Key = "settings.initial_directory_for_newly_opened"
+	KeySettingsInput                                    Key = "settings.input"
+	KeySettingsInputPosition                            Key = "settings.input_position"
+	KeySettingsInputType                                Key = "settings.input_type"
+	KeySettingsInsertNewTabsAtThe                       Key = "settings.insert_new_tabs_at_the"
+	KeySettingsInterfaceFont                            Key = "settings.interface_font"
+	KeySettingsInterfaceLanguage                        Key = "settings.interface_language"
+	KeySettingsKeysMouse                                Key = "settings.keys_mouse"
+	KeySettingsLanguage2                                Key = "settings.language_2"
+	KeySettingsLeft                                     Key = "settings.left"
+	KeySettingsLicense                                  Key = "settings.license"
+	KeySettingsLightTheme                               Key = "settings.light_theme"
+	KeySettingsLineHeight                               Key = "settings.line_height"
+	KeySettingsLinesScrolledByMouseWheel                Key = "settings.lines_scrolled_by_mouse_wheel"
+	KeySettingsLoadANeowarpJsonOr                       Key = "settings.load_a_neowarp_json_or"
+	KeySettingsLocalOnlyTelemetry                       Key = "settings.local_only_telemetry"
+	KeySettingsMedium                                   Key = "settings.medium"
+	KeySettingsMemoryLimitPerTerminalUp                 Key = "settings.memory_limit_per_terminal_up"
+	KeySettingsMiddleClickToPaste                       Key = "settings.middle_click_to_paste"
+	KeySettingsMitThirdPartyAttributionsHack            Key = "settings.mit_third_party_attributions_hack"
+	KeySettingsMotion                                   Key = "settings.motion"
+	KeySettingsMultiplierAppliedToTerminalAnd           Key = "settings.multiplier_applied_to_terminal_and"
+	KeySettingsN0CollapseAll                            Key = "settings.0_collapse_all"
+	KeySettingsN0PxNone                                 Key = "settings.0_px_none"
+	KeySettingsN12PxComfortable                         Key = "settings.12_px_comfortable"
+	KeySettingsN16PxSpacious                            Key = "settings.16_px_spacious"
+	KeySettingsN4PxCompact                              Key = "settings.4_px_compact"
+	KeySettingsN6PxDefault                              Key = "settings.6_px_default"
+	KeySettingsNeowarpAdeNeverUploadsTelemetry          Key = "settings.neowarp_ade_never_uploads_telemetry"
+	KeySettingsNeowarpSource                            Key = "settings.neowarp_source"
+	KeySettingsNever                                    Key = "settings.never"
+	KeySettingsNewTabPlacement                          Key = "settings.new_tab_placement"
+	KeySettingsNoMatchingFonts                          Key = "settings.no_matching_fonts"
+	KeySettingsNoMatchingSettings                       Key = "settings.no_matching_settings"
+	KeySettingsNoMatchingShortcuts                      Key = "settings.no_matching_shortcuts"
+	KeySettingsNoMaterial                               Key = "settings.no_material"
+	KeySettingsNormal                                   Key = "settings.normal"
+	KeySettingsOff                                      Key = "settings.off"
+	KeySettingsOnDemandAdeModules                       Key = "settings.on_demand_ade_modules"
+	KeySettingsOpen10kRowComparisonTable                Key = "settings.open_10k_row_comparison_table"
+	KeySettingsOpenApprovals                            Key = "settings.open_approvals"
+	KeySettingsOpenFilesSidebarItemsWith                Key = "settings.open_files_sidebar_items_with"
+	KeySettingsOpenL2L3GovernanceWorktree               Key = "settings.open_l2_l3_governance_worktree"
+	KeySettingsOpenNativeZeroWebviewPlugin              Key = "settings.open_native_zero_webview_plugin"
+	KeySettingsOpenNewWindowsWithCustom                 Key = "settings.open_new_windows_with_custom"
+	KeySettingsOpenResearch                             Key = "settings.open_research"
+	KeySettingsOpenSettingsFile                         Key = "settings.open_settings_file"
+	KeySettingsOpenTheContextMenu                       Key = "settings.open_the_context_menu"
+	KeySettingsOpenViews                                Key = "settings.open_views"
+	KeySettingsOptionAltKeyIsMeta                       Key = "settings.option_alt_key_is_meta"
+	KeySettingsOverrideSavedWindowBoundsWith            Key = "settings.override_saved_window_bounds_with"
+	KeySettingsPanes                                    Key = "settings.panes"
+	KeySettingsPasteClipboardContentsOnMiddle           Key = "settings.paste_clipboard_contents_on_middle"
+	KeySettingsPasteFromTheClipboard                    Key = "settings.paste_from_the_clipboard"
+	KeySettingsPathToYamlJsonTheme                      Key = "settings.path_to_yaml_json_theme"
+	KeySettingsPinToTheBottomWarp                       Key = "settings.pin_to_the_bottom_warp"
+	KeySettingsPinToTheTopReverse                       Key = "settings.pin_to_the_top_reverse"
+	KeySettingsPlaceTheTabCloseIcon                     Key = "settings.place_the_tab_close_icon"
+	KeySettingsPlaceTheWarpInputDock                    Key = "settings.place_the_warp_input_dock"
+	KeySettingsPreferIntegratedLowPowerGpu              Key = "settings.prefer_integrated_low_power_gpu"
+	KeySettingsPreferTheIntegratedLowPower              Key = "settings.prefer_the_integrated_low_power"
+	KeySettingsPreviousSessionSDirectory                Key = "settings.previous_session_s_directory"
+	KeySettingsPrivacy                                  Key = "settings.privacy"
+	KeySettingsPrivacyGovernance                        Key = "settings.privacy_governance"
+	KeySettingsQuicklyAddCommonApiKey                   Key = "settings.quickly_add_common_api_key"
+	KeySettingsReadAndWrite                             Key = "settings.read_and_write"
+	KeySettingsRecommendedPatterns                      Key = "settings.recommended_patterns"
+	KeySettingsReduced                                  Key = "settings.reduced"
+	KeySettingsRegexPatternEGMy                         Key = "settings.regex_pattern_e_g_my"
+	KeySettingsRelative                                 Key = "settings.relative"
+	KeySettingsRememberRecentlyClosedTabsSo             Key = "settings.remember_recently_closed_tabs_so"
+	KeySettingsRenderProgrammingLigaturesSuchAs         Key = "settings.render_programming_ligatures_such_as"
+	KeySettingsReopenTabsFromYourPrevious               Key = "settings.reopen_tabs_from_your_previous"
+	KeySettingsResetAll                                 Key = "settings.reset_all"
+	KeySettingsResetToDefault                           Key = "settings.reset_to_default"
+	KeySettingsRestoreTabsOnStartup                     Key = "settings.restore_tabs_on_startup"
+	KeySettingsRight                                    Key = "settings.right"
+	KeySettingsRightClickAction                         Key = "settings.right_click_action"
+	KeySettingsRows                                     Key = "settings.rows"
+	KeySettingsRuleName                                 Key = "settings.rule_name"
+	KeySettingsRuntimeOverheadStatus                    Key = "settings.runtime_overhead_status"
+	KeySettingsSDOptionalProcessesD                     Key = "settings.s_d_optional_processes_d"
+	KeySettingsScalesDiscreteMouseWheelScrolling        Key = "settings.scales_discrete_mouse_wheel_scrolling"
+	KeySettingsScalesTheEntireInterfaceLayout           Key = "settings.scales_the_entire_interface_layout"
+	KeySettingsScrollbackBudgetPerTerminal              Key = "settings.scrollback_budget_per_terminal"
+	KeySettingsScrubCredentialsTokensAndCustom          Key = "settings.scrub_credentials_tokens_and_custom"
+	KeySettingsSearchAndPickFromAll                     Key = "settings.search_and_pick_from_all"
+	KeySettingsSearchByNameOrBy                         Key = "settings.search_by_name_or_by"
+	KeySettingsSearchSettings                           Key = "settings.search_settings"
+	KeySettingsSecretRedaction                          Key = "settings.secret_redaction"
+	KeySettingsSelectTheStartupShellFor                 Key = "settings.select_the_startup_shell_for"
+	KeySettingsSemibold                                 Key = "settings.semibold"
+	KeySettingsSendEscMetaPrefixFor                     Key = "settings.send_esc_meta_prefix_for"
+	KeySettingsSession                                  Key = "settings.session"
+	KeySettingsShellIntegration                         Key = "settings.shell_integration"
+	KeySettingsShowASubtleStatusLine                    Key = "settings.show_a_subtle_status_line"
+	KeySettingsShowProcessExitMessage                   Key = "settings.show_process_exit_message"
+	KeySettingsShowTabIndicators                        Key = "settings.show_tab_indicators"
+	KeySettingsSoftWrapLongDiffLines                    Key = "settings.soft_wrap_long_diff_lines"
+	KeySettingsSoftWrapLongLinesIn                      Key = "settings.soft_wrap_long_lines_in"
+	KeySettingsSourceCode                               Key = "settings.source_code"
+	KeySettingsSplit                                    Key = "settings.split"
+	KeySettingsStandardAa451                            Key = "settings.standard_aa_4_5_1"
+	KeySettingsSyncWithOs                               Key = "settings.sync_with_os"
+	KeySettingsSystem                                   Key = "settings.system"
+	KeySettingsSystemDefault                            Key = "settings.system_default"
+	KeySettingsTabCloseButtonPosition                   Key = "settings.tab_close_button_position"
+	KeySettingsTabsPadding                              Key = "settings.tabs_padding"
+	KeySettingsTemplateRegex                            Key = "settings.template_regex"
+	KeySettingsTerminal                                 Key = "settings.terminal"
+	KeySettingsTerminalClipboardAccess                  Key = "settings.terminal_clipboard_access"
+	KeySettingsTerminalFont                             Key = "settings.terminal_font"
+	KeySettingsTerminalPadding                          Key = "settings.terminal_padding"
+	KeySettingsText                                     Key = "settings.text"
+	KeySettingsTheme2                                   Key = "settings.theme_2"
+	KeySettingsThemes                                   Key = "settings.themes"
+	KeySettingsThisShortcutConflictsWithAnother         Key = "settings.this_shortcut_conflicts_with_another"
+	KeySettingsTranslucent                              Key = "settings.translucent"
+	KeySettingsTrySearchingByCommandName                Key = "settings.try_searching_by_command_name"
+	KeySettingsUnbound                                  Key = "settings.unbound"
+	KeySettingsUnderline                                Key = "settings.underline"
+	KeySettingsUndoHistoryDepth                         Key = "settings.undo_history_depth"
+	KeySettingsUnified                                  Key = "settings.unified"
+	KeySettingsVersion                                  Key = "settings.version"
+	KeySettingsVibeResearchWorkbench                    Key = "settings.vibe_research_workbench"
+	KeySettingsViewAllAvailableSystemFonts              Key = "settings.view_all_available_system_fonts"
+	KeySettingsViewportPaddingAroundEachTerminal        Key = "settings.viewport_padding_around_each_terminal"
+	KeySettingsVisuallyDimUnfocusedSplitPanes           Key = "settings.visually_dim_unfocused_split_panes"
+	KeySettingsWarpBottomPromptAndEditor                Key = "settings.warp_bottom_prompt_and_editor"
+	KeySettingsWhenOffClickingAFile                     Key = "settings.when_off_clicking_a_file"
+	KeySettingsWide                                     Key = "settings.wide"
+	KeySettingsWindow                                   Key = "settings.window"
+	KeySettingsWindowBackdrop                           Key = "settings.window_backdrop"
+	KeySettingsWindowOpacity                            Key = "settings.window_opacity"
+	KeySettingsWindowTranslucencyActiveViaOs            Key = "settings.window_translucency_active_via_os"
+	KeySettingsWindowsUsesNativeDirect3d11              Key = "settings.windows_uses_native_direct3d_11"
+	KeySettingsWordWrapInCodePreview                    Key = "settings.word_wrap_in_code_preview"
+	KeySettingsWordWrapInGitReview                      Key = "settings.word_wrap_in_git_review"
+	KeySettingsWorkingDirectoryForNewSessions           Key = "settings.working_directory_for_new_sessions"
+	KeySettingsWriteOnly                                Key = "settings.write_only"
+	KeySettingsZeroWebviewNativeArchitecture            Key = "settings.zero_webview_native_architecture"
+	KeySettingsZoom                                     Key = "settings.zoom"
+
+	KeySettingsKbClosePane       Key = "settings.kb_close_pane"
+	KeySettingsKbCloseTab        Key = "settings.kb_close_tab"
+	KeySettingsKbCommandPalette  Key = "settings.kb_command_palette"
+	KeySettingsKbFindInTerminal  Key = "settings.kb_find_in_terminal"
+	KeySettingsKbNewTab          Key = "settings.kb_new_tab"
+	KeySettingsKbNextTab         Key = "settings.kb_next_tab"
+	KeySettingsKbOpenSettings    Key = "settings.kb_open_settings"
+	KeySettingsKbPrevTab         Key = "settings.kb_prev_tab"
+	KeySettingsKbReopenClosedTab Key = "settings.kb_reopen_closed_tab"
+	KeySettingsKbSplitDown       Key = "settings.kb_split_down"
+	KeySettingsKbSplitRight      Key = "settings.kb_split_right"
+	KeySettingsKbToggleRichInput Key = "settings.kb_toggle_rich_input"
+	KeySettingsNavAdePlugins     Key = "settings.nav_ade_plugins"
+	KeySettingsNavCode           Key = "settings.nav_code"
+	KeySettingsNavEditor         Key = "settings.nav_editor"
+	KeySettingsNavFeatures       Key = "settings.nav_features"
+	KeySettingsNavKeyboardShort  Key = "settings.nav_keyboard_shortcuts"
+	KeySettingsNavPrivacy        Key = "settings.nav_privacy"
+)
+
+func init() {
+	registerDomain(map[Key]msg{
+		KeySettingsAbout:           {en: "About", zh: "关于"},
+		KeySettingsAboutNeowarpAde: {en: "About NeoWarp ADE", zh: "关于 NeoWarp ADE"},
+		KeySettingsAbsolute:        {en: "Absolute", zh: "绝对行号"},
+		KeySettingsActionPerformedOnBareRight: {
+			en: "Action performed on bare right-click in terminal (Shift+right-click opens menu).",
+			zh: "终端内直接右键执行的动作（Shift+右键仍可打开菜单）。",
+		},
+		KeySettingsActive:            {en: "Active", zh: "运行中"},
+		KeySettingsActiveRulePattern: {en: "Active rule & pattern", zh: "已启用规则与正则"},
+		KeySettingsAddAll:            {en: "Add all", zh: "全部添加"},
+		KeySettingsAddRegex:          {en: "Add regex", zh: "添加规则"},
+		KeySettingsAdePlugins:        {en: "ADE & Plugins", zh: "ADE 与插件"},
+		KeySettingsAfterAllTabs:      {en: "After all tabs", zh: "所有标签之后"},
+		KeySettingsAfterCurrentTab:   {en: "After current tab", zh: "当前标签之后"},
+		KeySettingsAlwaysLocal:       {en: "Always local", zh: "始终本地"},
+		KeySettingsAppliedToNewTerminalSessions: {
+			en: "Applied to new terminal sessions (programs may still override via DECSCUSR).",
+			zh: "应用于新建终端会话（全屏程序仍可通过控制序列切换）。",
+		},
+		KeySettingsAppliesToMenusSettingsAnd: {
+			en: "Applies to menus, settings, and sidebars independently of terminal font.",
+			zh: "独立于终端字体，应用于菜单、设置与侧边栏（支持输入搜索本机全部字体）。",
+		},
+		KeySettingsApprovalsPanel:             {en: "Approvals Panel", zh: "审批面板"},
+		KeySettingsAutoCollapseDiffAboveLines: {en: "Auto-collapse diff above (lines)", zh: "超过行数自动折叠 Diff"},
+		KeySettingsAutomaticallyAdjustsLowContrastTerminal: {
+			en: "Automatically adjusts low-contrast terminal text against background (WCAG).",
+			zh: "按 WCAG 对比度自动提亮或压暗低对比度终端文字。",
+		},
+		KeySettingsAutomaticallyCopyHighlightedTerminalText: {
+			en: "Automatically copy highlighted terminal text to the system clipboard.",
+			zh: "高亮选中终端文本时自动复制到系统剪贴板。",
+		},
+		KeySettingsAutomaticallySwitchBetweenLightAnd: {
+			en: "Automatically switch between light and dark themes when your system does.",
+			zh: "随系统明暗模式自动切换主题。",
+		},
+		KeySettingsAutomaticallyTrackTheCurrentDirectory: {
+			en: "Automatically track the current directory and command blocks.",
+			zh: "自动同步当前工作目录与命令块边界。",
+		},
+		KeySettingsBackdropIsNotVisibleAt:  {en: "Backdrop is not visible at opacity 100%", zh: "100% 不透明度下材质不可见"},
+		KeySettingsBar:                     {en: "Bar", zh: "竖线"},
+		KeySettingsBlinkingCursor:          {en: "Blinking cursor", zh: "光标闪烁"},
+		KeySettingsBlock:                   {en: "Block", zh: "方块"},
+		KeySettingsBold:                    {en: "Bold", zh: "粗体"},
+		KeySettingsChangesApplyImmediately: {en: "Changes apply immediately.", zh: "修改后立即生效。"},
+		KeySettingsChooseAutomaticNativeGpuAcceleration: {
+			en: "Choose automatic native GPU acceleration or CPU software rendering (0 GPU VRAM).",
+			zh: "选择系统原生 GPU 加速，或切换为纯 CPU 软渲染（0 显存占用）。",
+		},
+		KeySettingsChooseUnifiedInlineDiffOr: {en: "Choose unified inline diff or side-by-side split diff.", zh: "选择行内统一视图或左右分栏差异视图。"},
+		KeySettingsClear:                     {en: "Clear", zh: "解绑"},
+		KeySettingsClearSearch:               {en: "Clear search", zh: "清除搜索"},
+		KeySettingsCode:                      {en: "Code", zh: "代码"},
+		KeySettingsCodeEditorLineNumbers:     {en: "Code editor line numbers", zh: "代码编辑器行号"},
+		KeySettingsCollapseFileDiffsExceedingThis: {
+			en: "Collapse file diffs exceeding this line count (0 collapses every file).",
+			zh: "超过该行数的文件变更默认折叠（0 表示全部折叠）。",
+		},
+		KeySettingsColumns:                            {en: "Columns", zh: "初始列数"},
+		KeySettingsCommand:                            {en: "Command", zh: "命令"},
+		KeySettingsCompact:                            {en: "Compact", zh: "标准"},
+		KeySettingsConfigureKeyboardShortcuts:         {en: "Configure keyboard shortcuts", zh: "配置快捷键"},
+		KeySettingsConfirmBeforeClosing:               {en: "Confirm before closing", zh: "关闭前确认"},
+		KeySettingsControlInterfaceAnimationsOrFollow: {en: "Control interface animations or follow the OS setting.", zh: "控制界面动效，或默认跟随系统设置。"},
+		KeySettingsControlWhetherTerminalProgramsMay: {
+			en: "Control whether terminal programs may read or write the system clipboard.",
+			zh: "控制终端程序是否可读写系统剪贴板。",
+		},
+		KeySettingsControlsLineNumberDisplayIn:      {en: "Controls line number display in the built-in file preview.", zh: "控制内置代码预览区的行号显示模式。"},
+		KeySettingsControlsMonospaceStrokeWeightIn:  {en: "Controls monospace stroke weight in terminals.", zh: "调整终端等宽字体粗细。"},
+		KeySettingsCopyOnSelect:                     {en: "Copy on select", zh: "选中即复制"},
+		KeySettingsCopyOrPaste:                      {en: "Copy or paste", zh: "有选中则复制，否则粘贴"},
+		KeySettingsCopySelection:                    {en: "Copy selection", zh: "复制选中内容"},
+		KeySettingsCopyVersion:                      {en: "Copy version", zh: "复制版本号"},
+		KeySettingsCpuSoftware0GpuVram:              {en: "CPU Software (0 GPU VRAM)", zh: "纯 CPU 软渲染（0 显存）"},
+		KeySettingsCurrent0fPxLiveTerminals:         {en: "Current: %.0f px (live terminals & previews).", zh: "当前：%.0f px（实时作用于终端与代码预览）。"},
+		KeySettingsCurrentThemeClickToCycle:         {en: "Current theme · Click to cycle", zh: "当前主题 · 点击切换"},
+		KeySettingsCursor:                           {en: "Cursor", zh: "光标"},
+		KeySettingsCursorType:                       {en: "Cursor type", zh: "光标样式"},
+		KeySettingsCustom:                           {en: "Custom", zh: "自定义"},
+		KeySettingsCustomDirectory:                  {en: "Custom directory", zh: "自定义目录"},
+		KeySettingsCustomDirectoryPath:              {en: "Custom directory path", zh: "自定义目录路径"},
+		KeySettingsCustomSecretRedaction:            {en: "Custom secret redaction", zh: "自定义脱敏正则"},
+		KeySettingsCustomShellExecutable:            {en: "Custom shell executable", zh: "自定义 Shell 路径"},
+		KeySettingsCustomThemeFile:                  {en: "Custom theme file", zh: "自定义主题文件"},
+		KeySettingsCycle:                            {en: "Cycle", zh: "切换"},
+		KeySettingsDShortcutConflictSDetected:       {en: "%d shortcut conflict(s) detected.", zh: "检测到 %d 处快捷键冲突。"},
+		KeySettingsDarkTheme:                        {en: "Dark theme", zh: "深色模式主题"},
+		KeySettingsDeactivateAllOptional:            {en: "Deactivate All Optional", zh: "停用全部可选模块"},
+		KeySettingsDeclarativeViews:                 {en: "Declarative Views", zh: "声明式视图"},
+		KeySettingsDefault:                          {en: "default", zh: "默认"},
+		KeySettingsDefaultAuto:                      {en: "Default (Auto)", zh: "默认（自动）"},
+		KeySettingsDefaultAutoDetect:                {en: "Default (auto-detect)", zh: "默认（自动检测）"},
+		KeySettingsDefaultShellForNewSessions:       {en: "Default shell for new sessions", zh: "新建会话默认 Shell"},
+		KeySettingsDimInactivePanes:                 {en: "Dim inactive panes", zh: "暗化非活动窗格"},
+		KeySettingsDirect3d11Auto:                   {en: "Direct3D 11 (Auto)", zh: "Direct3D 11（自动）"},
+		KeySettingsDirect3d11LowPowerIgpu:           {en: "Direct3D 11 (Low-Power / iGPU)", zh: "Direct3D 11（低功耗 / 核显优先）"},
+		KeySettingsDirect3d11PrimaryGpu:             {en: "Direct3D 11 (Primary GPU)", zh: "Direct3D 11（主显示器 GPU）"},
+		KeySettingsDirect3d11WarpSoftware:           {en: "Direct3D 11 (WARP Software)", zh: "Direct3D 11（WARP 软光栅）"},
+		KeySettingsDisplayStatusDotsOnTabs:          {en: "Display status dots on tabs when activity is pending.", zh: "在标签上显示运行/活动状态圆点。"},
+		KeySettingsEGCtrlShiftT:                     {en: "e.g. Ctrl+Shift+T", zh: "例如 Ctrl+Shift+T"},
+		KeySettingsEditorFiles:                      {en: "Editor & Files", zh: "编辑器与文件"},
+		KeySettingsEnableCursorBlinkingByDefault:    {en: "Enable cursor blinking by default in new sessions.", zh: "新建终端会话默认启用光标闪烁。"},
+		KeySettingsEnableFontLigatures:              {en: "Enable font ligatures", zh: "启用终端字体连字"},
+		KeySettingsEnableReopeningOfClosedSessions:  {en: "Enable reopening of closed sessions", zh: "允许重新打开已关闭标签页"},
+		KeySettingsEnforceMinimumContrast:           {en: "Enforce minimum contrast", zh: "强制最小对比度"},
+		KeySettingsExecutablePath:                   {en: "Executable path", zh: "可执行文件路径"},
+		KeySettingsFeatures:                         {en: "Features", zh: "功能"},
+		KeySettingsFocusFollowsMouse:                {en: "Focus follows mouse", zh: "焦点跟随鼠标"},
+		KeySettingsFocusSplitPanesAutomaticallyWhen: {en: "Focus split panes automatically when hovering over them.", zh: "鼠标悬停到分屏窗格上时自动切换焦点。"},
+		KeySettingsFollowSystem:                     {en: "Follow system", zh: "跟随系统"},
+		KeySettingsFontSizePx:                       {en: "Font size (px)", zh: "终端字号 (px)"},
+		KeySettingsFontWeight:                       {en: "Font weight", zh: "终端字重"},
+		KeySettingsFull:                             {en: "Full", zh: "全宽"},
+		KeySettingsFull2:                            {en: "Full", zh: "完整"},
+		KeySettingsGitReviewDiffLayout:              {en: "Git Review diff layout", zh: "Git 审查视图布局"},
+		KeySettingsGraphicsBackend:                  {en: "Graphics backend", zh: "图形后端"},
+		KeySettingsGraphicsBackendChangesApplyAfter: {en: "Graphics backend changes apply after restarting NeoWarp.", zh: "图形后端修改将在重启 NeoWarp 后生效。"},
+		KeySettingsGuiFramework:                     {en: "GUI Framework", zh: "图形框架"},
+		KeySettingsHighAaa701:                       {en: "High (AAA 7.0:1)", zh: "高对比度（AAA 7.0:1）"},
+		KeySettingsHomeDirectory:                    {en: "Home directory", zh: "用户主目录"},
+		KeySettingsIdleZeroBackgroundOverhead:       {en: "Idle (zero background overhead)", zh: "空闲（零后台开销）"},
+		KeySettingsInitialDirectoryForNewlyOpened:   {en: "Initial directory for newly opened tabs.", zh: "新建标签页的初始工作目录策略。"},
+		KeySettingsInput:                            {en: "Input", zh: "输入"},
+		KeySettingsInputPosition:                    {en: "Input position", zh: "输入框位置"},
+		KeySettingsInputType:                        {en: "Input type", zh: "输入模式"},
+		KeySettingsInsertNewTabsAtThe:               {en: "Insert new tabs at the end or immediately after the active tab.", zh: "新建标签页插入到末尾或当前标签右侧。"},
+		KeySettingsInterfaceFont:                    {en: "Interface font", zh: "界面字体"},
+		KeySettingsInterfaceLanguage:                {en: "Interface language", zh: "界面语言"},
+		KeySettingsKeysMouse:                        {en: "Keys & Mouse", zh: "按键与鼠标"},
+		KeySettingsLanguage2:                        {en: "Language", zh: "语言"},
+		KeySettingsLeft:                             {en: "Left", zh: "左侧"},
+		KeySettingsLicense:                          {en: "License", zh: "开源许可"},
+		KeySettingsLightTheme:                       {en: "Light theme", zh: "浅色模式主题"},
+		KeySettingsLineHeight:                       {en: "Line height", zh: "行高"},
+		KeySettingsLinesScrolledByMouseWheel:        {en: "Lines scrolled by mouse wheel", zh: "鼠标滚轮单次滚动行数"},
+		KeySettingsLoadANeowarpJsonOr:               {en: "Load a NeoWarp JSON or YAML solid-color theme file.", zh: "加载 NeoWarp JSON 或 YAML 纯色主题文件。"},
+		KeySettingsLocalOnlyTelemetry:               {en: "Local-only telemetry", zh: "仅本地运行（零遥测）"},
+		KeySettingsMedium:                           {en: "Medium", zh: "中等"},
+		KeySettingsMemoryLimitPerTerminalUp: {
+			en: "Memory limit per terminal (up to 256 MiB shared across all panes).",
+			zh: "单个终端的回滚内存上限（所有窗格共享 256 MiB 上限）。",
+		},
+		KeySettingsMiddleClickToPaste: {en: "Middle-click to paste", zh: "中键粘贴"},
+		KeySettingsMitThirdPartyAttributionsHack: {
+			en: "MIT third-party attributions (Hack, ConPTY, Ghostty VT).",
+			zh: "含 MIT 第三方许可归属（Hack、ConPTY、Ghostty VT）。",
+		},
+		KeySettingsMotion:                         {en: "Motion", zh: "界面动效"},
+		KeySettingsMultiplierAppliedToTerminalAnd: {en: "Multiplier applied to terminal and input line spacing.", zh: "终端与命令输入框的行高倍率。"},
+		KeySettingsN0CollapseAll:                  {en: "0 (Collapse all)", zh: "0（全部折叠）"},
+		KeySettingsN0PxNone:                       {en: "0 px (None)", zh: "0 px（无边距）"},
+		KeySettingsN12PxComfortable:               {en: "12 px (Comfortable)", zh: "12 px（宽松）"},
+		KeySettingsN16PxSpacious:                  {en: "16 px (Spacious)", zh: "16 px（加宽）"},
+		KeySettingsN4PxCompact:                    {en: "4 px (Compact)", zh: "4 px（紧凑）"},
+		KeySettingsN6PxDefault:                    {en: "6 px (Default)", zh: "6 px（默认）"},
+		KeySettingsNeowarpAdeNeverUploadsTelemetry: {
+			en: "NeoWarp ADE never uploads telemetry or shell history; crash reports stay local.",
+			zh: "NeoWarp ADE 永不上传遥测数据或命令历史，崩溃报告仅保存在本地。",
+		},
+		KeySettingsNeowarpSource:                  {en: "NeoWarp source", zh: "打开仓库"},
+		KeySettingsNever:                          {en: "Never", zh: "关闭"},
+		KeySettingsNewTabPlacement:                {en: "New tab placement", zh: "新建标签页位置"},
+		KeySettingsNoMatchingFonts:                {en: "No matching fonts", zh: "无匹配字体"},
+		KeySettingsNoMatchingSettings:             {en: "No matching settings", zh: "无匹配设置"},
+		KeySettingsNoMatchingShortcuts:            {en: "No matching shortcuts", zh: "无匹配快捷键"},
+		KeySettingsNoMaterial:                     {en: "No material", zh: "无材质"},
+		KeySettingsNormal:                         {en: "Normal", zh: "常规"},
+		KeySettingsOff:                            {en: "Off", zh: "隐藏"},
+		KeySettingsOnDemandAdeModules:             {en: "On-Demand ADE Modules", zh: "按需 ADE 模块"},
+		KeySettingsOpen10kRowComparisonTable:      {en: "Open 10k-row comparison table, native charts & provenance.", zh: "打开万行实验对比表、原生图表与溯源面板。"},
+		KeySettingsOpenApprovals:                  {en: "Open Approvals", zh: "打开审批"},
+		KeySettingsOpenFilesSidebarItemsWith:      {en: "Open Files sidebar items with system default app", zh: "使用系统默认程序打开侧边栏文件"},
+		KeySettingsOpenL2L3GovernanceWorktree:     {en: "Open L2/L3 governance & worktree approval queue.", zh: "打开 L2/L3 治理与工作树变更审批队列。"},
+		KeySettingsOpenNativeZeroWebviewPlugin:    {en: "Open native zero-WebView plugin view surface.", zh: "打开零 WebView 原生插件视图面板。"},
+		KeySettingsOpenNewWindowsWithCustom:       {en: "Open new windows with custom size", zh: "使用自定义尺寸打开新窗口"},
+		KeySettingsOpenResearch:                   {en: "Open Research", zh: "打开实验台"},
+		KeySettingsOpenSettingsFile:               {en: "Open settings file", zh: "打开配置文件"},
+		KeySettingsOpenTheContextMenu:             {en: "Open the context menu", zh: "打开右键菜单"},
+		KeySettingsOpenViews:                      {en: "Open Views", zh: "打开视图"},
+		KeySettingsOptionAltKeyIsMeta:             {en: "Option / Alt key is Meta", zh: "将 Option / Alt 键作为 Meta"},
+		KeySettingsOverrideSavedWindowBoundsWith:  {en: "Override saved window bounds with fixed character grid dimensions.", zh: "以固定终端行列数代替上次窗口尺寸。"},
+		KeySettingsPanes:                          {en: "Panes", zh: "窗格"},
+		KeySettingsPasteClipboardContentsOnMiddle: {en: "Paste clipboard contents on middle mouse button click.", zh: "点击鼠标中键时从剪贴板粘贴内容。"},
+		KeySettingsPasteFromTheClipboard:          {en: "Paste from the clipboard", zh: "从剪贴板粘贴"},
+		KeySettingsPathToYamlJsonTheme:            {en: "Path to .yaml / .json theme", zh: ".yaml / .json 主题路径"},
+		KeySettingsPinToTheBottomWarp:             {en: "Pin to the bottom (Warp mode)", zh: "固定在底部（Warp 模式）"},
+		KeySettingsPinToTheTopReverse:             {en: "Pin to the top (Reverse mode)", zh: "固定在顶部（反向模式）"},
+		KeySettingsPlaceTheTabCloseIcon:           {en: "Place the tab close icon on the right or left edge.", zh: "将标签关闭按钮放在右侧或左侧。"},
+		KeySettingsPlaceTheWarpInputDock:          {en: "Place the Warp input dock at the bottom or top of each pane.", zh: "将 Warp 输入框固定在终端窗格底部或顶部。"},
+		KeySettingsPreferIntegratedLowPowerGpu:    {en: "Prefer integrated (low-power) GPU", zh: "优先使用核显（低功耗 GPU）"},
+		KeySettingsPreferTheIntegratedLowPower: {
+			en: "Prefer the integrated low-power GPU on multi-GPU systems to save power.",
+			zh: "双显卡设备上优先选用低功耗核显以降低功耗。",
+		},
+		KeySettingsPreviousSessionSDirectory:    {en: "Previous session's directory", zh: "沿用上次会话目录"},
+		KeySettingsPrivacy:                      {en: "Privacy", zh: "隐私"},
+		KeySettingsPrivacyGovernance:            {en: "Privacy & Governance", zh: "隐私与安全治理"},
+		KeySettingsQuicklyAddCommonApiKey:       {en: "Quickly add common API key and private key patterns.", zh: "一键添加常见 API Key 与私钥脱敏规则。"},
+		KeySettingsReadAndWrite:                 {en: "Read and write", zh: "允许读写"},
+		KeySettingsRecommendedPatterns:          {en: "Recommended patterns", zh: "推荐脱敏规则"},
+		KeySettingsReduced:                      {en: "Reduced", zh: "减弱"},
+		KeySettingsRegexPatternEGMy:             {en: "Regex pattern (e.g. MY_SECRET_[0-9]+)", zh: "正则表达式（例如 MY_SECRET_[0-9]+）"},
+		KeySettingsRelative:                     {en: "Relative", zh: "相对行号"},
+		KeySettingsRememberRecentlyClosedTabsSo: {en: "Remember recently closed tabs so they can be reopened.", zh: "记住最近关闭的标签页，以便随时重新打开。"},
+		KeySettingsRenderProgrammingLigaturesSuchAs: {
+			en: "Render programming ligatures such as -> and != (disable for fastest ASCII terminal output).",
+			zh: "启用 ->、!= 等编程连字；关闭时纯 ASCII 终端输出走零分配直查快路径。",
+		},
+		KeySettingsReopenTabsFromYourPrevious: {en: "Reopen tabs from your previous session when launching NeoWarp.", zh: "启动时自动恢复上次会话保存的标签页布局。"},
+		KeySettingsResetAll:                   {en: "Reset all", zh: "全部重置"},
+		KeySettingsResetToDefault:             {en: "Reset to default", zh: "恢复默认"},
+		KeySettingsRestoreTabsOnStartup:       {en: "Restore tabs on startup", zh: "启动时恢复上次标签页"},
+		KeySettingsRight:                      {en: "Right", zh: "右侧"},
+		KeySettingsRightClickAction:           {en: "Right-click action", zh: "右键动作"},
+		KeySettingsRows:                       {en: "Rows", zh: "初始行数"},
+		KeySettingsRuleName:                   {en: "Rule name", zh: "规则名称"},
+		KeySettingsRuntimeOverheadStatus:      {en: "Runtime overhead status", zh: "运行时开销状态"},
+		KeySettingsSDOptionalProcessesD:       {en: "%s · %d optional processes · %d active runtimes", zh: "%s · %d 个可选进程 · %d 个活跃运行实例"},
+		KeySettingsScalesDiscreteMouseWheelScrolling: {
+			en: "Scales discrete mouse-wheel scrolling speed across live terminals.",
+			zh: "实时调整终端鼠标滚轮单格滚动倍率。",
+		},
+		KeySettingsScalesTheEntireInterfaceLayout: {
+			en: "Scales the entire interface (layout, buttons, icons, and text) across all windows.",
+			zh: "等比缩放整个界面（页面布局、按钮、图标与文字），默认 100%。",
+		},
+		KeySettingsScrollbackBudgetPerTerminal: {en: "Scrollback budget per terminal", zh: "单终端回滚缓冲上限"},
+		KeySettingsScrubCredentialsTokensAndCustom: {
+			en: "Scrub credentials, tokens, and custom regex rules from diagnostics and crash reports.",
+			zh: "在诊断日志与崩溃报告中自动脱敏凭据、令牌及自定义正则匹配项。",
+		},
+		KeySettingsSearchAndPickFromAll:     {en: "Search and pick from all installed monospace or system fonts.", zh: "支持从本机已安装的全部等宽字体或系统字体中搜索选择。"},
+		KeySettingsSearchByNameOrBy:         {en: "Search by name or by keys (ex. \"ctrl d\")", zh: "按命令名或按键搜索（例如 \"ctrl d\"）"},
+		KeySettingsSearchSettings:           {en: "Search settings...", zh: "搜索设置..."},
+		KeySettingsSecretRedaction:          {en: "Secret redaction", zh: "敏感信息自动脱敏"},
+		KeySettingsSelectTheStartupShellFor: {en: "Select the startup shell for new local terminal tabs.", zh: "选择新建本地标签页时启动的默认 Shell。"},
+		KeySettingsSemibold:                 {en: "SemiBold", zh: "半粗"},
+		KeySettingsSendEscMetaPrefixFor: {
+			en: "Send Esc/Meta prefix for Option/Alt combinations in terminal apps.",
+			zh: "在终端应用中将 Option/Alt 组合键发送为 Meta 前缀。",
+		},
+		KeySettingsSession:          {en: "Session", zh: "会话"},
+		KeySettingsShellIntegration: {en: "Shell integration", zh: "Shell 集成"},
+		KeySettingsShowASubtleStatusLine: {
+			en: "Show a subtle status line when a foreground shell process exits.",
+			zh: "前台 Shell 进程退出时在终端末尾显示退出状态行。",
+		},
+		KeySettingsShowProcessExitMessage:            {en: "Show process exit message", zh: "显示进程退出提示"},
+		KeySettingsShowTabIndicators:                 {en: "Show tab indicators", zh: "显示标签状态指示"},
+		KeySettingsSoftWrapLongDiffLines:             {en: "Soft-wrap long diff lines in the Git Review panel.", zh: "在 Git 审查面板中默认启用差异行自动换行。"},
+		KeySettingsSoftWrapLongLinesIn:               {en: "Soft-wrap long lines in the right-hand code preview pane.", zh: "在右侧代码预览面板中默认启用长行自动换行。"},
+		KeySettingsSourceCode:                        {en: "Source code", zh: "源码仓库"},
+		KeySettingsSplit:                             {en: "Split", zh: "左右分栏"},
+		KeySettingsStandardAa451:                     {en: "Standard (AA 4.5:1)", zh: "标准（AA 4.5:1）"},
+		KeySettingsSyncWithOs:                        {en: "Sync with OS", zh: "跟随系统外观"},
+		KeySettingsSystem:                            {en: "System", zh: "系统与渲染"},
+		KeySettingsSystemDefault:                     {en: "System default", zh: "系统默认"},
+		KeySettingsTabCloseButtonPosition:            {en: "Tab close button position", zh: "标签关闭按钮位置"},
+		KeySettingsTabsPadding:                       {en: "Tabs & Padding", zh: "标签页与内边距"},
+		KeySettingsTemplateRegex:                     {en: "Template & regex", zh: "模板与正则"},
+		KeySettingsTerminal:                          {en: "Terminal", zh: "终端行为"},
+		KeySettingsTerminalClipboardAccess:           {en: "Terminal clipboard access", zh: "终端剪贴板访问权限"},
+		KeySettingsTerminalFont:                      {en: "Terminal font", zh: "终端等宽字体"},
+		KeySettingsTerminalPadding:                   {en: "Terminal padding", zh: "终端内边距"},
+		KeySettingsText:                              {en: "Text", zh: "文本与字体"},
+		KeySettingsTheme2:                            {en: "Theme", zh: "主题预设"},
+		KeySettingsThemes:                            {en: "Themes", zh: "主题"},
+		KeySettingsThisShortcutConflictsWithAnother:  {en: "This shortcut conflicts with another keybind", zh: "该快捷键与其他快捷键冲突"},
+		KeySettingsTranslucent:                       {en: "Translucent", zh: "半透明"},
+		KeySettingsTrySearchingByCommandName:         {en: "Try searching by command name or key combination.", zh: "尝试按命令名称或按键组合搜索。"},
+		KeySettingsUnbound:                           {en: "Unbound", zh: "未绑定"},
+		KeySettingsUnderline:                         {en: "Underline", zh: "下划线"},
+		KeySettingsUndoHistoryDepth:                  {en: "Undo history depth", zh: "可恢复标签数量上限"},
+		KeySettingsUnified:                           {en: "Unified", zh: "统一视图"},
+		KeySettingsVersion:                           {en: "Version ", zh: "版本 "},
+		KeySettingsVibeResearchWorkbench:             {en: "Vibe Research Workbench", zh: "科研实验台"},
+		KeySettingsViewAllAvailableSystemFonts:       {en: "View all available system fonts", zh: "显示所有系统字体"},
+		KeySettingsViewportPaddingAroundEachTerminal: {en: "Viewport padding around each terminal grid.", zh: "终端画面四周的内边距（DIPs）。"},
+		KeySettingsVisuallyDimUnfocusedSplitPanes:    {en: "Visually dim unfocused split panes.", zh: "在多窗格分屏时视觉暗化非活动窗格。"},
+		KeySettingsWarpBottomPromptAndEditor: {
+			en: "Warp bottom prompt and editor dock, or classic inline Shell (PS1).",
+			zh: "Warp 底部提示与输入框，或传统行内 Shell (PS1) 模式。",
+		},
+		KeySettingsWhenOffClickingAFile:          {en: "When off, clicking a file opens it in the built-in preview pane.", zh: "关闭时，点击侧边栏文件会在内置预览面板中打开。"},
+		KeySettingsWide:                          {en: "Wide", zh: "宽版"},
+		KeySettingsWindow:                        {en: "Window", zh: "窗口"},
+		KeySettingsWindowBackdrop:                {en: "Window backdrop", zh: "窗口材质"},
+		KeySettingsWindowOpacity:                 {en: "Window Opacity", zh: "窗口不透明度"},
+		KeySettingsWindowTranslucencyActiveViaOs: {en: "Window translucency active via OS layered alpha.", zh: "已通过系统窗口透明度启用半透明显示。"},
+		KeySettingsWindowsUsesNativeDirect3d11: {
+			en: "Windows uses native Direct3D 11 by default; CPU software saves ~65 MiB RAM and avoids idle GPU wakeups.",
+			zh: "Windows 默认采用原生 Direct3D 11；纯 CPU 软渲染可省约 65 MiB 内存并实现零空闲显卡唤醒。",
+		},
+		KeySettingsWordWrapInCodePreview:          {en: "Word wrap in code preview", zh: "代码预览默认自动换行"},
+		KeySettingsWordWrapInGitReview:            {en: "Word wrap in Git Review", zh: "Git 审查默认自动换行"},
+		KeySettingsWorkingDirectoryForNewSessions: {en: "Working directory for new sessions", zh: "新建会话工作目录"},
+		KeySettingsWriteOnly:                      {en: "Write only", zh: "仅写入"},
+		KeySettingsZeroWebviewNativeArchitecture:  {en: "Zero-WebView native architecture", zh: "零 WebView 原生架构"},
+		KeySettingsZoom:                           {en: "Zoom", zh: "页面缩放"},
+		KeySettingsKbClosePane:                    {en: "Close pane", zh: "关闭窗格"},
+		KeySettingsKbCloseTab:                     {en: "Close tab", zh: "关闭标签页"},
+		KeySettingsKbCommandPalette:               {en: "Command palette", zh: "命令面板"},
+		KeySettingsKbFindInTerminal:               {en: "Find in terminal", zh: "在终端中查找"},
+		KeySettingsKbNewTab:                       {en: "New tab", zh: "新建标签页"},
+		KeySettingsKbNextTab:                      {en: "Next tab", zh: "下一个标签页"},
+		KeySettingsKbOpenSettings:                 {en: "Open settings", zh: "打开设置"},
+		KeySettingsKbPrevTab:                      {en: "Previous tab", zh: "上一个标签页"},
+		KeySettingsKbReopenClosedTab:              {en: "Reopen closed tab", zh: "重新打开已关闭标签页"},
+		KeySettingsKbSplitDown:                    {en: "Split down", zh: "向下分屏"},
+		KeySettingsKbSplitRight:                   {en: "Split right", zh: "向右分屏"},
+		KeySettingsKbToggleRichInput:              {en: "Toggle rich input", zh: "切换富文本输入"},
+		KeySettingsNavAdePlugins:                  {en: "ADE & Plugins", zh: "ADE 与插件"},
+		KeySettingsNavCode:                        {en: "Code", zh: "代码"},
+		KeySettingsNavEditor:                      {en: "Editor", zh: "编辑器与审查"},
+		KeySettingsNavFeatures:                    {en: "Features", zh: "功能"},
+		KeySettingsNavKeyboardShort:               {en: "Keyboard shortcuts", zh: "快捷键"},
+		KeySettingsNavPrivacy:                     {en: "Privacy", zh: "隐私"},
+	})
+}

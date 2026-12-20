@@ -8,6 +8,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -601,7 +602,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Text(t.L("Provenance & Literature Navigator", "溯源与文献导航")).Style(
+			ui.Text(t.T(i18n.KeyResearchProvenanceLiteratureNavigator)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -621,7 +622,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 		}
 
 		if sel == nil {
-			ui.Text(t.L("Select a research question, hypothesis, run, or conclusion.", "选择研究问题、假设、实验运行或结论。")).Style(
+			ui.Text(t.T(i18n.KeyResearchSelectAResearchQuestionHypothesis)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -637,7 +638,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			ui.Column().Style(s.MinWidth(150), s.Grow(1), s.Gap(3)).Children(func() {
-				kit.MicroLabel(t, t.L("Selected Node", "当前节点"))
+				kit.MicroLabel(t, t.T(i18n.KeyResearchSelectedNode))
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					kit.Badge(kit.BadgeProps{
 						Tokens: t,
@@ -653,7 +654,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			})
 			if sel.Detail != "" {
 				ui.Column().Style(s.MinWidth(150), s.Grow(1), s.Gap(3)).Children(func() {
-					kit.MicroLabel(t, t.L("Summary", "摘要"))
+					kit.MicroLabel(t, t.T(i18n.KeyResearchSummary))
 					ui.Text(sel.Detail).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -663,8 +664,8 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			}
 		})
 
-		renderLinkStrip(state, t, t.L("Upstream Lineage", "上游谱系"), sel.Upstream)
-		renderLinkStrip(state, t, t.L("Downstream Links", "下游关联"), sel.Downstream)
+		renderLinkStrip(state, t, t.T(i18n.KeyResearchUpstreamLineage), sel.Upstream)
+		renderLinkStrip(state, t, t.T(i18n.KeyResearchDownstreamLinks), sel.Downstream)
 
 		if len(sel.HypothesisChain) > 0 {
 			ui.Column().Label("Hypothesis Lineage").Style(
@@ -676,7 +677,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				s.BorderWidth(sep),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(t, t.L("Hypothesis Ancestry (Frozen Criteria)", "假设谱系（冻结验收标准）"))
+				kit.MicroLabel(t, t.T(i18n.KeyResearchHypothesisAncestryFrozenCriteria))
 				for i, hyp := range sel.HypothesisChain {
 					h := hyp
 					topBorder := float32(0)
@@ -685,7 +686,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 						topBorder = sep
 						topPad = 6
 					}
-					criteriaText := t.Lf("%d frozen criteria", "%d 项冻结标准", len(h.AcceptanceCriteria))
+					criteriaText := t.Tf(i18n.KeyResearchDFrozenCriteria, len(h.AcceptanceCriteria))
 					ui.Row().Style(
 						s.Width(s.Fill),
 						s.Align(s.Center),
@@ -728,7 +729,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				s.BorderWidth(sep),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(t, t.L("Bidirectional Evidence & Literature", "双向证据与文献"))
+				kit.MicroLabel(t, t.T(i18n.KeyResearchBidirectionalEvidenceLiterature))
 				for _, e := range sel.OutgoingEvidence {
 					relTag := fmt.Sprintf("-> [%s]", e.Link.Relation)
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -841,11 +842,11 @@ func renderProvenanceSubpanel(
 func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 	p := t.Palette
 	title := model.Title
-	if t.IsZH() && title == "Experimental Observations (Empirical Facts)" {
-		title = "实验观察（实证事实）"
+	if title == "Experimental Observations (Empirical Facts)" {
+		title = t.T(i18n.KeyResearchObsTitle)
 	}
 	renderProvenanceSubpanel(
-		t, "ExperimentalObservation Panel", t.L("EMPIRICAL FACT", "实证事实"), title, kit.BadgeSuccess,
+		t, "ExperimentalObservation Panel", t.T(i18n.KeyResearchEmpiricalFact), title, kit.BadgeSuccess,
 		func() {
 			for _, obs := range model.Observations {
 				meta := fmt.Sprintf("[%s | %s | run=%s]", obs.ID, obs.SourceKind, obs.RunID)
@@ -869,11 +870,11 @@ func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 func renderInterpretationPanel(t kit.Tokens, model InterpretationPanelModel) {
 	p := t.Palette
 	title := model.Title
-	if t.IsZH() && title == "Model Interpretations (Reasoning & Claims)" {
-		title = "模型解读（推理与论断）"
+	if title == "Model Interpretations (Reasoning & Claims)" {
+		title = t.T(i18n.KeyResearchInterpTitle)
 	}
 	renderProvenanceSubpanel(
-		t, "ModelInterpretation Panel", t.L("MODEL INTERPRETATION", "模型解读"), title, kit.BadgeAccent,
+		t, "ModelInterpretation Panel", t.T(i18n.KeyResearchModelInterpretation), title, kit.BadgeAccent,
 		func() {
 			for _, interp := range model.Interpretations {
 				meta := fmt.Sprintf("[%s | %s | conf=%.0f%%]", interp.ID, interp.Author, interp.Confidence*100)

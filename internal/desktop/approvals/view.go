@@ -2,11 +2,11 @@ package approvals
 
 import (
 	"cmp"
-	"fmt"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -45,11 +45,11 @@ func Panel(props Props) ui.Element {
 	unbind := state.BindContext(ui.Current())
 	ui.OnCleanup(unbind)
 
-	title := cmp.Or(props.Title, t.L("Approvals", "审批"))
-	approveLabel := cmp.Or(props.ApproveLabel, t.L("Approve", "批准"))
-	denyLabel := cmp.Or(props.DenyLabel, t.L("Deny", "拒绝"))
-	revokeLabel := cmp.Or(props.RevokeLabel, t.L("Revoke", "撤销授权"))
-	emptyMsg := cmp.Or(props.EmptyMessage, t.L("No pending approval requests.", "当前没有待处理的审批请求。"))
+	title := cmp.Or(props.Title, t.T(i18n.KeyApprovalsApprovals))
+	approveLabel := cmp.Or(props.ApproveLabel, t.T(i18n.KeyCommonApprove))
+	denyLabel := cmp.Or(props.DenyLabel, t.T(i18n.KeyCommonDeny))
+	revokeLabel := cmp.Or(props.RevokeLabel, t.T(i18n.KeyApprovalsRevoke))
+	emptyMsg := cmp.Or(props.EmptyMessage, t.T(i18n.KeyApprovalsNoPendingApprovalRequests))
 	operator := cmp.Or(strings.TrimSpace(props.Operator), "operator")
 
 	runAction := func(id, errPrefix string, exec func() (string, error), cb func(string)) {
@@ -69,30 +69,30 @@ func Panel(props Props) ui.Element {
 	}
 
 	handleApprove := func(reqID string) {
-		runAction(reqID, t.L("Approve failed: ", "批准失败："), func() (string, error) {
+		runAction(reqID, t.T(i18n.KeyApprovalsApproveFailed), func() (string, error) {
 			grant, err := props.Engine.Approve(reqID, policy.ApproveOptions{ApprovedBy: operator})
 			if err != nil {
 				return "", err
 			}
-			return t.Lf("Approved %s (%s)", "已批准 %s（%s）", reqID, grant.GrantID), nil
+			return t.Tf(i18n.KeyApprovalsApprovedSS, reqID, grant.GrantID), nil
 		}, props.OnApprove)
 	}
 
 	handleDeny := func(reqID string) {
-		runAction(reqID, t.L("Deny failed: ", "拒绝失败："), func() (string, error) {
+		runAction(reqID, t.T(i18n.KeyApprovalsDenyFailed), func() (string, error) {
 			if err := props.Engine.Deny(reqID, operator, "denied in approval panel"); err != nil {
 				return "", err
 			}
-			return t.Lf("Denied %s", "已拒绝 %s", reqID), nil
+			return t.Tf(i18n.KeyApprovalsDeniedS, reqID), nil
 		}, props.OnDeny)
 	}
 
 	handleRevoke := func(grantID string) {
-		runAction(grantID, t.L("Revoke failed: ", "撤销授权失败："), func() (string, error) {
+		runAction(grantID, t.T(i18n.KeyApprovalsRevokeFailed), func() (string, error) {
 			if err := props.Engine.RevokeGrant(grantID, operator, "revoked in approval panel"); err != nil {
 				return "", err
 			}
-			return t.Lf("Revoked %s", "已撤销授权 %s", grantID), nil
+			return t.Tf(i18n.KeyApprovalsRevokedS, grantID), nil
 		}, props.OnRevoke)
 	}
 
@@ -118,7 +118,7 @@ func Panel(props Props) ui.Element {
 				ui.Dynamic(func() {
 					items := state.Pending.Get()
 					grants := state.ActiveGrants.Get()
-					renderHeaderCount(t, len(items), t.Lf("%d pending", "%d 待审批", len(items)), "Pending approvals count", pendingBadgeTone(items))
+					renderHeaderCount(t, len(items), t.Tf(i18n.KeyApprovalsDPending, len(items)), "Pending approvals count", pendingBadgeTone(items))
 					if len(items) == 0 && len(grants) == 0 {
 						ui.Text("\u00b7").Style(
 							kit.MonoMicroAttrs(t, "\u00b7"),
@@ -130,7 +130,7 @@ func Panel(props Props) ui.Element {
 					if len(grants) > 0 {
 						grantTone = kit.BadgeSuccess
 					}
-					renderHeaderCount(t, len(grants), t.Lf("%d grants", "%d 已授权", len(grants)), "Active grants count", grantTone)
+					renderHeaderCount(t, len(grants), t.Tf(i18n.KeyApprovalsDGrants, len(grants)), "Active grants count", grantTone)
 					if props.OnClose != nil {
 						kit.CloseButton(t, "Close Approvals", kit.IconButtonStandard, props.OnClose)
 					}
@@ -240,7 +240,7 @@ func renderEmptyState(t kit.Tokens, msg string, padTop bool) {
 		kit.EmptyState(kit.EmptyStateProps{
 			Tokens:      t,
 			Icon:        "check",
-			Title:       t.L("All caught up", "全部处理完毕"),
+			Title:       t.T(i18n.KeyCommonAllCaughtUp),
 			Description: msg,
 			Centered:    true,
 		})
@@ -325,7 +325,7 @@ func renderPendingQueue(
 						if len(it.InvalidationReasons) > 0 {
 							kit.Badge(kit.BadgeProps{
 								Tokens: t,
-								Text:   t.L("Re-approval", "需重新审批"),
+								Text:   t.T(i18n.KeyApprovalsReApproval),
 								Tone:   kit.BadgeError,
 								Label:  "Grant invalidated warning",
 							})
@@ -397,10 +397,7 @@ func renderSelectedDetail(
 				renderApprovalMetadataGrid(t, item)
 				if item.Level == policy.LevelL3 {
 					errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
-					ui.Text(t.L(
-						"L3 actions require explicit single-use human approval.",
-						"L3 高风险操作需要单次明确的人工批准。",
-					)).Style(
+					ui.Text(t.T(i18n.KeyApprovalsL3ActionsRequireExplicitSingle)).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(errFg)),
@@ -464,15 +461,15 @@ func renderApprovalMetadataGrid(t kit.Tokens, item RequestItem) {
 		value string
 		elide bool
 	}
-	entries := []kv{{key: t.L("Run", "运行"), value: item.RunID}}
+	entries := []kv{{key: t.T(i18n.KeyApprovalsRun), value: item.RunID}}
 	if item.StepID != "" {
-		entries = append(entries, kv{key: t.L("Step", "步骤"), value: item.StepID})
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsStep), value: item.StepID})
 	}
 	if item.TargetBranch != "" {
-		entries = append(entries, kv{key: t.L("Branch", "分支"), value: item.TargetBranch})
+		entries = append(entries, kv{key: t.T(i18n.KeyCommonBranch), value: item.TargetBranch})
 	}
 	if item.WorktreeRoot != "" {
-		entries = append(entries, kv{key: t.L("Worktree", "工作树"), value: kit.ElidePathStart(item.WorktreeRoot, 48), elide: true})
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsWorktree), value: kit.ElidePathStart(item.WorktreeRoot, 48), elide: true})
 	}
 
 	ui.Row().Style(
@@ -526,7 +523,7 @@ func renderInvalidationWarnings(t kit.Tokens, reasons []policy.InvalidationReaso
 			s.BorderColor(kit.Color(p.StatusWarning).Alpha(0.45)),
 		).
 		Children(func() {
-			ui.Text(t.L("Prior Approval Grant Invalidated", "原有审批授权已失效")).Style(
+			ui.Text(t.T(i18n.KeyApprovalsPriorApprovalGrantInvalidated)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
@@ -552,7 +549,7 @@ func renderCommandPreview(t kit.Tokens, cmdText string) {
 		Label("Command preview").
 		Style(s.Width(s.Fill), s.Gap(gapSm)).
 		Children(func() {
-			kit.MicroLabel(t, t.L("Command Preview", "命令预览"))
+			kit.MicroLabel(t, t.T(i18n.KeyApprovalsCommandPreview))
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Padding(10, 12),
@@ -581,7 +578,7 @@ func renderDiffPreview(t kit.Tokens, diffText string) {
 		Label("Diff preview").
 		Style(s.Width(s.Fill), s.Gap(gapSm)).
 		Children(func() {
-			kit.MicroLabel(t, t.L("Diff Preview", "Diff 预览"))
+			kit.MicroLabel(t, t.T(i18n.KeyApprovalsDiffPreview))
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.MaxHeight(220),
@@ -645,7 +642,7 @@ func renderActiveGrantsSection(
 			s.NoShrink(true),
 		).
 		Children(func() {
-			ui.Text(t.L("Active Approval Grants", "有效审批授权")).Style(
+			ui.Text(t.T(i18n.KeyApprovalsActiveApprovalGrants)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.FontWeight(s.Semibold),
@@ -653,7 +650,7 @@ func renderActiveGrantsSection(
 			)
 			for _, grant := range grants {
 				g := grant
-				usesText := t.Lf("uses:%d", "已用:%d", g.UsedCount)
+				usesText := t.Tf(i18n.KeyApprovalsUsesD, g.UsedCount)
 				ui.Row().
 					Style(
 						s.Width(s.Fill),
@@ -687,7 +684,7 @@ func renderActiveGrantsSection(
 							if g.SingleUse {
 								kit.Badge(kit.BadgeProps{
 									Tokens: t,
-									Text:   t.L("Single-use", "单次有效"),
+									Text:   t.T(i18n.KeyApprovalsSingleUse),
 									Tone:   kit.BadgeMuted,
 								})
 							}
@@ -714,52 +711,43 @@ func renderActiveGrantsSection(
 }
 
 func localizedRiskBadge(t kit.Tokens, level policy.Level) string {
-	if !t.IsZH() {
-		return RiskBadgeText(level)
-	}
 	switch level {
 	case policy.LevelL3:
-		return "L3 高风险"
+		return t.T(i18n.KeyApprovalsRiskL3)
 	case policy.LevelL2:
-		return "L2 外部影响"
+		return t.T(i18n.KeyApprovalsRiskL2)
 	case policy.LevelL1:
-		return "L1 工作树"
+		return t.T(i18n.KeyApprovalsRiskL1)
 	case policy.LevelL0:
-		return "L0 只读"
+		return t.T(i18n.KeyApprovalsRiskL0)
 	default:
-		return "L3 未知风险"
+		return t.T(i18n.KeyApprovalsRiskUnknown)
 	}
 }
 
 func localizedInvalidationWarning(t kit.Tokens, reason policy.InvalidationReason) string {
-	if !t.IsZH() {
-		return FormatInvalidationWarning(reason)
-	}
 	switch reason {
 	case policy.InvalidatePlanEscalation:
-		return "授权已失效：计划变更引入了更高风险步骤"
+		return t.T(i18n.KeyApprovalsInvalidPlanEscalated)
 	case policy.InvalidatePathEscapesWorktree:
-		return "授权已失效：目标路径超出了已批准的工作树根目录"
+		return t.T(i18n.KeyApprovalsInvalidPathEscape)
 	case policy.InvalidateBudgetExceeded:
-		return "授权已失效：超出了费用预算阈值"
+		return t.T(i18n.KeyApprovalsInvalidBudget)
 	case policy.InvalidateGrantRevoked:
-		return "授权已失效：此前已被操作员撤销"
+		return t.T(i18n.KeyApprovalsInvalidRevoked)
 	case policy.InvalidateGrantExpired:
-		return "授权已失效：审批授权已过期"
+		return t.T(i18n.KeyApprovalsInvalidExpired)
 	case policy.InvalidateGrantRunMismatch:
-		return "授权已失效：运行标识不匹配"
+		return t.T(i18n.KeyApprovalsInvalidRunMismatch)
 	case policy.InvalidateGrantActionNotAllowed:
-		return "授权已失效：操作超出了已批准的授权范围"
+		return t.T(i18n.KeyApprovalsInvalidActionScope)
 	case policy.InvalidateGrantSingleUseExhausted:
-		return "授权已失效：单次审批授权已被消耗"
+		return t.T(i18n.KeyApprovalsInvalidSingleUse)
 	default:
-		return fmt.Sprintf("授权已失效：%s", string(reason))
+		return t.Tf(i18n.KeyApprovalsInvalidOther, string(reason))
 	}
 }
 
 func localizedCostSummary(t kit.Tokens, spent, est float64) string {
-	if !t.IsZH() {
-		return FormatCostSummary(spent, est)
-	}
-	return fmt.Sprintf("已花费 $%.2f  +  预估 $%.2f", spent, est)
+	return t.Tf(i18n.KeyApprovalsCostSummary, spent, est)
 }

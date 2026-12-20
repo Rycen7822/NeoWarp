@@ -722,7 +722,7 @@ func (h shellSettingsHost) ToggleSecretRedaction() {
 func (h shellSettingsHost) AddCustomSecretPattern(name, pattern string) error {
 	pat := strings.TrimSpace(pattern)
 	if pat == "" {
-		return fmt.Errorf("%s", h.st("pattern cannot be empty", "正则表达式不能为空"))
+		return fmt.Errorf("%s", h.T(i18n.KeyShellPatternCannotBeEmpty))
 	}
 	if _, err := regexp.Compile(pat); err != nil {
 		return err
@@ -788,7 +788,7 @@ func (h shellSettingsHost) CopyVersion() {
 func (sh *Shell) UpdateKeybinding(action, rawChord string) error {
 	action = strings.TrimSpace(action)
 	if action == "" {
-		return fmt.Errorf("%s", sh.st("empty action", "快捷键操作不能为空"))
+		return fmt.Errorf("%s", sh.T(i18n.KeyShellEmptyAction))
 	}
 	trimmed := strings.TrimSpace(rawChord)
 	normChord := ""

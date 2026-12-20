@@ -11,6 +11,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -255,7 +256,7 @@ func (rc *renderCtx) claimRenderNode() bool {
 	rc.renderedNodes++
 	if rc.renderedNodes > maxRenderNodes {
 		rc.limitReached = true
-		renderErrorBadge(rc.t, rc.t.L("OpenUI render node budget exceeded", "OpenUI 渲染节点数量超出上限"))
+		renderErrorBadge(rc.t, rc.t.T(i18n.KeyChatOpenuiRenderNodeBudgetExceeded))
 		return false
 	}
 	return true
@@ -455,7 +456,7 @@ func (rc *renderCtx) renderNodeSafe(node *ComponentNode, formName string) {
 	}
 	defer func() {
 		if rec := recover(); rec != nil {
-			renderErrorBadge(rc.t, rc.t.Lf("Render error in %s: %v", "渲染 %s 时出错：%v", node.Type, rec))
+			renderErrorBadge(rc.t, rc.t.Tf(i18n.KeyChatRenderErrorInSV, node.Type, rec))
 		}
 	}()
 	rc.renderNode(node, formName)
@@ -602,7 +603,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 	}
 	defer func() {
 		if rec := recover(); rec != nil {
-			renderErrorBadge(rc.t, rc.t.Lf("Render error in %s: %v", "渲染 %s 时出错：%v", node.Type, rec))
+			renderErrorBadge(rc.t, rc.t.Tf(i18n.KeyChatRenderErrorInSV, node.Type, rec))
 		}
 	}()
 	t := rc.t
@@ -1157,7 +1158,7 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 
 	var series []researchv1.ChartSeries
 	for si, rs := range rawSeries {
-		sName := t.Lf("Series %d", "序列 %d", si+1)
+		sName := t.Tf(i18n.KeyChatSeriesD, si+1)
 		var vals []any
 		switch x := rs.(type) {
 		case *ComponentNode:
@@ -1557,33 +1558,29 @@ func mapBadgeTone(tone string) kit.BadgeTone {
 	}
 }
 
+var openuiValidationKeys = map[string]i18n.Key{
+	"This field is required":                i18n.KeyChatOpenuiValRequired,
+	"Enter a valid email address":           i18n.KeyChatOpenuiValEmail,
+	"Enter a valid URL":                     i18n.KeyChatOpenuiValUrl,
+	"Enter a numeric value":                 i18n.KeyChatOpenuiValNumeric,
+	"Value does not match required pattern": i18n.KeyChatOpenuiValPattern,
+}
+
 func localizedValidationError(t kit.Tokens, msg string) string {
-	if !t.IsZH() || msg == "" {
-		return msg
-	}
-	switch msg {
-	case "This field is required":
-		return "此项为必填项"
-	case "Enter a valid email address":
-		return "请输入有效的电子邮箱地址"
-	case "Enter a valid URL":
-		return "请输入有效的网址"
-	case "Enter a numeric value":
-		return "请输入数字"
-	case "Value does not match required pattern":
-		return "输入格式不符合要求"
+	if key, ok := openuiValidationKeys[msg]; ok {
+		return t.T(key)
 	}
 	if rest, ok := strings.CutPrefix(msg, "Must be at least "); ok {
 		if n, ok := strings.CutSuffix(rest, " characters"); ok {
-			return "至少需要 " + n + " 个字符"
+			return t.Tf(i18n.KeyChatOpenuiValMinChars, n)
 		}
-		return "不能小于 " + rest
+		return t.Tf(i18n.KeyChatOpenuiValMinVal, rest)
 	}
 	if rest, ok := strings.CutPrefix(msg, "Must be at most "); ok {
 		if n, ok := strings.CutSuffix(rest, " characters"); ok {
-			return "最多允许 " + n + " 个字符"
+			return t.Tf(i18n.KeyChatOpenuiValMaxChars, n)
 		}
-		return "不能大于 " + rest
+		return t.Tf(i18n.KeyChatOpenuiValMaxVal, rest)
 	}
 	return msg
 }

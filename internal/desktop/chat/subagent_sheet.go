@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -58,19 +59,19 @@ func workerStatusColor(ct chatTokens, w WorkerEntry) s.Color {
 
 func workerStatusLabel(t kit.Tokens, w WorkerEntry) string {
 	if isWorkerNeedsAttention(w) {
-		return t.L("Needs you", "待处理")
+		return t.T(i18n.KeyCommonNeedsYou)
 	}
 	switch strings.ToLower(strings.TrimSpace(w.Status)) {
 	case "running":
-		return t.L("Running", "运行中")
+		return t.T(i18n.KeyTabsRunning)
 	case "done", "completed":
-		return t.L("Done", "已完成")
+		return t.T(i18n.KeyCommonDone2)
 	case "failed", "error":
-		return t.L("Failed", "失败")
+		return t.T(i18n.KeyCommonFailed)
 	case "interrupted", "stopped":
-		return t.L("Stopped", "已停止")
+		return t.T(i18n.KeyChatStopped)
 	case "":
-		return t.L("Idle", "空闲")
+		return t.T(i18n.KeyCommonIdle)
 	default:
 		return w.Status
 	}
@@ -192,16 +193,13 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 				needsYou++
 			}
 		}
-		pillLabel := pluralCount(len(workers), "worker", "workers")
-		if t.IsZH() {
-			pillLabel = fmt.Sprintf("%d 个子代理", len(workers))
-		}
+		pillLabel := t.Plural(len(workers), i18n.KeyChatWorkerCountSingular, i18n.KeyChatWorkerCountPlural)
 		dotColor := ct.SuccessInk
 		if needsYou > 0 {
-			pillLabel = t.Lf("%d needs you \u00b7 %d active", "%d 待处理 \u00b7 %d 个活跃", needsYou, len(workers))
+			pillLabel = t.Tf(i18n.KeyChatDNeedsYouDActive, needsYou, len(workers))
 			dotColor = ct.WarnIcon
 		} else if running > 0 {
-			pillLabel = t.Lf("%d running", "%d 运行中", running)
+			pillLabel = t.Tf(i18n.KeyCommonDRunning, running)
 			dotColor = ct.LinkInk
 		}
 
@@ -260,7 +258,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					s.BorderWidth(0, 0, ct.BorderWidth, 0),
 					s.BorderColor(ct.HairlineSubtle),
 				).Children(func() {
-					ui.Text(t.L("Workers", "子代理")).Style(
+					ui.Text(t.T(i18n.KeyChatWorkers)).Style(
 						ct.sansStyle(ct.CaptionSize, s.Medium),
 						s.TextColor(ct.MutedInk),
 					)
@@ -284,7 +282,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					})
 					stopAllBtn.Children(func() {
 						icons.Render(icons.Stop, 12)
-						ui.Text(t.L("Stop all", "全部停止")).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+						ui.Text(t.T(i18n.KeyChatStopAll)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 				})
 			}
@@ -346,7 +344,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 							IconSize: 12,
 							HoverBG:  ct.ActiveBG,
 							Label:    "Stop worker " + w.ID,
-							Tooltip:  t.L("Stop", "停止"),
+							Tooltip:  t.T(i18n.KeyChatStop),
 							OnClick: func() {
 								if actions != nil {
 									actions.StopWorker(w.ID)
@@ -495,7 +493,7 @@ func RenderSubagentSheet(
 						s.BorderColor(curCT.HairlineSubtle),
 						s.NoShrink(true),
 					).Children(func() {
-						renderSheetIconButton(curCT, icons.ChevronLeft, t.L("Main agent", "主智能体"), "Back to main agent", func() {
+						renderSheetIconButton(curCT, icons.ChevronLeft, t.T(i18n.KeyChatMainAgent), "Back to main agent", func() {
 							state.CloseSubagent()
 						})
 
@@ -603,14 +601,14 @@ func RenderSubagentSheet(
 						ui.Dynamic(func() {
 							ct := resolveChatTokens(t, state.FontScale.Get())
 							if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && cur.Status == "running" {
-								renderSheetIconButton(ct, icons.Stop, t.L("Stop", "停止"), "Stop subagent "+subID, func() {
+								renderSheetIconButton(ct, icons.Stop, t.T(i18n.KeyChatStop), "Stop subagent "+subID, func() {
 									if actions != nil {
 										actions.StopWorker(subID)
 									}
 								})
 							}
 						})
-						renderSheetIconButton(initCT, icons.Close, t.L("Close", "关闭"), "Close subagent sheet", func() {
+						renderSheetIconButton(initCT, icons.Close, t.T(i18n.KeyCommonClose), "Close subagent sheet", func() {
 							state.CloseSubagent()
 						})
 					})
@@ -628,7 +626,7 @@ func RenderSubagentSheet(
 						if !hasPeer && !mainNeedsYou {
 							return
 						}
-						bannerName := t.L("Main agent", "主智能体")
+						bannerName := t.T(i18n.KeyChatMainAgent)
 						a11yName := "Main agent"
 						if hasPeer {
 							bannerName = peer.Name
@@ -648,7 +646,7 @@ func RenderSubagentSheet(
 								ui.Box().Style(s.TextColor(ct.WarnIcon), s.NoShrink(true)).Children(func() {
 									icons.Render(icons.AlertTriangle, 14)
 								})
-								ui.Text(t.Lf("%s needs you", "%s 需要你处理", bannerName)).Style(
+								ui.Text(t.Tf(i18n.KeyChatSNeedsYou, bannerName)).Style(
 									ct.sansStyle(ct.UISize, s.Medium),
 									s.TextColor(ct.WarnInk),
 									s.Grow(1),
@@ -677,7 +675,7 @@ func RenderSubagentSheet(
 									}
 								})
 								showBtn.Children(func() {
-									ui.Text(t.L("Show", "查看")).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+									ui.Text(t.T(i18n.KeyChatShow)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
 								})
 							})
 						})

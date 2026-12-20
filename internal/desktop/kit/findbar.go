@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -304,8 +305,8 @@ func FindBar(props FindBarProps) {
 			ui.Show(func() bool { return state.Query.Get() != "" }, func() {
 				TabularText(func() string {
 					text := FormatFindMatchCounter(state.Query.Get(), state.Match.Get())
-					if text == "Invalid" && t.IsZH() {
-						return "无效"
+					if text == "Invalid" {
+						return t.T(i18n.KeyKitFindInvalid)
 					}
 					return text
 				}, s.Dynamic(func() s.Attr {

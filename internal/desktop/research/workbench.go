@@ -6,6 +6,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -258,8 +259,8 @@ func Panel(props PanelProps) ui.Element {
 				case SectionExperiments:
 					if state.Table == nil || state.Table.TotalRows() == 0 {
 						renderSectionEmptyState(
-							t, icons.History, t.L("No runs recorded", "暂无实验记录"),
-							t.L("Experiment runs and parameter comparisons appear here.", "实验运行记录和参数对比将显示在此处。"),
+							t, icons.History, t.T(i18n.KeyResearchNoRunsRecorded),
+							t.T(i18n.KeyResearchExperimentRunsAndParameterComparisons),
 						)
 						return
 					}
@@ -271,8 +272,8 @@ func Panel(props PanelProps) ui.Element {
 					_, err := state.Chart.Layout()
 					if !state.Chart.HasSpec() && err == nil {
 						renderSectionEmptyState(
-							t, icons.Agent, t.L("No charts yet", "暂无图表"),
-							t.L("Metric charts render here once a run publishes series data.", "实验发布指标序列数据后，图表将渲染在此处。"),
+							t, icons.Agent, t.T(i18n.KeyResearchNoChartsYet),
+							t.T(i18n.KeyResearchMetricChartsRenderHereOnce),
 						)
 						return
 					}
@@ -282,8 +283,8 @@ func Panel(props PanelProps) ui.Element {
 					_, hasRepro := state.Artifacts.ReproBundle()
 					if !hasArt && !hasRepro {
 						renderSectionEmptyState(
-							t, icons.File, t.L("No artifacts selected", "未选择工件"),
-							t.L("Select a run to inspect plots, snapshots, and repro commands.", "选择一次实验运行以查看图像、快照与复现命令。"),
+							t, icons.File, t.T(i18n.KeyResearchNoArtifactsSelected),
+							t.T(i18n.KeyResearchSelectARunToInspect),
 						)
 						return
 					}
@@ -291,8 +292,8 @@ func Panel(props PanelProps) ui.Element {
 				case SectionProvenance:
 					if _, ok := state.Provenance.Selection(); !ok {
 						renderSectionEmptyState(
-							t, icons.Git, t.L("No provenance selected", "未选择溯源节点"),
-							t.L("Select a question, hypothesis, run, or conclusion to trace lineage.", "选择研究问题、假设、实验运行或结论以追踪谱系。"),
+							t, icons.Git, t.T(i18n.KeyResearchNoProvenanceSelected),
+							t.T(i18n.KeyResearchSelectAQuestionHypothesisRun),
 						)
 						return
 					}
@@ -300,8 +301,8 @@ func Panel(props PanelProps) ui.Element {
 				case SectionKPIs:
 					if _, ok := state.KPIs.Report(); !ok {
 						renderSectionEmptyState(
-							t, icons.Check, t.L("No KPIs recorded", "暂无 KPI 记录"),
-							t.L("Summary KPI metrics appear after evaluation telemetry is captured.", "捕获评估遥测数据后，汇总 KPI 指标将显示在此处。"),
+							t, icons.Check, t.T(i18n.KeyResearchNoKpisRecorded),
+							t.T(i18n.KeyResearchSummaryKpiMetricsAppearAfter),
 						)
 						return
 					}
@@ -309,8 +310,8 @@ func Panel(props PanelProps) ui.Element {
 				default:
 					if state.isOverviewEmpty() {
 						renderSectionEmptyState(
-							t, icons.Agent, t.L("No experiments yet", "暂无实验"),
-							t.L("Run an experiment or load a dataset to inspect metrics and charts.", "运行实验或加载数据集以查看指标和图表。"),
+							t, icons.Agent, t.T(i18n.KeyResearchNoExperimentsYet),
+							t.T(i18n.KeyResearchRunAnExperimentOrLoad),
 						)
 						return
 					}
@@ -351,11 +352,11 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 		label string
 		a11y  string
 	}{
-		{SectionOverview, t.L("Overview", "概览"), "Section Overview"},
-		{SectionExperiments, t.L("Runs", "实验"), "Section Table"},
-		{SectionCharts, t.L("Charts", "图表"), "Section Charts"},
-		{SectionArtifacts, t.L("Artifacts", "工件"), "Section Artifacts"},
-		{SectionProvenance, t.L("Trace", "溯源"), "Section Provenance"},
+		{SectionOverview, t.T(i18n.KeyResearchOverview), "Section Overview"},
+		{SectionExperiments, t.T(i18n.KeyResearchRuns), "Section Table"},
+		{SectionCharts, t.T(i18n.KeyResearchCharts), "Section Charts"},
+		{SectionArtifacts, t.T(i18n.KeyResearchArtifacts), "Section Artifacts"},
+		{SectionProvenance, t.T(i18n.KeyResearchTrace), "Section Provenance"},
 		{SectionKPIs, "KPIs", "Section KPIs"},
 	}
 
@@ -447,8 +448,8 @@ func renderSectionEmptyState(t kit.Tokens, iconName, title, desc string) {
 }
 
 func localizedResearchTitle(t kit.Tokens, title string) string {
-	if t.IsZH() && title == "Vibe Research Workbench" {
-		return "科研实验台"
+	if title == "Vibe Research Workbench" {
+		return t.T(i18n.KeyResearchWorkbenchTitle)
 	}
 	return title
 }

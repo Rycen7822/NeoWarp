@@ -9,6 +9,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -275,13 +276,11 @@ func renderPickerGroupHeading(ct chatTokens, heading string, topSpace bool) {
 		topPad = 8
 	}
 	display := heading
-	if ct.Tokens.IsZH() {
-		switch heading {
-		case "Skills":
-			display = "技能"
-		case "Commands":
-			display = "命令"
-		}
+	switch heading {
+	case "Skills":
+		display = ct.Tokens.T(i18n.KeyChatPickerSkills)
+	case "Commands":
+		display = ct.Tokens.T(i18n.KeyChatPickerCommands)
 	}
 	ui.Text(display).Style(
 		ct.sansStyle(ct.MicroSize, s.Semibold),
@@ -354,7 +353,7 @@ func renderSlashPickerRow(
 				)
 				if isSkill {
 					ui.Spacer()
-					ui.Text(ct.Tokens.L("Skill", "技能")).Style(
+					ui.Text(ct.Tokens.T(i18n.KeyChatSkill)).Style(
 						ct.sansStyle(ct.MicroSize, s.Regular),
 						s.TextColor(ct.HintInk),
 						s.NoWrap(true),
