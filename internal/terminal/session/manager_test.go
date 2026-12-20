@@ -489,3 +489,77 @@ func TestTabManagerPlacementAndUndoCloseConfig(t *testing.T) {
 		t.Fatalf("UndoCloseTab while disabled = %v, want ErrUndoStackEmpty", err)
 	}
 }
+
+func TestTabManagerPaneLiveEnvAndLaunchSpec(t *testing.T) {
+	ctx := context.Background()
+	var mgr *TabManager
+	factory := func(_ context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionHandle, error) {
+		if !mgr.HandleEnv(spec.SessionID, map[string]string{"VIRTUAL_ENV": "/early/.venv"}) {
+			t.Errorf("HandleEnv(%s) returned false during materialization", spec.SessionID)
+		}
+		return &fakeHandle{id: spec.SessionID, spec: spec}, nil
+	}
+	mgr = NewTabManager(factory)
+	defer func() { _ = mgr.CloseAll() }()
+
+	tab, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host:      terminal.HostWSL,
+		WSLDistro: "Ubuntu-24.04",
+		Shell:     terminal.ShellZsh,
+		CWD:       "/work/init",
+		Env:       []string{"FOO=bar"},
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p1 := tab.ActivePaneID
+
+	if got := mgr.PaneLiveEnv(p1); got["VIRTUAL_ENV"] != "/early/.venv" || len(got) != 1 {
+		t.Fatalf("early PaneLiveEnv = %+v, want VIRTUAL_ENV=/early/.venv", got)
+	}
+
+	input := map[string]string{"CONDA_DEFAULT_ENV": "py312", "UV_PYTHON": "3.12"}
+	if !mgr.HandleEnv(p1, input) {
+		t.Fatal("HandleEnv(p1) returned false")
+	}
+	input["CONDA_DEFAULT_ENV"] = "mutated"
+
+	got := mgr.PaneLiveEnv(p1)
+	if got["CONDA_DEFAULT_ENV"] != "py312" || got["UV_PYTHON"] != "3.12" || len(got) != 2 {
+		t.Fatalf("PaneLiveEnv after write = %+v, want py312 + 3.12", got)
+	}
+	got["CONDA_DEFAULT_ENV"] = "caller-mutated"
+	if again := mgr.PaneLiveEnv(p1); again["CONDA_DEFAULT_ENV"] != "py312" {
+		t.Fatalf("PaneLiveEnv did not clone on read: %+v", again)
+	}
+
+	if !mgr.HandleEnv(p1, map[string]string{}) {
+		t.Fatal("HandleEnv clear returned false")
+	}
+	if cleared := mgr.PaneLiveEnv(p1); cleared != nil {
+		t.Fatalf("PaneLiveEnv after clear = %+v, want nil", cleared)
+	}
+
+	mgr.HandleOSC7(p1, terminal.OSC7Event{Path: "/work/updated"})
+	spec, ok := mgr.PaneLaunchSpec(p1)
+	if !ok {
+		t.Fatal("PaneLaunchSpec(p1) returned false")
+	}
+	if spec.Host != terminal.HostWSL || spec.WSLDistro != "Ubuntu-24.04" ||
+		spec.Shell != terminal.ShellZsh || spec.CWD != "/work/updated" ||
+		len(spec.Env) != 1 || spec.Env[0] != "FOO=bar" {
+		t.Fatalf("unexpected PaneLaunchSpec: %+v", spec)
+	}
+	spec.Env[0] = "MUTATED=1"
+	specAgain, _ := mgr.PaneLaunchSpec(p1)
+	if specAgain.Env[0] != "FOO=bar" {
+		t.Fatalf("PaneLaunchSpec did not clone Env: %+v", specAgain.Env)
+	}
+
+	if mgr.PaneLiveEnv("missing") != nil {
+		t.Fatal("expected nil PaneLiveEnv for missing pane")
+	}
+	if _, ok := mgr.PaneLaunchSpec("missing"); ok {
+		t.Fatal("expected false PaneLaunchSpec for missing pane")
+	}
+}

@@ -4,6 +4,14 @@ if ($global:NeoWarpShellIntegrationLoaded) {
 $global:NeoWarpShellIntegrationLoaded = $true
 $global:__NeoWarpCommandExecuted = $false
 $global:__NeoWarpBlockCount = 0
+$global:__NeoWarpEnvHadValues = $false
+$global:__NeoWarpEnvKeys = @(
+    'CONDA_DEFAULT_ENV', 'CONDA_PREFIX', 'CONDA_SHLVL', 'CONDA_PROMPT_MODIFIER',
+    'VIRTUAL_ENV', 'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON',
+    'NVM_BIN', 'NVM_DIR', 'NODE_ENV', 'NPM_CONFIG_PREFIX', 'NPM_CONFIG_CACHE',
+    'PNPM_HOME', 'FNM_MULTISHELL_PATH', 'VOLTA_HOME',
+    'PYENV_VERSION', 'GOROOT', 'GOPATH', 'RUSTUP_TOOLCHAIN'
+)
 
 $global:__NeoWarpHostName = [System.Net.Dns]::GetHostName()
 if ([string]::IsNullOrWhiteSpace($global:__NeoWarpHostName)) {
@@ -45,6 +53,31 @@ function global:__NeoWarpEmitOsc7 {
     $bel = [char]0x07
     $encoded = __NeoWarpEncodePath -Path $loc.ProviderPath
     return "$esc]7;file://$($global:__NeoWarpHostName)$encoded$bel"
+}
+
+function global:__NeoWarpEmitEnv {
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($k in $global:__NeoWarpEnvKeys) {
+        $v = [System.Environment]::GetEnvironmentVariable($k)
+        if (-not [string]::IsNullOrEmpty($v)) {
+            if ($v.IndexOf("`n") -ge 0 -or $v.IndexOf("`r") -ge 0) {
+                $v = $v -replace "`r`n|`r|`n", ' '
+            }
+            [void]$sb.Append($k).Append('=').Append($v).Append("`n")
+        }
+    }
+    $esc = [char]0x1b
+    $bel = [char]0x07
+    if ($sb.Length -gt 0) {
+        $global:__NeoWarpEnvHadValues = $true
+        $b64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sb.ToString()))
+        return "$esc]1337;NeoWarpEnv=$b64$bel"
+    }
+    if ($global:__NeoWarpEnvHadValues) {
+        $global:__NeoWarpEnvHadValues = $false
+        return "$esc]1337;NeoWarpEnv=$bel"
+    }
+    return ''
 }
 
 function global:__NeoWarpDecodeUtf8B64 {
@@ -146,6 +179,7 @@ function global:prompt {
         $global:__NeoWarpCommandExecuted = $false
     }
     $prefix += (__NeoWarpEmitOsc7)
+    $prefix += (__NeoWarpEmitEnv)
 
     if (__NeoWarpIsWarpMode) {
         $global:LASTEXITCODE = $nwLastExit

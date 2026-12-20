@@ -417,6 +417,48 @@ func (w *Workspace) PaneCWD(paneID string) string {
 	return w.livePaneCWD(paneID)
 }
 
+// PaneLiveEnv returns a cloned map of allowlisted live shell environment
+// variables captured for paneID, or nil if none have been reported.
+func (w *Workspace) PaneLiveEnv(paneID string) map[string]string {
+	if w == nil || w.mgr == nil || paneID == "" {
+		return nil
+	}
+	return w.mgr.PaneLiveEnv(paneID)
+}
+
+// ActivePaneLiveEnv returns a cloned map of allowlisted live shell environment
+// variables captured for the active pane, or nil if unavailable.
+func (w *Workspace) ActivePaneLiveEnv() map[string]string {
+	if w == nil || w.mgr == nil {
+		return nil
+	}
+	paneID := w.activePaneID()
+	if paneID == "" {
+		return nil
+	}
+	return w.mgr.PaneLiveEnv(paneID)
+}
+
+// PaneLaunchSpec returns a cloned launch specification for paneID.
+func (w *Workspace) PaneLaunchSpec(paneID string) (terminal.SessionLaunchSpec, bool) {
+	if w == nil || w.mgr == nil || paneID == "" {
+		return terminal.SessionLaunchSpec{}, false
+	}
+	return w.mgr.PaneLaunchSpec(paneID)
+}
+
+// ActivePaneLaunchSpec returns a cloned launch specification for the active pane.
+func (w *Workspace) ActivePaneLaunchSpec() (terminal.SessionLaunchSpec, bool) {
+	if w == nil || w.mgr == nil {
+		return terminal.SessionLaunchSpec{}, false
+	}
+	paneID := w.activePaneID()
+	if paneID == "" {
+		return terminal.SessionLaunchSpec{}, false
+	}
+	return w.mgr.PaneLaunchSpec(paneID)
+}
+
 func (w *Workspace) WritePaneInput(paneID, data string) error {
 	if w == nil || w.mgr == nil || paneID == "" {
 		return fmt.Errorf("workspace: pane %q unavailable", paneID)
@@ -709,6 +751,10 @@ func (w *Workspace) HandleOSC7(paneOrSessionID string, ev terminal.OSC7Event) bo
 	return w.mgr.HandleOSC7(paneOrSessionID, ev)
 }
 
+func (w *Workspace) HandleEnv(paneOrSessionID string, env map[string]string) bool {
+	return w.mgr.HandleEnv(paneOrSessionID, env)
+}
+
 func (w *Workspace) PanePromptState(paneID string) (session.PanePromptState, bool) {
 	return w.mgr.PanePrompt(paneID)
 }
@@ -829,6 +875,9 @@ func (w *Workspace) createSession(
 		},
 		OnTitle: func(title string) {
 			w.mgr.HandleTitle(sid, title)
+		},
+		OnEnv: func(env map[string]string) {
+			w.mgr.HandleEnv(sid, env)
 		},
 	}
 

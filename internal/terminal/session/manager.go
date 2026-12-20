@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
 	"strings"
@@ -101,6 +102,7 @@ type paneRecord struct {
 	handle    terminal.SessionHandle
 	title     string
 	cwd       string
+	liveEnv   map[string]string
 	promptMu  sync.Mutex
 	prompt    PanePromptState
 }
@@ -146,6 +148,7 @@ const (
 	pendingEventOSC133 pendingEventKind = iota
 	pendingEventOSC7
 	pendingEventTitle
+	pendingEventEnv
 	pendingEventExit
 
 	maxPendingSessionEvents = 128
@@ -156,6 +159,7 @@ type pendingSessionEvent struct {
 	osc133   terminal.OSC133Event
 	osc7     terminal.OSC7Event
 	title    string
+	env      map[string]string
 	exitCode int
 }
 
@@ -315,6 +319,38 @@ func (m *TabManager) PanePrompt(paneID string) (PanePromptState, bool) {
 		return clonePanePromptLocked(p), true
 	}
 	return PanePromptState{}, false
+}
+
+// PaneLiveEnv returns a cloned snapshot of allowlisted live shell environment
+// variables reported via OSC 1337 for paneID, or nil if none are captured.
+func (m *TabManager) PaneLiveEnv(paneID string) map[string]string {
+	if paneID == "" {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, p := m.findPaneLocked(paneID); p != nil {
+		return cloneEnvMap(p.liveEnv)
+	}
+	return nil
+}
+
+// PaneLaunchSpec returns a cloned launch specification for paneID with its
+// latest tracked working directory applied.
+func (m *TabManager) PaneLaunchSpec(paneID string) (terminal.SessionLaunchSpec, bool) {
+	if paneID == "" {
+		return terminal.SessionLaunchSpec{}, false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, p := m.findPaneLocked(paneID); p != nil {
+		spec := p.spec.Clone()
+		if p.cwd != "" {
+			spec.CWD = p.cwd
+		}
+		return spec, true
+	}
+	return terminal.SessionLaunchSpec{}, false
 }
 
 // OpenTab creates a new foreground tab, activates it, hides any previously
@@ -1072,6 +1108,15 @@ func (m *TabManager) HandleTitle(paneOrSessionID, title string) bool {
 	})
 }
 
+// HandleEnv updates the captured allowlisted live shell environment for
+// paneOrSessionID. An empty or nil map clears previously captured values.
+func (m *TabManager) HandleEnv(paneOrSessionID string, env map[string]string) bool {
+	return m.dispatchTabEvent(paneOrSessionID, pendingSessionEvent{
+		kind: pendingEventEnv,
+		env:  cloneEnvMap(env),
+	})
+}
+
 func (m *TabManager) HandleProcessExit(paneOrSessionID string, exitCode int) bool {
 	return m.dispatchPromptEvent(paneOrSessionID, pendingSessionEvent{
 		kind:     pendingEventExit,
@@ -1129,9 +1174,12 @@ func (m *TabManager) dispatchTabEvent(paneOrSessionID string, ev pendingSessionE
 		return buffered
 	}
 	var changed bool
-	if ev.kind == pendingEventOSC7 {
+	switch ev.kind {
+	case pendingEventOSC7:
 		changed = m.applyOSC7Locked(tab, pane, ev.osc7)
-	} else {
+	case pendingEventEnv:
+		changed = m.applyEnvLocked(pane, ev.env)
+	default:
 		changed = m.applyTitleLocked(tab, pane, ev.title)
 	}
 	m.mu.Unlock()
@@ -1191,6 +1239,8 @@ func (m *TabManager) drainPendingLocked(sessionID string, tab *tabRecord, pane *
 			m.applyOSC7Locked(tab, pane, ev.osc7)
 		case pendingEventTitle:
 			m.applyTitleLocked(tab, pane, ev.title)
+		case pendingEventEnv:
+			m.applyEnvLocked(pane, ev.env)
 		case pendingEventExit:
 			m.applyProcessExitLocked(pane, ev.exitCode)
 		}
@@ -1256,6 +1306,22 @@ func (m *TabManager) applyTitleLocked(tab *tabRecord, pane *paneRecord, title st
 		changed = true
 	}
 	return changed
+}
+
+func (m *TabManager) applyEnvLocked(pane *paneRecord, env map[string]string) bool {
+	next := cloneEnvMap(env)
+	if maps.Equal(pane.liveEnv, next) {
+		return false
+	}
+	pane.liveEnv = next
+	return true
+}
+
+func cloneEnvMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	return maps.Clone(src)
 }
 
 func (m *TabManager) applyProcessExitLocked(pane *paneRecord, exitCode int) {

@@ -141,6 +141,7 @@ type ShellIntegrationHooks struct {
 	OnOSC7   func(OSC7Event)
 	OnOSC133 func(OSC133Event)
 	OnTitle  func(title string)
+	OnEnv    func(env map[string]string)
 }
 
 // OSCStreamParser incrementally scans PTY output bytes across arbitrary chunk

@@ -3,6 +3,8 @@ if set -q __neowarp_shell_integration_loaded
 end
 set -g __neowarp_shell_integration_loaded 1
 set -g __neowarp_cmd_executed 0
+set -g __neowarp_env_last_key ""
+set -g __neowarp_env_last_b64 ""
 
 if set -q hostname
     set -g __neowarp_host "$hostname"
@@ -35,8 +37,42 @@ function __neowarp_emit_osc7
     printf '\033]7;file://%s%s\007' "$__neowarp_host" "$encoded"
 end
 
+function __neowarp_emit_env
+    set -l lines
+    for k in CONDA_DEFAULT_ENV CONDA_PREFIX CONDA_SHLVL CONDA_PROMPT_MODIFIER \
+        VIRTUAL_ENV UV_PROJECT_ENVIRONMENT UV_PYTHON NVM_BIN NVM_DIR NODE_ENV \
+        NPM_CONFIG_PREFIX NPM_CONFIG_CACHE PNPM_HOME FNM_MULTISHELL_PATH \
+        VOLTA_HOME PYENV_VERSION GOROOT GOPATH RUSTUP_TOOLCHAIN
+        if set -q $k
+            set -l v (string join ':' -- $$k)
+            if test -n "$v"
+                set v (string replace -ar '[\r\n]+' ' ' -- "$v")
+                set lines $lines "$k=$v"
+            end
+        end
+    end
+    if test (count $lines) -gt 0
+        set -l key (string join \x1e -- $lines)
+        if test "$key" != "$__neowarp_env_last_key"
+            set -l raw (printf '%s\n' $lines | command base64 2>/dev/null)
+            set -l b64 (string join '' -- $raw)
+            set b64 (string replace -ar '[\r\n]+' '' -- "$b64")
+            set -g __neowarp_env_last_key "$key"
+            set -g __neowarp_env_last_b64 "$b64"
+        end
+        if test -n "$__neowarp_env_last_b64"
+            printf '\033]1337;NeoWarpEnv=%s\007' "$__neowarp_env_last_b64"
+        end
+    else if test -n "$__neowarp_env_last_key"
+        set -g __neowarp_env_last_key ""
+        set -g __neowarp_env_last_b64 ""
+        printf '\033]1337;NeoWarpEnv=\007'
+    end
+end
+
 function __neowarp_on_prompt --on-event fish_prompt
     __neowarp_emit_osc7
+    __neowarp_emit_env
 end
 
 function __neowarp_on_pwd --on-variable PWD

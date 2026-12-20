@@ -14,6 +14,8 @@ __neowarp_in_precmd=0
 __neowarp_cmd_ready=0
 __neowarp_cmd_executed=0
 __neowarp_last_exit=0
+__neowarp_env_last_payload=""
+__neowarp_env_last_b64=""
 
 __neowarp_urlencode_path() {
     local LC_ALL=C
@@ -47,6 +49,41 @@ __neowarp_emit_osc7() {
     printf '\033]7;file://%s%s\007' "$__neowarp_host" "$encoded"
 }
 
+__neowarp_emit_env() {
+    local k v payload="" b64=""
+    for k in CONDA_DEFAULT_ENV CONDA_PREFIX CONDA_SHLVL CONDA_PROMPT_MODIFIER \
+        VIRTUAL_ENV UV_PROJECT_ENVIRONMENT UV_PYTHON NVM_BIN NVM_DIR NODE_ENV \
+        NPM_CONFIG_PREFIX NPM_CONFIG_CACHE PNPM_HOME FNM_MULTISHELL_PATH \
+        VOLTA_HOME PYENV_VERSION GOROOT GOPATH RUSTUP_TOOLCHAIN; do
+        v="${!k:-}"
+        if [[ -n "$v" ]]; then
+            v="${v//$'\r'/ }"
+            v="${v//$'\n'/ }"
+            payload+="${k}=${v}"$'\n'
+        fi
+    done
+    if [[ -n "$payload" ]]; then
+        if [[ "$payload" != "${__neowarp_env_last_payload:-}" ]]; then
+            if command -p -v base64 >/dev/null 2>&1; then
+                b64="$(printf '%s' "$payload" | command -p base64 2>/dev/null)" || return 0
+            else
+                b64="$(printf '%s' "$payload" | command base64 2>/dev/null)" || return 0
+            fi
+            b64="${b64//$'\r'/}"
+            b64="${b64//$'\n'/}"
+            __neowarp_env_last_payload="$payload"
+            __neowarp_env_last_b64="$b64"
+        fi
+        if [[ -n "${__neowarp_env_last_b64:-}" ]]; then
+            printf '\033]1337;NeoWarpEnv=%s\007' "$__neowarp_env_last_b64"
+        fi
+    elif [[ -n "${__neowarp_env_last_payload:-}" ]]; then
+        __neowarp_env_last_payload=""
+        __neowarp_env_last_b64=""
+        printf '\033]1337;NeoWarpEnv=\007'
+    fi
+}
+
 __neowarp_wrap_ps1() {
     if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
         PS1='\[\033[?25l\033]133;A\007\033]133;B\007\]'
@@ -74,6 +111,7 @@ __neowarp_precmd_end() {
         __neowarp_cmd_executed=0
     fi
     __neowarp_emit_osc7
+    __neowarp_emit_env
     __neowarp_wrap_ps1
     __neowarp_in_precmd=0
     __neowarp_cmd_ready=1

@@ -3,11 +3,13 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+	"github.com/Rycen7822/NeoWarp/internal/terminal/shell"
 )
 
 type testPipeConn struct {
@@ -923,5 +926,86 @@ func TestWorkspaceCoverGuardsCallbackAndImmediateInputPrune(t *testing.T) {
 	ws.inputMu.Unlock()
 	if p3StillCached {
 		t.Fatalf("CloseTab must immediately prune paneInputs for %q", p3)
+	}
+}
+
+func TestWorkspaceActivePaneLiveEnvAndLaunchSpec(t *testing.T) {
+	loadGhostty(t)
+	base := mygoterm.NativeHandleStats()
+
+	conn := newChunkPipeConn()
+	ws := New(Config{
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			return conn, nil
+		},
+		OSCParserFactory: func() terminal.OSCStreamParser {
+			return shell.NewOSCParser(shell.WithHostTarget(terminal.HostLocal))
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	if ws.ActivePaneLiveEnv() != nil {
+		t.Fatal("expected nil ActivePaneLiveEnv before any tab opens")
+	}
+	if _, ok := ws.ActivePaneLaunchSpec(); ok {
+		t.Fatal("expected false ActivePaneLaunchSpec before any tab opens")
+	}
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:  terminal.HostLocal,
+		Shell: terminal.ShellPwsh,
+		CWD:   `D:\dev\app`,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p1 := tab.ActivePaneID
+
+	b64 := base64.StdEncoding.EncodeToString([]byte("CONDA_DEFAULT_ENV=dev\nVIRTUAL_ENV=D:\\dev\\app\\.venv\nSECRET=no\n"))
+	conn.ch <- []byte("\x1b]7;file://host/D:/dev/app/sub\x07\x1b]1337;NeoWarpEnv=" + b64 + "\x07")
+
+	wantEnv := map[string]string{
+		"CONDA_DEFAULT_ENV": "dev",
+		"VIRTUAL_ENV":       `D:\dev\app\.venv`,
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if reflect.DeepEqual(ws.ActivePaneLiveEnv(), wantEnv) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := ws.ActivePaneLiveEnv(); !reflect.DeepEqual(got, wantEnv) {
+		t.Fatalf("ActivePaneLiveEnv = %+v, want %+v", got, wantEnv)
+	}
+	if got := ws.PaneLiveEnv(p1); !reflect.DeepEqual(got, wantEnv) {
+		t.Fatalf("PaneLiveEnv(p1) = %+v, want %+v", got, wantEnv)
+	}
+
+	spec, ok := ws.ActivePaneLaunchSpec()
+	if !ok {
+		t.Fatal("ActivePaneLaunchSpec returned false")
+	}
+	if spec.Host != terminal.HostLocal || spec.Shell != terminal.ShellPwsh || spec.CWD != `D:\dev\app\sub` {
+		t.Fatalf("unexpected ActivePaneLaunchSpec: %+v", spec)
+	}
+
+	conn.ch <- []byte("\x1b]1337;NeoWarpEnv=\x07")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ws.ActivePaneLiveEnv() == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := ws.ActivePaneLiveEnv(); got != nil {
+		t.Fatalf("ActivePaneLiveEnv after clear = %+v, want nil", got)
+	}
+
+	if err := ws.Close(); err != nil {
+		t.Fatalf("ws.Close: %v", err)
+	}
+	if after := mygoterm.NativeHandleStats(); after != base {
+		t.Fatalf("native handle leak: before=%+v after=%+v", base, after)
 	}
 }

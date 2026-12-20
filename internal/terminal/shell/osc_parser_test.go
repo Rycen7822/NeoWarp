@@ -1,10 +1,13 @@
 package shell
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -325,4 +328,189 @@ func TestOSCParserTerminalBasicFixture(t *testing.T) {
 		osc133[5].Kind != terminal.OSC133CommandStart {
 		t.Fatalf("unexpected trailing prompt OSC133 events: %+v", osc133[4:])
 	}
+}
+
+func TestOSCParserOSC1337EnvAllowlistClearAndGuards(t *testing.T) {
+	b64 := func(s string) string {
+		return base64.StdEncoding.EncodeToString([]byte(s))
+	}
+
+	rawLines := strings.Join([]string{
+		"CONDA_DEFAULT_ENV=ml-env",
+		"CONDA_PROMPT_MODIFIER=(ml=1) ",
+		"VIRTUAL_ENV=/work/.venv",
+		"UV_PYTHON=3.12",
+		"PNPM_HOME=/opt/pnpm",
+		"GOPATH=/go",
+		"RUSTUP_TOOLCHAIN=stable",
+		"AWS_SECRET_ACCESS_KEY=super-secret",
+		"OPENAI_API_KEY=sk-secret",
+		"PATH=/evil/bin",
+		"NODE_ENV=",
+		"MALFORMED_LINE",
+	}, "\n") + "\n"
+
+	oversized := "GOPATH=" + strings.Repeat("a", maxOSC1337EnvDecodedBytes)
+	stream := strings.Join([]string{
+		"\x1b]1337;CurrentDir=/tmp\x07",
+		"\x1b]1337;NeoWarpEnv=!!!invalid-base64!!!\x07",
+		"\x1b]1337;NeoWarpEnv=" + b64(oversized) + "\x07",
+		"\x1b]1337;NeoWarpEnv=" + b64(rawLines) + "\x07",
+		"\x1b]1337;NeoWarpEnv=" + b64("NVM_BIN=/nvm/bin\r\nSECRET=1\r\n") + "\x1b\\",
+		"\x1b]1337;NeoWarpEnv=\x07",
+	}, "")
+
+	wantFirst := map[string]string{
+		"CONDA_DEFAULT_ENV":     "ml-env",
+		"CONDA_PROMPT_MODIFIER": "(ml=1) ",
+		"VIRTUAL_ENV":           "/work/.venv",
+		"UV_PYTHON":             "3.12",
+		"PNPM_HOME":             "/opt/pnpm",
+		"GOPATH":                "/go",
+		"RUSTUP_TOOLCHAIN":      "stable",
+	}
+	wantSecond := map[string]string{
+		"NVM_BIN": "/nvm/bin",
+	}
+
+	for _, chunkSize := range []int{1, 5, len(stream)} {
+		p := NewOSCParser()
+		var got []map[string]string
+		hooks := terminal.ShellIntegrationHooks{
+			OnEnv: func(env map[string]string) {
+				got = append(got, env)
+			},
+		}
+		data := []byte(stream)
+		for i := 0; i < len(data); i += chunkSize {
+			end := i + chunkSize
+			if end > len(data) {
+				end = len(data)
+			}
+			p.Feed(data[i:end], hooks)
+		}
+		if len(got) != 3 {
+			t.Fatalf("chunkSize=%d: got %d OnEnv events, want 3: %+v", chunkSize, len(got), got)
+		}
+		if !reflect.DeepEqual(got[0], wantFirst) {
+			t.Fatalf("chunkSize=%d: got[0] = %+v, want %+v", chunkSize, got[0], wantFirst)
+		}
+		if !reflect.DeepEqual(got[1], wantSecond) {
+			t.Fatalf("chunkSize=%d: got[1] = %+v, want %+v", chunkSize, got[1], wantSecond)
+		}
+		if len(got[2]) != 0 {
+			t.Fatalf("chunkSize=%d: got[2] = %+v, want empty clear map", chunkSize, got[2])
+		}
+	}
+
+	pNil := NewOSCParser()
+	pNil.Feed([]byte(stream), terminal.ShellIntegrationHooks{})
+}
+
+func TestBootstrapScriptsEmitAndClearOSC1337Env(t *testing.T) {
+	stagedDir := filepath.Join(t.TempDir(), "bootstrap")
+	staged, err := StageBootstrapScripts(stagedDir)
+	if err != nil {
+		t.Fatalf("StageBootstrapScripts: %v", err)
+	}
+
+	t.Run("pwsh", func(t *testing.T) {
+		psBin, lookErr := exec.LookPath("pwsh")
+		if lookErr != nil && runtime.GOOS == "windows" {
+			psBin, lookErr = exec.LookPath("powershell")
+		}
+		if lookErr != nil {
+			t.Skip("pwsh/powershell not available")
+		}
+		quotedPath, err := QuotePowerShell(staged.Pwsh)
+		if err != nil {
+			t.Fatalf("QuotePowerShell: %v", err)
+		}
+		script := strings.Join([]string{
+			"function global:prompt { 'P> ' }",
+			". " + quotedPath,
+			"$env:CONDA_DEFAULT_ENV = 'ml'",
+			"$env:VIRTUAL_ENV = 'D:\\proj\\.venv'",
+			"$env:AWS_SECRET_ACCESS_KEY = 'top-secret'",
+			"$out1 = prompt",
+			"Remove-Item Env:CONDA_DEFAULT_ENV, Env:VIRTUAL_ENV -ErrorAction SilentlyContinue",
+			"$out2 = prompt",
+			"$out3 = prompt",
+			"[Console]::Write($out1 + $out2 + $out3)",
+		}, "; ")
+		cmd := exec.Command(psBin, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"SYSTEMROOT=" + os.Getenv("SYSTEMROOT"),
+			"TEMP=" + t.TempDir(),
+			"TMP=" + t.TempDir(),
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("pwsh script failed: %v\n%s", err, string(out))
+		}
+		var envs []map[string]string
+		NewOSCParser().Feed(out, terminal.ShellIntegrationHooks{
+			OnEnv: func(env map[string]string) { envs = append(envs, env) },
+		})
+		if len(envs) != 2 {
+			t.Fatalf("expected 2 OnEnv events (set + clear, idle skipped), got %d: %+v", len(envs), envs)
+		}
+		want := map[string]string{
+			"CONDA_DEFAULT_ENV": "ml",
+			"VIRTUAL_ENV":       `D:\proj\.venv`,
+		}
+		if !reflect.DeepEqual(envs[0], want) {
+			t.Fatalf("envs[0] = %+v, want %+v", envs[0], want)
+		}
+		if len(envs[1]) != 0 {
+			t.Fatalf("envs[1] = %+v, want empty clear map", envs[1])
+		}
+	})
+
+	t.Run("bash", func(t *testing.T) {
+		bashBin, ok := findNonWSLBash()
+		if !ok {
+			t.Skip("non-WSL bash not available")
+		}
+		testScript := `
+set -u
+PS1='$ '
+source "$1"
+VIRTUAL_ENV='/work/.venv'
+PNPM_HOME='/opt/pnpm'
+SECRET_TOKEN='never-emit'
+__neowarp_precmd_end
+unset VIRTUAL_ENV PNPM_HOME
+__neowarp_precmd_end
+__neowarp_precmd_end
+`
+		cmd := exec.Command(bashBin, "--noprofile", "--norc", "-c", testScript, "test-env", filepath.ToSlash(staged.Bash))
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + t.TempDir(),
+			"HOSTNAME=testhost",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash script failed: %v\n%s", err, string(out))
+		}
+		var envs []map[string]string
+		NewOSCParser().Feed(out, terminal.ShellIntegrationHooks{
+			OnEnv: func(env map[string]string) { envs = append(envs, env) },
+		})
+		if len(envs) != 2 {
+			t.Fatalf("expected 2 OnEnv events (set + clear, idle skipped), got %d: %+v", len(envs), envs)
+		}
+		want := map[string]string{
+			"VIRTUAL_ENV": "/work/.venv",
+			"PNPM_HOME":   "/opt/pnpm",
+		}
+		if !reflect.DeepEqual(envs[0], want) {
+			t.Fatalf("envs[0] = %+v, want %+v", envs[0], want)
+		}
+		if len(envs[1]) != 0 {
+			t.Fatalf("envs[1] = %+v, want empty clear map", envs[1])
+		}
+	})
 }

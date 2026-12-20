@@ -2,6 +2,7 @@ package shell
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +14,31 @@ const (
 	// DefaultMaxOSCPayloadBytes caps buffered bytes for a single OSC sequence so
 	// malformed or unterminated sequences cannot allocate unbounded memory.
 	DefaultMaxOSCPayloadBytes = 16 << 10
+	osc1337EnvPrefix          = "NeoWarpEnv="
+	maxOSC1337EnvDecodedBytes = 8 << 10
 )
+
+var allowedLiveEnvKeys = map[string]struct{}{
+	"CONDA_DEFAULT_ENV":      {},
+	"CONDA_PREFIX":           {},
+	"CONDA_SHLVL":            {},
+	"CONDA_PROMPT_MODIFIER":  {},
+	"VIRTUAL_ENV":            {},
+	"UV_PROJECT_ENVIRONMENT": {},
+	"UV_PYTHON":              {},
+	"NVM_BIN":                {},
+	"NVM_DIR":                {},
+	"NODE_ENV":               {},
+	"NPM_CONFIG_PREFIX":      {},
+	"NPM_CONFIG_CACHE":       {},
+	"PNPM_HOME":              {},
+	"FNM_MULTISHELL_PATH":    {},
+	"VOLTA_HOME":             {},
+	"PYENV_VERSION":          {},
+	"GOROOT":                 {},
+	"GOPATH":                 {},
+	"RUSTUP_TOOLCHAIN":       {},
+}
 
 type oscState uint8
 
@@ -213,7 +238,45 @@ func (p *OSCParser) dispatch(payload string, hooks terminal.ShellIntegrationHook
 		if ok {
 			hooks.OnOSC133(ev)
 		}
+	case "1337":
+		if hooks.OnEnv == nil {
+			return
+		}
+		env, ok := parseOSC1337Env(body)
+		if ok {
+			hooks.OnEnv(env)
+		}
 	}
+}
+
+func parseOSC1337Env(body string) (map[string]string, bool) {
+	if !strings.HasPrefix(body, osc1337EnvPrefix) {
+		return nil, false
+	}
+	encoded := body[len(osc1337EnvPrefix):]
+	if encoded == "" {
+		return map[string]string{}, true
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(decoded) > maxOSC1337EnvDecodedBytes {
+		return nil, false
+	}
+	env := make(map[string]string)
+	for _, rawLine := range strings.Split(string(decoded), "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || k == "" || v == "" || strings.IndexByte(v, 0) >= 0 {
+			continue
+		}
+		if _, allowed := allowedLiveEnvKeys[k]; !allowed {
+			continue
+		}
+		env[k] = v
+	}
+	return env, true
 }
 
 func parseOSC133(body, sessionID string, ts time.Time) (terminal.OSC133Event, bool) {
