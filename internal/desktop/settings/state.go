@@ -161,6 +161,7 @@ type Host interface {
 	SetWindowOpacity(next int)
 	SetUIZoomPercent(percent int)
 	ResetUIZoom()
+	SetMotionMode(mode config.MotionMode)
 
 	SetInputMode(mode config.InputMode)
 	SetInputPosition(pos config.InputPosition)

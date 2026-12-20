@@ -433,6 +433,9 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.UIZoom != 0 {
 		s.UIZoom = s.EffectiveUIZoom()
 	}
+	if s.MotionMode != "" {
+		s.MotionMode = s.EffectiveMotionMode()
+	}
 	if s.InputPosition != "" {
 		s.InputPosition = s.EffectiveInputPosition()
 	}

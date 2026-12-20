@@ -68,6 +68,19 @@ func (p InputPosition) Valid() bool {
 	return p == InputPositionBottom || p == InputPositionTop
 }
 
+// MotionMode controls in-app UI motion preference over the OS setting.
+type MotionMode string
+
+const (
+	MotionModeSystem  MotionMode = "system"
+	MotionModeFull    MotionMode = "full"
+	MotionModeReduced MotionMode = "reduced"
+)
+
+func (m MotionMode) Valid() bool {
+	return m == MotionModeSystem || m == MotionModeFull || m == MotionModeReduced
+}
+
 // CursorStyle selects the terminal cursor shape.
 type CursorStyle string
 
@@ -282,6 +295,7 @@ type Settings struct {
 	ShellIntegration         *bool             `json:"shell_integration,omitempty"`
 	WindowOpacity            int               `json:"window_opacity,omitempty"`
 	UIZoom                   int               `json:"ui_zoom,omitempty"`
+	MotionMode               MotionMode        `json:"motion_mode,omitempty"`
 	DimInactivePanes         *bool             `json:"dim_inactive_panes,omitempty"`
 	FocusFollowsMouse        bool              `json:"focus_follows_mouse,omitempty"`
 	MinimumContrast          float32           `json:"minimum_contrast,omitempty"`
@@ -555,6 +569,14 @@ func (s Settings) EffectiveUIZoom() int {
 // UIZoomFactor returns the global UI zoom multiplier (default 1.0).
 func (s Settings) UIZoomFactor() float32 {
 	return float32(s.EffectiveUIZoom()) / 100.0
+}
+
+// EffectiveMotionMode returns the configured UI motion mode (default system).
+func (s Settings) EffectiveMotionMode() MotionMode {
+	if s.MotionMode.Valid() {
+		return s.MotionMode
+	}
+	return MotionModeSystem
 }
 
 // EffectiveGraphicsBackend returns the configured graphics backend (default auto).

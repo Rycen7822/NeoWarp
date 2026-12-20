@@ -166,6 +166,7 @@ type Shell struct {
 	activeTabRev *ui.Signal[uint64]
 	chromeRev    *ui.Signal[uint64]
 	uiZoomSig    *ui.Signal[float32]
+	motionSig    *ui.Signal[ui.MotionSetting]
 
 	findState        *kit.FindBarState
 	paletteState     *kit.CommandPaletteState
@@ -335,6 +336,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		activeTabRev:     ui.NewSignal[uint64](0),
 		chromeRev:        ui.NewSignal[uint64](0),
 		uiZoomSig:        ui.NewSignal(settings.UIZoomFactor()),
+		motionSig:        ui.NewSignal(motionSettingFromConfig(settings.EffectiveMotionMode())),
 		findState:        kit.NewFindBarState(),
 		paletteState:     kit.NewCommandPaletteState(),
 		newMenuOpen:      ui.NewSignal(false),
@@ -1656,12 +1658,26 @@ func Run(cfg ShellConfig) error {
 	return nil
 }
 
+func motionSettingFromConfig(mode config.MotionMode) ui.MotionSetting {
+	switch mode {
+	case config.MotionModeFull:
+		return ui.MotionFull
+	case config.MotionModeReduced:
+		return ui.MotionReduced
+	default:
+		return ui.MotionSystem
+	}
+}
+
 func (sh *Shell) View() {
 	c := ui.Current()
 	c.SetTooltipStyle(kit.TooltipMotion())
 	ui.OnCleanup(sh.uiCtx.Bind(c))
 	ui.Effect(func() {
 		c.SetZoom(sh.uiZoomSig.Get())
+	})
+	ui.Effect(func() {
+		c.SetMotion(sh.motionSig.Get())
 	})
 
 	ui.Box().Style(

@@ -304,6 +304,19 @@ func (h shellSettingsHost) ResetUIZoom() {
 	h.SetUIZoomPercent(config.DefaultUIZoom)
 }
 
+func (h shellSettingsHost) SetMotionMode(mode config.MotionMode) {
+	mode = validOrDefault(mode, config.MotionModeSystem)
+	if h.Settings().EffectiveMotionMode() == mode {
+		return
+	}
+	st := h.mutateSettings(func(s *config.Settings) {
+		s.MotionMode = mode
+	})
+	if h.motionSig != nil {
+		h.motionSig.Set(motionSettingFromConfig(st.EffectiveMotionMode()))
+	}
+}
+
 func (h shellSettingsHost) SetInputPosition(pos config.InputPosition) {
 	pos = validOrDefault(pos, config.InputPositionBottom)
 	h.mutateWorkspaceSettings(func(s *config.Settings) {

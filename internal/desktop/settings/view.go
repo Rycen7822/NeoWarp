@@ -34,11 +34,11 @@ var navItems = []navEntry{
 		label:   "Appearance",
 		labelZh: "外观",
 		keywords: "language theme dark light campbell custom yaml json sync os window opacity backdrop zoom " +
-			"custom size columns rows input warp shell ps1 prompt top bottom pane dim inactive hover focus " +
-			"font interface monospace hack cascadia consolas weight size line height contrast cursor bar block " +
-			"underline blink ligature ligatures tab indicator close button left right placement padding " +
-			"语言 主题 自定义 跟随系统 窗口 透明度 材质 缩放 尺寸 行列 输入 顶部 底部 窗格 变暗 悬停 聚焦 " +
-			"字体 字重 字号 行高 对比度 光标 闪烁 连字 标签 关闭 边距",
+			"motion animation reduced full custom size columns rows input warp shell ps1 prompt top bottom pane " +
+			"dim inactive hover focus font interface monospace hack cascadia consolas weight size line height " +
+			"contrast cursor bar block underline blink ligature ligatures tab indicator close button left right " +
+			"placement padding 语言 主题 自定义 跟随系统 窗口 透明度 材质 缩放 动效 动画 减弱 完整 尺寸 行列 " +
+			"输入 顶部 底部 窗格 变暗 悬停 聚焦 字体 字重 字号 行高 对比度 光标 闪烁 连字 标签 关闭 边距",
 	},
 	{
 		id:         SectionCode,
@@ -819,6 +819,22 @@ func (v viewRenderer) renderAppearanceSection(tokens kit.Tokens) {
 			} else {
 				v.host.SetWindowOpacity(90)
 			}
+		},
+	)
+	renderSelectRow(
+		tokens,
+		v.st("Motion", "界面动效"),
+		v.st("Control interface animations or follow the OS setting.", "控制界面动效，或默认跟随系统设置。"),
+		"Motion mode selector",
+		240,
+		string(st.EffectiveMotionMode()),
+		[]selectOption{
+			{value: string(config.MotionModeSystem), label: v.st("Follow system", "跟随系统")},
+			{value: string(config.MotionModeFull), label: v.st("Full", "完整")},
+			{value: string(config.MotionModeReduced), label: v.st("Reduced", "减弱")},
+		},
+		func(val string) {
+			v.host.SetMotionMode(config.MotionMode(val))
 		},
 	)
 	zoomStops := []int{50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200, 225, 250, 300, 350}

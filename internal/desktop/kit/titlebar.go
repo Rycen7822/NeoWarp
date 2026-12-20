@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -165,6 +166,9 @@ type tabDropOverlay struct {
 type tabDragController struct {
 	dragTabID       *ui.Signal[string]
 	dragSel         *ui.Selector[string]
+	dragOffsetX     *ui.Signal[float32]
+	settlingID      *ui.Signal[string]
+	settlingSel     *ui.Selector[string]
 	dropOverlay     *ui.Signal[tabDropOverlay]
 	tabEls          map[string]ui.Element
 	suppressClickID string
@@ -173,6 +177,12 @@ type tabDragController struct {
 	accentColor     s.Color
 	post            func(func())
 }
+
+var tabDragSettleMotion = ui.Animate(&ui.Transition{
+	Pose:      true,
+	Position:  true,
+	Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond}},
+})
 
 // ParseHexColor parses a 6-digit sRGB hex string (#RRGGBB or RRGGBB) into an
 // opaque MyGo style.Color.
@@ -418,11 +428,16 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		var dragCtl *tabDragController
 		if props.OnMoveTab != nil {
 			dragTabID := ui.NewSignal("")
+			dragOffsetX := ui.NewSignal[float32](0)
+			settlingID := ui.NewSignal("")
 			dropOverlay := ui.NewSignal(tabDropOverlay{})
 			tabEls := make(map[string]ui.Element)
 			dragCtl = &tabDragController{
 				dragTabID:   dragTabID,
 				dragSel:     ui.NewSelector[string](dragTabID),
+				dragOffsetX: dragOffsetX,
+				settlingID:  settlingID,
+				settlingSel: ui.NewSelector[string](settlingID),
 				dropOverlay: dropOverlay,
 				tabEls:      tabEls,
 				accentColor: Color(p.UIAccentFill()),
@@ -663,8 +678,12 @@ func renderTab(
 				widthAttr = s.Of(s.Width(minW), s.MinWidth(minW), s.NoShrink(true))
 			}
 			opacity := float32(1)
+			extraAttr := s.Of()
 			if dragCtl != nil && dragCtl.dragSel.Is(tabID) {
-				opacity = 0.55
+				opacity = 0.92
+				extraAttr = s.Of(s.X(dragCtl.dragOffsetX.Get()), s.ZIndex(5))
+			} else if dragCtl != nil && dragCtl.settlingSel.Is(tabID) {
+				extraAttr = s.Of(s.ZIndex(3), tabDragSettleMotion)
 			}
 			return s.Of(
 				s.Position(s.Relative),
@@ -681,6 +700,7 @@ func renderTab(
 				s.BorderColor(Color(p.Outline)),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(hoverBg)),
+				extraAttr,
 			)
 		}))
 	if dragCtl != nil {
@@ -691,7 +711,11 @@ func renderTab(
 			}
 			if dragCtl.dragTabID.Peek() == tabID {
 				dragCtl.dragTabID.Set("")
+				dragCtl.dragOffsetX.Set(0)
 				dragCtl.dropOverlay.Set(tabDropOverlay{})
+			}
+			if dragCtl.settlingID.Peek() == tabID {
+				dragCtl.settlingID.Set("")
 			}
 		})
 		const dragThreshold = float32(6)
@@ -708,6 +732,7 @@ func renderTab(
 					return
 				}
 				dragCtl.suppressClickID = ""
+				dragCtl.settlingID.Set("")
 				pressed = true
 				dragging = false
 				pressX = ev.Window.X
@@ -716,17 +741,19 @@ func renderTab(
 				if !pressed {
 					return
 				}
+				dx := ev.Window.X - pressX
 				if !dragging {
-					dx := ev.Window.X - pressX
-					if dx < 0 {
-						dx = -dx
+					absDX := dx
+					if absDX < 0 {
+						absDX = -absDX
 					}
-					if dx < dragThreshold {
+					if absDX < dragThreshold {
 						return
 					}
 					dragging = true
 					dragCtl.dragTabID.Set(tabID)
 				}
+				dragCtl.dragOffsetX.Set(dx)
 				res := dragCtl.computeDrop(tabID, ev.Window.X)
 				lastDrop = res
 				if res.Valid {
@@ -759,6 +786,8 @@ func renderTab(
 				dragging = false
 				lastDrop = TabDropResult{}
 				if wasDragging {
+					dragCtl.settlingID.Set(tabID)
+					dragCtl.dragOffsetX.Set(0)
 					dragCtl.dragTabID.Set("")
 					dragCtl.dropOverlay.Set(tabDropOverlay{})
 					dragCtl.suppressClickID = tabID
@@ -773,9 +802,14 @@ func renderTab(
 				}
 			case ui.PointerCancel:
 				if pressed || dragging {
+					wasDragging := dragging
 					pressed = false
 					dragging = false
 					lastDrop = TabDropResult{}
+					if wasDragging {
+						dragCtl.settlingID.Set(tabID)
+					}
+					dragCtl.dragOffsetX.Set(0)
 					dragCtl.dragTabID.Set("")
 					dragCtl.dropOverlay.Set(tabDropOverlay{})
 				}

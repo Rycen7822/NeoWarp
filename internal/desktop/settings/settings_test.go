@@ -177,6 +177,7 @@ func (h *fakeSettingsHost) AdjustWindowOpacity(delta int) {
 func (h *fakeSettingsHost) SetWindowOpacity(next int)             { h.opacity = ClampWindowOpacity(next) }
 func (h *fakeSettingsHost) SetUIZoomPercent(int)                  {}
 func (h *fakeSettingsHost) ResetUIZoom()                          {}
+func (h *fakeSettingsHost) SetMotionMode(mode config.MotionMode)  { h.st.MotionMode = mode }
 func (h *fakeSettingsHost) SetInputMode(config.InputMode)         {}
 func (h *fakeSettingsHost) SetInputPosition(config.InputPosition) {}
 func (h *fakeSettingsHost) ToggleDimInactivePanes()               {}

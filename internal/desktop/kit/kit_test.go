@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -1614,10 +1615,22 @@ func TestTitleTabBarDragJoinLeaveAndReorder(t *testing.T) {
 	toA1Right := ui.Point{X: rA1.X + rA1.W*0.7, Y: rA1.Center().Y}
 	tt.Press(fromU1, 0)
 	tt.MoveTo(toA1Right)
+	tt.Frame()
+	if draggedRect, ok := tt.Find("Shell"); !ok || draggedRect.X <= rU1.X+10 {
+		t.Fatalf("expected dragged tab Shell to follow pointer 1:1, before=%.1f during=%.1f", rU1.X, draggedRect.X)
+	}
 	if ind, ok := tt.Find("Tab drop indicator"); !ok || ind.W != 2.5 {
 		t.Fatalf("expected visible 2.5px drop indicator during drag, got rect=%+v ok=%v", ind, ok)
 	}
 	tt.Release(toA1Right)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected dropped tab to settle smoothly with spring animation")
+	}
+	tt.Advance(500 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected dropped tab settle animation to converge cleanly")
+	}
 	if _, stillVisible := tt.Find("Tab drop indicator"); stillVisible {
 		t.Fatal("drop indicator remained visible after release")
 	}
@@ -1633,6 +1646,7 @@ func TestTitleTabBarDragJoinLeaveAndReorder(t *testing.T) {
 	fromA1 := ui.Point{X: rA1.X + 40, Y: rA1.Center().Y}
 	toU2 := ui.Point{X: rU2.X + rU2.W*0.7, Y: rU2.Center().Y}
 	tt.Drag(fromA1, toU2)
+	tt.Advance(500 * time.Millisecond)
 	if len(moves) != 1 || moves[0] != (moveCall{tabID: "a1", targetIndex: 3, targetGroupID: ""}) {
 		t.Fatalf("drag grouped->ungrouped moves=%+v, want a1 idx=3 group=''", moves)
 	}
