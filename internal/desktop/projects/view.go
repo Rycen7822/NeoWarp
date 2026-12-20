@@ -884,7 +884,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(sidebarActiveWash(p)),
-					kit.SidebarActiveSlide(),
+					kit.ProjectsActiveSlide(),
 				)
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -1107,7 +1107,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 							s.Insets(0),
 							s.Radius(kit.RadiusSM),
 							s.Background(sidebarActiveWash(p)),
-							kit.SidebarActiveSlide(),
+							kit.ProjectsActiveSlide(),
 						)
 					})
 					renderAgentStatusGlyph(t, row)

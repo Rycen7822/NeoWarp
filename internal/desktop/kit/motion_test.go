@@ -37,6 +37,9 @@ func TestMotionTokenBudgetsAndCurves(t *testing.T) {
 		"Chevron":       ChevronTransition,
 		"Float":         FloatTransition,
 		"Tooltip":       TooltipTransition,
+		"IconSwap":      IconSwapTransition,
+		"Menu":          MenuTransition,
+		"TrayFade":      TrayFadeTransition,
 	}
 	for name, tr := range uiTransitions {
 		if tr.Animation.Duration <= 0 || tr.Animation.Duration > 300*time.Millisecond {
@@ -46,8 +49,23 @@ func TestMotionTokenBudgetsAndCurves(t *testing.T) {
 			t.Errorf("%s exit duration %v exceeds enter duration %v", name, tr.ExitDuration, tr.Animation.Duration)
 		}
 	}
-	if !PopoverTransition.Flip || !TooltipTransition.Flip {
-		t.Fatal("expected PopoverTransition and TooltipTransition to enable Flip")
+	if !PopoverTransition.Flip || !TooltipTransition.Flip || !MenuTransition.Flip {
+		t.Fatal("expected PopoverTransition, TooltipTransition, and MenuTransition to enable Flip")
+	}
+	if ListMoveAnimation.Duration != 160*time.Millisecond {
+		t.Fatalf("ListMoveAnimation duration = %v, want 160ms", ListMoveAnimation.Duration)
+	}
+	if CopyConfirmDuration != 1500*time.Millisecond {
+		t.Fatalf("CopyConfirmDuration = %v, want 1500ms", CopyConfirmDuration)
+	}
+	if MatchedSlide("same") != MatchedSlide("same") {
+		t.Fatal("expected MatchedSlide to return cached attr for identical key")
+	}
+	if ProjectsActiveSlide() == BotsActiveSlide() {
+		t.Fatal("expected ProjectsActiveSlide and BotsActiveSlide to use distinct Match keys")
+	}
+	if MenuMotion(nil) != nil {
+		t.Fatal("expected MenuMotion(nil) to return nil")
 	}
 }
 
@@ -160,5 +178,113 @@ func TestSegmentedControlAndDialogMotionSettleCleanly(t *testing.T) {
 	tt.Advance(220 * time.Millisecond)
 	if tt.Animating() {
 		t.Fatal("expected StyleDialog exit animation to settle")
+	}
+}
+
+func assertToggleAnimates(
+	t *testing.T,
+	name string,
+	want bool,
+	settle time.Duration,
+	build func(open *ui.Signal[bool]),
+) {
+	t.Helper()
+	open := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Size(400, 300)).Children(func() { build(open) })
+	}, 400, 300)
+	defer tt.Close()
+
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	open.Set(true)
+	tt.Frame()
+	if got := tt.Animating(); got != want {
+		t.Fatalf("%s: Animating() = %v, want %v", name, got, want)
+	}
+	if settle > 0 {
+		tt.Advance(settle)
+		if tt.Animating() {
+			t.Fatalf("%s: expected animation to settle after %v", name, settle)
+		}
+	}
+}
+
+func TestMotionStructuralEnterChevronAndSwapRules(t *testing.T) {
+	assertToggleAnimates(t, "R1 direct Show child enters", true, 240*time.Millisecond, func(open *ui.Signal[bool]) {
+		ui.Show(open.Get, func() {
+			ui.Box().Style(s.Size(32), s.Background(s.RGB(60, 60, 60)), FloatMotion(8))
+		})
+	})
+	assertToggleAnimates(t, "R1 wrapped child Enter is inert", false, 0, func(open *ui.Signal[bool]) {
+		ui.Show(open.Get, func() {
+			ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Right(0)).Children(func() {
+				ui.Box().Style(s.Size(32), s.Background(s.RGB(60, 60, 60)), FloatMotion(8))
+			})
+		})
+	})
+	assertToggleAnimates(t, "R2 stable Box with s.Dynamic Rotate animates", true, 240*time.Millisecond, func(open *ui.Signal[bool]) {
+		ui.Box().Style(s.Size(12), ChevronMotion(), s.Dynamic(func() s.Attr {
+			if open.Get() {
+				return s.Rotate(180)
+			}
+			return s.Rotate(0)
+		}))
+	})
+	assertToggleAnimates(t, "R2 Dynamic-rebuilt baked Rotate is inert", false, 0, func(open *ui.Signal[bool]) {
+		ui.Dynamic(func() {
+			rot := float32(0)
+			if open.Get() {
+				rot = 180
+			}
+			ui.Box().Style(s.Size(12), s.Rotate(rot), ChevronMotion())
+		})
+	})
+	assertToggleAnimates(t, "IconSwapMotion animates and settles", true, 220*time.Millisecond, func(open *ui.Signal[bool]) {
+		ui.Show(open.Get, func() {
+			ui.Box().Style(s.Size(14), IconSwapMotion())
+		})
+	})
+	assertToggleAnimates(t, "TrayFadeMotion animates and settles", true, 220*time.Millisecond, func(open *ui.Signal[bool]) {
+		ui.Show(open.Get, func() {
+			ui.Box().Style(s.Size(200, 32), TrayFadeMotion())
+		})
+	})
+
+	active := ui.NewSignal(0)
+	byPointer := ui.NewSignal(false)
+	type testSlideKey struct{}
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Size(200, 120)).Children(func() {
+			for i := 0; i < 2; i++ {
+				idx := i
+				ui.Box().Style(s.Size(200, 32)).Children(func() {
+					ui.Show(func() bool { return active.Get() == idx }, func() {
+						ui.Box().Style(s.Size(200, 32), SlideMotionIf(testSlideKey{}, byPointer.Get()))
+					})
+				})
+			}
+		})
+	}, 200, 120)
+	defer tt.Close()
+
+	tt.Frame()
+	active.Set(1)
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected SlideMotionIf(false) to snap without animation")
+	}
+
+	byPointer.Set(true)
+	active.Set(0)
+	tt.Frame()
+	active.Set(1)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected SlideMotionIf(true) to glide when switching by pointer")
+	}
+	tt.Advance(220 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected SlideMotionIf(true) to settle cleanly")
 	}
 }

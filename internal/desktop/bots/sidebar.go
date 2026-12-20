@@ -190,7 +190,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(rowBg),
-					kit.SidebarActiveSlide(),
+					kit.BotsActiveSlide(),
 				)
 			}
 			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle bot "+bot.Name).Focusable().Style(
@@ -405,7 +405,7 @@ func renderBotBranchRow(
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(rowBg),
-					kit.SidebarActiveSlide(),
+					kit.BotsActiveSlide(),
 				)
 			}
 			if prefixBadge != "" {
