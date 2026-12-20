@@ -219,7 +219,7 @@ func (w *Workspace) renderLeafPane(
 				_ = coverFn()
 			})
 			if multiPane {
-				w.renderSplitPaneMenuPopover(paneID, inputState, pal, ruler)
+				return
 			}
 			return
 		}
@@ -256,9 +256,6 @@ func (w *Workspace) renderLeafPane(
 		}
 		if !inputTop {
 			w.renderWarpInputDock(paneID, inputState, pal, ruler)
-		}
-		if multiPane {
-			w.renderSplitPaneMenuPopover(paneID, inputState, pal, ruler)
 		}
 	})
 }
@@ -316,7 +313,7 @@ func (w *Workspace) renderSplitPaneHeader(
 			s.Gap(2),
 			s.NoShrink(true),
 		).Children(func() {
-			kit.IconButton(kit.IconButtonProps{
+			menuBtn := kit.IconButton(kit.IconButtonProps{
 				Tokens:   toks,
 				Label:    "Pane menu " + paneID,
 				Icon:     icons.MoreVertical,
@@ -326,6 +323,7 @@ func (w *Workspace) renderSplitPaneHeader(
 					st.menuOpen.Set(!st.menuOpen.Peek())
 				},
 			})
+			w.bindSplitPaneMenuPopover(menuBtn, paneID, st, pal, ruler)
 			kit.CloseButton(toks, "Close pane "+paneID, kit.IconButtonStandard, func() {
 				_ = w.ClosePane(paneID)
 			})

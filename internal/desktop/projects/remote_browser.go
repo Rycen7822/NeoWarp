@@ -89,6 +89,7 @@ func dlgErrorBanner(t kit.Tokens, msg string) {
 		s.Background(kit.Color(errBg)),
 		s.BorderWidth(1),
 		s.BorderColor(kit.Color(p.StatusError).Alpha(0.45)),
+		kit.CollapseMotion(),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Error, kit.IconSizeControl)

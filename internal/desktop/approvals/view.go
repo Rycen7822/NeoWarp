@@ -149,6 +149,7 @@ func Panel(props Props) ui.Element {
 					s.Background(kit.Color(p.Surface2)),
 					s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 					s.BorderColor(kit.Color(p.Outline)),
+					kit.CollapseMotion(),
 				).
 				Children(func() {
 					ui.Text(state.LastNotice.Get).Style(

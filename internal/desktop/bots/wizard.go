@@ -68,107 +68,106 @@ func CreationWizardView(props WizardProps) ui.Element {
 		return false
 	})
 
+	kickActive := ui.NewMemo(func() bool { return mod.State.Kickoff.Get().Active })
 	root.Children(func() {
-		ui.Dynamic(func() {
-			kick := mod.State.Kickoff.Get()
-			if kick.Active {
-				renderKickoffProgress(t, mod, kick)
-				return
-			}
-
+		ui.Show(kickActive, func() {
+			renderKickoffProgress(t, mod)
+		}, func() {
 			kit.DialogHeader(t, icons.Agent, "Create New Bot", "Close new bot wizard", closeWizard)
 
 			ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
-				curMode := modeSig.Get()
-				kit.SegmentedControl(kit.SegmentedProps{
-					Tokens:   t,
-					Label:    "Bot creation mode",
-					Selected: curMode,
-					Options: []kit.SegmentedOption{
-						{ID: "blank", Label: "Blank", A11y: "Wizard mode blank"},
-						{ID: "template", Label: "Starter Template", A11y: "Wizard mode template"},
-						{ID: "import", Label: "Import Plan", A11y: "Wizard mode import"},
-					},
-					OnSelect: func(id string) {
-						prevMode := modeSig.Peek()
-						modeSig.Set(id)
-						if id == "template" {
-							if prevMode != "template" && strings.TrimSpace(nameSig.Peek()) == "" {
-								curID := selectedTpl.Peek()
-								for _, tpl := range templates {
-									if tpl.ID == curID {
-										applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
-										break
-									}
-								}
-							}
-						} else if prevMode == "template" {
-							clearTemplateDefaults(templates, nameSig, purposeSig)
-						}
-					},
-				})
-
-				switch curMode {
-				case "template":
-					renderTemplatePicker(t, templates, selectedTpl, selectedSkills, nameSig, agentSig, purposeSig)
-				case "import":
-					renderImportPlanCard(t, mod.State.ImportPlan.Get(), nameSig)
-				}
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					kit.FieldLabel(t, "Bot name")
-					nameIn := ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer")
-					nameIn.Label("Wizard bot name").Style(kit.InputAttrs(t)...)
-					nameIn.OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEscape && k.Mods == 0 {
-							closeWizard()
-							return true
-						}
-						return false
-					})
-					if !focusedName {
-						focusedName = true
-						nameIn.AutoFocus()
-					}
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					kit.FieldLabel(t, "Agent CLI")
-					curAgent := agentSig.Get()
-					opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
-					for _, ag := range botAgentChoices {
-						opts = append(opts, kit.SegmentedOption{
-							ID:    ag,
-							Label: botAgentDisplayName(ag),
-							A11y:  "Wizard agent " + ag,
-							Icon:  botAgentIconName(ag),
-						})
-					}
+				ui.Dynamic(func() {
+					curMode := modeSig.Get()
 					kit.SegmentedControl(kit.SegmentedProps{
 						Tokens:   t,
-						Label:    "Wizard agent CLI",
-						Selected: curAgent,
-						Options:  opts,
-						OnSelect: func(id string) { agentSig.Set(id) },
+						Label:    "Bot creation mode",
+						Selected: curMode,
+						Options: []kit.SegmentedOption{
+							{ID: "blank", Label: "Blank", A11y: "Wizard mode blank"},
+							{ID: "template", Label: "Starter Template", A11y: "Wizard mode template"},
+							{ID: "import", Label: "Import Plan", A11y: "Wizard mode import"},
+						},
+						OnSelect: func(id string) {
+							prevMode := modeSig.Peek()
+							modeSig.Set(id)
+							if id == "template" {
+								if prevMode != "template" && strings.TrimSpace(nameSig.Peek()) == "" {
+									curID := selectedTpl.Peek()
+									for _, tpl := range templates {
+										if tpl.ID == curID {
+											applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
+											break
+										}
+									}
+								}
+							} else if prevMode == "template" {
+								clearTemplateDefaults(templates, nameSig, purposeSig)
+							}
+						},
 					})
-				})
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					kit.FieldLabel(t, "Purpose / instructions")
-					purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?")
-					purposeIn.Label("Wizard purpose").Style(kit.InputAttrs(t)...)
-					purposeIn.OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEscape && k.Mods == 0 {
-							closeWizard()
-							return true
+					switch curMode {
+					case "template":
+						renderTemplatePicker(t, templates, selectedTpl, selectedSkills, nameSig, agentSig, purposeSig)
+					case "import":
+						renderImportPlanCard(t, mod.State.ImportPlan.Get(), nameSig)
+					}
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						kit.FieldLabel(t, "Bot name")
+						nameIn := ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer")
+						nameIn.Label("Wizard bot name").Style(kit.InputAttrs(t)...)
+						nameIn.OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape && k.Mods == 0 {
+								closeWizard()
+								return true
+							}
+							return false
+						})
+						if !focusedName {
+							focusedName = true
+							nameIn.AutoFocus()
 						}
-						return false
 					})
-				})
 
-				if errMsg := errSig.Get(); errMsg != "" {
-					renderWizardErrorBanner(t, errMsg)
-				}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						kit.FieldLabel(t, "Agent CLI")
+						curAgent := agentSig.Get()
+						opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
+						for _, ag := range botAgentChoices {
+							opts = append(opts, kit.SegmentedOption{
+								ID:    ag,
+								Label: botAgentDisplayName(ag),
+								A11y:  "Wizard agent " + ag,
+								Icon:  botAgentIconName(ag),
+							})
+						}
+						kit.SegmentedControl(kit.SegmentedProps{
+							Tokens:   t,
+							Label:    "Wizard agent CLI",
+							Selected: curAgent,
+							Options:  opts,
+							OnSelect: func(id string) { agentSig.Set(id) },
+						})
+					})
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						kit.FieldLabel(t, "Purpose / instructions")
+						purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?")
+						purposeIn.Label("Wizard purpose").Style(kit.InputAttrs(t)...)
+						purposeIn.OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape && k.Mods == 0 {
+								closeWizard()
+								return true
+							}
+							return false
+						})
+					})
+
+					if errMsg := errSig.Get(); errMsg != "" {
+						renderWizardErrorBanner(t, errMsg)
+					}
+				})
 			})
 
 			kit.DialogFooter(t, nil, func() {
@@ -467,36 +466,32 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 	})
 }
 
-func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
+func renderKickoffProgress(t kit.Tokens, mod *Module) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
-	ui.Column().Role(ui.RoleStatus).Label("Bot kickoff progress").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Column().Role(ui.RoleStatus).Label("Bot kickoff progress").Style(
+		s.Width(s.Fill),
+		s.Gap(10),
+		kit.ContentFadeMotion(),
+	).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			kit.MicroLabel(t, "Kickoff progress")
-			ui.Text("Starting "+kick.BotName).Style(
+			ui.Text(func() string { return "Starting " + mod.State.Kickoff.Get().BotName }).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
 			)
 		})
-		steps := []struct {
+		stepDefs := []struct {
 			label  string
-			status KickoffStepStatus
+			status func() KickoffStepStatus
 		}{
-			{"1. Create bot", kick.CreateStatus},
-			{"2. Start Agent", kick.StartStatus},
-			{"3. First message", kick.FirstMsg},
+			{"1. Create bot", func() KickoffStepStatus { return mod.State.Kickoff.Get().CreateStatus }},
+			{"2. Start Agent", func() KickoffStepStatus { return mod.State.Kickoff.Get().StartStatus }},
+			{"3. First message", func() KickoffStepStatus { return mod.State.Kickoff.Get().FirstMsg }},
 		}
-		for _, st := range steps {
-			tone := kit.BadgeMuted
-			switch st.status {
-			case KickoffRunning:
-				tone = kit.BadgeAccent
-			case KickoffDone:
-				tone = kit.BadgeSuccess
-			case KickoffFailed:
-				tone = kit.BadgeError
-			}
+		for _, sd := range stepDefs {
+			step := sd
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
@@ -507,22 +502,47 @@ func renderKickoffProgress(t kit.Tokens, mod *Module, kick KickoffState) {
 				s.BorderWidth(sep),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				ui.Text(st.label).Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextMain)), s.Grow(1))
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: string(st.status), Tone: tone})
+				ui.Text(step.label).Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextMain)), s.Grow(1))
+				ui.Show(func() bool { return step.status() == KickoffDone }, func() {
+					ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.NoShrink(true), kit.FloatMotion(4)).Children(func() {
+						icons.Render(icons.Check, kit.IconSizeMicro)
+					})
+				})
+				ui.Dynamic(func() {
+					st := step.status()
+					tone := kit.BadgeMuted
+					switch st {
+					case KickoffRunning:
+						tone = kit.BadgeAccent
+					case KickoffDone:
+						tone = kit.BadgeSuccess
+					case KickoffFailed:
+						tone = kit.BadgeError
+					}
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: string(st), Tone: tone})
+				})
 			})
 		}
-		if kick.ErrorText != "" {
-			renderWizardErrorBanner(t, kick.ErrorText)
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				actionButton(t, "Retry", "Retry bot kickoff", chipPrimary, func() {
-					mod.actions().RetryKickoff(kick.BotID)
-				})
-				actionButton(t, "Close", "Dismiss kickoff error", chipNeutral, func() {
-					mod.State.Kickoff.Set(KickoffState{})
-					mod.State.WizardOpen.Set(false)
+		ui.Show(func() bool { return mod.State.Kickoff.Get().ErrorText != "" }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8), kit.CollapseMotion()).Children(func() {
+				ui.Dynamic(func() {
+					kick := mod.State.Kickoff.Get()
+					if kick.ErrorText == "" {
+						return
+					}
+					renderWizardErrorBanner(t, kick.ErrorText)
+					ui.Row().Style(s.Gap(8)).Children(func() {
+						actionButton(t, "Retry", "Retry bot kickoff", chipPrimary, func() {
+							mod.actions().RetryKickoff(kick.BotID)
+						})
+						actionButton(t, "Close", "Dismiss kickoff error", chipNeutral, func() {
+							mod.State.Kickoff.Set(KickoffState{})
+							mod.State.WizardOpen.Set(false)
+						})
+					})
 				})
 			})
-		}
+		})
 	})
 }
 

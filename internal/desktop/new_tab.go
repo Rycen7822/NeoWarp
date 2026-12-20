@@ -1077,7 +1077,9 @@ func (sh *Shell) renderBlankScopeTab(
 		s.Padding(0, 2),
 		s.Align(s.Center),
 		s.Background(s.Transparent),
+		s.TextColor(fg),
 		s.Hover(s.TextColor(kit.Color(p.TextMain))),
+		kit.HoverColorMotion(),
 		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
@@ -1085,7 +1087,6 @@ func (sh *Shell) renderBlankScopeTab(
 			kit.ApplyUIFont(tokens.UIFont),
 			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 			s.FontWeight(weight),
-			s.TextColor(fg),
 			s.NoWrap(true),
 		)
 		if selected {
@@ -1096,10 +1097,13 @@ func (sh *Shell) renderBlankScopeTab(
 				s.Bottom(0),
 				s.Height(2),
 				s.Background(kit.Color(p.UIAccentFill())),
+				kit.MatchedSlide(blankScopeIndicatorMatch{}),
 			)
 		}
 	})
 }
+
+type blankScopeIndicatorMatch struct{}
 
 func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, sep float32) {
 	p := tokens.Palette

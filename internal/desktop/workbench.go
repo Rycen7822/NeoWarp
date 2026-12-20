@@ -697,16 +697,13 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 		ui.Text(title).Style(s.Dynamic(func() s.Attr {
 			active := sh.wb.leftPane.Get() == target
 			weight := s.Regular
-			fg := kit.Color(p.TextSub)
 			if active {
 				weight = s.Medium
-				fg = kit.Color(p.TextMain)
 			}
 			return s.Of(
 				kit.ApplyUIFont(tokens.UIFont),
 				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 				s.FontWeight(weight),
-				s.TextColor(fg),
 				s.NoWrap(true),
 			)
 		}))

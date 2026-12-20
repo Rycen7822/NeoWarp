@@ -166,6 +166,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					ui.Column().Style(
 						s.Width(s.Fill),
 						s.Radius(ChatRadiusMD),
+						landedRingMotion,
 						s.Dynamic(func() s.Attr {
 							if state.LandedRowID != nil && state.LandedRowID.Get() == row.ID {
 								return s.Shadow(s.BoxShadow{Spread: 2, Color: ct.FocusRing})
@@ -385,13 +386,19 @@ func renderUnreadMarker(t kit.Tokens, state *SessionState) {
 	})
 }
 
-var activityLineMotion = s.Of(
-	s.Enter(s.Opacity(0)),
-	ui.Animate(&ui.Transition{
-		Opacity:      true,
-		Animation:    ui.Animation{Duration: 120 * time.Millisecond, Ease: kit.EaseOut},
-		ExitDuration: -1,
-	}),
+var (
+	activityLineMotion = s.Of(
+		s.Enter(s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Opacity:      true,
+			Animation:    ui.Animation{Duration: 120 * time.Millisecond, Ease: kit.EaseOut},
+			ExitDuration: -1,
+		}),
+	)
+	landedRingMotion = ui.Animate(&ui.Transition{
+		Shadow:    true,
+		Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: kit.EaseOut},
+	})
 )
 
 func renderInStreamActivityLine(t kit.Tokens, state *SessionState) {
@@ -514,6 +521,7 @@ func renderChatEmptyState(
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(24, 24, 48, 24),
+		kit.ContentFadeMotion(),
 	).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill),

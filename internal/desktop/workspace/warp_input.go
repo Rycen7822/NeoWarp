@@ -2152,7 +2152,8 @@ func (w *Workspace) renderChipButton(
 	return btn
 }
 
-func (w *Workspace) renderSplitPaneMenuPopover(
+func (w *Workspace) bindSplitPaneMenuPopover(
+	anchor ui.Element,
 	paneID string,
 	st *paneInputState,
 	pal theme.DerivedPalette,
@@ -2161,20 +2162,8 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
 	uf := w.uiFontSpec()
 
-	ui.Show(st.menuOpen.Get, func() {
-		ui.ButtonBase().Label("Dismiss pane menu "+paneID).OnClick(func() {
-			st.menuOpen.Set(false)
-		}).Style(
-			s.Position(s.Absolute),
-			s.Insets(0),
-			s.ZIndex(30),
-			s.Background(s.Transparent),
-		)
-
-		menu := ui.Column().Role(ui.RoleMenu).Label("Pane actions "+paneID).Style(
-			s.Position(s.Absolute),
-			s.Right(8),
-			s.Top(float32(ruler.PanelHeaderHeight)+2),
+	ui.PopoverBase(anchor, st.menuOpen, func(panel ui.Element) {
+		panel.Role(ui.RoleMenu).Label("Pane actions "+paneID).Style(
 			s.Width(warpMenuPopoverWidth),
 			s.ZIndex(35),
 			s.Padding(6),
@@ -2184,52 +2173,51 @@ func (w *Workspace) renderSplitPaneMenuPopover(
 			s.BorderWidth(sep),
 			s.BorderColor(kit.PopoverBorder(pal)),
 			kit.PopoverShadow(pal),
+			kit.PopoverMotion(ui.SideBottom, s.End),
 		)
-		menu.OnKey(func(ev ui.KeyEvent) bool {
+		panel.OnKey(func(ev ui.KeyEvent) bool {
 			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
 				st.menuOpen.Set(false)
 				return true
 			}
 			return false
 		})
-		menu.Children(func() {
-			zh := w.isZhCN()
-			addItem := func(iconName, en, cn string, fn func()) {
-				label := en
-				if zh {
-					label = cn
-				}
-				renderPaneMenuItem(pal, uf, kit.RadiusSM, iconName, label, func() {
-					st.menuOpen.Set(false)
-					fn()
-				})
+		zh := w.isZhCN()
+		addItem := func(iconName, en, cn string, fn func()) {
+			label := en
+			if zh {
+				label = cn
 			}
-			addItem(icons.Split, "Split Right", "向右分屏", func() {
-				if w.cfg.OnSplitPane != nil {
-					w.cfg.OnSplitPane(paneID, terminal.SplitHorizontal)
-				}
+			renderPaneMenuItem(pal, uf, kit.RadiusSM, iconName, label, func() {
+				st.menuOpen.Set(false)
+				fn()
 			})
-			addItem(icons.SplitVertical, "Split Down", "向下分屏", func() {
-				if w.cfg.OnSplitPane != nil {
-					w.cfg.OnSplitPane(paneID, terminal.SplitVertical)
-				}
-			})
-			addItem(icons.Refresh, "Clear Terminal", "清空终端", func() {
-				if term := w.TerminalForPane(paneID); term != nil {
-					term.ClearScreen()
-					term.ClearScrollback()
-				}
-			})
-			addItem(icons.Copy, "Copy Working Directory", "复制工作目录", func() {
-				if w.cfg.OnCopyPath != nil {
-					w.cfg.OnCopyPath(w.livePaneCWD(paneID))
-				}
-			})
-			addItem(icons.Close, "Close Pane", "关闭窗格", func() {
-				_ = w.ClosePane(paneID)
-			})
+		}
+		addItem(icons.Split, "Split Right", "向右分屏", func() {
+			if w.cfg.OnSplitPane != nil {
+				w.cfg.OnSplitPane(paneID, terminal.SplitHorizontal)
+			}
 		})
-	})
+		addItem(icons.SplitVertical, "Split Down", "向下分屏", func() {
+			if w.cfg.OnSplitPane != nil {
+				w.cfg.OnSplitPane(paneID, terminal.SplitVertical)
+			}
+		})
+		addItem(icons.Refresh, "Clear Terminal", "清空终端", func() {
+			if term := w.TerminalForPane(paneID); term != nil {
+				term.ClearScreen()
+				term.ClearScrollback()
+			}
+		})
+		addItem(icons.Copy, "Copy Working Directory", "复制工作目录", func() {
+			if w.cfg.OnCopyPath != nil {
+				w.cfg.OnCopyPath(w.livePaneCWD(paneID))
+			}
+		})
+		addItem(icons.Close, "Close Pane", "关闭窗格", func() {
+			_ = w.ClosePane(paneID)
+		})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 }
 
 func renderPaneMenuItem(

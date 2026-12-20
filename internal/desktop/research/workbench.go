@@ -374,18 +374,17 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 			tab := item
 			active := tab.id == selected
 			fg := kit.Color(p.TextSub)
-			indicator := s.Transparent
 			weight := s.Regular
 			if active {
 				fg = kit.Color(p.TextMain)
-				indicator = kit.AccentFill(p)
 				weight = s.Medium
 			}
 			attrs := []s.Attr{
+				s.Position(s.Relative),
 				s.Height(36),
 				s.MinWidth(48),
 				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
+				s.Justify(s.Center),
 				s.Padding(0, 10),
 				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
@@ -393,6 +392,7 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 				s.Cursor(s.CursorPointer),
 				s.NoShrink(true),
 				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+				kit.HoverColorMotion(),
 				kit.FocusRingShadow(t),
 			}
 			ui.Column().
@@ -412,20 +412,27 @@ func renderSectionTabs(t kit.Tokens, selected Section, onSelect func(Section)) {
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.FontWeight(weight),
-							s.TextColor(fg),
 							s.NoWrap(true),
 						)
 					})
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Height(2),
-						s.Radius(0),
-						s.Background(indicator),
-					)
+					if active {
+						ui.Box().IgnoreInput(true).Style(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Right(0),
+							s.Bottom(0),
+							s.Height(2),
+							s.Radius(0),
+							s.Background(kit.AccentFill(p)),
+							kit.MatchedSlide(researchTabMatch{}),
+						)
+					}
 				})
 		}
 	})
 }
+
+type researchTabMatch struct{}
 
 func renderSectionEmptyState(t kit.Tokens, iconName, title, desc string) {
 	ui.Box().Style(s.Width(s.Fill), s.Padding(20, 0, 0, 0)).Children(func() {

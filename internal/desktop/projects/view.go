@@ -192,6 +192,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 					)
 				})).
 				PopoverMenuButton(func(m *ui.Menu) {
+					kit.MenuMotion(m)
 					m.Item("Group by project").Checked(state.GroupMode.Peek() == GroupByProject).OnClick(func() {
 						state.GroupMode.Set(GroupByProject)
 					})
@@ -236,6 +237,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 				},
 			})
 			addProjBtn.PopoverMenuButton(func(m *ui.Menu) {
+				kit.MenuMotion(m)
 				m.Item("Browse existing folder...").OnClick(func() {
 					state.OpenAddProject("", AddModeBrowse, "")
 				})
@@ -335,6 +337,7 @@ func renderStatusBanners(t kit.Tokens, state *State) {
 			s.Background(kit.Color(p.Surface2)),
 			s.BorderWidth(0, 0, 1, 0),
 			s.BorderColor(kit.Color(p.StatusError).Alpha(0.5)),
+			kit.CollapseMotion(),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(kit.Color(errFg)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Warning, kit.IconSizeMicro)
@@ -368,6 +371,7 @@ func renderStatusBanners(t kit.Tokens, state *State) {
 			s.Background(kit.Color(p.Surface1)),
 			s.BorderWidth(0, 0, 1, 0),
 			s.BorderColor(kit.Color(p.Outline)),
+			kit.CollapseMotion(),
 		).Children(func() {
 			ui.Text(state.Notice.Get).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -554,6 +558,7 @@ func renderProjectsList(t kit.Tokens, state *State, props Props) {
 			renderAgentRow(t, state, row, props)
 		}
 	}).
+		MoveAnimation(kit.ListMoveAnimation).
 		RowLabel(func(row Row) string { return row.Title }).
 		RowStyle(s.Of(s.Width(s.Fill))).
 		Label("Projects list").
@@ -590,6 +595,7 @@ func renderStatusHeaderRow(t kit.Tokens, row Row) {
 func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
 	buildProjectMenu := func(m *ui.Menu) {
+		kit.MenuMotion(m)
 		m.Item("New workspace...").OnClick(func() {
 			state.OpenNewWorkspace(row.ProjectID, "")
 		})
@@ -771,6 +777,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
 	buildWorktreeMenu := func(m *ui.Menu) {
+		kit.MenuMotion(m)
 		m.Item("New Native Chat").OnClick(func() {
 			if props.Actions.OpenNewChat != nil {
 				props.Actions.OpenNewChat(row.ProjectID, row.WorkspaceID)
@@ -1040,6 +1047,7 @@ func renderEnvMeta(t kit.Tokens, envKind, label string) {
 func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
 	buildAgentMenu := func(m *ui.Menu) {
+		kit.MenuMotion(m)
 		m.Item("Open session").OnClick(func() {
 			state.SetActiveWorkspace(row.WorkspaceID)
 			state.SetActiveChatSession(row.SessionID)

@@ -18,7 +18,6 @@ import (
 
 const (
 	turnDiffRollupVisibleCap = 5
-	copyConfirmDuration      = 1500 * time.Millisecond
 	streamRevealFallbackMS   = 300 * time.Millisecond
 )
 
@@ -1889,7 +1888,7 @@ func renderMessageRowActions(
 			}),
 		}
 		if assistantFlush {
-			attrs = append(attrs, s.Margin(6, 0, 0, -4))
+			attrs = append(attrs, s.Enter(s.Opacity(0)), s.Margin(6, 0, 0, -4))
 		} else {
 			attrs = append(attrs, s.Margin(2, 0, 0, 0))
 		}
@@ -2029,7 +2028,7 @@ func newCopyConfirm(c *ui.Context) (*ui.Signal[bool], func(text string)) {
 			cancelCopy()
 		}
 		if c != nil {
-			cancelCopy = c.After(copyConfirmDuration, func() { copied.Set(false) })
+			cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
 		}
 	}
 	return copied, trigger
@@ -2055,9 +2054,13 @@ func renderCopyIconButton(
 		})},
 		Content: func() {
 			ui.Show(copied, func() {
-				icons.Render(icons.Check, 15)
+				ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+					icons.Render(icons.Check, 15)
+				})
 			}, func() {
-				icons.Render(icons.Copy, 15)
+				ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+					icons.Render(icons.Copy, 15)
+				})
 			})
 		},
 	})

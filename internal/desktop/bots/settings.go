@@ -68,7 +68,6 @@ func SettingsView(props SettingsProps) ui.Element {
 	root.Children(func() {
 		ui.Dynamic(func() {
 			page := mod.State.SettingsPage.Get()
-			data := mod.State.Settings.Get()
 
 			botsPanelHeader(t, func() {
 				if page != "root" {
@@ -112,13 +111,15 @@ func SettingsView(props SettingsProps) ui.Element {
 						},
 					})
 				}
-				title := "Bot Settings"
-				if page != "root" {
-					title = settingsPageTitle(page)
-				} else if data.Name != "" {
-					title = data.Name + " Settings"
-				}
-				ui.Text(title).Style(
+				ui.Text(func() string {
+					if page != "root" {
+						return settingsPageTitle(page)
+					}
+					if name := mod.State.Settings.Get().Name; name != "" {
+						return name + " Settings"
+					}
+					return "Bot Settings"
+				}).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(p.TextMain)),
@@ -136,26 +137,30 @@ func SettingsView(props SettingsProps) ui.Element {
 				s.Padding(20, 22),
 				s.Gap(16),
 				s.Overflow(s.Scroll),
+				kit.ContentFadeMotion(),
 			)
 			body.Children(func() {
-				switch page {
-				case "agent":
-					renderSettingsAgentPage(t, mod, rollback, data, modelSig)
-				case "permissions":
-					renderSettingsPermissionsPage(t, mod, rollback, data)
-				case "cli-homes":
-					renderSettingsCLIHomesPage(t, mod, rollback, codexSig, piSig, gemSig)
-				case "soul":
-					renderSettingsSoulPage(t, mod, rollback, soulSig)
-				case "memory":
-					renderSettingsMemoryPage(t, mod, data)
-				case "tools":
-					renderSettingsToolsPage(t, mod, data)
-				case "skills":
-					renderSettingsSkillsPage(t, data)
-				default:
-					renderSettingsRootPage(t, mod, rollback, data, confirmDelete)
-				}
+				ui.Dynamic(func() {
+					data := mod.State.Settings.Get()
+					switch page {
+					case "agent":
+						renderSettingsAgentPage(t, mod, rollback, data, modelSig)
+					case "permissions":
+						renderSettingsPermissionsPage(t, mod, rollback, data)
+					case "cli-homes":
+						renderSettingsCLIHomesPage(t, mod, rollback, codexSig, piSig, gemSig)
+					case "soul":
+						renderSettingsSoulPage(t, mod, rollback, soulSig)
+					case "memory":
+						renderSettingsMemoryPage(t, mod, data)
+					case "tools":
+						renderSettingsToolsPage(t, mod, data)
+					case "skills":
+						renderSettingsSkillsPage(t, data)
+					default:
+						renderSettingsRootPage(t, mod, rollback, data, confirmDelete)
+					}
+				})
 			})
 		})
 	})
@@ -309,6 +314,8 @@ func settingsToggleRow(
 		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+		s.Pressed(s.Scale(0.985)),
+		kit.ButtonPressMotion(),
 		kit.FocusRingShadow(t),
 	}
 	row := ui.Row().Role(ui.RoleToggleButton).Label(a11yLabel).Focusable().Style(rowAttrs...)
@@ -355,7 +362,7 @@ func settingsToggleRow(
 			s.BorderColor(thumbBorder),
 		}
 		if a11yLabel != "" {
-			trackAttrs = append(trackAttrs, kit.MatchedSlide(botToggleTrackMatch(a11yLabel)))
+			trackAttrs = append(trackAttrs, kit.MatchedSlideNoPose(botToggleTrackMatch(a11yLabel)))
 			thumbAttrs = append(thumbAttrs, kit.MatchedSlide(botToggleThumbMatch(a11yLabel)))
 		}
 		ui.Row().Style(trackAttrs...).Children(func() {
@@ -922,6 +929,8 @@ func settingsRow(t kit.Tokens, title, value string, isLast bool, onClick func())
 		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+		s.Pressed(s.Scale(0.985)),
+		kit.ButtonPressMotion(),
 		kit.FocusRingShadow(t),
 	)
 	row.OnClick(onClick)

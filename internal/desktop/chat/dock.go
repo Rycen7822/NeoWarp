@@ -29,6 +29,8 @@ const (
 	DockFitDock
 )
 
+type agentRailActiveMatch struct{}
+
 // Tokens returns the canonical cumulative token string for level.
 func (l DockFitLevel) Tokens() string {
 	switch l {
@@ -403,68 +405,74 @@ func renderNoticeBanner(t kit.Tokens, state *SessionState) {
 }
 
 func renderUsageLimitDock(t kit.Tokens, state *SessionState, actions ChatActions) {
-	ui.Dynamic(func() {
+	showUsage := ui.NewMemo(func() bool {
 		u := state.UsageLimit.Get()
-		if !u.Active && !u.Interrupted {
-			return
-		}
-		ct := dockChatTokensGet(t, state)
-		iconName := icons.Info
-		iconColor := ct.MutedInk
-		title := strings.TrimSpace(u.Reason)
-		if u.Active {
-			iconName = icons.AlertTriangle
-			iconColor = ct.WarnIcon
-			if title == "" {
-				title = "Usage limit reached"
-			}
-		} else if title == "" {
-			title = "Turn interrupted"
-		}
-		ui.Row().Role(ui.RoleStatus).Label("Usage limit or interrupted dock").Style(
-			s.Width(s.Fill),
-			s.MinHeight(32),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(6, 10),
-			s.Background(ct.TrayBG),
-			s.BorderWidth(ct.BorderWidth, ct.BorderWidth, 0, ct.BorderWidth),
-			s.BorderColor(ct.HairlineComposer),
-			s.Radius(ComposerRadius, ComposerRadius, 0, 0),
-			s.Position(s.Relative),
-			s.ZIndex(2),
-		).Children(func() {
-			ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, 14)
-			})
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-				ui.Text(title).Style(
-					ct.sansStyle(ct.UISize, s.Semibold),
-					s.TextColor(ct.StrongInk),
-					s.SingleLine(true),
-				)
-				if hint := strings.TrimSpace(u.ResetHint); hint != "" {
-					ui.Text(hint).Style(
-						ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-						s.TextColor(ct.MutedInk),
-						s.SingleLine(true),
-					)
+		return u.Active || u.Interrupted
+	})
+	ui.Show(showUsage, func() {
+		ui.Box().Style(s.Width(s.Fill), s.Position(s.Relative), s.ZIndex(2), kit.TrayFadeMotion()).Children(func() {
+			ui.Dynamic(func() {
+				u := state.UsageLimit.Get()
+				if !u.Active && !u.Interrupted {
+					return
 				}
+				ct := dockChatTokensGet(t, state)
+				iconName := icons.Info
+				iconColor := ct.MutedInk
+				title := strings.TrimSpace(u.Reason)
+				if u.Active {
+					iconName = icons.AlertTriangle
+					iconColor = ct.WarnIcon
+					if title == "" {
+						title = "Usage limit reached"
+					}
+				} else if title == "" {
+					title = "Turn interrupted"
+				}
+				ui.Row().Role(ui.RoleStatus).Label("Usage limit or interrupted dock").Style(
+					s.Width(s.Fill),
+					s.MinHeight(32),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(6, 10),
+					s.Background(ct.TrayBG),
+					s.BorderWidth(ct.BorderWidth, ct.BorderWidth, 0, ct.BorderWidth),
+					s.BorderColor(ct.HairlineComposer),
+					s.Radius(ComposerRadius, ComposerRadius, 0, 0),
+				).Children(func() {
+					ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+						icons.Render(iconName, 14)
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+						ui.Text(title).Style(
+							ct.sansStyle(ct.UISize, s.Semibold),
+							s.TextColor(ct.StrongInk),
+							s.SingleLine(true),
+						)
+						if hint := strings.TrimSpace(u.ResetHint); hint != "" {
+							ui.Text(hint).Style(
+								ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+								s.TextColor(ct.MutedInk),
+								s.SingleLine(true),
+							)
+						}
+					})
+					if u.CanContinue {
+						dockCompactButton(ct, "Continue", "Continue interrupted chat", true, func() {
+							if actions != nil {
+								actions.ContinueInterrupted()
+							}
+						})
+					}
+					if u.CanSwitchAgent {
+						dockCompactButton(ct, "Switch agent", "Switch agent", false, func() {
+							if actions != nil {
+								actions.SwitchAgent()
+							}
+						})
+					}
+				})
 			})
-			if u.CanContinue {
-				dockCompactButton(ct, "Continue", "Continue interrupted chat", true, func() {
-					if actions != nil {
-						actions.ContinueInterrupted()
-					}
-				})
-			}
-			if u.CanSwitchAgent {
-				dockCompactButton(ct, "Switch agent", "Switch agent", false, func() {
-					if actions != nil {
-						actions.SwitchAgent()
-					}
-				})
-			}
 		})
 	})
 }
@@ -501,63 +509,76 @@ func renderUnifiedComposerTray(
 		}
 	})
 
-	ui.Dynamic(func() {
-		goal := strings.TrimSpace(state.ThreadGoal.Get())
-		steps := state.PlanSteps.Get()
-		items := state.Queue.Get()
-		pause := state.QueuePause.Get()
-		hasGoal := goal != ""
-		hasPlan := len(steps) > 0
-		hasQueue := HasQueueTray(items, pause)
-		if !hasGoal && !hasPlan && !hasQueue {
-			return
-		}
-		ct := dockChatTokensGet(t, state)
-		u := state.UsageLimit.Get()
-		hasUsage := u.Active || u.Interrupted
-		marginBottom := float32(-4)
-		padBottom := float32(4)
-		if hasUsage {
-			marginBottom = 0
-			padBottom = 0
-		}
+	hasTray := ui.NewMemo(func() bool {
+		return strings.TrimSpace(state.ThreadGoal.Get()) != "" ||
+			len(state.PlanSteps.Get()) > 0 ||
+			HasQueueTray(state.Queue.Get(), state.QueuePause.Get())
+	})
 
+	ui.Show(hasTray, func() {
 		ui.Box().Style(
 			s.Width(s.Fill),
-			s.Padding(0, 8, 0, 8),
-			s.Margin(0, 0, marginBottom, 0),
 			s.Position(s.Relative),
 			s.ZIndex(1),
+			kit.TrayFadeMotion(),
 		).Children(func() {
-			ui.Column().Role(ui.RoleRegion).Label("Composer tray").Style(
-				s.Width(s.Fill),
-				s.Padding(0, 0, padBottom, 0),
-				s.Radius(ComposerRadius, ComposerRadius, 0, 0),
-				s.BorderWidth(ct.BorderWidth, ct.BorderWidth, 0, ct.BorderWidth),
-				s.BorderColor(ct.HairlineComposer),
-				s.Background(ct.TrayBG),
-				s.Overflow(s.Clip),
-			).Children(func() {
-				rendered := false
-				addDivider := func() {
-					if rendered {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ct.HairlineSubtle))
-					}
-					rendered = true
+			ui.Dynamic(func() {
+				goal := strings.TrimSpace(state.ThreadGoal.Get())
+				steps := state.PlanSteps.Get()
+				items := state.Queue.Get()
+				pause := state.QueuePause.Get()
+				hasGoal := goal != ""
+				hasPlan := len(steps) > 0
+				hasQueue := HasQueueTray(items, pause)
+				if !hasGoal && !hasPlan && !hasQueue {
+					return
+				}
+				ct := dockChatTokensGet(t, state)
+				u := state.UsageLimit.Get()
+				hasUsage := u.Active || u.Interrupted
+				marginBottom := float32(-4)
+				padBottom := float32(4)
+				if hasUsage {
+					marginBottom = 0
+					padBottom = 0
 				}
 
-				if hasGoal {
-					addDivider()
-					renderTrayGoalSection(ct, state, actions, goal)
-				}
-				if hasPlan {
-					addDivider()
-					renderTrayPlanSection(ct, planOpen, steps)
-				}
-				if hasQueue {
-					addDivider()
-					renderTrayQueueSection(ct, state, actions, queueFitCollapsed, items, pause, queueFolded, editingID, editBuf)
-				}
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Padding(0, 8, 0, 8),
+					s.Margin(0, 0, marginBottom, 0),
+				).Children(func() {
+					ui.Column().Role(ui.RoleRegion).Label("Composer tray").Style(
+						s.Width(s.Fill),
+						s.Padding(0, 0, padBottom, 0),
+						s.Radius(ComposerRadius, ComposerRadius, 0, 0),
+						s.BorderWidth(ct.BorderWidth, ct.BorderWidth, 0, ct.BorderWidth),
+						s.BorderColor(ct.HairlineComposer),
+						s.Background(ct.TrayBG),
+						s.Overflow(s.Clip),
+					).Children(func() {
+						rendered := false
+						addDivider := func() {
+							if rendered {
+								ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ct.HairlineSubtle))
+							}
+							rendered = true
+						}
+
+						if hasGoal {
+							addDivider()
+							renderTrayGoalSection(ct, state, actions, goal)
+						}
+						if hasPlan {
+							addDivider()
+							renderTrayPlanSection(ct, planOpen, steps)
+						}
+						if hasQueue {
+							addDivider()
+							renderTrayQueueSection(ct, state, actions, queueFitCollapsed, items, pause, queueFolded, editingID, editBuf)
+						}
+					})
+				})
 			})
 		})
 	})
@@ -2135,27 +2156,35 @@ func renderModelPickerPopover(
 				for _, ag := range DefaultAgentChoices() {
 					agentID := ag
 					active := agentID == curAgent
-					bg := s.Transparent
 					fg := dynCT.MutedInk
 					hoverAttr := s.Hover(s.Background(dynCT.HoverBG), s.TextColor(dynCT.StrongInk))
 					if active {
-						bg = dynCT.ActiveBG
 						fg = dynCT.StrongInk
 						hoverAttr = s.Of()
 					}
 					tab := ui.Box().Role(ui.RoleTab).Label("Agent "+agentID).Tooltip(AgentDisplayName(agentID)).
 						KeepFocus().Style(
+						s.Position(s.Relative),
 						s.Size(30),
 						s.Radius(ChatRadiusSM),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Background(bg),
+						s.Background(s.Transparent),
 						s.TextColor(fg),
 						s.Cursor(s.CursorPointer),
 						hoverAttr,
 					)
 					tab.OnClick(func() { selectChatAgent(state, actions, agentID) })
 					tab.Children(func() {
+						if active {
+							ui.Box().IgnoreInput(true).Style(
+								s.Position(s.Absolute),
+								s.Insets(0),
+								s.Radius(ChatRadiusSM),
+								s.Background(dynCT.ActiveBG),
+								kit.MatchedSlide(agentRailActiveMatch{}),
+							)
+						}
 						icons.Render(agentIconName(agentID), 16)
 					})
 				}

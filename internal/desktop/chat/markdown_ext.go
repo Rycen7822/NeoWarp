@@ -33,7 +33,6 @@ const (
 	DefaultOversizeParagraphBytes = 32 << 10
 
 	markdownImageMaxHeightPX   float32 = 384
-	codeCopyConfirmDuration            = 1500 * time.Millisecond
 	openuiStreamCoalesceWindow         = 40 * time.Millisecond
 )
 
@@ -1139,13 +1138,17 @@ func renderMarkdownCopyButton(
 			cancel()
 		}
 		if c != nil {
-			cancel = c.After(codeCopyConfirmDuration, func() { copied.Set(false) })
+			cancel = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
 		}
 	}, func() {
 		ui.Show(copied, func() {
-			icons.Render(icons.Check, 14)
+			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+				icons.Render(icons.Check, 14)
+			})
 		}, func() {
-			icons.Render(icons.Copy, 14)
+			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+				icons.Render(icons.Copy, 14)
+			})
 		})
 	}, s.When(copied, s.TextColor(ct.SuccessInk)))
 }
@@ -1261,6 +1264,7 @@ func renderChatCodeBlock(
 				s.GroupFocusWithin(s.Opacity(1)),
 				s.When(copied, s.Opacity(1)),
 				s.When(wrapped, s.Opacity(1)),
+				kit.HoverOpacityMotion(),
 			).Children(func() {
 				renderActions(false)
 			})
@@ -1306,6 +1310,7 @@ func renderChatMathBlock(t kit.Tokens, opts *markdown.Options, tex string, plain
 			s.GroupHover(s.Opacity(1)),
 			s.GroupFocusWithin(s.Opacity(1)),
 			s.When(copied, s.Opacity(1)),
+			kit.HoverOpacityMotion(),
 		).Children(func() {
 			renderMarkdownCopyButton(ct, copied, "Copy TeX", func() string { return trimmed })
 		})

@@ -36,30 +36,64 @@ func HomePanelView(props HomePanelProps) ui.Element {
 		s.Overflow(s.Clip),
 	)
 
-	root.Children(func() {
-		ui.Dynamic(func() {
-			if mod.State.ChiefOfStaffOpen.Get() {
-				ChiefOfStaffView(ChiefOfStaffProps{Tokens: t, Module: mod, OnClose: props.OnClose})
-				return
-			}
-			if mod.State.SettingsOpen.Get() {
-				SettingsView(SettingsProps{Tokens: t, Module: mod, OnClose: props.OnClose})
-				return
-			}
-			if activeItemID := mod.State.ActiveItemID.Get(); activeItemID != "" {
-				items := filterForBot(
-					mod.State.WorkItems.Get(),
-					mod.State.SelectedBotID.Get(),
-					func(it WorkItemView) string { return it.BotID },
-				)
-				for _, it := range items {
-					if it.ID == activeItemID {
-						renderWorkItemDetail(t, mod, it)
-						return
-					}
+	type homeRouteKey struct {
+		mode   string
+		itemID string
+	}
+	routeKey := ui.NewMemo(func() homeRouteKey {
+		if mod.State.ChiefOfStaffOpen.Get() {
+			return homeRouteKey{mode: "chief"}
+		}
+		if mod.State.SettingsOpen.Get() {
+			return homeRouteKey{mode: "settings"}
+		}
+		if activeItemID := mod.State.ActiveItemID.Get(); activeItemID != "" {
+			items := filterForBot(
+				mod.State.WorkItems.Get(),
+				mod.State.SelectedBotID.Get(),
+				func(it WorkItemView) string { return it.BotID },
+			)
+			for _, it := range items {
+				if it.ID == activeItemID {
+					return homeRouteKey{mode: "item", itemID: activeItemID}
 				}
 			}
-			renderBotHomeOverview(t, mod, props.OnClose)
+		}
+		return homeRouteKey{mode: "overview"}
+	})
+
+	root.Children(func() {
+		ui.Dynamic(func() {
+			rk := routeKey.Get()
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.MinHeight(0),
+				kit.ContentFadeMotion(),
+			).Children(func() {
+				switch rk.mode {
+				case "chief":
+					ChiefOfStaffView(ChiefOfStaffProps{Tokens: t, Module: mod, OnClose: props.OnClose})
+				case "settings":
+					SettingsView(SettingsProps{Tokens: t, Module: mod, OnClose: props.OnClose})
+				case "item":
+					ui.Dynamic(func() {
+						items := filterForBot(
+							mod.State.WorkItems.Get(),
+							mod.State.SelectedBotID.Get(),
+							func(it WorkItemView) string { return it.BotID },
+						)
+						for _, it := range items {
+							if it.ID == rk.itemID {
+								renderWorkItemDetail(t, mod, it)
+								return
+							}
+						}
+					})
+				default:
+					renderBotHomeOverview(t, mod, props.OnClose)
+				}
+			})
 		})
 	})
 
@@ -75,11 +109,7 @@ func renderPanelCloseButton(t kit.Tokens, onClose func()) {
 
 func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 	p := t.Palette
-	ui.Dynamic(func() {
-		msg := strings.TrimSpace(mod.State.Notice.Get())
-		if msg == "" {
-			return
-		}
+	ui.Show(func() bool { return strings.TrimSpace(mod.State.Notice.Get()) != "" }, func() {
 		ui.Row().Role(ui.RoleStatus).Label("Bot status notice").Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
@@ -88,6 +118,7 @@ func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(p.TextMain).Alpha(0.05)),
 			s.BorderWidth(0),
+			kit.CollapseMotion(),
 		).Children(func() {
 			ui.Box().Style(
 				s.Size(6),
@@ -95,7 +126,7 @@ func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 				s.Background(kit.AccentFill(p)),
 				s.NoShrink(true),
 			)
-			ui.Text(msg).Style(
+			ui.Text(func() string { return strings.TrimSpace(mod.State.Notice.Get()) }).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextMain)),

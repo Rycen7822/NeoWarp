@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -22,10 +21,9 @@ const (
 	// StepLightboxZoom is the per-click additive zoom increment fallback.
 	StepLightboxZoom float32 = 0.25
 
-	lightboxZoomFactor       float32 = 1.25
-	lightboxFitMarginPX      float32 = 96
-	lightboxToolbarBtnSize   float32 = 32
-	lightboxCopyConfirmDelay         = 1500 * time.Millisecond
+	lightboxZoomFactor     float32 = 1.25
+	lightboxFitMarginPX    float32 = 96
+	lightboxToolbarBtnSize float32 = 32
 )
 
 // LightboxImage describes an attachment or inline image opened in the native
@@ -582,13 +580,17 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 							cancelCopy()
 						}
 						if c != nil {
-							cancelCopy = c.After(lightboxCopyConfirmDelay, func() { copied.Set(false) })
+							cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
 						}
 					}, func() {
 						ui.Show(copied, func() {
-							icons.Render(icons.Check, 15)
+							ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+								icons.Render(icons.Check, 15)
+							})
 						}, func() {
-							icons.Render(icons.Copy, 15)
+							ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+								icons.Render(icons.Copy, 15)
+							})
 						})
 					}, s.When(copied, s.TextColor(ct.SuccessInk))).Disabled(!canCopy)
 

@@ -539,7 +539,6 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 					s.Gap(0),
 					s.Margin(0, 0, 0, gapSmall(r)),
 					s.Radius(RadiusSM),
-					s.Hover(s.Background(Color(p.Surface1))),
 					s.NoShrink(true),
 				)
 				newTabEl.Children(func() {

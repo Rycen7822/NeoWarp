@@ -2449,9 +2449,24 @@ func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 		focusBorder = kit.Color(p.TextMain)
 		justify = s.End
 	}
-	btnAttrs := []s.Attr{
+	btn := ui.ButtonBase().Label(label).Style(
 		s.Width(44),
 		s.Height(26),
+		s.Radius(13),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.FocusVisible(s.Shadow(s.BoxShadow{Spread: 1.5, Color: focusBorder})),
+		s.Pressed(s.Scale(0.96)),
+		kit.ButtonPressMotion(),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+	)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	trackAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Height(s.Fill),
 		s.Padding(2),
 		s.Align(s.Center),
 		s.Justify(justify),
@@ -2459,19 +2474,9 @@ func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 		s.Background(trackBg),
 		s.BorderWidth(1),
 		s.BorderColor(borderCol),
-		s.FocusVisible(s.BorderColor(focusBorder)),
-		s.Pressed(s.Scale(0.96)),
-		s.Cursor(s.CursorPointer),
-		s.NoShrink(true),
 	}
 	if label != "" {
-		btnAttrs = append(btnAttrs, kit.MatchedSlide(settingsToggleTrackMatch(label)))
-	} else {
-		btnAttrs = append(btnAttrs, kit.ButtonPressMotion())
-	}
-	btn := ui.ButtonBase().Label(label).Style(btnAttrs...)
-	if onClick != nil {
-		btn.OnClick(onClick)
+		trackAttrs = append(trackAttrs, kit.MatchedSlideNoPose(settingsToggleTrackMatch(label)))
 	}
 	thumbAttrs := []s.Attr{
 		s.Size(20),
@@ -2485,7 +2490,9 @@ func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 		thumbAttrs = append(thumbAttrs, kit.MatchedSlide(settingsToggleThumbMatch(label)))
 	}
 	btn.Children(func() {
-		ui.Box().Style(thumbAttrs...)
+		ui.Row().Style(trackAttrs...).Children(func() {
+			ui.Box().Style(thumbAttrs...)
+		})
 	})
 }
 
