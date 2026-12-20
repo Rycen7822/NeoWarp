@@ -19,6 +19,9 @@ const (
 )
 
 var allowedLiveEnvKeys = map[string]struct{}{
+	"HOME":                   {},
+	"NEOWARP_SHELL":          {},
+	"NEOWARP_GIT_BRANCH":     {},
 	"CONDA_DEFAULT_ENV":      {},
 	"CONDA_PREFIX":           {},
 	"CONDA_SHLVL":            {},

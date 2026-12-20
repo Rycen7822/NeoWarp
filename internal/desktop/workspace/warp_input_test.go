@@ -288,3 +288,70 @@ func TestWarpCtrlUResetsHistoryCursor(t *testing.T) {
 		t.Fatalf("editor after Ctrl+U + Down = %q, want empty", got)
 	}
 }
+
+func TestWarpWSLPromptChipsHomeCompactionAndZshFraming(t *testing.T) {
+	loadGhostty(t)
+	var conn *testPipeConn
+	ws := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			conn = newTestPipeConn()
+			return conn, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostWSL,
+		WSLDistro:        "Ubuntu-24.04",
+		CWD:              "/home/xu",
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab(wsl): %v", err)
+	}
+	paneID := tab.ActivePaneID
+	ws.HandleOSC7(paneID, terminal.OSC7Event{Path: "/home/xu"})
+	ws.HandleOSC133(paneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleOSC133(paneID, terminal.OSC133Event{Kind: terminal.OSC133CommandStart})
+	ws.HandleEnv(paneID, map[string]string{
+		"HOME":               "/home/xu",
+		"NEOWARP_SHELL":      "zsh",
+		"NEOWARP_GIT_BRANCH": "master",
+		"CONDA_DEFAULT_ENV":  "test",
+		"NVM_BIN":            "/home/xu/.nvm/versions/node/v24.15.0/bin",
+	})
+	ws.syncPaneRuntimeStates()
+
+	tt := ui.NewTester(ws.View, 1000, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, want := range []string{"test", "JS", "v24.15.0", "~", "master"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Warp prompt chip text %q, got texts=%v", want, tt.Texts())
+		}
+	}
+	if tt.HasExactText("/home/xu") {
+		t.Fatalf("expected /home/xu compacted to ~ in prompt chips, got texts=%v", tt.Texts())
+	}
+
+	if !ws.SubmitCommand(paneID, "conda activate test") {
+		t.Fatal("SubmitCommand(wsl zsh) returned false")
+	}
+	wantPayload := string(EncodeWarpPowerShellCommand("master", "conda activate test"))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		conn.mu.Lock()
+		got := conn.written.String()
+		conn.mu.Unlock()
+		if got == wantPayload {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	conn.mu.Lock()
+	got := conn.written.String()
+	conn.mu.Unlock()
+	t.Fatalf("WSL zsh framed payload = %q, want %q", got, wantPayload)
+}

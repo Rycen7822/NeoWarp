@@ -177,11 +177,7 @@ func ResolveInheritedEnv(
 
 	for k, v := range liveEnv {
 		key := strings.TrimSpace(k)
-		if key == "" || v == "" {
-			continue
-		}
-		if strings.EqualFold(key, "PATH") {
-			out["PATH"] = v
+		if key == "" || v == "" || !isAllowedInheritedLiveKey(key) {
 			continue
 		}
 		out[key] = v

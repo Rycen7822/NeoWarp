@@ -13,6 +13,7 @@ fi
 __neowarp_in_precmd=0
 __neowarp_cmd_ready=0
 __neowarp_cmd_executed=0
+__neowarp_block_count=0
 __neowarp_last_exit=0
 __neowarp_env_last_payload=""
 __neowarp_env_last_b64=""
@@ -49,8 +50,46 @@ __neowarp_emit_osc7() {
     printf '\033]7;file://%s%s\007' "$__neowarp_host" "$encoded"
 }
 
+__neowarp_fast_git_branch() {
+    local d="${PWD:-}" head="" ref="" gd=""
+    while [[ -n "$d" ]]; do
+        if [[ -f "$d/.git/HEAD" ]]; then
+            head="$d/.git/HEAD"
+            break
+        elif [[ -f "$d/.git" ]]; then
+            IFS= read -r gd < "$d/.git" 2>/dev/null || true
+            if [[ "$gd" == "gitdir: "* ]]; then
+                gd="${gd#gitdir: }"
+                [[ "$gd" != /* ]] && gd="$d/$gd"
+                if [[ -f "$gd/HEAD" ]]; then
+                    head="$gd/HEAD"
+                    break
+                fi
+            fi
+        fi
+        [[ "$d" == "/" || "$d" != */* ]] && break
+        d="${d%/*}"
+        [[ -z "$d" ]] && d="/"
+    done
+    [[ -n "$head" ]] || return 0
+    IFS= read -r ref < "$head" 2>/dev/null || return 0
+    if [[ "$ref" == "ref: refs/heads/"* ]]; then
+        printf '%s' "${ref#ref: refs/heads/}"
+    elif [[ -n "$ref" ]]; then
+        printf '%s' "${ref:0:7}"
+    fi
+}
+
 __neowarp_emit_env() {
-    local k v payload="" b64=""
+    local k v payload="" b64="" branch=""
+    payload+="NEOWARP_SHELL=bash"$'\n'
+    if [[ -n "${HOME:-}" ]]; then
+        payload+="HOME=${HOME}"$'\n'
+    fi
+    branch="$(__neowarp_fast_git_branch)"
+    if [[ -n "$branch" ]]; then
+        payload+="NEOWARP_GIT_BRANCH=${branch}"$'\n'
+    fi
     for k in CONDA_DEFAULT_ENV CONDA_PREFIX CONDA_SHLVL CONDA_PROMPT_MODIFIER \
         VIRTUAL_ENV UV_PROJECT_ENVIRONMENT UV_PYTHON NVM_BIN NVM_DIR NODE_ENV \
         NPM_CONFIG_PREFIX NPM_CONFIG_CACHE PNPM_HOME FNM_MULTISHELL_PATH \
@@ -62,22 +101,23 @@ __neowarp_emit_env() {
             payload+="${k}=${v}"$'\n'
         fi
     done
+    if [[ "$payload" == "${__neowarp_env_last_payload:-}" ]]; then
+        return 0
+    fi
     if [[ -n "$payload" ]]; then
-        if [[ "$payload" != "${__neowarp_env_last_payload:-}" ]]; then
-            if command -p -v base64 >/dev/null 2>&1; then
-                b64="$(printf '%s' "$payload" | command -p base64 2>/dev/null)" || return 0
-            else
-                b64="$(printf '%s' "$payload" | command base64 2>/dev/null)" || return 0
-            fi
-            b64="${b64//$'\r'/}"
-            b64="${b64//$'\n'/}"
-            __neowarp_env_last_payload="$payload"
-            __neowarp_env_last_b64="$b64"
+        if command -p -v base64 >/dev/null 2>&1; then
+            b64="$(printf '%s' "$payload" | command -p base64 2>/dev/null)" || return 0
+        else
+            b64="$(printf '%s' "$payload" | command base64 2>/dev/null)" || return 0
         fi
+        b64="${b64//$'\r'/}"
+        b64="${b64//$'\n'/}"
+        __neowarp_env_last_payload="$payload"
+        __neowarp_env_last_b64="$b64"
         if [[ -n "${__neowarp_env_last_b64:-}" ]]; then
             printf '\033]1337;NeoWarpEnv=%s\007' "$__neowarp_env_last_b64"
         fi
-    elif [[ -n "${__neowarp_env_last_payload:-}" ]]; then
+    else
         __neowarp_env_last_payload=""
         __neowarp_env_last_b64=""
         printf '\033]1337;NeoWarpEnv=\007'
@@ -131,6 +171,49 @@ __neowarp_debug_trap() {
         __neowarp_cmd_ready=0
         __neowarp_cmd_executed=1
         if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
+            local cmd="${BASH_COMMAND:-}"
+            local lower="${cmd,,}"
+            if [[ "$lower" == "clear" || "$lower" == "cls" ]]; then
+                __neowarp_block_count=0
+            elif [[ "$cmd" != *$'\n'* ]]; then
+                local dir="${PWD:-}" branch="" py_env="" node_ver="" meta="" rule="" cols="${COLUMNS:-80}"
+                if [[ -n "${HOME:-}" && "$dir" == "$HOME" ]]; then
+                    dir="~"
+                elif [[ -n "${HOME:-}" && "$dir" == "$HOME/"* ]]; then
+                    dir="~/${dir#$HOME/}"
+                fi
+                branch="$(__neowarp_fast_git_branch)"
+                py_env="${CONDA_DEFAULT_ENV:-}"
+                if [[ -z "$py_env" && -n "${VIRTUAL_ENV:-}" ]]; then
+                    py_env="${VIRTUAL_ENV##*/}"
+                fi
+                if [[ -n "${NVM_BIN:-}" ]]; then
+                    local old_ifs="$IFS" seg=""
+                    IFS='/'
+                    for seg in $NVM_BIN; do
+                        if [[ "$seg" == v[0-9]*.* ]]; then
+                            node_ver="$seg"
+                            break
+                        fi
+                    done
+                    IFS="$old_ifs"
+                fi
+                [[ -n "$py_env" ]] && meta+="${py_env} "
+                [[ -n "$node_ver" ]] && meta+="${node_ver} "
+                [[ -n "$dir" ]] && meta+="${dir}"
+                [[ -n "$branch" ]] && meta+=" git:(${branch})"
+                meta="${meta% }"
+                printf '\033[1A\033[2K\r'
+                if (( __neowarp_block_count > 0 )); then
+                    (( cols < 20 )) && cols=80
+                    printf -v rule '%*s' "$cols" ''
+                    rule="${rule// /─}"
+                    printf '\r\n\033[38;5;238m%s\033[0m\r\n' "$rule"
+                fi
+                __neowarp_block_count=$(( __neowarp_block_count + 1 ))
+                [[ -n "$meta" ]] && printf '\033[2m%s\033[0m\r\n' "$meta"
+                printf '\033[1m%s\033[0m\r\n' "$cmd"
+            fi
             printf '\033[?25h'
         fi
         printf '\033]133;C\007'

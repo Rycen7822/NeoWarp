@@ -400,9 +400,16 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 				sh.wb.toolbeltState.DetectCommand(cmd, domain.ShellKind(""), domain.Host{}, cwd)
 			}
 		},
-		OnCommandFinished: func(_ string) {
+		OnCommandFinished: func(paneID string) {
 			if sh.wb != nil && sh.wb.toolbeltState != nil && sh.wb.toolbeltState.IsAgentActive() {
 				sh.wb.toolbeltState.Deactivate()
+			}
+			if sh.wb != nil && sh.usesLiveLocalWorkspace() && sh.workspace != nil {
+				cwd := strings.TrimSpace(sh.workspace.ActivePaneCWD())
+				spec, _ := sh.workspace.ActivePaneLaunchSpec()
+				if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
+					sh.refreshGitAsync(hostDir, paneID)
+				}
 			}
 		},
 		OnPaneCoverCleared: func(paneID string) {
@@ -575,13 +582,46 @@ func (sh *Shell) syncActiveTabMetadata() {
 	if cwd != "" && cwd != sh.activeCWD.Peek() {
 		sh.activeCWD.Set(cwd)
 		if sh.wb != nil && sh.usesLiveLocalWorkspace() {
-			_ = sh.SetWorkspaceRoot(context.Background(), cwd)
-			sh.refreshGitAsync(cwd, tab.ActivePaneID)
+			spec, _ := sh.workspace.ActivePaneLaunchSpec()
+			if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
+				_ = sh.SetWorkspaceRoot(context.Background(), hostDir)
+				sh.refreshGitAsync(hostDir, tab.ActivePaneID)
+			} else if tab.ActivePaneID != "" {
+				sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
+			}
 		}
 	} else if sh.wb != nil && tab.ActivePaneID != "" {
-		sh.syncActivePaneGitInfo(tab.ActivePaneID)
+		spec, _ := sh.workspace.ActivePaneLaunchSpec()
+		if _, ok := resolvePaneGitDir(spec, cwd); ok {
+			sh.syncActivePaneGitInfo(tab.ActivePaneID)
+		} else {
+			sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
+		}
 	}
 	sh.bumpTabs()
+}
+
+func resolvePaneGitDir(spec termcontract.SessionLaunchSpec, cwd string) (string, bool) {
+	clean := strings.TrimSpace(cwd)
+	if clean == "" {
+		return "", false
+	}
+	if spec.Host != termcontract.HostWSL && !strings.HasPrefix(clean, "/") {
+		return clean, true
+	}
+	if runtime.GOOS != "windows" {
+		return clean, true
+	}
+	if len(clean) >= 6 && strings.HasPrefix(clean, "/mnt/") &&
+		((clean[5] >= 'a' && clean[5] <= 'z') || (clean[5] >= 'A' && clean[5] <= 'Z')) &&
+		(len(clean) == 6 || clean[6] == '/') {
+		drive := strings.ToUpper(clean[5:6])
+		if len(clean) == 6 || len(clean) == 7 {
+			return drive + `:\`, true
+		}
+		return drive + `:\` + strings.ReplaceAll(clean[7:], "/", `\`), true
+	}
+	return "", false
 }
 
 func (sh *Shell) prepareWorkspaceSpec(

@@ -37,8 +37,54 @@ function __neowarp_emit_osc7
     printf '\033]7;file://%s%s\007' "$__neowarp_host" "$encoded"
 end
 
+function __neowarp_fast_git_branch
+    set -l d "$PWD"
+    set -l head ""
+    while test -n "$d"
+        if test -f "$d/.git/HEAD"
+            set head "$d/.git/HEAD"
+            break
+        else if test -f "$d/.git"
+            set -l gd (head -n 1 "$d/.git" 2>/dev/null)
+            if string match -q 'gitdir: *' -- "$gd"
+                set gd (string replace 'gitdir: ' '' -- "$gd")
+                if not string match -q '/*' -- "$gd"
+                    set gd "$d/$gd"
+                end
+                if test -f "$gd/HEAD"
+                    set head "$gd/HEAD"
+                    break
+                end
+            end
+        end
+        if test "$d" = "/"
+            break
+        end
+        set d (string replace -r '/[^/]+$' '' -- "$d")
+        if test -z "$d"
+            set d "/"
+        end
+    end
+    if test -z "$head"
+        return
+    end
+    set -l ref (head -n 1 "$head" 2>/dev/null)
+    if string match -q 'ref: refs/heads/*' -- "$ref"
+        string replace 'ref: refs/heads/' '' -- "$ref"
+    else if test -n "$ref"
+        string sub -l 7 -- "$ref"
+    end
+end
+
 function __neowarp_emit_env
-    set -l lines
+    set -l lines "NEOWARP_SHELL=fish"
+    if set -q HOME; and test -n "$HOME"
+        set lines $lines "HOME=$HOME"
+    end
+    set -l branch (__neowarp_fast_git_branch)
+    if test -n "$branch"
+        set lines $lines "NEOWARP_GIT_BRANCH=$branch"
+    end
     for k in CONDA_DEFAULT_ENV CONDA_PREFIX CONDA_SHLVL CONDA_PROMPT_MODIFIER \
         VIRTUAL_ENV UV_PROJECT_ENVIRONMENT UV_PYTHON NVM_BIN NVM_DIR NODE_ENV \
         NPM_CONFIG_PREFIX NPM_CONFIG_CACHE PNPM_HOME FNM_MULTISHELL_PATH \
@@ -51,19 +97,20 @@ function __neowarp_emit_env
             end
         end
     end
+    set -l key (string join \x1e -- $lines)
+    if test "$key" = "$__neowarp_env_last_key"
+        return
+    end
     if test (count $lines) -gt 0
-        set -l key (string join \x1e -- $lines)
-        if test "$key" != "$__neowarp_env_last_key"
-            set -l raw (printf '%s\n' $lines | command base64 2>/dev/null)
-            set -l b64 (string join '' -- $raw)
-            set b64 (string replace -ar '[\r\n]+' '' -- "$b64")
-            set -g __neowarp_env_last_key "$key"
-            set -g __neowarp_env_last_b64 "$b64"
-        end
+        set -l raw (printf '%s\n' $lines | command base64 2>/dev/null)
+        set -l b64 (string join '' -- $raw)
+        set b64 (string replace -ar '[\r\n]+' '' -- "$b64")
+        set -g __neowarp_env_last_key "$key"
+        set -g __neowarp_env_last_b64 "$b64"
         if test -n "$__neowarp_env_last_b64"
             printf '\033]1337;NeoWarpEnv=%s\007' "$__neowarp_env_last_b64"
         end
-    else if test -n "$__neowarp_env_last_key"
+    else
         set -g __neowarp_env_last_key ""
         set -g __neowarp_env_last_b64 ""
         printf '\033]1337;NeoWarpEnv=\007'

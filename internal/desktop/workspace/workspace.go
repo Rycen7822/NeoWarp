@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -496,7 +497,10 @@ func (w *Workspace) SetInputMode(mode config.InputMode) {
 	}
 	w.forEachLiveSession(func(paneID string, sess *TerminalSession, term *mygoterm.Terminal) {
 		spec := sess.Spec()
-		if spec.ShellIntegration && spec.Shell == terminal.ShellPwsh {
+		shellName := strings.TrimSpace(w.mgr.PaneLiveEnv(paneID)["NEOWARP_SHELL"])
+		supportsLiveToggle := shellName == "pwsh" || shellName == "zsh" ||
+			(shellName == "" && spec.Shell == terminal.ShellPwsh)
+		if spec.ShellIntegration && supportsLiveToggle {
 			if ps, ok := w.mgr.PanePrompt(paneID); !ok || ps.Phase != session.PromptPhaseRunning {
 				term.Send(sentinel)
 			}

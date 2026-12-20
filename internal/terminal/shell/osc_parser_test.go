@@ -456,15 +456,16 @@ func TestBootstrapScriptsEmitAndClearOSC1337Env(t *testing.T) {
 		if len(envs) != 2 {
 			t.Fatalf("expected 2 OnEnv events (set + clear, idle skipped), got %d: %+v", len(envs), envs)
 		}
-		want := map[string]string{
-			"CONDA_DEFAULT_ENV": "ml",
-			"VIRTUAL_ENV":       `D:\proj\.venv`,
+		if envs[0]["CONDA_DEFAULT_ENV"] != "ml" || envs[0]["VIRTUAL_ENV"] != `D:\proj\.venv` ||
+			envs[0]["NEOWARP_SHELL"] != "pwsh" {
+			t.Fatalf("envs[0] = %+v, want conda/venv/pwsh", envs[0])
 		}
-		if !reflect.DeepEqual(envs[0], want) {
-			t.Fatalf("envs[0] = %+v, want %+v", envs[0], want)
+		if _, leaked := envs[0]["AWS_SECRET_ACCESS_KEY"]; leaked {
+			t.Fatalf("secret leaked in envs[0]: %+v", envs[0])
 		}
-		if len(envs[1]) != 0 {
-			t.Fatalf("envs[1] = %+v, want empty clear map", envs[1])
+		if envs[1]["CONDA_DEFAULT_ENV"] != "" || envs[1]["VIRTUAL_ENV"] != "" ||
+			envs[1]["NEOWARP_SHELL"] != "pwsh" {
+			t.Fatalf("envs[1] = %+v, want cleared conda/venv with pwsh shell marker", envs[1])
 		}
 	})
 
@@ -502,15 +503,16 @@ __neowarp_precmd_end
 		if len(envs) != 2 {
 			t.Fatalf("expected 2 OnEnv events (set + clear, idle skipped), got %d: %+v", len(envs), envs)
 		}
-		want := map[string]string{
-			"VIRTUAL_ENV": "/work/.venv",
-			"PNPM_HOME":   "/opt/pnpm",
+		if envs[0]["VIRTUAL_ENV"] != "/work/.venv" || envs[0]["PNPM_HOME"] != "/opt/pnpm" ||
+			envs[0]["NEOWARP_SHELL"] != "bash" || envs[0]["HOME"] == "" {
+			t.Fatalf("envs[0] = %+v, want venv/pnpm/bash/HOME", envs[0])
 		}
-		if !reflect.DeepEqual(envs[0], want) {
-			t.Fatalf("envs[0] = %+v, want %+v", envs[0], want)
+		if _, leaked := envs[0]["SECRET_TOKEN"]; leaked {
+			t.Fatalf("secret leaked in envs[0]: %+v", envs[0])
 		}
-		if len(envs[1]) != 0 {
-			t.Fatalf("envs[1] = %+v, want empty clear map", envs[1])
+		if envs[1]["VIRTUAL_ENV"] != "" || envs[1]["PNPM_HOME"] != "" ||
+			envs[1]["NEOWARP_SHELL"] != "bash" {
+			t.Fatalf("envs[1] = %+v, want cleared venv/pnpm with bash shell marker", envs[1])
 		}
 	})
 }

@@ -4,7 +4,7 @@ if ($global:NeoWarpShellIntegrationLoaded) {
 $global:NeoWarpShellIntegrationLoaded = $true
 $global:__NeoWarpCommandExecuted = $false
 $global:__NeoWarpBlockCount = 0
-$global:__NeoWarpEnvHadValues = $false
+$global:__NeoWarpEnvLastPayload = ''
 $global:__NeoWarpEnvKeys = @(
     'CONDA_DEFAULT_ENV', 'CONDA_PREFIX', 'CONDA_SHLVL', 'CONDA_PROMPT_MODIFIER',
     'VIRTUAL_ENV', 'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON',
@@ -55,8 +55,84 @@ function global:__NeoWarpEmitOsc7 {
     return "$esc]7;file://$($global:__NeoWarpHostName)$encoded$bel"
 }
 
+function global:__NeoWarpFastGitBranch {
+    $loc = $ExecutionContext.SessionState.Path.CurrentLocation
+    if ($null -eq $loc -or $loc.Provider.Name -ne 'FileSystem') {
+        return ''
+    }
+    $dir = $loc.ProviderPath
+    while (-not [string]::IsNullOrEmpty($dir)) {
+        $dotGit = [System.IO.Path]::Combine($dir, '.git')
+        $headPath = ''
+        if ([System.IO.Directory]::Exists($dotGit)) {
+            $cand = [System.IO.Path]::Combine($dotGit, 'HEAD')
+            if ([System.IO.File]::Exists($cand)) {
+                $headPath = $cand
+            }
+        } elseif ([System.IO.File]::Exists($dotGit)) {
+            try {
+                $first = [System.IO.File]::ReadLines($dotGit) | Select-Object -First 1
+                if ($null -ne $first -and $first.StartsWith('gitdir:')) {
+                    $gd = $first.Substring(7).Trim()
+                    if (-not [System.IO.Path]::IsPathRooted($gd)) {
+                        $gd = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($dir, $gd))
+                    }
+                    $cand = [System.IO.Path]::Combine($gd, 'HEAD')
+                    if ([System.IO.File]::Exists($cand)) {
+                        $headPath = $cand
+                    }
+                }
+            } catch {}
+        }
+        if (-not [string]::IsNullOrEmpty($headPath)) {
+            try {
+                $ref = ([System.IO.File]::ReadAllText($headPath)).Trim()
+                if ($ref.StartsWith('ref: refs/heads/')) {
+                    return $ref.Substring(16)
+                }
+                if ($ref.Length -ge 7) {
+                    return $ref.Substring(0, 7)
+                }
+            } catch {}
+            return ''
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($dir)
+        if ($parent -eq $dir) {
+            break
+        }
+        $dir = $parent
+    }
+    return ''
+}
+
+function global:__NeoWarpCompactPath {
+    param([string]$Path)
+    if ([string]::IsNullOrEmpty($Path)) {
+        return ''
+    }
+    if (-not [string]::IsNullOrEmpty($HOME)) {
+        if ($Path.Equals($HOME, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return '~'
+        }
+        $sep = [System.IO.Path]::DirectorySeparatorChar
+        $pref = if ($HOME.EndsWith($sep)) { $HOME } else { $HOME + $sep }
+        if ($Path.Length -gt $pref.Length -and $Path.StartsWith($pref, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return '~' + $sep + $Path.Substring($pref.Length)
+        }
+    }
+    return $Path
+}
+
 function global:__NeoWarpEmitEnv {
     $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("NEOWARP_SHELL=pwsh`n")
+    if (-not [string]::IsNullOrEmpty($HOME)) {
+        [void]$sb.Append('HOME=').Append($HOME).Append("`n")
+    }
+    $gitBranch = __NeoWarpFastGitBranch
+    if (-not [string]::IsNullOrEmpty($gitBranch)) {
+        [void]$sb.Append('NEOWARP_GIT_BRANCH=').Append($gitBranch).Append("`n")
+    }
     foreach ($k in $global:__NeoWarpEnvKeys) {
         $v = [System.Environment]::GetEnvironmentVariable($k)
         if (-not [string]::IsNullOrEmpty($v)) {
@@ -68,16 +144,16 @@ function global:__NeoWarpEmitEnv {
     }
     $esc = [char]0x1b
     $bel = [char]0x07
-    if ($sb.Length -gt 0) {
-        $global:__NeoWarpEnvHadValues = $true
-        $b64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sb.ToString()))
+    $payload = $sb.ToString()
+    if ($payload -eq $global:__NeoWarpEnvLastPayload) {
+        return ''
+    }
+    $global:__NeoWarpEnvLastPayload = $payload
+    if ($payload.Length -gt 0) {
+        $b64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload))
         return "$esc]1337;NeoWarpEnv=$b64$bel"
     }
-    if ($global:__NeoWarpEnvHadValues) {
-        $global:__NeoWarpEnvHadValues = $false
-        return "$esc]1337;NeoWarpEnv=$bel"
-    }
-    return ''
+    return "$esc]1337;NeoWarpEnv=$bel"
 }
 
 function global:__NeoWarpDecodeUtf8B64 {
@@ -104,15 +180,47 @@ function global:__NeoWarpWriteBlockHeader {
     $loc = $ExecutionContext.SessionState.Path.CurrentLocation
     $cwd = ''
     if ($null -ne $loc) {
-        $cwd = $loc.ProviderPath
+        $cwd = __NeoWarpCompactPath -Path $loc.ProviderPath
     }
-    $meta = $cwd
+    if ([string]::IsNullOrWhiteSpace($Branch)) {
+        $Branch = __NeoWarpFastGitBranch
+    }
+    $parts = New-Object System.Collections.Generic.List[string]
+    $condaEnv = [System.Environment]::GetEnvironmentVariable('CONDA_DEFAULT_ENV')
+    if (-not [string]::IsNullOrWhiteSpace($condaEnv)) {
+        $parts.Add($condaEnv.Trim())
+    } else {
+        $venv = [System.Environment]::GetEnvironmentVariable('VIRTUAL_ENV')
+        if (-not [string]::IsNullOrWhiteSpace($venv)) {
+            $parts.Add([System.IO.Path]::GetFileName($venv.TrimEnd('\', '/')))
+        }
+    }
+    $nvmBin = [System.Environment]::GetEnvironmentVariable('NVM_BIN')
+    if (-not [string]::IsNullOrWhiteSpace($nvmBin)) {
+        foreach ($seg in ($nvmBin -split '[/\\]')) {
+            if ($seg -match '^v[0-9]+\.') {
+                $parts.Add($seg)
+                break
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($cwd)) {
+        $parts.Add($cwd)
+    }
     if (-not [string]::IsNullOrWhiteSpace($Branch)) {
-        $meta = "$cwd git:($Branch)"
+        $parts.Add("git:($Branch)")
     }
+    $meta = ($parts -join ' ')
     $cmdText = $Command -replace "`r`n", "`n" -replace "`r", "`n" -replace "`n", "`r`n"
     if ($global:__NeoWarpBlockCount -gt 0) {
-        [Console]::Write("`r`n")
+        $cols = 80
+        try {
+            if ([Console]::WindowWidth -ge 20) {
+                $cols = [Console]::WindowWidth
+            }
+        } catch {}
+        $rule = ([string][char]0x2500) * $cols
+        [Console]::Write("`r`n$esc[38;5;238m$rule$esc[0m`r`n")
     }
     $global:__NeoWarpBlockCount++
     if (-not [string]::IsNullOrWhiteSpace($meta)) {

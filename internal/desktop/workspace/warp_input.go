@@ -53,6 +53,15 @@ type PaneGitInfo struct {
 	Deleted int
 }
 
+// PaneEnvInfo holds live shell runtime context parsed from OSC 1337;NeoWarpEnv
+// for Warp bottom prompt chips (conda/venv, Node version, home compaction, git).
+type PaneEnvInfo struct {
+	Home        string
+	PythonEnv   string
+	NodeVersion string
+	GitBranch   string
+}
+
 type queuedWarpSend struct {
 	payload         []byte
 	clearScrollback bool
@@ -81,6 +90,7 @@ type paneInputState struct {
 	longRunning *ui.Signal[bool]
 	altScreen   *ui.Signal[bool]
 	gitInfo     *ui.Signal[PaneGitInfo]
+	envInfo     *ui.Signal[PaneEnvInfo]
 	cwdSig      *ui.Signal[string]
 
 	focusInput func()
@@ -104,6 +114,7 @@ func (w *Workspace) inputStateFor(paneID string) *paneInputState {
 		longRunning: ui.NewSignal(false),
 		altScreen:   ui.NewSignal(false),
 		gitInfo:     ui.NewSignal(PaneGitInfo{}),
+		envInfo:     ui.NewSignal(extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID))),
 		cwdSig:      ui.NewSignal(w.livePaneCWD(paneID)),
 	}
 	st.ed.OnInput = func(ev editor.InputEvent) bool {
@@ -416,12 +427,19 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	}
 	st.mu.Unlock()
 
-	branch := st.gitInfo.Peek().Branch
+	liveEnv := w.mgr.PaneLiveEnv(paneID)
+	shellName := strings.TrimSpace(liveEnv["NEOWARP_SHELL"])
+	branch := strings.TrimSpace(st.gitInfo.Peek().Branch)
+	if branch == "" {
+		branch = strings.TrimSpace(st.envInfo.Peek().GitBranch)
+	}
 	spec := sess.Spec()
 	ps, hasPS := w.mgr.PanePrompt(paneID)
+	supportsFrame := shellName == "pwsh" || shellName == "zsh" ||
+		(shellName == "" && spec.Shell == terminal.ShellPwsh)
 	useWarpFrame := w.InputMode() == config.InputModeWarp &&
 		spec.ShellIntegration &&
-		spec.Shell == terminal.ShellPwsh &&
+		supportsFrame &&
 		hasPS && ps.PromptCount > 0
 
 	low := strings.ToLower(trimmed)
@@ -555,6 +573,9 @@ func (w *Workspace) syncPaneRuntimeStates() {
 		if cwd := w.livePaneCWD(paneID); cwd != "" && cwd != st.cwdSig.Peek() {
 			st.cwdSig.Set(cwd)
 		}
+		if env := extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID)); env != st.envInfo.Peek() {
+			st.envInfo.Set(env)
+		}
 
 		ps, hasPS := w.mgr.PanePrompt(paneID)
 		if !hasPS {
@@ -642,7 +663,11 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		if ev.Mods == 0 {
 			cwd := w.livePaneCWD(st.paneID)
 			cur := st.ed.Buffer.String()
-			if completed, ok := completeCommandPath(cur, cwd); ok {
+			var spec terminal.SessionLaunchSpec
+			if sess := w.SessionForPane(st.paneID); sess != nil {
+				spec = sess.Spec()
+			}
+			if completed, ok := completeCommandPathForSpec(cur, cwd, spec); ok {
 				st.ed.Buffer.Set(completed)
 				end := st.ed.Buffer.Len()
 				st.ed.Select(end, end)
@@ -829,8 +854,9 @@ func (w *Workspace) renderWarpInputDock(
 			ui.Dynamic(func() {
 				cwd := st.cwdSig.Get()
 				git := st.gitInfo.Get()
+				env := st.envInfo.Get()
 				ui.Untrack(func() struct{} {
-					w.renderWarpPromptChips(paneID, cwd, git, toks, iconSz)
+					w.renderWarpPromptChips(paneID, cwd, git, env, toks, iconSz)
 					return struct{}{}
 				})
 			})
@@ -878,10 +904,25 @@ func (w *Workspace) renderWarpInputDock(
 func (w *Workspace) renderWarpPromptChips(
 	paneID, cwd string,
 	git PaneGitInfo,
+	env PaneEnvInfo,
 	toks kit.Tokens,
 	iconSz float32,
 ) {
 	pal := toks.Palette
+	pyTint := theme.WithOpacity(pal.Raw.ANSI.Normal.Yellow, 14)
+	pyHover := theme.WithOpacity(pal.Raw.ANSI.Normal.Yellow, 22)
+	pyPress := theme.WithOpacity(pal.Raw.ANSI.Normal.Yellow, 28)
+	pyColor := theme.ForegroundColorWithMinimumContrast(
+		pal.Raw.ANSI.Normal.Yellow, theme.Blend(pal.Raw.Background, pyTint), theme.MinContrastText,
+	)
+
+	nodeTint := theme.WithOpacity(pal.StatusGreen, 14)
+	nodeHover := theme.WithOpacity(pal.StatusGreen, 22)
+	nodePress := theme.WithOpacity(pal.StatusGreen, 28)
+	nodeColor := theme.ForegroundColorWithMinimumContrast(
+		pal.StatusGreen, theme.Blend(pal.Raw.Background, nodeTint), theme.MinContrastText,
+	)
+
 	cwdTint := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 14)
 	cwdHover := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 22)
 	cwdPress := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 28)
@@ -904,6 +945,11 @@ func (w *Workspace) renderWarpPromptChips(
 	addCol := theme.ForegroundColorWithMinimumContrast(rawAdd, diffBg, theme.MinContrastText)
 	delCol := theme.ForegroundColorWithMinimumContrast(rawDel, diffBg, theme.MinContrastText)
 
+	effectiveBranch := strings.TrimSpace(git.Branch)
+	if effectiveBranch == "" {
+		effectiveBranch = strings.TrimSpace(env.GitBranch)
+	}
+
 	ui.Row().
 		Role(ui.RoleGroup).
 		Label("Prompt chips "+paneID).
@@ -914,8 +960,49 @@ func (w *Workspace) renderWarpPromptChips(
 			s.Gap(warpInputChipGap),
 		).
 		Children(func() {
+			if pyName := strings.TrimSpace(env.PythonEnv); pyName != "" {
+				w.renderChipButton(
+					"Python environment "+paneID,
+					"Active environment: "+pyName,
+					toks, pyTint, pyHover, pyPress,
+					nil,
+					func() {
+						ui.Box().Style(s.TextColor(ToStyleColor(pyColor)), s.NoShrink(true)).Children(func() {
+							icons.Render(icons.Terminal, iconSz)
+						})
+						ui.Text(pyName).Style(
+							kit.MonoMicroAttrs(toks, pyName),
+							s.TextColor(ToStyleColor(pyColor)),
+							s.NoWrap(true),
+						)
+					},
+				)
+			}
+
+			if nodeVer := strings.TrimSpace(env.NodeVersion); nodeVer != "" {
+				w.renderChipButton(
+					"Node version "+paneID,
+					"Active Node: "+nodeVer,
+					toks, nodeTint, nodeHover, nodePress,
+					nil,
+					func() {
+						ui.Text("JS").Style(
+							kit.MonoMicroAttrs(toks, "JS"),
+							s.FontWeight(s.Semibold),
+							s.TextColor(ToStyleColor(nodeColor)),
+							s.NoWrap(true),
+						)
+						ui.Text(nodeVer).Style(
+							kit.MonoMicroAttrs(toks, nodeVer),
+							s.TextColor(ToStyleColor(nodeColor)),
+							s.NoWrap(true),
+						)
+					},
+				)
+			}
+
 			if strings.TrimSpace(cwd) != "" {
-				displayPath := truncateStartRunes(friendlyPath(cwd), warpChipMaxRunes)
+				displayPath := truncateStartRunes(friendlyPathWithHome(cwd, env.Home), warpChipMaxRunes)
 				w.renderChipButton(
 					"Working directory "+paneID,
 					cwd,
@@ -939,11 +1026,11 @@ func (w *Workspace) renderWarpPromptChips(
 				)
 			}
 
-			if strings.TrimSpace(git.Branch) != "" {
-				branchLabel := truncateStartRunes(git.Branch, warpChipMaxRunes)
+			if effectiveBranch != "" {
+				branchLabel := truncateStartRunes(effectiveBranch, warpChipMaxRunes)
 				w.renderChipButton(
 					"Git branch "+paneID,
-					"Git branch: "+git.Branch,
+					"Git branch: "+effectiveBranch,
 					toks, branchTint, branchHover, branchPress,
 					func() {
 						if w.cfg.OnClickGit != nil {
@@ -1158,13 +1245,76 @@ func (w *Workspace) livePaneCWD(paneID string) string {
 	return ""
 }
 
+func extractPaneEnvInfo(env map[string]string) PaneEnvInfo {
+	if len(env) == 0 {
+		return PaneEnvInfo{}
+	}
+	info := PaneEnvInfo{
+		Home:      strings.TrimSpace(env["HOME"]),
+		GitBranch: strings.TrimSpace(env["NEOWARP_GIT_BRANCH"]),
+	}
+	if conda := strings.TrimSpace(env["CONDA_DEFAULT_ENV"]); conda != "" {
+		info.PythonEnv = conda
+	} else if venv := strings.TrimSpace(env["VIRTUAL_ENV"]); venv != "" {
+		info.PythonEnv = cleanEnvBaseName(venv)
+	} else if uvEnv := strings.TrimSpace(env["UV_PROJECT_ENVIRONMENT"]); uvEnv != "" {
+		info.PythonEnv = cleanEnvBaseName(uvEnv)
+	}
+	info.NodeVersion = extractNodeVersionFromEnv(env)
+	return info
+}
+
+func cleanEnvBaseName(p string) string {
+	trimmed := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"), "/")
+	if idx := strings.LastIndexByte(trimmed, '/'); idx >= 0 {
+		return trimmed[idx+1:]
+	}
+	return trimmed
+}
+
+func extractNodeVersionFromEnv(env map[string]string) string {
+	for _, key := range []string{"NVM_BIN", "FNM_MULTISHELL_PATH"} {
+		raw := strings.ReplaceAll(strings.TrimSpace(env[key]), `\`, "/")
+		if raw == "" {
+			continue
+		}
+		for _, seg := range strings.Split(raw, "/") {
+			if len(seg) >= 3 && seg[0] == 'v' && seg[1] >= '0' && seg[1] <= '9' && strings.Contains(seg, ".") {
+				return seg
+			}
+		}
+	}
+	return ""
+}
+
 func friendlyPath(p string) string {
+	return friendlyPathWithHome(p, "")
+}
+
+func friendlyPathWithHome(p, paneHome string) string {
 	clean := strings.TrimSpace(p)
 	if clean == "" {
 		return ""
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	if strings.HasPrefix(clean, "/") {
+		home := strings.TrimRight(strings.TrimSpace(paneHome), "/")
+		if home != "" && strings.HasPrefix(home, "/") {
+			if clean == home {
+				return "~"
+			}
+			if strings.HasPrefix(clean, home+"/") {
+				return "~/" + clean[len(home)+1:]
+			}
+		}
+		return clean
+	}
+	home := strings.TrimSpace(paneHome)
+	if home == "" || strings.HasPrefix(home, "/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
+	if home == "" {
 		return clean
 	}
 	if strings.EqualFold(clean, home) {
@@ -1191,8 +1341,19 @@ func truncateStartRunes(text string, maxRunes int) string {
 }
 
 func completeCommandPath(input, cwd string) (string, bool) {
+	return completeCommandPathForSpec(input, cwd, terminal.SessionLaunchSpec{})
+}
+
+func completeCommandPathForSpec(input, cwd string, spec terminal.SessionLaunchSpec) (string, bool) {
 	if strings.TrimSpace(cwd) == "" {
 		return "", false
+	}
+	isWSL := spec.Host == terminal.HostWSL || strings.HasPrefix(strings.TrimSpace(cwd), "/")
+	if runtime.GOOS == "windows" && isWSL {
+		cwd = resolveWSLPathToHost(cwd, spec.WSLDistro)
+		if cwd == "" {
+			return "", false
+		}
 	}
 	tokStart := len(input)
 	inQuote := byte(0)
@@ -1232,10 +1393,12 @@ func completeCommandPath(input, cwd string) (string, bool) {
 	dirPart, basePart := splitPathPrefix(rawTok)
 	searchDir := cwd
 	if dirPart != "" {
-		if filepath.IsAbs(dirPart) {
+		if runtime.GOOS == "windows" && isWSL && strings.HasPrefix(dirPart, "/") {
+			searchDir = resolveWSLPathToHost(dirPart, spec.WSLDistro)
+		} else if filepath.IsAbs(dirPart) {
 			searchDir = dirPart
 		} else {
-			searchDir = filepath.Join(cwd, dirPart)
+			searchDir = filepath.Join(cwd, filepath.FromSlash(dirPart))
 		}
 	}
 	entries, err := os.ReadDir(searchDir)
@@ -1264,6 +1427,9 @@ func completeCommandPath(input, cwd string) (string, bool) {
 	sort.Slice(matches, func(i, j int) bool { return matches[i].name < matches[j].name })
 
 	sep := string(filepath.Separator)
+	if isWSL {
+		sep = "/"
+	}
 	var chosen string
 	if len(matches) == 1 {
 		chosen = dirPart + matches[0].name
@@ -1294,6 +1460,30 @@ func completeCommandPath(input, cwd string) (string, bool) {
 		return "", false
 	}
 	return out, true
+}
+
+func resolveWSLPathToHost(p, distro string) string {
+	clean := strings.TrimSpace(p)
+	if !strings.HasPrefix(clean, "/") {
+		return clean
+	}
+	if len(clean) >= 6 && strings.HasPrefix(clean, "/mnt/") &&
+		((clean[5] >= 'a' && clean[5] <= 'z') || (clean[5] >= 'A' && clean[5] <= 'Z')) &&
+		(len(clean) == 6 || clean[6] == '/') {
+		drive := strings.ToUpper(clean[5:6])
+		rest := ""
+		if len(clean) > 7 {
+			rest = strings.ReplaceAll(clean[7:], "/", `\`)
+		}
+		if rest == "" {
+			return drive + `:\`
+		}
+		return drive + `:\` + rest
+	}
+	if d := strings.TrimSpace(distro); d != "" {
+		return `\\wsl.localhost\` + d + strings.ReplaceAll(clean, "/", `\`)
+	}
+	return ""
 }
 
 func splitPathPrefix(tok string) (dirPart, basePart string) {
