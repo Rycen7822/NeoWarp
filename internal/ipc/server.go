@@ -93,15 +93,16 @@ type Server struct {
 }
 
 type serverConn struct {
-	rw         io.ReadWriteCloser
-	writeMu    sync.Mutex
-	inMu       sync.Mutex
-	inflight   map[string]context.CancelFunc
-	topics     map[string]struct{}
-	notifyCh   chan []byte
-	done       chan struct{}
-	writerDone chan struct{}
-	closeOnce  sync.Once
+	rw          io.ReadWriteCloser
+	writeMu     sync.Mutex
+	inMu        sync.Mutex
+	inflightInt map[uint64]context.CancelFunc
+	inflightStr map[string]context.CancelFunc
+	topics      map[string]struct{}
+	notifyCh    chan []byte
+	done        chan struct{}
+	writerDone  chan struct{}
+	closeOnce   sync.Once
 }
 
 func (sc *serverConn) close() {
@@ -176,12 +177,13 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // ServeConn serves one JSON-RPC 2.0 stream until EOF, error, or ctx cancel.
 func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 	sc := &serverConn{
-		rw:         rw,
-		inflight:   make(map[string]context.CancelFunc),
-		topics:     make(map[string]struct{}),
-		notifyCh:   make(chan []byte, s.cfg.NotifyQueueSize),
-		done:       make(chan struct{}),
-		writerDone: make(chan struct{}),
+		rw:          rw,
+		inflightInt: make(map[uint64]context.CancelFunc),
+		inflightStr: make(map[string]context.CancelFunc),
+		topics:      make(map[string]struct{}),
+		notifyCh:    make(chan []byte, s.cfg.NotifyQueueSize),
+		done:        make(chan struct{}),
+		writerDone:  make(chan struct{}),
 	}
 	connCtx, connCancel := context.WithCancel(context.WithValue(ctx, connContextKey{}, sc))
 	watchDone := make(chan struct{})
@@ -204,7 +206,7 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 		<-sc.writerDone
 	}()
 
-	reader := bufio.NewReaderSize(rw, 64<<10)
+	reader := bufio.NewReaderSize(rw, ipcReadBufSize)
 
 	for {
 		raw, err := rpcv1.ReadMessage(reader, s.cfg.MaxMessageBytes)
@@ -257,16 +259,26 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 		}
 
 		callCtx, cancel := context.WithTimeout(connCtx, s.cfg.DefaultCallTimeout)
-		var idKey string
+		var idNum uint64
+		var isIntID bool
+		var idStr string
 		if !req.IsNotification() {
-			idKey = req.ID.String()
-			sc.inMu.Lock()
-			sc.inflight[idKey] = cancel
-			sc.inMu.Unlock()
+			if n, ok := req.ID.Uint64(); ok {
+				idNum = n
+				isIntID = true
+				sc.inMu.Lock()
+				sc.inflightInt[idNum] = cancel
+				sc.inMu.Unlock()
+			} else {
+				idStr = req.ID.String()
+				sc.inMu.Lock()
+				sc.inflightStr[idStr] = cancel
+				sc.inMu.Unlock()
+			}
 		}
 
 		connWG.Add(1)
-		go func(r rpcv1.Request, h HandlerFunc, cctx context.Context, cfn context.CancelFunc, key string) {
+		go func(r rpcv1.Request, h HandlerFunc, cctx context.Context, cfn context.CancelFunc, intKey uint64, useInt bool, strKey string) {
 			defer connWG.Done()
 			released := false
 			releaseSlot := func() {
@@ -275,9 +287,13 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 				}
 				released = true
 				cfn()
-				if key != "" {
+				if useInt {
 					sc.inMu.Lock()
-					delete(sc.inflight, key)
+					delete(sc.inflightInt, intKey)
+					sc.inMu.Unlock()
+				} else if strKey != "" {
+					sc.inMu.Lock()
+					delete(sc.inflightStr, strKey)
 					sc.inMu.Unlock()
 				}
 				<-s.sem
@@ -302,7 +318,7 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 			if err := s.writeMessage(sc, resp); errors.Is(err, rpcv1.ErrMessageTooLarge) {
 				s.sendCompactTooLarge(sc, r.ID)
 			}
-		}(req, handler, callCtx, cancel, idKey)
+		}(req, handler, callCtx, cancel, idNum, isIntID, idStr)
 	}
 }
 
@@ -491,7 +507,12 @@ func (s *Server) handleCancelRequest(sc *serverConn, raw json.RawMessage) {
 		return
 	}
 	sc.inMu.Lock()
-	cancel := sc.inflight[params.ID.String()]
+	var cancel context.CancelFunc
+	if n, ok := params.ID.Uint64(); ok {
+		cancel = sc.inflightInt[n]
+	} else {
+		cancel = sc.inflightStr[params.ID.String()]
+	}
 	sc.inMu.Unlock()
 	if cancel != nil {
 		cancel()
