@@ -156,7 +156,15 @@ func shouldShowMessageRail(state *SessionState, width float32) bool {
 	if state == nil || width < MessageRailMinWidthPX {
 		return false
 	}
-	return len(EffectiveOutline(state)) >= 1
+	if len(state.Outline.Get()) > 0 {
+		return true
+	}
+	for _, r := range state.Rows.Get() {
+		if r != nil && r.Role == RoleUser {
+			return true
+		}
+	}
+	return false
 }
 
 // RenderMessageRail mounts the right-edge MessageRail that auto-hides below

@@ -140,14 +140,37 @@ func buildUserMarkdownOptions(t kit.Tokens, ct chatTokens, base *markdown.Option
 }
 
 func buildReasoningMarkdownOptions(t kit.Tokens, ct chatTokens, actions ChatActions) *markdown.Options {
-	opts := buildUserMarkdownOptions(t, ct, nil, actions)
-	if opts.Theme != nil {
-		opts.Theme.FontSize = ct.UISize
-		opts.Theme.Text = ct.MutedInk
-		opts.Theme.Strong = ct.BodyInk
-		opts.Theme.Muted = ct.HintInk
-		opts.Theme.Code = ct.MutedInk
-		opts.Theme.CodeColors = &markdown.CodeColors{Text: ct.MutedInk}
+	mt := buildChatMarkdownTheme(ct, true)
+	mt.FontSize = ct.UISize
+	mt.Font = ct.UIFontFamily
+	mt.CodeFont = ct.MonoFontFamily
+	mt.LineHeight = 1.5
+	mt.BlockSpacing = 0.65
+	mt.Text = ct.MutedInk
+	mt.Strong = ct.BodyInk
+	mt.Muted = ct.HintInk
+	mt.Link = ct.LinkInk
+	mt.Code = ct.MutedInk
+	mt.CodeBackground = ct.InlineCodeBG
+	mt.CodeBlockBackground = ct.CodeBG
+	mt.CodeBlockBorder = ct.HairlineSubtle
+	mt.CodeBlockRadius = ChatRadiusLG
+	mt.QuoteBar = ct.HairlineStrong
+	mt.QuoteText = ct.MutedInk
+	mt.Rule = ct.HairlineSubtle
+	mt.CodeColors = &markdown.CodeColors{Text: ct.MutedInk}
+
+	opts := &markdown.Options{
+		Theme:              mt,
+		PreserveLineBreaks: true,
+		CodeLink:           chatMarkdownCodeLink,
+		OnLink:             chatMarkdownOnLink(actions),
+	}
+	opts.CodeBlock = func(b *markdown.CodeBlockView) {
+		renderChatCodeBlock(t, opts, b, actions, true)
+	}
+	opts.Math = func(tex string) {
+		renderChatMathBlock(t, opts, tex, true)
 	}
 	return opts
 }

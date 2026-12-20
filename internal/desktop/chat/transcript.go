@@ -38,7 +38,11 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	mdOpts := props.MarkdownOpts
 	if mdOpts == nil {
-		mdOpts, _ = BuildChatMarkdownOptions(t, state.FontScale.Peek(), props.Actions, nil)
+		var localImgCache *ImageLRU
+		mdOpts, localImgCache = BuildChatMarkdownOptions(t, state.FontScale.Peek(), props.Actions, nil)
+		ui.OnCleanup(func() {
+			localImgCache.Clear()
+		})
 	}
 
 	bindLandingRingClear(state)

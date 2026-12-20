@@ -134,9 +134,18 @@ func PrepareSource(raw string) string {
 }
 
 func stripProtocolLines(raw string) string {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.Contains(raw, "]]>openui:") {
+		if strings.Contains(raw, "\r\n") {
+			return strings.ReplaceAll(raw, "\r\n", "\n")
+		}
+		return raw
+	}
+	norm := raw
+	if strings.Contains(norm, "\r\n") {
+		norm = strings.ReplaceAll(norm, "\r\n", "\n")
+	}
 	lines := strings.Split(norm, "\n")
-	var out []string
+	out := make([]string, 0, len(lines))
 	skipContext := false
 	for _, ln := range lines {
 		if strings.HasPrefix(ln, "]]>openui:") {
@@ -219,7 +228,17 @@ func isFenceLine(line string) (tag string, inlineCode string, ok bool) {
 }
 
 func extractFences(raw string) string {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	if !strings.Contains(raw, "```") {
+		if strings.Contains(raw, "\r\n") {
+			return strings.ReplaceAll(raw, "\r\n", "\n")
+		}
+		return raw
+	}
+	norm := raw
+	if strings.Contains(norm, "\r\n") {
+		norm = strings.ReplaceAll(norm, "\r\n", "\n")
+	}
+	lines := strings.Split(norm, "\n")
 	type block struct {
 		tag   string
 		lines []string
@@ -302,6 +321,9 @@ func firstCodeLineIsStatement(lines []string) bool {
 }
 
 func stripComments(src string) string {
+	if !strings.ContainsAny(src, "#/") {
+		return src
+	}
 	var b strings.Builder
 	b.Grow(len(src))
 	var quote byte
@@ -345,12 +367,19 @@ func stripComments(src string) string {
 // SplitStatements splits prepared OpenUI source into complete top-level
 // statement chunks plus an optional trailing pending chunk per spec section 1.4.
 func SplitStatements(prepared string, eof bool) (completed []string, pending string) {
-	if prepared == "" {
-		return nil, ""
+	completed, pending, _ = splitStatementsFrom(prepared, 0, eof)
+	return completed, pending
+}
+
+func splitStatementsFrom(prepared string, startOffset int, eof bool) (completed []string, pending string, completedEnd int) {
+	if startOffset < 0 || startOffset >= len(prepared) {
+		return nil, "", startOffset
 	}
-	lines := strings.Split(prepared, "\n")
-	var buf []string
-	var bracketStack []byte
+	s := prepared[startOffset:]
+	completedEnd = startOffset
+
+	var stackBuf [16]byte
+	bracketStack := stackBuf[:0]
 	var quote byte
 	esc := false
 	ternaryOpen := 0
@@ -423,50 +452,96 @@ func SplitStatements(prepared string, eof bool) (completed []string, pending str
 		esc = false
 	}
 
-	nextNonEmptyFirst := func(from int) (byte, bool) {
-		for j := from; j < len(lines); j++ {
-			t := strings.TrimSpace(lines[j])
+	nextNonEmptyFirst := func(fromByte int) (byte, bool) {
+		for j := fromByte; j < len(s); {
+			nl := strings.IndexByte(s[j:], '\n')
+			var ln string
+			if nl < 0 {
+				ln = s[j:]
+			} else {
+				ln = s[j : j+nl]
+			}
+			t := strings.TrimSpace(ln)
 			if t != "" {
 				return t[0], true
 			}
+			if nl < 0 {
+				break
+			}
+			j += nl + 1
 		}
 		return 0, false
 	}
 
-	for i, ln := range lines {
-		hasNewline := i < len(lines)-1
-		if len(buf) == 0 && strings.TrimSpace(ln) == "" {
+	stmtStart := -1
+	stmtEnd := 0
+	for pos := 0; pos < len(s); {
+		nl := strings.IndexByte(s[pos:], '\n')
+		hasNewline := nl >= 0
+		var lineEnd int
+		var nextPos int
+		if hasNewline {
+			lineEnd = pos + nl
+			nextPos = lineEnd + 1
+		} else {
+			lineEnd = len(s)
+			nextPos = len(s)
+		}
+		ln := s[pos:lineEnd]
+		if stmtStart < 0 && strings.TrimSpace(ln) == "" {
+			if !hasNewline {
+				break
+			}
+			pos = nextPos
+			completedEnd = startOffset + pos
 			continue
 		}
-		buf = append(buf, ln)
+		if stmtStart < 0 {
+			stmtStart = pos
+		}
+		stmtEnd = lineEnd
 		updateLineState(ln)
 
 		if !hasNewline && !eof {
 			break
 		}
 		if quote != 0 || len(bracketStack) > 0 || ternaryOpen > 0 || ternaryAwaitColon > 0 || ternaryNeedOperand {
+			if !hasNewline {
+				break
+			}
+			pos = nextPos
 			continue
 		}
-		ch, ok := nextNonEmptyFirst(i + 1)
+		ch, ok := nextNonEmptyFirst(nextPos)
 		if !ok && !eof {
 			break
 		}
 		if ok && ch == '?' {
+			if !hasNewline {
+				break
+			}
+			pos = nextPos
 			continue
 		}
-		completed = append(completed, strings.Join(buf, "\n"))
-		buf = nil
+		completed = append(completed, s[stmtStart:stmtEnd])
+		stmtStart = -1
+		completedEnd = startOffset + nextPos
+		if !hasNewline {
+			break
+		}
+		pos = nextPos
 	}
 
-	if len(buf) > 0 {
-		joined := strings.Join(buf, "\n")
+	if stmtStart >= 0 {
+		chunk := s[stmtStart:stmtEnd]
 		if eof {
-			completed = append(completed, joined)
+			completed = append(completed, chunk)
+			completedEnd = len(prepared)
 		} else {
-			pending = joined
+			pending = chunk
 		}
 	}
-	return completed, pending
+	return completed, pending, completedEnd
 }
 
 func matchingClose(open byte) byte {
@@ -559,8 +634,8 @@ type token struct {
 }
 
 func lexStatement(src string) []token {
-	var out []token
 	n := len(src)
+	out := make([]token, 0, n/3+4)
 	prevWasValue := false
 
 	for i := 0; i < n; {
@@ -639,15 +714,15 @@ func lexStatement(src string) []token {
 			prevWasValue = false
 			i++
 		case '=', '>', '<', '+', '-', '*', '/', '%', '!', '?', ':':
-			out = append(out, token{kind: tokOp, lit: string(ch)})
+			out = append(out, token{kind: tokOp, lit: src[i : i+1]})
 			prevWasValue = false
 			i++
 		case '(', '[', '{', ',', '.':
-			out = append(out, token{kind: tokPunct, lit: string(ch)})
+			out = append(out, token{kind: tokPunct, lit: src[i : i+1]})
 			prevWasValue = false
 			i++
 		case ')', ']':
-			out = append(out, token{kind: tokPunct, lit: string(ch)})
+			out = append(out, token{kind: tokPunct, lit: src[i : i+1]})
 			prevWasValue = true
 			i++
 		case '}':
@@ -665,7 +740,22 @@ func lexStatement(src string) []token {
 func lexString(src string, start int) (string, int) {
 	quote := src[start]
 	i := start + 1
+	for i < len(src) {
+		ch := src[i]
+		if ch == quote {
+			return src[start+1 : i], i + 1
+		}
+		if ch == '\\' {
+			break
+		}
+		i++
+	}
+	if i >= len(src) {
+		return src[start+1 : i], i
+	}
 	var b strings.Builder
+	b.Grow(i - start)
+	b.WriteString(src[start+1 : i])
 	for i < len(src) {
 		ch := src[i]
 		if ch == quote {

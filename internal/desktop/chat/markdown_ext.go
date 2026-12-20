@@ -3,12 +3,14 @@ package chat
 import (
 	"container/list"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"weak"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
@@ -25,29 +27,35 @@ import (
 const (
 	// DefaultImageLRUCapacity bounds cached markdown images per chat view.
 	DefaultImageLRUCapacity = 64
+	// DefaultImageLRUBytes caps total decoded RGBA memory retained by ImageLRU.
+	DefaultImageLRUBytes int64 = 64 << 20
 	// DefaultOversizeParagraphBytes thresholds plain-text downgrade for static rows.
 	DefaultOversizeParagraphBytes = 32 << 10
 
-	markdownImageMaxHeightPX float32 = 384
-	codeCopyConfirmDuration          = 1500 * time.Millisecond
+	markdownImageMaxHeightPX   float32 = 384
+	codeCopyConfirmDuration            = 1500 * time.Millisecond
+	openuiStreamCoalesceWindow         = 40 * time.Millisecond
 )
 
 type imageLRUEntry struct {
-	url string
-	src ui.ImageSource
+	url   string
+	src   ui.ImageSource
+	bytes int64
 }
 
 // ImageLRU bounds markdown.Options' internal sync.Map image cache by calling
 // Options.SetImage(url, nil) on eviction.
 type ImageLRU struct {
-	mu      sync.Mutex
-	cap     int
-	opts    *markdown.Options
-	order   *list.List
-	entries map[string]*list.Element
-	subs    map[string]map[int]func(ui.ImageSource)
-	nextSub int
-	loading map[string]bool
+	mu         sync.Mutex
+	cap        int
+	maxBytes   int64
+	totalBytes int64
+	opts       *markdown.Options
+	order      *list.List
+	entries    map[string]*list.Element
+	subs       map[string]map[int]func(ui.ImageSource)
+	nextSub    int
+	loading    map[string]bool
 }
 
 // NewImageLRU constructs a bounded LRU image cache attached to opts.
@@ -56,11 +64,35 @@ func NewImageLRU(opts *markdown.Options, capacity int) *ImageLRU {
 		capacity = DefaultImageLRUCapacity
 	}
 	return &ImageLRU{
-		cap:     capacity,
-		opts:    opts,
-		order:   list.New(),
-		entries: make(map[string]*list.Element, capacity),
+		cap:      capacity,
+		maxBytes: DefaultImageLRUBytes,
+		opts:     opts,
+		order:    list.New(),
+		entries:  make(map[string]*list.Element, capacity),
 	}
+}
+
+// SetMaxBytes overrides the decoded RGBA byte ceiling (<= 0 disables byte cap).
+func (c *ImageLRU) SetMaxBytes(limit int64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.maxBytes = limit
+	c.mu.Unlock()
+}
+
+func imageSourceBytes(src ui.ImageSource) int64 {
+	if src == nil {
+		return 0
+	}
+	if sizer, ok := src.(interface{ Size() (int, int) }); ok {
+		w, h := sizer.Size()
+		if w > 0 && h > 0 {
+			return int64(w) * int64(h) * 4
+		}
+	}
+	return 256 << 10
 }
 
 // BindOptions associates the LRU cache with opts for SetImage notifications.
@@ -167,23 +199,29 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 	}
 	c.mu.Lock()
 	var evicted []string
+	sz := imageSourceBytes(src)
 	if elem, ok := c.entries[url]; ok {
 		ent := elem.Value.(*imageLRUEntry)
+		c.totalBytes -= ent.bytes
 		ent.src = src
+		ent.bytes = sz
+		c.totalBytes += sz
 		c.order.MoveToFront(elem)
 	} else {
-		elem := c.order.PushFront(&imageLRUEntry{url: url, src: src})
+		elem := c.order.PushFront(&imageLRUEntry{url: url, src: src, bytes: sz})
 		c.entries[url] = elem
-		for c.order.Len() > c.cap {
-			back := c.order.Back()
-			if back == nil {
-				break
-			}
-			ent := back.Value.(*imageLRUEntry)
-			c.order.Remove(back)
-			delete(c.entries, ent.url)
-			evicted = append(evicted, ent.url)
+		c.totalBytes += sz
+	}
+	for c.order.Len() > c.cap || (c.maxBytes > 0 && c.totalBytes > c.maxBytes && c.order.Len() > 1) {
+		back := c.order.Back()
+		if back == nil {
+			break
 		}
+		ent := back.Value.(*imageLRUEntry)
+		c.order.Remove(back)
+		delete(c.entries, ent.url)
+		c.totalBytes -= ent.bytes
+		evicted = append(evicted, ent.url)
 	}
 	opts := c.opts
 	var notify []func(ui.ImageSource)
@@ -230,6 +268,8 @@ func (c *ImageLRU) Clear() {
 	c.order.Init()
 	clear(c.entries)
 	clear(c.loading)
+	clear(c.subs)
+	c.totalBytes = 0
 	opts := c.opts
 	c.mu.Unlock()
 
@@ -248,29 +288,41 @@ type chatMarkdownMeta struct {
 
 var (
 	chatMarkdownMetaMu sync.RWMutex
-	chatMarkdownMetas  = make(map[*markdown.Options]*chatMarkdownMeta)
+	chatMarkdownMetas  = make(map[weak.Pointer[markdown.Options]]*chatMarkdownMeta)
 )
+
+func cleanupChatMarkdownMeta(wp weak.Pointer[markdown.Options]) {
+	chatMarkdownMetaMu.Lock()
+	delete(chatMarkdownMetas, wp)
+	chatMarkdownMetaMu.Unlock()
+}
 
 func registerChatMarkdownMeta(opts *markdown.Options, scale int) {
 	if opts == nil {
 		return
 	}
+	wp := weak.Make(opts)
 	chatMarkdownMetaMu.Lock()
-	meta := chatMarkdownMetas[opts]
-	if meta == nil {
+	meta := chatMarkdownMetas[wp]
+	created := meta == nil
+	if created {
 		meta = &chatMarkdownMeta{}
-		chatMarkdownMetas[opts] = meta
+		chatMarkdownMetas[wp] = meta
 	}
 	meta.scale = ClampFontScale(scale)
 	chatMarkdownMetaMu.Unlock()
+	if created {
+		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
+	}
 }
 
 func unregisterChatMarkdownMeta(opts *markdown.Options) {
 	if opts == nil {
 		return
 	}
+	wp := weak.Make(opts)
 	chatMarkdownMetaMu.Lock()
-	delete(chatMarkdownMetas, opts)
+	delete(chatMarkdownMetas, wp)
 	chatMarkdownMetaMu.Unlock()
 }
 
@@ -280,22 +332,28 @@ func BindChatMarkdownLightbox(opts *markdown.Options, state *SessionState) {
 	if opts == nil || state == nil {
 		return
 	}
+	wp := weak.Make(opts)
 	chatMarkdownMetaMu.Lock()
-	meta := chatMarkdownMetas[opts]
-	if meta == nil {
+	meta := chatMarkdownMetas[wp]
+	created := meta == nil
+	if created {
 		meta = &chatMarkdownMeta{scale: DefaultFontScale}
-		chatMarkdownMetas[opts] = meta
+		chatMarkdownMetas[wp] = meta
 	}
 	meta.state = state
 	chatMarkdownMetaMu.Unlock()
+	if created {
+		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
+	}
 }
 
 func lookupMarkdownLightboxState(opts *markdown.Options) *SessionState {
 	if opts == nil {
 		return nil
 	}
+	wp := weak.Make(opts)
 	chatMarkdownMetaMu.RLock()
-	meta := chatMarkdownMetas[opts]
+	meta := chatMarkdownMetas[wp]
 	chatMarkdownMetaMu.RUnlock()
 	if meta == nil {
 		return nil
@@ -307,8 +365,9 @@ func currentMarkdownScale(opts *markdown.Options, fallback int) int {
 	if opts == nil {
 		return ClampFontScale(fallback)
 	}
+	wp := weak.Make(opts)
 	chatMarkdownMetaMu.RLock()
-	meta := chatMarkdownMetas[opts]
+	meta := chatMarkdownMetas[wp]
 	chatMarkdownMetaMu.RUnlock()
 	if meta != nil && meta.scale > 0 {
 		return ClampFontScale(meta.scale)
@@ -321,8 +380,9 @@ func updateMarkdownScale(t kit.Tokens, opts *markdown.Options, scale int) {
 	if opts == nil {
 		return
 	}
+	wp := weak.Make(opts)
 	chatMarkdownMetaMu.Lock()
-	if meta := chatMarkdownMetas[opts]; meta != nil {
+	if meta := chatMarkdownMetas[wp]; meta != nil {
 		meta.scale = clamped
 	}
 	chatMarkdownMetaMu.Unlock()
@@ -419,6 +479,46 @@ func hasDisallowedPathChars(pathPart string) bool {
 	return false
 }
 
+func isKnownInlineCodeFileExt(ext string) bool {
+	if len(ext) == 0 || len(ext) > 10 {
+		return false
+	}
+	hasUpper := false
+	for i := 0; i < len(ext); i++ {
+		if ext[i] >= 'A' && ext[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return knownInlineCodeFileExts[ext]
+	}
+	var buf [10]byte
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return knownInlineCodeFileExts[string(buf[:len(ext)])]
+}
+
+func parsePositiveIntASCII(s string) (int, bool) {
+	if len(s) == 0 || len(s) > 9 {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, n > 0
+}
+
 // DetectInlineCodePath recognizes inline code references like "pkg/foo.go:42"
 // and splits them into a file path and optional 1-based line number while
 // rejecting non-file dotted identifiers such as "fmt.Println" or "v1.2.3".
@@ -431,11 +531,11 @@ func DetectInlineCodePath(code string) (string, int, bool) {
 	lineNum := 0
 	if idx := strings.LastIndexByte(raw, ':'); idx > 1 {
 		tail := raw[idx+1:]
-		if n, err := strconv.Atoi(tail); err == nil && n > 0 {
+		if n, ok := parsePositiveIntASCII(tail); ok {
 			lineNum = n
 			pathPart = raw[:idx]
 			if idx2 := strings.LastIndexByte(pathPart, ':'); idx2 > 1 {
-				if n2, err2 := strconv.Atoi(pathPart[idx2+1:]); err2 == nil && n2 > 0 {
+				if n2, ok2 := parsePositiveIntASCII(pathPart[idx2+1:]); ok2 {
 					lineNum = n2
 					pathPart = pathPart[:idx2]
 				}
@@ -465,7 +565,7 @@ func DetectInlineCodePath(code string) (string, int, bool) {
 	}
 	stem := strings.TrimSuffix(base, ext)
 	if hasSep || hasPrefix {
-		if stem == "" && !hasPrefix && !knownInlineCodeFileExts[strings.ToLower(ext)] {
+		if stem == "" && !hasPrefix && !isKnownInlineCodeFileExt(ext) {
 			return "", 0, false
 		}
 		return pathPart, lineNum, true
@@ -473,7 +573,7 @@ func DetectInlineCodePath(code string) (string, int, bool) {
 	if stem == "" || isVersionStem(stem) {
 		return "", 0, false
 	}
-	if !knownInlineCodeFileExts[strings.ToLower(ext)] {
+	if !isKnownInlineCodeFileExt(ext) {
 		return "", 0, false
 	}
 	return pathPart, lineNum, true
@@ -676,48 +776,85 @@ func codeFenceLanguageLabel(rawLang string) string {
 	return trimmed
 }
 
-func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
-	mt := declarative.BuildMarkdownTheme(ct.Tokens)
-	mt.FontSize = ct.BodySize
-	if ct.UIFontFamily != "" {
-		mt.Font = ct.UIFontFamily
-	}
-	if ct.MonoFontFamily != "" {
-		mt.CodeFont = ct.MonoFontFamily
-	}
-	mt.LineHeight = 1.5
-	mt.BlockSpacing = 0.77
-	mt.ItemSpacing = 0.23
-	mt.CodeSize = 0.9
-	mt.InlineCodeSize = 0.9
-	mt.CodeLineHeight = 1.38
-	mt.StrongWeight = s.Semibold
-	mt.QuoteBarWidth = 2
-	mt.QuoteBar = ct.HairlineStrong
-	mt.Rule = ct.HairlineSubtle
-	mt.TableBorder = ct.HairlineSubtle
-	mt.TableHeader = ct.CodeBG
-	mt.TableStripe = s.Color{}
-	mt.CodeBlockBackground = ct.CodeBG
-	mt.CodeBlockBorder = ct.HairlineSubtle
-	mt.CodeBlockRadius = ChatRadiusLG
-	mt.CodeBlockPadding = 0.85
-	mt.Mark = ct.SelectionBG
-	mt.Checkbox = ct.PrimaryFill
+type importantInkCacheKey struct {
+	isLight bool
+	canvas  theme.RGBA
+}
 
+type codeColorsCacheKey struct {
+	isLight    bool
+	bg         theme.RGBA
+	bodyInk    s.Color
+	linkInk    s.Color
+	successInk s.Color
+	errorInk   s.Color
+}
+
+var (
+	chatColorCacheMu    sync.RWMutex
+	importantInkCache   = make(map[importantInkCacheKey]s.Color, 8)
+	chatCodeColorsCache = make(map[codeColorsCacheKey]markdown.CodeColors, 8)
+)
+
+func cachedImportantInk(isLight bool, canvas theme.RGBA) s.Color {
+	key := importantInkCacheKey{isLight: isLight, canvas: canvas}
+	chatColorCacheMu.RLock()
+	col, ok := importantInkCache[key]
+	chatColorCacheMu.RUnlock()
+	if ok {
+		return col
+	}
 	importantRGBA := theme.RGBA{R: 0xAB, G: 0x7D, B: 0xF8, A: 255}
-	if ct.IsLight {
+	if isLight {
 		importantRGBA = theme.RGBA{R: 0x82, G: 0x50, B: 0xDF, A: 255}
 	}
-	importantInk := kit.Color(
-		theme.ForegroundColorWithMinimumContrast(importantRGBA, ct.CanvasRGBA, theme.MinContrastText),
+	col = kit.Color(
+		theme.ForegroundColorWithMinimumContrast(importantRGBA, canvas, theme.MinContrastText),
 	)
-	mt.Alerts = [5]markdown.Color{
-		ct.LinkInk,
-		ct.SuccessInk,
-		importantInk,
-		ct.WarnInk,
-		ct.ErrorInk,
+	chatColorCacheMu.Lock()
+	if len(importantInkCache) >= 64 {
+		clear(importantInkCache)
+	}
+	importantInkCache[key] = col
+	chatColorCacheMu.Unlock()
+	return col
+}
+
+func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
+	importantInk := cachedImportantInk(ct.IsLight, ct.CanvasRGBA)
+	mt := &markdown.Theme{
+		FontSize:            ct.BodySize,
+		Font:                ct.UIFontFamily,
+		CodeFont:            ct.MonoFontFamily,
+		LineHeight:          1.5,
+		BlockSpacing:        0.77,
+		ItemSpacing:         0.23,
+		ListIndent:          1.5,
+		CodeSize:            0.9,
+		InlineCodeSize:      0.9,
+		CodeLineHeight:      1.38,
+		StrongWeight:        s.Semibold,
+		QuoteBarWidth:       2,
+		QuoteBar:            ct.HairlineStrong,
+		Rule:                ct.HairlineSubtle,
+		TableBorder:         ct.HairlineSubtle,
+		TableHeader:         ct.CodeBG,
+		TableStripe:         s.Color{},
+		TableCellPadding:    [2]float32{0.6, 0.4},
+		TableMaxColumn:      24,
+		CodeBlockBackground: ct.CodeBG,
+		CodeBlockBorder:     ct.HairlineSubtle,
+		CodeBlockRadius:     ChatRadiusLG,
+		CodeBlockPadding:    0.85,
+		Mark:                ct.SelectionBG,
+		Checkbox:            ct.PrimaryFill,
+		Alerts: [5]markdown.Color{
+			ct.LinkInk,
+			ct.SuccessInk,
+			importantInk,
+			ct.WarnInk,
+			ct.ErrorInk,
+		},
 	}
 
 	headingSizes := [6]float32{1.2857, 1.1429, 1.0714, 1.0, 1.0, 1.0}
@@ -740,7 +877,7 @@ func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
 		mt.Link = ct.LinkInk
 		mt.Code = ct.BodyInk
 		mt.CodeBackground = ct.InlineCodeBG
-		mt.CodeColors = buildChatCodeColors(ct.Tokens.Palette)
+		mt.CodeColors = buildChatCodeColorsFromTokens(ct)
 	}
 	for i, sz := range headingSizes {
 		mt.Headings[i] = markdown.HeadingStyle{
@@ -785,6 +922,36 @@ func BuildChatMarkdownOptions(
 	return buildChatMarkdownOptionsWithLoader(tokens, fontScale, actions, nil, nil)
 }
 
+func chatMarkdownCodeLink(code string) (string, bool) {
+	p, ln, ok := DetectInlineCodePath(code)
+	if !ok {
+		return "", false
+	}
+	if ln > 0 {
+		return "neowarp-file:" + p + ":" + strconv.Itoa(ln), true
+	}
+	return "neowarp-file:" + p, true
+}
+
+func chatMarkdownOnLink(actions ChatActions) func(string) {
+	return func(dest string) {
+		if strings.HasPrefix(dest, "neowarp-file:") {
+			rest := strings.TrimPrefix(dest, "neowarp-file:")
+			p, ln, ok := DetectInlineCodePath(rest)
+			if !ok {
+				p = rest
+			}
+			if actions != nil {
+				actions.OpenFile(p, ln)
+			}
+			return
+		}
+		if c := ui.Current(); c != nil {
+			c.OpenURL(dest)
+		}
+	}
+}
+
 func buildChatMarkdownOptionsWithLoader(
 	tokens kit.Tokens,
 	fontScale int,
@@ -799,32 +966,8 @@ func buildChatMarkdownOptionsWithLoader(
 	opts := &markdown.Options{
 		Theme:              mt,
 		PreserveLineBreaks: true,
-		CodeLink: func(code string) (string, bool) {
-			p, ln, ok := DetectInlineCodePath(code)
-			if !ok {
-				return "", false
-			}
-			if ln > 0 {
-				return "neowarp-file:" + p + ":" + strconv.Itoa(ln), true
-			}
-			return "neowarp-file:" + p, true
-		},
-		OnLink: func(dest string) {
-			if strings.HasPrefix(dest, "neowarp-file:") {
-				rest := strings.TrimPrefix(dest, "neowarp-file:")
-				p, ln, ok := DetectInlineCodePath(rest)
-				if !ok {
-					p = rest
-				}
-				if actions != nil {
-					actions.OpenFile(p, ln)
-				}
-				return
-			}
-			if c := ui.Current(); c != nil {
-				c.OpenURL(dest)
-			}
-		},
+		CodeLink:           chatMarkdownCodeLink,
+		OnLink:             chatMarkdownOnLink(actions),
 	}
 	registerChatMarkdownMeta(opts, ct.FontScale)
 
@@ -862,15 +1005,36 @@ func buildPlainCodeColors(ct chatTokens) *markdown.CodeColors {
 
 func buildChatCodeColors(p theme.DerivedPalette) *markdown.CodeColors {
 	ct := resolveChatTokens(kit.Tokens{Palette: p}, DefaultFontScale)
+	return buildChatCodeColorsFromTokens(ct)
+}
+
+func buildChatCodeColorsFromTokens(ct chatTokens) *markdown.CodeColors {
+	p := ct.Tokens.Palette
 	bg := chatRGBA(ct.CodeBG.R, ct.CodeBG.G, ct.CodeBG.B)
 	if ct.IsLight && p.Surface1.A > 0 {
 		bg = p.Surface1.Solid()
 	}
+	key := codeColorsCacheKey{
+		isLight:    ct.IsLight,
+		bg:         bg,
+		bodyInk:    ct.BodyInk,
+		linkInk:    ct.LinkInk,
+		successInk: ct.SuccessInk,
+		errorInk:   ct.ErrorInk,
+	}
+	chatColorCacheMu.RLock()
+	cached, ok := chatCodeColorsCache[key]
+	chatColorCacheMu.RUnlock()
+	if ok {
+		cp := cached
+		return &cp
+	}
+
 	legible := func(r, g, b uint8) s.Color {
 		c := theme.RGBA{R: r, G: g, B: b, A: 255}
 		return kit.Color(theme.ForegroundColorWithMinimumContrast(c, bg, theme.MinContrastText))
 	}
-	cc := &markdown.CodeColors{
+	cc := markdown.CodeColors{
 		Text: ct.BodyInk,
 	}
 	if ct.IsLight {
@@ -917,7 +1081,15 @@ func buildChatCodeColors(p theme.DerivedPalette) *markdown.CodeColors {
 	cc.Tokens[syntax.TokenInvalid].Color = ct.ErrorInk
 	cc.Tokens[syntax.TokenStrong].Bold = true
 	cc.Tokens[syntax.TokenEmphasis].Italic = true
-	return cc
+
+	chatColorCacheMu.Lock()
+	if len(chatCodeColorsCache) >= 64 {
+		clear(chatCodeColorsCache)
+	}
+	chatCodeColorsCache[key] = cc
+	chatColorCacheMu.Unlock()
+	cp := cc
+	return &cp
 }
 
 func codeIconButton(
@@ -1497,6 +1669,29 @@ func advanceOpenUIQuote(line string, quote byte) byte {
 	return quote
 }
 
+func containsOpenUILowerASCII(s string) bool {
+	const needle = "openui"
+	n := len(s)
+	if n < len(needle) {
+		return false
+	}
+	limit := n - len(needle)
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != 'o' && c != 'O' {
+			continue
+		}
+		if (s[i+1]|0x20) == 'p' &&
+			(s[i+2]|0x20) == 'e' &&
+			(s[i+3]|0x20) == 'n' &&
+			(s[i+4]|0x20) == 'u' &&
+			(s[i+5]|0x20) == 'i' {
+			return true
+		}
+	}
+	return false
+}
+
 // SplitOpenUISegments splits raw assistant text around fenced ```openui blocks
 // (skipping ```openui-js) so Markdown and native OpenUI views render inline.
 func SplitOpenUISegments(raw string) []BodySegment {
@@ -1506,50 +1701,92 @@ func SplitOpenUISegments(raw string) []BodySegment {
 		}
 		return []BodySegment{{Kind: BodySegmentMarkdown, Text: raw}}
 	}
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	norm := raw
+	if strings.Contains(norm, "\r\n") {
+		norm = strings.ReplaceAll(norm, "\r\n", "\n")
+	}
+	if !containsOpenUIFence(norm) {
+		trimmed := strings.TrimSpace(norm)
+		if trimmed == "" {
+			return nil
+		}
+		return []BodySegment{{Kind: BodySegmentMarkdown, Text: trimmed}}
+	}
+
 	var segs []BodySegment
-	var mdBuf []string
-	var ouiBuf []string
 	inOpenUI := false
 	inOtherFence := false
 	openTicks := 0
 	otherTicks := 0
 	var quote byte
 
-	flush := func(buf *[]string, kind BodySegmentKind) {
-		if len(*buf) == 0 {
+	segStart := -1
+	segEnd := 0
+	var ouiBuf strings.Builder
+	useOUIBuf := false
+
+	flushRange := func(kind BodySegmentKind) {
+		if kind == BodySegmentOpenUI && useOUIBuf {
+			joined := strings.TrimSpace(ouiBuf.String())
+			ouiBuf.Reset()
+			useOUIBuf = false
+			if joined != "" {
+				segs = append(segs, BodySegment{Kind: kind, Text: joined})
+			}
 			return
 		}
-		joined := strings.TrimSpace(strings.Join(*buf, "\n"))
-		*buf = (*buf)[:0]
+		if segStart < 0 {
+			return
+		}
+		joined := strings.TrimSpace(norm[segStart:segEnd])
+		segStart = -1
 		if joined != "" {
 			segs = append(segs, BodySegment{Kind: kind, Text: joined})
 		}
 	}
 
-	for _, ln := range lines {
+	addRange := func(start, end int) {
+		if segStart < 0 {
+			segStart = start
+		}
+		segEnd = end
+	}
+
+	for pos := 0; pos <= len(norm); {
+		nl := strings.IndexByte(norm[pos:], '\n')
+		var lineEnd int
+		if nl < 0 {
+			lineEnd = len(norm)
+		} else {
+			lineEnd = pos + nl
+		}
+		ln := norm[pos:lineEnd]
+
 		if inOpenUI {
 			if quote == 0 {
 				if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= openTicks && strings.TrimSpace(rest) == "" {
 					inOpenUI = false
 					openTicks = 0
-					flush(&ouiBuf, BodySegmentOpenUI)
-					continue
+					flushRange(BodySegmentOpenUI)
+					goto nextLine
 				}
 			}
-			ouiBuf = append(ouiBuf, ln)
+			if useOUIBuf {
+				if ouiBuf.Len() > 0 {
+					ouiBuf.WriteByte('\n')
+				}
+				ouiBuf.WriteString(ln)
+			} else {
+				addRange(pos, lineEnd)
+			}
 			quote = advanceOpenUIQuote(ln, quote)
-			continue
-		}
-		if inOtherFence {
-			mdBuf = append(mdBuf, ln)
+		} else if inOtherFence {
+			addRange(pos, lineEnd)
 			if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= otherTicks && strings.TrimSpace(rest) == "" {
 				inOtherFence = false
 				otherTicks = 0
 			}
-			continue
-		}
-		if ticks, rest, ok := parseBacktickFence(ln); ok {
+		} else if ticks, rest, ok := parseBacktickFence(ln); ok {
 			restTrim := strings.TrimSpace(rest)
 			tag := restTrim
 			inlineCode := ""
@@ -1557,39 +1794,105 @@ func SplitOpenUISegments(raw string) []BodySegment {
 				tag = restTrim[:sp]
 				inlineCode = strings.TrimSpace(restTrim[sp+1:])
 			}
-			if strings.ToLower(tag) == "openui" {
-				flush(&mdBuf, BodySegmentMarkdown)
+			if strings.EqualFold(tag, "openui") {
+				flushRange(BodySegmentMarkdown)
 				inOpenUI = true
 				openTicks = ticks
 				quote = 0
 				if inlineCode != "" {
-					ouiBuf = append(ouiBuf, inlineCode)
+					useOUIBuf = true
+					ouiBuf.Reset()
+					ouiBuf.WriteString(inlineCode)
 					quote = advanceOpenUIQuote(inlineCode, 0)
 				}
-				continue
+			} else {
+				inOtherFence = true
+				otherTicks = ticks
+				addRange(pos, lineEnd)
 			}
-			inOtherFence = true
-			otherTicks = ticks
-			mdBuf = append(mdBuf, ln)
-			continue
+		} else {
+			addRange(pos, lineEnd)
 		}
-		mdBuf = append(mdBuf, ln)
+
+	nextLine:
+		if nl < 0 {
+			break
+		}
+		pos = lineEnd + 1
 	}
 	if inOpenUI {
-		flush(&ouiBuf, BodySegmentOpenUI)
+		flushRange(BodySegmentOpenUI)
+	} else {
+		flushRange(BodySegmentMarkdown)
 	}
-	flush(&mdBuf, BodySegmentMarkdown)
 	return segs
 }
 
 func containsOpenUIFence(raw string) bool {
-	if !strings.Contains(raw, "```") {
+	if !strings.Contains(raw, "```") || !containsOpenUILowerASCII(raw) {
 		return false
 	}
-	for _, seg := range SplitOpenUISegments(raw) {
-		if seg.Kind == BodySegmentOpenUI {
-			return true
+	inOpenUI := false
+	inOtherFence := false
+	openTicks := 0
+	otherTicks := 0
+	var quote byte
+
+	for pos := 0; ; {
+		nl := strings.IndexByte(raw[pos:], '\n')
+		var ln string
+		if nl < 0 {
+			ln = raw[pos:]
+		} else {
+			ln = raw[pos : pos+nl]
 		}
+		if len(ln) > 0 && ln[len(ln)-1] == '\r' {
+			ln = ln[:len(ln)-1]
+		}
+
+		if inOpenUI {
+			if quote == 0 {
+				if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= openTicks && strings.TrimSpace(rest) == "" {
+					inOpenUI = false
+					openTicks = 0
+					goto nextLine
+				}
+			}
+			if strings.TrimSpace(ln) != "" {
+				return true
+			}
+			quote = advanceOpenUIQuote(ln, quote)
+		} else if inOtherFence {
+			if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= otherTicks && strings.TrimSpace(rest) == "" {
+				inOtherFence = false
+				otherTicks = 0
+			}
+		} else if ticks, rest, ok := parseBacktickFence(ln); ok {
+			restTrim := strings.TrimSpace(rest)
+			tag := restTrim
+			inlineCode := ""
+			if sp := strings.IndexAny(restTrim, " \t"); sp >= 0 {
+				tag = restTrim[:sp]
+				inlineCode = strings.TrimSpace(restTrim[sp+1:])
+			}
+			if strings.EqualFold(tag, "openui") {
+				if inlineCode != "" {
+					return true
+				}
+				inOpenUI = true
+				openTicks = ticks
+				quote = 0
+			} else {
+				inOtherFence = true
+				otherTicks = ticks
+			}
+		}
+
+	nextLine:
+		if nl < 0 {
+			break
+		}
+		pos += nl + 1
 	}
 	return false
 }
@@ -1712,17 +2015,106 @@ func renderStreamingOpenUISegments(
 			return ""
 		})
 		if sl.kind == BodySegmentOpenUI {
-			ui.Dynamic(func() {
-				scale := DefaultFontScale
-				if scaleSig != nil {
-					scale = scaleSig.Get()
-				}
-				txt := segText.Get()
+			rt := row.openuiRuntime(sl.ouiSlot)
+			sp := openui.NewStreamParser(chatOpenUILib())
+			var prevTxt string
+
+			feed := func(txt string) *openui.Document {
 				if txt == "" {
+					prevTxt = ""
+					return nil
+				}
+				var doc *openui.Document
+				if prevTxt != "" && strings.HasPrefix(txt, prevTxt) {
+					delta := txt[len(prevTxt):]
+					if delta == "" {
+						return sp.Snapshot()
+					}
+					doc = sp.WriteChunk(delta)
+				} else {
+					sp = openui.NewStreamParser(chatOpenUILib())
+					doc = sp.WriteChunk(txt)
+				}
+				prevTxt = txt
+				return doc
+			}
+
+			initDoc := feed(segText.Peek())
+			prevDoc := initDoc
+			hasRoot := ui.NewSignal(initDoc != nil && initDoc.Root != nil)
+			c := ui.Current()
+			var (
+				pendingTxt  string
+				hasPending  bool
+				cancelFlush func()
+			)
+			applyText := func(txt string) {
+				if txt == prevTxt {
 					return
 				}
-				doc := openui.NewStreamParser(chatOpenUILib()).WriteChunk(txt)
-				renderOpenUIDoc(scaledChatTokens(t, scale), doc, row, sl.ouiSlot, onOpenUI)
+				doc := feed(txt)
+				if doc == nil || doc.Root == nil || doc == prevDoc {
+					return
+				}
+				prevDoc = doc
+				rt.SyncDocument(doc)
+				if !hasRoot.Peek() {
+					hasRoot.Set(true)
+				}
+			}
+			flushPending := func() {
+				if cancelFlush != nil {
+					cancelFlush()
+					cancelFlush = nil
+				}
+				if !hasPending {
+					return
+				}
+				txt := pendingTxt
+				hasPending = false
+				applyText(txt)
+			}
+			ui.OnCleanup(func() {
+				if cancelFlush != nil {
+					cancelFlush()
+					cancelFlush = nil
+				}
+			})
+
+			ui.Watch(segText.Get, func(txt, _ string) {
+				if txt == prevTxt {
+					return
+				}
+				if c == nil || row.Done.Peek() || strings.HasSuffix(txt, "\n") || !hasRoot.Peek() {
+					pendingTxt = txt
+					hasPending = true
+					flushPending()
+					return
+				}
+				pendingTxt = txt
+				hasPending = true
+				if cancelFlush == nil {
+					cancelFlush = c.After(openuiStreamCoalesceWindow, flushPending)
+				}
+			})
+			ui.Watch(row.Done.Get, func(done, _ bool) {
+				if done {
+					flushPending()
+				}
+			})
+
+			ui.Show(hasRoot, func() {
+				ui.Dynamic(func() {
+					scale := DefaultFontScale
+					if scaleSig != nil {
+						scale = scaleSig.Get()
+					}
+					doc := rt.CurrentDocument()
+					if doc == nil {
+						doc = initDoc
+					}
+					renderOpenUIDoc(scaledChatTokens(t, scale), doc, row, sl.ouiSlot, onOpenUI)
+				})
 			})
 			return
 		}

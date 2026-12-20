@@ -186,9 +186,51 @@ type renderCtx struct {
 	rt            *Runtime
 	doc           *Document
 	onAction      func(ActionEvent)
+	depsCache     map[Expr]reactiveDeps
 	renderedNodes int
 	limitReached  bool
 	active        bool
+}
+
+func (rc *renderCtx) markdownOptions() *markdown.Options {
+	if rc.mdOpts != nil {
+		return rc.mdOpts
+	}
+	mt := declarative.BuildMarkdownTheme(rc.t)
+	mt.Text = rc.ot.bodyInk
+	mt.Strong = rc.ot.strongInk
+	mt.Muted = rc.ot.mutedInk
+	mt.Link = rc.ot.infoInk
+	mt.Rule = rc.ot.hairlineSubtle
+	mt.CodeBlockBackground = rc.ot.cardBG
+	mt.CodeBlockBorder = rc.ot.hairlineSubtle
+	mt.CodeBlockRadius = openuiRadiusCard
+	mt.TableBorder = rc.ot.hairlineSubtle
+	mt.TableHeader = rc.ot.headerBG
+	mt.TableStripe = s.Color{}
+	mt.QuoteBarWidth = 2
+	rc.mdOpts = &markdown.Options{
+		Theme:              mt,
+		PreserveLineBreaks: true,
+	}
+	return rc.mdOpts
+}
+
+func (rc *renderCtx) depsFor(expr Expr) reactiveDeps {
+	if expr == nil {
+		return reactiveDeps{}
+	}
+	if rc.depsCache != nil {
+		if cached, ok := rc.depsCache[expr]; ok {
+			return cached
+		}
+	}
+	deps := collectReactiveDeps(rc.doc, expr)
+	if rc.depsCache == nil {
+		rc.depsCache = make(map[Expr]reactiveDeps, 16)
+	}
+	rc.depsCache[expr] = deps
+	return deps
 }
 
 func (rc *renderCtx) runPass(fn func()) {
@@ -232,23 +274,7 @@ func RenderDocument(props RenderProps) ui.Element {
 		rt.bindDocumentQuiet(props.Doc)
 	}
 
-	mt := declarative.BuildMarkdownTheme(t)
-	mt.Text = ot.bodyInk
-	mt.Strong = ot.strongInk
-	mt.Muted = ot.mutedInk
-	mt.Link = ot.infoInk
-	mt.Rule = ot.hairlineSubtle
-	mt.CodeBlockBackground = ot.cardBG
-	mt.CodeBlockBorder = ot.hairlineSubtle
-	mt.CodeBlockRadius = openuiRadiusCard
-	mt.TableBorder = ot.hairlineSubtle
-	mt.TableHeader = ot.headerBG
-	mt.TableStripe = s.Color{}
-	mt.QuoteBarWidth = 2
-	mdOpts := &markdown.Options{
-		Theme:              mt,
-		PreserveLineBreaks: true,
-	}
+	var cachedMDOpts *markdown.Options
 
 	root := ui.Column().Role(ui.RoleRegion).Label("OpenUI native view").Style(
 		s.Width(s.Fill),
@@ -263,19 +289,22 @@ func RenderDocument(props RenderProps) ui.Element {
 		)
 		ui.Dynamic(func() {
 			_ = rt.DocRevision().Get()
-			doc := rt.EvaluateCurrent()
+			doc := rt.evaluateForRender()
 			if doc == nil {
 				return
 			}
 			rc := &renderCtx{
 				t:        t,
 				ot:       ot,
-				mdOpts:   mdOpts,
+				mdOpts:   cachedMDOpts,
 				rt:       rt,
 				doc:      doc,
 				onAction: props.OnAction,
 			}
 			rc.renderRoot()
+			if rc.mdOpts != nil {
+				cachedMDOpts = rc.mdOpts
+			}
 		})
 	})
 
@@ -317,7 +346,7 @@ func (rc *renderCtx) renderDynamicDeps(deps reactiveDeps, fn func()) {
 }
 
 func (rc *renderCtx) renderReactiveExpr(expr Expr, stmtID, formName string, locals map[string]any) bool {
-	deps := collectReactiveDeps(rc.doc, expr)
+	deps := rc.depsFor(expr)
 	if deps.empty() {
 		return false
 	}
@@ -369,7 +398,7 @@ func (rc *renderCtx) reactiveStringGetter(node *ComponentNode, propName string) 
 	if ex == nil {
 		return nil
 	}
-	deps := collectReactiveDeps(rc.doc, ex)
+	deps := rc.depsFor(ex)
 	if deps.empty() {
 		return nil
 	}
@@ -550,7 +579,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 
 func (rc *renderCtx) renderReactiveLeaf(node *ComponentNode, formName string) {
 	if node.rawExpr != nil {
-		if deps := collectReactiveDeps(rc.doc, node.rawExpr); !deps.empty() {
+		if deps := rc.depsFor(node.rawExpr); !deps.empty() {
 			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
 			rc.renderDynamicDeps(deps, func() {
 				if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
@@ -590,7 +619,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 	case "Markdown":
 		content := propString(node, "content")
 		if content != "" {
-			markdown.View(content, rc.mdOpts).Style(s.Width(s.Fill))
+			markdown.View(content, rc.markdownOptions()).Style(s.Width(s.Fill))
 		}
 
 	case "Badge", "Tag":
@@ -681,11 +710,17 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 	}
 	unwrapped := unwrapRefToArray(rc.doc, chExpr)
 	if arr, ok := unwrapped.(*ArrayExpr); ok {
-		for _, elExpr := range arr.Elements {
+		preEval, _ := node.Props[propName].([]any)
+		usePreEval := len(preEval) == len(arr.Elements)
+		for i, elExpr := range arr.Elements {
 			if rc.limitReached {
 				break
 			}
-			rc.renderChildExpr(elExpr, node.StatementID, formName, node.locals)
+			var cachedVal any
+			if usePreEval {
+				cachedVal = preEval[i]
+			}
+			rc.renderChildExpr(elExpr, node.StatementID, formName, node.locals, cachedVal)
 		}
 		return
 	}
@@ -699,11 +734,20 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 	rc.renderDynamicValue(node.Props[propName], formName)
 }
 
-func (rc *renderCtx) renderChildExpr(elExpr Expr, parentStmtID, formName string, locals map[string]any) {
+func (rc *renderCtx) renderChildExpr(
+	elExpr Expr,
+	parentStmtID, formName string,
+	locals map[string]any,
+	cachedVal any,
+) {
 	if rc.limitReached {
 		return
 	}
 	if !isDirectComponentExpr(rc.doc, elExpr) && rc.renderReactiveExpr(elExpr, parentStmtID, formName, locals) {
+		return
+	}
+	if cachedVal != nil {
+		rc.renderDynamicValue(cachedVal, formName)
 		return
 	}
 	rc.renderDynamicValue(rc.evalLive(elExpr, parentStmtID, locals), formName)
@@ -814,8 +858,14 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 	gap := propFloat32(node, "gap", float32(rc.t.Ruler.PanelRadius))
 	chExpr := unwrapRefToArray(rc.doc, rc.propExpr(node, "children"))
 	if arr, ok := chExpr.(*ArrayExpr); ok {
+		preEval, _ := node.Props["children"].([]any)
+		usePreEval := len(preEval) == len(arr.Elements)
 		rc.renderGridCells(len(arr.Elements), cols, gap, func(idx int) {
-			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals)
+			var cachedVal any
+			if usePreEval {
+				cachedVal = preEval[idx]
+			}
+			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals, cachedVal)
 		})
 		return
 	}

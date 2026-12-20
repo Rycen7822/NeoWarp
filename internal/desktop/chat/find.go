@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -100,23 +99,39 @@ func ScanRowMatches(row *MessageRow, query string) []FindMatch {
 		return nil
 	}
 	var out []FindMatch
+	var posBuf []int
+	appendRowMatches(row, q, isASCIIString(q), &out, &posBuf)
+	return out
+}
+
+func appendRowMatches(row *MessageRow, q string, qASCII bool, dst *[]FindMatch, posBuf *[]int) {
+	if row == nil || q == "" {
+		return
+	}
 	occ := 0
 	text := row.Text.Peek()
-	inUserFold := row.Role == RoleUser && ShouldFoldUserMessage(text)
-	lowText, positions := findAllSubstringsFold(text, q)
-	for _, pos := range positions {
-		out = append(out, FindMatch{
-			MessageID:  row.ID,
-			Occurrence: occ,
-			TurnID:     row.TurnID,
-			InUserFold: inUserFold,
-			Snippet:    snippetAround(lowText, pos, len(q)),
-		})
-		occ++
+	if text != "" {
+		_, positions := findAllSubstringsFoldInto(text, q, qASCII, (*posBuf)[:0])
+		*posBuf = positions
+		if len(positions) > 0 {
+			inUserFold := row.Role == RoleUser && ShouldFoldUserMessage(text)
+			for range positions {
+				*dst = append(*dst, FindMatch{
+					MessageID:  row.ID,
+					Occurrence: occ,
+					TurnID:     row.TurnID,
+					InUserFold: inUserFold,
+				})
+				occ++
+			}
+		}
 	}
 
 	tools := row.Tools.Peek()
-	if len(tools) > 0 {
+	if len(tools) == 0 {
+		return
+	}
+	if strings.Contains(q, "\n") {
 		segs := GroupToolBlocks(row.ID, tools)
 		for _, seg := range segs {
 			runKey := ""
@@ -125,21 +140,135 @@ func ScanRowMatches(row *MessageRow, query string) []FindMatch {
 			}
 			for _, blk := range seg.Blocks {
 				hay := strings.Join([]string{blk.Summary, blk.Path, blk.Command, blk.Output, blk.DiffPatch}, "\n")
-				lowHay, hayPos := findAllSubstringsFold(hay, q)
-				for _, pos := range hayPos {
-					out = append(out, FindMatch{
+				_, hayPos := findAllSubstringsFoldInto(hay, q, qASCII, (*posBuf)[:0])
+				*posBuf = hayPos
+				for range hayPos {
+					*dst = append(*dst, FindMatch{
 						MessageID:  row.ID,
 						Occurrence: occ,
 						TurnID:     row.TurnID,
 						ToolRunKey: runKey,
-						Snippet:    snippetAround(lowHay, pos, len(q)),
 					})
 					occ++
 				}
 			}
 		}
+		return
 	}
-	return out
+
+	var runKeys []string
+	for bi := range tools {
+		blk := &tools[bi]
+		fields := [5]string{blk.Summary, blk.Path, blk.Command, blk.Output, blk.DiffPatch}
+		for fi := range fields {
+			f := fields[fi]
+			if f == "" {
+				continue
+			}
+			_, hayPos := findAllSubstringsFoldInto(f, q, qASCII, (*posBuf)[:0])
+			*posBuf = hayPos
+			if len(hayPos) == 0 {
+				continue
+			}
+			if runKeys == nil {
+				runKeys = toolBlockRunKeys(row.ID, tools)
+			}
+			runKey := runKeys[bi]
+			for range hayPos {
+				*dst = append(*dst, FindMatch{
+					MessageID:  row.ID,
+					Occurrence: occ,
+					TurnID:     row.TurnID,
+					ToolRunKey: runKey,
+				})
+				occ++
+			}
+		}
+	}
+}
+
+func scanFirstRowMatch(row *MessageRow, q string, qASCII bool) (FindMatch, bool) {
+	if row == nil || q == "" {
+		return FindMatch{}, false
+	}
+	text := row.Text.Peek()
+	if text != "" {
+		if _, _, ok := findFirstSubstringFold(text, q, qASCII); ok {
+			return FindMatch{
+				MessageID:  row.ID,
+				Occurrence: 0,
+				TurnID:     row.TurnID,
+				InUserFold: row.Role == RoleUser && ShouldFoldUserMessage(text),
+			}, true
+		}
+	}
+	tools := row.Tools.Peek()
+	if len(tools) == 0 {
+		return FindMatch{}, false
+	}
+	if strings.Contains(q, "\n") {
+		hits := ScanRowMatches(row, q)
+		if len(hits) > 0 {
+			return hits[0], true
+		}
+		return FindMatch{}, false
+	}
+	for bi := range tools {
+		blk := &tools[bi]
+		fields := [5]string{blk.Summary, blk.Path, blk.Command, blk.Output, blk.DiffPatch}
+		for fi := range fields {
+			f := fields[fi]
+			if f == "" {
+				continue
+			}
+			if _, _, ok := findFirstSubstringFold(f, q, qASCII); ok {
+				runKeys := toolBlockRunKeys(row.ID, tools)
+				return FindMatch{
+					MessageID:  row.ID,
+					Occurrence: 0,
+					TurnID:     row.TurnID,
+					ToolRunKey: runKeys[bi],
+				}, true
+			}
+		}
+	}
+	return FindMatch{}, false
+}
+
+func toolBlockRunKeys(rowID string, blocks []ToolBlock) []string {
+	keys := make([]string, len(blocks))
+	segCount := 0
+	runStart := -1
+	flush := func(end int) {
+		if runStart < 0 {
+			return
+		}
+		runLen := end - runStart
+		if runLen >= 2 {
+			firstID := blocks[runStart].ID
+			if firstID == "" {
+				firstID = fmt.Sprintf("%d", segCount)
+			}
+			rk := rowID + ":run:" + firstID
+			for i := runStart; i < end; i++ {
+				keys[i] = rk
+			}
+		}
+		segCount++
+		runStart = -1
+	}
+	for i, b := range blocks {
+		if IsToolBlockFoldable(b) {
+			if runStart < 0 {
+				runStart = i
+			}
+			continue
+		}
+		flush(i)
+		segCount++
+	}
+	flush(len(blocks))
+	return keys
 }
 
 func resetEmptyFind(state *SessionState, q string) FindResult {
@@ -201,7 +330,11 @@ func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID s
 	if actions != nil {
 		historyHits = actions.SearchHistory(q, anchorID)
 	}
-	return applyMergedFind(state, actions, rows, historyHits, q, firstAnchorHit)
+	scanRows := rows
+	if firstAnchorHit == nil {
+		scanRows = nil
+	}
+	return applyMergedFind(state, actions, scanRows, historyHits, q, firstAnchorHit)
 }
 
 // StartTwoPhaseFind runs Phase 1 anchor search immediately on the UI thread and
@@ -253,9 +386,11 @@ func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID
 }
 
 func scanAnchorPhase(rows []*MessageRow, q, anchorID string) *FindMatch {
-	if len(rows) == 0 {
+	qLow := strings.ToLower(strings.TrimSpace(q))
+	if len(rows) == 0 || qLow == "" {
 		return nil
 	}
+	qASCII := isASCIIString(qLow)
 	anchorPos := 0
 	if anchorID != "" {
 		for i, r := range rows {
@@ -267,10 +402,8 @@ func scanAnchorPhase(rows []*MessageRow, q, anchorID string) *FindMatch {
 	}
 	for offset := 0; offset < len(rows); offset++ {
 		idx := (anchorPos + offset) % len(rows)
-		hits := ScanRowMatches(rows[idx], q)
-		if len(hits) > 0 {
-			h := hits[0]
-			return &h
+		if hit, ok := scanFirstRowMatch(rows[idx], qLow, qASCII); ok {
+			return &hit
 		}
 	}
 	return nil
@@ -282,36 +415,50 @@ type findMatchKey struct {
 }
 
 func mergeFindPhase(rows []*MessageRow, historyHits []FindMatch, q string, firstAnchorHit *FindMatch) FindResult {
+	qLow := strings.ToLower(strings.TrimSpace(q))
+	qASCII := isASCIIString(qLow)
 	var all []FindMatch
-	seenIdx := make(map[findMatchKey]int, len(historyHits))
-	for _, hm := range historyHits {
-		key := findMatchKey{id: hm.MessageID, occ: hm.Occurrence}
-		if _, exists := seenIdx[key]; exists {
-			continue
+	var posBuf []int
+	if len(historyHits) == 0 {
+		if qLow != "" {
+			for _, r := range rows {
+				appendRowMatches(r, qLow, qASCII, &all, &posBuf)
+			}
 		}
-		seenIdx[key] = len(all)
-		all = append(all, hm)
-	}
-	for _, r := range rows {
-		for _, m := range ScanRowMatches(r, q) {
-			key := findMatchKey{id: m.MessageID, occ: m.Occurrence}
-			if idx, exists := seenIdx[key]; exists {
-				if all[idx].ToolRunKey == "" {
-					all[idx].ToolRunKey = m.ToolRunKey
-				}
-				if all[idx].TurnID == "" {
-					all[idx].TurnID = m.TurnID
-				}
-				if m.InUserFold {
-					all[idx].InUserFold = true
-				}
-				if all[idx].Snippet == "" && m.Snippet != "" {
-					all[idx].Snippet = m.Snippet
-				}
+	} else {
+		seenIdx := make(map[findMatchKey]int, len(historyHits))
+		for _, hm := range historyHits {
+			key := findMatchKey{id: hm.MessageID, occ: hm.Occurrence}
+			if _, exists := seenIdx[key]; exists {
 				continue
 			}
 			seenIdx[key] = len(all)
-			all = append(all, m)
+			all = append(all, hm)
+		}
+		var rowHits []FindMatch
+		for _, r := range rows {
+			rowHits = rowHits[:0]
+			appendRowMatches(r, qLow, qASCII, &rowHits, &posBuf)
+			for _, m := range rowHits {
+				key := findMatchKey{id: m.MessageID, occ: m.Occurrence}
+				if idx, exists := seenIdx[key]; exists {
+					if all[idx].ToolRunKey == "" {
+						all[idx].ToolRunKey = m.ToolRunKey
+					}
+					if all[idx].TurnID == "" {
+						all[idx].TurnID = m.TurnID
+					}
+					if m.InUserFold {
+						all[idx].InUserFold = true
+					}
+					if all[idx].Snippet == "" && m.Snippet != "" {
+						all[idx].Snippet = m.Snippet
+					}
+					continue
+				}
+				seenIdx[key] = len(all)
+				all = append(all, m)
+			}
 		}
 	}
 	activeIdx := -1
@@ -539,33 +686,133 @@ func renderFindStepButton(
 	})
 }
 
-func findAllSubstringsFold(haystack, needleLower string) (string, []int) {
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func toLowerASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func indexFoldASCII(haystack, needleLower string) int {
+	nLen := len(needleLower)
+	hLen := len(haystack)
+	if nLen == 0 {
+		return 0
+	}
+	if nLen > hLen {
+		return -1
+	}
+	first := needleLower[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := hLen - nLen
+	if first == firstUpper {
+		for i := 0; i <= limit; {
+			off := strings.IndexByte(haystack[i:limit+1], first)
+			if off < 0 {
+				return -1
+			}
+			pos := i + off
+			matched := true
+			for j := 1; j < nLen; j++ {
+				if toLowerASCIIByte(haystack[pos+j]) != needleLower[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return pos
+			}
+			i = pos + 1
+		}
+		return -1
+	}
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			if toLowerASCIIByte(haystack[i+j]) != needleLower[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func findFirstSubstringFold(haystack, needleLower string, needleASCII bool) (string, int, bool) {
 	if haystack == "" || needleLower == "" {
-		return "", nil
+		return "", -1, false
+	}
+	if needleASCII && isASCIIString(haystack) {
+		idx := indexFoldASCII(haystack, needleLower)
+		if idx < 0 {
+			return "", -1, false
+		}
+		return "", idx, true
 	}
 	low := strings.ToLower(haystack)
-	var positions []int
+	idx := strings.Index(low, needleLower)
+	if idx < 0 {
+		return "", -1, false
+	}
+	return low, idx, true
+}
+
+func findAllSubstringsFoldInto(haystack, needleLower string, needleASCII bool, dst []int) (string, []int) {
+	if haystack == "" || needleLower == "" {
+		return "", dst[:0]
+	}
+	positions := dst[:0]
+	nLen := len(needleLower)
+	if needleASCII && isASCIIString(haystack) {
+		start := 0
+		for start <= len(haystack)-nLen {
+			idx := indexFoldASCII(haystack[start:], needleLower)
+			if idx < 0 {
+				break
+			}
+			pos := start + idx
+			positions = append(positions, pos)
+			start = pos + nLen
+		}
+		return "", positions
+	}
+	low := strings.ToLower(haystack)
 	start := 0
-	for start <= len(low)-len(needleLower) {
+	for start <= len(low)-nLen {
 		idx := strings.Index(low[start:], needleLower)
 		if idx < 0 {
 			break
 		}
 		pos := start + idx
 		positions = append(positions, pos)
-		start = pos + len(needleLower)
+		start = pos + nLen
 	}
 	return low, positions
 }
 
-func snippetAround(text string, pos, matchLen int) string {
-	from := max(pos-24, 0)
-	for from > 0 && from < len(text) && !utf8.RuneStart(text[from]) {
-		from--
+func findAllSubstringsFold(haystack, needleLower string) (string, []int) {
+	low, positions := findAllSubstringsFoldInto(haystack, needleLower, isASCIIString(needleLower), nil)
+	if low == "" && len(positions) > 0 {
+		low = strings.ToLower(haystack)
 	}
-	to := min(pos+matchLen+24, len(text))
-	for to < len(text) && !utf8.RuneStart(text[to]) {
-		to++
-	}
-	return strings.TrimSpace(strings.ReplaceAll(text[from:to], "\n", " "))
+	return low, positions
 }

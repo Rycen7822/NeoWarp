@@ -1,9 +1,13 @@
 package chat
 
 import (
+	"image"
+	"runtime"
 	"testing"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func TestSplitOpenUISegmentsNestedFencesAndQuotes(t *testing.T) {
@@ -88,5 +92,46 @@ func TestSplitOpenUISegmentsNestedFencesAndQuotes(t *testing.T) {
 				t.Fatalf("expected at least one OpenUI segment, got %+v", segs)
 			}
 		})
+	}
+}
+
+func TestImageLRUByteCapAndMarkdownMetaWeakCleanup(t *testing.T) {
+	opts := &markdown.Options{}
+	lru := NewImageLRU(opts, 64)
+	lru.SetMaxBytes(90_000)
+
+	mkImg := func() ui.ImageSource {
+		return ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 100)))
+	}
+	lru.Put("img://1", mkImg())
+	lru.Put("img://2", mkImg())
+	if lru.Len() != 2 {
+		t.Fatalf("Len after 2 images = %d, want 2", lru.Len())
+	}
+	evicted := lru.Put("img://3", mkImg())
+	if lru.Len() != 2 || len(evicted) != 1 || evicted[0] != "img://1" {
+		t.Fatalf("byte-cap eviction = (len=%d evicted=%v), want (len=2 evicted=[img://1])", lru.Len(), evicted)
+	}
+	lru.Clear()
+	if lru.Len() != 0 {
+		t.Fatalf("Len after Clear = %d, want 0", lru.Len())
+	}
+
+	tok := testChatTokens()
+	ct := resolveChatTokens(tok, DefaultFontScale)
+	metaLen := func() int {
+		chatMarkdownMetaMu.RLock()
+		defer chatMarkdownMetaMu.RUnlock()
+		return len(chatMarkdownMetas)
+	}
+	before := metaLen()
+	for i := 0; i < 40; i++ {
+		_ = buildReasoningMarkdownOptions(tok, ct, nil)
+	}
+	for i := 0; i < 4; i++ {
+		runtime.GC()
+	}
+	if after := metaLen(); after > before+2 {
+		t.Fatalf("chatMarkdownMetas leaked entries: before=%d after=%d", before, after)
 	}
 }

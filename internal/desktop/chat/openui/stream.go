@@ -58,10 +58,11 @@ type StreamParser struct {
 	lib                 *LibrarySpec
 	raw                 strings.Builder
 	lastPrepared        string
-	completedCount      int
+	completedEnd        int
 	completedStmts      map[string]*Statement
 	completedOrder      []string
 	completedIncomplete bool
+	lastPendingValid    bool
 	ended               bool
 	snapshot            *Document
 }
@@ -77,10 +78,11 @@ func NewStreamParser(lib *LibrarySpec) *StreamParser {
 }
 
 func (sp *StreamParser) resetCompletedLocked() {
-	sp.completedCount = 0
+	sp.completedEnd = 0
 	clear(sp.completedStmts)
 	sp.completedOrder = nil
 	sp.completedIncomplete = false
+	sp.lastPendingValid = false
 }
 
 func (sp *StreamParser) WriteChunk(delta string) *Document {
@@ -118,27 +120,30 @@ func (sp *StreamParser) Snapshot() *Document {
 
 func (sp *StreamParser) recomputeLocked(eof bool) *Document {
 	prepared := PrepareSource(sp.raw.String())
+	if !eof && sp.snapshot != nil && prepared == sp.lastPrepared {
+		return sp.snapshot
+	}
 	if sp.lastPrepared != "" && !strings.HasPrefix(prepared, sp.lastPrepared) {
 		sp.resetCompletedLocked()
 	}
 	sp.lastPrepared = prepared
 
-	completed, pending := SplitStatements(prepared, eof)
-	if len(completed) < sp.completedCount {
+	newCompleted, pending, nextEnd := splitStatementsFrom(prepared, sp.completedEnd, eof)
+	if nextEnd < sp.completedEnd {
 		sp.resetCompletedLocked()
+		newCompleted, pending, nextEnd = splitStatementsFrom(prepared, 0, eof)
 	}
 
-	for i := sp.completedCount; i < len(completed); i++ {
-		if appendParsedChunk(sp.completedStmts, &sp.completedOrder, completed[i]) {
+	for _, ch := range newCompleted {
+		if appendParsedChunk(sp.completedStmts, &sp.completedOrder, ch) {
 			sp.completedIncomplete = true
 		}
 	}
-	sp.completedCount = len(completed)
+	sp.completedEnd = nextEnd
 	incomplete := sp.completedIncomplete
 
-	mergedStmts := maps.Clone(sp.completedStmts)
-	mergedOrder := slices.Clone(sp.completedOrder)
-
+	var pendingStmt *Statement
+	pendingParsed := false
 	if pending != "" {
 		closed, neededClose := ImplicitClose(pending)
 		if neededClose {
@@ -147,12 +152,25 @@ func (sp *StreamParser) recomputeLocked(eof bool) *Document {
 		if st, ok := ParseStatement(closed); ok {
 			_, alreadyCompleted := sp.completedStmts[st.Name]
 			if !(neededClose && alreadyCompleted) {
-				if !alreadyCompleted {
-					mergedOrder = append(mergedOrder, st.Name)
-				}
-				mergedStmts[st.Name] = st
+				pendingStmt = st
+				pendingParsed = true
 			}
 		}
+	}
+
+	if !eof && len(newCompleted) == 0 && !pendingParsed && !sp.lastPendingValid &&
+		sp.snapshot != nil && sp.snapshot.Incomplete == incomplete {
+		return sp.snapshot
+	}
+	sp.lastPendingValid = pendingParsed
+
+	mergedStmts := maps.Clone(sp.completedStmts)
+	mergedOrder := slices.Clone(sp.completedOrder)
+	if pendingStmt != nil {
+		if _, alreadyCompleted := sp.completedStmts[pendingStmt.Name]; !alreadyCompleted {
+			mergedOrder = append(mergedOrder, pendingStmt.Name)
+		}
+		mergedStmts[pendingStmt.Name] = pendingStmt
 	}
 
 	doc := evaluateParsedStatements(sp.lib, mergedStmts, mergedOrder, incomplete, !eof, nil)

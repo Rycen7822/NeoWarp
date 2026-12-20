@@ -353,6 +353,53 @@ func (rt *Runtime) SyncDocument(doc *Document) {
 	}
 }
 
+func (rt *Runtime) docMatchesLiveState(doc *Document) bool {
+	if rt == nil || doc == nil || doc.Root == nil {
+		return false
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if len(rt.userTouched) > 0 || len(rt.queryLoaded) > 0 || len(rt.mutResults) > 0 {
+		return false
+	}
+	if len(rt.signals) > len(doc.StateDefaults) {
+		return false
+	}
+	for k, sig := range rt.signals {
+		def, ok := doc.StateDefaults[k]
+		if !ok {
+			if sig.Peek() != nil {
+				return false
+			}
+			continue
+		}
+		if !reflect.DeepEqual(sig.Peek(), def) {
+			return false
+		}
+	}
+	return true
+}
+
+func (rt *Runtime) evaluateForRender() *Document {
+	rt.mu.RLock()
+	doc := rt.doc
+	rt.mu.RUnlock()
+	if doc == nil {
+		return nil
+	}
+	if rt.docMatchesLiveState(doc) {
+		return doc
+	}
+	return evaluateParsedStatements(
+		doc.Library,
+		doc.Statements,
+		doc.Order,
+		doc.Incomplete,
+		doc.Streaming,
+		rt,
+	)
+}
+
 func (rt *Runtime) EvaluateCurrent() *Document {
 	rt.mu.RLock()
 	doc := rt.doc
@@ -777,25 +824,26 @@ type stmtMemoKey struct {
 }
 
 type evalContext struct {
-	lib            *LibrarySpec
-	stmts          map[string]*Statement
-	order          []string
-	streaming      bool
-	rt             *Runtime
-	stateDefaults  map[string]any
-	queries        map[string]*QueryDef
-	mutations      map[string]*MutationDef
-	errors         []Diagnostic
-	unresolved     map[string]bool
-	reached        map[string]bool
-	visiting       map[string]bool
-	memo           map[stmtMemoKey]any
-	locals         map[string]any
-	depth          int
-	steps          int
-	eachIters      int
-	stringBytes    int
-	budgetExceeded bool
+	lib              *LibrarySpec
+	stmts            map[string]*Statement
+	order            []string
+	streaming        bool
+	rt               *Runtime
+	stateDefaults    map[string]any
+	readOnlyDefaults bool
+	queries          map[string]*QueryDef
+	mutations        map[string]*MutationDef
+	errors           []Diagnostic
+	unresolved       map[string]bool
+	reached          map[string]bool
+	visiting         map[string]bool
+	memo             map[stmtMemoKey]any
+	locals           map[string]any
+	depth            int
+	steps            int
+	eachIters        int
+	stringBytes      int
+	budgetExceeded   bool
 }
 
 func validateOpenURL(raw string) (string, bool) {
@@ -815,11 +863,22 @@ func validateOpenURL(raw string) (string, bool) {
 }
 
 func newDocEvalContext(doc *Document, rt *Runtime, streaming bool, locals map[string]any) *evalContext {
-	ev := newEvalContext(doc.Library, doc.Statements, doc.Order, streaming, rt)
-	if len(locals) > 0 {
-		ev.locals = cloneLocals(locals)
+	lib := doc.Library
+	if lib == nil {
+		lib = DefaultNeoWarpLibrary()
 	}
-	return ev
+	return &evalContext{
+		lib:              lib,
+		stmts:            doc.Statements,
+		order:            doc.Order,
+		streaming:        streaming,
+		rt:               rt,
+		stateDefaults:    doc.StateDefaults,
+		readOnlyDefaults: true,
+		queries:          doc.Queries,
+		mutations:        doc.Mutations,
+		locals:           locals,
+	}
 }
 
 func newEvalContext(
@@ -841,18 +900,16 @@ func newEvalContext(
 		stateDefaults: make(map[string]any),
 		queries:       make(map[string]*QueryDef),
 		mutations:     make(map[string]*MutationDef),
-		unresolved:    make(map[string]bool),
-		reached:       make(map[string]bool),
-		visiting:      make(map[string]bool),
-		memo:          make(map[stmtMemoKey]any),
-		locals:        make(map[string]any),
 	}
+	hasState := false
 	for _, name := range order {
 		st := stmts[name]
 		if st == nil {
 			continue
 		}
 		switch st.Kind {
+		case StmtState:
+			hasState = true
 		case StmtQuery:
 			if call, ok := st.Expr.(*CallExpr); ok {
 				qd := &QueryDef{ID: name}
@@ -883,11 +940,13 @@ func newEvalContext(
 			}
 		}
 	}
-	for _, name := range order {
-		st := stmts[name]
-		if st != nil && st.Kind == StmtState {
-			val := ev.evalStateDefault(st.Expr, name)
-			ev.stateDefaults[name] = val
+	if hasState {
+		for _, name := range order {
+			st := stmts[name]
+			if st != nil && st.Kind == StmtState {
+				val := ev.evalStateDefault(st.Expr, name)
+				ev.stateDefaults[name] = val
+			}
 		}
 	}
 	return ev
@@ -975,8 +1034,13 @@ func evaluateParsedStatements(
 		}
 	}
 
-	unresolved := slices.Sorted(maps.Keys(ev.unresolved))
-	slices.Sort(orphans)
+	var unresolved []string
+	if len(ev.unresolved) > 0 {
+		unresolved = slices.Sorted(maps.Keys(ev.unresolved))
+	}
+	if len(orphans) > 1 {
+		slices.Sort(orphans)
+	}
 
 	return &Document{
 		Library:       ev.lib,
@@ -1015,9 +1079,15 @@ func (e *evalContext) resolveEntry() (name string, fallback bool) {
 }
 
 func (e *evalContext) markExprReachable(expr Expr) {
-	for _, ref := range collectExprRefs(expr) {
-		e.markReachable(ref)
-	}
+	walkExpr(expr, 0, func(node Expr, _ int) bool {
+		switch x := node.(type) {
+		case *RefExpr:
+			e.markReachable(x.Name)
+		case *BindAssignExpr:
+			e.markReachable(x.Name)
+		}
+		return true
+	})
 }
 
 func (e *evalContext) markReachable(name string) {
@@ -1028,6 +1098,9 @@ func (e *evalContext) markReachable(name string) {
 	if !ok {
 		return
 	}
+	if e.reached == nil {
+		e.reached = make(map[string]bool, len(e.stmts))
+	}
 	e.reached[name] = true
 	e.markExprReachable(st.Expr)
 }
@@ -1036,10 +1109,17 @@ type omittedValue struct{}
 
 var omitted = omittedValue{}
 
+func (e *evalContext) markUnresolved(name string) {
+	if e.unresolved == nil {
+		e.unresolved = make(map[string]bool)
+	}
+	e.unresolved[name] = true
+}
+
 func (e *evalContext) evalStatement(name string, valuePos bool) any {
 	st, ok := e.stmts[name]
 	if !ok {
-		e.unresolved[name] = true
+		e.markUnresolved(name)
 		if valuePos {
 			return omitted
 		}
@@ -1072,7 +1152,7 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 		return map[string]any{"status": "idle", "data": nil, "error": nil}
 	}
 	if e.visiting[name] {
-		e.unresolved[name] = true
+		e.markUnresolved(name)
 		if valuePos {
 			return omitted
 		}
@@ -1082,10 +1162,13 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 		return nil
 	}
 	mkey := stmtMemoKey{name: name, valuePos: valuePos}
-	if len(e.locals) == 0 {
+	if len(e.locals) == 0 && e.memo != nil {
 		if cached, hit := e.memo[mkey]; hit {
 			return cached
 		}
+	}
+	if e.visiting == nil {
+		e.visiting = make(map[string]bool, 8)
 	}
 	e.visiting[name] = true
 	defer delete(e.visiting, name)
@@ -1094,6 +1177,9 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 		cn.StatementID = name
 	}
 	if len(e.locals) == 0 && !e.budgetExceeded {
+		if e.memo == nil {
+			e.memo = make(map[stmtMemoKey]any, len(e.stmts))
+		}
 		e.memo[mkey] = val
 	}
 	return val
@@ -1223,8 +1309,10 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 
 func (e *evalContext) readState(name string) any {
 	if e.rt != nil {
-		if _, exists := e.stateDefaults[name]; !exists {
-			e.stateDefaults[name] = nil
+		if !e.readOnlyDefaults {
+			if _, exists := e.stateDefaults[name]; !exists {
+				e.stateDefaults[name] = nil
+			}
 		}
 		e.rt.mu.RLock()
 		sig, ok := e.rt.signals[name]
@@ -1235,7 +1323,9 @@ func (e *evalContext) readState(name string) any {
 	}
 	val, exists := e.stateDefaults[name]
 	if !exists {
-		e.stateDefaults[name] = nil
+		if !e.readOnlyDefaults {
+			e.stateDefaults[name] = nil
+		}
 		return nil
 	}
 	return val
@@ -1377,7 +1467,7 @@ func (e *evalContext) evalActionWrapper(call *CallExpr, stmtID string) *ActionPl
 }
 
 func (e *evalContext) evalBuiltinAction(call *CallExpr, stmtID string) *ActionPlan {
-	step := ActionStep{Action: call.Name, RawExprs: call.Args, locals: cloneLocals(e.locals)}
+	step := ActionStep{Action: call.Name, RawExprs: call.Args, locals: shareLocals(e.locals)}
 	switch call.Name {
 	case "Set":
 		if len(call.Args) >= 1 {
@@ -1410,7 +1500,7 @@ func (e *evalContext) evalCustomAction(spec *ActionSpec, call *CallExpr, stmtID 
 	if len(call.Args) > len(spec.Params) {
 		e.addDiag("parser", "excess-args", stmtID, "", "", fmt.Sprintf("Excess arguments to @%s", spec.Name))
 	}
-	step := ActionStep{Action: spec.Name, RawExprs: call.Args, locals: cloneLocals(e.locals)}
+	step := ActionStep{Action: spec.Name, RawExprs: call.Args, locals: shareLocals(e.locals)}
 	for i, ps := range spec.Params {
 		if i >= len(call.Args) {
 			if ps.Required && !ps.HasDefault && !e.streaming {
@@ -1568,15 +1658,15 @@ func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos 
 		StatementID: stmtID,
 		Props:       props,
 		rawExpr:     call,
-		locals:      cloneLocals(e.locals),
+		locals:      shareLocals(e.locals),
 	}
 }
 
-func cloneLocals(src map[string]any) map[string]any {
+func shareLocals(src map[string]any) map[string]any {
 	if len(src) == 0 {
 		return nil
 	}
-	return maps.Clone(src)
+	return src
 }
 
 func (e *evalContext) validatePropValue(
@@ -1596,6 +1686,20 @@ func (e *evalContext) validatePropValue(
 			return nil, false
 		}
 		if ps.Items != nil && ps.Items.ComponentSlot {
+			allValid := true
+			for _, el := range arr {
+				if el == nil {
+					continue
+				}
+				cn, ok := el.(*ComponentNode)
+				if !ok || (len(ps.Items.AllowedComponents) > 0 && !slices.Contains(ps.Items.AllowedComponents, cn.Type)) {
+					allValid = false
+					break
+				}
+			}
+			if allValid {
+				return arr, true
+			}
 			filtered := make([]any, 0, len(arr))
 			for _, el := range arr {
 				if el == nil {
@@ -1801,7 +1905,7 @@ func (e *evalContext) evalEach(call *CallExpr, stmtID string) any {
 	varName := toStringJS(e.evalExpr(call.Args[1], stmtID, false))
 	tmpl := call.Args[2]
 	out := make([]any, 0, len(arr))
-	prev, hadPrev := e.locals[varName]
+	prevLocals := e.locals
 	for _, el := range arr {
 		if e.budgetExceeded {
 			break
@@ -1812,17 +1916,18 @@ func (e *evalContext) evalEach(call *CallExpr, stmtID string) any {
 			e.addDiag("eval", "each-budget-exceeded", stmtID, "", "", "Each cumulative iteration budget exceeded")
 			break
 		}
-		e.locals[varName] = el
+		iterLocals := make(map[string]any, len(prevLocals)+1)
+		for k, v := range prevLocals {
+			iterLocals[k] = v
+		}
+		iterLocals[varName] = el
+		e.locals = iterLocals
 		val := e.evalExpr(tmpl, stmtID, true)
 		if val != omitted {
 			out = append(out, val)
 		}
 	}
-	if hadPrev {
-		e.locals[varName] = prev
-	} else {
-		delete(e.locals, varName)
-	}
+	e.locals = prevLocals
 	return out
 }
 
@@ -1862,14 +1967,21 @@ func (e *evalContext) getDotField(v any, field, stmtID string) any {
 	if field == "" {
 		return v
 	}
+	if strings.IndexByte(field, '.') < 0 {
+		return e.evalMemberAccess(v, field, stmtID)
+	}
 	cur := v
-	for _, part := range strings.Split(field, ".") {
+	for pos := 0; ; {
 		if e.budgetExceeded {
 			return nil
 		}
-		cur = e.evalMemberAccess(cur, part, stmtID)
+		dot := strings.IndexByte(field[pos:], '.')
+		if dot < 0 {
+			return e.evalMemberAccess(cur, field[pos:], stmtID)
+		}
+		cur = e.evalMemberAccess(cur, field[pos:pos+dot], stmtID)
+		pos += dot + 1
 	}
-	return cur
 }
 
 func (e *evalContext) evalFilter(listVal, fieldVal, opVal, target any, stmtID string) []any {
