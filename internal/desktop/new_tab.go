@@ -1149,23 +1149,25 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
-			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Terminal, 26)
-			})
-			ui.Column().Style(s.Gap(2)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Terminal, 22)
+				})
 				ui.Text("NeoWarp").Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(tokens.UIFont.Size+4),
 					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(p.TextMain)),
-				)
-				ui.Text(sub).Style(
-					kit.MonoMicroAttrs(tokens, sub),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.SingleLine(true),
+					s.NoWrap(true),
 				)
 			})
+			ui.Text(sub).Style(
+				kit.MonoMicroAttrs(tokens, sub),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.MaxWidth(440),
+				s.SingleLine(true),
+			)
 		})
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(18)).Children(func() {

@@ -1902,8 +1902,21 @@ func TestBlankTabOpenReplaceInPlaceAndStandaloneVsGroup(t *testing.T) {
 	}
 
 	blank2 := sh.OpenBlankTab()
+	sh.SetNewTabScope(newTabScopeGroup)
+	tt.Frame()
+	groupTitleRect, okGroup := tt.Find("NeoWarp")
+	if !okGroup {
+		t.Fatal("expected NeoWarp heading on blank tab in group scope")
+	}
 	sh.SetNewTabScope(newTabScopeStandalone)
 	tt.Frame()
+	standaloneTitleRect, okStandalone := tt.Find("NeoWarp")
+	if !okStandalone {
+		t.Fatal("expected NeoWarp heading on blank tab in standalone scope")
+	}
+	if groupTitleRect != standaloneTitleRect {
+		t.Fatalf("NeoWarp heading shifted across scope switch: group=%+v standalone=%+v", groupTitleRect, standaloneTitleRect)
+	}
 	tabsWithBlank2 := sh.titleBarTabs()
 	blank2Slot := len(tabsWithBlank2) - 1
 	standaloneID, err := sh.LaunchProfileTab(prof, newTabScopeStandalone, blank2)
