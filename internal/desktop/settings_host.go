@@ -55,6 +55,9 @@ func (sh *Shell) CloseSettings() {
 			sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
 			return
 		}
+		if sh.ensureBlankTabIfEmpty() {
+			return
+		}
 	}
 	sh.bumpTabs()
 	if hasTermTabs && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {

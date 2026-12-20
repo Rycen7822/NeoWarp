@@ -1121,6 +1121,8 @@ func (sh *Shell) CloseTab(tabID string) error {
 				sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
 			} else if sh.SettingsOpen() {
 				sh.settingsState.Active.Set(true)
+			} else if sh.ensureBlankTabIfEmpty() {
+				return nil
 			}
 		}
 		sh.bumpTabs()
@@ -1342,10 +1344,14 @@ func (sh *Shell) totalOpenTabs() int {
 	return total
 }
 
-func (sh *Shell) closeActiveTabOrSettings() {
-	if sh.totalOpenTabs() <= 1 {
-		return
+func (sh *Shell) ensureBlankTabIfEmpty() bool {
+	if sh.totalOpenTabs() > 0 {
+		return false
 	}
+	return sh.OpenBlankTab() != ""
+}
+
+func (sh *Shell) closeActiveTabOrSettings() {
 	if sh.SettingsActive() {
 		sh.CloseSettings()
 		return
@@ -2104,7 +2110,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	if settingsOpen {
 		totalTabs++
 	}
-	canClose := totalTabs > 1
+	canCloseBlank := totalTabs > 1
 
 	byID := make(map[string]kit.TabItem, totalTabs)
 	present := make([]string, 0, totalTabs)
@@ -2132,7 +2138,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			addItem(kit.TabItem{
 				ID:         tab.ID,
 				Title:      title,
-				Closable:   canClose,
+				Closable:   true,
 				GroupID:    gid,
 				GroupLabel: glabel,
 				GroupColor: gcolor,
@@ -2144,7 +2150,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		addItem(kit.TabItem{
 			ID:         c.ID,
 			Title:      c.Title,
-			Closable:   canClose,
+			Closable:   true,
 			GroupID:    gid,
 			GroupLabel: glabel,
 			GroupColor: gcolor,
@@ -2155,7 +2161,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		addItem(kit.TabItem{
 			ID:         b.ID,
 			Title:      b.Title,
-			Closable:   canClose,
+			Closable:   canCloseBlank,
 			GroupID:    gid,
 			GroupLabel: glabel,
 			GroupColor: gcolor,
@@ -2178,7 +2184,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		items = append(items, kit.TabItem{
 			ID:       settingsui.TabID,
 			Title:    sh.tr.T(i18n.KeySettingsTitle),
-			Closable: canClose,
+			Closable: true,
 		})
 	}
 	return items

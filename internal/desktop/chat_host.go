@@ -191,6 +191,9 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	}
 	sh.releaseChatSessionIfUnused(removed.SessionID)
 	sh.deleteChatSessionBinding(removed.SessionID)
+	if sh.ensureBlankTabIfEmpty() {
+		return true
+	}
 	sh.bumpTabs()
 	if fallbackToTerminal {
 		sh.postUI(sh.focusActiveTerminal)

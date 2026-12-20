@@ -1576,8 +1576,8 @@ func TestClosingSoleTerminalTabWhenChatTabOpen(t *testing.T) {
 		t.Fatalf("initial terminal tabs = %d, want 1", len(termTabs))
 	}
 	termID := termTabs[0].ID
-	if tabs := sh.titleBarTabs(); len(tabs) != 1 || tabs[0].Closable {
-		t.Fatalf("single tab should not be closable, got %+v", tabs)
+	if tabs := sh.titleBarTabs(); len(tabs) != 1 || !tabs[0].Closable {
+		t.Fatalf("sole terminal tab should be closable, got %+v", tabs)
 	}
 
 	chatID := sh.OpenChatTab("Agent chat")
@@ -1606,8 +1606,8 @@ func TestClosingSoleTerminalTabWhenChatTabOpen(t *testing.T) {
 		t.Fatalf("ActiveChatTabID = %q, want %q", sh.ActiveChatTabID(), chatID)
 	}
 	after := sh.titleBarTabs()
-	if len(after) != 1 || after[0].ID != chatID || after[0].Closable {
-		t.Fatalf("sole remaining chat tab state = %+v, want non-closable %q", after, chatID)
+	if len(after) != 1 || after[0].ID != chatID || !after[0].Closable {
+		t.Fatalf("sole remaining chat tab state = %+v, want closable %q", after, chatID)
 	}
 
 	chat2 := sh.OpenChatTab("Second chat")
@@ -1620,6 +1620,65 @@ func TestClosingSoleTerminalTabWhenChatTabOpen(t *testing.T) {
 	if sh.ActiveChatTabID() != chatID {
 		t.Fatalf("after closing active chat2 with 0 terminal tabs, active = %q, want %q",
 			sh.ActiveChatTabID(), chatID)
+	}
+
+	sh.closeActiveTabOrSettings()
+	tt.Frame()
+	if sh.ActiveChatTabID() != "" {
+		t.Fatalf("closing last chat tab should clear ActiveChatTabID, got %q", sh.ActiveChatTabID())
+	}
+	blankID := sh.ActiveBlankTabID()
+	if blankID == "" {
+		t.Fatal("closing last chat tab must leave an active blank tab")
+	}
+	soleBlank := sh.titleBarTabs()
+	if len(soleBlank) != 1 || soleBlank[0].ID != blankID || soleBlank[0].Closable {
+		t.Fatalf("sole remaining blank tab = %+v, want non-closable %q", soleBlank, blankID)
+	}
+	if sh.CloseBlankTab(blankID) {
+		t.Fatal("CloseBlankTab must refuse closing the sole remaining blank tab")
+	}
+	sh.closeActiveTabOrSettings()
+	tt.Frame()
+	if sh.ActiveBlankTabID() != blankID || len(sh.titleBarTabs()) != 1 {
+		t.Fatalf("Ctrl+W on sole blank tab must keep %q, got active=%q tabs=%+v",
+			blankID, sh.ActiveBlankTabID(), sh.titleBarTabs())
+	}
+
+	sh.OpenSettings()
+	tt.Frame()
+	if !sh.CloseBlankTab(blankID) {
+		t.Fatal("blank tab should be closable when Settings tab is also open")
+	}
+	tt.Frame()
+	soleSettings := sh.titleBarTabs()
+	if len(soleSettings) != 1 || soleSettings[0].ID != settingsui.TabID || !soleSettings[0].Closable {
+		t.Fatalf("sole Settings tab = %+v, want closable Settings", soleSettings)
+	}
+	sh.CloseSettings()
+	tt.Frame()
+	if sh.SettingsOpen() || sh.ActiveBlankTabID() == "" {
+		t.Fatalf("closing last Settings tab must leave a blank tab (settingsOpen=%v blank=%q)",
+			sh.SettingsOpen(), sh.ActiveBlankTabID())
+	}
+	reopened, err := sh.UndoCloseTab(context.Background())
+	if err != nil {
+		t.Fatalf("UndoCloseTab: %v", err)
+	}
+	tt.Frame()
+	if !sh.CloseBlankTab(sh.BlankTabIDs()[0]) {
+		t.Fatal("blank tab should be closable after reopening terminal tab")
+	}
+	tt.Frame()
+	if err := sh.CloseTab(reopened.ID); err != nil {
+		t.Fatalf("CloseTab sole terminal tab: %v", err)
+	}
+	tt.Frame()
+	finalTabs := sh.titleBarTabs()
+	if len(sh.Workspace().Tabs()) != 0 || sh.ActiveBlankTabID() == "" ||
+		len(finalTabs) != 1 || finalTabs[0].ID != sh.ActiveBlankTabID() || finalTabs[0].Closable {
+		t.Fatalf("closing sole terminal tab must leave 1 non-closable blank tab, got active=%q tabs=%+v",
+			sh.ActiveBlankTabID(), finalTabs)
 	}
 	assertReactiveClean(t, tt)
 }

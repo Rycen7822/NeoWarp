@@ -156,6 +156,9 @@ func (sh *Shell) CloseBlankTab(tabID string) bool {
 	if sh.blankTabs == nil || sh.activeBlankTab == nil {
 		return false
 	}
+	if sh.totalOpenTabs() <= 1 {
+		return false
+	}
 	entries := sh.blankTabs.Peek()
 	_, idx, ok := findBlankTab(entries, tabID)
 	if !ok {
