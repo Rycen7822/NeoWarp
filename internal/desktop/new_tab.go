@@ -1284,6 +1284,7 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 		s.BorderWidth(sep),
 		s.BorderColor(kit.PopoverBorder(p)),
 		kit.PopoverShadow(p),
+		kit.PopoverMotion(ui.SideBottom, s.Start),
 	)
 	panel.OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Key == ui.KeyEscape && ev.Mods == 0 {

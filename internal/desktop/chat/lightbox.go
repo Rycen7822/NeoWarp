@@ -234,6 +234,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			s.ZIndex(30),
 			s.Background(baseCT.LightboxScrimBG),
 			s.Overflow(s.Clip),
+			kit.ModalBackdropMotion(),
 		)
 		overlaySize := overlay.Size()
 
@@ -454,6 +455,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					s.Align(s.Center),
 					s.Gap(8),
 					s.Padding(6, 10),
+					kit.FloatMotion(-6),
 				)...)
 				titlePill.OnClick(func() {})
 				titlePill.Children(func() {
@@ -483,6 +485,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				s.Align(s.Center),
 				s.Gap(2),
 				s.Padding(3),
+				kit.FloatMotion(-6),
 			)...)
 			toolbar.OnClick(func() {})
 			toolbar.Children(func() {

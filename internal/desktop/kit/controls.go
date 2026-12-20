@@ -297,7 +297,7 @@ func Button(props ButtonProps) ui.Element {
 		attrs = append(attrs, s.Opacity(0.45))
 	} else {
 		hoverAttrs := []s.Attr{s.Background(hoverBg)}
-		pressAttrs := []s.Attr{s.Background(pressedBg)}
+		pressAttrs := []s.Attr{s.Background(pressedBg), s.Scale(0.97)}
 		if props.Variant == ButtonPrimary {
 			hoverAttrs = append(hoverAttrs, s.BorderColor(hoverBg))
 			pressAttrs = append(pressAttrs, s.BorderColor(pressedBg))
@@ -309,6 +309,7 @@ func Button(props ButtonProps) ui.Element {
 			s.Cursor(s.CursorPointer),
 			s.Hover(hoverAttrs...),
 			s.Pressed(pressAttrs...),
+			ButtonPressMotion(),
 		)
 	}
 
@@ -399,17 +400,25 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 			border := s.Transparent
 			fg := Color(p.TextSub)
 			weight := s.Regular
+			useSlidePill := active && props.Label != ""
+			var pillBg, pillBorder s.Color
 			if active {
 				if p.Raw.IsLight {
-					bg = ControlThumb(p)
-					border = Color(p.Outline).Alpha(0.7)
+					pillBg = ControlThumb(p)
+					pillBorder = Color(p.Outline).Alpha(0.7)
 				} else {
-					bg = Color(p.Surface3)
+					pillBg = Color(p.Surface3)
+					pillBorder = s.Transparent
+				}
+				if !useSlidePill {
+					bg = pillBg
+					border = pillBorder
 				}
 				fg = Color(p.TextMain)
 				weight = s.Medium
 			}
 			attrs := []s.Attr{
+				s.Position(s.Relative),
 				s.MinHeight(itemMinH),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -421,6 +430,7 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				s.BorderColor(border),
 				s.TextColor(fg),
 				s.NoShrink(true),
+				HoverColorMotion(),
 				FocusRingShadow(t),
 			}
 			if item.Disabled {
@@ -451,6 +461,17 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				btn.OnClick(func() { props.OnSelect(item.ID) })
 			}
 			btn.Children(func() {
+				if useSlidePill {
+					ui.Box().IgnoreInput(true).Style(
+						s.Position(s.Absolute),
+						s.Insets(-sep),
+						s.Radius(RadiusXS),
+						s.Background(pillBg),
+						s.BorderWidth(sep),
+						s.BorderColor(pillBorder),
+						MatchedSlide(segmentedActiveMatch(props.Label)),
+					)
+				}
 				if item.Icon != "" {
 					icons.Render(item.Icon, iconSz)
 				}
@@ -632,14 +653,18 @@ func SelectField(props SelectFieldProps) ui.Element {
 			s.Grow(1),
 			s.MinWidth(0),
 		)
-		ui.Box().Style(s.TextColor(Color(p.TextHint)), s.NoShrink(true)).Children(func() {
-			ui.Dynamic(func() {
+		ui.Box().Style(
+			s.TextColor(Color(p.TextHint)),
+			s.NoShrink(true),
+			ChevronMotion(),
+			s.Dynamic(func() s.Attr {
 				if openSig.Get() {
-					icons.Render(icons.ChevronUp, IconSizeMicro)
-					return
+					return s.Rotate(180)
 				}
-				icons.Render(icons.ChevronDown, IconSizeMicro)
-			})
+				return s.Rotate(0)
+			}),
+		).Children(func() {
+			icons.Render(icons.ChevronDown, IconSizeMicro)
 		})
 	})
 
@@ -660,6 +685,7 @@ func SelectField(props SelectFieldProps) ui.Element {
 			s.BorderColor(PopoverBorder(p)),
 			PopoverShadow(p),
 			s.ZIndex(60),
+			PopoverMotion(ui.SideBottom, s.Start),
 		}
 		if props.PopoverW > 0 {
 			panelAttrs = append(panelAttrs, s.Width(props.PopoverW))
@@ -861,6 +887,7 @@ func StyleDialog(t Tokens, backdrop, panel ui.Element, label string, maxWidth fl
 		s.Justify(s.Center),
 		s.Padding(24),
 		s.Background(DialogScrim(p)),
+		ModalBackdropMotion(),
 	)
 	panel.Role(ui.RoleDialog).Label(label).Style(
 		s.Width(s.Fill),
@@ -874,6 +901,7 @@ func StyleDialog(t Tokens, backdrop, panel ui.Element, label string, maxWidth fl
 		s.BorderColor(PopoverBorder(p)),
 		DialogShadow(p),
 		s.Overflow(s.Clip),
+		ModalPanelMotion(),
 	)
 }
 

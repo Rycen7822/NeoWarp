@@ -805,6 +805,8 @@ func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool
 		s.Radius(openuiRadiusControl),
 		s.BorderWidth(ot.borderW),
 		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
 		ot.focusRingAttr(),
 		s.Dynamic(func() s.Attr {
 			if active() {
@@ -901,6 +903,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		ui.Box().Style(
 			s.TextColor(ot.mutedInk),
 			s.NoShrink(true),
+			kit.ChevronMotion(),
 			s.Dynamic(func() s.Attr {
 				if openSig.Get() {
 					return s.Rotate(90)
@@ -921,6 +924,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		panel.Style(
 			s.Width(s.Fill),
 			s.Padding(2, 0, 0, 7),
+			kit.CollapseMotion(),
 		)
 		ui.Column().Style(
 			s.Width(s.Fill),
@@ -1355,6 +1359,8 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 			s.Padding(5, 12),
 			s.Cursor(s.CursorPointer),
 			s.Hover(hoverAttrs...),
+			s.Pressed(s.Scale(0.97)),
+			kit.ButtonPressMotion(),
 			ot.focusRingAttr(),
 		)...,
 	)

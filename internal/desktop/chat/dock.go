@@ -310,6 +310,8 @@ func dockGhostAction(
 		s.TextColor(ct.MutedInk),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
 		ct.focusRingAttr(),
 	)
 	btn := ui.Row().Role(ui.RoleButton).Label(label).KeepFocus().Style(append(attrs, extra...)...)
@@ -341,6 +343,8 @@ func dockCompactButton(
 		s.TextColor(fg),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(hoverBG)),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
 		ct.focusRingAttr(),
 	)
 	btn.OnClick(onClick)
@@ -380,6 +384,7 @@ func renderNoticeBanner(t kit.Tokens, state *SessionState) {
 			s.Background(bg),
 			s.BorderWidth(ct.BorderWidth),
 			s.BorderColor(border),
+			kit.FloatMotion(6),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
 				icons.Render(iconName, 14)
@@ -617,12 +622,18 @@ func renderTrayPlanSection(ct chatTokens, planOpen *ui.Signal[bool], steps []Pla
 			s.TextColor(ct.MutedInk),
 			s.NoWrap(true),
 		)
-		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-			ui.Show(planOpen, func() {
-				icons.Render(icons.ChevronDown, 12)
-			}, func() {
-				icons.Render(icons.ChevronRight, 12)
-			})
+		ui.Box().Style(
+			s.TextColor(ct.MutedInk),
+			s.NoShrink(true),
+			kit.ChevronMotion(),
+			s.Dynamic(func() s.Attr {
+				if planOpen.Get() {
+					return s.Rotate(90)
+				}
+				return s.Rotate(0)
+			}),
+		).Children(func() {
+			icons.Render(icons.ChevronRight, 12)
 		})
 	})
 	co.Panel(func(panel ui.Element) {
@@ -632,6 +643,7 @@ func renderTrayPlanSection(ct chatTokens, planOpen *ui.Signal[bool], steps []Pla
 			s.Overflow(s.Scroll),
 			s.Padding(2, 10, 8, 10),
 			s.Gap(3),
+			kit.CollapseMotion(),
 		)
 		for _, st := range steps {
 			status := strings.ToLower(strings.TrimSpace(st.Status))
@@ -844,7 +856,7 @@ func renderQueuedMessageRow(
 			}
 			return 0
 		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true), hoverOpacity).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true), hoverOpacity, kit.HoverOpacityMotion()).Children(func() {
 			if idx > 0 {
 				dockIconButton(ct, icons.ChevronUp, 13, 24, ChatRadiusSM, "Move queued up "+item.ID, "Move up", func() {
 					moveQueuedItem(state, item.ID, -1)
@@ -1615,6 +1627,8 @@ func renderModeExitChip(
 		s.TextColor(ct.StrongInk),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.SecondaryHoverFill)),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
 		ct.focusRingAttr(),
 	)
 	chip.OnHover(func(in bool) { hovered.Set(in) })
@@ -1683,6 +1697,8 @@ func renderComposerToolbar(
 				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(ct.HoverBG)),
+				s.Pressed(s.Scale(0.95)),
+				kit.ButtonPressMotion(),
 				ct.focusRingAttr(),
 				s.Dynamic(func() s.Attr {
 					if state.PermissionMode.Get() == PermissionFullAccess {
@@ -1731,7 +1747,9 @@ func renderComposerToolbar(
 						},
 					)
 					ui.PopoverBase(moreBtn, overflowOpen, func(panel ui.Element) {
-						panel.KeepFocus().Style(append(dynCT.popoverCardStyle(180, 220), s.Padding(4), s.Gap(2))...)
+						panel.KeepFocus().Style(
+							append(dynCT.popoverCardMotionStyle(180, 220, ui.SideTop, s.Start), s.Padding(4), s.Gap(2))...,
+						)
 						if planOn {
 							popoverMenuRow(dynCT, icons.Close, "Toggle plan mode", "Exit Plan mode", func() {
 								overflowOpen.Set(false)
@@ -1769,6 +1787,8 @@ func renderComposerToolbar(
 				s.TextColor(ct.MutedInk),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+				s.Pressed(s.Scale(0.97)),
+				kit.ButtonPressMotion(),
 				ct.focusRingAttr(),
 				s.Shrink(1),
 				s.MinWidth(44),
@@ -1858,6 +1878,8 @@ func renderPrimaryComposerAction(
 				s.TextColor(ct.StrongInk),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(ct.SecondaryHoverFill)),
+				s.Pressed(s.Scale(0.95)),
+				kit.ButtonPressMotion(),
 				ct.focusRingAttr(),
 			)
 			stopBtn.OnClick(func() {
@@ -1885,11 +1907,13 @@ func renderPrimaryComposerAction(
 		bg := ct.DisabledFill
 		fg := ct.MutedInk
 		hoverAttr := s.Of()
+		pressAttr := s.Of()
 		cursor := s.CursorDefault
 		if enabled {
 			bg = ct.PrimaryFill
 			fg = ct.PrimaryOnFill
 			hoverAttr = s.Hover(s.Background(ct.PrimaryHoverFill))
+			pressAttr = s.Pressed(s.Scale(0.95))
 			cursor = s.CursorPointer
 		}
 		sendBtn := ui.Box().Role(ui.RoleButton).Label("Send message").Tooltip(tip).
@@ -1904,6 +1928,8 @@ func renderPrimaryComposerAction(
 			s.TextColor(fg),
 			s.Cursor(cursor),
 			hoverAttr,
+			pressAttr,
+			kit.ButtonPressMotion(),
 			ct.focusRingAttr(),
 		)
 		sendBtn.OnClick(func() {
@@ -1931,7 +1957,7 @@ func renderPermissionPopover(
 ) {
 	ct := dockChatTokensPeek(t, state)
 	panel.KeepFocus().Style(
-		append(ct.popoverCardStyle(288, 288), s.Padding(6), s.Gap(2))...,
+		append(ct.popoverCardMotionStyle(288, 288, ui.SideTop, s.Start), s.Padding(6), s.Gap(2))...,
 	)
 	ui.Dynamic(func() {
 		dynCT := dockChatTokensGet(t, state)
@@ -2019,7 +2045,7 @@ func renderModelPickerPopover(
 ) {
 	ct := dockChatTokensPeek(t, state)
 	panel.KeepFocus().Style(
-		append(ct.popoverCardStyle(392, 392), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))...,
+		append(ct.popoverCardMotionStyle(392, 392, ui.SideTop, s.End), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))...,
 	)
 	panel.OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
@@ -2317,6 +2343,8 @@ func renderModelPickerPopover(
 					s.TextColor(fg),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(hoverBG)),
+					s.Pressed(s.Scale(0.97)),
+					kit.ButtonPressMotion(),
 					dynCT.focusRingAttr(),
 				)
 				fastBtn.OnClick(func() {
@@ -2529,6 +2557,8 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(ct.HoverBG)),
+			s.Pressed(s.Scale(0.95)),
+			kit.ButtonPressMotion(),
 			ct.focusRingAttr(),
 		)
 		ring.OnHover(func(in bool) {
@@ -2560,7 +2590,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 		ui.PopoverBase(ring, open, func(panel ui.Element) {
 			ui.OnCleanup(func() { panelHovered = false })
 			panel.KeepFocus().Style(
-				append(ct.popoverCardStyle(288, 288), s.Padding(16), s.Gap(10))...,
+				append(ct.popoverCardMotionStyle(288, 288, ui.SideTop, s.End), s.Padding(16), s.Gap(10))...,
 			)
 			panel.OnHover(func(in bool) {
 				panelHovered = in

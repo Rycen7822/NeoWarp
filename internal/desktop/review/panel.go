@@ -441,6 +441,7 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 						s.Padding(10, 12),
 						s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
 						s.BorderColor(kit.Color(p.Outline)),
+						kit.CollapseMotion(),
 					).Children(func() {
 						ui.Text(card.notice).Style(
 							kit.ApplyUIFont(t.UIFont),
@@ -456,6 +457,7 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 					s.Overflow(s.Scroll),
 					s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
 					s.BorderColor(kit.Color(p.Outline)),
+					kit.CollapseMotion(),
 				).Children(func() {
 					editor.DiffView(card.diffState).Style(
 						s.Width(s.Fill),

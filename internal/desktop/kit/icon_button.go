@@ -43,7 +43,8 @@ func IconButtonStyle(t Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) 
 		s.TextColor(Color(fg)),
 		s.Cursor(s.CursorPointer),
 		s.Hover(hover...),
-		s.Pressed(s.Background(Color(p.Surface3))),
+		s.Pressed(s.Background(Color(p.Surface3)), s.Scale(0.95)),
+		ButtonPressMotion(),
 		FocusRing(t),
 		s.NoShrink(true),
 	)
@@ -92,7 +93,8 @@ func IconButton(props IconButtonProps) ui.Element {
 		s.TextColor(Color(fg)),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(Color(hoverBg)), s.TextColor(Color(p.TextMain))),
-		s.Pressed(s.Background(Color(pressedBg))),
+		s.Pressed(s.Background(Color(pressedBg)), s.Scale(0.95)),
+		ButtonPressMotion(),
 		FocusRing(t),
 		s.NoShrink(true),
 	)

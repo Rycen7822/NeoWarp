@@ -627,6 +627,7 @@ func renderRotatingChevron(open *ui.Signal[bool], color s.Color) {
 	ui.Box().Style(
 		s.TextColor(color),
 		s.NoShrink(true),
+		kit.ChevronMotion(),
 		s.Dynamic(func() s.Attr {
 			if open.Get() {
 				return s.Rotate(90)
@@ -719,6 +720,7 @@ func renderDetailsDisclosure(ct chatTokens, open *ui.Signal[bool], closedLabel, 
 				s.BorderWidth(ct.BorderWidth),
 				s.BorderColor(ct.HairlineSubtle),
 				s.Padding(8, 10),
+				kit.CollapseMotion(),
 			)
 			ui.Text(monoBody).Style(
 				ct.monoStyle(ct.CodeSize),
@@ -749,6 +751,8 @@ func renderGhostTextButton(ct chatTokens, text, label string, onClick func(), ex
 		s.TextColor(ct.MutedInk),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
 		ct.focusRingAttr(),
 	)
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(append(attrs, extra...)...)
@@ -825,6 +829,7 @@ func renderGroupedToolRun(
 		panel.Style(
 			s.Width(s.Fill),
 			s.Padding(2, 0, 2, 7),
+			kit.CollapseMotion(),
 		)
 		ui.Column().Style(
 			s.Width(s.Fill),
@@ -935,6 +940,7 @@ func renderReasoningBlock(
 				s.Padding(4, 0, 0, 22),
 				s.MaxHeight(ReasoningMaxHeightPX),
 				s.Overflow(s.Scroll),
+				kit.CollapseMotion(),
 			)
 			mdOpts := buildReasoningMarkdownOptions(t, ct, actions)
 			markdown.View(body, mdOpts).Style(s.Width(s.Fill))
@@ -1200,7 +1206,7 @@ func renderSingleToolBlock(
 				renderLineContent(true)
 			})
 			co.Panel(func(panel ui.Element) {
-				panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6))
+				panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
 				if blk.Command != "" || blk.Output != "" {
 					renderToolOutputDrawer(ct, blk.Command, blk.Output)
 				}
@@ -1541,7 +1547,7 @@ func renderTurnDiffFileRow(
 	}).Children(triggerContent)
 	co.Trigger.OnHover(func(in bool) { rowHover.Set(in) })
 	co.Panel(func(panel ui.Element) {
-		panel.Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10))
+		panel.Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), kit.CollapseMotion())
 		renderInlineDiffCard(t, ct, file.Path, file.Patch)
 	})
 }
@@ -1784,6 +1790,7 @@ func renderMessageRowActions(
 		attrs := []s.Attr{
 			s.Align(s.Center),
 			s.Gap(2),
+			kit.HoverOpacityMotion(),
 			s.Dynamic(func() s.Attr {
 				alwaysShow := assistantFlush && isLatestCompletedAssistant(state.Rows.Get(), row)
 				isHovered := hovered != nil && hovered.Get()

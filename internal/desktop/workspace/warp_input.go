@@ -1942,6 +1942,7 @@ func (w *Workspace) renderEnvSwitcherPopover(
 
 	ui.PopoverBase(anchor, openSig, func(panel ui.Element) {
 		styleWarpPopoverPanel(panel, ui.RoleMenu, label, 248, 300, toks)
+		panel.Style(kit.PopoverMotion(side, s.Start))
 		ui.Dynamic(func() {
 			view := load()
 			ui.Untrack(func() struct{} {

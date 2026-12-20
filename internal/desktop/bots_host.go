@@ -398,12 +398,14 @@ func (sh *Shell) renderNewBotWizardOverlay(tokens kit.Tokens) {
 					s.Justify(s.Center),
 					s.Padding(24),
 					s.Background(kit.DialogScrim(p)),
+					kit.ModalBackdropMotion(),
 				)
 				panel.Style(
 					s.Width(s.Fill),
 					s.MaxWidth(600),
 					s.MaxHeight(680),
 					s.Background(s.Transparent),
+					kit.ModalPanelMotion(),
 				)
 				botsui.CreationWizardView(botsui.WizardProps{
 					Tokens: tokens,

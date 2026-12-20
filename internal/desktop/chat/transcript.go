@@ -394,6 +394,9 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState) {
 			s.Gap(8),
 			s.Padding(10, 0, 2, 0),
 			s.NoShrink(true),
+			s.Enter(s.Opacity(0)),
+			s.Exit(s.Opacity(0)),
+			kit.HoverOpacityMotion(),
 		).Children(func() {
 			renderActivitySpinner(16, ct.BodyInk, ct.HairlineDefault)
 			ui.Text(state.ActivityLine.Get).Style(
@@ -475,7 +478,9 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 			s.TextColor(ct.MutedInk),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(ct.PopoverBG), s.TextColor(ct.StrongInk)),
+			s.Pressed(s.Scale(0.95)),
 			ct.popoverShadowAttr(),
+			kit.FloatMotion(8),
 			ct.focusRingAttr(),
 		)
 		jumpBtn.OnClick(func() { list.ScrollToEnd() })
@@ -591,6 +596,8 @@ func renderChatEmptyState(
 						s.TextColor(ct.StrongInk),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(ct.SecondaryHoverFill)),
+						s.Pressed(s.Scale(0.97)),
+						kit.ButtonPressMotion(),
 						ct.focusRingAttr(),
 					)
 					switchBtn.OnClick(func() { openModelPicker(state, actions) })

@@ -216,7 +216,9 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			s.BorderColor(ct.HairlineDefault),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(ct.HoverBG)),
+			s.Pressed(s.Scale(0.97)),
 			ct.popoverShadowAttr(),
+			kit.FloatMotion(6),
 			ct.focusRingAttr(),
 		)
 		pill.OnClick(func() { open.Set(!open.Peek()) })
@@ -230,6 +232,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			ui.Box().Style(
 				s.TextColor(ct.MutedInk),
 				s.NoShrink(true),
+				kit.ChevronMotion(),
 				s.Dynamic(func() s.Attr {
 					if open.Get() {
 						return s.Rotate(180)
@@ -243,7 +246,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 
 		ui.PopoverBase(pill, open, func(panel ui.Element) {
 			panel.KeepFocus().Style(
-				append(ct.popoverCardStyle(0, 560), s.MinWidth(320), s.Padding(6), s.Gap(2))...,
+				append(ct.popoverCardMotionStyle(0, 560, ui.SideTop, s.Center), s.MinWidth(320), s.Padding(6), s.Gap(2))...,
 			)
 			hasStoppable := running > 0 || needsYou > 0
 			if hasStoppable {
@@ -425,6 +428,7 @@ func RenderSubagentSheet(
 			s.ZIndex(20),
 			s.Justify(s.End),
 			s.Background(initCT.SheetScrimBG),
+			kit.ModalBackdropMotion(),
 		)
 		backdrop.OnKey(func(k ui.KeyEvent) bool {
 			if k.Key == ui.KeyEscape && k.Mods == 0 {
@@ -443,6 +447,7 @@ func RenderSubagentSheet(
 				s.Radius(ChatRadiusXL, ChatRadiusXL, 0, 0),
 				s.Overflow(s.Clip),
 				initCT.popoverShadowAttr(),
+				kit.SheetMotion(),
 				s.Dynamic(func() s.Attr {
 					h := containerSize.Get().Height
 					pct := SubagentSheetHeightPercent(h)
@@ -504,7 +509,9 @@ func RenderSubagentSheet(
 
 						ui.PopoverBase(trigger, switcherOpen, func(panel ui.Element) {
 							panelCT := resolveChatTokens(t, state.FontScale.Peek())
-							panel.KeepFocus().Style(append(panelCT.popoverCardStyle(320, 420), s.Padding(6), s.Gap(2))...)
+							panel.KeepFocus().Style(
+								append(panelCT.popoverCardMotionStyle(320, 420, ui.SideBottom, s.Start), s.Padding(6), s.Gap(2))...,
+							)
 							ui.Dynamic(func() {
 								ct := resolveChatTokens(t, state.FontScale.Get())
 								tree := buildWorkerTreeRows(state.Workers.Get())

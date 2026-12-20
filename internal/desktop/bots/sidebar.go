@@ -288,6 +288,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
 				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain)), s.Opacity(1)),
+				kit.HoverOpacityMotion(),
 				kit.FocusRingShadow(t),
 				s.NoShrink(true),
 			)

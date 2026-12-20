@@ -119,6 +119,7 @@ func stylePopupPanel(panel ui.Element, tokens kit.Tokens, width float32) {
 		s.BorderWidth(float32(r.PanelSeparatorWidth)),
 		s.BorderColor(kit.PopoverBorder(p)),
 		kit.PopoverShadow(p),
+		kit.PopoverMotion(ui.SideBottom, s.Start),
 	)
 }
 

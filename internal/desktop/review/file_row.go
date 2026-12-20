@@ -97,14 +97,15 @@ func FileRow(props FileRowProps) ui.Element {
 				s.Justify(s.Center),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.NoShrink(true),
-			).Children(func() {
-				ui.Dynamic(func() {
-					iconName := icons.ChevronRight
+				kit.ChevronMotion(),
+				s.Dynamic(func() s.Attr {
 					if expandedFn() {
-						iconName = icons.ChevronDown
+						return s.Rotate(90)
 					}
-					icons.Render(iconName, rowGlyphSize)
-				})
+					return s.Rotate(0)
+				}),
+			).Children(func() {
+				icons.Render(icons.ChevronRight, rowGlyphSize)
 			})
 
 			ui.Row().Label("Path "+labelKey).Tooltip(displayPath).Style(

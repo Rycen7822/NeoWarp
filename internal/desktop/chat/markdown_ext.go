@@ -1596,7 +1596,7 @@ func buildMarkdownLinkPreview(
 	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
 	name := filepath.Base(target)
 	return func(tip ui.Element) {
-		tip.Style(ct.popoverCardStyle(0, 240)...).Style(s.Padding(6), s.Gap(4))
+		tip.Style(ct.popoverCardMotionStyle(0, 240, ui.SideTop, s.Center)...).Style(s.Padding(6), s.Gap(4))
 		ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(
 			s.MaxWidth(220),
 			s.MaxHeight(160),

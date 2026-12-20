@@ -715,6 +715,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 				s.Opacity(0),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
+				kit.HoverOpacityMotion(),
 			).Children(func() {
 				ui.Row().
 					Focusable().

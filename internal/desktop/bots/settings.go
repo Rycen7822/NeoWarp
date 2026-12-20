@@ -264,6 +264,11 @@ func updateBotSettings(mod *Module, rollback *settingsRollbackState, mutate func
 	})
 }
 
+type (
+	botToggleTrackMatch string
+	botToggleThumbMatch string
+)
+
 func settingsToggleRow(
 	t kit.Tokens,
 	mod *Module,
@@ -329,7 +334,7 @@ func settingsToggleRow(
 				)
 			}
 		})
-		ui.Row().Style(
+		trackAttrs := []s.Attr{
 			s.Width(40),
 			s.Height(22),
 			s.NoShrink(true),
@@ -340,15 +345,21 @@ func settingsToggleRow(
 			s.Background(trackBg),
 			s.BorderWidth(sep),
 			s.BorderColor(trackBorder),
-		).Children(func() {
-			ui.Box().Style(
-				s.Width(16),
-				s.Height(16),
-				s.Radius(8),
-				s.Background(thumbBg),
-				s.BorderWidth(sep),
-				s.BorderColor(thumbBorder),
-			)
+		}
+		thumbAttrs := []s.Attr{
+			s.Width(16),
+			s.Height(16),
+			s.Radius(8),
+			s.Background(thumbBg),
+			s.BorderWidth(sep),
+			s.BorderColor(thumbBorder),
+		}
+		if a11yLabel != "" {
+			trackAttrs = append(trackAttrs, kit.MatchedSlide(botToggleTrackMatch(a11yLabel)))
+			thumbAttrs = append(thumbAttrs, kit.MatchedSlide(botToggleThumbMatch(a11yLabel)))
+		}
+		ui.Row().Style(trackAttrs...).Children(func() {
+			ui.Box().Style(thumbAttrs...)
 		})
 	})
 	if grouped && groupedDivider {

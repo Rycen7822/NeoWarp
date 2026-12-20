@@ -169,7 +169,7 @@ func TestMessageRailWidthHideAndKeyboardNavigation(t *testing.T) {
 		t.Fatalf("expected active rail tick u-15 highlighted (width=16), got %+v ok=%v", r15AfterJump, ok)
 	}
 	tt.Key(0, ui.KeyHome)
-	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	r1AfterHome, ok := tt.Find("Rail tick u-1")
 	if !ok || r1AfterHome.W < 15 {
 		t.Fatalf("expected Home after jump to move highlighted tick to u-1 (width=16), got %+v ok=%v", r1AfterHome, ok)

@@ -348,9 +348,15 @@ func renderPromptCollapseButton(ct chatTokens, collapsed *ui.Signal[bool]) {
 		Tooltip: "Collapse (Esc)",
 		OnClick: func() { collapsed.Set(!collapsed.Peek()) },
 		Content: func() {
-			ui.Show(collapsed, func() {
-				icons.Render(icons.ChevronDown, 14)
-			}, func() {
+			ui.Box().Style(
+				kit.ChevronMotion(),
+				s.Dynamic(func() s.Attr {
+					if collapsed.Get() {
+						return s.Rotate(180)
+					}
+					return s.Rotate(0)
+				}),
+			).Children(func() {
 				icons.Render(icons.ChevronUp, 14)
 			})
 		},
@@ -372,6 +378,7 @@ func newPromptCardFrame(
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(border),
 		s.Overflow(s.Clip),
+		kit.FloatMotion(8),
 	)
 	card.OnKey(func(k ui.KeyEvent) bool {
 		out := HandlePromptKey(cs, k)
@@ -897,6 +904,8 @@ func chatPromptButton(
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 		s.Hover(s.Background(hoverBG), s.TextColor(hoverFG)),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
 		ct.focusRingAttr(),
 	)
 	btn.OnClick(onClick)

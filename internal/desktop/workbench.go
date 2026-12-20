@@ -661,6 +661,8 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 	})
 }
 
+type leftPaneIndicatorMatch struct{}
+
 func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName string, target LeftPane) {
 	p := tokens.Palette
 	ui.ButtonBase().Role(ui.RoleTab).Label(a11yLabel).OnClick(func() {
@@ -681,6 +683,7 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.TextColor(fg),
+			kit.HoverColorMotion(),
 			kit.FocusRingShadow(tokens),
 			s.Cursor(s.CursorPointer),
 			s.NoShrink(true),
@@ -707,21 +710,18 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 				s.NoWrap(true),
 			)
 		}))
-		ui.Box().IgnoreInput(true).Style(s.Dynamic(func() s.Attr {
-			indicator := s.Transparent
-			if sh.wb.leftPane.Get() == target {
-				indicator = kit.AccentFill(p)
-			}
-			return s.Of(
+		ui.Show(func() bool { return sh.wb.leftPane.Get() == target }, func() {
+			ui.Box().IgnoreInput(true).Style(
 				s.Position(s.Absolute),
 				s.Left(0),
 				s.Right(0),
 				s.Bottom(0),
 				s.Height(2),
 				s.Radius(0),
-				s.Background(indicator),
+				s.Background(kit.AccentFill(p)),
+				kit.MatchedSlide(leftPaneIndicatorMatch{}),
 			)
-		}))
+		})
 	})
 }
 

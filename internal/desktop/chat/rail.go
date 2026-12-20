@@ -404,9 +404,10 @@ func renderMessageRail(
 						return
 					}
 					longMode := len(entries) > ShortChatRailThreshold
-					colorAnim := ui.Animate(&ui.Transition{
+					tickAnim := ui.Animate(&ui.Transition{
 						Colors:    true,
-						Animation: ui.Animation{Duration: 140 * time.Millisecond},
+						Width:     true,
+						Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: kit.EaseOut},
 					})
 
 					for _, idx := range tickIndices {
@@ -448,7 +449,7 @@ func renderMessageRail(
 							ui.Box().Label("Rail tick "+ent.MessageID).Style(
 								s.Height(2),
 								s.Radius(1),
-								colorAnim,
+								tickAnim,
 								s.Dynamic(func() s.Attr {
 									exp := railExpanded.Get()
 									cur := focusedIdx.Get()
@@ -488,7 +489,7 @@ func renderMessageRail(
 					ent := entries[idx]
 					rct := resolveChatTokens(t, state.FontScale.Get())
 					ui.AttachTo(anchor, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
-						panelAttrs := ct.popoverCardStyle(288, 288)
+						panelAttrs := ct.popoverCardMotionStyle(288, 288, ui.SideLeft, s.Center)
 						panelAttrs = append(panelAttrs, s.Padding(10, 12), s.Gap(6), s.Cursor(s.CursorPointer))
 						panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().
 							OnPressOutside(func() { previewOpen.Set(false) }).
@@ -537,7 +538,7 @@ func renderMessageRail(
 
 			ui.Show(jumpListOpen, func() {
 				ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
-					panelAttrs := ct.popoverCardStyle(300, 300)
+					panelAttrs := ct.popoverCardMotionStyle(300, 300, ui.SideLeft, s.Center)
 					panelAttrs = append(panelAttrs, s.Padding(6), s.Gap(4), s.MaxHeight(340))
 					panel.Role(ui.RoleDialog).Label("Rail jump list").
 						OnPressOutside(func() { jumpListOpen.Set(false) }).

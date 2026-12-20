@@ -1658,6 +1658,7 @@ func Run(cfg ShellConfig) error {
 
 func (sh *Shell) View() {
 	c := ui.Current()
+	c.SetTooltipStyle(kit.TooltipMotion())
 	ui.OnCleanup(sh.uiCtx.Bind(c))
 	ui.Effect(func() {
 		c.SetZoom(sh.uiZoomSig.Get())
@@ -2032,7 +2033,8 @@ func titleBarActionStyle(tokens kit.Tokens, active bool, extra ...s.Attr) s.Attr
 		s.BorderColor(s.Transparent),
 		s.TextColor(kit.Color(fg)),
 		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
-		s.Pressed(s.Background(kit.Color(p.Surface3))),
+		s.Pressed(s.Background(kit.Color(p.Surface3)), s.Scale(0.95)),
+		kit.ButtonPressMotion(),
 		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),

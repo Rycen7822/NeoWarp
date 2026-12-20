@@ -293,7 +293,7 @@ func renderSettingsPopover(
 ) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panelAttrs := ct.popoverCardStyle(256, 280)
+		panelAttrs := ct.popoverCardMotionStyle(256, 280, ui.SideBottom, s.End)
 		panelAttrs = append(panelAttrs, s.Padding(10, 12), s.Gap(10))
 		panel.KeepFocus().Style(panelAttrs...)
 
@@ -413,17 +413,19 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 				AccessSelected(func() bool { return state.ContentWidth.Get() == choice.id }).
 				Focusable().KeepFocus().
 				Style(
+					s.Position(s.Relative),
 					s.Height(24),
 					s.Padding(0, 8),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Radius(ChatRadiusXS),
 					s.Cursor(s.CursorPointer),
+					kit.HoverColorMotion(),
 					ct.focusRingAttr(),
 					s.Dynamic(func() s.Attr {
 						if state.ContentWidth.Get() == choice.id {
 							return s.Of(
-								s.Background(ct.ActiveBG),
+								s.Background(s.Transparent),
 								s.TextColor(ct.StrongInk),
 							)
 						}
@@ -441,6 +443,15 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 				}
 			})
 			btn.Children(func() {
+				ui.Show(func() bool { return state.ContentWidth.Get() == choice.id }, func() {
+					ui.Box().IgnoreInput(true).Style(
+						s.Position(s.Absolute),
+						s.Insets(0),
+						s.Radius(ChatRadiusXS),
+						s.Background(ct.ActiveBG),
+						kit.MatchedSlide(chatWidthSegMatch{}),
+					)
+				})
 				ui.Text(choice.label).Style(
 					s.Dynamic(func() s.Attr {
 						rct := resolveChatTokens(t, state.FontScale.Get())
@@ -456,6 +467,8 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 		}
 	})
 }
+
+type chatWidthSegMatch struct{}
 
 func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[float32]) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
@@ -496,6 +509,7 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 					s.BorderWidth(ct.BorderWidth),
 					s.BorderColor(ct.HairlineDefault),
 					ct.popoverShadowAttr(),
+					kit.FloatMotion(-6),
 				)
 			pill.Children(func() {
 				ui.Dynamic(func() {
@@ -557,6 +571,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 			s.BorderColor(ct.HairlineDefault),
 			s.Radius(ChatRadiusLG),
 			ct.popoverShadowAttr(),
+			kit.FloatMotion(10),
 			s.Padding(10, 12),
 			s.Gap(8),
 		).Children(func() {
@@ -682,6 +697,8 @@ func renderToastButton(ct chatTokens, text, label string, primary bool, onClick 
 		s.TextColor(fg),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(hoverBG)),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
 		ct.focusRingAttr(),
 	)
 	btn.OnClick(onClick)
@@ -700,6 +717,7 @@ func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Background(ct.CanvasBG.Alpha(0.82)),
+			kit.ModalBackdropMotion(),
 		).Children(func() {
 			ui.Column().Style(
 				s.Align(s.Center),
@@ -712,6 +730,7 @@ func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[
 				s.BorderStyle(s.Dashed),
 				s.BorderColor(ct.HairlineStrong),
 				ct.popoverShadowAttr(),
+				kit.ModalPanelMotion(),
 			).Children(func() {
 				ui.Box().Style(
 					s.Size(44),

@@ -6,6 +6,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // Chat corner radius scale aligned to NeoWarp's Factory Precision kit ladder
@@ -286,7 +287,7 @@ func (ct chatTokens) composerShadowAttr() s.Attr {
 }
 
 func (ct chatTokens) ghostIconButtonStyle(size, radius float32, extra ...s.Attr) []s.Attr {
-	attrs := make([]s.Attr, 0, 10+len(extra))
+	attrs := make([]s.Attr, 0, 12+len(extra))
 	attrs = append(attrs,
 		s.Size(size),
 		s.NoShrink(true),
@@ -297,6 +298,8 @@ func (ct chatTokens) ghostIconButtonStyle(size, radius float32, extra ...s.Attr)
 		s.TextColor(ct.MutedInk),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		s.Pressed(s.Scale(0.95)),
+		kit.ButtonPressMotion(),
 		ct.focusRingAttr(),
 	)
 	return append(attrs, extra...)
@@ -318,6 +321,14 @@ func (ct chatTokens) popoverCardStyle(width, maxWidth float32) []s.Attr {
 		attrs = append(attrs, s.MaxWidth(maxWidth))
 	}
 	return attrs
+}
+
+func (ct chatTokens) popoverCardMotionStyle(
+	width, maxWidth float32,
+	side ui.Side,
+	align s.Alignment,
+) []s.Attr {
+	return append(ct.popoverCardStyle(width, maxWidth), kit.PopoverMotion(side, align))
 }
 
 func (ct chatTokens) sansStyle(size float32, weight s.Weight) s.Attr {
