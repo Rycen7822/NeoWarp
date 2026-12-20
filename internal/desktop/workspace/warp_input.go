@@ -84,14 +84,21 @@ type paneInputState struct {
 	pendingSends []queuedWarpSend
 	closed       bool
 
-	ed          *editor.State
-	linesSig    *ui.Signal[int]
-	menuOpen    *ui.Signal[bool]
-	longRunning *ui.Signal[bool]
-	altScreen   *ui.Signal[bool]
-	gitInfo     *ui.Signal[PaneGitInfo]
-	envInfo     *ui.Signal[PaneEnvInfo]
-	cwdSig      *ui.Signal[string]
+	ed           *editor.State
+	linesSig     *ui.Signal[int]
+	menuOpen     *ui.Signal[bool]
+	longRunning  *ui.Signal[bool]
+	altScreen    *ui.Signal[bool]
+	gitInfo      *ui.Signal[PaneGitInfo]
+	envInfo      *ui.Signal[PaneEnvInfo]
+	cwdSig       *ui.Signal[string]
+	compOpen     *ui.Signal[bool]
+	compItems    *ui.Signal[[]WarpCompletionItem]
+	compSelected *ui.Signal[int]
+	compTokStart int
+	compTokEnd   int
+	compQuote    string
+	ghostFull    string
 
 	focusInput func()
 	focusTerm  func()
@@ -106,16 +113,19 @@ func (w *Workspace) inputStateFor(paneID string) *paneInputState {
 	pal := w.Palette()
 	ed := w.newPaneInputEditor(paneID, pal)
 	st := &paneInputState{
-		paneID:      paneID,
-		histIdx:     -1,
-		ed:          ed,
-		linesSig:    ui.NewSignal(1),
-		menuOpen:    ui.NewSignal(false),
-		longRunning: ui.NewSignal(false),
-		altScreen:   ui.NewSignal(false),
-		gitInfo:     ui.NewSignal(PaneGitInfo{}),
-		envInfo:     ui.NewSignal(extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID))),
-		cwdSig:      ui.NewSignal(w.livePaneCWD(paneID)),
+		paneID:       paneID,
+		histIdx:      -1,
+		ed:           ed,
+		linesSig:     ui.NewSignal(1),
+		menuOpen:     ui.NewSignal(false),
+		longRunning:  ui.NewSignal(false),
+		altScreen:    ui.NewSignal(false),
+		gitInfo:      ui.NewSignal(PaneGitInfo{}),
+		envInfo:      ui.NewSignal(extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID))),
+		cwdSig:       ui.NewSignal(w.livePaneCWD(paneID)),
+		compOpen:     ui.NewSignal(false),
+		compItems:    ui.NewSignalFunc[[]WarpCompletionItem](nil, nil),
+		compSelected: ui.NewSignal(0),
 	}
 	st.ed.OnInput = func(ev editor.InputEvent) bool {
 		return w.handlePaneInputEvent(st, ev)
@@ -236,8 +246,35 @@ func (st *paneInputState) finishSendLocked(seq uint64) {
 }
 
 func (st *paneInputState) clearInput() {
+	st.closeCompletions()
+	st.clearGhost()
 	st.setEditorText("")
 	st.resetHistoryCursor()
+}
+
+func (st *paneInputState) closeCompletions() {
+	if st.compOpen != nil && st.compOpen.Peek() {
+		st.compOpen.Set(false)
+	}
+	if st.compSelected != nil && st.compSelected.Peek() != 0 {
+		st.compSelected.Set(0)
+	}
+	if st.compItems != nil {
+		st.compItems.Set(nil)
+	}
+	st.compTokStart = 0
+	st.compTokEnd = 0
+	st.compQuote = ""
+}
+
+func (st *paneInputState) clearGhost() {
+	if st.ghostFull == "" {
+		return
+	}
+	st.ghostFull = ""
+	if st.ed != nil {
+		st.ed.SetSuggestion(0, "")
+	}
 }
 
 func (st *paneInputState) resetHistoryCursor() {
@@ -575,6 +612,14 @@ func (w *Workspace) syncPaneRuntimeStates() {
 		}
 		if env := extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID)); env != st.envInfo.Peek() {
 			st.envInfo.Set(env)
+			if sess := w.SessionForPane(paneID); sess != nil {
+				spec := sess.Spec()
+				liveEnv := w.mgr.PaneLiveEnv(paneID)
+				globalCompCache.getHistory(spec, env.Home, func() {
+					w.postUI(func() { w.updateGhostSuggestion(st) })
+				})
+				globalCompCache.getPathCommands(spec, env.Home, liveEnv, nil)
+			}
 		}
 
 		ps, hasPS := w.mgr.PanePrompt(paneID)
@@ -616,12 +661,23 @@ func (w *Workspace) syncPaneRuntimeStates() {
 
 func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEvent) bool {
 	if ev.Kind == editor.InputText {
-		// Defer line-count growth check after editor mutates buffer.
-		w.postUI(st.syncLineCount)
+		w.postUI(func() {
+			st.syncLineCount()
+			if st.compOpen != nil && st.compOpen.Peek() {
+				w.refreshOpenCompletions(st)
+			} else {
+				w.updateGhostSuggestion(st)
+			}
+		})
 		return false
 	}
 	if ev.Kind != editor.InputKeyDown {
 		return false
+	}
+
+	if ev.Key == ui.KeySpace && ev.Mods == ui.Ctrl {
+		w.triggerCompletions(st, true)
+		return true
 	}
 
 	if w.cfg.OnKey != nil && (ev.Mods&(ui.Cmd|ui.Ctrl|ui.Alt)) != 0 {
@@ -631,8 +687,28 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 	}
 
 	switch ev.Key {
+	case ui.KeyEscape:
+		if ev.Mods == 0 {
+			if st.compOpen != nil && st.compOpen.Peek() {
+				st.closeCompletions()
+				w.updateGhostSuggestion(st)
+				return true
+			}
+			if st.ghostFull != "" {
+				st.clearGhost()
+				return true
+			}
+		}
+
 	case ui.KeyEnter:
 		if ev.Mods == 0 {
+			if st.compOpen != nil && st.compOpen.Peek() {
+				if w.acceptSelectedCompletion(st) {
+					return true
+				}
+			}
+			st.closeCompletions()
+			st.clearGhost()
 			cmd := st.ed.Buffer.String()
 			if strings.TrimSpace(cmd) == "" {
 				st.clearInput()
@@ -644,35 +720,55 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 			return true
 		}
 		if ev.Mods == ui.Shift || ev.Mods == ui.Alt {
+			st.closeCompletions()
+			st.clearGhost()
 			st.ed.Insert("\n")
 			st.syncLineCount()
 			return true
 		}
 
 	case ui.KeyUp:
-		if ev.Mods == 0 && st.ed.CursorPos().Line == 0 {
-			return st.navigateHistory(-1)
+		if ev.Mods == 0 {
+			if st.compOpen != nil && st.compOpen.Peek() {
+				w.stepCompletionSelection(st, -1)
+				return true
+			}
+			if st.ed.CursorPos().Line == 0 {
+				st.clearGhost()
+				return st.navigateHistory(-1)
+			}
 		}
 
 	case ui.KeyDown:
-		if ev.Mods == 0 && st.ed.CursorPos().Line >= st.ed.Buffer.LineCount()-1 {
-			return st.navigateHistory(1)
+		if ev.Mods == 0 {
+			if st.compOpen != nil && st.compOpen.Peek() {
+				w.stepCompletionSelection(st, 1)
+				return true
+			}
+			if st.ed.CursorPos().Line >= st.ed.Buffer.LineCount()-1 {
+				st.clearGhost()
+				return st.navigateHistory(1)
+			}
+		}
+
+	case ui.KeyRight:
+		if ev.Mods == 0 && (st.compOpen == nil || !st.compOpen.Peek()) && st.ghostFull != "" {
+			sel := st.ed.Selection()
+			if sel.Anchor == sel.Head && sel.Head == st.ed.Buffer.Len() {
+				full := st.ghostFull
+				st.clearGhost()
+				st.setEditorText(full)
+				return true
+			}
 		}
 
 	case ui.KeyTab:
 		if ev.Mods == 0 {
-			cwd := w.livePaneCWD(st.paneID)
-			cur := st.ed.Buffer.String()
-			var spec terminal.SessionLaunchSpec
-			if sess := w.SessionForPane(st.paneID); sess != nil {
-				spec = sess.Spec()
+			if st.compOpen != nil && st.compOpen.Peek() {
+				w.acceptSelectedCompletion(st)
+				return true
 			}
-			if completed, ok := completeCommandPathForSpec(cur, cwd, spec); ok {
-				st.ed.Buffer.Set(completed)
-				end := st.ed.Buffer.Len()
-				st.ed.Select(end, end)
-				st.syncLineCount()
-			}
+			w.triggerCompletions(st, false)
 			return true
 		}
 
@@ -691,6 +787,8 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 			if st.ed.SelectedText() != "" {
 				return false
 			}
+			st.closeCompletions()
+			st.clearGhost()
 			term := w.TerminalForPane(st.paneID)
 			canceledSend := st.cancelPendingSend()
 			ps, hasPS := w.mgr.PanePrompt(st.paneID)
@@ -725,17 +823,203 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		if ev.Mods == (ui.Ctrl | ui.Shift) {
 			if ctx := w.uiCtx.Live(); ctx != nil {
 				if txt := normalizePastedCommand(ctx.Clipboard().Text()); txt != "" {
+					st.closeCompletions()
 					st.ed.Insert(txt)
 					st.syncLineCount()
+					w.updateGhostSuggestion(st)
 				}
 			}
 			return true
 		}
 
 	case ui.KeyBackspace, ui.KeyDelete:
-		w.postUI(st.syncLineCount)
+		w.postUI(func() {
+			st.syncLineCount()
+			if st.compOpen != nil && st.compOpen.Peek() {
+				w.refreshOpenCompletions(st)
+			} else {
+				w.updateGhostSuggestion(st)
+			}
+		})
 	}
 	return false
+}
+
+func (w *Workspace) paneSpecAndEnv(paneID string) (terminal.SessionLaunchSpec, PaneEnvInfo, map[string]string) {
+	var spec terminal.SessionLaunchSpec
+	if sess := w.SessionForPane(paneID); sess != nil {
+		spec = sess.Spec()
+	}
+	liveEnv := w.mgr.PaneLiveEnv(paneID)
+	env := extractPaneEnvInfo(liveEnv)
+	return spec, env, liveEnv
+}
+
+func (w *Workspace) updateGhostSuggestion(st *paneInputState) {
+	if st == nil || st.ed == nil || st.ed.Buffer == nil {
+		return
+	}
+	if st.compOpen != nil && st.compOpen.Peek() {
+		st.clearGhost()
+		return
+	}
+	buf := st.ed.Buffer.String()
+	sel := st.ed.Selection()
+	if buf == "" || sel.Anchor != sel.Head || sel.Head != len(buf) || strings.ContainsAny(buf, "\r\n") {
+		st.clearGhost()
+		return
+	}
+	spec, env, _ := w.paneSpecAndEnv(st.paneID)
+	persist := globalCompCache.getHistory(spec, env.Home, func() {
+		w.postUI(func() { w.updateGhostSuggestion(st) })
+	})
+	match := findHistoryGhostSuggestion(buf, st.historySnapshot(), persist)
+	if match == "" || len(match) <= len(buf) {
+		st.clearGhost()
+		return
+	}
+	st.ghostFull = match
+	st.ed.SetSuggestion(len(buf), match[len(buf):])
+}
+
+func (w *Workspace) buildCompletionContext(st *paneInputState) warpCompletionContext {
+	spec, env, liveEnv := w.paneSpecAndEnv(st.paneID)
+	persist := globalCompCache.getHistory(spec, env.Home, nil)
+	pathCmds := globalCompCache.getPathCommands(spec, env.Home, liveEnv, nil)
+	sessHist := st.historySnapshot()
+	combinedHist := make([]string, 0, len(sessHist)+len(persist))
+	for i := len(sessHist) - 1; i >= 0; i-- {
+		combinedHist = append(combinedHist, sessHist[i])
+	}
+	combinedHist = append(combinedHist, persist...)
+	return warpCompletionContext{
+		Input:   st.ed.Buffer.String(),
+		Caret:   st.ed.Cursor(),
+		CWD:     w.livePaneCWD(st.paneID),
+		Spec:    spec,
+		Env:     env,
+		LiveEnv: liveEnv,
+		History: combinedHist,
+		PathCmd: pathCmds,
+	}
+}
+
+func (w *Workspace) triggerCompletions(st *paneInputState, explicit bool) {
+	if st == nil || st.ed == nil || st.ed.Buffer == nil {
+		return
+	}
+	res := computeWarpCompletions(w.buildCompletionContext(st))
+	if len(res.Items) == 0 {
+		st.closeCompletions()
+		if !explicit && st.ghostFull != "" {
+			full := st.ghostFull
+			st.clearGhost()
+			st.setEditorText(full)
+		}
+		return
+	}
+	if !explicit && len(res.Items) == 1 {
+		st.compTokStart = res.TokenStart
+		st.compTokEnd = res.TokenEnd
+		st.compQuote = res.Quote
+		w.acceptCompletionItem(st, res.Items[0])
+		return
+	}
+	if !explicit && len(res.Items) > 1 {
+		lcp := longestCommonCompletionPrefix(res.Items)
+		cur := st.ed.Buffer.String()
+		rawSeg := ""
+		if res.TokenStart <= res.TokenEnd && res.TokenEnd <= len(cur) {
+			rawSeg = strings.TrimPrefix(cur[res.TokenStart:res.TokenEnd], res.Quote)
+		}
+		if len(lcp) > len(rawSeg) {
+			rep := res.Quote + lcp
+			next := cur[:res.TokenStart] + rep + cur[res.TokenEnd:]
+			newCaret := res.TokenStart + len(rep)
+			st.ed.Buffer.Reset(next)
+			st.ed.Select(newCaret, newCaret)
+			st.syncLineCount()
+			res = computeWarpCompletions(w.buildCompletionContext(st))
+			if len(res.Items) == 1 {
+				st.compTokStart = res.TokenStart
+				st.compTokEnd = res.TokenEnd
+				st.compQuote = res.Quote
+				w.acceptCompletionItem(st, res.Items[0])
+				return
+			}
+		}
+	}
+	st.compTokStart = res.TokenStart
+	st.compTokEnd = res.TokenEnd
+	st.compQuote = res.Quote
+	st.clearGhost()
+	st.compItems.Set(res.Items)
+	st.compSelected.Set(0)
+	st.compOpen.Set(true)
+}
+
+func (w *Workspace) refreshOpenCompletions(st *paneInputState) {
+	if st == nil || st.compOpen == nil || !st.compOpen.Peek() {
+		return
+	}
+	res := computeWarpCompletions(w.buildCompletionContext(st))
+	if len(res.Items) == 0 {
+		st.closeCompletions()
+		w.updateGhostSuggestion(st)
+		return
+	}
+	st.compTokStart = res.TokenStart
+	st.compTokEnd = res.TokenEnd
+	st.compQuote = res.Quote
+	st.compItems.Set(res.Items)
+	if sel := st.compSelected.Peek(); sel >= len(res.Items) {
+		st.compSelected.Set(0)
+	}
+}
+
+func (w *Workspace) stepCompletionSelection(st *paneInputState, delta int) {
+	items := st.compItems.Peek()
+	if len(items) == 0 {
+		return
+	}
+	cur := st.compSelected.Peek()
+	next := (cur + delta + len(items)) % len(items)
+	st.compSelected.Set(next)
+}
+
+func (w *Workspace) acceptSelectedCompletion(st *paneInputState) bool {
+	items := st.compItems.Peek()
+	if len(items) == 0 {
+		st.closeCompletions()
+		return false
+	}
+	idx := st.compSelected.Peek()
+	if idx < 0 || idx >= len(items) {
+		idx = 0
+	}
+	w.acceptCompletionItem(st, items[idx])
+	return true
+}
+
+func (w *Workspace) acceptCompletionItem(st *paneInputState, item WarpCompletionItem) {
+	if st == nil || st.ed == nil || st.ed.Buffer == nil {
+		return
+	}
+	cur := st.ed.Buffer.String()
+	start := min(max(st.compTokStart, 0), len(cur))
+	end := min(max(st.compTokEnd, start), len(cur))
+	inserted := formatCompletionInsert(item, st.compQuote)
+	next := cur[:start] + inserted + cur[end:]
+	newCaret := start + len(inserted)
+	st.closeCompletions()
+	st.clearGhost()
+	st.ed.Buffer.Reset(next)
+	st.ed.Select(newCaret, newCaret)
+	st.syncLineCount()
+	w.updateGhostSuggestion(st)
+	if st.focusInput != nil {
+		st.focusInput()
+	}
 }
 
 func (w *Workspace) paneIDForSessionOrPane(id string) string {
@@ -861,7 +1145,7 @@ func (w *Workspace) renderWarpInputDock(
 				})
 			})
 
-			ui.Box().
+			editorBox := ui.Box().
 				Label("Command editor container " + paneID).
 				Style(s.Dynamic(func() s.Attr {
 					lines := st.linesSig.Get()
@@ -876,29 +1160,171 @@ func (w *Workspace) renderWarpInputDock(
 						s.Background(ToStyleColor(pal.Raw.Background)),
 						s.Overflow(s.Clip),
 					)
-				})).
-				Children(func() {
-					edView := editor.View(st.ed).Style(
-						s.Width(s.Fill),
-						s.Height(s.Fill),
-						s.MinWidth(0),
-						s.MinHeight(0),
-					)
-					st.focusInput = func() { edView.Focus() }
-					if w.activePaneID() == paneID {
-						edView.Focus()
-						w.postUI(func() {
-							if w.activePaneID() == paneID && st.focusInput != nil {
-								st.focusInput()
+				}))
+			editorBox.Children(func() {
+				edView := editor.View(st.ed).Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.MinWidth(0),
+					s.MinHeight(0),
+				)
+				st.focusInput = func() { edView.Focus() }
+				if w.activePaneID() == paneID {
+					edView.Focus()
+					w.postUI(func() {
+						if w.activePaneID() == paneID && st.focusInput != nil {
+							st.focusInput()
+						}
+					})
+				}
+				ui.OnCleanup(func() {
+					st.focusInput = nil
+				})
+			})
+			popSide := ui.SideTop
+			if w.TerminalPrefs().InputPosition == config.InputPositionTop {
+				popSide = ui.SideBottom
+			}
+			w.renderWarpCompletionPopover(editorBox, paneID, st, toks, popSide)
+		})
+	})
+}
+
+func (w *Workspace) renderWarpCompletionPopover(
+	anchor ui.Element,
+	paneID string,
+	st *paneInputState,
+	toks kit.Tokens,
+	side ui.Side,
+) {
+	pal := toks.Palette
+	sep := positiveOr(float32(toks.Ruler.PanelSeparatorWidth), 1)
+	zh := w.isZhCN()
+	hint := "↑↓ Navigate · Tab/Enter Accept · Esc Dismiss"
+	if zh {
+		hint = "↑↓ 选择 · Tab/Enter 补全 · Esc 关闭"
+	}
+
+	ui.PopoverBase(anchor, st.compOpen, func(panel ui.Element) {
+		panel.Role(ui.RoleList).Label("Command completions "+paneID).Style(
+			s.Width(420),
+			s.MaxWidth(480),
+			s.Padding(4),
+			s.Gap(2),
+			s.Radius(kit.RadiusLG),
+			s.Background(kit.ElevatedSurface(pal)),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.PopoverBorder(pal)),
+			kit.PopoverShadow(pal),
+		)
+		ui.Dynamic(func() {
+			items := st.compItems.Get()
+			sel := st.compSelected.Get()
+			ui.Untrack(func() struct{} {
+				if len(items) == 0 {
+					return struct{}{}
+				}
+				hoverBg := ToStyleColor(pal.Surface2)
+				activeBg := ToStyleColor(pal.Surface3)
+				if pal.Raw.IsLight {
+					hoverBg = ToStyleColor(pal.Surface1)
+					activeBg = ToStyleColor(pal.Surface2)
+				}
+				const maxVisible = 8
+				winStart := 0
+				if len(items) > maxVisible && sel >= maxVisible {
+					winStart = sel - maxVisible + 1
+				}
+				winEnd := min(len(items), winStart+maxVisible)
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Gap(1),
+				).Children(func() {
+					for i := winStart; i < winEnd; i++ {
+						idx := i
+						item := items[i]
+						selected := idx == sel
+						bg := s.Transparent
+						weight := s.Regular
+						if selected {
+							bg = activeBg
+							weight = s.Medium
+						}
+						kindCol := warpCompletionKindColor(pal, item.Kind)
+						ui.ButtonBase().Role(ui.RoleOption).Label(item.Label).AccessSelected(func() bool {
+							return selected
+						}).OnClick(func() {
+							w.acceptCompletionItem(st, item)
+						}).Style(
+							s.Width(s.Fill),
+							s.Height(30),
+							s.Padding(0, 8),
+							s.Gap(8),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Radius(kit.RadiusSM),
+							s.Background(bg),
+							s.Hover(s.Background(hoverBg)),
+							s.Cursor(s.CursorPointer),
+						).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Shrink(1)).Children(func() {
+								ui.Text(item.Kind).Style(
+									kit.MonoMicroAttrs(toks, item.Kind),
+									s.MinWidth(32),
+									s.TextColor(ToStyleColor(kindCol)),
+									s.NoWrap(true),
+									s.NoShrink(true),
+								)
+								ui.Text(item.Label).Style(
+									kit.MonoMicroAttrs(toks, item.Label),
+									s.FontWeight(weight),
+									s.TextColor(ToStyleColor(pal.TextMain)),
+									s.SingleLine(true),
+									s.MinWidth(0),
+								)
+							})
+							if item.Detail != "" {
+								ui.Text(item.Detail).Style(
+									kit.MonoMicroAttrs(toks, item.Detail),
+									s.TextColor(ToStyleColor(pal.TextHint)),
+									s.SingleLine(true),
+									s.NoShrink(true),
+								)
 							}
 						})
 					}
-					ui.OnCleanup(func() {
-						st.focusInput = nil
-					})
 				})
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Height(sep),
+					s.Background(ToStyleColor(pal.Outline)),
+				)
+				footerText := fmt.Sprintf("%d/%d · %s", sel+1, len(items), hint)
+				ui.Text(footerText).Style(
+					kit.MonoMicroAttrs(toks, footerText),
+					s.TextColor(ToStyleColor(pal.TextHint)),
+					s.Padding(2, 8, 2, 8),
+					s.SingleLine(true),
+				)
+				return struct{}{}
+			})
 		})
-	})
+	}, ui.Placement{Side: side, Align: s.Start, Offset: 6})
+}
+
+func warpCompletionKindColor(pal theme.DerivedPalette, kind string) theme.RGBA {
+	switch kind {
+	case "env":
+		return pal.Raw.ANSI.Normal.Yellow
+	case "git":
+		return pal.StatusGreen
+	case "dir":
+		return pal.Raw.ANSI.Normal.Cyan
+	case "cmd", "sub":
+		return pal.UIAccentFill()
+	default:
+		return pal.TextHint
+	}
 }
 
 func (w *Workspace) renderWarpPromptChips(

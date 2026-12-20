@@ -355,3 +355,116 @@ func TestWarpWSLPromptChipsHomeCompactionAndZshFraming(t *testing.T) {
 	conn.mu.Unlock()
 	t.Fatalf("WSL zsh framed payload = %q, want %q", got, wantPayload)
 }
+
+func TestWarpCommandCompletionGhostAndPopup(t *testing.T) {
+	loadGhostty(t)
+	tmpRoot := t.TempDir()
+	homeDir := filepath.Join(tmpRoot, "home")
+	condaEnvs := filepath.Join(homeDir, "miniconda3", "envs")
+	for _, d := range []string{
+		filepath.Join(condaEnvs, "test"),
+		filepath.Join(condaEnvs, "ml"),
+		filepath.Join(homeDir, "projects"),
+		filepath.Join(homeDir, "docs"),
+		filepath.Join(tmpRoot, ".git", "refs", "heads"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmpRoot, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatalf("write HEAD: %v", err)
+	}
+	for _, br := range []string{"main", "feat-completion"} {
+		if err := os.WriteFile(filepath.Join(tmpRoot, ".git", "refs", "heads", br), []byte("0123456789abcdef\n"), 0o644); err != nil {
+			t.Fatalf("write ref %s: %v", br, err)
+		}
+	}
+
+	ws := New(Config{InputMode: config.InputModeWarp, ConnFactory: pipeConnFactory})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		CWD:  tmpRoot,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	paneID := tab.ActivePaneID
+	ws.HandleOSC7(paneID, terminal.OSC7Event{Path: tmpRoot})
+	ws.HandleEnv(paneID, map[string]string{"HOME": homeDir})
+	ws.syncPaneRuntimeStates()
+
+	st := ws.inputStateFor(paneID)
+	st.recordHistory("conda activate test")
+
+	tt := ui.NewTester(ws.View, 1000, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	tt.Type("con")
+	tt.Frame()
+	if st.ghostFull != "conda activate test" {
+		t.Fatalf("ghostFull = %q, want %q", st.ghostFull, "conda activate test")
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if got := st.ed.Buffer.String(); got != "conda activate test" {
+		t.Fatalf("after Right accept = %q, want %q", got, "conda activate test")
+	}
+
+	st.setEditorText("conda activate ")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if !st.compOpen.Peek() {
+		t.Fatal("expected completion popover open for 'conda activate '")
+	}
+	if !tt.HasText("test") || !tt.HasText("ml") || !tt.HasText("base") {
+		t.Fatalf("expected conda envs in popover, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := st.ed.Buffer.String(); got != "conda activate ml " {
+		t.Fatalf("after Down+Enter on conda env = %q, want %q", got, "conda activate ml ")
+	}
+	if st.compOpen.Peek() {
+		t.Fatal("completion popover should close after Enter acceptance")
+	}
+
+	st.setEditorText("git checkout fe")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if got := st.ed.Buffer.String(); got != "git checkout feat-completion " {
+		t.Fatalf("git branch completion = %q, want %q", got, "git checkout feat-completion ")
+	}
+
+	st.setEditorText("cd ~/pr")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	wantCD := "cd ~/projects" + string(filepath.Separator)
+	if got := st.ed.Buffer.String(); got != wantCD {
+		t.Fatalf("cd ~/pr completion = %q, want %q", got, wantCD)
+	}
+
+	st.setEditorText("git ")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if !st.compOpen.Peek() {
+		t.Fatal("expected completion popover open for 'git '")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if st.compOpen.Peek() {
+		t.Fatal("Escape must close completion popover")
+	}
+	if got := st.ed.Buffer.String(); got != "git " {
+		t.Fatalf("buffer after Escape = %q, want %q", got, "git ")
+	}
+}
