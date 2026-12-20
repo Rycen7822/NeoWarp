@@ -74,7 +74,7 @@ func FileRow(props FileRowProps) ui.Element {
 		toggleArea := ui.Row().
 			Focusable().
 			Role(ui.RoleButton).
-			Tooltip("Toggle diff").
+			Tooltip(t.L("Toggle diff", "折叠或展开 Diff")).
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
@@ -133,18 +133,24 @@ func FileRow(props FileRowProps) ui.Element {
 		})
 
 		copyPath := props.Path
-		renderFileRowIconButton(t, rowIconBtnSize, rowGlyphSize, "Copy path "+labelKey, "Copy relative path", icons.Copy, p.TextSub, func() {
-			if props.OnCopyPath != nil {
-				props.OnCopyPath(copyPath)
-			}
-		})
+		renderFileRowIconButton(
+			t, rowIconBtnSize, rowGlyphSize, "Copy path "+labelKey, t.L("Copy relative path", "复制相对路径"), icons.Copy, p.TextSub,
+			func() {
+				if props.OnCopyPath != nil {
+					props.OnCopyPath(copyPath)
+				}
+			},
+		)
 
 		openPath := props.Path
-		renderFileRowIconButton(t, rowIconBtnSize, rowGlyphSize, "Open file "+labelKey, "Open file", icons.ExternalLink, p.TextSub, func() {
-			if props.OnOpenFile != nil {
-				props.OnOpenFile(openPath)
-			}
-		})
+		renderFileRowIconButton(
+			t, rowIconBtnSize, rowGlyphSize, "Open file "+labelKey, t.L("Open file", "打开文件"), icons.ExternalLink, p.TextSub,
+			func() {
+				if props.OnOpenFile != nil {
+					props.OnOpenFile(openPath)
+				}
+			},
+		)
 	})
 
 	return row

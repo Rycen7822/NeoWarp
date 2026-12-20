@@ -1663,3 +1663,31 @@ func TestTitleTabBarDragJoinLeaveAndReorder(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+func TestTokensLocaleHelpersAndCloseButtonTooltip(t *testing.T) {
+	enToks := sampleCampbellTokens()
+	if enToks.IsZH() {
+		t.Fatal("default tokens must not be zh-CN")
+	}
+	if got := enToks.L("Close", "关闭"); got != "Close" {
+		t.Fatalf("en L() = %q, want Close", got)
+	}
+	if got := closeButtonTooltip(enToks, "Close pane p1"); got != "Close pane p1" {
+		t.Fatalf("en closeButtonTooltip = %q", got)
+	}
+
+	zhToks := sampleCampbellTokens()
+	zhToks.Locale = config.LocaleZhCN
+	if !zhToks.IsZH() {
+		t.Fatal("zh-CN tokens must report IsZH() == true")
+	}
+	if got := zhToks.Lf("%d commands", "%d 条命令", 3); got != "3 条命令" {
+		t.Fatalf("zh Lf() = %q, want '3 条命令'", got)
+	}
+	if got := closeButtonTooltip(zhToks, "Close Git Review"); got != "关闭 Git 审查" {
+		t.Fatalf("zh closeButtonTooltip(Close Git Review) = %q", got)
+	}
+	if got := closeButtonTooltip(zhToks, "Close pane p1"); got != "关闭分屏 p1" {
+		t.Fatalf("zh closeButtonTooltip(Close pane p1) = %q", got)
+	}
+}

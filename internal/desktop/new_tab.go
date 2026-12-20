@@ -1160,7 +1160,11 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 	sh.renderBlankSection(tokens, sh.st("LOCAL SHELLS", "本地 Shell"), sep, func() {
 		for _, prof := range profiles {
 			item := prof
-			sh.renderBlankLaunchRow(tokens, icons.Terminal, item.Label, blankProfileMeta(item), func() {
+			label := item.Label
+			if item.ID == "custom" {
+				label = sh.st("Custom Shell", "自定义 Shell")
+			}
+			sh.renderBlankLaunchRow(tokens, icons.Terminal, label, blankProfileMeta(item), func() {
 				_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), tabID)
 			})
 		}
@@ -1335,7 +1339,11 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 	renderMenuSectionHeader(tokens, sh.st("LOCAL SHELLS", "本地 Shell"))
 	for _, prof := range DetectLocalShellProfiles(sh.Settings()) {
 		item := prof
-		sh.renderMenuItem(tokens, icons.Terminal, item.Label, "", func() {
+		label := item.Label
+		if item.ID == "custom" {
+			label = sh.st("Custom Shell", "自定义 Shell")
+		}
+		sh.renderMenuItem(tokens, icons.Terminal, label, "", func() {
 			_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
 		})
 	}

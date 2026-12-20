@@ -569,11 +569,15 @@ func (w *Workspace) SetUndoCloseConfig(enabled bool, maxUndo int) {
 	w.mgr.SetUndoCloseConfig(enabled, maxUndo)
 }
 
-func (w *Workspace) isZhCN() bool {
+func (w *Workspace) currentLocale() config.Locale {
 	w.mu.RLock()
 	loc := w.locale
 	w.mu.RUnlock()
-	return loc == config.LocaleZhCN
+	return loc
+}
+
+func (w *Workspace) isZhCN() bool {
+	return w.currentLocale() == config.LocaleZhCN
 }
 
 func (w *Workspace) SetPaneGitInfo(paneID string, info PaneGitInfo) {

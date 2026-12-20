@@ -748,7 +748,7 @@ func RenderTable(state *TableState) ui.Element {
 		r := t.Ruler
 		p := t.Palette
 		sep := float32(r.PanelSeparatorWidth)
-		rangeText := fmt.Sprintf("Showing %d\u2013%d of %d rows", start, end, total)
+		rangeText := t.Lf("Showing %d\u2013%d of %d rows", "显示第 %d\u2013%d 行 / 共 %d 行", start, end, total)
 
 		ui.Row().Style(
 			s.Width(s.Fill),
@@ -756,7 +756,7 @@ func RenderTable(state *TableState) ui.Element {
 			s.Wrap(true),
 			s.Gap(8),
 		).Children(func() {
-			ui.Text("Experiments").Style(
+			ui.Text(t.L("Experiments", "实验列表")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -769,7 +769,7 @@ func RenderTable(state *TableState) ui.Element {
 			if baselineID != "" {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
-					Text:   "Baseline: " + baselineID,
+					Text:   t.L("Baseline: ", "基线：") + baselineID,
 					Tone:   kit.BadgeAccent,
 				})
 			}
@@ -792,7 +792,7 @@ func RenderTable(state *TableState) ui.Element {
 				s.BorderWidth(0, 0, sep, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(t, "Run", s.Width(130), s.NoShrink(true))
+				kit.MicroLabel(t, t.L("Run", "运行"), s.Width(130), s.NoShrink(true))
 				for _, col := range cols {
 					headerText := col.Label
 					if col.Unit != "" {
@@ -806,7 +806,7 @@ func RenderTable(state *TableState) ui.Element {
 						kit.MicroLabel(t, headerText)
 					})
 				}
-				kit.MicroLabel(t, "Flags", s.Grow(1))
+				kit.MicroLabel(t, t.L("Flags", "标记"), s.Grow(1))
 			})
 
 			for _, rv := range visible {
@@ -877,9 +877,13 @@ func RenderTable(state *TableState) ui.Element {
 								s.TextColor(kit.Color(valCol)),
 							)
 							if cd.DeltaText != "" {
+								deltaText := cd.DeltaText
+								if deltaText == "base" {
+									deltaText = t.L("base", "基线")
+								}
 								kit.TabularText(
-									cd.DeltaText,
-									kit.MonoMicroAttrs(t, cd.DeltaText),
+									deltaText,
+									kit.MonoMicroAttrs(t, deltaText),
 									s.FontSize(kit.MicroFontMinSize),
 									s.TextColor(kit.Color(fg)),
 								)
@@ -895,7 +899,7 @@ func RenderTable(state *TableState) ui.Element {
 						for _, b := range rowView.Badges {
 							kit.Badge(kit.BadgeProps{
 								Tokens:  t,
-								Text:    b.Text,
+								Text:    localizedResearchBadgeText(t, b.Text),
 								Tone:    b.Tone,
 								Tabular: true,
 							})
@@ -905,6 +909,23 @@ func RenderTable(state *TableState) ui.Element {
 			}
 		})
 	})
+}
+
+func localizedResearchBadgeText(t kit.Tokens, text string) string {
+	switch text {
+	case "BASELINE":
+		return t.L("BASELINE", "基线")
+	case "FAILED":
+		return t.L("FAILED", "失败")
+	case "NEGATIVE":
+		return t.L("NEGATIVE", "负向")
+	case "INTERRUPTED":
+		return t.L("INTERRUPTED", "中断")
+	case "DATA LEAK":
+		return t.L("DATA LEAK", "数据泄漏")
+	default:
+		return text
+	}
 }
 
 func normalizeViewport(v ViewportMetrics) ViewportMetrics {

@@ -79,7 +79,7 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 		if err != nil {
 			sh.postUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil {
-					sh.wb.projectsState.Error.Set("Projects daemon unavailable: " + err.Error())
+					sh.wb.projectsState.Error.Set(sh.st("Projects daemon unavailable: ", "项目后台服务不可用：") + err.Error())
 				}
 			})
 			return
@@ -332,6 +332,9 @@ func (sh *Shell) lifecycleCtx() context.Context {
 }
 
 func (sh *Shell) projectsActions() projects.Actions {
+	daemonUnavailableErr := func() error {
+		return errors.New(sh.st("neowarpd unavailable", "neowarpd 服务不可用"))
+	}
 	callRPC := func(timeout time.Duration, fn func(context.Context, *ipc.Client) error) {
 		go func() {
 			ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), timeout)
@@ -354,7 +357,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.EnvListResult{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.EnvListResult{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -377,7 +380,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.EnvBrowseDirResult{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.EnvBrowseDirResult{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -403,7 +406,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.Environment{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.Environment{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -426,7 +429,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(errors.New("neowarpd unavailable"))
+							cb(daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -448,7 +451,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.EnvSSHImportConfigResult{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.EnvSSHImportConfigResult{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -471,7 +474,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.ProjectInspectResult{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.ProjectInspectResult{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -494,7 +497,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.ProjectAddResult{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.ProjectAddResult{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -520,7 +523,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.Project{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.Project{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -543,7 +546,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(errors.New("neowarpd unavailable"))
+							cb(daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -565,7 +568,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.WorkspaceBranchesResult{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.WorkspaceBranchesResult{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -588,7 +591,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.Workspace{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.Workspace{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -612,7 +615,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(rpcv1.Workspace{}, errors.New("neowarpd unavailable"))
+							cb(rpcv1.Workspace{}, daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -635,7 +638,7 @@ func (sh *Shell) projectsActions() projects.Actions {
 				if client == nil {
 					sh.postUI(func() {
 						if cb != nil {
-							cb(errors.New("neowarpd unavailable"))
+							cb(daemonUnavailableErr())
 						}
 					})
 					return nil
@@ -722,7 +725,7 @@ func (sh *Shell) pickProjectFolderAsync(envID string, cb func(string, error)) {
 
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent:      win,
-				Title:       fmt.Sprintf("Select WSL folder (%s)", distro),
+				Title:       sh.stf("Select WSL folder (%s)", "选择 WSL 目录（%s）", distro),
 				DefaultPath: defaultUNC,
 				Directory:   true,
 			})
@@ -769,7 +772,10 @@ func (sh *Shell) pickProjectFolderAsync(envID string, cb func(string, error)) {
 		if wspath.IsWSLUNC(picked) {
 			sh.postUI(func() {
 				if cb != nil {
-					cb("", fmt.Errorf("selected path is inside WSL; switch environment to the WSL distro"))
+					cb("", errors.New(sh.st(
+						"selected path is inside WSL; switch environment to the WSL distro",
+						"所选路径位于 WSL 内，请先切换环境到对应的 WSL 发行版",
+					)))
 				}
 			})
 			return
@@ -982,7 +988,10 @@ func (sh *Shell) openNewChatForWorkspaceID(projectID, workspaceID string) {
 	}
 	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
 	if env.Kind == coreprojects.EnvKindSSH {
-		sh.wb.projectsState.Notice.Set("SSH workspaces use Terminal CLI; opening SSH terminal.")
+		sh.wb.projectsState.Notice.Set(sh.st(
+			"SSH workspaces use Terminal CLI; opening SSH terminal.",
+			"SSH 工作区使用终端 CLI，正在打开 SSH 终端。",
+		))
 		_, _ = sh.OpenTerminalTabForWorkspace(proj, ws, env, "")
 		return
 	}
@@ -1054,7 +1063,7 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 	case coreprojects.EnvKindSSH:
 		if sh.wb.projectsState != nil {
 			sh.wb.projectsState.Notice.Set(
-				fmt.Sprintf("SSH workspace (%s): %s", projects.EnvBadgeLabel(env), ws.Path),
+				sh.stf("SSH workspace (%s): %s", "SSH 工作区（%s）：%s", projects.EnvBadgeLabel(env), ws.Path),
 			)
 		}
 	case coreprojects.EnvKindWSL:

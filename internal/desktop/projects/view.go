@@ -89,7 +89,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 	p := t.Palette
 	title := strings.TrimSpace(props.Title)
 	if title == "" {
-		title = "Projects"
+		title = t.L("Projects", "项目")
 	}
 
 	ui.Row().Group().Label("Projects header").Style(
@@ -141,7 +141,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 			kit.IconButton(kit.IconButtonProps{
 				Tokens:  t,
 				Label:   "Collapse or expand all projects",
-				Tooltip: "Collapse or expand all",
+				Tooltip: t.L("Collapse or expand all", "全部折叠或展开"),
 				Size:    kit.IconButtonCompact,
 				OnClick: func() {
 					if state.AllProjectsCollapsed() {
@@ -167,7 +167,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 				Focusable().
 				Role(ui.RoleButton).
 				Label("Filter and sort projects").
-				Tooltip("Filter & sort").
+				Tooltip(t.L("Filter & sort", "筛选与排序")).
 				Style(s.Dynamic(func() s.Attr {
 					g := state.GroupMode.Get()
 					sm := state.SortMode.Get()
@@ -193,31 +193,31 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 				})).
 				PopoverMenuButton(func(m *ui.Menu) {
 					kit.MenuMotion(m)
-					m.Item("Group by project").Checked(state.GroupMode.Peek() == GroupByProject).OnClick(func() {
+					m.Item(t.L("Group by project", "按项目分组")).Checked(state.GroupMode.Peek() == GroupByProject).OnClick(func() {
 						state.GroupMode.Set(GroupByProject)
 					})
-					m.Item("Group by status").Checked(state.GroupMode.Peek() == GroupByStatus).OnClick(func() {
+					m.Item(t.L("Group by status", "按状态分组")).Checked(state.GroupMode.Peek() == GroupByStatus).OnClick(func() {
 						state.GroupMode.Set(GroupByStatus)
 					})
 					m.Separator()
-					m.Item("Sort by recent").Checked(state.SortMode.Peek() == SortByRecent).OnClick(func() {
+					m.Item(t.L("Sort by recent", "按最近排序")).Checked(state.SortMode.Peek() == SortByRecent).OnClick(func() {
 						state.SortMode.Set(SortByRecent)
 					})
-					m.Item("Sort by name").Checked(state.SortMode.Peek() == SortByName).OnClick(func() {
+					m.Item(t.L("Sort by name", "按名称排序")).Checked(state.SortMode.Peek() == SortByName).OnClick(func() {
 						state.SortMode.Set(SortByName)
 					})
-					m.Item("Sort manually").Checked(state.SortMode.Peek() == SortByManual).OnClick(func() {
+					m.Item(t.L("Sort manually", "手动排序")).Checked(state.SortMode.Peek() == SortByManual).OnClick(func() {
 						state.SortMode.Set(SortByManual)
 					})
 					m.Separator()
-					m.Item("Show hidden projects").Checked(state.ShowHidden.Peek()).OnClick(func() {
+					m.Item(t.L("Show hidden projects", "显示已隐藏项目")).Checked(state.ShowHidden.Peek()).OnClick(func() {
 						next := !state.ShowHidden.Peek()
 						state.ShowHidden.Set(next)
 						if props.Actions.RefreshCatalog != nil {
 							props.Actions.RefreshCatalog(next)
 						}
 					})
-					m.Item("Refresh").OnClick(func() {
+					m.Item(t.L("Refresh", "刷新")).OnClick(func() {
 						if props.Actions.RefreshCatalog != nil {
 							props.Actions.RefreshCatalog(state.ShowHidden.Peek())
 						}
@@ -230,7 +230,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 			addProjBtn := kit.IconButton(kit.IconButtonProps{
 				Tokens:  t,
 				Label:   "Add project",
-				Tooltip: "Add project",
+				Tooltip: t.L("Add project", "添加项目"),
 				Size:    kit.IconButtonCompact,
 				Content: func() {
 					renderSidebarIcon(iconFolderPlus, 15)
@@ -238,17 +238,17 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 			})
 			addProjBtn.PopoverMenuButton(func(m *ui.Menu) {
 				kit.MenuMotion(m)
-				m.Item("Browse existing folder...").OnClick(func() {
+				m.Item(t.L("Browse existing folder...", "浏览已有文件夹...")).OnClick(func() {
 					state.OpenAddProject("", AddModeBrowse, "")
 				})
-				m.Item("Clone Git repository...").OnClick(func() {
+				m.Item(t.L("Clone Git repository...", "克隆 Git 仓库...")).OnClick(func() {
 					state.OpenAddProject("", AddModeClone, "")
 				})
-				m.Item("Create new project...").OnClick(func() {
+				m.Item(t.L("Create new project...", "新建项目...")).OnClick(func() {
 					state.OpenAddProject("", AddModeCreate, "")
 				})
 				m.Separator()
-				m.Item("Manage SSH hosts...").OnClick(func() {
+				m.Item(t.L("Manage SSH hosts...", "管理 SSH 主机...")).OnClick(func() {
 					state.OpenSSHHostDialog()
 				})
 			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
@@ -257,7 +257,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 				Focusable().
 				Role(ui.RoleButton).
 				Label("Toggle activity").
-				Tooltip("Activity").
+				Tooltip(t.L("Activity", "活动")).
 				Checked(state.ActivityOpen.Get).
 				Style(s.Dynamic(func() s.Attr {
 					bg := s.Transparent
@@ -312,7 +312,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 			kit.IconButton(kit.IconButtonProps{
 				Tokens:   t,
 				Label:    "New workspace",
-				Tooltip:  "New workspace",
+				Tooltip:  t.L("New workspace", "新建工作区"),
 				Size:     kit.IconButtonCompact,
 				Icon:     icons.Plus,
 				IconSize: 15,
@@ -411,7 +411,7 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				kit.MicroLabel(t, "Activity", s.TextColor(kit.Color(p.TextMain)))
+				kit.MicroLabel(t, t.L("Activity", "活动"), s.TextColor(kit.Color(p.TextMain)))
 				ui.Text(func() string { return strconv.Itoa(state.AttentionCount()) }).Style(
 					kit.MonoMicroAttrs(t, "0"),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -437,7 +437,7 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 				OnClick(func() { state.ActivityOpen.Set(false) }).
 				Children(func() {
 					icons.Render(icons.ChevronLeft, kit.IconSizeMicro)
-					ui.Text("Back").Style(
+					ui.Text(t.L("Back", "返回")).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextSub)),
@@ -450,8 +450,8 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 			kit.EmptyState(kit.EmptyStateProps{
 				Tokens:      t,
 				Icon:        icons.Inbox,
-				Title:       "All quiet",
-				Description: "No active or unread agent sessions.",
+				Title:       t.L("All quiet", "暂无动态"),
+				Description: t.L("No active or unread agent sessions.", "当前没有运行中或未读的智能体会话。"),
 				Centered:    true,
 			})
 		})
@@ -502,7 +502,7 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(row.Title).Style(
+					ui.Text(localizedAgentTitle(t, row.Title)).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.FontWeight(s.Medium),
@@ -512,8 +512,9 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 						s.MinWidth(0),
 					)
 					if row.RelativeAge != "" {
-						ui.Text(row.RelativeAge).Style(
-							kit.MonoMicroAttrs(t, row.RelativeAge),
+						age := localizedRelativeAge(t, row.RelativeAge)
+						ui.Text(age).Style(
+							kit.MonoMicroAttrs(t, age),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.NoWrap(true),
 						)
@@ -536,9 +537,9 @@ func renderProjectsList(t kit.Tokens, state *State, props Props) {
 		kit.EmptyState(kit.EmptyStateProps{
 			Tokens:      t,
 			Icon:        icons.Folder,
-			Title:       "No projects yet",
-			Description: "Add a local, WSL, or SSH folder to organize workspaces.",
-			ActionText:  "Add project",
+			Title:       t.L("No projects yet", "暂无项目"),
+			Description: t.L("Add a local, WSL, or SSH folder to organize workspaces.", "添加本地、WSL 或 SSH 文件夹以管理工作区。"),
+			ActionText:  t.L("Add project", "添加项目"),
 			ActionLabel: "Add first project",
 			ActionIcon:  icons.Plus,
 			OnAction:    func() { state.OpenAddProject("", AddModeBrowse, "") },
@@ -577,13 +578,14 @@ func renderStatusHeaderRow(t kit.Tokens, row Row) {
 		topPad = 2
 	}
 	countText := strconv.Itoa(row.WorkspaceCount)
+	title := localizedStatusGroupTitle(t, row.Title)
 	ui.Row().Label(row.Title).Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Padding(topPad, 10, 4, 10),
 	).Children(func() {
-		kit.MicroLabel(t, row.Title, s.TextColor(kit.Color(p.TextHint)), s.SingleLine(true))
+		kit.MicroLabel(t, title, s.TextColor(kit.Color(p.TextHint)), s.SingleLine(true))
 		ui.Text(countText).Style(
 			kit.MonoMicroAttrs(t, countText),
 			s.TextColor(kit.Color(p.TextHint)),
@@ -596,13 +598,13 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
 	buildProjectMenu := func(m *ui.Menu) {
 		kit.MenuMotion(m)
-		m.Item("New workspace...").OnClick(func() {
+		m.Item(t.L("New workspace...", "新建工作区...")).OnClick(func() {
 			state.OpenNewWorkspace(row.ProjectID, "")
 		})
-		m.Item("Bind another environment...").OnClick(func() {
+		m.Item(t.L("Bind another environment...", "绑定其他环境...")).OnClick(func() {
 			state.OpenAddProject("", AddModeBrowse, row.ProjectID)
 		})
-		m.Submenu("Badge color", func(sub *ui.Menu) {
+		m.Submenu(t.L("Badge color", "徽标颜色"), func(sub *ui.Menu) {
 			palette := append(append([]string(nil), coreprojects.AutoPalette...), coreprojects.DefaultBadgeColor)
 			for _, hex := range palette {
 				colorVal := hex
@@ -614,17 +616,17 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 				})
 			}
 		})
-		m.Submenu("Icon style", func(sub *ui.Menu) {
+		m.Submenu(t.L("Icon style", "图标样式"), func(sub *ui.Menu) {
 			choices := []struct {
 				label string
 				kind  string
 				val   string
 			}{
-				{"Letters monogram", coreprojects.IconKindLetters, coreprojects.SuggestMonogram(row.Title, nil)},
-				{"Folder icon", coreprojects.IconKindLucide, "folder"},
-				{"Code icon", coreprojects.IconKindLucide, "code"},
-				{"Terminal icon", coreprojects.IconKindLucide, "terminal"},
-				{"Git icon", coreprojects.IconKindLucide, "git"},
+				{t.L("Letters monogram", "字母缩写"), coreprojects.IconKindLetters, coreprojects.SuggestMonogram(row.Title, nil)},
+				{t.L("Folder icon", "文件夹图标"), coreprojects.IconKindLucide, "folder"},
+				{t.L("Code icon", "代码图标"), coreprojects.IconKindLucide, "code"},
+				{t.L("Terminal icon", "终端图标"), coreprojects.IconKindLucide, "terminal"},
+				{t.L("Git icon", "Git 图标"), coreprojects.IconKindLucide, "git"},
 			}
 			for _, ch := range choices {
 				k, v := ch.kind, ch.val
@@ -638,7 +640,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 			}
 		})
 		if row.ProjectKind == coreprojects.ProjectKindGit {
-			m.Item("Scan Git worktrees").OnClick(func() {
+			m.Item(t.L("Scan Git worktrees", "扫描 Git 工作树")).OnClick(func() {
 				applyProjectUpdate(state, props, rpcv1.ProjectUpdateParams{
 					ProjectID:       row.ProjectID,
 					RescanWorktrees: true,
@@ -647,9 +649,9 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 		}
 		m.Separator()
 		nextHidden := !row.Hidden
-		hideLabel := "Hide project"
+		hideLabel := t.L("Hide project", "隐藏项目")
 		if row.Hidden {
-			hideLabel = "Unhide project"
+			hideLabel = t.L("Unhide project", "取消隐藏项目")
 		}
 		m.Item(hideLabel).OnClick(func() {
 			applyProjectUpdate(state, props, rpcv1.ProjectUpdateParams{
@@ -657,7 +659,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 				Hidden:    &nextHidden,
 			})
 		})
-		m.Item("Remove project").Danger().OnClick(func() {
+		m.Item(t.L("Remove project", "移除项目")).Danger().OnClick(func() {
 			if props.Actions.RemoveProject != nil {
 				props.Actions.RemoveProject(row.ProjectID, func(err error) {
 					if err != nil {
@@ -715,7 +717,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 						s.MinWidth(0),
 					)
 					if row.Hidden {
-						kit.Badge(kit.BadgeProps{Tokens: t, Text: "Hidden", Tone: kit.BadgeMuted})
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Hidden", "已隐藏"), Tone: kit.BadgeMuted})
 					}
 				})
 
@@ -763,7 +765,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					Focusable().
 					Role(ui.RoleButton).
 					Label("New workspace in " + row.Title).
-					Tooltip("New workspace").
+					Tooltip(t.L("New workspace", "新建工作区")).
 					Style(compactHoverBtnStyle(t)).
 					OnClick(func() { state.OpenNewWorkspace(row.ProjectID, "") }).
 					Children(func() {
@@ -778,21 +780,21 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
 	buildWorktreeMenu := func(m *ui.Menu) {
 		kit.MenuMotion(m)
-		m.Item("New Native Chat").OnClick(func() {
+		m.Item(t.L("New Native Chat", "新建原生对话")).OnClick(func() {
 			if props.Actions.OpenNewChat != nil {
 				props.Actions.OpenNewChat(row.ProjectID, row.WorkspaceID)
 			}
 		})
-		m.Item("New Terminal").OnClick(func() {
+		m.Item(t.L("New Terminal", "新建终端")).OnClick(func() {
 			if props.Actions.OpenNewTerminal != nil {
 				props.Actions.OpenNewTerminal(row.ProjectID, row.WorkspaceID)
 			}
 		})
 		m.Separator()
 		pinNext := !row.Pinned
-		pinLabel := "Pin workspace"
+		pinLabel := t.L("Pin workspace", "固定工作区")
 		if row.Pinned {
-			pinLabel = "Unpin workspace"
+			pinLabel = t.L("Unpin workspace", "取消固定工作区")
 		}
 		m.Item(pinLabel).OnClick(func() {
 			applyWorkspaceUpdate(state, props, rpcv1.WorkspaceUpdateParams{
@@ -801,9 +803,9 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 			})
 		})
 		unreadNext := !row.Unread
-		unreadLabel := "Mark as unread"
+		unreadLabel := t.L("Mark as unread", "标记为未读")
 		if row.Unread {
-			unreadLabel = "Mark as read"
+			unreadLabel = t.L("Mark as read", "标记为已读")
 		}
 		m.Item(unreadLabel).OnClick(func() {
 			applyWorkspaceUpdate(state, props, rpcv1.WorkspaceUpdateParams{
@@ -812,20 +814,20 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 			})
 		})
 		m.Separator()
-		m.Item("Open in Files").OnClick(func() {
+		m.Item(t.L("Open in Files", "在文件中打开")).OnClick(func() {
 			if props.Actions.OpenInFiles != nil {
 				props.Actions.OpenInFiles(row.ProjectID, row.WorkspaceID)
 			}
 		})
 		if row.ProjectKind == coreprojects.ProjectKindGit {
-			m.Item("Open in Git Review").OnClick(func() {
+			m.Item(t.L("Open in Git Review", "在 Git 审查中打开")).OnClick(func() {
 				if props.Actions.OpenInGitReview != nil {
 					props.Actions.OpenInGitReview(row.ProjectID, row.WorkspaceID)
 				}
 			})
 		}
 		m.Separator()
-		m.Item("Remove workspace").Danger().OnClick(func() {
+		m.Item(t.L("Remove workspace", "移除工作区")).Danger().OnClick(func() {
 			if props.Actions.RemoveWorkspace != nil {
 				props.Actions.RemoveWorkspace(rpcv1.WorkspaceRemoveParams{WorkspaceID: row.WorkspaceID}, func(err error) {
 					if err != nil {
@@ -835,7 +837,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 			}
 		})
 		if !row.IsMain && row.ProjectKind == coreprojects.ProjectKindGit {
-			m.Item("Delete Git worktree").Danger().OnClick(func() {
+			m.Item(t.L("Delete Git worktree", "删除 Git 工作树")).Danger().OnClick(func() {
 				if props.Actions.RemoveWorkspace != nil {
 					props.Actions.RemoveWorkspace(rpcv1.WorkspaceRemoveParams{
 						WorkspaceID:    row.WorkspaceID,
@@ -928,13 +930,14 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 				ui.Spacer()
 				switch row.Status {
 				case "needs_approval":
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Needs you", Tone: kit.BadgeWarning})
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Needs you", "待处理"), Tone: kit.BadgeWarning})
 				case "failed":
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Failed", Tone: kit.BadgeError})
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Failed", "失败"), Tone: kit.BadgeError})
 				default:
 					if row.RelativeAge != "" {
-						ui.Text(row.RelativeAge).Style(
-							kit.MonoMicroAttrs(t, row.RelativeAge),
+						age := localizedRelativeAge(t, row.RelativeAge)
+						ui.Text(age).Style(
+							kit.MonoMicroAttrs(t, age),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.NoWrap(true),
 						)
@@ -1034,8 +1037,9 @@ func renderEnvMeta(t kit.Tokens, envKind, label string) {
 				renderSidebarIcon(iconServer, 13)
 			})
 		}
-		ui.Text(label).Style(
-			kit.MonoMicroAttrs(t, label),
+		display := localizedEnvLabel(t, label)
+		ui.Text(display).Style(
+			kit.MonoMicroAttrs(t, display),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.NoWrap(true),
 		)
@@ -1046,20 +1050,20 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 	p := t.Palette
 	buildAgentMenu := func(m *ui.Menu) {
 		kit.MenuMotion(m)
-		m.Item("Open session").OnClick(func() {
+		m.Item(t.L("Open session", "打开会话")).OnClick(func() {
 			state.SetActiveWorkspace(row.WorkspaceID)
 			state.SetActiveChatSession(row.SessionID)
 			if props.Actions.ActivateChatSession != nil {
 				props.Actions.ActivateChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
 			}
 		})
-		m.Item("Continue in terminal").OnClick(func() {
+		m.Item(t.L("Continue in terminal", "在终端中继续")).OnClick(func() {
 			if props.Actions.ContinueInTerminal != nil {
 				props.Actions.ContinueInTerminal(row.ProjectID, row.WorkspaceID, row.SessionID)
 			}
 		})
 		m.Separator()
-		m.Item("Close session").Danger().OnClick(func() {
+		m.Item(t.L("Close session", "关闭会话")).Danger().OnClick(func() {
 			if props.Actions.CloseChatSession != nil {
 				props.Actions.CloseChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
 			}
@@ -1123,7 +1127,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						RenderHarnessIcon(row.Agent, 15)
 					})
-					ui.Text(row.Title).Style(s.Dynamic(func() s.Attr {
+					ui.Text(localizedAgentTitle(t, row.Title)).Style(s.Dynamic(func() s.Attr {
 						active := state.ActiveChatSessionID.Get() == row.SessionID
 						fg := p.TextSub
 						weight := s.Regular
@@ -1142,8 +1146,9 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 						)
 					}))
 					if row.RelativeAge != "" {
-						ui.Text(row.RelativeAge).Style(
-							kit.MonoMicroAttrs(t, row.RelativeAge),
+						age := localizedRelativeAge(t, row.RelativeAge)
+						ui.Text(age).Style(
+							kit.MonoMicroAttrs(t, age),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.NoWrap(true),
 						)
@@ -1233,4 +1238,67 @@ func applyWorkspaceUpdate(state *State, props Props, params rpcv1.WorkspaceUpdat
 			state.Error.Set(err.Error())
 		}
 	})
+}
+
+func localizedStatusGroupTitle(t kit.Tokens, title string) string {
+	if !t.IsZH() {
+		return title
+	}
+	switch title {
+	case "Needs attention":
+		return "待处理"
+	case "Running":
+		return "运行中"
+	case "Pinned":
+		return "已固定"
+	case "Recent":
+		return "最近"
+	default:
+		return title
+	}
+}
+
+func localizedEnvLabel(t kit.Tokens, label string) string {
+	if !t.IsZH() {
+		return label
+	}
+	switch label {
+	case "Local Windows":
+		return "本地 Windows"
+	case "Local macOS":
+		return "本地 macOS"
+	case "Local Linux":
+		return "本地 Linux"
+	default:
+		return label
+	}
+}
+
+func localizedRelativeAge(t kit.Tokens, age string) string {
+	if !t.IsZH() || age == "" {
+		return age
+	}
+	if age == "now" {
+		return "刚刚"
+	}
+	if v, ok := strings.CutSuffix(age, "m"); ok {
+		return v + "分钟"
+	}
+	if v, ok := strings.CutSuffix(age, "h"); ok {
+		return v + "小时"
+	}
+	if v, ok := strings.CutSuffix(age, "d"); ok {
+		return v + "天"
+	}
+	return age
+}
+
+func localizedAgentTitle(t kit.Tokens, title string) string {
+	if !t.IsZH() {
+		return title
+	}
+	if prefix, ok := strings.CutSuffix(title, " chat"); ok {
+		return prefix + " 对话"
+	}
+	return title
 }

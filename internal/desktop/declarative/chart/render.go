@@ -310,7 +310,7 @@ func View(props Props) ui.Element {
 }
 
 func renderEmptyChart(t kit.Tokens) {
-	ui.Text("No chart specification loaded").Style(
+	ui.Text(t.L("No chart specification loaded", "未加载图表规范")).Style(
 		kit.ApplyUIFont(t.UIFont),
 		s.TextColor(kit.Color(t.Palette.TextSub)),
 	)
@@ -319,7 +319,7 @@ func renderEmptyChart(t kit.Tokens) {
 func renderChartError(t kit.Tokens, err error) {
 	kit.Badge(kit.BadgeProps{
 		Tokens: t,
-		Text:   "Chart Error: " + err.Error(),
+		Text:   t.L("Chart Error: ", "图表错误：") + err.Error(),
 		Tone:   kit.BadgeError,
 	})
 }
@@ -348,7 +348,7 @@ func renderHeaderAndLegend(t kit.Tokens, layout ChartLayout) {
 		if layout.NonFiniteCount > 0 {
 			kit.Badge(kit.BadgeProps{
 				Tokens:  t,
-				Text:    fmt.Sprintf("NaN/Inf gaps: %d", layout.NonFiniteCount),
+				Text:    t.Lf("NaN/Inf gaps: %d", "NaN/Inf 缺口：%d", layout.NonFiniteCount),
 				Tone:    kit.BadgeWarning,
 				Tabular: true,
 			})
@@ -356,7 +356,7 @@ func renderHeaderAndLegend(t kit.Tokens, layout ChartLayout) {
 		if layout.Mode == researchv1.RenderModeArtifactFallback {
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
-				Text:   "Static Artifact Fallback",
+				Text:   t.L("Static Artifact Fallback", "静态产物回退"),
 				Tone:   kit.BadgeAccent,
 			})
 		}
@@ -426,7 +426,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 		xDesc := formatAxisCaption(layout.XAxis)
 		yDesc := formatAxisCaption(layout.YAxis)
 		axisText := fmt.Sprintf("X: %s  |  Y: %s", xDesc, yDesc)
-		kit.MicroLabel(t, "Axes")
+		kit.MicroLabel(t, t.L("Axes", "坐标轴"))
 		kit.TabularText(
 			axisText,
 			kit.MonoMicroAttrs(t, axisText),
@@ -497,7 +497,7 @@ func renderArtifactFallbackCard(
 			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(kit.Color(layout.Colors.Border)),
 		).Children(func() {
-			kit.MicroLabel(t, "Static Fallback")
+			kit.MicroLabel(t, t.L("Static Fallback", "静态回退"))
 			kit.Badge(kit.BadgeProps{
 				Tokens:  t,
 				Text:    string(fb.Format),
@@ -527,7 +527,7 @@ func renderArtifactFallbackCard(
 		}
 		if fb.Reason != "" {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-				kit.MicroLabel(t, "Reason")
+				kit.MicroLabel(t, t.L("Reason", "原因"))
 				ui.Text(fb.Reason).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -537,7 +537,7 @@ func renderArtifactFallbackCard(
 		}
 		metaText := fmt.Sprintf("%s  |  %s", fb.Path, fb.SHA256)
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-			kit.MicroLabel(t, "Artifact")
+			kit.MicroLabel(t, t.L("Artifact", "产物"))
 			kit.TabularText(
 				metaText,
 				kit.MonoMicroAttrs(t, metaText),

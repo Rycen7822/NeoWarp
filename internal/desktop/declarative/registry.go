@@ -128,14 +128,15 @@ func (r *Registry) Kinds() []viewsv1.ViewKind {
 // Render dispatches rc to the registered renderer for rc.Envelope.Kind, or
 // renders a safe semantic-token error notice when no renderer is registered.
 func (r *Registry) Render(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	if r == nil {
-		return renderMissingNotice(rc.Tokens, "No declarative renderer registry configured")
+		return renderMissingNotice(rc.Tokens, t.L("No declarative renderer registry configured", "未配置声明式视图渲染器注册表"))
 	}
 	ren, ok := r.Lookup(rc.Envelope.Kind)
 	if !ok {
 		return renderMissingNotice(
 			rc.Tokens,
-			fmt.Sprintf("No native renderer registered for view kind %q", rc.Envelope.Kind),
+			t.Lf("No native renderer registered for view kind %q", "未为视图类型 %q 注册原生渲染器", rc.Envelope.Kind),
 		)
 	}
 	return ren.Render(rc)

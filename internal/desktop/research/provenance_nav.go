@@ -601,7 +601,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Text("Provenance & Literature Navigator").Style(
+			ui.Text(t.L("Provenance & Literature Navigator", "溯源与文献导航")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -621,7 +621,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 		}
 
 		if sel == nil {
-			ui.Text("Select a research question, hypothesis, run, or conclusion.").Style(
+			ui.Text(t.L("Select a research question, hypothesis, run, or conclusion.", "选择研究问题、假设、实验运行或结论。")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -637,7 +637,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			ui.Column().Style(s.MinWidth(150), s.Grow(1), s.Gap(3)).Children(func() {
-				kit.MicroLabel(t, "Selected Node")
+				kit.MicroLabel(t, t.L("Selected Node", "当前节点"))
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					kit.Badge(kit.BadgeProps{
 						Tokens: t,
@@ -653,7 +653,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			})
 			if sel.Detail != "" {
 				ui.Column().Style(s.MinWidth(150), s.Grow(1), s.Gap(3)).Children(func() {
-					kit.MicroLabel(t, "Summary")
+					kit.MicroLabel(t, t.L("Summary", "摘要"))
 					ui.Text(sel.Detail).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -663,8 +663,8 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 			}
 		})
 
-		renderLinkStrip(state, t, "Upstream Lineage", sel.Upstream)
-		renderLinkStrip(state, t, "Downstream Links", sel.Downstream)
+		renderLinkStrip(state, t, t.L("Upstream Lineage", "上游谱系"), sel.Upstream)
+		renderLinkStrip(state, t, t.L("Downstream Links", "下游关联"), sel.Downstream)
 
 		if len(sel.HypothesisChain) > 0 {
 			ui.Column().Label("Hypothesis Lineage").Style(
@@ -676,7 +676,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				s.BorderWidth(sep),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(t, "Hypothesis Ancestry (Frozen Criteria)")
+				kit.MicroLabel(t, t.L("Hypothesis Ancestry (Frozen Criteria)", "假设谱系（冻结验收标准）"))
 				for i, hyp := range sel.HypothesisChain {
 					h := hyp
 					topBorder := float32(0)
@@ -685,7 +685,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 						topBorder = sep
 						topPad = 6
 					}
-					criteriaText := fmt.Sprintf("%d frozen criteria", len(h.AcceptanceCriteria))
+					criteriaText := t.Lf("%d frozen criteria", "%d 项冻结标准", len(h.AcceptanceCriteria))
 					ui.Row().Style(
 						s.Width(s.Fill),
 						s.Align(s.Center),
@@ -728,7 +728,7 @@ func RenderProvenanceNavigator(state *ProvenanceNavState) ui.Element {
 				s.BorderWidth(sep),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
-				kit.MicroLabel(t, "Bidirectional Evidence & Literature")
+				kit.MicroLabel(t, t.L("Bidirectional Evidence & Literature", "双向证据与文献"))
 				for _, e := range sel.OutgoingEvidence {
 					relTag := fmt.Sprintf("-> [%s]", e.Link.Relation)
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -840,8 +840,12 @@ func renderProvenanceSubpanel(
 
 func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 	p := t.Palette
+	title := model.Title
+	if t.IsZH() && title == "Experimental Observations (Empirical Facts)" {
+		title = "实验观察（实证事实）"
+	}
 	renderProvenanceSubpanel(
-		t, "ExperimentalObservation Panel", "EMPIRICAL FACT", model.Title, kit.BadgeSuccess,
+		t, "ExperimentalObservation Panel", t.L("EMPIRICAL FACT", "实证事实"), title, kit.BadgeSuccess,
 		func() {
 			for _, obs := range model.Observations {
 				meta := fmt.Sprintf("[%s | %s | run=%s]", obs.ID, obs.SourceKind, obs.RunID)
@@ -864,8 +868,12 @@ func renderObservationPanel(t kit.Tokens, model ObservationPanelModel) {
 
 func renderInterpretationPanel(t kit.Tokens, model InterpretationPanelModel) {
 	p := t.Palette
+	title := model.Title
+	if t.IsZH() && title == "Model Interpretations (Reasoning & Claims)" {
+		title = "模型解读（推理与论断）"
+	}
 	renderProvenanceSubpanel(
-		t, "ModelInterpretation Panel", "MODEL INTERPRETATION", model.Title, kit.BadgeAccent,
+		t, "ModelInterpretation Panel", t.L("MODEL INTERPRETATION", "模型解读"), title, kit.BadgeAccent,
 		func() {
 			for _, interp := range model.Interpretations {
 				meta := fmt.Sprintf("[%s | %s | conf=%.0f%%]", interp.ID, interp.Author, interp.Confidence*100)

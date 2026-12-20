@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/egoist/mygo/ui"
@@ -1379,6 +1380,42 @@ func TestOrcaRichMessagesToolsPromptsStopAndLightbox(t *testing.T) {
 	tt.Frame()
 	if state.Lightbox.Peek() != nil {
 		t.Fatal("expected Escape to close lightbox")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestChatViewZhCNLocalizationIgnoresEnglishTitle(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	state := NewSessionState("s-zh", "NeoWarp · main")
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: zhToks, State: state})
+	}, 960, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Enter 发送 · @ 引用文件 · / 输入命令") || !tt.HasText("Codex · 默认") {
+		t.Fatalf("expected zh-CN empty state hints despite English title; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Chat settings"); err != nil {
+		t.Fatalf("open Chat settings: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"字体缩放", "内容宽度", "舒适", "较宽", "满宽"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected zh-CN settings label %q; texts=%v", want, tt.Texts())
+		}
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("open model picker: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("默认") {
+		t.Fatalf("expected zh-CN '默认' in model picker; texts=%v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 }

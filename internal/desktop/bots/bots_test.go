@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/egoist/mygo/ui"
@@ -914,4 +915,53 @@ func TestBotsSidebarChevronAndTreeCollapseAnimateCleanly(t *testing.T) {
 		t.Fatal("expected bots sidebar collapse animation to settle")
 	}
 	assertBotsReactiveClean(t, tt)
+}
+
+func TestBotsSidebarAndHomeZhCNKeepsBotsTerm(t *testing.T) {
+	zhToks := testBotsTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	mod := NewModule(nil)
+	mod.State.SelectedBotID.Set("b-1")
+	mod.State.Bots.Set([]BotSummary{{
+		ID:   "b-1",
+		Name: "Scout",
+		Chats: []BotChatNode{{
+			ID:        "default",
+			Title:     "Main chat",
+			IsDefault: true,
+		}},
+	}})
+
+	ttSide := ui.NewTester(func() {
+		SidebarView(SidebarProps{Tokens: zhToks, Module: mod})
+	}, 280, 500)
+	defer ttSide.Close()
+	ttSide.Frame()
+
+	if !ttSide.HasText("主对话") {
+		t.Fatalf("expected zh-CN '主对话' in bots sidebar; texts=%v", ttSide.Texts())
+	}
+	for _, txt := range ttSide.Texts() {
+		if strings.Contains(txt, "机器人") {
+			t.Fatalf("bots sidebar must never translate Bots to '机器人'; got %q", txt)
+		}
+	}
+	assertBotsReactiveClean(t, ttSide)
+
+	ttHome := ui.NewTester(func() {
+		HomePanelView(HomePanelProps{Tokens: zhToks, Module: mod})
+	}, 600, 900)
+	defer ttHome.Close()
+	ttHome.Frame()
+
+	if !ttHome.HasText("当前没有待你处理的事项。") || !ttHome.HasText("待你处理") {
+		t.Fatalf("expected zh-CN empty Needs you copy; texts=%v", ttHome.Texts())
+	}
+	for _, txt := range ttHome.Texts() {
+		if strings.Contains(txt, "机器人") {
+			t.Fatalf("bots home must never translate Bots to '机器人'; got %q", txt)
+		}
+	}
+	assertBotsReactiveClean(t, ttHome)
 }

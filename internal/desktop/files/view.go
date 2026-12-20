@@ -47,7 +47,7 @@ func Panel(props PanelProps) ui.Element {
 
 	title := props.Title
 	if title == "" {
-		title = "Files"
+		title = t.L("Files", "文件")
 	}
 	rowH := props.RowHeight
 	if rowH <= 0 {
@@ -87,6 +87,7 @@ func Panel(props PanelProps) ui.Element {
 					kit.IconButton(kit.IconButtonProps{
 						Tokens:    t,
 						Label:     "Copy path",
+						Tooltip:   t.L("Copy path", "复制路径"),
 						HoverBg:   p.ButtonHover,
 						PressedBg: p.ButtonActive,
 						OnClick: func() {
@@ -100,6 +101,7 @@ func Panel(props PanelProps) ui.Element {
 					kit.IconButton(kit.IconButtonProps{
 						Tokens:    t,
 						Label:     "Refresh files",
+						Tooltip:   t.L("Refresh files", "刷新文件"),
 						HoverBg:   p.ButtonHover,
 						PressedBg: p.ButtonActive,
 						OnClick: func() {

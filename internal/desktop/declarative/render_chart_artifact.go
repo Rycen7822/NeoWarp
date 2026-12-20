@@ -13,12 +13,13 @@ import (
 )
 
 func renderChartView(rc RenderContext, custom ChartRendererFunc) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.ChartSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Chart view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Chart view payload", "无效的图表视图载荷"))
 	}
 	if err := spec.Validate(); err != nil {
-		return renderMissingNotice(rc.Tokens, fmt.Sprintf("Invalid chart specification: %v", err))
+		return renderMissingNotice(rc.Tokens, t.Lf("Invalid chart specification: %v", "图表规范无效：%v", err))
 	}
 	if custom != nil {
 		return custom(rc, spec)
@@ -39,7 +40,7 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 		).Children(func() {
 			title := spec.Title
 			if title == "" {
-				title = "Chart"
+				title = t.L("Chart", "图表")
 			}
 			ui.Text(title).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -55,7 +56,7 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 			})
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
-				Text:   "Native Summary",
+				Text:   t.L("Native Summary", "原生摘要"),
 				Tone:   kit.BadgeMuted,
 			})
 		})
@@ -74,7 +75,7 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			kit.MicroLabel(t, "Axes")
+			kit.MicroLabel(t, t.L("Axes", "坐标轴"))
 			kit.TabularText(
 				axisDesc,
 				kit.MonoMicroAttrs(t, axisDesc),
@@ -83,7 +84,7 @@ func renderChartFallbackCard(rc RenderContext, spec viewsv1.ChartSpec) ui.Elemen
 		})
 
 		if len(spec.Series) == 0 {
-			ui.Text("No data series").Style(
+			ui.Text(t.L("No data series", "暂无数据序列")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -126,7 +127,7 @@ func renderChartSeriesSummaryRow(t kit.Tokens, series viewsv1.ChartSeries) {
 	r := t.Ruler
 	minY, maxY, lastY, hasPts := chartSeriesYStats(series.Points)
 
-	ptsText := fmt.Sprintf("%d pts", len(series.Points))
+	ptsText := t.Lf("%d pts", "%d 个点", len(series.Points))
 	row := ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
@@ -160,7 +161,11 @@ func renderChartSeriesSummaryRow(t kit.Tokens, series viewsv1.ChartSeries) {
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 		if hasPts {
-			statsText := fmt.Sprintf("min %.4g  max %.4g  last %.4g", minY, maxY, lastY)
+			statsText := t.Lf(
+				"min %.4g  max %.4g  last %.4g",
+				"最小 %.4g  最大 %.4g  最新 %.4g",
+				minY, maxY, lastY,
+			)
 			kit.TabularText(
 				statsText,
 				kit.MonoMicroAttrs(t, statsText),
@@ -200,12 +205,12 @@ func chartSeriesYStats(pts []viewsv1.ChartPoint) (minY, maxY, lastY float64, ok 
 }
 
 func renderArtifactView(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.ArtifactSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Artifact view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Artifact view payload", "无效的产物视图载荷"))
 	}
 
-	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius) * 2
@@ -233,7 +238,7 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				title = spec.ArtifactID
 			}
 			if title == "" {
-				title = "Artifact"
+				title = t.L("Artifact", "产物")
 			}
 			ui.Text(title).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -261,9 +266,9 @@ func renderArtifactView(rc RenderContext) ui.Element {
 		})
 
 		if spec.Path != "" {
-			renderArtifactMetaRow(t, "Path", kit.ElidePathStart(spec.Path, 60), false)
+			renderArtifactMetaRow(t, t.L("Path", "路径"), kit.ElidePathStart(spec.Path, 60), false)
 		}
-		renderArtifactMetaRow(t, "Size", formatArtifactBytes(spec.SizeBytes), true)
+		renderArtifactMetaRow(t, t.L("Size", "大小"), formatArtifactBytes(spec.SizeBytes), true)
 		if spec.SHA256 != "" {
 			digest := spec.SHA256
 			if len(digest) > 16 {
@@ -272,7 +277,7 @@ func renderArtifactView(rc RenderContext) ui.Element {
 			renderArtifactMetaRow(t, "SHA256", digest, true)
 		}
 		if spec.RunID != "" {
-			renderArtifactMetaRow(t, "Run", spec.RunID, true)
+			renderArtifactMetaRow(t, t.L("Run", "运行"), spec.RunID, true)
 		}
 
 		if spec.Kind == viewsv1.ArtifactImage || spec.Kind == viewsv1.ArtifactSVG {
@@ -287,9 +292,9 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				s.Radius(kit.RadiusMD),
 			)
 			previewBanner.Children(func() {
-				kindLabel := "Static image artifact"
+				kindLabel := t.L("Static image artifact", "静态图像产物")
 				if spec.Kind == viewsv1.ArtifactSVG {
-					kindLabel = "Vector SVG artifact"
+					kindLabel = t.L("Vector SVG artifact", "SVG 矢量图产物")
 				}
 				ui.Text(kindLabel).Style(
 					kit.ApplyUIFont(t.UIFont),
@@ -305,7 +310,7 @@ func renderArtifactView(rc RenderContext) ui.Element {
 				s.Align(s.Center),
 				s.Gap(gap),
 			).Children(func() {
-				renderActionButton(t, "Open Artifact", "Open artifact safely", true, func() {
+				renderActionButton(t, t.L("Open Artifact", "打开产物"), "Open artifact safely", true, func() {
 					rc.Controller.OpenArtifact(specCopy)
 				})
 			})

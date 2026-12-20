@@ -1396,7 +1396,13 @@ func (w *Workspace) renderWarpInputDock(
 		return w.isWarpDockVisible(st)
 	}, func() {
 		tf := w.terminalFontSpec()
-		toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec(), TerminalFont: tf}
+		toks := kit.Tokens{
+			Palette:      pal,
+			Ruler:        ruler,
+			UIFont:       w.uiFontSpec(),
+			TerminalFont: tf,
+			Locale:       w.currentLocale(),
+		}
 		iconSz := kit.IconSizeMicro
 		lineH := max(tf.Size*tf.LineHeight, 22)
 
@@ -1605,8 +1611,9 @@ func (w *Workspace) renderWarpCompletionPopover(
 								)
 							})
 							if item.Detail != "" {
-								ui.Text(item.Detail).Style(
-									kit.MonoMicroAttrs(toks, item.Detail),
+								detailText := localizedCompletionDetail(toks, item.Detail)
+								ui.Text(detailText).Style(
+									kit.MonoMicroAttrs(toks, detailText),
 									s.TextColor(ToStyleColor(pal.TextHint)),
 									s.SingleLine(true),
 									s.NoShrink(true),
@@ -1631,6 +1638,27 @@ func (w *Workspace) renderWarpCompletionPopover(
 			})
 		})
 	}, ui.Placement{Side: side, Align: s.Start, Offset: 6})
+}
+
+func localizedCompletionDetail(t kit.Tokens, detail string) string {
+	switch detail {
+	case "recent":
+		return t.L("recent", "最近")
+	case "bin":
+		return t.L("bin", "命令")
+	case "conda env":
+		return t.L("conda env", "Conda 环境")
+	case "branch":
+		return t.L("branch", "分支")
+	case "remote":
+		return t.L("remote", "远程分支")
+	case "ssh host":
+		return t.L("ssh host", "SSH 主机")
+	case "dir":
+		return t.L("dir", "目录")
+	default:
+		return detail
+	}
 }
 
 func warpCompletionKindColor(pal theme.DerivedPalette, kind string) theme.RGBA {
@@ -1869,9 +1897,13 @@ func (w *Workspace) renderWarpPromptChips(
 
 			if effectiveBranch != "" {
 				branchLabel := truncateStartRunes(effectiveBranch, warpChipMaxRunes)
+				branchTip := "Git branch: " + effectiveBranch
+				if w.isZhCN() {
+					branchTip = "Git 分支：" + effectiveBranch
+				}
 				w.renderChipButton(
 					"Git branch "+paneID,
-					"Git branch: "+effectiveBranch,
+					branchTip,
 					toks, greenTone.bg, greenTone.hover, greenTone.press,
 					func() {
 						if w.cfg.OnClickGit != nil {
@@ -1892,9 +1924,13 @@ func (w *Workspace) renderWarpPromptChips(
 			}
 
 			if git.Files > 0 || git.Added > 0 || git.Deleted > 0 {
+				diffTip := fmt.Sprintf("%d files changed (+%d -%d)", git.Files, git.Added, git.Deleted)
+				if w.isZhCN() {
+					diffTip = fmt.Sprintf("变更 %d 个文件 (+%d -%d)", git.Files, git.Added, git.Deleted)
+				}
 				w.renderChipButton(
 					"Git diff stats "+paneID,
-					fmt.Sprintf("%d files changed (+%d -%d)", git.Files, git.Added, git.Deleted),
+					diffTip,
 					toks, diffTint, diffHover, diffPress,
 					func() {
 						if w.cfg.OnClickGit != nil {

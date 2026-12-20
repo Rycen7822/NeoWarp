@@ -269,7 +269,13 @@ func (w *Workspace) renderSplitPaneHeader(
 	headerH := positiveOr(float32(ruler.PanelHeaderHeight), 34)
 	sep := positiveOr(float32(ruler.PanelSeparatorWidth), 1)
 	iconSz := kit.IconSizeControl
-	toks := kit.Tokens{Palette: pal, Ruler: ruler, UIFont: w.uiFontSpec(), TerminalFont: w.terminalFontSpec()}
+	toks := kit.Tokens{
+		Palette:      pal,
+		Ruler:        ruler,
+		UIFont:       w.uiFontSpec(),
+		TerminalFont: w.terminalFontSpec(),
+		Locale:       w.currentLocale(),
+	}
 
 	ui.Row().Role(ui.RoleBanner).Label("Pane header "+paneID).Style(
 		s.Position(s.Relative),

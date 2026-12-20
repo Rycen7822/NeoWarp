@@ -44,11 +44,11 @@ func Toolbelt(props Props) {
 	}
 
 	barLabel := cmp.Or(props.Label, "CLI toolbelt")
-	richLabel := cmp.Or(props.RichInputLabel, "Rich Input")
-	placeholder := cmp.Or(props.Placeholder, "Compose multiline prompt... (Ctrl+Enter to send)")
-	sendLabel := cmp.Or(props.SendLabel, "Send")
-	clearLabel := cmp.Or(props.ClearLabel, "Clear")
-	closeLabel := cmp.Or(props.CloseLabel, "Hide Rich Input")
+	richLabel := cmp.Or(props.RichInputLabel, t.L("Rich Input", "富文本输入"))
+	placeholder := cmp.Or(props.Placeholder, t.L("Compose multiline prompt... (Ctrl+Enter to send)", "编写多行提示词... (Ctrl+Enter 发送)"))
+	sendLabel := cmp.Or(props.SendLabel, t.L("Send", "发送"))
+	clearLabel := cmp.Or(props.ClearLabel, t.L("Clear", "清空"))
+	closeLabel := cmp.Or(props.CloseLabel, t.L("Hide Rich Input", "收起富文本输入"))
 
 	uiTheme := theme.ToUIThemeWithRuler(p, r)
 	editorTheme := theme.ToEditorTheme(p, uiTheme)
@@ -275,7 +275,7 @@ func renderRichInputChip(
 ) {
 	r := t.Ruler
 	p := t.Palette
-	renderToolbeltButton(t, label, "Toggle multiline Rich Input (Ctrl+G)", 6, onClick, func() {
+	renderToolbeltButton(t, label, t.L("Toggle multiline Rich Input (Ctrl+G)", "切换多行富文本输入 (Ctrl+G)"), 6, onClick, func() {
 		icons.Render(icons.FileCode, iconSz)
 		ui.Text(label).Style(
 			kit.ApplyUIFont(t.UIFont),
@@ -326,7 +326,7 @@ func renderGitStatusBar(
 	if onOpenReview != nil {
 		row.Focusable().
 			Role(ui.RoleButton).
-			Tooltip("Open Git Review").
+			Tooltip(t.L("Open Git Review", "打开 Git 审查")).
 			Style(s.Cursor(s.CursorPointer), kit.FocusRingShadow(t)).
 			OnClick(onOpenReview)
 	}
@@ -338,8 +338,12 @@ func renderGitStatusBar(
 			sum := SummarizeGitStatus(state.GitStatus.Get())
 			ui.Untrack(func() struct{} {
 				if sum.Branch != "" {
-					ui.Text(sum.Branch).Style(
-						kit.MonoMicroAttrs(t, sum.Branch),
+					branch := sum.Branch
+					if branch == "detached" && t.IsZH() {
+						branch = "游离 HEAD"
+					}
+					ui.Text(branch).Style(
+						kit.MonoMicroAttrs(t, branch),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
 					)
@@ -361,6 +365,13 @@ func renderGitStatusBar(
 					statusColor = p.TextSub
 				}
 				dirtyText := sum.DirtyBadgeText()
+				if t.IsZH() {
+					if sum.Clean {
+						dirtyText = "干净"
+					} else {
+						dirtyText = t.Lf("%d dirty", "%d 处变更", sum.DirtyCount)
+					}
+				}
 				kit.TabularText(
 					dirtyText,
 					kit.MonoMicroAttrs(t, dirtyText),

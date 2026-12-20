@@ -86,7 +86,7 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	})
 }
 
-func resetChatComposerForSend(sess *chatui.SessionState) {
+func (sh *Shell) resetChatComposerForSend(sess *chatui.SessionState) {
 	if sess == nil {
 		return
 	}
@@ -98,7 +98,7 @@ func resetChatComposerForSend(sess *chatui.SessionState) {
 	sess.ClearSelectionQuote()
 	sess.Notice.Set("")
 	sess.Busy.Set(true)
-	sess.ActivityLine.Set("Sending…")
+	sess.ActivityLine.Set(sh.st("Sending…", "正在发送…"))
 	sess.ScrollToEnd()
 }
 
@@ -116,17 +116,17 @@ func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendP
 	}
 	displayText := text
 	if displayText == "" {
-		displayText = formatAttachmentSummary(payload.Attachments)
+		displayText = sh.formatAttachmentSummary(payload.Attachments)
 	}
 	msgID := fmt.Sprintf("u-%d", time.Now().UnixNano())
 	userRow := chatui.NewMessageRow(msgID, "", chatui.RoleUser, displayText, false)
 	sess.AppendRow(userRow)
-	resetChatComposerForSend(sess)
+	sh.resetChatComposerForSend(sess)
 
 	go sh.dispatchChatPayloadAsync(sess, msgID, text, payload)
 }
 
-func formatAttachmentSummary(atts []chatui.Attachment) string {
+func (sh *Shell) formatAttachmentSummary(atts []chatui.Attachment) string {
 	names := make([]string, 0, len(atts))
 	for _, att := range atts {
 		name := strings.TrimSpace(att.Name)
@@ -138,9 +138,9 @@ func formatAttachmentSummary(atts []chatui.Attachment) string {
 		}
 	}
 	if len(names) == 0 {
-		return "[Attachment]"
+		return sh.st("[Attachment]", "[附件]")
 	}
-	return "[Attached: " + strings.Join(names, ", ") + "]"
+	return sh.stf("[Attached: %s]", "[附件：%s]", strings.Join(names, ", "))
 }
 
 func (sh *Shell) dispatchChatPayloadAsync(
@@ -153,7 +153,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 
 	client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
 	if err != nil {
-		sh.failChatSendUI(sess, "Daemon unavailable: "+err.Error())
+		sh.failChatSendUI(sess, sh.st("Daemon unavailable: ", "后台服务不可用：")+err.Error())
 		return
 	}
 
@@ -164,7 +164,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 	if err := ensureRemoteChatSession(
 		ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, provider, sess.Title.Peek(),
 	); err != nil {
-		sh.failChatSendUI(sess, "Create chat session failed: "+err.Error())
+		sh.failChatSendUI(sess, sh.st("Create chat session failed: ", "创建对话会话失败：")+err.Error())
 		return
 	}
 	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
@@ -195,7 +195,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 					})
 					continue
 				}
-				sh.failChatSendUI(sess, "Attachment upload failed: "+err.Error())
+				sh.failChatSendUI(sess, sh.st("Attachment upload failed: ", "附件上传失败：")+err.Error())
 				return
 			}
 			ref := upRes.Attachment
@@ -235,7 +235,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 		} `json:"admission"`
 	}
 	if err := client.Call(ctx, method, sendParams, &sendRes); err != nil {
-		sh.failChatSendUI(sess, "Send failed: "+err.Error())
+		sh.failChatSendUI(sess, sh.st("Send failed: ", "发送失败：")+err.Error())
 		return
 	}
 	if sendRes.Admission.Outcome == "queued" {
@@ -281,7 +281,7 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 		}
 		if err != nil {
 			sh.postChatUI(sess, func() {
-				sess.Notice.Set("Handoff failed: " + err.Error())
+				sess.Notice.Set(sh.st("Handoff failed: ", "交接失败：") + err.Error())
 			})
 			return
 		}
@@ -301,7 +301,7 @@ func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
 				sess.Models.Set(nil)
 				sess.ModelsAgent.Set("")
 			}
-			sess.Notice.Set(fmt.Sprintf("Handed off to %s", chatui.AgentDisplayName(nextAgent)))
+			sess.Notice.Set(sh.stf("Handed off to %s", "已交接至 %s", chatui.AgentDisplayName(nextAgent)))
 		})
 		sh.fetchChatModelsAsync(sess, nextAgent, false, false)
 	}()
@@ -419,7 +419,7 @@ func (sh *Shell) runChatQueueRPC(sess *chatui.SessionState, fn func(context.Cont
 			err = fn(ctx, client)
 		}
 		if err != nil {
-			sh.failChatSendUI(sess, "Queue action failed: "+err.Error())
+			sh.failChatSendUI(sess, sh.st("Queue action failed: ", "队列操作失败：")+err.Error())
 			return
 		}
 		sh.refreshChatQueueUI(ctx, client, sess)
@@ -486,7 +486,7 @@ func (sh *Shell) rewindChatSessionAsync(sess *chatui.SessionState, messageID str
 			"session_id": sess.SessionID,
 			"item_id":    messageID,
 		}, nil); err != nil {
-			sh.failChatSendUI(sess, "Rewind failed: "+err.Error())
+			sh.failChatSendUI(sess, sh.st("Rewind failed: ", "回溯失败：")+err.Error())
 			return
 		}
 		sh.postChatUI(sess, func() {
@@ -535,7 +535,7 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 					return
 				}
 				sess.ModelsLoading.Set(false)
-				sess.ModelsError.Set("Daemon unavailable: " + err.Error())
+				sess.ModelsError.Set(sh.st("Daemon unavailable: ", "后台服务不可用：") + err.Error())
 			})
 			return
 		}
@@ -593,7 +593,7 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 			if len(choices) == 0 {
 				reason := firstNonEmptyString(entry.ErrorDetail, entry.UnavailableReason)
 				if reason == "" {
-					reason = fmt.Sprintf("No models returned by %s CLI", agentLbl)
+					reason = sh.stf("No models returned by %s CLI", "%s CLI 未返回可用模型", agentLbl)
 				}
 				sess.ModelsError.Set(reason)
 				return
@@ -655,12 +655,13 @@ func (sh *Shell) syncChatSessionAgentAsync(
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
 				return
 			}
-			msg := "Could not switch agent: " + err.Error()
+			msg := sh.st("Could not switch agent: ", "无法切换智能体：") + err.Error()
 			if strings.Contains(err.Error(), "lacks approval support") {
-				msg = fmt.Sprintf(
+				agName := chatui.AgentDisplayName(targetAgent)
+				msg = sh.stf(
 					"Cannot switch an Ask-mode session to %s (Full Access only). Open a new %s chat or bot instead.",
-					chatui.AgentDisplayName(targetAgent),
-					chatui.AgentDisplayName(targetAgent),
+					"无法将询问模式会话切换到 %s（仅支持完全访问模式）。请新建 %s 对话或 Bot。",
+					agName, agName,
 				)
 			}
 			sh.postChatUI(sess, func() {

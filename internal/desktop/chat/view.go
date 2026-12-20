@@ -255,22 +255,22 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 		s.Gap(2),
 	).Children(func() {
 		if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnHandOff != nil }) {
-			chatGhostIconButton(ct, icons.Swap, "Hand off to agent", "Hand off to agent", func() {
+			chatGhostIconButton(ct, icons.Swap, "Hand off to agent", t.L("Hand off to agent", "转交给其他智能体"), func() {
 				actions.HandOff()
 			})
 		}
 		if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnContinueInTerminal != nil }) {
-			chatGhostIconButton(ct, icons.Terminal, "Continue in terminal", "Continue in terminal", func() {
+			chatGhostIconButton(ct, icons.Terminal, "Continue in terminal", t.L("Continue in terminal", "在终端中继续"), func() {
 				actions.ContinueInTerminal()
 			})
 		}
 		if onClose == nil && chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSplitRight != nil }) {
-			chatGhostIconButton(ct, icons.Split, "Split Right", "Split Right", func() {
+			chatGhostIconButton(ct, icons.Split, "Split Right", t.L("Split Right", "向右分屏"), func() {
 				actions.SplitRight()
 			})
 		}
 
-		gearBtn := chatGhostIconButton(ct, icons.Settings, "Chat settings", "Chat settings", func() {
+		gearBtn := chatGhostIconButton(ct, icons.Settings, "Chat settings", t.L("Chat settings", "对话设置"), func() {
 			wasOpen := settingsOpen.Peek()
 			state.ClosePopovers()
 			settingsOpen.Set(!wasOpen)
@@ -279,7 +279,7 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 		renderSettingsPopover(t, state, actions, gearBtn, settingsOpen)
 
 		if onClose != nil {
-			chatGhostIconButton(ct, icons.Close, "Close panel", "Close panel", onClose)
+			chatGhostIconButton(ct, icons.Close, "Close panel", t.L("Close panel", "关闭面板"), onClose)
 		}
 	})
 }
@@ -306,7 +306,7 @@ func renderSettingsPopover(
 		}
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-			ui.Text("Font scale").Style(
+			ui.Text(t.L("Font scale", "字体缩放")).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
 					return rct.sansStyle(rct.CaptionSize, s.Medium)
@@ -314,7 +314,7 @@ func renderSettingsPopover(
 				s.TextColor(ct.MutedInk),
 			)
 			ui.Spacer()
-			chatGhostIconButton(ct, icons.Minus, "Decrease font scale", "Decrease font scale (Ctrl+-)", func() {
+			chatGhostIconButton(ct, icons.Minus, "Decrease font scale", t.L("Decrease font scale (Ctrl+-)", "缩小字体 (Ctrl+-)"), func() {
 				adjustScale(state.FontScale.Peek() - 5)
 			})
 			ui.Text(func() string {
@@ -328,10 +328,10 @@ func renderSettingsPopover(
 				s.MinWidth(38),
 				s.TextAlign(s.Center),
 			)
-			chatGhostIconButton(ct, icons.Plus, "Increase font scale", "Increase font scale (Ctrl+=)", func() {
+			chatGhostIconButton(ct, icons.Plus, "Increase font scale", t.L("Increase font scale (Ctrl+=)", "放大字体 (Ctrl+=)"), func() {
 				adjustScale(state.FontScale.Peek() + 5)
 			})
-			resetBtn := ui.Row().Role(ui.RoleButton).Label("Reset font scale").Tooltip("Reset font scale (Ctrl+0)").
+			resetBtn := ui.Row().Role(ui.RoleButton).Label("Reset font scale").Tooltip(t.L("Reset font scale (Ctrl+0)", "重置缩放 (Ctrl+0)")).
 				Focusable().KeepFocus().
 				AccessDisabled(func() bool { return state.FontScale.Get() == DefaultFontScale }).
 				Style(
@@ -363,7 +363,7 @@ func renderSettingsPopover(
 				}
 			})
 			resetBtn.Children(func() {
-				ui.Text("Reset").Style(
+				ui.Text(t.L("Reset", "重置")).Style(
 					s.Dynamic(func() s.Attr {
 						rct := resolveChatTokens(t, state.FontScale.Get())
 						return rct.sansStyle(rct.CaptionSize, s.Medium)
@@ -374,7 +374,7 @@ func renderSettingsPopover(
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Text("Width").Style(
+			ui.Text(t.L("Width", "内容宽度")).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
 					return rct.sansStyle(rct.CaptionSize, s.Medium)
@@ -390,12 +390,13 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	options := []struct {
 		id    ContentWidth
+		a11y  string
 		label string
 		tip   string
 	}{
-		{ContentWidthDefault, "Comfortable", "Comfortable reading width"},
-		{ContentWidthWide, "Wide", "Wide reading width"},
-		{ContentWidthFull, "Full", "Full pane width"},
+		{ContentWidthDefault, "Comfortable", t.L("Comfortable", "舒适"), t.L("Comfortable reading width", "舒适阅读宽度")},
+		{ContentWidthWide, "Wide", t.L("Wide", "较宽"), t.L("Wide reading width", "较宽阅读宽度")},
+		{ContentWidthFull, "Full", t.L("Full", "满宽"), t.L("Full pane width", "铺满面板宽度")},
 	}
 
 	ui.Row().Role(ui.RoleRadioGroup).Label("Transcript width").Style(
@@ -409,7 +410,7 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 	).Children(func() {
 		for _, opt := range options {
 			choice := opt
-			btn := ui.Row().Role(ui.RoleRadio).Label(choice.label).Tooltip(choice.tip).
+			btn := ui.Row().Role(ui.RoleRadio).Label(choice.a11y).Tooltip(choice.tip).
 				AccessSelected(func() bool { return state.ContentWidth.Get() == choice.id }).
 				Focusable().KeepFocus().
 				Style(
@@ -569,6 +570,9 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(func() string {
 						n := len(state.RecoveryBanner.Get().Sessions)
+						if t.IsZH() {
+							return fmt.Sprintf("重启前有 %d 个对话被中断", n)
+						}
 						return fmt.Sprintf("%s interrupted before restart", pluralCount(n, "chat", "chats"))
 					}).Style(
 						s.Dynamic(func() s.Attr {
@@ -577,7 +581,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 						}),
 						s.TextColor(ct.StrongInk),
 					)
-					ui.Text("Resuming won't send your prompts again.").Style(
+					ui.Text(t.L("Resuming won't send your prompts again.", "恢复会话不会重复发送你的提示词。")).Style(
 						s.Dynamic(func() s.Attr {
 							rct := resolveChatTokens(t, state.FontScale.Get())
 							return rct.sansStyle(rct.CaptionSize, s.Regular)
@@ -585,7 +589,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 						s.TextColor(ct.MutedInk),
 					)
 				})
-				toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle recovery details").Tooltip("Details").Focusable().KeepFocus().Style(
+				toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle recovery details").Tooltip(t.L("Details", "详情")).Focusable().KeepFocus().Style(
 					s.Size(26),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -617,7 +621,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 						icons.Render(icons.ChevronDown, 14)
 					})
 				})
-				chatGhostIconButton(ct, icons.Close, "Dismiss recovery banner", "Dismiss", func() {
+				chatGhostIconButton(ct, icons.Close, "Dismiss recovery banner", t.L("Dismiss", "关闭"), func() {
 					b := state.RecoveryBanner.Peek()
 					b.Visible = false
 					state.RecoveryBanner.Set(b)
@@ -651,7 +655,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 					if needsYouCount > 0 {
 						renderToastButton(
 							rct,
-							fmt.Sprintf("Needs you (%d)", needsYouCount),
+							t.Lf("Needs you (%d)", "待处理 (%d)", needsYouCount),
 							"Open needs you chat",
 							false,
 							func() {
@@ -664,7 +668,7 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 					if len(resumableIDs) > 0 {
 						renderToastButton(
 							rct,
-							"Resume",
+							t.L("Resume", "恢复"),
 							"Resume interrupted chats",
 							true,
 							func() {
@@ -706,12 +710,12 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 									s.MinWidth(0),
 									s.SingleLine(true),
 								)
-								ui.Text(item.Status).Style(
+								ui.Text(localizedRecoveryStatus(t, item.Status)).Style(
 									rct.sansStyle(rct.MicroSize, s.Medium),
 									s.TextColor(ct.MutedInk),
 									s.NoWrap(true),
 								)
-								chatGhostIconButton(ct, icons.ExternalLink, "Open recovery "+item.SessionID, "Open", func() {
+								chatGhostIconButton(ct, icons.ExternalLink, "Open recovery "+item.SessionID, t.L("Open", "打开"), func() {
 									if actions != nil {
 										actions.OpenRecoverySession(item.SessionID)
 									}
@@ -794,7 +798,7 @@ func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[
 				).Children(func() {
 					icons.Render(icons.Paperclip, 18)
 				})
-				ui.Text("Drop to attach to this chat").Style(
+				ui.Text(t.L("Drop to attach to this chat", "松开以附加到此对话")).Style(
 					s.Dynamic(func() s.Attr {
 						rct := resolveChatTokens(t, state.FontScale.Get())
 						return rct.sansStyle(rct.BodySize, s.Medium)

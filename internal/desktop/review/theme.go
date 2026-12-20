@@ -1,7 +1,6 @@
 package review
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -114,7 +113,7 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 				s.Hover(s.Background(kit.Color(p.Surface2))),
 			).OnClick(ds.ExpandAll)
 			bar.Children(func() {
-				labelText := fmt.Sprintf("Expand %d unmodified lines", ds.Lines)
+				labelText := t.Lf("Expand %d unmodified lines", "展开 %d 行未修改代码", ds.Lines)
 				kit.TabularText(
 					labelText,
 					kit.MonoMicroAttrs(t, labelText),

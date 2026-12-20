@@ -18,12 +18,12 @@ const (
 )
 
 func renderFormView(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.FormSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Form view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Form view payload", "无效的表单视图载荷"))
 	}
 
-	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius) * 2
@@ -54,10 +54,10 @@ func renderFormView(rc RenderContext) ui.Element {
 			).Children(func() {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
-					Text:   "Local Draft",
+					Text:   t.L("Local Draft", "本地草稿"),
 					Tone:   kit.BadgeAccent,
 				})
-				ui.Text("Uncommitted changes are owned locally by Go").Style(
+				ui.Text(t.L("Uncommitted changes are owned locally by Go", "未提交更改由本地 Go 端保留")).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -108,7 +108,7 @@ func renderFormField(
 			if dirty {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
-					Text:   "Modified",
+					Text:   t.L("Modified", "已修改"),
 					Tone:   kit.BadgeAccent,
 				})
 			}
@@ -179,7 +179,7 @@ func renderFormFooter(rc RenderContext, t kit.Tokens, spec viewsv1.FormSpec, dir
 	r := t.Ruler
 	submitLabel := spec.SubmitLabel
 	if submitLabel == "" {
-		submitLabel = "Submit"
+		submitLabel = t.L("Submit", "提交")
 	}
 
 	footer := ui.Row().Style(
@@ -195,11 +195,11 @@ func renderFormFooter(rc RenderContext, t kit.Tokens, spec viewsv1.FormSpec, dir
 		if !rc.Frozen && !rc.Envelope.ReadOnly && rc.Controller != nil {
 			renderActionButton(t, submitLabel, "Submit form", true, rc.Controller.SubmitForm)
 			if dirty {
-				renderActionButton(t, "Discard Draft", "Discard form draft", false, rc.Controller.DiscardDraft)
+				renderActionButton(t, t.L("Discard Draft", "放弃草稿"), "Discard form draft", false, rc.Controller.DiscardDraft)
 			}
 			if spec.CancelActionID != "" {
 				cancelID := spec.CancelActionID
-				renderActionButton(t, "Cancel", "Cancel form", false, func() {
+				renderActionButton(t, t.L("Cancel", "取消"), "Cancel form", false, func() {
 					rc.Controller.TriggerAction(cancelID, map[string]string{
 						"formId": spec.FormID,
 					})
@@ -210,12 +210,12 @@ func renderFormFooter(rc RenderContext, t kit.Tokens, spec viewsv1.FormSpec, dir
 }
 
 func renderEditorView(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.EditorSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Editor view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Editor view payload", "无效的编辑器视图载荷"))
 	}
 
-	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
@@ -274,7 +274,7 @@ func renderEditorView(rc RenderContext) ui.Element {
 			if len(spec.Diagnostics) > 0 {
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
-					Text:    fmt.Sprintf("%d diag", len(spec.Diagnostics)),
+					Text:    t.Lf("%d diag", "%d 条诊断", len(spec.Diagnostics)),
 					Tone:    kit.BadgeWarning,
 					Tabular: true,
 				})
@@ -282,13 +282,13 @@ func renderEditorView(rc RenderContext) ui.Element {
 			if dirty {
 				kit.Badge(kit.BadgeProps{
 					Tokens: t,
-					Text:   "Draft",
+					Text:   t.L("Draft", "草稿"),
 					Tone:   kit.BadgeAccent,
 				})
 			}
 			if !rc.Frozen && !spec.ReadOnly && !rc.Envelope.ReadOnly && rc.Controller != nil && dirty {
-				renderActionButton(t, "Discard", "Discard editor draft", false, rc.Controller.DiscardDraft)
-				renderActionButton(t, "Save", "Save editor draft", true, rc.Controller.CommitEditorDraft)
+				renderActionButton(t, t.L("Discard", "放弃"), "Discard editor draft", false, rc.Controller.DiscardDraft)
+				renderActionButton(t, t.L("Save", "保存"), "Save editor draft", true, rc.Controller.CommitEditorDraft)
 			}
 		})
 
@@ -326,7 +326,7 @@ func renderEditorDiagnosticsBar(t kit.Tokens, diags []viewsv1.EditorDiagnostic) 
 		s.NoShrink(true),
 	)
 	bar.Children(func() {
-		kit.MicroLabel(t, "Diagnostics")
+		kit.MicroLabel(t, t.L("Diagnostics", "诊断信息"))
 		limit := min(len(diags), 5)
 		for i := 0; i < limit; i++ {
 			d := diags[i]

@@ -56,21 +56,21 @@ func workerStatusColor(ct chatTokens, w WorkerEntry) s.Color {
 	}
 }
 
-func workerStatusLabel(w WorkerEntry) string {
+func workerStatusLabel(t kit.Tokens, w WorkerEntry) string {
 	if isWorkerNeedsAttention(w) {
-		return "Needs you"
+		return t.L("Needs you", "待处理")
 	}
 	switch strings.ToLower(strings.TrimSpace(w.Status)) {
 	case "running":
-		return "Running"
+		return t.L("Running", "运行中")
 	case "done", "completed":
-		return "Done"
+		return t.L("Done", "已完成")
 	case "failed", "error":
-		return "Failed"
+		return t.L("Failed", "失败")
 	case "interrupted", "stopped":
-		return "Stopped"
+		return t.L("Stopped", "已停止")
 	case "":
-		return "Idle"
+		return t.L("Idle", "空闲")
 	default:
 		return w.Status
 	}
@@ -154,8 +154,8 @@ func formatCompactTokens(n int) string {
 	}
 }
 
-func formatSubagentSubtitle(w WorkerEntry, transcript *SessionState) string {
-	parts := []string{workerStatusLabel(w)}
+func formatSubagentSubtitle(t kit.Tokens, w WorkerEntry, transcript *SessionState) string {
+	parts := []string{workerStatusLabel(t, w)}
 	if transcript != nil {
 		if model := strings.TrimSpace(transcript.ModelLabel.Get()); model != "" && model != "Default" {
 			parts = append(parts, model)
@@ -193,12 +193,15 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			}
 		}
 		pillLabel := pluralCount(len(workers), "worker", "workers")
+		if t.IsZH() {
+			pillLabel = fmt.Sprintf("%d 个子代理", len(workers))
+		}
 		dotColor := ct.SuccessInk
 		if needsYou > 0 {
-			pillLabel = fmt.Sprintf("%d needs you \u00b7 %d active", needsYou, len(workers))
+			pillLabel = t.Lf("%d needs you \u00b7 %d active", "%d 待处理 \u00b7 %d 个活跃", needsYou, len(workers))
 			dotColor = ct.WarnIcon
 		} else if running > 0 {
-			pillLabel = fmt.Sprintf("%d running", running)
+			pillLabel = t.Lf("%d running", "%d 运行中", running)
 			dotColor = ct.LinkInk
 		}
 
@@ -257,7 +260,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					s.BorderWidth(0, 0, ct.BorderWidth, 0),
 					s.BorderColor(ct.HairlineSubtle),
 				).Children(func() {
-					ui.Text("Workers").Style(
+					ui.Text(t.L("Workers", "子代理")).Style(
 						ct.sansStyle(ct.CaptionSize, s.Medium),
 						s.TextColor(ct.MutedInk),
 					)
@@ -281,7 +284,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					})
 					stopAllBtn.Children(func() {
 						icons.Render(icons.Stop, 12)
-						ui.Text("Stop all").Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+						ui.Text(t.L("Stop all", "全部停止")).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 				})
 			}
@@ -331,7 +334,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 						} else {
 							ui.Spacer()
 						}
-						ui.Text(workerStatusLabel(w)).Style(
+						ui.Text(workerStatusLabel(t, w)).Style(
 							ct.sansStyle(ct.CaptionSize, s.Regular),
 							s.TextColor(workerStatusColor(ct, w)),
 							s.NoWrap(true),
@@ -343,7 +346,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 							IconSize: 12,
 							HoverBG:  ct.ActiveBG,
 							Label:    "Stop worker " + w.ID,
-							Tooltip:  "Stop",
+							Tooltip:  t.L("Stop", "停止"),
 							OnClick: func() {
 								if actions != nil {
 									actions.StopWorker(w.ID)
@@ -492,7 +495,7 @@ func RenderSubagentSheet(
 						s.BorderColor(curCT.HairlineSubtle),
 						s.NoShrink(true),
 					).Children(func() {
-						renderSheetIconButton(curCT, icons.ChevronLeft, "Main agent", "Back to main agent", func() {
+						renderSheetIconButton(curCT, icons.ChevronLeft, t.L("Main agent", "主智能体"), "Back to main agent", func() {
 							state.CloseSubagent()
 						})
 
@@ -566,7 +569,7 @@ func RenderSubagentSheet(
 												s.MinWidth(0),
 												s.SingleLine(true),
 											)
-											ui.Text(workerStatusLabel(w)).Style(
+											ui.Text(workerStatusLabel(t, w)).Style(
 												ct.sansStyle(ct.CaptionSize, s.Regular),
 												s.TextColor(ct.MutedInk),
 												s.NoWrap(true),
@@ -587,7 +590,7 @@ func RenderSubagentSheet(
 								if !ok {
 									cur = initWorker
 								}
-								sub := formatSubagentSubtitle(cur, mk.transcript)
+								sub := formatSubagentSubtitle(t, cur, mk.transcript)
 								ui.Text(sub).Style(
 									ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 									s.TextColor(ct.MutedInk),
@@ -600,14 +603,14 @@ func RenderSubagentSheet(
 						ui.Dynamic(func() {
 							ct := resolveChatTokens(t, state.FontScale.Get())
 							if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && cur.Status == "running" {
-								renderSheetIconButton(ct, icons.Stop, "Stop", "Stop subagent "+subID, func() {
+								renderSheetIconButton(ct, icons.Stop, t.L("Stop", "停止"), "Stop subagent "+subID, func() {
 									if actions != nil {
 										actions.StopWorker(subID)
 									}
 								})
 							}
 						})
-						renderSheetIconButton(initCT, icons.Close, "Close", "Close subagent sheet", func() {
+						renderSheetIconButton(initCT, icons.Close, t.L("Close", "关闭"), "Close subagent sheet", func() {
 							state.CloseSubagent()
 						})
 					})
@@ -625,9 +628,11 @@ func RenderSubagentSheet(
 						if !hasPeer && !mainNeedsYou {
 							return
 						}
-						bannerName := "Main agent"
+						bannerName := t.L("Main agent", "主智能体")
+						a11yName := "Main agent"
 						if hasPeer {
 							bannerName = peer.Name
+							a11yName = peer.Name
 						}
 						ui.Box().Style(s.Width(s.Fill), s.Padding(8, 14, 0, 14), s.NoShrink(true)).Children(func() {
 							ui.Row().Role(ui.RoleStatus).Label("Cross-agent attention banner").Style(
@@ -643,14 +648,14 @@ func RenderSubagentSheet(
 								ui.Box().Style(s.TextColor(ct.WarnIcon), s.NoShrink(true)).Children(func() {
 									icons.Render(icons.AlertTriangle, 14)
 								})
-								ui.Text(bannerName+" needs you").Style(
+								ui.Text(t.Lf("%s needs you", "%s 需要你处理", bannerName)).Style(
 									ct.sansStyle(ct.UISize, s.Medium),
 									s.TextColor(ct.WarnInk),
 									s.Grow(1),
 									s.MinWidth(0),
 									s.SingleLine(true),
 								)
-								showBtn := ui.Row().Role(ui.RoleButton).Label("Show "+bannerName).Focusable().Style(
+								showBtn := ui.Row().Role(ui.RoleButton).Label("Show "+a11yName).Focusable().Style(
 									s.Height(24),
 									s.Align(s.Center),
 									s.Padding(0, 10),
@@ -672,7 +677,7 @@ func RenderSubagentSheet(
 									}
 								})
 								showBtn.Children(func() {
-									ui.Text("Show").Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+									ui.Text(t.L("Show", "查看")).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
 								})
 							})
 						})

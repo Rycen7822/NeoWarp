@@ -135,7 +135,7 @@ func renderBotNoticeBanner(t kit.Tokens, mod *Module) {
 			)
 			kit.Button(kit.ButtonProps{
 				Tokens:  t,
-				Text:    "Dismiss",
+				Text:    t.L("Dismiss", "关闭"),
 				Label:   "Dismiss bot notice",
 				Variant: kit.ButtonGhost,
 				Compact: true,
@@ -206,7 +206,7 @@ func botsInputAttrs(t kit.Tokens, font s.Attr, bg s.Color, padY float32) []s.Att
 func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 	p := t.Palette
 	botID := mod.State.SelectedBotID.Get()
-	botName := "Bot Home"
+	botName := t.L("Bot Home", "Bot 主页")
 	paused := false
 	for _, b := range mod.State.Bots.Get() {
 		if b.ID == botID {
@@ -226,12 +226,12 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 			s.TextColor(kit.Color(p.TextMain)),
 		)
 		if paused {
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeWarning})
+			kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Paused", "已暂停"), Tone: kit.BadgeWarning})
 		}
 		ui.Spacer()
 		kit.Button(kit.ButtonProps{
 			Tokens:   t,
-			Text:     "Settings",
+			Text:     t.L("Settings", "设置"),
 			Label:    "Open bot settings",
 			Icon:     icons.Settings,
 			IconSize: 15,
@@ -273,7 +273,7 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 		s.Gap(8),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			kit.MicroLabel(t, "Needs you")
+			kit.MicroLabel(t, t.L("Needs you", "待你处理"))
 			if len(fold.Ordered) > 0 {
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
@@ -289,7 +289,7 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 					icons.Render(icons.Check, kit.IconSizeMicro)
 				})
-				ui.Text("Nothing waiting on you.").Style(
+				ui.Text(t.L("Nothing waiting on you.", "当前没有待你处理的事项。")).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -303,12 +303,14 @@ func renderNeedsYouSection(t kit.Tokens, mod *Module, botID string) {
 		}
 
 		if fold.Folds {
-			btnText := fmt.Sprintf("Show %d more", fold.Hidden)
+			btnText := t.Lf("Show %d more", "展开其余 %d 项", fold.Hidden)
+			btnLabel := fmt.Sprintf("Show %d more", fold.Hidden)
 			if expanded {
-				btnText = "Show less"
+				btnText = t.L("Show less", "收起")
+				btnLabel = "Show less"
 			}
 			linkFg := theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Raw.Background, theme.MinContrastText)
-			btn := ui.Row().Role(ui.RoleButton).Label(btnText).Focusable().Style(
+			btn := ui.Row().Role(ui.RoleButton).Label(btnLabel).Focusable().Style(
 				s.AlignSelf(s.Start),
 				s.MinHeight(28),
 				s.Align(s.Center),
@@ -347,13 +349,13 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			switch row.Kind {
 			case NeedApproval:
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: "Approval", Tone: kit.BadgeWarning})
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Approval", "审批"), Tone: kit.BadgeWarning})
 			case NeedSkillProposal:
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: "Skill proposal", Tone: kit.BadgeAccent})
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Skill proposal", "技能提案"), Tone: kit.BadgeAccent})
 			case NeedQuestion:
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: "Question", Tone: kit.BadgeNeutral})
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Question", "提问"), Tone: kit.BadgeNeutral})
 			default:
-				kit.Badge(kit.BadgeProps{Tokens: t, Text: "Item", Tone: kit.BadgeMuted})
+				kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Item", "事项"), Tone: kit.BadgeMuted})
 			}
 			ui.Text(row.Title).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -402,14 +404,14 @@ func renderNeedCard(t kit.Tokens, mod *Module, row NeedRow) {
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			if row.Approval && row.ApprovalID != "" {
-				actionButton(t, "Allow once", "Allow "+row.Key, chipPrimary, func() {
+				actionButton(t, t.L("Allow once", "允许一次"), "Allow "+row.Key, chipPrimary, func() {
 					mod.actions().ApproveNeed(row.BotID, row.ApprovalID)
 				})
-				actionButton(t, "Deny", "Deny "+row.Key, chipDanger, func() {
+				actionButton(t, t.L("Deny", "拒绝"), "Deny "+row.Key, chipDanger, func() {
 					mod.actions().DenyNeed(row.BotID, row.ApprovalID)
 				})
 			}
-			actionButton(t, "Open", "Open need "+row.Key, chipNeutral, func() {
+			actionButton(t, t.L("Open", "打开"), "Open need "+row.Key, chipNeutral, func() {
 				if row.ItemID != "" {
 					mod.State.ActiveItemID.Set(row.ItemID)
 				}
@@ -425,7 +427,7 @@ func renderSkillProposalDetail(t kit.Tokens, mod *Module, row NeedRow) {
 	expanded := mod.State.ExpandedProposals.Has(row.ProposalID)
 
 	if row.ProposalEvidence != "" {
-		ui.Text("Evidence: "+row.ProposalEvidence).Style(
+		ui.Text(t.L("Evidence: ", "依据：")+row.ProposalEvidence).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(p.TextSub)),
@@ -450,18 +452,18 @@ func renderSkillProposalDetail(t kit.Tokens, mod *Module, row NeedRow) {
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		if row.ProposalDiff != "" {
-			diffLbl := "Show diff"
+			diffLbl := t.L("Show diff", "查看 Diff")
 			if expanded {
-				diffLbl = "Hide diff"
+				diffLbl = t.L("Hide diff", "隐藏 Diff")
 			}
 			actionButton(t, diffLbl, "Toggle proposal diff "+row.ProposalID, chipNeutral, func() {
 				mod.State.ExpandedProposals.Toggle(row.ProposalID)
 			})
 		}
-		actionButton(t, "Approve", "Approve skill "+row.ProposalID, chipPrimary, func() {
+		actionButton(t, t.L("Approve", "批准"), "Approve skill "+row.ProposalID, chipPrimary, func() {
 			mod.actions().ApproveSkillProposal(row.BotID, row.ProposalID)
 		})
-		actionButton(t, "Reject", "Reject skill "+row.ProposalID, chipDanger, func() {
+		actionButton(t, t.L("Reject", "拒绝"), "Reject skill "+row.ProposalID, chipDanger, func() {
 			mod.actions().RejectSkillProposal(row.BotID, row.ProposalID)
 		})
 	})
@@ -472,12 +474,13 @@ func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 	items := filterForBot(mod.State.WorkItems.Get(), botID, func(it WorkItemView) string { return it.BotID })
 
 	groups := []struct {
-		status string
-		title  string
+		status    string
+		a11yTitle string
+		title     string
 	}{
-		{"in-progress", "In progress"},
-		{"waiting", "Waiting"},
-		{"planned", "Planned"},
+		{"in-progress", "In progress", t.L("In progress", "进行中")},
+		{"waiting", "Waiting", t.L("Waiting", "等待中")},
+		{"planned", "Planned", t.L("Planned", "已计划")},
 	}
 
 	for _, g := range groups {
@@ -490,7 +493,7 @@ func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 		if len(matched) == 0 {
 			continue
 		}
-		ui.Column().Role(ui.RoleGroup).Label(g.title + " items").Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
+		ui.Column().Role(ui.RoleGroup).Label(g.a11yTitle + " items").Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				kit.MicroLabel(t, g.title)
 				kit.Badge(kit.BadgeProps{
@@ -536,7 +539,7 @@ func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 							s.SingleLine(true),
 						)
 						if item.SnoozedUntil != "" {
-							kit.Badge(kit.BadgeProps{Tokens: t, Text: "Snoozed", Tone: kit.BadgeMuted})
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Snoozed", "已延后"), Tone: kit.BadgeMuted})
 						}
 					})
 					if idx+1 < len(matched) {
@@ -555,7 +558,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 	botsPanelHeader(t, func() {
 		kit.Button(kit.ButtonProps{
 			Tokens:   t,
-			Text:     "Back",
+			Text:     t.L("Back", "返回"),
 			Label:    "Back to bot home",
 			Icon:     icons.ChevronLeft,
 			IconSize: 15,
@@ -573,7 +576,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 			s.MinWidth(0),
 			s.SingleLine(true),
 		)
-		kit.Badge(kit.BadgeProps{Tokens: t, Text: item.Status, Tone: kit.BadgeAccent})
+		kit.Badge(kit.BadgeProps{Tokens: t, Text: localizedWorkItemStatus(t, item.Status), Tone: kit.BadgeAccent})
 	})
 
 	ui.Column().Role(ui.RoleGroup).Label("Work item detail").Style(
@@ -591,7 +594,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 				for _, lk := range item.Links {
 					chip := lk
-					actionChip(t, chip.Kind+": "+chip.Label, "Open link "+chip.Label, chipNeutral, func() {
+					actionChip(t, localizedLinkKind(t, chip.Kind)+": "+chip.Label, "Open link "+chip.Label, chipNeutral, func() {
 						mod.actions().OpenLinkChip(item.BotID, chip)
 					})
 				}
@@ -625,7 +628,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 			s.BorderWidth(sep, 0, 0, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			kit.MicroLabel(t, "Snooze")
+			kit.MicroLabel(t, t.L("Snooze", "延后提醒"))
 			for _, dur := range []string{"1h", "1d", "3d"} {
 				d := dur
 				actionChip(t, d, "Snooze "+d, chipNeutral, func() {
@@ -642,16 +645,16 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 
 	ui.Column().Role(ui.RoleGroup).Label("Up Next section").Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			kit.MicroLabel(t, "Up Next")
+			kit.MicroLabel(t, t.L("Up Next", "下一步建议"))
 			ui.Spacer()
-			actionButton(t, "Look now", "Trigger look around", chipNeutral, func() {
-				mod.State.Notice.Set("Running look-around scan...")
+			actionButton(t, t.L("Look now", "立即巡检"), "Trigger look around", chipNeutral, func() {
+				mod.State.Notice.Set(t.L("Running look-around scan...", "正在执行工作区巡检..."))
 				mod.actions().TriggerLookNow(botID)
 			})
 		})
 
 		if len(all) == 0 {
-			ui.Text("No suggestions yet. Click Look now to scan.").Style(
+			ui.Text(t.L("No suggestions yet. Click Look now to scan.", "暂无建议，点击「立即巡检」开始扫描。")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -676,10 +679,10 @@ func renderUpNextSection(t kit.Tokens, mod *Module, botID string) {
 					)
 				}
 				ui.Row().Style(s.Gap(8)).Children(func() {
-					actionButton(t, "Start", "Start suggestion "+sug.ID, chipPrimary, func() {
+					actionButton(t, t.L("Start", "开始"), "Start suggestion "+sug.ID, chipPrimary, func() {
 						mod.actions().StartUpNext(botID, sug.ID)
 					})
-					actionButton(t, "Dismiss", "Dismiss suggestion "+sug.ID, chipNeutral, func() {
+					actionButton(t, t.L("Dismiss", "忽略"), "Dismiss suggestion "+sug.ID, chipNeutral, func() {
 						mod.actions().DismissUpNext(botID, sug.ID)
 					})
 				})
@@ -696,11 +699,18 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Upcoming automations").Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
-		kit.MicroLabel(t, "Upcoming")
+		kit.MicroLabel(t, t.L("Upcoming", "定时任务"))
 		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
 			for idx, auto := range all {
 				au := auto
-				sched := strings.TrimSpace(au.Schedule + " " + au.NextRunHint)
+				nextHint := au.NextRunHint
+				if t.IsZH() {
+					nextHint = strings.ReplaceAll(nextHint, "(auto-disabled)", "（已自动禁用）")
+					if nextHint == "auto-disabled" {
+						nextHint = "已自动禁用"
+					}
+				}
+				sched := strings.TrimSpace(au.Schedule + " " + nextHint)
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.Align(s.Center),
@@ -726,9 +736,9 @@ func renderUpcomingSection(t kit.Tokens, mod *Module, botID string) {
 						}
 					})
 					if au.Paused {
-						kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeMuted})
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Paused", "已暂停"), Tone: kit.BadgeMuted})
 					}
-					actionButton(t, "Run now", "Run automation "+au.ID, chipNeutral, func() {
+					actionButton(t, t.L("Run now", "立即运行"), "Run automation "+au.ID, chipNeutral, func() {
 						mod.actions().RunAutomationNow(botID, au.ID)
 					})
 				})
@@ -860,5 +870,43 @@ func renderWorkItemNote(t kit.Tokens, mod *Module, item WorkItemView) {
 			Doc:      doc,
 			OnAction: onAction,
 		})
+	}
+}
+
+func localizedWorkItemStatus(t kit.Tokens, status string) string {
+	if !t.IsZH() {
+		return status
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "in-progress":
+		return "进行中"
+	case "waiting":
+		return "等待中"
+	case "planned":
+		return "已计划"
+	case "needs-you":
+		return "待处理"
+	case "done":
+		return "已完成"
+	default:
+		return status
+	}
+}
+
+func localizedLinkKind(t kit.Tokens, kind string) string {
+	if !t.IsZH() {
+		return kind
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "file":
+		return "文件"
+	case "diff":
+		return "Diff"
+	case "url":
+		return "链接"
+	case "pr":
+		return "PR"
+	default:
+		return kind
 	}
 }

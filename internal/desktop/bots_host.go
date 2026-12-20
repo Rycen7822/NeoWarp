@@ -272,7 +272,7 @@ func (a *shellBotActions) OpenChat(botID, chatID string) {
 }
 
 func (a *shellBotActions) OpenGroup(botID, groupID string) {
-	a.sh.OpenBotChatTab(botID, "group-"+groupID, "Group "+groupID, true)
+	a.sh.OpenBotChatTab(botID, "group-"+groupID, a.sh.st("Group ", "群组 ")+groupID, true)
 	a.BotActions.OpenGroup(botID, groupID)
 }
 

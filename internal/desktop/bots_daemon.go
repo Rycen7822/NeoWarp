@@ -243,9 +243,9 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 		})
 		mod.State.WizardOpen.Set(false)
 		mod.State.ResetWizardDraft()
-		noticeText := fmt.Sprintf("Created bot %s", created.Name)
+		noticeText := a.sh.stf("Created bot %s", "已创建 Bot %s", created.Name)
 		if isImport {
-			noticeText = fmt.Sprintf("Imported bot %s", created.Name)
+			noticeText = a.sh.stf("Imported bot %s", "已导入 Bot %s", created.Name)
 		}
 		mod.State.Notice.Set(noticeText)
 		a.sh.OpenBotHomePane(created.ID)
@@ -298,7 +298,7 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 	if strings.TrimSpace(data.BotID) == "" {
 		return
 	}
-	a.runDaemonAction("Save failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Save failed: ", "保存失败："), func(ctx context.Context, client *ipc.Client) error {
 		overrides := map[string]string{}
 		if v := strings.TrimSpace(data.CodexHome); v != "" {
 			overrides["codex"] = v
@@ -335,7 +335,7 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 			_ = pathguard.WriteFileAtomic(filepath.Join(updated.Folder, "SOUL.md"), []byte(data.SoulText), 0o600)
 		}
 		a.refreshBotsAndDetails(ctx, client, updated.ID)
-		a.setBotNotice("Saved settings for " + updated.Name)
+		a.setBotNotice(a.sh.st("Saved settings for ", "已保存设置：") + updated.Name)
 		return nil
 	})
 }
@@ -344,7 +344,7 @@ func (a *shellDaemonBotActions) ToggleBotPaused(botID string, paused bool) {
 	if strings.TrimSpace(botID) == "" {
 		return
 	}
-	a.runDaemonAction("Pause toggle failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Pause toggle failed: ", "暂停切换失败："), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
 			BotID:  botID,
 			Paused: &paused,
@@ -360,7 +360,7 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 	if strings.TrimSpace(botID) == "" {
 		return
 	}
-	a.runDaemonAction("Delete failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Delete failed: ", "删除失败："), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotDelete, rpcv1.BotDeleteParams{
 			BotID:       botID,
 			RemoveFiles: true,
@@ -410,7 +410,7 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 			mod.State.ActiveItemID.Set("")
 			mod.State.SettingsOpen.Set(false)
 			mod.State.SettingsPage.Set("root")
-			mod.State.Notice.Set("Bot deleted")
+			mod.State.Notice.Set(a.sh.st("Bot deleted", "已删除 Bot"))
 			a.sh.bumpBots()
 		})
 		return nil
@@ -429,7 +429,7 @@ func (a *shellDaemonBotActions) decideSkillProposal(botID, proposalID, method st
 	if strings.TrimSpace(proposalID) == "" {
 		return
 	}
-	a.runDaemonAction("Proposal action failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Proposal action failed: ", "提案操作失败："), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, method, rpcv1.BotSkillProposalIDParams{ProposalID: proposalID}, nil); err != nil {
 			return err
 		}
@@ -450,7 +450,7 @@ func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision 
 	if strings.TrimSpace(approvalID) == "" {
 		return
 	}
-	a.runDaemonAction("Approval action failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Approval action failed: ", "审批操作失败："), func(ctx context.Context, client *ipc.Client) error {
 		params := rpcv1.ApprovalResolveParams{
 			RequestID: approvalID,
 			Decision:  decision,
@@ -472,7 +472,7 @@ func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
 	if strings.TrimSpace(itemID) == "" {
 		return
 	}
-	a.runDaemonAction("Reply failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Reply failed: ", "回复失败："), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotItemComment, rpcv1.BotItemCommentParams{
 			ItemUID: itemID,
 			Text:    strings.TrimSpace(answer),
@@ -489,7 +489,7 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 	if strings.TrimSpace(itemID) == "" {
 		return
 	}
-	a.runDaemonAction("Snooze failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Snooze failed: ", "延后失败："), func(ctx context.Context, client *ipc.Client) error {
 		var shown rpcv1.BotItemShowResult
 		_ = client.Call(ctx, rpcv1.MethodBotItemShow, rpcv1.BotItemShowParams{ItemUID: itemID}, &shown)
 		until := time.Now().UTC().Add(parseSnoozeDuration(duration)).Format(time.RFC3339)
@@ -533,7 +533,7 @@ func (a *shellDaemonBotActions) TriggerLookNow(botID string) {
 	if cleanID == "" {
 		return
 	}
-	a.runDaemonAction("Look around failed: ", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonAction(a.sh.st("Look around failed: ", "巡检失败："), func(ctx context.Context, client *ipc.Client) error {
 		var res rpcv1.BotLookAroundRunResult
 		if err := client.Call(
 			ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{BotID: cleanID}, &res,
@@ -541,12 +541,12 @@ func (a *shellDaemonBotActions) TriggerLookNow(botID string) {
 			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, cleanID)
-		a.setBotNotice(formatLookAroundNotice(res))
+		a.setBotNotice(a.formatLookAroundNotice(res))
 		return nil
 	})
 }
 
-func formatLookAroundNotice(res rpcv1.BotLookAroundRunResult) string {
+func (a *shellDaemonBotActions) formatLookAroundNotice(res rpcv1.BotLookAroundRunResult) string {
 	status := strings.TrimSpace(res.Status)
 	detail := strings.TrimSpace(res.Summary)
 	if detail == "" {
@@ -556,9 +556,9 @@ func formatLookAroundNotice(res rpcv1.BotLookAroundRunResult) string {
 	case detail != "":
 		return detail
 	case strings.EqualFold(status, "ok"), res.Quiet, status == "":
-		return "Workspace scan complete — nothing new."
+		return a.sh.st("Workspace scan complete — nothing new.", "工作区扫描完成 — 暂无新变化。")
 	default:
-		return "Workspace scan: " + status
+		return a.sh.st("Workspace scan: ", "工作区扫描：") + status
 	}
 }
 
@@ -689,7 +689,7 @@ func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc
 		if strings.TrimSpace(p.BotID) != cleanBotID {
 			continue
 		}
-		out.needs = append(out.needs, needRowFromApproval(p, out.rec.Name))
+		out.needs = append(out.needs, a.needRowFromApproval(p, out.rec.Name))
 	}
 	for _, it := range itemListRes.Items {
 		out.itemsView = append(out.itemsView, botsui.WorkItemView{
@@ -712,7 +712,7 @@ func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc
 			BotID:         p.BotID,
 			BotName:       out.rec.Name,
 			Kind:          botsui.NeedSkillProposal,
-			Title:         "Skill proposal: " + p.SkillName,
+			Title:         a.sh.st("Skill proposal: ", "技能提案：") + p.SkillName,
 			Detail:        p.Summary,
 			ProposalID:    p.ID,
 			ProposalSkill: p.SkillName,
@@ -743,14 +743,14 @@ func needRowFromItem(it rpcv1.BotItem, botName string) botsui.NeedRow {
 	}
 }
 
-func needRowFromApproval(p rpcv1.PendingApproval, botName string) botsui.NeedRow {
+func (a *shellDaemonBotActions) needRowFromApproval(p rpcv1.PendingApproval, botName string) botsui.NeedRow {
 	return botsui.NeedRow{
 		Key:         "appr:" + p.RequestID,
 		BotID:       p.BotID,
 		BotName:     botName,
 		Kind:        botsui.NeedApproval,
 		Approval:    true,
-		Title:       firstNonEmptyString(p.Preview.Summary, p.Action, "Approval required"),
+		Title:       firstNonEmptyString(p.Preview.Summary, p.Action, a.sh.st("Approval required", "需要审批")),
 		Detail:      strings.TrimSpace(p.Reason),
 		CommandChip: strings.TrimSpace(p.Preview.CommandPreview),
 		ApprovalID:  p.RequestID,
@@ -792,7 +792,7 @@ func (a *shellDaemonBotActions) refreshChiefOfStaffWithClient(ctx context.Contex
 
 	var digest botsui.ChiefOfStaffDigest
 	for _, p := range pendingApprovals {
-		digest.Needs = append(digest.Needs, needRowFromApproval(p, botNames[p.BotID]))
+		digest.Needs = append(digest.Needs, a.needRowFromApproval(p, botNames[p.BotID]))
 	}
 	for _, it := range itemListRes.Items {
 		name := botNames[it.BotID]

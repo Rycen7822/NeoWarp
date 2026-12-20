@@ -123,7 +123,7 @@ func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcrip
 				if werr == nil || !c.active.Load() || c.sh == nil || c.sess == nil {
 					return
 				}
-				msg := "Transcript unavailable: " + werr.Error()
+				msg := c.sh.st("Transcript unavailable: ", "记录不可用：") + werr.Error()
 				c.sh.postChatUI(c.sess, func() {
 					if c.active.Load() {
 						c.sess.Notice.Set(msg)
@@ -292,7 +292,7 @@ func (c *paneTermBackController) Send(ctx context.Context, text string) bool {
 			c.sess.Busy.Set(false)
 			c.sess.ActivityLine.Set("")
 			if err != nil && ctrlCtx.Err() == nil {
-				c.sess.Notice.Set("PTY send failed: " + err.Error())
+				c.sess.Notice.Set(c.sh.st("PTY send failed: ", "终端发送失败：") + err.Error())
 			}
 		})
 	}()

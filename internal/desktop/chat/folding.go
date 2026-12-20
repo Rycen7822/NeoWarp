@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -292,6 +293,105 @@ func pluralCount(n int, singular, plural string) string {
 		return "1 " + singular
 	}
 	return fmt.Sprintf("%d %s", n, plural)
+}
+
+func localizedToolVerb(t kit.Tokens, name string, status ToolStatus) string {
+	v := ToolVerb(name, status)
+	if !t.IsZH() {
+		return v
+	}
+	switch v {
+	case "Reading":
+		return "正在读取"
+	case "Read":
+		return "已读取"
+	case "Editing":
+		return "正在编辑"
+	case "Edited":
+		return "已编辑"
+	case "Searching":
+		return "正在搜索"
+	case "Searched":
+		return "已搜索"
+	case "Fetching":
+		return "正在获取"
+	case "Fetched":
+		return "已获取"
+	case "Running":
+		return "正在运行"
+	case "Ran":
+		return "已运行"
+	case "Thinking":
+		return "正在思考"
+	case "Thought":
+		return "已思考"
+	default:
+		return v
+	}
+}
+
+func localizedSummarizeToolRun(t kit.Tokens, blocks []ToolBlock) string {
+	if !t.IsZH() {
+		return SummarizeToolRun(blocks)
+	}
+	if len(blocks) == 0 {
+		return ""
+	}
+	var reads, edits, searches, runs, thoughts, fetches, other int
+	live := false
+	for _, b := range blocks {
+		if b.Status == ToolStatusRunning {
+			live = true
+		}
+		if isReasoningBlock(b) {
+			thoughts++
+			continue
+		}
+		switch ToolVerb(b.Name, ToolStatusDone) {
+		case "Read":
+			reads++
+		case "Edited":
+			edits++
+		case "Searched":
+			searches++
+		case "Fetched":
+			fetches++
+		case "Ran":
+			runs++
+		default:
+			other++
+		}
+	}
+	var parts []string
+	if thoughts > 0 {
+		parts = append(parts, fmt.Sprintf("%d 次思考", thoughts))
+	}
+	if reads > 0 {
+		parts = append(parts, fmt.Sprintf("读取 %d 个文件", reads))
+	}
+	if searches > 0 {
+		parts = append(parts, fmt.Sprintf("搜索 %d 次", searches))
+	}
+	if fetches > 0 {
+		parts = append(parts, fmt.Sprintf("获取 %d 个页面", fetches))
+	}
+	if edits > 0 {
+		parts = append(parts, fmt.Sprintf("编辑 %d 个文件", edits))
+	}
+	if runs > 0 {
+		parts = append(parts, fmt.Sprintf("运行 %d 条命令", runs))
+	}
+	if other > 0 {
+		parts = append(parts, fmt.Sprintf("%d 次工具调用", other))
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("%d 次工具调用", len(blocks))
+	}
+	prefix := ""
+	if live {
+		prefix = "处理中："
+	}
+	return prefix + strings.Join(parts, " \u00b7 ")
 }
 
 func isActivityRow(row *MessageRow) bool {

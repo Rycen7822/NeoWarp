@@ -739,7 +739,7 @@ func Panel(props PanelProps) ui.Element {
 
 	title := props.Title
 	if title == "" {
-		title = "Preview"
+		title = t.L("Preview", "预览")
 	}
 	pathMax := props.PathMaxRunes
 	if pathMax <= 0 {
@@ -841,7 +841,7 @@ func Panel(props PanelProps) ui.Element {
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeText }, func() {
-					renderIconAction(t, 15, "Zoom out", icons.Minus, false, func() {
+					renderIconAction(t, 15, "Zoom out", t.L("Zoom out", "缩小"), icons.Minus, false, func() {
 						st.ZoomOut()
 					})
 					ui.Dynamic(func() {
@@ -855,7 +855,7 @@ func Panel(props PanelProps) ui.Element {
 								Focusable().
 								Role(ui.RoleButton).
 								Label("Reset zoom").
-								Tooltip("Reset zoom to 100%").
+								Tooltip(t.L("Reset zoom to 100%", "重置缩放为 100%")).
 								Style(
 									s.Height(kit.ControlHeightCompact),
 									s.Padding(0, 8),
@@ -880,7 +880,7 @@ func Panel(props PanelProps) ui.Element {
 							return struct{}{}
 						})
 					})
-					renderIconAction(t, 15, "Zoom in", icons.Plus, false, func() {
+					renderIconAction(t, 15, "Zoom in", t.L("Zoom in", "放大"), icons.Plus, false, func() {
 						st.ZoomIn()
 					})
 					ui.Box().Style(
@@ -893,7 +893,7 @@ func Panel(props PanelProps) ui.Element {
 					ui.Dynamic(func() {
 						wrapped := st.wrapSig.Get()
 						ui.Untrack(func() struct{} {
-							renderIconAction(t, kit.IconSizeControl, "Toggle word wrap", icons.WordWrap, wrapped, func() {
+							renderIconAction(t, kit.IconSizeControl, "Toggle word wrap", t.L("Toggle word wrap", "切换自动换行"), icons.WordWrap, wrapped, func() {
 								st.ToggleWordWrap()
 							})
 							return struct{}{}
@@ -904,12 +904,12 @@ func Panel(props PanelProps) ui.Element {
 				ui.Show(func() bool { return st.modeSig.Get() == ModeImage }, func() {
 					kit.Badge(kit.BadgeProps{
 						Tokens:   t,
-						TextFunc: func() string { return st.metaSig.Get() },
+						TextFunc: func() string { return localizedPreviewMeta(t, st.metaSig.Get()) },
 						Tone:     kit.BadgeMuted,
 						Tabular:  true,
 						Label:    "Image metadata",
 					})
-					renderIconAction(t, kit.IconSizeControl, "Open externally", icons.ExternalLink, false, func() {
+					renderIconAction(t, kit.IconSizeControl, "Open externally", t.L("Open externally", "在外部应用中打开"), icons.ExternalLink, false, func() {
 						st.mu.Lock()
 						link := st.currentLink
 						st.mu.Unlock()
@@ -919,7 +919,7 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
-				renderIconAction(t, kit.IconSizeControl, "Copy path", icons.Copy, false, func() {
+				renderIconAction(t, kit.IconSizeControl, "Copy path", t.L("Copy path", "复制路径"), icons.Copy, false, func() {
 					_, _ = st.CopyPath()
 				})
 				kit.CloseButton(t, "Close preview", kit.IconButtonStandard, func() {
@@ -954,11 +954,11 @@ func Panel(props PanelProps) ui.Element {
 						).Children(func() {
 							kit.Badge(kit.BadgeProps{
 								Tokens:  t,
-								Text:    "Read-only · Truncated",
+								Text:    t.L("Read-only · Truncated", "只读 · 已截断"),
 								Tone:    kit.BadgeWarning,
 								Tabular: true,
 							})
-							ui.Text(func() string { return st.metaSig.Get() }).Style(
+							ui.Text(func() string { return localizedPreviewMeta(t, st.metaSig.Get()) }).Style(
 								kit.MonoMicroAttrs(t, "0"),
 								s.TextColor(kit.Color(p.TextSub)),
 								s.SingleLine(true),
@@ -990,14 +990,14 @@ func Panel(props PanelProps) ui.Element {
 
 				case ModeLoading:
 					ui.Show(showLoading, func() {
-						renderCenteredEmptyState(t, "Preview loading", icons.History, "Loading preview...", "")
+						renderCenteredEmptyState(t, "Preview loading", icons.History, t.L("Loading preview...", "正在加载预览..."), "")
 					})
 
 				case ModeError:
 					renderErrorCard(t, st.errSig.Get())
 
 				default:
-					renderCenteredEmptyState(t, "Preview empty", icons.FileCode, "No file open", "Select a file to preview")
+					renderCenteredEmptyState(t, "Preview empty", icons.FileCode, t.L("No file open", "未打开文件"), t.L("Select a file to preview", "选择一个文件以预览"))
 				}
 			})
 		})
@@ -1049,12 +1049,12 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 	r := t.Ruler
 	errFg := theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 
-	title := "Unable to preview file"
+	title := t.L("Unable to preview file", "无法预览文件")
 	detail := ""
 	filePath := ""
 	if pErr != nil {
 		if pErr.Title != "" {
-			title = pErr.Title
+			title = localizedPreviewErrorTitle(t, pErr.Code, pErr.Title)
 		}
 		detail = pErr.Detail
 		filePath = pErr.Path
@@ -1110,7 +1110,7 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 	})
 }
 
-func renderIconAction(t kit.Tokens, glyphSize float32, label, iconName string, active bool, onClick func()) {
+func renderIconAction(t kit.Tokens, glyphSize float32, label, tooltip, iconName string, active bool, onClick func()) {
 	fg := t.Palette.TextSub
 	if active {
 		fg = t.Palette.TextMain
@@ -1118,7 +1118,7 @@ func renderIconAction(t kit.Tokens, glyphSize float32, label, iconName string, a
 	kit.IconButton(kit.IconButtonProps{
 		Tokens:     t,
 		Label:      label,
-		Tooltip:    label,
+		Tooltip:    tooltip,
 		Active:     active,
 		Size:       kit.IconButtonStandard,
 		Foreground: fg,
@@ -1129,6 +1129,41 @@ func renderIconAction(t kit.Tokens, glyphSize float32, label, iconName string, a
 		s.Hover(s.TextColor(kit.Color(t.Palette.TextMain))),
 		kit.FocusRing(t),
 	)
+}
+
+func localizedPreviewMeta(t kit.Tokens, raw string) string {
+	if !t.IsZH() {
+		return raw
+	}
+	if raw == "Loading..." {
+		return "加载中..."
+	}
+	if rest, ok := strings.CutPrefix(raw, "Showing "); ok {
+		return "显示 " + strings.Replace(rest, " of ", " / 共 ", 1)
+	}
+	return raw
+}
+
+func localizedPreviewErrorTitle(t kit.Tokens, code, fallback string) string {
+	if !t.IsZH() {
+		return fallback
+	}
+	switch code {
+	case "image_dimensions_exceeded":
+		return "图片尺寸超出预览上限"
+	case "image_memory_limit":
+		return "图片解码内存超出预算"
+	case "image_file_too_large":
+		return "图片文件超出大小上限"
+	case "corrupt_image":
+		return "图片已损坏或格式不受支持"
+	case "binary_file":
+		return "二进制文件无法以文本预览"
+	case "read_error":
+		return "打开预览失败"
+	default:
+		return fallback
+	}
 }
 
 func clampZoom(scale float32) float32 {

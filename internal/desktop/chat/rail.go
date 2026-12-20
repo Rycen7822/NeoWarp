@@ -519,7 +519,7 @@ func renderMessageRail(
 								rct.tabularSansStyle(rct.MicroSize, s.Medium),
 								s.TextColor(ct.HintInk),
 							)
-							if ts := findEntryTimestamp(state, ent); ts != "" {
+							if ts := findEntryTimestamp(t, state, ent); ts != "" {
 								ui.Text(ts).Style(
 									rct.tabularSansStyle(rct.MicroSize, s.Regular),
 									s.TextColor(ct.HintInk),
@@ -574,7 +574,7 @@ func renderMessageRail(
 						s.BorderWidth(0, 0, ct.BorderWidth, 0),
 						s.BorderColor(ct.HairlineSubtle),
 					).Children(func() {
-						in := ui.TextInput(searchQuery).Placeholder("Jump to message...")
+						in := ui.TextInput(searchQuery).Placeholder(t.L("Jump to message...", "跳转到消息..."))
 						in.Label("Filter rail messages").FocusRing(false).Style(
 							s.Dynamic(func() s.Attr {
 								rct := resolveChatTokens(t, state.FontScale.Get())
@@ -682,7 +682,7 @@ func renderMessageRail(
 											s.SingleLine(true),
 										)
 									}
-									if ts := findEntryTimestamp(state, ent); ts != "" {
+									if ts := findEntryTimestamp(t, state, ent); ts != "" {
 										ui.Text(ts).Style(
 											rct.tabularSansStyle(rct.MicroSize, s.Regular),
 											s.TextColor(ct.HintInk),
@@ -772,7 +772,7 @@ func findReplyExcerpt(state *SessionState, entry OutlineEntry) string {
 	return ""
 }
 
-func findEntryTimestamp(state *SessionState, entry OutlineEntry) string {
+func findEntryTimestamp(t kit.Tokens, state *SessionState, entry OutlineEntry) string {
 	if state == nil || entry.MessageID == "" {
 		return ""
 	}
@@ -784,6 +784,9 @@ func findEntryTimestamp(state *SessionState, entry OutlineEntry) string {
 	ts := row.CreatedAt
 	if ts.Year() == now.Year() && ts.YearDay() == now.YearDay() {
 		return ts.Format("15:04")
+	}
+	if t.IsZH() {
+		return ts.Format("1月2日")
 	}
 	return ts.Format("Jan 2")
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -743,6 +744,56 @@ func TestProjectActiveIndicatorSnapsOnKeyboardSyncAndGlidesOnPointer(t *testing.
 	tt.Advance(240 * time.Millisecond)
 	if tt.Animating() {
 		t.Fatal("expected sidebar active indicator glide to settle")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestProjectsContextMenuAndEmptyStateZhCN(t *testing.T) {
+	zhToks := testTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	st := NewState()
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Projects: []rpcv1.Project{{
+			ID:          "p-1",
+			DisplayName: "NeoWarp",
+			Kind:        coreprojects.ProjectKindGit,
+		}},
+		Workspaces: []rpcv1.Workspace{{
+			ID: "ws-1", ProjectID: "p-1", DisplayName: "main", Branch: "main",
+		}},
+	})
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(360), s.Height(640)).Children(func() {
+			Panel(Props{Tokens: zhToks, State: st})
+		})
+	}, 360, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.RightClick("Project NeoWarp"); err != nil {
+		t.Fatalf("right-click Project NeoWarp: %v", err)
+	}
+	tt.Frame()
+
+	for _, want := range []string{
+		"新建工作区...",
+		"绑定其他环境...",
+		"徽标颜色",
+		"图标样式",
+		"扫描 Git 工作树",
+		"隐藏项目",
+		"移除项目",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("zh-CN project context menu missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, forbidden := range []string{"New workspace...", "Bind another environment...", "Remove project"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("zh-CN project context menu leaked English %q; texts=%v", forbidden, tt.Texts())
+		}
 	}
 	assertReactiveClean(t, tt)
 }

@@ -165,11 +165,12 @@ func dlgRefreshEnvironments(props Props, onDone func(error)) {
 }
 
 type remoteBrowserProps struct {
-	Tokens     kit.Tokens
-	EnvID      *ui.Signal[string]
-	BrowseDir  func(envID, dirPath string, cb func(rpcv1.EnvBrowseDirResult, error))
-	ButtonText string
-	OnSelect   func(selectedPath string)
+	Tokens      kit.Tokens
+	EnvID       *ui.Signal[string]
+	BrowseDir   func(envID, dirPath string, cb func(rpcv1.EnvBrowseDirResult, error))
+	ButtonText  string
+	ButtonLabel string
+	OnSelect    func(selectedPath string)
 }
 
 type dirCrumb struct {
@@ -202,7 +203,11 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 	p := t.Palette
 	btnText := strings.TrimSpace(props.ButtonText)
 	if btnText == "" {
-		btnText = "Select this folder"
+		btnText = t.L("Select this folder", "选择此文件夹")
+	}
+	btnLabel := strings.TrimSpace(props.ButtonLabel)
+	if btnLabel == "" {
+		btnLabel = btnText
 	}
 
 	pathInput := ui.NewSignal("~").OwnedWrite()
@@ -221,7 +226,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 			return
 		}
 		if props.BrowseDir == nil {
-			errText.Set("Remote directory browsing is unavailable.")
+			errText.Set(t.L("Remote directory browsing is unavailable.", "远程目录浏览暂不可用。"))
 			return
 		}
 		gen := reqGen.Add(1)
@@ -266,7 +271,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 		dlgCardAttrs(t, s.Padding(10, 12), s.Gap(8))...,
 	).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			kit.MicroLabel(t, "Remote path")
+			kit.MicroLabel(t, t.L("Remote path", "远程路径"))
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				in := ui.TextInput(pathInput).Placeholder("/home/user/projects")
 				in.Label("Remote directory path")
@@ -279,10 +284,10 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 					return false
 				})
 				in.AutoFocus()
-				dlgChip(t, "Go", "Open remote directory path", dlgChipNeutral, func() {
+				dlgChip(t, t.L("Go", "前往"), "Open remote directory path", dlgChipNeutral, func() {
 					loadDir(props.EnvID.Peek(), strings.TrimSpace(pathInput.Peek()))
 				})
-				dlgChip(t, "Up", "Go to parent directory", dlgChipNeutral, func() {
+				dlgChip(t, t.L("Up", "上一级"), "Go to parent directory", dlgChipNeutral, func() {
 					if par := strings.TrimSpace(parentPath.Peek()); par != "" {
 						loadDir(props.EnvID.Peek(), par)
 					}
@@ -353,8 +358,9 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {
 				if isLoading {
-					ui.Text("Loading directories...").Style(
-						kit.MonoMicroAttrs(t, "Loading directories..."),
+					loadingText := t.L("Loading directories...", "正在加载目录...")
+					ui.Text(loadingText).Style(
+						kit.MonoMicroAttrs(t, loadingText),
 						s.TextColor(kit.Color(p.TextSub)),
 						s.Padding(6),
 					)
@@ -366,7 +372,7 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 					})
 				}
 				if len(dirs) == 0 {
-					ui.Text("No subdirectories").Style(
+					ui.Text(t.L("No subdirectories", "没有子目录")).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextSub)),
@@ -405,13 +411,13 @@ func renderRemoteDirBrowser(t kit.Tokens, props remoteBrowserProps) {
 					s.MinWidth(0),
 					s.SingleLine(true),
 				)
-				dlgChip(t, btnText, btnText, dlgChipPrimary, func() {
+				dlgChip(t, btnText, btnLabel, dlgChipPrimary, func() {
 					chosen := strings.TrimSpace(currentPath.Peek())
 					if chosen == "" {
 						chosen = strings.TrimSpace(pathInput.Peek())
 					}
 					if chosen == "" {
-						errText.Set("Enter or select a remote directory first.")
+						errText.Set(t.L("Enter or select a remote directory first.", "请先输入或选择一个远程目录。"))
 						return
 					}
 					if props.OnSelect != nil {

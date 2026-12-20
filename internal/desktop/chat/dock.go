@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
@@ -171,21 +170,6 @@ func ComputeDockFit(in DockFitInput) DockFitResult {
 	return res
 }
 
-func isZhChatLocale(state *SessionState) bool {
-	if state == nil {
-		return false
-	}
-	check := func(v string) bool {
-		for _, r := range v {
-			if unicode.Is(unicode.Han, r) {
-				return true
-			}
-		}
-		return false
-	}
-	return check(state.Title.Peek()) || check(state.BotHomeName.Peek())
-}
-
 func dockChatTokensPeek(t kit.Tokens, state *SessionState) chatTokens {
 	scale := DefaultFontScale
 	if state != nil && state.FontScale != nil {
@@ -263,7 +247,10 @@ func RenderDock(
 
 func isNoticeError(msg string) bool {
 	low := strings.ToLower(msg)
-	for _, needle := range []string{"fail", "error", "unavailable", "cannot", "denied", "invalid", "timeout"} {
+	for _, needle := range []string{
+		"fail", "error", "unavailable", "cannot", "denied", "invalid", "timeout",
+		"失败", "错误", "不可用", "无法", "拒绝", "无效", "超时",
+	} {
 		if strings.Contains(low, needle) {
 			return true
 		}
@@ -397,7 +384,7 @@ func renderNoticeBanner(t kit.Tokens, state *SessionState) {
 				s.Grow(1),
 				s.MinWidth(0),
 			)
-			dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Dismiss notice", "Dismiss", func() {
+			dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Dismiss notice", t.L("Dismiss", "关闭"), func() {
 				state.Notice.Set("")
 			})
 		})
@@ -424,10 +411,10 @@ func renderUsageLimitDock(t kit.Tokens, state *SessionState, actions ChatActions
 					iconName = icons.AlertTriangle
 					iconColor = ct.WarnIcon
 					if title == "" {
-						title = "Usage limit reached"
+						title = t.L("Usage limit reached", "额度已达上限")
 					}
 				} else if title == "" {
-					title = "Turn interrupted"
+					title = t.L("Turn interrupted", "本轮对话已中断")
 				}
 				ui.Row().Role(ui.RoleStatus).Label("Usage limit or interrupted dock").Style(
 					s.Width(s.Fill),
@@ -458,14 +445,14 @@ func renderUsageLimitDock(t kit.Tokens, state *SessionState, actions ChatActions
 						}
 					})
 					if u.CanContinue {
-						dockCompactButton(ct, "Continue", "Continue interrupted chat", true, func() {
+						dockCompactButton(ct, t.L("Continue", "继续"), "Continue interrupted chat", true, func() {
 							if actions != nil {
 								actions.ContinueInterrupted()
 							}
 						})
 					}
 					if u.CanSwitchAgent {
-						dockCompactButton(ct, "Switch agent", "Switch agent", false, func() {
+						dockCompactButton(ct, t.L("Switch agent", "切换智能体"), "Switch agent", false, func() {
 							if actions != nil {
 								actions.SwitchAgent()
 							}
@@ -602,7 +589,7 @@ func renderTrayGoalSection(ct chatTokens, state *SessionState, actions ChatActio
 		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Info, 13)
 		})
-		ui.Text("Goal").Style(ct.sansStyle(ct.CaptionSize, s.Semibold), s.TextColor(ct.MutedInk), s.NoWrap(true))
+		ui.Text(ct.Tokens.L("Goal", "目标")).Style(ct.sansStyle(ct.CaptionSize, s.Semibold), s.TextColor(ct.MutedInk), s.NoWrap(true))
 		ui.Text(goal).Style(
 			ct.sansStyle(ct.UISize, s.Regular),
 			s.TextColor(ct.BodyInk),
@@ -610,7 +597,7 @@ func renderTrayGoalSection(ct chatTokens, state *SessionState, actions ChatActio
 			s.MinWidth(0),
 			s.SingleLine(true),
 		)
-		dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Clear thread goal", "Clear goal", func() {
+		dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Clear thread goal", ct.Tokens.L("Clear goal", "清除目标"), func() {
 			clearThreadGoal(state, actions)
 		})
 	})
@@ -636,7 +623,7 @@ func renderTrayPlanSection(ct chatTokens, planOpen *ui.Signal[bool], steps []Pla
 		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.ListChecks, 14)
 		})
-		ui.Text("Tasks").Style(ct.sansStyle(ct.UISize, s.Medium), s.TextColor(ct.StrongInk), s.NoWrap(true))
+		ui.Text(ct.Tokens.L("Tasks", "任务")).Style(ct.sansStyle(ct.UISize, s.Medium), s.TextColor(ct.StrongInk), s.NoWrap(true))
 		ui.Spacer()
 		ui.Text(fmt.Sprintf("%d/%d", doneCount, len(steps))).Style(
 			ct.tabularSansStyle(ct.CaptionSize, s.Regular),
@@ -710,9 +697,9 @@ func renderTrayQueueSection(
 ) {
 	collapsed := queueFitCollapsed.Get() || queueFolded.Get()
 	ui.Column().Role(ui.RoleRegion).Label("Queued messages").Style(s.Width(s.Fill)).Children(func() {
-		headerTitle := "Queued"
+		headerTitle := ct.Tokens.L("Queued", "待发送队列")
 		if len(items) > 1 {
-			headerTitle = fmt.Sprintf("%d queued", len(items))
+			headerTitle = ct.Tokens.Lf("%d queued", "%d 条待发送", len(items))
 		}
 		ui.Row().Style(
 			s.Width(s.Fill),
@@ -750,9 +737,9 @@ func renderTrayQueueSection(
 			if pause.Paused {
 				reason := strings.TrimSpace(pause.Reason)
 				if reason == "" {
-					reason = "paused"
+					reason = ct.Tokens.L("paused", "已暂停")
 				}
-				ui.Text("Paused: "+reason).Style(
+				ui.Text(ct.Tokens.L("Paused: ", "已暂停：")+reason).Style(
 					ct.sansStyle(ct.CaptionSize, s.Medium),
 					s.TextColor(ct.WarnInk),
 					s.SingleLine(true),
@@ -762,7 +749,7 @@ func renderTrayQueueSection(
 			}
 			ui.Spacer()
 			if pause.Paused {
-				dockGhostAction(ct, "Resume", "Resume queue", func() {
+				dockGhostAction(ct, ct.Tokens.L("Resume", "继续"), "Resume queue", func() {
 					state.QueuePause.Set(QueuePauseState{})
 					if actions != nil {
 						actions.ResumeQueue()
@@ -770,14 +757,14 @@ func renderTrayQueueSection(
 				})
 			}
 			if len(items) > 1 {
-				dockGhostAction(ct, "Send all", "Send all queued messages", func() {
+				dockGhostAction(ct, ct.Tokens.L("Send all", "全部发送"), "Send all queued messages", func() {
 					if actions != nil {
 						actions.SendAllQueued()
 					}
 				})
 			}
 			if len(items) > 0 {
-				dockGhostAction(ct, "Clear all", "Clear all queued", func() {
+				dockGhostAction(ct, ct.Tokens.L("Clear all", "清空全部"), "Clear all queued", func() {
 					prev := slices.Clone(state.Queue.Peek())
 					state.Queue.Set(nil)
 					if actions != nil {
@@ -819,11 +806,11 @@ func renderTrayQueueSection(
 							s.Radius(ComposerInnerRadius),
 						)
 						ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Gap(4)).Children(func() {
-							dockCompactButton(ct, "Cancel", "Cancel queued edit", false, func() {
+							dockCompactButton(ct, ct.Tokens.L("Cancel", "取消"), "Cancel queued edit", false, func() {
 								editingID.Set("")
 								editBuf.Set("")
 							})
-							dockCompactButton(ct, "Save", "Save queued edit", true, func() {
+							dockCompactButton(ct, ct.Tokens.L("Save", "保存"), "Save queued edit", true, func() {
 								txt := editBuf.Peek()
 								editingID.Set("")
 								updateQueuedItem(state, item.ID, txt)
@@ -885,7 +872,7 @@ func renderQueuedMessageRow(
 			kit.HoverOpacityMotion(),
 		).Children(func() {
 			if idx > 0 {
-				dockIconButton(ct, icons.ChevronUp, 13, 24, ChatRadiusSM, "Move queued up "+item.ID, "Move up", func() {
+				dockIconButton(ct, icons.ChevronUp, 13, 24, ChatRadiusSM, "Move queued up "+item.ID, ct.Tokens.L("Move up", "上移"), func() {
 					moveQueuedItem(state, item.ID, -1)
 					if actions != nil {
 						actions.MoveQueued(item.ID, -1)
@@ -893,29 +880,31 @@ func renderQueuedMessageRow(
 				})
 			}
 			if idx+1 < total {
-				dockIconButton(ct, icons.ChevronDown, 13, 24, ChatRadiusSM, "Move queued down "+item.ID, "Move down", func() {
+				dockIconButton(ct, icons.ChevronDown, 13, 24, ChatRadiusSM, "Move queued down "+item.ID, ct.Tokens.L("Move down", "下移"), func() {
 					moveQueuedItem(state, item.ID, 1)
 					if actions != nil {
 						actions.MoveQueued(item.ID, 1)
 					}
 				})
 			}
-			dockIconButton(ct, icons.Pencil, 13, 24, ChatRadiusSM, "Edit queued "+item.ID, "Edit", func() {
+			dockIconButton(ct, icons.Pencil, 13, 24, ChatRadiusSM, "Edit queued "+item.ID, ct.Tokens.L("Edit", "编辑"), func() {
 				editBuf.Set(item.Text)
 				editingID.Set(item.ID)
 			})
-			dockIconButton(ct, icons.Trash, 13, 24, ChatRadiusSM, "Remove queued "+item.ID, "Delete", func() {
+			dockIconButton(ct, icons.Trash, 13, 24, ChatRadiusSM, "Remove queued "+item.ID, ct.Tokens.L("Delete", "删除"), func() {
 				removeQueuedItem(state, item.ID)
 				if actions != nil {
 					actions.RemoveQueued(item.ID)
 				}
 			})
 		})
-		actionText := "Send"
+		actionA11y := "Send"
+		actionText := ct.Tokens.L("Send", "发送")
 		if busy {
-			actionText = "Steer"
+			actionA11y = "Steer"
+			actionText = ct.Tokens.L("Steer", "插队")
 		}
-		dockCompactButton(ct, actionText, actionText+" queued "+item.ID, false, func() {
+		dockCompactButton(ct, actionText, actionA11y+" queued "+item.ID, false, func() {
 			removeQueuedItem(state, item.ID)
 			if actions != nil {
 				actions.RemoveQueued(item.ID)
@@ -980,11 +969,7 @@ func renderComposerCard(
 	fitSig ui.Reader[DockFitResult],
 ) {
 	ct := dockChatTokensPeek(t, state)
-	zh := isZhChatLocale(state)
-	placeholder := "Ask anything, @ to mention files, / for commands"
-	if zh {
-		placeholder = "输入任何问题，@ 引用文件，/ 调用命令"
-	}
+	placeholder := t.L("Ask anything, @ to mention files, / for commands", "输入任何问题，@ 引用文件，/ 调用命令")
 
 	composerBox := ui.Column().Role(ui.RoleGroup).Label("Chat composer").Style(
 		s.Width(s.Fill),
@@ -1178,9 +1163,9 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 		available := !target.Linked || state.HasRow(target.MessageID)
 		who := target.AgentLabel
 		if target.Author == RoleUser {
-			who = "your message"
+			who = t.L("your message", "你的消息")
 		} else if who == "" {
-			who = "Agent"
+			who = t.L("Agent", "智能体")
 		}
 		snippet := firstSnippetLines(target.Excerpt, 1)
 
@@ -1197,7 +1182,7 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 			})
 			ui.Spans([]ui.Span{
 				{
-					Text:  "Replying to ",
+					Text:  t.L("Replying to ", "正在回复 "),
 					Style: s.Of(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk)),
 				},
 				{
@@ -1207,7 +1192,7 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 			}).Style(s.NoWrap(true), s.NoShrink(true))
 			excerptText := snippet
 			if !available {
-				excerptText = "Message unavailable"
+				excerptText = t.L("Message unavailable", "消息不可用")
 				if snippet != "" {
 					excerptText += " \u2014 " + snippet
 				}
@@ -1220,11 +1205,11 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 				s.SingleLine(true),
 			)
 			if available && target.Linked {
-				dockIconButton(ct, icons.ArrowUpRight, 12, 24, ChatRadiusSM, "Jump to replied message", "Jump to message", func() {
+				dockIconButton(ct, icons.ArrowUpRight, 12, 24, ChatRadiusSM, "Jump to replied message", t.L("Jump to message", "跳转到消息"), func() {
 					state.RevealRow(target.MessageID)
 				})
 			}
-			dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Cancel reply", "Cancel reply", func() {
+			dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Cancel reply", t.L("Cancel reply", "取消回复"), func() {
 				state.ClearReplyTarget()
 			})
 		})
@@ -1270,7 +1255,7 @@ func renderSelectionQuoteChip(t kit.Tokens, state *SessionState) {
 				s.MinWidth(0),
 				s.SingleLine(true),
 			)
-			dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Remove quote", "Remove quote", func() {
+			dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Remove quote", t.L("Remove quote", "移除引用"), func() {
 				state.ClearSelectionQuote()
 			})
 		})
@@ -1319,7 +1304,7 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 }
 
 func renderAttachmentCloseBadge(ct chatTokens, state *SessionState, att Attachment) {
-	rm := ui.Box().Role(ui.RoleButton).Label("Remove attachment "+att.ID).Tooltip("Remove").KeepFocus().Style(
+	rm := ui.Box().Role(ui.RoleButton).Label("Remove attachment "+att.ID).Tooltip(ct.Tokens.L("Remove", "移除")).KeepFocus().Style(
 		s.Position(s.Absolute),
 		s.Top(-4),
 		s.Right(-4),
@@ -1411,7 +1396,7 @@ func renderImageAttachmentTile(
 func renderFileAttachmentCard(ct chatTokens, state *SessionState, att Attachment) {
 	ext := strings.TrimPrefix(strings.ToUpper(filepath.Ext(att.Name)), ".")
 	if ext == "" {
-		ext = "FILE"
+		ext = ct.Tokens.L("FILE", "文件")
 	}
 	ui.Box().Style(
 		s.Width(160),
@@ -1482,35 +1467,35 @@ func permissionModeIcon(mode PermissionMode) string {
 	}
 }
 
-func permissionModeTitle(mode PermissionMode) string {
+func permissionModeTitle(t kit.Tokens, mode PermissionMode) string {
 	switch mode {
 	case PermissionAsk:
-		return "Ask before running"
+		return t.L("Ask before running", "运行前询问")
 	case PermissionAcceptEdits:
-		return "Accept edits"
+		return t.L("Accept edits", "自动接受编辑")
 	case PermissionAuto:
-		return "Auto-approve"
+		return t.L("Auto-approve", "自动批准")
 	case PermissionFullAccess:
-		return "Full access"
+		return t.L("Full access", "完全权限")
 	case PermissionOwn:
-		return "Own workspace"
+		return t.L("Own workspace", "仅限当前工作区")
 	default:
 		return PermissionLabel(mode)
 	}
 }
 
-func permissionModeDescription(mode PermissionMode) string {
+func permissionModeDescription(t kit.Tokens, mode PermissionMode) string {
 	switch mode {
 	case PermissionAsk:
-		return "Ask before editing files or running commands"
+		return t.L("Ask before editing files or running commands", "编辑文件或运行命令前先询问确认")
 	case PermissionAcceptEdits:
-		return "Auto-approve file edits, ask before commands"
+		return t.L("Auto-approve file edits, ask before commands", "自动批准文件编辑，执行命令前询问")
 	case PermissionAuto:
-		return "Approve routine edits and safe workspace checks"
+		return t.L("Approve routine edits and safe workspace checks", "自动批准常规编辑和安全的工作区检查")
 	case PermissionFullAccess:
-		return "Run edits and shell commands without asking"
+		return t.L("Run edits and shell commands without asking", "无需询问直接执行编辑和终端命令")
 	case PermissionOwn:
-		return "Restrict edits and commands to this workspace"
+		return t.L("Restrict edits and commands to this workspace", "将编辑与命令限制在当前工作区内")
 	default:
 		return ""
 	}
@@ -1585,18 +1570,18 @@ func modelOptionRow(
 	})
 }
 
-func formatChatEffortLabel(ef string) string {
+func formatChatEffortLabel(t kit.Tokens, ef string) string {
 	switch strings.ToLower(strings.TrimSpace(ef)) {
 	case "low":
-		return "Low"
+		return t.L("Low", "低")
 	case "medium":
-		return "Medium"
+		return t.L("Medium", "中")
 	case "high":
-		return "High"
+		return t.L("High", "高")
 	case "xhigh":
-		return "XHigh"
+		return t.L("XHigh", "超高")
 	case "max":
-		return "Max"
+		return t.L("Max", "最高")
 	default:
 		return ef
 	}
@@ -1682,7 +1667,7 @@ func renderComposerToolbar(
 	submitDraft func(DeliveryMode),
 ) {
 	ct := dockChatTokensPeek(t, state)
-	zh := isZhChatLocale(state)
+	zh := t.IsZH()
 	permOpen := state.PermPickerOpen
 	if permOpen == nil {
 		permOpen = ui.NewSignal(false)
@@ -1709,7 +1694,7 @@ func renderComposerToolbar(
 	toolbarRow.Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 			if actions != nil {
-				dockIconButton(ct, icons.Paperclip, 16, 32, ComposerInnerRadius, "Attach files", "Attach files", func() {
+				dockIconButton(ct, icons.Paperclip, 16, 32, ComposerInnerRadius, "Attach files", t.L("Attach files", "添加附件"), func() {
 					state.ClosePopovers()
 					actions.PickAttachments()
 				})
@@ -1735,6 +1720,9 @@ func renderComposerToolbar(
 				}),
 			)
 			permBtn.Tooltip(func() string {
+				if t.IsZH() {
+					return "权限：" + permissionModeTitle(t, state.PermissionMode.Get())
+				}
 				return "Permission: " + PermissionLabel(state.PermissionMode.Get())
 			})
 			permBtn.OnClick(func() {
@@ -1769,7 +1757,7 @@ func renderComposerToolbar(
 				if isCompact.Get() {
 					moreBtn := dockIconButton(
 						dynCT, icons.MoreHorizontal, 14, 26, ComposerInnerRadius,
-						"Active modes", "Active modes", func() {
+						"Active modes", t.L("Active modes", "已启用模式"), func() {
 							overflowOpen.Set(!overflowOpen.Peek())
 						},
 					)
@@ -1778,13 +1766,13 @@ func renderComposerToolbar(
 							append(dynCT.popoverCardMotionStyle(180, 220, ui.SideTop, s.Start), s.Padding(4), s.Gap(2))...,
 						)
 						if planOn {
-							popoverMenuRow(dynCT, icons.Close, "Toggle plan mode", "Exit Plan mode", func() {
+							popoverMenuRow(dynCT, icons.Close, "Toggle plan mode", t.L("Exit Plan mode", "退出计划模式"), func() {
 								overflowOpen.Set(false)
 								exitPlan()
 							})
 						}
 						if goalOn {
-							popoverMenuRow(dynCT, icons.Close, "Clear thread goal chip", "Clear Goal", func() {
+							popoverMenuRow(dynCT, icons.Close, "Clear thread goal chip", t.L("Clear Goal", "清除目标"), func() {
 								overflowOpen.Set(false)
 								clearGoal()
 							})
@@ -1793,10 +1781,10 @@ func renderComposerToolbar(
 					return
 				}
 				if planOn {
-					renderModeExitChip(dynCT, icons.ListChecks, "Plan", "Toggle plan mode", "Exit plan mode", exitPlan)
+					renderModeExitChip(dynCT, icons.ListChecks, t.L("Plan", "计划"), "Toggle plan mode", t.L("Exit plan mode", "退出计划模式"), exitPlan)
 				}
 				if goalOn {
-					renderModeExitChip(dynCT, icons.Info, "Goal", "Clear thread goal chip", "Clear thread goal", clearGoal)
+					renderModeExitChip(dynCT, icons.Info, t.L("Goal", "目标"), "Clear thread goal chip", t.L("Clear thread goal", "清除会话目标"), clearGoal)
 				}
 			})
 		})
@@ -1849,10 +1837,10 @@ func renderComposerToolbar(
 					if !isCompact.Get() {
 						var tail []string
 						if eff := strings.TrimSpace(state.Effort.Get()); eff != "" {
-							tail = append(tail, formatChatEffortLabel(eff))
+							tail = append(tail, formatChatEffortLabel(t, eff))
 						}
 						if state.FastMode.Get() {
-							tail = append(tail, "Fast")
+							tail = append(tail, t.L("Fast", "快速"))
 						}
 						if len(tail) > 0 {
 							spans = append(spans, ui.Span{
@@ -2063,12 +2051,12 @@ func renderPermissionPopover(
 					icons.Render(permissionModeIcon(mode), 14)
 				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(permissionModeTitle(mode)).Style(
+					ui.Text(permissionModeTitle(t, mode)).Style(
 						dynCT.sansStyle(dynCT.UISize, s.Medium),
 						s.TextColor(titleColor),
 						s.SingleLine(true),
 					)
-					ui.Text(permissionModeDescription(mode)).Style(
+					ui.Text(permissionModeDescription(t, mode)).Style(
 						dynCT.sansStyle(dynCT.CodeSize, s.Regular),
 						s.TextColor(dynCT.MutedInk),
 					)
@@ -2116,7 +2104,7 @@ func renderModelPickerPopover(
 		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Search, 14)
 		})
-		filterIn := ui.TextInput(modelFilter).Placeholder("Search models...")
+		filterIn := ui.TextInput(modelFilter).Placeholder(t.L("Search models...", "搜索模型..."))
 		filterIn.Label("Filter models").FocusRing(false).Style(
 			ct.sansStyle(ct.UISize, s.Regular),
 			s.Grow(1),
@@ -2133,7 +2121,7 @@ func renderModelPickerPopover(
 			}
 			return false
 		})
-		dockIconButton(ct, icons.Refresh, 13, 24, ChatRadiusSM, "Refresh models", "Refresh models", func() {
+		dockIconButton(ct, icons.Refresh, 13, 24, ChatRadiusSM, "Refresh models", t.L("Refresh models", "刷新模型列表"), func() {
 			if actions != nil {
 				actions.RefreshModels(state.AgentID.Peek(), true)
 			}
@@ -2207,7 +2195,7 @@ func renderModelPickerPopover(
 						ui.Box().Style(s.TextColor(dynCT.MutedInk), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Refresh, 14)
 						})
-						ui.Text("Loading "+AgentDisplayName(curAgent)+" models...").Style(
+						ui.Text(t.Lf("Loading %s models...", "正在加载 %s 模型...", AgentDisplayName(curAgent))).Style(
 							dynCT.sansStyle(dynCT.UISize, s.Regular),
 							s.TextColor(dynCT.MutedInk),
 						)
@@ -2228,7 +2216,7 @@ func renderModelPickerPopover(
 							ui.Box().Style(s.TextColor(dynCT.WarnIcon), s.NoShrink(true)).Children(func() {
 								icons.Render(icons.AlertTriangle, 14)
 							})
-							ui.Text(AgentDisplayName(curAgent)+" unavailable").Style(
+							ui.Text(t.Lf("%s unavailable", "%s 不可用", AgentDisplayName(curAgent))).Style(
 								dynCT.sansStyle(dynCT.UISize, s.Medium),
 								s.TextColor(dynCT.StrongInk),
 							)
@@ -2255,7 +2243,7 @@ func renderModelPickerPopover(
 				}
 
 				if query == "" {
-					modelOptionRow(dynCT, "Model Default", "Default", "", activeID == "", func() {
+					modelOptionRow(dynCT, "Model Default", t.L("Default", "默认"), "", activeID == "", func() {
 						state.ModelID.Set("")
 						state.ModelLabel.Set("Default")
 						modelOpen.Set(false)
@@ -2306,7 +2294,7 @@ func renderModelPickerPopover(
 					})
 				}
 				if query != "" && shown == 0 {
-					ui.Text("No matching models").Style(
+					ui.Text(t.L("No matching models", "无匹配模型")).Style(
 						dynCT.sansStyle(dynCT.UISize, s.Regular),
 						s.TextColor(dynCT.MutedInk),
 						s.Padding(10, 8),
@@ -2370,16 +2358,16 @@ func renderModelPickerPopover(
 		).Children(func() {
 			if len(efforts) > 0 {
 				ui.Dynamic(func() {
-					effDisplay := formatChatEffortLabel(strings.TrimSpace(state.Effort.Get()))
+					effDisplay := formatChatEffortLabel(t, strings.TrimSpace(state.Effort.Get()))
 					if effDisplay == "" {
-						effDisplay = formatChatEffortLabel(spec.defaultEff)
+						effDisplay = formatChatEffortLabel(t, spec.defaultEff)
 					}
 					if effDisplay == "" {
-						effDisplay = "Default"
+						effDisplay = t.L("Default", "默认")
 					}
 					ui.Spans([]ui.Span{
 						{
-							Text:  "Effort ",
+							Text:  t.L("Effort ", "思考深度 "),
 							Style: s.Of(dynCT.sansStyle(dynCT.CaptionSize, s.Regular), s.TextColor(dynCT.MutedInk)),
 						},
 						{
@@ -2437,7 +2425,7 @@ func renderModelPickerPopover(
 				})
 				fastBtn.Children(func() {
 					icons.Render(icons.Zap, 12)
-					ui.Text("Fast").Style(dynCT.sansStyle(dynCT.CaptionSize, s.Medium), s.NoWrap(true))
+					ui.Text(t.L("Fast", "快速")).Style(dynCT.sansStyle(dynCT.CaptionSize, s.Medium), s.NoWrap(true))
 				})
 			}
 		})
@@ -2714,7 +2702,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.Text("Context").Style(ct.sansStyle(ct.UISize, s.Semibold), s.TextColor(ct.StrongInk))
+				ui.Text(t.L("Context", "上下文")).Style(ct.sansStyle(ct.UISize, s.Semibold), s.TextColor(ct.StrongInk))
 				summary := fmt.Sprintf("%s / %s (%.0f%%)", formatTokenCount(usage.UsedTokens), formatTokenCount(usage.WindowTokens), pct)
 				ui.Text(summary).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
 			})

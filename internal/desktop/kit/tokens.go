@@ -1,6 +1,8 @@
 package kit
 
 import (
+	"fmt"
+
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
@@ -32,6 +34,22 @@ type Tokens struct {
 	Ruler        theme.LayoutRuler
 	UIFont       config.FontSpec
 	TerminalFont config.FontSpec
+	Locale       config.Locale
+}
+
+func (t Tokens) IsZH() bool {
+	return t.Locale == config.LocaleZhCN
+}
+
+func (t Tokens) L(en, zh string) string {
+	if t.Locale == config.LocaleZhCN {
+		return zh
+	}
+	return en
+}
+
+func (t Tokens) Lf(en, zh string, args ...any) string {
+	return fmt.Sprintf(t.L(en, zh), args...)
 }
 
 func TokensFromTheme(th theme.Theme, uiFont, termFont config.FontSpec) Tokens {

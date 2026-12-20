@@ -1,8 +1,6 @@
 package declarative
 
 import (
-	"fmt"
-
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -18,12 +16,12 @@ const (
 )
 
 func renderTreeView(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.TreeSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Tree view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Tree view payload", "无效的树形视图载荷"))
 	}
 
-	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
@@ -36,7 +34,7 @@ func renderTreeView(rc RenderContext) ui.Element {
 	)
 	root.Children(func() {
 		if len(spec.Nodes) == 0 {
-			ui.Text("No tree nodes").Style(
+			ui.Text(t.L("No tree nodes", "暂无节点")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Padding(pad),
@@ -148,12 +146,12 @@ func renderTreeGlyph(iconName string, glyph float32, color theme.RGBA) {
 }
 
 func renderTableView(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.TableSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Table view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Table view payload", "无效的表格视图载荷"))
 	}
 
-	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
 	r := t.Ruler
 	page := ClampPagination(spec.Pagination, len(spec.Rows))
@@ -169,7 +167,7 @@ func renderTableView(rc RenderContext) ui.Element {
 
 	root.Children(func() {
 		if len(spec.Columns) == 0 {
-			ui.Text("No columns defined").Style(
+			ui.Text(t.L("No columns defined", "未定义列")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Padding(pad),
@@ -192,7 +190,7 @@ func renderTableView(rc RenderContext) ui.Element {
 					s.Width(s.Fill),
 					s.Padding(pad, pad*2),
 				).Children(func() {
-					ui.Text("No rows on this page").Style(
+					ui.Text(t.L("No rows on this page", "当前页无数据行")).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.TextColor(kit.Color(p.TextSub)),
 					)
@@ -339,14 +337,14 @@ func renderTablePaginationBar(rc RenderContext, t kit.Tokens, page ClampedPage) 
 		)
 		kit.Badge(kit.BadgeProps{
 			Tokens:  t,
-			Text:    fmt.Sprintf("Page %d/%d", page.PageIndex, page.PageCount),
+			Text:    t.Lf("Page %d/%d", "第 %d/%d 页", page.PageIndex, page.PageCount),
 			Tone:    kit.BadgeMuted,
 			Tabular: true,
 		})
 		if page.Clamped {
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
-				Text:   "Clamped",
+				Text:   t.L("Clamped", "已截断"),
 				Tone:   kit.BadgeWarning,
 			})
 		}
@@ -355,13 +353,13 @@ func renderTablePaginationBar(rc RenderContext, t kit.Tokens, page ClampedPage) 
 
 		if prevReq, ok := PrevPageRequest(page); ok && !rc.Frozen && rc.Controller != nil {
 			req := prevReq
-			renderCompactActionButton(t, "Prev", "Previous table page", func() {
+			renderCompactActionButton(t, t.L("Prev", "上一页"), "Previous table page", func() {
 				rc.Controller.RequestPage(req)
 			})
 		}
 		if nextReq, ok := NextPageRequest(page); ok && !rc.Frozen && rc.Controller != nil {
 			req := nextReq
-			renderCompactActionButton(t, "Next", "Next table page", func() {
+			renderCompactActionButton(t, t.L("Next", "下一页"), "Next table page", func() {
 				rc.Controller.RequestPage(req)
 			})
 		}

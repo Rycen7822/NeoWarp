@@ -1,7 +1,6 @@
 package bots
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
@@ -73,7 +72,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 		ui.Show(kickActive, func() {
 			renderKickoffProgress(t, mod)
 		}, func() {
-			kit.DialogHeader(t, icons.Agent, "Create New Bot", "Close new bot wizard", closeWizard)
+			kit.DialogHeader(t, icons.Agent, t.L("Create New Bot", "创建新 Bot"), "Close new bot wizard", closeWizard)
 
 			ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
 				ui.Dynamic(func() {
@@ -83,9 +82,9 @@ func CreationWizardView(props WizardProps) ui.Element {
 						Label:    "Bot creation mode",
 						Selected: curMode,
 						Options: []kit.SegmentedOption{
-							{ID: "blank", Label: "Blank", A11y: "Wizard mode blank"},
-							{ID: "template", Label: "Starter Template", A11y: "Wizard mode template"},
-							{ID: "import", Label: "Import Plan", A11y: "Wizard mode import"},
+							{ID: "blank", Label: t.L("Blank", "空白"), A11y: "Wizard mode blank"},
+							{ID: "template", Label: t.L("Starter Template", "起始模板"), A11y: "Wizard mode template"},
+							{ID: "import", Label: t.L("Import Plan", "导入配置"), A11y: "Wizard mode import"},
 						},
 						OnSelect: func(id string) {
 							prevMode := modeSig.Peek()
@@ -114,8 +113,8 @@ func CreationWizardView(props WizardProps) ui.Element {
 					}
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, "Bot name")
-						nameIn := ui.TextInput(nameSig).Placeholder("e.g. PR Reviewer")
+						kit.FieldLabel(t, t.L("Bot name", "Bot 名称"))
+						nameIn := ui.TextInput(nameSig).Placeholder(t.L("e.g. PR Reviewer", "例如 PR 审查助手"))
 						nameIn.Label("Wizard bot name").Style(kit.InputAttrs(t)...)
 						nameIn.OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape && k.Mods == 0 {
@@ -131,7 +130,7 @@ func CreationWizardView(props WizardProps) ui.Element {
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, "Agent CLI")
+						kit.FieldLabel(t, t.L("Agent CLI", "智能体 CLI"))
 						curAgent := agentSig.Get()
 						opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
 						for _, ag := range botAgentChoices {
@@ -152,8 +151,8 @@ func CreationWizardView(props WizardProps) ui.Element {
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, "Purpose / instructions")
-						purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder("What should this bot focus on?")
+						kit.FieldLabel(t, t.L("Purpose / instructions", "用途与指令"))
+						purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder(t.L("What should this bot focus on?", "希望这个 Bot 专注完成哪些工作？"))
 						purposeIn.Label("Wizard purpose").Style(kit.InputAttrs(t)...)
 						purposeIn.OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape && k.Mods == 0 {
@@ -173,20 +172,20 @@ func CreationWizardView(props WizardProps) ui.Element {
 			kit.DialogFooter(t, nil, func() {
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
-					Text:    "Cancel",
+					Text:    t.L("Cancel", "取消"),
 					Label:   "Cancel new bot",
 					Variant: kit.ButtonGhost,
 					OnClick: closeWizard,
 				})
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
-					Text:    "Create Bot",
+					Text:    t.L("Create Bot", "创建 Bot"),
 					Label:   "Submit new bot",
 					Variant: kit.ButtonPrimary,
 					OnClick: func() {
 						botName := strings.TrimSpace(nameSig.Peek())
 						if botName == "" {
-							errSig.Set("Please enter a bot name.")
+							errSig.Set(t.L("Please enter a bot name.", "请输入 Bot 名称。"))
 							return
 						}
 						errSig.Set("")
@@ -303,12 +302,12 @@ func renderTemplatePicker(
 	for _, tpl := range templates {
 		tplOpts = append(tplOpts, kit.SegmentedOption{
 			ID:    tpl.ID,
-			Label: tpl.Name,
+			Label: localizedTemplateName(t, tpl.ID, tpl.Name),
 			A11y:  "Template " + tpl.ID,
 		})
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-		kit.FieldLabel(t, "Template")
+		kit.FieldLabel(t, t.L("Template", "模板"))
 		kit.SegmentedControl(kit.SegmentedProps{
 			Tokens:   t,
 			Label:    "Starter template",
@@ -330,7 +329,7 @@ func renderTemplatePicker(
 		if tpl.ID != curID {
 			continue
 		}
-		ui.Text(tpl.Description).Style(
+		ui.Text(localizedTemplateDesc(t, tpl.ID, tpl.Description)).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(p.TextSub)),
@@ -340,7 +339,7 @@ func renderTemplatePicker(
 				s.Width(s.Fill),
 				s.Gap(4),
 			).Children(func() {
-				kit.FieldLabel(t, "Included skills")
+				kit.FieldLabel(t, t.L("Included skills", "包含技能"))
 				for _, sk := range tpl.Skills {
 					skill := sk
 					checked := selectedSkills.Has(skill.Name)
@@ -387,7 +386,7 @@ func renderTemplatePicker(
 							s.TextColor(kit.Color(p.TextMain)),
 							s.NoWrap(true),
 						)
-						ui.Text(skill.Description).Style(
+						ui.Text(localizedTemplateSkillDesc(t, skill.Name, skill.Description)).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.TextColor(kit.Color(p.TextSub)),
@@ -417,7 +416,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 					icons.Render(icons.File, kit.IconSizeControl)
 				})
-				ui.Text("Import an existing bot configuration").Style(
+				ui.Text(t.L("Import an existing bot configuration", "导入现有 Bot 配置")).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.FontWeight(s.Medium),
@@ -426,7 +425,10 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 					s.MinWidth(0),
 				)
 			})
-			ui.Text("Supports Orca, OpenBot, OpenClaw, and Hermes bot folders. Schedules import disabled and secret files are automatically excluded.").Style(
+			ui.Text(t.L(
+				"Supports Orca, OpenBot, OpenClaw, and Hermes bot folders. Schedules import disabled and secret files are automatically excluded.",
+				"支持导入 Orca、OpenBot、OpenClaw 与 Hermes Bot 目录。定时任务默认以停用状态导入，并自动排除密钥文件。",
+			)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -434,7 +436,12 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 		})
 		return
 	}
-	summary := fmt.Sprintf("%d skills \u00b7 %d schedules (imported disabled)", plan.SkillsCount, plan.SchedulesCount)
+	summary := t.Lf(
+		"%d skills \u00b7 %d schedules (imported disabled)",
+		"%d 个技能 \u00b7 %d 个定时任务（导入后默认停用）",
+		plan.SkillsCount,
+		plan.SchedulesCount,
+	)
 	ui.Column().Role(ui.RoleGroup).Label("Import plan preview").Style(
 		s.Width(s.Fill),
 		s.Padding(12, 14),
@@ -447,7 +454,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: plan.SourceKind, Tone: kit.BadgeAccent})
 			ui.Text(plan.ProposedName).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
 			ui.Spacer()
-			actionButton(t, "Use name", "Use imported bot name", chipNeutral, func() {
+			actionButton(t, t.L("Use name", "使用此名称"), "Use imported bot name", chipNeutral, func() {
 				nameSig.Set(plan.ProposedName)
 			})
 		})
@@ -457,7 +464,7 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 		)
 		if len(plan.RefusedSecrets) > 0 {
 			warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
-			ui.Text("Refused secret files: "+strings.Join(plan.RefusedSecrets, ", ")).Style(
+			ui.Text(t.L("Refused secret files: ", "已拒绝的密钥文件：")+strings.Join(plan.RefusedSecrets, ", ")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(warnFg)),
@@ -475,8 +482,8 @@ func renderKickoffProgress(t kit.Tokens, mod *Module) {
 		kit.ContentFadeMotion(),
 	).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			kit.MicroLabel(t, "Kickoff progress")
-			ui.Text(func() string { return "Starting " + mod.State.Kickoff.Get().BotName }).Style(
+			kit.MicroLabel(t, t.L("Kickoff progress", "启动进度"))
+			ui.Text(func() string { return t.Lf("Starting %s", "正在启动 %s", mod.State.Kickoff.Get().BotName) }).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -486,9 +493,9 @@ func renderKickoffProgress(t kit.Tokens, mod *Module) {
 			label  string
 			status func() KickoffStepStatus
 		}{
-			{"1. Create bot", func() KickoffStepStatus { return mod.State.Kickoff.Get().CreateStatus }},
-			{"2. Start Agent", func() KickoffStepStatus { return mod.State.Kickoff.Get().StartStatus }},
-			{"3. First message", func() KickoffStepStatus { return mod.State.Kickoff.Get().FirstMsg }},
+			{t.L("1. Create bot", "1. 创建 Bot"), func() KickoffStepStatus { return mod.State.Kickoff.Get().CreateStatus }},
+			{t.L("2. Start Agent", "2. 启动智能体"), func() KickoffStepStatus { return mod.State.Kickoff.Get().StartStatus }},
+			{t.L("3. First message", "3. 发送首条消息"), func() KickoffStepStatus { return mod.State.Kickoff.Get().FirstMsg }},
 		}
 		for _, sd := range stepDefs {
 			step := sd
@@ -519,7 +526,7 @@ func renderKickoffProgress(t kit.Tokens, mod *Module) {
 					case KickoffFailed:
 						tone = kit.BadgeError
 					}
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: string(st), Tone: tone})
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: localizedKickoffStatus(t, st), Tone: tone})
 				})
 			})
 		}
@@ -532,10 +539,10 @@ func renderKickoffProgress(t kit.Tokens, mod *Module) {
 					}
 					renderWizardErrorBanner(t, kick.ErrorText)
 					ui.Row().Style(s.Gap(8)).Children(func() {
-						actionButton(t, "Retry", "Retry bot kickoff", chipPrimary, func() {
+						actionButton(t, t.L("Retry", "重试"), "Retry bot kickoff", chipPrimary, func() {
 							mod.actions().RetryKickoff(kick.BotID)
 						})
-						actionButton(t, "Close", "Dismiss kickoff error", chipNeutral, func() {
+						actionButton(t, t.L("Close", "关闭"), "Dismiss kickoff error", chipNeutral, func() {
 							mod.State.Kickoff.Set(KickoffState{})
 							mod.State.WizardOpen.Set(false)
 						})
@@ -570,4 +577,74 @@ func renderWizardErrorBanner(t kit.Tokens, msg string) {
 			s.Grow(1),
 		)
 	})
+}
+
+func localizedTemplateName(t kit.Tokens, id, fallback string) string {
+	if !t.IsZH() {
+		return fallback
+	}
+	switch id {
+	case "code-reviewer":
+		return "代码审查员"
+	case "repo-maintainer":
+		return "仓库维护者"
+	case "research-assistant":
+		return "科研助手"
+	default:
+		return fallback
+	}
+}
+
+func localizedTemplateDesc(t kit.Tokens, id, fallback string) string {
+	if !t.IsZH() {
+		return fallback
+	}
+	switch id {
+	case "code-reviewer":
+		return "关注本地 PR、审查 Diff，并提出可执行的改进建议。"
+	case "repo-maintainer":
+		return "持续整理议题、依赖项与夜间记忆归档。"
+	case "research-assistant":
+		return "调研代码架构与性能基准，并起草本地技术笔记。"
+	default:
+		return fallback
+	}
+}
+
+func localizedTemplateSkillDesc(t kit.Tokens, name, fallback string) string {
+	if !t.IsZH() {
+		return fallback
+	}
+	switch name {
+	case "pr-review":
+		return "结构化 PR Diff 审查清单"
+	case "test-triage":
+		return "定位偶发与失败测试根因"
+	case "issue-triage":
+		return "保持工作项状态与关联链接最新"
+	case "release-notes":
+		return "根据已合并提交起草更新日志"
+	case "architecture-trace":
+		return "追踪调用链与架构边界"
+	default:
+		return fallback
+	}
+}
+
+func localizedKickoffStatus(t kit.Tokens, st KickoffStepStatus) string {
+	if !t.IsZH() {
+		return string(st)
+	}
+	switch st {
+	case KickoffPending:
+		return "等待中"
+	case KickoffRunning:
+		return "进行中"
+	case KickoffDone:
+		return "已完成"
+	case KickoffFailed:
+		return "失败"
+	default:
+		return string(st)
+	}
 }

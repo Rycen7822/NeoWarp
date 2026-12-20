@@ -206,13 +206,16 @@ func formatCompactBytes(n int64) string {
 	}
 }
 
-func formatMessageTime(ts time.Time) string {
+func formatMessageTime(t kit.Tokens, ts time.Time) string {
 	if ts.IsZero() {
 		return ""
 	}
 	now := time.Now()
 	if ts.Year() == now.Year() && ts.YearDay() == now.YearDay() {
 		return ts.Format("15:04")
+	}
+	if t.IsZH() {
+		return ts.Format("1月2日 15:04")
 	}
 	return ts.Format("Jan 2 15:04")
 }
@@ -355,11 +358,11 @@ func renderUserReplyQuoteChip(ct chatTokens, state *SessionState, reply *ReplyTa
 	if reply == nil {
 		return
 	}
-	who := "You"
+	who := ct.Tokens.L("You", "你")
 	if reply.Author != RoleUser {
 		who = strings.TrimSpace(reply.AgentLabel)
 		if who == "" {
-			who = "Assistant"
+			who = ct.Tokens.L("Assistant", "助手")
 		}
 	}
 	excerpt := firstSnippetLines(reply.Excerpt, 1)
@@ -468,12 +471,14 @@ func renderUserMessageRow(
 				}
 
 				if folds {
-					btnLabel := "Show more"
+					btnLabel := ct.Tokens.L("Show more", "展开更多")
+					a11yLabel := "Show more"
 					if expanded {
-						btnLabel = "Show less"
+						btnLabel = ct.Tokens.L("Show less", "收起")
+						a11yLabel = "Show less"
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-						renderGhostTextButton(ct, btnLabel, btnLabel, func() {
+						renderGhostTextButton(ct, btnLabel, a11yLabel, func() {
 							state.HoldPlace()
 							row.UserExpanded.Set(!row.UserExpanded.Peek())
 						})
@@ -705,9 +710,9 @@ func renderStreamingReasoningRow(
 				})
 				ui.Text(func() string {
 					if row.Streaming.Get() {
-						return "Thinking"
+						return t.L("Thinking", "正在思考")
 					}
-					return "Thought"
+					return t.L("Thought", "已思考")
 				}).Style(
 					s.Dynamic(func() s.Attr {
 						rct := resolveChatTokens(t, state.FontScale.Get())
@@ -838,15 +843,21 @@ func renderGhostTextButton(ct chatTokens, text, label string, onClick func(), ex
 }
 
 func renderTurnFoldDisclosure(ct chatTokens, state *SessionState, info TurnFoldInfo) {
-	durText := "Worked"
+	a11yLabel := "Worked"
+	durText := ct.Tokens.L("Worked", "已执行")
 	if info.Summary != nil && info.Summary.Duration > 0 {
-		durText = "Worked for " + FormatDuration(info.Summary.Duration)
+		dur := FormatDuration(info.Summary.Duration)
+		a11yLabel = "Worked for " + dur
+		durText = ct.Tokens.Lf("Worked for %s", "已执行 %s", dur)
 	}
 	tip := fmt.Sprintf("%s (%s)", durText, pluralCount(info.HiddenCount, "step", "steps"))
+	if ct.Tokens.IsZH() {
+		tip = fmt.Sprintf("%s（%d 步）", durText, info.HiddenCount)
+	}
 	open := syncedSetOpenSignal(state.ExpandedTurns, info.TurnID)
 
 	co := ui.CollapsibleBase(open)
-	co.Trigger.Label(durText).Tooltip(tip).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+	co.Trigger.Label(a11yLabel).Tooltip(tip).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
 		state.HoldPlace()
 		next := !open.Peek()
 		open.Set(next)
@@ -867,9 +878,17 @@ func renderGroupedToolRun(
 ) {
 	failed, interrupted, live, primaryIcon := toolRunStats(seg.Blocks)
 	open := syncedSetOpenSignal(state.ExpandedToolRuns, seg.RunKey)
+	summary := seg.Summary
+	if t.IsZH() {
+		summary = localizedSummarizeToolRun(t, seg.Blocks)
+	}
+	stepTip := pluralCount(len(seg.Blocks), "step", "steps")
+	if t.IsZH() {
+		stepTip = fmt.Sprintf("%d 步", len(seg.Blocks))
+	}
 
 	co := ui.CollapsibleBase(open)
-	co.Trigger.Label("Tool run " + seg.Summary).Tooltip(pluralCount(len(seg.Blocks), "step", "steps")).Style(
+	co.Trigger.Label("Tool run " + seg.Summary).Tooltip(stepTip).Style(
 		quietDisclosureTriggerAttrs(ct)...,
 	).OnClick(func() {
 		state.HoldPlace()
@@ -880,15 +899,15 @@ func renderGroupedToolRun(
 		ui.Box().Style(s.NoShrink(true)).Children(func() {
 			icons.Render(primaryIcon, 14)
 		})
-		ui.Text(seg.Summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
+		ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
 		if failed > 0 {
-			ui.Text(fmt.Sprintf("\u00b7 %d failed", failed)).Style(
+			ui.Text(t.Lf("\u00b7 %d failed", "\u00b7 %d 失败", failed)).Style(
 				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 				s.TextColor(ct.ErrorInk),
 				s.NoWrap(true),
 			)
 		} else if interrupted > 0 {
-			ui.Text(fmt.Sprintf("\u00b7 %d interrupted", interrupted)).Style(
+			ui.Text(t.Lf("\u00b7 %d interrupted", "\u00b7 %d 中断", interrupted)).Style(
 				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 				s.TextColor(ct.WarnInk),
 				s.NoWrap(true),
@@ -970,13 +989,16 @@ func renderReasoningBlock(
 	row *MessageRow,
 	blk ToolBlock,
 ) {
-	label := "Thought"
+	a11yLabel := "Thought"
+	label := t.L("Thought", "已思考")
 	body := strings.TrimSpace(blk.Output)
 	sum := strings.TrimSpace(blk.Summary)
 	if blk.Status == ToolStatusRunning || blk.ActiveThinking {
-		label = "Thinking"
+		a11yLabel = "Thinking"
+		label = t.L("Thinking", "正在思考")
 	}
 	if strings.HasPrefix(strings.ToLower(sum), "thought") || strings.HasPrefix(strings.ToLower(sum), "thinking") {
+		a11yLabel = sum
 		label = sum
 	} else if body == "" && sum != "" {
 		body = sum
@@ -999,7 +1021,7 @@ func renderReasoningBlock(
 			return
 		}
 		co := ui.CollapsibleBase(open)
-		co.Trigger.Label(label).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+		co.Trigger.Label(a11yLabel).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
 			state.HoldPlace()
 			state.SetDisclosureOpenManual(openKey, !open.Peek())
 		}).Children(func() {
@@ -1028,8 +1050,10 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 	focused := ui.NewSignal(false)
 
 	title := strings.TrimSpace(blk.Name)
+	displayTitle := title
 	if title == "" || strings.EqualFold(title, "subagent") {
 		title = "Subagent"
+		displayTitle = ct.Tokens.L("Subagent", "子代理")
 	}
 	summary := strings.TrimSpace(blk.Summary)
 	if strings.EqualFold(summary, title) {
@@ -1088,7 +1112,7 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 			icons.Render(icons.Agent, 14)
 		})
 		renderStatusDot(7, dotColor)
-		ui.Text(title).Style(
+		ui.Text(displayTitle).Style(
 			ct.sansStyle(ct.BodySize, s.Medium),
 			s.TextColor(ct.BodyInk),
 			s.NoWrap(true),
@@ -1116,7 +1140,7 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 				return s.Opacity(0)
 			}),
 		).Children(func() {
-			ui.Text("Open").Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+			ui.Text(ct.Tokens.L("Open", "打开")).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
 			icons.Render(icons.ArrowUpRight, 12)
 		})
 	})
@@ -1141,14 +1165,14 @@ func formatToolTarget(verb string, blk ToolBlock) (target string, useFileLink bo
 	return sum, false
 }
 
-func toolMetaBadge(blk ToolBlock) (string, bool) {
+func toolMetaBadge(t kit.Tokens, blk ToolBlock) (string, bool) {
 	switch blk.Status {
 	case ToolStatusFailed:
-		return "failed", true
+		return t.L("failed", "失败"), true
 	case ToolStatusInterrupted:
-		return "interrupted", false
+		return t.L("interrupted", "已中断"), false
 	case ToolStatusRunning:
-		return "running", false
+		return t.L("running", "运行中"), false
 	default:
 		return "", false
 	}
@@ -1177,6 +1201,7 @@ func renderSingleToolBlock(
 	blk ToolBlock,
 ) {
 	verb := ToolVerb(blk.Name, blk.Status)
+	displayVerb := localizedToolVerb(t, blk.Name, blk.Status)
 	target, useFileLink := formatToolTarget(verb, blk)
 	hasDrawer := blk.Output != "" || blk.DiffPatch != "" || blk.Command != ""
 	iconName := toolBlockIcon(blk)
@@ -1193,7 +1218,7 @@ func renderSingleToolBlock(
 		ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
 			icons.Render(iconName, 14)
 		})
-		ui.Text(verb).Style(
+		ui.Text(displayVerb).Style(
 			ct.sansStyle(ct.BodySize, s.Regular),
 			s.TextColor(ct.MutedInk),
 			s.NoWrap(true),
@@ -1244,7 +1269,7 @@ func renderSingleToolBlock(
 			renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
 		}
 		ui.Spacer()
-		if meta, isErr := toolMetaBadge(blk); meta != "" {
+		if meta, isErr := toolMetaBadge(t, blk); meta != "" {
 			metaColor := ct.HintInk
 			if isErr {
 				metaColor = ct.ErrorInk
@@ -1374,7 +1399,7 @@ func renderToolOutputDrawer(ct chatTokens, command, output string) {
 					s.Width(s.Fill),
 				)
 				if truncated && !showFull.Get() {
-					renderGhostTextButton(ct, "Show full output", "Show full output", func() {
+					renderGhostTextButton(ct, ct.Tokens.L("Show full output", "显示完整输出"), "Show full output", func() {
 						showFull.Set(true)
 					}, s.AlignSelf(s.Start))
 				}
@@ -1451,6 +1476,9 @@ func renderTurnDiffRollup(
 		frame.Children(func() {
 			if !singleFile {
 				countLabel := fmt.Sprintf("%s changed", pluralCount(len(sum.Files), "file", "files"))
+				if t.IsZH() {
+					countLabel = fmt.Sprintf("变更了 %d 个文件", len(sum.Files))
+				}
 				hdr := ui.Row().Role(ui.RoleButton).Label("Toggle changed files").Focusable().Style(
 					s.Width(s.Fill),
 					s.MinHeight(30),
@@ -1503,9 +1531,9 @@ func renderTurnDiffRollup(
 						}
 						if capped {
 							more := len(files) - turnDiffRollupVisibleCap
-							moreLabel := fmt.Sprintf("Show %d more", more)
+							moreLabel := t.Lf("Show %d more", "展开其余 %d 项", more)
 							ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6)).Children(func() {
-								renderGhostTextButton(ct, moreLabel, moreLabel, func() {
+								renderGhostTextButton(ct, moreLabel, fmt.Sprintf("Show %d more", more), func() {
 									state.HoldPlace()
 									showAllFiles.Set(true)
 								}, s.AlignSelf(s.Start))
@@ -1567,14 +1595,14 @@ func renderTurnDiffFileRow(
 				if actions != nil && file.Path != "" {
 					renderHoverIconButton(ct, hoverIconButtonSpec{
 						Icon: icons.ExternalLink, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: ct.ActiveBG, Label: "Open " + file.Path, Tooltip: "Open file",
+						HoverBG: ct.ActiveBG, Label: "Open " + file.Path, Tooltip: t.L("Open file", "打开文件"),
 						OnClick: func() { actions.OpenFile(file.Path, 1) },
 					})
 				}
 				if file.Patch != "" {
 					renderHoverIconButton(ct, hoverIconButtonSpec{
 						Icon: icons.Copy, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: ct.ActiveBG, Label: "Quote diff " + file.Path, Tooltip: "Quote diff",
+						HoverBG: ct.ActiveBG, Label: "Quote diff " + file.Path, Tooltip: t.L("Quote diff", "引用 Diff"),
 						OnClick: func() {
 							state.SetSelectionQuote(&SelectionQuote{
 								ID:         "quote-" + file.Path,
@@ -1744,41 +1772,42 @@ func renderFailureMessageCard(t kit.Tokens, state *SessionState, actions ChatAct
 					s.MinWidth(0),
 				)
 				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					messageIconAction(ct, icons.Swap, "Switch CLI / Model", "Switch model from error "+row.ID, func() {
+					messageIconAction(ct, icons.Swap, t.L("Switch CLI / Model", "切换 CLI / 模型"), "Switch model from error "+row.ID, func() {
 						openModelPicker(state, actions)
 					}, nil)
-					renderCopyIconButton(ct, "Copy error "+row.ID, "Copy error", copied, func() {
+					renderCopyIconButton(ct, "Copy error "+row.ID, t.L("Copy error", "复制错误"), copied, func() {
 						triggerCopy(row.Text.Peek())
 					}, nil)
 				})
 			})
 
 			if diag != "" {
-				renderDetailsDisclosure(ct, detailsOpen, "Details", "Details", diag)
+				detLabel := t.L("Details", "详情")
+				renderDetailsDisclosure(ct, detailsOpen, detLabel, detLabel, diag)
 			}
 		})
 	})
 }
 
-func noticeDividerMeta(kind string) (iconName, fallbackText string, shortRules bool) {
+func noticeDividerMeta(t kit.Tokens, kind string) (iconName, fallbackText string, shortRules bool) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "compaction":
-		return icons.CollapseAll, "Context compacted", true
+		return icons.CollapseAll, t.L("Context compacted", "上下文已压缩"), true
 	case "forked":
-		return icons.GitFork, "Forked conversation", false
+		return icons.GitFork, t.L("Forked conversation", "已分支对话"), false
 	case "switched":
-		return icons.Swap, "Model switched", false
+		return icons.Swap, t.L("Model switched", "已切换模型"), false
 	case "cleared":
-		return icons.Trash, "Context cleared", false
+		return icons.Trash, t.L("Context cleared", "已清空上下文"), false
 	case "account_switch":
-		return icons.Refresh, "Switching account", false
+		return icons.Refresh, t.L("Switching account", "正在切换账号"), false
 	default:
-		return icons.Info, "Notice", false
+		return icons.Info, t.L("Notice", "通知"), false
 	}
 }
 
 func renderNoticeDividerRow(t kit.Tokens, state *SessionState, row *MessageRow) {
-	iconName, fallbackText, shortRules := noticeDividerMeta(row.NoticeKind)
+	iconName, fallbackText, shortRules := noticeDividerMeta(t, row.NoticeKind)
 	isForked := strings.EqualFold(row.NoticeKind, "forked")
 
 	ui.Dynamic(func() {
@@ -1894,7 +1923,7 @@ func renderMessageRowActions(
 		}
 
 		renderTimestamp := func() {
-			if ts := formatMessageTime(row.CreatedAt); ts != "" {
+			if ts := formatMessageTime(t, row.CreatedAt); ts != "" {
 				ui.Text(ts).Style(
 					ct.sansStyle(ct.UISize, s.Regular),
 					s.TextColor(ct.HintInk),
@@ -1905,11 +1934,11 @@ func renderMessageRowActions(
 		}
 
 		ui.Row().IgnoreInput(func() bool { return !isVisible() }).Style(attrs...).Children(func() {
-			renderCopyIconButton(ct, "Copy Markdown "+row.ID, "Copy", copied, func() {
+			renderCopyIconButton(ct, "Copy Markdown "+row.ID, t.L("Copy", "复制"), copied, func() {
 				triggerCopy(row.Text.Peek())
 			}, onFocusDelta)
 
-			messageIconAction(ct, icons.Reply, "Reply", "Reply to "+row.ID, func() {
+			messageIconAction(ct, icons.Reply, t.L("Reply", "回复"), "Reply to "+row.ID, func() {
 				agentName := row.AgentLabel
 				if agentName == "" {
 					agentName = state.AgentLabel.Peek()
@@ -1927,7 +1956,7 @@ func renderMessageRowActions(
 			if row.Role == RoleUser {
 				renderTimestamp()
 				if actions != nil {
-					messageIconAction(ct, icons.History, "Rewind", "Rewind to "+row.ID, func() {
+					messageIconAction(ct, icons.History, t.L("Rewind", "回退到此处"), "Rewind to "+row.ID, func() {
 						actions.RewindToMessage(row.ID)
 					}, onFocusDelta)
 				}
@@ -1935,11 +1964,11 @@ func renderMessageRowActions(
 			}
 
 			if state.OnForkFromRow != nil {
-				messageIconAction(ct, icons.GitFork, "Fork from here", "Fork from "+row.ID, func() {
+				messageIconAction(ct, icons.GitFork, t.L("Fork from here", "从此处分支对话"), "Fork from "+row.ID, func() {
 					state.OnForkFromRow(row.ID)
 				}, onFocusDelta)
 			}
-			messageIconAction(ct, icons.ArrowUp, "Scroll to top", "Scroll to top "+row.ID, func() {
+			messageIconAction(ct, icons.ArrowUp, t.L("Scroll to top", "滚动到顶部"), "Scroll to top "+row.ID, func() {
 				state.RevealRow(row.ID)
 			}, onFocusDelta)
 			renderTimestamp()

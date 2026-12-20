@@ -757,15 +757,18 @@ func CommandPalette(props CommandPaletteProps) {
 		).Children(func() {
 			TabularText(func() string {
 				n := len(shown.Get())
+				if t.IsZH() {
+					return strconv.Itoa(n) + " 条命令"
+				}
 				if n == 1 {
 					return "1 command"
 				}
 				return strconv.Itoa(n) + " commands"
-			}, MonoMicroAttrs(t, "0 commands"), s.TextColor(Color(p.TextSub)))
+			}, MonoMicroAttrs(t, t.L("0 commands", "0 条命令")), s.TextColor(Color(p.TextSub)))
 			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
-				renderPaletteHint(t, "\u2191\u2193", "Navigate", Color(kbdBg), sep)
-				renderPaletteHint(t, "\u21b5", "Open", Color(kbdBg), sep)
-				renderPaletteHint(t, "Esc", "Close", Color(kbdBg), sep)
+				renderPaletteHint(t, "\u2191\u2193", t.L("Navigate", "选择"), Color(kbdBg), sep)
+				renderPaletteHint(t, "\u21b5", t.L("Open", "打开"), Color(kbdBg), sep)
+				renderPaletteHint(t, "Esc", t.L("Close", "关闭"), Color(kbdBg), sep)
 			})
 		})
 

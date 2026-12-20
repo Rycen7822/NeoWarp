@@ -274,7 +274,16 @@ func renderPickerGroupHeading(ct chatTokens, heading string, topSpace bool) {
 	if topSpace {
 		topPad = 8
 	}
-	ui.Text(heading).Style(
+	display := heading
+	if ct.Tokens.IsZH() {
+		switch heading {
+		case "Skills":
+			display = "技能"
+		case "Commands":
+			display = "命令"
+		}
+	}
+	ui.Text(display).Style(
 		ct.sansStyle(ct.MicroSize, s.Semibold),
 		s.TextColor(ct.MutedInk),
 		s.Padding(topPad, 8, 3, 8),
@@ -345,7 +354,7 @@ func renderSlashPickerRow(
 				)
 				if isSkill {
 					ui.Spacer()
-					ui.Text("Skill").Style(
+					ui.Text(ct.Tokens.L("Skill", "技能")).Style(
 						ct.sansStyle(ct.MicroSize, s.Regular),
 						s.TextColor(ct.HintInk),
 						s.NoWrap(true),

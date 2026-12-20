@@ -99,11 +99,11 @@ func SidebarView(props SidebarProps) ui.Element {
 				kit.MicroLabel(t, "Bots", s.SingleLine(true)).Label("Bots")
 			}
 			ui.Spacer()
-			sidebarIconBtn(t, "Open Chief of Staff", "Digest", icons.Inbox, func() {
+			sidebarIconBtn(t, "Open Chief of Staff", t.L("Digest", "总管简报"), icons.Inbox, func() {
 				mod.State.ChiefOfStaffOpen.Set(true)
 				mod.actions().OpenChiefOfStaff()
 			})
-			sidebarIconBtn(t, "Create new bot", "New bot", icons.Plus, func() {
+			sidebarIconBtn(t, "Create new bot", t.L("New bot", "新建 Bot"), icons.Plus, func() {
 				mod.State.WizardOpen.Set(true)
 				mod.actions().OpenNewBotWizard()
 			})
@@ -121,7 +121,7 @@ func SidebarView(props SidebarProps) ui.Element {
 				botSurfaceActive = props.ActiveSurface()
 			}
 			if len(botsList) == 0 {
-				ui.Text("No bots yet").Style(
+				ui.Text(t.L("No bots yet", "暂无 Bot")).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
@@ -273,17 +273,17 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					s.MinWidth(0),
 				)
 				if bot.Paused {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Paused", Tone: kit.BadgeMuted})
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Paused", "已暂停"), Tone: kit.BadgeMuted})
 				}
 				if bot.UsageLimitStopped {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Usage limit", Tone: kit.BadgeWarning})
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Usage limit", "额度已达上限"), Tone: kit.BadgeWarning})
 				}
 			})
 
 			if bot.NeedsYouCount > 0 {
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
-					Text:    fmt.Sprintf("%d needs you", bot.NeedsYouCount),
+					Text:    t.Lf("%d needs you", "%d 待处理", bot.NeedsYouCount),
 					Tone:    kit.BadgeWarning,
 					Tabular: true,
 				})
@@ -291,13 +291,13 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			if bot.RunningCount > 0 {
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
-					Text:    fmt.Sprintf("%d running", bot.RunningCount),
+					Text:    t.Lf("%d running", "%d 运行中", bot.RunningCount),
 					Tone:    kit.BadgeAccent,
 					Tabular: true,
 				})
 			}
 
-			gearBtn := ui.Row().Role(ui.RoleButton).Label("Settings "+bot.Name).Tooltip("Bot settings").Focusable().Style(
+			gearBtn := ui.Row().Role(ui.RoleButton).Label("Settings "+bot.Name).Tooltip(t.L("Bot settings", "Bot 设置")).Focusable().Style(
 				s.Size(26),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -339,8 +339,12 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					if strings.TrimSpace(chatNode.ID) == "" {
 						chatKey = "bot-" + bot.ID + "-default"
 					}
+					chatDisplay := chatNode.Title
+					if strings.EqualFold(strings.TrimSpace(chatDisplay), "Main chat") {
+						chatDisplay = t.L("Main chat", "主对话")
+					}
 					renderBotBranchRow(
-						t, mod, bot.ID, "Chat "+chatNode.Title, "", chatNode.Title,
+						t, mod, bot.ID, "Chat "+chatNode.Title, "", chatDisplay,
 						activeChatKey != "" && activeChatKey == chatKey,
 						mod.State.IsPointerNav("chat:"+chatKey),
 						chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
@@ -354,7 +358,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					groupNode := grp
 					groupKey := "bot-" + bot.ID + "-group-" + strings.TrimSpace(groupNode.ID)
 					renderBotBranchRow(
-						t, mod, bot.ID, "Group "+groupNode.Name, "Group", groupNode.Name,
+						t, mod, bot.ID, "Group "+groupNode.Name, t.L("Group", "群组"), groupNode.Name,
 						activeChatKey != "" && activeChatKey == groupKey,
 						mod.State.IsPointerNav("chat:"+groupKey),
 						groupNode.NeedsYou, 0, groupNode.Workers,
@@ -488,10 +492,10 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 				s.SingleLine(true),
 			)
 			worker := w
-			ui.Show(func() bool { return workerMetaText(mod, worker) != "" }, func() {
-				ui.Text(func() string { return workerMetaText(mod, worker) }).Style(
+			ui.Show(func() bool { return workerMetaText(t, mod, worker) != "" }, func() {
+				ui.Text(func() string { return workerMetaText(t, mod, worker) }).Style(
 					s.Dynamic(func() s.Attr {
-						return kit.MonoMicroAttrs(t, workerMetaText(mod, worker))
+						return kit.MonoMicroAttrs(t, workerMetaText(t, mod, worker))
 					}),
 					s.TextColor(workerMetaColor(t, worker.State)),
 					s.NoWrap(true),
@@ -503,7 +507,7 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 			kit.IconButton(kit.IconButtonProps{
 				Tokens:   t,
 				Label:    "Diff " + w.Title,
-				Tooltip:  "Open diff",
+				Tooltip:  t.L("Open diff", "查看 Diff"),
 				Size:     26,
 				Icon:     icons.GitDiff,
 				IconSize: kit.IconSizeMicro,
@@ -537,32 +541,32 @@ func renderWorkerStateDot(t kit.Tokens, st WorkerState) {
 	ui.Box().Style(attrs...)
 }
 
-func workerMetaText(mod *Module, w BotWorkerNode) string {
+func workerMetaText(t kit.Tokens, mod *Module, w BotWorkerNode) string {
 	switch w.State {
 	case WorkerNeedsYou:
-		return "Needs you"
+		return t.L("Needs you", "待处理")
 	case WorkerAskingBot:
-		return "Asking bot"
+		return t.L("Asking bot", "询问 Bot")
 	case WorkerUnreachable:
-		return "Unreachable"
+		return t.L("Unreachable", "不可达")
 	case WorkerFailed:
 		if strings.TrimSpace(w.Note) != "" {
 			return w.Note
 		}
-		return "Failed"
+		return t.L("Failed", "失败")
 	case WorkerDone:
 		if !w.StartedAt.IsZero() && !w.SettledAt.IsZero() {
 			return FormatElapsed(w.StartedAt, w.SettledAt)
 		}
-		return "Done"
+		return t.L("Done", "完成")
 	default:
 		if w.UsageLimitStopped {
-			return "Usage limit"
+			return t.L("Usage limit", "额度上限")
 		}
 		if !w.StartedAt.IsZero() {
 			return FormatElapsed(w.StartedAt, mod.State.NowTick.Get())
 		}
-		return "Running"
+		return t.L("Running", "运行中")
 	}
 }
 

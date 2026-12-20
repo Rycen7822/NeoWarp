@@ -345,7 +345,7 @@ func RenderPromptCard(
 func renderPromptCollapseButton(ct chatTokens, collapsed *ui.Signal[bool]) {
 	renderHoverIconButton(ct, hoverIconButtonSpec{
 		Label:   "Toggle prompt card",
-		Tooltip: "Collapse (Esc)",
+		Tooltip: ct.Tokens.L("Collapse (Esc)", "收起 (Esc)"),
 		OnClick: func() { collapsed.Set(!collapsed.Peek()) },
 		Content: func() {
 			ui.Box().Style(
@@ -479,7 +479,7 @@ func renderApprovalPromptCard(
 				}
 
 				if hasExtraDetails {
-					renderDetailsDisclosure(ct, detailsOpen, "Details", "Hide details", req.DiffPreview)
+					renderDetailsDisclosure(ct, detailsOpen, ct.Tokens.L("Details", "详情"), ct.Tokens.L("Hide details", "隐藏详情"), req.DiffPreview)
 				}
 			})
 		})
@@ -507,7 +507,7 @@ func renderApprovalReplyFooter(
 		s.BorderWidth(ct.BorderWidth, 0, 0, 0),
 		s.BorderColor(ct.HairlineSubtle),
 	).Children(func() {
-		fb := ui.TextInputBase(cs.DeclineFeedback).Placeholder("Decline with feedback...")
+		fb := ui.TextInputBase(cs.DeclineFeedback).Placeholder(ct.Tokens.L("Decline with feedback...", "输入拒绝原因或反馈..."))
 		fb.Label("Decline feedback").Style(
 			ct.sansStyle(ct.UISize, s.Regular),
 			s.TextColor(ct.BodyInk),
@@ -531,21 +531,21 @@ func renderApprovalReplyFooter(
 			hasFeedback := cs.HasDeclineFeedback()
 			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6), s.NoShrink(true)).Children(func() {
 				if hasFeedback {
-					chatPromptButton(ct, "Cancel Esc", "Cancel decline feedback", buttonGhost, func() {
+					chatPromptButton(ct, ct.Tokens.L("Cancel Esc", "取消 Esc"), "Cancel decline feedback", buttonGhost, func() {
 						cs.DeclineFeedback.Set("")
 					})
-					chatPromptButton(ct, "Decline \u21b5", "Decline prompt", buttonPrimary, resolve("deny", ""))
+					chatPromptButton(ct, ct.Tokens.L("Decline \u21b5", "拒绝 \u21b5"), "Decline prompt", buttonPrimary, resolve("deny", ""))
 					return
 				}
 
-				chatPromptButton(ct, "Decline", "Decline prompt", buttonGhost, resolve("deny", ""))
+				chatPromptButton(ct, ct.Tokens.L("Decline", "拒绝"), "Decline prompt", buttonGhost, resolve("deny", ""))
 				if req != nil && req.AllowSession {
-					chatPromptButton(ct, "Allow for session", "Allow for session", buttonSecondary, resolve("allow", "allow_session"))
+					chatPromptButton(ct, ct.Tokens.L("Allow for session", "本会话允许"), "Allow for session", buttonSecondary, resolve("allow", "allow_session"))
 				}
 				if req != nil && req.AllowBot {
-					chatPromptButton(ct, "Allow for bot", "Allow for bot", buttonSecondary, resolve("allow", "allow_bot"))
+					chatPromptButton(ct, ct.Tokens.L("Allow for bot", "对此 Bot 允许"), "Allow for bot", buttonSecondary, resolve("allow", "allow_bot"))
 				}
-				chatPromptButton(ct, "Allow \u21b5", "Allow once", buttonPrimary, resolve("allow", "allow_once"))
+				chatPromptButton(ct, ct.Tokens.L("Allow \u21b5", "允许 \u21b5"), "Allow once", buttonPrimary, resolve("allow", "allow_once"))
 			})
 		})
 	})
@@ -581,7 +581,7 @@ func renderQuestionPromptCard(
 					}
 				}
 				if heading == "" {
-					heading = "Question"
+					heading = ct.Tokens.L("Question", "提问")
 				}
 				ui.Text(heading).Style(
 					ct.sansStyle(ct.BodySize, s.Medium),
@@ -598,7 +598,7 @@ func renderQuestionPromptCard(
 					canPrev := stepIdx > 0
 					canNext := stepIdx+1 < total
 					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-						ui.Text(fmt.Sprintf("%d of %d", stepIdx+1, total)).Style(
+						ui.Text(ct.Tokens.Lf("%d of %d", "第 %d / %d 题", stepIdx+1, total)).Style(
 							ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 							s.TextColor(ct.MutedInk),
 							s.Padding(0, 4),
@@ -757,7 +757,7 @@ func renderQuestionWizardBody(
 								s.Background(ct.SuccessTint),
 								s.Padding(1, 7),
 							).Children(func() {
-								ui.Text("Recommended").Style(
+								ui.Text(ct.Tokens.L("Recommended", "推荐")).Style(
 									ct.sansStyle(ct.MicroSize, s.Medium),
 									s.TextColor(ct.SuccessInk),
 									s.NoWrap(true),
@@ -798,7 +798,7 @@ func renderQuestionWizardBody(
 					).Children(func() {
 						icons.Render(icons.Pencil, 12)
 					})
-					in := ui.TextInputBase(sig).Placeholder("Type your own answer...")
+					in := ui.TextInputBase(sig).Placeholder(ct.Tokens.L("Type your own answer...", "输入自定义回答..."))
 					in.Label("Custom answer").Style(
 						ct.sansStyle(ct.UISize, s.Regular),
 						s.TextColor(ct.BodyInk),
@@ -815,7 +815,7 @@ func renderQuestionWizardBody(
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(4, 0, 0, 0), s.Gap(8)).Children(func() {
 			if stepIdx > 0 {
-				chatPromptButton(ct, "Back", "Previous question", buttonGhost, func() {
+				chatPromptButton(ct, ct.Tokens.L("Back", "上一步"), "Previous question", buttonGhost, func() {
 					cs.Step(-1)
 				})
 			}
@@ -824,25 +824,25 @@ func renderQuestionWizardBody(
 				hasAns := cs.hasAnyQuestionAnswer()
 				if stepIdx+1 < len(req.Questions) {
 					if !hasAns {
-						chatPromptButton(ct, "Skip", "Skip question", buttonOutline, func() {
+						chatPromptButton(ct, ct.Tokens.L("Skip", "跳过"), "Skip question", buttonOutline, func() {
 							cs.Step(1)
 						})
 					} else {
-						chatPromptButton(ct, "Next \u21b5", "Next question", buttonPrimary, func() {
+						chatPromptButton(ct, ct.Tokens.L("Next \u21b5", "下一步 \u21b5"), "Next question", buttonPrimary, func() {
 							cs.Step(1)
 						})
 					}
 					return
 				}
 				if !hasAns {
-					chatPromptButton(ct, "Skip", "Skip question", buttonOutline, func() {
+					chatPromptButton(ct, ct.Tokens.L("Skip", "跳过"), "Skip question", buttonOutline, func() {
 						if onResolve != nil {
 							onResolve(cs.BuildResolution("skip", ""))
 						}
 					})
 					return
 				}
-				chatPromptButton(ct, "Submit \u21b5", "Submit answer", buttonPrimary, func() {
+				chatPromptButton(ct, ct.Tokens.L("Submit \u21b5", "提交 \u21b5"), "Submit answer", buttonPrimary, func() {
 					if onResolve != nil {
 						onResolve(cs.BuildResolution("answer", ""))
 					}

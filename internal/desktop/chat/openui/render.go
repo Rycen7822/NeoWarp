@@ -255,7 +255,7 @@ func (rc *renderCtx) claimRenderNode() bool {
 	rc.renderedNodes++
 	if rc.renderedNodes > maxRenderNodes {
 		rc.limitReached = true
-		renderErrorBadge(rc.t, "OpenUI render node budget exceeded")
+		renderErrorBadge(rc.t, rc.t.L("OpenUI render node budget exceeded", "OpenUI 渲染节点数量超出上限"))
 		return false
 	}
 	return true
@@ -455,7 +455,7 @@ func (rc *renderCtx) renderNodeSafe(node *ComponentNode, formName string) {
 	}
 	defer func() {
 		if rec := recover(); rec != nil {
-			renderErrorBadge(rc.t, fmt.Sprintf("Render error in %s: %v", node.Type, rec))
+			renderErrorBadge(rc.t, rc.t.Lf("Render error in %s: %v", "渲染 %s 时出错：%v", node.Type, rec))
 		}
 	}()
 	rc.renderNode(node, formName)
@@ -602,7 +602,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 	}
 	defer func() {
 		if rec := recover(); rec != nil {
-			renderErrorBadge(rc.t, fmt.Sprintf("Render error in %s: %v", node.Type, rec))
+			renderErrorBadge(rc.t, rc.t.Lf("Render error in %s: %v", "渲染 %s 时出错：%v", node.Type, rec))
 		}
 	}()
 	t := rc.t
@@ -1157,7 +1157,7 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 
 	var series []researchv1.ChartSeries
 	for si, rs := range rawSeries {
-		sName := fmt.Sprintf("Series %d", si+1)
+		sName := t.Lf("Series %d", "序列 %d", si+1)
 		var vals []any
 		switch x := rs.(type) {
 		case *ComponentNode:
@@ -1237,7 +1237,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 	onEdit := func() {
 		v := valSig.Peek()
 		if ok, msg := ValidateField(rules, v); !ok {
-			errSig.Set(msg)
+			errSig.Set(localizedValidationError(ot.t, msg))
 		} else {
 			errSig.Set("")
 		}
@@ -1555,4 +1555,35 @@ func mapBadgeTone(tone string) kit.BadgeTone {
 	default:
 		return kit.BadgeNeutral
 	}
+}
+
+func localizedValidationError(t kit.Tokens, msg string) string {
+	if !t.IsZH() || msg == "" {
+		return msg
+	}
+	switch msg {
+	case "This field is required":
+		return "此项为必填项"
+	case "Enter a valid email address":
+		return "请输入有效的电子邮箱地址"
+	case "Enter a valid URL":
+		return "请输入有效的网址"
+	case "Enter a numeric value":
+		return "请输入数字"
+	case "Value does not match required pattern":
+		return "输入格式不符合要求"
+	}
+	if rest, ok := strings.CutPrefix(msg, "Must be at least "); ok {
+		if n, ok := strings.CutSuffix(rest, " characters"); ok {
+			return "至少需要 " + n + " 个字符"
+		}
+		return "不能小于 " + rest
+	}
+	if rest, ok := strings.CutPrefix(msg, "Must be at most "); ok {
+		if n, ok := strings.CutSuffix(rest, " characters"); ok {
+			return "最多允许 " + n + " 个字符"
+		}
+		return "不能大于 " + rest
+	}
+	return msg
 }

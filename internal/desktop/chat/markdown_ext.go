@@ -1119,7 +1119,7 @@ func markdownCodeFrameStyle(ct chatTokens) []s.Attr {
 func renderMarkdownCopyButton(
 	ct chatTokens,
 	copied *ui.Signal[bool],
-	label string,
+	label, tooltip string,
 	getText func() string,
 ) {
 	c := ui.Current()
@@ -1129,7 +1129,7 @@ func renderMarkdownCopyButton(
 			cancel()
 		}
 	})
-	codeIconButton(ct, label, label, func() {
+	codeIconButton(ct, label, tooltip, func() {
 		if c != nil {
 			c.WriteClipboard(getText())
 		}
@@ -1166,6 +1166,9 @@ func renderChatCodeBlock(
 
 	filePath, fileLine, hasFile := extractCodeBlockFileTarget(b.Info)
 	friendlyLang := codeFenceLanguageLabel(b.Language)
+	if friendlyLang == "Plain text" && t.IsZH() {
+		friendlyLang = "纯文本"
+	}
 	hasLang := friendlyLang != "" || hasFile
 	ariaLabel := friendlyLang
 	if ariaLabel == "" {
@@ -1174,26 +1177,26 @@ func renderChatCodeBlock(
 
 	renderActions := func(includeExtras bool) {
 		if includeExtras && !plain && hasFile && actions != nil {
-			codeIconButton(ct, "Open file "+filePath, "Open "+filePath, func() {
+			codeIconButton(ct, "Open file "+filePath, t.Lf("Open %s", "打开 %s", filePath), func() {
 				actions.OpenFile(filePath, fileLine)
 			}, func() {
 				icons.Render(icons.ExternalLink, 14)
 			})
 		}
 		if includeExtras && !plain && isRunnableCodeLanguage(b.Language) && actions != nil {
-			codeIconButton(ct, "Run code in terminal", "Run in terminal", func() {
+			codeIconButton(ct, "Run code in terminal", t.L("Run in terminal", "在终端中运行"), func() {
 				actions.RunInTerminal(ui.Untrack(b.Code), b.Language)
 			}, func() {
 				icons.Render(icons.Terminal, 14)
 			})
 		}
-		codeIconButton(ct, "Toggle line wrap", "Wrap lines", func() {
+		codeIconButton(ct, "Toggle line wrap", t.L("Wrap lines", "自动换行"), func() {
 			wrapped.Set(!wrapped.Peek())
 		}, func() {
 			icons.Render(icons.WordWrap, 14)
 		}, s.When(wrapped, s.Background(ct.ActiveBG), s.TextColor(ct.StrongInk)))
 
-		renderMarkdownCopyButton(ct, copied, "Copy code", func() string {
+		renderMarkdownCopyButton(ct, copied, "Copy code", t.L("Copy code", "复制代码"), func() string {
 			return ui.Untrack(b.Code)
 		})
 	}
@@ -1312,7 +1315,7 @@ func renderChatMathBlock(t kit.Tokens, opts *markdown.Options, tex string, plain
 			s.When(copied, s.Opacity(1)),
 			kit.HoverOpacityMotion(),
 		).Children(func() {
-			renderMarkdownCopyButton(ct, copied, "Copy TeX", func() string { return trimmed })
+			renderMarkdownCopyButton(ct, copied, "Copy TeX", t.L("Copy TeX", "复制 TeX"), func() string { return trimmed })
 		})
 	})
 }
@@ -1516,7 +1519,7 @@ func renderChatMarkdownImageBlock(
 			if tip != "" {
 				ariaLabel = "View image: " + tip
 			} else {
-				tip = "View image"
+				tip = t.L("View image", "查看图片")
 			}
 
 			ui.Show(func() bool { return imgSig.Get() != nil }, func() {
@@ -1554,7 +1557,7 @@ func renderChatMarkdownImageBlock(
 			}, func() {
 				fallback := strings.TrimSpace(item.alt)
 				if fallback == "" {
-					fallback = "Image"
+					fallback = t.L("Image", "图片")
 				}
 				chip := ui.Row().Role(ui.RoleButton).Label(ariaLabel).Focusable().Style(
 					s.Align(s.Center),
@@ -2239,7 +2242,7 @@ func renderDowngradedBlock(t kit.Tokens, scale int, seg declarative.MarkdownSegm
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.TextColor(ct.WarnInk)).Children(func() {
 			icons.Render(icons.AlertTriangle, 14)
-			ui.Text("Plain text fallback").Style(
+			ui.Text(t.L("Plain text fallback", "纯文本降级显示")).Style(
 				ct.sansStyle(ct.CaptionSize, s.Medium),
 				s.TextColor(ct.WarnInk),
 			)

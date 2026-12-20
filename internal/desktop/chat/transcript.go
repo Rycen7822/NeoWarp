@@ -308,14 +308,14 @@ func renderTopLoaderOverlay(
 				rct := resolveChatTokens(t, state.FontScale.Get())
 				if showLoading.Get() {
 					renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
-					ui.Text("Loading earlier messages\u2026").Style(
+					ui.Text(t.L("Loading earlier messages\u2026", "正在加载更早的消息\u2026")).Style(
 						rct.sansStyle(rct.CaptionSize, s.Regular),
 						s.TextColor(ct.MutedInk),
 					)
 					return
 				}
 				if errMsg := loadError.Get(); errMsg != "" {
-					ui.Text(errMsg).Style(
+					ui.Text(localizedTopLoadError(t, errMsg)).Style(
 						rct.sansStyle(rct.CaptionSize, s.Regular),
 						s.TextColor(ct.ErrorInk),
 					)
@@ -336,7 +336,7 @@ func renderTopLoaderOverlay(
 					)
 					retryBtn.OnClick(onManualLoad)
 					retryBtn.Children(func() {
-						ui.Text("Retry").Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
+						ui.Text(t.L("Retry", "重试")).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 					return
 				}
@@ -356,7 +356,7 @@ func renderTopLoaderOverlay(
 					)
 					manualBtn.OnClick(onManualLoad)
 					manualBtn.Children(func() {
-						ui.Text("Load earlier messages").Style(rct.sansStyle(rct.CaptionSize, s.Regular), s.NoWrap(true))
+						ui.Text(t.L("Load earlier messages", "加载更早的消息")).Style(rct.sansStyle(rct.CaptionSize, s.Regular), s.NoWrap(true))
 					})
 				}
 			})
@@ -373,7 +373,7 @@ func renderUnreadMarker(t kit.Tokens, state *SessionState) {
 		s.Padding(12, 0, 4, 0),
 	).Children(func() {
 		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(ct.UnreadInk.Alpha(0.35)))
-		ui.Text("NEW").Style(
+		ui.Text(t.L("NEW", "新消息")).Style(
 			s.Dynamic(func() s.Attr {
 				rct := resolveChatTokens(t, state.FontScale.Get())
 				return rct.sansStyle(rct.MicroSize, s.Semibold)
@@ -482,7 +482,7 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 			return s.Bottom(bottom)
 		}),
 	).Children(func() {
-		jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Tooltip("Jump to latest").KeepFocus().Style(
+		jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Tooltip(ct.Tokens.L("Jump to latest", "跳至最新消息")).KeepFocus().Style(
 			s.Size(32),
 			s.Radius(ChatRadiusMD),
 			s.Align(s.Center),
@@ -537,7 +537,7 @@ func renderChatEmptyState(
 					heading = strings.TrimSpace(state.Title.Get())
 				}
 				if heading == "" {
-					heading = "New Chat"
+					heading = t.L("New Chat", "新对话")
 				}
 				errTxt := strings.TrimSpace(state.ModelsError.Get())
 				hasErr := errTxt != ""
@@ -577,15 +577,15 @@ func renderChatEmptyState(
 						s.TextAlign(s.Center),
 					)
 					modelLbl := strings.TrimSpace(state.ModelLabel.Get())
-					if modelLbl == "" {
-						modelLbl = "Default"
+					if modelLbl == "" || strings.EqualFold(modelLbl, "Default") {
+						modelLbl = t.L("Default", "默认")
 					}
 					sub := AgentDisplayName(curAgent) + " \u00b7 " + modelLbl
 					subColor := ct.MutedInk
 					if state.ModelsLoading.Get() {
-						sub = "Loading " + AgentDisplayName(curAgent) + " models..."
+						sub = t.Lf("Loading %s models...", "正在加载 %s 模型...", AgentDisplayName(curAgent))
 					} else if hasErr {
-						sub = AgentDisplayName(curAgent) + " CLI not found on PATH"
+						sub = t.Lf("%s CLI not found on PATH", "PATH 中未找到 %s CLI", AgentDisplayName(curAgent))
 						subColor = ct.ErrorInk
 					}
 					ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
@@ -619,12 +619,12 @@ func renderChatEmptyState(
 					switchBtn.OnClick(func() { openModelPicker(state, actions) })
 					switchBtn.Children(func() {
 						icons.Render(icons.Swap, 14)
-						ui.Text("Switch CLI or model").Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
+						ui.Text(t.L("Switch CLI or model", "切换 CLI 或模型")).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 				}
 			})
 
-			ui.Text("Enter to send \u00b7 @ files \u00b7 / commands").Style(
+			ui.Text(t.L("Enter to send \u00b7 @ files \u00b7 / commands", "Enter 发送 \u00b7 @ 引用文件 \u00b7 / 输入命令")).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
 					return rct.sansStyle(rct.CaptionSize, s.Regular)
@@ -634,4 +634,27 @@ func renderChatEmptyState(
 			)
 		})
 	})
+}
+
+func localizedTopLoadError(t kit.Tokens, msg string) string {
+	if t.IsZH() && msg == "Couldn't load earlier messages." {
+		return "无法加载更早的消息。"
+	}
+	return msg
+}
+
+func localizedRecoveryStatus(t kit.Tokens, status string) string {
+	if !t.IsZH() {
+		return status
+	}
+	switch status {
+	case "resumable":
+		return "可恢复"
+	case "failed":
+		return "失败"
+	case "needs-you":
+		return "待处理"
+	default:
+		return status
+	}
 }

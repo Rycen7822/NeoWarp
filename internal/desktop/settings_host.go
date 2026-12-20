@@ -17,6 +17,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -133,6 +134,7 @@ func (sh *Shell) mutateFontTokens(fn func(st *config.Settings, cur kit.Tokens)) 
 	sh.mu.Lock()
 	fn(&sh.settings, sh.tokens)
 	sh.tokens = kit.TokensFromTheme(sh.resolvedTheme, sh.settings.UIFont, sh.settings.TerminalFont)
+	sh.tokens.Locale = i18n.NormalizeLocale(string(sh.settings.Locale))
 	kit.ApplyUIFontTheme(sh.uiTheme, sh.tokens.UIFont)
 	tokensCopy := sh.tokens
 	settingsCopy := sh.settings
@@ -720,7 +722,7 @@ func (h shellSettingsHost) ToggleSecretRedaction() {
 func (h shellSettingsHost) AddCustomSecretPattern(name, pattern string) error {
 	pat := strings.TrimSpace(pattern)
 	if pat == "" {
-		return fmt.Errorf("pattern cannot be empty")
+		return fmt.Errorf("%s", h.st("pattern cannot be empty", "正则表达式不能为空"))
 	}
 	if _, err := regexp.Compile(pat); err != nil {
 		return err
@@ -786,7 +788,7 @@ func (h shellSettingsHost) CopyVersion() {
 func (sh *Shell) UpdateKeybinding(action, rawChord string) error {
 	action = strings.TrimSpace(action)
 	if action == "" {
-		return fmt.Errorf("empty action")
+		return fmt.Errorf("%s", sh.st("empty action", "快捷键操作不能为空"))
 	}
 	trimmed := strings.TrimSpace(rawChord)
 	normChord := ""

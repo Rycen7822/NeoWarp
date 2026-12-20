@@ -352,9 +352,9 @@ func (st *PanelState) SetWorktreeDiffs(diffs []workspace.FileDiff) {
 		notice := dec.Message
 		if !renderable && notice == "" {
 			if fd.OrigPath != "" && fd.OrigPath != fd.Path {
-				notice = fmt.Sprintf("Renamed from %s with no content changes", fd.OrigPath)
+				notice = st.tokens.Lf("Renamed from %s with no content changes", "重命名自 %s，内容无变更", fd.OrigPath)
 			} else {
-				notice = "No textual diff to display"
+				notice = st.tokens.L("No textual diff to display", "无可显示的文本差异")
 			}
 		}
 
@@ -464,7 +464,7 @@ func (st *PanelState) appendToolCardLocked(ch domain.ToolChange) {
 	renderable := hasDiff && dec.SizeClass != git.DiffSizeUnrenderable && dec.Reason != git.UnrenderableLineTooLong
 	notice := dec.Message
 	if !hasDiff {
-		notice = "Some tool changes or diff lines were omitted"
+		notice = st.tokens.L("Some tool changes or diff lines were omitted", "部分工具修改或差异行已省略")
 	}
 
 	var ds *editor.DiffState
@@ -497,8 +497,8 @@ func (st *PanelState) SetToolSessionInfo(label string, limited bool) {
 
 func (st *PanelState) ToolSessionLabel() string {
 	label := st.toolEdits.sessionLabel
-	if label == "" {
-		label = "Captured tool changes · partial coverage"
+	if label == "" || label == "Captured tool changes · partial coverage" {
+		label = st.tokens.L("Captured tool changes · partial coverage", "已捕获工具修改 · 部分覆盖")
 	}
 	anyTrunc := st.toolEdits.limited
 	if !anyTrunc {
@@ -510,7 +510,7 @@ func (st *PanelState) ToolSessionLabel() string {
 		}
 	}
 	if anyTrunc {
-		label += " · Some tool changes or diff lines were omitted"
+		label += st.tokens.L(" · Some tool changes or diff lines were omitted", " · 部分工具修改或差异行已省略")
 	}
 	return label
 }
@@ -693,21 +693,24 @@ func (st *PanelState) SetAutoCollapseLines(lines int) {
 func (st *PanelState) activeEmptyMessage(mode ViewMode) string {
 	if mode == ViewToolClaimedEdits {
 		if st.toolEdits.errMsg != "" {
-			return "Unable to read tool changes: " + st.toolEdits.errMsg
+			return st.tokens.L("Unable to read tool changes: ", "无法读取工具修改：") + st.toolEdits.errMsg
 		}
 		if len(st.toolEdits.cards) == 0 {
-			return "No tool diff captured; script and external edits may be absent"
+			return st.tokens.L(
+				"No tool diff captured; script and external edits may be absent",
+				"未捕获到工具 Diff；脚本或外部修改可能未记录",
+			)
 		}
 		return ""
 	}
 	if st.worktree.errMsg != "" {
-		return "Unable to read repository changes: " + st.worktree.errMsg
+		return st.tokens.L("Unable to read repository changes: ", "无法读取仓库变更：") + st.worktree.errMsg
 	}
 	if len(st.worktree.cards) == 0 {
 		if st.compMode.Peek() == CompareMergeBase && st.worktree.baseRef != "" {
-			return fmt.Sprintf("No changes against %s", st.worktree.baseRef)
+			return st.tokens.Lf("No changes against %s", "与 %s 相比无变更", st.worktree.baseRef)
 		}
-		return "No uncommitted changes"
+		return st.tokens.L("No uncommitted changes", "没有未提交的变更")
 	}
 	return ""
 }

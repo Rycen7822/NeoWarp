@@ -500,6 +500,7 @@ type shellThemeBundle struct {
 
 func buildThemeBundle(resolved *theme.ResolvedTheme, st config.Settings) shellThemeBundle {
 	tokens := kit.TokensFromTheme(resolved, st.UIFont, st.TerminalFont)
+	tokens.Locale = i18n.NormalizeLocale(string(st.Locale))
 	tokens.Palette = theme.EnhanceLightUIText(tokens.Palette)
 	tokens.Palette = tokens.Palette.EnhanceFactoryWarmPalette()
 	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
@@ -972,6 +973,10 @@ func (sh *Shell) st(en, zh string) string {
 	return en
 }
 
+func (sh *Shell) stf(en, zh string, args ...any) string {
+	return fmt.Sprintf(sh.st(en, zh), args...)
+}
+
 func (sh *Shell) Tokens() kit.Tokens {
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
@@ -1077,14 +1082,14 @@ func (sh *Shell) SetLocale(loc config.Locale) {
 	sh.tr.SetLocale(norm)
 	sh.mu.Lock()
 	sh.settings.Locale = norm
+	sh.tokens.Locale = norm
+	tokensCopy := sh.tokens
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 	if sh.workspace != nil {
 		sh.workspace.SetLocale(norm)
 	}
-	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
-	}
+	sh.applyWorkbenchTokensAndPersist(tokensCopy, settingsCopy)
 	sh.bumpChrome()
 }
 

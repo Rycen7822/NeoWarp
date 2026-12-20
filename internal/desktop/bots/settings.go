@@ -73,7 +73,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				if page != "root" {
 					kit.Button(kit.ButtonProps{
 						Tokens:   t,
-						Text:     "Back",
+						Text:     t.L("Back", "返回"),
 						Label:    "Back from bot settings",
 						Icon:     icons.ChevronLeft,
 						IconSize: 15,
@@ -87,7 +87,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				} else if props.OnClose != nil {
 					kit.Button(kit.ButtonProps{
 						Tokens:   t,
-						Text:     "Back",
+						Text:     t.L("Back", "返回"),
 						Label:    "Back to bot home",
 						Icon:     icons.ChevronLeft,
 						IconSize: 15,
@@ -101,7 +101,7 @@ func SettingsView(props SettingsProps) ui.Element {
 				} else {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    "Done",
+						Text:    t.L("Done", "完成"),
 						Label:   "Back from bot settings",
 						Variant: kit.ButtonGhost,
 						Compact: true,
@@ -113,12 +113,12 @@ func SettingsView(props SettingsProps) ui.Element {
 				}
 				ui.Text(func() string {
 					if page != "root" {
-						return settingsPageTitle(page)
+						return settingsPageTitle(t, page)
 					}
 					if name := mod.State.Settings.Get().Name; name != "" {
-						return name + " Settings"
+						return t.Lf("%s Settings", "%s 设置", name)
 					}
-					return "Bot Settings"
+					return t.L("Bot Settings", "Bot 设置")
 				}).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Semibold),
@@ -237,9 +237,9 @@ func isSettingsFailureNotice(kind, notice string) bool {
 	n := strings.TrimSpace(notice)
 	switch kind {
 	case "pause":
-		return strings.HasPrefix(n, "Pause toggle failed:")
+		return strings.HasPrefix(n, "Pause toggle failed:") || strings.HasPrefix(n, "暂停切换失败：")
 	case "save":
-		return strings.HasPrefix(n, "Save failed:")
+		return strings.HasPrefix(n, "Save failed:") || strings.HasPrefix(n, "保存失败：")
 	default:
 		return false
 	}
@@ -397,75 +397,81 @@ func renderSettingsRootPage(
 	if model := strings.TrimSpace(data.Model); model != "" {
 		agentSummary += " \u00b7 " + model
 	} else if agentSummary != "" {
-		agentSummary += " \u00b7 Default"
+		agentSummary += t.L(" \u00b7 Default", " \u00b7 默认")
 	}
-	permSummary := botPermDisplayName(data.PermissionMode)
+	permSummary := botPermDisplayName(t, data.PermissionMode)
 	if data.AllowWorkerApprovals {
-		permSummary += " \u00b7 worker approvals on"
+		permSummary += t.L(" \u00b7 worker approvals on", " \u00b7 已开启子代理审批")
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
-		settingsGroupCard(t, "Model & Access", func() {
-			settingsRow(t, "Agent & Model", agentSummary, false, func() {
+		settingsGroupCard(t, t.L("Model & Access", "模型与权限"), func() {
+			settingsRow(t, "Agent & Model", t.L("Agent & Model", "智能体与模型"), agentSummary, false, func() {
 				mod.State.SettingsPage.Set("agent")
 			})
-			settingsRow(t, "Permissions & Worker Approvals", permSummary, false, func() {
+			settingsRow(t, "Permissions & Worker Approvals", t.L("Permissions & Worker Approvals", "权限与子代理审批"), permSummary, false, func() {
 				mod.State.SettingsPage.Set("permissions")
 			})
-			settingsRow(t, "CLI Home Overrides", cliHomesSummary(data), true, func() {
+			settingsRow(t, "CLI Home Overrides", t.L("CLI Home Overrides", "CLI 主目录覆盖"), cliHomesSummary(t, data), true, func() {
 				mod.State.SettingsPage.Set("cli-homes")
 			})
 		})
 
-		settingsGroupCard(t, "Autonomy & Upkeep", func() {
+		settingsGroupCard(t, t.L("Autonomy & Upkeep", "自治与维护"), func() {
 			settingsToggleRow(
 				t, mod, rollback, data.AllowWorkerApprovals, true, true,
 				"Allow worker approvals (L1/L2 single-use only)",
-				"Allow worker approvals",
-				"Permit single-use approval prompts for worker tasks.",
+				t.L("Allow worker approvals", "允许子代理审批"),
+				t.L("Permit single-use approval prompts for worker tasks.", "允许对子代理任务触发单次审批提示。"),
 				func(d *BotSettingsData, v bool) { d.AllowWorkerApprovals = v },
 			)
 			settingsToggleRow(
 				t, mod, rollback, data.LookAroundEnabled, true, true,
 				"Look-Around (read-only periodic scan)",
-				"Periodic workspace scan",
-				"Read-only background check for actionable items.",
+				t.L("Periodic workspace scan", "定期工作区巡检"),
+				t.L("Read-only background check for actionable items.", "在后台只读扫描可执行的待办事项。"),
 				func(d *BotSettingsData, v bool) { d.LookAroundEnabled = v },
 			)
 			settingsToggleRow(
 				t, mod, rollback, data.TidyUpEnabled, true, true,
 				"Nightly Memory Tidy-Up (tool-free JSON ops)",
-				"Nightly memory tidy-up",
-				"Organize saved notes automatically overnight.",
+				t.L("Nightly memory tidy-up", "夜间记忆整理"),
+				t.L("Organize saved notes automatically overnight.", "在夜间自动归档和整理已保存的记忆笔记。"),
 				func(d *BotSettingsData, v bool) { d.TidyUpEnabled = v },
 			)
 			settingsToggleRow(
 				t, mod, rollback, data.SkillLearningEnabled, true, false,
 				"Auto-draft SKILL.md proposals (Needs you approval)",
-				"Suggest reusable skills",
-				"Draft skill proposals for your review before saving.",
+				t.L("Suggest reusable skills", "推荐可复用技能"),
+				t.L("Draft skill proposals for your review before saving.", "起草技能提案供你审核后再保存。"),
 				func(d *BotSettingsData, v bool) { d.SkillLearningEnabled = v },
 			)
 		})
 
-		settingsGroupCard(t, "Knowledge & Capabilities", func() {
-			settingsRow(t, "Soul", "Quick edit SOUL.md", false, func() {
+		settingsGroupCard(t, t.L("Knowledge & Capabilities", "知识与能力"), func() {
+			settingsRow(t, "Soul", t.L("Soul", "人设 (Soul)"), t.L("Quick edit SOUL.md", "快捷编辑 SOUL.md"), false, func() {
 				mod.State.SettingsPage.Set("soul")
 			})
 			settingsRow(
 				t,
 				"Memory & History",
-				fmt.Sprintf("%d topic files \u00b7 %d history", data.MemoryTopicsCount, len(data.MemoryHistory)),
+				t.L("Memory & History", "记忆与历史"),
+				t.Lf("%d topic files \u00b7 %d history", "%d 个主题文件 \u00b7 %d 条历史", data.MemoryTopicsCount, len(data.MemoryHistory)),
 				false,
 				func() { mod.State.SettingsPage.Set("memory") },
 			)
-			settingsRow(t, "Tools (MCP & OAuth)", pluralCount(len(data.Tools), "tool", "tools"), false, func() {
+			toolSummary := pluralCount(len(data.Tools), "tool", "tools")
+			if t.IsZH() {
+				toolSummary = fmt.Sprintf("%d 个工具", len(data.Tools))
+			}
+			settingsRow(t, "Tools (MCP & OAuth)", t.L("Tools (MCP & OAuth)", "工具（MCP 与 OAuth）"), toolSummary, false, func() {
 				mod.State.SettingsPage.Set("tools")
 			})
 			settingsRow(
 				t,
 				"Skills",
-				fmt.Sprintf("%d own \u00b7 %d linked", len(data.OwnSkills), len(data.LinkedSkills)),
+				t.L("Skills", "技能"),
+				t.Lf("%d own \u00b7 %d linked", "%d 个自有 \u00b7 %d 个关联", len(data.OwnSkills), len(data.LinkedSkills)),
 				true,
 				func() { mod.State.SettingsPage.Set("skills") },
 			)
@@ -479,9 +485,9 @@ func renderSettingsRootPage(
 			s.BorderWidth(sep, 0, 0, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			pauseLbl := "Pause bot"
+			pauseLbl := t.L("Pause bot", "暂停 Bot")
 			if data.Paused {
-				pauseLbl = "Resume bot"
+				pauseLbl = t.L("Resume bot", "恢复 Bot")
 			}
 			actionButton(t, pauseLbl, "Toggle pause bot", chipNeutral, func() {
 				rollback.apply(mod, "pause", func(next *BotSettingsData) {
@@ -492,15 +498,15 @@ func renderSettingsRootPage(
 			})
 			ui.Spacer()
 			ui.Show(confirmDelete, func() {
-				actionButton(t, "Confirm delete", "Confirm delete bot", chipDanger, func() {
+				actionButton(t, t.L("Confirm delete", "确认删除"), "Confirm delete bot", chipDanger, func() {
 					confirmDelete.Set(false)
 					mod.actions().DeleteBot(data.BotID)
 				})
-				actionButton(t, "Cancel", "Cancel delete bot", chipNeutral, func() {
+				actionButton(t, t.L("Cancel", "取消"), "Cancel delete bot", chipNeutral, func() {
 					confirmDelete.Set(false)
 				})
 			}, func() {
-				actionButton(t, "Delete bot", "Delete bot", chipDanger, func() {
+				actionButton(t, t.L("Delete bot", "删除 Bot"), "Delete bot", chipDanger, func() {
 					confirmDelete.Set(true)
 				})
 			})
@@ -519,7 +525,7 @@ func renderSettingsAgentPage(
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, "Agent CLI")
+			kit.FieldLabel(t, t.L("Agent CLI", "智能体 CLI"))
 			opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
 			for _, ag := range botAgentChoices {
 				opts = append(opts, kit.SegmentedOption{
@@ -543,11 +549,11 @@ func renderSettingsAgentPage(
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, "Model override")
-			ui.TextInput(modelSig).Placeholder("Leave blank for CLI default").Label("Bot model").Style(
+			kit.FieldLabel(t, t.L("Model override", "覆盖模型"))
+			ui.TextInput(modelSig).Placeholder(t.L("Leave blank for CLI default", "留空使用 CLI 默认模型")).Label("Bot model").Style(
 				kit.InputAttrs(t, s.Background(kit.Color(p.Surface1)))...,
 			)
-			ui.Text("Leave blank to use the selected CLI's default model.").Style(
+			ui.Text(t.L("Leave blank to use the selected CLI's default model.", "留空则使用所选 CLI 的默认模型。")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -555,7 +561,7 @@ func renderSettingsAgentPage(
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, "Save model", "Save bot model", chipPrimary, func() {
+			actionButton(t, t.L("Save model", "保存模型"), "Save bot model", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.Model = strings.TrimSpace(modelSig.Peek())
 					modelSig.Set(next.Model)
@@ -570,10 +576,10 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, "Execution permission mode")
+			kit.FieldLabel(t, t.L("Execution permission mode", "执行权限模式"))
 			permOpts := make([]kit.SegmentedOption, 0, 5)
 			for _, m := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
-				permOpts = append(permOpts, kit.SegmentedOption{ID: m, Label: botPermDisplayName(m), A11y: "Permission " + m})
+				permOpts = append(permOpts, kit.SegmentedOption{ID: m, Label: botPermDisplayName(t, m), A11y: "Permission " + m})
 			}
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   t,
@@ -597,8 +603,8 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 				true,
 				false,
 				"Allow bot to approve own workers (L1/L2 allow-once only)",
-				"Allow bot to approve own workers",
-				"Single-use approval for standard worker actions only.",
+				t.L("Allow bot to approve own workers", "允许 Bot 批准自身子代理"),
+				t.L("Single-use approval for standard worker actions only.", "仅针对常规子代理操作提供单次批准。"),
 				func(d *BotSettingsData, v bool) {
 					d.AllowWorkerApprovals = v
 				},
@@ -617,7 +623,10 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Warning, kit.IconSizeControl)
 			})
-			ui.Text("Human questions and Level L3 actions always require explicit owner approval.").Style(
+			ui.Text(t.L(
+				"Human questions and Level L3 actions always require explicit owner approval.",
+				"人工提问与 L3 高风险操作始终需要你本人明确批准。",
+			)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -646,16 +655,19 @@ func renderSettingsCLIHomesPage(
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		ui.Text("Optional CLI home directory overrides (uses current local CLI login; no account swapping).").Style(
+		ui.Text(t.L(
+			"Optional CLI home directory overrides (uses current local CLI login; no account swapping).",
+			"可选的 CLI 主目录覆盖（沿用当前本地 CLI 登录态，不切换账号）。",
+		)).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
-		field("Codex (CODEX_HOME)", "Codex home override", "Default CLI home", codexSig)
-		field("Pi (PI_CODING_AGENT_DIR)", "Pi agent dir override", "Default Pi dir", piSig)
-		field("Antigravity (--gemini-dir)", "Gemini dir override", "Default Antigravity dir", gemSig)
+		field("Codex (CODEX_HOME)", "Codex home override", t.L("Default CLI home", "默认 CLI 主目录"), codexSig)
+		field("Pi (PI_CODING_AGENT_DIR)", "Pi agent dir override", t.L("Default Pi dir", "默认 Pi 目录"), piSig)
+		field("Antigravity (--gemini-dir)", "Gemini dir override", t.L("Default Antigravity dir", "默认 Antigravity 目录"), gemSig)
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, "Save overrides", "Save CLI home overrides", chipPrimary, func() {
+			actionButton(t, t.L("Save overrides", "保存覆盖"), "Save CLI home overrides", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.CodexHome = strings.TrimSpace(codexSig.Peek())
 					next.PiAgentDir = strings.TrimSpace(piSig.Peek())
@@ -674,8 +686,8 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, "SOUL.md quick edit")
-			ui.Text("Defines this bot's persona, priorities, and working style.").Style(
+			kit.FieldLabel(t, t.L("SOUL.md quick edit", "快捷编辑 SOUL.md"))
+			ui.Text(t.L("Defines this bot's persona, priorities, and working style.", "定义该 Bot 的角色定位、优先级与工作风格。")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
@@ -685,7 +697,7 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 			)
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, "Save Soul", "Save soul text", chipPrimary, func() {
+			actionButton(t, t.L("Save Soul", "保存 Soul"), "Save soul text", chipPrimary, func() {
 				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 					next.SoulText = soulSig.Peek()
 				})
@@ -713,20 +725,20 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			).Children(func() {
 				txt := data.MemoryText
 				if strings.TrimSpace(txt) == "" {
-					txt = "(Empty MEMORY.md)"
+					txt = t.L("(Empty MEMORY.md)", "（MEMORY.md 为空）")
 				}
 				ui.Text(txt).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(kit.Color(p.TextMain)))
 			})
 		})
 
 		ui.Column().Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
-			kit.MicroLabel(t, "Memory History")
+			kit.MicroLabel(t, t.L("Memory History", "记忆历史"))
 			if len(data.MemoryHistory) == 0 {
 				kit.EmptyState(kit.EmptyStateProps{
 					Tokens:      t,
 					Icon:        icons.History,
-					Title:       "No memory history yet",
-					Description: "Memory edits and tidy-ups appear here with one-click undo.",
+					Title:       t.L("No memory history yet", "暂无记忆历史"),
+					Description: t.L("Memory edits and tidy-ups appear here with one-click undo.", "记忆编辑与整理记录会显示在此，并支持一键撤销。"),
 					Centered:    true,
 				})
 				return
@@ -772,7 +784,7 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 							}
 						})
 						if e.CanUndo {
-							actionChip(t, "Undo", "Undo memory "+e.ID, chipNeutral, func() {
+							actionChip(t, t.L("Undo", "撤销"), "Undo memory "+e.ID, chipNeutral, func() {
 								mod.actions().UndoMemoryEntry(data.BotID, e.ID)
 							})
 						}
@@ -793,13 +805,13 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 			kit.EmptyState(kit.EmptyStateProps{
 				Tokens:      t,
 				Icon:        icons.Settings,
-				Title:       "No tools connected",
-				Description: "No MCP tools configured for this bot yet.",
+				Title:       t.L("No tools connected", "暂未连接工具"),
+				Description: t.L("No MCP tools configured for this bot yet.", "尚未为此 Bot 配置任何 MCP 工具。"),
 				Centered:    true,
 			})
 			return
 		}
-		kit.MicroLabel(t, "Connected tools")
+		kit.MicroLabel(t, t.L("Connected tools", "已连接工具"))
 		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
 			for idx, tl := range data.Tools {
 				tool := tl
@@ -829,18 +841,18 @@ func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 					if tool.Connected {
 						tone = kit.BadgeSuccess
 						if lbl == "" {
-							lbl = "Connected"
+							lbl = t.L("Connected", "已连接")
 						}
 					} else if lbl == "" {
-						lbl = "Disconnected"
+						lbl = t.L("Disconnected", "未连接")
 					}
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
 					if strings.EqualFold(tool.AuthKind, "oauth") {
-						actionButton(t, "Connect", "Connect OAuth "+tool.ID, chipPrimary, func() {
+						actionButton(t, t.L("Connect", "连接"), "Connect OAuth "+tool.ID, chipPrimary, func() {
 							mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
 						})
 					}
-					actionButton(t, "Remove", "Remove tool "+tool.ID, chipDanger, func() {
+					actionButton(t, t.L("Remove", "移除"), "Remove tool "+tool.ID, chipDanger, func() {
 						mod.actions().RemoveTool(data.BotID, tool.ID)
 					})
 				})
@@ -862,7 +874,11 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 		ui.Column().Style(colAttrs...).Children(func() {
 			kit.MicroLabel(t, title)
 			if len(skills) == 0 {
-				ui.Text("None").Style(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.CompactFontSize(t.UIFont)), s.TextColor(kit.Color(p.TextSub)))
+				ui.Text(t.L("None", "无")).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
 				return
 			}
 			ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
@@ -889,9 +905,9 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 							}
 						})
 						if sk.Linked {
-							kit.Badge(kit.BadgeProps{Tokens: t, Text: "Linked", Tone: kit.BadgeMuted})
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Linked", "已关联"), Tone: kit.BadgeMuted})
 						} else {
-							kit.Badge(kit.BadgeProps{Tokens: t, Text: "Own", Tone: kit.BadgeAccent})
+							kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Own", "自有"), Tone: kit.BadgeAccent})
 						}
 					})
 					if idx+1 < len(skills) {
@@ -905,21 +921,21 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 		kit.EmptyState(kit.EmptyStateProps{
 			Tokens:      t,
 			Icon:        icons.Agent,
-			Title:       "No skills installed",
-			Description: "Skills added or approved for this bot appear here.",
+			Title:       t.L("No skills installed", "暂未安装技能"),
+			Description: t.L("Skills added or approved for this bot appear here.", "为此 Bot 添加或批准的技能将显示在此处。"),
 			Centered:    true,
 		})
 		return
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
-		renderGroup("Own Skills", data.OwnSkills, false)
-		renderGroup("Linked Skills", data.LinkedSkills, true)
+		renderGroup(t.L("Own Skills", "自有技能"), data.OwnSkills, false)
+		renderGroup(t.L("Linked Skills", "关联技能"), data.LinkedSkills, true)
 	})
 }
 
-func settingsRow(t kit.Tokens, title, value string, isLast bool, onClick func()) {
+func settingsRow(t kit.Tokens, a11yTitle, title, value string, isLast bool, onClick func()) {
 	p := t.Palette
-	row := ui.Row().Role(ui.RoleButton).Label("Settings "+title).Focusable().Style(
+	row := ui.Row().Role(ui.RoleButton).Label("Settings "+a11yTitle).Focusable().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(8),
@@ -959,45 +975,45 @@ func settingsRow(t kit.Tokens, title, value string, isLast bool, onClick func())
 	}
 }
 
-func botPermDisplayName(mode string) string {
+func botPermDisplayName(t kit.Tokens, mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "ask":
-		return "Ask"
+		return t.L("Ask", "询问")
 	case "accept-edits":
-		return "Accept edits"
+		return t.L("Accept edits", "自动接受编辑")
 	case "auto":
-		return "Auto"
+		return t.L("Auto", "自动")
 	case "full-access":
-		return "Full access"
+		return t.L("Full access", "完全权限")
 	case "own":
-		return "Own"
+		return t.L("Own", "仅限当前工作区")
 	default:
 		return mode
 	}
 }
 
-func settingsPageTitle(page string) string {
+func settingsPageTitle(t kit.Tokens, page string) string {
 	switch page {
 	case "agent":
-		return "Agent & Model"
+		return t.L("Agent & Model", "智能体与模型")
 	case "permissions":
-		return "Permissions"
+		return t.L("Permissions", "权限")
 	case "cli-homes":
-		return "CLI Home Overrides"
+		return t.L("CLI Home Overrides", "CLI 主目录覆盖")
 	case "soul":
-		return "Soul"
+		return t.L("Soul", "人设 (Soul)")
 	case "memory":
-		return "Memory & History"
+		return t.L("Memory & History", "记忆与历史")
 	case "tools":
-		return "Tools (MCP & OAuth)"
+		return t.L("Tools (MCP & OAuth)", "工具（MCP 与 OAuth）")
 	case "skills":
-		return "Skills"
+		return t.L("Skills", "技能")
 	default:
-		return "Bot Settings"
+		return t.L("Bot Settings", "Bot 设置")
 	}
 }
 
-func cliHomesSummary(d BotSettingsData) string {
+func cliHomesSummary(t kit.Tokens, d BotSettingsData) string {
 	n := 0
 	if d.CodexHome != "" {
 		n++
@@ -1009,7 +1025,7 @@ func cliHomesSummary(d BotSettingsData) string {
 		n++
 	}
 	if n == 0 {
-		return "Defaults"
+		return t.L("Defaults", "默认")
 	}
-	return fmt.Sprintf("%d custom", n)
+	return t.Lf("%d custom", "%d 项自定义", n)
 }

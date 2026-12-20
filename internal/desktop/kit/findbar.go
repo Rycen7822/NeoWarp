@@ -303,7 +303,11 @@ func FindBar(props FindBarProps) {
 
 			ui.Show(func() bool { return state.Query.Get() != "" }, func() {
 				TabularText(func() string {
-					return FormatFindMatchCounter(state.Query.Get(), state.Match.Get())
+					text := FormatFindMatchCounter(state.Query.Get(), state.Match.Get())
+					if text == "Invalid" && t.IsZH() {
+						return "无效"
+					}
+					return text
 				}, s.Dynamic(func() s.Attr {
 					fg := p.TextSub
 					if state.Match.Get().Invalid {

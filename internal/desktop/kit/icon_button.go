@@ -1,6 +1,8 @@
 package kit
 
 import (
+	"strings"
+
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
@@ -127,19 +129,69 @@ func IconButton(props IconButtonProps) ui.Element {
 // CloseButton renders a square IconButton at size (defaulting to
 // IconButtonStandard when <= 0) with a 16px Close icon.
 func CloseButton(t Tokens, label string, size float32, onClick func()) ui.Element {
+	if label == "" {
+		label = "Close"
+	}
+	return CloseButtonWithTooltip(t, label, closeButtonTooltip(t, label), size, onClick)
+}
+
+func CloseButtonWithTooltip(t Tokens, label, tooltip string, size float32, onClick func()) ui.Element {
 	if size <= 0 {
 		size = IconButtonStandard
 	}
 	if label == "" {
 		label = "Close"
 	}
+	if tooltip == "" {
+		tooltip = closeButtonTooltip(t, label)
+	}
 	return IconButton(IconButtonProps{
 		Tokens:   t,
 		Label:    label,
-		Tooltip:  label,
+		Tooltip:  tooltip,
 		Size:     size,
 		Icon:     icons.Close,
 		IconSize: IconSizeControl,
 		OnClick:  onClick,
 	})
+}
+
+func closeButtonTooltip(t Tokens, label string) string {
+	if !t.IsZH() {
+		return label
+	}
+	switch label {
+	case "Close":
+		return "关闭"
+	case "Close (Esc)":
+		return "关闭 (Esc)"
+	case "Close panel":
+		return "关闭面板"
+	case "Close sidebar":
+		return "关闭侧边栏"
+	case "Close preview":
+		return "关闭预览"
+	case "Close Git Review":
+		return "关闭 Git 审查"
+	case "Close Approvals":
+		return "关闭审批面板"
+	case "Close Vibe Research":
+		return "关闭科研实验台"
+	case "Close view":
+		return "关闭视图"
+	case "Clear search":
+		return "清除搜索"
+	case "Close add project dialog":
+		return "关闭添加项目弹窗"
+	case "Close new workspace dialog":
+		return "关闭新建工作区弹窗"
+	case "Close SSH hosts dialog":
+		return "关闭 SSH 主机弹窗"
+	case "Close new bot wizard":
+		return "关闭新建 Bot 向导"
+	}
+	if suffix, ok := strings.CutPrefix(label, "Close pane "); ok {
+		return "关闭分屏 " + suffix
+	}
+	return label
 }

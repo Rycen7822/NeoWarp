@@ -575,7 +575,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 			return false
 		})
 		bar.Children(func() {
-			in := ui.TextInput(state.Find.Query).Placeholder("Find in chat")
+			in := ui.TextInput(state.Find.Query).Placeholder(t.L("Find in chat", "在对话中查找"))
 			in.Label("Find in chat").FocusRing(false).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
@@ -619,7 +619,7 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 					return ""
 				}
 				if res.Total == 0 {
-					return "No results"
+					return t.L("No results", "无结果")
 				}
 				return fmt.Sprintf("%d/%d", res.ActiveIndex+1, res.Total)
 			}).Style(
@@ -634,10 +634,10 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 			)
 
 			renderChatVerticalDivider(ct, 0)
-			renderFindStepButton(ct, state, actions, icons.ChevronUp, "Previous match", "Previous match (Shift+Enter)", -1)
-			renderFindStepButton(ct, state, actions, icons.ChevronDown, "Next match", "Next match (Enter)", 1)
+			renderFindStepButton(ct, state, actions, icons.ChevronUp, "Previous match", t.L("Previous match (Shift+Enter)", "上一个匹配项 (Shift+Enter)"), -1)
+			renderFindStepButton(ct, state, actions, icons.ChevronDown, "Next match", t.L("Next match (Enter)", "下一个匹配项 (Enter)"), 1)
 			renderChatVerticalDivider(ct, 0)
-			chatGhostIconButton(ct, icons.Close, "Close find bar", "Close find bar (Esc)", func() {
+			chatGhostIconButton(ct, icons.Close, "Close find bar", t.L("Close find bar (Esc)", "关闭查找栏 (Esc)"), func() {
 				state.CloseFind()
 			})
 		})

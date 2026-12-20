@@ -104,12 +104,12 @@ func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 }
 
 func renderMarkdownView(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.MarkdownSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Markdown view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Markdown view payload", "无效的 Markdown 视图载荷"))
 	}
 
-	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius) * 2
@@ -161,7 +161,7 @@ func renderMarkdownView(rc RenderContext) ui.Element {
 		}
 
 		if spec.Content == "" && streamBuf == nil {
-			ui.Text("Empty markdown document").Style(
+			ui.Text(t.L("Empty markdown document", "空 Markdown 文档")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
@@ -193,12 +193,12 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 		).Children(func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
-				Text:   "Plain Text Fallback",
+				Text:   t.L("Plain Text Fallback", "纯文本回退"),
 				Tone:   kit.BadgeWarning,
 			})
 			reason := seg.DowngradedReason
 			if reason == "" {
-				reason = "Oversize block downgraded for 60Hz responsiveness"
+				reason = t.L("Oversize block downgraded for 60Hz responsiveness", "超大内容块已降级以保持 60Hz 流畅响应")
 			}
 			ui.Text(reason).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -233,12 +233,12 @@ func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 }
 
 func renderDiffView(rc RenderContext) ui.Element {
+	t := kit.ResolveTokens(rc.Tokens)
 	spec, ok := rc.Spec.(viewsv1.DiffSpec)
 	if !ok {
-		return renderMissingNotice(rc.Tokens, "Invalid Diff view payload")
+		return renderMissingNotice(rc.Tokens, t.L("Invalid Diff view payload", "无效的 Diff 视图载荷"))
 	}
 
-	t := kit.ResolveTokens(rc.Tokens)
 	p := t.Palette
 	r := t.Ruler
 	pad := float32(r.PanelRadius)
@@ -303,7 +303,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 					if spec.Truncated {
 						kit.Badge(kit.BadgeProps{
 							Tokens: t,
-							Text:   "Truncated",
+							Text:   t.L("Truncated", "已截断"),
 							Tone:   kit.BadgeWarning,
 						})
 					}
@@ -339,7 +339,7 @@ func renderUnifiedDiffFallbackLines(t kit.Tokens, unified string) {
 	pad := float32(r.PanelRadius)
 
 	if strings.TrimSpace(unified) == "" {
-		ui.Text("No textual diff available").Style(
+		ui.Text(t.L("No textual diff available", "暂无文本差异")).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.TextColor(kit.Color(p.TextSub)),
 			s.Padding(pad),

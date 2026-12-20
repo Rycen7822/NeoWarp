@@ -2,7 +2,6 @@ package projects
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 
@@ -53,11 +52,11 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 		runInspect := func(envID, dirPath string) {
 			trimmed := strings.TrimSpace(dirPath)
 			if trimmed == "" {
-				errSig.Set("Enter or pick a directory path first.")
+				errSig.Set(t.L("Enter or pick a directory path first.", "请先输入或选择目录路径。"))
 				return
 			}
 			if props.Actions.InspectProject == nil {
-				errSig.Set("Project inspection is unavailable.")
+				errSig.Set(t.L("Project inspection is unavailable.", "项目目录检查暂不可用。"))
 				return
 			}
 			gen := inspectGen.Add(1)
@@ -114,10 +113,10 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 			})
 		}
 
-		title := "Add Project"
+		title := t.L("Add Project", "添加项目")
 		if bindID := strings.TrimSpace(st.AddProjectBindID.Peek()); bindID != "" {
 			if proj, ok := st.ProjectByID(bindID); ok && strings.TrimSpace(proj.DisplayName) != "" {
-				title = "Add Environment for " + proj.DisplayName
+				title = t.Lf("Add Environment for %s", "为 %s 添加环境", proj.DisplayName)
 			}
 		}
 		dlgHeader(t, icons.FolderOpen, title, "Close add project dialog", func() {
@@ -135,9 +134,9 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					Label:    "Add project mode",
 					Selected: curMode,
 					Options: []kit.SegmentedOption{
-						{ID: AddModeBrowse, Label: "Existing folder", A11y: "Add project mode " + AddModeBrowse},
-						{ID: AddModeClone, Label: "Clone URL", A11y: "Add project mode " + AddModeClone},
-						{ID: AddModeCreate, Label: "Create new", A11y: "Add project mode " + AddModeCreate},
+						{ID: AddModeBrowse, Label: t.L("Existing folder", "已有文件夹"), A11y: "Add project mode " + AddModeBrowse},
+						{ID: AddModeClone, Label: t.L("Clone URL", "克隆地址"), A11y: "Add project mode " + AddModeClone},
+						{ID: AddModeCreate, Label: t.L("Create new", "新建项目"), A11y: "Add project mode " + AddModeCreate},
 					},
 					OnSelect: func(id string) {
 						st.AddProjectMode.Set(id)
@@ -150,11 +149,11 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					dlgSectionLabel(t, "Environment")
+					dlgSectionLabel(t, t.L("Environment", "运行环境"))
 					ui.Spacer()
 					kit.Button(kit.ButtonProps{
 						Tokens:   t,
-						Text:     "SSH hosts",
+						Text:     t.L("SSH hosts", "SSH 主机"),
 						Label:    "Open SSH hosts dialog",
 						Icon:     icons.Plus,
 						IconSize: kit.IconSizeMicro,
@@ -170,7 +169,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					for _, env := range envs {
 						opts = append(opts, kit.SelectOption{
 							ID:    env.ID,
-							Label: dlgEnvChipLabel(env),
+							Label: localizedEnvLabel(t, dlgEnvChipLabel(env)),
 						})
 					}
 					kit.SelectField(kit.SelectFieldProps{
@@ -197,13 +196,16 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					ui.Column().Role(ui.RoleAlert).Style(
 						dlgCardAttrs(t, s.Padding(10, 12), s.Gap(6), s.BorderColor(kit.Color(p.StatusWarning).Alpha(0.6)))...,
 					).Children(func() {
-						ui.Text("Windows drive paths (such as C:\\...) cannot be used in a WSL environment.").Style(
+						ui.Text(t.L(
+							"Windows drive paths (such as C:\\...) cannot be used in a WSL environment.",
+							"Windows 盘符路径（例如 C:\\...）不能用于 WSL 环境。",
+						)).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.TextColor(kit.Color(warnFg)),
 						)
 						ui.Row().Style(s.Gap(6)).Children(func() {
-							dlgChip(t, "Switch to Local", "Switch add project to Local", dlgChipPrimary, func() {
+							dlgChip(t, t.L("Switch to Local", "切换到本地环境"), "Switch add project to Local", dlgChipPrimary, func() {
 								st.AddProjectEnvID.Set(coreprojects.EnvLocalID)
 								wslDriveRefusedSig.Set(false)
 								errSig.Set("")
@@ -270,14 +272,14 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 				kit.DialogFooter(t, nil, func() {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    "Cancel",
+						Text:    t.L("Cancel", "取消"),
 						Label:   "Cancel add project",
 						Variant: kit.ButtonGhost,
 						OnClick: func() { st.CloseAddProject() },
 					})
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    "Clone repository",
+						Text:    t.L("Clone repository", "克隆仓库"),
 						Label:   "Submit clone repository",
 						Variant: kit.ButtonPrimary,
 						OnClick: func() {
@@ -287,11 +289,11 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 							url := strings.TrimSpace(repoURLSig.Peek())
 							parent := strings.TrimSpace(parentDirSig.Peek())
 							if url == "" {
-								errSig.Set("Git repository URL is required.")
+								errSig.Set(t.L("Git repository URL is required.", "请输入 Git 仓库地址。"))
 								return
 							}
 							if parent == "" {
-								errSig.Set("Target parent directory is required.")
+								errSig.Set(t.L("Target parent directory is required.", "请输入目标父目录。"))
 								return
 							}
 							submitAdd(rpcv1.ProjectAddParams{
@@ -308,14 +310,14 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 				kit.DialogFooter(t, nil, func() {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    "Cancel",
+						Text:    t.L("Cancel", "取消"),
 						Label:   "Cancel add project",
 						Variant: kit.ButtonGhost,
 						OnClick: func() { st.CloseAddProject() },
 					})
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    "Create project",
+						Text:    t.L("Create project", "创建项目"),
 						Label:   "Submit create project",
 						Variant: kit.ButtonPrimary,
 						OnClick: func() {
@@ -325,11 +327,11 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 							name := strings.TrimSpace(nameSig.Peek())
 							parent := strings.TrimSpace(parentDirSig.Peek())
 							if name == "" {
-								errSig.Set("Project name is required.")
+								errSig.Set(t.L("Project name is required.", "请输入项目名称。"))
 								return
 							}
 							if parent == "" {
-								errSig.Set("Target parent directory is required.")
+								errSig.Set(t.L("Target parent directory is required.", "请输入目标父目录。"))
 								return
 							}
 							submitAdd(rpcv1.ProjectAddParams{
@@ -348,7 +350,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					kit.DialogFooter(t, nil, func() {
 						kit.Button(kit.ButtonProps{
 							Tokens:  t,
-							Text:    "Cancel",
+							Text:    t.L("Cancel", "取消"),
 							Label:   "Cancel add project",
 							Variant: kit.ButtonGhost,
 							OnClick: func() { st.CloseAddProject() },
@@ -372,7 +374,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					if !insp.IsGit {
 						kit.Button(kit.ButtonProps{
 							Tokens:  t,
-							Text:    "Initialize Git",
+							Text:    t.L("Initialize Git", "初始化 Git"),
 							Label:   "Initialize Git repository and add project",
 							Variant: kit.ButtonSecondary,
 							OnClick: func() { submitExisting(coreprojects.ProjectKindGit) },
@@ -381,7 +383,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 				}, func() {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    "Cancel",
+						Text:    t.L("Cancel", "取消"),
 						Label:   "Cancel add project",
 						Variant: kit.ButtonGhost,
 						OnClick: func() { st.CloseAddProject() },
@@ -389,7 +391,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					if insp.IsGit {
 						kit.Button(kit.ButtonProps{
 							Tokens:  t,
-							Text:    "Add project",
+							Text:    t.L("Add project", "添加项目"),
 							Label:   "Confirm add Git project",
 							Variant: kit.ButtonPrimary,
 							OnClick: func() { submitExisting(coreprojects.ProjectKindGit) },
@@ -398,7 +400,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					}
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    "Open as folder",
+						Text:    t.L("Open as folder", "作为普通文件夹打开"),
 						Label:   "Open as plain folder project",
 						Variant: kit.ButtonPrimary,
 						OnClick: func() { submitExisting(coreprojects.ProjectKindFolder) },
@@ -428,10 +430,11 @@ func renderAddProjectBrowseForm(
 	if isSSH {
 		*lastFocusedMode = AddModeBrowse
 		renderRemoteDirBrowser(t, remoteBrowserProps{
-			Tokens:     t,
-			EnvID:      props.State.AddProjectEnvID,
-			BrowseDir:  props.Actions.BrowseDir,
-			ButtonText: "Inspect folder",
+			Tokens:      t,
+			EnvID:       props.State.AddProjectEnvID,
+			BrowseDir:   props.Actions.BrowseDir,
+			ButtonText:  t.L("Inspect folder", "检查文件夹"),
+			ButtonLabel: "Inspect folder",
 			OnSelect: func(selectedPath string) {
 				pathSig.Set(selectedPath)
 				nameSig.Set("")
@@ -440,7 +443,7 @@ func renderAddProjectBrowseForm(
 		})
 	} else {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, "Directory path")
+			dlgSectionLabel(t, t.L("Directory path", "目录路径"))
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				placeholder := `D:\path\to\project`
 				if curEnv.Kind == coreprojects.EnvKindWSL {
@@ -463,13 +466,13 @@ func renderAddProjectBrowseForm(
 				kit.Button(kit.ButtonProps{
 					Tokens:   t,
 					Label:    "Browse project folder",
-					Tooltip:  "Choose folder",
+					Tooltip:  t.L("Choose folder", "选择文件夹"),
 					Icon:     icons.FolderOpen,
 					IconSize: kit.IconSizeControl,
 					Variant:  kit.ButtonSecondary,
 					OnClick: func() {
 						if props.Actions.PickFolder == nil {
-							errSig.Set("Folder picker is unavailable.")
+							errSig.Set(t.L("Folder picker is unavailable.", "文件夹选择器暂不可用。"))
 							return
 						}
 						errSig.Set("")
@@ -499,7 +502,7 @@ func renderAddProjectBrowseForm(
 				})
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
-					Text:    "Inspect",
+					Text:    t.L("Inspect", "检查"),
 					Label:   "Inspect project directory",
 					Variant: kit.ButtonSecondary,
 					OnClick: func() { runInspect(curEnv.ID, pathSig.Peek()) },
@@ -510,7 +513,7 @@ func renderAddProjectBrowseForm(
 
 	ui.Dynamic(func() {
 		if inspectingSig.Get() {
-			renderLoadingFieldShell(t, "Inspecting directory...")
+			renderLoadingFieldShell(t, t.L("Inspecting directory...", "正在检查目录..."))
 			return
 		}
 
@@ -528,11 +531,11 @@ func renderAddProjectBrowseForm(
 			).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					dotColor := kit.Color(p.TextSub)
-					statusLabel := "Plain folder"
+					statusLabel := t.L("Plain folder", "普通文件夹")
 					statusFg := kit.Color(p.TextMain)
 					if insp.IsGit {
 						dotColor = kit.Color(greenFg)
-						statusLabel = "Git repository"
+						statusLabel = t.L("Git repository", "Git 仓库")
 						statusFg = kit.Color(greenFg)
 					}
 					ui.Box().Style(
@@ -549,7 +552,7 @@ func renderAddProjectBrowseForm(
 						s.NoWrap(true),
 					)
 					if insp.IsGit && strings.TrimSpace(insp.Branch) != "" {
-						branchInfo := "Default branch: " + insp.Branch
+						branchInfo := t.L("Default branch: ", "默认分支：") + insp.Branch
 						ui.Text("\u00b7").Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -563,13 +566,13 @@ func renderAddProjectBrowseForm(
 						)
 					}
 					if insp.AlreadyAdded {
-						kit.Badge(kit.BadgeProps{Tokens: t, Text: "Already added", Tone: kit.BadgeWarning})
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: t.L("Already added", "已添加"), Tone: kit.BadgeWarning})
 					}
 					ui.Spacer()
 					if insp.IsGit && len(insp.Worktrees) > 0 {
-						wtLabel := "1 worktree"
+						wtLabel := t.L("1 worktree", "1 个工作树")
 						if len(insp.Worktrees) != 1 {
-							wtLabel = fmt.Sprintf("%d worktrees", len(insp.Worktrees))
+							wtLabel = t.Lf("%d worktrees", "%d 个工作树", len(insp.Worktrees))
 						}
 						ui.Text(wtLabel).Style(
 							kit.MonoMicroAttrs(t, wtLabel),
@@ -587,7 +590,10 @@ func renderAddProjectBrowseForm(
 					)
 				}
 				if !insp.IsGit {
-					ui.Text("No Git repository detected. Open directly as a folder or initialize Git.").Style(
+					ui.Text(t.L(
+						"No Git repository detected. Open directly as a folder or initialize Git.",
+						"未检测到 Git 仓库。可直接作为文件夹打开，或初始化 Git。",
+					)).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextSub)),
@@ -596,7 +602,7 @@ func renderAddProjectBrowseForm(
 			})
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				dlgSectionLabel(t, "Project name")
+				dlgSectionLabel(t, t.L("Project name", "项目名称"))
 				ui.TextInput(nameSig).Placeholder(insp.SuggestedName).Label("Project display name").Style(dlgInputAttrs(t)...)
 			})
 		})
@@ -618,7 +624,7 @@ func renderAddProjectCloneForm(
 ) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, "Git repository URL")
+			dlgSectionLabel(t, t.L("Git repository URL", "Git 仓库地址"))
 			urlIn := ui.TextInput(repoURLSig).Placeholder("https://github.com/org/repo.git")
 			urlIn.Label("Clone Git URL").Style(dlgInputAttrs(t)...)
 			if *lastFocusedMode != AddModeClone {
@@ -632,8 +638,8 @@ func renderAddProjectCloneForm(
 		)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, "Folder name (optional)")
-			ui.TextInput(nameSig).Placeholder("Derived from URL if blank").Label("Clone folder name").Style(
+			dlgSectionLabel(t, t.L("Folder name (optional)", "文件夹名称（可选）"))
+			ui.TextInput(nameSig).Placeholder(t.L("Derived from URL if blank", "留空则从地址推导")).Label("Clone folder name").Style(
 				dlgInputAttrs(t)...,
 			)
 		})
@@ -655,7 +661,7 @@ func renderAddProjectCreateForm(
 ) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, "Project name")
+			dlgSectionLabel(t, t.L("Project name", "项目名称"))
 			nameIn := ui.TextInput(nameSig).Placeholder("my-project")
 			nameIn.Label("New project name").Style(dlgInputAttrs(t)...)
 			if *lastFocusedMode != AddModeCreate {
@@ -665,7 +671,7 @@ func renderAddProjectCreateForm(
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, "Project type")
+			dlgSectionLabel(t, t.L("Project type", "项目类型"))
 			ui.Dynamic(func() {
 				curKind := createKindSig.Get()
 				kit.SegmentedControl(kit.SegmentedProps{
@@ -673,8 +679,8 @@ func renderAddProjectCreateForm(
 					Label:    "Project type",
 					Selected: curKind,
 					Options: []kit.SegmentedOption{
-						{ID: coreprojects.ProjectKindGit, Label: "Git repository", A11y: "Create Git repository"},
-						{ID: coreprojects.ProjectKindFolder, Label: "Plain folder", A11y: "Create plain folder"},
+						{ID: coreprojects.ProjectKindGit, Label: t.L("Git repository", "Git 仓库"), A11y: "Create Git repository"},
+						{ID: coreprojects.ProjectKindFolder, Label: t.L("Plain folder", "普通文件夹"), A11y: "Create plain folder"},
 					},
 					OnSelect: func(id string) { createKindSig.Set(id) },
 				})
@@ -700,7 +706,7 @@ func renderParentDirField(
 	closed *atomic.Bool,
 ) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		dlgSectionLabel(t, "Target parent directory")
+		dlgSectionLabel(t, t.L("Target parent directory", "目标父目录"))
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			placeholder := `D:\dev`
 			if curEnv.Kind != coreprojects.EnvKindLocal {
@@ -709,13 +715,13 @@ func renderParentDirField(
 			in := ui.TextInput(parentDirSig).Placeholder(placeholder).Label("Target parent directory")
 			in.Style(append(dlgInputAttrs(t), s.Grow(1))...)
 			if isSSH {
-				dlgChip(t, "Browse remote...", "Toggle remote parent directory browser", dlgChipNeutral, func() {
+				dlgChip(t, t.L("Browse remote...", "浏览远程..."), "Toggle remote parent directory browser", dlgChipNeutral, func() {
 					sshPickerOpen.Set(!sshPickerOpen.Peek())
 				})
 			} else {
-				dlgChip(t, "Browse...", "Pick target parent directory", dlgChipNeutral, func() {
+				dlgChip(t, t.L("Browse...", "浏览..."), "Pick target parent directory", dlgChipNeutral, func() {
 					if props.Actions.PickFolder == nil {
-						errSig.Set("Folder picker is unavailable.")
+						errSig.Set(t.L("Folder picker is unavailable.", "文件夹选择器暂不可用。"))
 						return
 					}
 					errSig.Set("")
@@ -744,10 +750,11 @@ func renderParentDirField(
 		ui.Dynamic(func() {
 			if isSSH && sshPickerOpen.Get() {
 				renderRemoteDirBrowser(t, remoteBrowserProps{
-					Tokens:     t,
-					EnvID:      props.State.AddProjectEnvID,
-					BrowseDir:  props.Actions.BrowseDir,
-					ButtonText: "Use this parent folder",
+					Tokens:      t,
+					EnvID:       props.State.AddProjectEnvID,
+					BrowseDir:   props.Actions.BrowseDir,
+					ButtonText:  t.L("Use this parent folder", "使用此父目录"),
+					ButtonLabel: "Use this parent folder",
 					OnSelect: func(selectedPath string) {
 						parentDirSig.Set(selectedPath)
 						sshPickerOpen.Set(false)

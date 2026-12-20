@@ -34,7 +34,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Agent, kit.IconSizeChrome)
 			})
-			ui.Text("Chief of Staff").Style(
+			ui.Text(t.L("Chief of Staff", "总管简报")).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontWeight(s.Semibold),
 				s.TextColor(kit.Color(p.TextMain)),
@@ -48,7 +48,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 			} else {
 				kit.Button(kit.ButtonProps{
 					Tokens:   t,
-					Text:     "Back",
+					Text:     t.L("Back", "返回"),
 					Label:    "Close Chief of Staff",
 					Icon:     icons.ChevronLeft,
 					IconSize: 15,
@@ -82,8 +82,8 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 					kit.EmptyState(kit.EmptyStateProps{
 						Tokens:      t,
 						Icon:        icons.Inbox,
-						Title:       "All caught up",
-						Description: "No items need your attention across bots right now.",
+						Title:       t.L("All caught up", "全部处理完毕"),
+						Description: t.L("No items need your attention across bots right now.", "当前所有 Bots 均无待你处理的事项。"),
 						Centered:    true,
 					})
 					return
@@ -91,7 +91,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 
 				ui.Column().Role(ui.RoleGroup).Label("Cross-bot Needs you").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						kit.MicroLabel(t, "Needs you across bots")
+						kit.MicroLabel(t, t.L("Needs you across bots", "跨 Bot 待处理事项"))
 						if len(fold.Ordered) > 0 {
 							kit.Badge(kit.BadgeProps{
 								Tokens:  t,
@@ -105,9 +105,9 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 						renderNeedCard(t, mod, row)
 					}
 					if fold.Folds {
-						lbl := fmt.Sprintf("Show %d more", fold.Hidden)
+						lbl := t.Lf("Show %d more", "展开其余 %d 项", fold.Hidden)
 						if expandedSig.Peek() {
-							lbl = "Show less"
+							lbl = t.L("Show less", "收起")
 						}
 						actionChip(t, lbl, "Toggle Chief of Staff needs", chipNeutral, func() {
 							expandedSig.Set(!expandedSig.Peek())
@@ -115,10 +115,10 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 					}
 				})
 
-				renderDigestBucket(t, mod, "Now", digest.Now, kit.BadgeWarning)
-				renderDigestBucket(t, mod, "Today", digest.Today, kit.BadgeAccent)
-				renderDigestBucket(t, mod, "Being handled", digest.BeingHandled, kit.BadgeNeutral)
-				renderDigestBucket(t, mod, "Done", digest.Done, kit.BadgeSuccess)
+				renderDigestBucket(t, mod, "Now", t.L("Now", "当前"), digest.Now, kit.BadgeWarning)
+				renderDigestBucket(t, mod, "Today", t.L("Today", "今日"), digest.Today, kit.BadgeAccent)
+				renderDigestBucket(t, mod, "Being handled", t.L("Being handled", "处理中"), digest.BeingHandled, kit.BadgeNeutral)
+				renderDigestBucket(t, mod, "Done", t.L("Done", "已完成"), digest.Done, kit.BadgeSuccess)
 			})
 		})
 	})
@@ -129,7 +129,7 @@ func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 func renderDigestBucket(
 	t kit.Tokens,
 	mod *Module,
-	title string,
+	a11yTitle, title string,
 	entries []DigestEntry,
 	tone kit.BadgeTone,
 ) {
@@ -138,13 +138,13 @@ func renderDigestBucket(
 	if len(entries) == 0 {
 		badgeTone = kit.BadgeMuted
 	}
-	ui.Column().Role(ui.RoleGroup).Label("Digest " + title).Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
+	ui.Column().Role(ui.RoleGroup).Label("Digest " + a11yTitle).Style(botsSectionDividerAttrs(t, 8)...).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			kit.MicroLabel(t, title).Label(title)
+			kit.MicroLabel(t, title).Label(a11yTitle)
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", len(entries)), Tone: badgeTone, Tabular: true})
 		})
 		if len(entries) == 0 {
-			ui.Text("Nothing in "+title+".").Style(
+			ui.Text(t.Lf("Nothing in %s.", "「%s」暂无事项。", title)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextHint)),
