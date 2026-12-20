@@ -786,12 +786,16 @@ func TestChatPopoversDismissFindAutoFocusPickerAndLightContrast(t *testing.T) {
 		t.Fatal("expected click outside to close chat settings")
 	}
 
-	if err := tt.Click("Toggle find in chat"); err != nil {
-		t.Fatalf("open find bar: %v", err)
+	if _, ok := tt.Find("Toggle find in chat"); ok {
+		t.Fatal("expected chromeless header without Toggle find in chat button")
 	}
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus composer before Ctrl+F: %v", err)
+	}
+	tt.Key(ui.Ctrl, ui.KeyF)
 	tt.Frame()
 	if !state.Find.Open.Peek() {
-		t.Fatal("expected find bar open")
+		t.Fatal("expected Ctrl+F to open find bar")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -888,18 +892,21 @@ func TestChatSizingContracts(t *testing.T) {
 		return r
 	}
 
-	assertMinBox("Chat settings", 30, 30)
-	assertMinBox("Close panel", 30, 30)
-	assertMinBox("Active agent codex", 40, 30)
-	assertMinBox("Previous match", 30, 30)
-	assertMinBox("Next match", 30, 30)
-	assertMinBox("Close find bar", 30, 30)
+	assertMinBox("Chat settings", 24, 24)
+	assertMinBox("Close panel", 24, 24)
+	assertMinBox("Model selector", 40, 26)
+	assertMinBox("Previous match", 24, 24)
+	assertMinBox("Next match", 24, 24)
+	assertMinBox("Close find bar", 24, 24)
 	assertMinBox("Send message", 32, 32)
-	assertMinBox("Context usage 42%", 30, 30)
-	assertMinBox("Rail item u-1", 28, 14)
-	assertMinBox("Open message jump list", 28, 28)
-	assertMinBox("Copy Markdown a-1", 28, 28)
-	assertMinBox("Step 1", 40, 28)
+	assertMinBox("Context usage 42%", 28, 28)
+	assertMinBox("Rail item u-1", 24, 11)
+	assertMinBox("Copy Markdown a-1", 24, 24)
+	assertMinBox("Previous question", 24, 24)
+	assertMinBox("Next question", 24, 24)
+	if !tt.HasText("1 of 2") {
+		t.Fatalf("expected 1 of 2 question stepper header, texts=%v", tt.Texts())
+	}
 
 	tt.Resize(340, 720)
 	tt.Frame()

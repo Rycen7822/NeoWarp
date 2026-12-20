@@ -219,103 +219,42 @@ func RenderPickerOverlay(
 	if picker == nil {
 		return
 	}
-	p := t.Palette
+	ct := resolveChatTokens(t, DefaultFontScale)
 	sel := ui.NewSelector[int](picker.SelectedIndex)
 
 	ui.Show(picker.Open, func() {
 		ui.AttachTo(composerBox, ui.Placement{
 			Side:       ui.SideTop,
 			Align:      s.Start,
-			Offset:     6,
+			Offset:     4,
 			MatchWidth: true,
 		}, func(panel ui.Element) {
 			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().
 				OnPressOutside(func() { picker.Close() }).
-				Style(chatPopoverAttrs(t, 6, 4)...)
-			ui.Row().Style(
+				Style(append(ct.popoverCardStyle(0, 0), s.Padding(4), s.Radius(ChatRadiusLG))...)
+			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Padding(2, 6, 6, 6),
-				s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
-				s.BorderColor(kit.Color(p.Outline)),
+				s.MaxHeight(288),
+				s.Overflow(s.Scroll),
+				s.Gap(1),
 			).Children(func() {
 				ui.Dynamic(func() {
-					if picker.Mode.Get() == PickerAt {
-						kit.MicroLabel(t, "Files & folders")
-						return
-					}
-					kit.MicroLabel(t, "Commands & skills")
-				})
-				ui.Spacer()
-				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-					pickerKeycap(t, "\u2191\u2193")
-					pickerKeycap(t, "Tab")
-					pickerKeycap(t, "Esc")
-				})
-			})
-			ui.Column().Style(s.Width(s.Fill), s.MaxHeight(220), s.Overflow(s.Scroll), s.Gap(2)).Children(func() {
-				ui.Dynamic(func() {
+					mode := picker.Mode.Get()
 					items := picker.Items.Get()
+					lastGroup := ""
 					for i, it := range items {
 						idx := i
 						item := it
-						row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
-							s.Width(s.Fill),
-							s.MinHeight(kit.ControlHeight),
-							s.Align(s.Center),
-							s.Gap(8),
-							s.Padding(7, 10),
-							s.Radius(kit.RadiusSM),
-							s.Cursor(s.CursorPointer),
-							s.Dynamic(func() s.Attr {
-								if sel.Is(idx) {
-									return s.Of(
-										s.Background(kit.Color(p.Surface2)),
-										s.TextColor(kit.Color(p.TextMain)),
-									)
-								}
-								return s.Of(
-									s.Background(s.Transparent),
-									s.TextColor(kit.Color(p.TextMain)),
-									s.Hover(s.Background(kit.Color(p.Surface2))),
-								)
-							}),
-						)
-						row.OnClick(func() {
-							picker.Close()
-							if onAccept != nil {
-								onAccept(item)
+						if mode == PickerSlash {
+							grp := pickerSlashGroup(item.Kind)
+							if grp != lastGroup {
+								lastGroup = grp
+								renderPickerGroupHeading(ct, grp, idx > 0)
 							}
-						})
-						row.Children(func() {
-							ui.Box().Style(
-								s.Width(2),
-								s.Height(16),
-								s.NoShrink(true),
-								s.Dynamic(func() s.Attr {
-									if sel.Is(idx) {
-										return s.Background(kit.AccentFill(p))
-									}
-									return s.Background(s.Transparent)
-								}),
-							)
-							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-								icons.Render(pickerIconName(item.Kind), 15)
-							})
-							ui.Text(item.Label).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.CompactFontSize(t.UIFont)),
-								s.FontWeight(s.Medium),
-								s.TextColor(kit.Color(p.TextMain)),
-								s.SingleLine(true),
-								s.MinWidth(0),
-								s.Shrink(1),
-							)
-							if item.Detail != "" {
-								ui.Spacer()
-								compactText(t, item.Detail, kit.Color(p.TextSub), s.SingleLine(true), s.NoShrink(true))
-							}
-						})
+							renderSlashPickerRow(ct, sel, idx, item, picker, onAccept)
+							continue
+						}
+						renderAtPickerRow(ct, sel, idx, item, picker, onAccept)
 					}
 				})
 			})
@@ -323,25 +262,148 @@ func RenderPickerOverlay(
 	})
 }
 
-func pickerKeycap(t kit.Tokens, label string) {
-	p := t.Palette
-	ui.Box().Style(
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.MinHeight(22),
-		s.Padding(2, 6),
-		s.Radius(kit.RadiusXS),
-		s.Background(kit.Color(p.Surface2)),
-		s.BorderWidth(1),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.NoShrink(true),
-	).Children(func() {
-		ui.Text(label).Style(
-			kit.MonoMicroAttrs(t, label),
-			s.TextColor(kit.Color(p.TextSub)),
-			s.NoWrap(true),
-		)
+func pickerSlashGroup(kind string) string {
+	if strings.EqualFold(strings.TrimSpace(kind), "skill") {
+		return "Skills"
+	}
+	return "Commands"
+}
+
+func renderPickerGroupHeading(ct chatTokens, heading string, topSpace bool) {
+	topPad := float32(4)
+	if topSpace {
+		topPad = 8
+	}
+	ui.Text(heading).Style(
+		ct.sansStyle(ct.scaled(11), s.Semibold),
+		s.TextColor(ct.MutedInk),
+		s.Padding(topPad, 8, 3, 8),
+		s.NoWrap(true),
+	)
+}
+
+func pickerRowAttrs(ct chatTokens, sel *ui.Selector[int], idx int, extra ...s.Attr) []s.Attr {
+	base := []s.Attr{
+		s.Width(s.Fill),
+		s.Radius(ChatRadiusMD),
+		s.Cursor(s.CursorPointer),
+		s.Dynamic(func() s.Attr {
+			if sel.Is(idx) {
+				return s.Of(s.Background(ct.ActiveBG), s.TextColor(ct.StrongInk))
+			}
+			return s.Of(
+				s.Background(s.Transparent),
+				s.TextColor(ct.StrongInk),
+				s.Hover(s.Background(ct.HoverBG)),
+			)
+		}),
+	}
+	return append(base, extra...)
+}
+
+func renderSlashPickerRow(
+	ct chatTokens,
+	sel *ui.Selector[int],
+	idx int,
+	item PickerItem,
+	picker *PickerState,
+	onAccept func(item PickerItem),
+) {
+	isSkill := strings.EqualFold(strings.TrimSpace(item.Kind), "skill")
+	row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
+		pickerRowAttrs(ct, sel, idx, s.Align(s.Start), s.Gap(8), s.Padding(6, 8))...,
+	)
+	row.OnClick(func() {
+		picker.Close()
+		if onAccept != nil {
+			onAccept(item)
+		}
 	})
+	row.Children(func() {
+		if isSkill {
+			ui.Box().Style(s.TextColor(ct.MutedInk), s.Margin(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Agent, 14)
+			})
+		}
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(item.Label).Style(
+					ct.monoStyle(ct.CodeSize),
+					s.FontWeight(s.Medium),
+					s.TextColor(ct.StrongInk),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
+				if isSkill {
+					ui.Spacer()
+					ui.Text("Skill").Style(
+						ct.sansStyle(ct.MicroSize, s.Regular),
+						s.TextColor(ct.HintInk),
+						s.NoWrap(true),
+						s.NoShrink(true),
+					)
+				}
+			})
+			if desc := strings.TrimSpace(item.Detail); desc != "" {
+				ui.Text(desc).Style(
+					ct.sansStyle(ct.CodeSize, s.Regular),
+					s.TextColor(ct.MutedInk),
+					s.SingleLine(true),
+					s.MinWidth(0),
+				)
+			}
+		})
+	})
+}
+
+func renderAtPickerRow(
+	ct chatTokens,
+	sel *ui.Selector[int],
+	idx int,
+	item PickerItem,
+	picker *PickerState,
+	onAccept func(item PickerItem),
+) {
+	row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
+		pickerRowAttrs(ct, sel, idx, s.MinHeight(30), s.Align(s.Center), s.Gap(8), s.Padding(5, 8))...,
+	)
+	row.OnClick(func() {
+		picker.Close()
+		if onAccept != nil {
+			onAccept(item)
+		}
+	})
+	name, dir := splitPickerPath(item.Label)
+	if dir == "" && item.Detail != "" && item.Detail != "File" && item.Detail != "Folder" {
+		dir = item.Detail
+	}
+	row.Children(func() {
+		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+			icons.Render(pickerIconName(item.Kind), 14)
+		})
+		spans := []ui.Span{
+			{
+				Text:  name,
+				Style: s.Of(ct.sansStyle(ct.UISize, s.Medium), s.TextColor(ct.StrongInk)),
+			},
+		}
+		if dir != "" {
+			spans = append(spans, ui.Span{
+				Text:  "  " + dir,
+				Style: s.Of(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk)),
+			})
+		}
+		ui.Spans(spans).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+	})
+}
+
+func splitPickerPath(raw string) (name, dir string) {
+	clean := strings.TrimSuffix(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
+	if idx := strings.LastIndexByte(clean, '/'); idx >= 0 {
+		return clean[idx+1:], clean[:idx+1]
+	}
+	return clean, ""
 }
 
 // ScanWorkspacePickerItems walks root with bounded depth and entry caps to

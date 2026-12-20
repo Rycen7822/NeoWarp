@@ -134,6 +134,21 @@ func (s *PromptCardState) HasDeclineFeedback() bool {
 	return strings.TrimSpace(s.DeclineFeedback.Get()) != ""
 }
 
+func (s *PromptCardState) hasAnyQuestionAnswer() bool {
+	if s == nil || s.Request == nil {
+		return false
+	}
+	for _, q := range s.Request.Questions {
+		if len(s.Selected[q.ID]) > 0 {
+			return true
+		}
+		if sig := s.CustomAnswers[q.ID]; sig != nil && strings.TrimSpace(sig.Get()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *PromptCardState) BuildResolution(decision, scope string) PromptResolution {
 	res := PromptResolution{
 		Decision: decision,
@@ -274,6 +289,8 @@ const (
 	buttonSecondary buttonTone = iota
 	buttonPrimary
 	buttonDanger
+	buttonGhost
+	buttonOutline
 )
 
 type approvalActionSpec struct {
@@ -287,43 +304,42 @@ type approvalActionSpec struct {
 func approvalActionsFor(req *PromptRequest, hasFeedback bool) []approvalActionSpec {
 	if hasFeedback {
 		return []approvalActionSpec{{
-			text:     "Decline with feedback (Enter)",
+			text:     "Decline \u21b5",
 			label:    "Decline prompt",
 			decision: "deny",
-			tone:     buttonDanger,
+			tone:     buttonPrimary,
 		}}
 	}
 	out := []approvalActionSpec{{
-		text:     "1 Allow once",
+		text:     "Allow \u21b5",
 		label:    "Allow once",
 		decision: "allow",
 		scope:    "allow_once",
 		tone:     buttonPrimary,
 	}}
-	nextDigit := 2
 	if req != nil && req.AllowSession {
 		out = append(out, approvalActionSpec{
-			text:     fmt.Sprintf("%d Allow for session", nextDigit),
+			text:     "Allow for session",
 			label:    "Allow for session",
 			decision: "allow",
 			scope:    "allow_session",
+			tone:     buttonSecondary,
 		})
-		nextDigit++
 	}
 	if req != nil && req.AllowBot {
 		out = append(out, approvalActionSpec{
-			text:     fmt.Sprintf("%d Allow for bot", nextDigit),
+			text:     "Allow for bot",
 			label:    "Allow for bot",
 			decision: "allow",
 			scope:    "allow_bot",
+			tone:     buttonSecondary,
 		})
-		nextDigit++
 	}
 	out = append(out, approvalActionSpec{
-		text:     fmt.Sprintf("%d Decline", nextDigit),
+		text:     "Decline",
 		label:    "Decline prompt",
 		decision: "deny",
-		tone:     buttonDanger,
+		tone:     buttonGhost,
 	})
 	return out
 }
@@ -351,20 +367,56 @@ func RenderPromptCard(
 	maxScrollHeight func() float32,
 	onResolve func(PromptResolution),
 ) ui.Element {
-	p := t.Palette
+	ct := resolveChatTokens(t, DefaultFontScale)
 	req := cardState.Request
+	if req != nil && req.Kind == "approval" {
+		return renderApprovalPromptCard(ct, cardState, maxScrollHeight, onResolve)
+	}
+	return renderQuestionPromptCard(ct, cardState, maxScrollHeight, onResolve)
+}
 
-	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card " + req.ID).Focusable().Style(
-		chatSurfaceAttrs(
-			t,
-			kit.Color(p.Surface1),
-			kit.AccentFill(p),
-			kit.RadiusMD,
-			s.Width(s.Fill),
-			s.NoShrink(true),
-			s.Overflow(s.Clip),
-			kit.PopoverShadow(p),
-		)...,
+func renderPromptCollapseButton(ct chatTokens, collapsed *ui.Signal[bool]) {
+	btn := ui.Row().Role(ui.RoleButton).Label("Toggle prompt card").Tooltip("Collapse (Esc)").Focusable().Style(
+		s.Size(24),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(ChatRadiusMD),
+		s.TextColor(ct.HintInk),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		ct.focusRingAttr(),
+		s.NoShrink(true),
+	)
+	btn.OnClick(func() {
+		collapsed.Set(!collapsed.Peek())
+	})
+	btn.Children(func() {
+		ui.Show(collapsed, func() {
+			icons.Render(icons.ChevronDown, 14)
+		}, func() {
+			icons.Render(icons.ChevronUp, 14)
+		})
+	})
+}
+
+func renderApprovalPromptCard(
+	ct chatTokens,
+	cardState *PromptCardState,
+	maxScrollHeight func() float32,
+	onResolve func(PromptResolution),
+) ui.Element {
+	req := cardState.Request
+	detailsOpen := ui.NewSignal(false)
+
+	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card "+req.ID).Focusable().Style(
+		s.Width(s.Fill),
+		s.NoShrink(true),
+		s.Radius(ChatRadiusLG),
+		s.Background(ct.SecurityBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineDefault),
+		s.Overflow(s.Clip),
+		ct.popoverShadowAttr(),
 	)
 	card.OnKey(func(k ui.KeyEvent) bool {
 		out := HandlePromptKey(cardState, k)
@@ -375,58 +427,298 @@ func RenderPromptCard(
 	})
 
 	card.Children(func() {
-		ui.Row().Style(
-			headerBarAttrs(
-				t,
-				kit.Color(p.Surface2),
-				kit.Color(p.Outline),
-				s.Gap(6),
-				s.Padding(6, 10),
-			)...,
-		).Children(func() {
-			tone := kit.BadgeAccent
-			if strings.EqualFold(req.RiskLevel, "L3") {
-				tone = kit.BadgeError
-			} else if strings.EqualFold(req.RiskLevel, "L2") {
-				tone = kit.BadgeWarning
-			}
-			badgeText := "Question"
-			if req.Kind == "approval" {
-				badgeText = "Approval"
-				if req.RiskLevel != "" {
-					badgeText = req.RiskLevel + " Approval"
-				}
-			}
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: badgeText, Tone: tone})
-			title := req.Title
-			if title == "" {
-				title = req.Summary
-			}
-			ui.Text(title).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.Grow(1),
-				s.MinWidth(0),
-				s.SingleLine(true),
-			)
-			ghostActionButton(t, "Toggle prompt card", func() {
-				cardState.Collapsed.Set(!cardState.Collapsed.Peek())
-			}, func() {
-				ui.Text(func() string {
-					if cardState.Collapsed.Get() {
-						return "Expand"
+		bodyStyle := []s.Attr{
+			s.Width(s.Fill),
+			s.Padding(12, 14),
+			s.Gap(8),
+		}
+		if maxScrollHeight != nil {
+			bodyStyle = append(bodyStyle, s.Dynamic(func() s.Attr {
+				if !cardState.Collapsed.Get() {
+					if h := maxScrollHeight(); h > 0 {
+						return s.Of(s.MaxHeight(h), s.Overflow(s.Scroll))
 					}
-					return "Esc"
-				}).Style(chatMonoMicroAttrs(t, "Esc"))
+				}
+				return s.Of()
+			}))
+		}
+
+		ui.Column().Style(bodyStyle...).Children(func() {
+			title := strings.TrimSpace(req.Title)
+			if title == "" {
+				title = strings.TrimSpace(req.Summary)
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.ShieldQuestion, 14)
+				})
+				ui.Text(title).Style(
+					ct.sansStyle(ct.BodySize, s.Semibold),
+					s.TextColor(ct.StrongInk),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.SingleLine(true),
+				)
+				renderPromptCollapseButton(ct, cardState.Collapsed)
+			})
+
+			ui.Show(func() bool { return !cardState.Collapsed.Get() }, func() {
+				hasExtraDetails := req.DiffPreview != "" ||
+					len(req.Summary) > 180 ||
+					strings.Count(req.CommandPreview, "\n") >= 3 ||
+					len(req.CommandPreview) > 160
+
+				if req.Summary != "" && req.Summary != req.Title {
+					ui.Dynamic(func() {
+						attrs := []s.Attr{
+							ct.sansStyle(ct.UISize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.Width(s.Fill),
+						}
+						if !detailsOpen.Get() {
+							attrs = append(attrs, s.MaxLines(3))
+						}
+						ui.Text(req.Summary).Style(attrs...)
+					})
+				}
+
+				if req.CommandPreview != "" {
+					ui.Dynamic(func() {
+						cmdAttrs := []s.Attr{
+							ct.monoStyle(ct.CodeSize),
+							s.TextColor(ct.BodyInk),
+							s.Width(s.Fill),
+						}
+						if !detailsOpen.Get() {
+							cmdAttrs = append(cmdAttrs, s.MaxLines(3))
+						}
+						ui.Box().Style(
+							s.Width(s.Fill),
+							s.Radius(ChatRadiusMD),
+							s.Background(ct.CodeBG),
+							s.BorderWidth(ct.BorderWidth),
+							s.BorderColor(ct.HairlineSubtle),
+							s.Padding(7, 10),
+						).Children(func() {
+							ui.Text(req.CommandPreview).Style(cmdAttrs...)
+						})
+					})
+				}
+
+				if hasExtraDetails {
+					co := ui.CollapsibleBase(detailsOpen)
+					co.Trigger.Label("Details").Style(
+						s.Height(24),
+						s.Align(s.Center),
+						s.AlignSelf(s.Start),
+						s.Gap(4),
+						s.Padding(0, 4),
+						s.Radius(ChatRadiusSM),
+						s.Background(s.Transparent),
+						s.TextColor(ct.MutedInk),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.TextColor(ct.StrongInk)),
+						ct.focusRingAttr(),
+					).OnClick(func() {
+						detailsOpen.Set(!detailsOpen.Peek())
+					}).Children(func() {
+						ui.Text(func() string {
+							if detailsOpen.Get() {
+								return "Hide details"
+							}
+							return "Details"
+						}).Style(ct.sansStyle(ct.CaptionSize, s.Medium))
+						renderRotatingChevron(detailsOpen, ct.HintInk)
+					})
+					if req.DiffPreview != "" {
+						co.Panel(func(panel ui.Element) {
+							panel.Style(
+								s.Width(s.Fill),
+								s.MaxHeight(200),
+								s.Overflow(s.Scroll),
+								s.Radius(ChatRadiusMD),
+								s.Background(ct.CodeBG),
+								s.BorderWidth(ct.BorderWidth),
+								s.BorderColor(ct.HairlineSubtle),
+								s.Padding(8, 10),
+							)
+							ui.Text(req.DiffPreview).Style(
+								ct.monoStyle(ct.CodeSize),
+								s.TextColor(ct.MutedInk),
+								s.Width(s.Fill),
+							)
+						})
+					}
+				}
 			})
 		})
 
 		ui.Show(func() bool { return !cardState.Collapsed.Get() }, func() {
+			renderApprovalReplyFooter(ct, cardState, onResolve)
+		})
+	})
+
+	return card
+}
+
+func renderApprovalReplyFooter(
+	ct chatTokens,
+	cs *PromptCardState,
+	onResolve func(PromptResolution),
+) {
+	req := cs.Request
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Wrap(true),
+		s.Gap(8),
+		s.Padding(8, 12),
+		s.BorderWidth(ct.BorderWidth, 0, 0, 0),
+		s.BorderColor(ct.HairlineSubtle),
+	).Children(func() {
+		fb := ui.TextInputBase(cs.DeclineFeedback).Placeholder("Decline with feedback...")
+		fb.Label("Decline feedback").Style(
+			ct.sansStyle(ct.UISize, s.Regular),
+			s.TextColor(ct.BodyInk),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.Grow(1),
+			s.MinWidth(120),
+			s.Padding(4, 2),
+		)
+		fb.OnFocus(func(on bool) { cs.EditingText.Set(on) })
+
+		ui.Dynamic(func() {
+			hasFeedback := cs.HasDeclineFeedback()
+			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6), s.NoShrink(true)).Children(func() {
+				if hasFeedback {
+					chatPromptButton(ct, "Cancel Esc", "Cancel decline feedback", buttonGhost, func() {
+						cs.DeclineFeedback.Set("")
+					})
+					chatPromptButton(ct, "Decline \u21b5", "Decline prompt", buttonPrimary, func() {
+						if onResolve != nil {
+							onResolve(cs.BuildResolution("deny", ""))
+						}
+					})
+					return
+				}
+
+				chatPromptButton(ct, "Decline", "Decline prompt", buttonGhost, func() {
+					if onResolve != nil {
+						onResolve(cs.BuildResolution("deny", ""))
+					}
+				})
+				if req != nil && req.AllowSession {
+					chatPromptButton(ct, "Allow for session", "Allow for session", buttonSecondary, func() {
+						if onResolve != nil {
+							onResolve(cs.BuildResolution("allow", "allow_session"))
+						}
+					})
+				}
+				if req != nil && req.AllowBot {
+					chatPromptButton(ct, "Allow for bot", "Allow for bot", buttonSecondary, func() {
+						if onResolve != nil {
+							onResolve(cs.BuildResolution("allow", "allow_bot"))
+						}
+					})
+				}
+				chatPromptButton(ct, "Allow \u21b5", "Allow once", buttonPrimary, func() {
+					if onResolve != nil {
+						onResolve(cs.BuildResolution("allow", "allow_once"))
+					}
+				})
+			})
+		})
+	})
+}
+
+func renderQuestionPromptCard(
+	ct chatTokens,
+	cs *PromptCardState,
+	maxScrollHeight func() float32,
+	onResolve func(PromptResolution),
+) ui.Element {
+	req := cs.Request
+	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card "+req.ID).Focusable().Style(
+		s.Width(s.Fill),
+		s.NoShrink(true),
+		s.Radius(ChatRadiusXL),
+		s.Background(ct.CanvasBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.QuestionBorder),
+		s.Overflow(s.Clip),
+		ct.popoverShadowAttr(),
+	)
+	card.OnKey(func(k ui.KeyEvent) bool {
+		out := HandlePromptKey(cs, k)
+		if out.Resolved && onResolve != nil {
+			onResolve(out.Resolution)
+		}
+		return out.Handled
+	})
+
+	card.Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(10, 14),
+			s.Background(ct.QuestionHeaderBG),
+			s.BorderWidth(0, 0, ct.BorderWidth, 0),
+			s.BorderColor(ct.HairlineSubtle),
+		).Children(func() {
+			ui.Dynamic(func() {
+				stepIdx := cs.StepIndex.Get()
+				heading := strings.TrimSpace(req.Title)
+				if stepIdx >= 0 && stepIdx < len(req.Questions) {
+					if qPrompt := strings.TrimSpace(req.Questions[stepIdx].Prompt); qPrompt != "" {
+						heading = qPrompt
+					} else if qHeader := strings.TrimSpace(req.Questions[stepIdx].Header); qHeader != "" {
+						heading = qHeader
+					}
+				}
+				if heading == "" {
+					heading = "Question"
+				}
+				ui.Text(heading).Style(
+					ct.sansStyle(ct.BodySize, s.Medium),
+					s.TextColor(ct.StrongInk),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+			})
+
+			if len(req.Questions) > 1 {
+				ui.Dynamic(func() {
+					stepIdx := cs.StepIndex.Get()
+					total := len(req.Questions)
+					canPrev := stepIdx > 0
+					canNext := stepIdx+1 < total
+					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+						ui.Text(fmt.Sprintf("%d of %d", stepIdx+1, total)).Style(
+							ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.Padding(0, 4),
+							s.NoWrap(true),
+						)
+						renderStepperButton(ct, icons.ChevronLeft, "Previous question", canPrev, func() {
+							cs.Step(-1)
+						})
+						renderStepperButton(ct, icons.ChevronRight, "Next question", canNext, func() {
+							cs.Step(1)
+						})
+					})
+				})
+			}
+
+			renderPromptCollapseButton(ct, cs.Collapsed)
+		})
+
+		ui.Show(func() bool { return !cs.Collapsed.Get() }, func() {
 			bodyStyle := []s.Attr{
 				s.Width(s.Fill),
 				s.Padding(10, 12),
-				s.Gap(8),
+				s.Gap(6),
 			}
 			if maxScrollHeight != nil {
 				bodyStyle = append(bodyStyle, s.Dynamic(func() s.Attr {
@@ -437,35 +729,7 @@ func RenderPromptCard(
 				}))
 			}
 			ui.Column().Style(bodyStyle...).Children(func() {
-				if req.Summary != "" && req.Summary != req.Title {
-					ui.Text(req.Summary).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.Width(s.Fill),
-					)
-				}
-				if req.CommandPreview != "" {
-					ui.Box().Style(
-						chatSurfaceAttrs(
-							t,
-							kit.Color(p.Raw.Background),
-							kit.Color(p.Outline),
-							kit.RadiusMD,
-							s.Width(s.Fill),
-							s.Padding(7, 10),
-						)...,
-					).Children(func() {
-						ui.Text(req.CommandPreview).Style(
-							kit.ApplyTerminalFont(t.TerminalFont),
-							s.TextColor(kit.Color(p.TextMain)),
-						)
-					})
-				}
-				if req.Kind == "approval" {
-					renderApprovalPromptControls(t, cardState, onResolve)
-				} else {
-					renderQuestionWizardBody(t, cardState, onResolve)
-				}
+				renderQuestionWizardBody(ct, cs, onResolve)
 			})
 		})
 	})
@@ -473,48 +737,40 @@ func RenderPromptCard(
 	return card
 }
 
-func renderApprovalPromptControls(
-	t kit.Tokens,
-	cs *PromptCardState,
-	onResolve func(PromptResolution),
-) {
-	r := t.Ruler
-	req := cs.Request
-
-	fb := chatTextInput(
-		t,
-		cs.DeclineFeedback,
-		"Optional feedback to decline...",
-		"Decline feedback",
-		s.Width(s.Fill),
-		s.Radius(kit.RadiusMD),
-		s.Padding(5, 10),
-	)
-	fb.OnFocus(func(on bool) { cs.EditingText.Set(on) })
-
-	ui.Dynamic(func() {
-		hasFeedback := cs.HasDeclineFeedback()
-		acts := approvalActionsFor(req, hasFeedback)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(float32(r.ControlRadius))).Children(func() {
-			for _, spec := range acts {
-				act := spec
-				promptActionButton(t, act.text, act.label, act.tone, func() {
-					if onResolve != nil {
-						onResolve(cs.BuildResolution(act.decision, act.scope))
-					}
-				})
-			}
-		})
+func renderStepperButton(ct chatTokens, iconName, label string, enabled bool, onClick func()) {
+	fg := ct.MutedInk
+	cursor := s.CursorPointer
+	if !enabled {
+		fg = ct.HintInk.Alpha(0.45)
+		cursor = s.CursorDefault
+	}
+	attrs := []s.Attr{
+		s.Size(24),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(ChatRadiusMD),
+		s.TextColor(fg),
+		s.Cursor(cursor),
+		ct.focusRingAttr(),
+	}
+	if enabled {
+		attrs = append(attrs, s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)))
+	}
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Style(attrs...)
+	if enabled {
+		btn.Focusable()
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		icons.Render(iconName, 14)
 	})
 }
 
 func renderQuestionWizardBody(
-	t kit.Tokens,
+	ct chatTokens,
 	cs *PromptCardState,
 	onResolve func(PromptResolution),
 ) {
-	p := t.Palette
-	r := t.Ruler
 	req := cs.Request
 
 	ui.Dynamic(func() {
@@ -526,58 +782,6 @@ func renderQuestionWizardBody(
 		}
 		q := req.Questions[stepIdx]
 
-		if len(req.Questions) > 1 {
-			ui.Row().Role(ui.RoleTabList).Label("Question steps").Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-				for i, stepQ := range req.Questions {
-					si := i
-					label := stepQ.Header
-					if label == "" {
-						label = fmt.Sprintf("Step %d", i+1)
-					}
-					active := i == stepIdx
-					bg := kit.Color(p.Surface2)
-					border := kit.Color(p.Outline)
-					fg := kit.Color(p.TextSub)
-					weight := s.Regular
-					if active {
-						bg = kit.AccentFill(p).Alpha(0.14)
-						border = kit.AccentFill(p)
-						fg = chatAccentText(p, p.Surface1)
-						weight = s.Medium
-					}
-					tab := ui.Row().Role(ui.RoleTab).Label(label).AccessSelected(active).Focusable().Style(
-						chatSurfaceAttrs(
-							t,
-							bg,
-							border,
-							kit.RadiusSM,
-							s.MinHeight(kit.IconButtonCompact),
-							s.Align(s.Center),
-							s.Padding(4, 10),
-							s.NoShrink(true),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain))),
-							kit.FocusRing(t),
-						)...,
-					)
-					tab.OnClick(func() {
-						cs.StepIndex.Set(si)
-						cs.FocusedOption.Set(0)
-					})
-					tab.Children(func() {
-						compactText(t, label, fg, s.FontWeight(weight), s.NoWrap(true))
-					})
-				}
-			})
-		}
-
-		ui.Text(q.Prompt).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.Width(s.Fill),
-		)
-
 		selList := cs.Selected[q.ID]
 		for i, opt := range q.Options {
 			optIdx := i
@@ -587,85 +791,160 @@ func renderQuestionWizardBody(
 			}
 			chosen := slices.Contains(selList, optID)
 			isFocused := focused == optIdx
-			rowBg := kit.Color(p.Surface2)
+
+			tileBg := ct.SubtleFill
+			borderCol := s.Transparent
 			if chosen {
-				rowBg = kit.AccentFill(p).Alpha(0.14)
+				tileBg = ct.ActiveBG
+				borderCol = ct.HairlineStrong
 			}
-			border := kit.Color(p.Outline)
-			if isFocused || chosen {
-				border = kit.AccentFill(p)
+			tileAttrs := []s.Attr{
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(10),
+				s.Padding(8, 10),
+				s.Radius(ChatRadiusLG),
+				s.Background(tileBg),
+				s.BorderWidth(1.5),
+				s.BorderColor(borderCol),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(ct.HoverBG)),
+				ct.focusRingAttr(),
 			}
-			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(
-				chatSurfaceAttrs(
-					t,
-					rowBg,
-					border,
-					kit.RadiusSM,
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(6, 10),
-					s.Cursor(s.CursorPointer),
-					kit.FocusRing(t),
-				)...,
-			)
+			if isFocused {
+				tileAttrs = append(tileAttrs, s.Shadow(s.BoxShadow{Spread: 1.5, Color: ct.FocusRing}))
+			}
+
+			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(tileAttrs...)
 			optRow.OnClick(func() { cs.PickOption(optIdx) })
 			optRow.Children(func() {
-				kit.Badge(kit.BadgeProps{
-					Tokens:  t,
-					Text:    fmt.Sprintf("%d", optIdx+1),
-					Tone:    kit.BadgeMuted,
-					Tabular: true,
-				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text(opt.Label).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
+				badgeBg := ct.SecondaryFill
+				badgeFg := ct.MutedInk
+				if chosen {
+					badgeBg = ct.PrimaryFill
+					badgeFg = ct.PrimaryOnFill
+				}
+				ui.Box().Style(
+					s.Size(22),
+					s.Radius(ChatRadiusSM),
+					s.Background(badgeBg),
+					s.TextColor(badgeFg),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+				).Children(func() {
+					if chosen {
+						icons.Render(icons.Check, 13)
+						return
+					}
+					ui.Text(fmt.Sprintf("%d", optIdx+1)).Style(
+						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
 					)
+				})
+
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+						ui.Text(opt.Label).Style(
+							ct.sansStyle(ct.BodySize, s.Medium),
+							s.TextColor(ct.StrongInk),
+						)
+						if opt.Recommended {
+							ui.Box().Style(
+								s.Radius(ChatRadiusPill),
+								s.Background(ct.SuccessTint),
+								s.Padding(1, 7),
+							).Children(func() {
+								ui.Text("Recommended").Style(
+									ct.sansStyle(ct.MicroSize, s.Medium),
+									s.TextColor(ct.SuccessInk),
+									s.NoWrap(true),
+								)
+							})
+						}
+					})
 					if opt.Description != "" {
-						compactText(t, opt.Description, kit.Color(p.TextSub))
+						ui.Text(opt.Description).Style(
+							ct.sansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+						)
 					}
 				})
-				if opt.Recommended {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: "Recommended", Tone: kit.BadgeSuccess})
-				}
 			})
 		}
 
 		if q.FreeText {
 			if sig := cs.CustomAnswers[q.ID]; sig != nil {
-				in := chatTextInput(
-					t,
-					sig,
-					"Type custom answer...",
-					"Custom answer",
+				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Radius(kit.RadiusMD),
-					s.Padding(5, 10),
-				)
-				in.OnFocus(func(on bool) { cs.EditingText.Set(on) })
+					s.Align(s.Center),
+					s.Gap(10),
+					s.Padding(7, 10),
+					s.Radius(ChatRadiusLG),
+					s.Background(ct.SubtleFill),
+					s.BorderWidth(1.5),
+					s.BorderColor(s.Transparent),
+				).Children(func() {
+					ui.Box().Style(
+						s.Size(22),
+						s.Radius(ChatRadiusSM),
+						s.Background(ct.SecondaryFill),
+						s.TextColor(ct.MutedInk),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+						icons.Render(icons.Pencil, 12)
+					})
+					in := ui.TextInputBase(sig).Placeholder("Type your own answer...")
+					in.Label("Custom answer").Style(
+						ct.sansStyle(ct.UISize, s.Regular),
+						s.TextColor(ct.BodyInk),
+						s.Background(s.Transparent),
+						s.BorderWidth(0),
+						s.Grow(1),
+						s.MinWidth(0),
+						s.Padding(2, 0),
+					)
+					in.OnFocus(func(on bool) { cs.EditingText.Set(on) })
+				})
 			}
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(float32(r.ControlRadius))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(4, 0, 0, 0), s.Gap(8)).Children(func() {
 			if stepIdx > 0 {
-				promptActionButton(t, "Back", "Previous question", buttonSecondary, func() {
+				chatPromptButton(ct, "Back", "Previous question", buttonGhost, func() {
 					cs.Step(-1)
 				})
 			}
 			ui.Spacer()
-			if stepIdx+1 < len(req.Questions) {
-				promptActionButton(t, "Next", "Next question", buttonPrimary, func() {
-					cs.Step(1)
-				})
-			} else {
-				promptActionButton(t, "Submit", "Submit answer", buttonPrimary, func() {
+			ui.Dynamic(func() {
+				hasAns := cs.hasAnyQuestionAnswer()
+				if stepIdx+1 < len(req.Questions) {
+					if !hasAns {
+						chatPromptButton(ct, "Skip", "Skip question", buttonOutline, func() {
+							cs.Step(1)
+						})
+					} else {
+						chatPromptButton(ct, "Next \u21b5", "Next question", buttonPrimary, func() {
+							cs.Step(1)
+						})
+					}
+					return
+				}
+				if !hasAns {
+					chatPromptButton(ct, "Skip", "Skip question", buttonOutline, func() {
+						if onResolve != nil {
+							onResolve(cs.BuildResolution("skip", ""))
+						}
+					})
+					return
+				}
+				chatPromptButton(ct, "Submit \u21b5", "Submit answer", buttonPrimary, func() {
 					if onResolve != nil {
 						onResolve(cs.BuildResolution("answer", ""))
 					}
 				})
-			}
+			})
 		})
 	})
 }
@@ -679,64 +958,139 @@ func resolveSessionPrompt(state *SessionState, actions ChatActions) func(PromptR
 	}
 }
 
+func chatPromptButton(
+	ct chatTokens,
+	text, label string,
+	tone buttonTone,
+	onClick func(),
+) {
+	bg := ct.SecondaryFill
+	hoverBG := ct.SecondaryHoverFill
+	fg := ct.StrongInk
+	hoverFG := ct.StrongInk
+	border := s.Transparent
+	switch tone {
+	case buttonPrimary:
+		bg = ct.PrimaryFill
+		hoverBG = ct.PrimaryHoverFill
+		fg = ct.PrimaryOnFill
+		hoverFG = ct.PrimaryOnFill
+	case buttonGhost:
+		bg = s.Transparent
+		hoverBG = ct.HoverBG
+		fg = ct.MutedInk
+		hoverFG = ct.StrongInk
+	case buttonOutline:
+		bg = s.Transparent
+		hoverBG = ct.HoverBG
+		fg = ct.MutedInk
+		hoverFG = ct.StrongInk
+		border = ct.HairlineDefault
+	case buttonDanger:
+		bg = ct.ErrorTint
+		hoverBG = ct.ErrorInk.Alpha(0.18)
+		fg = ct.ErrorInk
+		hoverFG = ct.ErrorInk
+		border = ct.ErrorInk.Alpha(0.35)
+	}
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
+		s.Height(28),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Padding(0, 12),
+		s.Radius(ChatRadiusMD),
+		s.Background(bg),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(border),
+		s.TextColor(fg),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+		s.Hover(s.Background(hoverBG), s.TextColor(hoverFG)),
+		ct.focusRingAttr(),
+	)
+	btn.OnClick(onClick)
+	btn.Children(func() {
+		ui.Text(text).Style(ct.sansStyle(ct.UISize, s.Medium), s.NoWrap(true))
+	})
+}
+
 func promptActionButton(
 	t kit.Tokens,
 	text, label string,
 	tone buttonTone,
 	onClick func(),
 ) {
-	v := kit.ButtonSecondary
-	switch tone {
-	case buttonPrimary:
-		v = kit.ButtonPrimary
-	case buttonDanger:
-		v = kit.ButtonDanger
-	}
-	kit.Button(kit.ButtonProps{
-		Tokens:  t,
-		Text:    text,
-		Label:   label,
-		Variant: v,
-		OnClick: onClick,
-	})
+	ct := resolveChatTokens(t, DefaultFontScale)
+	chatPromptButton(ct, text, label, tone, onClick)
 }
 
-// RenderResolutionReceipt renders the persistent answered card left in the
+// RenderResolutionReceipt renders the persistent answered record left in the
 // transcript after an approval or question prompt is resolved.
 func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 	if receipt == nil {
 		return
 	}
-	p := t.Palette
-	ui.Row().Role(ui.RoleStatus).Label("Resolution receipt " + receipt.ID).Style(
-		chatSurfaceAttrs(
-			t,
-			kit.Color(p.Surface1),
-			kit.Color(p.Outline),
-			kit.RadiusMD,
+	ct := resolveChatTokens(t, DefaultFontScale)
+	meta := receipt.Answer
+	if receipt.Device != "" {
+		meta += " \u00b7 " + receipt.Device
+	}
+	if !receipt.Timestamp.IsZero() {
+		meta += " \u00b7 " + receipt.Timestamp.Format("15:04")
+	}
+
+	if strings.EqualFold(receipt.Kind, "approval") {
+		iconName := icons.ShieldCheck
+		iconColor := ct.MutedInk
+		lowAns := strings.ToLower(strings.TrimSpace(receipt.Answer))
+		if strings.Contains(lowAns, "deny") || strings.Contains(lowAns, "declin") {
+			iconName = icons.Close
+			iconColor = ct.HintInk
+		}
+		ui.Row().Role(ui.RoleStatus).Label("Resolution receipt "+receipt.ID).Style(
 			s.Width(s.Fill),
+			s.MinHeight(24),
 			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(7, 10),
-		)...,
-	).Children(func() {
-		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Check, kit.IconSizeControl)
-		})
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			s.Gap(6),
+			s.Padding(2, 0),
+		).Children(func() {
+			ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, 14)
+			})
 			ui.Text(receipt.Summary).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
+				ct.sansStyle(ct.UISize, s.Regular),
+				s.TextColor(ct.BodyInk),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
 			)
-			meta := receipt.Answer
-			if receipt.Device != "" {
-				meta += " \u00b7 " + receipt.Device
+			if meta != "" {
+				ui.Text(meta).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.HintInk),
+					s.NoWrap(true),
+				)
 			}
-			if !receipt.Timestamp.IsZero() {
-				meta += " \u00b7 " + receipt.Timestamp.Format("15:04")
-			}
-			ui.Text(meta).Style(chatMonoMicroAttrs(t, meta), s.TextColor(kit.Color(p.TextSub)))
 		})
+		return
+	}
+
+	ui.Column().Role(ui.RoleStatus).Label("Resolution receipt "+receipt.ID).Style(
+		s.Width(s.Fill),
+		s.BorderWidth(0, 0, 0, 2),
+		s.BorderColor(ct.HairlineDefault),
+		s.Padding(2, 0, 2, 10),
+		s.Gap(2),
+	).Children(func() {
+		ui.Text(receipt.Summary).Style(
+			ct.sansStyle(ct.UISize, s.Medium),
+			s.TextColor(ct.BodyInk),
+		)
+		if meta != "" {
+			ui.Text(meta).Style(
+				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+				s.TextColor(ct.MutedInk),
+			)
+		}
 	})
 }

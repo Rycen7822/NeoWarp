@@ -176,22 +176,25 @@ func TestThreeLayerFoldingAndHoldPlace(t *testing.T) {
 	}, 960, 760)
 	tt.Frame()
 
-	if !tt.HasText("Show full message") {
-		t.Fatalf("expected Show full message button, texts=%v", tt.Texts())
+	if !tt.HasText("Show more") {
+		t.Fatalf("expected Show more button, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Show full message"); err != nil {
-		t.Fatalf("click Show full message: %v", err)
+	if err := tt.Click("Show more"); err != nil {
+		t.Fatalf("click Show more: %v", err)
 	}
 	if !longUser.UserExpanded.Peek() || !tt.HasText("Show less") {
 		t.Fatalf("expected user message expanded after click, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Turn diff rollup"); err != nil {
-		t.Fatalf("click Turn diff rollup: %v", err)
+	if !tt.HasText("main.go") {
+		t.Fatalf("expected open-by-default TurnDiffRollup to show main.go, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Diff main.go"); err != nil {
+		t.Fatalf("click Diff main.go: %v", err)
 	}
 	if !ans.DiffOpen.Peek() {
-		t.Fatal("expected inline TurnDiffRollup open after click")
+		t.Fatal("expected inline diff drawer open after clicking Diff main.go")
 	}
-	if err := tt.Click("Worked for 12s (2 steps)"); err != nil {
+	if err := tt.Click("Worked for 12s"); err != nil {
 		t.Fatalf("click Worked for disclosure: %v", err)
 	}
 	if !state.ExpandedTurns.PeekHas("t1") {
@@ -442,8 +445,9 @@ func TestPromptCardKeyRoutingAndReceipt(t *testing.T) {
 		})
 	}, 720, 480)
 	tt.Frame()
-	if !tt.HasText("L2 Approval") || !tt.HasText("3 Allow for bot") || !tt.HasText("Allowed git push") {
-		t.Fatalf("expected approval card with AllowBot and receipt text, got %v", tt.Texts())
+	if !tt.HasText("Run git push") || !tt.HasText("Allow for bot") ||
+		!tt.HasText("Allow \u21b5") || !tt.HasText("Decline") || !tt.HasText("Allowed git push") {
+		t.Fatalf("expected monochrome approval card with AllowBot and receipt text, got %v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 
@@ -705,8 +709,11 @@ func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
 	}, 960, 760)
 	tt.Frame()
 
-	if !tt.HasText("2 chats interrupted before restart") || !tt.HasText("Paused: failed") || !tt.HasText("Live PTY Cover") {
-		t.Fatalf("expected recovery, queue pause, and terminal overlay chrome, texts=%v", tt.Texts())
+	if !tt.HasText("2 chats interrupted before restart") || !tt.HasText("Paused: failed") {
+		t.Fatalf("expected recovery and queue pause chrome, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Terminal chat overlay"); !ok {
+		t.Fatalf("expected Terminal chat overlay region, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Resume interrupted chats"); err != nil {
 		t.Fatalf("click Resume interrupted chats: %v", err)
@@ -726,8 +733,8 @@ func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
 	if !sentAll {
 		t.Fatal("expected SendAllQueued callback fired")
 	}
-	if err := tt.Click("Show underlying terminal"); err != nil {
-		t.Fatalf("click Show underlying terminal: %v", err)
+	if err := tt.Click("Continue in terminal"); err != nil {
+		t.Fatalf("click Continue in terminal: %v", err)
 	}
 	if !showedTerm {
 		t.Fatal("expected OnShowTerminal callback fired")
@@ -991,6 +998,356 @@ func TestAppendRowUpdatesMetadataAndRevealRowAfterTurnExpand(t *testing.T) {
 	tt.Frame()
 	if !s2.ExpandedTurns.PeekHas("t1") || !tt.HasText("Hidden work step") {
 		t.Fatalf("expected folded turn expanded and revealed, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestOrcaChatTokensRadiiAndDualModeContrast(t *testing.T) {
+	if ComposerRadius != 6 || ComposerInnerRadius != 4 {
+		t.Fatalf("composer radii = (%v, %v), want (6, 4)", ComposerRadius, ComposerInnerRadius)
+	}
+	if ChatRadiusLG != 10 || ChatRadiusXL != 14 {
+		t.Fatalf("chat soft radii = (%v, %v), want (10, 14)", ChatRadiusLG, ChatRadiusXL)
+	}
+
+	darkPal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	darkCT := resolveChatTokens(kit.Tokens{Palette: darkPal, Ruler: theme.DefaultLayoutRuler()}, DefaultFontScale)
+	wantCanvas := theme.RGBA{R: 0x1C, G: 0x1C, B: 0x1C, A: 255}
+	if darkCT.CanvasRGBA != wantCanvas {
+		t.Fatalf("dark CanvasRGBA = %+v, want #1C1C1C", darkCT.CanvasRGBA)
+	}
+	for name, col := range map[string]struct {
+		got  uint8
+		want uint8
+	}{
+		"SheetBG":      {darkCT.SheetBG.R, 0x22},
+		"ComposerBG":   {darkCT.ComposerBG.R, 0x24},
+		"PopoverBG":    {darkCT.PopoverBG.R, 0x26},
+		"UserBubbleBG": {darkCT.UserBubbleBG.R, 0x2A},
+	} {
+		if col.got != col.want || col.got <= darkCT.CanvasRGBA.R {
+			t.Errorf("dark %s red channel = 0x%02X, want lifted 0x%02X above 0x1C", name, col.got, col.want)
+		}
+	}
+
+	lightPal := theme.DefaultDeriver().Derive(theme.LightInput())
+	lightCT := resolveChatTokens(kit.Tokens{Palette: lightPal, Ruler: theme.DefaultLayoutRuler()}, DefaultFontScale)
+	if !lightCT.IsLight || lightCT.CanvasRGBA != (theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}) {
+		t.Fatalf("light CanvasRGBA = %+v (isLight=%v), want #FFFFFF", lightCT.CanvasRGBA, lightCT.IsLight)
+	}
+
+	for _, mode := range []struct {
+		name string
+		ct   chatTokens
+	}{
+		{"dark", darkCT},
+		{"light", lightCT},
+	} {
+		for _, pair := range []struct {
+			label string
+			fg    theme.RGBA
+		}{
+			{"BodyInk", theme.RGB(mode.ct.BodyInk.R, mode.ct.BodyInk.G, mode.ct.BodyInk.B)},
+			{"StrongInk", theme.RGB(mode.ct.StrongInk.R, mode.ct.StrongInk.G, mode.ct.StrongInk.B)},
+			{"ErrorInk", theme.RGB(mode.ct.ErrorInk.R, mode.ct.ErrorInk.G, mode.ct.ErrorInk.B)},
+			{"WarnInk", theme.RGB(mode.ct.WarnInk.R, mode.ct.WarnInk.G, mode.ct.WarnInk.B)},
+			{"SuccessInk", theme.RGB(mode.ct.SuccessInk.R, mode.ct.SuccessInk.G, mode.ct.SuccessInk.B)},
+			{"LinkInk", theme.RGB(mode.ct.LinkInk.R, mode.ct.LinkInk.G, mode.ct.LinkInk.B)},
+		} {
+			if r := theme.ContrastRatio(pair.fg, mode.ct.CanvasRGBA); r < theme.MinContrastText {
+				t.Errorf("%s %s contrast on canvas = %.2f < %.1f", mode.name, pair.label, r, theme.MinContrastText)
+			}
+		}
+	}
+}
+
+func TestOrcaChromelessChromeFindJumpAndRail(t *testing.T) {
+	state := NewSessionState("s-chrome", "Chrome Parity")
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Single prompt for rail", false))
+	for i := 1; i <= 24; i++ {
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("a%02d", i),
+			"t1",
+			RoleAssistant,
+			fmt.Sprintf("Reply paragraph %d with needle token\nsecond line\nthird line", i),
+			false,
+		))
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 960, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, ok := tt.Find("Toggle find in chat"); ok {
+		t.Fatal("chromeless header must not render Toggle find in chat button")
+	}
+	if _, ok := tt.Find("Active agent codex"); ok {
+		t.Fatal("chromeless header must not render duplicate Active agent pill")
+	}
+	if hdr, ok := tt.Find("Chat settings"); !ok || hdr.W != 24 || hdr.H != 24 {
+		t.Fatalf("Chat settings rect = %+v (ok=%v), want 24x24", hdr, ok)
+	}
+	if err := tt.Click("Chat settings"); err != nil {
+		t.Fatalf("open Chat settings: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Comfortable") || tt.HasText("Compact") {
+		t.Fatalf("expected Comfortable (not Compact) width label, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Reset font scale"); !ok {
+		t.Fatal("expected Reset font scale button in settings popover")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	railRect, ok := tt.Find("Message rail")
+	if !ok || railRect.W != 24 {
+		t.Fatalf("expected quiet 24px Message rail at >=1 prompt, rect=%+v ok=%v", railRect, ok)
+	}
+	if _, ok := tt.Find("Rail item u1"); !ok {
+		t.Fatal("expected Rail item u1 with single prompt")
+	}
+
+	state.ToggleFind(true)
+	tt.Frame()
+	findRect, ok := tt.Find("Find in chat bar")
+	if !ok || findRect.W < 338 || findRect.W > 342 || findRect.X < 500 || findRect.Y > 80 {
+		t.Fatalf("floating Find bar rect = %+v (ok=%v), want ~340px near top-right", findRect, ok)
+	}
+	RunTwoPhaseFind(state, nil, "needle", "")
+	tt.Frame()
+	if !tt.HasText("1/24") {
+		t.Fatalf("expected 1/24 match counter in floating Find bar, texts=%v", tt.Texts())
+	}
+	state.CloseFind()
+	tt.Frame()
+
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus Message input: %v", err)
+	}
+	state.Scroll.ScrollTo(0, 0)
+	tt.Frame()
+	jumpRect, ok := tt.Find("Jump to latest")
+	if !ok || jumpRect.W != 32 || jumpRect.H != 32 {
+		t.Fatalf("Jump to latest rect = %+v (ok=%v), want 32x32 circle", jumpRect, ok)
+	}
+	vpRect, _ := tt.Find("Chat transcript viewport")
+	if diff := (jumpRect.X + jumpRect.W/2) - (vpRect.X + vpRect.W/2); diff < -40 || diff > 40 {
+		t.Fatalf("Jump to latest center %.1f not centered in viewport center %.1f",
+			jumpRect.X+jumpRect.W/2, vpRect.X+vpRect.W/2)
+	}
+	if err := tt.Click("Jump to latest"); err != nil {
+		t.Fatalf("click Jump to latest: %v", err)
+	}
+	tt.Frame()
+	tt.Type("kept")
+	tt.Frame()
+	if state.Draft.String() != "kept" {
+		t.Fatalf("KeepFocus Jump button stole composer focus: draft=%q", state.Draft.String())
+	}
+
+	tt.Resize(480, 640)
+	tt.Frame()
+	if _, ok := tt.Find("Message rail"); ok {
+		t.Fatal("Message rail must hide below 512px width")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestOrcaRichMessagesToolsPromptsStopAndLightbox(t *testing.T) {
+	state := NewSessionState("s-orca-rich", "Rich Surface")
+	u0 := NewMessageRow("u0", "t0", RoleAssistant, "Earlier answer", false)
+	u1 := NewMessageRow("u1", "t1", RoleUser, "Inspect screenshot and spec", false)
+	u1.Attachments = []Attachment{
+		{ID: "img-1", Name: "shot.png", Path: "/tmp/shot.png", MimeType: "image/png"},
+		{ID: "img-2", Name: "shot2.png", Path: "/tmp/shot2.png", MimeType: "image/png"},
+		{ID: "file-1", Name: "spec.md", Path: "/tmp/spec.md", SizeBytes: 2048},
+	}
+	u1.Reply = &ReplyTarget{ID: "r0", MessageID: "u0", Author: RoleAssistant, AgentLabel: "Codex", Excerpt: "Earlier answer"}
+
+	a1 := NewMessageRow("a1", "t1", RoleAssistant, "Checked the build.", false)
+	a1.Tools.Set([]ToolBlock{
+		{ID: "think-1", Kind: "thinking", Name: "thinking", Output: "Hidden chain of thought", Status: ToolStatusDone},
+		{ID: "bash-1", Kind: "tool", Name: "bash", Command: "go test ./...", Output: "ok hidden-tool-output", Status: ToolStatusDone},
+	})
+	files := make([]DiffFileSummary, 6)
+	for i := range files {
+		files[i] = DiffFileSummary{
+			Path:      fmt.Sprintf("pkg/f%d.go", i+1),
+			Additions: i + 1,
+			Deletions: 1,
+			Patch:     "--- a/f.go\n+++ b/f.go\n@@ -1 +1 @@\n-old\n+new\n",
+		}
+	}
+	a1.TurnSummary = &TurnSummary{TurnID: "t1", Settled: true, TotalAdditions: 21, TotalDeletions: 6, Files: files}
+	state.AppendRow(u0)
+	state.AppendRow(u1)
+	state.AppendRow(a1)
+
+	var rewoundID, forkedID, downloadedTitle, copiedTitle string
+	stopped := false
+	state.OnForkFromRow = func(rowID string) { forkedID = rowID }
+	state.OnDownloadImage = func(img LightboxImage) { downloadedTitle = img.Title }
+	state.OnCopyImage = func(img LightboxImage) { copiedTitle = img.Title }
+	actions := &CallbackActions{
+		OnRewindToMessage: func(id string) { rewoundID = id },
+		OnStop:            func() { stopped = true },
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 960, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, ok := tt.Find("Preview shot.png"); !ok {
+		t.Fatal("expected image attachment tile in user bubble")
+	}
+	if _, ok := tt.Find("Open attachment spec.md"); !ok {
+		t.Fatal("expected file attachment card in user bubble")
+	}
+	if _, ok := tt.Find("Quoted message from Codex"); !ok {
+		t.Fatal("expected reply quote chip in user bubble")
+	}
+	if _, ok := tt.Find("Rewind to a1"); ok {
+		t.Fatal("Rewind action must NOT appear on Assistant row")
+	}
+	if err := tt.Hover("User message u1"); err != nil {
+		t.Fatalf("hover User message u1: %v", err)
+	}
+	if err := tt.Click("Rewind to u1"); err != nil {
+		t.Fatalf("click Rewind to u1: %v", err)
+	}
+	if rewoundID != "u1" {
+		t.Fatalf("rewoundID = %q, want u1", rewoundID)
+	}
+	if err := tt.Click("Fork from a1"); err != nil {
+		t.Fatalf("click Fork from a1: %v", err)
+	}
+	if forkedID != "a1" {
+		t.Fatalf("forkedID = %q, want a1", forkedID)
+	}
+
+	if tt.HasText("Hidden chain of thought") || tt.HasText("ok hidden-tool-output") {
+		t.Fatal("expected ReasoningRow and ToolLine collapsed by default")
+	}
+	if err := tt.Click("Tool run 1 thought \u00b7 Ran 1 command"); err != nil {
+		t.Fatalf("expand ToolRun: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Thought"); err != nil {
+		t.Fatalf("expand ReasoningRow: %v", err)
+	}
+	if err := tt.Click("Ran go test ./..."); err != nil {
+		t.Fatalf("expand ToolLine: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Hidden chain of thought") || !tt.HasText("ok hidden-tool-output") {
+		t.Fatalf("expected expanded reasoning and tool output, texts=%v", tt.Texts())
+	}
+
+	if !tt.HasText("6 files changed") || !tt.HasText("f1.go") || !tt.HasText("f5.go") || tt.HasText("f6.go") {
+		t.Fatalf("expected open-by-default TurnDiffRollup capped at 5 files, texts=%v", tt.Texts())
+	}
+	state.ScrollToEnd()
+	tt.Frame()
+	if err := tt.Click("Show 1 more"); err != nil {
+		t.Fatalf("click Show 1 more: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("f6.go") {
+		t.Fatal("expected f6.go visible after clicking Show 1 more")
+	}
+
+	state.Busy.Set(true)
+	tt.Frame()
+	if _, ok := tt.Find("Send message"); ok {
+		t.Fatal("busy empty composer must morph Send into Stop (no dual buttons)")
+	}
+	if stopRect, ok := tt.Find("Stop generation"); !ok || stopRect.W != 32 || stopRect.H != 32 {
+		t.Fatalf("Stop generation rect = %+v (ok=%v), want 32x32", stopRect, ok)
+	}
+	if err := tt.Click("Stop generation"); err != nil {
+		t.Fatalf("click Stop generation: %v", err)
+	}
+	if !stopped {
+		t.Fatal("expected OnStop callback fired")
+	}
+	state.Draft.Set("steer now")
+	tt.Frame()
+	if _, ok := tt.Find("Stop generation"); ok {
+		t.Fatal("busy composer with draft must morph Stop back into Send/Steer")
+	}
+	if _, ok := tt.Find("Send message"); !ok {
+		t.Fatal("expected Send message button when busy with draft")
+	}
+	state.Draft.Set("")
+	state.Busy.Set(false)
+
+	approvalReq := &PromptRequest{ID: "ap-1", Kind: "approval", Title: "Write file", Summary: "Update config"}
+	state.ActivePrompt.Set(approvalReq)
+	tt.Frame()
+	if !tt.HasText("Decline") || !tt.HasText("Allow \u21b5") {
+		t.Fatalf("expected monochrome approval actions, texts=%v", tt.Texts())
+	}
+	state.PromptCardStateFor(approvalReq).DeclineFeedback.Set("Not now")
+	tt.Frame()
+	if !tt.HasText("Cancel Esc") || !tt.HasText("Decline \u21b5") || tt.HasText("Allow \u21b5") {
+		t.Fatalf("expected typed decline feedback to swap approval footer, texts=%v", tt.Texts())
+	}
+
+	state.ActivePrompt.Set(&PromptRequest{
+		ID:   "qu-1",
+		Kind: "question",
+		Questions: []PromptQuestion{
+			{ID: "s1", Prompt: "First choice", Options: []PromptOption{{ID: "o1", Label: "One", Recommended: true}}},
+			{ID: "s2", Prompt: "Second choice", Options: []PromptOption{{ID: "o2", Label: "Two"}}},
+		},
+	})
+	tt.Frame()
+	if !tt.HasText("1 of 2") || !tt.HasText("Recommended") {
+		t.Fatalf("expected soft-header question card with 1 of 2 and Recommended, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Next question"); err != nil {
+		t.Fatalf("click Next question: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("2 of 2") || !tt.HasText("Second choice") {
+		t.Fatalf("expected step 2 of 2 after Next question, texts=%v", tt.Texts())
+	}
+	state.ActivePrompt.Set(nil)
+	state.Scroll.ScrollTo(0, 0)
+	tt.Frame()
+
+	if err := tt.Click("Preview shot.png"); err != nil {
+		t.Fatalf("open lightbox from user attachment: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Image lightbox"); !ok || !tt.HasText("1 / 2") {
+		t.Fatalf("expected frameless lightbox gallery at 1 / 2, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Next image"); err != nil {
+		t.Fatalf("click Next image: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("2 / 2") {
+		t.Fatalf("expected gallery advanced to 2 / 2, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Download image"); err != nil {
+		t.Fatalf("click Download image: %v", err)
+	}
+	if err := tt.Click("Copy image as PNG"); err != nil {
+		t.Fatalf("click Copy image as PNG: %v", err)
+	}
+	if downloadedTitle != "shot2.png" || copiedTitle != "shot2.png" {
+		t.Fatalf("lightbox actions = (download=%q, copy=%q), want shot2.png", downloadedTitle, copiedTitle)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if state.Lightbox.Peek() != nil {
+		t.Fatal("expected Escape to close lightbox")
 	}
 	assertReactiveClean(t, tt)
 }

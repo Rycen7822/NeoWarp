@@ -243,13 +243,12 @@ func isCaretOnFirstLine(text string, caretRune int) bool {
 }
 
 // ComputeComposerPillRanges finds @file and /command tokens in draft text and
-// returns MyGo ui.TextRange spans styled as rounded semantic pills.
+// returns MyGo ui.TextRange spans styled as neutral rounded pills.
 func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 	if text == "" {
 		return nil
 	}
-	t := kit.ResolveTokensOrDefault(tokens)
-	p := t.Palette
+	ct := resolveChatTokens(tokens, DefaultFontScale)
 	runes := []rune(text)
 	var out []ui.TextRange
 	for i := 0; i < len(runes); i++ {
@@ -267,22 +266,16 @@ func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 		if j-i < 2 {
 			continue
 		}
-		bg := kit.AccentFill(p).Alpha(0.14)
-		fg := chatAccentText(p, p.Surface1)
-		if ch == '/' {
-			bg = kit.Color(p.Surface3)
-			fg = kit.Color(p.TextMain)
-		}
 		out = append(out, ui.TextRange{
 			Start:       i,
 			End:         j,
-			Color:       fg,
+			Color:       ct.StrongInk,
 			Weight:      s.Medium,
-			Background:  bg,
-			Radius:      kit.RadiusSM,
+			Background:  ct.SecondaryFill,
+			Radius:      9,
 			BorderWidth: 1,
-			BorderColor: kit.Color(p.Outline),
-			PaddingX:    3,
+			BorderColor: ct.HairlineDefault,
+			PaddingX:    6,
 		})
 		i = j
 	}

@@ -186,6 +186,12 @@ type MessageRow struct {
 	HasReceipt     bool
 	Receipt        *ResolutionReceipt
 	TurnSummary    *TurnSummary
+	Attachments    []Attachment
+	Reply          *ReplyTarget
+	NoticeKind     string
+	NoticeDetail   string
+	NoticeMeta     string
+	OnNoticeClick  func()
 
 	Text         *ui.Signal[string]
 	Done         *ui.Signal[bool]
@@ -769,36 +775,44 @@ type SessionState struct {
 	ExpandedTurns    *ui.Set[string]
 	SettledTurns     *ui.Set[string]
 
-	Draft            *ui.TextBuffer
-	Attachments      *ui.Signal[[]Attachment]
-	ReplyTarget      *ui.Signal[*ReplyTarget]
-	SelectionQuote   *ui.Signal[*SelectionQuote]
-	Queue            *ui.Signal[[]QueuedMessage]
-	QueuePause       *ui.Signal[QueuePauseState]
-	QueueRevision    *ui.Signal[string]
-	PlanSteps        *ui.Signal[[]PlanStep]
-	ThreadGoal       *ui.Signal[string]
-	ActivePrompt     *ui.Signal[*PromptRequest]
-	ContextUsage     *ui.Signal[*ContextUsage]
-	UsageLimit       *ui.Signal[UsageLimitNotice]
-	RecoveryBanner   *ui.Signal[RecoveryBannerState]
-	Workers          *ui.Signal[[]WorkerEntry]
-	ActiveSubagentID *ui.Signal[string]
-	ActivityLine     *ui.Signal[string]
-	Busy             *ui.Signal[bool]
-	QueueFollowUps   *ui.Signal[bool]
-	Models           *ui.Signal[[]ModelChoice]
-	ModelsAgent      *ui.Signal[string]
-	ModelsLoading    *ui.Signal[bool]
-	ModelsError      *ui.Signal[string]
-	ModelPickerOpen  *ui.Signal[bool]
-	PermPickerOpen   *ui.Signal[bool]
-	SettingsOpen     *ui.Signal[bool]
-	Notice           *ui.Signal[string]
-	Outline          *ui.Signal[[]OutlineEntry]
-	ActiveOutlineID  *ui.Signal[string]
-	Lightbox         *ui.Signal[*LightboxImage]
-	LightboxZoom     *ui.Signal[float32]
+	Draft             *ui.TextBuffer
+	Attachments       *ui.Signal[[]Attachment]
+	ReplyTarget       *ui.Signal[*ReplyTarget]
+	SelectionQuote    *ui.Signal[*SelectionQuote]
+	Queue             *ui.Signal[[]QueuedMessage]
+	QueuePause        *ui.Signal[QueuePauseState]
+	QueueRevision     *ui.Signal[string]
+	PlanSteps         *ui.Signal[[]PlanStep]
+	ThreadGoal        *ui.Signal[string]
+	ActivePrompt      *ui.Signal[*PromptRequest]
+	ContextUsage      *ui.Signal[*ContextUsage]
+	UsageLimit        *ui.Signal[UsageLimitNotice]
+	RecoveryBanner    *ui.Signal[RecoveryBannerState]
+	Workers           *ui.Signal[[]WorkerEntry]
+	ActiveSubagentID  *ui.Signal[string]
+	ActivityLine      *ui.Signal[string]
+	Busy              *ui.Signal[bool]
+	QueueFollowUps    *ui.Signal[bool]
+	Models            *ui.Signal[[]ModelChoice]
+	ModelsAgent       *ui.Signal[string]
+	ModelsLoading     *ui.Signal[bool]
+	ModelsError       *ui.Signal[string]
+	ModelPickerOpen   *ui.Signal[bool]
+	PermPickerOpen    *ui.Signal[bool]
+	SettingsOpen      *ui.Signal[bool]
+	Notice            *ui.Signal[string]
+	Outline           *ui.Signal[[]OutlineEntry]
+	ActiveOutlineID   *ui.Signal[string]
+	Lightbox          *ui.Signal[*LightboxImage]
+	LightboxZoom      *ui.Signal[float32]
+	Gallery           *ui.Signal[[]LightboxImage]
+	LightboxIndex     *ui.Signal[int]
+	UnreadAnchorRowID *ui.Signal[string]
+	LandedRowID       *ui.Signal[string]
+	OnForkFromRow     func(rowID string)
+	OnDownloadImage   func(img LightboxImage)
+	OnCopyImage       func(img LightboxImage)
+	OnOpenImageFile   func(path string)
 
 	History *HistoryRing
 	Picker  *PickerState
@@ -823,62 +837,66 @@ func NewSessionState(sessionID, title string) *SessionState {
 		title = "Chat"
 	}
 	return &SessionState{
-		SessionID:        sessionID,
-		Title:            ui.NewSignal(title),
-		AgentID:          ui.NewSignal(""),
-		AgentLabel:       ui.NewSignal("Agent"),
-		ModelID:          ui.NewSignal(""),
-		ModelLabel:       ui.NewSignal("Default"),
-		Effort:           ui.NewSignal(""),
-		FastMode:         ui.NewSignal(false),
-		PermissionMode:   ui.NewSignal(PermissionAsk),
-		PlanMode:         ui.NewSignal(false),
-		ContentWidth:     ui.NewSignal(ContentWidthDefault),
-		FontScale:        ui.NewSignal(DefaultFontScale),
-		BotHomeName:      ui.NewSignal(""),
-		BotHomeSummary:   ui.NewSignal(""),
-		Rows:             ui.NewSignalFunc[[]*MessageRow](nil, nil),
-		Scroll:           ui.NewScrollState(),
-		HasOlderHistory:  ui.NewSignal(false),
-		LoadingOlder:     ui.NewSignal(false),
-		OlderCursor:      ui.NewSignal(""),
-		ExpandedToolRuns: ui.NewSet[string](),
-		ExpandedTurns:    ui.NewSet[string](),
-		SettledTurns:     ui.NewSet[string](),
-		Draft:            ui.NewTextBuffer(""),
-		Attachments:      ui.NewSignalFunc[[]Attachment](nil, nil),
-		ReplyTarget:      ui.NewSignal[*ReplyTarget](nil),
-		SelectionQuote:   ui.NewSignal[*SelectionQuote](nil),
-		Queue:            ui.NewSignalFunc[[]QueuedMessage](nil, nil),
-		QueuePause:       ui.NewSignal(QueuePauseState{}),
-		QueueRevision:    ui.NewSignal(""),
-		PlanSteps:        ui.NewSignalFunc[[]PlanStep](nil, nil),
-		ThreadGoal:       ui.NewSignal(""),
-		ActivePrompt:     ui.NewSignal[*PromptRequest](nil),
-		ContextUsage:     ui.NewSignal[*ContextUsage](nil),
-		UsageLimit:       ui.NewSignal(UsageLimitNotice{}),
-		RecoveryBanner:   ui.NewSignalFunc(RecoveryBannerState{}, nil),
-		Workers:          ui.NewSignalFunc[[]WorkerEntry](nil, nil),
-		ActiveSubagentID: ui.NewSignal(""),
-		ActivityLine:     ui.NewSignal(""),
-		Busy:             ui.NewSignal(false),
-		QueueFollowUps:   ui.NewSignal(true),
-		Models:           ui.NewSignalFunc[[]ModelChoice](nil, nil),
-		ModelsAgent:      ui.NewSignal(""),
-		ModelsLoading:    ui.NewSignal(false),
-		ModelsError:      ui.NewSignal(""),
-		ModelPickerOpen:  ui.NewSignal(false),
-		PermPickerOpen:   ui.NewSignal(false),
-		SettingsOpen:     ui.NewSignal(false),
-		Notice:           ui.NewSignal(""),
-		Outline:          ui.NewSignalFunc[[]OutlineEntry](nil, nil),
-		ActiveOutlineID:  ui.NewSignal(""),
-		Lightbox:         ui.NewSignal[*LightboxImage](nil),
-		LightboxZoom:     ui.NewSignal[float32](1.0),
-		History:          NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
-		Picker:           NewPickerState(),
-		Find:             NewFindState(),
-		rowByID:          make(map[string]*MessageRow),
+		SessionID:         sessionID,
+		Title:             ui.NewSignal(title),
+		AgentID:           ui.NewSignal(""),
+		AgentLabel:        ui.NewSignal("Agent"),
+		ModelID:           ui.NewSignal(""),
+		ModelLabel:        ui.NewSignal("Default"),
+		Effort:            ui.NewSignal(""),
+		FastMode:          ui.NewSignal(false),
+		PermissionMode:    ui.NewSignal(PermissionAsk),
+		PlanMode:          ui.NewSignal(false),
+		ContentWidth:      ui.NewSignal(ContentWidthDefault),
+		FontScale:         ui.NewSignal(DefaultFontScale),
+		BotHomeName:       ui.NewSignal(""),
+		BotHomeSummary:    ui.NewSignal(""),
+		Rows:              ui.NewSignalFunc[[]*MessageRow](nil, nil),
+		Scroll:            ui.NewScrollState(),
+		HasOlderHistory:   ui.NewSignal(false),
+		LoadingOlder:      ui.NewSignal(false),
+		OlderCursor:       ui.NewSignal(""),
+		ExpandedToolRuns:  ui.NewSet[string](),
+		ExpandedTurns:     ui.NewSet[string](),
+		SettledTurns:      ui.NewSet[string](),
+		Draft:             ui.NewTextBuffer(""),
+		Attachments:       ui.NewSignalFunc[[]Attachment](nil, nil),
+		ReplyTarget:       ui.NewSignal[*ReplyTarget](nil),
+		SelectionQuote:    ui.NewSignal[*SelectionQuote](nil),
+		Queue:             ui.NewSignalFunc[[]QueuedMessage](nil, nil),
+		QueuePause:        ui.NewSignal(QueuePauseState{}),
+		QueueRevision:     ui.NewSignal(""),
+		PlanSteps:         ui.NewSignalFunc[[]PlanStep](nil, nil),
+		ThreadGoal:        ui.NewSignal(""),
+		ActivePrompt:      ui.NewSignal[*PromptRequest](nil),
+		ContextUsage:      ui.NewSignal[*ContextUsage](nil),
+		UsageLimit:        ui.NewSignal(UsageLimitNotice{}),
+		RecoveryBanner:    ui.NewSignalFunc(RecoveryBannerState{}, nil),
+		Workers:           ui.NewSignalFunc[[]WorkerEntry](nil, nil),
+		ActiveSubagentID:  ui.NewSignal(""),
+		ActivityLine:      ui.NewSignal(""),
+		Busy:              ui.NewSignal(false),
+		QueueFollowUps:    ui.NewSignal(true),
+		Models:            ui.NewSignalFunc[[]ModelChoice](nil, nil),
+		ModelsAgent:       ui.NewSignal(""),
+		ModelsLoading:     ui.NewSignal(false),
+		ModelsError:       ui.NewSignal(""),
+		ModelPickerOpen:   ui.NewSignal(false),
+		PermPickerOpen:    ui.NewSignal(false),
+		SettingsOpen:      ui.NewSignal(false),
+		Notice:            ui.NewSignal(""),
+		Outline:           ui.NewSignalFunc[[]OutlineEntry](nil, nil),
+		ActiveOutlineID:   ui.NewSignal(""),
+		Lightbox:          ui.NewSignal[*LightboxImage](nil),
+		LightboxZoom:      ui.NewSignal[float32](1.0),
+		Gallery:           ui.NewSignalFunc[[]LightboxImage](nil, nil),
+		LightboxIndex:     ui.NewSignal(-1),
+		UnreadAnchorRowID: ui.NewSignal(""),
+		LandedRowID:       ui.NewSignal(""),
+		History:           NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
+		Picker:            NewPickerState(),
+		Find:              NewFindState(),
+		rowByID:           make(map[string]*MessageRow),
 	}
 }
 
@@ -1067,6 +1085,24 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			existing.HasReceipt = row.HasReceipt
 			existing.Receipt = row.Receipt
 			existing.TurnSummary = row.TurnSummary
+			if len(row.Attachments) > 0 {
+				existing.Attachments = slices.Clone(row.Attachments)
+			}
+			if row.Reply != nil {
+				existing.Reply = row.Reply
+			}
+			if row.NoticeKind != "" {
+				existing.NoticeKind = row.NoticeKind
+			}
+			if row.NoticeDetail != "" {
+				existing.NoticeDetail = row.NoticeDetail
+			}
+			if row.NoticeMeta != "" {
+				existing.NoticeMeta = row.NoticeMeta
+			}
+			if row.OnNoticeClick != nil {
+				existing.OnNoticeClick = row.OnNoticeClick
+			}
 			s.mu.Unlock()
 			existing.textMu.Lock()
 			existing.Text.Set(row.Text.Peek())
@@ -1212,6 +1248,16 @@ func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll 
 			s.ActiveOutlineID.Set("")
 		}
 	}
+	if s.UnreadAnchorRowID != nil {
+		if id := s.UnreadAnchorRowID.Peek(); id != "" && (clearAll || removedIDs[id]) {
+			s.UnreadAnchorRowID.Set("")
+		}
+	}
+	if s.LandedRowID != nil {
+		if id := s.LandedRowID.Peek(); id != "" && (clearAll || removedIDs[id]) {
+			s.LandedRowID.Set("")
+		}
+	}
 }
 
 func pruneFindResult(find *FindState, removedIDs map[string]bool, clearAll bool) {
@@ -1355,14 +1401,88 @@ func (s *SessionState) OpenLightbox(img *LightboxImage) {
 		return
 	}
 	s.LightboxZoom.Set(1.0)
+	if s.Gallery != nil {
+		s.Gallery.Set([]LightboxImage{*img})
+	}
+	if s.LightboxIndex != nil {
+		s.LightboxIndex.Set(0)
+	}
 	s.Lightbox.Set(img)
+}
+
+// OpenLightboxGallery opens the lightbox across images starting at index.
+func (s *SessionState) OpenLightboxGallery(images []LightboxImage, index int) {
+	if s == nil || len(images) == 0 {
+		return
+	}
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(images) {
+		index = len(images) - 1
+	}
+	cloned := slices.Clone(images)
+	if s.Gallery != nil {
+		s.Gallery.Set(cloned)
+	}
+	if s.LightboxIndex != nil {
+		s.LightboxIndex.Set(index)
+	}
+	s.LightboxZoom.Set(1.0)
+	chosen := cloned[index]
+	s.Lightbox.Set(&chosen)
+}
+
+// StepLightboxGallery moves the active gallery image by delta, returning true if changed.
+func (s *SessionState) StepLightboxGallery(delta int) bool {
+	if s == nil || s.Gallery == nil || s.LightboxIndex == nil {
+		return false
+	}
+	items := s.Gallery.Peek()
+	if len(items) == 0 {
+		return false
+	}
+	next := s.LightboxIndex.Peek() + delta
+	if next < 0 || next >= len(items) {
+		return false
+	}
+	s.LightboxIndex.Set(next)
+	s.LightboxZoom.Set(1.0)
+	chosen := items[next]
+	s.Lightbox.Set(&chosen)
+	return true
 }
 
 func (s *SessionState) CloseLightbox() {
 	if s == nil {
 		return
 	}
+	if s.Gallery != nil {
+		s.Gallery.Set(nil)
+	}
+	if s.LightboxIndex != nil {
+		s.LightboxIndex.Set(-1)
+	}
 	s.Lightbox.Set(nil)
+}
+
+// ResetFontScale resets FontScale back to DefaultFontScale and returns it.
+func (s *SessionState) ResetFontScale() int {
+	if s == nil || s.FontScale == nil {
+		return DefaultFontScale
+	}
+	s.FontScale.Set(DefaultFontScale)
+	return DefaultFontScale
+}
+
+// StepFontScale adjusts FontScale by delta clamped to [MinFontScale, MaxFontScale].
+func (s *SessionState) StepFontScale(delta int) int {
+	if s == nil || s.FontScale == nil {
+		return ClampFontScale(DefaultFontScale + delta)
+	}
+	next := ClampFontScale(s.FontScale.Peek() + delta)
+	s.FontScale.Set(next)
+	return next
 }
 
 // ZoomLightbox adjusts the active lightbox zoom by delta clamped into bounds.

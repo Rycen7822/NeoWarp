@@ -381,6 +381,9 @@ func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool
 		if row.TurnID != "" && state.SettledTurns.PeekHas(row.TurnID) {
 			state.ExpandedTurns.Add(row.TurnID)
 		}
+		if state.LandedRowID != nil {
+			state.LandedRowID.Set(m.MessageID)
+		}
 		return state.RevealRow(m.MessageID)
 	}
 	if actions != nil {
@@ -394,20 +397,24 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 	if state == nil || state.Find == nil {
 		return
 	}
-	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
+	ct := resolveChatTokens(t, state.FontScale.Peek())
 
 	ui.Show(state.Find.Open, func() {
 		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(
-			headerBarAttrs(
-				t,
-				kit.Color(p.Surface1),
-				kit.Color(p.Outline),
-				s.NoShrink(true),
-				s.Gap(6),
-				s.Padding(6, pad*2),
-			)...,
+			s.Position(s.Absolute),
+			s.Top(32),
+			s.Right(16),
+			s.ZIndex(15),
+			s.Width(340),
+			s.MaxWidth(s.Percent(92)),
+			s.Align(s.Center),
+			s.Background(ct.PopoverBG),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineDefault),
+			s.Radius(ChatRadiusLG),
+			ct.popoverShadowAttr(),
+			s.Padding(4, 8),
+			s.Gap(4),
 		)
 		bar.OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
@@ -425,93 +432,123 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 			return false
 		})
 		bar.Children(func() {
-			ui.Row().Style(
-				chatSurfaceAttrs(
-					t,
-					kit.Color(p.Raw.Background),
-					kit.Color(p.Outline),
-					kit.RadiusMD,
-					s.Grow(1),
-					s.MinWidth(140),
-					s.Height(32),
-					s.Align(s.Center),
-					s.Gap(6),
-					s.Padding(0, 8),
-					s.FocusWithin(s.BorderColor(kit.AccentFill(p))),
-				)...,
-			).Children(func() {
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Search, 15)
-				})
-				in := ui.TextInput(state.Find.Query).Placeholder("Find in full chat history...")
-				in.Label("Find in chat").FocusRing(false).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.Grow(1),
-					s.MinWidth(0),
-					s.Background(s.Transparent),
-					s.BorderWidth(0),
-					s.Padding(0),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				in.OnChange(func() {
-					StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
-				})
-				in.OnTextKey(func(k ui.TextKey) bool {
-					switch k.Key {
-					case ui.KeyEscape:
-						if k.Mods == 0 {
-							state.CloseFind()
-							return true
-						}
-					case ui.KeyEnter:
-						if k.Mods == 0 || k.Mods == ui.Shift {
-							delta := 1
-							if k.Mods&ui.Shift != 0 {
-								delta = -1
-							}
-							StepFindMatch(state, actions, delta)
-							return true
-						}
-					}
-					return false
-				})
-				in.Focus()
+			in := ui.TextInput(state.Find.Query).Placeholder("Find in chat")
+			in.Label("Find in chat").FocusRing(false).Style(
+				s.Dynamic(func() s.Attr {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					return rct.sansStyle(rct.UISize, s.Regular)
+				}),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Height(24),
+				s.Background(s.Transparent),
+				s.BorderWidth(0),
+				s.Padding(0, 2),
+				s.TextColor(ct.StrongInk),
+			)
+			in.OnChange(func() {
+				StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
 			})
+			in.OnTextKey(func(k ui.TextKey) bool {
+				switch k.Key {
+				case ui.KeyEscape:
+					if k.Mods == 0 {
+						state.CloseFind()
+						return true
+					}
+				case ui.KeyEnter:
+					if k.Mods == 0 || k.Mods == ui.Shift {
+						delta := 1
+						if k.Mods&ui.Shift != 0 {
+							delta = -1
+						}
+						StepFindMatch(state, actions, delta)
+						return true
+					}
+				}
+				return false
+			})
+			in.Focus()
 
-			kit.TabularText(func() string {
+			ui.Text(func() string {
 				res := state.Find.Result.Get()
 				if strings.TrimSpace(res.Query) == "" {
-					return "0 / 0"
+					return ""
 				}
 				if res.Total == 0 {
-					return "No matches"
+					return "No results"
 				}
-				return fmt.Sprintf("%d / %d", res.ActiveIndex+1, res.Total)
-			}, kit.MonoMicroAttrs(t, "0 / 0"), s.TextColor(kit.Color(p.TextSub)), s.MinWidth(60), s.TextAlign(s.End))
+				return fmt.Sprintf("%d/%d", res.ActiveIndex+1, res.Total)
+			}).Style(
+				s.Dynamic(func() s.Attr {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					return rct.tabularSansStyle(rct.UISize, s.Regular)
+				}),
+				s.TextColor(ct.MutedInk),
+				s.NoWrap(true),
+				s.NoShrink(true),
+				s.Padding(0, 2),
+			)
 
-			kit.IconButton(kit.IconButtonProps{
-				Tokens:   t,
-				Label:    "Previous match",
-				Tooltip:  "Previous match (Shift+Enter)",
-				Size:     kit.IconButtonStandard,
-				Icon:     icons.ChevronUp,
-				IconSize: kit.IconSizeControl,
-				OnClick:  func() { StepFindMatch(state, actions, -1) },
-			})
-			kit.IconButton(kit.IconButtonProps{
-				Tokens:   t,
-				Label:    "Next match",
-				Tooltip:  "Next match (Enter)",
-				Size:     kit.IconButtonStandard,
-				Icon:     icons.ChevronDown,
-				IconSize: kit.IconSizeControl,
-				OnClick:  func() { StepFindMatch(state, actions, 1) },
-			})
-			kit.CloseButton(t, "Close find bar", kit.IconButtonStandard, func() {
+			findBarDivider(ct)
+			renderFindStepButton(ct, state, actions, icons.ChevronUp, "Previous match", "Previous match (Shift+Enter)", -1)
+			renderFindStepButton(ct, state, actions, icons.ChevronDown, "Next match", "Next match (Enter)", 1)
+			findBarDivider(ct)
+			chatGhostIconButton(ct, icons.Close, "Close find bar", "Close find bar (Esc)", func() {
 				state.CloseFind()
 			})
 		})
+	})
+}
+
+func findBarDivider(ct chatTokens) {
+	ui.Box().Style(
+		s.Width(1),
+		s.Height(16),
+		s.Background(ct.HairlineSubtle),
+		s.NoShrink(true),
+	)
+}
+
+func renderFindStepButton(
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+	iconName, label, tooltip string,
+	delta int,
+) {
+	disabled := func() bool {
+		return state.Find.Result.Get().Total == 0
+	}
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).
+		Focusable().KeepFocus().AccessDisabled(disabled).
+		Style(
+			s.Size(24),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+			s.Radius(ChatRadiusSM),
+			s.Background(s.Transparent),
+			ct.focusRingAttr(),
+			s.Dynamic(func() s.Attr {
+				if disabled() {
+					return s.Of(s.TextColor(ct.HintInk), s.Opacity(0.45))
+				}
+				return s.Of(
+					s.TextColor(ct.MutedInk),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+				)
+			}),
+		)
+	btn.OnClick(func() {
+		if state.Find.Result.Peek().Total == 0 {
+			return
+		}
+		StepFindMatch(state, actions, delta)
+	})
+	btn.Children(func() {
+		icons.Render(iconName, 14)
 	})
 }
 

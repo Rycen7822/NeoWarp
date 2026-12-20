@@ -1148,8 +1148,11 @@ func TestShellNativeChatTabsSplitAndTerminalCover(t *testing.T) {
 	if !sh.HasTerminalChatCover(paneID) || !sh.Workspace().HasPaneCover(paneID) {
 		t.Fatalf("expected Path B TerminalChatOverlay active on pane %q", paneID)
 	}
-	if !tt.HasText("Live PTY Cover") || !tt.HasText("Show terminal") {
-		t.Fatal("expected TerminalChatOverlay banner rendered over terminal pane")
+	if _, ok := tt.Find("Terminal chat overlay"); !ok {
+		t.Fatal("expected TerminalChatOverlay rendered over terminal pane")
+	}
+	if _, ok := tt.Find("Continue in terminal"); !ok {
+		t.Fatal("expected unified chromeless header Continue in terminal button in TerminalChatOverlay")
 	}
 
 	if !sh.handleTerminalKey(ui.Cmd|ui.Shift, ui.KeyJ) {

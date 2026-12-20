@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,8 +16,14 @@ const (
 	UserMessageMaxUnfoldedLines = 8
 	// UserMessageFoldedHeightPX matches Orca's 176px (max-h-44) folded height.
 	UserMessageFoldedHeightPX float32 = 176
-	// InlineDiffMaxHeightPX caps embedded editor.DiffView cards at 360px.
-	InlineDiffMaxHeightPX float32 = 360
+	// InlineDiffMaxHeightPX caps embedded editor.DiffView cards at 288px.
+	InlineDiffMaxHeightPX float32 = 288
+	// ToolOutputMaxPreviewRunes caps collapsed tool output before "Show full output".
+	ToolOutputMaxPreviewRunes = 4000
+	// ToolOutputMaxHeightPX caps scrollable tool output drawers at 256px.
+	ToolOutputMaxHeightPX float32 = 256
+	// ReasoningMaxHeightPX caps scrollable reasoning markdown drawers at 320px.
+	ReasoningMaxHeightPX float32 = 320
 )
 
 // ShouldFoldUserMessage reports whether a user message exceeds 600 characters
@@ -47,10 +54,95 @@ func IsToolBlockFoldable(b ToolBlock) bool {
 	if strings.TrimSpace(b.ViewedImage) != "" {
 		return false
 	}
-	if b.Kind == "thinking" && b.Status == ToolStatusRunning {
+	if isReasoningBlock(b) && b.Status == ToolStatusRunning {
 		return false
 	}
 	return true
+}
+
+func isReasoningBlock(b ToolBlock) bool {
+	kind := strings.ToLower(strings.TrimSpace(b.Kind))
+	name := strings.ToLower(strings.TrimSpace(b.Name))
+	return kind == "thinking" || kind == "reasoning" || name == "thinking" || name == "reasoning"
+}
+
+func isSubagentBlock(b ToolBlock) bool {
+	if b.IsSubagent {
+		return true
+	}
+	kind := strings.ToLower(strings.TrimSpace(b.Kind))
+	return kind == "subagent" || kind == "agent"
+}
+
+func toolBlockIcon(b ToolBlock) string {
+	if b.Status == ToolStatusFailed {
+		return icons.AlertTriangle
+	}
+	if isSubagentBlock(b) {
+		return icons.Agent
+	}
+	if isReasoningBlock(b) {
+		return icons.Brain
+	}
+	if strings.TrimSpace(b.ViewedImage) != "" {
+		return icons.Image
+	}
+	lower := strings.ToLower(strings.TrimSpace(b.Name + " " + b.Kind))
+	switch {
+	case strings.Contains(lower, "image") || strings.Contains(lower, "screenshot"):
+		return icons.Image
+	case strings.Contains(lower, "bash") || strings.Contains(lower, "shell") ||
+		strings.Contains(lower, "exec") || strings.Contains(lower, "cmd") ||
+		strings.Contains(lower, "terminal"):
+		return icons.Terminal
+	case strings.Contains(lower, "edit") || strings.Contains(lower, "write") ||
+		strings.Contains(lower, "patch") || strings.Contains(lower, "apply") ||
+		strings.Contains(lower, "create") || strings.Contains(lower, "delete"):
+		return icons.FileEdit
+	case strings.Contains(lower, "read") || strings.Contains(lower, "view") ||
+		strings.Contains(lower, "cat") || strings.Contains(lower, "open"):
+		return icons.Eye
+	case strings.Contains(lower, "search") || strings.Contains(lower, "grep") ||
+		strings.Contains(lower, "find") || strings.Contains(lower, "glob") ||
+		strings.Contains(lower, "list"):
+		return icons.Search
+	case strings.Contains(lower, "web") || strings.Contains(lower, "fetch") ||
+		strings.Contains(lower, "http") || strings.Contains(lower, "url") ||
+		strings.Contains(lower, "browse"):
+		return icons.Globe
+	case strings.Contains(lower, "todo") || strings.Contains(lower, "task") ||
+		strings.Contains(lower, "plan") || strings.Contains(lower, "check"):
+		return icons.CheckCircle
+	case strings.Contains(lower, "diff") || strings.Contains(lower, "git"):
+		return icons.GitDiff
+	case strings.Contains(lower, "run"):
+		return icons.Terminal
+	default:
+		return icons.Wrench
+	}
+}
+
+func toolRunStats(blocks []ToolBlock) (failed, interrupted int, live bool, primaryIcon string) {
+	counts := make(map[string]int, len(blocks))
+	bestIcon := icons.Wrench
+	bestCount := 0
+	for _, b := range blocks {
+		switch b.Status {
+		case ToolStatusRunning:
+			live = true
+		case ToolStatusFailed:
+			failed++
+		case ToolStatusInterrupted:
+			interrupted++
+		}
+		ic := toolBlockIcon(ToolBlock{Kind: b.Kind, Name: b.Name, ViewedImage: b.ViewedImage})
+		counts[ic]++
+		if counts[ic] > bestCount {
+			bestCount = counts[ic]
+			bestIcon = ic
+		}
+	}
+	return failed, interrupted, live, bestIcon
 }
 
 // GroupToolBlocks applies Layer 1 folding: adjacent runs of >=2 foldable
@@ -121,6 +213,8 @@ func ToolVerb(name string, status ToolStatus) string {
 		return pickVerb(live, "Editing", "Edited")
 	case strings.Contains(lower, "search") || strings.Contains(lower, "grep") || strings.Contains(lower, "find"):
 		return pickVerb(live, "Searching", "Searched")
+	case strings.Contains(lower, "web") || strings.Contains(lower, "fetch") || strings.Contains(lower, "http"):
+		return pickVerb(live, "Fetching", "Fetched")
 	case strings.Contains(lower, "bash") || strings.Contains(lower, "shell") || strings.Contains(lower, "exec") ||
 		strings.Contains(lower, "run") || strings.Contains(lower, "cmd"):
 		return pickVerb(live, "Running", "Ran")
@@ -136,13 +230,13 @@ func SummarizeToolRun(blocks []ToolBlock) string {
 	if len(blocks) == 0 {
 		return ""
 	}
-	var reads, edits, searches, runs, thoughts, other int
+	var reads, edits, searches, runs, thoughts, fetches, other int
 	live := false
 	for _, b := range blocks {
 		if b.Status == ToolStatusRunning {
 			live = true
 		}
-		if b.Kind == "thinking" || strings.EqualFold(b.Name, "thinking") {
+		if isReasoningBlock(b) {
 			thoughts++
 			continue
 		}
@@ -153,6 +247,8 @@ func SummarizeToolRun(blocks []ToolBlock) string {
 			edits++
 		case "Searched":
 			searches++
+		case "Fetched":
+			fetches++
 		case "Ran":
 			runs++
 		default:
@@ -168,6 +264,9 @@ func SummarizeToolRun(blocks []ToolBlock) string {
 	}
 	if searches > 0 {
 		parts = append(parts, fmt.Sprintf("Searched %s", pluralCount(searches, "time", "times")))
+	}
+	if fetches > 0 {
+		parts = append(parts, fmt.Sprintf("Fetched %s", pluralCount(fetches, "page", "pages")))
 	}
 	if edits > 0 {
 		parts = append(parts, fmt.Sprintf("Edited %s", pluralCount(edits, "file", "files")))
@@ -193,6 +292,47 @@ func pluralCount(n int, singular, plural string) string {
 		return "1 " + singular
 	}
 	return fmt.Sprintf("%d %s", n, plural)
+}
+
+func isActivityRow(row *MessageRow) bool {
+	if row == nil {
+		return false
+	}
+	if row.Role == RoleTool || row.Role == RoleReasoning {
+		return true
+	}
+	return row.Role == RoleAssistant && strings.TrimSpace(row.Text.Peek()) == "" && len(row.Tools.Peek()) > 0
+}
+
+func computeRowTopMargin(rows []*MessageRow, row *MessageRow) float32 {
+	if row == nil || len(rows) == 0 {
+		return 0
+	}
+	idx := -1
+	for i, r := range rows {
+		if r != nil && r.ID == row.ID {
+			idx = i
+			break
+		}
+	}
+	if idx <= 0 {
+		return 0
+	}
+	prev := rows[idx-1]
+	if row.NoticeKind != "" {
+		return 10
+	}
+	if row.Role == RoleUser || (prev != nil && prev.Role == RoleUser) {
+		return 14
+	}
+	sameTurn := prev != nil && row.TurnID != "" && prev.TurnID == row.TurnID
+	if sameTurn && isActivityRow(row) && isActivityRow(prev) {
+		return 4
+	}
+	if sameTurn {
+		return 6
+	}
+	return 14
 }
 
 // TurnFoldInfo describes the Layer 2 disclosure anchor for a settled turn.

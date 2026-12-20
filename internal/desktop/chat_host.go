@@ -1,10 +1,16 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +20,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -441,14 +448,36 @@ func (sh *Shell) paneCoverLabel(paneID string) string {
 
 func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.SessionState {
 	if existing := sh.wb.ade.ChatSession(sessID); existing != nil {
+		sh.bindChatSessionCallbacks(existing)
 		return existing
 	}
 	sess := sh.wb.ade.OpenChatSession(sessID, title)
 	sh.applySettingsToChatSession(sess, sh.Settings())
+	sh.bindChatSessionCallbacks(sess)
 	if sh.wb.ade.DaemonConnected() && len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
 		sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
 	}
 	return sess
+}
+
+func (sh *Shell) bindChatSessionCallbacks(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	sess.OnOpenImageFile = func(path string) {
+		if clean := strings.TrimSpace(path); clean != "" {
+			_ = sh.OpenBotFilePreview(clean, true)
+		}
+	}
+	sess.OnCopyImage = func(img chatui.LightboxImage) {
+		sh.copyLightboxImageAsync(sess, img)
+	}
+	sess.OnDownloadImage = func(img chatui.LightboxImage) {
+		sh.downloadLightboxImageAsync(sess, img)
+	}
+	sess.OnForkFromRow = func(rowID string) {
+		sh.forkChatFromRow(sess, rowID)
+	}
 }
 
 func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config.Settings) {
@@ -534,7 +563,12 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 					return
 				}
 			}
+			prevLen := 0
+			if sess != nil {
+				prevLen = len(sess.Rows.Peek())
+			}
 			sh.sendChatPayload(sess, payload)
+			attachMetadataToLatestUserRow(sess, prevLen, payload)
 		},
 		OnStop: func() {
 			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
@@ -798,6 +832,272 @@ func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {
 			sh.chatActionsFor(sess, "").AttachFiles(paths)
 		})
 	}()
+}
+
+func attachMetadataToLatestUserRow(sess *chatui.SessionState, prevLen int, payload chatui.SendPayload) {
+	if sess == nil || (len(payload.Attachments) == 0 && payload.Reply == nil) {
+		return
+	}
+	rows := sess.Rows.Peek()
+	if len(rows) <= prevLen {
+		return
+	}
+	last := rows[len(rows)-1]
+	if last == nil || last.Role != chatui.RoleUser {
+		return
+	}
+	if len(payload.Attachments) > 0 {
+		last.Attachments = slices.Clone(payload.Attachments)
+	}
+	if payload.Reply != nil {
+		copied := *payload.Reply
+		last.Reply = &copied
+	}
+}
+
+func (sh *Shell) defaultImageDownloadDir() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		dl := filepath.Join(home, "Downloads")
+		if info, statErr := os.Stat(dl); statErr == nil && info.IsDir() {
+			return dl
+		}
+		return home
+	}
+	return sh.effectiveChatWorkspaceDir()
+}
+
+func uniqueDownloadPath(dir, name string) string {
+	cleanName := strings.TrimSpace(filepath.Base(name))
+	if cleanName == "" || cleanName == "." || cleanName == string(filepath.Separator) {
+		cleanName = "image.png"
+	}
+	candidate := filepath.Join(dir, cleanName)
+	if _, err := os.Stat(candidate); os.IsNotExist(err) {
+		return candidate
+	}
+	ext := filepath.Ext(cleanName)
+	stem := strings.TrimSuffix(cleanName, ext)
+	for i := 2; i < 1000; i++ {
+		next := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+		if _, err := os.Stat(next); os.IsNotExist(err) {
+			return next
+		}
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().Unix(), ext))
+}
+
+func (sh *Shell) downloadLightboxImageAsync(sess *chatui.SessionState, img chatui.LightboxImage) {
+	if sess == nil {
+		return
+	}
+	srcPath := strings.TrimSpace(img.Path)
+	if srcPath == "" {
+		sh.postChatUI(sess, func() {
+			sess.Notice.Set("Image file is not available on disk")
+		})
+		return
+	}
+	win := sh.win
+	defaultDir := sh.defaultImageDownloadDir()
+	defaultName := strings.TrimSpace(img.Title)
+	if defaultName == "" {
+		defaultName = filepath.Base(srcPath)
+	}
+	if defaultName == "" || defaultName == "." {
+		defaultName = "image.png"
+	}
+	go func() {
+		raw, err := os.ReadFile(srcPath)
+		if err != nil {
+			sh.postChatUI(sess, func() {
+				sess.Notice.Set("Could not read image: " + err.Error())
+			})
+			return
+		}
+		dst := ""
+		if win != nil {
+			chosen, dlgErr := mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Parent:      win,
+				Title:       "Save image",
+				DefaultPath: filepath.Join(defaultDir, defaultName),
+			})
+			if dlgErr != nil {
+				sh.postChatUI(sess, func() {
+					sess.Notice.Set("Save image failed: " + dlgErr.Error())
+				})
+				return
+			}
+			if strings.TrimSpace(chosen) == "" {
+				return
+			}
+			dst = chosen
+		} else {
+			dst = uniqueDownloadPath(defaultDir, defaultName)
+		}
+		if err := os.WriteFile(dst, raw, 0o644); err != nil {
+			sh.postChatUI(sess, func() {
+				sess.Notice.Set("Save image failed: " + err.Error())
+			})
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.Notice.Set("Saved image to " + filepath.Base(dst))
+		})
+	}()
+}
+
+func encodeBytesAsPNG(raw []byte) ([]byte, error) {
+	pngSig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if bytes.HasPrefix(raw, pngSig) {
+		return raw, nil
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, decoded); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (sh *Shell) copyLightboxImageAsync(sess *chatui.SessionState, img chatui.LightboxImage) {
+	if sess == nil {
+		return
+	}
+	srcPath := strings.TrimSpace(img.Path)
+	if srcPath == "" {
+		sh.postChatUI(sess, func() {
+			sess.Notice.Set("Image file is not available to copy")
+		})
+		return
+	}
+	go func() {
+		raw, err := os.ReadFile(srcPath)
+		if err != nil {
+			sh.postChatUI(sess, func() {
+				sess.Notice.Set("Could not copy image: " + err.Error())
+			})
+			return
+		}
+		pngBytes, encErr := encodeBytesAsPNG(raw)
+		sh.postChatUI(sess, func() {
+			ctx := sh.uiCtx.Live()
+			if ctx == nil {
+				return
+			}
+			if encErr == nil && len(pngBytes) > 0 {
+				item := transfer.NewItem(
+					transfer.Bytes(transfer.PNG, pngBytes),
+					transfer.Bytes(transfer.Text, []byte(srcPath)),
+				)
+				ctx.Clipboard().SetData(transfer.New(item))
+				return
+			}
+			ctx.Clipboard().SetText(srcPath)
+		})
+	}()
+}
+
+func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
+	if src == nil || strings.TrimSpace(rowID) == "" {
+		return
+	}
+	srcTitle := strings.TrimSpace(src.Title.Peek())
+	if srcTitle == "" {
+		srcTitle = sh.tr.T(i18n.KeyChatTitle)
+	}
+	forkTitle := srcTitle
+	if !strings.HasSuffix(forkTitle, " (Fork)") {
+		forkTitle += " (Fork)"
+	}
+	var srcTabID string
+	if sh.chatTabs != nil {
+		for _, entry := range sh.chatTabs.Peek() {
+			if entry.SessionID == src.SessionID {
+				srcTabID = entry.ID
+				break
+			}
+		}
+	}
+
+	newTabID := sh.OpenChatTab(forkTitle)
+	if newTabID == "" {
+		return
+	}
+	dst := sh.ChatSessionForTab(newTabID)
+	if dst == nil {
+		return
+	}
+	if binding, ok := sh.chatSessionBinding(src.SessionID); ok {
+		sh.setChatSessionBinding(dst.SessionID, binding)
+		if sh.chatTabs != nil {
+			entries := slices.Clone(sh.chatTabs.Peek())
+			for i := range entries {
+				if entries[i].ID == newTabID {
+					entries[i].ProjectID = binding.ProjectID
+					entries[i].WorkspaceID = binding.WorkspaceID
+					entries[i].EnvID = binding.EnvID
+					entries[i].WorkspaceDir = binding.WorkspaceDir
+					break
+				}
+			}
+			sh.chatTabs.Set(entries)
+		}
+	}
+	dst.AgentID.Set(src.AgentID.Peek())
+	dst.AgentLabel.Set(src.AgentLabel.Peek())
+	dst.ModelID.Set(src.ModelID.Peek())
+	dst.ModelLabel.Set(src.ModelLabel.Peek())
+	dst.Effort.Set(src.Effort.Peek())
+	dst.FastMode.Set(src.FastMode.Peek())
+	dst.PermissionMode.Set(src.PermissionMode.Peek())
+	dst.PlanMode.Set(src.PlanMode.Peek())
+
+	for _, row := range src.Rows.Peek() {
+		if row == nil {
+			continue
+		}
+		cloned := chatui.NewMessageRow(row.ID, row.TurnID, row.Role, row.Text.Peek(), false)
+		cloned.AgentLabel = row.AgentLabel
+		cloned.CreatedAt = row.CreatedAt
+		cloned.OutlivesTurn = row.OutlivesTurn
+		cloned.ExplainsTurn = row.ExplainsTurn
+		cloned.ReportsFailure = row.ReportsFailure
+		cloned.EndsAnswer = row.EndsAnswer
+		cloned.HasReceipt = row.HasReceipt
+		cloned.Receipt = row.Receipt
+		cloned.TurnSummary = row.TurnSummary
+		if len(row.Attachments) > 0 {
+			cloned.Attachments = slices.Clone(row.Attachments)
+		}
+		if row.Reply != nil {
+			rc := *row.Reply
+			cloned.Reply = &rc
+		}
+		cloned.NoticeKind = row.NoticeKind
+		cloned.NoticeDetail = row.NoticeDetail
+		cloned.NoticeMeta = row.NoticeMeta
+		cloned.SetTools(row.Tools.Peek())
+		cloned.Metadata.Set(row.Metadata.Peek())
+		if row.OpenUISource != nil {
+			cloned.OpenUISource.Set(row.OpenUISource.Peek())
+		}
+		dst.AppendRow(cloned)
+		if row.ID == rowID {
+			break
+		}
+	}
+
+	notice := chatui.NewMessageRow("", "", chatui.RoleSystem, "Forked from "+srcTitle, false)
+	notice.NoticeKind = "forked"
+	if srcTabID != "" {
+		notice.OnNoticeClick = func() {
+			sh.ActivateChatTab(srcTabID)
+		}
+	}
+	dst.AppendRow(notice)
 }
 
 func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {

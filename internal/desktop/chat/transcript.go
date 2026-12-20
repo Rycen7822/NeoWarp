@@ -1,13 +1,21 @@
 package chat
 
 import (
+	"math"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+)
+
+const (
+	landedRingDuration   = 1200 * time.Millisecond
+	emptyLoadingDelay    = 250 * time.Millisecond
+	emptyIconMinHeightPX = 192
 )
 
 type TranscriptProps struct {
@@ -23,16 +31,17 @@ type TranscriptProps struct {
 // history prefetching, and the floating Jump to latest button.
 func RenderTranscript(props TranscriptProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
-	p := t.Palette
-	r := t.Ruler
 	state := props.State
 	if state == nil {
 		state = NewSessionState("default", "Chat")
 	}
+	ct := resolveChatTokens(t, state.FontScale.Peek())
 	mdOpts := props.MarkdownOpts
 	if mdOpts == nil {
 		mdOpts, _ = BuildChatMarkdownOptions(t, state.FontScale.Peek(), props.Actions, nil)
 	}
+
+	bindLandingRingClear(state)
 
 	foldMemo := ui.NewMemoFunc(func() TurnFoldResult {
 		rows := state.Rows.Get()
@@ -69,54 +78,113 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 		s.Align(s.Center),
 		s.Overflow(s.Clip),
 	)
+	viewportSize := viewport.Size()
 
 	viewport.Children(func() {
+		rowGutterAttr := s.Dynamic(func() s.Attr {
+			w := viewportSize.Get().Width
+			leftPad := float32(16)
+			rightPad := float32(16)
+			if w > 0 && w < 480 {
+				leftPad = 12
+			}
+			if shouldShowMessageRail(state, w) {
+				maxW := ContentWidthPX(state.ContentWidth.Get())
+				if maxW <= 0 || w <= 0 || (w-maxW)/2 < 42 {
+					rightPad = 42
+				}
+			}
+			return s.Padding(0, rightPad, 0, leftPad)
+		})
+
 		col := ui.Column().Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.MinHeight(0),
-			s.Padding(0, float32(r.PanelRadius)*2),
-			contentWidthMaxAttr(state),
 		)
 
 		col.Children(func() {
-			sentinelVisible := ui.NewSignal(false)
 			nearTopSig := ui.NewSignal(false)
-			ui.Show(func() bool {
-				return state.HasOlderHistory.Get() && (state.LoadingOlder.Get() || nearTopSig.Get())
-			}, func() {
-				sentinel := ui.Row().Role(ui.RoleStatus).Label("Older history sentinel").Style(
-					s.Width(s.Fill),
-					s.Justify(s.Center),
-					s.Padding(6, 0),
-				)
-				inView := sentinel.InView(ui.InViewOptions{Amount: 0})
-				ui.Watch(inView.Get, func(v, _ bool) {
-					sentinelVisible.Set(v)
-				})
-				ui.OnCleanup(func() {
-					sentinelVisible.Set(false)
-				})
-				sentinel.Children(func() {
-					ui.Text(func() string {
-						if state.LoadingOlder.Get() {
-							return "Loading earlier messages..."
-						}
-						return "Load earlier messages"
-					}).Style(chatMonoMicroAttrs(t, "Load earlier messages"), s.TextColor(kit.Color(p.TextSub)))
-				})
+			showLoading := ui.NewSignal(false)
+			manualFallback := ui.NewSignal(false)
+			loadError := ui.NewSignal("")
+			var manualTrigger func()
+
+			renderTopLoaderOverlay(t, state, showLoading, nearTopSig, manualFallback, loadError, func() {
+				if manualTrigger != nil {
+					manualTrigger()
+				}
 			})
 
 			ui.Show(func() bool {
 				return len(visibleRows.Get()) == 0
 			}, func() {
-				renderChatEmptyState(t, state, props.Actions)
+				renderChatEmptyState(t, state, props.Actions, viewportSize)
 			})
 
 			list := ui.List(visibleRows, func(row *MessageRow) string {
 				return row.ID
-			}, func(row *MessageRow, _ ui.ListRow) {
-				renderMessageRow(t, state, mdOpts, props.Actions, foldMemo, row, props.OnRowMounted)
+			}, func(row *MessageRow, listRow ui.ListRow) {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					rowGutterAttr,
+				).Children(func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						contentWidthMaxAttr(state),
+					).Children(func() {
+						ui.Show(func() bool { return listRow.Index() == 0 }, func() {
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									topH := float32(40)
+									if strings.TrimSpace(state.BotHomeName.Get()) != "" && viewportSize.Get().Width > 264 {
+										topH = 48
+									}
+									return s.Height(topH)
+								}),
+							)
+						})
+
+						ui.Show(func() bool {
+							return state.UnreadAnchorRowID != nil && state.UnreadAnchorRowID.Get() == row.ID
+						}, func() {
+							renderUnreadMarker(t, state)
+						})
+
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Radius(ChatRadiusMD),
+							s.Dynamic(func() s.Attr {
+								if state.LandedRowID != nil && state.LandedRowID.Get() == row.ID {
+									return s.Shadow(s.BoxShadow{Spread: 2, Color: ct.FocusRing})
+								}
+								return s.Of()
+							}),
+						).Children(func() {
+							renderMessageRow(t, state, mdOpts, props.Actions, foldMemo, row, props.OnRowMounted)
+						})
+
+						ui.Show(func() bool {
+							return listRow.Index() == len(visibleRows.Get())-1
+						}, func() {
+							renderInStreamActivityLine(t, state)
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									bottomH := float32(32)
+									if len(state.Workers.Get()) > 0 {
+										bottomH = 68
+									}
+									return s.Height(bottomH)
+								}),
+							)
+						})
+					})
+				})
 			}).
 				FollowEnd().
 				FollowAnimation(ui.Smooth).
@@ -128,8 +196,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					s.Width(s.Fill),
 					s.Grow(1),
 					s.MinHeight(0),
-					s.Justify(s.End),
-					s.Gap(8),
+					s.Gap(0),
 				)
 			list.TrackScroll(state.Scroll)
 			state.listRef.Store(list)
@@ -138,23 +205,24 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				state.listRef.CompareAndSwap(list, nil)
 			})
 
-			bindTopLoaderEffect(state, loader, list, sentinelVisible, nearTopSig)
+			manualTrigger = bindTopLoaderEffect(state, loader, list, nil, topLoaderSignals{
+				nearTop:        nearTopSig,
+				showLoading:    showLoading,
+				manualFallback: manualFallback,
+				loadError:      loadError,
+			})
 
-			ui.Show(func() bool { return state.ActivityLine.Get() != "" }, func() {
-				ui.Row().Role(ui.RoleStatus).Label("Turn activity").Style(
+			ui.Show(func() bool {
+				return len(visibleRows.Get()) == 0 && state.ActivityLine.Get() != ""
+			}, func() {
+				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Align(s.Center),
-					s.Gap(6),
-					s.Padding(4, 2),
-					s.NoShrink(true),
+					rowGutterAttr,
 				).Children(func() {
-					ui.Text(state.ActivityLine.Get).Style(
-						s.Dynamic(func() s.Attr {
-							return chatMonoMicroAttrs(t, state.ActivityLine.Get())
-						}),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.SingleLine(true),
-					)
+					ui.Column().Style(s.Width(s.Fill), contentWidthMaxAttr(state)).Children(func() {
+						renderInStreamActivityLine(t, state)
+					})
 				})
 			})
 
@@ -162,37 +230,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				return ShouldShowJumpToLatest(list.AtEnd(), state.Scroll.Y(), state.Scroll.MaxY())
 			})
 			ui.Show(showJump, func() {
-				jumpBG := kit.Color(p.Surface2)
-				if p.Raw.IsLight {
-					jumpBG = kit.ElevatedSurface(p)
-				}
-				jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Focusable().Style(
-					chatSurfaceAttrs(
-						t,
-						jumpBG,
-						kit.PopoverBorder(p),
-						kit.RadiusMD,
-						s.Position(s.Absolute),
-						s.Bottom(12),
-						s.Right(16),
-						s.ZIndex(5),
-						s.MinHeight(32),
-						s.Align(s.Center),
-						s.Gap(6),
-						s.Padding(6, 12),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.Surface3))),
-						kit.PopoverShadow(p),
-						kit.FocusRing(t),
-					)...,
-				)
-				jumpBtn.OnClick(func() { list.ScrollToEnd() })
-				jumpBtn.Children(func() {
-					compactText(t, "Jump to latest", kit.Color(p.TextMain), s.FontWeight(s.Medium), s.NoWrap(true))
-					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.ChevronDown, kit.IconSizeMicro)
-					})
-				})
+				renderJumpToLatestButton(ct, state, list)
 			})
 		})
 	})
@@ -200,25 +238,301 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 	return viewport
 }
 
-func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions) {
-	p := t.Palette
+func bindLandingRingClear(state *SessionState) {
+	if state == nil || state.LandedRowID == nil {
+		return
+	}
+	ctx := ui.Current()
+	var cancel func()
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+	}
+	ui.OnCleanup(stop)
+	ui.Watch(state.LandedRowID.Get, func(id, _ string) {
+		stop()
+		if id == "" || ctx == nil {
+			return
+		}
+		target := id
+		cancel = ctx.After(landedRingDuration, func() {
+			cancel = nil
+			if state.LandedRowID.Peek() == target {
+				state.LandedRowID.Set("")
+			}
+		})
+	})
+}
+
+func renderTopLoaderOverlay(
+	t kit.Tokens,
+	state *SessionState,
+	showLoading *ui.Signal[bool],
+	nearTopSig *ui.Signal[bool],
+	manualFallback *ui.Signal[bool],
+	loadError *ui.Signal[string],
+	onManualLoad func(),
+) {
+	ct := resolveChatTokens(t, state.FontScale.Peek())
+	visible := ui.NewMemo(func() bool {
+		if !state.HasOlderHistory.Get() {
+			return false
+		}
+		if showLoading.Get() {
+			return true
+		}
+		if !nearTopSig.Get() {
+			return false
+		}
+		return loadError.Get() != "" || manualFallback.Get() || !state.LoadingOlder.Get()
+	})
+
+	ui.Show(visible, func() {
+		ui.Row().Role(ui.RoleStatus).Label("Older history sentinel").PassThrough(true).Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Left(0),
+			s.Right(0),
+			s.Height(40),
+			s.ZIndex(4),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Gap(8),
+		).Children(func() {
+			ui.Dynamic(func() {
+				rct := resolveChatTokens(t, state.FontScale.Get())
+				if showLoading.Get() {
+					renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
+					ui.Text("Loading earlier messages\u2026").Style(
+						rct.sansStyle(rct.CaptionSize, s.Regular),
+						s.TextColor(ct.MutedInk),
+					)
+					return
+				}
+				if errMsg := loadError.Get(); errMsg != "" {
+					ui.Text(errMsg).Style(
+						rct.sansStyle(rct.CaptionSize, s.Regular),
+						s.TextColor(ct.ErrorInk),
+					)
+					retryBtn := ui.Row().Role(ui.RoleButton).Label("Retry loading earlier messages").
+						Focusable().KeepFocus().Style(
+						s.Height(24),
+						s.Padding(0, 10),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(ChatRadiusSM),
+						s.Background(s.Transparent),
+						s.BorderWidth(ct.BorderWidth),
+						s.BorderColor(ct.HairlineDefault),
+						s.TextColor(ct.StrongInk),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ct.HoverBG)),
+						ct.focusRingAttr(),
+					)
+					retryBtn.OnClick(onManualLoad)
+					retryBtn.Children(func() {
+						ui.Text("Retry").Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
+					})
+					return
+				}
+				if !state.LoadingOlder.Get() && (manualFallback.Get() || nearTopSig.Get()) {
+					manualBtn := ui.Row().Role(ui.RoleButton).Label("Load earlier messages").
+						Focusable().KeepFocus().Style(
+						s.Height(24),
+						s.Padding(0, 10),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(ChatRadiusSM),
+						s.Background(s.Transparent),
+						s.TextColor(ct.MutedInk),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+						ct.focusRingAttr(),
+					)
+					manualBtn.OnClick(onManualLoad)
+					manualBtn.Children(func() {
+						ui.Text("Load earlier messages").Style(rct.sansStyle(rct.CaptionSize, s.Regular), s.NoWrap(true))
+					})
+				}
+			})
+		})
+	})
+}
+
+func renderUnreadMarker(t kit.Tokens, state *SessionState) {
+	ct := resolveChatTokens(t, state.FontScale.Peek())
+	ui.Row().Role(ui.RoleSeparator).Label("New messages").Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(12, 0, 4, 0),
+	).Children(func() {
+		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(ct.UnreadInk.Alpha(0.35)))
+		ui.Text("NEW").Style(
+			s.Dynamic(func() s.Attr {
+				rct := resolveChatTokens(t, state.FontScale.Get())
+				return rct.sansStyle(rct.MicroSize, s.Semibold)
+			}),
+			s.TextColor(ct.UnreadInk),
+			s.LetterSpacing(0.8),
+			s.NoWrap(true),
+		)
+		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(ct.UnreadInk.Alpha(0.35)))
+	})
+}
+
+func renderInStreamActivityLine(t kit.Tokens, state *SessionState) {
+	ct := resolveChatTokens(t, state.FontScale.Peek())
+	ui.Show(func() bool { return state.ActivityLine.Get() != "" }, func() {
+		ui.Row().Role(ui.RoleStatus).Label("Turn activity").Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(10, 0, 2, 0),
+			s.NoShrink(true),
+		).Children(func() {
+			renderActivitySpinner(16, ct.BodyInk, ct.HairlineDefault)
+			ui.Text(state.ActivityLine.Get).Style(
+				s.Dynamic(func() s.Attr {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					return rct.sansStyle(rct.BodySize, s.Regular)
+				}),
+				s.TextColor(ct.BodyInk),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
+			)
+		})
+	})
+}
+
+func renderActivitySpinner(size float32, color, trackColor s.Color) {
+	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		cx := r.X + r.W/2
+		cy := r.Y + r.H/2
+		rad := min(r.W, r.H)/2 - 2
+		if rad <= 0 {
+			return
+		}
+		var track ui.Path
+		track.Circle(cx, cy, rad)
+		p.StrokePath(&track, 1.75, trackColor)
+
+		startAngle := -math.Pi / 2
+		if !p.ReduceMotion() {
+			phase := float64(p.Now().UnixMilli()%900) / 900.0
+			startAngle += phase * 2 * math.Pi
+			p.AnimationFrame()
+		}
+		sweep := math.Pi * 0.75
+		const steps = 16
+		var arc ui.Path
+		for i := 0; i <= steps; i++ {
+			a := startAngle + sweep*float64(i)/float64(steps)
+			x := cx + rad*float32(math.Cos(a))
+			y := cy + rad*float32(math.Sin(a))
+			if i == 0 {
+				arc.MoveTo(x, y)
+			} else {
+				arc.LineTo(x, y)
+			}
+		}
+		p.StrokePath(&arc, 1.75, color)
+	})
+}
+
+func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListElement[*MessageRow, string]) {
+	jumpBG := ct.PopoverBG.Alpha(0.92)
+	if ct.IsLight {
+		jumpBG = ct.PopoverBG.Alpha(0.88)
+	}
+	ui.Row().PassThrough(true).Style(
+		s.Position(s.Absolute),
+		s.Left(0),
+		s.Right(0),
+		s.ZIndex(5),
+		s.Justify(s.Center),
+		s.Dynamic(func() s.Attr {
+			bottom := float32(12)
+			if len(state.Workers.Get()) > 0 {
+				bottom = 46
+			}
+			return s.Bottom(bottom)
+		}),
+	).Children(func() {
+		jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Tooltip("Jump to latest").KeepFocus().Style(
+			s.Size(32),
+			s.Radius(16),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(jumpBG),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineDefault),
+			s.TextColor(ct.MutedInk),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(ct.PopoverBG), s.TextColor(ct.StrongInk)),
+			ct.popoverShadowAttr(),
+			ct.focusRingAttr(),
+		)
+		jumpBtn.OnClick(func() { list.ScrollToEnd() })
+		jumpBtn.Children(func() {
+			icons.Render(icons.ArrowDown, 16)
+		})
+	})
+}
+
+func renderChatEmptyState(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	viewportSize ui.Reader[ui.Size],
+) {
+	ct := resolveChatTokens(t, state.FontScale.Peek())
+	ctx := ui.Current()
+	showLoadingCue := ui.NewSignal(false)
+	var loadCancel func()
+	stopLoadTimer := func() {
+		if loadCancel != nil {
+			loadCancel()
+			loadCancel = nil
+		}
+	}
+	ui.OnCleanup(stopLoadTimer)
+	ui.Watch(state.ModelsLoading.Get, func(loading, _ bool) {
+		stopLoadTimer()
+		if !loading {
+			showLoadingCue.Set(false)
+			return
+		}
+		if ctx == nil {
+			showLoadingCue.Set(true)
+			return
+		}
+		loadCancel = ctx.After(emptyLoadingDelay, func() {
+			loadCancel = nil
+			if state.ModelsLoading.Peek() {
+				showLoadingCue.Set(true)
+			}
+		})
+	})
+
 	ui.Column().Role(ui.RoleRegion).Label("Chat empty state").Style(
 		s.Position(s.Absolute),
-		s.Top(0),
-		s.Right(0),
-		s.Bottom(0),
-		s.Left(0),
+		s.Insets(0),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(24, 24, 48, 24),
 	).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.MaxWidth(420),
+			s.MaxWidth(384),
 			s.Align(s.Center),
-			s.Gap(14),
+			s.Gap(12),
 		).Children(func() {
 			ui.Dynamic(func() {
+				rct := resolveChatTokens(t, state.FontScale.Get())
 				curAgent := effectiveAgentID(state.AgentID.Get())
 				heading := strings.TrimSpace(state.BotHomeName.Get())
 				if heading == "" {
@@ -227,56 +541,94 @@ func renderChatEmptyState(t kit.Tokens, state *SessionState, actions ChatActions
 				if heading == "" {
 					heading = "New Chat"
 				}
-				ui.Box().Style(
-					s.Size(48),
-					s.Radius(kit.RadiusLG),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.TextColor(kit.Color(p.TextMain)),
-				).Children(func() {
-					icons.Render(agentIconName(curAgent), 22)
-				})
-				ui.Column().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				errTxt := strings.TrimSpace(state.ModelsError.Get())
+				hasErr := errTxt != ""
+				vh := float32(0)
+				if viewportSize != nil {
+					vh = viewportSize.Get().Height
+				}
+				showIcon := vh == 0 || vh >= emptyIconMinHeightPX
+
+				if showIcon {
+					iconBG := ct.SubtleFill
+					iconFG := ct.MutedInk
+					iconName := agentIconName(curAgent)
+					if hasErr {
+						iconBG = ct.ErrorTint
+						iconFG = ct.ErrorInk
+						iconName = icons.AlertTriangle
+					}
+					ui.Box().Style(
+						s.Size(48),
+						s.Radius(24),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(iconBG),
+						s.TextColor(iconFG),
+					).Children(func() {
+						icons.Render(iconName, 20)
+					})
+				}
+
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 					ui.Text(heading).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(t.UIFont.Size+5),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
+						rct.sansStyle(rct.scaled(14), s.Medium),
+						s.TextColor(ct.StrongInk),
+						s.TextAlign(s.Center),
 					)
 					modelLbl := strings.TrimSpace(state.ModelLabel.Get())
 					if modelLbl == "" {
 						modelLbl = "Default"
 					}
 					sub := AgentDisplayName(curAgent) + " \u00b7 " + modelLbl
-					errTxt := strings.TrimSpace(state.ModelsError.Get())
+					subColor := ct.MutedInk
 					if state.ModelsLoading.Get() {
 						sub = "Loading " + AgentDisplayName(curAgent) + " models..."
-					} else if errTxt != "" {
+					} else if hasErr {
 						sub = AgentDisplayName(curAgent) + " CLI not found on PATH"
+						subColor = ct.ErrorInk
 					}
-					ui.Text(sub).Style(chatMonoMicroAttrs(t, sub), s.TextColor(kit.Color(p.TextSub)))
+					ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+						if showLoadingCue.Get() {
+							renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
+						}
+						ui.Text(sub).Style(
+							rct.sansStyle(rct.scaled(12), s.Regular),
+							s.TextColor(subColor),
+							s.TextAlign(s.Center),
+						)
+					})
 				})
 
-				if strings.TrimSpace(state.ModelsError.Get()) != "" {
-					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    "Switch CLI or model",
-						Label:   "Open model selector",
-						Icon:    icons.Swap,
-						Variant: kit.ButtonSecondary,
-						Compact: true,
-						OnClick: func() { openModelPicker(state, actions) },
+				if hasErr {
+					switchBtn := ui.Row().Role(ui.RoleButton).Label("Open model selector").Focusable().KeepFocus().Style(
+						s.Height(28),
+						s.Padding(0, 12),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Gap(6),
+						s.Radius(ChatRadiusMD),
+						s.Background(ct.SecondaryFill),
+						s.TextColor(ct.StrongInk),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ct.SecondaryHoverFill)),
+						ct.focusRingAttr(),
+					)
+					switchBtn.OnClick(func() { openModelPicker(state, actions) })
+					switchBtn.Children(func() {
+						icons.Render(icons.Swap, 14)
+						ui.Text("Switch CLI or model").Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 				}
 			})
 
-			hint := "Enter to send \u00b7 @ files \u00b7 / commands"
-			ui.Text(hint).Style(
-				chatMonoMicroAttrs(t, hint),
-				s.TextColor(kit.Color(p.TextSub)),
+			ui.Text("Enter to send \u00b7 @ files \u00b7 / commands").Style(
+				s.Dynamic(func() s.Attr {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					return rct.sansStyle(rct.CaptionSize, s.Regular)
+				}),
+				s.TextColor(ct.HintInk),
+				s.TextAlign(s.Center),
 			)
 		})
 	})

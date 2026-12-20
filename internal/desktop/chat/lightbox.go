@@ -3,6 +3,10 @@ package chat
 import (
 	"fmt"
 	"math"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -12,11 +16,16 @@ import (
 
 const (
 	// MinLightboxZoom bounds zoom-out scale in the native image lightbox.
-	MinLightboxZoom float32 = 0.5
+	MinLightboxZoom float32 = 0.25
 	// MaxLightboxZoom bounds zoom-in scale in the native image lightbox.
-	MaxLightboxZoom float32 = 4.0
-	// StepLightboxZoom is the per-click zoom increment in the image lightbox.
+	MaxLightboxZoom float32 = 8.0
+	// StepLightboxZoom is the per-click additive zoom increment fallback.
 	StepLightboxZoom float32 = 0.25
+
+	lightboxZoomFactor       float32 = 1.25
+	lightboxFitMarginPX      float32 = 96
+	lightboxToolbarBtnSize   float32 = 32
+	lightboxCopyConfirmDelay         = 1500 * time.Millisecond
 )
 
 // LightboxImage describes an attachment or inline image opened in the native
@@ -39,144 +48,569 @@ func ClampLightboxZoom(z float32) float32 {
 	return min(max(z, MinLightboxZoom), MaxLightboxZoom)
 }
 
-// RenderImageLightbox mounts the native modal image preview overlay with zoom
-// in/out/reset controls and Esc / backdrop close.
+type lightboxSessionBinding struct {
+	state *SessionState
+}
+
+var (
+	lightboxSessionMu      sync.RWMutex
+	lightboxSessionByScale = make(map[*ui.Signal[int]]*lightboxSessionBinding)
+)
+
+func registerLightboxSession(state *SessionState) func() {
+	if state == nil || state.FontScale == nil {
+		return func() {}
+	}
+	key := state.FontScale
+	binding := &lightboxSessionBinding{state: state}
+	lightboxSessionMu.Lock()
+	lightboxSessionByScale[key] = binding
+	lightboxSessionMu.Unlock()
+	return func() {
+		lightboxSessionMu.Lock()
+		if lightboxSessionByScale[key] == binding {
+			delete(lightboxSessionByScale, key)
+		}
+		lightboxSessionMu.Unlock()
+	}
+}
+
+func lookupSessionByFontScale(scaleSig *ui.Signal[int]) *SessionState {
+	if scaleSig == nil {
+		return nil
+	}
+	lightboxSessionMu.RLock()
+	binding := lightboxSessionByScale[scaleSig]
+	lightboxSessionMu.RUnlock()
+	if binding == nil {
+		return nil
+	}
+	return binding.state
+}
+
+func resolveLightboxNaturalSize(img *LightboxImage) (float32, float32) {
+	if img == nil {
+		return 0, 0
+	}
+	if img.NaturalW > 0 && img.NaturalH > 0 {
+		return img.NaturalW, img.NaturalH
+	}
+	return markdownImageDimensions(img.Source)
+}
+
+func computeLightboxFitSize(natW, natH, viewW, viewH float32) (float32, float32) {
+	baseW, baseH := natW, natH
+	if baseW <= 0 {
+		baseW = 480
+	}
+	if baseH <= 0 {
+		baseH = 320
+	}
+	availW := viewW - lightboxFitMarginPX
+	availH := viewH - lightboxFitMarginPX
+	if availW <= 64 || availH <= 64 {
+		return baseW, baseH
+	}
+	fitScale := min(float32(1.0), min(availW/baseW, availH/baseH))
+	if fitScale <= 0 {
+		fitScale = 1.0
+	}
+	return baseW * fitScale, baseH * fitScale
+}
+
+func stepLightboxZoomFactor(state *SessionState, factor float32) float32 {
+	if state == nil {
+		return 1.0
+	}
+	cur := ClampLightboxZoom(state.LightboxZoom.Peek())
+	next := ClampLightboxZoom(cur * factor)
+	if math.Abs(float64(next-1.0)) < 0.01 {
+		next = 1.0
+	}
+	state.LightboxZoom.Set(next)
+	return next
+}
+
+func lightboxDisplayTitle(img *LightboxImage) string {
+	if img == nil {
+		return "Image preview"
+	}
+	if title := strings.TrimSpace(img.Title); title != "" {
+		return title
+	}
+	if p := strings.TrimSpace(img.Path); p != "" {
+		if base := filepath.Base(p); base != "" && base != "." {
+			return base
+		}
+		return p
+	}
+	return "Image preview"
+}
+
+func lightboxIconButton(
+	ct chatTokens,
+	label, tooltip string,
+	onClick func(),
+	content func(),
+	extra ...s.Attr,
+) ui.Element {
+	attrs := make([]s.Attr, 0, 13+len(extra))
+	attrs = append(attrs,
+		s.Size(lightboxToolbarBtnSize),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(ChatRadiusSM),
+		s.Background(s.Transparent),
+		s.Cursor(s.CursorPointer),
+		s.TextColor(ct.MutedInk),
+		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		s.Disabled(s.Opacity(0.36), s.Background(s.Transparent), s.Cursor(s.CursorDefault)),
+		ct.focusRingAttr(),
+	)
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().
+		Style(append(attrs, extra...)...)
+	btn.OnClick(onClick)
+	btn.Children(content)
+	return btn
+}
+
+func lightboxToolbarDivider(ct chatTokens) {
+	ui.Box().Style(
+		s.Width(1),
+		s.Height(16),
+		s.Margin(0, 3),
+		s.NoShrink(true),
+		s.Background(ct.HairlineSubtle),
+	)
+}
+
+// RenderImageLightbox mounts the frameless native image preview scrim with
+// viewport auto-fit, multiplicative zoom, drag-to-pan, gallery navigation,
+// copy PNG, download, open file, and Esc / backdrop close.
 func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 	if state == nil {
 		return
 	}
-	p := t.Palette
-	r := t.Ruler
-	pad := float32(r.PanelRadius)
+	unbind := registerLightboxSession(state)
+	ui.OnCleanup(unbind)
 
-	ui.Dynamic(func() {
-		img := state.Lightbox.Get()
-		if img == nil {
-			return
+	isOpen := ui.NewMemo(func() bool {
+		return state.Lightbox.Get() != nil
+	})
+
+	ui.Show(isOpen, func() {
+		baseCT := resolveChatTokens(t, state.FontScale.Peek())
+		c := ui.Current()
+		panX := ui.NewSignal[float32](0)
+		panY := ui.NewSignal[float32](0)
+		dragging := ui.NewSignal(false)
+		copied := ui.NewSignal(false)
+		var cancelCopy func()
+		ui.OnCleanup(func() {
+			if cancelCopy != nil {
+				cancelCopy()
+			}
+		})
+
+		resetTransient := func() {
+			if panX.Peek() != 0 {
+				panX.Set(0)
+			}
+			if panY.Peek() != 0 {
+				panY.Set(0)
+			}
+			if dragging.Peek() {
+				dragging.Set(false)
+			}
+			if copied.Peek() {
+				copied.Set(false)
+			}
 		}
-		overlay := ui.Column().Role(ui.RoleDialog).Label("Image lightbox").Focusable().Style(
+
+		ui.Watch(state.Lightbox.Get, func(_, _ *LightboxImage) {
+			resetTransient()
+		})
+
+		overlay := ui.Box().Role(ui.RoleDialog).Label("Image lightbox").Focusable().Style(
 			s.Position(s.Absolute),
 			s.Top(0),
 			s.Left(0),
 			s.Right(0),
 			s.Bottom(0),
 			s.ZIndex(30),
-			s.Padding(pad*2),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Background(kit.DialogScrim(p)),
+			s.Background(baseCT.LightboxScrimBG),
+			s.Overflow(s.Clip),
 		)
+		overlaySize := overlay.Size()
+
+		clampPan := func(x, y float32) (float32, float32) {
+			sz := overlaySize.Peek()
+			z := ClampLightboxZoom(state.LightboxZoom.Peek())
+			if z <= 1.0 || sz.Width <= 0 || sz.Height <= 0 {
+				return 0, 0
+			}
+			natW, natH := resolveLightboxNaturalSize(state.Lightbox.Peek())
+			fitW, fitH := computeLightboxFitSize(natW, natH, sz.Width, sz.Height)
+			maxX := max((fitW*z-sz.Width)/2+48, 0)
+			maxY := max((fitH*z-sz.Height)/2+48, 0)
+			return min(max(x, -maxX), maxX), min(max(y, -maxY), maxY)
+		}
+
+		syncPanAfterZoom := func(z float32) {
+			if z <= 1.0 {
+				panX.Set(0)
+				panY.Set(0)
+				return
+			}
+			cx, cy := clampPan(panX.Peek(), panY.Peek())
+			panX.Set(cx)
+			panY.Set(cy)
+		}
+
+		zoomIn := func() {
+			z := stepLightboxZoomFactor(state, lightboxZoomFactor)
+			syncPanAfterZoom(z)
+		}
+
+		zoomOut := func() {
+			z := stepLightboxZoomFactor(state, 1/lightboxZoomFactor)
+			syncPanAfterZoom(z)
+		}
+
+		resetView := func() {
+			state.ResetLightboxZoom()
+			panX.Set(0)
+			panY.Set(0)
+		}
+
 		overlay.OnKey(func(ev ui.KeyEvent) bool {
-			switch ev.Key {
-			case ui.KeyEscape:
+			switch {
+			case ev.Key == ui.KeyEscape:
 				state.CloseLightbox()
 				return true
-			case ui.KeyEqual:
-				state.ZoomLightbox(StepLightboxZoom)
+			case ev.Mods == 0 && ev.Key == ui.KeyLeft:
+				state.StepLightboxGallery(-1)
 				return true
-			case ui.KeyMinus:
-				state.ZoomLightbox(-StepLightboxZoom)
+			case ev.Mods == 0 && ev.Key == ui.KeyRight:
+				state.StepLightboxGallery(1)
+				return true
+			case ev.Key == ui.KeyEqual || ev.Code == ui.CodeNumpadAdd:
+				zoomIn()
+				return true
+			case ev.Key == ui.KeyMinus || ev.Code == ui.CodeNumpadSubtract:
+				zoomOut()
+				return true
+			case ev.Key == ui.Key0 || ev.Code == ui.CodeNumpad0:
+				resetView()
 				return true
 			}
 			return false
 		})
+
+		overlay.OnScroll(func(ev ui.ScrollEvent) bool {
+			if ev.DY < 0 {
+				zoomIn()
+			} else if ev.DY > 0 {
+				zoomOut()
+			}
+			return true
+		})
+
 		overlay.Children(func() {
-			frame := ui.Column().Style(
-				chatSurfaceAttrs(
-					t,
-					kit.Color(p.Raw.Background),
-					kit.Color(p.Outline),
-					kit.RadiusLG,
-					s.Width(s.Fill),
-					s.Height(s.Fill),
-					s.Overflow(s.Clip),
-					kit.DialogShadow(p),
-				)...,
+			stage := ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Overflow(s.Clip),
+				s.ZIndex(1),
 			)
-			frame.OnPressOutside(func() { state.CloseLightbox() })
-			frame.Children(func() {
-				ui.Row().Style(
-					headerBarAttrs(
-						t,
-						kit.Color(p.Surface1),
-						kit.Color(p.Outline),
-						s.NoShrink(true),
-						s.Gap(6),
-						s.Padding(8, 12),
-					)...,
-				).Children(func() {
-					title := img.Title
-					if title == "" {
-						title = img.Path
+			stage.OnClick(func() { state.CloseLightbox() })
+			stage.Children(func() {
+				ui.Dynamic(func() {
+					img := state.Lightbox.Get()
+					if img == nil {
+						return
 					}
-					if title == "" {
-						title = "Image preview"
-					}
-					ui.Text(title).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
-						s.Grow(1),
-						s.MinWidth(0),
-						s.SingleLine(true),
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					pillBG := ct.PopoverBG.Alpha(0.88)
+					natW, natH := resolveLightboxNaturalSize(img)
+					title := lightboxDisplayTitle(img)
+
+					var dragActive bool
+					var dragStartWin ui.Point
+					var dragStartPanX, dragStartPanY float32
+
+					imgFrame := ui.Box().Style(
+						s.Dynamic(func() s.Attr {
+							z := ClampLightboxZoom(state.LightboxZoom.Get())
+							curX, curY := panX.Get(), panY.Get()
+							if z <= 1.0 {
+								curX, curY = 0, 0
+							}
+							cursor := s.CursorDefault
+							if dragging.Get() {
+								cursor = s.CursorGrabbing
+							} else if z > 1.0 {
+								cursor = s.CursorGrab
+							}
+							return s.Of(s.X(curX), s.Y(curY), s.Cursor(cursor))
+						}),
 					)
-					lightboxHeaderAction(t, icons.Minus, "Zoom out", "Lightbox zoom out", func() {
-						state.ZoomLightbox(-StepLightboxZoom)
+					imgFrame.OnClick(func() {})
+					imgFrame.OnPointer(func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							if ev.Button != 0 {
+								return
+							}
+							if ev.Clicks >= 2 {
+								if ClampLightboxZoom(state.LightboxZoom.Peek()) > 1.0 {
+									resetView()
+								} else {
+									state.LightboxZoom.Set(2.0)
+									syncPanAfterZoom(2.0)
+								}
+								return
+							}
+							if ClampLightboxZoom(state.LightboxZoom.Peek()) > 1.0 {
+								dragActive = true
+								dragStartWin = ev.Window
+								dragStartPanX = panX.Peek()
+								dragStartPanY = panY.Peek()
+								dragging.Set(true)
+							}
+						case ui.PointerMove:
+							if !dragActive {
+								return
+							}
+							dx := ev.Window.X - dragStartWin.X
+							dy := ev.Window.Y - dragStartWin.Y
+							cx, cy := clampPan(dragStartPanX+dx, dragStartPanY+dy)
+							panX.Set(cx)
+							panY.Set(cy)
+						case ui.PointerRelease, ui.PointerCancel:
+							if dragActive {
+								dragActive = false
+								dragging.Set(false)
+							}
+						}
 					})
-					kit.TabularText(func() string {
-						return fmt.Sprintf("%d%%", int(state.LightboxZoom.Get()*100+0.5))
-					}, kit.MonoMicroAttrs(t, "100%"), s.TextColor(kit.Color(p.TextMain)), s.MinWidth(42), s.TextAlign(s.Center))
-					lightboxHeaderAction(t, icons.Plus, "Zoom in", "Lightbox zoom in", func() {
-						state.ZoomLightbox(StepLightboxZoom)
-					})
-					lightboxHeaderAction(t, icons.Refresh, "Reset", "Lightbox reset zoom", func() {
-						state.ResetLightboxZoom()
-					})
-					kit.CloseButton(t, "Close image lightbox", kit.IconButtonStandard, func() {
-						state.CloseLightbox()
+					imgFrame.Children(func() {
+						imgSizeAttr := s.Dynamic(func() s.Attr {
+							sz := overlaySize.Get()
+							z := ClampLightboxZoom(state.LightboxZoom.Get())
+							fitW, fitH := computeLightboxFitSize(natW, natH, sz.Width, sz.Height)
+							return s.Of(s.Width(fitW*z), s.Height(fitH*z))
+						})
+						switch src := img.Source.(type) {
+						case *ui.Bitmap:
+							if src != nil {
+								ui.Image(src).Fit(ui.Contain).Label(title).Style(imgSizeAttr)
+								return
+							}
+						case *ui.SVG:
+							if src != nil {
+								ui.Image(src).Fit(ui.Contain).Label(title).Style(imgSizeAttr)
+								return
+							}
+						}
+						ui.Column().Style(
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Gap(6),
+							s.Padding(20, 24),
+							s.Radius(ChatRadiusLG),
+							s.Background(pillBG),
+							s.BorderWidth(ct.BorderWidth),
+							s.BorderColor(ct.HairlineDefault),
+							ct.popoverShadowAttr(),
+						).Children(func() {
+							ui.Box().Style(s.TextColor(ct.MutedInk)).Children(func() {
+								icons.Render(icons.Image, 24)
+							})
+							ui.Text(title).Style(
+								ct.sansStyle(ct.BodySize, s.Medium),
+								s.TextColor(ct.StrongInk),
+							)
+							if img.Path != "" {
+								ui.Text(img.Path).Style(
+									ct.monoStyle(ct.CaptionSize),
+									s.TextColor(ct.MutedInk),
+								)
+							}
+						})
 					})
 				})
+			})
 
-				canvas := ui.Box().Style(
-					s.Width(s.Fill),
-					s.Grow(1),
-					s.MinHeight(0),
+			ui.Dynamic(func() {
+				img := state.Lightbox.Get()
+				if img == nil {
+					return
+				}
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				pillBG := ct.PopoverBG.Alpha(0.88)
+				natW, natH := resolveLightboxNaturalSize(img)
+				title := lightboxDisplayTitle(img)
+				dimText := ""
+				if natW > 0 && natH > 0 {
+					dimText = fmt.Sprintf("%d \u00d7 %d", int(natW+0.5), int(natH+0.5))
+				}
+
+				titlePill := ui.Row().Style(
+					s.Position(s.Absolute),
+					s.Top(16),
+					s.Left(16),
+					s.ZIndex(2),
+					s.MaxWidth(s.Percent(45)),
 					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Overflow(s.Scroll),
-					s.Background(kit.Color(p.Raw.Background)),
+					s.Gap(8),
+					s.Padding(6, 10),
+					s.Radius(ChatRadiusMD),
+					s.Background(pillBG),
+					s.BorderWidth(ct.BorderWidth),
+					s.BorderColor(ct.HairlineDefault),
+					ct.popoverShadowAttr(),
 				)
-				canvas.Children(func() {
-					baseW := img.NaturalW
-					baseH := img.NaturalH
-					if baseW <= 0 {
-						baseW = 480
+				titlePill.OnClick(func() {})
+				titlePill.Children(func() {
+					ui.Text(title).Style(
+						ct.sansStyle(ct.UISize, s.Medium),
+						s.TextColor(ct.StrongInk),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.Shrink(1),
+					)
+					if dimText != "" {
+						ui.Text(dimText).Style(
+							ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.NoWrap(true),
+							s.NoShrink(true),
+						)
 					}
-					if baseH <= 0 {
-						baseH = 320
-					}
-					zoomStyle := s.Dynamic(func() s.Attr {
-						z := state.LightboxZoom.Get()
-						return s.Of(s.Width(baseW*z), s.Height(baseH*z))
-					})
-					switch src := img.Source.(type) {
-					case *ui.Bitmap:
-						if src != nil {
-							ui.Image(src).Style(zoomStyle)
+				})
+			})
+
+			pillBG := baseCT.PopoverBG.Alpha(0.88)
+			toolbar := ui.Row().Style(
+				s.Position(s.Absolute),
+				s.Top(16),
+				s.Right(16),
+				s.ZIndex(2),
+				s.Align(s.Center),
+				s.Gap(2),
+				s.Padding(3),
+				s.Radius(ChatRadiusMD),
+				s.Background(pillBG),
+				s.BorderWidth(baseCT.BorderWidth),
+				s.BorderColor(baseCT.HairlineDefault),
+				baseCT.popoverShadowAttr(),
+			)
+			toolbar.OnClick(func() {})
+			toolbar.Children(func() {
+				if state.Gallery != nil && state.LightboxIndex != nil {
+					ui.Dynamic(func() {
+						gallery := state.Gallery.Get()
+						idx := state.LightboxIndex.Get()
+						if len(gallery) <= 1 {
 							return
 						}
-					case *ui.SVG:
-						if src != nil {
-							ui.Image(src).Style(zoomStyle)
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						lightboxIconButton(ct, "Previous image", "Previous image", func() {
+							state.StepLightboxGallery(-1)
+						}, func() {
+							icons.Render(icons.ChevronLeft, 15)
+						}).Disabled(idx <= 0)
+
+						lightboxIconButton(ct, "Next image", "Next image", func() {
+							state.StepLightboxGallery(1)
+						}, func() {
+							icons.Render(icons.ChevronRight, 15)
+						}).Disabled(idx >= len(gallery)-1)
+
+						ui.Text(fmt.Sprintf("%d / %d", idx+1, len(gallery))).Style(
+							ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.Padding(0, 6),
+							s.NoWrap(true),
+							s.NoShrink(true),
+						)
+						lightboxToolbarDivider(ct)
+					})
+				}
+
+				lightboxIconButton(baseCT, "Lightbox zoom out", "Zoom out (-)", zoomOut, func() {
+					icons.Render(icons.Minus, 15)
+				}).Disabled(func() bool {
+					return ClampLightboxZoom(state.LightboxZoom.Get()) <= MinLightboxZoom
+				})
+
+				lightboxIconButton(baseCT, "Lightbox zoom in", "Zoom in (+)", zoomIn, func() {
+					icons.Render(icons.Plus, 15)
+				}).Disabled(func() bool {
+					return ClampLightboxZoom(state.LightboxZoom.Get()) >= MaxLightboxZoom
+				})
+
+				lightboxIconButton(baseCT, "Lightbox reset zoom", "Fit to screen (0)", resetView, func() {
+					icons.Render(icons.Refresh, 15)
+				})
+
+				lightboxToolbarDivider(baseCT)
+
+				ui.Dynamic(func() {
+					img := state.Lightbox.Get()
+					if img == nil {
+						return
+					}
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					canCopy := state.OnCopyImage != nil || img.Path != ""
+					lightboxIconButton(ct, "Copy image as PNG", "Copy as PNG", func() {
+						if state.OnCopyImage != nil {
+							state.OnCopyImage(*img)
+						} else if img.Path != "" && c != nil {
+							c.WriteClipboard(img.Path)
+						} else {
 							return
 						}
-					}
-					ui.Column().Style(s.Align(s.Center), s.Gap(4), s.Padding(pad*2)).Children(func() {
-						ui.Text(img.Title).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
-						if img.Path != "" {
-							ui.Text(img.Path).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(kit.Color(p.TextSub)))
+						copied.Set(true)
+						if cancelCopy != nil {
+							cancelCopy()
 						}
-					})
+						if c != nil {
+							cancelCopy = c.After(lightboxCopyConfirmDelay, func() { copied.Set(false) })
+						}
+					}, func() {
+						ui.Show(copied, func() {
+							icons.Render(icons.Check, 15)
+						}, func() {
+							icons.Render(icons.Copy, 15)
+						})
+					}, s.When(copied, s.TextColor(ct.SuccessInk))).Disabled(!canCopy)
+
+					lightboxIconButton(ct, "Download image", "Download image", func() {
+						if state.OnDownloadImage != nil {
+							state.OnDownloadImage(*img)
+						}
+					}, func() {
+						icons.Render(icons.Download, 15)
+					}).Disabled(state.OnDownloadImage == nil)
+
+					if img.Path != "" && state.OnOpenImageFile != nil {
+						lightboxIconButton(ct, "Open image file", "Open file", func() {
+							state.OnOpenImageFile(img.Path)
+						}, func() {
+							icons.Render(icons.ExternalLink, 15)
+						})
+					}
+				})
+
+				lightboxIconButton(baseCT, "Close image lightbox", "Close (Esc)", func() {
+					state.CloseLightbox()
+				}, func() {
+					icons.Render(icons.Close, 15)
 				})
 			})
 		})

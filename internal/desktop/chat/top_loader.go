@@ -2,6 +2,7 @@ package chat
 
 import (
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -18,6 +19,8 @@ const (
 	BottomThresholdPX float32 = 48
 	// FollowRearmPX is the tolerance for rearming follow-end near bottom.
 	FollowRearmPX float32 = 4
+	// TopLoaderDelay gates the loading indicator to prevent flashes on fast fetches.
+	TopLoaderDelay = 200 * time.Millisecond
 )
 
 // ClampHistoryPageLimit enforces 1 <= limit <= MaxHistoryPageItems (200).
@@ -106,6 +109,35 @@ func (l *TopLoader) MaybeTrigger(
 	return true
 }
 
+// TriggerManual resets the automatic backfill budget and fires one explicit
+// backward history page request.
+func (l *TopLoader) TriggerManual(hasOlder bool, cursor string) bool {
+	if l == nil || !hasOlder || l.onLoad == nil {
+		return false
+	}
+	l.mu.Lock()
+	if l.inFlight {
+		l.mu.Unlock()
+		return false
+	}
+	l.inFlight = true
+	l.backfillRuns = 0
+	limit := l.pageLimit
+	l.mu.Unlock()
+	l.onLoad(cursor, limit)
+	return true
+}
+
+// BackfillExhausted reports whether automatic backfill reached its page cap.
+func (l *TopLoader) BackfillExhausted() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.backfillRuns >= MaxAutoBackfillPages
+}
+
 // Finish clears the in-flight guard after a history page lands or fails.
 func (l *TopLoader) Finish() {
 	if l == nil {
@@ -137,13 +169,71 @@ type topLoaderSnapshot struct {
 	rowCount int
 }
 
+type topLoaderSignals struct {
+	nearTop        *ui.Signal[bool]
+	showLoading    *ui.Signal[bool]
+	manualFallback *ui.Signal[bool]
+	loadError      *ui.Signal[string]
+}
+
 func bindTopLoaderEffect(
 	state *SessionState,
 	loader *TopLoader,
 	list *ui.ListElement[*MessageRow, string],
 	sentinel ui.Reader[bool],
-	nearTopSig *ui.Signal[bool],
-) {
+	sigs topLoaderSignals,
+) func() {
+	ctx := ui.Current()
+	var delayCancel func()
+	cancelDelay := func() {
+		if delayCancel != nil {
+			delayCancel()
+			delayCancel = nil
+		}
+	}
+	ui.OnCleanup(cancelDelay)
+
+	ui.Watch(state.LoadingOlder.Get, func(loading, _ bool) {
+		cancelDelay()
+		if !loading {
+			if sigs.showLoading != nil {
+				sigs.showLoading.Set(false)
+			}
+			return
+		}
+		if sigs.showLoading == nil {
+			return
+		}
+		if ctx == nil {
+			sigs.showLoading.Set(true)
+			return
+		}
+		delayCancel = ctx.After(TopLoaderDelay, func() {
+			delayCancel = nil
+			if state.LoadingOlder.Peek() {
+				sigs.showLoading.Set(true)
+			}
+		})
+	})
+
+	awaitingResult := false
+	reqRows := 0
+	reqCursor := ""
+
+	finishSyncCheck := func() {
+		if !state.LoadingOlder.Peek() {
+			loader.Finish()
+			awaitingResult = false
+			curRows := len(state.Rows.Peek())
+			curCursor := state.OlderCursor.Peek()
+			if state.HasOlderHistory.Peek() && curRows == reqRows && curCursor == reqCursor {
+				if sigs.loadError != nil {
+					sigs.loadError.Set("Couldn't load earlier messages.")
+				}
+			}
+		}
+	}
+
 	ui.Watch(func() topLoaderSnapshot {
 		return topLoaderSnapshot{
 			hasOlder: state.HasOlderHistory.Get(),
@@ -158,6 +248,16 @@ func bindTopLoaderEffect(
 	}, func(snap, _ topLoaderSnapshot) {
 		if !snap.loading {
 			loader.Finish()
+			if awaitingResult {
+				awaitingResult = false
+				if snap.hasOlder && snap.rowCount == reqRows && snap.cursor == reqCursor {
+					if sigs.loadError != nil {
+						sigs.loadError.Set("Couldn't load earlier messages.")
+					}
+				} else if sigs.loadError != nil && sigs.loadError.Peek() != "" {
+					sigs.loadError.Set("")
+				}
+			}
 		}
 		first, last := list.Visible()
 		laidOut := last > first || list.ContentHeight() > 0 || snap.atEnd || snap.maxY > 0 || snap.y > 0
@@ -168,23 +268,59 @@ func bindTopLoaderEffect(
 			return
 		}
 		nearTop := snap.inView || snap.y <= TopPrefetchThresholdPX || first <= 2
-		if nearTopSig != nil {
-			nearTopSig.Set(nearTop)
+		if sigs.nearTop != nil {
+			sigs.nearTop.Set(nearTop)
 		}
 		if !snap.hasOlder || snap.loading {
+			if !snap.hasOlder && sigs.manualFallback != nil {
+				sigs.manualFallback.Set(false)
+			}
 			return
 		}
 		if !nearTop {
 			loader.ResetBackfill()
+			if sigs.manualFallback != nil {
+				sigs.manualFallback.Set(false)
+			}
 			return
 		}
+		if sigs.loadError != nil && sigs.loadError.Peek() != "" {
+			return
+		}
+		reqRows = snap.rowCount
+		reqCursor = snap.cursor
+		awaitingResult = true
 		state.LoadingOlder.Set(true)
 		if !loader.MaybeTrigger(snap.hasOlder, snap.cursor, snap.y, first, snap.inView) {
+			awaitingResult = false
+			state.LoadingOlder.Set(false)
+			if sigs.manualFallback != nil {
+				sigs.manualFallback.Set(loader.BackfillExhausted())
+			}
+			return
+		}
+		finishSyncCheck()
+	})
+
+	return func() {
+		if !state.HasOlderHistory.Peek() || state.LoadingOlder.Peek() {
+			return
+		}
+		if sigs.loadError != nil {
+			sigs.loadError.Set("")
+		}
+		if sigs.manualFallback != nil {
+			sigs.manualFallback.Set(false)
+		}
+		reqRows = len(state.Rows.Peek())
+		reqCursor = state.OlderCursor.Peek()
+		awaitingResult = true
+		state.LoadingOlder.Set(true)
+		if !loader.TriggerManual(state.HasOlderHistory.Peek(), reqCursor) {
+			awaitingResult = false
 			state.LoadingOlder.Set(false)
 			return
 		}
-		if !state.LoadingOlder.Peek() {
-			loader.Finish()
-		}
-	})
+		finishSyncCheck()
+	}
 }
