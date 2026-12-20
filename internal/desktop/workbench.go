@@ -874,11 +874,12 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		sh.wb.botsCollapsed.Set(false)
 	}).Style(
 		s.Width(s.Fill),
-		s.Height(32),
+		s.Height(36),
 		s.NoShrink(true),
-		s.Padding(0, 10),
+		s.Padding(2, 6, 0, 14),
 		s.Align(s.Center),
-		s.Gap(6),
+		s.Justify(s.Start),
+		s.Gap(4),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
@@ -889,7 +890,7 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 		})
-		kit.MicroLabel(tokens, sh.tr.T(i18n.KeyBotsTitle))
+		kit.MicroLabel(tokens, sh.tr.T(i18n.KeyBotsTitle), s.SingleLine(true)).Label("Bots")
 	})
 }
 

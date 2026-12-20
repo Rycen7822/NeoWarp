@@ -196,7 +196,7 @@ var catalogZhCN = map[Key]string{
 	KeyChatNewTab:              "新建对话标签",
 	KeyChatSplitRight:          "右侧分屏对话",
 	KeyChatToggleTerminalCover: "切换终端对话覆盖层",
-	KeyBotsTitle:               "机器人",
+	KeyBotsTitle:               "Bots",
 	KeyBotsHome:                "机器人主页",
 	KeyBotsChiefOfStaff:        "机器人：总管简报",
 

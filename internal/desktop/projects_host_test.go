@@ -9,6 +9,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/projects"
 	settingsui "github.com/Rycen7822/NeoWarp/internal/desktop/settings"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui"
@@ -200,6 +201,11 @@ func TestProjectsHostTabColorClusteringWorkspaceLaunchAndWSLGuard(t *testing.T) 
 	if botsHeaders != 1 {
 		t.Fatalf("expected single Bots header in unified sidebar, got %d (texts=%v)", botsHeaders, tt.Texts())
 	}
+	expandedBotsRect, ok := tt.Find("Bots")
+	if !ok {
+		t.Fatal("expected expanded Bots label rect")
+	}
+	sh.tr.SetLocale(i18n.LocaleZhCN)
 	if err := tt.Click("Collapse Bots"); err != nil {
 		t.Fatalf("Click(Collapse Bots): %v", err)
 	}
@@ -207,6 +213,17 @@ func TestProjectsHostTabColorClusteringWorkspaceLaunchAndWSLGuard(t *testing.T) 
 	if !sh.wb.botsCollapsed.Peek() || !tt.HasText("NeoWarp") {
 		t.Fatal("expected Bots collapsed while Projects remain visible")
 	}
+	if tt.HasText("机器人") || !tt.HasText("Bots") {
+		t.Fatalf("collapsed Bots bar should stay Bots (not 机器人), texts=%v", tt.Texts())
+	}
+	collapsedBotsRect, ok := tt.Find("Bots")
+	if !ok {
+		t.Fatal("expected collapsed Bots label rect")
+	}
+	if collapsedBotsRect.X != expandedBotsRect.X {
+		t.Fatalf("collapsed Bots label X = %v, want left-aligned %v (same as expanded)", collapsedBotsRect.X, expandedBotsRect.X)
+	}
+	sh.tr.SetLocale(i18n.LocaleEN)
 	if err := tt.Click("Expand Bots"); err != nil {
 		t.Fatalf("Click(Expand Bots): %v", err)
 	}
