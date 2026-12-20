@@ -48,7 +48,7 @@ func DetectLocalShellProfiles(st config.Settings) []LocalShellProfile {
 		if p, err := exec.LookPath("pwsh"); err == nil {
 			profiles = append(profiles, LocalShellProfile{
 				ID:      "pwsh",
-				Label:   "PowerShell 7 (pwsh)",
+				Label:   "PowerShell 7",
 				Kind:    termcontract.ShellPwsh,
 				Command: []string{p},
 			})
@@ -87,7 +87,7 @@ func DetectLocalShellProfiles(st config.Settings) []LocalShellProfile {
 			{id: "zsh", label: "Zsh", bin: "zsh", kind: termcontract.ShellZsh},
 			{id: "bash", label: "Bash", bin: "bash", kind: termcontract.ShellBash},
 			{id: "fish", label: "Fish", bin: "fish", kind: termcontract.ShellFish},
-			{id: "pwsh", label: "PowerShell 7 (pwsh)", bin: "pwsh", kind: termcontract.ShellPwsh},
+			{id: "pwsh", label: "PowerShell 7", bin: "pwsh", kind: termcontract.ShellPwsh},
 		}
 		for _, c := range unixCandidates {
 			if p, err := exec.LookPath(c.bin); err == nil {

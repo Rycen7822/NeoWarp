@@ -1026,16 +1026,19 @@ func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
 
-	ui.ScrollView().Style(
+	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
+		s.Align(s.Center),
+		s.Overflow(s.Scroll),
 		s.Background(kit.Color(p.Raw.Background)),
+		s.Padding(24, 24),
 	).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinHeight(16))
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.MaxWidth(680),
-			s.AlignSelf(s.Center),
-			s.Padding(36, 24),
+			s.MaxWidth(440),
+			s.NoShrink(true),
 			s.Gap(20),
 		).Children(func() {
 			ui.Dynamic(func() {
@@ -1047,6 +1050,87 @@ func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
 				})
 			})
 		})
+		ui.Box().Style(s.Grow(1), s.MinHeight(32))
+	})
+}
+
+func blankProfileMeta(prof LocalShellProfile) string {
+	switch prof.ID {
+	case "pwsh":
+		return "pwsh"
+	case "powershell":
+		return "powershell"
+	case "cmd":
+		return "cmd"
+	case "git-bash":
+		return "bash"
+	case "custom":
+		return "custom"
+	default:
+		return string(prof.Kind)
+	}
+}
+
+func blankEnvMeta(env rpcv1.Environment) string {
+	if env.Kind == coreprojects.EnvKindSSH {
+		if env.SSHConfig != nil {
+			host := strings.TrimSpace(env.SSHConfig.Host)
+			if host != "" && !strings.EqualFold(host, env.Label) {
+				return "SSH · " + host
+			}
+		}
+		return "SSH"
+	}
+	if env.Kind == coreprojects.EnvKindWSL {
+		return "WSL 2"
+	}
+	badge := projects.EnvBadgeLabel(env)
+	if strings.EqualFold(badge, env.Label) {
+		return ""
+	}
+	return badge
+}
+
+func (sh *Shell) renderBlankScopeTab(
+	tokens kit.Tokens,
+	label string,
+	selected bool,
+	onSelect func(),
+) {
+	p := tokens.Palette
+	fg := kit.Color(p.TextHint)
+	weight := s.Regular
+	if selected {
+		fg = kit.Color(p.TextMain)
+		weight = s.Medium
+	}
+	ui.ButtonBase().Role(ui.RoleTab).Label(label).AccessSelected(func() bool { return selected }).OnClick(onSelect).Style(
+		s.Position(s.Relative),
+		s.Height(30),
+		s.Padding(0, 2),
+		s.Align(s.Center),
+		s.Background(s.Transparent),
+		s.Hover(s.TextColor(kit.Color(p.TextMain))),
+		kit.FocusRing(tokens),
+		s.Cursor(s.CursorPointer),
+	).Children(func() {
+		ui.Text(label).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			s.FontWeight(weight),
+			s.TextColor(fg),
+			s.NoWrap(true),
+		)
+		if selected {
+			ui.Box().IgnoreInput(true).Style(
+				s.Position(s.Absolute),
+				s.Left(0),
+				s.Right(0),
+				s.Bottom(0),
+				s.Height(2),
+				s.Background(kit.Color(p.UIAccentFill())),
+			)
+		}
 	})
 }
 
@@ -1057,108 +1141,89 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 	remoteEnvs := sh.availableRemoteEnvironments()
 	summary, badges := sh.newTabPreviewSummary(scope)
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
-			s.Wrap(true),
-			s.Gap(12),
-		).Children(func() {
-			ui.Text(sh.st("New Tab", "新建标签页")).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(tokens.UIFont.Size+5),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-			kit.SegmentedControl(kit.SegmentedProps{
-				Tokens:   tokens,
-				Label:    sh.st("New tab environment scope", "新标签页环境模式"),
-				Selected: scope,
-				Options: []kit.SegmentedOption{
-					{
-						ID:    newTabScopeGroup,
-						Label: sh.st("Current group · Inherit env", "当前分组 · 继承环境"),
-					},
-					{
-						ID:    newTabScopeStandalone,
-						Label: sh.st("Standalone (~)", "独立标签页 · 用户目录"),
-					},
-				},
-				OnSelect: func(id string) {
-					sh.SetNewTabScope(id)
-				},
+	sub := summary
+	if scope == newTabScopeStandalone {
+		sub = summary + " · " + sh.st("Clean default environment", "纯净默认环境")
+	} else if len(badges) > 0 {
+		sub = summary + " · " + strings.Join(badges, " · ")
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Terminal, 26)
+			})
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				ui.Text("NeoWarp").Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(tokens.UIFont.Size+4),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+				ui.Text(sub).Style(
+					kit.MonoMicroAttrs(tokens, sub),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+				)
 			})
 		})
 
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Wrap(true),
-			s.Gap(6),
-		).Children(func() {
-			sub := summary
-			if scope == newTabScopeStandalone {
-				sub = summary + " · " + sh.st("Clean default environment", "纯净默认环境")
-			}
-			ui.Text(sub).Style(
-				kit.MonoMicroAttrs(tokens, sub),
-				s.TextColor(kit.Color(p.TextSub)),
+		ui.Row().Style(s.Align(s.Center), s.Gap(18)).Children(func() {
+			sh.renderBlankScopeTab(
+				tokens,
+				sh.st("Current group · Inherit env", "当前分组 · 继承环境"),
+				scope == newTabScopeGroup,
+				func() { sh.SetNewTabScope(newTabScopeGroup) },
 			)
-			for _, b := range badges {
-				kit.Badge(kit.BadgeProps{
-					Tokens: tokens,
-					Text:   b,
-					Tone:   kit.BadgeAccent,
-				})
-			}
+			sh.renderBlankScopeTab(
+				tokens,
+				sh.st("Standalone (~)", "独立标签页 (~)"),
+				scope == newTabScopeStandalone,
+				func() { sh.SetNewTabScope(newTabScopeStandalone) },
+			)
 		})
 	})
 
 	sh.renderBlankSection(tokens, sh.st("LOCAL SHELLS", "本地 Shell"), sep, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
-			for _, prof := range profiles {
-				item := prof
-				sh.renderBlankLaunchTile(tokens, icons.Terminal, item.Label, string(item.Kind), sep, func() {
-					_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), tabID)
-				})
-			}
-		})
+		for _, prof := range profiles {
+			item := prof
+			sh.renderBlankLaunchRow(tokens, icons.Terminal, item.Label, blankProfileMeta(item), func() {
+				_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), tabID)
+			})
+		}
 	})
 
 	if len(remoteEnvs) > 0 {
-		sh.renderBlankSection(tokens, sh.st("ENVIRONMENTS (WSL / SSH)", "环境 (WSL / SSH)"), sep, func() {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
-				for _, env := range remoteEnvs {
-					item := env
-					iconName := icons.Terminal
-					if item.Kind == coreprojects.EnvKindSSH {
-						iconName = icons.ExternalLink
-					}
-					sh.renderBlankLaunchTile(
-						tokens,
-						iconName,
-						firstNonEmptyString(item.Label, item.ID),
-						projects.EnvBadgeLabel(item),
-						sep,
-						func() {
-							_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), tabID)
-						},
-					)
+		sh.renderBlankSection(tokens, sh.st("ENVIRONMENTS", "环境"), sep, func() {
+			for _, env := range remoteEnvs {
+				item := env
+				iconName := icons.Terminal
+				if item.Kind == coreprojects.EnvKindSSH {
+					iconName = icons.ExternalLink
 				}
-			})
+				sh.renderBlankLaunchRow(
+					tokens,
+					iconName,
+					firstNonEmptyString(item.Label, item.ID),
+					blankEnvMeta(item),
+					func() {
+						_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), tabID)
+					},
+				)
+			}
 		})
 	}
 
-	sh.renderBlankSection(tokens, sh.st("AI & WORKSPACE", "AI 与工作区"), sep, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
-			sh.renderBlankLaunchTile(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", sep, func() {
-				sh.LaunchChatForScope(sh.NewTabScope(), tabID)
-			})
-			sh.renderBlankLaunchTile(tokens, icons.Project, sh.st("New Workspace…", "新建工作区…"), "Ctrl+Shift+N", sep, func() {
-				gctx := sh.resolveNewTabGroupContext()
-				sh.OpenNewWorkspaceDialog(gctx.ProjectID, gctx.EnvID)
-			})
+	sh.renderBlankSection(tokens, sh.st("WORKSPACE", "工作区与对话"), sep, func() {
+		sh.renderBlankLaunchRow(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
+			sh.LaunchChatForScope(sh.NewTabScope(), tabID)
+		})
+		sh.renderBlankLaunchRow(tokens, icons.Project, sh.st("New Workspace…", "新建工作区…"), "Ctrl+Shift+N", func() {
+			gctx := sh.resolveNewTabGroupContext()
+			sh.OpenNewWorkspaceDialog(gctx.ProjectID, gctx.EnvID)
+		})
+		sh.renderBlankLaunchRow(tokens, icons.Search, sh.tr.T(i18n.KeyPaletteTitle), "Ctrl+Shift+P", func() {
+			sh.OpenCommandPalette()
 		})
 	})
 }
@@ -1167,62 +1232,73 @@ func (sh *Shell) renderBlankSection(tokens kit.Tokens, title string, sep float32
 	p := tokens.Palette
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Gap(10),
-		s.Padding(14, 0, 0, 0),
-		s.BorderWidth(sep, 0, 0, 0),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.Gap(4),
 	).Children(func() {
-		ui.Text(title).Style(
-			kit.MonoMicroAttrs(tokens, title),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
-		body()
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(10),
+			s.Padding(0, 8, 4, 8),
+		).Children(func() {
+			ui.Text(title).Style(
+				kit.MonoMicroAttrs(tokens, title),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.NoWrap(true),
+			)
+			ui.Box().Style(
+				s.Grow(1),
+				s.Height(sep),
+				s.Background(kit.Color(p.Outline)),
+			)
+		})
+		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(body)
 	})
 }
 
-func (sh *Shell) renderBlankLaunchTile(
+func (sh *Shell) renderBlankLaunchRow(
 	tokens kit.Tokens,
 	iconName, title, meta string,
-	sep float32,
 	onClick func(),
 ) {
 	p := tokens.Palette
-	hoverBg := kit.Color(p.Surface2)
+	hoverBg := kit.Color(p.Surface1)
 	if !p.Raw.IsLight {
-		hoverBg = kit.Color(p.Surface3)
+		hoverBg = kit.Color(p.Surface2)
 	}
 	ui.ButtonBase().Label(title).OnClick(onClick).Style(
-		s.MinWidth(200),
-		s.Height(kit.ControlHeight),
-		s.Padding(0, 12),
-		s.Gap(8),
+		s.Width(s.Fill),
+		s.Height(34),
+		s.Padding(0, 8),
+		s.Gap(10),
 		s.Align(s.Center),
-		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.Justify(s.SpaceBetween),
+		s.Radius(kit.RadiusSM),
+		s.Background(s.Transparent),
 		s.Hover(s.Background(hoverBg)),
 		s.Pressed(s.Background(kit.Color(p.Surface3))),
 		kit.FocusRing(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
-		if iconName != "" {
-			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(iconName, kit.IconSizeControl)
-			})
-		}
-		ui.Text(title).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-			s.FontWeight(s.Medium),
-			s.TextColor(kit.Color(p.TextMain)),
-			s.NoWrap(true),
-		)
+		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.MinWidth(0), s.Shrink(1)).Children(func() {
+			if iconName != "" {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(iconName, kit.IconSizeControl)
+				})
+			}
+			ui.Text(title).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.FontWeight(s.Regular),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.NoWrap(true),
+			)
+		})
 		if meta != "" {
 			ui.Text(meta).Style(
 				kit.MonoMicroAttrs(tokens, meta),
-				s.TextColor(kit.Color(p.TextSub)),
+				s.TextColor(kit.Color(p.TextHint)),
 				s.NoWrap(true),
+				s.NoShrink(true),
 			)
 		}
 	})
@@ -1303,7 +1379,7 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 			if item.Kind == coreprojects.EnvKindSSH {
 				iconName = icons.ExternalLink
 			}
-			sh.renderMenuItem(tokens, iconName, firstNonEmptyString(item.Label, item.ID), projects.EnvBadgeLabel(item), func() {
+			sh.renderMenuItem(tokens, iconName, firstNonEmptyString(item.Label, item.ID), blankEnvMeta(item), func() {
 				_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
 			})
 		}
