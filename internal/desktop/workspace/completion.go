@@ -719,83 +719,10 @@ func filterSubcmdSpecs(specs []subcmdSpec, prefix, kind string) []WarpCompletion
 }
 
 func completeCondaEnvs(prefix string, ctx warpCompletionContext) []WarpCompletionItem {
-	var envDirs []string
-	var envTxtPaths []string
-	isWSL := ctx.Spec.Host == terminal.HostWSL
-
-	addHostDir := func(p string) {
-		if clean := strings.TrimSpace(p); clean != "" {
-			envDirs = append(envDirs, clean)
-		}
+	names, ok := discoverCondaEnvs(ctx.Spec, ctx.Env, ctx.LiveEnv)
+	if !ok {
+		names = []string{"base"}
 	}
-	if isWSL && ctx.Spec.WSLDistro != "" {
-		home := strings.TrimRight(strings.TrimSpace(ctx.Env.Home), "/")
-		if home != "" {
-			for _, sub := range []string{"miniconda3/envs", "anaconda3/envs", "miniforge3/envs", "mambaforge/envs", ".conda/envs"} {
-				addHostDir(resolveWSLPathToHost(home+"/"+sub, ctx.Spec.WSLDistro))
-			}
-			envTxtPaths = append(envTxtPaths, resolveWSLPathToHost(home+"/.conda/environments.txt", ctx.Spec.WSLDistro))
-		}
-		if cp := strings.TrimRight(strings.TrimSpace(ctx.LiveEnv["CONDA_PREFIX"]), "/"); strings.HasPrefix(cp, "/") {
-			if idx := strings.LastIndex(cp, "/envs/"); idx >= 0 {
-				addHostDir(resolveWSLPathToHost(cp[:idx+5], ctx.Spec.WSLDistro))
-			} else {
-				addHostDir(resolveWSLPathToHost(cp+"/envs", ctx.Spec.WSLDistro))
-			}
-		}
-	} else {
-		home := resolveLocalHome(ctx.Env.Home)
-		if home != "" {
-			for _, sub := range []string{"miniconda3", "anaconda3", "miniforge3", "mambaforge", ".conda"} {
-				addHostDir(filepath.Join(home, sub, "envs"))
-			}
-			envTxtPaths = append(envTxtPaths, filepath.Join(home, ".conda", "environments.txt"))
-		}
-		if cp := strings.TrimSpace(ctx.LiveEnv["CONDA_PREFIX"]); cp != "" {
-			parent := filepath.Dir(cp)
-			if strings.EqualFold(filepath.Base(parent), "envs") {
-				addHostDir(parent)
-			} else {
-				addHostDir(filepath.Join(cp, "envs"))
-			}
-		}
-	}
-
-	seen := map[string]bool{"base": true}
-	names := []string{"base"}
-	for _, dir := range envDirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-				continue
-			}
-			if !seen[e.Name()] {
-				seen[e.Name()] = true
-				names = append(names, e.Name())
-			}
-		}
-	}
-	for _, txt := range envTxtPaths {
-		data, err := os.ReadFile(txt)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			clean := strings.TrimSpace(line)
-			if clean == "" {
-				continue
-			}
-			base := cleanEnvBaseName(clean)
-			if base != "" && !strings.HasPrefix(base, ".") && !seen[base] {
-				seen[base] = true
-				names = append(names, base)
-			}
-		}
-	}
-	sort.Strings(names)
 	low := strings.ToLower(prefix)
 	var out []WarpCompletionItem
 	for _, n := range names {

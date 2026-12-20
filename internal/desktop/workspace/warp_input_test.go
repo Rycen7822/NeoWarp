@@ -655,3 +655,119 @@ func TestWarpCommandSyntaxHighlightAndNativeCompletionPriority(t *testing.T) {
 		t.Fatalf("expected NeoWarp fallback conda envs, texts=%v", tt.Texts())
 	}
 }
+
+func TestWarpPromptChipEnvSwitchersCondaAndNode(t *testing.T) {
+	loadGhostty(t)
+	tmpRoot := t.TempDir()
+	homeDir := filepath.Join(tmpRoot, "home")
+	for _, d := range []string{
+		filepath.Join(homeDir, "miniconda3", "envs", "test"),
+		filepath.Join(homeDir, "miniconda3", "envs", "ml"),
+		filepath.Join(homeDir, ".nvm", "versions", "node", "v22.12.0"),
+		filepath.Join(homeDir, ".nvm", "versions", "node", "v24.15.0"),
+		filepath.Join(homeDir, ".nvm", "versions", "node", "v26.5.1"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	var conn *testPipeConn
+	ws := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			conn = newTestPipeConn()
+			return conn, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		CWD:  tmpRoot,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	paneID := tab.ActivePaneID
+	ws.HandleOSC7(paneID, terminal.OSC7Event{Path: tmpRoot})
+	ws.HandleEnv(paneID, map[string]string{
+		"HOME":              homeDir,
+		"CONDA_DEFAULT_ENV": "test",
+		"NVM_DIR":           filepath.Join(homeDir, ".nvm"),
+		"NVM_BIN":           filepath.Join(homeDir, ".nvm", "versions", "node", "v24.15.0", "bin"),
+	})
+	ws.syncPaneRuntimeStates()
+
+	st := ws.inputStateFor(paneID)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(st.condaChoices.Peek()) >= 3 && len(st.nodeChoices.Peek().Versions) >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := st.nodeChoices.Peek().Versions; len(got) < 3 || got[0] != "v26.5.1" || got[1] != "v24.15.0" || got[2] != "v22.12.0" {
+		t.Fatalf("node versions sorted desc = %v, want [v26.5.1 v24.15.0 v22.12.0]", got)
+	}
+
+	tt := ui.NewTester(ws.View, 1100, 700)
+	defer tt.Close()
+	tt.Frame()
+
+	waitWritten := func(want string) string {
+		t.Helper()
+		dl := time.Now().Add(time.Second)
+		for time.Now().Before(dl) {
+			conn.mu.Lock()
+			s := conn.written.String()
+			conn.mu.Unlock()
+			if strings.Contains(s, want) {
+				return s
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		conn.mu.Lock()
+		defer conn.mu.Unlock()
+		return conn.written.String()
+	}
+
+	tt.Click("Python environment " + paneID)
+	tt.Frame()
+	if !st.condaMenuOpen.Peek() {
+		t.Fatal("clicking Python environment chip must open conda menu")
+	}
+	if !tt.HasText("ml") || !tt.HasText("base") {
+		t.Fatalf("expected conda envs in menu, texts=%v", tt.Texts())
+	}
+	tt.Click("ml")
+	tt.Frame()
+	if st.condaMenuOpen.Peek() {
+		t.Fatal("conda menu should close after selecting an environment")
+	}
+	if got := waitWritten("conda activate ml\r"); !strings.Contains(got, "conda activate ml\r") {
+		t.Fatalf("written after conda click = %q, want conda activate ml", got)
+	}
+
+	conn.mu.Lock()
+	conn.written.Reset()
+	conn.mu.Unlock()
+
+	tt.Click("Node version " + paneID)
+	tt.Frame()
+	if !st.nodeMenuOpen.Peek() {
+		t.Fatal("clicking Node version chip must open node menu")
+	}
+	if !tt.HasText("v26.5.1") || !tt.HasText("v22.12.0") {
+		t.Fatalf("expected node versions in menu, texts=%v", tt.Texts())
+	}
+	tt.Click("v26.5.1")
+	tt.Frame()
+	if st.nodeMenuOpen.Peek() {
+		t.Fatal("node menu should close after selecting a version")
+	}
+	wantNodeCmd := buildNodeSwitchCommand(st.nodeChoices.Peek().Manager, "v26.5.1", false) + "\r"
+	if got := waitWritten(wantNodeCmd); !strings.Contains(got, wantNodeCmd) {
+		t.Fatalf("written after node click = %q, want %q", got, wantNodeCmd)
+	}
+}
