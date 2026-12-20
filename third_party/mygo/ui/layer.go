@@ -207,8 +207,12 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 // popLayer closes l, disposing what it made. When the focus was in it, it
 // goes back to the element that had it as l opened.
 func (e *engine) popLayer(l *layer) {
+	e.popLayerMode(l, false)
+}
+
+func (e *engine) popLayerMode(l *layer, instant bool) *layer {
 	if !l.open {
-		return
+		return nil
 	}
 	l.open = false
 	if l.muted {
@@ -218,13 +222,14 @@ func (e *engine) popLayer(l *layer) {
 	}
 	if e.closed {
 		l.owner.Dispose()
-		return
+		return nil
 	}
 	had := e.focused != 0 && e.within(e.focused, l.root)
 	visible := e.focusVisible
 	i := slices.Index(e.layers, l)
 	l.owner.Dispose()
-	if i >= 0 && e.motion != nil && e.motion.leaveLayer(e, l) {
+	var ghost *layer
+	if !instant && i >= 0 && e.motion != nil && e.motion.leaveLayer(e, l) {
 		// Its elements go to their Exit in a layer of their own, in its
 		// place, which takes no input; l can open again meanwhile.
 		// It keeps the side it was on, which its pose grows from, and
@@ -234,7 +239,8 @@ func (e *engine) popLayer(l *layer) {
 				e.x(l.root).theme = t
 			}
 		}
-		e.layers[i] = &layer{root: l.root, flags: layerNoInput, ghost: true, at: l.at, side: l.side}
+		ghost = &layer{root: l.root, flags: layerNoInput, ghost: true, at: l.at, place: l.place, side: l.side}
+		e.layers[i] = ghost
 	} else {
 		if i >= 0 {
 			e.layers = slices.Delete(e.layers, i, i+1)
@@ -251,6 +257,26 @@ func (e *engine) popLayer(l *layer) {
 		}
 	}
 	l.root, l.panel = 0, 0
+	return ghost
+}
+
+func (e *engine) retireGhost(g *layer) {
+	if g == nil || !g.ghost {
+		return
+	}
+	i := slices.Index(e.layers, g)
+	if i < 0 {
+		return
+	}
+	e.layers = slices.Delete(e.layers, i, i+1)
+	if g.root != 0 && e.n(g.root).flags&flagRemoved == 0 {
+		if e.n(g.root).flags&flagMoving != 0 {
+			e.stopMotion(g.root)
+		}
+		e.retire(g.root)
+	}
+	e.restack = true
+	e.wake()
 }
 
 // showLayer opens l while show is true, for as long as the component

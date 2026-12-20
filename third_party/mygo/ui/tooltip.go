@@ -184,7 +184,7 @@ func newTips(c *Context) *tipState {
 	t.l = layer{flags: layerNoInput | layerEscape, place: Placement{Side: SideTop, Align: style.Center, Offset: 6}}
 	t.l.dismiss = func() {
 		t.dismissed = t.shown
-		t.hide()
+		t.hideMode(false, false)
 	}
 	c.e.tips = t
 	return t
@@ -209,6 +209,7 @@ type tipState struct {
 	hidden time.Time
 	cancel func()
 	l      layer
+	ghost  *layer
 	text   *Signal[string]
 	// looks make the tips of TooltipBase, by their anchors; style is the
 	// app's look of the others' (SetTooltipStyle).
@@ -302,14 +303,15 @@ func (t *tipState) update() {
 		return
 	}
 	shown := t.shown
-	t.hide()
 	if want == 0 {
+		t.hideMode(false, true)
 		return
 	}
 	delay, warmFor := t.delay(want)
 	warm := shown != 0 || !t.hidden.IsZero() && now.Sub(t.hidden) <= warmFor
+	t.hideMode(warm, true)
 	if now0 || warm || delay == 0 {
-		t.show(want, link)
+		t.showMode(want, link, warm)
 		return
 	}
 	t.waiting, t.waitLink = want, link
@@ -321,7 +323,7 @@ func (t *tipState) update() {
 			// The element it waited for may have gone, and its node made
 			// another since.
 			if e.alive(want, gen) {
-				t.show(want, link)
+				t.showMode(want, link, false)
 			}
 		}
 	})
@@ -389,9 +391,17 @@ func (t *tipState) keyed(id nodeID) {
 
 // show shows the tip of id, or of its link run link.
 func (t *tipState) show(id nodeID, link int) {
+	t.showMode(id, link, false)
+}
+
+func (t *tipState) showMode(id nodeID, link int, instant bool) {
 	e := t.e
 	if id == 0 || e.n(id).flags&flagRemoved != 0 || e.ext[id] == nil {
 		return
+	}
+	if instant && t.ghost != nil {
+		e.retireGhost(t.ghost)
+		t.ghost = nil
 	}
 	t.shown, t.link = id, link
 	t.l.anchor = id
@@ -410,11 +420,18 @@ func (t *tipState) show(id nodeID, link int) {
 	} else {
 		t.text.Set(e.fullText(id))
 	}
+	tipStyle := t.style
+	if instant {
+		tipStyle = style.Of(t.style, style.Enter())
+	}
 	c := t.c
 	c.pushLayer(&t.l, func(tip Element) {
 		if look != nil {
 			tip.Role(RoleTooltip)
 			look(tip)
+			if instant {
+				tip.Style(style.Enter())
+			}
 			if e.n(tip.id).first != 0 {
 				return
 			}
@@ -428,7 +445,7 @@ func (t *tipState) show(id nodeID, link int) {
 			style.MaxWidth(320), style.Padding(4, 8), style.Radius(5),
 			style.Background(style.Palette.Inverse), style.TextColor(style.Palette.InverseText),
 			style.FontSize(e.themeOf(id).FontSize-1),
-			style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)}), t.style,
+			style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)}), tipStyle,
 		).Role(RoleTooltip)
 		Text(t.text)
 	})
@@ -436,6 +453,10 @@ func (t *tipState) show(id nodeID, link int) {
 
 // hide hides the tip showing, and stops waiting to show one.
 func (t *tipState) hide() {
+	t.hideMode(false, false)
+}
+
+func (t *tipState) hideMode(instant, keepWarm bool) {
 	if t.cancel != nil {
 		t.cancel()
 		t.cancel = nil
@@ -443,8 +464,12 @@ func (t *tipState) hide() {
 	t.waiting = 0
 	if t.shown != 0 {
 		t.shown, t.link = 0, -1
-		t.hidden = t.e.clock()
-		t.e.popLayer(&t.l)
+		if keepWarm {
+			t.hidden = t.e.clock()
+		} else {
+			t.hidden = time.Time{}
+		}
+		t.ghost = t.e.popLayerMode(&t.l, instant)
 	}
 }
 

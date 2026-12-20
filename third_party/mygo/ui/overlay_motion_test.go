@@ -139,3 +139,140 @@ func TestOverlayStyles(t *testing.T) {
 		t.Errorf("the submenu's radius is %v, want 12", tt.e.style(sub).Radius)
 	}
 }
+
+func TestFlippedOverlayMirrorsExplicitOriginAndWarmTooltipSkipsReplay(t *testing.T) {
+	open := NewSignal(false)
+	var c *Context
+	tt := NewTester(func() {
+		c = Current()
+		Row().Style(style.Padding(4), style.Gap(8), style.Align(style.Start)).Children(func() {
+			anchor := Button("TopBtn").Tooltip("First tip")
+			PopoverBase(anchor, open, func(panel Element) {
+				panel.Style(
+					style.Size(120, 40),
+					style.Origin(0.5, 1),
+					style.Enter(style.Opacity(0), style.Scale(0.5), style.Y(4)),
+					Animate(&Transition{
+						Opacity:   true,
+						Pose:      true,
+						Flip:      true,
+						Animation: Animation{Duration: 150 * time.Millisecond},
+					}),
+				)
+			}, Placement{Side: SideTop, Align: style.Center, Offset: 4})
+			Button("NextBtn").Tooltip("Second tip")
+		})
+	}, 400, 300)
+	defer tt.Close()
+	tt.Frame()
+
+	handle(func() { open.Set(true) })
+	tt.Frame()
+	pID := panelOf(t, tt)
+	r := tt.e.absRect(pID)
+	tr := style.Transform{Scale: 0.5, OriginX: style.Frac(0.5), OriginY: style.Frac(1)}
+	m, ok := tt.e.pose(pID, &tr, r, 0, 0)
+	if !ok {
+		t.Fatal("expected flipped panel pose matrix")
+	}
+	topMidY := m.Y + r.Y*m.D
+	if topMidY < r.Y-1 || topMidY > r.Y+1 {
+		t.Fatalf("flipped panel top edge moved to %.2f (r.Y=%.2f), expected mirrored origin at top edge (oy=0)", topMidY, r.Y)
+	}
+	handle(func() { open.Set(false) })
+	tt.Advance(250 * time.Millisecond)
+
+	handle(func() {
+		c.SetTooltipStyle(style.Of(
+			style.Enter(style.Opacity(0), style.Scale(0.97), style.Y(3)),
+			style.Exit(style.Opacity(0), style.Scale(0.98), style.Y(2)),
+			Animate(&Transition{
+				Opacity:      true,
+				Pose:         true,
+				Flip:         true,
+				Animation:    Animation{Duration: 125 * time.Millisecond},
+				ExitDuration: 90 * time.Millisecond,
+			}),
+		))
+	})
+
+	b1, _ := tt.Find("TopBtn")
+	b2, _ := tt.Find("NextBtn")
+	tt.MoveTo(Point{X: b1.X + b1.W/2, Y: b1.Y + b1.H/2})
+	tt.Advance(700 * time.Millisecond)
+	if !tt.HasText("First tip") {
+		t.Fatal("expected first tooltip after cold hover delay")
+	}
+	tt.Advance(200 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected cold tooltip enter to settle")
+	}
+
+	tt.MoveTo(Point{X: b2.X + b2.W/2, Y: b2.Y + b2.H/2})
+	tt.Frame()
+	if !tt.HasText("Second tip") {
+		t.Fatal("expected second tooltip immediately on warm hop")
+	}
+	if tt.Animating() {
+		t.Fatal("expected warm tooltip hop to skip Enter/Exit replay")
+	}
+	if len(tt.e.layers) != 1 {
+		t.Fatalf("expected single tooltip layer with zero overlapping exit ghost, got %d", len(tt.e.layers))
+	}
+
+	tt.MoveTo(Point{X: 350, Y: 250})
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected leaving tooltip completely to play Exit fade")
+	}
+	tt.Advance(150 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected tooltip Exit fade to settle")
+	}
+}
+
+func TestInstantMatchRecordsPositionForNextPointerGlide(t *testing.T) {
+	active := NewSignal(0)
+	instant := NewSignal(true)
+	type k struct{}
+	tt := NewTester(func() {
+		Column().Style(style.Size(200, 120)).Children(func() {
+			for i := 0; i < 2; i++ {
+				idx := i
+				Box().Style(style.Size(200, 32)).Children(func() {
+					Show(func() bool { return active.Get() == idx }, func() {
+						dur := 160 * time.Millisecond
+						if instant.Peek() {
+							dur = -1
+						}
+						Box().Style(style.Size(200, 32), Animate(&Transition{
+							Position:  true,
+							Size:      true,
+							Match:     k{},
+							Animation: Animation{Duration: dur},
+						}))
+					})
+				})
+			}
+		})
+	}, 200, 120)
+	defer tt.Close()
+
+	tt.Frame()
+	active.Set(1)
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected Duration<0 Match element to snap without animating")
+	}
+
+	instant.Set(false)
+	active.Set(0)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected next pointer switch after instant Match to glide from recorded position")
+	}
+	tt.Advance(220 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected glide to settle cleanly")
+	}
+}

@@ -405,14 +405,32 @@ func (e *engine) poseOf(id nodeID, st *cstyle, r Rect, dx, dy float32) (scene.Af
 // (dx, dy) more, as poseMatrix does.
 func (e *engine) pose(id nodeID, pose *style.Transform, r Rect, dx, dy float32) (scene.Affine, bool) {
 	if e.n(id).parent == 0 && id != e.root && (pose.Scale != 0 && pose.Scale != 1 || pose.Rotate != 0) {
-		// The panel of an attached layer grows from its anchor
-		// (AttachedPlacement), unless its style says otherwise.
-		_, okX := pose.OriginX.Value()
-		_, okY := pose.OriginY.Value()
-		if fx, fy, ok := e.attachedOrigin(id, r); ok && !okX && !okY {
-			p := *pose
-			p.OriginX, p.OriginY = style.Frac(fx), style.Frac(fy)
-			pose = &p
+		ox, okX := pose.OriginX.Value()
+		oy, okY := pose.OriginY.Value()
+		if !okX && !okY {
+			if fx, fy, ok := e.attachedOrigin(id, r); ok {
+				p := *pose
+				p.OriginX, p.OriginY = style.Frac(fx), style.Frac(fy)
+				pose = &p
+			}
+		} else if tr := transitionOf(e.style(id)); tr != nil && tr.Flip {
+			for _, l := range e.layers {
+				if l.root != id {
+					continue
+				}
+				across, down := l.flipped()
+				if across || down {
+					p := *pose
+					if across && okX {
+						p.OriginX = style.Frac(1 - ox)
+					}
+					if down && okY {
+						p.OriginY = style.Frac(1 - oy)
+					}
+					pose = &p
+				}
+				break
+			}
 		}
 	}
 	return poseMatrix(pose, r, dx, dy)
@@ -650,6 +668,9 @@ func (e *engine) transition(id nodeID, a, b *cstyle) {
 	if tr == nil || e.instant || tr.Animation.Duration < 0 {
 		if moving {
 			e.stopMotion(id)
+		}
+		if tr != nil && tr.Match != nil {
+			e.noteMatch(id)
 		}
 		return
 	}

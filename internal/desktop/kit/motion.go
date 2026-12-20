@@ -148,7 +148,6 @@ var (
 		ui.Animate(ContentFadeTransition),
 	)
 	tooltipMotion = s.Of(
-		s.Origin(0.5, 1),
 		s.Enter(s.Opacity(0), s.Scale(0.97), s.Translate(0, 3)),
 		s.Exit(s.Opacity(0), s.Scale(0.98), s.Translate(0, 2)),
 		ui.Animate(TooltipTransition),
@@ -227,35 +226,19 @@ func FloatMotion(dy float32) s.Attr {
 
 // PopoverMotion returns trigger-anchored fade+scale+translate enter/exit motion
 // with Flip enabled so overlays mirror smoothly when flipped across their anchor.
-func PopoverMotion(side ui.Side, align s.Alignment) s.Attr {
-	var ox, oy float32 = 0.5, 0.5
+func PopoverMotion(side ui.Side, _ s.Alignment) s.Attr {
 	var dx, dy float32
-	alignFrac := func(a s.Alignment) float32 {
-		switch a {
-		case s.Start:
-			return 0.06
-		case s.End:
-			return 0.94
-		default:
-			return 0.5
-		}
-	}
 	switch side {
 	case ui.SideTop:
-		ox, oy = alignFrac(align), 1
 		dy = 4
 	case ui.SideLeft:
-		ox, oy = 1, alignFrac(align)
 		dx = 4
 	case ui.SideRight:
-		ox, oy = 0, alignFrac(align)
 		dx = -4
 	default:
-		ox, oy = alignFrac(align), 0
 		dy = -4
 	}
 	return s.Of(
-		s.Origin(ox, oy),
 		s.Enter(s.Opacity(0), s.Scale(0.96), s.Translate(dx, dy)),
 		s.Exit(s.Opacity(0), s.Scale(0.97), s.Translate(dx*0.75, dy*0.75)),
 		ui.Animate(PopoverTransition),
