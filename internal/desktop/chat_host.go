@@ -158,14 +158,30 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	sh.chatTabs.Set(next)
 
 	wasActive := sh.activeChatTab.Peek() == tabID
+	hasTermTabs := sh.workspace != nil && len(sh.workspace.Tabs()) > 0
+	fallbackToTerminal := false
 	if wasActive {
-		sh.activeChatTab.Set("")
-		sh.reattachActiveTerminalTab()
+		if hasTermTabs {
+			sh.activeChatTab.Set("")
+			sh.reattachActiveTerminalTab()
+			fallbackToTerminal = true
+		} else if len(next) > 0 {
+			pick := idx
+			if pick >= len(next) {
+				pick = len(next) - 1
+			}
+			sh.ActivateChatTab(next[pick].ID)
+		} else {
+			sh.activeChatTab.Set("")
+			if sh.SettingsOpen() {
+				sh.settingsState.Active.Set(true)
+			}
+		}
 	}
 	sh.releaseChatSessionIfUnused(removed.SessionID)
 	sh.deleteChatSessionBinding(removed.SessionID)
 	sh.bumpTabs()
-	if wasActive {
+	if fallbackToTerminal {
 		sh.postUI(sh.focusActiveTerminal)
 	}
 	return true

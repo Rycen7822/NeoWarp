@@ -28,7 +28,6 @@ type tabEntry struct {
 	item       TabItem
 	groupStart bool
 	groupEnd   bool
-	clusterGap bool
 	groupColor s.Color
 	hasColor   bool
 }
@@ -201,42 +200,32 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		}
 
 		type tabSnapshot struct {
-			order    []string
-			byID     map[string]tabEntry
-			gapCount int
+			order []string
+			byID  map[string]tabEntry
 		}
 		snapMemo := ui.NewMemoFunc(func() tabSnapshot {
 			list := tabsFn()
 			order := make([]string, len(list))
 			byID := make(map[string]tabEntry, len(list))
-			gapCount := 0
 			prevGID := ""
-			prevGrouped := false
 			for i, it := range list {
 				col, hasColor := ParseHexColor(it.GroupColor)
 				gid := it.GroupID
 				groupStart := gid != "" && (i == 0 || prevGID != gid)
 				groupEnd := gid != "" && (i+1 == len(list) || list[i+1].GroupID != gid)
-				curGrouped := gid != "" && hasColor
-				clusterGap := i > 0 && ((curGrouped && gid != prevGID) || (prevGrouped && !curGrouped))
-				if clusterGap {
-					gapCount++
-				}
 				order[i] = it.ID
 				byID[it.ID] = tabEntry{
 					item:       it,
 					groupStart: groupStart,
 					groupEnd:   groupEnd,
-					clusterGap: clusterGap,
 					groupColor: col,
 					hasColor:   hasColor,
 				}
 				prevGID = gid
-				prevGrouped = curGrouped
 			}
-			return tabSnapshot{order: order, byID: byID, gapCount: gapCount}
+			return tabSnapshot{order: order, byID: byID}
 		}, func(a, b tabSnapshot) bool {
-			return a.gapCount == b.gapCount && slices.Equal(a.order, b.order) && maps.Equal(a.byID, b.byID)
+			return slices.Equal(a.order, b.order) && maps.Equal(a.byID, b.byID)
 		})
 		orderMemo := ui.NewMemoFunc(func() []string {
 			return snapMemo.Get().order
@@ -254,7 +243,6 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		const (
 			tabPreferredW = float32(184)
 			tabMinW       = float32(104)
-			tabClusterGap = float32(4)
 		)
 		availW := ui.NewSignal[float32](0)
 		alive := true
@@ -273,7 +261,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 			if avail <= 0 {
 				return false
 			}
-			return float32(n)*tabMinW+float32(snap.gapCount)*tabClusterGap > avail
+			return float32(n)*tabMinW > avail
 		})
 
 		leftGroup := ui.Row().Style(
@@ -333,7 +321,6 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 						tabMinW,
 						tabHeight,
 						dotSize,
-						tabClusterGap,
 					)
 				})
 			})
@@ -414,7 +401,6 @@ func renderTab(
 	minW float32,
 	tabHeight float32,
 	dotSize float32,
-	clusterGap float32,
 ) {
 	r := t.Ruler
 	p := t.Palette
@@ -460,11 +446,7 @@ func renderTab(
 			}
 			sep := float32(r.PanelSeparatorWidth)
 			leftSep := float32(0)
-			leftMargin := float32(0)
-			if entry.clusterGap {
-				leftMargin = clusterGap
-				leftSep = sep
-			} else if firstSel.Is(tabID) {
+			if firstSel.Is(tabID) {
 				leftSep = sep
 			}
 			widthAttr := s.Of(s.Width(preferredW), s.MinWidth(minW), s.Shrink(1))
@@ -478,7 +460,6 @@ func renderTab(
 				s.Gap(gapSmall(r)),
 				s.Height(tabHeight),
 				widthAttr,
-				s.Margin(0, 0, 0, leftMargin),
 				s.Padding(0, padRight, 0, padLeft),
 				s.Radius(0),
 				s.Background(bg),

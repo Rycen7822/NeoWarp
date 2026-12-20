@@ -45,8 +45,17 @@ func (sh *Shell) OpenSettings() {
 func (sh *Shell) CloseSettings() {
 	sh.settingsState.Open.Set(false)
 	sh.settingsState.Active.Set(false)
+	hasTermTabs := sh.workspace != nil && len(sh.workspace.Tabs()) > 0
+	if !hasTermTabs && sh.ActiveChatTabID() == "" && sh.chatTabs != nil {
+		if entries := sh.chatTabs.Peek(); len(entries) > 0 {
+			sh.ActivateChatTab(entries[0].ID)
+			return
+		}
+	}
 	sh.bumpTabs()
-	sh.postUI(sh.focusActiveTerminal)
+	if hasTermTabs && sh.ActiveChatTabID() == "" {
+		sh.postUI(sh.focusActiveTerminal)
+	}
 }
 
 func (sh *Shell) SettingsOpen() bool {

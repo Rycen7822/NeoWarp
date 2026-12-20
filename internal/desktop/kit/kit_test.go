@@ -1228,17 +1228,17 @@ func TestTitleTabBarProjectColorGrouping(t *testing.T) {
 	rBad := mustRect("Bad Hex")
 	rCfg := mustRect("Settings")
 
-	if gap := rA1.X - (rU1.X + rU1.W); gap != 4 {
-		t.Fatalf("gap Ungrouped->Alpha1 = %v, want 4", gap)
+	if gap := rA1.X - (rU1.X + rU1.W); gap != 0 {
+		t.Fatalf("gap Ungrouped->Alpha1 = %v, want 0", gap)
 	}
 	if gap := rA2.X - (rA1.X + rA1.W); gap != 0 {
 		t.Fatalf("gap Alpha1->Alpha2 = %v, want 0", gap)
 	}
-	if gap := rB1.X - (rA2.X + rA2.W); gap != 4 {
-		t.Fatalf("gap Alpha2->Beta1 = %v, want 4", gap)
+	if gap := rB1.X - (rA2.X + rA2.W); gap != 0 {
+		t.Fatalf("gap Alpha2->Beta1 = %v, want 0", gap)
 	}
-	if gap := rBad.X - (rB1.X + rB1.W); gap != 4 {
-		t.Fatalf("gap Beta1->BadHex = %v, want 4", gap)
+	if gap := rBad.X - (rB1.X + rB1.W); gap != 0 {
+		t.Fatalf("gap Beta1->BadHex = %v, want 0", gap)
 	}
 	if gap := rCfg.X - (rBad.X + rBad.W); gap != 0 {
 		t.Fatalf("gap BadHex->Settings = %v, want 0", gap)
@@ -1316,8 +1316,8 @@ func TestTitleTabBarProjectColorGrouping(t *testing.T) {
 	img = tt.Image()
 	rU1 = mustRect("Shell")
 	rA2 = mustRect("Alpha 2")
-	if gap := rA2.X - (rU1.X + rU1.W); gap != 4 {
-		t.Fatalf("promoted groupStart Alpha 2 gap = %v, want 4", gap)
+	if gap := rA2.X - (rU1.X + rU1.W); gap != 0 {
+		t.Fatalf("promoted groupStart Alpha 2 gap = %v, want 0", gap)
 	}
 	if !hasPurpleDot(rA2) {
 		t.Fatal("expected promoted groupStart tab Alpha 2 to render 6px color dot")

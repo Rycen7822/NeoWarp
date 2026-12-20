@@ -1557,3 +1557,73 @@ func TestBuildThemeBundleDangerContrast(t *testing.T) {
 			customTB.tokens.Palette.Surface1.Hex(), customResolved.Palette().Surface1.Hex())
 	}
 }
+
+func TestClosingSoleTerminalTabWhenChatTabOpen(t *testing.T) {
+	loadGhosttyForTest(t)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1440, 860)
+	defer tt.Close()
+	tt.Frame()
+
+	termTabs := sh.Workspace().Tabs()
+	if len(termTabs) != 1 {
+		t.Fatalf("initial terminal tabs = %d, want 1", len(termTabs))
+	}
+	termID := termTabs[0].ID
+	if tabs := sh.titleBarTabs(); len(tabs) != 1 || tabs[0].Closable {
+		t.Fatalf("single tab should not be closable, got %+v", tabs)
+	}
+
+	chatID := sh.OpenChatTab("Agent chat")
+	tt.Frame()
+	if chatID == "" {
+		t.Fatal("OpenChatTab returned empty id")
+	}
+	tabs := sh.titleBarTabs()
+	if len(tabs) != 2 {
+		t.Fatalf("expected 2 tabs (terminal + chat), got %d", len(tabs))
+	}
+	for _, tb := range tabs {
+		if !tb.Closable {
+			t.Fatalf("tab %q should be closable when 2 total tabs exist", tb.ID)
+		}
+	}
+
+	if err := sh.CloseTab(termID); err != nil {
+		t.Fatalf("CloseTab(%q) failed: %v", termID, err)
+	}
+	tt.Frame()
+	if got := len(sh.Workspace().Tabs()); got != 0 {
+		t.Fatalf("remaining terminal tabs = %d, want 0", got)
+	}
+	if sh.ActiveChatTabID() != chatID {
+		t.Fatalf("ActiveChatTabID = %q, want %q", sh.ActiveChatTabID(), chatID)
+	}
+	after := sh.titleBarTabs()
+	if len(after) != 1 || after[0].ID != chatID || after[0].Closable {
+		t.Fatalf("sole remaining chat tab state = %+v, want non-closable %q", after, chatID)
+	}
+
+	chat2 := sh.OpenChatTab("Second chat")
+	tt.Frame()
+	if len(sh.titleBarTabs()) != 2 {
+		t.Fatalf("expected 2 chat tabs, got %d", len(sh.titleBarTabs()))
+	}
+	sh.CloseChatTab(chat2)
+	tt.Frame()
+	if sh.ActiveChatTabID() != chatID {
+		t.Fatalf("after closing active chat2 with 0 terminal tabs, active = %q, want %q",
+			sh.ActiveChatTabID(), chatID)
+	}
+	assertReactiveClean(t, tt)
+}

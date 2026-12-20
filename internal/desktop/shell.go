@@ -1036,7 +1036,25 @@ func (sh *Shell) CloseTab(tabID string) error {
 	}
 	sh.deleteTerminalTabBinding(tabID)
 	sh.syncActiveTabMetadata()
-	sh.postUI(sh.focusActiveTerminal)
+	if len(sh.workspace.Tabs()) == 0 {
+		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" {
+			if sh.chatTabs != nil {
+				if entries := sh.chatTabs.Peek(); len(entries) > 0 {
+					sh.ActivateChatTab(entries[0].ID)
+				} else if sh.SettingsOpen() {
+					sh.settingsState.Active.Set(true)
+				}
+			} else if sh.SettingsOpen() {
+				sh.settingsState.Active.Set(true)
+			}
+		}
+		sh.bumpTabs()
+		return nil
+	}
+	sh.bumpTabs()
+	if !sh.SettingsActive() && sh.ActiveChatTabID() == "" {
+		sh.postUI(sh.focusActiveTerminal)
+	}
 	return nil
 }
 
@@ -1220,7 +1238,26 @@ func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
 	return false
 }
 
+func (sh *Shell) totalOpenTabs() int {
+	total := 0
+	if sh.workspace != nil {
+		total += len(sh.workspace.Tabs())
+	} else {
+		total++
+	}
+	if sh.chatTabs != nil {
+		total += len(sh.chatTabs.Peek())
+	}
+	if sh.settingsState != nil && sh.settingsState.IsOpen() {
+		total++
+	}
+	return total
+}
+
 func (sh *Shell) closeActiveTabOrSettings() {
+	if sh.totalOpenTabs() <= 1 {
+		return
+	}
 	if sh.SettingsActive() {
 		sh.CloseSettings()
 		return
@@ -1229,10 +1266,7 @@ func (sh *Shell) closeActiveTabOrSettings() {
 		sh.CloseChatTab(chatID)
 		return
 	}
-	if sh.workspace == nil {
-		return
-	}
-	if len(sh.workspace.Tabs()) <= 1 {
+	if sh.workspace == nil || len(sh.workspace.Tabs()) == 0 {
 		return
 	}
 	_ = sh.CloseTab(sh.workspace.ActiveTabID())
@@ -2023,6 +2057,17 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	}
 
 	var items []kit.TabItem
+	termCount := 1
+	var raw []termcontract.TabState
+	if sh.workspace != nil {
+		raw = sh.workspace.Tabs()
+		termCount = len(raw)
+	}
+	totalTabs := termCount + len(chatEntries)
+	if settingsOpen {
+		totalTabs++
+	}
+	canClose := totalTabs > 1
 	if sh.workspace == nil {
 		items = []kit.TabItem{{
 			ID:       "legacy",
@@ -2030,7 +2075,6 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			Closable: false,
 		}}
 	} else {
-		raw := sh.workspace.Tabs()
 		items = make([]kit.TabItem, 0, len(raw)+len(chatEntries)+1)
 		for i, tab := range raw {
 			title := strings.TrimSpace(tab.Title)
@@ -2044,7 +2088,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			items = append(items, kit.TabItem{
 				ID:         tab.ID,
 				Title:      title,
-				Closable:   len(raw) > 1,
+				Closable:   canClose,
 				GroupID:    gid,
 				GroupLabel: glabel,
 				GroupColor: gcolor,
@@ -2056,7 +2100,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		items = append(items, kit.TabItem{
 			ID:         c.ID,
 			Title:      c.Title,
-			Closable:   true,
+			Closable:   canClose,
 			GroupID:    gid,
 			GroupLabel: glabel,
 			GroupColor: gcolor,
@@ -2067,7 +2111,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		items = append(items, kit.TabItem{
 			ID:       settingsui.TabID,
 			Title:    sh.tr.T(i18n.KeySettingsTitle),
-			Closable: true,
+			Closable: canClose,
 		})
 	}
 	return items
@@ -2515,9 +2559,7 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		sh.settingsState.Active.Set(false)
 		_, _ = sh.NewTab(ctx)
 	case config.ActionCloseTab:
-		if sh.workspace != nil {
-			_ = sh.CloseTab(sh.workspace.ActiveTabID())
-		}
+		sh.closeActiveTabOrSettings()
 	case config.ActionUndoCloseTab:
 		sh.settingsState.Active.Set(false)
 		_, _ = sh.UndoCloseTab(ctx)
