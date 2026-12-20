@@ -176,9 +176,9 @@ func tokenizeWarpCommandLine(line string, state uint64, dst []editor.Token) ([]e
 				continue
 			}
 			low := strings.ToLower(word)
-			if isWarpShellKeyword(low) {
+			if warpShellKeywords[low] {
 				dst = emitWarpToken(dst, i, editor.TokenKeyword)
-				if !isWarpCommandPrefixKeyword(low) {
+				if !warpCommandPrefixKeywords[low] {
 					expectCmd = false
 					curCmd = low
 					argPos = 0
@@ -342,9 +342,7 @@ func matchWarpOperator(line string, i int) (end int, resetsCmd bool) {
 	case strings.HasPrefix(rem, ">>"), strings.HasPrefix(rem, "<<"),
 		strings.HasPrefix(rem, "2>"), strings.HasPrefix(rem, "&>"):
 		return i + 2, false
-	case rem[0] == '|' || rem[0] == ';':
-		return i + 1, true
-	case rem[0] == '&':
+	case rem[0] == '|' || rem[0] == ';' || rem[0] == '&':
 		return i + 1, true
 	case rem[0] == '>' || rem[0] == '<':
 		return i + 1, false
@@ -423,77 +421,20 @@ var warpCommandPrefixKeywords = map[string]bool{
 	"do": true, "else": true, "if": true, "while": true, "until": true,
 }
 
-func isWarpShellKeyword(low string) bool {
-	return warpShellKeywords[low]
-}
-
-func isWarpCommandPrefixKeyword(low string) bool {
-	return warpCommandPrefixKeywords[low]
+var warpGHSubcommands = map[string]bool{
+	"pr": true, "issue": true, "repo": true, "run": true,
+	"workflow": true, "release": true, "auth": true, "gist": true,
 }
 
 func isKnownWarpSubcommand(cmd, word string) bool {
 	low := strings.ToLower(word)
-	var specs []subcmdSpec
-	switch cmd {
-	case "conda", "mamba":
-		specs = condaSubcommands
-	case "git":
-		specs = gitSubcommands
-	case "npm", "pnpm", "yarn", "bun":
-		specs = pkgManagerSubcommands
-	case "uv":
-		specs = uvSubcommands
-	case "pip", "pip3":
-		specs = pipSubcommands
-	case "docker":
-		specs = dockerSubcommands
-	case "go":
-		specs = goSubcommands
-	case "cargo":
-		specs = cargoSubcommands
-	case "kubectl":
-		specs = kubectlSubcommands
-	case "systemctl":
-		specs = systemctlSubcommands
-	case "gh":
-		return low == "pr" || low == "issue" || low == "repo" || low == "run" ||
-			low == "workflow" || low == "release" || low == "auth" || low == "gist"
-	default:
-		return false
+	if specs, ok := commandSubcommandSpecs[cmd]; ok {
+		return hasSubcmdSpec(specs, low)
 	}
-	for _, sp := range specs {
-		if sp.name == low {
-			return true
-		}
-	}
-	return false
+	return cmd == "gh" && warpGHSubcommands[low]
 }
 
 func isKnownNestedWarpSubcommand(cmd, sub, word string) bool {
-	low := strings.ToLower(word)
-	var specs []subcmdSpec
-	switch cmd + ":" + sub {
-	case "conda:env", "mamba:env":
-		specs = condaEnvSubcommands
-	case "git:stash":
-		specs = gitStashSubcommands
-	case "git:worktree":
-		specs = gitWorktreeSubcommands
-	case "docker:compose":
-		specs = dockerComposeSubcommands
-	case "go:mod":
-		specs = goModSubcommands
-	case "uv:pip":
-		specs = pipSubcommands
-	case "uv:python":
-		specs = uvPythonSubcommands
-	default:
-		return false
-	}
-	for _, sp := range specs {
-		if sp.name == low {
-			return true
-		}
-	}
-	return false
+	specs, ok := nestedSubcommandSpecs[cmd+":"+sub]
+	return ok && hasSubcmdSpec(specs, strings.ToLower(word))
 }

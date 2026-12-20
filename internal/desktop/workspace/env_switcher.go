@@ -16,13 +16,15 @@ type nodeEnvCatalog struct {
 	Versions []string
 }
 
+var condaBaseDirs = []string{"miniconda3", "anaconda3", "miniforge3", "mambaforge", ".conda"}
+
 func discoverCondaEnvs(
 	spec terminal.SessionLaunchSpec,
 	env PaneEnvInfo,
 	liveEnv map[string]string,
 ) ([]string, bool) {
 	var envDirs []string
-	var envTxtPaths []string
+	var envTxtPath string
 	isWSL := spec.Host == terminal.HostWSL
 
 	addDir := func(p string) {
@@ -34,10 +36,10 @@ func discoverCondaEnvs(
 	if isWSL && spec.WSLDistro != "" {
 		home := strings.TrimRight(strings.TrimSpace(env.Home), "/")
 		if home != "" {
-			for _, sub := range []string{"miniconda3/envs", "anaconda3/envs", "miniforge3/envs", "mambaforge/envs", ".conda/envs"} {
-				addDir(resolveWSLPathToHost(home+"/"+sub, spec.WSLDistro))
+			for _, sub := range condaBaseDirs {
+				addDir(resolveWSLPathToHost(home+"/"+sub+"/envs", spec.WSLDistro))
 			}
-			envTxtPaths = append(envTxtPaths, resolveWSLPathToHost(home+"/.conda/environments.txt", spec.WSLDistro))
+			envTxtPath = resolveWSLPathToHost(home+"/.conda/environments.txt", spec.WSLDistro)
 		}
 		if cp := strings.TrimRight(strings.TrimSpace(liveEnv["CONDA_PREFIX"]), "/"); strings.HasPrefix(cp, "/") {
 			if idx := strings.LastIndex(cp, "/envs/"); idx >= 0 {
@@ -49,10 +51,10 @@ func discoverCondaEnvs(
 	} else {
 		home := resolveLocalHome(env.Home)
 		if home != "" {
-			for _, sub := range []string{"miniconda3", "anaconda3", "miniforge3", "mambaforge", ".conda"} {
+			for _, sub := range condaBaseDirs {
 				addDir(filepath.Join(home, sub, "envs"))
 			}
-			envTxtPaths = append(envTxtPaths, filepath.Join(home, ".conda", "environments.txt"))
+			envTxtPath = filepath.Join(home, ".conda", "environments.txt")
 		}
 		if cp := strings.TrimSpace(liveEnv["CONDA_PREFIX"]); cp != "" {
 			parent := filepath.Dir(cp)
@@ -89,18 +91,14 @@ func discoverCondaEnvs(
 			}
 		}
 	}
-	for _, txt := range envTxtPaths {
-		data, err := os.ReadFile(txt)
-		if err != nil {
-			continue
-		}
-		installed = true
-		for _, line := range strings.Split(string(data), "\n") {
-			clean := strings.TrimSpace(line)
-			if clean == "" {
-				continue
+	if envTxtPath != "" {
+		if data, err := os.ReadFile(envTxtPath); err == nil {
+			installed = true
+			for _, line := range strings.Split(string(data), "\n") {
+				if clean := strings.TrimSpace(line); clean != "" {
+					addName(cleanEnvBaseName(clean))
+				}
 			}
-			addName(cleanEnvBaseName(clean))
 		}
 	}
 
@@ -141,23 +139,26 @@ func discoverNodeVersions(
 	}
 
 	if isWSL && spec.WSLDistro != "" {
+		addWSLRoot := func(mgr, p string) {
+			addRoot(mgr, resolveWSLPathToHost(p, spec.WSLDistro))
+		}
 		home := strings.TrimRight(strings.TrimSpace(env.Home), "/")
 		if nvmDir := strings.TrimRight(strings.TrimSpace(liveEnv["NVM_DIR"]), "/"); strings.HasPrefix(nvmDir, "/") {
-			addRoot("nvm", resolveWSLPathToHost(nvmDir+"/versions/node", spec.WSLDistro))
+			addWSLRoot("nvm", nvmDir+"/versions/node")
 		}
-		if nvmBin := strings.TrimRight(strings.TrimSpace(liveEnv["NVM_BIN"]), "/"); strings.Contains(nvmBin, "/versions/node/") {
+		if nvmBin := strings.TrimRight(strings.TrimSpace(liveEnv["NVM_BIN"]), "/"); nvmBin != "" {
 			if idx := strings.Index(nvmBin, "/versions/node/"); idx >= 0 {
-				addRoot("nvm", resolveWSLPathToHost(nvmBin[:idx+len("/versions/node")], spec.WSLDistro))
+				addWSLRoot("nvm", nvmBin[:idx+len("/versions/node")])
 			}
 		}
 		if home != "" {
-			addRoot("nvm", resolveWSLPathToHost(home+"/.nvm/versions/node", spec.WSLDistro))
-			addRoot("fnm", resolveWSLPathToHost(home+"/.local/share/fnm/node-versions", spec.WSLDistro))
-			addRoot("fnm", resolveWSLPathToHost(home+"/.fnm/node-versions", spec.WSLDistro))
-			addRoot("volta", resolveWSLPathToHost(home+"/.volta/tools/image/node", spec.WSLDistro))
+			addWSLRoot("nvm", home+"/.nvm/versions/node")
+			addWSLRoot("fnm", home+"/.local/share/fnm/node-versions")
+			addWSLRoot("fnm", home+"/.fnm/node-versions")
+			addWSLRoot("volta", home+"/.volta/tools/image/node")
 		}
 		if volta := strings.TrimRight(strings.TrimSpace(liveEnv["VOLTA_HOME"]), "/"); strings.HasPrefix(volta, "/") {
-			addRoot("volta", resolveWSLPathToHost(volta+"/tools/image/node", spec.WSLDistro))
+			addWSLRoot("volta", volta+"/tools/image/node")
 		}
 	} else {
 		home := resolveLocalHome(env.Home)
@@ -170,9 +171,7 @@ func discoverNodeVersions(
 				filepath.Join(os.Getenv("APPDATA"), "nvm"),
 				filepath.Join(os.Getenv("LOCALAPPDATA"), "nvm"),
 			} {
-				if strings.TrimSpace(candidate) != "" {
-					addRoot("nvm", candidate)
-				}
+				addRoot("nvm", candidate)
 			}
 		}
 		if home != "" {

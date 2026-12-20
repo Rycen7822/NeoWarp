@@ -400,22 +400,18 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 
 	ui.Show(state.Find.Open, func() {
-		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(
+		barAttrs := append(
+			ct.popoverCardStyle(340, 0),
 			s.Position(s.Absolute),
 			s.Top(32),
 			s.Right(16),
 			s.ZIndex(15),
-			s.Width(340),
 			s.MaxWidth(s.Percent(92)),
 			s.Align(s.Center),
-			s.Background(ct.PopoverBG),
-			s.BorderWidth(ct.BorderWidth),
-			s.BorderColor(ct.HairlineDefault),
-			s.Radius(ChatRadiusLG),
-			ct.popoverShadowAttr(),
 			s.Padding(4, 8),
 			s.Gap(4),
 		)
+		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(barAttrs...)
 		bar.OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
 			case ui.KeyEscape:
@@ -490,24 +486,15 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 				s.Padding(0, 2),
 			)
 
-			findBarDivider(ct)
+			renderChatVerticalDivider(ct, 0)
 			renderFindStepButton(ct, state, actions, icons.ChevronUp, "Previous match", "Previous match (Shift+Enter)", -1)
 			renderFindStepButton(ct, state, actions, icons.ChevronDown, "Next match", "Next match (Enter)", 1)
-			findBarDivider(ct)
+			renderChatVerticalDivider(ct, 0)
 			chatGhostIconButton(ct, icons.Close, "Close find bar", "Close find bar (Esc)", func() {
 				state.CloseFind()
 			})
 		})
 	})
-}
-
-func findBarDivider(ct chatTokens) {
-	ui.Box().Style(
-		s.Width(1),
-		s.Height(16),
-		s.Background(ct.HairlineSubtle),
-		s.NoShrink(true),
-	)
 }
 
 func renderFindStepButton(

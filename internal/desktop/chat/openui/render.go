@@ -26,7 +26,6 @@ const (
 
 type openuiTokens struct {
 	t               kit.Tokens
-	isLight         bool
 	borderW         float32
 	cardBG          s.Color
 	headerBG        s.Color
@@ -66,7 +65,6 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 		errInk := kit.Color(theme.RGBA{R: 0xE4, G: 0x00, B: 0x14, A: 255})
 		return openuiTokens{
 			t:               t,
-			isLight:         true,
 			borderW:         bw,
 			cardBG:          kit.Color(theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255}),
 			headerBG:        fg.Alpha(0.03),
@@ -98,7 +96,6 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 	errInk := kit.Color(theme.RGBA{R: 0xFF, G: 0x65, B: 0x68, A: 255})
 	return openuiTokens{
 		t:               t,
-		isLight:         false,
 		borderW:         bw,
 		cardBG:          kit.Color(theme.RGBA{R: 0x23, G: 0x23, B: 0x23, A: 255}),
 		headerBG:        fg.Alpha(0.04),

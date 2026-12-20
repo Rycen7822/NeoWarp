@@ -242,9 +242,8 @@ func (c *ImageLRU) Clear() {
 }
 
 type chatMarkdownMeta struct {
-	tokens kit.Tokens
-	scale  int
-	state  *SessionState
+	scale int
+	state *SessionState
 }
 
 var (
@@ -252,7 +251,7 @@ var (
 	chatMarkdownMetas  = make(map[*markdown.Options]*chatMarkdownMeta)
 )
 
-func registerChatMarkdownMeta(opts *markdown.Options, t kit.Tokens, scale int) {
+func registerChatMarkdownMeta(opts *markdown.Options, scale int) {
 	if opts == nil {
 		return
 	}
@@ -262,7 +261,6 @@ func registerChatMarkdownMeta(opts *markdown.Options, t kit.Tokens, scale int) {
 		meta = &chatMarkdownMeta{}
 		chatMarkdownMetas[opts] = meta
 	}
-	meta.tokens = t
 	meta.scale = ClampFontScale(scale)
 	chatMarkdownMetaMu.Unlock()
 }
@@ -723,6 +721,7 @@ func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
 	}
 
 	headingSizes := [6]float32{1.2857, 1.1429, 1.0714, 1.0, 1.0, 1.0}
+	headingColor := ct.StrongInk
 	if plain {
 		mt.Text = ct.MutedInk
 		mt.Strong = ct.MutedInk
@@ -732,31 +731,22 @@ func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
 		mt.Code = ct.MutedInk
 		mt.CodeBackground = ct.SubtleFill
 		mt.CodeColors = buildPlainCodeColors(ct)
-		for i, sz := range headingSizes {
-			mt.Headings[i] = markdown.HeadingStyle{
-				Size:   sz,
-				Weight: s.Semibold,
-				Color:  ct.MutedInk,
-				Top:    1.54,
-				Bottom: 0.77,
-			}
-		}
-		return mt
+		headingColor = ct.MutedInk
+	} else {
+		mt.Text = ct.BodyInk
+		mt.Strong = ct.StrongInk
+		mt.Muted = ct.MutedInk
+		mt.QuoteText = ct.MutedInk
+		mt.Link = ct.LinkInk
+		mt.Code = ct.BodyInk
+		mt.CodeBackground = ct.InlineCodeBG
+		mt.CodeColors = buildChatCodeColors(ct.Tokens.Palette)
 	}
-
-	mt.Text = ct.BodyInk
-	mt.Strong = ct.StrongInk
-	mt.Muted = ct.MutedInk
-	mt.QuoteText = ct.MutedInk
-	mt.Link = ct.LinkInk
-	mt.Code = ct.BodyInk
-	mt.CodeBackground = ct.InlineCodeBG
-	mt.CodeColors = buildChatCodeColors(ct.Tokens.Palette)
 	for i, sz := range headingSizes {
 		mt.Headings[i] = markdown.HeadingStyle{
 			Size:   sz,
 			Weight: s.Semibold,
-			Color:  ct.StrongInk,
+			Color:  headingColor,
 			Top:    1.54,
 			Bottom: 0.77,
 		}
@@ -773,7 +763,7 @@ func BuildChatPlainMarkdownOptions(tokens kit.Tokens, scale int) *markdown.Optio
 		Theme:              mt,
 		PreserveLineBreaks: true,
 	}
-	registerChatMarkdownMeta(opts, ct.Tokens, ct.FontScale)
+	registerChatMarkdownMeta(opts, ct.FontScale)
 	opts.CodeBlock = func(b *markdown.CodeBlockView) {
 		renderChatCodeBlock(ct.Tokens, opts, b, nil, true)
 	}
@@ -790,9 +780,9 @@ func BuildChatMarkdownOptions(
 	tokens kit.Tokens,
 	fontScale int,
 	actions ChatActions,
-	onCopyFeedback func(string),
+	_ func(string),
 ) (*markdown.Options, *ImageLRU) {
-	return buildChatMarkdownOptionsWithLoader(tokens, fontScale, actions, nil, nil, onCopyFeedback)
+	return buildChatMarkdownOptionsWithLoader(tokens, fontScale, actions, nil, nil)
 }
 
 func buildChatMarkdownOptionsWithLoader(
@@ -801,7 +791,6 @@ func buildChatMarkdownOptionsWithLoader(
 	actions ChatActions,
 	cache *ImageLRU,
 	loadImage func(url string) (ui.ImageSource, error),
-	_ func(string),
 ) (*markdown.Options, *ImageLRU) {
 	ct := resolveChatTokens(tokens, fontScale)
 	t := ct.Tokens
@@ -837,7 +826,7 @@ func buildChatMarkdownOptionsWithLoader(
 			}
 		},
 	}
-	registerChatMarkdownMeta(opts, t, ct.FontScale)
+	registerChatMarkdownMeta(opts, ct.FontScale)
 
 	if cache == nil {
 		cache = NewImageLRU(opts, DefaultImageLRUCapacity)
@@ -862,14 +851,6 @@ func buildChatMarkdownOptionsWithLoader(
 	return opts, cache
 }
 
-func resolveCodeBlockBGRGBA(ct chatTokens) theme.RGBA {
-	if ct.IsLight {
-		return theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255}
-	}
-	_, _, _, codeRGBA, _, _, _, _, _, _ := resolveDarkChatSurfaces(ct.Tokens.Palette)
-	return codeRGBA
-}
-
 func buildPlainCodeColors(ct chatTokens) *markdown.CodeColors {
 	cc := &markdown.CodeColors{Text: ct.MutedInk}
 	cc.Tokens[syntax.TokenComment].Italic = true
@@ -881,7 +862,7 @@ func buildPlainCodeColors(ct chatTokens) *markdown.CodeColors {
 
 func buildChatCodeColors(p theme.DerivedPalette) *markdown.CodeColors {
 	ct := resolveChatTokens(kit.Tokens{Palette: p}, DefaultFontScale)
-	bg := resolveCodeBlockBGRGBA(ct)
+	bg := chatRGBA(ct.CodeBG.R, ct.CodeBG.G, ct.CodeBG.B)
 	if ct.IsLight && p.Surface1.A > 0 {
 		bg = p.Surface1.Solid()
 	}
@@ -939,11 +920,6 @@ func buildChatCodeColors(p theme.DerivedPalette) *markdown.CodeColors {
 	return cc
 }
 
-func chatMonoMicroAttrs(t kit.Tokens, text string) s.Attr {
-	clean := strings.NewReplacer("\u00b7", " ", "\u2212", "-", "\u2026", "...", "\u2192", "->").Replace(text)
-	return kit.MonoMicroAttrs(t, clean)
-}
-
 func codeIconButton(
 	ct chatTokens,
 	label, tooltip string,
@@ -951,24 +927,55 @@ func codeIconButton(
 	content func(),
 	extra ...s.Attr,
 ) ui.Element {
-	attrs := make([]s.Attr, 0, 12+len(extra))
-	attrs = append(attrs,
-		s.Size(24),
-		s.NoShrink(true),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(ChatRadiusMD),
-		s.Background(s.Transparent),
-		s.Cursor(s.CursorPointer),
-		s.TextColor(ct.MutedInk),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-		ct.focusRingAttr(),
-	)
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().
-		Style(append(attrs, extra...)...)
+		Style(ct.ghostIconButtonStyle(24, ChatRadiusMD, extra...)...)
 	btn.OnClick(onClick)
 	btn.Children(content)
 	return btn
+}
+
+func markdownCodeFrameStyle(ct chatTokens) []s.Attr {
+	return []s.Attr{
+		s.Width(s.Fill),
+		s.Background(ct.CodeBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+		s.Radius(ChatRadiusLG),
+		s.Overflow(s.Clip),
+	}
+}
+
+func renderMarkdownCopyButton(
+	ct chatTokens,
+	copied *ui.Signal[bool],
+	label string,
+	getText func() string,
+) {
+	c := ui.Current()
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	codeIconButton(ct, label, label, func() {
+		if c != nil {
+			c.WriteClipboard(getText())
+		}
+		copied.Set(true)
+		if cancel != nil {
+			cancel()
+		}
+		if c != nil {
+			cancel = c.After(codeCopyConfirmDuration, func() { copied.Set(false) })
+		}
+	}, func() {
+		ui.Show(copied, func() {
+			icons.Render(icons.Check, 14)
+		}, func() {
+			icons.Render(icons.Copy, 14)
+		})
+	}, s.When(copied, s.TextColor(ct.SuccessInk)))
 }
 
 func renderChatCodeBlock(
@@ -979,15 +986,8 @@ func renderChatCodeBlock(
 	plain bool,
 ) {
 	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
-	c := ui.Current()
 	wrapped := ui.NewSignal(false)
 	copied := ui.NewSignal(false)
-	var cancel func()
-	ui.OnCleanup(func() {
-		if cancel != nil {
-			cancel()
-		}
-	})
 
 	filePath, fileLine, hasFile := extractCodeBlockFileTarget(b.Info)
 	friendlyLang := codeFenceLanguageLabel(b.Language)
@@ -1018,35 +1018,13 @@ func renderChatCodeBlock(
 			icons.Render(icons.WordWrap, 14)
 		}, s.When(wrapped, s.Background(ct.ActiveBG), s.TextColor(ct.StrongInk)))
 
-		codeIconButton(ct, "Copy code", "Copy code", func() {
-			text := ui.Untrack(b.Code)
-			if c != nil {
-				c.WriteClipboard(text)
-			}
-			copied.Set(true)
-			if cancel != nil {
-				cancel()
-			}
-			if c != nil {
-				cancel = c.After(codeCopyConfirmDuration, func() { copied.Set(false) })
-			}
-		}, func() {
-			ui.Show(copied, func() {
-				icons.Render(icons.Check, 14)
-			}, func() {
-				icons.Render(icons.Copy, 14)
-			})
-		}, s.When(copied, s.TextColor(ct.SuccessInk)))
+		renderMarkdownCopyButton(ct, copied, "Copy code", func() string {
+			return ui.Untrack(b.Code)
+		})
 	}
 
-	box := ui.Column().Group().Role(ui.RoleGroup).Label("Code block "+ariaLabel).Style(
-		s.Width(s.Fill),
-		s.Background(ct.CodeBG),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.HairlineSubtle),
-		s.Radius(ChatRadiusLG),
-		s.Overflow(s.Clip),
-	)
+	box := ui.Column().Group().Role(ui.RoleGroup).Label("Code block " + ariaLabel).
+		Style(markdownCodeFrameStyle(ct)...)
 	box.Children(func() {
 		if hasLang {
 			ui.Row().Style(
@@ -1120,28 +1098,15 @@ func renderChatCodeBlock(
 
 func renderChatMathBlock(t kit.Tokens, opts *markdown.Options, tex string, plain bool) {
 	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
-	c := ui.Current()
 	copied := ui.NewSignal(false)
-	var cancel func()
-	ui.OnCleanup(func() {
-		if cancel != nil {
-			cancel()
-		}
-	})
 	trimmed := strings.TrimSpace(tex)
 	ink := ct.StrongInk
 	if plain {
 		ink = ct.MutedInk
 	}
 
-	ui.Column().Group().Role(ui.RoleGroup).Label("Display math").Style(
-		s.Width(s.Fill),
-		s.Background(ct.CodeBG),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.HairlineSubtle),
-		s.Radius(ChatRadiusLG),
-		s.Overflow(s.Clip),
-	).Children(func() {
+	ui.Column().Group().Role(ui.RoleGroup).Label("Display math").
+		Style(markdownCodeFrameStyle(ct)...).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Padding(12, 44, 12, 16),
@@ -1170,24 +1135,7 @@ func renderChatMathBlock(t kit.Tokens, opts *markdown.Options, tex string, plain
 			s.GroupFocusWithin(s.Opacity(1)),
 			s.When(copied, s.Opacity(1)),
 		).Children(func() {
-			codeIconButton(ct, "Copy TeX", "Copy TeX", func() {
-				if c != nil {
-					c.WriteClipboard(trimmed)
-				}
-				copied.Set(true)
-				if cancel != nil {
-					cancel()
-				}
-				if c != nil {
-					cancel = c.After(codeCopyConfirmDuration, func() { copied.Set(false) })
-				}
-			}, func() {
-				ui.Show(copied, func() {
-					icons.Render(icons.Check, 14)
-				}, func() {
-					icons.Render(icons.Copy, 14)
-				})
-			}, s.When(copied, s.TextColor(ct.SuccessInk)))
+			renderMarkdownCopyButton(ct, copied, "Copy TeX", func() string { return trimmed })
 		})
 	})
 }
@@ -1490,59 +1438,6 @@ func buildMarkdownLinkPreview(
 			)
 		}
 	}
-}
-
-func ghostActionButton(t kit.Tokens, label string, onClick func(), content func(), extra ...s.Attr) ui.Element {
-	ct := resolveChatTokens(t, DefaultFontScale)
-	attrs := make([]s.Attr, 0, 12+len(extra))
-	attrs = append(attrs,
-		s.Align(s.Center),
-		s.NoShrink(true),
-		s.Height(kit.IconButtonCompact),
-		s.Gap(5),
-		s.Padding(0, 8),
-		s.Radius(ChatRadiusMD),
-		s.BorderWidth(1),
-		s.BorderColor(s.Transparent),
-		s.Cursor(s.CursorPointer),
-		s.TextColor(ct.MutedInk),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-		ct.focusRingAttr(),
-	)
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(append(attrs, extra...)...)
-	btn.OnClick(onClick)
-	btn.Children(content)
-	return btn
-}
-
-func codeHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()) {
-	ct := resolveChatTokens(t, DefaultFontScale)
-	var extra []s.Attr
-	if text == "" {
-		extra = []s.Attr{s.Size(kit.IconButtonCompact), s.Justify(s.Center), s.Padding(0)}
-	}
-	ghostActionButton(t, label, onClick, func() {
-		icons.Render(iconName, kit.IconSizeMicro)
-		if text != "" {
-			ui.Text(text).Style(
-				ct.sansStyle(ct.CaptionSize, s.Regular),
-				s.NoWrap(true),
-			)
-		}
-	}, extra...)
-}
-
-func lightboxHeaderAction(t kit.Tokens, iconName, text, label string, onClick func()) {
-	ct := resolveChatTokens(t, DefaultFontScale)
-	ghostActionButton(t, label, onClick, func() {
-		icons.Render(iconName, kit.IconSizeControl)
-		if text != "" {
-			ui.Text(text).Style(
-				ct.sansStyle(ct.UISize, s.Regular),
-				s.NoWrap(true),
-			)
-		}
-	}, s.Height(kit.IconButtonStandard))
 }
 
 // BodySegmentKind distinguishes plain Markdown from embedded OpenUI Lang blocks.

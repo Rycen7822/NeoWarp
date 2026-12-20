@@ -49,6 +49,15 @@ type newTabGroupContext struct {
 	HasLiveEnv   bool
 }
 
+func (e blankTabEntry) binding() tabWorkspaceBinding {
+	return tabWorkspaceBinding{
+		ProjectID:    e.ProjectID,
+		WorkspaceID:  e.WorkspaceID,
+		EnvID:        e.EnvID,
+		WorkspaceDir: e.WorkspaceDir,
+	}
+}
+
 func findBlankTab(entries []blankTabEntry, tabID string) (blankTabEntry, int, bool) {
 	for i, entry := range entries {
 		if entry.ID == tabID {
@@ -98,14 +107,33 @@ func (sh *Shell) SetNewTabScope(scope string) {
 	sh.newTabScope.Set(scope)
 }
 
+func (sh *Shell) activateBlankTabView(tabID string) {
+	sh.settingsState.Active.Set(false)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	sh.activeBlankTab.Set(tabID)
+	if sh.workspace != nil {
+		sh.workspace.DetachActiveTab()
+	}
+}
+
+func (sh *Shell) recordGroupContextAndScope(ctx newTabGroupContext) {
+	sh.mu.Lock()
+	sh.lastGroupCtx = ctx
+	sh.mu.Unlock()
+	if ctx.HasGroup || ctx.HasLiveEnv {
+		sh.SetNewTabScope(newTabScopeGroup)
+	} else {
+		sh.SetNewTabScope(newTabScopeStandalone)
+	}
+}
+
 func (sh *Shell) OpenBlankTab() string {
 	if sh.blankTabs == nil || sh.activeBlankTab == nil {
 		return ""
 	}
 	ctx := sh.captureCurrentGroupContext()
-	sh.mu.Lock()
-	sh.lastGroupCtx = ctx
-	sh.mu.Unlock()
 
 	seq := sh.blankSeq.Add(1)
 	tabID := fmt.Sprintf("%s%d", blankTabPrefix, seq)
@@ -116,19 +144,8 @@ func (sh *Shell) OpenBlankTab() string {
 	sh.blankTabs.Set(cur)
 	sh.insertTabInOrder(tabID, "")
 
-	sh.settingsState.Active.Set(false)
-	if sh.activeChatTab != nil {
-		sh.activeChatTab.Set("")
-	}
-	sh.activeBlankTab.Set(tabID)
-	if sh.workspace != nil {
-		sh.workspace.DetachActiveTab()
-	}
-	if ctx.HasGroup || ctx.HasLiveEnv {
-		sh.SetNewTabScope(newTabScopeGroup)
-	} else {
-		sh.SetNewTabScope(newTabScopeStandalone)
-	}
+	sh.activateBlankTabView(tabID)
+	sh.recordGroupContextAndScope(ctx)
 	sh.bumpTabs()
 	return tabID
 }
@@ -140,14 +157,7 @@ func (sh *Shell) ActivateBlankTab(tabID string) bool {
 	if _, _, ok := findBlankTab(sh.blankTabs.Peek(), tabID); !ok {
 		return false
 	}
-	sh.settingsState.Active.Set(false)
-	if sh.activeChatTab != nil {
-		sh.activeChatTab.Set("")
-	}
-	sh.activeBlankTab.Set(tabID)
-	if sh.workspace != nil {
-		sh.workspace.DetachActiveTab()
-	}
+	sh.activateBlankTabView(tabID)
 	sh.bumpTabs()
 	return true
 }
@@ -232,12 +242,7 @@ func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
 func (sh *Shell) captureCurrentGroupContext() newTabGroupContext {
 	if blankID := sh.ActiveBlankTabID(); blankID != "" && sh.blankTabs != nil {
 		if entry, _, ok := findBlankTab(sh.blankTabs.Peek(), blankID); ok && entry.ProjectID != "" {
-			return sh.groupContextFromBinding(tabWorkspaceBinding{
-				ProjectID:    entry.ProjectID,
-				WorkspaceID:  entry.WorkspaceID,
-				EnvID:        entry.EnvID,
-				WorkspaceDir: entry.WorkspaceDir,
-			}, false)
+			return sh.groupContextFromBinding(entry.binding(), false)
 		}
 	}
 	if chatID := sh.ActiveChatTabID(); chatID != "" && sh.chatTabs != nil {
@@ -339,12 +344,7 @@ func (sh *Shell) resolveNewTabGroupContext() newTabGroupContext {
 	if blankID := sh.ActiveBlankTabID(); blankID != "" {
 		if sh.blankTabs != nil {
 			if entry, _, ok := findBlankTab(sh.blankTabs.Peek(), blankID); ok && entry.ProjectID != "" {
-				ctx := sh.groupContextFromBinding(tabWorkspaceBinding{
-					ProjectID:    entry.ProjectID,
-					WorkspaceID:  entry.WorkspaceID,
-					EnvID:        entry.EnvID,
-					WorkspaceDir: entry.WorkspaceDir,
-				}, false)
+				ctx := sh.groupContextFromBinding(entry.binding(), false)
 				if sh.workspace != nil {
 					if live := sh.workspace.ActivePaneLiveEnv(); len(live) > 0 {
 						ctx.LiveEnv = live
@@ -374,15 +374,7 @@ func (sh *Shell) syncNewTabScopeDefault() {
 	if sh.ActiveBlankTabID() != "" {
 		return
 	}
-	ctx := sh.captureCurrentGroupContext()
-	sh.mu.Lock()
-	sh.lastGroupCtx = ctx
-	sh.mu.Unlock()
-	if ctx.HasGroup || ctx.HasLiveEnv {
-		sh.SetNewTabScope(newTabScopeGroup)
-	} else {
-		sh.SetNewTabScope(newTabScopeStandalone)
-	}
+	sh.recordGroupContextAndScope(sh.captureCurrentGroupContext())
 }
 
 func (sh *Shell) normalizeScope(scope string) string {
@@ -415,44 +407,20 @@ func (sh *Shell) finishReplaceBlankTab(blankID, newTabID string) {
 	sh.replaceTabInOrder(blankID, newTabID)
 }
 
-func (sh *Shell) LaunchProfileTab(
-	profile LocalShellProfile,
-	scope string,
+func inheritedLocalEnvSlice(cwd string, gctx newTabGroupContext) []string {
+	var inheritedLive map[string]string
+	if gctx.Host != termcontract.HostWSL {
+		inheritedLive = gctx.LiveEnv
+	}
+	envMap, _ := ResolveInheritedEnv(cwd, termcontract.HostLocal, inheritedLive, nil)
+	return envMapToSlice(envMap)
+}
+
+func (sh *Shell) openAndActivateTerminalTab(
+	spec termcontract.SessionLaunchSpec,
+	binding tabWorkspaceBinding,
 	replaceBlankID string,
 ) (string, error) {
-	if sh.workspace == nil {
-		return "", fmt.Errorf("desktop: workspace unavailable")
-	}
-	effScope := sh.normalizeScope(scope)
-	spec := termcontract.SessionLaunchSpec{
-		Host:    termcontract.HostLocal,
-		Shell:   profile.Kind,
-		Command: append([]string(nil), profile.Command...),
-	}
-
-	var binding tabWorkspaceBinding
-	if effScope == newTabScopeGroup {
-		gctx := sh.resolveNewTabGroupContext()
-		cwd := firstNonEmptyString(gctx.WorkspaceDir, sh.activeCWD.Peek(), resolveInitialDir(sh.cfg.TerminalDir))
-		spec.CWD = cwd
-		var inheritedLive map[string]string
-		if gctx.Host != termcontract.HostWSL {
-			inheritedLive = gctx.LiveEnv
-		}
-		envMap, _ := ResolveInheritedEnv(cwd, termcontract.HostLocal, inheritedLive, nil)
-		spec.Env = envMapToSlice(envMap)
-		if gctx.ProjectID != "" {
-			binding = tabWorkspaceBinding{
-				ProjectID:    gctx.ProjectID,
-				WorkspaceID:  gctx.WorkspaceID,
-				EnvID:        firstNonEmptyString(gctx.EnvID, coreprojects.EnvLocalID),
-				WorkspaceDir: cwd,
-			}
-		}
-	} else {
-		spec.CWD = firstNonEmptyString(standaloneHomeDir(sh.Settings()), resolveInitialDir(sh.cfg.TerminalDir))
-	}
-
 	tab, err := sh.workspace.OpenTab(context.Background(), spec)
 	if err != nil {
 		return "", err
@@ -477,6 +445,42 @@ func (sh *Shell) LaunchProfileTab(
 	sh.bumpTabs()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab.ID, nil
+}
+
+func (sh *Shell) LaunchProfileTab(
+	profile LocalShellProfile,
+	scope string,
+	replaceBlankID string,
+) (string, error) {
+	if sh.workspace == nil {
+		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	effScope := sh.normalizeScope(scope)
+	spec := termcontract.SessionLaunchSpec{
+		Host:    termcontract.HostLocal,
+		Shell:   profile.Kind,
+		Command: append([]string(nil), profile.Command...),
+	}
+
+	var binding tabWorkspaceBinding
+	if effScope == newTabScopeGroup {
+		gctx := sh.resolveNewTabGroupContext()
+		cwd := firstNonEmptyString(gctx.WorkspaceDir, sh.activeCWD.Peek(), resolveInitialDir(sh.cfg.TerminalDir))
+		spec.CWD = cwd
+		spec.Env = inheritedLocalEnvSlice(cwd, gctx)
+		if gctx.ProjectID != "" {
+			binding = tabWorkspaceBinding{
+				ProjectID:    gctx.ProjectID,
+				WorkspaceID:  gctx.WorkspaceID,
+				EnvID:        firstNonEmptyString(gctx.EnvID, coreprojects.EnvLocalID),
+				WorkspaceDir: cwd,
+			}
+		}
+	} else {
+		spec.CWD = firstNonEmptyString(standaloneHomeDir(sh.Settings()), resolveInitialDir(sh.cfg.TerminalDir))
+	}
+
+	return sh.openAndActivateTerminalTab(spec, binding, replaceBlankID)
 }
 
 func (sh *Shell) LaunchEnvTab(
@@ -530,12 +534,7 @@ func (sh *Shell) LaunchEnvTab(
 				spec.Env = envMapToSlice(envMap)
 			}
 		} else if env.Kind != coreprojects.EnvKindSSH {
-			var inheritedLive map[string]string
-			if gctx.Host != termcontract.HostWSL {
-				inheritedLive = gctx.LiveEnv
-			}
-			envMap, _ := ResolveInheritedEnv(spec.CWD, termcontract.HostLocal, inheritedLive, nil)
-			spec.Env = envMapToSlice(envMap)
+			spec.Env = inheritedLocalEnvSlice(spec.CWD, gctx)
 		}
 		if gctx.ProjectID != "" {
 			binding = tabWorkspaceBinding{
@@ -547,30 +546,7 @@ func (sh *Shell) LaunchEnvTab(
 		}
 	}
 
-	tab, err := sh.workspace.OpenTab(context.Background(), spec)
-	if err != nil {
-		return "", err
-	}
-	if binding.ProjectID != "" {
-		sh.setTerminalTabBinding(tab.ID, binding)
-		sh.syncActiveWorkspaceFromBinding(binding, "")
-	}
-	if replaceBlankID != "" {
-		sh.finishReplaceBlankTab(replaceBlankID, tab.ID)
-	} else {
-		sh.insertTabInOrder(tab.ID, binding.ProjectID)
-	}
-	sh.settingsState.Active.Set(false)
-	if sh.activeChatTab != nil {
-		sh.activeChatTab.Set("")
-	}
-	if sh.activeBlankTab != nil {
-		sh.activeBlankTab.Set("")
-	}
-	sh.syncActiveTabMetadata()
-	sh.bumpTabs()
-	sh.postUI(sh.focusActiveTerminal)
-	return tab.ID, nil
+	return sh.openAndActivateTerminalTab(spec, binding, replaceBlankID)
 }
 
 func (sh *Shell) LaunchChatForScope(scope string, replaceBlankID string) string {
@@ -629,6 +605,25 @@ func (sh *Shell) availableRemoteEnvironments() []rpcv1.Environment {
 	return out
 }
 
+func insertInOrderByGroup(order []string, id, gid string, groupOf func(string) string) []string {
+	if gid != "" {
+		lastIdx := -1
+		for i, existing := range order {
+			if groupOf(existing) == gid {
+				lastIdx = i
+			}
+		}
+		if lastIdx >= 0 {
+			pos := lastIdx + 1
+			order = append(order, "")
+			copy(order[pos+1:], order[pos:])
+			order[pos] = id
+			return order
+		}
+	}
+	return append(order, id)
+}
+
 func (sh *Shell) insertTabInOrder(tabID, groupID string) {
 	if strings.TrimSpace(tabID) == "" || tabID == settingsui.TabID {
 		return
@@ -640,22 +635,7 @@ func (sh *Shell) insertTabInOrder(tabID, groupID string) {
 			return
 		}
 	}
-	if groupID != "" {
-		lastIdx := -1
-		for i, id := range sh.tabOrder {
-			if sh.tabGroupIDLocked(id) == groupID {
-				lastIdx = i
-			}
-		}
-		if lastIdx >= 0 {
-			pos := lastIdx + 1
-			sh.tabOrder = append(sh.tabOrder, "")
-			copy(sh.tabOrder[pos+1:], sh.tabOrder[pos:])
-			sh.tabOrder[pos] = tabID
-			return
-		}
-	}
-	sh.tabOrder = append(sh.tabOrder, tabID)
+	sh.tabOrder = insertInOrderByGroup(sh.tabOrder, tabID, groupID, sh.tabGroupIDLocked)
 }
 
 func (sh *Shell) removeTabFromOrder(tabID string) int {
@@ -730,23 +710,7 @@ func (sh *Shell) syncTabOrderLocked(present []string, groupOf func(string) strin
 			continue
 		}
 		seen[id] = true
-		gid := groupOf(id)
-		if gid != "" {
-			lastIdx := -1
-			for i, existing := range order {
-				if groupOf(existing) == gid {
-					lastIdx = i
-				}
-			}
-			if lastIdx >= 0 {
-				pos := lastIdx + 1
-				order = append(order, "")
-				copy(order[pos+1:], order[pos:])
-				order[pos] = id
-				continue
-			}
-		}
-		order = append(order, id)
+		order = insertInOrderByGroup(order, id, groupOf(id), groupOf)
 	}
 	sh.tabOrder = order
 	return append([]string(nil), order...)
@@ -788,6 +752,20 @@ func (sh *Shell) defaultWorkspaceForProject(projectID string) tabWorkspaceBindin
 	return binding
 }
 
+func (sh *Shell) applyGroupToBinding(b tabWorkspaceBinding, cleanGroup string, hasExisting bool) tabWorkspaceBinding {
+	prevGroup := b.ProjectID
+	b.ProjectID = cleanGroup
+	if !hasExisting || b.WorkspaceID == "" || prevGroup != cleanGroup {
+		def := sh.defaultWorkspaceForProject(cleanGroup)
+		b.WorkspaceID = def.WorkspaceID
+		b.EnvID = def.EnvID
+		if def.WorkspaceDir != "" {
+			b.WorkspaceDir = def.WorkspaceDir
+		}
+	}
+	return b
+}
+
 func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
 	cleanGroup := strings.TrimSpace(targetGroupID)
 	switch {
@@ -806,16 +784,11 @@ func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
 			entries[idx].EnvID = ""
 			entries[idx].WorkspaceDir = ""
 		} else {
-			prevGroup := entries[idx].ProjectID
-			entries[idx].ProjectID = cleanGroup
-			if entries[idx].WorkspaceID == "" || prevGroup != cleanGroup {
-				def := sh.defaultWorkspaceForProject(cleanGroup)
-				entries[idx].WorkspaceID = def.WorkspaceID
-				entries[idx].EnvID = def.EnvID
-				if def.WorkspaceDir != "" {
-					entries[idx].WorkspaceDir = def.WorkspaceDir
-				}
-			}
+			b := sh.applyGroupToBinding(entries[idx].binding(), cleanGroup, true)
+			entries[idx].ProjectID = b.ProjectID
+			entries[idx].WorkspaceID = b.WorkspaceID
+			entries[idx].EnvID = b.EnvID
+			entries[idx].WorkspaceDir = b.WorkspaceDir
 		}
 		sh.blankTabs.Set(entries)
 
@@ -836,23 +809,18 @@ func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
 				sh.setChatSessionBinding(entry.SessionID, b)
 			}
 		} else {
-			prevGroup := entries[idx].ProjectID
-			entries[idx].ProjectID = cleanGroup
-			if entries[idx].WorkspaceID == "" || prevGroup != cleanGroup {
-				def := sh.defaultWorkspaceForProject(cleanGroup)
-				entries[idx].WorkspaceID = def.WorkspaceID
-				entries[idx].EnvID = def.EnvID
-				if def.WorkspaceDir != "" {
-					entries[idx].WorkspaceDir = def.WorkspaceDir
-				}
-			}
-			sh.chatTabs.Set(entries)
-			sh.setChatSessionBinding(entry.SessionID, tabWorkspaceBinding{
+			b := sh.applyGroupToBinding(tabWorkspaceBinding{
 				ProjectID:    entries[idx].ProjectID,
 				WorkspaceID:  entries[idx].WorkspaceID,
 				EnvID:        entries[idx].EnvID,
 				WorkspaceDir: entries[idx].WorkspaceDir,
-			})
+			}, cleanGroup, true)
+			entries[idx].ProjectID = b.ProjectID
+			entries[idx].WorkspaceID = b.WorkspaceID
+			entries[idx].EnvID = b.EnvID
+			entries[idx].WorkspaceDir = b.WorkspaceDir
+			sh.chatTabs.Set(entries)
+			sh.setChatSessionBinding(entry.SessionID, b)
 		}
 
 	default:
@@ -868,17 +836,7 @@ func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
 			}
 			return
 		}
-		prevGroup := b.ProjectID
-		b.ProjectID = cleanGroup
-		if !ok || b.WorkspaceID == "" || prevGroup != cleanGroup {
-			def := sh.defaultWorkspaceForProject(cleanGroup)
-			b.WorkspaceID = def.WorkspaceID
-			b.EnvID = def.EnvID
-			if def.WorkspaceDir != "" {
-				b.WorkspaceDir = def.WorkspaceDir
-			}
-		}
-		sh.setTerminalTabBinding(tabID, b)
+		sh.setTerminalTabBinding(tabID, sh.applyGroupToBinding(b, cleanGroup, ok))
 	}
 }
 
@@ -942,8 +900,8 @@ func (sh *Shell) MoveTab(tabID string, targetIndex int, targetGroupID string) {
 	}
 
 	cleanGroup := strings.TrimSpace(targetGroupID)
+	firstG, lastG := -1, -1
 	if cleanGroup != "" {
-		firstG, lastG := -1, -1
 		for i, id := range rest {
 			if sh.tabGroupIDLocked(id) == cleanGroup {
 				if firstG < 0 {
@@ -952,15 +910,9 @@ func (sh *Shell) MoveTab(tabID string, targetIndex int, targetGroupID string) {
 				lastG = i
 			}
 		}
-		if firstG >= 0 {
-			if idx < firstG {
-				idx = firstG
-			} else if idx > lastG+1 {
-				idx = lastG + 1
-			}
-		} else {
-			idx = snapOutOfSplitGroup(rest, idx, sh.tabGroupIDLocked)
-		}
+	}
+	if firstG >= 0 {
+		idx = min(max(idx, firstG), lastG+1)
 	} else {
 		idx = snapOutOfSplitGroup(rest, idx, sh.tabGroupIDLocked)
 	}
@@ -1070,19 +1022,20 @@ func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
 
 func blankProfileMeta(prof LocalShellProfile) string {
 	switch prof.ID {
-	case "pwsh":
-		return "pwsh"
-	case "powershell":
-		return "powershell"
-	case "cmd":
-		return "cmd"
+	case "pwsh", "powershell", "cmd", "custom":
+		return prof.ID
 	case "git-bash":
 		return "bash"
-	case "custom":
-		return "custom"
 	default:
 		return string(prof.Kind)
 	}
+}
+
+func remoteEnvIcon(kind string) string {
+	if kind == coreprojects.EnvKindSSH {
+		return icons.ExternalLink
+	}
+	return icons.Terminal
 }
 
 func blankEnvMeta(env rpcv1.Environment) string {
@@ -1213,13 +1166,9 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 		sh.renderBlankSection(tokens, sh.st("ENVIRONMENTS", "环境"), sep, func() {
 			for _, env := range remoteEnvs {
 				item := env
-				iconName := icons.Terminal
-				if item.Kind == coreprojects.EnvKindSSH {
-					iconName = icons.ExternalLink
-				}
 				sh.renderBlankLaunchRow(
 					tokens,
-					iconName,
+					remoteEnvIcon(item.Kind),
 					firstNonEmptyString(item.Label, item.ID),
 					blankEnvMeta(item),
 					func() {
@@ -1391,11 +1340,7 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 		renderMenuSectionHeader(tokens, "WSL / SSH")
 		for _, env := range remoteEnvs {
 			item := env
-			iconName := icons.Terminal
-			if item.Kind == coreprojects.EnvKindSSH {
-				iconName = icons.ExternalLink
-			}
-			sh.renderMenuItem(tokens, iconName, firstNonEmptyString(item.Label, item.ID), blankEnvMeta(item), func() {
+			sh.renderMenuItem(tokens, remoteEnvIcon(item.Kind), firstNonEmptyString(item.Label, item.ID), blankEnvMeta(item), func() {
 				_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
 			})
 		}

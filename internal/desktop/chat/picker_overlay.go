@@ -231,7 +231,7 @@ func RenderPickerOverlay(
 		}, func(panel ui.Element) {
 			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().
 				OnPressOutside(func() { picker.Close() }).
-				Style(append(ct.popoverCardStyle(0, 0), s.Padding(4), s.Radius(ChatRadiusLG))...)
+				Style(append(ct.popoverCardStyle(0, 0), s.Padding(4))...)
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.MaxHeight(288),
@@ -301,6 +301,22 @@ func pickerRowAttrs(ct chatTokens, sel *ui.Selector[int], idx int, extra ...s.At
 	return append(base, extra...)
 }
 
+func pickerOptionRow(
+	ct chatTokens, sel *ui.Selector[int], idx int, item PickerItem,
+	picker *PickerState, onAccept func(PickerItem), extra ...s.Attr,
+) ui.Element {
+	row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
+		pickerRowAttrs(ct, sel, idx, extra...)...,
+	)
+	row.OnClick(func() {
+		picker.Close()
+		if onAccept != nil {
+			onAccept(item)
+		}
+	})
+	return row
+}
+
 func renderSlashPickerRow(
 	ct chatTokens,
 	sel *ui.Selector[int],
@@ -310,15 +326,7 @@ func renderSlashPickerRow(
 	onAccept func(item PickerItem),
 ) {
 	isSkill := strings.EqualFold(strings.TrimSpace(item.Kind), "skill")
-	row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
-		pickerRowAttrs(ct, sel, idx, s.Align(s.Start), s.Gap(8), s.Padding(6, 8))...,
-	)
-	row.OnClick(func() {
-		picker.Close()
-		if onAccept != nil {
-			onAccept(item)
-		}
-	})
+	row := pickerOptionRow(ct, sel, idx, item, picker, onAccept, s.Align(s.Start), s.Gap(8), s.Padding(6, 8))
 	row.Children(func() {
 		if isSkill {
 			ui.Box().Style(s.TextColor(ct.MutedInk), s.Margin(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
@@ -365,15 +373,7 @@ func renderAtPickerRow(
 	picker *PickerState,
 	onAccept func(item PickerItem),
 ) {
-	row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
-		pickerRowAttrs(ct, sel, idx, s.MinHeight(30), s.Align(s.Center), s.Gap(8), s.Padding(5, 8))...,
-	)
-	row.OnClick(func() {
-		picker.Close()
-		if onAccept != nil {
-			onAccept(item)
-		}
-	})
+	row := pickerOptionRow(ct, sel, idx, item, picker, onAccept, s.MinHeight(30), s.Align(s.Center), s.Gap(8), s.Padding(5, 8))
 	name, dir := splitPickerPath(item.Label)
 	if dir == "" && item.Detail != "" && item.Detail != "File" && item.Detail != "Folder" {
 		dir = item.Detail

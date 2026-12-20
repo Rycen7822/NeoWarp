@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -725,16 +725,20 @@ func (w *Workspace) syncPaneRuntimeStates() {
 	})
 }
 
+func (w *Workspace) schedulePostEditSync(st *paneInputState) {
+	w.postUI(func() {
+		st.syncLineCount()
+		if st.compOpen != nil && st.compOpen.Peek() {
+			w.refreshOpenCompletions(st)
+		} else {
+			w.updateGhostSuggestion(st)
+		}
+	})
+}
+
 func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEvent) bool {
 	if ev.Kind == editor.InputText {
-		w.postUI(func() {
-			st.syncLineCount()
-			if st.compOpen != nil && st.compOpen.Peek() {
-				w.refreshOpenCompletions(st)
-			} else {
-				w.updateGhostSuggestion(st)
-			}
-		})
+		w.schedulePostEditSync(st)
 		return false
 	}
 	if ev.Kind != editor.InputKeyDown {
@@ -907,14 +911,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		}
 
 	case ui.KeyBackspace, ui.KeyDelete:
-		w.postUI(func() {
-			st.syncLineCount()
-			if st.compOpen != nil && st.compOpen.Peek() {
-				w.refreshOpenCompletions(st)
-			} else {
-				w.updateGhostSuggestion(st)
-			}
-		})
+		w.schedulePostEditSync(st)
 	}
 	return false
 }
@@ -1050,26 +1047,43 @@ func (w *Workspace) triggerCompletions(st *paneInputState, explicit bool) {
 	w.applyCompletionResult(st, res, explicit, "neowarp", false)
 }
 
-func (w *Workspace) fallbackNativeCompletionTimeout(st *paneInputState, reqID uint64) {
+type pendingCompRequest struct {
+	explicit  bool
+	wantInput string
+	wantCaret int
+	shellName string
+}
+
+func (st *paneInputState) claimPendingComp(reqID uint64) (pendingCompRequest, bool) {
 	if st == nil || st.ed == nil || st.ed.Buffer == nil {
-		return
+		return pendingCompRequest{}, false
 	}
 	st.mu.Lock()
 	if st.closed || st.compPendingID != reqID {
 		st.mu.Unlock()
-		return
+		return pendingCompRequest{}, false
 	}
-	explicit := st.compPendingExplicit
-	wantInput := st.compPendingInput
-	wantCaret := st.compPendingCaret
+	req := pendingCompRequest{
+		explicit:  st.compPendingExplicit,
+		wantInput: st.compPendingInput,
+		wantCaret: st.compPendingCaret,
+		shellName: st.compPendingShell,
+	}
 	st.cancelPendingCompLocked()
 	st.mu.Unlock()
+	if st.ed.Buffer.String() != req.wantInput || st.ed.Cursor() != req.wantCaret {
+		return pendingCompRequest{}, false
+	}
+	return req, true
+}
 
-	if st.ed.Buffer.String() != wantInput || st.ed.Cursor() != wantCaret {
+func (w *Workspace) fallbackNativeCompletionTimeout(st *paneInputState, reqID uint64) {
+	req, ok := st.claimPendingComp(reqID)
+	if !ok {
 		return
 	}
 	res := computeWarpCompletions(w.buildCompletionContext(st))
-	w.applyCompletionResult(st, res, explicit, "neowarp", false)
+	w.applyCompletionResult(st, res, req.explicit, "neowarp", false)
 }
 
 // HandleNativeCompletion delivers an OSC 1337;NeoWarpComp response from a live
@@ -1084,31 +1098,20 @@ func (w *Workspace) HandleNativeCompletion(paneOrSessionID string, resp terminal
 		w.inputMu.Lock()
 		st, ok := w.paneInputs[paneID]
 		w.inputMu.Unlock()
-		if !ok || st == nil || st.ed == nil || st.ed.Buffer == nil {
+		if !ok {
 			return
 		}
-		st.mu.Lock()
-		if st.closed || st.compPendingID != resp.RequestID {
-			st.mu.Unlock()
+		req, ok := st.claimPendingComp(resp.RequestID)
+		if !ok {
 			return
 		}
-		explicit := st.compPendingExplicit
-		wantInput := st.compPendingInput
-		wantCaret := st.compPendingCaret
-		shellName := st.compPendingShell
-		st.cancelPendingCompLocked()
-		st.mu.Unlock()
-
-		if st.ed.Buffer.String() != wantInput || st.ed.Cursor() != wantCaret {
-			return
-		}
-		nativeRes := convertNativeCompletionResponse(resp, wantInput, wantCaret)
+		nativeRes := convertNativeCompletionResponse(resp, req.wantInput, req.wantCaret)
 		if len(nativeRes.Items) > 0 {
-			w.applyCompletionResult(st, nativeRes, explicit, shellName, true)
+			w.applyCompletionResult(st, nativeRes, req.explicit, req.shellName, true)
 			return
 		}
 		fallbackRes := computeWarpCompletions(w.buildCompletionContext(st))
-		w.applyCompletionResult(st, fallbackRes, explicit, "neowarp", false)
+		w.applyCompletionResult(st, fallbackRes, req.explicit, "neowarp", false)
 	})
 }
 
@@ -1437,6 +1440,54 @@ func (w *Workspace) renderWarpInputDock(
 	})
 }
 
+func warpPopoverRowColors(pal theme.DerivedPalette) (hoverBg, activeBg s.Color) {
+	if pal.Raw.IsLight {
+		return ToStyleColor(pal.Surface1), ToStyleColor(pal.Surface2)
+	}
+	return ToStyleColor(pal.Surface2), ToStyleColor(pal.Surface3)
+}
+
+func styleWarpPopoverPanel(
+	panel ui.Element,
+	role ui.AccessRole,
+	label string,
+	width, maxWidth float32,
+	toks kit.Tokens,
+) {
+	pal := toks.Palette
+	sep := positiveOr(float32(toks.Ruler.PanelSeparatorWidth), 1)
+	panel.Role(role).Label(label).Style(
+		s.Width(width),
+		s.MaxWidth(maxWidth),
+		s.Padding(4),
+		s.Gap(2),
+		s.Radius(kit.RadiusLG),
+		s.Background(kit.ElevatedSurface(pal)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.PopoverBorder(pal)),
+		kit.PopoverShadow(pal),
+	)
+}
+
+func renderWarpPopoverDivider(pal theme.DerivedPalette, sep float32) {
+	ui.Box().Style(s.Width(s.Fill), s.Height(sep), s.Background(ToStyleColor(pal.Outline)))
+}
+
+func warpPopoverRowStyle(bg, hoverBg s.Color) s.Attr {
+	return s.Of(
+		s.Width(s.Fill),
+		s.Height(30),
+		s.Padding(0, 8),
+		s.Gap(8),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Radius(kit.RadiusSM),
+		s.Background(bg),
+		s.Hover(s.Background(hoverBg)),
+		s.Cursor(s.CursorPointer),
+	)
+}
+
 func (w *Workspace) renderWarpCompletionPopover(
 	anchor ui.Element,
 	paneID string,
@@ -1453,17 +1504,7 @@ func (w *Workspace) renderWarpCompletionPopover(
 	}
 
 	ui.PopoverBase(anchor, st.compOpen, func(panel ui.Element) {
-		panel.Role(ui.RoleList).Label("Command completions "+paneID).Style(
-			s.Width(420),
-			s.MaxWidth(480),
-			s.Padding(4),
-			s.Gap(2),
-			s.Radius(kit.RadiusLG),
-			s.Background(kit.ElevatedSurface(pal)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.PopoverBorder(pal)),
-			kit.PopoverShadow(pal),
-		)
+		styleWarpPopoverPanel(panel, ui.RoleList, "Command completions "+paneID, 420, 480, toks)
 		ui.Dynamic(func() {
 			items := st.compItems.Get()
 			sel := st.compSelected.Get()
@@ -1475,12 +1516,7 @@ func (w *Workspace) renderWarpCompletionPopover(
 				if len(items) == 0 {
 					return struct{}{}
 				}
-				hoverBg := ToStyleColor(pal.Surface2)
-				activeBg := ToStyleColor(pal.Surface3)
-				if pal.Raw.IsLight {
-					hoverBg = ToStyleColor(pal.Surface1)
-					activeBg = ToStyleColor(pal.Surface2)
-				}
+				hoverBg, activeBg := warpPopoverRowColors(pal)
 				const maxVisible = 8
 				winStart := 0
 				if len(items) > maxVisible && sel >= maxVisible {
@@ -1506,18 +1542,7 @@ func (w *Workspace) renderWarpCompletionPopover(
 							return selected
 						}).OnClick(func() {
 							w.acceptCompletionItem(st, item)
-						}).Style(
-							s.Width(s.Fill),
-							s.Height(30),
-							s.Padding(0, 8),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.Justify(s.SpaceBetween),
-							s.Radius(kit.RadiusSM),
-							s.Background(bg),
-							s.Hover(s.Background(hoverBg)),
-							s.Cursor(s.CursorPointer),
-						).Children(func() {
+						}).Style(warpPopoverRowStyle(bg, hoverBg)).Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Shrink(1)).Children(func() {
 								ui.Text(item.Kind).Style(
 									kit.MonoMicroAttrs(toks, item.Kind),
@@ -1545,11 +1570,7 @@ func (w *Workspace) renderWarpCompletionPopover(
 						})
 					}
 				})
-				ui.Box().Style(
-					s.Width(s.Fill),
-					s.Height(sep),
-					s.Background(ToStyleColor(pal.Outline)),
-				)
+				renderWarpPopoverDivider(pal, sep)
 				srcLabel := ""
 				if compSrc != "" {
 					srcLabel = compSrc + " · "
@@ -1598,10 +1619,7 @@ func (w *Workspace) refreshPaneEnvCatalogs(st *paneInputState) {
 	st.mu.Unlock()
 
 	spec, env, liveEnv := w.paneSpecAndEnv(st.paneID)
-	envCopy := make(map[string]string, len(liveEnv))
-	for k, v := range liveEnv {
-		envCopy[k] = v
-	}
+	envCopy := maps.Clone(liveEnv)
 	go func() {
 		condaList, condaOK := discoverCondaEnvs(spec, env, envCopy)
 		nodeCat := discoverNodeVersions(spec, env, envCopy)
@@ -1630,6 +1648,22 @@ func (w *Workspace) refreshPaneEnvCatalogs(st *paneInputState) {
 	}()
 }
 
+type warpChipTone struct {
+	bg, hover, press, fg theme.RGBA
+}
+
+func makeWarpChipTone(pal theme.DerivedPalette, accent theme.RGBA) warpChipTone {
+	bg := theme.WithOpacity(accent, 14)
+	return warpChipTone{
+		bg:    bg,
+		hover: theme.WithOpacity(accent, 22),
+		press: theme.WithOpacity(accent, 28),
+		fg: theme.ForegroundColorWithMinimumContrast(
+			accent, theme.Blend(pal.Raw.Background, bg), theme.MinContrastText,
+		),
+	}
+}
+
 func (w *Workspace) renderWarpPromptChips(
 	paneID string,
 	st *paneInputState,
@@ -1643,33 +1677,9 @@ func (w *Workspace) renderWarpPromptChips(
 	popSide ui.Side,
 ) {
 	pal := toks.Palette
-	pyTint := theme.WithOpacity(pal.Raw.ANSI.Normal.Yellow, 14)
-	pyHover := theme.WithOpacity(pal.Raw.ANSI.Normal.Yellow, 22)
-	pyPress := theme.WithOpacity(pal.Raw.ANSI.Normal.Yellow, 28)
-	pyColor := theme.ForegroundColorWithMinimumContrast(
-		pal.Raw.ANSI.Normal.Yellow, theme.Blend(pal.Raw.Background, pyTint), theme.MinContrastText,
-	)
-
-	nodeTint := theme.WithOpacity(pal.StatusGreen, 14)
-	nodeHover := theme.WithOpacity(pal.StatusGreen, 22)
-	nodePress := theme.WithOpacity(pal.StatusGreen, 28)
-	nodeColor := theme.ForegroundColorWithMinimumContrast(
-		pal.StatusGreen, theme.Blend(pal.Raw.Background, nodeTint), theme.MinContrastText,
-	)
-
-	cwdTint := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 14)
-	cwdHover := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 22)
-	cwdPress := theme.WithOpacity(pal.Raw.ANSI.Normal.Cyan, 28)
-	cwdColor := theme.ForegroundColorWithMinimumContrast(
-		pal.Raw.ANSI.Normal.Cyan, theme.Blend(pal.Raw.Background, cwdTint), theme.MinContrastText,
-	)
-
-	branchTint := theme.WithOpacity(pal.StatusGreen, 14)
-	branchHover := theme.WithOpacity(pal.StatusGreen, 22)
-	branchPress := theme.WithOpacity(pal.StatusGreen, 28)
-	branchColor := theme.ForegroundColorWithMinimumContrast(
-		pal.StatusGreen, theme.Blend(pal.Raw.Background, branchTint), theme.MinContrastText,
-	)
+	pyTone := makeWarpChipTone(pal, pal.Raw.ANSI.Normal.Yellow)
+	greenTone := makeWarpChipTone(pal, pal.StatusGreen)
+	cwdTone := makeWarpChipTone(pal, pal.Raw.ANSI.Normal.Cyan)
 
 	diffTint := pal.Surface2
 	diffHover := pal.Surface3
@@ -1682,6 +1692,17 @@ func (w *Workspace) renderWarpPromptChips(
 	effectiveBranch := strings.TrimSpace(git.Branch)
 	if effectiveBranch == "" {
 		effectiveBranch = strings.TrimSpace(env.GitBranch)
+	}
+	toggleEnvMenu := func(target, other *ui.Signal[bool]) {
+		st.closeCompletions()
+		if other != nil && other.Peek() {
+			other.Set(false)
+		}
+		next := !target.Peek()
+		if next {
+			w.refreshPaneEnvCatalogs(st)
+		}
+		target.Set(next)
 	}
 
 	ui.Row().
@@ -1709,28 +1730,18 @@ func (w *Workspace) renderWarpPromptChips(
 				pyBtn := w.renderChipButton(
 					"Python environment "+paneID,
 					tip,
-					toks, pyTint, pyHover, pyPress,
+					toks, pyTone.bg, pyTone.hover, pyTone.press,
+					func() { toggleEnvMenu(st.condaMenuOpen, st.nodeMenuOpen) },
 					func() {
-						st.closeCompletions()
-						if st.nodeMenuOpen != nil && st.nodeMenuOpen.Peek() {
-							st.nodeMenuOpen.Set(false)
-						}
-						next := !st.condaMenuOpen.Peek()
-						if next {
-							w.refreshPaneEnvCatalogs(st)
-						}
-						st.condaMenuOpen.Set(next)
-					},
-					func() {
-						ui.Box().Style(s.TextColor(ToStyleColor(pyColor)), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(ToStyleColor(pyTone.fg)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Terminal, iconSz)
 						})
 						ui.Text(chipText).Style(
 							kit.MonoMicroAttrs(toks, chipText),
-							s.TextColor(ToStyleColor(pyColor)),
+							s.TextColor(ToStyleColor(pyTone.fg)),
 							s.NoWrap(true),
 						)
-						ui.Box().Style(s.TextColor(ToStyleColor(pyColor)), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(ToStyleColor(pyTone.fg)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.ChevronDown, 13)
 						})
 					},
@@ -1753,31 +1764,21 @@ func (w *Workspace) renderWarpPromptChips(
 				nodeBtn := w.renderChipButton(
 					"Node version "+paneID,
 					tip,
-					toks, nodeTint, nodeHover, nodePress,
-					func() {
-						st.closeCompletions()
-						if st.condaMenuOpen != nil && st.condaMenuOpen.Peek() {
-							st.condaMenuOpen.Set(false)
-						}
-						next := !st.nodeMenuOpen.Peek()
-						if next {
-							w.refreshPaneEnvCatalogs(st)
-						}
-						st.nodeMenuOpen.Set(next)
-					},
+					toks, greenTone.bg, greenTone.hover, greenTone.press,
+					func() { toggleEnvMenu(st.nodeMenuOpen, st.condaMenuOpen) },
 					func() {
 						ui.Text("JS").Style(
 							kit.MonoMicroAttrs(toks, "JS"),
 							s.FontWeight(s.Semibold),
-							s.TextColor(ToStyleColor(nodeColor)),
+							s.TextColor(ToStyleColor(greenTone.fg)),
 							s.NoWrap(true),
 						)
 						ui.Text(chipText).Style(
 							kit.MonoMicroAttrs(toks, chipText),
-							s.TextColor(ToStyleColor(nodeColor)),
+							s.TextColor(ToStyleColor(greenTone.fg)),
 							s.NoWrap(true),
 						)
-						ui.Box().Style(s.TextColor(ToStyleColor(nodeColor)), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(ToStyleColor(greenTone.fg)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.ChevronDown, 13)
 						})
 					},
@@ -1790,19 +1791,19 @@ func (w *Workspace) renderWarpPromptChips(
 				w.renderChipButton(
 					"Working directory "+paneID,
 					cwd,
-					toks, cwdTint, cwdHover, cwdPress,
+					toks, cwdTone.bg, cwdTone.hover, cwdTone.press,
 					func() {
 						if w.cfg.OnClickCWD != nil {
 							w.cfg.OnClickCWD(paneID, cwd)
 						}
 					},
 					func() {
-						ui.Box().Style(s.TextColor(ToStyleColor(cwdColor)), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(ToStyleColor(cwdTone.fg)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Folder, iconSz)
 						})
 						ui.Text(displayPath).TruncateStart().Style(
 							kit.MonoMicroAttrs(toks, displayPath),
-							s.TextColor(ToStyleColor(cwdColor)),
+							s.TextColor(ToStyleColor(cwdTone.fg)),
 							s.SingleLine(true),
 							s.MinWidth(0),
 						)
@@ -1815,19 +1816,19 @@ func (w *Workspace) renderWarpPromptChips(
 				w.renderChipButton(
 					"Git branch "+paneID,
 					"Git branch: "+effectiveBranch,
-					toks, branchTint, branchHover, branchPress,
+					toks, greenTone.bg, greenTone.hover, greenTone.press,
 					func() {
 						if w.cfg.OnClickGit != nil {
 							w.cfg.OnClickGit(paneID, cwd)
 						}
 					},
 					func() {
-						ui.Box().Style(s.TextColor(ToStyleColor(branchColor)), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(ToStyleColor(greenTone.fg)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Git, iconSz)
 						})
 						ui.Text(branchLabel).Style(
 							kit.MonoMicroAttrs(toks, branchLabel),
-							s.TextColor(ToStyleColor(branchColor)),
+							s.TextColor(ToStyleColor(greenTone.fg)),
 							s.NoWrap(true),
 						)
 					},
@@ -1871,57 +1872,56 @@ func (w *Workspace) renderWarpPromptChips(
 		})
 }
 
-func (w *Workspace) renderCondaSwitcherPopover(
+type warpEnvSwitcherView struct {
+	header      string
+	emptyText   string
+	items       []string
+	active      string
+	matchActive func(item, active string) bool
+	commandFor  func(item string) string
+	footerLabel string
+	footerCmd   string
+}
+
+func (w *Workspace) renderEnvSwitcherPopover(
 	anchor ui.Element,
 	paneID string,
 	st *paneInputState,
+	openSig *ui.Signal[bool],
+	label string,
+	checkColor theme.RGBA,
 	toks kit.Tokens,
 	side ui.Side,
+	load func() warpEnvSwitcherView,
 ) {
 	pal := toks.Palette
 	sep := positiveOr(float32(toks.Ruler.PanelSeparatorWidth), 1)
-	zh := w.isZhCN()
-	title := "Conda Environment"
-	emptyText := "No Conda environments found"
-	deactLabel := "Deactivate environment"
-	if zh {
-		title = "Conda 环境"
-		emptyText = "未检测到可用的 Conda 环境"
-		deactLabel = "退出当前环境 (conda deactivate)"
-	}
 
-	ui.PopoverBase(anchor, st.condaMenuOpen, func(panel ui.Element) {
-		panel.Role(ui.RoleMenu).Label("Conda environments "+paneID).Style(
-			s.Width(248),
-			s.MaxWidth(300),
-			s.Padding(4),
-			s.Gap(2),
-			s.Radius(kit.RadiusLG),
-			s.Background(kit.ElevatedSurface(pal)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.PopoverBorder(pal)),
-			kit.PopoverShadow(pal),
-		)
-		ui.Text(title).Style(
-			kit.MonoMicroAttrs(toks, title),
-			s.TextColor(ToStyleColor(pal.TextHint)),
-			s.Padding(4, 8, 2, 8),
-			s.SingleLine(true),
-		)
-		ui.Box().Style(s.Width(s.Fill), s.Height(sep), s.Background(ToStyleColor(pal.Outline)))
+	ui.PopoverBase(anchor, openSig, func(panel ui.Element) {
+		styleWarpPopoverPanel(panel, ui.RoleMenu, label, 248, 300, toks)
 		ui.Dynamic(func() {
-			choices := st.condaChoices.Get()
-			active := strings.TrimSpace(st.envInfo.Get().PythonEnv)
+			view := load()
 			ui.Untrack(func() struct{} {
-				hoverBg := ToStyleColor(pal.Surface2)
-				activeBg := ToStyleColor(pal.Surface3)
-				if pal.Raw.IsLight {
-					hoverBg = ToStyleColor(pal.Surface1)
-					activeBg = ToStyleColor(pal.Surface2)
+				ui.Text(view.header).Style(
+					kit.MonoMicroAttrs(toks, view.header),
+					s.TextColor(ToStyleColor(pal.TextHint)),
+					s.Padding(4, 8, 2, 8),
+					s.SingleLine(true),
+				)
+				renderWarpPopoverDivider(pal, sep)
+				hoverBg, activeBg := warpPopoverRowColors(pal)
+				runAndRefocus := func(cmd string) {
+					openSig.Set(false)
+					if cmd != "" {
+						w.SubmitCommand(paneID, cmd)
+					}
+					if st.focusInput != nil {
+						st.focusInput()
+					}
 				}
-				if len(choices) == 0 {
-					ui.Text(emptyText).Style(
-						kit.MonoMicroAttrs(toks, emptyText),
+				if len(view.items) == 0 {
+					ui.Text(view.emptyText).Style(
+						kit.MonoMicroAttrs(toks, view.emptyText),
 						s.TextColor(ToStyleColor(pal.TextHint)),
 						s.Padding(8, 8, 8, 8),
 					)
@@ -1932,44 +1932,30 @@ func (w *Workspace) renderCondaSwitcherPopover(
 						s.Overflow(s.Scroll),
 						s.Gap(1),
 					).Children(func() {
-						for _, envName := range choices {
-							name := envName
-							isCur := active != "" && name == active
+						for _, item := range view.items {
+							val := item
+							isCur := view.active != "" && view.matchActive(val, view.active)
 							bg := s.Transparent
 							weight := s.Regular
 							if isCur {
 								bg = activeBg
 								weight = s.Medium
 							}
-							ui.ButtonBase().Role(ui.RoleMenuItem).Label(name).OnClick(func() {
-								st.condaMenuOpen.Set(false)
-								if cmd := buildCondaActivateCommand(name); cmd != "" {
-									w.SubmitCommand(paneID, cmd)
-								}
-								if st.focusInput != nil {
-									st.focusInput()
-								}
-							}).Style(
-								s.Width(s.Fill),
-								s.Height(30),
-								s.Padding(0, 8),
-								s.Gap(8),
-								s.Align(s.Center),
-								s.Justify(s.SpaceBetween),
-								s.Radius(kit.RadiusSM),
-								s.Background(bg),
-								s.Hover(s.Background(hoverBg)),
-								s.Cursor(s.CursorPointer),
-							).Children(func() {
-								ui.Text(name).Style(
-									kit.MonoMicroAttrs(toks, name),
+							ui.ButtonBase().Role(ui.RoleMenuItem).Label(val).OnClick(func() {
+								runAndRefocus(view.commandFor(val))
+							}).Style(warpPopoverRowStyle(bg, hoverBg)).Children(func() {
+								ui.Text(val).Style(
+									kit.MonoMicroAttrs(toks, val),
 									s.FontWeight(weight),
 									s.TextColor(ToStyleColor(pal.TextMain)),
 									s.SingleLine(true),
 									s.MinWidth(0),
 								)
 								if isCur {
-									ui.Box().Style(s.TextColor(ToStyleColor(pal.Raw.ANSI.Normal.Yellow)), s.NoShrink(true)).Children(func() {
+									ui.Box().Style(
+										s.TextColor(ToStyleColor(checkColor)),
+										s.NoShrink(true),
+									).Children(func() {
 										icons.Render(icons.Check, 13)
 									})
 								}
@@ -1977,14 +1963,10 @@ func (w *Workspace) renderCondaSwitcherPopover(
 						}
 					})
 				}
-				if active != "" {
-					ui.Box().Style(s.Width(s.Fill), s.Height(sep), s.Background(ToStyleColor(pal.Outline)))
-					ui.ButtonBase().Role(ui.RoleMenuItem).Label(deactLabel).OnClick(func() {
-						st.condaMenuOpen.Set(false)
-						w.SubmitCommand(paneID, "conda deactivate")
-						if st.focusInput != nil {
-							st.focusInput()
-						}
+				if view.footerLabel != "" {
+					renderWarpPopoverDivider(pal, sep)
+					ui.ButtonBase().Role(ui.RoleMenuItem).Label(view.footerLabel).OnClick(func() {
+						runAndRefocus(view.footerCmd)
 					}).Style(
 						s.Width(s.Fill),
 						s.Height(30),
@@ -1995,8 +1977,8 @@ func (w *Workspace) renderCondaSwitcherPopover(
 						s.Hover(s.Background(hoverBg)),
 						s.Cursor(s.CursorPointer),
 					).Children(func() {
-						ui.Text(deactLabel).Style(
-							kit.MonoMicroAttrs(toks, deactLabel),
+						ui.Text(view.footerLabel).Style(
+							kit.MonoMicroAttrs(toks, view.footerLabel),
 							s.TextColor(ToStyleColor(pal.TextSub)),
 							s.SingleLine(true),
 						)
@@ -2008,6 +1990,48 @@ func (w *Workspace) renderCondaSwitcherPopover(
 	}, ui.Placement{Side: side, Align: s.Start, Offset: 6})
 }
 
+func (w *Workspace) renderCondaSwitcherPopover(
+	anchor ui.Element,
+	paneID string,
+	st *paneInputState,
+	toks kit.Tokens,
+	side ui.Side,
+) {
+	zh := w.isZhCN()
+	title := "Conda Environment"
+	emptyText := "No Conda environments found"
+	deactLabel := "Deactivate environment"
+	if zh {
+		title = "Conda 环境"
+		emptyText = "未检测到可用的 Conda 环境"
+		deactLabel = "退出当前环境 (conda deactivate)"
+	}
+
+	w.renderEnvSwitcherPopover(
+		anchor, paneID, st, st.condaMenuOpen,
+		"Conda environments "+paneID,
+		toks.Palette.Raw.ANSI.Normal.Yellow,
+		toks, side,
+		func() warpEnvSwitcherView {
+			active := strings.TrimSpace(st.envInfo.Get().PythonEnv)
+			footerLabel := ""
+			if active != "" {
+				footerLabel = deactLabel
+			}
+			return warpEnvSwitcherView{
+				header:      title,
+				emptyText:   emptyText,
+				items:       st.condaChoices.Get(),
+				active:      active,
+				matchActive: func(item, cur string) bool { return item == cur },
+				commandFor:  buildCondaActivateCommand,
+				footerLabel: footerLabel,
+				footerCmd:   "conda deactivate",
+			}
+		},
+	)
+}
+
 func (w *Workspace) renderNodeSwitcherPopover(
 	anchor ui.Element,
 	paneID string,
@@ -2015,118 +2039,44 @@ func (w *Workspace) renderNodeSwitcherPopover(
 	toks kit.Tokens,
 	side ui.Side,
 ) {
-	pal := toks.Palette
-	sep := positiveOr(float32(toks.Ruler.PanelSeparatorWidth), 1)
 	zh := w.isZhCN()
 	emptyText := "No Node versions found (nvm / fnm / volta)"
 	if zh {
 		emptyText = "未检测到已安装的 Node 版本 (nvm / fnm / volta)"
 	}
 
-	ui.PopoverBase(anchor, st.nodeMenuOpen, func(panel ui.Element) {
-		panel.Role(ui.RoleMenu).Label("Node versions "+paneID).Style(
-			s.Width(248),
-			s.MaxWidth(300),
-			s.Padding(4),
-			s.Gap(2),
-			s.Radius(kit.RadiusLG),
-			s.Background(kit.ElevatedSurface(pal)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.PopoverBorder(pal)),
-			kit.PopoverShadow(pal),
-		)
-		ui.Dynamic(func() {
+	w.renderEnvSwitcherPopover(
+		anchor, paneID, st, st.nodeMenuOpen,
+		"Node versions "+paneID,
+		toks.Palette.StatusGreen,
+		toks, side,
+		func() warpEnvSwitcherView {
 			cat := st.nodeChoices.Get()
 			active := strings.TrimSpace(st.envInfo.Get().NodeVersion)
-			ui.Untrack(func() struct{} {
-				mgr := cat.Manager
-				if mgr == "" {
-					mgr = "nvm"
-				}
-				header := fmt.Sprintf("Node / npm (%s)", mgr)
-				if zh {
-					header = fmt.Sprintf("Node / npm 环境 (%s)", mgr)
-				}
-				ui.Text(header).Style(
-					kit.MonoMicroAttrs(toks, header),
-					s.TextColor(ToStyleColor(pal.TextHint)),
-					s.Padding(4, 8, 2, 8),
-					s.SingleLine(true),
-				)
-				ui.Box().Style(s.Width(s.Fill), s.Height(sep), s.Background(ToStyleColor(pal.Outline)))
-
-				hoverBg := ToStyleColor(pal.Surface2)
-				activeBg := ToStyleColor(pal.Surface3)
-				if pal.Raw.IsLight {
-					hoverBg = ToStyleColor(pal.Surface1)
-					activeBg = ToStyleColor(pal.Surface2)
-				}
-				if len(cat.Versions) == 0 {
-					ui.Text(emptyText).Style(
-						kit.MonoMicroAttrs(toks, emptyText),
-						s.TextColor(ToStyleColor(pal.TextHint)),
-						s.Padding(8, 8, 8, 8),
-					)
-					return struct{}{}
-				}
-				isWSL := false
-				if sess := w.SessionForPane(paneID); sess != nil {
-					isWSL = sess.Spec().Host == terminal.HostWSL
-				}
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.MaxHeight(240),
-					s.Overflow(s.Scroll),
-					s.Gap(1),
-				).Children(func() {
-					for _, ver := range cat.Versions {
-						v := ver
-						isCur := active != "" && strings.EqualFold(v, active)
-						bg := s.Transparent
-						weight := s.Regular
-						if isCur {
-							bg = activeBg
-							weight = s.Medium
-						}
-						ui.ButtonBase().Role(ui.RoleMenuItem).Label(v).OnClick(func() {
-							st.nodeMenuOpen.Set(false)
-							if cmd := buildNodeSwitchCommand(mgr, v, isWSL); cmd != "" {
-								w.SubmitCommand(paneID, cmd)
-							}
-							if st.focusInput != nil {
-								st.focusInput()
-							}
-						}).Style(
-							s.Width(s.Fill),
-							s.Height(30),
-							s.Padding(0, 8),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.Justify(s.SpaceBetween),
-							s.Radius(kit.RadiusSM),
-							s.Background(bg),
-							s.Hover(s.Background(hoverBg)),
-							s.Cursor(s.CursorPointer),
-						).Children(func() {
-							ui.Text(v).Style(
-								kit.MonoMicroAttrs(toks, v),
-								s.FontWeight(weight),
-								s.TextColor(ToStyleColor(pal.TextMain)),
-								s.SingleLine(true),
-								s.MinWidth(0),
-							)
-							if isCur {
-								ui.Box().Style(s.TextColor(ToStyleColor(pal.StatusGreen)), s.NoShrink(true)).Children(func() {
-									icons.Render(icons.Check, 13)
-								})
-							}
-						})
-					}
-				})
-				return struct{}{}
-			})
-		})
-	}, ui.Placement{Side: side, Align: s.Start, Offset: 6})
+			mgr := cat.Manager
+			if mgr == "" {
+				mgr = "nvm"
+			}
+			header := fmt.Sprintf("Node / npm (%s)", mgr)
+			if zh {
+				header = fmt.Sprintf("Node / npm 环境 (%s)", mgr)
+			}
+			isWSL := false
+			if sess := w.SessionForPane(paneID); sess != nil {
+				isWSL = sess.Spec().Host == terminal.HostWSL
+			}
+			return warpEnvSwitcherView{
+				header:      header,
+				emptyText:   emptyText,
+				items:       cat.Versions,
+				active:      active,
+				matchActive: strings.EqualFold,
+				commandFor: func(ver string) string {
+					return buildNodeSwitchCommand(mgr, ver, isWSL)
+				},
+			}
+		},
+	)
 }
 
 func (w *Workspace) renderChipButton(
@@ -2330,10 +2280,6 @@ func extractNodeVersionFromEnv(env map[string]string) string {
 	return ""
 }
 
-func friendlyPath(p string) string {
-	return friendlyPathWithHome(p, "")
-}
-
 func friendlyPathWithHome(p, paneHome string) string {
 	clean := strings.TrimSpace(p)
 	if clean == "" {
@@ -2384,165 +2330,33 @@ func truncateStartRunes(text string, maxRunes int) string {
 }
 
 func completeCommandPath(input, cwd string) (string, bool) {
-	return completeCommandPathForSpec(input, cwd, terminal.SessionLaunchSpec{})
-}
-
-func completeCommandPathForSpec(input, cwd string, spec terminal.SessionLaunchSpec) (string, bool) {
 	if strings.TrimSpace(cwd) == "" {
 		return "", false
 	}
-	isWSL := spec.Host == terminal.HostWSL || strings.HasPrefix(strings.TrimSpace(cwd), "/")
-	if runtime.GOOS == "windows" && isWSL {
-		cwd = resolveWSLPathToHost(cwd, spec.WSLDistro)
-		if cwd == "" {
-			return "", false
-		}
-	}
-	tokStart := len(input)
-	inQuote := byte(0)
-	for i := 0; i < len(input); i++ {
-		ch := input[i]
-		if inQuote != 0 {
-			if ch == inQuote {
-				inQuote = 0
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			inQuote = ch
-			if i == 0 || input[i-1] == ' ' || input[i-1] == '\t' {
-				tokStart = i
-			}
-			continue
-		}
-		if ch == ' ' || ch == '\t' {
-			tokStart = i + 1
-		}
-	}
-	if tokStart == len(input) && len(input) > 0 && input[len(input)-1] != ' ' && input[len(input)-1] != '\t' {
-		tokStart = 0
-	}
-	prefix := input[:tokStart]
-	rawTok := input[tokStart:]
-	quote := ""
-	if strings.HasPrefix(rawTok, `"`) {
-		quote = `"`
-		rawTok = strings.TrimPrefix(rawTok, `"`)
-	} else if strings.HasPrefix(rawTok, `'`) {
-		quote = `'`
-		rawTok = strings.TrimPrefix(rawTok, `'`)
-	}
-
-	dirPart, basePart := splitPathPrefix(rawTok)
-	searchDir := cwd
-	if dirPart != "" {
-		if runtime.GOOS == "windows" && isWSL && strings.HasPrefix(dirPart, "/") {
-			searchDir = resolveWSLPathToHost(dirPart, spec.WSLDistro)
-		} else if filepath.IsAbs(dirPart) {
-			searchDir = dirPart
-		} else {
-			searchDir = filepath.Join(cwd, filepath.FromSlash(dirPart))
-		}
-	}
-	entries, err := os.ReadDir(searchDir)
-	if err != nil || len(entries) == 0 {
+	tokStart, _, quote := findFallbackTokenSpan(input, len(input))
+	rawTok := strings.TrimPrefix(input[tokStart:], quote)
+	items := completeFilesystemItems(rawTok, warpCompletionContext{CWD: cwd}, false)
+	if len(items) == 0 {
 		return "", false
-	}
-
-	lowBase := strings.ToLower(basePart)
-	type cand struct {
-		name  string
-		isDir bool
-	}
-	var matches []cand
-	for _, e := range entries {
-		name := e.Name()
-		if basePart == "" && strings.HasPrefix(name, ".") {
-			continue
-		}
-		if strings.HasPrefix(strings.ToLower(name), lowBase) {
-			matches = append(matches, cand{name: name, isDir: e.IsDir()})
-		}
-	}
-	if len(matches) == 0 {
-		return "", false
-	}
-	sort.Slice(matches, func(i, j int) bool { return matches[i].name < matches[j].name })
-
-	sep := string(filepath.Separator)
-	if isWSL {
-		sep = "/"
 	}
 	var chosen string
-	if len(matches) == 1 {
-		chosen = dirPart + matches[0].name
-		if matches[0].isDir {
-			chosen += sep
-		}
+	if len(items) == 1 {
+		chosen = items[0].InsertText
 	} else {
-		lcp := matches[0].name
-		for _, m := range matches[1:] {
-			lcp = commonPrefixFold(lcp, m.name)
-			if lcp == "" {
-				break
-			}
-		}
-		if len(lcp) <= len(basePart) {
+		lcp := longestCommonCompletionPrefix(items)
+		if len(lcp) <= len(rawTok) {
 			return "", false
 		}
-		chosen = dirPart + lcp
+		chosen = lcp
 	}
-
 	if quote != "" {
 		chosen = quote + chosen
 	} else if strings.ContainsAny(chosen, " \t") {
 		chosen = `"` + chosen + `"`
 	}
-	out := prefix + chosen
+	out := input[:tokStart] + chosen
 	if out == input {
 		return "", false
 	}
 	return out, true
-}
-
-func resolveWSLPathToHost(p, distro string) string {
-	clean := strings.TrimSpace(p)
-	if !strings.HasPrefix(clean, "/") {
-		return clean
-	}
-	if len(clean) >= 6 && strings.HasPrefix(clean, "/mnt/") &&
-		((clean[5] >= 'a' && clean[5] <= 'z') || (clean[5] >= 'A' && clean[5] <= 'Z')) &&
-		(len(clean) == 6 || clean[6] == '/') {
-		drive := strings.ToUpper(clean[5:6])
-		rest := ""
-		if len(clean) > 7 {
-			rest = strings.ReplaceAll(clean[7:], "/", `\`)
-		}
-		if rest == "" {
-			return drive + `:\`
-		}
-		return drive + `:\` + rest
-	}
-	if d := strings.TrimSpace(distro); d != "" {
-		return `\\wsl.localhost\` + d + strings.ReplaceAll(clean, "/", `\`)
-	}
-	return ""
-}
-
-func splitPathPrefix(tok string) (dirPart, basePart string) {
-	idx := strings.LastIndexAny(tok, `/\`)
-	if idx < 0 {
-		return "", tok
-	}
-	return tok[:idx+1], tok[idx+1:]
-}
-
-func commonPrefixFold(a, b string) string {
-	ra, rb := []rune(a), []rune(b)
-	n := min(len(ra), len(rb))
-	i := 0
-	for i < n && strings.EqualFold(string(ra[i]), string(rb[i])) {
-		i++
-	}
-	return string(ra[:i])
 }

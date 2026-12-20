@@ -154,19 +154,10 @@ func lightboxIconButton(
 	content func(),
 	extra ...s.Attr,
 ) ui.Element {
-	attrs := make([]s.Attr, 0, 13+len(extra))
-	attrs = append(attrs,
-		s.Size(lightboxToolbarBtnSize),
-		s.NoShrink(true),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(ChatRadiusSM),
-		s.Background(s.Transparent),
-		s.Cursor(s.CursorPointer),
-		s.TextColor(ct.MutedInk),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+	attrs := ct.ghostIconButtonStyle(
+		lightboxToolbarBtnSize,
+		ChatRadiusSM,
 		s.Disabled(s.Opacity(0.36), s.Background(s.Transparent), s.Cursor(s.CursorDefault)),
-		ct.focusRingAttr(),
 	)
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().
 		Style(append(attrs, extra...)...)
@@ -175,14 +166,16 @@ func lightboxIconButton(
 	return btn
 }
 
-func lightboxToolbarDivider(ct chatTokens) {
-	ui.Box().Style(
-		s.Width(1),
-		s.Height(16),
-		s.Margin(0, 3),
-		s.NoShrink(true),
-		s.Background(ct.HairlineSubtle),
+func lightboxSurfaceAttrs(ct chatTokens, radius float32, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 5+len(extra))
+	attrs = append(attrs,
+		s.Radius(radius),
+		s.Background(ct.PopoverBG.Alpha(0.88)),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineDefault),
+		ct.popoverShadowAttr(),
 	)
+	return append(attrs, extra...)
 }
 
 // RenderImageLightbox mounts the frameless native image preview scrim with
@@ -334,7 +327,6 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 						return
 					}
 					ct := resolveChatTokens(t, state.FontScale.Get())
-					pillBG := ct.PopoverBG.Alpha(0.88)
 					natW, natH := resolveLightboxNaturalSize(img)
 					title := lightboxDisplayTitle(img)
 
@@ -416,17 +408,12 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 								return
 							}
 						}
-						ui.Column().Style(
+						ui.Column().Style(lightboxSurfaceAttrs(ct, ChatRadiusLG,
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Gap(6),
 							s.Padding(20, 24),
-							s.Radius(ChatRadiusLG),
-							s.Background(pillBG),
-							s.BorderWidth(ct.BorderWidth),
-							s.BorderColor(ct.HairlineDefault),
-							ct.popoverShadowAttr(),
-						).Children(func() {
+						)...).Children(func() {
 							ui.Box().Style(s.TextColor(ct.MutedInk)).Children(func() {
 								icons.Render(icons.Image, 24)
 							})
@@ -451,7 +438,6 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					return
 				}
 				ct := resolveChatTokens(t, state.FontScale.Get())
-				pillBG := ct.PopoverBG.Alpha(0.88)
 				natW, natH := resolveLightboxNaturalSize(img)
 				title := lightboxDisplayTitle(img)
 				dimText := ""
@@ -459,7 +445,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					dimText = fmt.Sprintf("%d \u00d7 %d", int(natW+0.5), int(natH+0.5))
 				}
 
-				titlePill := ui.Row().Style(
+				titlePill := ui.Row().Style(lightboxSurfaceAttrs(ct, ChatRadiusMD,
 					s.Position(s.Absolute),
 					s.Top(16),
 					s.Left(16),
@@ -468,12 +454,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					s.Align(s.Center),
 					s.Gap(8),
 					s.Padding(6, 10),
-					s.Radius(ChatRadiusMD),
-					s.Background(pillBG),
-					s.BorderWidth(ct.BorderWidth),
-					s.BorderColor(ct.HairlineDefault),
-					ct.popoverShadowAttr(),
-				)
+				)...)
 				titlePill.OnClick(func() {})
 				titlePill.Children(func() {
 					ui.Text(title).Style(
@@ -494,8 +475,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				})
 			})
 
-			pillBG := baseCT.PopoverBG.Alpha(0.88)
-			toolbar := ui.Row().Style(
+			toolbar := ui.Row().Style(lightboxSurfaceAttrs(baseCT, ChatRadiusMD,
 				s.Position(s.Absolute),
 				s.Top(16),
 				s.Right(16),
@@ -503,12 +483,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				s.Align(s.Center),
 				s.Gap(2),
 				s.Padding(3),
-				s.Radius(ChatRadiusMD),
-				s.Background(pillBG),
-				s.BorderWidth(baseCT.BorderWidth),
-				s.BorderColor(baseCT.HairlineDefault),
-				baseCT.popoverShadowAttr(),
-			)
+			)...)
 			toolbar.OnClick(func() {})
 			toolbar.Children(func() {
 				if state.Gallery != nil && state.LightboxIndex != nil {
@@ -538,7 +513,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 							s.NoWrap(true),
 							s.NoShrink(true),
 						)
-						lightboxToolbarDivider(ct)
+						renderChatVerticalDivider(ct, 3)
 					})
 				}
 
@@ -558,7 +533,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 					icons.Render(icons.Refresh, 15)
 				})
 
-				lightboxToolbarDivider(baseCT)
+				renderChatVerticalDivider(baseCT, 3)
 
 				ui.Dynamic(func() {
 					img := state.Lightbox.Get()

@@ -165,7 +165,6 @@ type topLoaderSnapshot struct {
 	y        float32
 	maxY     float32
 	atEnd    bool
-	inView   bool
 	rowCount int
 }
 
@@ -176,45 +175,45 @@ type topLoaderSignals struct {
 	loadError      *ui.Signal[string]
 }
 
+func bindDelayedBoolSignal(src *ui.Signal[bool], delay time.Duration, dst *ui.Signal[bool]) {
+	if src == nil || dst == nil {
+		return
+	}
+	ctx := ui.Current()
+	var cancel func()
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+	}
+	ui.OnCleanup(stop)
+	ui.Watch(src.Get, func(active, _ bool) {
+		stop()
+		if !active {
+			dst.Set(false)
+			return
+		}
+		if ctx == nil {
+			dst.Set(true)
+			return
+		}
+		cancel = ctx.After(delay, func() {
+			cancel = nil
+			if src.Peek() {
+				dst.Set(true)
+			}
+		})
+	})
+}
+
 func bindTopLoaderEffect(
 	state *SessionState,
 	loader *TopLoader,
 	list *ui.ListElement[*MessageRow, string],
-	sentinel ui.Reader[bool],
 	sigs topLoaderSignals,
 ) func() {
-	ctx := ui.Current()
-	var delayCancel func()
-	cancelDelay := func() {
-		if delayCancel != nil {
-			delayCancel()
-			delayCancel = nil
-		}
-	}
-	ui.OnCleanup(cancelDelay)
-
-	ui.Watch(state.LoadingOlder.Get, func(loading, _ bool) {
-		cancelDelay()
-		if !loading {
-			if sigs.showLoading != nil {
-				sigs.showLoading.Set(false)
-			}
-			return
-		}
-		if sigs.showLoading == nil {
-			return
-		}
-		if ctx == nil {
-			sigs.showLoading.Set(true)
-			return
-		}
-		delayCancel = ctx.After(TopLoaderDelay, func() {
-			delayCancel = nil
-			if state.LoadingOlder.Peek() {
-				sigs.showLoading.Set(true)
-			}
-		})
-	})
+	bindDelayedBoolSignal(state.LoadingOlder, TopLoaderDelay, sigs.showLoading)
 
 	awaitingResult := false
 	reqRows := 0
@@ -242,7 +241,6 @@ func bindTopLoaderEffect(
 			y:        state.Scroll.Y(),
 			maxY:     state.Scroll.MaxY(),
 			atEnd:    list.AtEnd(),
-			inView:   sentinel != nil && sentinel.Get(),
 			rowCount: len(state.Rows.Get()),
 		}
 	}, func(snap, _ topLoaderSnapshot) {
@@ -267,7 +265,7 @@ func bindTopLoaderEffect(
 		if first > 2 && snap.maxY == 0 && snap.y == 0 {
 			return
 		}
-		nearTop := snap.inView || snap.y <= TopPrefetchThresholdPX || first <= 2
+		nearTop := snap.y <= TopPrefetchThresholdPX || first <= 2
 		if sigs.nearTop != nil {
 			sigs.nearTop.Set(nearTop)
 		}
@@ -291,7 +289,7 @@ func bindTopLoaderEffect(
 		reqCursor = snap.cursor
 		awaitingResult = true
 		state.LoadingOlder.Set(true)
-		if !loader.MaybeTrigger(snap.hasOlder, snap.cursor, snap.y, first, snap.inView) {
+		if !loader.MaybeTrigger(snap.hasOlder, snap.cursor, snap.y, first, false) {
 			awaitingResult = false
 			state.LoadingOlder.Set(false)
 			if sigs.manualFallback != nil {

@@ -97,6 +97,19 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			return s.Padding(0, rightPad, 0, leftPad)
 		})
 
+		renderCenteredRow := func(body func()) {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				rowGutterAttr,
+			).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					contentWidthMaxAttr(state),
+				).Children(body)
+			})
+		}
+
 		col := ui.Column().Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
@@ -125,64 +138,55 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			list := ui.List(visibleRows, func(row *MessageRow) string {
 				return row.ID
 			}, func(row *MessageRow, listRow ui.ListRow) {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					rowGutterAttr,
-				).Children(func() {
+				renderCenteredRow(func() {
+					ui.Show(func() bool { return listRow.Index() == 0 }, func() {
+						ui.Box().Style(
+							s.Width(s.Fill),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr {
+								topH := float32(40)
+								if strings.TrimSpace(state.BotHomeName.Get()) != "" && viewportSize.Get().Width > 264 {
+									topH = 48
+								}
+								return s.Height(topH)
+							}),
+						)
+					})
+
+					ui.Show(func() bool {
+						return state.UnreadAnchorRowID != nil && state.UnreadAnchorRowID.Get() == row.ID
+					}, func() {
+						renderUnreadMarker(t, state)
+					})
+
 					ui.Column().Style(
 						s.Width(s.Fill),
-						contentWidthMaxAttr(state),
+						s.Radius(ChatRadiusMD),
+						s.Dynamic(func() s.Attr {
+							if state.LandedRowID != nil && state.LandedRowID.Get() == row.ID {
+								return s.Shadow(s.BoxShadow{Spread: 2, Color: ct.FocusRing})
+							}
+							return s.Of()
+						}),
 					).Children(func() {
-						ui.Show(func() bool { return listRow.Index() == 0 }, func() {
-							ui.Box().Style(
-								s.Width(s.Fill),
-								s.NoShrink(true),
-								s.Dynamic(func() s.Attr {
-									topH := float32(40)
-									if strings.TrimSpace(state.BotHomeName.Get()) != "" && viewportSize.Get().Width > 264 {
-										topH = 48
-									}
-									return s.Height(topH)
-								}),
-							)
-						})
+						renderMessageRow(t, state, mdOpts, props.Actions, foldMemo, row, props.OnRowMounted)
+					})
 
-						ui.Show(func() bool {
-							return state.UnreadAnchorRowID != nil && state.UnreadAnchorRowID.Get() == row.ID
-						}, func() {
-							renderUnreadMarker(t, state)
-						})
-
-						ui.Column().Style(
+					ui.Show(func() bool {
+						return listRow.Index() == len(visibleRows.Get())-1
+					}, func() {
+						renderInStreamActivityLine(t, state)
+						ui.Box().Style(
 							s.Width(s.Fill),
-							s.Radius(ChatRadiusMD),
+							s.NoShrink(true),
 							s.Dynamic(func() s.Attr {
-								if state.LandedRowID != nil && state.LandedRowID.Get() == row.ID {
-									return s.Shadow(s.BoxShadow{Spread: 2, Color: ct.FocusRing})
+								bottomH := float32(32)
+								if len(state.Workers.Get()) > 0 {
+									bottomH = 68
 								}
-								return s.Of()
+								return s.Height(bottomH)
 							}),
-						).Children(func() {
-							renderMessageRow(t, state, mdOpts, props.Actions, foldMemo, row, props.OnRowMounted)
-						})
-
-						ui.Show(func() bool {
-							return listRow.Index() == len(visibleRows.Get())-1
-						}, func() {
-							renderInStreamActivityLine(t, state)
-							ui.Box().Style(
-								s.Width(s.Fill),
-								s.NoShrink(true),
-								s.Dynamic(func() s.Attr {
-									bottomH := float32(32)
-									if len(state.Workers.Get()) > 0 {
-										bottomH = 68
-									}
-									return s.Height(bottomH)
-								}),
-							)
-						})
+						)
 					})
 				})
 			}).
@@ -205,7 +209,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				state.listRef.CompareAndSwap(list, nil)
 			})
 
-			manualTrigger = bindTopLoaderEffect(state, loader, list, nil, topLoaderSignals{
+			manualTrigger = bindTopLoaderEffect(state, loader, list, topLoaderSignals{
 				nearTop:        nearTopSig,
 				showLoading:    showLoading,
 				manualFallback: manualFallback,
@@ -215,14 +219,8 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			ui.Show(func() bool {
 				return len(visibleRows.Get()) == 0 && state.ActivityLine.Get() != ""
 			}, func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					rowGutterAttr,
-				).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), contentWidthMaxAttr(state)).Children(func() {
-						renderInStreamActivityLine(t, state)
-					})
+				renderCenteredRow(func() {
+					renderInStreamActivityLine(t, state)
 				})
 			})
 
@@ -490,33 +488,8 @@ func renderChatEmptyState(
 	viewportSize ui.Reader[ui.Size],
 ) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
-	ctx := ui.Current()
 	showLoadingCue := ui.NewSignal(false)
-	var loadCancel func()
-	stopLoadTimer := func() {
-		if loadCancel != nil {
-			loadCancel()
-			loadCancel = nil
-		}
-	}
-	ui.OnCleanup(stopLoadTimer)
-	ui.Watch(state.ModelsLoading.Get, func(loading, _ bool) {
-		stopLoadTimer()
-		if !loading {
-			showLoadingCue.Set(false)
-			return
-		}
-		if ctx == nil {
-			showLoadingCue.Set(true)
-			return
-		}
-		loadCancel = ctx.After(emptyLoadingDelay, func() {
-			loadCancel = nil
-			if state.ModelsLoading.Peek() {
-				showLoadingCue.Set(true)
-			}
-		})
-	})
+	bindDelayedBoolSignal(state.ModelsLoading, emptyLoadingDelay, showLoadingCue)
 
 	ui.Column().Role(ui.RoleRegion).Label("Chat empty state").Style(
 		s.Position(s.Absolute),

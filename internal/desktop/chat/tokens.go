@@ -58,7 +58,6 @@ type chatTokens struct {
 	HairlineDefault  s.Color
 	HairlineComposer s.Color
 	HairlineStrong   s.Color
-	InlineCodeBorder s.Color
 
 	FocusRing s.Color
 
@@ -71,16 +70,10 @@ type chatTokens struct {
 	WarnTint    s.Color
 	SuccessTint s.Color
 
-	DiffAddBG       s.Color
-	DiffAddInlineBG s.Color
-	DiffDelBG       s.Color
-	DiffDelInlineBG s.Color
-	DiffAddInk      s.Color
-	DiffDelInk      s.Color
-	DiffAddRGBA     theme.RGBA
-	DiffAddInRGBA   theme.RGBA
-	DiffDelRGBA     theme.RGBA
-	DiffDelInRGBA   theme.RGBA
+	DiffAddRGBA   theme.RGBA
+	DiffAddInRGBA theme.RGBA
+	DiffDelRGBA   theme.RGBA
+	DiffDelInRGBA theme.RGBA
 
 	HoverBG            s.Color
 	ActiveBG           s.Color
@@ -93,12 +86,21 @@ type chatTokens struct {
 	SecondaryHoverFill s.Color
 	SelectionBG        s.Color
 	FindMatchBG        s.Color
-	FindActiveMatchBG  s.Color
 	QuestionHeaderBG   s.Color
 	QuestionBorder     s.Color
 	SheetScrimBG       s.Color
 	LightboxScrimBG    s.Color
 	UnreadInk          s.Color
+}
+
+var chatBlack = chatRGB(0x00, 0x00, 0x00)
+
+func chatRGBA(r, g, b uint8) theme.RGBA {
+	return theme.RGBA{R: r, G: g, B: b, A: 255}
+}
+
+func chatRGB(r, g, b uint8) s.Color {
+	return kit.Color(chatRGBA(r, g, b))
 }
 
 func resolveChatTokens(tokens kit.Tokens, fontScale int) chatTokens {
@@ -112,58 +114,52 @@ func resolveChatTokens(tokens kit.Tokens, fontScale int) chatTokens {
 	}
 
 	ct := chatTokens{
-		Tokens:         t,
-		IsLight:        p.Raw.IsLight,
-		FontScale:      clamped,
-		ScaleFactor:    factor,
-		UIFontFamily:   t.UIFont.Family,
-		MonoFontFamily: t.TerminalFont.Family,
-		BorderWidth:    borderW,
-		BodySize:       max(13.5*factor, 11),
-		UISize:         max(12.5*factor, 10.5),
-		CaptionSize:    max(11.5*factor, 10),
-		MicroSize:      max(10.5*factor, 9.5),
-		CodeSize:       max(12.0*factor, 10),
-		FindMatchBG:    kit.Color(theme.RGBA{R: 0xFA, G: 0xCC, B: 0x15, A: 255}).Alpha(0.45),
-		FindActiveMatchBG: kit.Color(theme.RGBA{
-			R: 0xFB, G: 0x92, B: 0x3C, A: 255,
-		}).Alpha(0.60),
-		SheetScrimBG:    kit.Color(theme.RGBA{R: 0x00, G: 0x00, B: 0x00, A: 255}).Alpha(0.35),
-		LightboxScrimBG: kit.Color(theme.RGBA{R: 0x00, G: 0x00, B: 0x00, A: 255}).Alpha(0.80),
+		Tokens:          t,
+		IsLight:         p.Raw.IsLight,
+		FontScale:       clamped,
+		ScaleFactor:     factor,
+		UIFontFamily:    t.UIFont.Family,
+		MonoFontFamily:  t.TerminalFont.Family,
+		BorderWidth:     borderW,
+		BodySize:        max(13.5*factor, 11),
+		UISize:          max(12.5*factor, 10.5),
+		CaptionSize:     max(11.5*factor, 10),
+		MicroSize:       max(10.5*factor, 9.5),
+		CodeSize:        max(12.0*factor, 10),
+		FindMatchBG:     chatRGB(0xFA, 0xCC, 0x15).Alpha(0.45),
+		SheetScrimBG:    chatBlack.Alpha(0.35),
+		LightboxScrimBG: chatBlack.Alpha(0.80),
 	}
 
 	if p.Raw.IsLight {
-		fgBase := kit.Color(theme.RGBA{R: 0x0A, G: 0x0A, B: 0x0A, A: 255})
-		ct.CanvasRGBA = theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}
-		ct.CanvasBG = kit.Color(ct.CanvasRGBA)
-		ct.SheetBG = kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255})
-		ct.ComposerBG = kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255})
-		ct.TrayBG = kit.Color(theme.RGBA{R: 0xF5, G: 0xF5, B: 0xF5, A: 255})
-		ct.CodeBG = kit.Color(theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255})
-		ct.InlineCodeBG = kit.Color(theme.RGBA{R: 0xF5, G: 0xF5, B: 0xF5, A: 255})
-		ct.UserBubbleBG = kit.Color(theme.RGBA{R: 0xF5, G: 0xF5, B: 0xF5, A: 255})
-		ct.PopoverBG = kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255})
-		ct.NoticeBG = kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255})
-		ct.SecurityBG = kit.Color(theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255})
+		fgBase := chatRGB(0x0A, 0x0A, 0x0A)
+		white := chatRGB(0xFF, 0xFF, 0xFF)
+		offWhite := chatRGB(0xFA, 0xFA, 0xFA)
+		softGray := chatRGB(0xF5, 0xF5, 0xF5)
+		ct.CanvasRGBA = chatRGBA(0xFF, 0xFF, 0xFF)
+		ct.CanvasBG = white
+		ct.SheetBG = white
+		ct.ComposerBG = white
+		ct.TrayBG = softGray
+		ct.CodeBG = offWhite
+		ct.InlineCodeBG = softGray
+		ct.UserBubbleBG = softGray
+		ct.PopoverBG = white
+		ct.NoticeBG = white
+		ct.SecurityBG = offWhite
 
-		ct.BodyInk = kit.Color(theme.RGBA{R: 0x27, G: 0x27, B: 0x27, A: 255})
-		ct.StrongInk = kit.Color(theme.RGBA{R: 0x0F, G: 0x0F, B: 0x0F, A: 255})
-		ct.MutedInk = kit.Color(theme.RGBA{R: 0x69, G: 0x69, B: 0x69, A: 255})
-		ct.HintInk = kit.Color(theme.RGBA{R: 0x76, G: 0x76, B: 0x76, A: 255})
+		ct.BodyInk = chatRGB(0x27, 0x27, 0x27)
+		ct.StrongInk = chatRGB(0x0F, 0x0F, 0x0F)
+		ct.MutedInk = chatRGB(0x69, 0x69, 0x69)
+		ct.HintInk = chatRGB(0x76, 0x76, 0x76)
 		ct.FgBase = fgBase
-
-		ct.HairlineSubtle = fgBase.Alpha(0.07)
-		ct.HairlineDefault = fgBase.Alpha(0.10)
 		ct.HairlineComposer = fgBase.Alpha(0.11)
-		ct.HairlineStrong = fgBase.Alpha(0.16)
-		ct.InlineCodeBorder = fgBase.Alpha(0.09)
-		ct.FocusRing = fgBase.Alpha(0.45)
 
-		ct.ErrorInk = kit.Color(theme.RGBA{R: 0xE4, G: 0x00, B: 0x14, A: 255})
-		ct.WarnInk = kit.Color(theme.RGBA{R: 0x90, G: 0x63, B: 0x06, A: 255})
-		ct.WarnIcon = kit.Color(theme.RGBA{R: 0xCA, G: 0x8A, B: 0x04, A: 255})
-		ct.SuccessInk = kit.Color(theme.RGBA{R: 0x14, G: 0x76, B: 0x38, A: 255})
-		ct.LinkInk = kit.Color(theme.RGBA{R: 0x09, G: 0x4D, B: 0x9C, A: 255})
+		ct.ErrorInk = chatRGB(0xE4, 0x00, 0x14)
+		ct.WarnInk = chatRGB(0x90, 0x63, 0x06)
+		ct.WarnIcon = chatRGB(0xCA, 0x8A, 0x04)
+		ct.SuccessInk = chatRGB(0x14, 0x76, 0x38)
+		ct.LinkInk = chatRGB(0x09, 0x4D, 0x9C)
 		ct.ErrorTint = ct.ErrorInk.Alpha(0.08)
 		ct.WarnTint = ct.WarnIcon.Alpha(0.10)
 		ct.SuccessTint = ct.SuccessInk.Alpha(0.10)
@@ -172,126 +168,101 @@ func resolveChatTokens(tokens kit.Tokens, fontScale int) chatTokens {
 		ct.DiffAddInRGBA = theme.RGBA{R: 0x58, G: 0x7C, B: 0x0C, A: 66}
 		ct.DiffDelRGBA = theme.RGBA{R: 0xAD, G: 0x07, B: 0x07, A: 28}
 		ct.DiffDelInRGBA = theme.RGBA{R: 0xAD, G: 0x07, B: 0x07, A: 56}
-		ct.DiffAddBG = kit.Color(ct.DiffAddRGBA)
-		ct.DiffAddInlineBG = kit.Color(ct.DiffAddInRGBA)
-		ct.DiffDelBG = kit.Color(ct.DiffDelRGBA)
-		ct.DiffDelInlineBG = kit.Color(ct.DiffDelInRGBA)
-		ct.DiffAddInk = ct.SuccessInk
-		ct.DiffDelInk = ct.ErrorInk
 
 		ct.HoverBG = fgBase.Alpha(0.05)
 		ct.ActiveBG = fgBase.Alpha(0.09)
 		ct.SubtleFill = fgBase.Alpha(0.04)
-		ct.DisabledFill = fgBase.Alpha(0.12)
-		ct.PrimaryFill = kit.Color(theme.RGBA{R: 0x17, G: 0x17, B: 0x17, A: 255})
-		ct.PrimaryOnFill = kit.Color(theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255})
-		ct.PrimaryHoverFill = kit.Color(theme.RGBA{R: 0x2A, G: 0x2A, B: 0x2A, A: 255})
-		ct.SecondaryFill = kit.Color(theme.RGBA{R: 0xF2, G: 0xF2, B: 0xF2, A: 255})
-		ct.SecondaryHoverFill = kit.Color(theme.RGBA{R: 0xE6, G: 0xE6, B: 0xE6, A: 255})
-		ct.SelectionBG = kit.Color(theme.RGBA{R: 0x09, G: 0x69, B: 0xDA, A: 255}).Alpha(0.22)
+		ct.PrimaryFill = chatRGB(0x17, 0x17, 0x17)
+		ct.PrimaryOnFill = offWhite
+		ct.PrimaryHoverFill = chatRGB(0x2A, 0x2A, 0x2A)
+		ct.SecondaryFill = chatRGB(0xF2, 0xF2, 0xF2)
+		ct.SecondaryHoverFill = chatRGB(0xE6, 0xE6, 0xE6)
+		ct.SelectionBG = chatRGB(0x09, 0x69, 0xDA).Alpha(0.22)
 		ct.QuestionHeaderBG = fgBase.Alpha(0.05)
-		ct.QuestionBorder = fgBase.Alpha(0.24)
-		ct.UnreadInk = ct.LinkInk
-		return ct
+	} else {
+		fgBase := chatRGB(0xF0, 0xF0, 0xF0)
+		applyDarkChatSurfaces(&ct, p)
+
+		ct.BodyInk = chatRGB(0xD6, 0xD6, 0xD6)
+		ct.StrongInk = chatRGB(0xEC, 0xEC, 0xEC)
+		ct.MutedInk = chatRGB(0x96, 0x96, 0x96)
+		ct.HintInk = chatRGB(0x7A, 0x7A, 0x7A)
+		ct.FgBase = fgBase
+		ct.HairlineComposer = fgBase.Alpha(0.12)
+
+		ct.ErrorInk = chatRGB(0xFF, 0x65, 0x68)
+		ct.WarnInk = chatRGB(0xEA, 0xB3, 0x08)
+		ct.WarnIcon = ct.WarnInk
+		ct.SuccessInk = chatRGB(0x86, 0xEF, 0xAC)
+		ct.LinkInk = chatRGB(0x78, 0xB0, 0xF6)
+		ct.ErrorTint = ct.ErrorInk.Alpha(0.10)
+		ct.WarnTint = ct.WarnIcon.Alpha(0.12)
+		ct.SuccessTint = ct.SuccessInk.Alpha(0.12)
+
+		ct.DiffAddRGBA = theme.RGBA{R: 0x81, G: 0xB8, B: 0x8B, A: 41}
+		ct.DiffAddInRGBA = theme.RGBA{R: 0x81, G: 0xB8, B: 0x8B, A: 77}
+		ct.DiffDelRGBA = theme.RGBA{R: 0xC7, G: 0x4E, B: 0x39, A: 46}
+		ct.DiffDelInRGBA = theme.RGBA{R: 0xC7, G: 0x4E, B: 0x39, A: 82}
+
+		ct.HoverBG = fgBase.Alpha(0.07)
+		ct.ActiveBG = fgBase.Alpha(0.12)
+		ct.SubtleFill = fgBase.Alpha(0.05)
+		ct.PrimaryFill = chatRGB(0xEC, 0xEC, 0xEC)
+		ct.PrimaryOnFill = chatRGB(0x14, 0x14, 0x14)
+		ct.PrimaryHoverFill = chatRGB(0xFF, 0xFF, 0xFF)
+		ct.SecondaryFill = chatRGB(0x2E, 0x2E, 0x2E)
+		ct.SecondaryHoverFill = chatRGB(0x38, 0x38, 0x38)
+		ct.SelectionBG = chatRGB(0x44, 0x93, 0xF8).Alpha(0.32)
+		ct.QuestionHeaderBG = fgBase.Alpha(0.06)
 	}
 
-	fgBase := kit.Color(theme.RGBA{R: 0xF0, G: 0xF0, B: 0xF0, A: 255})
-	canvasRGBA, trayRGBA, sheetRGBA, codeRGBA, composerRGBA, securityRGBA, popoverRGBA, inlineCodeRGBA, userBubbleRGBA, noticeRGBA :=
-		resolveDarkChatSurfaces(p)
-	ct.CanvasRGBA = canvasRGBA
-	ct.CanvasBG = kit.Color(canvasRGBA)
-	ct.TrayBG = kit.Color(trayRGBA)
-	ct.SheetBG = kit.Color(sheetRGBA)
-	ct.CodeBG = kit.Color(codeRGBA)
-	ct.ComposerBG = kit.Color(composerRGBA)
-	ct.SecurityBG = kit.Color(securityRGBA)
-	ct.PopoverBG = kit.Color(popoverRGBA)
-	ct.InlineCodeBG = kit.Color(inlineCodeRGBA)
-	ct.UserBubbleBG = kit.Color(userBubbleRGBA)
-	ct.NoticeBG = kit.Color(noticeRGBA)
-
-	ct.BodyInk = kit.Color(theme.RGBA{R: 0xD6, G: 0xD6, B: 0xD6, A: 255})
-	ct.StrongInk = kit.Color(theme.RGBA{R: 0xEC, G: 0xEC, B: 0xEC, A: 255})
-	ct.MutedInk = kit.Color(theme.RGBA{R: 0x96, G: 0x96, B: 0x96, A: 255})
-	ct.HintInk = kit.Color(theme.RGBA{R: 0x7A, G: 0x7A, B: 0x7A, A: 255})
-	ct.FgBase = fgBase
-
-	ct.HairlineSubtle = fgBase.Alpha(0.07)
-	ct.HairlineDefault = fgBase.Alpha(0.10)
-	ct.HairlineComposer = fgBase.Alpha(0.12)
-	ct.HairlineStrong = fgBase.Alpha(0.16)
-	ct.InlineCodeBorder = fgBase.Alpha(0.08)
-	ct.FocusRing = fgBase.Alpha(0.45)
-
-	ct.ErrorInk = kit.Color(theme.RGBA{R: 0xFF, G: 0x65, B: 0x68, A: 255})
-	ct.WarnInk = kit.Color(theme.RGBA{R: 0xEA, G: 0xB3, B: 0x08, A: 255})
-	ct.WarnIcon = kit.Color(theme.RGBA{R: 0xEA, G: 0xB3, B: 0x08, A: 255})
-	ct.SuccessInk = kit.Color(theme.RGBA{R: 0x86, G: 0xEF, B: 0xAC, A: 255})
-	ct.LinkInk = kit.Color(theme.RGBA{R: 0x78, G: 0xB0, B: 0xF6, A: 255})
-	ct.ErrorTint = ct.ErrorInk.Alpha(0.10)
-	ct.WarnTint = ct.WarnIcon.Alpha(0.12)
-	ct.SuccessTint = ct.SuccessInk.Alpha(0.12)
-
-	ct.DiffAddRGBA = theme.RGBA{R: 0x81, G: 0xB8, B: 0x8B, A: 41}
-	ct.DiffAddInRGBA = theme.RGBA{R: 0x81, G: 0xB8, B: 0x8B, A: 77}
-	ct.DiffDelRGBA = theme.RGBA{R: 0xC7, G: 0x4E, B: 0x39, A: 46}
-	ct.DiffDelInRGBA = theme.RGBA{R: 0xC7, G: 0x4E, B: 0x39, A: 82}
-	ct.DiffAddBG = kit.Color(ct.DiffAddRGBA)
-	ct.DiffAddInlineBG = kit.Color(ct.DiffAddInRGBA)
-	ct.DiffDelBG = kit.Color(ct.DiffDelRGBA)
-	ct.DiffDelInlineBG = kit.Color(ct.DiffDelInRGBA)
-	ct.DiffAddInk = ct.SuccessInk
-	ct.DiffDelInk = ct.ErrorInk
-
-	ct.HoverBG = fgBase.Alpha(0.07)
-	ct.ActiveBG = fgBase.Alpha(0.12)
-	ct.SubtleFill = fgBase.Alpha(0.05)
-	ct.DisabledFill = fgBase.Alpha(0.12)
-	ct.PrimaryFill = kit.Color(theme.RGBA{R: 0xEC, G: 0xEC, B: 0xEC, A: 255})
-	ct.PrimaryOnFill = kit.Color(theme.RGBA{R: 0x14, G: 0x14, B: 0x14, A: 255})
-	ct.PrimaryHoverFill = kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255})
-	ct.SecondaryFill = kit.Color(theme.RGBA{R: 0x2E, G: 0x2E, B: 0x2E, A: 255})
-	ct.SecondaryHoverFill = kit.Color(theme.RGBA{R: 0x38, G: 0x38, B: 0x38, A: 255})
-	ct.SelectionBG = kit.Color(theme.RGBA{R: 0x44, G: 0x93, B: 0xF8, A: 255}).Alpha(0.32)
-	ct.QuestionHeaderBG = fgBase.Alpha(0.06)
-	ct.QuestionBorder = fgBase.Alpha(0.24)
+	ct.HairlineSubtle = ct.FgBase.Alpha(0.07)
+	ct.HairlineDefault = ct.FgBase.Alpha(0.10)
+	ct.HairlineStrong = ct.FgBase.Alpha(0.16)
+	ct.FocusRing = ct.FgBase.Alpha(0.45)
+	ct.DisabledFill = ct.FgBase.Alpha(0.12)
+	ct.QuestionBorder = ct.FgBase.Alpha(0.24)
 	ct.UnreadInk = ct.LinkInk
 	return ct
 }
 
-func resolveDarkChatSurfaces(
-	p theme.DerivedPalette,
-) (canvas, tray, sheet, code, composer, security, popover, inlineCode, userBubble, notice theme.RGBA) {
+func applyDarkChatSurfaces(ct *chatTokens, p theme.DerivedPalette) {
 	bg := p.Raw.Background.Solid()
 	isNeutralDark := bg.R == bg.G && bg.G == bg.B && bg.R <= 0x1C
 	isDefaultDark := p.Raw.ID == "" || p.Raw.ID == theme.CampbellThemeID || p.Raw.ID == theme.DarkThemeID || isNeutralDark
 	if isDefaultDark {
-		return theme.RGBA{R: 0x1C, G: 0x1C, B: 0x1C, A: 255},
-			theme.RGBA{R: 0x21, G: 0x21, B: 0x21, A: 255},
-			theme.RGBA{R: 0x22, G: 0x22, B: 0x22, A: 255},
-			theme.RGBA{R: 0x23, G: 0x23, B: 0x23, A: 255},
-			theme.RGBA{R: 0x24, G: 0x24, B: 0x24, A: 255},
-			theme.RGBA{R: 0x25, G: 0x25, B: 0x25, A: 255},
-			theme.RGBA{R: 0x26, G: 0x26, B: 0x26, A: 255},
-			theme.RGBA{R: 0x28, G: 0x28, B: 0x28, A: 255},
-			theme.RGBA{R: 0x2A, G: 0x2A, B: 0x2A, A: 255},
-			theme.RGBA{R: 0x30, G: 0x30, B: 0x30, A: 255}
+		ct.CanvasRGBA = chatRGBA(0x1C, 0x1C, 0x1C)
+		ct.CanvasBG = kit.Color(ct.CanvasRGBA)
+		ct.TrayBG = chatRGB(0x21, 0x21, 0x21)
+		ct.SheetBG = chatRGB(0x22, 0x22, 0x22)
+		ct.CodeBG = chatRGB(0x23, 0x23, 0x23)
+		ct.ComposerBG = chatRGB(0x24, 0x24, 0x24)
+		ct.SecurityBG = chatRGB(0x25, 0x25, 0x25)
+		ct.PopoverBG = chatRGB(0x26, 0x26, 0x26)
+		ct.InlineCodeBG = chatRGB(0x28, 0x28, 0x28)
+		ct.UserBubbleBG = chatRGB(0x2A, 0x2A, 0x2A)
+		ct.NoticeBG = chatRGB(0x30, 0x30, 0x30)
+		return
 	}
 	fg := p.Raw.Foreground.Solid()
 	if fg.R == 0 && fg.G == 0 && fg.B == 0 {
-		fg = theme.RGBA{R: 0xF0, G: 0xF0, B: 0xF0, A: 255}
+		fg = chatRGBA(0xF0, 0xF0, 0xF0)
 	}
-	canvas = theme.Blend(bg, theme.WithOpacity(fg, 5))
-	tray = theme.Blend(canvas, theme.WithOpacity(fg, 2))
-	sheet = theme.Blend(canvas, theme.WithOpacity(fg, 3))
-	code = theme.Blend(canvas, theme.WithOpacity(fg, 3))
-	composer = theme.Blend(canvas, theme.WithOpacity(fg, 4))
-	security = theme.Blend(canvas, theme.WithOpacity(fg, 4))
-	popover = theme.Blend(canvas, theme.WithOpacity(fg, 5))
-	inlineCode = theme.Blend(canvas, theme.WithOpacity(fg, 6))
-	userBubble = theme.Blend(canvas, theme.WithOpacity(fg, 7))
-	notice = theme.Blend(canvas, theme.WithOpacity(fg, 10))
-	return canvas, tray, sheet, code, composer, security, popover, inlineCode, userBubble, notice
+	canvas := theme.Blend(bg, theme.WithOpacity(fg, 5))
+	lift := func(pct uint8) s.Color {
+		return kit.Color(theme.Blend(canvas, theme.WithOpacity(fg, pct)))
+	}
+	ct.CanvasRGBA = canvas
+	ct.CanvasBG = kit.Color(canvas)
+	ct.TrayBG = lift(2)
+	ct.SheetBG = lift(3)
+	ct.CodeBG = lift(3)
+	ct.ComposerBG = lift(4)
+	ct.SecurityBG = lift(4)
+	ct.PopoverBG = lift(5)
+	ct.InlineCodeBG = lift(6)
+	ct.UserBubbleBG = lift(7)
+	ct.NoticeBG = lift(10)
 }
 
 func (ct chatTokens) focusRingAttr() s.Attr {
@@ -301,24 +272,35 @@ func (ct chatTokens) focusRingAttr() s.Attr {
 	}))
 }
 
-func (ct chatTokens) focusBorderAttr() s.Attr {
-	return s.FocusVisible(s.BorderColor(ct.FocusRing))
-}
-
 func (ct chatTokens) popoverShadowAttr() s.Attr {
-	black := kit.Color(theme.RGBA{R: 0x00, G: 0x00, B: 0x00, A: 255})
 	if ct.IsLight {
-		return s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: black.Alpha(0.14)})
+		return s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: chatBlack.Alpha(0.14)})
 	}
-	return s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: black.Alpha(0.42)})
+	return s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: chatBlack.Alpha(0.42)})
 }
 
 func (ct chatTokens) composerShadowAttr() s.Attr {
-	black := kit.Color(theme.RGBA{R: 0x00, G: 0x00, B: 0x00, A: 255})
 	if ct.IsLight {
-		return s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: black.Alpha(0.05)})
+		return s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: chatBlack.Alpha(0.05)})
 	}
-	return s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: black.Alpha(0.18)})
+	return s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: chatBlack.Alpha(0.18)})
+}
+
+func (ct chatTokens) ghostIconButtonStyle(size, radius float32, extra ...s.Attr) []s.Attr {
+	attrs := make([]s.Attr, 0, 10+len(extra))
+	attrs = append(attrs,
+		s.Size(size),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(radius),
+		s.Background(s.Transparent),
+		s.TextColor(ct.MutedInk),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		ct.focusRingAttr(),
+	)
+	return append(attrs, extra...)
 }
 
 func (ct chatTokens) popoverCardStyle(width, maxWidth float32) []s.Attr {
@@ -374,7 +356,7 @@ func (ct chatTokens) monoStyle(size float32) s.Attr {
 }
 
 func (ct chatTokens) diffCountColors() (s.Color, s.Color) {
-	return ct.DiffAddInk, ct.DiffDelInk
+	return ct.SuccessInk, ct.ErrorInk
 }
 
 func (ct chatTokens) diffPalette() theme.DiffPalette {
@@ -386,53 +368,6 @@ func (ct chatTokens) diffPalette() theme.DiffPalette {
 	}
 }
 
-func (ct chatTokens) statusTextColor(kind string) s.Color {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "error", "danger", "destructive", "failed":
-		return ct.ErrorInk
-	case "warn", "warning", "caution":
-		return ct.WarnInk
-	case "success", "ok", "done", "tip":
-		return ct.SuccessInk
-	case "info", "link", "note":
-		return ct.LinkInk
-	default:
-		return ct.MutedInk
-	}
-}
-
-func (ct chatTokens) statusIconColor(kind string) s.Color {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "warn", "warning", "caution":
-		return ct.WarnIcon
-	default:
-		return ct.statusTextColor(kind)
-	}
-}
-
-func (ct chatTokens) statusTintColor(kind string) s.Color {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "error", "danger", "destructive", "failed":
-		return ct.ErrorTint
-	case "warn", "warning", "caution":
-		return ct.WarnTint
-	case "success", "ok", "done", "tip":
-		return ct.SuccessTint
-	case "info", "link", "note":
-		return ct.LinkInk.Alpha(0.10)
-	default:
-		return ct.SubtleFill
-	}
-}
-
 func (ct chatTokens) scaled(px float32) float32 {
 	return px * ct.ScaleFactor
-}
-
-func chatSansAttrs(ct chatTokens, size float32, weight s.Weight) s.Attr {
-	return ct.sansStyle(size, weight)
-}
-
-func chatMonoAttrs(ct chatTokens, size float32) s.Attr {
-	return ct.monoStyle(size)
 }

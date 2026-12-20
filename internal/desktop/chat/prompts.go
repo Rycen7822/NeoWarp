@@ -288,65 +288,32 @@ type buttonTone uint8
 const (
 	buttonSecondary buttonTone = iota
 	buttonPrimary
-	buttonDanger
 	buttonGhost
 	buttonOutline
 )
 
-type approvalActionSpec struct {
-	text     string
-	label    string
+type approvalDigitAction struct {
 	decision string
 	scope    string
-	tone     buttonTone
 }
 
-func approvalActionsFor(req *PromptRequest, hasFeedback bool) []approvalActionSpec {
+func approvalDigitActionsFor(req *PromptRequest, hasFeedback bool) []approvalDigitAction {
 	if hasFeedback {
-		return []approvalActionSpec{{
-			text:     "Decline \u21b5",
-			label:    "Decline prompt",
-			decision: "deny",
-			tone:     buttonPrimary,
-		}}
+		return []approvalDigitAction{{decision: "deny"}}
 	}
-	out := []approvalActionSpec{{
-		text:     "Allow \u21b5",
-		label:    "Allow once",
-		decision: "allow",
-		scope:    "allow_once",
-		tone:     buttonPrimary,
-	}}
+	out := []approvalDigitAction{{decision: "allow", scope: "allow_once"}}
 	if req != nil && req.AllowSession {
-		out = append(out, approvalActionSpec{
-			text:     "Allow for session",
-			label:    "Allow for session",
-			decision: "allow",
-			scope:    "allow_session",
-			tone:     buttonSecondary,
-		})
+		out = append(out, approvalDigitAction{decision: "allow", scope: "allow_session"})
 	}
 	if req != nil && req.AllowBot {
-		out = append(out, approvalActionSpec{
-			text:     "Allow for bot",
-			label:    "Allow for bot",
-			decision: "allow",
-			scope:    "allow_bot",
-			tone:     buttonSecondary,
-		})
+		out = append(out, approvalDigitAction{decision: "allow", scope: "allow_bot"})
 	}
-	out = append(out, approvalActionSpec{
-		text:     "Decline",
-		label:    "Decline prompt",
-		decision: "deny",
-		tone:     buttonGhost,
-	})
-	return out
+	return append(out, approvalDigitAction{decision: "deny"})
 }
 
 func handleApprovalDigit(state *PromptCardState, optIdx int) PromptKeyOutcome {
 	hasFeedback := strings.TrimSpace(state.DeclineFeedback.Peek()) != ""
-	acts := approvalActionsFor(state.Request, hasFeedback)
+	acts := approvalDigitActionsFor(state.Request, hasFeedback)
 	if optIdx < 0 || optIdx >= len(acts) {
 		return PromptKeyOutcome{}
 	}
@@ -376,27 +343,45 @@ func RenderPromptCard(
 }
 
 func renderPromptCollapseButton(ct chatTokens, collapsed *ui.Signal[bool]) {
-	btn := ui.Row().Role(ui.RoleButton).Label("Toggle prompt card").Tooltip("Collapse (Esc)").Focusable().Style(
-		s.Size(24),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(ChatRadiusMD),
-		s.TextColor(ct.HintInk),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-		ct.focusRingAttr(),
+	renderHoverIconButton(ct, hoverIconButtonSpec{
+		Label:   "Toggle prompt card",
+		Tooltip: "Collapse (Esc)",
+		OnClick: func() { collapsed.Set(!collapsed.Peek()) },
+		Content: func() {
+			ui.Show(collapsed, func() {
+				icons.Render(icons.ChevronDown, 14)
+			}, func() {
+				icons.Render(icons.ChevronUp, 14)
+			})
+		},
+	})
+}
+
+func newPromptCardFrame(
+	ct chatTokens,
+	cs *PromptCardState,
+	radius float32,
+	bg, border s.Color,
+	onResolve func(PromptResolution),
+) ui.Element {
+	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card "+cs.Request.ID).Focusable().Style(
+		s.Width(s.Fill),
 		s.NoShrink(true),
+		s.Radius(radius),
+		s.Background(bg),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(border),
+		s.Overflow(s.Clip),
+		ct.popoverShadowAttr(),
 	)
-	btn.OnClick(func() {
-		collapsed.Set(!collapsed.Peek())
+	card.OnKey(func(k ui.KeyEvent) bool {
+		out := HandlePromptKey(cs, k)
+		if out.Resolved && onResolve != nil {
+			onResolve(out.Resolution)
+		}
+		return out.Handled
 	})
-	btn.Children(func() {
-		ui.Show(collapsed, func() {
-			icons.Render(icons.ChevronDown, 14)
-		}, func() {
-			icons.Render(icons.ChevronUp, 14)
-		})
-	})
+	return card
 }
 
 func renderApprovalPromptCard(
@@ -407,24 +392,7 @@ func renderApprovalPromptCard(
 ) ui.Element {
 	req := cardState.Request
 	detailsOpen := ui.NewSignal(false)
-
-	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card "+req.ID).Focusable().Style(
-		s.Width(s.Fill),
-		s.NoShrink(true),
-		s.Radius(ChatRadiusLG),
-		s.Background(ct.SecurityBG),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.HairlineDefault),
-		s.Overflow(s.Clip),
-		ct.popoverShadowAttr(),
-	)
-	card.OnKey(func(k ui.KeyEvent) bool {
-		out := HandlePromptKey(cardState, k)
-		if out.Resolved && onResolve != nil {
-			onResolve(out.Resolution)
-		}
-		return out.Handled
-	})
+	card := newPromptCardFrame(ct, cardState, ChatRadiusLG, ct.SecurityBG, ct.HairlineDefault, onResolve)
 
 	card.Children(func() {
 		bodyStyle := []s.Attr{
@@ -506,49 +474,7 @@ func renderApprovalPromptCard(
 				}
 
 				if hasExtraDetails {
-					co := ui.CollapsibleBase(detailsOpen)
-					co.Trigger.Label("Details").Style(
-						s.Height(24),
-						s.Align(s.Center),
-						s.AlignSelf(s.Start),
-						s.Gap(4),
-						s.Padding(0, 4),
-						s.Radius(ChatRadiusSM),
-						s.Background(s.Transparent),
-						s.TextColor(ct.MutedInk),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.TextColor(ct.StrongInk)),
-						ct.focusRingAttr(),
-					).OnClick(func() {
-						detailsOpen.Set(!detailsOpen.Peek())
-					}).Children(func() {
-						ui.Text(func() string {
-							if detailsOpen.Get() {
-								return "Hide details"
-							}
-							return "Details"
-						}).Style(ct.sansStyle(ct.CaptionSize, s.Medium))
-						renderRotatingChevron(detailsOpen, ct.HintInk)
-					})
-					if req.DiffPreview != "" {
-						co.Panel(func(panel ui.Element) {
-							panel.Style(
-								s.Width(s.Fill),
-								s.MaxHeight(200),
-								s.Overflow(s.Scroll),
-								s.Radius(ChatRadiusMD),
-								s.Background(ct.CodeBG),
-								s.BorderWidth(ct.BorderWidth),
-								s.BorderColor(ct.HairlineSubtle),
-								s.Padding(8, 10),
-							)
-							ui.Text(req.DiffPreview).Style(
-								ct.monoStyle(ct.CodeSize),
-								s.TextColor(ct.MutedInk),
-								s.Width(s.Fill),
-							)
-						})
-					}
+					renderDetailsDisclosure(ct, detailsOpen, "Details", "Hide details", req.DiffPreview)
 				}
 			})
 		})
@@ -588,6 +514,14 @@ func renderApprovalReplyFooter(
 		)
 		fb.OnFocus(func(on bool) { cs.EditingText.Set(on) })
 
+		resolve := func(decision, scope string) func() {
+			return func() {
+				if onResolve != nil {
+					onResolve(cs.BuildResolution(decision, scope))
+				}
+			}
+		}
+
 		ui.Dynamic(func() {
 			hasFeedback := cs.HasDeclineFeedback()
 			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6), s.NoShrink(true)).Children(func() {
@@ -595,38 +529,18 @@ func renderApprovalReplyFooter(
 					chatPromptButton(ct, "Cancel Esc", "Cancel decline feedback", buttonGhost, func() {
 						cs.DeclineFeedback.Set("")
 					})
-					chatPromptButton(ct, "Decline \u21b5", "Decline prompt", buttonPrimary, func() {
-						if onResolve != nil {
-							onResolve(cs.BuildResolution("deny", ""))
-						}
-					})
+					chatPromptButton(ct, "Decline \u21b5", "Decline prompt", buttonPrimary, resolve("deny", ""))
 					return
 				}
 
-				chatPromptButton(ct, "Decline", "Decline prompt", buttonGhost, func() {
-					if onResolve != nil {
-						onResolve(cs.BuildResolution("deny", ""))
-					}
-				})
+				chatPromptButton(ct, "Decline", "Decline prompt", buttonGhost, resolve("deny", ""))
 				if req != nil && req.AllowSession {
-					chatPromptButton(ct, "Allow for session", "Allow for session", buttonSecondary, func() {
-						if onResolve != nil {
-							onResolve(cs.BuildResolution("allow", "allow_session"))
-						}
-					})
+					chatPromptButton(ct, "Allow for session", "Allow for session", buttonSecondary, resolve("allow", "allow_session"))
 				}
 				if req != nil && req.AllowBot {
-					chatPromptButton(ct, "Allow for bot", "Allow for bot", buttonSecondary, func() {
-						if onResolve != nil {
-							onResolve(cs.BuildResolution("allow", "allow_bot"))
-						}
-					})
+					chatPromptButton(ct, "Allow for bot", "Allow for bot", buttonSecondary, resolve("allow", "allow_bot"))
 				}
-				chatPromptButton(ct, "Allow \u21b5", "Allow once", buttonPrimary, func() {
-					if onResolve != nil {
-						onResolve(cs.BuildResolution("allow", "allow_once"))
-					}
-				})
+				chatPromptButton(ct, "Allow \u21b5", "Allow once", buttonPrimary, resolve("allow", "allow_once"))
 			})
 		})
 	})
@@ -639,23 +553,7 @@ func renderQuestionPromptCard(
 	onResolve func(PromptResolution),
 ) ui.Element {
 	req := cs.Request
-	card := ui.Column().Role(ui.RoleRegion).Label("Prompt card "+req.ID).Focusable().Style(
-		s.Width(s.Fill),
-		s.NoShrink(true),
-		s.Radius(ChatRadiusXL),
-		s.Background(ct.CanvasBG),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.QuestionBorder),
-		s.Overflow(s.Clip),
-		ct.popoverShadowAttr(),
-	)
-	card.OnKey(func(k ui.KeyEvent) bool {
-		out := HandlePromptKey(cs, k)
-		if out.Resolved && onResolve != nil {
-			onResolve(out.Resolution)
-		}
-		return out.Handled
-	})
+	card := newPromptCardFrame(ct, cs, ChatRadiusXL, ct.CanvasBG, ct.QuestionBorder, onResolve)
 
 	card.Children(func() {
 		ui.Row().Style(
@@ -986,12 +884,6 @@ func chatPromptButton(
 		fg = ct.MutedInk
 		hoverFG = ct.StrongInk
 		border = ct.HairlineDefault
-	case buttonDanger:
-		bg = ct.ErrorTint
-		hoverBG = ct.ErrorInk.Alpha(0.18)
-		fg = ct.ErrorInk
-		hoverFG = ct.ErrorInk
-		border = ct.ErrorInk.Alpha(0.35)
 	}
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
 		s.Height(28),
@@ -1012,16 +904,6 @@ func chatPromptButton(
 	btn.Children(func() {
 		ui.Text(text).Style(ct.sansStyle(ct.UISize, s.Medium), s.NoWrap(true))
 	})
-}
-
-func promptActionButton(
-	t kit.Tokens,
-	text, label string,
-	tone buttonTone,
-	onClick func(),
-) {
-	ct := resolveChatTokens(t, DefaultFontScale)
-	chatPromptButton(ct, text, label, tone, onClick)
 }
 
 // RenderResolutionReceipt renders the persistent answered record left in the

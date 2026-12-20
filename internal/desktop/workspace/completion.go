@@ -3,6 +3,7 @@ package workspace
 import (
 	"bufio"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,23 +53,64 @@ type subcmdSpec struct {
 	detail string
 }
 
+type asyncStringListCache struct {
+	mu      sync.RWMutex
+	loaded  map[string]bool
+	loading map[string]bool
+	entries map[string][]string
+}
+
+func newAsyncStringListCache() asyncStringListCache {
+	return asyncStringListCache{
+		loaded:  make(map[string]bool),
+		loading: make(map[string]bool),
+		entries: make(map[string][]string),
+	}
+}
+
+func (c *asyncStringListCache) get(key string, load func() []string, onLoaded func()) []string {
+	c.mu.RLock()
+	if c.loaded[key] {
+		entries := c.entries[key]
+		c.mu.RUnlock()
+		return entries
+	}
+	loading := c.loading[key]
+	c.mu.RUnlock()
+	if loading {
+		return nil
+	}
+	c.mu.Lock()
+	if c.loaded[key] || c.loading[key] {
+		entries := c.entries[key]
+		c.mu.Unlock()
+		return entries
+	}
+	c.loading[key] = true
+	c.mu.Unlock()
+
+	go func() {
+		entries := load()
+		c.mu.Lock()
+		c.entries[key] = entries
+		c.loaded[key] = true
+		c.loading[key] = false
+		c.mu.Unlock()
+		if onLoaded != nil && len(entries) > 0 {
+			onLoaded()
+		}
+	}()
+	return nil
+}
+
 type hostCompletionCache struct {
-	mu           sync.RWMutex
-	histLoaded   map[string]bool
-	histLoading  map[string]bool
-	histEntries  map[string][]string
-	pathLoaded   map[string]bool
-	pathLoading  map[string]bool
-	pathCommands map[string][]string
+	history  asyncStringListCache
+	pathCmds asyncStringListCache
 }
 
 var globalCompCache = &hostCompletionCache{
-	histLoaded:   make(map[string]bool),
-	histLoading:  make(map[string]bool),
-	histEntries:  make(map[string][]string),
-	pathLoaded:   make(map[string]bool),
-	pathLoading:  make(map[string]bool),
-	pathCommands: make(map[string][]string),
+	history:  newAsyncStringListCache(),
+	pathCmds: newAsyncStringListCache(),
 }
 
 func completionCacheKey(spec terminal.SessionLaunchSpec, home string) string {
@@ -80,38 +122,9 @@ func completionCacheKey(spec terminal.SessionLaunchSpec, home string) string {
 
 func (c *hostCompletionCache) getHistory(spec terminal.SessionLaunchSpec, home string, onLoaded func()) []string {
 	key := completionCacheKey(spec, home)
-	c.mu.RLock()
-	if c.histLoaded[key] {
-		entries := c.histEntries[key]
-		c.mu.RUnlock()
-		return entries
-	}
-	loading := c.histLoading[key]
-	c.mu.RUnlock()
-	if loading {
-		return nil
-	}
-	c.mu.Lock()
-	if c.histLoaded[key] || c.histLoading[key] {
-		entries := c.histEntries[key]
-		c.mu.Unlock()
-		return entries
-	}
-	c.histLoading[key] = true
-	c.mu.Unlock()
-
-	go func() {
-		entries := loadPersistentShellHistory(spec, home)
-		c.mu.Lock()
-		c.histEntries[key] = entries
-		c.histLoaded[key] = true
-		c.histLoading[key] = false
-		c.mu.Unlock()
-		if onLoaded != nil && len(entries) > 0 {
-			onLoaded()
-		}
-	}()
-	return nil
+	return c.history.get(key, func() []string {
+		return loadPersistentShellHistory(spec, home)
+	}, onLoaded)
 }
 
 func (c *hostCompletionCache) getPathCommands(
@@ -121,42 +134,10 @@ func (c *hostCompletionCache) getPathCommands(
 	onLoaded func(),
 ) []string {
 	key := completionCacheKey(spec, home)
-	c.mu.RLock()
-	if c.pathLoaded[key] {
-		cmds := c.pathCommands[key]
-		c.mu.RUnlock()
-		return cmds
-	}
-	loading := c.pathLoading[key]
-	c.mu.RUnlock()
-	if loading {
-		return nil
-	}
-	c.mu.Lock()
-	if c.pathLoaded[key] || c.pathLoading[key] {
-		cmds := c.pathCommands[key]
-		c.mu.Unlock()
-		return cmds
-	}
-	c.pathLoading[key] = true
-	c.mu.Unlock()
-
-	envCopy := make(map[string]string, len(liveEnv))
-	for k, v := range liveEnv {
-		envCopy[k] = v
-	}
-	go func() {
-		cmds := scanPathCommands(spec, home, envCopy)
-		c.mu.Lock()
-		c.pathCommands[key] = cmds
-		c.pathLoaded[key] = true
-		c.pathLoading[key] = false
-		c.mu.Unlock()
-		if onLoaded != nil && len(cmds) > 0 {
-			onLoaded()
-		}
-	}()
-	return nil
+	envCopy := maps.Clone(liveEnv)
+	return c.pathCmds.get(key, func() []string {
+		return scanPathCommands(spec, home, envCopy)
+	}, onLoaded)
 }
 
 func loadPersistentShellHistory(spec terminal.SessionLaunchSpec, home string) []string {
@@ -328,56 +309,51 @@ func findHistoryGhostSuggestion(input string, sessionHist, persistHist []string)
 	if input == "" || strings.ContainsAny(input, "\r\n") {
 		return ""
 	}
-	for i := len(sessionHist) - 1; i >= 0; i-- {
-		cand := sessionHist[i]
-		if len(cand) > len(input) && strings.HasPrefix(cand, input) {
-			return cand
+	findMatch := func(match func(string) bool) string {
+		for i := len(sessionHist) - 1; i >= 0; i-- {
+			cand := sessionHist[i]
+			if len(cand) > len(input) && match(cand) {
+				return cand
+			}
 		}
+		for _, cand := range persistHist {
+			if len(cand) > len(input) && match(cand) {
+				return cand
+			}
+		}
+		return ""
 	}
-	for _, cand := range persistHist {
-		if len(cand) > len(input) && strings.HasPrefix(cand, input) {
-			return cand
-		}
+	if hit := findMatch(func(c string) bool { return strings.HasPrefix(c, input) }); hit != "" {
+		return hit
 	}
 	lowIn := strings.ToLower(input)
-	for i := len(sessionHist) - 1; i >= 0; i-- {
-		cand := sessionHist[i]
-		if len(cand) > len(input) && strings.HasPrefix(strings.ToLower(cand), lowIn) {
-			return cand
-		}
+	return findMatch(func(c string) bool { return strings.HasPrefix(strings.ToLower(c), lowIn) })
+}
+
+func parseCompletionSegment(input string, caret int) (tokens []string, tokStart int, tokQuote string, trailingSpace bool) {
+	before := input[:caret]
+	segStart := findLastShellSegmentStart(before)
+	seg := before[segStart:]
+	tokens, tokStarts, lastQuote := tokenizeCommandSegment(seg)
+	trailingSpace = len(seg) > 0 && (seg[len(seg)-1] == ' ' || seg[len(seg)-1] == '\t')
+	if len(tokens) == 0 || trailingSpace {
+		return tokens, caret, "", trailingSpace
 	}
-	for _, cand := range persistHist {
-		if len(cand) > len(input) && strings.HasPrefix(strings.ToLower(cand), lowIn) {
-			return cand
-		}
-	}
-	return ""
+	return tokens, segStart + tokStarts[len(tokStarts)-1], lastQuote, false
 }
 
 func computeWarpCompletions(ctx warpCompletionContext) warpCompletionResult {
 	caret := min(max(ctx.Caret, 0), len(ctx.Input))
-	before := ctx.Input[:caret]
-	segStart := findLastShellSegmentStart(before)
-	seg := before[segStart:]
-
-	tokens, tokStarts, tokQuote := tokenizeCommandSegment(seg)
-	trailingSpace := len(seg) > 0 && (seg[len(seg)-1] == ' ' || seg[len(seg)-1] == '\t')
+	tokens, tokStart, tokQuote, trailingSpace := parseCompletionSegment(ctx.Input, caret)
 
 	var curTok string
-	var tokStart int
 	var argIndex int
 	if len(tokens) == 0 {
-		curTok = ""
-		tokStart = caret
 		argIndex = 0
 	} else if trailingSpace {
-		curTok = ""
-		tokStart = caret
 		argIndex = len(tokens)
-		tokQuote = ""
 	} else {
 		curTok = tokens[len(tokens)-1]
-		tokStart = segStart + tokStarts[len(tokStarts)-1]
 		argIndex = len(tokens) - 1
 	}
 
@@ -509,26 +485,16 @@ func completeCommandNames(prefix string, ctx warpCompletionContext) []WarpComple
 		if name == "" || seen[key] {
 			return
 		}
-		if lowPref != "" {
-			if strings.HasPrefix(key, lowPref) {
-				seen[key] = true
-				prefixMatches = append(prefixMatches, WarpCompletionItem{
-					Label: name, InsertText: name, Detail: detail, Kind: kind, AddSpace: true,
-				})
-				return
-			}
-			if len(lowPref) >= 2 && strings.Contains(key, lowPref) {
-				seen[key] = true
-				subMatches = append(subMatches, WarpCompletionItem{
-					Label: name, InsertText: name, Detail: detail, Kind: kind, AddSpace: true,
-				})
-			}
-			return
-		}
-		seen[key] = true
-		prefixMatches = append(prefixMatches, WarpCompletionItem{
+		item := WarpCompletionItem{
 			Label: name, InsertText: name, Detail: detail, Kind: kind, AddSpace: true,
-		})
+		}
+		if lowPref == "" || strings.HasPrefix(key, lowPref) {
+			seen[key] = true
+			prefixMatches = append(prefixMatches, item)
+		} else if len(lowPref) >= 2 && strings.Contains(key, lowPref) {
+			seen[key] = true
+			subMatches = append(subMatches, item)
+		}
 	}
 
 	for _, cmd := range ctx.History {
@@ -570,120 +536,74 @@ func completeSubcommandOrTarget(
 	prefix string,
 	ctx warpCompletionContext,
 ) []WarpCompletionItem {
+	if len(prevArgs) == 0 {
+		switch cmd {
+		case "pnpm", "yarn", "bun":
+			items := filterSubcmdSpecs(pkgManagerSubcommands, prefix, "sub")
+			return limitItems(appendUniqueItems(items, completePackageJSONScripts(prefix, ctx)))
+		case "wsl":
+			return filterSubcmdSpecs(wslFlags, prefix, "flag")
+		case "ssh":
+			if !strings.HasPrefix(prefix, "-") {
+				return completeSSHHosts(prefix, ctx)
+			}
+			return nil
+		default:
+			if specs, ok := commandSubcommandSpecs[cmd]; ok {
+				return filterSubcmdSpecs(specs, prefix, "sub")
+			}
+			return nil
+		}
+	}
+
+	sub := strings.ToLower(prevArgs[0])
+	if len(prevArgs) == 1 {
+		if specs, ok := nestedSubcommandSpecs[cmd+":"+sub]; ok {
+			return filterSubcmdSpecs(specs, prefix, "sub")
+		}
+	}
+
 	switch cmd {
 	case "conda", "mamba":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(condaSubcommands, prefix, "sub")
-		}
-		sub := strings.ToLower(prevArgs[0])
-		if sub == "activate" || (sub == "remove" && hasFlag(prevArgs, "-n", "--name")) ||
-			(sub == "run" && hasFlag(prevArgs, "-n", "--name")) {
+		if sub == "activate" || ((sub == "remove" || sub == "run") && hasFlag(prevArgs, "-n", "--name")) ||
+			(sub == "env" && len(prevArgs) >= 2 && hasFlag(prevArgs, "-n", "--name")) {
 			return completeCondaEnvs(prefix, ctx)
 		}
-		if sub == "env" {
-			if len(prevArgs) == 1 {
-				return filterSubcmdSpecs(condaEnvSubcommands, prefix, "sub")
-			}
-			if len(prevArgs) >= 2 && hasFlag(prevArgs, "-n", "--name") {
-				return completeCondaEnvs(prefix, ctx)
-			}
-		}
-
 	case "git":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(gitSubcommands, prefix, "sub")
-		}
-		sub := strings.ToLower(prevArgs[0])
 		switch sub {
 		case "checkout", "switch", "merge", "rebase", "branch", "push", "pull", "log":
 			if strings.HasPrefix(prefix, "-") {
 				return filterSubcmdSpecs(gitCommonFlags, prefix, "flag")
 			}
 			return completeGitBranches(prefix, ctx)
-		case "stash":
-			if len(prevArgs) == 1 {
-				return filterSubcmdSpecs(gitStashSubcommands, prefix, "sub")
-			}
-		case "worktree":
-			if len(prevArgs) == 1 {
-				return filterSubcmdSpecs(gitWorktreeSubcommands, prefix, "sub")
-			}
 		case "commit":
 			if strings.HasPrefix(prefix, "-") || prefix == "" {
 				return filterSubcmdSpecs(gitCommitFlags, prefix, "flag")
 			}
 		}
-
 	case "npm", "pnpm", "yarn", "bun":
-		if len(prevArgs) == 0 {
-			items := filterSubcmdSpecs(pkgManagerSubcommands, prefix, "sub")
-			if cmd != "npm" {
-				items = appendUniqueItems(items, completePackageJSONScripts(prefix, ctx))
-			}
-			return limitItems(items)
-		}
-		if strings.EqualFold(prevArgs[0], "run") && len(prevArgs) == 1 {
+		if sub == "run" && len(prevArgs) == 1 {
 			return completePackageJSONScripts(prefix, ctx)
-		}
-
-	case "uv":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(uvSubcommands, prefix, "sub")
-		}
-		if strings.EqualFold(prevArgs[0], "pip") && len(prevArgs) == 1 {
-			return filterSubcmdSpecs(pipSubcommands, prefix, "sub")
-		}
-		if strings.EqualFold(prevArgs[0], "python") && len(prevArgs) == 1 {
-			return filterSubcmdSpecs(uvPythonSubcommands, prefix, "sub")
-		}
-
-	case "pip", "pip3":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(pipSubcommands, prefix, "sub")
-		}
-
-	case "docker":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(dockerSubcommands, prefix, "sub")
-		}
-		if strings.EqualFold(prevArgs[0], "compose") && len(prevArgs) == 1 {
-			return filterSubcmdSpecs(dockerComposeSubcommands, prefix, "sub")
-		}
-
-	case "go":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(goSubcommands, prefix, "sub")
-		}
-		if strings.EqualFold(prevArgs[0], "mod") && len(prevArgs) == 1 {
-			return filterSubcmdSpecs(goModSubcommands, prefix, "sub")
-		}
-
-	case "cargo":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(cargoSubcommands, prefix, "sub")
-		}
-
-	case "kubectl":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(kubectlSubcommands, prefix, "sub")
-		}
-
-	case "systemctl":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(systemctlSubcommands, prefix, "sub")
-		}
-
-	case "wsl":
-		if len(prevArgs) == 0 {
-			return filterSubcmdSpecs(wslFlags, prefix, "flag")
-		}
-
-	case "ssh":
-		if len(prevArgs) == 0 && !strings.HasPrefix(prefix, "-") {
-			return completeSSHHosts(prefix, ctx)
 		}
 	}
 	return nil
+}
+
+func hasSubcmdSpec(specs []subcmdSpec, low string) bool {
+	for _, sp := range specs {
+		if sp.name == low {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesCompletionQuery(candidate, lowPrefix string) bool {
+	if lowPrefix == "" {
+		return true
+	}
+	lowCand := strings.ToLower(candidate)
+	return strings.HasPrefix(lowCand, lowPrefix) || (len(lowPrefix) >= 2 && strings.Contains(lowCand, lowPrefix))
 }
 
 func hasFlag(args []string, flags ...string) bool {
@@ -726,7 +646,7 @@ func completeCondaEnvs(prefix string, ctx warpCompletionContext) []WarpCompletio
 	low := strings.ToLower(prefix)
 	var out []WarpCompletionItem
 	for _, n := range names {
-		if low == "" || strings.HasPrefix(strings.ToLower(n), low) || (len(low) >= 2 && strings.Contains(strings.ToLower(n), low)) {
+		if matchesCompletionQuery(n, low) {
 			out = append(out, WarpCompletionItem{
 				Label: n, InsertText: n, Detail: "conda env", Kind: "env", AddSpace: true,
 			})
@@ -750,10 +670,7 @@ func completeGitBranches(prefix string, ctx warpCompletionContext) []WarpComplet
 	low := strings.ToLower(prefix)
 	addBranch := func(name, detail string) {
 		name = strings.TrimSpace(name)
-		if name == "" || name == "HEAD" || seen[name] {
-			return
-		}
-		if low != "" && !strings.HasPrefix(strings.ToLower(name), low) && !(len(low) >= 2 && strings.Contains(strings.ToLower(name), low)) {
+		if name == "" || name == "HEAD" || seen[name] || !matchesCompletionQuery(name, low) {
 			return
 		}
 		seen[name] = true
@@ -854,7 +771,7 @@ func completePackageJSONScripts(prefix string, ctx warpCompletionContext) []Warp
 	low := strings.ToLower(prefix)
 	var out []WarpCompletionItem
 	for _, k := range keys {
-		if low == "" || strings.HasPrefix(strings.ToLower(k), low) || (len(low) >= 2 && strings.Contains(strings.ToLower(k), low)) {
+		if matchesCompletionQuery(k, low) {
 			detail := strings.TrimSpace(pkg.Scripts[k])
 			if len(detail) > 36 {
 				detail = detail[:35] + "…"
@@ -1029,6 +946,48 @@ func resolveLocalHome(paneHome string) string {
 	return ""
 }
 
+func resolveWSLPathToHost(p, distro string) string {
+	clean := strings.TrimSpace(p)
+	if !strings.HasPrefix(clean, "/") {
+		return clean
+	}
+	if len(clean) >= 6 && strings.HasPrefix(clean, "/mnt/") &&
+		((clean[5] >= 'a' && clean[5] <= 'z') || (clean[5] >= 'A' && clean[5] <= 'Z')) &&
+		(len(clean) == 6 || clean[6] == '/') {
+		drive := strings.ToUpper(clean[5:6])
+		rest := ""
+		if len(clean) > 7 {
+			rest = strings.ReplaceAll(clean[7:], "/", `\`)
+		}
+		if rest == "" {
+			return drive + `:\`
+		}
+		return drive + `:\` + rest
+	}
+	if d := strings.TrimSpace(distro); d != "" {
+		return `\\wsl.localhost\` + d + strings.ReplaceAll(clean, "/", `\`)
+	}
+	return ""
+}
+
+func splitPathPrefix(tok string) (dirPart, basePart string) {
+	idx := strings.LastIndexAny(tok, `/\`)
+	if idx < 0 {
+		return "", tok
+	}
+	return tok[:idx+1], tok[idx+1:]
+}
+
+func commonPrefixFold(a, b string) string {
+	ra, rb := []rune(a), []rune(b)
+	n := min(len(ra), len(rb))
+	i := 0
+	for i < n && strings.EqualFold(string(ra[i]), string(rb[i])) {
+		i++
+	}
+	return string(ra[:i])
+}
+
 func longestCommonCompletionPrefix(items []WarpCompletionItem) string {
 	if len(items) == 0 {
 		return ""
@@ -1128,15 +1087,8 @@ func convertNativeCompletionResponse(
 }
 
 func findFallbackTokenSpan(input string, caret int) (int, int, string) {
-	before := input[:caret]
-	segStart := findLastShellSegmentStart(before)
-	seg := before[segStart:]
-	tokens, tokStarts, tokQuote := tokenizeCommandSegment(seg)
-	trailingSpace := len(seg) > 0 && (seg[len(seg)-1] == ' ' || seg[len(seg)-1] == '\t')
-	if len(tokens) == 0 || trailingSpace {
-		return caret, caret, ""
-	}
-	return segStart + tokStarts[len(tokStarts)-1], caret, tokQuote
+	_, tokStart, tokQuote, _ := parseCompletionSegment(input, caret)
+	return tokStart, caret, tokQuote
 }
 
 func filterCompletionItems(items []WarpCompletionItem, prefix string) []WarpCompletionItem {
@@ -1178,6 +1130,35 @@ func limitItems(items []WarpCompletionItem) []WarpCompletionItem {
 		return items[:warpMaxCompletionItems]
 	}
 	return items
+}
+
+var commandSubcommandSpecs = map[string][]subcmdSpec{
+	"conda":     condaSubcommands,
+	"mamba":     condaSubcommands,
+	"git":       gitSubcommands,
+	"npm":       pkgManagerSubcommands,
+	"pnpm":      pkgManagerSubcommands,
+	"yarn":      pkgManagerSubcommands,
+	"bun":       pkgManagerSubcommands,
+	"uv":        uvSubcommands,
+	"pip":       pipSubcommands,
+	"pip3":      pipSubcommands,
+	"docker":    dockerSubcommands,
+	"go":        goSubcommands,
+	"cargo":     cargoSubcommands,
+	"kubectl":   kubectlSubcommands,
+	"systemctl": systemctlSubcommands,
+}
+
+var nestedSubcommandSpecs = map[string][]subcmdSpec{
+	"conda:env":      condaEnvSubcommands,
+	"mamba:env":      condaEnvSubcommands,
+	"git:stash":      gitStashSubcommands,
+	"git:worktree":   gitWorktreeSubcommands,
+	"docker:compose": dockerComposeSubcommands,
+	"go:mod":         goModSubcommands,
+	"uv:pip":         pipSubcommands,
+	"uv:python":      uvPythonSubcommands,
 }
 
 var builtinAndCommonCommands = []subcmdSpec{

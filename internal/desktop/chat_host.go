@@ -428,20 +428,26 @@ func (sh *Shell) clearAllTerminalChatCovers() {
 	}
 }
 
+func baseNameOrFallback(path, fallback string) string {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return fallback
+	}
+	base := strings.TrimSpace(filepath.Base(clean))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return fallback
+	}
+	return base
+}
+
 func (sh *Shell) paneCoverLabel(paneID string) string {
 	if sh.workspace != nil {
 		if cwd := strings.TrimSpace(sh.workspace.PaneCWD(paneID)); cwd != "" {
-			if base := filepath.Base(cwd); base != "" && base != "." {
-				return base
-			}
-			return cwd
+			return baseNameOrFallback(cwd, cwd)
 		}
 	}
 	if cwd := strings.TrimSpace(sh.activeCWD.Peek()); cwd != "" {
-		if base := filepath.Base(cwd); base != "" && base != "." {
-			return base
-		}
-		return cwd
+		return baseNameOrFallback(cwd, cwd)
 	}
 	return paneID
 }
@@ -719,26 +725,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.rewindChatSessionAsync(sess, messageID)
 		},
 		OnAttachFiles: func(paths []string) {
-			if sess == nil || len(paths) == 0 {
-				return
-			}
-			seen := make(map[string]bool, len(paths))
-			for _, p := range paths {
-				clean := strings.TrimSpace(p)
-				if clean == "" || seen[clean] {
-					continue
-				}
-				seen[clean] = true
-				name := filepath.Base(clean)
-				if name == "" || name == "." || name == string(filepath.Separator) {
-					name = clean
-				}
-				sess.AddAttachment(chatui.Attachment{
-					ID:   sess.NextAttachmentID("file"),
-					Name: name,
-					Path: clean,
-				})
-			}
+			attachChatFiles(sess, paths)
 		},
 		OnQueryPicker: func(mode chatui.PickerMode, query string) []chatui.PickerItem {
 			return sh.queryChatPicker(sess, mode, query)
@@ -812,6 +799,31 @@ func buildSlashPickerItems(sess *chatui.SessionState, wsRoot string) []chatui.Pi
 	return items
 }
 
+func attachChatFiles(sess *chatui.SessionState, paths []string) {
+	if sess == nil || len(paths) == 0 {
+		return
+	}
+	seen := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		clean := strings.TrimSpace(p)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		sess.AddAttachment(chatui.Attachment{
+			ID:   sess.NextAttachmentID("file"),
+			Name: baseNameOrFallback(clean, clean),
+			Path: clean,
+		})
+	}
+}
+
+func (sh *Shell) setChatNotice(sess *chatui.SessionState, msg string) {
+	sh.postChatUI(sess, func() {
+		sess.Notice.Set(msg)
+	})
+}
+
 func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {
 	if sess == nil {
 		return
@@ -829,7 +841,7 @@ func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {
 			return
 		}
 		sh.postChatUI(sess, func() {
-			sh.chatActionsFor(sess, "").AttachFiles(paths)
+			attachChatFiles(sess, paths)
 		})
 	}()
 }
@@ -867,10 +879,7 @@ func (sh *Shell) defaultImageDownloadDir() string {
 }
 
 func uniqueDownloadPath(dir, name string) string {
-	cleanName := strings.TrimSpace(filepath.Base(name))
-	if cleanName == "" || cleanName == "." || cleanName == string(filepath.Separator) {
-		cleanName = "image.png"
-	}
+	cleanName := baseNameOrFallback(name, "image.png")
 	candidate := filepath.Join(dir, cleanName)
 	if _, err := os.Stat(candidate); os.IsNotExist(err) {
 		return candidate
@@ -892,26 +901,16 @@ func (sh *Shell) downloadLightboxImageAsync(sess *chatui.SessionState, img chatu
 	}
 	srcPath := strings.TrimSpace(img.Path)
 	if srcPath == "" {
-		sh.postChatUI(sess, func() {
-			sess.Notice.Set("Image file is not available on disk")
-		})
+		sh.setChatNotice(sess, "Image file is not available on disk")
 		return
 	}
 	win := sh.win
 	defaultDir := sh.defaultImageDownloadDir()
-	defaultName := strings.TrimSpace(img.Title)
-	if defaultName == "" {
-		defaultName = filepath.Base(srcPath)
-	}
-	if defaultName == "" || defaultName == "." {
-		defaultName = "image.png"
-	}
+	defaultName := baseNameOrFallback(img.Title, baseNameOrFallback(srcPath, "image.png"))
 	go func() {
 		raw, err := os.ReadFile(srcPath)
 		if err != nil {
-			sh.postChatUI(sess, func() {
-				sess.Notice.Set("Could not read image: " + err.Error())
-			})
+			sh.setChatNotice(sess, "Could not read image: "+err.Error())
 			return
 		}
 		dst := ""
@@ -922,9 +921,7 @@ func (sh *Shell) downloadLightboxImageAsync(sess *chatui.SessionState, img chatu
 				DefaultPath: filepath.Join(defaultDir, defaultName),
 			})
 			if dlgErr != nil {
-				sh.postChatUI(sess, func() {
-					sess.Notice.Set("Save image failed: " + dlgErr.Error())
-				})
+				sh.setChatNotice(sess, "Save image failed: "+dlgErr.Error())
 				return
 			}
 			if strings.TrimSpace(chosen) == "" {
@@ -935,14 +932,10 @@ func (sh *Shell) downloadLightboxImageAsync(sess *chatui.SessionState, img chatu
 			dst = uniqueDownloadPath(defaultDir, defaultName)
 		}
 		if err := os.WriteFile(dst, raw, 0o644); err != nil {
-			sh.postChatUI(sess, func() {
-				sess.Notice.Set("Save image failed: " + err.Error())
-			})
+			sh.setChatNotice(sess, "Save image failed: "+err.Error())
 			return
 		}
-		sh.postChatUI(sess, func() {
-			sess.Notice.Set("Saved image to " + filepath.Base(dst))
-		})
+		sh.setChatNotice(sess, "Saved image to "+filepath.Base(dst))
 	}()
 }
 
@@ -968,17 +961,13 @@ func (sh *Shell) copyLightboxImageAsync(sess *chatui.SessionState, img chatui.Li
 	}
 	srcPath := strings.TrimSpace(img.Path)
 	if srcPath == "" {
-		sh.postChatUI(sess, func() {
-			sess.Notice.Set("Image file is not available to copy")
-		})
+		sh.setChatNotice(sess, "Image file is not available to copy")
 		return
 	}
 	go func() {
 		raw, err := os.ReadFile(srcPath)
 		if err != nil {
-			sh.postChatUI(sess, func() {
-				sess.Notice.Set("Could not copy image: " + err.Error())
-			})
+			sh.setChatNotice(sess, "Could not copy image: "+err.Error())
 			return
 		}
 		pngBytes, encErr := encodeBytesAsPNG(raw)

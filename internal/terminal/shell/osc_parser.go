@@ -277,9 +277,6 @@ func parseOSC1337Comp(body string) (terminal.NativeCompletionResponse, bool) {
 		return terminal.NativeCompletionResponse{}, false
 	}
 	lines := strings.Split(string(decoded), "\n")
-	if len(lines) == 0 {
-		return terminal.NativeCompletionResponse{}, false
-	}
 	header := strings.TrimSuffix(lines[0], "\r")
 	resp := terminal.NativeCompletionResponse{
 		ReplaceStart:  -1,
@@ -318,7 +315,7 @@ func parseOSC1337Comp(body string) (terminal.NativeCompletionResponse, bool) {
 			continue
 		}
 		parts := strings.Split(line[2:], "\t")
-		if len(parts) == 0 || parts[0] == "" {
+		if parts[0] == "" {
 			continue
 		}
 		cand := terminal.NativeCompletionCandidate{

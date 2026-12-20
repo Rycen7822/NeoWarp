@@ -279,20 +279,9 @@ func dockIconButton(
 	onClick func(),
 	extra ...s.Attr,
 ) ui.Element {
-	attrs := make([]s.Attr, 0, 12+len(extra))
-	attrs = append(attrs,
-		s.Size(boxSize),
-		s.Radius(radius),
-		s.NoShrink(true),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Background(s.Transparent),
-		s.TextColor(ct.MutedInk),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-		ct.focusRingAttr(),
+	btn := ui.Box().Role(ui.RoleButton).Label(label).KeepFocus().Style(
+		ct.ghostIconButtonStyle(boxSize, radius, extra...)...,
 	)
-	btn := ui.Box().Role(ui.RoleButton).Label(label).KeepFocus().Style(append(attrs, extra...)...)
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
 	}
@@ -569,6 +558,13 @@ func renderUnifiedComposerTray(
 	})
 }
 
+func clearThreadGoal(state *SessionState, actions ChatActions) {
+	state.ThreadGoal.Set("")
+	if actions != nil {
+		actions.ClearGoal()
+	}
+}
+
 func renderTrayGoalSection(ct chatTokens, state *SessionState, actions ChatActions, goal string) {
 	ui.Row().Role(ui.RoleStatus).Label("Thread goal banner").Style(
 		s.Width(s.Fill),
@@ -589,10 +585,7 @@ func renderTrayGoalSection(ct chatTokens, state *SessionState, actions ChatActio
 			s.SingleLine(true),
 		)
 		dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Clear thread goal", "Clear goal", func() {
-			state.ThreadGoal.Set("")
-			if actions != nil {
-				actions.ClearGoal()
-			}
+			clearThreadGoal(state, actions)
 		})
 	})
 }
@@ -891,15 +884,7 @@ func renderQueuedMessageRow(
 				if state.Busy.Peek() {
 					mode = DeliverySteer
 				}
-				actions.Send(SendPayload{
-					Text:           item.Text,
-					Mode:           mode,
-					PermissionMode: state.PermissionMode.Peek(),
-					ModelID:        state.ModelID.Peek(),
-					Effort:         state.Effort.Peek(),
-					FastMode:       state.FastMode.Peek(),
-					PlanMode:       state.PlanMode.Peek(),
-				})
+				actions.Send(newSendPayload(state, item.Text, mode))
 			}
 		})
 	})
@@ -934,6 +919,18 @@ func removeQueuedItem(state *SessionState, id string) {
 		return it.ID == id
 	})
 	state.Queue.Set(next)
+}
+
+func newSendPayload(state *SessionState, text string, mode DeliveryMode) SendPayload {
+	return SendPayload{
+		Text:           text,
+		Mode:           mode,
+		PermissionMode: state.PermissionMode.Peek(),
+		ModelID:        state.ModelID.Peek(),
+		Effort:         state.Effort.Peek(),
+		FastMode:       state.FastMode.Peek(),
+		PlanMode:       state.PlanMode.Peek(),
+	}
 }
 
 func renderComposerCard(
@@ -981,18 +978,10 @@ func renderComposerCard(
 			mode = resolveDeliveryMode(state.Busy.Peek(), state.QueueFollowUps.Peek(), false)
 		}
 		state.History.Push(txt)
-		payload := SendPayload{
-			Text:           txt,
-			Mode:           mode,
-			Reply:          state.ReplyTarget.Peek(),
-			Quote:          state.SelectionQuote.Peek(),
-			Attachments:    atts,
-			PermissionMode: state.PermissionMode.Peek(),
-			ModelID:        state.ModelID.Peek(),
-			Effort:         state.Effort.Peek(),
-			FastMode:       state.FastMode.Peek(),
-			PlanMode:       state.PlanMode.Peek(),
-		}
+		payload := newSendPayload(state, txt, mode)
+		payload.Reply = state.ReplyTarget.Peek()
+		payload.Quote = state.SelectionQuote.Peek()
+		payload.Attachments = atts
 		state.ClosePopovers()
 		state.Draft.Set("")
 		state.ClearAttachments()
@@ -1177,27 +1166,20 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 					Style: s.Of(ct.sansStyle(ct.CaptionSize, s.Medium), s.TextColor(ct.StrongInk)),
 				},
 			}).Style(s.NoWrap(true), s.NoShrink(true))
+			excerptText := snippet
 			if !available {
-				text := "Message unavailable"
+				excerptText = "Message unavailable"
 				if snippet != "" {
-					text += " \u2014 " + snippet
+					excerptText += " \u2014 " + snippet
 				}
-				ui.Text(text).Style(
-					ct.sansStyle(ct.CaptionSize, s.Regular),
-					s.TextColor(ct.MutedInk),
-					s.Grow(1),
-					s.MinWidth(0),
-					s.SingleLine(true),
-				)
-			} else {
-				ui.Text(snippet).Style(
-					ct.sansStyle(ct.CaptionSize, s.Regular),
-					s.TextColor(ct.MutedInk),
-					s.Grow(1),
-					s.MinWidth(0),
-					s.SingleLine(true),
-				)
 			}
+			ui.Text(excerptText).Style(
+				ct.sansStyle(ct.CaptionSize, s.Regular),
+				s.TextColor(ct.MutedInk),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.SingleLine(true),
+			)
 			if available && target.Linked {
 				dockIconButton(ct, icons.ArrowUpRight, 12, 24, ChatRadiusSM, "Jump to replied message", "Jump to message", func() {
 					state.RevealRow(target.MessageID)
@@ -1256,18 +1238,6 @@ func renderSelectionQuoteChip(t kit.Tokens, state *SessionState) {
 	})
 }
 
-func isDockImageAttachment(att Attachment) bool {
-	if att.Thumb != nil || strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
-		return true
-	}
-	switch strings.ToLower(filepath.Ext(att.Name)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
-		return true
-	default:
-		return false
-	}
-}
-
 func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 	ui.Dynamic(func() {
 		atts := state.Attachments.Get()
@@ -1278,7 +1248,7 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 		var gallery []LightboxImage
 		galleryIdx := make(map[string]int, len(atts))
 		for _, a := range atts {
-			if isDockImageAttachment(a) {
+			if isImageAttachment(a) {
 				galleryIdx[a.ID] = len(gallery)
 				gallery = append(gallery, LightboxImage{
 					AttachmentID: a.ID,
@@ -1298,7 +1268,7 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 			for i, a := range atts {
 				att := a
 				num := i + 1
-				if isDockImageAttachment(att) {
+				if isImageAttachment(att) {
 					idx := galleryIdx[att.ID]
 					renderImageAttachmentTile(ct, state, att, num, gallery, idx)
 					continue
@@ -1507,29 +1477,7 @@ func permissionModeDescription(mode PermissionMode) string {
 	}
 }
 
-func toolbarMenuButton(t kit.Tokens, label string, onClick func(), content func(), extra ...s.Attr) ui.Element {
-	ct := resolveChatTokens(t, DefaultFontScale)
-	attrs := make([]s.Attr, 0, 11+len(extra))
-	attrs = append(attrs,
-		s.Align(s.Center),
-		s.Height(26),
-		s.Gap(5),
-		s.Padding(0, 8),
-		s.Radius(ComposerInnerRadius),
-		s.Background(s.Transparent),
-		s.TextColor(ct.MutedInk),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-		ct.focusRingAttr(),
-	)
-	btn := ui.Row().Role(ui.RoleButton).Label(label).KeepFocus().Style(append(attrs, extra...)...)
-	btn.OnClick(onClick)
-	btn.Children(content)
-	return btn
-}
-
-func popoverMenuRow(t kit.Tokens, iconName, a11yLabel, text string, onClick func()) {
-	ct := resolveChatTokens(t, DefaultFontScale)
+func popoverMenuRow(ct chatTokens, iconName, a11yLabel, text string, onClick func()) {
 	row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(
 		s.Width(s.Fill),
 		s.MinHeight(32),
@@ -1760,6 +1708,14 @@ func renderComposerToolbar(
 				renderPermissionPopover(t, panel, state, actions, permOpen)
 			}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 6})
 
+			exitPlan := func() {
+				state.PlanMode.Set(false)
+				if actions != nil {
+					actions.SetPlanMode(false)
+				}
+			}
+			clearGoal := func() { clearThreadGoal(state, actions) }
+
 			ui.Dynamic(func() {
 				planOn := state.PlanMode.Get()
 				goalOn := strings.TrimSpace(state.ThreadGoal.Get()) != ""
@@ -1777,41 +1733,25 @@ func renderComposerToolbar(
 					ui.PopoverBase(moreBtn, overflowOpen, func(panel ui.Element) {
 						panel.KeepFocus().Style(append(dynCT.popoverCardStyle(180, 220), s.Padding(4), s.Gap(2))...)
 						if planOn {
-							popoverMenuRow(t, icons.Close, "Toggle plan mode", "Exit Plan mode", func() {
+							popoverMenuRow(dynCT, icons.Close, "Toggle plan mode", "Exit Plan mode", func() {
 								overflowOpen.Set(false)
-								state.PlanMode.Set(false)
-								if actions != nil {
-									actions.SetPlanMode(false)
-								}
+								exitPlan()
 							})
 						}
 						if goalOn {
-							popoverMenuRow(t, icons.Close, "Clear thread goal chip", "Clear Goal", func() {
+							popoverMenuRow(dynCT, icons.Close, "Clear thread goal chip", "Clear Goal", func() {
 								overflowOpen.Set(false)
-								state.ThreadGoal.Set("")
-								if actions != nil {
-									actions.ClearGoal()
-								}
+								clearGoal()
 							})
 						}
 					}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 6})
 					return
 				}
 				if planOn {
-					renderModeExitChip(dynCT, icons.ListChecks, "Plan", "Toggle plan mode", "Exit plan mode", func() {
-						state.PlanMode.Set(false)
-						if actions != nil {
-							actions.SetPlanMode(false)
-						}
-					})
+					renderModeExitChip(dynCT, icons.ListChecks, "Plan", "Toggle plan mode", "Exit plan mode", exitPlan)
 				}
 				if goalOn {
-					renderModeExitChip(dynCT, icons.Info, "Goal", "Clear thread goal chip", "Clear thread goal", func() {
-						state.ThreadGoal.Set("")
-						if actions != nil {
-							actions.ClearGoal()
-						}
-					})
+					renderModeExitChip(dynCT, icons.Info, "Goal", "Clear thread goal chip", "Clear thread goal", clearGoal)
 				}
 			})
 		})
@@ -1819,13 +1759,29 @@ func renderComposerToolbar(
 		ui.Spacer()
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			modelBtn := toolbarMenuButton(t, "Model selector", func() {
+			modelBtn := ui.Row().Role(ui.RoleButton).Label("Model selector").KeepFocus().Style(
+				s.Align(s.Center),
+				s.Height(26),
+				s.Gap(5),
+				s.Padding(0, 8),
+				s.Radius(ComposerInnerRadius),
+				s.Background(s.Transparent),
+				s.TextColor(ct.MutedInk),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+				ct.focusRingAttr(),
+				s.Shrink(1),
+				s.MinWidth(44),
+				s.MaxWidth(280),
+			)
+			modelBtn.OnClick(func() {
 				if modelOpen.Peek() {
 					modelOpen.Set(false)
 					return
 				}
 				openModelPicker(state, actions)
-			}, func() {
+			})
+			modelBtn.Children(func() {
 				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 					ui.Dynamic(func() {
 						icons.Render(agentIconName(effectiveAgentID(state.AgentID.Get())), 14)
@@ -1863,7 +1819,7 @@ func renderComposerToolbar(
 				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 					icons.Render(icons.ChevronDown, 12)
 				})
-			}, s.Height(26), s.Shrink(1), s.MinWidth(44), s.MaxWidth(280))
+			})
 			ui.PopoverBase(modelBtn, modelOpen, func(panel ui.Element) {
 				renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter)
 			}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6})
@@ -2063,7 +2019,7 @@ func renderModelPickerPopover(
 ) {
 	ct := dockChatTokensPeek(t, state)
 	panel.KeepFocus().Style(
-		append(ct.popoverCardStyle(392, 392), s.Padding(0), s.Gap(0), s.Radius(ChatRadiusLG), s.Overflow(s.Clip))...,
+		append(ct.popoverCardStyle(392, 392), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))...,
 	)
 	panel.OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
@@ -2250,9 +2206,9 @@ func renderModelPickerPopover(
 						disambig = choice.ModelID
 					}
 					modelOptionRow(dynCT, "Model "+label, label, disambig, activeID == choice.ModelID, func() {
-						nextAgent := effectiveAgentID(choice.AgentID)
-						if strings.TrimSpace(choice.AgentID) == "" {
-							nextAgent = curAgent
+						nextAgent := curAgent
+						if clean := strings.ToLower(strings.TrimSpace(choice.AgentID)); clean != "" {
+							nextAgent = clean
 						}
 						nextEff := state.Effort.Peek()
 						if len(choice.Efforts) > 0 && !slices.Contains(choice.Efforts, nextEff) {

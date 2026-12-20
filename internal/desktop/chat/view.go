@@ -6,7 +6,6 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -39,7 +38,6 @@ func ChatView(props ChatViewProps) ui.Element {
 		props.Actions,
 		nil,
 		props.LoadImage,
-		func(msg string) { state.Notice.Set(msg) },
 	)
 	baseMarkdownFontSize := mdOpts.Theme.FontSize
 	if initScale := ClampFontScale(state.FontScale.Peek()); initScale > 0 {
@@ -218,20 +216,8 @@ func chatGhostIconButton(
 	onClick func(),
 	extra ...s.Attr,
 ) ui.Element {
-	attrs := []s.Attr{
-		s.Size(24),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.NoShrink(true),
-		s.Radius(ChatRadiusSM),
-		s.Background(s.Transparent),
-		s.TextColor(ct.MutedInk),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-		ct.focusRingAttr(),
-	}
-	attrs = append(attrs, extra...)
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().KeepFocus().Style(attrs...)
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().KeepFocus().
+		Style(ct.ghostIconButtonStyle(24, ChatRadiusSM, extra...)...)
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
@@ -239,6 +225,19 @@ func chatGhostIconButton(
 		icons.Render(iconName, 14)
 	})
 	return btn
+}
+
+func renderChatVerticalDivider(ct chatTokens, marginX float32) {
+	attrs := []s.Attr{
+		s.Width(1),
+		s.Height(16),
+		s.Background(ct.HairlineSubtle),
+		s.NoShrink(true),
+	}
+	if marginX > 0 {
+		attrs = append(attrs, s.Margin(0, marginX))
+	}
+	ui.Box().Style(attrs...)
 }
 
 func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, onClose func()) {
@@ -751,65 +750,6 @@ func scaledChatTokens(t kit.Tokens, scale int) kit.Tokens {
 	return kit.ResolveTokens(t)
 }
 
-func chatSurfaceAttrs(t kit.Tokens, bg, border s.Color, radius float32, extra ...s.Attr) []s.Attr {
-	attrs := make([]s.Attr, 0, 4+len(extra))
-	attrs = append(attrs,
-		s.Background(bg),
-		s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
-		s.BorderColor(border),
-		s.Radius(radius),
-	)
-	return append(attrs, extra...)
-}
-
-func chatCardAttrs(t kit.Tokens, bg s.Color, extra ...s.Attr) []s.Attr {
-	return chatSurfaceAttrs(t, bg, kit.Color(t.Palette.Outline), kit.RadiusMD, extra...)
-}
-
-func chatPopoverBG(p theme.DerivedPalette) s.Color {
-	return resolveChatTokens(kit.Tokens{Palette: p}, DefaultFontScale).PopoverBG
-}
-
-func chatAccentText(p theme.DerivedPalette, bg theme.RGBA) s.Color {
-	return kit.Color(theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), bg, theme.MinContrastText))
-}
-
-func chatStatusText(fg, bg theme.RGBA) s.Color {
-	return kit.Color(theme.ForegroundColorWithMinimumContrast(fg, bg, theme.MinContrastText))
-}
-
-func chatPopoverAttrs(t kit.Tokens, pad, gap float32, extra ...s.Attr) []s.Attr {
-	ct := resolveChatTokens(t, DefaultFontScale)
-	base := []s.Attr{s.Padding(pad), s.Gap(gap), ct.popoverShadowAttr()}
-	return chatSurfaceAttrs(t, ct.PopoverBG, ct.HairlineDefault, ChatRadiusLG, append(base, extra...)...)
-}
-
-func headerBarAttrs(t kit.Tokens, bg, border s.Color, extra ...s.Attr) []s.Attr {
-	attrs := make([]s.Attr, 0, 5+len(extra))
-	attrs = append(attrs,
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Background(bg),
-		s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
-		s.BorderColor(border),
-	)
-	return append(attrs, extra...)
-}
-
-func compactTextAttrs(t kit.Tokens, color s.Color, extra ...s.Attr) []s.Attr {
-	attrs := make([]s.Attr, 0, 3+len(extra))
-	attrs = append(attrs,
-		kit.ApplyUIFont(t.UIFont),
-		s.FontSize(kit.CompactFontSize(t.UIFont)),
-		s.TextColor(color),
-	)
-	return append(attrs, extra...)
-}
-
-func compactText[V ui.StringValue](t kit.Tokens, text V, color s.Color, extra ...s.Attr) ui.Element {
-	return ui.Text(text).Style(compactTextAttrs(t, color, extra...)...)
-}
-
 func contentWidthMaxAttr(state *SessionState) s.Attr {
 	return s.Dynamic(func() s.Attr {
 		maxW := ContentWidthPX(state.ContentWidth.Get())
@@ -818,27 +758,6 @@ func contentWidthMaxAttr(state *SessionState) s.Attr {
 		}
 		return s.MaxWidth(maxW)
 	})
-}
-
-func chatTextInput(
-	t kit.Tokens,
-	sig *ui.Signal[string],
-	placeholder, label string,
-	extra ...s.Attr,
-) *ui.TextInputElement {
-	p := t.Palette
-	in := ui.TextInput(sig).Placeholder(placeholder)
-	in.Label(label).Style(
-		chatCardAttrs(
-			t,
-			kit.Color(p.Raw.Background),
-			append([]s.Attr{
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextMain)),
-			}, extra...)...,
-		)...,
-	)
-	return in
 }
 
 func attachDroppedFiles(state *SessionState, actions ChatActions, prefix string, paths []string) {

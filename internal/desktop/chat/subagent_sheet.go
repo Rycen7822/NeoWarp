@@ -25,11 +25,15 @@ func SubagentSheetHeightPercent(containerHeight float32) float32 {
 	return 80
 }
 
+func isWorkerNeedsAttention(w WorkerEntry) bool {
+	return w.NeedsAttention || w.Status == "needs-you"
+}
+
 // FindCrossAgentAttention returns another worker (not equal to activeID) that
 // currently requires user attention, if any.
 func FindCrossAgentAttention(workers []WorkerEntry, activeID string) (WorkerEntry, bool) {
 	for _, w := range workers {
-		if w.ID != activeID && (w.NeedsAttention || w.Status == "needs-you") {
+		if w.ID != activeID && isWorkerNeedsAttention(w) {
 			return w, true
 		}
 	}
@@ -37,7 +41,7 @@ func FindCrossAgentAttention(workers []WorkerEntry, activeID string) (WorkerEntr
 }
 
 func workerStatusColor(ct chatTokens, w WorkerEntry) s.Color {
-	if w.NeedsAttention || w.Status == "needs-you" {
+	if isWorkerNeedsAttention(w) {
 		return ct.WarnIcon
 	}
 	switch strings.ToLower(strings.TrimSpace(w.Status)) {
@@ -53,7 +57,7 @@ func workerStatusColor(ct chatTokens, w WorkerEntry) s.Color {
 }
 
 func workerStatusLabel(w WorkerEntry) string {
-	if w.NeedsAttention || w.Status == "needs-you" {
+	if isWorkerNeedsAttention(w) {
 		return "Needs you"
 	}
 	switch strings.ToLower(strings.TrimSpace(w.Status)) {
@@ -77,7 +81,7 @@ func orderWorkersGrouped(workers []WorkerEntry) []WorkerEntry {
 	running := make([]WorkerEntry, 0, len(workers))
 	rest := make([]WorkerEntry, 0, len(workers))
 	for _, w := range workers {
-		if w.NeedsAttention || w.Status == "needs-you" {
+		if isWorkerNeedsAttention(w) {
 			needs = append(needs, w)
 		} else if w.Status == "running" {
 			running = append(running, w)
@@ -184,7 +188,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			if w.Status == "running" {
 				running++
 			}
-			if w.NeedsAttention || w.Status == "needs-you" {
+			if isWorkerNeedsAttention(w) {
 				needsYou++
 			}
 		}
@@ -217,12 +221,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		)
 		pill.OnClick(func() { open.Set(!open.Peek()) })
 		pill.Children(func() {
-			ui.Box().Style(
-				s.Size(8),
-				s.Radius(ChatRadiusPill),
-				s.Background(dotColor),
-				s.NoShrink(true),
-			)
+			renderStatusDot(8, dotColor)
 			ui.Text(pillLabel).Style(
 				ct.tabularSansStyle(ct.CaptionSize, s.Medium),
 				s.TextColor(ct.StrongInk),
@@ -244,15 +243,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 
 		ui.PopoverBase(pill, open, func(panel ui.Element) {
 			panel.KeepFocus().Style(
-				s.MinWidth(320),
-				s.MaxWidth(560),
-				s.Radius(12),
-				s.Background(ct.PopoverBG),
-				s.BorderWidth(ct.BorderWidth),
-				s.BorderColor(ct.HairlineDefault),
-				s.Padding(6),
-				s.Gap(2),
-				ct.popoverShadowAttr(),
+				append(ct.popoverCardStyle(0, 560), s.MinWidth(320), s.Radius(12), s.Padding(6), s.Gap(2))...,
 			)
 			hasStoppable := running > 0 || needsYou > 0
 			if hasStoppable {
@@ -320,12 +311,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 						state.OpenSubagent(w.ID)
 					})
 					openRow.Children(func() {
-						ui.Box().Style(
-							s.Size(8),
-							s.Radius(ChatRadiusPill),
-							s.Background(workerStatusColor(ct, w)),
-							s.NoShrink(true),
-						)
+						renderStatusDot(8, workerStatusColor(ct, w))
 						ui.Text(w.Name).Style(
 							ct.sansStyle(ct.UISize, s.Medium),
 							s.TextColor(ct.StrongInk),
@@ -349,29 +335,23 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 						)
 					})
 					if w.Status == "running" || w.NeedsAttention {
-						stopBtn := ui.Row().Role(ui.RoleButton).Label("Stop worker "+w.ID).Tooltip("Stop").Focusable().Style(
-							s.Size(24),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Radius(ChatRadiusMD),
-							s.TextColor(ct.HintInk),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(ct.ActiveBG), s.TextColor(ct.StrongInk)),
-							ct.focusRingAttr(),
-							s.Dynamic(func() s.Attr {
+						renderHoverIconButton(ct, hoverIconButtonSpec{
+							Icon:     icons.Stop,
+							IconSize: 12,
+							HoverBG:  ct.ActiveBG,
+							Label:    "Stop worker " + w.ID,
+							Tooltip:  "Stop",
+							OnClick: func() {
+								if actions != nil {
+									actions.StopWorker(w.ID)
+								}
+							},
+							Extra: []s.Attr{s.Dynamic(func() s.Attr {
 								if rowHover.Get() {
 									return s.Opacity(1)
 								}
 								return s.Opacity(0)
-							}),
-						)
-						stopBtn.OnClick(func() {
-							if actions != nil {
-								actions.StopWorker(w.ID)
-							}
-						})
-						stopBtn.Children(func() {
-							icons.Render(icons.Stop, 12)
+							})},
 						})
 					}
 				})
@@ -395,20 +375,12 @@ func findWorkerByID(workers []WorkerEntry, id string) (WorkerEntry, bool) {
 }
 
 func renderSheetIconButton(ct chatTokens, iconName, tooltip, label string, onClick func()) {
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(
-		s.Size(24),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Radius(ChatRadiusMD),
-		s.TextColor(ct.MutedInk),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-		ct.focusRingAttr(),
-		s.NoShrink(true),
-	)
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		icons.Render(iconName, 14)
+	renderHoverIconButton(ct, hoverIconButtonSpec{
+		Icon:    iconName,
+		Label:   label,
+		Tooltip: tooltip,
+		Color:   ct.MutedInk,
+		OnClick: onClick,
 	})
 }
 
@@ -518,12 +490,7 @@ func RenderSubagentSheet(
 								ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 									icons.Render(icons.Agent, 14)
 								})
-								ui.Box().Style(
-									s.Size(8),
-									s.Radius(ChatRadiusPill),
-									s.Background(workerStatusColor(ct, cur)),
-									s.NoShrink(true),
-								)
+								renderStatusDot(8, workerStatusColor(ct, cur))
 								ui.Text(cur.Name).Style(
 									ct.sansStyle(ct.BodySize, s.Semibold),
 									s.TextColor(ct.StrongInk),
@@ -561,12 +528,7 @@ func RenderSubagentSheet(
 										state.OpenSubagent(w.ID)
 									})
 									opt.Children(func() {
-										ui.Box().Style(
-											s.Size(7),
-											s.Radius(ChatRadiusPill),
-											s.Background(workerStatusColor(ct, w)),
-											s.NoShrink(true),
-										)
+										renderStatusDot(7, workerStatusColor(ct, w))
 										ui.Text(w.Name).Style(
 											ct.sansStyle(ct.UISize, s.Medium),
 											s.TextColor(ct.StrongInk),

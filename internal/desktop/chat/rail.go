@@ -200,22 +200,30 @@ func renderMessageRail(
 			closeCancel = nil
 		}
 	}
+	closeIfIdle := func() {
+		if !railHovered.Peek() && !panelHovered.Peek() && !railFocused.Peek() {
+			previewOpen.Set(false)
+			jumpListOpen.Set(false)
+		}
+	}
 	scheduleClose := func() {
 		cancelClose()
 		if ctx == nil {
-			if !railHovered.Peek() && !panelHovered.Peek() && !railFocused.Peek() {
-				previewOpen.Set(false)
-				jumpListOpen.Set(false)
-			}
+			closeIfIdle()
 			return
 		}
 		closeCancel = ctx.After(railCloseGrace, func() {
 			closeCancel = nil
-			if !railHovered.Peek() && !panelHovered.Peek() && !railFocused.Peek() {
-				previewOpen.Set(false)
-				jumpListOpen.Set(false)
-			}
+			closeIfIdle()
 		})
+	}
+	onPanelHover := func(in bool) {
+		panelHovered.Set(in)
+		if in {
+			cancelClose()
+			return
+		}
+		scheduleClose()
 	}
 	ui.OnCleanup(cancelClose)
 
@@ -417,11 +425,7 @@ func renderMessageRail(
 							}
 							cancelClose()
 							hoveredIdx.Set(tickIdx)
-							if longMode {
-								openOverlay(true)
-								return
-							}
-							openOverlay(false)
+							openOverlay(longMode)
 						})
 						tickHit.OnClick(func() {
 							focusedIdx.Set(tickIdx)
@@ -480,14 +484,7 @@ func renderMessageRail(
 						panelAttrs = append(panelAttrs, s.Padding(10, 12), s.Gap(6), s.Cursor(s.CursorPointer))
 						panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().
 							OnPressOutside(func() { previewOpen.Set(false) }).
-							OnHover(func(in bool) {
-								panelHovered.Set(in)
-								if in {
-									cancelClose()
-									return
-								}
-								scheduleClose()
-							}).
+							OnHover(onPanelHover).
 							OnClick(func() {
 								focusedIdx.Set(idx)
 								jumpTo(ent)
@@ -536,14 +533,7 @@ func renderMessageRail(
 					panelAttrs = append(panelAttrs, s.Padding(6), s.Gap(4), s.MaxHeight(340))
 					panel.Role(ui.RoleDialog).Label("Rail jump list").
 						OnPressOutside(func() { jumpListOpen.Set(false) }).
-						OnHover(func(in bool) {
-							panelHovered.Set(in)
-							if in {
-								cancelClose()
-								return
-							}
-							scheduleClose()
-						}).
+						OnHover(onPanelHover).
 						OnKey(func(ev ui.KeyEvent) bool {
 							if ev.Key == ui.KeyEscape {
 								jumpListOpen.Set(false)
@@ -590,7 +580,7 @@ func renderMessageRail(
 							}
 							matched := 0
 							for _, e := range entries {
-								if strings.Contains(strings.ToLower(e.Title+" "+e.Preview), q) {
+								if railEntryMatches(e, q) {
 									matched++
 								}
 							}
@@ -617,7 +607,7 @@ func renderMessageRail(
 
 							for i, e := range entries {
 								ent := e
-								if lowQ != "" && !strings.Contains(strings.ToLower(ent.Title+" "+ent.Preview), lowQ) {
+								if lowQ != "" && !railEntryMatches(ent, lowQ) {
 									continue
 								}
 								isCurrent := (activeID != "" && ent.MessageID == activeID) || (activeID == "" && i == curIdx)
@@ -688,21 +678,16 @@ func renderMessageRail(
 	})
 }
 
+func railEntryMatches(entry OutlineEntry, queryLower string) bool {
+	return strings.Contains(strings.ToLower(entry.Title+" "+entry.Preview), queryLower)
+}
+
 func highlightFilterSpans(text, queryLower string, ct chatTokens, baseInk s.Color) []ui.Span {
-	if text == "" || queryLower == "" {
-		return []ui.Span{{
-			Text:  text,
-			Style: s.Of(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(baseInk)),
-		}}
-	}
+	normal := s.Of(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(baseInk))
 	_, positions := findAllSubstringsFold(text, queryLower)
 	if len(positions) == 0 {
-		return []ui.Span{{
-			Text:  text,
-			Style: s.Of(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(baseInk)),
-		}}
+		return []ui.Span{{Text: text, Style: normal}}
 	}
-	normal := s.Of(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(baseInk))
 	matched := s.Of(
 		ct.sansStyle(ct.CaptionSize, s.Medium),
 		s.TextColor(ct.StrongInk),

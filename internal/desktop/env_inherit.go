@@ -43,32 +43,40 @@ var allowedInheritedLiveEnvKeys = map[string]struct{}{
 }
 
 func DetectLocalShellProfiles(st config.Settings) []LocalShellProfile {
-	profiles := make([]LocalShellProfile, 0, 5)
+	type shellCandidate struct {
+		id    string
+		label string
+		bin   string
+		kind  termcontract.ShellKind
+	}
+	var candidates []shellCandidate
 	if runtime.GOOS == "windows" {
-		if p, err := exec.LookPath("pwsh"); err == nil {
+		candidates = []shellCandidate{
+			{id: "pwsh", label: "PowerShell 7", bin: "pwsh", kind: termcontract.ShellPwsh},
+			{id: "powershell", label: "Windows PowerShell", bin: "powershell", kind: termcontract.ShellPwsh},
+			{id: "cmd", label: "Command Prompt", bin: "cmd.exe", kind: termcontract.ShellCmd},
+		}
+	} else {
+		candidates = []shellCandidate{
+			{id: "zsh", label: "Zsh", bin: "zsh", kind: termcontract.ShellZsh},
+			{id: "bash", label: "Bash", bin: "bash", kind: termcontract.ShellBash},
+			{id: "fish", label: "Fish", bin: "fish", kind: termcontract.ShellFish},
+			{id: "pwsh", label: "PowerShell 7", bin: "pwsh", kind: termcontract.ShellPwsh},
+		}
+	}
+
+	profiles := make([]LocalShellProfile, 0, len(candidates)+2)
+	for _, c := range candidates {
+		if p, err := exec.LookPath(c.bin); err == nil {
 			profiles = append(profiles, LocalShellProfile{
-				ID:      "pwsh",
-				Label:   "PowerShell 7",
-				Kind:    termcontract.ShellPwsh,
+				ID:      c.id,
+				Label:   c.label,
+				Kind:    c.kind,
 				Command: []string{p},
 			})
 		}
-		if p, err := exec.LookPath("powershell"); err == nil {
-			profiles = append(profiles, LocalShellProfile{
-				ID:      "powershell",
-				Label:   "Windows PowerShell",
-				Kind:    termcontract.ShellPwsh,
-				Command: []string{p},
-			})
-		}
-		if p, err := exec.LookPath("cmd.exe"); err == nil {
-			profiles = append(profiles, LocalShellProfile{
-				ID:      "cmd",
-				Label:   "Command Prompt",
-				Kind:    termcontract.ShellCmd,
-				Command: []string{p},
-			})
-		}
+	}
+	if runtime.GOOS == "windows" {
 		if gb := detectGitBashPath(); gb != "" {
 			profiles = append(profiles, LocalShellProfile{
 				ID:      "git-bash",
@@ -76,28 +84,6 @@ func DetectLocalShellProfiles(st config.Settings) []LocalShellProfile {
 				Kind:    termcontract.ShellBash,
 				Command: []string{gb, "--login", "-i"},
 			})
-		}
-	} else {
-		unixCandidates := []struct {
-			id    string
-			label string
-			bin   string
-			kind  termcontract.ShellKind
-		}{
-			{id: "zsh", label: "Zsh", bin: "zsh", kind: termcontract.ShellZsh},
-			{id: "bash", label: "Bash", bin: "bash", kind: termcontract.ShellBash},
-			{id: "fish", label: "Fish", bin: "fish", kind: termcontract.ShellFish},
-			{id: "pwsh", label: "PowerShell 7", bin: "pwsh", kind: termcontract.ShellPwsh},
-		}
-		for _, c := range unixCandidates {
-			if p, err := exec.LookPath(c.bin); err == nil {
-				profiles = append(profiles, LocalShellProfile{
-					ID:      c.id,
-					Label:   c.label,
-					Kind:    c.kind,
-					Command: []string{p},
-				})
-			}
 		}
 	}
 	if custom := strings.TrimSpace(st.CustomShellPath); custom != "" {
