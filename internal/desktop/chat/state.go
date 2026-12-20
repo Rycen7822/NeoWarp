@@ -819,18 +819,21 @@ type SessionState struct {
 	Picker  *PickerState
 	Find    *FindState
 
-	mu           sync.RWMutex
-	rows         []*MessageRow
-	rowByID      map[string]*MessageRow
-	promptMu     sync.Mutex
-	promptCard   *PromptCardState
-	unmountedMu  sync.Mutex
-	rowSeq       atomic.Int64
-	attachSeq    atomic.Uint64
-	uiCtx        kit.ContextBinder
-	listRef      atomic.Pointer[ui.ListElement[*MessageRow, string]]
-	listMountSeq atomic.Uint64
-	mountSeq     atomic.Uint64
+	mu                sync.RWMutex
+	rows              []*MessageRow
+	rowByID           map[string]*MessageRow
+	disclosureMu      sync.Mutex
+	disclosureOpen    map[string]*ui.Signal[bool]
+	disclosureTouched map[string]bool
+	promptMu          sync.Mutex
+	promptCard        *PromptCardState
+	unmountedMu       sync.Mutex
+	rowSeq            atomic.Int64
+	attachSeq         atomic.Uint64
+	uiCtx             kit.ContextBinder
+	listRef           atomic.Pointer[ui.ListElement[*MessageRow, string]]
+	listMountSeq      atomic.Uint64
+	mountSeq          atomic.Uint64
 }
 
 func NewSessionState(sessionID, title string) *SessionState {
@@ -991,6 +994,70 @@ func (s *SessionState) HoldPlace() {
 	}
 	if list := s.listRef.Load(); list != nil {
 		list.HoldPlace()
+	}
+}
+
+// DisclosureOpenSignal returns a session-persistent open signal for key so
+// streaming token or tool updates do not reset user disclosure toggles.
+func (s *SessionState) DisclosureOpenSignal(key string, initOpen bool) *ui.Signal[bool] {
+	if s == nil || key == "" {
+		return ui.NewSignal(initOpen)
+	}
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	if s.disclosureOpen == nil {
+		s.disclosureOpen = make(map[string]*ui.Signal[bool], 16)
+	}
+	if sig, ok := s.disclosureOpen[key]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(initOpen)
+	s.disclosureOpen[key] = sig
+	return sig
+}
+
+// SetDisclosureOpenManual updates a disclosure signal and records user intent
+// so automatic stream-end sync does not override it.
+func (s *SessionState) SetDisclosureOpenManual(key string, open bool) {
+	if s == nil || key == "" {
+		return
+	}
+	s.disclosureMu.Lock()
+	if s.disclosureTouched == nil {
+		s.disclosureTouched = make(map[string]bool, 8)
+	}
+	s.disclosureTouched[key] = true
+	if s.disclosureOpen == nil {
+		s.disclosureOpen = make(map[string]*ui.Signal[bool], 16)
+	}
+	sig, ok := s.disclosureOpen[key]
+	if !ok {
+		sig = ui.NewSignal(open)
+		s.disclosureOpen[key] = sig
+		s.disclosureMu.Unlock()
+		return
+	}
+	s.disclosureMu.Unlock()
+	if sig.Peek() != open {
+		sig.Set(open)
+	}
+}
+
+// SyncDisclosureAuto updates a disclosure signal only if the user has not
+// manually toggled it.
+func (s *SessionState) SyncDisclosureAuto(key string, open bool) {
+	if s == nil || key == "" {
+		return
+	}
+	s.disclosureMu.Lock()
+	if s.disclosureTouched[key] {
+		s.disclosureMu.Unlock()
+		return
+	}
+	sig := s.disclosureOpen[key]
+	s.disclosureMu.Unlock()
+	if sig != nil && sig.Peek() != open {
+		sig.Set(open)
 	}
 }
 

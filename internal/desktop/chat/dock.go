@@ -856,7 +856,13 @@ func renderQueuedMessageRow(
 			}
 			return 0
 		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true), hoverOpacity, kit.HoverOpacityMotion()).Children(func() {
+		ui.Row().IgnoreInput(func() bool { return !hovered.Get() }).Style(
+			s.Align(s.Center),
+			s.Gap(2),
+			s.NoShrink(true),
+			hoverOpacity,
+			kit.HoverOpacityMotion(),
+		).Children(func() {
 			if idx > 0 {
 				dockIconButton(ct, icons.ChevronUp, 13, 24, ChatRadiusSM, "Move queued up "+item.ID, "Move up", func() {
 					moveQueuedItem(state, item.ID, -1)
@@ -1857,93 +1863,109 @@ func renderPrimaryComposerAction(
 	submitDraft func(DeliveryMode),
 	zh bool,
 ) {
-	ui.Dynamic(func() {
-		ct := dockChatTokensGet(t, state)
-		busy := state.Busy.Get()
+	hasDraft := ui.NewMemo(func() bool {
 		_ = state.Draft.Edits()
-		hasDraft := strings.TrimSpace(state.Draft.String()) != "" || len(state.Attachments.Get()) > 0
+		return strings.TrimSpace(state.Draft.String()) != "" || len(state.Attachments.Get()) > 0
+	})
+	isStop := ui.NewMemo(func() bool {
+		return state.Busy.Get() && !hasDraft.Get()
+	})
 
-		if busy && !hasDraft {
-			stopTip := "Stop"
-			if zh {
-				stopTip = "停止"
+	btn := ui.Box().Role(ui.RoleButton).
+		Label(func() string {
+			if isStop.Get() {
+				return "Stop generation"
 			}
-			stopBtn := ui.Box().Role(ui.RoleButton).Label("Stop generation").Tooltip(stopTip).KeepFocus().Style(
-				s.Size(32),
-				s.Radius(ComposerInnerRadius),
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Background(ct.SecondaryFill),
-				s.TextColor(ct.StrongInk),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(ct.SecondaryHoverFill)),
-				s.Pressed(s.Scale(0.95)),
-				kit.ButtonPressMotion(),
-				ct.focusRingAttr(),
-			)
-			stopBtn.OnClick(func() {
-				if actions != nil {
-					actions.Stop()
+			return "Send message"
+		}).
+		Tooltip(func() string {
+			if isStop.Get() {
+				if zh {
+					return "停止"
 				}
-			})
-			stopBtn.Children(func() {
-				ui.Box().Style(s.Size(12), s.Radius(2), s.Background(ct.StrongInk))
-			})
-			return
-		}
-
-		tip := "Send (Enter)"
-		if zh {
-			tip = "发送 (Enter)"
-		}
-		if busy && hasDraft {
-			tip = "Send / Steer"
-			if zh {
-				tip = "发送或插队"
+				return "Stop"
 			}
-		}
-		enabled := hasDraft
-		bg := ct.DisabledFill
-		fg := ct.MutedInk
-		hoverAttr := s.Of()
-		pressAttr := s.Of()
-		cursor := s.CursorDefault
-		if enabled {
-			bg = ct.PrimaryFill
-			fg = ct.PrimaryOnFill
-			hoverAttr = s.Hover(s.Background(ct.PrimaryHoverFill))
-			pressAttr = s.Pressed(s.Scale(0.95))
-			cursor = s.CursorPointer
-		}
-		sendBtn := ui.Box().Role(ui.RoleButton).Label("Send message").Tooltip(tip).
-			AccessDisabled(!enabled).
-			KeepFocus().Style(
+			if state.Busy.Get() && hasDraft.Get() {
+				if zh {
+					return "发送或插队"
+				}
+				return "Send / Steer"
+			}
+			if zh {
+				return "发送 (Enter)"
+			}
+			return "Send (Enter)"
+		}).
+		AccessDisabled(func() bool { return !isStop.Get() && !hasDraft.Get() }).
+		KeepFocus().
+		Style(
 			s.Size(32),
 			s.Radius(ComposerInnerRadius),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Background(bg),
-			s.TextColor(fg),
-			s.Cursor(cursor),
-			hoverAttr,
-			pressAttr,
 			kit.ButtonPressMotion(),
-			ct.focusRingAttr(),
+			s.Dynamic(func() s.Attr {
+				ct := dockChatTokensGet(t, state)
+				if isStop.Get() {
+					return s.Of(
+						s.Background(ct.SecondaryFill),
+						s.TextColor(ct.StrongInk),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ct.SecondaryHoverFill)),
+						s.Pressed(s.Scale(0.95)),
+						ct.focusRingAttr(),
+					)
+				}
+				if hasDraft.Get() {
+					return s.Of(
+						s.Background(ct.PrimaryFill),
+						s.TextColor(ct.PrimaryOnFill),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ct.PrimaryHoverFill)),
+						s.Pressed(s.Scale(0.95)),
+						ct.focusRingAttr(),
+					)
+				}
+				return s.Of(
+					s.Background(ct.DisabledFill),
+					s.TextColor(ct.MutedInk),
+					s.Cursor(s.CursorDefault),
+					ct.focusRingAttr(),
+				)
+			}),
 		)
-		sendBtn.OnClick(func() {
-			if !enabled {
-				return
+	btn.OnClick(func() {
+		if isStop.Peek() {
+			if actions != nil {
+				actions.Stop()
 			}
-			if busy {
-				submitDraft("")
-				return
-			}
-			submitDraft(DeliverySend)
-		})
-		sendBtn.Children(func() {
-			icons.Render(icons.ArrowUp, 16)
+			return
+		}
+		if !hasDraft.Peek() {
+			return
+		}
+		if state.Busy.Peek() {
+			submitDraft("")
+			return
+		}
+		submitDraft(DeliverySend)
+	})
+	btn.Children(func() {
+		ui.Show(isStop, func() {
+			ui.Box().Style(
+				s.Size(12),
+				s.Radius(2),
+				s.Dynamic(func() s.Attr {
+					ct := dockChatTokensGet(t, state)
+					return s.Background(ct.StrongInk)
+				}),
+				kit.IconSwapMotion(),
+			)
+		}, func() {
+			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+				icons.Render(icons.ArrowUp, 16)
+			})
 		})
 	})
 }
@@ -2265,17 +2287,21 @@ func renderModelPickerPopover(
 		})
 	})
 
-	ui.Dynamic(func() {
+	type effortFooterSpec struct {
+		hidden     bool
+		effortsKey string
+		defaultEff string
+		showFast   bool
+		fontScale  int
+	}
+	footerSpec := ui.NewMemo(func() effortFooterSpec {
 		if state.ModelsLoading.Get() || strings.TrimSpace(state.ModelsError.Get()) != "" {
-			return
+			return effortFooterSpec{hidden: true}
 		}
-		dynCT := dockChatTokensGet(t, state)
 		efforts := []string{"low", "medium", "high"}
 		defaultEffort := ""
 		showFast := false
 		activeModelID := strings.TrimSpace(state.ModelID.Get())
-		activeEff := strings.TrimSpace(state.Effort.Get())
-		fastOn := state.FastMode.Get()
 		for _, mc := range state.Models.Get() {
 			if mc.ModelID == activeModelID {
 				efforts = mc.Efforts
@@ -2285,7 +2311,25 @@ func renderModelPickerPopover(
 			}
 		}
 		if len(efforts) == 0 && !showFast {
+			return effortFooterSpec{hidden: true}
+		}
+		return effortFooterSpec{
+			effortsKey: strings.Join(efforts, "\x00"),
+			defaultEff: defaultEffort,
+			showFast:   showFast,
+			fontScale:  state.FontScale.Get(),
+		}
+	})
+
+	ui.Dynamic(func() {
+		spec := footerSpec.Get()
+		if spec.hidden {
 			return
+		}
+		dynCT := resolveChatTokens(t, spec.fontScale)
+		var efforts []string
+		if spec.effortsKey != "" {
+			efforts = strings.Split(spec.effortsKey, "\x00")
 		}
 		ui.Row().Style(
 			s.Width(s.Fill),
@@ -2296,41 +2340,38 @@ func renderModelPickerPopover(
 			s.Gap(10),
 		).Children(func() {
 			if len(efforts) > 0 {
-				effDisplay := formatChatEffortLabel(activeEff)
-				if effDisplay == "" {
-					effDisplay = formatChatEffortLabel(defaultEffort)
-				}
-				if effDisplay == "" {
-					effDisplay = "Default"
-				}
-				ui.Spans([]ui.Span{
-					{
-						Text:  "Effort ",
-						Style: s.Of(dynCT.sansStyle(dynCT.CaptionSize, s.Regular), s.TextColor(dynCT.MutedInk)),
-					},
-					{
-						Text:  effDisplay,
-						Style: s.Of(dynCT.sansStyle(dynCT.CaptionSize, s.Medium), s.TextColor(dynCT.StrongInk)),
-					},
-				}).Style(s.NoWrap(true), s.MinWidth(84), s.NoShrink(true))
-				renderEffortSlider(dynCT, efforts, activeEff, defaultEffort, func(level string) {
+				ui.Dynamic(func() {
+					effDisplay := formatChatEffortLabel(strings.TrimSpace(state.Effort.Get()))
+					if effDisplay == "" {
+						effDisplay = formatChatEffortLabel(spec.defaultEff)
+					}
+					if effDisplay == "" {
+						effDisplay = "Default"
+					}
+					ui.Spans([]ui.Span{
+						{
+							Text:  "Effort ",
+							Style: s.Of(dynCT.sansStyle(dynCT.CaptionSize, s.Regular), s.TextColor(dynCT.MutedInk)),
+						},
+						{
+							Text:  effDisplay,
+							Style: s.Of(dynCT.sansStyle(dynCT.CaptionSize, s.Medium), s.TextColor(dynCT.StrongInk)),
+						},
+					}).Style(s.NoWrap(true), s.MinWidth(84), s.NoShrink(true))
+				})
+				renderEffortSlider(dynCT, efforts, state.Effort, spec.defaultEff, func(level string) {
+					if strings.TrimSpace(state.Effort.Peek()) == level {
+						return
+					}
 					state.Effort.Set(level)
 					if actions != nil {
 						actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), level, state.FastMode.Peek())
 					}
 				})
 			}
-			if showFast {
+			if spec.showFast {
 				if len(efforts) == 0 {
 					ui.Spacer()
-				}
-				bg := dynCT.SecondaryFill
-				hoverBG := dynCT.SecondaryHoverFill
-				fg := dynCT.MutedInk
-				if fastOn {
-					bg = dynCT.PrimaryFill
-					hoverBG = dynCT.PrimaryHoverFill
-					fg = dynCT.PrimaryOnFill
 				}
 				fastBtn := ui.Row().Role(ui.RoleButton).Label("Toggle Fast mode").KeepFocus().Style(
 					s.Height(24),
@@ -2339,13 +2380,24 @@ func renderModelPickerPopover(
 					s.Radius(ChatRadiusSM),
 					s.NoShrink(true),
 					s.Align(s.Center),
-					s.Background(bg),
-					s.TextColor(fg),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(hoverBG)),
 					s.Pressed(s.Scale(0.97)),
 					kit.ButtonPressMotion(),
 					dynCT.focusRingAttr(),
+					s.Dynamic(func() s.Attr {
+						if state.FastMode.Get() {
+							return s.Of(
+								s.Background(dynCT.PrimaryFill),
+								s.TextColor(dynCT.PrimaryOnFill),
+								s.Hover(s.Background(dynCT.PrimaryHoverFill)),
+							)
+						}
+						return s.Of(
+							s.Background(dynCT.SecondaryFill),
+							s.TextColor(dynCT.MutedInk),
+							s.Hover(s.Background(dynCT.SecondaryHoverFill)),
+						)
+					}),
 				)
 				fastBtn.OnClick(func() {
 					next := !state.FastMode.Peek()
@@ -2356,7 +2408,7 @@ func renderModelPickerPopover(
 				})
 				fastBtn.Children(func() {
 					icons.Render(icons.Zap, 12)
-					ui.Text("Fast").Style(dynCT.sansStyle(dynCT.CaptionSize, s.Medium), s.TextColor(fg), s.NoWrap(true))
+					ui.Text("Fast").Style(dynCT.sansStyle(dynCT.CaptionSize, s.Medium), s.NoWrap(true))
 				})
 			}
 		})
@@ -2366,16 +2418,40 @@ func renderModelPickerPopover(
 func renderEffortSlider(
 	ct chatTokens,
 	efforts []string,
-	activeEff, defaultEff string,
+	effortSig *ui.Signal[string],
+	defaultEff string,
 	onSelect func(level string),
 ) {
-	activeIdx := slices.Index(efforts, activeEff)
-	if activeIdx < 0 && defaultEff != "" {
-		activeIdx = slices.Index(efforts, defaultEff)
+	indexFor := func(eff string) int {
+		idx := slices.Index(efforts, strings.TrimSpace(eff))
+		if idx < 0 && defaultEff != "" {
+			idx = slices.Index(efforts, defaultEff)
+		}
+		if idx < 0 {
+			return 0
+		}
+		return idx
 	}
-	if activeIdx < 0 {
-		activeIdx = 0
+	fracFor := func(idx int) float32 {
+		if len(efforts) <= 1 {
+			return 0.5
+		}
+		return float32(idx) / float32(len(efforts)-1)
 	}
+
+	thumbFrac := ui.NewAnimated(
+		fracFor(indexFor(effortSig.Peek())),
+		ui.Animation{Duration: 180 * time.Millisecond, Ease: kit.EaseOut},
+	)
+	dragging := false
+	ui.Watch(effortSig.Get, func(eff, _ string) {
+		target := fracFor(indexFor(eff))
+		if dragging {
+			thumbFrac.Jump(target)
+		} else {
+			thumbFrac.Set(target)
+		}
+	})
 
 	slider := ui.Box().Role(ui.RoleSlider).Label("Reasoning effort").KeepFocus().Style(
 		s.Grow(1),
@@ -2385,7 +2461,6 @@ func renderEffortSlider(
 	)
 	sliderSize := slider.Size()
 	const padX float32 = 6
-	dragging := false
 	pickAtX := func(x float32) {
 		if len(efforts) == 0 || onSelect == nil {
 			return
@@ -2399,6 +2474,9 @@ func renderEffortSlider(
 		frac := min(max((x-padX)/span, 0), 1)
 		idx := int(math.Round(float64(frac) * float64(len(efforts)-1)))
 		idx = min(max(idx, 0), len(efforts)-1)
+		if dragging {
+			thumbFrac.Jump(fracFor(idx))
+		}
 		onSelect(efforts[idx])
 	}
 	slider.OnPointer(func(ev ui.PointerEvent) {
@@ -2420,6 +2498,7 @@ func renderEffortSlider(
 		if len(efforts) <= 1 || onSelect == nil {
 			return false
 		}
+		activeIdx := indexFor(effortSig.Peek())
 		switch ev.Key {
 		case ui.KeyLeft:
 			if activeIdx > 0 {
@@ -2448,14 +2527,18 @@ func renderEffortSlider(
 			inner := ui.Rect{X: rect.X + 1, Y: trackY + 1, W: rect.W - 2, H: trackH - 2}
 			painter.Fill(inner, ct.SecondaryFill, 1)
 		}
+		span := max(rect.W-2*padX, 0)
 		stepX := func(i int) float32 {
 			if len(efforts) <= 1 {
 				return rect.X + rect.W/2
 			}
-			span := max(rect.W-2*padX, 0)
 			return rect.X + padX + span*float32(i)/float32(len(efforts)-1)
 		}
-		thumbX := stepX(activeIdx)
+		frac := min(max(thumbFrac.Get(), 0), 1)
+		thumbX := rect.X + padX + span*frac
+		if len(efforts) <= 1 {
+			thumbX = rect.X + rect.W/2
+		}
 		if fillW := thumbX - rect.X; fillW > 1 {
 			painter.Fill(ui.Rect{X: rect.X, Y: trackY, W: fillW, H: trackH}, ct.StrongInk.Alpha(0.55), 2)
 		}

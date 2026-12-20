@@ -1909,15 +1909,17 @@ func renderOpenUIDoc(
 	row *MessageRow,
 	slot int,
 	onAction func(openui.ActionEvent),
+	onBeforeToggle func(),
 ) {
 	if doc == nil || doc.Root == nil {
 		return
 	}
 	openui.RenderDocument(openui.RenderProps{
-		Tokens:   t,
-		Doc:      doc,
-		Runtime:  row.openuiRuntime(slot),
-		OnAction: onAction,
+		Tokens:         t,
+		Doc:            doc,
+		Runtime:        row.openuiRuntime(slot),
+		OnAction:       onAction,
+		OnBeforeToggle: onBeforeToggle,
 	})
 }
 
@@ -1950,6 +1952,7 @@ func renderStaticMessageSegments(
 	row *MessageRow,
 	raw string,
 	onOpenUI func(openui.ActionEvent),
+	onBeforeToggle func(),
 ) {
 	if raw == "" {
 		return
@@ -1963,7 +1966,7 @@ func renderStaticMessageSegments(
 			slot := ouiIdx
 			ouiIdx++
 			doc := openui.ParseBatch(lib, bseg.Text)
-			renderOpenUIDoc(st, doc, row, slot, onOpenUI)
+			renderOpenUIDoc(st, doc, row, slot, onOpenUI, onBeforeToggle)
 			continue
 		}
 		renderStaticMarkdownOnly(t, scale, opts, bseg.Text)
@@ -1994,6 +1997,7 @@ func renderStreamingOpenUISegments(
 	opts *markdown.Options,
 	row *MessageRow,
 	onOpenUI func(openui.ActionEvent),
+	onBeforeToggle func(),
 ) {
 	parsedSegs := ui.NewMemoFunc(func() []BodySegment {
 		return SplitOpenUISegments(row.Text.Get())
@@ -2121,7 +2125,7 @@ func renderStreamingOpenUISegments(
 					if doc == nil {
 						doc = initDoc
 					}
-					renderOpenUIDoc(scaledChatTokens(t, scale), doc, row, sl.ouiSlot, onOpenUI)
+					renderOpenUIDoc(scaledChatTokens(t, scale), doc, row, sl.ouiSlot, onOpenUI, onBeforeToggle)
 				})
 			})
 			return
@@ -2154,9 +2158,13 @@ func renderMessageContentScaled(
 	if row == nil {
 		return
 	}
-	if scaleSig != nil && opts != nil {
+	var onBeforeToggle func()
+	if scaleSig != nil {
 		if st := lookupSessionByFontScale(scaleSig); st != nil {
-			BindChatMarkdownLightbox(opts, st)
+			if opts != nil {
+				BindChatMarkdownLightbox(opts, st)
+			}
+			onBeforeToggle = st.HoldPlace
 		}
 	}
 	if !enableOpenUI {
@@ -2184,7 +2192,7 @@ func renderMessageContentScaled(
 
 	ui.Show(row.Streaming, func() {
 		ui.Show(hasStreamingOpenUI, func() {
-			renderStreamingOpenUISegments(t, scaleSig, opts, row, onOpenUI)
+			renderStreamingOpenUISegments(t, scaleSig, opts, row, onOpenUI, onBeforeToggle)
 		}, func() {
 			renderScaledMarkdownStream(t, scaleSig, opts, row.Text, row.Done)
 		})
@@ -2194,7 +2202,7 @@ func renderMessageContentScaled(
 			if scaleSig != nil {
 				scale = scaleSig.Get()
 			}
-			renderStaticMessageSegments(t, scale, opts, row, row.Text.Get(), onOpenUI)
+			renderStaticMessageSegments(t, scale, opts, row, row.Text.Get(), onOpenUI, onBeforeToggle)
 		})
 	})
 
@@ -2208,7 +2216,7 @@ func renderMessageContentScaled(
 			if src == "" {
 				return
 			}
-			renderOpenUIDoc(scaledChatTokens(t, scale), openui.ParseBatch(chatOpenUILib(), src), row, -1, onOpenUI)
+			renderOpenUIDoc(scaledChatTokens(t, scale), openui.ParseBatch(chatOpenUILib(), src), row, -1, onOpenUI, onBeforeToggle)
 		})
 	}
 }

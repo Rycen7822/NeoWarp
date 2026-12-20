@@ -574,25 +574,7 @@ func renderAssistantMessageRow(
 		}
 
 		if row.Role == RoleReasoning {
-			ui.Dynamic(func() {
-				txt := strings.TrimSpace(row.Text.Get())
-				if txt == "" {
-					return
-				}
-				ct := resolveChatTokens(t, state.FontScale.Get())
-				blk := ToolBlock{
-					ID:             row.ID + "-reasoning",
-					Kind:           "thinking",
-					Name:           "thinking",
-					Output:         txt,
-					Status:         ToolStatusDone,
-					ActiveThinking: row.Streaming.Get(),
-				}
-				if row.Streaming.Get() {
-					blk.Status = ToolStatusRunning
-				}
-				renderReasoningBlock(t, ct, state, actions, row, blk)
-			})
+			renderStreamingReasoningRow(t, state, actions, row)
 		} else {
 			renderMessageContentScaled(t, state.FontScale, opts, actions, row, state.EnableOpenUI)
 		}
@@ -649,8 +631,19 @@ func syncedSetOpenSignal(set *ui.Set[string], key string) *ui.Signal[bool] {
 	return open
 }
 
-func watchToolBlockOpen(state *SessionState, row *MessageRow, blk ToolBlock, initOpen bool) *ui.Signal[bool] {
-	open := ui.NewSignal(initOpen || toolBlockHasFindHit(state, row, blk))
+func toolBlockDisclosureKey(row *MessageRow, blk ToolBlock) string {
+	if row != nil && row.ID != "" {
+		return row.ID + ":tool:" + blk.ID
+	}
+	return "tool:" + blk.ID
+}
+
+func watchToolBlockOpen(state *SessionState, row *MessageRow, blk ToolBlock, initOpen bool) (*ui.Signal[bool], string) {
+	key := toolBlockDisclosureKey(row, blk)
+	open := state.DisclosureOpenSignal(key, initOpen || toolBlockHasFindHit(state, row, blk))
+	if blk.Kind == "thinking" {
+		state.SyncDisclosureAuto(key, blk.ActiveThinking)
+	}
 	if state != nil && state.Find != nil && row != nil {
 		rowID := row.ID
 		ui.Watch(func() bool {
@@ -661,7 +654,90 @@ func watchToolBlockOpen(state *SessionState, row *MessageRow, blk ToolBlock, ini
 			}
 		})
 	}
-	return open
+	return open, key
+}
+
+func renderStreamingReasoningRow(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+) {
+	hasText := ui.NewMemo(func() bool {
+		return strings.TrimSpace(row.Text.Get()) != ""
+	})
+	ui.Show(hasText, func() {
+		key := row.ID + "-reasoning"
+		blk := ToolBlock{ID: key, Kind: "thinking", Name: "thinking"}
+		open := state.DisclosureOpenSignal(key, row.Streaming.Peek() || toolBlockHasFindHit(state, row, blk))
+		ui.Watch(row.Streaming.Get, func(streaming, _ bool) {
+			state.SyncDisclosureAuto(key, streaming)
+		})
+		if state != nil && state.Find != nil {
+			rowID := row.ID
+			ui.Watch(func() bool {
+				res := state.Find.Result.Get()
+				if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+					return false
+				}
+				return res.Matches[res.ActiveIndex].MessageID == rowID
+			}, func(hit, _ bool) {
+				if hit && !open.Peek() {
+					open.Set(true)
+				}
+			})
+		}
+
+		ct := resolveChatTokens(t, state.FontScale.Peek())
+		ui.Column().Role(ui.RoleGroup).Label("Reasoning " + key).Style(s.Width(s.Fill)).Children(func() {
+			co := ui.CollapsibleBase(open)
+			co.Trigger.Label(func() string {
+				if row.Streaming.Get() {
+					return "Thinking"
+				}
+				return "Thought"
+			}).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+				state.HoldPlace()
+				next := !open.Peek()
+				state.SetDisclosureOpenManual(key, next)
+			}).Children(func() {
+				ui.Box().Style(s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Brain, 14)
+				})
+				ui.Text(func() string {
+					if row.Streaming.Get() {
+						return "Thinking"
+					}
+					return "Thought"
+				}).Style(
+					s.Dynamic(func() s.Attr {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						return rct.sansStyle(rct.BodySize, s.Regular)
+					}),
+					s.NoWrap(true),
+				)
+				renderRotatingChevron(open, ct.HintInk)
+			})
+			co.Panel(func(panel ui.Element) {
+				panel.Style(
+					s.Width(s.Fill),
+					s.Padding(4, 0, 0, 22),
+					s.MaxHeight(ReasoningMaxHeightPX),
+					s.Overflow(s.Scroll),
+					kit.CollapseMotion(),
+				)
+				ui.Dynamic(func() {
+					body := strings.TrimSpace(row.Text.Get())
+					if body == "" {
+						return
+					}
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					mdOpts := buildReasoningMarkdownOptions(t, rct, actions)
+					markdown.View(body, mdOpts).Style(s.Width(s.Fill))
+				})
+			})
+		})
+	})
 }
 
 func quietDisclosureTriggerAttrs(ct chatTokens) []s.Attr {
@@ -907,7 +983,7 @@ func renderReasoningBlock(
 		body = sum
 	}
 
-	open := watchToolBlockOpen(state, row, blk, blk.ActiveThinking)
+	open, openKey := watchToolBlockOpen(state, row, blk, blk.ActiveThinking)
 
 	ui.Column().Role(ui.RoleGroup).Label("Reasoning " + blk.ID).Style(s.Width(s.Fill)).Children(func() {
 		if body == "" {
@@ -926,7 +1002,7 @@ func renderReasoningBlock(
 		co := ui.CollapsibleBase(open)
 		co.Trigger.Label(label).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
 			state.HoldPlace()
-			open.Set(!open.Peek())
+			state.SetDisclosureOpenManual(openKey, !open.Peek())
 		}).Children(func() {
 			ui.Box().Style(s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Brain, 14)
@@ -1112,7 +1188,7 @@ func renderSingleToolBlock(
 		iconColor = ct.WarnIcon
 	}
 
-	open := watchToolBlockOpen(state, row, blk, false)
+	open, openKey := watchToolBlockOpen(state, row, blk, false)
 
 	renderLineContent := func(withChevron bool) {
 		ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
@@ -1201,7 +1277,7 @@ func renderSingleToolBlock(
 				ct.focusRingAttr(),
 			).OnClick(func() {
 				state.HoldPlace()
-				open.Set(!open.Peek())
+				state.SetDisclosureOpenManual(openKey, !open.Peek())
 			}).Children(func() {
 				renderLineContent(true)
 			})
@@ -1456,7 +1532,15 @@ func renderTurnDiffFileRow(
 	if name == "" {
 		name = file.Path
 	}
-	fileOpen := ui.NewSignal(false)
+	diffKey := file.Path
+	if row != nil && row.ID != "" {
+		diffKey = row.ID + ":diff:" + file.Path
+	}
+	initDiffOpen := false
+	if syncRowDiff && row != nil && row.DiffOpen != nil {
+		initDiffOpen = row.DiffOpen.Peek()
+	}
+	fileOpen := state.DisclosureOpenSignal(diffKey, initDiffOpen)
 	rowHover := ui.NewSignal(false)
 
 	triggerContent := func() {
@@ -1540,7 +1624,7 @@ func renderTurnDiffFileRow(
 	).OnClick(func() {
 		state.HoldPlace()
 		next := !fileOpen.Peek()
-		fileOpen.Set(next)
+		state.SetDisclosureOpenManual(diffKey, next)
 		if syncRowDiff {
 			row.DiffOpen.Set(next)
 		}
@@ -1787,15 +1871,18 @@ func renderMessageRowActions(
 
 	ui.Dynamic(func() {
 		ct := resolveChatTokens(t, state.FontScale.Get())
+		isVisible := func() bool {
+			alwaysShow := assistantFlush && isLatestCompletedAssistant(state.Rows.Get(), row)
+			isHovered := hovered != nil && hovered.Get()
+			isFocused := actionFocus != nil && actionFocus.Get() > 0
+			return alwaysShow || isHovered || isFocused || copied.Get()
+		}
 		attrs := []s.Attr{
 			s.Align(s.Center),
 			s.Gap(2),
 			kit.HoverOpacityMotion(),
 			s.Dynamic(func() s.Attr {
-				alwaysShow := assistantFlush && isLatestCompletedAssistant(state.Rows.Get(), row)
-				isHovered := hovered != nil && hovered.Get()
-				isFocused := actionFocus != nil && actionFocus.Get() > 0
-				if alwaysShow || isHovered || isFocused || copied.Get() {
+				if isVisible() {
 					return s.Opacity(1)
 				}
 				return s.Opacity(0)
@@ -1818,7 +1905,7 @@ func renderMessageRowActions(
 			}
 		}
 
-		ui.Row().Style(attrs...).Children(func() {
+		ui.Row().IgnoreInput(func() bool { return !isVisible() }).Style(attrs...).Children(func() {
 			renderCopyIconButton(ct, "Copy Markdown "+row.ID, "Copy", copied, func() {
 				triggerCopy(row.Text.Peek())
 			}, onFocusDelta)

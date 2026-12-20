@@ -592,8 +592,15 @@ func TestChatMountedRailQueueEditLightboxFindCancelAndDropOwnership(t *testing.T
 
 	state.Queue.Set([]QueuedMessage{{ID: "q-edit", Text: "orig", DeliveryMode: DeliveryQueue}})
 	tt.Frame()
+	if err := tt.Click("Edit queued q-edit"); err == nil {
+		t.Fatal("expected unhovered queued-row Edit button to ignore stray clicks")
+	}
+	if editRect, ok := tt.Find("Edit queued q-edit"); ok {
+		tt.MoveTo(ui.Point{X: editRect.X + editRect.W/2, Y: editRect.Y + editRect.H/2})
+		tt.Frame()
+	}
 	if err := tt.Click("Edit queued q-edit"); err != nil {
-		t.Fatalf("click Edit queued q-edit: %v", err)
+		t.Fatalf("click Edit queued q-edit after hover: %v", err)
 	}
 	tt.Frame()
 	state.Queue.Set(nil)
@@ -920,6 +927,108 @@ func TestChatSizingContracts(t *testing.T) {
 	if scaledTok.UIFont.Size <= baseTok.UIFont.Size || scaledTok.TerminalFont.Size <= baseTok.TerminalFont.Size {
 		t.Fatalf("expected scaledChatTokens(120) to scale fonts, base=(%.1f,%.1f) scaled=(%.1f,%.1f)",
 			baseTok.UIFont.Size, baseTok.TerminalFont.Size, scaledTok.UIFont.Size, scaledTok.TerminalFont.Size)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
+	state := NewSessionState("s-m2", "M2")
+	state.Models.Set([]ModelChoice{
+		{
+			AgentID:       "codex",
+			ModelID:       "gpt-5",
+			ModelLabel:    "GPT-5",
+			Efforts:       []string{"low", "medium", "high"},
+			DefaultEffort: "low",
+			SupportsFast:  true,
+		},
+	})
+	state.AgentID.Set("codex")
+	state.ModelID.Set("gpt-5")
+	state.ModelLabel.Set("GPT-5")
+	state.Effort.Set("low")
+
+	r1 := NewMessageRow("reason-1", "t1", RoleReasoning, "Step 1", true)
+	r2 := NewMessageRow("reason-2", "t2", RoleReasoning, "Auto step", true)
+	state.AppendRow(r1)
+	state.AppendRow(r2)
+
+	tok := testChatTokens()
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tok, State: state, Actions: &CallbackActions{}, OnClose: func() {}})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+
+	if !tt.HasText("Step 1") {
+		t.Fatal("expected streaming reasoning row to start expanded")
+	}
+	if err := tt.Click("Thinking"); err != nil {
+		t.Fatalf("collapse streaming reasoning row: %v", err)
+	}
+	tt.Frame()
+	r1.Text.Set("Step 1\nStep 2 streamed token")
+	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
+	if tt.HasText("Step 2 streamed token") {
+		t.Fatal("user-collapsed reasoning row reopened on new streamed token")
+	}
+
+	r2.Streaming.Set(false)
+	r2.Done.Set(true)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected reasoning row auto-collapse at stream end to animate")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected reasoning row auto-collapse to settle")
+	}
+
+	state.Busy.Set(true)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected Send->Stop icon swap to animate")
+	}
+	tt.Advance(220 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Send->Stop icon swap to settle")
+	}
+	state.Busy.Set(false)
+	tt.Advance(220 * time.Millisecond)
+
+	state.ModelPickerOpen.Set(true)
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	sr, ok := tt.Find("Reasoning effort")
+	if !ok {
+		t.Fatal("expected Reasoning effort slider inside model picker")
+	}
+	cy := sr.Y + sr.H/2
+	tt.PressButton(ui.Point{X: sr.X + 8, Y: cy}, 0, 1)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: sr.X + sr.W*0.5, Y: cy})
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "medium" {
+		t.Fatalf("after mid drag step effort = %q, want medium", got)
+	}
+	tt.MoveTo(ui.Point{X: sr.X + sr.W - 8, Y: cy})
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "high" {
+		t.Fatalf("after continuous drag to end effort = %q, want high", got)
+	}
+	tt.ReleaseButton(ui.Point{X: sr.X + sr.W - 8, Y: cy}, 0)
+	tt.Frame()
+
+	state.Effort.Set("low")
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected effort slider thumb to animate on non-drag effort change")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected effort slider thumb animation to settle")
 	}
 	assertReactiveClean(t, tt)
 }

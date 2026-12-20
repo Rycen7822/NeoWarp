@@ -163,10 +163,11 @@ func (ot openuiTokens) sansAttrs(size float32, weight s.Weight, color s.Color, e
 }
 
 type RenderProps struct {
-	Tokens   kit.Tokens
-	Doc      *Document
-	Runtime  *Runtime
-	OnAction func(ActionEvent)
+	Tokens         kit.Tokens
+	Doc            *Document
+	Runtime        *Runtime
+	OnAction       func(ActionEvent)
+	OnBeforeToggle func()
 }
 
 type reactiveDeps struct {
@@ -181,16 +182,17 @@ func (d reactiveDeps) empty() bool {
 const maxRenderNodes = 2000
 
 type renderCtx struct {
-	t             kit.Tokens
-	ot            openuiTokens
-	mdOpts        *markdown.Options
-	rt            *Runtime
-	doc           *Document
-	onAction      func(ActionEvent)
-	depsCache     map[Expr]reactiveDeps
-	renderedNodes int
-	limitReached  bool
-	active        bool
+	t              kit.Tokens
+	ot             openuiTokens
+	mdOpts         *markdown.Options
+	rt             *Runtime
+	doc            *Document
+	onAction       func(ActionEvent)
+	onBeforeToggle func()
+	depsCache      map[Expr]reactiveDeps
+	renderedNodes  int
+	limitReached   bool
+	active         bool
 }
 
 func (rc *renderCtx) markdownOptions() *markdown.Options {
@@ -295,12 +297,13 @@ func RenderDocument(props RenderProps) ui.Element {
 				return
 			}
 			rc := &renderCtx{
-				t:        t,
-				ot:       ot,
-				mdOpts:   cachedMDOpts,
-				rt:       rt,
-				doc:      doc,
-				onAction: props.OnAction,
+				t:              t,
+				ot:             ot,
+				mdOpts:         cachedMDOpts,
+				rt:             rt,
+				doc:            doc,
+				onAction:       props.OnAction,
+				onBeforeToggle: props.OnBeforeToggle,
 			}
 			rc.renderRoot()
 			if rc.mdOpts != nil {
@@ -896,6 +899,9 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		s.Hover(s.Background(ot.hoverBG), s.TextColor(ot.strongInk)),
 		ot.focusRingAttr(),
 	).OnClick(func() {
+		if rc.onBeforeToggle != nil {
+			rc.onBeforeToggle()
+		}
 		next := !openSig.Peek()
 		openSig.Set(next)
 		writeOpen(next)
