@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/review"
 	settingsui "github.com/Rycen7822/NeoWarp/internal/desktop/settings"
@@ -26,6 +27,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
 	wscontract "github.com/Rycen7822/NeoWarp/internal/workspace"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -398,16 +400,10 @@ func TestShellFindBarTerminalSearchLifecycle(t *testing.T) {
 		t.Fatalf("after CloseFind, SearchStatus = %+v, want zero value", endSt)
 	}
 
-	if err := tt.Click("New Tab Menu"); err != nil {
-		t.Fatalf("click New Tab Menu: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click(sh.tr.T(i18n.KeyFindTitle)); err != nil {
-		t.Fatalf("click Find menu item: %v", err)
-	}
+	sh.OpenFind()
 	tt.Frame()
 	if !sh.FindOpen() {
-		t.Fatal("FindBar did not open via New Tab Menu")
+		t.Fatal("FindBar did not reopen via OpenFind")
 	}
 	if err := tt.Click(sh.tr.T(i18n.KeyFindClose)); err != nil {
 		t.Fatalf("click Close button: %v", err)
@@ -1625,5 +1621,410 @@ func TestClosingSoleTerminalTabWhenChatTabOpen(t *testing.T) {
 		t.Fatalf("after closing active chat2 with 0 terminal tabs, active = %q, want %q",
 			sh.ActiveChatTabID(), chatID)
 	}
+	assertReactiveClean(t, tt)
+}
+
+func TestResolveInheritedEnvCondaUVNpmAndDedupe(t *testing.T) {
+	projDir := t.TempDir()
+	condaDir := filepath.Join(projDir, ".conda")
+	venvDir := filepath.Join(projDir, ".venv")
+	nmBin := filepath.Join(projDir, "node_modules", ".bin")
+	nvmBin := filepath.Join(t.TempDir(), "nvm-node-bin")
+	pnpmHome := filepath.Join(t.TempDir(), "pnpm-home")
+	voltaHome := filepath.Join(t.TempDir(), "volta")
+	voltaBin := filepath.Join(voltaHome, "bin")
+	baseBin := filepath.Join(t.TempDir(), "sysbin")
+
+	for _, d := range []string{condaDir, venvDir, nmBin, nvmBin, pnpmHome, voltaBin, baseBin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "uv.lock"), []byte("version = 1\n"), 0o644); err != nil {
+		t.Fatalf("write uv.lock: %v", err)
+	}
+
+	dupNM := nmBin
+	if runtime.GOOS == "windows" {
+		dupNM = strings.ToUpper(nmBin)
+	}
+	basePath := strings.Join([]string{baseBin, dupNM, baseBin}, string(os.PathListSeparator))
+	baseEnv := map[string]string{
+		"PATH":              basePath,
+		"NODE_ENV":          "development",
+		"NPM_CONFIG_PREFIX": filepath.Join(projDir, ".npm-global"),
+		"GOROOT":            filepath.Join(projDir, "go"),
+	}
+	liveEnv := map[string]string{
+		"CONDA_PREFIX":      condaDir,
+		"CONDA_DEFAULT_ENV": "ml",
+		"NVM_BIN":           nvmBin,
+		"PNPM_HOME":         pnpmHome,
+		"VOLTA_HOME":        voltaHome,
+		"RUSTUP_TOOLCHAIN":  "stable",
+	}
+
+	got, badges := ResolveInheritedEnv(projDir, termcontract.HostLocal, liveEnv, baseEnv)
+	if got["CONDA_PREFIX"] != condaDir || got["CONDA_DEFAULT_ENV"] != "ml" || got["CONDA_SHLVL"] != "1" {
+		t.Fatalf("unexpected conda env: %+v", got)
+	}
+	if got["VIRTUAL_ENV"] != venvDir || got["UV_PROJECT_ENVIRONMENT"] != venvDir {
+		t.Fatalf("unexpected uv/.venv env: VIRTUAL_ENV=%q UV_PROJECT_ENVIRONMENT=%q",
+			got["VIRTUAL_ENV"], got["UV_PROJECT_ENVIRONMENT"])
+	}
+	if got["NODE_ENV"] != "development" || got["RUSTUP_TOOLCHAIN"] != "stable" ||
+		got["GOROOT"] != baseEnv["GOROOT"] || got["NPM_CONFIG_PREFIX"] != baseEnv["NPM_CONFIG_PREFIX"] {
+		t.Fatalf("expected preserved toolchain vars, got %+v", got)
+	}
+
+	parts := strings.Split(got["PATH"], string(os.PathListSeparator))
+	var wantPrefix []string
+	if runtime.GOOS == "windows" {
+		wantPrefix = []string{
+			condaDir,
+			filepath.Join(condaDir, "Scripts"),
+			filepath.Join(condaDir, "Library", "bin"),
+			filepath.Join(venvDir, "Scripts"),
+			nmBin,
+			nvmBin,
+			pnpmHome,
+			voltaBin,
+			baseBin,
+		}
+	} else {
+		wantPrefix = []string{
+			filepath.Join(condaDir, "bin"),
+			filepath.Join(venvDir, "bin"),
+			nmBin,
+			nvmBin,
+			pnpmHome,
+			voltaBin,
+			baseBin,
+		}
+	}
+	if len(parts) != len(wantPrefix) {
+		t.Fatalf("deduped PATH len = %d (%v), want %d (%v)", len(parts), parts, len(wantPrefix), wantPrefix)
+	}
+	for i, want := range wantPrefix {
+		if filepath.Clean(parts[i]) != filepath.Clean(want) {
+			t.Fatalf("PATH[%d] = %q, want %q (all=%v)", i, parts[i], want, parts)
+		}
+	}
+	for _, wantBadge := range []string{"conda:ml", "uv/.venv", "npm", "nvm", "pnpm", "volta"} {
+		found := false
+		for _, b := range badges {
+			if b == wantBadge {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing badge %q in %v", wantBadge, badges)
+		}
+	}
+
+	wslOut, wslBadges := ResolveInheritedEnv("/home/dev/app", termcontract.HostWSL, map[string]string{
+		"CONDA_DEFAULT_ENV": "py312",
+		"VIRTUAL_ENV":       "/home/dev/app/.venv",
+		"PNPM_HOME":         "/home/dev/.pnpm",
+		"IGNORED_SECRET":    "nope",
+	}, nil)
+	if wslOut["CONDA_DEFAULT_ENV"] != "py312" || wslOut["VIRTUAL_ENV"] != "/home/dev/app/.venv" {
+		t.Fatalf("unexpected WSL inherited env: %+v", wslOut)
+	}
+	if _, leaked := wslOut["IGNORED_SECRET"]; leaked {
+		t.Fatal("non-allowlisted var leaked into WSL inherited env")
+	}
+	if !strings.Contains(wslOut["WSLENV"], "CONDA_DEFAULT_ENV/u") || !strings.Contains(wslOut["WSLENV"], "VIRTUAL_ENV/u") {
+		t.Fatalf("expected WSLENV forwarding entries, got %q", wslOut["WSLENV"])
+	}
+	if len(wslBadges) < 3 {
+		t.Fatalf("expected WSL badges (conda/venv/pnpm), got %v", wslBadges)
+	}
+
+	st := config.DefaultSettings()
+	st.CustomShellPath = "/custom/mysh"
+	profiles := DetectLocalShellProfiles(st)
+	if len(profiles) == 0 || profiles[len(profiles)-1].ID != "custom" {
+		t.Fatalf("expected custom shell profile at end, got %+v", profiles)
+	}
+	st.WorkingDirMode = config.WorkingDirCustom
+	st.CustomWorkingDir = projDir
+	if gotHome := standaloneHomeDir(st); gotHome != projDir {
+		t.Fatalf("standaloneHomeDir(custom) = %q, want %q", gotHome, projDir)
+	}
+}
+
+func TestBlankTabOpenReplaceInPlaceAndStandaloneVsGroup(t *testing.T) {
+	loadGhosttyForTest(t)
+	projDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projDir, ".venv"), 0o755); err != nil {
+		t.Fatalf("mkdir .venv: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "uv.lock"), []byte("version = 1\n"), 0o644); err != nil {
+		t.Fatalf("write uv.lock: %v", err)
+	}
+	condaDir := filepath.Join(t.TempDir(), "ml-conda")
+	if err := os.MkdirAll(condaDir, 0o755); err != nil {
+		t.Fatalf("mkdir conda: %v", err)
+	}
+
+	var specMu sync.Mutex
+	var launchedSpecs []termcontract.SessionLaunchSpec
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		InitialMode: ModeTerminal,
+		ConnFactory: func(fctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			specMu.Lock()
+			launchedSpecs = append(launchedSpecs, spec)
+			specMu.Unlock()
+			return pipeConnFactory(fctx, spec)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	projA := rpcv1.Project{
+		ID:          "proj-a",
+		DisplayName: "Alpha",
+		Kind:        "git",
+		BadgeColor:  "#8b5cf6",
+	}
+	wsA := rpcv1.Workspace{
+		ID:        "ws-a",
+		ProjectID: projA.ID,
+		EnvID:     "local",
+		Path:      projDir,
+		Branch:    "main",
+		IsMain:    true,
+	}
+	envLocal := rpcv1.Environment{ID: "local", Kind: "local", Label: "Local"}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{envLocal},
+		Projects:     []rpcv1.Project{projA},
+		Workspaces:   []rpcv1.Workspace{wsA},
+	})
+
+	tt := ui.NewTester(sh.View, 1360, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	termA, err := sh.OpenTerminalTabForWorkspace(projA, wsA, envLocal, "")
+	if err != nil || termA == "" {
+		t.Fatalf("OpenTerminalTabForWorkspace: id=%q err=%v", termA, err)
+	}
+	paneA := sh.Workspace().ActivePaneID()
+	sh.Workspace().HandleEnv(paneA, map[string]string{
+		"CONDA_PREFIX":      condaDir,
+		"CONDA_DEFAULT_ENV": "ml",
+	})
+	tt.Frame()
+
+	specMu.Lock()
+	specsBeforeBlank := len(launchedSpecs)
+	specMu.Unlock()
+
+	if err := tt.Click(sh.tr.T(i18n.KeyTabsNew)); err != nil {
+		t.Fatalf("click '+' new tab button: %v", err)
+	}
+	tt.Frame()
+
+	blankID := sh.ActiveBlankTabID()
+	if blankID == "" {
+		t.Fatal("clicking '+' must open and activate a blank tab")
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("opening blank tab violated BasicModeClean: %+v", d)
+	}
+	specMu.Lock()
+	specsAfterBlank := len(launchedSpecs)
+	specMu.Unlock()
+	if specsAfterBlank != specsBeforeBlank {
+		t.Fatalf("opening blank tab spawned PTY: before=%d after=%d", specsBeforeBlank, specsAfterBlank)
+	}
+	if sh.NewTabScope() != newTabScopeGroup {
+		t.Fatalf("NewTabScope = %q, want %q", sh.NewTabScope(), newTabScopeGroup)
+	}
+	if activeTerm := sh.Workspace().ActiveTerminal(); activeTerm != nil && activeTerm.Diagnostics().ViewAttached {
+		t.Fatal("expected active terminal view detached while blank tab is active")
+	}
+	if !tt.HasText("conda:ml") || !tt.HasText("uv/.venv") {
+		t.Fatalf("expected inherited toolchain badges on blank tab, texts=%v", tt.Texts())
+	}
+
+	tabsWithBlank := sh.titleBarTabs()
+	blankSlot := -1
+	for i, tb := range tabsWithBlank {
+		if tb.ID == blankID {
+			blankSlot = i
+			break
+		}
+	}
+	if blankSlot != len(tabsWithBlank)-1 {
+		t.Fatalf("expected blank tab at right edge, slot=%d tabs=%+v", blankSlot, tabsWithBlank)
+	}
+
+	prof := LocalShellProfile{ID: "test-sh", Label: "Test Shell", Kind: termcontract.ShellBash, Command: []string{"bash"}}
+	groupTabID, err := sh.LaunchProfileTab(prof, newTabScopeGroup, blankID)
+	if err != nil || groupTabID == "" {
+		t.Fatalf("LaunchProfileTab(group): id=%q err=%v", groupTabID, err)
+	}
+	tt.Frame()
+	if sh.ActiveBlankTabID() != "" || len(sh.BlankTabIDs()) != 0 {
+		t.Fatalf("expected blank tab replaced in-place, active=%q blanks=%v", sh.ActiveBlankTabID(), sh.BlankTabIDs())
+	}
+	tabsAfterGroup := sh.titleBarTabs()
+	if len(tabsAfterGroup) != len(tabsWithBlank) || tabsAfterGroup[blankSlot].ID != groupTabID ||
+		tabsAfterGroup[blankSlot].GroupID != projA.ID {
+		t.Fatalf("expected group tab at slot %d bound to %q, got %+v", blankSlot, projA.ID, tabsAfterGroup)
+	}
+
+	specMu.Lock()
+	groupSpec := launchedSpecs[len(launchedSpecs)-1]
+	specMu.Unlock()
+	if groupSpec.CWD != projDir {
+		t.Fatalf("group launch CWD = %q, want %q", groupSpec.CWD, projDir)
+	}
+	hasConda, hasVenv := false, false
+	for _, kv := range groupSpec.Env {
+		if kv == "CONDA_PREFIX="+condaDir {
+			hasConda = true
+		}
+		if kv == "VIRTUAL_ENV="+filepath.Join(projDir, ".venv") {
+			hasVenv = true
+		}
+	}
+	if !hasConda || !hasVenv {
+		t.Fatalf("expected inherited conda + venv env in group spec, got %v", groupSpec.Env)
+	}
+
+	blank2 := sh.OpenBlankTab()
+	sh.SetNewTabScope(newTabScopeStandalone)
+	tt.Frame()
+	tabsWithBlank2 := sh.titleBarTabs()
+	blank2Slot := len(tabsWithBlank2) - 1
+	standaloneID, err := sh.LaunchProfileTab(prof, newTabScopeStandalone, blank2)
+	if err != nil || standaloneID == "" {
+		t.Fatalf("LaunchProfileTab(standalone): id=%q err=%v", standaloneID, err)
+	}
+	tt.Frame()
+	tabsAfterStandalone := sh.titleBarTabs()
+	if tabsAfterStandalone[blank2Slot].ID != standaloneID || tabsAfterStandalone[blank2Slot].GroupID != "" {
+		t.Fatalf("expected ungrouped standalone tab at slot %d, got %+v", blank2Slot, tabsAfterStandalone)
+	}
+	specMu.Lock()
+	standaloneSpec := launchedSpecs[len(launchedSpecs)-1]
+	specMu.Unlock()
+	wantHome := standaloneHomeDir(sh.Settings())
+	if standaloneSpec.CWD != wantHome {
+		t.Fatalf("standalone CWD = %q, want %q", standaloneSpec.CWD, wantHome)
+	}
+	for _, kv := range standaloneSpec.Env {
+		if strings.HasPrefix(kv, "CONDA_PREFIX=") || strings.HasPrefix(kv, "VIRTUAL_ENV=") {
+			t.Fatalf("standalone tab must not inherit project/live env, got %v", standaloneSpec.Env)
+		}
+	}
+
+	if err := tt.Click("New Tab Menu"); err != nil {
+		t.Fatalf("click New Tab Menu: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("LOCAL SHELLS") || !tt.HasText("AI & TABS") || !tt.HasText("SPLIT") {
+		t.Fatalf("expected refactored v-menu sections, texts=%v", tt.Texts())
+	}
+	for _, removed := range []string{
+		sh.tr.T(i18n.KeyFilesTitle),
+		sh.tr.T(i18n.KeyGitReviewTitle),
+		sh.tr.T(i18n.KeyFindTitle),
+		sh.tr.T(i18n.KeyPaletteTitle),
+	} {
+		if _, found := tt.Find(removed); found {
+			t.Fatalf("v-menu must not contain removed item %q", removed)
+		}
+	}
+	if err := tt.Click("Dismiss menu"); err != nil {
+		t.Fatalf("click Dismiss menu: %v", err)
+	}
+	tt.Frame()
+	assertReactiveClean(t, tt)
+}
+
+func TestMoveTabJoinLeaveAndReorderGroups(t *testing.T) {
+	loadGhosttyForTest(t)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		InitialMode: ModeTerminal,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	projA := rpcv1.Project{ID: "proj-a", DisplayName: "Alpha", Kind: "git", BadgeColor: "#8b5cf6"}
+	projB := rpcv1.Project{ID: "proj-b", DisplayName: "Beta", Kind: "folder", BadgeColor: "#22c55e"}
+	wsA := rpcv1.Workspace{ID: "ws-a", ProjectID: projA.ID, EnvID: "local", Path: t.TempDir(), IsMain: true}
+	wsB := rpcv1.Workspace{ID: "ws-b", ProjectID: projB.ID, EnvID: "local", Path: t.TempDir(), IsMain: true}
+	envLocal := rpcv1.Environment{ID: "local", Kind: "local", Label: "Local"}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{envLocal},
+		Projects:     []rpcv1.Project{projA, projB},
+		Workspaces:   []rpcv1.Workspace{wsA, wsB},
+	})
+
+	tt := ui.NewTester(sh.View, 1360, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	t0 := sh.Workspace().Tabs()[0].ID
+	a1, err := sh.OpenTerminalTabForWorkspace(projA, wsA, envLocal, "")
+	if err != nil {
+		t.Fatalf("OpenTerminalTabForWorkspace(A): %v", err)
+	}
+	b1, err := sh.OpenTerminalTabForWorkspace(projB, wsB, envLocal, "")
+	if err != nil {
+		t.Fatalf("OpenTerminalTabForWorkspace(B): %v", err)
+	}
+	u2 := sh.OpenBlankTab()
+	tt.Frame()
+
+	assertTabIDs := func(want []string, label string) []kit.TabItem {
+		t.Helper()
+		gotTabs := sh.titleBarTabs()
+		if len(gotTabs) != len(want) {
+			t.Fatalf("%s: tab count = %d (%+v), want %d (%v)", label, len(gotTabs), gotTabs, len(want), want)
+		}
+		for i, id := range want {
+			if gotTabs[i].ID != id {
+				t.Fatalf("%s: tab[%d] = %q, want %q (all=%+v)", label, i, gotTabs[i].ID, id, gotTabs)
+			}
+		}
+		return gotTabs
+	}
+
+	assertTabIDs([]string{t0, a1, b1, u2}, "initial order without teleporting ungrouped tab to left")
+
+	sh.MoveTab(u2, 1, projA.ID)
+	tt.Frame()
+	joined := assertTabIDs([]string{t0, u2, a1, b1}, "after dragging ungrouped tab into proj-a")
+	if joined[1].GroupID != projA.ID || joined[1].GroupColor != projA.BadgeColor ||
+		joined[2].GroupID != projA.ID {
+		t.Fatalf("expected u2 and a1 contiguously in proj-a with color, got %+v", joined)
+	}
+
+	sh.MoveTab(a1, 3, "")
+	tt.Frame()
+	left := assertTabIDs([]string{t0, u2, b1, a1}, "after dragging a1 out of proj-a")
+	if left[3].GroupID != "" || left[3].GroupColor != "" {
+		t.Fatalf("expected a1 ungrouped after leaving proj-a, got %+v", left[3])
+	}
+	if left[1].GroupID != projA.ID || left[2].GroupID != projB.ID {
+		t.Fatalf("expected remaining groups intact, got %+v", left)
+	}
+
 	assertReactiveClean(t, tt)
 }

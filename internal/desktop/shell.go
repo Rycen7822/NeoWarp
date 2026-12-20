@@ -175,12 +175,18 @@ type Shell struct {
 	activeCWD        *ui.Signal[string]
 	chatTabs         *ui.Signal[[]chatTabEntry]
 	activeChatTab    *ui.Signal[string]
+	blankTabs        *ui.Signal[[]blankTabEntry]
+	activeBlankTab   *ui.Signal[string]
+	newTabScope      *ui.Signal[string]
 	splitChatID      string
 	tabWorkspace     map[string]tabWorkspaceBinding
 	chatBindings     map[string]tabWorkspaceBinding
+	tabOrder         []string
+	lastGroupCtx     newTabGroupContext
 	botsEnabledSig   *ui.Signal[bool]
 	botsRev          *ui.Signal[uint64]
 	chatSeq          atomic.Uint64
+	blankSeq         atomic.Uint64
 	paneCovers       map[string]*chatui.SessionState
 	termBackMu       sync.Mutex
 	termBack         map[string]*paneTermBackController
@@ -299,6 +305,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		activeCWD:        ui.NewSignal(initialDir),
 		chatTabs:         ui.NewSignalFunc[[]chatTabEntry](nil, nil),
 		activeChatTab:    ui.NewSignal(""),
+		blankTabs:        ui.NewSignalFunc[[]blankTabEntry](nil, nil),
+		activeBlankTab:   ui.NewSignal(""),
+		newTabScope:      ui.NewSignal(newTabScopeStandalone),
 		botsEnabledSig:   ui.NewSignal(settings.BotsEnabled),
 		botsRev:          ui.NewSignal[uint64](0),
 	}
@@ -425,6 +434,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			_ = sh.workspace.Close()
 			return nil, fmt.Errorf("open initial terminal tab: %w", err)
 		}
+	}
+	for _, tab := range sh.workspace.Tabs() {
+		sh.tabOrder = append(sh.tabOrder, tab.ID)
 	}
 	sh.bumpTabs()
 	sh.syncActiveTabMetadata()
@@ -998,10 +1010,14 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
 	tab, err := sh.workspace.OpenTab(ctx, sh.defaultLaunchSpec())
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
+	sh.insertTabInOrder(tab.ID, "")
 	sh.syncActiveTabMetadata()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil
@@ -1014,6 +1030,9 @@ func (sh *Shell) SelectTab(tabID string) error {
 	}
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
+	}
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
 	}
 	if err := sh.workspace.SelectTab(tabID); err != nil {
 		return err
@@ -1035,15 +1054,14 @@ func (sh *Shell) CloseTab(tabID string) error {
 		return err
 	}
 	sh.deleteTerminalTabBinding(tabID)
+	sh.removeTabFromOrder(tabID)
 	sh.syncActiveTabMetadata()
 	if len(sh.workspace.Tabs()) == 0 {
-		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" {
-			if sh.chatTabs != nil {
-				if entries := sh.chatTabs.Peek(); len(entries) > 0 {
-					sh.ActivateChatTab(entries[0].ID)
-				} else if sh.SettingsOpen() {
-					sh.settingsState.Active.Set(true)
-				}
+		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+			if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
+				sh.ActivateChatTab(sh.chatTabs.Peek()[0].ID)
+			} else if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
+				sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
 			} else if sh.SettingsOpen() {
 				sh.settingsState.Active.Set(true)
 			}
@@ -1052,7 +1070,7 @@ func (sh *Shell) CloseTab(tabID string) error {
 		return nil
 	}
 	sh.bumpTabs()
-	if !sh.SettingsActive() && sh.ActiveChatTabID() == "" {
+	if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		sh.postUI(sh.focusActiveTerminal)
 	}
 	return nil
@@ -1065,10 +1083,14 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
 	tab, err := sh.workspace.UndoCloseTab(ctx)
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
+	sh.insertTabInOrder(tab.ID, "")
 	sh.syncActiveTabMetadata()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil
@@ -1081,8 +1103,14 @@ func (sh *Shell) SplitActivePane(
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
-	if sh.activeChatTab != nil && sh.activeChatTab.Peek() != "" {
-		sh.activeChatTab.Set("")
+	if (sh.activeChatTab != nil && sh.activeChatTab.Peek() != "") ||
+		(sh.activeBlankTab != nil && sh.activeBlankTab.Peek() != "") {
+		if sh.activeChatTab != nil {
+			sh.activeChatTab.Set("")
+		}
+		if sh.activeBlankTab != nil {
+			sh.activeBlankTab.Set("")
+		}
 		sh.reattachActiveTerminalTab()
 	}
 	tab, ok := sh.workspace.Manager().Tab(sh.workspace.ActiveTabID())
@@ -1159,7 +1187,7 @@ func (sh *Shell) bumpChrome() {
 }
 
 func (sh *Shell) hasTerminalVisible() bool {
-	if sh.ActiveChatTabID() != "" || sh.ActivePaneHasChatCover() {
+	if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" || sh.ActivePaneHasChatCover() {
 		return false
 	}
 	m := sh.mode.Peek()
@@ -1248,6 +1276,9 @@ func (sh *Shell) totalOpenTabs() int {
 	if sh.chatTabs != nil {
 		total += len(sh.chatTabs.Peek())
 	}
+	if sh.blankTabs != nil {
+		total += len(sh.blankTabs.Peek())
+	}
 	if sh.settingsState != nil && sh.settingsState.IsOpen() {
 		total++
 	}
@@ -1260,6 +1291,10 @@ func (sh *Shell) closeActiveTabOrSettings() {
 	}
 	if sh.SettingsActive() {
 		sh.CloseSettings()
+		return
+	}
+	if blankID := sh.ActiveBlankTabID(); blankID != "" {
+		sh.CloseBlankTab(blankID)
 		return
 	}
 	if chatID := sh.ActiveChatTabID(); chatID != "" {
@@ -1635,8 +1670,17 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 			ui.Dynamic(func() {
 				mode := sh.mode.Get()
 				activeChat := sh.activeChatTab.Get()
+				activeBlank := sh.activeBlankTab.Get()
 				insp := sh.inspector.Get()
 				ui.Untrack(func() struct{} {
+					if activeBlank != "" {
+						if mode == ModeSplit && insp != PaneChat {
+							sh.renderMainSplit(tokens, func() { sh.renderBlankTabPane(tokens, activeBlank) })
+							return struct{}{}
+						}
+						sh.renderBlankTabPane(tokens, activeBlank)
+						return struct{}{}
+					}
 					if activeChat != "" {
 						if mode == ModeSplit && insp != PaneChat {
 							sh.renderMainSplit(tokens, func() { sh.renderChatTabPane(tokens, activeChat) })
@@ -1696,6 +1740,9 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			if sh.settingsState.IsVisible() {
 				return settingsui.TabID
 			}
+			if blankID := sh.activeBlankTab.Get(); blankID != "" {
+				return blankID
+			}
 			if chatID := sh.activeChatTab.Get(); chatID != "" {
 				return chatID
 			}
@@ -1726,6 +1773,10 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			if tab.ID == settingsui.TabID {
 				return
 			}
+			if strings.HasPrefix(tab.ID, blankTabPrefix) {
+				icons.Render(icons.Plus, tabIcon)
+				return
+			}
 			if strings.HasPrefix(tab.ID, chatTabPrefix) {
 				icons.Render(icons.Agent, tabIcon)
 				return
@@ -1738,7 +1789,11 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		AfterNewTab: func() {
 			r := tokens.Ruler
 			menuBtn := ui.ButtonBase().Label("New Tab Menu").OnClick(func() {
-				sh.newMenuOpen.Set(!sh.newMenuOpen.Peek())
+				next := !sh.newMenuOpen.Peek()
+				if next {
+					sh.syncNewTabScopeDefault()
+				}
+				sh.newMenuOpen.Set(next)
 			}).Style(s.Dynamic(func() s.Attr {
 				return titleBarActionStyle(
 					tokens,
@@ -1765,17 +1820,26 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				sh.bumpTabs()
 				return
 			}
+			if strings.HasPrefix(id, blankTabPrefix) {
+				sh.ActivateBlankTab(id)
+				return
+			}
 			if strings.HasPrefix(id, chatTabPrefix) {
 				sh.ActivateChatTab(id)
 				return
 			}
 			sh.settingsState.Active.Set(false)
 			sh.activeChatTab.Set("")
+			sh.activeBlankTab.Set("")
 			_ = sh.SelectTab(id)
 		},
 		OnClose: func(id string) {
 			if id == settingsui.TabID {
 				sh.CloseSettings()
+				return
+			}
+			if strings.HasPrefix(id, blankTabPrefix) {
+				sh.CloseBlankTab(id)
 				return
 			}
 			if strings.HasPrefix(id, chatTabPrefix) {
@@ -1786,10 +1850,9 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		OnNewTab: func() {
 			sh.newMenuOpen.Set(false)
-			sh.settingsState.Active.Set(false)
-			sh.activeChatTab.Set("")
-			_, _ = sh.NewTab(context.Background())
+			sh.OpenBlankTab()
 		},
+		OnMoveTab: sh.MoveTab,
 		Trailing: func() {
 			if sh.wb != nil {
 				sh.renderTitleGitReviewButton(tokens)
@@ -1889,92 +1952,6 @@ func (sh *Shell) renderNewTabMenuPopover(_ kit.Tokens) {
 	})
 }
 
-func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
-	p := tokens.Palette
-	r := tokens.Ruler
-	sep := float32(r.PanelSeparatorWidth)
-
-	panel.Role(ui.RoleMenu).Label("New tab menu").Style(
-		s.Width(296),
-		s.ZIndex(50),
-		s.Padding(6),
-		s.Gap(2),
-		s.Radius(kit.RadiusLG),
-		s.Background(kit.ElevatedSurface(p)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.PopoverBorder(p)),
-		kit.PopoverShadow(p),
-	)
-	panel.OnKey(func(ev ui.KeyEvent) bool {
-		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			sh.newMenuOpen.Set(false)
-			return true
-		}
-		return false
-	})
-
-	sh.renderMenuItem(tokens, icons.Plus, sh.tr.T(i18n.KeyTabsNew), sh.shortcutFor(config.ActionNewTab), func() {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.NewTab(context.Background())
-	})
-	sh.renderMenuItem(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
-		sh.OpenChatTab("")
-	})
-	sh.renderMenuItem(tokens, icons.Split, sh.tr.T(i18n.KeyChatSplitRight), "", func() {
-		sh.OpenSplitChat("")
-	})
-	sh.renderMenuItem(tokens, icons.Terminal, sh.st("Terminal Chat Cover", "终端对话浮层"), "Ctrl+Shift+J", func() {
-		sh.ToggleTerminalChatCover()
-	})
-	sh.renderMenuItem(tokens, icons.Split, sh.tr.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
-	})
-	sh.renderMenuItem(tokens, icons.SplitVertical, sh.tr.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
-	})
-	renderMenuSeparator(tokens)
-	sh.renderMenuItem(tokens, icons.Folder, sh.tr.T(i18n.KeyFilesTitle), "Ctrl+B", func() {
-		sh.settingsState.Active.Set(false)
-		sh.ToggleLeftPane(LeftFiles)
-	})
-	sh.renderMenuItem(tokens, icons.Project, sh.tr.T(i18n.KeyProjectsTitle), "", func() {
-		sh.settingsState.Active.Set(false)
-		sh.ToggleLeftPane(LeftProjects)
-	})
-	sh.renderMenuItem(tokens, icons.GitDiff, sh.tr.T(i18n.KeyGitReviewTitle), "", func() {
-		sh.settingsState.Active.Set(false)
-		sh.ToggleGitReview()
-	})
-	sh.renderMenuItem(tokens, icons.Search, sh.tr.T(i18n.KeyFindTitle), sh.shortcutFor(config.ActionFindBar), func() {
-		sh.settingsState.Active.Set(false)
-		sh.OpenFind()
-	})
-	sh.renderMenuItem(tokens, icons.Terminal, sh.tr.T(i18n.KeyPaletteTitle), "Ctrl+Shift+P", func() {
-		sh.OpenCommandPalette()
-	})
-	if sh.wb != nil && sh.wb.ade != nil {
-		renderMenuSeparator(tokens)
-		sh.renderMenuItem(tokens, icons.CodeFile, sh.st("ADE: Declarative Views", "ADE: 声明式视图"), "", func() {
-			sh.settingsState.Active.Set(false)
-			sh.OpenDeclarativePane()
-		})
-		sh.renderMenuItem(tokens, icons.Check, sh.st("ADE: Approvals Panel", "ADE: 审批面板"), "", func() {
-			sh.settingsState.Active.Set(false)
-			sh.OpenApprovalsPane()
-		})
-		sh.renderMenuItem(tokens, icons.Play, sh.st("ADE: Vibe Research", "ADE: 科研实验台"), "", func() {
-			sh.settingsState.Active.Set(false)
-			sh.OpenResearchWorkbench()
-		})
-	}
-	renderMenuSeparator(tokens)
-	sh.renderMenuItem(tokens, icons.Settings, sh.tr.T(i18n.KeySettingsTitle), sh.shortcutFor(config.ActionSettings), func() {
-		sh.OpenSettings()
-	})
-}
-
 func (sh *Shell) renderMenuItem(tokens kit.Tokens, iconName, label, shortcut string, onClick func()) {
 	p := tokens.Palette
 	r := tokens.Ruler
@@ -2039,6 +2016,10 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	_ = sh.tabsRev.Get()
 	settingsOpen := sh.settingsState.Open.Get()
 	chatEntries := sh.chatTabs.Get()
+	var blankEntries []blankTabEntry
+	if sh.blankTabs != nil {
+		blankEntries = sh.blankTabs.Get()
+	}
 	projectByID := make(map[string]struct{ name, color string })
 	if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsState.Catalog != nil {
 		snap := sh.wb.projectsState.Catalog.Get()
@@ -2056,26 +2037,32 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		return projectID, "", ""
 	}
 
-	var items []kit.TabItem
 	termCount := 1
 	var raw []termcontract.TabState
 	if sh.workspace != nil {
 		raw = sh.workspace.Tabs()
 		termCount = len(raw)
 	}
-	totalTabs := termCount + len(chatEntries)
+	totalTabs := termCount + len(chatEntries) + len(blankEntries)
 	if settingsOpen {
 		totalTabs++
 	}
 	canClose := totalTabs > 1
+
+	byID := make(map[string]kit.TabItem, totalTabs)
+	present := make([]string, 0, totalTabs)
+	addItem := func(it kit.TabItem) {
+		byID[it.ID] = it
+		present = append(present, it.ID)
+	}
+
 	if sh.workspace == nil {
-		items = []kit.TabItem{{
+		addItem(kit.TabItem{
 			ID:       "legacy",
 			Title:    sh.fallbackTabTitle(0, sh.activeCWD.Peek()),
 			Closable: false,
-		}}
+		})
 	} else {
-		items = make([]kit.TabItem, 0, len(raw)+len(chatEntries)+1)
 		for i, tab := range raw {
 			title := strings.TrimSpace(tab.Title)
 			if isGenericShellTitle(title) {
@@ -2085,7 +2072,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			if b, ok := sh.terminalTabBinding(tab.ID); ok && b.ProjectID != "" {
 				gid, glabel, gcolor = groupForProject(b.ProjectID)
 			}
-			items = append(items, kit.TabItem{
+			addItem(kit.TabItem{
 				ID:         tab.ID,
 				Title:      title,
 				Closable:   canClose,
@@ -2097,7 +2084,7 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	}
 	for _, c := range chatEntries {
 		gid, glabel, gcolor := groupForProject(c.ProjectID)
-		items = append(items, kit.TabItem{
+		addItem(kit.TabItem{
 			ID:         c.ID,
 			Title:      c.Title,
 			Closable:   canClose,
@@ -2106,7 +2093,30 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			GroupColor: gcolor,
 		})
 	}
-	items = clusterTabsByProject(items)
+	for _, b := range blankEntries {
+		gid, glabel, gcolor := groupForProject(b.ProjectID)
+		addItem(kit.TabItem{
+			ID:         b.ID,
+			Title:      b.Title,
+			Closable:   canClose,
+			GroupID:    gid,
+			GroupLabel: glabel,
+			GroupColor: gcolor,
+		})
+	}
+
+	sh.mu.Lock()
+	orderedIDs := sh.syncTabOrderLocked(present, func(id string) string {
+		return byID[id].GroupID
+	})
+	sh.mu.Unlock()
+
+	items := make([]kit.TabItem, 0, len(orderedIDs)+1)
+	for _, id := range orderedIDs {
+		if it, ok := byID[id]; ok {
+			items = append(items, it)
+		}
+	}
 	if settingsOpen {
 		items = append(items, kit.TabItem{
 			ID:       settingsui.TabID,

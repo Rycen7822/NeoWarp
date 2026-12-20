@@ -139,6 +139,9 @@ func (sh *Shell) OpenTerminalTabForWorkspace(
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
 	tab, err := sh.workspace.OpenTab(context.Background(), spec)
 	if err != nil {
 		return "", err
@@ -150,6 +153,7 @@ func (sh *Shell) OpenTerminalTabForWorkspace(
 		WorkspaceDir: ws.Path,
 	}
 	sh.setTerminalTabBinding(tab.ID, binding)
+	sh.insertTabInOrder(tab.ID, proj.ID)
 	sh.syncActiveWorkspaceFromBinding(binding, "")
 	sh.bumpTabs()
 	if cleanCmd := strings.TrimSpace(cliCmd); cleanCmd != "" && tab.ActivePaneID != "" {
@@ -216,6 +220,7 @@ func (sh *Shell) openBoundChatTab(
 		WorkspaceDir: ws.Path,
 	})
 	sh.chatTabs.Set(next)
+	sh.insertTabInOrder(tabID, proj.ID)
 	sh.ActivateChatTab(tabID)
 	sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
 

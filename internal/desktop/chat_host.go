@@ -90,6 +90,7 @@ func (sh *Shell) OpenChatTab(title string) string {
 	cur := append([]chatTabEntry(nil), sh.chatTabs.Peek()...)
 	cur = append(cur, chatTabEntry{ID: tabID, SessionID: sessID, Title: cleanTitle})
 	sh.chatTabs.Set(cur)
+	sh.insertTabInOrder(tabID, "")
 	sh.ActivateChatTab(tabID)
 	return tabID
 }
@@ -105,6 +106,9 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 		return false
 	}
 	sh.settingsState.Active.Set(false)
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
 	sh.activeChatTab.Set(tabID)
 	if sh.workspace != nil {
 		sh.workspace.DetachActiveTab()
@@ -122,12 +126,15 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 }
 
 func (sh *Shell) leaveActiveChatTab() {
-	wasChat := sh.ActiveChatTabID() != ""
+	wasNonTerm := sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != ""
 	sh.settingsState.Active.Set(false)
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
-	if wasChat {
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
+	if wasNonTerm {
 		sh.reattachActiveTerminalTab()
 	}
 }
@@ -156,6 +163,7 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	next = append(next, entries[:idx]...)
 	next = append(next, entries[idx+1:]...)
 	sh.chatTabs.Set(next)
+	sh.removeTabFromOrder(tabID)
 
 	wasActive := sh.activeChatTab.Peek() == tabID
 	hasTermTabs := sh.workspace != nil && len(sh.workspace.Tabs()) > 0
@@ -171,6 +179,9 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 				pick = len(next) - 1
 			}
 			sh.ActivateChatTab(next[pick].ID)
+		} else if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
+			sh.activeChatTab.Set("")
+			sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
 		} else {
 			sh.activeChatTab.Set("")
 			if sh.SettingsOpen() {

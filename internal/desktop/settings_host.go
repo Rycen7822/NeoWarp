@@ -46,14 +46,18 @@ func (sh *Shell) CloseSettings() {
 	sh.settingsState.Open.Set(false)
 	sh.settingsState.Active.Set(false)
 	hasTermTabs := sh.workspace != nil && len(sh.workspace.Tabs()) > 0
-	if !hasTermTabs && sh.ActiveChatTabID() == "" && sh.chatTabs != nil {
-		if entries := sh.chatTabs.Peek(); len(entries) > 0 {
-			sh.ActivateChatTab(entries[0].ID)
+	if !hasTermTabs && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+		if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
+			sh.ActivateChatTab(sh.chatTabs.Peek()[0].ID)
+			return
+		}
+		if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
+			sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
 			return
 		}
 	}
 	sh.bumpTabs()
-	if hasTermTabs && sh.ActiveChatTabID() == "" {
+	if hasTermTabs && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		sh.postUI(sh.focusActiveTerminal)
 	}
 }

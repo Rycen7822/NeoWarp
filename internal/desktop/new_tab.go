@@ -1,0 +1,1349 @@
+package desktop
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/projects"
+	settingsui "github.com/Rycen7822/NeoWarp/internal/desktop/settings"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
+	coreprojects "github.com/Rycen7822/NeoWarp/internal/projects"
+	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	blankTabPrefix        = "blank:"
+	newTabScopeGroup      = "group"
+	newTabScopeStandalone = "standalone"
+)
+
+type blankTabEntry struct {
+	ID           string
+	Title        string
+	ProjectID    string
+	WorkspaceID  string
+	EnvID        string
+	WorkspaceDir string
+}
+
+type newTabGroupContext struct {
+	ProjectID    string
+	ProjectName  string
+	WorkspaceID  string
+	EnvID        string
+	WorkspaceDir string
+	Host         termcontract.HostTarget
+	WSLDistro    string
+	LiveEnv      map[string]string
+	FromTerminal bool
+	HasGroup     bool
+	HasLiveEnv   bool
+}
+
+func findBlankTab(entries []blankTabEntry, tabID string) (blankTabEntry, int, bool) {
+	for i, entry := range entries {
+		if entry.ID == tabID {
+			return entry, i, true
+		}
+	}
+	return blankTabEntry{}, -1, false
+}
+
+func (sh *Shell) ActiveBlankTabID() string {
+	if sh.activeBlankTab == nil {
+		return ""
+	}
+	return sh.activeBlankTab.Peek()
+}
+
+func (sh *Shell) BlankTabIDs() []string {
+	if sh.blankTabs == nil {
+		return nil
+	}
+	entries := sh.blankTabs.Peek()
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.ID
+	}
+	return out
+}
+
+func (sh *Shell) NewTabScope() string {
+	if sh.newTabScope == nil {
+		return newTabScopeStandalone
+	}
+	v := sh.newTabScope.Peek()
+	if v != newTabScopeGroup && v != newTabScopeStandalone {
+		return newTabScopeStandalone
+	}
+	return v
+}
+
+func (sh *Shell) SetNewTabScope(scope string) {
+	if sh.newTabScope == nil {
+		return
+	}
+	if scope != newTabScopeGroup {
+		scope = newTabScopeStandalone
+	}
+	sh.newTabScope.Set(scope)
+}
+
+func (sh *Shell) OpenBlankTab() string {
+	if sh.blankTabs == nil || sh.activeBlankTab == nil {
+		return ""
+	}
+	ctx := sh.captureCurrentGroupContext()
+	sh.mu.Lock()
+	sh.lastGroupCtx = ctx
+	sh.mu.Unlock()
+
+	seq := sh.blankSeq.Add(1)
+	tabID := fmt.Sprintf("%s%d", blankTabPrefix, seq)
+	title := sh.st("New Tab", "新标签页")
+
+	cur := append([]blankTabEntry(nil), sh.blankTabs.Peek()...)
+	cur = append(cur, blankTabEntry{ID: tabID, Title: title})
+	sh.blankTabs.Set(cur)
+	sh.insertTabInOrder(tabID, "")
+
+	sh.settingsState.Active.Set(false)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	sh.activeBlankTab.Set(tabID)
+	if sh.workspace != nil {
+		sh.workspace.DetachActiveTab()
+	}
+	if ctx.HasGroup || ctx.HasLiveEnv {
+		sh.SetNewTabScope(newTabScopeGroup)
+	} else {
+		sh.SetNewTabScope(newTabScopeStandalone)
+	}
+	sh.bumpTabs()
+	return tabID
+}
+
+func (sh *Shell) ActivateBlankTab(tabID string) bool {
+	if sh.blankTabs == nil || sh.activeBlankTab == nil || strings.TrimSpace(tabID) == "" {
+		return false
+	}
+	if _, _, ok := findBlankTab(sh.blankTabs.Peek(), tabID); !ok {
+		return false
+	}
+	sh.settingsState.Active.Set(false)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	sh.activeBlankTab.Set(tabID)
+	if sh.workspace != nil {
+		sh.workspace.DetachActiveTab()
+	}
+	sh.bumpTabs()
+	return true
+}
+
+func (sh *Shell) CloseBlankTab(tabID string) bool {
+	if sh.blankTabs == nil || sh.activeBlankTab == nil {
+		return false
+	}
+	entries := sh.blankTabs.Peek()
+	_, idx, ok := findBlankTab(entries, tabID)
+	if !ok {
+		return false
+	}
+	next := make([]blankTabEntry, 0, len(entries)-1)
+	next = append(next, entries[:idx]...)
+	next = append(next, entries[idx+1:]...)
+	sh.blankTabs.Set(next)
+
+	wasActive := sh.activeBlankTab.Peek() == tabID
+	removedOrderIdx := sh.removeTabFromOrder(tabID)
+	if wasActive {
+		sh.activeBlankTab.Set("")
+		sh.activateAdjacentAfterClose(removedOrderIdx)
+	}
+	sh.bumpTabs()
+	return true
+}
+
+func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
+	sh.mu.RLock()
+	order := append([]string(nil), sh.tabOrder...)
+	sh.mu.RUnlock()
+
+	if len(order) > 0 {
+		pick := removedIdx
+		if pick < 0 {
+			pick = 0
+		}
+		if pick >= len(order) {
+			pick = len(order) - 1
+		}
+		target := order[pick]
+		if strings.HasPrefix(target, blankTabPrefix) {
+			if sh.ActivateBlankTab(target) {
+				return
+			}
+		} else if strings.HasPrefix(target, chatTabPrefix) {
+			if sh.ActivateChatTab(target) {
+				return
+			}
+		} else if sh.workspace != nil {
+			if err := sh.SelectTab(target); err == nil {
+				return
+			}
+		}
+	}
+	if sh.workspace != nil && len(sh.workspace.Tabs()) > 0 {
+		sh.reattachActiveTerminalTab()
+		sh.postUI(sh.focusActiveTerminal)
+		return
+	}
+	if sh.chatTabs != nil {
+		if chats := sh.chatTabs.Peek(); len(chats) > 0 {
+			sh.ActivateChatTab(chats[0].ID)
+			return
+		}
+	}
+	if sh.blankTabs != nil {
+		if blanks := sh.blankTabs.Peek(); len(blanks) > 0 {
+			sh.ActivateBlankTab(blanks[0].ID)
+			return
+		}
+	}
+	if sh.SettingsOpen() {
+		sh.settingsState.Active.Set(true)
+	}
+}
+
+func (sh *Shell) captureCurrentGroupContext() newTabGroupContext {
+	if blankID := sh.ActiveBlankTabID(); blankID != "" && sh.blankTabs != nil {
+		if entry, _, ok := findBlankTab(sh.blankTabs.Peek(), blankID); ok && entry.ProjectID != "" {
+			return sh.groupContextFromBinding(tabWorkspaceBinding{
+				ProjectID:    entry.ProjectID,
+				WorkspaceID:  entry.WorkspaceID,
+				EnvID:        entry.EnvID,
+				WorkspaceDir: entry.WorkspaceDir,
+			}, false)
+		}
+	}
+	if chatID := sh.ActiveChatTabID(); chatID != "" && sh.chatTabs != nil {
+		if entry, _, ok := findChatTab(sh.chatTabs.Peek(), chatID); ok {
+			b := tabWorkspaceBinding{
+				ProjectID:    entry.ProjectID,
+				WorkspaceID:  entry.WorkspaceID,
+				EnvID:        entry.EnvID,
+				WorkspaceDir: entry.WorkspaceDir,
+			}
+			if b.ProjectID == "" {
+				if sb, found := sh.chatSessionBinding(entry.SessionID); found {
+					b = sb
+				}
+			}
+			if b.ProjectID != "" || b.WorkspaceDir != "" {
+				return sh.groupContextFromBinding(b, false)
+			}
+		}
+	}
+	return sh.groupContextFromActiveTerminal()
+}
+
+func (sh *Shell) groupContextFromActiveTerminal() newTabGroupContext {
+	ctx := newTabGroupContext{
+		Host:         termcontract.HostLocal,
+		FromTerminal: true,
+	}
+	if sh.workspace != nil {
+		if activeID := sh.workspace.ActiveTabID(); activeID != "" {
+			if b, ok := sh.terminalTabBinding(activeID); ok && (b.ProjectID != "" || b.WorkspaceDir != "") {
+				ctx = sh.groupContextFromBinding(b, true)
+			}
+		}
+		if spec, ok := sh.workspace.ActivePaneLaunchSpec(); ok {
+			if spec.Host != "" {
+				ctx.Host = spec.Host
+			}
+			if spec.WSLDistro != "" {
+				ctx.WSLDistro = spec.WSLDistro
+			}
+			if ctx.WorkspaceDir == "" && strings.TrimSpace(spec.CWD) != "" {
+				ctx.WorkspaceDir = strings.TrimSpace(spec.CWD)
+			}
+		}
+		if cwd := strings.TrimSpace(sh.workspace.ActivePaneCWD()); cwd != "" {
+			ctx.WorkspaceDir = cwd
+		}
+		if live := sh.workspace.ActivePaneLiveEnv(); len(live) > 0 {
+			ctx.LiveEnv = live
+			ctx.HasLiveEnv = true
+		}
+	}
+	if ctx.WorkspaceDir == "" && sh.activeCWD != nil {
+		ctx.WorkspaceDir = strings.TrimSpace(sh.activeCWD.Peek())
+	}
+	if ctx.Host == "" {
+		ctx.Host = termcontract.HostLocal
+	}
+	return ctx
+}
+
+func (sh *Shell) groupContextFromBinding(b tabWorkspaceBinding, fromTerminal bool) newTabGroupContext {
+	ctx := newTabGroupContext{
+		ProjectID:    b.ProjectID,
+		WorkspaceID:  b.WorkspaceID,
+		EnvID:        b.EnvID,
+		WorkspaceDir: strings.TrimSpace(b.WorkspaceDir),
+		Host:         termcontract.HostLocal,
+		FromTerminal: fromTerminal,
+		HasGroup:     b.ProjectID != "",
+	}
+	if distro, isWSL := coreprojects.ParseWSLEnvID(b.EnvID); isWSL {
+		ctx.Host = termcontract.HostWSL
+		ctx.WSLDistro = distro
+	}
+	if sh.wb != nil && sh.wb.projectsState != nil {
+		if b.ProjectID != "" {
+			if proj, ok := sh.wb.projectsState.ProjectByID(b.ProjectID); ok {
+				ctx.ProjectName = proj.DisplayName
+			}
+		}
+		if b.WorkspaceID != "" {
+			if ws, env, ok := sh.lookupWorkspaceEnv(b.WorkspaceID); ok {
+				if ctx.WorkspaceDir == "" {
+					ctx.WorkspaceDir = strings.TrimSpace(ws.Path)
+				}
+				if env.Kind == coreprojects.EnvKindWSL {
+					ctx.Host = termcontract.HostWSL
+					ctx.WSLDistro = env.WSLDistro
+				}
+			}
+		}
+	}
+	return ctx
+}
+
+func (sh *Shell) resolveNewTabGroupContext() newTabGroupContext {
+	if blankID := sh.ActiveBlankTabID(); blankID != "" {
+		if sh.blankTabs != nil {
+			if entry, _, ok := findBlankTab(sh.blankTabs.Peek(), blankID); ok && entry.ProjectID != "" {
+				ctx := sh.groupContextFromBinding(tabWorkspaceBinding{
+					ProjectID:    entry.ProjectID,
+					WorkspaceID:  entry.WorkspaceID,
+					EnvID:        entry.EnvID,
+					WorkspaceDir: entry.WorkspaceDir,
+				}, false)
+				if sh.workspace != nil {
+					if live := sh.workspace.ActivePaneLiveEnv(); len(live) > 0 {
+						ctx.LiveEnv = live
+						ctx.HasLiveEnv = true
+					}
+				}
+				return ctx
+			}
+		}
+		sh.mu.RLock()
+		saved := sh.lastGroupCtx
+		sh.mu.RUnlock()
+		if saved.FromTerminal {
+			fresh := sh.groupContextFromActiveTerminal()
+			if fresh.HasGroup || fresh.HasLiveEnv || fresh.WorkspaceDir != "" {
+				return fresh
+			}
+		}
+		if saved.HasGroup || saved.HasLiveEnv || saved.WorkspaceDir != "" {
+			return saved
+		}
+	}
+	return sh.captureCurrentGroupContext()
+}
+
+func (sh *Shell) syncNewTabScopeDefault() {
+	if sh.ActiveBlankTabID() != "" {
+		return
+	}
+	ctx := sh.captureCurrentGroupContext()
+	sh.mu.Lock()
+	sh.lastGroupCtx = ctx
+	sh.mu.Unlock()
+	if ctx.HasGroup || ctx.HasLiveEnv {
+		sh.SetNewTabScope(newTabScopeGroup)
+	} else {
+		sh.SetNewTabScope(newTabScopeStandalone)
+	}
+}
+
+func (sh *Shell) normalizeScope(scope string) string {
+	switch strings.TrimSpace(scope) {
+	case newTabScopeGroup:
+		return newTabScopeGroup
+	case newTabScopeStandalone:
+		return newTabScopeStandalone
+	default:
+		return sh.NewTabScope()
+	}
+}
+
+func (sh *Shell) finishReplaceBlankTab(blankID, newTabID string) {
+	if strings.TrimSpace(blankID) == "" {
+		return
+	}
+	if sh.blankTabs != nil {
+		entries := sh.blankTabs.Peek()
+		if _, idx, ok := findBlankTab(entries, blankID); ok {
+			next := make([]blankTabEntry, 0, len(entries)-1)
+			next = append(next, entries[:idx]...)
+			next = append(next, entries[idx+1:]...)
+			sh.blankTabs.Set(next)
+		}
+	}
+	if sh.activeBlankTab != nil && sh.activeBlankTab.Peek() == blankID {
+		sh.activeBlankTab.Set("")
+	}
+	sh.replaceTabInOrder(blankID, newTabID)
+}
+
+func (sh *Shell) LaunchProfileTab(
+	profile LocalShellProfile,
+	scope string,
+	replaceBlankID string,
+) (string, error) {
+	if sh.workspace == nil {
+		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	effScope := sh.normalizeScope(scope)
+	spec := termcontract.SessionLaunchSpec{
+		Host:    termcontract.HostLocal,
+		Shell:   profile.Kind,
+		Command: append([]string(nil), profile.Command...),
+	}
+
+	var binding tabWorkspaceBinding
+	if effScope == newTabScopeGroup {
+		gctx := sh.resolveNewTabGroupContext()
+		cwd := firstNonEmptyString(gctx.WorkspaceDir, sh.activeCWD.Peek(), resolveInitialDir(sh.cfg.TerminalDir))
+		spec.CWD = cwd
+		envMap, _ := ResolveInheritedEnv(cwd, termcontract.HostLocal, gctx.LiveEnv, nil)
+		spec.Env = envMapToSlice(envMap)
+		if gctx.ProjectID != "" {
+			binding = tabWorkspaceBinding{
+				ProjectID:    gctx.ProjectID,
+				WorkspaceID:  gctx.WorkspaceID,
+				EnvID:        firstNonEmptyString(gctx.EnvID, coreprojects.EnvLocalID),
+				WorkspaceDir: cwd,
+			}
+		}
+	} else {
+		spec.CWD = firstNonEmptyString(standaloneHomeDir(sh.Settings()), resolveInitialDir(sh.cfg.TerminalDir))
+	}
+
+	tab, err := sh.workspace.OpenTab(context.Background(), spec)
+	if err != nil {
+		return "", err
+	}
+	if binding.ProjectID != "" {
+		sh.setTerminalTabBinding(tab.ID, binding)
+		sh.syncActiveWorkspaceFromBinding(binding, "")
+	}
+	if replaceBlankID != "" {
+		sh.finishReplaceBlankTab(replaceBlankID, tab.ID)
+	} else {
+		sh.insertTabInOrder(tab.ID, binding.ProjectID)
+	}
+	sh.settingsState.Active.Set(false)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
+	sh.syncActiveTabMetadata()
+	sh.bumpTabs()
+	sh.postUI(sh.focusActiveTerminal)
+	return tab.ID, nil
+}
+
+func (sh *Shell) LaunchEnvTab(
+	env rpcv1.Environment,
+	scope string,
+	replaceBlankID string,
+) (string, error) {
+	if sh.workspace == nil {
+		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	effScope := sh.normalizeScope(scope)
+	gctx := sh.resolveNewTabGroupContext()
+	ws := rpcv1.Workspace{EnvID: env.ID}
+	if effScope == newTabScopeGroup {
+		switch env.Kind {
+		case coreprojects.EnvKindWSL:
+			if gctx.WorkspaceDir != "" {
+				ws.Path = gctx.WorkspaceDir
+			} else {
+				ws.Path = "~"
+			}
+		case coreprojects.EnvKindSSH:
+			if gctx.EnvID == env.ID && gctx.WorkspaceDir != "" {
+				ws.Path = gctx.WorkspaceDir
+			}
+		default:
+			ws.Path = firstNonEmptyString(gctx.WorkspaceDir, sh.activeCWD.Peek())
+		}
+	} else {
+		switch env.Kind {
+		case coreprojects.EnvKindWSL:
+			ws.Path = "~"
+		case coreprojects.EnvKindSSH:
+			ws.Path = ""
+		default:
+			ws.Path = standaloneHomeDir(sh.Settings())
+		}
+	}
+
+	spec, err := sh.buildWorkspaceTerminalSpec(ws, env)
+	if err != nil {
+		return "", err
+	}
+	var binding tabWorkspaceBinding
+	if effScope == newTabScopeGroup {
+		if env.Kind == coreprojects.EnvKindWSL {
+			envMap, _ := ResolveInheritedEnv(ws.Path, termcontract.HostWSL, gctx.LiveEnv, nil)
+			spec.Env = envMapToSlice(envMap)
+		} else if env.Kind != coreprojects.EnvKindSSH {
+			envMap, _ := ResolveInheritedEnv(spec.CWD, termcontract.HostLocal, gctx.LiveEnv, nil)
+			spec.Env = envMapToSlice(envMap)
+		}
+		if gctx.ProjectID != "" {
+			binding = tabWorkspaceBinding{
+				ProjectID:    gctx.ProjectID,
+				WorkspaceID:  gctx.WorkspaceID,
+				EnvID:        firstNonEmptyString(env.ID, gctx.EnvID, coreprojects.EnvLocalID),
+				WorkspaceDir: ws.Path,
+			}
+		}
+	}
+
+	tab, err := sh.workspace.OpenTab(context.Background(), spec)
+	if err != nil {
+		return "", err
+	}
+	if binding.ProjectID != "" {
+		sh.setTerminalTabBinding(tab.ID, binding)
+		sh.syncActiveWorkspaceFromBinding(binding, "")
+	}
+	if replaceBlankID != "" {
+		sh.finishReplaceBlankTab(replaceBlankID, tab.ID)
+	} else {
+		sh.insertTabInOrder(tab.ID, binding.ProjectID)
+	}
+	sh.settingsState.Active.Set(false)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
+	}
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
+	sh.syncActiveTabMetadata()
+	sh.bumpTabs()
+	sh.postUI(sh.focusActiveTerminal)
+	return tab.ID, nil
+}
+
+func (sh *Shell) LaunchChatForScope(scope string, replaceBlankID string) string {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return ""
+	}
+	effScope := sh.normalizeScope(scope)
+	var tabID string
+	if effScope == newTabScopeGroup {
+		gctx := sh.resolveNewTabGroupContext()
+		if gctx.ProjectID != "" {
+			proj := rpcv1.Project{ID: gctx.ProjectID, DisplayName: gctx.ProjectName}
+			ws := rpcv1.Workspace{
+				ID:        gctx.WorkspaceID,
+				ProjectID: gctx.ProjectID,
+				EnvID:     firstNonEmptyString(gctx.EnvID, coreprojects.EnvLocalID),
+				Path:      gctx.WorkspaceDir,
+			}
+			env := rpcv1.Environment{ID: ws.EnvID, Kind: coreprojects.EnvKindLocal}
+			if sh.wb.projectsState != nil {
+				if p, ok := sh.wb.projectsState.ProjectByID(gctx.ProjectID); ok {
+					proj = p
+				}
+				if gctx.WorkspaceID != "" {
+					if foundWS, foundEnv, ok := sh.lookupWorkspaceEnv(gctx.WorkspaceID); ok {
+						ws = foundWS
+						env = foundEnv
+					}
+				}
+			}
+			agent := sh.Settings().EffectiveChatDefaultAgent()
+			tabID = sh.OpenChatTabForWorkspace(proj, ws, env, agent, "", "", "")
+		}
+	}
+	if tabID == "" {
+		tabID = sh.OpenChatTab("")
+	}
+	if tabID != "" && replaceBlankID != "" {
+		sh.finishReplaceBlankTab(replaceBlankID, tabID)
+		sh.bumpTabs()
+	}
+	return tabID
+}
+
+func (sh *Shell) availableRemoteEnvironments() []rpcv1.Environment {
+	if sh.wb == nil || sh.wb.projectsState == nil || sh.wb.projectsState.Catalog == nil {
+		return nil
+	}
+	snap := sh.wb.projectsState.Catalog.Peek()
+	out := make([]rpcv1.Environment, 0, len(snap.Environments))
+	for _, env := range snap.Environments {
+		if env.Kind == coreprojects.EnvKindWSL || env.Kind == coreprojects.EnvKindSSH {
+			out = append(out, env)
+		}
+	}
+	return out
+}
+
+func (sh *Shell) insertTabInOrder(tabID, groupID string) {
+	if strings.TrimSpace(tabID) == "" || tabID == settingsui.TabID {
+		return
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for _, existing := range sh.tabOrder {
+		if existing == tabID {
+			return
+		}
+	}
+	if groupID != "" {
+		lastIdx := -1
+		for i, id := range sh.tabOrder {
+			if sh.tabGroupIDLocked(id) == groupID {
+				lastIdx = i
+			}
+		}
+		if lastIdx >= 0 {
+			pos := lastIdx + 1
+			sh.tabOrder = append(sh.tabOrder, "")
+			copy(sh.tabOrder[pos+1:], sh.tabOrder[pos:])
+			sh.tabOrder[pos] = tabID
+			return
+		}
+	}
+	sh.tabOrder = append(sh.tabOrder, tabID)
+}
+
+func (sh *Shell) removeTabFromOrder(tabID string) int {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for i, id := range sh.tabOrder {
+		if id == tabID {
+			sh.tabOrder = append(sh.tabOrder[:i], sh.tabOrder[i+1:]...)
+			return i
+		}
+	}
+	return -1
+}
+
+func (sh *Shell) replaceTabInOrder(oldID, newID string) {
+	if strings.TrimSpace(oldID) == "" || strings.TrimSpace(newID) == "" {
+		return
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	cleaned := make([]string, 0, len(sh.tabOrder))
+	replaced := false
+	for _, id := range sh.tabOrder {
+		if id == newID {
+			continue
+		}
+		if id == oldID {
+			cleaned = append(cleaned, newID)
+			replaced = true
+			continue
+		}
+		cleaned = append(cleaned, id)
+	}
+	if !replaced {
+		cleaned = append(cleaned, newID)
+	}
+	sh.tabOrder = cleaned
+}
+
+func (sh *Shell) tabGroupIDLocked(tabID string) string {
+	if b, ok := sh.tabWorkspace[tabID]; ok {
+		return b.ProjectID
+	}
+	if strings.HasPrefix(tabID, chatTabPrefix) && sh.chatTabs != nil {
+		if entry, _, ok := findChatTab(sh.chatTabs.Peek(), tabID); ok {
+			return entry.ProjectID
+		}
+	}
+	if strings.HasPrefix(tabID, blankTabPrefix) && sh.blankTabs != nil {
+		if entry, _, ok := findBlankTab(sh.blankTabs.Peek(), tabID); ok {
+			return entry.ProjectID
+		}
+	}
+	return ""
+}
+
+func (sh *Shell) syncTabOrderLocked(present []string, groupOf func(string) string) []string {
+	presentSet := make(map[string]bool, len(present))
+	for _, id := range present {
+		presentSet[id] = true
+	}
+	order := make([]string, 0, len(present))
+	seen := make(map[string]bool, len(present))
+	for _, id := range sh.tabOrder {
+		if presentSet[id] && !seen[id] {
+			order = append(order, id)
+			seen[id] = true
+		}
+	}
+	for _, id := range present {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		gid := groupOf(id)
+		if gid != "" {
+			lastIdx := -1
+			for i, existing := range order {
+				if groupOf(existing) == gid {
+					lastIdx = i
+				}
+			}
+			if lastIdx >= 0 {
+				pos := lastIdx + 1
+				order = append(order, "")
+				copy(order[pos+1:], order[pos:])
+				order[pos] = id
+				continue
+			}
+		}
+		order = append(order, id)
+	}
+	sh.tabOrder = order
+	return append([]string(nil), order...)
+}
+
+func (sh *Shell) defaultWorkspaceForProject(projectID string) tabWorkspaceBinding {
+	binding := tabWorkspaceBinding{
+		ProjectID: projectID,
+		EnvID:     coreprojects.EnvLocalID,
+	}
+	if sh.wb == nil || sh.wb.projectsState == nil || sh.wb.projectsState.Catalog == nil || projectID == "" {
+		return binding
+	}
+	snap := sh.wb.projectsState.Catalog.Peek()
+	var fallback *rpcv1.Workspace
+	for i := range snap.Workspaces {
+		ws := &snap.Workspaces[i]
+		if ws.ProjectID != projectID {
+			continue
+		}
+		if ws.ArchivedAt != nil && strings.TrimSpace(*ws.ArchivedAt) != "" {
+			continue
+		}
+		if ws.IsMain {
+			binding.WorkspaceID = ws.ID
+			binding.EnvID = firstNonEmptyString(ws.EnvID, coreprojects.EnvLocalID)
+			binding.WorkspaceDir = ws.Path
+			return binding
+		}
+		if fallback == nil {
+			fallback = ws
+		}
+	}
+	if fallback != nil {
+		binding.WorkspaceID = fallback.ID
+		binding.EnvID = firstNonEmptyString(fallback.EnvID, coreprojects.EnvLocalID)
+		binding.WorkspaceDir = fallback.Path
+	}
+	return binding
+}
+
+func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
+	cleanGroup := strings.TrimSpace(targetGroupID)
+	switch {
+	case strings.HasPrefix(tabID, blankTabPrefix):
+		if sh.blankTabs == nil {
+			return
+		}
+		entries := append([]blankTabEntry(nil), sh.blankTabs.Peek()...)
+		_, idx, ok := findBlankTab(entries, tabID)
+		if !ok {
+			return
+		}
+		if cleanGroup == "" {
+			entries[idx].ProjectID = ""
+			entries[idx].WorkspaceID = ""
+			entries[idx].EnvID = ""
+			entries[idx].WorkspaceDir = ""
+		} else {
+			prevGroup := entries[idx].ProjectID
+			entries[idx].ProjectID = cleanGroup
+			if entries[idx].WorkspaceID == "" || prevGroup != cleanGroup {
+				def := sh.defaultWorkspaceForProject(cleanGroup)
+				entries[idx].WorkspaceID = def.WorkspaceID
+				entries[idx].EnvID = def.EnvID
+				if def.WorkspaceDir != "" {
+					entries[idx].WorkspaceDir = def.WorkspaceDir
+				}
+			}
+		}
+		sh.blankTabs.Set(entries)
+
+	case strings.HasPrefix(tabID, chatTabPrefix):
+		if sh.chatTabs == nil {
+			return
+		}
+		entries := append([]chatTabEntry(nil), sh.chatTabs.Peek()...)
+		entry, idx, ok := findChatTab(entries, tabID)
+		if !ok {
+			return
+		}
+		if cleanGroup == "" {
+			entries[idx].ProjectID = ""
+			sh.chatTabs.Set(entries)
+			if b, found := sh.chatSessionBinding(entry.SessionID); found {
+				b.ProjectID = ""
+				sh.setChatSessionBinding(entry.SessionID, b)
+			}
+		} else {
+			prevGroup := entries[idx].ProjectID
+			entries[idx].ProjectID = cleanGroup
+			if entries[idx].WorkspaceID == "" || prevGroup != cleanGroup {
+				def := sh.defaultWorkspaceForProject(cleanGroup)
+				entries[idx].WorkspaceID = def.WorkspaceID
+				entries[idx].EnvID = def.EnvID
+				if def.WorkspaceDir != "" {
+					entries[idx].WorkspaceDir = def.WorkspaceDir
+				}
+			}
+			sh.chatTabs.Set(entries)
+			sh.setChatSessionBinding(entry.SessionID, tabWorkspaceBinding{
+				ProjectID:    entries[idx].ProjectID,
+				WorkspaceID:  entries[idx].WorkspaceID,
+				EnvID:        entries[idx].EnvID,
+				WorkspaceDir: entries[idx].WorkspaceDir,
+			})
+		}
+
+	default:
+		b, ok := sh.terminalTabBinding(tabID)
+		if cleanGroup == "" {
+			if ok {
+				b.ProjectID = ""
+				if b.WorkspaceID == "" && b.WorkspaceDir == "" {
+					sh.deleteTerminalTabBinding(tabID)
+				} else {
+					sh.setTerminalTabBinding(tabID, b)
+				}
+			}
+			return
+		}
+		prevGroup := b.ProjectID
+		b.ProjectID = cleanGroup
+		if !ok || b.WorkspaceID == "" || prevGroup != cleanGroup {
+			def := sh.defaultWorkspaceForProject(cleanGroup)
+			b.WorkspaceID = def.WorkspaceID
+			b.EnvID = def.EnvID
+			if def.WorkspaceDir != "" {
+				b.WorkspaceDir = def.WorkspaceDir
+			}
+		}
+		sh.setTerminalTabBinding(tabID, b)
+	}
+}
+
+func (sh *Shell) collectPresentNonSettingsIDs() []string {
+	var present []string
+	if sh.workspace == nil {
+		present = append(present, "legacy")
+	} else {
+		for _, tab := range sh.workspace.Tabs() {
+			present = append(present, tab.ID)
+		}
+	}
+	if sh.chatTabs != nil {
+		for _, c := range sh.chatTabs.Peek() {
+			present = append(present, c.ID)
+		}
+	}
+	if sh.blankTabs != nil {
+		for _, b := range sh.blankTabs.Peek() {
+			present = append(present, b.ID)
+		}
+	}
+	return present
+}
+
+func (sh *Shell) MoveTab(tabID string, targetIndex int, targetGroupID string) {
+	if strings.TrimSpace(tabID) == "" || tabID == settingsui.TabID {
+		return
+	}
+	present := sh.collectPresentNonSettingsIDs()
+	sh.mu.Lock()
+	order := sh.syncTabOrderLocked(present, sh.tabGroupIDLocked)
+	sh.mu.Unlock()
+
+	found := false
+	for _, id := range order {
+		if id == tabID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+
+	sh.setTabGroupMembership(tabID, targetGroupID)
+
+	sh.mu.Lock()
+	rest := make([]string, 0, len(sh.tabOrder)-1)
+	for _, id := range sh.tabOrder {
+		if id != tabID {
+			rest = append(rest, id)
+		}
+	}
+	idx := targetIndex
+	if idx < 0 {
+		idx = 0
+	}
+	if idx > len(rest) {
+		idx = len(rest)
+	}
+
+	cleanGroup := strings.TrimSpace(targetGroupID)
+	if cleanGroup != "" {
+		firstG, lastG := -1, -1
+		for i, id := range rest {
+			if sh.tabGroupIDLocked(id) == cleanGroup {
+				if firstG < 0 {
+					firstG = i
+				}
+				lastG = i
+			}
+		}
+		if firstG >= 0 {
+			if idx < firstG {
+				idx = firstG
+			} else if idx > lastG+1 {
+				idx = lastG + 1
+			}
+		} else {
+			idx = snapOutOfSplitGroup(rest, idx, sh.tabGroupIDLocked)
+		}
+	} else {
+		idx = snapOutOfSplitGroup(rest, idx, sh.tabGroupIDLocked)
+	}
+
+	next := make([]string, 0, len(rest)+1)
+	next = append(next, rest[:idx]...)
+	next = append(next, tabID)
+	next = append(next, rest[idx:]...)
+	sh.tabOrder = next
+	sh.mu.Unlock()
+
+	sh.bumpTabs()
+}
+
+func snapOutOfSplitGroup(rest []string, idx int, groupOf func(string) string) int {
+	if idx <= 0 || idx >= len(rest) {
+		return idx
+	}
+	leftG := groupOf(rest[idx-1])
+	rightG := groupOf(rest[idx])
+	if leftG == "" || leftG != rightG {
+		return idx
+	}
+	firstG := idx - 1
+	for firstG > 0 && groupOf(rest[firstG-1]) == leftG {
+		firstG--
+	}
+	lastG := idx
+	for lastG+1 < len(rest) && groupOf(rest[lastG+1]) == leftG {
+		lastG++
+	}
+	if idx-firstG < (lastG+1)-idx {
+		return firstG
+	}
+	return lastG + 1
+}
+
+func (sh *Shell) newTabPreviewSummary(scope string) (string, []string) {
+	if scope == newTabScopeStandalone {
+		home := standaloneHomeDir(sh.Settings())
+		return compactHomePath(home), nil
+	}
+	gctx := sh.resolveNewTabGroupContext()
+	cwd := firstNonEmptyString(gctx.WorkspaceDir, sh.activeCWD.Peek(), resolveInitialDir(sh.cfg.TerminalDir))
+	_, badges := ResolveInheritedEnv(cwd, gctx.Host, gctx.LiveEnv, nil)
+	label := compactHomePath(cwd)
+	if gctx.ProjectName != "" {
+		if label != "" {
+			label = gctx.ProjectName + " · " + label
+		} else {
+			label = gctx.ProjectName
+		}
+	}
+	return label, badges
+}
+
+func compactHomePath(p string) string {
+	clean := strings.TrimSpace(p)
+	if clean == "" {
+		return "~"
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		normClean := filepath.Clean(clean)
+		normHome := filepath.Clean(home)
+		if strings.EqualFold(normClean, normHome) {
+			return "~"
+		}
+		prefix := normHome + string(filepath.Separator)
+		if len(normClean) > len(prefix) && strings.EqualFold(normClean[:len(prefix)], prefix) {
+			return "~" + string(filepath.Separator) + normClean[len(prefix):]
+		}
+	}
+	return clean
+}
+
+func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+
+	ui.ScrollView().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(kit.Color(p.Raw.Background)),
+	).Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.MaxWidth(680),
+			s.AlignSelf(s.Center),
+			s.Padding(36, 24),
+			s.Gap(20),
+		).Children(func() {
+			ui.Dynamic(func() {
+				scope := sh.newTabScope.Get()
+				_ = sh.tabsRev.Get()
+				ui.Untrack(func() struct{} {
+					sh.renderBlankTabContent(tokens, tabID, scope, sep)
+					return struct{}{}
+				})
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, sep float32) {
+	p := tokens.Palette
+	st := sh.Settings()
+	profiles := DetectLocalShellProfiles(st)
+	remoteEnvs := sh.availableRemoteEnvironments()
+	summary, badges := sh.newTabPreviewSummary(scope)
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Wrap(true),
+			s.Gap(12),
+		).Children(func() {
+			ui.Text(sh.st("New Tab", "新建标签页")).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(tokens.UIFont.Size+5),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    sh.st("New tab environment scope", "新标签页环境模式"),
+				Selected: scope,
+				Options: []kit.SegmentedOption{
+					{
+						ID:    newTabScopeGroup,
+						Label: sh.st("Current group · Inherit env", "当前分组 · 继承环境"),
+					},
+					{
+						ID:    newTabScopeStandalone,
+						Label: sh.st("Standalone (~)", "独立标签页 · 用户目录"),
+					},
+				},
+				OnSelect: func(id string) {
+					sh.SetNewTabScope(id)
+				},
+			})
+		})
+
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Wrap(true),
+			s.Gap(6),
+		).Children(func() {
+			sub := summary
+			if scope == newTabScopeStandalone {
+				sub = summary + " · " + sh.st("Clean default environment", "纯净默认环境")
+			}
+			ui.Text(sub).Style(
+				kit.MonoMicroAttrs(tokens, sub),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			for _, b := range badges {
+				kit.Badge(kit.BadgeProps{
+					Tokens: tokens,
+					Text:   b,
+					Tone:   kit.BadgeAccent,
+				})
+			}
+		})
+	})
+
+	sh.renderBlankSection(tokens, sh.st("LOCAL SHELLS", "本地 Shell"), sep, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+			for _, prof := range profiles {
+				item := prof
+				sh.renderBlankLaunchTile(tokens, icons.Terminal, item.Label, string(item.Kind), sep, func() {
+					_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), tabID)
+				})
+			}
+		})
+	})
+
+	if len(remoteEnvs) > 0 {
+		sh.renderBlankSection(tokens, sh.st("ENVIRONMENTS (WSL / SSH)", "环境 (WSL / SSH)"), sep, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+				for _, env := range remoteEnvs {
+					item := env
+					iconName := icons.Terminal
+					if item.Kind == coreprojects.EnvKindSSH {
+						iconName = icons.ExternalLink
+					}
+					sh.renderBlankLaunchTile(
+						tokens,
+						iconName,
+						firstNonEmptyString(item.Label, item.ID),
+						projects.EnvBadgeLabel(item),
+						sep,
+						func() {
+							_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), tabID)
+						},
+					)
+				}
+			})
+		})
+	}
+
+	sh.renderBlankSection(tokens, sh.st("AI & WORKSPACE", "AI 与工作区"), sep, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+			sh.renderBlankLaunchTile(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", sep, func() {
+				sh.LaunchChatForScope(sh.NewTabScope(), tabID)
+			})
+			sh.renderBlankLaunchTile(tokens, icons.Project, sh.st("New Workspace…", "新建工作区…"), "Ctrl+Shift+N", sep, func() {
+				gctx := sh.resolveNewTabGroupContext()
+				sh.OpenNewWorkspaceDialog(gctx.ProjectID, gctx.EnvID)
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderBlankSection(tokens kit.Tokens, title string, sep float32, body func()) {
+	p := tokens.Palette
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Gap(10),
+		s.Padding(14, 0, 0, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		ui.Text(title).Style(
+			kit.MonoMicroAttrs(tokens, title),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+		body()
+	})
+}
+
+func (sh *Shell) renderBlankLaunchTile(
+	tokens kit.Tokens,
+	iconName, title, meta string,
+	sep float32,
+	onClick func(),
+) {
+	p := tokens.Palette
+	hoverBg := kit.Color(p.Surface2)
+	if !p.Raw.IsLight {
+		hoverBg = kit.Color(p.Surface3)
+	}
+	ui.ButtonBase().Label(title).OnClick(onClick).Style(
+		s.MinWidth(200),
+		s.Height(kit.ControlHeight),
+		s.Padding(0, 12),
+		s.Gap(8),
+		s.Align(s.Center),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Hover(s.Background(hoverBg)),
+		s.Pressed(s.Background(kit.Color(p.Surface3))),
+		kit.FocusRing(tokens),
+		s.Cursor(s.CursorPointer),
+	).Children(func() {
+		if iconName != "" {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, kit.IconSizeControl)
+			})
+		}
+		ui.Text(title).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			s.FontWeight(s.Medium),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.NoWrap(true),
+		)
+		if meta != "" {
+			ui.Text(meta).Style(
+				kit.MonoMicroAttrs(tokens, meta),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
+			)
+		}
+	})
+}
+
+func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+
+	panel.Role(ui.RoleMenu).Label("New tab menu").Style(
+		s.Width(312),
+		s.ZIndex(50),
+		s.Padding(6),
+		s.Gap(2),
+		s.Radius(kit.RadiusLG),
+		s.Background(kit.ElevatedSurface(p)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.PopoverBorder(p)),
+		kit.PopoverShadow(p),
+	)
+	panel.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			sh.newMenuOpen.Set(false)
+			return true
+		}
+		return false
+	})
+
+	ui.Dynamic(func() {
+		scope := sh.newTabScope.Get()
+		_ = sh.tabsRev.Get()
+		ui.Untrack(func() struct{} {
+			summary, badges := sh.newTabPreviewSummary(scope)
+			previewLine := summary
+			if len(badges) > 0 {
+				previewLine = summary + " · " + strings.Join(badges, " ")
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 2, 4), s.Gap(4)).Children(func() {
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   tokens,
+					Label:    sh.st("New tab scope", "新标签页模式"),
+					Selected: scope,
+					Compact:  true,
+					Options: []kit.SegmentedOption{
+						{ID: newTabScopeGroup, Label: sh.st("Current group", "当前分组")},
+						{ID: newTabScopeStandalone, Label: sh.st("Standalone (~)", "独立 (~)")},
+					},
+					OnSelect: func(id string) {
+						sh.SetNewTabScope(id)
+					},
+				})
+				ui.Text(previewLine).Style(
+					kit.MonoMicroAttrs(tokens, previewLine),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+				)
+			})
+			return struct{}{}
+		})
+	})
+
+	renderMenuSeparator(tokens)
+	renderMenuSectionHeader(tokens, sh.st("LOCAL SHELLS", "本地 Shell"))
+	for _, prof := range DetectLocalShellProfiles(sh.Settings()) {
+		item := prof
+		sh.renderMenuItem(tokens, icons.Terminal, item.Label, "", func() {
+			_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
+		})
+	}
+
+	if remoteEnvs := sh.availableRemoteEnvironments(); len(remoteEnvs) > 0 {
+		renderMenuSeparator(tokens)
+		renderMenuSectionHeader(tokens, "WSL / SSH")
+		for _, env := range remoteEnvs {
+			item := env
+			iconName := icons.Terminal
+			if item.Kind == coreprojects.EnvKindSSH {
+				iconName = icons.ExternalLink
+			}
+			sh.renderMenuItem(tokens, iconName, firstNonEmptyString(item.Label, item.ID), projects.EnvBadgeLabel(item), func() {
+				_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
+			})
+		}
+	}
+
+	renderMenuSeparator(tokens)
+	renderMenuSectionHeader(tokens, sh.st("AI & TABS", "AI 与标签页"))
+	sh.renderMenuItem(tokens, icons.Plus, sh.st("New Blank Tab", "新建空白标签页"), "", func() {
+		sh.OpenBlankTab()
+	})
+	sh.renderMenuItem(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
+		sh.LaunchChatForScope(sh.NewTabScope(), sh.ActiveBlankTabID())
+	})
+	sh.renderMenuItem(tokens, icons.Project, sh.st("New Workspace…", "新建工作区…"), "Ctrl+Shift+N", func() {
+		gctx := sh.resolveNewTabGroupContext()
+		sh.OpenNewWorkspaceDialog(gctx.ProjectID, gctx.EnvID)
+	})
+
+	renderMenuSeparator(tokens)
+	renderMenuSectionHeader(tokens, sh.st("SPLIT", "分屏"))
+	sh.renderMenuItem(tokens, icons.Split, sh.st("Split Right", "向右分屏"), sh.shortcutFor(config.ActionSplitV), func() {
+		sh.settingsState.Active.Set(false)
+		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+	})
+	sh.renderMenuItem(tokens, icons.SplitVertical, sh.st("Split Down", "向下分屏"), sh.shortcutFor(config.ActionSplitH), func() {
+		sh.settingsState.Active.Set(false)
+		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
+	})
+	sh.renderMenuItem(tokens, icons.Split, sh.tr.T(i18n.KeyChatSplitRight), "", func() {
+		sh.OpenSplitChat("")
+	})
+	sh.renderMenuItem(tokens, icons.Terminal, sh.st("Terminal Chat Cover", "终端对话浮层"), "Ctrl+Shift+J", func() {
+		sh.ToggleTerminalChatCover()
+	})
+}
+
+func renderMenuSectionHeader(tokens kit.Tokens, label string) {
+	ui.Text(label).Style(
+		kit.MonoMicroAttrs(tokens, label),
+		s.TextColor(kit.Color(tokens.Palette.TextSub)),
+		s.Padding(4, 10, 2, 10),
+	)
+}
