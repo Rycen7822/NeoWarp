@@ -8,15 +8,16 @@ import (
 	s "github.com/egoist/mygo/style"
 )
 
-// Chat corner radius scale: tight architectural radii for composer surfaces
-// and soft radii for all other chat transcript, card, and overlay elements.
+// Chat corner radius scale aligned to NeoWarp's Factory Precision kit ladder
+// (2 / 3 / 4 / 6px), reserving ChatRadiusPill strictly for <=8px status dots.
 const (
 	ComposerRadius      float32 = kit.RadiusLG
 	ComposerInnerRadius float32 = kit.RadiusMD
-	ChatRadiusSM        float32 = 6
-	ChatRadiusMD        float32 = 8
-	ChatRadiusLG        float32 = 10
-	ChatRadiusXL        float32 = 14
+	ChatRadiusXS        float32 = kit.RadiusXS
+	ChatRadiusSM        float32 = kit.RadiusSM
+	ChatRadiusMD        float32 = kit.RadiusMD
+	ChatRadiusLG        float32 = kit.RadiusLG
+	ChatRadiusXL        float32 = kit.RadiusLG
 	ChatRadiusPill      float32 = 999
 )
 
@@ -281,10 +282,7 @@ func (ct chatTokens) popoverShadowAttr() s.Attr {
 }
 
 func (ct chatTokens) composerShadowAttr() s.Attr {
-	if ct.IsLight {
-		return s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: chatBlack.Alpha(0.05)})
-	}
-	return s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: chatBlack.Alpha(0.18)})
+	return s.Of()
 }
 
 func (ct chatTokens) ghostIconButtonStyle(size, radius float32, extra ...s.Attr) []s.Attr {
@@ -309,7 +307,7 @@ func (ct chatTokens) popoverCardStyle(width, maxWidth float32) []s.Attr {
 	attrs = append(attrs,
 		s.Background(ct.PopoverBG),
 		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.HairlineDefault),
+		s.BorderColor(ct.HairlineStrong),
 		s.Radius(ChatRadiusLG),
 		ct.popoverShadowAttr(),
 	)

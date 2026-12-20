@@ -466,7 +466,7 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 	).Children(func() {
 		jumpBtn := ui.Row().Role(ui.RoleButton).Label("Jump to latest").Tooltip("Jump to latest").KeepFocus().Style(
 			s.Size(32),
-			s.Radius(16),
+			s.Radius(ChatRadiusMD),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Background(jumpBG),
@@ -537,10 +537,12 @@ func renderChatEmptyState(
 					}
 					ui.Box().Style(
 						s.Size(48),
-						s.Radius(24),
+						s.Radius(ChatRadiusLG),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Background(iconBG),
+						s.BorderWidth(ct.BorderWidth),
+						s.BorderColor(ct.HairlineSubtle),
 						s.TextColor(iconFG),
 					).Children(func() {
 						icons.Render(iconName, 20)
@@ -584,7 +586,7 @@ func renderChatEmptyState(
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Gap(6),
-						s.Radius(ChatRadiusMD),
+						s.Radius(ChatRadiusSM),
 						s.Background(ct.SecondaryFill),
 						s.TextColor(ct.StrongInk),
 						s.Cursor(s.CursorPointer),

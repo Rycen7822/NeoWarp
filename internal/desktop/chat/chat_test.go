@@ -1006,8 +1006,11 @@ func TestOrcaChatTokensRadiiAndDualModeContrast(t *testing.T) {
 	if ComposerRadius != 6 || ComposerInnerRadius != 4 {
 		t.Fatalf("composer radii = (%v, %v), want (6, 4)", ComposerRadius, ComposerInnerRadius)
 	}
-	if ChatRadiusLG != 10 || ChatRadiusXL != 14 {
-		t.Fatalf("chat soft radii = (%v, %v), want (10, 14)", ChatRadiusLG, ChatRadiusXL)
+	if ChatRadiusXS != 2 || ChatRadiusSM != 3 || ChatRadiusMD != 4 || ChatRadiusLG != 6 || ChatRadiusXL != 6 {
+		t.Fatalf(
+			"chat architectural radii = (%v, %v, %v, %v, %v), want (2, 3, 4, 6, 6)",
+			ChatRadiusXS, ChatRadiusSM, ChatRadiusMD, ChatRadiusLG, ChatRadiusXL,
+		)
 	}
 
 	darkPal := theme.DefaultDeriver().Derive(theme.CampbellInput())

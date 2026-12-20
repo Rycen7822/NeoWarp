@@ -130,7 +130,7 @@ func buildUserMarkdownOptions(t kit.Tokens, ct chatTokens, base *markdown.Option
 		out.Theme.CodeBackground = ct.InlineCodeBG
 		out.Theme.CodeBlockBackground = ct.CodeBG
 		out.Theme.CodeBlockBorder = ct.HairlineSubtle
-		out.Theme.CodeBlockRadius = ChatRadiusLG
+		out.Theme.CodeBlockRadius = ChatRadiusMD
 		out.Theme.QuoteBar = ct.HairlineStrong
 		out.Theme.QuoteText = ct.MutedInk
 		out.Theme.Rule = ct.HairlineSubtle
@@ -154,7 +154,7 @@ func buildReasoningMarkdownOptions(t kit.Tokens, ct chatTokens, actions ChatActi
 	mt.CodeBackground = ct.InlineCodeBG
 	mt.CodeBlockBackground = ct.CodeBG
 	mt.CodeBlockBorder = ct.HairlineSubtle
-	mt.CodeBlockRadius = ChatRadiusLG
+	mt.CodeBlockRadius = ChatRadiusMD
 	mt.QuoteBar = ct.HairlineStrong
 	mt.QuoteText = ct.MutedInk
 	mt.Rule = ct.HairlineSubtle
@@ -1267,7 +1267,7 @@ func renderToolOutputDrawer(ct chatTokens, command, output string) {
 		s.Width(s.Fill),
 		s.MaxHeight(ToolOutputMaxHeightPX),
 		s.Overflow(s.Scroll),
-		s.Radius(ChatRadiusLG),
+		s.Radius(ChatRadiusMD),
 		s.Background(ct.CodeBG),
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(ct.HairlineSubtle),
@@ -1361,7 +1361,7 @@ func renderTurnDiffRollup(
 		ct := resolveChatTokens(t, state.FontScale.Get())
 		frame := ui.Column().Role(ui.RoleGroup).Label("Turn diff rollup").Style(
 			s.Width(s.Fill),
-			s.Radius(ChatRadiusLG),
+			s.Radius(ChatRadiusMD),
 			s.Background(s.Transparent),
 			s.BorderWidth(ct.BorderWidth),
 			s.BorderColor(ct.HairlineSubtle),
@@ -1552,7 +1552,7 @@ func renderInlineDiffCard(t kit.Tokens, ct chatTokens, path, patch string) {
 		s.Width(s.Fill),
 		s.MaxHeight(InlineDiffMaxHeightPX),
 		s.Overflow(s.Scroll),
-		s.Radius(ChatRadiusLG),
+		s.Radius(ChatRadiusMD),
 		s.Background(ct.CodeBG),
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(ct.HairlineSubtle),
@@ -1739,7 +1739,7 @@ func renderNoticeDividerRow(t kit.Tokens, state *SessionState, row *MessageRow) 
 					s.Align(s.Center),
 					s.Gap(6),
 					s.Padding(3, 10),
-					s.Radius(ChatRadiusPill),
+					s.Radius(ChatRadiusSM),
 					s.BorderWidth(ct.BorderWidth),
 					s.BorderColor(ct.HairlineSubtle),
 					s.Cursor(s.CursorPointer),
@@ -1880,7 +1880,7 @@ func renderHoverIconButton(ct chatTokens, spec hoverIconButtonSpec) ui.Element {
 	}
 	radius := spec.Radius
 	if radius <= 0 {
-		radius = ChatRadiusMD
+		radius = ChatRadiusSM
 	}
 	fg := spec.Color
 	if fg == (s.Color{}) {

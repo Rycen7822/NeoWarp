@@ -372,7 +372,6 @@ func newPromptCardFrame(
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(border),
 		s.Overflow(s.Clip),
-		ct.popoverShadowAttr(),
 	)
 	card.OnKey(func(k ui.KeyEvent) bool {
 		out := HandlePromptKey(cs, k)
@@ -646,7 +645,7 @@ func renderStepperButton(ct chatTokens, iconName, label string, enabled bool, on
 		s.Size(24),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Radius(ChatRadiusMD),
+		s.Radius(ChatRadiusSM),
 		s.TextColor(fg),
 		s.Cursor(cursor),
 		ct.focusRingAttr(),
@@ -701,7 +700,7 @@ func renderQuestionWizardBody(
 				s.Align(s.Center),
 				s.Gap(10),
 				s.Padding(8, 10),
-				s.Radius(ChatRadiusLG),
+				s.Radius(ChatRadiusMD),
 				s.Background(tileBg),
 				s.BorderWidth(1.5),
 				s.BorderColor(borderCol),
@@ -724,7 +723,7 @@ func renderQuestionWizardBody(
 				}
 				ui.Box().Style(
 					s.Size(22),
-					s.Radius(ChatRadiusSM),
+					s.Radius(ChatRadiusXS),
 					s.Background(badgeBg),
 					s.TextColor(badgeFg),
 					s.Align(s.Center),
@@ -748,7 +747,7 @@ func renderQuestionWizardBody(
 						)
 						if opt.Recommended {
 							ui.Box().Style(
-								s.Radius(ChatRadiusPill),
+								s.Radius(ChatRadiusXS),
 								s.Background(ct.SuccessTint),
 								s.Padding(1, 7),
 							).Children(func() {
@@ -777,14 +776,14 @@ func renderQuestionWizardBody(
 					s.Align(s.Center),
 					s.Gap(10),
 					s.Padding(7, 10),
-					s.Radius(ChatRadiusLG),
+					s.Radius(ChatRadiusMD),
 					s.Background(ct.SubtleFill),
 					s.BorderWidth(1.5),
 					s.BorderColor(s.Transparent),
 				).Children(func() {
 					ui.Box().Style(
 						s.Size(22),
-						s.Radius(ChatRadiusSM),
+						s.Radius(ChatRadiusXS),
 						s.Background(ct.SecondaryFill),
 						s.TextColor(ct.MutedInk),
 						s.Align(s.Center),
@@ -890,7 +889,7 @@ func chatPromptButton(
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(0, 12),
-		s.Radius(ChatRadiusMD),
+		s.Radius(ChatRadiusSM),
 		s.Background(bg),
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(border),

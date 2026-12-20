@@ -417,7 +417,7 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 					s.Padding(0, 8),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Radius(ChatRadiusSM),
+					s.Radius(ChatRadiusXS),
 					s.Cursor(s.CursorPointer),
 					ct.focusRingAttr(),
 					s.Dynamic(func() s.Attr {
@@ -491,7 +491,7 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 					s.Align(s.Center),
 					s.Gap(6),
 					s.Padding(0, 12),
-					s.Radius(16),
+					s.Radius(ChatRadiusMD),
 					s.Background(ct.PopoverBG),
 					s.BorderWidth(ct.BorderWidth),
 					s.BorderColor(ct.HairlineDefault),
@@ -706,7 +706,7 @@ func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[
 				s.Justify(s.Center),
 				s.Gap(10),
 				s.Padding(24, 32),
-				s.Radius(ChatRadiusXL),
+				s.Radius(ChatRadiusLG),
 				s.Background(ct.PopoverBG),
 				s.BorderWidth(1.5),
 				s.BorderStyle(s.Dashed),
@@ -715,7 +715,7 @@ func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[
 			).Children(func() {
 				ui.Box().Style(
 					s.Size(44),
-					s.Radius(22),
+					s.Radius(ChatRadiusMD),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Background(ct.SubtleFill),

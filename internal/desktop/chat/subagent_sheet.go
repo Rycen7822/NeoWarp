@@ -207,7 +207,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			s.Bottom(10),
 			s.ZIndex(6),
 			s.Height(26),
-			s.Radius(13),
+			s.Radius(ChatRadiusMD),
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(0, 10),
@@ -243,7 +243,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 
 		ui.PopoverBase(pill, open, func(panel ui.Element) {
 			panel.KeepFocus().Style(
-				append(ct.popoverCardStyle(0, 560), s.MinWidth(320), s.Radius(12), s.Padding(6), s.Gap(2))...,
+				append(ct.popoverCardStyle(0, 560), s.MinWidth(320), s.Padding(6), s.Gap(2))...,
 			)
 			hasStoppable := running > 0 || needsYou > 0
 			if hasStoppable {
@@ -292,7 +292,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					s.Align(s.Center),
 					s.Gap(8),
 					s.Padding(4, 8),
-					s.Radius(ChatRadiusMD),
+					s.Radius(ChatRadiusSM),
 					s.Background(s.Transparent),
 					s.Hover(s.Background(ct.HoverBG)),
 				)
@@ -474,7 +474,7 @@ func RenderSubagentSheet(
 							s.AlignSelf(s.Start),
 							s.Gap(6),
 							s.Padding(2, 6, 2, 4),
-							s.Radius(ChatRadiusMD),
+							s.Radius(ChatRadiusSM),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(initCT.HoverBG)),
 							initCT.focusRingAttr(),
@@ -518,7 +518,7 @@ func RenderSubagentSheet(
 										s.Align(s.Center),
 										s.Gap(8),
 										s.Padding(4, 8, 4, float32(8+depth*14)),
-										s.Radius(ChatRadiusMD),
+										s.Radius(ChatRadiusSM),
 										s.Cursor(s.CursorPointer),
 										s.Hover(s.Background(ct.HoverBG)),
 										ct.focusRingAttr(),
@@ -605,7 +605,7 @@ func RenderSubagentSheet(
 							s.Align(s.Center),
 							s.Gap(8),
 							s.Padding(6, 10),
-							s.Radius(ChatRadiusLG),
+							s.Radius(ChatRadiusMD),
 							s.Background(ct.WarnTint),
 							s.BorderWidth(ct.BorderWidth),
 							s.BorderColor(ct.WarnIcon.Alpha(0.35)),
@@ -624,7 +624,7 @@ func RenderSubagentSheet(
 								s.Height(24),
 								s.Align(s.Center),
 								s.Padding(0, 10),
-								s.Radius(ChatRadiusMD),
+								s.Radius(ChatRadiusSM),
 								s.Background(s.Transparent),
 								s.BorderWidth(ct.BorderWidth),
 								s.BorderColor(ct.WarnIcon.Alpha(0.45)),

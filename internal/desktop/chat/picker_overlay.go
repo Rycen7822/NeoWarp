@@ -285,7 +285,7 @@ func renderPickerGroupHeading(ct chatTokens, heading string, topSpace bool) {
 func pickerRowAttrs(ct chatTokens, sel *ui.Selector[int], idx int, extra ...s.Attr) []s.Attr {
 	base := []s.Attr{
 		s.Width(s.Fill),
-		s.Radius(ChatRadiusMD),
+		s.Radius(ChatRadiusSM),
 		s.Cursor(s.CursorPointer),
 		s.Dynamic(func() s.Attr {
 			if sel.Is(idx) {

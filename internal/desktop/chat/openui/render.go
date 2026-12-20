@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	openuiRadiusCard    float32 = 10
-	openuiRadiusControl float32 = 8
+	openuiRadiusCard    float32 = kit.RadiusMD
+	openuiRadiusControl float32 = kit.RadiusSM
+	openuiRadiusInput   float32 = kit.RadiusMD
 	openuiDiffMaxH      float32 = 288
 )
 
@@ -1239,7 +1240,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 			ot,
 			ot.inputBG,
 			ot.hairlineDefault,
-			openuiRadiusControl,
+			openuiRadiusInput,
 			kit.ApplyUIFont(ot.t.UIFont),
 			s.FontSize(ot.uiSize),
 			s.Width(s.Fill),

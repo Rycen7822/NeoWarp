@@ -1150,7 +1150,7 @@ func renderReplyStrip(t kit.Tokens, state *SessionState) {
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(4, 4, 4, 8),
-			s.Radius(ChatRadiusLG),
+			s.Radius(ChatRadiusMD),
 			s.Background(ct.SubtleFill),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
@@ -1212,7 +1212,7 @@ func renderSelectionQuoteChip(t kit.Tokens, state *SessionState) {
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(4, 4, 4, 8),
-			s.Radius(ChatRadiusLG),
+			s.Radius(ChatRadiusMD),
 			s.Background(ct.SubtleFill),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
@@ -1286,7 +1286,7 @@ func renderAttachmentCloseBadge(ct chatTokens, state *SessionState, att Attachme
 		s.Right(-4),
 		s.ZIndex(3),
 		s.Size(16),
-		s.Radius(8),
+		s.Radius(ChatRadiusSM),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Background(ct.PopoverBG),
@@ -1355,7 +1355,7 @@ func renderImageAttachmentTile(
 				s.Bottom(3),
 				s.Left(3),
 				s.Padding(1, 5),
-				s.Radius(ChatRadiusPill),
+				s.Radius(ChatRadiusXS),
 				s.Background(ct.PrimaryFill.Alpha(0.78)),
 			).Children(func() {
 				ui.Text(fmt.Sprintf("#%d", num)).Style(
@@ -1484,7 +1484,7 @@ func popoverMenuRow(ct chatTokens, iconName, a11yLabel, text string, onClick fun
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(6, 10),
-		s.Radius(ChatRadiusMD),
+		s.Radius(ChatRadiusSM),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.HoverBG)),
 	)
@@ -1518,7 +1518,7 @@ func modelOptionRow(
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(0, 8),
-		s.Radius(ChatRadiusMD),
+		s.Radius(ChatRadiusSM),
 		s.Background(bg),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.HoverBG)),
@@ -1931,7 +1931,7 @@ func renderPermissionPopover(
 ) {
 	ct := dockChatTokensPeek(t, state)
 	panel.KeepFocus().Style(
-		append(ct.popoverCardStyle(288, 288), s.Radius(12), s.Padding(6), s.Gap(2))...,
+		append(ct.popoverCardStyle(288, 288), s.Padding(6), s.Gap(2))...,
 	)
 	ui.Dynamic(func() {
 		dynCT := dockChatTokensGet(t, state)
@@ -1958,7 +1958,7 @@ func renderPermissionPopover(
 				s.Align(s.Start),
 				s.Gap(8),
 				s.Padding(8, 10),
-				s.Radius(ChatRadiusMD),
+				s.Radius(ChatRadiusSM),
 				s.Background(bg),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(dynCT.HoverBG)),
@@ -2098,7 +2098,7 @@ func renderModelPickerPopover(
 					tab := ui.Box().Role(ui.RoleTab).Label("Agent "+agentID).Tooltip(AgentDisplayName(agentID)).
 						KeepFocus().Style(
 						s.Size(30),
-						s.Radius(ChatRadiusMD),
+						s.Radius(ChatRadiusSM),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Background(bg),
@@ -2310,7 +2310,7 @@ func renderModelPickerPopover(
 					s.Height(24),
 					s.Padding(0, 9),
 					s.Gap(4),
-					s.Radius(ChatRadiusPill),
+					s.Radius(ChatRadiusSM),
 					s.NoShrink(true),
 					s.Align(s.Center),
 					s.Background(bg),
@@ -2356,6 +2356,7 @@ func renderEffortSlider(
 		s.Cursor(s.CursorPointer),
 	)
 	sliderSize := slider.Size()
+	const padX float32 = 6
 	dragging := false
 	pickAtX := func(x float32) {
 		if len(efforts) == 0 || onSelect == nil {
@@ -2366,7 +2367,6 @@ func renderEffortSlider(
 			return
 		}
 		w := sliderSize.Peek().Width
-		const padX float32 = 10
 		span := max(w-2*padX, 1)
 		frac := min(max((x-padX)/span, 0), 1)
 		idx := int(math.Round(float64(frac) * float64(len(efforts)-1)))
@@ -2407,16 +2407,19 @@ func renderEffortSlider(
 		return false
 	})
 	slider.Draw(func(painter *ui.Painter, rect ui.Rect) {
-		const trackH float32 = 16
-		const padX float32 = 10
-		trackY := rect.Y + (rect.H-trackH)/2
+		const (
+			trackH float32 = 4
+			thumbW float32 = 10
+			thumbH float32 = 16
+		)
+		cy := rect.Y + rect.H/2
+		trackY := cy - trackH/2
 		trackRect := ui.Rect{X: rect.X, Y: trackY, W: rect.W, H: trackH}
-		painter.Fill(trackRect, ct.HairlineDefault, trackH/2)
+		painter.Fill(trackRect, ct.HairlineStrong, 2)
 		if rect.W > 2 && trackH > 2 {
 			inner := ui.Rect{X: rect.X + 1, Y: trackY + 1, W: rect.W - 2, H: trackH - 2}
-			painter.Fill(inner, ct.SecondaryFill, (trackH-2)/2)
+			painter.Fill(inner, ct.SecondaryFill, 1)
 		}
-		cy := rect.Y + rect.H/2
 		stepX := func(i int) float32 {
 			if len(efforts) <= 1 {
 				return rect.X + rect.W/2
@@ -2424,15 +2427,18 @@ func renderEffortSlider(
 			span := max(rect.W-2*padX, 0)
 			return rect.X + padX + span*float32(i)/float32(len(efforts)-1)
 		}
-		dotColor := ct.MutedInk.Alpha(0.55)
+		thumbX := stepX(activeIdx)
+		if fillW := thumbX - rect.X; fillW > 1 {
+			painter.Fill(ui.Rect{X: rect.X, Y: trackY, W: fillW, H: trackH}, ct.StrongInk.Alpha(0.55), 2)
+		}
+		tickColor := ct.MutedInk.Alpha(0.55)
 		for i := range efforts {
 			cx := stepX(i)
-			painter.Fill(ui.Rect{X: cx - 2, Y: cy - 2, W: 4, H: 4}, dotColor, 2)
+			painter.Fill(ui.Rect{X: cx - 1, Y: cy - 3.5, W: 2, H: 7}, tickColor, 1)
 		}
-		thumbX := stepX(activeIdx)
-		painter.Fill(ui.Rect{X: thumbX - 10, Y: cy - 10, W: 20, H: 20}, ct.PopoverBG, 10)
-		painter.Fill(ui.Rect{X: thumbX - 9, Y: cy - 9, W: 18, H: 18}, ct.PrimaryFill, 9)
-		painter.Fill(ui.Rect{X: thumbX - 3, Y: cy - 3, W: 6, H: 6}, ct.PrimaryOnFill, 3)
+		painter.Fill(ui.Rect{X: thumbX - thumbW/2 - 1, Y: cy - thumbH/2 - 1, W: thumbW + 2, H: thumbH + 2}, ct.PopoverBG, 3)
+		painter.Fill(ui.Rect{X: thumbX - thumbW/2, Y: cy - thumbH/2, W: thumbW, H: thumbH}, ct.PrimaryFill, 2)
+		painter.Fill(ui.Rect{X: thumbX - 1, Y: cy - 4, W: 2, H: 8}, ct.PrimaryOnFill.Alpha(0.65), 1)
 	})
 }
 
@@ -2574,14 +2580,14 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Height(6),
-				s.Radius(3),
+				s.Radius(ChatRadiusXS),
 				s.Background(ct.SubtleFill),
 				s.Overflow(s.Clip),
 			).Children(func() {
 				ui.Box().Style(
 					s.Width(s.Percent(pct)),
 					s.Height(6),
-					s.Radius(3),
+					s.Radius(ChatRadiusXS),
 					s.Background(barColor),
 				)
 			})

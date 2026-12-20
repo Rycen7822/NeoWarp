@@ -844,7 +844,7 @@ func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
 		TableMaxColumn:      24,
 		CodeBlockBackground: ct.CodeBG,
 		CodeBlockBorder:     ct.HairlineSubtle,
-		CodeBlockRadius:     ChatRadiusLG,
+		CodeBlockRadius:     ChatRadiusMD,
 		CodeBlockPadding:    0.85,
 		Mark:                ct.SelectionBG,
 		Checkbox:            ct.PrimaryFill,
@@ -1100,7 +1100,7 @@ func codeIconButton(
 	extra ...s.Attr,
 ) ui.Element {
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().
-		Style(ct.ghostIconButtonStyle(24, ChatRadiusMD, extra...)...)
+		Style(ct.ghostIconButtonStyle(24, ChatRadiusSM, extra...)...)
 	btn.OnClick(onClick)
 	btn.Children(content)
 	return btn
@@ -1112,7 +1112,7 @@ func markdownCodeFrameStyle(ct chatTokens) []s.Attr {
 		s.Background(ct.CodeBG),
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(ct.HairlineSubtle),
-		s.Radius(ChatRadiusLG),
+		s.Radius(ChatRadiusMD),
 		s.Overflow(s.Clip),
 	}
 }
@@ -2197,7 +2197,7 @@ func renderDowngradedBlock(t kit.Tokens, scale int, seg declarative.MarkdownSegm
 		s.Background(ct.CodeBG),
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(ct.HairlineSubtle),
-		s.Radius(ChatRadiusLG),
+		s.Radius(ChatRadiusMD),
 		s.Padding(10, 12),
 		s.Gap(6),
 	).Children(func() {
