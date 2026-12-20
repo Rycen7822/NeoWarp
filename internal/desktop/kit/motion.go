@@ -75,6 +75,11 @@ var (
 		ExitDuration: 130 * time.Millisecond,
 		ExitEase:     EaseOut,
 	}
+	ContentFadeTransition = &ui.Transition{
+		Opacity:   true,
+		Pose:      true,
+		Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: EaseOut},
+	}
 	TooltipTransition = &ui.Transition{
 		Opacity:      true,
 		Pose:         true,
@@ -110,6 +115,10 @@ var (
 		s.Exit(s.Collapse(true), s.Opacity(0)),
 		ui.Animate(CollapseTransition),
 	)
+	contentFadeMotion = s.Of(
+		s.Enter(s.Opacity(0), s.Translate(0, 4)),
+		ui.Animate(ContentFadeTransition),
+	)
 	tooltipMotion = s.Of(
 		s.Origin(0.5, 1),
 		s.Enter(s.Opacity(0), s.Scale(0.97), s.Translate(0, 3)),
@@ -141,6 +150,9 @@ func SheetMotion() s.Attr { return sheetMotion }
 
 // CollapseMotion returns zero-reflow clip-height enter/exit motion for disclosures.
 func CollapseMotion() s.Attr { return collapseMotion }
+
+// ContentFadeMotion returns a crisp enter-only fade+lift for swapped detail panes.
+func ContentFadeMotion() s.Attr { return contentFadeMotion }
 
 // TooltipMotion returns subtle enter/exit motion for window tooltips.
 func TooltipMotion() s.Attr { return tooltipMotion }
@@ -193,7 +205,14 @@ func PopoverMotion(side ui.Side, align s.Alignment) s.Attr {
 	)
 }
 
-type segmentedActiveMatch string
+type (
+	segmentedActiveMatch string
+	sidebarActiveMatch   struct{}
+)
+
+// SidebarActiveSlide returns the shared matched-geometry glide for single-active
+// rows across the workbench left sidebar (Projects worktrees, chats, and Bots).
+func SidebarActiveSlide() s.Attr { return MatchedSlide(sidebarActiveMatch{}) }
 
 // MatchedSlide returns a matched-geometry glide transition (e.g. toggle thumbs,
 // active segmented pills, and tab underlines) using EaseInOut over 160ms.

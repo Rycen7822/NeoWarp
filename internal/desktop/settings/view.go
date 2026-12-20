@@ -195,7 +195,10 @@ func Render(props ViewProps) {
 									if item.isUmbrella {
 										expanded := codeExpanded || q != ""
 										umbrellaActive := cur == sec && !expanded
-										umbrellaBg, umbrellaHover := navItemSurfaces(p, umbrellaActive)
+										activeBg, umbrellaHover := navItemSurfaces(p, umbrellaActive)
+										if umbrellaActive {
+											umbrellaHover = s.Transparent
+										}
 										fg := kit.Color(p.TextSub)
 										weight := s.Regular
 										if cur == sec {
@@ -214,13 +217,16 @@ func Render(props ViewProps) {
 											s.Justify(s.SpaceBetween),
 											s.Gap(8),
 											s.Radius(kit.RadiusSM),
-											s.Background(umbrellaBg),
+											s.Background(s.Transparent),
 											s.BorderWidth(0),
 											s.Hover(s.Background(umbrellaHover)),
+											s.Pressed(s.Scale(0.985)),
+											kit.ButtonPressMotion(),
 											kit.FocusRingShadow(tokens),
 											s.Cursor(s.CursorPointer),
 										).Children(func() {
 											if umbrellaActive {
+												renderNavActiveBg(activeBg)
 												renderNavActiveBar(p, controlHeight)
 											}
 											ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -235,12 +241,17 @@ func Render(props ViewProps) {
 													s.NoWrap(true),
 												)
 											})
-											chev := icons.ChevronDown
+											rot := float32(0)
 											if expanded {
-												chev = icons.ChevronUp
+												rot = 180
 											}
-											ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-												icons.Render(chev, kit.IconSizeMicro)
+											ui.Box().Style(
+												s.TextColor(kit.Color(p.TextSub)),
+												s.NoShrink(true),
+												s.Rotate(rot),
+												kit.ChevronMotion(),
+											).Children(func() {
+												icons.Render(icons.ChevronDown, kit.IconSizeMicro)
 											})
 										})
 										if expanded {
@@ -310,6 +321,8 @@ func Render(props ViewProps) {
 						s.BorderWidth(0),
 						s.Background(s.Transparent),
 						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+						s.Pressed(s.Scale(0.985)),
+						kit.ButtonPressMotion(),
 						kit.FocusRingShadow(tokens),
 						s.Cursor(s.CursorPointer),
 					).Children(func() {
@@ -343,22 +356,24 @@ func Render(props ViewProps) {
 					ui.Dynamic(func() {
 						sec := v.state.Section.Get()
 						ui.Untrack(func() struct{} {
-							switch sec {
-							case SectionCode:
-								v.renderCodeSection(tokens)
-							case SectionFeatures:
-								v.renderFeaturesSection(tokens)
-							case SectionKeybindings:
-								v.renderKeybindingsSection(tokens)
-							case SectionADE:
-								v.renderADESection(tokens)
-							case SectionPrivacy:
-								v.renderPrivacySection(tokens)
-							case SectionAbout:
-								v.renderAboutSection(tokens)
-							default:
-								v.renderAppearanceSection(tokens)
-							}
+							ui.Column().Style(s.Width(s.Fill), s.Gap(2), kit.ContentFadeMotion()).Children(func() {
+								switch sec {
+								case SectionCode:
+									v.renderCodeSection(tokens)
+								case SectionFeatures:
+									v.renderFeaturesSection(tokens)
+								case SectionKeybindings:
+									v.renderKeybindingsSection(tokens)
+								case SectionADE:
+									v.renderADESection(tokens)
+								case SectionPrivacy:
+									v.renderPrivacySection(tokens)
+								case SectionAbout:
+									v.renderAboutSection(tokens)
+								default:
+									v.renderAppearanceSection(tokens)
+								}
+							})
 							return struct{}{}
 						})
 					})
@@ -380,6 +395,21 @@ func navItemSurfaces(p theme.DerivedPalette, active bool) (bg, hoverBg s.Color) 
 	return wash, wash
 }
 
+type (
+	settingsNavBgMatch  struct{}
+	settingsNavBarMatch struct{}
+)
+
+func renderNavActiveBg(bg s.Color) {
+	ui.Box().IgnoreInput(true).Style(
+		s.Position(s.Absolute),
+		s.Insets(0),
+		s.Radius(kit.RadiusSM),
+		s.Background(bg),
+		kit.MatchedSlide(settingsNavBgMatch{}),
+	)
+}
+
 func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32) {
 	const barH float32 = 16
 	top := (itemHeight - barH) / 2
@@ -391,6 +421,7 @@ func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32) {
 		s.Height(barH),
 		s.Radius(0),
 		s.Background(kit.AccentFill(p)),
+		kit.MatchedSlide(settingsNavBarMatch{}),
 	)
 }
 
@@ -402,7 +433,10 @@ func renderNavButton(
 	onClick func(),
 ) {
 	p := tokens.Palette
-	bg, hoverBg := navItemSurfaces(p, active)
+	activeBg, hoverBg := navItemSurfaces(p, active)
+	if active {
+		hoverBg = s.Transparent
+	}
 	fg := kit.Color(p.TextSub)
 	weight := s.Regular
 	if active {
@@ -418,13 +452,16 @@ func renderNavButton(
 		s.Justify(s.Start),
 		s.Gap(9),
 		s.Radius(kit.RadiusSM),
-		s.Background(bg),
+		s.Background(s.Transparent),
 		s.BorderWidth(0),
 		s.Hover(s.Background(hoverBg)),
+		s.Pressed(s.Scale(0.985)),
+		kit.ButtonPressMotion(),
 		kit.FocusRingShadow(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
 		if active {
+			renderNavActiveBg(activeBg)
 			renderNavActiveBar(p, height)
 		}
 		if iconName != "" {

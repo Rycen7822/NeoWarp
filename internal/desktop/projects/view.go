@@ -479,6 +479,8 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 			s.BorderWidth(0),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(sidebarHoverWash(p))),
+			s.Pressed(s.Scale(0.985)),
+			kit.ButtonPressMotion(),
 			kit.FocusRingShadow(t),
 		).
 		OnClick(func() {
@@ -675,6 +677,7 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.Hover(s.Background(sidebarHoverWash(p))),
+			kit.HoverColorMotion(),
 		).Children(func() {
 			ui.Row().
 				Focusable().
@@ -689,6 +692,8 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 					s.BorderWidth(0),
+					s.Pressed(s.Scale(0.985)),
+					kit.ButtonPressMotion(),
 					kit.FocusRingShadow(t),
 					s.Cursor(s.CursorPointer),
 					s.Overflow(s.ClipX),
@@ -724,11 +729,13 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					Style(compactHoverBtnStyle(t)).
 					OnClick(func() { state.ToggleProjectCollapsed(row.ProjectID) }).
 					Children(func() {
+						rot := float32(90)
 						if row.Collapsed {
-							icons.Render(icons.ChevronRight, kit.IconSizeMicro)
-						} else {
-							icons.Render(icons.ChevronDown, kit.IconSizeMicro)
+							rot = 0
 						}
+						ui.Box().Style(s.Rotate(rot), kit.ChevronMotion()).Children(func() {
+							icons.Render(icons.ChevronRight, kit.IconSizeMicro)
+						})
 					})
 
 				moreBtn := ui.Row().
@@ -832,28 +839,31 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 	}
 
 	ui.Box().Style(s.Width(s.Fill), s.Padding(1, 6, 1, 14)).Children(func() {
+		isWorktreeActive := func() bool {
+			return state.ActiveWorkspaceID.Get() == row.WorkspaceID && state.ActiveChatSessionID.Get() == ""
+		}
 		card := ui.Column().
 			Focusable().
 			Role(ui.RoleButton).
 			Label("Workspace " + row.Title).
 			PopoverMenu(buildWorktreeMenu).
 			Style(s.Dynamic(func() s.Attr {
-				active := state.ActiveWorkspaceID.Get() == row.WorkspaceID && state.ActiveChatSessionID.Get() == ""
-				bg := s.Transparent
 				hoverBg := sidebarHoverWash(p)
-				if active {
-					bg = sidebarActiveWash(p)
-					hoverBg = bg
+				if isWorktreeActive() {
+					hoverBg = s.Transparent
 				}
 				return s.Of(
+					s.Position(s.Relative),
 					s.Width(s.Fill),
 					s.Padding(6, 8),
 					s.Gap(3),
 					s.Radius(kit.RadiusSM),
-					s.Background(bg),
+					s.Background(s.Transparent),
 					s.BorderWidth(0),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(hoverBg)),
+					s.Pressed(s.Scale(0.985)),
+					kit.ButtonPressMotion(),
 					kit.FocusRingShadow(t),
 				)
 			})).
@@ -868,6 +878,15 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 			card.Tooltip(row.Path)
 		}
 		card.Children(func() {
+			ui.Show(isWorktreeActive, func() {
+				ui.Box().IgnoreInput(true).Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.Radius(kit.RadiusSM),
+					s.Background(sidebarActiveWash(p)),
+					kit.SidebarActiveSlide(),
+				)
+			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				renderWorktreeStatusSlot(t, row)
 				ui.Text(row.Title).Style(s.Dynamic(func() s.Attr {
@@ -1044,30 +1063,33 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 			s.BorderWidth(0, 0, 0, 1),
 			s.BorderColor(kit.Color(p.Outline).Alpha(0.35)),
 		).Children(func() {
+			isAgentActive := func() bool {
+				return state.ActiveChatSessionID.Get() == row.SessionID
+			}
 			ui.Row().
 				Focusable().
 				Role(ui.RoleButton).
 				Label("Agent " + row.Title).
 				PopoverMenu(buildAgentMenu).
 				Style(s.Dynamic(func() s.Attr {
-					active := state.ActiveChatSessionID.Get() == row.SessionID
-					bg := s.Transparent
 					hoverBg := sidebarHoverWash(p)
-					if active {
-						bg = sidebarActiveWash(p)
-						hoverBg = bg
+					if isAgentActive() {
+						hoverBg = s.Transparent
 					}
 					return s.Of(
+						s.Position(s.Relative),
 						s.Width(s.Fill),
 						s.Height(30),
 						s.Padding(0, 8, 0, 6),
 						s.Align(s.Center),
 						s.Gap(6),
 						s.Radius(kit.RadiusSM),
-						s.Background(bg),
+						s.Background(s.Transparent),
 						s.BorderWidth(0),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(hoverBg)),
+						s.Pressed(s.Scale(0.985)),
+						kit.ButtonPressMotion(),
 						kit.FocusRingShadow(t),
 					)
 				})).
@@ -1079,6 +1101,15 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 					}
 				}).
 				Children(func() {
+					ui.Show(isAgentActive, func() {
+						ui.Box().IgnoreInput(true).Style(
+							s.Position(s.Absolute),
+							s.Insets(0),
+							s.Radius(kit.RadiusSM),
+							s.Background(sidebarActiveWash(p)),
+							kit.SidebarActiveSlide(),
+						)
+					})
 					renderAgentStatusGlyph(t, row)
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						RenderHarnessIcon(row.Agent, 15)
@@ -1168,6 +1199,8 @@ func compactHoverBtnStyle(t kit.Tokens) s.Attr {
 		s.Cursor(s.CursorPointer),
 		s.TextColor(kit.Color(p.TextSub)),
 		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
+		s.Pressed(s.Scale(0.95)),
+		kit.ButtonPressMotion(),
 		kit.FocusRingShadow(t),
 		s.NoShrink(true),
 	)

@@ -172,16 +172,27 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			s.Width(s.Fill),
 			s.Height(34),
 			s.Align(s.Center),
+			s.Position(s.Relative),
 			s.Gap(5),
 			s.Padding(0, 6),
 			s.Radius(kit.RadiusSM),
-			s.Background(rowBg),
+			s.Background(s.Transparent),
 			s.BorderWidth(0),
+			kit.HoverColorMotion(),
 		}
 		if !selected {
 			headerAttrs = append(headerAttrs, s.Hover(s.Background(botSidebarHoverWash(p))))
 		}
 		ui.Row().Group().Style(headerAttrs...).Children(func() {
+			if selected {
+				ui.Box().IgnoreInput(true).Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.Radius(kit.RadiusSM),
+					s.Background(rowBg),
+					kit.SidebarActiveSlide(),
+				)
+			}
 			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle bot "+bot.Name).Focusable().Style(
 				s.Size(26),
 				s.Align(s.Center),
@@ -191,6 +202,8 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.BorderWidth(0),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
+				s.Pressed(s.Scale(0.95)),
+				kit.ButtonPressMotion(),
 				kit.FocusRingShadow(t),
 				s.Cursor(s.CursorPointer),
 				s.NoShrink(true),
@@ -199,11 +212,13 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				mod.State.CollapsedBots.Toggle(bot.ID)
 			})
 			toggleBtn.Children(func() {
+				rot := float32(90)
 				if collapsed {
-					icons.Render(icons.ChevronRight, kit.IconSizeMicro)
-				} else {
-					icons.Render(icons.ChevronDown, kit.IconSizeMicro)
+					rot = 0
 				}
+				ui.Box().Style(s.Rotate(rot), kit.ChevronMotion()).Children(func() {
+					icons.Render(icons.ChevronRight, kit.IconSizeMicro)
+				})
 			})
 
 			nameBtn := ui.Row().Role(ui.RoleButton).Label("Open bot "+bot.Name).Focusable().Style(
@@ -215,6 +230,8 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.Radius(kit.RadiusSM),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
+				s.Pressed(s.Scale(0.985)),
+				kit.ButtonPressMotion(),
 				kit.FocusRingShadow(t),
 				s.Cursor(s.CursorPointer),
 			)
@@ -359,26 +376,38 @@ func renderBotBranchRow(
 			textFg = p.TextMain
 			weight = s.Medium
 			rowBg = botSidebarActiveWash(p)
-			hoverBg = rowBg
+			hoverBg = s.Transparent
 		} else if needsYou > 0 || running > 0 {
 			textFg = p.TextMain
 		}
 		row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
+			s.Position(s.Relative),
 			s.Width(s.Fill),
 			s.MinHeight(30),
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(5, 6),
 			s.Radius(kit.RadiusSM),
-			s.Background(rowBg),
+			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.TextColor(kit.Color(textFg)),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(hoverBg), s.TextColor(kit.Color(p.TextMain))),
+			s.Pressed(s.Scale(0.985)),
+			kit.ButtonPressMotion(),
 			kit.FocusRingShadow(t),
 		)
 		row.OnClick(onClick)
 		row.Children(func() {
+			if active {
+				ui.Box().IgnoreInput(true).Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.Radius(kit.RadiusSM),
+					s.Background(rowBg),
+					kit.SidebarActiveSlide(),
+				)
+			}
 			if prefixBadge != "" {
 				kit.Badge(kit.BadgeProps{Tokens: t, Text: prefixBadge, Tone: kit.BadgeMuted})
 			} else {
