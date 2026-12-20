@@ -385,6 +385,15 @@ func renderUnreadMarker(t kit.Tokens, state *SessionState) {
 	})
 }
 
+var activityLineMotion = s.Of(
+	s.Enter(s.Opacity(0)),
+	ui.Animate(&ui.Transition{
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: 120 * time.Millisecond, Ease: kit.EaseOut},
+		ExitDuration: -1,
+	}),
+)
+
 func renderInStreamActivityLine(t kit.Tokens, state *SessionState) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	ui.Show(func() bool { return state.ActivityLine.Get() != "" }, func() {
@@ -394,9 +403,7 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState) {
 			s.Gap(8),
 			s.Padding(10, 0, 2, 0),
 			s.NoShrink(true),
-			s.Enter(s.Opacity(0)),
-			s.Exit(s.Opacity(0)),
-			kit.HoverOpacityMotion(),
+			activityLineMotion,
 		).Children(func() {
 			renderActivitySpinner(16, ct.BodyInk, ct.HairlineDefault)
 			ui.Text(state.ActivityLine.Get).Style(

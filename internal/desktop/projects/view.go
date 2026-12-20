@@ -873,8 +873,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 				)
 			})).
 			OnClick(func() {
-				state.SetActiveWorkspace(row.WorkspaceID)
-				state.SetActiveChatSession("")
+				state.SelectByPointer(row.WorkspaceID, "")
 				if props.Actions.ActivateWorkspace != nil {
 					props.Actions.ActivateWorkspace(row.ProjectID, row.WorkspaceID)
 				}
@@ -889,7 +888,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(sidebarActiveWash(p)),
-					kit.ProjectsActiveSlide(),
+					kit.ProjectsActiveSlideIf(state.NavByPointer != nil && state.NavByPointer.Peek()),
 				)
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -1099,8 +1098,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 					)
 				})).
 				OnClick(func() {
-					state.SetActiveWorkspace(row.WorkspaceID)
-					state.SetActiveChatSession(row.SessionID)
+					state.SelectByPointer(row.WorkspaceID, row.SessionID)
 					if props.Actions.ActivateChatSession != nil {
 						props.Actions.ActivateChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
 					}
@@ -1112,7 +1110,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 							s.Insets(0),
 							s.Radius(kit.RadiusSM),
 							s.Background(sidebarActiveWash(p)),
-							kit.ProjectsActiveSlide(),
+							kit.ProjectsActiveSlideIf(state.NavByPointer != nil && state.NavByPointer.Peek()),
 						)
 					})
 					renderAgentStatusGlyph(t, row)

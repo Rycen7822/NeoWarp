@@ -116,6 +116,7 @@ type PanelState struct {
 	compMode   *ui.Signal[ComparisonMode]
 	wrapLines  *ui.Signal[bool]
 	diffLayout *ui.Signal[editor.DiffLayout]
+	bulkToggle *ui.Signal[bool]
 	revision   *ui.Signal[uint64]
 }
 
@@ -133,6 +134,7 @@ func NewPanelState(repoRoot string, tokens kit.Tokens, limits git.SizeLimits) *P
 		compMode:   ui.NewSignal(CompareHead),
 		wrapLines:  ui.NewSignal(false),
 		diffLayout: ui.NewSignal(editor.DiffUnified),
+		bulkToggle: ui.NewSignal(false),
 		revision:   ui.NewSignal[uint64](1),
 	}
 }
@@ -592,6 +594,9 @@ func (st *PanelState) ToggleCard(id string) bool {
 	if c == nil {
 		return false
 	}
+	if st.bulkToggle != nil && st.bulkToggle.Peek() {
+		st.bulkToggle.Set(false)
+	}
 	next := !c.expanded.Peek()
 	c.userToggled = true
 	c.expanded.Set(next)
@@ -602,6 +607,9 @@ func (st *PanelState) SetCardExpanded(id string, expanded bool) {
 	c := st.findCard(st.viewMode.Peek(), id)
 	if c == nil {
 		return
+	}
+	if st.bulkToggle != nil && st.bulkToggle.Peek() {
+		st.bulkToggle.Set(false)
 	}
 	c.userToggled = true
 	c.expanded.Set(expanded)
@@ -617,6 +625,9 @@ func (st *PanelState) ToggleAllActive() bool {
 			anyExpanded = true
 			break
 		}
+	}
+	if st.bulkToggle != nil {
+		st.bulkToggle.Set(true)
 	}
 	next := !anyExpanded
 	for _, c := range cards {

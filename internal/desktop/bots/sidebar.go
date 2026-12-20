@@ -190,7 +190,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(rowBg),
-					kit.BotsActiveSlide(),
+					kit.BotsActiveSlideIf(mod.State.IsPointerNav("bot:"+botID)),
 				)
 			}
 			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle bot "+bot.Name).Focusable().Style(
@@ -240,6 +240,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				s.Cursor(s.CursorPointer),
 			)
 			nameBtn.OnClick(func() {
+				mod.State.MarkPointerNav("bot:" + bot.ID)
 				prevID := mod.State.SelectedBotID.Peek()
 				mod.State.SelectedBotID.Set(bot.ID)
 				mod.State.ChiefOfStaffOpen.Set(false)
@@ -341,8 +342,10 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					renderBotBranchRow(
 						t, mod, bot.ID, "Chat "+chatNode.Title, "", chatNode.Title,
 						activeChatKey != "" && activeChatKey == chatKey,
+						mod.State.IsPointerNav("chat:"+chatKey),
 						chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
 						func() {
+							mod.State.MarkPointerNav("chat:" + chatKey)
 							mod.actions().OpenChat(bot.ID, chatNode.ID)
 						},
 					)
@@ -353,8 +356,10 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 					renderBotBranchRow(
 						t, mod, bot.ID, "Group "+groupNode.Name, "Group", groupNode.Name,
 						activeChatKey != "" && activeChatKey == groupKey,
+						mod.State.IsPointerNav("chat:"+groupKey),
 						groupNode.NeedsYou, 0, groupNode.Workers,
 						func() {
+							mod.State.MarkPointerNav("chat:" + groupKey)
 							mod.actions().OpenGroup(bot.ID, groupNode.ID)
 						},
 					)
@@ -368,7 +373,7 @@ func renderBotBranchRow(
 	t kit.Tokens,
 	mod *Module,
 	botID, a11yLabel, prefixBadge, title string,
-	active bool,
+	active, slide bool,
 	needsYou, running int,
 	workers []BotWorkerNode,
 	onClick func(),
@@ -412,7 +417,7 @@ func renderBotBranchRow(
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(rowBg),
-					kit.BotsActiveSlide(),
+					kit.BotsActiveSlideIf(slide),
 				)
 			}
 			if prefixBadge != "" {

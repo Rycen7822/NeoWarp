@@ -531,7 +531,7 @@ func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool
 		if state.LandedRowID != nil {
 			state.LandedRowID.Set(m.MessageID)
 		}
-		return state.RevealRow(m.MessageID)
+		return state.RevealRowAnimated(m.MessageID, false)
 	}
 	if actions != nil {
 		actions.JumpToOutline(OutlineEntry{MessageID: m.MessageID, Sequence: m.Sequence})

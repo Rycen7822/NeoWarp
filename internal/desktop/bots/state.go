@@ -653,8 +653,30 @@ type State struct {
 	Notice            *ui.Signal[string]
 	ExpandedProposals *ui.Set[string]
 
-	wizardMu    sync.Mutex
-	wizardDraft *wizardDraftState
+	wizardMu         sync.Mutex
+	wizardDraft      *wizardDraftState
+	pointerNavTarget string
+}
+
+// MarkPointerNav records the sidebar row target last activated via pointer click.
+func (s *State) MarkPointerNav(target string) {
+	if s == nil {
+		return
+	}
+	s.wizardMu.Lock()
+	s.pointerNavTarget = target
+	s.wizardMu.Unlock()
+}
+
+// IsPointerNav reports whether target matches the most recent pointer sidebar click.
+func (s *State) IsPointerNav(target string) bool {
+	if s == nil || target == "" {
+		return false
+	}
+	s.wizardMu.Lock()
+	ok := s.pointerNavTarget == target
+	s.wizardMu.Unlock()
+	return ok
 }
 
 func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {

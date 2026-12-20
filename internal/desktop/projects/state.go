@@ -124,6 +124,7 @@ type State struct {
 	SSHCandidates       *ui.Signal[[]rpcv1.SSHConfigCandidate]
 	ActiveWorkspaceID   *ui.Signal[string]
 	ActiveChatSessionID *ui.Signal[string]
+	NavByPointer        *ui.Signal[bool]
 	ActivityOpen        *ui.Signal[bool]
 	SectionCollapsed    *ui.Signal[bool]
 	ShowHidden          *ui.Signal[bool]
@@ -152,6 +153,7 @@ func NewState() *State {
 		SSHCandidates:         ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
 		ActiveWorkspaceID:     ui.NewSignal(""),
 		ActiveChatSessionID:   ui.NewSignal(""),
+		NavByPointer:          ui.NewSignal(false),
 		ActivityOpen:          ui.NewSignal(false),
 		SectionCollapsed:      ui.NewSignal(false),
 		ShowHidden:            ui.NewSignal(false),
@@ -211,6 +213,38 @@ func (st *State) SetActiveChatSession(sessionID string) {
 		return
 	}
 	st.ActiveChatSessionID.Set(sessionID)
+}
+
+// SelectByPointer updates the active workspace/chat target from a sidebar
+// pointer click so the active highlight glides smoothly.
+func (st *State) SelectByPointer(workspaceID, sessionID string) {
+	if st == nil {
+		return
+	}
+	if st.NavByPointer != nil {
+		st.NavByPointer.Set(true)
+	}
+	if workspaceID != "" {
+		st.SetActiveWorkspace(workspaceID)
+	}
+	st.SetActiveChatSession(sessionID)
+}
+
+// SyncActiveBinding updates active selection from tab switching or keyboard
+// navigation, snapping without glide whenever the target actually changed.
+func (st *State) SyncActiveBinding(workspaceID, sessionID string) {
+	if st == nil {
+		return
+	}
+	changed := (workspaceID != "" && st.ActiveWorkspaceID != nil && st.ActiveWorkspaceID.Peek() != workspaceID) ||
+		(st.ActiveChatSessionID != nil && st.ActiveChatSessionID.Peek() != sessionID)
+	if changed && st.NavByPointer != nil {
+		st.NavByPointer.Set(false)
+	}
+	if workspaceID != "" {
+		st.SetActiveWorkspace(workspaceID)
+	}
+	st.SetActiveChatSession(sessionID)
 }
 
 func (st *State) OpenAddProject(envID, mode, bindProjectID string) {

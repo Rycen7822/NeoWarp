@@ -1070,9 +1070,15 @@ func (s *SessionState) ScrollToEnd() {
 	}
 }
 
-// RevealRow scrolls the transcript list to the visible index of messageID
-// after expanding its settled turn if folded, returning false if absent.
+// RevealRow scrolls the transcript list smoothly to the visible index of
+// messageID after expanding its settled turn if folded, returning false if absent.
 func (s *SessionState) RevealRow(messageID string) bool {
+	return s.RevealRowAnimated(messageID, true)
+}
+
+// RevealRowAnimated scrolls the transcript list to messageID, snapping
+// immediately when animate is false (for keyboard find stepping).
+func (s *SessionState) RevealRowAnimated(messageID string, animate bool) bool {
 	if s == nil || messageID == "" {
 		return false
 	}
@@ -1099,7 +1105,11 @@ func (s *SessionState) RevealRow(messageID string) bool {
 			curRows := s.Rows.Peek()
 			idx := VisibleRowIndex(curRows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
 			if idx >= 0 {
-				list.ScrollTo(idx, 0, ui.Smooth)
+				if animate {
+					list.ScrollTo(idx, 0, ui.Smooth)
+				} else {
+					list.ScrollTo(idx, 0)
+				}
 			}
 		}
 	}

@@ -707,3 +707,42 @@ func TestProjectRowChevronAnimatesOnCollapseToggle(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestProjectActiveIndicatorSnapsOnKeyboardSyncAndGlidesOnPointer(t *testing.T) {
+	st := NewState()
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Projects: []rpcv1.Project{{ID: "p-1", DisplayName: "Repo"}},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-1", ProjectID: "p-1", DisplayName: "main", Branch: "main"},
+			{ID: "ws-2", ProjectID: "p-1", DisplayName: "feat", Branch: "feat"},
+		},
+	})
+	st.SelectByPointer("ws-1", "")
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(320), s.Height(600)).Children(func() {
+			Panel(Props{Tokens: testTokens(), State: st})
+		})
+	}, 320, 600)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
+
+	st.SyncActiveBinding("ws-2", "")
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected keyboard/tab SyncActiveBinding not to glide sidebar active indicator")
+	}
+
+	st.SelectByPointer("ws-1", "")
+	tt.Frame()
+	st.SelectByPointer("ws-2", "")
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected pointer SelectByPointer to glide sidebar active indicator")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected sidebar active indicator glide to settle")
+	}
+	assertReactiveClean(t, tt)
+}

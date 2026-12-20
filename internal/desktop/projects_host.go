@@ -1040,10 +1040,7 @@ func (sh *Shell) syncActiveWorkspaceFromBinding(b tabWorkspaceBinding, sessionID
 	if sh.wb == nil || sh.wb.projectsState == nil {
 		return
 	}
-	if b.WorkspaceID != "" {
-		sh.wb.projectsState.SetActiveWorkspace(b.WorkspaceID)
-	}
-	sh.wb.projectsState.SetActiveChatSession(sessionID)
+	sh.wb.projectsState.SyncActiveBinding(b.WorkspaceID, sessionID)
 	if ws, env, ok := sh.lookupWorkspaceEnv(b.WorkspaceID); ok {
 		sh.syncWorkspaceContext(ws, env)
 	}

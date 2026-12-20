@@ -492,6 +492,10 @@ func TestShellChatQueueWizardAndCoverGuards(t *testing.T) {
 		{ID: "q2", Text: "second", DeliveryMode: chatui.DeliveryQueue, State: "waiting"},
 	})
 	tt.Frame()
+	if r, ok := tt.Find("Move queued up q2"); ok {
+		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+		tt.Frame()
+	}
 	if err := tt.Click("Move queued up q2"); err != nil {
 		t.Fatalf("click Move queued up q2: %v", err)
 	}

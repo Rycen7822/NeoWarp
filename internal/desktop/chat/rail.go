@@ -23,6 +23,12 @@ const (
 	railCloseGrace      = 140 * time.Millisecond
 )
 
+var railTickMotionAttr = ui.Animate(&ui.Transition{
+	Colors:    true,
+	Width:     true,
+	Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: kit.EaseOut},
+})
+
 // OutlineEntry represents one message anchor displayed in the right MessageRail,
 // backed by chat_outline_cache or derived from loaded user turns.
 type OutlineEntry struct {
@@ -367,6 +373,7 @@ func renderMessageRail(
 				scheduleClose()
 			})
 
+			railKeyStep := ui.NewSignal(false)
 			rail.OnKey(func(ev ui.KeyEvent) bool {
 				entries := outline.Peek()
 				if len(entries) == 0 {
@@ -378,6 +385,7 @@ func renderMessageRail(
 				}
 				cur := min(max(focusedIdx.Peek(), 0), len(entries)-1)
 				if next, ok := RailStepIndex(ev.Key, cur, len(entries)); ok {
+					railKeyStep.Set(true)
 					hoveredIdx.Set(-1)
 					focusedIdx.Set(next)
 					openOverlay(len(entries) > ShortChatRailThreshold)
@@ -404,11 +412,6 @@ func renderMessageRail(
 						return
 					}
 					longMode := len(entries) > ShortChatRailThreshold
-					tickAnim := ui.Animate(&ui.Transition{
-						Colors:    true,
-						Width:     true,
-						Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: kit.EaseOut},
-					})
 
 					for _, idx := range tickIndices {
 						if idx < 0 || idx >= len(entries) {
@@ -433,10 +436,12 @@ func renderMessageRail(
 								return
 							}
 							cancelClose()
+							railKeyStep.Set(false)
 							hoveredIdx.Set(tickIdx)
 							openOverlay(longMode)
 						})
 						tickHit.OnClick(func() {
+							railKeyStep.Set(false)
 							focusedIdx.Set(tickIdx)
 							if longMode {
 								openOverlay(true)
@@ -449,22 +454,25 @@ func renderMessageRail(
 							ui.Box().Label("Rail tick "+ent.MessageID).Style(
 								s.Height(2),
 								s.Radius(1),
-								tickAnim,
 								s.Dynamic(func() s.Attr {
+									anim := railTickMotionAttr
+									if railKeyStep.Get() {
+										anim = s.Of()
+									}
 									exp := railExpanded.Get()
 									cur := focusedIdx.Get()
 									hov := hoveredIdx.Get()
 									active := tickIdx == cur || (hov >= 0 && tickIdx == hov)
 									if exp {
 										if active {
-											return s.Of(s.Width(20), s.Background(ct.FgBase))
+											return s.Of(anim, s.Width(20), s.Background(ct.FgBase))
 										}
-										return s.Of(s.Width(12), s.Background(ct.FgBase.Alpha(0.50)))
+										return s.Of(anim, s.Width(12), s.Background(ct.FgBase.Alpha(0.50)))
 									}
 									if active {
-										return s.Of(s.Width(10), s.Background(ct.FgBase.Alpha(0.30)))
+										return s.Of(anim, s.Width(10), s.Background(ct.FgBase.Alpha(0.30)))
 									}
-									return s.Of(s.Width(8), s.Background(ct.FgBase.Alpha(0.18)))
+									return s.Of(anim, s.Width(8), s.Background(ct.FgBase.Alpha(0.18)))
 								}),
 							)
 						})
@@ -473,33 +481,38 @@ func renderMessageRail(
 			})
 
 			ui.Show(previewOpen, func() {
-				ui.Dynamic(func() {
-					entries := outline.Get()
-					if len(entries) == 0 {
-						return
-					}
-					idx := hoveredIdx.Get()
-					if idx < 0 || idx >= len(entries) {
-						idx = min(max(focusedIdx.Get(), 0), len(entries)-1)
-					}
-					anchor, ok := tickAnchors[idx]
-					if !ok {
-						anchor = rail
-					}
-					ent := entries[idx]
-					rct := resolveChatTokens(t, state.FontScale.Get())
-					ui.AttachTo(anchor, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
-						panelAttrs := ct.popoverCardMotionStyle(288, 288, ui.SideLeft, s.Center)
-						panelAttrs = append(panelAttrs, s.Padding(10, 12), s.Gap(6), s.Cursor(s.CursorPointer))
-						panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().
-							OnPressOutside(func() { previewOpen.Set(false) }).
-							OnHover(onPanelHover).
-							OnClick(func() {
-								focusedIdx.Set(idx)
-								jumpTo(ent)
-								closeOverlays()
-							}).
-							Style(panelAttrs...)
+				ui.AttachTo(rail, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}, func(panel ui.Element) {
+					panelAttrs := ct.popoverCardMotionStyle(288, 288, ui.SideLeft, s.Center)
+					panelAttrs = append(panelAttrs, s.Padding(10, 12), s.Gap(6), s.Cursor(s.CursorPointer))
+					panel.Role(ui.RoleStatus).Label("Rail preview").KeepFocus().
+						OnPressOutside(func() { previewOpen.Set(false) }).
+						OnHover(onPanelHover).
+						OnClick(func() {
+							entries := outline.Peek()
+							if len(entries) == 0 {
+								return
+							}
+							idx := hoveredIdx.Peek()
+							if idx < 0 || idx >= len(entries) {
+								idx = min(max(focusedIdx.Peek(), 0), len(entries)-1)
+							}
+							focusedIdx.Set(idx)
+							jumpTo(entries[idx])
+							closeOverlays()
+						}).
+						Style(panelAttrs...)
+
+					ui.Dynamic(func() {
+						entries := outline.Get()
+						if len(entries) == 0 {
+							return
+						}
+						idx := hoveredIdx.Get()
+						if idx < 0 || idx >= len(entries) {
+							idx = min(max(focusedIdx.Get(), 0), len(entries)-1)
+						}
+						ent := entries[idx]
+						rct := resolveChatTokens(t, state.FontScale.Get())
 
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 							ui.Text(fmt.Sprintf("%d / %d", idx+1, len(entries))).Style(

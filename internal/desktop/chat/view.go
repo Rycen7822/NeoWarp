@@ -537,28 +537,15 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 
 func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions ChatActions) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
+	visible := ui.NewMemo(func() bool {
+		b := state.RecoveryBanner.Get()
+		return b.Visible && len(b.Sessions) > 0
+	})
+	expanded := ui.NewMemo(func() bool {
+		return state.RecoveryBanner.Get().Expanded
+	})
 
-	ui.Dynamic(func() {
-		banner := state.RecoveryBanner.Get()
-		if !banner.Visible || len(banner.Sessions) == 0 {
-			return
-		}
-		var resumableIDs []string
-		needsYouCount := 0
-		var firstNeedsYou string
-		for _, sess := range banner.Sessions {
-			if sess.Status == "resumable" || sess.Status == "failed" {
-				resumableIDs = append(resumableIDs, sess.SessionID)
-			}
-			if sess.Status == "needs-you" {
-				needsYouCount++
-				if firstNeedsYou == "" {
-					firstNeedsYou = sess.SessionID
-				}
-			}
-		}
-
-		rct := resolveChatTokens(t, state.FontScale.Get())
+	ui.Show(visible, func() {
 		ui.Column().Role(ui.RoleStatus).Label("Restart recovery banner").KeepFocus().Style(
 			s.Position(s.Absolute),
 			s.Bottom(12),
@@ -580,19 +567,55 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 					icons.Render(icons.Refresh, 14)
 				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(fmt.Sprintf("%s interrupted before restart", pluralCount(len(banner.Sessions), "chat", "chats"))).Style(
-						rct.sansStyle(rct.UISize, s.Medium),
+					ui.Text(func() string {
+						n := len(state.RecoveryBanner.Get().Sessions)
+						return fmt.Sprintf("%s interrupted before restart", pluralCount(n, "chat", "chats"))
+					}).Style(
+						s.Dynamic(func() s.Attr {
+							rct := resolveChatTokens(t, state.FontScale.Get())
+							return rct.sansStyle(rct.UISize, s.Medium)
+						}),
 						s.TextColor(ct.StrongInk),
 					)
 					ui.Text("Resuming won't send your prompts again.").Style(
-						rct.sansStyle(rct.CaptionSize, s.Regular),
+						s.Dynamic(func() s.Attr {
+							rct := resolveChatTokens(t, state.FontScale.Get())
+							return rct.sansStyle(rct.CaptionSize, s.Regular)
+						}),
 						s.TextColor(ct.MutedInk),
 					)
 				})
-				chatGhostIconButton(ct, icons.ChevronDown, "Toggle recovery details", "Details", func() {
+				toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle recovery details").Tooltip("Details").Focusable().KeepFocus().Style(
+					s.Size(26),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(ChatRadiusSM),
+					s.Background(s.Transparent),
+					s.TextColor(ct.MutedInk),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+					s.Pressed(s.Scale(0.95)),
+					kit.ButtonPressMotion(),
+					ct.focusRingAttr(),
+					s.NoShrink(true),
+				)
+				toggleBtn.OnClick(func() {
 					b := state.RecoveryBanner.Peek()
 					b.Expanded = !b.Expanded
 					state.RecoveryBanner.Set(b)
+				})
+				toggleBtn.Children(func() {
+					ui.Box().Style(
+						kit.ChevronMotion(),
+						s.Dynamic(func() s.Attr {
+							if expanded.Get() {
+								return s.Rotate(180)
+							}
+							return s.Rotate(0)
+						}),
+					).Children(func() {
+						icons.Render(icons.ChevronDown, 14)
+					})
 				})
 				chatGhostIconButton(ct, icons.Close, "Dismiss recovery banner", "Dismiss", func() {
 					b := state.RecoveryBanner.Peek()
@@ -604,7 +627,26 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 				})
 			})
 
-			if len(resumableIDs) > 0 || needsYouCount > 0 {
+			ui.Dynamic(func() {
+				banner := state.RecoveryBanner.Get()
+				var resumableIDs []string
+				needsYouCount := 0
+				var firstNeedsYou string
+				for _, sess := range banner.Sessions {
+					if sess.Status == "resumable" || sess.Status == "failed" {
+						resumableIDs = append(resumableIDs, sess.SessionID)
+					}
+					if sess.Status == "needs-you" {
+						needsYouCount++
+						if firstNeedsYou == "" {
+							firstNeedsYou = sess.SessionID
+						}
+					}
+				}
+				if len(resumableIDs) == 0 && needsYouCount == 0 {
+					return
+				}
+				rct := resolveChatTokens(t, state.FontScale.Get())
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(6)).Children(func() {
 					if needsYouCount > 0 {
 						renderToastButton(
@@ -633,47 +675,52 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 						)
 					}
 				})
-			}
+			})
 
-			if banner.Expanded {
+			ui.Show(expanded, func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Gap(4),
 					s.Padding(6, 0, 0, 0),
 					s.BorderWidth(ct.BorderWidth, 0, 0, 0),
 					s.BorderColor(ct.HairlineSubtle),
+					kit.CollapseMotion(),
 				).Children(func() {
-					for _, sess := range banner.Sessions {
-						item := sess
-						ui.Row().Style(
-							s.Width(s.Fill),
-							s.Align(s.Center),
-							s.Gap(6),
-							s.Padding(4, 6),
-							s.Radius(ChatRadiusSM),
-							s.Background(ct.SubtleFill),
-						).Children(func() {
-							ui.Text(item.Title).Style(
-								rct.sansStyle(rct.CaptionSize, s.Regular),
-								s.TextColor(ct.BodyInk),
-								s.Grow(1),
-								s.MinWidth(0),
-								s.SingleLine(true),
-							)
-							ui.Text(item.Status).Style(
-								rct.sansStyle(rct.MicroSize, s.Medium),
-								s.TextColor(ct.MutedInk),
-								s.NoWrap(true),
-							)
-							chatGhostIconButton(ct, icons.ExternalLink, "Open recovery "+item.SessionID, "Open", func() {
-								if actions != nil {
-									actions.OpenRecoverySession(item.SessionID)
-								}
+					ui.Dynamic(func() {
+						banner := state.RecoveryBanner.Get()
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						for _, sess := range banner.Sessions {
+							item := sess
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Align(s.Center),
+								s.Gap(6),
+								s.Padding(4, 6),
+								s.Radius(ChatRadiusSM),
+								s.Background(ct.SubtleFill),
+							).Children(func() {
+								ui.Text(item.Title).Style(
+									rct.sansStyle(rct.CaptionSize, s.Regular),
+									s.TextColor(ct.BodyInk),
+									s.Grow(1),
+									s.MinWidth(0),
+									s.SingleLine(true),
+								)
+								ui.Text(item.Status).Style(
+									rct.sansStyle(rct.MicroSize, s.Medium),
+									s.TextColor(ct.MutedInk),
+									s.NoWrap(true),
+								)
+								chatGhostIconButton(ct, icons.ExternalLink, "Open recovery "+item.SessionID, "Open", func() {
+									if actions != nil {
+										actions.OpenRecoverySession(item.SessionID)
+									}
+								})
 							})
-						})
-					}
+						}
+					})
 				})
-			}
+			})
 		})
 	})
 }
