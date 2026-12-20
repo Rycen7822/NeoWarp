@@ -1727,10 +1727,14 @@ func TestResolveInheritedEnvCondaUVNpmAndDedupe(t *testing.T) {
 		"CONDA_DEFAULT_ENV": "py312",
 		"VIRTUAL_ENV":       "/home/dev/app/.venv",
 		"PNPM_HOME":         "/home/dev/.pnpm",
+		"NPM_CONFIG_PREFIX": `D:\dev\tool_home\npm\global`,
 		"IGNORED_SECRET":    "nope",
 	}, nil)
 	if wslOut["CONDA_DEFAULT_ENV"] != "py312" || wslOut["VIRTUAL_ENV"] != "/home/dev/app/.venv" {
 		t.Fatalf("unexpected WSL inherited env: %+v", wslOut)
+	}
+	if _, leaked := wslOut["NPM_CONFIG_PREFIX"]; leaked || strings.Contains(wslOut["WSLENV"], "NPM_CONFIG_PREFIX") {
+		t.Fatalf("Windows drive path must not leak into WSL env: %+v", wslOut)
 	}
 	if _, leaked := wslOut["IGNORED_SECRET"]; leaked {
 		t.Fatal("non-allowlisted var leaked into WSL inherited env")

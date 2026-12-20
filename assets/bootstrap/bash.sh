@@ -225,3 +225,7 @@ __neowarp_install_debug_trap() {
 
 __neowarp_install_prompt_command
 __neowarp_install_debug_trap
+if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
+    __neowarp_wrap_ps1
+    printf '\033[?25l'
+fi

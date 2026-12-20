@@ -17,12 +17,11 @@ __neowarp_env_last_b64=""
 __neowarp_urlencode_path() {
     # shellcheck disable=SC2034
     local LC_ALL=C
-    # Disable multibyte indexing inside this function so UTF-8 bytes encode cleanly.
-    setopt localoptions nomultibyte 2>/dev/null || true
-    local str="$1"
-    local i len=${#str} ch hex out=""
-    for ((i = 0; i < len; i++)); do
-        ch="${str:i:1}"
+    setopt localoptions nomultibyte no_ksh_arrays 2>/dev/null || true
+    local str="$1" ch hex out=""
+    local -i i len=${#str}
+    for ((i = 1; i <= len; i++)); do
+        ch="${str[i]}"
         case "$ch" in
             [a-zA-Z0-9.~_/-]|:)
                 out+="$ch"
@@ -84,10 +83,25 @@ __neowarp_emit_env() {
     fi
 }
 
+__neowarp_teardown_external_prompts() {
+    if (( $+functions[prompt_powerlevel9k_teardown] )); then
+        prompt_powerlevel9k_teardown 2>/dev/null || true
+    fi
+    if autoload -Uz add-zsh-hook 2>/dev/null; then
+        add-zsh-hook -D precmd '(_p9k_|powerlevel9k_|starship_|_omp_|prompt_pure_)*' 2>/dev/null || true
+        add-zsh-hook -D preexec '(_p9k_|powerlevel9k_|starship_|_omp_|prompt_pure_)*' 2>/dev/null || true
+    fi
+}
+
 __neowarp_wrap_prompt() {
     if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
         PROMPT=$'%{\033[?25l\033]133;A\007\033]133;B\007%}'
+        PS1="$PROMPT"
         RPROMPT=""
+        RPS1=""
+        PROMPT2=""
+        PS2=""
+        PROMPT_EOL_MARK=""
         return 0
     fi
     local current="${PROMPT:-}"
@@ -123,6 +137,12 @@ __neowarp_preexec() {
 __neowarp_chpwd() {
     __neowarp_emit_osc7
 }
+
+if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
+    __neowarp_teardown_external_prompts
+    __neowarp_wrap_prompt
+    printf '\033[?25l'
+fi
 
 if autoload -Uz add-zsh-hook 2>/dev/null; then
     add-zsh-hook precmd __neowarp_precmd

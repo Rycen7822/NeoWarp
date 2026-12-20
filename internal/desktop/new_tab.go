@@ -432,7 +432,11 @@ func (sh *Shell) LaunchProfileTab(
 		gctx := sh.resolveNewTabGroupContext()
 		cwd := firstNonEmptyString(gctx.WorkspaceDir, sh.activeCWD.Peek(), resolveInitialDir(sh.cfg.TerminalDir))
 		spec.CWD = cwd
-		envMap, _ := ResolveInheritedEnv(cwd, termcontract.HostLocal, gctx.LiveEnv, nil)
+		var inheritedLive map[string]string
+		if gctx.Host != termcontract.HostWSL {
+			inheritedLive = gctx.LiveEnv
+		}
+		envMap, _ := ResolveInheritedEnv(cwd, termcontract.HostLocal, inheritedLive, nil)
 		spec.Env = envMapToSlice(envMap)
 		if gctx.ProjectID != "" {
 			binding = tabWorkspaceBinding{
@@ -516,10 +520,18 @@ func (sh *Shell) LaunchEnvTab(
 	var binding tabWorkspaceBinding
 	if effScope == newTabScopeGroup {
 		if env.Kind == coreprojects.EnvKindWSL {
-			envMap, _ := ResolveInheritedEnv(ws.Path, termcontract.HostWSL, gctx.LiveEnv, nil)
-			spec.Env = envMapToSlice(envMap)
+			sameDistro := gctx.Host == termcontract.HostWSL &&
+				(gctx.WSLDistro == "" || strings.EqualFold(gctx.WSLDistro, env.WSLDistro))
+			if sameDistro && len(gctx.LiveEnv) > 0 {
+				envMap, _ := ResolveInheritedEnv(ws.Path, termcontract.HostWSL, gctx.LiveEnv, nil)
+				spec.Env = envMapToSlice(envMap)
+			}
 		} else if env.Kind != coreprojects.EnvKindSSH {
-			envMap, _ := ResolveInheritedEnv(spec.CWD, termcontract.HostLocal, gctx.LiveEnv, nil)
+			var inheritedLive map[string]string
+			if gctx.Host != termcontract.HostWSL {
+				inheritedLive = gctx.LiveEnv
+			}
+			envMap, _ := ResolveInheritedEnv(spec.CWD, termcontract.HostLocal, inheritedLive, nil)
 			spec.Env = envMapToSlice(envMap)
 		}
 		if gctx.ProjectID != "" {

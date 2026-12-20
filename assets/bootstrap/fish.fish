@@ -113,3 +113,7 @@ if functions -q fish_prompt; and not functions -q __neowarp_original_fish_prompt
         printf '\033]133;B\007'
     end
 end
+
+if test "$NEOWARP_INPUT_MODE" = "warp"
+    printf '\033[?25l'
+end

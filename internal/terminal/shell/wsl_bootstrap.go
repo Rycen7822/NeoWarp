@@ -388,6 +388,7 @@ func buildWSLLauncherScript(
 	script := strings.Join([]string{
 		`_nw_host=$(command -p hostname 2>/dev/null || command -p uname -n 2>/dev/null || printf 'localhost')`,
 		`_nw_pwd=${PWD:-/}`,
+		`if [ "${NEOWARP_INPUT_MODE:-}" = "warp" ]; then printf '\033[?25l'; fi`,
 		`printf '\033]7;file://%s%s\007\033]133;A;neowarp_init=1\007' "$_nw_host" "$_nw_pwd"`,
 		`if [ -n "$1" ]; then _nw_sel=$(command -v "$1" 2>/dev/null || printf '%s' "$1"); else`,
 		`  _nw_sel=$(${SHELL:-/bin/sh} -c 'printenv SHELL' </dev/null 2>/dev/null || true)`,
@@ -398,6 +399,36 @@ func buildWSLLauncherScript(
 		`[ -x "$_nw_sel" ] || _nw_sel=/bin/sh`,
 		`case "$_nw_sel" in`,
 		`  *zsh*)`,
+		`    if [ -n "$3" ] && [ -r "$3" ]; then`,
+		`      _nw_zd="${XDG_RUNTIME_DIR:-/tmp}/neowarp-zdotdir-$(id -u)"`,
+		`      if mkdir -p "$_nw_zd" 2>/dev/null && chmod 700 "$_nw_zd" 2>/dev/null; then`,
+		`        _nw_p="$$"`,
+		`        printf '%s\n' \`,
+		`          'if [[ -n "${NEOWARP_ORIG_ZDOTDIR:-}" ]]; then ZDOTDIR="$NEOWARP_ORIG_ZDOTDIR"; else unset ZDOTDIR; fi' \`,
+		`          'if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then typeset -g POWERLEVEL9K_INSTANT_PROMPT=off; fi' \`,
+		`          'if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then typeset -g POWERLEVEL9K_DISABLE_INSTANT_PROMPT=true; fi' \`,
+		`          '[[ -r "${ZDOTDIR:-$HOME}/.zshenv" ]] && source "${ZDOTDIR:-$HOME}/.zshenv"' \`,
+		`          'NEOWARP_ORIG_ZDOTDIR="${ZDOTDIR:-}"' \`,
+		`          '[[ -n "${NEOWARP_WRAP_ZDOTDIR:-}" ]] && ZDOTDIR="$NEOWARP_WRAP_ZDOTDIR"' \`,
+		`          > "$_nw_zd/.zshenv.tmp.$_nw_p" && mv -f "$_nw_zd/.zshenv.tmp.$_nw_p" "$_nw_zd/.zshenv"`,
+		`        printf '%s\n' \`,
+		`          'if [[ -n "${NEOWARP_ORIG_ZDOTDIR:-}" ]]; then ZDOTDIR="$NEOWARP_ORIG_ZDOTDIR"; else unset ZDOTDIR; fi' \`,
+		`          '[[ -r "${ZDOTDIR:-$HOME}/.zprofile" ]] && source "${ZDOTDIR:-$HOME}/.zprofile"' \`,
+		`          '[[ -n "${NEOWARP_WRAP_ZDOTDIR:-}" ]] && ZDOTDIR="$NEOWARP_WRAP_ZDOTDIR"' \`,
+		`          > "$_nw_zd/.zprofile.tmp.$_nw_p" && mv -f "$_nw_zd/.zprofile.tmp.$_nw_p" "$_nw_zd/.zprofile"`,
+		`        printf '%s\n' \`,
+		`          'if [[ -n "${NEOWARP_ORIG_ZDOTDIR:-}" ]]; then ZDOTDIR="$NEOWARP_ORIG_ZDOTDIR"; else unset ZDOTDIR; fi' \`,
+		`          'unset NEOWARP_WRAP_ZDOTDIR NEOWARP_ORIG_ZDOTDIR' \`,
+		`          'if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then typeset -g POWERLEVEL9K_INSTANT_PROMPT=off; fi' \`,
+		`          'if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then typeset -g POWERLEVEL9K_DISABLE_INSTANT_PROMPT=true; fi' \`,
+		`          '[[ -r "${ZDOTDIR:-$HOME}/.zshrc" ]] && source "${ZDOTDIR:-$HOME}/.zshrc"' \`,
+		`          '[[ -n "${NEOWARP_ZSH_INIT:-}" && -r "$NEOWARP_ZSH_INIT" ]] && source "$NEOWARP_ZSH_INIT"' \`,
+		`          'unset NEOWARP_ZSH_INIT' \`,
+		`          > "$_nw_zd/.zshrc.tmp.$_nw_p" && mv -f "$_nw_zd/.zshrc.tmp.$_nw_p" "$_nw_zd/.zshrc"`,
+		`        NEOWARP_ORIG_ZDOTDIR="${ZDOTDIR:-}" NEOWARP_WRAP_ZDOTDIR="$_nw_zd" NEOWARP_ZSH_INIT="$3" ` +
+			`ZDOTDIR="$_nw_zd" exec "$_nw_sel" -l -g`,
+		`      fi`,
+		`    fi`,
 		`    exec "$_nw_sel" -l -g`,
 		`    ;;`,
 		`  *bash*)`,
@@ -473,6 +504,9 @@ func buildWSLEnvSlice(spec terminal.SessionLaunchSpec) ([]string, string, error)
 	entries := []WSLENVEntry{
 		{Name: "TERM_PROGRAM", Flags: "u"},
 		{Name: "NEOWARP_SESSION_ID", Flags: "u"},
+	}
+	if _, ok := lookupEnvCaseInsensitive(envMap, "NEOWARP_INPUT_MODE"); ok {
+		entries = append(entries, WSLENVEntry{Name: "NEOWARP_INPUT_MODE", Flags: "u"})
 	}
 	if strings.TrimSpace(spec.CWD) != "" {
 		// Windows paths need path translation (/p) + Win32->WSL direction (/u): single-slash /pu.

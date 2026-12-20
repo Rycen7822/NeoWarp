@@ -329,7 +329,7 @@ func resolveInheritedWSLEnv(out map[string]string, liveEnv map[string]string) (m
 	wslKeys := make([]string, 0, len(liveEnv))
 	for k, v := range liveEnv {
 		key := strings.TrimSpace(k)
-		if key == "" || v == "" || !isAllowedInheritedLiveKey(key) {
+		if key == "" || v == "" || !isAllowedInheritedLiveKey(key) || isWindowsPathEnvValue(v) {
 			continue
 		}
 		out[key] = v
@@ -389,6 +389,18 @@ func isAllowedInheritedLiveKey(key string) bool {
 	return strings.HasPrefix(upper, "NPM_CONFIG_") ||
 		strings.HasPrefix(upper, "NVM_") ||
 		strings.HasPrefix(upper, "UV_")
+}
+
+func isWindowsPathEnvValue(v string) bool {
+	s := strings.TrimSpace(v)
+	if strings.HasPrefix(s, `\\`) {
+		return true
+	}
+	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) &&
+		s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		return true
+	}
+	return false
 }
 
 func prependUniquePathEntries(prepend []string, existing string) string {

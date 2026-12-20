@@ -243,7 +243,7 @@ func TestWSLBootstrapBuilderSingleCommandAndEarlyPromptState(t *testing.T) {
 		WSLDistro:        "Ubuntu-24.04",
 		CWD:              `D:\dev\NeoWarp-go`,
 		ShellIntegration: true,
-		Env:              []string{"USER_CUSTOM=1", "WSLENV=USER_CUSTOM/u"},
+		Env:              []string{"USER_CUSTOM=1", "NEOWARP_INPUT_MODE=warp", "WSLENV=USER_CUSTOM/u"},
 	})
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
@@ -253,12 +253,21 @@ func TestWSLBootstrapBuilderSingleCommandAndEarlyPromptState(t *testing.T) {
 		t.Fatalf("unexpected argv: %v", plan.Argv)
 	}
 	joined := strings.Join(plan.Argv, " ")
-	for _, want := range []string{"--distribution Ubuntu-24.04", "--cd /mnt/d/dev/NeoWarp-go", "--shell-type standard", "--exec /bin/sh -c"} {
+	for _, want := range []string{
+		"--distribution Ubuntu-24.04",
+		"--cd /mnt/d/dev/NeoWarp-go",
+		"--shell-type standard",
+		"--exec /bin/sh -c",
+		"NEOWARP_ZSH_INIT",
+		"POWERLEVEL9K_INSTANT_PROMPT=off",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("argv missing %q: %v", want, plan.Argv)
 		}
 	}
-	if !strings.Contains(plan.WSLENV, "NEOWARP_INITIAL_CWD/pu") || !strings.Contains(plan.WSLENV, "USER_CUSTOM/u") {
+	if !strings.Contains(plan.WSLENV, "NEOWARP_INITIAL_CWD/pu") ||
+		!strings.Contains(plan.WSLENV, "NEOWARP_INPUT_MODE/u") ||
+		!strings.Contains(plan.WSLENV, "USER_CUSTOM/u") {
 		t.Fatalf("unexpected WSLENV: %q", plan.WSLENV)
 	}
 	if plan.ZshInit == nil || plan.ZshInit.UsedFallback {
@@ -381,6 +390,33 @@ func TestBootstrapperPrepareLaunch(t *testing.T) {
 	}
 	if len(gotPwsh.Command) == 0 || gotPwsh.Command[0] != "pwsh" {
 		t.Fatalf("expected pwsh launch command, got %v", gotPwsh.Command)
+	}
+
+	gotBarePS, err := b.PrepareLaunch(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		Command:          []string{`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`},
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("PrepareLaunch(bare powershell): %v", err)
+	}
+	if len(gotBarePS.Command) < 6 || gotBarePS.Command[0] != `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` ||
+		!strings.Contains(strings.Join(gotBarePS.Command, " "), "pwsh.ps1") {
+		t.Fatalf("expected bootstrapped powershell command preserving exe, got %v", gotBarePS.Command)
+	}
+
+	gotCustom, err := b.PrepareLaunch(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		Command:          []string{"pwsh", "-Command", "echo hi"},
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("PrepareLaunch(custom args): %v", err)
+	}
+	if len(gotCustom.Command) != 3 || gotCustom.Command[2] != "echo hi" {
+		t.Fatalf("custom command with user args must not be rewritten, got %v", gotCustom.Command)
 	}
 }
 

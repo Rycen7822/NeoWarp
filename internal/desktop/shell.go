@@ -622,12 +622,29 @@ func (sh *Shell) applyLocalLaunchDefaults(spec *termcontract.SessionLaunchSpec) 
 	if spec.Host == termcontract.HostLocal && len(spec.Command) == 0 {
 		applyConfiguredStartupShell(spec, startupShell, customShell)
 	}
-	if spec.Host == termcontract.HostLocal && len(spec.Command) == 0 &&
-		sh.cfg.BootstrapDir != "" && shellIntEnabled {
-		spec.ShellIntegration = true
-		if spec.Shell == "" {
-			spec.Shell = detectDefaultLocalShell()
+	if sh.cfg.BootstrapDir != "" && shellIntEnabled {
+		if spec.Host == termcontract.HostWSL && len(spec.Command) == 0 {
+			spec.ShellIntegration = true
+		} else if spec.Host == termcontract.HostLocal && canBootstrapLocalCommand(spec.Shell, spec.Command) {
+			spec.ShellIntegration = true
+			if spec.Shell == "" {
+				spec.Shell = detectDefaultLocalShell()
+			}
 		}
+	}
+}
+
+func canBootstrapLocalCommand(shellKind termcontract.ShellKind, cmd []string) bool {
+	if len(cmd) == 0 {
+		return true
+	}
+	switch shellKind {
+	case termcontract.ShellPwsh, termcontract.ShellZsh, termcontract.ShellFish:
+		return len(cmd) == 1
+	case termcontract.ShellBash:
+		return len(cmd) == 1 || (len(cmd) == 3 && cmd[1] == "--login" && cmd[2] == "-i")
+	default:
+		return false
 	}
 }
 
