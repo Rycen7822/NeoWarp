@@ -1030,11 +1030,11 @@ func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Align(s.Center),
+		s.Justify(s.Center),
 		s.Overflow(s.Scroll),
 		s.Background(kit.Color(p.Raw.Background)),
 		s.Padding(24, 24),
 	).Children(func() {
-		ui.Box().Style(s.Grow(1), s.MinHeight(16))
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.MaxWidth(440),
@@ -1050,7 +1050,6 @@ func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
 				})
 			})
 		})
-		ui.Box().Style(s.Grow(1), s.MinHeight(32))
 	})
 }
 
@@ -1154,7 +1153,7 @@ func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, s
 				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 					icons.Render(icons.Terminal, 22)
 				})
-				ui.Text("NeoWarp").Style(
+				ui.Text("NeoWarp").Role(ui.RoleHeading).Level(1).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(tokens.UIFont.Size+4),
 					s.FontWeight(s.Semibold),

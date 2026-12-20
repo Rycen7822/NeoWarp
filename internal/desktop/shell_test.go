@@ -1903,20 +1903,34 @@ func TestBlankTabOpenReplaceInPlaceAndStandaloneVsGroup(t *testing.T) {
 
 	blank2 := sh.OpenBlankTab()
 	sh.SetNewTabScope(newTabScopeGroup)
+	tt.Resize(1920, 1080)
 	tt.Frame()
-	groupTitleRect, okGroup := tt.Find("NeoWarp")
+	groupHeading, okGroup := tt.AccessByRole(ui.RoleHeading, "NeoWarp")
 	if !okGroup {
 		t.Fatal("expected NeoWarp heading on blank tab in group scope")
 	}
+	paletteRect, okPalette := tt.Find(sh.tr.T(i18n.KeyPaletteTitle))
+	if !okPalette {
+		t.Fatal("expected Command Palette row on blank tab")
+	}
+	midY := (groupHeading.Bounds.Y + paletteRect.Y + paletteRect.H) / 2
+	paneCenterY := float32(42 + (1080-42)/2)
+	if groupHeading.Bounds.Y < 180 || midY < paneCenterY-32 || midY > paneCenterY+32 {
+		t.Fatalf("blank tab content not vertically centered at 1920x1080: top=%.1f bottom=%.1f mid=%.1f want~%.1f",
+			groupHeading.Bounds.Y, paletteRect.Y+paletteRect.H, midY, paneCenterY)
+	}
 	sh.SetNewTabScope(newTabScopeStandalone)
 	tt.Frame()
-	standaloneTitleRect, okStandalone := tt.Find("NeoWarp")
+	standaloneHeading, okStandalone := tt.AccessByRole(ui.RoleHeading, "NeoWarp")
 	if !okStandalone {
 		t.Fatal("expected NeoWarp heading on blank tab in standalone scope")
 	}
-	if groupTitleRect != standaloneTitleRect {
-		t.Fatalf("NeoWarp heading shifted across scope switch: group=%+v standalone=%+v", groupTitleRect, standaloneTitleRect)
+	if groupHeading.Bounds != standaloneHeading.Bounds {
+		t.Fatalf("NeoWarp heading shifted across scope switch: group=%+v standalone=%+v",
+			groupHeading.Bounds, standaloneHeading.Bounds)
 	}
+	tt.Resize(1440, 860)
+	tt.Frame()
 	tabsWithBlank2 := sh.titleBarTabs()
 	blank2Slot := len(tabsWithBlank2) - 1
 	standaloneID, err := sh.LaunchProfileTab(prof, newTabScopeStandalone, blank2)
