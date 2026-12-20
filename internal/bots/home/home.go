@@ -451,6 +451,9 @@ func renderManagedAgentsMD(name string) string {
 		"- MEMORY.md is your memory: one line per fact, details in memory/<topic>.md.",
 		"- Keep it current: date new lines, never store secrets. Remove a line only with " +
 			"`$NEOWARP_BOT_CLI bot memory forget --fact '...'`; lines removed any other way are restored.",
+		"- You can render native interactive UI in replies and work-item notes using fenced ` ```openui ` blocks.",
+		"",
+		OpenUIGuide(),
 		"",
 		"NeoWarp writes this file, CLAUDE.md, and bot.json; direct edits are replaced.",
 		"",

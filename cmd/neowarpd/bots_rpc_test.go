@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/items"
 	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
@@ -1294,5 +1295,102 @@ func TestBotLookAroundTidyUpAndChiefDigest(t *testing.T) {
 	}
 	if len(digest.Highlights) < 2 {
 		t.Fatalf("expected highlights across sections, got %+v", digest.Highlights)
+	}
+}
+
+func TestDaemonBotSessionReceivesPreambleAndOpenUIBootstrapRegularChatDoesNot(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	adp := &fakeChatAdapter{}
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			AdapterFactory:     func(string) (adapters.Adapter, error) { return adp, nil },
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "ui-bot", "name": "UI Bot", "agent": "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	agentsMD, err := os.ReadFile(filepath.Join(bot.Folder, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	if !strings.Contains(string(agentsMD), "### OpenUI Interactive Views") {
+		t.Fatalf("expected OpenUI guide in managed AGENTS.md, got:\n%s", string(agentsMD))
+	}
+
+	botSessID := "bot-" + bot.ID + "-default"
+	regularWS := t.TempDir()
+	for _, sc := range []struct {
+		id  string
+		dir string
+	}{
+		{id: botSessID, dir: regularWS},
+		{id: "chat-regular-1", dir: regularWS},
+	} {
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id":            sc.id,
+			"workspace_dir": sc.dir,
+			"provider_kind": "codex",
+			"title":         sc.id,
+		}, nil); err != nil {
+			t.Fatalf("chat.session.create %s: %v", sc.id, err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+			"session_id": sc.id,
+			"message_id": "m-" + sc.id,
+			"text":       "hello",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.send %s: %v", sc.id, err)
+		}
+	}
+
+	waitUntil(t, 3*time.Second, "both live sessions opened", func() bool {
+		adp.mu.Lock()
+		defer adp.mu.Unlock()
+		return len(adp.configs) >= 2
+	})
+
+	adp.mu.Lock()
+	botCfg := adp.configs[0]
+	regCfg := adp.configs[1]
+	adp.mu.Unlock()
+
+	if botCfg.CWD != bot.Folder {
+		t.Fatalf("bot session CWD = %q, want %q", botCfg.CWD, bot.Folder)
+	}
+	if botCfg.Env["NEOWARP_BOT_ID"] != bot.ID || botCfg.Env["NEOWARP_BOT_CLI"] == "" {
+		t.Fatalf("unexpected bot session env: %+v", botCfg.Env)
+	}
+	for _, want := range []string{"## SOUL.md", "### OpenUI Interactive Views", "@OpenDiff", "@ToAssistant"} {
+		if !strings.Contains(botCfg.Instructions, want) {
+			t.Fatalf("bot session Instructions missing %q", want)
+		}
+	}
+
+	if regCfg.CWD != regularWS {
+		t.Fatalf("regular chat CWD = %q, want %q", regCfg.CWD, regularWS)
+	}
+	if regCfg.Instructions != "" {
+		t.Fatalf("regular chat must not receive OpenUI or bot instructions, got %q", regCfg.Instructions)
+	}
+	if _, hasBotID := regCfg.Env["NEOWARP_BOT_ID"]; hasBotID {
+		t.Fatalf("regular chat must not receive bot env, got %+v", regCfg.Env)
 	}
 }

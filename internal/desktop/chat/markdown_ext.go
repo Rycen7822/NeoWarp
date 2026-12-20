@@ -1929,6 +1929,20 @@ type streamSegmentSlot struct {
 	ouiSlot int
 }
 
+func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, raw string) {
+	if raw == "" {
+		return
+	}
+	updateMarkdownScale(t, opts, scale)
+	for _, seg := range declarative.DowngradeOversizeMarkdown(raw, DefaultOversizeParagraphBytes) {
+		if seg.Kind == declarative.SegmentPlainDowngraded {
+			renderDowngradedBlock(t, scale, seg)
+		} else {
+			markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
+		}
+	}
+}
+
 func renderStaticMessageSegments(
 	t kit.Tokens,
 	scale int,
@@ -1952,13 +1966,7 @@ func renderStaticMessageSegments(
 			renderOpenUIDoc(st, doc, row, slot, onOpenUI)
 			continue
 		}
-		for _, seg := range declarative.DowngradeOversizeMarkdown(bseg.Text, DefaultOversizeParagraphBytes) {
-			if seg.Kind == declarative.SegmentPlainDowngraded {
-				renderDowngradedBlock(t, scale, seg)
-			} else {
-				markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
-			}
-		}
+		renderStaticMarkdownOnly(t, scale, opts, bseg.Text)
 	}
 }
 
@@ -2132,7 +2140,7 @@ func renderStreamingOpenUISegments(
 // RenderMessageContent renders a message row's Markdown text together with any
 // embedded ```openui blocks or structured OpenUISource natively via openui.
 func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActions, row *MessageRow) {
-	renderMessageContentScaled(t, nil, opts, actions, row)
+	renderMessageContentScaled(t, nil, opts, actions, row, true)
 }
 
 func renderMessageContentScaled(
@@ -2141,6 +2149,7 @@ func renderMessageContentScaled(
 	opts *markdown.Options,
 	actions ChatActions,
 	row *MessageRow,
+	enableOpenUI bool,
 ) {
 	if row == nil {
 		return
@@ -2149,6 +2158,20 @@ func renderMessageContentScaled(
 		if st := lookupSessionByFontScale(scaleSig); st != nil {
 			BindChatMarkdownLightbox(opts, st)
 		}
+	}
+	if !enableOpenUI {
+		ui.Show(row.Streaming, func() {
+			renderScaledMarkdownStream(t, scaleSig, opts, row.Text, row.Done)
+		}, func() {
+			ui.Dynamic(func() {
+				scale := DefaultFontScale
+				if scaleSig != nil {
+					scale = scaleSig.Get()
+				}
+				renderStaticMarkdownOnly(t, scale, opts, row.Text.Get())
+			})
+		})
+		return
 	}
 	onOpenUI := func(ev openui.ActionEvent) {
 		if actions != nil {

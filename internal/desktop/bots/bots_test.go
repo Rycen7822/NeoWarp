@@ -823,3 +823,66 @@ func TestWizardAutoFocusEscapeAndSettingsRootBackToHome(t *testing.T) {
 	}
 	assertBotsReactiveClean(t, ttHome)
 }
+
+func TestBotHomeWorkItemOpenUIRenderingAndActions(t *testing.T) {
+	var repliedBot, repliedItem, repliedAns string
+	var openedChip ItemLinkChip
+	mod := NewModule(&CallbackActions{
+		OnReplyWorkItem: func(botID, itemID, ans string) {
+			repliedBot, repliedItem, repliedAns = botID, itemID, ans
+		},
+		OnOpenLinkChip: func(_ string, ch ItemLinkChip) {
+			openedChip = ch
+		},
+	})
+	mod.State.SelectedBotID.Set("bot-1")
+	mod.State.Bots.Set([]BotSummary{{ID: "bot-1", Name: "ReleaseBot"}})
+	note := strings.Join([]string{
+		"Ready to ship v1.2.",
+		"```openui",
+		`$reason = "CI green"`,
+		`root = Card("Release Check", [`,
+		`  Input("reason", "Release note", $reason),`,
+		`  Row([`,
+		`    Button("Approve deploy", Action([@ToAssistant("Approve deploy")]), "primary"),`,
+		`    Button("Review diff", Action([@OpenDiff("cmd/main.go")]), "secondary")`,
+		`  ])`,
+		`], "All tests passed")`,
+		"```",
+	}, "\n")
+	mod.State.WorkItems.Set([]WorkItemView{{
+		ID:     "it-42",
+		BotID:  "bot-1",
+		Number: 42,
+		Title:  "Ship v1.2",
+		Status: "needs-you",
+		Note:   note,
+	}})
+	mod.State.ActiveItemID.Set("it-42")
+
+	tt := ui.NewTester(func() {
+		HomePanelView(HomePanelProps{Tokens: testBotsTokens(), Module: mod})
+	}, 620, 960)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Ready to ship v1.2.") || !tt.HasText("Release Check") {
+		t.Fatalf("expected both prose and OpenUI card in WorkItem detail, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Approve deploy"); err != nil {
+		t.Fatalf("click Approve deploy: %v", err)
+	}
+	tt.Frame()
+	if repliedBot != "bot-1" || repliedItem != "it-42" || !strings.Contains(repliedAns, "Approve deploy") ||
+		!strings.Contains(repliedAns, "reason: CI green") {
+		t.Fatalf("unexpected OpenUI reply: bot=%q item=%q ans=%q", repliedBot, repliedItem, repliedAns)
+	}
+	if err := tt.Click("Review diff"); err != nil {
+		t.Fatalf("click Review diff: %v", err)
+	}
+	tt.Frame()
+	if openedChip.Kind != "diff" || openedChip.Target != "cmd/main.go" {
+		t.Fatalf("unexpected OpenDiff chip: %+v", openedChip)
+	}
+	assertBotsReactiveClean(t, tt)
+}

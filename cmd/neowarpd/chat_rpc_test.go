@@ -572,6 +572,7 @@ type fakeChatAdapter struct {
 	mu      sync.Mutex
 	opened  int
 	last    *fakeLiveSession
+	configs []adapters.SessionConfig
 }
 
 func (f *fakeChatAdapter) Descriptor() rpcv1.AgentDescriptor {
@@ -586,6 +587,7 @@ func (f *fakeChatAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (a
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened++
+	f.configs = append(f.configs, cfg)
 	if f.openErr != nil {
 		return nil, f.openErr
 	}

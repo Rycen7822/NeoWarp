@@ -502,6 +502,13 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add("SelectItem", reqStr("value"), reqStr("label"))
 	add("Checkbox", boolCtrlProps...)
 	add("Toggle", boolCtrlProps...)
+
+	addAction := func(name, desc string, params ...PropSpec) {
+		lib.Actions[name] = &ActionSpec{Name: name, Description: desc, Params: params}
+	}
+	addAction("OpenFile", "Open a workspace or bot file in NeoWarp preview", reqStr("path"), optNum("line"))
+	addAction("OpenDiff", "Open NeoWarp Git Review diff panel", optStr("path"))
+	addAction("ReplyItem", "Reply to a NeoWarp Bot work item", reqStr("itemId"), reqStr("answer"))
 	return lib
 }
 

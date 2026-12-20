@@ -16,6 +16,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -455,11 +456,14 @@ func (sh *Shell) paneCoverLabel(paneID string) string {
 }
 
 func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.SessionState {
+	isBot := strings.HasPrefix(strings.TrimSpace(sessID), "bot-")
 	if existing := sh.wb.ade.ChatSession(sessID); existing != nil {
+		existing.EnableOpenUI = isBot
 		sh.bindChatSessionCallbacks(existing)
 		return existing
 	}
 	sess := sh.wb.ade.OpenChatSession(sessID, title)
+	sess.EnableOpenUI = isBot
 	sh.applySettingsToChatSession(sess, sh.Settings())
 	sh.bindChatSessionCallbacks(sess)
 	if sh.wb.ade.DaemonConnected() && len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
@@ -732,9 +736,99 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 		OnQueryPicker: func(mode chatui.PickerMode, query string) []chatui.PickerItem {
 			return sh.queryChatPicker(sess, mode, query)
 		},
+		OnOpenUIAction: func(_ string, ev openui.ActionEvent) {
+			if sess == nil || !sess.EnableOpenUI {
+				return
+			}
+			sh.handleBotOpenUIAction(sess, ev)
+		},
 		OnSwitchAgent: handoff,
 		OnHandOff:     handoff,
 	}
+}
+
+func (sh *Shell) handleBotOpenUIAction(sess *chatui.SessionState, ev openui.ActionEvent) {
+	if sess == nil || !sess.EnableOpenUI {
+		return
+	}
+	switch ev.Type {
+	case "continue_conversation":
+		text := openui.FormatActionMessage(ev)
+		if text == "" {
+			return
+		}
+		mode := chatui.DeliverySend
+		if sess.Busy.Peek() {
+			mode = chatui.DeliverySteer
+		}
+		sh.sendChatPayload(sess, chatui.SendPayload{
+			Text:           text,
+			Mode:           mode,
+			PermissionMode: sess.PermissionMode.Peek(),
+			ModelID:        sess.ModelID.Peek(),
+			Effort:         sess.Effort.Peek(),
+			FastMode:       sess.FastMode.Peek(),
+			PlanMode:       sess.PlanMode.Peek(),
+		})
+	case "open_url":
+		rawURL, _ := ev.Params["url"].(string)
+		if safeURL, ok := openui.SafeOpenURL(rawURL); ok {
+			if c := ui.Current(); c != nil {
+				c.OpenURL(safeURL)
+			}
+		}
+	case "OpenFile":
+		path, _ := ev.Params["path"].(string)
+		if clean := strings.TrimSpace(path); clean != "" {
+			if err := sh.OpenBotFilePreview(clean, true); err != nil {
+				sh.setChatNotice(sess, "Open file failed: "+err.Error())
+			}
+		}
+	case "OpenDiff":
+		path, _ := ev.Params["path"].(string)
+		sh.OpenBotDiffReview("", strings.TrimSpace(path), true)
+	case "ReplyItem":
+		itemID, _ := ev.Params["itemId"].(string)
+		answer, _ := ev.Params["answer"].(string)
+		if strings.TrimSpace(itemID) == "" || strings.TrimSpace(answer) == "" {
+			return
+		}
+		if mod := sh.ensureBotsModule(); mod != nil && mod.Actions != nil {
+			botID := sh.botIDForSession(sess)
+			if botID != "" {
+				mod.Actions.ReplyWorkItem(botID, strings.TrimSpace(itemID), strings.TrimSpace(answer))
+			}
+		}
+	}
+}
+
+func (sh *Shell) botIDForSession(sess *chatui.SessionState) string {
+	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
+		return ""
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil {
+		return ""
+	}
+	sessID := strings.TrimSpace(sess.SessionID)
+	botName := strings.TrimSpace(sess.BotHomeName.Peek())
+	bestID := ""
+	bestLen := -1
+	for _, b := range mod.State.Bots.Peek() {
+		for _, candidate := range []string{strings.TrimSpace(b.ID), strings.TrimSpace(b.Slug)} {
+			if candidate == "" {
+				continue
+			}
+			if strings.HasPrefix(sessID, "bot-"+candidate+"-") && len(candidate) > bestLen {
+				bestID = b.ID
+				bestLen = len(candidate)
+			}
+		}
+		if bestID == "" && botName != "" && strings.EqualFold(strings.TrimSpace(b.Name), botName) {
+			bestID = b.ID
+		}
+	}
+	return bestID
 }
 
 func (sh *Shell) queryChatPicker(

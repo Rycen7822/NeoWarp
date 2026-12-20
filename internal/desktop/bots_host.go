@@ -141,6 +141,7 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 	if sess == nil {
 		return ""
 	}
+	sess.EnableOpenUI = true
 	if bot != nil {
 		sess.BotHomeName.Set(bot.Name)
 		if strings.TrimSpace(bot.Agent) != "" {

@@ -3,7 +3,9 @@ package bots
 import (
 	"fmt"
 	"strings"
+	"sync"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -551,10 +553,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView) {
 		s.Overflow(s.Scroll),
 	).Children(func() {
 		if item.Note != "" {
-			ui.Text(item.Note).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			renderWorkItemNote(t, mod, item)
 		}
 
 		if len(item.Links) > 0 {
@@ -722,4 +721,113 @@ func filterForBot[T any](items []T, botID string, itemBotID func(T) string) []T 
 		}
 	}
 	return out
+}
+
+var botOpenUILib = sync.OnceValue(openui.DefaultNeoWarpLibrary)
+
+type botNoteSegment struct {
+	isOpenUI bool
+	text     string
+}
+
+func splitBotNoteOpenUI(raw string) []botNoteSegment {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.Contains(norm, "```") || !strings.Contains(strings.ToLower(norm), "openui") {
+		return []botNoteSegment{{text: norm}}
+	}
+	lines := strings.Split(norm, "\n")
+	var out []botNoteSegment
+	var buf []string
+	inOpenUI := false
+	fenceTicks := 0
+	flush := func(isUI bool) {
+		joined := strings.TrimSpace(strings.Join(buf, "\n"))
+		buf = buf[:0]
+		if joined != "" {
+			out = append(out, botNoteSegment{isOpenUI: isUI, text: joined})
+		}
+	}
+	for _, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		ticks := 0
+		for ticks < len(trimmed) && trimmed[ticks] == '`' {
+			ticks++
+		}
+		if inOpenUI {
+			if ticks >= fenceTicks && strings.TrimSpace(trimmed[ticks:]) == "" {
+				inOpenUI = false
+				fenceTicks = 0
+				flush(true)
+				continue
+			}
+			buf = append(buf, ln)
+			continue
+		}
+		if ticks >= 3 && strings.EqualFold(strings.TrimSpace(trimmed[ticks:]), "openui") {
+			flush(false)
+			inOpenUI = true
+			fenceTicks = ticks
+			continue
+		}
+		buf = append(buf, ln)
+	}
+	flush(inOpenUI)
+	return out
+}
+
+func renderWorkItemNote(t kit.Tokens, mod *Module, item WorkItemView) {
+	p := t.Palette
+	segs := splitBotNoteOpenUI(item.Note)
+	onAction := func(ev openui.ActionEvent) {
+		switch ev.Type {
+		case "continue_conversation":
+			if msg := openui.FormatActionMessage(ev); msg != "" {
+				mod.actions().ReplyWorkItem(item.BotID, item.ID, msg)
+			}
+		case "ReplyItem":
+			targetID, _ := ev.Params["itemId"].(string)
+			if strings.TrimSpace(targetID) == "" {
+				targetID = item.ID
+			}
+			answer, _ := ev.Params["answer"].(string)
+			if strings.TrimSpace(answer) != "" {
+				mod.actions().ReplyWorkItem(item.BotID, strings.TrimSpace(targetID), strings.TrimSpace(answer))
+			}
+		case "OpenFile":
+			path, _ := ev.Params["path"].(string)
+			if clean := strings.TrimSpace(path); clean != "" {
+				mod.actions().OpenLinkChip(item.BotID, ItemLinkChip{Kind: "file", Target: clean, Label: clean})
+			}
+		case "OpenDiff":
+			path, _ := ev.Params["path"].(string)
+			clean := strings.TrimSpace(path)
+			lbl := clean
+			if lbl == "" {
+				lbl = "Git diff"
+			}
+			mod.actions().OpenLinkChip(item.BotID, ItemLinkChip{Kind: "diff", Target: clean, Label: lbl})
+		case "open_url":
+			rawURL, _ := ev.Params["url"].(string)
+			if safeURL, ok := openui.SafeOpenURL(rawURL); ok {
+				if c := ui.Current(); c != nil {
+					c.OpenURL(safeURL)
+				}
+			}
+		}
+	}
+	for _, seg := range segs {
+		if !seg.isOpenUI {
+			ui.Text(seg.text).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			continue
+		}
+		doc := openui.ParseBatch(botOpenUILib(), seg.text)
+		openui.RenderDocument(openui.RenderProps{
+			Tokens:   t,
+			Doc:      doc,
+			OnAction: onAction,
+		})
+	}
 }

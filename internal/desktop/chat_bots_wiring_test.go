@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui"
@@ -453,6 +455,164 @@ func TestBotImportTriggerLookNowScheduleAndDigestHydration(t *testing.T) {
 	digest := mod.State.ChiefOfStaff.Peek()
 	if digest.Needs[0].Title != "Confirm release window" || digest.Today[0].Title != "Nightly CI green" {
 		t.Fatalf("unexpected ChiefOfStaff entries: %+v", digest)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestBotChatOpenUIActionsAndRegularChatOptOut(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	segs := chatui.SplitOpenUISegments(home.OpenUIGuideExample())
+	if len(segs) != 1 || segs[0].Kind != chatui.BodySegmentOpenUI {
+		t.Fatalf("expected single OpenUI fenced segment in guide example, got %+v", segs)
+	}
+	doc := openui.ParseBatch(openui.DefaultNeoWarpLibrary(), segs[0].Text)
+	if len(doc.Errors) != 0 || doc.Root == nil {
+		t.Fatalf("OpenUIGuideExample failed to parse cleanly: errors=%+v root=%v", doc.Errors, doc.Root)
+	}
+
+	wsDir := t.TempDir()
+	previewFile := filepath.Join(wsDir, "notes.txt")
+	if err := os.WriteFile(previewFile, []byte("hello openui\n"), 0o600); err != nil {
+		t.Fatalf("write preview file: %v", err)
+	}
+
+	var mu sync.Mutex
+	var sentTexts []string
+	var repliedItem, repliedAns string
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-bot-openui"})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		return map[string]any{"session": map[string]any{"id": p.SessionID}}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionCreate, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionSend, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		sentTexts = append(sentTexts, p.Text)
+		mu.Unlock()
+		return map[string]any{"admission": map[string]any{"outcome": "immediate"}}, nil
+	})
+	srv.Register(rpcv1.MethodBotItemComment, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.BotItemCommentParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		repliedItem, repliedAns = p.ItemUID, p.Text
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(context.Background(), c2)
+			}()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	regTabID := sh.OpenChatTab("Regular Chat")
+	regSess := sh.ChatSessionForTab(regTabID)
+	if regSess == nil || regSess.EnableOpenUI {
+		t.Fatalf("regular chat must have EnableOpenUI=false, sess=%+v", regSess)
+	}
+	regSess.AppendRow(chatui.NewMessageRow("m-reg", "t1", chatui.RoleAssistant, "```openui\nroot = Card(\"Hidden\", [Text(\"Nope\")])\n```", false))
+	sh.chatActionsFor(regSess, "").OpenUIAction("m-reg", openui.ActionEvent{
+		Type:                 "continue_conversation",
+		HumanFriendlyMessage: "should not send",
+	})
+	tt.Frame()
+	mu.Lock()
+	regSentCount := len(sentTexts)
+	mu.Unlock()
+	if regSentCount != 0 {
+		t.Fatalf("regular chat must ignore OpenUI actions, sent=%v", sentTexts)
+	}
+
+	botTabID := sh.OpenBotChatTab("bot-alpha", "main", "Alpha Bot", true)
+	botSess := sh.ChatSessionForTab(botTabID)
+	if botSess == nil || !botSess.EnableOpenUI {
+		t.Fatalf("bot chat must have EnableOpenUI=true, sess=%+v", botSess)
+	}
+	sh.ensureBotsModule().State.Bots.Set([]botsui.BotSummary{{ID: "bot-alpha", Name: "Alpha"}})
+	tt.Frame()
+
+	botActions := sh.chatActionsFor(botSess, "")
+	botActions.OpenUIAction("m-bot", openui.ActionEvent{
+		Type:                 "continue_conversation",
+		HumanFriendlyMessage: "Ship release",
+		FormState:            map[string]any{"env": "prod"},
+	})
+	if !waitUntilFrame(tt, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sentTexts) == 1
+	}) {
+		t.Fatal("timed out waiting for Bot OpenUI continue_conversation send")
+	}
+	mu.Lock()
+	if !strings.Contains(sentTexts[0], "Ship release") || !strings.Contains(sentTexts[0], "env: prod") {
+		t.Fatalf("unexpected Bot OpenUI sent text: %q", sentTexts[0])
+	}
+	mu.Unlock()
+
+	botActions.OpenUIAction("m-bot", openui.ActionEvent{
+		Type:   "OpenDiff",
+		Params: map[string]any{"path": "notes.txt"},
+	})
+	tt.Frame()
+	if sh.Inspector() != PaneReview {
+		t.Fatalf("OpenDiff must open PaneReview, got %q", sh.Inspector())
+	}
+
+	botActions.OpenUIAction("m-bot", openui.ActionEvent{
+		Type:   "OpenFile",
+		Params: map[string]any{"path": previewFile},
+	})
+	tt.Frame()
+	if sh.Inspector() != PanePreview {
+		t.Fatalf("OpenFile must open PanePreview, got %q", sh.Inspector())
+	}
+
+	botActions.OpenUIAction("m-bot", openui.ActionEvent{
+		Type:   "ReplyItem",
+		Params: map[string]any{"itemId": "it-9", "answer": "Approved"},
+	})
+	if !waitUntilFrame(tt, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return repliedItem == "it-9" && repliedAns == "Approved"
+	}) {
+		t.Fatalf("ReplyItem RPC did not complete: item=%q ans=%q", repliedItem, repliedAns)
 	}
 	assertReactiveClean(t, tt)
 }

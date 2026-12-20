@@ -400,6 +400,26 @@ func (s *Service) openOrGetLiveSession(
 	}
 	initialPerm := mapDeliveryPermToAdapter(wantProvider, in.PermissionMode)
 	cmd, env := liveSessionEndpointConfig(wantProvider, in.Session.AccountHome)
+	var instructions string
+	if s.opts.ResolveSessionLaunch != nil {
+		ov := s.opts.ResolveSessionLaunch(ctx, in.Session, wantProvider)
+		if cleanCWD := strings.TrimSpace(ov.CWD); cleanCWD != "" && wslDistro == "" {
+			cwd = cleanCWD
+		}
+		if strings.TrimSpace(ov.Instructions) != "" {
+			instructions = ov.Instructions
+		}
+		if len(ov.Env) > 0 {
+			if env == nil {
+				env = make(map[string]string, len(ov.Env))
+			}
+			for k, v := range ov.Env {
+				if strings.TrimSpace(k) != "" {
+					env[k] = v
+				}
+			}
+		}
+	}
 	entry := &liveSessionEntry{
 		providerKind: wantProvider,
 		perm:         initialPerm,
@@ -409,6 +429,7 @@ func (s *Service) openOrGetLiveSession(
 		CWD:            cwd,
 		WSLDistro:      wslDistro,
 		Env:            env,
+		Instructions:   instructions,
 		SessionID:      strings.TrimSpace(in.Session.ProviderSessionID),
 		AccountHome:    strings.TrimSpace(in.Session.AccountHome),
 		PermissionMode: initialPerm,

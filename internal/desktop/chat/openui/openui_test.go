@@ -1240,3 +1240,69 @@ func hasDiagCode(diags []Diagnostic, code string) bool {
 	}
 	return false
 }
+
+func TestBotHostActionsSafeURLAndFormatActionMessage(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		`$note = "looks good"`,
+		`root = Stack([`,
+		`  Button("Open file", Action([@OpenFile("cmd/main.go", 42)])),`,
+		`  Button("Review diff", Action([@OpenDiff("cmd/main.go")])),`,
+		`  Button("Reply item", Action([@ReplyItem("item-7", $note)]))`,
+		`])`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 || doc.Root == nil {
+		t.Fatalf("unexpected parse errors=%+v root=%v", doc.Errors, doc.Root)
+	}
+	rt := NewRuntime(nil)
+	rt.SyncDocument(doc)
+
+	var got []ActionEvent
+	evalDoc := rt.EvaluateCurrent()
+	kids, _ := evalDoc.Root.Props["children"].([]any)
+	for _, raw := range kids {
+		btn, ok := raw.(*ComponentNode)
+		if !ok {
+			continue
+		}
+		if act, ok := btn.Props["action"].(*ActionPlan); ok {
+			rt.DispatchAction(act, "", func(ev ActionEvent) { got = append(got, ev) })
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 host actions, got %+v", got)
+	}
+	if got[0].Type != "OpenFile" || got[0].Params["path"] != "cmd/main.go" || got[0].Params["line"] != float64(42) {
+		t.Fatalf("unexpected OpenFile event: %+v", got[0])
+	}
+	if got[1].Type != "OpenDiff" || got[1].Params["path"] != "cmd/main.go" {
+		t.Fatalf("unexpected OpenDiff event: %+v", got[1])
+	}
+	if got[2].Type != "ReplyItem" || got[2].Params["itemId"] != "item-7" || got[2].Params["answer"] != "looks good" {
+		t.Fatalf("unexpected ReplyItem event: %+v", got[2])
+	}
+
+	if u, ok := SafeOpenURL("https://example.com/pr/1"); !ok || u != "https://example.com/pr/1" {
+		t.Fatalf("expected https URL accepted, got (%q, %v)", u, ok)
+	}
+	for _, bad := range []string{"", "javascript:alert(1)", "file:///etc/passwd", "https://", "ftp://example.com"} {
+		if u, ok := SafeOpenURL(bad); ok {
+			t.Fatalf("expected %q rejected, got %q", bad, u)
+		}
+	}
+
+	formatted := FormatActionMessage(ActionEvent{
+		Type:                 "continue_conversation",
+		HumanFriendlyMessage: "Approve rollout",
+		FormState: map[string]any{
+			"target": "prod",
+			"count":  float64(3),
+		},
+		Params: map[string]any{"context": map[string]any{"env": "us"}},
+	})
+	want := "Approve rollout\n\n- count: 3\n- target: prod\n\nContext: {\"env\":\"us\"}"
+	if formatted != want {
+		t.Fatalf("FormatActionMessage mismatch:\ngot:\n%s\nwant:\n%s", formatted, want)
+	}
+}

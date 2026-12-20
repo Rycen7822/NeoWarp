@@ -765,6 +765,7 @@ type SessionState struct {
 	FontScale      *ui.Signal[int]
 	BotHomeName    *ui.Signal[string]
 	BotHomeSummary *ui.Signal[string]
+	EnableOpenUI   bool
 
 	Rows             *ui.Signal[[]*MessageRow]
 	Scroll           *ui.ScrollState
@@ -851,6 +852,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		FontScale:         ui.NewSignal(DefaultFontScale),
 		BotHomeName:       ui.NewSignal(""),
 		BotHomeSummary:    ui.NewSignal(""),
+		EnableOpenUI:      true,
 		Rows:              ui.NewSignalFunc[[]*MessageRow](nil, nil),
 		Scroll:            ui.NewScrollState(),
 		HasOlderHistory:   ui.NewSignal(false),

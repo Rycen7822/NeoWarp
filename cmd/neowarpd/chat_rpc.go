@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
+	bothome "github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/chat"
 	"github.com/Rycen7822/NeoWarp/internal/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
@@ -40,6 +43,13 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		AdapterFactory:     d.opts.AdapterFactory,
 		CatalogProbe:       d.opts.CatalogProbe,
 		RevertProvider:     d.opts.RevertProvider,
+		ResolveSessionLaunch: func(
+			rctx context.Context,
+			sess chatjournal.Session,
+			providerKind string,
+		) chat.SessionLaunchOverrides {
+			return d.resolveBotSessionLaunch(rctx, db, sess, providerKind)
+		},
 		EmitWireEvent: func(sessionID string, event chatjournal.WireEvent) {
 			if d.server == nil {
 				return
@@ -345,4 +355,139 @@ func mapChatError(err error) error {
 	default:
 		return err
 	}
+}
+
+type botLaunchRow struct {
+	id                   string
+	slug                 string
+	name                 string
+	agent                string
+	folder               string
+	allowWorkerApprovals bool
+	templateID           string
+}
+
+func (d *Daemon) resolveBotSessionLaunch(
+	ctx context.Context,
+	db *sql.DB,
+	sess chatjournal.Session,
+	providerKind string,
+) chat.SessionLaunchOverrides {
+	if db == nil || d.botsSuspended.Load() {
+		return chat.SessionLaunchOverrides{}
+	}
+	sessID := strings.TrimSpace(sess.ID)
+	if sessID == "" {
+		return chat.SessionLaunchOverrides{}
+	}
+	bot, ok := lookupBotForSession(ctx, db, sessID)
+	if !ok {
+		return chat.SessionLaunchOverrides{}
+	}
+	agent := strings.TrimSpace(providerKind)
+	if agent == "" {
+		agent = strings.TrimSpace(bot.agent)
+	}
+	folder := strings.TrimSpace(bot.folder)
+	var soulText, memText string
+	if folder != "" {
+		if info, err := os.Stat(folder); err == nil && info.IsDir() {
+			if raw, rerr := os.ReadFile(filepath.Join(folder, "SOUL.md")); rerr == nil {
+				soulText = string(raw)
+			}
+			if raw, rerr := os.ReadFile(filepath.Join(folder, "MEMORY.md")); rerr == nil {
+				memText = string(raw)
+			}
+			_ = bothome.WriteHome(folder, bothome.BotConfig{
+				ID:                   bot.id,
+				Slug:                 bot.slug,
+				Name:                 bot.name,
+				Agent:                bot.agent,
+				AllowWorkerApprovals: bot.allowWorkerApprovals,
+				TemplateID:           bot.templateID,
+			}, soulText)
+		} else {
+			folder = ""
+		}
+	}
+	botCLI := "neowarpd"
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		botCLI = exe
+	}
+	instructions := bothome.BuildPreamble(bothome.PreambleInput{
+		Name:   bot.name,
+		Agent:  agent,
+		BotCLI: botCLI,
+		Soul:   soulText,
+		Memory: memText,
+	})
+	return chat.SessionLaunchOverrides{
+		CWD:          folder,
+		Instructions: instructions,
+		Env: map[string]string{
+			"NEOWARP_BOT_CLI": botCLI,
+			"NEOWARP_BOT_ID":  bot.id,
+		},
+	}
+}
+
+func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (botLaunchRow, bool) {
+	var linkedBotID string
+	_ = db.QueryRowContext(
+		ctx,
+		`SELECT bot_id FROM bot_chats WHERE session_id = ? LIMIT 1`,
+		sessionID,
+	).Scan(&linkedBotID)
+	if strings.TrimSpace(linkedBotID) != "" {
+		if bot, ok := loadBotLaunchRow(ctx, db, linkedBotID); ok {
+			return bot, true
+		}
+	}
+	if !strings.HasPrefix(sessionID, "bot-") {
+		return botLaunchRow{}, false
+	}
+	rows, err := db.QueryContext(
+		ctx,
+		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id FROM bots`,
+	)
+	if err != nil {
+		return botLaunchRow{}, false
+	}
+	defer rows.Close()
+	var best botLaunchRow
+	bestLen := -1
+	for rows.Next() {
+		var r botLaunchRow
+		var allowInt int
+		if err := rows.Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID); err != nil {
+			continue
+		}
+		r.allowWorkerApprovals = allowInt != 0
+		for _, candidate := range []string{strings.TrimSpace(r.id), strings.TrimSpace(r.slug)} {
+			if candidate == "" {
+				continue
+			}
+			prefix := "bot-" + candidate + "-"
+			if strings.HasPrefix(sessionID, prefix) && len(candidate) > bestLen {
+				best = r
+				bestLen = len(candidate)
+			}
+		}
+	}
+	return best, bestLen >= 0
+}
+
+func loadBotLaunchRow(ctx context.Context, db *sql.DB, botID string) (botLaunchRow, bool) {
+	var r botLaunchRow
+	var allowInt int
+	err := db.QueryRowContext(
+		ctx,
+		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id FROM bots WHERE id = ? OR slug = ? LIMIT 1`,
+		botID, botID,
+	).Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID)
+	if err != nil {
+		return botLaunchRow{}, false
+	}
+	r.allowWorkerApprovals = allowInt != 0
+	return r, true
 }

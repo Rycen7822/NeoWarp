@@ -594,7 +594,7 @@ func renderAssistantMessageRow(
 				renderReasoningBlock(t, ct, state, actions, row, blk)
 			})
 		} else {
-			renderMessageContentScaled(t, state.FontScale, opts, actions, row)
+			renderMessageContentScaled(t, state.FontScale, opts, actions, row, state.EnableOpenUI)
 		}
 
 		if row.TurnSummary != nil && len(row.TurnSummary.Files) > 0 {

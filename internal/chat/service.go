@@ -34,16 +34,26 @@ var (
 	ErrSourceNotFound = errors.New("chat: source file not found")
 )
 
+// SessionLaunchOverrides lets the daemon host attach per-session launch context
+// (such as a Bot's home directory, standing preamble instructions, and CLI env)
+// without coupling internal/chat directly to bot packages.
+type SessionLaunchOverrides struct {
+	CWD          string
+	Instructions string
+	Env          map[string]string
+}
+
 // ServiceOptions configures a headless chat Service instance.
 type ServiceOptions struct {
-	DB                 *sql.DB
-	AttachmentsDir     string
-	RepoRoot           string
-	EnableLiveAdapters bool
-	AdapterFactory     func(providerKind string) (adapters.Adapter, error)
-	CatalogProbe       catalog.Probe
-	RevertProvider     func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
-	EmitWireEvent      func(sessionID string, event chatjournal.WireEvent)
+	DB                   *sql.DB
+	AttachmentsDir       string
+	RepoRoot             string
+	EnableLiveAdapters   bool
+	AdapterFactory       func(providerKind string) (adapters.Adapter, error)
+	CatalogProbe         catalog.Probe
+	RevertProvider       func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
+	ResolveSessionLaunch func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
+	EmitWireEvent        func(sessionID string, event chatjournal.WireEvent)
 }
 
 // Service owns headless chat session state, streaming coalescers, attachment

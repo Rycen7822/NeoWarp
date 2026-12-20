@@ -10,7 +10,7 @@ const (
 	// MemoryIndexLineCap bounds how many lines of MEMORY.md load into the preamble.
 	MemoryIndexLineCap = 200
 	// RulesVersion identifies the current NeoWarp bot tools/rules preamble revision.
-	RulesVersion = "v2"
+	RulesVersion = "v3"
 	// QuietMarker is the silent-turn sentinel token.
 	QuietMarker = "NO_REPLY"
 )
@@ -144,6 +144,7 @@ func buildToolsSection(cli string) string {
 		fmt.Sprintf("- Forget a memory fact safely: `%s bot memory forget --fact '<words>'`.", cli),
 		fmt.Sprintf("- Coordinate worktree workers: `%s orchestration worker-start`, `%s orchestration send`, `%s orchestration check`.", cli, cli, cli),
 		fmt.Sprintf("- Inspect bot chats and open files in background: `%s bot chats`, `%s file open`, `%s file diff`.", cli, cli, cli),
+		"- Render native interactive UI (cards, KPIs, tables, charts, diffs, forms, action buttons) via fenced ` ```openui ` blocks.",
 	}
 	return strings.Join(lines, "\n")
 }
@@ -168,5 +169,6 @@ func buildRulesSection(cli, agent string) string {
 			),
 		)
 	}
+	lines = append(lines, "", OpenUIGuide())
 	return strings.Join(lines, "\n")
 }

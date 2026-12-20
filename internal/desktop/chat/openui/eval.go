@@ -2,6 +2,7 @@ package openui
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -860,6 +861,82 @@ func validateOpenURL(raw string) (string, bool) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+// SafeOpenURL validates an http/https URL before a desktop host opens it externally.
+func SafeOpenURL(raw string) (string, bool) {
+	return validateOpenURL(raw)
+}
+
+// FormatActionMessage formats a continue_conversation ActionEvent together with
+// any captured form fields and action context into a deterministic message for
+// the active Bot or WorkItem reply channel.
+func FormatActionMessage(ev ActionEvent) string {
+	var b strings.Builder
+	msg := strings.TrimSpace(ev.HumanFriendlyMessage)
+	if msg != "" {
+		b.WriteString(msg)
+	}
+	if len(ev.FormState) > 0 {
+		fields := ev.FormState
+		if name := strings.TrimSpace(ev.FormName); name != "" {
+			if nested, ok := ev.FormState[name].(map[string]any); ok {
+				fields = nested
+			}
+		}
+		flat := make(map[string]string, len(fields))
+		for k, rawVal := range fields {
+			val := rawVal
+			if m, ok := rawVal.(map[string]any); ok {
+				if inner, has := m["value"]; has {
+					val = inner
+				}
+			}
+			txt := strings.TrimSpace(toStringJS(val))
+			if txt == "" {
+				continue
+			}
+			cleanKey := strings.TrimPrefix(k, "$")
+			if _, exists := flat[cleanKey]; !exists || !strings.HasPrefix(k, "$") {
+				flat[cleanKey] = txt
+			}
+		}
+		keys := make([]string, 0, len(flat))
+		for k := range flat {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		var lines []string
+		for _, k := range keys {
+			lines = append(lines, fmt.Sprintf("- %s: %s", k, flat[k]))
+		}
+		if len(lines) > 0 {
+			if b.Len() > 0 {
+				b.WriteString("\n\n")
+			}
+			if name := strings.TrimSpace(ev.FormName); name != "" {
+				b.WriteString("Form (")
+				b.WriteString(name)
+				b.WriteString("):\n")
+			}
+			b.WriteString(strings.Join(lines, "\n"))
+		}
+	}
+	if ev.Params != nil {
+		if ctxVal, ok := ev.Params["context"]; ok && ctxVal != nil {
+			if raw, err := json.Marshal(ctxVal); err == nil {
+				ctxStr := strings.TrimSpace(string(raw))
+				if ctxStr != "" && ctxStr != `""` && ctxStr != "null" && ctxStr != "{}" && ctxStr != "[]" {
+					if b.Len() > 0 {
+						b.WriteString("\n\n")
+					}
+					b.WriteString("Context: ")
+					b.WriteString(ctxStr)
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func newDocEvalContext(doc *Document, rt *Runtime, streaming bool, locals map[string]any) *evalContext {
