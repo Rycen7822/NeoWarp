@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
@@ -198,6 +199,42 @@ type Shell struct {
 	closed       atomic.Bool
 	forceClose   atomic.Bool
 	unsubOSTheme func()
+	reclaimMu    sync.Mutex
+	reclaimTimer *time.Timer
+}
+
+const memoryReclaimDebounce = 2 * time.Second
+
+func (sh *Shell) scheduleMemoryReclaim() {
+	if sh.closed.Load() {
+		return
+	}
+	sh.reclaimMu.Lock()
+	defer sh.reclaimMu.Unlock()
+	if sh.closed.Load() {
+		return
+	}
+	if sh.reclaimTimer != nil {
+		sh.reclaimTimer.Reset(memoryReclaimDebounce)
+		return
+	}
+	sh.reclaimTimer = time.AfterFunc(memoryReclaimDebounce, func() {
+		if sh.closed.Load() {
+			return
+		}
+		runtime.GC()
+		debug.FreeOSMemory()
+	})
+}
+
+func (sh *Shell) stopMemoryReclaim() {
+	sh.reclaimMu.Lock()
+	tm := sh.reclaimTimer
+	sh.reclaimTimer = nil
+	sh.reclaimMu.Unlock()
+	if tm != nil {
+		tm.Stop()
+	}
 }
 
 // DefaultTerminalOptions returns the baseline NeoWarp terminal configuration:
@@ -823,6 +860,7 @@ func detectDefaultLocalShell() termcontract.ShellKind {
 // tabs, native FFI handles, foreground Job Objects, and scrollback budgets.
 func (sh *Shell) Close() error {
 	sh.closed.Store(true)
+	sh.stopMemoryReclaim()
 	if sh.lifeCancel != nil {
 		sh.lifeCancel()
 	}
@@ -933,12 +971,19 @@ func (sh *Shell) Mode() ViewMode { return sh.mode.Peek() }
 // SetMode switches the active top-level view mode, detaching terminal views
 // immediately when hidden behind a non-terminal mode.
 func (sh *Shell) SetMode(mode ViewMode) {
+	wasSplitPreview := sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PanePreview
 	if mode == ModeSplit && sh.inspector.Peek() == PaneChat {
 		sh.ensureSplitChatSession("")
 	}
 	sh.mode.Set(mode)
 	if mode != ModeSplit {
 		sh.releaseSplitChatSession()
+		if wasSplitPreview {
+			if sh.wb != nil && sh.wb.previewState != nil {
+				sh.wb.previewState.ClosePreview()
+			}
+			sh.scheduleMemoryReclaim()
+		}
 	}
 	if sh.workspace != nil && mode != ModeSplit && mode != ModeTerminal {
 		sh.workspace.DetachActiveTab()
@@ -948,12 +993,19 @@ func (sh *Shell) SetMode(mode ViewMode) {
 func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
 
 func (sh *Shell) SetInspector(pane InspectorPane) {
+	prev := sh.inspector.Peek()
 	if pane == PaneChat {
 		if sh.mode.Peek() == ModeSplit {
 			sh.ensureSplitChatSession("")
 		}
 	} else {
 		sh.releaseSplitChatSession()
+	}
+	if prev == PanePreview && pane != PanePreview {
+		if sh.wb != nil && sh.wb.previewState != nil {
+			sh.wb.previewState.ClosePreview()
+		}
+		sh.scheduleMemoryReclaim()
 	}
 	sh.inspector.Set(pane)
 }
@@ -1112,6 +1164,7 @@ func (sh *Shell) CloseTab(tabID string) error {
 	}
 	sh.deleteTerminalTabBinding(tabID)
 	sh.removeTabFromOrder(tabID)
+	sh.scheduleMemoryReclaim()
 	sh.syncActiveTabMetadata()
 	if len(sh.workspace.Tabs()) == 0 {
 		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {

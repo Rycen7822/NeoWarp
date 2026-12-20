@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/draw"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -81,7 +80,6 @@ type DecodedImage struct {
 	DecodedBytes int64
 
 	mu       sync.Mutex
-	rgba     *image.RGBA
 	bitmap   *ui.Bitmap
 	released atomic.Bool
 }
@@ -102,7 +100,7 @@ func (d *DecodedImage) HasLivePixels() bool {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.bitmap != nil && d.rgba != nil && len(d.rgba.Pix) > 0
+	return d.bitmap != nil
 }
 
 // Release immediately frees the CPU pixel buffers held by DecodedImage and its
@@ -113,16 +111,11 @@ func (d *DecodedImage) Release() int64 {
 	}
 	d.mu.Lock()
 	bm := d.bitmap
-	rgba := d.rgba
 	d.bitmap = nil
-	d.rgba = nil
 	d.mu.Unlock()
 
 	if bm != nil {
 		bm.ReleasePixels()
-	}
-	if rgba != nil {
-		rgba.Pix = nil
 	}
 	return d.DecodedBytes
 }
@@ -174,21 +167,16 @@ func DecodeBoundedImage(ctx context.Context, data []byte, limits ImageLimits) (*
 		return nil, err
 	}
 
-	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
-
 	if err := checkContext(ctx); err != nil {
-		rgba.Pix = nil
 		return nil, err
 	}
 
-	bm := ui.NewBitmap(rgba)
+	bm := ui.NewBitmap(img)
 	return &DecodedImage{
 		Format:       format,
 		Width:        w,
 		Height:       h,
 		DecodedBytes: actualBytes,
-		rgba:         rgba,
 		bitmap:       bm,
 	}, nil
 }

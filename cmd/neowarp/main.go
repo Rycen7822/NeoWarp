@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 
 	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -15,7 +16,14 @@ import (
 var version = buildinfo.Version
 
 func main() {
+	applyDefaultDesktopMemLimit()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, desktop.Run))
+}
+
+func applyDefaultDesktopMemLimit() {
+	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+		debug.SetMemoryLimit(512 << 20)
+	}
 }
 
 func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfig) error) int {

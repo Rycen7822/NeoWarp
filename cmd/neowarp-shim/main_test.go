@@ -766,6 +766,38 @@ func TestIsSubpathStrictPreventsSiblingPrefixBypass(t *testing.T) {
 	}
 }
 
+func TestResolveFastOrVerifyHitAndTamperFallback(t *testing.T) {
+	appRoot := t.TempDir()
+	ptr := createVersionFixture(
+		t, appRoot, "1.0.0-alpha.1",
+		[]byte("good-exe-payload"), []byte("good-vt-payload"), []byte("good-conpty"), true,
+	)
+	if err := WriteCurrentPointerAtomic(appRoot, ptr); err != nil {
+		t.Fatalf("write current.json: %v", err)
+	}
+
+	first, err := ResolveFastOrVerify(appRoot, ptr)
+	if err != nil {
+		t.Fatalf("first ResolveFastOrVerify: %v", err)
+	}
+	stampPath := filepath.Join(first.VersionDir, verifiedStampName)
+	if _, err := os.Stat(stampPath); err != nil {
+		t.Fatalf("expected verified launch stamp at %s: %v", stampPath, err)
+	}
+
+	second, ok := tryResolveFast(appRoot, ptr)
+	if !ok || second.TargetExe != first.TargetExe {
+		t.Fatalf("expected second launch to hit fast stat path, ok=%v target=%q", ok, second.TargetExe)
+	}
+
+	if err := os.WriteFile(first.TargetExe, []byte("TAMPERED-EXE-BYTES!!"), 0o644); err != nil {
+		t.Fatalf("tamper exe: %v", err)
+	}
+	if _, err := ResolveFastOrVerify(appRoot, ptr); err == nil || !strings.Contains(err.Error(), "target executable integrity check failed") {
+		t.Fatalf("expected full SHA-256 tamper rejection after edit, got %v", err)
+	}
+}
+
 func envSliceToMap(env []string) map[string]string {
 	out := make(map[string]string, len(env))
 	for _, entry := range env {

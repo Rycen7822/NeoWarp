@@ -198,6 +198,7 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	}
 	sh.releaseChatSessionIfUnused(removed.SessionID)
 	sh.deleteChatSessionBinding(removed.SessionID)
+	sh.scheduleMemoryReclaim()
 	if sh.ensureBlankTabIfEmpty() {
 		return true
 	}
@@ -252,6 +253,7 @@ func (sh *Shell) releaseSplitChatSession() {
 // SessionState when no other tab or terminal cover holds it.
 func (sh *Shell) CloseSplitChat() {
 	sh.releaseSplitChatSession()
+	sh.scheduleMemoryReclaim()
 	if sh.inspector != nil && sh.inspector.Peek() == PaneChat {
 		sh.inspector.Set(PaneEditor)
 	}

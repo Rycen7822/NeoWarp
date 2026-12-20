@@ -103,7 +103,7 @@ func run(args []string, deps shimDeps) int {
 		fmt.Fprintf(deps.stderr, "neowarp-shim: %v\n", err)
 		return 1
 	}
-	resolved, err := ResolveAndVerify(deps.appRoot, ptr)
+	resolved, err := ResolveFastOrVerify(deps.appRoot, ptr)
 	if err != nil {
 		fmt.Fprintf(deps.stderr, "neowarp-shim: %v\n", err)
 		return 1

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -17,7 +18,17 @@ import (
 )
 
 func main() {
+	applyDefaultDaemonGCConfig()
 	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func applyDefaultDaemonGCConfig() {
+	if _, set := os.LookupEnv("GOGC"); !set {
+		debug.SetGCPercent(50)
+	}
+	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+		debug.SetMemoryLimit(192 << 20)
+	}
 }
 
 func parseFlags(args []string, stderr io.Writer) (Config, error) {

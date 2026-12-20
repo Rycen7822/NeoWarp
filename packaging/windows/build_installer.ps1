@@ -83,7 +83,7 @@ function Invoke-GoBuild {
         $env:GOOS = $TargetGOOS
         $env:GOARCH = $TargetGOARCH
         $argsList = @('build', '-trimpath')
-        $ldFlags = @("-X github.com/Rycen7822/NeoWarp/internal/buildinfo.Version=$Version")
+        $ldFlags = @('-s', '-w', "-X github.com/Rycen7822/NeoWarp/internal/buildinfo.Version=$Version")
         if ($GuiSubsystem -and $TargetGOOS -eq 'windows') {
             $ldFlags += '-H=windowsgui'
         }

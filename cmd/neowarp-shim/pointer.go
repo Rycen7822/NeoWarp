@@ -20,6 +20,7 @@ const (
 	pointerFileName      = "current.json"
 	versionsDirName      = "versions"
 	checksumsFileName    = "SHA256SUMS.txt"
+	verifiedStampName    = "verified_launch.json"
 
 	defaultTargetExe     = "neowarp.exe"
 	defaultGhosttyVTDLL  = "ghostty-vt.dll"
@@ -320,6 +321,185 @@ func ResolveAndVerify(appRoot string, ptr CurrentPointer) (ResolvedTarget, error
 		ConPTYPath:    conptyPath,
 		Pointer:       ptr,
 	}, nil
+}
+
+type verifiedLaunchStamp struct {
+	Version         string `json:"version"`
+	TargetExeSHA256 string `json:"target_exe_sha256"`
+	GhosttyVTSHA256 string `json:"ghostty_vt_sha256"`
+	ConPTYDLLSHA256 string `json:"conpty_dll_sha256,omitempty"`
+	TargetExeSize   int64  `json:"target_exe_size"`
+	TargetExeMtime  int64  `json:"target_exe_mtime_ns"`
+	GhosttyVTSize   int64  `json:"ghostty_vt_size"`
+	GhosttyVTMtime  int64  `json:"ghostty_vt_mtime_ns"`
+	ConPTYDLLSize   int64  `json:"conpty_dll_size,omitempty"`
+	ConPTYDLLMtime  int64  `json:"conpty_dll_mtime_ns,omitempty"`
+}
+
+// ResolveFastOrVerify accelerates repeated interactive launches when every
+// payload file's exact size, mtime, and expected SHA-256 match the stamp
+// recorded after a prior full SHA-256 verification. Any mismatch falls back to
+// full ResolveAndVerify so tampering is still rejected.
+func ResolveFastOrVerify(appRoot string, ptr CurrentPointer) (ResolvedTarget, error) {
+	if resolved, ok := tryResolveFast(appRoot, ptr); ok {
+		return resolved, nil
+	}
+	resolved, err := ResolveAndVerify(appRoot, ptr)
+	if err != nil {
+		return ResolvedTarget{}, err
+	}
+	_ = writeVerifiedLaunchStamp(resolved)
+	return resolved, nil
+}
+
+func tryResolveFast(appRoot string, ptr CurrentPointer) (ResolvedTarget, bool) {
+	if err := ptr.Validate(); err != nil {
+		return ResolvedTarget{}, false
+	}
+	absRoot, err := filepath.Abs(appRoot)
+	if err != nil {
+		return ResolvedTarget{}, false
+	}
+	realRoot, err := evalExistingPath(absRoot)
+	if err != nil {
+		return ResolvedTarget{}, false
+	}
+	realVersionsRoot, err := evalExistingPath(filepath.Join(realRoot, versionsDirName))
+	if err != nil || !isSubpathStrict(realRoot, realVersionsRoot) {
+		return ResolvedTarget{}, false
+	}
+	realVersionDir, err := evalExistingDir(filepath.Join(realVersionsRoot, ptr.Version))
+	if err != nil || !isSubpathStrict(realVersionsRoot, realVersionDir) {
+		return ResolvedTarget{}, false
+	}
+
+	stampPath, err := resolveContainedFile(realVersionDir, verifiedStampName)
+	if err != nil {
+		return ResolvedTarget{}, false
+	}
+	raw, err := os.ReadFile(stampPath)
+	if err != nil {
+		return ResolvedTarget{}, false
+	}
+	var st verifiedLaunchStamp
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return ResolvedTarget{}, false
+	}
+	if st.Version != ptr.Version ||
+		!strings.EqualFold(st.TargetExeSHA256, ptr.TargetExeSHA256) ||
+		!strings.EqualFold(st.GhosttyVTSHA256, ptr.GhosttyVTSHA256) ||
+		!strings.EqualFold(st.ConPTYDLLSHA256, ptr.ConPTYDLLSHA256) {
+		return ResolvedTarget{}, false
+	}
+
+	targetExe, ok := resolveAndMatchStat(realVersionDir, ptr.TargetExe, st.TargetExeSize, st.TargetExeMtime)
+	if !ok {
+		return ResolvedTarget{}, false
+	}
+	ghosttyPath, ok := resolveAndMatchStat(realVersionDir, ptr.GhosttyVTDLL, st.GhosttyVTSize, st.GhosttyVTMtime)
+	if !ok {
+		return ResolvedTarget{}, false
+	}
+	var conptyPath string
+	if ptr.ConPTYDLL != "" || ptr.ConPTYDLLSHA256 != "" {
+		conptyName := ptr.ConPTYDLL
+		if conptyName == "" {
+			conptyName = defaultConPTYDLL
+		}
+		if ptr.ConPTYDLLSHA256 != "" {
+			p, matched := resolveAndMatchStat(realVersionDir, conptyName, st.ConPTYDLLSize, st.ConPTYDLLMtime)
+			if !matched {
+				return ResolvedTarget{}, false
+			}
+			conptyPath = p
+		} else if p, cErr := resolveContainedFile(realVersionDir, conptyName); cErr == nil {
+			conptyPath = p
+		}
+	} else if p, cErr := resolveContainedFile(realVersionDir, defaultConPTYDLL); cErr == nil {
+		conptyPath = p
+	}
+
+	return ResolvedTarget{
+		AppRoot:       realRoot,
+		Version:       ptr.Version,
+		VersionDir:    realVersionDir,
+		TargetExe:     targetExe,
+		GhosttyVTPath: ghosttyPath,
+		ConPTYPath:    conptyPath,
+		Pointer:       ptr,
+	}, true
+}
+
+func resolveAndMatchStat(versionDir, filename string, wantSize, wantMtime int64) (string, bool) {
+	if wantSize <= 0 || wantMtime == 0 {
+		return "", false
+	}
+	p, err := resolveContainedFile(versionDir, filename)
+	if err != nil {
+		return "", false
+	}
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	if info.Size() != wantSize || info.ModTime().UnixNano() != wantMtime {
+		return "", false
+	}
+	return p, true
+}
+
+func writeVerifiedLaunchStamp(resolved ResolvedTarget) error {
+	exeInfo, err := os.Stat(resolved.TargetExe)
+	if err != nil {
+		return err
+	}
+	vtInfo, err := os.Stat(resolved.GhosttyVTPath)
+	if err != nil {
+		return err
+	}
+	st := verifiedLaunchStamp{
+		Version:         resolved.Pointer.Version,
+		TargetExeSHA256: resolved.Pointer.TargetExeSHA256,
+		GhosttyVTSHA256: resolved.Pointer.GhosttyVTSHA256,
+		ConPTYDLLSHA256: resolved.Pointer.ConPTYDLLSHA256,
+		TargetExeSize:   exeInfo.Size(),
+		TargetExeMtime:  exeInfo.ModTime().UnixNano(),
+		GhosttyVTSize:   vtInfo.Size(),
+		GhosttyVTMtime:  vtInfo.ModTime().UnixNano(),
+	}
+	if resolved.ConPTYPath != "" && resolved.Pointer.ConPTYDLLSHA256 != "" {
+		if cInfo, cErr := os.Stat(resolved.ConPTYPath); cErr == nil {
+			st.ConPTYDLLSize = cInfo.Size()
+			st.ConPTYDLLMtime = cInfo.ModTime().UnixNano()
+		}
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(resolved.VersionDir, ".verified_launch.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := renameWithRetry(tmpPath, filepath.Join(resolved.VersionDir, verifiedStampName)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func resolveContainedFile(versionDir, filename string) (string, error) {
