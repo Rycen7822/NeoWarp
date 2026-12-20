@@ -62,8 +62,8 @@ func TestOpenConfiguresWALPragmasAndReadOnlyPool(t *testing.T) {
 	if p.ForeignKeys != 1 {
 		t.Errorf("foreign_keys = %d, want 1", p.ForeignKeys)
 	}
-	if p.Synchronous != 2 {
-		t.Errorf("synchronous = %d, want 2 (FULL)", p.Synchronous)
+	if p.Synchronous != 1 {
+		t.Errorf("synchronous = %d, want 1 (NORMAL)", p.Synchronous)
 	}
 	if p.AutoVacuum != 2 {
 		t.Errorf("auto_vacuum = %d, want 2 (INCREMENTAL)", p.AutoVacuum)

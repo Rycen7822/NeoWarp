@@ -181,8 +181,8 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	if !strings.EqualFold(journalMode, "wal") {
 		return nil, fmt.Errorf("expected journal_mode=wal, got %q", journalMode)
 	}
-	if _, err := writer.ExecContext(ctx, "PRAGMA synchronous = FULL;"); err != nil {
-		return nil, fmt.Errorf("set synchronous=FULL: %w", err)
+	if _, err := writer.ExecContext(ctx, "PRAGMA synchronous = NORMAL;"); err != nil {
+		return nil, fmt.Errorf("set synchronous=NORMAL: %w", err)
 	}
 
 	appliedVer, err := migrations.Apply(writer)
@@ -476,13 +476,16 @@ func buildSQLiteURI(absPath string, readOnly bool, busyTimeoutMs int) string {
 	if readOnly {
 		q.Set("mode", "ro")
 		q.Add("_pragma", "query_only(ON)")
+		q.Add("_pragma", "cache_size(-4096)")
 	} else {
-		q.Add("_pragma", "synchronous(FULL)")
+		q.Add("_pragma", "synchronous(NORMAL)")
+		q.Add("_pragma", "cache_size(-16384)")
 	}
 	if busyTimeoutMs > 0 {
 		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
 	}
 	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "temp_store(MEMORY)")
 	u := url.URL{
 		Scheme:   "file",
 		Path:     slashPath,

@@ -9,7 +9,16 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+const maxPooledWriteBufCap = 256 << 10
+
+var writeBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
 
 const (
 	JSONRPCVersion = "2.0"
@@ -224,9 +233,15 @@ func NewNotification(method string, params any) (Request, error) {
 }
 
 func NewResultResponse(id ID, result any) (Response, error) {
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return Response{}, err
+	var raw json.RawMessage
+	if r, ok := result.(json.RawMessage); ok {
+		raw = r
+	} else {
+		var err error
+		raw, err = json.Marshal(result)
+		if err != nil {
+			return Response{}, err
+		}
 	}
 	return Response{
 		JSONRPC: JSONRPCVersion,
@@ -265,15 +280,25 @@ func WriteMessageBounded(w io.Writer, msg any, maxBytes int) error {
 	if maxBytes <= 0 {
 		maxBytes = MaxControlMessageBytes
 	}
-	data, err := json.Marshal(msg)
-	if err != nil {
+	buf := writeBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledWriteBufCap {
+			buf.Reset()
+			writeBufPool.Put(buf)
+		}
+	}()
+	if err := json.NewEncoder(buf).Encode(msg); err != nil {
 		return err
 	}
-	if len(data) > maxBytes {
-		return fmt.Errorf("%w: %d > %d", ErrMessageTooLarge, len(data), maxBytes)
+	payloadLen := buf.Len()
+	if payloadLen > 0 && buf.Bytes()[payloadLen-1] == '\n' {
+		payloadLen--
 	}
-	data = append(data, '\n')
-	_, err = w.Write(data)
+	if payloadLen > maxBytes {
+		return fmt.Errorf("%w: %d > %d", ErrMessageTooLarge, payloadLen, maxBytes)
+	}
+	_, err := w.Write(buf.Bytes())
 	return err
 }
 
@@ -292,6 +317,13 @@ func ReadMessage(r *bufio.Reader, maxBytes int) ([]byte, error) {
 				drainLine(r)
 				return nil, fmt.Errorf("%w: exceeds %d bytes", ErrMessageTooLarge, maxBytes)
 			}
+			if buf == nil {
+				initCap := len(frag) * 2
+				if initCap > maxBytes {
+					initCap = maxBytes
+				}
+				buf = make([]byte, 0, initCap)
+			}
 			buf = append(buf, frag...)
 			continue
 		}
@@ -302,10 +334,21 @@ func ReadMessage(r *bufio.Reader, maxBytes int) ([]byte, error) {
 		if len(buf)+len(trimmed) > maxBytes {
 			return nil, fmt.Errorf("%w: exceeds %d bytes", ErrMessageTooLarge, maxBytes)
 		}
-		buf = append(buf, trimmed...)
-		if errors.Is(err, io.EOF) && len(buf) == 0 {
-			return nil, io.EOF
+		if len(buf) == 0 {
+			if errors.Is(err, io.EOF) && len(trimmed) == 0 {
+				return nil, io.EOF
+			}
+			if len(bytes.TrimSpace(trimmed)) == 0 {
+				if errors.Is(err, io.EOF) {
+					return nil, io.EOF
+				}
+				continue
+			}
+			out := make([]byte, len(trimmed))
+			copy(out, trimmed)
+			return out, nil
 		}
+		buf = append(buf, trimmed...)
 		if len(bytes.TrimSpace(buf)) == 0 {
 			if errors.Is(err, io.EOF) {
 				return nil, io.EOF

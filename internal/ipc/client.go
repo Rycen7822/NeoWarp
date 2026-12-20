@@ -33,6 +33,14 @@ var closedClientDone = func() chan struct{} {
 	return ch
 }()
 
+const ipcReadBufSize = 128 << 10
+
+var respChanPool = sync.Pool{
+	New: func() any {
+		return make(chan rpcv1.Response, 1)
+	},
+}
+
 // Client is a full-duplex JSON-RPC 2.0 client over a local IPC stream.
 type Client struct {
 	cfg     ClientConfig
@@ -46,26 +54,26 @@ type Client struct {
 	handlerWG sync.WaitGroup
 	readDone  chan struct{}
 
-	mu       sync.Mutex
-	pending  map[string]chan rpcv1.Response
-	closed   bool
-	rwClosed bool
-	done     chan struct{}
-	doneOnce sync.Once
-	readErr  error
+	mu         sync.Mutex
+	pendingInt map[uint64]chan rpcv1.Response
+	closed     bool
+	rwClosed   bool
+	done       chan struct{}
+	doneOnce   sync.Once
+	readErr    error
 }
 
 // NewClient wraps an open local IPC stream as a JSON-RPC 2.0 client.
 func NewClient(rw io.ReadWriteCloser, cfg ClientConfig) *Client {
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	c := &Client{
-		cfg:       cfg.withDefaults(),
-		rw:        rw,
-		reqCtx:    reqCtx,
-		reqCancel: reqCancel,
-		readDone:  make(chan struct{}),
-		pending:   make(map[string]chan rpcv1.Response),
-		done:      make(chan struct{}),
+		cfg:        cfg.withDefaults(),
+		rw:         rw,
+		reqCtx:     reqCtx,
+		reqCancel:  reqCancel,
+		readDone:   make(chan struct{}),
+		pendingInt: make(map[uint64]chan rpcv1.Response),
+		done:       make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -90,25 +98,26 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	id := rpcv1.IntID(c.nextID.Add(1))
+	reqNum := c.nextID.Add(1)
+	id := rpcv1.IntID(reqNum)
 	req, err := rpcv1.NewRequest(id, method, params)
 	if err != nil {
 		return err
 	}
 
-	respCh := make(chan rpcv1.Response, 1)
-	key := id.String()
+	respCh := respChanPool.Get().(chan rpcv1.Response)
 
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		respChanPool.Put(respCh)
 		return c.closedError()
 	}
-	c.pending[key] = respCh
+	c.pendingInt[reqNum] = respCh
 	c.mu.Unlock()
 
 	if err := c.writeMsg(req); err != nil {
-		c.removePending(key)
+		c.removePending(reqNum)
 		return err
 	}
 
@@ -117,9 +126,10 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		if !ok {
 			return c.closedError()
 		}
+		respChanPool.Put(respCh)
 		return decodeCallResponse(method, resp, out)
 	case <-ctx.Done():
-		c.removePending(key)
+		c.removePending(reqNum)
 		if note, nerr := rpcv1.NewNotification(rpcv1.MethodCancelRequest, rpcv1.CancelRequestParams{ID: id}); nerr == nil {
 			_ = c.writeMsg(note)
 		}
@@ -128,6 +138,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		select {
 		case resp, ok := <-respCh:
 			if ok {
+				respChanPool.Put(respCh)
 				return decodeCallResponse(method, resp, out)
 			}
 		default:
@@ -290,9 +301,9 @@ func (c *Client) dispatchRequest(req rpcv1.Request) {
 	}()
 }
 
-func (c *Client) removePending(key string) {
+func (c *Client) removePending(id uint64) {
 	c.mu.Lock()
-	delete(c.pending, key)
+	delete(c.pendingInt, id)
 	c.mu.Unlock()
 }
 
@@ -315,9 +326,9 @@ func (c *Client) readLoop() {
 		c.closed = true
 		needCloseRW := !c.rwClosed
 		c.rwClosed = true
-		for k, ch := range c.pending {
+		for k, ch := range c.pendingInt {
 			close(ch)
-			delete(c.pending, k)
+			delete(c.pendingInt, k)
 		}
 		c.mu.Unlock()
 		if needCloseRW && c.rw != nil {
@@ -327,7 +338,15 @@ func (c *Client) readLoop() {
 		close(c.readDone)
 	}()
 
-	reader := bufio.NewReaderSize(c.rw, 64<<10)
+	reader := bufio.NewReaderSize(c.rw, ipcReadBufSize)
+	type wireFrame struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      *rpcv1.ID       `json:"id,omitempty"`
+		Method  string          `json:"method,omitempty"`
+		Params  json.RawMessage `json:"params,omitempty"`
+		Result  json.RawMessage `json:"result,omitempty"`
+		Error   *rpcv1.Error    `json:"error,omitempty"`
+	}
 	for {
 		raw, err := rpcv1.ReadMessage(reader, c.cfg.MaxMessageBytes)
 		if err != nil {
@@ -343,21 +362,20 @@ func (c *Client) readLoop() {
 			return
 		}
 
-		var probe struct {
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal(raw, &probe); err != nil {
+		var frame wireFrame
+		if err := json.Unmarshal(raw, &frame); err != nil {
 			if c.cfg.OnRequest != nil {
 				c.writeErrorResponse(nil, rpcv1.CodeParseError, "invalid json-rpc frame", nil)
 			}
 			continue
 		}
-		if probe.Method != "" {
+		if frame.Method != "" {
 			if c.cfg.OnRequest != nil {
-				var req rpcv1.Request
-				if json.Unmarshal(raw, &req) != nil {
-					continue
+				req := rpcv1.Request{
+					JSONRPC: frame.JSONRPC,
+					ID:      frame.ID,
+					Method:  frame.Method,
+					Params:  frame.Params,
 				}
 				if req.IsNotification() {
 					if c.cfg.OnNotification != nil {
@@ -367,22 +385,27 @@ func (c *Client) readLoop() {
 					c.dispatchRequest(req)
 				}
 			} else if c.cfg.OnNotification != nil {
-				c.cfg.OnNotification(probe.Method, probe.Params)
+				c.cfg.OnNotification(frame.Method, frame.Params)
 			}
 			continue
 		}
 
-		var resp rpcv1.Response
-		if err := json.Unmarshal(raw, &resp); err != nil {
+		if frame.ID == nil || !frame.ID.IsSet() {
 			continue
 		}
-		if resp.ID == nil || !resp.ID.IsSet() {
+		idNum, ok := frame.ID.Uint64()
+		if !ok {
 			continue
 		}
-		key := resp.ID.String()
+		resp := rpcv1.Response{
+			JSONRPC: frame.JSONRPC,
+			ID:      frame.ID,
+			Result:  frame.Result,
+			Error:   frame.Error,
+		}
 		c.mu.Lock()
-		ch := c.pending[key]
-		delete(c.pending, key)
+		ch := c.pendingInt[idNum]
+		delete(c.pendingInt, idNum)
 		c.mu.Unlock()
 		if ch != nil {
 			ch <- resp

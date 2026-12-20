@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -536,56 +537,40 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 		epoch = req.Epoch
 	}
 
-	allItems, err := queryEpochItems(ctx, tx, sessionID, epoch)
+	headSeq := stateLastSeq
+	if epoch != stateEpoch {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(sequence), 0) FROM chat_items
+			WHERE session_id = ? AND epoch = ?`, sessionID, epoch,
+		).Scan(&headSeq); err != nil {
+			return HistoryPage{}, err
+		}
+	}
+
+	latestTurn, err := queryLatestTurn(ctx, tx, sessionID, epoch)
 	if err != nil {
 		return HistoryPage{}, err
 	}
-	headSeq := stateLastSeq
-	if epoch != stateEpoch {
-		headSeq = 0
-		if len(allItems) > 0 {
-			headSeq = allItems[len(allItems)-1].Sequence
+	roster, firstSeqByGroup, err := querySubagentRoster(ctx, tx, sessionID, epoch, req.BeforeSequence)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+
+	selected, totalBytes, hasMore, err := queryPaginatedWindow(
+		ctx, tx, sessionID, epoch, req.BeforeSequence, limit, budgetBytes,
+	)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	if hasMore && len(selected) > 0 && len(firstSeqByGroup) > 0 {
+		selected, hasMore, err = expandSubagentGroupsSQL(
+			ctx, tx, sessionID, epoch, selected, firstSeqByGroup, totalBytes, budgetBytes,
+		)
+		if err != nil {
+			return HistoryPage{}, err
 		}
 	}
 
-	var latestTurn *Item
-	rosterMap := make(map[string]SubagentRosterEntry)
-	var rosterOrder []string
-	for i := range allItems {
-		it := allItems[i]
-		if it.Kind == ItemKindTurn {
-			copyIt := it
-			latestTurn = &copyIt
-		}
-		if it.ProducerAgentID != "" {
-			if _, seen := rosterMap[it.ProducerAgentID]; !seen {
-				rosterOrder = append(rosterOrder, it.ProducerAgentID)
-			}
-			rosterMap[it.ProducerAgentID] = SubagentRosterEntry{
-				AgentID:        it.ProducerAgentID,
-				ParentRef:      it.ProducerParentRef,
-				LatestSequence: it.Sequence,
-				LifecycleState: it.LifecycleState,
-			}
-		}
-	}
-	roster := make([]SubagentRosterEntry, 0, len(rosterOrder))
-	for _, id := range rosterOrder {
-		roster = append(roster, rosterMap[id])
-	}
-
-	candidates := allItems
-	if req.BeforeSequence > 0 {
-		candidates = nil
-		for _, it := range allItems {
-			if it.Sequence < req.BeforeSequence {
-				candidates = append(candidates, it)
-			}
-		}
-	}
-
-	selected := selectHistoryWindow(candidates, limit, budgetBytes)
-	hasMore := len(selected) < len(candidates)
 	var beforeSeq int64
 	if len(selected) > 0 {
 		beforeSeq = selected[0].Sequence
@@ -602,12 +587,346 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 	}, nil
 }
 
-func queryEpochItems(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]Item, error) {
-	rows, err := tx.QueryContext(ctx, `
+const chatItemSelectCols = `
 		SELECT session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
 		       kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
 		       payload_json, output_blob, created_at, updated_at
+		FROM chat_items`
+
+func scanChatItem(sc interface{ Scan(...any) error }) (Item, error) {
+	var it Item
+	var turnID, agentID, parentRef sql.NullString
+	var kindRaw, createdRaw, updatedRaw string
+	if err := sc.Scan(
+		&it.SessionID, &it.Epoch, &it.ItemID, &it.Ordinal, &it.Revision, &it.Sequence,
+		&turnID, &kindRaw, &it.Role, &agentID, &parentRef, &it.LifecycleState,
+		&it.PayloadJSON, &it.OutputBlob, &createdRaw, &updatedRaw,
+	); err != nil {
+		return Item{}, err
+	}
+	it.TurnItemID = turnID.String
+	it.Kind = ItemKind(kindRaw)
+	it.ProducerAgentID = agentID.String
+	it.ProducerParentRef = parentRef.String
+	it.CreatedAt = ParseTime(createdRaw)
+	it.UpdatedAt = ParseTime(updatedRaw)
+	return it, nil
+}
+
+func queryLatestTurn(ctx context.Context, tx *sql.Tx, sessionID, epoch string) (*Item, error) {
+	rows, err := tx.QueryContext(ctx, chatItemSelectCols+`
+		WHERE session_id = ? AND epoch = ? AND kind = ?
+		ORDER BY sequence DESC, ordinal DESC
+		LIMIT 4`, sessionID, epoch, string(ItemKindTurn))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var best *Item
+	for rows.Next() {
+		it, err := scanChatItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		if best == nil {
+			cp := it
+			best = &cp
+			continue
+		}
+		if it.Sequence < best.Sequence || (it.Sequence == best.Sequence && it.Ordinal < best.Ordinal) {
+			break
+		}
+		if it.ItemID > best.ItemID {
+			cp := it
+			best = &cp
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return best, nil
+}
+
+func querySubagentRoster(
+	ctx context.Context, tx *sql.Tx, sessionID, epoch string, beforeSeq int64,
+) ([]SubagentRosterEntry, map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT COALESCE(producer_agent_id, ''), COALESCE(producer_parent_ref, ''), sequence, ordinal, item_id, lifecycle_state
 		FROM chat_items
+		WHERE session_id = ? AND epoch = ?
+		  AND ((producer_agent_id IS NOT NULL AND producer_agent_id <> '')
+		    OR (producer_parent_ref IS NOT NULL AND producer_parent_ref <> ''))`, sessionID, epoch)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	type rosterRow struct {
+		agentID   string
+		parentRef string
+		seq       int64
+		ordinal   int64
+		itemID    string
+		state     string
+	}
+	var raw []rosterRow
+	for rows.Next() {
+		var r rosterRow
+		if err := rows.Scan(&r.agentID, &r.parentRef, &r.seq, &r.ordinal, &r.itemID, &r.state); err != nil {
+			return nil, nil, err
+		}
+		raw = append(raw, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(raw) == 0 {
+		return []SubagentRosterEntry{}, nil, nil
+	}
+	slices.SortFunc(raw, func(a, b rosterRow) int {
+		if a.seq != b.seq {
+			if a.seq < b.seq {
+				return -1
+			}
+			return 1
+		}
+		if a.ordinal != b.ordinal {
+			if a.ordinal < b.ordinal {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.itemID, b.itemID)
+	})
+
+	rosterMap := make(map[string]SubagentRosterEntry, 8)
+	var rosterOrder []string
+	firstSeqByGroup := make(map[string]int64, 8)
+	for _, r := range raw {
+		if r.agentID != "" {
+			if _, seen := rosterMap[r.agentID]; !seen {
+				rosterOrder = append(rosterOrder, r.agentID)
+			}
+			rosterMap[r.agentID] = SubagentRosterEntry{
+				AgentID:        r.agentID,
+				ParentRef:      r.parentRef,
+				LatestSequence: r.seq,
+				LifecycleState: r.state,
+			}
+		}
+		if beforeSeq <= 0 || r.seq < beforeSeq {
+			key := r.parentRef
+			if key == "" {
+				key = r.agentID
+			}
+			if key != "" {
+				if _, exists := firstSeqByGroup[key]; !exists {
+					firstSeqByGroup[key] = r.seq
+				}
+			}
+		}
+	}
+	roster := make([]SubagentRosterEntry, 0, len(rosterOrder))
+	for _, id := range rosterOrder {
+		roster = append(roster, rosterMap[id])
+	}
+	return roster, firstSeqByGroup, nil
+}
+
+func sortItemsAsc(items []Item) {
+	slices.SortFunc(items, func(a, b Item) int {
+		if a.Sequence != b.Sequence {
+			if a.Sequence < b.Sequence {
+				return -1
+			}
+			return 1
+		}
+		if a.Ordinal != b.Ordinal {
+			if a.Ordinal < b.Ordinal {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ItemID, b.ItemID)
+	})
+}
+
+func queryPaginatedWindow(
+	ctx context.Context,
+	tx *sql.Tx,
+	sessionID, epoch string,
+	beforeSeq int64,
+	limit, budgetBytes int,
+) ([]Item, int, bool, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if beforeSeq > 0 {
+		rows, err = tx.QueryContext(ctx, chatItemSelectCols+`
+			WHERE session_id = ? AND epoch = ? AND sequence < ?
+			ORDER BY sequence DESC, ordinal DESC`, sessionID, epoch, beforeSeq)
+	} else {
+		rows, err = tx.QueryContext(ctx, chatItemSelectCols+`
+			WHERE session_id = ? AND epoch = ?
+			ORDER BY sequence DESC, ordinal DESC`, sessionID, epoch)
+	}
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer rows.Close()
+
+	keptRev := make([]Item, 0, min(limit, 64))
+	var curGroup []Item
+	var curSeq int64
+	hasCur := false
+	keptGroups := 0
+	totalBytes := 0
+	hasMore := false
+
+	commitGroup := func() bool {
+		if !hasCur || len(curGroup) == 0 {
+			return true
+		}
+		gb := groupBytes(curGroup)
+		if keptGroups > 0 && (len(keptRev)+len(curGroup) > limit || totalBytes+gb > budgetBytes) {
+			hasMore = true
+			return false
+		}
+		keptRev = append(keptRev, curGroup...)
+		keptGroups++
+		totalBytes += gb
+		curGroup = curGroup[:0]
+		hasCur = false
+		return true
+	}
+
+	for rows.Next() {
+		it, err := scanChatItem(rows)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		if hasCur && it.Sequence != curSeq {
+			if !commitGroup() {
+				break
+			}
+		}
+		if !hasCur {
+			curSeq = it.Sequence
+			hasCur = true
+		}
+		curGroup = append(curGroup, it)
+	}
+	if !hasMore {
+		if err := rows.Err(); err != nil {
+			return nil, 0, false, err
+		}
+		commitGroup()
+	}
+
+	sortItemsAsc(keptRev)
+	return keptRev, totalBytes, hasMore, nil
+}
+
+func expandSubagentGroupsSQL(
+	ctx context.Context,
+	tx *sql.Tx,
+	sessionID, epoch string,
+	selected []Item,
+	firstSeqByGroup map[string]int64,
+	currentBytes, budgetBytes int,
+) ([]Item, bool, error) {
+	targetSeq := selected[0].Sequence
+	checkedKeys := make(map[string]struct{}, 4)
+	pendingKeys := make([]string, 0, 4)
+
+	collectKeys := func(items []Item) {
+		for _, it := range items {
+			if k := subagentGroupKey(it); k != "" {
+				if _, seen := checkedKeys[k]; !seen {
+					checkedKeys[k] = struct{}{}
+					pendingKeys = append(pendingKeys, k)
+				}
+			}
+		}
+	}
+	collectKeys(selected)
+	if len(pendingKeys) == 0 {
+		return selected, true, nil
+	}
+
+	var extraItems []Item
+	extraBytes := 0
+	for len(pendingKeys) > 0 {
+		keys := pendingKeys
+		pendingKeys = nil
+		earliest := targetSeq
+		for _, k := range keys {
+			if firstSeq, ok := firstSeqByGroup[k]; ok && firstSeq < earliest {
+				earliest = firstSeq
+			}
+		}
+		if earliest >= targetSeq {
+			break
+		}
+		chunk, err := querySequenceRange(ctx, tx, sessionID, epoch, earliest, targetSeq)
+		if err != nil {
+			return nil, false, err
+		}
+		extraBytes += groupBytes(chunk)
+		if currentBytes+extraBytes > budgetBytes {
+			return selected, true, nil
+		}
+		extraItems = append(chunk, extraItems...)
+		targetSeq = earliest
+		collectKeys(chunk)
+	}
+
+	if len(extraItems) == 0 {
+		return selected, true, nil
+	}
+	merged := make([]Item, 0, len(extraItems)+len(selected))
+	merged = append(merged, extraItems...)
+	merged = append(merged, selected...)
+
+	var hasEarlier int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM chat_items WHERE session_id = ? AND epoch = ? AND sequence < ?
+		)`, sessionID, epoch, merged[0].Sequence,
+	).Scan(&hasEarlier); err != nil {
+		return nil, false, err
+	}
+	return merged, hasEarlier != 0, nil
+}
+
+func querySequenceRange(
+	ctx context.Context, tx *sql.Tx, sessionID, epoch string, fromSeq, beforeSeq int64,
+) ([]Item, error) {
+	rows, err := tx.QueryContext(ctx, chatItemSelectCols+`
+		WHERE session_id = ? AND epoch = ? AND sequence >= ? AND sequence < ?
+		ORDER BY sequence ASC, ordinal ASC`, sessionID, epoch, fromSeq, beforeSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Item
+	for rows.Next() {
+		it, err := scanChatItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sortItemsAsc(out)
+	return out, nil
+}
+
+func queryEpochItems(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]Item, error) {
+	rows, err := tx.QueryContext(ctx, chatItemSelectCols+`
 		WHERE session_id = ? AND epoch = ?
 		ORDER BY sequence ASC, ordinal ASC, item_id ASC`, sessionID, epoch)
 	if err != nil {
@@ -616,22 +935,10 @@ func queryEpochItems(ctx context.Context, tx *sql.Tx, sessionID, epoch string) (
 	defer rows.Close()
 	var items []Item
 	for rows.Next() {
-		var it Item
-		var turnID, agentID, parentRef sql.NullString
-		var kindRaw, createdRaw, updatedRaw string
-		if err := rows.Scan(
-			&it.SessionID, &it.Epoch, &it.ItemID, &it.Ordinal, &it.Revision, &it.Sequence,
-			&turnID, &kindRaw, &it.Role, &agentID, &parentRef, &it.LifecycleState,
-			&it.PayloadJSON, &it.OutputBlob, &createdRaw, &updatedRaw,
-		); err != nil {
+		it, err := scanChatItem(rows)
+		if err != nil {
 			return nil, err
 		}
-		it.TurnItemID = turnID.String
-		it.Kind = ItemKind(kindRaw)
-		it.ProducerAgentID = agentID.String
-		it.ProducerParentRef = parentRef.String
-		it.CreatedAt = ParseTime(createdRaw)
-		it.UpdatedAt = ParseTime(updatedRaw)
 		items = append(items, it)
 	}
 	return items, rows.Err()

@@ -106,6 +106,7 @@ func WithTickResolution(res time.Duration) Option {
 	return func(d *Dispatcher) {
 		if res > 0 {
 			d.tickResolution = res
+			d.customTickRes = true
 		}
 	}
 }
@@ -146,6 +147,7 @@ type Dispatcher struct {
 	wakeAdapter     OSWakeAdapter
 	maxDedupEntries int
 	tickResolution  time.Duration
+	customTickRes   bool
 
 	triggers         map[string]*triggerEntry
 	dedupMap         map[string]dedupEntry
@@ -157,6 +159,7 @@ type Dispatcher struct {
 	loopMu        sync.Mutex
 	loopCancel    context.CancelFunc
 	loopDone      chan struct{}
+	wakeupCh      chan struct{}
 	activeWorkers atomic.Int32
 }
 
@@ -172,6 +175,7 @@ func NewDispatcher(opts ...Option) *Dispatcher {
 		tickResolution:  defaultTickResolution,
 		triggers:        make(map[string]*triggerEntry),
 		dedupMap:        make(map[string]dedupEntry),
+		wakeupCh:        make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -554,13 +558,17 @@ func (d *Dispatcher) reconcileScheduleLoop(ctx context.Context) error {
 	wantLoop := d.started && d.hasEnabledOptInScheduleLocked()
 	d.mu.Unlock()
 
-	if wantLoop && d.loopCancel == nil {
-		loopCtx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		d.loopCancel = cancel
-		d.loopDone = done
-		d.activeWorkers.Add(1)
-		go d.runScheduleLoop(loopCtx, done)
+	if wantLoop {
+		if d.loopCancel == nil {
+			loopCtx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			d.loopCancel = cancel
+			d.loopDone = done
+			d.activeWorkers.Add(1)
+			go d.runScheduleLoop(loopCtx, done)
+			return nil
+		}
+		d.signalWakeup()
 		return nil
 	}
 	if !wantLoop && d.loopCancel != nil {
@@ -579,18 +587,81 @@ func (d *Dispatcher) reconcileScheduleLoop(ctx context.Context) error {
 	return nil
 }
 
+func (d *Dispatcher) signalWakeup() {
+	select {
+	case d.wakeupCh <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Dispatcher) nextScheduleWait() (time.Duration, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.started {
+		return 0, false
+	}
+	monoNow := d.clock.MonotonicNow()
+	var minWait time.Duration
+	found := false
+	for _, entry := range d.triggers {
+		if !entry.spec.Enabled || !entry.spec.WakePolicy.OptInConfirmed ||
+			entry.spec.Kind != integrationsv1.TriggerSchedule || entry.interval <= 0 {
+			continue
+		}
+		wait := entry.nextDueMono - monoNow
+		if wait < 0 {
+			wait = 0
+		}
+		if !found || wait < minWait {
+			minWait = wait
+			found = true
+		}
+	}
+	return minWait, found
+}
+
 func (d *Dispatcher) runScheduleLoop(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	defer d.activeWorkers.Add(-1)
 
-	ticker := time.NewTicker(d.tickResolution)
-	defer ticker.Stop()
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timerCh = nil
+		}
+	}
+	defer stopTimer()
 
 	for {
+		stopTimer()
+		if wait, ok := d.nextScheduleWait(); ok {
+			if d.customTickRes && wait > d.tickResolution {
+				wait = d.tickResolution
+			}
+			if wait == 0 {
+				_, _ = d.Tick(ctx)
+				continue
+			}
+			if timer == nil {
+				timer = time.NewTimer(wait)
+			} else {
+				timer.Reset(wait)
+			}
+			timerCh = timer.C
+		}
+
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-d.wakeupCh:
+		case <-timerCh:
 			_, _ = d.Tick(ctx)
 		}
 	}

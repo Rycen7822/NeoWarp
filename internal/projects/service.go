@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/runner/wsl"
@@ -30,6 +31,8 @@ type Options struct {
 	Now                func() time.Time
 }
 
+const wslDiscoveryCacheTTL = 12 * time.Second
+
 type Service struct {
 	db                 *sql.DB
 	dataDir            string
@@ -41,6 +44,13 @@ type Service struct {
 	nowFn              func() time.Time
 	migrateMu          sync.Mutex
 	legacyChecked      bool
+	localEnvEnsured    atomic.Bool
+
+	wslCacheMu    sync.Mutex
+	wslCacheAt    time.Time
+	wslCacheValid bool
+	wslCacheEnvs  []Environment
+	wslSyncedSig  string
 }
 
 // New constructs a Service, ensures the local runtime environment row exists,
@@ -1074,6 +1084,9 @@ func (s *Service) RemoveWorkspace(
 }
 
 func (s *Service) ensureLocalEnvironment(ctx context.Context) error {
+	if s.localEnvEnsured.Load() {
+		return nil
+	}
 	now := s.nowISO()
 	_, err := s.db.ExecContext(
 		ctx,
@@ -1082,29 +1095,86 @@ func (s *Service) ensureLocalEnvironment(ctx context.Context) error {
 		 VALUES (?, 'local', ?, '', '', 1, ?, ?)`,
 		EnvLocalID, localEnvLabel(), now, now,
 	)
+	if err == nil {
+		s.localEnvEnsured.Store(true)
+	}
 	return err
+}
+
+func wslEnvSignature(envs []Environment) string {
+	var b strings.Builder
+	for _, env := range envs {
+		b.WriteString(env.ID)
+		b.WriteByte('|')
+		b.WriteString(env.Label)
+		b.WriteByte('|')
+		b.WriteString(env.WSLDistro)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (s *Service) discoverWSLCached(ctx context.Context, nowTime time.Time, nowISO string) ([]Environment, bool, error) {
+	s.wslCacheMu.Lock()
+	if s.wslCacheValid && nowTime.Sub(s.wslCacheAt) < wslDiscoveryCacheTTL {
+		cached := s.wslCacheEnvs
+		s.wslCacheMu.Unlock()
+		return cached, false, nil
+	}
+	prevSig := s.wslSyncedSig
+	s.wslCacheMu.Unlock()
+
+	discovered, err := DiscoverWSLEnvironments(ctx, s.wslProbe, nowISO)
+	if err != nil {
+		return nil, false, err
+	}
+	sig := wslEnvSignature(discovered)
+	needDBSync := sig != prevSig
+
+	s.wslCacheMu.Lock()
+	s.wslCacheEnvs = discovered
+	s.wslCacheAt = nowTime
+	s.wslCacheValid = true
+	if !needDBSync {
+		s.wslSyncedSig = sig
+	}
+	s.wslCacheMu.Unlock()
+	return discovered, needDBSync, nil
 }
 
 func (s *Service) loadAndSyncEnvironments(ctx context.Context) ([]Environment, error) {
 	if err := s.ensureLocalEnvironment(ctx); err != nil {
 		return nil, err
 	}
-	now := s.nowISO()
+	nowTime := s.nowFn().UTC()
+	now := formatTimestamp(nowTime)
 	liveWSL := make(map[string]Environment)
-	if discovered, err := DiscoverWSLEnvironments(ctx, s.wslProbe, now); err == nil {
+	if discovered, needDBSync, err := s.discoverWSLCached(ctx, nowTime, now); err == nil {
 		for _, env := range discovered {
 			liveWSL[env.ID] = env
-			_, _ = s.db.ExecContext(
-				ctx,
-				`INSERT INTO runtime_environments
-				 (id, kind, label, wsl_distro, ssh_config_json, auto_discovered, created_at, updated_at)
-				 VALUES (?, 'wsl', ?, ?, '', 1, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET
-				   label = excluded.label,
-				   wsl_distro = excluded.wsl_distro,
-				   updated_at = excluded.updated_at`,
-				env.ID, env.Label, env.WSLDistro, now, now,
-			)
+		}
+		if needDBSync {
+			allOK := true
+			for _, env := range discovered {
+				if _, werr := s.db.ExecContext(
+					ctx,
+					`INSERT INTO runtime_environments
+					 (id, kind, label, wsl_distro, ssh_config_json, auto_discovered, created_at, updated_at)
+					 VALUES (?, 'wsl', ?, ?, '', 1, ?, ?)
+					 ON CONFLICT(id) DO UPDATE SET
+					   label = excluded.label,
+					   wsl_distro = excluded.wsl_distro,
+					   updated_at = excluded.updated_at`,
+					env.ID, env.Label, env.WSLDistro, now, now,
+				); werr != nil {
+					allOK = false
+				}
+			}
+			if allOK {
+				s.wslCacheMu.Lock()
+				s.wslSyncedSig = wslEnvSignature(discovered)
+				s.wslCacheMu.Unlock()
+			}
 		}
 	}
 
