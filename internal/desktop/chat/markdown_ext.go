@@ -688,8 +688,8 @@ func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
 	mt.LineHeight = 1.5
 	mt.BlockSpacing = 0.77
 	mt.ItemSpacing = 0.23
-	mt.CodeSize = 0.88
-	mt.InlineCodeSize = 0.88
+	mt.CodeSize = 0.9
+	mt.InlineCodeSize = 0.9
 	mt.CodeLineHeight = 1.38
 	mt.StrongWeight = s.Semibold
 	mt.QuoteBarWidth = 2
@@ -1037,7 +1037,7 @@ func renderChatCodeBlock(
 			).Children(func() {
 				if friendlyLang != "" {
 					ui.Text(friendlyLang).Style(
-						ct.sansStyle(ct.scaled(12), s.Regular),
+						ct.sansStyle(ct.CaptionSize, s.Regular),
 						s.TextColor(ct.MutedInk),
 						s.SingleLine(true),
 						s.NoShrink(true),
@@ -1045,7 +1045,7 @@ func renderChatCodeBlock(
 				}
 				if hasFile {
 					ui.Text(filePath).Style(
-						ct.sansStyle(ct.scaled(12), s.Regular),
+						ct.sansStyle(ct.CaptionSize, s.Regular),
 						s.TextColor(ct.HintInk),
 						s.SingleLine(true),
 						s.MinWidth(0),

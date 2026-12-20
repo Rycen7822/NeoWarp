@@ -275,7 +275,7 @@ func renderPickerGroupHeading(ct chatTokens, heading string, topSpace bool) {
 		topPad = 8
 	}
 	ui.Text(heading).Style(
-		ct.sansStyle(ct.scaled(11), s.Semibold),
+		ct.sansStyle(ct.MicroSize, s.Semibold),
 		s.TextColor(ct.MutedInk),
 		s.Padding(topPad, 8, 3, 8),
 		s.NoWrap(true),

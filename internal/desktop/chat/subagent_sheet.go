@@ -650,13 +650,9 @@ func RenderSubagentSheet(
 
 				if mk.transcript != nil {
 					subMdOpts, subImgCache := BuildChatMarkdownOptions(t, initScale, actions, nil)
-					baseSubFontSize := subMdOpts.Theme.FontSize
-					if s0 := ClampFontScale(initScale); s0 > 0 {
-						baseSubFontSize = subMdOpts.Theme.FontSize / (float32(s0) / 100.0)
-					}
 					ui.Watch(state.FontScale.Get, func(scale, _ int) {
 						clamped := ClampFontScale(scale)
-						subMdOpts.Theme.FontSize = baseSubFontSize * float32(clamped) / 100.0
+						updateMarkdownScale(t, subMdOpts, clamped)
 						if mk.transcript.FontScale.Peek() != clamped {
 							mk.transcript.FontScale.Set(clamped)
 						}

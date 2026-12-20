@@ -510,7 +510,7 @@ func renderFindStepButton(
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).
 		Focusable().KeepFocus().AccessDisabled(disabled).
 		Style(
-			s.Size(24),
+			s.Size(kit.IconButtonCompact),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.NoShrink(true),
@@ -535,7 +535,7 @@ func renderFindStepButton(
 		StepFindMatch(state, actions, delta)
 	})
 	btn.Children(func() {
-		icons.Render(iconName, 14)
+		icons.Render(iconName, kit.IconSizeControl)
 	})
 }
 

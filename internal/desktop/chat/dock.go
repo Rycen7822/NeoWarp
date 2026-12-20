@@ -1359,7 +1359,7 @@ func renderImageAttachmentTile(
 				s.Background(ct.PrimaryFill.Alpha(0.78)),
 			).Children(func() {
 				ui.Text(fmt.Sprintf("#%d", num)).Style(
-					ct.tabularSansStyle(ct.scaled(10), s.Semibold),
+					ct.tabularSansStyle(max(ct.MicroSize-1, 10.5), s.Semibold),
 					s.TextColor(ct.PrimaryOnFill),
 					s.NoWrap(true),
 				)
@@ -1675,7 +1675,7 @@ func renderComposerToolbar(
 			}
 
 			permBtn := ui.Box().Role(ui.RoleButton).Label("Permission mode picker").KeepFocus().Style(
-				s.Size(28),
+				s.Size(32),
 				s.Radius(ComposerInnerRadius),
 				s.NoShrink(true),
 				s.Align(s.Center),
@@ -1701,7 +1701,7 @@ func renderComposerToolbar(
 			})
 			permBtn.Children(func() {
 				ui.Dynamic(func() {
-					icons.Render(permissionModeIcon(state.PermissionMode.Get()), 14)
+					icons.Render(permissionModeIcon(state.PermissionMode.Get()), 16)
 				})
 			})
 			ui.PopoverBase(permBtn, permOpen, func(panel ui.Element) {
@@ -1761,8 +1761,8 @@ func renderComposerToolbar(
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(1), s.MinWidth(0)).Children(func() {
 			modelBtn := ui.Row().Role(ui.RoleButton).Label("Model selector").KeepFocus().Style(
 				s.Align(s.Center),
-				s.Height(26),
-				s.Gap(5),
+				s.Height(30),
+				s.Gap(6),
 				s.Padding(0, 8),
 				s.Radius(ComposerInnerRadius),
 				s.Background(s.Transparent),
@@ -1784,7 +1784,7 @@ func renderComposerToolbar(
 			modelBtn.Children(func() {
 				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 					ui.Dynamic(func() {
-						icons.Render(agentIconName(effectiveAgentID(state.AgentID.Get())), 14)
+						icons.Render(agentIconName(effectiveAgentID(state.AgentID.Get())), 15)
 					})
 				})
 				ui.Spans(func() []ui.Span {
@@ -1817,7 +1817,7 @@ func renderComposerToolbar(
 					return spans
 				}).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.ChevronDown, 12)
+					icons.Render(icons.ChevronDown, 14)
 				})
 			})
 			ui.PopoverBase(modelBtn, modelOpen, func(panel ui.Element) {

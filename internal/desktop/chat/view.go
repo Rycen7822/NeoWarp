@@ -39,12 +39,8 @@ func ChatView(props ChatViewProps) ui.Element {
 		nil,
 		props.LoadImage,
 	)
-	baseMarkdownFontSize := mdOpts.Theme.FontSize
-	if initScale := ClampFontScale(state.FontScale.Peek()); initScale > 0 {
-		baseMarkdownFontSize = mdOpts.Theme.FontSize / (float32(initScale) / 100.0)
-	}
 	ui.Watch(state.FontScale.Get, func(scale, _ int) {
-		mdOpts.Theme.FontSize = baseMarkdownFontSize * float32(ClampFontScale(scale)) / 100.0
+		updateMarkdownScale(t, mdOpts, scale)
 	})
 	ui.OnCleanup(func() {
 		imgCache.Clear()
@@ -217,12 +213,12 @@ func chatGhostIconButton(
 	extra ...s.Attr,
 ) ui.Element {
 	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().KeepFocus().
-		Style(ct.ghostIconButtonStyle(24, ChatRadiusSM, extra...)...)
+		Style(ct.ghostIconButtonStyle(kit.IconButtonCompact, ChatRadiusSM, extra...)...)
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
 	btn.Children(func() {
-		icons.Render(iconName, 14)
+		icons.Render(iconName, kit.IconSizeControl)
 	})
 	return btn
 }

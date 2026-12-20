@@ -113,6 +113,7 @@ func resolveChatTokens(tokens kit.Tokens, fontScale int) chatTokens {
 		borderW = 1
 	}
 
+	base := t.UIFont.Size
 	ct := chatTokens{
 		Tokens:          t,
 		IsLight:         p.Raw.IsLight,
@@ -121,11 +122,11 @@ func resolveChatTokens(tokens kit.Tokens, fontScale int) chatTokens {
 		UIFontFamily:    t.UIFont.Family,
 		MonoFontFamily:  t.TerminalFont.Family,
 		BorderWidth:     borderW,
-		BodySize:        max(13.5*factor, 11),
-		UISize:          max(12.5*factor, 10.5),
-		CaptionSize:     max(11.5*factor, 10),
-		MicroSize:       max(10.5*factor, 9.5),
-		CodeSize:        max(12.0*factor, 10),
+		BodySize:        max(base*factor, 12),
+		UISize:          max((base-1)*factor, 12),
+		CaptionSize:     max((base-2)*factor, 11.5),
+		MicroSize:       max((base-3)*factor, 11),
+		CodeSize:        max(base*0.9*factor, 12),
 		FindMatchBG:     chatRGB(0xFA, 0xCC, 0x15).Alpha(0.45),
 		SheetScrimBG:    chatBlack.Alpha(0.35),
 		LightboxScrimBG: chatBlack.Alpha(0.80),
@@ -366,8 +367,4 @@ func (ct chatTokens) diffPalette() theme.DiffPalette {
 		RemovedLine:   ct.DiffDelRGBA,
 		RemovedInline: ct.DiffDelInRGBA,
 	}
-}
-
-func (ct chatTokens) scaled(px float32) float32 {
-	return px * ct.ScaleFactor
 }

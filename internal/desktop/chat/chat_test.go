@@ -1036,6 +1036,30 @@ func TestOrcaChatTokensRadiiAndDualModeContrast(t *testing.T) {
 		t.Fatalf("light CanvasRGBA = %+v (isLight=%v), want #FFFFFF", lightCT.CanvasRGBA, lightCT.IsLight)
 	}
 
+	if darkCT.BodySize != 15 || darkCT.UISize != 14 || darkCT.CaptionSize != 13 || darkCT.MicroSize != 12 || darkCT.CodeSize != 13.5 {
+		t.Fatalf(
+			"default 15px chat type scale = (body=%v ui=%v cap=%v micro=%v code=%v), want (15 14 13 12 13.5)",
+			darkCT.BodySize, darkCT.UISize, darkCT.CaptionSize, darkCT.MicroSize, darkCT.CodeSize,
+		)
+	}
+	largeTok := testChatTokens()
+	largeTok.UIFont.Size = 18
+	largeCT := resolveChatTokens(largeTok, DefaultFontScale)
+	if largeCT.BodySize != 18 || largeCT.UISize != 17 || largeCT.CaptionSize != 16 || largeCT.MicroSize != 15 {
+		t.Fatalf(
+			"custom 18px UIFont chat scale = (body=%v ui=%v cap=%v micro=%v), want (18 17 16 15)",
+			largeCT.BodySize, largeCT.UISize, largeCT.CaptionSize, largeCT.MicroSize,
+		)
+	}
+	zoomedCT := resolveChatTokens(testChatTokens(), 120)
+	if zoomedCT.BodySize != 18 || zoomedCT.MicroSize <= darkCT.MicroSize {
+		t.Fatalf("120%% scaled chat sizes = (body=%v micro=%v), want body=18 micro>12", zoomedCT.BodySize, zoomedCT.MicroSize)
+	}
+	minCT := resolveChatTokens(testChatTokens(), MinFontScale)
+	if minCT.BodySize < 12 || minCT.MicroSize < 11 {
+		t.Fatalf("85%% min chat sizes below floor: body=%v micro=%v", minCT.BodySize, minCT.MicroSize)
+	}
+
 	for _, mode := range []struct {
 		name string
 		ct   chatTokens
@@ -1086,8 +1110,8 @@ func TestOrcaChromelessChromeFindJumpAndRail(t *testing.T) {
 	if _, ok := tt.Find("Active agent codex"); ok {
 		t.Fatal("chromeless header must not render duplicate Active agent pill")
 	}
-	if hdr, ok := tt.Find("Chat settings"); !ok || hdr.W != 24 || hdr.H != 24 {
-		t.Fatalf("Chat settings rect = %+v (ok=%v), want 24x24", hdr, ok)
+	if hdr, ok := tt.Find("Chat settings"); !ok || hdr.W != kit.IconButtonCompact || hdr.H != kit.IconButtonCompact {
+		t.Fatalf("Chat settings rect = %+v (ok=%v), want %.0fx%.0f", hdr, ok, kit.IconButtonCompact, kit.IconButtonCompact)
 	}
 	if err := tt.Click("Chat settings"); err != nil {
 		t.Fatalf("open Chat settings: %v", err)

@@ -1849,11 +1849,11 @@ type hoverIconButtonSpec struct {
 func renderHoverIconButton(ct chatTokens, spec hoverIconButtonSpec) ui.Element {
 	boxSize := spec.BoxSize
 	if boxSize <= 0 {
-		boxSize = 24
+		boxSize = 26
 	}
 	iconSize := spec.IconSize
 	if iconSize <= 0 {
-		iconSize = 14
+		iconSize = 15
 	}
 	radius := spec.Radius
 	if radius <= 0 {
@@ -1938,9 +1938,9 @@ func renderCopyIconButton(
 		})},
 		Content: func() {
 			ui.Show(copied, func() {
-				icons.Render(icons.Check, 14)
+				icons.Render(icons.Check, 15)
 			}, func() {
-				icons.Render(icons.Copy, 14)
+				icons.Render(icons.Copy, 15)
 			})
 		},
 	})

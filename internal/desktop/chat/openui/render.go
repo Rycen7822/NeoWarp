@@ -27,6 +27,11 @@ const (
 type openuiTokens struct {
 	t               kit.Tokens
 	borderW         float32
+	bodySize        float32
+	uiSize          float32
+	captionSize     float32
+	microSize       float32
+	codeSize        float32
 	cardBG          s.Color
 	headerBG        s.Color
 	inputBG         s.Color
@@ -60,12 +65,23 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 	if bw <= 0 {
 		bw = 1
 	}
+	base := t.UIFont.Size
+	bodySize := max(base, 12)
+	uiSize := max(base-1, 12)
+	captionSize := max(base-2, 11.5)
+	microSize := max(base-3, 11)
+	codeSize := max(base*0.9, 12)
 	if p.Raw.IsLight {
 		fg := kit.Color(theme.RGBA{R: 0x0A, G: 0x0A, B: 0x0A, A: 255})
 		errInk := kit.Color(theme.RGBA{R: 0xE4, G: 0x00, B: 0x14, A: 255})
 		return openuiTokens{
 			t:               t,
 			borderW:         bw,
+			bodySize:        bodySize,
+			uiSize:          uiSize,
+			captionSize:     captionSize,
+			microSize:       microSize,
+			codeSize:        codeSize,
 			cardBG:          kit.Color(theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255}),
 			headerBG:        fg.Alpha(0.03),
 			inputBG:         kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}),
@@ -97,6 +113,11 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 	return openuiTokens{
 		t:               t,
 		borderW:         bw,
+		bodySize:        bodySize,
+		uiSize:          uiSize,
+		captionSize:     captionSize,
+		microSize:       microSize,
+		codeSize:        codeSize,
 		cardBG:          kit.Color(theme.RGBA{R: 0x23, G: 0x23, B: 0x23, A: 255}),
 		headerBG:        fg.Alpha(0.04),
 		inputBG:         kit.Color(theme.RGBA{R: 0x1C, G: 0x1C, B: 0x1C, A: 255}),
@@ -381,7 +402,7 @@ func (rc *renderCtx) reactiveTabularText(node *ComponentNode, propName, fallback
 }
 
 func (rc *renderCtx) reactiveSectionLabel(node *ComponentNode, propName, fallback string, extra ...s.Attr) {
-	attrs := rc.ot.sansAttrs(12, s.Medium, rc.ot.mutedInk, extra...)
+	attrs := rc.ot.sansAttrs(rc.ot.captionSize, s.Medium, rc.ot.mutedInk, extra...)
 	rc.reactiveText(node, propName, fallback, attrs...)
 }
 
@@ -435,8 +456,8 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 		ui.Column().Role(ui.RoleGroup).Label("Card " + propString(node, "title")).Style(
 			openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(12), s.Gap(8))...,
 		).Children(func() {
-			rc.optionalReactiveText(node, "title", ot.sansAttrs(13.5, s.Semibold, ot.strongInk)...)
-			rc.optionalReactiveText(node, "subtitle", ot.sansAttrs(12, s.Regular, ot.mutedInk)...)
+			rc.optionalReactiveText(node, "title", ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
+			rc.optionalReactiveText(node, "subtitle", ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
 			rc.renderChildrenProp(node, "children", formName)
 		})
 
@@ -446,9 +467,9 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 				node,
 				"title",
 				propString(node, "title"),
-				ot.sansAttrs(16, s.Semibold, ot.strongInk)...,
+				ot.sansAttrs(ot.bodySize+2, s.Semibold, ot.strongInk)...,
 			)
-			rc.optionalReactiveText(node, "subtitle", ot.sansAttrs(12.5, s.Regular, ot.mutedInk)...)
+			rc.optionalReactiveText(node, "subtitle", ot.sansAttrs(ot.uiSize, s.Regular, ot.mutedInk)...)
 		})
 
 	case "Tabs":
@@ -459,20 +480,20 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 
 	case "Text", "TextContent":
 		variant := propString(node, "variant")
-		attrs := ot.sansAttrs(13.5, s.Regular, ot.bodyInk)
+		attrs := ot.sansAttrs(ot.bodySize, s.Regular, ot.bodyInk)
 		switch variant {
 		case "heading":
-			attrs = ot.sansAttrs(15, s.Semibold, ot.strongInk)
+			attrs = ot.sansAttrs(ot.bodySize+1.5, s.Semibold, ot.strongInk)
 		case "muted":
-			attrs = ot.sansAttrs(12.5, s.Regular, ot.mutedInk)
+			attrs = ot.sansAttrs(ot.uiSize, s.Regular, ot.mutedInk)
 		case "code":
-			attrs = []s.Attr{kit.ApplyTerminalFont(t.TerminalFont), s.FontSize(12), s.TextColor(ot.bodyInk)}
+			attrs = []s.Attr{kit.ApplyTerminalFont(t.TerminalFont), s.FontSize(ot.codeSize), s.TextColor(ot.bodyInk)}
 		}
 		rc.reactiveText(node, "text", propString(node, "text"), attrs...)
 
 	case "Heading":
 		lvl := int(propFloat32(node, "level", 2))
-		sz := float32(13.5) + float32(max(4-lvl, 1))
+		sz := ot.bodySize + float32(max(4-lvl, 1))
 		rc.reactiveText(
 			node,
 			"text",
@@ -489,12 +510,12 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 				node,
 				"value",
 				toStringJS(node.Props["value"]),
-				ot.sansAttrs(18, s.Semibold, ot.strongInk)...,
+				ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk)...,
 			)
 			rc.optionalReactiveText(
 				node,
 				"delta",
-				ot.sansAttrs(12, s.Medium, ot.successInk, s.FontFeatures(kit.TabularFeature))...,
+				ot.sansAttrs(ot.captionSize, s.Medium, ot.successInk, s.FontFeatures(kit.TabularFeature))...,
 			)
 		})
 
@@ -561,7 +582,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(pad)).Children(func() {
 			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(ot.hairlineSubtle))
 			if lbl := propString(node, "label"); lbl != "" {
-				ui.Text(lbl).Style(ot.sansAttrs(11.5, s.Medium, ot.mutedInk, s.NoWrap(true))...)
+				ui.Text(lbl).Style(ot.sansAttrs(ot.microSize, s.Medium, ot.mutedInk, s.NoWrap(true))...)
 				ui.Box().Style(s.Grow(1), s.Height(1), s.Background(ot.hairlineSubtle))
 			}
 		})
@@ -605,10 +626,10 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 				if title := propString(node, "title"); title != "" {
-					ui.Text(title).Style(ot.sansAttrs(13.5, s.Semibold, ot.strongInk)...)
+					ui.Text(title).Style(ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
 				}
 				if msg := propString(node, "message"); msg != "" {
-					ui.Text(msg).Style(ot.sansAttrs(13, s.Regular, ot.mutedInk)...)
+					ui.Text(msg).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.mutedInk)...)
 				}
 			})
 		})
@@ -630,12 +651,12 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 					s.Align(s.Center),
 					s.Padding(6, 12, 2, 12),
 				).Children(func() {
-					ui.Text(lang).Style(ot.sansAttrs(12, s.Medium, ot.mutedInk, s.SingleLine(true))...)
+					ui.Text(lang).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.SingleLine(true))...)
 				})
 			}
 			ui.Text(propString(node, "code")).Style(
 				kit.ApplyTerminalFont(t.TerminalFont),
-				s.FontSize(12),
+				s.FontSize(ot.codeSize),
 				s.TextColor(ot.bodyInk),
 				s.Padding(8, 12),
 			)
@@ -759,7 +780,7 @@ func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool
 	btn.OnClick(onClick)
 	btn.Children(func() {
 		ui.Text(text).Style(
-			s.FontSize(12.5),
+			s.FontSize(ot.uiSize),
 			s.FontWeight(s.Medium),
 			s.NoWrap(true),
 		)
@@ -842,7 +863,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 			node,
 			"title",
 			propString(node, "title"),
-			ot.sansAttrs(13, s.Medium, ot.strongInk)...,
+			ot.sansAttrs(ot.uiSize, s.Medium, ot.strongInk)...,
 		)
 	})
 	co.Panel(func(panel ui.Element) {
@@ -943,7 +964,7 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 			).Children(func() {
 				for _, c := range cols {
 					ui.Text(propString(c, "label")).Style(
-						ot.sansAttrs(12, s.Medium, ot.mutedInk, s.Grow(1), s.MinWidth(0), s.SingleLine(true))...,
+						ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.Grow(1), s.MinWidth(0), s.SingleLine(true))...,
 					)
 				}
 			})
@@ -969,7 +990,7 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 						}
 						ui.Text(cell).Style(
 							ot.sansAttrs(
-								12.5,
+								ot.uiSize,
 								s.Regular,
 								ot.bodyInk,
 								s.FontFeatures(kit.TabularFeature),
@@ -1003,7 +1024,7 @@ func (rc *renderCtx) renderListNode(node *ComponentNode, formName string) {
 				if !rc.claimRenderNode() {
 					break
 				}
-				ui.Text("\u2022 " + toStringJS(item)).Style(ot.sansAttrs(13.5, s.Regular, ot.bodyInk)...)
+				ui.Text("\u2022 " + toStringJS(item)).Style(ot.sansAttrs(ot.bodySize, s.Regular, ot.bodyInk)...)
 			}
 		}
 	})
@@ -1026,7 +1047,7 @@ func renderDiffNode(ot openuiTokens, node *ComponentNode) {
 				s.BorderWidth(0, 0, ot.borderW, 0),
 				s.BorderColor(ot.hairlineSubtle),
 			).Children(func() {
-				ui.Text(path).Style(ot.sansAttrs(12, s.Medium, ot.mutedInk, s.SingleLine(true))...)
+				ui.Text(path).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.SingleLine(true))...)
 			})
 		}
 		ui.Box().Style(s.Width(s.Fill), s.MaxHeight(openuiDiffMaxH), s.Overflow(s.Scroll)).Children(func() {
@@ -1044,7 +1065,7 @@ func renderDiffNode(ot openuiTokens, node *ComponentNode) {
 					Indicators:     editor.DiffClassic,
 					FitContent:     true,
 					KeepScrollbars: false,
-					Font:           editor.Font{Family: norm.Family, Size: 12},
+					Font:           editor.Font{Family: norm.Family, Size: ot.codeSize},
 					LineHeight:     norm.LineHeight,
 					Theme:          et,
 				}
@@ -1052,7 +1073,7 @@ func renderDiffNode(ot openuiTokens, node *ComponentNode) {
 				editor.DiffView(ds).Style(s.Width(s.Fill))
 				return
 			}
-			ui.Text(patch).Style(kit.ApplyTerminalFont(t.TerminalFont), s.FontSize(12), s.TextColor(ot.bodyInk), s.Padding(8, 10))
+			ui.Text(patch).Style(kit.ApplyTerminalFont(t.TerminalFont), s.FontSize(ot.codeSize), s.TextColor(ot.bodyInk), s.Padding(8, 10))
 		})
 	})
 }
@@ -1109,7 +1130,7 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 	}
 
 	if len(series) == 0 {
-		ui.Text(title).Style(ot.sansAttrs(13, s.Regular, ot.mutedInk)...)
+		ui.Text(title).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.mutedInk)...)
 		return
 	}
 	spec := researchv1.ChartSpec{
@@ -1170,7 +1191,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 			ot.hairlineDefault,
 			openuiRadiusControl,
 			kit.ApplyUIFont(ot.t.UIFont),
-			s.FontSize(13),
+			s.FontSize(ot.uiSize),
 			s.Width(s.Fill),
 			s.Padding(6, 10),
 			s.TextColor(ot.bodyInk),
@@ -1186,7 +1207,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 			in.Style(styleAttrs...)
 		}
 		ui.Show(func() bool { return errSig.Get() != "" }, func() {
-			ui.Text(errSig.Get).Style(ot.sansAttrs(12, s.Regular, ot.errorInk)...)
+			ui.Text(errSig.Get).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.errorInk)...)
 		})
 	})
 }
@@ -1236,7 +1257,7 @@ func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string,
 	}
 	ctrlStyle := s.Of(
 		kit.ApplyUIFont(ot.t.UIFont),
-		s.FontSize(13),
+		s.FontSize(ot.uiSize),
 		s.MinHeight(kit.IconButtonCompact),
 		s.TextColor(ot.bodyInk),
 	)
@@ -1306,7 +1327,7 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 		}, formName, rc.onAction)
 	})
 	btn.Children(func() {
-		rc.reactiveText(node, "label", label, ot.sansAttrs(12.5, s.Medium, fg, s.NoWrap(true))...)
+		rc.reactiveText(node, "label", label, ot.sansAttrs(ot.uiSize, s.Medium, fg, s.NoWrap(true))...)
 	})
 }
 

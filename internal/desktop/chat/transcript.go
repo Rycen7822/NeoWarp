@@ -545,7 +545,7 @@ func renderChatEmptyState(
 
 				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 					ui.Text(heading).Style(
-						rct.sansStyle(rct.scaled(14), s.Medium),
+						rct.sansStyle(rct.BodySize+1, s.Medium),
 						s.TextColor(ct.StrongInk),
 						s.TextAlign(s.Center),
 					)
@@ -566,7 +566,7 @@ func renderChatEmptyState(
 							renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
 						}
 						ui.Text(sub).Style(
-							rct.sansStyle(rct.scaled(12), s.Regular),
+							rct.sansStyle(rct.UISize, s.Regular),
 							s.TextColor(subColor),
 							s.TextAlign(s.Center),
 						)
