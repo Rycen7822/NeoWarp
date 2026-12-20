@@ -2,6 +2,7 @@ package projects
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -21,7 +22,6 @@ const (
 	iconHouse      = "house"
 	iconLinux      = "linux"
 	iconServer     = "server"
-	iconSpinner    = "spinner"
 	iconQuestion   = "question"
 )
 
@@ -63,8 +63,6 @@ var (
 			`<rect x="2.25" y="9" width="11.5" height="4.5" rx="1.25"/>` +
 			`<line x1="5" y1="4.75" x2="5.01" y2="4.75"/>` +
 			`<line x1="5" y1="11.25" x2="5.01" y2="11.25"/></svg>`,
-		iconSpinner: projectSVGOpen +
-			`<path d="M8 2.5a5.5 5.5 0 1 1-4.76 2.75"/></svg>`,
 		iconQuestion: projectSVGOpen +
 			`<circle cx="8" cy="8" r="5.75"/>` +
 			`<path d="M6.4 6.3a1.7 1.7 0 0 1 3.1.9c0 1.1-1.5 1.3-1.5 2.3"/>` +
@@ -92,6 +90,39 @@ func renderSidebarIcon(name string, size float32) ui.Element {
 		el.Style(s.Width(size), s.Height(size), s.NoShrink(true))
 	}
 	return el
+}
+
+func renderRunningSpinner(size float32, color s.Color) {
+	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		cx := r.X + r.W/2
+		cy := r.Y + r.H/2
+		rad := min(r.W, r.H)/2 - 2
+		if rad <= 0 {
+			return
+		}
+		startAngle := -math.Pi / 2
+		if !p.ReduceMotion() {
+			phase := float64(p.Now().UnixMilli()%1000) / 1000.0
+			startAngle += phase * 2 * math.Pi
+			p.AnimationFrameRate(30)
+		}
+		const (
+			sweep = math.Pi * 1.45
+			steps = 16
+		)
+		var arc ui.Path
+		for i := 0; i <= steps; i++ {
+			a := startAngle + sweep*float64(i)/float64(steps)
+			x := cx + rad*float32(math.Cos(a))
+			y := cy + rad*float32(math.Sin(a))
+			if i == 0 {
+				arc.MoveTo(x, y)
+			} else {
+				arc.LineTo(x, y)
+			}
+		}
+		p.StrokePath(&arc, 1.5, color)
+	})
 }
 
 func projectBadgeColor(raw string) s.Color {

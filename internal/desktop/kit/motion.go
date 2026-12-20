@@ -9,7 +9,11 @@ import (
 )
 
 // CopyConfirmDuration is the shared feedback duration for copy confirmations.
-const CopyConfirmDuration = 1500 * time.Millisecond
+const (
+	CopyConfirmDuration = 1500 * time.Millisecond
+	// LoadingRevealDelay prevents sub-150ms operations from flashing a loading cue.
+	LoadingRevealDelay = 150 * time.Millisecond
+)
 
 // Shared architectural easing curves calibrated for crisp desktop feedback.
 var (
@@ -295,6 +299,43 @@ func MatchedSlideNoPose(key any) s.Attr { return cachedMatchedSlide(key, false, 
 // SlideMotionIf returns MatchedSlide when byPointer is true, or an instant non-gliding match otherwise.
 func SlideMotionIf(key any, byPointer bool) s.Attr {
 	return cachedMatchedSlide(key, true, !byPointer)
+}
+
+// BindDelayedBool returns a signal that flips true only after src stays true
+// continuously for delay, resetting immediately when src becomes false.
+func BindDelayedBool(src func() bool, delay time.Duration) *ui.Signal[bool] {
+	out := ui.NewSignal(false)
+	c := ui.Current()
+	var cancel func()
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+	}
+	schedule := func(on bool) {
+		stop()
+		if !on {
+			if out.Peek() {
+				out.Set(false)
+			}
+			return
+		}
+		if c == nil || delay <= 0 {
+			out.Set(true)
+			return
+		}
+		cancel = c.After(delay, func() {
+			cancel = nil
+			if src() {
+				out.Set(true)
+			}
+		})
+	}
+	schedule(ui.Untrack(src))
+	ui.Watch(src, func(on, _ bool) { schedule(on) })
+	ui.OnCleanup(stop)
+	return out
 }
 
 func cachedMatchedSlide(key any, pose, instant bool) s.Attr {

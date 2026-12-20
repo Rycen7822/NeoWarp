@@ -443,7 +443,7 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 		if !p.ReduceMotion() {
 			phase := float64(p.Now().UnixMilli()%900) / 900.0
 			startAngle += phase * 2 * math.Pi
-			p.AnimationFrame()
+			p.AnimationFrameRate(30)
 		}
 		sweep := math.Pi * 0.75
 		const steps = 16

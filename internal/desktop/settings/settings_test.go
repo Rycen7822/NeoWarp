@@ -372,7 +372,7 @@ func TestSettingsNavChevronAndSearchSuppressesSlide(t *testing.T) {
 	tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
 	tt := ui.NewTester(func() {
 		Render(ViewProps{Tokens: tok, State: st, Host: host})
-	}, 960, 720)
+	}, 1280, 1200)
 	defer tt.Close()
 	tt.Frame()
 	tt.Advance(260 * time.Millisecond)
@@ -391,5 +391,24 @@ func TestSettingsNavChevronAndSearchSuppressesSlide(t *testing.T) {
 	tt.Frame()
 	if tt.Animating() {
 		t.Fatal("expected settings nav search typing not to glide selection indicator")
+	}
+
+	st.Search.Set("")
+	st.SelectSection(SectionAppearance)
+	tt.Frame()
+	if sr, ok := tt.Find("Window Opacity slider"); ok {
+		cy := sr.Y + sr.H/2
+		host.opacity = 100
+		tt.PressButton(ui.Point{X: sr.X + sr.W - 8, Y: cy}, 0, 1)
+		tt.MoveTo(ui.Point{X: sr.X + 8, Y: cy})
+		tt.Frame()
+		if host.opacity != 100 {
+			t.Fatalf("expected opacity drag preview not to commit before release, got %d", host.opacity)
+		}
+		tt.ReleaseButton(ui.Point{X: sr.X + 8, Y: cy}, 0)
+		tt.Frame()
+		if host.opacity >= 100 {
+			t.Fatalf("expected opacity drag release to commit new value, got %d", host.opacity)
+		}
 	}
 }

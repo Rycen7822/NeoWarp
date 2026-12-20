@@ -103,6 +103,7 @@ type paneInputState struct {
 	nodeHasAvail        *ui.Signal[bool]
 	condaChoices        *ui.Signal[[]string]
 	nodeChoices         *ui.Signal[nodeEnvCatalog]
+	envScanBusySig      *ui.Signal[bool]
 	envScanBusy         bool
 	envScanSeeded       bool
 	compTokStart        int
@@ -132,26 +133,27 @@ func (w *Workspace) inputStateFor(paneID string) *paneInputState {
 	pal := w.Palette()
 	ed := w.newPaneInputEditor(paneID, pal)
 	st := &paneInputState{
-		paneID:        paneID,
-		histIdx:       -1,
-		ed:            ed,
-		linesSig:      ui.NewSignal(1),
-		menuOpen:      ui.NewSignal(false),
-		longRunning:   ui.NewSignal(false),
-		altScreen:     ui.NewSignal(false),
-		gitInfo:       ui.NewSignal(PaneGitInfo{}),
-		envInfo:       ui.NewSignal(extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID))),
-		cwdSig:        ui.NewSignal(w.livePaneCWD(paneID)),
-		compOpen:      ui.NewSignal(false),
-		compItems:     ui.NewSignalFunc[[]WarpCompletionItem](nil, nil),
-		compSelected:  ui.NewSignal(0),
-		compSourceSig: ui.NewSignal(""),
-		condaMenuOpen: ui.NewSignal(false),
-		nodeMenuOpen:  ui.NewSignal(false),
-		condaHasAvail: ui.NewSignal(false),
-		nodeHasAvail:  ui.NewSignal(false),
-		condaChoices:  ui.NewSignalFunc[[]string](nil, nil),
-		nodeChoices:   ui.NewSignalFunc(nodeEnvCatalog{}, nil),
+		paneID:         paneID,
+		histIdx:        -1,
+		ed:             ed,
+		linesSig:       ui.NewSignal(1),
+		menuOpen:       ui.NewSignal(false),
+		longRunning:    ui.NewSignal(false),
+		altScreen:      ui.NewSignal(false),
+		gitInfo:        ui.NewSignal(PaneGitInfo{}),
+		envInfo:        ui.NewSignal(extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID))),
+		cwdSig:         ui.NewSignal(w.livePaneCWD(paneID)),
+		compOpen:       ui.NewSignal(false),
+		compItems:      ui.NewSignalFunc[[]WarpCompletionItem](nil, nil),
+		compSelected:   ui.NewSignal(0),
+		compSourceSig:  ui.NewSignal(""),
+		condaMenuOpen:  ui.NewSignal(false),
+		nodeMenuOpen:   ui.NewSignal(false),
+		condaHasAvail:  ui.NewSignal(false),
+		nodeHasAvail:   ui.NewSignal(false),
+		condaChoices:   ui.NewSignalFunc[[]string](nil, nil),
+		nodeChoices:    ui.NewSignalFunc(nodeEnvCatalog{}, nil),
+		envScanBusySig: ui.NewSignal(false),
 	}
 	st.ed.OnInput = func(ev editor.InputEvent) bool {
 		return w.handlePaneInputEvent(st, ev)
@@ -1660,6 +1662,14 @@ func (w *Workspace) refreshPaneEnvCatalogs(st *paneInputState) {
 	st.envScanBusy = true
 	st.envScanSeeded = true
 	st.mu.Unlock()
+	if st.envScanBusySig != nil {
+		w.postUI(func() {
+			st.mu.Lock()
+			busy := st.envScanBusy && !st.closed
+			st.mu.Unlock()
+			st.envScanBusySig.Set(busy)
+		})
+	}
 
 	spec, env, liveEnv := w.paneSpecAndEnv(st.paneID)
 	envCopy := maps.Clone(liveEnv)
@@ -1673,6 +1683,9 @@ func (w *Workspace) refreshPaneEnvCatalogs(st *paneInputState) {
 			st.mu.Unlock()
 			if closed {
 				return
+			}
+			if st.envScanBusySig != nil {
+				st.envScanBusySig.Set(false)
 			}
 			if st.condaChoices != nil {
 				st.condaChoices.Set(condaList)
@@ -2044,10 +2057,12 @@ func (w *Workspace) renderCondaSwitcherPopover(
 	zh := w.isZhCN()
 	title := "Conda Environment"
 	emptyText := "No Conda environments found"
+	scanningText := "Scanning environments..."
 	deactLabel := "Deactivate environment"
 	if zh {
 		title = "Conda 环境"
 		emptyText = "未检测到可用的 Conda 环境"
+		scanningText = "正在扫描环境..."
 		deactLabel = "退出当前环境 (conda deactivate)"
 	}
 
@@ -2062,10 +2077,15 @@ func (w *Workspace) renderCondaSwitcherPopover(
 			if active != "" {
 				footerLabel = deactLabel
 			}
+			items := st.condaChoices.Get()
+			empty := emptyText
+			if len(items) == 0 && st.envScanBusySig != nil && st.envScanBusySig.Get() {
+				empty = scanningText
+			}
 			return warpEnvSwitcherView{
 				header:      title,
-				emptyText:   emptyText,
-				items:       st.condaChoices.Get(),
+				emptyText:   empty,
+				items:       items,
 				active:      active,
 				matchActive: func(item, cur string) bool { return item == cur },
 				commandFor:  buildCondaActivateCommand,
@@ -2085,8 +2105,10 @@ func (w *Workspace) renderNodeSwitcherPopover(
 ) {
 	zh := w.isZhCN()
 	emptyText := "No Node versions found (nvm / fnm / volta)"
+	scanningText := "Scanning environments..."
 	if zh {
 		emptyText = "未检测到已安装的 Node 版本 (nvm / fnm / volta)"
+		scanningText = "正在扫描环境..."
 	}
 
 	w.renderEnvSwitcherPopover(
@@ -2109,9 +2131,13 @@ func (w *Workspace) renderNodeSwitcherPopover(
 			if sess := w.SessionForPane(paneID); sess != nil {
 				isWSL = sess.Spec().Host == terminal.HostWSL
 			}
+			empty := emptyText
+			if len(cat.Versions) == 0 && st.envScanBusySig != nil && st.envScanBusySig.Get() {
+				empty = scanningText
+			}
 			return warpEnvSwitcherView{
 				header:      header,
-				emptyText:   emptyText,
+				emptyText:   empty,
 				items:       cat.Versions,
 				active:      active,
 				matchActive: strings.EqualFold,

@@ -2531,8 +2531,8 @@ func renderSlider(
 	const thumbH float32 = 20
 	const insetX float32 = 3
 	usableW := trackW - thumbW - insetX*2
-	fillW := usableW * frac
-	remW := usableW - fillW
+	dragFrac := ui.NewSignal(frac)
+	dragging := false
 
 	row := ui.Row().
 		Focusable().
@@ -2552,10 +2552,32 @@ func renderSlider(
 			s.NoShrink(true),
 		)
 	if onChange != nil {
+		fracAt := func(x float32) float32 {
+			return min(max((x-insetX-thumbW/2)/usableW, 0), 1)
+		}
 		row.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress || (ev.Kind == ui.PointerMove && ev.Pressure > 0) {
-				f := min(max((ev.X-insetX-thumbW/2)/usableW, 0), 1)
-				onChange(f)
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					dragging = true
+					dragFrac.Set(fracAt(ev.X))
+				}
+			case ui.PointerMove:
+				if dragging && ev.Button == 0 {
+					dragFrac.Set(fracAt(ev.X))
+				}
+			case ui.PointerRelease:
+				if dragging {
+					dragging = false
+					final := fracAt(ev.X)
+					dragFrac.Set(final)
+					onChange(final)
+				}
+			case ui.PointerCancel:
+				if dragging {
+					dragging = false
+					dragFrac.Set(frac)
+				}
 			}
 		})
 	}
@@ -2575,16 +2597,16 @@ func renderSlider(
 	}
 	thumbBorder := kit.AccentFill(p)
 	row.Children(func() {
-		if fillW > 0 {
-			ui.Box().Style(
-				s.Width(fillW),
-				s.Height(6),
-				s.Radius(kit.RadiusSM),
-				s.Background(kit.AccentFill(p)),
-				s.NoShrink(true),
-			)
-		}
-		ui.Box().Style(
+		ui.Box().IgnoreInput(true).Style(
+			s.Height(6),
+			s.Radius(kit.RadiusSM),
+			s.Background(kit.AccentFill(p)),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				return s.Width(usableW * dragFrac.Get())
+			}),
+		)
+		ui.Box().IgnoreInput(true).Style(
 			s.Width(thumbW),
 			s.Height(thumbH),
 			s.Radius(kit.RadiusSM),
@@ -2593,15 +2615,15 @@ func renderSlider(
 			s.BorderColor(thumbBorder),
 			s.NoShrink(true),
 		)
-		if remW > 0 {
-			ui.Box().Style(
-				s.Width(remW),
-				s.Height(6),
-				s.Radius(kit.RadiusSM),
-				s.Background(kit.Color(p.Surface3)),
-				s.NoShrink(true),
-			)
-		}
+		ui.Box().IgnoreInput(true).Style(
+			s.Height(6),
+			s.Radius(kit.RadiusSM),
+			s.Background(kit.Color(p.Surface3)),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				return s.Width(usableW * (1 - dragFrac.Get()))
+			}),
+		)
 	})
 }
 

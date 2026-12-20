@@ -286,6 +286,9 @@ func (h shellSettingsHost) AdjustWindowOpacity(delta int) {
 
 func (h shellSettingsHost) SetWindowOpacity(next int) {
 	next = settingsui.ClampWindowOpacity(next)
+	if h.Settings().EffectiveWindowOpacity() == next {
+		return
+	}
 	h.mutateSettings(func(s *config.Settings) {
 		s.WindowOpacity = next
 	})

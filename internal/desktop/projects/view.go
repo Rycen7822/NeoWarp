@@ -986,9 +986,7 @@ func renderWorktreeStatusSlot(t kit.Tokens, row Row) {
 	).Children(func() {
 		switch row.Status {
 		case "running":
-			ui.Box().Style(s.TextColor(kit.AccentFill(p))).Children(func() {
-				renderSidebarIcon(iconSpinner, 15)
-			})
+			renderRunningSpinner(15, kit.AccentFill(p))
 		case "needs_approval":
 			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
 				renderSidebarIcon(iconQuestion, 15)
@@ -1168,9 +1166,7 @@ func renderAgentStatusGlyph(t kit.Tokens, row Row) {
 	).Children(func() {
 		switch row.Status {
 		case "running":
-			ui.Box().Style(s.TextColor(kit.AccentFill(p))).Children(func() {
-				renderSidebarIcon(iconSpinner, kit.IconSizeMicro)
-			})
+			renderRunningSpinner(kit.IconSizeMicro, kit.AccentFill(p))
 		case "needs_approval":
 			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
 				renderSidebarIcon(iconQuestion, kit.IconSizeMicro)

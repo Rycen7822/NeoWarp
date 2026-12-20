@@ -287,4 +287,30 @@ func TestMotionStructuralEnterChevronAndSwapRules(t *testing.T) {
 	if tt.Animating() {
 		t.Fatal("expected SlideMotionIf(true) to settle cleanly")
 	}
+
+	busy := ui.NewSignal(false)
+	var shown *ui.Signal[bool]
+	dt := ui.NewTester(func() {
+		shown = BindDelayedBool(busy.Get, LoadingRevealDelay)
+		ui.Show(shown.Get, func() { ui.Text("Delayed loading") })
+	}, 200, 80)
+	defer dt.Close()
+	dt.Frame()
+
+	busy.Set(true)
+	dt.Advance(80 * time.Millisecond)
+	if dt.HasText("Delayed loading") {
+		t.Fatal("expected BindDelayedBool to suppress sub-150ms loading flash")
+	}
+	busy.Set(false)
+	dt.Advance(200 * time.Millisecond)
+	if dt.HasText("Delayed loading") {
+		t.Fatal("expected cancelled BindDelayedBool timer not to fire after reset")
+	}
+
+	busy.Set(true)
+	dt.Advance(LoadingRevealDelay + 20*time.Millisecond)
+	if !dt.HasText("Delayed loading") {
+		t.Fatal("expected BindDelayedBool to reveal loading state after delay")
+	}
 }

@@ -83,11 +83,13 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 		advancedOpenSig := ui.NewSignal(false).OwnedWrite()
 		branchesSig := ui.NewSignalFunc([]string(nil), nil).OwnedWrite()
 		branchesLoadingSig := ui.NewSignal(false).OwnedWrite()
+		branchesLoadingShown := kit.BindDelayedBool(branchesLoadingSig.Get, kit.LoadingRevealDelay)
 
 		harnessSig := ui.NewSignal("codex").OwnedWrite()
 		surfaceSig := ui.NewSignal(LaunchSurfaceChat).OwnedWrite()
 		modelsSig := ui.NewSignalFunc([]chatui.ModelChoice(nil), nil).OwnedWrite()
 		modelsLoadingSig := ui.NewSignal(false).OwnedWrite()
+		modelsLoadingShown := kit.BindDelayedBool(modelsLoadingSig.Get, kit.LoadingRevealDelay)
 		modelsErrSig := ui.NewSignal("").OwnedWrite()
 		modelIDSig := ui.NewSignal("").OwnedWrite()
 		effortSig := ui.NewSignal("").OwnedWrite()
@@ -387,7 +389,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 					dlgDivider(t)
 					renderWorkspacePathSection(
 						t, *selProj, setup, gitModeSig, nameSig, baseRefSig,
-						branchOverrideSig, advancedOpenSig, branchesSig, branchesLoadingSig, &focusedPrimary,
+						branchOverrideSig, advancedOpenSig, branchesSig, branchesLoadingShown, &focusedPrimary,
 					)
 				})
 			})
@@ -398,7 +400,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 				snap := st.Catalog.Get()
 				curEnv := dlgEnvByID(dlgEnvList(snap), envSig.Get())
 				renderWorkspaceHarnessSection(
-					t, curEnv, harnessSig, surfaceSig, modelsSig, modelsLoadingSig,
+					t, curEnv, harnessSig, surfaceSig, modelsSig, modelsLoadingShown,
 					modelsErrSig, modelIDSig, effortSig, permSig, loadModels,
 				)
 			})

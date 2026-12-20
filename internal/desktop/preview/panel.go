@@ -928,6 +928,10 @@ func Panel(props PanelProps) ui.Element {
 			})
 		})
 
+		showLoading := kit.BindDelayedBool(func() bool {
+			return st.modeSig.Get() == ModeLoading
+		}, kit.LoadingRevealDelay)
+
 		ui.Column().Style(
 			s.Grow(1),
 			s.Width(s.Fill),
@@ -985,7 +989,9 @@ func Panel(props PanelProps) ui.Element {
 					})
 
 				case ModeLoading:
-					renderCenteredEmptyState(t, "Preview loading", icons.History, "Loading preview...", "")
+					ui.Show(showLoading, func() {
+						renderCenteredEmptyState(t, "Preview loading", icons.History, "Loading preview...", "")
+					})
 
 				case ModeError:
 					renderErrorCard(t, st.errSig.Get())
