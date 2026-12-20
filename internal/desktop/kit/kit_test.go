@@ -1438,3 +1438,214 @@ func TestKitSizingContracts(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestComputeTabDropTarget(t *testing.T) {
+	alphaCol, _ := ParseHexColor("#7C6BF0")
+	betaCol, _ := ParseHexColor("#22C55E")
+	rects := []TabDropRect{
+		{ID: "u1", X: 0, W: 100},
+		{ID: "a1", GroupID: "alpha", GroupColor: alphaCol, HasColor: true, X: 100, W: 100},
+		{ID: "a2", GroupID: "alpha", GroupColor: alphaCol, HasColor: true, X: 200, W: 100},
+		{ID: "b1", GroupID: "beta", GroupColor: betaCol, HasColor: true, X: 300, W: 100},
+		{ID: "u2", X: 400, W: 100},
+	}
+
+	got := ComputeTabDropTarget(rects, "u1", 135)
+	if !got.Valid || got.TargetIndex != 0 || got.TargetGroupID != "alpha" || !got.HasColor ||
+		got.GroupColor != alphaCol || got.IndicatorX != 100 {
+		t.Fatalf("ungrouped onto grouped inner-left = %+v, want idx=0 group=alpha ind=100", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "u1", 175)
+	if !got.Valid || got.TargetIndex != 1 || got.TargetGroupID != "alpha" || !got.HasColor ||
+		got.GroupColor != alphaCol || got.IndicatorX != 200 {
+		t.Fatalf("ungrouped between two group tabs (left) = %+v, want idx=1 group=alpha ind=200", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "u1", 225)
+	if !got.Valid || got.TargetIndex != 1 || got.TargetGroupID != "alpha" || !got.HasColor ||
+		got.GroupColor != alphaCol || got.IndicatorX != 200 {
+		t.Fatalf("ungrouped between two group tabs (right) = %+v, want idx=1 group=alpha ind=200", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "u1", 110)
+	if got.Valid {
+		t.Fatalf("ungrouped onto outer-left of adjacent group (same pos) = %+v, want Valid=false", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "a1", 265)
+	if !got.Valid || got.TargetIndex != 2 || got.TargetGroupID != "alpha" || !got.HasColor ||
+		got.IndicatorX != 300 {
+		t.Fatalf("reorder within group a1->inner-right a2 = %+v, want idx=2 group=alpha ind=300", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "a1", 290)
+	if !got.Valid || got.TargetIndex != 2 || got.TargetGroupID != "" || got.HasColor ||
+		got.IndicatorX != 300 {
+		t.Fatalf("grouped past outer-right edge = %+v, want idx=2 ungrouped ind=300", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "a1", 460)
+	if !got.Valid || got.TargetIndex != 4 || got.TargetGroupID != "" || got.HasColor ||
+		got.IndicatorX != 500 {
+		t.Fatalf("grouped onto ungrouped region = %+v, want idx=4 ungrouped ind=500", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "a1", 75)
+	if !got.Valid || got.TargetIndex != 1 || got.TargetGroupID != "" || got.HasColor ||
+		got.IndicatorX != 100 {
+		t.Fatalf("grouped left onto ungrouped tab = %+v, want idx=1 ungrouped ind=100", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "a1", 150)
+	if got.Valid {
+		t.Fatalf("self drop on own rect = %+v, want Valid=false", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "a1", 220)
+	if got.Valid {
+		t.Fatalf("self drop onto sibling left half = %+v, want Valid=false", got)
+	}
+
+	got = ComputeTabDropTarget(rects, "b1", 520)
+	if !got.Valid || got.TargetIndex != 4 || got.TargetGroupID != "" || got.IndicatorX != 500 {
+		t.Fatalf("grouped past strip right edge = %+v, want idx=4 ungrouped ind=500", got)
+	}
+
+	onlyTwo := []TabDropRect{
+		{ID: "a1", GroupID: "alpha", GroupColor: alphaCol, HasColor: true, X: 0, W: 100},
+		{ID: "a2", GroupID: "alpha", GroupColor: alphaCol, HasColor: true, X: 100, W: 100},
+	}
+	got = ComputeTabDropTarget(onlyTwo, "a2", 220)
+	if !got.Valid || got.TargetIndex != 1 || got.TargetGroupID != "" || got.IndicatorX != 200 {
+		t.Fatalf("last grouped tab dragged past strip right = %+v, want idx=1 ungrouped ind=200", got)
+	}
+
+	if got := ComputeTabDropTarget(nil, "a1", 50); got.Valid {
+		t.Fatalf("empty rects = %+v, want Valid=false", got)
+	}
+	if got := ComputeTabDropTarget(rects[:1], "u1", 50); got.Valid {
+		t.Fatalf("single tab = %+v, want Valid=false", got)
+	}
+	if got := ComputeTabDropTarget(rects, "missing", 50); got.Valid {
+		t.Fatalf("missing draggedID = %+v, want Valid=false", got)
+	}
+}
+
+func TestTitleTabBarDragJoinLeaveAndReorder(t *testing.T) {
+	toks := sampleCampbellTokens()
+	tabs := ui.NewSignalFunc([]TabItem{
+		{ID: "u1", Title: "Shell", Closable: true},
+		{ID: "a1", Title: "Alpha 1", Closable: true, GroupID: "alpha", GroupLabel: "Alpha", GroupColor: "#7C6BF0"},
+		{ID: "a2", Title: "Alpha 2", Closable: true, GroupID: "alpha", GroupLabel: "Alpha", GroupColor: "#7C6BF0"},
+		{ID: "u2", Title: "Notes", Closable: true},
+	}, slices.Equal)
+	active := ui.NewSignal("u1")
+
+	type moveCall struct {
+		tabID         string
+		targetIndex   int
+		targetGroupID string
+	}
+	var moves []moveCall
+	var selects []string
+	var closes []string
+
+	tt := ui.NewTester(func() {
+		TitleTabBar(TitleTabBarProps{
+			Tokens:   toks,
+			Tabs:     tabs.Get,
+			ActiveID: active.Get,
+			OnSelect: func(id string) {
+				selects = append(selects, id)
+				active.Set(id)
+			},
+			OnClose: func(id string) {
+				closes = append(closes, id)
+			},
+			OnMoveTab: func(tabID string, targetIndex int, targetGroupID string) {
+				moves = append(moves, moveCall{
+					tabID:         tabID,
+					targetIndex:   targetIndex,
+					targetGroupID: targetGroupID,
+				})
+			},
+		})
+	}, 1024, 120)
+	tt.Frame()
+
+	mustRect := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("element %q not found", label)
+		}
+		return r
+	}
+
+	if err := tt.Click("Alpha 1"); err != nil {
+		t.Fatalf("click Alpha 1: %v", err)
+	}
+	if len(selects) != 1 || selects[0] != "a1" || len(moves) != 0 {
+		t.Fatalf("normal click selects=%v moves=%v, want [a1]/empty", selects, moves)
+	}
+
+	selects = nil
+	if err := tt.Click("Close Alpha 2"); err != nil {
+		t.Fatalf("click Close Alpha 2: %v", err)
+	}
+	if len(closes) != 1 || closes[0] != "a2" || len(selects) != 0 || len(moves) != 0 {
+		t.Fatalf("close click closes=%v selects=%v moves=%v, want [a2]/empty/empty", closes, selects, moves)
+	}
+
+	rU1 := mustRect("Shell")
+	rA1 := mustRect("Alpha 1")
+	rA2 := mustRect("Alpha 2")
+	rU2 := mustRect("Notes")
+
+	tinyStart := ui.Point{X: rU1.X + 40, Y: rU1.Center().Y}
+	tt.Drag(tinyStart, ui.Point{X: tinyStart.X + 3, Y: tinyStart.Y})
+	if len(moves) != 0 {
+		t.Fatalf("sub-threshold drag fired OnMoveTab: %+v", moves)
+	}
+
+	selects = nil
+	fromU1 := ui.Point{X: rU1.X + 40, Y: rU1.Center().Y}
+	toA1Right := ui.Point{X: rA1.X + rA1.W*0.7, Y: rA1.Center().Y}
+	tt.Press(fromU1, 0)
+	tt.MoveTo(toA1Right)
+	if ind, ok := tt.Find("Tab drop indicator"); !ok || ind.W != 2.5 {
+		t.Fatalf("expected visible 2.5px drop indicator during drag, got rect=%+v ok=%v", ind, ok)
+	}
+	tt.Release(toA1Right)
+	if _, stillVisible := tt.Find("Tab drop indicator"); stillVisible {
+		t.Fatal("drop indicator remained visible after release")
+	}
+	if len(moves) != 1 || moves[0] != (moveCall{tabID: "u1", targetIndex: 1, targetGroupID: "alpha"}) {
+		t.Fatalf("drag ungrouped->grouped moves=%+v, want u1 idx=1 group=alpha", moves)
+	}
+	if len(selects) != 0 {
+		t.Fatalf("drag unexpectedly fired OnSelect: %v", selects)
+	}
+
+	moves = nil
+	selects = nil
+	fromA1 := ui.Point{X: rA1.X + 40, Y: rA1.Center().Y}
+	toU2 := ui.Point{X: rU2.X + rU2.W*0.7, Y: rU2.Center().Y}
+	tt.Drag(fromA1, toU2)
+	if len(moves) != 1 || moves[0] != (moveCall{tabID: "a1", targetIndex: 3, targetGroupID: ""}) {
+		t.Fatalf("drag grouped->ungrouped moves=%+v, want a1 idx=3 group=''", moves)
+	}
+	if len(selects) != 0 {
+		t.Fatalf("drag out unexpectedly fired OnSelect: %v", selects)
+	}
+
+	moves = nil
+	toA2InnerRight := ui.Point{X: rA2.X + rA2.W*0.65, Y: rA2.Center().Y}
+	tt.Drag(fromA1, toA2InnerRight)
+	if len(moves) != 1 || moves[0] != (moveCall{tabID: "a1", targetIndex: 2, targetGroupID: "alpha"}) {
+		t.Fatalf("drag reorder within group moves=%+v, want a1 idx=2 group=alpha", moves)
+	}
+
+	assertReactiveClean(t, tt)
+}

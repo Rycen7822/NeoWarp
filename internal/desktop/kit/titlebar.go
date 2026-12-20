@@ -32,6 +32,148 @@ type tabEntry struct {
 	hasColor   bool
 }
 
+// TabDropRect describes a rendered tab's horizontal bounds and group metadata
+// used to resolve drag-and-drop insertion targets.
+type TabDropRect struct {
+	ID         string
+	GroupID    string
+	GroupColor s.Color
+	HasColor   bool
+	X          float32
+	W          float32
+}
+
+// TabDropResult describes the resolved insertion index, target group, and
+// indicator coordinate for a tab drag gesture.
+type TabDropResult struct {
+	TargetIndex   int
+	TargetGroupID string
+	GroupColor    s.Color
+	HasColor      bool
+	IndicatorX    float32
+	Valid         bool
+}
+
+// ComputeTabDropTarget computes browser-style tab group drop semantics for
+// dragging draggedID to pointerX across rects.
+func ComputeTabDropTarget(rects []TabDropRect, draggedID string, pointerX float32) TabDropResult {
+	if draggedID == "" || len(rects) <= 1 {
+		return TabDropResult{}
+	}
+	origIdx := -1
+	for i, r := range rects {
+		if r.ID == draggedID {
+			origIdx = i
+			break
+		}
+	}
+	if origIdx < 0 {
+		return TabDropResult{}
+	}
+	dragged := rects[origIdx]
+	origGroupID := dragged.GroupID
+
+	rest := make([]TabDropRect, 0, len(rects)-1)
+	for i, r := range rects {
+		if i != origIdx {
+			rest = append(rest, r)
+		}
+	}
+
+	var res TabDropResult
+	matched := false
+	for i, tab := range rest {
+		if tab.W <= 0 {
+			continue
+		}
+		endX := tab.X + tab.W
+		inTab := pointerX >= tab.X && (pointerX < endX || (i == len(rest)-1 && pointerX <= endX))
+		if !inTab {
+			continue
+		}
+		matched = true
+		mid := tab.X + tab.W/2
+		if pointerX < mid {
+			res.TargetIndex = i
+			res.IndicatorX = tab.X
+			if tab.GroupID != "" {
+				sameLeft := (i > 0 && rest[i-1].GroupID == tab.GroupID) ||
+					(i == origIdx && origGroupID == tab.GroupID)
+				if sameLeft || pointerX >= tab.X+tab.W*0.25 {
+					res.TargetGroupID = tab.GroupID
+					res.GroupColor = tab.GroupColor
+					res.HasColor = tab.HasColor
+				}
+			}
+		} else {
+			res.TargetIndex = i + 1
+			res.IndicatorX = endX
+			if tab.GroupID != "" {
+				sameRight := (i+1 < len(rest) && rest[i+1].GroupID == tab.GroupID) ||
+					(i+1 == origIdx && origGroupID == tab.GroupID)
+				if sameRight || pointerX <= tab.X+tab.W*0.75 {
+					res.TargetGroupID = tab.GroupID
+					res.GroupColor = tab.GroupColor
+					res.HasColor = tab.HasColor
+				}
+			}
+		}
+		break
+	}
+
+	if !matched {
+		if dragged.W > 0 && pointerX >= dragged.X && pointerX <= dragged.X+dragged.W {
+			return TabDropResult{}
+		}
+		lastRest := rest[len(rest)-1]
+		if pointerX < rest[0].X {
+			res.TargetIndex = 0
+			res.IndicatorX = rects[0].X
+		} else if pointerX > lastRest.X+lastRest.W {
+			lastRect := rects[len(rects)-1]
+			res.TargetIndex = len(rest)
+			res.IndicatorX = lastRect.X + lastRect.W
+		} else {
+			for i := 0; i+1 < len(rest); i++ {
+				if pointerX >= rest[i].X+rest[i].W && pointerX <= rest[i+1].X {
+					res.TargetIndex = i + 1
+					res.IndicatorX = rest[i+1].X
+					if rest[i].GroupID != "" && rest[i].GroupID == rest[i+1].GroupID {
+						res.TargetGroupID = rest[i].GroupID
+						res.GroupColor = rest[i].GroupColor
+						res.HasColor = rest[i].HasColor
+					}
+					break
+				}
+			}
+		}
+	}
+
+	if res.TargetIndex == origIdx && res.TargetGroupID == origGroupID {
+		return TabDropResult{}
+	}
+	res.Valid = true
+	return res
+}
+
+type tabDropOverlay struct {
+	visible bool
+	left    float32
+	color   s.Color
+}
+
+type tabDragController struct {
+	dragTabID       *ui.Signal[string]
+	dragSel         *ui.Selector[string]
+	dropOverlay     *ui.Signal[tabDropOverlay]
+	tabEls          map[string]ui.Element
+	suppressClickID string
+	computeDrop     func(draggedID string, pointerX float32) TabDropResult
+	leftOrigin      func() float32
+	accentColor     s.Color
+	post            func(func())
+}
+
 // ParseHexColor parses a 6-digit sRGB hex string (#RRGGBB or RRGGBB) into an
 // opaque MyGo style.Color.
 func ParseHexColor(raw string) (s.Color, bool) {
@@ -103,6 +245,7 @@ type TitleTabBarProps struct {
 	OnClose       func(id string)
 	OnNewTab      func()
 	OnDoubleClick func()
+	OnMoveTab     func(tabID string, targetIndex int, targetGroupID string)
 
 	// CustomControls renders Minimize / Maximize (.MaximizeButton()) / Close
 	// caption buttons on the right when Enabled is true.
@@ -265,12 +408,58 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 		})
 
 		leftGroup := ui.Row().Style(
+			s.Position(s.Relative),
 			s.Align(s.Center),
 			s.Gap(0),
 			s.MinWidth(0),
 			s.Grow(1),
 			s.Shrink(1),
 		)
+		var dragCtl *tabDragController
+		if props.OnMoveTab != nil {
+			dragTabID := ui.NewSignal("")
+			dropOverlay := ui.NewSignal(tabDropOverlay{})
+			tabEls := make(map[string]ui.Element)
+			dragCtl = &tabDragController{
+				dragTabID:   dragTabID,
+				dragSel:     ui.NewSelector[string](dragTabID),
+				dropOverlay: dropOverlay,
+				tabEls:      tabEls,
+				accentColor: Color(p.UIAccentFill()),
+				leftOrigin:  func() float32 { return leftGroup.LayoutBounds().X },
+				post: func(fn func()) {
+					c.Post(func() {
+						if alive {
+							fn()
+						}
+					})
+				},
+				computeDrop: func(draggedID string, pointerX float32) TabDropResult {
+					snap := snapMemo.Peek()
+					rects := make([]TabDropRect, 0, len(snap.order))
+					for _, id := range snap.order {
+						el, ok := tabEls[id]
+						if !ok {
+							continue
+						}
+						b := el.LayoutBounds()
+						if b.W <= 0 {
+							continue
+						}
+						ent := snap.byID[id]
+						rects = append(rects, TabDropRect{
+							ID:         id,
+							GroupID:    ent.item.GroupID,
+							GroupColor: ent.groupColor,
+							HasColor:   ent.hasColor,
+							X:          b.X,
+							W:          b.W,
+						})
+					}
+					return ComputeTabDropTarget(rects, draggedID, pointerX)
+				},
+			}
+		}
 		leftGroup.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
 			avail := bounds.W
 			if hasNewTab {
@@ -316,6 +505,7 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 						entryMemo,
 						activeSel,
 						firstSel,
+						dragCtl,
 						shouldScroll.Get,
 						tabPreferredW,
 						tabMinW,
@@ -324,6 +514,24 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 					)
 				})
 			})
+
+			if dragCtl != nil {
+				ui.Show(func() bool { return dragCtl.dropOverlay.Get().visible }, func() {
+					ui.Box().IgnoreInput(true).Label("Tab drop indicator").Style(s.Dynamic(func() s.Attr {
+						ov := dragCtl.dropOverlay.Get()
+						return s.Of(
+							s.Position(s.Absolute),
+							s.Top(0),
+							s.Left(ov.left),
+							s.Width(2.5),
+							s.Height(tabHeight),
+							s.Radius(1.25),
+							s.ZIndex(4),
+							s.Background(ov.color),
+						)
+					}))
+				})
+			}
 
 			if hasNewTab {
 				newTabEl = ui.Row().Style(
@@ -396,6 +604,7 @@ func renderTab(
 	entryMemo *ui.Memo[tabEntry],
 	activeSel *ui.Selector[string],
 	firstSel *ui.Selector[string],
+	dragCtl *tabDragController,
 	scrollMode func() bool,
 	preferredW float32,
 	minW float32,
@@ -406,6 +615,7 @@ func renderTab(
 	p := t.Palette
 	isActive := func() bool { return activeSel.Is(tabID) }
 	closeSize := float32(26)
+	var closeBtnEl ui.Element
 
 	item := ui.Row().
 		Role(ui.RoleTab).
@@ -453,6 +663,10 @@ func renderTab(
 			if scrollMode() {
 				widthAttr = s.Of(s.Width(minW), s.MinWidth(minW), s.NoShrink(true))
 			}
+			opacity := float32(1)
+			if dragCtl != nil && dragCtl.dragSel.Is(tabID) {
+				opacity = 0.55
+			}
 			return s.Of(
 				s.Position(s.Relative),
 				s.Align(s.Center),
@@ -463,14 +677,120 @@ func renderTab(
 				s.Padding(0, padRight, 0, padLeft),
 				s.Radius(0),
 				s.Background(bg),
+				s.Opacity(opacity),
 				s.BorderWidth(0, sep, 0, leftSep),
 				s.BorderColor(Color(p.Outline)),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(hoverBg)),
 			)
 		}))
+	if dragCtl != nil {
+		dragCtl.tabEls[tabID] = item
+		ui.OnCleanup(func() {
+			if dragCtl.tabEls[tabID] == item {
+				delete(dragCtl.tabEls, tabID)
+			}
+			if dragCtl.dragTabID.Peek() == tabID {
+				dragCtl.dragTabID.Set("")
+				dragCtl.dropOverlay.Set(tabDropOverlay{})
+			}
+		})
+		const dragThreshold = float32(6)
+		var pressed, dragging bool
+		var pressX float32
+		var lastDrop TabDropResult
+		item.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Button != 0 && (ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove) {
+				return
+			}
+			switch ev.Kind {
+			case ui.PointerPress:
+				if cb := closeBtnEl.LayoutBounds(); cb.W > 0 && cb.Contains(ev.Window) {
+					return
+				}
+				dragCtl.suppressClickID = ""
+				pressed = true
+				dragging = false
+				pressX = ev.Window.X
+				lastDrop = TabDropResult{}
+			case ui.PointerMove:
+				if !pressed {
+					return
+				}
+				if !dragging {
+					dx := ev.Window.X - pressX
+					if dx < 0 {
+						dx = -dx
+					}
+					if dx < dragThreshold {
+						return
+					}
+					dragging = true
+					dragCtl.dragTabID.Set(tabID)
+				}
+				res := dragCtl.computeDrop(tabID, ev.Window.X)
+				lastDrop = res
+				if res.Valid {
+					col := dragCtl.accentColor
+					if res.HasColor {
+						col = res.GroupColor
+					}
+					left := res.IndicatorX - dragCtl.leftOrigin() - 1.25
+					if left < 0 {
+						left = 0
+					}
+					dragCtl.dropOverlay.Set(tabDropOverlay{
+						visible: true,
+						left:    left,
+						color:   col,
+					})
+				} else {
+					dragCtl.dropOverlay.Set(tabDropOverlay{})
+				}
+			case ui.PointerRelease:
+				if !pressed {
+					return
+				}
+				wasDragging := dragging
+				res := lastDrop
+				if wasDragging {
+					res = dragCtl.computeDrop(tabID, ev.Window.X)
+				}
+				pressed = false
+				dragging = false
+				lastDrop = TabDropResult{}
+				if wasDragging {
+					dragCtl.dragTabID.Set("")
+					dragCtl.dropOverlay.Set(tabDropOverlay{})
+					dragCtl.suppressClickID = tabID
+					dragCtl.post(func() {
+						if dragCtl.suppressClickID == tabID {
+							dragCtl.suppressClickID = ""
+						}
+					})
+					if res.Valid {
+						props.OnMoveTab(tabID, res.TargetIndex, res.TargetGroupID)
+					}
+				}
+			case ui.PointerCancel:
+				if pressed || dragging {
+					pressed = false
+					dragging = false
+					lastDrop = TabDropResult{}
+					dragCtl.dragTabID.Set("")
+					dragCtl.dropOverlay.Set(tabDropOverlay{})
+				}
+			}
+		})
+	}
 	if props.OnSelect != nil {
-		item.OnClick(func() { props.OnSelect(tabID) })
+		item.OnClick(func() {
+			if dragCtl != nil && dragCtl.suppressClickID == tabID {
+				dragCtl.suppressClickID = ""
+				return
+			}
+			props.OnSelect(tabID)
+		})
 	}
 
 	item.Children(func() {
@@ -595,6 +915,12 @@ func renderTab(
 					)
 				})).
 				OnClick(func() { props.OnClose(tabID) })
+			closeBtnEl = closeBtn
+			ui.OnCleanup(func() {
+				if closeBtnEl == closeBtn {
+					closeBtnEl = ui.Element{}
+				}
+			})
 			closeBtn.Children(func() {
 				if props.RenderCloseTab != nil {
 					props.RenderCloseTab()
