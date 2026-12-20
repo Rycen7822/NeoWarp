@@ -408,29 +408,57 @@ func RenderSubagentSheet(
 		return subagentMountKey{id: w.ID, transcript: w.Transcript}
 	})
 
-	ui.Dynamic(func() {
-		mk := mountKey.Get()
-		if mk.id == "" {
-			return
-		}
-		subID := mk.id
-		initWorker, _ := findWorkerByID(state.Workers.Peek(), subID)
+	isOpen := ui.NewMemo(func() bool {
+		return mountKey.Get().id != ""
+	})
+
+	ui.Show(isOpen, func() {
 		initScale := state.FontScale.Peek()
 		initCT := resolveChatTokens(t, initScale)
-		switcherOpen := ui.NewSignal(false)
 
-		backdrop := ui.Box().Role(ui.RoleDialog).Label("Subagent sheet "+initWorker.Name).Style(
+		scrim := ui.Box().Style(
 			s.Position(s.Absolute),
 			s.Top(0),
 			s.Right(0),
 			s.Bottom(0),
 			s.Left(0),
 			s.ZIndex(20),
-			s.Justify(s.End),
 			s.Background(initCT.SheetScrimBG),
 			kit.ModalBackdropMotion(),
 		)
-		backdrop.OnKey(func(k ui.KeyEvent) bool {
+		scrim.OnClick(func() { state.CloseSubagent() })
+
+		sheet := ui.Column().Role(ui.RoleDialog).Label(func() string {
+			subID := state.ActiveSubagentID.Get()
+			if w, ok := findWorkerByID(state.Workers.Get(), subID); ok && w.Name != "" {
+				return "Subagent sheet " + w.Name
+			}
+			return "Subagent sheet"
+		}).Focusable().Style(
+			s.Position(s.Absolute),
+			s.Left(0),
+			s.Right(0),
+			s.Bottom(0),
+			s.ZIndex(21),
+			s.Width(s.Fill),
+			s.Background(initCT.SheetBG),
+			s.BorderWidth(initCT.BorderWidth, 0, 0, 0),
+			s.BorderColor(initCT.HairlineDefault),
+			s.Radius(ChatRadiusXL, ChatRadiusXL, 0, 0),
+			s.Overflow(s.Clip),
+			initCT.popoverShadowAttr(),
+			kit.SheetMotion(),
+			s.Dynamic(func() s.Attr {
+				h := containerSize.Get().Height
+				pct := SubagentSheetHeightPercent(h)
+				minH := SubagentSheetMinHeightPX
+				if h > 0 && h < minH {
+					minH = h
+				}
+				return s.Of(s.Height(s.Percent(pct)), s.MinHeight(minH))
+			}),
+		)
+		sheet.OnKey(func(k ui.KeyEvent) bool {
 			if k.Key == ui.KeyEscape && k.Mods == 0 {
 				state.CloseSubagent()
 				return true
@@ -438,289 +466,285 @@ func RenderSubagentSheet(
 			return false
 		})
 
-		backdrop.Children(func() {
-			sheet := ui.Column().Label("Subagent sheet panel").Style(
-				s.Width(s.Fill),
-				s.Background(initCT.SheetBG),
-				s.BorderWidth(initCT.BorderWidth, 0, 0, 0),
-				s.BorderColor(initCT.HairlineDefault),
-				s.Radius(ChatRadiusXL, ChatRadiusXL, 0, 0),
-				s.Overflow(s.Clip),
-				initCT.popoverShadowAttr(),
-				kit.SheetMotion(),
-				s.Dynamic(func() s.Attr {
-					h := containerSize.Get().Height
-					pct := SubagentSheetHeightPercent(h)
-					minH := SubagentSheetMinHeightPX
-					if h > 0 && h < minH {
-						minH = h
-					}
-					return s.Of(s.Height(s.Percent(pct)), s.MinHeight(minH))
-				}),
-			)
+		sheet.Children(func() {
+			ui.Dynamic(func() {
+				mk := mountKey.Get()
+				if mk.id == "" {
+					return
+				}
+				subID := mk.id
+				initWorker, _ := findWorkerByID(state.Workers.Peek(), subID)
+				curScale := state.FontScale.Peek()
+				curCT := resolveChatTokens(t, curScale)
+				switcherOpen := ui.NewSignal(false)
 
-			sheet.Children(func() {
-				ui.Row().Style(
+				ui.Column().Label("Subagent sheet panel").Style(
 					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(10, 14),
-					s.BorderWidth(0, 0, initCT.BorderWidth, 0),
-					s.BorderColor(initCT.HairlineSubtle),
-					s.NoShrink(true),
+					s.Grow(1),
+					s.MinHeight(0),
 				).Children(func() {
-					renderSheetIconButton(initCT, icons.ChevronLeft, "Main agent", "Back to main agent", func() {
-						state.CloseSubagent()
-					})
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Padding(10, 14),
+						s.BorderWidth(0, 0, curCT.BorderWidth, 0),
+						s.BorderColor(curCT.HairlineSubtle),
+						s.NoShrink(true),
+					).Children(func() {
+						renderSheetIconButton(curCT, icons.ChevronLeft, "Main agent", "Back to main agent", func() {
+							state.CloseSubagent()
+						})
 
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						trigger := ui.Row().Role(ui.RoleButton).Label("Switch subagent").Focusable().Style(
-							s.Align(s.Center),
-							s.AlignSelf(s.Start),
-							s.Gap(6),
-							s.Padding(2, 6, 2, 4),
-							s.Radius(ChatRadiusSM),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(initCT.HoverBG)),
-							initCT.focusRingAttr(),
-						)
-						trigger.OnClick(func() { switcherOpen.Set(!switcherOpen.Peek()) })
-						trigger.Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							trigger := ui.Row().Role(ui.RoleButton).Label("Switch subagent").Focusable().Style(
+								s.Align(s.Center),
+								s.AlignSelf(s.Start),
+								s.Gap(6),
+								s.Padding(2, 6, 2, 4),
+								s.Radius(ChatRadiusSM),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(curCT.HoverBG)),
+								curCT.focusRingAttr(),
+							)
+							trigger.OnClick(func() { switcherOpen.Set(!switcherOpen.Peek()) })
+							trigger.Children(func() {
+								ui.Dynamic(func() {
+									ct := resolveChatTokens(t, state.FontScale.Get())
+									cur, ok := findWorkerByID(state.Workers.Get(), subID)
+									if !ok {
+										cur = initWorker
+									}
+									ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+										icons.Render(icons.Agent, 14)
+									})
+									renderStatusDot(8, workerStatusColor(ct, cur))
+									ui.Text(cur.Name).Style(
+										ct.sansStyle(ct.BodySize, s.Semibold),
+										s.TextColor(ct.StrongInk),
+										s.SingleLine(true),
+									)
+									ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+										icons.Render(icons.ChevronDown, 12)
+									})
+								})
+							})
+
+							ui.PopoverBase(trigger, switcherOpen, func(panel ui.Element) {
+								panelCT := resolveChatTokens(t, state.FontScale.Peek())
+								panel.KeepFocus().Style(
+									append(panelCT.popoverCardMotionStyle(320, 420, ui.SideBottom, s.Start), s.Padding(6), s.Gap(2))...,
+								)
+								ui.Dynamic(func() {
+									ct := resolveChatTokens(t, state.FontScale.Get())
+									tree := buildWorkerTreeRows(state.Workers.Get())
+									for _, item := range tree {
+										w := item.entry
+										depth := item.depth
+										active := w.ID == subID
+										opt := ui.Row().Role(ui.RoleButton).Label(w.Name).Focusable().Style(
+											s.Width(s.Fill),
+											s.MinHeight(28),
+											s.Align(s.Center),
+											s.Gap(8),
+											s.Padding(4, 8, 4, float32(8+depth*14)),
+											s.Radius(ChatRadiusSM),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(ct.HoverBG)),
+											ct.focusRingAttr(),
+										)
+										opt.OnClick(func() {
+											switcherOpen.Set(false)
+											state.OpenSubagent(w.ID)
+										})
+										opt.Children(func() {
+											renderStatusDot(7, workerStatusColor(ct, w))
+											ui.Text(w.Name).Style(
+												ct.sansStyle(ct.UISize, s.Medium),
+												s.TextColor(ct.StrongInk),
+												s.Grow(1),
+												s.MinWidth(0),
+												s.SingleLine(true),
+											)
+											ui.Text(workerStatusLabel(w)).Style(
+												ct.sansStyle(ct.CaptionSize, s.Regular),
+												s.TextColor(ct.MutedInk),
+												s.NoWrap(true),
+											)
+											if active {
+												ui.Box().Style(s.TextColor(ct.StrongInk), s.NoShrink(true)).Children(func() {
+													icons.Render(icons.Check, 14)
+												})
+											}
+										})
+									}
+								})
+							}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
+
 							ui.Dynamic(func() {
 								ct := resolveChatTokens(t, state.FontScale.Get())
 								cur, ok := findWorkerByID(state.Workers.Get(), subID)
 								if !ok {
 									cur = initWorker
 								}
-								ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-									icons.Render(icons.Agent, 14)
-								})
-								renderStatusDot(8, workerStatusColor(ct, cur))
-								ui.Text(cur.Name).Style(
-									ct.sansStyle(ct.BodySize, s.Semibold),
-									s.TextColor(ct.StrongInk),
+								sub := formatSubagentSubtitle(cur, mk.transcript)
+								ui.Text(sub).Style(
+									ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+									s.TextColor(ct.MutedInk),
+									s.Padding(0, 0, 0, 4),
 									s.SingleLine(true),
 								)
-								ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-									icons.Render(icons.ChevronDown, 12)
-								})
 							})
 						})
-
-						ui.PopoverBase(trigger, switcherOpen, func(panel ui.Element) {
-							panelCT := resolveChatTokens(t, state.FontScale.Peek())
-							panel.KeepFocus().Style(
-								append(panelCT.popoverCardMotionStyle(320, 420, ui.SideBottom, s.Start), s.Padding(6), s.Gap(2))...,
-							)
-							ui.Dynamic(func() {
-								ct := resolveChatTokens(t, state.FontScale.Get())
-								tree := buildWorkerTreeRows(state.Workers.Get())
-								for _, item := range tree {
-									w := item.entry
-									depth := item.depth
-									active := w.ID == subID
-									opt := ui.Row().Role(ui.RoleButton).Label(w.Name).Focusable().Style(
-										s.Width(s.Fill),
-										s.MinHeight(28),
-										s.Align(s.Center),
-										s.Gap(8),
-										s.Padding(4, 8, 4, float32(8+depth*14)),
-										s.Radius(ChatRadiusSM),
-										s.Cursor(s.CursorPointer),
-										s.Hover(s.Background(ct.HoverBG)),
-										ct.focusRingAttr(),
-									)
-									opt.OnClick(func() {
-										switcherOpen.Set(false)
-										state.OpenSubagent(w.ID)
-									})
-									opt.Children(func() {
-										renderStatusDot(7, workerStatusColor(ct, w))
-										ui.Text(w.Name).Style(
-											ct.sansStyle(ct.UISize, s.Medium),
-											s.TextColor(ct.StrongInk),
-											s.Grow(1),
-											s.MinWidth(0),
-											s.SingleLine(true),
-										)
-										ui.Text(workerStatusLabel(w)).Style(
-											ct.sansStyle(ct.CaptionSize, s.Regular),
-											s.TextColor(ct.MutedInk),
-											s.NoWrap(true),
-										)
-										if active {
-											ui.Box().Style(s.TextColor(ct.StrongInk), s.NoShrink(true)).Children(func() {
-												icons.Render(icons.Check, 14)
-											})
-										}
-									})
-								}
-							})
-						}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
 
 						ui.Dynamic(func() {
 							ct := resolveChatTokens(t, state.FontScale.Get())
-							cur, ok := findWorkerByID(state.Workers.Get(), subID)
-							if !ok {
-								cur = initWorker
+							if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && cur.Status == "running" {
+								renderSheetIconButton(ct, icons.Stop, "Stop", "Stop subagent "+subID, func() {
+									if actions != nil {
+										actions.StopWorker(subID)
+									}
+								})
 							}
-							sub := formatSubagentSubtitle(cur, mk.transcript)
-							ui.Text(sub).Style(
-								ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-								s.TextColor(ct.MutedInk),
-								s.Padding(0, 0, 0, 4),
-								s.SingleLine(true),
-							)
+						})
+						renderSheetIconButton(initCT, icons.Close, "Close", "Close subagent sheet", func() {
+							state.CloseSubagent()
 						})
 					})
 
 					ui.Dynamic(func() {
 						ct := resolveChatTokens(t, state.FontScale.Get())
-						if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && cur.Status == "running" {
-							renderSheetIconButton(ct, icons.Stop, "Stop", "Stop subagent "+subID, func() {
-								if actions != nil {
-									actions.StopWorker(subID)
-								}
-							})
+						workers := state.Workers.Get()
+						peer, hasPeer := FindCrossAgentAttention(workers, subID)
+						mainNeedsYou := false
+						if !hasPeer {
+							if req := state.ActivePrompt.Get(); req != nil && req.SubagentID == "" {
+								mainNeedsYou = true
+							}
 						}
-					})
-					renderSheetIconButton(initCT, icons.Close, "Close", "Close subagent sheet", func() {
-						state.CloseSubagent()
-					})
-				})
-
-				ui.Dynamic(func() {
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					workers := state.Workers.Get()
-					peer, hasPeer := FindCrossAgentAttention(workers, subID)
-					mainNeedsYou := false
-					if !hasPeer {
-						if req := state.ActivePrompt.Get(); req != nil && req.SubagentID == "" {
-							mainNeedsYou = true
+						if !hasPeer && !mainNeedsYou {
+							return
 						}
-					}
-					if !hasPeer && !mainNeedsYou {
-						return
-					}
-					bannerName := "Main agent"
-					if hasPeer {
-						bannerName = peer.Name
-					}
-					ui.Box().Style(s.Width(s.Fill), s.Padding(8, 14, 0, 14), s.NoShrink(true)).Children(func() {
-						ui.Row().Role(ui.RoleStatus).Label("Cross-agent attention banner").Style(
-							s.Width(s.Fill),
-							s.Align(s.Center),
-							s.Gap(8),
-							s.Padding(6, 10),
-							s.Radius(ChatRadiusMD),
-							s.Background(ct.WarnTint),
-							s.BorderWidth(ct.BorderWidth),
-							s.BorderColor(ct.WarnIcon.Alpha(0.35)),
-						).Children(func() {
-							ui.Box().Style(s.TextColor(ct.WarnIcon), s.NoShrink(true)).Children(func() {
-								icons.Render(icons.AlertTriangle, 14)
-							})
-							ui.Text(bannerName+" needs you").Style(
-								ct.sansStyle(ct.UISize, s.Medium),
-								s.TextColor(ct.WarnInk),
-								s.Grow(1),
-								s.MinWidth(0),
-								s.SingleLine(true),
-							)
-							showBtn := ui.Row().Role(ui.RoleButton).Label("Show "+bannerName).Focusable().Style(
-								s.Height(24),
+						bannerName := "Main agent"
+						if hasPeer {
+							bannerName = peer.Name
+						}
+						ui.Box().Style(s.Width(s.Fill), s.Padding(8, 14, 0, 14), s.NoShrink(true)).Children(func() {
+							ui.Row().Role(ui.RoleStatus).Label("Cross-agent attention banner").Style(
+								s.Width(s.Fill),
 								s.Align(s.Center),
-								s.Padding(0, 10),
-								s.Radius(ChatRadiusSM),
-								s.Background(s.Transparent),
+								s.Gap(8),
+								s.Padding(6, 10),
+								s.Radius(ChatRadiusMD),
+								s.Background(ct.WarnTint),
 								s.BorderWidth(ct.BorderWidth),
-								s.BorderColor(ct.WarnIcon.Alpha(0.45)),
-								s.TextColor(ct.WarnInk),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(ct.WarnTint)),
-								ct.focusRingAttr(),
-								s.NoShrink(true),
-							)
-							showBtn.OnClick(func() {
-								if hasPeer {
-									state.OpenSubagent(peer.ID)
-								} else {
-									state.CloseSubagent()
-								}
-							})
-							showBtn.Children(func() {
-								ui.Text("Show").Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+								s.BorderColor(ct.WarnIcon.Alpha(0.35)),
+							).Children(func() {
+								ui.Box().Style(s.TextColor(ct.WarnIcon), s.NoShrink(true)).Children(func() {
+									icons.Render(icons.AlertTriangle, 14)
+								})
+								ui.Text(bannerName+" needs you").Style(
+									ct.sansStyle(ct.UISize, s.Medium),
+									s.TextColor(ct.WarnInk),
+									s.Grow(1),
+									s.MinWidth(0),
+									s.SingleLine(true),
+								)
+								showBtn := ui.Row().Role(ui.RoleButton).Label("Show "+bannerName).Focusable().Style(
+									s.Height(24),
+									s.Align(s.Center),
+									s.Padding(0, 10),
+									s.Radius(ChatRadiusSM),
+									s.Background(s.Transparent),
+									s.BorderWidth(ct.BorderWidth),
+									s.BorderColor(ct.WarnIcon.Alpha(0.45)),
+									s.TextColor(ct.WarnInk),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(ct.WarnTint)),
+									ct.focusRingAttr(),
+									s.NoShrink(true),
+								)
+								showBtn.OnClick(func() {
+									if hasPeer {
+										state.OpenSubagent(peer.ID)
+									} else {
+										state.CloseSubagent()
+									}
+								})
+								showBtn.Children(func() {
+									ui.Text("Show").Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+								})
 							})
 						})
 					})
-				})
 
-				if mk.transcript != nil {
-					subMdOpts, subImgCache := BuildChatMarkdownOptions(t, initScale, actions, nil)
-					ui.Watch(state.FontScale.Get, func(scale, _ int) {
-						clamped := ClampFontScale(scale)
-						updateMarkdownScale(t, subMdOpts, clamped)
-						if mk.transcript.FontScale.Peek() != clamped {
-							mk.transcript.FontScale.Set(clamped)
-						}
-					})
-					ui.Watch(state.ContentWidth.Get, func(w, _ ContentWidth) {
-						if mk.transcript.ContentWidth.Peek() != w {
-							mk.transcript.ContentWidth.Set(w)
-						}
-					})
-					ui.OnCleanup(func() {
-						subImgCache.Clear()
-					})
+					if mk.transcript != nil {
+						subMdOpts, subImgCache := BuildChatMarkdownOptions(t, initScale, actions, nil)
+						ui.Watch(state.FontScale.Get, func(scale, _ int) {
+							clamped := ClampFontScale(scale)
+							updateMarkdownScale(t, subMdOpts, clamped)
+							if mk.transcript.FontScale.Peek() != clamped {
+								mk.transcript.FontScale.Set(clamped)
+							}
+						})
+						ui.Watch(state.ContentWidth.Get, func(w, _ ContentWidth) {
+							if mk.transcript.ContentWidth.Peek() != w {
+								mk.transcript.ContentWidth.Set(w)
+							}
+						})
+						ui.OnCleanup(func() {
+							subImgCache.Clear()
+						})
 
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Grow(1),
-						s.MinHeight(0),
-						s.Align(s.Center),
-					).Children(func() {
 						ui.Box().Style(
 							s.Width(s.Fill),
-							s.Height(s.Fill),
+							s.Grow(1),
 							s.MinHeight(0),
-							contentWidthMaxAttr(state),
+							s.Align(s.Center),
 						).Children(func() {
-							RenderTranscript(TranscriptProps{
-								Tokens:       t,
-								State:        mk.transcript,
-								Actions:      actions,
-								MarkdownOpts: subMdOpts,
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.Height(s.Fill),
+								s.MinHeight(0),
+								contentWidthMaxAttr(state),
+							).Children(func() {
+								RenderTranscript(TranscriptProps{
+									Tokens:       t,
+									State:        mk.transcript,
+									Actions:      actions,
+									MarkdownOpts: subMdOpts,
+								})
 							})
 						})
-					})
-				} else {
-					ui.Dynamic(func() {
-						ct := resolveChatTokens(t, state.FontScale.Get())
-						cur, _ := findWorkerByID(state.Workers.Get(), subID)
-						ui.Box().Style(s.Grow(1), s.Padding(14)).Children(func() {
-							ui.Text(cur.Summary).Style(
-								ct.sansStyle(ct.BodySize, s.Regular),
-								s.TextColor(ct.MutedInk),
-							)
+					} else {
+						ui.Dynamic(func() {
+							ct := resolveChatTokens(t, state.FontScale.Get())
+							cur, _ := findWorkerByID(state.Workers.Get(), subID)
+							ui.Box().Style(s.Grow(1), s.Padding(14)).Children(func() {
+								ui.Text(cur.Summary).Style(
+									ct.sansStyle(ct.BodySize, s.Regular),
+									s.TextColor(ct.MutedInk),
+								)
+							})
 						})
-					})
-				}
-
-				ui.Dynamic(func() {
-					req := state.ActivePrompt.Get()
-					if req == nil || req.SubagentID != subID {
-						return
 					}
-					cs := state.PromptCardStateFor(req)
-					ui.Box().Style(s.Width(s.Fill), s.Padding(12)).Children(func() {
-						RenderPromptCard(t, cs, func() float32 {
-							h := containerSize.Get().Height
-							sheetH := h * (SubagentSheetHeightPercent(h) / 100)
-							if capH := sheetH * 0.5; capH > 0 {
-								return capH
-							}
-							return 220
-						}, resolveSessionPrompt(state, actions))
+
+					ui.Dynamic(func() {
+						req := state.ActivePrompt.Get()
+						if req == nil || req.SubagentID != subID {
+							return
+						}
+						cs := state.PromptCardStateFor(req)
+						ui.Box().Style(s.Width(s.Fill), s.Padding(12), kit.FloatMotion(8)).Children(func() {
+							RenderPromptCard(t, cs, func() float32 {
+								h := containerSize.Get().Height
+								sheetH := h * (SubagentSheetHeightPercent(h) / 100)
+								if capH := sheetH * 0.5; capH > 0 {
+									return capH
+								}
+								return 220
+							}, resolveSessionPrompt(state, actions))
+						})
 					})
 				})
 			})

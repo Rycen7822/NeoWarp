@@ -490,6 +490,7 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 			s.Right(0),
 			s.ZIndex(9),
 			s.Justify(s.Center),
+			kit.FloatMotion(-6),
 		).Children(func() {
 			pill := ui.Row().Role(ui.RoleStatus).Label("Bot home banner").
 				Tooltip(func() string {
@@ -509,7 +510,6 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 					s.BorderWidth(ct.BorderWidth),
 					s.BorderColor(ct.HairlineDefault),
 					ct.popoverShadowAttr(),
-					kit.FloatMotion(-6),
 				)
 			pill.Children(func() {
 				ui.Dynamic(func() {
@@ -710,14 +710,20 @@ func renderToastButton(ct chatTokens, text, label string, primary bool, onClick 
 func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[bool]) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	ui.Show(dragOver, func() {
-		ui.Column().Role(ui.RoleStatus).Label("File drop overlay").PassThrough(true).Style(
+		ui.Box().PassThrough(true).Style(
 			s.Position(s.Absolute),
 			s.Insets(0),
 			s.ZIndex(25),
-			s.Align(s.Center),
-			s.Justify(s.Center),
 			s.Background(ct.CanvasBG.Alpha(0.82)),
 			kit.ModalBackdropMotion(),
+		)
+		ui.Column().Role(ui.RoleStatus).Label("File drop overlay").PassThrough(true).Style(
+			s.Position(s.Absolute),
+			s.Insets(0),
+			s.ZIndex(26),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			kit.ModalPanelMotion(),
 		).Children(func() {
 			ui.Column().Style(
 				s.Align(s.Center),
@@ -730,7 +736,6 @@ func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[
 				s.BorderStyle(s.Dashed),
 				s.BorderColor(ct.HairlineStrong),
 				ct.popoverShadowAttr(),
-				kit.ModalPanelMotion(),
 			).Children(func() {
 				ui.Box().Style(
 					s.Size(44),

@@ -225,7 +225,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			resetTransient()
 		})
 
-		overlay := ui.Box().Role(ui.RoleDialog).Label("Image lightbox").Focusable().Style(
+		scrim := ui.Box().Style(
 			s.Position(s.Absolute),
 			s.Top(0),
 			s.Left(0),
@@ -233,8 +233,19 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			s.Bottom(0),
 			s.ZIndex(30),
 			s.Background(baseCT.LightboxScrimBG),
-			s.Overflow(s.Clip),
 			kit.ModalBackdropMotion(),
+		)
+		scrim.OnClick(func() { state.CloseLightbox() })
+
+		overlay := ui.Box().Role(ui.RoleDialog).Label("Image lightbox").Focusable().Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Left(0),
+			s.Right(0),
+			s.Bottom(0),
+			s.ZIndex(31),
+			s.Overflow(s.Clip),
+			kit.ModalPanelMotion(),
 		)
 		overlaySize := overlay.Size()
 
@@ -433,47 +444,61 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				})
 			})
 
-			ui.Dynamic(func() {
-				img := state.Lightbox.Get()
-				if img == nil {
-					return
-				}
-				ct := resolveChatTokens(t, state.FontScale.Get())
-				natW, natH := resolveLightboxNaturalSize(img)
-				title := lightboxDisplayTitle(img)
-				dimText := ""
-				if natW > 0 && natH > 0 {
-					dimText = fmt.Sprintf("%d \u00d7 %d", int(natW+0.5), int(natH+0.5))
-				}
-
-				titlePill := ui.Row().Style(lightboxSurfaceAttrs(ct, ChatRadiusMD,
-					s.Position(s.Absolute),
-					s.Top(16),
-					s.Left(16),
-					s.ZIndex(2),
-					s.MaxWidth(s.Percent(45)),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(6, 10),
-					kit.FloatMotion(-6),
-				)...)
-				titlePill.OnClick(func() {})
-				titlePill.Children(func() {
-					ui.Text(title).Style(
-						ct.sansStyle(ct.UISize, s.Medium),
-						s.TextColor(ct.StrongInk),
-						s.SingleLine(true),
-						s.MinWidth(0),
-						s.Shrink(1),
-					)
-					if dimText != "" {
-						ui.Text(dimText).Style(
-							ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-							s.TextColor(ct.MutedInk),
-							s.NoWrap(true),
-							s.NoShrink(true),
-						)
+			titlePill := ui.Row().Style(lightboxSurfaceAttrs(baseCT, ChatRadiusMD,
+				s.Position(s.Absolute),
+				s.Top(16),
+				s.Left(16),
+				s.ZIndex(2),
+				s.MaxWidth(s.Percent(45)),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Padding(6, 10),
+			)...)
+			titlePill.OnClick(func() {})
+			titlePill.Children(func() {
+				ui.Text(func() string {
+					img := state.Lightbox.Get()
+					if img == nil {
+						return ""
 					}
+					return lightboxDisplayTitle(img)
+				}).Style(
+					s.Dynamic(func() s.Attr {
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						return ct.sansStyle(ct.UISize, s.Medium)
+					}),
+					s.TextColor(baseCT.StrongInk),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
+				ui.Show(func() bool {
+					img := state.Lightbox.Get()
+					if img == nil {
+						return false
+					}
+					natW, natH := resolveLightboxNaturalSize(img)
+					return natW > 0 && natH > 0
+				}, func() {
+					ui.Text(func() string {
+						img := state.Lightbox.Get()
+						if img == nil {
+							return ""
+						}
+						natW, natH := resolveLightboxNaturalSize(img)
+						if natW <= 0 || natH <= 0 {
+							return ""
+						}
+						return fmt.Sprintf("%d \u00d7 %d", int(natW+0.5), int(natH+0.5))
+					}).Style(
+						s.Dynamic(func() s.Attr {
+							ct := resolveChatTokens(t, state.FontScale.Get())
+							return ct.tabularSansStyle(ct.CaptionSize, s.Regular)
+						}),
+						s.TextColor(baseCT.MutedInk),
+						s.NoWrap(true),
+						s.NoShrink(true),
+					)
 				})
 			})
 
@@ -485,7 +510,6 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				s.Align(s.Center),
 				s.Gap(2),
 				s.Padding(3),
-				kit.FloatMotion(-6),
 			)...)
 			toolbar.OnClick(func() {})
 			toolbar.Children(func() {

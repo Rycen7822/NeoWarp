@@ -1156,6 +1156,10 @@ func TestOrcaChromelessChromeFindJumpAndRail(t *testing.T) {
 	}
 	state.Scroll.ScrollTo(0, 0)
 	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected Jump to latest button FloatMotion enter to animate")
+	}
+	tt.Advance(220 * time.Millisecond)
 	jumpRect, ok := tt.Find("Jump to latest")
 	if !ok || jumpRect.W != 32 || jumpRect.H != 32 {
 		t.Fatalf("Jump to latest rect = %+v (ok=%v), want 32x32 circle", jumpRect, ok)

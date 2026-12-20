@@ -1032,3 +1032,86 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestChatM1OverlaysSheetPromptAndLightboxAnimateCleanly(t *testing.T) {
+	state := NewSessionState("s-m1", "M1")
+	state.Workers.Set([]WorkerEntry{
+		{ID: "w-1", Name: "Worker A", Status: "running", Summary: "Working"},
+		{ID: "w-2", Name: "Worker B", Status: "done", Summary: "Finished"},
+	})
+	tok := testChatTokens()
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tok, State: state, Actions: &CallbackActions{}, OnClose: func() {}})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+
+	state.OpenSubagent("w-1")
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected Subagent sheet + scrim enter to animate")
+	}
+	tt.Advance(300 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Subagent sheet enter to settle")
+	}
+	state.OpenSubagent("w-2")
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected switching subagents to keep scrim stable without re-animating")
+	}
+	state.CloseSubagent()
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected Subagent sheet + scrim exit to animate")
+	}
+	tt.Advance(260 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Subagent sheet exit to settle")
+	}
+
+	state.ActivePrompt.Set(&PromptRequest{ID: "p-m1", Kind: "approval", Title: "Allow tool"})
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected prompt card FloatMotion enter to animate")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected prompt card enter to settle")
+	}
+	state.ActivePrompt.Set(nil)
+	tt.Advance(240 * time.Millisecond)
+
+	state.OpenLightboxGallery([]LightboxImage{
+		{AttachmentID: "img-1", Title: "one.png"},
+		{AttachmentID: "img-2", Title: "two.png"},
+	}, 0)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected Lightbox modal panel + scrim enter to animate")
+	}
+	tt.Advance(260 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Lightbox enter to settle")
+	}
+	state.StepLightboxGallery(1)
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected gallery step not to replay Lightbox/title FloatMotion")
+	}
+	state.CloseLightbox()
+	tt.Advance(260 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Lightbox exit to settle")
+	}
+
+	tt.SetReduceMotion(true)
+	state.OpenSubagent("w-1")
+	tt.Frame()
+	tt.Advance(260 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Subagent sheet under ReduceMotion to settle cleanly")
+	}
+	assertReactiveClean(t, tt)
+}

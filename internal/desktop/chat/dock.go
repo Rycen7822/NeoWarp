@@ -242,7 +242,7 @@ func RenderDock(
 					return
 				}
 				cs := state.PromptCardStateFor(req)
-				ui.Box().Style(s.Width(s.Fill), s.Margin(0, 0, 6, 0)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Margin(0, 0, 6, 0), kit.FloatMotion(8)).Children(func() {
 					RenderPromptCard(t, cs, func() float32 {
 						return fitSig.Get().CardScrollMaxHeight
 					}, resolveSessionPrompt(state, actions))

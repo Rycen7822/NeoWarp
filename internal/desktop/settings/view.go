@@ -175,124 +175,140 @@ func Render(props ViewProps) {
 
 					ui.Dynamic(func() {
 						q := strings.ToLower(strings.TrimSpace(v.state.Search.Get()))
-						cur := v.state.Section.Get()
-						codeExpanded := v.state.CodeExpanded.Get()
-						ui.Untrack(func() struct{} {
-							matched := 0
-							ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-								for _, item := range navItems {
-									displayLabel := v.st(item.label, item.labelZh)
-									if q != "" &&
-										!strings.Contains(strings.ToLower(item.label), q) &&
-										!strings.Contains(strings.ToLower(item.labelZh), q) &&
-										!strings.Contains(strings.ToLower(item.subLabel), q) &&
-										!strings.Contains(strings.ToLower(item.subLabelZh), q) &&
-										!strings.Contains(item.keywords, q) {
-										continue
+						slide := q == ""
+						matched := 0
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							for _, item := range navItems {
+								displayLabel := v.st(item.label, item.labelZh)
+								if q != "" &&
+									!strings.Contains(strings.ToLower(item.label), q) &&
+									!strings.Contains(strings.ToLower(item.labelZh), q) &&
+									!strings.Contains(strings.ToLower(item.subLabel), q) &&
+									!strings.Contains(strings.ToLower(item.subLabelZh), q) &&
+									!strings.Contains(item.keywords, q) {
+									continue
+								}
+								matched++
+								sec := item.id
+								navItem := item
+								if navItem.isUmbrella {
+									isExpanded := func() bool {
+										return v.state.CodeExpanded.Get() || q != ""
 									}
-									matched++
-									sec := item.id
-									if item.isUmbrella {
-										expanded := codeExpanded || q != ""
-										umbrellaActive := cur == sec && !expanded
-										activeBg, umbrellaHover := navItemSurfaces(p, umbrellaActive)
-										if umbrellaActive {
-											umbrellaHover = s.Transparent
-										}
-										fg := kit.Color(p.TextSub)
-										weight := s.Regular
-										if cur == sec {
-											fg = kit.Color(p.TextMain)
-											weight = s.Medium
-										}
-										ui.ButtonBase().Label(item.label).OnClick(func() {
-											v.state.CodeExpanded.Set(!codeExpanded || cur != sec)
-											v.state.SelectSection(sec)
-										}).Style(
-											s.Position(s.Relative),
-											s.Width(s.Fill),
-											s.Height(controlHeight),
-											s.Padding(0, 10, 0, 12),
-											s.Align(s.Center),
-											s.Justify(s.SpaceBetween),
-											s.Gap(8),
-											s.Radius(kit.RadiusSM),
-											s.Background(s.Transparent),
-											s.BorderWidth(0),
-											s.Hover(s.Background(umbrellaHover)),
-											s.Pressed(s.Scale(0.985)),
-											kit.ButtonPressMotion(),
-											kit.FocusRingShadow(tokens),
-											s.Cursor(s.CursorPointer),
-										).Children(func() {
-											if umbrellaActive {
-												renderNavActiveBg(activeBg)
-												renderNavActiveBar(p, controlHeight)
+									isUmbrellaActive := func() bool {
+										return v.state.Section.Get() == sec && !isExpanded()
+									}
+									activeBg, baseHover := navItemSurfaces(p, true)
+									_, inactiveHover := navItemSurfaces(p, false)
+									_ = baseHover
+									ui.ButtonBase().Label(navItem.label).OnClick(func() {
+										v.state.CodeExpanded.Set(!v.state.CodeExpanded.Peek() || v.state.Section.Peek() != sec)
+										v.state.SelectSection(sec)
+									}).Style(
+										s.Position(s.Relative),
+										s.Width(s.Fill),
+										s.Height(controlHeight),
+										s.Padding(0, 10, 0, 12),
+										s.Align(s.Center),
+										s.Justify(s.SpaceBetween),
+										s.Gap(8),
+										s.Radius(kit.RadiusSM),
+										s.Background(s.Transparent),
+										s.BorderWidth(0),
+										s.Dynamic(func() s.Attr {
+											if isUmbrellaActive() {
+												return s.Hover(s.Background(s.Transparent))
 											}
-											ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
-												ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
-													icons.Render(item.icon, kit.IconSizeControl)
-												})
-												ui.Text(displayLabel).Style(
-													kit.ApplyUIFont(tokens.UIFont),
-													s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-													s.FontWeight(weight),
-													s.TextColor(fg),
-													s.NoWrap(true),
-												)
-											})
-											rot := float32(0)
-											if expanded {
-												rot = 180
-											}
-											ui.Box().Style(
-												s.TextColor(kit.Color(p.TextSub)),
-												s.NoShrink(true),
-												s.Rotate(rot),
-												kit.ChevronMotion(),
-											).Children(func() {
-												icons.Render(icons.ChevronDown, kit.IconSizeMicro)
-											})
+											return s.Hover(s.Background(inactiveHover))
+										}),
+										s.Pressed(s.Scale(0.985)),
+										kit.ButtonPressMotion(),
+										kit.FocusRingShadow(tokens),
+										s.Cursor(s.CursorPointer),
+									).Children(func() {
+										ui.Show(isUmbrellaActive, func() {
+											renderNavActiveBg(activeBg, slide)
+											renderNavActiveBar(p, controlHeight, slide)
 										})
-										if expanded {
+										ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
+											ui.Box().Style(
+												s.NoShrink(true),
+												s.Dynamic(func() s.Attr {
+													if v.state.Section.Get() == sec {
+														return s.TextColor(kit.Color(p.TextMain))
+													}
+													return s.TextColor(kit.Color(p.TextSub))
+												}),
+											).Children(func() {
+												icons.Render(navItem.icon, kit.IconSizeControl)
+											})
+											ui.Text(displayLabel).Style(
+												kit.ApplyUIFont(tokens.UIFont),
+												s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+												s.NoWrap(true),
+												s.Dynamic(func() s.Attr {
+													if v.state.Section.Get() == sec {
+														return s.Of(s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
+													}
+													return s.Of(s.FontWeight(s.Regular), s.TextColor(kit.Color(p.TextSub)))
+												}),
+											)
+										})
+										ui.Box().Style(
+											s.TextColor(kit.Color(p.TextSub)),
+											s.NoShrink(true),
+											kit.ChevronMotion(),
+											s.Dynamic(func() s.Attr {
+												if isExpanded() {
+													return s.Rotate(180)
+												}
+												return s.Rotate(0)
+											}),
+										).Children(func() {
+											icons.Render(icons.ChevronDown, kit.IconSizeMicro)
+										})
+									})
+									ui.Show(isExpanded, func() {
+										ui.Box().Style(s.Width(s.Fill), kit.CollapseMotion()).Children(func() {
 											renderNavButton(
 												tokens,
-												item.subLabel,
-												v.st(item.subLabel, item.subLabelZh),
+												navItem.subLabel,
+												v.st(navItem.subLabel, navItem.subLabelZh),
 												"",
-												cur == sec,
+												func() bool { return v.state.Section.Get() == sec },
+												slide,
 												32,
 												35,
 												func() { v.state.SelectSection(sec) },
 											)
-										}
-										continue
-									}
-									renderNavButton(
-										tokens,
-										item.label,
-										displayLabel,
-										item.icon,
-										cur == sec,
-										controlHeight,
-										12,
-										func() { v.state.SelectSection(sec) },
-									)
+										})
+									})
+									continue
 								}
-							})
-							if matched == 0 {
-								kit.EmptyState(kit.EmptyStateProps{
-									Tokens:      tokens,
-									Icon:        icons.Search,
-									Title:       v.st("No matching settings", "无匹配设置"),
-									ActionText:  v.st("Clear search", "清除搜索"),
-									ActionLabel: "Clear settings search",
-									OnAction:    func() { v.state.Search.Set("") },
-									Centered:    true,
-								})
+								renderNavButton(
+									tokens,
+									navItem.label,
+									displayLabel,
+									navItem.icon,
+									func() bool { return v.state.Section.Get() == sec },
+									slide,
+									controlHeight,
+									12,
+									func() { v.state.SelectSection(sec) },
+								)
 							}
-							return struct{}{}
 						})
+						if matched == 0 {
+							kit.EmptyState(kit.EmptyStateProps{
+								Tokens:      tokens,
+								Icon:        icons.Search,
+								Title:       v.st("No matching settings", "无匹配设置"),
+								ActionText:  v.st("Clear search", "清除搜索"),
+								ActionLabel: "Clear settings search",
+								OnAction:    func() { v.state.Search.Set("") },
+								Centered:    true,
+							})
+						}
 					})
 				})
 
@@ -400,17 +416,17 @@ type (
 	settingsNavBarMatch struct{}
 )
 
-func renderNavActiveBg(bg s.Color) {
+func renderNavActiveBg(bg s.Color, slide bool) {
 	ui.Box().IgnoreInput(true).Style(
 		s.Position(s.Absolute),
 		s.Insets(0),
 		s.Radius(kit.RadiusSM),
 		s.Background(bg),
-		kit.MatchedSlide(settingsNavBgMatch{}),
+		kit.SlideMotionIf(settingsNavBgMatch{}, slide),
 	)
 }
 
-func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32) {
+func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32, slide bool) {
 	const barH float32 = 16
 	top := (itemHeight - barH) / 2
 	ui.Box().IgnoreInput(true).Style(
@@ -421,28 +437,21 @@ func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32) {
 		s.Height(barH),
 		s.Radius(0),
 		s.Background(kit.AccentFill(p)),
-		kit.MatchedSlide(settingsNavBarMatch{}),
+		kit.SlideMotionIf(settingsNavBarMatch{}, slide),
 	)
 }
 
 func renderNavButton(
 	tokens kit.Tokens,
 	a11yLabel, display, iconName string,
-	active bool,
+	isActive func() bool,
+	slide bool,
 	height, padLeft float32,
 	onClick func(),
 ) {
 	p := tokens.Palette
-	activeBg, hoverBg := navItemSurfaces(p, active)
-	if active {
-		hoverBg = s.Transparent
-	}
-	fg := kit.Color(p.TextSub)
-	weight := s.Regular
-	if active {
-		fg = kit.Color(p.TextMain)
-		weight = s.Medium
-	}
+	activeBg, _ := navItemSurfaces(p, true)
+	_, inactiveHover := navItemSurfaces(p, false)
 	ui.ButtonBase().Label(a11yLabel).OnClick(onClick).Style(
 		s.Position(s.Relative),
 		s.Width(s.Fill),
@@ -454,27 +463,44 @@ func renderNavButton(
 		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(0),
-		s.Hover(s.Background(hoverBg)),
+		s.Dynamic(func() s.Attr {
+			if isActive() {
+				return s.Hover(s.Background(s.Transparent))
+			}
+			return s.Hover(s.Background(inactiveHover))
+		}),
 		s.Pressed(s.Scale(0.985)),
 		kit.ButtonPressMotion(),
 		kit.FocusRingShadow(tokens),
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
-		if active {
-			renderNavActiveBg(activeBg)
-			renderNavActiveBar(p, height)
-		}
+		ui.Show(isActive, func() {
+			renderNavActiveBg(activeBg, slide)
+			renderNavActiveBar(p, height, slide)
+		})
 		if iconName != "" {
-			ui.Box().Style(s.TextColor(fg), s.NoShrink(true)).Children(func() {
+			ui.Box().Style(
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					if isActive() {
+						return s.TextColor(kit.Color(p.TextMain))
+					}
+					return s.TextColor(kit.Color(p.TextSub))
+				}),
+			).Children(func() {
 				icons.Render(iconName, kit.IconSizeControl)
 			})
 		}
 		ui.Text(display).Style(
 			kit.ApplyUIFont(tokens.UIFont),
 			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-			s.FontWeight(weight),
-			s.TextColor(fg),
 			s.NoWrap(true),
+			s.Dynamic(func() s.Attr {
+				if isActive() {
+					return s.Of(s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
+				}
+				return s.Of(s.FontWeight(s.Regular), s.TextColor(kit.Color(p.TextSub)))
+			}),
 		)
 	})
 }

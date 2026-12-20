@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -354,5 +355,40 @@ func TestSettingsUIKeybindingsSliderAndSearch(t *testing.T) {
 	tt.Frame()
 	if host.lastAction != config.ActionNewTab || host.lastChord != "Ctrl+Alt+N" {
 		t.Fatalf("Enter submit = (%q, %q), want (%q, Ctrl+Alt+N)", host.lastAction, host.lastChord, config.ActionNewTab)
+	}
+}
+
+func TestSettingsNavChevronAndSearchSuppressesSlide(t *testing.T) {
+	cfg := config.DefaultSettings()
+	km, err := config.NewKeymap(nil)
+	if err != nil {
+		t.Fatalf("NewKeymap: %v", err)
+	}
+	host := &fakeSettingsHost{tr: i18n.NewTranslator(config.LocaleEN), st: cfg, km: km}
+	st := NewState(cfg)
+	st.Open.Set(true)
+	st.Active.Set(true)
+	tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Tokens: tok, State: st, Host: host})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(260 * time.Millisecond)
+
+	st.CodeExpanded.Set(false)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected Code umbrella chevron + collapse to animate")
+	}
+	tt.Advance(260 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Code umbrella collapse animation to settle")
+	}
+
+	st.Search.Set("term")
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected settings nav search typing not to glide selection indicator")
 	}
 }

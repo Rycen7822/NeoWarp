@@ -459,6 +459,7 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 		s.Right(0),
 		s.ZIndex(5),
 		s.Justify(s.Center),
+		kit.FloatMotion(8),
 		s.Dynamic(func() s.Attr {
 			bottom := float32(12)
 			if len(state.Workers.Get()) > 0 {
@@ -480,7 +481,7 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 			s.Hover(s.Background(ct.PopoverBG), s.TextColor(ct.StrongInk)),
 			s.Pressed(s.Scale(0.95)),
 			ct.popoverShadowAttr(),
-			kit.FloatMotion(8),
+			kit.ButtonPressMotion(),
 			ct.focusRingAttr(),
 		)
 		jumpBtn.OnClick(func() { list.ScrollToEnd() })

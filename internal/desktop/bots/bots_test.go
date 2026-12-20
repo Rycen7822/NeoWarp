@@ -886,3 +886,32 @@ func TestBotHomeWorkItemOpenUIRenderingAndActions(t *testing.T) {
 	}
 	assertBotsReactiveClean(t, tt)
 }
+
+func TestBotsSidebarChevronAndTreeCollapseAnimateCleanly(t *testing.T) {
+	mod := NewModule(nil)
+	mod.State.Bots.Set([]BotSummary{{
+		ID:   "b-1",
+		Name: "Scout",
+		Chats: []BotChatNode{{
+			ID:    "main",
+			Title: "Main chat",
+		}},
+	}})
+	tt := ui.NewTester(func() {
+		SidebarView(SidebarProps{Tokens: testBotsTokens(), Module: mod})
+	}, 280, 500)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
+
+	mod.State.CollapsedBots.Toggle("b-1")
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected bots sidebar chevron + tree collapse to animate")
+	}
+	tt.Advance(260 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected bots sidebar collapse animation to settle")
+	}
+	assertBotsReactiveClean(t, tt)
+}

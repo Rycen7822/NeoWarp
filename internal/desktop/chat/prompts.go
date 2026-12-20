@@ -378,7 +378,6 @@ func newPromptCardFrame(
 		s.BorderWidth(ct.BorderWidth),
 		s.BorderColor(border),
 		s.Overflow(s.Clip),
-		kit.FloatMotion(8),
 	)
 	card.OnKey(func(k ui.KeyEvent) bool {
 		out := HandlePromptKey(cs, k)

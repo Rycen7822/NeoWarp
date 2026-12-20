@@ -153,7 +153,7 @@ func sidebarIconBtn(t kit.Tokens, label, tooltip, iconName string, onClick func(
 
 func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bool, activeChatKey string) {
 	p := t.Palette
-	collapsed := mod.State.CollapsedBots.Has(bot.ID)
+	botID := bot.ID
 	rowBg := s.Transparent
 	avatarBg := kit.Color(p.TextMain).Alpha(0.07)
 	nameWeight := s.Medium
@@ -212,11 +212,15 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				mod.State.CollapsedBots.Toggle(bot.ID)
 			})
 			toggleBtn.Children(func() {
-				rot := float32(90)
-				if collapsed {
-					rot = 0
-				}
-				ui.Box().Style(s.Rotate(rot), kit.ChevronMotion()).Children(func() {
+				ui.Box().Style(
+					kit.ChevronMotion(),
+					s.Dynamic(func() s.Attr {
+						if mod.State.CollapsedBots.Has(botID) {
+							return s.Rotate(0)
+						}
+						return s.Rotate(90)
+					}),
+				).Children(func() {
 					icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 				})
 			})
@@ -321,38 +325,41 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			})
 		})
 
-		if collapsed {
-			return
-		}
-
-		ui.Column().Style(s.Width(s.Fill), s.Padding(1, 2, 2, 20), s.Gap(1)).Children(func() {
-			for _, ch := range bot.Chats {
-				chatNode := ch
-				chatKey := "bot-" + bot.ID + "-" + strings.TrimSpace(chatNode.ID)
-				if strings.TrimSpace(chatNode.ID) == "" {
-					chatKey = "bot-" + bot.ID + "-default"
+		ui.Show(func() bool { return !mod.State.CollapsedBots.Has(botID) }, func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(1, 2, 2, 20),
+				s.Gap(1),
+				kit.CollapseMotion(),
+			).Children(func() {
+				for _, ch := range bot.Chats {
+					chatNode := ch
+					chatKey := "bot-" + bot.ID + "-" + strings.TrimSpace(chatNode.ID)
+					if strings.TrimSpace(chatNode.ID) == "" {
+						chatKey = "bot-" + bot.ID + "-default"
+					}
+					renderBotBranchRow(
+						t, mod, bot.ID, "Chat "+chatNode.Title, "", chatNode.Title,
+						activeChatKey != "" && activeChatKey == chatKey,
+						chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
+						func() {
+							mod.actions().OpenChat(bot.ID, chatNode.ID)
+						},
+					)
 				}
-				renderBotBranchRow(
-					t, mod, bot.ID, "Chat "+chatNode.Title, "", chatNode.Title,
-					activeChatKey != "" && activeChatKey == chatKey,
-					chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
-					func() {
-						mod.actions().OpenChat(bot.ID, chatNode.ID)
-					},
-				)
-			}
-			for _, grp := range bot.Groups {
-				groupNode := grp
-				groupKey := "bot-" + bot.ID + "-group-" + strings.TrimSpace(groupNode.ID)
-				renderBotBranchRow(
-					t, mod, bot.ID, "Group "+groupNode.Name, "Group", groupNode.Name,
-					activeChatKey != "" && activeChatKey == groupKey,
-					groupNode.NeedsYou, 0, groupNode.Workers,
-					func() {
-						mod.actions().OpenGroup(bot.ID, groupNode.ID)
-					},
-				)
-			}
+				for _, grp := range bot.Groups {
+					groupNode := grp
+					groupKey := "bot-" + bot.ID + "-group-" + strings.TrimSpace(groupNode.ID)
+					renderBotBranchRow(
+						t, mod, bot.ID, "Group "+groupNode.Name, "Group", groupNode.Name,
+						activeChatKey != "" && activeChatKey == groupKey,
+						groupNode.NeedsYou, 0, groupNode.Workers,
+						func() {
+							mod.actions().OpenGroup(bot.ID, groupNode.ID)
+						},
+					)
+				}
+			})
 		})
 	})
 }
@@ -475,14 +482,16 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 				s.MinWidth(0),
 				s.SingleLine(true),
 			)
-			meta := workerMetaText(mod, w)
-			if meta != "" {
-				ui.Text(meta).Style(
-					kit.MonoMicroAttrs(t, meta),
-					s.TextColor(workerMetaColor(t, w.State)),
+			worker := w
+			ui.Show(func() bool { return workerMetaText(mod, worker) != "" }, func() {
+				ui.Text(func() string { return workerMetaText(mod, worker) }).Style(
+					s.Dynamic(func() s.Attr {
+						return kit.MonoMicroAttrs(t, workerMetaText(mod, worker))
+					}),
+					s.TextColor(workerMetaColor(t, worker.State)),
 					s.NoWrap(true),
 				)
-			}
+			})
 		})
 
 		if w.HasDiff {

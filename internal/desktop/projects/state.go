@@ -66,7 +66,6 @@ type Row struct {
 	Pinned         bool
 	Unread         bool
 	Hidden         bool
-	Collapsed      bool
 	ShowEnvBadge   bool
 	IsFirst        bool
 	WorkspaceCount int
@@ -463,7 +462,6 @@ func (st *State) VisibleRows() []Row {
 			BadgeColor:     proj.BadgeColor,
 			Title:          proj.DisplayName,
 			Hidden:         isProjectHidden(proj),
-			Collapsed:      collapsed,
 			IsFirst:        i == 0,
 			WorkspaceCount: len(wsList),
 		})

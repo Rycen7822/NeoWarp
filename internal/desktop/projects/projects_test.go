@@ -678,3 +678,32 @@ func TestDialogsSingleFooterAutoFocusAndLightRender(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+func TestProjectRowChevronAnimatesOnCollapseToggle(t *testing.T) {
+	st := NewState()
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Projects: []rpcv1.Project{{ID: "p-1", DisplayName: "Repo"}},
+		Workspaces: []rpcv1.Workspace{{
+			ID: "ws-1", ProjectID: "p-1", DisplayName: "main", Branch: "main",
+		}},
+	})
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(320), s.Height(600)).Children(func() {
+			Panel(Props{Tokens: testTokens(), State: st})
+		})
+	}, 320, 600)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
+
+	st.ToggleProjectCollapsed("p-1")
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected project row chevron to animate on collapse toggle")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected project row chevron animation to settle")
+	}
+	assertReactiveClean(t, tt)
+}

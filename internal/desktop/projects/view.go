@@ -729,11 +729,16 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					Style(compactHoverBtnStyle(t)).
 					OnClick(func() { state.ToggleProjectCollapsed(row.ProjectID) }).
 					Children(func() {
-						rot := float32(90)
-						if row.Collapsed {
-							rot = 0
-						}
-						ui.Box().Style(s.Rotate(rot), kit.ChevronMotion()).Children(func() {
+						projID := row.ProjectID
+						ui.Box().Style(
+							kit.ChevronMotion(),
+							s.Dynamic(func() s.Attr {
+								if state.CollapsedProjects.Has(projID) {
+									return s.Rotate(0)
+								}
+								return s.Rotate(90)
+							}),
+						).Children(func() {
 							icons.Render(icons.ChevronRight, kit.IconSizeMicro)
 						})
 					})
