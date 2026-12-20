@@ -197,8 +197,8 @@ var catalogZhCN = map[Key]string{
 	KeyChatSplitRight:          "右侧分屏对话",
 	KeyChatToggleTerminalCover: "切换终端对话覆盖层",
 	KeyBotsTitle:               "Bots",
-	KeyBotsHome:                "机器人主页",
-	KeyBotsChiefOfStaff:        "机器人：总管简报",
+	KeyBotsHome:                "Bots 主页",
+	KeyBotsChiefOfStaff:        "Bots：总管简报",
 
 	KeySettingsChatHeading:            "原生对话",
 	KeySettingsChatDefaultAgent:       "默认智能体",
@@ -214,11 +214,11 @@ var catalogZhCN = map[Key]string{
 	KeySettingsChatFontScale:          "对话字体缩放",
 	KeySettingsChatFontScaleDesc:      "独立于终端缩放调整对话文字比例（85%-130%）。",
 
-	KeySettingsBotsHeading:             "机器人插件",
-	KeySettingsBotsEnabled:             "启用机器人插件",
-	KeySettingsBotsEnabledDesc:         "显示机器人侧边栏与本地编排；关闭后立即停用运行态并保留磁盘数据。",
+	KeySettingsBotsHeading:             "Bots 插件",
+	KeySettingsBotsEnabled:             "启用 Bots 插件",
+	KeySettingsBotsEnabledDesc:         "显示 Bots 侧边栏与本地编排；关闭后立即停用运行态并保留磁盘数据。",
 	KeySettingsBotsKeepDaemonAlive:     "退出后保持后台守护进程",
-	KeySettingsBotsKeepDaemonAliveDesc: "关闭窗口后保留 neowarpd 运行，以便定时机器人任务继续执行。",
-	KeySettingsBotsAutoApproveUI:       "自动批准机器人界面操作",
+	KeySettingsBotsKeepDaemonAliveDesc: "关闭窗口后保留 neowarpd 运行，以便定时 Bots 任务继续执行。",
+	KeySettingsBotsAutoApproveUI:       "自动批准 Bots 界面操作",
 	KeySettingsBotsAutoApproveUIDesc:   "自动允许非抢焦点预览与后台标签提示；无人值守 L3 级危险操作仍被严格拦截。",
 }
