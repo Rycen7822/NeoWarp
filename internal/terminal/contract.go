@@ -135,6 +135,24 @@ type OSC133Event struct {
 	Timestamp time.Time         `json:"timestamp"`
 }
 
+// NativeCompletionCandidate is one completion item returned natively by an
+// interactive shell (Oh My Zsh / Zsh compsys, PowerShell TabExpansion2, etc.).
+type NativeCompletionCandidate struct {
+	InsertText string `json:"insert_text"`
+	Label      string `json:"label,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+}
+
+// NativeCompletionResponse carries a shell's native completion result emitted
+// over OSC 1337;NeoWarpComp for a specific request ID.
+type NativeCompletionResponse struct {
+	RequestID     uint64                      `json:"request_id"`
+	ReplaceStart  int                         `json:"replace_start"`
+	ReplaceLength int                         `json:"replace_length"`
+	Candidates    []NativeCompletionCandidate `json:"candidates,omitempty"`
+}
+
 // ShellIntegrationHooks receives parsed shell metadata events from a terminal
 // output stream. Nil callbacks are ignored.
 type ShellIntegrationHooks struct {
@@ -142,6 +160,7 @@ type ShellIntegrationHooks struct {
 	OnOSC133 func(OSC133Event)
 	OnTitle  func(title string)
 	OnEnv    func(env map[string]string)
+	OnComp   func(NativeCompletionResponse)
 }
 
 // OSCStreamParser incrementally scans PTY output bytes across arbitrary chunk

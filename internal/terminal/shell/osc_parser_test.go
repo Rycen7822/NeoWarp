@@ -516,3 +516,52 @@ __neowarp_precmd_end
 		}
 	})
 }
+
+func TestOSCParserOSC1337CompRoundTripAndGuards(t *testing.T) {
+	b64 := func(s string) string {
+		return base64.StdEncoding.EncodeToString([]byte(s))
+	}
+	validPayload := "ID=7\tSTART=4\tLEN=2\n" +
+		"C\tcheckout\tcheckout\tcheckout branch\tsh\n" +
+		"C\tcherry-pick\tcherry-pick\tapply commits\tsh\n"
+	emptyPayload := "ID=8\tSTART=-1\tLEN=0\n"
+	noIDPayload := "START=0\tLEN=1\nC\tfoo\tfoo\t\tsh\n"
+	oversized := "ID=9\tSTART=0\tLEN=1\nC\t" + strings.Repeat("a", maxOSC1337CompDecodedBytes) + "\n"
+
+	stream := strings.Join([]string{
+		"\x1b]1337;NeoWarpComp=!!!bad!!!\x07",
+		"\x1b]1337;NeoWarpComp=" + b64(noIDPayload) + "\x07",
+		"\x1b]1337;NeoWarpComp=" + b64(oversized) + "\x07",
+		"\x1b]1337;NeoWarpComp=" + b64(validPayload) + "\x07",
+		"\x1b]1337;NeoWarpComp=" + b64(emptyPayload) + "\x1b\\",
+	}, "")
+
+	for _, chunkSize := range []int{1, 13, len(stream)} {
+		var got []terminal.NativeCompletionResponse
+		p := NewOSCParser()
+		hooks := terminal.ShellIntegrationHooks{
+			OnComp: func(resp terminal.NativeCompletionResponse) {
+				got = append(got, resp)
+			},
+		}
+		for i := 0; i < len(stream); i += chunkSize {
+			end := i + chunkSize
+			if end > len(stream) {
+				end = len(stream)
+			}
+			p.Feed([]byte(stream[i:end]), hooks)
+		}
+		if len(got) != 2 {
+			t.Fatalf("chunkSize=%d: got %d OnComp events, want 2: %+v", chunkSize, len(got), got)
+		}
+		if got[0].RequestID != 7 || got[0].ReplaceStart != 4 || got[0].ReplaceLength != 2 || len(got[0].Candidates) != 2 {
+			t.Fatalf("chunkSize=%d: got[0] = %+v", chunkSize, got[0])
+		}
+		if got[0].Candidates[0].InsertText != "checkout" || got[0].Candidates[0].Detail != "checkout branch" {
+			t.Fatalf("chunkSize=%d: got[0].Candidates[0] = %+v", chunkSize, got[0].Candidates[0])
+		}
+		if got[1].RequestID != 8 || len(got[1].Candidates) != 0 {
+			t.Fatalf("chunkSize=%d: got[1] = %+v", chunkSize, got[1])
+		}
+	}
+}

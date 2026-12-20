@@ -13,9 +13,12 @@ import (
 const (
 	// DefaultMaxOSCPayloadBytes caps buffered bytes for a single OSC sequence so
 	// malformed or unterminated sequences cannot allocate unbounded memory.
-	DefaultMaxOSCPayloadBytes = 16 << 10
-	osc1337EnvPrefix          = "NeoWarpEnv="
-	maxOSC1337EnvDecodedBytes = 8 << 10
+	DefaultMaxOSCPayloadBytes  = 64 << 10
+	osc1337EnvPrefix           = "NeoWarpEnv="
+	osc1337CompPrefix          = "NeoWarpComp="
+	maxOSC1337EnvDecodedBytes  = 8 << 10
+	maxOSC1337CompDecodedBytes = 48 << 10
+	maxOSC1337CompCandidates   = 120
 )
 
 var allowedLiveEnvKeys = map[string]struct{}{
@@ -242,6 +245,15 @@ func (p *OSCParser) dispatch(payload string, hooks terminal.ShellIntegrationHook
 			hooks.OnOSC133(ev)
 		}
 	case "1337":
+		if strings.HasPrefix(body, osc1337CompPrefix) {
+			if hooks.OnComp == nil {
+				return
+			}
+			if resp, ok := parseOSC1337Comp(body); ok {
+				hooks.OnComp(resp)
+			}
+			return
+		}
 		if hooks.OnEnv == nil {
 			return
 		}
@@ -250,6 +262,83 @@ func (p *OSCParser) dispatch(payload string, hooks terminal.ShellIntegrationHook
 			hooks.OnEnv(env)
 		}
 	}
+}
+
+func parseOSC1337Comp(body string) (terminal.NativeCompletionResponse, bool) {
+	if !strings.HasPrefix(body, osc1337CompPrefix) {
+		return terminal.NativeCompletionResponse{}, false
+	}
+	encoded := body[len(osc1337CompPrefix):]
+	if encoded == "" {
+		return terminal.NativeCompletionResponse{}, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(decoded) == 0 || len(decoded) > maxOSC1337CompDecodedBytes {
+		return terminal.NativeCompletionResponse{}, false
+	}
+	lines := strings.Split(string(decoded), "\n")
+	if len(lines) == 0 {
+		return terminal.NativeCompletionResponse{}, false
+	}
+	header := strings.TrimSuffix(lines[0], "\r")
+	resp := terminal.NativeCompletionResponse{
+		ReplaceStart:  -1,
+		ReplaceLength: 0,
+	}
+	hasID := false
+	for _, field := range strings.Split(header, "\t") {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "ID":
+			id, pErr := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			if pErr != nil || id == 0 {
+				return terminal.NativeCompletionResponse{}, false
+			}
+			resp.RequestID = id
+			hasID = true
+		case "START":
+			if start, pErr := strconv.Atoi(strings.TrimSpace(v)); pErr == nil {
+				resp.ReplaceStart = start
+			}
+		case "LEN":
+			if n, pErr := strconv.Atoi(strings.TrimSpace(v)); pErr == nil && n >= 0 {
+				resp.ReplaceLength = n
+			}
+		}
+	}
+	if !hasID {
+		return terminal.NativeCompletionResponse{}, false
+	}
+	for _, rawLine := range lines[1:] {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if !strings.HasPrefix(line, "C\t") {
+			continue
+		}
+		parts := strings.Split(line[2:], "\t")
+		if len(parts) == 0 || parts[0] == "" {
+			continue
+		}
+		cand := terminal.NativeCompletionCandidate{
+			InsertText: parts[0],
+		}
+		if len(parts) > 1 {
+			cand.Label = parts[1]
+		}
+		if len(parts) > 2 {
+			cand.Detail = parts[2]
+		}
+		if len(parts) > 3 {
+			cand.Kind = parts[3]
+		}
+		resp.Candidates = append(resp.Candidates, cand)
+		if len(resp.Candidates) >= maxOSC1337CompCandidates {
+			break
+		}
+	}
+	return resp, true
 }
 
 func parseOSC1337Env(body string) (map[string]string, bool) {

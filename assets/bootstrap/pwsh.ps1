@@ -313,41 +313,139 @@ if (Test-Path Function:\PSConsoleHostReadLine) {
     $global:__NeoWarpOriginalReadLine = $null
 }
 
+function global:__NeoWarpCompKind {
+    param([string]$ResultType)
+    switch ($ResultType) {
+        'ProviderContainer' { return 'dir' }
+        'ProviderItem' { return 'file' }
+        'Command' { return 'cmd' }
+        'ParameterName' { return 'flag' }
+        'ParameterValue' { return 'arg' }
+        'Variable' { return 'var' }
+        'Property' { return 'sym' }
+        'Method' { return 'sym' }
+        'Namespace' { return 'sym' }
+        'Type' { return 'sym' }
+        default { return 'sh' }
+    }
+}
+
+function global:__NeoWarpSanitizeField {
+    param([string]$Value, [int]$MaxLen)
+    if ([string]::IsNullOrEmpty($Value)) {
+        return ''
+    }
+    $clean = ($Value -replace "`r`n|`r|`n|`t", ' ').Trim()
+    if ($MaxLen -gt 0 -and $clean.Length -gt $MaxLen) {
+        $clean = $clean.Substring(0, $MaxLen - 1) + '...'
+    }
+    return $clean
+}
+
+function global:__NeoWarpHandleNativeCompletion {
+    param([string]$Raw)
+    $nwLastExit = $global:LASTEXITCODE
+    $rest = $Raw.Substring(8)
+    $sepIdx = $rest.IndexOf(':')
+    if ($sepIdx -le 0) {
+        return
+    }
+    $reqId = $rest.Substring(0, $sepIdx).Trim()
+    $line = __NeoWarpDecodeUtf8B64 -Value $rest.Substring($sepIdx + 1)
+
+    $startBytes = -1
+    $lenBytes = 0
+    $rows = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($line)) {
+        try {
+            $comp = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
+            if ($null -ne $comp) {
+                if ($comp.ReplacementIndex -ge 0) {
+                    $utf8 = [System.Text.Encoding]::UTF8
+                    $sIdx = [Math]::Max(0, [Math]::Min($comp.ReplacementIndex, $line.Length))
+                    $eIdx = [Math]::Max($sIdx, [Math]::Min($comp.ReplacementIndex + $comp.ReplacementLength, $line.Length))
+                    $startBytes = $utf8.GetByteCount($line.Substring(0, $sIdx))
+                    $lenBytes = $utf8.GetByteCount($line.Substring($sIdx, $eIdx - $sIdx))
+                }
+                $count = 0
+                foreach ($m in $comp.CompletionMatches) {
+                    if ($count -ge 100) {
+                        break
+                    }
+                    $ins = __NeoWarpSanitizeField -Value $m.CompletionText -MaxLen 0
+                    if ([string]::IsNullOrEmpty($ins)) {
+                        continue
+                    }
+                    $lbl = __NeoWarpSanitizeField -Value $m.ListItemText -MaxLen 0
+                    if ([string]::IsNullOrEmpty($lbl)) {
+                        $lbl = $ins
+                    }
+                    $tip = __NeoWarpSanitizeField -Value $m.ToolTip -MaxLen 72
+                    if ($tip -eq $ins -or $tip -eq $lbl) {
+                        $tip = ''
+                    }
+                    $kind = __NeoWarpCompKind -ResultType $m.ResultType.ToString()
+                    $rows.Add("C`t$ins`t$lbl`t$tip`t$kind")
+                    $count++
+                }
+            }
+        } catch {}
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("ID=$reqId`tSTART=$startBytes`tLEN=$lenBytes`n")
+    foreach ($r in $rows) {
+        [void]$sb.Append($r).Append("`n")
+    }
+    $b64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sb.ToString()))
+    $esc = [char]0x1b
+    $bel = [char]0x07
+    [Console]::Write("$esc]1337;NeoWarpComp=$b64$bel")
+    $global:LASTEXITCODE = $nwLastExit
+}
+
 function global:PSConsoleHostReadLine {
     if (__NeoWarpIsWarpMode) {
-        $raw = __NeoWarpReadLineSilent
-        if ($null -eq $raw) {
-            return ''
-        }
-        $trimmedRaw = $raw.Trim()
-        if ($trimmedRaw -eq 'NW_MODE:shell') {
-            $env:NEOWARP_INPUT_MODE = 'shell'
-            [Console]::Write("$([char]0x1b)[?25h")
-            return ''
-        }
-        if ($trimmedRaw -eq 'NW_MODE:warp') {
-            $env:NEOWARP_INPUT_MODE = 'warp'
-            [Console]::Write("$([char]0x1b)[?25l")
-            return ''
-        }
-        $cmd = $raw
-        $branch = ''
-        if ($raw.StartsWith('NW_V1:')) {
-            $rest = $raw.Substring(6)
-            $sepIdx = $rest.IndexOf(':')
-            if ($sepIdx -ge 0) {
-                $branch = __NeoWarpDecodeUtf8B64 -Value $rest.Substring(0, $sepIdx)
-                $cmd = __NeoWarpDecodeUtf8B64 -Value $rest.Substring($sepIdx + 1)
+        while (__NeoWarpIsWarpMode) {
+            $raw = __NeoWarpReadLineSilent
+            if ($null -eq $raw) {
+                return ''
             }
+            if ($raw.StartsWith('NW_COMP:')) {
+                __NeoWarpHandleNativeCompletion -Raw $raw
+                continue
+            }
+            $trimmedRaw = $raw.Trim()
+            if ($trimmedRaw -eq 'NW_MODE:shell') {
+                $env:NEOWARP_INPUT_MODE = 'shell'
+                [Console]::Write("$([char]0x1b)[?25h")
+                return ''
+            }
+            if ($trimmedRaw -eq 'NW_MODE:warp') {
+                $env:NEOWARP_INPUT_MODE = 'warp'
+                [Console]::Write("$([char]0x1b)[?25l")
+                continue
+            }
+            $cmd = $raw
+            $branch = ''
+            if ($raw.StartsWith('NW_V1:')) {
+                $rest = $raw.Substring(6)
+                $sepIdx = $rest.IndexOf(':')
+                if ($sepIdx -ge 0) {
+                    $branch = __NeoWarpDecodeUtf8B64 -Value $rest.Substring(0, $sepIdx)
+                    $cmd = __NeoWarpDecodeUtf8B64 -Value $rest.Substring($sepIdx + 1)
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($cmd)) {
+                $esc = [char]0x1b
+                $bel = [char]0x07
+                $global:__NeoWarpCommandExecuted = $true
+                __NeoWarpWriteBlockHeader -Command $cmd -Branch $branch
+                [Console]::Write("$esc[?25h$esc]133;C$bel")
+            }
+            return $cmd
         }
-        if (-not [string]::IsNullOrWhiteSpace($cmd)) {
-            $esc = [char]0x1b
-            $bel = [char]0x07
-            $global:__NeoWarpCommandExecuted = $true
-            __NeoWarpWriteBlockHeader -Command $cmd -Branch $branch
-            [Console]::Write("$esc[?25h$esc]133;C$bel")
-        }
-        return $cmd
+        return ''
     }
 
     if ($null -ne $global:__NeoWarpOriginalReadLine) {

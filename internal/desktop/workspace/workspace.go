@@ -883,6 +883,9 @@ func (w *Workspace) createSession(
 		OnEnv: func(env map[string]string) {
 			w.mgr.HandleEnv(sid, env)
 		},
+		OnComp: func(resp terminal.NativeCompletionResponse) {
+			w.HandleNativeCompletion(sid, resp)
+		},
 	}
 
 	var conn io.ReadWriteCloser

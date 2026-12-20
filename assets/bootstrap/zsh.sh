@@ -14,6 +14,9 @@ __neowarp_cmd_executed=0
 __neowarp_block_count=0
 __neowarp_env_last_payload=""
 __neowarp_env_last_b64=""
+__neowarp_fzf_tab_disabled=0
+__neowarp_comp_hooks_installed=0
+__neowarp_comp_override=0
 
 __neowarp_urlencode_path() {
     # shellcheck disable=SC2034
@@ -239,9 +242,136 @@ __neowarp_wrap_prompt() {
     PROMPT="$current"
 }
 
+__neowarp_install_comp_hooks() {
+    if (( __neowarp_comp_hooks_installed )); then
+        return 0
+    fi
+    if (( $+functions[disable-fzf-tab] )); then
+        disable-fzf-tab 2>/dev/null || true
+        __neowarp_fzf_tab_disabled=1
+    fi
+    compadd() {
+        if [[ "${__neowarp_comp_override:-0}" != "1" || ${@[1,(i)(-|--)]} == *-(O|A|D)\ * ]]; then
+            builtin compadd "$@"
+            return $?
+        fi
+        typeset -a __hits __dscr __tmp
+        setopt localoptions extendedglob
+        local -a __flags
+        __flags=(${@[1,(i)(-|--)]})
+        local __d_idx=${__flags[(I)-[a-zA-Z]#d]}
+        if (( __d_idx )); then
+            __tmp=${@[$[__d_idx+1]]}
+            if [[ $__tmp == \(* ]]; then
+                eval "__dscr=$__tmp"
+            else
+                __dscr=( "${(@P)__tmp}" )
+            fi
+        fi
+        builtin compadd -A __hits -D __dscr "$@"
+        setopt localoptions norcexpandparam extendedglob
+        typeset -A apre hpre hsuf asuf
+        zparseopts -E -a extra_args - f=dirsuf P:=apre p:=hpre S:=asuf s:=hsuf a k q Q e n U l 1 2 C
+        integer dirsuf=${#dirsuf}
+        [[ -n $__hits ]] || return 0
+        local __hint_prefix="${(v)apre}${(v)hpre}"
+        local __replaced_prefix="$PREFIX"
+        if [[ -n $__hint_prefix && $PREFIX == "${__hint_prefix}"* ]]; then
+            __replaced_prefix="${PREFIX#$__hint_prefix}"
+        fi
+        local LC_ALL=C
+        local __span_start=$(( ${#__neowarp_comp_line} - ${#__replaced_prefix} ))
+        local __span_len=${#__replaced_prefix}
+        if (( __neowarp_comp_span_start < 0 )); then
+            __neowarp_comp_span_start=$__span_start
+            __neowarp_comp_span_len=$__span_len
+        fi
+        local asuf_str="${(v)asuf}" dsuf dscr match kind key i
+        for i in {1..$#__hits}; do
+            if (( ${#__neowarp_comp_items} >= 100 )); then
+                break
+            fi
+            (( dirsuf )) && [[ -d ${~__hint_prefix}$__hits[$i] ]] && dsuf=/ || dsuf=
+            (( $#__dscr >= $i )) && dscr="${${__dscr[$i]}##$__hits[$i] #}" || dscr=""
+            match="$__hits[$i]$dsuf$asuf_str"
+            match="${match//$'\t'/ }"
+            match="${match//$'\r'/}"
+            match="${match//$'\n'/ }"
+            dscr="${dscr//$'\t'/ }"
+            dscr="${dscr//$'\r'/}"
+            dscr="${dscr//$'\n'/ }"
+            key="${match}"$'\x1f'"${dscr}"
+            if (( ${+__neowarp_comp_seen[$key]} )); then
+                continue
+            fi
+            __neowarp_comp_seen[$key]=1
+            kind="sh"
+            if [[ "$dsuf" == "/" ]]; then
+                kind="dir"
+            elif [[ "$match" == -* ]]; then
+                kind="flag"
+            fi
+            __neowarp_comp_items+=("C"$'\t'"${match}"$'\t'"${match}"$'\t'"${dscr}"$'\t'"${kind}")
+        done
+    }
+    __neowarp_main_completer() {
+        (( ${+functions[_generic]} )) || return 0
+        compstate[list_max]=-1
+        COLUMNS=500 _generic
+    }
+    zle -C __neowarp_comp_widget list-choices __neowarp_main_completer 2>/dev/null || true
+    zstyle ':completion:zle-line-init:*' list-grouped false 2>/dev/null || true
+    zstyle ':completion:zle-line-init:*' insert-tab false 2>/dev/null || true
+    zstyle ':completion:zle-line-init:*' verbose yes 2>/dev/null || true
+    zstyle ':completion:zle-line-init:*' list-separator '' 2>/dev/null || true
+    __neowarp_comp_hooks_installed=1
+}
+
+__neowarp_handle_comp() {
+    local req_id="$1"
+    local b64_line="$2"
+    local line="" payload="" b64="" item=""
+    line="$(__neowarp_decode_b64 "$b64_line")"
+    typeset -ga __neowarp_comp_items=()
+    typeset -gA __neowarp_comp_seen=()
+    typeset -g __neowarp_comp_line="$line"
+    typeset -g __neowarp_comp_span_start=-1
+    typeset -g __neowarp_comp_span_len=0
+    if [[ -n "${line//[[:space:]]/}" ]] && (( $+functions[_generic] )); then
+        __neowarp_install_comp_hooks
+        local saved_prompt="${PROMPT:-}" saved_ps1="${PS1:-}"
+        PROMPT=""
+        PS1=""
+        __neowarp_comp_override=1
+        BUFFER="$line"
+        CURSOR=${#BUFFER}
+        zle __neowarp_comp_widget 2>/dev/null || true
+        __neowarp_comp_override=0
+        BUFFER=""
+        CURSOR=0
+        PROMPT="$saved_prompt"
+        PS1="$saved_ps1"
+        printf '\r\033[2K' >/dev/tty
+    fi
+    payload="ID=${req_id}"$'\t'"START=${__neowarp_comp_span_start}"$'\t'"LEN=${__neowarp_comp_span_len}"$'\n'
+    for item in "${__neowarp_comp_items[@]}"; do
+        payload+="${item}"$'\n'
+    done
+    if command -p -v base64 >/dev/null 2>&1; then
+        b64="$(printf '%s' "$payload" | command -p base64 2>/dev/null)" || return 0
+    else
+        b64="$(printf '%s' "$payload" | command base64 2>/dev/null)" || return 0
+    fi
+    b64="${b64//$'\r'/}"
+    b64="${b64//$'\n'/}"
+    if [[ -n "$b64" ]]; then
+        printf '\033]1337;NeoWarpComp=%s\007' "$b64" >/dev/tty
+    fi
+}
+
 __neowarp_zle_line_init() {
     [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]] || return 0
-    local raw="" trimmed="" cmd="" branch="" rest="" b64_branch="" b64_cmd=""
+    local raw="" trimmed="" cmd="" branch="" rest="" b64_branch="" b64_cmd="" req_id="" b64_line=""
     while [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; do
         if ! IFS= read -r -s raw </dev/tty; then
             BUFFER=""
@@ -249,10 +379,22 @@ __neowarp_zle_line_init() {
             return 0
         fi
         raw="${raw%$'\r'}"
+        if [[ "$raw" == NW_COMP:* ]]; then
+            rest="${raw#NW_COMP:}"
+            req_id="${rest%%:*}"
+            b64_line="${rest#*:}"
+            __neowarp_handle_comp "$req_id" "$b64_line"
+            continue
+        fi
         trimmed="${raw#"${raw%%[![:space:]]*}"}"
         trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
         if [[ "$trimmed" == "NW_MODE:shell" ]]; then
             export NEOWARP_INPUT_MODE="shell"
+            if (( __neowarp_fzf_tab_disabled )) && (( $+functions[enable-fzf-tab] )); then
+                enable-fzf-tab 2>/dev/null || true
+                __neowarp_fzf_tab_disabled=0
+                __neowarp_comp_hooks_installed=0
+            fi
             if (( $+functions[prompt_powerlevel9k_setup] )); then
                 prompt_powerlevel9k_setup 2>/dev/null || true
             fi
@@ -263,6 +405,7 @@ __neowarp_zle_line_init() {
         fi
         if [[ "$trimmed" == "NW_MODE:warp" ]]; then
             export NEOWARP_INPUT_MODE="warp"
+            __neowarp_install_comp_hooks
             printf '\033[?25l' >/dev/tty
             continue
         fi
@@ -321,6 +464,7 @@ __neowarp_chpwd() {
 if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
     __neowarp_teardown_external_prompts
     __neowarp_wrap_prompt
+    __neowarp_install_comp_hooks
     zle -N zle-line-init __neowarp_zle_line_init 2>/dev/null || true
     printf '\033[?25l'
 fi

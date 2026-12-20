@@ -34,6 +34,7 @@ const (
 	warpChunkedSendThreshold = 256 << 10
 	warpMaxVisibleLines      = 8
 	warpLongRunningDelay     = 180 * time.Millisecond
+	warpNativeCompTimeout    = 450 * time.Millisecond
 	warpInputChipGap         = 6
 	warpInputChipPadV        = 5
 	warpInputChipPadH        = 10
@@ -84,21 +85,31 @@ type paneInputState struct {
 	pendingSends []queuedWarpSend
 	closed       bool
 
-	ed           *editor.State
-	linesSig     *ui.Signal[int]
-	menuOpen     *ui.Signal[bool]
-	longRunning  *ui.Signal[bool]
-	altScreen    *ui.Signal[bool]
-	gitInfo      *ui.Signal[PaneGitInfo]
-	envInfo      *ui.Signal[PaneEnvInfo]
-	cwdSig       *ui.Signal[string]
-	compOpen     *ui.Signal[bool]
-	compItems    *ui.Signal[[]WarpCompletionItem]
-	compSelected *ui.Signal[int]
-	compTokStart int
-	compTokEnd   int
-	compQuote    string
-	ghostFull    string
+	ed                  *editor.State
+	linesSig            *ui.Signal[int]
+	menuOpen            *ui.Signal[bool]
+	longRunning         *ui.Signal[bool]
+	altScreen           *ui.Signal[bool]
+	gitInfo             *ui.Signal[PaneGitInfo]
+	envInfo             *ui.Signal[PaneEnvInfo]
+	cwdSig              *ui.Signal[string]
+	compOpen            *ui.Signal[bool]
+	compItems           *ui.Signal[[]WarpCompletionItem]
+	compSelected        *ui.Signal[int]
+	compSourceSig       *ui.Signal[string]
+	compTokStart        int
+	compTokEnd          int
+	compQuote           string
+	compNativeActive    bool
+	compNativeAll       []WarpCompletionItem
+	compReqSeq          uint64
+	compPendingID       uint64
+	compPendingExplicit bool
+	compPendingInput    string
+	compPendingCaret    int
+	compPendingShell    string
+	compTimer           *time.Timer
+	ghostFull           string
 
 	focusInput func()
 	focusTerm  func()
@@ -113,19 +124,20 @@ func (w *Workspace) inputStateFor(paneID string) *paneInputState {
 	pal := w.Palette()
 	ed := w.newPaneInputEditor(paneID, pal)
 	st := &paneInputState{
-		paneID:       paneID,
-		histIdx:      -1,
-		ed:           ed,
-		linesSig:     ui.NewSignal(1),
-		menuOpen:     ui.NewSignal(false),
-		longRunning:  ui.NewSignal(false),
-		altScreen:    ui.NewSignal(false),
-		gitInfo:      ui.NewSignal(PaneGitInfo{}),
-		envInfo:      ui.NewSignal(extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID))),
-		cwdSig:       ui.NewSignal(w.livePaneCWD(paneID)),
-		compOpen:     ui.NewSignal(false),
-		compItems:    ui.NewSignalFunc[[]WarpCompletionItem](nil, nil),
-		compSelected: ui.NewSignal(0),
+		paneID:        paneID,
+		histIdx:       -1,
+		ed:            ed,
+		linesSig:      ui.NewSignal(1),
+		menuOpen:      ui.NewSignal(false),
+		longRunning:   ui.NewSignal(false),
+		altScreen:     ui.NewSignal(false),
+		gitInfo:       ui.NewSignal(PaneGitInfo{}),
+		envInfo:       ui.NewSignal(extractPaneEnvInfo(w.mgr.PaneLiveEnv(paneID))),
+		cwdSig:        ui.NewSignal(w.livePaneCWD(paneID)),
+		compOpen:      ui.NewSignal(false),
+		compItems:     ui.NewSignalFunc[[]WarpCompletionItem](nil, nil),
+		compSelected:  ui.NewSignal(0),
+		compSourceSig: ui.NewSignal(""),
 	}
 	st.ed.OnInput = func(ev editor.InputEvent) bool {
 		return w.handlePaneInputEvent(st, ev)
@@ -142,6 +154,7 @@ func buildWarpInputEditorTheme(pal theme.DerivedPalette) *editor.Theme {
 	if pal.Raw.IsLight {
 		edTh.Cursor = kit.AccentFill(pal)
 	}
+	applyWarpCommandSyntaxTheme(edTh, pal)
 	return edTh
 }
 
@@ -149,8 +162,10 @@ func (w *Workspace) newPaneInputEditor(paneID string, pal theme.DerivedPalette) 
 	edTh := buildWarpInputEditorTheme(pal)
 
 	f := w.terminalFontSpec()
+	buf := editor.NewBuffer("")
+	buf.SetLanguage(warpCommandLanguage())
 	return &editor.State{
-		Buffer:          editor.NewBuffer(""),
+		Buffer:          buf,
 		Theme:           edTh,
 		Font:            editor.Font{Family: f.Family, Size: f.Size, Weight: f.Weight},
 		LineHeight:      f.LineHeight,
@@ -252,7 +267,22 @@ func (st *paneInputState) clearInput() {
 	st.resetHistoryCursor()
 }
 
+func (st *paneInputState) cancelPendingCompLocked() {
+	if st.compTimer != nil {
+		st.compTimer.Stop()
+		st.compTimer = nil
+	}
+	st.compPendingID = 0
+	st.compPendingInput = ""
+	st.compPendingCaret = 0
+	st.compPendingShell = ""
+}
+
 func (st *paneInputState) closeCompletions() {
+	st.mu.Lock()
+	st.compReqSeq++
+	st.cancelPendingCompLocked()
+	st.mu.Unlock()
 	if st.compOpen != nil && st.compOpen.Peek() {
 		st.compOpen.Set(false)
 	}
@@ -262,9 +292,14 @@ func (st *paneInputState) closeCompletions() {
 	if st.compItems != nil {
 		st.compItems.Set(nil)
 	}
+	if st.compSourceSig != nil && st.compSourceSig.Peek() != "" {
+		st.compSourceSig.Set("")
+	}
 	st.compTokStart = 0
 	st.compTokEnd = 0
 	st.compQuote = ""
+	st.compNativeActive = false
+	st.compNativeAll = nil
 }
 
 func (st *paneInputState) clearGhost() {
@@ -288,6 +323,7 @@ func (st *paneInputState) dispose() {
 	st.mu.Lock()
 	st.closed = true
 	st.stopHideTimerLocked()
+	st.cancelPendingCompLocked()
 	cancel, _ := st.resetPendingSendLocked()
 	st.history = nil
 	st.histHead = 0
@@ -442,6 +478,14 @@ func EncodeWarpPowerShellCommand(branch, cmd string) []byte {
 	b64Branch := base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(branch)))
 	b64Cmd := base64.StdEncoding.EncodeToString([]byte(cmd))
 	return []byte("NW_V1:" + b64Branch + ":" + b64Cmd + "\r")
+}
+
+// EncodeWarpCompletionRequest frames a native shell completion query in pure
+// printable ASCII Base64 so live Zsh/PowerShell sessions evaluate completions
+// in-band without echoing to the terminal grid.
+func EncodeWarpCompletionRequest(reqID uint64, lineBeforeCaret string) []byte {
+	b64Line := base64.StdEncoding.EncodeToString([]byte(lineBeforeCaret))
+	return []byte(fmt.Sprintf("NW_COMP:%d:%s\r", reqID, b64Line))
 }
 
 // SubmitCommand executes cmd inside paneID, recording history and honoring Warp
@@ -904,11 +948,147 @@ func (w *Workspace) buildCompletionContext(st *paneInputState) warpCompletionCon
 	}
 }
 
+func (w *Workspace) nativeCompletionShell(paneID string) (string, bool) {
+	if w.InputMode() != config.InputModeWarp {
+		return "", false
+	}
+	sess := w.SessionForPane(paneID)
+	if sess == nil || sess.Closed() || sess.Terminal() == nil {
+		return "", false
+	}
+	spec := sess.Spec()
+	if !spec.ShellIntegration {
+		return "", false
+	}
+	ps, hasPS := w.mgr.PanePrompt(paneID)
+	if !hasPS || ps.PromptCount == 0 || ps.Phase == session.PromptPhaseRunning {
+		return "", false
+	}
+	if sess.Terminal().HasPendingInput() {
+		return "", false
+	}
+	liveEnv := w.mgr.PaneLiveEnv(paneID)
+	shellName := strings.TrimSpace(liveEnv["NEOWARP_SHELL"])
+	if shellName == "" && spec.Shell == terminal.ShellPwsh {
+		shellName = "pwsh"
+	}
+	if shellName != "zsh" && shellName != "pwsh" {
+		return "", false
+	}
+	return shellName, true
+}
+
 func (w *Workspace) triggerCompletions(st *paneInputState, explicit bool) {
 	if st == nil || st.ed == nil || st.ed.Buffer == nil {
 		return
 	}
+	input := st.ed.Buffer.String()
+	caret := min(max(st.ed.Cursor(), 0), len(input))
+	before := input[:caret]
+
+	if shellName, ok := w.nativeCompletionShell(st.paneID); ok &&
+		strings.TrimSpace(before) != "" &&
+		!strings.ContainsAny(before, "\r\n") {
+		sess := w.SessionForPane(st.paneID)
+		if sess != nil && !sess.Closed() && sess.Terminal() != nil {
+			st.mu.Lock()
+			if st.closed {
+				st.mu.Unlock()
+				return
+			}
+			st.cancelPendingCompLocked()
+			st.compReqSeq++
+			reqID := st.compReqSeq
+			st.compPendingID = reqID
+			st.compPendingExplicit = explicit
+			st.compPendingInput = input
+			st.compPendingCaret = caret
+			st.compPendingShell = shellName
+			st.compTimer = time.AfterFunc(warpNativeCompTimeout, func() {
+				w.postUI(func() {
+					w.fallbackNativeCompletionTimeout(st, reqID)
+				})
+			})
+			st.mu.Unlock()
+
+			sess.Terminal().Send(EncodeWarpCompletionRequest(reqID, before))
+			return
+		}
+	}
+
 	res := computeWarpCompletions(w.buildCompletionContext(st))
+	w.applyCompletionResult(st, res, explicit, "neowarp", false)
+}
+
+func (w *Workspace) fallbackNativeCompletionTimeout(st *paneInputState, reqID uint64) {
+	if st == nil || st.ed == nil || st.ed.Buffer == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.closed || st.compPendingID != reqID {
+		st.mu.Unlock()
+		return
+	}
+	explicit := st.compPendingExplicit
+	wantInput := st.compPendingInput
+	wantCaret := st.compPendingCaret
+	st.cancelPendingCompLocked()
+	st.mu.Unlock()
+
+	if st.ed.Buffer.String() != wantInput || st.ed.Cursor() != wantCaret {
+		return
+	}
+	res := computeWarpCompletions(w.buildCompletionContext(st))
+	w.applyCompletionResult(st, res, explicit, "neowarp", false)
+}
+
+// HandleNativeCompletion delivers an OSC 1337;NeoWarpComp response from a live
+// shell session. Non-empty native matches take precedence; an empty response
+// automatically falls back to NeoWarp's built-in completion engine.
+func (w *Workspace) HandleNativeCompletion(paneOrSessionID string, resp terminal.NativeCompletionResponse) {
+	paneID := w.paneIDForSessionOrPane(paneOrSessionID)
+	if paneID == "" || resp.RequestID == 0 {
+		return
+	}
+	w.postUI(func() {
+		w.inputMu.Lock()
+		st, ok := w.paneInputs[paneID]
+		w.inputMu.Unlock()
+		if !ok || st == nil || st.ed == nil || st.ed.Buffer == nil {
+			return
+		}
+		st.mu.Lock()
+		if st.closed || st.compPendingID != resp.RequestID {
+			st.mu.Unlock()
+			return
+		}
+		explicit := st.compPendingExplicit
+		wantInput := st.compPendingInput
+		wantCaret := st.compPendingCaret
+		shellName := st.compPendingShell
+		st.cancelPendingCompLocked()
+		st.mu.Unlock()
+
+		if st.ed.Buffer.String() != wantInput || st.ed.Cursor() != wantCaret {
+			return
+		}
+		nativeRes := convertNativeCompletionResponse(resp, wantInput, wantCaret)
+		if len(nativeRes.Items) > 0 {
+			w.applyCompletionResult(st, nativeRes, explicit, shellName, true)
+			return
+		}
+		fallbackRes := computeWarpCompletions(w.buildCompletionContext(st))
+		w.applyCompletionResult(st, fallbackRes, explicit, "neowarp", false)
+	})
+}
+
+func (w *Workspace) applyCompletionResult(
+	st *paneInputState,
+	res warpCompletionResult,
+	explicit bool,
+	source string,
+	fromNative bool,
+) {
 	if len(res.Items) == 0 {
 		st.closeCompletions()
 		if !explicit && st.ghostFull != "" {
@@ -939,7 +1119,12 @@ func (w *Workspace) triggerCompletions(st *paneInputState, explicit bool) {
 			st.ed.Buffer.Reset(next)
 			st.ed.Select(newCaret, newCaret)
 			st.syncLineCount()
-			res = computeWarpCompletions(w.buildCompletionContext(st))
+			if fromNative {
+				res.TokenEnd = newCaret
+				res.Items = filterCompletionItems(res.Items, lcp)
+			} else {
+				res = computeWarpCompletions(w.buildCompletionContext(st))
+			}
 			if len(res.Items) == 1 {
 				st.compTokStart = res.TokenStart
 				st.compTokEnd = res.TokenEnd
@@ -952,6 +1137,15 @@ func (w *Workspace) triggerCompletions(st *paneInputState, explicit bool) {
 	st.compTokStart = res.TokenStart
 	st.compTokEnd = res.TokenEnd
 	st.compQuote = res.Quote
+	st.compNativeActive = fromNative
+	if fromNative {
+		st.compNativeAll = append([]WarpCompletionItem(nil), res.Items...)
+	} else {
+		st.compNativeAll = nil
+	}
+	if st.compSourceSig != nil {
+		st.compSourceSig.Set(source)
+	}
 	st.clearGhost()
 	st.compItems.Set(res.Items)
 	st.compSelected.Set(0)
@@ -960,6 +1154,27 @@ func (w *Workspace) triggerCompletions(st *paneInputState, explicit bool) {
 
 func (w *Workspace) refreshOpenCompletions(st *paneInputState) {
 	if st == nil || st.compOpen == nil || !st.compOpen.Peek() {
+		return
+	}
+	if st.compNativeActive && len(st.compNativeAll) > 0 {
+		cur := st.ed.Buffer.String()
+		caret := min(max(st.ed.Cursor(), 0), len(cur))
+		if caret < st.compTokStart || strings.ContainsAny(cur[st.compTokStart:caret], " \t\r\n|;&") {
+			st.closeCompletions()
+			w.updateGhostSuggestion(st)
+			return
+		}
+		filtered := filterCompletionItems(st.compNativeAll, cur[st.compTokStart:caret])
+		if len(filtered) == 0 {
+			st.closeCompletions()
+			w.updateGhostSuggestion(st)
+			return
+		}
+		st.compTokEnd = caret
+		st.compItems.Set(filtered)
+		if sel := st.compSelected.Peek(); sel >= len(filtered) {
+			st.compSelected.Set(0)
+		}
 		return
 	}
 	res := computeWarpCompletions(w.buildCompletionContext(st))
@@ -1220,6 +1435,10 @@ func (w *Workspace) renderWarpCompletionPopover(
 		ui.Dynamic(func() {
 			items := st.compItems.Get()
 			sel := st.compSelected.Get()
+			compSrc := ""
+			if st.compSourceSig != nil {
+				compSrc = strings.TrimSpace(st.compSourceSig.Get())
+			}
 			ui.Untrack(func() struct{} {
 				if len(items) == 0 {
 					return struct{}{}
@@ -1299,7 +1518,11 @@ func (w *Workspace) renderWarpCompletionPopover(
 					s.Height(sep),
 					s.Background(ToStyleColor(pal.Outline)),
 				)
-				footerText := fmt.Sprintf("%d/%d · %s", sel+1, len(items), hint)
+				srcLabel := ""
+				if compSrc != "" {
+					srcLabel = compSrc + " · "
+				}
+				footerText := fmt.Sprintf("%s%d/%d · %s", srcLabel, sel+1, len(items), hint)
 				ui.Text(footerText).Style(
 					kit.MonoMicroAttrs(toks, footerText),
 					s.TextColor(ToStyleColor(pal.TextHint)),
@@ -1314,13 +1537,15 @@ func (w *Workspace) renderWarpCompletionPopover(
 
 func warpCompletionKindColor(pal theme.DerivedPalette, kind string) theme.RGBA {
 	switch kind {
-	case "env":
+	case "env", "flag":
 		return pal.Raw.ANSI.Normal.Yellow
-	case "git":
+	case "git", "sh":
 		return pal.StatusGreen
 	case "dir":
 		return pal.Raw.ANSI.Normal.Cyan
-	case "cmd", "sub":
+	case "var":
+		return pal.Raw.ANSI.Normal.Magenta
+	case "cmd", "sub", "sym":
 		return pal.UIAccentFill()
 	default:
 		return pal.TextHint

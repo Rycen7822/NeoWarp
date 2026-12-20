@@ -1118,18 +1118,117 @@ func longestCommonCompletionPrefix(items []WarpCompletionItem) string {
 
 func formatCompletionInsert(item WarpCompletionItem, quote string) string {
 	text := item.InsertText
-	if quote != "" {
+	alreadyQuoted := (len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"') ||
+		(len(text) >= 2 && text[0] == '\'' && text[len(text)-1] == '\'')
+	if quote != "" && !alreadyQuoted {
 		text = quote + text
 		if !item.IsDir {
 			text += quote
 		}
-	} else if strings.ContainsAny(text, " \t") {
+	} else if !alreadyQuoted && strings.ContainsAny(text, " \t") {
 		text = `"` + text + `"`
 	}
 	if item.AddSpace && !item.IsDir {
 		text += " "
 	}
 	return text
+}
+
+func convertNativeCompletionResponse(
+	resp terminal.NativeCompletionResponse,
+	input string,
+	caret int,
+) warpCompletionResult {
+	caret = min(max(caret, 0), len(input))
+	tokStart, tokEnd, quote := findFallbackTokenSpan(input, caret)
+	if resp.ReplaceStart >= 0 && resp.ReplaceStart <= caret {
+		tokStart = resp.ReplaceStart
+		tokEnd = min(caret, resp.ReplaceStart+max(resp.ReplaceLength, 0))
+		if tokEnd < tokStart {
+			tokEnd = caret
+		}
+		quote = ""
+		if tokStart < tokEnd && (input[tokStart] == '"' || input[tokStart] == '\'') {
+			quote = string(input[tokStart])
+		}
+	}
+
+	items := make([]WarpCompletionItem, 0, len(resp.Candidates))
+	seen := make(map[string]bool, len(resp.Candidates))
+	for _, c := range resp.Candidates {
+		ins := strings.TrimSpace(c.InsertText)
+		if ins == "" {
+			continue
+		}
+		lbl := strings.TrimSpace(c.Label)
+		if lbl == "" {
+			lbl = ins
+		}
+		detail := strings.TrimSpace(c.Detail)
+		key := ins + "\x1f" + detail
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		kind := strings.TrimSpace(c.Kind)
+		if kind == "" {
+			kind = "sh"
+		}
+		isDir := kind == "dir" || strings.HasSuffix(ins, "/") || strings.HasSuffix(ins, `\`)
+		addSpace := !isDir &&
+			!strings.HasSuffix(ins, "=") &&
+			!strings.HasSuffix(ins, ":") &&
+			!strings.HasSuffix(ins, "/") &&
+			!strings.HasSuffix(ins, `\`)
+		items = append(items, WarpCompletionItem{
+			Label:      lbl,
+			InsertText: ins,
+			Detail:     detail,
+			Kind:       kind,
+			AddSpace:   addSpace,
+			IsDir:      isDir,
+		})
+		if len(items) >= warpMaxCompletionItems {
+			break
+		}
+	}
+	return warpCompletionResult{
+		TokenStart: tokStart,
+		TokenEnd:   tokEnd,
+		Quote:      quote,
+		Items:      items,
+	}
+}
+
+func findFallbackTokenSpan(input string, caret int) (int, int, string) {
+	before := input[:caret]
+	segStart := findLastShellSegmentStart(before)
+	seg := before[segStart:]
+	tokens, tokStarts, tokQuote := tokenizeCommandSegment(seg)
+	trailingSpace := len(seg) > 0 && (seg[len(seg)-1] == ' ' || seg[len(seg)-1] == '\t')
+	if len(tokens) == 0 || trailingSpace {
+		return caret, caret, ""
+	}
+	return segStart + tokStarts[len(tokStarts)-1], caret, tokQuote
+}
+
+func filterCompletionItems(items []WarpCompletionItem, prefix string) []WarpCompletionItem {
+	clean := strings.TrimLeft(prefix, `"'`)
+	if clean == "" {
+		return items
+	}
+	low := strings.ToLower(clean)
+	var pref, sub []WarpCompletionItem
+	for _, it := range items {
+		insLow := strings.ToLower(strings.TrimLeft(it.InsertText, `"'`))
+		lblLow := strings.ToLower(it.Label)
+		if strings.HasPrefix(insLow, low) || strings.HasPrefix(lblLow, low) {
+			pref = append(pref, it)
+		} else if len(low) >= 2 && (strings.Contains(insLow, low) || strings.Contains(lblLow, low)) {
+			sub = append(sub, it)
+		}
+	}
+	return limitItems(append(pref, sub...))
 }
 
 func appendUniqueItems(base, extra []WarpCompletionItem) []WarpCompletionItem {

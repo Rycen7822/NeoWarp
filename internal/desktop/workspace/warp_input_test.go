@@ -468,3 +468,190 @@ func TestWarpCommandCompletionGhostAndPopup(t *testing.T) {
 		t.Fatalf("buffer after Escape = %q, want %q", got, "git ")
 	}
 }
+
+func TestWarpCommandSyntaxHighlightAndNativeCompletionPriority(t *testing.T) {
+	loadGhostty(t)
+	tmpRoot := t.TempDir()
+	homeDir := filepath.Join(tmpRoot, "home")
+	for _, d := range []string{
+		filepath.Join(homeDir, "miniconda3", "envs", "test"),
+		filepath.Join(homeDir, "miniconda3", "envs", "ml"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	line := `GOOS=linux git checkout -b "feat/$USER" ~/proj | rg 42 # note`
+	toks, endState := tokenizeWarpCommandLine(line, warpLexGround, nil)
+	if endState != warpLexGround {
+		t.Fatalf("endState = %d, want ground", endState)
+	}
+	kindOf := func(sub string) editor.TokenKind {
+		t.Helper()
+		pos := strings.Index(line, sub)
+		if pos < 0 {
+			t.Fatalf("substring %q not found", sub)
+		}
+		for _, tk := range toks {
+			if pos < tk.End {
+				return tk.Kind
+			}
+		}
+		t.Fatalf("no token covers %q", sub)
+		return editor.TokenText
+	}
+	checks := []struct {
+		sub  string
+		want editor.TokenKind
+	}{
+		{"GOOS", editor.TokenVariable},
+		{"git", editor.TokenFunction},
+		{"checkout", editor.TokenProperty},
+		{"-b", editor.TokenType},
+		{"$USER", editor.TokenVariable},
+		{"~/proj", editor.TokenLink},
+		{"|", editor.TokenOperator},
+		{"rg", editor.TokenFunction},
+		{"42", editor.TokenNumber},
+		{"# note", editor.TokenComment},
+	}
+	for _, tc := range checks {
+		if got := kindOf(tc.sub); got != tc.want {
+			t.Fatalf("token %q kind = %v, want %v (tokens=%+v)", tc.sub, got, tc.want, toks)
+		}
+	}
+	_, openState := tokenizeWarpCommandLine(`echo "unterminated`, warpLexGround, nil)
+	if openState != warpLexDQuote {
+		t.Fatalf("openState = %d, want warpLexDQuote", openState)
+	}
+	_, closedState := tokenizeWarpCommandLine(`still in string"`, openState, nil)
+	if closedState != warpLexGround {
+		t.Fatalf("closedState = %d, want warpLexGround", closedState)
+	}
+
+	var conn *testPipeConn
+	ws := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			conn = newTestPipeConn()
+			return conn, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellZsh,
+		CWD:              tmpRoot,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	paneID := tab.ActivePaneID
+	ws.HandleOSC7(paneID, terminal.OSC7Event{Path: tmpRoot})
+	ws.HandleOSC133(paneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleEnv(paneID, map[string]string{"NEOWARP_SHELL": "zsh", "HOME": homeDir})
+	ws.syncPaneRuntimeStates()
+
+	st := ws.inputStateFor(paneID)
+	if st.ed.Buffer.Language() == nil || st.ed.Buffer.Language().Name != "WarpCommand" {
+		t.Fatalf("expected WarpCommand language attached to Warp input buffer")
+	}
+
+	tt := ui.NewTester(ws.View, 1000, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	st.setEditorText("git ch")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+
+	deadline := time.Now().Add(time.Second)
+	written := ""
+	for time.Now().Before(deadline) {
+		conn.mu.Lock()
+		written = conn.written.String()
+		conn.mu.Unlock()
+		if strings.Contains(written, "NW_COMP:") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	wantReq := string(EncodeWarpCompletionRequest(1, "git ch"))
+	if !strings.Contains(written, wantReq) {
+		t.Fatalf("written = %q, want %q", written, wantReq)
+	}
+	if st.compOpen.Peek() {
+		t.Fatal("popover must wait for native response before falling back")
+	}
+
+	ws.HandleNativeCompletion(paneID, terminal.NativeCompletionResponse{
+		RequestID:     999,
+		ReplaceStart:  4,
+		ReplaceLength: 2,
+		Candidates:    []terminal.NativeCompletionCandidate{{InsertText: "stale", Label: "stale"}},
+	})
+	tt.Frame()
+	if st.compOpen.Peek() {
+		t.Fatal("stale RequestID must be ignored")
+	}
+
+	ws.HandleNativeCompletion(paneID, terminal.NativeCompletionResponse{
+		RequestID:     1,
+		ReplaceStart:  4,
+		ReplaceLength: 2,
+		Candidates: []terminal.NativeCompletionCandidate{
+			{InsertText: "checkout", Label: "checkout", Detail: "checkout branch", Kind: "sh"},
+			{InsertText: "cherry-pick", Label: "cherry-pick", Detail: "apply commits", Kind: "sh"},
+		},
+	})
+	tt.Frame()
+	if !st.compOpen.Peek() {
+		t.Fatal("expected native completion popover open")
+	}
+	if got := st.compSourceSig.Peek(); got != "zsh" {
+		t.Fatalf("compSource = %q, want zsh", got)
+	}
+	if !tt.HasText("checkout") || !tt.HasText("cherry-pick") {
+		t.Fatalf("expected native zsh items in popover, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := st.ed.Buffer.String(); got != "git checkout " {
+		t.Fatalf("after accepting native zsh item = %q, want %q", got, "git checkout ")
+	}
+
+	conn.mu.Lock()
+	conn.written.Reset()
+	conn.mu.Unlock()
+
+	st.setEditorText("conda activate ")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	st.mu.Lock()
+	req2 := st.compPendingID
+	st.mu.Unlock()
+	if req2 == 0 {
+		t.Fatal("expected pending native completion request for conda activate")
+	}
+	ws.HandleNativeCompletion(paneID, terminal.NativeCompletionResponse{
+		RequestID:     req2,
+		ReplaceStart:  -1,
+		ReplaceLength: 0,
+		Candidates:    nil,
+	})
+	tt.Frame()
+	if !st.compOpen.Peek() {
+		t.Fatal("expected NeoWarp fallback popover open when native shell returned 0 matches")
+	}
+	if got := st.compSourceSig.Peek(); got != "neowarp" {
+		t.Fatalf("fallback compSource = %q, want neowarp", got)
+	}
+	if !tt.HasText("test") || !tt.HasText("ml") {
+		t.Fatalf("expected NeoWarp fallback conda envs, texts=%v", tt.Texts())
+	}
+}
