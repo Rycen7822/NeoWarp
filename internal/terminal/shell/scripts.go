@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/assets/bootstrap"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
@@ -28,6 +30,29 @@ var allScriptNames = []string{
 	ScriptNameZsh,
 	ScriptNameFish,
 	ScriptNameWSLZshInit,
+}
+
+var (
+	cachedScriptsOnce sync.Once
+	cachedScripts     map[string][]byte
+)
+
+func normalizedEmbeddedScripts() map[string][]byte {
+	cachedScriptsOnce.Do(func() {
+		m := make(map[string][]byte, len(allScriptNames))
+		for _, name := range allScriptNames {
+			data, err := fs.ReadFile(bootstrap.Scripts, name)
+			if err != nil {
+				continue
+			}
+			if bytes.IndexByte(data, '\r') >= 0 {
+				data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+			}
+			m[name] = data
+		}
+		cachedScripts = m
+	})
+	return cachedScripts
 }
 
 // StagedScripts holds on-disk paths for bootstrap scripts deployed beside a
@@ -63,11 +88,17 @@ func ScriptBytes(name string) ([]byte, error) {
 	if name == "" || strings.ContainsAny(name, `/\`) {
 		return nil, fmt.Errorf("shell: invalid script name %q", name)
 	}
+	if data, ok := normalizedEmbeddedScripts()[name]; ok {
+		return bytes.Clone(data), nil
+	}
 	data, err := fs.ReadFile(bootstrap.Scripts, name)
 	if err != nil {
 		return nil, fmt.Errorf("shell: read embedded script %q: %w", name, err)
 	}
-	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), nil
+	if bytes.IndexByte(data, '\r') >= 0 {
+		return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), nil
+	}
+	return data, nil
 }
 
 func ScriptNameForShell(kind terminal.ShellKind) (string, bool) {
@@ -128,6 +159,26 @@ func ResolveStagedScripts(dir string) StagedScripts {
 	}
 }
 
+func fileMatchesBytes(path string, want []byte, scratch *[]byte) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() != int64(len(want)) {
+		return false
+	}
+	if cap(*scratch) < len(want) {
+		*scratch = make([]byte, len(want))
+	}
+	buf := (*scratch)[:len(want)]
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return false
+	}
+	return bytes.Equal(buf, want)
+}
+
 // StageBootstrapScripts writes all embedded shell integration scripts with pure
 // LF line endings into dir so local and WSL shells can source them directly.
 func StageBootstrapScripts(dir string) (StagedScripts, error) {
@@ -137,13 +188,19 @@ func StageBootstrapScripts(dir string) (StagedScripts, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return StagedScripts{}, fmt.Errorf("shell: create staging dir %q: %w", dir, err)
 	}
+	cached := normalizedEmbeddedScripts()
+	var scratch []byte
 	for _, name := range allScriptNames {
-		data, err := ScriptBytes(name)
-		if err != nil {
-			return StagedScripts{}, err
+		data, ok := cached[name]
+		if !ok {
+			var err error
+			data, err = ScriptBytes(name)
+			if err != nil {
+				return StagedScripts{}, err
+			}
 		}
 		target := filepath.Join(dir, name)
-		if existing, readErr := os.ReadFile(target); readErr == nil && bytes.Equal(existing, data) {
+		if fileMatchesBytes(target, data, &scratch) {
 			continue
 		}
 		if err := pathguard.WriteFileAtomic(target, data, 0o644); err != nil {

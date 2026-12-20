@@ -240,9 +240,6 @@ func New(cfg Config) *Workspace {
 		bm = session.NewDefaultBudgetManager(
 			session.WithMaxPerTerminalScrollback(terminal.MaxPerTerminalScrollbackBytes),
 			session.WithOverflowPolicy(session.OverflowEvictLRU),
-			session.WithEvictionProtection(func(sessionID string) bool {
-				return w.mgr != nil && w.mgr.IsSessionVisible(sessionID)
-			}),
 			session.WithEvictionHandler(func(sessionID string, _ int) {
 				w.onScrollbackEvicted(sessionID)
 			}),

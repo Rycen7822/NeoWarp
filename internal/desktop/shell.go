@@ -1008,6 +1008,11 @@ func (sh *Shell) SetInspector(pane InspectorPane) {
 		sh.scheduleMemoryReclaim()
 	}
 	sh.inspector.Set(pane)
+	if pane == PaneReview && sh.mode.Peek() == ModeSplit && sh.wb != nil && sh.wb.reviewState != nil {
+		if root := sh.wb.reviewState.RepoRoot(); root != "" {
+			sh.runGitRefresh(root, "", true)
+		}
+	}
 }
 
 func (sh *Shell) OpenCommandPalette() {

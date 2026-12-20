@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 )
@@ -18,7 +20,81 @@ type nodeEnvCatalog struct {
 
 var condaBaseDirs = []string{"miniconda3", "anaconda3", "miniforge3", "mambaforge", ".conda"}
 
+const envDiscoveryCacheTTL = 12 * time.Second
+
+type condaCacheKey struct {
+	isWSL       bool
+	distro      string
+	home        string
+	condaPrefix string
+	condaActive string
+}
+
+type condaCacheEntry struct {
+	names     []string
+	installed bool
+	expiresAt time.Time
+}
+
+type nodeCacheKey struct {
+	isWSL     bool
+	distro    string
+	home      string
+	nvmDir    string
+	nvmBin    string
+	voltaHome string
+	fnmPath   string
+	activeVer string
+}
+
+type nodeCacheEntry struct {
+	cat       nodeEnvCatalog
+	expiresAt time.Time
+}
+
+var envDiscoveryCache struct {
+	mu    sync.RWMutex
+	conda map[condaCacheKey]condaCacheEntry
+	node  map[nodeCacheKey]nodeCacheEntry
+}
+
 func discoverCondaEnvs(
+	spec terminal.SessionLaunchSpec,
+	env PaneEnvInfo,
+	liveEnv map[string]string,
+) ([]string, bool) {
+	key := condaCacheKey{
+		isWSL:       spec.Host == terminal.HostWSL,
+		distro:      strings.ToLower(strings.TrimSpace(spec.WSLDistro)),
+		home:        strings.TrimSpace(env.Home),
+		condaPrefix: strings.TrimSpace(liveEnv["CONDA_PREFIX"]),
+		condaActive: strings.TrimSpace(liveEnv["CONDA_DEFAULT_ENV"]),
+	}
+	now := time.Now()
+	envDiscoveryCache.mu.RLock()
+	if ent, ok := envDiscoveryCache.conda[key]; ok && now.Before(ent.expiresAt) {
+		out := append([]string(nil), ent.names...)
+		inst := ent.installed
+		envDiscoveryCache.mu.RUnlock()
+		return out, inst
+	}
+	envDiscoveryCache.mu.RUnlock()
+
+	names, ok := discoverCondaEnvsUncached(spec, env, liveEnv)
+	envDiscoveryCache.mu.Lock()
+	if envDiscoveryCache.conda == nil {
+		envDiscoveryCache.conda = make(map[condaCacheKey]condaCacheEntry, 8)
+	}
+	envDiscoveryCache.conda[key] = condaCacheEntry{
+		names:     append([]string(nil), names...),
+		installed: ok,
+		expiresAt: time.Now().Add(envDiscoveryCacheTTL),
+	}
+	envDiscoveryCache.mu.Unlock()
+	return names, ok
+}
+
+func discoverCondaEnvsUncached(
 	spec terminal.SessionLaunchSpec,
 	env PaneEnvInfo,
 	liveEnv map[string]string,
@@ -27,10 +103,18 @@ func discoverCondaEnvs(
 	var envTxtPath string
 	isWSL := spec.Host == terminal.HostWSL
 
+	seenDirs := make(map[string]bool, 8)
 	addDir := func(p string) {
-		if clean := strings.TrimSpace(p); clean != "" {
-			envDirs = append(envDirs, clean)
+		clean := strings.TrimSpace(p)
+		if clean == "" {
+			return
 		}
+		k := strings.ToLower(filepath.Clean(clean))
+		if seenDirs[k] {
+			return
+		}
+		seenDirs[k] = true
+		envDirs = append(envDirs, clean)
 	}
 
 	if isWSL && spec.WSLDistro != "" {
@@ -79,9 +163,36 @@ func discoverCondaEnvs(
 		names = append(names, n)
 	}
 
-	for _, dir := range envDirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+	dirEntries := make([][]os.DirEntry, len(envDirs))
+	dirOK := make([]bool, len(envDirs))
+	var envTxtData []byte
+	var envTxtOK bool
+
+	var wg sync.WaitGroup
+	for i, dir := range envDirs {
+		wg.Add(1)
+		go func(idx int, d string) {
+			defer wg.Done()
+			if entries, err := os.ReadDir(d); err == nil {
+				dirEntries[idx] = entries
+				dirOK[idx] = true
+			}
+		}(i, dir)
+	}
+	if envTxtPath != "" {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			if data, err := os.ReadFile(p); err == nil {
+				envTxtData = data
+				envTxtOK = true
+			}
+		}(envTxtPath)
+	}
+	wg.Wait()
+
+	for i, entries := range dirEntries {
+		if !dirOK[i] {
 			continue
 		}
 		installed = true
@@ -91,13 +202,11 @@ func discoverCondaEnvs(
 			}
 		}
 	}
-	if envTxtPath != "" {
-		if data, err := os.ReadFile(envTxtPath); err == nil {
-			installed = true
-			for _, line := range strings.Split(string(data), "\n") {
-				if clean := strings.TrimSpace(line); clean != "" {
-					addName(cleanEnvBaseName(clean))
-				}
+	if envTxtOK {
+		installed = true
+		for _, line := range strings.Split(string(envTxtData), "\n") {
+			if clean := strings.TrimSpace(line); clean != "" {
+				addName(cleanEnvBaseName(clean))
 			}
 		}
 	}
@@ -122,6 +231,49 @@ func discoverCondaEnvs(
 }
 
 func discoverNodeVersions(
+	spec terminal.SessionLaunchSpec,
+	env PaneEnvInfo,
+	liveEnv map[string]string,
+) nodeEnvCatalog {
+	key := nodeCacheKey{
+		isWSL:     spec.Host == terminal.HostWSL,
+		distro:    strings.ToLower(strings.TrimSpace(spec.WSLDistro)),
+		home:      strings.TrimSpace(env.Home),
+		nvmDir:    strings.TrimSpace(liveEnv["NVM_DIR"]),
+		nvmBin:    strings.TrimSpace(liveEnv["NVM_BIN"]),
+		voltaHome: strings.TrimSpace(liveEnv["VOLTA_HOME"]),
+		fnmPath:   strings.TrimSpace(liveEnv["FNM_MULTISHELL_PATH"]),
+		activeVer: strings.TrimSpace(env.NodeVersion),
+	}
+	now := time.Now()
+	envDiscoveryCache.mu.RLock()
+	if ent, ok := envDiscoveryCache.node[key]; ok && now.Before(ent.expiresAt) {
+		out := nodeEnvCatalog{
+			Manager:  ent.cat.Manager,
+			Versions: append([]string(nil), ent.cat.Versions...),
+		}
+		envDiscoveryCache.mu.RUnlock()
+		return out
+	}
+	envDiscoveryCache.mu.RUnlock()
+
+	cat := discoverNodeVersionsUncached(spec, env, liveEnv)
+	envDiscoveryCache.mu.Lock()
+	if envDiscoveryCache.node == nil {
+		envDiscoveryCache.node = make(map[nodeCacheKey]nodeCacheEntry, 8)
+	}
+	envDiscoveryCache.node[key] = nodeCacheEntry{
+		cat: nodeEnvCatalog{
+			Manager:  cat.Manager,
+			Versions: append([]string(nil), cat.Versions...),
+		},
+		expiresAt: time.Now().Add(envDiscoveryCacheTTL),
+	}
+	envDiscoveryCache.mu.Unlock()
+	return cat
+}
+
+func discoverNodeVersionsUncached(
 	spec terminal.SessionLaunchSpec,
 	env PaneEnvInfo,
 	liveEnv map[string]string,

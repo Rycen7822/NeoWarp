@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 )
@@ -97,14 +98,21 @@ func (s *Service) DiffWorktree(ctx context.Context, root string) ([]workspace.Fi
 	if err := ValidateRoot(s.host, root); err != nil {
 		return nil, err
 	}
-	hasHead, err := s.hasHeadCommit(ctx, root)
-	if err != nil {
+	diffs, err := s.diffAgainst(ctx, root, "HEAD", false)
+	if err == nil {
+		return diffs, nil
+	}
+	if ctx.Err() != nil {
 		return nil, err
+	}
+	hasHead, headErr := s.hasHeadCommit(ctx, root)
+	if headErr != nil {
+		return nil, headErr
 	}
 	if !hasHead {
 		return s.diffAgainst(ctx, root, "", true)
 	}
-	return s.diffAgainst(ctx, root, "HEAD", false)
+	return nil, err
 }
 
 // MergeBase computes the merge-base commit SHA between HEAD and baseRef.
@@ -165,26 +173,41 @@ func (s *Service) diffAgainst(
 	root, baseRef string,
 	cachedOnly bool,
 ) ([]workspace.FileDiff, error) {
-	nsRes, err := s.runGit(ctx, root, s.limits.MaxDiffBytes,
-		"diff", "-M", "--numstat", "-z", diffRefArg(baseRef, cachedOnly),
+	var (
+		nsRes     ExecResult
+		nsErr     error
+		statusRes ExecResult
+		statusErr error
+		wg        sync.WaitGroup
 	)
-	if err != nil {
-		return nil, err
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		nsRes, nsErr = s.runGit(ctx, root, s.limits.MaxDiffBytes,
+			"diff", "-M", "--numstat", "-z", diffRefArg(baseRef, cachedOnly),
+		)
+	}()
+	go func() {
+		defer wg.Done()
+		statusRes, statusErr = s.runGit(ctx, root, s.limits.MaxDiffBytes,
+			"status", "--porcelain=v1", "-z", "--untracked-files=all",
+		)
+	}()
+	wg.Wait()
+
+	if nsErr != nil {
+		return nil, nsErr
 	}
 	if nsRes.ExitCode != 0 {
 		return nil, gitExitError("diff --numstat", nsRes)
 	}
-	stats := ParseNumStatZ(nsRes.Stdout)
-
-	statusRes, err := s.runGit(ctx, root, s.limits.MaxDiffBytes,
-		"status", "--porcelain=v1", "-z", "--untracked-files=all",
-	)
-	if err != nil {
-		return nil, err
+	if statusErr != nil {
+		return nil, statusErr
 	}
 	if statusRes.ExitCode != 0 {
 		return nil, gitExitError("status", statusRes)
 	}
+	stats := ParseNumStatZ(nsRes.Stdout)
 	status := ParseStatusPorcelainV1Z(statusRes.Stdout)
 
 	trackedDiffs, err := s.loadTrackedDiffs(ctx, root, baseRef, cachedOnly, stats)

@@ -38,14 +38,15 @@ type warpCompletionResult struct {
 }
 
 type warpCompletionContext struct {
-	Input   string
-	Caret   int
-	CWD     string
-	Spec    terminal.SessionLaunchSpec
-	Env     PaneEnvInfo
-	LiveEnv map[string]string
-	History []string
-	PathCmd []string
+	Input          string
+	Caret          int
+	CWD            string
+	Spec           terminal.SessionLaunchSpec
+	Env            PaneEnvInfo
+	LiveEnv        map[string]string
+	SessionHistory []string
+	History        []string
+	PathCmd        []string
 }
 
 type subcmdSpec struct {
@@ -53,22 +54,40 @@ type subcmdSpec struct {
 	detail string
 }
 
+type compCacheKey struct {
+	isWSL  bool
+	distro string
+	home   string
+}
+
 type asyncStringListCache struct {
 	mu      sync.RWMutex
-	loaded  map[string]bool
-	loading map[string]bool
-	entries map[string][]string
+	loaded  map[compCacheKey]bool
+	loading map[compCacheKey]bool
+	entries map[compCacheKey][]string
 }
 
 func newAsyncStringListCache() asyncStringListCache {
 	return asyncStringListCache{
-		loaded:  make(map[string]bool),
-		loading: make(map[string]bool),
-		entries: make(map[string][]string),
+		loaded:  make(map[compCacheKey]bool),
+		loading: make(map[compCacheKey]bool),
+		entries: make(map[compCacheKey][]string),
 	}
 }
 
-func (c *asyncStringListCache) get(key string, load func() []string, onLoaded func()) []string {
+func (c *asyncStringListCache) peek(key compCacheKey) ([]string, bool) {
+	c.mu.RLock()
+	if c.loaded[key] {
+		entries := c.entries[key]
+		c.mu.RUnlock()
+		return entries, true
+	}
+	loading := c.loading[key]
+	c.mu.RUnlock()
+	return nil, loading
+}
+
+func (c *asyncStringListCache) get(key compCacheKey, load func() []string, onLoaded func()) []string {
 	c.mu.RLock()
 	if c.loaded[key] {
 		entries := c.entries[key]
@@ -113,15 +132,26 @@ var globalCompCache = &hostCompletionCache{
 	pathCmds: newAsyncStringListCache(),
 }
 
-func completionCacheKey(spec terminal.SessionLaunchSpec, home string) string {
+func completionCacheKey(spec terminal.SessionLaunchSpec, home string) compCacheKey {
 	if spec.Host == terminal.HostWSL {
-		return "wsl:" + strings.ToLower(strings.TrimSpace(spec.WSLDistro)) + ":" + strings.TrimSpace(home)
+		return compCacheKey{
+			isWSL:  true,
+			distro: strings.ToLower(strings.TrimSpace(spec.WSLDistro)),
+			home:   strings.TrimSpace(home),
+		}
 	}
-	return "local:" + strings.TrimSpace(home)
+	return compCacheKey{home: strings.TrimSpace(home)}
+}
+
+func (c *hostCompletionCache) peekHistory(spec terminal.SessionLaunchSpec, home string) ([]string, bool) {
+	return c.history.peek(completionCacheKey(spec, home))
 }
 
 func (c *hostCompletionCache) getHistory(spec terminal.SessionLaunchSpec, home string, onLoaded func()) []string {
 	key := completionCacheKey(spec, home)
+	if entries, done := c.history.peek(key); done {
+		return entries
+	}
 	return c.history.get(key, func() []string {
 		return loadPersistentShellHistory(spec, home)
 	}, onLoaded)
@@ -134,6 +164,9 @@ func (c *hostCompletionCache) getPathCommands(
 	onLoaded func(),
 ) []string {
 	key := completionCacheKey(spec, home)
+	if entries, done := c.pathCmds.peek(key); done {
+		return entries
+	}
 	envCopy := maps.Clone(liveEnv)
 	return c.pathCmds.get(key, func() []string {
 		return scanPathCommands(spec, home, envCopy)
@@ -305,29 +338,122 @@ func scanPathCommands(spec terminal.SessionLaunchSpec, home string, liveEnv map[
 	return out
 }
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	if len(prefix) == 0 {
+		return true
+	}
+	if len(s) < len(prefix) {
+		return false
+	}
+	if isASCII(prefix) {
+		for i := 0; i < len(prefix); i++ {
+			b := s[i]
+			p := prefix[i]
+			if b != p && lowerASCIIByte(b) != lowerASCIIByte(p) {
+				if b >= 0x80 {
+					return strings.HasPrefix(strings.ToLower(s), strings.ToLower(prefix))
+				}
+				return false
+			}
+		}
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(s), strings.ToLower(prefix))
+}
+
+func containsFoldASCII(s, lowSub string) bool {
+	n := len(lowSub)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := lowSub[0]
+	firstUp := first
+	if first >= 'a' && first <= 'z' {
+		firstUp = first - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUp {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			if lowerASCIIByte(s[i+j]) != lowSub[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func firstWordToken(s string) string {
+	i := 0
+	n := len(s)
+	for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	if i >= n {
+		return ""
+	}
+	start := i
+	for i < n && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+		i++
+	}
+	return s[start:i]
+}
+
 func findHistoryGhostSuggestion(input string, sessionHist, persistHist []string) string {
 	if input == "" || strings.ContainsAny(input, "\r\n") {
 		return ""
 	}
-	findMatch := func(match func(string) bool) string {
-		for i := len(sessionHist) - 1; i >= 0; i-- {
-			cand := sessionHist[i]
-			if len(cand) > len(input) && match(cand) {
-				return cand
-			}
+	inLen := len(input)
+	for i := len(sessionHist) - 1; i >= 0; i-- {
+		cand := sessionHist[i]
+		if len(cand) > inLen && strings.HasPrefix(cand, input) {
+			return cand
 		}
-		for _, cand := range persistHist {
-			if len(cand) > len(input) && match(cand) {
-				return cand
-			}
+	}
+	for _, cand := range persistHist {
+		if len(cand) > inLen && strings.HasPrefix(cand, input) {
+			return cand
 		}
-		return ""
 	}
-	if hit := findMatch(func(c string) bool { return strings.HasPrefix(c, input) }); hit != "" {
-		return hit
+	for i := len(sessionHist) - 1; i >= 0; i-- {
+		cand := sessionHist[i]
+		if len(cand) > inLen && hasPrefixFold(cand, input) {
+			return cand
+		}
 	}
-	lowIn := strings.ToLower(input)
-	return findMatch(func(c string) bool { return strings.HasPrefix(strings.ToLower(c), lowIn) })
+	for _, cand := range persistHist {
+		if len(cand) > inLen && hasPrefixFold(cand, input) {
+			return cand
+		}
+	}
+	return ""
 }
 
 func parseCompletionSegment(input string, caret int) (tokens []string, tokStart int, tokQuote string, trailingSpace bool) {
@@ -475,32 +601,61 @@ func normalizeCommandName(raw string) string {
 }
 
 func completeCommandNames(prefix string, ctx warpCompletionContext) []WarpCompletionItem {
-	seen := make(map[string]bool, 128)
-	var prefixMatches []WarpCompletionItem
-	var subMatches []WarpCompletionItem
+	type keyedItem struct {
+		item WarpCompletionItem
+		low  string
+	}
+	seen := make(map[string]struct{}, 128)
+	prefixMatches := make([]keyedItem, 0, 32)
+	subMatches := make([]keyedItem, 0, 16)
 	lowPref := strings.ToLower(prefix)
+	asciiPref := isASCII(lowPref)
 
 	addCand := func(name, detail, kind string) {
-		key := strings.ToLower(name)
-		if name == "" || seen[key] {
+		if name == "" {
 			return
 		}
-		item := WarpCompletionItem{
-			Label: name, InsertText: name, Detail: detail, Kind: kind, AddSpace: true,
+		isPref := lowPref == "" || hasPrefixFold(name, lowPref)
+		isSub := false
+		if !isPref {
+			if len(lowPref) < 2 {
+				return
+			}
+			if asciiPref && isASCII(name) {
+				isSub = containsFoldASCII(name, lowPref)
+			} else {
+				isSub = strings.Contains(strings.ToLower(name), lowPref)
+			}
+			if !isSub {
+				return
+			}
 		}
-		if lowPref == "" || strings.HasPrefix(key, lowPref) {
-			seen[key] = true
-			prefixMatches = append(prefixMatches, item)
-		} else if len(lowPref) >= 2 && strings.Contains(key, lowPref) {
-			seen[key] = true
-			subMatches = append(subMatches, item)
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		ki := keyedItem{
+			item: WarpCompletionItem{
+				Label: name, InsertText: name, Detail: detail, Kind: kind, AddSpace: true,
+			},
+			low: key,
+		}
+		if isPref {
+			prefixMatches = append(prefixMatches, ki)
+		} else {
+			subMatches = append(subMatches, ki)
 		}
 	}
 
+	for i := len(ctx.SessionHistory) - 1; i >= 0; i-- {
+		if first := firstWordToken(ctx.SessionHistory[i]); first != "" && !looksLikePathToken(first) {
+			addCand(first, "recent", "cmd")
+		}
+	}
 	for _, cmd := range ctx.History {
-		fields := strings.Fields(cmd)
-		if len(fields) > 0 && !looksLikePathToken(fields[0]) {
-			addCand(fields[0], "recent", "cmd")
+		if first := firstWordToken(cmd); first != "" && !looksLikePathToken(first) {
+			addCand(first, "recent", "cmd")
 		}
 	}
 	for _, b := range builtinAndCommonCommands {
@@ -511,21 +666,30 @@ func completeCommandNames(prefix string, ctx warpCompletionContext) []WarpComple
 	}
 
 	sort.SliceStable(prefixMatches, func(i, j int) bool {
-		if prefixMatches[i].Detail == "recent" && prefixMatches[j].Detail != "recent" {
-			return true
+		iRec := prefixMatches[i].item.Detail == "recent"
+		jRec := prefixMatches[j].item.Detail == "recent"
+		if iRec != jRec {
+			return iRec
 		}
-		if prefixMatches[i].Detail != "recent" && prefixMatches[j].Detail == "recent" {
-			return false
-		}
-		return strings.ToLower(prefixMatches[i].Label) < strings.ToLower(prefixMatches[j].Label)
+		return prefixMatches[i].low < prefixMatches[j].low
 	})
 	sort.SliceStable(subMatches, func(i, j int) bool {
-		return strings.ToLower(subMatches[i].Label) < strings.ToLower(subMatches[j].Label)
+		return subMatches[i].low < subMatches[j].low
 	})
 
-	out := append(prefixMatches, subMatches...)
-	if len(out) > warpMaxCompletionItems {
-		out = out[:warpMaxCompletionItems]
+	total := min(len(prefixMatches)+len(subMatches), warpMaxCompletionItems)
+	out := make([]WarpCompletionItem, 0, total)
+	for _, ki := range prefixMatches {
+		if len(out) >= warpMaxCompletionItems {
+			break
+		}
+		out = append(out, ki.item)
+	}
+	for _, ki := range subMatches {
+		if len(out) >= warpMaxCompletionItems {
+			break
+		}
+		out = append(out, ki.item)
 	}
 	return out
 }
@@ -1097,14 +1261,23 @@ func filterCompletionItems(items []WarpCompletionItem, prefix string) []WarpComp
 		return items
 	}
 	low := strings.ToLower(clean)
-	var pref, sub []WarpCompletionItem
+	asciiLow := isASCII(low)
+	pref := make([]WarpCompletionItem, 0, min(len(items), 8))
+	var sub []WarpCompletionItem
 	for _, it := range items {
-		insLow := strings.ToLower(strings.TrimLeft(it.InsertText, `"'`))
-		lblLow := strings.ToLower(it.Label)
-		if strings.HasPrefix(insLow, low) || strings.HasPrefix(lblLow, low) {
+		ins := strings.TrimLeft(it.InsertText, `"'`)
+		if hasPrefixFold(ins, low) || hasPrefixFold(it.Label, low) {
 			pref = append(pref, it)
-		} else if len(low) >= 2 && (strings.Contains(insLow, low) || strings.Contains(lblLow, low)) {
-			sub = append(sub, it)
+			continue
+		}
+		if len(low) >= 2 {
+			if asciiLow && isASCII(ins) && isASCII(it.Label) {
+				if containsFoldASCII(ins, low) || containsFoldASCII(it.Label, low) {
+					sub = append(sub, it)
+				}
+			} else if strings.Contains(strings.ToLower(ins), low) || strings.Contains(strings.ToLower(it.Label), low) {
+				sub = append(sub, it)
+			}
 		}
 	}
 	return limitItems(append(pref, sub...))

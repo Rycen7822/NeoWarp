@@ -81,6 +81,15 @@ func tokenizeWarpCommandLine(line string, state uint64, dst []editor.Token) ([]e
 	if n == 0 {
 		return dst, state
 	}
+	if cap(dst) == 0 {
+		est := n / 6
+		if est < 8 {
+			est = 8
+		} else if est > 256 {
+			est = 256
+		}
+		dst = make([]editor.Token, 0, est)
+	}
 	i := 0
 	if state != warpLexGround {
 		var closed bool
@@ -221,7 +230,7 @@ func tokenizeWarpCommandLine(line string, state uint64, dst []editor.Token) ([]e
 
 		if isWarpPureNumber(word) {
 			dst = emitWarpToken(dst, i, editor.TokenNumber)
-		} else if looksLikePathToken(word) || strings.HasPrefix(word, "http://") || strings.HasPrefix(word, "https://") {
+		} else if isWarpPathOrURL(word) {
 			dst = emitWarpWordWithVars(line, start, i, editor.TokenLink, dst)
 		} else {
 			dst = emitWarpWordWithVars(line, start, i, editor.TokenText, dst)
@@ -305,10 +314,10 @@ func scanWarpVariable(line string, start int) int {
 	if line[i] == '(' {
 		return i + 1
 	}
-	if strings.ContainsRune("?#@*!$-0123456789", rune(line[i])) {
+	if warpSpecialVarTable[line[i]] {
 		return i + 1
 	}
-	for i < n && (isAlphaNum(line[i]) || line[i] == '_' || line[i] == ':') {
+	for i < n && (warpAlphaNumTable[line[i]] || line[i] == '_' || line[i] == ':') {
 		i++
 	}
 	return i
@@ -333,29 +342,93 @@ func emitWarpWordWithVars(line string, start, end int, baseKind editor.TokenKind
 }
 
 func matchWarpOperator(line string, i int) (end int, resetsCmd bool) {
-	rem := line[i:]
-	switch {
-	case strings.HasPrefix(rem, "&&"), strings.HasPrefix(rem, "||"):
-		return i + 2, true
-	case strings.HasPrefix(rem, "2>&1"), strings.HasPrefix(rem, "1>&2"):
-		return i + 4, false
-	case strings.HasPrefix(rem, ">>"), strings.HasPrefix(rem, "<<"),
-		strings.HasPrefix(rem, "2>"), strings.HasPrefix(rem, "&>"):
-		return i + 2, false
-	case rem[0] == '|' || rem[0] == ';' || rem[0] == '&':
+	n := len(line)
+	switch line[i] {
+	case '&':
+		if i+1 < n {
+			next := line[i+1]
+			if next == '&' {
+				return i + 2, true
+			}
+			if next == '>' {
+				return i + 2, false
+			}
+		}
 		return i + 1, true
-	case rem[0] == '>' || rem[0] == '<':
+	case '|':
+		if i+1 < n && line[i+1] == '|' {
+			return i + 2, true
+		}
+		return i + 1, true
+	case ';':
+		return i + 1, true
+	case '>':
+		if i+1 < n && line[i+1] == '>' {
+			return i + 2, false
+		}
 		return i + 1, false
-	case rem[0] == '(' || rem[0] == ')':
-		return i + 1, rem[0] == '('
+	case '<':
+		if i+1 < n && line[i+1] == '<' {
+			return i + 2, false
+		}
+		return i + 1, false
+	case '(':
+		return i + 1, true
+	case ')':
+		return i + 1, false
+	case '2':
+		if i+1 < n && line[i+1] == '>' {
+			if i+3 < n && line[i+2] == '&' && line[i+3] == '1' {
+				return i + 4, false
+			}
+			return i + 2, false
+		}
+	case '1':
+		if i+3 < n && line[i+1] == '>' && line[i+2] == '&' && line[i+3] == '2' {
+			return i + 4, false
+		}
 	}
 	return i, false
 }
 
+var warpWordBreakTable = [256]bool{
+	' ': true, '\t': true, '|': true, '&': true, ';': true,
+	'<': true, '>': true, '(': true, ')': true,
+	'"': true, '\'': true, '`': true,
+}
+
+var warpSpecialVarTable = [256]bool{
+	'?': true, '#': true, '@': true, '*': true, '!': true, '$': true, '-': true,
+	'0': true, '1': true, '2': true, '3': true, '4': true,
+	'5': true, '6': true, '7': true, '8': true, '9': true,
+}
+
+var warpAlphaNumTable = func() [256]bool {
+	var t [256]bool
+	for c := byte('a'); c <= 'z'; c++ {
+		t[c] = true
+	}
+	for c := byte('A'); c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		t[c] = true
+	}
+	return t
+}()
+
 func isWarpWordBreak(b byte) bool {
-	switch b {
-	case ' ', '\t', '|', '&', ';', '<', '>', '(', ')', '"', '\'', '`':
+	return warpWordBreakTable[b]
+}
+
+func isWarpPathOrURL(word string) bool {
+	if len(word) >= 2 && word[1] == ':' {
 		return true
+	}
+	for i := 0; i < len(word); i++ {
+		if word[i] == '/' || word[i] == '\\' {
+			return true
+		}
 	}
 	return false
 }
@@ -426,15 +499,63 @@ var warpGHSubcommands = map[string]bool{
 	"workflow": true, "release": true, "auth": true, "gist": true,
 }
 
-func isKnownWarpSubcommand(cmd, word string) bool {
-	low := strings.ToLower(word)
-	if specs, ok := commandSubcommandSpecs[cmd]; ok {
-		return hasSubcmdSpec(specs, low)
+var (
+	warpSubcmdIndex       map[string]map[string]struct{}
+	warpNestedSubcmdIndex map[string]map[string]map[string]struct{}
+)
+
+func init() {
+	warpSubcmdIndex = make(map[string]map[string]struct{}, len(commandSubcommandSpecs)+1)
+	for cmd, specs := range commandSubcommandSpecs {
+		set := make(map[string]struct{}, len(specs))
+		for _, sp := range specs {
+			set[sp.name] = struct{}{}
+		}
+		warpSubcmdIndex[cmd] = set
 	}
-	return cmd == "gh" && warpGHSubcommands[low]
+	ghSet := make(map[string]struct{}, len(warpGHSubcommands))
+	for sub := range warpGHSubcommands {
+		ghSet[sub] = struct{}{}
+	}
+	warpSubcmdIndex["gh"] = ghSet
+
+	warpNestedSubcmdIndex = make(map[string]map[string]map[string]struct{}, len(nestedSubcommandSpecs))
+	for key, specs := range nestedSubcommandSpecs {
+		cmd, sub, ok := strings.Cut(key, ":")
+		if !ok {
+			continue
+		}
+		bySub := warpNestedSubcmdIndex[cmd]
+		if bySub == nil {
+			bySub = make(map[string]map[string]struct{}, 2)
+			warpNestedSubcmdIndex[cmd] = bySub
+		}
+		set := make(map[string]struct{}, len(specs))
+		for _, sp := range specs {
+			set[sp.name] = struct{}{}
+		}
+		bySub[sub] = set
+	}
+}
+
+func isKnownWarpSubcommand(cmd, word string) bool {
+	set, ok := warpSubcmdIndex[cmd]
+	if !ok {
+		return false
+	}
+	_, found := set[strings.ToLower(word)]
+	return found
 }
 
 func isKnownNestedWarpSubcommand(cmd, sub, word string) bool {
-	specs, ok := nestedSubcommandSpecs[cmd+":"+sub]
-	return ok && hasSubcmdSpec(specs, strings.ToLower(word))
+	bySub, ok := warpNestedSubcmdIndex[cmd]
+	if !ok {
+		return false
+	}
+	set, ok := bySub[sub]
+	if !ok {
+		return false
+	}
+	_, found := set[strings.ToLower(word)]
+	return found
 }

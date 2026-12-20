@@ -13,7 +13,10 @@ $global:__NeoWarpEnvKeys = @(
     'PYENV_VERSION', 'GOROOT', 'GOPATH', 'RUSTUP_TOOLCHAIN'
 )
 
-$global:__NeoWarpHostName = [System.Net.Dns]::GetHostName()
+$global:__NeoWarpHostName = $env:COMPUTERNAME
+if ([string]::IsNullOrWhiteSpace($global:__NeoWarpHostName)) {
+    $global:__NeoWarpHostName = [System.Environment]::MachineName
+}
 if ([string]::IsNullOrWhiteSpace($global:__NeoWarpHostName)) {
     $global:__NeoWarpHostName = 'localhost'
 }
@@ -261,9 +264,8 @@ function global:__NeoWarpReadLineSilent {
     return $sb.ToString()
 }
 
-if (Test-Path Function:\prompt) {
-    $global:__NeoWarpOriginalPrompt = $function:prompt
-} else {
+$global:__NeoWarpOriginalPrompt = $function:prompt
+if ($null -eq $global:__NeoWarpOriginalPrompt) {
     $global:__NeoWarpOriginalPrompt = { "PS $($ExecutionContext.SessionState.Path.CurrentLocation)> " }
 }
 
@@ -307,11 +309,7 @@ function global:prompt {
     return "$prefix$esc]133;A$bel$inner$esc]133;B$bel"
 }
 
-if (Test-Path Function:\PSConsoleHostReadLine) {
-    $global:__NeoWarpOriginalReadLine = $function:PSConsoleHostReadLine
-} else {
-    $global:__NeoWarpOriginalReadLine = $null
-}
+$global:__NeoWarpOriginalReadLine = $function:PSConsoleHostReadLine
 
 function global:__NeoWarpCompKind {
     param([string]$ResultType)

@@ -5,8 +5,9 @@
 package session
 
 import (
+	"cmp"
 	"errors"
-	"sort"
+	"slices"
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
@@ -78,6 +79,13 @@ type evictedReservation struct {
 	bytes int
 }
 
+type evictionCandidate struct {
+	id        string
+	bytes     int
+	seq       uint64
+	protected bool
+}
+
 // BudgetManager implements terminal.BudgetTracker and enforces NeoWarp
 // terminal memory and queue limits (4 MiB default per-terminal scrollback,
 // 256 MiB global scrollback across foreground sessions and runner replicas,
@@ -94,6 +102,7 @@ type BudgetManager struct {
 	reservations map[string]reservation
 	used         int64
 	nextSeq      uint64
+	evictCands   []evictionCandidate
 }
 
 var _ terminal.BudgetTracker = (*BudgetManager)(nil)
@@ -153,8 +162,9 @@ func NewBudgetManager(cfg terminal.BudgetConfig, opts ...BudgetOption) *BudgetMa
 
 func (m *BudgetManager) Config() terminal.BudgetConfig {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.cfg
+	cfg := m.cfg
+	m.mu.Unlock()
+	return cfg
 }
 
 // EffectiveSpecBudget returns the effective BudgetConfig for a session launch
@@ -245,6 +255,8 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 		return 0, ErrEmptySessionID
 	}
 
+	var singleEvicted evictedReservation
+	hasSingleEvict := false
 	var evicted []evictedReservation
 
 	m.mu.Lock()
@@ -293,15 +305,33 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 					continue
 				}
 				needed := int64(want) - headroom
-				victims := m.selectEvictionVictimsLocked(sessionID, needed, protected)
-				if victims == nil {
+				single, singleOK, multi := m.selectEvictionVictimsLocked(sessionID, needed, protected)
+				if singleOK {
+					delete(m.reservations, single.id)
+					m.used -= int64(single.bytes)
+					if !hasSingleEvict && len(evicted) == 0 {
+						singleEvicted = single
+						hasSingleEvict = true
+					} else {
+						if hasSingleEvict {
+							evicted = append(evicted, singleEvicted)
+							hasSingleEvict = false
+						}
+						evicted = append(evicted, single)
+					}
+				} else if multi != nil {
+					if hasSingleEvict {
+						evicted = append(evicted, singleEvicted)
+						hasSingleEvict = false
+					}
+					for _, v := range multi {
+						delete(m.reservations, v.id)
+						m.used -= int64(v.bytes)
+						evicted = append(evicted, v)
+					}
+				} else {
 					m.mu.Unlock()
 					return 0, terminal.ErrBudgetExceeded
-				}
-				for _, v := range victims {
-					delete(m.reservations, v.id)
-					m.used -= int64(v.bytes)
-					evicted = append(evicted, v)
 				}
 				baseUsed = m.used
 				if exists {
@@ -320,55 +350,86 @@ func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, erro
 		m.mu.Unlock()
 
 		if onEvict != nil {
-			for _, v := range evicted {
-				onEvict(v.id, v.bytes)
+			if hasSingleEvict {
+				onEvict(singleEvicted.id, singleEvicted.bytes)
+			} else {
+				for _, v := range evicted {
+					onEvict(v.id, v.bytes)
+				}
 			}
 		}
 		return want, nil
 	}
 }
 
+func (m *BudgetManager) isCandidateProtectedLocked(id string, protected map[string]bool) bool {
+	if m.useExplicit {
+		return m.protected[id]
+	}
+	if protected != nil {
+		p, seen := protected[id]
+		return !seen || p
+	}
+	return false
+}
+
 func (m *BudgetManager) selectEvictionVictimsLocked(
 	excludeID string,
 	needed int64,
 	protected map[string]bool,
-) []evictedReservation {
-	type candidate struct {
-		id        string
-		bytes     int
-		seq       uint64
-		protected bool
-	}
-	cands := make([]candidate, 0, len(m.reservations))
+) (evictedReservation, bool, []evictedReservation) {
+	var best evictionCandidate
+	hasBest := false
 	for id, r := range m.reservations {
 		if id == excludeID || r.bytes <= 0 {
 			continue
 		}
-		prot := false
-		if m.useExplicit {
-			prot = m.protected[id]
-		} else if protected != nil {
-			p, seen := protected[id]
-			prot = !seen || p
+		prot := m.isCandidateProtectedLocked(id, protected)
+		if !hasBest ||
+			(!prot && best.protected) ||
+			(prot == best.protected && r.seq < best.seq) {
+			best = evictionCandidate{id: id, bytes: r.bytes, seq: r.seq, protected: prot}
+			hasBest = true
 		}
-		cands = append(cands, candidate{id: id, bytes: r.bytes, seq: r.seq, protected: prot})
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].protected != cands[j].protected {
-			return !cands[i].protected
+	if !hasBest {
+		return evictedReservation{}, false, nil
+	}
+	if int64(best.bytes) >= needed {
+		return evictedReservation{id: best.id, bytes: best.bytes}, true, nil
+	}
+
+	cands := m.evictCands[:0]
+	for id, r := range m.reservations {
+		if id == excludeID || r.bytes <= 0 {
+			continue
 		}
-		return cands[i].seq < cands[j].seq
+		prot := m.isCandidateProtectedLocked(id, protected)
+		cands = append(cands, evictionCandidate{id: id, bytes: r.bytes, seq: r.seq, protected: prot})
+	}
+	slices.SortFunc(cands, func(a, b evictionCandidate) int {
+		if a.protected != b.protected {
+			if !a.protected {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.seq, b.seq)
 	})
-	var picked []evictedReservation
+	m.evictCands = cands[:0]
+
+	picked := make([]evictedReservation, 0, 4)
 	var freed int64
 	for _, c := range cands {
 		picked = append(picked, evictedReservation{id: c.id, bytes: c.bytes})
 		freed += int64(c.bytes)
 		if freed >= needed {
-			return picked
+			clear(cands)
+			return evictedReservation{}, false, picked
 		}
 	}
-	return nil
+	clear(cands)
+	return evictedReservation{}, false, nil
 }
 
 func replicaKey(sessionID, replicaID string) string {
@@ -411,19 +472,20 @@ func (m *BudgetManager) Release(sessionID string) {
 
 func (m *BudgetManager) Snapshot() terminal.BudgetSnapshot {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return terminal.BudgetSnapshot{
+	snap := terminal.BudgetSnapshot{
 		ActiveSessions:        len(m.reservations),
 		ReservedScrollback:    m.used,
 		GlobalScrollbackLimit: m.cfg.GlobalScrollbackBytes,
 	}
+	m.mu.Unlock()
+	return snap
 }
 
 // Remaining returns unallocated global scrollback bytes.
 func (m *BudgetManager) Remaining() int64 {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	rem := m.cfg.GlobalScrollbackBytes - m.used
+	m.mu.Unlock()
 	if rem < 0 {
 		return 0
 	}
@@ -432,6 +494,7 @@ func (m *BudgetManager) Remaining() int64 {
 
 func (m *BudgetManager) ReservedFor(sessionID string) int {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.reservations[sessionID].bytes
+	b := m.reservations[sessionID].bytes
+	m.mu.Unlock()
+	return b
 }

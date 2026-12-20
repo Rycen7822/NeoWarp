@@ -424,6 +424,47 @@ func (st *paneInputState) historySnapshot() []string {
 	return out
 }
 
+// findHistoryGhost searches the pane's session history ring buffer directly
+// (most recent first) and persistent history without copying the ring slice.
+func (st *paneInputState) findHistoryGhost(input string, persistHist []string) string {
+	if input == "" || strings.ContainsAny(input, "\r\n") {
+		return ""
+	}
+	inLen := len(input)
+	st.mu.Lock()
+	for i := st.histCount - 1; i >= 0; i-- {
+		cand := st.historyAtLocked(i)
+		if len(cand) > inLen && strings.HasPrefix(cand, input) {
+			st.mu.Unlock()
+			return cand
+		}
+	}
+	st.mu.Unlock()
+
+	for _, cand := range persistHist {
+		if len(cand) > inLen && strings.HasPrefix(cand, input) {
+			return cand
+		}
+	}
+
+	st.mu.Lock()
+	for i := st.histCount - 1; i >= 0; i-- {
+		cand := st.historyAtLocked(i)
+		if len(cand) > inLen && hasPrefixFold(cand, input) {
+			st.mu.Unlock()
+			return cand
+		}
+	}
+	st.mu.Unlock()
+
+	for _, cand := range persistHist {
+		if len(cand) > inLen && hasPrefixFold(cand, input) {
+			return cand
+		}
+	}
+	return ""
+}
+
 func (st *paneInputState) navigateHistory(delta int) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -940,11 +981,18 @@ func (w *Workspace) updateGhostSuggestion(st *paneInputState) {
 		st.clearGhost()
 		return
 	}
-	spec, env, _ := w.paneSpecAndEnv(st.paneID)
-	persist := globalCompCache.getHistory(spec, env.Home, func() {
-		w.postUI(func() { w.updateGhostSuggestion(st) })
-	})
-	match := findHistoryGhostSuggestion(buf, st.historySnapshot(), persist)
+	var spec terminal.SessionLaunchSpec
+	if sess := w.SessionForPane(st.paneID); sess != nil {
+		spec = sess.Spec()
+	}
+	home := st.envInfo.Peek().Home
+	persist, ready := globalCompCache.peekHistory(spec, home)
+	if !ready {
+		persist = globalCompCache.getHistory(spec, home, func() {
+			w.postUI(func() { w.updateGhostSuggestion(st) })
+		})
+	}
+	match := st.findHistoryGhost(buf, persist)
 	if match == "" || len(match) <= len(buf) {
 		st.clearGhost()
 		return
@@ -957,21 +1005,16 @@ func (w *Workspace) buildCompletionContext(st *paneInputState) warpCompletionCon
 	spec, env, liveEnv := w.paneSpecAndEnv(st.paneID)
 	persist := globalCompCache.getHistory(spec, env.Home, nil)
 	pathCmds := globalCompCache.getPathCommands(spec, env.Home, liveEnv, nil)
-	sessHist := st.historySnapshot()
-	combinedHist := make([]string, 0, len(sessHist)+len(persist))
-	for i := len(sessHist) - 1; i >= 0; i-- {
-		combinedHist = append(combinedHist, sessHist[i])
-	}
-	combinedHist = append(combinedHist, persist...)
 	return warpCompletionContext{
-		Input:   st.ed.Buffer.String(),
-		Caret:   st.ed.Cursor(),
-		CWD:     w.livePaneCWD(st.paneID),
-		Spec:    spec,
-		Env:     env,
-		LiveEnv: liveEnv,
-		History: combinedHist,
-		PathCmd: pathCmds,
+		Input:          st.ed.Buffer.String(),
+		Caret:          st.ed.Cursor(),
+		CWD:            w.livePaneCWD(st.paneID),
+		Spec:           spec,
+		Env:            env,
+		LiveEnv:        liveEnv,
+		SessionHistory: st.historySnapshot(),
+		History:        persist,
+		PathCmd:        pathCmds,
 	}
 }
 

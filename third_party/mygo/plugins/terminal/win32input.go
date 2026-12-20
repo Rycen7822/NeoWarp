@@ -41,13 +41,35 @@ const (
 // track follows the mode through p, output of the program.
 func (m *win32InputMode) track(p []byte) {
 	for len(p) > 0 {
-		if m.state == inGround {
-			// Most output is text: skip to the next ESC.
+		switch m.state {
+		case inGround:
 			i := bytes.IndexByte(p, 0x1b)
 			if i < 0 {
 				return
 			}
 			p = p[i:]
+		case inCSI:
+			if !m.private && m.param == 0 && !m.saw9001 && p[0] != '?' {
+				i := 0
+				for i < len(p) {
+					b := p[i]
+					if b == 0x1b || b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) {
+						break
+					}
+					i++
+				}
+				if i == len(p) {
+					return
+				}
+				p = p[i:]
+				if p[0] == 0x1b {
+					m.state = inEscape
+				} else {
+					m.state = inGround
+				}
+				p = p[1:]
+				continue
+			}
 		}
 		m.step(p[0])
 		p = p[1:]

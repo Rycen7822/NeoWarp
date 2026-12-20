@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
@@ -42,7 +43,41 @@ var allowedInheritedLiveEnvKeys = map[string]struct{}{
 	"RUSTUP_TOOLCHAIN":       {},
 }
 
+var (
+	localShellProfilesMu   sync.RWMutex
+	localShellProfilesPATH string
+	localShellProfilesBase []LocalShellProfile
+)
+
 func DetectLocalShellProfiles(st config.Settings) []LocalShellProfile {
+	pathVal := os.Getenv("PATH")
+	localShellProfilesMu.RLock()
+	cached := localShellProfilesBase
+	hit := cached != nil && localShellProfilesPATH == pathVal
+	localShellProfilesMu.RUnlock()
+
+	if !hit {
+		cached = scanLocalShellProfiles()
+		localShellProfilesMu.Lock()
+		localShellProfilesPATH = pathVal
+		localShellProfilesBase = cached
+		localShellProfilesMu.Unlock()
+	}
+
+	profiles := make([]LocalShellProfile, len(cached), len(cached)+1)
+	copy(profiles, cached)
+	if custom := strings.TrimSpace(st.CustomShellPath); custom != "" {
+		profiles = append(profiles, LocalShellProfile{
+			ID:      "custom",
+			Label:   "Custom Shell",
+			Kind:    inferShellKindFromPath(custom),
+			Command: []string{custom},
+		})
+	}
+	return profiles
+}
+
+func scanLocalShellProfiles() []LocalShellProfile {
 	type shellCandidate struct {
 		id    string
 		label string
@@ -65,7 +100,7 @@ func DetectLocalShellProfiles(st config.Settings) []LocalShellProfile {
 		}
 	}
 
-	profiles := make([]LocalShellProfile, 0, len(candidates)+2)
+	profiles := make([]LocalShellProfile, 0, len(candidates)+1)
 	for _, c := range candidates {
 		if p, err := exec.LookPath(c.bin); err == nil {
 			profiles = append(profiles, LocalShellProfile{
@@ -85,14 +120,6 @@ func DetectLocalShellProfiles(st config.Settings) []LocalShellProfile {
 				Command: []string{gb, "--login", "-i"},
 			})
 		}
-	}
-	if custom := strings.TrimSpace(st.CustomShellPath); custom != "" {
-		profiles = append(profiles, LocalShellProfile{
-			ID:      "custom",
-			Label:   "Custom Shell",
-			Kind:    inferShellKindFromPath(custom),
-			Command: []string{custom},
-		})
 	}
 	return profiles
 }

@@ -160,10 +160,36 @@ func (st *PanelState) SetRepoRoot(root string) {
 // WorktreeSnapshot holds an immutable off-UI-thread Git fetch result ready to
 // be applied on the MyGo UI thread via ApplyWorktreeSnapshot.
 type WorktreeSnapshot struct {
-	RepoRoot string
-	Status   workspace.RepoStatus
-	Diffs    []workspace.FileDiff
-	Err      error
+	RepoRoot   string
+	Status     workspace.RepoStatus
+	Diffs      []workspace.FileDiff
+	StatusOnly bool
+	Err        error
+}
+
+// FetchWorktreeStatusOnly queries svc for status without computing full diffs,
+// avoiding extra git subprocesses while the Git Review drawer is closed.
+func FetchWorktreeStatusOnly(
+	ctx context.Context,
+	repoRoot string,
+	svc workspace.GitService,
+) WorktreeSnapshot {
+	snap := WorktreeSnapshot{RepoRoot: strings.TrimSpace(repoRoot), StatusOnly: true}
+	if svc == nil {
+		snap.Err = fmt.Errorf("review: nil GitService")
+		return snap
+	}
+	if err := ctx.Err(); err != nil {
+		snap.Err = err
+		return snap
+	}
+	status, err := svc.Status(ctx, snap.RepoRoot)
+	if err != nil {
+		snap.Err = err
+		return snap
+	}
+	snap.Status = status
+	return snap
 }
 
 // FetchWorktreeSnapshot queries svc for status and diffs for repoRoot without
@@ -194,6 +220,9 @@ func FetchWorktreeSnapshot(
 		return snap
 	}
 	snap.Status = status
+	if comp == CompareHead && len(status.Entries) == 0 {
+		return snap
+	}
 	diffs, err := fetchWorktreeDiffs(ctx, svc, snap.RepoRoot, comp, baseRef)
 	if err != nil {
 		snap.Err = err
@@ -229,6 +258,10 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		return true
 	}
 	st.worktree.status = snap.Status
+	if snap.StatusOnly {
+		st.worktree.errMsg = ""
+		return true
+	}
 	st.SetWorktreeDiffs(snap.Diffs)
 	return true
 }

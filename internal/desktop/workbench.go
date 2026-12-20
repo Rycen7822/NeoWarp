@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/files"
@@ -64,6 +66,8 @@ type workbench struct {
 	botsSplitPercent       *ui.Signal[float32]
 	projectsLoaded         atomic.Bool
 	projectsRefreshPending atomic.Bool
+	gitRefreshMu           sync.Mutex
+	gitRefreshTimer        *time.Timer
 
 	filesModel    *files.TreeModel
 	projectsState *projects.State
@@ -190,7 +194,24 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	return nil
 }
 
+const gitRefreshDebounce = 150 * time.Millisecond
+
 func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
+	if sh.closed.Load() || sh.wb == nil || strings.TrimSpace(targetDir) == "" {
+		return
+	}
+	wb := sh.wb
+	wb.gitRefreshMu.Lock()
+	if wb.gitRefreshTimer != nil {
+		wb.gitRefreshTimer.Stop()
+	}
+	wb.gitRefreshTimer = time.AfterFunc(gitRefreshDebounce, func() {
+		sh.runGitRefresh(targetDir, paneID, false)
+	})
+	wb.gitRefreshMu.Unlock()
+}
+
+func (sh *Shell) runGitRefresh(targetDir, paneID string, forceFull bool) {
 	if sh.closed.Load() || sh.wb == nil || strings.TrimSpace(targetDir) == "" {
 		return
 	}
@@ -198,6 +219,8 @@ func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
 	gitSvc := sh.wb.gitService
 	comp := revState.ComparisonMode()
 	baseRef := revState.BaseRef()
+	fullDiff := forceFull || (sh.mode != nil && sh.inspector != nil &&
+		sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview)
 	ctx := sh.lifeCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -206,7 +229,12 @@ func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
 		if ctx.Err() != nil || sh.closed.Load() {
 			return
 		}
-		snap := review.FetchWorktreeSnapshot(ctx, targetDir, comp, baseRef, gitSvc)
+		var snap review.WorktreeSnapshot
+		if fullDiff {
+			snap = review.FetchWorktreeSnapshot(ctx, targetDir, comp, baseRef, gitSvc)
+		} else {
+			snap = review.FetchWorktreeStatusOnly(ctx, targetDir, gitSvc)
+		}
 		if ctx.Err() != nil || sh.closed.Load() {
 			return
 		}
@@ -238,12 +266,23 @@ func (sh *Shell) openInspectorPane(pane InspectorPane) {
 	if sh.mode.Peek() != ModeSplit {
 		sh.mode.Set(ModeSplit)
 	}
+	if pane == PaneReview && sh.wb != nil && sh.wb.reviewState != nil {
+		if root := sh.wb.reviewState.RepoRoot(); root != "" {
+			sh.runGitRefresh(root, "", true)
+		}
+	}
 }
 
 func (sh *Shell) closeWorkbench() {
 	if sh.wb == nil {
 		return
 	}
+	sh.wb.gitRefreshMu.Lock()
+	if sh.wb.gitRefreshTimer != nil {
+		sh.wb.gitRefreshTimer.Stop()
+		sh.wb.gitRefreshTimer = nil
+	}
+	sh.wb.gitRefreshMu.Unlock()
 	if sh.wb.previewState != nil {
 		sh.wb.previewState.ClosePreview()
 	}
