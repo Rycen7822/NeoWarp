@@ -90,13 +90,22 @@ func RelativeLuminance(c RGBA) float32 {
 	return float32(0.2126)*r + float32(0.7152)*g + float32(0.0722)*b
 }
 
-func linearizeChannel(ch uint8) float32 {
-	s := float32(ch) / float32(255.0)
-	if s <= float32(0.03928) {
-		return s / float32(12.92)
+var srgbLinearLUT = func() [256]float32 {
+	var lut [256]float32
+	for i := 0; i < 256; i++ {
+		s := float32(i) / float32(255.0)
+		if s <= float32(0.03928) {
+			lut[i] = s / float32(12.92)
+		} else {
+			base := (s + float32(0.055)) / float32(1.055)
+			lut[i] = float32(math.Pow(float64(base), 2.4))
+		}
 	}
-	base := (s + float32(0.055)) / float32(1.055)
-	return float32(math.Pow(float64(base), 2.4))
+	return lut
+}()
+
+func linearizeChannel(ch uint8) float32 {
+	return srgbLinearLUT[ch]
 }
 
 // ContrastRatio returns the WCAG 2.0 contrast ratio between c1 and c2.

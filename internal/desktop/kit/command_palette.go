@@ -219,13 +219,18 @@ func fuzzyTermScore(target string, term []rune) (int, bool) {
 		return 0, false
 	}
 
+	if isAllASCIIString(target) && isAllASCIIRunes(term) {
+		return fuzzyTermScoreASCII(target, term)
+	}
+
+	n := utf8.RuneCountInString(target)
 	best := 0
 	found := false
 	var prev rune
 	pos := 0
-	for _, r := range target {
+	for byteOff, r := range target {
 		if foldRuneEqual(r, term[0]) && isWordStart(prev, r, pos) {
-			if sc, ok := fuzzyFromPos(target, term, pos); ok && (!found || sc > best) {
+			if sc, ok := fuzzyFromBytePos(target, n, term, byteOff, pos, prev); ok && (!found || sc > best) {
 				best = sc
 				found = true
 			}
@@ -236,24 +241,124 @@ func fuzzyTermScore(target string, term []rune) (int, bool) {
 	if found {
 		return best, true
 	}
-	return fuzzyFromPos(target, term, 0)
+	return fuzzyFromBytePos(target, n, term, 0, 0, 0)
 }
 
-func fuzzyFromPos(target string, term []rune, start int) (int, bool) {
-	n := utf8.RuneCountInString(target)
+func isAllASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func isAllASCIIRunes(rs []rune) bool {
+	for _, r := range rs {
+		if r >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func foldASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func isWordStartASCII(prev, cur byte, pos int) bool {
+	if pos == 0 {
+		return true
+	}
+	isPrevAlnum := (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9')
+	if !isPrevAlnum {
+		return true
+	}
+	return prev >= 'a' && prev <= 'z' && cur >= 'A' && cur <= 'Z'
+}
+
+func fuzzyTermScoreASCII(target string, term []rune) (int, bool) {
+	n := len(target)
+	tLen := len(term)
+	t0 := foldASCIIByte(byte(term[0]))
+	best := 0
+	found := false
+	var prev byte
+	for i := 0; i < n; i++ {
+		c := target[i]
+		if foldASCIIByte(c) == t0 && isWordStartASCII(prev, c, i) {
+			if sc, ok := fuzzyFromPosASCII(target, term, i, prev); ok && (!found || sc > best) {
+				best = sc
+				found = true
+			}
+		}
+		prev = c
+	}
+	if found {
+		return best, true
+	}
+	if tLen > n {
+		return 0, false
+	}
+	return fuzzyFromPosASCII(target, term, 0, 0)
+}
+
+func fuzzyFromPosASCII(target string, term []rune, start int, initPrev byte) (int, bool) {
+	n := len(target)
+	tLen := len(term)
+	if n-start < tLen {
+		return 0, false
+	}
 	score := -n / 4
 	at := 0
 	last := -2
 	first := -1
-	var prev rune
-	pos := 0
+	prev := initPrev
+	want := foldASCIIByte(byte(term[0]))
 
-	for _, r := range target {
-		if pos < start {
-			prev = r
-			pos++
-			continue
+	for pos := start; pos < n; pos++ {
+		c := target[pos]
+		if foldASCIIByte(c) == want {
+			if first < 0 {
+				first = pos
+			}
+			score += 10 - min(pos, 10)
+			if isWordStartASCII(prev, c, pos) {
+				score += 24
+			}
+			if pos == last+1 {
+				score += 14
+			}
+			last = pos
+			at++
+			if at == tLen {
+				if first == 0 && last == tLen-1 {
+					score += 2000
+					if n == tLen {
+						score += 2000
+					}
+				}
+				return score, true
+			}
+			want = foldASCIIByte(byte(term[at]))
 		}
+		prev = c
+	}
+	return 0, false
+}
+
+func fuzzyFromBytePos(target string, n int, term []rune, startByte, startPos int, initPrev rune) (int, bool) {
+	score := -n / 4
+	at := 0
+	last := -2
+	first := -1
+	prev := initPrev
+	pos := startPos
+
+	for _, r := range target[startByte:] {
 		if foldRuneEqual(r, term[at]) {
 			if first < 0 {
 				first = pos

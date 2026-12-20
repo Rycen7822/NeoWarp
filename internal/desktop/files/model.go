@@ -911,7 +911,11 @@ func (m *TreeModel) rebuildSnapshotLocked() treeSnapshot {
 }
 
 func (m *TreeModel) rebuildIndexAndFlatLocked() {
-	m.byPath = make(map[string]*treeNode)
+	if m.byPath == nil {
+		m.byPath = make(map[string]*treeNode, max(len(m.flat)+1, 16))
+	} else {
+		clear(m.byPath)
+	}
 	m.flat = m.flat[:0]
 	if m.root == nil {
 		return
@@ -987,12 +991,47 @@ func sortTreeNodes(nodes []*treeNode) {
 		if nodes[i].isDir != nodes[j].isDir {
 			return nodes[i].isDir
 		}
-		li, lj := strings.ToLower(nodes[i].name), strings.ToLower(nodes[j].name)
-		if li != lj {
-			return li < lj
+		if cmp := compareFoldName(nodes[i].name, nodes[j].name); cmp != 0 {
+			return cmp < 0
 		}
 		return nodes[i].name < nodes[j].name
 	})
+}
+
+func compareFoldName(a, b string) int {
+	n := min(len(a), len(b))
+	for i := 0; i < n; i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 0x80 || cb >= 0x80 {
+			la, lb := strings.ToLower(a), strings.ToLower(b)
+			if la < lb {
+				return -1
+			}
+			if la > lb {
+				return 1
+			}
+			return 0
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
 
 func cleanRel(rel string) string {

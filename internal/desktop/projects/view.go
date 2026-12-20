@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -285,7 +286,8 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 				}).
 				Children(func() {
 					renderSidebarIcon(iconBell, 15)
-					ui.Show(func() bool { return state.AttentionCount() > 0 }, func() {
+					attnCount := ui.NewMemo(state.AttentionCount)
+					ui.Show(func() bool { return attnCount.Get() > 0 }, func() {
 						ui.Row().Style(
 							s.Padding(0, 5),
 							s.MinHeight(18),
@@ -295,7 +297,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 							s.Background(kit.AccentFill(p)),
 							s.NoShrink(true),
 						).Children(func() {
-							ui.Text(func() string { return strconv.Itoa(state.AttentionCount()) }).Style(
+							ui.Text(func() string { return strconv.Itoa(attnCount.Get()) }).Style(
 								kit.MonoMicroAttrs(t, "0"),
 								s.FontSize(kit.MicroFontMinSize),
 								s.FontWeight(s.Semibold),
@@ -439,7 +441,8 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 				})
 		})
 
-		ui.Show(func() bool { return len(state.ActivityRows()) == 0 }, func() {
+		actRows := ui.NewMemoFunc(state.ActivityRows, slices.Equal)
+		ui.Show(func() bool { return len(actRows.Get()) == 0 }, func() {
 			kit.EmptyState(kit.EmptyStateProps{
 				Tokens:      t,
 				Icon:        icons.Inbox,
@@ -450,7 +453,7 @@ func renderActivityView(t kit.Tokens, state *State, props Props) {
 		})
 
 		keyOf := func(row Row) string { return row.Key }
-		ui.List(state.ActivityRows, keyOf, func(row Row, _ ui.ListRow) {
+		ui.List(actRows.Get, keyOf, func(row Row, _ ui.ListRow) {
 			renderActivityRow(t, state, row, props)
 		}).
 			RowLabel(func(row Row) string { return row.Title }).
@@ -522,7 +525,8 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 }
 
 func renderProjectsList(t kit.Tokens, state *State, props Props) {
-	ui.Show(func() bool { return len(state.VisibleRows()) == 0 }, func() {
+	visRows := ui.NewMemoFunc(state.VisibleRows, slices.Equal)
+	ui.Show(func() bool { return len(visRows.Get()) == 0 }, func() {
 		kit.EmptyState(kit.EmptyStateProps{
 			Tokens:      t,
 			Icon:        icons.Folder,
@@ -536,7 +540,7 @@ func renderProjectsList(t kit.Tokens, state *State, props Props) {
 	})
 
 	keyOf := func(row Row) string { return row.Key }
-	ui.List(state.VisibleRows, keyOf, func(row Row, _ ui.ListRow) {
+	ui.List(visRows.Get, keyOf, func(row Row, _ ui.ListRow) {
 		switch row.Kind {
 		case RowStatusHeader:
 			renderStatusHeaderRow(t, row)

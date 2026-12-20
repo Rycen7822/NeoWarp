@@ -163,6 +163,7 @@ type Shell struct {
 	inspector    *ui.Signal[InspectorPane]
 	splitPercent *ui.Signal[float32]
 	tabsRev      *ui.Signal[uint64]
+	activeTabRev *ui.Signal[uint64]
 	chromeRev    *ui.Signal[uint64]
 	uiZoomSig    *ui.Signal[float32]
 
@@ -331,6 +332,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		inspector:        ui.NewSignal(PaneEditor),
 		splitPercent:     ui.NewSignal(defaultSplitPercent),
 		tabsRev:          ui.NewSignal[uint64](0),
+		activeTabRev:     ui.NewSignal[uint64](0),
 		chromeRev:        ui.NewSignal[uint64](0),
 		uiZoomSig:        ui.NewSignal(settings.UIZoomFactor()),
 		findState:        kit.NewFindBarState(),
@@ -605,6 +607,10 @@ func (sh *Shell) focusActiveTerminal() {
 }
 
 func (sh *Shell) syncActiveTabMetadata() {
+	sh.syncActiveTabMetadataMode(true)
+}
+
+func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 	if sh.workspace == nil {
 		return
 	}
@@ -616,7 +622,9 @@ func (sh *Shell) syncActiveTabMetadata() {
 	if cwd == "" {
 		cwd = strings.TrimSpace(tab.CWD)
 	}
+	cwdChanged := false
 	if cwd != "" && cwd != sh.activeCWD.Peek() {
+		cwdChanged = true
 		sh.activeCWD.Set(cwd)
 		if sh.wb != nil && sh.usesLiveLocalWorkspace() {
 			spec, _ := sh.workspace.ActivePaneLaunchSpec()
@@ -635,7 +643,11 @@ func (sh *Shell) syncActiveTabMetadata() {
 			sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
 		}
 	}
-	sh.bumpTabs()
+	if bumpTabList || cwdChanged {
+		sh.bumpTabs()
+	} else {
+		sh.bumpActiveTab()
+	}
 }
 
 func resolvePaneGitDir(spec termcontract.SessionLaunchSpec, cwd string) (string, bool) {
@@ -1154,7 +1166,7 @@ func (sh *Shell) SelectTab(tabID string) error {
 	if b, ok := sh.terminalTabBinding(tabID); ok {
 		sh.syncActiveWorkspaceFromBinding(b, "")
 	}
-	sh.syncActiveTabMetadata()
+	sh.syncActiveTabMetadataMode(false)
 	sh.postUI(sh.focusActiveTerminal)
 	return nil
 }
@@ -1297,6 +1309,13 @@ func (sh *Shell) CycleTab(delta int) {
 
 func (sh *Shell) bumpTabs() {
 	sh.tabsRev.Set(sh.tabsRev.Peek() + 1)
+	sh.bumpActiveTab()
+}
+
+func (sh *Shell) bumpActiveTab() {
+	if sh.activeTabRev != nil {
+		sh.activeTabRev.Set(sh.activeTabRev.Peek() + 1)
+	}
 }
 
 func (sh *Shell) bumpChrome() {
@@ -1857,7 +1876,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		HideTabIndicators: hideIndicators,
 		Tabs:              sh.titleBarTabs,
 		ActiveID: func() string {
-			_ = sh.tabsRev.Get()
+			_ = sh.activeTabRev.Get()
 			if sh.settingsState.IsVisible() {
 				return settingsui.TabID
 			}

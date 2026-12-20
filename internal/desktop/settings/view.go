@@ -1450,8 +1450,8 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 			{value: string(config.GraphicsBackendCPU), label: v.st("CPU Software (0 GPU VRAM)", "纯 CPU 软渲染（0 显存）")},
 		}
 		backendDesc = v.st(
-			"Windows uses native Direct3D 11 by default; choose WARP or CPU software to avoid GPU driver memory.",
-			"Windows 默认采用原生 Direct3D 11；选择 WARP 或纯 CPU 可免加载显卡驱动以降低内存与显存占用。",
+			"Windows uses native Direct3D 11 by default; CPU software saves ~65 MiB RAM and avoids idle GPU wakeups.",
+			"Windows 默认采用原生 Direct3D 11；纯 CPU 软渲染可省约 65 MiB 内存并实现零空闲显卡唤醒。",
 		)
 	} else if currentBackend != config.GraphicsBackendCPU {
 		currentBackend = config.GraphicsBackendAuto

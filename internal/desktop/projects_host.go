@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
@@ -61,12 +62,16 @@ func (sh *Shell) OpenAddProjectDialog(envID, mode, bindProjectID string) {
 	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
 }
 
-// RefreshProjectsCatalog fetches project.catalog and env.list asynchronously
-// from neowarpd and updates ProjectsState and tab color groups.
+// RefreshProjectsCatalog fetches project.catalog (and env.list when initial or
+// dialog-triggered) asynchronously from neowarpd and updates ProjectsState.
 func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || sh.wb.projectsState == nil {
 		return
 	}
+	needEnvList := !sh.wb.projectsLoaded.Load() ||
+		sh.wb.projectsState.AddProjectOpen.Peek() ||
+		sh.wb.projectsState.SSHHostDialogOpen.Peek() ||
+		sh.wb.projectsState.NewWorkspaceOpen.Peek()
 	go func() {
 		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 15*time.Second)
 		defer cancel()
@@ -79,19 +84,35 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 			})
 			return
 		}
-		var snap rpcv1.CatalogSnapshot
-		if err := client.Call(ctx, rpcv1.MethodProjectCatalog, rpcv1.ProjectCatalogParams{
-			IncludeHidden: includeHidden,
-		}, &snap); err != nil {
+		var (
+			snap   rpcv1.CatalogSnapshot
+			catErr error
+			envRes rpcv1.EnvListResult
+			wg     sync.WaitGroup
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			catErr = client.Call(ctx, rpcv1.MethodProjectCatalog, rpcv1.ProjectCatalogParams{
+				IncludeHidden: includeHidden,
+			}, &snap)
+		}()
+		if needEnvList {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = client.Call(ctx, rpcv1.MethodEnvList, nil, &envRes)
+			}()
+		}
+		wg.Wait()
+		if catErr != nil {
 			sh.postUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil {
-					sh.wb.projectsState.Error.Set(err.Error())
+					sh.wb.projectsState.Error.Set(catErr.Error())
 				}
 			})
 			return
 		}
-		var envRes rpcv1.EnvListResult
-		_ = client.Call(ctx, rpcv1.MethodEnvList, nil, &envRes)
 		sh.postUI(func() {
 			if sh.wb == nil || sh.wb.projectsState == nil {
 				return
@@ -99,7 +120,7 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 			sh.wb.projectsLoaded.Store(true)
 			sh.wb.projectsState.Error.Set("")
 			sh.wb.projectsState.SetCatalog(snap)
-			if len(envRes.SSHConfigCandidates) > 0 || envRes.Environments != nil {
+			if needEnvList && (len(envRes.SSHConfigCandidates) > 0 || envRes.Environments != nil) {
 				sh.wb.projectsState.SetSSHCandidates(envRes.SSHConfigCandidates)
 			}
 			sh.bumpTabs()

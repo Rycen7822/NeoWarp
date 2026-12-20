@@ -553,7 +553,36 @@ func (st *State) ActivityRows() []Row {
 
 // AttentionCount returns the reactive count of Activity items requiring attention.
 func (st *State) AttentionCount() int {
-	return len(st.ActivityRows())
+	if st == nil || st.Catalog == nil {
+		return 0
+	}
+	snap := st.Catalog.Get()
+	showHidden := st.ShowHidden != nil && st.ShowHidden.Get()
+	visibleProj := make(map[string]struct{}, len(snap.Projects))
+	for _, p := range snap.Projects {
+		if !showHidden && isProjectHidden(p) {
+			continue
+		}
+		visibleProj[p.ID] = struct{}{}
+	}
+	count := 0
+	for _, ws := range snap.Workspaces {
+		if ws.ArchivedAt != nil && strings.TrimSpace(*ws.ArchivedAt) != "" {
+			continue
+		}
+		if _, ok := visibleProj[ws.ProjectID]; !ok {
+			continue
+		}
+		for _, sess := range ws.ChatSessions {
+			if strings.TrimSpace(sess.SessionID) == "" {
+				continue
+			}
+			if activityPriority(sess.Status, sess.Unread) > 0 {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func EnvBadgeLabel(env rpcv1.Environment) string {
