@@ -178,7 +178,7 @@ func (s *Service) Close() {
 		return
 	}
 	s.stopDispatcher(context.Background())
-	s.revokeAndCloseRelay(context.Background())
+	s.revokeRelay(context.Background(), true)
 }
 
 // SuspendRuntime halts scheduled dispatchers and revokes/closes all relay tokens,
@@ -188,7 +188,17 @@ func (s *Service) SuspendRuntime(ctx context.Context) (int, bool) {
 		return 0, false
 	}
 	s.stopDispatcher(ctx)
-	return s.revokeAndCloseRelay(ctx)
+	return s.revokeRelay(ctx, true)
+}
+
+// SuspendRuntimeKeepListener halts scheduled dispatchers and revokes all bot/host
+// relay tokens without closing the shared loopback HTTP listener serving /ade/mcp.
+func (s *Service) SuspendRuntimeKeepListener(ctx context.Context) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	s.stopDispatcher(ctx)
+	return s.revokeRelay(ctx, false)
 }
 
 // GrantRelay lazily grants a loopback BotToolRelay bearer token for owner.
@@ -251,7 +261,7 @@ func (s *Service) ReleaseWaitSlot() {
 	}
 }
 
-func (s *Service) revokeAndCloseRelay(ctx context.Context) (int, bool) {
+func (s *Service) revokeRelay(ctx context.Context, closeListener bool) (int, bool) {
 	s.relayMu.Lock()
 	owners := make([]string, 0, len(s.relayOwners)+1)
 	for owner := range s.relayOwners {
@@ -280,7 +290,9 @@ func (s *Service) revokeAndCloseRelay(ctx context.Context) (int, bool) {
 	}
 	s.relay.Revoke(relay.MCPHostListOwner)
 	s.relay.RevokeHostMCP(relay.MCPHostListOwner)
-	_ = s.relay.Close()
+	if closeListener {
+		_ = s.relay.Close()
+	}
 	return len(owners), wasListening
 }
 

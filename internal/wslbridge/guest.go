@@ -18,9 +18,8 @@ import (
 )
 
 const (
-	maxUnixSocketPathLen    = 90
-	defaultMCPListenAddr    = "127.0.0.1:0"
-	defaultHTTPShutdownWait = 2 * time.Second
+	maxUnixSocketPathLen = 90
+	defaultMCPListenAddr = "127.0.0.1:0"
 )
 
 // GuestConfig configures the Linux guest side of the WSL2 bridge.
@@ -117,6 +116,9 @@ func (g *GuestBridge) Serve(ctx context.Context) error {
 	httpSrv := &http.Server{
 		Handler:           http.HandlerFunc(g.handleMCPHTTP),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return runCtx
+		},
 	}
 
 	var wg sync.WaitGroup
@@ -154,10 +156,8 @@ func (g *GuestBridge) Serve(ctx context.Context) error {
 	<-runCtx.Done()
 
 	_ = rpcLn.Close()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), defaultHTTPShutdownWait)
-	_ = httpSrv.Shutdown(shutdownCtx)
-	shutdownCancel()
 	_ = g.mux.Close()
+	_ = httpSrv.Close()
 
 	wg.Wait()
 
@@ -246,20 +246,34 @@ func (g *GuestBridge) handleRPCConn(ctx context.Context, conn net.Conn) {
 	})
 	defer stopClose()
 
-	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4096), g.mux.maxFrameSize)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+	br := bufio.NewReaderSize(conn, 4096)
+	for {
+		rawLine, tooLong, err := readBoundedNDJSONLine(br, g.mux.maxFrameSize)
+		if tooLong {
+			errLine := buildJSONRPCErrorLine(nil, ErrFrameTooLarge.Error())
+			_ = writeFull(conn, append(errLine, '\n'))
+			if err != nil {
+				return
+			}
+			continue
+		}
+		if err != nil {
+			return
+		}
+		line := bytes.TrimSpace(rawLine)
 		if len(line) == 0 {
 			continue
 		}
 		reqCopy := make([]byte, len(line))
 		copy(reqCopy, line)
 
-		respFrame, err := g.mux.Call(ctx, FrameRPCReq, reqCopy)
+		respFrame, callErr := g.mux.Call(ctx, FrameRPCReq, reqCopy)
 		var out []byte
-		if err != nil {
-			out = buildJSONRPCErrorLine(reqCopy, err.Error())
+		if callErr != nil {
+			if ctx.Err() != nil || errors.Is(callErr, ErrMuxClosed) {
+				return
+			}
+			out = buildJSONRPCErrorLine(reqCopy, callErr.Error())
 		} else {
 			out = bytes.TrimRight(respFrame.Payload, "\r\n")
 		}
@@ -267,9 +281,42 @@ func (g *GuestBridge) handleRPCConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 	}
-	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
-		errLine := buildJSONRPCErrorLine(nil, ErrFrameTooLarge.Error())
-		_ = writeFull(conn, append(errLine, '\n'))
+}
+
+func readBoundedNDJSONLine(br *bufio.Reader, maxLen int) ([]byte, bool, error) {
+	var buf []byte
+	tooLong := false
+	drained := 0
+	maxDrain := max(maxLen+65536, MaxFrameSize+2)
+	for {
+		frag, err := br.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(frag) <= maxLen+2 {
+				buf = append(buf, frag...)
+			} else {
+				tooLong = true
+				buf = nil
+				drained += len(frag)
+			}
+		} else {
+			drained += len(frag)
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			if err != nil && (!errors.Is(err, io.EOF) || (len(buf) == 0 && !tooLong)) {
+				return nil, tooLong, err
+			}
+			if !tooLong {
+				trimmed := bytes.TrimRight(buf, "\r\n")
+				if len(trimmed) > maxLen {
+					return nil, true, nil
+				}
+				return trimmed, false, nil
+			}
+			return nil, true, nil
+		}
+		if tooLong && drained >= maxDrain {
+			return nil, true, bufio.ErrTooLong
+		}
 	}
 }
 
@@ -421,7 +468,7 @@ func CallRPCConn(ctx context.Context, conn net.Conn, reqPayload []byte) ([]byte,
 	}
 
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4096), MaxFrameSize)
+	scanner.Buffer(make([]byte, 4096), MaxFrameSize+2)
 	if !scanner.Scan() {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

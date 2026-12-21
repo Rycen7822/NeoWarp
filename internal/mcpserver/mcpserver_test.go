@@ -75,6 +75,15 @@ func TestTransportSecurityAndAuth(t *testing.T) {
 	if rec := postMCP(t, srv, "127.0.0.1:43123", "https://evil.example", tok, pingReq); rec.Code != http.StatusForbidden {
 		t.Fatalf("Origin header status = %d, want 403", rec.Code)
 	}
+	emptyOrigReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:43123/ade/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	emptyOrigReq.Host = "127.0.0.1:43123"
+	emptyOrigReq.Header["Origin"] = []string{""}
+	emptyOrigReq.Header.Set("Authorization", "Bearer "+tok)
+	emptyOrigRec := httptest.NewRecorder()
+	srv.ServeHTTP(emptyOrigRec, emptyOrigReq)
+	if emptyOrigRec.Code != http.StatusForbidden {
+		t.Fatalf("explicit empty Origin header status = %d, want 403", emptyOrigRec.Code)
+	}
 
 	for _, badHost := range []string{"example.com:8080", "localhost.evil.com", "127.0.0.1.evil.com", "0.0.0.0:1234", ""} {
 		if rec := postMCP(t, srv, badHost, "", tok, pingReq); rec.Code != http.StatusForbidden {
@@ -486,6 +495,49 @@ func TestD4AntiRecursionAndCrossProjectGuard(t *testing.T) {
 		t.Fatalf("anti-recursion must remain blocked even with CrossProjectApproved=true, res=%+v calls=%d",
 			trustedSelfRes, calls.Load())
 	}
+
+	workerTok, _, err := srv.MintToken(CallerIdentity{
+		Preset:      controlspec.PresetBot,
+		SessionID:   "sess-w1",
+		WorkerID:    "worker-1",
+		ProjectID:   "proj-a",
+		WorkspaceID: "ws-a",
+	})
+	if err != nil {
+		t.Fatalf("mint worker bot: %v", err)
+	}
+	for _, args := range []map[string]any{
+		{"to_handle": "worker-1", "message": "loop"},
+		{"worker_id": "sess-w1", "message": "loop"},
+		{"to_handle": "sess-w1", "message": "loop"},
+	} {
+		rec := postMCP(t, srv, "127.0.0.1:43123", "", workerTok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      17,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": "neowarp_bot_orchestration_send", "arguments": args},
+		})
+		res := decodeToolCallResult(t, rec)
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "recursive_self_prompt_denied") {
+			t.Fatalf("expected recursive_self_prompt_denied for args=%+v, got %+v", args, res)
+		}
+	}
+
+	authBefore := authCalls.Load()
+	apprDenyRec := postMCP(t, srv, "127.0.0.1:43123", "", extTok, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      18,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "neowarp_approval_resolve",
+			"arguments": map[string]any{"approval_id": "a1", "decision": "allow_once"},
+		},
+	})
+	apprDenyEnv := decodeRPC(t, apprDenyRec)
+	if apprDenyEnv.Error == nil || apprDenyEnv.Error.Code != rpcCodeCapabilityDenied || authCalls.Load() != authBefore {
+		t.Fatalf("MCP approval.resolve must fail -32002 before CrossProjectAuthorizer, err=%+v authDelta=%d",
+			apprDenyEnv.Error, authCalls.Load()-authBefore)
+	}
 }
 
 func TestIdempotencyReplayAndFingerprintConflict(t *testing.T) {
@@ -571,6 +623,48 @@ func TestIdempotencyReplayAndFingerprintConflict(t *testing.T) {
 	resConflict := decodeToolCallResult(t, postMCP(t, srv, "127.0.0.1:43123", "", tok, conflictCall))
 	if !resConflict.IsError || !strings.Contains(resConflict.Content[0].Text, "receipt_conflict") || calls.Load() != 1 {
 		t.Fatalf("expected receipt_conflict without re-dispatch, got res=%+v calls=%d", resConflict, calls.Load())
+	}
+
+	var approved atomic.Bool
+	var sendExecs atomic.Int32
+	confirmSrv := New(Config{
+		PluginEnabled: true,
+		Dispatcher: DispatchFunc(func(
+			_ context.Context, _ CallerIdentity, op controlspec.Operation, _ map[string]any,
+		) (any, error) {
+			if !approved.Load() {
+				return map[string]any{"status": "confirmation_required", "confirmation_required": true, "approval_id": "ap-1"}, nil
+			}
+			sendExecs.Add(1)
+			return map[string]any{"status": "executed", "op": op.Name}, nil
+		}),
+	})
+	cTok, _, err := confirmSrv.MintToken(CallerIdentity{Preset: controlspec.PresetBot, SessionID: "s-conf"})
+	if err != nil {
+		t.Fatalf("mint confirm bot: %v", err)
+	}
+	sendCall := map[string]any{
+		"jsonrpc": "2.0", "id": 23, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "neowarp_terminal_send",
+			"arguments": map[string]any{"pane_id": "p-1", "input": "echo ok", "client_mutation_id": "cm-1"},
+		},
+	}
+	cardRes := decodeToolCallResult(t, postMCP(t, confirmSrv, "127.0.0.1:43123", "", cTok, sendCall))
+	if cardRes.IsError || !strings.Contains(cardRes.Content[0].Text, "confirmation_required") {
+		t.Fatalf("expected confirmation_required card, got %+v", cardRes)
+	}
+	approved.Store(true)
+	retryApproved := map[string]any{
+		"jsonrpc": "2.0", "id": 24, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "neowarp_terminal_send",
+			"arguments": map[string]any{"pane_id": "p-1", "input": "echo ok", "client_mutation_id": "cm-1", "approval_id": "ap-1"},
+		},
+	}
+	execRes := decodeToolCallResult(t, postMCP(t, confirmSrv, "127.0.0.1:43123", "", cTok, retryApproved))
+	if execRes.IsError || !strings.Contains(execRes.Content[0].Text, "executed") || sendExecs.Load() != 1 {
+		t.Fatalf("approved retry must execute once after confirmation card abort, res=%+v execs=%d", execRes, sendExecs.Load())
 	}
 }
 

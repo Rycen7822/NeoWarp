@@ -170,6 +170,8 @@ func (d *Daemon) handleDaemonSelfControlSet(ctx context.Context, raw json.RawMes
 	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
+	d.controlMu.Lock()
+	defer d.controlMu.Unlock()
 	nextPlugin, nextExt := d.mcpSrv.Policy()
 	if params.PluginEnabled != nil {
 		nextPlugin = *params.PluginEnabled
@@ -182,18 +184,18 @@ func (d *Daemon) handleDaemonSelfControlSet(ctx context.Context, raw json.RawMes
 	}
 	d.mcpSrv.SetPolicy(nextPlugin, nextExt)
 	if !nextPlugin || !nextExt {
-		d.controlMu.Lock()
 		d.externalToken = ""
-		d.controlMu.Unlock()
 	}
-	return d.selfControlStatusResponse(ctx, nextPlugin && nextExt && params.ResetExternalToken)
+	return d.selfControlStatusResponseLocked(ctx, nextPlugin && nextExt && params.ResetExternalToken)
 }
 
 func (d *Daemon) handleDaemonSelfControlStatus(ctx context.Context, _ json.RawMessage) (any, error) {
-	return d.selfControlStatusResponse(ctx, false)
+	d.controlMu.Lock()
+	defer d.controlMu.Unlock()
+	return d.selfControlStatusResponseLocked(ctx, false)
 }
 
-func (d *Daemon) selfControlStatusResponse(ctx context.Context, resetToken bool) (map[string]any, error) {
+func (d *Daemon) selfControlStatusResponseLocked(ctx context.Context, resetToken bool) (map[string]any, error) {
 	pluginEnabled, externalEnabled := d.mcpSrv.Policy()
 	resp := map[string]any{
 		"plugin_enabled":           pluginEnabled,
@@ -207,17 +209,13 @@ func (d *Daemon) selfControlStatusResponse(ctx context.Context, resetToken bool)
 	if err != nil {
 		return nil, err
 	}
-	d.controlMu.Lock()
 	tok := d.externalToken
-	d.controlMu.Unlock()
 	if resetToken || tok == "" {
 		fresh, rerr := d.mcpSrv.ResetExternalToken()
 		if rerr != nil {
 			return nil, rerr
 		}
-		d.controlMu.Lock()
 		d.externalToken = fresh
-		d.controlMu.Unlock()
 		tok = fresh
 	}
 	resp["mcp_url"] = strings.TrimRight(origin, "/") + "/ade/mcp"
@@ -328,11 +326,23 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 	if !preset.Valid() {
 		return nil, invalidParamsErr(fmt.Errorf("invalid preset %q", preset))
 	}
-	if preset.IsBotOrPlugin() && sessID != "" && !strings.HasPrefix(sessID, "bot-") && botID == "" {
-		return nil, capDeniedErr(fmt.Sprintf("non-bot session %q cannot escalate to preset %q", sessID, preset))
+	isHumanCLIApproval := op.Name == "approval.resolve" &&
+		preset == controlspec.PresetTerminalCLI &&
+		strings.EqualFold(initiator, string(policy.InitiatorPerson)) &&
+		firstNonEmptyStr(sessID, botID, workerID) == ""
+	if op.Name == "approval.resolve" && !isHumanCLIApproval {
+		return nil, capDeniedErr("approval.resolve requires a human operator caller; agents cannot self-approve")
 	}
-	if err := d.checkCallerAndOp(preset, op); err != nil {
-		return nil, err
+	if !isHumanCLIApproval {
+		if preset == controlspec.PresetPlugin {
+			return nil, capDeniedErr(fmt.Sprintf("caller cannot escalate to preset %q via control.execute", preset))
+		}
+		if (preset == controlspec.PresetBot || preset == controlspec.PresetOrchestrator) && !d.verifyBotCaller(ctx, botID, sessID) {
+			return nil, capDeniedErr(fmt.Sprintf("unverified caller cannot escalate to preset %q", preset))
+		}
+		if err := d.checkCallerAndOp(preset, op); err != nil {
+			return nil, err
+		}
 	}
 	if (sessID != "" || botID != "" || workerID != "") && strings.EqualFold(initiator, string(policy.InitiatorPerson)) {
 		return nil, capDeniedErr(`agent/bot/session caller cannot claim initiator "person"`)
@@ -365,22 +375,53 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 		TabID:       strings.TrimSpace(params.TabID),
 		PaneID:      strings.TrimSpace(params.PaneID),
 	}
-	if err := mcpserver.ValidateDispatchScope(caller, op, args); err != nil {
-		var ge *mcpserver.GuardError
-		if !errors.As(err, &ge) || !errors.Is(err, mcpserver.ErrCrossProjectConfirmationRequired) {
-			return nil, capDeniedErr(err.Error())
+	if !isHumanCLIApproval {
+		if err := mcpserver.ValidateDispatchScope(caller, op, args); err != nil {
+			var ge *mcpserver.GuardError
+			if !errors.As(err, &ge) || !errors.Is(err, mcpserver.ErrCrossProjectConfirmationRequired) {
+				return nil, capDeniedErr(err.Error())
+			}
+			approved, aerr := d.authorizeCrossProjectWithApproval(ctx, caller, op, ge, approvalID)
+			if aerr != nil {
+				return nil, aerr
+			}
+			if !approved {
+				rawGE, _ := json.Marshal(ge)
+				return nil, &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: ge.Message, Data: rawGE}
+			}
+			caller.CrossProjectApproved = true
 		}
-		approved, aerr := d.authorizeCrossProjectWithApproval(ctx, caller, op, ge, approvalID)
-		if aerr != nil {
-			return nil, aerr
-		}
-		if !approved {
-			rawGE, _ := json.Marshal(ge)
-			return nil, &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: ge.Message, Data: rawGE}
-		}
-		caller.CrossProjectApproved = true
 	}
 	return d.executeWithReceipt(ctx, caller, op, args, approvalID)
+}
+
+func (d *Daemon) verifyBotCaller(ctx context.Context, botID, sessID string) bool {
+	if botID == "" && sessID == "" {
+		return false
+	}
+	db, err := d.ensureDB(ctx)
+	if err != nil || db == nil {
+		return false
+	}
+	if botID != "" {
+		bot, ok := loadBotLaunchRow(ctx, db, botID)
+		if !ok {
+			return false
+		}
+		if sessID == "" {
+			return true
+		}
+		linked, ok := lookupBotForSession(ctx, db, sessID)
+		return ok && linked.id == bot.id
+	}
+	_, ok := lookupBotForSession(ctx, db, sessID)
+	return ok
+}
+
+func (d *Daemon) ensureDB(ctx context.Context) (*sql.DB, error) {
+	d.svcMu.Lock()
+	defer d.svcMu.Unlock()
+	return d.ensureLazyDBLocked(ctx)
 }
 
 func (d *Daemon) executeWithReceipt(
@@ -483,9 +524,6 @@ func (d *Daemon) dispatchControlOp(ctx context.Context, caller mcpserver.CallerI
 func (d *Daemon) dispatchControlOpWithApproval(
 	ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation, args map[string]any, approvalID string,
 ) (any, error) {
-	if err := d.checkCallerAndOp(caller.Preset, op); err != nil {
-		return nil, err
-	}
 	if op.Name == "approval.resolve" {
 		if parseControlInitiator(caller) != policy.InitiatorPerson ||
 			caller.Preset != controlspec.PresetTerminalCLI ||
@@ -493,6 +531,9 @@ func (d *Daemon) dispatchControlOpWithApproval(
 			return nil, capDeniedErr("approval.resolve requires a human operator caller; agents cannot self-approve")
 		}
 		return d.dispatchApprovalOp(ctx, op, args)
+	}
+	if err := d.checkCallerAndOp(caller.Preset, op); err != nil {
+		return nil, err
 	}
 	if op.EffectiveRequiresConfirm(args) {
 		if card, err := d.enforceControlConfirmation(ctx, caller, op, args, approvalID); err != nil || card != nil {
@@ -548,7 +589,12 @@ func (d *Daemon) enforceControlConfirmation(
 	if op.Risk == controlspec.RiskL3 && initKind.IsUnattended() {
 		return nil, capDeniedErr(control.ErrUnattendedL3Blocked.Error())
 	}
-	if d.hasApprovedDigestGrant(caller, op.Name, "ctrl:"+op.Name, approvalID, op.Risk != controlspec.RiskL3) {
+	fp, err := controlspec.ComputeFingerprint(op.Name, args)
+	if err != nil {
+		return nil, err
+	}
+	planDigest := "ctrl:" + op.Name + ":" + fp
+	if d.hasApprovedDigestGrant(caller, op.Name, planDigest, approvalID, op.Risk != controlspec.RiskL3) {
 		return nil, nil
 	}
 	action := policy.ActionPostComment
@@ -556,7 +602,7 @@ func (d *Daemon) enforceControlConfirmation(
 		action = policy.ActionDeleteExternalAsset
 	}
 	reqID := d.enqueuePolicyApproval(
-		ctx, caller, initKind, op.Name, "ctrl:"+op.Name, action, fmt.Sprintf("Confirm %s (%s)", op.Name, op.Summary),
+		ctx, caller, initKind, op.Name, planDigest, action, fmt.Sprintf("Confirm %s (%s)", op.Name, op.Summary),
 	)
 	return map[string]any{
 		"status": "confirmation_required", "confirmation_required": true, "approval_id": reqID,
@@ -578,6 +624,9 @@ func (d *Daemon) authorizeCrossProject(
 func (d *Daemon) authorizeCrossProjectWithApproval(
 	ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation, ge *mcpserver.GuardError, approvalID string,
 ) (bool, error) {
+	if op.Name == "approval.resolve" {
+		return false, nil
+	}
 	digest := fmt.Sprintf("cross:%s:%s:%s", op.Name, ge.TargetProjectID, ge.TargetWorkspaceID)
 	if d.hasApprovedDigestGrant(caller, op.Name, digest, approvalID, false) {
 		return true, nil
@@ -676,24 +725,38 @@ func (d *Daemon) dispatchTabOp(ctx context.Context, op controlspec.Operation, ar
 }
 
 func (d *Daemon) dispatchFileOp(ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation, args map[string]any) (any, error) {
+	boundRoot := firstNonEmptyStr(d.lookupWorkspacePath(ctx, caller.WorkspaceID), d.opts.RepoRoot)
+	if caller.CrossProjectApproved {
+		if targetWS := firstArgString(args, "workspace_id"); targetWS != "" {
+			if targetRoot := d.lookupWorkspacePath(ctx, targetWS); targetRoot != "" {
+				boundRoot = targetRoot
+			}
+		}
+	}
+	clientRoot := firstArgString(args, "worktree_root")
+	effectiveRoot := boundRoot
+	if boundRoot != "" && clientRoot != "" {
+		if !pathWithinWorkspaceDir(clientRoot, boundRoot) {
+			return nil, capDeniedErr(fmt.Sprintf("worktree_root %q escapes caller workspace", clientRoot))
+		}
+		effectiveRoot = clientRoot
+	} else if effectiveRoot == "" &&
+		caller.Preset == controlspec.PresetTerminalCLI &&
+		firstNonEmptyStr(caller.TokenID, caller.SessionID, caller.BotID, caller.WorkerID) == "" {
+		effectiveRoot = clientRoot
+	}
 	req := control.UIActionRequest{
 		Kind:         control.UIActionKind(op.Name),
 		BotID:        caller.BotID,
 		SessionID:    caller.SessionID,
 		Initiator:    parseControlInitiator(caller),
-		WorktreeRoot: firstArgString(args, "worktree_root"),
+		WorktreeRoot: effectiveRoot,
 		Path:         firstArgString(args, "path"),
 		Line:         argInt(args, "line"),
 		Column:       argInt(args, "column"),
 		Staged:       argBool(args, "staged"),
 		Mode:         firstArgString(args, "mode"),
 		Focus:        argBool(args, "focus"),
-	}
-	if req.WorktreeRoot == "" {
-		req.WorktreeRoot = firstNonEmptyStr(d.lookupWorkspacePath(ctx, caller.WorkspaceID), d.opts.RepoRoot)
-	}
-	if req.WorktreeRoot == "" && req.Initiator != policy.InitiatorPerson {
-		req.Initiator = policy.InitiatorPerson
 	}
 	out, err := control.NewUIActionController(control.UIActionConfig{
 		AutoApproveUIActions: func() bool { return true },
@@ -862,8 +925,14 @@ func (d *Daemon) dispatchBotOrchOp(ctx context.Context, caller mcpserver.CallerI
 		if runID == "" && to != "" {
 			runID, to = d.lookupWorkerRunAndHandle(ctx, to)
 		}
+		from := firstNonEmptyStr(caller.WorkerID, caller.SessionID, "coordinator")
+		if to != "" && (to == from ||
+			(caller.SessionID != "" && to == caller.SessionID) ||
+			(caller.WorkerID != "" && to == caller.WorkerID)) {
+			return nil, capDeniedErr("cannot send bot.orchestration.send to caller's own session or worker")
+		}
 		out, cerr = svc.OrchSend(ctx, botsservice.OrchSendRequest{
-			RunID: runID, FromHandle: firstNonEmptyStr(caller.WorkerID, caller.SessionID, "coordinator"), ToHandle: to,
+			RunID: runID, FromHandle: from, ToHandle: to,
 			Subject: firstNonEmptyStr(firstArgString(args, "subject"), "message"), Body: firstArgString(args, "message", "body"), RequestID: mutID,
 		})
 	case "bot.orchestration.check":

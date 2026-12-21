@@ -21,10 +21,40 @@ type WSLENVEntry struct {
 	Flags string
 }
 
+func clearedWSLENVKeys(vars []WSLENVEntry) map[string]struct{} {
+	nonEmpty := make(map[string]struct{}, len(vars))
+	for _, entry := range vars {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" || strings.ContainsAny(name, "=:/\r\n\x00") {
+			continue
+		}
+		if entry.Value != "" {
+			nonEmpty[strings.ToUpper(name)] = struct{}{}
+		}
+	}
+	var cleared map[string]struct{}
+	for _, entry := range vars {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" || entry.Value != "" || strings.ContainsAny(name, "=:/\r\n\x00") {
+			continue
+		}
+		key := strings.ToUpper(name)
+		if _, active := nonEmpty[key]; active {
+			continue
+		}
+		if cleared == nil {
+			cleared = make(map[string]struct{}, 2)
+		}
+		cleared[key] = struct{}{}
+	}
+	return cleared
+}
+
 // BuildWSLENV merges vars into an existing WSLENV string using single-slash
 // flags (such as /u, /p, /pu) without duplicating keys, clobbering existing
 // entries, or forwarding variables with empty host values.
 func BuildWSLENV(existing string, vars []WSLENVEntry) string {
+	cleared := clearedWSLENVKeys(vars)
 	seen := make(map[string]struct{}, len(vars)+4)
 	parts := make([]string, 0, len(vars)+4)
 
@@ -34,19 +64,35 @@ func BuildWSLENV(existing string, vars []WSLENVEntry) string {
 			continue
 		}
 		varName := item
+		rawFlags := ""
+		hasSlash := false
 		if slash := strings.IndexByte(item, '/'); slash >= 0 {
 			varName = item[:slash]
+			rawFlags = item[slash+1:]
+			hasSlash = true
 		}
 		varName = strings.TrimSpace(varName)
 		if varName == "" {
 			continue
 		}
 		key := strings.ToUpper(varName)
+		if _, drop := cleared[key]; drop {
+			continue
+		}
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
-		parts = append(parts, item)
+		if hasSlash {
+			flags := normalizeWSLENVFlags(rawFlags)
+			if flags == "" {
+				parts = append(parts, varName)
+			} else {
+				parts = append(parts, varName+"/"+flags)
+			}
+		} else {
+			parts = append(parts, varName)
+		}
 	}
 
 	for _, entry := range vars {
@@ -98,6 +144,7 @@ func normalizeWSLENVFlags(raw string) string {
 // ApplyWSLENV merges non-empty vars and the computed WSLENV value into baseEnv
 // without mutating the caller's slice.
 func ApplyWSLENV(baseEnv []string, vars []WSLENVEntry) []string {
+	cleared := clearedWSLENVKeys(vars)
 	out := make([]string, 0, len(baseEnv)+len(vars)+1)
 	existingWSLENV := ""
 	indexByKey := make(map[string]int, len(baseEnv))
@@ -110,7 +157,16 @@ func ApplyWSLENV(baseEnv []string, vars []WSLENVEntry) []string {
 		}
 		upper := strings.ToUpper(k)
 		if upper == "WSLENV" {
-			existingWSLENV = v
+			if v != "" {
+				if existingWSLENV == "" {
+					existingWSLENV = v
+				} else {
+					existingWSLENV += ":" + v
+				}
+			}
+			continue
+		}
+		if _, drop := cleared[upper]; drop {
 			continue
 		}
 		indexByKey[upper] = len(out)

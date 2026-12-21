@@ -302,6 +302,14 @@ func (m *Mux) Call(ctx context.Context, frameType FrameType, payload []byte) (Fr
 		}
 		return resp, nil
 	case <-m.closeCh:
+		select {
+		case resp := <-respCh:
+			if resp.Type == FrameError {
+				return Frame{}, &RemoteError{Message: string(resp.Payload)}
+			}
+			return resp, nil
+		default:
+		}
 		m.deletePending(streamID)
 		m.mu.Lock()
 		err := m.closeErr
@@ -343,6 +351,7 @@ func (m *Mux) Serve(ctx context.Context, handler FrameHandler) error {
 				_ = c.Close()
 			}
 		case <-m.closeCh:
+			cancelServe()
 		}
 	}()
 
@@ -364,6 +373,9 @@ func (m *Mux) Serve(ctx context.Context, handler FrameHandler) error {
 		case sem <- struct{}{}:
 		case <-serveCtx.Done():
 			readErr = serveCtx.Err()
+			goto teardown
+		case <-m.closeCh:
+			readErr = ErrMuxClosed
 			goto teardown
 		}
 		wg.Add(1)
@@ -438,16 +450,21 @@ func (m *Mux) dispatchRequest(ctx context.Context, req Frame, handler FrameHandl
 	if resp.Type == 0 {
 		resp.Type = defaultResponseType(req.Type)
 	}
+	if !isResponseFrameType(resp.Type) {
+		m.sendError(req.StreamID, fmt.Sprintf("%s: %d", ErrInvalidFrameType.Error(), resp.Type))
+		return
+	}
 	if err := m.writeFrame(resp); err != nil {
-		if errors.Is(err, ErrFrameTooLarge) {
+		if errors.Is(err, ErrFrameTooLarge) || errors.Is(err, ErrInvalidFrameType) || errors.Is(err, ErrUnsupportedVersion) {
 			m.sendError(req.StreamID, err.Error())
 		}
 	}
 }
 
 func (m *Mux) sendError(streamID uint64, message string) {
-	if len(message) > maxErrorPayloadBytes {
-		message = message[:maxErrorPayloadBytes]
+	limit := min(maxErrorPayloadBytes, m.maxFrameSize)
+	if len(message) > limit {
+		message = message[:limit]
 	}
 	_ = m.writeFrame(Frame{
 		Version:  ProtocolVersion,

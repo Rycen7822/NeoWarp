@@ -1468,8 +1468,11 @@ func (m *TabManager) materializeSession(
 	if sealOpts.LifecycleID == "" {
 		sealOpts.LifecycleID = spec.SessionID
 	}
-	if sealOpts.WSLDistro == "" && (spec.Host == terminal.HostWSL || spec.WSLDistro != "") {
-		sealOpts.WSLDistro = spec.WSLDistro
+	if spec.Host == terminal.HostWSL || spec.WSLDistro != "" {
+		sealOpts.IsWSL = true
+		if sealOpts.WSLDistro == "" {
+			sealOpts.WSLDistro = spec.WSLDistro
+		}
 	}
 	spec.Env = SealTerminalEnv(spec.Env, sealOpts)
 

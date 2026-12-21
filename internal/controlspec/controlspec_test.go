@@ -314,4 +314,39 @@ func TestMemoryReceiptStoreReplayConflictAndExpiry(t *testing.T) {
 	if _, found, _ := store.Lookup(ctx, kC); !found {
 		t.Fatalf("expected newest entry kC to remain in bounded store")
 	}
+
+	if err := store.Complete(ctx, kC, "fp", json.RawMessage(`{"overwritten":true}`), false); !errors.Is(err, ErrReceiptAlreadyCompleted) {
+		t.Fatalf("duplicate Complete err = %v, want ErrReceiptAlreadyCompleted", err)
+	}
+	recC, found, err := store.Lookup(ctx, kC)
+	if err != nil || !found || string(recC.Result) != `{"ok":true}` {
+		t.Fatalf("completed receipt altered after duplicate Complete: rec=%+v err=%v", recC, err)
+	}
+
+	pendingStore := NewMemoryReceiptStore(2, 5*time.Minute)
+	p1 := ReceiptKey{CallerKey: "s", OpName: "terminal.create", ClientMutationID: "p1"}
+	p2 := ReceiptKey{CallerKey: "s", OpName: "terminal.create", ClientMutationID: "p2"}
+	p3 := ReceiptKey{CallerKey: "s", OpName: "terminal.create", ClientMutationID: "p3"}
+	if _, acq, err := pendingStore.Acquire(ctx, p1, "fp1"); err != nil || !acq {
+		t.Fatalf("Acquire p1 = (%v, %v)", acq, err)
+	}
+	if _, acq, err := pendingStore.Acquire(ctx, p2, "fp2"); err != nil || !acq {
+		t.Fatalf("Acquire p2 = (%v, %v)", acq, err)
+	}
+	if _, _, err := pendingStore.Acquire(ctx, p3, "fp3"); !errors.Is(err, ErrReceiptCapacityExhausted) {
+		t.Fatalf("Acquire p3 while all pending = %v, want ErrReceiptCapacityExhausted", err)
+	}
+	if _, _, err := pendingStore.Acquire(ctx, p1, "fp1"); !errors.Is(err, ErrReceiptInProgress) {
+		t.Fatalf("Acquire p1 must remain in-progress, got %v", err)
+	}
+
+	fpWithAppr, err := ComputeFingerprint("terminal.send", map[string]any{
+		"pane_id": "p1", "input": "echo hi", "approval_id": "appr-1",
+	})
+	fpNoAppr, err2 := ComputeFingerprint("terminal.send", map[string]any{
+		"pane_id": "p1", "input": "echo hi",
+	})
+	if err != nil || err2 != nil || fpWithAppr != fpNoAppr {
+		t.Fatalf("approval_id must not alter fingerprint: %q vs %q (%v, %v)", fpWithAppr, fpNoAppr, err, err2)
+	}
 }

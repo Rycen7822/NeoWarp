@@ -28,6 +28,7 @@ type SealEnvOptions struct {
 	LifecycleID        string
 	CLIPath            string
 	WSLDistro          string
+	IsWSL              bool
 	ExtraDenylist      []string
 }
 
@@ -89,6 +90,7 @@ func SealTerminalEnv(base []string, opts SealEnvOptions) []string {
 		}
 	}
 
+	var wslenvParts []string
 	out := make([]string, 0, len(base)+len(selfControlContextKeys)+1)
 	for _, kv := range base {
 		k, v, ok := strings.Cut(kv, "=")
@@ -101,13 +103,17 @@ func SealTerminalEnv(base []string, opts SealEnvOptions) []string {
 			continue
 		}
 		if upper == "WSLENV" {
-			cleaned := scrubWSLENV(v, extraDeny)
-			if cleaned != "" {
-				out = append(out, "WSLENV="+cleaned)
+			if cleaned := scrubWSLENV(v, extraDeny); cleaned != "" {
+				wslenvParts = append(wslenvParts, cleaned)
 			}
 			continue
 		}
 		out = append(out, kv)
+	}
+	if len(wslenvParts) > 0 {
+		if merged := wslbridge.BuildWSLENV(strings.Join(wslenvParts, ":"), nil); merged != "" {
+			out = append(out, "WSLENV="+merged)
+		}
 	}
 
 	if !opts.SelfControlEnabled {
@@ -118,7 +124,7 @@ func SealTerminalEnv(base []string, opts SealEnvOptions) []string {
 	}
 
 	entries := selfControlWSLENVEntries(opts)
-	if strings.TrimSpace(opts.WSLDistro) != "" {
+	if opts.IsWSL || strings.TrimSpace(opts.WSLDistro) != "" {
 		return wslbridge.ApplyWSLENV(out, entries)
 	}
 	for _, e := range entries {

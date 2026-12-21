@@ -48,9 +48,11 @@ func BuildWSLENV(entries []WSLENVEntry, hostEnv map[string]string, inherited str
 		if name == "" || strings.ContainsAny(name, "=:/\r\n\x00") {
 			return "", fmt.Errorf("shell: invalid WSLENV variable name %q", entry.Name)
 		}
+		key := strings.ToUpper(name)
 		if hostEnv != nil {
 			val, ok := lookupEnvCaseInsensitive(hostEnv, name)
 			if !ok || val == "" {
+				seen[key] = struct{}{}
 				continue
 			}
 		}
@@ -58,7 +60,6 @@ func BuildWSLENV(entries []WSLENVEntry, hostEnv map[string]string, inherited str
 		if err != nil {
 			return "", fmt.Errorf("shell: invalid WSLENV flags for %q: %w", name, err)
 		}
-		key := strings.ToUpper(name)
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -77,14 +78,28 @@ func BuildWSLENV(entries []WSLENVEntry, hostEnv map[string]string, inherited str
 				continue
 			}
 			varName := item
+			rawFlags := ""
 			if slash := strings.IndexByte(item, '/'); slash >= 0 {
-				varName = item[:slash]
+				varName = strings.TrimSpace(item[:slash])
+				rawFlags = strings.ReplaceAll(item[slash+1:], "/", "")
+			}
+			if varName == "" {
+				continue
 			}
 			key := strings.ToUpper(varName)
 			if _, dup := seen[key]; dup {
 				continue
 			}
 			seen[key] = struct{}{}
+			if rawFlags != "" {
+				if normFlags, err := normalizeWSLENVFlags(rawFlags); err == nil {
+					if normFlags == "" {
+						item = varName
+					} else {
+						item = varName + "/" + normFlags
+					}
+				}
+			}
 			parts = append(parts, item)
 		}
 	}
@@ -482,7 +497,11 @@ func buildWSLEnvSlice(spec terminal.SessionLaunchSpec) ([]string, string, error)
 		}
 		k, v := kv[:eq], kv[eq+1:]
 		if strings.EqualFold(k, "WSLENV") {
-			inheritedWSLENV = v
+			if inheritedWSLENV != "" && v != "" {
+				inheritedWSLENV += ":" + v
+			} else if v != "" {
+				inheritedWSLENV = v
+			}
 			continue
 		}
 		setEnv(k, v)

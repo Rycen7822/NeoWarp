@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path"
 	"strings"
 	"time"
 
@@ -148,7 +149,7 @@ func NewLoopbackMCPHandler(targetURL string, client *http.Client) (MCPHandler, e
 	if client == nil {
 		client = &http.Client{Timeout: defaultLoopbackMCPDelay}
 	}
-	baseURL := parsed.String()
+	baseParsed := *parsed
 	return func(ctx context.Context, req MCPRequestPayload) (MCPResponsePayload, error) {
 		if hasNonEmptyOrigin(req.Headers) {
 			return MCPResponsePayload{
@@ -161,7 +162,11 @@ func NewLoopbackMCPHandler(targetURL string, client *http.Client) (MCPHandler, e
 		if method == "" {
 			method = http.MethodPost
 		}
-		httpReq, err := http.NewRequestWithContext(ctx, method, baseURL, bytes.NewReader(req.Body))
+		target := baseParsed
+		if _, rawQuery, hasQuery := strings.Cut(strings.TrimSpace(req.Path), "?"); hasQuery {
+			target.RawQuery = rawQuery
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(req.Body))
 		if err != nil {
 			return MCPResponsePayload{}, err
 		}
@@ -214,7 +219,8 @@ func BuildWSLBridgeCommandContext(
 	if !strings.HasPrefix(cleanBin, "/") || strings.ContainsAny(cleanBin, "\x00\r\n") {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidGuestBinary, guestBinPath)
 	}
-	if cleanBin == "/mnt" || strings.HasPrefix(cleanBin, "/mnt/") {
+	cleanBin = path.Clean(cleanBin)
+	if cleanBin == "/" || cleanBin == "/mnt" || strings.HasPrefix(cleanBin, "/mnt/") {
 		return nil, fmt.Errorf("%w: DrvFS path forbidden: %q", ErrInvalidGuestBinary, guestBinPath)
 	}
 	cleanDir := strings.TrimSpace(hostWorkingDir)
@@ -233,10 +239,19 @@ func BuildWSLBridgeCommandContext(
 
 func isWSL9PPath(dir string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(dir), "/", `\`))
-	return strings.HasPrefix(norm, `\\wsl$\`) ||
-		strings.HasPrefix(norm, `\\wsl.localhost\`) ||
-		strings.HasPrefix(norm, `\\?\unc\wsl$\`) ||
-		strings.HasPrefix(norm, `\\?\unc\wsl.localhost\`)
+	for _, prefix := range []string{
+		`\\wsl$`,
+		`\\wsl.localhost`,
+		`\\?\unc\wsl$`,
+		`\\?\unc\wsl.localhost`,
+		`\\.\unc\wsl$`,
+		`\\.\unc\wsl.localhost`,
+	} {
+		if norm == prefix || strings.HasPrefix(norm, prefix+`\`) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadReadyInfo reads lines from r until it parses the guest ready JSON line.

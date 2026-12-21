@@ -13,7 +13,7 @@ import (
 const (
 	// DefaultMaxOSCPayloadBytes caps buffered bytes for a single OSC sequence so
 	// malformed or unterminated sequences cannot allocate unbounded memory.
-	DefaultMaxOSCPayloadBytes  = 64 << 10
+	DefaultMaxOSCPayloadBytes  = (64 << 10) + 64
 	osc1337EnvPrefix           = "NeoWarpEnv="
 	osc1337CompPrefix          = "NeoWarpComp="
 	maxOSC1337EnvDecodedBytes  = 8 << 10
@@ -247,7 +247,8 @@ func (p *OSCParser) Feed(chunk []byte, hooks terminal.ShellIntegrationHooks) {
 				p.buf = p.buf[:0]
 				p.state = oscStatePayload
 			case 0x1b:
-				p.state = oscStatePayloadESC
+				p.buf = p.buf[:0]
+				p.state = oscStateESC
 			default:
 				p.buf = p.buf[:0]
 				p.state = oscStateGround
@@ -276,7 +277,7 @@ func (p *OSCParser) Feed(chunk []byte, hooks terminal.ShellIntegrationHooks) {
 				p.buf = p.buf[:0]
 				p.state = oscStatePayload
 			case 0x1b:
-				p.state = oscStateDropESC
+				p.state = oscStateESC
 			default:
 				p.state = oscStateGround
 			}

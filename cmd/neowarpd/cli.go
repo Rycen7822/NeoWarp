@@ -1135,8 +1135,8 @@ func detectCLIPreset(explicit string) (controlspec.Preset, error) {
 		if !preset.Valid() {
 			return "", fmt.Errorf("invalid preset %q", p)
 		}
-		if preset.IsBotOrPlugin() && isAgentProcessEnv() && !isBotProcessEnv() {
-			return "", fmt.Errorf("non-bot agent session cannot escalate to preset %q", preset)
+		if preset.IsBotOrPlugin() && !isBotProcessEnv() {
+			return "", fmt.Errorf("non-bot caller cannot escalate to preset %q", preset)
 		}
 		return preset, nil
 	}
@@ -1518,59 +1518,55 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 	if err != nil {
 		return "", nil, err
 	}
-	req.Initiator = initKind
-	if presetFlag != "" || retryReq != "" || replayOnly || approvalID != "" || projectID != "" || workspaceID != "" {
-		preset, perr := detectCLIPreset(presetFlag)
-		if perr != nil {
-			return "", nil, perr
-		}
-		argsMap := map[string]any{
-			"focus": req.Focus,
-		}
-		if req.Path != "" {
-			argsMap["path"] = req.Path
-		}
-		if req.WorktreeRoot != "" {
-			argsMap["worktree_root"] = req.WorktreeRoot
-		}
-		if req.Line > 0 {
-			argsMap["line"] = req.Line
-		}
-		if req.Column > 0 {
-			argsMap["column"] = req.Column
-		}
-		if req.Staged {
-			argsMap["staged"] = true
-		}
-		if req.Mode != "" {
-			argsMap["mode"] = req.Mode
-		}
-		if projectID != "" {
-			argsMap["project_id"] = projectID
-		}
-		if workspaceID != "" {
-			argsMap["workspace_id"] = workspaceID
-		}
-		if retryReq != "" {
-			argsMap["client_mutation_id"] = strings.TrimSpace(retryReq)
-		}
-		if replayOnly {
-			argsMap["replay_only"] = true
-		}
-		return rpcv1.MethodControlExecute, controlExecuteParams{
-			Operation:        string(req.Kind),
-			Arguments:        argsMap,
-			Preset:           string(preset),
-			Initiator:        string(initKind),
-			SessionID:        strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID")),
-			BotID:            firstNonEmptyStr(req.BotID, strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID"))),
-			WorkerID:         strings.TrimSpace(os.Getenv("NEOWARP_WORKER_ID")),
-			ProjectID:        strings.TrimSpace(os.Getenv("NEOWARP_PROJECT_ID")),
-			WorkspaceID:      strings.TrimSpace(os.Getenv("NEOWARP_WORKSPACE_ID")),
-			ClientMutationID: strings.TrimSpace(retryReq),
-			ReplayOnly:       replayOnly,
-			ApprovalID:       strings.TrimSpace(approvalID),
-		}, nil
+	preset, perr := detectCLIPreset(presetFlag)
+	if perr != nil {
+		return "", nil, perr
 	}
-	return rpcv1.MethodBotUIAction, req, nil
+	argsMap := map[string]any{
+		"focus": req.Focus,
+	}
+	if req.Path != "" {
+		argsMap["path"] = req.Path
+	}
+	if req.WorktreeRoot != "" {
+		argsMap["worktree_root"] = req.WorktreeRoot
+	}
+	if req.Line > 0 {
+		argsMap["line"] = req.Line
+	}
+	if req.Column > 0 {
+		argsMap["column"] = req.Column
+	}
+	if req.Staged {
+		argsMap["staged"] = true
+	}
+	if req.Mode != "" {
+		argsMap["mode"] = req.Mode
+	}
+	if projectID != "" {
+		argsMap["project_id"] = projectID
+	}
+	if workspaceID != "" {
+		argsMap["workspace_id"] = workspaceID
+	}
+	if retryReq != "" {
+		argsMap["client_mutation_id"] = strings.TrimSpace(retryReq)
+	}
+	if replayOnly {
+		argsMap["replay_only"] = true
+	}
+	return rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:        string(req.Kind),
+		Arguments:        argsMap,
+		Preset:           string(preset),
+		Initiator:        string(initKind),
+		SessionID:        strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID")),
+		BotID:            firstNonEmptyStr(req.BotID, strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID"))),
+		WorkerID:         strings.TrimSpace(os.Getenv("NEOWARP_WORKER_ID")),
+		ProjectID:        strings.TrimSpace(os.Getenv("NEOWARP_PROJECT_ID")),
+		WorkspaceID:      strings.TrimSpace(os.Getenv("NEOWARP_WORKSPACE_ID")),
+		ClientMutationID: strings.TrimSpace(retryReq),
+		ReplayOnly:       replayOnly,
+		ApprovalID:       strings.TrimSpace(approvalID),
+	}, nil
 }

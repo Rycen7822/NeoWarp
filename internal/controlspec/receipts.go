@@ -27,6 +27,10 @@ var (
 	ErrReceiptInProgress = errors.New("controlspec: idempotent mutation already in progress")
 	// ErrReceiptNotFound indicates no matching receipt was recorded.
 	ErrReceiptNotFound = errors.New("controlspec: receipt not found")
+	// ErrReceiptAlreadyCompleted indicates Complete was called on an already-completed receipt.
+	ErrReceiptAlreadyCompleted = errors.New("controlspec: receipt already completed")
+	// ErrReceiptCapacityExhausted indicates all receipt slots are occupied by in-flight mutations.
+	ErrReceiptCapacityExhausted = errors.New("controlspec: in-flight receipt capacity exhausted")
 )
 
 // ReceiptState tracks the lifecycle of an idempotency receipt.
@@ -92,7 +96,7 @@ func stripVolatileArgKeys(args any) any {
 	}
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		if k == "client_mutation_id" || k == "replay_only" {
+		if k == "client_mutation_id" || k == "replay_only" || k == "approval_id" {
 			continue
 		}
 		out[k] = v
@@ -183,7 +187,9 @@ func (s *MemoryReceiptStore) Acquire(
 		return &cp, false, nil
 	}
 
-	s.evictCapacityLocked()
+	if !s.evictCapacityLocked() {
+		return nil, false, ErrReceiptCapacityExhausted
+	}
 	node := &memoryReceiptNode{
 		key: norm,
 		record: ReceiptRecord{
@@ -225,6 +231,9 @@ func (s *MemoryReceiptStore) Complete(
 	node := el.Value.(*memoryReceiptNode)
 	if node.record.Fingerprint != fingerprint {
 		return ErrReceiptConflict
+	}
+	if node.record.State != ReceiptPending {
+		return ErrReceiptAlreadyCompleted
 	}
 	node.record.State = ReceiptCompleted
 	node.record.Result = append(json.RawMessage(nil), result...)
@@ -289,16 +298,17 @@ func (s *MemoryReceiptStore) evictExpiredLocked(now time.Time) {
 	}
 }
 
-func (s *MemoryReceiptStore) evictCapacityLocked() {
+func (s *MemoryReceiptStore) evictCapacityLocked() bool {
 	for s.order.Len() >= s.capacity {
 		victim := s.findEvictionVictimLocked()
 		if victim == nil {
-			return
+			return false
 		}
 		node := victim.Value.(*memoryReceiptNode)
 		s.order.Remove(victim)
 		delete(s.items, node.key)
 	}
+	return true
 }
 
 func (s *MemoryReceiptStore) findEvictionVictimLocked() *list.Element {
@@ -307,7 +317,7 @@ func (s *MemoryReceiptStore) findEvictionVictimLocked() *list.Element {
 			return el
 		}
 	}
-	return s.order.Front()
+	return nil
 }
 
 func normalizeReceiptKey(key ReceiptKey) ReceiptKey {

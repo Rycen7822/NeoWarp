@@ -182,12 +182,19 @@ func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessag
 	revokedOwners := 0
 	wasListening := false
 	if suspend {
+		d.controlMu.Lock()
+		pluginOn, _ := d.mcpSrv.Policy()
 		d.svcMu.Lock()
 		svc := d.botsSvc
 		d.svcMu.Unlock()
 		if svc != nil {
-			revokedOwners, wasListening = svc.SuspendRuntime(ctx)
+			if pluginOn {
+				revokedOwners, wasListening = svc.SuspendRuntimeKeepListener(ctx)
+			} else {
+				revokedOwners, wasListening = svc.SuspendRuntime(ctx)
+			}
 		}
+		d.controlMu.Unlock()
 	}
 	return map[string]any{
 		"suspended":           suspend,

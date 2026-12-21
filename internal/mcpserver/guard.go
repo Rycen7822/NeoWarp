@@ -63,24 +63,32 @@ func (e *GuardError) Unwrap() error {
 // boundaries before invoking the control-plane Dispatcher.
 func ValidateDispatchScope(caller CallerIdentity, op controlspec.Operation, args map[string]any) error {
 	if isMessagingOp(op.Name) {
-		targetSession := firstStringArg(args, "target_session_id", "session_id")
 		callerSession := strings.TrimSpace(caller.SessionID)
-		if callerSession != "" && targetSession != "" && targetSession == callerSession {
-			return &GuardError{
-				Cause:     ErrRecursiveSelfPrompt,
-				ErrorCode: "recursive_self_prompt_denied",
-				Operation: op.Name,
-				Message:   fmt.Sprintf("cannot send %s to caller's own session %q", op.Name, callerSession),
-			}
-		}
-		targetWorker := firstStringArg(args, "worker_id")
 		callerWorker := strings.TrimSpace(caller.WorkerID)
-		if op.Name == "bot.orchestration.send" && callerWorker != "" && targetWorker != "" && targetWorker == callerWorker {
-			return &GuardError{
-				Cause:     ErrRecursiveSelfPrompt,
-				ErrorCode: "recursive_self_prompt_denied",
-				Operation: op.Name,
-				Message:   fmt.Sprintf("cannot send %s to caller's own worker %q", op.Name, callerWorker),
+		targetKeys := []string{"target_session_id", "session_id"}
+		if op.Name == "bot.orchestration.send" {
+			targetKeys = append(targetKeys, "worker_id", "to_handle")
+		}
+		for _, k := range targetKeys {
+			target := firstStringArg(args, k)
+			if target == "" {
+				continue
+			}
+			if callerSession != "" && target == callerSession {
+				return &GuardError{
+					Cause:     ErrRecursiveSelfPrompt,
+					ErrorCode: "recursive_self_prompt_denied",
+					Operation: op.Name,
+					Message:   fmt.Sprintf("cannot send %s to caller's own session %q", op.Name, callerSession),
+				}
+			}
+			if op.Name == "bot.orchestration.send" && callerWorker != "" && target == callerWorker {
+				return &GuardError{
+					Cause:     ErrRecursiveSelfPrompt,
+					ErrorCode: "recursive_self_prompt_denied",
+					Operation: op.Name,
+					Message:   fmt.Sprintf("cannot send %s to caller's own worker %q", op.Name, callerWorker),
+				}
 			}
 		}
 	}
@@ -137,12 +145,7 @@ func firstStringArg(args map[string]any, keys ...string) string {
 }
 
 func hasNonEmptyOrigin(h http.Header) bool {
-	for _, val := range h.Values("Origin") {
-		if strings.TrimSpace(val) != "" {
-			return true
-		}
-	}
-	return false
+	return len(h.Values("Origin")) > 0
 }
 
 func isLoopbackHost(rawHost string) bool {

@@ -368,6 +368,17 @@ func (s *Server) handleToolsCall(
 		})
 		return
 	}
+	if op.Name == "approval.resolve" {
+		writeRPC(w, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error: &rpcError{
+				Code:    rpcCodeCapabilityDenied,
+				Message: "approval.resolve requires a human CLI operator; MCP callers cannot self-approve",
+			},
+		})
+		return
+	}
 
 	args := params.Arguments
 	if args == nil {
@@ -487,7 +498,9 @@ func (s *Server) handleToolsCall(
 	}
 	res := mcpTextResult(text, false)
 	if mutID != "" {
-		if encoded, merr := json.Marshal(res); merr == nil {
+		if isConfirmationRequiredPayload(out, text) {
+			_ = s.receipts.Abort(ctx, receiptKey)
+		} else if encoded, merr := json.Marshal(res); merr == nil {
 			_ = s.receipts.Complete(ctx, receiptKey, fingerprint, encoded, false)
 		}
 	}
@@ -496,6 +509,29 @@ func (s *Server) handleToolsCall(
 		ID:      id,
 		Result:  res,
 	})
+}
+
+func isConfirmationRequiredPayload(out any, text string) bool {
+	if m, ok := out.(map[string]any); ok {
+		if b, ok := m["confirmation_required"].(bool); ok && b {
+			return true
+		}
+		if st, ok := m["status"].(string); ok && st == "confirmation_required" {
+			return true
+		}
+	}
+	if strings.Contains(text, "confirmation_required") {
+		var m map[string]any
+		if json.Unmarshal([]byte(text), &m) == nil {
+			if b, ok := m["confirmation_required"].(bool); ok && b {
+				return true
+			}
+			if st, ok := m["status"].(string); ok && st == "confirmation_required" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) enforceScope(

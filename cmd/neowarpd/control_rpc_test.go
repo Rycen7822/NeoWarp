@@ -142,9 +142,18 @@ func TestDesktopBridgeRegistrationReverseDispatchEventBusAndD5Views(t *testing.T
 		t.Fatalf("view.open as bot failed: (%+v, %v)", viewRes, err)
 	}
 
+	var createdBot struct {
+		ID string `json:"id"`
+	}
+	if err := callerCli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "bot-ctrl-test", "name": "Bot Ctrl", "agent": "codex",
+	}, &createdBot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
 	if err := callerCli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "tab.create",
 		Preset:    string(controlspec.PresetBot),
+		BotID:     createdBot.ID,
 		Arguments: map[string]any{"kind": "terminal", "title": "Build"},
 	}, nil); err != nil {
 		t.Fatalf("control.execute tab.create: %v", err)
@@ -502,10 +511,19 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 		t.Fatalf("idempotent replay must not re-execute: res=%+v count=%d err=%v", replayRes, termSendCount.Load(), err)
 	}
 
+	var createdBot struct {
+		ID string `json:"id"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "bot-focus-test", "name": "Bot Focus", "agent": "codex",
+	}, &createdBot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
 	var focusCard map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "terminal.create",
 		Preset:    string(controlspec.PresetBot),
+		BotID:     createdBot.ID,
 		Arguments: map[string]any{"focus": true},
 	}, &focusCard); err != nil || focusCard["status"] != "confirmation_required" {
 		t.Fatalf("terminal.create --focus must require confirmation: (%+v, %v)", focusCard, err)
@@ -743,5 +761,100 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 	}
 	if v, ok := cp.Arguments["value"]; !ok || v != float64(0) {
 		t.Fatalf("explicit --value 0 must be preserved in arguments: %+v", cp.Arguments)
+	}
+}
+
+func TestControlPlaneSecurityHardeningRegressions(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	var termSendCount atomic.Int32
+	desktopCli := attachTestDesktopClient(t, ctx, d, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == rpcv1.MethodDesktopTerminalOp {
+			var body struct {
+				Op string `json:"op"`
+			}
+			_ = json.Unmarshal(raw, &body)
+			if body.Op == "terminal.send" {
+				termSendCount.Add(1)
+			}
+			return map[string]any{"ok": true, "op": body.Op}, nil
+		}
+		return control.UIActionReceipt{TabID: "tab-1", Focused: false}, nil
+	}, nil)
+	if err := desktopCli.Call(ctx, rpcv1.MethodDesktopRegister, map[string]any{"host_id": "desk-sec"}, nil); err != nil {
+		t.Fatalf("desktop.register: %v", err)
+	}
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot struct {
+		ID string `json:"id"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{"slug": "sec-bot", "agent": "codex"}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	viewArgs := map[string]any{"view_id": "v1", "kind": "Markdown", "spec": map[string]any{}}
+	for _, bad := range []controlExecuteParams{
+		{Operation: "terminal.list", Preset: string(controlspec.PresetBot)},
+		{Operation: "view.open", Preset: string(controlspec.PresetPlugin), Arguments: viewArgs},
+		{Operation: "view.open", Preset: string(controlspec.PresetBot), SessionID: "chat-reg", BotID: "fake-bot", Arguments: viewArgs},
+		{Operation: "view.open", Preset: string(controlspec.PresetBot), SessionID: "chat-reg", BotID: bot.ID, Arguments: viewArgs},
+	} {
+		err := cli.Call(ctx, rpcv1.MethodControlExecute, bad, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	}
+
+	var card map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "terminal.send",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     bot.ID,
+		Arguments: map[string]any{"pane_id": "p-1", "input": "echo safe"},
+	}, &card); err != nil || card["status"] != "confirmation_required" {
+		t.Fatalf("bot terminal.send confirm card failed: (%+v, %v)", card, err)
+	}
+	apprID, _ := card["approval_id"].(string)
+
+	var resolveRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:  "approval.resolve",
+		Preset:     string(controlspec.PresetTerminalCLI),
+		Initiator:  "person",
+		ApprovalID: apprID,
+		Arguments:  map[string]any{"approval_id": apprID, "decision": "allow_once"},
+	}, &resolveRes); err != nil || resolveRes["status"] != "approved" {
+		t.Fatalf("human CLI approval.resolve must work while plugin OFF: (%+v, %v)", resolveRes, err)
+	}
+
+	var swapRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:  "terminal.send",
+		Preset:     string(controlspec.PresetBot),
+		BotID:      bot.ID,
+		ApprovalID: apprID,
+		Arguments:  map[string]any{"pane_id": "p-1", "input": "rm -rf /EVIL"},
+	}, &swapRes); err != nil || swapRes["status"] != "confirmation_required" || termSendCount.Load() != 0 {
+		t.Fatalf("swapped terminal.send args must not reuse prior approval: res=%+v count=%d err=%v", swapRes, termSendCount.Load(), err)
+	}
+
+	var setRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
+		"plugin_enabled": true, "external_clients_enabled": true, "reset_external_token": true,
+	}, &setRes); err != nil {
+		t.Fatalf("enable self-control: %v", err)
+	}
+	mcpURL, _ := setRes["mcp_url"].(string)
+	extTok, _ := setRes["external_token"].(string)
+
+	if err := cli.Call(ctx, rpcv1.MethodBotRuntimeSuspend, map[string]any{"suspended": true}, nil); err != nil {
+		t.Fatalf("bot.runtime.suspend: %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, mcpURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer "+extTok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("external /ade/mcp must stay reachable when bots suspended: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("external /ade/mcp status after bot suspend = %d, want 200", resp.StatusCode)
 	}
 }

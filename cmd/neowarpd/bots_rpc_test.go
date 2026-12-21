@@ -358,7 +358,8 @@ func TestConsoleCLISubcommandsOverLocalIPC(t *testing.T) {
 				uiMu.Unlock()
 				return control.UIActionReceipt{TabID: "tab-cli", Focused: req.Focus, Opened: []string{req.Path}}, nil
 			}),
-			OnReady: func(*Daemon) {
+			OnReady: func(d *Daemon) {
+				d.mcpSrv.SetPolicy(true, false)
 				close(ready)
 			},
 		})
@@ -832,11 +833,12 @@ func TestDaemonConcurrencyCLIDoubleDashSnoozeAutonomyAndSelectedSkills(t *testin
 		t.Fatalf("expected item_uid=-dash-item, got %+v", p1)
 	}
 	m2, p2, err := buildFileCall("open", []string{"--worktree-root", t.TempDir(), "--", "-dash-file.txt"}, &target, &errBuf)
-	if err != nil || m2 != rpcv1.MethodBotUIAction {
+	if err != nil || m2 != rpcv1.MethodControlExecute {
 		t.Fatalf("file open -- -dash-file.txt failed: method=%q err=%v stderr=%s", m2, err, errBuf.String())
 	}
-	if p2.(control.UIActionRequest).Path != "-dash-file.txt" {
-		t.Fatalf("expected path=-dash-file.txt, got %+v", p2)
+	cp2, ok := p2.(controlExecuteParams)
+	if !ok || cp2.Operation != "file.open" || cp2.Arguments["path"] != "-dash-file.txt" {
+		t.Fatalf("expected control.execute file.open path=-dash-file.txt, got %+v", p2)
 	}
 }
 
