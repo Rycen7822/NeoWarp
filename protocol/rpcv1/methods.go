@@ -10,6 +10,8 @@ const (
 	MethodDaemonStatus             = "daemon.status"
 	MethodDaemonDrain              = "daemon.drain"
 	MethodDaemonShutdown           = "daemon.shutdown"
+	MethodDaemonSelfControlSet     = "daemon.self_control.set"
+	MethodDaemonSelfControlStatus  = "daemon.self_control.status"
 	MethodGoalCreate               = "goal.create"
 	MethodGoalGet                  = "goal.get"
 	MethodGoalList                 = "goal.list"
@@ -76,28 +78,33 @@ const (
 )
 
 const (
-	MethodChatSessionCreate    = "chat.session.create"
-	MethodChatSessionList      = "chat.session.list"
-	MethodChatSessionGet       = "chat.session.get"
-	MethodChatSessionClose     = "chat.session.close"
-	MethodChatSessionSend      = "chat.session.send"
-	MethodChatSessionSteer     = "chat.session.steer"
-	MethodChatSessionStop      = "chat.session.stop"
-	MethodChatSessionRewind    = "chat.session.rewind"
-	MethodChatSessionFork      = "chat.session.fork"
-	MethodChatSessionHandoff   = "chat.session.handoff"
-	MethodChatHistoryPage      = "chat.history.page"
-	MethodChatQueueList        = "chat.queue.list"
-	MethodChatQueueEdit        = "chat.queue.edit"
-	MethodChatQueueReorder     = "chat.queue.reorder"
-	MethodChatQueueRemove      = "chat.queue.remove"
-	MethodChatQueueSendAll     = "chat.queue.sendAll"
-	MethodChatQueueResume      = "chat.queue.resume"
-	MethodChatModelsList       = "chat.models.list"
-	MethodChatAttachmentUpload = "chat.attachment.upload"
-	MethodChatSubscribe        = "chat.subscribe"
-	MethodChatUnsubscribe      = "chat.unsubscribe"
-	MethodChatEvent            = "chat.event"
+	MethodChatSessionCreate        = "chat.session.create"
+	MethodChatSessionList          = "chat.session.list"
+	MethodChatSessionGet           = "chat.session.get"
+	MethodChatSessionClose         = "chat.session.close"
+	MethodChatSessionSend          = "chat.session.send"
+	MethodChatSessionSteer         = "chat.session.steer"
+	MethodChatSessionStop          = "chat.session.stop"
+	MethodChatSessionRewind        = "chat.session.rewind"
+	MethodChatSessionFork          = "chat.session.fork"
+	MethodChatSessionHandoff       = "chat.session.handoff"
+	MethodChatHistoryPage          = "chat.history.page"
+	MethodChatQueueList            = "chat.queue.list"
+	MethodChatQueueEdit            = "chat.queue.edit"
+	MethodChatQueueReorder         = "chat.queue.reorder"
+	MethodChatQueueRemove          = "chat.queue.remove"
+	MethodChatQueueSendAll         = "chat.queue.sendAll"
+	MethodChatQueueResume          = "chat.queue.resume"
+	MethodChatModelsList           = "chat.models.list"
+	MethodChatAttachmentUpload     = "chat.attachment.upload"
+	MethodChatSubscribe            = "chat.subscribe"
+	MethodChatUnsubscribe          = "chat.unsubscribe"
+	MethodChatEvent                = "chat.event"
+	MethodChatPromptList           = "chat.prompt.list"
+	MethodChatPromptResolve        = "chat.prompt.resolve"
+	MethodChatPromptCancel         = "chat.prompt.cancel"
+	MethodChatPermissionRulesList  = "chat.permission.rules.list"
+	MethodChatPermissionRuleRevoke = "chat.permission.rule.revoke"
 )
 
 const (
@@ -174,6 +181,18 @@ const (
 	MethodWorkspaceCreate   = "workspace.create"
 	MethodWorkspaceUpdate   = "workspace.update"
 	MethodWorkspaceRemove   = "workspace.remove"
+)
+
+// Control-plane execution and desktop reverse bridge RPC methods.
+const (
+	MethodControlExecute      = "control.execute"
+	MethodControlCatalog      = "control.catalog"
+	MethodDesktopRegister     = "desktop.register"
+	MethodDesktopUnregister   = "desktop.unregister"
+	MethodDesktopUIExecute    = "desktop.ui.execute"
+	MethodDesktopTerminalOp   = "desktop.terminal.op"
+	MethodDesktopViewDispatch = "desktop.view.dispatch"
+	MethodDesktopStatusUpdate = "desktop.status.update"
 )
 
 // RequiredCapability returns the manifest capability required to call a host

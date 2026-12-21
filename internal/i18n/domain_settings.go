@@ -238,24 +238,34 @@ const (
 	KeySettingsZeroWebviewNativeArchitecture            Key = "settings.zero_webview_native_architecture"
 	KeySettingsZoom                                     Key = "settings.zoom"
 
-	KeySettingsKbClosePane       Key = "settings.kb_close_pane"
-	KeySettingsKbCloseTab        Key = "settings.kb_close_tab"
-	KeySettingsKbCommandPalette  Key = "settings.kb_command_palette"
-	KeySettingsKbFindInTerminal  Key = "settings.kb_find_in_terminal"
-	KeySettingsKbNewTab          Key = "settings.kb_new_tab"
-	KeySettingsKbNextTab         Key = "settings.kb_next_tab"
-	KeySettingsKbOpenSettings    Key = "settings.kb_open_settings"
-	KeySettingsKbPrevTab         Key = "settings.kb_prev_tab"
-	KeySettingsKbReopenClosedTab Key = "settings.kb_reopen_closed_tab"
-	KeySettingsKbSplitDown       Key = "settings.kb_split_down"
-	KeySettingsKbSplitRight      Key = "settings.kb_split_right"
-	KeySettingsKbToggleRichInput Key = "settings.kb_toggle_rich_input"
-	KeySettingsNavAdePlugins     Key = "settings.nav_ade_plugins"
-	KeySettingsNavCode           Key = "settings.nav_code"
-	KeySettingsNavEditor         Key = "settings.nav_editor"
-	KeySettingsNavFeatures       Key = "settings.nav_features"
-	KeySettingsNavKeyboardShort  Key = "settings.nav_keyboard_shortcuts"
-	KeySettingsNavPrivacy        Key = "settings.nav_privacy"
+	KeySettingsKbClosePane                    Key = "settings.kb_close_pane"
+	KeySettingsKbCloseTab                     Key = "settings.kb_close_tab"
+	KeySettingsKbCommandPalette               Key = "settings.kb_command_palette"
+	KeySettingsKbFindInTerminal               Key = "settings.kb_find_in_terminal"
+	KeySettingsKbNewTab                       Key = "settings.kb_new_tab"
+	KeySettingsKbNextTab                      Key = "settings.kb_next_tab"
+	KeySettingsKbOpenSettings                 Key = "settings.kb_open_settings"
+	KeySettingsKbPrevTab                      Key = "settings.kb_prev_tab"
+	KeySettingsKbReopenClosedTab              Key = "settings.kb_reopen_closed_tab"
+	KeySettingsKbSplitDown                    Key = "settings.kb_split_down"
+	KeySettingsKbSplitRight                   Key = "settings.kb_split_right"
+	KeySettingsKbToggleRichInput              Key = "settings.kb_toggle_rich_input"
+	KeySettingsNavAdePlugins                  Key = "settings.nav_ade_plugins"
+	KeySettingsNavCode                        Key = "settings.nav_code"
+	KeySettingsNavEditor                      Key = "settings.nav_editor"
+	KeySettingsNavFeatures                    Key = "settings.nav_features"
+	KeySettingsNavKeyboardShort               Key = "settings.nav_keyboard_shortcuts"
+	KeySettingsNavPrivacy                     Key = "settings.nav_privacy"
+	KeySettingsSelfControlHeading             Key = "settings.self_control.heading"
+	KeySettingsSelfControlEnabled             Key = "settings.self_control.enabled"
+	KeySettingsSelfControlEnabledDesc         Key = "settings.self_control.enabled_desc"
+	KeySettingsSelfControlExternalClients     Key = "settings.self_control.external_clients"
+	KeySettingsSelfControlExternalClientsDesc Key = "settings.self_control.external_clients_desc"
+	KeySettingsSelfControlCopyConfig          Key = "settings.self_control.copy_config"
+	KeySettingsSelfControlConfigCopied        Key = "settings.self_control.config_copied"
+	KeySettingsSelfControlResetToken          Key = "settings.self_control.reset_token"
+	KeySettingsSelfControlTokenReset          Key = "settings.self_control.token_reset"
+	KeySettingsSelfControlDisabledNotice      Key = "settings.self_control.disabled_notice"
 )
 
 func init() {
@@ -580,5 +590,33 @@ func init() {
 		KeySettingsNavFeatures:                    {en: "Features", zh: "功能"},
 		KeySettingsNavKeyboardShort:               {en: "Keyboard shortcuts", zh: "快捷键"},
 		KeySettingsNavPrivacy:                     {en: "Privacy", zh: "隐私"},
+		KeySettingsSelfControlHeading: {
+			en: "Agent Self-Control Plugin",
+			zh: "Agent 自控插件",
+		},
+		KeySettingsSelfControlEnabled: {
+			en: "Enable Agent Self-Control plugin",
+			zh: "启用 Agent 自控插件",
+		},
+		KeySettingsSelfControlEnabledDesc: {
+			en: "Expose local CLI and loopback /ade/mcp controls to standard chats and local/WSL2 terminals; turning off revokes non-Bot tokens.",
+			zh: "向普通对话与本地/WSL2 终端开放自控 CLI 与 /ade/mcp；关闭后立即吊销所有非 Bot 令牌。",
+		},
+		KeySettingsSelfControlExternalClients: {
+			en: "Allow external local clients",
+			zh: "允许本机外部客户端接入",
+		},
+		KeySettingsSelfControlExternalClientsDesc: {
+			en: "Permit external local MCP/CLI clients to connect with a generated token (protected by project isolation and confirmation rules).",
+			zh: "允许本机外部 MCP/CLI 客户端凭动态令牌接入（仍受项目隔离、Origin 拦截与确认策略保护）。",
+		},
+		KeySettingsSelfControlCopyConfig:   {en: "Copy client config", zh: "复制接入配置"},
+		KeySettingsSelfControlConfigCopied: {en: "Client config copied", zh: "已复制接入配置"},
+		KeySettingsSelfControlResetToken:   {en: "Reset token", zh: "重置令牌"},
+		KeySettingsSelfControlTokenReset:   {en: "External token reset", zh: "已重置外部令牌"},
+		KeySettingsSelfControlDisabledNotice: {
+			en: "Agent Self-Control plugin is disabled. Enable it in Settings → ADE & Plugins.",
+			zh: "Agent 自控插件未启用，请在设置 → ADE 与插件中开启。",
+		},
 	})
 }

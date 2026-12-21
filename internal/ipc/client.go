@@ -49,10 +49,13 @@ type Client struct {
 
 	nextID atomic.Uint64
 
-	reqCtx    context.Context
-	reqCancel context.CancelFunc
-	handlerWG sync.WaitGroup
-	readDone  chan struct{}
+	reqCtx      context.Context
+	reqCancel   context.CancelFunc
+	handlerWG   sync.WaitGroup
+	readDone    chan struct{}
+	inMu        sync.Mutex
+	inflightInt map[uint64]context.CancelFunc
+	inflightStr map[string]context.CancelFunc
 
 	mu         sync.Mutex
 	pendingInt map[uint64]chan rpcv1.Response
@@ -67,13 +70,15 @@ type Client struct {
 func NewClient(rw io.ReadWriteCloser, cfg ClientConfig) *Client {
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	c := &Client{
-		cfg:        cfg.withDefaults(),
-		rw:         rw,
-		reqCtx:     reqCtx,
-		reqCancel:  reqCancel,
-		readDone:   make(chan struct{}),
-		pendingInt: make(map[uint64]chan rpcv1.Response),
-		done:       make(chan struct{}),
+		cfg:         cfg.withDefaults(),
+		rw:          rw,
+		reqCtx:      reqCtx,
+		reqCancel:   reqCancel,
+		readDone:    make(chan struct{}),
+		inflightInt: make(map[uint64]context.CancelFunc),
+		inflightStr: make(map[string]context.CancelFunc),
+		pendingInt:  make(map[uint64]chan rpcv1.Response),
+		done:        make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -281,10 +286,42 @@ func (c *Client) writeErrorResponse(id *rpcv1.ID, code int, msg string, data any
 }
 
 func (c *Client) dispatchRequest(req rpcv1.Request) {
+	callCtx, cancel := context.WithCancel(c.reqCtx)
+	var idNum uint64
+	var useInt bool
+	var idStr string
+	if req.ID != nil && req.ID.IsSet() {
+		if n, ok := req.ID.Uint64(); ok {
+			idNum = n
+			useInt = true
+			c.inMu.Lock()
+			c.inflightInt[idNum] = cancel
+			c.inMu.Unlock()
+		} else {
+			idStr = req.ID.String()
+			c.inMu.Lock()
+			c.inflightStr[idStr] = cancel
+			c.inMu.Unlock()
+		}
+	}
+
 	c.handlerWG.Add(1)
 	go func() {
 		defer c.handlerWG.Done()
-		res, err := c.cfg.OnRequest(c.reqCtx, req.Method, req.Params)
+		defer func() {
+			cancel()
+			if useInt {
+				c.inMu.Lock()
+				delete(c.inflightInt, idNum)
+				c.inMu.Unlock()
+			} else if idStr != "" {
+				c.inMu.Lock()
+				delete(c.inflightStr, idStr)
+				c.inMu.Unlock()
+			}
+		}()
+
+		res, err := c.cfg.OnRequest(callCtx, req.Method, req.Params)
 		if err != nil {
 			code, msg, data := mapRPCError(err, nil)
 			c.writeErrorResponse(req.ID, code, msg, data)
@@ -299,6 +336,24 @@ func (c *Client) dispatchRequest(req rpcv1.Request) {
 			writeCompactTooLarge(c.writeMsg, req.ID)
 		}
 	}()
+}
+
+func (c *Client) handleCancelRequest(raw json.RawMessage) {
+	var params rpcv1.CancelRequestParams
+	if err := json.Unmarshal(raw, &params); err != nil || !params.ID.IsSet() {
+		return
+	}
+	c.inMu.Lock()
+	var cancel context.CancelFunc
+	if n, ok := params.ID.Uint64(); ok {
+		cancel = c.inflightInt[n]
+	} else {
+		cancel = c.inflightStr[params.ID.String()]
+	}
+	c.inMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (c *Client) removePending(id uint64) {
@@ -339,14 +394,6 @@ func (c *Client) readLoop() {
 	}()
 
 	reader := bufio.NewReaderSize(c.rw, ipcReadBufSize)
-	type wireFrame struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      *rpcv1.ID       `json:"id,omitempty"`
-		Method  string          `json:"method,omitempty"`
-		Params  json.RawMessage `json:"params,omitempty"`
-		Result  json.RawMessage `json:"result,omitempty"`
-		Error   *rpcv1.Error    `json:"error,omitempty"`
-	}
 	for {
 		raw, err := rpcv1.ReadMessage(reader, c.cfg.MaxMessageBytes)
 		if err != nil {
@@ -370,6 +417,10 @@ func (c *Client) readLoop() {
 			continue
 		}
 		if frame.Method != "" {
+			if frame.Method == rpcv1.MethodCancelRequest {
+				c.handleCancelRequest(frame.Params)
+				continue
+			}
 			if c.cfg.OnRequest != nil {
 				req := rpcv1.Request{
 					JSONRPC: frame.JSONRPC,

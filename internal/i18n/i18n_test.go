@@ -152,6 +152,11 @@ func TestCatalogCoversRequiredDomains(t *testing.T) {
 		KeyChatTitle, KeyChatNewTab, KeyChatToggleTerminalCover,
 		KeyBotsTitle, KeyBotsHome, KeyBotsChiefOfStaff,
 		KeySettingsChatHeading, KeySettingsBotsHeading, KeySettingsBotsEnabled,
+		KeySettingsSelfControlHeading, KeySettingsSelfControlEnabled,
+		KeySettingsSelfControlExternalClients, KeySettingsSelfControlDisabledNotice,
+		KeyShellCrossProjectApprovalTitle, KeyShellApprovalScopeOnce,
+		KeyShellApprovalScopeSession, KeyShellApprovalScopeProject,
+		KeyShellApprovalScopeRevoke, KeyKitToastDismiss, KeyKitStatusPillProgress,
 	}
 	for _, loc := range SupportedLocales() {
 		for _, k := range requiredKeys {

@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -24,15 +25,20 @@ type TextAppend struct {
 }
 
 type WireItem struct {
-	ItemID         string      `json:"item_id"`
-	Kind           ItemKind    `json:"kind"`
-	Role           string      `json:"role,omitempty"`
-	TurnItemID     string      `json:"turn_item_id,omitempty"`
-	LifecycleState string      `json:"lifecycle_state,omitempty"`
-	Shortened      bool        `json:"shortened,omitempty"`
-	Text           string      `json:"text,omitempty"`
-	OutputHead     string      `json:"output_head,omitempty"`
-	TextAppend     *TextAppend `json:"text_append,omitempty"`
+	ItemID         string          `json:"item_id"`
+	Kind           ItemKind        `json:"kind"`
+	Role           string          `json:"role,omitempty"`
+	TurnItemID     string          `json:"turn_item_id,omitempty"`
+	LifecycleState string          `json:"lifecycle_state,omitempty"`
+	Shortened      bool            `json:"shortened,omitempty"`
+	Text           string          `json:"text,omitempty"`
+	OutputHead     string          `json:"output_head,omitempty"`
+	TextAppend     *TextAppend     `json:"text_append,omitempty"`
+	ToolName       string          `json:"tool_name,omitempty"`
+	RawInput       json.RawMessage `json:"raw_input,omitempty"`
+	RawOutput      json.RawMessage `json:"raw_output,omitempty"`
+	IsError        bool            `json:"is_error,omitempty"`
+	PayloadJSON    string          `json:"payload_json,omitempty"`
 }
 
 type WireEventType string
@@ -46,11 +52,12 @@ const (
 
 // WireEvent is a single subscription event processed symmetrically by sender and reader.
 type WireEvent struct {
-	Type           WireEventType `json:"type"`
-	Epoch          string        `json:"epoch"`
-	Items          []WireItem    `json:"items,omitempty"`
-	RemovedItemIDs []string      `json:"removed_item_ids,omitempty"`
-	TurnRunning    bool          `json:"turn_running,omitempty"`
+	Type             WireEventType `json:"type"`
+	Epoch            string        `json:"epoch"`
+	Items            []WireItem    `json:"items,omitempty"`
+	RemovedItemIDs   []string      `json:"removed_item_ids,omitempty"`
+	TurnRunning      bool          `json:"turn_running,omitempty"`
+	ContextUsageJSON string        `json:"context_usage_json,omitempty"`
 }
 
 type baseEntry struct {

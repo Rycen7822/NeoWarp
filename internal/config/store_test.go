@@ -544,7 +544,9 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	if def.EffectiveChatDefaultAgent() != "" || !def.ChatQueueFollowUpsEnabled() ||
 		def.EffectiveChatContentWidth() != ChatContentWidthDefault ||
 		def.EffectiveChatFontScale() != DefaultChatFontScale ||
-		def.BotsEnabled || def.BotsKeepDaemonAlive || def.BotsAutoApproveUIActions {
+		def.BotsEnabled || def.BotsKeepDaemonAlive || def.BotsAutoApproveUIActions ||
+		def.AgentSelfControlPluginEnabled || def.AgentSelfControlExternalClients ||
+		def.EffectiveAgentSelfControlExternalClients() {
 		t.Fatalf("unexpected Chat/Bot defaults: %+v", def)
 	}
 	rawDef, err := json.Marshal(def)
@@ -559,6 +561,8 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 		"bots_enabled",
 		"bots_keep_daemon_alive",
 		"bots_auto_approve_ui_actions",
+		"agent_self_control_plugin_enabled",
+		"agent_self_control_external_clients",
 	} {
 		if strings.Contains(string(rawDef), key) {
 			t.Fatalf("default JSON should omit %q via omitempty, got %s", key, string(rawDef))
@@ -573,6 +577,8 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	want.BotsEnabled = true
 	want.BotsKeepDaemonAlive = true
 	want.BotsAutoApproveUIActions = true
+	want.AgentSelfControlPluginEnabled = true
+	want.AgentSelfControlExternalClients = true
 	if err := store.Save(ctx, want); err != nil {
 		t.Fatalf("Save chat/bot settings: %v", err)
 	}
@@ -583,8 +589,24 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	if got.ChatDefaultAgent != "acp:antigravity" || got.EffectiveChatDefaultAgent() != "acp:antigravity" ||
 		got.ChatQueueFollowUpsEnabled() || got.EffectiveChatContentWidth() != ChatContentWidthWide ||
 		got.EffectiveChatFontScale() != 115 || !got.BotsEnabled ||
-		!got.BotsKeepDaemonAlive || !got.BotsAutoApproveUIActions {
+		!got.BotsKeepDaemonAlive || !got.BotsAutoApproveUIActions ||
+		!got.AgentSelfControlPluginEnabled || !got.AgentSelfControlExternalClients ||
+		!got.EffectiveAgentSelfControlExternalClients() {
 		t.Fatalf("chat/bot round-trip mismatch: %+v", got)
+	}
+
+	masterOff := DefaultSettings()
+	masterOff.AgentSelfControlExternalClients = true
+	if err := store.Save(ctx, masterOff); err != nil {
+		t.Fatalf("Save master-off self-control settings: %v", err)
+	}
+	loadedMasterOff, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load master-off self-control settings: %v", err)
+	}
+	if loadedMasterOff.AgentSelfControlPluginEnabled || !loadedMasterOff.AgentSelfControlExternalClients ||
+		loadedMasterOff.EffectiveAgentSelfControlExternalClients() {
+		t.Fatalf("unexpected master-off self-control state: %+v", loadedMasterOff)
 	}
 
 	cases := []struct {

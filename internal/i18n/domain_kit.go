@@ -22,6 +22,15 @@ const (
 	KeyKitNavigate             Key = "kit.navigate"
 	KeyKitNoMatchingOptions    Key = "kit.no_matching_options"
 	KeyKitSelect               Key = "kit.select"
+	KeyKitStatusActive         Key = "kit.status_active"
+	KeyKitStatusPillProgress   Key = "kit.status_pill_progress"
+	KeyKitStatusProgressLabel  Key = "kit.status_progress_label"
+	KeyKitToastDismiss         Key = "kit.toast_dismiss"
+	KeyKitToastError           Key = "kit.toast_error"
+	KeyKitToastInfo            Key = "kit.toast_info"
+	KeyKitToastJumpToTab       Key = "kit.toast_jump_to_tab"
+	KeyKitToastSuccess         Key = "kit.toast_success"
+	KeyKitToastWarning         Key = "kit.toast_warning"
 )
 
 func init() {
@@ -47,5 +56,14 @@ func init() {
 		KeyKitNavigate:             {en: "Navigate", zh: "选择"},
 		KeyKitNoMatchingOptions:    {en: "No matching options", zh: "无匹配选项"},
 		KeyKitSelect:               {en: "Select...", zh: "请选择..."},
+		KeyKitStatusActive:         {en: "Active", zh: "进行中"},
+		KeyKitStatusPillProgress:   {en: "%d%%", zh: "%d%%"},
+		KeyKitStatusProgressLabel:  {en: "%s · %d%%", zh: "%s · %d%%"},
+		KeyKitToastDismiss:         {en: "Dismiss notification", zh: "关闭通知"},
+		KeyKitToastError:           {en: "Error", zh: "错误"},
+		KeyKitToastInfo:            {en: "Info", zh: "提示"},
+		KeyKitToastJumpToTab:       {en: "Open tab", zh: "跳转标签"},
+		KeyKitToastSuccess:         {en: "Success", zh: "成功"},
+		KeyKitToastWarning:         {en: "Warning", zh: "警告"},
 	})
 }

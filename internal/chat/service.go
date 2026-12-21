@@ -53,6 +53,8 @@ type ServiceOptions struct {
 	CatalogProbe         catalog.Probe
 	RevertProvider       func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
 	ResolveSessionLaunch func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
+	ResolveMCPServers    func(ctx context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec
+	OnSessionClosed      func(sessionID string)
 	EmitWireEvent        func(sessionID string, event chatjournal.WireEvent)
 }
 
@@ -67,6 +69,7 @@ type Service struct {
 	checkpoints *checkpoints.Service
 	rewinder    *checkpoints.RewindOrchestrator
 	attachments *attachments.Store
+	prompts     *PromptRegistry
 
 	streamMu        sync.Mutex
 	streams         map[string]*sessionStream
@@ -128,6 +131,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		checkpoints:     cpSvc,
 		rewinder:        rw,
 		attachments:     attStore,
+		prompts:         NewPromptRegistry(opts.DB),
 		streams:         make(map[string]*sessionStream),
 		liveSessions:    make(map[string]*liveSessionEntry),
 		liveTurns:       make(map[string]*liveTurnState),
@@ -152,6 +156,9 @@ func NewService(opts ServiceOptions) (*Service, error) {
 func (s *Service) Close() {
 	if s == nil {
 		return
+	}
+	if s.prompts != nil {
+		s.prompts.Close("service closed")
 	}
 	s.closeAllLiveSessions()
 	s.closeAllStreams()

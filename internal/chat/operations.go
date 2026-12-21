@@ -82,6 +82,14 @@ type RewindRequest struct {
 	ItemID        string `json:"item_id"`
 	ExpectedEpoch string `json:"expected_epoch,omitempty"`
 	RestoreFiles  bool   `json:"restore_files,omitempty"`
+	Files         *bool  `json:"files,omitempty"`
+}
+
+func (r RewindRequest) effectiveRestoreFiles() bool {
+	if r.Files != nil {
+		return *r.Files
+	}
+	return r.RestoreFiles
 }
 
 type ForkRequest struct {
@@ -330,12 +338,23 @@ func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 		s.sendMu.Unlock()
 		return chatjournal.ErrNotFound
 	}
+	var settled []PendingPrompt
+	if s.prompts != nil {
+		settled = s.prompts.CancelSession(sessionID, "session closed")
+		s.prompts.ClearSessionRules(sessionID)
+	}
 	detachedLive := s.detachLiveSession(sessionID, true)
 	s.sendMu.Unlock()
 
+	if len(settled) > 0 {
+		s.emitSettledPromptWires(settled)
+	}
 	s.closeStream(sessionID)
 	if detachedLive != nil {
 		_ = detachedLive.Close(ctx)
+	}
+	if s.opts.OnSessionClosed != nil {
+		s.opts.OnSessionClosed(sessionID)
 	}
 	return nil
 }
@@ -444,12 +463,16 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 }
 
 func (s *Service) StopSession(ctx context.Context, sessionID string) error {
-	return s.withOpenSession(ctx, sessionID, func(_ chatjournal.Session) error {
+	var settled []PendingPrompt
+	err := s.withOpenSession(ctx, sessionID, func(_ chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, sessionID)
 		if err != nil {
 			return err
 		}
 		s.FlushStream(sessionID)
+		if s.prompts != nil {
+			settled = s.prompts.CancelSession(sessionID, "session stopped")
+		}
 		s.interruptLiveSession(ctx, sessionID)
 		if err := s.clearActiveTurnState(ctx, sessionID); err != nil {
 			return err
@@ -459,6 +482,10 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 			Sequence: state.LastSequence,
 		})
 	})
+	if len(settled) > 0 {
+		s.recordSettledPrompts(ctx, settled)
+	}
+	return err
 }
 
 func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpoints.RewindResult, error) {
@@ -483,7 +510,7 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 			SessionID:     req.SessionID,
 			ItemID:        req.ItemID,
 			ExpectedEpoch: req.ExpectedEpoch,
-			RestoreFiles:  req.RestoreFiles,
+			RestoreFiles:  req.effectiveRestoreFiles(),
 		}, checkpoints.RewindHooks{
 			RevertProvider: s.revertProvider,
 		})

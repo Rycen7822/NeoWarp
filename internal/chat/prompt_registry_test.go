@@ -1,0 +1,1127 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/acp"
+	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
+	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+type interactiveTestAdapter struct {
+	mu      sync.Mutex
+	opens   int
+	configs []adapters.SessionConfig
+	onSend  func(ctx context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error
+}
+
+func (a *interactiveTestAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "interactive-test", Provider: "claude"}
+}
+
+func (a *interactiveTestAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{DefaultModel: "test-model"}, nil
+}
+
+func (a *interactiveTestAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	a.mu.Lock()
+	a.opens++
+	a.configs = append(a.configs, cfg)
+	onSend := a.onSend
+	a.mu.Unlock()
+	return &interactiveTestLiveSession{
+		id:     "prov-live-1",
+		cfg:    cfg,
+		onSend: onSend,
+	}, nil
+}
+
+func (a *interactiveTestAdapter) openCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.opens
+}
+
+type interactiveTestLiveSession struct {
+	id     string
+	cfg    adapters.SessionConfig
+	onSend func(ctx context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error
+}
+
+func (s *interactiveTestLiveSession) SessionID() string { return s.id }
+
+func (s *interactiveTestLiveSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if s.onSend != nil {
+		return s.onSend(ctx, s.cfg, req)
+	}
+	return nil
+}
+
+func (s *interactiveTestLiveSession) Interrupt(context.Context) error                { return nil }
+func (s *interactiveTestLiveSession) SetModel(context.Context, string, string) error { return nil }
+func (s *interactiveTestLiveSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *interactiveTestLiveSession) Close(context.Context) error { return nil }
+
+func waitForPendingPrompts(t *testing.T, svc *Service, sessionID string, want int) []PendingPrompt {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		list, err := svc.ListPrompts(context.Background(), sessionID)
+		if err != nil {
+			t.Fatalf("ListPrompts: %v", err)
+		}
+		if len(list) >= want {
+			return list
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d pending prompts on %q", want, sessionID)
+	return nil
+}
+
+func TestInboundRequestBlockingResolveAllowAndMultiQuestion(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var wireMu sync.Mutex
+	var wireEvents []chatjournal.WireEvent
+	var mcpCalled atomic.Bool
+	var closedSessions []string
+	var closeMu sync.Mutex
+
+	approvalDecCh := make(chan adapters.InboundDecision, 1)
+	questionDecCh := make(chan adapters.InboundDecision, 1)
+	turnDoneCh := make(chan struct{}, 1)
+
+	adp := &interactiveTestAdapter{
+		onSend: func(sendCtx context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+			go func() {
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-iq-1"})
+				dec1, err := cfg.OnInboundRequest(sendCtx, adapters.InboundRequest{
+					RequestID: "req-appr-1",
+					Kind:      "can_use_tool",
+					Method:    "can_use_tool",
+					ToolName:  "Bash",
+					ToolUseID: "tu-1",
+					Payload:   json.RawMessage(`{"tool_name":"Bash","input":{"command":"go test ./..."}}`),
+				})
+				if err != nil {
+					return
+				}
+				approvalDecCh <- dec1
+
+				dec2, err := cfg.OnInboundRequest(sendCtx, adapters.InboundRequest{
+					RequestID:               "req-q-1",
+					Kind:                    "can_use_tool",
+					Method:                  "can_use_tool",
+					ToolName:                "AskUserQuestion",
+					ToolUseID:               "tu-2",
+					RequiresUserInteraction: true,
+					Payload: json.RawMessage(`{
+						"tool_name":"AskUserQuestion",
+						"input":{
+							"questions":[
+								{
+									"id":"q_db",
+									"header":"Database",
+									"question":"Which store?",
+									"options":[
+										{"id":"sqlite","label":"SQLite","recommended":true},
+										{"id":"postgres","label":"PostgreSQL"}
+									]
+								},
+								{
+									"id":"q_tags",
+									"header":"Features",
+									"question":"Enable extras?",
+									"multiSelect":true,
+									"free_text":true,
+									"options":[
+										{"id":"wal","label":"WAL"},
+										{"id":"fts","label":"FTS5"}
+									]
+								}
+							]
+						}
+					}`),
+				})
+				if err != nil {
+					return
+				}
+				questionDecCh <- dec2
+
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "All done."})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted})
+				turnDoneCh <- struct{}{}
+			}()
+			return nil
+		},
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		AdapterFactory: func(string) (adapters.Adapter, error) { return adp, nil },
+		ResolveMCPServers: func(_ context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec {
+			mcpCalled.Store(true)
+			return []adapters.MCPServerSpec{{
+				Name:    "neowarp-ade",
+				URL:     "http://127.0.0.1:43210/ade/mcp",
+				Headers: map[string]string{"Authorization": "Bearer test-" + sess.ID + "-" + provider},
+			}}
+		},
+		OnSessionClosed: func(sessionID string) {
+			closeMu.Lock()
+			closedSessions = append(closedSessions, sessionID)
+			closeMu.Unlock()
+		},
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			wireMu.Lock()
+			wireEvents = append(wireEvents, ev)
+			wireMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	wsDir := t.TempDir()
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-iq",
+		WorkspaceDir: wsDir,
+		ProviderKind: "claude",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-iq", Text: "run tests"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	pending1 := waitForPendingPrompts(t, svc, "s-iq", 1)
+	p1 := pending1[0]
+	if p1.Kind != PromptKindApproval || p1.ToolName != "Bash" || p1.CommandPreview != "go test ./..." {
+		t.Fatalf("unexpected approval prompt: %+v", p1)
+	}
+	if !mcpCalled.Load() || len(adp.configs) == 0 || len(adp.configs[0].MCPServers) != 1 ||
+		adp.configs[0].MCPServers[0].Name != "neowarp-ade" {
+		t.Fatalf("ResolveMCPServers not propagated to SessionConfig: %+v", adp.configs)
+	}
+
+	if _, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		SessionID: "s-iq",
+		PromptID:  p1.PromptID,
+		Decision:  "approve",
+		Scope:     PromptScopeOnce,
+	}); err != nil {
+		t.Fatalf("ResolvePrompt(approval): %v", err)
+	}
+
+	select {
+	case dec1 := <-approvalDecCh:
+		if !dec1.Allow || dec1.Cancel {
+			t.Fatalf("approval decision = %+v, want Allow=true Cancel=false", dec1)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approval decision")
+	}
+
+	pending2 := waitForPendingPrompts(t, svc, "s-iq", 1)
+	p2 := pending2[0]
+	if p2.Kind != PromptKindQuestion || len(p2.Questions) != 2 || !p2.Questions[1].MultiSelect {
+		t.Fatalf("unexpected multi-question prompt: %+v", p2)
+	}
+
+	if _, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		SessionID: "s-iq",
+		PromptID:  p2.PromptID,
+		Decision:  "answer",
+		Answers: map[string][]string{
+			"q_db":   {"sqlite"},
+			"q_tags": {"wal", "fts"},
+		},
+		CustomAnswers: map[string]string{
+			"q_tags": "custom-ext",
+		},
+	}); err != nil {
+		t.Fatalf("ResolvePrompt(question): %v", err)
+	}
+
+	select {
+	case dec2 := <-questionDecCh:
+		if !dec2.Allow || dec2.Cancel {
+			t.Fatalf("question decision = %+v, want Allow=true", dec2)
+		}
+		if dec2.FormResponse == nil || dec2.FormResponse["answers"] == nil {
+			t.Fatalf("expected FormResponse answers, got %+v", dec2.FormResponse)
+		}
+		var updated struct {
+			Answers map[string]string `json:"answers"`
+		}
+		if err := json.Unmarshal(dec2.UpdatedInput, &updated); err != nil {
+			t.Fatalf("unmarshal UpdatedInput (%s): %v", string(dec2.UpdatedInput), err)
+		}
+		if updated.Answers["Which store?"] != "sqlite" ||
+			updated.Answers["Enable extras?"] != "wal, fts, custom-ext" {
+			t.Fatalf("unexpected AskUserQuestion UpdatedInput answers: %+v", updated.Answers)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for question decision")
+	}
+
+	select {
+	case <-turnDoneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for turn completion")
+	}
+
+	page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-iq"})
+	if err != nil {
+		t.Fatalf("HistoryPage: %v", err)
+	}
+	var sawAppr, sawQ bool
+	for _, it := range page.Items {
+		if it.ItemID == p1.PromptID && it.Kind == chatjournal.ItemKindApproval && it.LifecycleState == "answered" {
+			sawAppr = true
+		}
+		if it.ItemID == p2.PromptID && it.Kind == chatjournal.ItemKindQuestion && it.LifecycleState == "answered" {
+			sawQ = true
+		}
+	}
+	if !sawAppr || !sawQ {
+		t.Fatalf("expected settled approval & question items in journal, got %+v", page.Items)
+	}
+
+	wireMu.Lock()
+	pendingIdx, answeredIdx := -1, -1
+	for i, ev := range wireEvents {
+		for _, it := range ev.Items {
+			if it.ItemID == p1.PromptID && it.LifecycleState == "pending" && pendingIdx == -1 {
+				pendingIdx = i
+			}
+			if it.ItemID == p1.PromptID && it.LifecycleState == "answered" && answeredIdx == -1 {
+				answeredIdx = i
+			}
+		}
+	}
+	wireMu.Unlock()
+	if pendingIdx == -1 || answeredIdx == -1 || pendingIdx >= answeredIdx {
+		t.Fatalf("expected pending wire event strictly before answered for %s (pendingIdx=%d answeredIdx=%d)",
+			p1.PromptID, pendingIdx, answeredIdx)
+	}
+
+	if err := svc.CloseSession(ctx, "s-iq"); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	closeMu.Lock()
+	gotClosed := slices.Clone(closedSessions)
+	closeMu.Unlock()
+	if !slices.Contains(gotClosed, "s-iq") {
+		t.Fatalf("expected OnSessionClosed('s-iq'), got %v", gotClosed)
+	}
+}
+
+func TestDefectTunnelEmptyRejectCascadesVsFeedbackRejectContinues(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+	svc.prompts.nowFn = func() time.Time { return now }
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-dt",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "claude",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	_, e1, err := svc.prompts.Register(PendingPrompt{
+		PromptID:   "p-fb-1",
+		SessionID:  "s-dt",
+		Epoch:      "epoch-1",
+		TurnItemID: "turn-fb",
+		ToolName:   "Bash",
+		Kind:       PromptKindApproval,
+	})
+	if err != nil {
+		t.Fatalf("Register p-fb-1: %v", err)
+	}
+	_, e2, err := svc.prompts.Register(PendingPrompt{
+		PromptID:   "p-fb-2",
+		SessionID:  "s-dt",
+		Epoch:      "epoch-1",
+		TurnItemID: "turn-fb",
+		ToolName:   "Edit",
+		Kind:       PromptKindApproval,
+	})
+	if err != nil {
+		t.Fatalf("Register p-fb-2: %v", err)
+	}
+
+	fbDecCh := make(chan adapters.InboundDecision, 1)
+	go func() {
+		dec, _, _, _ := svc.prompts.Wait(ctx, e1)
+		fbDecCh <- dec
+	}()
+
+	resFB, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		SessionID: "s-dt",
+		PromptID:  "p-fb-1",
+		Decision:  "reject",
+		Feedback:  "use rg instead of grep",
+	})
+	if err != nil {
+		t.Fatalf("ResolvePrompt(feedback reject): %v", err)
+	}
+	if len(resFB.CascadedPromptIDs) != 0 {
+		t.Fatalf("feedback reject must NOT cascade siblings, got %v", resFB.CascadedPromptIDs)
+	}
+	decFB := <-fbDecCh
+	if decFB.Allow || decFB.Cancel || decFB.Reason != "use rg instead of grep" {
+		t.Fatalf("feedback reject decision = %+v, want Allow=false Cancel=false Reason='use rg instead of grep'", decFB)
+	}
+	if still := svc.prompts.ListPending("s-dt"); len(still) != 1 || still[0].PromptID != "p-fb-2" {
+		t.Fatalf("sibling p-fb-2 must remain pending after feedback reject, got %+v", still)
+	}
+
+	_, e3, err := svc.prompts.Register(PendingPrompt{
+		PromptID:   "p-fb-3",
+		SessionID:  "s-dt",
+		Epoch:      "epoch-1",
+		TurnItemID: "turn-fb",
+		ToolName:   "Write",
+		Kind:       PromptKindApproval,
+	})
+	if err != nil {
+		t.Fatalf("Register p-fb-3: %v", err)
+	}
+	_, otherTurn, err := svc.prompts.Register(PendingPrompt{
+		PromptID:   "p-other-turn",
+		SessionID:  "s-dt",
+		Epoch:      "epoch-1",
+		TurnItemID: "turn-other",
+		ToolName:   "Bash",
+		Kind:       PromptKindApproval,
+	})
+	if err != nil {
+		t.Fatalf("Register p-other-turn: %v", err)
+	}
+	defer func() { _, _ = svc.prompts.Cancel("s-dt", otherTurn.prompt.PromptID, "cleanup") }()
+
+	d2Ch := make(chan adapters.InboundDecision, 1)
+	d3Ch := make(chan adapters.InboundDecision, 1)
+	go func() {
+		dec, _, _, _ := svc.prompts.Wait(ctx, e2)
+		d2Ch <- dec
+	}()
+	go func() {
+		dec, _, _, _ := svc.prompts.Wait(ctx, e3)
+		d3Ch <- dec
+	}()
+
+	resEmpty, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		SessionID: "s-dt",
+		PromptID:  "p-fb-2",
+		Decision:  "reject",
+		Feedback:  "   ",
+	})
+	if err != nil {
+		t.Fatalf("ResolvePrompt(empty reject): %v", err)
+	}
+	if !slices.Equal(resEmpty.CascadedPromptIDs, []string{"p-fb-3"}) {
+		t.Fatalf("empty reject CascadedPromptIDs = %v, want [p-fb-3]", resEmpty.CascadedPromptIDs)
+	}
+	dec2 := <-d2Ch
+	dec3 := <-d3Ch
+	if dec2.Allow || !dec2.Cancel {
+		t.Fatalf("empty reject target decision = %+v, want Allow=false Cancel=true", dec2)
+	}
+	if dec3.Allow || !dec3.Cancel {
+		t.Fatalf("cascaded sibling decision = %+v, want Allow=false Cancel=true", dec3)
+	}
+
+	gotTerm, err := svc.GetPrompt(ctx, "p-fb-3")
+	if err != nil || gotTerm.Status != PromptStatusCancelled || gotTerm.Resolution == nil || !gotTerm.Resolution.Cascaded {
+		t.Fatalf("expected retained terminal state for p-fb-3, got (%+v, %v)", gotTerm, err)
+	}
+
+	now = now.Add(DefaultPromptRetention + time.Second)
+	if _, err := svc.GetPrompt(ctx, "p-fb-3"); !errors.Is(err, ErrPromptNotFound) {
+		t.Fatalf("expired terminal prompt should be evicted after 10m, got %v", err)
+	}
+}
+
+func TestScopedPermissionRulesPersistAutoResolveSiblingsAndRevoke(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	projectDir := filepath.Join(t.TempDir(), "MyRepo")
+	for _, sid := range []string{"s-rule-1", "s-rule-2"} {
+		if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+			ID:           sid,
+			WorkspaceDir: projectDir,
+			ProviderKind: "claude",
+		}); err != nil {
+			t.Fatalf("CreateSession(%s): %v", sid, err)
+		}
+	}
+
+	_, se1, _ := svc.prompts.Register(PendingPrompt{
+		PromptID:   "ps-1",
+		SessionID:  "s-rule-1",
+		Epoch:      "epoch-1",
+		TurnItemID: "t1",
+		ToolName:   "Read",
+		ProjectKey: projectDir,
+		Kind:       PromptKindApproval,
+	})
+	_, se2, _ := svc.prompts.Register(PendingPrompt{
+		PromptID:   "ps-2",
+		SessionID:  "s-rule-1",
+		Epoch:      "epoch-1",
+		TurnItemID: "t1",
+		ToolName:   "Read",
+		ProjectKey: projectDir,
+		Kind:       PromptKindApproval,
+	})
+	_, seExplicit, _ := svc.prompts.Register(PendingPrompt{
+		PromptID:                "ps-explicit",
+		SessionID:               "s-rule-1",
+		Epoch:                   "epoch-1",
+		TurnItemID:              "t1",
+		ToolName:                "Read",
+		ProjectKey:              projectDir,
+		Kind:                    PromptKindApproval,
+		RequiresUserInteraction: true,
+		SecurityWarning:         "sensitive path",
+	})
+
+	se1Ch := make(chan adapters.InboundDecision, 1)
+	se2Ch := make(chan adapters.InboundDecision, 1)
+	go func() { dec, _, _, _ := svc.prompts.Wait(ctx, se1); se1Ch <- dec }()
+	go func() { dec, _, _, _ := svc.prompts.Wait(ctx, se2); se2Ch <- dec }()
+
+	resSess, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		SessionID: "s-rule-1",
+		PromptID:  "ps-1",
+		Decision:  "approve",
+		Scope:     PromptScopeSession,
+	})
+	if err != nil {
+		t.Fatalf("ResolvePrompt(session): %v", err)
+	}
+	if !slices.Equal(resSess.AutoApprovedPromptIDs, []string{"ps-2"}) {
+		t.Fatalf("session approve should auto-allow ps-2 only, got %v", resSess.AutoApprovedPromptIDs)
+	}
+	if d1, d2 := <-se1Ch, <-se2Ch; !d1.Allow || !d2.Allow || !d2.AllowForSession {
+		t.Fatalf("expected both ps-1 and ps-2 allowed: d1=%+v d2=%+v", d1, d2)
+	}
+	if _, ok := svc.prompts.Get(seExplicit.prompt.PromptID); !ok ||
+		len(svc.prompts.ListPending("s-rule-1")) != 1 {
+		t.Fatalf("explicit security-warning prompt must NOT be auto-approved")
+	}
+	_, _ = svc.CancelPrompt(ctx, "s-rule-1", "ps-explicit", "done")
+
+	_, pe1, _ := svc.prompts.Register(PendingPrompt{
+		PromptID:       "pp-1",
+		SessionID:      "s-rule-1",
+		Epoch:          "epoch-1",
+		TurnItemID:     "t2",
+		ToolName:       "Bash",
+		ActionPattern:  "git *",
+		CommandPreview: "git status",
+		ProjectKey:     projectDir,
+		Kind:           PromptKindApproval,
+	})
+	_, pe2, _ := svc.prompts.Register(PendingPrompt{
+		PromptID:       "pp-2",
+		SessionID:      "s-rule-2",
+		Epoch:          "epoch-1",
+		TurnItemID:     "t3",
+		ToolName:       "Bash",
+		CommandPreview: "git diff",
+		ProjectKey:     projectDir,
+		Kind:           PromptKindApproval,
+	})
+	_, peNonMatch, _ := svc.prompts.Register(PendingPrompt{
+		PromptID:       "pp-3",
+		SessionID:      "s-rule-2",
+		Epoch:          "epoch-1",
+		TurnItemID:     "t3",
+		ToolName:       "Bash",
+		CommandPreview: "rm -rf tmp",
+		ProjectKey:     projectDir,
+		Kind:           PromptKindApproval,
+	})
+
+	pe1Ch := make(chan adapters.InboundDecision, 1)
+	pe2Ch := make(chan adapters.InboundDecision, 1)
+	go func() { dec, _, _, _ := svc.prompts.Wait(ctx, pe1); pe1Ch <- dec }()
+	go func() { dec, _, _, _ := svc.prompts.Wait(ctx, pe2); pe2Ch <- dec }()
+
+	resProj, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		SessionID: "s-rule-1",
+		PromptID:  "pp-1",
+		Decision:  "approve",
+		Scope:     PromptScopeProject,
+	})
+	if err != nil {
+		t.Fatalf("ResolvePrompt(project): %v", err)
+	}
+	if resProj.RuleID == "" || !slices.Equal(resProj.AutoApprovedPromptIDs, []string{"pp-2"}) {
+		t.Fatalf("project approve should persist rule & auto-allow cross-session pp-2, got %+v", resProj)
+	}
+	if d1, d2 := <-pe1Ch, <-pe2Ch; !d1.Allow || !d2.Allow {
+		t.Fatalf("expected pp-1 and pp-2 allowed: d1=%+v d2=%+v", d1, d2)
+	}
+	if still := svc.prompts.ListPending("s-rule-2"); len(still) != 1 || still[0].PromptID != peNonMatch.prompt.PromptID {
+		t.Fatalf("non-matching command pp-3 must remain pending, got %+v", still)
+	}
+	_, _ = svc.CancelPrompt(ctx, "s-rule-2", "pp-3", "done")
+
+	rules, err := svc.ListPermissionRules(ctx, projectDir)
+	if err != nil || len(rules) != 1 || rules[0].ID != resProj.RuleID || rules[0].ActionPattern != "git *" {
+		t.Fatalf("ListPermissionRules = (%+v, %v)", rules, err)
+	}
+
+	probePrompt := PendingPrompt{
+		SessionID:      "s-rule-2",
+		ProjectKey:     NormalizeProjectKey(projectDir),
+		ToolName:       "Bash",
+		CommandPreview: "git log -1",
+		Kind:           PromptKindApproval,
+	}
+	if _, matched, err := svc.prompts.MatchRule(ctx, "s-rule-2", projectDir, probePrompt); err != nil || !matched {
+		t.Fatalf("expected persisted project rule match before revoke, matched=%v err=%v", matched, err)
+	}
+
+	if err := svc.RevokePermissionRule(ctx, resProj.RuleID); err != nil {
+		t.Fatalf("RevokePermissionRule: %v", err)
+	}
+	afterRevoke, err := svc.ListPermissionRules(ctx, projectDir)
+	if err != nil || len(afterRevoke) != 0 {
+		t.Fatalf("expected 0 rules after revoke, got (%+v, %v)", afterRevoke, err)
+	}
+	if _, matched, err := svc.prompts.MatchRule(ctx, "s-rule-2", projectDir, probePrompt); err != nil || matched {
+		t.Fatalf("revoked project rule must no longer match, matched=%v err=%v", matched, err)
+	}
+}
+
+func TestListPromptsDoesNotColdBootIdleSession(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	adp := &interactiveTestAdapter{}
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		AdapterFactory: func(string) (adapters.Adapter, error) { return adp, nil },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-idle",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "claude",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	list, err := svc.ListPrompts(ctx, "s-idle")
+	if err != nil || list == nil || len(list) != 0 {
+		t.Fatalf("ListPrompts(idle) = (%#v, %v), want empty non-nil slice", list, err)
+	}
+	listMissing, err := svc.ListPrompts(ctx, "does-not-exist")
+	if err != nil || listMissing == nil || len(listMissing) != 0 {
+		t.Fatalf("ListPrompts(missing) = (%#v, %v), want empty non-nil slice", listMissing, err)
+	}
+	if adp.openCount() != 0 {
+		t.Fatalf("ListPrompts must NEVER cold-boot an idle session, got %d opens", adp.openCount())
+	}
+}
+
+func TestWhenConditionAcyclicForwardOnlyValidation(t *testing.T) {
+	valid := []PromptQuestion{
+		{ID: "mode", Options: []PromptOption{{ID: "fast", Label: "Fast"}, {ID: "deep", Label: "Deep"}}},
+		{ID: "depth", Required: true, FreeText: true, When: []WhenCondition{{Key: "mode", Op: "eq", Value: "deep"}}},
+	}
+	if err := ValidateQuestions(valid); err != nil {
+		t.Fatalf("expected valid forward-only questions, got %v", err)
+	}
+	if !EvaluateWhen(valid[1], map[string][]string{"mode": {"deep"}}, nil, nil) {
+		t.Fatal("expected depth active when mode=deep")
+	}
+	if EvaluateWhen(valid[1], map[string][]string{"mode": {"fast"}}, nil, nil) {
+		t.Fatal("expected depth inactive when mode=fast")
+	}
+	if EvaluateWhen(valid[1], nil, nil, nil) {
+		t.Fatal("expected depth inactive when mode is unanswered")
+	}
+
+	for name, qs := range map[string][]PromptQuestion{
+		"self-ref": {
+			{ID: "q1", When: []WhenCondition{{Key: "q1", Op: "eq", Value: "a"}}},
+		},
+		"forward-ref": {
+			{ID: "q1", When: []WhenCondition{{Key: "q2", Op: "eq", Value: "a"}}},
+			{ID: "q2"},
+		},
+		"cycle": {
+			{ID: "a", When: []WhenCondition{{Key: "b", Op: "eq", Value: "1"}}},
+			{ID: "b", When: []WhenCondition{{Key: "a", Op: "eq", Value: "1"}}},
+		},
+		"bad-op": {
+			{ID: "q1", FreeText: true},
+			{ID: "q2", When: []WhenCondition{{Key: "q1", Op: "contains", Value: "x"}}},
+		},
+		"unknown-closed-option": {
+			{ID: "q1", Options: []PromptOption{{ID: "yes", Label: "Yes"}}},
+			{ID: "q2", When: []WhenCondition{{Key: "q1", Op: "eq", Value: "maybe"}}},
+		},
+	} {
+		if err := ValidateQuestions(qs); !errors.Is(err, ErrInvalidPrompt) {
+			t.Fatalf("%s: expected ErrInvalidPrompt, got %v", name, err)
+		}
+	}
+}
+
+func TestConversationOnlyRewindLeavesWorkspaceFilesUntouched(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary unavailable")
+	}
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	repo := t.TempDir()
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@neowarp.local")
+	runGit("config", "user.name", "NeoWarp Test")
+	targetFile := filepath.Join(repo, "note.txt")
+	if err := os.WriteFile(targetFile, []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "note.txt")
+	runGit("commit", "-m", "initial")
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		RepoRoot:       repo,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-rew",
+		WorkspaceDir: repo,
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	svc.PersistItem(ctx, "s-rew", "epoch-1", "m-1", "turn-1", chatjournal.ItemKindMessage, "user", "completed", "first")
+	if _, err := svc.checkpoints.CaptureTurnBaseline(ctx, checkpoints.CaptureRequest{
+		SessionID: "s-rew",
+		ItemID:    "m-1",
+		CWD:       repo,
+	}); err != nil {
+		t.Fatalf("CaptureTurnBaseline(m-1): %v", err)
+	}
+	svc.PersistItem(ctx, "s-rew", "epoch-1", "m-2", "turn-2", chatjournal.ItemKindMessage, "user", "completed", "second")
+	if _, err := svc.checkpoints.CaptureTurnBaseline(ctx, checkpoints.CaptureRequest{
+		SessionID: "s-rew",
+		ItemID:    "m-2",
+		CWD:       repo,
+	}); err != nil {
+		t.Fatalf("CaptureTurnBaseline(m-2): %v", err)
+	}
+
+	if err := os.WriteFile(targetFile, []byte("v2-modified\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	filesFalse := false
+	res, err := svc.RewindSession(ctx, RewindRequest{
+		SessionID:    "s-rew",
+		OperationID:  "op-conv-only",
+		ItemID:       "m-2",
+		RestoreFiles: true,
+		Files:        &filesFalse,
+	})
+	if err != nil {
+		t.Fatalf("RewindSession(Files=false): %v", err)
+	}
+	if res.Phase != checkpoints.PhaseCompleted || res.FilesRestored {
+		t.Fatalf("unexpected conversation-only rewind result: %+v", res)
+	}
+	raw, err := os.ReadFile(targetFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "v2-modified\n" {
+		t.Fatalf("workspace file must remain untouched on Files=false rewind, got %q", string(raw))
+	}
+	page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-rew"})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ItemID != "m-1" {
+		t.Fatalf("expected conversation rewound to m-1 only, got (%+v, %v)", page.Items, err)
+	}
+
+	filesTrue := true
+	resRestore, err := svc.RewindSession(ctx, RewindRequest{
+		SessionID:   "s-rew",
+		OperationID: "op-with-files",
+		ItemID:      "m-1",
+		Files:       &filesTrue,
+	})
+	if err != nil {
+		t.Fatalf("RewindSession(Files=true): %v", err)
+	}
+	if resRestore.Phase != checkpoints.PhaseCompleted || !resRestore.FilesRestored {
+		t.Fatalf("expected Files=true rewind to restore workspace files, got %+v", resRestore)
+	}
+	restoredRaw, err := os.ReadFile(targetFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restoredRaw) != "v1\n" {
+		t.Fatalf("workspace file after Files=true rewind = %q, want 'v1\\n'", string(restoredRaw))
+	}
+}
+
+func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var wireMu sync.Mutex
+	var wireEvents []chatjournal.WireEvent
+	doneCh := make(chan struct{}, 1)
+
+	adp := &interactiveTestAdapter{
+		onSend: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+			go func() {
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-u-1"})
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:     adapters.EventToolStart,
+					ItemID:   "tool-1",
+					ToolName: "bash",
+					RawInput: json.RawMessage(`{"command":"go test"}`),
+				})
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:     adapters.EventToolUpdate,
+					ItemID:   "tool-1",
+					ToolName: "bash",
+					Delta:    "line-1\n",
+				})
+				time.Sleep(80 * time.Millisecond)
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventToolUpdate,
+					ItemID:    "tool-1",
+					ToolName:  "bash",
+					Delta:     "line-2\n",
+					RawOutput: json.RawMessage(`{"partial":true}`),
+				})
+				time.Sleep(80 * time.Millisecond)
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:     adapters.EventToolUpdate,
+					ItemID:   "tool-1",
+					ToolName: "bash",
+					Delta:    "line-3\n",
+				})
+				time.Sleep(80 * time.Millisecond)
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:     adapters.EventToolUpdate,
+					ItemID:   "tool-1",
+					ToolName: "bash",
+					Delta:    "line-4\n",
+				})
+				time.Sleep(80 * time.Millisecond)
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventToolEnd,
+					ItemID:    "tool-1",
+					ToolName:  "bash",
+					RawOutput: json.RawMessage(`{"exitCode":1,"stderr":"boom"}`),
+					IsError:   true,
+				})
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:   adapters.EventNotice,
+					Detail: "Context compacted to 40%",
+				})
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind: adapters.EventUsage,
+					Usage: &adapters.TokenUsage{
+						InputTokens:   1200,
+						OutputTokens:  340,
+						TotalTokens:   1540,
+						ContextWindow: 200000,
+					},
+				})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "Done."})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted})
+				doneCh <- struct{}{}
+			}()
+			return nil
+		},
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		AdapterFactory: func(string) (adapters.Adapter, error) { return adp, nil },
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			wireMu.Lock()
+			wireEvents = append(wireEvents, ev)
+			wireMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-meta",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-meta", Text: "check"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn completion")
+	}
+
+	st, err := svc.GetState(ctx, "s-meta")
+	if err != nil {
+		t.Fatalf("GetState: %v", err)
+	}
+	var gotUsage adapters.TokenUsage
+	if err := json.Unmarshal([]byte(st.ContextUsageJSON), &gotUsage); err != nil {
+		t.Fatalf("unmarshal persisted context_usage_json (%q): %v", st.ContextUsageJSON, err)
+	}
+	if gotUsage.InputTokens != 1200 || gotUsage.OutputTokens != 340 || gotUsage.ContextWindow != 200000 {
+		t.Fatalf("unexpected persisted TokenUsage: %+v", gotUsage)
+	}
+
+	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{
+		TextAppend:       true,
+		ToolOutputAppend: true,
+	})
+	wireMu.Lock()
+	captured := slices.Clone(wireEvents)
+	wireMu.Unlock()
+
+	var sawUsageWire, sawNoticeWire, sawToolEndWire, sawDeltaCompressed, sawPostMixedDelta bool
+	var lastDecodedOutput string
+	for _, ev := range captured {
+		if ev.ContextUsageJSON != "" {
+			sawUsageWire = true
+			if !ev.TurnRunning {
+				t.Fatalf("mid-turn EventUsage must preserve TurnRunning=true")
+			}
+		}
+		for _, it := range ev.Items {
+			if it.ItemID == "tool-1" && it.TextAppend != nil {
+				sawDeltaCompressed = true
+			}
+		}
+		decoded, derr := dec.Decode(ev)
+		if derr != nil {
+			t.Fatalf("TextAppendDecoder.Decode failed on structured wire event %+v: %v", ev, derr)
+		}
+		for _, it := range decoded.Items {
+			if it.Kind == chatjournal.ItemKindStatus && it.Text == "Context compacted to 40%" {
+				sawNoticeWire = true
+			}
+			if it.ItemID == "tool-1" && it.OutputHead != "" {
+				if !strings.HasPrefix(it.OutputHead, lastDecodedOutput) {
+					t.Fatalf("tool OutputHead regressed/dropped text: prev=%q cur=%q", lastDecodedOutput, it.OutputHead)
+				}
+				lastDecodedOutput = it.OutputHead
+				if it.OutputHead == "line-1\nline-2\nline-3\n" {
+					sawPostMixedDelta = true
+				}
+			}
+			if it.ItemID == "tool-1" && it.LifecycleState == "failed" {
+				sawToolEndWire = true
+				if it.ToolName != "bash" || !it.IsError ||
+					!strings.Contains(string(it.RawInput), "go test") ||
+					!strings.Contains(string(it.RawOutput), "boom") ||
+					it.OutputHead != "line-1\nline-2\nline-3\nline-4\n" {
+					t.Fatalf("structured tool wire item mismatch: %+v", it)
+				}
+			}
+		}
+	}
+	if !sawUsageWire || !sawNoticeWire || !sawToolEndWire || !sawDeltaCompressed || !sawPostMixedDelta {
+		t.Fatalf("missing wire signals: usage=%v notice=%v toolEnd=%v deltaCompressed=%v postMixed=%v",
+			sawUsageWire, sawNoticeWire, sawToolEndWire, sawDeltaCompressed, sawPostMixedDelta)
+	}
+
+	page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-meta"})
+	if err != nil {
+		t.Fatalf("HistoryPage: %v", err)
+	}
+	var sawPersistedTool, sawPersistedNotice bool
+	for _, it := range page.Items {
+		if it.ItemID == "tool-1" && it.Kind == chatjournal.ItemKindToolCall {
+			var pl struct {
+				Text      string          `json:"text"`
+				ToolName  string          `json:"tool_name"`
+				RawInput  json.RawMessage `json:"raw_input"`
+				RawOutput json.RawMessage `json:"raw_output"`
+				IsError   bool            `json:"is_error"`
+				Lifecycle string          `json:"lifecycle_state"`
+			}
+			if err := json.Unmarshal([]byte(it.PayloadJSON), &pl); err != nil {
+				t.Fatalf("unmarshal tool payload (%s): %v", it.PayloadJSON, err)
+			}
+			if pl.ToolName != "bash" || !pl.IsError || pl.Lifecycle != "failed" ||
+				!strings.Contains(string(pl.RawInput), "go test") ||
+				!strings.Contains(string(pl.RawOutput), "boom") ||
+				!strings.Contains(pl.Text, "line-2") {
+				t.Fatalf("unexpected persisted tool payload: %+v", pl)
+			}
+			sawPersistedTool = true
+		}
+		if it.Kind == chatjournal.ItemKindStatus && strings.Contains(it.PayloadJSON, "Context compacted to 40%") {
+			sawPersistedNotice = true
+		}
+	}
+	if !sawPersistedTool || !sawPersistedNotice {
+		t.Fatalf("missing persisted items: tool=%v notice=%v", sawPersistedTool, sawPersistedNotice)
+	}
+}
+
+func TestACPRegistryQuestionToolEnabled(t *testing.T) {
+	for _, agent := range []string{"opencode", "opencode2", "kilo", "mimo-code"} {
+		spec, ok := acp.LookupSpec(agent)
+		if !ok {
+			t.Fatalf("missing ACP spec %q", agent)
+		}
+		for k, v := range spec.Env {
+			if strings.HasSuffix(k, "_ENABLE_QUESTION_TOOL") && strings.EqualFold(v, "false") {
+				t.Fatalf("agent %q still disables question tool via %s=%s", agent, k, v)
+			}
+		}
+	}
+}
+
+func TestStopSessionCancelsPendingPromptsAndTerminalCap(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-stop",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "claude",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	_, entry, err := svc.prompts.Register(PendingPrompt{
+		PromptID:   "p-stop-1",
+		SessionID:  "s-stop",
+		Epoch:      "epoch-1",
+		TurnItemID: "t-stop",
+		ToolName:   "Bash",
+		Kind:       PromptKindApproval,
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	decCh := make(chan adapters.InboundDecision, 1)
+	go func() {
+		dec, _, _, _ := svc.prompts.Wait(ctx, entry)
+		decCh <- dec
+	}()
+
+	if err := svc.StopSession(ctx, "s-stop"); err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+	select {
+	case dec := <-decCh:
+		if dec.Allow || !dec.Cancel {
+			t.Fatalf("StopSession prompt decision = %+v, want Allow=false Cancel=true", dec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for StopSession to cancel pending prompt")
+	}
+
+	reg := NewPromptRegistry(nil)
+	reg.maxTerminal = 4
+	for i := 0; i < 6; i++ {
+		id := newChatID("cap")
+		if _, _, err := reg.Register(PendingPrompt{PromptID: id, SessionID: "s-cap", Kind: PromptKindApproval}); err != nil {
+			t.Fatalf("Register(%d): %v", i, err)
+		}
+		if _, err := reg.Cancel("s-cap", id, "done"); err != nil {
+			t.Fatalf("Cancel(%d): %v", i, err)
+		}
+	}
+	reg.mu.Lock()
+	gotLen := len(reg.terminal)
+	reg.mu.Unlock()
+	if gotLen != 4 {
+		t.Fatalf("retained terminal prompt count = %d, want bounded cap 4", gotLen)
+	}
+}

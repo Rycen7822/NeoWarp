@@ -16,6 +16,7 @@ import (
 const (
 	pipePrefix           = `\\.\pipe\neowarp-ade-`
 	mutexPrefix          = `Local\NeoWarpADE_Daemon_`
+	uiWakeEventPrefix    = `Local\NeoWarpADE_UIWake_`
 	maxUnixSocketPathLen = 72
 )
 
@@ -93,16 +94,34 @@ func DefaultMutexName(dataDir string) (string, error) {
 	return mutexPrefix + h, nil
 }
 
+// DefaultUIWakeEventName returns the per-user Windows Named Event name used to
+// wake an attached desktop UI process for dataDir without polling.
+func DefaultUIWakeEventName(dataDir string) (string, error) {
+	h, err := DataDirHash(dataDir)
+	if err != nil {
+		return "", err
+	}
+	return uiWakeEventPrefix + h, nil
+}
+
 // resolveUnixSocketPath computes a deterministic Unix domain socket path for
 // dataDir that fits within maxUnixSocketPathLen (72 bytes), leaving >= 31 bytes
 // for atomic ".<pid>.<seq>.tmp" suffixes under macOS's 103-byte sun_path cap.
 func resolveUnixSocketPath(absDataDir string, uid int) (string, error) {
+	return resolveUnixNamedSocketPath(absDataDir, uid, "neowarpd.sock", "d.sock")
+}
+
+func resolveUnixWakeSocketPath(absDataDir string, uid int) (string, error) {
+	return resolveUnixNamedSocketPath(absDataDir, uid, "ui-wake.sock", "w.sock")
+}
+
+func resolveUnixNamedSocketPath(absDataDir string, uid int, longName, shortName string) (string, error) {
 	trimmed := strings.TrimSpace(absDataDir)
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: empty data directory", ErrInvalidEndpoint)
 	}
 	clean := path.Clean(strings.ReplaceAll(trimmed, `\`, "/"))
-	candidate := path.Join(clean, "run", "neowarpd.sock")
+	candidate := path.Join(clean, "run", longName)
 	if len(candidate) <= maxUnixSocketPathLen {
 		return candidate, nil
 	}
@@ -111,7 +130,7 @@ func resolveUnixSocketPath(absDataDir string, uid int) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(clean))
 	hashHex := hex.EncodeToString(sum[:8])
-	return fmt.Sprintf("/tmp/nw-%d-%s/d.sock", uid, hashHex), nil
+	return fmt.Sprintf("/tmp/nw-%d-%s/%s", uid, hashHex, shortName), nil
 }
 
 // DefaultSocketPath returns the Unix domain socket path inside a 0700 subdir.
@@ -124,6 +143,16 @@ func DefaultSocketPath(dataDir string) (string, error) {
 		return "", err
 	}
 	return resolveUnixSocketPath(clean, os.Getuid())
+}
+
+// DefaultUIWakeSocketPath returns the 0600 Unix domain socket path used to
+// wake an attached desktop UI process without polling.
+func DefaultUIWakeSocketPath(dataDir string) (string, error) {
+	clean, err := resolveCleanDataDir(dataDir)
+	if err != nil {
+		return "", err
+	}
+	return resolveUnixWakeSocketPath(clean, os.Getuid())
 }
 
 // DefaultLockPath returns the Unix flock file path inside the 0700 run subdir.

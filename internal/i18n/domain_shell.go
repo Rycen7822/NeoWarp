@@ -9,6 +9,10 @@ const (
 	KeyShellAiTabs                          Key = "shell.ai_tabs"
 	KeyShellApprovalActionFailed            Key = "shell.approval_action_failed"
 	KeyShellApprovalRequired                Key = "shell.approval_required"
+	KeyShellApprovalScopeOnce               Key = "shell.approval_scope_once"
+	KeyShellApprovalScopeProject            Key = "shell.approval_scope_project"
+	KeyShellApprovalScopeRevoke             Key = "shell.approval_scope_revoke"
+	KeyShellApprovalScopeSession            Key = "shell.approval_scope_session"
 	KeyShellAttachFiles                     Key = "shell.attach_files"
 	KeyShellAttachedS                       Key = "shell.attached_s"
 	KeyShellAttachment                      Key = "shell.attachment"
@@ -25,6 +29,9 @@ const (
 	KeyShellCouldNotSwitchAgent             Key = "shell.could_not_switch_agent"
 	KeyShellCreateChatSessionFailed         Key = "shell.create_chat_session_failed"
 	KeyShellCreatedBotS                     Key = "shell.created_bot_s"
+	KeyShellCrossProjectApprovalDetail      Key = "shell.cross_project_approval_detail"
+	KeyShellCrossProjectApprovalSummary     Key = "shell.cross_project_approval_summary"
+	KeyShellCrossProjectApprovalTitle       Key = "shell.cross_project_approval_title"
 	KeyShellCurrentGroup                    Key = "shell.current_group"
 	KeyShellCurrentGroupInheritEnv          Key = "shell.current_group_inherit_env"
 	KeyShellCustomShell                     Key = "shell.custom_shell"
@@ -94,6 +101,11 @@ const (
 	KeyShellWorkspaceScan                   Key = "shell.workspace_scan"
 	KeyShellWorkspaceScanCompleteNothingNew Key = "shell.workspace_scan_complete_nothing_new"
 	KeyShellWorkspaceSkill                  Key = "shell.workspace_skill"
+	KeyShellSelfControlDisabled             Key = "shell.self_control_disabled"
+	KeyShellStatusPillTitle                 Key = "shell.status_pill_title"
+	KeyShellStatusProgress                  Key = "shell.status_progress"
+	KeyShellToastNotifications              Key = "shell.toast_notifications"
+	KeyShellToastOpenTarget                 Key = "shell.toast_open_target"
 )
 
 func init() {
@@ -106,6 +118,10 @@ func init() {
 		KeyShellAiTabs:                       {en: "AI & TABS", zh: "AI 与标签页"},
 		KeyShellApprovalActionFailed:         {en: "Approval action failed: ", zh: "审批操作失败："},
 		KeyShellApprovalRequired:             {en: "Approval required", zh: "需要审批"},
+		KeyShellApprovalScopeOnce:            {en: "Once", zh: "仅这次"},
+		KeyShellApprovalScopeProject:         {en: "This Project", zh: "本项目"},
+		KeyShellApprovalScopeRevoke:          {en: "Revoke", zh: "撤销"},
+		KeyShellApprovalScopeSession:         {en: "This Session", zh: "本会话"},
 		KeyShellAttachFiles:                  {en: "Attach files", zh: "附加文件"},
 		KeyShellAttachedS:                    {en: "[Attached: %s]", zh: "[附件：%s]"},
 		KeyShellAttachment:                   {en: "[Attachment]", zh: "[附件]"},
@@ -115,16 +131,28 @@ func init() {
 			en: "Cannot switch an Ask-mode session to %s (Full Access only). Open a new %s chat or bot instead.",
 			zh: "无法将询问模式会话切换到 %s（仅支持完全访问模式）。请新建 %s 对话或 Bot。",
 		},
-		KeyShellCleanDefaultEnvironment:   {en: "Clean default environment", zh: "纯净默认环境"},
-		KeyShellCloseDialog:               {en: "Close dialog", zh: "关闭对话框"},
-		KeyShellCloseNeowarp:              {en: "Close NeoWarp?", zh: "确认关闭 NeoWarp？"},
-		KeyShellCloseWindow:               {en: "Close Window", zh: "确认关闭"},
-		KeyShellConfirmClose:              {en: "Confirm close", zh: "确认关闭"},
-		KeyShellCouldNotCopyImage:         {en: "Could not copy image: ", zh: "无法复制图片："},
-		KeyShellCouldNotReadImage:         {en: "Could not read image: ", zh: "无法读取图片："},
-		KeyShellCouldNotSwitchAgent:       {en: "Could not switch agent: ", zh: "无法切换智能体："},
-		KeyShellCreateChatSessionFailed:   {en: "Create chat session failed: ", zh: "创建对话会话失败："},
-		KeyShellCreatedBotS:               {en: "Created bot %s", zh: "已创建 Bot %s"},
+		KeyShellCleanDefaultEnvironment: {en: "Clean default environment", zh: "纯净默认环境"},
+		KeyShellCloseDialog:             {en: "Close dialog", zh: "关闭对话框"},
+		KeyShellCloseNeowarp:            {en: "Close NeoWarp?", zh: "确认关闭 NeoWarp？"},
+		KeyShellCloseWindow:             {en: "Close Window", zh: "确认关闭"},
+		KeyShellConfirmClose:            {en: "Confirm close", zh: "确认关闭"},
+		KeyShellCouldNotCopyImage:       {en: "Could not copy image: ", zh: "无法复制图片："},
+		KeyShellCouldNotReadImage:       {en: "Could not read image: ", zh: "无法读取图片："},
+		KeyShellCouldNotSwitchAgent:     {en: "Could not switch agent: ", zh: "无法切换智能体："},
+		KeyShellCreateChatSessionFailed: {en: "Create chat session failed: ", zh: "创建对话会话失败："},
+		KeyShellCreatedBotS:             {en: "Created bot %s", zh: "已创建 Bot %s"},
+		KeyShellCrossProjectApprovalDetail: {
+			en: "Caller %s requested %s targeting %s.",
+			zh: "调用方 %s 请求执行 %s（目标：%s）。",
+		},
+		KeyShellCrossProjectApprovalSummary: {
+			en: "This action targets resources outside the agent's assigned project.",
+			zh: "此操作涉及当前智能体所属项目之外的资源。",
+		},
+		KeyShellCrossProjectApprovalTitle: {
+			en: "Cross-project action requires approval",
+			zh: "跨项目操作需要确认",
+		},
 		KeyShellCurrentGroup:              {en: "Current group", zh: "当前分组"},
 		KeyShellCurrentGroupInheritEnv:    {en: "Current group · Inherit env", zh: "当前分组 · 继承环境"},
 		KeyShellCustomShell:               {en: "Custom Shell", zh: "自定义 Shell"},
@@ -197,5 +225,13 @@ func init() {
 		KeyShellWorkspaceScan:                   {en: "Workspace scan: ", zh: "工作区扫描："},
 		KeyShellWorkspaceScanCompleteNothingNew: {en: "Workspace scan complete — nothing new.", zh: "工作区扫描完成 — 暂无新变化。"},
 		KeyShellWorkspaceSkill:                  {en: "Workspace skill", zh: "工作区技能"},
+		KeyShellSelfControlDisabled: {
+			en: "Enable Agent Self-Control plugin in Settings → ADE & Plugins.",
+			zh: "请在设置 → ADE 与插件中启用 Agent 自控插件。",
+		},
+		KeyShellStatusPillTitle:    {en: "Agent status", zh: "智能体状态"},
+		KeyShellStatusProgress:     {en: "Progress: %d%%", zh: "进度：%d%%"},
+		KeyShellToastNotifications: {en: "Notifications", zh: "通知"},
+		KeyShellToastOpenTarget:    {en: "Jump to tab", zh: "切换到目标标签"},
 	})
 }

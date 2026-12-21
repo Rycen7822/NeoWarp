@@ -13,6 +13,7 @@ type streamItemMeta struct {
 	kind       chatjournal.ItemKind
 	role       string
 	turnItemID string
+	toolName   string
 }
 
 type sessionStream struct {
@@ -59,6 +60,7 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 			}
 			if wire.Kind == chatjournal.ItemKindToolCall {
 				wire.OutputHead = snap.Text
+				wire.ToolName = meta.toolName
 			} else {
 				wire.Text = snap.Text
 			}
@@ -101,12 +103,30 @@ func (s *Service) PublishDelta(
 	stream := s.getOrCreateStream(sessionID, epoch)
 	stream.mu.Lock()
 	stream.epoch = epoch
-	stream.meta[itemID] = streamItemMeta{kind: kind, role: role, turnItemID: turnItemID}
+	prev := stream.meta[itemID]
+	stream.meta[itemID] = streamItemMeta{
+		kind:       kind,
+		role:       role,
+		turnItemID: turnItemID,
+		toolName:   prev.toolName,
+	}
 	stream.mu.Unlock()
 	if !stream.coalescer.Append(itemID, delta) {
 		return ErrStreamBackpressure
 	}
 	return nil
+}
+
+func (s *Service) setStreamToolName(sessionID, epoch, itemID, toolName string) {
+	if strings.TrimSpace(toolName) == "" {
+		return
+	}
+	stream := s.getOrCreateStream(sessionID, epoch)
+	stream.mu.Lock()
+	meta := stream.meta[itemID]
+	meta.toolName = toolName
+	stream.meta[itemID] = meta
+	stream.mu.Unlock()
 }
 
 // FlushStream synchronously flushes buffered streaming deltas for sessionID.

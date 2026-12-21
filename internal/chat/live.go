@@ -1,8 +1,10 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,6 +32,9 @@ import (
 type liveToolState struct {
 	itemID    string
 	toolName  string
+	rawInput  json.RawMessage
+	rawOutput json.RawMessage
+	isError   bool
 	output    strings.Builder
 	lifecycle string
 }
@@ -420,6 +425,11 @@ func (s *Service) openOrGetLiveSession(
 			}
 		}
 	}
+	var mcpServers []adapters.MCPServerSpec
+	if s.opts.ResolveMCPServers != nil {
+		mcpServers = s.opts.ResolveMCPServers(ctx, in.Session, wantProvider)
+	}
+	projectKey := projectKeyForSession(in.Session)
 	entry := &liveSessionEntry{
 		providerKind: wantProvider,
 		perm:         initialPerm,
@@ -437,23 +447,12 @@ func (s *Service) openOrGetLiveSession(
 		Effort:         strings.TrimSpace(in.Effort),
 		Fast:           in.Fast != nil && *in.Fast,
 		PlanMode:       in.PlanMode != nil && *in.PlanMode,
+		MCPServers:     mcpServers,
 		OnEvent: func(ev adapters.SessionEvent) {
 			s.handleLiveAdapterEvent(sessID, in.Epoch, entry, ev)
 		},
 		OnInboundRequest: func(reqCtx context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
-			if req.RequiresUserInteraction || req.Kind == "question" {
-				return adapters.InboundDecision{
-					Allow:  false,
-					Cancel: true,
-					Reason: "interactive approval or question requires desktop confirmation",
-				}, nil
-			}
-			curPerm := s.currentLivePermissionMode(reqCtx, sessID, wantProvider)
-			allow := curPerm == adapters.PermissionFullAccess || curPerm == adapters.PermissionOwn
-			return adapters.InboundDecision{
-				Allow:  allow,
-				Reason: "governed by session permission mode",
-			}, nil
+			return s.handleLiveInboundRequest(reqCtx, sessID, in.Epoch, wantProvider, projectKey, req)
 		},
 	})
 	if err != nil {
@@ -610,6 +609,12 @@ func (s *Service) handleLiveAdapterEvent(
 	case adapters.EventToolStart, adapters.EventToolUpdate, adapters.EventToolEnd:
 		s.handleLiveToolEvent(ctx, sessionID, turn, ev)
 
+	case adapters.EventUsage:
+		s.handleLiveUsageEvent(ctx, sessionID, turn, ev.Usage)
+
+	case adapters.EventNotice:
+		s.handleLiveNoticeEvent(ctx, sessionID, turn, ev.Detail)
+
 	case adapters.EventTurnCompleted:
 		s.completeLiveTurn(ctx, sessionID, turn)
 
@@ -666,6 +671,73 @@ func (s *Service) handleLiveTextDelta(ctx context.Context, sessionID string, tur
 	_ = s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindMessage, role, tid, delta)
 }
 
+func (s *Service) handleLiveUsageEvent(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	usage *adapters.TokenUsage,
+) {
+	if usage == nil || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	raw, err := json.Marshal(usage)
+	if err != nil {
+		return
+	}
+	usageJSON := string(raw)
+	_, _ = s.db.ExecContext(
+		ctx,
+		`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
+		 WHERE session_id = ?
+		   AND EXISTS (
+			SELECT 1 FROM chat_sessions s
+			WHERE s.id = chat_state.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
+		   )`,
+		usageJSON, chatjournal.FormatTime(time.Now().UTC()), sessionID,
+	)
+	turn.mu.Lock()
+	epoch := turn.epoch
+	running := turn.active && !turn.finished
+	turn.mu.Unlock()
+	s.emitWireEvent(sessionID, chatjournal.WireEvent{
+		Type:             chatjournal.WireEventBatch,
+		Epoch:            epoch,
+		TurnRunning:      running,
+		ContextUsageJSON: usageJSON,
+	})
+}
+
+func (s *Service) handleLiveNoticeEvent(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	detail string,
+) {
+	text := strings.TrimSpace(detail)
+	if text == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	turn.mu.Lock()
+	tid := turn.turnID
+	epoch := turn.epoch
+	running := turn.active && !turn.finished
+	turn.mu.Unlock()
+
+	itemID := newChatID("ntc")
+	payloadBytes, _ := json.Marshal(map[string]any{"text": text, "notice": true})
+	payloadJSON := string(payloadBytes)
+	s.PersistItemPayload(ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindStatus, "system", "completed", payloadJSON)
+	s.emitWireBatch(sessionID, epoch, []chatjournal.WireItem{{
+		ItemID:         itemID,
+		Kind:           chatjournal.ItemKindStatus,
+		Role:           "system",
+		TurnItemID:     tid,
+		LifecycleState: "completed",
+		Text:           text,
+		PayloadJSON:    payloadJSON,
+	}}, running)
+}
+
 func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, turn *liveTurnState, ev adapters.SessionEvent) {
 	itemID := strings.TrimSpace(ev.ItemID)
 	if itemID == "" {
@@ -685,11 +757,23 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if name := strings.TrimSpace(ev.ToolName); name != "" {
 		ts.toolName = name
 	}
+	hasStructuredUpdate := false
+	if len(ev.RawInput) > 0 {
+		ts.rawInput = bytes.Clone(ev.RawInput)
+		hasStructuredUpdate = true
+	}
+	if len(ev.RawOutput) > 0 {
+		ts.rawOutput = bytes.Clone(ev.RawOutput)
+		hasStructuredUpdate = true
+	}
+	if ev.IsError {
+		ts.isError = true
+	}
 	if ev.Delta != "" {
 		ts.output.WriteString(ev.Delta)
 	}
 	if ev.Kind == adapters.EventToolEnd {
-		if ev.IsError {
+		if ts.isError {
 			ts.lifecycle = "failed"
 		} else {
 			ts.lifecycle = "completed"
@@ -697,15 +781,30 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	}
 	outText := ts.output.String()
 	toolName := ts.toolName
+	rawInput := bytes.Clone(ts.rawInput)
+	rawOutput := bytes.Clone(ts.rawOutput)
+	isErr := ts.isError
 	lifecycle := ts.lifecycle
 	tid := turn.turnID
 	epoch := turn.epoch
 	turn.mu.Unlock()
 
-	if ev.Kind == adapters.EventToolUpdate && ev.Delta != "" {
-		_ = s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta)
-		return
+	if toolName != "" {
+		s.setStreamToolName(sessionID, epoch, itemID, toolName)
 	}
+	if ev.Delta != "" && (ev.Kind == adapters.EventToolUpdate || ev.Kind == adapters.EventToolStart) {
+		_ = s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta)
+		if ev.Kind == adapters.EventToolUpdate && !hasStructuredUpdate && !ev.IsError {
+			return
+		}
+	}
+	if ev.Kind == adapters.EventToolEnd || hasStructuredUpdate || ev.Delta != "" || ev.IsError {
+		s.FlushStream(sessionID)
+		if ev.Kind != adapters.EventToolEnd {
+			s.ResetStreamEncoder(sessionID)
+		}
+	}
+	payloadJSON := encodeToolPayload(toolName, rawInput, rawOutput, outText, isErr, lifecycle)
 	s.emitWireBatch(sessionID, epoch, []chatjournal.WireItem{{
 		ItemID:         itemID,
 		Kind:           chatjournal.ItemKindToolCall,
@@ -714,6 +813,11 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		LifecycleState: lifecycle,
 		Text:           toolName,
 		OutputHead:     outText,
+		ToolName:       toolName,
+		RawInput:       rawInput,
+		RawOutput:      rawOutput,
+		IsError:        isErr,
+		PayloadJSON:    payloadJSON,
 	}}, true)
 }
 
@@ -726,6 +830,9 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 	type toolSnap struct {
 		itemID    string
 		toolName  string
+		rawInput  json.RawMessage
+		rawOutput json.RawMessage
+		isError   bool
 		output    string
 		lifecycle string
 	}
@@ -755,6 +862,9 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 		tools = append(tools, toolSnap{
 			itemID:    ts.itemID,
 			toolName:  ts.toolName,
+			rawInput:  bytes.Clone(ts.rawInput),
+			rawOutput: bytes.Clone(ts.rawOutput),
+			isError:   ts.isError,
 			output:    ts.output.String(),
 			lifecycle: lc,
 		})
@@ -768,18 +878,12 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 		s.PersistItem(ctx, sessionID, epoch, reasoningID, tid, chatjournal.ItemKindMessage, "reasoning", "completed", reasoningText)
 	}
 	for _, ts := range tools {
-		body := strings.TrimSpace(ts.toolName)
-		if ts.output != "" {
-			if body != "" {
-				body += "\n" + ts.output
-			} else {
-				body = ts.output
-			}
-		}
-		if strings.TrimSpace(body) == "" {
+		if strings.TrimSpace(ts.toolName) == "" && strings.TrimSpace(ts.output) == "" &&
+			len(ts.rawInput) == 0 && len(ts.rawOutput) == 0 {
 			continue
 		}
-		s.PersistItem(ctx, sessionID, epoch, ts.itemID, tid, chatjournal.ItemKindToolCall, "tool", ts.lifecycle, body)
+		payload := encodeToolPayload(ts.toolName, ts.rawInput, ts.rawOutput, ts.output, ts.isError, ts.lifecycle)
+		s.PersistItemPayload(ctx, sessionID, epoch, ts.itemID, tid, chatjournal.ItemKindToolCall, "tool", ts.lifecycle, payload)
 	}
 	if strings.TrimSpace(fullText) != "" {
 		s.PersistItem(ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindMessage, "assistant", "completed", fullText)
@@ -844,7 +948,18 @@ func (s *Service) PersistItem(
 	kind chatjournal.ItemKind,
 	role, lifecycle, text string,
 ) {
-	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
+	s.PersistItemPayload(ctx, sessionID, epoch, itemID, turnID, kind, role, lifecycle, encodeTextPayload(text))
+}
+
+// PersistItemPayload records a single journal item with an already-encoded JSON
+// payload for an open chat session, flushing buffered deltas first.
+func (s *Service) PersistItemPayload(
+	ctx context.Context,
+	sessionID, epoch, itemID, turnID string,
+	kind chatjournal.ItemKind,
+	role, lifecycle, payloadJSON string,
+) {
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || strings.TrimSpace(payloadJSON) == "" {
 		return
 	}
 	s.sendMu.Lock()
@@ -875,8 +990,44 @@ func (s *Service) PersistItem(
 		Kind:           kind,
 		Role:           role,
 		LifecycleState: lifecycle,
-		PayloadJSON:    encodeTextPayload(text),
+		PayloadJSON:    payloadJSON,
 	})
+}
+
+func encodeToolPayload(
+	toolName string,
+	rawInput, rawOutput json.RawMessage,
+	output string,
+	isError bool,
+	lifecycle string,
+) string {
+	body := strings.TrimSpace(toolName)
+	if output != "" {
+		if body != "" {
+			body += "\n" + output
+		} else {
+			body = output
+		}
+	}
+	payload := struct {
+		Text      string          `json:"text,omitempty"`
+		ToolName  string          `json:"tool_name,omitempty"`
+		RawInput  json.RawMessage `json:"raw_input,omitempty"`
+		RawOutput json.RawMessage `json:"raw_output,omitempty"`
+		Output    string          `json:"output,omitempty"`
+		IsError   bool            `json:"is_error,omitempty"`
+		Lifecycle string          `json:"lifecycle_state,omitempty"`
+	}{
+		Text:      body,
+		ToolName:  strings.TrimSpace(toolName),
+		RawInput:  rawInput,
+		RawOutput: rawOutput,
+		Output:    output,
+		IsError:   isError,
+		Lifecycle: lifecycle,
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
 }
 
 func (s *Service) clearActiveTurnState(ctx context.Context, sessionID string) error {
@@ -977,7 +1128,9 @@ func (s *Service) closeAllLiveSessions() {
 	}
 	clear(s.liveSessionLife)
 	sessions := make([]adapters.LiveSession, 0, len(s.liveSessions))
-	for _, entry := range s.liveSessions {
+	closedIDs := make([]string, 0, len(s.liveSessions))
+	for id, entry := range s.liveSessions {
+		closedIDs = append(closedIDs, id)
 		if entry != nil && entry.session != nil {
 			sessions = append(sessions, entry.session)
 		}
@@ -990,6 +1143,11 @@ func (s *Service) closeAllLiveSessions() {
 		_ = live.Close(context.Background())
 	}
 	s.liveWG.Wait()
+	if s.opts.OnSessionClosed != nil {
+		for _, id := range closedIDs {
+			s.opts.OnSessionClosed(id)
+		}
+	}
 }
 
 func liveSessionEndpointConfig(providerKind, accountHome string) (string, map[string]string) {
