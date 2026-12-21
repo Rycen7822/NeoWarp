@@ -2426,15 +2426,26 @@ func renderEffortSlider(
 	defaultEff string,
 	onSelect func(level string),
 ) {
+	findEffort := func(target string) int {
+		want := strings.ToLower(strings.TrimSpace(target))
+		if want == "" {
+			return -1
+		}
+		for i, candidate := range efforts {
+			if strings.ToLower(strings.TrimSpace(candidate)) == want {
+				return i
+			}
+		}
+		return -1
+	}
 	indexFor := func(eff string) int {
-		idx := slices.Index(efforts, strings.TrimSpace(eff))
-		if idx < 0 && defaultEff != "" {
-			idx = slices.Index(efforts, defaultEff)
+		if idx := findEffort(eff); idx >= 0 {
+			return idx
 		}
-		if idx < 0 {
-			return 0
+		if idx := findEffort(defaultEff); idx >= 0 {
+			return idx
 		}
-		return idx
+		return 0
 	}
 	fracFor := func(idx int) float32 {
 		if len(efforts) <= 1 {
@@ -2463,7 +2474,9 @@ func renderEffortSlider(
 		s.MinWidth(96),
 		s.Cursor(s.CursorPointer),
 	)
-	sliderSize := slider.Size()
+	ui.Watch(thumbFrac.Get, func(_, _ float32) {
+		slider.Repaint()
+	})
 	const padX float32 = 6
 	pickAtX := func(x float32) {
 		if len(efforts) == 0 || onSelect == nil {
@@ -2473,7 +2486,7 @@ func renderEffortSlider(
 			onSelect(efforts[0])
 			return
 		}
-		w := sliderSize.Peek().Width
+		w := slider.LayoutBounds().W
 		span := max(w-2*padX, 1)
 		frac := min(max((x-padX)/span, 0), 1)
 		idx := int(math.Round(float64(frac) * float64(len(efforts)-1)))
@@ -2538,7 +2551,7 @@ func renderEffortSlider(
 			}
 			return rect.X + padX + span*float32(i)/float32(len(efforts)-1)
 		}
-		frac := min(max(thumbFrac.Get(), 0), 1)
+		frac := min(max(thumbFrac.Peek(), 0), 1)
 		thumbX := rect.X + padX + span*frac
 		if len(efforts) <= 1 {
 			thumbX = rect.X + rect.W/2

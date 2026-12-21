@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"os"
 	"path/filepath"
@@ -938,15 +939,15 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 			AgentID:       "codex",
 			ModelID:       "gpt-5",
 			ModelLabel:    "GPT-5",
-			Efforts:       []string{"low", "medium", "high"},
-			DefaultEffort: "low",
+			Efforts:       []string{"low", "medium", "high", "xhigh"},
+			DefaultEffort: "high",
 			SupportsFast:  true,
 		},
 	})
 	state.AgentID.Set("codex")
 	state.ModelID.Set("gpt-5")
 	state.ModelLabel.Set("GPT-5")
-	state.Effort.Set("low")
+	state.Effort.Set("high")
 
 	r1 := NewMessageRow("reason-1", "t1", RoleReasoning, "Step 1", true)
 	r2 := NewMessageRow("reason-2", "t2", RoleReasoning, "Auto step", true)
@@ -1006,19 +1007,43 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 		t.Fatal("expected Reasoning effort slider inside model picker")
 	}
 	cy := sr.Y + sr.H/2
-	tt.PressButton(ui.Point{X: sr.X + 8, Y: cy}, 0, 1)
+	const padX float32 = 6
+	span := sr.W - 2*padX
+	assertThumbFrac := func(label string, wantFrac float32) {
+		t.Helper()
+		img := tt.Image()
+		gotX, found := findEffortThumbCenterX(img, sr)
+		if !found {
+			t.Fatalf("%s: could not locate rendered effort slider thumb in rect %+v", label, sr)
+		}
+		wantX := sr.X + padX + span*wantFrac
+		if diff := math.Abs(float64(gotX - wantX)); diff > 4.0 {
+			t.Fatalf("%s: rendered thumb center X=%.1f, want %.1f (frac=%.2f, rect=%+v)", label, gotX, wantX, wantFrac, sr)
+		}
+	}
+	assertThumbFrac("initial high", 2.0/3.0)
+
+	tt.PressButton(ui.Point{X: sr.X + padX, Y: cy}, 0, 1)
 	tt.Frame()
-	tt.MoveTo(ui.Point{X: sr.X + sr.W*0.5, Y: cy})
+	if got := state.Effort.Peek(); got != "low" {
+		t.Fatalf("after pressing low effort = %q, want low", got)
+	}
+	assertThumbFrac("after press low", 0)
+
+	tt.MoveTo(ui.Point{X: sr.X + padX + span*(1.0/3.0), Y: cy})
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "medium" {
 		t.Fatalf("after mid drag step effort = %q, want medium", got)
 	}
-	tt.MoveTo(ui.Point{X: sr.X + sr.W - 8, Y: cy})
+	assertThumbFrac("after drag medium", 1.0/3.0)
+
+	tt.MoveTo(ui.Point{X: sr.X + sr.W - padX, Y: cy})
 	tt.Frame()
-	if got := state.Effort.Peek(); got != "high" {
-		t.Fatalf("after continuous drag to end effort = %q, want high", got)
+	if got := state.Effort.Peek(); got != "xhigh" {
+		t.Fatalf("after continuous drag to end effort = %q, want xhigh", got)
 	}
-	tt.ReleaseButton(ui.Point{X: sr.X + sr.W - 8, Y: cy}, 0)
+	assertThumbFrac("after drag xhigh", 1.0)
+	tt.ReleaseButton(ui.Point{X: sr.X + sr.W - padX, Y: cy}, 0)
 	tt.Frame()
 
 	state.Effort.Set("low")
@@ -1030,7 +1055,32 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 	if tt.Animating() {
 		t.Fatal("expected effort slider thumb animation to settle")
 	}
+	assertThumbFrac("after animated set low", 0)
 	assertReactiveClean(t, tt)
+}
+
+func findEffortThumbCenterX(img image.Image, sr ui.Rect) (float32, bool) {
+	b := img.Bounds()
+	y := int(math.Round(float64(sr.Y + sr.H/2 - 6)))
+	if y < b.Min.Y || y >= b.Max.Y {
+		return 0, false
+	}
+	x0 := max(b.Min.X, int(math.Floor(float64(sr.X))))
+	x1 := min(b.Max.X-1, int(math.Ceil(float64(sr.X+sr.W))))
+	minX, maxX := -1, -1
+	for x := x0; x <= x1; x++ {
+		r, g, bl, _ := img.At(x, y).RGBA()
+		if r > 0x9000 && g > 0x9000 && bl > 0x9000 {
+			if minX < 0 {
+				minX = x
+			}
+			maxX = x
+		}
+	}
+	if minX < 0 {
+		return 0, false
+	}
+	return float32(minX+maxX) / 2.0, true
 }
 
 func TestChatM1OverlaysSheetPromptAndLightboxAnimateCleanly(t *testing.T) {
