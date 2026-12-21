@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/approvals"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
@@ -73,7 +74,7 @@ func (h *ADEHost) detachDaemonLocked(keepProc bool) (*ipc.Client, io.Closer) {
 	return client, proc
 }
 
-func (h *ADEHost) watchDaemonClientLocked(client *ipc.Client) {
+func (h *ADEHost) watchDaemonClient(client *ipc.Client) {
 	if client == nil {
 		return
 	}
@@ -84,7 +85,15 @@ func (h *ADEHost) watchDaemonClientLocked(client *ipc.Client) {
 		if h.daemonClient == client {
 			h.clearDaemonClientStateLocked()
 		}
+		stillConnected := h.liveDaemonClientLocked() != nil
+		appState := h.approvalsState
 		h.mu.Unlock()
+		if !stillConnected {
+			if appState != nil {
+				appState.SetDaemonClient(nil, "")
+			}
+			h.notifyDaemonDisconnected()
+		}
 	}()
 }
 
@@ -197,8 +206,17 @@ func (h *ADEHost) connectDaemonWithGen(
 	}
 	h.clearDaemonClientStateLocked()
 	h.daemonClient = client
-	h.watchDaemonClientLocked(client)
+	appState := h.approvalsState
+	wsRoot := h.workspaceRoot
 	h.mu.Unlock()
+	if appState != nil {
+		appState.SetDaemonClient(client, wsRoot)
+		go func() {
+			_ = appState.SyncFromDaemon(context.Background(), client)
+		}()
+	}
+	h.notifyDaemonConnected(client)
+	h.watchDaemonClient(client)
 	return client, nil
 }
 
@@ -453,14 +471,23 @@ func (h *ADEHost) watchSpawnedDaemonLocked(proc io.Closer) {
 		<-doneCh
 		h.mu.Lock()
 		var staleClient *ipc.Client
+		var appState *approvals.State
 		if h.daemonProc == proc {
 			h.daemonProc = nil
 			staleClient = h.daemonClient
 			h.clearDaemonClientStateLocked()
+			appState = h.approvalsState
 		}
+		stillConnected := h.liveDaemonClientLocked() != nil
 		h.mu.Unlock()
 		if staleClient != nil {
 			_ = staleClient.Close()
+			if !stillConnected {
+				if appState != nil {
+					appState.SetDaemonClient(nil, "")
+				}
+				h.notifyDaemonDisconnected()
+			}
 		}
 	}()
 }
@@ -547,11 +574,18 @@ func (h *ADEHost) stopIdleDaemonLocked(removed bool) func() {
 	}
 	flightCancel := h.cancelDaemonFlightLocked()
 	client, proc := h.detachDaemonLocked(false)
+	appState := h.approvalsState
 	return func() {
 		if flightCancel != nil {
 			flightCancel()
 		}
 		_ = closeDetachedDaemon(context.Background(), client, proc)
+		if client != nil && !h.DaemonConnected() {
+			if appState != nil {
+				appState.SetDaemonClient(nil, "")
+			}
+			h.notifyDaemonDisconnected()
+		}
 	}
 }
 
@@ -650,12 +684,31 @@ func boundedRPCCtx(parent context.Context, d time.Duration) (context.Context, co
 	return context.WithTimeout(parent, d)
 }
 
+func (h *ADEHost) refreshApprovalsFromDaemonAsync() {
+	h.mu.Lock()
+	appState := h.approvalsState
+	client := h.liveDaemonClientLocked()
+	wsRoot := h.workspaceRoot
+	h.mu.Unlock()
+	if appState == nil || client == nil {
+		return
+	}
+	appState.SetDaemonClient(client, wsRoot)
+	go func() {
+		_ = appState.SyncFromDaemon(context.Background(), client)
+	}()
+}
+
 func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage) {
 	if len(params) == 0 {
 		return
 	}
 	if method == rpcv1.MethodChatEvent {
 		h.handleChatEventNotification(params)
+		return
+	}
+	if method == rpcv1.MethodEventNotify {
+		h.refreshApprovalsFromDaemonAsync()
 		return
 	}
 	if h.botEvents == nil {
@@ -788,6 +841,322 @@ func appendWireChatRow(
 	}
 }
 
+type wireToolPayload struct {
+	Text      string          `json:"text,omitempty"`
+	ToolName  string          `json:"tool_name,omitempty"`
+	RawInput  json.RawMessage `json:"raw_input,omitempty"`
+	RawOutput json.RawMessage `json:"raw_output,omitempty"`
+	Output    string          `json:"output,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
+	Lifecycle string          `json:"lifecycle_state,omitempty"`
+}
+
+type wirePromptOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+type wirePromptQuestion struct {
+	ID          string             `json:"id"`
+	Header      string             `json:"header,omitempty"`
+	Prompt      string             `json:"prompt,omitempty"`
+	MultiSelect bool               `json:"multi_select,omitempty"`
+	FreeText    bool               `json:"free_text,omitempty"`
+	Options     []wirePromptOption `json:"options,omitempty"`
+}
+
+type wirePendingPrompt struct {
+	PromptID        string               `json:"prompt_id"`
+	RequestID       string               `json:"request_id,omitempty"`
+	Kind            string               `json:"kind,omitempty"`
+	Status          string               `json:"status,omitempty"`
+	RiskLevel       string               `json:"risk_level,omitempty"`
+	Title           string               `json:"title,omitempty"`
+	ToolName        string               `json:"tool_name,omitempty"`
+	Summary         string               `json:"summary,omitempty"`
+	CommandPreview  string               `json:"command_preview,omitempty"`
+	DiffPreview     string               `json:"diff_preview,omitempty"`
+	SecurityWarning string               `json:"security_warning,omitempty"`
+	AllowSession    bool                 `json:"allow_session,omitempty"`
+	AllowProject    bool                 `json:"allow_project,omitempty"`
+	Questions       []wirePromptQuestion `json:"questions,omitempty"`
+}
+
+func firstJSONString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func firstJSONInt(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		if f, ok := m[k].(float64); ok && f > 0 {
+			return int(f)
+		}
+	}
+	return 0
+}
+
+func formatRawToolOutput(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) == nil {
+		if text := firstJSONString(m, "output", "stdout", "text", "content", "error", "message"); text != "" {
+			return text
+		}
+	}
+	return trimmed
+}
+
+func toolStatusFromWire(lifecycle string, isErr bool) chatui.ToolStatus {
+	switch strings.ToLower(strings.TrimSpace(lifecycle)) {
+	case "running":
+		return chatui.ToolStatusRunning
+	case "failed":
+		return chatui.ToolStatusFailed
+	case "interrupted", "cancelled":
+		return chatui.ToolStatusInterrupted
+	default:
+		if isErr {
+			return chatui.ToolStatusFailed
+		}
+		return chatui.ToolStatusDone
+	}
+}
+
+func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
+	var tp wireToolPayload
+	if strings.TrimSpace(it.PayloadJSON) != "" {
+		_ = json.Unmarshal([]byte(it.PayloadJSON), &tp)
+	}
+	rawIn := it.RawInput
+	if len(rawIn) == 0 {
+		rawIn = tp.RawInput
+	}
+	rawOut := it.RawOutput
+	if len(rawOut) == 0 {
+		rawOut = tp.RawOutput
+	}
+	hasStructured := strings.TrimSpace(it.ToolName) != "" ||
+		strings.TrimSpace(tp.ToolName) != "" ||
+		len(rawIn) > 0 ||
+		len(rawOut) > 0 ||
+		strings.TrimSpace(it.OutputHead) != "" ||
+		strings.TrimSpace(tp.Output) != "" ||
+		it.IsError ||
+		tp.IsError
+	if !hasStructured {
+		return chatui.ToolBlock{}, false
+	}
+
+	name := firstNonEmptyString(it.ToolName, tp.ToolName, it.Text, "tool")
+	lifecycle := firstNonEmptyString(it.LifecycleState, tp.Lifecycle)
+	isErr := it.IsError || tp.IsError || strings.EqualFold(lifecycle, "failed")
+	output := firstNonEmptyString(it.OutputHead, tp.Output, formatRawToolOutput(rawOut))
+
+	var command, path, summary, diffPatch string
+	var line int
+	if len(rawIn) > 0 {
+		var inMap map[string]any
+		if json.Unmarshal(rawIn, &inMap) == nil {
+			command = firstJSONString(inMap, "command", "cmd", "CommandLine")
+			path = firstJSONString(inMap, "file_path", "path", "filepath", "file")
+			line = firstJSONInt(inMap, "line", "start_line")
+			summary = firstJSONString(inMap, "description", "pattern", "query", "url")
+			diffPatch = firstJSONString(inMap, "diff", "patch")
+		}
+	}
+	if diffPatch == "" && len(rawOut) > 0 {
+		var outMap map[string]any
+		if json.Unmarshal(rawOut, &outMap) == nil {
+			diffPatch = firstJSONString(outMap, "diff", "patch")
+		}
+	}
+	if summary == "" {
+		summary = firstNonEmptyString(path, command, name)
+	}
+
+	return chatui.ToolBlock{
+		ID:        it.ItemID,
+		Kind:      "tool",
+		Name:      name,
+		Summary:   summary,
+		Path:      path,
+		Line:      line,
+		Command:   command,
+		Output:    output,
+		Status:    toolStatusFromWire(lifecycle, isErr),
+		DiffPatch: diffPatch,
+	}, true
+}
+
+func parseWirePromptRequest(it journal.WireItem) (*chatui.PromptRequest, string) {
+	var wp wirePendingPrompt
+	if raw := strings.TrimSpace(it.PayloadJSON); raw != "" {
+		var wrapped struct {
+			Prompt *wirePendingPrompt `json:"prompt"`
+		}
+		if json.Unmarshal([]byte(raw), &wrapped) == nil && wrapped.Prompt != nil {
+			wp = *wrapped.Prompt
+		} else {
+			_ = json.Unmarshal([]byte(raw), &wp)
+		}
+	}
+	status := strings.ToLower(strings.TrimSpace(firstNonEmptyString(it.LifecycleState, wp.Status)))
+	promptID := firstNonEmptyString(wp.PromptID, wp.RequestID, it.ItemID)
+	if promptID == "" {
+		return nil, status
+	}
+	kind := strings.ToLower(strings.TrimSpace(wp.Kind))
+	if kind == "" {
+		if it.Kind == journal.ItemKindApproval {
+			kind = "approval"
+		} else {
+			kind = "question"
+		}
+	}
+	qs := make([]chatui.PromptQuestion, 0, len(wp.Questions))
+	for _, q := range wp.Questions {
+		opts := make([]chatui.PromptOption, 0, len(q.Options))
+		for _, o := range q.Options {
+			opts = append(opts, chatui.PromptOption{
+				ID:          o.ID,
+				Label:       o.Label,
+				Description: o.Description,
+				Recommended: o.Recommended,
+			})
+		}
+		qs = append(qs, chatui.PromptQuestion{
+			ID:          q.ID,
+			Header:      q.Header,
+			Prompt:      q.Prompt,
+			MultiSelect: q.MultiSelect,
+			FreeText:    q.FreeText,
+			Options:     opts,
+		})
+	}
+	title := firstNonEmptyString(wp.Title, wp.ToolName, it.ToolName, it.Text)
+	summary := firstNonEmptyString(wp.Summary, wp.SecurityWarning)
+	return &chatui.PromptRequest{
+		ID:             promptID,
+		Kind:           kind,
+		Title:          title,
+		Summary:        summary,
+		CommandPreview: wp.CommandPreview,
+		DiffPreview:    wp.DiffPreview,
+		RiskLevel:      wp.RiskLevel,
+		AllowSession:   wp.AllowSession,
+		AllowProject:   wp.AllowProject,
+		Questions:      qs,
+	}, status
+}
+
+func parseWireContextUsage(raw string) *chatui.ContextUsage {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return nil
+	}
+	var p struct {
+		InputTokens      int64   `json:"input_tokens"`
+		OutputTokens     int64   `json:"output_tokens"`
+		CacheReadTokens  int64   `json:"cache_read_tokens"`
+		CacheWriteTokens int64   `json:"cache_write_tokens"`
+		TotalTokens      int64   `json:"total_tokens"`
+		ContextWindow    int64   `json:"context_window"`
+		UsedTokens       int     `json:"used_tokens"`
+		WindowTokens     int     `json:"window_tokens"`
+		Percentage       float32 `json:"percentage"`
+		Critical         bool    `json:"critical"`
+	}
+	if json.Unmarshal([]byte(clean), &p) != nil {
+		return nil
+	}
+	used := int(p.TotalTokens)
+	if used <= 0 {
+		used = int(p.InputTokens + p.OutputTokens + p.CacheReadTokens + p.CacheWriteTokens)
+	}
+	if used <= 0 {
+		used = p.UsedTokens
+	}
+	window := int(p.ContextWindow)
+	if window <= 0 {
+		window = p.WindowTokens
+	}
+	pct := p.Percentage
+	if pct <= 0 && window > 0 && used > 0 {
+		pct = float32(used) * 100 / float32(window)
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	if used <= 0 && window <= 0 && pct <= 0 {
+		return nil
+	}
+	return &chatui.ContextUsage{
+		UsedTokens:   used,
+		WindowTokens: window,
+		Percentage:   pct,
+		Critical:     p.Critical || pct >= 85,
+	}
+}
+
+func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) {
+	if sess == nil {
+		return
+	}
+	if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
+		req, status := parseWirePromptRequest(it)
+		switch status {
+		case "pending":
+			if req != nil {
+				sess.ActivePrompt.Set(req)
+			}
+		case "answered", "rejected", "cancelled":
+			cur := sess.ActivePrompt.Peek()
+			if cur != nil && (cur.ID == it.ItemID || (req != nil && cur.ID == req.ID)) {
+				sess.ActivePrompt.Set(nil)
+			}
+		}
+		return
+	}
+	if it.Kind == journal.ItemKindToolCall {
+		if blk, ok := buildWireToolBlock(it); ok {
+			streaming := it.LifecycleState == "running"
+			row := chatui.NewMessageRow(it.ItemID, it.TurnItemID, chatui.RoleTool, "", streaming)
+			row.SetTools([]chatui.ToolBlock{blk})
+			applied := sess.AppendRow(row)
+			if !streaming && applied != nil {
+				applied.MarkDone()
+			}
+			return
+		}
+	}
+	body := it.Text
+	if it.Kind == journal.ItemKindToolCall && it.OutputHead != "" {
+		if body != "" {
+			body += "\n" + it.OutputHead
+		} else {
+			body = it.OutputHead
+		}
+	}
+	if it.Kind == journal.ItemKindTurn && strings.TrimSpace(body) == "" {
+		return
+	}
+	appendWireChatRow(sess, it.ItemID, it.TurnItemID, it.Kind, it.Role, body, it.LifecycleState)
+}
+
 func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.SessionState, client *ipc.Client) {
 	defer func() {
 		h.mu.Lock()
@@ -809,6 +1178,25 @@ func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.Sessi
 	update := func() {
 		for _, it := range page.Items {
 			text := extractJSONTextField(it.PayloadJSON)
+			wire := journal.WireItem{
+				ItemID:         it.ItemID,
+				Kind:           it.Kind,
+				Role:           it.Role,
+				TurnItemID:     it.TurnItemID,
+				LifecycleState: it.LifecycleState,
+				Text:           text,
+				PayloadJSON:    it.PayloadJSON,
+			}
+			if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
+				applyWireItemToChatSession(sess, wire)
+				continue
+			}
+			if it.Kind == journal.ItemKindToolCall {
+				if _, ok := buildWireToolBlock(wire); ok {
+					applyWireItemToChatSession(sess, wire)
+					continue
+				}
+			}
 			if text == "" && sess.Row(it.ItemID) != nil {
 				continue
 			}
@@ -850,23 +1238,22 @@ func (h *ADEHost) applyChatSessionUpdate(sess *chatui.SessionState, update func(
 
 func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
 	lifecycleChanged := !ev.TurnRunning
+	promptEvent := false
 	for _, it := range ev.Items {
-		if it.Kind == journal.ItemKindTurn || it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
+		if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
 			lifecycleChanged = true
-			break
+			promptEvent = true
+		} else if it.Kind == journal.ItemKindTurn {
+			lifecycleChanged = true
 		}
 	}
+	usage := parseWireContextUsage(ev.ContextUsageJSON)
 	update := func() {
 		for _, it := range ev.Items {
-			body := it.Text
-			if it.Kind == journal.ItemKindToolCall && it.OutputHead != "" {
-				if body != "" {
-					body += "\n" + it.OutputHead
-				} else {
-					body = it.OutputHead
-				}
-			}
-			appendWireChatRow(sess, it.ItemID, it.TurnItemID, it.Kind, it.Role, body, it.LifecycleState)
+			applyWireItemToChatSession(sess, it)
+		}
+		if usage != nil {
+			sess.ContextUsage.Set(usage)
 		}
 		sess.Busy.Set(ev.TurnRunning)
 		if !ev.TurnRunning {
@@ -875,6 +1262,9 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 		sess.ScrollToEnd()
 	}
 	h.applyChatSessionUpdate(sess, update)
+	if promptEvent {
+		h.refreshApprovalsFromDaemonAsync()
+	}
 	if lifecycleChanged && sess != nil {
 		h.mu.Lock()
 		hook := h.onChatLifecycle

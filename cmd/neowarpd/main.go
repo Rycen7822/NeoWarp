@@ -162,6 +162,7 @@ func runDaemonWithOptions(
 		return err
 	}
 	defer func() { _ = ln.Close() }()
+	_ = ipc.SignalUIWake(d.cfg.DataDir)
 
 	logger.Info(
 		"neowarpd listening",

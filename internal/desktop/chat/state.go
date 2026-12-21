@@ -457,6 +457,7 @@ type PromptResolution struct {
 	Answers         map[string][]string
 	CustomAnswers   map[string]string
 	DeclineFeedback string
+	Prompt          *PromptRequest
 }
 
 // ChatActions defines the decoupled controller contract between the MyGo chat

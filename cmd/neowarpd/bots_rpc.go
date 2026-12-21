@@ -38,13 +38,16 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsservice.Service, e
 		DB:            db,
 		DataDir:       d.cfg.DataDir,
 		Policy:        d.policyEngine(),
-		UIExecutor:    d.opts.UIExecutor,
-		AutoApproveUI: d.opts.AutoApproveUI,
+		UIExecutor:    d.effectiveUIExecutor(),
+		AutoApproveUI: d.effectiveAutoApproveUI(),
 		RelayConfig:   d.opts.RelayConfig,
 		IsSuspended:   d.botsSuspended.Load,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if d.mcpSrv != nil {
+		svc.Relay().SetADEHandler(d.mcpSrv)
 	}
 	d.botsSvc = svc
 	return svc, nil

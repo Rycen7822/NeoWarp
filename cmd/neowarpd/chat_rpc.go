@@ -11,13 +11,16 @@ import (
 
 	bothome "github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/chat"
+	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/internal/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/internal/controlspec"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/mcpserver"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -49,6 +52,18 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 			providerKind string,
 		) chat.SessionLaunchOverrides {
 			return d.resolveBotSessionLaunch(rctx, db, sess, providerKind)
+		},
+		ResolveMCPServers: func(
+			rctx context.Context,
+			sess chatjournal.Session,
+			provider string,
+		) []adapters.MCPServerSpec {
+			return d.resolveSessionMCPServers(rctx, db, sess, provider)
+		},
+		OnSessionClosed: func(sessionID string) {
+			if d.mcpSrv != nil {
+				d.mcpSrv.RevokeSession(sessionID)
+			}
 		},
 		EmitWireEvent: func(sessionID string, event chatjournal.WireEvent) {
 			if d.server == nil {
@@ -123,6 +138,11 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatAttachmentUpload, rpcHandler(withChat, (*chat.Service).UploadAttachment))
 	d.server.Register(rpcv1.MethodChatSubscribe, d.handleChatSubscribe)
 	d.server.Register(rpcv1.MethodChatUnsubscribe, d.handleChatUnsubscribe)
+	d.server.Register(rpcv1.MethodChatPromptList, d.handleChatPromptList)
+	d.server.Register(rpcv1.MethodChatPromptResolve, d.handleChatPromptResolve)
+	d.server.Register(rpcv1.MethodChatPromptCancel, d.handleChatPromptCancel)
+	d.server.Register(rpcv1.MethodChatPermissionRulesList, d.handleChatPermissionRulesList)
+	d.server.Register(rpcv1.MethodChatPermissionRuleRevoke, d.handleChatPermissionRuleRevoke)
 }
 
 // PublishChatDelta appends streaming text for a chat item into the session's
@@ -299,9 +319,174 @@ func (d *Daemon) handleChatUnsubscribe(ctx context.Context, raw json.RawMessage)
 	return map[string]any{"ok": true, "session_id": sessionID, "topic": topic}, nil
 }
 
+func (d *Daemon) handleChatPromptList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		SessionID string `json:"session_id,omitempty"`
+	}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	d.svcMu.Lock()
+	svc := d.chatSvc
+	d.svcMu.Unlock()
+	if svc == nil {
+		return map[string]any{"prompts": []chat.PendingPrompt{}}, nil
+	}
+	prompts, err := svc.ListPrompts(ctx, params.SessionID)
+	if err != nil {
+		return nil, mapChatError(err)
+	}
+	if prompts == nil {
+		prompts = []chat.PendingPrompt{}
+	}
+	return map[string]any{"prompts": prompts}, nil
+}
+
+func (d *Daemon) handleChatPromptResolve(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[chat.PromptResolveRequest](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		res, rerr := svc.ResolvePrompt(ctx, params)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if d.server != nil {
+			_, _ = d.server.PublishEvent("approval", "chat.prompt.resolved", res)
+		}
+		return res, nil
+	})
+}
+
+func (d *Daemon) handleChatPromptCancel(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		SessionID string `json:"session_id,omitempty"`
+		PromptID  string `json:"prompt_id"`
+		Reason    string `json:"reason,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.PromptID) == "" {
+		return nil, invalidParamsErr(errors.New("prompt_id is required"))
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		return svc.CancelPrompt(ctx, params.SessionID, params.PromptID, params.Reason)
+	})
+}
+
+func (d *Daemon) handleChatPermissionRulesList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		ProjectKey string `json:"project_key,omitempty"`
+	}
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		rules, err := svc.ListPermissionRules(ctx, params.ProjectKey)
+		if err != nil {
+			return nil, err
+		}
+		if rules == nil {
+			rules = []chat.PermissionRule{}
+		}
+		return map[string]any{"rules": rules}, nil
+	})
+}
+
+func (d *Daemon) handleChatPermissionRuleRevoke(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		RuleID string `json:"rule_id"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.RuleID) == "" {
+		return nil, invalidParamsErr(errors.New("rule_id is required"))
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		if err := svc.RevokePermissionRule(ctx, params.RuleID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "rule_id": params.RuleID}, nil
+	})
+}
+
+func (d *Daemon) resolveSessionMCPServers(
+	ctx context.Context,
+	db *sql.DB,
+	sess chatjournal.Session,
+	_ string,
+) []adapters.MCPServerSpec {
+	if d.mcpSrv == nil || strings.TrimSpace(sess.ID) == "" {
+		return nil
+	}
+	isBot := strings.HasPrefix(sess.ID, "bot-")
+	var botID string
+	if db != nil {
+		if bot, ok := lookupBotForSession(ctx, db, sess.ID); ok {
+			isBot = true
+			botID = bot.id
+		}
+	}
+	var identity mcpserver.CallerIdentity
+	if isBot {
+		if d.botsSuspended.Load() {
+			return nil
+		}
+		identity = mcpserver.CallerIdentity{
+			Preset:      controlspec.PresetBot,
+			Initiator:   "bot",
+			SessionID:   sess.ID,
+			BotID:       botID,
+			WorkspaceID: strings.TrimSpace(sess.WorkspaceID),
+			ProjectID:   lookupSessionProjectID(ctx, db, sess),
+		}
+	} else {
+		pluginEnabled, _ := d.mcpSrv.Policy()
+		if !pluginEnabled {
+			return nil
+		}
+		identity = mcpserver.CallerIdentity{
+			Preset:      controlspec.PresetChatAgent,
+			Initiator:   "chat",
+			SessionID:   sess.ID,
+			WorkspaceID: strings.TrimSpace(sess.WorkspaceID),
+			ProjectID:   lookupSessionProjectID(ctx, db, sess),
+		}
+	}
+	origin, err := d.ensureADERelayOrigin(ctx)
+	if err != nil || origin == "" {
+		return nil
+	}
+	d.mcpSrv.RevokeSession(sess.ID)
+	rawTok, _, err := d.mcpSrv.MintToken(identity)
+	if err != nil {
+		return nil
+	}
+	return []adapters.MCPServerSpec{{
+		Name: mcpserver.DefaultServerName,
+		URL:  strings.TrimRight(origin, "/") + "/ade/mcp",
+		Headers: map[string]string{
+			"Authorization": "Bearer " + rawTok,
+		},
+	}}
+}
+
+func lookupSessionProjectID(ctx context.Context, db *sql.DB, sess chatjournal.Session) string {
+	wsID := strings.TrimSpace(sess.WorkspaceID)
+	if db == nil || wsID == "" {
+		return ""
+	}
+	var projectID string
+	if err := db.QueryRowContext(
+		ctx, `SELECT project_id FROM workspaces WHERE id = ? LIMIT 1`, wsID,
+	).Scan(&projectID); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(projectID)
+}
+
 func mapChatError(err error) error {
 	switch {
 	case errors.Is(err, chat.ErrSourceNotFound),
+		errors.Is(err, chat.ErrPromptNotFound),
+		errors.Is(err, chat.ErrPermissionRuleNotFound),
 		errors.Is(err, chatjournal.ErrNotFound),
 		errors.Is(err, delivery.ErrNotFound),
 		errors.Is(err, handoff.ErrNotFound),
@@ -309,6 +494,7 @@ func mapChatError(err error) error {
 		errors.Is(err, attachments.ErrUploadNotFound):
 		return &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, chat.ErrInvalidArgument),
+		errors.Is(err, chat.ErrInvalidPrompt),
 		errors.Is(err, chatjournal.ErrInvalidArgument),
 		errors.Is(err, delivery.ErrInvalidArgument),
 		errors.Is(err, delivery.ErrInvalidPermissionMode),
@@ -333,6 +519,7 @@ func mapChatError(err error) error {
 	case errors.Is(err, handoff.ErrForkUnsupported):
 		return &rpcv1.Error{Code: rpcv1.CodeUnsupportedCapability, Message: err.Error()}
 	case errors.Is(err, chat.ErrSessionClosed),
+		errors.Is(err, chat.ErrPromptSettled),
 		errors.Is(err, chatjournal.ErrReceiptConflict),
 		errors.Is(err, delivery.ErrSteerRejected),
 		errors.Is(err, delivery.ErrEditLeaseGone),

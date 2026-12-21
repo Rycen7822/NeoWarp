@@ -218,17 +218,18 @@ type BotToolRelay struct {
 	sessions  *boundedLRU
 	problems  *boundedLRU
 
-	mu        sync.Mutex
-	server    *http.Server
-	ln        net.Listener
-	port      int
-	grants    map[string]*tokenGrant
-	tokens    map[string]string
-	hashesOf  map[string]map[string]struct{}
-	botRev    map[string]revocationState
-	hostRev   map[string]revocationState
-	closed    bool
-	serveDone chan struct{}
+	mu         sync.Mutex
+	server     *http.Server
+	ln         net.Listener
+	port       int
+	adeHandler http.Handler
+	grants     map[string]*tokenGrant
+	tokens     map[string]string
+	hashesOf   map[string]map[string]struct{}
+	botRev     map[string]revocationState
+	hostRev    map[string]revocationState
+	closed     bool
+	serveDone  chan struct{}
 }
 
 // NewBotToolRelay constructs an idle BotToolRelay; the loopback listener is not
@@ -288,6 +289,22 @@ func NewBotToolRelay(cfg RelayConfig) *BotToolRelay {
 		}
 	}
 	return r
+}
+
+// SetADEHandler mounts an in-process HTTP handler at /ade/mcp on the existing
+// lazy loopback relay listener without opening an extra port or process.
+func (r *BotToolRelay) SetADEHandler(h http.Handler) {
+	r.mu.Lock()
+	r.adeHandler = h
+	r.mu.Unlock()
+}
+
+// EnsureListening lazily starts the loopback listener when idle and returns its
+// origin ("http://127.0.0.1:<port>").
+func (r *BotToolRelay) EnsureListening() (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ensureListeningLocked()
 }
 
 func (r *BotToolRelay) Listening() bool {
@@ -594,6 +611,15 @@ func (r *BotToolRelay) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	if !strings.EqualFold(strings.TrimSpace(req.Host), r.expectedHost()) || len(req.Header.Values("Origin")) > 0 {
 		writeJSONError(w, http.StatusForbidden, "Not allowed.")
 		return
+	}
+	if req.URL.Path == "/ade/mcp" {
+		r.mu.Lock()
+		h := r.adeHandler
+		r.mu.Unlock()
+		if h != nil {
+			h.ServeHTTP(w, req)
+			return
+		}
 	}
 	route, ok := ParseRelayPath(req.URL.RequestURI())
 	if !ok {

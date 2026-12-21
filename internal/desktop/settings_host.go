@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
@@ -18,6 +20,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -694,6 +700,217 @@ func (h shellSettingsHost) ToggleBotsAutoApproveUIActions() {
 	h.mutateSettings(func(s *config.Settings) {
 		s.BotsAutoApproveUIActions = !s.BotsAutoApproveUIActions
 	})
+}
+
+type selfControlSetParams struct {
+	PluginEnabled          bool `json:"plugin_enabled"`
+	ExternalClientsEnabled bool `json:"external_clients_enabled"`
+	ResetExternalToken     bool `json:"reset_external_token,omitempty"`
+}
+
+type selfControlStatusResult struct {
+	PluginEnabled          bool   `json:"plugin_enabled"`
+	ExternalClientsEnabled bool   `json:"external_clients_enabled"`
+	MCPURL                 string `json:"mcp_url,omitempty"`
+	ExternalToken          string `json:"external_token,omitempty"`
+	ActiveTokens           int    `json:"active_tokens,omitempty"`
+}
+
+func (sh *Shell) selfControlDaemonClient() *ipc.Client {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil {
+		return nil
+	}
+	return sh.wb.ade.DaemonClient()
+}
+
+func (sh *Shell) applySelfControlUIUpdate(fn func()) {
+	if fn == nil || sh.closed.Load() {
+		return
+	}
+	wrapped := func() {
+		if !sh.closed.Load() {
+			fn()
+		}
+	}
+	if !sh.uiCtx.Post(wrapped) {
+		wrapped()
+	}
+}
+
+func (sh *Shell) syncWorkspaceEnvSeal() {
+	if sh == nil || sh.workspace == nil || sh.workspace.Manager() == nil {
+		return
+	}
+	sh.workspace.Manager().SetEnvSealProvider(func(
+		tabID, paneID string,
+		spec terminal.SessionLaunchSpec,
+	) session.SealEnvOptions {
+		if !sh.Settings().AgentSelfControlPluginEnabled {
+			return session.SealEnvOptions{WSLDistro: spec.WSLDistro}
+		}
+		var epAddr string
+		if ep, err := ipc.DefaultEndpoint(resolveDataDir(sh.cfg.DataDir)); err == nil {
+			epAddr = ep.Address
+		}
+		cliPath, _ := resolveDaemonBinary()
+		wsID := strings.TrimSpace(sh.activeWorkspaceRoot())
+		if wsID == "" {
+			wsID = "local-default"
+		}
+		return session.SealEnvOptions{
+			SelfControlEnabled: true,
+			IPCEndpoint:        epAddr,
+			WorkspaceID:        wsID,
+			TabID:              tabID,
+			PaneID:             paneID,
+			LifecycleID:        spec.SessionID,
+			CLIPath:            cliPath,
+			WSLDistro:          spec.WSLDistro,
+		}
+	})
+}
+
+func (sh *Shell) syncSelfControlPolicyAsync(pluginEnabled, externalEnabled bool) {
+	client := sh.selfControlDaemonClient()
+	if client == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var out selfControlStatusResult
+		_ = client.Call(ctx, rpcv1.MethodDaemonSelfControlSet, selfControlSetParams{
+			PluginEnabled:          pluginEnabled,
+			ExternalClientsEnabled: externalEnabled,
+		}, &out)
+	}()
+}
+
+func formatSelfControlMCPConfig(mcpURL, token string) string {
+	type mcpEntry struct {
+		Type    string            `json:"type"`
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"headers"`
+	}
+	payload := struct {
+		MCPServers map[string]mcpEntry `json:"mcpServers"`
+	}{
+		MCPServers: map[string]mcpEntry{
+			"neowarp-ade": {
+				Type: "http",
+				URL:  mcpURL,
+				Headers: map[string]string{
+					"Authorization": "Bearer " + token,
+				},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func (h shellSettingsHost) ToggleAgentSelfControlPlugin() {
+	st := h.mutateSettings(func(s *config.Settings) {
+		s.AgentSelfControlPluginEnabled = !s.AgentSelfControlPluginEnabled
+	})
+	h.settingsState.SelfControlFeedback.Set("")
+	h.syncWorkspaceEnvSeal()
+	h.syncSelfControlPolicyAsync(
+		st.AgentSelfControlPluginEnabled,
+		st.EffectiveAgentSelfControlExternalClients(),
+	)
+}
+
+func (h shellSettingsHost) ToggleAgentSelfControlExternalClients() {
+	if !h.Settings().AgentSelfControlPluginEnabled {
+		return
+	}
+	st := h.mutateSettings(func(s *config.Settings) {
+		if !s.AgentSelfControlPluginEnabled {
+			return
+		}
+		s.AgentSelfControlExternalClients = !s.AgentSelfControlExternalClients
+	})
+	h.settingsState.SelfControlFeedback.Set("")
+	h.syncSelfControlPolicyAsync(
+		st.AgentSelfControlPluginEnabled,
+		st.EffectiveAgentSelfControlExternalClients(),
+	)
+}
+
+func (h shellSettingsHost) CopyAgentSelfControlConfig() {
+	if !h.Settings().EffectiveAgentSelfControlExternalClients() {
+		return
+	}
+	client := h.selfControlDaemonClient()
+	if client == nil {
+		snippet := formatSelfControlMCPConfig(
+			"http://127.0.0.1:<port>/ade/mcp",
+			"<NEOWARP_EXTERNAL_TOKEN>",
+		)
+		h.copyToClipboard(snippet)
+		h.settingsState.SelfControlFeedback.Set(i18n.KeySettingsSelfControlConfigCopied)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var status selfControlStatusResult
+		err := client.Call(ctx, rpcv1.MethodDaemonSelfControlStatus, map[string]any{}, &status)
+		if err != nil || strings.TrimSpace(status.MCPURL) == "" || strings.TrimSpace(status.ExternalToken) == "" {
+			status = selfControlStatusResult{}
+			err = client.Call(ctx, rpcv1.MethodDaemonSelfControlSet, selfControlSetParams{
+				PluginEnabled:          true,
+				ExternalClientsEnabled: true,
+			}, &status)
+		}
+		if err != nil {
+			return
+		}
+		mcpURL := strings.TrimSpace(status.MCPURL)
+		token := strings.TrimSpace(status.ExternalToken)
+		if mcpURL == "" || token == "" {
+			return
+		}
+		snippet := formatSelfControlMCPConfig(mcpURL, token)
+		if snippet == "" {
+			return
+		}
+		h.applySelfControlUIUpdate(func() {
+			h.copyToClipboard(snippet)
+			h.settingsState.SelfControlFeedback.Set(i18n.KeySettingsSelfControlConfigCopied)
+		})
+	}()
+}
+
+func (h shellSettingsHost) ResetAgentSelfControlToken() {
+	if !h.Settings().EffectiveAgentSelfControlExternalClients() {
+		return
+	}
+	client := h.selfControlDaemonClient()
+	if client == nil {
+		h.settingsState.SelfControlFeedback.Set(i18n.KeySettingsSelfControlTokenReset)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var out selfControlStatusResult
+		err := client.Call(ctx, rpcv1.MethodDaemonSelfControlSet, selfControlSetParams{
+			PluginEnabled:          true,
+			ExternalClientsEnabled: true,
+			ResetExternalToken:     true,
+		}, &out)
+		if err != nil {
+			return
+		}
+		h.applySelfControlUIUpdate(func() {
+			h.settingsState.SelfControlFeedback.Set(i18n.KeySettingsSelfControlTokenReset)
+		})
+	}()
 }
 
 func (h shellSettingsHost) ADEDiagnostics() settingsui.ADEDiagnosticsSummary {

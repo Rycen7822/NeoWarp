@@ -95,6 +95,14 @@ func WithChangeListener(fn func(ChangeKind)) ManagerOption {
 	}
 }
 
+// WithEnvSealProvider configures a dynamic SealEnvOptions resolver invoked on
+// every terminal session materialization.
+func WithEnvSealProvider(fn EnvSealProvider) ManagerOption {
+	return func(m *TabManager) {
+		m.envSealProvider = fn
+	}
+}
+
 type paneRecord struct {
 	id        string
 	sessionID string
@@ -138,6 +146,7 @@ type TabManager struct {
 	insertAfterCurrent bool
 	now                func() time.Time
 	onChange           func(ChangeKind)
+	envSealProvider    EnvSealProvider
 
 	idSeq atomic.Uint64
 }
@@ -199,6 +208,14 @@ func (m *TabManager) UndoStack() *UndoCloseStack {
 func (m *TabManager) SetChangeListener(fn func(ChangeKind)) {
 	m.mu.Lock()
 	m.onChange = fn
+	m.mu.Unlock()
+}
+
+// SetEnvSealProvider updates the dynamic SealEnvOptions resolver used for
+// subsequent terminal session launches.
+func (m *TabManager) SetEnvSealProvider(fn EnvSealProvider) {
+	m.mu.Lock()
+	m.envSealProvider = fn
 	m.mu.Unlock()
 }
 
@@ -366,18 +383,18 @@ func (m *TabManager) OpenTabWithTitle(
 	title string,
 ) (terminal.TabState, error) {
 	norm := m.normalizeSpec(spec)
+	tabID := m.nextID("tab")
+	paneID := m.nextID("pane")
 	m.beginPendingSession(norm.SessionID)
 	defer m.discardPendingSession(norm.SessionID)
 	m.setSessionProtected(norm.SessionID, true)
 
-	handle, grantedSpec, err := m.materializeSession(ctx, norm)
+	handle, grantedSpec, err := m.materializeSession(ctx, tabID, paneID, norm)
 	if err != nil {
 		m.setSessionProtected(norm.SessionID, false)
 		return terminal.TabState{}, err
 	}
 
-	tabID := m.nextID("tab")
-	paneID := m.nextID("pane")
 	tab := newTabRecord(tabID, paneID, grantedSpec, title, handle)
 
 	m.visMu.Lock()
@@ -599,7 +616,7 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		for _, item := range dormant {
 			m.beginPendingSession(item.spec.SessionID)
 			m.setSessionProtected(item.spec.SessionID, true)
-			handle, grantedSpec, err := m.materializeSession(ctx, item.spec)
+			handle, grantedSpec, err := m.materializeSession(ctx, tabID, item.paneID, item.spec)
 			if err != nil {
 				m.setSessionProtected(item.spec.SessionID, false)
 				m.discardPendingSession(item.spec.SessionID)
@@ -825,6 +842,7 @@ func (m *TabManager) SplitPane(
 	var handle terminal.SessionHandle
 	var grantedSpec terminal.SessionLaunchSpec
 	var materialized bool
+	var newPaneID string
 	releaseHandle := func() {
 		if handle == nil {
 			return
@@ -848,13 +866,16 @@ func (m *TabManager) SplitPane(
 		inherited := inheritLaunchSpec(spec, target)
 		m.mu.RUnlock()
 
+		if newPaneID == "" {
+			newPaneID = m.nextID("pane")
+		}
 		if needsMaterialize && !materialized {
 			norm := m.normalizeSpec(inherited)
 			m.beginPendingSession(norm.SessionID)
 			if tabWasVisible {
 				m.setSessionProtected(norm.SessionID, true)
 			}
-			h, gSpec, err := m.materializeSession(ctx, norm)
+			h, gSpec, err := m.materializeSession(ctx, tabID, newPaneID, norm)
 			if err != nil {
 				m.setSessionProtected(norm.SessionID, false)
 				m.discardPendingSession(norm.SessionID)
@@ -868,7 +889,6 @@ func (m *TabManager) SplitPane(
 		}
 
 		splitID := m.nextID("split")
-		newPaneID := m.nextID("pane")
 
 		m.visMu.Lock()
 		m.mu.Lock()
@@ -1423,6 +1443,7 @@ func (m *TabManager) normalizeSpec(spec terminal.SessionLaunchSpec) terminal.Ses
 
 func (m *TabManager) materializeSession(
 	ctx context.Context,
+	tabID, paneID string,
 	spec terminal.SessionLaunchSpec,
 ) (terminal.SessionHandle, terminal.SessionLaunchSpec, error) {
 	if m.factory == nil {
@@ -1431,6 +1452,27 @@ func (m *TabManager) materializeSession(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	m.mu.RLock()
+	sealFn := m.envSealProvider
+	m.mu.RUnlock()
+	var sealOpts SealEnvOptions
+	if sealFn != nil {
+		sealOpts = sealFn(tabID, paneID, spec)
+	}
+	if sealOpts.TabID == "" {
+		sealOpts.TabID = tabID
+	}
+	if sealOpts.PaneID == "" {
+		sealOpts.PaneID = paneID
+	}
+	if sealOpts.LifecycleID == "" {
+		sealOpts.LifecycleID = spec.SessionID
+	}
+	if sealOpts.WSLDistro == "" && (spec.Host == terminal.HostWSL || spec.WSLDistro != "") {
+		sealOpts.WSLDistro = spec.WSLDistro
+	}
+	spec.Env = SealTerminalEnv(spec.Env, sealOpts)
+
 	m.visMu.RLock()
 	granted, err := m.budget.Reserve(spec.SessionID, spec.Budget.PerTerminalScrollbackBytes)
 	m.visMu.RUnlock()

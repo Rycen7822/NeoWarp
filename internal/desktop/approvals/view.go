@@ -2,7 +2,9 @@ package approvals
 
 import (
 	"cmp"
+	"context"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -16,9 +18,12 @@ type Props struct {
 	Tokens kit.Tokens
 	State  *State
 	// Engine optionally wires Approve/Deny/Revoke actions directly to a
-	// stateful policy.Engine before invoking caller callbacks.
-	Engine   *policy.Engine
-	Operator string
+	// stateful policy.Engine before invoking caller callbacks (offline fallback).
+	Engine *policy.Engine
+	// DaemonClient optionally overrides State.DaemonClient() for live
+	// neowarpd-backed approval/prompt resolution and permission rule revocation.
+	DaemonClient DaemonCaller
+	Operator     string
 
 	Title        string
 	ApproveLabel string
@@ -26,10 +31,11 @@ type Props struct {
 	RevokeLabel  string
 	EmptyMessage string
 
-	OnApprove func(requestID string)
-	OnDeny    func(requestID string)
-	OnRevoke  func(grantID string)
-	OnClose   func()
+	OnApprove    func(requestID string)
+	OnDeny       func(requestID string)
+	OnRevoke     func(grantID string)
+	OnRevokeRule func(ruleID string)
+	OnClose      func()
 }
 
 // Panel renders the native MyGo L2/L3 Approval Panel using strictly
@@ -52,6 +58,22 @@ func Panel(props Props) ui.Element {
 	emptyMsg := cmp.Or(props.EmptyMessage, t.T(i18n.KeyApprovalsNoPendingApprovalRequests))
 	operator := cmp.Or(strings.TrimSpace(props.Operator), "operator")
 
+	resolveDaemon := func() DaemonCaller {
+		if isLiveDaemonCaller(props.DaemonClient) {
+			return props.DaemonClient
+		}
+		if c := state.DaemonClient(); isLiveDaemonCaller(c) {
+			return c
+		}
+		return nil
+	}
+
+	postNotice := func(msg string) {
+		if !state.Post(func() { state.SetNotice(msg) }) {
+			state.SetNotice(msg)
+		}
+	}
+
 	runAction := func(id, errPrefix string, exec func() (string, error), cb func(string)) {
 		if props.Engine != nil {
 			notice, err := exec()
@@ -68,22 +90,56 @@ func Panel(props Props) ui.Element {
 		}
 	}
 
-	handleApprove := func(reqID string) {
-		runAction(reqID, t.T(i18n.KeyApprovalsApproveFailed), func() (string, error) {
-			grant, err := props.Engine.Approve(reqID, policy.ApproveOptions{ApprovedBy: operator})
+	handleApproveScope := func(item RequestItem, scope string) {
+		if dc := resolveDaemon(); dc != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := state.ResolveDaemonRequest(ctx, dc, item, "approve", scope, operator, ""); err != nil {
+					postNotice(t.T(i18n.KeyApprovalsApproveFailed) + err.Error())
+					return
+				}
+				postNotice(t.Tf(i18n.KeyApprovalsApprovedSS, item.RequestID, cmp.Or(scope, "once")))
+				if props.OnApprove != nil {
+					if !state.Post(func() { props.OnApprove(item.RequestID) }) {
+						props.OnApprove(item.RequestID)
+					}
+				}
+			}()
+			return
+		}
+		runAction(item.RequestID, t.T(i18n.KeyApprovalsApproveFailed), func() (string, error) {
+			grant, err := props.Engine.Approve(item.RequestID, policy.ApproveOptions{ApprovedBy: operator})
 			if err != nil {
 				return "", err
 			}
-			return t.Tf(i18n.KeyApprovalsApprovedSS, reqID, grant.GrantID), nil
+			return t.Tf(i18n.KeyApprovalsApprovedSS, item.RequestID, grant.GrantID), nil
 		}, props.OnApprove)
 	}
 
-	handleDeny := func(reqID string) {
-		runAction(reqID, t.T(i18n.KeyApprovalsDenyFailed), func() (string, error) {
-			if err := props.Engine.Deny(reqID, operator, "denied in approval panel"); err != nil {
+	handleDeny := func(item RequestItem) {
+		if dc := resolveDaemon(); dc != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := state.ResolveDaemonRequest(ctx, dc, item, "deny", "", operator, ""); err != nil {
+					postNotice(t.T(i18n.KeyApprovalsDenyFailed) + err.Error())
+					return
+				}
+				postNotice(t.Tf(i18n.KeyApprovalsDeniedS, item.RequestID))
+				if props.OnDeny != nil {
+					if !state.Post(func() { props.OnDeny(item.RequestID) }) {
+						props.OnDeny(item.RequestID)
+					}
+				}
+			}()
+			return
+		}
+		runAction(item.RequestID, t.T(i18n.KeyApprovalsDenyFailed), func() (string, error) {
+			if err := props.Engine.Deny(item.RequestID, operator, "denied in approval panel"); err != nil {
 				return "", err
 			}
-			return t.Tf(i18n.KeyApprovalsDeniedS, reqID), nil
+			return t.Tf(i18n.KeyApprovalsDeniedS, item.RequestID), nil
 		}, props.OnDeny)
 	}
 
@@ -94,6 +150,29 @@ func Panel(props Props) ui.Element {
 			}
 			return t.Tf(i18n.KeyApprovalsRevokedS, grantID), nil
 		}, props.OnRevoke)
+	}
+
+	handleRevokeRule := func(ruleID string) {
+		if dc := resolveDaemon(); dc != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := state.RevokeDaemonPermissionRule(ctx, dc, ruleID); err != nil {
+					postNotice(t.T(i18n.KeyApprovalsRevokeFailed) + err.Error())
+					return
+				}
+				postNotice(t.Tf(i18n.KeyApprovalsRevokedS, ruleID))
+				if props.OnRevokeRule != nil {
+					if !state.Post(func() { props.OnRevokeRule(ruleID) }) {
+						props.OnRevokeRule(ruleID)
+					}
+				}
+			}()
+			return
+		}
+		if props.OnRevokeRule != nil {
+			props.OnRevokeRule(ruleID)
+		}
 	}
 
 	gapSm := float32(r.ControlRadius)
@@ -174,8 +253,9 @@ func Panel(props Props) ui.Element {
 				ui.Dynamic(func() {
 					items := state.Pending.Get()
 					grants := state.ActiveGrants.Get()
+					rules := state.PermissionRules.Get()
 					if len(items) == 0 {
-						renderEmptyState(t, emptyMsg, len(grants) == 0)
+						renderEmptyState(t, emptyMsg, len(grants) == 0 && len(rules) == 0)
 					} else {
 						selected, _ := state.SelectedRequest()
 						renderPendingQueue(t, items, selected.RequestID, func(id string) {
@@ -183,7 +263,7 @@ func Panel(props Props) ui.Element {
 						})
 						renderSelectedDetail(
 							t, selected, approveLabel, denyLabel,
-							handleApprove, handleDeny,
+							handleApproveScope, handleDeny,
 						)
 					}
 				})
@@ -194,6 +274,14 @@ func Panel(props Props) ui.Element {
 						return
 					}
 					renderActiveGrantsSection(t, grants, revokeLabel, handleRevoke)
+				})
+
+				ui.Dynamic(func() {
+					rules := state.PermissionRules.Get()
+					if len(rules) == 0 {
+						return
+					}
+					renderPermissionRulesSection(t, rules, handleRevokeRule)
 				})
 			})
 	})
@@ -339,7 +427,8 @@ func renderSelectedDetail(
 	t kit.Tokens,
 	item RequestItem,
 	approveLabel, denyLabel string,
-	onApprove, onDeny func(string),
+	onApprove func(RequestItem, string),
+	onDeny func(RequestItem),
 ) {
 	r := t.Ruler
 	p := t.Palette
@@ -421,6 +510,7 @@ func renderSelectedDetail(
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Justify(s.End),
+				s.Wrap(true),
 				s.Gap(8),
 				s.Padding(10, 0, 0, 0),
 				s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
@@ -433,10 +523,36 @@ func renderSelectedDetail(
 					Variant: kit.ButtonDanger,
 					OnClick: func() {
 						if onDeny != nil {
-							onDeny(item.RequestID)
+							onDeny(item)
 						}
 					},
 				})
+				if item.Source == SourceChatPrompt && item.AllowSession {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyShellApprovalScopeSession),
+						Label:   "Approve for session",
+						Variant: kit.ButtonSecondary,
+						OnClick: func() {
+							if onApprove != nil {
+								onApprove(item, "session")
+							}
+						},
+					})
+				}
+				if item.Source == SourceChatPrompt && item.AllowProject {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyShellApprovalScopeProject),
+						Label:   "Approve for project",
+						Variant: kit.ButtonSecondary,
+						OnClick: func() {
+							if onApprove != nil {
+								onApprove(item, "project")
+							}
+						},
+					})
+				}
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
 					Text:    approveLabel,
@@ -444,7 +560,7 @@ func renderSelectedDetail(
 					Variant: kit.ButtonPrimary,
 					OnClick: func() {
 						if onApprove != nil {
-							onApprove(item.RequestID)
+							onApprove(item, "once")
 						}
 					},
 				})
@@ -702,6 +818,96 @@ func renderActiveGrantsSection(
 							OnClick: func() {
 								if onRevoke != nil {
 									onRevoke(g.GrantID)
+								}
+							},
+						})
+					})
+			}
+		})
+}
+
+func renderPermissionRulesSection(
+	t kit.Tokens,
+	rules []PermissionRuleItem,
+	onRevokeRule func(string),
+) {
+	r := t.Ruler
+	p := t.Palette
+	gapSm := float32(r.ControlRadius)
+	gapMd := float32(r.PanelRadius)
+	revokeText := t.T(i18n.KeyShellApprovalScopeRevoke)
+
+	ui.Column().
+		Role(ui.RoleRegion).
+		Label("Saved permission rules").
+		Style(
+			s.Width(s.Fill),
+			s.Gap(gapSm),
+			s.NoShrink(true),
+		).
+		Children(func() {
+			ui.Text(t.T(i18n.KeyShellApprovalScopeProject)).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			for _, rule := range rules {
+				rl := rule
+				scopeText := t.T(i18n.KeyShellApprovalScopeProject)
+				if strings.EqualFold(strings.TrimSpace(rl.Scope), "session") {
+					scopeText = t.T(i18n.KeyShellApprovalScopeSession)
+				}
+				labelText := rl.ToolName
+				if pat := strings.TrimSpace(rl.ActionPattern); pat != "" {
+					labelText = labelText + " · " + pat
+				}
+				ui.Row().
+					Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(gapMd),
+						s.Padding(7, 10),
+						s.Radius(kit.RadiusSM),
+						s.Background(kit.Color(p.Surface1)),
+						s.BorderWidth(float32(r.PanelSeparatorWidth)),
+						s.BorderColor(kit.Color(p.Outline)),
+					).
+					Children(func() {
+						ui.Row().Style(
+							s.Align(s.Center),
+							s.Gap(gapSm),
+							s.Grow(1),
+							s.MinWidth(0),
+						).Children(func() {
+							kit.Badge(kit.BadgeProps{
+								Tokens: t,
+								Text:   scopeText,
+								Tone:   kit.BadgeAccent,
+							})
+							ui.Text(labelText).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.SingleLine(true),
+							)
+							if rl.ProjectKey != "" {
+								ui.Text(kit.ElidePathStart(rl.ProjectKey, 36)).TruncateStart().Style(
+									kit.MonoMicroAttrs(t, rl.ProjectKey),
+									s.TextColor(kit.Color(p.TextSub)),
+									s.SingleLine(true),
+								)
+							}
+						})
+						kit.Button(kit.ButtonProps{
+							Tokens:  t,
+							Text:    revokeText,
+							Label:   "Revoke rule " + rl.RuleID,
+							Variant: kit.ButtonDanger,
+							OnClick: func() {
+								if onRevokeRule != nil {
+									onRevokeRule(rl.RuleID)
 								}
 							},
 						})

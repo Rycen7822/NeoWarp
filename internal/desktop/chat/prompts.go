@@ -30,6 +30,13 @@ type PromptQuestion struct {
 	Options     []PromptOption
 }
 
+// D3 approval scope constants matching neowarpd's chat.prompt.resolve contract.
+const (
+	PromptScopeOnce    = "once"
+	PromptScopeSession = "session"
+	PromptScopeProject = "project"
+)
+
 // PromptRequest describes an interactive Approval or multi-question
 // AskUserQuestion card displayed in the dock or SubagentSheet.
 type PromptRequest struct {
@@ -42,6 +49,7 @@ type PromptRequest struct {
 	DiffPreview    string
 	RiskLevel      string
 	AllowSession   bool
+	AllowProject   bool
 	AllowBot       bool
 	Questions      []PromptQuestion
 }
@@ -160,6 +168,7 @@ func (s *PromptCardState) BuildResolution(decision, scope string) PromptResoluti
 		res.RequestID = s.Request.ID
 		res.SubagentID = s.Request.SubagentID
 		res.Kind = s.Request.Kind
+		res.Prompt = s.Request
 	}
 	for k, v := range s.Selected {
 		res.Answers[k] = slices.Clone(v)
@@ -263,7 +272,7 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 			return PromptKeyOutcome{
 				Handled:    true,
 				Resolved:   true,
-				Resolution: state.BuildResolution("allow", "allow_once"),
+				Resolution: state.BuildResolution("allow", PromptScopeOnce),
 			}
 		}
 		q, stepIdx, ok := state.CurrentQuestion()
@@ -302,9 +311,12 @@ func approvalDigitActionsFor(req *PromptRequest, hasFeedback bool) []approvalDig
 	if hasFeedback {
 		return []approvalDigitAction{{decision: "deny"}}
 	}
-	out := []approvalDigitAction{{decision: "allow", scope: "allow_once"}}
+	out := []approvalDigitAction{{decision: "allow", scope: PromptScopeOnce}}
 	if req != nil && req.AllowSession {
-		out = append(out, approvalDigitAction{decision: "allow", scope: "allow_session"})
+		out = append(out, approvalDigitAction{decision: "allow", scope: PromptScopeSession})
+	}
+	if req != nil && req.AllowProject {
+		out = append(out, approvalDigitAction{decision: "allow", scope: PromptScopeProject})
 	}
 	if req != nil && req.AllowBot {
 		out = append(out, approvalDigitAction{decision: "allow", scope: "allow_bot"})
@@ -541,12 +553,31 @@ func renderApprovalReplyFooter(
 
 				chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatDecline), "Decline prompt", buttonGhost, resolve("deny", ""))
 				if req != nil && req.AllowSession {
-					chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatAllowForSession), "Allow for session", buttonSecondary, resolve("allow", "allow_session"))
+					chatPromptButton(
+						ct,
+						ct.Tokens.T(i18n.KeyShellApprovalScopeSession),
+						"Allow for session",
+						buttonSecondary,
+						resolve("allow", PromptScopeSession),
+					)
+				}
+				if req != nil && req.AllowProject {
+					chatPromptButton(
+						ct,
+						ct.Tokens.T(i18n.KeyShellApprovalScopeProject),
+						"Allow for project",
+						buttonSecondary,
+						resolve("allow", PromptScopeProject),
+					)
 				}
 				if req != nil && req.AllowBot {
 					chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatAllowForBot), "Allow for bot", buttonSecondary, resolve("allow", "allow_bot"))
 				}
-				chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatAllow), "Allow once", buttonPrimary, resolve("allow", "allow_once"))
+				allowText := ct.Tokens.T(i18n.KeyChatAllow)
+				if req != nil && req.AllowProject {
+					allowText = ct.Tokens.T(i18n.KeyShellApprovalScopeOnce)
+				}
+				chatPromptButton(ct, allowText, "Allow once", buttonPrimary, resolve("allow", PromptScopeOnce))
 			})
 		})
 	})
@@ -855,6 +886,9 @@ func renderQuestionWizardBody(
 
 func resolveSessionPrompt(state *SessionState, actions ChatActions) func(PromptResolution) {
 	return func(res PromptResolution) {
+		if res.Prompt == nil {
+			res.Prompt = state.ActivePrompt.Peek()
+		}
 		state.ActivePrompt.Set(nil)
 		if actions != nil {
 			actions.ResolvePrompt(res)

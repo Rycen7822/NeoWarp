@@ -140,12 +140,17 @@ func TestSplitShortcutChord(t *testing.T) {
 }
 
 type fakeSettingsHost struct {
-	tr         *i18n.Translator
-	st         config.Settings
-	km         *config.Keymap
-	lastAction string
-	lastChord  string
-	opacity    int
+	tr                 *i18n.Translator
+	st                 config.Settings
+	km                 *config.Keymap
+	state              *State
+	lastAction         string
+	lastChord          string
+	opacity            int
+	selfControlToggles int
+	externalToggles    int
+	copyConfigCalls    int
+	resetTokenCalls    int
 }
 
 func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
@@ -241,6 +246,35 @@ func (h *fakeSettingsHost) AdjustChatFontScale(int)         {}
 func (h *fakeSettingsHost) ToggleBotsEnabled()              {}
 func (h *fakeSettingsHost) ToggleBotsKeepDaemonAlive()      {}
 func (h *fakeSettingsHost) ToggleBotsAutoApproveUIActions() {}
+func (h *fakeSettingsHost) ToggleAgentSelfControlPlugin() {
+	h.selfControlToggles++
+	h.st.AgentSelfControlPluginEnabled = !h.st.AgentSelfControlPluginEnabled
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set("")
+	}
+}
+func (h *fakeSettingsHost) ToggleAgentSelfControlExternalClients() {
+	h.externalToggles++
+	if !h.st.AgentSelfControlPluginEnabled {
+		return
+	}
+	h.st.AgentSelfControlExternalClients = !h.st.AgentSelfControlExternalClients
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set("")
+	}
+}
+func (h *fakeSettingsHost) CopyAgentSelfControlConfig() {
+	h.copyConfigCalls++
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set(i18n.KeySettingsSelfControlConfigCopied)
+	}
+}
+func (h *fakeSettingsHost) ResetAgentSelfControlToken() {
+	h.resetTokenCalls++
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set(i18n.KeySettingsSelfControlTokenReset)
+	}
+}
 func (h *fakeSettingsHost) ADEDiagnostics() ADEDiagnosticsSummary {
 	return ADEDiagnosticsSummary{BasicModeClean: true}
 }
@@ -410,5 +444,108 @@ func TestSettingsNavChevronAndSearchSuppressesSlide(t *testing.T) {
 		if host.opacity >= 100 {
 			t.Fatalf("expected opacity drag release to commit new value, got %d", host.opacity)
 		}
+	}
+}
+
+func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
+	for _, loc := range []config.Locale{config.LocaleEN, config.LocaleZhCN} {
+		t.Run(string(loc), func(t *testing.T) {
+			cfg := config.DefaultSettings()
+			cfg.Locale = loc
+			cfg.AgentSelfControlPluginEnabled = false
+			cfg.AgentSelfControlExternalClients = true
+			km, err := config.NewKeymap(nil)
+			if err != nil {
+				t.Fatalf("NewKeymap: %v", err)
+			}
+			tr := i18n.NewTranslator(loc)
+			st := NewState(cfg)
+			st.Open.Set(true)
+			st.Active.Set(true)
+			st.Section.Set(SectionADE)
+
+			host := &fakeSettingsHost{tr: tr, st: cfg, km: km, state: st}
+			rev := ui.NewSignal(0)
+			tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+			tok.Locale = loc
+			tt := ui.NewTester(func() {
+				ui.Dynamic(func() {
+					_ = rev.Get()
+					Render(ViewProps{Tokens: tok, State: st, Host: host})
+				})
+			}, 1280, 1600)
+			defer tt.Close()
+			tt.Frame()
+
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlHeading)) {
+				t.Fatalf("missing self-control heading %q", tr.T(i18n.KeySettingsSelfControlHeading))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlEnabled)) {
+				t.Fatalf("missing self-control main toggle label %q", tr.T(i18n.KeySettingsSelfControlEnabled))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlExternalClients)) {
+				t.Fatalf("missing self-control external label %q", tr.T(i18n.KeySettingsSelfControlExternalClients))
+			}
+			if tt.HasText("机器人") {
+				t.Fatal("rendered ADE section must never contain forbidden translation")
+			}
+			if _, ok := tt.Find("Copy Agent Self-Control config"); ok {
+				t.Fatal("copy config button must be hidden when master toggle is off")
+			}
+			if _, ok := tt.Find("Reset Agent Self-Control token"); ok {
+				t.Fatal("reset token button must be hidden when master toggle is off")
+			}
+
+			_ = tt.Click("Allow external local clients")
+			tt.Frame()
+			if host.externalToggles != 0 {
+				t.Fatalf("disabled external toggle invoked callback %d times, want 0", host.externalToggles)
+			}
+
+			if err := tt.Click("Enable Agent Self-Control plugin"); err != nil {
+				t.Fatalf("click master toggle: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if host.selfControlToggles != 1 || !host.st.AgentSelfControlPluginEnabled {
+				t.Fatalf("master toggle did not enable plugin: calls=%d enabled=%v",
+					host.selfControlToggles, host.st.AgentSelfControlPluginEnabled)
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlCopyConfig)) {
+				t.Fatalf("missing copy config button %q", tr.T(i18n.KeySettingsSelfControlCopyConfig))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlResetToken)) {
+				t.Fatalf("missing reset token button %q", tr.T(i18n.KeySettingsSelfControlResetToken))
+			}
+
+			if err := tt.Click("Copy Agent Self-Control config"); err != nil {
+				t.Fatalf("click copy config: %v", err)
+			}
+			tt.Frame()
+			if host.copyConfigCalls != 1 || !tt.HasText(tr.T(i18n.KeySettingsSelfControlConfigCopied)) {
+				t.Fatalf("copy config feedback missing: calls=%d", host.copyConfigCalls)
+			}
+
+			if err := tt.Click("Reset Agent Self-Control token"); err != nil {
+				t.Fatalf("click reset token: %v", err)
+			}
+			tt.Frame()
+			if host.resetTokenCalls != 1 || !tt.HasText(tr.T(i18n.KeySettingsSelfControlTokenReset)) {
+				t.Fatalf("reset token feedback missing: calls=%d", host.resetTokenCalls)
+			}
+
+			if err := tt.Click("Allow external local clients"); err != nil {
+				t.Fatalf("click external toggle: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if host.externalToggles != 1 || host.st.EffectiveAgentSelfControlExternalClients() {
+				t.Fatalf("external toggle did not disable: calls=%d effective=%v",
+					host.externalToggles, host.st.EffectiveAgentSelfControlExternalClients())
+			}
+			if _, ok := tt.Find("Copy Agent Self-Control config"); ok {
+				t.Fatal("copy config button must hide when external clients toggle is off")
+			}
+		})
 	}
 }

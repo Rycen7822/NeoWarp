@@ -11,9 +11,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// RequestItem is the UI view-model for one pending L2/L3 approval request.
+// RequestSource distinguishes scheduler policy approvals from interactive chat
+// prompts surfaced through neowarpd.
+type RequestSource string
+
+const (
+	SourcePolicy     RequestSource = "policy"
+	SourceChatPrompt RequestSource = "chat_prompt"
+)
+
+// RequestItem is the UI view-model for one pending L2/L3 approval request or
+// interactive chat approval prompt.
 type RequestItem struct {
 	RequestID           string
+	Source              RequestSource
+	SessionID           string
+	PromptKind          string
+	ToolName            string
+	AllowSession        bool
+	AllowProject        bool
 	RunID               string
 	StepID              string
 	Action              policy.ActionKind
@@ -32,6 +48,17 @@ type RequestItem struct {
 	RequestedAt         time.Time
 }
 
+// PermissionRuleItem is the UI view-model for one persisted project or session
+// chat permission rule backed by neowarpd.
+type PermissionRuleItem struct {
+	RuleID        string
+	ProjectKey    string
+	ToolName      string
+	ActionPattern string
+	Scope         string
+	CreatedAt     time.Time
+}
+
 // GrantItem is the UI view-model for one active cached approval grant.
 type GrantItem struct {
 	GrantID          string
@@ -46,10 +73,15 @@ type GrantItem struct {
 }
 
 type State struct {
-	Pending      *ui.Signal[[]RequestItem]
-	ActiveGrants *ui.Signal[[]GrantItem]
-	SelectedID   *ui.Signal[string]
-	LastNotice   *ui.Signal[string]
+	Pending         *ui.Signal[[]RequestItem]
+	ActiveGrants    *ui.Signal[[]GrantItem]
+	PermissionRules *ui.Signal[[]PermissionRuleItem]
+	SelectedID      *ui.Signal[string]
+	LastNotice      *ui.Signal[string]
+
+	daemonMu      sync.RWMutex
+	daemonClient  DaemonCaller
+	daemonProject string
 
 	unmountedMu sync.Mutex
 	uiCtx       kit.ContextBinder
@@ -57,11 +89,44 @@ type State struct {
 
 func NewState() *State {
 	return &State{
-		Pending:      ui.NewSignalFunc([]RequestItem(nil), nil),
-		ActiveGrants: ui.NewSignalFunc([]GrantItem(nil), nil),
-		SelectedID:   ui.NewSignal(""),
-		LastNotice:   ui.NewSignal(""),
+		Pending:         ui.NewSignalFunc([]RequestItem(nil), nil),
+		ActiveGrants:    ui.NewSignalFunc([]GrantItem(nil), nil),
+		PermissionRules: ui.NewSignalFunc([]PermissionRuleItem(nil), nil),
+		SelectedID:      ui.NewSignal(""),
+		LastNotice:      ui.NewSignal(""),
 	}
+}
+
+// SetDaemonClient attaches or clears an optional daemon RPC client used to
+// unify PaneApprovals with neowarpd while preserving local policy fallback.
+func (s *State) SetDaemonClient(client DaemonCaller, projectKey string) {
+	if s == nil {
+		return
+	}
+	s.daemonMu.Lock()
+	s.daemonClient = client
+	s.daemonProject = strings.TrimSpace(projectKey)
+	s.daemonMu.Unlock()
+}
+
+// DaemonClient returns the currently attached daemon caller, or nil when offline.
+func (s *State) DaemonClient() DaemonCaller {
+	if s == nil {
+		return nil
+	}
+	s.daemonMu.RLock()
+	defer s.daemonMu.RUnlock()
+	return s.daemonClient
+}
+
+// DaemonProject returns the optional project key filter for persisted rules.
+func (s *State) DaemonProject() string {
+	if s == nil {
+		return ""
+	}
+	s.daemonMu.RLock()
+	defer s.daemonMu.RUnlock()
+	return s.daemonProject
 }
 
 // BindContext installs an independent per-mount UI context binding for c and
@@ -145,6 +210,18 @@ func (s *State) applyActiveGrants(grants []GrantItem) {
 	s.ActiveGrants.Set(cp)
 }
 
+func (s *State) SetPermissionRules(rules []PermissionRuleItem) {
+	if s == nil {
+		return
+	}
+	s.runSerialized(func() { s.applyPermissionRules(rules) })
+}
+
+func (s *State) applyPermissionRules(rules []PermissionRuleItem) {
+	cp := append([]PermissionRuleItem(nil), rules...)
+	s.PermissionRules.Set(cp)
+}
+
 func (s *State) SelectRequest(requestID string) {
 	if s == nil {
 		return
@@ -178,6 +255,7 @@ func (s *State) clearOnOwner() {
 func (s *State) applyClear() {
 	s.applyPending(nil)
 	s.applyActiveGrants(nil)
+	s.applyPermissionRules(nil)
 	s.LastNotice.Set("")
 }
 

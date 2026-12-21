@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 // UIActionKind enumerates controlled NeoWarp desktop UI self-control operations.
@@ -97,6 +99,36 @@ type UIActionExecutorFunc func(ctx context.Context, req UIActionRequest) (UIActi
 
 func (f UIActionExecutorFunc) ExecuteUIAction(ctx context.Context, req UIActionRequest) (UIActionReceipt, error) {
 	return f(ctx, req)
+}
+
+// DesktopBridgeCaller abstracts the reverse IPC channel to an attached desktop UI host.
+type DesktopBridgeCaller interface {
+	HasDesktop() bool
+	CallDesktop(ctx context.Context, method string, params any, out any) error
+}
+
+// DesktopBridgeUIExecutor forwards validated UI actions to the active desktop
+// bridge over IPC, returning ErrRendererUnavailable when no desktop is attached.
+type DesktopBridgeUIExecutor struct {
+	bridge DesktopBridgeCaller
+}
+
+func NewDesktopBridgeUIExecutor(bridge DesktopBridgeCaller) *DesktopBridgeUIExecutor {
+	return &DesktopBridgeUIExecutor{bridge: bridge}
+}
+
+func (e *DesktopBridgeUIExecutor) ExecuteUIAction(ctx context.Context, req UIActionRequest) (UIActionReceipt, error) {
+	if e == nil || e.bridge == nil || !e.bridge.HasDesktop() {
+		return UIActionReceipt{}, ErrRendererUnavailable
+	}
+	var receipt UIActionReceipt
+	if err := e.bridge.CallDesktop(ctx, rpcv1.MethodDesktopUIExecute, req, &receipt); err != nil {
+		if errors.Is(err, ipc.ErrNoDesktopRegistered) {
+			return UIActionReceipt{}, ErrRendererUnavailable
+		}
+		return UIActionReceipt{}, err
+	}
+	return receipt, nil
 }
 
 type UIActionConfig struct {

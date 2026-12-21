@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"runtime"
+	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/chat"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/projects"
 	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
@@ -80,7 +84,99 @@ func (d *Daemon) registerProjectsMethods() {
 	d.server.Register(rpcv1.MethodWorkspaceBranches, rpcHandler(withProj, (*projects.Service).ListWorkspaceBranches))
 	d.server.Register(rpcv1.MethodWorkspaceCreate, rpcHandler(withProj, (*projects.Service).CreateWorkspace))
 	d.server.Register(rpcv1.MethodWorkspaceUpdate, rpcHandler(withProj, (*projects.Service).UpdateWorkspace))
-	d.server.Register(rpcv1.MethodWorkspaceRemove, rpcHandler(withProj, (*projects.Service).RemoveWorkspace))
+	d.server.Register(rpcv1.MethodWorkspaceRemove, d.handleWorkspaceRemove)
+}
+
+func (d *Daemon) handleWorkspaceRemove(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.WorkspaceRemoveParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withProjectsService(ctx, func(svc *projects.Service) (any, error) {
+		return d.removeWorkspaceSafely(ctx, svc, params)
+	})
+}
+
+func (d *Daemon) removeWorkspaceSafely(
+	ctx context.Context,
+	svc *projects.Service,
+	params rpcv1.WorkspaceRemoveParams,
+) (rpcv1.WorkspaceRemoveResult, error) {
+	wsID := strings.TrimSpace(params.WorkspaceID)
+	if wsID != "" {
+		d.releaseWorkspaceSessions(ctx, wsID, params.RemoveWorktree)
+	}
+	return svc.RemoveWorkspace(ctx, params)
+}
+
+func (d *Daemon) releaseWorkspaceSessions(ctx context.Context, workspaceID string, removingWorktree bool) {
+	d.svcMu.Lock()
+	db := d.lazyDB
+	chatSvc := d.chatSvc
+	d.svcMu.Unlock()
+	if db == nil {
+		return
+	}
+	var wsPath string
+	var isMain int
+	if err := db.QueryRowContext(
+		ctx, `SELECT path, is_main FROM workspaces WHERE id = ? LIMIT 1`, workspaceID,
+	).Scan(&wsPath, &isMain); err != nil {
+		return
+	}
+	if removingWorktree && isMain != 0 {
+		return
+	}
+	rows, err := db.QueryContext(
+		ctx, `SELECT id, workspace_id, workspace_dir FROM chat_sessions WHERE closed_at IS NULL`,
+	)
+	if err != nil {
+		return
+	}
+	var toClose []string
+	for rows.Next() {
+		var sid, sessWSID, sessDir string
+		if rows.Scan(&sid, &sessWSID, &sessDir) != nil {
+			continue
+		}
+		if strings.TrimSpace(sessWSID) == workspaceID || pathWithinWorkspaceDir(sessDir, wsPath) {
+			toClose = append(toClose, sid)
+		}
+	}
+	_ = rows.Close()
+
+	for _, sid := range toClose {
+		if chatSvc != nil {
+			_ = chatSvc.CloseSession(ctx, sid)
+		} else {
+			now := timeNowUTCFormat()
+			_, _ = db.ExecContext(
+				ctx, `UPDATE chat_sessions SET claim_status = 'closed', closed_at = ?, updated_at = ? WHERE id = ?`,
+				now, now, sid,
+			)
+		}
+		if d.mcpSrv != nil {
+			d.mcpSrv.RevokeSession(sid)
+		}
+	}
+}
+
+func pathWithinWorkspaceDir(candidate, root string) bool {
+	c := chat.NormalizeProjectKey(candidate)
+	r := chat.NormalizeProjectKey(root)
+	if c == "" || r == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		c = strings.ToLower(c)
+		r = strings.ToLower(r)
+	}
+	c = filepath.ToSlash(filepath.Clean(c))
+	r = filepath.ToSlash(filepath.Clean(r))
+	if c == r {
+		return true
+	}
+	return strings.HasPrefix(c, strings.TrimRight(r, "/")+"/")
 }
 
 func (d *Daemon) handleEnvList(ctx context.Context, _ json.RawMessage) (any, error) {

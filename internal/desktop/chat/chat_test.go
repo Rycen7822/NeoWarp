@@ -1419,3 +1419,118 @@ func TestChatViewZhCNLocalizationIgnoresEnglishTitle(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestPromptCardD3ThreeScopeAndFeedbackBehavior(t *testing.T) {
+	req := &PromptRequest{
+		ID:             "prm-d3-1",
+		Kind:           "approval",
+		Title:          "Run tests",
+		Summary:        "Execute go test on workspace",
+		CommandPreview: "go test ./...",
+		RiskLevel:      "L2",
+		AllowSession:   true,
+		AllowProject:   true,
+	}
+
+	cs := NewPromptCardState(req)
+	if out := HandlePromptKey(cs, ui.KeyEvent{Key: ui.Key1}); !out.Resolved ||
+		out.Resolution.Decision != "allow" || out.Resolution.Scope != PromptScopeOnce {
+		t.Fatalf("digit 1 = %+v, want allow/once", out)
+	}
+	if out := HandlePromptKey(cs, ui.KeyEvent{Key: ui.Key2}); !out.Resolved ||
+		out.Resolution.Decision != "allow" || out.Resolution.Scope != PromptScopeSession {
+		t.Fatalf("digit 2 = %+v, want allow/session", out)
+	}
+	if out := HandlePromptKey(cs, ui.KeyEvent{Key: ui.Key3}); !out.Resolved ||
+		out.Resolution.Decision != "allow" || out.Resolution.Scope != PromptScopeProject {
+		t.Fatalf("digit 3 = %+v, want allow/project", out)
+	}
+	if out := HandlePromptKey(cs, ui.KeyEvent{Key: ui.Key4}); !out.Resolved ||
+		out.Resolution.Decision != "deny" || out.Resolution.DeclineFeedback != "" {
+		t.Fatalf("digit 4 = %+v, want empty-feedback deny", out)
+	}
+
+	var got []PromptResolution
+	state := NewSessionState("s-d3", "D3 Chat")
+	state.ActivePrompt.Set(req)
+	actions := &CallbackActions{
+		OnResolvePrompt: func(res PromptResolution) {
+			got = append(got, res)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, want := range []string{"Decline", "This Session", "This Project", "Once"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected D3 scope button text %q, texts=%v", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("Allow for project"); err != nil {
+		t.Fatalf("click Allow for project: %v", err)
+	}
+	tt.Frame()
+	if len(got) != 1 || got[0].Decision != "allow" || got[0].Scope != PromptScopeProject || got[0].Prompt != req {
+		t.Fatalf("project resolve = %+v, want allow/project with Prompt snapshot", got)
+	}
+	if state.ActivePrompt.Peek() != nil {
+		t.Fatal("expected ActivePrompt cleared after resolve")
+	}
+
+	state.ActivePrompt.Set(req)
+	tt.Frame()
+	if err := tt.Click("Allow for session"); err != nil {
+		t.Fatalf("click Allow for session: %v", err)
+	}
+	tt.Frame()
+	if len(got) != 2 || got[1].Decision != "allow" || got[1].Scope != PromptScopeSession {
+		t.Fatalf("session resolve = %+v, want allow/session", got)
+	}
+
+	state.ActivePrompt.Set(req)
+	tt.Frame()
+	if err := tt.Click("Decline prompt"); err != nil {
+		t.Fatalf("click empty Decline prompt: %v", err)
+	}
+	tt.Frame()
+	if len(got) != 3 || got[2].Decision != "deny" || got[2].DeclineFeedback != "" {
+		t.Fatalf("empty decline = %+v, want deny with empty feedback", got)
+	}
+
+	state.ActivePrompt.Set(req)
+	tt.Frame()
+	state.PromptCardStateFor(req).DeclineFeedback.Set("use -short instead")
+	tt.Frame()
+	if err := tt.Click("Decline prompt"); err != nil {
+		t.Fatalf("click feedback Decline prompt: %v", err)
+	}
+	tt.Frame()
+	if len(got) != 4 || got[3].Decision != "deny" || got[3].DeclineFeedback != "use -short instead" {
+		t.Fatalf("feedback decline = %+v, want deny with feedback", got)
+	}
+	assertReactiveClean(t, tt)
+
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+	zhState := NewSessionState("s-d3-zh", "D3 ZH")
+	zhState.ActivePrompt.Set(req)
+	ttZH := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: zhToks, State: zhState, Actions: actions})
+	}, 960, 720)
+	defer ttZH.Close()
+	ttZH.Frame()
+	for _, want := range []string{"拒绝", "本会话", "本项目", "仅这次"} {
+		if !ttZH.HasText(want) {
+			t.Fatalf("expected zh-CN D3 scope label %q, texts=%v", want, ttZH.Texts())
+		}
+	}
+	if _, ok := ttZH.Find("Allow for project"); !ok {
+		t.Fatal("expected English a11y label 'Allow for project' preserved in zh-CN")
+	}
+	assertReactiveClean(t, ttZH)
+}

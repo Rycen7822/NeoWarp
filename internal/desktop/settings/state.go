@@ -39,51 +39,53 @@ var RecommendedSecretPatterns = []config.SecretPattern{
 
 // State holds the reactive UI signals and scroll state for the Settings page.
 type State struct {
-	Open               *ui.Signal[bool]
-	Active             *ui.Signal[bool]
-	Section            *ui.Signal[Section]
-	Search             *ui.Signal[string]
-	CodeExpanded       *ui.Signal[bool]
-	KBSearch           *ui.Signal[string]
-	KBEditAction       *ui.Signal[string]
-	KBEditInput        *ui.Signal[string]
-	KBEditErr          *ui.Signal[string]
-	ThemePathInput     *ui.Signal[string]
-	ThemeErr           *ui.Signal[string]
-	CustomShellInput   *ui.Signal[string]
-	CustomCWDInput     *ui.Signal[string]
-	SecretNameInput    *ui.Signal[string]
-	SecretPatternInput *ui.Signal[string]
-	SecretErr          *ui.Signal[string]
-	AboutCopied        *ui.Signal[bool]
-	ShowAllTermFonts   *ui.Signal[bool]
-	GraphicsChanged    *ui.Signal[bool]
-	Scroll             *ui.ScrollState
+	Open                *ui.Signal[bool]
+	Active              *ui.Signal[bool]
+	Section             *ui.Signal[Section]
+	Search              *ui.Signal[string]
+	CodeExpanded        *ui.Signal[bool]
+	KBSearch            *ui.Signal[string]
+	KBEditAction        *ui.Signal[string]
+	KBEditInput         *ui.Signal[string]
+	KBEditErr           *ui.Signal[string]
+	ThemePathInput      *ui.Signal[string]
+	ThemeErr            *ui.Signal[string]
+	CustomShellInput    *ui.Signal[string]
+	CustomCWDInput      *ui.Signal[string]
+	SecretNameInput     *ui.Signal[string]
+	SecretPatternInput  *ui.Signal[string]
+	SecretErr           *ui.Signal[string]
+	AboutCopied         *ui.Signal[bool]
+	SelfControlFeedback *ui.Signal[i18n.Key]
+	ShowAllTermFonts    *ui.Signal[bool]
+	GraphicsChanged     *ui.Signal[bool]
+	Scroll              *ui.ScrollState
 }
 
 // NewState initializes a fresh Settings UI state seeded from initial settings.
 func NewState(initial config.Settings) *State {
 	return &State{
-		Open:               ui.NewSignal(false),
-		Active:             ui.NewSignal(false),
-		Section:            ui.NewSignal(SectionAppearance),
-		Search:             ui.NewSignal(""),
-		CodeExpanded:       ui.NewSignal(true),
-		KBSearch:           ui.NewSignal(""),
-		KBEditAction:       ui.NewSignal(""),
-		KBEditInput:        ui.NewSignal(""),
-		KBEditErr:          ui.NewSignal(""),
-		ThemePathInput:     ui.NewSignal(initial.Theme.CustomPath),
-		ThemeErr:           ui.NewSignal(""),
-		CustomShellInput:   ui.NewSignal(initial.CustomShellPath),
-		CustomCWDInput:     ui.NewSignal(initial.CustomWorkingDir),
-		SecretNameInput:    ui.NewSignal(""),
-		SecretPatternInput: ui.NewSignal(""),
-		SecretErr:          ui.NewSignal(""),
-		AboutCopied:        ui.NewSignal(false),
-		ShowAllTermFonts:   ui.NewSignal(false),
-		GraphicsChanged:    ui.NewSignal(false),
-		Scroll:             ui.NewScrollState(),
+		Open:                ui.NewSignal(false),
+		Active:              ui.NewSignal(false),
+		Section:             ui.NewSignal(SectionAppearance),
+		Search:              ui.NewSignal(""),
+		CodeExpanded:        ui.NewSignal(true),
+		KBSearch:            ui.NewSignal(""),
+		KBEditAction:        ui.NewSignal(""),
+		KBEditInput:         ui.NewSignal(""),
+		KBEditErr:           ui.NewSignal(""),
+		ThemePathInput:      ui.NewSignal(initial.Theme.CustomPath),
+		ThemeErr:            ui.NewSignal(""),
+		CustomShellInput:    ui.NewSignal(initial.CustomShellPath),
+		CustomCWDInput:      ui.NewSignal(initial.CustomWorkingDir),
+		SecretNameInput:     ui.NewSignal(""),
+		SecretPatternInput:  ui.NewSignal(""),
+		SecretErr:           ui.NewSignal(""),
+		AboutCopied:         ui.NewSignal(false),
+		SelfControlFeedback: ui.NewSignal(i18n.Key("")),
+		ShowAllTermFonts:    ui.NewSignal(false),
+		GraphicsChanged:     ui.NewSignal(false),
+		Scroll:              ui.NewScrollState(),
 	}
 }
 
@@ -223,6 +225,10 @@ type Host interface {
 	ToggleBotsEnabled()
 	ToggleBotsKeepDaemonAlive()
 	ToggleBotsAutoApproveUIActions()
+	ToggleAgentSelfControlPlugin()
+	ToggleAgentSelfControlExternalClients()
+	CopyAgentSelfControlConfig()
+	ResetAgentSelfControlToken()
 	ADEDiagnostics() ADEDiagnosticsSummary
 	DeactivateAllOptional()
 	OpenDeclarativePane()

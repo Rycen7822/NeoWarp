@@ -1174,9 +1174,79 @@ func TestChatLiveSessionRecoverySteerCloseHandoffAndPerms(t *testing.T) {
 		}
 		return len(p.Items) >= 4
 	})
-	decAfter, err := permSess.onInbound(ctx, adapters.InboundRequest{Kind: "tool", Method: "exec"})
-	if err != nil || decAfter.Allow {
-		t.Fatalf("expected Allow=false after permission downgrade to ask, got (%+v, %v)", decAfter, err)
+	type inboundOut struct {
+		dec adapters.InboundDecision
+		err error
+	}
+	rejectCh := make(chan inboundOut, 1)
+	go func() {
+		dec, ierr := permSess.onInbound(ctx, adapters.InboundRequest{Kind: "tool", Method: "exec"})
+		rejectCh <- inboundOut{dec: dec, err: ierr}
+	}()
+	var promptID string
+	waitUntil(t, 2*time.Second, "pending prompt listed after ask downgrade", func() bool {
+		var list struct {
+			Prompts []chat.PendingPrompt `json:"prompts"`
+		}
+		if cli.Call(ctx, rpcv1.MethodChatPromptList, map[string]any{"session_id": "s-perm"}, &list) != nil {
+			return false
+		}
+		if len(list.Prompts) == 1 {
+			promptID = list.Prompts[0].PromptID
+			return true
+		}
+		return false
+	})
+	if err := cli.Call(ctx, rpcv1.MethodChatPromptResolve, map[string]any{
+		"session_id": "s-perm",
+		"prompt_id":  promptID,
+		"decision":   "reject",
+	}, nil); err != nil {
+		t.Fatalf("chat.prompt.resolve(reject): %v", err)
+	}
+	select {
+	case out := <-rejectCh:
+		if out.err != nil || out.dec.Allow || !out.dec.Cancel {
+			t.Fatalf("expected Allow=false Cancel=true on empty reject, got (%+v, %v)", out.dec, out.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for rejected onInbound")
+	}
+
+	allowCh := make(chan inboundOut, 1)
+	go func() {
+		dec, ierr := permSess.onInbound(ctx, adapters.InboundRequest{Kind: "tool", Method: "exec"})
+		allowCh <- inboundOut{dec: dec, err: ierr}
+	}()
+	var allowPromptID string
+	waitUntil(t, 2*time.Second, "second pending prompt listed", func() bool {
+		var list struct {
+			Prompts []chat.PendingPrompt `json:"prompts"`
+		}
+		if cli.Call(ctx, rpcv1.MethodChatPromptList, map[string]any{"session_id": "s-perm"}, &list) != nil {
+			return false
+		}
+		if len(list.Prompts) == 1 {
+			allowPromptID = list.Prompts[0].PromptID
+			return true
+		}
+		return false
+	})
+	if err := cli.Call(ctx, rpcv1.MethodChatPromptResolve, map[string]any{
+		"session_id": "s-perm",
+		"prompt_id":  allowPromptID,
+		"decision":   "approve",
+		"scope":      "once",
+	}, nil); err != nil {
+		t.Fatalf("chat.prompt.resolve(approve): %v", err)
+	}
+	select {
+	case out := <-allowCh:
+		if out.err != nil || !out.dec.Allow || out.dec.Cancel {
+			t.Fatalf("expected Allow=true Cancel=false on approve, got (%+v, %v)", out.dec, out.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approved onInbound")
 	}
 }
 

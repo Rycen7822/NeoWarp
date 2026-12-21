@@ -145,9 +145,13 @@ type ADEHost struct {
 	botsSuspendMu       sync.Mutex
 	keepDaemonAlive     bool
 
-	daemonClient *ipc.Client
-	daemonProc   io.Closer
-	daemonFlight *daemonStartFlight
+	daemonClient       *ipc.Client
+	daemonProc         io.Closer
+	daemonFlight       *daemonStartFlight
+	onDaemonConnect    func(*ipc.Client)
+	onDaemonDisconnect func()
+	onDaemonRequest    func(ctx context.Context, method string, params json.RawMessage) (any, error)
+	origDaemonRequest  func(ctx context.Context, method string, params json.RawMessage) (any, error)
 }
 
 // NewADEHost constructs the desktop ADE module host.
@@ -168,16 +172,18 @@ func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
 	}
 
 	h := &ADEHost{
-		cfg:             cfg,
-		dataDir:         strings.TrimSpace(cfg.DataDir),
-		workspaceRoot:   strings.TrimSpace(cfg.WorkspaceRoot),
-		tokens:          cfg.Tokens,
-		extHost:         extHost,
-		botEvents:       extensions.NewBotEventRouter(extHost),
-		pluginLeases:    make(map[string][]*extensions.RuntimeLease),
-		policyEngine:    cfg.PolicyEngine,
-		keepDaemonAlive: cfg.BotsKeepDaemonAlive,
+		cfg:               cfg,
+		dataDir:           strings.TrimSpace(cfg.DataDir),
+		workspaceRoot:     strings.TrimSpace(cfg.WorkspaceRoot),
+		tokens:            cfg.Tokens,
+		extHost:           extHost,
+		botEvents:         extensions.NewBotEventRouter(extHost),
+		pluginLeases:      make(map[string][]*extensions.RuntimeLease),
+		policyEngine:      cfg.PolicyEngine,
+		keepDaemonAlive:   cfg.BotsKeepDaemonAlive,
+		origDaemonRequest: cfg.DaemonClientConfig.OnRequest,
 	}
+	h.cfg.DaemonClientConfig.OnRequest = h.dispatchDaemonRequest
 	if err := extensions.RegisterBotsHostHandlers(extHost.Proxy(), &adeBotsBridge{host: h}); err != nil {
 		_ = extHost.Close(context.Background())
 		return nil, fmt.Errorf("desktop: register bots host handlers: %w", err)
@@ -560,6 +566,67 @@ func (h *ADEHost) SetChatLifecycleHook(fn func(sessionID string)) {
 	h.mu.Unlock()
 }
 
+// SetDaemonLifecycleHooks registers callbacks invoked outside h.mu whenever
+// the on-demand neowarpd IPC client attaches or disconnects.
+func (h *ADEHost) SetDaemonLifecycleHooks(onConnect func(*ipc.Client), onDisconnect func()) {
+	h.mu.Lock()
+	h.onDaemonConnect = onConnect
+	h.onDaemonDisconnect = onDisconnect
+	h.mu.Unlock()
+}
+
+// SetDaemonRequestHandler installs the reverse JSON-RPC request handler for
+// server-initiated calls from neowarpd (such as DesktopBridge commands).
+func (h *ADEHost) SetDaemonRequestHandler(
+	fn func(ctx context.Context, method string, params json.RawMessage) (any, error),
+) {
+	h.mu.Lock()
+	h.onDaemonRequest = fn
+	h.mu.Unlock()
+}
+
+func (h *ADEHost) dispatchDaemonRequest(
+	ctx context.Context,
+	method string,
+	params json.RawMessage,
+) (any, error) {
+	h.mu.Lock()
+	handler := h.onDaemonRequest
+	orig := h.origDaemonRequest
+	h.mu.Unlock()
+	if handler != nil {
+		return handler(ctx, method, params)
+	}
+	if orig != nil {
+		return orig(ctx, method, params)
+	}
+	return nil, &rpcv1.Error{
+		Code:    rpcv1.CodeMethodNotFound,
+		Message: "desktop handler not registered: " + method,
+	}
+}
+
+func (h *ADEHost) notifyDaemonConnected(client *ipc.Client) {
+	if client == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onDaemonConnect
+	h.mu.Unlock()
+	if fn != nil {
+		fn(client)
+	}
+}
+
+func (h *ADEHost) notifyDaemonDisconnected() {
+	h.mu.Lock()
+	fn := h.onDaemonDisconnect
+	h.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // DisableBots suspends the remote bot runtime via IPC (if connected), unmounts
 // the Bots UI module, shuts down and disconnects the daemon when no chat
 // sessions remain, and preserves all disk data.
@@ -598,6 +665,9 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 		}
 		if err := closeDetachedDaemon(ctx, client, proc); err != nil {
 			errs = append(errs, err)
+		}
+		if client != nil {
+			h.notifyDaemonDisconnected()
 		}
 		return errors.Join(errs...)
 	}
@@ -791,6 +861,9 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 
 	if err := closeDetachedDaemon(ctx, client, proc); err != nil {
 		errs = append(errs, err)
+	}
+	if client != nil {
+		h.notifyDaemonDisconnected()
 	}
 	h.CloseResearchWorkbench()
 	if err := h.ClosePDFService(); err != nil {

@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 func TestUIActionControllerDefaultsAutoApproveAndUnattendedL3Fuse(t *testing.T) {
@@ -239,5 +241,51 @@ func TestUIActionControllerWindowsRootRelativePathsAndPolicyWithoutWorktree(t *t
 	})
 	if !errors.Is(derr, ErrUIActionDenied) || denyOut.Status != UIStatusDenied {
 		t.Fatalf("ProjectL2Deny must be enforced even with empty WorktreeRoot, got (%+v, %v)", denyOut, derr)
+	}
+}
+
+type fakeDesktopBridge struct {
+	attached bool
+	method   string
+	req      UIActionRequest
+	receipt  UIActionReceipt
+	err      error
+}
+
+func (f *fakeDesktopBridge) HasDesktop() bool { return f.attached }
+
+func (f *fakeDesktopBridge) CallDesktop(_ context.Context, method string, params any, out any) error {
+	f.method = method
+	if r, ok := params.(UIActionRequest); ok {
+		f.req = r
+	}
+	if f.err != nil {
+		return f.err
+	}
+	if dst, ok := out.(*UIActionReceipt); ok {
+		*dst = f.receipt
+	}
+	return nil
+}
+
+func TestDesktopBridgeUIExecutor(t *testing.T) {
+	ctx := context.Background()
+	bridge := &fakeDesktopBridge{attached: false}
+	exec := NewDesktopBridgeUIExecutor(bridge)
+
+	if _, err := exec.ExecuteUIAction(ctx, UIActionRequest{Kind: UIActionFileOpen, Path: "a.go"}); !errors.Is(err, ErrRendererUnavailable) {
+		t.Fatalf("detached bridge must return ErrRendererUnavailable, got %v", err)
+	}
+
+	bridge.attached = true
+	bridge.receipt = UIActionReceipt{TabID: "tab-9", Focused: false, Opened: []string{"a.go"}}
+	rec, err := exec.ExecuteUIAction(ctx, UIActionRequest{Kind: UIActionFileOpen, Path: "a.go"})
+	if err != nil || bridge.method != rpcv1.MethodDesktopUIExecute || rec.TabID != "tab-9" || rec.Focused {
+		t.Fatalf("attached bridge dispatch mismatch: method=%q rec=%+v err=%v", bridge.method, rec, err)
+	}
+
+	bridge.err = ipc.ErrNoDesktopRegistered
+	if _, err := exec.ExecuteUIAction(ctx, UIActionRequest{Kind: UIActionFileOpen, Path: "a.go"}); !errors.Is(err, ErrRendererUnavailable) {
+		t.Fatalf("ErrNoDesktopRegistered race must map to ErrRendererUnavailable, got %v", err)
 	}
 }

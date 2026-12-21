@@ -24,8 +24,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
+	"github.com/Rycen7822/NeoWarp/internal/controlspec"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/mcpserver"
 	"github.com/Rycen7822/NeoWarp/internal/projects"
 	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
@@ -82,23 +84,29 @@ type daemonOptions struct {
 
 // Daemon wires the headless durable scheduler runtime to the local JSON-RPC 2.0 server.
 type Daemon struct {
-	cfg           Config
-	opts          daemonOptions
-	logger        *slog.Logger
-	runtime       *scheduler.Runtime
-	store         *scheduler.SQLiteSchedulerStore
-	engine        *scheduler.Engine
-	server        *ipc.Server
-	cancelFn      context.CancelFunc
-	eventSeq      atomic.Int64
-	svcMu         sync.Mutex
-	svcDraining   bool
-	lazyDB        *sql.DB
-	chatSvc       *chat.Service
-	botsSvc       *botsservice.Service
-	projectsSvc   *projects.Service
-	botsSuspended atomic.Bool
-	keepAlive     atomic.Bool
+	cfg               Config
+	opts              daemonOptions
+	logger            *slog.Logger
+	runtime           *scheduler.Runtime
+	store             *scheduler.SQLiteSchedulerStore
+	engine            *scheduler.Engine
+	server            *ipc.Server
+	cancelFn          context.CancelFunc
+	eventSeq          atomic.Int64
+	svcMu             sync.Mutex
+	svcDraining       bool
+	lazyDB            *sql.DB
+	chatSvc           *chat.Service
+	botsSvc           *botsservice.Service
+	projectsSvc       *projects.Service
+	botsSuspended     atomic.Bool
+	keepAlive         atomic.Bool
+	autoApproveUI     atomic.Bool
+	mcpSrv            *mcpserver.Server
+	receipts          *controlspec.MemoryReceiptStore
+	controlMu         sync.Mutex
+	externalToken     string
+	consumedApprovals map[string]struct{}
 }
 
 func resolveDataDir(explicit string) (string, error) {
@@ -255,6 +263,7 @@ func newDaemonWithOptions(
 		},
 		ErrorMapper: mapDomainError,
 	})
+	d.initControlPlane(ctx)
 	d.registerMethods()
 	return d, nil
 }
@@ -354,11 +363,16 @@ func (d *Daemon) registerMethods() {
 	d.registerScheduler(rpcv1.MethodTaskCancel, d.handleTaskCancel)
 	d.registerScheduler(rpcv1.MethodTaskTransition, d.handleTaskTransition)
 	d.registerScheduler(rpcv1.MethodEventNotify, d.handleEventNotify)
+	d.server.Register(rpcv1.MethodEventSubscribe, d.handleEventSubscribe)
+	d.server.Register(rpcv1.MethodEventUnsubscribe, d.handleEventUnsubscribe)
+	d.server.Register(rpcv1.MethodDesktopRegister, d.handleDesktopRegister)
+	d.server.Register(rpcv1.MethodDesktopUnregister, d.handleDesktopUnregister)
 	d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 	d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
 	d.registerChatMethods()
 	d.registerBotsMethods()
 	d.registerProjectsMethods()
+	d.registerControlMethods()
 }
 
 func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -602,6 +616,9 @@ func (d *Daemon) handleEventNotify(ctx context.Context, raw json.RawMessage) (an
 		"task_id", ev.TaskID,
 		"payload", ev.PayloadJSON,
 	)
+	if d.server != nil {
+		_, _ = d.server.PublishEvent(eventTopicForNotify(ev.EventType, src), ev.EventType, json.RawMessage(ev.PayloadJSON))
+	}
 	return map[string]any{
 		"event":    ev,
 		"inserted": inserted,

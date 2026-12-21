@@ -1468,3 +1468,61 @@ func TestTruncateUTF8Bytes(t *testing.T) {
 		}
 	}
 }
+
+func TestBotToolRelayMountADEHandler(t *testing.T) {
+	r := NewBotToolRelay(RelayConfig{})
+	defer func() { _ = r.Close() }()
+
+	if r.Listening() {
+		t.Fatal("fresh relay must remain idle until EnsureListening or Grant")
+	}
+
+	var calls int
+	r.SetADEHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	if r.Listening() {
+		t.Fatal("SetADEHandler alone must not eagerly bind a listener")
+	}
+
+	origin, err := r.EnsureListening()
+	if err != nil || !strings.HasPrefix(origin, "http://127.0.0.1:") {
+		t.Fatalf("EnsureListening = (%q, %v)", origin, err)
+	}
+
+	client := &http.Client{}
+	req, _ := http.NewRequest(http.MethodPost, origin+"/ade/mcp", strings.NewReader(`{"jsonrpc":"2.0"}`))
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /ade/mcp: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || calls != 1 {
+		t.Fatalf("POST /ade/mcp status=%d calls=%d, want 200 and 1", resp.StatusCode, calls)
+	}
+
+	originReq, _ := http.NewRequest(http.MethodPost, origin+"/ade/mcp", strings.NewReader(`{}`))
+	originReq.Header.Set("Origin", "https://evil.example")
+	originResp, err := client.Do(originReq)
+	if err != nil {
+		t.Fatalf("POST /ade/mcp with Origin: %v", err)
+	}
+	_ = originResp.Body.Close()
+	if originResp.StatusCode != http.StatusForbidden || calls != 1 {
+		t.Fatalf("Origin request must be rejected 403 before ADE handler, got status=%d calls=%d", originResp.StatusCode, calls)
+	}
+
+	hostReq, _ := http.NewRequest(http.MethodPost, origin+"/ade/mcp", strings.NewReader(`{}`))
+	hostReq.Host = "evil.example:9999"
+	hostResp, err := client.Do(hostReq)
+	if err != nil {
+		t.Fatalf("POST /ade/mcp with bad Host: %v", err)
+	}
+	_ = hostResp.Body.Close()
+	if hostResp.StatusCode != http.StatusForbidden || calls != 1 {
+		t.Fatalf("non-loopback Host must be rejected 403 before ADE handler, got status=%d calls=%d", hostResp.StatusCode, calls)
+	}
+}

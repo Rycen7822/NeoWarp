@@ -2,9 +2,11 @@ package approvals
 
 import (
 	"context"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,7 +17,9 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -562,6 +566,223 @@ func TestApprovalStateReentrantWatchMutationDoesNotDeadlock(t *testing.T) {
 	}
 	if got := st.LastNotice.Peek(); got != "reentrant-clear-ok" {
 		t.Fatalf("LastNotice after Clear watch = %q, want reentrant-clear-ok", got)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestApprovalPanelDaemonSyncResolveAndRuleRevoke(t *testing.T) {
+	ctx := context.Background()
+	var (
+		mu            sync.Mutex
+		policyPending = true
+		promptPending = true
+		rules         = []wirePermissionRule{{
+			ID:            "rule-proj-1",
+			ProjectKey:    "d:/dev/neowarp",
+			ToolName:      "bash",
+			ActionPattern: "go test *",
+			Scope:         "project",
+		}}
+		resolvedPolicy map[string]any
+		resolvedPrompt map[string]any
+		revokedRuleID  string
+	)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "approvals-daemon-test"})
+	srv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !policyPending {
+			return map[string]any{"approvals": []any{}}, nil
+		}
+		return map[string]any{
+			"approvals": []policy.PendingApproval{{
+				RequestID:     "pol-1",
+				RunID:         "run-d1",
+				StepID:        "step-push",
+				Action:        policy.ActionGitPushAutomationBranch,
+				RequiredLevel: policy.LevelL2,
+				WorktreeRoot:  "d:/dev/neowarp",
+				Preview: policy.ApprovalPreview{
+					Summary:        "Push automation branch",
+					CommandPreview: "git push origin neowarp/auto/1",
+				},
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodApprovalResolve, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		resolvedPolicy = p
+		policyPending = false
+		mu.Unlock()
+		return map[string]any{"status": "approved"}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !promptPending {
+			return map[string]any{"prompts": []any{}}, nil
+		}
+		return map[string]any{
+			"prompts": []wirePendingPrompt{{
+				PromptID:       "prm-1",
+				SessionID:      "chat-1",
+				ToolName:       "bash",
+				ProjectKey:     "d:/dev/neowarp",
+				Kind:           "approval",
+				Status:         "pending",
+				RiskLevel:      "L2",
+				Title:          "Run go test",
+				Summary:        "Verify unit tests",
+				CommandPreview: "go test ./...",
+				AllowSession:   true,
+				AllowProject:   true,
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptResolve, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		resolvedPrompt = p
+		promptPending = false
+		mu.Unlock()
+		return map[string]any{"prompt_id": p["prompt_id"], "decision": p["decision"]}, nil
+	})
+	srv.Register(rpcv1.MethodChatPermissionRulesList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		cp := append([]wirePermissionRule(nil), rules...)
+		mu.Unlock()
+		return map[string]any{"rules": cp}, nil
+	})
+	srv.Register(rpcv1.MethodChatPermissionRuleRevoke, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			RuleID string `json:"rule_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		revokedRuleID = p.RuleID
+		rules = nil
+		mu.Unlock()
+		return map[string]any{"ok": true, "rule_id": p.RuleID}, nil
+	})
+	defer srv.CloseConnections()
+
+	c1, c2 := net.Pipe()
+	go func() { _ = srv.ServeConn(ctx, c2) }()
+	client := ipc.NewClient(c1, ipc.ClientConfig{})
+	defer func() { _ = client.Close() }()
+
+	st := NewState()
+	st.SetDaemonClient(client, "d:/dev/neowarp")
+	if err := st.SyncFromDaemon(ctx, client); err != nil {
+		t.Fatalf("SyncFromDaemon: %v", err)
+	}
+	if len(st.Pending.Peek()) != 2 || len(st.PermissionRules.Peek()) != 1 {
+		t.Fatalf("expected 2 pending + 1 rule, got pending=%d rules=%d",
+			len(st.Pending.Peek()), len(st.PermissionRules.Peek()))
+	}
+
+	eng, err := policy.NewEngine(policy.DefaultEngineConfig())
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	var revokedRuleCB string
+	tt := ui.NewTester(func() {
+		Panel(Props{
+			Tokens:       testTokens(theme.CampbellInput()),
+			State:        st,
+			Engine:       eng,
+			Operator:     "alice",
+			OnRevokeRule: func(id string) { revokedRuleCB = id },
+		})
+	}, 960, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("2 pending") || !tt.HasText("bash · go test *") || !tt.HasText("Revoke") {
+		t.Fatalf("expected unified pending queue and saved permission rule, texts=%v", tt.Texts())
+	}
+
+	waitFrame := func(pred func() bool) bool {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if pred() {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		tt.Frame()
+		return pred()
+	}
+
+	if err := tt.Click("Select approval prm-1"); err != nil {
+		t.Fatalf("select chat prompt prm-1: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Approve for project"); err != nil {
+		t.Fatalf("click Approve for project: %v", err)
+	}
+	if !waitFrame(func() bool { return len(st.Pending.Peek()) == 1 }) {
+		t.Fatalf("expected chat prompt resolved via daemon, pending=%+v", st.Pending.Peek())
+	}
+	mu.Lock()
+	if resolvedPrompt["prompt_id"] != "prm-1" || resolvedPrompt["decision"] != "approve" || resolvedPrompt["scope"] != "project" {
+		t.Fatalf("unexpected chat.prompt.resolve params: %+v", resolvedPrompt)
+	}
+	mu.Unlock()
+
+	if err := tt.Click("Approve"); err != nil {
+		t.Fatalf("click Approve on policy item: %v", err)
+	}
+	if !waitFrame(func() bool { return len(st.Pending.Peek()) == 0 }) {
+		t.Fatalf("expected policy approval resolved via daemon, pending=%+v", st.Pending.Peek())
+	}
+	mu.Lock()
+	if resolvedPolicy["request_id"] != "pol-1" || resolvedPolicy["decision"] != "approve" {
+		t.Fatalf("unexpected approval.resolve params: %+v", resolvedPolicy)
+	}
+	mu.Unlock()
+
+	if err := tt.Click("Revoke rule rule-proj-1"); err != nil {
+		t.Fatalf("click Revoke rule rule-proj-1: %v", err)
+	}
+	if !waitFrame(func() bool { return len(st.PermissionRules.Peek()) == 0 && revokedRuleCB == "rule-proj-1" }) {
+		t.Fatalf("expected rule revoked via daemon, rules=%+v cb=%q", st.PermissionRules.Peek(), revokedRuleCB)
+	}
+	mu.Lock()
+	if revokedRuleID != "rule-proj-1" {
+		t.Fatalf("revokedRuleID = %q, want rule-proj-1", revokedRuleID)
+	}
+	mu.Unlock()
+
+	st.SetDaemonClient(nil, "")
+	_, err = eng.EvaluateWithPreview(ctx, policy.ActionRequest{
+		RequestID:    "offline-1",
+		RunID:        "run-off",
+		StepID:       "step-off",
+		Action:       policy.ActionNetworkPull,
+		WorktreeRoot: `D:\dev\NeoWarp\.work\wt-off`,
+		PlanDigest:   "plan-off",
+		PlanMaxLevel: policy.LevelL2,
+		RequestedAt:  time.Now().UTC(),
+	}, nil, policy.ApprovalPreview{Summary: "Offline pull"})
+	if err != nil {
+		t.Fatalf("offline EvaluateWithPreview: %v", err)
+	}
+	st.SyncFromEngine(eng)
+	tt.Frame()
+	if err := tt.Click("Approve"); err != nil {
+		t.Fatalf("offline Approve: %v", err)
+	}
+	tt.Frame()
+	if len(eng.PendingApprovals()) != 0 || len(eng.ActiveGrants("run-off")) != 1 {
+		t.Fatalf("offline fallback failed: pending=%d grants=%d",
+			len(eng.PendingApprovals()), len(eng.ActiveGrants("run-off")))
 	}
 	assertReactiveClean(t, tt)
 }

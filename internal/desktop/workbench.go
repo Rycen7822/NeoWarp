@@ -164,7 +164,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		Tokens:                 tokens,
 		ExtensionHostOptions:   sh.cfg.ExtensionHostOptions,
 		PluginDiscoveryRoots:   sh.cfg.PluginDiscoveryRoots,
-		DeclarativeCallbacks:   sh.cfg.DeclarativeCallbacks,
+		DeclarativeCallbacks:   sh.wrapDeclarativeCallbacks(sh.cfg.DeclarativeCallbacks),
 		PolicyEngine:           sh.cfg.PolicyEngine,
 		ResearchArtifactLimits: sh.cfg.ResearchArtifactLimits,
 		PDFLimits:              sh.cfg.PDFLimits,
@@ -188,6 +188,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}
 	sh.wb = wb
+	sh.bridge = newDesktopBridge(sh)
 	if repoRoot != "" && sh.usesLiveLocalWorkspace() {
 		sh.refreshGitAsync(repoRoot, "")
 	}
@@ -444,6 +445,12 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.botsEnabledSig != nil {
 		sh.botsEnabledSig.Set(false)
 	}
+	if sh.statusPills != nil {
+		sh.statusPills.Clear()
+	}
+	if sh.toasts != nil {
+		sh.toasts.Clear()
+	}
 	sh.wb.projectsLoaded.Store(false)
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
 	switch sh.inspector.Peek() {
@@ -656,6 +663,13 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 						})
 					})
 				})
+				if sh.statusPills != nil {
+					kit.StatusPillStrip(kit.StatusPillStripProps{
+						Tokens:  tokens,
+						Store:   sh.statusPills,
+						Compact: true,
+					})
+				}
 			})
 		},
 	})

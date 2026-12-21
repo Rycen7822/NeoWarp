@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -15,7 +16,10 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	"github.com/Rycen7822/NeoWarp/internal/bots/items"
+	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/controlspec"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -68,7 +72,9 @@ func isControlPlaneSubcommand(args []string) bool {
 			continue
 		}
 		switch arg {
-		case "bot", "worker", "orchestration", "file":
+		case "bot", "worker", "orchestration", "file",
+			"terminal", "tab", "view", "ui", "workspace", "chat", "approval",
+			"agent-context", "skills", "daemon":
 			return true
 		default:
 			return false
@@ -84,11 +90,14 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(rest) == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: neowarpd <bot|worker|orchestration|file> <subcommand> [flags]")
+		_, _ = fmt.Fprintln(stderr, "usage: neowarpd <command> [subcommand] [flags]")
 		return 2
 	}
 	domainCmd := rest[0]
 	subArgs := rest[1:]
+	if domainCmd == "agent-context" || domainCmd == "skills" {
+		return runDiscoveryCLI(domainCmd, subArgs, target, stdout, stderr)
+	}
 	method, params, err := buildControlPlaneCall(domainCmd, subArgs, &target, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "neowarpd %s error: %v\n", domainCmd, err)
@@ -102,12 +111,16 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	client, err := dialAndHelloControlPlane(ctx, target, stderr)
+	client, spawned, err := dialOrSpawnControlPlane(ctx, target, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "neowarpd connect failed: %v\n", err)
 		return 1
 	}
 	defer func() { _ = client.Close() }()
+
+	if spawned && callNeedsDesktopBridge(method, params) {
+		waitForDesktopAttachment(ctx, client, 3*time.Second)
+	}
 
 	var result json.RawMessage
 	if err := client.Call(ctx, method, params, &result); err != nil {
@@ -281,20 +294,28 @@ func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 	return append(flags, pos...)
 }
 
+var cliSpawnDaemonFn = defaultSpawnCLIDaemon
+
+func dialOnceControlPlane(ctx context.Context, target cliTargetConfig, stderr io.Writer) (*ipc.Client, error) {
+	client, err := dialControlPlaneClient(ctx, target, stderr)
+	if err != nil {
+		return nil, err
+	}
+	if _, herr := client.Hello(ctx, "neowarpd-cli", version); herr != nil {
+		_ = client.Close()
+		return nil, herr
+	}
+	return client, nil
+}
+
 func dialAndHelloControlPlane(ctx context.Context, target cliTargetConfig, stderr io.Writer) (*ipc.Client, error) {
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {
-		client, err := dialControlPlaneClient(ctx, target, stderr)
-		if err != nil {
-			lastErr = err
-		} else {
-			if _, herr := client.Hello(ctx, "neowarpd-cli", version); herr == nil {
-				return client, nil
-			} else {
-				_ = client.Close()
-				lastErr = herr
-			}
+		client, err := dialOnceControlPlane(ctx, target, stderr)
+		if err == nil {
+			return client, nil
 		}
+		lastErr = err
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -305,6 +326,127 @@ func dialAndHelloControlPlane(ctx context.Context, target cliTargetConfig, stder
 		}
 	}
 	return nil, lastErr
+}
+
+func dialOrSpawnControlPlane(
+	ctx context.Context,
+	target cliTargetConfig,
+	stderr io.Writer,
+) (*ipc.Client, bool, error) {
+	if client, err := dialOnceControlPlane(ctx, target, stderr); err == nil {
+		return client, false, nil
+	}
+	allowed, err := cliAutoSpawnAllowed(ctx, target)
+	if err != nil {
+		return nil, false, err
+	}
+	if !allowed {
+		return nil, false, errors.New(controlspec.PluginDisabledNotice)
+	}
+	if err := cliSpawnDaemonFn(target); err != nil {
+		return nil, false, err
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		client, derr := dialOnceControlPlane(ctx, target, stderr)
+		if derr == nil {
+			return client, true, nil
+		}
+		lastErr = derr
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-time.After(35 * time.Millisecond):
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("timed out waiting for spawned neowarpd")
+	}
+	return nil, false, lastErr
+}
+
+func cliAutoSpawnAllowed(ctx context.Context, target cliTargetConfig) (bool, error) {
+	if isBotProcessEnv() {
+		return true, nil
+	}
+	dataDir, err := resolveDataDir(target.DataDir)
+	if err != nil {
+		return false, err
+	}
+	fs, err := config.NewFileStore(dataDir)
+	if err != nil {
+		return false, err
+	}
+	settings, err := fs.Load(ctx)
+	if err != nil {
+		return false, nil
+	}
+	return settings.AgentSelfControlPluginEnabled, nil
+}
+
+func buildDaemonSpawnCmd(bin string, target cliTargetConfig) (*exec.Cmd, error) {
+	dataDir, err := resolveDataDir(target.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"-data-dir", dataDir}
+	if p := strings.TrimSpace(target.Pipe); p != "" {
+		args = append(args, "-pipe", p)
+	}
+	if s := strings.TrimSpace(target.Socket); s != "" {
+		args = append(args, "-socket", s)
+	}
+	cmd := exec.Command(bin, args...)
+	procutil.HideWindow(cmd)
+	return cmd, nil
+}
+
+func defaultSpawnCLIDaemon(target cliTargetConfig) error {
+	bin, err := os.Executable()
+	if err != nil || strings.TrimSpace(bin) == "" {
+		bin = "neowarpd"
+	}
+	cmd, err := buildDaemonSpawnCmd(bin, target)
+	if err != nil {
+		return err
+	}
+	return cmd.Start()
+}
+
+func callNeedsDesktopBridge(method string, params any) bool {
+	if method == rpcv1.MethodBotUIAction {
+		return true
+	}
+	if method != rpcv1.MethodControlExecute {
+		return false
+	}
+	if p, ok := params.(controlExecuteParams); ok {
+		op, found := controlspec.LookupByName(p.Operation)
+		if !found {
+			return false
+		}
+		switch op.Group {
+		case "terminal", "tab", "file", "ui", "view":
+			return true
+		}
+	}
+	return false
+}
+
+func waitForDesktopAttachment(ctx context.Context, client *ipc.Client, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		var doc controlspec.AgentContextDocument
+		if client.Call(ctx, rpcv1.MethodControlCatalog, map[string]any{}, &doc) == nil && doc.DesktopAttached {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func dialControlPlaneClient(ctx context.Context, target cliTargetConfig, stderr io.Writer) (*ipc.Client, error) {
@@ -358,6 +500,9 @@ func buildControlPlaneCall(
 	}
 	switch domainCmd {
 	case "bot":
+		if args[0] == "orchestration" {
+			return buildControlSpecCall(append([]string{"bot"}, args...), target, stderr)
+		}
 		return buildBotCall(args[0], args[1:], target, stderr)
 	case "worker":
 		return buildWorkerCall(args[0], args[1:], target, stderr)
@@ -365,6 +510,8 @@ func buildControlPlaneCall(
 		return buildOrchestrationCall(args[0], args[1:], target, stderr)
 	case "file":
 		return buildFileCall(args[0], args[1:], target, stderr)
+	case "terminal", "tab", "view", "ui", "workspace", "chat", "approval", "daemon":
+		return buildControlSpecCall(append([]string{domainCmd}, args...), target, stderr)
 	default:
 		return "", nil, fmt.Errorf("unsupported command %q", domainCmd)
 	}
@@ -956,8 +1103,12 @@ func isBotProcessEnv() bool {
 		strings.TrimSpace(os.Getenv("NEOWARP_BOT_DISPATCH_ID")) != ""
 }
 
+func isAgentProcessEnv() bool {
+	return isBotProcessEnv() || strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID")) != ""
+}
+
 func resolveCLIInitiator(explicit string) (policy.InitiatorKind, error) {
-	botEnv := isBotProcessEnv()
+	agentEnv := isAgentProcessEnv()
 	raw := strings.TrimSpace(explicit)
 	if raw == "" {
 		raw = strings.TrimSpace(os.Getenv("NEOWARP_BOT_INITIATOR"))
@@ -967,8 +1118,8 @@ func resolveCLIInitiator(explicit string) (policy.InitiatorKind, error) {
 		if !kind.Valid() {
 			return "", fmt.Errorf("invalid initiator %q", raw)
 		}
-		if botEnv && kind == policy.InitiatorPerson {
-			return "", errors.New("bot/worker subprocess cannot claim initiator \"person\"")
+		if agentEnv && kind == policy.InitiatorPerson {
+			return "", errors.New("agent/bot/worker subprocess cannot claim initiator \"person\"")
 		}
 		return kind, nil
 	}
@@ -978,9 +1129,337 @@ func resolveCLIInitiator(explicit string) (policy.InitiatorKind, error) {
 	return policy.InitiatorEvent, nil
 }
 
+func detectCLIPreset(explicit string) (controlspec.Preset, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		preset := controlspec.Preset(p)
+		if !preset.Valid() {
+			return "", fmt.Errorf("invalid preset %q", p)
+		}
+		if preset.IsBotOrPlugin() && isAgentProcessEnv() && !isBotProcessEnv() {
+			return "", fmt.Errorf("non-bot agent session cannot escalate to preset %q", preset)
+		}
+		return preset, nil
+	}
+	if isBotProcessEnv() {
+		return controlspec.PresetBot, nil
+	}
+	if strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID")) != "" {
+		return controlspec.PresetChatAgent, nil
+	}
+	return controlspec.PresetTerminalCLI, nil
+}
+
+func runDiscoveryCLI(
+	domainCmd string,
+	args []string,
+	target cliTargetConfig,
+	stdout, stderr io.Writer,
+) int {
+	var presetFlag, projectID, workspaceID, sessionID, topic string
+	var pos []string
+	var err error
+	if domainCmd == "agent-context" {
+		pos, err = parseSubFlags("agent-context", args, &target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&presetFlag, "preset", "", "caller preset")
+			fs.StringVar(&projectID, "project-id", strings.TrimSpace(os.Getenv("NEOWARP_PROJECT_ID")), "project id")
+			fs.StringVar(&workspaceID, "workspace-id", strings.TrimSpace(os.Getenv("NEOWARP_WORKSPACE_ID")), "workspace id")
+			fs.StringVar(&sessionID, "session-id", strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID")), "session id")
+		})
+	} else {
+		if len(args) == 0 {
+			_, _ = fmt.Fprintln(stderr, "usage: neowarpd skills <list|get> [topic]")
+			return 2
+		}
+		sub := args[0]
+		if sub != "list" && sub != "get" {
+			_, _ = fmt.Fprintf(stderr, "neowarpd skills error: unknown subcommand %q (want list|get)\n", sub)
+			return 2
+		}
+		pos, err = parseSubFlags("skills "+sub, args[1:], &target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&presetFlag, "preset", "", "caller preset")
+			fs.StringVar(&topic, "topic", "", "skill topic")
+		})
+		if err == nil && sub == "get" && topic == "" && len(pos) > 0 {
+			topic = pos[0]
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarpd %s error: %v\n", domainCmd, err)
+		return 2
+	}
+	preset, err := detectCLIPreset(presetFlag)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarpd %s error: %v\n", domainCmd, err)
+		return 2
+	}
+	caps := loadCLICapabilities(target, preset, projectID, workspaceID, sessionID)
+
+	if domainCmd == "agent-context" {
+		docBytes, rerr := controlspec.RenderAgentContext(caps)
+		if rerr != nil {
+			_, _ = fmt.Fprintf(stderr, "neowarpd agent-context failed: %v\n", rerr)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, string(docBytes))
+		return 0
+	}
+	if args[0] == "list" {
+		enc := json.NewEncoder(stdout)
+		if target.JSON {
+			enc.SetIndent("", "  ")
+		}
+		_ = enc.Encode(map[string]any{"topics": controlspec.AvailableSkillTopics(caps)})
+		return 0
+	}
+	if topic == "" {
+		topic = controlspec.DefaultSkillTopic
+	}
+	md, rerr := controlspec.RenderSkillGuide(topic, caps)
+	if rerr != nil {
+		_, _ = fmt.Fprintf(stderr, "neowarpd skills get failed: %v\n", rerr)
+		return 1
+	}
+	_, _ = fmt.Fprint(stdout, md)
+	return 0
+}
+
+func loadCLICapabilities(
+	target cliTargetConfig,
+	preset controlspec.Preset,
+	projectID, workspaceID, sessionID string,
+) controlspec.Capabilities {
+	probeCtx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	if client, err := dialOnceControlPlane(probeCtx, target, nil); err == nil {
+		defer func() { _ = client.Close() }()
+		var doc controlspec.AgentContextDocument
+		if client.Call(probeCtx, rpcv1.MethodControlCatalog, map[string]any{
+			"preset":       string(preset),
+			"project_id":   projectID,
+			"workspace_id": workspaceID,
+			"session_id":   sessionID,
+		}, &doc) == nil {
+			return doc.Capabilities
+		}
+	}
+	caps := controlspec.Capabilities{
+		Version:          version,
+		Preset:           preset,
+		WSLBridgeEnabled: runtime.GOOS == "windows",
+		ProjectID:        projectID,
+		WorkspaceID:      workspaceID,
+		SessionID:        sessionID,
+	}
+	if dataDir, err := resolveDataDir(target.DataDir); err == nil {
+		if fs, ferr := config.NewFileStore(dataDir); ferr == nil {
+			if settings, lerr := fs.Load(context.Background()); lerr == nil {
+				caps.BotsEnabled = settings.BotsEnabled
+				caps.SelfControlPluginEnabled = settings.AgentSelfControlPluginEnabled
+				caps.ExternalClientsEnabled = settings.EffectiveAgentSelfControlExternalClients()
+			}
+		}
+	}
+	return caps
+}
+
+func buildControlSpecCall(
+	tokens []string,
+	target *cliTargetConfig,
+	stderr io.Writer,
+) (string, any, error) {
+	op, flagArgs, ok := matchControlSpecCLI(tokens)
+	if !ok {
+		return "", nil, fmt.Errorf("unknown subcommand %q", strings.Join(tokens, " "))
+	}
+	if op.Name == "daemon.status" {
+		if _, err := parseSubFlags("daemon status", flagArgs, target, stderr, nil); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodDaemonStatus, map[string]any{}, nil
+	}
+
+	var presetFlag, initiatorFlag, retryReq, approvalID string
+	var replayOnly bool
+	strVals := map[string]*string{}
+	intVals := map[string]*int{}
+	floatVals := map[string]*float64{}
+	boolVals := map[string]*bool{}
+	objVals := map[string]*string{}
+	visited := map[string]bool{}
+
+	props, _ := op.InputSchema["properties"].(map[string]any)
+	_, err := parseSubFlags(strings.Join(op.CLIPath, " "), flagArgs, target, stderr, func(fs *flag.FlagSet) {
+		fs.StringVar(&presetFlag, "preset", "", "caller preset")
+		fs.StringVar(&initiatorFlag, "initiator", "", "policy initiator kind")
+		fs.StringVar(&retryReq, "retry-request", "", "idempotency mutation id")
+		fs.StringVar(&approvalID, "approval-id", "", "approved confirmation id")
+		fs.StringVar(&approvalID, "approval_id", "", "approved confirmation id")
+		fs.BoolVar(&replayOnly, "replay-only", false, "replay existing idempotency receipt only")
+
+		for propName, rawDef := range props {
+			if propName == "replay_only" || propName == "approval_id" {
+				continue
+			}
+			def, _ := rawDef.(map[string]any)
+			typ, _ := def["type"].(string)
+			desc, _ := def["description"].(string)
+			kebab := strings.ReplaceAll(propName, "_", "-")
+			bindNames := []string{kebab}
+			if kebab != propName {
+				bindNames = append(bindNames, propName)
+			}
+			switch typ {
+			case "string":
+				v := new(string)
+				strVals[propName] = v
+				for _, fn := range bindNames {
+					if fs.Lookup(fn) == nil {
+						fs.StringVar(v, fn, "", desc)
+					}
+				}
+			case "integer":
+				v := new(int)
+				intVals[propName] = v
+				for _, fn := range bindNames {
+					if fs.Lookup(fn) == nil {
+						fs.IntVar(v, fn, 0, desc)
+					}
+				}
+			case "number":
+				v := new(float64)
+				floatVals[propName] = v
+				for _, fn := range bindNames {
+					if fs.Lookup(fn) == nil {
+						fs.Float64Var(v, fn, 0, desc)
+					}
+				}
+			case "boolean":
+				v := new(bool)
+				boolVals[propName] = v
+				for _, fn := range bindNames {
+					if fs.Lookup(fn) == nil {
+						fs.BoolVar(v, fn, false, desc)
+					}
+				}
+			case "object":
+				v := new(string)
+				objVals[propName] = v
+				for _, fn := range bindNames {
+					if fs.Lookup(fn) == nil {
+						fs.StringVar(v, fn, "", desc+" (JSON)")
+					}
+				}
+			}
+		}
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	for _, tok := range flagArgs {
+		if tok == "--" {
+			break
+		}
+		if strings.HasPrefix(tok, "-") && tok != "-" {
+			name, _, _ := splitFlagToken(tok)
+			visited[strings.ReplaceAll(name, "-", "_")] = true
+		}
+	}
+
+	argsMap := map[string]any{}
+	for k, v := range strVals {
+		if visited[k] || strings.TrimSpace(*v) != "" {
+			argsMap[k] = *v
+		}
+	}
+	for k, v := range intVals {
+		if visited[k] {
+			argsMap[k] = *v
+		}
+	}
+	for k, v := range floatVals {
+		if visited[k] {
+			argsMap[k] = *v
+		}
+	}
+	for k, v := range boolVals {
+		if visited[k] {
+			argsMap[k] = *v
+		}
+	}
+	for k, v := range objVals {
+		if trimmed := strings.TrimSpace(*v); trimmed != "" {
+			var decoded map[string]any
+			if jerr := json.Unmarshal([]byte(trimmed), &decoded); jerr != nil {
+				return "", nil, fmt.Errorf("invalid JSON for --%s: %w", strings.ReplaceAll(k, "_", "-"), jerr)
+			}
+			argsMap[k] = decoded
+		}
+	}
+	if retryReq != "" && firstArgString(argsMap, "client_mutation_id") == "" {
+		argsMap["client_mutation_id"] = strings.TrimSpace(retryReq)
+	}
+	if replayOnly {
+		argsMap["replay_only"] = true
+	}
+	if op.Name == "approval.resolve" && approvalID != "" {
+		argsMap["approval_id"] = strings.TrimSpace(approvalID)
+	}
+
+	if reqs, ok := op.InputSchema["required"].([]string); ok {
+		for _, r := range reqs {
+			if _, exists := argsMap[r]; !exists {
+				return "", nil, fmt.Errorf("%s requires --%s", op.Name, strings.ReplaceAll(r, "_", "-"))
+			}
+		}
+	}
+
+	preset, err := detectCLIPreset(presetFlag)
+	if err != nil {
+		return "", nil, err
+	}
+	initKind, err := resolveCLIInitiator(initiatorFlag)
+	if err != nil {
+		return "", nil, err
+	}
+	if op.Name == "approval.resolve" && !isAgentProcessEnv() &&
+		strings.TrimSpace(initiatorFlag) == "" && strings.TrimSpace(os.Getenv("NEOWARP_BOT_INITIATOR")) == "" {
+		initKind = policy.InitiatorPerson
+	}
+	return rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:        op.Name,
+		Arguments:        argsMap,
+		Preset:           string(preset),
+		Initiator:        string(initKind),
+		SessionID:        strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID")),
+		BotID:            strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID")),
+		WorkerID:         strings.TrimSpace(os.Getenv("NEOWARP_WORKER_ID")),
+		ProjectID:        strings.TrimSpace(os.Getenv("NEOWARP_PROJECT_ID")),
+		WorkspaceID:      strings.TrimSpace(os.Getenv("NEOWARP_WORKSPACE_ID")),
+		TabID:            strings.TrimSpace(os.Getenv("NEOWARP_TAB_ID")),
+		PaneID:           strings.TrimSpace(os.Getenv("NEOWARP_PANE_ID")),
+		ClientMutationID: firstArgString(argsMap, "client_mutation_id"),
+		ReplayOnly:       replayOnly,
+		ApprovalID:       strings.TrimSpace(approvalID),
+	}, nil
+}
+
+func matchControlSpecCLI(tokens []string) (controlspec.Operation, []string, bool) {
+	maxSeg := min(len(tokens), 3)
+	for n := maxSeg; n >= 1; n-- {
+		if strings.HasPrefix(tokens[n-1], "-") {
+			continue
+		}
+		if op, ok := controlspec.LookupByCLI(tokens[:n]); ok {
+			return op, tokens[n:], true
+		}
+	}
+	return controlspec.Operation{}, nil, false
+}
+
 func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
 	var req control.UIActionRequest
-	var initiator string
+	var initiator, presetFlag, retryReq, approvalID, projectID, workspaceID string
+	var replayOnly bool
 	var requirePath bool
 	var extraFlags func(*flag.FlagSet)
 
@@ -1002,6 +1481,7 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 		req.Kind = control.UIActionFileOpenChanged
 		extraFlags = func(fs *flag.FlagSet) {
 			fs.StringVar(&req.Mode, "mode", "diff", "edit|diff|both")
+			fs.BoolVar(&req.Staged, "staged", false, "inspect staged files only")
 		}
 	default:
 		return "", nil, fmt.Errorf("unknown file subcommand %q (want open|diff|open-changed)", sub)
@@ -1014,6 +1494,12 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 		fs.StringVar(&req.BotID, "bot", "", "bot id")
 		fs.StringVar(&req.WorktreeRoot, "worktree-root", "", "worktree root directory")
 		fs.StringVar(&initiator, "initiator", "", "policy initiator kind")
+		fs.StringVar(&presetFlag, "preset", "", "caller preset")
+		fs.StringVar(&retryReq, "retry-request", "", "idempotency mutation id")
+		fs.BoolVar(&replayOnly, "replay-only", false, "replay existing idempotency receipt only")
+		fs.StringVar(&approvalID, "approval-id", "", "approved confirmation id")
+		fs.StringVar(&projectID, "project-id", "", "target project id")
+		fs.StringVar(&workspaceID, "workspace-id", "", "target workspace id")
 		extraFlags(fs)
 		fs.BoolVar(&req.Focus, "focus", false, "focus opened tab (default false)")
 	})
@@ -1033,5 +1519,58 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 		return "", nil, err
 	}
 	req.Initiator = initKind
+	if presetFlag != "" || retryReq != "" || replayOnly || approvalID != "" || projectID != "" || workspaceID != "" {
+		preset, perr := detectCLIPreset(presetFlag)
+		if perr != nil {
+			return "", nil, perr
+		}
+		argsMap := map[string]any{
+			"focus": req.Focus,
+		}
+		if req.Path != "" {
+			argsMap["path"] = req.Path
+		}
+		if req.WorktreeRoot != "" {
+			argsMap["worktree_root"] = req.WorktreeRoot
+		}
+		if req.Line > 0 {
+			argsMap["line"] = req.Line
+		}
+		if req.Column > 0 {
+			argsMap["column"] = req.Column
+		}
+		if req.Staged {
+			argsMap["staged"] = true
+		}
+		if req.Mode != "" {
+			argsMap["mode"] = req.Mode
+		}
+		if projectID != "" {
+			argsMap["project_id"] = projectID
+		}
+		if workspaceID != "" {
+			argsMap["workspace_id"] = workspaceID
+		}
+		if retryReq != "" {
+			argsMap["client_mutation_id"] = strings.TrimSpace(retryReq)
+		}
+		if replayOnly {
+			argsMap["replay_only"] = true
+		}
+		return rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation:        string(req.Kind),
+			Arguments:        argsMap,
+			Preset:           string(preset),
+			Initiator:        string(initKind),
+			SessionID:        strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID")),
+			BotID:            firstNonEmptyStr(req.BotID, strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID"))),
+			WorkerID:         strings.TrimSpace(os.Getenv("NEOWARP_WORKER_ID")),
+			ProjectID:        strings.TrimSpace(os.Getenv("NEOWARP_PROJECT_ID")),
+			WorkspaceID:      strings.TrimSpace(os.Getenv("NEOWARP_WORKSPACE_ID")),
+			ClientMutationID: strings.TrimSpace(retryReq),
+			ReplayOnly:       replayOnly,
+			ApprovalID:       strings.TrimSpace(approvalID),
+		}, nil
+	}
 	return rpcv1.MethodBotUIAction, req, nil
 }

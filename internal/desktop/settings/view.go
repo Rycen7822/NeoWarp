@@ -90,7 +90,8 @@ var navItems = []navEntry{
 		labelKey: i18n.KeySettingsNavAdePlugins,
 		keywords: "ade plugins declarative views approvals research runtime deactivate " +
 			"chat agent queue follow up width font scale bots daemon keep alive auto approve " +
-			"插件 视图 审批 研究 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程",
+			"self control mcp external client token cli wsl " +
+			"插件 视图 审批 研究 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程 自控 外部 客户端 令牌",
 	},
 	{
 		id:       SectionPrivacy,
@@ -1684,6 +1685,70 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	)
 
 	renderDivider(tokens)
+	renderHeading(tokens, v.T(i18n.KeySettingsSelfControlHeading))
+	renderToggleRow(
+		tokens,
+		v.T(i18n.KeySettingsSelfControlEnabled),
+		v.T(i18n.KeySettingsSelfControlEnabledDesc),
+		"Enable Agent Self-Control plugin",
+		st.AgentSelfControlPluginEnabled,
+		v.host.ToggleAgentSelfControlPlugin,
+	)
+	externalEnabled := st.EffectiveAgentSelfControlExternalClients()
+	renderToggleRowState(
+		tokens,
+		v.T(i18n.KeySettingsSelfControlExternalClients),
+		v.T(i18n.KeySettingsSelfControlExternalClientsDesc),
+		"Allow external local clients",
+		externalEnabled,
+		!st.AgentSelfControlPluginEnabled,
+		v.host.ToggleAgentSelfControlExternalClients,
+	)
+	if externalEnabled {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(2, 0, 8, 0),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Wrap(true),
+		).Children(func() {
+			ui.Dynamic(func() {
+				fb := v.state.SelfControlFeedback.Get()
+				copyText := v.T(i18n.KeySettingsSelfControlCopyConfig)
+				copyIcon := icons.Copy
+				if fb == i18n.KeySettingsSelfControlConfigCopied {
+					copyText = v.T(i18n.KeySettingsSelfControlConfigCopied)
+					copyIcon = icons.Check
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:  tokens,
+					Text:    copyText,
+					Label:   "Copy Agent Self-Control config",
+					Icon:    copyIcon,
+					Variant: kit.ButtonSecondary,
+					Compact: true,
+					OnClick: v.host.CopyAgentSelfControlConfig,
+				})
+				resetText := v.T(i18n.KeySettingsSelfControlResetToken)
+				resetIcon := icons.Refresh
+				if fb == i18n.KeySettingsSelfControlTokenReset {
+					resetText = v.T(i18n.KeySettingsSelfControlTokenReset)
+					resetIcon = icons.Check
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:  tokens,
+					Text:    resetText,
+					Label:   "Reset Agent Self-Control token",
+					Icon:    resetIcon,
+					Variant: kit.ButtonSecondary,
+					Compact: true,
+					OnClick: v.host.ResetAgentSelfControlToken,
+				})
+			})
+		})
+	}
+
+	renderDivider(tokens)
 	diag := v.host.ADEDiagnostics()
 	renderHeading(tokens, v.T(i18n.KeySettingsOnDemandAdeModules))
 	statusLabel := v.T(i18n.KeySettingsIdleZeroBackgroundOverhead)
@@ -2194,7 +2259,17 @@ func renderDivider(tokens kit.Tokens) {
 }
 
 func renderRow(tokens kit.Tokens, title, subtitle string, control func()) {
+	renderRowState(tokens, title, subtitle, false, control)
+}
+
+func renderRowState(tokens kit.Tokens, title, subtitle string, muted bool, control func()) {
 	p := tokens.Palette
+	titleCol := kit.Color(p.TextMain)
+	subCol := kit.Color(p.TextSub)
+	if muted {
+		titleCol = kit.Color(p.TextSub).Alpha(0.65)
+		subCol = kit.Color(p.TextHint).Alpha(0.75)
+	}
 
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -2207,13 +2282,13 @@ func renderRow(tokens kit.Tokens, title, subtitle string, control func()) {
 			ui.Text(title).Style(
 				kit.ApplyUIFont(tokens.UIFont),
 				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
+				s.TextColor(titleCol),
 			)
 			if subtitle != "" {
 				ui.Text(subtitle).Style(
 					kit.ApplyUIFont(tokens.UIFont),
 					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
+					s.TextColor(subCol),
 				)
 			}
 		})
@@ -2229,8 +2304,17 @@ func renderToggleRow(
 	on bool,
 	onClick func(),
 ) {
-	renderRow(tokens, title, subtitle, func() {
-		renderToggle(tokens, toggleLabel, on, onClick)
+	renderToggleRowState(tokens, title, subtitle, toggleLabel, on, false, onClick)
+}
+
+func renderToggleRowState(
+	tokens kit.Tokens,
+	title, subtitle, toggleLabel string,
+	on, disabled bool,
+	onClick func(),
+) {
+	renderRowState(tokens, title, subtitle, disabled, func() {
+		renderToggleState(tokens, toggleLabel, on, disabled, onClick)
 	})
 }
 
@@ -2443,6 +2527,10 @@ type (
 )
 
 func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
+	renderToggleState(tokens, label, on, false, onClick)
+}
+
+func renderToggleState(tokens kit.Tokens, label string, on, disabled bool, onClick func()) {
 	p := tokens.Palette
 	trackBg := kit.Color(p.Surface3)
 	offBorder := kit.Color(p.TextHint).Alpha(0.75)
@@ -2455,19 +2543,29 @@ func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 		focusBorder = kit.Color(p.TextMain)
 		justify = s.End
 	}
-	btn := ui.ButtonBase().Label(label).Style(
+	btnAttrs := []s.Attr{
 		s.Width(44),
 		s.Height(26),
 		s.Radius(13),
 		s.Background(s.Transparent),
 		s.BorderWidth(0),
-		s.FocusVisible(s.Shadow(s.BoxShadow{Spread: 1.5, Color: focusBorder})),
-		s.Pressed(s.Scale(0.96)),
-		kit.ButtonPressMotion(),
-		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
-	)
-	if onClick != nil {
+	}
+	if disabled {
+		btnAttrs = append(btnAttrs, s.Opacity(0.45))
+	} else {
+		btnAttrs = append(
+			btnAttrs,
+			s.FocusVisible(s.Shadow(s.BoxShadow{Spread: 1.5, Color: focusBorder})),
+			s.Pressed(s.Scale(0.96)),
+			kit.ButtonPressMotion(),
+			s.Cursor(s.CursorPointer),
+		)
+	}
+	btn := ui.ButtonBase().Label(label).Style(btnAttrs...)
+	if disabled {
+		btn.Disabled(true)
+	} else if onClick != nil {
 		btn.OnClick(onClick)
 	}
 	trackAttrs := []s.Attr{

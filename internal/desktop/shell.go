@@ -194,10 +194,15 @@ type Shell struct {
 	termBackMu       sync.Mutex
 	termBack         map[string]*paneTermBackController
 	uiCtx            kit.ContextBinder
+	toasts           *kit.ToastHost
+	statusPills      *kit.StatusPillStore
+	bridge           *DesktopBridge
 
 	win          *mygo.Window
 	lifeCtx      context.Context
 	lifeCancel   context.CancelFunc
+	wakeDone     chan struct{}
+	wakeConnect  atomic.Bool
 	closed       atomic.Bool
 	forceClose   atomic.Bool
 	unsubOSTheme func()
@@ -351,7 +356,10 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		newTabScope:      ui.NewSignal(newTabScopeStandalone),
 		botsEnabledSig:   ui.NewSignal(settings.BotsEnabled),
 		botsRev:          ui.NewSignal[uint64](0),
+		toasts:           kit.NewToastHost(kit.ToastHostConfig{DefaultTTL: kit.DefaultToastTTL}),
+		statusPills:      kit.NewStatusPillStore(),
 	}
+	sh.toasts.SetPostUI(sh.uiCtx.Post)
 
 	if err := sh.initWorkbench(ctx); err != nil {
 		sh.closed.Store(true)
@@ -359,6 +367,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		return nil, err
 	}
 	sh.syncSanitizerSettings()
+	sh.startUIWakeListener()
 
 	if cfg.Terminal != nil {
 		sh.legacyTerm = cfg.Terminal
@@ -465,6 +474,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	sh.workspace.SetDefaultScrollbackBytes(settings.EffectiveScrollbackMiB() << 20)
 	sh.workspace.SetNewTabAfterCurrent(settings.EffectiveNewTabPlacement() == config.NewTabAfterCurrent)
 	sh.workspace.SetUndoCloseConfig(settings.UndoCloseTabEnabled(), settings.EffectiveUndoCloseMax())
+	sh.syncWorkspaceEnvSeal()
 
 	restored := false
 	if hasSavedLayout && settings.RestoreSessionEnabled() {
@@ -479,6 +489,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		if _, err := sh.workspace.OpenTab(ctx, spec); err != nil {
 			sh.closed.Store(true)
 			lifeCancel()
+			sh.waitUIWakeListener()
 			_ = sh.workspace.Close()
 			return nil, fmt.Errorf("open initial terminal tab: %w", err)
 		}
@@ -876,9 +887,16 @@ func detectDefaultLocalShell() termcontract.ShellKind {
 func (sh *Shell) Close() error {
 	sh.closed.Store(true)
 	sh.stopMemoryReclaim()
+	if sh.toasts != nil {
+		sh.toasts.Close()
+	}
+	if sh.bridge != nil {
+		sh.bridge.Close()
+	}
 	if sh.lifeCancel != nil {
 		sh.lifeCancel()
 	}
+	sh.waitUIWakeListener()
 	sh.mu.Lock()
 	unsub := sh.unsubOSTheme
 	sh.unsubOSTheme = nil
@@ -895,6 +913,54 @@ func (sh *Shell) Close() error {
 		return sh.workspace.Close()
 	}
 	return nil
+}
+
+func (sh *Shell) ToastHost() *kit.ToastHost { return sh.toasts }
+
+func (sh *Shell) StatusPills() *kit.StatusPillStore { return sh.statusPills }
+
+func (sh *Shell) DesktopBridge() *DesktopBridge { return sh.bridge }
+
+func (sh *Shell) startUIWakeListener() {
+	dataDir := strings.TrimSpace(sh.cfg.DataDir)
+	if dataDir == "" || sh.closed.Load() {
+		return
+	}
+	done := make(chan struct{})
+	sh.wakeDone = done
+	wakeCtx := sh.lifeCtx
+	go func() {
+		defer close(done)
+		_ = ipc.WaitUIWake(wakeCtx, dataDir, sh.handleUIWakeSignal)
+	}()
+}
+
+func (sh *Shell) waitUIWakeListener() {
+	if sh.wakeDone != nil {
+		<-sh.wakeDone
+	}
+}
+
+func (sh *Shell) handleUIWakeSignal() {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	st := sh.Settings()
+	if !st.BotsEnabled && !st.AgentSelfControlPluginEnabled {
+		return
+	}
+	if sh.wb.ade.DaemonConnected() {
+		return
+	}
+	if !sh.wakeConnect.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer sh.wakeConnect.Store(false)
+		ctx, cancel := context.WithTimeout(sh.lifeCtx, 3*time.Second)
+		defer cancel()
+		_, _ = sh.wb.ade.ConnectDaemon(ctx, nil)
+	}()
 }
 
 func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
@@ -1755,11 +1821,63 @@ func (sh *Shell) renderShellRoot() {
 				})
 			})
 			sh.renderNewTabMenuPopover(tokens)
+			if sh.toasts != nil {
+				kit.ToastHostView(kit.ToastHostProps{
+					Tokens: tokens,
+					Host:   sh.toasts,
+					OnJumpTab: func(tabID string) {
+						sh.jumpToTab(tabID)
+					},
+				})
+			}
+			sh.renderCollapsedStatusPillsOverlay(tokens)
 		})
 
 		sh.renderCommandPalette(tokens)
 		sh.renderConfirmCloseDialog(tokens)
 		sh.renderNewBotWizardOverlay(tokens)
+	})
+}
+
+func (sh *Shell) renderCollapsedStatusPillsOverlay(tokens kit.Tokens) {
+	if sh.statusPills == nil {
+		return
+	}
+	ui.Box().Style(
+		s.Position(s.Absolute),
+		s.Left(12),
+		s.Bottom(12),
+		s.MaxWidth(320),
+		s.ZIndex(44),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Dynamic(func() {
+			sidebarOpen := sh.wb != nil && sh.wb.leftSidebar != nil && sh.wb.leftSidebar.Open.Get()
+			_ = sh.statusPills.Rev().Get()
+			empty := sh.statusPills.Empty()
+			ui.Untrack(func() struct{} {
+				if sidebarOpen || empty {
+					return struct{}{}
+				}
+				p := tokens.Palette
+				sep := float32(tokens.Ruler.PanelSeparatorWidth)
+				ui.Box().Style(
+					s.Radius(kit.RadiusMD),
+					s.Background(kit.Color(p.Surface1)),
+					s.BorderWidth(sep),
+					s.BorderColor(kit.PopoverBorder(p)),
+					kit.PopoverShadow(p),
+				).Children(func() {
+					kit.StatusPillStrip(kit.StatusPillStripProps{
+						Tokens:     tokens,
+						Store:      sh.statusPills,
+						Compact:    true,
+						Borderless: true,
+					})
+				})
+				return struct{}{}
+			})
+		})
 	})
 }
 

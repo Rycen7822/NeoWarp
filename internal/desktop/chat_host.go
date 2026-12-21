@@ -455,8 +455,12 @@ func (sh *Shell) paneCoverLabel(paneID string) string {
 	return paneID
 }
 
+func isBotChatSessionID(sessID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(sessID), "bot-")
+}
+
 func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.SessionState {
-	isBot := strings.HasPrefix(strings.TrimSpace(sessID), "bot-")
+	isBot := isBotChatSessionID(sessID)
 	if existing := sh.wb.ade.ChatSession(sessID); existing != nil {
 		existing.EnableOpenUI = isBot
 		sh.bindChatSessionCallbacks(existing)
@@ -594,14 +598,14 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.stopChatSessionAsync(sess)
 		},
 		OnResolvePrompt: func(res chatui.PromptResolution) {
-			ctrl := sh.activePaneTermBack(coverPaneID)
-			if ctrl == nil {
+			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
+				dec := strings.ToLower(strings.TrimSpace(res.Decision))
+				if dec == "allow" || dec == "approve" {
+					runTermBackControl(ctrl.Approve)
+				}
 				return
 			}
-			dec := strings.ToLower(strings.TrimSpace(res.Decision))
-			if dec == "allow" || dec == "approve" {
-				runTermBackControl(ctrl.Approve)
-			}
+			sh.resolveChatPromptAsync(sess, res)
 		},
 		OnOpenFile: func(path string, _ int) {
 			_ = sh.OpenBotFilePreview(path, true)
@@ -728,7 +732,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			}
 		},
 		OnRewindToMessage: func(messageID string) {
-			sh.rewindChatSessionAsync(sess, messageID)
+			sh.rewindChatSessionWithModeAsync(sess, messageID, true)
 		},
 		OnAttachFiles: func(paths []string) {
 			attachChatFiles(sess, paths)
@@ -1189,7 +1193,7 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		cloned.NoticeMeta = row.NoticeMeta
 		cloned.SetTools(row.Tools.Peek())
 		cloned.Metadata.Set(row.Metadata.Peek())
-		if row.OpenUISource != nil {
+		if dst.EnableOpenUI && row.OpenUISource != nil {
 			cloned.OpenUISource.Set(row.OpenUISource.Peek())
 		}
 		dst.AppendRow(cloned)
@@ -1206,6 +1210,128 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		}
 	}
 	dst.AppendRow(notice)
+}
+
+func normalizeWirePromptDecision(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "allow", "approve", "accept", "answer":
+		return "approve"
+	case "deny", "reject", "decline":
+		return "reject"
+	case "skip", "cancel", "dismiss":
+		return "cancel"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func normalizeWirePromptScope(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "once", "allow_once":
+		return chatui.PromptScopeOnce
+	case "session", "allow_session":
+		return chatui.PromptScopeSession
+	case "project", "allow_project", "allow_bot", "always":
+		return chatui.PromptScopeProject
+	default:
+		return ""
+	}
+}
+
+func (sh *Shell) resolveChatPromptAsync(sess *chatui.SessionState, res chatui.PromptResolution) {
+	if sess == nil {
+		return
+	}
+	prevPrompt := res.Prompt
+	if prevPrompt == nil {
+		prevPrompt = sess.ActivePrompt.Peek()
+	}
+	if sess.ActivePrompt.Peek() != nil {
+		sess.ActivePrompt.Set(nil)
+	}
+	promptID := strings.TrimSpace(res.RequestID)
+	if promptID == "" && prevPrompt != nil {
+		promptID = strings.TrimSpace(prevPrompt.ID)
+	}
+	if promptID == "" {
+		return
+	}
+
+	params := map[string]any{
+		"session_id": sess.SessionID,
+		"prompt_id":  promptID,
+		"decision":   normalizeWirePromptDecision(res.Decision),
+	}
+	if scope := normalizeWirePromptScope(res.Scope); scope != "" {
+		params["scope"] = scope
+	}
+	if fb := strings.TrimSpace(res.DeclineFeedback); fb != "" {
+		params["feedback"] = fb
+	}
+	if len(res.Answers) > 0 {
+		params["answers"] = res.Answers
+	}
+	if len(res.CustomAnswers) > 0 {
+		params["custom_answers"] = res.CustomAnswers
+	}
+
+	go func() {
+		rollback := func(errText string) {
+			sh.postChatUI(sess, func() {
+				if prevPrompt != nil && sess.ActivePrompt.Peek() == nil {
+					sess.ActivePrompt.Set(prevPrompt)
+				}
+				sess.Notice.Set(sh.T(i18n.KeyShellApprovalActionFailed) + errText)
+			})
+		}
+		if sh.wb == nil || sh.wb.ade == nil {
+			rollback(sh.T(i18n.KeyShellNeowarpdUnavailable))
+			return
+		}
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			rollback(sh.T(i18n.KeyShellNeowarpdUnavailable))
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := client.Call(ctx, rpcv1.MethodChatPromptResolve, params, nil); err != nil {
+			rollback(err.Error())
+			return
+		}
+		sh.wb.ade.refreshApprovalsFromDaemonAsync()
+	}()
+}
+
+func (sh *Shell) rewindChatSessionWithModeAsync(
+	sess *chatui.SessionState,
+	messageID string,
+	conversationOnly bool,
+) {
+	if sess == nil || sh.wb == nil || sh.wb.ade == nil || strings.TrimSpace(messageID) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			return
+		}
+		restoreFiles := !conversationOnly
+		if err := client.Call(ctx, rpcv1.MethodChatSessionRewind, map[string]any{
+			"session_id":    sess.SessionID,
+			"item_id":       messageID,
+			"files":         restoreFiles,
+			"restore_files": restoreFiles,
+		}, nil); err != nil {
+			sh.failChatSendUI(sess, sh.T(i18n.KeyShellRewindFailed)+err.Error())
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.RemoveRowsAfter(messageID, false)
+		})
+	}()
 }
 
 func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {
