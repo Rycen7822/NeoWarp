@@ -159,6 +159,7 @@ type Dispatcher struct {
 	loopMu        sync.Mutex
 	loopCancel    context.CancelFunc
 	loopDone      chan struct{}
+	drainingDone  chan struct{}
 	wakeupCh      chan struct{}
 	activeWorkers atomic.Int32
 }
@@ -368,7 +369,7 @@ func (d *Dispatcher) Stop(ctx context.Context) error {
 	d.mu.Lock()
 	if !d.started {
 		d.mu.Unlock()
-		return nil
+		return d.reconcileScheduleLoop(ctx)
 	}
 	d.started = false
 	d.rollbackWakeInstallsLocked(ctx)
@@ -560,6 +561,20 @@ func (d *Dispatcher) reconcileScheduleLoop(ctx context.Context) error {
 
 	if wantLoop {
 		if d.loopCancel == nil {
+			if d.drainingDone != nil {
+				select {
+				case <-d.drainingDone:
+					d.drainingDone = nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				d.mu.Lock()
+				wantLoop = d.started && d.hasEnabledOptInScheduleLocked()
+				d.mu.Unlock()
+				if !wantLoop {
+					return nil
+				}
+			}
 			loopCtx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			d.loopCancel = cancel
@@ -571,14 +586,18 @@ func (d *Dispatcher) reconcileScheduleLoop(ctx context.Context) error {
 		d.signalWakeup()
 		return nil
 	}
-	if !wantLoop && d.loopCancel != nil {
+	if d.loopCancel != nil {
 		cancel := d.loopCancel
 		done := d.loopDone
 		d.loopCancel = nil
 		d.loopDone = nil
+		d.drainingDone = done
 		cancel()
+	}
+	if d.drainingDone != nil {
 		select {
-		case <-done:
+		case <-d.drainingDone:
+			d.drainingDone = nil
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()

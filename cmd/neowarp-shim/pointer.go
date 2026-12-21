@@ -325,6 +325,9 @@ func ResolveAndVerify(appRoot string, ptr CurrentPointer) (ResolvedTarget, error
 
 type verifiedLaunchStamp struct {
 	Version         string `json:"version"`
+	TargetExe       string `json:"target_exe"`
+	GhosttyVTDLL    string `json:"ghostty_vt_dll"`
+	ConPTYDLL       string `json:"conpty_dll,omitempty"`
 	TargetExeSHA256 string `json:"target_exe_sha256"`
 	GhosttyVTSHA256 string `json:"ghostty_vt_sha256"`
 	ConPTYDLLSHA256 string `json:"conpty_dll_sha256,omitempty"`
@@ -386,6 +389,9 @@ func tryResolveFast(appRoot string, ptr CurrentPointer) (ResolvedTarget, bool) {
 		return ResolvedTarget{}, false
 	}
 	if st.Version != ptr.Version ||
+		st.TargetExe != ptr.TargetExe ||
+		st.GhosttyVTDLL != ptr.GhosttyVTDLL ||
+		st.ConPTYDLL != ptr.ConPTYDLL ||
 		!strings.EqualFold(st.TargetExeSHA256, ptr.TargetExeSHA256) ||
 		!strings.EqualFold(st.GhosttyVTSHA256, ptr.GhosttyVTSHA256) ||
 		!strings.EqualFold(st.ConPTYDLLSHA256, ptr.ConPTYDLLSHA256) {
@@ -412,8 +418,15 @@ func tryResolveFast(appRoot string, ptr CurrentPointer) (ResolvedTarget, bool) {
 				return ResolvedTarget{}, false
 			}
 			conptyPath = p
-		} else if p, cErr := resolveContainedFile(realVersionDir, conptyName); cErr == nil {
-			conptyPath = p
+		} else {
+			p, cErr := resolveContainedFile(realVersionDir, conptyName)
+			if cErr != nil {
+				if !errors.Is(cErr, os.ErrNotExist) {
+					return ResolvedTarget{}, false
+				}
+			} else {
+				conptyPath = p
+			}
 		}
 	} else if p, cErr := resolveContainedFile(realVersionDir, defaultConPTYDLL); cErr == nil {
 		conptyPath = p
@@ -459,6 +472,9 @@ func writeVerifiedLaunchStamp(resolved ResolvedTarget) error {
 	}
 	st := verifiedLaunchStamp{
 		Version:         resolved.Pointer.Version,
+		TargetExe:       resolved.Pointer.TargetExe,
+		GhosttyVTDLL:    resolved.Pointer.GhosttyVTDLL,
+		ConPTYDLL:       resolved.Pointer.ConPTYDLL,
 		TargetExeSHA256: resolved.Pointer.TargetExeSHA256,
 		GhosttyVTSHA256: resolved.Pointer.GhosttyVTSHA256,
 		ConPTYDLLSHA256: resolved.Pointer.ConPTYDLLSHA256,

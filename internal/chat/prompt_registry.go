@@ -190,28 +190,46 @@ type PromptRegistry struct {
 	schemaMu    sync.Mutex
 	schemaReady bool
 
-	mu            sync.Mutex
-	closed        bool
-	pending       map[string]*promptEntry
-	terminal      map[string]*PendingPrompt
-	terminalOrder []string
-	sessionRules  map[string][]PermissionRule
+	mu             sync.Mutex
+	closed         bool
+	closedSessions map[string]struct{}
+	sessionGen     map[string]uint64
+	pending        map[string]*promptEntry
+	inFlight       map[string]*promptEntry
+	terminal       map[string]*PendingPrompt
+	terminalOrder  []string
+	sessionRules   map[string][]PermissionRule
 }
 
 // NewPromptRegistry constructs a PromptRegistry optionally backed by db for project permission rules.
 func NewPromptRegistry(db *sql.DB) *PromptRegistry {
 	return &PromptRegistry{
-		db:           db,
-		nowFn:        func() time.Time { return time.Now().UTC() },
-		retention:    DefaultPromptRetention,
-		maxTerminal:  MaxRetainedTerminalPrompts,
-		pending:      make(map[string]*promptEntry),
-		terminal:     make(map[string]*PendingPrompt),
-		sessionRules: make(map[string][]PermissionRule),
+		db:             db,
+		nowFn:          func() time.Time { return time.Now().UTC() },
+		retention:      DefaultPromptRetention,
+		maxTerminal:    MaxRetainedTerminalPrompts,
+		closedSessions: make(map[string]struct{}),
+		sessionGen:     make(map[string]uint64),
+		pending:        make(map[string]*promptEntry),
+		inFlight:       make(map[string]*promptEntry),
+		terminal:       make(map[string]*PendingPrompt),
+		sessionRules:   make(map[string][]PermissionRule),
 	}
 }
 
-func (r *PromptRegistry) prepareOrRegister(prompt PendingPrompt, insert bool) (PendingPrompt, *promptEntry, error) {
+// SetClock overrides the clock used for prompt timestamps and terminal retention eviction.
+func (r *PromptRegistry) SetClock(fn func() time.Time) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	r.nowFn = fn
+	r.mu.Unlock()
+}
+
+func (r *PromptRegistry) prepareOrRegister(
+	prompt PendingPrompt, insert, checkGen bool, expectedGen uint64,
+) (PendingPrompt, *promptEntry, error) {
 	if strings.TrimSpace(prompt.SessionID) == "" {
 		return PendingPrompt{}, nil, fmt.Errorf("%w: session_id is required", ErrInvalidPrompt)
 	}
@@ -238,7 +256,20 @@ func (r *PromptRegistry) prepareOrRegister(prompt PendingPrompt, insert bool) (P
 	if r.closed {
 		return PendingPrompt{}, nil, context.Canceled
 	}
+	if _, sessClosed := r.closedSessions[prepared.SessionID]; sessClosed {
+		return PendingPrompt{}, nil, ErrSessionClosed
+	}
+	if checkGen && r.sessionGen[prepared.SessionID] != expectedGen {
+		return PendingPrompt{}, nil, context.Canceled
+	}
+	r.pruneTerminalLocked(r.nowFn())
 	if _, dup := r.pending[prepared.PromptID]; dup {
+		return PendingPrompt{}, nil, fmt.Errorf("%w: duplicate prompt_id %q", ErrInvalidPrompt, prepared.PromptID)
+	}
+	if _, dup := r.inFlight[prepared.PromptID]; dup {
+		return PendingPrompt{}, nil, fmt.Errorf("%w: duplicate prompt_id %q", ErrInvalidPrompt, prepared.PromptID)
+	}
+	if _, dup := r.terminal[prepared.PromptID]; dup {
 		return PendingPrompt{}, nil, fmt.Errorf("%w: duplicate prompt_id %q", ErrInvalidPrompt, prepared.PromptID)
 	}
 	if !insert {
@@ -251,13 +282,23 @@ func (r *PromptRegistry) prepareOrRegister(prompt PendingPrompt, insert bool) (P
 
 // Prepare validates prompt, normalizes its project key, assigns defaults, and checks openness without exposing it in pending.
 func (r *PromptRegistry) Prepare(prompt PendingPrompt) (PendingPrompt, error) {
-	p, _, err := r.prepareOrRegister(prompt, false)
+	p, _, err := r.prepareOrRegister(prompt, false, false, 0)
 	return p, err
 }
 
 // Register validates and inserts a PendingPrompt into pending so it can be listed and resolved before Wait blocks.
 func (r *PromptRegistry) Register(prompt PendingPrompt) (PendingPrompt, *promptEntry, error) {
-	return r.prepareOrRegister(prompt, true)
+	return r.prepareOrRegister(prompt, true, false, 0)
+}
+
+func (r *PromptRegistry) sessionGeneration(sessionID string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sessionGen[strings.TrimSpace(sessionID)]
+}
+
+func (r *PromptRegistry) registerAtGen(prompt PendingPrompt, expectedGen uint64) (PendingPrompt, *promptEntry, error) {
+	return r.prepareOrRegister(prompt, true, true, expectedGen)
 }
 
 // Wait blocks until entry is settled by Resolve/Cancel/Close or ctx expires; the third return value is true when ctx settled it.
@@ -311,42 +352,56 @@ func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) 
 	feedback := strings.TrimSpace(req.Feedback)
 
 	r.mu.Lock()
-	r.pruneTerminalLocked(r.nowFn())
+	now := r.nowFn()
+	r.pruneTerminalLocked(now)
 	entry, err := r.lookupPendingLocked(promptID, req.SessionID)
 	if err != nil {
 		r.mu.Unlock()
 		return PromptResolution{}, nil, err
 	}
-	targetSnap := clonePendingPrompt(entry.prompt)
-	r.mu.Unlock()
+	if decision == "approve" {
+		if err := ValidatePromptAnswer(entry.prompt, req); err != nil {
+			r.mu.Unlock()
+			return PromptResolution{}, nil, err
+		}
+	}
 
 	var savedRule PermissionRule
 	hasSavedRule := false
-	if decision == "approve" {
-		if err := ValidatePromptAnswer(targetSnap, req); err != nil {
-			return PromptResolution{}, nil, err
-		}
-		if scope == PromptScopeProject && targetSnap.CanAutoApprove() && r.db != nil {
-			projectKey, toolKey := NormalizeProjectKey(targetSnap.ProjectKey), normalizeToolKey(targetSnap.ToolName)
-			if projectKey != "" && toolKey != "" {
-				rule, rerr := r.addProjectRule(ctx, projectKey, toolKey, targetSnap.ActionPattern)
-				if rerr != nil {
-					return PromptResolution{}, nil, rerr
+	needsProjectRule := decision == "approve" && scope == PromptScopeProject && entry.prompt.CanAutoApprove() && r.db != nil
+	if needsProjectRule {
+		projectKey, toolKey := NormalizeProjectKey(entry.prompt.ProjectKey), normalizeToolKey(entry.prompt.ToolName)
+		if projectKey != "" && toolKey != "" {
+			actionPattern := entry.prompt.ActionPattern
+			delete(r.pending, promptID)
+			r.inFlight[promptID] = entry
+			r.mu.Unlock()
+
+			rule, rerr := r.addProjectRule(ctx, projectKey, toolKey, actionPattern)
+
+			now = r.nowFn()
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			delete(r.inFlight, promptID)
+			r.pruneTerminalLocked(now)
+			if rerr != nil {
+				if r.closed {
+					r.cancelEntryLocked(entry, "registry closed", false, now)
+				} else if _, sessClosed := r.closedSessions[entry.prompt.SessionID]; sessClosed {
+					r.cancelEntryLocked(entry, "session closed", false, now)
+				} else {
+					r.pending[promptID] = entry
 				}
-				savedRule, hasSavedRule = rule, true
+				return PromptResolution{}, nil, rerr
 			}
+			savedRule, hasSavedRule = rule, true
+		} else {
+			defer r.mu.Unlock()
 		}
+	} else {
+		defer r.mu.Unlock()
 	}
 
-	now := r.nowFn()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.pruneTerminalLocked(now)
-
-	entry, err = r.lookupPendingLocked(promptID, req.SessionID)
-	if err != nil {
-		return PromptResolution{}, nil, err
-	}
 	if decision == "approve" && scope == PromptScopeSession && entry.prompt.CanAutoApprove() {
 		if toolKey := normalizeToolKey(entry.prompt.ToolName); toolKey != "" {
 			savedRule = r.addSessionRuleLocked(entry.prompt.SessionID, entry.prompt.ProjectKey, toolKey, entry.prompt.ActionPattern, now)
@@ -443,6 +498,38 @@ func (r *PromptRegistry) CancelSession(sessionID, reason string) []PendingPrompt
 	return r.cancelMatching(sid, reason, false)
 }
 
+// CloseSession marks sessionID closed, cancels its pending prompts, and clears session rules atomically.
+func (r *PromptRegistry) CloseSession(sessionID, reason string) []PendingPrompt {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil
+	}
+	now := r.nowFn()
+	msg := strings.TrimSpace(reason)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closedSessions[sid] = struct{}{}
+	r.sessionGen[sid]++
+	delete(r.sessionRules, sid)
+	r.pruneTerminalLocked(now)
+	var settled []PendingPrompt
+	for _, entry := range r.sortedPendingLocked() {
+		if entry.prompt.SessionID == sid {
+			settled = append(settled, r.cancelEntryLocked(entry, msg, false, now))
+		}
+	}
+	return settled
+}
+
+// ReopenSession clears the closed-session barrier when sessionID is created anew.
+func (r *PromptRegistry) ReopenSession(sessionID string) {
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		r.mu.Lock()
+		delete(r.closedSessions, sid)
+		r.mu.Unlock()
+	}
+}
+
 // Close marks the registry closed and cancels all pending prompts.
 func (r *PromptRegistry) Close(reason string) []PendingPrompt {
 	return r.cancelMatching("", reason, true)
@@ -455,6 +542,9 @@ func (r *PromptRegistry) cancelMatching(sessionID, reason string, closeReg bool)
 	defer r.mu.Unlock()
 	if closeReg {
 		r.closed = true
+	}
+	if sessionID != "" {
+		r.sessionGen[sessionID]++
 	}
 	r.pruneTerminalLocked(now)
 	var settled []PendingPrompt
@@ -509,6 +599,9 @@ func (r *PromptRegistry) Get(promptID string) (PendingPrompt, bool) {
 	if entry, ok := r.pending[id]; ok {
 		return clonePendingPrompt(entry.prompt), true
 	}
+	if entry, ok := r.inFlight[id]; ok {
+		return clonePendingPrompt(entry.prompt), true
+	}
 	if term := r.terminal[id]; term != nil {
 		return clonePendingPrompt(*term), true
 	}
@@ -518,6 +611,9 @@ func (r *PromptRegistry) Get(promptID string) (PendingPrompt, bool) {
 func (r *PromptRegistry) lookupPendingLocked(promptID, sessionID string) (*promptEntry, error) {
 	entry, ok := r.pending[promptID]
 	if !ok {
+		if _, busy := r.inFlight[promptID]; busy {
+			return nil, ErrPromptSettled
+		}
 		if _, isTerm := r.terminal[promptID]; isTerm {
 			return nil, ErrPromptSettled
 		}
@@ -698,6 +794,7 @@ func (s *Service) handleLiveInboundRequest(
 	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) {
 		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, reqCtx.Err()
 	}
+	startGen := s.prompts.sessionGeneration(sessionID)
 	turn := s.getLiveTurn(sessionID, fallbackEpoch)
 	turn.mu.Lock()
 	tid, epoch := turn.turnID, turn.epoch
@@ -723,20 +820,34 @@ func (s *Service) handleLiveInboundRequest(
 	if err != nil {
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
+	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) {
+		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, reqCtx.Err()
+	}
 	s.persistAndEmitPrompt(reqCtx, prepared, true)
+	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) {
+		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, reqCtx.Err()
+	}
 
-	_, entry, err := s.prompts.Register(prepared)
+	_, entry, err := s.prompts.registerAtGen(prepared, startGen)
 	if err != nil {
-		now := s.prompts.nowFn()
-		prepared.Status, prepared.SettledAt = PromptStatusCancelled, &now
-		prepared.Resolution = &PromptResolution{
-			PromptID: prepared.PromptID, SessionID: prepared.SessionID, Decision: "cancel", Feedback: err.Error(),
+		if !errors.Is(err, ErrSessionClosed) && !errors.Is(err, context.Canceled) && !s.isSessionClosed(sessionID) {
+			now := s.prompts.nowFn()
+			prepared.Status, prepared.SettledAt = PromptStatusCancelled, &now
+			prepared.Resolution = &PromptResolution{
+				PromptID: prepared.PromptID, SessionID: prepared.SessionID, Decision: "cancel", Feedback: err.Error(),
+			}
+			s.recordSettledPromptsTimeout(prepared)
 		}
-		s.recordSettledPromptsTimeout(prepared)
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
 
-	dec, settled, settledByCtx, waitErr := s.prompts.Wait(reqCtx, entry)
+	waitCtx, waitCancel := context.WithCancel(reqCtx)
+	defer waitCancel()
+	if sessCtx := s.getSessionLiveCtx(sessionID); sessCtx != nil {
+		stop := context.AfterFunc(sessCtx, waitCancel)
+		defer stop()
+	}
+	dec, settled, settledByCtx, waitErr := s.prompts.Wait(waitCtx, entry)
 	if settledByCtx {
 		s.recordSettledPromptsTimeout(settled)
 	}

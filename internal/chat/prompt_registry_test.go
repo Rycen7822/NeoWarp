@@ -1125,3 +1125,157 @@ func TestStopSessionCancelsPendingPromptsAndTerminalCap(t *testing.T) {
 		t.Fatalf("retained terminal prompt count = %d, want bounded cap 4", gotLen)
 	}
 }
+
+type failingOpenAdapter struct {
+	openFn func(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error)
+}
+
+func (a *failingOpenAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "fail-open", Provider: "claude"}
+}
+
+func (a *failingOpenAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *failingOpenAdapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return a.openFn(ctx, cfg)
+}
+
+func TestOpenLiveSessionFailureRevokesMCPToken(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var revoked []string
+	var mu sync.Mutex
+	openStarted := make(chan struct{}, 1)
+	releaseOpen := make(chan struct{})
+
+	var mode atomic.Int32
+	adp := &failingOpenAdapter{
+		openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+			if mode.Load() == 0 {
+				return nil, errors.New("boom open failed")
+			}
+			openStarted <- struct{}{}
+			<-releaseOpen
+			return &interactiveTestLiveSession{id: "prov-late", cfg: cfg}, nil
+		},
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		AdapterFactory: func(string) (adapters.Adapter, error) { return adp, nil },
+		ResolveMCPServers: func(_ context.Context, sess chatjournal.Session, _ string) []adapters.MCPServerSpec {
+			return []adapters.MCPServerSpec{{Name: "neowarp-ade", URL: "http://127.0.0.1:43210/ade/mcp"}}
+		},
+		OnSessionClosed: func(sessionID string) {
+			mu.Lock()
+			revoked = append(revoked, sessionID)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	for _, sid := range []string{"s-fail-open", "s-close-during-open"} {
+		if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+			ID: sid, WorkspaceDir: t.TempDir(), ProviderKind: "claude",
+		}); err != nil {
+			t.Fatalf("CreateSession(%s): %v", sid, err)
+		}
+	}
+
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-fail-open", Text: "hi"}); err != nil {
+		t.Fatalf("Send(fail-open): %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		hit := slices.Contains(revoked, "s-fail-open")
+		mu.Unlock()
+		if hit {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	failRevoked := slices.Contains(revoked, "s-fail-open")
+	mu.Unlock()
+	if !failRevoked {
+		t.Fatalf("expected OnSessionClosed revocation on adp.Open failure, got %v", revoked)
+	}
+
+	mode.Store(1)
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-close-during-open", Text: "hi"}); err != nil {
+		t.Fatalf("Send(close-during-open): %v", err)
+	}
+	select {
+	case <-openStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for adp.Open start")
+	}
+	if err := svc.CloseSession(ctx, "s-close-during-open"); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	close(releaseOpen)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := 0
+		for _, id := range revoked {
+			if id == "s-close-during-open" {
+				n++
+			}
+		}
+		mu.Unlock()
+		if n >= 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("expected post-open OnSessionClosed revocation after concurrent close, got %v", revoked)
+}
+
+func TestPromptValidationAndDuplicateTerminalHardening(t *testing.T) {
+	reg := NewPromptRegistry(nil)
+	qs := []PromptQuestion{
+		{ID: " mode ", Required: true, Options: []PromptOption{{ID: "fast", Label: "Fast"}, {ID: "deep", Label: "Deep"}}},
+		{ID: "depth", Required: true, FreeText: true, When: []WhenCondition{{Key: " mode ", Op: "eq", Value: "deep"}}},
+	}
+	if err := ValidateQuestions(qs); err != nil {
+		t.Fatalf("ValidateQuestions: %v", err)
+	}
+	if !EvaluateWhen(qs[1], map[string][]string{"mode": {"deep"}}, nil, nil) {
+		t.Fatal("EvaluateWhen must match trimmed cond.Key against trimmed answer key")
+	}
+	prompt := PendingPrompt{PromptID: "p-val", SessionID: "s1", Kind: PromptKindQuestion, Questions: qs}
+	if err := ValidatePromptAnswer(prompt, PromptResolveRequest{
+		Answers: map[string][]string{"mode": {"Deep"}}, CustomAnswers: map[string]string{"depth": "3"},
+	}); err != nil {
+		t.Fatalf("Option Label should activate WhenCondition child, got %v", err)
+	}
+	for name, req := range map[string]PromptResolveRequest{
+		"nonstring-closed": {FormResponse: map[string]any{"mode": 12345}},
+		"multi-on-single":  {Answers: map[string][]string{"mode": {"fast", "deep"}}, CustomAnswers: map[string]string{"depth": "3"}},
+		"empty-slice-req":  {FormResponse: map[string]any{"mode": "deep", "depth": []any{""}}},
+	} {
+		if err := ValidatePromptAnswer(prompt, req); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("%s: expected ErrInvalidArgument, got %v", name, err)
+		}
+	}
+	if _, _, err := reg.Register(PendingPrompt{PromptID: "p-dup-term", SessionID: "s1", Kind: PromptKindApproval}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if _, err := reg.Cancel("s1", "p-dup-term", "done"); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if _, _, err := reg.Register(PendingPrompt{PromptID: "p-dup-term", SessionID: "s1", Kind: PromptKindApproval}); !errors.Is(err, ErrInvalidPrompt) {
+		t.Fatalf("re-registering retained terminal prompt_id must fail with ErrInvalidPrompt, got %v", err)
+	}
+}

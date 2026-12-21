@@ -614,37 +614,18 @@ func scanChatItem(sc interface{ Scan(...any) error }) (Item, error) {
 }
 
 func queryLatestTurn(ctx context.Context, tx *sql.Tx, sessionID, epoch string) (*Item, error) {
-	rows, err := tx.QueryContext(ctx, chatItemSelectCols+`
+	row := tx.QueryRowContext(ctx, chatItemSelectCols+`
 		WHERE session_id = ? AND epoch = ? AND kind = ?
-		ORDER BY sequence DESC, ordinal DESC
-		LIMIT 4`, sessionID, epoch, string(ItemKindTurn))
+		ORDER BY sequence DESC, ordinal DESC, item_id DESC
+		LIMIT 1`, sessionID, epoch, string(ItemKindTurn))
+	it, err := scanChatItem(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var best *Item
-	for rows.Next() {
-		it, err := scanChatItem(rows)
-		if err != nil {
-			return nil, err
-		}
-		if best == nil {
-			cp := it
-			best = &cp
-			continue
-		}
-		if it.Sequence < best.Sequence || (it.Sequence == best.Sequence && it.Ordinal < best.Ordinal) {
-			break
-		}
-		if it.ItemID > best.ItemID {
-			cp := it
-			best = &cp
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return best, nil
+	return &it, nil
 }
 
 func querySubagentRoster(

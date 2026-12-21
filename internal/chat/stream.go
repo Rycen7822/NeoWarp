@@ -157,6 +157,27 @@ func (s *Service) ResetStreamEncoder(sessionID string) {
 	s.streamMu.Unlock()
 }
 
+func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
+	if s == nil || len(itemIDs) == 0 {
+		return
+	}
+	s.streamMu.Lock()
+	st := s.streams[sessionID]
+	s.streamMu.Unlock()
+	if st == nil {
+		return
+	}
+	for _, id := range itemIDs {
+		if id == "" {
+			continue
+		}
+		st.coalescer.Forget(id)
+		st.mu.Lock()
+		delete(st.meta, id)
+		st.mu.Unlock()
+	}
+}
+
 func (s *Service) closeStream(sessionID string) {
 	s.streamMu.Lock()
 	st, hasStream := s.streams[sessionID]

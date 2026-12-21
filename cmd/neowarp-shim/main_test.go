@@ -798,6 +798,47 @@ func TestResolveFastOrVerifyHitAndTamperFallback(t *testing.T) {
 	}
 }
 
+func TestResolveFastOrVerifyRejectsFilenameSwapAndConPTYDir(t *testing.T) {
+	appRoot := t.TempDir()
+	ptr := createVersionFixture(
+		t, appRoot, "1.0.0-alpha.2",
+		[]byte("good-exe-payload"), []byte("good-vt-payload!"), []byte("good-conpty"), false,
+	)
+	ptr.ConPTYDLL = defaultConPTYDLL
+	ptr.ConPTYDLLSHA256 = ""
+
+	first, err := ResolveFastOrVerify(appRoot, ptr)
+	if err != nil {
+		t.Fatalf("initial ResolveFastOrVerify: %v", err)
+	}
+
+	vtInfo, err := os.Stat(first.GhosttyVTPath)
+	if err != nil {
+		t.Fatalf("stat vt: %v", err)
+	}
+	altVT := filepath.Join(first.VersionDir, "alt-vt.dll")
+	if err := os.WriteFile(altVT, []byte("EVIL-VT-PAYLOAD!"), 0o644); err != nil {
+		t.Fatalf("write alt-vt: %v", err)
+	}
+	_ = os.Chtimes(altVT, vtInfo.ModTime(), vtInfo.ModTime())
+	swapped := ptr
+	swapped.GhosttyVTDLL = "alt-vt.dll"
+	if _, err := ResolveFastOrVerify(appRoot, swapped); err == nil || !strings.Contains(err.Error(), "ghostty-vt integrity check failed") {
+		t.Fatalf("expected filename swap rejected by ResolveFastOrVerify, got %v", err)
+	}
+
+	conptyPath := filepath.Join(first.VersionDir, defaultConPTYDLL)
+	if err := os.Remove(conptyPath); err != nil {
+		t.Fatalf("remove conpty.dll: %v", err)
+	}
+	if err := os.Mkdir(conptyPath, 0o755); err != nil {
+		t.Fatalf("mkdir conpty.dll: %v", err)
+	}
+	if _, err := ResolveFastOrVerify(appRoot, ptr); err == nil || !strings.Contains(err.Error(), "expected file, got directory") {
+		t.Fatalf("expected unhashed conpty directory rejected by ResolveFastOrVerify, got %v", err)
+	}
+}
+
 func envSliceToMap(env []string) map[string]string {
 	out := make(map[string]string, len(env))
 	for _, entry := range env {

@@ -483,7 +483,11 @@ func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return err
+		if errors.Is(err, rpcv1.ErrMessageTooLarge) {
+			return err
+		}
+		conn.close()
+		return ErrClientClosed
 	}
 
 	select {

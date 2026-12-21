@@ -80,12 +80,34 @@ func ValidateQuestions(questions []PromptQuestion) error {
 
 // EvaluateWhen reports whether q is active given answers collected so far; unanswered fields evaluate false.
 func EvaluateWhen(q PromptQuestion, answers map[string][]string, custom map[string]string, formResp map[string]any) bool {
+	return evaluateWhenWithQuestions(q, nil, answers, custom, formResp)
+}
+
+func evaluateWhenWithQuestions(
+	q PromptQuestion, earlier map[string]PromptQuestion,
+	answers map[string][]string, custom map[string]string, formResp map[string]any,
+) bool {
 	for _, cond := range q.When {
-		vals, present := collectQuestionAnswer(cond.Key, answers, custom, formResp)
+		key := strings.TrimSpace(cond.Key)
+		vals, present := collectQuestionAnswer(key, answers, custom, formResp)
 		if !present {
 			return false
 		}
-		hit := slices.ContainsFunc(vals, func(v any) bool { return whenValueEqual(v, cond.Value) })
+		target, hasTarget := earlier[key]
+		want := cond.Value
+		if hasTarget {
+			if sw, ok := want.(string); ok {
+				want = canonicalOptionValue(target, sw)
+			}
+		}
+		hit := slices.ContainsFunc(vals, func(v any) bool {
+			if hasTarget {
+				if sv, ok := v.(string); ok {
+					v = canonicalOptionValue(target, sv)
+				}
+			}
+			return whenValueEqual(v, want)
+		})
 		if (cond.Op == "eq" && !hit) || (cond.Op == "neq" && hit) {
 			return false
 		}
@@ -95,9 +117,12 @@ func EvaluateWhen(q PromptQuestion, answers map[string][]string, custom map[stri
 
 // ValidatePromptAnswer checks required active fields and closed option lists for a question/form resolution.
 func ValidatePromptAnswer(prompt PendingPrompt, req PromptResolveRequest) error {
+	earlier := make(map[string]PromptQuestion, len(prompt.Questions))
 	for _, q := range prompt.Questions {
-		active := EvaluateWhen(q, req.Answers, req.CustomAnswers, req.FormResponse)
-		vals, present := collectQuestionAnswer(q.ID, req.Answers, req.CustomAnswers, req.FormResponse)
+		qid := strings.TrimSpace(q.ID)
+		active := evaluateWhenWithQuestions(q, earlier, req.Answers, req.CustomAnswers, req.FormResponse)
+		vals, present := collectQuestionAnswer(qid, req.Answers, req.CustomAnswers, req.FormResponse)
+		earlier[qid] = q
 		if !active {
 			if present {
 				return fmt.Errorf("%w: question %q is inactive due to when condition", ErrInvalidArgument, q.ID)
@@ -110,10 +135,14 @@ func ValidatePromptAnswer(prompt PendingPrompt, req PromptResolveRequest) error 
 			}
 			continue
 		}
+		if !q.MultiSelect && len(vals) > 1 {
+			return fmt.Errorf("%w: question %q does not allow multiple selections", ErrInvalidArgument, q.ID)
+		}
 		if len(q.Options) > 0 && !q.FreeText {
 			for _, v := range vals {
-				if s, ok := v.(string); ok && !questionHasOption(q, s) {
-					return fmt.Errorf("%w: invalid option %q for question %q", ErrInvalidArgument, s, q.ID)
+				s, ok := v.(string)
+				if !ok || !questionHasOption(q, s) {
+					return fmt.Errorf("%w: invalid option %v for question %q", ErrInvalidArgument, v, q.ID)
 				}
 			}
 		}
@@ -718,37 +747,76 @@ func questionHasOption(q PromptQuestion, needle string) bool {
 	})
 }
 
+func canonicalOptionValue(q PromptQuestion, needle string) string {
+	for _, opt := range q.Options {
+		if opt.ID == needle || opt.Label == needle {
+			if opt.ID != "" {
+				return opt.ID
+			}
+			return opt.Label
+		}
+	}
+	return needle
+}
+
 func collectQuestionAnswer(key string, answers map[string][]string, custom map[string]string, formResp map[string]any) ([]any, bool) {
+	cleanKey := strings.TrimSpace(key)
 	var vals []any
-	for _, s := range answers[key] {
-		if s != "" {
+	for _, s := range answers[cleanKey] {
+		if strings.TrimSpace(s) != "" {
 			vals = append(vals, s)
 		}
 	}
-	if txt := strings.TrimSpace(custom[key]); txt != "" {
+	if cleanKey != key && len(vals) == 0 {
+		for _, s := range answers[key] {
+			if strings.TrimSpace(s) != "" {
+				vals = append(vals, s)
+			}
+		}
+	}
+	if txt := strings.TrimSpace(custom[cleanKey]); txt != "" {
 		vals = append(vals, txt)
+	} else if cleanKey != key {
+		if txt := strings.TrimSpace(custom[key]); txt != "" {
+			vals = append(vals, txt)
+		}
 	}
 	if len(vals) > 0 {
 		return vals, true
 	}
-	raw, ok := formResp[key]
+	raw, ok := formResp[cleanKey]
+	if (!ok || raw == nil) && cleanKey != key {
+		raw, ok = formResp[key]
+	}
 	if !ok || raw == nil {
 		return nil, false
 	}
 	switch v := raw.(type) {
 	case string:
-		if v == "" {
+		if strings.TrimSpace(v) == "" {
 			return nil, false
 		}
 		return []any{v}, true
 	case []string:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = item
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			if strings.TrimSpace(item) != "" {
+				out = append(out, item)
+			}
 		}
 		return out, len(out) > 0
 	case []any:
-		return v, len(v) > 0
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			if item == nil {
+				continue
+			}
+			if s, ok := item.(string); ok && strings.TrimSpace(s) == "" {
+				continue
+			}
+			out = append(out, item)
+		}
+		return out, len(out) > 0
 	default:
 		return []any{v}, true
 	}

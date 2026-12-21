@@ -41,6 +41,7 @@ type liveToolState struct {
 
 type liveTurnState struct {
 	mu              sync.Mutex
+	toolEmitMu      sync.Mutex
 	entry           *liveSessionEntry
 	epoch           string
 	turnID          string
@@ -456,6 +457,9 @@ func (s *Service) openOrGetLiveSession(
 		},
 	})
 	if err != nil {
+		if len(mcpServers) > 0 && s.opts.OnSessionClosed != nil {
+			s.opts.OnSessionClosed(sessID)
+		}
 		return nil, nil, err
 	}
 
@@ -463,6 +467,9 @@ func (s *Service) openOrGetLiveSession(
 	if ctx.Err() != nil || s.isSessionClosedLocked(sessID) {
 		s.liveMu.Unlock()
 		_ = live.Close(context.Background())
+		if len(mcpServers) > 0 && s.opts.OnSessionClosed != nil {
+			s.opts.OnSessionClosed(sessID)
+		}
 		return nil, nil, context.Canceled
 	}
 	entry.session = live
@@ -564,11 +571,22 @@ func (s *Service) handleLiveAdapterEvent(
 	turn := s.getLiveTurn(sessionID, fallbackEpoch)
 	switch ev.Kind {
 	case adapters.EventTurnStarted:
+		turn.toolEmitMu.Lock()
 		turn.mu.Lock()
-		if tid := strings.TrimSpace(ev.TurnID); tid != "" {
-			turn.turnID = tid
+		newTID := strings.TrimSpace(ev.TurnID)
+		turnChanged := newTID != "" && turn.turnID != "" && newTID != turn.turnID
+		if newTID != "" {
+			turn.turnID = newTID
 		}
-		if turn.finished {
+		var staleIDs []string
+		if turn.finished || turnChanged {
+			if turn.assistantItemID != "" {
+				staleIDs = append(staleIDs, turn.assistantItemID)
+			}
+			if turn.reasoningItemID != "" {
+				staleIDs = append(staleIDs, turn.reasoningItemID)
+			}
+			staleIDs = append(staleIDs, turn.toolOrder...)
 			turn.finished = false
 			turn.assistantItemID = newChatID("asst")
 			turn.textBuf.Reset()
@@ -582,6 +600,12 @@ func (s *Service) handleLiveAdapterEvent(
 		epoch := turn.epoch
 		itemID := turn.assistantItemID
 		turn.mu.Unlock()
+		if len(staleIDs) > 0 {
+			s.FlushStream(sessionID)
+			s.forgetStreamItems(sessionID, staleIDs...)
+			s.ResetStreamEncoder(sessionID)
+		}
+		turn.toolEmitMu.Unlock()
 		_, _ = s.db.ExecContext(
 			ctx,
 			`UPDATE chat_state SET active_turn_item_id = ?, last_activity_at = ?
@@ -649,6 +673,10 @@ func (s *Service) handleLiveTextDelta(ctx context.Context, sessionID string, tur
 	}
 	role := "assistant"
 	turn.mu.Lock()
+	if turn.finished {
+		turn.mu.Unlock()
+		return
+	}
 	turn.active = true
 	var itemID string
 	if reasoning {
@@ -743,12 +771,23 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if itemID == "" {
 		itemID = newChatID("tool")
 	}
+	turn.toolEmitMu.Lock()
+	defer turn.toolEmitMu.Unlock()
+
 	turn.mu.Lock()
+	if turn.finished {
+		turn.mu.Unlock()
+		return
+	}
 	turn.active = true
 	if turn.tools == nil {
 		turn.tools = make(map[string]*liveToolState)
 	}
 	ts, ok := turn.tools[itemID]
+	if ok && (ts.lifecycle == "completed" || ts.lifecycle == "failed") {
+		turn.mu.Unlock()
+		return
+	}
 	if !ok {
 		ts = &liveToolState{itemID: itemID, toolName: ev.ToolName, lifecycle: "running"}
 		turn.tools[itemID] = ts
@@ -800,9 +839,10 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	}
 	if ev.Kind == adapters.EventToolEnd || hasStructuredUpdate || ev.Delta != "" || ev.IsError {
 		s.FlushStream(sessionID)
-		if ev.Kind != adapters.EventToolEnd {
-			s.ResetStreamEncoder(sessionID)
-		}
+		s.ResetStreamEncoder(sessionID)
+	}
+	if ev.Kind == adapters.EventToolEnd {
+		s.forgetStreamItems(sessionID, itemID)
 	}
 	payloadJSON := encodeToolPayload(toolName, rawInput, rawOutput, outText, isErr, lifecycle)
 	s.emitWireBatch(sessionID, epoch, []chatjournal.WireItem{{
@@ -825,8 +865,6 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
-	s.FlushStream(sessionID)
-
 	type toolSnap struct {
 		itemID    string
 		toolName  string
@@ -837,9 +875,11 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 		lifecycle string
 	}
 
+	turn.toolEmitMu.Lock()
 	turn.mu.Lock()
 	if turn.finished {
 		turn.mu.Unlock()
+		turn.toolEmitMu.Unlock()
 		return
 	}
 	turn.finished = true
@@ -850,7 +890,15 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 	tid := turn.turnID
 	epoch := turn.epoch
 	tools := make([]toolSnap, 0, len(turn.toolOrder))
+	forgetIDs := make([]string, 0, len(turn.toolOrder)+2)
+	if itemID != "" {
+		forgetIDs = append(forgetIDs, itemID)
+	}
+	if reasoningID != "" {
+		forgetIDs = append(forgetIDs, reasoningID)
+	}
 	for _, id := range turn.toolOrder {
+		forgetIDs = append(forgetIDs, id)
 		ts := turn.tools[id]
 		if ts == nil {
 			continue
@@ -870,6 +918,10 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 		})
 	}
 	turn.mu.Unlock()
+	s.FlushStream(sessionID)
+	s.forgetStreamItems(sessionID, forgetIDs...)
+	s.ResetStreamEncoder(sessionID)
+	turn.toolEmitMu.Unlock()
 
 	if strings.TrimSpace(reasoningText) != "" {
 		if reasoningID == "" {
@@ -913,16 +965,29 @@ func (s *Service) recordLiveTurnFailure(ctx context.Context, sessionID string, t
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
-	s.FlushStream(sessionID)
+	turn.toolEmitMu.Lock()
 	turn.mu.Lock()
 	if turn.finished {
 		turn.mu.Unlock()
+		turn.toolEmitMu.Unlock()
 		return
 	}
 	turn.finished = true
 	epoch := turn.epoch
 	tid := turn.turnID
+	forgetIDs := make([]string, 0, len(turn.toolOrder)+2)
+	if turn.assistantItemID != "" {
+		forgetIDs = append(forgetIDs, turn.assistantItemID)
+	}
+	if turn.reasoningItemID != "" {
+		forgetIDs = append(forgetIDs, turn.reasoningItemID)
+	}
+	forgetIDs = append(forgetIDs, turn.toolOrder...)
 	turn.mu.Unlock()
+	s.FlushStream(sessionID)
+	s.forgetStreamItems(sessionID, forgetIDs...)
+	s.ResetStreamEncoder(sessionID)
+	turn.toolEmitMu.Unlock()
 
 	errItemID := newChatID("err")
 	s.PersistItem(ctx, sessionID, epoch, errItemID, tid, chatjournal.ItemKindStatus, "system", "failed", reason)

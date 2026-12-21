@@ -238,6 +238,9 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 	s.liveMu.Lock()
 	delete(s.closedSessions, sess.ID)
 	s.liveMu.Unlock()
+	if s.prompts != nil {
+		s.prompts.ReopenSession(sess.ID)
+	}
 	return s.loadSessionSnapshot(ctx, sess.ID)
 }
 
@@ -338,12 +341,11 @@ func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 		s.sendMu.Unlock()
 		return chatjournal.ErrNotFound
 	}
+	detachedLive := s.detachLiveSession(sessionID, true)
 	var settled []PendingPrompt
 	if s.prompts != nil {
-		settled = s.prompts.CancelSession(sessionID, "session closed")
-		s.prompts.ClearSessionRules(sessionID)
+		settled = s.prompts.CloseSession(sessionID, "session closed")
 	}
-	detachedLive := s.detachLiveSession(sessionID, true)
 	s.sendMu.Unlock()
 
 	if len(settled) > 0 {
@@ -493,6 +495,7 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 		return checkpoints.RewindResult{}, fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
 	}
 	var res checkpoints.RewindResult
+	var settled []PendingPrompt
 	err := s.withOpenSession(ctx, req.SessionID, func(_ chatjournal.Session) error {
 		opID := strings.TrimSpace(req.OperationID)
 		if opID == "" {
@@ -514,8 +517,14 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 		}, checkpoints.RewindHooks{
 			RevertProvider: s.revertProvider,
 		})
+		if rerr == nil && res.Phase == checkpoints.PhaseCompleted && s.prompts != nil {
+			settled = s.prompts.CancelSession(req.SessionID, "session rewound")
+		}
 		return rerr
 	})
+	if len(settled) > 0 {
+		s.emitSettledPromptWires(settled)
+	}
 	return res, err
 }
 
