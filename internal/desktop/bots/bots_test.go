@@ -1083,9 +1083,24 @@ func TestBotsSidebarContextMenusAndMultiSession(t *testing.T) {
 		t.Fatalf("right-click main chat row: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("打开会话") || tt.HasText("删除会话") {
-		t.Fatalf("Main chat menu must show 打开会话 and omit 删除会话; texts=%v", tt.Texts())
+	if !tt.HasText("打开会话") || !tt.HasText("重命名会话") || !tt.HasText("删除会话") {
+		t.Fatalf("Main chat menu must show 打开会话, 重命名会话 and 删除会话; texts=%v", tt.Texts())
 	}
+	if err := tt.Click("删除会话"); err != nil {
+		t.Fatalf("click 删除会话 on Main chat: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm delete session"); err != nil {
+		t.Fatalf("confirm delete Main chat: %v", err)
+	}
+	if deletedChat != "b-1:default" {
+		t.Fatalf("expected DeleteChat(b-1, default), got %q", deletedChat)
+	}
+
+	if err := tt.RightClick("Chat Main chat"); err != nil {
+		t.Fatalf("right-click main chat row to open: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("打开会话"); err != nil {
 		t.Fatalf("click 打开会话: %v", err)
 	}

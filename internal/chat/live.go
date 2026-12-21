@@ -348,7 +348,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 		return
 	}
 
-	live, entry, err := s.openOrGetLiveSession(ctx, in)
+	live, entry, sessionReplaced, err := s.openOrGetLiveSession(ctx, in)
 	if err != nil {
 		if ctx.Err() != nil || s.isSessionClosed(sessID) {
 			return
@@ -375,8 +375,19 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 		turn = s.resetLiveTurn(sessID, in.Epoch, "turn-"+in.MessageID, in.MessageID, entry)
 	}
 
+	promptText := in.Text
+	if !in.Steer && sessionReplaced {
+		if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil &&
+			strings.TrimSpace(pack.Text) != "" {
+			if strings.TrimSpace(promptText) != "" {
+				promptText = pack.Text + "\n\n" + promptText
+			} else {
+				promptText = pack.Text
+			}
+		}
+	}
 	promptReq := adapters.PromptRequest{
-		Text:     in.Text,
+		Text:     promptText,
 		Parts:    attachmentsToContentParts(in.Attachments),
 		Model:    strings.TrimSpace(in.Model),
 		Effort:   strings.TrimSpace(in.Effort),
@@ -387,12 +398,22 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 	err = live.Send(ctx, promptReq)
 	if errors.Is(err, adapters.ErrTransportClosed) && !in.Steer && ctx.Err() == nil && !s.isSessionClosed(sessID) {
 		s.evictLiveSessionEntry(sessID, entry, false)
-		retryLive, retryEntry, rerr := s.openOrGetLiveSession(ctx, in)
+		retryLive, retryEntry, retryReplaced, rerr := s.openOrGetLiveSession(ctx, in)
 		if rerr != nil {
 			err = rerr
 		} else {
 			live = retryLive
 			entry = retryEntry
+			if retryReplaced && !sessionReplaced {
+				if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil &&
+					strings.TrimSpace(pack.Text) != "" {
+					if strings.TrimSpace(promptReq.Text) != "" {
+						promptReq.Text = pack.Text + "\n\n" + promptReq.Text
+					} else {
+						promptReq.Text = pack.Text
+					}
+				}
+			}
 			s.syncLiveSessionPermission(ctx, entry, wantPerm)
 			s.syncLiveSessionModel(ctx, entry, in.Model, in.Effort)
 			turn = s.resetLiveTurn(sessID, in.Epoch, "turn-"+in.MessageID, in.MessageID, entry)
@@ -487,17 +508,17 @@ func (s *Service) getLiveTurn(sessionID, fallbackEpoch string) *liveTurnState {
 func (s *Service) openOrGetLiveSession(
 	ctx context.Context,
 	in liveDispatchInput,
-) (adapters.LiveSession, *liveSessionEntry, error) {
+) (adapters.LiveSession, *liveSessionEntry, bool, error) {
 	sessID := in.Session.ID
 	wantProvider := CanonicalProvider(in.Session.ProviderKind)
 	if ctx.Err() != nil || s.isSessionClosed(sessID) {
-		return nil, nil, context.Canceled
+		return nil, nil, false, context.Canceled
 	}
 
 	s.liveMu.Lock()
 	if existing := s.liveSessions[sessID]; existing != nil && existing.session != nil && existing.providerKind == wantProvider {
 		s.liveMu.Unlock()
-		return existing.session, existing, nil
+		return existing.session, existing, false, nil
 	}
 	s.liveMu.Unlock()
 
@@ -505,7 +526,7 @@ func (s *Service) openOrGetLiveSession(
 	defer s.liveOpenMu.Unlock()
 
 	if ctx.Err() != nil || s.isSessionClosed(sessID) {
-		return nil, nil, context.Canceled
+		return nil, nil, false, context.Canceled
 	}
 
 	var staleToClose adapters.LiveSession
@@ -513,7 +534,7 @@ func (s *Service) openOrGetLiveSession(
 	if existing := s.liveSessions[sessID]; existing != nil && existing.session != nil {
 		if existing.providerKind == wantProvider {
 			s.liveMu.Unlock()
-			return existing.session, existing, nil
+			return existing.session, existing, false, nil
 		}
 		staleToClose = existing.session
 		delete(s.liveSessions, sessID)
@@ -525,7 +546,7 @@ func (s *Service) openOrGetLiveSession(
 
 	adp, err := s.resolveAdapter(wantProvider)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	wslDistro := resolveWSLDistro(in.Session.EnvID, "")
 	cwd := strings.TrimSpace(in.Session.WorkspaceDir)
@@ -576,13 +597,14 @@ func (s *Service) openOrGetLiveSession(
 		model:        strings.TrimSpace(in.Model),
 		effort:       strings.TrimSpace(in.Effort),
 	}
-	live, err := adp.Open(ctx, adapters.SessionConfig{
+	savedPID := strings.TrimSpace(in.Session.ProviderSessionID)
+	openCfg := adapters.SessionConfig{
 		Command:        cmd,
 		CWD:            cwd,
 		WSLDistro:      wslDistro,
 		Env:            env,
 		Instructions:   instructions,
-		SessionID:      strings.TrimSpace(in.Session.ProviderSessionID),
+		SessionID:      savedPID,
 		AccountHome:    accountHome,
 		PermissionMode: initialPerm,
 		Model:          strings.TrimSpace(in.Model),
@@ -596,12 +618,22 @@ func (s *Service) openOrGetLiveSession(
 		OnInboundRequest: func(reqCtx context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
 			return s.handleLiveInboundRequest(reqCtx, sessID, in.Epoch, wantProvider, projectKey, req)
 		},
-	})
+	}
+	live, err := adp.Open(ctx, openCfg)
+	sessionReplaced := false
+	if err != nil && savedPID != "" && errors.Is(err, adapters.ErrSessionRestoreFailed) &&
+		ctx.Err() == nil && !s.isSessionClosed(sessID) {
+		openCfg.SessionID = ""
+		live, err = adp.Open(ctx, openCfg)
+		if err == nil {
+			sessionReplaced = true
+		}
+	}
 	if err != nil {
 		if len(mcpServers) > 0 && s.opts.OnSessionClosed != nil {
 			s.opts.OnSessionClosed(sessID)
 		}
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	s.liveMu.Lock()
@@ -611,16 +643,32 @@ func (s *Service) openOrGetLiveSession(
 		if len(mcpServers) > 0 && s.opts.OnSessionClosed != nil {
 			s.opts.OnSessionClosed(sessID)
 		}
-		return nil, nil, context.Canceled
+		return nil, nil, false, context.Canceled
 	}
 	entry.session = live
 	s.liveSessions[sessID] = entry
 	s.liveMu.Unlock()
 
-	if pid := strings.TrimSpace(live.SessionID()); pid != "" && pid != in.Session.ProviderSessionID {
+	pid := strings.TrimSpace(live.SessionID())
+	if sessionReplaced || (pid != "" && pid != in.Session.ProviderSessionID) {
 		s.updateProviderSessionID(ctx, sessID, pid)
 	}
-	return live, entry, nil
+	return live, entry, sessionReplaced, nil
+}
+
+// ReopenSessionRuntime clears the in-memory closed-session barriers when a
+// previously closed chat session ID is explicitly recreated by another service.
+func (s *Service) ReopenSessionRuntime(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	s.liveMu.Lock()
+	delete(s.closedSessions, sid)
+	s.liveMu.Unlock()
+	if s.prompts != nil {
+		s.prompts.ReopenSession(sid)
+	}
 }
 
 func (s *Service) currentLiveSession(sessionID string) (adapters.LiveSession, *liveSessionEntry) {

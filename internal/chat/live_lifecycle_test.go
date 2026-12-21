@@ -456,3 +456,143 @@ func TestStreamPerSubscriberEncodersAndCoalescerProtection(t *testing.T) {
 		t.Fatalf("protected live stream evicted under coalescer pressure: ok=%v snap=%+v", ok, snap)
 	}
 }
+
+type restoreRecoveryAdapter struct {
+	mu           sync.Mutex
+	openSessions []string
+	sentPrompts  []string
+	failWith     error
+	freshID      string
+	doneCh       chan struct{}
+}
+
+func (a *restoreRecoveryAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "acp-antigravity", Provider: "agy"}
+}
+
+func (a *restoreRecoveryAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *restoreRecoveryAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	a.mu.Lock()
+	a.openSessions = append(a.openSessions, cfg.SessionID)
+	failWith := a.failWith
+	freshID := a.freshID
+	a.mu.Unlock()
+	if cfg.SessionID != "" && failWith != nil {
+		return nil, failWith
+	}
+	return &restoreRecoverySession{
+		id:      freshID,
+		cfg:     cfg,
+		adapter: a,
+	}, nil
+}
+
+type restoreRecoverySession struct {
+	id      string
+	cfg     adapters.SessionConfig
+	adapter *restoreRecoveryAdapter
+}
+
+func (s *restoreRecoverySession) SessionID() string { return s.id }
+func (s *restoreRecoverySession) Send(_ context.Context, req adapters.PromptRequest) error {
+	s.adapter.mu.Lock()
+	s.adapter.sentPrompts = append(s.adapter.sentPrompts, req.Text)
+	s.adapter.mu.Unlock()
+	s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-rec"})
+	s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-rec", Delta: "recovered ok"})
+	s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-rec"})
+	s.adapter.doneCh <- struct{}{}
+	return nil
+}
+func (s *restoreRecoverySession) Interrupt(context.Context) error                { return nil }
+func (s *restoreRecoverySession) SetModel(context.Context, string, string) error { return nil }
+func (s *restoreRecoverySession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *restoreRecoverySession) Close(context.Context) error { return nil }
+
+func TestLiveStaleProviderSessionAutoRecoveryAndContextCarryOver(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	adp := &restoreRecoveryAdapter{
+		failWith: errors.Join(adapters.ErrSessionRestoreFailed, errors.New("Failed to read session stale-9e67481f")),
+		freshID:  "fresh-conv-2",
+		doneCh:   make(chan struct{}, 2),
+	}
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(_ string) (adapters.Adapter, error) {
+			return adp, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:                "s-rec",
+		WorkspaceDir:      t.TempDir(),
+		ProviderKind:      "agy",
+		ProviderSessionID: "stale-9e67481f",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	for i, row := range []struct {
+		id      string
+		kind    chatjournal.ItemKind
+		role    string
+		state   string
+		payload string
+	}{
+		{"h-1", chatjournal.ItemKindMessage, "user", "completed", `{"text":"prior user hello"}`},
+		{"h-2", chatjournal.ItemKindMessage, "assistant", "completed", `{"text":"prior assistant reply"}`},
+		{"h-3", chatjournal.ItemKindStatus, "system", "failed", `{"text":"start agy adapter failed: old noise"}`},
+	} {
+		seq := int64(i + 1)
+		if err := svc.journal.UpsertItem(ctx, chatjournal.Item{
+			SessionID: "s-rec", Epoch: "epoch-1", ItemID: row.id,
+			Ordinal: seq, Revision: 1, Sequence: seq,
+			Kind: row.kind, Role: row.role, LifecycleState: row.state, PayloadJSON: row.payload,
+		}); err != nil {
+			t.Fatalf("seed item %s: %v", row.id, err)
+		}
+	}
+
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-rec", Text: "你好?"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-adp.doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for recovered turn")
+	}
+
+	adp.mu.Lock()
+	opens := slices.Clone(adp.openSessions)
+	prompts := slices.Clone(adp.sentPrompts)
+	adp.mu.Unlock()
+	if !slices.Equal(opens, []string{"stale-9e67481f", ""}) {
+		t.Fatalf("Open sequence = %v, want [stale-9e67481f \"\"]", opens)
+	}
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "prior user hello") ||
+		!strings.Contains(prompts[0], "prior assistant reply") || !strings.Contains(prompts[0], "你好?") {
+		t.Fatalf("replacement prompt missing carried-over history or user text: %q", prompts)
+	}
+	if strings.Contains(prompts[0], "old noise") {
+		t.Fatalf("replacement prompt must omit prior error rows: %q", prompts[0])
+	}
+	snap, err := svc.GetSession(ctx, "s-rec")
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if snap.Session.ProviderSessionID != "fresh-conv-2" {
+		t.Fatalf("persisted provider_session_id = %q, want fresh-conv-2", snap.Session.ProviderSessionID)
+	}
+}

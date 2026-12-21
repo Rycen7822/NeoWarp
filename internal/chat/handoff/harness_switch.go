@@ -271,7 +271,7 @@ func BuildHarnessSwitchContextPack(
 	}
 
 	rows, err := db.QueryContext(ctx, `
-		SELECT item_id, kind, role, payload_json
+		SELECT item_id, kind, role, lifecycle_state, payload_json
 		FROM chat_items
 		WHERE session_id = ? AND epoch = ? AND sequence > ?
 		ORDER BY sequence DESC, ordinal DESC
@@ -284,18 +284,22 @@ func BuildHarnessSwitchContextPack(
 	defer rows.Close()
 
 	type rowEntry struct {
-		itemID      string
-		kind        string
-		role        string
-		payloadJSON string
+		itemID         string
+		kind           string
+		role           string
+		lifecycleState string
+		payloadJSON    string
 	}
 	var recent []rowEntry
 	for rows.Next() {
 		var r rowEntry
-		if err := rows.Scan(&r.itemID, &r.kind, &r.role, &r.payloadJSON); err != nil {
+		if err := rows.Scan(&r.itemID, &r.kind, &r.role, &r.lifecycleState, &r.payloadJSON); err != nil {
 			return HarnessContextPack{}, err
 		}
 		if r.itemID == excludeItemID {
+			continue
+		}
+		if r.kind == "turn" || (r.kind == "status" && r.lifecycleState == "failed") {
 			continue
 		}
 		if r.kind == "status" && strings.Contains(r.payloadJSON, HarnessSwitchPresentation) {

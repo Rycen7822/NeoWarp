@@ -284,7 +284,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 				Variant: kit.ButtonGhost,
 				Compact: true,
 				OnClick: func() {
-					mod.actions().OpenChat(botID, "default")
+					openPrimaryBotChat(mod, botID)
 				},
 			})
 			kit.IconButton(kit.IconButtonProps{
@@ -349,7 +349,7 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 				ActionLabel: "Start chatting with bot",
 				Centered:    true,
 				OnAction: func() {
-					mod.actions().OpenChat(botID, "default")
+					openPrimaryBotChat(mod, botID)
 				},
 			})
 			renderUpNextSection(t, mod, botID)

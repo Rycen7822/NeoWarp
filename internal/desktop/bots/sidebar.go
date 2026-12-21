@@ -277,8 +277,7 @@ func renderBotTreeSection(
 	}
 	openMainChat := func() {
 		mod.State.CollapsedBots.Set(bot.ID, false)
-		mod.State.MarkPointerNav("chat:bot-" + bot.ID + "-default")
-		mod.actions().OpenChat(bot.ID, "default")
+		openPrimaryBotChat(mod, bot.ID)
 	}
 	buildBotMenu := func(m *ui.Menu) {
 		kit.MenuMotion(m)
@@ -522,28 +521,25 @@ func renderBotTreeSection(
 							mod.State.MarkPointerNav("chat:" + chatKey)
 							mod.actions().OpenChat(bot.ID, chatNode.ID)
 						}
-						isHomeChat := chatNode.IsDefault || chatID == "" || strings.EqualFold(chatID, "default")
 						buildChatMenu := func(m *ui.Menu) {
 							kit.MenuMotion(m)
 							m.Item(t.T(i18n.KeyBotsOpenSession)).OnClick(openChat)
-							if !isHomeChat {
-								m.Item(t.T(i18n.KeyBotsRenameSession)).OnClick(func() {
-									mod.State.RenameModal.Set(&RenameModalState{
-										Kind:        "chat",
-										BotID:       bot.ID,
-										ChatID:      chatNode.ID,
-										CurrentName: chatNode.Title,
-									})
+							m.Item(t.T(i18n.KeyBotsRenameSession)).OnClick(func() {
+								mod.State.RenameModal.Set(&RenameModalState{
+									Kind:        "chat",
+									BotID:       bot.ID,
+									ChatID:      chatNode.ID,
+									CurrentName: chatNode.Title,
 								})
-								m.Separator()
-								m.Item(t.T(i18n.KeyBotsDeleteSession)).Danger().OnClick(func() {
-									mod.State.DeleteChatModal.Set(&DeleteChatModalState{
-										BotID:  bot.ID,
-										ChatID: chatNode.ID,
-										Title:  chatNode.Title,
-									})
+							})
+							m.Separator()
+							m.Item(t.T(i18n.KeyBotsDeleteSession)).Danger().OnClick(func() {
+								mod.State.DeleteChatModal.Set(&DeleteChatModalState{
+									BotID:  bot.ID,
+									ChatID: chatNode.ID,
+									Title:  chatNode.Title,
 								})
-							}
+							})
 						}
 						renderBotBranchRow(
 							t, mod, bot.ID, "Chat "+chatNode.Title, "", chatDisplay,
@@ -552,7 +548,7 @@ func renderBotTreeSection(
 							chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
 							openChat,
 							buildChatMenu,
-							!isHomeChat,
+							true,
 						)
 					}
 					for _, grp := range bot.Groups {
@@ -856,4 +852,31 @@ func workerMetaColor(p theme.DerivedPalette, tone string) theme.RGBA {
 	default:
 		return p.TextSub
 	}
+}
+
+func openPrimaryBotChat(mod *Module, botID string) {
+	if mod == nil {
+		return
+	}
+	cleanBot := strings.TrimSpace(botID)
+	if cleanBot == "" {
+		return
+	}
+	for _, b := range mod.State.Bots.Peek() {
+		if b.ID == cleanBot {
+			if len(b.Chats) > 0 {
+				cid := strings.TrimSpace(b.Chats[0].ID)
+				if cid == "" {
+					cid = "default"
+				}
+				mod.State.MarkPointerNav("chat:bot-" + cleanBot + "-" + cid)
+				mod.actions().OpenChat(cleanBot, cid)
+				return
+			}
+			mod.actions().CreateChat(cleanBot)
+			return
+		}
+	}
+	mod.State.MarkPointerNav("chat:bot-" + cleanBot + "-default")
+	mod.actions().OpenChat(cleanBot, "default")
 }

@@ -124,9 +124,15 @@ func (sh *Shell) SelectBotFromUI(botID string) {
 	}
 	chatID := sh.lastOpenChatForBot(cleanID)
 	if chatID == "" {
-		chatID = "default"
+		chatID = sh.firstKnownChatForBot(cleanID)
 	}
-	sh.OpenBotChatTab(cleanID, chatID, "", true)
+	if chatID != "" {
+		sh.OpenBotChatTab(cleanID, chatID, "", true)
+	} else if sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.DaemonConnected() && mod.Actions != nil {
+		mod.Actions.CreateChat(cleanID)
+	} else {
+		sh.OpenBotChatTab(cleanID, "default", "", true)
+	}
 	if sh.isBotHomePaneOpen() {
 		mod.State.SelectedBotID.Set(cleanID)
 		mod.State.ChiefOfStaffOpen.Set(false)
@@ -136,6 +142,28 @@ func (sh *Shell) SelectBotFromUI(botID string) {
 		sh.syncBotHomeOpenIndicators()
 		sh.bumpBots()
 	}
+}
+
+func (sh *Shell) firstKnownChatForBot(botID string) string {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return ""
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil {
+		return ""
+	}
+	for _, b := range mod.State.Bots.Peek() {
+		if b.ID == botID {
+			if len(b.Chats) > 0 {
+				if cid := strings.TrimSpace(b.Chats[0].ID); cid != "" {
+					return cid
+				}
+				return "default"
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 func (sh *Shell) lastOpenChatForBot(botID string) string {
@@ -550,8 +578,7 @@ func (sh *Shell) formatBotChatTabTitle(
 	if (raw == "" || raw == chatID) && chatNode != nil {
 		raw = strings.TrimSpace(chatNode.Title)
 	}
-	if strings.EqualFold(chatID, "default") || raw == "" || strings.EqualFold(raw, "default") ||
-		strings.EqualFold(raw, "Main chat") {
+	if raw == "" || strings.EqualFold(raw, "default") || strings.EqualFold(raw, "Main chat") {
 		if botName != "" {
 			return botName
 		}

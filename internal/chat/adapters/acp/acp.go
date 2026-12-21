@@ -436,7 +436,11 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 		s.loading.Store(false)
 	}
 	if callErr != nil {
-		return classifyACPError(callErr)
+		classified := classifyACPError(callErr)
+		if isLoad && isACPSessionRestoreFailure(ctx, classified) {
+			return fmt.Errorf("%w: %w", adapters.ErrSessionRestoreFailed, classified)
+		}
+		return classified
 	}
 	rawModels, curWire := extractACPModels(resp)
 	if len(rawModels) == 0 && len(initResp) > 0 {
@@ -978,4 +982,48 @@ func classifyACPError(err error) error {
 		return fmt.Errorf("%w: %s", ErrAuthRequired, rpcErr.Message)
 	}
 	return err
+}
+
+func isACPSessionRestoreFailure(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, ErrAuthRequired) ||
+		errors.Is(err, adapters.ErrTransportClosed) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var rpcErr *jsonlrpc.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code == CodeAuthRequired {
+		return false
+	}
+	return !isTemporaryACPError(rpcErr)
+}
+
+func isTemporaryACPError(rpcErr *jsonlrpc.RPCError) bool {
+	if rpcErr == nil {
+		return false
+	}
+	if rpcErr.Code == -32603 && len(rpcErr.Data) > 0 {
+		var meta struct {
+			ErrorName string `json:"errorName"`
+		}
+		if json.Unmarshal(rpcErr.Data, &meta) == nil {
+			switch meta.ErrorName {
+			case "ServerUnavailable", "CatalogNotReady", "ServiceUnavailableError":
+				return true
+			}
+		}
+	}
+	msg := strings.ToLower(strings.TrimSpace(rpcErr.Message))
+	if msg == "session_busy" || strings.Contains(msg, "when the session is idle") {
+		return true
+	}
+	for _, needle := range []string{"rate limit", "service unavailable", "temporarily unavailable"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }

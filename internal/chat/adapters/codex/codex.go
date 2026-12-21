@@ -529,6 +529,9 @@ func OpenWithStream(
 
 	if cfg.SessionID != "" {
 		if err := s.resumeThreadWithMode(ctx, cfg.SessionID, mode, threadCfg); err != nil {
+			if isCodexSessionRestoreFailure(ctx, err) {
+				return nil, fmt.Errorf("%w: %w", adapters.ErrSessionRestoreFailed, err)
+			}
 			return nil, err
 		}
 	} else {
@@ -538,6 +541,28 @@ func OpenWithStream(
 	}
 	committed = true
 	return s, nil
+}
+
+func isCodexSessionRestoreFailure(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, adapters.ErrTransportClosed) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var rpcErr *jsonlrpc.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code == -32000 {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(rpcErr.Message))
+	for _, needle := range []string{"is closing", "active writer", "rate limit", "unavailable", "auth"} {
+		if strings.Contains(msg, needle) {
+			return false
+		}
+	}
+	return true
 }
 
 type codexThreadResp struct {

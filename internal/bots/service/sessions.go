@@ -73,6 +73,8 @@ func (s *Service) CreateSession(ctx context.Context, params rpcv1.BotSessionCrea
 		) VALUES (?, ?, ?, 'idle', ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE chat_sessions.title END,
+			provider_session_id = CASE WHEN chat_sessions.closed_at IS NOT NULL THEN '' ELSE chat_sessions.provider_session_id END,
+			provider_handoff_json = CASE WHEN chat_sessions.closed_at IS NOT NULL THEN '' ELSE chat_sessions.provider_handoff_json END,
 			closed_at = NULL,
 			claim_status = CASE WHEN chat_sessions.claim_status = 'closed' THEN 'idle' ELSE chat_sessions.claim_status END,
 			updated_at = excluded.updated_at`,
@@ -154,7 +156,7 @@ func (s *Service) ListSessions(ctx context.Context, params rpcv1.BotSessionListP
 	out := make([]rpcv1.BotSessionRecord, 0, len(targetBots))
 	for _, b := range targetBots {
 		sessMap := byBot[b.ID]
-		if _, hasDefault := sessMap[defaultBotChatID]; !hasDefault {
+		if _, hasDefault := sessMap[defaultBotChatID]; !hasDefault && !s.hasClosedDefaultSession(ctx, b.ID) {
 			sessMap[defaultBotChatID] = rpcv1.BotSessionRecord{
 				BotID:     b.ID,
 				ChatID:    defaultBotChatID,
@@ -249,6 +251,16 @@ func (s *Service) RenameSession(ctx context.Context, params rpcv1.BotSessionRena
 	}, nil
 }
 
+func (s *Service) hasClosedDefaultSession(ctx context.Context, botID string) bool {
+	var count int
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM chat_sessions WHERE id = ? AND closed_at IS NOT NULL`,
+		formatBotSessionID(botID, defaultBotChatID),
+	).Scan(&count)
+	return err == nil && count > 0
+}
+
 func (s *Service) DeleteSession(ctx context.Context, params rpcv1.BotSessionDeleteParams) (string, error) {
 	if strings.TrimSpace(params.BotID) == "" {
 		return "", fmt.Errorf("%w: bot_id is required", ErrInvalidArgument)
@@ -261,19 +273,7 @@ func (s *Service) DeleteSession(ctx context.Context, params rpcv1.BotSessionDele
 	if err != nil {
 		return "", err
 	}
-	if chatID == defaultBotChatID {
-		return "", fmt.Errorf("%w: cannot delete main chat session", ErrInvalidArgument)
-	}
 	sessionID := formatBotSessionID(bot.ID, chatID)
-
-	var isHomeInt int
-	if err := s.db.QueryRowContext(
-		ctx,
-		`SELECT is_home FROM bot_sessions WHERE bot_id = ? AND chat_session_id = ?`,
-		bot.ID, sessionID,
-	).Scan(&isHomeInt); err == nil && isHomeInt == 1 {
-		return "", fmt.Errorf("%w: cannot delete main chat session", ErrInvalidArgument)
-	}
 
 	now := time.Now().UTC().Format(botScheduleTSFormat)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -283,24 +283,48 @@ func (s *Service) DeleteSession(ctx context.Context, params rpcv1.BotSessionDele
 	defer func() { _ = tx.Rollback() }()
 
 	resBS, err := tx.ExecContext(ctx, `
-		DELETE FROM bot_sessions WHERE bot_id = ? AND chat_session_id = ? AND is_home = 0`,
+		DELETE FROM bot_sessions WHERE bot_id = ? AND chat_session_id = ?`,
 		bot.ID, sessionID,
 	)
 	if err != nil {
 		return "", err
 	}
-	resCS, err := tx.ExecContext(ctx, `
-		UPDATE chat_sessions SET claim_status = 'closed', closed_at = ?, updated_at = ?
-		WHERE id = ? AND closed_at IS NULL`,
-		now, now, sessionID,
-	)
-	if err != nil {
-		return "", err
-	}
-	affBS, _ := resBS.RowsAffected()
-	affCS, _ := resCS.RowsAffected()
-	if affBS == 0 && affCS == 0 {
-		return "", ErrSessionNotFound
+	if chatID == defaultBotChatID {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_sessions WHERE id = ?`, sessionID); err != nil {
+			return "", err
+		}
+		wsDir := strings.TrimSpace(bot.Folder)
+		if wsDir == "" {
+			wsDir = "."
+		}
+		provider := strings.TrimSpace(bot.Agent)
+		if provider == "" {
+			provider = "codex"
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_sessions (
+				id, workspace_dir, provider_kind, claim_status, title, created_at, updated_at, closed_at
+			) VALUES (?, ?, ?, 'closed', ?, ?, ?, ?)`,
+			sessionID, wsDir, provider, defaultBotMainChatTitle, now, now, now,
+		); err != nil {
+			return "", err
+		}
+	} else {
+		resCS, err := tx.ExecContext(ctx, `
+			UPDATE chat_sessions
+			SET claim_status = 'closed', closed_at = ?, provider_session_id = '',
+			    provider_handoff_json = '', updated_at = ?
+			WHERE id = ? AND closed_at IS NULL`,
+			now, now, sessionID,
+		)
+		if err != nil {
+			return "", err
+		}
+		affBS, _ := resBS.RowsAffected()
+		affCS, _ := resCS.RowsAffected()
+		if affBS == 0 && affCS == 0 {
+			return "", ErrSessionNotFound
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err

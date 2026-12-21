@@ -1474,11 +1474,6 @@ func TestBotSessionCRUDLegacyPickupAndLookup(t *testing.T) {
 		t.Fatalf("expected Main chat pinned first, got %+v", listed.Sessions[0])
 	}
 
-	err = cli.Call(ctx, rpcv1.MethodBotSessionDelete, rpcv1.BotSessionDeleteParams{
-		BotID: bot.ID, ChatID: "default",
-	}, nil)
-	assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
-
 	if err := cli.Call(ctx, rpcv1.MethodBotSessionDelete, rpcv1.BotSessionDeleteParams{
 		BotID: bot.ID, ChatID: s3.ChatID,
 	}, nil); err != nil {
@@ -1492,6 +1487,73 @@ func TestBotSessionCRUDLegacyPickupAndLookup(t *testing.T) {
 		if s.ChatID == s3.ChatID {
 			t.Fatalf("deleted session %q still returned in list: %+v", s3.ChatID, afterDel.Sessions)
 		}
+	}
+
+	defaultSessID := "bot-" + bot.ID + "-default"
+	if _, err := db.ExecContext(ctx, `
+		INSERT OR REPLACE INTO chat_sessions (id, workspace_dir, provider_kind, provider_session_id, claim_status, title, created_at, updated_at)
+		VALUES (?, ?, 'agy', 'dead-provider-id', 'idle', 'Main chat', ?, ?)`,
+		defaultSessID, bot.Folder, now, now,
+	); err != nil {
+		t.Fatalf("seed default chat_sessions: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT OR REPLACE INTO chat_state (session_id, epoch, last_activity_at) VALUES (?, 'epoch-1', ?)`,
+		defaultSessID, now,
+	); err != nil {
+		t.Fatalf("seed default chat_state: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_items (session_id, epoch, item_id, ordinal, revision, sequence, kind, role, lifecycle_state, payload_json, created_at, updated_at)
+		VALUES (?, 'epoch-1', 'old-msg-1', 1, 1, 1, 'message', 'user', 'completed', '{"text":"broken"}', ?, ?)`,
+		defaultSessID, now, now,
+	); err != nil {
+		t.Fatalf("seed default chat_items: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionDelete, rpcv1.BotSessionDeleteParams{
+		BotID: bot.ID, ChatID: "default",
+	}, nil); err != nil {
+		t.Fatalf("bot.session.delete default: %v", err)
+	}
+	var afterDelDefault rpcv1.BotSessionListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{BotID: bot.ID}, &afterDelDefault); err != nil {
+		t.Fatalf("bot.session.list after delete default: %v", err)
+	}
+	for _, s := range afterDelDefault.Sessions {
+		if s.ChatID == "default" {
+			t.Fatalf("deleted Main chat resurrected in list: %+v", afterDelDefault.Sessions)
+		}
+	}
+	var itemCnt int
+	var stalePID string
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM chat_items WHERE session_id = ?`, defaultSessID).Scan(&itemCnt)
+	_ = db.QueryRowContext(ctx, `SELECT provider_session_id FROM chat_sessions WHERE id = ?`, defaultSessID).Scan(&stalePID)
+	if itemCnt != 0 || stalePID != "" {
+		t.Fatalf("deleted Main chat left residue: items=%d provider_session_id=%q", itemCnt, stalePID)
+	}
+	for _, rem := range afterDelDefault.Sessions {
+		if err := cli.Call(ctx, rpcv1.MethodBotSessionDelete, rpcv1.BotSessionDeleteParams{
+			BotID: bot.ID, ChatID: rem.ChatID,
+		}, nil); err != nil {
+			t.Fatalf("delete remaining session %s: %v", rem.ChatID, err)
+		}
+	}
+	var afterDelAll rpcv1.BotSessionListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{BotID: bot.ID}, &afterDelAll); err != nil {
+		t.Fatalf("bot.session.list after deleting all: %v", err)
+	}
+	if len(afterDelAll.Sessions) != 0 {
+		t.Fatalf("deleting all sessions must not resurrect default, got %+v", afterDelAll.Sessions)
+	}
+	var reopenedDefault rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "default", IsHome: true,
+	}, &reopenedDefault); err != nil {
+		t.Fatalf("recreate default after delete: %v", err)
+	}
+	var checkSess map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": reopenedDefault.SessionID}, &checkSess); err != nil {
+		t.Fatalf("chat.session.get on recreated default: %v", err)
 	}
 }
 

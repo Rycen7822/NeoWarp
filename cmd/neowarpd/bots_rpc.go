@@ -112,7 +112,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.server.Register(rpcv1.MethodBotGet, d.handleBotGet)
 	d.registerActiveBot(rpcv1.MethodBotUpdate, rpcHandler(withBots, (*botsservice.Service).UpdateBot))
 	d.registerActiveBot(rpcv1.MethodBotDelete, d.handleBotDelete)
-	d.registerActiveBot(rpcv1.MethodBotSessionCreate, rpcHandler(withBots, (*botsservice.Service).CreateSession))
+	d.registerActiveBot(rpcv1.MethodBotSessionCreate, d.handleBotSessionCreate)
 	d.server.Register(rpcv1.MethodBotSessionList, rpcOptWrapHandler(withBots, "sessions", (*botsservice.Service).ListSessions))
 	d.registerActiveBot(rpcv1.MethodBotSessionRename, rpcHandler(withBots, (*botsservice.Service).RenameSession))
 	d.registerActiveBot(rpcv1.MethodBotSessionDelete, d.handleBotSessionDelete)
@@ -393,6 +393,21 @@ func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any,
 	})
 }
 
+func (d *Daemon) handleBotSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotSessionCreateParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		rec, err := svc.CreateSession(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		d.reopenBotSessionRuntime(rec.SessionID)
+		return rec, nil
+	})
+}
+
 func (d *Daemon) handleBotSessionDelete(ctx context.Context, raw json.RawMessage) (any, error) {
 	params, err := decodeParams[rpcv1.BotSessionDeleteParams](raw)
 	if err != nil {
@@ -406,6 +421,18 @@ func (d *Daemon) handleBotSessionDelete(ctx context.Context, raw json.RawMessage
 		d.closeBotSessionRuntime(ctx, sessionID)
 		return map[string]any{"ok": true, "session_id": sessionID}, nil
 	})
+}
+
+func (d *Daemon) reopenBotSessionRuntime(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	d.svcMu.Lock()
+	chatSvc := d.chatSvc
+	d.svcMu.Unlock()
+	if chatSvc != nil {
+		chatSvc.ReopenSessionRuntime(sessionID)
+	}
 }
 
 func (d *Daemon) closeBotSessionRuntime(ctx context.Context, sessionID string) {

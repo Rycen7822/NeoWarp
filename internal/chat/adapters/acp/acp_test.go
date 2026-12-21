@@ -1129,3 +1129,89 @@ func TestACPToolArrayContentStatusDiffPlanUsageReplayAndModelEffort(t *testing.T
 		t.Fatalf("finalizeACPProbeResult must set DefaultEffort=high, got %+v err=%v", probeRes, err)
 	}
 }
+
+func TestACPSessionResumeRestoreFailureClassification(t *testing.T) {
+	ctx := context.Background()
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("antigravity spec missing")
+	}
+
+	cases := []struct {
+		name        string
+		rpcErr      *jsonlrpc.RPCError
+		wantRestore bool
+		wantAuth    bool
+	}{
+		{
+			name: "missing_or_unreadable_session",
+			rpcErr: &jsonlrpc.RPCError{
+				Code:    -32603,
+				Message: "Failed to read session 9e67481f-8c81-4111-b13f-06f33edb5f8c; retry, or load it with session/load",
+			},
+			wantRestore: true,
+		},
+		{
+			name:        "not_found",
+			rpcErr:      &jsonlrpc.RPCError{Code: -32002, Message: "Conversation not found"},
+			wantRestore: true,
+		},
+		{
+			name:        "auth_required_never_replaces",
+			rpcErr:      &jsonlrpc.RPCError{Code: CodeAuthRequired, Message: "login required"},
+			wantRestore: false,
+			wantAuth:    true,
+		},
+		{
+			name: "temporary_server_unavailable_never_replaces",
+			rpcErr: &jsonlrpc.RPCError{
+				Code:    -32603,
+				Message: "backend unavailable",
+				Data:    json.RawMessage(`{"errorName":"ServerUnavailable"}`),
+			},
+			wantRestore: false,
+		},
+		{
+			name:        "session_busy_never_replaces",
+			rpcErr:      &jsonlrpc.RPCError{Code: -32603, Message: "session_busy"},
+			wantRestore: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c2sR, c2sW := io.Pipe()
+			s2cR, s2cW := io.Pipe()
+			srv := jsonlrpc.NewPeer(c2sR, s2cW, jsonlrpc.StreamCloser(c2sR, s2cW), jsonlrpc.Config{
+				OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+					switch method {
+					case "initialize":
+						return map[string]any{
+							"protocolVersion": 1,
+							"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+						}, nil
+					case "session/resume":
+						return nil, tc.rpcErr
+					default:
+						return map[string]any{}, nil
+					}
+				},
+			})
+			defer func() { _ = srv.Close() }()
+
+			_, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+				CWD:       t.TempDir(),
+				SessionID: "9e67481f-8c81-4111-b13f-06f33edb5f8c",
+			}, "")
+			if err == nil {
+				t.Fatal("expected resume error, got nil")
+			}
+			if got := errors.Is(err, adapters.ErrSessionRestoreFailed); got != tc.wantRestore {
+				t.Fatalf("errors.Is(ErrSessionRestoreFailed) = %v, want %v (err=%v)", got, tc.wantRestore, err)
+			}
+			if tc.wantAuth && !errors.Is(err, ErrAuthRequired) {
+				t.Fatalf("expected ErrAuthRequired, got %v", err)
+			}
+		})
+	}
+}

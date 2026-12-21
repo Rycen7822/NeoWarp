@@ -278,7 +278,7 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 			mod.State.Bots.Set(summaries)
 		} else {
 			cur := append([]botsui.BotSummary(nil), mod.State.Bots.Peek()...)
-			cur = append([]botsui.BotSummary{botSummaryFromRecord(created, nil, nil)}, cur...)
+			cur = append([]botsui.BotSummary{botSummaryFromRecord(created, nil, nil, true)}, cur...)
 			mod.State.Bots.Set(cur)
 		}
 		mod.State.SelectedBotID.Set(created.ID)
@@ -1863,7 +1863,7 @@ func (a *shellDaemonBotActions) CreateChat(botID string) {
 func (a *shellDaemonBotActions) DeleteChat(botID, chatID string) {
 	cleanBot := strings.TrimSpace(botID)
 	cleanChat := strings.TrimSpace(chatID)
-	if cleanBot == "" || cleanChat == "" || strings.EqualFold(cleanChat, "default") {
+	if cleanBot == "" || cleanChat == "" {
 		return
 	}
 	a.runDaemonAction(a.sh.T(i18n.KeyShellDeleteFailed), func(ctx context.Context, client *ipc.Client) error {
@@ -1896,7 +1896,9 @@ func (a *shellDaemonBotActions) fetchBotSummaries(ctx context.Context, client *i
 	}
 	var sessRes rpcv1.BotSessionListResult
 	sessionsByBot := make(map[string][]botsui.BotChatNode, len(bots))
+	sessionsLoaded := false
 	if err := client.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{}, &sessRes); err == nil {
+		sessionsLoaded = true
 		for _, rec := range sessRes.Sessions {
 			sessionsByBot[rec.BotID] = append(sessionsByBot[rec.BotID], botsui.BotChatNode{
 				ID:        rec.ChatID,
@@ -1929,7 +1931,7 @@ func (a *shellDaemonBotActions) fetchBotSummaries(ctx context.Context, client *i
 	}
 	out := make([]botsui.BotSummary, 0, len(bots))
 	for _, b := range bots {
-		out = append(out, botSummaryFromRecord(b, sessionsByBot[b.ID], groupsByBot[b.ID]))
+		out = append(out, botSummaryFromRecord(b, sessionsByBot[b.ID], groupsByBot[b.ID], !sessionsLoaded))
 	}
 	return out, nil
 }
@@ -1964,8 +1966,13 @@ func appendBotChatSummary(mod *botsui.Module, rec rpcv1.BotSessionRecord) {
 	}
 }
 
-func botSummaryFromRecord(b rpcv1.BotRecord, chats []botsui.BotChatNode, groups []botsui.BotGroupNode) botsui.BotSummary {
-	if len(chats) == 0 {
+func botSummaryFromRecord(
+	b rpcv1.BotRecord,
+	chats []botsui.BotChatNode,
+	groups []botsui.BotGroupNode,
+	synthesizeDefault bool,
+) botsui.BotSummary {
+	if len(chats) == 0 && synthesizeDefault {
 		chats = []botsui.BotChatNode{{
 			ID:        "default",
 			Title:     "Main chat",
