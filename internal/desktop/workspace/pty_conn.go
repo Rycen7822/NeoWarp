@@ -15,6 +15,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
 )
 
 type managedPTYConn struct {
@@ -268,7 +269,7 @@ func isInternalEnv(kv string) bool {
 }
 
 func mergeTerminalEnv(extra []string) []string {
-	raw := os.Environ()
+	raw := session.SealTerminalEnv(os.Environ(), session.SealEnvOptions{})
 	env := make([]string, 0, len(raw)+len(extra)+3)
 	for _, kv := range raw {
 		if isInternalEnv(kv) {

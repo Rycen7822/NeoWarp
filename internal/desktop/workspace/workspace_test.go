@@ -689,6 +689,60 @@ func TestMergeTerminalEnvStripsInternalEnvKeys(t *testing.T) {
 	}
 }
 
+func TestMergeTerminalEnvScrubsHostSecrets(t *testing.T) {
+	scrubbed := []string{
+		"OAUTH_REFRESH_TOKEN",
+		"CUSTOM_OAUTH_REFRESH_TOKEN",
+		"NEOWARP_AUTH_TOKEN",
+		"NEOWARP_MCP_TOKEN",
+		"NEOWARP_INTERNAL_DEBUG",
+		"MYGO_GPU",
+		session.EnvIPCEndpoint,
+		session.EnvTabID,
+	}
+	for _, k := range scrubbed {
+		t.Setenv(k, "host-secret-"+k)
+	}
+	t.Setenv("NEOWARP_TEST_KEEP_HOST", "safe-value")
+	t.Setenv("WSLENV", "USER_KEEP/u:OAUTH_REFRESH_TOKEN/u:NEOWARP_AUTH_TOKEN/u:"+session.EnvTabID+"/u")
+
+	envMap := func(entries []string) map[string]string {
+		m := make(map[string]string, len(entries))
+		for _, kv := range entries {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				m[strings.ToUpper(k)] = v
+			}
+		}
+		return m
+	}
+
+	got := envMap(mergeTerminalEnv(nil))
+	for _, k := range scrubbed {
+		if v, exists := got[strings.ToUpper(k)]; exists {
+			t.Fatalf("host secret %q leaked into child terminal env with value %q", k, v)
+		}
+	}
+	if got["NEOWARP_TEST_KEEP_HOST"] != "safe-value" {
+		t.Fatalf("non-sensitive host var lost: got %q, want %q", got["NEOWARP_TEST_KEEP_HOST"], "safe-value")
+	}
+	if got["WSLENV"] != "USER_KEEP/u" {
+		t.Fatalf("WSLENV = %q, want %q", got["WSLENV"], "USER_KEEP/u")
+	}
+
+	gotWithExtra := envMap(mergeTerminalEnv([]string{
+		session.EnvIPCEndpoint + `=\\.\pipe\neowarp-live`,
+		session.EnvTabID + "=tab-live",
+	}))
+	if gotWithExtra[session.EnvIPCEndpoint] != `\\.\pipe\neowarp-live` ||
+		gotWithExtra[session.EnvTabID] != "tab-live" {
+		t.Fatalf("sealed extra self-control env not preserved: endpoint=%q tab=%q",
+			gotWithExtra[session.EnvIPCEndpoint], gotWithExtra[session.EnvTabID])
+	}
+	if _, leaked := gotWithExtra["OAUTH_REFRESH_TOKEN"]; leaked {
+		t.Fatal("OAUTH_REFRESH_TOKEN leaked when merging extra env")
+	}
+}
+
 func TestResolveForegroundPTYDirFallback(t *testing.T) {
 	validDir := t.TempDir()
 	if got := resolveForegroundPTYDir(validDir); got != validDir {

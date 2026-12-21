@@ -93,7 +93,6 @@ func TestDesktopBridgeRegistrationReverseDispatchEventBusAndD5Views(t *testing.T
 
 	callerCli := attachTestIPCClient(t, ctx, d, nil)
 
-	// Without desktop attached, bot.ui.action must return CodePluginUnavailable (ErrRendererUnavailable).
 	ws := t.TempDir()
 	err := callerCli.Call(ctx, rpcv1.MethodBotUIAction, control.UIActionRequest{
 		Kind:         control.UIActionFileOpen,
@@ -102,7 +101,6 @@ func TestDesktopBridgeRegistrationReverseDispatchEventBusAndD5Views(t *testing.T
 	}, nil)
 	assertRPCErrorCode(t, err, rpcv1.CodePluginUnavailable)
 
-	// Subscribe to global events and register desktop bridge.
 	if err := desktopCli.Call(ctx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "view"}, nil); err != nil {
 		t.Fatalf("event.subscribe: %v", err)
 	}
@@ -113,7 +111,6 @@ func TestDesktopBridgeRegistrationReverseDispatchEventBusAndD5Views(t *testing.T
 		t.Fatalf("desktop.register: %v", err)
 	}
 
-	// Real DesktopBridgeUIExecutor now forwards bot.ui.action to desktop.
 	var uiOut control.UIActionOutcome
 	if err := callerCli.Call(ctx, rpcv1.MethodBotUIAction, control.UIActionRequest{
 		Kind:         control.UIActionFileOpen,
@@ -126,7 +123,6 @@ func TestDesktopBridgeRegistrationReverseDispatchEventBusAndD5Views(t *testing.T
 		t.Fatalf("unexpected UIActionOutcome: %+v", uiOut)
 	}
 
-	// D5: view.* rejects chat-agent, terminal-cli, and unnamed callers; allows bot & plugin.
 	for _, badParams := range []map[string]any{
 		{"view_id": "v-1", "kind": "Markdown"},
 		{"view_id": "v-1", "kind": "Markdown", "preset": string(controlspec.PresetChatAgent)},
@@ -146,7 +142,6 @@ func TestDesktopBridgeRegistrationReverseDispatchEventBusAndD5Views(t *testing.T
 		t.Fatalf("view.open as bot failed: (%+v, %v)", viewRes, err)
 	}
 
-	// Verify tab.create avoids kind collision via tab_kind.
 	if err := callerCli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "tab.create",
 		Preset:    string(controlspec.PresetBot),
@@ -162,7 +157,6 @@ func TestDesktopBridgeRegistrationReverseDispatchEventBusAndD5Views(t *testing.T
 		t.Fatalf("tab.create payload collision: kind=%q tab_kind=%q", gotTopKind, gotTabKind)
 	}
 
-	// Event bus fanout from event.notify to event.subscribe.
 	if err := callerCli.Call(ctx, rpcv1.MethodEventNotify, map[string]any{
 		"source":     "desktop",
 		"event_type": "view.action",
@@ -230,7 +224,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 	cli := attachTestIPCClient(t, ctx, d, nil)
 	ws := t.TempDir()
 
-	// Default D7 status must be false/false with no external token/url exposed.
 	var st map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlStatus, nil, &st); err != nil {
 		t.Fatalf("daemon.self_control.status: %v", err)
@@ -242,7 +235,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 		t.Fatalf("mcp_url must not be returned when external clients disabled: %+v", st)
 	}
 
-	// Regular Chat session with plugin OFF gets NO injected MCP servers.
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
 		"id": "chat-off", "workspace_dir": ws, "provider_kind": "codex",
 	}, nil); err != nil {
@@ -263,7 +255,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 		t.Fatalf("regular chat with plugin OFF must receive 0 MCP servers, got %+v", capturedMCP["chat-off"])
 	}
 
-	// Bot session gets PresetBot /ade/mcp automatically even while D7 plugin is OFF.
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
 		"id": "bot-alpha-1", "workspace_dir": ws, "provider_kind": "codex",
 	}, nil); err != nil {
@@ -286,7 +277,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 	}
 	botAuth := botSpecs[0].Headers["Authorization"]
 
-	// Enable D7 plugin + external clients and verify live HTTP /ade/mcp and regular Chat injection.
 	var setRes map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
 		"plugin_enabled":           true,
@@ -301,7 +291,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 		t.Fatalf("expected mcp_url and external_token when both enabled, got %+v", setRes)
 	}
 
-	// Regular Chat session with plugin ON gets PresetChatAgent /ade/mcp.
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
 		"id": "chat-on", "workspace_dir": ws, "provider_kind": "codex",
 	}, nil); err != nil {
@@ -324,7 +313,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 	}
 	chatAuth := chatSpecs[0].Headers["Authorization"]
 
-	// Verify live HTTP /ade/mcp responds to tools/list for Bot and Chat tokens, and rejects Origin.
 	postMCP := func(authHeader, originHeader string) int {
 		req, _ := http.NewRequest(http.MethodPost, mcpURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		req.Header.Set("Authorization", authHeader)
@@ -348,7 +336,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 		t.Fatalf("external token tools/list with both ON = %d, want 200", code)
 	}
 
-	// Closing chat-on immediately revokes its MCP token via OnSessionClosed.
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionClose, map[string]any{"session_id": "chat-on"}, nil); err != nil {
 		t.Fatalf("chat.session.close: %v", err)
 	}
@@ -356,7 +343,6 @@ func TestSelfControlD7PolicyToggleMCPInjectionAndRevocation(t *testing.T) {
 		t.Fatalf("closed session token must be immediately revoked (401), got %d", code)
 	}
 
-	// Turning D7 plugin OFF immediately revokes external token while preserving Bot token.
 	if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
 		"plugin_enabled":           false,
 		"external_clients_enabled": false,
@@ -393,14 +379,12 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 	}
 	cli := attachTestIPCClient(t, ctx, d, nil)
 
-	// D7: non-Bot caller is rejected when plugin is off.
 	err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "terminal.list",
 		Preset:    string(controlspec.PresetTerminalCLI),
 	}, nil)
 	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
 
-	// D5/D7: non-bot chat session cannot escalate to bot/plugin/orchestrator presets.
 	for _, elevated := range []controlspec.Preset{
 		controlspec.PresetBot,
 		controlspec.PresetPlugin,
@@ -414,12 +398,10 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
 	}
 
-	// Enable D7 plugin.
 	if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{"plugin_enabled": true}, nil); err != nil {
 		t.Fatalf("enable self-control: %v", err)
 	}
 
-	// D5: non-bot session still cannot escalate to bot/plugin for view.open even when plugin is ON.
 	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "view.open",
 		Preset:    string(controlspec.PresetBot),
@@ -428,7 +410,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 	}, nil)
 	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
 
-	// D4: anti-recursion rejects chat.send to caller's own session.
 	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "chat.send",
 		Preset:    string(controlspec.PresetChatAgent),
@@ -437,7 +418,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 	}, nil)
 	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
 
-	// D4: cross-project target rejected with confirmation_required metadata.
 	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "terminal.list",
 		Preset:    string(controlspec.PresetChatAgent),
@@ -447,7 +427,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 	}, nil)
 	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
 
-	// D2: terminal.send returns confirmation card without executing; executes after approval.resolve.
 	var cardRes map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "terminal.send",
@@ -464,7 +443,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 	if apprID == "" {
 		t.Fatalf("missing approval_id on confirmation card: %+v", cardRes)
 	}
-	// Agent/Bot/External callers must NOT self-approve via control.execute approval.resolve.
 	for _, selfApprove := range []controlExecuteParams{
 		{
 			Operation: "approval.resolve",
@@ -488,7 +466,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 		err = cli.Call(ctx, rpcv1.MethodControlExecute, selfApprove, nil)
 		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
 	}
-	// Verified human CLI operator resolves approval directly via control.execute without meta-confirmation.
 	var resolveRes map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation:  "approval.resolve",
@@ -500,7 +477,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 		t.Fatalf("human control.execute approval.resolve failed: (%+v, %v)", resolveRes, err)
 	}
 
-	// Retry with approved approval_id + client_mutation_id idempotency.
 	var sendRes map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation:        "terminal.send",
@@ -515,7 +491,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 	if sendRes["ok"] != true || termSendCount.Load() != 1 {
 		t.Fatalf("expected 1 terminal.send execution, got res=%+v count=%d", sendRes, termSendCount.Load())
 	}
-	// Replay same client_mutation_id must return cached receipt without re-executing.
 	var replayRes map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation:        "terminal.send",
@@ -527,7 +502,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 		t.Fatalf("idempotent replay must not re-execute: res=%+v count=%d err=%v", replayRes, termSendCount.Load(), err)
 	}
 
-	// D2: --focus on terminal.create requires confirmation.
 	var focusCard map[string]any
 	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
 		Operation: "terminal.create",
@@ -537,7 +511,6 @@ func TestControlExecuteGuardsConfirmationIdempotencyAndWorkspaceCleanup(t *testi
 		t.Fatalf("terminal.create --focus must require confirmation: (%+v, %v)", focusCard, err)
 	}
 
-	// workspace.remove must close active chat sessions bound to the removed worktree and revoke MCP tokens.
 	tmpRoot := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", tmpRoot)
 	repoDir := filepath.Join(tmpRoot, "CleanupRepo")
@@ -611,7 +584,6 @@ func TestChatPromptRulesAndRewindFilesFlag(t *testing.T) {
 
 	cli := attachTestIPCClient(t, ctx, d, nil)
 
-	// chat.prompt.list on idle daemon returns empty list without initializing chatSvc.
 	var emptyPrompts struct {
 		Prompts []chat.PendingPrompt `json:"prompts"`
 	}
@@ -634,7 +606,6 @@ func TestChatPromptRulesAndRewindFilesFlag(t *testing.T) {
 		t.Fatalf("send m-1: %v", err)
 	}
 
-	// Rewind with files=false overrides restore_files=true (conversation-only rewind).
 	filesFalse := false
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionRewind, map[string]any{
 		"session_id":    "s-rew",
@@ -648,7 +619,6 @@ func TestChatPromptRulesAndRewindFilesFlag(t *testing.T) {
 		t.Fatalf("rewind files=false must pass RestoreFiles=false, calls=%d restore=%v", revertCalls.Load(), lastRestoreFiles.Load())
 	}
 
-	// Permission rules list/revoke RPCs.
 	var rulesRes struct {
 		Rules []chat.PermissionRule `json:"rules"`
 	}
@@ -669,7 +639,6 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 	t.Setenv("NEOWARP_BOT_DISPATCH_ID", "")
 	t.Setenv("NEOWARP_SESSION_ID", "")
 
-	// Track spawn calls so we verify D1 fail-closed without spawning any real process.
 	var spawnCount atomic.Int32
 	origSpawn := cliSpawnDaemonFn
 	cliSpawnDaemonFn = func(target cliTargetConfig) error {
@@ -678,7 +647,6 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 	}
 	t.Cleanup(func() { cliSpawnDaemonFn = origSpawn })
 
-	// 1. Non-Bot caller with plugin OFF must fail closed WITHOUT spawning daemon.
 	var out, errBuf bytes.Buffer
 	code := runCLI([]string{"--data-dir", dataDir, "terminal", "list"}, bytes.NewReader(nil), &out, &errBuf)
 	if code == 0 {
@@ -691,7 +659,6 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 		t.Fatalf("expected plugin disabled notice, got stderr=%q", errBuf.String())
 	}
 
-	// 2. agent-context and skills work offline without spawning daemon.
 	out.Reset()
 	errBuf.Reset()
 	if code := runCLI([]string{"--data-dir", dataDir, "agent-context", "--json"}, bytes.NewReader(nil), &out, &errBuf); code != 0 {
@@ -714,7 +681,6 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 		t.Fatalf("unexpected skills get output: %q", out.String())
 	}
 
-	// 3. When D7 plugin is enabled in config.Store, non-Bot caller IS allowed to lazy-spawn daemon.
 	fs, err := config.NewFileStore(dataDir)
 	if err != nil {
 		t.Fatalf("NewFileStore: %v", err)
@@ -731,12 +697,10 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 		t.Fatalf("expected 1 lazy spawn attempt when D7 plugin enabled, got %d", spawnCount.Load())
 	}
 
-	// 4. Verify buildDaemonSpawnCmd builds clean args without error.
 	if _, err := buildDaemonSpawnCmd("neowarpd", cliTargetConfig{DataDir: dataDir}); err != nil {
 		t.Fatalf("buildDaemonSpawnCmd: %v", err)
 	}
 
-	// 5. NEOWARP_SESSION_ID prevents initiator=person spoofing and preset elevation to bot/plugin/orchestrator.
 	t.Setenv("NEOWARP_SESSION_ID", "chat-sess-9")
 	if _, ierr := resolveCLIInitiator("person"); ierr == nil {
 		t.Fatal("NEOWARP_SESSION_ID process must not claim initiator=person")
@@ -747,7 +711,6 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 		}
 	}
 
-	// Human CLI approval resolve defaults to initiator=person when no agent env is set.
 	t.Setenv("NEOWARP_SESSION_ID", "")
 	t.Setenv("NEOWARP_BOT_INITIATOR", "")
 	target := cliTargetConfig{JSON: true}
@@ -765,7 +728,6 @@ func TestCLIControlSpecDiscoveryAndD1FailClosedAutoSpawn(t *testing.T) {
 		t.Fatalf("human CLI approval resolve must default to person/terminal-cli, got %+v", apCP)
 	}
 
-	// 6. controlspec CLI parsing supports --retry-request and zero values (ui.progress.set --value 0).
 	method, params, err := buildControlPlaneCall(
 		"ui",
 		[]string{"progress", "set", "--key", "build", "--value", "0", "--retry-request", "mut-prog-1"},
